@@ -26,7 +26,7 @@
 }
 .vo-xfce-frame-label {
 	margin: 0;
-	font-size: 12px;
+	font-size: var(--gtk-font-size, 12px);
 	font-weight: 700;
 }
 .vo-xfce-frame-body {
@@ -63,6 +63,7 @@
 	justify-self: end;
 }
 .vo-xfce-spin {
+	box-sizing: border-box;
 	width: 78px;
 	min-height: 27px;
 	padding: 2px 6px;
@@ -177,10 +178,10 @@
 	width: 44px;
 	height: 22px;
 	margin: 0;
-	border: 1px solid #9a9a9a;
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #9a9a9a));
 	border-radius: 11px;
-	background: #d6d6d6;
-	cursor: var(--vo-cursor-pointer, pointer);
+	background: var(--vgtk-color-theme_bg_color, var(--gtk-button-bg, #d6d6d6));
+	cursor: var(--vo-cursor-default, default);
 }
 .vo-xfce-switch::after {
 	content: '';
@@ -195,8 +196,8 @@
 	transition: left 120ms ease;
 }
 .vo-xfce-switch:checked {
-	border-color: #2f6aa6;
-	background: #3d77b2;
+	border-color: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #2f6aa6));
+	background: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #3d77b2));
 }
 .vo-xfce-switch:checked::after {
 	left: 24px;
@@ -204,7 +205,7 @@
 
 /* Font buttons and the font chooser dialog. */
 .vo-xfce-font-button {
-	min-width: 220px;
+	min-width: min(220px, 100%);
 	text-align: left;
 }
 .vo-xfce-font-overlay {
@@ -219,19 +220,21 @@
 	display: flex;
 	flex-direction: column;
 	gap: 8px;
+	box-sizing: border-box;
 	width: min(420px, calc(100% - 24px));
 	max-height: calc(100% - 24px);
 	padding: 12px;
-	border: 1px solid var(--gtk-borders, #8f8f8f);
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #8f8f8f));
 	border-radius: 4px;
-	background: var(--gtk-bg, #f2f2f2);
-	color: var(--gtk-fg, #222);
+	background: var(--vgtk-color-theme_bg_color, var(--gtk-bg, #f2f2f2));
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #222));
 	box-shadow: 0 6px 20px rgb(0 0 0 / 35%);
-	font: 12px 'Open Sans', sans-serif;
+	font-family: var(--vgtk-font-family, var(--gtk-font-family, 'Open Sans', sans-serif));
+	font-size: var(--gtk-font-size, 12px);
 }
 .vo-xfce-font-title {
 	margin: 0;
-	font-size: 13px;
+	font-size: var(--gtk-font-size, 12px);
 }
 .vo-xfce-font-search {
 	width: 100%;
@@ -275,7 +278,7 @@
 	gap: 8px;
 }
 .vo-xfce-suggested {
-	border-color: #2f6aa6;
+	border-color: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #2f6aa6));
 }
 
 /* xfwm4-settings Style tab: theme list left, font, alignment and button layout right. */
@@ -314,7 +317,7 @@
 	min-width: 0;
 	margin: 0;
 	padding: 6px;
-	border: 1px solid #b3b3b3;
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #b3b3b3));
 	border-radius: 3px;
 }
 .vo-xfwm-layout-frame legend {
@@ -356,5 +359,5 @@
 .vo-xfwm-layout-indicator {
 	flex: 0 0 2px;
 	align-self: stretch;
-	background: #3d77b2;
+	background: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #3d77b2));
 }

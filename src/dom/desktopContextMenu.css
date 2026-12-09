@@ -112,10 +112,13 @@
 }
 
 .vo-desktop-window-action {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
 	width: 27px;
 	flex: 0 0 27px;
-	justify-content: center;
 	font-size: 17px;
+	line-height: 1;
 }
 
 .vo-applications.vo-applications-icon-only {

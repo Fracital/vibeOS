@@ -145,7 +145,7 @@ export class GtkExpander extends GtkBin{
 		super({label:'',expanded:false,...properties},'expander');
 		Object.assign(this.element.style,{display:'flex',flexDirection:'column',alignItems:'stretch',gap:'4px'});
 		this.header=document.createElement('button');this.header.type='button';this.header.className='g-title';
-		Object.assign(this.header.style,{display:'inline-flex',alignItems:'center',alignSelf:'flex-start',gap:'4px',border:'0',background:'none',padding:'0',margin:'0',boxShadow:'none',textAlign:'left',color:'inherit',font:'inherit',cursor:'pointer'});
+		Object.assign(this.header.style,{display:'inline-flex',alignItems:'center',alignSelf:'flex-start',gap:'4px',border:'0',background:'none',padding:'0',margin:'0',boxShadow:'none',textAlign:'left',color:'inherit',font:'inherit',cursor:'default'});
 		this.header.onclick=()=>this.setExpanded(!this.getExpanded());
 		this.area=document.createElement('div');this.area.className='g-content';this.element.append(this.header,this.area);this.sync();
 	}

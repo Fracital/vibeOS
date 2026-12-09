@@ -5,11 +5,10 @@
 	height: 100%;
 	min-width: 0;
 	min-height: 0;
-	background: #ededed;
-	color: #292929;
-	font:
-		12px 'Open Sans',
-		sans-serif;
+	background: var(--vgtk-color-theme_bg_color, var(--gtk-bg, #ededed));
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #292929));
+	font-family: var(--vgtk-font-family, var(--gtk-font-family, 'Open Sans', sans-serif));
+	font-size: var(--gtk-font-size, 12px);
 }
 .vo-xfce-settings [hidden] {
 	display: none !important;
@@ -20,8 +19,8 @@
 	align-items: center;
 	gap: 10px;
 	padding: 7px 12px;
-	border-bottom: 1px solid #b1b1b1;
-	background: linear-gradient(#fdfdfd, #e8e8e8);
+	border-bottom: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #b1b1b1));
+	background: var(--vgtk-color-theme_bg_color, var(--gtk-bg, linear-gradient(#fdfdfd, #e8e8e8)));
 }
 .vo-xfce-header h2 {
 	margin: 0;
@@ -29,22 +28,26 @@
 	font-weight: 600;
 }
 .vo-xfce-button {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 5px;
+	box-sizing: border-box;
 	min-height: 27px;
 	padding: 4px 11px;
-	border: 1px solid #a5a5a5;
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-button-border, #a5a5a5));
 	border-radius: 3px;
-	background: linear-gradient(#fff, #e5e5e5);
-	color: #292929;
-	font:
-		12px 'Open Sans',
-		sans-serif;
+	background: var(--gtk-button-bg, linear-gradient(#fff, #e5e5e5));
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #292929));
+	font-family: var(--vgtk-font-family, var(--gtk-font-family, 'Open Sans', sans-serif));
+	font-size: var(--gtk-font-size, 12px);
 	white-space: nowrap;
-	cursor: var(--vo-cursor-pointer, pointer);
+	cursor: var(--vo-cursor-default, default);
 }
 .vo-xfce-button:hover,
 .vo-xfce-button:focus-visible {
-	border-color: #7c9fc5;
-	background: linear-gradient(#eef7ff, #d2e4f6);
+	border-color: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #7c9fc5));
+	background: var(--vgtk-color-theme_base_color, var(--gtk-base, linear-gradient(#eef7ff, #d2e4f6)));
 }
 .vo-xfce-back {
 	padding: 4px 9px;
@@ -58,14 +61,15 @@
 }
 .vo-xfce-search {
 	display: block;
+	box-sizing: border-box;
 	width: min(280px, 100%);
 	height: 29px;
 	margin: 0 0 10px auto;
 	padding: 4px 9px;
-	border: 1px solid #acacac;
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-entry-border, #acacac));
 	border-radius: 3px;
-	background: #fff;
-	color: #222;
+	background: var(--vgtk-color-theme_base_color, var(--gtk-entry-bg, #fff));
+	color: var(--vgtk-color-theme_text_color, var(--gtk-text, #222));
 }
 .vo-xfce-settings-categories {
 	display: flex;
@@ -75,9 +79,9 @@
 .vo-xfce-category h3 {
 	margin: 0 0 5px;
 	padding-bottom: 4px;
-	border-bottom: 1px solid #bfc2c5;
-	color: #2d2d2d;
-	font-size: 12px;
+	border-bottom: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #bfc2c5));
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #2d2d2d));
+	font-size: var(--gtk-font-size, 12px);
 	font-weight: 700;
 }
 .vo-xfce-tiles {
@@ -95,15 +99,17 @@
 	border: 1px solid transparent;
 	border-radius: 2px;
 	background: transparent;
-	color: #242424;
-	font-size: 12px;
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #242424));
+	font-size: var(--gtk-font-size, 12px);
 	white-space: normal;
 	text-align: left;
+	cursor: var(--vo-cursor-default, default);
 }
 .vo-xfce-tile:hover,
 .vo-xfce-tile:focus-visible {
-	border-color: #a1bcd8;
-	background: #dce8f4;
+	border-color: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #a1bcd8));
+	background: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #dce8f4));
+	color: var(--vgtk-color-theme_selected_fg_color, var(--gtk-selected-fg, inherit));
 }
 .vo-xfce-tile img {
 	width: 28px;
@@ -122,9 +128,9 @@
 	justify-content: space-between;
 	gap: 12px;
 	padding: 6px 12px;
-	border-top: 1px solid #b3b3b3;
-	background: #e0e0e0;
-	color: #777;
+	border-top: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #b3b3b3));
+	background: var(--vgtk-color-theme_bg_color, var(--gtk-bg, #e0e0e0));
+	color: var(--vgtk-color-insensitive_fg_color, var(--gtk-insensitive-fg, #777));
 	font-size: 11px;
 }
 .vo-xfce-page-content {
@@ -143,25 +149,29 @@
 	min-width: 0;
 	padding: 2px 2px 0;
 	overflow-x: auto;
-	border-bottom: 1px solid #b0b0b0;
+	border-bottom: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #b0b0b0));
 }
 .vo-xfce-notebook-tab {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
 	flex: 0 0 auto;
 	min-height: 28px;
 	padding: 5px 12px;
-	border: 1px solid #bbb;
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #bbb));
 	border-bottom: 0;
 	border-radius: 3px 3px 0 0;
-	background: linear-gradient(#f3f3f3, #d7d7d7);
-	color: #333;
+	background: var(--vgtk-color-theme_bg_color, var(--gtk-bg, linear-gradient(#f3f3f3, #d7d7d7)));
+	color: var(--vgtk-color-insensitive_fg_color, var(--gtk-insensitive-fg, #333));
+	cursor: var(--vo-cursor-default, default);
 }
 .vo-xfce-notebook-tab.vo-selected {
 	position: relative;
 	z-index: 1;
 	margin-bottom: -1px;
-	border-color: #a8a8a8;
-	background: #f6f6f6;
-	color: #171717;
+	border-color: var(--vgtk-color-borders, var(--gtk-borders, #a8a8a8));
+	background: var(--vgtk-color-theme_base_color, var(--gtk-base, #f6f6f6));
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #171717));
 }
 .vo-xfce-notebook-panels {
 	min-width: 0;
@@ -176,15 +186,15 @@
 	gap: 12px;
 	min-width: 0;
 	padding: 11px 13px 14px;
-	border: 1px solid #c2c2c2;
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #c2c2c2));
 	border-radius: 3px;
-	background: #f5f5f5;
+	background: var(--vgtk-color-theme_base_color, var(--gtk-base, #f5f5f5));
 }
 .vo-xfce-section h3 {
 	margin: 0 0 2px;
-	font-size: 12px;
+	font-size: var(--gtk-font-size, 12px);
 	font-weight: 700;
-	color: #3b3b3b;
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #3b3b3b));
 }
 .vo-xfce-field {
 	display: flex;
@@ -206,7 +216,7 @@
 }
 .vo-xfce-field-caption span,
 .vo-xfce-muted {
-	color: #666;
+	color: var(--vgtk-color-insensitive_fg_color, var(--gtk-insensitive-fg, #666));
 	font-size: 11px;
 	line-height: 1.5;
 }
@@ -235,7 +245,7 @@
 .vo-xfce-field-control output {
 	flex: 0 0 auto;
 	min-width: 45px;
-	color: #4e4e4e;
+	color: var(--vgtk-color-insensitive_fg_color, var(--gtk-insensitive-fg, #4e4e4e));
 	text-align: right;
 }
 .vo-xfce-appmenu-icon-controls {
@@ -247,13 +257,14 @@
 }
 .vo-xfce-appmenu-icon-path,
 .vo-xfce-appmenu-title-input {
+	box-sizing: border-box;
 	width: 100%;
 	min-width: 0;
 	padding: 5px 7px;
-	border: 1px solid #a8a8a8;
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-entry-border, #a8a8a8));
 	border-radius: 2px;
-	background: #fff;
-	color: #222;
+	background: var(--vgtk-color-theme_base_color, var(--gtk-entry-bg, #fff));
+	color: var(--vgtk-color-theme_text_color, var(--gtk-text, #222));
 	font: inherit;
 }
 .vo-xfce-appmenu-error {
@@ -279,7 +290,7 @@
 	padding: 4px 7px;
 	background: #1c1c1c;
 	color: #f2f2f2;
-	font-size: 13px;
+	font-size: var(--gtk-font-size, 12px);
 }
 .vo-xfce-appmenu-preview-button img {
 	width: 16px;
@@ -287,22 +298,23 @@
 	object-fit: contain;
 }
 .vo-xfce-select {
+	box-sizing: border-box;
 	width: 100%;
 	max-width: 230px;
 	min-height: 29px;
 	padding: 2px 7px;
-	border: 1px solid #a8a8a8;
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-entry-border, #a8a8a8));
 	border-radius: 2px;
-	background: #fff;
-	color: #222;
-	font-size: 12px;
+	background: var(--vgtk-color-theme_base_color, var(--gtk-entry-bg, #fff));
+	color: var(--vgtk-color-theme_text_color, var(--gtk-text, #222));
+	font-size: var(--gtk-font-size, 12px);
 }
 .vo-xfce-check {
 	display: flex;
 	align-items: flex-start;
 	gap: 8px;
 	line-height: 1.4;
-	cursor: var(--vo-cursor-pointer, pointer);
+	cursor: var(--vo-cursor-default, default);
 }
 .vo-xfce-check input {
 	margin: 2px 0 0;
@@ -317,7 +329,7 @@
 	font-weight: 400;
 }
 .vo-xfce-check small {
-	color: #686868;
+	color: var(--vgtk-color-insensitive_fg_color, var(--gtk-insensitive-fg, #686868));
 	font-size: 11px;
 }
 .vo-xfce-theme-preview {
@@ -362,8 +374,8 @@
 	white-space: normal;
 }
 .vo-xfce-wallpaper.vo-selected {
-	border-color: #6e99c5;
-	background: #dcebf9;
+	border-color: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #6e99c5));
+	background: color-mix(in srgb, var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #5294e2)) 22%, transparent);
 }
 .vo-xfce-wallpaper img {
 	width: 100%;
@@ -399,9 +411,9 @@
 	align-items: center;
 	gap: 8px;
 	padding: 5px 7px;
-	border: 1px solid #c8c8c8;
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #c8c8c8));
 	border-radius: 2px;
-	background: #fafafa;
+	background: var(--vgtk-color-theme_base_color, var(--gtk-base, #fafafa));
 }
 .vo-xfce-panel-item > img {
 	flex: 0 0 23px;
@@ -425,7 +437,7 @@
 }
 .vo-xfce-panel-item-name small {
 	font-size: 10px;
-	color: #666;
+	color: var(--vgtk-color-insensitive_fg_color, var(--gtk-insensitive-fg, #666));
 }
 .vo-xfce-panel-pin {
 	display: flex;
@@ -434,10 +446,14 @@
 	font-size: 11px;
 }
 .vo-xfce-panel-reorder {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
 	flex: 0 0 26px;
 	min-width: 26px;
 	padding: 2px 4px;
 	font-size: 15px;
+	line-height: 1;
 }
 .vo-xfce-panel-reorder:disabled {
 	opacity: 0.4;
@@ -455,29 +471,31 @@
 .vo-xfce-shortcut-table {
 	width: 100%;
 	border-collapse: collapse;
-	background: #fff;
-	font-size: 12px;
+	background: var(--vgtk-color-theme_base_color, var(--gtk-base, #fff));
+	color: var(--vgtk-color-theme_text_color, var(--gtk-text, inherit));
+	font-size: var(--gtk-font-size, 12px);
 	text-align: left;
 }
 .vo-xfce-shortcut-table th {
 	padding: 8px 10px;
-	border: 1px solid #c8c8c8;
-	background: linear-gradient(#f8f8f8, #e5e5e5);
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #c8c8c8));
+	background: var(--vgtk-color-theme_bg_color, var(--gtk-bg, linear-gradient(#f8f8f8, #e5e5e5)));
 	font-weight: 600;
 }
 .vo-xfce-shortcut-table td {
 	padding: 6px 10px;
-	border: 1px solid #ddd;
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #ddd));
 	vertical-align: middle;
 	word-break: break-word;
 }
 .vo-xfce-shortcut-table tr.vo-selected {
-	background: #bed7ee;
+	background: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #bed7ee));
+	color: var(--vgtk-color-theme_selected_fg_color, var(--gtk-selected-fg, inherit));
 }
 .vo-xfce-shortcut-table tbody tr:hover,
 .vo-xfce-shortcut-table tr:focus-visible {
-	background: #dbe9f6;
-	cursor: var(--vo-cursor-pointer, pointer);
+	background: color-mix(in srgb, var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #5294e2)) 18%, transparent);
+	cursor: var(--vo-cursor-default, default);
 }
 .vo-xfce-shortcut-actions {
 	display: flex;
@@ -493,14 +511,15 @@
 	flex-direction: column;
 	align-items: center;
 	gap: 13px;
+	box-sizing: border-box;
 	width: min(390px, 88vw);
 	padding: 20px;
 	transform: translate(-50%, -50%);
-	border: 1px solid #7e868e;
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #7e868e));
 	border-radius: 5px;
-	background: #f6f6f6;
+	background: var(--vgtk-color-theme_bg_color, var(--gtk-bg, #f6f6f6));
 	box-shadow: 0 8px 30px rgb(0 0 0 / 50%);
-	color: #333;
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #333));
 }
 .vo-xfce-shortcut-capture p {
 	margin: 0;
@@ -544,7 +563,7 @@
 	flex-wrap: wrap;
 }
 .vo-xfce-about-links a {
-	color: #225d9a;
+	color: var(--gtk-link, #225d9a);
 	text-decoration: underline;
 }
 .vo-xfce-editor {
@@ -558,7 +577,7 @@
 	flex-direction: column;
 	gap: 2px;
 	padding-right: 6px;
-	border-right: 1px solid #aaa;
+	border-right: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #aaa));
 }
 .vo-xfce-editor-channels .vo-xfce-button {
 	white-space: normal;
@@ -566,15 +585,16 @@
 	text-align: left;
 }
 .vo-xfce-editor-channels .vo-selected {
-	background: #c7e1f7;
-	border-color: #6592bd;
+	background: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #c7e1f7));
+	border-color: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #6592bd));
+	color: var(--vgtk-color-theme_selected_fg_color, var(--gtk-selected-fg, inherit));
 }
 .vo-xfce-editor-properties {
 	min-width: 0;
 	overflow: auto;
 }
 .vo-xfce-path {
-	font-family: 'Inconsolata', monospace;
+	font-family: var(--gtk-mono-font, 'Inconsolata', monospace);
 	font-size: 11px;
 }
 .vo-xfce-value-button {

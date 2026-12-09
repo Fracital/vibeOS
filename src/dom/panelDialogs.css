@@ -5,11 +5,10 @@
 	height: 100%;
 	min-width: 0;
 	min-height: 0;
-	background: #ededed;
-	color: #292929;
-	font:
-		12px 'Open Sans',
-		sans-serif;
+	background: var(--vgtk-color-theme_bg_color, var(--gtk-bg, #ededed));
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #292929));
+	font-family: var(--vgtk-font-family, var(--gtk-font-family, 'Open Sans', sans-serif));
+	font-size: var(--gtk-font-size, 12px);
 }
 .vo-panel-dialog [hidden] {
 	display: none !important;
@@ -30,15 +29,16 @@
 	align-items: center;
 	gap: 8px;
 	padding: 8px 12px;
-	border-top: 1px solid #c4c4c4;
-	background: #e3e3e3;
+	border-top: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #c4c4c4));
+	background: var(--vgtk-color-theme_bg_color, var(--gtk-bg, #e3e3e3));
 }
 .vo-panel-dialog-spacer {
 	flex: 1;
 }
 .vo-panel-dialog-accept {
-	border-color: #5e88b5;
-	background: linear-gradient(#e8f2fd, #c7dcf2);
+	border-color: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #5e88b5));
+	background: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, linear-gradient(#e8f2fd, #c7dcf2)));
+	color: var(--vgtk-color-theme_selected_fg_color, var(--gtk-selected-fg, #fff));
 }
 .vo-panel-dialog-header {
 	display: flex;
@@ -54,7 +54,7 @@
 	font-size: 14px;
 }
 .vo-panel-dialog-header span {
-	color: #666;
+	color: var(--vgtk-color-insensitive_fg_color, var(--gtk-insensitive-fg, #666));
 }
 .vo-panel-dialog-page {
 	display: flex;
@@ -63,12 +63,13 @@
 }
 .vo-panel-dialog .vo-xfce-input,
 .vo-panel-dialog-spin {
+	box-sizing: border-box;
 	min-height: 27px;
 	padding: 2px 6px;
-	border: 1px solid #a8a8a8;
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-entry-border, #a8a8a8));
 	border-radius: 2px;
-	background: #fff;
-	color: #222;
+	background: var(--vgtk-color-theme_base_color, var(--gtk-entry-bg, #fff));
+	color: var(--vgtk-color-theme_text_color, var(--gtk-text, #222));
 	font: inherit;
 }
 .vo-panel-dialog-spin {
@@ -85,11 +86,11 @@
 	gap: 6px;
 }
 .vo-panel-confirm-text strong {
-	font-size: 13px;
+	font-size: var(--gtk-font-size, 12px);
 }
 .vo-panel-confirm-text p {
 	margin: 0;
-	color: #555;
+	color: var(--vgtk-color-insensitive_fg_color, var(--gtk-insensitive-fg, #555));
 }
 .vo-panel-about {
 	align-items: center;
@@ -110,6 +111,7 @@
 }
 .vo-panel-item-search input {
 	flex: 1;
+	min-width: 0;
 }
 .vo-panel-item-target {
 	margin: 0;
@@ -120,8 +122,9 @@
 	flex-direction: column;
 	min-height: 120px;
 	overflow-y: auto;
-	border: 1px solid #a9a9a9;
-	background: #fff;
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #a9a9a9));
+	background: var(--vgtk-color-theme_base_color, var(--gtk-base, #fff));
+	color: var(--vgtk-color-theme_text_color, var(--gtk-text, inherit));
 }
 .vo-panel-item-row {
 	display: flex;
@@ -129,22 +132,23 @@
 	gap: 9px;
 	min-height: 30px;
 	padding: 4px 8px;
-	border-bottom: 1px solid #ececec;
+	border-bottom: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #ececec));
 	cursor: var(--vo-cursor-default, default);
 }
 .vo-panel-item-row[aria-selected='true'] {
-	background: #3874b8;
-	color: #fff;
+	background: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #3874b8));
+	color: var(--vgtk-color-theme_selected_fg_color, var(--gtk-selected-fg, #fff));
 }
 .vo-panel-item-row[aria-selected='true'] small {
-	color: #e4eefa;
+	color: var(--vgtk-color-theme_selected_fg_color, var(--gtk-selected-fg, #e4eefa));
+	opacity: 0.85;
 }
 .vo-panel-item-row[aria-disabled='true'] {
 	opacity: 0.5;
 }
 .vo-panel-item-heading {
 	font-weight: 700;
-	background: #f1f1f1;
+	background: var(--vgtk-color-theme_bg_color, var(--gtk-bg, #f1f1f1));
 }
 .vo-panel-item-text {
 	display: flex;
@@ -156,12 +160,12 @@
 }
 .vo-panel-item-text small {
 	overflow: hidden;
-	color: #666;
+	color: var(--vgtk-color-insensitive_fg_color, var(--gtk-insensitive-fg, #666));
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
 .vo-panel-action-separator {
-	color: #888;
+	color: var(--vgtk-color-insensitive_fg_color, var(--gtk-insensitive-fg, #888));
 	font-style: italic;
 }
 .vo-panel-item-toolbar {

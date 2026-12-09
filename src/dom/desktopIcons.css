@@ -6,7 +6,7 @@
 	overflow-x: hidden;
 	overflow-y: auto;
 	color: white;
-	font-family: 'Open Sans', Arial, sans-serif;
+	font-family: var(--vgtk-font-family, var(--gtk-font-family, 'Open Sans', sans-serif));
 }
 
 #vibeos-root[data-xfce-panel-position='bottom'] .vo-desktop-icons {
@@ -32,8 +32,9 @@
 	gap: 5px;
 	pointer-events: auto;
 	text-align: center;
-	font-size: 12px;
+	font-size: var(--gtk-font-size, 12px);
 	line-height: 15px;
+	cursor: var(--vo-cursor-default, default);
 	text-shadow:
 		1px 1px 2px #111,
 		0 1px 2px #111;
@@ -91,10 +92,11 @@
 	width: 190px;
 	max-width: calc(100vw - 6px);
 	max-height: calc(100vh - 12px);
-	border: 1px solid #666;
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #666));
 	border-radius: 2px;
 	padding: 3px;
-	background: #f6f6f6;
+	background: var(--vgtk-color-menu_bg, var(--vgtk-color-theme_bg_color, var(--gtk-menu-bg, #f6f6f6)));
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #222));
 	box-shadow: 2px 3px 10px rgb(0 0 0 / 35%);
 	pointer-events: auto;
 	overflow: auto;
@@ -106,15 +108,16 @@
 	border: 0;
 	border-radius: 0;
 	background: transparent;
-	color: #222;
-	font-size: 12px;
+	color: inherit;
+	font-size: var(--gtk-font-size, 12px);
 	text-align: left;
+	cursor: var(--vo-cursor-default, default);
 }
 
 .vo-desktop-icon-menu button:hover,
 .vo-desktop-icon-menu button:focus-visible {
-	background: #3679c2;
-	color: white;
+	background: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #3679c2));
+	color: var(--vgtk-color-theme_selected_fg_color, var(--gtk-selected-fg, #fff));
 }
 
 .vo-desktop-icon-menu .vo-desktop-icon-danger:hover {
@@ -134,14 +137,15 @@
 
 .vo-desktop-icon-properties,
 .vo-desktop-icon-preview {
+	box-sizing: border-box;
 	width: min(500px, calc(100vw - 24px));
 	max-height: calc(100vh - 50px);
 	padding: 16px;
-	border: 1px solid #555;
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #555));
 	border-radius: 5px;
-	background: #eee;
+	background: var(--vgtk-color-theme_bg_color, var(--gtk-bg, #eee));
 	box-shadow: 0 5px 18px rgb(0 0 0 / 30%);
-	color: #222;
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #222));
 	text-shadow: none;
 	overflow: auto;
 }
@@ -160,8 +164,10 @@
 .vo-desktop-icon-preview pre {
 	max-height: 55vh;
 	padding: 9px;
-	background: white;
-	border: 1px solid #bbb;
+	background: var(--vgtk-color-theme_base_color, var(--gtk-base, #fff));
+	color: var(--vgtk-color-theme_text_color, var(--gtk-text, #222));
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #bbb));
+	font-family: var(--gtk-mono-font, 'Inconsolata', monospace);
 	white-space: pre-wrap;
 	word-break: break-word;
 	overflow: auto;

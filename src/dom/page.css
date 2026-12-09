@@ -13,7 +13,7 @@
 }
 
 :root {
-	font-family: 'Open Sans', Arial, sans-serif;
+	font-family: var(--vgtk-font-family, var(--gtk-font-family, 'Open Sans', sans-serif));
 	color-scheme: light;
 }
 

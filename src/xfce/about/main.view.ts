@@ -17,7 +17,6 @@ const xfce4AboutCss = `
 .xfce4-about {
 	background-color: var(--vgtk-color-theme_bg_color, var(--gtk-bg, #383c4a));
 	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3));
-	font-size: 13px;
 	box-sizing: border-box;
 }
 .xfce4-about .g-notebook {
@@ -110,8 +109,8 @@ const xfce4AboutCss = `
 .xfce4-about-license-dialog .g-textview,
 .xfce4-about-license-dialog .g-textview > .g-text {
 	background-color: var(--vgtk-color-theme_base_color, var(--gtk-base, #404552));
-	font-family: 'DejaVu Sans Mono', monospace;
-	font-size: 12px;
+	font-family: var(--vgtk-monospace, "Inconsolata", monospace);
+	font-size: 1em;
 	line-height: 1.45;
 }
 .xfce4-about-license-dialog .dialog-action-area {
@@ -179,13 +178,11 @@ const xfce4AboutCss = `
 .xfce4-about .xfce4-about-system-key {
 	color: var(--vgtk-color-insensitive_fg_color, #8b92a1);
 	text-align: right;
-	font-size: 13px;
 	white-space: nowrap;
 }
 .xfce4-about .xfce4-about-system-val {
 	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3));
 	text-align: left;
-	font-size: 13px;
 	word-break: break-word;
 }
 .xfce4-about .xfce4-about-actions {

@@ -6,6 +6,7 @@ import type { BootReplResult } from '@nightnetwork/dusk';
 import type { FSBackend } from '@nightnetwork/dusk';
 import type * as LunaSshDusk from '@nightnetwork/lunassh/dusk';
 import { registerGitCommand } from './git';
+import { registerNpmCommands } from './npmCli';
 import { registerProcessTools, setProcessStateSource } from './processTools';
 import { guardProcEnvironments } from './procSecurity';
 import { createGuestFsBackend, normalizePath } from './guestFs';
@@ -35,7 +36,7 @@ export const KERNEL_ENV: Record<string, string> = {
 	PWD: KERNEL_WORKSPACE,
 	USER: 'user',
 	HOSTNAME: 'vibeos',
-	PATH: DEFAULT_EXEC_PATH,
+	PATH: KERNEL_HOME + '/.npm-global/bin:/usr/local/bin:' + DEFAULT_EXEC_PATH,
 	TERM: 'xterm-256color',
 	SHELL: KERNEL_SHELL,
 	HISTFILE: KERNEL_HOME + '/.dsh_history',
@@ -866,6 +867,7 @@ const bootstrap = async (): Promise<VibeKernel> => {
 	});
 	runtimeManager(manager).setBinaryRuntime('ssh', 'wasm');
 	registerGitCommand(manager);
+	registerNpmCommands(manager, fs, vfs);
 	registerProcessTools(manager);
 	// No eager command module load, registry IPC, or filesystem changes when
 	// disabled (native-coreutils=0). Use the staged native program manifest

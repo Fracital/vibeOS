@@ -1176,9 +1176,58 @@ const createTerminalWindow = (
 		return false;
 	};
 	const keydown = (event: KeyboardEvent): void => {
+		const isFirefox = typeof navigator !== 'undefined' && navigator.userAgent.includes('Firefox');
+		if (
+			isFirefox &&
+			event.ctrlKey &&
+			event.shiftKey &&
+			!event.altKey &&
+			!event.metaKey &&
+			event.key.toLowerCase() === 'v' &&
+			!(event.target instanceof Element && event.target.closest('.vo-terminal-preferences'))
+		) {
+			const view = current();
+			if (view && !view.session.readOnly) {
+				const target = event.target as HTMLElement | null;
+				const inSearchOrInput = target instanceof HTMLInputElement || (target instanceof HTMLTextAreaElement && !target.classList.contains('xterm-helper-textarea'));
+				if (!inSearchOrInput) {
+					if (!(target instanceof HTMLTextAreaElement)) view.terminal.focus();
+					awaitingNativePaste = true;
+					if (pasteFallbackTimer !== undefined) clearTimeout(pasteFallbackTimer);
+					pasteFallbackTimer = window.setTimeout(() => {
+						pasteFallbackTimer = undefined;
+						if (!awaitingNativePaste) return;
+						awaitingNativePaste = false;
+						paste();
+					}, 50);
+					// Stop propagation so xterm.js does not emit ^V, but do not call
+					// preventDefault() so Firefox fires its native paste event.
+					event.stopPropagation();
+					return;
+				}
+			}
+		}
 		if (handleShortcut(event)) {
 			event.preventDefault();
 			event.stopPropagation();
+		}
+	};
+	let awaitingNativePaste = false;
+	let pasteFallbackTimer: number | undefined;
+	const onPaste = (event: ClipboardEvent): void => {
+		if (pasteFallbackTimer !== undefined) {
+			clearTimeout(pasteFallbackTimer);
+			pasteFallbackTimer = undefined;
+		}
+		awaitingNativePaste = false;
+		const target = event.target as HTMLElement | null;
+		if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target?.isContentEditable) return;
+		const view = current();
+		if (!view || view.session.readOnly) return;
+		const text = event.clipboardData?.getData('text/plain');
+		if (text !== undefined) {
+			event.preventDefault();
+			view.terminal.paste(text);
 		}
 	};
 	const dismissMenu = (event: Event): void => {
@@ -1280,6 +1329,7 @@ const createTerminalWindow = (
 			window.content.classList.add('vo-terminal-window-content');
 			persist();
 			terminalRoot.addEventListener('keydown', keydown, true);
+			terminalRoot.addEventListener('paste', onPaste, true);
 			document.addEventListener('pointerdown', dismissMenu, true);
 			document.addEventListener('mousedown', dismissMenu, true);
 			document.addEventListener('contextmenu', dismissMenu, true);
@@ -1297,7 +1347,12 @@ const createTerminalWindow = (
 					terminateSession(view.session);
 				}
 				order.length = 0;
+				if (pasteFallbackTimer !== undefined) {
+					clearTimeout(pasteFallbackTimer);
+					pasteFallbackTimer = undefined;
+				}
 				terminalRoot.removeEventListener('keydown', keydown, true);
+				terminalRoot.removeEventListener('paste', onPaste, true);
 				document.removeEventListener('pointerdown', dismissMenu, true);
 				document.removeEventListener('mousedown', dismissMenu, true);
 				document.removeEventListener('contextmenu', dismissMenu, true);

@@ -81,6 +81,8 @@
 }
 
 .vo-welcome-nav-item {
+	display: flex;
+	align-items: center;
 	min-height: 33px;
 	padding: 5px 8px;
 	border: 1px solid transparent;
@@ -88,6 +90,7 @@
 	color: #213c6f;
 	font: bold var(--gtk-font-size, 12px) var(--vgtk-font-family, var(--gtk-font-family, 'Open Sans', sans-serif));
 	text-align: left;
+	cursor: var(--vo-cursor-default, default);
 }
 
 .vo-welcome-nav-item:hover, .vo-welcome-nav-item.vo-welcome-selected {
@@ -116,7 +119,7 @@
 }
 
 .vo-welcome-tip {
-	color: #555;
+	color: var(--vgtk-color-insensitive_fg_color, var(--gtk-insensitive-fg, #555));
 }
 
 .vo-welcome-commits {
@@ -167,7 +170,7 @@
 	display: inline-flex;
 	align-items: center;
 	gap: 5px;
-	cursor: var(--vo-cursor-pointer, pointer);
+	cursor: var(--vo-cursor-default, default);
 }
 
 .vo-welcome-startup input {
@@ -181,6 +184,9 @@
 }
 
 .vo-welcome-button {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
 	min-height: 26px;
 	padding: 3px 10px;
 	border: 1px solid #7e858d;
@@ -190,6 +196,7 @@
 	font-family: var(--vgtk-font-family, var(--gtk-font-family, 'Open Sans', sans-serif));
 	font-size: var(--gtk-font-size, 12px);
 	white-space: nowrap;
+	cursor: var(--vo-cursor-default, default);
 }
 
 .vo-welcome-button:hover {
@@ -203,8 +210,8 @@
 .vo-app-welcome-setting {
 	margin-top: 13px;
 	padding-top: 11px;
-	border-top: 1px solid #929292;
-	font-size: 13px;
+	border-top: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #929292));
+	font-size: var(--gtk-font-size, 12px);
 }
 
 .vo-app-welcome-toggle {
@@ -212,8 +219,8 @@
 	align-items: center;
 	gap: 7px;
 	margin-bottom: 8px;
-	font-size: 13px;
-	cursor: var(--vo-cursor-pointer, pointer);
+	font-size: var(--gtk-font-size, 12px);
+	cursor: var(--vo-cursor-default, default);
 }
 
 .vo-app-welcome-toggle input {

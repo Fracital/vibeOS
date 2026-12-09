@@ -391,7 +391,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		let live=true,win:DesktopWindow|undefined;
 		const frame=document.createElement('div');
 		frame.className='g-window background';
-		applyThemeScope(frame,view.themeScope);
+		applyThemeScope(frame,dialog.getProperty<string|undefined>('theme-scope')||view.themeScope);
 		frame.append(dialog.element);
 		const release=()=>{
 			if(!live)return;live=false;children.delete(release);
@@ -407,7 +407,16 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 			Object.assign(frame.style,{position:'absolute',visibility:'hidden',left:'-100000px',top:'0'});
 			document.body.append(frame);
 			dialog.getActionArea().requisition();
-			const {width,height}=measureNaturalClient(dialog.element,Number(dialog.getProperty('default-width')),Number(dialog.getProperty('default-height')));
+			const measured=measureNaturalClient(dialog.element,Number(dialog.getProperty('default-width')),Number(dialog.getProperty('default-height')));
+			const display=getWmHost()?.display;
+			const active=display?.activeMonitor();
+			const monitor=display?.monitors().find(m=>m.id===active)??display?.monitors().find(m=>m.primary)??display?.monitors()[0];
+			// Clamp initial dialog client size to the usable workarea so dialogs
+			// never overlap the top panel or bottom dock.
+			const maxClientW=monitor?Math.max(200,monitor.workarea.width-16):Infinity;
+			const maxClientH=monitor?Math.max(160,monitor.workarea.height-40):Infinity;
+			const width=Math.min(measured.width,maxClientW);
+			const height=Math.min(measured.height,maxClientH);
 			frame.remove();
 			Object.assign(frame.style,{position:'',visibility:'',left:'',top:'',width:'100%',height:'100%'});
 			Object.assign(dialog.element.style,{width:'100%',height:'100%',boxSizing:'border-box'});
@@ -437,8 +446,6 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 			// _NET_WM_PID: a GTK dialog belongs to its process like the wasm
 			// program's dialogs do, so pid-keyed WM and taskmanager lookups see it
 			const ownerPid=view.window?.element.dataset.gtkPid??(view.pid!==undefined?String(view.pid):undefined);if(ownerPid)win.element.dataset.gtkPid=ownerPid;
-			const display=getWmHost()?.display;
-			const active=display?.activeMonitor();
 			const desktopParent=!view.window&&display?desktopParentAllocation(
 				view.root,view.desktopParents,display.monitors(),active,
 			):undefined;
@@ -559,11 +566,22 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 	};
 	let lastDefaultFontFaces='';
 	const extractFontFaces=(css:string)=>(css.match(/^@font-face\{[^}]*\}/gm)??[]).join('\n');
+	const syncRootFont=(snapshot:LiveThemeSnapshot)=>{
+		if(snapshot.fontSizePx){
+			document.documentElement.style.setProperty('--vgtk-font-size',snapshot.fontSizePx+'px');
+			document.documentElement.style.setProperty('--gtk-font-size',snapshot.fontSizePx+'px');
+		}
+		if(snapshot.fontFamilyCss){
+			document.documentElement.style.setProperty('--vgtk-font-family',snapshot.fontFamilyCss);
+			document.documentElement.style.setProperty('--gtk-font-family',snapshot.fontFamilyCss);
+		}
+	};
 	rpc.handle('theme.install',async(snapshot:LiveThemeSnapshot,scope=defaultThemeScope)=>{
 		if(dead)throw Error('Native shell is closed');
 		const generation=(themeGenerations.get(scope)??0)+1;themeGenerations.set(scope,generation);
 		const existing=themeStyles.get(scope);
 		if(existing&&!existing.dataset.vgtkThemeCached&&existing.textContent===snapshot.css){
+			if(scope===defaultThemeScope)syncRootFont(snapshot);
 			const text=await ensureText(snapshot);
 			if(dead)throw Error('Native shell is closed');
 			if(generation===themeGenerations.get(scope)&&snapshot.textFontOptions)text?.setScopeOptions(scope,snapshot.textFontOptions);
@@ -582,7 +600,10 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 			const [,text]=await Promise.all([fontsToLoad.length?Promise.all(fontsToLoad.map(font=>document.fonts.load(font))):Promise.resolve(),ensureText(snapshot)]);
 			if(dead)throw Error('Native shell is closed');
 			if(generation!==themeGenerations.get(scope)){next.remove();return;}
-			if(scope===defaultThemeScope)lastDefaultFontFaces=defaultFontFaces;
+			if(scope===defaultThemeScope){
+				lastDefaultFontFaces=defaultFontFaces;
+				syncRootFont(snapshot);
+			}
 			for(const font of fontsToLoad)loadedThemeFonts.add(font);
 			if(hadLiveDefault){iconLookupCache.clear();windowIdentityCache.clear();}
 			if(snapshot.textFontOptions)text?.setScopeOptions(scope,snapshot.textFontOptions);

@@ -509,6 +509,20 @@ export class TerminalWindow implements TerminalScreenWindow {
 	private keyPressEvent(e:KeyboardEvent):void{
 		if(e.defaultPrevented||e.isComposing)return;
 		this.handledKeys.add(e);
+		// On Firefox, let Ctrl+Shift+V run its native "Paste without formatting"
+		// action on the screen's hidden textarea so clipboardData is delivered
+		// synchronously without triggering Firefox's floating Paste permission popup.
+		const isFirefox=typeof navigator!=='undefined'&&navigator.userAgent.includes('Firefox');
+		if(isFirefox&&e.ctrlKey&&e.shiftKey&&!e.altKey&&!e.metaKey&&e.key.toLowerCase()==='v'){
+			const target=e.target as HTMLElement|null;
+			const inEditable=target instanceof HTMLInputElement||target instanceof HTMLTextAreaElement||Boolean(target?.isContentEditable);
+			if(!inEditable&&this.active&&matchingEntries(this.shared.accelMap,e).some(entry=>entry.callback==='terminal_window_action_paste')){
+				if(this.active.prepareNativePaste()){
+					e.stopPropagation();
+					return;
+				}
+			}
+		}
 		if(this.handleKey(e)){e.preventDefault();e.stopPropagation();}
 	}
 	// TerminalScreenWindow.activateKey: the VTE asks before it handles a key

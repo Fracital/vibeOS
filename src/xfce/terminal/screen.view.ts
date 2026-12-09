@@ -362,6 +362,9 @@ export class TerminalScreen extends GtkOverlay {
 	private readonly replyWaiters=new Map<number,(value:unknown)=>void>();
 	private readonly cleanup:(()=>void)[]=[];
 	private closed=false;
+	private pasteSink:HTMLTextAreaElement|null=null;
+	private pasteFallbackTimer?:ReturnType<typeof setTimeout>;
+	private awaitingNativePaste=false;
 	constructor(attr:ScreenOpen,columns:number,rows:number,host:TerminalScreenHost){
 		// terminal_screen_init
 		super({visible:true,hexpand:true,vexpand:true});
@@ -377,6 +380,7 @@ export class TerminalScreen extends GtkOverlay {
 		terminal.connect('resize-window',(_t,w,h)=>this.vteResizeWindow(w as number,h as number));
 		terminal.connect('paste-selection-request',()=>this.pastePrimary());
 		terminal.connect('paste-clipboard-request',()=>this.pasteClipboard());
+		terminal.connect('paste-text-request',(_t,text)=>{this.pasteText(text as string);return true;});
 		terminal.connect('bell',()=>this.urgentBell());
 		terminal.connect('preference-set',(_t,name,value)=>this.preferences.set(name as string,value as CloneValue));
 		terminal.connect('increase-font-size',(_t,d)=>{const win=this.toplevel;if(win)win.setZoomLevel(Math.max(TERMINAL_ZOOM_LEVEL_MINIMUM,Math.min(TERMINAL_ZOOM_LEVEL_MAXIMUM,win.getZoomLevel()+(d as number))));this.updateFont();});
@@ -978,6 +982,56 @@ export class TerminalScreen extends GtkOverlay {
 			await this.pasteUnsafeText(text,selection);
 		else this.terminal.pasteText(text);
 	}
+	pasteText(text:string):void{
+		if(!this.terminal.getInputEnabled())return;
+		if(this.bool('misc-show-unsafe-paste-dialog')&&terminalScreenIsTextUnsafe(text)&&!disablePasteDialogTemporarily&&!disablePasteDialogUntilRestart)
+			void this.pasteUnsafeText(text,'clipboard').catch(e=>console.error('Terminal screen:',e));
+		else this.terminal.pasteText(text);
+	}
+	// Firefox opens a floating "Paste" permission popup when navigator.clipboard.readText()
+	// is called from a keydown handler. Focusing a hidden textarea before letting Ctrl+Shift+V
+	// run its default action triggers Firefox's native "Paste without formatting" event with
+	// synchronous clipboardData and no permission prompt.
+	prepareNativePaste():boolean{
+		if(!this.terminal.getInputEnabled())return false;
+		let sink=this.pasteSink;
+		if(!sink){
+			sink=document.createElement('textarea');
+			sink.setAttribute('aria-hidden','true');
+			sink.tabIndex=-1;
+			Object.assign(sink.style,{position:'fixed',left:'-9999px',top:'0',width:'1px',height:'1px',opacity:'0',pointerEvents:'none',padding:'0',border:'0',margin:'0'});
+			sink.addEventListener('paste',e=>{
+				if(!this.awaitingNativePaste)return;
+				e.preventDefault();e.stopPropagation();
+				this.finishNativePaste(e.clipboardData?.getData('text/plain'));
+			});
+			sink.addEventListener('input',()=>{if(this.pasteSink)this.pasteSink.value='';});
+			this.element.append(sink);
+			this.pasteSink=sink;
+		}
+		if(this.pasteFallbackTimer!==undefined){clearTimeout(this.pasteFallbackTimer);this.pasteFallbackTimer=undefined;}
+		this.awaitingNativePaste=true;
+		sink.value='';
+		this.terminal.setSuppressFocusEvents(true);
+		sink.focus({preventScroll:true});
+		this.pasteFallbackTimer=setTimeout(()=>{
+			this.pasteFallbackTimer=undefined;
+			if(!this.awaitingNativePaste)return;
+			this.finishNativePaste(undefined,true);
+		},50);
+		return true;
+	}
+	private finishNativePaste(text:string|undefined,fallback=false):void{
+		this.awaitingNativePaste=false;
+		if(this.pasteFallbackTimer!==undefined){clearTimeout(this.pasteFallbackTimer);this.pasteFallbackTimer=undefined;}
+		if(this.pasteSink)this.pasteSink.value='';
+		if(!this.closed){
+			this.terminal.canvas.focus({preventScroll:true});
+			this.terminal.setSuppressFocusEvents(false);
+			if(fallback)this.pasteClipboard();
+			else if(text!==undefined)this.pasteText(text);
+		}
+	}
 	// terminal_screen_paste_clipboard
 	pasteClipboard():void{this.pasteFrom('clipboard').catch(e=>console.error('Terminal screen:',e));}
 	// terminal_screen_paste_primary
@@ -1122,6 +1176,8 @@ export class TerminalScreen extends GtkOverlay {
 		if(!this.closed){this.closed=true;this.host.send('screen-close',{screenId:this.screenId});}
 		if(this.activityTimeoutId!==undefined)clearTimeout(this.activityTimeoutId);
 		if(this.contentsChangedId!==undefined)clearTimeout(this.contentsChangedId);
+		if(this.pasteFallbackTimer!==undefined)clearTimeout(this.pasteFallbackTimer);
+		this.pasteSink?.remove();this.pasteSink=null;
 		for(const c of this.cleanup.splice(0))c();
 		for(const resolve of this.replyWaiters.values())resolve(undefined);
 		this.replyWaiters.clear();

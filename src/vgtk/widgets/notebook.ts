@@ -544,7 +544,7 @@ export class GtkNotebook extends GtkContainer {
 	// current one, between the backward and forward steppers
 	private updateArrows():void{
 		const visible=this.records.filter(r=>this.visible(r.child));
-		for(const r of this.records)if(r.element.style.display==='none')r.element.style.display='';
+		for(const r of this.records)if(r.element.style.display==='none')r.element.style.display='flex';
 		if(!this.getScrollable()||!this.getProperty('show-tabs')||!this.tabStrip.isConnected){this.setArrows(false);return;}
 		const horizontal=this.horizontal(),size=(e:Element)=>{const r=e.getBoundingClientRect();return horizontal?r.width:r.height;};
 		const sizes=visible.map(r=>size(r.element)),total=sizes.reduce((a,b)=>a+b,0);
@@ -576,7 +576,7 @@ export class GtkNotebook extends GtkContainer {
 		// update_arrow_nodes: "arrow.down" before the tabs, "arrow.up" after
 		const make=(cls:string,step:number)=>{
 			const a=this.element.ownerDocument.createElement('span');
-			a.className='g-arrow '+cls;a.setAttribute('role','button');
+			a.className='g-arrow vgtk-sort-arrow '+cls;a.setAttribute('role','button');
 			Object.assign(a.style,{display:'block',flex:'0 0 auto',width:'16px',height:'16px',alignSelf:'center'});
 			a.addEventListener('pointerdown',event=>this.arrowPress(event,step),{signal:this.listeners.signal});
 			for(const type of ['pointerup','pointercancel','pointerleave'])a.addEventListener(type,()=>this.stopScrolling(),{signal:this.listeners.signal});
@@ -662,7 +662,7 @@ export class GtkNotebook extends GtkContainer {
 		}
 		const selected=this.selected===child?(this.destroying?undefined:this.nextVisible(index)):this.selected;
 		child.disconnect(record.visibleSignal);
-		child.element.style.removeProperty('grid-area');child.element.style.removeProperty('visibility');
+		child.element.style.removeProperty('grid-area');child.element.style.removeProperty('visibility');child.element.style.removeProperty('opacity');child.element.style.removeProperty('pointer-events');child.element.style.removeProperty('z-index');
 		child.element.toggleAttribute('inert',!child.getProperty('sensitive'));child.element.removeAttribute('aria-hidden');
 		record.label.parent=undefined;record.label.element.remove();record.element.remove();
 		super.remove(child);

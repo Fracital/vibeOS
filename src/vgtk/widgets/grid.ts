@@ -20,6 +20,8 @@ export function compactGridAxis(spans:readonly {start:number;span:number}[]):num
 }
 export class GtkGrid extends GtkContainer {
 	private readonly attachments=new Map<GtkWidget,GridAttachment>();
+	private managedCols='';
+	private managedRows='';
 	getAttachment(child:GtkWidget):GridAttachment|undefined{
 		const attachment=this.attachments.get(child);return attachment&&{...attachment};
 	}
@@ -55,48 +57,56 @@ export class GtkGrid extends GtkContainer {
 		// comboboxes and long labels shrink inside narrow dialogs instead of
 		// blowing out past the right edge.
 		const colHomogeneous=this.getProperty<boolean>('column-homogeneous');
-		if(colHomogeneous&&colCount>0){
-			const template='repeat('+colCount+', minmax(0, 1fr))';
-			if(this.element.style.gridTemplateColumns!==template)this.element.style.gridTemplateColumns=template;
-		}else if(colCount>0){
-			const expand=new Array<boolean>(colCount).fill(false);
-			for(let i=0;i<visible.length;i++){
-				const [child,a]=visible[i];
-				if(a.width===1&&child.computeExpand('horizontal'))expand[columns[i]]=true;
-			}
-			for(let i=0;i<visible.length;i++){
-				const [child,a]=visible[i];
-				if(a.width>1&&child.computeExpand('horizontal')){
-					const start=columns[i],end=start+a.width;
-					if(!expand.slice(start,end).some(Boolean))for(let c=start;c<end;c++)expand[c]=true;
+		const customCols=this.element.style.gridTemplateColumns!==''&&this.element.style.gridTemplateColumns!==this.managedCols;
+		if(!customCols){
+			if(colHomogeneous&&colCount>0){
+				const template='repeat('+colCount+', minmax(0, 1fr))';
+				if(this.element.style.gridTemplateColumns!==template)this.element.style.gridTemplateColumns=template;
+			}else if(colCount>0){
+				const expand=new Array<boolean>(colCount).fill(false);
+				for(let i=0;i<visible.length;i++){
+					const [child,a]=visible[i];
+					if(a.width===1&&child.computeExpand('horizontal'))expand[columns[i]]=true;
 				}
+				for(let i=0;i<visible.length;i++){
+					const [child,a]=visible[i];
+					if(a.width>1&&child.computeExpand('horizontal')){
+						const start=columns[i],end=start+a.width;
+						if(!expand.slice(start,end).some(Boolean))for(let c=start;c<end;c++)expand[c]=true;
+					}
+				}
+				const template=expand.some(Boolean)?expand.map(e=>e?'minmax(0, 1fr)':'auto').join(' '):'';
+				if(this.element.style.gridTemplateColumns!==template)this.element.style.gridTemplateColumns=template;
+			}else if(this.element.style.gridTemplateColumns){
+				this.element.style.gridTemplateColumns='';
 			}
-			const template=expand.some(Boolean)?expand.map(e=>e?'minmax(0, 1fr)':'auto').join(' '):'';
-			if(this.element.style.gridTemplateColumns!==template)this.element.style.gridTemplateColumns=template;
-		}else if(this.element.style.gridTemplateColumns){
-			this.element.style.gridTemplateColumns='';
+			this.managedCols=this.element.style.gridTemplateColumns;
 		}
 		const rowHomogeneous=this.getProperty<boolean>('row-homogeneous');
-		if(rowHomogeneous&&rowCount>0){
-			const template='repeat('+rowCount+', minmax(0, 1fr))';
-			if(this.element.style.gridTemplateRows!==template)this.element.style.gridTemplateRows=template;
-		}else if(rowCount>0){
-			const expand=new Array<boolean>(rowCount).fill(false);
-			for(let i=0;i<visible.length;i++){
-				const [child,a]=visible[i];
-				if(a.height===1&&child.computeExpand('vertical'))expand[rows[i]]=true;
-			}
-			for(let i=0;i<visible.length;i++){
-				const [child,a]=visible[i];
-				if(a.height>1&&child.computeExpand('vertical')){
-					const start=rows[i],end=start+a.height;
-					if(!expand.slice(start,end).some(Boolean))for(let r=start;r<end;r++)expand[r]=true;
+		const customRows=this.element.style.gridTemplateRows!==''&&this.element.style.gridTemplateRows!==this.managedRows;
+		if(!customRows){
+			if(rowHomogeneous&&rowCount>0){
+				const template='repeat('+rowCount+', minmax(0, 1fr))';
+				if(this.element.style.gridTemplateRows!==template)this.element.style.gridTemplateRows=template;
+			}else if(rowCount>0){
+				const expand=new Array<boolean>(rowCount).fill(false);
+				for(let i=0;i<visible.length;i++){
+					const [child,a]=visible[i];
+					if(a.height===1&&child.computeExpand('vertical'))expand[rows[i]]=true;
 				}
+				for(let i=0;i<visible.length;i++){
+					const [child,a]=visible[i];
+					if(a.height>1&&child.computeExpand('vertical')){
+						const start=rows[i],end=start+a.height;
+						if(!expand.slice(start,end).some(Boolean))for(let r=start;r<end;r++)expand[r]=true;
+					}
+				}
+				const template=expand.some(Boolean)?expand.map(e=>e?'minmax(0, 1fr)':'auto').join(' '):'';
+				if(this.element.style.gridTemplateRows!==template)this.element.style.gridTemplateRows=template;
+			}else if(this.element.style.gridTemplateRows){
+				this.element.style.gridTemplateRows='';
 			}
-			const template=expand.some(Boolean)?expand.map(e=>e?'minmax(0, 1fr)':'auto').join(' '):'';
-			if(this.element.style.gridTemplateRows!==template)this.element.style.gridTemplateRows=template;
-		}else if(this.element.style.gridTemplateRows){
-			this.element.style.gridTemplateRows='';
+			this.managedRows=this.element.style.gridTemplateRows;
 		}
 	}
 	override queueResize():void{

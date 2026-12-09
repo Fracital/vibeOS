@@ -13,6 +13,7 @@ import {
 	GtkColorButton, GtkRevealer, GtkInfoBar, GtkImage, GtkSeparator, GtkScrolledWindow, GtkMenu, GtkMenuItem, GtkAdjustment,
 	GtkMessageDialog, GtkEntry, type GdkRGBA, type GtkWidget, type MonitorInfo, type TreePath, type TreeRowDragData,
 } from '../../vgtk/index.ts';
+import { defaultThemeScope } from '../../vgtk/theme/scope.ts';
 import type { ConfiguredPanel, PanelConfiguration, PanelConfigValue } from './panel-application.ts';
 import {
 	PanelPreferencesDialog, XfceItemListView, panelPreferencesDialogShow, panelPreferencesDialogShowFromId,
@@ -453,8 +454,9 @@ export class PreferencesGlade implements PreferencesBuilder {
 		const dialog = set('dialog', new GtkDialog({
 			title: 'Panel Preferences',
 			'icon-name': 'org.xfce.panel',
-			'default-width': 380,
+			'default-width': 430,
 			'default-height': 480,
+			'theme-scope': defaultThemeScope,
 			visible: true,
 		}) as GtkDialog & PrefsDialogWindow);
 		this.dialog = dialog;
@@ -540,7 +542,7 @@ export class PreferencesGlade implements PreferencesBuilder {
 		check('span-monitors', 'Span mo_nitors', 3);
 		check('position-locked', '_Lock panel', 4);
 		const autohideBox = new GtkBox({ orientation: 'horizontal', spacing: 12, 'margin-start': 12, visible: true });
-		autohideBox.packStart(new GtkLabel({ label: 'Automatically hide the panel:', xalign: 0, hexpand: true, visible: true }), true, true);
+		autohideBox.packStart(new GtkLabel({ label: 'Automatically hide the panel:', xalign: 0, hexpand: true, ellipsize: 'end', visible: true }), true, true);
 		autohideBox.packStart(combo('autohide-behavior', ['Never', 'Intelligently', 'Always']), false, true);
 		general.attach(autohideBox, 0, 5, 2, 1);
 		check('enable-struts', '_Reserve space on screen edges for the panel', 6);
@@ -569,6 +571,7 @@ export class PreferencesGlade implements PreferencesBuilder {
 
 		// Appearance tab
 		const vbox7 = new GtkBox({ orientation: 'vertical', spacing: 18, 'border-width': 12, visible: true });
+		Object.assign(vbox7.element.style, { minWidth: '0', minHeight: '0', overflowY: 'auto', overflowX: 'hidden' });
 		const generalGrid = new GtkGrid({ 'row-spacing': 6, 'column-spacing': 12, visible: true });
 		generalGrid.attach(header('General'), 0, 0, 2, 1);
 		generalGrid.attach(label('Dark mode', { hexpand: true }), 0, 1);
@@ -621,7 +624,7 @@ export class PreferencesGlade implements PreferencesBuilder {
 
 		// Items tab
 		const hbox4 = new GtkBox({ orientation: 'horizontal', spacing: 6, 'border-width': 12, hexpand: true, vexpand: true, visible: true });
-		this.items = new ItemListWidget(iconUrl, themeScope);
+		this.items = new ItemListWidget(iconUrl, defaultThemeScope);
 		this.items.setProperty('hexpand', true);
 		this.items.setProperty('vexpand', true);
 		hbox4.packStart(this.items, true, true);
@@ -919,6 +922,9 @@ export class PanelDialogsHost {
 	}
 	private present(dialog: GtkDialog): void {
 		if (!this.options.mountTransient) { dialog.destroy(); return; }
+		// Panel settings dialogs follow the active system GTK theme rather than
+		// inheriting the panel process's dark-mode override.
+		if (dialog.getProperty('theme-scope') === undefined) dialog.setProperty('theme-scope', defaultThemeScope);
 		const unmount = this.options.mountTransient(dialog);
 		this.dialogs.add(dialog);
 		dialog.connect('destroy', () => { this.dialogs.delete(dialog); unmount(); });

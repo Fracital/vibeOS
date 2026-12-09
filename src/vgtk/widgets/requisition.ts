@@ -126,10 +126,24 @@ export function measureNaturalClient(element:HTMLElement,width=-1,height=-1):{wi
 		clone.style.boxSizing='border-box';clone.style.width=clientWidth+'px';
 		prepareRequisitionClone(clone,'height');
 		measureHomogeneousBoxes(clone,'height');
-		clone.style.height='min-content';
-		const minimumHeight=Math.ceil(clone.getBoundingClientRect().height);
 		clone.style.height='max-content';
 		const naturalHeight=Math.ceil(clone.getBoundingClientRect().height);
+		let minimumHeight=naturalHeight;
+		if(height>0){
+			// Scrollable containers (GtkScrolledWindow, dialog content areas with
+			// overflow:auto, or scrollable tab pages) can scroll inside an explicit
+			// default-height instead of inflating minimumHeight to the full content height.
+			const scrollable=[clone,...clone.querySelectorAll<HTMLElement>('.g-scrolledwindow, .dialog-content-area, [style*="overflow"]')];
+			for(const node of scrollable){
+				const cs=getComputedStyle(node);
+				if(cs.overflowY==='auto'||cs.overflowY==='scroll'||node.classList.contains('g-scrolledwindow')){
+					node.style.height='0px';
+					node.style.flexBasis='0px';
+				}
+			}
+			clone.style.height='min-content';
+			minimumHeight=Math.ceil(clone.getBoundingClientRect().height);
+		}
 		return {width:clientWidth,height:height>0?Math.max(height,minimumHeight):Math.max(1,naturalHeight)};
 	}finally{clone.remove();}
 }

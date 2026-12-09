@@ -1,6 +1,7 @@
 .vo-app-catalog {
 	padding: 18px 20px 22px;
-	background: #d0d0d0;
+	background: var(--vgtk-color-theme_bg_color, var(--gtk-bg, #d0d0d0));
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #222));
 }
 
 .vo-app-catalog-header h2 {
@@ -11,8 +12,8 @@
 
 .vo-app-catalog-header p {
 	margin: 0 0 15px;
-	color: #3a3a3a;
-	font-size: 13px;
+	color: var(--vgtk-color-insensitive_fg_color, var(--gtk-insensitive-fg, #3a3a3a));
+	font-size: var(--gtk-font-size, 12px);
 	line-height: 1.5;
 }
 
@@ -22,9 +23,9 @@
 	flex-wrap: wrap;
 	gap: 8px;
 	padding: 12px;
-	border: 1px solid #a2a2a2;
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #a2a2a2));
 	border-radius: 5px;
-	background: #e8e8e8;
+	background: var(--vgtk-color-theme_bg_color, var(--gtk-bg, #e8e8e8));
 }
 
 .vo-app-catalog-field {
@@ -33,8 +34,8 @@
 	flex-direction: column;
 	gap: 5px;
 	min-width: 130px;
-	color: #222;
-	font-size: 13px;
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #222));
+	font-size: var(--gtk-font-size, 12px);
 }
 
 .vo-app-catalog-field .vo-app-input {
@@ -47,11 +48,13 @@
 }
 
 .vo-app-catalog-kind select {
+	box-sizing: border-box;
 	width: 100%;
 	height: 29px;
 	padding: 3px 5px;
-	border: 1px solid #888;
-	background: white;
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-entry-border, #888));
+	background: var(--vgtk-color-theme_base_color, var(--gtk-entry-bg, #fff));
+	color: var(--vgtk-color-theme_text_color, var(--gtk-text, #222));
 }
 
 .vo-app-catalog-install > .vo-app-button {
@@ -67,7 +70,7 @@
 .vo-app-catalog-status {
 	min-height: 22px;
 	margin: 9px 0;
-	font-size: 13px;
+	font-size: var(--gtk-font-size, 12px);
 	line-height: 20px;
 }
 
@@ -79,10 +82,10 @@
 
 .vo-app-catalog-empty {
 	padding: 18px;
-	border: 1px solid #aaa;
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #aaa));
 	border-radius: 4px;
-	background: #e8e8e8;
-	color: #444;
+	background: var(--vgtk-color-theme_bg_color, var(--gtk-bg, #e8e8e8));
+	color: var(--vgtk-color-insensitive_fg_color, var(--gtk-insensitive-fg, #444));
 	line-height: 1.5;
 }
 
@@ -92,9 +95,10 @@
 	align-items: start;
 	gap: 12px;
 	padding: 12px;
-	border: 1px solid #a6a6a6;
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #a6a6a6));
 	border-radius: 5px;
-	background: #f6f6f6;
+	background: var(--vgtk-color-theme_base_color, var(--gtk-base, #f6f6f6));
+	color: var(--vgtk-color-theme_text_color, var(--gtk-text, inherit));
 }
 
 .vo-app-catalog-icon {
@@ -118,10 +122,10 @@
 .vo-app-catalog-type {
 	display: inline-block;
 	padding: 1px 6px;
-	border: 1px solid #aaa;
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #aaa));
 	border-radius: 3px;
-	background: #e5e5e5;
-	color: #333;
+	background: var(--vgtk-color-theme_bg_color, var(--gtk-bg, #e5e5e5));
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #333));
 	font-size: 11px;
 	white-space: nowrap;
 }
@@ -130,21 +134,21 @@
 	max-width: 100%;
 	margin-top: 5px;
 	overflow: hidden;
-	color: #555;
-	font-size: 12px;
+	color: var(--vgtk-color-insensitive_fg_color, var(--gtk-insensitive-fg, #555));
+	font-size: var(--gtk-font-size, 12px);
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
 
 .vo-app-catalog-details p {
 	margin: 7px 0 0;
-	color: #353535;
-	font-size: 13px;
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #353535));
+	font-size: var(--gtk-font-size, 12px);
 	line-height: 1.45;
 }
 
 .vo-app-catalog-details p.vo-app-catalog-manifest {
-	color: #777;
+	color: var(--vgtk-color-insensitive_fg_color, var(--gtk-insensitive-fg, #777));
 	font-size: 11px;
 }
 

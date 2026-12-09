@@ -30,7 +30,9 @@
 	border-radius: 3px 3px 0 0;
 	background: transparent;
 	color: #fff;
-	font: 12px 'Open Sans', sans-serif;
+	font-family: var(--vgtk-font-family, var(--gtk-font-family, 'Open Sans', sans-serif));
+	font-size: var(--gtk-font-size, 12px);
+	cursor: var(--vo-cursor-default, default);
 	touch-action: pan-x;
 }
 
@@ -126,7 +128,8 @@
 	background: var(--vgtk-color-menu_bg, var(--vgtk-color-theme_bg_color, var(--gtk-menu-bg, #383c4a)));
 	box-shadow: 0 4px 16px rgb(0 0 0 / 32%);
 	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3));
-	font: 12px 'Open Sans', sans-serif;
+	font-family: var(--vgtk-font-family, var(--gtk-font-family, 'Open Sans', sans-serif));
+	font-size: var(--gtk-font-size, 12px);
 	user-select: none;
 }
 
@@ -136,7 +139,7 @@
 
 .vo-docklike-popup-heading {
 	padding: 3px 6px 5px;
-	border-bottom: 1px solid #a1b0c1;
+	border-bottom: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #a1b0c1));
 	font-weight: 700;
 	white-space: nowrap;
 	text-overflow: ellipsis;
@@ -158,8 +161,9 @@
 	border-radius: 2px;
 	background: transparent;
 	color: inherit;
-	font-size: 12px;
+	font-size: var(--gtk-font-size, 12px);
 	text-align: left;
+	cursor: var(--vo-cursor-default, default);
 }
 
 .vo-docklike-window-item {
@@ -187,7 +191,7 @@
 }
 
 .vo-docklike-window-item.vo-minimized {
-	color: #667382;
+	color: var(--vgtk-color-insensitive_fg_color, var(--gtk-insensitive-fg, #667382));
 }
 
 .vo-docklike-window-item.vo-selected {
@@ -196,8 +200,12 @@
 }
 
 .vo-docklike-window-close {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
 	flex: 0 0 25px;
 	font-size: 18px;
+	line-height: 1;
 	text-align: center;
 }
 
@@ -209,18 +217,20 @@
 }
 
 .vo-docklike-menu-action {
-	display: block;
+	display: flex;
+	align-items: center;
+	box-sizing: border-box;
 	width: 100%;
 	min-height: 28px;
 	padding: 5px 10px;
 }
 
 .vo-docklike-menu-action:disabled {
-	color: #89919d;
+	color: var(--vgtk-color-insensitive_fg_color, var(--gtk-insensitive-fg, #89919d));
 	cursor: var(--vo-cursor-default, default);
 }
 
 .vo-docklike-menu-action:disabled:hover {
 	background: transparent;
-	color: #89919d;
+	color: var(--vgtk-color-insensitive_fg_color, var(--gtk-insensitive-fg, #89919d));
 }

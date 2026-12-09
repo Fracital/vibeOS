@@ -16,7 +16,6 @@ const editorCss = `
 .xfce-die-dialog {
 	background-color: var(--vgtk-color-theme_bg_color, var(--gtk-bg, #383c4a));
 	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3));
-	font-size: 13px;
 	box-sizing: border-box;
 	height: 100%;
 	padding: 0;
@@ -61,7 +60,7 @@ const editorCss = `
 .xfce-die-dialog .xfce-die-error {
 	padding: 4px 12px;
 	color: #f48771;
-	font-size: 12px;
+	font-size: 0.92em;
 }
 .xfce-die-dialog .xfce-die-actions:not([hidden]) {
 	padding: 6px 12px 10px 12px;

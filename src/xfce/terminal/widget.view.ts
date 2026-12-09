@@ -338,6 +338,8 @@ export class VteTerminalWidget extends GtkDrawingArea implements GtkScrollable {
 	private pendingFeedBytes=0;
 	private feedRaf=0;
 	private inDrawFlush=false;
+	private suppressFocusEvents=false;
+	setSuppressFocusEvents(suppress:boolean):void{this.suppressFocusEvents=suppress;}
 	private flushPendingFeed():void{
 		if(this.feedRaf){cancelAnimationFrame(this.feedRaf);this.feedRaf=0;}
 		if(this.pendingFeedBytes===0)return;
@@ -542,9 +544,9 @@ export class VteTerminalWidget extends GtkDrawingArea implements GtkScrollable {
 			if(this.keyPressEvent(e)){e.preventDefault();e.stopPropagation();this.drawing?.queueDraw();}
 		},{signal});
 		canvas.addEventListener('compositionend',e=>{this.keyboard.commitText(e.data);},{signal});
-		canvas.addEventListener('paste',e=>{const text=e.clipboardData?.getData('text/plain');if(text!==undefined){e.preventDefault();this.keyboard.pasteText(text);}},{signal});
-		canvas.addEventListener('focus',()=>{this.keyboard.focus(true);this.cursorBlinkState=true;this.drawing?.queueDraw();this.emit('focus-in-event');},{signal});
-		canvas.addEventListener('blur',()=>{this.keyboard.focus(false);this.drawing?.queueDraw();this.emit('focus-out-event');},{signal});
+		canvas.addEventListener('paste',e=>{const text=e.clipboardData?.getData('text/plain');if(text!==undefined){e.preventDefault();if(this.emit('paste-text-request',text)!==true)this.keyboard.pasteText(text);}},{signal});
+		canvas.addEventListener('focus',()=>{if(this.suppressFocusEvents)return;this.keyboard.focus(true);this.cursorBlinkState=true;this.drawing?.queueDraw();this.emit('focus-in-event');},{signal});
+		canvas.addEventListener('blur',()=>{if(this.suppressFocusEvents)return;this.keyboard.focus(false);this.drawing?.queueDraw();this.emit('focus-out-event');},{signal});
 		canvas.addEventListener('contextmenu',e=>e.preventDefault(),{signal});
 		// gdkevents.c _gdk_event_button_generate: a press of the same button
 		// within gtk-double-click-time ms and gtk-double-click-distance px of

@@ -29,6 +29,7 @@
 	font-size: var(--gtk-font-size, 12px);
 	line-height: 1.3;
 	text-align: left;
+	cursor: var(--vo-cursor-default, default);
 }
 .vo-panel-popup-item:hover:not(:disabled),
 .vo-panel-popup-item:focus-visible:not(:disabled),
@@ -83,6 +84,9 @@
 	white-space: nowrap;
 }
 .vo-panel-popup-arrow {
+	display: inline-flex;
+	align-items: center;
 	margin-left: 12px;
 	font-size: 10px;
+	line-height: 1;
 }

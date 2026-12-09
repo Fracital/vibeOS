@@ -12,8 +12,8 @@
 	min-height: 0;
 	overflow: hidden;
 	background: #fff;
-	font-family: 'Open Sans', Arial, sans-serif;
-	font-size: 12px;
+	font-family: var(--vgtk-font-family, var(--gtk-font-family, 'Open Sans', sans-serif));
+	font-size: var(--gtk-font-size, 12px);
 	color: var(--browser-text);
 }
 
@@ -30,9 +30,10 @@
 	box-sizing: border-box;
 	width: 192px;
 	padding: 4px 0;
-	border: 1px solid #a9b4bd;
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #a9b4bd));
 	border-radius: 3px;
-	background: #f7f9fb;
+	background: var(--vgtk-color-menu_bg, var(--vgtk-color-theme_bg_color, var(--gtk-menu-bg, #f7f9fb)));
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #293b4c));
 	box-shadow: 0 4px 14px rgb(22 40 62 / 28%);
 }
 
@@ -41,31 +42,33 @@
 }
 
 .vibe-browser-tab-menu button {
-	display: block;
+	display: flex;
+	align-items: center;
 	width: 100%;
 	min-height: 26px;
 	padding: 4px 22px;
 	border: 0;
 	background: transparent;
-	color: #293b4c;
-	font: 12px 'Open Sans', Arial, sans-serif;
+	color: inherit;
+	font: inherit;
 	text-align: left;
 	cursor: var(--vo-cursor-default, default);
 }
 
 .vibe-browser-tab-menu button:hover:not(:disabled),
 .vibe-browser-tab-menu button:focus-visible:not(:disabled) {
-	background: #cde2f4;
+	background: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #cde2f4));
+	color: var(--vgtk-color-theme_selected_fg_color, var(--gtk-selected-fg, inherit));
 }
 
 .vibe-browser-tab-menu button:disabled {
-	color: #9ba6b0;
+	color: var(--vgtk-color-insensitive_fg_color, var(--gtk-insensitive-fg, #9ba6b0));
 }
 
 .vibe-browser-tab-menu-separator {
 	height: 1px;
 	margin: 4px 0;
-	background: #d4dde5;
+	background: var(--vgtk-color-borders, var(--gtk-borders, #d4dde5));
 }
 
 .vibe-browser button img,
@@ -130,7 +133,7 @@
 	background: #225b9c;
 	box-shadow: 0 2px 6px rgb(10 37 73 / 22%);
 	color: white;
-	font: 12px/16px 'Open Sans', sans-serif;
+	font: 12px/16px var(--vgtk-font-family, var(--gtk-font-family, 'Open Sans', sans-serif));
 	white-space: nowrap;
 	pointer-events: none;
 }
@@ -210,7 +213,7 @@
 }
 
 .vibe-browser-tablist.chrome-tabs .chrome-tab .chrome-tab-title {
-	font: 12px/16px 'Open Sans', Arial, sans-serif;
+	font: 12px/16px var(--vgtk-font-family, var(--gtk-font-family, 'Open Sans', sans-serif));
 	color: #41566a;
 }
 
@@ -266,7 +269,7 @@
 	background: linear-gradient(#e1edf6, #b6cee2);
 	box-shadow: inset 0 1px rgb(255 255 255 / 55%), 0 1px 1px rgb(50 80 110 / 15%);
 	color: #355b7b;
-	font: bold 19px/20px Arial, sans-serif;
+	font: bold 19px/1 var(--vgtk-font-family, var(--gtk-font-family, 'Open Sans', sans-serif));
 	cursor: var(--vo-cursor-pointer, pointer);
 	transition: background-color 120ms ease, filter 120ms ease;
 }
@@ -383,7 +386,7 @@
 	border-radius: 3px 0 0 3px;
 	background: transparent;
 	box-shadow: none;
-	font: 12px 'Open Sans', Arial, sans-serif;
+	font: var(--gtk-font-size, 12px) var(--vgtk-font-family, var(--gtk-font-family, 'Open Sans', sans-serif));
 	color: #283c4f;
 	user-select: text;
 	-webkit-user-select: text;
@@ -443,7 +446,7 @@
 	border-radius: 3px;
 	background: transparent;
 	color: #78899a;
-	font: 18px/1 Arial, sans-serif;
+	font: 18px/1 var(--vgtk-font-family, var(--gtk-font-family, 'Open Sans', sans-serif));
 }
 
 .vibe-browser-menu-toggle {
@@ -456,7 +459,7 @@
 	border-radius: 4px;
 	background: transparent;
 	color: #657b8b;
-	font: 19px/1 Arial, sans-serif;
+	font: 19px/1 var(--vgtk-font-family, var(--gtk-font-family, 'Open Sans', sans-serif));
 }
 
 .vibe-browser-star:hover:not(:disabled),
@@ -481,12 +484,12 @@
 	width: 300px;
 	max-width: min(300px, calc(100vw - 28px));
 	padding: 12px 13px 11px;
-	border: 1px solid #9eb0c0;
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #9eb0c0));
 	border-radius: 4px;
-	background: #f9fbfd;
+	background: var(--vgtk-color-menu_bg, var(--vgtk-color-theme_bg_color, var(--gtk-menu-bg, #f9fbfd)));
 	box-shadow: 0 6px 18px rgb(18 40 66 / 26%);
 	box-sizing: border-box;
-	color: #27394a;
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #27394a));
 }
 
 .vibe-browser-install-popover[hidden] {
@@ -494,8 +497,8 @@
 }
 
 .vibe-browser-install-title {
-	font: 600 13px/1.25 'Open Sans', Arial, sans-serif;
-	color: #1f3346;
+	font: 600 var(--gtk-font-size, 12px)/1.25 var(--vgtk-font-family, var(--gtk-font-family, 'Open Sans', sans-serif));
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #1f3346));
 }
 
 .vibe-browser-install-body {
@@ -529,11 +532,11 @@
 	width: 100%;
 	height: 26px;
 	padding: 3px 7px;
-	border: 1px solid #aebbc7;
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-entry-border, #aebbc7));
 	border-radius: 3px;
-	background: #fff;
-	color: #223548;
-	font: 12px 'Open Sans', Arial, sans-serif;
+	background: var(--vgtk-color-theme_base_color, var(--gtk-entry-bg, #fff));
+	color: var(--vgtk-color-theme_text_color, var(--gtk-text, #223548));
+	font: var(--gtk-font-size, 12px) var(--vgtk-font-family, var(--gtk-font-family, 'Open Sans', sans-serif));
 	box-sizing: border-box;
 	user-select: text;
 	-webkit-user-select: text;
@@ -546,15 +549,15 @@
 }
 
 .vibe-browser-install-url {
-	font: 11px/1.3 'Open Sans', Arial, sans-serif;
-	color: #61778a;
+	font: 11px/1.3 var(--vgtk-font-family, var(--gtk-font-family, 'Open Sans', sans-serif));
+	color: var(--vgtk-color-insensitive_fg_color, var(--gtk-insensitive-fg, #61778a));
 	white-space: nowrap;
 	overflow: hidden;
 	text-overflow: ellipsis;
 }
 
 .vibe-browser-install-error {
-	font: 11px/1.35 'Open Sans', Arial, sans-serif;
+	font: 11px/1.35 var(--vgtk-font-family, var(--gtk-font-family, 'Open Sans', sans-serif));
 	color: #b43434;
 	overflow-wrap: anywhere;
 }
@@ -572,16 +575,20 @@
 
 .vibe-browser-install-cancel,
 .vibe-browser-install-confirm {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
 	height: 26px;
 	padding: 0 12px;
 	border-radius: 3px;
-	font: 12px/1 'Open Sans', Arial, sans-serif;
+	font: var(--gtk-font-size, 12px)/1 var(--vgtk-font-family, var(--gtk-font-family, 'Open Sans', sans-serif));
+	cursor: var(--vo-cursor-default, default);
 }
 
 .vibe-browser-install-cancel {
-	border: 1px solid #bcc8d3;
-	background: linear-gradient(#fff, #ebf0f5);
-	color: #34495c;
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-button-border, #bcc8d3));
+	background: var(--gtk-button-bg, linear-gradient(#fff, #ebf0f5));
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #34495c));
 }
 
 .vibe-browser-install-cancel:hover:not(:disabled) {
@@ -619,9 +626,10 @@
 	min-width: 215px;
 	max-width: 270px;
 	padding: 5px;
-	border: 1px solid #abb8c2;
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #abb8c2));
 	border-radius: 3px;
-	background: #f8fafc;
+	background: var(--vgtk-color-menu_bg, var(--vgtk-color-theme_bg_color, var(--gtk-menu-bg, #f8fafc)));
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #32475a));
 	box-shadow: 0 4px 11px rgb(20 45 70 / 24%);
 }
 
@@ -634,19 +642,21 @@
 	border: 0;
 	border-radius: 2px;
 	background: transparent;
-	color: #32475a;
-	font: 12px 'Open Sans', Arial, sans-serif;
+	color: inherit;
+	font: var(--gtk-font-size, 12px) var(--vgtk-font-family, var(--gtk-font-family, 'Open Sans', sans-serif));
 	text-align: left;
+	cursor: var(--vo-cursor-default, default);
 }
 
 .vibe-browser-menu button:hover:not(:disabled) {
-	background: #cce2f4;
+	background: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #cce2f4));
+	color: var(--vgtk-color-theme_selected_fg_color, var(--gtk-selected-fg, inherit));
 }
 
 .vibe-browser-installed-section {
 	margin-top: 4px;
 	padding-top: 5px;
-	border-top: 1px solid #d4dde5;
+	border-top: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #d4dde5));
 }
 
 .vibe-browser-installed-section[hidden] {
@@ -655,10 +665,10 @@
 
 .vibe-browser-menu-heading {
 	padding: 2px 9px 4px;
-	font: 600 10px/1.2 'Open Sans', Arial, sans-serif;
+	font: 600 10px/1.2 var(--vgtk-font-family, var(--gtk-font-family, 'Open Sans', sans-serif));
 	letter-spacing: .04em;
 	text-transform: uppercase;
-	color: #6a7f92;
+	color: var(--vgtk-color-insensitive_fg_color, var(--gtk-insensitive-fg, #6a7f92));
 }
 
 .vibe-browser-installed-list {
@@ -706,8 +716,8 @@
 	height: 22px;
 	padding: 0;
 	border-radius: 3px;
-	color: #6e8091;
-	font: 15px/1 Arial, sans-serif;
+	color: var(--vgtk-color-insensitive_fg_color, var(--gtk-insensitive-fg, #6e8091));
+	font: 15px/1 var(--vgtk-font-family, var(--gtk-font-family, 'Open Sans', sans-serif));
 	text-align: center;
 }
 
@@ -718,16 +728,16 @@
 
 .vibe-browser-installed-empty {
 	padding: 5px 9px;
-	font: 11px/1.3 'Open Sans', Arial, sans-serif;
-	color: #7c8d9d;
+	font: 11px/1.3 var(--vgtk-font-family, var(--gtk-font-family, 'Open Sans', sans-serif));
+	color: var(--vgtk-color-insensitive_fg_color, var(--gtk-insensitive-fg, #7c8d9d));
 }
 
 .vibe-browser-menu-status {
 	max-width: 240px;
 	padding: 6px 9px 4px;
-	border-top: 1px solid #d0d9e0;
+	border-top: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #d0d9e0));
 	font-size: 11px;
-	color: #516c81;
+	color: var(--vgtk-color-insensitive_fg_color, var(--gtk-insensitive-fg, #516c81));
 	overflow-wrap: anywhere;
 }
 
@@ -779,7 +789,7 @@
 	border-radius: 3px;
 	background: none;
 	color: #34485c;
-	font: 11px 'Open Sans', Arial, sans-serif;
+	font: 11px var(--vgtk-font-family, var(--gtk-font-family, 'Open Sans', sans-serif));
 	white-space: nowrap;
 	cursor: var(--vo-cursor-pointer, pointer);
 	transition: background-color 140ms ease, border-color 140ms ease, opacity 140ms ease;
@@ -955,13 +965,13 @@
 
 .vibe-browser-apps-header h1 {
 	margin: 0;
-	font: 400 22px/1.25 Arial, sans-serif;
+	font: 400 22px/1.25 var(--vgtk-font-family, var(--gtk-font-family, 'Open Sans', sans-serif));
 	color: #5c6773;
 }
 
 .vibe-browser-apps-header p {
 	margin: 0;
-	font: 12px/1.4 'Open Sans', Arial, sans-serif;
+	font: var(--gtk-font-size, 12px)/1.4 var(--vgtk-font-family, var(--gtk-font-family, 'Open Sans', sans-serif));
 	color: #8995a0;
 }
 
@@ -976,7 +986,7 @@
 	margin-top: auto;
 	padding: 12px 0 2px;
 	border-top: 1px solid #edf0f2;
-	font: 11px Arial, sans-serif;
+	font: 11px var(--vgtk-font-family, var(--gtk-font-family, 'Open Sans', sans-serif));
 	color: #949ca4;
 }
 
@@ -1016,7 +1026,7 @@
 	border-radius: 4px;
 	background: transparent;
 	color: #454e58;
-	font: 12px Arial, sans-serif;
+	font: var(--gtk-font-size, 12px) var(--vgtk-font-family, var(--gtk-font-family, 'Open Sans', sans-serif));
 	cursor: var(--vo-cursor-pointer, pointer);
 	transition: background-color 130ms ease, border-color 130ms ease, box-shadow 130ms ease;
 }
@@ -1050,7 +1060,7 @@
 
 .vibe-browser-app-empty {
 	grid-column: 1 / -1;
-	font-size: 13px;
+	font-size: var(--gtk-font-size, 12px);
 	color: #88929c;
 	justify-self: start;
 }
@@ -1063,7 +1073,7 @@
 	overflow: auto;
 	background: #fff;
 	color: #30343b;
-	font: 14px/1.5 'Open Sans', Arial, sans-serif;
+	font: 14px/1.5 var(--vgtk-font-family, var(--gtk-font-family, 'Open Sans', sans-serif));
 	overflow-wrap: anywhere;
 }
 

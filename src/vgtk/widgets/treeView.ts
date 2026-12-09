@@ -650,7 +650,7 @@ export class GtkTreeView extends GtkWidget {
 				else if(node.dataset.pangoMarkup!==undefined)paintPangoText(node,{markup:true,markupText:node.dataset.pangoMarkup,singleParagraph:!!r.singleParagraphMode,ellipsize:mode,widthChars:r.widthChars,xalign:r.xalign??0,yalign:r.yalign??0.5});
 			}
 			// gtk_cell_area_activate_cell: an insensitive renderer is never activated.
-			if(r.activatable&&sensitive){node.style.cursor='pointer';node.onclick=event=>{event.stopPropagation();column.emit('renderer-activated',r,model.getPath(iter));};}
+			if(r.activatable&&sensitive){node.style.cursor='default';node.onclick=event=>{event.stopPropagation();column.emit('renderer-activated',r,model.getPath(iter));};}
 			contents.append(node);
 		}
 	}

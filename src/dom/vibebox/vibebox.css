@@ -75,7 +75,7 @@
 }
 
 .vibebox-mono {
-	font-family: 'DejaVu Sans Mono', 'Liberation Mono', monospace;
+	font-family: var(--gtk-mono-font, 'Inconsolata', monospace);
 	font-size: 11px;
 }
 
@@ -151,7 +151,7 @@
 	font: inherit;
 	font-size: 11px;
 	line-height: 1.15;
-	cursor: pointer;
+	cursor: var(--vo-cursor-default, default);
 	appearance: none;
 }
 
@@ -168,7 +168,7 @@
 	background: transparent;
 	color: inherit;
 	font-size: 9px;
-	cursor: pointer;
+	cursor: var(--vo-cursor-default, default);
 	appearance: none;
 }
 
@@ -387,7 +387,7 @@
 	padding: 6px 8px;
 	background: var(--gtk-bg, #efefef);
 	border-bottom: 1px solid var(--gtk-borders, #b8b8b8);
-	cursor: pointer;
+	cursor: var(--vo-cursor-default, default);
 	user-select: none;
 	flex-shrink: 0;
 }
@@ -423,7 +423,7 @@
 	border-radius: 2px;
 	background: transparent;
 	color: inherit;
-	cursor: pointer;
+	cursor: var(--vo-cursor-default, default);
 	appearance: none;
 	flex-shrink: 0;
 }
@@ -464,7 +464,7 @@
 	font-weight: 700;
 	background: var(--gtk-bg, #efefef);
 	border-bottom: 1px solid var(--gtk-borders, #b8b8b8);
-	cursor: pointer;
+	cursor: var(--vo-cursor-default, default);
 }
 
 .vibebox-vm-row {
@@ -473,7 +473,7 @@
 	gap: 8px;
 	padding: 5px 9px;
 	border-bottom: 1px solid rgba(128, 128, 128, 0.14);
-	cursor: pointer;
+	cursor: var(--vo-cursor-default, default);
 }
 
 .vibebox-vm-row:hover {
@@ -577,7 +577,7 @@
 	background: var(--gtk-base, #ffffff);
 	border: 1px solid var(--gtk-borders, #b8b8b8);
 	border-radius: 2px;
-	cursor: pointer;
+	cursor: var(--vo-cursor-default, default);
 	color: inherit;
 	font: inherit;
 	text-align: left;
@@ -655,7 +655,7 @@
 	color: inherit;
 	font: inherit;
 	font-size: 11px;
-	cursor: pointer;
+	cursor: var(--vo-cursor-default, default);
 }
 
 .vibebox-mode-tab:hover {
@@ -715,7 +715,7 @@
 	color: inherit;
 	font: inherit;
 	font-weight: 700;
-	cursor: pointer;
+	cursor: var(--vo-cursor-default, default);
 	padding: 0;
 	text-align: left;
 }
@@ -726,12 +726,16 @@
 }
 
 .vibebox-card-toggle {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
 	border: 1px solid transparent;
 	border-radius: 2px;
 	background: transparent;
 	color: inherit;
-	cursor: pointer;
+	cursor: var(--vo-cursor-default, default);
 	font-size: 11px;
+	line-height: 1;
 	opacity: 0.78;
 	padding: 1px 5px;
 }
@@ -789,7 +793,7 @@
 	background: var(--gtk-base, #ffffff);
 	border: 1px solid var(--gtk-borders, #b8b8b8);
 	border-radius: 2px;
-	cursor: pointer;
+	cursor: var(--vo-cursor-default, default);
 }
 
 .vibebox-snap-item.vqt-selected {
@@ -810,15 +814,15 @@
 	z-index: 99999;
 	min-width: 175px;
 	padding: 2px;
-	background: var(--gtk-base, #ffffff);
-	color: var(--gtk-fg, #222222);
-	border: 1px solid var(--gtk-borders, #a0a0a0);
+	background: var(--vgtk-color-menu_bg, var(--vgtk-color-theme_bg_color, var(--gtk-menu-bg, #ffffff)));
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #222222));
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #a0a0a0));
 	border-radius: 2px;
 	box-shadow: 0 3px 10px rgba(0, 0, 0, 0.22);
 	display: flex;
 	flex-direction: column;
 	gap: 1px;
-	font-size: 12px;
+	font-size: var(--gtk-font-size, 12px);
 }
 
 .vibebox-ctx-item {
@@ -832,23 +836,23 @@
 	color: inherit;
 	font: inherit;
 	text-align: left;
-	cursor: pointer;
+	cursor: var(--vo-cursor-default, default);
 }
 
 .vibebox-ctx-item:hover:not(:disabled) {
-	background: var(--gtk-selected-bg, #3584e4);
-	color: #ffffff;
+	background: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #3584e4));
+	color: var(--vgtk-color-theme_selected_fg_color, var(--gtk-selected-fg, #ffffff));
 }
 
 .vibebox-ctx-item:disabled {
 	opacity: 0.42;
-	cursor: default;
+	cursor: var(--vo-cursor-default, default);
 }
 
 .vibebox-ctx-sep {
 	height: 1px;
 	margin: 2px 4px;
-	background: var(--gtk-borders, #c4c4c4);
+	background: var(--vgtk-color-borders, var(--gtk-borders, #c4c4c4));
 }
 
 .vibebox-table-card {
@@ -922,9 +926,9 @@
 	background: transparent;
 	color: inherit;
 	font: inherit;
-	font-size: 12px;
+	font-size: var(--gtk-font-size, 12px);
 	text-align: left;
-	cursor: pointer;
+	cursor: var(--vo-cursor-default, default);
 	width: 100%;
 	flex-shrink: 0;
 }
@@ -1011,7 +1015,7 @@
 	align-items: center;
 	gap: 6px;
 	padding: 4px 8px;
-	cursor: pointer;
+	cursor: var(--vo-cursor-default, default);
 	user-select: none;
 }
 
@@ -1049,7 +1053,7 @@
 	gap: 6px;
 	padding: 4px 8px 4px 18px;
 	border-radius: 0;
-	cursor: pointer;
+	cursor: var(--vo-cursor-default, default);
 	border: none;
 	background: transparent;
 	color: inherit;
@@ -1082,7 +1086,7 @@
 }
 
 .vibebox-details-box > summary {
-	cursor: pointer;
+	cursor: var(--vo-cursor-default, default);
 	font-weight: 600;
 	user-select: none;
 	padding: 2px 0;
@@ -1253,7 +1257,7 @@
 
 .vibebox-text-screen {
 	white-space: pre;
-	font: 14px/16px 'DejaVu Sans Mono', 'Liberation Mono', monospace;
+	font: 14px/16px var(--gtk-mono-font, 'Inconsolata', monospace);
 	color: #d8dee9;
 	background: #000000;
 }
@@ -1344,7 +1348,7 @@
 	max-height: 120px;
 	overflow-y: auto;
 	text-align: center;
-	font-family: 'DejaVu Sans Mono', 'Liberation Mono', monospace;
+	font-family: var(--gtk-mono-font, 'Inconsolata', monospace);
 	font-size: 11.5px;
 	line-height: 1.4;
 	color: #b9d7fa;
@@ -1359,7 +1363,7 @@
 	width: 100%;
 	border-top: 1px solid #223b61;
 	text-align: center;
-	font-family: 'DejaVu Sans Mono', 'Liberation Mono', monospace;
+	font-family: var(--gtk-mono-font, 'Inconsolata', monospace);
 	font-size: 11px;
 	color: #7ca6d8;
 }
@@ -1373,7 +1377,7 @@
 	border-radius: 0;
 	background: #000000;
 	color: #e6f0ff;
-	font-family: 'DejaVu Sans Mono', 'Liberation Mono', monospace;
+	font-family: var(--gtk-mono-font, 'Inconsolata', monospace);
 	display: flex;
 	flex-direction: column;
 	gap: 10px;
@@ -1405,7 +1409,7 @@
 	font: inherit;
 	font-size: 12px;
 	text-align: left;
-	cursor: pointer;
+	cursor: var(--vo-cursor-default, default);
 	appearance: none;
 }
 
@@ -1478,7 +1482,7 @@
 }
 
 .vibebox-led.vibebox-led-clickable {
-	cursor: pointer;
+	cursor: var(--vo-cursor-default, default);
 }
 
 .vibebox-led.vibebox-led-clickable:hover {
@@ -1515,6 +1519,7 @@
 	width: 100%;
 	height: 100%;
 	background: var(--gtk-bg, #efefef);
+	color: var(--gtk-fg, #222222);
 }
 
 .vibebox-dialog-body {
@@ -1563,7 +1568,7 @@
 	padding: 4px 6px;
 	border: 1px solid transparent;
 	border-radius: 2px;
-	cursor: pointer;
+	cursor: var(--vo-cursor-default, default);
 	user-select: none;
 }
 
@@ -1598,6 +1603,7 @@
 	width: 100%;
 	height: 100%;
 	background: var(--gtk-bg, #efefef);
+	color: var(--gtk-fg, #222222);
 }
 
 .vibebox-about-dialog {
@@ -1606,6 +1612,7 @@
 	flex: 1 1 auto;
 	min-height: 0;
 	background: var(--gtk-bg, #efefef);
+	color: var(--gtk-fg, #222222);
 }
 
 .vibebox-about-banner {
@@ -1689,6 +1696,7 @@
 	width: 100%;
 	height: 100%;
 	background: var(--gtk-bg, #efefef);
+	color: var(--gtk-fg, #222222);
 }
 
 .vibebox-confirm-body {

@@ -72,7 +72,6 @@ const docklikeCss = `
 .xfce-docklike-window,
 .vgtk-theme .xfce-docklike-window {
 	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #eeeeec)) !important;
-	font-size: 12px;
 	line-height: 1.35;
 	box-sizing: border-box;
 }
@@ -89,7 +88,7 @@ const docklikeCss = `
 .vgtk-theme .xfce-docklike-window .menu_item {
 	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #eeeeec)) !important;
 	border-radius: 2px;
-	cursor: pointer;
+	cursor: default;
 }
 .xfce-docklike-window .menu_item .g-grid,
 .vgtk-theme .xfce-docklike-window .menu_item .g-grid {
@@ -98,7 +97,6 @@ const docklikeCss = `
 .xfce-docklike-window .menu_item .title,
 .vgtk-theme .xfce-docklike-window .menu_item .title {
 	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #eeeeec)) !important;
-	font-size: 12px !important;
 	font-weight: 400;
 }
 .xfce-docklike-window .menu_item .title b,

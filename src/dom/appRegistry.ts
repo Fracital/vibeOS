@@ -959,6 +959,9 @@ const syncNativeFolder = async (fs: KernelFs, vfs: KernelVfs | null): Promise<vo
 const cliAppLaunchers: ReadonlyArray<readonly [command: string, appId: string]> = [
 	['vesktop', 'vesktop'],
 	['code', 'vscode'],
+	['claude', 'claude'],
+	['antigravity', 'antigravity'],
+	['opencode', 'opencode'],
 ];
 const cliLauncherDirs = ['/usr/local/bin', KERNEL_HOME + '/.local/bin'] as const;
 let cliLaunchersSeeded = false;

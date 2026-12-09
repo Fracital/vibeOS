@@ -1707,6 +1707,42 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			},
 		},
 		{
+			id: 'claude',
+			name: 'Claude',
+			genericName: 'AI Assistant',
+			comment: 'Desktop application for Claude.ai and Anthropic API',
+			icon: '/electron-apps/claude/icon.png',
+			categories: ['Development', 'Office'],
+			keywords: ['ai', 'chat', 'assistant', 'anthropic', 'claude', 'code', 'llm'],
+			launch: (args) => {
+				void import('../electron/aiAppsLauncher').then(({ launchClaude }) => launchClaude(api, args));
+			},
+		},
+		{
+			id: 'antigravity',
+			name: 'Antigravity 2.0',
+			genericName: 'Agentic Workspace',
+			comment: 'Antigravity 2.0 agentic IDE and workspace hub',
+			icon: '/electron-apps/antigravity/icon.png',
+			categories: ['Development', 'IDE'],
+			keywords: ['ai', 'agent', 'antigravity', 'ide', 'code', 'workspace'],
+			launch: (args) => {
+				void import('../electron/aiAppsLauncher').then(({ launchAntigravity }) => launchAntigravity(api, args));
+			},
+		},
+		{
+			id: 'opencode',
+			name: 'OpenCode',
+			genericName: 'AI Coding Agent',
+			comment: 'Multi-provider AI coding agent desktop client',
+			icon: '/electron-apps/opencode/icon.png',
+			categories: ['Development', 'IDE'],
+			keywords: ['ai', 'agent', 'opencode', 'code', 'terminal', 'llm'],
+			launch: (args) => {
+				void import('../electron/aiAppsLauncher').then(({ launchOpenCode }) => launchOpenCode(api, args));
+			},
+		},
+		{
 			id: 'text-editor',
 			name: 'Text Editor',
 			comment: 'Edit text files',
@@ -1847,6 +1883,9 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 		'browser',
 		'vesktop',
 		'vscode',
+		'claude',
+		'antigravity',
+		'opencode',
 		'emulator',
 		'game-2048',
 		'game-tetris',

@@ -9,9 +9,8 @@
 	justify-content: center;
 	gap: 14px;
 	color: #fff;
-	font:
-		13px 'Open Sans',
-		sans-serif;
+	font-family: var(--vgtk-font-family, var(--gtk-font-family, 'Open Sans', sans-serif));
+	font-size: var(--gtk-font-size, 12px);
 }
 .vo-session-confirm {
 	background: rgb(0 0 0 / 45%);
@@ -40,13 +39,14 @@
 	display: flex;
 	flex-direction: column;
 	gap: 12px;
-	min-width: 320px;
+	box-sizing: border-box;
+	min-width: min(320px, calc(100vw - 32px));
 	max-width: calc(100vw - 32px);
 	padding: 16px 18px;
-	border: 1px solid #8b8b8b;
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #8b8b8b));
 	border-radius: 4px;
-	background: #f2f2f2;
-	color: #222;
+	background: var(--vgtk-color-theme_bg_color, var(--gtk-bg, #f2f2f2));
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #222));
 	box-shadow: 0 8px 28px rgb(0 0 0 / 45%);
 }
 .vo-session-heading {
@@ -55,7 +55,7 @@
 	gap: 10px;
 }
 .vo-session-status {
-	color: #555;
+	color: var(--vgtk-color-insensitive_fg_color, var(--gtk-insensitive-fg, #555));
 }
 .vo-session-title {
 	font-size: 15px;
@@ -82,20 +82,20 @@
 	gap: 6px;
 	min-height: 29px;
 	padding: 4px 12px;
-	border: 1px solid #a5a5a5;
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-button-border, #a5a5a5));
 	border-radius: 3px;
-	background: linear-gradient(#fff, #e5e5e5);
-	color: #292929;
+	background: var(--gtk-button-bg, linear-gradient(#fff, #e5e5e5));
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #292929));
 	font: inherit;
-	cursor: var(--vo-cursor-pointer, pointer);
+	cursor: var(--vo-cursor-default, default);
 }
 .vo-session-button:hover,
 .vo-session-button:focus-visible {
-	border-color: #7c9fc5;
-	background: linear-gradient(#eef7ff, #d2e4f6);
+	border-color: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #7c9fc5));
+	background: var(--vgtk-color-theme_base_color, var(--gtk-base, linear-gradient(#eef7ff, #d2e4f6)));
 }
 .vo-session-primary {
-	border-color: #5e88b5;
+	border-color: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #5e88b5));
 }
 @media (max-width: 480px) {
 	.vo-session-choices {

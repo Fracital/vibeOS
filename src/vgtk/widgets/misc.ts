@@ -26,13 +26,14 @@ export class GtkComboBoxText extends GtkWidget {
 	private quiet=false;
 	constructor(properties: WidgetProperties = {}) {
 		super({active: -1, 'active-id': undefined, 'has-entry': false, ...properties}, 'combobox');
+		if(this.getProperty<number>('width-request')<0)this.element.style.minWidth='0';
 		this.select = document.createElement('select');this.select.hidden=true;
 		this.button=document.createElement('button');this.button.type='button';this.button.className='g-button combo';
 		this.button.setAttribute('aria-haspopup','menu');this.button.setAttribute('aria-expanded','false');
-		Object.assign(this.button.style,{display:'flex',alignItems:'center',flex:'1 1 auto',minWidth:'0',boxSizing:'content-box'});
-		const box=document.createElement('span');box.className='g-box horizontal linked';box.style.display='flex';
-		const inner=document.createElement('span');inner.className='g-box horizontal';Object.assign(inner.style,{display:'flex',flex:'1 1 auto',alignItems:'stretch',alignSelf:'stretch',gap:'0px'});
-		this.cell=document.createElement('span');this.cell.className='g-cellview';Object.assign(this.cell.style,{display:'grid',alignContent:'start',flex:'1 1 auto',textAlign:'start'});
+		Object.assign(this.button.style,{position:'relative',display:'flex',alignItems:'center',flex:'1 1 auto',minWidth:'0',maxWidth:'100%',overflow:'hidden',boxSizing:'border-box'});
+		const box=document.createElement('span');box.className='g-box horizontal linked';Object.assign(box.style,{display:'flex',minWidth:'0',maxWidth:'100%',width:'100%',overflow:'hidden',boxSizing:'border-box'});
+		const inner=document.createElement('span');inner.className='g-box horizontal';Object.assign(inner.style,{display:'flex',flex:'1 1 auto',minWidth:'0',maxWidth:'100%',overflow:'hidden',alignItems:'stretch',alignSelf:'stretch',gap:'0px'});
+		this.cell=document.createElement('span');this.cell.className='g-cellview';Object.assign(this.cell.style,{display:'grid',gridTemplateColumns:'minmax(0, 1fr)',alignContent:'start',flex:'1 1 auto',minWidth:'0',maxWidth:'100%',overflow:'hidden',textAlign:'start'});
 		this.arrow=document.createElement('span');this.arrow.className='g-arrow vgtk-sort-arrow';this.arrow.dataset.iconName='pan-down-symbolic';Object.assign(this.arrow.style,{display:'block',width:'16px',height:'16px',flex:'0 0 auto',alignSelf:'start',position:'relative'});
 		paintPixbuf(this.arrow,'entry-icon');
 		this.cellResize=new ResizeObserver(()=>this.alignCells());
@@ -46,6 +47,7 @@ export class GtkComboBoxText extends GtkWidget {
 			// which then holds no cell view
 			const entry=new GtkEntry({visible:true});this.entry=entry;
 			entry.addCssClass('combo');entry.element.style.flex='1 1 auto';
+			this.button.style.flex='0 0 auto';
 			this.cell.style.display='none';
 			box.prepend(entry.element);
 			// gtk_combo_box_entry_contents_changed
@@ -129,10 +131,10 @@ export class GtkComboBoxText extends GtkWidget {
 		this.syncSeparators();
 		for(const label of this.cell.children){this.cellResize.unobserve(label);clearPangoText(label as HTMLElement);}
 		this.cell.replaceChildren();
-		for(const option of this.select.options){const label=document.createElement('span');label.className='g-label';label.textContent=option.text;Object.assign(label.style,{gridArea:'1 / 1',whiteSpace:'nowrap',visibility:option.selected?'':'hidden',boxSizing:'content-box',padding:'2px',position:'relative'});this.cell.append(label);
+		for(const option of this.select.options){const label=document.createElement('span');label.className='g-label';label.textContent=option.text;Object.assign(label.style,{gridArea:'1 / 1',whiteSpace:'nowrap',visibility:option.selected?'':'hidden',boxSizing:'border-box',padding:'2px',position:'relative',minWidth:'0',maxWidth:'100%',overflow:'hidden',textOverflow:'ellipsis'});this.cell.append(label);
 			// GtkCellView fits the largest row's GtkCellRendererText requisition.
 			// Renderer xpad/ypad=2 on each side, no box spacing in gtkcombobox.ui.
-			paintPangoText(label,{singleParagraph:true,naturalWidth:true,naturalHeight:true,xalign:0,yalign:0.5});this.cellResize.observe(label);}
+			paintPangoText(label,{singleParagraph:true,ellipsize:3,naturalHeight:true,xalign:0,yalign:0.5});this.cellResize.observe(label);}
 		this.button.disabled=!this.getProperty('sensitive');
 		this.button.setAttribute('aria-label',this.getActiveText()??'');
 		this.alignCells();this.queueResize();
@@ -429,9 +431,10 @@ export class GtkNotebook extends GtkContainer {
 	constructor(properties: WidgetProperties = {}) {
 		super({page: -1, 'show-tabs': true, 'show-border': true, ...properties}, 'notebook');
 		this.element.style.display='flex';this.element.style.flexDirection='column';
-		this.element.style.minHeight='0';this.element.style.minWidth='0';
+		this.element.style.minHeight='0';this.element.style.minWidth='0';this.element.style.overflow='hidden';this.element.style.boxSizing='border-box';
 		this.tabs = document.createElement('div'); this.tabs.className = 'g-header top';
-		this.tabStrip=document.createElement('div');this.tabStrip.className='g-tabs';this.tabStrip.style.display='flex';this.tabs.append(this.tabStrip);
+		this.tabs.style.minWidth='0';this.tabs.style.maxWidth='100%';this.tabs.style.overflow='hidden';this.tabs.style.boxSizing='border-box';
+		this.tabStrip=document.createElement('div');this.tabStrip.className='g-tabs';this.tabStrip.style.display='flex';this.tabStrip.style.minWidth='0';this.tabStrip.style.overflow='hidden';this.tabs.append(this.tabStrip);
 		this.tabs.style.flex='0 0 auto'; this.tabs.setAttribute('role','tablist');
 		this.pages = document.createElement('div'); this.pages.className = 'g-stack';
 		// gtk_notebook_measure_stack includes visible, unmapped pages.
@@ -439,7 +442,7 @@ export class GtkNotebook extends GtkContainer {
 		this.pages.style.gridTemplateAreas = '"page"';
 		this.pages.style.gridTemplateRows='minmax(0,1fr)';
 		this.pages.style.gridTemplateColumns='minmax(0,1fr)';
-		this.pages.style.flex='1 1 auto';this.pages.style.minHeight='0';this.pages.style.minWidth='0';
+		this.pages.style.flex='1 1 auto';this.pages.style.minHeight='0';this.pages.style.minWidth='0';this.pages.style.overflowX='hidden';this.pages.style.overflowY='auto';
 		this.element.append(this.tabs,this.pages);
 		this.update();
 	}
@@ -467,6 +470,7 @@ export class GtkNotebook extends GtkContainer {
 	}
 	private makeTab(child:GtkWidget,label:GtkWidget):NotebookTab{
 		const tab=document.createElement('div');tab.className='g-tab';tab.setAttribute('role','tab');tab.tabIndex=-1;
+		Object.assign(tab.style,{display:'flex',alignItems:'center',justifyContent:'center',flexShrink:'0',whiteSpace:'nowrap'});
 		label.parent=this;tab.append(label.element);label.showAll();
 		const record:NotebookTab={child,label,element:tab,reorderable:false,visibleSignal:0,mnemonicSignal:0};
 		record.mnemonicSignal=this.connectTabMnemonic(record);
@@ -606,7 +610,7 @@ export class GtkNotebook extends GtkContainer {
 		const [record]=this.records.splice(index,1);
 		const selected=this.selected===child?(this.destroying?undefined:this.nextVisible(index)):this.selected;
 		child.disconnect(record.visibleSignal);record.label.disconnect(record.mnemonicSignal);
-		child.element.style.removeProperty('grid-area');child.element.style.removeProperty('visibility');
+		child.element.style.removeProperty('grid-area');child.element.style.removeProperty('visibility');child.element.style.removeProperty('opacity');child.element.style.removeProperty('pointer-events');child.element.style.removeProperty('z-index');
 		child.element.toggleAttribute('inert',!child.getProperty('sensitive'));child.element.removeAttribute('aria-hidden');
 		record.label.parent=undefined;record.label.element.remove();record.element.remove();
 		if(this.drag?.record===record)this.drag=undefined;

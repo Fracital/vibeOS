@@ -62,7 +62,7 @@ export class DocklikeSettingsDialog extends GtkDialog {
 		appearance.attach(this.customIndicatorColors, 0, 4, 2, 1);
 
 		// e_iconSize: a GtkComboBoxText with has_entry and the 16-128 items
-		this.iconSize = new GtkComboBoxText({ visible: true, 'has-entry': true });
+		this.iconSize = new GtkComboBoxText({ visible: true, 'has-entry': true, hexpand: true });
 		for (const size of ['16', '24', '32', '48', '64', '96', '128']) this.iconSize.appendText(size);
 		const iconSizeEntry = this.iconSize.getChild()!;
 		iconSizeEntry.setText(String(settings.iconSize));
@@ -124,7 +124,7 @@ export class DocklikeSettingsDialog extends GtkDialog {
 	}
 
 	private combo(name: DockSettingName, items: string[], settings: DockSettingsState): GtkComboBoxText {
-		const combo = new GtkComboBoxText({ visible: true });
+		const combo = new GtkComboBoxText({ visible: true, hexpand: true });
 		for (const item of items) combo.appendText(item);
 		combo.setProperty('active', settings[name] as number);
 		combo.connect('changed', () => {

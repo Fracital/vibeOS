@@ -57,7 +57,7 @@ const componentCss = `
 .xfce-notifyd-bubble { position: absolute; pointer-events: auto; width: max-content; box-sizing: border-box; }
 :where(.xfce-notifyd-bubble.keycap) { border-radius: 6px; border-width: 1px; border-color: #ffffff; }
 :where(.xfce-notifyd-bubble.keycap .notifyd-summary) { font-weight: bold; }
-.xfce-notifyd-bubble.xfce4-notifyd { font-size: initial; }
+.xfce-notifyd-bubble.xfce4-notifyd { font-size: inherit; }
 .xfce-notifyd-bubble .notifyd-label > span { overflow-wrap: anywhere; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; }
 .xfce-notifyd-bubble .notifyd-summary > span { -webkit-line-clamp: 1; }
 .xfce-notifyd-bubble .notifyd-body > span { -webkit-line-clamp: 6; }

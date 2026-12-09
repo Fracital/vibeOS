@@ -179,10 +179,12 @@ export function createConfigView(context: ViewContext): ViewProgram {
 	const logLevelLabel = label('Log notifications');
 	log.attach(logLevelLabel, 0, 0);
 	const level = combo('/log-level', 'log_level', [['not-fully-shown', 'only during "Do not disturb", or when notification bodies are not shown'], ['always', 'always']]);
+	level.setProperty('hexpand', true);
 	log.attach(level, 1, 0); log.attach(toggle('/notification-log', 'log_switch'), 2, 0);
 	const appsLabel = label('Log applications');
 	log.attach(appsLabel, 0, 1);
 	const logApps = combo('/log-level-apps', 'log_level_apps', [['all', 'all'], ['except-blocked', 'all except blocked'], ['only-blocked', 'only blocked']]);
+	logApps.setProperty('hexpand', true);
 	log.attach(logApps, 1, 1);
 	const sizeEnabled = check('/log-max-size-enabled', 'Log size limit');
 	const limit = spin('/log-max-size', 'log_max_size', 1, 100000, 1000);

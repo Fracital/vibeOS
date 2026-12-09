@@ -77,7 +77,7 @@ async function loadTheme(engine:ThemeEngine,fs:FileSystem,theme:string,scope:str
 	return {...base,css:base.css.replaceAll('.vgtk-theme','.'+scope)};
 }
 
-export interface LiveThemeSnapshot {css:string; theme:string; font:string; unsupported:string[]; fonts:string[];namedColors:Record<string,string>;textFontOptions?:TextFontOptions;}
+export interface LiveThemeSnapshot {css:string; theme:string; font:string; unsupported:string[]; fonts:string[];namedColors:Record<string,string>;textFontOptions?:TextFontOptions;fontSizePx?:number;fontFamilyCss?:string;}
 const paths=['/Net/ThemeName','/Gtk/FontName','/Net/IconThemeName','/Xft/DPI','/Xft/Antialias','/Xft/Hinting','/Xft/HintStyle','/Xft/RGBA','/Net/CursorBlink','/Net/CursorBlinkTime','/Gtk/KeynavUseCaret','/Gtk/CursorBlinkTimeout','/Gtk/ButtonImages','/Gtk/PrimaryButtonWarpsSlider','/Net/DndDragThreshold'];
 export const structureCss=`
 .vgtk-theme {user-select:none;-webkit-user-select:none;cursor:default}
@@ -103,7 +103,8 @@ export const structureCss=`
 .vgtk-theme .g-menu > .g-menuitem > .vgtk-menu-arrow:not([hidden]) {display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;flex-shrink:0;align-self:center}
 .vgtk-theme .g-menu > .g-separator,.vgtk-theme .g-menu > [role="separator"] {min-height:1px;height:1px;margin:3px 0;padding:0;border:0;background-color:var(--vgtk-color-borders,var(--gtk-borders,rgba(128,128,128,0.25)))}
 .vgtk-theme .g-menu .g-accelerator {margin-inline-start:auto;padding-inline-start:20px;opacity:0.65;white-space:nowrap;text-align:end}
-.vgtk-theme .g-tooltip[hidden] {display:none!important}
+.vgtk-theme.g-tooltip[hidden],.vgtk-theme .g-tooltip[hidden] {display:none!important}
+:where(.vgtk-theme.g-tooltip,.vgtk-theme .g-tooltip) {background-color:var(--vgtk-color-theme_tooltip_bg_color,var(--gtk-tooltip-bg,rgba(35,39,46,0.94)));color:var(--vgtk-color-theme_tooltip_fg_color,var(--gtk-tooltip-fg,#ffffff));border:1px solid var(--vgtk-color-borders,rgba(0,0,0,0.3));border-radius:3px;max-width:420px}
 .vgtk-theme button,.vgtk-theme input,.vgtk-theme select,.vgtk-theme textarea {font:inherit;color:inherit;box-sizing:content-box}
 /* GTK widgets default to a transparent background; reset the browser UA ButtonFace
  * fill at zero specificity so theme rules that only clear background-image (such as
@@ -117,6 +118,8 @@ export const structureCss=`
 .vgtk-theme .g-entry {align-items:center}
 .vgtk-theme .vgtk-sort-arrow {mask-size:16px 16px;mask-position:center;mask-repeat:no-repeat;background-size:16px 16px;background-repeat:no-repeat}
 .vgtk-theme .g-button {font:inherit;color:inherit;text-align:center}
+:where(.vgtk-theme .g-button:not(.g-checkbutton):not(.g-radiobutton):not([hidden])) {display:inline-flex;align-items:center;justify-content:center}
+:where(.vgtk-theme .g-button > img.g-image) {display:block}
 :where(.vgtk-theme .g-button) {max-width:100%;padding:4px 10px;border:1px solid var(--vgtk-color-borders,var(--gtk-borders,rgba(0,0,0,0.22)));border-radius:3px}
 :where(.vgtk-theme .g-button:not(:disabled):not([aria-disabled="true"]):hover) {background-color:rgba(128,128,128,0.12)}
 :where(.vgtk-theme .g-button:not(:disabled):not([aria-disabled="true"]):is(:active,.checked)) {background-color:rgba(0,0,0,0.16);box-shadow:inset 0 1px 2px rgba(0,0,0,0.2)}
@@ -133,7 +136,7 @@ export const structureCss=`
 :where(.vgtk-theme .g-notebook,.vgtk-theme .g-notebook > .g-header,.vgtk-theme .g-notebook > .g-stack) {min-width:0;min-height:0;box-sizing:border-box}
 .vgtk-theme .g-checkbutton,.vgtk-theme .g-radiobutton {border:0;background:none;text-align:left;align-items:center;padding:0;box-shadow:none}
 .vgtk-theme .g-expander {display:flex;flex-direction:column;align-items:stretch;gap:4px}
-.vgtk-theme .g-expander > .g-title {display:inline-flex;align-items:center;align-self:flex-start;gap:4px;border:0;background:none;padding:0;margin:0;box-shadow:none;text-align:left;color:inherit;font:inherit;cursor:pointer}
+.vgtk-theme .g-expander > .g-title {display:inline-flex;align-items:center;align-self:flex-start;gap:4px;border:0;background:none;padding:0;margin:0;box-shadow:none;text-align:left;color:inherit;font:inherit;cursor:default}
 .vgtk-theme .g-expander > .g-title:focus:not(:focus-visible) {outline:none}
 .vgtk-theme .g-expander > .g-content[hidden] {display:none}
 .vgtk-theme .g-check:not([hidden]),.vgtk-theme .g-radio:not([hidden]) {display:inline-flex;align-items:center;justify-content:center;position:relative;flex-shrink:0;background-position:center;background-repeat:no-repeat;background-size:contain;--vgtk-indicator-mask:none}
@@ -316,7 +319,7 @@ export class LiveTheme {
 				const iconsRef=this.icons;
 				const iconThemeOpt={theme:resolvedIconTheme};
 				const spinPairs=[['down',['value-decrease-symbolic','list-remove-symbolic']],['up',['value-increase-symbolic','list-add-symbolic']]] as const;
-				const entryNames=['edit-find-symbolic','edit-clear-symbolic','go-up-symbolic','go-down-symbolic','dialog-error-symbolic','pan-up-symbolic','pan-down-symbolic'] as const;
+				const entryNames=['edit-find-symbolic','edit-clear-symbolic','go-up-symbolic','go-down-symbolic','dialog-error-symbolic','pan-up-symbolic','pan-down-symbolic','pan-start-symbolic','pan-end-symbolic'] as const;
 				const arrowPairs=[['ltr','pan-end-symbolic'],['rtl','pan-start-symbolic']] as const;
 				baseRulesPromise=Promise.all([
 					Promise.all(spinPairs.flatMap(([direction,names])=>[1,2].map(async scale=>{
@@ -349,8 +352,16 @@ export class LiveTheme {
 		if(this.disposed||generation!==this.generation)return;
 		const fontFamilyCss=/^sans(?:-serif)?$/i.test(selected.name)?'"Open Sans",sans-serif':JSON.stringify(selected.name)+',"Open Sans",sans-serif';
 		const scopedStructure=this.scope==='vgtk-theme'?structureCss:structureCss.replaceAll('.vgtk-theme','.'+this.scope);
-		const css=iconCss.join('\n')+'\n'+declarations.join('\n')+'\n'+scopedStructure+'\n.'+this.scope+'{--vgtk-button-images:'+(buttonImages?'1':'0')+';--vgtk-primary-button-warps-slider:'+(primaryButtonWarpsSlider===false?'0':'1')+';--vgtk-long-press-time:'+longPressTime+';--vgtk-dnd-drag-threshold:'+(dragThreshold??8)+';--vgtk-keynav-use-caret:'+(keynavUseCaret?'1':'0')+';--vgtk-cursor-blink:'+(cursorBlink===false?'0':'1')+';--vgtk-cursor-blink-time:'+(cursorBlinkTime??1200)+';--vgtk-cursor-blink-timeout:'+(cursorBlinkTimeout??10)+';--vgtk-point-size:'+dpi/72+'px;--vgtk-font-family:'+fontFamilyCss+';--vgtk-monospace:"Inconsolata",monospace;font-family:var(--vgtk-font-family);font-size:'+metrics.px+'px;font-weight:'+description.weight+';font-style:'+description.style+';line-height:'+metrics.height+'px}\n'+result.css;
-		await this.install({css,theme,font,unsupported:[...description.unsupported,...result.unsupported],fonts:[metrics.px+'px '+JSON.stringify(selected.name)],namedColors:result.namedColors,textFontOptions:gtkTextFontOptions(font,dpi,this.language,antialias??-1,hinting??-1,hintStyle,rgba)});
+		const rootFontCss=this.scope==='vgtk-theme'?':root{--vgtk-font-size:'+metrics.px+'px;--gtk-font-size:'+metrics.px+'px;--vgtk-font-family:'+fontFamilyCss+';--gtk-font-family:'+fontFamilyCss+'}\n':'';
+		if(this.scope==='vgtk-theme'&&typeof document!=='undefined'&&document.documentElement){
+			const rootStyle=document.documentElement.style;
+			rootStyle.setProperty('--vgtk-font-size',metrics.px+'px');
+			rootStyle.setProperty('--gtk-font-size',metrics.px+'px');
+			rootStyle.setProperty('--vgtk-font-family',fontFamilyCss);
+			rootStyle.setProperty('--gtk-font-family',fontFamilyCss);
+		}
+		const css=iconCss.join('\n')+'\n'+declarations.join('\n')+'\n'+scopedStructure+'\n'+rootFontCss+'.'+this.scope+'{--vgtk-button-images:'+(buttonImages?'1':'0')+';--vgtk-primary-button-warps-slider:'+(primaryButtonWarpsSlider===false?'0':'1')+';--vgtk-long-press-time:'+longPressTime+';--vgtk-dnd-drag-threshold:'+(dragThreshold??8)+';--vgtk-keynav-use-caret:'+(keynavUseCaret?'1':'0')+';--vgtk-cursor-blink:'+(cursorBlink===false?'0':'1')+';--vgtk-cursor-blink-time:'+(cursorBlinkTime??1200)+';--vgtk-cursor-blink-timeout:'+(cursorBlinkTimeout??10)+';--vgtk-point-size:'+dpi/72+'px;--vgtk-font-size:'+metrics.px+'px;--vgtk-font-family:'+fontFamilyCss+';--vgtk-monospace:"Inconsolata",monospace;font-family:var(--vgtk-font-family);font-size:'+metrics.px+'px;font-weight:'+description.weight+';font-style:'+description.style+';line-height:'+metrics.height+'px}\n'+result.css;
+		await this.install({css,theme,font,unsupported:[...description.unsupported,...result.unsupported],fonts:[metrics.px+'px '+JSON.stringify(selected.name)],namedColors:result.namedColors,textFontOptions:gtkTextFontOptions(font,dpi,this.language,antialias??-1,hinting??-1,hintStyle,rgba),fontSizePx:metrics.px,fontFamilyCss});
 		if(!this.disposed&&generation===this.generation)this.lastSignature=signature;
 	}
 	dispose():void{

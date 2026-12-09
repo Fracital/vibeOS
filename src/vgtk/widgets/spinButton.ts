@@ -74,7 +74,7 @@ export class GtkSpinButton extends GtkWidget {
 		const icon = document.createElement('span');
 		icon.className = 'vgtk-spin-symbol'; icon.textContent = text;
 		icon.setAttribute('aria-hidden','true');
-		Object.assign(icon.style,{display:'inline-block',width:'16px',height:'16px'});
+		Object.assign(icon.style,{display:'inline-flex',alignItems:'center',justifyContent:'center',width:'16px',height:'16px',lineHeight:'1'});
 		button.append(icon);
 		this.listen('click', () => { this.update(); this.spin(direction); }, button);
 		return button;

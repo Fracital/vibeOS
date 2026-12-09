@@ -53,7 +53,7 @@ export function createMouseView(context:ViewContext):ViewProgram{
 		applying=true;try{
 			if(type==='property'){const {path,value}=payload as {path:BindingPath;value:number|boolean};apply.get(path)?.(value);}
 			else if(type==='themes'){const {themes,selected}=payload as unknown as {themes:CursorTheme[];selected:string};tree.unselectAll();model.clear();for(const t of themes){const i=model.append([t.id,t.name,t.comment]);if(t.id===selected)tree.selectPath(model.getPath(i));}}
-			else if(type==='error'){const error=new GtkMessageDialog({message:String(payload),'message-type':'error',buttons:'close',visible:true});const release=context.mountTransient?.(error);if(!release)context.root.append(error.element);error.connect('response',()=>{release?.();error.destroy();});error.show();}
+			else if(type==='error'){const error=new GtkMessageDialog({text:String(payload),'message-type':'error',buttons:'close',visible:true});const release=context.mountTransient?.(error);if(!release)context.root.append(error.element);error.connect('response',()=>{release?.();error.destroy();});error.show();}
 		}finally{applying=false;}
 	},dispose(){dialog.destroy();model.dispose();}};
 }

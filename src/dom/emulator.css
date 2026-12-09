@@ -20,11 +20,16 @@
 }
 
 .vibe-emulator-keybar button {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	box-sizing: border-box;
 	padding: 2px 10px;
 	border: 1px solid var(--gtk-button-border, #cdc7c2);
 	border-radius: 5px;
 	background: var(--gtk-button-bg, linear-gradient(to top, #edebe9 2px, #f6f5f4));
 	color: var(--gtk-fg, #2e3436);
+	line-height: 1;
 	cursor: var(--vo-cursor-default, default);
 }
 
@@ -33,6 +38,7 @@
 }
 
 .vibe-emulator-keybar input {
+	box-sizing: border-box;
 	padding: 2px 8px;
 	border: 1px solid var(--gtk-entry-border, #cdc7c2);
 	border-radius: 5px;
@@ -75,7 +81,7 @@
 
 .vibe-emulator-text-screen {
 	white-space: pre;
-	font: 14px/16px monospace;
+	font: 14px/16px var(--gtk-mono-font, 'Inconsolata', monospace);
 	color: #ddd;
 	background: #000;
 }

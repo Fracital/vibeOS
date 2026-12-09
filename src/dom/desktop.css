@@ -29,8 +29,8 @@
 	color-scheme: light;
 	position: fixed;
 	inset: 0;
-	font-family: 'Open Sans', Arial, sans-serif;
-	font-size: 12px;
+	font-family: var(--vgtk-font-family, var(--gtk-font-family, 'Open Sans', sans-serif));
+	font-size: var(--gtk-font-size, 12px);
 	background: #1e79d4;
 	user-select: none;
 	-webkit-user-select: none;
@@ -129,8 +129,8 @@
 	border-radius: 0;
 	background: #1c1c1c;
 	color: #f2f2f2;
-	font-family: 'Open Sans', Arial, sans-serif;
-	font-size: 12px;
+	font-family: var(--vgtk-font-family, var(--gtk-font-family, 'Open Sans', sans-serif));
+	font-size: var(--gtk-font-size, 12px);
 	font-weight: 400;
 	white-space: nowrap;
 }
@@ -240,7 +240,7 @@
 	border-radius: 0;
 	background: transparent;
 	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3));
-	font-size: 13px;
+	font-size: var(--gtk-font-size, 12px);
 	font-weight: 400;
 	line-height: 1.3;
 	white-space: nowrap;
@@ -272,9 +272,11 @@
 }
 
 .vo-menu-arrow {
+	display: inline-flex;
+	align-items: center;
 	margin-left: auto;
-	font-family: 'Open Sans', Arial, sans-serif;
-	font-size: 12px;
+	font-family: var(--vgtk-font-family, var(--gtk-font-family, 'Open Sans', sans-serif));
+	font-size: var(--gtk-font-size, 12px);
 	line-height: 1;
 }
 
@@ -989,8 +991,8 @@ html:where(:not([data-xfwm-upstream-compositor="true"]))[data-xfwm-popup-shadow=
 
 /* Electron Menu.popup() and fallback context menus */
 html > body > .vgtk-menu-surface.vo-electron-menu {
-	font-family: var(--vgtk-font-family, 'Open Sans', system-ui, sans-serif);
-	font-size: 13px;
+	font-family: var(--vgtk-font-family, var(--gtk-font-family, 'Open Sans', sans-serif));
+	font-size: var(--gtk-font-size, 12px);
 	line-height: 1.3;
 	user-select: none;
 	-webkit-user-select: none;
@@ -1019,7 +1021,7 @@ html > body > .vgtk-menu-surface.vo-electron-menu > .g-menu {
 	gap: 0;
 	padding: 4px 12px;
 	min-height: 24px;
-	font-size: 13px;
+	font-size: var(--gtk-font-size, 12px);
 	line-height: 1.3;
 	white-space: nowrap;
 	box-sizing: border-box;
