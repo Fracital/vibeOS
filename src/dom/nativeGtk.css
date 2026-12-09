@@ -13,6 +13,7 @@
 .vo-native-gtk-message {
 	margin: 0;
 	padding: 12px 16px;
-	font: 12px sans-serif;
+	font-family: var(--vgtk-font-family, var(--gtk-font-family, 'Open Sans', sans-serif));
+	font-size: var(--gtk-font-size, 12px);
 	white-space: pre-wrap;
 }

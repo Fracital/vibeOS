@@ -299,7 +299,11 @@ export const installXsettings = (): (() => void) => {
 		}
 		html.dataset.gtkTheme = settings['/Net/ThemeName'];
 		html.dataset.gtkPanelSystem = String(panelUsesSystemStyle());
+		const dpi = settings['/Xft/DPI'] > 0 ? settings['/Xft/DPI'] : 96;
 		const ui = parseFontName(settings['/Gtk/FontName']);
+		const uiPx = Math.round(ui.size * (dpi / 72) * 10) / 10;
+		html.style.setProperty('--gtk-font-family', ui.cssFamily);
+		html.style.setProperty('--gtk-font-size', `${uiPx}px`);
 		html.style.setProperty('--gtk-font-weight', String(ui.weight));
 		html.style.setProperty('--gtk-font-style', ui.italic ? 'italic' : 'normal');
 		const mono = parseFontName(settings['/Gtk/MonospaceFontName']);
@@ -308,7 +312,6 @@ export const installXsettings = (): (() => void) => {
 		html.dataset.gtkMonoCustom = String(settings['/Gtk/MonospaceFontName'] !== xfconfDefaults.xsettings['/Gtk/MonospaceFontName']);
 		const antialias = settings['/Xft/Antialias'];
 		html.dataset.xftAntialias = antialias === 0 ? 'off' : antialias === 1 ? 'on' : 'default';
-		const dpi = settings['/Xft/DPI'] > 0 ? settings['/Xft/DPI'] : 96;
 		html.style.setProperty('--xft-dpi-scale', String(dpi / 96));
 		html.dataset.xftDpi = String(dpi);
 		html.dataset.gdkScale = String(settings['/Gdk/WindowScalingFactor']);

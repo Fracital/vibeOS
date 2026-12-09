@@ -171,15 +171,10 @@ export const createGtkMenubar = (menus: GtkMenubarMenu[], options: { label: stri
 
 	const build = (rows: GtkMenuRow[], mnemonics: boolean): { popup: HTMLElement; items: Item[] } => {
 		const popup = document.createElement('div');
-		popup.className = `vo-window-popup vo-gtk-menu vo-gtk-menubar-menu ${options.popupClass ?? ''}`.trim();
+		popup.className = `vo-window-popup vo-gtk-menu vo-gtk-menubar-menu vgtk-theme ${options.popupClass ?? ''}`.trim();
 		popup.classList.toggle('vo-mnemonics', mnemonics);
 		popup.setAttribute('role', 'menu');
 		popup.tabIndex = -1;
-		const font = getComputedStyle(bar);
-		popup.style.fontFamily = font.fontFamily;
-		popup.style.fontSize = font.fontSize;
-		popup.style.fontWeight = font.fontWeight;
-		popup.style.fontStyle = font.fontStyle;
 		const items: Item[] = [];
 		// GtkMenu reserve-toggle-size: once one item has a check, radio or image, every label lines
 		// up after that column

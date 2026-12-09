@@ -33,8 +33,8 @@
 	min-height: 0;
 	background: var(--gtk-bg, #efefef);
 	color: var(--gtk-fg, #222222);
-	font-family: var(--gtk-font, 'DejaVu Sans', 'Noto Sans', sans-serif);
-	font-size: 12px;
+	font-family: var(--vgtk-font-family, var(--gtk-font-family, 'Open Sans', sans-serif));
+	font-size: var(--gtk-font-size, 12px);
 	line-height: 1.35;
 	box-sizing: border-box;
 }

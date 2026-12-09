@@ -212,7 +212,10 @@
 	border-radius: 2px;
 	background: transparent;
 	color: #595959;
-	font: bold 16px/17px Arial, sans-serif;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	font: bold 15px/1 var(--vgtk-font-family, var(--gtk-font-family, 'Open Sans', sans-serif));
 }
 .vo-terminal-tab-close:hover {
 	border-color: #bc7b78;
@@ -227,7 +230,10 @@
 	border-radius: 2px;
 	background: linear-gradient(#fdfdfd, #dedede);
 	color: #444;
-	font: 18px/19px Arial, sans-serif;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	font: 17px/1 var(--vgtk-font-family, var(--gtk-font-family, 'Open Sans', sans-serif));
 }
 .vo-terminal-tab-add:hover {
 	border-color: #84a8d2;
@@ -251,7 +257,8 @@
 	border: 1px solid #acacac;
 	background: #fff;
 	color: #222;
-	font: 12px sans-serif;
+	font-family: var(--vgtk-font-family, var(--gtk-font-family, 'Open Sans', sans-serif));
+	font-size: var(--gtk-font-size, 12px);
 }
 .vo-terminal-search-button,
 .vo-terminal-search-close {

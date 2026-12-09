@@ -10,7 +10,8 @@
 	height: 100%;
 	background: #f7f7f7;
 	color: #242424;
-	font: 12px Tahoma, Arial, sans-serif;
+	font-family: var(--vgtk-font-family, var(--gtk-font-family, 'Open Sans', sans-serif));
+	font-size: var(--gtk-font-size, 12px);
 	user-select: text;
 }
 
@@ -53,7 +54,7 @@
 
 .vo-welcome-brand strong {
 	color: #0a1b49;
-	font: bold 30px Arial, sans-serif;
+	font: bold 30px var(--vgtk-font-family, var(--gtk-font-family, 'Open Sans', sans-serif));
 	letter-spacing: -1.6px;
 }
 
@@ -85,7 +86,7 @@
 	border: 1px solid transparent;
 	background: transparent;
 	color: #213c6f;
-	font: bold 12px Tahoma, Arial, sans-serif;
+	font: bold var(--gtk-font-size, 12px) var(--vgtk-font-family, var(--gtk-font-family, 'Open Sans', sans-serif));
 	text-align: left;
 }
 
@@ -106,7 +107,7 @@
 .vo-welcome-panel h2 {
 	margin: 2px 0 11px;
 	color: #2c8494;
-	font: 22px Tahoma, Arial, sans-serif;
+	font: 22px var(--vgtk-font-family, var(--gtk-font-family, 'Open Sans', sans-serif));
 }
 
 .vo-welcome-panel p {
@@ -124,7 +125,7 @@
 
 .vo-welcome-commits h3 {
 	margin: 0 0 4px;
-	font: bold 12px Tahoma, Arial, sans-serif;
+	font: bold var(--gtk-font-size, 12px) var(--vgtk-font-family, var(--gtk-font-family, 'Open Sans', sans-serif));
 }
 
 .vo-welcome-commits ul {
@@ -186,7 +187,8 @@
 	border-radius: 0;
 	background: linear-gradient(#fff, #d9dce0);
 	color: #202020;
-	font: 12px Tahoma, Arial, sans-serif;
+	font-family: var(--vgtk-font-family, var(--gtk-font-family, 'Open Sans', sans-serif));
+	font-size: var(--gtk-font-size, 12px);
 	white-space: nowrap;
 }
 

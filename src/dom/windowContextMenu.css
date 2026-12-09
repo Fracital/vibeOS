@@ -14,7 +14,8 @@
 	box-shadow:
 		0 1px 2px rgb(0 0 0 / 20%),
 		0 0 0 1px rgb(0 0 0 / 13%);
-	font-size: 12px;
+	font-family: var(--vgtk-font-family, var(--gtk-font-family, 'Open Sans', sans-serif));
+	font-size: var(--gtk-font-size, 12px);
 	line-height: 16px;
 	white-space: nowrap;
 	cursor: default;

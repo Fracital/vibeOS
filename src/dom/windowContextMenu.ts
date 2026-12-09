@@ -95,8 +95,6 @@ const popup = (rows: Row[], options: PopupOptions): void => {
 	let contextTimer = 0;
 	let ignoreRelease = options.pointer !== null;
 	let mnemonics = options.keyboard;
-	const root = document.getElementById('vibeos-root') ?? document.body;
-	const font = getComputedStyle(root);
 
 	const contains = (node: EventTarget | null): boolean =>
 		node instanceof Node && levels.some((level) => level.element.contains(node));
@@ -134,10 +132,6 @@ const popup = (rows: Row[], options: PopupOptions): void => {
 		element.setAttribute('role', 'menu');
 		element.setAttribute('aria-label', depth === 0 ? 'Window menu' : 'Workspaces');
 		element.tabIndex = -1;
-		element.style.fontFamily = font.fontFamily;
-		element.style.fontSize = font.fontSize;
-		element.style.fontWeight = font.fontWeight;
-		element.style.fontStyle = font.fontStyle;
 		const level: Level = { element, items: [], selected: null };
 		// GtkMenu reserve-toggle-size: once one item has a check or radio, every label lines up
 		// after the indicator's width.
