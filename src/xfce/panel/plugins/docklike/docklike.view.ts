@@ -109,10 +109,20 @@ const docklikeCss = `
 .xfce-docklike-window .menu_item .g-button,
 .vgtk-theme .xfce-docklike-window .menu_item .g-button {
 	color: inherit !important;
-	min-width: 20px !important;
-	min-height: 20px !important;
+	display: inline-flex !important;
+	align-items: center !important;
+	justify-content: center !important;
+	line-height: 0 !important;
+	min-width: 22px !important;
+	min-height: 22px !important;
 	padding: 2px !important;
+	box-sizing: border-box !important;
 	opacity: 0.78;
+}
+.xfce-docklike-window .menu_item .g-button > *,
+.vgtk-theme .xfce-docklike-window .menu_item .g-button > * {
+	display: block;
+	margin: 0;
 }
 .xfce-docklike-window .menu_item .g-button:hover,
 .vgtk-theme .xfce-docklike-window .menu_item .g-button:hover {
