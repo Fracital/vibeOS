@@ -740,17 +740,12 @@ export const installPointerLockCursor = (): (() => void) => {
 		if (!locked || dispatching || !event.isTrusted) return;
 		activePointerId = event.pointerId;
 		event.stopImmediatePropagation();
-		event.preventDefault();
-	};
-
-	const onLockedMouseMove = (event: MouseEvent): void => {
-		if (!locked || dispatching || !event.isTrusted) return;
-		event.stopImmediatePropagation();
-		event.preventDefault();
+		const dx = event.movementX || 0;
+		const dy = event.movementY || 0;
 		const maxX = Math.max(0, window.innerWidth - 1);
 		const maxY = Math.max(0, window.innerHeight - 1);
-		vx = clamp(vx + event.movementX, 0, maxX);
-		vy = clamp(vy + event.movementY, 0, maxY);
+		vx = clamp(vx + dx, 0, maxX);
+		vy = clamp(vy + dy, 0, maxY);
 		lastX = vx;
 		lastY = vy;
 		hasLastPos = true;
@@ -763,11 +758,15 @@ export const installPointerLockCursor = (): (() => void) => {
 		dispatchSafe(hit.target, new MouseCtor('mousemove', mouseInitFrom(event, hit)));
 	};
 
+	const onLockedMouseMove = (event: MouseEvent): void => {
+		if (!locked || dispatching || !event.isTrusted) return;
+		event.stopImmediatePropagation();
+	};
+
 	const onLockedPointerDown = (event: PointerEvent): void => {
 		if (!locked || dispatching || !event.isTrusted) return;
 		activePointerId = event.pointerId;
 		event.stopImmediatePropagation();
-		event.preventDefault();
 		const hit = hitTest();
 		downTarget = hit.target;
 		downWin = hit.win;
@@ -777,21 +776,8 @@ export const installPointerLockCursor = (): (() => void) => {
 		downY = vy;
 		updateHover(hit, event);
 		const PointerCtor = (hit.win as unknown as typeof window).PointerEvent ?? PointerEvent;
-		dispatchSafe(hit.target, new PointerCtor('pointerdown', pointerInitFrom(event, hit)));
-	};
-
-	const onLockedMouseDown = (event: MouseEvent): void => {
-		if (!locked || dispatching || !event.isTrusted) return;
-		event.stopImmediatePropagation();
-		event.preventDefault();
-		const hit = hitTest();
-		downTarget = hit.target;
-		downWin = hit.win;
-		downClientX = hit.clientX;
-		downClientY = hit.clientY;
-		downX = vx;
-		downY = vy;
 		const MouseCtor = (hit.win as unknown as typeof window).MouseEvent ?? MouseEvent;
+		dispatchSafe(hit.target, new PointerCtor('pointerdown', pointerInitFrom(event, hit)));
 		const notCancelled = dispatchSafe(hit.target, new MouseCtor('mousedown', mouseInitFrom(event, hit)));
 		if (notCancelled && event.button === 0) {
 			const focusable = hit.target.closest<HTMLElement>('input, textarea, select, button, [contenteditable="true"], [tabindex]');
@@ -801,24 +787,22 @@ export const installPointerLockCursor = (): (() => void) => {
 		}
 	};
 
+	const onLockedMouseDown = (event: MouseEvent): void => {
+		if (!locked || dispatching || !event.isTrusted) return;
+		event.stopImmediatePropagation();
+		event.preventDefault();
+	};
+
 	const onLockedPointerUp = (event: PointerEvent): void => {
 		if (!locked || dispatching || !event.isTrusted) return;
 		activePointerId = event.pointerId;
 		event.stopImmediatePropagation();
-		event.preventDefault();
 		const hit = hitTest();
 		const PointerCtor = (hit.win as unknown as typeof window).PointerEvent ?? PointerEvent;
-		dispatchSafe(hit.target, new PointerCtor('pointerup', pointerInitFrom(event, hit)));
-	};
-
-	const onLockedMouseUp = (event: MouseEvent): void => {
-		if (!locked || dispatching || !event.isTrusted) return;
-		event.stopImmediatePropagation();
-		event.preventDefault();
-		const hit = hitTest();
 		const MouseCtor = (hit.win as unknown as typeof window).MouseEvent ?? MouseEvent;
 		const origin = downTarget;
 		downTarget = null;
+		dispatchSafe(hit.target, new PointerCtor('pointerup', pointerInitFrom(event, hit)));
 		dispatchSafe(hit.target, new MouseCtor('mouseup', mouseInitFrom(event, hit)));
 		if (event.button === 0) {
 			const moved = Math.hypot(vx - downX, vy - downY);
@@ -846,6 +830,12 @@ export const installPointerLockCursor = (): (() => void) => {
 				dispatchSafe(auxTarget, new MouseCtor('auxclick', mouseInitFrom(event, hit, { detail: 1 })));
 			}
 		}
+	};
+
+	const onLockedMouseUp = (event: MouseEvent): void => {
+		if (!locked || dispatching || !event.isTrusted) return;
+		event.stopImmediatePropagation();
+		event.preventDefault();
 	};
 
 	const onLockedClick = (event: MouseEvent): void => {

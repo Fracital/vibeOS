@@ -370,9 +370,9 @@ html[data-gtk-palette]
 		.vo-files-address,
 		.vo-xfce-appmenu-title-input,
 		.vo-xfce-appmenu-icon-path,
-		.vo-window-content input[type='text']:not(.g-entry-text),
+		.vo-window-content input[type='text']:not(.g-entry-text):not(.vibe-browser-address),
 		.vo-window-content input[type='number']:not(.g-entry-text),
-		.vo-window-content input[type='search']:not(.g-entry-text),
+		.vo-window-content input[type='search']:not(.g-entry-text):not(.vibe-browser-address),
 		.vo-window-content select:not([data-vgtk])
 	) {
 	background: var(--gtk-entry-bg);

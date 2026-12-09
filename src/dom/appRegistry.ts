@@ -34,9 +34,8 @@ import {
 	xfceApplicationsMenuPath,
 	xfceDirectoryFiles,
 } from './xdgMenu';
-import { getKernel, KERNEL_HOME } from './kernel';
-
-const appHomeDir = KERNEL_HOME || '/home/user';
+import { getKernel } from './kernel';
+const appHomeDir = '/home/user';
 export const systemApplicationsDir = '/usr/share/applications';
 export const userApplicationsDir = appHomeDir + '/.local/share/applications';
 // native Garcon cannot see the host's read-only /usr/share. This dedicated
@@ -92,6 +91,8 @@ const xfceIcons: Readonly<Record<string, string>> = {
 	'org.xfce.screenshooter': 'devices/16/camera-photo.png',
 	'applications-science': 'categories/16/applications-accessories.png',
 	'preferences-desktop-screensaver': 'apps/16/preferences-desktop-screensaver.png',
+	'gnome-disks': 'devices/16/drive-harddisk.png',
+	'org.gnome.DiskUtility': 'devices/16/drive-harddisk.png',
 };
 for (const [name, path] of Object.entries(xfceIcons)) iconPaths.set(name, path);
 // icons a module resolved itself (the native session's own theme files),
@@ -967,7 +968,7 @@ const cliAppLaunchers: ReadonlyArray<readonly [command: string, appId: string]> 
 ];
 // Remove older GUI wrapper scripts that shadowed /bin/claude and /bin/opencode CLIs.
 const obsoleteCliWrappers = ['claude', 'opencode'] as const;
-const cliLauncherDirs = ['/usr/local/bin', KERNEL_HOME + '/.local/bin'] as const;
+const cliLauncherDirs = ['/usr/local/bin', appHomeDir + '/.local/bin'] as const;
 let cliLaunchersSeeded = false;
 
 const syncCliLaunchers = async (fs: KernelFs): Promise<void> => {

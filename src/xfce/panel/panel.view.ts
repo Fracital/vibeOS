@@ -525,6 +525,13 @@ export function createView(context: ViewContext): ViewProgram {
 							setExpand:(_provider,on)=>{view.itembar.setChildOption(plugin.id,'expand',on);context.send('provider-signal',{id:plugin.id,signal:on?XfcePanelPluginProviderSignal.ExpandPlugin:XfcePanelPluginProviderSignal.CollapsePlugin});},
 							setShrink:(_provider,on)=>{view.itembar.setChildOption(plugin.id,'shrink',on);context.send('provider-signal',{id:plugin.id,signal:on?XfcePanelPluginProviderSignal.ShrinkPlugin:XfcePanelPluginProviderSignal.UnshrinkPlugin});},
 							setSmall:(_provider,on)=>{view.itembar.setChildOption(plugin.id,'small',on);context.send('provider-signal',{id:plugin.id,signal:on?XfcePanelPluginProviderSignal.SmallPlugin:XfcePanelPluginProviderSignal.UnsmallPlugin});},
+							lockPanel:()=>{view.freezeAutohide();},
+							unlockPanel:()=>{view.thawAutohide();},
+							addNewItems:()=>{addItems(panel.id);},
+							panelPreferences:()=>{openPreferences(panel.id);},
+							panelLogout:()=>{panelAction('logout',panel.id);},
+							panelAbout:()=>{panelAction('about',panel.id);},
+							panelHelp:()=>{panelAction('window-help',panel.id);},
 							unhandled:(_provider,signal)=>context.send('provider-signal',{id:plugin.id,signal}),
 						},
 					});
@@ -533,6 +540,7 @@ export function createView(context: ViewContext): ViewProgram {
 					// Plugin::Plugin: xfce_panel_plugin_menu_show_about and "about"
 					if(name==='whiskermenu'){attached.plugin.menuShowAbout();attached.plugin.connect('about',()=>whiskers.get(plugin.id)?.showAbout());}
 					xfcePlugin=attached.plugin;
+					view.pluginProviders.set(plugin.id,attached.plugin);
 					pluginProviders.push(attached);
 				}
 			}

@@ -15,7 +15,8 @@ import {launchDefaultHandler} from './thunar-file-applications';
 import { ThunarFileMetadata } from './thunar-file-metadata';
 import { ThunarContentTypes } from './thunar-content-types';
 import { createExecutePolicy, executeThunarFile } from './thunar-launcher';
-import { ThunarPreferences, readLegacyConfiguration } from './thunar-preferences';
+import { ThunarPreferences, ensureDefaultThumbnailMode, readLegacyConfiguration } from './thunar-preferences';
+import { ThunarThumbnailer } from './thunar-thumbnailer';
 import { columns, zoomLevelToIconSize, zoomLevels, type ThunarColumn } from './thunar-enum-types';
 import { formatSize, getStatusbarTextForFiles, getStatusbarTextForSingleFile } from './thunar-util';
 import type { NavigatorFile, ThunarNavigator } from './thunar-navigator';
@@ -55,6 +56,7 @@ interface StandardViewServices {
 	folders:ThunarFolderCache;
 	preferences:ThunarPreferences;
 	metadata:Pick<ThunarFileMetadata,'describe'|'icon'>;
+	thumbnailer?:Pick<ThunarThumbnailer,'shouldThumbnail'|'peek'|'thumbnail'>;
 	home:string;
 	scale:()=>number;
 	launch:(uri:string)=>Promise<void>;
@@ -112,7 +114,7 @@ export class ThunarStandardView extends GObject implements ThunarNavigator {
 		this.model.connect('rows-changed',()=>{this.reconcileSelection();this.publish()});
 		this.model.connect('notify::loading',()=>this.setLoading(this.model.getLoading()));
 		this.columnSignal=this.columnModel.connect('columns-changed',()=>this.publish());
-		for(const name of ['last-details-view-zoom-level','last-icon-view-zoom-level','last-compact-view-zoom-level','misc-folder-item-count','last-show-hidden']){
+		for(const name of ['last-details-view-zoom-level','last-icon-view-zoom-level','last-compact-view-zoom-level','misc-folder-item-count','last-show-hidden','misc-thumbnail-mode','misc-thumbnail-max-file-size']){
 			this.prefSignals.push(services.preferences.connect('notify::'+name,()=>this.requestMetadata()));
 		}
 		for(const name of ['last-details-view-fixed-columns','misc-single-click','misc-status-bar-active-info','misc-date-style','misc-date-custom-style','misc-file-size-binary','misc-text-beside-icons','misc-compact-view-max-chars']){
@@ -364,12 +366,31 @@ export class ThunarStandardView extends GObject implements ThunarNavigator {
 		const generation=++this.metadataGeneration;
 		const files=this.model.getAllFiles(),size=this.iconSize(),scale=this.services.scale();
 		const count=this.services.preferences.getProperty<string>('misc-folder-item-count')!=='THUNAR_FOLDER_ITEM_COUNT_NEVER';
+		const thumbnailer=this.services.thumbnailer;
 		void(async()=>{
 			for(let offset=0;offset<files.length;offset+=16){
 				if(this.viewDisposed||generation!==this.metadataGeneration)return;
-				const entries=await Promise.all(files.slice(offset,offset+16).map(async file=>[file,await this.services.metadata.describe(file,size,scale,count).catch(()=>({}))] as const));
+				const entries=await Promise.all(files.slice(offset,offset+16).map(async file=>{
+					const meta:FileRowMetadata=await this.services.metadata.describe(file,size,scale,count).catch(()=>({}));
+					const cachedThumb=thumbnailer?.peek(file);
+					if(cachedThumb)meta.iconUrl=cachedThumb;
+					return [file,meta] as const;
+				}));
 				if(this.viewDisposed||generation!==this.metadataGeneration)return;
 				this.model.setMetadata(new Map<ThunarFile,FileRowMetadata>(entries));
+			}
+			if(!thumbnailer||this.viewDisposed||generation!==this.metadataGeneration)return;
+			const pendingThumbs=this.model.getFiles().filter(file=>thumbnailer.shouldThumbnail(file)&&thumbnailer.peek(file)===undefined);
+			for(let offset=0;offset<pendingThumbs.length;offset+=4){
+				if(this.viewDisposed||generation!==this.metadataGeneration)return;
+				const batch=pendingThumbs.slice(offset,offset+4);
+				const updates=new Map<ThunarFile,Partial<FileRowMetadata>>();
+				await Promise.all(batch.map(async file=>{
+					const url=await thumbnailer.thumbnail(file).catch(()=>null);
+					if(url)updates.set(file,{iconUrl:url});
+				}));
+				if(this.viewDisposed||generation!==this.metadataGeneration)return;
+				if(updates.size)this.model.patchMetadata(updates);
 			}
 		})().catch(this.services.error);
 	}
@@ -417,6 +438,7 @@ export interface StandardViewResources {
 	readonly folders:ThunarFolderCache;
 	readonly preferences:ThunarPreferences;
 	readonly metadata:ThunarFileMetadata;
+	readonly thumbnailer:ThunarThumbnailer;
 	readonly types:ThunarContentTypes;
 	readonly home:string;
 	readonly scale:()=>number;
@@ -432,6 +454,7 @@ export interface StandardViewSession extends WorkerProgram {
 	readonly folders:ThunarFolderCache;
 	readonly preferences:ThunarPreferences;
 	readonly metadata:ThunarFileMetadata;
+	readonly thumbnailer:ThunarThumbnailer;
 	readonly types:ThunarContentTypes;
 	readonly home:string;
 	readonly scale:()=>number;
@@ -443,18 +466,21 @@ const resourceLifetimes=new WeakMap<StandardViewResources,PoolLifetime>();
 export async function createStandardViewResources(context:WorkerContext):Promise<StandardViewResources>{
 	const {services}=context;
 	const home=services.env.HOME??'/home/user';
+	const configHome=services.env.XDG_CONFIG_HOME??home+'/.config';
 	const preferences=new ThunarPreferences(services.xfconf.channel('thunar'),{trash:false,metadata:false});
 	try{
-		await preferences.init(()=>readLegacyConfiguration(services.fs,[services.env.XDG_CONFIG_HOME??home+'/.config',...(services.env.XDG_CONFIG_DIRS??'/etc/xdg').split(':')]));
+		await preferences.init(()=>readLegacyConfiguration(services.fs,[configHome,...(services.env.XDG_CONFIG_DIRS??'/etc/xdg').split(':')]));
+		await ensureDefaultThumbnailMode(preferences,services.fs,configHome);
 	}catch(error){preferences.dispose();throw error}
 	const dataHome=services.env.XDG_DATA_HOME||home+'/.local/share';
 	const trashFs=withLocalTrashFs(services.fs,dataHome);
 	const files=new ThunarFileCache(trashFs),folders=new ThunarFolderCache(trashFs,files);
 	const metadata=new ThunarFileMetadata(services.fs,services.icons,services.env);
+	const thumbnailer=new ThunarThumbnailer(trashFs,preferences);
 	const types=new ThunarContentTypes(services,metadata);
 	const scale=()=>services.display.monitors().find(m=>m.id===services.display.activeMonitor())?.scale??1;
-	const lifetime:PoolLifetime={services,refs:0,closed:false,finalize:()=>{folders.dispose();files.dispose();preferences.dispose()}};
-	const resources:StandardViewResources={files,folders,preferences,metadata,types,home,scale,dispose(){
+	const lifetime:PoolLifetime={services,refs:0,closed:false,finalize:()=>{thumbnailer.dispose();folders.dispose();files.dispose();preferences.dispose()}};
+	const resources:StandardViewResources={files,folders,preferences,metadata,thumbnailer,types,home,scale,dispose(){
 		if(lifetime.closed)return;
 		lifetime.closed=true;
 		if(!lifetime.refs)lifetime.finalize();
@@ -470,12 +496,12 @@ export async function createStandardViewSession(context:WorkerContext,shared?:St
 	const lifetime=resourceLifetimes.get(resources);
 	if(!lifetime||lifetime.closed||lifetime.services!==services)throw Error('Invalid or closed Thunar view resources');
 	lifetime.refs++;
-	const {files,folders,preferences,metadata,home,scale}=resources;
+	const {files,folders,preferences,metadata,thumbnailer,home,scale}=resources;
 	let disposed=false;
 	const send=(type:string,payload?:CloneValue)=>{if(!disposed)context.send(type,payload)};
 	const error=(error:unknown)=>send('error',error instanceof Error?error.message:String(error));
 	const statfs=services.fs.statfs;
-	const view=new ThunarStandardView({files,folders,preferences,metadata,home,scale,launch:async uri=>{
+	const view=new ThunarStandardView({files,folders,preferences,metadata,thumbnailer,home,scale,launch:async uri=>{
 		const file=await files.getForUri(uri);
 		const policy=await createExecutePolicy({env:services.env,prefs:preferences,metadata,types:resources.types});
 		const executable=await files.canExecute(file,policy);
@@ -502,7 +528,7 @@ export async function createStandardViewSession(context:WorkerContext,shared?:St
 		lookupIcon:async(name,size,scale)=>(await services.icons.lookup(name,size,scale))?.url,
 	};
 	return {
-		view,resources,preferences,files,folders,metadata,home,scale,
+		view,resources,preferences,files,folders,metadata,thumbnailer,types:resources.types,home,scale,
 		async receive(message:ProgramMessage){
 			if(disposed)return;
 			try{

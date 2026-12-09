@@ -314,9 +314,10 @@ export function mousepadApplicationClass(app:MousepadApplication,host:MousepadWi
 			const remaining=option(options,'');
 			const filenames=remaining?(remaining.value as unknown[]).map(readBytestring):[];
 			if(filenames.length){
-				const files=filenames.map(name=>({path:uriToPath(cmdline.createFileForArg(name)),encoding:app.encoding,userSetEncoding,userSetCursor,line:app.line,column:app.column}));
+				const uris=filenames.map(name=>cmdline.createFileForArg(name));
+				const files=uris.map(uri=>({path:uriToPath(uri),encoding:app.encoding,userSetEncoding,userSetCursor,line:app.line,column:app.column}));
 				pendingOpen=files;
-				await gapp.open(files.map(file=>'file://'+file.path),'');
+				await gapp.open(uris,'');
 			}else await gapp.activate();
 			// restore opening mode from the settings if it was overridden from the command line
 			app.openingMode=app.settingOpeningMode;
@@ -360,5 +361,6 @@ export function mousepadApplicationClass(app:MousepadApplication,host:MousepadWi
 // g_file_get_path for the file:// URIs createFileForArg produces
 export function uriToPath(uri:string):string{
 	if(!uri.startsWith('file://'))throw Error('Mousepad can only open local files: '+uri);
-	return decodeURIComponent(uri.slice('file://'.length));
+	const raw=uri.replace(/^file:\/\/(?:localhost)?/i,'');
+	try{return decodeURIComponent(raw);}catch{return raw;}
 }

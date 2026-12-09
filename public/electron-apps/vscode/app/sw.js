@@ -360,7 +360,7 @@ self.addEventListener('fetch', (event) => {
 						const patched = rawJs.includes(target)
 							? rawJs.replace(
 									target,
-									'this.restore(i);try{var _vh=window.parent&&window.parent.__vibeosOnVscodeWorkbenchStartup;if(typeof _vh==="function")_vh(window,t,{ILanguageModelsService:dr,IChatAgentService:Gs,IContextKeyService:le,IChatEntitlementService:Ro});}catch(_ve){console.warn("[vibeos/vscode-ai]",_ve);}}),e}'
+									'this.restore(i);try{var _vh=window.parent&&window.parent.__vibeosOnVscodeWorkbenchStartup;if(typeof _vh==="function")_vh(window,t,{ILanguageModelsService:dr,IChatAgentService:Gs,IContextKeyService:le,IChatEntitlementService:Ro,IExtensionManagementService:Cc,IExtensionManagementServerService:yh,IExtensionGalleryService:Ol});}catch(_ve){console.warn("[vibeos/vscode-ai]",_ve);}}),e}'
 								)
 							: rawJs;
 						const headers = new Headers(cached.headers);

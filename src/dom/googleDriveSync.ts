@@ -254,7 +254,7 @@ const defaultPersisted = (): PersistedDriveState => ({
 	email: null,
 	displayName: null,
 	mounted: false,
-	syncEnabled: false,
+	syncEnabled: true,
 	vibeosFolderId: null,
 	startPageToken: null,
 	lastSyncAt: null,
@@ -278,7 +278,7 @@ const loadPersistedState = (): PersistedDriveState => {
 			email: typeof parsed.email === 'string' ? parsed.email : null,
 			displayName: typeof parsed.displayName === 'string' ? parsed.displayName : null,
 			mounted: Boolean(parsed.mounted && parsed.accessToken),
-			syncEnabled: Boolean(parsed.syncEnabled),
+			syncEnabled: parsed.syncEnabled !== false,
 			vibeosFolderId: typeof parsed.vibeosFolderId === 'string' ? parsed.vibeosFolderId : null,
 			startPageToken: typeof parsed.startPageToken === 'string' ? parsed.startPageToken : null,
 			lastSyncAt: typeof parsed.lastSyncAt === 'number' ? parsed.lastSyncAt : null,
@@ -582,7 +582,7 @@ export class GoogleDriveManager implements DriveMountProvider {
 		this.state.accessToken = token;
 		this.state.expiresAt = options.expiresIn ? Date.now() + options.expiresIn * 1000 : 0;
 		if (options.clientId?.trim()) this.state.clientId = options.clientId.trim();
-		if (options.syncEnabled !== undefined) this.state.syncEnabled = options.syncEnabled;
+		this.state.syncEnabled = options.syncEnabled !== false;
 		this.lastError = null;
 		this.syncStatus = 'idle';
 		this.clearCaches();

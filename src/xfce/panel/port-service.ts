@@ -47,8 +47,14 @@ export async function start(host:NativePortHost,context:NativePortContext){
 	const remote=async(plugin:string,name:string,variant:Variant)=>(await ensureWorker()).remoteEvent(plugin,name,variant);
 	// the XfcePanelExportedService handlers of panel_dbus_service_init
 	const handlers={
-		DisplayPreferencesDialog:(args:unknown[])=>run(async()=>{await show('preferences',Number(args[0]));return [];}),
-		DisplayItemsDialog:(args:unknown[])=>run(async()=>{await show('items',Number(args[0]));return [];}),
+		DisplayPreferencesDialog:(args:unknown[])=>{
+			if(worker){worker.showDialog('preferences',Number(args[0]));return Promise.resolve([]);}
+			return run(async()=>{await show('preferences',Number(args[0]));return [];});
+		},
+		DisplayItemsDialog:(args:unknown[])=>{
+			if(worker){worker.showDialog('items',Number(args[0]));return Promise.resolve([]);}
+			return run(async()=>{await show('items',Number(args[0]));return [];});
+		},
 		Save:()=>run(async()=>{await worker?.save();return [];}),
 		AddNewItem:(args:unknown[])=>run(async()=>{await (await ensureWorker()).addNewItem(String(args[0]),Array.isArray(args[1])?args[1].map(String):[]);return [];}),
 		PluginEvent:(args:unknown[])=>run(async()=>{const variant=(args[2]??{signature:'y',value:0}) as Variant;return [await remote(String(args[0]),String(args[1]),variant)];}),

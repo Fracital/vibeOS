@@ -234,7 +234,10 @@ export async function runMousepad(io:NativeCliInvocation,services:PlatformServic
 				case 'go-to-tab':if(typeof p.index==='number')win.goToTab(p.index);break;
 				case 'new':win.addDocument(createDocument());break;
 				case 'new-window':{const next=await host.createWindow();await host.newDocument(next);await host.present(next);return;}
-				case 'open':if(p.path)await host.openFiles(win,[{path:p.path,encoding:encodings.getDefault(),userSetEncoding:false,userSetCursor:false,line:0,column:0,mustExist:true}]);break;
+				case 'open':if(p.path){
+					const rawPath=p.path.startsWith('file://')?decodeURIComponent(p.path.replace(/^file:\/\/(?:localhost)?/i,'')):p.path;
+					await host.openFiles(win,[{path:rawPath,encoding:encodings.getDefault(),userSetEncoding:false,userSetCursor:false,line:0,column:0,mustExist:true}]);
+				}break;
 				case 'save':case 'save-as':
 					if(doc)await runAction(entry,()=>save(entry,doc,message.type==='save-as'));return;
 				case 'save-all':await runAction(entry,()=>saveAll(entry));return;
@@ -309,11 +312,12 @@ export async function runMousepad(io:NativeCliInvocation,services:PlatformServic
 		async openFiles(window,files:readonly OpenRequest[]){
 			const tabsIn=window.documents.length;
 			for(const file of files){
-				const existing=window.documents.find(d=>d.path===file.path);
-				if(existing){window.select(existing.id);continue;}
 				const entry=bound.get(window);if(!entry)break;
 				try{
-					const path=guestPath(file.path.startsWith('/')?file.path:io.cwd+'/'+file.path);
+					const rawPath=file.path.startsWith('file://')?decodeURIComponent(file.path.replace(/^file:\/\/(?:localhost)?/i,'')):file.path;
+					const path=guestPath(rawPath.startsWith('/')?rawPath:io.cwd+'/'+rawPath);
+					const existing=window.documents.find(d=>d.path===path);
+					if(existing){window.select(existing.id);continue;}
 					const opened=await mousepadWindowOpenFile(encodingDialogs,encodingEnv,entry.native,confirmEncoding,{path,encoding:file.encoding,userSetEncoding:file.userSetEncoding,mustExist:file.mustExist??false});
 					if(opened.kind==='cancelled')continue;
 					if(opened.kind==='failed')throw Error(opened.error?.message??'Failed to open the document');

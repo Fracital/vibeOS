@@ -265,8 +265,6 @@
 						'string',
 						'array',
 						'number',
-						'string',
-						'string',
 					]);
 				}
 				if (!sendMouseMovementFn) {
@@ -302,9 +300,7 @@
 							'0',
 							'0',
 							heldKeyCodes,
-							heldKeyCodes.length,
-							'',
-							''
+							heldKeyCodes.length
 						);
 					} catch (_err) {
 						// Ignore transient control errors during startup/teardown.
@@ -480,6 +476,7 @@
 			window.Module = {
 				noInitialRun: true,
 				canvas: canvas,
+				keyboardListeningElement: window,
 				locateFile: function (path) {
 					return '/scripts/doswasmx/' + path;
 				},

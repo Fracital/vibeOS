@@ -66,8 +66,10 @@ export function createView(ctx:ViewContext):ViewProgram{
 	const notebook=new GtkNotebook({...visible,...margins(6),hexpand:true,vexpand:true});
 	root.packStart(notebook,true,true);
 	// Keep flex-basis auto so natural height measurement includes tab pages,
-	// while min-height 0 and overflow hidden prevent bleeding over actions.
-	Object.assign(notebook.element.style,{display:'flex',flexDirection:'column',flex:'1 1 auto',minHeight:'0',minWidth:'0',overflow:'hidden'});
+	// while min-height 0 avoids overflowing the action area. Do not clip the
+	// notebook box itself so notebook.frame > header's negative margin covers
+	// the frame border above and beside the tabs.
+	Object.assign(notebook.element.style,{display:'flex',flexDirection:'column',flex:'1 1 auto',minHeight:'0',minWidth:'0'});
 	const stack=notebook.element.querySelector<HTMLElement>(':scope > .g-stack')!;
 	Object.assign(stack.style,{flex:'1 1 auto',minHeight:'0',minWidth:'0',gridTemplateRows:'minmax(0,1fr)',gridTemplateColumns:'minmax(0,1fr)'});
 	const box=(orientation:'horizontal'|'vertical',spacing=0,props:WidgetProperties={})=>new GtkBox({orientation,spacing,...visible,...props});
@@ -198,7 +200,7 @@ export function createView(ctx:ViewContext):ViewProgram{
 			if(id===-3&&d.getFilename())ctx.send('folder',d.getFilename());
 			chooser=undefined;releaseChooser?.();releaseChooser=undefined;d.destroy();
 		});
-		d.requestFolder(folder.getFilename()??'/usr/share/backgrounds/xfce');
+		d.requestFolder(folder.getFilename()??'/usr/share/wallpapers/darcy');
 	});
 	const apply=register('btn_folder_apply',new GtkButton({label:'Apply',visible:false}));apply.connect('clicked',()=>ctx.send('folder-apply'));
 	const style=combo('combo_style',['None','Centered','Tiled','Stretched','Scaled','Zoomed','Spanning Screens'],5,tip('Specify how the image will be resized to fit the screen.'));
@@ -327,7 +329,7 @@ export function createView(ctx:ViewContext):ViewProgram{
 		keyboard.packStart(shortcuts,true,true);
 	};notebook.appendPage(keyboard,tab('_Keyboard Shortcuts'));
 	// The action area: _Help (secondary, response -11) and _Close (-3).
-	const actions=box('horizontal',8,{'margin-top':4,'margin-bottom':12,'margin-start':12,'margin-end':12});
+	const actions=box('horizontal',6,{'margin-top':2,'margin-bottom':6,'margin-start':6,'margin-end':6});
 	Object.assign(actions.element.style,{flexShrink:'0',alignItems:'center'});
 	const help=new GtkButton({label:'_Help','use-underline':true,...visible,image:icon('help-browser')});Object.assign(help.element.style,{minWidth:'72px',flex:'0 0 auto'});help.connect('clicked',()=>ctx.send('response',GTK_RESPONSE_HELP));
 	const close=new GtkButton({label:'_Close','use-underline':true,...visible,image:icon('window-close-symbolic')});Object.assign(close.element.style,{minWidth:'72px',flex:'0 0 auto'});close.connect('clicked',()=>ctx.send('response',GTK_RESPONSE_ACCEPT));
@@ -349,12 +351,23 @@ export function createView(ctx:ViewContext):ViewProgram{
 		if(width>0&&height>0&&size!==lastSize){lastSize=size;ctx.send('configure',{width,height});}
 	});
 	observer.observe(ctx.root);
+	let wallpaperFilenames:string[]=[];
 	function updateBackground(s:BackgroundSnapshot){
-		folder.setFilename(s.folder||'/usr/share/backgrounds/xfce');
+		folder.setFilename(s.folder||'/usr/share/wallpapers/darcy');
 		header.setText(s.label);info.setVisible(!!s.infobar);infoLabel.setText(s.infobar??'');
 		for(const [i,option] of Array.from(style.select.options).entries())option.disabled=!s.styles[i];
-		wallpapers.clear();
-		for(const row of s.rows)wallpapers.append([row.url??'',row.filename,row.tooltip]);
+		const sameList=s.rows.length===wallpaperFilenames.length&&s.rows.every((row,i)=>row.filename===wallpaperFilenames[i]);
+		if(sameList){
+			const iters=wallpapers.getRows();
+			for(let i=0;i<s.rows.length;i++){
+				const iter=iters[i],nextUrl=s.rows[i].url??'';
+				if(iter&&wallpapers.get(iter,0)!==nextUrl)wallpapers.set(iter,0,nextUrl);
+			}
+		}else{
+			wallpapers.clear();
+			wallpaperFilenames=s.rows.map(row=>row.filename);
+			for(const row of s.rows)wallpapers.append([row.url??'',row.filename,row.tooltip]);
+		}
 		const index=s.rows.findIndex(row=>row.filename===s.selected);
 		if(index>=0)iconview.selectPath([index]);
 	}

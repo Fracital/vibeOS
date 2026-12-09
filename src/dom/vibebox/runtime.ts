@@ -2722,7 +2722,10 @@ export function launchVmRuntime(
 				{
 					label: `${vm.name} menu`,
 					onClose: () => {
-						if (!closed && !childDialogs.hasOpen()) screenEl.focus({ preventScroll: true });
+						if (!closed && !childDialogs.hasOpen()) {
+							if (typeof session.focus === 'function') session.focus();
+							else screenEl.focus({ preventScroll: true });
+						}
 					},
 				}
 			);
@@ -2905,7 +2908,8 @@ export function launchVmRuntime(
 			window.addEventListener('blur', onWindowBlur);
 
 			screenEl.addEventListener('pointerdown', () => {
-				screenEl.focus({ preventScroll: true });
+				if (typeof session.focus === 'function') session.focus();
+				else screenEl.focus({ preventScroll: true });
 				session.setFocused(true);
 				session.setKeyboardEnabled(true);
 			});

@@ -203,19 +203,19 @@ export async function runNano(argv: readonly string[], io: EditorIO): Promise<Na
 
 	if (filename !== null) {
 		const resolved = io.resolvePath(filename);
-		const st = await io.stat(resolved);
-		if (st && st.isDirectory) {
-			statusMsg = `"${filename}" is a directory`;
-		} else if (st) {
-			try {
+		try {
+			const st = await io.stat(resolved);
+			if (st && st.isDirectory) {
+				statusMsg = `"${filename}" is a directory`;
+			} else if (st) {
 				const bytes = await io.readFile(resolved);
 				buf.load(textDecoder.decode(bytes));
 				statusMsg = `Read ${buf.lineCount} line${buf.lineCount === 1 ? '' : 's'}`;
-			} catch (e) {
-				statusMsg = `Error reading ${filename}: ${(e as Error).message}`;
+			} else {
+				statusMsg = 'New File';
 			}
-		} else {
-			statusMsg = 'New File';
+		} catch (e) {
+			statusMsg = `Error reading ${filename}: ${(e as Error).message}`;
 		}
 	}
 

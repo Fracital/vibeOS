@@ -77,8 +77,8 @@ function isCrossOriginUrl(urlStr: string): boolean {
 function headersToRecord(input?: HeadersInit): Record<string, string> {
 	const out: Record<string, string> = {};
 	if (!input) return out;
-	if (typeof Headers !== 'undefined' && input instanceof Headers) {
-		input.forEach((value, key) => {
+	if (typeof (input as Headers).forEach === 'function') {
+		(input as Headers).forEach((value, key) => {
 			out[key] = value;
 		});
 		return out;
@@ -211,17 +211,23 @@ export function resetWispTransport(): void {
 }
 
 export async function wispFetch(input: string | URL | Request, init?: RequestInit): Promise<Response> {
-	const isRequest = typeof Request !== 'undefined' && input instanceof Request;
+	const isRequest = Boolean(
+		input &&
+			typeof input === 'object' &&
+			'url' in input &&
+			typeof (input as Request).clone === 'function'
+	);
+	const reqInput = isRequest ? (input as Request) : null;
 	const urlStr =
 		typeof input === 'string'
 			? input
 			: input instanceof URL
 				? input.href
-				: isRequest
-					? input.url
+				: reqInput
+					? reqInput.url
 					: String(input);
 
-	const signal = init?.signal ?? (isRequest ? input.signal : undefined);
+	const signal = init?.signal ?? reqInput?.signal;
 	if (signal?.aborted) {
 		throw makeAbortError();
 	}
@@ -230,10 +236,10 @@ export async function wispFetch(input: string | URL | Request, init?: RequestIni
 		return globalThis.fetch(input, init);
 	}
 
-	const method = (init?.method ?? (isRequest ? input.method : 'GET') ?? 'GET').toUpperCase();
+	const method = (init?.method ?? reqInput?.method ?? 'GET').toUpperCase();
 	const mergedHeaders: Record<string, string> = {};
-	if (isRequest) {
-		Object.assign(mergedHeaders, headersToRecord(input.headers));
+	if (reqInput) {
+		Object.assign(mergedHeaders, headersToRecord(reqInput.headers));
 	}
 	if (init?.headers) {
 		Object.assign(mergedHeaders, headersToRecord(init.headers));
@@ -242,7 +248,7 @@ export async function wispFetch(input: string | URL | Request, init?: RequestIni
 	const curlInit: RequestInit = {
 		method,
 		headers: mergedHeaders,
-		redirect: init?.redirect ?? (isRequest ? input.redirect : 'follow'),
+		redirect: init?.redirect ?? reqInput?.redirect ?? 'follow',
 	};
 	if (signal) {
 		curlInit.signal = signal;
@@ -251,8 +257,8 @@ export async function wispFetch(input: string | URL | Request, init?: RequestIni
 	if (method !== 'GET' && method !== 'HEAD') {
 		if (init?.body !== undefined && init.body !== null) {
 			curlInit.body = init.body;
-		} else if (isRequest) {
-			const ab = await input.clone().arrayBuffer();
+		} else if (reqInput) {
+			const ab = await reqInput.clone().arrayBuffer();
 			if (ab.byteLength > 0) {
 				curlInit.body = new Uint8Array(ab);
 			}

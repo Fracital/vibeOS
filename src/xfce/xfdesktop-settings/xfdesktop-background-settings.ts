@@ -119,14 +119,27 @@ export function xfdesktop_settings_generate_old_binding_string(background_settin
 	return buf;
 }
 
+const normalizeBackdropPath = (value: string | null | undefined): string | null => {
+	if (!value) return null;
+	if (value.startsWith('/wallpapers/')) {
+		try {
+			const rel = value.slice('/wallpapers/'.length).split('/').map(decodeURIComponent).join('/');
+			return '/usr/share/wallpapers/' + rel;
+		} catch {
+			return '/usr/share/wallpapers/' + value.slice('/wallpapers/'.length);
+		}
+	}
+	return value;
+};
+
 export async function xfdesktop_settings_get_backdrop_image(background_settings: BackgroundTarget, channel: XfconfChannel): Promise<string> {
 	const property = xfdesktop_settings_generate_per_workspace_binding_string(background_settings, 'last-image');
-	let last_image = await channel.getProperty<string>(property);
-	if (last_image == null) {
+	let last_image = normalizeBackdropPath(await channel.getProperty<string>(property));
+	if (!last_image) {
 		const old_property = xfdesktop_settings_generate_old_binding_string(background_settings, 'image-path');
-		last_image = await channel.getProperty<string>(old_property, DEFAULT_BACKDROP);
+		last_image = normalizeBackdropPath(await channel.getProperty<string>(old_property, DEFAULT_BACKDROP));
 	}
-	return last_image ?? DEFAULT_BACKDROP;
+	return last_image || DEFAULT_BACKDROP;
 }
 
 export async function cb_image_selection_changed(background_settings: XfdesktopBackgroundSettings): Promise<void> {
@@ -383,12 +396,18 @@ export class BackgroundSettings implements XfdesktopBackgroundSettings {
 		const scale=this.services.display.monitors()[this.monitor]?.scale??1;
 		try{
 			try {file=await this.services.thumbnails.lookup(row.filename,144,scale);}catch{/* no thumbnailer */}
-			if(file){const id=file.releaseId;release=()=>this.services.thumbnails.release(id);}
-			else{file=await this.services.fs.openUrl(row.filename);const id=file.releaseId;release=()=>this.services.fs.releaseUrl(id);}
-			if(generation!==this.generation||this.stopped){release();return;}
+			let blob:Blob;
+			if(file){
+				const id=file.releaseId;release=()=>this.services.thumbnails.release(id);
+				if(generation!==this.generation||this.stopped){release();return;}
+				blob=await (await fetch(file.url)).blob();
+			}else{
+				const bytes=await this.services.fs.readFile(row.filename);
+				if(generation!==this.generation||this.stopped)return;
+				blob=new Blob([new Uint8Array(bytes)],{type:row.mime||'application/octet-stream'});
+			}
 			// GdkPixbuf new_from_file_at_scale preserves aspect ratio. Browser
 			// decoder is the platform equivalent, not yet pixel-proven.
-			const blob=await (await fetch(file.url)).blob();
 			const bitmap=await createImageBitmap(blob);
 			let url:string;
 			try{
@@ -403,10 +422,18 @@ export class BackgroundSettings implements XfdesktopBackgroundSettings {
 		}catch{release();}
 	}
 	async xfdesktop_settings_create_previews(generation:number):Promise<void>{
-		while(generation===this.generation&&!this.stopped&&this.preview_queue.length){
-			const row=this.preview_queue.shift()!;
-			await this.xfdesktop_settings_do_single_preview(row,generation);
+		const selected=this.selected_items[0];
+		if(selected){
+			const idx=this.preview_queue.findIndex(r=>r.filename===selected);
+			if(idx>0){const [hit]=this.preview_queue.splice(idx,1);this.preview_queue.unshift(hit);}
 		}
+		const workers=Math.min(4,this.preview_queue.length);
+		await Promise.all(Array.from({length:workers},async()=>{
+			while(generation===this.generation&&!this.stopped&&this.preview_queue.length){
+				const row=this.preview_queue.shift()!;
+				await this.xfdesktop_settings_do_single_preview(row,generation);
+			}
+		}));
 	}
 	xfdesktop_settings_add_file_to_queue(row:WallpaperRow):void{this.preview_queue.push(row);}
 	async cb_thumbnail_ready(row:WallpaperRow,generation:number):Promise<void>{await this.xfdesktop_settings_do_single_preview(row,generation);}
@@ -440,11 +467,23 @@ export class BackgroundSettings implements XfdesktopBackgroundSettings {
 		let entries:string[];
 		try{entries=await this.services.fs.readDir(folder);}
 		catch(error){
-			// The chooser goes back to the selected folder (the snapshot
-			// keeps it), then xfce_dialog_show_error names the new one.
-			this.send();
-			if(generation===this.generation&&!this.stopped)this.show_error('Unable to load images from folder "'+folder+'"',error instanceof Error?error.message:String(error));
-			return;
+			const fallback=dirname(DEFAULT_BACKDROP);
+			if(!this.selected_folder&&folder!==fallback){
+				try{
+					entries=await this.services.fs.readDir(fallback);
+					folder=fallback;
+				}catch{
+					this.send();
+					if(generation===this.generation&&!this.stopped)this.show_error('Unable to load images from folder "'+folder+'"',error instanceof Error?error.message:String(error));
+					return;
+				}
+			}else{
+				// The chooser goes back to the selected folder (the snapshot
+				// keeps it), then xfce_dialog_show_error names the new one.
+				this.send();
+				if(generation===this.generation&&!this.stopped)this.show_error('Unable to load images from folder "'+folder+'"',error instanceof Error?error.message:String(error));
+				return;
+			}
 		}
 		if(generation!==this.generation||this.stopped)return;
 		this.selected_folder=folder;this.preview_model=[];this.selected_items=[];

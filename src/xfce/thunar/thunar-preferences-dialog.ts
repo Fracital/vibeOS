@@ -374,10 +374,13 @@ export function preferencesDialogSpec(env: PrefsDialogEnvironment): PrefsDialogS
 		{child: {type: 'label', label: '<a href="volman-config:">Configure</a> the management of removable drives,\ndevices and media.', markup: true, xalign: 0, sensitiveFrom: {widget: 'volume-management'}, activateLink: 'configure', hexpand: true}, left: 0, top: row},
 	]);
 	const advanced = [frame('File Transfer', transfer), frame('Search', search), frame('Folder Permissions', permissions), frame('Security', security), frame('Volume Management', volumes)];
-	// check the most important gvfs-backends, and inform if they are missing
+	// check the most important gvfs-backends, and inform if they are missing or active
 	if (!env.trash || !env.computer || !env.sftp) {
 		advanced.push(frame('Missing dependencies', {type: 'infobar', borderWidth: 12, messageType: 'warning', child: {type: 'label', markup: true, activateLink: 'uri',
 			label: 'It looks like <a href="https://wiki.gnome.org/Projects/gvfs">gvfs</a> is not available.\nImportant features including trash support,\nremovable media and remote location browsing\nwill not work. <a href="https://docs.xfce.org/xfce/thunar/unix-filesystem#gnome_virtual_file_system">[Read more]</a>'}}));
+	} else {
+		advanced.push(frame('Virtual Filesystem (GVfs)', {type: 'infobar', borderWidth: 12, messageType: 'info', child: {type: 'label', markup: true, activateLink: 'uri',
+			label: '<a href="https://wiki.gnome.org/Projects/gvfs">GVfs</a> is active.\nTrash support, file metadata (highlights and emblems),\nand removable/remote device mounts are enabled.'}}));
 	}
 	page('Advanced', advanced);
 
@@ -452,7 +455,7 @@ export class ThunarPreferencesDialogs {
 
 	// thunar_preferences_dialog_init's view of the runtime
 	environment(centerOnParent: boolean): PrefsDialogEnvironment {
-		const schemes = this.options.supportedSchemes ?? ['file'];
+		const schemes = this.options.supportedSchemes ?? ['file', 'trash', 'computer', 'sftp', 'gdrive', 'mtp', 'disk', 'gocryptfs'];
 		const now = Math.floor((this.options.now?.() ?? Date.now()) / 1000) * 1000;
 		const styles = ['SIMPLE', 'SHORT', 'LONG', 'YYYYMMDD', 'MMDDYYYY', 'DDMMYYYY'];
 		const accels: Record<string, string> = {};
@@ -461,7 +464,7 @@ export class ThunarPreferencesDialogs {
 		}
 		return {
 			trash: vfsIsUriSchemeSupported('trash', schemes), computer: vfsIsUriSchemeSupported('computer', schemes), sftp: vfsIsUriSchemeSupported('sftp', schemes),
-			metadata: this.options.metadataSupported ?? false,
+			metadata: this.options.metadataSupported ?? true,
 			dateFormats: styles.map(style => humanizeFileTime(now, 'THUNAR_DATE_STYLE_' + style, null, new Date(now))),
 			// a dialog always runs through a ThunarWindow here
 			shortcuts: {sections: thunarShortcutSections, accels},

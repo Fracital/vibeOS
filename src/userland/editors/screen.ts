@@ -77,6 +77,7 @@ export interface EditorIO {
 	writeFile(path: string, data: Uint8Array): Promise<void>;
 	stat(path: string): Promise<FileStatInfo | null>;
 	resolvePath(path: string): string;
+	exec?(cmd: string): Promise<{ output: string; status: number }>;
 }
 
 export interface RenderStats {

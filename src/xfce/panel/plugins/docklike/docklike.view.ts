@@ -472,8 +472,8 @@ class DockGroupView {
 			this.host.send('release', [this.state.key, button, event.shiftKey]);
 			return true;
 		});
-		// the button-press handler stops GTK's own menu for a group
-		this.button.element.addEventListener('contextmenu', event => { event.preventDefault(); event.stopPropagation(); });
+		// the button-press handler stops GTK's own menu for a group; Ctrl+right-click reaches the panel plugin menu
+		this.button.element.addEventListener('contextmenu', event => { if (!event.ctrlKey) { event.preventDefault(); event.stopPropagation(); } });
 		// GtkButton "clicked" never runs: the press handler returns TRUE
 		this.button.element.addEventListener('click', event => event.stopPropagation());
 

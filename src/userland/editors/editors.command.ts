@@ -1,10 +1,11 @@
-// Registers fast native JS nano, vi, vim, and view commands in vibeOS userland.
+// Registers fast native JS nano, vi, vim, view, and nvim commands in vibeOS userland.
 
 import type { CommandContext, RegisterCommand } from '../registry';
 import { guestPath } from '../input';
 import type { EditorIO, FileStatInfo } from './screen';
 import { runNano } from './nano';
 import { runVi, type ViVariant } from './vi';
+import { runNvim } from './nvim';
 
 const textEncoder = new TextEncoder();
 
@@ -79,7 +80,13 @@ function createEditorIO(ctx: CommandContext): EditorIO {
 		if (bytes.length === 0) return;
 		if (directPtyWrite) {
 			try {
-				await ctx.kernelCall('vibe.pty.write', { fd: 1, data: bytes });
+				let offset = 0;
+				while (offset < bytes.length) {
+					const chunk = offset === 0 ? bytes : bytes.subarray(offset);
+					const written = await ctx.kernelCall('vibe.pty.write', { fd: 1, data: chunk });
+					const n = typeof written === 'number' && written > 0 ? written : chunk.length;
+					offset += n;
+				}
 				return;
 			} catch {
 				directPtyWrite = false;
@@ -104,9 +111,54 @@ function createEditorIO(ctx: CommandContext): EditorIO {
 			};
 		} catch (e) {
 			const code = (e as { code?: string }).code;
-			if (code === 'ENOENT') return null;
-			return null;
+			if (code === 'ENOENT' || code === 'ENOTDIR') return null;
+			throw e;
 		}
+	};
+
+	const readFile = async (p: string): Promise<Uint8Array> => {
+		const res = await ctx.fs.readFileBytes(p, ctx.caller);
+		if (res instanceof Uint8Array) return res;
+		if (Array.isArray(res)) return Uint8Array.from(res as number[]);
+		if (ArrayBuffer.isView(res)) {
+			const view = res as ArrayBufferView;
+			return new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
+		}
+		return new Uint8Array(0);
+	};
+
+	const textDecoder = new TextDecoder('utf-8', { fatal: false });
+
+	const exec = async (cmd: string): Promise<{ output: string; status: number }> => {
+		const shells = ['/bin/sh', '/usr/bin/sh', '/bin/dsh', '/usr/bin/dsh'];
+		let shellPath: string | null = null;
+		for (const candidate of shells) {
+			if (ctx.manager.hasBinary(candidate)) {
+				shellPath = candidate;
+				break;
+			}
+		}
+		if (!shellPath) return { output: 'sh: shell not found\n', status: 127 };
+		const child = await ctx.manager.spawn(shellPath, ['-c', cmd], { cwd: ctx.cwd, env: ctx.env });
+		const chunks: Uint8Array[] = [];
+		const drain = async (stream: ReadableStream<Uint8Array>) => {
+			const reader = stream.getReader();
+			for (;;) {
+				const { done, value } = await reader.read();
+				if (done) return;
+				chunks.push(value);
+			}
+		};
+		await child.stdin.close();
+		const [status] = await Promise.all([child.exit, drain(child.stdout), drain(child.stderr)]);
+		const totalLen = chunks.reduce((acc, c) => acc + c.length, 0);
+		const joined = new Uint8Array(totalLen);
+		let offset = 0;
+		for (const c of chunks) {
+			joined.set(c, offset);
+			offset += c.length;
+		}
+		return { output: textDecoder.decode(joined), status };
 	};
 
 	return {
@@ -124,10 +176,11 @@ function createEditorIO(ctx: CommandContext): EditorIO {
 		read,
 		write,
 		error,
-		readFile: (p: string) => ctx.fs.readFileBytes(p, ctx.caller),
+		readFile,
 		writeFile: (p: string, data: Uint8Array) => ctx.fs.writeFileBytes(p, data, ctx.caller),
 		stat,
 		resolvePath,
+		exec,
 	};
 }
 
@@ -175,4 +228,19 @@ export function registerCommands(register: RegisterCommand): void {
 		description: 'Vi IMproved read-only viewer',
 		signals: EDITOR_SIGNALS,
 	});
+
+	register(
+		'nvim',
+		{
+			async run(ctx: CommandContext): Promise<number> {
+				const res = await runNvim(ctx.argv, createEditorIO(ctx));
+				return res.status;
+			},
+		},
+		{
+			upstream: 'Neovim 0.10.4 (vibeOS native JS)',
+			description: 'Neovim modal text editor',
+			signals: EDITOR_SIGNALS,
+		},
+	);
 }

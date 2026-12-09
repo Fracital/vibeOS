@@ -93,6 +93,16 @@ export class ThunarTreeViewModel extends GObject {
 		for (const [file,metadata] of entries) if (this.folder?.getFiles().has(file)) this.metadata.set(file,metadata);
 		this.refresh();
 	}
+	patchMetadata(entries: ReadonlyMap<ThunarFile,Partial<FileRowMetadata>>):void {
+		let changed=false;
+		for (const [file,patch] of entries) {
+			if (!this.folder?.getFiles().has(file)) continue;
+			const prev=this.metadata.get(file);
+			this.metadata.set(file,prev?{...prev,...patch}:{...patch});
+			changed=true;
+		}
+		if (changed) this.refresh();
+	}
 	private countFolders(): boolean {
 		return this.preferences.getProperty<string>('misc-folder-item-count') !== 'THUNAR_FOLDER_ITEM_COUNT_NEVER';
 	}

@@ -12,6 +12,7 @@ import type { FileInfo, FileSystem, IconLookup, Launcher } from '../../vgtk/plat
 import type { AppInfo } from '../../dom/appInfoModel';
 import { GioError, localLocation, queryError, type ExecutePolicy, type ThunarFile, type ThunarFileCache, type ThunarFileInfo } from './thunar-file';
 import type { ThunarFileMetadata } from './thunar-file-metadata';
+import type { ThunarThumbnailer } from './thunar-thumbnailer';
 import type { ThunarPreferences } from './thunar-preferences';
 import { ThunarContentTypes } from './thunar-content-types';
 import { formatSize, filenameExtension } from './thunar-util';
@@ -217,6 +218,8 @@ export interface PropertiesState {
 	fsSeparator:boolean;filesystem:LabelState;capacity:LabelState;freespace:LabelState&{fraction:number};
 	permissionsVisible:boolean;permissions:PermissionsState;
 	emblems:EmblemButtonState[];
+	// URIs of the inspected files so the view can read/write GVfs metadata
+	fileUris:string[];
 	// the Highlight tab (THUNAR_PROPERTIES_DIALOG_SHOW_HIGHLIGHT) and whether
 	// thunar_g_vfs_metadata_is_supported
 	highlight:boolean;metadataSupported:boolean;
@@ -234,6 +237,7 @@ export interface PropertiesDialogServices {
 	fs:FileSystem&ChangeFileSystem;
 	files:ThunarFileCache;
 	metadata:ThunarFileMetadata;
+	thumbnailer?:Pick<ThunarThumbnailer,'peek'|'thumbnail'>;
 	preferences:ThunarPreferences;
 	icons:IconLookup;
 	launcher:Pick<Launcher,'spawn'|'openUri'|'waitForExit'>;
@@ -287,7 +291,7 @@ export class ThunarPropertiesDialog {
 			size:sizeLabel(),sizeOnDisk:sizeLabel(),content:sizeLabel(),contentVisible:true,
 			fsSeparator:true,filesystem:label(),capacity:label(),freespace:{...label(),fraction:0},
 			permissionsVisible:true,permissions:undefined as unknown as PermissionsState,
-			emblems:[],highlight:showHighlight,metadataSupported:false,iconUrls:{},
+			emblems:[],fileUris:[],highlight:showHighlight,metadataSupported:true,iconUrls:{},
 		};
 		const dialog=this;
 		this.permissions=new ThunarPermissionsChooser({
@@ -340,6 +344,7 @@ export class ThunarPropertiesDialog {
 		}
 		if(this.disposed)return;
 		this.files=[...files];
+		this.state.fileUris=this.files.map(file=>file.uri);
 		for(const file of this.files){
 			// watch the file for changes
 			this.services.files.watch(file);
@@ -396,14 +401,20 @@ export class ThunarPropertiesDialog {
 
 	// thunar_properties_dialog_update_single
 	private async updateSingle(file:ThunarFile,id:number):Promise<void>{
-		const {metadata,icons,scale}=this.services,ui=this.state;
+		const {metadata,thumbnailer,icons,scale}=this.services,ui=this.state;
 		const current=()=>!this.disposed&&id===this.generation;
 		// hide the permissions chooser for trashed files
 		ui.permissionsVisible=!file.isTrashed();
 		const [dateStyle,dateCustomStyle]=this.dateStyle();
 		ui.title=propertiesTitle([file]);
-		ui.iconUrl=await metadata.icon(file,THUNAR_ICON_SIZE_DIALOG,scale()).catch(()=>undefined)??'';
+		const cachedThumb=thumbnailer?.peek(file);
+		ui.iconUrl=cachedThumb??(await metadata.icon(file,THUNAR_ICON_SIZE_DIALOG,scale()).catch(()=>undefined)??'');
 		if(!current())return;
+		if(thumbnailer&&cachedThumb===undefined){
+			void thumbnailer.thumbnail(file).then(url=>{
+				if(url&&current()){ui.iconUrl=url;this.publish();}
+			}).catch(()=>{});
+		}
 		// the name entry: editable when renameable, reset by the view
 		ui.nameEditable=file.isRenameable();
 		ui.name=file.getBasename();
@@ -875,13 +886,13 @@ export class ThunarPropertiesDialogs {
 }
 
 // the services of a window worker the dialogs use
-export function propertiesDialogServices(context:WorkerContext,resources:{files:ThunarFileCache;metadata:ThunarFileMetadata;preferences:ThunarPreferences;scale():number}):PropertiesDialogServices{
+export function propertiesDialogServices(context:WorkerContext,resources:{files:ThunarFileCache;metadata:ThunarFileMetadata;thumbnailer?:Pick<ThunarThumbnailer,'peek'|'thumbnail'>;preferences:ThunarPreferences;scale():number}):PropertiesDialogServices{
 	const {services}=context,env=services.env,home=env.HOME??'/home/user';
 	const dataDirs=[env.XDG_DATA_HOME||home+'/.local/share',...(env.XDG_DATA_DIRS||'/usr/share').split(':')];
 	const decoder=new TextDecoder();
 	const text=async(path:string)=>{try{return decoder.decode(await services.fs.readFile(path))}catch{return ''}};
 	return {
-		fs:services.fs,files:resources.files,metadata:resources.metadata,preferences:resources.preferences,
+		fs:services.fs,files:resources.files,metadata:resources.metadata,thumbnailer:resources.thumbnailer,preferences:resources.preferences,
 		icons:services.icons,launcher:services.launcher,env,scale:resources.scale,
 		appInfo:(services as {appInfo?:AppInfoLauncher}).appInfo,
 		async iconTheme(){

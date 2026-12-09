@@ -19,6 +19,7 @@ import {
 } from './wasmApps';
 import { openWelcome, readWelcomeOnBoot, saveWelcomeOnBoot } from './welcome';
 import { openMouseSettings } from './mouse';
+import { openGnomeDisks } from './gnomeDisks';
 import { launchStandaloneEmulator } from './emulator';
 import { assetUrl, iconUrl } from './types';
 import {
@@ -1929,6 +1930,16 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			launch: () => openAppManager(api),
 		},
 		{
+			id: 'gnome-disks',
+			name: 'Disks',
+			genericName: 'Disk Utility',
+			comment: 'Manage drives, disk images, Google Drive, USB MTP devices and encryption',
+			icon: 'devices/24/drive-harddisk.png',
+			categories: ['System', 'HardwareSettings'],
+			keywords: ['disk', 'drive', 'partition', 'format', 'benchmark', 'luks', 'encryption', 'usb', 'mtp', 'gdrive'],
+			launch: () => openGnomeDisks(api),
+		},
+		{
 			id: 'wasm-app-manager',
 			name: 'WASM App Manager',
 			comment: 'Install and run sandboxed WebAssembly packages',
@@ -2013,6 +2024,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 		'emulator',
 		'v86-emulator',
 		'doswasmx-emulator',
+		'gnome-disks',
 		'game-2048',
 		'game-tetris',
 		'game-breakout',

@@ -16,7 +16,7 @@ import {ThunarFileCache,GioError,type ExecutePolicy,type ThunarFile} from './thu
 import {withLocalTrashFs} from './thunar-folder';
 import {ThunarFileMetadata} from './thunar-file-metadata';
 import {ThunarContentTypes} from './thunar-content-types';
-import {ThunarPreferences,readLegacyConfiguration} from './thunar-preferences';
+import {ThunarPreferences,ensureDefaultThumbnailMode,readLegacyConfiguration} from './thunar-preferences';
 import {associationSource,getDefaultHandler,type AppInfo} from './thunar-file-applications';
 import {createThunarWindowWorker,type NewWindowState,type ThunarWindowProgram} from './thunar-window';
 import {ThunarApplication,THUNAR_APPLICATION_ID,notPorted,thunarApplicationClass,thunarOptionParser,type ThunarApplicationPlatform,type ThunarParent,type ThunarWindowHandle} from './thunar-application';
@@ -170,7 +170,11 @@ export async function runThunar(io:NativeCliInvocation,services:PlatformServices
 			try{channel=services.xfconf.channel('thunar') as unknown as typeof channel;}catch{channel=null;}
 			const preferences=new ThunarPreferences(channel??null,{trash:false,metadata:false});
 			const home=services.env.HOME??'/home/user';
-			try{await preferences.init(()=>readLegacyConfiguration(services.fs,[services.env.XDG_CONFIG_HOME??home+'/.config',...(services.env.XDG_CONFIG_DIRS??'/etc/xdg').split(':')]));}
+			const configHome=services.env.XDG_CONFIG_HOME??home+'/.config';
+			try{
+				await preferences.init(()=>readLegacyConfiguration(services.fs,[configHome,...(services.env.XDG_CONFIG_DIRS??'/etc/xdg').split(':')]));
+				await ensureDefaultThumbnailMode(preferences,services.fs,configHome);
+			}
 			catch(error){preferences.dispose();throw error;}
 			return preferences;
 		},

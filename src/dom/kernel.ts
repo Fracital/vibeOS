@@ -13,6 +13,14 @@ import { guardProcEnvironments } from './procSecurity';
 import { createGuestFsBackend, normalizePath } from './guestFs';
 import { extendGuestIpc, installGuestVfs, type GuestVfs } from './guestVfs';
 import { googleDrive } from './googleDriveSync';
+import { gvfsManager } from '../gvfs/manager';
+import { gvfsMetadata } from '../gvfs/metadata';
+import { GVfsTrashBackend } from '../gvfs/trash';
+import { LiveEncryptedFs } from '../storage/gocryptfs/liveEncryptor';
+import { maybeShowPlymouthLuksPrompt } from '../storage/gocryptfs/plymouthUnlock';
+import { mountDiskImage } from '../storage/fs/diskMountManager';
+import { MtpClient } from '../storage/mtp/mtpClient';
+import { MtpMount } from '../storage/mtp/mtpMount';
 import { defaultUserlandFiles, extendPublishedUserlandResolver, nativeCoreutilsDisabled, nativeCoreutilsEnabled, patchUserlandShellResolver, publishUserlandFiles } from '../userland/publication';
 import { DEFAULT_LS_COLORS, DSH_CLI_PRELUDE } from '../userland/dshCli';
 import { installJobControl, type JobControl } from './jobControl';
@@ -781,8 +789,16 @@ const bootstrap = async (): Promise<VibeKernel> => {
 	// it, until that click. The mount does not depend on the answer.
 	void navigator.storage.persist?.().catch(() => false);
 	// The persistent mount is vibeOS's own OPFS backend (src/dom/guestFs.ts),
-	// injected through a pinned staging patch, instead of Dusk's TFS.
-	const persistent = await createGuestFsBackend();
+	// wrapped in LiveEncryptedFs (transparent pass-through when unencrypted;
+	// kernel-level gocryptfs v2 parallel Worker encryption when enabled).
+	const rawPersistent = await createGuestFsBackend();
+	const persistent = new LiveEncryptedFs(rawPersistent);
+	(globalThis as unknown as Record<string, unknown>).__vibeosEncryptionBridge = persistent;
+	(globalThis as unknown as Record<string, unknown>).__vibeosDiskMountManager = { mountDiskImage };
+	(globalThis as unknown as Record<string, unknown>).__vibeosMtpMount = { MtpClient, MtpMount };
+	if (typeof document !== 'undefined') {
+		await maybeShowPlymouthLuksPrompt(persistent);
+	}
 	performance.mark('vibeos:kernel-fs');
 	const runtime = await dusk.bootRepl(() => {}, {
 		skipPidZero: true,
@@ -797,6 +813,23 @@ const bootstrap = async (): Promise<VibeKernel> => {
 	const vfs = installGuestVfs(manager, fs, persistent);
 	googleDrive.attachGuestFs(persistent);
 	vfs.mountDrive?.(googleDrive);
+	const trashBackend = new GVfsTrashBackend(
+		{
+			stat: (p) => vfs.stat(p),
+			readdir: (p) => fs.readdir(p),
+			readFileBytes: (p) => fs.readFileBytes(p),
+			writeFileBytes: (p, data) => fs.writeFileBytes(p, data),
+			mkdir: (p, options) => fs.mkdir(p, options),
+			rm: (p, options) => fs.rm(p, options),
+			rename: (from, to) => fs.rename(from, to),
+			exists: (p) => fs.exists(p),
+			statfs: (p) => vfs.statfs(p),
+		},
+		KERNEL_HOME
+	);
+	gvfsManager.mount(trashBackend);
+	vfs.attachGVfs?.(gvfsManager);
+	void gvfsMetadata.hydrateFromOpfs();
 	const jobs = installJobControl(manager, fs, vfs);
 	installPythonStreaming(manager);
 	vfs.processState = jobs.state;

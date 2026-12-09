@@ -12,6 +12,12 @@ import type { StandardViewState } from './thunar-standard-view';
 import type { FileRow } from './thunar-tree-view-model';
 import { syncFileRows, syncFileSelection, ThunarViewportSync } from './thunar-list-store';
 import { isContextMenuKey, lastSelectedRect, queuePopup, suppressDomContextMenu, type MenuPointer } from './thunar-menu.view';
+import {
+	GVFS_META_EMBLEMS,
+	GVFS_META_HIGHLIGHT_BG,
+	GVFS_META_HIGHLIGHT_FG,
+	gvfsMetadata,
+} from '../../gvfs/metadata';
 
 export interface IconViewLayout {
 	orientation:'horizontal'|'vertical'; width:number; margin:number; layout:'rows'|'columns';
@@ -34,6 +40,8 @@ export abstract class ThunarAbstractIconView {
 	private disposed=false;
 	private readonly viewport:ThunarViewportSync;
 	private readonly viewportObserver:ResizeObserver;
+	private readonly stopMetadataSub:()=>void;
+	private lastRows:FileRow[]=[];
 	constructor(privateSend:(type:string,payload?:CloneValue)=>void){
 		this.scrolledWindow.setShadowType('in');
 		this.scrolledWindow.addCssClass('standard-view');
@@ -69,6 +77,7 @@ export abstract class ThunarAbstractIconView {
 			this.contextMenu?.();return true;
 		});
 		suppressDomContextMenu(this.scrolledWindow.element);
+		this.stopMetadataSub=gvfsMetadata.subscribeMetadata(()=>this.queueMetadataDecorations());
 		this.scrolledWindow.showAll();
 	}
 	// thunar_standard_view_context_menu, set by the window
@@ -98,7 +107,49 @@ export abstract class ThunarAbstractIconView {
 	getSelectedItems():string[]{return this.iconView.getSelectedPaths().map(path=>this.uriAtPath(path)).filter((uri):uri is string=>uri!==undefined)}
 	private rowValues(row:FileRow):string[]{return [row.values[columns.indexOf('THUNAR_COLUMN_NAME')],row.iconUrl,row.uri]}
 	private syncRows(rows:FileRow[],selected:string[]):void{
+		this.lastRows=rows;
 		syncFileRows(this.store,this.iconView,rows,selected,2,row=>this.rowValues(row));
+		this.queueMetadataDecorations();
+	}
+	private queueMetadataDecorations():void{
+		queueMicrotask(()=>{if(!this.disposed)this.applyMetadataDecorations()});
+	}
+	private applyMetadataDecorations():void{
+		const cells=this.iconView.element.querySelectorAll<HTMLElement>('.g-cell');
+		for(let i=0;i<cells.length&&i<this.lastRows.length;i++){
+			const cell=cells[i],row=this.lastRows[i];
+			const bg=gvfsMetadata.getMetadata(row.uri,GVFS_META_HIGHLIGHT_BG);
+			const fg=gvfsMetadata.getMetadata(row.uri,GVFS_META_HIGHLIGHT_FG);
+			const emblems=gvfsMetadata.getMetadata(row.uri,GVFS_META_EMBLEMS);
+			const bgStr=typeof bg==='string'&&bg?bg:'';
+			const fgStr=typeof fg==='string'&&fg?fg:'';
+			const label=cell.querySelector<HTMLElement>('.g-cell-label, span, div:last-of-type')??cell;
+			label.style.backgroundColor=bgStr;
+			label.style.color=fgStr;
+			if(bgStr)label.style.borderRadius='3px';
+			cell.querySelector('.thunar-gvfs-emblems')?.remove();
+			const emblemList=Array.isArray(emblems)?emblems:typeof emblems==='string'&&emblems?[emblems]:[];
+			if(emblemList.length){
+				const badge=cell.ownerDocument.createElement('span');
+				badge.className='thunar-gvfs-emblems';
+				Object.assign(badge.style,{
+					position:'absolute',right:'2px',top:'2px',display:'inline-flex',gap:'2px',
+					pointerEvents:'none',zIndex:'2',fontSize:'9px',lineHeight:'1',
+				});
+				for(const name of emblemList.slice(0,4)){
+					const chip=cell.ownerDocument.createElement('span');
+					const short=name.startsWith('emblem-')?name.slice(7):name;
+					chip.textContent=short.slice(0,3);
+					chip.title=short;
+					Object.assign(chip.style,{
+						padding:'1px 3px',borderRadius:'3px',background:'rgba(24,24,28,0.82)',
+						color:'#ffffff',fontWeight:'600',letterSpacing:'0.02em',
+					});
+					badge.append(chip);
+				}
+				cell.append(badge);
+			}
+		}
 	}
 	applyState(state:StandardViewState):void{
 		if(this.disposed)return;this.applying=true;
@@ -112,5 +163,5 @@ export abstract class ThunarAbstractIconView {
 			this.viewport.update(state);
 		}finally{this.applying=false}
 	}
-	dispose():void{if(this.disposed)return;this.disposed=true;this.viewportObserver.disconnect();this.viewport.dispose();this.applying=true;this.scrolledWindow.destroy();this.store.dispose()}
+	dispose():void{if(this.disposed)return;this.disposed=true;this.stopMetadataSub();this.viewportObserver.disconnect();this.viewport.dispose();this.applying=true;this.scrolledWindow.destroy();this.store.dispose()}
 }

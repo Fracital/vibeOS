@@ -270,7 +270,7 @@ cat > "$root/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/thunar.xml" <<'XML'
 <?xml version="1.0" encoding="UTF-8"?>
 
 <channel name="thunar" version="1.0">
-  <property name="misc-thumbnail-mode" type="string" value="THUNAR_THUMBNAIL_MODE_NEVER"/>
+  <property name="misc-thumbnail-mode" type="string" value="THUNAR_THUMBNAIL_MODE_ALWAYS"/>
 </channel>
 XML
 # where icons/meson.build installs them: org.xfce.thunar in NxN/apps, the

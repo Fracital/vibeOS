@@ -190,29 +190,29 @@ export async function runVi(argv: readonly string[], io: EditorIO, variant: ViVa
 
 	const loadFile = async (target: string): Promise<void> => {
 		const resolved = io.resolvePath(target);
-		const st = await io.stat(resolved);
 		filename = target;
 		syntax = syntaxEnabled ? detectSyntax(filename) : null;
-		if (st && st.isDirectory) {
-			buf.load('');
-			statusMsg = `"${target}" is a directory`;
-			statusIsError = true;
-		} else if (st) {
-			try {
+		try {
+			const st = await io.stat(resolved);
+			if (st && st.isDirectory) {
+				buf.load('');
+				statusMsg = `"${target}" is a directory`;
+				statusIsError = true;
+			} else if (st) {
 				const bytes = await io.readFile(resolved);
 				buf.load(textDecoder.decode(bytes));
 				const roTag = readOnly ? ' [readonly]' : '';
 				statusMsg = `"${target}"${roTag} ${buf.lineCount}L, ${bytes.length}B`;
 				statusIsError = false;
-			} catch (e) {
+			} else {
 				buf.load('');
-				statusMsg = `E212: Can't open file ${target}: ${(e as Error).message}`;
-				statusIsError = true;
+				statusMsg = `"${target}" [New]`;
+				statusIsError = false;
 			}
-		} else {
+		} catch (e) {
 			buf.load('');
-			statusMsg = `"${target}" [New]`;
-			statusIsError = false;
+			statusMsg = `E212: Can't open file ${target}: ${(e as Error).message}`;
+			statusIsError = true;
 		}
 		row = 0;
 		col = 0;

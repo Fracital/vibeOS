@@ -3,12 +3,13 @@
 // plugin sets explicitly fail; no wrapper process is started.
 import type { CloneValue, ProgramMessage, WorkerContext, WorkerProgram } from '../../vgtk/index.ts';
 import type { XfconfChannel } from '../../vgtk/platform/index.ts';
-import { loadReal, type PanelConfiguration, type PanelProperties } from './panel-application.ts';
+import { loadReal, ProviderSignal, type PanelConfiguration, type PanelProperties } from './panel-application.ts';
 import { listGuestDirectory } from '../../vgtk/platform/choosers.ts';
 import { handleIconChooserMessage, type IconChooserRequest } from './icon-chooser.ts';
 import {validatePanelProperty} from './panel-preferences-properties.ts';
 import {loadPanelDialogData} from './panel-item-dialog.ts';
 import { ModuleFactoryItemDialogFactory } from './panel-item-dialog-factory.ts';
+import { panelDataFiles } from './panel-module-factory.ts';
 import type { Rectangle } from './panel-window.ts';
 import {addPanel,removePanel,addItem,removeItem,reorderItems} from './panel-mutations.ts';
 import { validatePluginProperty } from './plugin-properties.ts';
@@ -142,6 +143,9 @@ export class PanelWorker implements WorkerProgram {
 			}
 			this.core = core;
 			return core;
+		}, error => {
+			this.corePromise = undefined;
+			throw error;
 		});
 		return this.corePromise;
 	}
@@ -529,8 +533,8 @@ export class PanelWorker implements WorkerProgram {
 		}
 		void this.ensureCore().then(async core => {
 			if (!core || this.disposed) return;
-			if (readyMessage) await core.receive(readyMessage);
-			await core.sync(this.config);
+			await core.receive(readyMessage ?? { type: 'ready' });
+			await core.ensureLoaded(this.config);
 		}).catch(error => { if (!this.disposed) this.ctx.send('error', String(error)); });
 	}
 
@@ -728,11 +732,35 @@ export class PanelWorker implements WorkerProgram {
 		// panel_itembar_get_drop_index reads the itembar allocations; the
 		// application's itembar is never allocated, so the view sends its own
 		if(message.type==='panel-drag-motion'){
-			if(!this.core)await this.ensureCore();
+			const core=await this.ensureCore().catch(()=>undefined);
+			if(core)await core.ensureLoaded(this.config);
 			this.applyItembarLayout(message.payload);
 		}
-		if((message.type==='provider-signal'||message.type.startsWith('core-dialog'))&&!this.core)await this.ensureCore();
+		if(message.type==='provider-signal'||message.type.startsWith('core-dialog')||message.type.startsWith('panel-drag-')){
+			const core=await this.ensureCore().catch(()=>undefined);
+			if(core&&message.type!=='core-dialog-response'&&message.type!=='core-dialog-changed'&&message.type!=='core-dialog-link')
+				await core.ensureLoaded(this.config);
+		}
 		if(this.core&&await this.core.receive(message))return;
+		if(message.type==='provider-signal'){
+			const req=message.payload as {id?:number;signal?:number}|undefined;
+			if(typeof req?.id==='number'&&typeof req.signal==='number'){
+				const panel=this.config.panels.find(p=>p.plugins.some(plugin=>plugin.id===req.id));
+				const panelId=panel?.id??this.config.panels[0]?.id;
+				if(req.signal===ProviderSignal.AddNewItems&&panelId!==undefined){this.showDialog('items',panelId);return;}
+				if(req.signal===ProviderSignal.PanelPreferences&&panelId!==undefined){this.showDialog('preferences',panelId);return;}
+				if(req.signal===ProviderSignal.PanelLogout){await (await this.ensureCore().catch(()=>undefined))?.application.logout();return;}
+				if(req.signal===ProviderSignal.PanelAbout){(await this.ensureCore().catch(()=>undefined))?.application.host.showAbout();return;}
+				if(req.signal===ProviderSignal.PanelHelp){(await this.ensureCore().catch(()=>undefined))?.application.host.showHelp(null,null);return;}
+				if(req.signal===ProviderSignal.RemovePlugin&&panel){
+					await this.channel.setProperty('/panels/panel-'+panel.id+'/plugin-ids',panel.plugins.filter(p=>p.id!==req.id).map(p=>p.id));
+					await this.launchers.get(req.id)?.removed();
+					await this.channel.resetProperty('/plugins/plugin-'+req.id,true);
+					return;
+				}
+			}
+			return;
+		}
 		if(message.type==='panel-background-image'){await this.sendBackgroundImage(message.payload);return;}
 		if(message.type==='panel-profiles'){await this.handleProfiles(message.payload);return;}
 		if(this.externals?.receive(message.type,message.payload))return;
@@ -758,17 +786,40 @@ export class PanelWorker implements WorkerProgram {
 		}
 		// panel-preferences-dialog.c and panel-item-dialog.c data that needs file I/O
 		if(message.type==='dialog-data'){
-			await this.ensureCore();
+			await this.ensureCore().catch(()=>undefined);
 			const services=this.ctx.services,scale=services.display.monitors().find(monitor=>monitor.primary)?.scale??1;
-			const data=await loadPanelDialogData({readDir:path=>services.fs.readDir(path),readFile:path=>services.fs.readFile(path),stat:path=>services.fs.stat(path),env:services.env??{},
-				lookupIcon:async(name,size)=>(await services.icons.lookup(name,size,scale))?.url,getProperty:path=>this.channel.getProperty(path),hasProperty:path=>this.channel.hasProperty(path)},
-				this.config.panels.flatMap(panel=>panel.plugins),name=>(implementedPluginNames as readonly string[]).includes(name));
+			const dataFiles=panelDataFiles(services.fs);
+			const encoder=new TextEncoder();
+			const lookupIcon=async(name:string,size:number)=>{
+				try{return (await services.icons.lookup(name,size,scale))?.url;}catch{return undefined;}
+			};
+			const data=await loadPanelDialogData({
+				readDir:async path=>await dataFiles.readDir(path)??[],
+				readFile:async path=>{
+					const text=await dataFiles.readText(path);
+					if(text!==null)return encoder.encode(text);
+					return services.fs.readFile(path);
+				},
+				stat:path=>services.fs.stat(path),env:services.env??{},
+				lookupIcon,
+				getProperty:path=>this.channel.getProperty(path),hasProperty:path=>this.channel.hasProperty(path),
+			},this.config.panels.flatMap(panel=>panel.plugins),name=>(implementedPluginNames as readonly string[]).includes(name));
 			// the dialog lists the modules of the application's PanelModuleFactory;
 			// a module the JS panel has no code for counts as one whose library is missing
 			if(this.core){
 				const factory=new ModuleFactoryItemDialogFactory(this.core.factory);await factory.refresh();
-				data.modules=factory.getModules().filter(module=>(implementedPluginNames as readonly string[]).includes(module.name)).map(module=>({...module}));
+				const factoryModules=factory.getModules().filter(module=>(implementedPluginNames as readonly string[]).includes(module.name)).map(module=>({...module}));
+				if(factoryModules.length)data.modules=factoryModules;
 			}
+			const missingIcons=[...new Set(data.modules.map(m=>m.iconName).filter((n):n is string=>Boolean(n)&&!data.iconUrls[n]))];
+			await Promise.all(missingIcons.map(async name=>{
+				const bySize:Record<number,string>={};
+				await Promise.all([24,32].map(async size=>{
+					const url=await lookupIcon(name,size);
+					if(url)bySize[size]=url;
+				}));
+				data.iconUrls[name]=bySize;
+			}));
 			this.ctx.send('dialog-data',data as unknown as CloneValue);
 			return;
 		}

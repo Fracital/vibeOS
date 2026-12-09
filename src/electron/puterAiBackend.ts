@@ -1264,8 +1264,8 @@ export async function puterChat(
 function readHeadersMap(headersInit?: HeadersInit): Record<string, string> {
 	const out: Record<string, string> = {};
 	if (!headersInit) return out;
-	if (headersInit instanceof Headers) {
-		headersInit.forEach((value, key) => {
+	if (typeof (headersInit as Headers).forEach === 'function') {
+		(headersInit as Headers).forEach((value, key) => {
 			out[key.toLowerCase()] = value;
 		});
 	} else if (Array.isArray(headersInit)) {
@@ -1730,8 +1730,14 @@ export function installPuterFetchInterceptor(targetWindow?: Window): () => void 
 						: '';
 
 		let effectiveInit = init;
-		if (!effectiveInit && typeof Request !== 'undefined' && input instanceof Request) {
-			const cloned = input.clone();
+		if (
+			!effectiveInit &&
+			input &&
+			typeof input === 'object' &&
+			'url' in input &&
+			typeof (input as Request).clone === 'function'
+		) {
+			const cloned = (input as Request).clone();
 			const bodyText =
 				cloned.method !== 'GET' && cloned.method !== 'HEAD' ? await cloned.text() : undefined;
 			effectiveInit = {

@@ -22,7 +22,13 @@ import { GtkInfoBar } from '../../vgtk/widgets/extra';
 import { GtkProgressBar } from '../../vgtk/widgets/progressBar';
 import { GtkScrolledWindow, GtkViewport } from '../../vgtk/widgets/scrolledWindow';
 import { GtkSeparator } from '../../vgtk/widgets/separator';
-import { GtkColorChooserWidget } from '../../vgtk/widgets/colorChooser';
+import { GtkColorChooserWidget, gdkRgbaParse, gdkRgbaToString } from '../../vgtk/widgets/colorChooser';
+import {
+	GVFS_META_EMBLEMS,
+	GVFS_META_HIGHLIGHT_BG,
+	GVFS_META_HIGHLIGHT_FG,
+	gvfsMetadata,
+} from '../../gvfs/metadata';
 import { GtkListStore } from '../../vgtk/widgets/treeStore';
 import type { GtkWidget } from '../../vgtk/widgets/widget';
 import type { CloneValue, ProgramMessage, ViewContext } from '../../vgtk/shell';
@@ -111,6 +117,11 @@ export class ThunarPropertiesDialogView {
 	private readonly colorChooser?:GtkColorChooserWidget;
 	private readonly editorButton?:GtkBox;
 	private readonly highlightButtons?:GtkBox;
+	private readonly highlightPreview?:GtkLabel;
+	private readonly highlightApplyButton?:GtkButton;
+	private pendingBg:string|null=null;
+	private pendingFg:string|null=null;
+	private highlightLoadedKey='';
 	private state?:PropertiesState;
 	private applying=false;
 	private whitespaceTimer?:ReturnType<typeof setTimeout>;
@@ -294,7 +305,7 @@ export class ThunarPropertiesDialogView {
 		this.notebook.appendPage(emblems,new GtkLabel({label:'Emblems',visible:true}));
 		this.emitEmblem=(emblem,active)=>emit({type:'emblem',emblem,active});
 
-		// Highlight Color Chooser, as built when GVfs metadata is unsupported
+		// Highlight Color Chooser wired to GVfs metadata
 		if(state.highlight){
 			const highlight=new GtkGrid({halign:'fill','column-spacing':12,'row-spacing':8,'border-width':12,visible:true});
 			Object.assign(highlight.element.style,{gridTemplateColumns:'minmax(0, 1fr)',gridAutoRows:'max-content',alignContent:'start',overflowY:'auto',overflowX:'hidden',minWidth:'0',minHeight:'0',boxSizing:'border-box'});
@@ -324,6 +335,11 @@ export class ThunarPropertiesDialogView {
 				infobar.getContentArea().add(message);
 				frame.add(infobar);
 				hrow++;
+			}else{
+				this.highlightPreview=new GtkLabel({label:state.name||'Highlight Preview',xalign:0.5,visible:true});
+				Object.assign(this.highlightPreview.element.style,{padding:'6px 10px',borderRadius:'4px',border:'1px solid rgba(128,128,128,0.35)',minWidth:'0',maxWidth:'100%',boxSizing:'border-box'});
+				highlight.attach(this.highlightPreview,0,hrow,1,1);
+				hrow++;
 			}
 			this.highlightButtons=new GtkBox({orientation:'horizontal',spacing:6,hexpand:true,vexpand:false,'no-show-all':true,visible:true});
 			Object.assign(this.highlightButtons.element.style,{flexWrap:'wrap',gap:'6px',minWidth:'0',maxWidth:'100%'});
@@ -337,10 +353,43 @@ export class ThunarPropertiesDialogView {
 			const apply=button('_Apply',true);
 			apply.element.classList.add('suggested-action');
 			apply.setSensitive(false);
-			button('_Reset',true);
-			// the highlight spinner is never shown without GVfs metadata
-			button('Set _Foreground',false);
-			button('Set _Background',false);
+			this.highlightApplyButton=apply;
+			const reset=button('_Reset',true);
+			const setFg=button('Set _Foreground',false);
+			const setBg=button('Set _Background',false);
+			setFg.connect('clicked',()=>{
+				if(!this.colorChooser)return;
+				this.pendingFg=gdkRgbaToString(this.colorChooser.getRgba());
+				this.updateHighlightPreview();
+				this.highlightApplyButton?.setSensitive(true);
+			});
+			setBg.connect('clicked',()=>{
+				if(!this.colorChooser)return;
+				this.pendingBg=gdkRgbaToString(this.colorChooser.getRgba());
+				this.updateHighlightPreview();
+				this.highlightApplyButton?.setSensitive(true);
+			});
+			apply.connect('clicked',()=>{
+				const uris=this.state?.fileUris??[];
+				for(const uri of uris){
+					if(this.pendingBg)gvfsMetadata.setMetadata(uri,GVFS_META_HIGHLIGHT_BG,this.pendingBg);
+					else gvfsMetadata.unsetMetadata(uri,GVFS_META_HIGHLIGHT_BG);
+					if(this.pendingFg)gvfsMetadata.setMetadata(uri,GVFS_META_HIGHLIGHT_FG,this.pendingFg);
+					else gvfsMetadata.unsetMetadata(uri,GVFS_META_HIGHLIGHT_FG);
+				}
+				this.highlightApplyButton?.setSensitive(false);
+			});
+			reset.connect('clicked',()=>{
+				this.pendingBg=null;
+				this.pendingFg=null;
+				const uris=this.state?.fileUris??[];
+				for(const uri of uris){
+					gvfsMetadata.unsetMetadata(uri,GVFS_META_HIGHLIGHT_BG);
+					gvfsMetadata.unsetMetadata(uri,GVFS_META_HIGHLIGHT_FG);
+				}
+				this.updateHighlightPreview();
+				this.highlightApplyButton?.setSensitive(false);
+			});
 			this.editorButton=new GtkBox({orientation:'vertical',spacing:0,'no-show-all':true,visible:false});
 			highlight.attach(this.editorButton,0,hrow,1,1);
 			const back=new GtkButton({visible:true});
@@ -453,6 +502,7 @@ export class ThunarPropertiesDialogView {
 			this.permissions.root.setVisible(state.permissionsVisible);
 			this.permissions.apply(state.permissions);
 			this.applyEmblems(state);
+			this.applyHighlight(state);
 		}finally{this.applying=false}
 	}
 	private applyLabel(label:GtkLabel,state:LabelState):void{
@@ -485,17 +535,64 @@ export class ThunarPropertiesDialogView {
 				const button=new GtkCheckButton({'can-focus':false,visible:true});
 				const image=new GtkImage({src:item.iconUrl,'pixel-size':32,'tooltip-text':item.tooltip,visible:true});
 				button.add(image);
-				button.connect('toggled',()=>{if(!this.applying)this.emitEmblem(item.emblem,button.getActive())});
+				button.connect('toggled',()=>{
+					if(this.applying)return;
+					const active=button.getActive();
+					const activeEmblems:string[]=[];
+					for(const [emblemName,btn] of this.emblemButtons){
+						if(btn.getActive())activeEmblems.push(emblemName);
+					}
+					for(const uri of this.state?.fileUris??[]){
+						if(activeEmblems.length)gvfsMetadata.setMetadata(uri,GVFS_META_EMBLEMS,activeEmblems);
+						else gvfsMetadata.unsetMetadata(uri,GVFS_META_EMBLEMS);
+					}
+					this.emitEmblem(item.emblem,active);
+				});
 				this.emblemTable.attach(button,index%EMBLEM_COLUMNS,Math.floor(index/EMBLEM_COLUMNS),1,1);
 				this.emblemButtons.set(item.emblem,button);
 			});
 		}
+		const uris=state.fileUris??[];
+		const persistedCounts=new Map<string,number>();
+		for(const uri of uris){
+			const stored=gvfsMetadata.getMetadata(uri,GVFS_META_EMBLEMS);
+			const list=Array.isArray(stored)?stored:typeof stored==='string'&&stored?[stored]:[];
+			for(const name of list)persistedCounts.set(name,(persistedCounts.get(name)??0)+1);
+		}
 		for(const item of state.emblems){
 			const button=this.emblemButtons.get(item.emblem);
 			if(!button)continue;
-			button.setProperty('inconsistent',item.inconsistent);
-			if(!item.inconsistent&&button.getActive()!==item.active)button.setProperty('active',item.active);
+			const persistedCount=persistedCounts.get(item.emblem)??0;
+			const active=uris.length?persistedCount===uris.length||item.active:item.active;
+			const inconsistent=uris.length>1&&persistedCount>0&&persistedCount<uris.length?true:item.inconsistent;
+			button.setProperty('inconsistent',inconsistent);
+			if(!inconsistent&&button.getActive()!==active)button.setProperty('active',active);
 		}
+	}
+	private applyHighlight(state:PropertiesState):void{
+		if(!this.highlightPreview)return;
+		this.highlightPreview.setText(state.singleBox?state.name||'Highlight Preview':state.names.text||'Multiple Files');
+		const key=(state.fileUris??[]).join('\0');
+		if(key!==this.highlightLoadedKey){
+			this.highlightLoadedKey=key;
+			const firstUri=state.fileUris?.[0];
+			const bg=firstUri?gvfsMetadata.getMetadata(firstUri,GVFS_META_HIGHLIGHT_BG):undefined;
+			const fg=firstUri?gvfsMetadata.getMetadata(firstUri,GVFS_META_HIGHLIGHT_FG):undefined;
+			this.pendingBg=typeof bg==='string'&&bg?bg:null;
+			this.pendingFg=typeof fg==='string'&&fg?fg:null;
+			const seed=this.pendingBg??this.pendingFg;
+			if(seed&&this.colorChooser){
+				const parsed=gdkRgbaParse(seed);
+				if(parsed)this.colorChooser.setRgba(parsed);
+			}
+			this.highlightApplyButton?.setSensitive(false);
+		}
+		this.updateHighlightPreview();
+	}
+	private updateHighlightPreview():void{
+		if(!this.highlightPreview)return;
+		this.highlightPreview.element.style.backgroundColor=this.pendingBg??'';
+		this.highlightPreview.element.style.color=this.pendingFg??'';
 	}
 	// thunar_properties_dialog_color_editor_changed (the example box is
 	// never built without GVfs metadata)

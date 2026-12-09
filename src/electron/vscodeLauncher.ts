@@ -91,6 +91,9 @@ declare global {
 				IChatAgentService: unknown;
 				IContextKeyService: unknown;
 				IChatEntitlementService?: unknown;
+				IExtensionManagementService?: unknown;
+				IExtensionManagementServerService?: unknown;
+				IExtensionGalleryService?: unknown;
 			}
 		) => void;
 	}
@@ -1093,6 +1096,59 @@ function registerVscodeWorkbenchPuterHook(): void {
 		} catch (err) {
 			console.warn('[vibeos/vscode-ai] chatAgent init failed:', err);
 		}
+
+		// Bypass the sharedProcess IPC channel for getExtensionsControlManifest() so
+		// Marketplace queries reach galleryService.query() directly over Wisp.
+		try {
+			const galleryService = serviceIds.IExtensionGalleryService
+				? (accessor.get(serviceIds.IExtensionGalleryService) as
+						| { getExtensionsControlManifest?: () => Promise<Record<string, unknown>> }
+						| undefined)
+				: undefined;
+			const emptyManifest: Record<string, unknown> = {
+				malicious: [],
+				deprecated: {},
+				search: [],
+				autoUpdate: {},
+			};
+			let cachedControlManifest: Promise<Record<string, unknown>> | null = null;
+			const resolveControlManifest = (): Promise<Record<string, unknown>> => {
+				if (!cachedControlManifest) {
+					cachedControlManifest = (
+						galleryService && typeof galleryService.getExtensionsControlManifest === 'function'
+							? galleryService.getExtensionsControlManifest()
+							: Promise.resolve(emptyManifest)
+					).catch(() => emptyManifest);
+				}
+				return cachedControlManifest;
+			};
+
+			const patchExtMgmt = (svc: unknown): void => {
+				if (!svc || typeof svc !== 'object') return;
+				const rec = svc as Record<string, unknown>;
+				if (typeof rec.getExtensionsControlManifest === 'function') {
+					rec.getExtensionsControlManifest = resolveControlManifest;
+				}
+			};
+
+			if (serviceIds.IExtensionManagementService) {
+				patchExtMgmt(accessor.get(serviceIds.IExtensionManagementService));
+			}
+			if (serviceIds.IExtensionManagementServerService) {
+				const serverSvc = accessor.get(serviceIds.IExtensionManagementServerService) as
+					| {
+							localExtensionManagementServer?: { extensionManagementService?: unknown };
+							remoteExtensionManagementServer?: { extensionManagementService?: unknown };
+							webExtensionManagementServer?: { extensionManagementService?: unknown };
+					  }
+					| undefined;
+				patchExtMgmt(serverSvc?.localExtensionManagementServer?.extensionManagementService);
+				patchExtMgmt(serverSvc?.remoteExtensionManagementServer?.extensionManagementService);
+				patchExtMgmt(serverSvc?.webExtensionManagementServer?.extensionManagementService);
+			}
+		} catch (err) {
+			console.warn('[vibeos/vscode-marketplace] control manifest patch failed:', err);
+		}
 	};
 }
 
@@ -1102,8 +1158,8 @@ const hookedVscodeFrames = new WeakSet<HTMLIFrameElement>();
 
 function readAuthorizationHeader(headersInit?: HeadersInit): string {
 	if (!headersInit) return '';
-	if (typeof Headers !== 'undefined' && headersInit instanceof Headers) {
-		return headersInit.get('authorization') ?? '';
+	if (typeof (headersInit as Headers).get === 'function') {
+		return (headersInit as Headers).get('authorization') ?? '';
 	}
 	if (Array.isArray(headersInit)) {
 		for (const pair of headersInit) {
@@ -1307,8 +1363,14 @@ function installVscodePuterFetchInterceptor(targetWindow?: Window): () => void {
 						: '';
 
 		let effectiveInit = init;
-		if (!effectiveInit && typeof Request !== 'undefined' && input instanceof Request) {
-			const cloned = input.clone();
+		if (
+			!effectiveInit &&
+			input &&
+			typeof input === 'object' &&
+			'url' in input &&
+			typeof (input as Request).clone === 'function'
+		) {
+			const cloned = (input as Request).clone();
 			const bodyText =
 				cloned.method !== 'GET' && cloned.method !== 'HEAD' ? await cloned.text() : undefined;
 			effectiveInit = {
@@ -1327,17 +1389,58 @@ function installVscodePuterFetchInterceptor(targetWindow?: Window): () => void {
 			// vscode-unpkg.net, vscode-cdn.net, gallerycdn.vsassets.io, Open VSX) over Wisp
 			// so browser CORS restrictions do not block the Extensions Marketplace.
 			if (isWorkbenchFrame && /^https?:\/\//i.test(urlStr)) {
-				let crossOrigin = false;
+				let parsedUrl: URL | null = null;
 				try {
-					crossOrigin = new URL(urlStr).origin !== win.location.origin;
+					parsedUrl = new URL(urlStr);
 				} catch {
-					crossOrigin = false;
+					parsedUrl = null;
 				}
-				if (crossOrigin) {
+				if (parsedUrl && parsedUrl.origin !== win.location.origin) {
+					const isMsGallery =
+						parsedUrl.hostname.toLowerCase() === 'marketplace.visualstudio.com' &&
+						parsedUrl.pathname.startsWith('/_apis/public/gallery/');
+					const fetchOpenVsxFallback = async (): Promise<Response | null> => {
+						if (effectiveInit?.signal?.aborted) {
+							throw new DOMException('The operation was aborted.', 'AbortError');
+						}
+						const openVsxUrl = `https://open-vsx.org/vscode/gallery/${parsedUrl.pathname.slice('/_apis/public/gallery/'.length)}${parsedUrl.search}`;
+						const openVsxInit: RequestInit = {
+							method: effectiveInit?.method ?? 'POST',
+							headers: {
+								'Content-Type': 'application/json',
+								Accept: 'application/json;api-version=3.0-preview.1',
+							},
+							body: effectiveInit?.body,
+						};
+						try {
+							const directRes = await globalThis.fetch(openVsxUrl, openVsxInit);
+							if (directRes.ok) return directRes;
+						} catch {
+							// Try Wisp transport if direct fetch is blocked by network filters.
+						}
+						try {
+							const ovRes = await wispFetch(openVsxUrl, openVsxInit);
+							if (ovRes.ok) return ovRes;
+						} catch {
+							// Ignore fallback failure.
+						}
+						return null;
+					};
 					try {
-						return await wispFetch(urlStr, effectiveInit);
+						const res = await wispFetch(urlStr, effectiveInit);
+						if (
+							isMsGallery &&
+							(res.status === 401 || res.status === 403 || res.status === 429 || res.status >= 500)
+						) {
+							const fallbackRes = await fetchOpenVsxFallback();
+							if (fallbackRes) return fallbackRes;
+						}
+						return res;
 					} catch {
-						// Fall through to baseFetch if Wisp is temporarily unavailable.
+						if (isMsGallery) {
+							const fallbackRes = await fetchOpenVsxFallback();
+							if (fallbackRes) return fallbackRes;
+						}
 					}
 				}
 			}

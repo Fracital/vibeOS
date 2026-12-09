@@ -4,7 +4,7 @@ import { registerHooks } from 'node:module';
 
 registerHooks({
 	resolve(specifier, context, nextResolve) {
-		if (/^\.\/(screen|buffer|syntax|nano|vi)$/.test(specifier) || specifier === '../registry' || specifier === '../input') {
+		if (/^\.\/(screen|buffer|syntax|nano|vi|nvim)$/.test(specifier) || specifier === '../registry' || specifier === '../input') {
 			return nextResolve(specifier + '.ts', context);
 		}
 		return nextResolve(specifier, context);
@@ -303,10 +303,10 @@ test('arrow-key frame latency is sub-millisecond (< 1ms avg) in nano and vim', a
 	assert.ok(nanoMs < 1.0, `nano avg arrow frame latency ${nanoMs.toFixed(3)}ms exceeded 1ms`);
 });
 
-test('editors.command.ts registers nano, vi, vim, and view', () => {
+test('editors.command.ts registers nano, nvim, vi, vim, and view', () => {
 	const reg = new CommandRegistry();
 	registerCommands(reg.registerCommand);
 	const files = reg.files({});
 	const paths = files.map(f => f.path);
-	assert.deepEqual(paths, ['/usr/bin/nano', '/usr/bin/vi', '/usr/bin/view', '/usr/bin/vim']);
+	assert.deepEqual(paths, ['/usr/bin/nano', '/usr/bin/nvim', '/usr/bin/vi', '/usr/bin/view', '/usr/bin/vim']);
 });

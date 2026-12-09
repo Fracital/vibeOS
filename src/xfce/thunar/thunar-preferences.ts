@@ -81,7 +81,7 @@ export const propertySpecs = {
 	"misc-small-toolbar-icons": { kind: "boolean", nick: null, default: false },
 	"misc-tab-close-middle-click": { kind: "boolean", nick: null, default: true },
 	"misc-text-beside-icons": { kind: "boolean", nick: "MiscTextBesideIcons", default: false },
-	"misc-thumbnail-mode": { kind: "enum", nick: null, enumType: "THUNAR_TYPE_THUMBNAIL_MODE", default: "THUNAR_THUMBNAIL_MODE_ONLY_LOCAL" },
+	"misc-thumbnail-mode": { kind: "enum", nick: null, enumType: "THUNAR_TYPE_THUMBNAIL_MODE", default: "THUNAR_THUMBNAIL_MODE_ALWAYS" },
 	"misc-thumbnail-draw-frames": { kind: "boolean", nick: null, default: false },
 	"misc-thumbnail-max-file-size": { kind: "uint64", nick: null, min: 0n, max: 18446744073709551615n, default: 0n },
 	"misc-file-size-binary": { kind: "boolean", nick: "MiscFileSizeBinary", default: true },
@@ -256,4 +256,24 @@ export async function readLegacyConfiguration(fs: FileSystem, configDirs: readon
 		return result;
 	}
 	return null;
+}
+
+// The staged wasm rootfs shipped /etc/xdg/xfce4/xfconf/xfce-perchannel-xml/thunar.xml
+// with misc-thumbnail-mode=THUNAR_THUMBNAIL_MODE_NEVER before the in-browser
+// thumbnailer existed. Promote that inherited system default to ALWAYS unless
+// the user explicitly wrote misc-thumbnail-mode in their own thunar.xml.
+export async function ensureDefaultThumbnailMode(
+	preferences: Pick<ThunarPreferences, 'getProperty' | 'set'>,
+	fs: Pick<FileSystem, 'readFile'>,
+	configHome: string,
+): Promise<void> {
+	if (preferences.getProperty<string>('misc-thumbnail-mode') !== 'THUNAR_THUMBNAIL_MODE_NEVER') return;
+	try {
+		const bytes = await fs.readFile(configHome.replace(/\/$/, '') + '/xfce4/xfconf/xfce-perchannel-xml/thunar.xml');
+		const xml = new TextDecoder().decode(bytes);
+		if (/name=["']misc-thumbnail-mode["']/.test(xml)) return;
+	} catch {
+		// No user thunar.xml yet: the NEVER value came from the system default.
+	}
+	await preferences.set('misc-thumbnail-mode', 'THUNAR_THUMBNAIL_MODE_ALWAYS');
 }

@@ -271,7 +271,10 @@ export async function runPanelClient(
 	let ownedBus: (Bus & { dispose(): void }) | undefined;
 	const getBus = async (): Promise<Pick<Bus, 'call'>> => {
 		if (!process) return services.bus;
-		if (!ownedBus) ownedBus = await process.connectBus();
+		if (!ownedBus) {
+			try { ownedBus = await process.connectBus(); }
+			catch { return services.bus; }
+		}
 		return ownedBus;
 	};
 	try {

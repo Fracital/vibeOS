@@ -52,13 +52,14 @@ const call = (f, args = {}) => {
  if (r.error) throw Error(r.error);
  return r.value;
 };
+const direct = process.argv[0] === ${JSON.stringify('/usr/bin/'+name)} || process.argv[0] === ${JSON.stringify('/bin/'+name)};
 async function main() {
  const delay = () => new Promise(resolve => setTimeout(resolve, 1));
  let buffered = [], eof = false;
  for (const signal of ${JSON.stringify(signals)}) process.on(signal, () => call('vibe.userland.signal', {signal}));
- // A registered Dusk binary receives [executable, ...args]; a Node
- // script invoked through the shebang receives [node, script, ...args].
- const direct = process.argv[0] === ${JSON.stringify('/usr/bin/'+name)};
+ // A registered Dusk binary receives [executable, ...args] (whether invoked
+ // via /usr/bin/<name> or its /bin/<name> alias); a Node script invoked
+ // through the shebang receives [node, script, ...args].
  call('vibe.userland.start', {name: ${JSON.stringify(name)}, argv: process.argv.slice(direct ? 1 : 2)});
  for (;;) {
   const action = call('vibe.userland.poll');
@@ -89,7 +90,7 @@ const completion = main().then(status => process.exit(status), error => {
 // Registered Dusk workers have an explicit main-promise lifecycle. The
 // page-side command may await a provider with no runnable guest timers;
 // do not let Dusk's default idle-exit terminate it before the final poll.
-if (process.argv[0] === ${JSON.stringify('/usr/bin/'+name)} && globalThis.__process) {
+if (direct && globalThis.__process) {
  globalThis.__process._exitReserved = true;
  globalThis.__process.__mainPromise = completion;
 }

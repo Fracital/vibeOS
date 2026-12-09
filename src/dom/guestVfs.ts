@@ -10,6 +10,8 @@ import {
 	listHostProcesses,
 } from './hostProcessRegistry';
 import { GDRIVE_MOUNT_PATH, type DriveMountProvider } from './googleDriveSync';
+import type { GVfsManager } from '../gvfs/manager';
+import type { GVfsMount } from '../gvfs/types';
 import {
 	WALLPAPER_GUEST_DIR,
 	WALLPAPER_USER_PARENT,
@@ -81,6 +83,8 @@ export interface GuestVfs {
 	writeTextBatch?(entries: ReadonlyArray<readonly [path: string, text: string]>): Promise<void>;
 	// Register or clear the /mnt/gdrive DriveFS provider.
 	mountDrive?(provider: DriveMountProvider | null): void;
+	// Attach or clear the GVfs mount manager (/run/user/1000/gvfs and /mnt/*).
+	attachGVfs?(manager: GVfsManager | null): void;
 }
 
 const HOME = '/home/user';
@@ -94,7 +98,7 @@ const O_NOFOLLOW = 0o400000;
 const O_TRUNC = 512;
 const O_APPEND = 1024;
 
-type Area = 'persistent' | 'memory' | 'home' | 'proc' | 'dev' | 'sys' | 'bin' | 'gdrive';
+type Area = 'persistent' | 'memory' | 'home' | 'proc' | 'dev' | 'sys' | 'bin' | 'gdrive' | 'gvfs';
 interface Meta {
 	mode?: number;
 	uid?: number;
@@ -115,6 +119,7 @@ interface VirtualHandle {
 	device?: string;
 	block?: BlockLease;
 	driveRelPath?: string;
+	gvfsTarget?: { mount: GVfsMount; relPath: string };
 	dirty?: boolean;
 	flags?: number;
 	closed: boolean;
@@ -194,6 +199,8 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 	const bootTime = performance.timeOrigin;
 	let driveMount: DriveMountProvider | null = null;
 	let stopDriveSub: (() => void) | null = null;
+	let gvfs: GVfsManager | null = null;
+	let stopGvfsSub: (() => void) | null = null;
 	const extraSubscribers = new Set<(event: { type: string; path: string }) => void>();
 
 	const callerPid = (caller?: FSCaller): number => (caller && Number.isSafeInteger(caller.pid) ? caller.pid : 0);
@@ -203,6 +210,7 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 	const areaOf = (path: string): Area => {
 		if (under(path, HOME) || under(path, PROJECT)) return 'persistent';
 		if (driveMount?.isMounted() && under(path, GDRIVE_MOUNT_PATH)) return 'gdrive';
+		if (gvfs && (gvfs.resolvePosixPath(path) !== null || gvfs.isVirtualAncestorDir(path))) return 'gvfs';
 		if (under(path, '/proc')) return 'proc';
 		if (under(path, '/dev')) return 'dev';
 		if (under(path, '/sys')) return 'sys';
@@ -327,6 +335,11 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 				return { mode: 0o755, uid: 0, gid: 0 };
 			case 'gdrive':
 				return { mode: directory ? 0o755 : 0o644, uid: GUEST_UID, gid: GUEST_GID };
+			case 'gvfs': {
+				const resolved = gvfs?.resolvePosixPath(path);
+				const ro = !resolved || resolved.mount.readOnly;
+				return { mode: directory ? (ro ? 0o555 : 0o755) : ro ? 0o444 : 0o644, uid: GUEST_UID, gid: GUEST_GID };
+			}
 			default:
 				return { mode: directory ? 0o555 : 0o444, uid: 0, gid: 0 };
 		}
@@ -455,6 +468,7 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 				'opfs ' + HOME + ' opfs rw 0 0',
 				'opfs ' + PROJECT + ' opfs rw 0 0',
 				...(driveMount?.isMounted() ? ['gdrive ' + GDRIVE_MOUNT_PATH + ' fuse.drivefs rw,nosuid,nodev 0 0'] : []),
+				...(gvfs ? gvfs.formatProcMounts() : []),
 			].join('\n') + '\n' + blockSnapshot().mounts,
 		stat: () => {
 			const cores = Math.max(1, navigator.hardwareConcurrency || 1);
@@ -771,6 +785,17 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 			}
 			case 'gdrive':
 				return driveMount!.stat(driveRel(path));
+			case 'gvfs': {
+				if (gvfs?.isVirtualAncestorDir(path)) return synthetic(path, S_IFDIR, 0o755);
+				const resolved = gvfs?.resolvePosixPath(path);
+				if (!resolved) throw fsError('ENOENT', syscall, path);
+				const st = await resolved.mount.backend.stat(resolved.relPath);
+				return {
+					...st,
+					dev: st.dev ?? 0,
+					birthtimeMs: st.birthtimeMs ?? st.mtimeMs,
+				};
+			}
 			case 'proc':
 				return procStat(path, caller);
 			case 'dev':
@@ -868,6 +893,22 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 				});
 			}
 		},
+		attachGVfs: (gvfsMgr) => {
+			stopGvfsSub?.();
+			stopGvfsSub = null;
+			gvfs = gvfsMgr;
+			if (gvfsMgr) {
+				stopGvfsSub = gvfsMgr.subscribeChanges((event) => {
+					for (const listener of extraSubscribers) {
+						try {
+							listener({ type: event.type, path: event.path });
+						} catch {
+							// isolate subscriber failures
+						}
+					}
+				});
+			}
+		},
 		writeTextBatch: async (entries) => {
 			if (!entries.length) return;
 			const opfs: Array<readonly [string, string]> = [];
@@ -895,6 +936,11 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 				return {...unknown,totalBytes:total,freeBytes:free,availableBytes:free,usedBytes:estimate.usage,capacityScope:'origin'};
 			}
 			if(area==='gdrive'&&driveMount)return driveMount.statfs();
+			if(area==='gvfs'&&gvfs){
+				const resolved=gvfs.resolvePosixPath(target);
+				if(resolved?.mount.backend.statfs)return resolved.mount.backend.statfs();
+				return {...unknown,type:'gvfs',filesystemId:resolved?'gvfs:'+resolved.mount.key:'gvfs',capacityScope:'mount'};
+			}
 			if(area==='proc'||area==='sys'||area==='dev')return {...unknown,totalBytes:0,freeBytes:0,availableBytes:0,usedBytes:0,capacityScope:'mount'};
 			// Dusk's ephemeral memory backend has no defined volume capacity.
 			return unknown;
@@ -960,6 +1006,18 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 				await driveMount!.rename(driveRel(source), driveRel(destination), true);
 				return;
 			}
+			if (areaOf(source) === 'gvfs' && areaOf(destination) === 'gvfs' && gvfs) {
+				const fromTarget = gvfs.resolvePosixPath(source);
+				const toTarget = gvfs.resolvePosixPath(destination);
+				if (!fromTarget || !toTarget || fromTarget.mount.key !== toTarget.mount.key) {
+					throw fsError('EXDEV', 'rename', source);
+				}
+				if (fromTarget.mount.readOnly || !fromTarget.mount.backend.rename) {
+					readOnly(source, 'rename');
+				}
+				await fromTarget.mount.backend.rename!(fromTarget.relPath, toTarget.relPath, true);
+				return;
+			}
 			for (const path of [source, destination]) {
 				const area = areaOf(path);
 				if (area !== 'persistent' && area !== 'memory') readOnly(path, 'rename');
@@ -1012,6 +1070,11 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 		if (areaOf(target) === 'gdrive') {
 			return new TextDecoder().decode(await driveMount!.readFileBytes(driveRel(target)));
 		}
+		if (areaOf(target) === 'gvfs' && gvfs) {
+			const resolved = gvfs.resolvePosixPath(target);
+			if (!resolved) throw fsError('EISDIR', 'open', target);
+			return new TextDecoder().decode(await resolved.mount.backend.readFile(resolved.relPath));
+		}
 		if (getBuiltinWallpaperFile(target)) {
 			return new TextDecoder().decode(await readBuiltinWallpaperBytes(target));
 		}
@@ -1024,6 +1087,11 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 		const target = resolve(path, true, caller, 'open');
 		if (areaOf(target) === 'gdrive') {
 			return driveMount!.readFileBytes(driveRel(target));
+		}
+		if (areaOf(target) === 'gvfs' && gvfs) {
+			const resolved = gvfs.resolvePosixPath(target);
+			if (!resolved) throw fsError('EISDIR', 'open', target);
+			return resolved.mount.backend.readFile(resolved.relPath);
 		}
 		if (getBuiltinWallpaperFile(target)) {
 			return readBuiltinWallpaperBytes(target);
@@ -1071,17 +1139,28 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 		}
 		if (fresh) await created(target, caller, false);
 	};
+	const writeGvfsBytes = async (target: string, data: Uint8Array): Promise<void> => {
+		const resolved = gvfs?.resolvePosixPath(target);
+		if (!resolved || resolved.mount.readOnly || !resolved.mount.backend.writeFile) {
+			readOnly(target, 'open');
+		}
+		await resolved!.mount.backend.writeFile!(resolved!.relPath, data);
+	};
 	layout.writeFile = (path, data, caller) =>
 		writeWith(path, caller, (target) =>
 			areaOf(target) === 'gdrive'
 				? driveMount!.writeFileBytes(driveRel(target), encoder.encode(data))
-				: base.writeFile(target, data, caller)
+				: areaOf(target) === 'gvfs'
+					? writeGvfsBytes(target, encoder.encode(data))
+					: base.writeFile(target, data, caller)
 		);
 	layout.writeFileBytes = (path, data, caller) =>
 		writeWith(path, caller, (target) =>
 			areaOf(target) === 'gdrive'
 				? driveMount!.writeFileBytes(driveRel(target), data)
-				: base.writeFileBytes(target, data, caller)
+				: areaOf(target) === 'gvfs'
+					? writeGvfsBytes(target, data)
+					: base.writeFileBytes(target, data, caller)
 		);
 	// O_APPEND semantics: concurrent appenders never lose each other's data.
 	// The persistent store appends under its exclusive lock; memory files
@@ -1120,6 +1199,12 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 		switch (areaOf(target)) {
 			case 'gdrive':
 				return driveMount!.readdir(driveRel(target));
+			case 'gvfs': {
+				if (gvfs?.isVirtualAncestorDir(target)) return gvfs.getVirtualSubdirs(target);
+				const resolved = gvfs?.resolvePosixPath(target);
+				if (!resolved) throw fsError('ENOENT', 'scandir', target);
+				return resolved.mount.backend.readdir(resolved.relPath);
+			}
 			case 'proc':
 				return procList(target);
 			case 'sys':
@@ -1154,9 +1239,14 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 				if(target==='/etc')return [...new Set([...names,'mtab'])].sort();
 				if(target==='/usr/share')return [...new Set([...names,'wallpapers'])].sort();
 				if(target===WALLPAPER_USER_PARENT)return [...new Set([...names,'wallpapers'])].sort();
-				if(target==='/mnt'&&driveMount?.isMounted())return [...new Set([...names,'gdrive'])].sort();
+				if (target === '/mnt') {
+					const extra: string[] = [];
+					if (driveMount?.isMounted()) extra.push('gdrive');
+					if (gvfs) extra.push(...gvfs.getFriendlyMntEntries());
+					return extra.length ? [...new Set([...names, ...extra])].sort() : names;
+				}
 				if (target !== '/') return names;
-				return [...new Set([...names, 'bin', 'dev', 'home', 'proc', 'project', 'sys', 'tmp'])].sort();
+				return [...new Set([...names, 'bin', 'dev', 'home', 'proc', 'project', 'run', 'sys', 'tmp'])].sort();
 			}
 		}
 	};
@@ -1165,6 +1255,18 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 		const area = areaOf(target);
 		if (area === 'gdrive') {
 			await driveMount!.mkdir(driveRel(target), Boolean(options?.recursive));
+			return;
+		}
+		if (area === 'gvfs' && gvfs) {
+			const resolved = gvfs.resolvePosixPath(target);
+			if (!resolved || resolved.mount.readOnly || !resolved.mount.backend.mkdir) {
+				if (await existsAt(target, caller)) {
+					if (options?.recursive) return;
+					throw fsError('EEXIST', 'mkdir', target);
+				}
+				readOnly(target, 'mkdir');
+			}
+			await resolved!.mount.backend.mkdir!(resolved!.relPath, Boolean(options?.recursive));
 			return;
 		}
 		if (area !== 'persistent' && area !== 'memory') {
@@ -1201,6 +1303,19 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 			await driveMount!.rm(driveRel(target), Boolean(options?.recursive));
 			return;
 		}
+		if (area === 'gvfs' && gvfs) {
+			const resolved = gvfs.resolvePosixPath(target);
+			if (!resolved || resolved.mount.readOnly) readOnly(target, 'rm');
+			if (resolved!.mount.backend.rm) {
+				await resolved!.mount.backend.rm(resolved!.relPath, Boolean(options?.recursive));
+				return;
+			}
+			if (resolved!.mount.backend.unlink) {
+				await resolved!.mount.backend.unlink(resolved!.relPath);
+				return;
+			}
+			readOnly(target, 'rm');
+		}
 		if (area !== 'persistent' && area !== 'memory') readOnly(target, 'rm');
 		demandParent(target, caller, 'rm');
 		demandSticky(target, caller, 'rm');
@@ -1223,6 +1338,18 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 		const destination = resolveEntry(to, caller, 'rename');
 		if (areaOf(source) === 'gdrive' && areaOf(destination) === 'gdrive') {
 			await driveMount!.rename(driveRel(source), driveRel(destination), false);
+			return;
+		}
+		if (areaOf(source) === 'gvfs' && areaOf(destination) === 'gvfs' && gvfs) {
+			const fromTarget = gvfs.resolvePosixPath(source);
+			const toTarget = gvfs.resolvePosixPath(destination);
+			if (!fromTarget || !toTarget || fromTarget.mount.key !== toTarget.mount.key) {
+				throw fsError('EXDEV', 'rename', source);
+			}
+			if (fromTarget.mount.readOnly || !fromTarget.mount.backend.rename) {
+				readOnly(source, 'rename');
+			}
+			await fromTarget.mount.backend.rename!(fromTarget.relPath, toTarget.relPath, false);
 			return;
 		}
 		for (const path of [source, destination]) {
@@ -1276,6 +1403,31 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 			handles.set(handle, {
 				path: target,
 				driveRelPath: rel,
+				bytes,
+				flags,
+				dirty: Boolean(writing && (!exists || (flags & O_TRUNC))),
+				closed: false,
+			});
+			return { handle, size: bytes.length, appendOnly: Boolean(flags & O_APPEND) };
+		}
+		if (area === 'gvfs' && gvfs) {
+			const resolved = gvfs.resolvePosixPath(target);
+			if (!resolved) throw fsError('EISDIR', 'open', target);
+			if (writing && (resolved.mount.readOnly || !resolved.mount.backend.writeFile)) {
+				readOnly(target, 'open');
+			}
+			let bytes: Uint8Array = new Uint8Array(0);
+			const exists = await existsAt(target, caller);
+			if (exclusive && exists) throw fsError('EEXIST', 'open', target);
+			if (!exists && !writing) throw fsError('ENOENT', 'open', target);
+			if (!exists && !(flags & O_CREAT)) throw fsError('ENOENT', 'open', target);
+			if (exists && !(flags & O_TRUNC)) {
+				bytes = await resolved.mount.backend.readFile(resolved.relPath);
+			}
+			const handle = nextHandle++;
+			handles.set(handle, {
+				path: target,
+				gvfsTarget: resolved,
 				bytes,
 				flags,
 				dirty: Boolean(writing && (!exists || (flags & O_TRUNC))),
@@ -1380,7 +1532,7 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 			if(position<0||position+data.length>record.block.device.info.size)throw fsError('ENOSPC','write',record.path);
 			await record.block.device.write(position,data);return {bytesWritten:data.length};
 		}
-		if (record.driveRelPath) {
+		if (record.driveRelPath || record.gvfsTarget) {
 			const offset = record.flags && (record.flags & O_APPEND) ? record.bytes.length : Math.max(0, position);
 			const needed = offset + data.length;
 			if (needed > record.bytes.length) {
@@ -1404,6 +1556,10 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 			record.dirty = false;
 			await driveMount.writeFileBytes(record.driveRelPath, record.bytes);
 		}
+		if (record.gvfsTarget && record.dirty && record.gvfsTarget.mount.backend.writeFile) {
+			record.dirty = false;
+			await record.gvfsTarget.mount.backend.writeFile(record.gvfsTarget.relPath, record.bytes);
+		}
 		if(record.block)await record.block.release();
 	};
 	layout.fstatHandle = async (handle, caller) => {
@@ -1415,7 +1571,7 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 	layout.ftruncateHandle = async (handle, length, caller) => {
 		const record = virtual(handle);
 		if (!record) return base.ftruncateHandle(handle, length, caller);
-		if (record.driveRelPath) {
+		if (record.driveRelPath || record.gvfsTarget) {
 			const next = new Uint8Array(Math.max(0, length));
 			next.set(record.bytes.subarray(0, Math.min(record.bytes.length, next.length)));
 			record.bytes = next;
@@ -1430,6 +1586,10 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 		if (record.driveRelPath && record.dirty && driveMount?.isMounted()) {
 			record.dirty = false;
 			await driveMount.writeFileBytes(record.driveRelPath, record.bytes);
+		}
+		if (record.gvfsTarget && record.dirty && record.gvfsTarget.mount.backend.writeFile) {
+			record.dirty = false;
+			await record.gvfsTarget.mount.backend.writeFile(record.gvfsTarget.relPath, record.bytes);
 		}
 		if(record.block)await record.block.device.flush();
 	};

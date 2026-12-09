@@ -1,0 +1,860 @@
+/* GNOME Disks (gnome-disks) GTK3 layout and styling for vibeOS. */
+
+.vo-disks-root {
+	display: flex;
+	flex-direction: column;
+	width: 100%;
+	height: 100%;
+	overflow: hidden;
+	background: var(--vgtk-color-theme_bg_color, var(--gtk-bg, #383c4a));
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3));
+	font-family: var(--vgtk-font-family, var(--gtk-font-family, 'Open Sans', sans-serif));
+	font-size: var(--gtk-font-size, 12px);
+	user-select: none;
+	position: relative;
+}
+
+/* Headerbar split matching sidebar (240px) + drive pane */
+.vo-disks-headerbar {
+	display: flex;
+	align-items: stretch;
+	height: 44px;
+	min-height: 44px;
+	background: var(--vgtk-color-headerbar_bg_color, var(--gtk-header-bg, #2f343f));
+	border-bottom: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #252832));
+	flex-shrink: 0;
+}
+
+.vo-disks-header-left {
+	width: 240px;
+	min-width: 200px;
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	padding: 0 10px 0 14px;
+	border-right: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #252832));
+	box-sizing: border-box;
+	flex-shrink: 0;
+}
+
+.vo-disks-app-title {
+	font-size: 13px;
+	font-weight: 700;
+	letter-spacing: 0.01em;
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #e6ebf2));
+}
+
+.vo-disks-header-actions {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+}
+
+.vo-disks-header-right {
+	flex: 1;
+	min-width: 0;
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	padding: 0 12px 0 16px;
+	gap: 12px;
+}
+
+.vo-disks-header-drive-title-wrap {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+	flex: 1;
+}
+
+.vo-disks-header-drive-title {
+	font-size: 13px;
+	font-weight: 700;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #e6ebf2));
+}
+
+.vo-disks-header-drive-subtitle {
+	font-size: 11px;
+	opacity: 0.72;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.vo-disks-icon-btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	min-width: 28px;
+	height: 28px;
+	padding: 0 7px;
+	border-radius: 3px;
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #242832));
+	background: var(--vgtk-color-button_bg_color, var(--gtk-button-bg, #404552));
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3));
+	font-family: inherit;
+	font-size: 12px;
+	font-weight: 600;
+	cursor: pointer;
+	gap: 5px;
+	transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.vo-disks-icon-btn:hover:not(:disabled) {
+	background: var(--vgtk-color-button_hover_bg_color, #4c5262);
+}
+
+.vo-disks-icon-btn:active:not(:disabled),
+.vo-disks-icon-btn[aria-expanded='true'] {
+	background: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #5294e2));
+	color: var(--vgtk-color-theme_selected_fg_color, var(--gtk-selected-fg, #ffffff));
+	border-color: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #5294e2));
+}
+
+.vo-disks-icon-btn:disabled {
+	opacity: 0.42;
+	cursor: default;
+}
+
+.vo-disks-icon-btn.vo-primary {
+	background: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #5294e2));
+	color: #ffffff;
+	border-color: transparent;
+}
+
+.vo-disks-icon-btn.vo-primary:hover:not(:disabled) {
+	filter: brightness(1.08);
+}
+
+.vo-disks-icon-btn.vo-danger {
+	background: #c0392b;
+	color: #ffffff;
+	border-color: #9e2d22;
+}
+
+.vo-disks-icon-btn.vo-danger:hover:not(:disabled) {
+	background: #d44435;
+}
+
+/* Main two-pane body */
+.vo-disks-body {
+	flex: 1;
+	min-height: 0;
+	display: flex;
+	overflow: hidden;
+}
+
+/* Left Device Sidebar (240px) */
+.vo-disks-sidebar {
+	width: 240px;
+	min-width: 200px;
+	background: var(--vgtk-color-theme_base_color, var(--gtk-base, #2f343f));
+	border-right: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #252832));
+	display: flex;
+	flex-direction: column;
+	overflow-y: auto;
+	flex-shrink: 0;
+}
+
+.vo-disks-sidebar-group-label {
+	padding: 10px 12px 4px;
+	font-size: 10px;
+	font-weight: 700;
+	text-transform: uppercase;
+	letter-spacing: 0.06em;
+	opacity: 0.56;
+}
+
+.vo-disks-drive-list {
+	display: flex;
+	flex-direction: column;
+	padding: 4px 6px;
+	gap: 2px;
+}
+
+.vo-disks-drive-row {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	padding: 8px 10px;
+	border-radius: 4px;
+	border: 1px solid transparent;
+	background: transparent;
+	color: inherit;
+	text-align: left;
+	cursor: pointer;
+	width: 100%;
+	box-sizing: border-box;
+	font-family: inherit;
+	transition: background 0.1s ease;
+}
+
+.vo-disks-drive-row:hover {
+	background: rgb(255 255 255 / 6%);
+}
+
+.vo-disks-drive-row.vo-selected {
+	background: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #5294e2));
+	color: var(--vgtk-color-theme_selected_fg_color, var(--gtk-selected-fg, #ffffff));
+}
+
+.vo-disks-drive-icon {
+	width: 32px;
+	height: 32px;
+	flex-shrink: 0;
+	object-fit: contain;
+}
+
+.vo-disks-drive-row-info {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+	flex: 1;
+	gap: 2px;
+}
+
+.vo-disks-drive-row-name {
+	font-size: 12px;
+	font-weight: 600;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.vo-disks-drive-row-meta {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	font-size: 11px;
+	opacity: 0.78;
+}
+
+.vo-disks-badge {
+	display: inline-flex;
+	align-items: center;
+	padding: 1px 5px;
+	border-radius: 3px;
+	font-size: 10px;
+	font-weight: 600;
+	line-height: 1.3;
+	background: rgb(255 255 255 / 14%);
+	color: inherit;
+	white-space: nowrap;
+}
+
+.vo-disks-badge.vo-ok {
+	background: rgb(46 204 113 / 20%);
+	color: #7bed9f;
+}
+
+.vo-disks-badge.vo-warn {
+	background: rgb(243 156 18 / 22%);
+	color: #f8c471;
+}
+
+.vo-disks-badge.vo-locked {
+	background: rgb(231 76 60 / 24%);
+	color: #f5b7b1;
+}
+
+.vo-disks-badge.vo-enc {
+	background: rgb(82 148 226 / 26%);
+	color: #a9d1ff;
+}
+
+.vo-disks-drive-row.vo-selected .vo-disks-badge {
+	background: rgb(255 255 255 / 22%);
+	color: #ffffff;
+}
+
+.vo-disks-sidebar-footer {
+	margin-top: auto;
+	padding: 8px;
+	border-top: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #252832));
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+
+.vo-disks-sidebar-action {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	gap: 6px;
+	width: 100%;
+	padding: 6px 10px;
+	border-radius: 3px;
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #242832));
+	background: var(--vgtk-color-button_bg_color, var(--gtk-button-bg, #3b404e));
+	color: inherit;
+	font-family: inherit;
+	font-size: 11px;
+	font-weight: 600;
+	cursor: pointer;
+}
+
+.vo-disks-sidebar-action:hover {
+	background: var(--vgtk-color-button_hover_bg_color, #484e5e);
+}
+
+/* Right Drive Details Pane */
+.vo-disks-main {
+	flex: 1;
+	min-width: 0;
+	overflow-y: auto;
+	padding: 18px 22px 24px;
+	display: flex;
+	flex-direction: column;
+	gap: 18px;
+}
+
+/* Drive Metadata Grid */
+.vo-disks-meta-card {
+	display: grid;
+	grid-template-columns: 140px 1fr;
+	row-gap: 6px;
+	column-gap: 14px;
+	padding: 12px 16px;
+	border-radius: 4px;
+	background: var(--vgtk-color-theme_base_color, var(--gtk-base, #313643));
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #252832));
+}
+
+.vo-disks-meta-key {
+	text-align: right;
+	font-weight: 600;
+	opacity: 0.68;
+	font-size: 12px;
+	line-height: 1.45;
+}
+
+.vo-disks-meta-val {
+	font-size: 12px;
+	line-height: 1.45;
+	word-break: break-word;
+	user-select: text;
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	flex-wrap: wrap;
+}
+
+.vo-disks-copyable {
+	cursor: pointer;
+	border-bottom: 1px dotted rgb(255 255 255 / 26%);
+}
+
+.vo-disks-copyable:hover {
+	color: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #5294e2));
+}
+
+.vo-disks-link {
+	color: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #6ab0ff));
+	text-decoration: underline;
+	cursor: pointer;
+	background: none;
+	border: 0;
+	padding: 0;
+	font-family: inherit;
+	font-size: inherit;
+}
+
+.vo-disks-link:hover {
+	filter: brightness(1.18);
+}
+
+/* Volumes Section */
+.vo-disks-section {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.vo-disks-section-header {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+}
+
+.vo-disks-section-title {
+	font-size: 12px;
+	font-weight: 700;
+	letter-spacing: 0.01em;
+}
+
+.vo-disks-section-sub {
+	font-size: 11px;
+	opacity: 0.68;
+}
+
+/* Authentic GNOME Disks Proportional Volumes Grid */
+.vo-disks-volume-grid {
+	display: flex;
+	align-items: stretch;
+	width: 100%;
+	min-height: 82px;
+	border-radius: 4px;
+	overflow: hidden;
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #232731));
+	background: var(--vgtk-color-theme_base_color, var(--gtk-base, #2a2e38));
+}
+
+.vo-disks-vol-block {
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	padding: 10px 8px 14px;
+	min-width: 72px;
+	border: 0;
+	border-right: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #232731));
+	background: var(--vgtk-color-theme_bg_color, var(--gtk-bg, #3a3f4d));
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3));
+	cursor: pointer;
+	text-align: center;
+	font-family: inherit;
+	box-sizing: border-box;
+	overflow: hidden;
+	transition: background 0.12s ease;
+}
+
+.vo-disks-vol-block:last-child {
+	border-right: 0;
+}
+
+.vo-disks-vol-block:hover {
+	background: var(--vgtk-color-button_hover_bg_color, #444a5a);
+}
+
+.vo-disks-vol-block.vo-free-space {
+	background: repeating-linear-gradient(
+		-45deg,
+		rgb(255 255 255 / 3%),
+		rgb(255 255 255 / 3%) 6px,
+		transparent 6px,
+		transparent 12px
+	);
+	opacity: 0.82;
+}
+
+.vo-disks-vol-block.vo-selected {
+	background: rgb(82 148 226 / 18%);
+	box-shadow: inset 0 0 0 2px var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #5294e2));
+}
+
+.vo-disks-vol-label {
+	font-size: 12px;
+	font-weight: 700;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	max-width: 100%;
+	display: flex;
+	align-items: center;
+	gap: 4px;
+}
+
+.vo-disks-vol-size {
+	font-size: 11px;
+	opacity: 0.85;
+	margin-top: 2px;
+	white-space: nowrap;
+}
+
+.vo-disks-vol-fs {
+	font-size: 10px;
+	opacity: 0.65;
+	margin-top: 1px;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	max-width: 100%;
+}
+
+.vo-disks-vol-usage-track {
+	position: absolute;
+	left: 0;
+	right: 0;
+	bottom: 0;
+	height: 5px;
+	background: rgb(0 0 0 / 26%);
+}
+
+.vo-disks-vol-usage-fill {
+	height: 100%;
+	background: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #5294e2));
+	transition: width 0.25s ease;
+}
+
+.vo-disks-vol-usage-fill.vo-warn {
+	background: #e67e22;
+}
+
+.vo-disks-vol-usage-fill.vo-full {
+	background: #e74c3c;
+}
+
+/* Classic GNOME Disks Square Volume Action Toolbar */
+.vo-disks-vol-toolbar {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	flex-wrap: wrap;
+}
+
+.vo-disks-tool-btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	min-width: 30px;
+	height: 28px;
+	padding: 0 8px;
+	border-radius: 3px;
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #232731));
+	background: var(--vgtk-color-button_bg_color, var(--gtk-button-bg, #404552));
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3));
+	font-family: inherit;
+	font-size: 12px;
+	cursor: pointer;
+	gap: 5px;
+}
+
+.vo-disks-tool-btn:hover:not(:disabled) {
+	background: var(--vgtk-color-button_hover_bg_color, #4c5262);
+}
+
+.vo-disks-tool-btn:disabled {
+	opacity: 0.4;
+	cursor: default;
+}
+
+.vo-disks-tool-sep {
+	width: 1px;
+	height: 20px;
+	background: var(--vgtk-color-borders, var(--gtk-borders, #252832));
+	margin: 0 4px;
+}
+
+/* Storage Breakdown Bar */
+.vo-disks-breakdown-wrap {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	padding: 10px 14px;
+	border-radius: 4px;
+	background: var(--vgtk-color-theme_base_color, var(--gtk-base, #313643));
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #252832));
+}
+
+.vo-disks-breakdown-bar {
+	display: flex;
+	height: 10px;
+	border-radius: 5px;
+	overflow: hidden;
+	background: rgb(0 0 0 / 28%);
+}
+
+.vo-disks-breakdown-seg {
+	height: 100%;
+	min-width: 2px;
+	transition: width 0.25s ease;
+}
+
+.vo-disks-breakdown-legend {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 10px;
+	font-size: 11px;
+	opacity: 0.85;
+}
+
+.vo-disks-legend-item {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+}
+
+.vo-disks-legend-dot {
+	width: 8px;
+	height: 8px;
+	border-radius: 50%;
+	flex-shrink: 0;
+}
+
+/* Live Encryption Banner inside Drive View */
+.vo-disks-enc-banner {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	padding: 12px 14px;
+	border-radius: 4px;
+	background: rgb(82 148 226 / 12%);
+	border: 1px solid rgb(82 148 226 / 45%);
+}
+
+.vo-disks-enc-banner-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 10px;
+	flex-wrap: wrap;
+}
+
+.vo-disks-progress-track {
+	width: 100%;
+	height: 8px;
+	border-radius: 4px;
+	background: rgb(0 0 0 / 32%);
+	overflow: hidden;
+}
+
+.vo-disks-progress-fill {
+	height: 100%;
+	background: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #5294e2));
+	transition: width 0.18s ease;
+}
+
+/* Popover menus */
+.vo-disks-popover {
+	position: absolute;
+	z-index: 50;
+	min-width: 210px;
+	padding: 4px 0;
+	border-radius: 3px;
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #232731));
+	background: var(--vgtk-color-menu_bg, var(--vgtk-color-theme_bg_color, var(--gtk-menu-bg, #383c4a)));
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3));
+	box-shadow: 0 6px 18px rgb(0 0 0 / 36%);
+	display: flex;
+	flex-direction: column;
+}
+
+.vo-disks-popover-item {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	padding: 6px 14px;
+	border: 0;
+	background: transparent;
+	color: inherit;
+	font-family: inherit;
+	font-size: 12px;
+	text-align: left;
+	cursor: pointer;
+	white-space: nowrap;
+}
+
+.vo-disks-popover-item:hover:not(:disabled) {
+	background: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #5294e2));
+	color: #ffffff;
+}
+
+.vo-disks-popover-item:disabled {
+	opacity: 0.42;
+	cursor: default;
+}
+
+.vo-disks-popover-sep {
+	height: 1px;
+	background: var(--vgtk-color-borders, var(--gtk-borders, #252832));
+	margin: 4px 0;
+}
+
+/* Modal overlay for Benchmark, Encryption, Format, Create Partition */
+.vo-disks-modal-backdrop {
+	position: absolute;
+	inset: 0;
+	z-index: 60;
+	background: rgb(0 0 0 / 52%);
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	padding: 18px;
+	box-sizing: border-box;
+}
+
+.vo-disks-modal {
+	width: 100%;
+	max-width: 560px;
+	max-height: 100%;
+	display: flex;
+	flex-direction: column;
+	border-radius: 6px;
+	overflow: hidden;
+	background: var(--vgtk-color-theme_bg_color, var(--gtk-bg, #383c4a));
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3));
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #232731));
+	box-shadow: 0 12px 32px rgb(0 0 0 / 48%);
+}
+
+.vo-disks-modal-header {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	padding: 10px 14px;
+	background: var(--vgtk-color-headerbar_bg_color, var(--gtk-header-bg, #2f343f));
+	border-bottom: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #252832));
+}
+
+.vo-disks-modal-title {
+	font-size: 13px;
+	font-weight: 700;
+}
+
+.vo-disks-modal-body {
+	padding: 14px 16px;
+	overflow-y: auto;
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+}
+
+.vo-disks-modal-footer {
+	display: flex;
+	align-items: center;
+	justify-content: flex-end;
+	gap: 8px;
+	padding: 10px 14px;
+	border-top: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #252832));
+	background: var(--vgtk-color-headerbar_bg_color, var(--gtk-header-bg, #2f343f));
+}
+
+.vo-disks-field {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+
+.vo-disks-field label {
+	font-size: 11px;
+	font-weight: 600;
+	opacity: 0.8;
+}
+
+.vo-disks-input,
+.vo-disks-select {
+	height: 30px;
+	padding: 0 8px;
+	border-radius: 3px;
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #242832));
+	background: var(--vgtk-color-theme_base_color, var(--gtk-base, #2a2e38));
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #e6ebf2));
+	font-family: inherit;
+	font-size: 12px;
+	box-sizing: border-box;
+}
+
+.vo-disks-recovery-box {
+	font-family: 'Inconsolata', 'Roboto Mono', monospace;
+	font-size: 13px;
+	letter-spacing: 0.04em;
+	padding: 10px 12px;
+	border-radius: 4px;
+	background: var(--vgtk-color-theme_base_color, var(--gtk-base, #232730));
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #1d2028));
+	user-select: all;
+	text-align: center;
+	word-break: break-all;
+}
+
+.vo-disks-bench-canvas {
+	width: 100%;
+	height: 220px;
+	border-radius: 4px;
+	background: #232731;
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #1b1e26));
+	display: block;
+}
+
+.vo-disks-bench-stats {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 8px;
+}
+
+.vo-disks-bench-stat {
+	padding: 8px 10px;
+	border-radius: 4px;
+	background: var(--vgtk-color-theme_base_color, var(--gtk-base, #2f343f));
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #252832));
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+
+.vo-disks-bench-stat-label {
+	font-size: 10px;
+	text-transform: uppercase;
+	opacity: 0.65;
+	font-weight: 600;
+}
+
+.vo-disks-bench-stat-val {
+	font-size: 13px;
+	font-weight: 700;
+	font-family: 'Inconsolata', 'Roboto Mono', monospace;
+}
+
+.vo-disks-toast {
+	position: absolute;
+	left: 50%;
+	bottom: 14px;
+	transform: translateX(-50%);
+	z-index: 80;
+	padding: 7px 14px;
+	border-radius: 16px;
+	background: rgb(24 27 34 / 94%);
+	color: #f4f7fb;
+	font-size: 12px;
+	border: 1px solid rgb(255 255 255 / 14%);
+	box-shadow: 0 4px 14px rgb(0 0 0 / 40%);
+	pointer-events: none;
+}
+
+.vo-disks-check-row {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	font-size: 12px;
+	cursor: pointer;
+}
+
+.vo-disks-error-note {
+	padding: 8px 10px;
+	border-radius: 4px;
+	background: rgb(231 76 60 / 16%);
+	border: 1px solid rgb(231 76 60 / 45%);
+	color: #f8b4ae;
+	font-size: 11px;
+}
+
+.vo-disks-info-note {
+	padding: 8px 10px;
+	border-radius: 4px;
+	background: rgb(82 148 226 / 14%);
+	border: 1px solid rgb(82 148 226 / 38%);
+	font-size: 11px;
+	line-height: 1.45;
+}
+
+/* Narrow viewport adaptation */
+@media (max-width: 680px) {
+	.vo-disks-header-left,
+	.vo-disks-sidebar {
+		width: 175px;
+		min-width: 155px;
+	}
+
+	.vo-disks-meta-card {
+		grid-template-columns: 110px 1fr;
+	}
+
+	.vo-disks-main {
+		padding: 12px 14px 18px;
+	}
+}

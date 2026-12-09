@@ -40,6 +40,7 @@ import { ThunarRenamerDialogsView } from './thunar-renamer-dialog.view';
 import { showThunarMenu, suppressDomContextMenu, isContextMenuKey, type MenuNodeView, type MenuPointer } from './thunar-menu.view';
 import { showCreateFileDialog, showCopyConflictDialog, showSelectPatternDialog, showErrorDialog, showRenameFileDialog, showOpenFoldersDialog, showAppMessageDialog, showAboutDialog, showGoogleDriveDialog, type AppMessageDialogSpec } from './thunar-dialogs.view';
 import { googleDrive, subscribeGoogleDrive, type GoogleDriveStatus } from '../../dom/googleDriveSync';
+import { gvfsManager } from '../../gvfs/manager';
 type MenuAction=null|[label:string,action?:string,accel?:string];
 const menus:Record<string,MenuAction[]>={
 	File:[['New Tab','new-tab','Ctrl+T'],['New Window','new-window','Ctrl+N'],null,['Create Folder...','request-create-folder','Ctrl+Shift+N'],['Create Document: Empty File','request-create-file'],null,['Open','open-selected','Ctrl+O'],['Open in New Tab','open-in-new-tabs','Ctrl+Shift+P'],['Open in New Window','open-in-new-windows','Ctrl+Shift+O'],['Open With','open-with-menu'],null,['Properties...','request-properties','Alt+Return'],null,['Close Tab','close-tab','Ctrl+W'],['Close Window','close','Ctrl+Q']],
@@ -84,6 +85,7 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 		if(applying||renderer!==shortcutEject)return;
 		const row=shortcutRows[indices[0]];
 		if(row?.deviceId==='gdrive'&&row.mounted)googleDrive.unmountDrive();
+		else if(row?.deviceId?.startsWith('gvfs:')&&row.mounted)void gvfsManager.unmount(row.deviceId.slice(5));
 	});
 	tree.setSelectionFunc(path=>shortcutRows[path[0]]?.uri!=null);
 	side.add(tree);
@@ -400,11 +402,36 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 		});
 		if(menu){popup=menu;menu.connect('deactivate',()=>{if(popup===menu)popup=undefined})}
 	};
+	const showGVfsDeviceMenu=(row:Shortcut,placement:MenuPlacement)=>{
+		const key=row.deviceId?.slice(5)??'';
+		const mount=gvfsManager.getMount(key);
+		if(!mount)return;
+		const items:MenuItem[]=[];
+		const handlers:Array<(()=>void)|undefined>=[];
+		const addItem=(item:MenuItem,fn:()=>void)=>{items.push(item);handlers.push(fn)};
+		const addSep=()=>{items.push({kind:'separator',label:'',tooltip:'',accel:'',useUnderline:false,sensitive:true,icon:null});handlers.push(undefined)};
+		if(row.uri){
+			addItem({kind:'image',label:'_Open',tooltip:`Open ${mount.label}`,accel:'',useUnderline:true,sensitive:true,icon:{kind:'name',name:'document-open'},action:'gvfs-open'},()=>context.send('open',row.uri!));
+			addItem({kind:'image',label:'Open in New _Tab',tooltip:`Open ${mount.label} in a new tab`,accel:'',useUnderline:true,sensitive:true,icon:{kind:'name',name:'tab-new'},action:'gvfs-open-tab'},()=>context.send('open-uri-in-new-tab',row.uri!));
+		}
+		if(mount.canEject){
+			if(items.length)addSep();
+			addItem({kind:'image',label:mount.removable?'_Eject':'_Unmount',tooltip:`Unmount ${mount.label}`,accel:'',useUnderline:true,sensitive:true,icon:{kind:'name',name:'media-eject'},action:'gvfs-unmount'},()=>void gvfsManager.unmount(mount.key));
+		}
+		popup?.popdown();
+		const menu=showThunarMenu(items,{
+			...placement,
+			activate:path=>{handlers[path[0]]?.()},
+			statusbar:{push:text=>{status.pop(menuStatus);status.push(menuStatus,text)},pop:()=>status.pop(menuStatus)},
+		});
+		if(menu){popup=menu;menu.connect('deactivate',()=>{if(popup===menu)popup=undefined})}
+	};
 	// thunar_shortcuts_view_button_press_event, button 3: an item row opens
 	// thunar_shortcuts_view_context_menu, a header or the empty area the
 	// visibility menu; thunar_shortcuts_view_popup_menu for the keyboard
 	const shortcutMenu=(row:Shortcut|undefined,placement:MenuPlacement)=>{
 		if(row?.deviceId==='gdrive'){showGoogleDriveMenu(row,placement);return}
+		if(row?.deviceId?.startsWith('gvfs:')){showGVfsDeviceMenu(row,placement);return}
 		if(row?.uri&&row.group)requestContextMenu({kind:'shortcut',uri:row.uri,group:row.group},placement);
 		else requestContextMenu({kind:'shortcut-visibility'},placement);
 	};
@@ -671,7 +698,12 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 		context.send('gdrive-state',{mounted:s.mounted,email:s.email,syncEnabled:s.syncEnabled,syncing:s.syncStatus==='syncing'});
 	};
 	const stopGoogleDriveSub=subscribeGoogleDrive(pushGoogleDriveState);
-	root.showAll();context.send('window-init');pushGoogleDriveState(googleDrive.getStatus());
+	const pushGVfsMounts=()=>{
+		if(disposed)return;
+		context.send('gvfs-mounts',gvfsManager.listMountInfos() as unknown as CloneValue);
+	};
+	const stopGVfsSub=gvfsManager.subscribeMounts(()=>pushGVfsMounts());
+	root.showAll();context.send('window-init');pushGoogleDriveState(googleDrive.getStatus());pushGVfsMounts();
 	return {
 		receive(message:ProgramMessage){
 			if(disposed||preferencesDialogs.receive(message))return;
@@ -760,6 +792,6 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 				case 'error':setStatus(String(message.payload));break;
 			}
 		},
-		dispose(){disposed=true;stopGoogleDriveSub();cancelHistoryMenu();closeDialog?.();preferencesDialogs.dispose();propertiesDialogs.dispose();chooserDialogs.dispose();renamerDialogs.dispose();for(const menu of menubarMenus)menu.destroy();if(popup&&!menubarMenus.includes(popup))popup.destroy();pathEntry.dispose();locationButtons.dispose();for(const id of [...pages.keys()])disposePage(id);store.dispose();root.destroy();removeApplicationCss()},
+		dispose(){disposed=true;stopGoogleDriveSub();stopGVfsSub();cancelHistoryMenu();closeDialog?.();preferencesDialogs.dispose();propertiesDialogs.dispose();chooserDialogs.dispose();renamerDialogs.dispose();for(const menu of menubarMenus)menu.destroy();if(popup&&!menubarMenus.includes(popup))popup.destroy();pathEntry.dispose();locationButtons.dispose();for(const id of [...pages.keys()])disposePage(id);store.dispose();root.destroy();removeApplicationCss()},
 	};
 }

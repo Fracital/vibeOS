@@ -3,7 +3,7 @@
 // Shared resource pool and per-tab views. Split view, search, job actions,
 // device monitor, application ownership and window placement remain pending.
 import { createStandardViewResources, createStandardViewSession, isThunarViewType, type ThunarViewType, type StandardViewSession, type StandardViewState } from './thunar-standard-view';
-import { ThunarShortcutsModel, type GoogleDriveShortcutState } from './thunar-shortcuts-model';
+import { ThunarShortcutsModel, type GoogleDriveShortcutState, type GVfsShortcutMount } from './thunar-shortcuts-model';
 import { localLocation, GioError, type ThunarFile } from './thunar-file';
 import { createFiles, childPath, makeDirectories, renameFile, type ExclusiveTreeOperations } from './thunar-io-jobs';
 import { nextNewFileNameRaw, filenameExtension } from './thunar-util';
@@ -534,6 +534,24 @@ export async function createThunarWindowWorker(context:WorkerContext,setTitle?:(
 									void page.view.navigate(localLocation(home).uri);
 								}
 							}
+						}
+					}
+					return;
+				}
+				if(message.type==='gvfs-mounts'){
+					const next=Array.isArray(message.payload)?(message.payload as unknown as GVfsShortcutMount[]):[];
+					const mountedPaths=new Set<string>();
+					for(const item of next){
+						if(!item.mounted)continue;
+						mountedPaths.add(localLocation(item.mountPath).uri);
+						if(item.friendlyPath)mountedPaths.add(localLocation(item.friendlyPath).uri);
+					}
+					shortcuts.setGVfsMounts(next);
+					for(const page of tabs.getPages()){
+						const cur=page.view.getCurrentDirectory()?.uri??'';
+						if(cur.startsWith('file:///run/user/1000/gvfs/')){
+							const stillMounted=[...mountedPaths].some(base=>cur===base||cur.startsWith(base+'/'));
+							if(!stillMounted)void page.view.navigate(localLocation(home).uri);
 						}
 					}
 					return;

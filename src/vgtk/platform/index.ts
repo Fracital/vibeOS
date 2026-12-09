@@ -3,7 +3,7 @@ import type { ThemeEngine } from '../theme/engine';
 import type { FontService } from './choosers';
 import type { DisplayInfo } from '../display';
 import type { XfconfClient } from './xfconfChannel';
-import type { Bus, FileSystem, FileClipboardService, Garcon, IconLookup, Launcher, Notifications, Processes, SessionActions, StatusIcons, ThumbnailService, WindowList, WindowStateProvider, GuestPtyService, WorkspaceGroups, GuestSystemService } from './types';
+import type { AppInfoService, Bus, FileSystem, FileClipboardService, Garcon, IconLookup, Launcher, Notifications, Processes, SessionActions, StatusIcons, ThumbnailService, WindowList, WindowStateProvider, GuestPtyService, WorkspaceGroups, GuestSystemService } from './types';
 
 export * from './types';
 export * from './xfconfCache';
@@ -13,6 +13,7 @@ export * from './nativePorts';
 export interface PlatformServices {
 	xfconf: Pick<XfconfClient, 'channel'> & Partial<Pick<XfconfClient,'listChannels'|'openQueryChannel'>>;
 	garcon: Garcon;
+	appInfo?: AppInfoService;
 	icons: IconLookup;
 	launcher: Launcher;
 	windows: WindowList;

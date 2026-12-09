@@ -182,6 +182,19 @@ export class PanelCore {
 		await this.application.syncWindows(config);
 	}
 
+	// Ensure PanelApplication has finished loading and includes every panel
+	// and plugin in config before handling provider signals, drag, or actions.
+	async ensureLoaded(config?: PanelConfiguration): Promise<void> {
+		await this.loadApplication();
+		if (!config) return;
+		const missing = config.panels.some(panel => {
+			const win = this.application.getWindow(panel.id);
+			if (!win) return true;
+			return panel.plugins.some(plugin => plugin.name !== null && plugin.id >= 1 && !this.application.getProvider(plugin.id));
+		});
+		if (missing) await this.application.syncWindows(config);
+	}
+
 	// panel_dbus_name_acquired: panel_application_load once the view is up,
 	// so its plugin loading failure dialogs can show
 	private loadApplication(): Promise<void> {
@@ -232,12 +245,15 @@ export class PanelCore {
 				if (typeof payload?.uri === 'string') this.pending.get(Number(payload.request))?.link?.(payload.uri);
 				return true;
 			case 'provider-signal': {
+				await this.ensureLoaded();
 				const provider = this.application.getProvider(Number(payload?.id));
 				const signal = Number(payload?.signal);
-				if (provider && Number.isInteger(signal)) await this.application.pluginProviderSignal(provider, signal as ProviderSignal);
+				if (!provider || !Number.isInteger(signal)) return false;
+				await this.application.pluginProviderSignal(provider, signal as ProviderSignal);
 				return true;
 			}
 			case 'panel-drag-motion': {
+				await this.ensureLoaded();
 				const window = this.application.getWindow(Number(payload?.id));
 				if (!window) return true;
 				const target = typeof payload?.target === 'string' ? payload.target : null;
@@ -251,6 +267,7 @@ export class PanelCore {
 				return true;
 			}
 			case 'panel-drag-data': {
+				await this.ensureLoaded();
 				const window = this.application.getWindow(Number(payload?.id));
 				const info = typeof payload?.target === 'string' ? dropTargetNames[payload.target] : undefined;
 				if (!window || info === undefined) return true;
@@ -260,6 +277,7 @@ export class PanelCore {
 				return true;
 			}
 			case 'panel-drag-leave': {
+				await this.ensureLoaded();
 				const window = this.application.getWindow(Number(payload?.id));
 				if (window) this.application.dragLeave(window);
 				return true;
@@ -268,6 +286,7 @@ export class PanelCore {
 				this.application.pluginMoveDragEnd();
 				return true;
 			case 'panel-action':
+				await this.ensureLoaded();
 				return this.panelAction(Number(payload?.id), String(payload?.event), payload?.value);
 		}
 		return false;

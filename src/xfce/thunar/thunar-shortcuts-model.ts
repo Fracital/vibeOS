@@ -9,6 +9,20 @@ import type { ThunarPreferences } from './thunar-preferences';
 import type { ShortcutGroup, ShortcutVisibilityRow } from './thunar-menu';
 export interface Shortcut { label:string; uri:string|null; iconUrl:string; tooltip:string; group?:ShortcutGroup; mounted?:boolean; ejectIconUrl?:string; deviceId?:string }
 export interface GoogleDriveShortcutState { mounted:boolean; email?:string|null; syncEnabled?:boolean; syncing?:boolean }
+export interface GVfsShortcutMount {
+	key:string;
+	scheme:string;
+	id:string;
+	label:string;
+	iconName:string;
+	iconUrl?:string;
+	mountPath:string;
+	friendlyPath?:string;
+	mounted:boolean;
+	removable:boolean;
+	canEject:boolean;
+	readOnly:boolean;
+}
 
 const gdriveSvg=(dimmed:boolean):string=>{
 	const inner=
@@ -54,6 +68,7 @@ export class ThunarShortcutsModel {
 	// model thunar_shortcuts_view_context_menu_visibility walks
 	private allRows:ShortcutVisibilityRow[]=[];
 	private gdriveState:GoogleDriveShortcutState={mounted:false};
+	private gvfsMounts:GVfsShortcutMount[]=[];
 	constructor(fs:FileSystem,files:ThunarFileCache,metadata:ThunarFileMetadata,icons:IconLookup,prefs:ThunarPreferences,env:Readonly<Record<string,string>>,scale:()=>number,update:(rows:Shortcut[])=>void){
 		this.fs=fs;
 		this.files=files;
@@ -79,6 +94,12 @@ export class ThunarShortcutsModel {
 			this.gdriveState.syncing!==next.syncing;
 		this.gdriveState={...next};
 		if(changed&&!this.disposed)void this.reload();
+	}
+	setGVfsMounts(next:readonly GVfsShortcutMount[]):void{
+		const serialized=JSON.stringify(next);
+		if(serialized===JSON.stringify(this.gvfsMounts))return;
+		this.gvfsMounts=next.map(item=>({...item}));
+		if(!this.disposed)void this.reload();
 	}
 	async reload():Promise<void>{
 		const generation=++this.generation,home=this.env.HOME??'/home/user';
@@ -151,6 +172,29 @@ export class ThunarShortcutsModel {
 				mounted:gdriveMounted,
 				ejectIconUrl,
 				deviceId:'gdrive',
+			});
+		}
+		const ejectIconResolved=
+			(await this.icons.lookup('media-eject-symbolic',16,scale).catch(()=>undefined))??
+			(await this.icons.lookup('media-eject',16,scale).catch(()=>undefined));
+		const gvfsEjectIconUrl=ejectIconResolved?.url??'';
+		for(const mount of this.gvfsMounts){
+			if(!mount.mounted||mount.scheme==='trash'||mount.scheme==='gdrive')continue;
+			const targetPath=mount.friendlyPath??mount.mountPath;
+			const mountUri=localLocation(targetPath).uri;
+			const hiddenKey='gvfs://'+mount.key;
+			allRows.push({group:'devices-mounts',name:mount.label,visible:!hidden.has(hiddenKey),uri:hiddenKey});
+			if(hidden.has(hiddenKey))continue;
+			const iconUrl=mount.iconUrl||(await this.icons.lookup(mount.iconName||'drive-removable-media',size,scale).catch(()=>undefined))?.url||'';
+			deviceRows.push({
+				label:mount.label,
+				uri:mountUri,
+				iconUrl,
+				tooltip:`${mount.label} (${mount.scheme}://${mount.id}) - ${targetPath}${mount.readOnly?' [Read-only]':''}`,
+				group:'devices-mounts',
+				mounted:mount.mounted,
+				ejectIconUrl:mount.canEject?gvfsEjectIconUrl:'',
+				deviceId:'gvfs:'+mount.key,
 			});
 		}
 		allRows.push({group:'network-header',name:'Network',visible:true,uri:''});

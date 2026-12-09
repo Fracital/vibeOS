@@ -12,6 +12,7 @@ import { GuestFileSystem } from './guestFs';
 import { GuestProcesses } from './guestProcesses';
 import { GuestIconLookup } from './guestIcons';
 import { GuestGarcon } from './guestDesktop';
+import { GuestAppInfoService } from './guestAppInfo';
 import { GuestFontService } from './choosers';
 import { createWmClient, type WmSnapshot } from './wmClient';
 import { desktopExec } from './desktopExec';
@@ -157,8 +158,23 @@ rpc.handle('initialize',async(sessionEnv:Record<string,string>,snapshot:WmSnapsh
 		release:()=>{throw Error('Guest thumbnail service has not been implemented');},
 	};
 	const notificationName='org.freedesktop.Notifications',notificationPath='/org/freedesktop/Notifications';
+	const rootLauncher:PlatformServices['launcher']={
+		spawn:desktopSpawn,spawnCapture:capture(0,desktopEnvironment),
+		waitForExit:pid=>rpc.call<number>('guest.waitForExit',[pid],[],null),
+		async launch(entry,options){
+			let argv=desktopExec(entry,options);
+			if(options?.terminal??entry.terminal)argv=['xfce4-terminal','-x',...argv];
+			else if(await tryDirectPageOpen(argv))return;
+			await desktopSpawn(argv,{cwd:entry.pathDirectory});
+		},
+		async openUri(uri){
+			if(/^https?:/i.test(uri)&&await tryDirectPageOpen(['vibeos-open','browser',uri]))return;
+			await desktopSpawn(['xfce-open',uri]);
+		},
+	};
+	const appInfo=new GuestAppInfoService(fs,env,rootLauncher);
 	const services:PlatformServices={
-		fs,env,xfconf,garcon,icons,fonts,theme,bus,processes,session,thumbnails,statusIcons,display:wm.display,windows:wm.windows,windowState:wm.windowState,
+		fs,env,xfconf,garcon,appInfo,icons,fonts,theme,bus,processes,session,thumbnails,statusIcons,display:wm.display,windows:wm.windows,windowState:wm.windowState,
 		fileClipboard:{
 			get:()=>rpc.call('fileClipboard.get'),
 			set:(paths,cut)=>rpc.call('fileClipboard.set',[[...paths],cut]),
@@ -174,20 +190,7 @@ rpc.handle('initialize',async(sessionEnv:Record<string,string>,snapshot:WmSnapsh
 				},
 			};
 		},
-		launcher:{
-			spawn:desktopSpawn,spawnCapture:capture(0,desktopEnvironment),
-			waitForExit:pid=>rpc.call<number>('guest.waitForExit',[pid],[],null),
-			async launch(entry,options){
-				let argv=desktopExec(entry,options);
-				if(options?.terminal??entry.terminal)argv=['xfce4-terminal','-x',...argv];
-				else if(await tryDirectPageOpen(argv))return;
-				await desktopSpawn(argv,{cwd:entry.pathDirectory});
-			},
-			async openUri(uri){
-				if(/^https?:/i.test(uri)&&await tryDirectPageOpen(['vibeos-open','browser',uri]))return;
-				await desktopSpawn(['xfce-open',uri]);
-			},
-		},
+		launcher:rootLauncher,
 		notifications:{
 			async notify(request){
 				const [id]=await bus.call(notificationName,notificationPath,notificationName,'Notify','susssasa{sv}i',[request.appName,request.replacesId,request.appIcon,request.summary,request.body,request.actions,request.hints,request.expireTimeout]);
@@ -245,7 +248,8 @@ rpc.handle('initialize',async(sessionEnv:Record<string,string>,snapshot:WmSnapsh
 			};
 			// Emscripten's PAGESIZE (musl arch/emscripten/bits/limits.h)
 			const system:PlatformServices['system']={pageSize:65536,uname:()=>rpc.call('guest.system.uname'),statvfs:path=>rpc.call('guest.system.statvfs',[pid,path])};
-			return {services:{...shared,fs,env:processEnv,garcon,launcher,system,windows:pick?.windows??shared.windows,pty:ptys?.scoped(pid)},dispose:()=>{pick?.dispose();captures.release(pid);void ptys?.release(pid).catch(console.error);garcon.dispose();fs.dispose();const id=processInstances.get(pid);if(id){processInstances.delete(pid);processPreferences.delete(id);void dropTheme(id).catch(console.error);}}};
+			const scopedAppInfo=new GuestAppInfoService(fs,processEnv,launcher);
+			return {services:{...shared,fs,env:processEnv,garcon,appInfo:scopedAppInfo,launcher,system,windows:pick?.windows??shared.windows,pty:ptys?.scoped(pid)},dispose:()=>{pick?.dispose();captures.release(pid);void ptys?.release(pid).catch(console.error);garcon.dispose();fs.dispose();const id=processInstances.get(pid);if(id){processInstances.delete(pid);processPreferences.delete(id);void dropTheme(id).catch(console.error);}}};
 		},
 		unregisterProcess:async(id,pid,code,signal)=>{try{await rpc.call<void>('process.unregister',[id,pid,code,signal]);}finally{await dropTheme(id);}},
 		spawnGuest:(argv,options)=>rpc.call<number>('guest.spawn',[argv,options]),

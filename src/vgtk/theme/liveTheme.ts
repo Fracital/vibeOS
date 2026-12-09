@@ -169,6 +169,7 @@ export const structureCss=`
 .vgtk-theme .g-dialog[data-vgtk] {padding:var(--vgtk-window-border-width,0px);margin:0;box-sizing:border-box!important;min-width:0;min-height:0;max-width:100%;overflow:hidden}
 .vgtk-theme .g-dialog[data-vgtk] > .g-box {padding:0;min-width:0;min-height:0;max-width:100%;box-sizing:border-box}
 .vgtk-theme .g-dialog[data-vgtk] .dialog-content-area {padding:8px 10px;min-width:0;min-height:0;max-width:100%;flex:1 1 auto;overflow-x:hidden;overflow-y:auto;box-sizing:border-box}
+.vgtk-theme .g-dialog[data-vgtk] .dialog-content-area:has(> .g-notebook) {padding:2px 2px 0;overflow:hidden}
 .vgtk-theme .g-dialog[data-vgtk] .dialog-content-area > * {min-width:0;max-width:100%;box-sizing:border-box}
 .vgtk-theme .g-dialog[data-vgtk] .dialog-content-area .g-label {max-width:100%;overflow-wrap:anywhere}
 .vgtk-theme .g-dialog[data-vgtk] .dialog-action-area,.vgtk-theme .g-dialog[data-vgtk] .g-dialog-actions {padding:8px 10px 10px 10px;box-sizing:border-box;min-width:0;max-width:100%;flex-wrap:wrap}

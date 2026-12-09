@@ -506,13 +506,16 @@ export async function loadPanelDialogData(services: DialogDataServices, plugins:
 	for (const module of modules) if (module.iconName) names.add(module.iconName);
 	for (const data of Object.values(launchers)) if ('themed' in data.icon && data.icon.themed) names.add(data.icon.themed);
 	const iconUrls: PanelDialogData['iconUrls'] = {};
-	for (const name of names) {
-		iconUrls[name] = {};
-		for (const size of [24, 32]) {
-			const url = await services.lookupIcon(name, size);
-			if (url) iconUrls[name][size] = url;
-		}
-	}
+	await Promise.all([...names].map(async name => {
+		const bySize: Record<number, string> = {};
+		await Promise.all([24, 32].map(async size => {
+			try {
+				const url = await services.lookupIcon(name, size);
+				if (url) bySize[size] = url;
+			} catch { /* missing icon falls back to empty */ }
+		}));
+		iconUrls[name] = bySize;
+	}));
 	const isExecutable = async (file: string): Promise<boolean> => {
 		try {
 			const info = await services.stat(file);
@@ -523,7 +526,10 @@ export async function loadPanelDialogData(services: DialogDataServices, plugins:
 	};
 	const programs: Record<string, boolean> = {};
 	for (const program of DIALOG_PROGRAMS) programs[program] = await findProgramInPath(program, services.env.PATH, isExecutable);
-	const forceAllExternal = (await services.getProperty('/force-all-external')) === true;
+	let forceAllExternal = false;
+	try {
+		forceAllExternal = (await services.getProperty('/force-all-external')) === true;
+	} catch { /* missing property defaults to false */ }
 	return { modules, launchers, iconUrls, programs, forceAllExternal };
 }
 

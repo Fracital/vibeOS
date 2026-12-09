@@ -419,6 +419,24 @@ export async function gFileQueryFilesystemInfo(context: GioContext, file: GFile,
 		cancellable?.throwIfCancelled();
 		return info;
 	} catch (error) {
+		if (file === TRASH_URI) {
+			try {
+				const homeInfo = await statfs.call(context.services.fs, context.home);
+				cancellable?.throwIfCancelled();
+				return { ...homeInfo, type: 'trash', filesystemId: 'gvfs:trash' };
+			} catch {
+				cancellable?.throwIfCancelled();
+				return {
+					type: 'trash',
+					filesystemId: 'gvfs:trash',
+					totalBytes: null,
+					freeBytes: null,
+					availableBytes: null,
+					maxNameLength: 255,
+					capacityScope: 'mount',
+				};
+			}
+		}
 		throw toGIOError(error);
 	}
 }

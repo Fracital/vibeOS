@@ -350,21 +350,9 @@ export function showGoogleDriveDialog(
 	actionRow.packStart(disconnectBtn);
 	body.packStart(actionRow);
 
-	const sep=new GtkSeparator({orientation:'horizontal'});
-	body.packStart(sep);
-
-	// Real-time /home/user sync checkbox.
-	const syncCheck=new GtkCheckButton({
-		label:'Sync /home/user to Google Drive in real time',
-		active:initial.syncEnabled,
-		'tooltip-text':'Keeps /home/user mirrored inside a vibeOS/ folder on Google Drive.',
-	});
-	body.packStart(syncCheck);
-
-	// Status feedback line.
-	const statusLabel=new GtkLabel({label:'',xalign:0,wrap:true});
-	statusLabel.element.style.fontSize='0.9em';
-	statusLabel.element.style.opacity='0.85';
+	// Error-only feedback line (hidden unless an error occurs).
+	const statusLabel=new GtkLabel({label:'',xalign:0,wrap:true,visible:false,'no-show-all':true});
+	Object.assign(statusLabel.element.style,{fontSize:'0.9em',color:'#e01b24'});
 	body.packStart(statusLabel);
 
 	dialog.getContentArea().packStart(body,true,true);
@@ -372,9 +360,9 @@ export function showGoogleDriveDialog(
 	let closed=false,release:()=>void=()=>{};
 	let activeOAuthCancel:(()=>void)|null=null;
 
-	const setStatusText=(text:string,isError=false):void=>{
+	const setErrorText=(text:string):void=>{
 		statusLabel.setProperty('label',text);
-		statusLabel.element.style.color=isError?'#e01b24':'';
+		statusLabel.setProperty('visible',Boolean(text));
 	};
 
 	let breakdownLoadedForEmail:string|null=null;
@@ -416,14 +404,10 @@ export function showGoogleDriveDialog(
 		}else{
 			breakdownLoadedForEmail=null;
 		}
-		if(status.syncStatus==='syncing'){
-			setStatusText('Syncing /home/user with Google Drive (vibeOS/)...');
-		}else if(status.lastError){
-			setStatusText(status.lastError,true);
-		}else if(status.lastSyncAt){
-			setStatusText('Last synced at '+new Date(status.lastSyncAt).toLocaleTimeString());
-		}else if(status.connected){
-			setStatusText(status.mounted?'Ready at /mnt/gdrive.':'Drive is unmounted. Click Mount to access /mnt/gdrive.');
+		if(status.lastError){
+			setErrorText(status.lastError);
+		}else{
+			setErrorText('');
 		}
 	};
 	refreshFromStatus(initial);
@@ -432,29 +416,17 @@ export function showGoogleDriveDialog(
 		if(!closed)refreshFromStatus(status);
 	});
 
-	syncCheck.connect('toggled',()=>{
-		const enabled=syncCheck.getActive();
-		if(googleDrive.getStatus().connected){
-			setStatusText(enabled?'Starting /home/user sync to vibeOS/...':'Real-time /home/user sync paused.');
-			void googleDrive.setSyncEnabled(enabled).catch(err=>{
-				if(!closed)setStatusText(err instanceof Error?err.message:String(err),true);
-			});
-		}
-	});
-
 	signInBtn.connect('clicked',()=>{
 		activeOAuthCancel?.();
-		const syncEnabled=syncCheck.getActive();
-		setStatusText('Opening Google sign-in window...');
+		setErrorText('');
 		signInBtn.setSensitive(false);
-		const flow=googleDrive.launchOAuthFlow({syncEnabled});
+		const flow=googleDrive.launchOAuthFlow({syncEnabled:true});
 		activeOAuthCancel=flow.cancel;
 		void flow.promise.then(
 			()=>{
 				activeOAuthCancel=null;
 				if(closed)return;
 				signInBtn.setSensitive(true);
-				setStatusText('Connected and mounted /mnt/gdrive.');
 				onOpenDrive();
 				close();
 			},
@@ -462,7 +434,7 @@ export function showGoogleDriveDialog(
 				activeOAuthCancel=null;
 				if(closed)return;
 				signInBtn.setSensitive(true);
-				setStatusText(err instanceof Error?err.message:String(err),true);
+				setErrorText(err instanceof Error?err.message:String(err));
 			}
 		);
 	});
@@ -476,34 +448,29 @@ export function showGoogleDriveDialog(
 		const st=googleDrive.getStatus();
 		if(st.mounted){
 			googleDrive.unmountDrive();
-			setStatusText('Unmounted /mnt/gdrive.');
 		}else{
-			void googleDrive.mountDrive().then(()=>{
-				if(!closed)setStatusText('Mounted /mnt/gdrive.');
-			});
+			void googleDrive.mountDrive();
 		}
 	});
 
 	syncNowBtn.connect('clicked',()=>{
-		setStatusText('Syncing /home/user with Google Drive (vibeOS/)...');
 		syncNowBtn.setSensitive(false);
 		void googleDrive.syncHomeNow().then(
 			()=>{
 				if(closed)return;
 				syncNowBtn.setSensitive(true);
-				setStatusText('Sync complete.');
 			},
 			(err:unknown)=>{
 				if(closed)return;
 				syncNowBtn.setSensitive(true);
-				setStatusText(err instanceof Error?err.message:String(err),true);
+				setErrorText(err instanceof Error?err.message:String(err));
 			}
 		);
 	});
 
 	disconnectBtn.connect('clicked',()=>{
 		googleDrive.disconnectDrive();
-		setStatusText('Signed out of Google Drive.');
+		setErrorText('');
 	});
 
 	const close=()=>{

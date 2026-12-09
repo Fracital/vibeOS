@@ -431,9 +431,9 @@ export class GtkNotebook extends GtkContainer {
 	constructor(properties: WidgetProperties = {}) {
 		super({page: -1, 'show-tabs': true, 'show-border': true, ...properties}, 'notebook');
 		this.element.style.display='flex';this.element.style.flexDirection='column';
-		this.element.style.minHeight='0';this.element.style.minWidth='0';this.element.style.overflow='hidden';this.element.style.boxSizing='border-box';
+		this.element.style.minHeight='0';this.element.style.minWidth='0';this.element.style.boxSizing='border-box';
 		this.tabs = document.createElement('div'); this.tabs.className = 'g-header top';
-		this.tabs.style.minWidth='0';this.tabs.style.maxWidth='100%';this.tabs.style.overflow='hidden';this.tabs.style.boxSizing='border-box';
+		this.tabs.style.minWidth='0';this.tabs.style.overflow='hidden';this.tabs.style.boxSizing='border-box';
 		this.tabStrip=document.createElement('div');this.tabStrip.className='g-tabs';this.tabStrip.style.display='flex';this.tabStrip.style.minWidth='0';this.tabStrip.style.overflow='hidden';this.tabs.append(this.tabStrip);
 		this.tabs.style.flex='0 0 auto'; this.tabs.setAttribute('role','tablist');
 		this.pages = document.createElement('div'); this.pages.className = 'g-stack';
@@ -577,9 +577,20 @@ export class GtkNotebook extends GtkContainer {
 		this.pages.insertBefore(child.element,next?.child.element??null);
 		this.select(this.selected);this.emit('page-reordered',child,position);this.queueResize();
 	}
+	private applyNotebookBorderWidth():void{
+		const bw=this.getBorderWidth();
+		if(!bw&&this.element.dataset.vgtkNotebookBorder===undefined)return;
+		this.element.dataset.vgtkNotebookBorder='';
+		const side=(prop:string)=>((Number(this.getProperty(prop))||0)+bw)+'px';
+		this.element.style.marginTop=side('margin-top');
+		this.element.style.marginBottom=side('margin-bottom');
+		this.element.style.marginInlineStart=side('margin-start');
+		this.element.style.marginInlineEnd=side('margin-end');
+	}
 	private update():void{
 		this.tabs.hidden=!this.getProperty('show-tabs');
 		this.element.classList.toggle('frame',this.getProperty('show-border')!==false);
+		this.applyNotebookBorderWidth();
 		for(const record of this.records){
 			const {child,element:tab}=record,active=this.selected===child;
 			child.element.style.gridArea='page';
@@ -597,7 +608,7 @@ export class GtkNotebook extends GtkContainer {
 		super.propertyChanged(name,value);
 		if(name==='page'&&!this.syncingPage){
 			const child=this.getNthPage(Number(value));this.select(child&&this.visible(child)?child:this.selected);
-		}else if(name==='show-tabs'||name==='show-border')this.update();
+		}else if(name==='show-tabs'||name==='show-border'||name==='border-width'||name==='margin-top'||name==='margin-bottom'||name==='margin-start'||name==='margin-end')this.update();
 	}
 	removePage(position:number):void{const child=this.getNthPage(position);if(child)this.remove(child);}
 	override remove(child:GtkWidget):void{

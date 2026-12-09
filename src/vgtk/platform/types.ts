@@ -1,3 +1,4 @@
+import type { AppInfo } from '../../dom/appInfoModel';
 export type Unsubscribe = () => void;
 export interface Variant { signature: string; value: unknown }
 export interface BusMatch { sender?: string; path?: string; interfaceName?: string; member?: string }
@@ -245,4 +246,18 @@ export type SessionAction = 'lock' | 'logout' | 'shutdown' | 'restart' | 'suspen
 export interface SessionActions {
 	capabilities(): Promise<Record<SessionAction, boolean>>;
 	invoke(action: SessionAction): Promise<void>;
+}
+
+export interface AppInfoService {
+	defaultForType(mime: string, mustSupportUris?: boolean): Promise<AppInfo | null>;
+	allForType(mime: string): Promise<AppInfo[]>;
+	queryDefaultHandler(uri: string): Promise<AppInfo | null>;
+	launchAppInfo(app: AppInfo, uris: readonly string[]): Promise<boolean>;
+	getAll?(): Promise<AppInfo[]>;
+	setAsDefaultForType?(app: AppInfo, mime: string): Promise<void>;
+	setAsLastUsedForType?(app: AppInfo, mime: string): Promise<void>;
+	removeSupportsType?(app: AppInfo, mime: string): Promise<void>;
+	canRemoveSupportsType?(app: AppInfo): boolean;
+	canDelete?(app: AppInfo): boolean;
+	delete?(app: AppInfo): Promise<boolean>;
 }
