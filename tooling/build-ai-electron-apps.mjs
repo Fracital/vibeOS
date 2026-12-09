@@ -1,9 +1,9 @@
 // Builds the preinstalled AI Electron ASAR applications (Claude, Antigravity 2.0, OpenCode)
 // into public/electron-apps/{claude,antigravity,opencode}/.
-import { copyFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { deflateSync } from 'node:zlib';
+import { deflateSync, inflateSync } from 'node:zlib';
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const outBase = join(root, 'public', 'electron-apps');
@@ -239,6 +239,35 @@ ipcMain.handle('app:open-web-window', async (_event, payload) => {
 	return true;
 });
 
+ipcMain.handle('app:http-fetch', async (_event, payload) => {
+	const url = payload && typeof payload.url === 'string' ? payload.url : '';
+	const init = (payload && payload.init && typeof payload.init === 'object') ? payload.init : undefined;
+	if (!/^https?:\\/\\//i.test(url)) {
+		throw new Error('httpFetch requires an http(s) URL');
+	}
+	const bridge = globalThis.__vibeosAiBridge;
+	if (bridge && typeof bridge.httpFetch === 'function') {
+		return await bridge.httpFetch(url, init);
+	}
+	const res = await fetch(url, init);
+	return {
+		ok: res.ok,
+		status: res.status,
+		statusText: res.statusText,
+		text: await res.text(),
+	};
+});
+
+ipcMain.handle('app:exec', async (_event, payload) => {
+	const cmd = payload && typeof payload.cmd === 'string' ? payload.cmd : '';
+	const cwd = payload && typeof payload.cwd === 'string' ? payload.cwd : '/home/user';
+	const bridge = globalThis.__vibeosAiBridge;
+	if (!bridge || typeof bridge.execCommand !== 'function') {
+		throw new Error('vibeOS shell exec bridge unavailable');
+	}
+	return await bridge.execCommand(cmd, cwd);
+});
+
 app.whenReady().then(() => {
 	createWindow();
 	app.on('activate', () => {
@@ -269,6 +298,8 @@ contextBridge.exposeInMainWorld(${JSON.stringify(globalName)}, {
 	openExternal: (url) => ipcRenderer.invoke('app:open-external', url),
 	copyText: (text) => ipcRenderer.invoke('app:copy-text', text),
 	openWebWindow: (title, url) => ipcRenderer.invoke('app:open-web-window', { title, url }),
+	httpFetch: (url, init) => ipcRenderer.invoke('app:http-fetch', { url, init }),
+	execCommand: (cmd, cwd) => ipcRenderer.invoke('app:exec', { cmd, cwd }),
 	fs: {
 		homeDir: () => {
 			const b = getHostBridge();
@@ -614,10 +645,24 @@ html, body { margin: 0; padding: 0; height: 100%; background: #1c1b18; color: #f
 		updateModePill();
 	}
 
+	async function apiFetchJson(url, init) {
+		if (api && typeof api.httpFetch === 'function') {
+			const res = await api.httpFetch(url, init);
+			let data = {};
+			try { data = JSON.parse(res.text || '{}'); } catch {}
+			return { ok: Boolean(res.ok), status: res.status || 0, statusText: res.statusText || '', data, text: res.text || '' };
+		}
+		const res = await fetch(url, init);
+		const text = await res.text();
+		let data = {};
+		try { data = JSON.parse(text || '{}'); } catch {}
+		return { ok: res.ok, status: res.status, statusText: res.statusText, data, text };
+	}
+
 	async function handleSlashCommand(input) {
 		const trimmed = input.trim();
 		if (trimmed === '/help') {
-			return 'Available workspace commands:\\n- /ls [path]: list files in vibeOS filesystem\\n- /read <path>: read a file from vibeOS filesystem\\n- /web: open https://claude.ai in an Electron window\\n- /terminal [dir]: open a vibeOS terminal\\n- /clear: start a fresh chat';
+			return 'Available workspace commands:\\n- /ls [path]: list files in vibeOS filesystem\\n- /read <path>: read a file from vibeOS filesystem\\n- /run <cmd>: run a shell command in vibeOS kernel\\n- /web: open https://claude.ai in an Electron window\\n- /terminal [dir]: open a vibeOS terminal\\n- /clear: start a fresh chat';
 		}
 		if (trimmed === '/web') {
 			if (api) await api.openWebWindow('Claude.ai', 'https://claude.ai');
@@ -642,6 +687,13 @@ html, body { margin: 0; padding: 0; height: 100%; background: #1c1b18; color: #f
 			const target = trimmed.slice(6).trim();
 			const content = await api.fs.readFile(target);
 			return 'File ' + target + ':\\n\`\`\`\\n' + content.slice(0, 6000) + '\\n\`\`\`';
+		}
+		if (trimmed.startsWith('/run ')) {
+			const cmd = trimmed.slice(5).trim();
+			if (!cmd) return 'Usage: /run <command>';
+			const res = await api.execCommand(cmd, browseCwd);
+			const out = [res.stdout, res.stderr].filter(Boolean).join('\\n').trim() || '(no output)';
+			return '$ ' + cmd + ' (exit ' + res.code + '):\\n\`\`\`\\n' + out.slice(0, 6000) + '\\n\`\`\`';
 		}
 		return undefined;
 	}
@@ -698,13 +750,12 @@ html, body { margin: 0; padding: 0; height: 100%; background: #1c1b18; color: #f
 					content: idx === arr.length - 1 ? fullPrompt : m.content,
 				}));
 
-			const res = await fetch(getApiBase() + '/v1/messages', {
+			const res = await apiFetchJson(getApiBase() + '/v1/messages', {
 				method: 'POST',
 				headers: {
 					'content-type': 'application/json',
 					'x-api-key': key,
 					'anthropic-version': '2023-06-01',
-					'anthropic-dangerous-direct-browser-access': 'true',
 				},
 				body: JSON.stringify({
 					model: modelEl.value,
@@ -713,7 +764,7 @@ html, body { margin: 0; padding: 0; height: 100%; background: #1c1b18; color: #f
 				}),
 			});
 
-			const data = await res.json().catch(() => ({}));
+			const data = res.data || {};
 			if (!res.ok) {
 				const errMsg = (data && data.error && data.error.message) || ('HTTP ' + res.status);
 				throw new Error(errMsg);
@@ -1196,6 +1247,20 @@ html, body { margin: 0; padding: 0; height: 100%; background: #0f1117; color: #e
 		agentLogEl.scrollTop = agentLogEl.scrollHeight;
 	}
 
+	async function apiFetchJson(url, init) {
+		if (api && typeof api.httpFetch === 'function') {
+			const res = await api.httpFetch(url, init);
+			let data = {};
+			try { data = JSON.parse(res.text || '{}'); } catch {}
+			return { ok: Boolean(res.ok), status: res.status || 0, statusText: res.statusText || '', data, text: res.text || '' };
+		}
+		const res = await fetch(url, init);
+		const text = await res.text();
+		let data = {};
+		try { data = JSON.parse(text || '{}'); } catch {}
+		return { ok: res.ok, status: res.status, statusText: res.statusText, data, text };
+	}
+
 	async function callCloudModel(promptText) {
 		const provider = localStorage.getItem(STORE_PROV) || 'gemini';
 		const key = (localStorage.getItem(STORE_KEY) || '').trim();
@@ -1205,12 +1270,12 @@ html, body { margin: 0; padding: 0; height: 100%; background: #0f1117; color: #e
 		if (provider === 'gemini') {
 			const model = agentModelEl.value.startsWith('gemini') ? agentModelEl.value : 'gemini-2.5-flash';
 			const url = 'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) + ':generateContent?key=' + encodeURIComponent(key);
-			const res = await fetch(url, {
+			const res = await apiFetchJson(url, {
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
 				body: JSON.stringify({ contents: [{ parts: [{ text: promptText }] }] }),
 			});
-			const data = await res.json().catch(() => ({}));
+			const data = res.data || {};
 			if (!res.ok) throw new Error((data.error && data.error.message) || ('HTTP ' + res.status));
 			const parts = data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts;
 			return Array.isArray(parts) ? parts.map((p) => p.text || '').join('') : JSON.stringify(data);
@@ -1218,28 +1283,27 @@ html, body { margin: 0; padding: 0; height: 100%; background: #0f1117; color: #e
 
 		if (provider === 'anthropic') {
 			const model = agentModelEl.value.startsWith('claude') ? agentModelEl.value : 'claude-sonnet-4-5';
-			const res = await fetch((base || 'https://api.anthropic.com') + '/v1/messages', {
+			const res = await apiFetchJson((base || 'https://api.anthropic.com') + '/v1/messages', {
 				method: 'POST',
 				headers: {
 					'content-type': 'application/json',
 					'x-api-key': key,
 					'anthropic-version': '2023-06-01',
-					'anthropic-dangerous-direct-browser-access': 'true',
 				},
 				body: JSON.stringify({ model, max_tokens: 2048, messages: [{ role: 'user', content: promptText }] }),
 			});
-			const data = await res.json().catch(() => ({}));
+			const data = res.data || {};
 			if (!res.ok) throw new Error((data.error && data.error.message) || ('HTTP ' + res.status));
 			return Array.isArray(data.content) ? data.content.map((b) => b.text || '').join('') : JSON.stringify(data);
 		}
 
 		const model = agentModelEl.value;
-		const res = await fetch((base || 'https://api.openai.com/v1') + '/chat/completions', {
+		const res = await apiFetchJson((base || 'https://api.openai.com/v1') + '/chat/completions', {
 			method: 'POST',
 			headers: { 'content-type': 'application/json', 'authorization': 'Bearer ' + key },
 			body: JSON.stringify({ model, messages: [{ role: 'user', content: promptText }] }),
 		});
-		const data = await res.json().catch(() => ({}));
+		const data = res.data || {};
 		if (!res.ok) throw new Error((data.error && data.error.message) || ('HTTP ' + res.status));
 		return (data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content) || '';
 	}
@@ -1273,6 +1337,15 @@ html, body { margin: 0; padding: 0; height: 100%; background: #0f1117; color: #e
 				await loadTree();
 				await openFile(target);
 				agentMessages.push({ role: 'assistant', content: 'Wrote ' + target + ' and opened it in the editor.' });
+			} else if (text.startsWith('/run ')) {
+				const cmd = text.slice(5).trim();
+				if (!cmd) throw new Error('Usage: /run <command>');
+				const res = await api.execCommand(cmd, cwd);
+				const out = [res.stdout, res.stderr].filter(Boolean).join('\\n').trim() || '(no output)';
+				agentMessages.push({
+					role: 'assistant',
+					content: '$ ' + cmd + ' (exit ' + res.code + '):\\n' + out.slice(0, 6000),
+				});
 			} else if (text.startsWith('/terminal')) {
 				api.openTerminal(cwd);
 				agentMessages.push({ role: 'assistant', content: 'Launched vibeOS terminal at ' + cwd + '.' });
@@ -1669,6 +1742,20 @@ html, body { margin: 0; padding: 0; height: 100%; background: #0c0e11; color: #f
 		updateBadge();
 	}
 
+	async function apiFetchJson(url, init) {
+		if (api && typeof api.httpFetch === 'function') {
+			const res = await api.httpFetch(url, init);
+			let data = {};
+			try { data = JSON.parse(res.text || '{}'); } catch {}
+			return { ok: Boolean(res.ok), status: res.status || 0, statusText: res.statusText || '', data, text: res.text || '' };
+		}
+		const res = await fetch(url, init);
+		const text = await res.text();
+		let data = {};
+		try { data = JSON.parse(text || '{}'); } catch {}
+		return { ok: res.ok, status: res.status, statusText: res.statusText, data, text };
+	}
+
 	async function callProvider(promptText) {
 		const provider = providerSel.value;
 		const model = modelInput.value.trim() || DEFAULT_MODELS[provider];
@@ -1677,29 +1764,28 @@ html, body { margin: 0; padding: 0; height: 100%; background: #0c0e11; color: #f
 		const cleanBase = (base || '').trim().replace(/\\/+$/, '');
 
 		if (provider === 'anthropic') {
-			const res = await fetch((cleanBase || 'https://api.anthropic.com') + '/v1/messages', {
+			const res = await apiFetchJson((cleanBase || 'https://api.anthropic.com') + '/v1/messages', {
 				method: 'POST',
 				headers: {
 					'content-type': 'application/json',
 					'x-api-key': key,
 					'anthropic-version': '2023-06-01',
-					'anthropic-dangerous-direct-browser-access': 'true',
 				},
 				body: JSON.stringify({ model, max_tokens: 2048, messages: [{ role: 'user', content: promptText }] }),
 			});
-			const data = await res.json().catch(() => ({}));
+			const data = res.data || {};
 			if (!res.ok) throw new Error((data.error && data.error.message) || ('HTTP ' + res.status));
 			return Array.isArray(data.content) ? data.content.map((b) => b.text || '').join('') : JSON.stringify(data);
 		}
 
 		if (provider === 'gemini') {
 			const url = (cleanBase || 'https://generativelanguage.googleapis.com') + '/v1beta/models/' + encodeURIComponent(model) + ':generateContent?key=' + encodeURIComponent(key);
-			const res = await fetch(url, {
+			const res = await apiFetchJson(url, {
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
 				body: JSON.stringify({ contents: [{ parts: [{ text: promptText }] }] }),
 			});
-			const data = await res.json().catch(() => ({}));
+			const data = res.data || {};
 			if (!res.ok) throw new Error((data.error && data.error.message) || ('HTTP ' + res.status));
 			const parts = data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts;
 			return Array.isArray(parts) ? parts.map((p) => p.text || '').join('') : JSON.stringify(data);
@@ -1708,12 +1794,12 @@ html, body { margin: 0; padding: 0; height: 100%; background: #0c0e11; color: #f
 		const endpoint = provider === 'openrouter'
 			? (cleanBase || 'https://openrouter.ai/api/v1') + '/chat/completions'
 			: (cleanBase || 'https://api.openai.com/v1') + '/chat/completions';
-		const res = await fetch(endpoint, {
+		const res = await apiFetchJson(endpoint, {
 			method: 'POST',
 			headers: { 'content-type': 'application/json', 'authorization': 'Bearer ' + key },
 			body: JSON.stringify({ model, messages: [{ role: 'user', content: promptText }] }),
 		});
-		const data = await res.json().catch(() => ({}));
+		const data = res.data || {};
 		if (!res.ok) throw new Error((data.error && data.error.message) || ('HTTP ' + res.status));
 		return (data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content) || '';
 	}
@@ -1728,10 +1814,16 @@ html, body { margin: 0; padding: 0; height: 100%; background: #0c0e11; color: #f
 
 		try {
 			if (text === '/help') {
-				s.entries.push({ role: 'assistant', content: 'Commands: /ls [path], /cat <path>, /terminal, /clear, /help' });
+				s.entries.push({ role: 'assistant', content: 'Commands: /ls [path], /cat <path>, /run <cmd>, /terminal, /clear, /help' });
 			} else if (text === '/clear') {
 				newSession();
 				return;
+			} else if (text.startsWith('/run ')) {
+				const cmd = text.slice(5).trim();
+				if (!cmd) throw new Error('Usage: /run <command>');
+				const res = await api.execCommand(cmd, cwd);
+				const out = [res.stdout, res.stderr].filter(Boolean).join('\\n').trim() || '(no output)';
+				s.entries.push({ role: 'assistant', content: '$ ' + cmd + ' (exit ' + res.code + '):\\n' + out.slice(0, 6000) });
 			} else if (text.startsWith('/terminal')) {
 				api.openTerminal(cwd);
 				s.entries.push({ role: 'assistant', content: 'Opened vibeOS terminal in ' + cwd });
@@ -1836,6 +1928,121 @@ html, body { margin: 0; padding: 0; height: 100%; background: #0c0e11; color: #f
 	};
 }
 
+// Ensures icon PNGs are 8-bit RGBA (vgtk-pixops rejects 16-bit PNGs with "Unsupported PNG format").
+function normalizePngTo8BitRgba(pngBytes, maxSize = 128) {
+	if (pngBytes.length < 33 || pngBytes.readUInt32BE(0) !== 0x89504e47) return pngBytes;
+	let width = 0;
+	let height = 0;
+	let bitDepth = 8;
+	let colorType = 6;
+	const idatChunks = [];
+	let off = 8;
+	while (off + 8 <= pngBytes.length) {
+		const len = pngBytes.readUInt32BE(off);
+		const type = pngBytes.subarray(off + 4, off + 8).toString('ascii');
+		const data = pngBytes.subarray(off + 8, off + 8 + len);
+		if (type === 'IHDR') {
+			width = data.readUInt32BE(0);
+			height = data.readUInt32BE(4);
+			bitDepth = data[8];
+			colorType = data[9];
+		} else if (type === 'IDAT') {
+			idatChunks.push(data);
+		} else if (type === 'IEND') {
+			break;
+		}
+		off += 12 + len;
+	}
+	// Already 8-bit RGBA and within size limit.
+	if (bitDepth === 8 && colorType === 6 && width <= maxSize && height <= maxSize) {
+		return pngBytes;
+	}
+	if ((bitDepth !== 8 && bitDepth !== 16) || (colorType !== 6 && colorType !== 2)) {
+		return pngBytes;
+	}
+	const channels = colorType === 6 ? 4 : 3;
+	const bpp = channels * (bitDepth / 8);
+	const stride = width * bpp;
+	const raw = inflateSync(Buffer.concat(idatChunks));
+	const recon = Buffer.alloc(height * stride);
+	const paeth = (a, b, c) => {
+		const p = a + b - c;
+		const pa = Math.abs(p - a);
+		const pb = Math.abs(p - b);
+		const pc = Math.abs(p - c);
+		return pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+	};
+	for (let y = 0; y < height; y++) {
+		const filter = raw[y * (stride + 1)];
+		const rowIn = y * (stride + 1) + 1;
+		const rowOut = y * stride;
+		for (let x = 0; x < stride; x++) {
+			const val = raw[rowIn + x];
+			const a = x >= bpp ? recon[rowOut + x - bpp] : 0;
+			const b = y > 0 ? recon[rowOut - stride + x] : 0;
+			const c = x >= bpp && y > 0 ? recon[rowOut - stride + x - bpp] : 0;
+			let out = val;
+			if (filter === 1) out = (val + a) & 0xff;
+			else if (filter === 2) out = (val + b) & 0xff;
+			else if (filter === 3) out = (val + ((a + b) >> 1)) & 0xff;
+			else if (filter === 4) out = (val + paeth(a, b, c)) & 0xff;
+			recon[rowOut + x] = out;
+		}
+	}
+	// Convert to 8-bit RGBA.
+	const rgba = Buffer.alloc(width * height * 4);
+	const step = bitDepth === 16 ? 2 : 1;
+	for (let y = 0; y < height; y++) {
+		for (let x = 0; x < width; x++) {
+			const src = y * stride + x * bpp;
+			const dst = (y * width + x) * 4;
+			rgba[dst] = recon[src];
+			rgba[dst + 1] = recon[src + step];
+			rgba[dst + 2] = recon[src + step * 2];
+			rgba[dst + 3] = channels === 4 ? recon[src + step * 3] : 255;
+		}
+	}
+	// Downscale with box filter if larger than maxSize.
+	let outW = width;
+	let outH = height;
+	let outRgba = rgba;
+	if (width > maxSize || height > maxSize) {
+		const scale = Math.min(maxSize / width, maxSize / height);
+		outW = Math.max(1, Math.round(width * scale));
+		outH = Math.max(1, Math.round(height * scale));
+		outRgba = Buffer.alloc(outW * outH * 4);
+		for (let dy = 0; dy < outH; dy++) {
+			const sy0 = Math.floor((dy * height) / outH);
+			const sy1 = Math.max(sy0 + 1, Math.floor(((dy + 1) * height) / outH));
+			for (let dx = 0; dx < outW; dx++) {
+				const sx0 = Math.floor((dx * width) / outW);
+				const sx1 = Math.max(sx0 + 1, Math.floor(((dx + 1) * width) / outW));
+				let r = 0;
+				let g = 0;
+				let b = 0;
+				let a = 0;
+				let count = 0;
+				for (let sy = sy0; sy < sy1; sy++) {
+					for (let sx = sx0; sx < sx1; sx++) {
+						const si = (sy * width + sx) * 4;
+						r += rgba[si];
+						g += rgba[si + 1];
+						b += rgba[si + 2];
+						a += rgba[si + 3];
+						count++;
+					}
+				}
+				const di = (dy * outW + dx) * 4;
+				outRgba[di] = Math.round(r / count);
+				outRgba[di + 1] = Math.round(g / count);
+				outRgba[di + 2] = Math.round(b / count);
+				outRgba[di + 3] = Math.round(a / count);
+			}
+		}
+	}
+	return encodePngRgba(outW, outH, outRgba);
+}
+
 function stageApp(id, files, iconSourcePath, iconFallbackBytes) {
 	const dir = join(outBase, id);
 	mkdirSync(dir, { recursive: true });
@@ -1846,7 +2053,7 @@ function stageApp(id, files, iconSourcePath, iconFallbackBytes) {
 
 	const iconPath = join(dir, 'icon.png');
 	if (iconSourcePath && existsSync(iconSourcePath)) {
-		copyFileSync(iconSourcePath, iconPath);
+		writeFileSync(iconPath, normalizePngTo8BitRgba(readFileSync(iconSourcePath), 128));
 	} else if (iconFallbackBytes) {
 		writeFileSync(iconPath, iconFallbackBytes);
 	} else {

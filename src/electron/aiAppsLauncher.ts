@@ -1,7 +1,9 @@
 // Launches preinstalled AI Electron apps (Claude, Antigravity 2.0, OpenCode)
 // through vibeOS's ASAR Electron runtime with a shared kernel FS and terminal bridge.
 import { launchApplication, vibeosDesktopId } from '../dom/appRegistry';
+import { stompFetch } from '../dom/browser';
 import * as fsPromises from '../dom/fsPromises';
+import { getKernel } from '../dom/kernel';
 import { openShellTerminal } from '../dom/terminal';
 import { assetUrl, type DesktopAPI } from '../dom/types';
 import { launchAsarApp } from './loader';
@@ -14,6 +16,25 @@ export interface VibeosFsEntry {
 	isFile: boolean;
 }
 
+export interface VibeosHttpFetchInit {
+	method?: string;
+	headers?: Record<string, string>;
+	body?: string;
+}
+
+export interface VibeosHttpFetchResponse {
+	ok: boolean;
+	status: number;
+	statusText: string;
+	text: string;
+}
+
+export interface VibeosExecResult {
+	code: number;
+	stdout: string;
+	stderr: string;
+}
+
 export interface VibeosAiBridge {
 	readonly homeDir: string;
 	readdir(dirPath: string): Promise<VibeosFsEntry[]>;
@@ -22,6 +43,8 @@ export interface VibeosAiBridge {
 	mkdir(dirPath: string): Promise<void>;
 	rm(targetPath: string, recursive?: boolean): Promise<void>;
 	stat(targetPath: string): Promise<{ isFile: boolean; isDirectory: boolean; size: number; mtimeMs: number }>;
+	httpFetch(url: string, init?: VibeosHttpFetchInit): Promise<VibeosHttpFetchResponse>;
+	execCommand(cmd: string, cwd?: string): Promise<VibeosExecResult>;
 	openTerminal(cwd?: string): void;
 	openBrowser(url: string): void;
 	openWebWindow(title: string, url: string, icon?: string, appId?: string): Promise<void>;
@@ -112,6 +135,42 @@ function ensureAiBridge(api: DesktopAPI): void {
 				isDirectory: st.isDirectory(),
 				size: st.size ?? 0,
 				mtimeMs: st.mtimeMs ?? Date.now(),
+			};
+		},
+		async httpFetch(url: string, init?: VibeosHttpFetchInit): Promise<VibeosHttpFetchResponse> {
+			const method = init?.method ?? 'GET';
+			const headers = init?.headers;
+			const body = init?.body;
+			const isLocal = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::|\/|$)/i.test(url);
+			let res: Response;
+			if (isLocal) {
+				try {
+					res = await fetch(url, { method, headers, body });
+				} catch {
+					res = await stompFetch(url, { method, headers, body });
+				}
+			} else {
+				try {
+					res = await stompFetch(url, { method, headers, body });
+				} catch {
+					res = await fetch(url, { method, headers, body });
+				}
+			}
+			const text = await res.text();
+			return {
+				ok: res.ok,
+				status: res.status,
+				statusText: res.statusText,
+				text,
+			};
+		},
+		async execCommand(cmd: string, cwd?: string): Promise<VibeosExecResult> {
+			const kernel = await getKernel();
+			const res = await kernel.exec(cmd, { cwd: normalizePath(cwd || '/home/user') });
+			return {
+				code: res.exitCode,
+				stdout: res.stdout,
+				stderr: res.stderr,
 			};
 		},
 		openTerminal(cwd?: string): void {

@@ -959,10 +959,12 @@ const syncNativeFolder = async (fs: KernelFs, vfs: KernelVfs | null): Promise<vo
 const cliAppLaunchers: ReadonlyArray<readonly [command: string, appId: string]> = [
 	['vesktop', 'vesktop'],
 	['code', 'vscode'],
-	['claude', 'claude'],
+	['claude-desktop', 'claude'],
 	['antigravity', 'antigravity'],
-	['opencode', 'opencode'],
+	['opencode-desktop', 'opencode'],
 ];
+// Remove older GUI wrapper scripts that shadowed /bin/claude and /bin/opencode CLIs.
+const obsoleteCliWrappers = ['claude', 'opencode'] as const;
 const cliLauncherDirs = ['/usr/local/bin', KERNEL_HOME + '/.local/bin'] as const;
 let cliLaunchersSeeded = false;
 
@@ -975,6 +977,19 @@ const syncCliLaunchers = async (fs: KernelFs): Promise<void> => {
 		cliLauncherDirs.map(async (dir) => {
 			try {
 				await fs.mkdir(dir, { recursive: true });
+				await Promise.all(
+					obsoleteCliWrappers.map(async (name) => {
+						const path = dir + '/' + name;
+						try {
+							const text = await fs.readFile(path);
+							if (text.includes('exec vibeos-open ')) {
+								await fs.rm(path);
+							}
+						} catch {
+							// not present
+						}
+					})
+				);
 				await Promise.all(
 					cliAppLaunchers.map(async ([command, appId]) => {
 						const path = dir + '/' + command;
