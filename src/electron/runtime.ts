@@ -2157,9 +2157,13 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 					checkboxChecked: Boolean(cfg.checkboxChecked),
 				};
 			}
-			const portal = await loadXdgPortal();
-			portal.registerPortalDesktopApi(api);
-			return portal.showPortalMessageBox({
+			const hostBridge = (globalThis as unknown as {
+				__vibeosIdeHostBridge?: {
+					showMessageBox: (options: Record<string, unknown>) => Promise<{ response: number; checkboxChecked: boolean }>;
+					showFileChooser: (options: Record<string, unknown>) => Promise<{ canceled: boolean; filePaths: string[] }>;
+				};
+			}).__vibeosIdeHostBridge;
+			const messageOpts = {
 				type: cfg.type ?? 'info',
 				title: cfg.title || appName,
 				icon: meta.icon,
@@ -2170,7 +2174,13 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 				cancelId: cfg.cancelId,
 				checkboxLabel: cfg.checkboxLabel,
 				checkboxChecked: cfg.checkboxChecked,
-			});
+			};
+			if (hostBridge) {
+				return hostBridge.showMessageBox(messageOpts);
+			}
+			const portal = await loadXdgPortal();
+			portal.registerPortalDesktopApi(api);
+			return portal.showPortalMessageBox(messageOpts);
 		},
 		showMessageBoxSync: (winOrOpts: unknown, opts?: unknown) => {
 			const cfg = parseDialogOptions<ElectronMessageBoxOptions>(winOrOpts, opts);
@@ -2184,9 +2194,7 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 			const props = Array.isArray(cfg.properties) ? cfg.properties : [];
 			const isDir = props.includes('openDirectory') && !props.includes('openFile');
 			const { currentFolder } = splitDefaultPath(cfg.defaultPath, true);
-			const portal = await loadXdgPortal();
-			portal.registerPortalDesktopApi(api);
-			return portal.showPortalFileChooser({
+			const openOpts = {
 				mode: isDir ? 'select-folder' : 'open',
 				title: cfg.title || (isDir ? 'Open Folder' : 'Open File'),
 				acceptLabel: cfg.buttonLabel,
@@ -2195,7 +2203,18 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 				showHidden: props.includes('showHiddenFiles'),
 				createDirectory: props.includes('createDirectory') || isDir,
 				filters: toPortalFilters(cfg.filters),
-			});
+			} as const;
+			const hostBridge = (globalThis as unknown as {
+				__vibeosIdeHostBridge?: {
+					showFileChooser: (options: Record<string, unknown>) => Promise<{ canceled: boolean; filePaths: string[] }>;
+				};
+			}).__vibeosIdeHostBridge;
+			if (hostBridge) {
+				return hostBridge.showFileChooser(openOpts as unknown as Record<string, unknown>);
+			}
+			const portal = await loadXdgPortal();
+			portal.registerPortalDesktopApi(api);
+			return portal.showPortalFileChooser(openOpts);
 		},
 		showOpenDialogSync: (_winOrOpts?: unknown, _opts?: unknown) => undefined,
 		showSaveDialog: async (winOrOpts: unknown, opts?: unknown) => {
@@ -2205,9 +2224,7 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 			}
 			const props = Array.isArray(cfg.properties) ? cfg.properties : [];
 			const { currentFolder, currentName } = splitDefaultPath(cfg.defaultPath, false);
-			const portal = await loadXdgPortal();
-			portal.registerPortalDesktopApi(api);
-			const result = await portal.showPortalFileChooser({
+			const saveOpts = {
 				mode: 'save',
 				title: cfg.title || 'Save File',
 				acceptLabel: cfg.buttonLabel,
@@ -2216,7 +2233,19 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 				showHidden: props.includes('showHiddenFiles'),
 				createDirectory: true,
 				filters: toPortalFilters(cfg.filters),
-			});
+			} as const;
+			const hostBridge = (globalThis as unknown as {
+				__vibeosIdeHostBridge?: {
+					showFileChooser: (options: Record<string, unknown>) => Promise<{ canceled: boolean; filePaths: string[] }>;
+				};
+			}).__vibeosIdeHostBridge;
+			const result = hostBridge
+				? await hostBridge.showFileChooser(saveOpts as unknown as Record<string, unknown>)
+				: await (async () => {
+						const portal = await loadXdgPortal();
+						portal.registerPortalDesktopApi(api);
+						return portal.showPortalFileChooser(saveOpts);
+					})();
 			return {
 				canceled: result.canceled || result.filePaths.length === 0,
 				filePath: result.canceled ? undefined : result.filePaths[0],

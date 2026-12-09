@@ -2,12 +2,14 @@
 // Executes inside the isolated origin (Origin-Agent-Cluster: ?1) without booting
 // XFCE, broadwayd, rootfs, or the Dusk kernel. All filesystem and host desktop
 // operations execute over the transferred MessagePort back to the parent desktop.
+import * as fsPromises from '../dom/fsPromises';
 import {
 	setRemoteFsDelegate,
 	type RemoteFsDelegate,
 	type SerializedDirent,
 	type SerializedStats,
 } from '../dom/fsPromises';
+import { registerPortalGuestFs } from '../vgtk/platform/xdgPortal';
 import { assetUrl, type DesktopAPI, type DesktopWindow, type WindowSpec } from '../dom/types';
 import type { ClientPaintHost } from '../dom/xfwmClientPaint';
 import type {
@@ -31,6 +33,10 @@ export interface IdeRunnerStatus {
 declare global {
 	interface Window {
 		__vibeosIdeRunnerStatus?: IdeRunnerStatus;
+		__vibeosIdeHostBridge?: {
+			showMessageBox: (options: Record<string, unknown>) => Promise<{ response: number; checkboxChecked: boolean }>;
+			showFileChooser: (options: Record<string, unknown>) => Promise<{ canceled: boolean; filePaths: string[] }>;
+		};
 	}
 }
 
@@ -357,6 +363,13 @@ export function bootIdeRunnerClient(): void {
 		// Install the MessagePort-backed remote filesystem immediately so no IDE code
 		// ever boots the Dusk kernel or touches OPFS in the isolated runner origin.
 		setRemoteFsDelegate(createRemoteFsDelegate(rpcCall));
+		registerPortalGuestFs(fsPromises);
+		window.__vibeosIdeHostBridge = {
+			showMessageBox: (options) =>
+				rpcCall<{ response: number; checkboxChecked: boolean }>('host:showMessageBox', { options }),
+			showFileChooser: (options) =>
+				rpcCall<{ canceled: boolean; filePaths: string[] }>('host:showFileChooser', { options }),
+		};
 
 		const adapterApi = createFullBleedDesktopApi(mountRoot, rpcCall);
 

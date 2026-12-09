@@ -798,6 +798,105 @@ export class BrowserWindow extends EventEmitterShim {
 				self.zoomLevel = level;
 			},
 			getZoomLevel: (): number => self.zoomLevel,
+			undo: (): void => {
+				try {
+					self.currentIframe?.contentDocument?.execCommand?.('undo');
+				} catch {
+					// Ignore cross-origin or unsupported execCommand.
+				}
+			},
+			redo: (): void => {
+				try {
+					self.currentIframe?.contentDocument?.execCommand?.('redo');
+				} catch {
+					// Ignore cross-origin or unsupported execCommand.
+				}
+			},
+			cut: (): void => {
+				try {
+					self.currentIframe?.contentDocument?.execCommand?.('cut');
+				} catch {
+					// Ignore cross-origin or unsupported execCommand.
+				}
+			},
+			copy: (): void => {
+				try {
+					self.currentIframe?.contentDocument?.execCommand?.('copy');
+				} catch {
+					// Ignore cross-origin or unsupported execCommand.
+				}
+			},
+			paste: (): void => {
+				const frameDoc = self.currentIframe?.contentDocument;
+				const frameWin = self.currentIframe?.contentWindow;
+				try {
+					if (frameDoc?.execCommand?.('paste')) return;
+				} catch {
+					// Fall through to async clipboard read.
+				}
+				const readClipboard = frameWin?.navigator?.clipboard?.readText
+					? frameWin.navigator.clipboard.readText.bind(frameWin.navigator.clipboard)
+					: navigator?.clipboard?.readText
+						? navigator.clipboard.readText.bind(navigator.clipboard)
+						: null;
+				if (!readClipboard || !frameDoc) return;
+				void readClipboard()
+					.then((text: string) => {
+						if (!text) return;
+						const active = frameDoc.activeElement as (HTMLInputElement | HTMLTextAreaElement | HTMLElement | null);
+						if (!active) return;
+						try {
+							if (frameDoc.execCommand?.('insertText', false, text)) return;
+						} catch {
+							// Fall through to manual insertion.
+						}
+						if (
+							active instanceof HTMLInputElement ||
+							active instanceof HTMLTextAreaElement ||
+							(typeof (active as HTMLTextAreaElement).selectionStart === 'number' &&
+								typeof (active as HTMLTextAreaElement).value === 'string')
+						) {
+							const el = active as HTMLInputElement | HTMLTextAreaElement;
+							const start = el.selectionStart ?? el.value.length;
+							const end = el.selectionEnd ?? el.value.length;
+							el.value = el.value.slice(0, start) + text + el.value.slice(end);
+							el.selectionStart = el.selectionEnd = start + text.length;
+							el.dispatchEvent(new Event('input', { bubbles: true }));
+						}
+					})
+					.catch(() => {});
+			},
+			pasteAndMatchStyle: (): void => {
+				(wc as unknown as { paste?: () => void }).paste?.();
+			},
+			delete: (): void => {
+				try {
+					self.currentIframe?.contentDocument?.execCommand?.('delete');
+				} catch {
+					// Ignore cross-origin or unsupported execCommand.
+				}
+			},
+			selectAll: (): void => {
+				try {
+					self.currentIframe?.contentDocument?.execCommand?.('selectAll');
+				} catch {
+					// Ignore cross-origin or unsupported execCommand.
+				}
+			},
+			replace: (text: string): void => {
+				try {
+					self.currentIframe?.contentDocument?.execCommand?.('insertText', false, text);
+				} catch {
+					// Ignore cross-origin or unsupported execCommand.
+				}
+			},
+			replaceMisspelling: (text: string): void => {
+				try {
+					self.currentIframe?.contentDocument?.execCommand?.('insertText', false, text);
+				} catch {
+					// Ignore cross-origin or unsupported execCommand.
+				}
+			},
 			ipc: self.ipcBus ? self.ipcBus.ipcMain : defaultIpcMain,
 		}) as WebContents;
 
