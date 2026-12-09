@@ -337,7 +337,7 @@ const installDirectTty = (manager: ProcessManager): void => {
 			};
 			funcs['proc.readStdin']=run(m=>read(m['wait']===true,Number(m['max']??65536)));
 			funcs['vibe.pty.read']=run(m=>read(m['wait']!==false,Number(m['max']??65536)));
-			funcs['vibe.pty.write']=run(m=>write(Number(m['fd']??1),Uint8Array.from(m['data'] as number[])));
+			funcs['vibe.pty.write']=run(m=>write(Number(m['fd']??1),m['data'] instanceof Uint8Array?m['data']:Uint8Array.from(m['data'] as number[])));
 			funcs['vibe.pty.ioctl']=run(async m=>Array.from(await ioctl(Number(m['fd']??0),Number(m['request']),m['bytes']?Uint8Array.from(m['bytes'] as number[]):undefined)??[]));
 			funcs['tty.isatty']=(m,send)=>send({value:tty(Number(m['fd']))!==undefined});
 			funcs['tty.getWinSize']=run(async m=>{

@@ -332,6 +332,26 @@ self.addEventListener('fetch', (event) => {
 					const preloadToken = url.searchParams.get('vibeosPreload');
 					const contentType = cached.headers.get('Content-Type') || '';
 					const isHtml = contentType.includes('text/html') || url.pathname.endsWith('.html');
+					if (url.pathname.endsWith('/out/vs/workbench/workbench.desktop.main.js')) {
+						const rawJs = await cached.text();
+						const target = 'this.restore(i)}),e}';
+						const patched = rawJs.includes(target)
+							? rawJs.replace(
+									target,
+									'this.restore(i);try{var _vh=window.parent&&window.parent.__vibeosOnVscodeWorkbenchStartup;if(typeof _vh==="function")_vh(window,t,{ILanguageModelsService:dr,IChatAgentService:Gs,IContextKeyService:le,IChatEntitlementService:Ro});}catch(_ve){console.warn("[vibeos/vscode-ai]",_ve);}}),e}'
+								)
+							: rawJs;
+						const headers = new Headers(cached.headers);
+						headers.set('Content-Type', 'application/javascript; charset=utf-8');
+						headers.set('Cross-Origin-Resource-Policy', 'same-origin');
+						headers.set('Cross-Origin-Embedder-Policy', 'credentialless');
+						headers.delete('Content-Length');
+						return new Response(patched, {
+							status: cached.status,
+							statusText: cached.statusText,
+							headers,
+						});
+					}
 					if (preloadToken && isHtml) {
 						const rawHtml = await cached.text();
 						const injectedHtml = injectPreloadIntoHtml(rawHtml, preloadToken);

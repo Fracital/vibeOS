@@ -1,0 +1,7 @@
+Product: Claude Desktop 3P offline SPA (ion-dist)
+Release: v6.28899.6-3
+Extracted from: /usr/lib/claude-desktop/resources/ion-dist.asar
+Pruned entries: 6816 kept (175599272 bytes), 32 dropped (47323597 bytes)
+Compressed total: 60378122 bytes (5 standalone gzip parts)
+Archive SHA-256 (raw ASAR): 8211a63a55cce8478261cc7721af37aeb77c34e77275f7e8bab4620958e769a3
+Upstream packaging: https://github.com/patrickjaja/claude-desktop-extra

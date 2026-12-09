@@ -50,9 +50,23 @@ export interface ElectronSessionLike {
 	};
 	protocol: {
 		handle(scheme: string, handler: unknown): void;
-		registerFileProtocol(scheme: string, handler: unknown): void;
-		registerStringProtocol(scheme: string, handler: unknown): void;
 		unhandle(scheme: string): void;
+		isProtocolHandled?(scheme: string): boolean;
+		registerSchemesAsPrivileged?(customSchemes: unknown[]): void;
+		registerFileProtocol(scheme: string, handler: unknown): boolean | void;
+		registerStringProtocol(scheme: string, handler: unknown): boolean | void;
+		registerStreamProtocol?(scheme: string, handler: unknown): boolean | void;
+		registerHttpProtocol?(scheme: string, handler: unknown): boolean | void;
+		registerBufferProtocol?(scheme: string, handler: unknown): boolean | void;
+		unregisterProtocol?(scheme: string): boolean | void;
+		isProtocolRegistered?(scheme: string): boolean;
+		interceptFileProtocol?(scheme: string, handler: unknown): boolean;
+		interceptBufferProtocol?(scheme: string, handler: unknown): boolean;
+		interceptHttpProtocol?(scheme: string, handler: unknown): boolean;
+		interceptStringProtocol?(scheme: string, handler: unknown): boolean;
+		interceptStreamProtocol?(scheme: string, handler: unknown): boolean;
+		uninterceptProtocol?(scheme: string): boolean;
+		isProtocolIntercepted?(scheme: string): boolean;
 	};
 }
 
@@ -2120,13 +2134,15 @@ export class BrowserWindow extends EventEmitterShim {
 						const loadedVibeos =
 							Boolean(doc?.querySelector('#vibeos-desktop, .vo-desktop, .xfce4-panel, #desktop')) ||
 							/\bvibeOS\b/i.test(doc?.title || '');
-						if (loadedVibeos && sameOriginIframeUrl.startsWith('/electron-apps/vscode/app/')) {
+						const swAppMatch = sameOriginIframeUrl.match(/^(\/electron-apps\/[^/]+\/app\/)/);
+						if (loadedVibeos && swAppMatch) {
+							const swScope = swAppMatch[1];
 							frame.src = 'about:blank';
 							if (!spaFallbackRetried && 'serviceWorker' in navigator) {
 								spaFallbackRetried = true;
 								void navigator.serviceWorker
-									.register('/electron-apps/vscode/app/sw.js', {
-										scope: '/electron-apps/vscode/app/',
+									.register(`${swScope}sw.js`, {
+										scope: swScope,
 										updateViaCache: 'none',
 									})
 									.then((reg) => {
@@ -2589,6 +2605,74 @@ export class BrowserWindow extends EventEmitterShim {
 	public setWindowButtonVisibility(_visible: boolean): void {}
 
 	public setVisibleOnAllWorkspaces(_visible: boolean, _options?: unknown): void {}
+
+	public isVisibleOnAllWorkspaces(): boolean {
+		return false;
+	}
+
+	private shadowEnabled = true;
+	private representedFilename = '';
+	private documentEdited = false;
+	private focusableFlag = true;
+	private trafficLightPos: { x: number; y: number } = { x: 0, y: 0 };
+
+	public setHasShadow(hasShadow: boolean): void {
+		this.shadowEnabled = Boolean(hasShadow);
+	}
+
+	public hasShadow(): boolean {
+		return this.shadowEnabled;
+	}
+
+	public invalidateShadow(): void {}
+
+	public setVibrancy(_type: string | null, _options?: unknown): void {}
+
+	public setBackgroundMaterial(_material: string): void {}
+
+	public setRepresentedFilename(filename: string): void {
+		this.representedFilename = String(filename || '');
+	}
+
+	public getRepresentedFilename(): string {
+		return this.representedFilename;
+	}
+
+	public setDocumentEdited(edited: boolean): void {
+		this.documentEdited = Boolean(edited);
+	}
+
+	public isDocumentEdited(): boolean {
+		return this.documentEdited;
+	}
+
+	public setContentProtection(_enable: boolean): void {}
+
+	public setIgnoreMouseEvents(_ignore: boolean, _options?: unknown): void {}
+
+	public setFocusable(focusable: boolean): void {
+		this.focusableFlag = Boolean(focusable);
+	}
+
+	public isFocusable(): boolean {
+		return this.focusableFlag;
+	}
+
+	public setTrafficLightPosition(position: { x: number; y: number }): void {
+		if (position && typeof position.x === 'number' && typeof position.y === 'number') {
+			this.trafficLightPos = { x: position.x, y: position.y };
+		}
+	}
+
+	public getTrafficLightPosition(): { x: number; y: number } {
+		return { ...this.trafficLightPos };
+	}
+
+	public setHiddenInMissionControl(_hidden: boolean): void {}
+
+	public setTouchBar(_touchBar: unknown): void {}
+
+	public setAccentColor(_accentColor: boolean | string): void {}
 
 	public readonly contentView = {
 		children: [] as unknown[],

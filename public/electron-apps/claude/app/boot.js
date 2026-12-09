@@ -1,0 +1,156 @@
+// Preload boot script injected into the official Claude Desktop 3P SPA (ion-dist).
+// Sets up the root route (/new), disables external telemetry, and bridges /api/...
+// and /v1/messages calls to the parent vibeOS claudeDesktopShim host.
+(function () {
+  'use strict';
+
+  var params = new URLSearchParams(location.search);
+  var sessionId = params.get('session') || '';
+  var host = null;
+  try {
+    host =
+      window.parent &&
+      window.parent.__vibeosClaudeHosts &&
+      window.parent.__vibeosClaudeHosts.get(sessionId);
+  } catch (_) {}
+
+  // Rewrite pathname from /electron-apps/claude/app/index.html to /new so
+  // ion-dist's router immediately mounts the Claude chat NewChatRoute while
+  // keeping the iframe controlled by /electron-apps/claude/app/sw.js.
+  try {
+    if (location.pathname.indexOf('/electron-apps/claude/app') === 0) {
+      history.replaceState(null, '', '/new');
+    }
+  } catch (_) {}
+
+  // Disable crash/telemetry probes and mark managed desktop config.
+  window.desktopManagedConfig = {
+    disableEssentialTelemetry: true,
+    disableTelemetry: true,
+    isThirdParty: true,
+  };
+
+  // Expose minimal Electron / Claude Desktop globals checked by ion-dist.
+  if (!window['claude.web']) {
+    window['claude.web'] = {
+      WindowState: {
+        deviceLinkStore: {
+          getStateSync: function () { return { connected: false, devices: [] }; },
+          onStateChange: function () { return function () {}; },
+        },
+      },
+    };
+  }
+
+  // Silence analytics beacons so no external telemetry requests leak.
+  if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+    navigator.sendBeacon = function () { return true; };
+  }
+
+  // Prevent ion-dist's legacy SW cleanup from unregistering our same-origin
+  // Claude ASAR Service Worker (/electron-apps/claude/app/sw.js).
+  try {
+    if (typeof navigator !== 'undefined' && navigator.serviceWorker) {
+      var origGetRegs = navigator.serviceWorker.getRegistrations;
+      if (typeof origGetRegs === 'function') {
+        navigator.serviceWorker.getRegistrations = function () {
+          return Promise.resolve([]);
+        };
+      }
+      var origGetReg = navigator.serviceWorker.getRegistration;
+      if (typeof origGetReg === 'function') {
+        navigator.serviceWorker.getRegistration = function () {
+          return Promise.resolve(undefined);
+        };
+      }
+    }
+  } catch (_) {}
+
+  function isTelemetryHost(hostname) {
+    var h = (hostname || '').toLowerCase();
+    return (
+      h.indexOf('datadog') !== -1 ||
+      h.indexOf('sentry') !== -1 ||
+      h.indexOf('statsig') !== -1 ||
+      h.indexOf('segment.') !== -1 ||
+      h.indexOf('intercom') !== -1 ||
+      h.indexOf('launchdarkly') !== -1 ||
+      h.indexOf('amplitude') !== -1 ||
+      h.indexOf('honeycomb') !== -1 ||
+      h === 'a-api.anthropic.com' ||
+      h === 'servd-anthropic-website.b-cdn.net'
+    );
+  }
+
+  function isClaudeApiPath(pathname) {
+    return (
+      pathname.indexOf('/api/') === 0 ||
+      pathname === '/api' ||
+      pathname.indexOf('/edge-api/') === 0 ||
+      pathname.indexOf('/v1/') === 0 ||
+      pathname.indexOf('/claudeai-rpc/') === 0 ||
+      pathname.indexOf('/cdn-cgi/') === 0
+    );
+  }
+
+  function isClaudeExternalHost(hostname) {
+    var h = (hostname || '').toLowerCase();
+    return (
+      h === 'claude.ai' ||
+      h.endsWith('.claude.ai') ||
+      h === 'claude.com' ||
+      h.endsWith('.claude.com') ||
+      h === 'api.anthropic.com'
+    );
+  }
+
+  var origFetch = window.fetch.bind(window);
+  window.fetch = function (input, init) {
+    try {
+      var urlStr =
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input && typeof input === 'object' && 'url' in input
+              ? String(input.url)
+              : String(input);
+      var parsed = new URL(urlStr, location.href);
+
+      if (isTelemetryHost(parsed.hostname)) {
+        return Promise.resolve(
+          new Response('{}', {
+            status: 200,
+            headers: { 'Content-Type': 'application/json; charset=utf-8' },
+          })
+        );
+      }
+
+      var shouldIntercept =
+        (parsed.origin === location.origin && isClaudeApiPath(parsed.pathname)) ||
+        isClaudeExternalHost(parsed.hostname);
+
+      if (shouldIntercept && host && typeof host.handleApiFetch === 'function') {
+        var effectiveInit = init;
+        if (!effectiveInit && typeof Request !== 'undefined' && input instanceof Request) {
+          var cloned = input.clone();
+          if (cloned.method !== 'GET' && cloned.method !== 'HEAD') {
+            return cloned.text().then(function (bodyText) {
+              return host.handleApiFetch(parsed.href, {
+                method: cloned.method,
+                headers: cloned.headers,
+                body: bodyText,
+              });
+            });
+          }
+          effectiveInit = {
+            method: cloned.method,
+            headers: cloned.headers,
+          };
+        }
+        return host.handleApiFetch(parsed.href, effectiveInit);
+      }
+    } catch (_) {}
+    return origFetch(input, init);
+  };
+})();

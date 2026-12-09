@@ -135,11 +135,16 @@ export const structureCss=`
 :where(.vgtk-theme .g-entry,.vgtk-theme .g-combobox) {min-width:0;max-width:100%;box-sizing:border-box}
 :where(.vgtk-theme .g-notebook,.vgtk-theme .g-notebook > .g-header,.vgtk-theme .g-notebook > .g-stack) {min-width:0;min-height:0;box-sizing:border-box}
 .vgtk-theme .g-checkbutton,.vgtk-theme .g-radiobutton {border:0;background:none;text-align:left;align-items:center;padding:0;box-shadow:none}
+.vgtk-theme .g-checkbutton > .g-check,.vgtk-theme .g-radiobutton > .g-radio {margin-top:0;margin-bottom:0;align-self:center}
+.vgtk-theme .g-checkbutton > .g-label,.vgtk-theme .g-radiobutton > .g-label {display:inline-flex;align-items:center;line-height:1.25;margin-top:0;margin-bottom:0;align-self:center}
 .vgtk-theme .g-expander {display:flex;flex-direction:column;align-items:stretch;gap:4px}
 .vgtk-theme .g-expander > .g-title {display:inline-flex;align-items:center;align-self:flex-start;gap:4px;border:0;background:none;padding:0;margin:0;box-shadow:none;text-align:left;color:inherit;font:inherit;cursor:default}
 .vgtk-theme .g-expander > .g-title:focus:not(:focus-visible) {outline:none}
 .vgtk-theme .g-expander > .g-content[hidden] {display:none}
 .vgtk-theme .g-check:not([hidden]),.vgtk-theme .g-radio:not([hidden]) {display:inline-flex;align-items:center;justify-content:center;position:relative;flex-shrink:0;background-position:center;background-repeat:no-repeat;background-size:contain;--vgtk-indicator-mask:none}
+:where(.vgtk-theme .g-check.checked) {--vgtk-indicator-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14'%3E%3Cpath fill='none' stroke='%23000' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round' d='M2.8 7.3L5.7 10.2L11.2 3.8'/%3E%3C/svg%3E")}
+:where(.vgtk-theme .g-check.inconsistent) {--vgtk-indicator-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14'%3E%3Cpath fill='none' stroke='%23000' stroke-width='2.2' stroke-linecap='round' d='M3 7H11'/%3E%3C/svg%3E")}
+:where(.vgtk-theme .g-radio.checked) {--vgtk-indicator-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14'%3E%3Ccircle cx='7' cy='7' r='3' fill='%23000'/%3E%3C/svg%3E")}
 :where(.vgtk-theme .g-switch) {min-width:max-content;background-color:transparent;border:0;border-radius:12px;overflow:hidden}
 .vgtk-theme .g-switch {box-sizing:border-box;background-repeat:no-repeat;background-position:center}
 .vgtk-theme .g-notebook > .g-stack > *,.vgtk-theme .g-notebook .g-tab {transition:none}
@@ -147,7 +152,7 @@ export const structureCss=`
  * masking and filled the whole box with currentColor (unchecked menu checks
  * and radios showed as solid squares); in a layer list none is a transparent
  * layer, so the empty second layer leaves nothing without an icon. */
-.vgtk-theme .g-check::after,.vgtk-theme .g-radio::after {content:'';position:absolute;inset:0;mask-image:var(--vgtk-indicator-mask),linear-gradient(transparent,transparent);mask-position:center;mask-repeat:no-repeat;mask-size:contain;background-color:currentColor;pointer-events:none}
+.vgtk-theme .g-check::after,.vgtk-theme .g-radio::after {content:'';position:absolute;inset:0;-webkit-mask-image:var(--vgtk-indicator-mask),linear-gradient(transparent,transparent);mask-image:var(--vgtk-indicator-mask),linear-gradient(transparent,transparent);-webkit-mask-position:center;mask-position:center;-webkit-mask-repeat:no-repeat;mask-repeat:no-repeat;-webkit-mask-size:contain;mask-size:contain;background-color:currentColor;pointer-events:none}
 .vgtk-theme .g-iconview .g-cell.selected,.vgtk-theme .g-treeview .g-row.selected {background-color:var(--vgtk-color-theme_selected_bg_color,transparent);color:var(--vgtk-color-theme_selected_fg_color,inherit)}
 .vgtk-theme .g-label {justify-content:center}
 /* gtk_window_get_preferred_size ignores the window node's CSS padding.
@@ -159,6 +164,8 @@ export const structureCss=`
 .vgtk-theme .g-dialog[data-vgtk] .dialog-action-area,.vgtk-theme .g-dialog[data-vgtk] .g-dialog-actions {padding:8px 10px 10px 10px;box-sizing:border-box;min-width:0}
 .vgtk-theme .g-dialog[data-vgtk] .dialog-action-area:not(.linked),.vgtk-theme .g-dialog[data-vgtk] .g-dialog-actions:not(.linked) {gap:var(--vgtk-dialog-button-spacing,6px)!important}
 .vgtk-theme .g-dialog[data-vgtk] .dialog-action-area:not(.linked) > .g-button,.vgtk-theme .g-dialog[data-vgtk] .g-dialog-actions:not(.linked) > .g-button {flex:0 0 auto;min-width:72px;box-sizing:border-box}
+.vgtk-theme .g-messagedialog[data-vgtk] .dialog-content-area {padding:4px 8px}
+.vgtk-theme .g-messagedialog[data-vgtk] .dialog-action-area .g-button {min-height:28px;padding:4px 12px;font-size:inherit}
 :where(.vgtk-theme fieldset.g-frame) {margin:0;padding:4px 6px 6px;border:1px solid var(--vgtk-color-borders,var(--gtk-borders,rgba(0,0,0,0.2)));border-radius:0;min-width:0;box-sizing:border-box}
 :where(.vgtk-theme fieldset.g-frame.flat) {border:0;padding:0}
 :where(.vgtk-theme fieldset.g-frame > legend.g-label) {padding:0 4px;margin:0;color:inherit;font:inherit}

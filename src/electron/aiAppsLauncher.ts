@@ -247,36 +247,14 @@ function buildDemoUserEnv(): Record<string, string> {
 
 export async function launchClaude(api: DesktopAPI, args: readonly string[] = []): Promise<void> {
 	ensureAiBridge(api);
-	await launchAsarApp(api, assetUrl('/electron-apps/claude/asar-manifest.json'), {
-		appId: 'claude',
-		name: 'Claude',
-		icon: assetUrl('/electron-apps/claude/icon.png'),
-		fallbackUrl: 'https://claude.ai',
-		width: 1080,
-		height: 720,
-		argv: ['claude', ...args],
-		env: buildDemoUserEnv(),
-	});
+	const { launchClaudeDesktop } = await import('./claudeDesktopShim');
+	await launchClaudeDesktop(api, args);
 }
 
 export async function launchAntigravity(api: DesktopAPI, args: readonly string[] = []): Promise<void> {
 	ensureAiBridge(api);
-	await launchAsarApp(api, assetUrl('/electron-apps/antigravity/app.asar'), {
-		appId: 'antigravity',
-		name: 'Antigravity',
-		icon: assetUrl('/electron-apps/antigravity/icon.png'),
-		fallbackUrl: 'https://antigravity.google',
-		width: 1180,
-		height: 760,
-		argv: ['antigravity', ...args],
-		env: {
-			...buildDemoUserEnv(),
-			DEV_URL: 'https://antigravity.google',
-			ANTIGRAVITY_USER_NAME: VIBEOS_DEMO_USER.name,
-			ANTIGRAVITY_USER_EMAIL: VIBEOS_DEMO_USER.email,
-			ANTIGRAVITY_PLAN: VIBEOS_DEMO_USER.plan,
-		},
-	});
+	const { launchAntigravityNative } = await import('./antigravityLauncher');
+	await launchAntigravityNative(api, args);
 }
 
 export async function launchOpenCode(api: DesktopAPI, args: readonly string[] = []): Promise<void> {

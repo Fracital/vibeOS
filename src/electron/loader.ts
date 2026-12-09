@@ -17,6 +17,7 @@ export interface LaunchAsarAppOptions {
 	height?: number;
 	argv?: string[];
 	env?: Record<string, string>;
+	resolveSchemeToIframeUrl?: (url: string) => string | null;
 }
 
 export interface AsarPackageManifest {
@@ -828,6 +829,7 @@ export function bootAsarArchive(
 		asar,
 		fs: shims.fs,
 		deferReady: true,
+		resolveSchemeToIframeUrl: options.resolveSchemeToIframeUrl,
 	});
 	runtimeRef = runtime;
 

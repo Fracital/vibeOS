@@ -279,6 +279,19 @@ export class ThemeEngine {
 					}
 					else if(key==='-gtk-icon-source'&&/(?:^|[ >])(?:check|radio)(?=[:.,\s]|$)/.test(selector)&&value==='none'){key='--vgtk-indicator-mask';value='none';}
 					else if(key==='-gtk-icon-source'&&/(?:^|[ >])(?:check|radio)(?=[:.,\s]|$)/.test(selector)&&/^-gtk-recolor\(url\([^)]*\)\)$/.test(value)){key='--vgtk-indicator-mask';value=value.slice(13,-1);}
+					else if(key==='-gtk-icon-source'&&/(?:^|[ >])(?:check|radio)(?=[:.,\s]|$)/.test(selector)&&/^-gtk-icontheme\(["']?([^"')]+)["']?\)$/.test(value)){
+						const iconName=/^-gtk-icontheme\(["']?([^"')]+)["']?\)$/.exec(value)?.[1]??'';
+						if(/check/i.test(iconName)){
+							key='--vgtk-indicator-mask';
+							value='url("data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\' viewBox=\'0 0 14 14\'%3E%3Cpath fill=\'none\' stroke=\'%23000\' stroke-width=\'2.1\' stroke-linecap=\'round\' stroke-linejoin=\'round\' d=\'M2.8 7.3L5.7 10.2L11.2 3.8\'/%3E%3C/svg%3E")';
+						}else if(/dash|mixed/i.test(iconName)){
+							key='--vgtk-indicator-mask';
+							value='url("data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\' viewBox=\'0 0 14 14\'%3E%3Cpath fill=\'none\' stroke=\'%23000\' stroke-width=\'2.2\' stroke-linecap=\'round\' d=\'M3 7H11\'/%3E%3C/svg%3E")';
+						}else if(/bullet|radio/i.test(iconName)){
+							key='--vgtk-indicator-mask';
+							value='url("data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\' viewBox=\'0 0 14 14\'%3E%3Ccircle cx=\'7\' cy=\'7\' r=\'3\' fill=\'%23000\'/%3E%3C/svg%3E")';
+						}
+					}
 					else if(key==='-gtk-icon-source'&&/^(?:url\(|-gtk-scaled\()/.test(value))key='background-image';
 					else if(/^-GtkButtonBox-child-(?:min-(?:width|height)|internal-pad-[xy])$/.test(key))key='--vgtk-buttonbox-'+key.slice(14);
 					else if(/^-GtkDialog-(?:content-area-border|button-spacing|action-area-border)$/.test(key)&&/^\d+$/.test(value)){

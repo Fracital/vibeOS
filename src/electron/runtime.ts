@@ -254,6 +254,7 @@ export interface ElectronRuntimeMeta {
 	asar?: AsarArchive;
 	fs?: FsShim;
 	deferReady?: boolean;
+	resolveSchemeToIframeUrl?: (url: string) => string | null;
 }
 
 export interface ElectronMenuInstance {
@@ -308,9 +309,18 @@ export interface ElectronAppRuntime {
 		registerSchemesAsPrivileged(customSchemes: unknown[]): void;
 		registerFileProtocol(scheme: string, handler: unknown): boolean;
 		registerStringProtocol(scheme: string, handler: unknown): boolean;
+		registerStreamProtocol(scheme: string, handler: unknown): boolean;
 		registerHttpProtocol(scheme: string, handler: unknown): boolean;
 		registerBufferProtocol(scheme: string, handler: unknown): boolean;
+		unregisterProtocol(scheme: string): boolean;
+		isProtocolRegistered(scheme: string): boolean;
 		interceptFileProtocol(scheme: string, handler: unknown): boolean;
+		interceptBufferProtocol(scheme: string, handler: unknown): boolean;
+		interceptHttpProtocol(scheme: string, handler: unknown): boolean;
+		interceptStringProtocol(scheme: string, handler: unknown): boolean;
+		interceptStreamProtocol(scheme: string, handler: unknown): boolean;
+		uninterceptProtocol(scheme: string): boolean;
+		isProtocolIntercepted(scheme: string): boolean;
 	};
 	Menu: {
 		new (): ElectronMenuInstance;
@@ -627,9 +637,23 @@ function createSession(protocolBridge?: ElectronSessionLike['protocol']): Electr
 		}),
 		protocol: protocolBridge ?? {
 			handle: () => undefined,
-			registerFileProtocol: () => undefined,
-			registerStringProtocol: () => undefined,
 			unhandle: () => undefined,
+			isProtocolHandled: () => false,
+			registerSchemesAsPrivileged: () => undefined,
+			registerFileProtocol: () => true,
+			registerStringProtocol: () => true,
+			registerStreamProtocol: () => true,
+			registerHttpProtocol: () => true,
+			registerBufferProtocol: () => true,
+			unregisterProtocol: () => true,
+			isProtocolRegistered: () => false,
+			interceptFileProtocol: () => true,
+			interceptBufferProtocol: () => true,
+			interceptHttpProtocol: () => true,
+			interceptStringProtocol: () => true,
+			interceptStreamProtocol: () => true,
+			uninterceptProtocol: () => true,
+			isProtocolIntercepted: () => false,
 		},
 	};
 }
@@ -799,7 +823,11 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 
 	const protocolHandlers = new Map<
 		string,
-		{ kind: 'handle' | 'file' | 'string' | 'buffer' | 'http'; handler: unknown }
+		{ kind: 'handle' | 'file' | 'string' | 'buffer' | 'http' | 'stream'; handler: unknown }
+	>();
+	const interceptedProtocols = new Map<
+		string,
+		{ kind: 'file' | 'string' | 'buffer' | 'http' | 'stream'; handler: unknown }
 	>();
 	const protocolMod = {
 		handle: (scheme: string, handler: unknown) => {
@@ -818,6 +846,10 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 			protocolHandlers.set(scheme.toLowerCase(), { kind: 'string', handler });
 			return true;
 		},
+		registerStreamProtocol: (scheme: string, handler: unknown) => {
+			protocolHandlers.set(scheme.toLowerCase(), { kind: 'stream', handler });
+			return true;
+		},
 		registerHttpProtocol: (scheme: string, handler: unknown) => {
 			protocolHandlers.set(scheme.toLowerCase(), { kind: 'http', handler });
 			return true;
@@ -826,7 +858,30 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 			protocolHandlers.set(scheme.toLowerCase(), { kind: 'buffer', handler });
 			return true;
 		},
-		interceptFileProtocol: () => true,
+		unregisterProtocol: (scheme: string) => protocolHandlers.delete(scheme.toLowerCase()),
+		isProtocolRegistered: (scheme: string) => protocolHandlers.has(scheme.toLowerCase()),
+		interceptFileProtocol: (scheme: string, handler: unknown) => {
+			interceptedProtocols.set(scheme.toLowerCase(), { kind: 'file', handler });
+			return true;
+		},
+		interceptBufferProtocol: (scheme: string, handler: unknown) => {
+			interceptedProtocols.set(scheme.toLowerCase(), { kind: 'buffer', handler });
+			return true;
+		},
+		interceptHttpProtocol: (scheme: string, handler: unknown) => {
+			interceptedProtocols.set(scheme.toLowerCase(), { kind: 'http', handler });
+			return true;
+		},
+		interceptStringProtocol: (scheme: string, handler: unknown) => {
+			interceptedProtocols.set(scheme.toLowerCase(), { kind: 'string', handler });
+			return true;
+		},
+		interceptStreamProtocol: (scheme: string, handler: unknown) => {
+			interceptedProtocols.set(scheme.toLowerCase(), { kind: 'stream', handler });
+			return true;
+		},
+		uninterceptProtocol: (scheme: string) => interceptedProtocols.delete(scheme.toLowerCase()),
+		isProtocolIntercepted: (scheme: string) => interceptedProtocols.has(scheme.toLowerCase()),
 	};
 
 	const readAsarByAbsOrRel = (filePath: string): { bytes: Uint8Array; mimeType: string } | null => {
@@ -923,13 +978,23 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 
 	const sessionProtocolBridge: ElectronSessionLike['protocol'] = {
 		handle: (scheme, handler) => protocolMod.handle(scheme, handler),
-		registerFileProtocol: (scheme, handler) => {
-			protocolMod.registerFileProtocol(scheme, handler);
-		},
-		registerStringProtocol: (scheme, handler) => {
-			protocolMod.registerStringProtocol(scheme, handler);
-		},
 		unhandle: (scheme) => protocolMod.unhandle(scheme),
+		isProtocolHandled: (scheme) => protocolMod.isProtocolHandled(scheme),
+		registerSchemesAsPrivileged: () => protocolMod.registerSchemesAsPrivileged(),
+		registerFileProtocol: (scheme, handler) => protocolMod.registerFileProtocol(scheme, handler),
+		registerStringProtocol: (scheme, handler) => protocolMod.registerStringProtocol(scheme, handler),
+		registerStreamProtocol: (scheme, handler) => protocolMod.registerStreamProtocol(scheme, handler),
+		registerHttpProtocol: (scheme, handler) => protocolMod.registerHttpProtocol(scheme, handler),
+		registerBufferProtocol: (scheme, handler) => protocolMod.registerBufferProtocol(scheme, handler),
+		unregisterProtocol: (scheme) => protocolMod.unregisterProtocol(scheme),
+		isProtocolRegistered: (scheme) => protocolMod.isProtocolRegistered(scheme),
+		interceptFileProtocol: (scheme, handler) => protocolMod.interceptFileProtocol(scheme, handler),
+		interceptBufferProtocol: (scheme, handler) => protocolMod.interceptBufferProtocol(scheme, handler),
+		interceptHttpProtocol: (scheme, handler) => protocolMod.interceptHttpProtocol(scheme, handler),
+		interceptStringProtocol: (scheme, handler) => protocolMod.interceptStringProtocol(scheme, handler),
+		interceptStreamProtocol: (scheme, handler) => protocolMod.interceptStreamProtocol(scheme, handler),
+		uninterceptProtocol: (scheme) => protocolMod.uninterceptProtocol(scheme),
+		isProtocolIntercepted: (scheme) => protocolMod.isProtocolIntercepted(scheme),
 	};
 
 	const defaultSession = createSession(sessionProtocolBridge);
@@ -1321,6 +1386,7 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 				defaultIcon: options.defaultIcon ?? meta.icon,
 				session: options.session ?? defaultSession,
 				protocolResolver: options.protocolResolver ?? resolveProtocolUrl,
+				resolveSchemeToIframeUrl: options.resolveSchemeToIframeUrl ?? meta.resolveSchemeToIframeUrl,
 				sendSync: options.sendSync ?? sendSync,
 				clipboard: options.clipboard ?? clipboard,
 				shell: options.shell ?? shell,

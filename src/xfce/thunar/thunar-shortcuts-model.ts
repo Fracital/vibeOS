@@ -92,7 +92,7 @@ export class ThunarShortcutsModel {
 			modelFiles.add(file);
 			allRows.push({group:spec.group,name:spec.label??file.displayName,visible:!hidden.has(file.uri),uri:file.uri});
 			if(hidden.has(file.uri)||rows.some(row=>row.uri===file.uri))return;
-			rows.push({label:spec.label??file.displayName,uri:file.uri,iconUrl,tooltip:spec.tooltip,group:spec.group});
+			rows.push({label:spec.label??file.displayName,uri:file.uri,iconUrl,tooltip:spec.tooltip||`Open "${spec.label??file.displayName}"`,group:spec.group});
 		};
 		append(placeRows,homeResolved);
 		for(const item of extraResolved)append(placeRows,item);
@@ -131,6 +131,22 @@ export class ThunarShortcutsModel {
 		if(this.fs.writeFileAtomic)await this.fs.writeFileAtomic(this.bookmarkPath,payload);
 		else await this.fs.writeFile(this.bookmarkPath,payload);
 		await this.setHidden(normalized,false);
+		await this.reload();
+	}
+	// Remove a folder URI from gtk-3.0/bookmarks and refresh the sidebar.
+	async removeBookmark(uri:string):Promise<void>{
+		let normalized:string;
+		try{normalized=fileLocation(uri).uri}catch{return}
+		const existing=await this.fs.readFile(this.bookmarkPath).then(data=>new TextDecoder().decode(data)).catch(()=>'');
+		const kept=existing.split(/\r?\n/).filter(line=>{
+			const trimmed=line.trim();
+			if(!trimmed)return false;
+			const split=trimmed.indexOf(' '),rawUri=split<0?trimmed:trimmed.slice(0,split);
+			try{return fileLocation(rawUri).uri!==normalized}catch{return true}
+		});
+		const payload=new TextEncoder().encode(kept.length?kept.join('\n')+'\n':'');
+		if(this.fs.writeFileAtomic)await this.fs.writeFileAtomic(this.bookmarkPath,payload);
+		else await this.fs.writeFile(this.bookmarkPath,payload);
 		await this.reload();
 	}
 	dispose():void{this.disposed=true;this.generation++;for(const release of this.fileRetentions)release();this.fileRetentions=[];this.stopWatch?.();for(const id of this.prefSignals)this.prefs.disconnect(id)}

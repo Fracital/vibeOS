@@ -31,18 +31,40 @@ import {MOUSEPAD_LANGUAGES,MOUSEPAD_COLOR_SCHEMES,applySyntaxHighlight,detectLan
 interface Page {state:DocumentState;buffer:GtkSourceBuffer;view:GtkTextView;document:GtkScrolledWindow;label:GtkLabel;revision:number;initialCursor?:number;languageId:string|null;languageName:string|null;userSetLanguage?:boolean;hlTimer?:ReturnType<typeof setTimeout>}
 const TAB_SIZES=[2,4,8] as const;
 const DEFAULT_FONT_SIZE_PX=14;
-const menus:Record<string,[string,string?,string?][]>={
+const RECENT_FILES_KEY='vibeos.mousepad.recent.v1';
+const MAX_RECENT_FILES=10;
+function loadRecentFiles():string[]{
+	try{
+		const raw=localStorage.getItem(RECENT_FILES_KEY);
+		if(!raw)return [];
+		const parsed=JSON.parse(raw);
+		return Array.isArray(parsed)?parsed.filter((v):v is string=>typeof v==='string'&&v.length>0).slice(0,MAX_RECENT_FILES):[];
+	}catch{return [];}
+}
+function saveRecentFiles(list:string[]):void{
+	try{localStorage.setItem(RECENT_FILES_KEY,JSON.stringify(list.slice(0,MAX_RECENT_FILES)));}catch{}
+}
+function recordRecentFile(filePath:string|undefined):void{
+	if(!filePath)return;
+	const next=[filePath,...loadRecentFiles().filter(p=>p!==filePath)].slice(0,MAX_RECENT_FILES);
+	saveRecentFiles(next);
+}
+const menus:Record<string,(null|[string,string?,string?])[]>={
 	File:[
 		['New','new','Ctrl+N'],
 		['New Window','new-window','Ctrl+Shift+N'],
 		['New From Template'],
+		null,
 		['Open...','open','Ctrl+O'],
-		['Open Recent'],
+		['Open Recent','open-recent-menu'],
+		null,
 		['Save','save','Ctrl+S'],
 		['Save As...','save-as','Ctrl+Shift+S'],
 		['Save All','save-all'],
 		['Reload','reload','F5'],
-		['Print...'],
+		null,
+		['Print...','print','Ctrl+P'],
+		null,
 		['Close Tab','close-tab','Ctrl+W'],
 		['Close Window','close-window','Ctrl+Shift+W'],
 		['Quit','quit','Ctrl+Q'],
@@ -50,14 +72,18 @@ const menus:Record<string,[string,string?,string?][]>={
 	Edit:[
 		['Undo','undo','Ctrl+Z'],
 		['Redo','redo','Ctrl+Y'],
+		null,
 		['Cut','cut','Ctrl+X'],
 		['Copy','copy','Ctrl+C'],
 		['Paste','paste','Ctrl+V'],
 		['Delete Selection','delete-selection'],
 		['Delete Line','delete-line','Ctrl+Shift+Delete'],
+		null,
 		['Select All','select-all','Ctrl+A'],
+		null,
 		['Convert','convert-menu'],
 		['Duplicate Line / Selection','duplicate'],
+		null,
 		['Preferences...','preferences'],
 	],
 	Search:[
@@ -67,16 +93,20 @@ const menus:Record<string,[string,string?,string?][]>={
 		['Find and Replace...','find-and-replace','Ctrl+R'],
 		['Incremental Search','search-incremental'],
 		['Highlight All','search-highlight-all'],
+		null,
 		['Go to...','go-to','Ctrl+L'],
 	],
 	View:[
 		['Font','font-menu'],
 		['Color Scheme','color-scheme-menu'],
+		null,
 		['Line Numbers','line-numbers'],
+		null,
 		['Menubar','menubar','Ctrl+M'],
 		['Toolbar','toolbar'],
 		['Statusbar','statusbar'],
-		['Fullscreen'],
+		null,
+		['Fullscreen','fullscreen','F11'],
 	],
 	Document:[
 		['Word Wrap','wrap'],
@@ -85,6 +115,7 @@ const menus:Record<string,[string,string?,string?][]>={
 		['Filetype','filetype-menu'],
 		['Line Ending','line-ending-menu'],
 		['Write Unicode BOM','write-bom'],
+		null,
 		['Previous Tab','previous-tab','Ctrl+PageUp'],
 		['Next Tab','next-tab','Ctrl+PageDown'],
 	],
@@ -301,6 +332,24 @@ export function createView(ctx:ViewContext):ViewProgram{
 		bars.refresh();
 		ctx.send('set-tab-width',{tabWidth:size});
 	}
+	function toggleFullscreen():void{
+		const hostFrame=ctx.root.closest<HTMLElement>('.vo-window');
+		if(hostFrame){
+			hostFrame.dispatchEvent(new CustomEvent('vibeos:toggle-fullscreen',{bubbles:true}));
+		}
+		if(document.fullscreenElement){
+			void document.exitFullscreen().catch(()=>{});
+		}else{
+			const target=hostFrame??window.element;
+			if(typeof target.requestFullscreen==='function'){
+				void target.requestFullscreen().catch(()=>{});
+			}
+		}
+	}
+	function isFullscreen():boolean{
+		const hostFrame=ctx.root.closest<HTMLElement>('.vo-window');
+		return Boolean(hostFrame?.classList.contains('is-fullscreen')||document.fullscreenElement===hostFrame||document.fullscreenElement===window.element);
+	}
 	let clipboardQueue:Promise<void>=Promise.resolve();
 	function action(name:string){
 		if(bars.action(name))return;
@@ -341,6 +390,8 @@ export function createView(ctx:ViewContext):ViewProgram{
 			case 'save-all':ctx.send(name,undefined,true);break;
 			case 'reload':if(p?.state.path){const {line,column}=mousepadCursorPosition(p.buffer.getText(),p.buffer.getInsert().offset,tabWidth);ctx.send(name,{id:p.state.id,line:line-1,column},true);}break;
 			case 'write-bom':if(p)fileFormat(p,{writeBom:!p.state.format.write_bom});break;
+			case 'fullscreen':toggleFullscreen();break;
+			case 'print':globalThis.print?.();break;
 			default:search.action(name);
 		}
 	}
@@ -350,11 +401,21 @@ export function createView(ctx:ViewContext):ViewProgram{
 		const dynamic=new Map<GtkMenuItem,string>(),lineEndings:GtkRadioMenuItem[]=[];
 		const colorSchemeItems=new Map<MousepadColorScheme,GtkRadioMenuItem>();
 		const tabSizeItems=new Map<number,GtkRadioMenuItem>();
-		for(const [text,command,accel] of items){
-			const isCheck=command==='write-bom'||command==='auto-indent'||search.toggleState(command??'')!==undefined||MOUSEPAD_BAR_CHECKS.has(command??'');
+		let recentSubmenu:GtkMenu|undefined;
+		const documentTabItems:GtkWidget[]=[];
+		for(const entry of items){
+			if(entry===null){
+				menu.append(new GtkSeparatorMenuItem({visible:true}));
+				continue;
+			}
+			const [text,command,accel]=entry;
+			const isCheck=command==='write-bom'||command==='auto-indent'||command==='fullscreen'||command==='wrap'||search.toggleState(command??'')!==undefined||MOUSEPAD_BAR_CHECKS.has(command??'');
 			const itemProps={label:text,visible:true,...(accel?{accelerator:accel}:{})};
 			const item=isCheck?new GtkCheckMenuItem(itemProps):new GtkMenuItem({...itemProps,sensitive:!!command});
-			if(command==='convert-menu'){
+			if(command==='open-recent-menu'){
+				recentSubmenu=new GtkMenu({visible:false});
+				item.setSubmenu(recentSubmenu);
+			}else if(command==='convert-menu'){
 				const submenu=new GtkMenu({visible:false});
 				for(const [label,kind] of [['To Lowercase','lower'],['To Uppercase','upper'],['To Title Case','title'],['To Opposite Case','toggle']]){
 					const child=new GtkMenuItem({label,visible:true});child.connect('activate',()=>action(kind));submenu.append(child);
@@ -418,9 +479,45 @@ export function createView(ctx:ViewContext):ViewProgram{
 			if(p)lineEndings[p.state.format.line_ending]?.setActive(true);
 			colorSchemeItems.get(colorScheme)?.setActive(true);
 			tabSizeItems.get(tabWidth)?.setActive(true);
+			if(recentSubmenu){
+				for(const child of [...recentSubmenu.children]){recentSubmenu.remove(child);child.destroy();}
+				const recent=loadRecentFiles();
+				if(recent.length===0){
+					recentSubmenu.append(new GtkMenuItem({label:'No items found',visible:true,sensitive:false}));
+				}else{
+					for(const filePath of recent){
+						const base=filePath.split('/').pop()||filePath;
+						const child=new GtkMenuItem({label:base,visible:true,'tooltip-text':filePath});
+						child.connect('activate',()=>ctx.send('open',{path:filePath}));
+						recentSubmenu.append(child);
+					}
+					recentSubmenu.append(new GtkSeparatorMenuItem({visible:true}));
+					const clearItem=new GtkMenuItem({label:'Clear History',visible:true});
+					clearItem.connect('activate',()=>saveRecentFiles([]));
+					recentSubmenu.append(clearItem);
+				}
+			}
+			if(label==='Document'){
+				for(const old of documentTabItems.splice(0)){menu.remove(old);old.destroy();}
+				const ordered=[...pages.values()].sort((a,b)=>notebook.pageNum(a.document)-notebook.pageNum(b.document));
+				if(ordered.length>0){
+					const sep=new GtkSeparatorMenuItem({visible:true});
+					menu.append(sep);documentTabItems.push(sep);
+					let firstTab:GtkRadioMenuItem|undefined;
+					ordered.forEach((page,idx)=>{
+						const tabLabel=(page.buffer.getModified()?'*':'')+page.state.basename;
+						const tabItem=new GtkRadioMenuItem({label:tabLabel,visible:true,active:page.state.id===active,...(firstTab?{group:firstTab}:{})});
+						if(!firstTab)firstTab=tabItem;
+						tabItem.connect('activate',()=>{if(tabItem.getActive())ctx.send('go-to-tab',{index:idx});});
+						menu.append(tabItem);documentTabItems.push(tabItem);
+					});
+				}
+			}
 			for(const [item,command] of dynamic){
 				if(command==='write-bom'){(item as GtkCheckMenuItem).setActive(!!p?.state.format.write_bom);item.setSensitive(!!p);}
+				else if(command==='wrap'){(item as GtkCheckMenuItem).setActive(!!p&&p.view.getProperty('wrap-mode')!=='none');item.setSensitive(!!p);}
 				else if(command==='auto-indent')(item as GtkCheckMenuItem).setActive(autoIndent);
+				else if(command==='fullscreen')(item as GtkCheckMenuItem).setActive(isFullscreen());
 				else if(search.toggleState(command)!==undefined)(item as GtkCheckMenuItem).setActive(search.toggleState(command)!);
 				else if(MOUSEPAD_BAR_CHECKS.has(command))(item as GtkCheckMenuItem).setActive(bars.active(command));
 				else if(command==='save')item.setSensitive(!!p&&(!p.state.path||p.buffer.getModified()));
@@ -588,6 +685,7 @@ export function createView(ctx:ViewContext):ViewProgram{
 	window.element.addEventListener('focusin',()=>{if(!dead)ctx.send('focus');});
 	window.element.addEventListener('keydown',event=>{
 		if(event.key==='F5'&&!event.ctrlKey&&!event.shiftKey&&!event.altKey&&!event.metaKey){event.preventDefault();action('reload');return;}
+		if(event.key==='F11'&&!event.ctrlKey&&!event.shiftKey&&!event.altKey&&!event.metaKey){event.preventDefault();action('fullscreen');return;}
 		if(event.altKey&&!event.ctrlKey&&!event.metaKey&&!event.shiftKey&&/^[1-9]$/.test(event.key)){
 			event.preventDefault();ctx.send('go-to-tab',{index:Number(event.key)-1});return;
 		}
@@ -623,7 +721,7 @@ export function createView(ctx:ViewContext):ViewProgram{
 				try{
 					tabWidth=state.tabWidth??8;cycleTabs=state.cycleTabs??false;
 					for(const id of pages.keys())if(!state.documents.some(d=>d.id===id))removePage(id);
-					for(const doc of state.documents){if(!pages.has(doc.id))addPage(doc);else {const p=pages.get(doc.id)!;if(doc.revision>=p.state.revision)p.state=doc;if(doc.revision===p.revision&&doc.modified!==p.buffer.getModified())p.buffer.setModified(doc.modified);p.view.textElement.style.tabSize=String(tabWidth);p.label.setText((p.buffer.getModified()?'*':'')+p.state.basename);}}
+					for(const doc of state.documents){if(doc.path)recordRecentFile(doc.path);if(!pages.has(doc.id))addPage(doc);else {const p=pages.get(doc.id)!;if(doc.revision>=p.state.revision)p.state=doc;if(doc.revision===p.revision&&doc.modified!==p.buffer.getModified())p.buffer.setModified(doc.modified);p.view.textElement.style.tabSize=String(tabWidth);p.label.setText((p.buffer.getModified()?'*':'')+p.state.basename);}}
 					// Insertion after the current tab and drag reorder must agree
 					// with the primary's ordered document array.
 					for(const [index,doc] of state.documents.entries()){
@@ -641,6 +739,7 @@ export function createView(ctx:ViewContext):ViewProgram{
 			}else if(message.type==='search-settings')search.receiveSettings(message.payload as unknown as SearchSettingsSnapshot);
 			else if(message.type==='saved'){
 				const data=message.payload as unknown as {id:number;revision:number;document:DocumentState};const p=pages.get(data.id);
+				if(data.document.path)recordRecentFile(data.document.path);
 				if(p){
 					p.state=data.document;
 					if(p.revision===data.revision){sync=true;try{

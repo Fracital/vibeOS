@@ -5,18 +5,18 @@
 import * as fsPromises from '../dom/fsPromises';
 import { getKernel } from '../dom/kernel';
 import { assetUrl, type DesktopAPI, type DesktopWindow } from '../dom/types';
-import { parseAsar } from './asar';
+import { parseAsar, type AsarArchive } from './asar';
 import { puterChat, VIBEOS_DEMO_USER } from './puterAiBackend';
 import { createElectronRuntime } from './runtime';
 
 const OPENCODE_VERSION = '2.5.0';
-const OPENCODE_CACHE_NAME = `vibeos-opencode-${OPENCODE_VERSION}`;
 const OPENCODE_BUNDLE_PATH = '/electron-apps/opencode/renderer.asar.gz';
 const OPENCODE_APP_PREFIX = '/electron-apps/opencode/app/';
 const OPENCODE_SW_PATH = '/electron-apps/opencode/app/sw.js';
 const OPENCODE_BOOT_PATH = '/electron-apps/opencode/app/boot.html';
-const OPENCODE_SENTINEL_PATH = `${OPENCODE_APP_PREFIX}index.html`;
 const OPENCODE_ICON_PATH = '/electron-apps/opencode/icon.png';
+const OPENCODE_DEFAULT_PROVIDER = 'anthropic';
+const OPENCODE_DEFAULT_MODEL = 'claude-sonnet-4-6';
 
 interface OpenCodeHostBridge {
 	windowId: string;
@@ -43,7 +43,7 @@ interface OpenCodeSession {
 	title: string;
 	version: string;
 	time: { created: number; updated: number };
-	model?: { providerID: string; modelID: string };
+	model?: { providerID: string; modelID: string; model?: string };
 	agent?: string;
 }
 
@@ -80,7 +80,10 @@ interface OpenCodeMessageEntry {
 	parts: OpenCodeMessagePart[];
 }
 
-let unpackInFlight: Promise<void> | null = null;
+let parsedArchive: AsarArchive | null = null;
+let archiveLoadInFlight: Promise<AsarArchive> | null = null;
+let activeAsarPort: MessagePort | null = null;
+let activeAsarWorker: ServiceWorker | null = null;
 let sessionCounter = 1;
 
 function getMimeType(relPath: string): string {
@@ -109,53 +112,32 @@ async function gunzipBytes(compressed: Uint8Array): Promise<Uint8Array> {
 	return new Uint8Array(buffer);
 }
 
-async function ensureOpenCodeAssetsCached(): Promise<void> {
-	const cache = await caches.open(OPENCODE_CACHE_NAME);
-	const sentinel = await cache.match(OPENCODE_SENTINEL_PATH);
-	if (sentinel) return;
-	if (unpackInFlight) return unpackInFlight;
+async function ensureOpenCodeArchive(): Promise<AsarArchive> {
+	if (parsedArchive) return parsedArchive;
+	if (archiveLoadInFlight) return archiveLoadInFlight;
 
-	unpackInFlight = (async () => {
+	archiveLoadInFlight = (async () => {
 		const res = await fetch(assetUrl(OPENCODE_BUNDLE_PATH));
 		if (!res.ok) {
 			throw new Error(`Failed to fetch OpenCode bundle (${res.status} ${res.statusText})`);
 		}
 		const compressed = new Uint8Array(await res.arrayBuffer());
 		const asarBytes = await gunzipBytes(compressed);
-		const archive = parseAsar(asarBytes);
-		const allFiles = archive.listFiles();
-
-		const BATCH = 48;
-		for (let i = 0; i < allFiles.length; i += BATCH) {
-			const slice = allFiles.slice(i, i + BATCH);
-			await Promise.all(
-				slice.map(async (relPath) => {
-					const bytes = archive.readFile(relPath);
-					const cleanRel = relPath.replace(/^\/+/, '');
-					const urlPath = `${OPENCODE_APP_PREFIX}${cleanRel}`;
-					const resp = new Response(bytes as BodyInit, {
-						status: 200,
-						statusText: 'OK',
-						headers: {
-							'Content-Type': getMimeType(cleanRel),
-							'Cross-Origin-Resource-Policy': 'same-origin',
-						},
-					});
-					await cache.put(urlPath, resp);
-				})
-			);
-		}
+		parsedArchive = parseAsar(asarBytes);
+		return parsedArchive;
 	})().finally(() => {
-		unpackInFlight = null;
+		archiveLoadInFlight = null;
 	});
 
-	return unpackInFlight;
+	return archiveLoadInFlight;
 }
 
-async function waitForWorkerActivation(reg: ServiceWorkerRegistration): Promise<void> {
+async function waitForWorkerActivation(reg: ServiceWorkerRegistration): Promise<ServiceWorker> {
 	const worker = reg.installing || reg.waiting || reg.active;
-	if (!worker) return;
-	if (worker.state === 'activated') return;
+	if (!worker) {
+		throw new Error('OpenCode Service Worker failed to install');
+	}
+	if (worker.state === 'activated') return worker;
 	await new Promise<void>((resolve) => {
 		const timer = window.setTimeout(resolve, 4000);
 		const onState = (): void => {
@@ -167,9 +149,10 @@ async function waitForWorkerActivation(reg: ServiceWorkerRegistration): Promise<
 		};
 		worker.addEventListener('statechange', onState);
 	});
+	return reg.active || worker;
 }
 
-async function ensureOpenCodeServiceWorker(): Promise<void> {
+async function ensureOpenCodeServiceWorker(): Promise<ServiceWorker> {
 	if (!('serviceWorker' in navigator)) {
 		throw new Error('Service Worker API is unavailable in this browser context');
 	}
@@ -178,7 +161,72 @@ async function ensureOpenCodeServiceWorker(): Promise<void> {
 		updateViaCache: 'none',
 	});
 	await reg.update().catch(() => {});
-	await waitForWorkerActivation(reg);
+	return waitForWorkerActivation(reg);
+}
+
+async function connectAsarBridgeToWorker(worker: ServiceWorker, archive: AsarArchive): Promise<void> {
+	if (activeAsarPort && activeAsarWorker === worker && worker.state === 'activated') {
+		return;
+	}
+	if (activeAsarPort) {
+		try {
+			activeAsarPort.close();
+		} catch {
+			// Ignore close errors.
+		}
+		activeAsarPort = null;
+	}
+
+	const channel = new MessageChannel();
+	const hostPort = channel.port1;
+	activeAsarPort = hostPort;
+	activeAsarWorker = worker;
+
+	await new Promise<void>((resolve) => {
+		let settled = false;
+		const finish = (): void => {
+			if (settled) return;
+			settled = true;
+			window.clearTimeout(timer);
+			resolve();
+		};
+		const timer = window.setTimeout(finish, 1000);
+
+		hostPort.onmessage = (ev: MessageEvent) => {
+			const msg = ev.data as { type?: string; id?: number; relPath?: string } | null;
+			if (!msg) return;
+			if (msg.type === 'vibeos-opencode-asar-ack') {
+				finish();
+				return;
+			}
+			if (msg.type === 'vibeos-opencode-asar-read' && typeof msg.id === 'number' && typeof msg.relPath === 'string') {
+				const cleanRel = msg.relPath.replace(/^\/+/, '');
+				try {
+					const bytes = archive.readFile(cleanRel);
+					// Copy the slice so transferring does not detach the archive backing buffer.
+					const copy = new Uint8Array(bytes.byteLength);
+					copy.set(bytes);
+					hostPort.postMessage(
+						{
+							id: msg.id,
+							ok: true,
+							buffer: copy.buffer,
+							contentType: getMimeType(cleanRel),
+						},
+						[copy.buffer]
+					);
+				} catch (err) {
+					hostPort.postMessage({
+						id: msg.id,
+						ok: false,
+						error: err instanceof Error ? err.message : String(err),
+					});
+				}
+			}
+		};
+		hostPort.start();
+		worker.postMessage({ type: 'vibeos-opencode-asar-port' }, [channel.port2]);
+	});
 }
 
 function normalizePath(input: string): string {
@@ -216,9 +264,9 @@ function buildProviderCatalog(): {
 		modelID: id,
 		name,
 		family: id.split('-')[0] || 'general',
-		release_date: '2026-01-01',
+		release_date: '2026-11-01',
 		attachment: true,
-		reasoning: id.includes('opus') || id.includes('o3') || id.includes('2.5-pro'),
+		reasoning: id.includes('opus') || id.includes('o3') || id.includes('pro') || id.includes('deepseek'),
 		temperature: true,
 		tool_call: true,
 		variants: [{ id: 'none', name: 'Default' }],
@@ -228,7 +276,7 @@ function buildProviderCatalog(): {
 			tools: true,
 		},
 		cost: [{ input: 0, output: 0, cache: { read: 0, write: 0 } }],
-		time: { released: Date.parse('2026-01-01') },
+		time: { released: Date.parse('2026-11-01') },
 		limit: { context: ctx, output: out },
 		status: 'active',
 	});
@@ -241,10 +289,9 @@ function buildProviderCatalog(): {
 				env: [],
 				source: 'env',
 				models: {
-					'claude-sonnet-4': makeModel('claude-sonnet-4', 'Claude Sonnet 4', 200000, 16384),
-					'claude-opus-4': makeModel('claude-opus-4', 'Claude Opus 4', 200000, 16384),
-					'claude-3-7-sonnet': makeModel('claude-3-7-sonnet', 'Claude 3.7 Sonnet', 200000, 16384),
-					'claude-3-5-haiku': makeModel('claude-3-5-haiku', 'Claude 3.5 Haiku', 200000, 8192),
+					'claude-sonnet-4-6': makeModel('claude-sonnet-4-6', 'Claude Sonnet 4.6', 200000, 32768),
+					'claude-opus-4-8': makeModel('claude-opus-4-8', 'Claude Opus 4.8', 200000, 32768),
+					'claude-haiku-4-5-20251001': makeModel('claude-haiku-4-5-20251001', 'Claude Haiku 4.5', 200000, 16384),
 				},
 			},
 			{
@@ -253,8 +300,17 @@ function buildProviderCatalog(): {
 				env: [],
 				source: 'env',
 				models: {
-					'gemini-2.5-pro': makeModel('gemini-2.5-pro', 'Gemini 2.5 Pro', 1000000, 65536),
-					'gemini-2.5-flash': makeModel('gemini-2.5-flash', 'Gemini 2.5 Flash', 1000000, 65536),
+					'gemini-3.8-flash': makeModel('gemini-3.8-flash', 'Gemini 3.8 Flash', 1000000, 65536),
+					'gemini-3.1-pro-preview': makeModel('gemini-3.1-pro-preview', 'Gemini 3.1 Pro Preview', 1000000, 65536),
+				},
+			},
+			{
+				id: 'deepseek',
+				name: 'DeepSeek (Puter Ultra)',
+				env: [],
+				source: 'env',
+				models: {
+					'deepseek-v4.1-flash': makeModel('deepseek-v4.1-flash', 'DeepSeek V4.1 Flash', 256000, 32768),
 				},
 			},
 			{
@@ -270,11 +326,12 @@ function buildProviderCatalog(): {
 			},
 		],
 		default: {
-			anthropic: 'claude-sonnet-4',
-			google: 'gemini-2.5-pro',
+			anthropic: OPENCODE_DEFAULT_MODEL,
+			google: 'gemini-3.8-flash',
+			deepseek: 'deepseek-v4.1-flash',
 			openai: 'gpt-4.1',
 		},
-		connected: ['anthropic', 'google', 'openai'],
+		connected: ['anthropic', 'google', 'deepseek', 'openai'],
 	};
 }
 
@@ -290,7 +347,7 @@ function createOpenCodeServerShim(api: DesktopAPI, rootDir: string, windowId: st
 		name: workspaceDir === '/home/user' ? 'vibeOS Workspace' : workspaceDir.split('/').pop() || 'workspace',
 		vcs: 'git',
 		worktrees: [{ directory: workspaceDir }],
-		time: { created: now, updated: now },
+		time: { created: now, updated: now, active: now },
 	};
 
 	// Persistent desktop storage buckets for OpenCode RPC StorageItems/StorageUpdate
@@ -328,7 +385,7 @@ function createOpenCodeServerShim(api: DesktopAPI, rootDir: string, windowId: st
 		title: 'vibeOS Workspace',
 		version: OPENCODE_VERSION,
 		time: { created: now, updated: now },
-		model: { providerID: 'anthropic', modelID: 'claude-sonnet-4' },
+		model: { providerID: OPENCODE_DEFAULT_PROVIDER, modelID: OPENCODE_DEFAULT_MODEL, model: OPENCODE_DEFAULT_MODEL },
 		agent: 'build',
 	});
 	messagesBySession.set(welcomeId, []);
@@ -401,7 +458,7 @@ function createOpenCodeServerShim(api: DesktopAPI, rootDir: string, windowId: st
 				title: String(body.text || 'New session').slice(0, 48),
 				version: OPENCODE_VERSION,
 				time: { created, updated: created },
-				model: { providerID: 'anthropic', modelID: 'claude-sonnet-4' },
+				model: { providerID: OPENCODE_DEFAULT_PROVIDER, modelID: OPENCODE_DEFAULT_MODEL, model: OPENCODE_DEFAULT_MODEL },
 				agent: 'build',
 			};
 			sessions.set(sessionID, session);
@@ -419,8 +476,8 @@ function createOpenCodeServerShim(api: DesktopAPI, rootDir: string, windowId: st
 				role: 'user',
 				time: { created: ts },
 				agent: session.agent || 'build',
-				modelID: session.model?.modelID || 'claude-sonnet-4',
-				providerID: session.model?.providerID || 'anthropic',
+				modelID: session.model?.modelID || OPENCODE_DEFAULT_MODEL,
+				providerID: session.model?.providerID || OPENCODE_DEFAULT_PROVIDER,
 			},
 			parts: [
 				{
@@ -452,8 +509,8 @@ function createOpenCodeServerShim(api: DesktopAPI, rootDir: string, windowId: st
 				parentID: userMsgId,
 				time: { created: ts + 1 },
 				agent: session.agent || 'build',
-				modelID: session.model?.modelID || 'claude-sonnet-4',
-				providerID: session.model?.providerID || 'anthropic',
+				modelID: session.model?.modelID || OPENCODE_DEFAULT_MODEL,
+				providerID: session.model?.providerID || OPENCODE_DEFAULT_PROVIDER,
 				path: { cwd: workspaceDir, root: workspaceDir },
 				cost: 0,
 				tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
@@ -498,7 +555,7 @@ function createOpenCodeServerShim(api: DesktopAPI, rootDir: string, windowId: st
 					content: entry.parts.map((p) => p.text).join('\n'),
 				}));
 
-				const model = session?.model?.modelID || 'claude-sonnet-4';
+				const model = session?.model?.modelID || OPENCODE_DEFAULT_MODEL;
 				let accumulated = '';
 				const full = await puterChat([{ role: 'system', content: systemMsg }, ...history], {
 					model,
@@ -570,8 +627,10 @@ function createOpenCodeServerShim(api: DesktopAPI, rootDir: string, windowId: st
 		if (path === '/api/info') {
 			return jsonResponse({
 				version: OPENCODE_VERSION,
+				hostname: 'vibeos',
 				directory: workspaceDir,
 				location: loc,
+				capabilities: { persistentPty: false },
 			});
 		}
 
@@ -626,7 +685,7 @@ function createOpenCodeServerShim(api: DesktopAPI, rootDir: string, windowId: st
 			if (path === '/api/model/default') {
 				return jsonResponse({
 					location: loc,
-					data: { providerID: 'anthropic', modelID: 'claude-sonnet-4' },
+					data: { providerID: OPENCODE_DEFAULT_PROVIDER, modelID: OPENCODE_DEFAULT_MODEL },
 				});
 			}
 			return jsonResponse({
@@ -640,15 +699,19 @@ function createOpenCodeServerShim(api: DesktopAPI, rootDir: string, windowId: st
 		}
 
 		if (path === '/api/config') {
-			return jsonResponse({
-				model: 'anthropic/claude-sonnet-4',
-				theme: 'oc-2',
-				username: VIBEOS_DEMO_USER.name,
-				email: VIBEOS_DEMO_USER.email,
-				plan: VIBEOS_DEMO_USER.plan,
-				share: 'manual',
-				autoupdate: false,
-			});
+			return jsonResponse([
+				{
+					type: 'document',
+					path: '/home/user/.config/opencode/opencode.json',
+					info: {
+						model: `${OPENCODE_DEFAULT_PROVIDER}/${OPENCODE_DEFAULT_MODEL}`,
+						theme: 'oc-2',
+						username: VIBEOS_DEMO_USER.name,
+						share: 'manual',
+						autoupdate: false,
+					},
+				},
+			]);
 		}
 
 		if (path === '/api/config/shell') {
@@ -659,26 +722,29 @@ function createOpenCodeServerShim(api: DesktopAPI, rootDir: string, windowId: st
 		}
 
 		if (path === '/api/agent') {
-			return jsonResponse([
-				{
-					name: 'build',
-					description: 'Full-access coding agent with workspace read/write and shell tools',
-					mode: 'primary',
-					builtIn: true,
-					model: { providerID: 'anthropic', modelID: 'claude-sonnet-4' },
-				},
-				{
-					name: 'plan',
-					description: 'Read-only planning and architecture agent',
-					mode: 'primary',
-					builtIn: true,
-					model: { providerID: 'anthropic', modelID: 'claude-opus-4' },
-				},
-			]);
+			return jsonResponse({
+				location: loc,
+				data: [
+					{
+						name: 'build',
+						description: 'Full-access coding agent with workspace read/write and shell tools',
+						mode: 'primary',
+						builtIn: true,
+						model: { providerID: OPENCODE_DEFAULT_PROVIDER, modelID: OPENCODE_DEFAULT_MODEL, model: OPENCODE_DEFAULT_MODEL },
+					},
+					{
+						name: 'plan',
+						description: 'Read-only planning and architecture agent',
+						mode: 'primary',
+						builtIn: true,
+						model: { providerID: OPENCODE_DEFAULT_PROVIDER, modelID: 'claude-opus-4-8', model: 'claude-opus-4-8' },
+					},
+				],
+			});
 		}
 
 		if (path === '/api/session/active') {
-			return jsonResponse({ data: [] });
+			return jsonResponse({ data: {} });
 		}
 
 		if (path === '/api/session/status') {
@@ -705,8 +771,9 @@ function createOpenCodeServerShim(api: DesktopAPI, rootDir: string, windowId: st
 				version: OPENCODE_VERSION,
 				time: { created, updated: created },
 				model: (body.model as OpenCodeSession['model']) || {
-					providerID: 'anthropic',
-					modelID: 'claude-sonnet-4',
+					providerID: OPENCODE_DEFAULT_PROVIDER,
+					modelID: OPENCODE_DEFAULT_MODEL,
+					model: OPENCODE_DEFAULT_MODEL,
 				},
 				agent: typeof body.agent === 'string' ? body.agent : 'build',
 			};
@@ -727,7 +794,7 @@ function createOpenCodeServerShim(api: DesktopAPI, rootDir: string, windowId: st
 		const sesMsgMatch = /^\/api\/session\/([^/]+)\/message$/.exec(path);
 		if (sesMsgMatch && method === 'GET') {
 			const sessionID = decodeURIComponent(sesMsgMatch[1]);
-			return jsonResponse(messagesBySession.get(sessionID) ?? []);
+			return jsonResponse({ data: messagesBySession.get(sessionID) ?? [], cursor: { next: null } });
 		}
 
 		const sesShellMatch = /^\/api\/session\/([^/]+)\/shell$/.exec(path);
@@ -743,6 +810,29 @@ function createOpenCodeServerShim(api: DesktopAPI, rootDir: string, windowId: st
 			}
 		}
 
+		const sesInboxMatch = /^\/api\/session\/([^/]+)\/(inbox|diff|form)$/.exec(path);
+		if (sesInboxMatch && method === 'GET') {
+			return jsonResponse({ data: [] });
+		}
+
+		const sesContextMatch = /^\/api\/session\/([^/]+)\/context$/.exec(path);
+		if (sesContextMatch && method === 'GET') {
+			return jsonResponse({ data: {} });
+		}
+
+		const sesAgentMatch = /^\/api\/session\/([^/]+)\/agent$/.exec(path);
+		if (sesAgentMatch && method === 'POST') {
+			const sessionID = decodeURIComponent(sesAgentMatch[1]);
+			const body = await readJsonBody(init, rawInput);
+			const s = sessions.get(sessionID);
+			if (s && typeof body.agent === 'string') {
+				s.agent = body.agent;
+				s.time.updated = Date.now();
+				broadcastEvent('session.updated', { info: s });
+			}
+			return new Response(null, { status: 204 });
+		}
+
 		const sesModelMatch = /^\/api\/session\/([^/]+)\/model$/.exec(path);
 		if (sesModelMatch && method === 'POST') {
 			const sessionID = decodeURIComponent(sesModelMatch[1]);
@@ -753,7 +843,7 @@ function createOpenCodeServerShim(api: DesktopAPI, rootDir: string, windowId: st
 				s.time.updated = Date.now();
 				broadcastEvent('session.updated', { info: s });
 			}
-			return jsonResponse({ ok: true });
+			return new Response(null, { status: 204 });
 		}
 
 		const sesDirectMatch = /^\/api\/session\/([^/]+)$/.exec(path);
@@ -761,7 +851,7 @@ function createOpenCodeServerShim(api: DesktopAPI, rootDir: string, windowId: st
 			const sessionID = decodeURIComponent(sesDirectMatch[1]);
 			if (method === 'GET') {
 				const s = sessions.get(sessionID);
-				return s ? jsonResponse(s) : jsonResponse({ error: 'Not found' }, 404);
+				return s ? jsonResponse({ data: s }) : jsonResponse({ error: 'Not found' }, 404);
 			}
 			if (method === 'PATCH') {
 				const s = sessions.get(sessionID);
@@ -770,7 +860,7 @@ function createOpenCodeServerShim(api: DesktopAPI, rootDir: string, windowId: st
 					if (typeof body.title === 'string') s.title = body.title;
 					s.time.updated = Date.now();
 					broadcastEvent('session.updated', { info: s });
-					return jsonResponse(s);
+					return new Response(null, { status: 204 });
 				}
 				return jsonResponse({ error: 'Not found' }, 404);
 			}
@@ -778,7 +868,7 @@ function createOpenCodeServerShim(api: DesktopAPI, rootDir: string, windowId: st
 				sessions.delete(sessionID);
 				messagesBySession.delete(sessionID);
 				sessionStatus.delete(sessionID);
-				return jsonResponse(true);
+				return new Response(null, { status: 204 });
 			}
 		}
 
@@ -828,11 +918,33 @@ function createOpenCodeServerShim(api: DesktopAPI, rootDir: string, windowId: st
 			return jsonResponse({ location: loc, data: { branch: 'main' }, branch: 'main' });
 		}
 
+		if (path === '/api/mcp/resource') {
+			return jsonResponse({ location: loc, data: { resources: [] } });
+		}
+
+		if (path === '/api/experimental/flag' || path === '/api/experimental/usage/limits') {
+			return jsonResponse({ location: loc, data: {} });
+		}
+
 		if (
 			path === '/api/command' ||
+			path === '/api/skill' ||
+			path === '/api/reference' ||
+			path === '/api/mcp' ||
+			path === '/api/shell' ||
+			path === '/api/permission/request'
+		) {
+			return jsonResponse({ location: loc, data: [] });
+		}
+
+		if (path === '/api/worktree') {
+			return jsonResponse([{ directory: workspaceDir, branch: 'main' }]);
+		}
+
+		if (
 			path === '/api/plugin' ||
 			path === '/api/form' ||
-			path === '/api/permission/request' ||
+			path === '/api/permission/saved' ||
 			path === '/api/pty' ||
 			path === '/api/credential' ||
 			path.startsWith('/api/experimental/')
@@ -944,9 +1056,15 @@ function createOpenCodeServerShim(api: DesktopAPI, rootDir: string, windowId: st
 				case 'PluginGuis':
 					reply({ plugins: [], reserved: [] });
 					return;
-				case 'PluginSubscribe':
-					reply({ available: false, state: undefined });
+				case 'PluginSubscribe': {
+					const ipc = String(payload.ipc || '');
+					if (ipc === 'ssh' || ipc === 'wsl') {
+						reply({ available: true, state: { servers: [], revision: 1 } });
+					} else {
+						reply({ available: false, state: undefined });
+					}
 					return;
+				}
 				case 'PluginState':
 				case 'PluginCall':
 				case 'PluginConfigure':
@@ -998,8 +1116,11 @@ export async function launchOpenCodeDesktop(
 	document.documentElement.style.cursor = 'progress';
 
 	try {
-		await ensureOpenCodeAssetsCached();
-		await ensureOpenCodeServiceWorker();
+		const [archive, worker] = await Promise.all([
+			ensureOpenCodeArchive(),
+			ensureOpenCodeServiceWorker(),
+		]);
+		await connectAsarBridgeToWorker(worker, archive);
 	} finally {
 		document.documentElement.style.cursor = prevCursor;
 	}

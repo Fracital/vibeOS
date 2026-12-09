@@ -18,7 +18,12 @@ import { registerUtilityProcessHandler } from './runtime';
 import {
 	handlePuterApiFetch,
 	installPuterFetchInterceptor,
+	listPuterModels,
+	PUTER_CURATED_MODELS,
+	PUTER_DEFAULT_MODEL,
+	puterChat,
 	VIBEOS_DEMO_USER,
+	type PuterModelInfo,
 } from './puterAiBackend';
 import { wispFetch } from './wispNet';
 
@@ -78,6 +83,16 @@ declare global {
 			Terminal: typeof XtermTerminal;
 			SearchAddon: typeof XtermSearchAddon;
 		};
+		__vibeosOnVscodeWorkbenchStartup?: (
+			workbenchWin: Window,
+			accessor: { get: (id: unknown) => unknown },
+			serviceIds: {
+				ILanguageModelsService: unknown;
+				IChatAgentService: unknown;
+				IContextKeyService: unknown;
+				IChatEntitlementService?: unknown;
+			}
+		) => void;
 	}
 }
 
@@ -286,6 +301,10 @@ function ensureRpcBridge(api: DesktopAPI): void {
 }
 
 async function gunzipBytes(compressed: Uint8Array): Promise<Uint8Array> {
+	// If the dev server sent Content-Encoding: gzip, the browser already decompressed the ASAR.
+	if (compressed.byteLength >= 2 && !(compressed[0] === 0x1f && compressed[1] === 0x8b)) {
+		return compressed;
+	}
 	const stream = new Blob([compressed as BlobPart]).stream().pipeThrough(new DecompressionStream('gzip'));
 	const buffer = await new Response(stream).arrayBuffer();
 	return new Uint8Array(buffer);
@@ -678,43 +697,362 @@ const WORKSPACE_TRUST_DEFAULTS: Record<string, unknown> = {
 	'security.workspace.trust.emptyWindow': true,
 };
 
+const PUTER_CUSTOM_OAI_MODELS: Record<string, Record<string, unknown>> = Object.fromEntries(
+	PUTER_CURATED_MODELS.map((m) => [
+		`puter-${m.id}`,
+		{
+			name: `${m.name} (Puter)`,
+			url: 'https://api.openai.com/v1/chat/completions',
+			toolCalling: Boolean(m.toolCalling ?? true),
+			vision: Boolean(m.vision ?? false),
+			maxInputTokens: m.maxInputTokens,
+			maxOutputTokens: m.maxOutputTokens,
+			requiresAPIKey: false,
+		},
+	])
+);
+
 const PUTER_AGENT_DEFAULTS: Record<string, unknown> = {
 	'chat.agent.enabled': true,
 	'chat.commandCenter.enabled': true,
+	'chat.defaultModel': `puter/${PUTER_DEFAULT_MODEL}`,
 	'github.copilot.chat.byok.enabled': true,
-	'github.copilot.chat.customOAIModels': {
-		'puter-claude-sonnet-4': {
-			name: 'Claude Sonnet 4 (Puter)',
-			url: 'https://api.openai.com/v1/chat/completions',
-			toolCalling: true,
-			vision: false,
-			maxInputTokens: 128000,
-			maxOutputTokens: 8192,
-			requiresAPIKey: false,
-		},
-		'puter-gemini-2.5-pro': {
-			name: 'Gemini 2.5 Pro (Puter)',
-			url: 'https://api.openai.com/v1/chat/completions',
-			toolCalling: true,
-			vision: false,
-			maxInputTokens: 128000,
-			maxOutputTokens: 8192,
-			requiresAPIKey: false,
-		},
-		'puter-gpt-4o': {
-			name: 'GPT-4o (Puter)',
-			url: 'https://api.openai.com/v1/chat/completions',
-			toolCalling: true,
-			vision: false,
-			maxInputTokens: 128000,
-			maxOutputTokens: 8192,
-			requiresAPIKey: false,
-		},
-	},
+	'github.copilot.chat.customOAIModels': PUTER_CUSTOM_OAI_MODELS,
 	'vibeos.ai.provider': 'puter',
-	'vibeos.ai.defaultModel': 'claude-sonnet-4',
+	'vibeos.ai.defaultModel': PUTER_DEFAULT_MODEL,
 	'vibeos.ai.user': `${VIBEOS_DEMO_USER.name} <${VIBEOS_DEMO_USER.email}>`,
 };
+
+function toVscodeLanguageModelEntries(models: ReadonlyArray<PuterModelInfo>): Array<Record<string, unknown>> {
+	const extension = { value: 'vibeos.puter-ai', _lower: 'vibeos.puter-ai' };
+	return models.map((m) => {
+		const isDefault = m.id === PUTER_DEFAULT_MODEL;
+		const ctxK = Math.round(m.maxInputTokens / 1000);
+		return {
+			identifier: `puter/${m.id}`,
+			metadata: {
+				extension,
+				id: m.id,
+				name: m.name,
+				vendor: 'puter',
+				family: m.family || m.id,
+				version: '2026',
+				maxInputTokens: m.maxInputTokens,
+				maxOutputTokens: m.maxOutputTokens,
+				isDefaultForLocation: {
+					panel: isDefault,
+					editor: isDefault,
+					terminal: isDefault,
+					notebook: isDefault,
+				},
+				isUserSelectable: true,
+				isBYOK: true,
+				capabilities: {
+					toolCalling: Boolean(m.toolCalling ?? true),
+					agentMode: true,
+					vision: Boolean(m.vision ?? false),
+				},
+				detail: 'Puter AI',
+				tooltip: `${m.name} via Puter AI (${ctxK}K context)`,
+			},
+		};
+	});
+}
+
+function flattenVscodeChatMessages(
+	messages: ReadonlyArray<Record<string, unknown>>
+): Array<{ role: string; content: string }> {
+	const out: Array<{ role: string; content: string }> = [];
+	for (const msg of messages) {
+		if (!msg || typeof msg !== 'object') continue;
+		const rawRole = msg.role;
+		const role =
+			rawRole === 0 || rawRole === 'system'
+				? 'system'
+				: rawRole === 2 || rawRole === 'assistant'
+					? 'assistant'
+					: 'user';
+		const content = msg.content;
+		if (typeof content === 'string') {
+			out.push({ role, content });
+		} else if (Array.isArray(content)) {
+			const parts: string[] = [];
+			for (const part of content) {
+				if (typeof part === 'string') {
+					parts.push(part);
+				} else if (part && typeof part === 'object') {
+					const rec = part as Record<string, unknown>;
+					if (typeof rec.value === 'string') parts.push(rec.value);
+					else if (typeof rec.text === 'string') parts.push(rec.text);
+				}
+			}
+			out.push({ role, content: parts.join('\n') });
+		}
+	}
+	return out;
+}
+
+function registerVscodeWorkbenchPuterHook(): void {
+	window.__vibeosOnVscodeWorkbenchStartup = (workbenchWin, accessor, serviceIds) => {
+		try {
+			installVscodePuterFetchInterceptor(workbenchWin);
+		} catch {
+			// Ignore.
+		}
+
+		try {
+			const ctxService = accessor.get(serviceIds.IContextKeyService) as
+				| { createKey?: (key: string, defaultValue: unknown) => { set?: (val: unknown) => void } }
+				| undefined;
+			if (ctxService && typeof ctxService.createKey === 'function') {
+				ctxService.createKey('github.copilot.hasByokModels', true)?.set?.(true);
+				ctxService.createKey('github.copilot.clientByokEnabled', true)?.set?.(true);
+				ctxService.createKey('chatSetupCompleted', true)?.set?.(true);
+				ctxService.createKey('chatSetupRegistered', true)?.set?.(true);
+				ctxService.createKey('chatEntitlementSignedOut', false)?.set?.(false);
+			}
+		} catch (err) {
+			console.warn('[vibeos/vscode-ai] contextKey init failed:', err);
+		}
+
+		try {
+			const lmService = accessor.get(serviceIds.ILanguageModelsService) as
+				| {
+						deltaLanguageModelChatProviderDescriptors?: (
+							added: Array<Record<string, unknown>>,
+							removed: Array<Record<string, unknown>>
+						) => void;
+						registerLanguageModelProvider?: (vendor: string, provider: Record<string, unknown>) => void;
+						selectLanguageModels?: (selector: Record<string, unknown>) => Promise<string[]>;
+						getVendors?: () => Array<{ vendor: string }>;
+				  }
+				| undefined;
+
+			if (
+				lmService &&
+				typeof lmService.deltaLanguageModelChatProviderDescriptors === 'function' &&
+				typeof lmService.registerLanguageModelProvider === 'function'
+			) {
+				const listeners = new Set<() => void>();
+				let currentModels: ReadonlyArray<PuterModelInfo> = PUTER_CURATED_MODELS;
+
+				const alreadyHasPuter = lmService.getVendors?.().some((v) => v.vendor === 'puter') ?? false;
+				if (!alreadyHasPuter) {
+					lmService.deltaLanguageModelChatProviderDescriptors(
+						[{ vendor: 'puter', displayName: 'Puter AI' }],
+						[]
+					);
+				}
+
+				lmService.registerLanguageModelProvider('puter', {
+					onDidChange: (listener: () => void) => {
+						listeners.add(listener);
+						return {
+							dispose: () => {
+								listeners.delete(listener);
+							},
+						};
+					},
+					provideLanguageModelChatInfo: async () => toVscodeLanguageModelEntries(currentModels),
+					sendChatRequest: async (
+						modelId: string,
+						messages: ReadonlyArray<Record<string, unknown>>
+					) => {
+						const cleanModel = String(modelId || PUTER_DEFAULT_MODEL).replace(/^puter\//i, '');
+						const flatMessages = flattenVscodeChatMessages(messages);
+						const chunks: string[] = [];
+						let resolveDone: (() => void) | null = null;
+						let rejectDone: ((err: unknown) => void) | null = null;
+						let finished = false;
+						let notifyNext: (() => void) | null = null;
+
+						const result = new Promise<Record<string, unknown>>((resolve, reject) => {
+							resolveDone = () => resolve({});
+							rejectDone = reject;
+						});
+
+						void puterChat(flatMessages, {
+							model: cleanModel,
+							stream: true,
+							onChunk: (chunk) => {
+								chunks.push(chunk);
+								notifyNext?.();
+								notifyNext = null;
+							},
+						})
+							.then(() => {
+								finished = true;
+								notifyNext?.();
+								notifyNext = null;
+								resolveDone?.();
+							})
+							.catch((err) => {
+								finished = true;
+								notifyNext?.();
+								notifyNext = null;
+								rejectDone?.(err);
+							});
+
+						const stream = (async function* () {
+							while (!finished || chunks.length > 0) {
+								if (chunks.length > 0) {
+									const text = chunks.shift()!;
+									yield { type: 'text', value: text };
+								} else if (!finished) {
+									await new Promise<void>((r) => {
+										notifyNext = r;
+									});
+								}
+							}
+						})();
+
+						return { stream, result };
+					},
+					provideTokenCount: async (_modelId: string, message: unknown) => {
+						const text = typeof message === 'string' ? message : JSON.stringify(message ?? '');
+						return Math.max(1, Math.ceil(text.length / 4));
+					},
+				});
+
+				// Trigger initial model resolution so the Agent Models picker populates immediately.
+				void lmService.selectLanguageModels?.({ vendor: 'puter' }).catch(() => {});
+
+				// Warm the live Puter model list in the background without blocking picker startup.
+				void listPuterModels()
+					.then((live) => {
+						if (live.length > currentModels.length) {
+							// Keep curated 2026 models first and cap total entries so the picker stays fast.
+							currentModels = live.slice(0, 40);
+							for (const fn of [...listeners]) {
+								try {
+									fn();
+								} catch {
+									// Ignore listener error.
+								}
+							}
+						}
+					})
+					.catch(() => {});
+			}
+		} catch (err) {
+			console.warn('[vibeos/vscode-ai] languageModels init failed:', err);
+		}
+
+		try {
+			const chatAgentService = accessor.get(serviceIds.IChatAgentService) as
+				| {
+						registerDynamicAgent?: (
+							data: Record<string, unknown>,
+							impl: Record<string, unknown>
+						) => void;
+						getAgent?: (id: string) => unknown;
+						_hasDefaultAgent?: { set?: (val: boolean) => void };
+				  }
+				| undefined;
+
+			if (chatAgentService && typeof chatAgentService.registerDynamicAgent === 'function') {
+				const agentId = 'vibeos.puter-agent';
+				if (!chatAgentService.getAgent?.(agentId)) {
+					const extensionId = { value: 'vibeos.puter-ai', _lower: 'vibeos.puter-ai' };
+					chatAgentService.registerDynamicAgent(
+						{
+							id: agentId,
+							name: 'Puter',
+							fullName: 'Puter AI',
+							description: 'Chat with 2026 AI models via Puter',
+							isDefault: true,
+							isCore: false,
+							extensionId,
+							extensionVersion: '1.0.0',
+							extensionDisplayName: 'Puter AI',
+							extensionPublisherId: 'vibeos',
+							publisherDisplayName: 'vibeOS',
+							metadata: {},
+							slashCommands: [],
+							disambiguation: [],
+							locations: ['panel', 'editor', 'terminal', 'notebook'],
+							modes: ['ask', 'agent', 'edit'],
+						},
+						{
+							invoke: async (
+								request: {
+									message?: string;
+									userSelectedModelId?: string;
+								},
+								progress: (parts: Array<Record<string, unknown>>) => void,
+								history: ReadonlyArray<{
+									request?: { message?: string };
+									response?: ReadonlyArray<{ kind?: string; content?: { value?: string } }>;
+								}>
+							) => {
+								const modelId = (request?.userSelectedModelId || PUTER_DEFAULT_MODEL).replace(
+									/^puter\//i,
+									''
+								);
+								const messages: Array<{ role: string; content: string }> = [
+									{
+										role: 'system',
+										content:
+											'You are a helpful coding assistant inside Visual Studio Code on vibeOS. Respond clearly and concisely in Markdown.',
+									},
+								];
+								if (Array.isArray(history)) {
+									for (const turn of history) {
+										if (turn?.request?.message) {
+											messages.push({ role: 'user', content: String(turn.request.message) });
+										}
+										if (Array.isArray(turn?.response)) {
+											const replyText = turn.response
+												.map((p: { kind?: string; content?: { value?: string } }) =>
+													p?.content && typeof p.content.value === 'string' ? p.content.value : ''
+												)
+												.filter(Boolean)
+												.join('');
+											if (replyText) {
+												messages.push({ role: 'assistant', content: replyText });
+											}
+										}
+									}
+								}
+								messages.push({ role: 'user', content: String(request?.message ?? '') });
+
+								try {
+									await puterChat(messages, {
+										model: modelId,
+										stream: true,
+										onChunk: (chunk) => {
+											if (chunk) {
+												progress([
+													{
+														kind: 'markdownContent',
+														content: { value: chunk, isTrusted: false },
+													},
+												]);
+											}
+										},
+									});
+									return { metadata: { model: modelId } };
+								} catch (err) {
+									const msg = err instanceof Error ? err.message : String(err);
+									progress([
+										{
+											kind: 'markdownContent',
+											content: { value: `Puter AI error (${modelId}): ${msg}`, isTrusted: false },
+										},
+									]);
+									return { errorDetails: { message: msg } };
+								}
+							},
+						}
+					);
+					chatAgentService._hasDefaultAgent?.set?.(true);
+				}
+			}
+		} catch (err) {
+			console.warn('[vibeos/vscode-ai] chatAgent init failed:', err);
+		}
+	};
+}
 
 const VSCODE_COPILOT_INTERCEPTOR_KEY = '__vibeosVscodeCopilotFetchInstalled';
 const VSCODE_SANDBOX_SHIM_KEY = '__vibeosVscodeSandboxShimInstalled';
@@ -1128,6 +1466,7 @@ export async function launchVSCode(
 	ensureDefaultVscodeSettings();
 	installVscodePuterFetchInterceptor(window);
 	registerVscodeSandboxFetchHook();
+	registerVscodeWorkbenchPuterHook();
 	window.__vibeosXterm = {
 		Terminal: XtermTerminal,
 		SearchAddon: XtermSearchAddon,

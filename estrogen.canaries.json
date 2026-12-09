@@ -74,6 +74,8 @@
 		{ "file": "electron-apps/vscode/app/sw.js", "source": "public/electron-apps/vscode/app/sw.js", "reason": "VS Code Service Worker registers synchronous top-level fetch handlers in ServiceWorkerGlobalScope" },
 		{ "file": "electron-apps/cursor/app/sw.js", "source": "public/electron-apps/cursor/app/sw.js", "reason": "Cursor Service Worker registers synchronous top-level fetch handlers in ServiceWorkerGlobalScope" },
 		{ "file": "electron-apps/opencode/app/sw.js", "source": "public/electron-apps/opencode/app/sw.js", "reason": "OpenCode Service Worker registers synchronous top-level fetch handlers in ServiceWorkerGlobalScope" },
+		{ "file": "electron-apps/antigravity/app/sw.js", "source": "public/electron-apps/antigravity/app/sw.js", "reason": "Antigravity 2.0 Service Worker registers synchronous top-level fetch handlers in ServiceWorkerGlobalScope" },
+		{ "file": "electron-apps/claude/app/sw.js", "source": "public/electron-apps/claude/app/sw.js", "reason": "Claude Desktop Service Worker registers synchronous top-level fetch handlers in ServiceWorkerGlobalScope" },
 		{ "file": "dusk/pyodide.js", "source": "public/dusk/pyodide.js", "reason": "pure ES module re-export shim with no code or non-specifier strings; estrogen --no-vm leaves it unchanged" },
 		{ "file": "unkernel/_chunks/vk-host.mjs", "source": "public/unkernel/_chunks/vk-host.mjs", "reason": "pure ES module re-export shim with no code or non-specifier strings; estrogen --no-vm leaves it unchanged" },
 		{ "file": "unkernel/_chunks/vk-shader.mjs", "source": "public/unkernel/_chunks/vk-shader.mjs", "reason": "pure ES module re-export shim with no code or non-specifier strings; estrogen --no-vm leaves it unchanged" }
@@ -94,7 +96,6 @@
 		{ "files": ["unkernel/**"], "values": ["wisp", "Wisp", "epoxy", "Epoxy"], "reason": "vendored unkernel Linux 7.x WASM runtime (upstream Wisp network backend API and kernel/virgl binary strings)" },
 		{ "files": ["native/**"], "values": ["stomp"], "context": "foot\\W+ankle\\W+feet\\W+kick\\W+stomp|gtkcustompaper", "reason": "GTK inside the native runtimes (full build only): the emoji keyword list (foot, ankle, kick, stomp) and the source file name gtkcustompaperunixdialog.c, not the proxy" },
 		{ "files": ["native/session/btop.wasm", "native/v/*/btop.wasm"], "values": ["\u0000/sys/class/net/wisp0\u0000"], "context": "\u0000/sys/class/net/wisp0\u0000", "reason": "guest virtual interface name only; no relay transport or credential exposure (coordinator approval 2026-11-27)" },
-		{ "files": ["native/**"], "values": ["epoxy", "Epoxy"], "reason": "libepoxy, the OpenGL dispatch library compiled into the native GTK runtimes (full build only), not the proxy transport" },
-		{ "files": ["electron-apps/claude/app.asar.part*"], "values": ["stomp"], "reason": "English word stomp inside upstream Claude Desktop ASAR archive, not the proxy" }
+		{ "files": ["native/**"], "values": ["epoxy", "Epoxy"], "reason": "libepoxy, the OpenGL dispatch library compiled into the native GTK runtimes (full build only), not the proxy transport" }
 	]
 }

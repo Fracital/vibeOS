@@ -405,10 +405,22 @@ export async function createThunarWindowWorker(context:WorkerContext,setTitle?:(
 				return;
 			}
 			case 'create-folder':await program.receive({type:'request-create-folder',payload:target?.directory?.uri});return;
-			case 'create-document':
-				if(arg==null)await program.receive({type:'request-create-file',payload:target?.directory?.uri});
-				else missing('create-document-template');
+			case 'create-document':{
+				if(arg==null){await program.receive({type:'request-create-file',payload:target?.directory?.uri});return;}
+				const directory=target?.directory?.path;
+				const templatePath=typeof arg==='string'?(arg.startsWith('file://')?fileLocation(arg).path:arg):null;
+				if(!directory||!target?.directory?.isWritable()||!templatePath||job)return;
+				startJob(directory,async(signal,completed)=>{
+					const names=new Set(await services.fs.readDir(directory));
+					const base=templatePath.split('/').pop()||'Untitled';
+					const ext=filenameExtension(base);
+					const stem=base.slice(0,base.length-ext.length);
+					let candidate=base,count=1;
+					while(names.has(candidate)){count++;candidate=`${stem} (${count})${ext}`;}
+					await copyTo(transferFS,[templatePath],[childPath(directory,candidate)],{signal,ask:askConflict,onCopied:(_source,path)=>completed(path)});
+				});
 				return;
+			}
 			// thunar_application_trash_files and _unlink_files run in the
 			// application, which owns the confirmation and the job
 			case 'move-to-trash':case 'delete':context.send(action==='delete'?'app-unlink-files':'app-trash-files',{uris:targetFiles.map(file=>file.uri)});return;
@@ -426,6 +438,14 @@ export async function createThunarWindowWorker(context:WorkerContext,setTitle?:(
 			case 'switch-previous-tab':await program.receive({type:'previous-tab'});return;
 			case 'switch-next-tab':await program.receive({type:'next-tab'});return;
 			case 'close-tab':await program.receive({type:'close-tab'});return;
+			case 'detach-tab':{
+				const dir=view.getCurrentDirectory();
+				if(dir?.isDirectory()&&openNewWindow&&tabs.getPages().length>1){
+					await openNewWindow(dir.uri,{history:view.history.snapshotLists(),firstVisible:view.getFirstVisibleFile()});
+					await program.receive({type:'close-tab'});
+				}
+				return;
+			}
 			case 'view-menubar':await program.receive({type:'toggle-menubar'});return;
 			case 'statusbar-toggle':
 				if(typeof arg==='number')await prefs.set('misc-status-bar-active-info',statusBarInfoToggleBit(prefs.getProperty<number>('misc-status-bar-active-info'),arg));
@@ -435,6 +455,9 @@ export async function createThunarWindowWorker(context:WorkerContext,setTitle?:(
 			case 'shortcut-visibility':if(typeof arg==='string')await shortcuts.setHidden(arg,node.active===true);return;
 			case 'sendto-shortcuts':
 				for(const file of targetFiles)if(file.isDirectory())await shortcuts.addBookmark(file.uri);
+				return;
+			case 'remove-bookmark':
+				for(const file of targetFiles)await shortcuts.removeBookmark(file.uri);
 				return;
 			case 'duplicate':{
 				const directory=target?.directory?.path;
@@ -837,9 +860,22 @@ export async function createThunarWindowWorker(context:WorkerContext,setTitle?:(
 						context.send('focus-current-view');return;
 					}
 					case 'open-root':await view.navigate(localLocation('/').uri);return;
+					case 'open-desktop':{
+						const special=await metadata.getSpecialDirs();
+						const desktop=special.get('DESKTOP')??`${env.HOME??'/home/user'}/Desktop`;
+						await view.navigate(localLocation(desktop).uri);
+						return;
+					}
 					case 'add-bookmark':{
-						const dir=view.getCurrentDirectory();
-						if(dir)await shortcuts.addBookmark(dir.uri);
+						const selectedUris=view.getSelectedFiles();
+						const selectedDirs=(await Promise.all(selectedUris.map(uri=>files.getForUri(uri).catch(()=>null))))
+							.filter((file):file is ThunarFile=>!!file&&file.isDirectory());
+						if(selectedDirs.length>0){
+							for(const dir of selectedDirs)await shortcuts.addBookmark(dir.uri);
+						}else{
+							const dir=view.getCurrentDirectory();
+							if(dir)await shortcuts.addBookmark(dir.uri);
+						}
 						return;
 					}
 					default:if(!await preferencesDialogs.receive(message))await session.receive(message);

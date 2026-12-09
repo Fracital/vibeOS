@@ -39,7 +39,9 @@ function selectRunnerTarget(): RunnerTarget {
 	};
 }
 
-function resolveDiskSlot(slot: VmStorageSlot | undefined): RunnerDiskPayload | null {
+const WIN95_DOSBOX_ZIP_URL = 'https://archive.org/download/win95_in_dosbox/package.zip';
+
+function resolveDiskSlot(slot: VmStorageSlot | undefined, osFamily?: VmConfig['osFamily']): RunnerDiskPayload | null {
 	if (!slot || slot.source === 'none') return null;
 
 	if (slot.source === 'upload' && slot.uploadId) {
@@ -55,8 +57,19 @@ function resolveDiskSlot(slot: VmStorageSlot | undefined): RunnerDiskPayload | n
 
 	if (slot.source === 'remote' && slot.url) {
 		if (slot.useParts) {
+			if (osFamily === 'win95') {
+				return {
+					label: 'win95-package.zip',
+					url: WIN95_DOSBOX_ZIP_URL,
+					useRelay: true,
+				};
+			}
+			if (osFamily === 'dos') {
+				// DOSBox-X boots its built-in MS-DOS 6.22 environment without a chunked HDD.
+				return null;
+			}
 			throw new Error(
-				`DosWasmX requires a single disk image (.img, .vhd, or .iso). "${slot.label}" is a chunked v86 disk directory.`
+				`DosWasmX requires a single disk image (.img, .vhd, .zip, or .iso). "${slot.label}" is a chunked v86 disk directory.`
 			);
 		}
 		return {
@@ -160,9 +173,9 @@ export class DosWasmXSession implements VmSession {
 		this.callbacks.onProgress?.(`Loading ${this.config.name} (DOSBox-X)...`, 0);
 
 		try {
-			const hda = resolveDiskSlot(this.config.storage.hda);
-			const fda = resolveDiskSlot(this.config.storage.fda);
-			const cdrom = resolveDiskSlot(this.config.storage.cdrom);
+			const hda = resolveDiskSlot(this.config.storage.hda, this.config.osFamily);
+			const fda = resolveDiskSlot(this.config.storage.fda, this.config.osFamily);
+			const cdrom = resolveDiskSlot(this.config.storage.cdrom, this.config.osFamily);
 
 			let target = selectRunnerTarget();
 			let mounted = await this.mountRunner(screenContainer, target, sequence);

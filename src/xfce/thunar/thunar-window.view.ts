@@ -13,7 +13,7 @@ import { GtkButton } from '../../vgtk/widgets/button';
 import { GtkEntry } from '../../vgtk/widgets/entry';
 import { GtkImage } from '../../vgtk/widgets/image';
 import { GtkLabel } from '../../vgtk/widgets/label';
-import { GtkMenu, GtkMenuItem, GtkCheckMenuItem, GtkSeparatorMenuItem } from '../../vgtk/widgets/menu';
+import { GtkMenu, GtkMenuItem, GtkImageMenuItem, GtkCheckMenuItem, GtkSeparatorMenuItem } from '../../vgtk/widgets/menu';
 import { GtkMenuBar } from '../../vgtk/widgets/menuBar';
 import { GtkPaned } from '../../vgtk/widgets/paned';
 import { GtkHeaderBar, type HeaderBarToplevelState } from '../../vgtk/widgets/headerBar';
@@ -39,12 +39,12 @@ import { ThunarChooserDialogsView } from './thunar-chooser-dialog.view';
 import { ThunarRenamerDialogsView } from './thunar-renamer-dialog.view';
 import { showThunarMenu, suppressDomContextMenu, isContextMenuKey, type MenuNodeView, type MenuPointer } from './thunar-menu.view';
 import { showCreateFileDialog, showCopyConflictDialog, showSelectPatternDialog, showErrorDialog, showRenameFileDialog, showOpenFoldersDialog, showAppMessageDialog, showAboutDialog, type AppMessageDialogSpec } from './thunar-dialogs.view';
-type MenuAction=[label:string,action?:string,accel?:string];
+type MenuAction=null|[label:string,action?:string,accel?:string];
 const menus:Record<string,MenuAction[]>={
-	File:[['New Tab','new-tab','Ctrl+T'],['New Window','new-window','Ctrl+N'],['Create Folder...','request-create-folder','Ctrl+Shift+N'],['Create Document: Empty File','request-create-file'],['Open','open-selected','Ctrl+O'],['Open in New Tab','open-in-new-tabs','Ctrl+Shift+P'],['Open in New Window','open-in-new-windows','Ctrl+Shift+O'],['Open With','open-with-menu'],['Properties...','request-properties','Alt+Return'],['Close Tab','close-tab','Ctrl+W'],['Close Window','close','Ctrl+Q']],
-	Edit:[['Undo'],['Redo'],['Cut','cut-files','Ctrl+X'],['Copy','copy-files','Ctrl+C'],['Paste','paste-files','Ctrl+V'],['Paste as Link','paste-link','Ctrl+Shift+V'],['Rename...','request-rename','F2'],['Select All','select-all','Ctrl+A'],['Unselect All','select-none'],['Select by Pattern...','request-select-pattern','Ctrl+S'],['Invert Selection','invert-selection','Ctrl+Shift+I'],['Preferences...','request-preferences']],
-	View:[['Show Hidden Files','toggle-show-hidden','Ctrl+H'],['Show Menubar','toggle-menubar','Ctrl+M'],['Show Statusbar','toggle-statusbar'],['Pathbar Style','location-style-buttons'],['Toolbar Style','location-style-entry'],['Reload','reload','F5'],['Icon View','view-as-icons','Ctrl+1'],['Detailed List','view-as-detailed-list','Ctrl+2'],['Compact List','view-as-compact-list','Ctrl+3'],['Zoom In','zoom-in','Ctrl++'],['Zoom Out','zoom-out','Ctrl+-'],['Normal Size','zoom-reset','Ctrl+0']],
-	Go:[['Previous Tab','previous-tab','Ctrl+Page Up'],['Next Tab','next-tab','Ctrl+Page Down'],['Back','back','Alt+Left'],['Forward','forward','Alt+Right'],['Open Parent','up','Alt+Up'],['Home','home','Alt+Home'],['File System','open-root'],['Open Location...','location','Ctrl+L'],['Search for Files...','search','Ctrl+F']],
+	File:[['New Tab','new-tab','Ctrl+T'],['New Window','new-window','Ctrl+N'],null,['Create Folder...','request-create-folder','Ctrl+Shift+N'],['Create Document: Empty File','request-create-file'],null,['Open','open-selected','Ctrl+O'],['Open in New Tab','open-in-new-tabs','Ctrl+Shift+P'],['Open in New Window','open-in-new-windows','Ctrl+Shift+O'],['Open With','open-with-menu'],null,['Properties...','request-properties','Alt+Return'],null,['Close Tab','close-tab','Ctrl+W'],['Close Window','close','Ctrl+Q']],
+	Edit:[['Undo'],['Redo'],null,['Cut','cut-files','Ctrl+X'],['Copy','copy-files','Ctrl+C'],['Paste','paste-files','Ctrl+V'],['Paste as Link','paste-link','Ctrl+Shift+V'],null,['Rename...','request-rename','F2'],null,['Select All','select-all','Ctrl+A'],['Unselect All','select-none'],['Select by Pattern...','request-select-pattern','Ctrl+S'],['Invert Selection','invert-selection','Ctrl+Shift+I'],null,['Preferences...','request-preferences']],
+	View:[['Show Hidden Files','toggle-show-hidden','Ctrl+H'],['Show Menubar','toggle-menubar','Ctrl+M'],['Show Statusbar','toggle-statusbar'],null,['Pathbar Style','location-style-buttons'],['Toolbar Style','location-style-entry'],null,['Reload','reload','F5'],null,['Icon View','view-as-icons','Ctrl+1'],['Detailed List','view-as-detailed-list','Ctrl+2'],['Compact List','view-as-compact-list','Ctrl+3'],null,['Zoom In','zoom-in','Ctrl++'],['Zoom Out','zoom-out','Ctrl+-'],['Normal Size','zoom-reset','Ctrl+0']],
+	Go:[['Previous Tab','previous-tab','Ctrl+Page Up'],['Next Tab','next-tab','Ctrl+Page Down'],null,['Back','back','Alt+Left'],['Forward','forward','Alt+Right'],['Open Parent','up','Alt+Up'],null,['Home','home','Alt+Home'],['Desktop','open-desktop'],['File System','open-root'],null,['Open Location...','location','Ctrl+L'],['Search for Files...','search','Ctrl+F']],
 	Bookmarks:[['Add Bookmark','add-bookmark','Ctrl+D']],
 	Help:[['Contents'],['About','about']],
 };
@@ -399,7 +399,12 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 	function populateMenu(menu:GtkMenu,entries:MenuAction[]):void{
 		for(const child of menu.getChildren()){menu.remove(child);child.destroy()}
 		popup=menu;const items=new Map<GtkMenuItem,string>();menuActions={menu,items};
-		for(const [label,action,accel] of entries){
+		for(const entry of entries){
+			if(entry===null){
+				menu.append(new GtkSeparatorMenuItem({visible:true}));
+				continue;
+			}
+			const [label,action,accel]=entry;
 			if((action==='open-in-new-tabs'||action==='open-in-new-windows')&&!foldersSelected())continue;
 			const checked=action==='toggle-show-hidden'?settings?.showHidden:action==='toggle-menubar'?settings?.menubar:action==='toggle-statusbar'?settings?.statusbar:action==='location-style-buttons'?settings?.locationStyle==='ThunarLocationButtons':action==='location-style-entry'?settings?.locationStyle==='ThunarLocationEntry':undefined;
 			// THUNAR_ACTION_MANAGER_ACTION_RENAME is "Bulk _Rename..." for several files
@@ -416,6 +421,21 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 				else run(action);
 			});}
 			menu.append(item);
+		}
+		// thunar-window.c:3608 (thunar_window_update_bookmarks_menu): list GTK bookmarks below Add Bookmark.
+		if(entries===menus.Bookmarks){
+			const bookmarks=shortcutRows.filter((row):row is Shortcut&{uri:string}=>row.group==='places-bookmarks'&&typeof row.uri==='string'&&row.uri.length>0);
+			if(bookmarks.length>0){
+				menu.append(new GtkSeparatorMenuItem({visible:true}));
+				for(const row of bookmarks){
+					const tooltip=row.tooltip||`Open "${row.label}"`;
+					const item=row.iconUrl
+						?new GtkImageMenuItem({label:row.label,visible:true,'pixel-size':16,src:row.iconUrl,'tooltip-text':tooltip})
+						:new GtkMenuItem({label:row.label,visible:true,'tooltip-text':tooltip});
+					item.connect('activate',()=>context.send('open',row.uri));
+					menu.append(item);
+				}
+			}
 		}
 	}
 	function openMenu(parent:GtkWidget,entries:MenuAction[]):void{

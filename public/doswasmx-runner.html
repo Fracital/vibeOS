@@ -392,9 +392,27 @@
 				const kc = event.keyCode || event.which || 0;
 				releaseKeyCode(kc);
 			}
+			function requestCanvasPointerLock() {
+				if (!canvas || typeof canvas.requestPointerLock !== 'function') return;
+				if (document.pointerLockElement === canvas) return;
+				try {
+					const result = canvas.requestPointerLock();
+					if (result && typeof result.catch === 'function') {
+						result.catch(function () {
+							// Pointer lock can reject if Escape was pressed moments earlier.
+						});
+					}
+				} catch (_err) {
+					// Pointer lock requires a user gesture or supported context.
+				}
+			}
 			function onMouseDown(event) {
 				canvas.focus({ preventScroll: true });
+				resumeAudioOnGesture();
 				if (!mouseEnabled) return;
+				if (started && !paused && document.pointerLockElement !== canvas) {
+					requestCanvasPointerLock();
+				}
 				if (event.button === 0) mouseLeftDown = true;
 				else if (event.button === 2) mouseRightDown = true;
 				lastMouseX = event.clientX;
@@ -421,6 +439,20 @@
 					window.myApp.sendMouseMovement(dx, dy);
 				}
 			}
+			document.addEventListener('pointerlockchange', function () {
+				const locked = document.pointerLockElement === canvas;
+				lastMouseX = null;
+				lastMouseY = null;
+				if (!locked) {
+					mouseLeftDown = false;
+					mouseRightDown = false;
+				}
+				postToParent({ type: 'pointer-lock-change', locked: locked });
+			});
+			document.addEventListener('pointerlockerror', function () {
+				lastMouseX = null;
+				lastMouseY = null;
+			});
 			window.addEventListener('keydown', onKeyDown, true);
 			window.addEventListener('keyup', onKeyUp, true);
 			window.addEventListener('blur', function () {
@@ -552,6 +584,69 @@
 					return await directFetchBuffer(slot.url, label);
 				}
 				return null;
+			}
+
+			function isZipArchive(bytes, label) {
+				if (bytes && bytes.byteLength >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04) {
+					return true;
+				}
+				return typeof label === 'string' && label.toLowerCase().endsWith('.zip');
+			}
+
+			async function inflateRawBytes(compressed) {
+				const stream = new Blob([compressed]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+				const buf = await new Response(stream).arrayBuffer();
+				return new Uint8Array(buf);
+			}
+
+			async function extractZipEntries(zipBytes) {
+				const view = new DataView(zipBytes.buffer, zipBytes.byteOffset, zipBytes.byteLength);
+				const len = zipBytes.byteLength;
+				// Locate End of Central Directory (EOCD) signature 0x06054b50.
+				let eocdOffset = -1;
+				const minOffset = Math.max(0, len - 65557);
+				for (let i = len - 22; i >= minOffset; i--) {
+					if (view.getUint32(i, true) === 0x06054b50) {
+						eocdOffset = i;
+						break;
+					}
+				}
+				if (eocdOffset === -1) {
+					throw new Error('Invalid ZIP archive: missing central directory');
+				}
+				const totalEntries = view.getUint16(eocdOffset + 10, true);
+				const cdOffset = view.getUint32(eocdOffset + 16, true);
+				const decoder = new TextDecoder();
+				const entries = [];
+				let pos = cdOffset;
+				for (let idx = 0; idx < totalEntries; idx++) {
+					if (pos + 46 > len || view.getUint32(pos, true) !== 0x02014b50) break;
+					const method = view.getUint16(pos + 10, true);
+					const compSize = view.getUint32(pos + 20, true);
+					const nameLen = view.getUint16(pos + 28, true);
+					const extraLen = view.getUint16(pos + 30, true);
+					const commentLen = view.getUint16(pos + 32, true);
+					const localHeaderOffset = view.getUint32(pos + 42, true);
+					const name = decoder.decode(zipBytes.subarray(pos + 46, pos + 46 + nameLen));
+					pos += 46 + nameLen + extraLen + commentLen;
+					if (name.endsWith('/')) continue;
+					if (localHeaderOffset + 30 > len || view.getUint32(localHeaderOffset, true) !== 0x04034b50) continue;
+					const lNameLen = view.getUint16(localHeaderOffset + 26, true);
+					const lExtraLen = view.getUint16(localHeaderOffset + 28, true);
+					const dataStart = localHeaderOffset + 30 + lNameLen + lExtraLen;
+					const rawSlice = zipBytes.subarray(dataStart, dataStart + compSize);
+					let data;
+					if (method === 0) {
+						data = new Uint8Array(rawSlice.byteLength);
+						data.set(rawSlice);
+					} else if (method === 8) {
+						data = await inflateRawBytes(rawSlice);
+					} else {
+						continue;
+					}
+					entries.push({ name: name, bytes: data });
+				}
+				return entries;
 			}
 
 			function isVhdImage(bytes, label) {
@@ -776,9 +871,29 @@
 					// Fetch and stage attached disks into Emscripten FS.
 					const mounted = { hda: null, fda: null, cdrom: null };
 					if (disks.hda) {
-						const hdaBytes = await fetchDiskBytes(disks.hda);
+						let hdaBytes = await fetchDiskBytes(disks.hda);
+						let hdaLabel = disks.hda.label || 'hdd.img';
+						if (hdaBytes && hdaBytes.byteLength > 0 && isZipArchive(hdaBytes, hdaLabel)) {
+							postToParent({ type: 'download-progress', file_name: 'Extracting ' + hdaLabel, loaded: 9, total: 10 });
+							const entries = await extractZipEntries(hdaBytes);
+							let bestDisk = null;
+							for (let i = 0; i < entries.length; i++) {
+								const entry = entries[i];
+								if (/\.(img|vhd|ima)$/i.test(entry.name)) {
+									if (!bestDisk || entry.bytes.byteLength > bestDisk.bytes.byteLength) {
+										bestDisk = entry;
+									}
+								}
+							}
+							if (bestDisk) {
+								hdaBytes = bestDisk.bytes;
+								hdaLabel = bestDisk.name;
+							} else {
+								throw new Error('ZIP archive "' + hdaLabel + '" does not contain a bootable .img or .vhd disk image');
+							}
+						}
 						if (hdaBytes && hdaBytes.byteLength > 0) {
-							const isVhd = isVhdImage(hdaBytes, disks.hda.label);
+							const isVhd = isVhdImage(hdaBytes, hdaLabel);
 							const hdaPath = isVhd ? '/hdd.vhd' : '/hdd.img';
 							fs.writeFile(hdaPath, hdaBytes);
 							mounted.hda = { path: hdaPath, bytes: hdaBytes, isVhd: isVhd };
@@ -1028,13 +1143,7 @@
 						mouseEnabled = Boolean(msg.enabled);
 						break;
 					case 'lockMouse':
-						if (canvas && typeof canvas.requestPointerLock === 'function') {
-							try {
-								canvas.requestPointerLock();
-							} catch (_err) {
-								// Pointer lock requires a user gesture.
-							}
-						}
+						requestCanvasPointerLock();
 						break;
 					case 'setAudioMuted':
 						setAudioMutedState(msg.muted);

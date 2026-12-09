@@ -1,0 +1,19 @@
+{
+  "version": "claude-desktop-ion-3p",
+  "releaseTag": "v6.28899.6-3",
+  "encoding": "gzip-chunks",
+  "entry": "index.html",
+  "fileCount": 6816,
+  "compressedSize": 60378122,
+  "uncompressedSize": 175998604,
+  "chunkSize": 41943040,
+  "sha256": "8211a63a55cce8478261cc7721af37aeb77c34e77275f7e8bab4620958e769a3",
+  "uncompressedSha256": "8211a63a55cce8478261cc7721af37aeb77c34e77275f7e8bab4620958e769a3",
+  "chunks": [
+    "ion-dist.part00.gz",
+    "ion-dist.part01.gz",
+    "ion-dist.part02.gz",
+    "ion-dist.part03.gz",
+    "ion-dist.part04.gz"
+  ]
+}

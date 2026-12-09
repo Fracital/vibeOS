@@ -1,0 +1,376 @@
+// Preload + RPC bridge for Antigravity 2.0 ("Jetski Web") running natively in vibeOS.
+(function () {
+  var APP_PREFIX = '/electron-apps/antigravity/app/';
+  var params = new URLSearchParams(window.location.search);
+  var sessionId = params.get('session') || '';
+  var hostTheme = params.get('hostTheme') || 'dark';
+
+  var host = null;
+  try {
+    host =
+      window.parent &&
+      window.parent.__vibeosAntigravityHosts &&
+      window.parent.__vibeosAntigravityHosts.get(sessionId);
+  } catch (_) {}
+
+  // Normalize URL pathname to "/" for TanStack Router while keeping useWebSocket=false.
+  try {
+    var targetSearch = '?useWebSocket=false&hostTheme=' + encodeURIComponent(hostTheme);
+    window.history.replaceState(null, '', '/' + targetSearch);
+  } catch (_) {}
+
+  // Configure __APP_CONFIG__ expected by Jetski Web main.js.
+  var csrfToken = (host && host.csrfToken) || 'vibeos-antigravity-csrf';
+  window.__APP_CONFIG__ = {
+    productName: 'antigravity',
+    appVersion: '2.38.0',
+    releaseChannel: 'stable',
+    csrfToken: csrfToken,
+    devMode: false,
+    isRemoteControl: false,
+    isRemoteAgents: false,
+    isByoa: false,
+    allowedDomains: [window.location.hostname],
+  };
+
+  try {
+    window.localStorage.setItem('agy_session_csrf_token', csrfToken);
+    if (window.localStorage.getItem('agy.onboarding.welcomeModalSeen') === null) {
+      window.localStorage.setItem('agy.onboarding.welcomeModalSeen', 'true');
+    }
+    if (window.localStorage.getItem('jetski.onboarding.cloudResourceDisclosureSeen') === null) {
+      window.localStorage.setItem('jetski.onboarding.cloudResourceDisclosureSeen', 'true');
+    }
+  } catch (_) {}
+
+  // Helper for no-op event subscriptions.
+  function noopUnsub() {
+    return function () {};
+  }
+
+  // Persistent nativeStorage backed by localStorage.
+  var STORAGE_KEY = 'vibeos.antigravity.nativeStorage';
+  var storageListeners = new Set();
+  function readStorageMap() {
+    try {
+      var raw = window.localStorage.getItem(STORAGE_KEY);
+      if (raw) {
+        var parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') return parsed;
+      }
+    } catch (_) {}
+    return {
+      'agy.onboarding.welcomeModalSeen': 'true',
+      'jetski.onboarding.cloudResourceDisclosureSeen': 'true',
+      'jetski.theme': hostTheme,
+    };
+  }
+  function writeStorageMap(map) {
+    try {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(map));
+    } catch (_) {}
+  }
+
+  window.nativeStorage = {
+    getItems: function () {
+      return Promise.resolve(readStorageMap());
+    },
+    updateItems: function (changes) {
+      var map = readStorageMap();
+      if (changes && typeof changes === 'object') {
+        Object.keys(changes).forEach(function (k) {
+          if (changes[k] === null || changes[k] === undefined) {
+            delete map[k];
+          } else {
+            map[k] = String(changes[k]);
+          }
+        });
+      }
+      writeStorageMap(map);
+      storageListeners.forEach(function (cb) {
+        try { cb(changes || {}); } catch (_) {}
+      });
+      return Promise.resolve();
+    },
+    onChanged: function (cb) {
+      if (typeof cb === 'function') storageListeners.add(cb);
+      return function () {
+        storageListeners.delete(cb);
+      };
+    },
+  };
+
+  window.nativeNotifications = {
+    send: function () { return Promise.resolve(); },
+    openSystemPreferences: function () { return Promise.resolve(); },
+    onClicked: noopUnsub,
+  };
+
+  window.agent = {
+    updateActiveAgentCount: function () { return Promise.resolve(); },
+  };
+
+  window.extensions = {
+    sendAuthorities: function () { return Promise.resolve(); },
+  };
+
+  window.dialog = {
+    showOpenDialog: function () {
+      return Promise.resolve({ canceled: false, filePaths: ['/home/user'] });
+    },
+    showOpenMultipleFolderDialog: function () {
+      return Promise.resolve({ canceled: false, filePaths: ['/home/user'] });
+    },
+  };
+
+  window.logs = {
+    getElectronLogs: function () {
+      return Promise.resolve('vibeOS Antigravity 2.0 native runtime ready\n');
+    },
+  };
+
+  window.deepLink = {
+    onDeepLink: noopUnsub,
+    getStoredDeepLink: function () { return Promise.resolve(null); },
+  };
+
+  window.electronUpdater = {
+    onStateChanged: noopUnsub,
+    applyUpdate: function () { return Promise.resolve(); },
+    quitAndInstall: function () { return Promise.resolve(); },
+    checkForUpdates: function () { return Promise.resolve({ updateAvailable: false }); },
+    getState: function () { return Promise.resolve({ status: 'idle', version: '2.38.0' }); },
+  };
+
+  window.ide = {
+    isInstalled: function () { return Promise.resolve(true); },
+  };
+
+  window.wsl = {
+    getState: function () { return Promise.resolve({ available: false, distros: [] }); },
+    connect: function () { return Promise.resolve({ ok: false }); },
+  };
+
+  window.desktopMic = {
+    getAccessStatus: function () { return Promise.resolve('granted'); },
+    requestAccess: function () { return Promise.resolve(true); },
+    openSystemPreferences: function () { return Promise.resolve(); },
+  };
+
+  window.sshRemote = {
+    kind: 'local',
+    listConfigHosts: function () { return Promise.resolve([]); },
+    listRecentHosts: function () { return Promise.resolve([]); },
+    connect: function () { return Promise.resolve({ ok: false, error: 'SSH remote unavailable in browser' }); },
+    disconnect: function () { return Promise.resolve(); },
+    onProgress: noopUnsub,
+  };
+
+  window.agyComputerPreview = {
+    open: function () { return Promise.reject(new Error('SIDECAR_MISSING: Computer preview unavailable')); },
+    answer: function () { return Promise.resolve(); },
+    renew: function () { return Promise.resolve(); },
+    close: function () { return Promise.resolve(); },
+    getPermissions: function () { return Promise.resolve({ granted: false }); },
+    onStateChanged: noopUnsub,
+  };
+
+  var zoomLevel = 1;
+  window.electronNative = {
+    getZoomLevel: function () { return zoomLevel; },
+    getPathForFile: function (file) { return (file && (file.path || file.name)) || ''; },
+    setTitleBarOverlay: function () { return Promise.resolve(); },
+    minimize: function () {
+      if (host && host.windowActions && host.windowActions.minimize) host.windowActions.minimize();
+      return Promise.resolve();
+    },
+    maximize: function () {
+      if (host && host.windowActions && host.windowActions.maximize) host.windowActions.maximize();
+      return Promise.resolve();
+    },
+    unmaximize: function () {
+      if (host && host.windowActions && host.windowActions.unmaximize) host.windowActions.unmaximize();
+      return Promise.resolve();
+    },
+    isMaximized: function () {
+      return Promise.resolve(Boolean(host && host.windowActions && host.windowActions.isMaximized && host.windowActions.isMaximized()));
+    },
+    onMaximizedChange: noopUnsub,
+    close: function () {
+      if (host && host.windowActions && host.windowActions.close) host.windowActions.close();
+      return Promise.resolve();
+    },
+    toggleDevTools: function () { return Promise.resolve(); },
+    zoomIn: function () { zoomLevel = Math.min(2, zoomLevel + 0.1); },
+    zoomOut: function () { zoomLevel = Math.max(0.5, zoomLevel - 0.1); },
+    resetZoom: function () { zoomLevel = 1; },
+    openExternal: function (url) {
+      if (host && host.openExternal) host.openExternal(String(url || ''));
+      return Promise.resolve();
+    },
+    revealInFilePicker: function () { return Promise.resolve(); },
+    onWebviewDeviceChooserEvent: noopUnsub,
+    respondWebviewDeviceChooser: function () { return Promise.resolve(); },
+    getWebviewMemoryUsage: function () { return Promise.resolve({}); },
+    getDefaultDownloadDirectory: function () { return Promise.resolve('/home/user/Downloads'); },
+    showContextMenu: function () { return Promise.resolve(); },
+    closeContextMenu: function () { return Promise.resolve(); },
+    scriptJailProtocol: 2,
+    listChromeProfiles: function () { return Promise.resolve([]); },
+    listChromeCookieSites: function () { return Promise.resolve([]); },
+    listWebviewCookieSites: function () { return Promise.resolve([]); },
+    onWebviewOpenNewTab: noopUnsub,
+    onWebviewFaviconUpdated: noopUnsub,
+    onWebviewDownloadProgress: noopUnsub,
+    onWebviewDialogOpening: noopUnsub,
+    onWebviewNetworkRequest: noopUnsub,
+    onWebviewPromptRequest: noopUnsub,
+    getWebviewNetworkRequests: function () { return Promise.resolve([]); },
+    clearWebviewNetworkRequests: function () { return Promise.resolve(); },
+    subscribeWebviewSecurityState: noopUnsub,
+  };
+
+  // Rewrite root-relative Jetski Web asset paths so they stay under APP_PREFIX
+  // and get served from jetski-web.zip by sw.js.
+  var ASSET_PREFIXES = [
+    '/symbols-icons/',
+    '/voices/',
+    '/workers/',
+    '/prism/',
+  ];
+  var ASSET_FILES = new Set([
+    '/jetbox.css',
+    '/compiled_tailwind.css',
+    '/prism_bundle.js',
+    '/main.js',
+    '/diff_worker.js',
+    '/audio_processor.js',
+    '/dark.png',
+    '/light.png',
+    '/google_signin.svg',
+    '/antigravityCascadeDone.mp3',
+    '/antigravityActionRequired.mp3',
+    '/page_agent_bundle.js',
+    '/page_facade_bundle.js',
+  ]);
+
+  function rewriteAssetUrl(rawUrl) {
+    if (typeof rawUrl !== 'string' || !rawUrl) return rawUrl;
+    try {
+      var parsed = new URL(rawUrl, window.location.origin);
+      if (parsed.origin !== window.location.origin) return rawUrl;
+      var p = parsed.pathname;
+      if (p.startsWith(APP_PREFIX)) return rawUrl;
+      if (ASSET_FILES.has(p)) {
+        return APP_PREFIX + p.slice(1) + parsed.search + parsed.hash;
+      }
+      for (var i = 0; i < ASSET_PREFIXES.length; i++) {
+        if (p.startsWith(ASSET_PREFIXES[i])) {
+          return APP_PREFIX + p.slice(1) + parsed.search + parsed.hash;
+        }
+      }
+    } catch (_) {}
+    return rawUrl;
+  }
+
+  // Patch Worker constructor to rewrite /diff_worker.js, /workers/*, etc.
+  var OrigWorker = window.Worker;
+  if (typeof OrigWorker === 'function') {
+    window.Worker = function (scriptURL, options) {
+      var nextUrl = typeof scriptURL === 'string'
+        ? rewriteAssetUrl(scriptURL)
+        : scriptURL instanceof URL
+          ? rewriteAssetUrl(scriptURL.href)
+          : scriptURL;
+      return new OrigWorker(nextUrl, options);
+    };
+    window.Worker.prototype = OrigWorker.prototype;
+  }
+
+  // Patch Element.setAttribute and HTMLImageElement/HTMLScriptElement/HTMLAudioElement src setters.
+  var origSetAttribute = Element.prototype.setAttribute;
+  Element.prototype.setAttribute = function (name, value) {
+    if ((name === 'src' || name === 'href') && typeof value === 'string') {
+      value = rewriteAssetUrl(value);
+    }
+    return origSetAttribute.call(this, name, value);
+  };
+  [HTMLImageElement, HTMLScriptElement, HTMLAudioElement, HTMLLinkElement].forEach(function (Ctor) {
+    if (!Ctor || !Ctor.prototype) return;
+    var prop = Ctor === HTMLLinkElement ? 'href' : 'src';
+    var desc = Object.getOwnPropertyDescriptor(Ctor.prototype, prop);
+    if (desc && desc.set) {
+      Object.defineProperty(Ctor.prototype, prop, {
+        configurable: true,
+        enumerable: desc.enumerable,
+        get: desc.get,
+        set: function (v) {
+          desc.set.call(this, typeof v === 'string' ? rewriteAssetUrl(v) : v);
+        },
+      });
+    }
+  });
+
+  // Intercept Connect-RPC / gRPC-Web fetch calls and route to the vibeOS host shim.
+  function isRpcRequest(parsed, init) {
+    var p = parsed.pathname;
+    if (
+      p.indexOf('/exa.') === 0 ||
+      p.indexOf('/google.') === 0 ||
+      p.indexOf('/jetski.') === 0 ||
+      p.indexOf('/antigravity.') === 0 ||
+      p.indexOf('/codeium.') === 0 ||
+      p === '/csrf-token' ||
+      p === '/healthz'
+    ) {
+      return true;
+    }
+    var headers = init && init.headers;
+    if (headers) {
+      var ct = '';
+      if (typeof Headers !== 'undefined' && headers instanceof Headers) {
+        ct = headers.get('content-type') || '';
+      } else if (Array.isArray(headers)) {
+        for (var i = 0; i < headers.length; i++) {
+          if (String(headers[i][0]).toLowerCase() === 'content-type') {
+            ct = String(headers[i][1]);
+            break;
+          }
+        }
+      } else if (typeof headers === 'object') {
+        Object.keys(headers).forEach(function (k) {
+          if (k.toLowerCase() === 'content-type') ct = String(headers[k]);
+        });
+      }
+      if (
+        ct.indexOf('grpc-web') !== -1 ||
+        ct.indexOf('application/proto') !== -1 ||
+        ct.indexOf('application/connect') !== -1
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  var origFetch = window.fetch.bind(window);
+  window.fetch = function (input, init) {
+    try {
+      var rawUrl = typeof input === 'string' ? input : (input && input.url) || String(input);
+      var parsed = new URL(rawUrl, window.location.origin);
+      if (parsed.origin === window.location.origin) {
+        if (host && typeof host.handleRpcFetch === 'function' && isRpcRequest(parsed, init)) {
+          return host.handleRpcFetch(parsed.pathname + parsed.search, init, input);
+        }
+        var rewritten = rewriteAssetUrl(rawUrl);
+        if (rewritten !== rawUrl) {
+          if (typeof input === 'string') {
+            return origFetch(rewritten, init);
+          }
+          return origFetch(new Request(rewritten, input), init);
+        }
+      }
+    } catch (_) {}
+    return origFetch(input, init);
+  };
+})();

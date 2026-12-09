@@ -210,6 +210,15 @@ async function matchFromCaches(pathname) {
 		if (hit) return hit;
 	}
 
+	if (pathname.endsWith('/out/vs/workbench/workbench.glass.main.js')) {
+		hit = await desktopCache.match(APP_PREFIX + 'out/vs/workbench/workbench.desktop.main.js');
+		if (hit) return hit;
+	}
+	if (pathname.endsWith('/out/vs/workbench/workbench.glass.main.css')) {
+		hit = await desktopCache.match(APP_PREFIX + 'out/vs/workbench/workbench.desktop.main.css');
+		if (hit) return hit;
+	}
+
 	return undefined;
 }
 
@@ -221,7 +230,7 @@ function injectPreloadIntoHtml(html, token) {
 		return match + " 'unsafe-inline'";
 	});
 	const importMap =
-		'<script type="importmap">{"imports":{"vscode-file://vscode-app/opt/cursor/resources/app.asar/out/vs/workbench/workbench.desktop.main.js":"/electron-apps/cursor/app/out/vs/workbench/workbench.desktop.main.js","vscode-file://vscode-app/opt/cursor/resources/app.asar/":"/electron-apps/cursor/app/"}}</script>';
+		'<script type="importmap">{"imports":{"vscode-file://vscode-app/opt/cursor/resources/app.asar/out/vs/workbench/workbench.desktop.main.js":"/electron-apps/cursor/app/out/vs/workbench/workbench.desktop.main.js","vscode-file://vscode-app/opt/cursor/resources/app.asar/out/vs/workbench/workbench.glass.main.js":"/electron-apps/cursor/app/out/vs/workbench/workbench.desktop.main.js","vscode-file://vscode-app/opt/cursor/resources/app.asar/":"/electron-apps/cursor/app/"}}</script>';
 	const byokScript =
 		'<script>(function(){try{var fn=window.parent&&window.parent.__vibeosInstallCursorNetHooks;if(typeof fn==="function")fn(window);}catch(e){console.error("[vibeos/cursor-byok]",e);}})();</script>';
 	const hookScript = token
@@ -229,7 +238,9 @@ function injectPreloadIntoHtml(html, token) {
 			JSON.stringify(String(token)) +
 			'];if(typeof f==="function")f(window);}catch(e){console.error("[vibeos/electron-preload]",e);}})();</script>'
 		: '';
-	const injected = importMap + byokScript + hookScript;
+	// Run preload hook first so browserWindow.ts wraps fetch/wispFetch, then install cursor-byok
+	// on top so Cursor API hosts (fetch, XHR, WebSocket) are intercepted before wispFetch.
+	const injected = importMap + hookScript + byokScript;
 	if (/<head(?:\s[^>]*)?>/i.test(out)) {
 		return out.replace(/<head(?:\s[^>]*)?>/i, (m) => m + injected);
 	}

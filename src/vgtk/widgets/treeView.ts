@@ -173,7 +173,9 @@ export class GtkTreeView extends GtkWidget {
 		this.colgroup = document.createElement('colgroup');
 		this.table.append(this.colgroup);
 		this.allocationObserver = new ResizeObserver(() => {
-			if (!this.requests.length && this.requestedColumns.length) this.measureColumns();
+			if (this.requestedColumns.length && (!this.requests.length || this.requests.some((w, i) => w < this.columnIconFloor(this.requestedColumns[i])))) {
+				this.measureColumns();
+			}
 			this.allocateColumns();
 			this.updateEmptyFocus();
 		});
@@ -770,17 +772,43 @@ export class GtkTreeView extends GtkWidget {
 			const cells=probe.tHead?.rows[0]?.cells;
 			if(!cells)return;
 			const columnWidths=Array.from(cells,cell=>Math.ceil(cell.getBoundingClientRect().width));
+			for(const row of probe.tBodies[0]?.rows??[]){
+				for(let i=0;i<columnWidths.length&&i<row.cells.length;i++){
+					const bodyW=Math.ceil(row.cells[i].getBoundingClientRect().width);
+					if(bodyW>columnWidths[i])columnWidths[i]=bodyW;
+				}
+			}
 			const expanderFloor=this.expanderRequest(probe);
 			this.requests=this.requestedColumns.map((column,i)=>{
 				const fixed=column.getProperty<number>('width');
 				const min=column.getProperty<number>('minWidth'),max=column.getProperty<number>('maxWidth');
-				let width=fixed>0?fixed:Math.max(columnWidths[i]??0,expanderFloor?.index===i?expanderFloor.width:0);
+				const iconFloor=this.columnIconFloor(column);
+				let width=fixed>0?fixed:Math.max(columnWidths[i]??0,iconFloor,expanderFloor?.index===i?expanderFloor.width:0);
 				if(min>=0)width=Math.max(width,min);
 				if(max>=0)width=Math.min(width,max);
 				return Math.max(0,width);
 			});
 		}finally{probe.remove();}
 		this.publishWidthRequest();
+	}
+	private columnIconFloor(column:GtkTreeViewColumn|undefined):number{
+		if(!column)return 0;
+		const iconCol=column.getProperty<number|undefined>('iconColumn');
+		if(iconCol!==undefined){
+			const rawSize=Number(column.getProperty('iconSize'));
+			const size=Number.isFinite(rawSize)&&rawSize>0?rawSize:16;
+			const xpad=Math.max(0,Number(column.getProperty('iconXpad'))||0);
+			return size+xpad*2+8;
+		}
+		let packedIconFloor=0;
+		for(const cell of column.getPackedCells()){
+			if(cell.renderer.kind==='pixbuf'){
+				const size=Number.isFinite(Number(cell.renderer.size))&&Number(cell.renderer.size)>0?Number(cell.renderer.size):16;
+				const xpad=Math.max(0,Number(cell.renderer.xpad)||0);
+				packedIconFloor+=size+xpad*2+4;
+			}
+		}
+		return packedIconFloor;
 	}
 	// gtk_tree_view_validate_row pushes the expander column's padding,
 	// horizontal-separator + (depth - 1) * level-indentation, plus

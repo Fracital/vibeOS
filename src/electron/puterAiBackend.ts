@@ -25,11 +25,168 @@ export interface PuterChatOptions {
 	maxTokens?: number;
 }
 
+export interface PuterModelInfo {
+	id: string;
+	name: string;
+	provider: 'anthropic' | 'openai' | 'google' | 'deepseek' | string;
+	family: string;
+	maxInputTokens: number;
+	maxOutputTokens: number;
+	toolCalling?: boolean;
+	vision?: boolean;
+}
+
+export const PUTER_DEFAULT_MODEL = 'claude-sonnet-4-6';
+
+export const PUTER_CURATED_MODELS: ReadonlyArray<PuterModelInfo> = [
+	{
+		id: 'claude-sonnet-4-6',
+		name: 'Claude Sonnet 4.6',
+		provider: 'anthropic',
+		family: 'claude-sonnet-4.6',
+		maxInputTokens: 1_000_000,
+		maxOutputTokens: 128_000,
+		toolCalling: true,
+		vision: true,
+	},
+	{
+		id: 'claude-opus-4-8',
+		name: 'Claude Opus 4.8',
+		provider: 'anthropic',
+		family: 'claude-opus-4.8',
+		maxInputTokens: 1_000_000,
+		maxOutputTokens: 128_000,
+		toolCalling: true,
+		vision: true,
+	},
+	{
+		id: 'claude-opus-4-7',
+		name: 'Claude Opus 4.7',
+		provider: 'anthropic',
+		family: 'claude-opus-4.7',
+		maxInputTokens: 1_000_000,
+		maxOutputTokens: 128_000,
+		toolCalling: true,
+		vision: true,
+	},
+	{
+		id: 'claude-opus-4-6',
+		name: 'Claude Opus 4.6',
+		provider: 'anthropic',
+		family: 'claude-opus-4.6',
+		maxInputTokens: 1_000_000,
+		maxOutputTokens: 128_000,
+		toolCalling: true,
+		vision: true,
+	},
+	{
+		id: 'claude-haiku-4-5-20251001',
+		name: 'Claude Haiku 4.5',
+		provider: 'anthropic',
+		family: 'claude-haiku-4.5',
+		maxInputTokens: 200_000,
+		maxOutputTokens: 64_000,
+		toolCalling: true,
+		vision: true,
+	},
+	{
+		id: 'gemini-3.8-flash',
+		name: 'Gemini 3.8 Flash',
+		provider: 'google',
+		family: 'gemini-3.8-flash',
+		maxInputTokens: 1_048_576,
+		maxOutputTokens: 65_536,
+		toolCalling: true,
+		vision: true,
+	},
+	{
+		id: 'gemini-3.1-pro-preview',
+		name: 'Gemini 3.1 Pro',
+		provider: 'google',
+		family: 'gemini-3.1-pro',
+		maxInputTokens: 1_048_576,
+		maxOutputTokens: 65_536,
+		toolCalling: true,
+		vision: true,
+	},
+	{
+		id: 'gemini-3-flash-preview',
+		name: 'Gemini 3 Flash',
+		provider: 'google',
+		family: 'gemini-3-flash',
+		maxInputTokens: 1_048_576,
+		maxOutputTokens: 65_536,
+		toolCalling: true,
+		vision: true,
+	},
+	{
+		id: 'gpt-5.4-pro',
+		name: 'GPT-5.4 Pro',
+		provider: 'openai',
+		family: 'gpt-5.4-pro',
+		maxInputTokens: 1_050_000,
+		maxOutputTokens: 128_000,
+		toolCalling: true,
+		vision: true,
+	},
+	{
+		id: 'gpt-5.4-mini',
+		name: 'GPT-5.4 Mini',
+		provider: 'openai',
+		family: 'gpt-5.4-mini',
+		maxInputTokens: 400_000,
+		maxOutputTokens: 128_000,
+		toolCalling: true,
+		vision: true,
+	},
+	{
+		id: 'gpt-5.3-codex',
+		name: 'GPT-5.3 Codex',
+		provider: 'openai',
+		family: 'gpt-5.3-codex',
+		maxInputTokens: 128_000,
+		maxOutputTokens: 128_000,
+		toolCalling: true,
+		vision: false,
+	},
+	{
+		id: 'gpt-5.1',
+		name: 'GPT-5.1',
+		provider: 'openai',
+		family: 'gpt-5.1',
+		maxInputTokens: 400_000,
+		maxOutputTokens: 128_000,
+		toolCalling: true,
+		vision: true,
+	},
+	{
+		id: 'deepseek-v4.1-flash',
+		name: 'DeepSeek V4.1 Flash',
+		provider: 'deepseek',
+		family: 'deepseek-v4.1-flash',
+		maxInputTokens: 1_000_000,
+		maxOutputTokens: 128_000,
+		toolCalling: true,
+		vision: false,
+	},
+	{
+		id: 'deepseek-v4-pro',
+		name: 'DeepSeek V4 Pro',
+		provider: 'deepseek',
+		family: 'deepseek-v4-pro',
+		maxInputTokens: 1_000_000,
+		maxOutputTokens: 128_000,
+		toolCalling: true,
+		vision: false,
+	},
+];
+
 interface PuterAiApi {
 	chat(
 		prompt: string | Array<{ role: string; content: string }>,
 		options?: Record<string, unknown>
 	): Promise<unknown>;
+	listModels?: (provider?: string) => Promise<unknown>;
 }
 
 interface PuterGlobal {
@@ -41,14 +198,19 @@ declare global {
 		puter?: PuterGlobal;
 		__vibeosDemoUser?: VibeosDemoUser;
 		__vibeosPuterChat?: typeof puterChat;
+		__vibeosPuterModels?: ReadonlyArray<PuterModelInfo>;
+		__vibeosListPuterModels?: typeof listPuterModels;
 	}
 }
 
 const PUTER_SDK_URL = 'https://js.puter.com/v2/';
+const PUTER_MODELS_DETAILS_URL = 'https://api.puter.com/puterai/chat/models/details';
 const PUTER_LOAD_TIMEOUT_MS = 15_000;
 const INTERCEPTOR_INSTALLED_KEY = '__vibeosPuterFetchInstalled';
 
 let puterLoadPromise: Promise<PuterAiApi> | null = null;
+let cachedLiveModels: PuterModelInfo[] | null = null;
+let liveModelsPromise: Promise<PuterModelInfo[]> | null = null;
 
 function getExistingPuterAi(): PuterAiApi | null {
 	const g = globalThis as unknown as { puter?: PuterGlobal };
@@ -139,35 +301,173 @@ export function loadPuterSdk(): Promise<PuterAiApi> {
 	return puterLoadPromise;
 }
 
+const CURATED_MODEL_IDS = new Set(PUTER_CURATED_MODELS.map((m) => m.id.toLowerCase()));
+
+function normalizeProvider(rawProvider: unknown, id: string): string {
+	const p = typeof rawProvider === 'string' ? rawProvider.toLowerCase() : '';
+	if (p.includes('claude') || p.includes('anthropic') || id.startsWith('claude')) return 'anthropic';
+	if (p.includes('gemini') || p.includes('google') || id.startsWith('gemini')) return 'google';
+	if (p.includes('openai') || /^(gpt-|o1|o3|o4)/i.test(id)) return 'openai';
+	if (p.includes('deepseek') || id.startsWith('deepseek')) return 'deepseek';
+	return p || 'puter';
+}
+
+function normalizeRawModelList(raw: unknown): PuterModelInfo[] {
+	const items: unknown[] = Array.isArray(raw)
+		? raw
+		: raw && typeof raw === 'object' && Array.isArray((raw as { models?: unknown[] }).models)
+			? (raw as { models: unknown[] }).models
+			: raw && typeof raw === 'object'
+				? Object.values(raw as Record<string, unknown>)
+				: [];
+
+	const byId = new Map<string, PuterModelInfo>();
+	for (const curated of PUTER_CURATED_MODELS) {
+		byId.set(curated.id, curated);
+	}
+
+	for (const entry of items) {
+		if (!entry) continue;
+		if (typeof entry === 'string') {
+			const id = entry.trim();
+			if (!id || byId.has(id)) continue;
+			byId.set(id, {
+				id,
+				name: id,
+				provider: normalizeProvider('', id),
+				family: id,
+				maxInputTokens: 128_000,
+				maxOutputTokens: 32_768,
+				toolCalling: true,
+			});
+			continue;
+		}
+		if (typeof entry !== 'object') continue;
+		const rec = entry as Record<string, unknown>;
+		const id = typeof rec.id === 'string' ? rec.id.trim() : typeof rec.name === 'string' ? rec.name.trim() : '';
+		if (!id) continue;
+		if (byId.has(id)) continue;
+		const name = typeof rec.name === 'string' && rec.name.trim() ? rec.name.trim() : id;
+		const maxInputTokens =
+			typeof rec.context === 'number' && rec.context > 0
+				? rec.context
+				: typeof rec.max_input_tokens === 'number' && rec.max_input_tokens > 0
+					? rec.max_input_tokens
+					: 128_000;
+		const maxOutputTokens =
+			typeof rec.max_tokens === 'number' && rec.max_tokens > 0
+				? rec.max_tokens
+				: typeof rec.max_output_tokens === 'number' && rec.max_output_tokens > 0
+					? rec.max_output_tokens
+					: 32_768;
+		byId.set(id, {
+			id,
+			name,
+			provider: normalizeProvider(rec.provider, id),
+			family: id,
+			maxInputTokens,
+			maxOutputTokens,
+			toolCalling: true,
+		});
+	}
+
+	return [...byId.values()];
+}
+
+export async function listPuterModels(forceRefresh = false): Promise<PuterModelInfo[]> {
+	if (!forceRefresh && cachedLiveModels) {
+		return cachedLiveModels;
+	}
+	if (!forceRefresh && liveModelsPromise) {
+		return liveModelsPromise;
+	}
+
+	liveModelsPromise = (async () => {
+		try {
+			const existing = getExistingPuterAi();
+			if (existing && typeof existing.listModels === 'function') {
+				const raw = await existing.listModels();
+				const normalized = normalizeRawModelList(raw);
+				if (normalized.length > 0) {
+					cachedLiveModels = normalized;
+					return normalized;
+				}
+			}
+		} catch {
+			// Fall through to HTTP details endpoint.
+		}
+
+		try {
+			const resp = await fetch(PUTER_MODELS_DETAILS_URL);
+			if (resp.ok) {
+				const raw: unknown = await resp.json();
+				const normalized = normalizeRawModelList(raw);
+				if (normalized.length > 0) {
+					cachedLiveModels = normalized;
+					return normalized;
+				}
+			}
+		} catch {
+			// Fall back to curated 2026 model list.
+		}
+
+		const fallback = [...PUTER_CURATED_MODELS];
+		cachedLiveModels = fallback;
+		return fallback;
+	})().finally(() => {
+		liveModelsPromise = null;
+	});
+
+	return liveModelsPromise;
+}
+
 export function mapToPuterModel(requested?: string): string {
 	const raw = (requested ?? '').trim();
-	if (!raw) return 'claude-3-5-sonnet';
-	const lower = raw.toLowerCase();
+	if (!raw) return PUTER_DEFAULT_MODEL;
+	const clean = raw.replace(/^puter[-:/]/i, '').trim();
+	if (!clean) return PUTER_DEFAULT_MODEL;
+	const lower = clean.toLowerCase();
 
+	// Pass modern 2026 model IDs and provider-qualified IDs straight through untouched.
+	if (
+		CURATED_MODEL_IDS.has(lower) ||
+		clean.includes('/') ||
+		clean.includes(':') ||
+		/^claude-(?:opus|sonnet|haiku|fable)-(?:4-[5-9]|5)/i.test(lower) ||
+		/^gemini-3(?:\.\d+)?-/i.test(lower) ||
+		/^gpt-5(?:\.\d+)?/i.test(lower) ||
+		/^deepseek-v4/i.test(lower) ||
+		/^(?:o3|o4)(?:-|$)/i.test(lower)
+	) {
+		return clean;
+	}
+
+	// Map legacy/alias names to current 2026 equivalents.
 	if (lower.includes('claude')) {
-		if (lower.includes('opus')) return 'claude-opus-4';
-		if (lower.includes('sonnet-4') || lower.includes('4-sonnet') || lower.includes('claude-4')) {
-			return 'claude-sonnet-4';
-		}
-		if (lower.includes('3-7') || lower.includes('3.7')) return 'claude-3-7-sonnet';
-		if (lower.includes('haiku')) return 'claude-3-5-haiku';
-		return 'claude-3-5-sonnet';
+		if (lower.includes('opus')) return 'claude-opus-4-8';
+		if (lower.includes('haiku')) return 'claude-haiku-4-5-20251001';
+		return 'claude-sonnet-4-6';
 	}
 
 	if (lower.includes('gemini')) {
-		if (lower.includes('flash')) return 'gemini-2.5-flash';
-		return 'gemini-2.5-pro';
+		if (lower.includes('flash')) return 'gemini-3.8-flash';
+		return 'gemini-3.1-pro-preview';
 	}
 
-	if (lower.includes('gpt') || lower.startsWith('o1') || lower.startsWith('o3') || lower.startsWith('o4')) {
-		if (lower.includes('4o-mini')) return 'gpt-4o-mini';
-		if (lower.includes('4.1')) return 'gpt-4.1';
-		if (lower.startsWith('o3')) return 'o3-mini';
-		if (lower.startsWith('o1')) return 'o1-mini';
-		return 'gpt-4o';
+	if (lower.includes('deepseek')) {
+		if (lower.includes('reasoner') || lower.includes('r1') || lower.includes('pro')) {
+			return 'deepseek-v4-pro';
+		}
+		return 'deepseek-v4.1-flash';
 	}
 
-	return raw;
+	if (lower.includes('gpt') || lower.startsWith('o1')) {
+		if (lower.includes('mini') || lower.includes('nano')) return 'gpt-5.4-mini';
+		if (lower.includes('codex')) return 'gpt-5.3-codex';
+		return 'gpt-5.4-pro';
+	}
+
+	return clean;
 }
 
 function flattenContent(content: unknown): string {
@@ -404,7 +704,7 @@ function jsonResponse(data: unknown, status = 200): Response {
 }
 
 async function handleAnthropicMessages(body: Record<string, unknown>): Promise<Response> {
-	const requestedModel = typeof body.model === 'string' ? body.model : 'claude-3-5-sonnet';
+	const requestedModel = typeof body.model === 'string' ? body.model : PUTER_DEFAULT_MODEL;
 	const wantStream = Boolean(body.stream);
 	const messages: Array<{ role: string; content: unknown }> = [];
 
@@ -502,7 +802,7 @@ async function handleAnthropicMessages(body: Record<string, unknown>): Promise<R
 }
 
 async function handleOpenAiChatCompletions(body: Record<string, unknown>): Promise<Response> {
-	const requestedModel = typeof body.model === 'string' ? body.model : 'gpt-4o';
+	const requestedModel = typeof body.model === 'string' ? body.model : PUTER_DEFAULT_MODEL;
 	const wantStream = Boolean(body.stream);
 	const rawMessages = Array.isArray(body.messages) ? body.messages : [];
 	const messages = rawMessages
@@ -578,13 +878,12 @@ function handleOpenAiModels(): Response {
 	const created = Math.floor(Date.now() / 1000);
 	return jsonResponse({
 		object: 'list',
-		data: [
-			{ id: 'claude-3-5-sonnet', object: 'model', created, owned_by: 'anthropic' },
-			{ id: 'claude-sonnet-4', object: 'model', created, owned_by: 'anthropic' },
-			{ id: 'gemini-2.5-pro', object: 'model', created, owned_by: 'google' },
-			{ id: 'gemini-2.5-flash', object: 'model', created, owned_by: 'google' },
-			{ id: 'gpt-4o', object: 'model', created, owned_by: 'openai' },
-		],
+		data: PUTER_CURATED_MODELS.map((m) => ({
+			id: m.id,
+			object: 'model',
+			created,
+			owned_by: m.provider,
+		})),
 	});
 }
 
@@ -594,7 +893,7 @@ async function handleGeminiGenerateContent(
 	isStream: boolean
 ): Promise<Response> {
 	const modelMatch = parsedUrl.pathname.match(/\/models\/([^/:]+)/i);
-	const requestedModel = modelMatch?.[1] || 'gemini-2.5-pro';
+	const requestedModel = modelMatch?.[1] || 'gemini-3.1-pro-preview';
 	const messages: Array<{ role: string; content: unknown }> = [];
 
 	const sysInstr = body.systemInstruction ?? body.system_instruction;
@@ -734,6 +1033,8 @@ export function installPuterFetchInterceptor(targetWindow?: Window): () => void 
 	const winRecord = win as unknown as Record<string, unknown>;
 	win.__vibeosDemoUser = VIBEOS_DEMO_USER;
 	win.__vibeosPuterChat = puterChat;
+	win.__vibeosPuterModels = PUTER_CURATED_MODELS;
+	win.__vibeosListPuterModels = listPuterModels;
 
 	if (winRecord[INTERCEPTOR_INSTALLED_KEY]) {
 		return () => undefined;

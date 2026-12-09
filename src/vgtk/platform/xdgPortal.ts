@@ -1147,12 +1147,13 @@ export async function showPortalMessageBox(options: PortalMessageBoxOptions): Pr
 			'secondary-text': options.detail || '',
 		});
 
+		dialog.element.style.maxWidth = '420px';
 		const msgAreaEl = dialog.getMessageArea().element;
-		msgAreaEl.style.padding = '20px 24px 16px';
-		msgAreaEl.style.gap = '10px';
+		msgAreaEl.style.padding = '12px 18px 8px';
+		msgAreaEl.style.gap = '6px';
 		msgAreaEl.style.boxSizing = 'border-box';
 		const actionAreaEl = dialog.getActionArea().element;
-		actionAreaEl.style.padding = '8px 12px 12px';
+		actionAreaEl.style.padding = '6px 10px 10px';
 		actionAreaEl.style.gap = '6px';
 		actionAreaEl.style.boxSizing = 'border-box';
 

@@ -1,10 +1,11 @@
-// Real Claude Desktop (patrickjaja/claude-desktop-extra) launcher and demo-mode shims.
-// Loads the chunked upstream app.asar via asar-manifest.json, stubs Linux-only native
-// addons (claude_native, keytar, electron-updater), mocks Claude.ai account/org/bootstrap
+// Real Claude Desktop 3P offline SPA (ion-dist.asar from patrickjaja/claude-desktop-extra)
+// launcher and demo-mode shims.
+// Loads the gzipped chunked ion-dist.asar via ion-manifest.json into memory, serves it
+// through a same-origin Service Worker MessagePort, mocks Claude.ai account/org/bootstrap
 // endpoints for the locked-in Darcy Reed (Claude Max / Ultra) demo user, and routes chat
 // completions through puterAiBackend.
 import { assetUrl, type DesktopAPI, type DesktopWindow } from '../dom/types';
-import { launchAsarApp } from './loader';
+import { parseAsar, type AsarArchive } from './asar';
 import {
 	handlePuterApiFetch,
 	installPuterFetchInterceptor,
@@ -13,9 +14,39 @@ import {
 	VIBEOS_DEMO_USER,
 	type PuterMessage,
 } from './puterAiBackend';
+import { createElectronRuntime } from './runtime';
 
 const CLAUDE_SHIM_INSTALLED_KEY = '__vibeosClaudeDesktopShimInstalled';
 const CLAUDE_FETCH_INSTALLED_KEY = '__vibeosClaudeFetchInstalled';
+const CLAUDE_ION_MANIFEST_PATH = '/electron-apps/claude/ion-manifest.json';
+const CLAUDE_APP_PREFIX = '/electron-apps/claude/app/';
+const CLAUDE_SW_PATH = '/electron-apps/claude/app/sw.js';
+const CLAUDE_INDEX_PATH = '/electron-apps/claude/app/index.html';
+const CLAUDE_ICON_PATH = '/electron-apps/claude/icon.png';
+const CLAUDE_DEFAULT_MODEL = 'claude-sonnet-4-6';
+
+interface ClaudeIonManifest {
+	version?: string;
+	releaseTag?: string;
+	encoding?: string;
+	entry?: string;
+	fileCount?: number;
+	compressedSize?: number;
+	uncompressedSize?: number;
+	chunks: string[];
+}
+
+interface ClaudeHostBridge {
+	sessionId: string;
+	handleApiFetch: (url: string, init?: RequestInit) => Promise<Response>;
+}
+
+declare global {
+	interface Window {
+		__vibeosClaudeHosts?: Map<string, ClaudeHostBridge>;
+		__vibeosClaudeApiLog?: Array<{ method: string; path: string; status: number; fallback: boolean }>;
+	}
+}
 
 export const CLAUDE_DEMO_ACCOUNT_UUID = '00000000-0000-4000-8000-00000000d4c1';
 export const CLAUDE_DEMO_ORG_UUID = '00000000-0000-4000-8000-0000000000a1';
@@ -24,6 +55,7 @@ export const CLAUDE_DEMO_MEMBERSHIP_UUID = '00000000-0000-4000-8000-0000000000b1
 export interface ClaudeDemoOrganization {
 	uuid: string;
 	name: string;
+	plan_display_name: string;
 	billing_type: 'stripe_subscription';
 	rate_limit_tier: 'default_claude_max_20x';
 	active_plan: 'ultra';
@@ -40,6 +72,9 @@ export interface ClaudeDemoAccount {
 	email_address: string;
 	verified_phone_number: string | null;
 	has_birth_date: boolean;
+	is_verified: boolean;
+	age_is_verified: boolean;
+	invites: unknown[];
 	active_plan: 'ultra';
 	billing_type: 'stripe_subscription';
 	rate_limit_tier: 'default_claude_max_20x';
@@ -54,6 +89,7 @@ export interface ClaudeDemoAccount {
 export const CLAUDE_DEMO_ORGANIZATION: ClaudeDemoOrganization = {
 	uuid: CLAUDE_DEMO_ORG_UUID,
 	name: `${VIBEOS_DEMO_USER.name}'s Organization`,
+	plan_display_name: 'Claude Max',
 	billing_type: 'stripe_subscription',
 	rate_limit_tier: 'default_claude_max_20x',
 	active_plan: 'ultra',
@@ -81,6 +117,9 @@ export const CLAUDE_DEMO_ACCOUNT: ClaudeDemoAccount = {
 	email_address: VIBEOS_DEMO_USER.email,
 	verified_phone_number: null,
 	has_birth_date: true,
+	is_verified: true,
+	age_is_verified: true,
+	invites: [],
 	active_plan: 'ultra',
 	billing_type: 'stripe_subscription',
 	rate_limit_tier: 'default_claude_max_20x',
@@ -93,6 +132,7 @@ export const CLAUDE_DEMO_ACCOUNT: ClaudeDemoAccount = {
 	],
 	settings: {
 		claude_console_privacy: 'default',
+		has_finished_claudeai_onboarding: true,
 		preview_feature_uses_artifacts: true,
 		preview_feature_uses_latex: true,
 		enabled_artifacts_attachment: true,
@@ -100,42 +140,127 @@ export const CLAUDE_DEMO_ACCOUNT: ClaudeDemoAccount = {
 	},
 };
 
+export const CLAUDE_DEMO_CURRENT_USER_ACCESS = {
+	organization_permissions: [
+		'chat',
+		'artifacts',
+		'projects',
+		'mcp',
+		'claude_pro',
+		'claude_max',
+	],
+	seat_tier: 'claude_max',
+	features: [
+		{ feature: 'chat', status: 'available' },
+		{ feature: 'web_search', status: 'available' },
+		{ feature: 'artifacts', status: 'available' },
+		{ feature: 'projects', status: 'available' },
+		{ feature: 'mcp', status: 'available' },
+		{ feature: 'saffron', status: 'available' },
+		{ feature: 'wiggle', status: 'available' },
+		{ feature: 'skills', status: 'available' },
+		{ feature: 'cobalt_plinth', status: 'available' },
+		{ feature: 'extended_thinking', status: 'available' },
+		{ feature: 'cowork', status: 'blocked_by_entitlement' },
+	],
+};
+
+export const CLAUDE_DEMO_MODELS = [
+	{
+		id: 'claude-sonnet-4-6',
+		model: 'claude-sonnet-4-6',
+		name: 'Sonnet 4.6',
+		display_name: 'Sonnet 4.6',
+		description: 'Balanced speed and intelligence via Puter AI',
+		section: 'primary',
+		context_window: 1_000_000,
+		puter_model: 'claude-sonnet-4-6',
+	},
+	{
+		id: 'claude-opus-4-8',
+		model: 'claude-opus-4-8',
+		name: 'Opus 4.8',
+		display_name: 'Opus 4.8',
+		description: 'Flagship deep reasoning via Puter AI',
+		section: 'primary',
+		context_window: 1_000_000,
+		puter_model: 'claude-opus-4-8',
+	},
+	{
+		id: 'claude-opus-4-7',
+		model: 'claude-opus-4-7',
+		name: 'Opus 4.7',
+		display_name: 'Opus 4.7',
+		description: 'Deep reasoning via Puter AI',
+		section: 'primary',
+		context_window: 1_000_000,
+		puter_model: 'claude-opus-4-7',
+	},
+	{
+		id: 'claude-opus-4-6',
+		model: 'claude-opus-4-6',
+		name: 'Opus 4.6',
+		display_name: 'Opus 4.6',
+		description: 'High-capability reasoning via Puter AI',
+		section: 'primary',
+		context_window: 1_000_000,
+		puter_model: 'claude-opus-4-6',
+	},
+	{
+		id: 'claude-haiku-4-5-20251001',
+		model: 'claude-haiku-4-5-20251001',
+		name: 'Haiku 4.5',
+		display_name: 'Haiku 4.5',
+		description: 'Fast everyday assistant via Puter AI',
+		section: 'primary',
+		context_window: 200_000,
+		puter_model: 'claude-haiku-4-5-20251001',
+	},
+];
+
 export const CLAUDE_DEMO_BOOTSTRAP = {
 	account: CLAUDE_DEMO_ACCOUNT,
 	organizations: [CLAUDE_DEMO_ORGANIZATION],
 	active_organization_uuid: CLAUDE_DEMO_ORG_UUID,
+	featureFlagsOrgUuid: CLAUDE_DEMO_ORG_UUID,
+	current_user_access: CLAUDE_DEMO_CURRENT_USER_ACCESS,
 	active_plan: 'ultra' as const,
 	billing_type: 'stripe_subscription' as const,
 	rate_limit_tier: 'default_claude_max_20x' as const,
-	model_selector_config: {
-		default_model: 'claude-sonnet-4-20250514',
-		models: [
-			{
-				id: 'claude-sonnet-4-20250514',
-				name: 'Claude Sonnet 4',
-				description: 'Balanced speed and intelligence via Puter AI',
-				puter_model: 'claude-sonnet-4',
-			},
-			{
-				id: 'claude-3-5-sonnet-20241022',
-				name: 'Claude 3.5 Sonnet',
-				description: 'Fast everyday assistant via Puter AI',
-				puter_model: 'claude-3-5-sonnet',
-			},
-			{
-				id: 'claude-3-7-sonnet-20250219',
-				name: 'Claude 3.7 Sonnet',
-				description: 'Hybrid reasoning via Puter AI',
-				puter_model: 'claude-3-7-sonnet',
-			},
-			{
-				id: 'claude-opus-4-20250514',
-				name: 'Claude Opus 4',
-				description: 'Deep reasoning via Puter AI',
-				puter_model: 'claude-opus-4',
-			},
-		],
-	},
+	model_selector_config: [
+		{
+			id: 'chat',
+			default_model: CLAUDE_DEFAULT_MODEL,
+			models: CLAUDE_DEMO_MODELS,
+		},
+		{
+			id: 'cowork',
+			default_model: CLAUDE_DEFAULT_MODEL,
+			models: CLAUDE_DEMO_MODELS,
+		},
+		{
+			id: 'code',
+			default_model: CLAUDE_DEFAULT_MODEL,
+			models: CLAUDE_DEMO_MODELS,
+		},
+	],
+	model_selector_state: [
+		{
+			id: 'chat',
+			model: CLAUDE_DEFAULT_MODEL,
+			selection_source: 'user',
+		},
+		{
+			id: 'cowork',
+			model: CLAUDE_DEFAULT_MODEL,
+			selection_source: 'user',
+		},
+		{
+			id: 'code',
+			model: CLAUDE_DEFAULT_MODEL,
+			selection_source: 'user',
+		},
+	],
 	feature_flags: {
 		desktop_app_enabled: true,
 		artifacts_enabled: true,
@@ -212,7 +337,7 @@ function getOrCreateConversation(convId: string, model?: string): StoredConversa
 			uuid: convId,
 			name: 'New Chat',
 			summary: '',
-			model: model || 'claude-sonnet-4-20250514',
+			model: model || CLAUDE_DEFAULT_MODEL,
 			created_at: now,
 			updated_at: now,
 			chat_messages: [],
@@ -223,7 +348,7 @@ function getOrCreateConversation(convId: string, model?: string): StoredConversa
 }
 
 function resolveClaudePuterModel(requested?: unknown): string {
-	const raw = typeof requested === 'string' && requested.trim() ? requested.trim() : 'claude-sonnet-4';
+	const raw = typeof requested === 'string' && requested.trim() ? requested.trim() : CLAUDE_DEFAULT_MODEL;
 	return mapToPuterModel(raw);
 }
 
@@ -268,7 +393,7 @@ async function handleClaudeConversationCompletion(
 	const requestedModel =
 		typeof body.model === 'string' && body.model.trim()
 			? body.model.trim()
-			: 'claude-sonnet-4-20250514';
+			: CLAUDE_DEFAULT_MODEL;
 	const puterModel = resolveClaudePuterModel(requestedModel);
 
 	const conv = getOrCreateConversation(convId, requestedModel);
@@ -452,23 +577,84 @@ export async function handleClaudeDesktopApiFetch(
 	// Account & auth endpoints.
 	if (
 		method === 'GET' &&
-		(pathname === '/api/auth/current_account' || pathname === '/api/account')
+		(pathname === '/api/auth/current_account' ||
+			pathname === '/api/account' ||
+			pathname === '/api/account_profile')
 	) {
 		return jsonResponse(CLAUDE_DEMO_ACCOUNT);
 	}
 
-	// Organizations list.
+	if (pathname === '/api/account/standing') {
+		return jsonResponse({ standing: 'good', restricted: false });
+	}
+	if (pathname === '/api/account/current_appeal') {
+		return jsonResponse({ appeal: null });
+	}
+	if (pathname === '/api/account/deletion-allowed') {
+		return jsonResponse({ allowed: false });
+	}
+
+	// Telemetry / RUM / logging sinks.
+	if (
+		pathname.startsWith('/api/event_logging') ||
+		pathname === '/api/v2/rum' ||
+		pathname === '/api/v2/profile' ||
+		pathname.startsWith('/cdn-cgi/')
+	) {
+		return jsonResponse({ ok: true });
+	}
+
+	// Organizations list and single org.
 	if (method === 'GET' && pathname === '/api/organizations') {
 		return jsonResponse([CLAUDE_DEMO_ORGANIZATION]);
 	}
+	if (method === 'GET' && /^\/api\/organizations\/[^/]+$/i.test(pathname)) {
+		return jsonResponse(CLAUDE_DEMO_ORGANIZATION);
+	}
 
-	// Bootstrap configuration (global or org-scoped).
+	// Current user access permissions (must match before generic /api/bootstrap/*).
+	if (method === 'GET' && /^\/api\/bootstrap\/[^/]+\/current_user_access$/i.test(pathname)) {
+		return jsonResponse(CLAUDE_DEMO_CURRENT_USER_ACCESS);
+	}
+
+	// Bootstrap configuration (global, edge-api, or org-scoped).
 	if (
 		method === 'GET' &&
 		(pathname === '/api/bootstrap' ||
+			pathname === '/edge-api/bootstrap' ||
+			/^\/api\/bootstrap\/[^/]+$/i.test(pathname) ||
 			/^\/api\/organizations\/[^/]+\/bootstrap$/i.test(pathname))
 	) {
 		return jsonResponse(CLAUDE_DEMO_BOOTSTRAP);
+	}
+
+	// Org sub-resources expected on boot by ion-dist.
+	if (/^\/api\/organizations\/[^/]+\/projects$/i.test(pathname)) {
+		return jsonResponse([]);
+	}
+	if (/^\/api\/organizations\/[^/]+\/chat_styles$/i.test(pathname)) {
+		return jsonResponse({ defaultStyles: [], customStyles: [] });
+	}
+	if (/^\/api\/organizations\/[^/]+\/settings$/i.test(pathname)) {
+		return jsonResponse(CLAUDE_DEMO_ACCOUNT.settings);
+	}
+	if (/^\/api\/organizations\/[^/]+\/mcp\//i.test(pathname)) {
+		return jsonResponse({ servers: [], tools: [], resources: [], prompts: [] });
+	}
+	if (/^\/api\/organizations\/[^/]+\/(?:model_configs|models)$/i.test(pathname)) {
+		return jsonResponse(CLAUDE_DEMO_MODELS);
+	}
+	if (/^\/api\/organizations\/[^/]+\/usage$/i.test(pathname)) {
+		return jsonResponse({ five_hour: { utilization: 0 }, seven_day: { utilization: 0 } });
+	}
+	if (/^\/api\/organizations\/[^/]+\/overage_spend_limit$/i.test(pathname)) {
+		return jsonResponse({ enabled: false, monthly_credit_limit: 0 });
+	}
+	if (/^\/api\/organizations\/[^/]+\/chat_conversations_v2$/i.test(pathname)) {
+		const list = Array.from(demoConversations.values()).sort((a, b) =>
+			b.updated_at.localeCompare(a.updated_at)
+		);
+		return jsonResponse({ data: list, has_more: false });
 	}
 
 	// Model selector state persistence.
@@ -485,7 +671,7 @@ export async function handleClaudeDesktopApiFetch(
 		return jsonResponse(
 			modelSelectorState.get(surface) ?? {
 				surface,
-				model: 'claude-sonnet-4-20250514',
+				model: CLAUDE_DEFAULT_MODEL,
 			}
 		);
 	}
@@ -535,6 +721,16 @@ export async function handleClaudeDesktopApiFetch(
 			demoConversations.delete(convId);
 			return new Response(null, { status: 204 });
 		}
+	}
+
+	// Catch-all for remaining Claude /api/*, /edge-api/*, and /claudeai-rpc/* calls so nothing 404s.
+	if (
+		pathname.startsWith('/api/') ||
+		pathname.startsWith('/edge-api/') ||
+		pathname.startsWith('/claudeai-rpc/') ||
+		pathname.startsWith('/v1/')
+	) {
+		return jsonResponse({});
 	}
 
 	return null;
@@ -894,11 +1090,237 @@ export function installClaudeDesktopShims(): void {
 	g[CLAUDE_SHIM_INSTALLED_KEY] = true;
 }
 
+let claudeSessionSeq = 1;
+let claudeIonArchivePromise: Promise<AsarArchive> | null = null;
+let claudeSwReadyPromise: Promise<ServiceWorker> | null = null;
+let claudeAsarPortChannel: MessageChannel | null = null;
+
+function getClaudeMimeType(relPath: string): string {
+	const lower = relPath.toLowerCase();
+	if (lower.endsWith('.js') || lower.endsWith('.mjs') || lower.endsWith('.cjs')) {
+		return 'application/javascript; charset=utf-8';
+	}
+	if (lower.endsWith('.css')) return 'text/css; charset=utf-8';
+	if (lower.endsWith('.html') || lower.endsWith('.htm')) return 'text/html; charset=utf-8';
+	if (lower.endsWith('.json')) return 'application/json; charset=utf-8';
+	if (lower.endsWith('.wasm')) return 'application/wasm';
+	if (lower.endsWith('.svg')) return 'image/svg+xml';
+	if (lower.endsWith('.png')) return 'image/png';
+	if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+	if (lower.endsWith('.webp')) return 'image/webp';
+	if (lower.endsWith('.ico')) return 'image/x-icon';
+	if (lower.endsWith('.woff2')) return 'font/woff2';
+	if (lower.endsWith('.woff')) return 'font/woff';
+	if (lower.endsWith('.ttf')) return 'font/ttf';
+	if (lower.endsWith('.txt') || lower.endsWith('.md')) return 'text/plain; charset=utf-8';
+	return 'application/octet-stream';
+}
+
+async function loadClaudeIonArchive(): Promise<AsarArchive> {
+	if (claudeIonArchivePromise) {
+		return claudeIonArchivePromise;
+	}
+	claudeIonArchivePromise = (async () => {
+		const manifestUrl = assetUrl(CLAUDE_ION_MANIFEST_PATH);
+		const manifestRes = await fetch(manifestUrl, { cache: 'force-cache' });
+		if (!manifestRes.ok) {
+			throw new Error(`Failed to fetch Claude ion-manifest.json: ${manifestRes.status}`);
+		}
+		const manifest = (await manifestRes.json()) as ClaudeIonManifest;
+		if (!Array.isArray(manifest.chunks) || manifest.chunks.length === 0) {
+			throw new Error('Claude ion-manifest.json has no chunks');
+		}
+
+		const baseDir = manifestUrl.slice(0, manifestUrl.lastIndexOf('/') + 1);
+		const gunzipIfNeeded = async (bytes: Uint8Array): Promise<Uint8Array> => {
+			if (bytes.byteLength >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b) {
+				const ds = new DecompressionStream('gzip');
+				const stream = new Blob([bytes as BlobPart]).stream().pipeThrough(ds);
+				return new Uint8Array(await new Response(stream).arrayBuffer());
+			}
+			return bytes;
+		};
+		const partBuffers = await Promise.all(
+			manifest.chunks.map(async (chunkName) => {
+				const res = await fetch(`${baseDir}${chunkName}`, { cache: 'force-cache' });
+				if (!res.ok) {
+					throw new Error(`Failed to fetch Claude archive chunk ${chunkName}: ${res.status}`);
+				}
+				const bytes = new Uint8Array(await res.arrayBuffer());
+				return manifest.encoding === 'gzip-chunks' ? gunzipIfNeeded(bytes) : bytes;
+			})
+		);
+
+		let totalLen = 0;
+		for (const part of partBuffers) totalLen += part.byteLength;
+		const combined = new Uint8Array(totalLen);
+		let offset = 0;
+		for (const part of partBuffers) {
+			combined.set(part, offset);
+			offset += part.byteLength;
+		}
+
+		const rawAsarBytes =
+			manifest.encoding === 'gzip' ? await gunzipIfNeeded(combined) : combined;
+
+		return parseAsar(rawAsarBytes);
+	})().catch((err) => {
+		claudeIonArchivePromise = null;
+		throw err;
+	});
+
+	return claudeIonArchivePromise;
+}
+
+async function waitForClaudeWorkerActivation(reg: ServiceWorkerRegistration): Promise<ServiceWorker> {
+	const worker = reg.installing || reg.waiting || reg.active;
+	if (!worker) {
+		throw new Error('Claude Desktop Service Worker failed to install');
+	}
+	if (worker.state === 'activated') return worker;
+	await new Promise<void>((resolve) => {
+		const timer = window.setTimeout(resolve, 5000);
+		const onState = (): void => {
+			if (worker.state === 'activated' || worker.state === 'redundant') {
+				window.clearTimeout(timer);
+				worker.removeEventListener('statechange', onState);
+				resolve();
+			}
+		};
+		worker.addEventListener('statechange', onState);
+	});
+	return reg.active || worker;
+}
+
+async function attachClaudeAsarPort(worker: ServiceWorker, archive: AsarArchive): Promise<void> {
+	if (claudeAsarPortChannel) {
+		try {
+			claudeAsarPortChannel.port1.close();
+		} catch {
+			// Ignore close errors.
+		}
+		claudeAsarPortChannel = null;
+	}
+
+	const channel = new MessageChannel();
+	claudeAsarPortChannel = channel;
+
+	let ackResolve: (() => void) | null = null;
+	const ackPromise = new Promise<void>((resolve) => {
+		ackResolve = resolve;
+		window.setTimeout(resolve, 3000);
+	});
+
+	channel.port1.onmessage = (ev: MessageEvent) => {
+		const msg = ev.data as { type?: string; id?: number; relPath?: string } | null;
+		if (!msg) return;
+		if (msg.type === 'vibeos-claude-asar-ack') {
+			if (ackResolve) {
+				const fn = ackResolve;
+				ackResolve = null;
+				fn();
+			}
+			return;
+		}
+		if (msg.type === 'vibeos-claude-asar-read' && typeof msg.id === 'number') {
+			const relPath = String(msg.relPath || '').replace(/^\/+/, '');
+			try {
+				const bytes = archive.readFile(relPath);
+				// Copy into a standalone ArrayBuffer so we can zero-copy transfer it to the SW.
+				const copy = new Uint8Array(bytes.byteLength);
+				copy.set(bytes);
+				channel.port1.postMessage(
+					{
+						id: msg.id,
+						ok: true,
+						buffer: copy.buffer,
+						contentType: getClaudeMimeType(relPath),
+					},
+					[copy.buffer]
+				);
+			} catch (err) {
+				channel.port1.postMessage({
+					id: msg.id,
+					ok: false,
+					error: err instanceof Error ? err.message : String(err),
+				});
+			}
+		}
+	};
+	channel.port1.start();
+
+	worker.postMessage({ type: 'vibeos-claude-asar-port' }, [channel.port2]);
+	await ackPromise;
+}
+
+async function ensureClaudeServiceWorker(archive: AsarArchive): Promise<ServiceWorker> {
+	if (!('serviceWorker' in navigator)) {
+		throw new Error('Service Worker API is unavailable in this browser context');
+	}
+	if (claudeSwReadyPromise) {
+		try {
+			const existing = await claudeSwReadyPromise;
+			if (existing.state === 'activated') {
+				await attachClaudeAsarPort(existing, archive);
+				return existing;
+			}
+		} catch {
+			claudeSwReadyPromise = null;
+		}
+	}
+
+	claudeSwReadyPromise = (async () => {
+		const reg = await navigator.serviceWorker.register(assetUrl(CLAUDE_SW_PATH), {
+			scope: assetUrl(CLAUDE_APP_PREFIX),
+			updateViaCache: 'none',
+		});
+		await reg.update().catch(() => {});
+		const worker = await waitForClaudeWorkerActivation(reg);
+		await attachClaudeAsarPort(worker, archive);
+		return worker;
+	})();
+
+	return claudeSwReadyPromise;
+}
+
 export async function launchClaudeDesktop(
 	api: DesktopAPI,
-	args: readonly string[] = []
+	_args: readonly string[] = []
 ): Promise<void> {
 	installClaudeDesktopShims();
+
+	const sessionId = `claude-${claudeSessionSeq++}-${Date.now().toString(36)}`;
+	const hostBridge: ClaudeHostBridge = {
+		sessionId,
+		async handleApiFetch(url: string, init?: RequestInit): Promise<Response> {
+			const res = await handleClaudeDesktopApiFetch(url, init);
+			const method = (init?.method ?? 'GET').toUpperCase();
+			let pathname = url;
+			try {
+				pathname = new URL(url, location.href).pathname;
+			} catch {
+				// Keep raw url string.
+			}
+			if (typeof window !== 'undefined') {
+				window.__vibeosClaudeApiLog = window.__vibeosClaudeApiLog || [];
+				if (window.__vibeosClaudeApiLog.length < 250) {
+					window.__vibeosClaudeApiLog.push({
+						method,
+						path: pathname,
+						status: res ? res.status : 200,
+						fallback: !res,
+					});
+				}
+			}
+			return res ?? jsonResponse({});
+		},
+	};
+
+	if (typeof window !== 'undefined') {
+		window.__vibeosClaudeHosts = window.__vibeosClaudeHosts || new Map();
+		window.__vibeosClaudeHosts.set(sessionId, hostBridge);
+	}
+
 	const captureApi: DesktopAPI = {
 		...api,
 		openWindow: (spec) => {
@@ -912,13 +1334,29 @@ export async function launchClaudeDesktop(
 			return w;
 		},
 	};
-	await launchAsarApp(captureApi, assetUrl('/electron-apps/claude/asar-manifest.json'), {
+
+	const runtime = createElectronRuntime(captureApi, {
 		appId: 'claude',
 		name: 'Claude',
-		icon: assetUrl('/electron-apps/claude/icon.png'),
-		fallbackUrl: 'https://claude.ai',
+		icon: assetUrl(CLAUDE_ICON_PATH),
+	});
+
+	const win = new runtime.BrowserWindow({
+		title: 'Claude',
+		appId: 'claude',
+		icon: assetUrl(CLAUDE_ICON_PATH),
 		width: 1120,
 		height: 740,
-		argv: ['claude', ...args],
+		backgroundColor: '#151515',
 	});
+
+	win.on('closed', () => {
+		window.__vibeosClaudeHosts?.delete(sessionId);
+	});
+
+	// Load and decompress ion-dist.asar.gz into memory, then attach to our SW.
+	const archive = await loadClaudeIonArchive();
+	await ensureClaudeServiceWorker(archive);
+
+	await win.loadURL(`${assetUrl(CLAUDE_INDEX_PATH)}?session=${encodeURIComponent(sessionId)}`);
 }

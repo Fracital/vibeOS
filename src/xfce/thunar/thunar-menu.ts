@@ -1054,13 +1054,10 @@ export const notPortedActions:Readonly<Record<string,string>>={
 	'custom-action':'Running custom actions (thunar_uca_base_provider_activated)',
 	'configure-columns':'The column editor (thunar_column_order_editor_new_and_show)',
 	'expandable-folders':'Expandable folders in the details view (thunar_details_view_toggle_expandable_folders)',
-	'detach-tab':'Detach Tab (thunar_window_action_detach_tab)',
 	'view-configure-toolbar':'The toolbar editor (thunar_window_action_show_toolbar_editor)',
-	'remove-bookmark':'Removing bookmarks (thunar_shortcuts_model_remove)',
 	'rename-bookmark':'Renaming bookmarks in place (thunar_shortcuts_view_rename_activated)',
 	'editable-cut':'The location entry clipboard from a context menu',
 	'editable-copy':'The location entry clipboard from a context menu',
 	'editable-paste':'The location entry clipboard from a context menu',
 	'set-wallpaper':'Set as wallpaper (plugins/thunar-wallpaper, twp_action_set_wallpaper)',
-	'create-document-template':'Creating a document from a template (thunar_action_manager_action_create_document, thunar_dialogs_show_create)',
 };
