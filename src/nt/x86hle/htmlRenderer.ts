@@ -124,6 +124,7 @@ interface WindowDomRecord {
 	clientArea: HTMLDivElement;
 	canvas: HTMLCanvasElement;
 	ctx: CanvasRenderingContext2D | null;
+	imageData: ImageData | null;
 	controlsLayer: HTMLDivElement;
 	controls: Map<number, HTMLElement>;
 	dragOffsetX: number;
@@ -277,6 +278,9 @@ const RENDERER_CSS = `
 	height: auto !important;
 	min-height: 0;
 	overflow: hidden;
+}
+.w32-window.w32-embedded-primary.w32-pure-canvas {
+	background: #000000;
 }
 .w32-window.w32-embedded-primary.w32-pure-canvas > .w32-client {
 	background: #000000;
@@ -1405,9 +1409,11 @@ export class Win32HtmlRenderer {
 		const expectedLen = width * height * 4;
 		if (pixels.length < expectedLen) return;
 		const view = pixels.length === expectedLen ? pixels : pixels.subarray(0, expectedLen);
-		const imgData = rec.ctx.createImageData(width, height);
-		imgData.data.set(view);
-		rec.ctx.putImageData(imgData, 0, 0);
+		if (!rec.imageData || rec.imageData.width !== width || rec.imageData.height !== height) {
+			rec.imageData = rec.ctx.createImageData(width, height);
+		}
+		rec.imageData.data.set(view);
+		rec.ctx.putImageData(rec.imageData, 0, 0);
 	}
 
 	private createShellAboutBanner(): HTMLDivElement {
@@ -1556,6 +1562,7 @@ export class Win32HtmlRenderer {
 			clientArea,
 			canvas,
 			ctx: null,
+			imageData: null,
 			controlsLayer,
 			controls: new Map(),
 			dragOffsetX: 0,

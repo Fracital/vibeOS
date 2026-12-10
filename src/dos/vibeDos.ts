@@ -396,6 +396,38 @@ export class VibeDosMachine {
 		this.cpu.halted = false;
 	}
 
+	isGuestMouseActive(): boolean {
+		return (
+			(this.memory.isAuxEnabled() && this.memory.isAuxReporting()) ||
+			this.serialMouse.isListening() ||
+			this.inPortMouse.isListening() ||
+			this.bios.mouse.cursorVisible >= 0
+		);
+	}
+
+	// Route relative mouse deltas to a single active hardware device (PS/2 > Serial > InPort)
+	// so guests that probe both COM1 and PS/2 during Plug-and-Play never receive 2x duplicate motion.
+	private dispatchRelativeMouse(
+		dx: number,
+		dy: number,
+		btn: number,
+		maxStep = MAX_UNACCEL_MOUSE_STEP
+	): boolean {
+		if (this.memory.isAuxEnabled() && this.memory.isAuxReporting()) {
+			this.memory.pushPs2MousePacket(dx, -dy, btn, maxStep);
+			return true;
+		}
+		if (this.serialMouse.isListening()) {
+			this.serialMouse.onPointerMove(dx, dy, btn, maxStep);
+			return true;
+		}
+		if (this.inPortMouse.isListening()) {
+			this.inPortMouse.onPointerMove(dx, dy, btn);
+			return true;
+		}
+		return false;
+	}
+
 	setMouseState(x: number, y: number, buttons: number): void {
 		const btn = buttons & 0x07;
 		const nx = Math.round(x);
@@ -408,15 +440,13 @@ export class VibeDosMachine {
 		this.lastMouseButtons = btn;
 
 		if (changed) {
-			this.serialMouse.onPointerMove(dx, dy, btn);
-			this.inPortMouse.onPointerMove(dx, dy, btn);
-			this.memory.pushPs2MousePacket(dx, -dy, btn);
+			this.dispatchRelativeMouse(dx, dy, btn);
 			this.cpu.halted = false;
 		}
 		this.bios.setMouseState(nx, ny, btn, this.cpu);
 	}
 
-	// Pin relative guest mouse devices (PS/2, Serial, InPort) to (0, 0) using fast homing steps,
+	// Pin the active relative guest mouse device (PS/2 > Serial > InPort) to (0, 0) using fast homing steps,
 	// then walk to exact (x, y) using acceleration-safe micro-steps so the guest cursor snaps
 	// 1:1 to the host pointer on entry, mode change, or driver initialization.
 	homeAndSyncMouse(x: number, y: number, buttons: number): void {
@@ -438,13 +468,11 @@ export class VibeDosMachine {
 			this.memory.pushPs2MousePacket(homeDx, -homeDy, 0, HOMING_FAST_STEP);
 			this.memory.pushPs2MousePacket(tx, -ty, btn, MAX_UNACCEL_MOUSE_STEP);
 			hwActive = true;
-		}
-		if (this.serialMouse.isListening()) {
+		} else if (this.serialMouse.isListening()) {
 			this.serialMouse.onPointerMove(homeDx, homeDy, 0, HOMING_FAST_STEP);
 			this.serialMouse.onPointerMove(tx, ty, btn, MAX_UNACCEL_MOUSE_STEP);
 			hwActive = true;
-		}
-		if (this.inPortMouse.isListening()) {
+		} else if (this.inPortMouse.isListening()) {
 			this.inPortMouse.onPointerMove(homeDx, homeDy, 0);
 			this.inPortMouse.onPointerMove(tx, ty, btn);
 			hwActive = true;
@@ -472,9 +500,7 @@ export class VibeDosMachine {
 		this.lastMouseButtons = btn;
 
 		if (changed) {
-			this.serialMouse.onPointerMove(dx, dy, btn);
-			this.inPortMouse.onPointerMove(dx, dy, btn);
-			this.memory.pushPs2MousePacket(dx, -dy, btn);
+			this.dispatchRelativeMouse(dx, dy, btn);
 			this.cpu.halted = false;
 		}
 		this.bios.setMouseState(nx, ny, btn, this.cpu);

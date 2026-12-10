@@ -415,54 +415,54 @@ html[data-gtk-theme='RedmondXP'][data-gtk-panel-system='true'] #vibeos-root .vo-
 	background: linear-gradient(
 		to bottom,
 		#3168d5 0%,
-		#4993e6 8%,
-		#2157d7 18%,
-		#2663e0 48%,
-		#1941a5 92%,
-		#15378e 100%
+		#4993e6 7%,
+		#245edb 18%,
+		#245edb 52%,
+		#1941a5 93%,
+		#16388f 100%
 	);
-	box-shadow: inset 0 1px 0 #5fa4f4;
+	box-shadow: inset 0 1px 0 #62a6f5;
 	color: #ffffff;
 }
 html[data-gtk-theme='RedmondXP'] #vibeos-root .vo-applications {
-	padding: 0 14px 0 8px;
+	padding: 0 15px 0 9px;
 	border: 1px solid #1e5f1e;
 	border-left-width: 0;
-	border-radius: 0 10px 10px 0;
+	border-radius: 0 11px 11px 0;
 	background: linear-gradient(
 		to bottom,
-		#70c96f 0%,
-		#41a841 12%,
-		#389c38 50%,
-		#298229 88%,
-		#1e6e1e 100%
+		#66c95e 0%,
+		#52b848 12%,
+		#388e2f 55%,
+		#2d7a24 90%,
+		#23661c 100%
 	);
-	box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45), 1px 0 2px rgba(0, 0, 0, 0.3);
+	box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.48), 1px 0 2px rgba(0, 0, 0, 0.32);
 	color: #ffffff;
 	font-family: "Trebuchet MS", Tahoma, sans-serif;
 	font-size: 13px;
 	font-weight: 700;
 	font-style: italic;
-	text-shadow: 1px 1px 1px rgba(0, 0, 0, 0.45);
+	text-shadow: 1px 1px 1px rgba(0, 0, 0, 0.48);
 }
 html[data-gtk-theme='RedmondXP'] #vibeos-root .vo-applications:hover {
 	background: linear-gradient(
 		to bottom,
-		#84d682 0%,
-		#52ba52 12%,
-		#44ac44 50%,
-		#349434 88%,
-		#267c26 100%
+		#7ad672 0%,
+		#62c958 12%,
+		#44a33a 55%,
+		#358c2b 90%,
+		#2a7822 100%
 	);
 	color: #ffffff;
 }
 html[data-gtk-theme='RedmondXP'] #vibeos-root .vo-applications.vo-open {
 	background: linear-gradient(
 		to bottom,
-		#1e6e1e 0%,
-		#2b822b 15%,
-		#2f8b2f 55%,
-		#247224 100%
+		#22641b 0%,
+		#2d7a24 18%,
+		#34872b 60%,
+		#266c1f 100%
 	);
 	box-shadow: inset 1px 1px 2px rgba(0, 0, 0, 0.45);
 	color: #ffffff;
@@ -470,15 +470,72 @@ html[data-gtk-theme='RedmondXP'] #vibeos-root .vo-applications.vo-open {
 html[data-gtk-theme='RedmondXP'] #vibeos-root .vo-clock {
 	background: linear-gradient(
 		to bottom,
-		#16adf0 0%,
-		#19b9f3 10%,
-		#0e90e6 50%,
-		#0d85dc 90%,
-		#0a6dc4 100%
+		#16a5ef 0%,
+		#1290e9 14%,
+		#0e7bd4 86%,
+		#0b6cc0 100%
 	);
 	border-left: 1px solid #095bc9;
-	box-shadow: inset 1px 0 0 #42c2f7;
+	box-shadow: inset 1px 0 0 #3ec0f6;
 	color: #ffffff;
+}
+html[data-gtk-theme='RedmondXP']
+	:is(
+		.vo-xfce-button,
+		.vo-app-button,
+		.vo-app-tab,
+		.vo-files-tool,
+		.vo-terminal-tool,
+		.vo-welcome-button,
+		.vo-app-catalog-remove,
+		.vo-mouse-reset
+	) {
+	background: linear-gradient(to bottom, #ffffff 0%, #f4f3ee 48%, #ecebe5 100%);
+	border: 1px solid #003c74;
+	border-radius: 3px;
+	color: #000000;
+	box-shadow: inset 0 -1px 1px rgba(0, 0, 0, 0.08), inset 1px 1px 0 #ffffff;
+}
+html[data-gtk-theme='RedmondXP']
+	:is(
+		.vo-xfce-button,
+		.vo-app-button,
+		.vo-app-tab,
+		.vo-files-tool,
+		.vo-terminal-tool,
+		.vo-welcome-button,
+		.vo-app-catalog-remove,
+		.vo-mouse-reset
+	):hover:not(:disabled) {
+	background: linear-gradient(to bottom, #ffffff 0%, #f7f6f1 48%, #efeee8 100%);
+	border-color: #003c74;
+	box-shadow: inset 0 0 0 1px #e68b2c, inset 0 0 0 2px #fdd889;
+}
+html[data-gtk-theme='RedmondXP']
+	:is(
+		.vo-xfce-button,
+		.vo-app-button,
+		.vo-app-tab,
+		.vo-files-tool,
+		.vo-terminal-tool,
+		.vo-welcome-button,
+		.vo-app-catalog-remove,
+		.vo-mouse-reset
+	):focus-visible:not(:disabled) {
+	border-color: #003c74;
+	box-shadow: inset 0 0 0 1px #6982ee, inset 0 0 0 2px #b6cef7;
+}
+html[data-gtk-theme='RedmondXP']
+	:is(
+		.vo-xfce-button:active,
+		.vo-app-button:active,
+		.vo-app-tab.vo-app-selected,
+		.vo-welcome-button:active
+	):not(:disabled) {
+	background: linear-gradient(to bottom, #e2e1d9 0%, #eae9e1 55%, #f3f2ec 100%);
+	border-color: #003c74;
+	color: #000000;
+	box-shadow: inset 1px 1px 2px rgba(0, 0, 0, 0.16);
 }
 html[data-gtk-theme='RedmondXP'] :is(.vo-xfce-notebook-tab, .vo-terminal-tab) {
 	background: linear-gradient(to bottom, #ffffff 0%, #f4f3ee 45%, #e6e4dc 100%);
@@ -543,7 +600,7 @@ html[data-gtk-theme='RedmondXP'] #vibeos-root ::-webkit-scrollbar-track:horizont
 html[data-gtk-theme='RedmondXP'] #vibeos-root ::-webkit-scrollbar-thumb:vertical {
 	background:
 		url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='9' height='9'%3E%3Cpath fill='%23ffffff' d='M1 1h7v1H1zm0 3h7v1H1zm0 3h7v1H1z'/%3E%3Cpath fill='%238aaee0' d='M1 2h7v1H1zm0 3h7v1H1zm0 3h7v1H1z'/%3E%3C/svg%3E") center / 9px 9px no-repeat,
-		linear-gradient(to right, #d2e4fc 0%, #bfd8fa 45%, #a8c7f5 100%);
+		linear-gradient(to right, #d8e7fc 0%, #c8d8f8 45%, #b1caf5 100%);
 	border: 1px solid #7ea4dc;
 	border-radius: 2px;
 	box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.75);
@@ -551,7 +608,7 @@ html[data-gtk-theme='RedmondXP'] #vibeos-root ::-webkit-scrollbar-thumb:vertical
 html[data-gtk-theme='RedmondXP'] #vibeos-root ::-webkit-scrollbar-thumb:horizontal {
 	background:
 		url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='9' height='9'%3E%3Cpath fill='%23ffffff' d='M1 1h1v7H1zm3 0h1v7H4zm3 0h1v7H7z'/%3E%3Cpath fill='%238aaee0' d='M2 1h1v7H2zm3 0h1v7H5zm3 0h1v7H8z'/%3E%3C/svg%3E") center / 9px 9px no-repeat,
-		linear-gradient(to bottom, #d2e4fc 0%, #bfd8fa 45%, #a8c7f5 100%);
+		linear-gradient(to bottom, #d8e7fc 0%, #c8d8f8 45%, #b1caf5 100%);
 	border: 1px solid #7ea4dc;
 	border-radius: 2px;
 	box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.75);

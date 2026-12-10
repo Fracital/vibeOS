@@ -398,11 +398,14 @@ export type VibeDosWorkerHostMessage =
 	| { type: 'wake' }
 	| { type: 'frame-ack' }
 	| { type: 'mouse'; x: number; y: number; buttons: number; sync?: boolean }
+	| { type: 'mouse-delta'; dx: number; dy: number; buttons: number }
 	| { type: 'pause' }
 	| { type: 'resume' }
 	| { type: 'reset' }
 	| { type: 'stop' }
 	| { type: 'get-regs'; requestId?: number }
+	| { type: 'save-state'; requestId: number }
+	| { type: 'restore-state'; requestId: number; stateBytes: ArrayBuffer }
 	| VibeDosWorkerCommand;
 
 export type VibeDosWorkerOutMessage =
@@ -424,7 +427,21 @@ export type VibeDosWorkerOutMessage =
 		rgba?: Uint8ClampedArray;
 	}
 	| { type: 'regs'; requestId?: number; regs: VibeDosCpuRegs }
+	| {
+		type: 'save-state-result';
+		requestId: number;
+		ok: boolean;
+		stateBytes?: ArrayBuffer;
+		error?: string;
+	}
+	| {
+		type: 'restore-state-result';
+		requestId: number;
+		ok: boolean;
+		error?: string;
+	}
 	| { type: 'terminated'; exitCode: number; instructionCount: number }
+	| { type: 'mouse-status'; active: boolean; absolute: boolean }
 	| { type: 'state'; state: 'running' | 'paused' | 'stopped' | 'terminated'; exitCode?: number }
 	| { type: 'error'; message: string }
 	| VibeDosWorkerEvent;
@@ -476,6 +493,8 @@ export class VibeDosDedicatedWorker {
 	private lastMouseScreenW = 0;
 	private lastMouseScreenH = 0;
 	private sandboXpMouseActive = false;
+	private lastGuestMouseActive = false;
+	private lastGuestMouseAbsolute = false;
 	private instructionCount = 0;
 	private cpuUserMicros = 0;
 	private cpuSysMicros = 0;
@@ -554,6 +573,13 @@ export class VibeDosDedicatedWorker {
 				return;
 			}
 
+			case 'mouse-delta': {
+				if (!this.machine) return;
+				this.applyMouseDelta(msg.dx, msg.dy, msg.buttons & 0x07);
+				this.wakeNow();
+				return;
+			}
+
 			case 'pause': {
 				this.paused = true;
 				this.clearLoop();
@@ -622,6 +648,99 @@ export class VibeDosDedicatedWorker {
 					requestId: msg.requestId,
 					regs: this.readCpuRegs(),
 				});
+				return;
+			}
+
+			case 'save-state': {
+				if (!this.machine) {
+					this.post({
+						type: 'save-state-result',
+						requestId: msg.requestId,
+						ok: false,
+						error: 'vibeDOS machine is not booted.',
+					});
+					return;
+				}
+				try {
+					const raw = this.machine.saveState();
+					const buf =
+						raw.byteOffset === 0 && raw.byteLength === raw.buffer.byteLength
+							? (raw.buffer as ArrayBuffer)
+							: raw.slice().buffer;
+					this.post(
+						{
+							type: 'save-state-result',
+							requestId: msg.requestId,
+							ok: true,
+							stateBytes: buf,
+						},
+						[buf]
+					);
+				} catch (error) {
+					this.post({
+						type: 'save-state-result',
+						requestId: msg.requestId,
+						ok: false,
+						error: error instanceof Error ? error.message : String(error),
+					});
+				}
+				return;
+			}
+
+			case 'restore-state': {
+				if (!this.machine) {
+					this.post({
+						type: 'restore-state-result',
+						requestId: msg.requestId,
+						ok: false,
+						error: 'vibeDOS machine is not booted.',
+					});
+					return;
+				}
+				try {
+					this.clearLoop();
+					this.machine.restoreState(new Uint8Array(msg.stateBytes));
+					this.lastMouseX = null;
+					this.lastMouseY = null;
+					this.lastMouseButtons = 0;
+					this.lastAuxReportingEpoch = this.machine.memory.getAuxReportingEpoch();
+					this.lastSerialInitEpoch = this.machine.serialMouse.getInitEpoch();
+					this.lastMouseScreenW = 0;
+					this.lastMouseScreenH = 0;
+					this.sandboXpMouseActive = false;
+					this.lastGuestMouseActive = false;
+					this.lastGuestMouseAbsolute = false;
+					this.maybeReportMouseStatus();
+					this.lastAotIdleKey = '';
+					this.aotIdleWarmups = 0;
+					if (this.bridge) {
+						this.maybePublishVideoFrame(
+							performance.now(),
+							true,
+							Boolean(this.machine.cpu.halted),
+							Boolean(this.machine.cpu.terminated),
+							this.machine.cpu.exitCode
+						);
+					}
+					if (this.running && !this.paused && !this.machine.cpu.terminated) {
+						this.scheduleNextSlice(0);
+					}
+					this.post({
+						type: 'restore-state-result',
+						requestId: msg.requestId,
+						ok: true,
+					});
+				} catch (error) {
+					if (this.running && !this.paused && !this.machine.cpu.terminated) {
+						this.scheduleNextSlice(0);
+					}
+					this.post({
+						type: 'restore-state-result',
+						requestId: msg.requestId,
+						ok: false,
+						error: error instanceof Error ? error.message : String(error),
+					});
+				}
 				return;
 			}
 
@@ -763,6 +882,8 @@ export class VibeDosDedicatedWorker {
 			this.lastMouseScreenW = 0;
 			this.lastMouseScreenH = 0;
 			this.sandboXpMouseActive = false;
+			this.lastGuestMouseActive = false;
+			this.lastGuestMouseAbsolute = false;
 			this.instructionCount = 0;
 			this.cpuUserMicros = 0;
 			this.cpuSysMicros = 0;
@@ -823,6 +944,7 @@ export class VibeDosDedicatedWorker {
 			}
 			this.lastMouseX = tx;
 			this.lastMouseY = ty;
+			this.maybeReportMouseStatus();
 			return;
 		}
 
@@ -859,12 +981,60 @@ export class VibeDosDedicatedWorker {
 			return;
 		}
 
-		// PS/2 and Serial mouse devices split arbitrary deltas into <= 3px acceleration-safe
+		// PS/2 and Serial mouse devices split arbitrary deltas into acceleration-safe
 		// micro-packets internally with no step cap, applying button edges on the final packet.
 		machine.setMouseState(tx, ty, mask);
 		this.lastMouseX = tx;
 		this.lastMouseY = ty;
 		this.lastMouseButtons = mask;
+		this.maybeReportMouseStatus();
+	}
+
+	private applyMouseDelta(dx: number, dy: number, buttons: number): void {
+		const machine = this.machine;
+		if (!machine) return;
+		const mask = buttons & 0x07;
+		const ram = machine.memory.ram;
+		if (!this.sandboXpMouseActive && hasSandboXpMouseBuffer(ram)) {
+			this.sandboXpMouseActive = true;
+		}
+		if (this.sandboXpMouseActive) {
+			const screen = machine.getScreenSize();
+			const baseX = this.lastMouseX ?? Math.floor(screen.width / 2);
+			const baseY = this.lastMouseY ?? Math.floor(screen.height / 2);
+			const nx = Math.max(0, Math.min(Math.max(0, screen.width - 1), Math.round(baseX + dx)));
+			const ny = Math.max(0, Math.min(Math.max(0, screen.height - 1), Math.round(baseY + dy)));
+			writeSandboXpMouseCoords(ram, nx, ny);
+			if (mask !== this.lastMouseButtons) {
+				machine.moveMouseDelta(0, 0, mask);
+				this.lastMouseButtons = mask;
+			}
+			this.lastMouseX = nx;
+			this.lastMouseY = ny;
+			this.maybeReportMouseStatus();
+			return;
+		}
+
+		machine.moveMouseDelta(dx, dy, mask);
+		this.lastMouseX = machine.bios.mouse.x;
+		this.lastMouseY = machine.bios.mouse.y;
+		this.lastMouseButtons = mask;
+		this.maybeReportMouseStatus();
+	}
+
+	private maybeReportMouseStatus(): void {
+		const machine = this.machine;
+		if (!machine) return;
+		if (!this.sandboXpMouseActive && hasSandboXpMouseBuffer(machine.memory.ram)) {
+			this.sandboXpMouseActive = true;
+		}
+		const active = this.sandboXpMouseActive || machine.isGuestMouseActive();
+		const absolute = this.sandboXpMouseActive;
+		if (active !== this.lastGuestMouseActive || absolute !== this.lastGuestMouseAbsolute) {
+			this.lastGuestMouseActive = active;
+			this.lastGuestMouseAbsolute = absolute;
+			this.post({ type: 'mouse-status', active, absolute });
+		}
 	}
 
 	private drainSharedInputs(): void {
@@ -1065,6 +1235,7 @@ export class VibeDosDedicatedWorker {
 			const tStep = performance.now();
 
 			this.maybePublishVideoFrame(tStep, false, halted, terminated, exitCode);
+			this.maybeReportMouseStatus();
 			const tEnd = performance.now();
 
 			this.cpuUserMicros += Math.max(0, Math.round((tStep - t0) * 1000));

@@ -1698,22 +1698,25 @@ export function launchVmRuntime(
 			};
 
 			const isPointerLocked = (): boolean => {
+				if (session.isPointerLocked?.()) return true;
 				const lockEl = document.pointerLockElement;
 				return Boolean(lockEl && (screenEl.contains(lockEl) || lockEl === document.body));
 			};
 
 			const releasePointerLock = (): void => {
 				if (document.pointerLockElement) document.exitPointerLock?.();
+				session.unlockMouse?.();
 			};
 
 			const toggleMouseIntegration = (): void => {
 				mouseIntegration = !mouseIntegration;
+				session.setMouseIntegration?.(mouseIntegration);
 				if (mouseIntegration) {
 					releasePointerLock();
 					showStatus('Mouse integration enabled');
 				} else {
 					if (session.isRunning()) session.lockMouse();
-					showStatus(`Mouse captured (press ${hostKeyLabel(vm.hostKey)} to release)`);
+					showStatus(`Mouse integration disabled (click screen to capture, ${hostKeyLabel(vm.hostKey)} to release)`);
 				}
 				syncLeds();
 			};
@@ -3133,6 +3136,17 @@ export function launchVmRuntime(
 							if (closed) return;
 							guestAbsoluteMouse = enabled;
 							syncLeds();
+						},
+						onPointerLockChange: (locked) => {
+							if (closed) return;
+							syncLeds();
+							if (locked) {
+								showStatus(`Mouse captured. Press ${hostKeyLabel(vm.hostKey)} to release.`);
+							} else if (!mouseIntegration) {
+								showStatus('Mouse integration disabled (click screen to capture)');
+							} else {
+								showStatus(session.isPaused() ? 'Paused' : 'Running');
+							}
 						},
 						onScreenSize: () => {
 							if (closed) return;

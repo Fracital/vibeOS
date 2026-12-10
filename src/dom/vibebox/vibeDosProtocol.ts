@@ -80,6 +80,7 @@ export type HostToRunnerMsg =
 		type: 'set-input';
 		keyboard?: boolean;
 		mouse?: boolean;
+		mouseIntegration?: boolean;
 		focused?: boolean;
 		visible?: boolean;
 	}
@@ -90,8 +91,11 @@ export type HostToRunnerMsg =
 	}
 	| { type: 'set-shader-mode'; mode: VibeDosShaderMode }
 	| { type: 'lock-mouse' }
+	| { type: 'unlock-mouse' }
 	| { type: 'get-regs'; requestId: number }
-	| { type: 'capture'; requestId: number; kind: 'preview' | 'screenshot' };
+	| { type: 'capture'; requestId: number; kind: 'preview' | 'screenshot' }
+	| { type: 'save-state'; requestId: number }
+	| { type: 'restore-state'; requestId: number; stateBytes: ArrayBuffer };
 
 export type RunnerToHostMsg =
 	| {
@@ -135,6 +139,21 @@ export type RunnerToHostMsg =
 		kind: 'preview' | 'screenshot';
 		dataUrl: string | null;
 	}
+	| {
+		type: 'save-state-result';
+		requestId: number;
+		ok: boolean;
+		stateBytes?: ArrayBuffer;
+		error?: string;
+	}
+	| {
+		type: 'restore-state-result';
+		requestId: number;
+		ok: boolean;
+		error?: string;
+	}
+	| { type: 'pointer-lock'; locked: boolean }
+	| { type: 'mouse-status'; active: boolean; absolute: boolean }
 	| {
 		type: 'state';
 		state: 'running' | 'paused' | 'stopped' | 'terminated';

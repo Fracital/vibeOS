@@ -279,6 +279,7 @@ export interface X86HleFrameResult {
 
 export interface X86HleStepLoopOptions {
 	maxInstructionsPerFrame?: number;
+	maxWallMs?: number;
 	frameIntervalMs?: number;
 	onFrame?: (result: X86HleFrameResult) => void;
 	onExit?: (result: X86HleRunResult) => void;
@@ -801,6 +802,7 @@ export class X86HleKernel {
 	// WM_TIMER ticks, queued mouse/keyboard/WM_COMMAND events, and renders.
 	stepLoop(options: X86HleStepLoopOptions = {}): X86HleStepLoopHandle {
 		const maxPerFrame = options.maxInstructionsPerFrame ?? 50_000;
+		const maxWallMs = options.maxWallMs ?? 12;
 		const intervalMs = options.frameIntervalMs ?? 16;
 		let running = true;
 		let totalSteps = 0;
@@ -828,7 +830,7 @@ export class X86HleKernel {
 		const tick = async () => {
 			if (!running) return;
 			try {
-				const frame = await this.runFrame(maxPerFrame);
+				const frame = await this.runFrame(maxPerFrame, maxWallMs);
 				totalSteps += frame.steps;
 				if (options.onFrame) options.onFrame(frame);
 				if (frame.exited || frame.halted) {

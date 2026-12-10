@@ -2,8 +2,8 @@
 // for 1:1 host-to-guest mouse synchronization across DOS and Windows guests in vibeDOS.
 
 // Maximum per-packet delta in counts/mickeys that stays strictly below Windows 1.01/3.1/95/98/ME/NT4/2K/XP
-// default ballistic acceleration thresholds (4-6 counts), keeping 1 count = 1 guest pixel.
-export const MAX_UNACCEL_MOUSE_STEP = 3;
+// default ballistic acceleration and Enhance Pointer Precision thresholds, keeping 1 count = 1 guest pixel.
+export const MAX_UNACCEL_MOUSE_STEP = 2;
 
 // Fast safe 8-bit signed step for corner-homing to (0, 0) where the screen edge clamps overshoot.
 export const HOMING_FAST_STEP = 32;

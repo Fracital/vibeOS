@@ -71,6 +71,22 @@ export interface IdeHostPtyBridge {
 	kill: (ptyId: number, signal?: string) => void;
 }
 
+export interface IdeHostPuterBridge {
+	chat: (
+		messagesOrPrompt: string | ReadonlyArray<{ role: string; content: unknown }>,
+		options?: {
+			model?: string;
+			stream?: boolean;
+			onChunk?: (text: string) => void;
+			temperature?: number;
+			maxTokens?: number;
+			enableTools?: boolean;
+			cwd?: string;
+		}
+	) => Promise<string>;
+	listModels: (forceRefresh?: boolean) => Promise<unknown[]>;
+}
+
 declare global {
 	interface Window {
 		__vibeosIdeRunnerStatus?: IdeRunnerStatus;
@@ -82,6 +98,7 @@ declare global {
 				cwd?: string
 			) => Promise<{ stdout: string; stderr: string; exitCode: number }>;
 			pty?: IdeHostPtyBridge;
+			puter?: IdeHostPuterBridge;
 			windowControl?: IdeWindowControlBridge;
 		};
 	}
@@ -532,9 +549,11 @@ export function bootIdeRunnerClient(): void {
 		window.removeEventListener('message', onInitMessage);
 
 		let nextRpcId = 1;
+		let nextPuterStreamId = 1;
 		let currentMaximized = false;
 		let currentFocused = true;
 		const stateListeners = new Set<(state: IdeWindowState) => void>();
+		const puterChunkListeners = new Map<number, (chunk: string) => void>();
 		const ptyListeners = new Map<
 			number,
 			{ onData: (chunk: string) => void; onExit: (exitCode: number) => void }
@@ -596,6 +615,17 @@ export function bootIdeRunnerClient(): void {
 						}
 					} else {
 						pendingPtyExit.set(msg.ptyId, msg.exitCode);
+					}
+					return;
+				}
+				if (msg.event === 'puter-chat-chunk') {
+					const listener = puterChunkListeners.get(msg.streamId);
+					if (listener) {
+						try {
+							listener(msg.chunk);
+						} catch {
+							// Ignore listener errors.
+						}
 					}
 					return;
 				}
@@ -733,6 +763,36 @@ export function bootIdeRunnerClient(): void {
 			},
 		};
 
+		const puterBridge: IdeHostPuterBridge = {
+			chat: async (messagesOrPrompt, options) => {
+				const hasChunkCb = typeof options?.onChunk === 'function';
+				const streamId = hasChunkCb ? nextPuterStreamId++ : 0;
+				if (hasChunkCb && options?.onChunk) {
+					puterChunkListeners.set(streamId, options.onChunk);
+				}
+				try {
+					return await rpcCall<string>('puter:chat', {
+						messagesOrPrompt,
+						streamId,
+						options: {
+							...(options?.model !== undefined ? { model: options.model } : {}),
+							...(options?.stream !== undefined ? { stream: options.stream } : {}),
+							...(options?.temperature !== undefined ? { temperature: options.temperature } : {}),
+							...(options?.maxTokens !== undefined ? { maxTokens: options.maxTokens } : {}),
+							...(options?.enableTools !== undefined ? { enableTools: options.enableTools } : {}),
+							...(options?.cwd !== undefined ? { cwd: options.cwd } : {}),
+						},
+					});
+				} finally {
+					if (streamId > 0) {
+						puterChunkListeners.delete(streamId);
+					}
+				}
+			},
+			listModels: (forceRefresh = false) =>
+				rpcCall<unknown[]>('puter:listModels', { forceRefresh }),
+		};
+
 		window.__vibeosIdeHostBridge = {
 			showMessageBox: (options) =>
 				rpcCall<{ response: number; checkboxChecked: boolean }>('host:showMessageBox', { options }),
@@ -744,6 +804,7 @@ export function bootIdeRunnerClient(): void {
 					cwd: cwd || '/home/user',
 				}),
 			pty: ptyBridge,
+			puter: puterBridge,
 			windowControl,
 		};
 

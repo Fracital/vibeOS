@@ -110,8 +110,24 @@ export interface VmSnapshot {
 	description: string;
 	createdAt: number;
 	stateBytes?: ArrayBuffer;
+	stateUrl?: string;
+	sizeBytes?: number;
 	previewDataUrl?: string;
+	builtIn?: boolean;
 }
+
+export const STATIC_VIBEDOS_PREVIEWS = new Set([
+	'vibedos-msdos',
+	'vibedos-freedos',
+	'vibedos-win101',
+	'vibedos-win31',
+	'vibedos-win95',
+	'vibedos-win98',
+	'vibedos-winme',
+	'vibedos-winnt4',
+	'vibedos-win2k',
+	'vibedos-winxp',
+]);
 
 export interface VmSerialPort {
 	port: number;
@@ -1451,7 +1467,26 @@ export class VibeBoxStore {
 	}
 
 	getSnapshots(vmId: string): VmSnapshot[] {
-		return (this.snapshots.get(vmId) ?? []).map((snap) => ({ ...snap }));
+		const out: VmSnapshot[] = [];
+		const vm = this.getVm(vmId);
+		if (vm?.stateImageUrl) {
+			out.push({
+				id: 'builtin-state',
+				name: vm.engine === 'vibedos' ? 'Desktop Snapshot (Built-in)' : 'Saved State (Built-in)',
+				description: vm.stateImageUrl,
+				createdAt: Date.UTC(2026, 11, 10, 16, 0, 0),
+				stateUrl: vm.stateImageUrl,
+				previewDataUrl:
+					vm.engine === 'vibedos' && STATIC_VIBEDOS_PREVIEWS.has(vm.id)
+						? `/vibedos-previews/${vm.id}.png`
+						: undefined,
+				builtIn: true,
+			});
+		}
+		for (const snap of this.snapshots.get(vmId) ?? []) {
+			out.push({ ...snap });
+		}
+		return out;
 	}
 
 	addSnapshot(vmId: string, snap: VmSnapshot): void {

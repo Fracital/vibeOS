@@ -119,13 +119,13 @@ html[data-gtk-theme='RedmondXP'] .xfce4-panel.panel.background[data-vgtk-theme-s
 	background: linear-gradient(
 		to bottom,
 		#3168d5 0%,
-		#4993e6 8%,
-		#2157d7 18%,
-		#2663e0 48%,
-		#1941a5 92%,
-		#15378e 100%
+		#4993e6 7%,
+		#245edb 18%,
+		#245edb 52%,
+		#1941a5 93%,
+		#16388f 100%
 	) !important;
-	box-shadow: inset 0 1px 0 #5fa4f4;
+	box-shadow: inset 0 1px 0 #62a6f5;
 	color: #ffffff;
 	font-family: Tahoma, "MS Sans Serif", "Open Sans", sans-serif;
 	font-size: 11px;
@@ -135,34 +135,34 @@ html[data-gtk-theme='RedmondXP'] .xfce4-panel.panel.background[data-vgtk-theme-s
 	text-rendering: optimizeSpeed;
 }
 html[data-gtk-theme='RedmondXP'] .xfce4-panel.panel.background[data-vgtk-theme-scope] .g-button.panel-applicationsmenu-button {
-	padding: 0 14px 0 8px;
+	padding: 0 15px 0 9px;
 	border: 1px solid #1e5f1e;
 	border-left-width: 0;
-	border-radius: 0 10px 10px 0;
+	border-radius: 0 11px 11px 0;
 	background: linear-gradient(
 		to bottom,
-		#70c96f 0%,
-		#41a841 12%,
-		#389c38 50%,
-		#298229 88%,
-		#1e6e1e 100%
+		#66c95e 0%,
+		#52b848 12%,
+		#388e2f 55%,
+		#2d7a24 90%,
+		#23661c 100%
 	);
-	box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45), 1px 0 2px rgba(0, 0, 0, 0.3);
+	box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.48), 1px 0 2px rgba(0, 0, 0, 0.32);
 	color: #ffffff;
 	font-family: "Trebuchet MS", Tahoma, sans-serif;
 	font-size: 13px;
 	font-weight: 700;
 	font-style: italic;
-	text-shadow: 1px 1px 1px rgba(0, 0, 0, 0.45);
+	text-shadow: 1px 1px 1px rgba(0, 0, 0, 0.48);
 }
 html[data-gtk-theme='RedmondXP'] .xfce4-panel.panel.background[data-vgtk-theme-scope] .g-button.panel-applicationsmenu-button:hover {
 	background: linear-gradient(
 		to bottom,
-		#84d682 0%,
-		#52ba52 12%,
-		#44ac44 50%,
-		#349434 88%,
-		#267c26 100%
+		#7ad672 0%,
+		#62c958 12%,
+		#44a33a 55%,
+		#358c2b 90%,
+		#2a7822 100%
 	);
 	color: #ffffff;
 }
@@ -170,10 +170,10 @@ html[data-gtk-theme='RedmondXP'] .xfce4-panel.panel.background[data-vgtk-theme-s
 html[data-gtk-theme='RedmondXP'] .xfce4-panel.panel.background[data-vgtk-theme-scope] .g-button.panel-applicationsmenu-button.checked {
 	background: linear-gradient(
 		to bottom,
-		#1e6e1e 0%,
-		#2b822b 15%,
-		#2f8b2f 55%,
-		#247224 100%
+		#22641b 0%,
+		#2d7a24 18%,
+		#34872b 60%,
+		#266c1f 100%
 	);
 	box-shadow: inset 1px 1px 2px rgba(0, 0, 0, 0.45);
 	color: #ffffff;
@@ -239,27 +239,25 @@ html[data-gtk-theme='RedmondXP'] .xfce4-panel.panel.background[data-vgtk-theme-s
 html[data-gtk-theme='RedmondXP'] .xfce4-panel.panel.background[data-vgtk-theme-scope] .g-box:has(> .vo-xfce-systray-external) {
 	background: linear-gradient(
 		to bottom,
-		#16adf0 0%,
-		#19b9f3 10%,
-		#0e90e6 50%,
-		#0d85dc 90%,
-		#0a6dc4 100%
+		#16a5ef 0%,
+		#1290e9 14%,
+		#0e7bd4 86%,
+		#0b6cc0 100%
 	);
 	border-left: 1px solid #095bc9;
-	box-shadow: inset 1px 0 0 #42c2f7;
+	box-shadow: inset 1px 0 0 #3ec0f6;
 }
 html[data-gtk-theme='RedmondXP'] .xfce4-panel.panel.background[data-vgtk-theme-scope] .g-button.panel-clock-button,
 html[data-gtk-theme='RedmondXP'] .xfce4-panel.panel.background[data-vgtk-theme-scope] .g-button.panel-actions-button {
 	background: linear-gradient(
 		to bottom,
-		#16adf0 0%,
-		#19b9f3 10%,
-		#0e90e6 50%,
-		#0d85dc 90%,
-		#0a6dc4 100%
+		#16a5ef 0%,
+		#1290e9 14%,
+		#0e7bd4 86%,
+		#0b6cc0 100%
 	);
 	border-left: 1px solid #095bc9;
-	box-shadow: inset 1px 0 0 #42c2f7;
+	box-shadow: inset 1px 0 0 #3ec0f6;
 	color: #ffffff;
 	font-family: Tahoma, "MS Sans Serif", sans-serif;
 	font-size: 11px;

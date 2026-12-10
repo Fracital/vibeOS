@@ -237,9 +237,17 @@
 	display: none;
 }
 
-/* Windows XP Luna (NT 5.1 shell/themes/luna) seamless titlebar gradient,
-   transparent top-left icon slot, and crisp Trebuchet MS 13px bold title font. */
+/* Windows XP Luna (NT 5.1 shell/themes/luna): curved 30px glossy royal-blue titlebar,
+   3px solid Luna frame borders, 21x21px white-bordered glossy caption buttons, and
+   crisp Trebuchet MS 13px bold title font. */
 #vibeos-root[data-xfwm-theme='RedmondXP'] .vo-windows > .vo-window:not(.vo-window-chrome) {
+	--xfwm-frame-left: 3px;
+	--xfwm-frame-right: 3px;
+	--xfwm-frame-bottom: 3px;
+	--xfwm-frame-bottom-left-width: 3px;
+	--xfwm-frame-bottom-left-height: 3px;
+	--xfwm-frame-bottom-right-width: 3px;
+	--xfwm-frame-bottom-right-height: 3px;
 	border-radius: 8px 8px 0 0;
 }
 #vibeos-root[data-xfwm-theme='RedmondXP'] .vo-windows > .vo-window.vo-maximized:not(.vo-window-chrome) {
@@ -247,41 +255,80 @@
 }
 #vibeos-root[data-xfwm-theme='RedmondXP'] .vo-windows > .vo-window:not(.vo-window-chrome) .vo-xfwm-title {
 	border-radius: 8px 8px 0 0;
+	border: 1px solid #7a96df;
+	border-bottom: 0;
 	background: linear-gradient(
 		to bottom,
-		#7697e7 0%,
-		#9db9eb 6%,
-		#88a8e3 18%,
-		#7a9ae0 50%,
-		#7393dc 88%,
-		#6d8cd6 100%
+		#9db9eb 0%,
+		#7a96df 12%,
+		#7a96df 88%,
+		#6a85ce 100%
 	);
-	box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.35), inset -1px 0 0 rgba(255, 255, 255, 0.2);
+	box-shadow:
+		inset 0 1px 0 rgba(255, 255, 255, 0.45),
+		inset 1px 0 0 rgba(255, 255, 255, 0.25),
+		inset -1px 0 0 rgba(90, 120, 195, 0.45);
 }
 #vibeos-root[data-xfwm-theme='RedmondXP'] .vo-windows > .vo-window.vo-active:not(.vo-window-chrome) .vo-xfwm-title {
+	border-color: #001ea0;
 	background: linear-gradient(
 		to bottom,
-		#0058ee 0%,
-		#3593ff 4%,
-		#288eff 10%,
-		#127dff 18%,
-		#036ffc 27%,
-		#0262ee 38%,
-		#0057e5 50%,
-		#0054e3 62%,
-		#0055eb 74%,
-		#005bf5 84%,
-		#026afe 92%,
-		#0062ef 96%,
-		#0052d6 100%
+		#3f94ff 0%,
+		#0058e6 8%,
+		#0053e0 40%,
+		#026afe 88%,
+		#0046d5 95%,
+		#003bb5 100%
 	);
-	box-shadow: inset 0 1px 0 #166aee, inset 1px 0 0 rgba(255, 255, 255, 0.25), inset -1px 0 0 rgba(0, 50, 160, 0.45);
+	box-shadow:
+		inset 0 1px 0 rgba(155, 206, 255, 0.72),
+		inset 1px 0 0 rgba(255, 255, 255, 0.24),
+		inset -1px 0 0 rgba(0, 30, 160, 0.5);
 }
 #vibeos-root[data-xfwm-theme='RedmondXP'] .vo-windows > .vo-window.vo-maximized:not(.vo-window-chrome) .vo-xfwm-title {
 	border-radius: 0;
+	border-left: 0;
+	border-right: 0;
 }
 #vibeos-root[data-xfwm-theme='RedmondXP'] .vo-windows > .vo-window:not(.vo-window-chrome) .vo-xfwm-part {
 	background-image: none !important;
+}
+#vibeos-root[data-xfwm-theme='RedmondXP'] .vo-windows > .vo-window:not(.vo-window-chrome) > .vo-xfwm-side {
+	background-image: none !important;
+	background-color: #7a96df;
+}
+#vibeos-root[data-xfwm-theme='RedmondXP'] .vo-windows > .vo-window.vo-active:not(.vo-window-chrome) > .vo-xfwm-side {
+	background-color: #0054e3;
+}
+#vibeos-root[data-xfwm-theme='RedmondXP'] .vo-windows > .vo-window:not(.vo-window-chrome) > .vo-xfwm-left {
+	box-shadow: inset 1px 0 0 #5f7ec7, inset -1px 0 0 rgba(255, 255, 255, 0.28);
+}
+#vibeos-root[data-xfwm-theme='RedmondXP'] .vo-windows > .vo-window.vo-active:not(.vo-window-chrome) > .vo-xfwm-left {
+	box-shadow: inset 1px 0 0 #001ea0, inset -1px 0 0 rgba(115, 175, 255, 0.45);
+}
+#vibeos-root[data-xfwm-theme='RedmondXP'] .vo-windows > .vo-window:not(.vo-window-chrome) > .vo-xfwm-right {
+	box-shadow: inset -1px 0 0 #5f7ec7, inset 1px 0 0 rgba(255, 255, 255, 0.22);
+}
+#vibeos-root[data-xfwm-theme='RedmondXP'] .vo-windows > .vo-window.vo-active:not(.vo-window-chrome) > .vo-xfwm-right {
+	box-shadow: inset -1px 0 0 #001ea0, inset 1px 0 0 rgba(115, 175, 255, 0.35);
+}
+#vibeos-root[data-xfwm-theme='RedmondXP'] .vo-windows > .vo-window:not(.vo-window-chrome) > .vo-xfwm-bottom {
+	box-shadow: inset 0 -1px 0 #5f7ec7, inset 0 1px 0 rgba(255, 255, 255, 0.22);
+}
+#vibeos-root[data-xfwm-theme='RedmondXP'] .vo-windows > .vo-window.vo-active:not(.vo-window-chrome) > .vo-xfwm-bottom {
+	box-shadow: inset 0 -1px 0 #001ea0, inset 0 1px 0 rgba(115, 175, 255, 0.35);
+}
+#vibeos-root[data-xfwm-theme='RedmondXP'] .vo-windows > .vo-window:not(.vo-window-chrome) > .vo-xfwm-bottom-left {
+	box-shadow: inset 1px -1px 0 #5f7ec7;
+}
+#vibeos-root[data-xfwm-theme='RedmondXP'] .vo-windows > .vo-window.vo-active:not(.vo-window-chrome) > .vo-xfwm-bottom-left {
+	box-shadow: inset 1px -1px 0 #001ea0;
+}
+#vibeos-root[data-xfwm-theme='RedmondXP'] .vo-windows > .vo-window:not(.vo-window-chrome) > .vo-xfwm-bottom-right {
+	box-shadow: inset -1px -1px 0 #5f7ec7;
+}
+#vibeos-root[data-xfwm-theme='RedmondXP'] .vo-windows > .vo-window.vo-active:not(.vo-window-chrome) > .vo-xfwm-bottom-right {
+	box-shadow: inset -1px -1px 0 #001ea0;
 }
 #vibeos-root[data-xfwm-theme='RedmondXP'] .vo-titlebar .vo-title-icon,
 #vibeos-root[data-xfwm-theme='RedmondXP'] .vo-window.vo-active > .vo-titlebar .vo-title-icon,
@@ -291,6 +338,80 @@
 	background-image: none !important;
 	padding: 7px 2px;
 	box-sizing: border-box;
+}
+/* Authentic 21x21px Windows XP Luna rounded-square glossy caption buttons */
+#vibeos-root[data-xfwm-theme='RedmondXP'] .vo-window:not(.vo-window-chrome) > .vo-titlebar .vo-window-controls > :is(.vo-window-minimize, .vo-window-maximize, .vo-window-close) {
+	width: 21px !important;
+	height: 21px !important;
+	margin-top: 1px;
+	border: 1px solid rgba(255, 255, 255, 0.72) !important;
+	border-radius: 3px !important;
+	box-sizing: border-box;
+	box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.4), 0 1px 1px rgba(0, 20, 80, 0.25);
+}
+#vibeos-root[data-xfwm-theme='RedmondXP'] .vo-window.vo-active:not(.vo-window-chrome) > .vo-titlebar .vo-window-controls > :is(.vo-window-minimize, .vo-window-maximize, .vo-window-close) {
+	border-color: #ffffff !important;
+	box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55), 0 1px 2px rgba(0, 18, 92, 0.45);
+}
+#vibeos-root[data-xfwm-theme='RedmondXP'] .vo-window:not(.vo-window-chrome) > .vo-titlebar .vo-window-controls > :is(.vo-window-minimize, .vo-window-maximize) {
+	background:
+		radial-gradient(circle at 28% 22%, rgba(255, 255, 255, 0.45) 0%, rgba(255, 255, 255, 0) 50%),
+		linear-gradient(to bottom right, #a2bdf0 0%, #7f9de3 48%, #6785d1 100%) !important;
+}
+#vibeos-root[data-xfwm-theme='RedmondXP'] .vo-window.vo-active:not(.vo-window-chrome) > .vo-titlebar .vo-window-controls > :is(.vo-window-minimize, .vo-window-maximize) {
+	background:
+		radial-gradient(circle at 28% 22%, rgba(255, 255, 255, 0.68) 0%, rgba(255, 255, 255, 0) 48%),
+		linear-gradient(to bottom right, #4290ff 0%, #1f69f6 45%, #0b44c9 100%) !important;
+}
+#vibeos-root[data-xfwm-theme='RedmondXP'] .vo-window.vo-active:not(.vo-window-chrome) > .vo-titlebar .vo-window-controls > :is(.vo-window-minimize, .vo-window-maximize):hover {
+	background:
+		radial-gradient(circle at 28% 22%, rgba(255, 255, 255, 0.82) 0%, rgba(255, 255, 255, 0) 52%),
+		linear-gradient(to bottom right, #62a5ff 0%, #2f7dff 45%, #1256e0 100%) !important;
+}
+#vibeos-root[data-xfwm-theme='RedmondXP'] .vo-window.vo-active:not(.vo-window-chrome) > .vo-titlebar .vo-window-controls > :is(.vo-window-minimize, .vo-window-maximize):active {
+	background:
+		linear-gradient(to bottom right, #0a3aa8 0%, #1450cc 55%, #2568e8 100%) !important;
+	box-shadow: inset 1px 1px 2px rgba(0, 16, 72, 0.65);
+}
+#vibeos-root[data-xfwm-theme='RedmondXP'] .vo-window:not(.vo-window-chrome) > .vo-titlebar .vo-window-controls > .vo-window-close {
+	background:
+		radial-gradient(circle at 28% 22%, rgba(255, 255, 255, 0.42) 0%, rgba(255, 255, 255, 0) 50%),
+		linear-gradient(to bottom right, #e3a294 0%, #cb7d6d 48%, #b36658 100%) !important;
+}
+#vibeos-root[data-xfwm-theme='RedmondXP'] .vo-window.vo-active:not(.vo-window-chrome) > .vo-titlebar .vo-window-controls > .vo-window-close {
+	background:
+		radial-gradient(circle at 28% 22%, rgba(255, 255, 255, 0.65) 0%, rgba(255, 255, 255, 0) 48%),
+		linear-gradient(to bottom right, #f2866b 0%, #dd4723 48%, #b52408 100%) !important;
+}
+#vibeos-root[data-xfwm-theme='RedmondXP'] .vo-window.vo-active:not(.vo-window-chrome) > .vo-titlebar .vo-window-controls > .vo-window-close:hover {
+	background:
+		radial-gradient(circle at 28% 22%, rgba(255, 255, 255, 0.8) 0%, rgba(255, 255, 255, 0) 52%),
+		linear-gradient(to bottom right, #ff9d82 0%, #f05934 48%, #cc2c0d 100%) !important;
+}
+#vibeos-root[data-xfwm-theme='RedmondXP'] .vo-window.vo-active:not(.vo-window-chrome) > .vo-titlebar .vo-window-controls > .vo-window-close:active {
+	background:
+		linear-gradient(to bottom right, #9e2107 0%, #bd3214 55%, #db4c2a 100%) !important;
+	box-shadow: inset 1px 1px 2px rgba(72, 10, 0, 0.65);
+}
+#vibeos-root[data-xfwm-theme='RedmondXP'] .vo-window:not(.vo-window-chrome) > .vo-titlebar .vo-window-controls > :is(.vo-window-minimize, .vo-window-maximize, .vo-window-close)::after {
+	content: '';
+	position: absolute;
+	inset: 0;
+	background-position: center;
+	background-repeat: no-repeat;
+	pointer-events: none;
+}
+#vibeos-root[data-xfwm-theme='RedmondXP'] .vo-window:not(.vo-window-chrome) > .vo-titlebar .vo-window-controls > .vo-window-minimize::after {
+	background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='19' height='19' viewBox='0 0 19 19'%3E%3Crect x='4' y='12' width='8' height='3' fill='%23ffffff'/%3E%3C/svg%3E");
+}
+#vibeos-root[data-xfwm-theme='RedmondXP'] .vo-window:not(.vo-window-chrome) > .vo-titlebar .vo-window-controls > .vo-window-maximize::after {
+	background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='19' height='19' viewBox='0 0 19 19'%3E%3Cpath fill='%23ffffff' d='M4 4h11v11H4V4zm1.5 3.5V13.5h8V7.5h-8z'/%3E%3C/svg%3E");
+}
+#vibeos-root[data-xfwm-theme='RedmondXP'] .vo-window.vo-maximized:not(.vo-window-chrome) > .vo-titlebar .vo-window-controls > .vo-window-maximize::after {
+	background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='19' height='19' viewBox='0 0 19 19'%3E%3Cpath fill='%23ffffff' d='M6.5 3.5h8.5v8.5h-2v-1.5h.5V6h-5.5v.5h-1.5v-3zM4 6.5h8.5V15H4V6.5zm1.5 3v4H11v-4H5.5z'/%3E%3C/svg%3E");
+}
+#vibeos-root[data-xfwm-theme='RedmondXP'] .vo-window:not(.vo-window-chrome) > .vo-titlebar .vo-window-controls > .vo-window-close::after {
+	background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='19' height='19' viewBox='0 0 19 19'%3E%3Cpath fill='none' stroke='%23ffffff' stroke-width='2.3' stroke-linecap='square' d='M5.5 5.5l8 8m0-8l-8 8'/%3E%3C/svg%3E");
 }
 #vibeos-root[data-xfwm-theme='RedmondXP'] .vo-window-title {
 	font-family: "Trebuchet MS", Tahoma, sans-serif;
@@ -303,7 +424,7 @@
 }
 #vibeos-root[data-xfwm-theme='RedmondXP'] .vo-window.vo-active .vo-window-title {
 	color: #ffffff;
-	text-shadow: 1px 1px 0 #0a246a;
+	text-shadow: 1px 1px 0 #091d5c;
 }
 #vibeos-root[data-xfwm-theme='RedmondXP'] .vo-window:not(.vo-active) .vo-window-title {
 	color: #d8e4f8;

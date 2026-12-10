@@ -1,5 +1,5 @@
 // vibeBox Manager: 1:1 VirtualBox Manager built on vqt (QMainWindow, QToolBar, QSplitter, QStatusBar) with real VirtualBox icons.
-import type { DesktopAPI, DesktopWindow } from '../types';
+import { assetUrl, type DesktopAPI, type DesktopWindow } from '../types';
 import { createGtkMenubar } from '../gtkMenubar';
 import {
 	QAction,
@@ -21,6 +21,7 @@ import {
 } from '../../vqt';
 import {
 	DEFAULT_WISP_RELAY,
+	STATIC_VIBEDOS_PREVIEWS,
 	VM_GROUPS,
 	defaultEnable3d,
 	defaultGraphicsController,
@@ -1359,12 +1360,16 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 				rightCol.className = 'vibebox-details-col';
 
 				// General
+				const generalRows: Array<[string, string]> = [
+					['Name:', vm.name],
+					['Operating System:', vm.osLabel],
+					['Group:', vm.group],
+				];
+				if (vm.stateImageUrl) {
+					generalRows.push(['Saved Snapshot:', 'Ready (Built-in)']);
+				}
 				leftCol.appendChild(
-					makeDetailsCard(vm, 'general', 'General', 'machine_24px.png', 'general', [
-						['Name:', vm.name],
-						['Operating System:', vm.osLabel],
-						['Group:', vm.group],
-					])
+					makeDetailsCard(vm, 'general', 'General', 'machine_24px.png', 'general', generalRows)
 				);
 
 				// System
@@ -1497,18 +1502,6 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 				previewBox.addEventListener('dblclick', () => {
 					startVm(vm.id);
 				});
-				const STATIC_VIBEDOS_PREVIEWS = new Set([
-					'vibedos-msdos',
-					'vibedos-freedos',
-					'vibedos-win101',
-					'vibedos-win31',
-					'vibedos-win95',
-					'vibedos-win98',
-					'vibedos-winme',
-					'vibedos-winnt4',
-					'vibedos-win2k',
-					'vibedos-winxp',
-				]);
 				const previewUrl =
 					vibeBoxStore.getPreview(vm.id) ||
 					(STATIC_VIBEDOS_PREVIEWS.has(vm.id) ? `/vibedos-previews/${vm.id}.png` : undefined);
@@ -1537,6 +1530,9 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 
 				const session = runningSessions.get(vm.id);
 				const snaps = vibeBoxStore.getSnapshots(vm.id);
+				if ((!selectedSnapId || !snaps.some((s) => s.id === selectedSnapId)) && snaps.length > 0) {
+					selectedSnapId = snaps[0].id;
+				}
 				const selectedSnap = snaps.find((s) => s.id === selectedSnapId) ?? null;
 
 				const btnRow = new QWidget();
@@ -1576,25 +1572,60 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 
 				const restoreBtn = new QPushButton('Restore');
 				restoreBtn.element.prepend(vbIconEl('snapshot_restore_32px.png', 16));
-				restoreBtn.setEnabled(Boolean(session && selectedSnap?.stateBytes));
+				const canRestore = Boolean(
+					selectedSnap && ((session && selectedSnap.stateBytes) || selectedSnap.stateUrl)
+				);
+				restoreBtn.setEnabled(canRestore);
 				restoreBtn.clicked.connect(() => {
-					if (!session || !selectedSnap?.stateBytes) return;
-					const bytes = selectedSnap.stateBytes;
-					void (async () => {
-						try {
-							await session.restoreState(bytes.slice(0));
-							statusBar.showMessage(`Restored snapshot "${selectedSnap.name}".`);
-						} catch (error) {
-							statusBar.showMessage(`Restore failed: ${error instanceof Error ? error.message : String(error)}`);
+					if (!selectedSnap) return;
+					if (selectedSnap.stateBytes) {
+						if (!session) return;
+						const bytes = selectedSnap.stateBytes;
+						restoreBtn.setEnabled(false);
+						void (async () => {
+							try {
+								await session.restoreState(bytes.slice(0));
+								statusBar.showMessage(`Restored snapshot "${selectedSnap.name}".`);
+							} catch (error) {
+								statusBar.showMessage(`Restore failed: ${error instanceof Error ? error.message : String(error)}`);
+							} finally {
+								renderRightPane();
+							}
+						})();
+						return;
+					}
+					if (selectedSnap.stateUrl) {
+						if (!session) {
+							statusBar.showMessage(`Starting "${vm.name}" from "${selectedSnap.name}"...`);
+							startVm(vm.id);
+							return;
 						}
-					})();
+						const url = selectedSnap.stateUrl;
+						restoreBtn.setEnabled(false);
+						statusBar.showMessage(`Fetching snapshot "${selectedSnap.name}"...`);
+						void (async () => {
+							try {
+								const res = await fetch(assetUrl(url));
+								if (!res.ok) {
+									throw new Error(`HTTP ${res.status} ${res.statusText}`.trim());
+								}
+								const buf = await res.arrayBuffer();
+								await session.restoreState(buf);
+								statusBar.showMessage(`Restored snapshot "${selectedSnap.name}".`);
+							} catch (error) {
+								statusBar.showMessage(`Restore failed: ${error instanceof Error ? error.message : String(error)}`);
+							} finally {
+								renderRightPane();
+							}
+						})();
+					}
 				});
 
 				const deleteBtn = new QPushButton('Delete');
 				deleteBtn.element.prepend(vbIconEl('snapshot_delete_32px.png', 16));
-				deleteBtn.setEnabled(Boolean(selectedSnap));
+				deleteBtn.setEnabled(Boolean(selectedSnap && !selectedSnap.builtIn));
 				deleteBtn.clicked.connect(() => {
-					if (!selectedSnap) return;
+					if (!selectedSnap || selectedSnap.builtIn) return;
 					vibeBoxStore.removeSnapshot(vm.id, selectedSnap.id);
 					selectedSnapId = null;
 					statusBar.showMessage(`Deleted snapshot "${selectedSnap.name}".`);
@@ -1641,7 +1672,11 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 						meta.style.fontSize = '11px';
 						meta.style.opacity = '0.78';
 						const dateStr = new Date(snap.createdAt).toLocaleString();
-						const sizeStr = snap.stateBytes ? formatBytes(snap.stateBytes.byteLength) : 'Metadata only';
+						const sizeStr = snap.stateBytes
+							? formatBytes(snap.stateBytes.byteLength)
+							: snap.stateUrl
+								? 'Brotli-11 state image'
+								: 'Metadata only';
 						meta.textContent = `${dateStr} | ${sizeStr} | ${snap.description}`;
 						info.append(title, meta);
 						item.appendChild(info);

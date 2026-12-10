@@ -227,6 +227,7 @@ export function openQemuWindow(api: DesktopAPI, options: QemuWindowOptions): Qem
 	let zoomScale = 1;
 	let grabOnHover = false;
 	let inputGrabbed = false;
+	let mouseIntegration = true;
 	let showMenubar = true;
 	let showTabs = false;
 	let paused = false;
@@ -479,8 +480,10 @@ export function openQemuWindow(api: DesktopAPI, options: QemuWindowOptions): Qem
 					statusState.textContent = activeConfig ? 'Stopped' : 'Ready';
 				}
 				statusHint.textContent = inputGrabbed
-					? 'Grabbed (Ctrl+Alt+G to release)'
-					: 'Mouse synced (Ctrl+Alt+G to grab)';
+					? 'Grabbed (Right Ctrl or Esc to release)'
+					: !mouseIntegration
+						? 'Click screen to lock mouse (Right Ctrl to release)'
+						: 'Mouse synced (Ctrl+Alt+G to grab)';
 			};
 
 			// Keep 720x400 and 640x400 DOS text/VGA modes at their native un-stretched aspect ratio.
@@ -570,6 +573,7 @@ export function openQemuWindow(api: DesktopAPI, options: QemuWindowOptions): Qem
 						}
 					}
 				} else {
+					session?.unlockMouse?.();
 					const lockEl = document.pointerLockElement;
 					if (lockEl && (root.contains(lockEl) || lockEl === document.body)) {
 						document.exitPointerLock?.();
@@ -579,9 +583,23 @@ export function openQemuWindow(api: DesktopAPI, options: QemuWindowOptions): Qem
 				updateStatusBar();
 			};
 
+			const setMouseIntegrationMode = (enabled: boolean): void => {
+				mouseIntegration = enabled;
+				session?.setMouseIntegration?.(enabled);
+				if (enabled) {
+					setGrab(false);
+				} else if (running && !paused) {
+					session?.lockMouse();
+				}
+				updateTitle();
+				updateStatusBar();
+			};
+
 			const onPointerLockChange = (): void => {
 				const lockEl = document.pointerLockElement;
-				const lockedInside = Boolean(lockEl && (root.contains(lockEl) || lockEl === document.body));
+				const lockedInside =
+					Boolean(session?.isPointerLocked?.()) ||
+					Boolean(lockEl && (root.contains(lockEl) || lockEl === document.body));
 				if (!lockedInside && inputGrabbed) {
 					inputGrabbed = false;
 					updateTitle();
@@ -1005,6 +1023,7 @@ export function openQemuWindow(api: DesktopAPI, options: QemuWindowOptions): Qem
 							? new VibeDosSession(cfg, options.processMeta)
 							: new V86Session(cfg, options.processMeta);
 				session = nextSession;
+				nextSession.setMouseIntegration?.(mouseIntegration);
 				if (nextSession instanceof VibeDosSession) {
 					unsubGpuInfo = nextSession.onGpuInfoChange((info) => {
 						if (session !== nextSession || disposed) return;
@@ -1043,6 +1062,14 @@ export function openQemuWindow(api: DesktopAPI, options: QemuWindowOptions): Qem
 						onScreenSize: () => {
 							if (session !== nextSession || disposed) return;
 							applyViewportScale();
+						},
+						onPointerLockChange: (locked) => {
+							if (session !== nextSession || disposed) return;
+							if (inputGrabbed !== locked) {
+								inputGrabbed = locked;
+								updateTitle();
+								updateStatusBar();
+							}
 						},
 						onSerialChar: (port, byte) => {
 							if (session !== nextSession || disposed || port !== 0) return;
@@ -1285,6 +1312,12 @@ export function openQemuWindow(api: DesktopAPI, options: QemuWindowOptions): Qem
 								},
 							},
 							'separator',
+							{
+								label: '_Mouse Integration',
+								kind: 'check',
+								checked: mouseIntegration,
+								activate: () => setMouseIntegrationMode(!mouseIntegration),
+							},
 							{
 								label: 'Grab On _Hover',
 								kind: 'check',

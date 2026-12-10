@@ -1,5 +1,6 @@
 // vibeDOS CGA/EGA/VGA video hardware controller and RGBA framebuffer renderer.
 
+import { getDriverWasm } from './driverWasm';
 import {
 	BDA_ACTIVE_PAGE,
 	BDA_CRTC_PORT,
@@ -315,6 +316,7 @@ export class VgaController implements VideoMemoryDevice {
 	dacDirty = true;
 	dirty = true;
 	private readonly dac32 = new Uint32Array(256);
+	private readonly pal16 = new Uint32Array(16);
 	private dacWriteIndex = 0;
 	private dacWriteComp = 0;
 	private dacReadIndex = 0;
@@ -876,8 +878,13 @@ export class VgaController implements VideoMemoryDevice {
 			this.height = 200;
 			const { out, out32, copyToUnaligned } = this.resolveRenderTarget(320, 200, target);
 			const ram = this.memory.ram;
-			for (let i = 0; i < 64000; i++) {
-				out32[i] = dac32[ram[0xA0000 + i] & mask];
+			const wasm = getDriverWasm();
+			if (wasm !== null) {
+				wasm.blitPal8Span(ram, 0xA0000, dac32, out32, 0, 64000, mask);
+			} else {
+				for (let i = 0; i < 64000; i++) {
+					out32[i] = dac32[ram[0xA0000 + i] & mask];
+				}
 			}
 			if (copyToUnaligned !== null) copyToUnaligned.set(this.rgbaBuffer);
 			return { width: 320, height: 200, mode: this.mode, rgba: out };
@@ -951,31 +958,36 @@ export class VgaController implements VideoMemoryDevice {
 			const planeEnable = this.attrRegs[0x12] & 0x0F;
 			const colorSelect = (this.attrRegs[0x14] & 0x0C) << 4;
 			const mask = this.dacMask;
-			const pal16 = new Uint32Array(16);
+			const pal16 = this.pal16;
 			for (let c = 0; c < 16; c++) {
 				const dacIdx = ((this.attrPalette[c & planeEnable] & 0x3F) | colorSelect) & mask;
 				pal16[c] = dac32[dacIdx];
 			}
-			const plane0 = this.planes[0];
-			const plane1 = this.planes[1];
-			const plane2 = this.planes[2];
-			const plane3 = this.planes[3];
-			for (let y = 0; y < h; y++) {
-				const rowOff = (startAddr + y * stride) & 0xFFFF;
-				let dst = y * w;
-				for (let bx = 0; bx < stride; bx++) {
-					const off = (rowOff + bx) & 0xFFFF;
-					const p0 = plane0[off];
-					const p1 = plane1[off];
-					const p2 = plane2[off];
-					const p3 = plane3[off];
-					for (let bit = 7; bit >= 0; bit--) {
-						const colorIdx =
-							((p0 >> bit) & 1) |
-							(((p1 >> bit) & 1) << 1) |
-							(((p2 >> bit) & 1) << 2) |
-							(((p3 >> bit) & 1) << 3);
-						out32[dst++] = pal16[colorIdx];
+			const wasm = getDriverWasm();
+			if (wasm !== null) {
+				wasm.blitVgaPlanar4Frame(this.planes, startAddr, h * stride, pal16, out32);
+			} else {
+				const plane0 = this.planes[0];
+				const plane1 = this.planes[1];
+				const plane2 = this.planes[2];
+				const plane3 = this.planes[3];
+				for (let y = 0; y < h; y++) {
+					const rowOff = (startAddr + y * stride) & 0xFFFF;
+					let dst = y * w;
+					for (let bx = 0; bx < stride; bx++) {
+						const off = (rowOff + bx) & 0xFFFF;
+						const p0 = plane0[off];
+						const p1 = plane1[off];
+						const p2 = plane2[off];
+						const p3 = plane3[off];
+						for (let bit = 7; bit >= 0; bit--) {
+							const colorIdx =
+								((p0 >> bit) & 1) |
+								(((p1 >> bit) & 1) << 1) |
+								(((p2 >> bit) & 1) << 2) |
+								(((p3 >> bit) & 1) << 3);
+							out32[dst++] = pal16[colorIdx];
+						}
 					}
 				}
 			}

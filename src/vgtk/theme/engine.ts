@@ -179,6 +179,69 @@ function expressions(text:string, unsupported:Set<string>):string {
 	}
 	return text;
 }
+function parseGradientStop(raw:string):{pos:number;color:string}|undefined {
+	const trimmed=raw.trim();
+	if(trimmed.startsWith('from(')&&trimmed.endsWith(')'))return {pos:0,color:trimmed.slice(5,-1).trim()};
+	if(trimmed.startsWith('to(')&&trimmed.endsWith(')'))return {pos:1,color:trimmed.slice(3,-1).trim()};
+	if(trimmed.startsWith('color-stop(')&&trimmed.endsWith(')')){
+		const parts=splitTop(trimmed.slice(11,-1),',');
+		const pos=Number(parts[0]?.trim());
+		const color=parts.slice(1).join(',').trim();
+		if(Number.isFinite(pos)&&color)return {pos,color};
+	}
+}
+function parseGradientPoint(raw:string):[number,number]|undefined {
+	const parts=raw.trim().toLowerCase().split(/\s+/);
+	if(parts.length!==2)return;
+	const axis=(token:string,low:string,high:string):number|undefined=>{
+		if(token===low)return 0;
+		if(token==='center')return 0.5;
+		if(token===high)return 1;
+		const n=Number(token);
+		return Number.isFinite(n)?n:undefined;
+	};
+	const x=axis(parts[0],'left','right');
+	const y=axis(parts[1],'top','bottom');
+	if(x===undefined||y===undefined)return;
+	return [x,y];
+}
+function translateGtkGradients(text:string):string {
+	const re=/-gtk-gradient\(/g;
+	let match:RegExpExecArray|null;
+	while((match=re.exec(text))){
+		const start=match.index, open=re.lastIndex-1;
+		let end=open+1, depth=1;
+		for(;end<text.length&&depth;end++){if(text[end]==='(')depth++;else if(text[end]===')')depth--;}
+		if(depth)break;
+		const args=splitTop(text.slice(open+1,end-1),',').map(s=>s.trim());
+		const kind=args[0]?.toLowerCase();
+		let replacement:string|undefined;
+		if(kind==='radial'&&args.length>=6){
+			const r0=Number(args[2]), pos1=args[3], r1=Number(args[4]);
+			const stops=args.slice(5).map(parseGradientStop);
+			if(Number.isFinite(r0)&&Number.isFinite(r1)&&stops.length&&stops.every(Boolean)){
+				const cssStops=stops.map(stop=>{
+					const pct=Math.round((r0+(r1-r0)*stop!.pos)*10000)/100;
+					return stop!.color+' '+pct+'%';
+				});
+				const shape=pos1.toLowerCase()==='center center'?'circle at '+pos1:'ellipse at '+pos1;
+				replacement='radial-gradient('+shape+', '+cssStops.join(', ')+')';
+			}
+		}else if(kind==='linear'&&args.length>=4){
+			const p0=parseGradientPoint(args[1]), p1=parseGradientPoint(args[2]);
+			const stops=args.slice(3).map(parseGradientStop);
+			if(p0&&p1&&stops.length&&stops.every(Boolean)){
+				const dx=p1[0]-p0[0], dy=p1[1]-p0[1];
+				const dir=dx===0&&dy>=0?'to bottom':dx===0&&dy<0?'to top':dy===0&&dx>0?'to right':dy===0&&dx<0?'to left':Math.round((Math.atan2(dx,-dy)*180/Math.PI+360)%360)+'deg';
+				const cssStops=stops.map(stop=>stop!.color+' '+Math.round(stop!.pos*10000)/100+'%');
+				replacement='linear-gradient('+dir+', '+cssStops.join(', ')+')';
+			}
+		}
+		if(replacement){text=text.slice(0,start)+replacement+text.slice(end);re.lastIndex=start+replacement.length;}
+		else re.lastIndex=end;
+	}
+	return text;
+}
 function themeName(name:string):boolean { return !!name && name!=='.' && name!=='..' && !/[\\/\0]/.test(name); }
 const compiledThemeCache=new WeakMap<ThemeSource,Map<string,Promise<ThemeResult>>>();
 export class ThemeEngine {
@@ -297,13 +360,13 @@ export class ThemeEngine {
 					else if(/^-GtkDialog-(?:content-area-border|button-spacing|action-area-border)$/.test(key)&&/^\d+$/.test(value)){
 						key='--vgtk-dialog-'+key.slice(11);value+='px';
 					}
-					else if(/^-GtkTreeView-(?:(?:horizontal|vertical)-separator|expander-size)$/.test(key)&&/^\d+$/.test(value)){
-						key='--vgtk-treeview-'+key.slice(13);value+='px';
+					else if(/^-GtkTreeView-(?:(?:horizontal|vertical)-separator|expander-size)$/i.test(key)&&/^\d+$/.test(value)){
+						key='--vgtk-treeview-'+key.slice(13).toLowerCase();value+='px';
 					}
-					else if(key==='-GtkMenuItem-toggle-spacing'&&/^\d+$/.test(value)){key='--vgtk-menuitem-toggle-spacing';value+='px';}
-					else if(key==='-GtkScrolledWindow-scrollbar-spacing'&&/^\d+$/.test(value)){key='--vgtk-scrolledwindow-scrollbar-spacing';value+='px';}
-					else if(key==='-GtkButton-image-spacing'&&/^\d+$/.test(value)){key='--vgtk-button-image-spacing';value+='px';}
-					else if(key==='-GtkToolButton-icon-spacing'&&/^\d+$/.test(value)){key='--vgtk-toolbutton-icon-spacing';value+='px';}
+					else if(/^-GtkMenuItem-toggle-spacing$/i.test(key)&&/^\d+$/.test(value)){key='--vgtk-menuitem-toggle-spacing';value+='px';}
+					else if(/^-GtkScrolledWindow-scrollbar-spacing$/i.test(key)&&/^\d+$/.test(value)){key='--vgtk-scrolledwindow-scrollbar-spacing';value+='px';}
+					else if(/^-GtkButton-image-spacing$/i.test(key)&&/^\d+$/.test(value)){key='--vgtk-button-image-spacing';value+='px';}
+					else if(/^-GtkToolButton-icon-spacing$/i.test(key)&&/^\d+$/.test(value)){key='--vgtk-toolbutton-icon-spacing';value+='px';}
 					else if(key==='-GtkToolbar-button-relief'&&['none','normal','half'].includes(value)){key='--vgtk-toolbar-button-relief';}
 					else if(key==='-GtkWidget-cursor-aspect-ratio')key='--vgtk-cursor-aspect-ratio';
 					// the xfce4-panel window menu's style properties, read back by
@@ -316,6 +379,8 @@ export class ThemeEngine {
 				value=expressions(substitute(value),unsupported);
 				if(key==='background-image'&&/^image\([\s\S]+\)$/.test(value)){const color=value.slice(6,-1);if(parseColor(color))value='linear-gradient('+color+','+color+')';}
 				value=value.replace(/-gtk-scaled\(\s*(url\([^)]*\))\s*,\s*(url\([^)]*\))\s*\)/g,'image-set($1 1x, $2 2x)');
+				value=value.replace(/-gtk-scaled\(\s*(url\([^)]*\))\s*\)/g,'$1');
+				if(value.includes('-gtk-gradient('))value=translateGtkGradients(value);
 				if(value.includes('url(')){
 					const urls=[...value.matchAll(/url\(\s*(?:"([^"]+)"|'([^']+)'|([^\s)]+))\s*\)/g)];
 					for(const match of urls){

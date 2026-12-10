@@ -1913,16 +1913,97 @@ export class GdiEngine {
 
 		const stride = (((width * bpp + 31) >>> 5) << 2);
 		const surface = createSurface(width, height, 0x0000_0000);
+		const memU8 = mem.u8;
+		const memLen = memU8.length;
+		const dst = surface.rgba;
+		const baseBits = bitsAddr >>> 0;
+
+		if (bpp === 32) {
+			const dstU32 = new Uint32Array(dst.buffer, dst.byteOffset, width * height);
+			const aligned = (baseBits & 3) === 0 && (stride & 3) === 0 && baseBits + height * stride <= memLen;
+			if (aligned) {
+				const memU32 = mem.u32;
+				const baseU32 = baseBits >>> 2;
+				const strideU32 = stride >>> 2;
+				for (let row = 0; row < height; row++) {
+					const srcRow = topDown ? row : height - 1 - row;
+					let sIdx = baseU32 + srcRow * strideU32;
+					let dIdx = row * width;
+					const end = dIdx + width;
+					for (; dIdx < end; dIdx++, sIdx++) {
+						const px = memU32[sIdx];
+						dstU32[dIdx] = ((px & 0x0000_ff00) | ((px & 0x00ff_0000) >>> 16) | ((px & 0x0000_00ff) << 16) | 0xff00_0000) >>> 0;
+					}
+				}
+				return surface;
+			}
+			for (let row = 0; row < height; row++) {
+				const srcRow = topDown ? row : height - 1 - row;
+				const rowAddr = (baseBits + srcRow * stride) >>> 0;
+				let dOff = row * width * 4;
+				for (let col = 0; col < width; col++, dOff += 4) {
+					const off = rowAddr + (col << 2);
+					if (off + 2 < memLen) {
+						dst[dOff] = memU8[off + 2];
+						dst[dOff + 1] = memU8[off + 1];
+						dst[dOff + 2] = memU8[off];
+					}
+					dst[dOff + 3] = 255;
+				}
+			}
+			return surface;
+		}
+
+		if (bpp === 24) {
+			for (let row = 0; row < height; row++) {
+				const srcRow = topDown ? row : height - 1 - row;
+				const rowAddr = (baseBits + srcRow * stride) >>> 0;
+				let dOff = row * width * 4;
+				for (let col = 0; col < width; col++, dOff += 4) {
+					const off = rowAddr + col * 3;
+					if (off + 2 < memLen) {
+						dst[dOff] = memU8[off + 2];
+						dst[dOff + 1] = memU8[off + 1];
+						dst[dOff + 2] = memU8[off];
+					}
+					dst[dOff + 3] = 255;
+				}
+			}
+			return surface;
+		}
+
+		if (bpp === 8) {
+			const pal32 = new Uint32Array(256);
+			for (let i = 0; i < 256; i++) {
+				if (i < paletteCount) {
+					pal32[i] = (palette[i * 3] | (palette[i * 3 + 1] << 8) | (palette[i * 3 + 2] << 16) | 0xff00_0000) >>> 0;
+				} else {
+					pal32[i] = (i | (i << 8) | (i << 16) | 0xff00_0000) >>> 0;
+				}
+			}
+			const dstU32 = new Uint32Array(dst.buffer, dst.byteOffset, width * height);
+			for (let row = 0; row < height; row++) {
+				const srcRow = topDown ? row : height - 1 - row;
+				const rowAddr = (baseBits + srcRow * stride) >>> 0;
+				let dIdx = row * width;
+				for (let col = 0; col < width; col++, dIdx++) {
+					const off = rowAddr + col;
+					dstU32[dIdx] = off < memLen ? pal32[memU8[off]] : 0xff00_0000;
+				}
+			}
+			return surface;
+		}
 
 		for (let row = 0; row < height; row++) {
 			const srcRow = topDown ? row : height - 1 - row;
-			const rowAddr = bitsAddr + srcRow * stride;
+			const rowAddr = (baseBits + srcRow * stride) >>> 0;
 			for (let col = 0; col < width; col++) {
 				let r = 0;
 				let g = 0;
 				let b = 0;
 				if (bpp === 1) {
-					const byte = mem.readU8(rowAddr + (col >>> 3));
+					const bo = rowAddr + (col >>> 3);
+					const byte = bo < memLen ? memU8[bo] : 0;
 					const idx = (byte >>> (7 - (col & 7))) & 1;
 					if (idx < paletteCount) {
 						r = palette[idx * 3];
@@ -1932,43 +2013,25 @@ export class GdiEngine {
 						r = g = b = idx ? 255 : 0;
 					}
 				} else if (bpp === 4) {
-					const byte = mem.readU8(rowAddr + (col >>> 1));
+					const bo = rowAddr + (col >>> 1);
+					const byte = bo < memLen ? memU8[bo] : 0;
 					const idx = (col & 1) === 0 ? (byte >>> 4) & 0x0f : byte & 0x0f;
 					if (idx < paletteCount) {
 						r = palette[idx * 3];
 						g = palette[idx * 3 + 1];
 						b = palette[idx * 3 + 2];
 					}
-				} else if (bpp === 8) {
-					const idx = mem.readU8(rowAddr + col);
-					if (idx < paletteCount) {
-						r = palette[idx * 3];
-						g = palette[idx * 3 + 1];
-						b = palette[idx * 3 + 2];
-					} else {
-						r = g = b = idx;
-					}
 				} else if (bpp === 16) {
 					const px = mem.readU16(rowAddr + col * 2);
 					r = ((px >>> 10) & 0x1f) * 8;
 					g = ((px >>> 5) & 0x1f) * 8;
 					b = (px & 0x1f) * 8;
-				} else if (bpp === 24) {
-					const off = rowAddr + col * 3;
-					b = mem.readU8(off);
-					g = mem.readU8(off + 1);
-					r = mem.readU8(off + 2);
-				} else if (bpp === 32) {
-					const off = rowAddr + col * 4;
-					b = mem.readU8(off);
-					g = mem.readU8(off + 1);
-					r = mem.readU8(off + 2);
 				}
 				const dOff = (row * width + col) * 4;
-				surface.rgba[dOff] = r;
-				surface.rgba[dOff + 1] = g;
-				surface.rgba[dOff + 2] = b;
-				surface.rgba[dOff + 3] = 255;
+				dst[dOff] = r;
+				dst[dOff + 1] = g;
+				dst[dOff + 2] = b;
+				dst[dOff + 3] = 255;
 			}
 		}
 		return surface;
@@ -2086,6 +2149,150 @@ export class GdiEngine {
 		return surface;
 	}
 
+	// Fast zero-allocation direct DIB -> surface SRCCOPY path for 1:1 32bpp/24bpp/8bpp blits.
+	private tryFastDirectDibBlit(
+		hdc: number,
+		dx: number,
+		dy: number,
+		dw: number,
+		dh: number,
+		sx: number,
+		sy: number,
+		sw: number,
+		sh: number,
+		mem: GuestMemory,
+		bitsAddr: number,
+		bmiAddr: number,
+		rop: number,
+	): number {
+		if ((rop >>> 0) !== SRCCOPY || dw <= 0 || dh <= 0 || dw !== sw || dh !== sh) return -1;
+		if (bmiAddr === 0 || bitsAddr === 0) return -1;
+		const dstDc = this.dcs.get(hdc >>> 0);
+		if (!dstDc) return -1;
+		const dstSurface = this.getActiveSurface(dstDc);
+		if (!dstSurface) return -1;
+
+		const biSize = mem.readU32(bmiAddr);
+		if (biSize < 40) return -1;
+		const dibW = mem.readI32(bmiAddr + 4);
+		const rawH = mem.readI32(bmiAddr + 8);
+		const bpp = mem.readU16(bmiAddr + 14);
+		const comp = mem.readU32(bmiAddr + 16);
+		if (comp !== 0 || (bpp !== 32 && bpp !== 24 && bpp !== 8)) return -1;
+		const dibH = Math.abs(rawH);
+		const topDown = rawH < 0;
+		if (dibW <= 0 || dibH <= 0 || dibW > 4096 || dibH > 4096) return -1;
+
+		const clip = this.getClipBounds(dstDc, dstSurface);
+		const dstX0 = this.tx(dstDc, dx);
+		const dstY0 = this.ty(dstDc, dy);
+
+		// Compute clipped iteration range [colStart..colEnd) x [rowStart..rowEnd)
+		const colStart = Math.max(0, clip.left - dstX0, -sx);
+		const colEnd = Math.min(dw, clip.right - dstX0, dibW - sx);
+		const rowStart = Math.max(0, clip.top - dstY0, -sy);
+		const rowEnd = Math.min(dh, clip.bottom - dstY0, dibH - sy);
+		if (colStart >= colEnd || rowStart >= rowEnd) {
+			dstSurface.dirty = true;
+			return dibH;
+		}
+
+		const stride = (((dibW * bpp + 31) >>> 5) << 2);
+		const baseBits = bitsAddr >>> 0;
+		const memU8 = mem.u8;
+		const memLen = memU8.length;
+		const dstW = dstSurface.width;
+		const dstRgba = dstSurface.rgba;
+
+		if (bpp === 32) {
+			const aligned = (baseBits & 3) === 0 && (stride & 3) === 0 && baseBits + dibH * stride <= memLen;
+			if (aligned) {
+				const memU32 = mem.u32;
+				const dstU32 = new Uint32Array(dstRgba.buffer, dstRgba.byteOffset, dstW * dstSurface.height);
+				const baseU32 = baseBits >>> 2;
+				const strideU32 = stride >>> 2;
+				const span = colEnd - colStart;
+				for (let row = rowStart; row < rowEnd; row++) {
+					const sRow = sy + row;
+					const memRow = topDown ? sRow : dibH - 1 - sRow;
+					let sIdx = baseU32 + memRow * strideU32 + (sx + colStart);
+					let dIdx = (dstY0 + row) * dstW + (dstX0 + colStart);
+					const dEnd = dIdx + span;
+					for (; dIdx < dEnd; dIdx++, sIdx++) {
+						const px = memU32[sIdx];
+						dstU32[dIdx] = ((px & 0x0000_ff00) | ((px & 0x00ff_0000) >>> 16) | ((px & 0x0000_00ff) << 16) | 0xff00_0000) >>> 0;
+					}
+				}
+				dstSurface.dirty = true;
+				return dibH;
+			}
+			for (let row = rowStart; row < rowEnd; row++) {
+				const sRow = sy + row;
+				const memRow = topDown ? sRow : dibH - 1 - sRow;
+				const rowAddr = (baseBits + memRow * stride) >>> 0;
+				let dOff = ((dstY0 + row) * dstW + (dstX0 + colStart)) * 4;
+				for (let col = colStart; col < colEnd; col++, dOff += 4) {
+					const off = rowAddr + ((sx + col) << 2);
+					if (off + 2 < memLen) {
+						dstRgba[dOff] = memU8[off + 2];
+						dstRgba[dOff + 1] = memU8[off + 1];
+						dstRgba[dOff + 2] = memU8[off];
+					}
+					dstRgba[dOff + 3] = 255;
+				}
+			}
+			dstSurface.dirty = true;
+			return dibH;
+		}
+
+		if (bpp === 24) {
+			for (let row = rowStart; row < rowEnd; row++) {
+				const sRow = sy + row;
+				const memRow = topDown ? sRow : dibH - 1 - sRow;
+				const rowAddr = (baseBits + memRow * stride) >>> 0;
+				let dOff = ((dstY0 + row) * dstW + (dstX0 + colStart)) * 4;
+				for (let col = colStart; col < colEnd; col++, dOff += 4) {
+					const off = rowAddr + (sx + col) * 3;
+					if (off + 2 < memLen) {
+						dstRgba[dOff] = memU8[off + 2];
+						dstRgba[dOff + 1] = memU8[off + 1];
+						dstRgba[dOff + 2] = memU8[off];
+					}
+					dstRgba[dOff + 3] = 255;
+				}
+			}
+			dstSurface.dirty = true;
+			return dibH;
+		}
+
+		// 8bpp paletted
+		const clrUsed = mem.readU32(bmiAddr + 32);
+		const paletteCount = clrUsed > 0 ? Math.min(256, clrUsed) : 256;
+		const paletteOffset = (bmiAddr + biSize) >>> 0;
+		const pal32 = new Uint32Array(256);
+		for (let i = 0; i < 256; i++) {
+			if (i < paletteCount && paletteOffset + i * 4 + 2 < memLen) {
+				const pOff = paletteOffset + i * 4;
+				pal32[i] = (memU8[pOff + 2] | (memU8[pOff + 1] << 8) | (memU8[pOff] << 16) | 0xff00_0000) >>> 0;
+			} else {
+				pal32[i] = (i | (i << 8) | (i << 16) | 0xff00_0000) >>> 0;
+			}
+		}
+		const dstU32 = new Uint32Array(dstRgba.buffer, dstRgba.byteOffset, dstW * dstSurface.height);
+		for (let row = rowStart; row < rowEnd; row++) {
+			const sRow = sy + row;
+			const memRow = topDown ? sRow : dibH - 1 - sRow;
+			const rowAddr = (baseBits + memRow * stride) >>> 0;
+			let dIdx = (dstY0 + row) * dstW + (dstX0 + colStart);
+			for (let col = colStart; col < colEnd; col++, dIdx++) {
+				const off = rowAddr + (sx + col);
+				dstU32[dIdx] = off < memLen ? pal32[memU8[off]] : 0xff00_0000;
+			}
+		}
+		dstSurface.dirty = true;
+		return dibH;
+	}
+
 	stretchDiBits(
 		hdc: number,
 		dx: number,
@@ -2101,6 +2308,8 @@ export class GdiEngine {
 		bmiAddr: number,
 		rop: number,
 	): number {
+		const fastLines = this.tryFastDirectDibBlit(hdc, dx, dy, dw, dh, sx, sy, sw, sh, mem, bitsAddr, bmiAddr, rop);
+		if (fastLines >= 0) return fastLines;
 		const dibSurface = this.decodeDib(mem, bmiAddr, bitsAddr);
 		if (!dibSurface) return 0;
 		const tmpDc = this.createCompatibleDc(hdc);
@@ -2124,6 +2333,8 @@ export class GdiEngine {
 		bitsAddr: number,
 		bmiAddr: number,
 	): number {
+		const fastLines = this.tryFastDirectDibBlit(hdc, dx, dy, w, h, sx, sy, w, h, mem, bitsAddr, bmiAddr, SRCCOPY);
+		if (fastLines >= 0) return Math.min(h, fastLines);
 		const dibSurface = this.decodeDib(mem, bmiAddr, bitsAddr);
 		if (!dibSurface) return 0;
 		const tmpDc = this.createCompatibleDc(hdc);

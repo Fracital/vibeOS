@@ -288,3 +288,32 @@ test('4. Corner-homing sync aligns drifted PS/2 guest cursor to exact target (tx
 	assert.equal(plan.targetSteps.reduce((s, p) => s + p.dx, 0), targetX);
 	assert.equal(plan.targetSteps.reduce((s, p) => s + p.dy, 0), targetY);
 });
+
+test('5. PS/2 takes priority over Serial (no 2x duplicate motion), moveMouseDelta is unclamped, and isGuestMouseActive tracks drivers', () => {
+	const vm = new VibeDosMachine();
+	assert.equal(vm.isGuestMouseActive(), false);
+
+	// Enable both PS/2 and Serial (simulating Windows PnP probing COM1 and PS/2)
+	enablePs2Mouse(vm.memory);
+	enableSerialMouse(vm.memory);
+	assert.equal(vm.isGuestMouseActive(), true);
+
+	// Moving 100px must emit exact 100px on PS/2 and 0 packets on Serial (no 2x speed)
+	vm.setMouseState(100, 50, 0);
+	drainPs2Packets(vm.memory);
+	drainSerialPackets(vm.memory);
+
+	vm.setMouseState(200, 120, 0);
+	const ps2 = drainPs2Packets(vm.memory);
+	const ser = drainSerialPackets(vm.memory);
+	assert.equal(ps2.reduce((s, p) => s + p.dx, 0), 100);
+	assert.equal(ps2.reduce((s, p) => s + p.dy, 0), -70);
+	assert.equal(ser.length, 0);
+
+	// Pure relative moveMouseDelta (Pointer Lock mode) delivers full unclamped delta even past screen edge
+	vm.moveMouseDelta(1000, -500, 0);
+	const relPs2 = drainPs2Packets(vm.memory);
+	assert.equal(relPs2.reduce((s, p) => s + p.dx, 0), 1000);
+	assert.equal(relPs2.reduce((s, p) => s + p.dy, 0), 500);
+	assert.ok(relPs2.every((p) => Math.abs(p.dx) <= MAX_UNACCEL_MOUSE_STEP && Math.abs(p.dy) <= MAX_UNACCEL_MOUSE_STEP));
+});

@@ -288,6 +288,8 @@ function createHostWindowSync(
 	let sawWindow = false;
 	let lastPrimaryHwnd = 0;
 	let lastPrimaryThickFrame = true;
+	let lastPrimaryPureCanvas = false;
+	let lastPrimaryExplicitSize = false;
 	let lastGuestW = 0;
 	let lastGuestH = 0;
 	let lastMenuBarH = 0;
@@ -311,6 +313,7 @@ function createHostWindowSync(
 
 	const pushStageSizeToGuest = (): void => {
 		if (disposed || !activeKernel || !lastPrimaryThickFrame || lastPrimaryHwnd === 0) return;
+		if (lastPrimaryPureCanvas && lastPrimaryExplicitSize) return;
 		const rect = stage.getBoundingClientRect();
 		const stageW = Math.round(rect.width);
 		const stageH = Math.round(rect.height);
@@ -381,7 +384,10 @@ function createHostWindowSync(
 			const isPureCanvas = primary.children.length === 0;
 			const guestSizeChanged = clientW !== lastGuestW || clientH !== lastGuestH || menuBarH !== lastMenuBarH;
 
+			const hasExplicitSize = primary.hasExplicitSize === true;
 			lastPrimaryThickFrame = isThickFrame;
+			lastPrimaryPureCanvas = isPureCanvas;
+			lastPrimaryExplicitSize = hasExplicitSize;
 			lastGuestW = clientW;
 			lastGuestH = clientH;
 			lastMenuBarH = menuBarH;
@@ -410,7 +416,6 @@ function createHostWindowSync(
 				});
 			}
 
-			const hasExplicitSize = primary.hasExplicitSize === true;
 			if (!isThickFrame || (isFirstAppearance && hasExplicitSize)) {
 				// Fit the host vibeOS window tightly to the guest client + menu bar
 				// for fixed-size apps and on first appearance of apps that specify
@@ -754,7 +759,7 @@ export function openBundledWin32App(
 			root.style.display = 'flex';
 			root.style.flexDirection = 'column';
 			root.style.overflow = 'hidden';
-			root.style.background = '#101010';
+			root.style.background = '#000000';
 			root.style.color = '#f0f0f0';
 			root.style.fontFamily = '"Tahoma", "Noto Sans", sans-serif';
 			root.style.fontSize = '12px';
@@ -766,6 +771,7 @@ export function openBundledWin32App(
 			stage.style.position = 'relative';
 			stage.style.overflow = 'hidden';
 			stage.style.display = 'block';
+			stage.style.background = '#000000';
 
 			root.append(stage);
 			win.content.replaceChildren(root);
@@ -965,7 +971,8 @@ export function openBundledWin32App(
 					renderer.focusPrimaryWindow();
 
 					stepLoopHandle = hleKernel.stepLoop({
-						maxInstructionsPerFrame: 2_000_000,
+						maxInstructionsPerFrame: 8_000_000,
+						maxWallMs: 14,
 						frameIntervalMs: 16,
 						onExit: (result: X86HleRunResult) => {
 							if (disposed) return;

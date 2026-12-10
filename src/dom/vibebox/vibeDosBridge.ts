@@ -358,6 +358,14 @@ export class VibeDosSession implements VmSession {
 
 	private reqIdCounter = 1;
 	private pendingRegsRequests = new Map<number, (regs: VibeDosCpuRegs | null) => void>();
+	private pendingSaveStateRequests = new Map<
+		number,
+		{ resolve: (buf: ArrayBuffer) => void; reject: (err: Error) => void }
+	>();
+	private pendingRestoreStateRequests = new Map<
+		number,
+		{ resolve: () => void; reject: (err: Error) => void }
+	>();
 	private lastPreviewDataUrl: string | null = null;
 	private lastScreenshotDataUrl: string | null = null;
 
@@ -369,6 +377,8 @@ export class VibeDosSession implements VmSession {
 	private visible = true;
 	private keyboardEnabled = true;
 	private mouseEnabled = true;
+	private mouseIntegration = true;
+	private pointerLocked = false;
 	private audioMuted = false;
 	private cableConnected = false;
 	private startedAt: number | null = null;
@@ -718,6 +728,7 @@ export class VibeDosSession implements VmSession {
 				type: 'set-input',
 				keyboard: this.keyboardEnabled,
 				mouse: this.mouseEnabled,
+				mouseIntegration: this.mouseIntegration,
 				focused: this.focused,
 				visible: this.visible,
 			});
@@ -869,6 +880,14 @@ export class VibeDosSession implements VmSession {
 			resolve(null);
 		}
 		this.pendingRegsRequests.clear();
+		for (const pending of this.pendingSaveStateRequests.values()) {
+			pending.reject(new Error('vibeDOS session closed before saveState completed.'));
+		}
+		this.pendingSaveStateRequests.clear();
+		for (const pending of this.pendingRestoreStateRequests.values()) {
+			pending.reject(new Error('vibeDOS session closed before restoreState completed.'));
+		}
+		this.pendingRestoreStateRequests.clear();
 
 		if (this.port) {
 			this.postToRunner({ type: 'stop' });
@@ -885,6 +904,10 @@ export class VibeDosSession implements VmSession {
 			this.iframe = null;
 		}
 		this.crossOrigin = false;
+		if (this.pointerLocked) {
+			this.pointerLocked = false;
+			this.callbacks.onPointerLockChange?.(false);
+		}
 		if (this.gpuInfo !== null) {
 			this.gpuInfo = null;
 			this.emitGpuInfo();
@@ -1017,6 +1040,45 @@ export class VibeDosSession implements VmSession {
 				return;
 			}
 
+			case 'save-state-result': {
+				const pending = this.pendingSaveStateRequests.get(msg.requestId);
+				if (pending) {
+					this.pendingSaveStateRequests.delete(msg.requestId);
+					if (msg.ok && msg.stateBytes) {
+						pending.resolve(msg.stateBytes);
+					} else {
+						pending.reject(new Error(msg.error || 'Failed to save vibeDOS snapshot.'));
+					}
+				}
+				return;
+			}
+
+			case 'restore-state-result': {
+				const pending = this.pendingRestoreStateRequests.get(msg.requestId);
+				if (pending) {
+					this.pendingRestoreStateRequests.delete(msg.requestId);
+					if (msg.ok) {
+						pending.resolve();
+					} else {
+						pending.reject(new Error(msg.error || 'Failed to restore vibeDOS snapshot.'));
+					}
+				}
+				return;
+			}
+
+			case 'pointer-lock': {
+				this.pointerLocked = msg.locked;
+				this.callbacks.onPointerLockChange?.(msg.locked);
+				return;
+			}
+
+			case 'mouse-status': {
+				if (msg.absolute) {
+					this.callbacks.onMouseIntegration?.(true);
+				}
+				return;
+			}
+
 			case 'state': {
 				if (typeof msg.instructionCount === 'number') {
 					this.instructionCount = msg.instructionCount;
@@ -1136,8 +1198,24 @@ export class VibeDosSession implements VmSession {
 		this.postToRunner({ type: 'set-input', mouse: enabled });
 	}
 
+	setMouseIntegration(enabled: boolean): void {
+		this.mouseIntegration = enabled;
+		this.postToRunner({ type: 'set-input', mouseIntegration: enabled });
+		if (enabled && this.pointerLocked) {
+			this.unlockMouse();
+		}
+	}
+
 	lockMouse(): void {
 		this.postToRunner({ type: 'lock-mouse' });
+	}
+
+	unlockMouse(): void {
+		this.postToRunner({ type: 'unlock-mouse' });
+	}
+
+	isPointerLocked(): boolean {
+		return this.pointerLocked;
 	}
 
 	setAudioMuted(muted: boolean): void {
@@ -1186,12 +1264,87 @@ export class VibeDosSession implements VmSession {
 		return this.lastScreenshotDataUrl ?? this.lastPreviewDataUrl;
 	}
 
-	saveState(): Promise<ArrayBuffer> {
-		return Promise.reject(new Error('State snapshots are not yet supported on vibeDOS'));
+	private async ensureRawSnapshotBytes(buf: ArrayBuffer): Promise<ArrayBuffer> {
+		if (buf.byteLength >= 4) {
+			const hdr = new Uint8Array(buf, 0, 4);
+			if (hdr[0] === 0x56 && hdr[1] === 0x44 && hdr[2] === 0x53 && hdr[3] === 0x31) {
+				return buf;
+			}
+		}
+		if (typeof DecompressionStream === 'function') {
+			try {
+				const ds = new DecompressionStream('brotli' as CompressionFormat);
+				const stream = new Blob([buf]).stream().pipeThrough(ds);
+				const decompressed = await new Response(stream).arrayBuffer();
+				if (decompressed.byteLength >= 4) {
+					const hdr = new Uint8Array(decompressed, 0, 4);
+					if (hdr[0] === 0x56 && hdr[1] === 0x44 && hdr[2] === 0x53 && hdr[3] === 0x31) {
+						return decompressed;
+					}
+				}
+			} catch {
+				// Fall through and let restoreVibeDosSnapshot report the format error.
+			}
+		}
+		return buf;
 	}
 
-	restoreState(_buf: ArrayBuffer): Promise<void> {
-		return Promise.reject(new Error('State snapshots are not yet supported on vibeDOS'));
+	saveState(): Promise<ArrayBuffer> {
+		if (!this.port || this.destroyed) {
+			return Promise.reject(new Error('vibeDOS session is not running.'));
+		}
+		const requestId = this.reqIdCounter++;
+		return new Promise<ArrayBuffer>((resolve, reject) => {
+			const timer = window.setTimeout(() => {
+				if (this.pendingSaveStateRequests.delete(requestId)) {
+					reject(new Error('Timed out waiting for vibeDOS snapshot save.'));
+				}
+			}, 30_000);
+			this.pendingSaveStateRequests.set(requestId, {
+				resolve: (buf) => {
+					window.clearTimeout(timer);
+					resolve(buf);
+				},
+				reject: (err) => {
+					window.clearTimeout(timer);
+					reject(err);
+				},
+			});
+			this.postToRunner({ type: 'save-state', requestId });
+		});
+	}
+
+	async restoreState(buf: ArrayBuffer): Promise<void> {
+		if (!this.port || this.destroyed) {
+			throw new Error('vibeDOS session is not running.');
+		}
+		const raw = await this.ensureRawSnapshotBytes(buf);
+		if (!this.port || this.destroyed) {
+			throw new Error('vibeDOS session is not running.');
+		}
+		const payload = raw === buf ? buf.slice(0) : raw;
+		const requestId = this.reqIdCounter++;
+		await new Promise<void>((resolve, reject) => {
+			const timer = window.setTimeout(() => {
+				if (this.pendingRestoreStateRequests.delete(requestId)) {
+					reject(new Error('Timed out waiting for vibeDOS snapshot restore.'));
+				}
+			}, 30_000);
+			this.pendingRestoreStateRequests.set(requestId, {
+				resolve: () => {
+					window.clearTimeout(timer);
+					resolve();
+				},
+				reject: (err) => {
+					window.clearTimeout(timer);
+					reject(err);
+				},
+			});
+			this.postToRunner(
+				{ type: 'restore-state', requestId, stateBytes: payload },
+				[payload]
+			);
+		});
 	}
 
 	getStats(): VmSessionStats {

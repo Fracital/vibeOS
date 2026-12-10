@@ -1,7 +1,7 @@
 // Puter AI backend and API fetch interceptor for vibeOS AI Electron apps.
-// Routes Anthropic, OpenAI, and Gemini API calls through Puter.js v2 (tunneled
-// over Stomp/Wisp so puter.com works even behind restrictive network filters)
-// when no user-supplied API key is configured.
+// Routes Anthropic, OpenAI, and Gemini API calls through Puter.js v2 (direct
+// browser requests first to preserve cookies and sign-in sessions, with
+// Stomp/Wisp fallback on network error) when no user-supplied API key is set.
 import * as fsPromises from '../dom/fsPromises';
 import { getKernel } from '../dom/kernel';
 import { wispFetch } from './wispNet';
@@ -332,6 +332,7 @@ const PUTER_LOAD_TIMEOUT_MS = 15_000;
 const INTERCEPTOR_INSTALLED_KEY = '__vibeosPuterFetchInstalled';
 
 let puterLoadPromise: Promise<PuterAiApi> | null = null;
+let puterSignInPromise: Promise<void> | null = null;
 let cachedLiveModels: PuterModelInfo[] | null = null;
 let liveModelsPromise: Promise<PuterModelInfo[]> | null = null;
 
@@ -402,14 +403,14 @@ export function loadPuterSdk(): Promise<PuterAiApi> {
 			return;
 		}
 
-		// Ensure Puter's own api.puter.com calls route through Stomp/Wisp too.
+		// Ensure *.puter.com calls try native fetch first and fall back to Stomp/Wisp on network error.
 		installPuterFetchInterceptor(window);
 
 		const timer = globalThis.setTimeout(() => {
 			finishError('Timed out loading Puter AI SDK (https://js.puter.com/v2/).');
 		}, PUTER_LOAD_TIMEOUT_MS);
 
-		const attachScript = (src: string, revokeUrl?: string): void => {
+		const attachScript = (src: string, revokeUrl?: string, allowWispFallback = false): void => {
 			const script = document.createElement('script');
 			script.dataset.vibeosPuterSdk = '1';
 			script.src = src;
@@ -428,9 +429,26 @@ export function loadPuterSdk(): Promise<PuterAiApi> {
 				'error',
 				() => {
 					if (revokeUrl) URL.revokeObjectURL(revokeUrl);
-					if (revokeUrl) {
-						// Blob injection failed; try direct URL fallback.
-						attachScript(PUTER_SDK_URL);
+					script.remove();
+					if (allowWispFallback && !settled) {
+						// Direct script load failed; fall back to Stomp/Wisp for filtered networks.
+						void wispFetch(PUTER_SDK_URL)
+							.then(async (resp) => {
+								if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+								const code = await resp.text();
+								if (!code || code.length < 256) throw new Error('Empty Puter SDK response');
+								if (settled) return;
+								const blobUrl = URL.createObjectURL(
+									new Blob([code], { type: 'application/javascript; charset=utf-8' })
+								);
+								attachScript(blobUrl, blobUrl, false);
+							})
+							.catch(() => {
+								globalThis.clearTimeout(timer);
+								finishError(
+									'Failed to load Puter AI SDK (https://js.puter.com/v2/). Check network connectivity or content blockers.'
+								);
+							});
 						return;
 					}
 					globalThis.clearTimeout(timer);
@@ -443,22 +461,9 @@ export function loadPuterSdk(): Promise<PuterAiApi> {
 			(document.head ?? document.documentElement).appendChild(script);
 		};
 
-		// Fetch Puter.js v2 through Stomp/Wisp first so it bypasses network filters.
-		void wispFetch(PUTER_SDK_URL)
-			.then(async (resp) => {
-				if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-				const code = await resp.text();
-				if (!code || code.length < 256) throw new Error('Empty Puter SDK response');
-				if (settled) return;
-				const blobUrl = URL.createObjectURL(
-					new Blob([code], { type: 'application/javascript; charset=utf-8' })
-				);
-				attachScript(blobUrl, blobUrl);
-			})
-			.catch(() => {
-				if (settled) return;
-				attachScript(PUTER_SDK_URL);
-			});
+		// Load Puter.js v2 directly first so cookies, CORS, and sign-in popups work natively;
+		// fall back to Stomp/Wisp only if the direct script fails to load.
+		attachScript(PUTER_SDK_URL, undefined, true);
 	});
 
 	return puterLoadPromise;
@@ -600,6 +605,21 @@ export async function listPuterModels(forceRefresh = false): Promise<PuterModelI
 	}
 
 	liveModelsPromise = (async () => {
+		const hostPuter =
+			typeof window !== 'undefined' ? window.__vibeosIdeHostBridge?.puter : undefined;
+		if (hostPuter && typeof hostPuter.listModels === 'function') {
+			try {
+				const remote = await hostPuter.listModels(forceRefresh);
+				const normalized = normalizeRawModelList(remote);
+				if (normalized.length > 0) {
+					cachedLiveModels = normalized;
+					return normalized;
+				}
+			} catch {
+				// Fall through to direct fetch or curated model list.
+			}
+		}
+
 		try {
 			const existing = getExistingPuterAi();
 			if (existing && typeof existing.listModels === 'function') {
@@ -615,8 +635,8 @@ export async function listPuterModels(forceRefresh = false): Promise<PuterModelI
 		}
 
 		try {
-			const resp = await wispFetch(PUTER_MODELS_DETAILS_URL).catch(() =>
-				fetch(PUTER_MODELS_DETAILS_URL)
+			const resp = await fetch(PUTER_MODELS_DETAILS_URL).catch(() =>
+				wispFetch(PUTER_MODELS_DETAILS_URL)
 			);
 			if (resp.ok) {
 				const raw: unknown = await resp.json();
@@ -769,9 +789,6 @@ const PUTER_SIGN_IN_REQUIRED_MSG =
 const PUTER_AUTH_ERROR_RE =
 	/\b(auth|auth_canceled|auth_cancelled|unauthorized|unauthenticated|forbidden|not_authenticated|no_auth|no_user|not_logged_in|token_auth_failed|whoami|sign[\s_-]?in|log[\s_-]?in|popup|user_denied)\b|cancel(?:led|ed)?|closed|dismissed|aborted/i;
 
-const PUTER_NETWORK_ERROR_RE =
-	/\b(network|failed to fetch|fetch failed|timeout|timed out|offline|dns|econn|socket|load puter ai sdk)\b/i;
-
 interface ExtractedPuterErrorInfo {
 	messages: string[];
 	codes: string[];
@@ -876,7 +893,7 @@ function isPuterAuthErrorFromInfo(info: ExtractedPuterErrorInfo): boolean {
 	if (combined && PUTER_AUTH_ERROR_RE.test(combined)) {
 		return true;
 	}
-	if (isPuterSignedIn() === false && (!combined || !PUTER_NETWORK_ERROR_RE.test(combined))) {
+	if (isPuterSignedIn() === false && !combined && info.statuses.length === 0) {
 		return true;
 	}
 	return false;
@@ -898,13 +915,30 @@ export function formatPuterError(err: unknown): string {
 	const info: ExtractedPuterErrorInfo = { messages: [], codes: [], statuses: [] };
 	collectPuterErrorInfo(err, info, new Set());
 
-	if (isPuterAuthErrorFromInfo(info)) {
-		return PUTER_SIGN_IN_REQUIRED_MSG;
-	}
-
 	const primaryMsg = info.messages.find((m) => m.length > 0);
 	const primaryCode = info.codes.find((c) => c.length > 0);
 	const primaryStatus = info.statuses.find((s) => s > 0);
+
+	if (primaryMsg && primaryMsg.startsWith(PUTER_SIGN_IN_REQUIRED_MSG)) {
+		return primaryMsg;
+	}
+
+	if (isPuterAuthErrorFromInfo(info)) {
+		const details: string[] = [];
+		if (primaryMsg) details.push(primaryMsg);
+		if (
+			primaryCode &&
+			(!primaryMsg || !primaryMsg.toLowerCase().includes(primaryCode.toLowerCase()))
+		) {
+			details.push(primaryCode);
+		}
+		if (primaryStatus && (!primaryMsg || !primaryMsg.includes(String(primaryStatus)))) {
+			details.push(`HTTP ${primaryStatus}`);
+		}
+		return details.length > 0
+			? `${PUTER_SIGN_IN_REQUIRED_MSG} [${details.join(', ')}]`
+			: PUTER_SIGN_IN_REQUIRED_MSG;
+	}
 
 	if (primaryMsg) {
 		const extras: string[] = [];
@@ -1383,10 +1417,47 @@ function stripFallbackToolBlocks(text: string): string {
 	return text.replace(/```vibeos-tool\s*[\s\S]*?```/gi, '').trim();
 }
 
+async function ensurePuterSignedIn(): Promise<void> {
+	const g = globalThis as unknown as { puter?: PuterGlobal };
+	const auth = g.puter?.auth;
+	if (!auth || typeof auth.isSignedIn !== 'function' || typeof auth.signIn !== 'function') {
+		return;
+	}
+	let signedIn: boolean;
+	try {
+		signedIn = Boolean(auth.isSignedIn());
+	} catch {
+		return;
+	}
+	if (signedIn) {
+		return;
+	}
+	if (!puterSignInPromise) {
+		puterSignInPromise = Promise.resolve()
+			.then(async () => {
+				await auth.signIn!({ attempt_temp_user_creation: true });
+			})
+			.finally(() => {
+				puterSignInPromise = null;
+			});
+	}
+	await puterSignInPromise;
+}
+
 export async function puterChat(
 	messagesOrPrompt: string | ReadonlyArray<{ role: string; content: unknown }>,
 	options?: PuterChatOptions
 ): Promise<string> {
+	const hostPuter =
+		typeof window !== 'undefined' ? window.__vibeosIdeHostBridge?.puter : undefined;
+	if (hostPuter && typeof hostPuter.chat === 'function') {
+		try {
+			return await hostPuter.chat(messagesOrPrompt, options);
+		} catch (err) {
+			throw toPuterError(err);
+		}
+	}
+
 	const ai = await loadPuterSdk();
 	const model = mapToPuterModel(options?.model);
 	const wantStream = Boolean(options?.stream || options?.onChunk);
@@ -1420,6 +1491,12 @@ export async function puterChat(
 				return formatted;
 			}
 		}
+	}
+
+	try {
+		await ensurePuterSignedIn();
+	} catch (err) {
+		throw toPuterError(err);
 	}
 
 	const baseOpts: Record<string, unknown> = {
@@ -2157,12 +2234,13 @@ export function installPuterFetchInterceptor(targetWindow?: Window): () => void 
 			if (intercepted) {
 				return intercepted;
 			}
-			// Route Puter.js SDK traffic (*.puter.com) over Stomp/Wisp with direct fallback.
+			// Try native browser fetch first for *.puter.com so cookies, credentials: 'include',
+			// CORS, and signin_session auth work properly; fall back to wispFetch only on network error.
 			if (/^https?:\/\/(?:[^/]+\.)?puter\.com(?:\/|$)/i.test(urlStr)) {
 				try {
-					return await wispFetch(urlStr, effectiveInit);
+					return await originalFetch(input, init);
 				} catch {
-					return originalFetch(input, init);
+					return await wispFetch(urlStr, effectiveInit);
 				}
 			}
 		}

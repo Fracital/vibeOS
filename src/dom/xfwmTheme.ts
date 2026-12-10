@@ -455,7 +455,7 @@ export const createXfwmEngine = (root: HTMLElement, layer: HTMLElement): XfwmEng
 		set('bottom-right-height', height('bottom-right-active') + 'px');
 		set('color-active', theme.name === 'RedmondXP' ? '#ffffff' : rcColor(theme, 'active_text_color', '#ffffff'));
 		set('color-inactive', theme.name === 'RedmondXP' ? '#d8e4f8' : rcColor(theme, 'inactive_text_color', '#cccccc'));
-		set('shadow-active', theme.name === 'RedmondXP' ? '1px 1px 0 #0a246a' : shadowCss(rcShadow(theme, 'title_shadow_active'), rcColor(theme, 'active_text_shadow_color', '#000000')));
+		set('shadow-active', theme.name === 'RedmondXP' ? '1px 1px 0 #091d5c' : shadowCss(rcShadow(theme, 'title_shadow_active'), rcColor(theme, 'active_text_shadow_color', '#000000')));
 		set('shadow-inactive', theme.name === 'RedmondXP' ? 'none' : shadowCss(rcShadow(theme, 'title_shadow_inactive'), rcColor(theme, 'inactive_text_shadow_color', '#000000')));
 		set('voffset-active', rcInt(theme, 'title_vertical_offset_active') + 'px');
 		set('voffset-inactive', rcInt(theme, 'title_vertical_offset_inactive') + 'px');

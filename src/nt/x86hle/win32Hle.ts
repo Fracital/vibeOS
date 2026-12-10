@@ -4207,9 +4207,26 @@ export class Win32HleSubsystem {
 				const y = rawY === CW_USEDEFAULT ? 64 : rawY;
 				const hasExplicitSize =
 					rawW !== CW_USEDEFAULT && rawW > 0 && rawW <= 4096 && rawH !== CW_USEDEFAULT && rawH > 0 && rawH <= 4096;
-				const width = Math.max(1, rawW === CW_USEDEFAULT || rawW <= 0 || rawW > 4096 ? 320 : rawW);
-				const height = Math.max(1, rawH === CW_USEDEFAULT || rawH <= 0 || rawH > 4096 ? 240 : rawH);
 				const isChild = (style & WS_CHILD) !== 0;
+				const hMenu = isChild
+					? 0
+					: (hMenuOrId !== 0
+						? hMenuOrId
+						: (cls && cls.menuName !== 0 ? this.loadMenuFromResource(this.mainModuleBase, cls.menuName) : 0));
+
+				const outerW = Math.max(1, rawW === CW_USEDEFAULT || rawW <= 0 || rawW > 4096 ? 320 : rawW);
+				const outerH = Math.max(1, rawH === CW_USEDEFAULT || rawH <= 0 || rawH > 4096 ? 240 : rawH);
+				const nc = this.computeNonClientInsets(style, hMenu !== 0, isChild || hWndParent !== 0);
+				const ncW = nc.left + nc.right;
+				const ncH = nc.top + nc.bottom;
+				const width = Math.max(
+					1,
+					hasExplicitSize && !isChild && hWndParent === 0 && outerW > ncW ? outerW - ncW : outerW,
+				);
+				const height = Math.max(
+					1,
+					hasExplicitSize && !isChild && hWndParent === 0 && outerH > ncH ? outerH - ncH : outerH,
+				);
 
 				const hwnd = this.nextHwnd;
 				this.nextHwnd += 4;
@@ -4222,12 +4239,6 @@ export class Win32HleSubsystem {
 					}
 				}
 				const surface = createSurface(width, height, bgColor);
-
-				const hMenu = isChild
-					? 0
-					: (hMenuOrId !== 0
-						? hMenuOrId
-						: (cls && cls.menuName !== 0 ? this.loadMenuFromResource(this.mainModuleBase, cls.menuName) : 0));
 
 				const win: GuestWindow = {
 					hwnd,
@@ -4269,8 +4280,8 @@ export class Win32HleSubsystem {
 					this.mem.writeU32(csAddr + 4, this.mainModuleBase >>> 0);
 					this.mem.writeU32(csAddr + 8, hMenuOrId >>> 0);
 					this.mem.writeU32(csAddr + 12, hWndParent >>> 0);
-					this.mem.writeU32(csAddr + 16, height >>> 0);
-					this.mem.writeU32(csAddr + 20, width >>> 0);
+					this.mem.writeU32(csAddr + 16, outerH >>> 0);
+					this.mem.writeU32(csAddr + 20, outerW >>> 0);
 					this.mem.writeU32(csAddr + 24, y >>> 0);
 					this.mem.writeU32(csAddr + 28, x >>> 0);
 					this.mem.writeU32(csAddr + 32, style >>> 0);
@@ -5399,13 +5410,11 @@ export class Win32HleSubsystem {
 					let top = this.mem.readI32(lpRect + 4);
 					let right = this.mem.readI32(lpRect + 8);
 					let bottom = this.mem.readI32(lpRect + 12);
-					const border = (style & WS_THICKFRAME) ? 4 : (style & WS_BORDER) ? 1 : 0;
-					left -= border;
-					right += border;
-					bottom += border;
-					top -= border;
-					if ((style & WS_CAPTION) === WS_CAPTION) top -= 22;
-					if (bMenu) top -= 19;
+					const nc = this.computeNonClientInsets(style, bMenu, (style & WS_CHILD) !== 0);
+					left -= nc.left;
+					top -= nc.top;
+					right += nc.right;
+					bottom += nc.bottom;
 					this.mem.writeU32(lpRect + 0, left >>> 0);
 					this.mem.writeU32(lpRect + 4, top >>> 0);
 					this.mem.writeU32(lpRect + 8, right >>> 0);
@@ -5421,10 +5430,15 @@ export class Win32HleSubsystem {
 				const hwnd = this.readArg(cpu, 0);
 				const x = this.readArg(cpu, 1) | 0;
 				const y = this.readArg(cpu, 2) | 0;
-				const w = Math.max(1, this.readArg(cpu, 3) | 0);
-				const h = Math.max(1, this.readArg(cpu, 4) | 0);
+				const rawW = Math.max(1, this.readArg(cpu, 3) | 0);
+				const rawH = Math.max(1, this.readArg(cpu, 4) | 0);
 				const win = this.windows.get(hwnd);
 				if (win) {
+					const nc = this.getWindowNonClientInsets(win);
+					const ncW = nc.left + nc.right;
+					const ncH = nc.top + nc.bottom;
+					const w = win.parentHwnd === 0 && rawW > ncW ? rawW - ncW : rawW;
+					const h = win.parentHwnd === 0 && rawH > ncH ? rawH - ncH : rawH;
 					win.hasExplicitSize = true;
 					this.resizeWindowSurface(win, x, y, w, h);
 					this.emitWindowTree();
@@ -5446,8 +5460,15 @@ export class Win32HleSubsystem {
 				if (win) {
 					const nx = (uFlags & 0x0002) !== 0 ? win.x : x; // SWP_NOMOVE
 					const ny = (uFlags & 0x0002) !== 0 ? win.y : y;
-					let nw = (uFlags & 0x0001) !== 0 ? win.width : Math.max(1, cx); // SWP_NOSIZE
-					let nh = (uFlags & 0x0001) !== 0 ? win.height : Math.max(1, cy);
+					const nc = this.getWindowNonClientInsets(win);
+					const ncW = nc.left + nc.right;
+					const ncH = nc.top + nc.bottom;
+					let nw = (uFlags & 0x0001) !== 0
+						? win.width
+						: Math.max(1, win.parentHwnd === 0 && cx > ncW ? cx - ncW : cx); // SWP_NOSIZE
+					let nh = (uFlags & 0x0001) !== 0
+						? win.height
+						: Math.max(1, win.parentHwnd === 0 && cy > ncH ? cy - ncH : cy);
 					// Prevent top-level dialogs from collapsing to 1x1 when reading uninitialized saved placement.
 					if (win.parentHwnd === 0 && (uFlags & 0x0001) === 0 && (cx <= 16 || cy <= 16)) {
 						nw = Math.max(win.width, 320);
@@ -7227,24 +7248,32 @@ export class Win32HleSubsystem {
 		}
 	}
 
-	private getWindowNonClientInsets(win: GuestWindow): { left: number; top: number; right: number; bottom: number } {
-		if (win.parentHwnd !== 0) {
+	private computeNonClientInsets(
+		style: number,
+		hasMenu: boolean,
+		isChild: boolean,
+	): { left: number; top: number; right: number; bottom: number } {
+		if (isChild) {
 			return { left: 0, top: 0, right: 0, bottom: 0 };
 		}
-		const hasCaption = (win.style & WS_CAPTION) === WS_CAPTION;
-		const hasThickFrame = (win.style & WS_THICKFRAME) !== 0;
-		const hasDlgFrame = (win.style & WS_DLGFRAME) !== 0;
-		const hasBorder = (win.style & WS_BORDER) !== 0;
+		const hasCaption = (style & WS_CAPTION) === WS_CAPTION;
+		const hasThickFrame = (style & WS_THICKFRAME) !== 0;
+		const hasDlgFrame = (style & WS_DLGFRAME) !== 0;
+		const hasBorder = (style & WS_BORDER) !== 0;
 		const cxFrame = hasThickFrame ? 4 : hasDlgFrame ? 3 : hasBorder ? 1 : 0;
 		const cyFrame = cxFrame;
 		const cyCaption = hasCaption ? 22 : 0;
-		const cyMenu = win.hMenu !== 0 ? 19 : 0;
+		const cyMenu = hasMenu ? 19 : 0;
 		return {
 			left: cxFrame,
 			top: cyFrame + cyCaption + cyMenu,
 			right: cxFrame,
 			bottom: cyFrame,
 		};
+	}
+
+	private getWindowNonClientInsets(win: GuestWindow): { left: number; top: number; right: number; bottom: number } {
+		return this.computeNonClientInsets(win.style, win.hMenu !== 0, win.parentHwnd !== 0);
 	}
 
 	private getWindowScreenOrigin(win: GuestWindow, depth = 0): { x: number; y: number } {

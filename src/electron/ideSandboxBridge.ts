@@ -15,6 +15,7 @@ import {
 	type PortalMessageBoxOptions,
 } from '../vgtk/platform/xdgPortal';
 import type { PortalFileChooserOptions } from '../vgtk/platform/choosers';
+import { listPuterModels, puterChat, type PuterChatOptions } from './puterAiBackend';
 
 export type IsolatedIdeAppId = 'vscode' | 'cursor' | 'opencode' | 'antigravity' | 'claude';
 
@@ -63,6 +64,11 @@ export type IdeHostEvent =
 			event: 'pty-exit';
 			ptyId: number;
 			exitCode: number;
+	  }
+	| {
+			event: 'puter-chat-chunk';
+			streamId: number;
+			chunk: string;
 	  };
 
 export interface IdeRunnerInitPayload {
@@ -613,6 +619,38 @@ async function handleRpcMethod(
 			registerPortalGuestFs(fsPromises);
 			const opts = (params.options ?? {}) as Partial<PortalFileChooserOptions>;
 			return { result: await showPortalFileChooser(opts) };
+		}
+		case 'puter:chat': {
+			const messagesOrPrompt = params.messagesOrPrompt as
+				| string
+				| ReadonlyArray<{ role: string; content: unknown }>;
+			const rawOpts = (params.options && typeof params.options === 'object'
+				? params.options
+				: {}) as Record<string, unknown>;
+			const streamId =
+				typeof params.streamId === 'number' && params.streamId > 0 ? params.streamId : 0;
+			const chatOpts: PuterChatOptions = {
+				...(typeof rawOpts.model === 'string' ? { model: rawOpts.model } : {}),
+				...(typeof rawOpts.stream === 'boolean' ? { stream: rawOpts.stream } : {}),
+				...(typeof rawOpts.temperature === 'number' ? { temperature: rawOpts.temperature } : {}),
+				...(typeof rawOpts.maxTokens === 'number' ? { maxTokens: rawOpts.maxTokens } : {}),
+				...(typeof rawOpts.enableTools === 'boolean' ? { enableTools: rawOpts.enableTools } : {}),
+				...(typeof rawOpts.cwd === 'string' ? { cwd: rawOpts.cwd } : {}),
+				...(streamId > 0
+					? {
+							onChunk: (chunk: string) => {
+								rpcState.postEvent({ event: 'puter-chat-chunk', streamId, chunk });
+							},
+						}
+					: {}),
+			};
+			const text = await puterChat(messagesOrPrompt, chatOpts);
+			return { result: text };
+		}
+		case 'puter:listModels': {
+			const forceRefresh = Boolean(params.forceRefresh);
+			const models = await listPuterModels(forceRefresh);
+			return { result: models };
 		}
 		default:
 			throw new Error(`Unknown IDE sandbox RPC method: ${method}`);

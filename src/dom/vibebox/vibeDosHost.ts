@@ -13,7 +13,6 @@ import {
 } from '../../dos/worker';
 import {
 	SubpixelDeltaAccumulator,
-	computePaintedVideoRect,
 	mapClientToGuestCoords,
 } from '../../dos/mouseSync';
 import {
@@ -288,6 +287,7 @@ class VibeDosHostApp {
 	private gpuReady = false;
 	private pendingCaptures = new Map<number, { kind: 'preview' | 'screenshot' }>();
 	private onCanvasPointerEnter: ((event: PointerEvent) => void) | null = null;
+	private onCanvasPointerLeave: ((event: PointerEvent) => void) | null = null;
 	private onCanvasPointerMove: ((event: PointerEvent) => void) | null = null;
 	private onCanvasPointerDown: ((event: PointerEvent) => void) | null = null;
 	private onCanvasPointerUp: ((event: PointerEvent) => void) | null = null;
@@ -316,6 +316,9 @@ class VibeDosHostApp {
 	private visible = true;
 	private keyboardEnabled = true;
 	private mouseEnabled = true;
+	private mouseIntegration = true;
+	private guestMouseActive = false;
+	private pointerInsideVideo = false;
 	private scaleMode: 'fit' | 'fixed' = 'fit';
 	private fixedScale = 1;
 	private nativeWidth = 640;
@@ -385,6 +388,7 @@ class VibeDosHostApp {
 
 	private bindCanvasListeners(canvas: HTMLCanvasElement): void {
 		if (this.onCanvasPointerEnter) canvas.addEventListener('pointerenter', this.onCanvasPointerEnter);
+		if (this.onCanvasPointerLeave) canvas.addEventListener('pointerleave', this.onCanvasPointerLeave);
 		if (this.onCanvasPointerMove) canvas.addEventListener('pointermove', this.onCanvasPointerMove);
 		if (this.onCanvasPointerDown) canvas.addEventListener('pointerdown', this.onCanvasPointerDown);
 		if (this.onCanvasPointerUp) canvas.addEventListener('pointerup', this.onCanvasPointerUp);
@@ -783,6 +787,7 @@ class VibeDosHostApp {
 				this.cpuSystemMicros = 0;
 				this.paused = false;
 				this.running = true;
+				this.guestMouseActive = false;
 				this.resetMouseSync();
 				this.updateCanvasCursor();
 				if (this.gpuActive) {
@@ -838,6 +843,16 @@ class VibeDosHostApp {
 					this.mouseEnabled = msg.mouse;
 					this.updateCanvasCursor();
 				}
+				if (typeof msg.mouseIntegration === 'boolean') {
+					this.mouseIntegration = msg.mouseIntegration;
+					if (this.mouseIntegration) {
+						this.unlockMouse();
+						this.resetMouseSync();
+					} else {
+						this.lockedDelta.reset();
+					}
+					this.updateCanvasCursor();
+				}
 				if (typeof msg.focused === 'boolean') this.focused = msg.focused;
 				if (typeof msg.visible === 'boolean') {
 					this.visible = msg.visible;
@@ -880,6 +895,11 @@ class VibeDosHostApp {
 				return;
 			}
 
+			case 'unlock-mouse': {
+				this.unlockMouse();
+				return;
+			}
+
 			case 'get-regs': {
 				if (!this.worker) {
 					this.postToParent({ type: 'regs', requestId: msg.requestId, regs: null });
@@ -907,6 +927,39 @@ class VibeDosHostApp {
 					kind: msg.kind,
 					dataUrl,
 				});
+				return;
+			}
+
+			case 'save-state': {
+				if (!this.worker) {
+					this.postToParent({
+						type: 'save-state-result',
+						requestId: msg.requestId,
+						ok: false,
+						error: 'vibeDOS worker is not running.',
+					});
+					return;
+				}
+				this.postToWorker({ type: 'save-state', requestId: msg.requestId });
+				return;
+			}
+
+			case 'restore-state': {
+				if (!this.worker) {
+					this.postToParent({
+						type: 'restore-state-result',
+						requestId: msg.requestId,
+						ok: false,
+						error: 'vibeDOS worker is not running.',
+					});
+					return;
+				}
+				this.guestMouseActive = false;
+				this.resetMouseSync();
+				this.postToWorker(
+					{ type: 'restore-state', requestId: msg.requestId, stateBytes: msg.stateBytes },
+					[msg.stateBytes]
+				);
 				return;
 			}
 		}
@@ -946,7 +999,9 @@ class VibeDosHostApp {
 	private bootWorker(msg: Extract<HostToRunnerMsg, { type: 'boot' }>): void {
 		this.stopLoop();
 		this.terminateWorker();
+		this.guestMouseActive = false;
 		this.resetMouseSync();
+		this.updateCanvasCursor();
 
 		try {
 			// Keep new URL(...) inline inside new Worker(...) so Vite bundles vibeDosWorkerEntry.ts as JS.
@@ -1192,6 +1247,31 @@ class VibeDosHostApp {
 				return;
 			}
 
+			case 'save-state-result': {
+				const transfer: Transferable[] = msg.stateBytes ? [msg.stateBytes] : [];
+				this.postToParent(
+					{
+						type: 'save-state-result',
+						requestId: msg.requestId,
+						ok: msg.ok,
+						stateBytes: msg.stateBytes,
+						error: msg.error,
+					},
+					transfer
+				);
+				return;
+			}
+
+			case 'restore-state-result': {
+				this.postToParent({
+					type: 'restore-state-result',
+					requestId: msg.requestId,
+					ok: msg.ok,
+					error: msg.error,
+				});
+				return;
+			}
+
 			case 'terminated': {
 				this.instructionCount = msg.instructionCount;
 				this.running = false;
@@ -1202,6 +1282,17 @@ class VibeDosHostApp {
 					state: 'terminated',
 					exitCode: msg.exitCode,
 					instructionCount: msg.instructionCount,
+				});
+				return;
+			}
+
+			case 'mouse-status': {
+				this.guestMouseActive = msg.active;
+				this.updateCanvasCursor();
+				this.postToParent({
+					type: 'mouse-status',
+					active: msg.active,
+					absolute: msg.absolute,
 				});
 				return;
 			}
@@ -1399,10 +1490,18 @@ class VibeDosHostApp {
 	}
 
 	private updateCanvasCursor(): void {
-		// Standard 80x25 VGA text mode is 720x400 where DOS prompts have no guest cursor;
-		// hide the host cursor in active graphical modes so only the 1:1 synced guest cursor is visible.
+		// Hide the redundant host cursor only in Mouse Integration ON mode while hovering
+		// over the active painted video rect and the guest OS has enabled its own cursor.
+		// In Mouse Integration OFF mode, show the host cursor until pointer lock hides it.
 		const isTextMode = this.nativeWidth === 720 && this.nativeHeight === 400;
-		this.canvas.style.cursor = this.mouseEnabled && !this.paused && !isTextMode ? 'none' : 'default';
+		const hideHostCursor =
+			this.mouseIntegration &&
+			this.mouseEnabled &&
+			!this.paused &&
+			!isTextMode &&
+			this.guestMouseActive &&
+			this.pointerInsideVideo;
+		this.canvas.style.cursor = hideHostCursor ? 'none' : 'default';
 	}
 
 	private resetMouseSync(): void {
@@ -1452,6 +1551,13 @@ class VibeDosHostApp {
 		this.postToWorker({ type: 'mouse', x, y, buttons: mask, sync });
 	}
 
+	private pushMouseDelta(dx: number, dy: number, buttons: number): void {
+		const mask = buttons & 0x07;
+		this.lastMouseButtons = mask;
+		if (!this.worker) return;
+		this.postToWorker({ type: 'mouse-delta', dx, dy, buttons: mask });
+	}
+
 	private syncGuestCursorTo(
 		targetX: number,
 		targetY: number,
@@ -1490,10 +1596,41 @@ class VibeDosHostApp {
 		if (typeof this.canvas.requestPointerLock !== 'function') return;
 		if (document.pointerLockElement === this.canvas) return;
 		try {
-			const res = this.canvas.requestPointerLock() as unknown as Promise<void> | undefined;
-			if (res && typeof res.catch === 'function') res.catch(() => undefined);
+			const req = this.canvas.requestPointerLock as (
+				options?: { unadjustedMovement?: boolean }
+			) => Promise<void> | void;
+			const res = req.call(this.canvas, { unadjustedMovement: true });
+			if (res && typeof res.catch === 'function') {
+				res.catch(() => {
+					try {
+						const fallback = this.canvas.requestPointerLock() as unknown as Promise<void> | undefined;
+						if (fallback && typeof fallback.catch === 'function') {
+							fallback.catch(() => undefined);
+						}
+					} catch {
+						// Ignore fallback pointer lock rejection.
+					}
+				});
+			}
 		} catch {
-			// Pointer lock is optional and may be rejected outside a direct user gesture.
+			try {
+				const fallback = this.canvas.requestPointerLock() as unknown as Promise<void> | undefined;
+				if (fallback && typeof fallback.catch === 'function') {
+					fallback.catch(() => undefined);
+				}
+			} catch {
+				// Pointer lock is optional and may be rejected outside a direct user gesture.
+			}
+		}
+	}
+
+	private unlockMouse(): void {
+		if (document.pointerLockElement && typeof document.exitPointerLock === 'function') {
+			try {
+				document.exitPointerLock();
+			} catch {
+				// Ignore exitPointerLock errors.
+			}
 		}
 	}
 
@@ -1558,6 +1695,17 @@ class VibeDosHostApp {
 		};
 
 		window.addEventListener('keydown', (event: KeyboardEvent) => {
+			if (isPointerLocked()) {
+				if (
+					event.code === 'ControlRight' ||
+					(event.ctrlKey && event.altKey && event.key.toLowerCase() === 'g')
+				) {
+					event.preventDefault();
+					this.unlockMouse();
+					releaseAllModifiers();
+					return;
+				}
+			}
 			if (!isInputActive()) return;
 			// Let QEMU / desktop Ctrl+Alt+* and OS Meta shortcuts pass through.
 			if (event.metaKey || (event.ctrlKey && event.altKey)) return;
@@ -1626,29 +1774,27 @@ class VibeDosHostApp {
 				buttons &= ~pointerButtonBit(event.button);
 			}
 
-			const rect = this.canvas.getBoundingClientRect();
 			if (isPointerLocked()) {
-				// During pointer lock, clientX/clientY are frozen; advance tracked guest position via movementX/Y
-				// scaled against the painted video sub-rect with exact sub-pixel remainder accumulation.
-				const painted = computePaintedVideoRect(rect, this.nativeWidth, this.nativeHeight, 'contain');
-				const scaleX = painted.width > 0 ? this.nativeWidth / painted.width : 1;
-				const scaleY = painted.height > 0 ? this.nativeHeight / painted.height : 1;
-				const { dx: stepX, dy: stepY } = this.lockedDelta.add(
-					(event.movementX || 0) * scaleX,
-					(event.movementY || 0) * scaleY
+				// Pointer Lock mode (Mouse Integration OFF or explicit grab): use raw movementX/Y
+				// at 1.0x guest pixel ratio with sub-pixel remainder accumulation and pure relative
+				// deltas (no clamping to screen edges and no corner-homing jumps).
+				const { dx, dy } = this.lockedDelta.add(
+					event.movementX || 0,
+					event.movementY || 0
 				);
-				const nextX = Math.max(
-					0,
-					Math.min(Math.max(0, this.nativeWidth - 1), this.guestMouseX + stepX)
-				);
-				const nextY = Math.max(
-					0,
-					Math.min(Math.max(0, this.nativeHeight - 1), this.guestMouseY + stepY)
-				);
-				this.syncGuestCursorTo(nextX, nextY, buttons, edge === 'down' || edge === 'up', false);
+				const isButtonEdge = edge === 'down' || edge === 'up';
+				if (dx !== 0 || dy !== 0 || isButtonEdge || buttons !== this.lastMouseButtons) {
+					this.pushMouseDelta(dx, dy, buttons);
+				}
 				return;
 			}
 
+			// In Mouse Integration OFF mode, ignore all pointer events until pointer lock is acquired.
+			if (!this.mouseIntegration) {
+				return;
+			}
+
+			const rect = this.canvas.getBoundingClientRect();
 			if (rect.width <= 0 || rect.height <= 0) return;
 			const mapped = mapClientToGuestCoords(
 				event.clientX,
@@ -1658,23 +1804,44 @@ class VibeDosHostApp {
 				this.nativeHeight,
 				'contain'
 			);
+			const wasInside = this.pointerInsideVideo;
+			if (mapped.inside !== this.pointerInsideVideo) {
+				this.pointerInsideVideo = mapped.inside;
+				this.updateCanvasCursor();
+			}
+			if (!mapped.inside && edge === 'move' && buttons === 0) {
+				return;
+			}
+			const enteredVideo = mapped.inside && (edge === 'enter' || !wasInside);
 			this.syncGuestCursorTo(
 				mapped.x,
 				mapped.y,
 				buttons,
 				edge !== 'move',
-				edge === 'enter'
+				enteredVideo
 			);
 		};
 
 		this.onCanvasPointerEnter = (event: PointerEvent) => {
 			forwardMouse(event, 'enter');
 		};
+		this.onCanvasPointerLeave = () => {
+			if (this.pointerInsideVideo) {
+				this.pointerInsideVideo = false;
+				this.updateCanvasCursor();
+			}
+		};
 		this.onCanvasPointerMove = (event: PointerEvent) => {
 			forwardMouse(event, 'move');
 		};
 		this.onCanvasPointerDown = (event: PointerEvent) => {
 			this.canvas.focus({ preventScroll: true });
+			if (!this.mouseIntegration && !isPointerLocked()) {
+				if (this.running && !this.paused && this.mouseEnabled) {
+					this.lockMouse();
+				}
+				return;
+			}
 			forwardMouse(event, 'down');
 		};
 		this.onCanvasPointerUp = (event: PointerEvent) => {
@@ -1689,11 +1856,18 @@ class VibeDosHostApp {
 			if (this.lastMouseButtons === 0) return;
 			if (event.target === this.canvas) return;
 			const nextButtons = (event.buttons & 0x07) & ~pointerButtonBit(event.button);
+			if (!this.mouseIntegration) {
+				this.pushMouseDelta(0, 0, nextButtons);
+				return;
+			}
 			this.syncGuestCursorTo(this.guestMouseX, this.guestMouseY, nextButtons, true);
 		});
 
 		document.addEventListener('pointerlockchange', () => {
+			const locked = isPointerLocked();
 			this.lockedDelta.reset();
+			this.updateCanvasCursor();
+			this.postToParent({ type: 'pointer-lock', locked });
 		});
 
 		window.addEventListener('resize', () => {

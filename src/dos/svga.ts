@@ -1,5 +1,6 @@
 // vibeDOS Bochs VBE DISPI SVGA adapter and 16 MiB Linear Framebuffer at 0xE0000000.
 
+import { getDriverWasm } from './driverWasm';
 import type { DosMemory, IoPortHandler, MmioHandler } from './memory';
 
 export const VBE_DISPI_IOPORT_INDEX = 0x01CE;
@@ -496,6 +497,9 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 		const xOffBytes = this.xOffset * bytesPerPx;
 		const vram = this.vram;
 		const vramSize = this.vramSize;
+		const wasm = getDriverWasm();
+		const bandRows = endY - startY;
+		const bandPixels = bandRows * width;
 
 		if (bpp === 32) {
 			const vram32 = this.vram32;
@@ -503,22 +507,38 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 				const stride32 = stride >>> 2;
 				const xOff32 = xOffBytes >>> 2;
 				const vramLen32 = vram32.length;
-				for (let y = startY; y < endY; y++) {
-					const rowSrc32 = (y + this.yOffset) * stride32 + xOff32;
-					let dst = y * width;
-					if (rowSrc32 >= 0 && rowSrc32 + width <= vramLen32) {
-						for (let x = 0; x < width; x++) {
-							const px = vram32[rowSrc32 + x];
-							out32[dst++] = (0xFF000000 | ((px & 0xFF) << 16) | (px & 0xFF00) | ((px >>> 16) & 0xFF)) >>> 0;
-						}
-					} else {
-						for (let x = 0; x < width; x++) {
-							const s = rowSrc32 + x;
-							if (s >= 0 && s < vramLen32) {
-								const px = vram32[s];
-								out32[dst++] = (0xFF000000 | ((px & 0xFF) << 16) | (px & 0xFF00) | ((px >>> 16) & 0xFF)) >>> 0;
+				const bandSrc32 = (startY + this.yOffset) * stride32 + xOff32;
+				if (
+					wasm !== null &&
+					bandPixels > 0 &&
+					stride32 === width &&
+					xOff32 === 0 &&
+					bandSrc32 >= 0 &&
+					bandSrc32 + bandPixels <= vramLen32
+				) {
+					wasm.blitSvga32Span(vram32, bandSrc32, out32, startY * width, bandPixels);
+				} else {
+					for (let y = startY; y < endY; y++) {
+						const rowSrc32 = (y + this.yOffset) * stride32 + xOff32;
+						let dst = y * width;
+						if (rowSrc32 >= 0 && rowSrc32 + width <= vramLen32) {
+							if (wasm !== null) {
+								wasm.blitSvga32Span(vram32, rowSrc32, out32, dst, width);
 							} else {
-								out32[dst++] = 0xFF000000;
+								for (let x = 0; x < width; x++) {
+									const px = vram32[rowSrc32 + x];
+									out32[dst++] = (0xFF000000 | ((px & 0xFF) << 16) | (px & 0xFF00) | ((px >>> 16) & 0xFF)) >>> 0;
+								}
+							}
+						} else {
+							for (let x = 0; x < width; x++) {
+								const s = rowSrc32 + x;
+								if (s >= 0 && s < vramLen32) {
+									const px = vram32[s];
+									out32[dst++] = (0xFF000000 | ((px & 0xFF) << 16) | (px & 0xFF00) | ((px >>> 16) & 0xFF)) >>> 0;
+								} else {
+									out32[dst++] = 0xFF000000;
+								}
 							}
 						}
 					}
@@ -538,35 +558,67 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 				}
 			}
 		} else if (bpp === 24) {
-			for (let y = startY; y < endY; y++) {
-				const rowSrc = (y + this.yOffset) * stride + xOffBytes;
-				let dst = y * width;
-				for (let x = 0; x < width; x++) {
-					const src = rowSrc + x * 3;
-					if (src + 2 < vramSize) {
-						out32[dst++] = (0xFF000000 | (vram[src] << 16) | (vram[src + 1] << 8) | vram[src + 2]) >>> 0;
+			const bandSrc = (startY + this.yOffset) * stride + xOffBytes;
+			if (
+				wasm !== null &&
+				bandPixels > 0 &&
+				stride === width * 3 &&
+				xOffBytes === 0 &&
+				bandSrc >= 0 &&
+				bandSrc + bandPixels * 3 <= vramSize
+			) {
+				wasm.blitSvga24Span(vram, bandSrc, out32, startY * width, bandPixels);
+			} else {
+				for (let y = startY; y < endY; y++) {
+					const rowSrc = (y + this.yOffset) * stride + xOffBytes;
+					let dst = y * width;
+					if (wasm !== null && rowSrc >= 0 && rowSrc + width * 3 <= vramSize) {
+						wasm.blitSvga24Span(vram, rowSrc, out32, dst, width);
 					} else {
-						out32[dst++] = 0xFF000000;
+						for (let x = 0; x < width; x++) {
+							const src = rowSrc + x * 3;
+							if (src + 2 < vramSize) {
+								out32[dst++] = (0xFF000000 | (vram[src] << 16) | (vram[src + 1] << 8) | vram[src + 2]) >>> 0;
+							} else {
+								out32[dst++] = 0xFF000000;
+							}
+						}
 					}
 				}
 			}
 		} else if (bpp === 16) {
-			for (let y = startY; y < endY; y++) {
-				const rowSrc = (y + this.yOffset) * stride + xOffBytes;
-				let dst = y * width;
-				for (let x = 0; x < width; x++) {
-					const src = rowSrc + x * 2;
-					if (src + 1 < vramSize) {
-						const px = vram[src] | (vram[src + 1] << 8);
-						const r5 = (px >> 11) & 0x1F;
-						const g6 = (px >> 5) & 0x3F;
-						const b5 = px & 0x1F;
-						const r = (r5 << 3) | (r5 >> 2);
-						const g = (g6 << 2) | (g6 >> 4);
-						const b = (b5 << 3) | (b5 >> 2);
-						out32[dst++] = (0xFF000000 | (b << 16) | (g << 8) | r) >>> 0;
+			const bandSrc = (startY + this.yOffset) * stride + xOffBytes;
+			if (
+				wasm !== null &&
+				bandPixels > 0 &&
+				stride === width * 2 &&
+				xOffBytes === 0 &&
+				bandSrc >= 0 &&
+				bandSrc + bandPixels * 2 <= vramSize
+			) {
+				wasm.blitSvga16Span(vram, bandSrc, out32, startY * width, bandPixels);
+			} else {
+				for (let y = startY; y < endY; y++) {
+					const rowSrc = (y + this.yOffset) * stride + xOffBytes;
+					let dst = y * width;
+					if (wasm !== null && rowSrc >= 0 && rowSrc + width * 2 <= vramSize) {
+						wasm.blitSvga16Span(vram, rowSrc, out32, dst, width);
 					} else {
-						out32[dst++] = 0xFF000000;
+						for (let x = 0; x < width; x++) {
+							const src = rowSrc + x * 2;
+							if (src + 1 < vramSize) {
+								const px = vram[src] | (vram[src + 1] << 8);
+								const r5 = (px >> 11) & 0x1F;
+								const g6 = (px >> 5) & 0x3F;
+								const b5 = px & 0x1F;
+								const r = (r5 << 3) | (r5 >> 2);
+								const g = (g6 << 2) | (g6 >> 4);
+								const b = (b5 << 3) | (b5 >> 2);
+								out32[dst++] = (0xFF000000 | (b << 16) | (g << 8) | r) >>> 0;
+							} else {
+								out32[dst++] = 0xFF000000;
+							}
+						}
 					}
 				}
 			}
@@ -593,12 +645,28 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 		} else {
 			// 8 bpp paletted
 			const pal32 = this.palette32;
-			for (let y = startY; y < endY; y++) {
-				const rowSrc = (y + this.yOffset) * stride + xOffBytes;
-				let dst = y * width;
-				for (let x = 0; x < width; x++) {
-					const src = rowSrc + x;
-					out32[dst++] = src < vramSize ? pal32[vram[src]] : 0xFF000000;
+			const bandSrc = (startY + this.yOffset) * stride + xOffBytes;
+			if (
+				wasm !== null &&
+				bandPixels > 0 &&
+				stride === width &&
+				xOffBytes === 0 &&
+				bandSrc >= 0 &&
+				bandSrc + bandPixels <= vramSize
+			) {
+				wasm.blitPal8Span(vram, bandSrc, pal32, out32, startY * width, bandPixels);
+			} else {
+				for (let y = startY; y < endY; y++) {
+					const rowSrc = (y + this.yOffset) * stride + xOffBytes;
+					let dst = y * width;
+					if (wasm !== null && rowSrc >= 0 && rowSrc + width <= vramSize) {
+						wasm.blitPal8Span(vram, rowSrc, pal32, out32, dst, width);
+					} else {
+						for (let x = 0; x < width; x++) {
+							const src = rowSrc + x;
+							out32[dst++] = src < vramSize ? pal32[vram[src]] : 0xFF000000;
+						}
+					}
 				}
 			}
 		}

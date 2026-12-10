@@ -17,6 +17,7 @@ export interface VmSessionCallbacks {
 	onDiskActivity?: (drive: 'hd' | 'cd' | 'fd', kind: 'read' | 'write') => void;
 	onNetActivity?: (dir: 'tx' | 'rx') => void;
 	onMouseIntegration?: (enabled: boolean) => void;
+	onPointerLockChange?: (locked: boolean) => void;
 	onScreenSize?: (width: number, height: number, isGraphical: boolean) => void;
 	onSerialChar?: (port: number, byte: number) => void;
 	onStopped?: () => void;
@@ -57,7 +58,10 @@ export interface VmSession {
 	getHostPid?(): number | null;
 	setKeyboardEnabled(enabled: boolean): void;
 	setMouseEnabled(enabled: boolean): void;
+	setMouseIntegration?(enabled: boolean): void;
 	lockMouse(): void;
+	unlockMouse?(): void;
+	isPointerLocked?(): boolean;
 	setAudioMuted(muted: boolean): void;
 	setCableConnected(connected: boolean): void;
 	setFocused(focused: boolean): void;

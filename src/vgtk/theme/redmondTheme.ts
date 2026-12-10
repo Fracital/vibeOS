@@ -83,6 +83,35 @@ ${s} .g-paned > .g-separator {
 	border-right: 1px solid #ffffff;
 }
 
+/* Windows XP Luna push buttons: #ffffff -> #ecebe5 gradient, #003c74 border, orange hover glow */
+${s} .g-button:not(.flat):not(.link):not(.radio):not(.check):not(.panel-applicationsmenu-button):not(.tasklist-button):not(.group):not(.panel-clock-button):not(.panel-actions-button) {
+	background: linear-gradient(to bottom, #ffffff 0%, #f4f3ee 48%, #ecebe5 100%);
+	color: #000000;
+	border: 1px solid #003c74;
+	border-radius: 3px;
+	box-shadow: inset 0 -1px 1px rgba(0, 0, 0, 0.08), inset 1px 1px 0 #ffffff;
+}
+${s} .g-button:not(.flat):not(.link):not(.radio):not(.check):not(.panel-applicationsmenu-button):not(.tasklist-button):not(.group):not(.panel-clock-button):not(.panel-actions-button):hover:not(:disabled):not([aria-disabled="true"]) {
+	background: linear-gradient(to bottom, #ffffff 0%, #f7f6f1 48%, #efeee8 100%);
+	border-color: #003c74;
+	box-shadow: inset 0 0 0 1px #e68b2c, inset 0 0 0 2px #fdd889;
+}
+${s} .g-button:not(.flat):not(.link):not(.radio):not(.check):not(.panel-applicationsmenu-button):not(.tasklist-button):not(.group):not(.panel-clock-button):not(.panel-actions-button):is(.default, :focus-visible):not(:disabled):not([aria-disabled="true"]) {
+	border-color: #003c74;
+	box-shadow: inset 0 0 0 1px #6982ee, inset 0 0 0 2px #b6cef7;
+}
+${s} .g-button:not(.flat):not(.link):not(.radio):not(.check):not(.panel-applicationsmenu-button):not(.tasklist-button):not(.group):not(.panel-clock-button):not(.panel-actions-button):is(:active, .checked):not(:disabled):not([aria-disabled="true"]) {
+	background: linear-gradient(to bottom, #e2e1d9 0%, #eae9e1 55%, #f3f2ec 100%);
+	border-color: #003c74;
+	box-shadow: inset 1px 1px 2px rgba(0, 0, 0, 0.16);
+}
+${s} .g-button:not(.flat):not(.link):not(.radio):not(.check):not(.panel-applicationsmenu-button):not(.tasklist-button):not(.group):not(.panel-clock-button):not(.panel-actions-button):is(:disabled, [aria-disabled="true"]) {
+	background: #f5f4ea;
+	border-color: #c9c7ba;
+	color: #a1a192;
+	box-shadow: none;
+}
+
 /* Windows XP Luna menubar and popup menus */
 ${s} .g-menubar {
 	background-color: #ece9d8;
@@ -207,7 +236,7 @@ ${s} ::-webkit-scrollbar-track:horizontal {
 ${s} ::-webkit-scrollbar-thumb:vertical {
 	background:
 		url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='9' height='9'%3E%3Cpath fill='%23ffffff' d='M1 1h7v1H1zm0 3h7v1H1zm0 3h7v1H1z'/%3E%3Cpath fill='%238aaee0' d='M1 2h7v1H1zm0 3h7v1H1zm0 3h7v1H1z'/%3E%3C/svg%3E") center / 9px 9px no-repeat,
-		linear-gradient(to right, #d2e4fc 0%, #bfd8fa 45%, #a8c7f5 100%);
+		linear-gradient(to right, #d8e7fc 0%, #c8d8f8 45%, #b1caf5 100%);
 	border: 1px solid #7ea4dc;
 	border-radius: 2px;
 	box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.75);
@@ -215,7 +244,7 @@ ${s} ::-webkit-scrollbar-thumb:vertical {
 ${s} ::-webkit-scrollbar-thumb:horizontal {
 	background:
 		url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='9' height='9'%3E%3Cpath fill='%23ffffff' d='M1 1h1v7H1zm3 0h1v7H4zm3 0h1v7H7z'/%3E%3Cpath fill='%238aaee0' d='M2 1h1v7H2zm3 0h1v7H5zm3 0h1v7H8z'/%3E%3C/svg%3E") center / 9px 9px no-repeat,
-		linear-gradient(to bottom, #d2e4fc 0%, #bfd8fa 45%, #a8c7f5 100%);
+		linear-gradient(to bottom, #d8e7fc 0%, #c8d8f8 45%, #b1caf5 100%);
 	border: 1px solid #7ea4dc;
 	border-radius: 2px;
 	box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.75);
