@@ -130,6 +130,8 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 	private hwCursorHeight = 0;
 	private hwCursorRgba: Uint8Array | null = null;
 	private hwCursorRevision = 0;
+	private preferredWidth = 0;
+	private preferredHeight = 0;
 
 	constructor(vramSize = SVGA_VRAM_SIZE, lfbBase = SVGA_LFB_BASE) {
 		this.vramSize = vramSize;
@@ -170,6 +172,21 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 
 	isLfbEnabled(): boolean {
 		return (this.enableFlags & (VBE_DISPI_ENABLED | VBE_DISPI_LFB_ENABLED)) === (VBE_DISPI_ENABLED | VBE_DISPI_LFB_ENABLED);
+	}
+
+	setPreferredDisplaySize(width: number, height: number): { width: number; height: number } {
+		const w = Math.max(320, Math.min(VBE_DISPI_MAX_XRES, Math.round(width / 8) * 8));
+		const h = Math.max(200, Math.min(VBE_DISPI_MAX_YRES, Math.round(height / 8) * 8));
+		this.preferredWidth = w;
+		this.preferredHeight = h;
+		return { width: w, height: h };
+	}
+
+	getPreferredDisplaySize(): { width: number; height: number } {
+		return {
+			width: this.preferredWidth || this.xres,
+			height: this.preferredHeight || this.yres,
+		};
 	}
 
 	getMode(): {

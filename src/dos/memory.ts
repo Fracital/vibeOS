@@ -457,6 +457,7 @@ export class DosMemory {
 	private kbdLastByte = 0;
 	private kbdLastIsAux = false;
 	private kbdPendingCommand = 0;
+	private kbdExpectParam = 0;
 	private kbdCommandByte = 0x45; // bit0=IRQ1, bit1=IRQ12, bit2=SYS, bit4=kbdDis, bit5=auxDis, bit6=xlate
 	private auxEnabled = false;
 	private auxReporting = false;
@@ -1162,6 +1163,13 @@ export class DosMemory {
 		return (pending & -pending) < (master.isr & -master.isr);
 	}
 
+	private isKbdIrqDeliverable(): boolean {
+		return (
+			(this.kbdCommandByte & 0x01) !== 0 &&
+			(this.picMaster.imr & 0x02) === 0
+		);
+	}
+
 	private isAuxIrqDeliverable(): boolean {
 		return (
 			(this.kbdCommandByte & 0x02) !== 0 &&
@@ -1193,10 +1201,29 @@ export class DosMemory {
 			}
 			return;
 		}
+		if (isAux && !this.isKbdIrqDeliverable()) {
+			// Prevent PS/2 mouse packets from starving behind unread keyboard bytes when IRQ 1
+			// is disabled or masked in the PIC (e.g. WinXP snapshot before keyboard IRQ1 connects).
+			let insertIdx = this.kbdQueue.length;
+			for (let i = 0; i < this.kbdQueue.length; i++) {
+				if (!this.kbdQueue[i].isAux) {
+					insertIdx = i;
+					break;
+				}
+			}
+			this.kbdQueue.splice(insertIdx, 0, entry);
+			if (insertIdx === 0 || ((this.picSlave.irr & 0x10) === 0 && (this.picSlave.isr & 0x10) === 0)) {
+				this.raise8042Irq(true);
+			}
+			return;
+		}
 		this.kbdQueue.push(entry);
 		if (!isAux && !this.kbdQueue[0].isAux && (this.picMaster.irr & 0x02) === 0 && (this.picMaster.isr & 0x02) === 0) {
 			// Re-arm IRQ 1 if a keyboard byte is already at the head but IRQ 1 is neither pending nor in-service.
 			this.raise8042Irq(false);
+		} else if (isAux && this.kbdQueue[0].isAux && (this.picSlave.irr & 0x10) === 0 && (this.picSlave.isr & 0x10) === 0) {
+			// Re-arm IRQ 12 if an aux byte is already at the head but IRQ 12 is neither pending nor in-service.
+			this.raise8042Irq(true);
 		}
 	}
 
@@ -1444,6 +1471,12 @@ export class DosMemory {
 							const [kbdEntry] = this.kbdQueue.splice(kbdIdx, 1);
 							this.kbdQueue.unshift(kbdEntry);
 						}
+					} else if (!this.kbdQueue[0].isAux && !this.isKbdIrqDeliverable()) {
+						const auxIdx = this.kbdQueue.findIndex((item) => item.isAux);
+						if (auxIdx > 0) {
+							const [auxEntry] = this.kbdQueue.splice(auxIdx, 1);
+							this.kbdQueue.unshift(auxEntry);
+						}
 					}
 					this.raise8042Irq(this.kbdQueue[0].isAux);
 				}
@@ -1532,6 +1565,16 @@ export class DosMemory {
 				return;
 			}
 			// Direct write to keyboard device (port 1): acknowledge standard commands
+			if (this.kbdExpectParam !== 0) {
+				const paramCmd = this.kbdExpectParam;
+				this.kbdExpectParam = 0;
+				this.enqueue8042(0xFA, false);
+				if (paramCmd === 0xF0 && v === 0x00) {
+					// Query current scancode set -> Set 2 (translated to Set 1 when xlate bit is set)
+					this.enqueue8042(0x02, false);
+				}
+				return;
+			}
 			if (v === 0xFF) {
 				this.enqueue8042(0xFA, false);
 				this.enqueue8042(0xAA, false);
@@ -1539,6 +1582,11 @@ export class DosMemory {
 				this.enqueue8042(0xFA, false);
 				this.enqueue8042(0xAB, false);
 				this.enqueue8042(0x83, false);
+			} else if (v === 0xEE) {
+				this.enqueue8042(0xEE, false);
+			} else if (v === 0xED || v === 0xF0 || v === 0xF3) {
+				this.kbdExpectParam = v;
+				this.enqueue8042(0xFA, false);
 			} else {
 				this.enqueue8042(0xFA, false);
 			}
@@ -1553,6 +1601,12 @@ export class DosMemory {
 			switch (v) {
 				case 0x20: // Read command byte
 					this.enqueue8042(this.kbdCommandByte, false);
+					break;
+				case 0xC0: // Read controller input port
+					this.enqueue8042(0x80, false);
+					break;
+				case 0xD0: // Read controller output port
+					this.enqueue8042(0x01 | (this.a20Enabled ? 0x02 : 0x00), false);
 					break;
 				case 0x60: // Write command byte
 				case 0xD1: // Write controller output port

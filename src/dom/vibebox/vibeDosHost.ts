@@ -1213,6 +1213,17 @@ class VibeDosHostApp {
 				return;
 			}
 
+			case 'request-guest-resize': {
+				if (msg.width > 0 && msg.height > 0) {
+					this.postToWorker({
+						type: 'request-display-resize',
+						width: Math.round(msg.width),
+						height: Math.round(msg.height),
+					});
+				}
+				return;
+			}
+
 			case 'set-seamless': {
 				this.seamlessMode = Boolean(msg.enabled);
 				const bg = this.seamlessMode ? 'transparent' : '#000000';
@@ -2038,18 +2049,19 @@ class VibeDosHostApp {
 		const w = Math.max(1, this.nativeWidth);
 		const h = Math.max(1, this.nativeHeight);
 
-		if (!this.seamlessMode && this.scaleMode === 'fill') {
+		if (this.seamlessMode || this.scaleMode === 'fill') {
 			this.canvas.style.objectFit = 'fill';
 			this.canvas.style.aspectRatio = '';
 			this.canvas.style.width = '100%';
 			this.canvas.style.height = '100%';
+			this.renderVirtualCursorOverlay();
 			return;
 		}
 
 		this.canvas.style.objectFit = 'contain';
 		this.canvas.style.aspectRatio = `${w} / ${h}`;
 
-		if (this.seamlessMode || this.scaleMode === 'fit') {
+		if (this.scaleMode === 'fit') {
 			// Fit exact aspect ratio cleanly inside the container so canvas.getBoundingClientRect()
 			// matches rendered guest pixels without stretching or tiny letterboxed windows.
 			const factor = Math.min(vpW / w, vpH / h);
@@ -2063,6 +2075,7 @@ class VibeDosHostApp {
 			this.canvas.style.width = `${Math.max(1, Math.round(w * fitFactor))}px`;
 			this.canvas.style.height = `${Math.max(1, Math.round(h * fitFactor))}px`;
 		}
+		this.renderVirtualCursorOverlay();
 	}
 
 	private isPointerLocked(): boolean {
@@ -2111,7 +2124,7 @@ class VibeDosHostApp {
 		if (!this.virtualCursorEl || this.virtualCursorEl.style.display === 'none') return;
 		const rect = this.canvas.getBoundingClientRect();
 		if (rect.width <= 0 || rect.height <= 0) return;
-		const fitMode = !this.seamlessMode && this.scaleMode === 'fill' ? 'fill' : 'contain';
+		const fitMode = this.seamlessMode || this.scaleMode === 'fill' ? 'fill' : 'contain';
 		const coords = this.virtualCursor.mapToDisplayCoords(rect, fitMode);
 		const left = Math.round(coords.left - this.activeCursorHotX);
 		const top = Math.round(coords.top - this.activeCursorHotY);
@@ -2541,7 +2554,7 @@ class VibeDosHostApp {
 
 			const rect = this.canvas.getBoundingClientRect();
 			if (rect.width <= 0 || rect.height <= 0) return;
-			const fitMode = !this.seamlessMode && this.scaleMode === 'fill' ? 'fill' : 'contain';
+			const fitMode = this.seamlessMode || this.scaleMode === 'fill' ? 'fill' : 'contain';
 			const mapped = mapClientToGuestCoords(
 				event.clientX,
 				event.clientY,

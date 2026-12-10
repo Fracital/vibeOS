@@ -799,17 +799,22 @@ export function fetchOsCatalog(osId: CatalogOsId, options: CatalogClientOptions 
 	const promise = (async () => {
 		let raw = await tryReadLocalCatalogJson<Partial<OsCatalog>>(`${normalizedId}/catalog.json`, options);
 		if (raw === null) {
-			let catalogUrl = `${baseUrl}/${normalizedId}/catalog.json`;
+			const directUrl = `${baseUrl}/${normalizedId}/catalog.json.br`;
 			try {
-				const idx = await fetchWindowsCatalogIndex(options);
-				const ed = idx.editions[normalizedId];
-				if (ed?.catalogUrl) {
-					catalogUrl = joinUrl(baseUrl, ed.catalogUrl);
-				}
+				raw = await fetchCatalogJson<Partial<OsCatalog>>(directUrl, options);
 			} catch {
-				// Fall back to conventional per-OS URL if index is unavailable.
+				let catalogUrl = `${baseUrl}/${normalizedId}/catalog.json`;
+				try {
+					const idx = await fetchWindowsCatalogIndex(options);
+					const ed = idx.editions[normalizedId];
+					if (ed?.catalogUrl) {
+						catalogUrl = joinUrl(baseUrl, ed.catalogUrl);
+					}
+				} catch {
+					// Fall back to conventional per-OS URL if index is unavailable.
+				}
+				raw = await fetchCatalogJson<Partial<OsCatalog>>(catalogUrl, options);
 			}
-			raw = await fetchCatalogJson<Partial<OsCatalog>>(catalogUrl, options);
 		}
 
 		const { binaries, packages } = normalizePackagesForCatalog(raw, normalizedId);

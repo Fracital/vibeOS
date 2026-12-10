@@ -445,6 +445,7 @@ export type VibeDosWorkerHostMessage =
 	| { type: 'mouse'; x: number; y: number; buttons: number; sync?: boolean }
 	| { type: 'mouse-delta'; dx: number; dy: number; buttons: number }
 	| { type: 'set-host-cursor'; active: boolean }
+	| { type: 'request-display-resize'; width: number; height: number }
 	| { type: 'pause' }
 	| { type: 'resume' }
 	| { type: 'reset' }
@@ -699,6 +700,12 @@ export class VibeDosDedicatedWorker {
 				this.hostDomCursorActive = Boolean(msg.active);
 				this.machine?.setHostDomCursorActive(this.hostDomCursorActive);
 				this.guestMouseSync.setHostDomCursorActive(this.hostDomCursorActive);
+				return;
+			}
+
+			case 'request-display-resize': {
+				if (!this.machine) return;
+				this.machine.requestDisplayResize(msg.width, msg.height);
 				return;
 			}
 

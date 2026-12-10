@@ -144,6 +144,52 @@ async function initNtKernelForProfile(
 	return nk;
 }
 
+// Coalesce rapid Win32 emitWindowTree() bursts (e.g. 90-200 API calls during a Task Manager
+// tab switch or ListView populate) into at most one DOM sync per animation frame.
+function createCoalescedTreeSink(
+	onFlush: (tree: Win32WindowTreeSnapshot) => void,
+	shouldFlushImmediately?: (tree: Win32WindowTreeSnapshot) => boolean,
+): { push: (tree: Win32WindowTreeSnapshot) => void; dispose: () => void } {
+	let pending: Win32WindowTreeSnapshot | null = null;
+	let rafId = 0;
+	let disposed = false;
+
+	const flush = (): void => {
+		rafId = 0;
+		if (disposed || !pending) return;
+		const tree = pending;
+		pending = null;
+		onFlush(tree);
+	};
+
+	return {
+		push(tree: Win32WindowTreeSnapshot): void {
+			if (disposed) return;
+			if (shouldFlushImmediately?.(tree)) {
+				if (rafId !== 0) {
+					cancelAnimationFrame(rafId);
+					rafId = 0;
+				}
+				pending = null;
+				onFlush(tree);
+				return;
+			}
+			pending = tree;
+			if (rafId === 0) {
+				rafId = requestAnimationFrame(flush);
+			}
+		},
+		dispose(): void {
+			disposed = true;
+			pending = null;
+			if (rafId !== 0) {
+				cancelAnimationFrame(rafId);
+				rafId = 0;
+			}
+		},
+	};
+}
+
 const CATALOG_COMPANIONS_BASE = 'https://pages.eli.gift/vibedos/catalogs/companions/';
 const KNOWN_CATALOG_COMPANIONS = new Set(['mfc42u.dll', 'getuname.dll', 'cards.dll']);
 const catalogCompanionCache = new Map<string, Uint8Array>();
@@ -2657,6 +2703,25 @@ export function openEmulatedWin2kApp(
 							? [extracted.exeName, ...launchArgs.map(quoteWinArg)].join(' ')
 							: extracted.exeName;
 
+					let revealedOnce = false;
+					const treeSink = createCoalescedTreeSink(
+						(tree) => {
+							if (disposed || !renderer) return;
+							renderer.renderWindowTree(tree);
+							hostSync.onWindowTree(tree);
+							if (tree.windows.some((w) => w.visible && w.parentHwnd === 0)) {
+								deferredReveal.reveal();
+							}
+						},
+						(tree) => {
+							if (!revealedOnce && tree.windows.some((w) => w.visible && w.parentHwnd === 0)) {
+								revealedOnce = true;
+								return true;
+							}
+							return false;
+						},
+					);
+
 					const hleKernel = new X86HleKernel({
 						kernel: ntKernel,
 						commandLine,
@@ -2675,11 +2740,7 @@ export function openEmulatedWin2kApp(
 							},
 							onWindowTreeUpdate: (tree) => {
 								if (disposed || !renderer) return;
-								renderer.renderWindowTree(tree);
-								hostSync.onWindowTree(tree);
-								if (tree.windows.some((w) => w.visible && w.parentHwnd === 0)) {
-									deferredReveal.reveal();
-								}
+								treeSink.push(tree);
 							},
 							onFramebufferUpdate: (hwnd, width, height, rgba) => {
 								if (disposed || !renderer) return;
@@ -2785,7 +2846,8 @@ export function openEmulatedWin2kApp(
 					}
 
 					stepLoopHandle = hleKernel.stepLoop({
-						maxInstructionsPerFrame: 500_000,
+						maxInstructionsPerFrame: 4_000_000,
+						maxWallMs: 12,
 						frameIntervalMs: 16,
 						onExit: (result: X86HleRunResult) => {
 							if (disposed) return;
@@ -3076,6 +3138,25 @@ export function openBundledWin32App(
 							? [quoteWinArg(exeWinPath), ...launchArgs.map(quoteWinArg)].join(' ')
 							: quoteWinArg(exeWinPath);
 
+					let revealedOnce = false;
+					const treeSink = createCoalescedTreeSink(
+						(tree) => {
+							if (disposed || !renderer) return;
+							renderer.renderWindowTree(tree);
+							hostSync.onWindowTree(tree);
+							if (tree.windows.some((w) => w.visible && w.parentHwnd === 0)) {
+								deferredReveal.reveal();
+							}
+						},
+						(tree) => {
+							if (!revealedOnce && tree.windows.some((w) => w.visible && w.parentHwnd === 0)) {
+								revealedOnce = true;
+								return true;
+							}
+							return false;
+						},
+					);
+
 					const hleKernel = new X86HleKernel({
 						kernel: ntKernel,
 						commandLine,
@@ -3096,11 +3177,7 @@ export function openBundledWin32App(
 							},
 							onWindowTreeUpdate: (tree) => {
 								if (disposed || !renderer) return;
-								renderer.renderWindowTree(tree);
-								hostSync.onWindowTree(tree);
-								if (tree.windows.some((w) => w.visible && w.parentHwnd === 0)) {
-									deferredReveal.reveal();
-								}
+								treeSink.push(tree);
 							},
 							onFramebufferUpdate: (hwnd, width, height, rgba) => {
 								if (disposed || !renderer) return;
@@ -3430,6 +3507,7 @@ export function openSupermiumWin32App(
 
 					const { args, commandLine } = buildSupermiumCommandLine(extraArgs);
 					const supermiumDllCache = new Map<string, Uint8Array>();
+
 					const hleKernel = new X86HleKernel({
 						kernel: ntKernel,
 						commandLine,
@@ -3890,6 +3968,25 @@ export function openWin32ExeFromVmDisk(
 							? [exeName, ...launchArgs.map(quoteWinArg)].join(' ')
 							: exeName;
 
+					let revealedOnce = false;
+					const treeSink = createCoalescedTreeSink(
+						(tree) => {
+							if (disposed || !renderer) return;
+							renderer.renderWindowTree(tree);
+							hostSync.onWindowTree(tree);
+							if (tree.windows.some((w) => w.visible && w.parentHwnd === 0)) {
+								deferredReveal.reveal();
+							}
+						},
+						(tree) => {
+							if (!revealedOnce && tree.windows.some((w) => w.visible && w.parentHwnd === 0)) {
+								revealedOnce = true;
+								return true;
+							}
+							return false;
+						},
+					);
+
 					const hleKernel = new X86HleKernel({
 						kernel: ntKernel,
 						commandLine,
@@ -3908,11 +4005,7 @@ export function openWin32ExeFromVmDisk(
 							},
 							onWindowTreeUpdate: (tree) => {
 								if (disposed || !renderer) return;
-								renderer.renderWindowTree(tree);
-								hostSync.onWindowTree(tree);
-								if (tree.windows.some((w) => w.visible && w.parentHwnd === 0)) {
-									deferredReveal.reveal();
-								}
+								treeSink.push(tree);
 							},
 							onFramebufferUpdate: (hwnd, width, height, rgba) => {
 								if (disposed || !renderer) return;
@@ -3980,7 +4073,8 @@ export function openWin32ExeFromVmDisk(
 					renderer.focusPrimaryWindow();
 
 					stepLoopHandle = hleKernel.stepLoop({
-						maxInstructionsPerFrame: 500_000,
+						maxInstructionsPerFrame: 4_000_000,
+						maxWallMs: 12,
 						frameIntervalMs: 16,
 						onExit: (result: X86HleRunResult) => {
 							if (disposed) return;
@@ -4289,6 +4383,10 @@ export function openRealExplorerDesktop(
 					const initialHeight = Math.max(240, Math.round(stage.clientHeight || 670));
 					const exeFullPath = `${cfg.windowsDir}\\explorer.exe`;
 					let sawShellWindow = false;
+					const explorerTreeSink = createCoalescedTreeSink((tree) => {
+						if (disposed || !renderer) return;
+						renderer.renderWindowTree(tree);
+					});
 
 					const hleKernel = new X86HleKernel({
 						kernel: ntKernel,
@@ -4405,7 +4503,8 @@ export function openRealExplorerDesktop(
 					statusBadge.textContent = `Running ${cfg.title} explorer.exe...`;
 
 					stepLoopHandle = hleKernel.stepLoop({
-						maxInstructionsPerFrame: 500_000,
+						maxInstructionsPerFrame: 4_000_000,
+						maxWallMs: 12,
 						frameIntervalMs: 16,
 						onFrame: () => {
 							if (!disposed && sawShellWindow) {

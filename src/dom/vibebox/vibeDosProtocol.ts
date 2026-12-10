@@ -107,6 +107,7 @@ export type HostToRunnerMsg =
 		mode: 'fit' | 'fill' | 'fixed';
 		scale?: number;
 	}
+	| { type: 'request-guest-resize'; width: number; height: number }
 	| { type: 'set-shader-mode'; mode: VibeDosShaderMode }
 	| { type: 'set-seamless'; enabled: boolean }
 	| { type: 'request-seamless-frame' }

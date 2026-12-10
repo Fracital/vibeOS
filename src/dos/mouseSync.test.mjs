@@ -506,3 +506,36 @@ test('8. Clicking with forceSync=true and forceSync=false in VibeDosDedicatedWor
 	assert.equal(hwStatus.hasHardwareCursor, true);
 	assert.equal(hwStatus.softwareCursor, false);
 });
+
+test('9. PS/2 mouse packets (IRQ 12) are not starved behind unread keyboard bytes when IRQ 1 is disabled/masked', () => {
+	const vm = new VibeDosMachine();
+	enablePs2Mouse(vm.memory);
+	// Disable IRQ 1 in 8042 command byte (bit 0 = 0) and mask IRQ 1 in master PIC (bit 1 = 1),
+	// matching the WinXP snapshot state where keyboard bytes sit unread in kbdQueue.
+	vm.memory.out8(0x64, 0x60);
+	vm.memory.out8(0x60, 0x46);
+	vm.memory.picMaster.imr |= 0x02;
+	vm.memory.picMaster.imr &= ~0x04;
+	vm.memory.picSlave.imr &= ~0x10;
+
+	vm.injectHardwareScancode(0x1c);
+	vm.injectHardwareScancode(0x9c);
+	vm.moveMouseDelta(3, -2, 0);
+
+	// Port 0x64 status must present the aux (mouse) byte at the head (AUXB bit 5 = 0x20)
+	// and IRQ 12 must be raised on the slave PIC (bit 4 = 0x10).
+	assert.equal(vm.memory.in8(0x64) & 0x21, 0x21);
+	assert.equal(vm.memory.picSlave.irr & 0x10, 0x10);
+
+	const b0 = vm.memory.in8(0x60);
+	assert.equal(vm.memory.in8(0x64) & 0x21, 0x21);
+	const b1 = vm.memory.in8(0x60);
+	assert.equal(vm.memory.in8(0x64) & 0x21, 0x21);
+	const b2 = vm.memory.in8(0x60);
+
+	assert.equal(b0 & 0x08, 0x08);
+	const dx = b0 & 0x10 ? b1 - 256 : b1;
+	const dy = b0 & 0x20 ? b2 - 256 : b2;
+	assert.equal(dx, 3);
+	assert.equal(dy, 2);
+});

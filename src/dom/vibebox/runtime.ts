@@ -1410,6 +1410,7 @@ export function launchVmRuntime(
 
 			const startBiosSplash = (): void => {
 				if (splashMinTimer) window.clearTimeout(splashMinTimer);
+				if (guestResizeHintTimer) window.clearTimeout(guestResizeHintTimer);
 				if (splashBlinkTimer) window.clearTimeout(splashBlinkTimer);
 				stopSplashAnim();
 				hideRestoreOverlay();
@@ -1638,6 +1639,16 @@ export function launchVmRuntime(
 			const syncMiniToolbarLayout = (): void => {
 				fsToolbarWrap.classList.toggle('is-top', miniToolbarPosition === 'top');
 				fsToolbarWrap.classList.toggle('is-bottom', miniToolbarPosition === 'bottom');
+				const inTrueFullscreen =
+					document.fullscreenElement === mainWin.element ||
+					Boolean(document.fullscreenElement && mainWin.element.contains(document.fullscreenElement));
+				if (miniToolbarPosition === 'top' && !inTrueFullscreen) {
+					const vpTop = viewport.getBoundingClientRect().top;
+					const clearance = vpTop < 26 ? Math.ceil(26 - vpTop) : 0;
+					fsToolbarWrap.style.top = clearance > 0 ? `${clearance}px` : '';
+				} else {
+					fsToolbarWrap.style.top = '';
+				}
 				miniRestoreBtn.title = seamlessMode
 					? `Restore window (exit Seamless Mode, ${hostKeyLabel(vm.hostKey)}+L)`
 					: `Restore window (exit Full-screen Mode, ${hostKeyLabel(vm.hostKey)}+F)`;
@@ -1721,13 +1732,50 @@ export function launchVmRuntime(
 
 			// View Modes & Fit-to-Window scaling (works for both VGA canvas, text-mode div, and cross-site runner iframe)
 			let syncSeamlessCanvasRect = (): void => {};
+			let guestResizeHintTimer = 0;
+			let lastGuestResizeW = 0;
+			let lastGuestResizeH = 0;
+
+			const scheduleGuestResizeHint = (vpW: number, vpH: number, immediate = false): void => {
+				if (!autoResizeGuest && !seamlessMode) return;
+				if (!emulatorReady || vpW < 320 || vpH < 200) return;
+				const targetW = Math.max(320, Math.min(1920, Math.round(vpW / 8) * 8));
+				const targetH = Math.max(200, Math.min(1200, Math.round(vpH / 8) * 8));
+				if (targetW === lastGuestResizeW && targetH === lastGuestResizeH) return;
+				const flush = (): void => {
+					guestResizeHintTimer = 0;
+					if (closed) return;
+					lastGuestResizeW = targetW;
+					lastGuestResizeH = targetH;
+					session.requestGuestResize?.(targetW, targetH);
+				};
+				if (guestResizeHintTimer) {
+					window.clearTimeout(guestResizeHintTimer);
+					guestResizeHintTimer = 0;
+				}
+				if (immediate) {
+					flush();
+				} else {
+					guestResizeHintTimer = window.setTimeout(flush, 120);
+				}
+			};
 
 			const applyDisplayScale = (): void => {
-				// Never non-aspect-ratio stretch in Seamless (Immersive) mode: keep exact aspect-preserving fit
-				// so guest windows, cursors, and pointer coordinates stay proportional with zero distortion.
-				const fillWindow = !seamlessMode && scaledMode;
+				// Fill the viewport when Scaled Mode is active, in Seamless Mode (so the guest taskbar
+				// spans the full host desktop width), or when Auto-resize Guest Display is on and the
+				// user explicitly resized/maximized the vibeBox window.
+				const fillWindow =
+					seamlessMode ||
+					scaledMode ||
+					(autoResizeGuest && (userResizedWindow || windowHandle.isMaximized() || fullscreenMode));
 				const fitToWindow = seamlessMode || fillWindow || autoResizeGuest;
 				viewport.classList.toggle('vibebox-scaled', fitToWindow);
+
+				const vpW = viewport.clientWidth;
+				const vpH = viewport.clientHeight;
+				if (vpW > 0 && vpH > 0 && (autoResizeGuest || seamlessMode)) {
+					scheduleGuestResizeHint(vpW, vpH);
+				}
 
 				if (session.isRemote() || session instanceof VibeDosSession) {
 					viewport.style.overflow = 'hidden';
@@ -1746,8 +1794,6 @@ export function launchVmRuntime(
 				const crt = getCrtDisplaySize(native.width, native.height);
 				const displayW = crt.width;
 				const displayH = crt.height;
-				const vpW = viewport.clientWidth;
-				const vpH = viewport.clientHeight;
 				const overflowsViewport = vpW > 0 && vpH > 0 && (displayW > vpW || displayH > vpH);
 
 				if (fillWindow) {
@@ -1841,6 +1887,7 @@ export function launchVmRuntime(
 				}
 				lastObservedVpW = vpW;
 				lastObservedVpH = vpH;
+				syncMiniToolbarLayout();
 				applyDisplayScale();
 			});
 			viewportResizeObserver.observe(viewport);
@@ -1862,8 +1909,11 @@ export function launchVmRuntime(
 						applyDisplayScale();
 						return;
 					}
-				} else if (windowHandle.isMaximized()) {
-					windowHandle.toggleMaximize();
+				} else {
+					userResizedWindow = false;
+					if (windowHandle.isMaximized()) {
+						windowHandle.toggleMaximize();
+					}
 				}
 				const native = session.getNativeDisplaySize();
 				const crt = getCrtDisplaySize(native.width, native.height);
@@ -1981,6 +2031,8 @@ export function launchVmRuntime(
 				if (!document.fullscreenElement && fullscreenMode && !windowHandle.isMaximized()) {
 					fullscreenMode = false;
 					applyChromeVisibility();
+				} else {
+					syncMiniToolbarLayout();
 				}
 			};
 			document.addEventListener('fullscreenchange', onDocumentFullscreenChange);
@@ -2042,43 +2094,20 @@ export function launchVmRuntime(
 					};
 				}
 				const containerRect = screenEl.getBoundingClientRect();
-				const { width: guestW, height: guestH } = getSeamlessGuestSize();
-				if (containerRect.width <= 0 || containerRect.height <= 0 || guestW <= 0 || guestH <= 0) {
-					return {
-						left: containerRect.left,
-						top: containerRect.top,
-						width: containerRect.width,
-						height: containerRect.height,
-					};
-				}
-				const factor = Math.min(containerRect.width / guestW, containerRect.height / guestH);
-				const cssW = Math.max(1, Math.min(containerRect.width, Math.round(guestW * factor)));
-				const cssH = Math.max(1, Math.min(containerRect.height, Math.round(guestH * factor)));
-				const offsetX = Math.round((containerRect.width - cssW) / 2);
-				const offsetY = Math.round((containerRect.height - cssH) / 2);
 				return {
-					left: containerRect.left + offsetX,
-					top: containerRect.top + offsetY,
-					width: cssW,
-					height: cssH,
+					left: containerRect.left,
+					top: containerRect.top,
+					width: containerRect.width,
+					height: containerRect.height,
 				};
 			};
 
 			syncSeamlessCanvasRect = (): void => {
 				if (!seamlessMode) return;
-				if (!(session.isRemote() || session instanceof VibeDosSession)) {
-					seamlessCanvas.style.left = '0px';
-					seamlessCanvas.style.top = '0px';
-					seamlessCanvas.style.width = '100%';
-					seamlessCanvas.style.height = '100%';
-					return;
-				}
-				const containerRect = screenEl.getBoundingClientRect();
-				const rendered = getSeamlessRenderedRect();
-				seamlessCanvas.style.left = `${Math.round(rendered.left - containerRect.left)}px`;
-				seamlessCanvas.style.top = `${Math.round(rendered.top - containerRect.top)}px`;
-				seamlessCanvas.style.width = `${Math.round(rendered.width)}px`;
-				seamlessCanvas.style.height = `${Math.round(rendered.height)}px`;
+				seamlessCanvas.style.left = '0px';
+				seamlessCanvas.style.top = '0px';
+				seamlessCanvas.style.width = '100%';
+				seamlessCanvas.style.height = '100%';
 			};
 
 			const compositeSeamlessFrame = (now: number): void => {
@@ -2285,6 +2314,7 @@ export function launchVmRuntime(
 					seamlessLastCompositeMs = 0;
 					window.addEventListener('pointermove', onSeamlessPointerMove, { passive: true });
 					seamlessRaf = window.requestAnimationFrame(compositeSeamlessFrame);
+					scheduleGuestResizeHint(viewport.clientWidth, viewport.clientHeight, true);
 
 					// Briefly reveal the mini-toolbar so the user sees its top-edge hover location.
 					if (!miniToolbarPinned && showMiniToolbarEnabled) {
@@ -4405,6 +4435,7 @@ export function launchVmRuntime(
 				unsubWindowState?.();
 				window.clearInterval(previewInterval);
 				if (splashMinTimer) window.clearTimeout(splashMinTimer);
+				if (guestResizeHintTimer) window.clearTimeout(guestResizeHintTimer);
 				if (splashBlinkTimer) window.clearTimeout(splashBlinkTimer);
 				stopSplashAnim();
 				for (const item of leds.values()) {

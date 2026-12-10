@@ -315,10 +315,28 @@ class RemoteDiskChunkStream {
 		return this.vextInitPromise;
 	}
 
+	private prefetchNeighborVextPacks(
+		dev: CatalogExtentBlockDevice,
+		startPackId: number,
+		count = 16
+	): void {
+		// Fire neighboring .vpack.br packs in parallel over HTTP/2 multiplexing with no artificial
+		// concurrency cap so guest disk reads never stall on linear pack fetches.
+		let launched = 0;
+		for (let offset = 1; offset <= count * 2 && launched < count; offset++) {
+			const nextId = startPackId + offset;
+			if (nextId >= dev.packUrls.length) break;
+			if (dev.isPackLoaded(nextId) || this.vextPackInFlight.has(nextId)) continue;
+			launched++;
+			void this.loadVextPack(dev, nextId, undefined, false).catch(() => {});
+		}
+	}
+
 	private async loadVextPack(
 		dev: CatalogExtentBlockDevice,
 		packId: number,
-		signal?: AbortSignal
+		signal?: AbortSignal,
+		prefetchNeighbors = true
 	): Promise<void> {
 		if (dev.isPackLoaded(packId)) return;
 		const existing = this.vextPackInFlight.get(packId);
@@ -337,6 +355,9 @@ class RemoteDiskChunkStream {
 			this.vextPackInFlight.delete(packId);
 		});
 		this.vextPackInFlight.set(packId, task);
+		if (prefetchNeighbors) {
+			this.prefetchNeighborVextPacks(dev, packId, 16);
+		}
 		return task;
 	}
 
@@ -1786,6 +1807,12 @@ export class VibeDosSession implements VmSession {
 
 	setScale(mode: 'fit' | 'fill' | 'fixed', scale?: number): void {
 		this.postToRunner({ type: 'set-scale', mode, scale });
+	}
+
+	requestGuestResize(width: number, height: number): void {
+		const w = Math.max(320, Math.round(width));
+		const h = Math.max(200, Math.round(height));
+		this.postToRunner({ type: 'request-guest-resize', width: w, height: h });
 	}
 
 	setSeamlessMode(enabled: boolean, onPointerNorm?: (normX: number, normY: number) => void): void {

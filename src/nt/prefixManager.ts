@@ -17,6 +17,7 @@ import {
 	encodeBytesBase64,
 	extractCatalogPackageFiles,
 	fetchCatalogBlob,
+	fetchCatalogPack,
 	fetchOsCatalog,
 	fetchOsFsTree,
 	fetchOsHiveBytes,
@@ -1625,8 +1626,25 @@ export class WindowsPrefixManager {
 	): Promise<MaterializedCatalogBinary | null> {
 		const id = sanitizeOsId(osId);
 		const mergedOpts: ResolveCatalogAppOptions = { ...this.catalogOptions, ...options };
+		// Speculatively warm the individual program .vpack.br (e.g. programs/explorer.vpack.br)
+		// in parallel with catalog resolution so metadata + binary arrive in 1 HTTP/2 round-trip.
+		const stem = appName
+			.trim()
+			.replace(/^.*[/\\]/, '')
+			.replace(/\.(exe|com|dll|cpl|msc|scr)$/i, '')
+			.toLowerCase();
+		const baseUrl = (mergedOpts.baseUrl ?? 'https://pages.eli.gift/vibedos/catalogs').replace(/\/+$/, '');
+		const speculativePackUrl =
+			stem && /^[a-z0-9._-]+$/.test(stem) ? `${baseUrl}/programs/${stem}.vpack.br` : null;
+		const speculativeWarm = speculativePackUrl
+			? fetchCatalogPack(id, speculativePackUrl, mergedOpts).catch(() => null)
+			: null;
+
 		const resolved = await resolveCatalogAppForOs(id, appName, mergedOpts);
 		if (!resolved) return null;
+		if (speculativeWarm && resolved.entry.packUrl === speculativePackUrl) {
+			await speculativeWarm;
+		}
 
 		const prefixPath = getPrefixPath(id);
 		const relPath = normalizeCatalogRelPath(resolved.entry.path || `Windows/System32/${resolved.entry.name}`);

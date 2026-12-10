@@ -927,6 +927,10 @@ export class VibeDosMachine {
 		return { width: this.vga.width, height: this.vga.height };
 	}
 
+	requestDisplayResize(width: number, height: number): { width: number; height: number } {
+		return this.svga.setPreferredDisplaySize(width, height);
+	}
+
 	isVideoDirty(): boolean {
 		if (this.svga.isEnabled()) {
 			return this.svga.dirty || (this.vga.dacDirty && this.svga.getMode().bpp === 8);
