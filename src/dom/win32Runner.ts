@@ -577,7 +577,7 @@ export function openBundledWin32App(
 					renderer.focusPrimaryWindow();
 
 					stepLoopHandle = hleKernel.stepLoop({
-						maxInstructionsPerFrame: 200_000,
+						maxInstructionsPerFrame: 2_000_000,
 						frameIntervalMs: 16,
 						onExit: (result: X86HleRunResult) => {
 							if (disposed) return;

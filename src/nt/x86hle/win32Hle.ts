@@ -495,6 +495,13 @@ export class Win32HleSubsystem {
 		this.net = new Win32NetEngine(options.netTransport);
 		this.graphics = new Win32GraphicsEngine(imports, {
 			onPresent: (frame) => {
+				const dc = this.gdi.getDc(frame.hwnd);
+				if (dc && dc.hwnd && !this.windows.has(frame.hwnd)) {
+					// SwapBuffers(hdc) called by a GDI app (e.g. doom.exe): mark its window dirty
+					// instead of emitting an empty GL buffer under the raw HDC handle.
+					this.markDcDirty(frame.hwnd);
+					return;
+				}
 				if (this.callbacks.onFramebufferUpdate) {
 					const clamped = new Uint8ClampedArray(
 						frame.rgba.buffer,
@@ -6572,6 +6579,14 @@ export class Win32HleSubsystem {
 		}
 	}
 
+	private markDcDirty(hdc: number): void {
+		const dc = this.gdi.getDc(hdc);
+		if (dc && dc.hwnd) {
+			const win = this.windows.get(dc.hwnd);
+			if (win) win.dirty = true;
+		}
+	}
+
 	private findOrCreateDlgItem(hDlg: number, nID: number): GuestWindow {
 		for (const w of this.windows.values()) {
 			if (w.parentHwnd === hDlg && w.controlId === nID) {
@@ -7552,21 +7567,24 @@ export class Win32HleSubsystem {
 			}
 
 			case 'PatBlt': {
+				const hdc = this.readArg(cpu, 0);
 				const ok = this.gdi.patBlt(
-					this.readArg(cpu, 0),
+					hdc,
 					this.readArg(cpu, 1) | 0,
 					this.readArg(cpu, 2) | 0,
 					this.readArg(cpu, 3) | 0,
 					this.readArg(cpu, 4) | 0,
 					this.readArg(cpu, 5),
 				);
+				if (ok) this.markDcDirty(hdc);
 				this.returnStdcall(cpu, ok ? 1 : 0, 6);
 				return;
 			}
 
 			case 'TransparentBlt': {
+				const hdc = this.readArg(cpu, 0);
 				const ok = this.gdi.transparentBlt(
-					this.readArg(cpu, 0),
+					hdc,
 					this.readArg(cpu, 1) | 0,
 					this.readArg(cpu, 2) | 0,
 					this.readArg(cpu, 3) | 0,
@@ -7578,13 +7596,15 @@ export class Win32HleSubsystem {
 					this.readArg(cpu, 9) | 0,
 					this.readArg(cpu, 10),
 				);
+				if (ok) this.markDcDirty(hdc);
 				this.returnStdcall(cpu, ok ? 1 : 0, 11);
 				return;
 			}
 
 			case 'StretchDIBits': {
+				const hdc = this.readArg(cpu, 0);
 				const lines = this.gdi.stretchDiBits(
-					this.readArg(cpu, 0),
+					hdc,
 					this.readArg(cpu, 1) | 0,
 					this.readArg(cpu, 2) | 0,
 					this.readArg(cpu, 3) | 0,
@@ -7598,13 +7618,15 @@ export class Win32HleSubsystem {
 					this.readArg(cpu, 10),
 					this.readArg(cpu, 12),
 				);
+				if (lines > 0) this.markDcDirty(hdc);
 				this.returnStdcall(cpu, lines, 13);
 				return;
 			}
 
 			case 'SetDIBitsToDevice': {
+				const hdc = this.readArg(cpu, 0);
 				const lines = this.gdi.setDiBitsToDevice(
-					this.readArg(cpu, 0),
+					hdc,
 					this.readArg(cpu, 1) | 0,
 					this.readArg(cpu, 2) | 0,
 					this.readArg(cpu, 3) | 0,
@@ -7615,6 +7637,7 @@ export class Win32HleSubsystem {
 					this.readArg(cpu, 9),
 					this.readArg(cpu, 10),
 				);
+				if (lines > 0) this.markDcDirty(hdc);
 				this.returnStdcall(cpu, lines, 12);
 				return;
 			}
