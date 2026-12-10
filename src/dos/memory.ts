@@ -494,7 +494,7 @@ export class DosMemory {
 				);
 			}
 			this.wasmMemory = options.wasmMemory;
-			this.ramSize = totalBytes - metaBytes;
+			this.ramSize = (totalBytes - metaBytes) >>> 0;
 			this.metaBase = this.ramSize;
 			this.memoryMb = Math.max(1, Math.floor(this.ramSize / (1024 * 1024)));
 			this.backingBuffer = options.wasmMemory.buffer;
@@ -509,7 +509,7 @@ export class DosMemory {
 			}
 			this.wasmMemory = null;
 			this.metaBase = 0;
-			this.ramSize = options.buffer.byteLength;
+			this.ramSize = options.buffer.byteLength >>> 0;
 			this.memoryMb = Math.max(1, Math.floor(this.ramSize / (1024 * 1024)));
 			this.backingBuffer = options.buffer;
 			this.isShared =
@@ -521,23 +521,41 @@ export class DosMemory {
 				throw new Error(`DosMemory memoryMb out of range (1..${MAX_MEMORY_MB}): ${reqMb}`);
 			}
 			const clampedMb = Math.floor(reqMb);
-			this.memoryMb = clampedMb;
-			this.ramSize = Math.max(TOTAL_RAM_SIZE, clampedMb * 1024 * 1024);
-			const pages = (this.ramSize >>> 16) + WASM_META_PAGES;
 			const wantShared = Boolean(options?.shared && typeof SharedArrayBuffer !== 'undefined');
+			// Step down through browser-safe WASM32 memory sizes when the host rejects huge
+			// contiguous or >2 GiB shared WebAssembly.Memory allocations, keeping wasmMemory !== null
+			// so DosWasmJit always runs with inlineMem=true.
+			const candidateMbs: number[] = [clampedMb];
+			for (const tier of [2047, 1536, 1024, 512]) {
+				if (tier < clampedMb) {
+					candidateMbs.push(tier);
+				}
+			}
+			let allocatedMb = clampedMb;
 			let wasmMem: WebAssembly.Memory | null = null;
 			let wasmErr: unknown = null;
 			if (typeof WebAssembly !== 'undefined' && typeof WebAssembly.Memory === 'function') {
-				try {
-					const desc: WebAssembly.MemoryDescriptor = wantShared
-						? { initial: pages, maximum: pages, shared: true }
-						: { initial: pages, maximum: pages };
-					wasmMem = new WebAssembly.Memory(desc);
-				} catch (err) {
-					wasmErr = err;
-					wasmMem = null;
+				const sharedModes = wantShared ? [true, false] : [false];
+				outer: for (const sharedMode of sharedModes) {
+					for (const mb of candidateMbs) {
+						const ramBytes = Math.max(TOTAL_RAM_SIZE, mb * 1024 * 1024) >>> 0;
+						const pages = (ramBytes >>> 16) + WASM_META_PAGES;
+						try {
+							const desc: WebAssembly.MemoryDescriptor = sharedMode
+								? { initial: pages, maximum: pages, shared: true }
+								: { initial: pages, maximum: pages };
+							wasmMem = new WebAssembly.Memory(desc);
+							allocatedMb = mb;
+							break outer;
+						} catch (err) {
+							if (wasmErr === null) wasmErr = err;
+							wasmMem = null;
+						}
+					}
 				}
 			}
+			this.memoryMb = allocatedMb;
+			this.ramSize = Math.max(TOTAL_RAM_SIZE, allocatedMb * 1024 * 1024) >>> 0;
 			if (wasmMem !== null) {
 				this.wasmMemory = wasmMem;
 				this.metaBase = this.ramSize;
@@ -566,8 +584,8 @@ export class DosMemory {
 				}
 			}
 		}
-		this.ramSizeMinus1 = this.ramSize - 1;
-		this.ramSizeMinus3 = this.ramSize - 3;
+		this.ramSizeMinus1 = (this.ramSize - 1) >>> 0;
+		this.ramSizeMinus3 = (this.ramSize - 3) >>> 0;
 		this.ram = new Uint8Array(this.backingBuffer, 0, this.ramSize);
 		this.ramView = new DataView(this.backingBuffer, 0, this.ramSize);
 		this.ram16 = new Uint16Array(this.backingBuffer, 0, this.ramSize >>> 1);

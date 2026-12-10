@@ -37,7 +37,7 @@ export type { VibeDosGpuInfo, VibeDosShaderMode };
 const SANDBOX_ORIGIN = 'https://vibeos.yeetahyeetah.workers.dev';
 const RUNNER_HANDSHAKE_TIMEOUT_MS = 12000;
 const DEFAULT_REMOTE_CHUNK_SIZE = 262_144;
-const REMOTE_MAIN_CACHE_MAX_CHUNKS = 128;
+const REMOTE_MAIN_CACHE_MAX_CHUNKS = 256;
 
 function hasVds1Magic(buf: ArrayBuffer): boolean {
 	if (buf.byteLength < 4) return false;
@@ -173,7 +173,11 @@ function needsStompRelay(url: string): boolean {
 	try {
 		const parsed = new URL(url, location.href);
 		if (parsed.origin === location.origin) return false;
-		// Route cross-origin disk images (including copy.sh and github.io) through Wisp/stompFetch
+		// pages.eli.gift/vibedos/ serves ACAO: *, CORP: cross-origin, and Range headers directly over HTTP/2.
+		if (parsed.origin === 'https://pages.eli.gift' && parsed.pathname.startsWith('/vibedos/')) {
+			return false;
+		}
+		// Route other cross-origin disk images (including copy.sh and github.io) through Wisp/stompFetch
 		// so they work reliably under COEP and behind network filters.
 		return true;
 	} catch {
@@ -549,7 +553,7 @@ export class VibeDosSession implements VmSession {
 				if (sequence === this.generation && !this.destroyed) {
 					this.callbacks.onProgress?.(`Warming ${hdaStream.label} cache...`, 0.55);
 				}
-				const warmIndices = [1, 2].filter((idx) => idx < hdaStream!.totalChunks);
+				const warmIndices = [1, 2, 3, 4].filter((idx) => idx < hdaStream!.totalChunks);
 				const warmResults = await Promise.allSettled(
 					warmIndices.map((idx) =>
 						hdaStream!.fetchChunk(idx, abort.signal).then((data) => ({ index: idx, data }))
@@ -730,7 +734,7 @@ export class VibeDosSession implements VmSession {
 				16,
 				Math.min(VIBEDOS_MAX_MEMORY_MB, this.config.memoryMb || (hdaBytes || hdaStream ? 64 : 16))
 			);
-			const cpuCount = Math.max(1, Math.min(8, Math.floor(this.config.cpuCount ?? 2)));
+			const cpuCount = Math.max(1, Math.min(32, Math.floor(this.config.cpuCount ?? 2)));
 			const vramMb = Math.max(
 				2,
 				Math.min(128, Math.round(this.config.vramMb ?? this.config.vgaMemoryMb ?? 8))
@@ -978,19 +982,9 @@ export class VibeDosSession implements VmSession {
 
 		try {
 			const signal = this.loadAbort?.signal;
-			const bytes = await stream.fetchChunk(chunkIndex, signal);
-			if (this.destroyed || sequence !== this.generation || !this.port) return;
-
-			const copy = new Uint8Array(bytes.byteLength);
-			copy.set(bytes);
-			this.postToRunner(
-				{ type: 'disk-chunk-response', chunkIndex, ok: true, data: copy },
-				[copy.buffer]
-			);
-
-			this.diskReads++;
-			this.callbacks.onDiskActivity?.('hd', 'read');
-
+			// Start requested chunk and sequential read-ahead prefetches concurrently so HTTP/2
+			// multiplexes them in a single RTT instead of serializing prefetch behind the primary read.
+			const primaryPromise = stream.fetchChunk(chunkIndex, signal);
 			for (const nextIdx of prefetch) {
 				if (nextIdx < 0 || nextIdx >= stream.totalChunks) continue;
 				void stream
@@ -1008,6 +1002,19 @@ export class VibeDosSession implements VmSession {
 						// Ignore speculative prefetch failures.
 					});
 			}
+
+			const bytes = await primaryPromise;
+			if (this.destroyed || sequence !== this.generation || !this.port) return;
+
+			const copy = new Uint8Array(bytes.byteLength);
+			copy.set(bytes);
+			this.postToRunner(
+				{ type: 'disk-chunk-response', chunkIndex, ok: true, data: copy },
+				[copy.buffer]
+			);
+
+			this.diskReads++;
+			this.callbacks.onDiskActivity?.('hd', 'read');
 		} catch {
 			if (!this.destroyed && sequence === this.generation && this.port) {
 				this.postToRunner({ type: 'disk-chunk-response', chunkIndex, ok: false });
@@ -1357,7 +1364,7 @@ export class VibeDosSession implements VmSession {
 		const raw = await decompressVdsSnapshot(buf);
 		const meta = inspectVdsSnapshotHeader(raw);
 		const vmRamMb = Math.max(16, Math.min(VIBEDOS_MAX_MEMORY_MB, this.config.memoryMb || 64));
-		const vmCpuCount = Math.max(1, Math.min(8, Math.floor(this.config.cpuCount ?? 2)));
+		const vmCpuCount = Math.max(1, Math.min(32, Math.floor(this.config.cpuCount ?? 2)));
 		const compat = checkSnapshotCompatibility(meta, vmRamMb, vmCpuCount);
 		if (!compat.supported || !compat.compatible) {
 			throw new Error(compat.reason ?? 'Snapshot is incompatible with current VM settings.');
@@ -1485,7 +1492,7 @@ export class VibeDosSession implements VmSession {
 			startedAt: this.startedAt,
 			uptimeMs: this.startedAt ? Date.now() - this.startedAt : 0,
 			memoryMb: this.config.memoryMb,
-			cpuCount: Math.max(1, Math.min(8, Math.floor(this.config.cpuCount ?? 2))),
+			cpuCount: Math.max(1, Math.min(32, Math.floor(this.config.cpuCount ?? 2))),
 			engine: this.engine,
 			net: { txPackets: 0, rxPackets: 0, txBytes: 0, rxBytes: 0 },
 			diskReads: this.diskReads,

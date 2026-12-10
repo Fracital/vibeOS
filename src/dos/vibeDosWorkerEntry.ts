@@ -58,15 +58,15 @@ export const DISK_SYNC_CTRL_BYTES = 1; // number of bytes copied into syncDataBu
 export const DISK_SYNC_CTRL_CHUNK = 2; // requested chunk index
 export const DISK_SYNC_CTRL_INTS = 8;
 
-const DEFAULT_CYCLES_PER_SLICE = 4_000_000;
-const CHUNK_CYCLES = 20_000;
-const MAX_SLICE_BUDGET_MS = 5;
+const DEFAULT_CYCLES_PER_SLICE = 16_000_000;
+const CHUNK_CYCLES = 100_000;
+const MAX_SLICE_BUDGET_MS = 14;
 const FRAME_PUBLISH_INTERVAL_MS = 12;
 const TEXT_BLINK_INTERVAL_MS = 250;
-const HALT_SLEEP_FAST_MS = 4;
-const HALT_SLEEP_IDLE_MS = 8;
-const MAX_CONSECUTIVE_IMMEDIATE_SLICES = 4;
-const DEFAULT_MAX_CACHED_CHUNKS = 256;
+const HALT_SLEEP_FAST_MS = 2;
+const HALT_SLEEP_IDLE_MS = 4;
+const MAX_CONSECUTIVE_IMMEDIATE_SLICES = 12;
+const DEFAULT_MAX_CACHED_CHUNKS = 512;
 const DISK_SYNC_WAIT_TIMEOUT_MS = 30_000;
 const SANDBOXP_MOUSE_OFFSET = 0x02320008;
 const SANDBOXP_MOUSE_BUFFER_SIZE = 9;
@@ -161,6 +161,8 @@ export class ChunkedRemoteIdeBlockDevice implements IdeBlockDevice {
 	private readonly syncCtrl: Int32Array | null;
 	private readonly syncData: Uint8Array | null;
 	private readonly requestChunk: (chunkIndex: number, prefetch: number[]) => void;
+	private lastFetchedChunk = -2;
+	private sequentialRun = 0;
 
 	constructor(
 		config: VibeDosRemoteDiskConfig,
@@ -250,9 +252,18 @@ export class ChunkedRemoteIdeBlockDevice implements IdeBlockDevice {
 	}
 
 	private fetchChunkSync(chunkIndex: number): Uint8Array {
+		if (chunkIndex === this.lastFetchedChunk + 1) {
+			this.sequentialRun++;
+		} else {
+			this.sequentialRun = 0;
+		}
+		this.lastFetchedChunk = chunkIndex;
+
 		if (this.syncCtrl && this.syncData) {
+			// Aggressive read-ahead during sequential OS boot reads (up to 12 chunks = 3 MiB over HTTP/2).
+			const lookahead = this.sequentialRun >= 2 ? 12 : 6;
 			const prefetch: number[] = [];
-			for (let i = 1; i <= 6; i++) {
+			for (let i = 1; i <= lookahead; i++) {
 				const nextIdx = chunkIndex + i;
 				if (nextIdx < this.totalChunks && !this.chunkCache.has(nextIdx)) {
 					prefetch.push(nextIdx);
@@ -858,7 +869,7 @@ export class VibeDosDedicatedWorker {
 
 		this.lastDiskBytes = msg.diskBytes ?? null;
 		this.lastBootDrive = msg.bootDrive;
-		const cpuCount = Math.max(1, Math.min(8, Math.floor(msg.cpuCount ?? 2)));
+		const cpuCount = Math.max(1, Math.min(32, Math.floor(msg.cpuCount ?? 2)));
 		this.lastCpuCount = cpuCount;
 		this.lastMemoryMb = msg.memoryMb;
 		this.lastFdaBytes = msg.fdaBytes ?? null;
@@ -871,7 +882,7 @@ export class VibeDosDedicatedWorker {
 		this.lastNicIrq = nicIrq;
 		this.cyclesPerSlice = Math.max(
 			10_000,
-			Math.min(8_000_000, msg.cyclesPerSlice ?? DEFAULT_CYCLES_PER_SLICE)
+			Math.min(32_000_000, msg.cyclesPerSlice ?? DEFAULT_CYCLES_PER_SLICE)
 		);
 
 		this.memoryBuffer = msg.memoryBuffer;
@@ -973,10 +984,10 @@ export class VibeDosDedicatedWorker {
 					machine.restoreState(new Uint8Array(msg.stateBytes));
 				} catch {
 					// Fall back cleanly to the cold-booted machine if snapshot restore fails.
-					machine.cpu.jit.aotCompileReachable(machine.cpu, { maxBlocks: 64, maxTimeMs: 8 });
+					machine.cpu.jit.aotCompileReachable(machine.cpu, { maxBlocks: 256, maxTimeMs: 24 });
 				}
 			} else {
-				machine.cpu.jit.aotCompileReachable(machine.cpu, { maxBlocks: 64, maxTimeMs: 8 });
+				machine.cpu.jit.aotCompileReachable(machine.cpu, { maxBlocks: 256, maxTimeMs: 24 });
 			}
 
 			const bridge = new SharedControlBridge(ctrlBuf, videoBuf);
@@ -1310,10 +1321,15 @@ export class VibeDosDedicatedWorker {
 			return;
 		}
 		try {
-			const mailboxBuffer = new SharedArrayBuffer(cpuCount * SMP_AP_MAILBOX_INTS * 4);
+			const hwCores =
+				typeof navigator !== 'undefined' && navigator.hardwareConcurrency
+					? navigator.hardwareConcurrency
+					: 8;
+			const maxApWorkers = Math.min(cpuCount - 1, Math.max(1, hwCores - 1));
+			const mailboxBuffer = new SharedArrayBuffer((maxApWorkers + 1) * SMP_AP_MAILBOX_INTS * 4);
 			const mailbox = new Int32Array(mailboxBuffer);
 			const workers: Worker[] = [];
-			for (let apicId = 1; apicId < cpuCount; apicId++) {
+			for (let apicId = 1; apicId <= maxApWorkers; apicId++) {
 				const w = new Worker(new URL('./vibeDosApWorker.ts', import.meta.url), { type: 'module' });
 				const initMsg: ApWorkerInitMessage = {
 					type: 'init-ap',
@@ -1330,6 +1346,7 @@ export class VibeDosDedicatedWorker {
 			this.smpMailboxBuffer = mailboxBuffer;
 			this.smpMailbox = mailbox;
 			machine.externalApWorkers = true;
+			machine.externalApWorkerCount = workers.length;
 			machine.onSmpIpi = (destApicId, deliveryMode, vector, shorthand) => {
 				this.dispatchSmpIpi(destApicId, deliveryMode, vector, shorthand);
 			};
@@ -1337,6 +1354,7 @@ export class VibeDosDedicatedWorker {
 			// Clean fallback to time-sliced round-robin APs when nested Workers are unavailable.
 			this.terminateApWorkers();
 			machine.externalApWorkers = false;
+			machine.externalApWorkerCount = 0;
 			machine.onSmpIpi = null;
 		}
 	}
@@ -1393,6 +1411,7 @@ export class VibeDosDedicatedWorker {
 		this.smpMailbox = null;
 		if (this.machine) {
 			this.machine.externalApWorkers = false;
+			this.machine.externalApWorkerCount = 0;
 			this.machine.onSmpIpi = null;
 		}
 	}
@@ -1516,13 +1535,13 @@ export class VibeDosDedicatedWorker {
 				// so incoming input messages are serviced within MAX_SLICE_BUDGET_MS.
 				this.scheduleNextSlice(0);
 			} else {
-				if (this.aotIdleWarmups < 8) {
+				if (this.aotIdleWarmups < 24) {
 					const cpu = this.machine.cpu;
 					const idleKey = `${cpu.mmu.cr0 >>> 0}:${cpu.mmu.cr3 >>> 0}:${cpu.eip >>> 0}`;
 					if (idleKey !== this.lastAotIdleKey) {
 						this.lastAotIdleKey = idleKey;
 						this.aotIdleWarmups++;
-						cpu.jit.aotCompileReachable(cpu, { maxBlocks: 64, maxTimeMs: 4 });
+						cpu.jit.aotCompileReachable(cpu, { maxBlocks: 128, maxTimeMs: 8 });
 					}
 				}
 				const ch0Reload = this.machine.memory.pit.channels[0].reload;

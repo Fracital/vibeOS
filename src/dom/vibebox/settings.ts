@@ -614,15 +614,15 @@ function buildSystemPage(draft: VmConfig): HTMLElement {
 	cpuPane.setLayout(cpuForm);
 
 	const hostCores = Math.max(1, typeof navigator !== 'undefined' && navigator.hardwareConcurrency ? navigator.hardwareConcurrency : 8);
-	const maxCpus = Math.max(8, hostCores);
+	const maxCpus = Math.max(32, hostCores);
 	const defaultCpuCountForEngine = (eng: VmEngine): number => {
 		if (eng === 'unkernel') return Math.min(maxCpus, 4);
 		if (eng === 'vibedos') return Math.min(maxCpus, 2);
 		return 1;
 	};
 
-	const cpuOptimalEnd = Math.max(1, Math.floor(hostCores / 2));
-	const cpuWarningEnd = hostCores < maxCpus ? hostCores : Math.max(cpuOptimalEnd + 1, maxCpus - 1);
+	const cpuOptimalEnd = Math.max(1, Math.min(maxCpus - 2, hostCores));
+	const cpuWarningEnd = Math.max(cpuOptimalEnd + 1, Math.min(maxCpus - 1, Math.max(hostCores * 2, 16)));
 	const initialCpus = Math.max(1, Math.min(maxCpus, draft.cpuCount ?? defaultCpuCountForEngine(initialEngine)));
 	const cpuSlider = createColorScaleSliderRow({
 		min: 1,
@@ -709,9 +709,46 @@ function buildSystemPage(draft: VmConfig): HTMLElement {
 	});
 	accelForm.addRow('unkernel Distro:', distroCombo);
 
-	const jitCheck = new QCheckBox('Enable WebAssembly JIT Execution', initialEngine !== 'doswasmx' && initialEngine !== 'vibedos');
+	const isAccelEnabled = (eng: VmEngine): boolean =>
+		eng === 'vibedos' || eng === 'v86' || eng === 'unkernel';
+
+	const accelStatusText = (eng: VmEngine): string => {
+		if (eng === 'vibedos') {
+			return 'Active: WASM32 Inline-Memory JIT (4096-block cache, branch hints, PAE AOT) + SharedArrayBuffer SMP AP Workers (up to 32 vCPUs) + Hyper-V TLFS + SIMD128 Bulk Ops';
+		}
+		if (eng === 'unkernel') {
+			return 'Active: Linux SMP WebAssembly Runtime + SharedArrayBuffer Multi-Worker Threads + WebGL2 GPU';
+		}
+		if (eng === 'v86') {
+			return 'Active: x86-to-WASM32 Dynamic Recompiler (single-core v86 Rust/WASM engine)';
+		}
+		return 'Active: DOSBox-X Emscripten WASM Interpreter (single-core real/protected mode)';
+	};
+
+	const paravirtCombo = new QComboBox();
+	paravirtCombo.addItem('Hyper-V (TLFS + APIC Assist + Ref TSC)', 'hyperv');
+	paravirtCombo.addItem('KVM / VirtIO (Linux SMP)', 'kvm');
+	paravirtCombo.addItem('Default (None)', 'none');
+	const paravirtForEngine = (eng: VmEngine): string => {
+		if (eng === 'vibedos') return 'hyperv';
+		if (eng === 'unkernel') return 'kvm';
+		return 'none';
+	};
+	paravirtCombo.setCurrentData(paravirtForEngine(initialEngine));
+	paravirtCombo.setEnabled(false);
+	accelForm.addRow('Paravirtualization Interface:', paravirtCombo);
+
+	const jitCheck = new QCheckBox(
+		'Enable Hardware Virtualization / WASM32 JIT (Nested Paging)',
+		isAccelEnabled(initialEngine)
+	);
 	jitCheck.setEnabled(false);
 	accelForm.addRow('Hardware Virtualization:', jitCheck);
+
+	const accelStatusLabel = new QLabel(accelStatusText(initialEngine));
+	accelStatusLabel.element.className = 'vibebox-note';
+	accelStatusLabel.setWordWrap(true);
+	accelForm.addRow('Acceleration State:', accelStatusLabel);
 
 	let syncingEngine = false;
 	const applyBackendChange = (val: string): void => {
@@ -724,7 +761,9 @@ function buildSystemPage(draft: VmConfig): HTMLElement {
 			engineCombo.setCurrentData(eng);
 			const isUnkernel = eng === 'unkernel';
 			distroCombo.setEnabled(isUnkernel);
-			jitCheck.setChecked(eng !== 'doswasmx' && eng !== 'vibedos');
+			jitCheck.setChecked(isAccelEnabled(eng));
+			paravirtCombo.setCurrentData(paravirtForEngine(eng));
+			accelStatusLabel.setText(accelStatusText(eng));
 			if (eng === 'unkernel') {
 				if (!draft.cpuCount || draft.cpuCount <= 1) draft.cpuCount = Math.min(maxCpus, 4);
 				cpuSlider.setValue(draft.cpuCount);

@@ -283,7 +283,7 @@ const OS_PRESETS = {
 		useParts: true,
 		partfileFormat: 'range',
 		drive: 0x80,
-		memoryMb: 128,
+		memoryMb: 256,
 		maxInsns: 3_800_000_000,
 		minInsns: 3_400_000_000,
 		minWidth: 640,

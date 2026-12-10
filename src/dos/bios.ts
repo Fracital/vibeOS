@@ -161,10 +161,11 @@ const INT10_ROM_OFF = 0xF065;
 const INT10_PORT_TABLE_OFF = 0xF100;
 const INT13_ROM_OFF = 0xEC59;
 
-// ACPI 1.0 RSDP/RSDT/MADT/FADT/FACS/DSDT tables in BIOS ROM (0xFE100..0xFE3FF, between PCI and PCMP)
+// ACPI 1.0 RSDP/RSDT/MADT/FADT/FACS/DSDT tables in BIOS ROM.
+// MADT sits at 0xFD000 (1 KiB window) so up to 32 Local APIC entries fit without overlapping FADT/FACS/DSDT.
 export const ACPI_RSDP_ROM_OFF = 0xE100;
 export const ACPI_RSDT_ROM_OFF = 0xE140;
-export const ACPI_MADT_ROM_OFF = 0xE180;
+export const ACPI_MADT_ROM_OFF = 0xD000;
 export const ACPI_FADT_ROM_OFF = 0xE200;
 export const ACPI_FACS_ROM_OFF = 0xE280;
 export const ACPI_DSDT_ROM_OFF = 0xE2C0;
@@ -175,12 +176,12 @@ export const ACPI_FADT_ROM_PHYS = (BIOS_ROM_SEG << 4) + ACPI_FADT_ROM_OFF;
 export const ACPI_FACS_ROM_PHYS = (BIOS_ROM_SEG << 4) + ACPI_FACS_ROM_OFF;
 export const ACPI_DSDT_ROM_PHYS = (BIOS_ROM_SEG << 4) + ACPI_DSDT_ROM_OFF;
 
-// Full ACPI 2.0 RSDP/RSDT/XSDT/FADT/MADT/HPET/FACS/DSDT tables in 0xFA000..0xFDFFF BIOS ROM
+// Full ACPI 2.0 RSDP/RSDT/XSDT/FADT/MADT/HPET/FACS/DSDT tables in 0xFA000..0xFCFFF BIOS ROM
 export const ACPI2_RSDP_ROM_PHYS = 0x000FA000;
 export const ACPI2_TABLES_ROM_PHYS = 0x000FA100;
 
-// Intel MP Specification v1.4 tables in BIOS ROM (well below sysConfigOff 0xE6F5)
-export const MP_CONFIG_ROM_OFF = 0xE400;
+// Intel MP Specification v1.4 tables in BIOS ROM (PCMP at 0xFD400 fits up to 32 CPUs well below PCI at 0xFE000)
+export const MP_CONFIG_ROM_OFF = 0xD400;
 export const MP_FLOATING_ROM_OFF = 0xE600;
 export const MP_CONFIG_ROM_PHYS = (BIOS_ROM_SEG << 4) + MP_CONFIG_ROM_OFF;
 export const MP_FLOATING_ROM_PHYS = (BIOS_ROM_SEG << 4) + MP_FLOATING_ROM_OFF;
@@ -306,14 +307,17 @@ export class PcBios {
 	}
 
 	// Install Intel MP Specification v1.4 Floating Pointer Structure (_MP_) at F000:E600
-	// and MP Configuration Table (PCMP) at F000:E400.
+	// and MP Configuration Table (PCMP) at F000:D400.
 	installMpTable(cpuCount: number): void {
-		const count = Math.max(1, Math.min(8, Math.floor(cpuCount)));
+		const count = Math.max(1, Math.min(32, Math.floor(cpuCount)));
 		const pcmpBase = MP_CONFIG_ROM_PHYS;
 		const mpBase = MP_FLOATING_ROM_PHYS;
 
-		// Clear target ROM region (0xFE400..0xFE610) before writing fresh tables.
-		for (let addr = pcmpBase; addr < mpBase + 16; addr++) {
+		// Clear target ROM regions (0xFD400..0xFDFFF and 0xFE600..0xFE60F) before writing fresh tables.
+		for (let addr = pcmpBase; addr < pcmpBase + 0x0C00; addr++) {
+			this.memory.writeRom8(addr, 0);
+		}
+		for (let addr = mpBase; addr < mpBase + 16; addr++) {
 			this.memory.writeRom8(addr, 0);
 		}
 
@@ -472,7 +476,7 @@ export class PcBios {
 	// Install ACPI 1.0 RSDP ("RSD PTR "), RSDT, and MADT ("APIC") in BIOS ROM
 	// so ACPI-aware SMP kernels (Win2k/XP halmacpi.dll, Linux ACPI) enumerate all CPUs and the I/O APIC.
 	installAcpiTables(cpuCount: number): void {
-		const count = Math.max(1, Math.min(8, Math.floor(cpuCount)));
+		const count = Math.max(1, Math.min(32, Math.floor(cpuCount)));
 		const rsdpBase = ACPI_RSDP_ROM_PHYS;
 		const rsdtBase = ACPI_RSDT_ROM_PHYS;
 		const madtBase = ACPI_MADT_ROM_PHYS;
@@ -480,8 +484,11 @@ export class PcBios {
 		const facsBase = ACPI_FACS_ROM_PHYS;
 		const dsdtBase = ACPI_DSDT_ROM_PHYS;
 
-		// Clear target ROM region (0xFE100..0xFE3FF) before writing fresh tables.
-		for (let addr = rsdpBase; addr < MP_CONFIG_ROM_PHYS; addr++) {
+		// Clear target ROM regions (0xFD000..0xFD3FF for MADT and 0xFE100..0xFE3FF for RSDP/RSDT/FADT/FACS/DSDT).
+		for (let addr = madtBase; addr < madtBase + 0x0400; addr++) {
+			this.memory.writeRom8(addr, 0);
+		}
+		for (let addr = rsdpBase; addr < 0xFE400; addr++) {
 			this.memory.writeRom8(addr, 0);
 		}
 
@@ -671,8 +678,8 @@ export class PcBios {
 			this.memory.writeRom8(rsdpBase + i, rsdp[i]);
 		}
 
-		// 4. Full ACPI 2.0 tables (RSDP/RSDT/XSDT/FADT/MADT/HPET/FACS/DSDT) in 0xE0000..0xEFFFF BIOS ROM
-		// so Windows 7/8.1/10/11 and modern Linux kernels discover HPET, 1..8 vCPUs, and XSDT.
+		// 4. Full ACPI 2.0 tables (RSDP/RSDT/XSDT/FADT/MADT/HPET/FACS/DSDT) in 0xFA000..0xFCFFF BIOS ROM
+		// so Windows 7/8.1/10/11 and modern Linux kernels discover HPET, 1..32 vCPUs, and XSDT.
 		const bundle: AcpiTableBundle = buildAcpiTables({
 			acpiBase: ACPI2_TABLES_ROM_PHYS,
 			rsdpAddr: ACPI2_RSDP_ROM_PHYS,
@@ -1912,13 +1919,13 @@ export class PcBios {
 		}
 		if (ax === 0xE820) { // Query System Address Map (SMAP)
 			const SMAP = 0x534D4150;
-			if (cpu.edx !== SMAP || cpu.ecx < 20) {
+			if ((cpu.edx >>> 0) !== SMAP || (cpu.ecx >>> 0) < 20) {
 				cpu.ah = 0x86;
 				cpu.setInterruptCarry(true);
 				return;
 			}
 			const PCI_MMIO_HOLE_BASE = 0xE0000000;
-			const usableHighEnd = Math.min(this.memory.ramSize, PCI_MMIO_HOLE_BASE);
+			const usableHighEnd = Math.min(this.memory.ramSize >>> 0, PCI_MMIO_HOLE_BASE);
 			const entries: Array<{ base: number; length: number; type: number }> = [
 				{ base: 0x00000000, length: 0x000A0000, type: 1 }, // 0..640 KiB usable
 				{ base: 0x000A0000, length: 0x00060000, type: 2 }, // 640 KiB..1 MiB reserved
@@ -1926,7 +1933,7 @@ export class PcBios {
 			if (usableHighEnd > 0x100000) {
 				entries.push({
 					base: 0x00100000,
-					length: usableHighEnd - 0x100000,
+					length: (usableHighEnd - 0x100000) >>> 0,
 					type: 1, // 1 MiB..ramSize usable (below 0xE0000000 PCI MMIO hole)
 				});
 			}

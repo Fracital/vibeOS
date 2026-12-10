@@ -2583,8 +2583,8 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 						title: 'Media Player',
 						exePath: 'WINDOWS/system32/mplay32.exe',
 						icon: winxpIcon('applications-multimedia.png'),
-						width: 460,
-						height: 220,
+						width: 350,
+						height: 126,
 					},
 					args
 				),

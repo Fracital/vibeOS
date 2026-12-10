@@ -148,8 +148,9 @@ export class VibeDosMachine {
 	readonly bios: PcBios;
 	readonly dos: DosKernel;
 
-	// Optional SMP AP worker hook: when true, real Web Worker threads execute APs 1..N-1.
+	// Optional SMP AP worker hook: when true, real Web Worker threads execute APs 1..externalApWorkerCount.
 	externalApWorkers = false;
+	externalApWorkerCount = 0;
 	onSmpIpi: ((destApicId: number, deliveryMode: number, vector: number, shorthand: number) => void) | null = null;
 
 	private pitInsnAccum = 0;
@@ -222,7 +223,7 @@ export class VibeDosMachine {
 		this.audio = new AudioHardware();
 		this.audio.attachToMemory(this.memory, this.dma);
 
-		this.cpuCount = Math.max(1, Math.min(8, Math.floor(options?.cpuCount ?? 1)));
+		this.cpuCount = Math.max(1, Math.min(32, Math.floor(options?.cpuCount ?? 1)));
 		this.apic = new LocalApic(
 			0,
 			(destApicId, deliveryMode, vector, shorthand) =>
@@ -441,17 +442,22 @@ export class VibeDosMachine {
 		if (this.onSmpIpi) {
 			this.onSmpIpi(destApicId, deliveryMode, vector, shorthand);
 		}
-		if (this.externalApWorkers || this.apCpus.length === 0) return;
+		const externalCount = this.externalApWorkers
+			? (this.externalApWorkerCount > 0 ? this.externalApWorkerCount : this.apCpus.length)
+			: 0;
+		if (externalCount >= this.apCpus.length || this.apCpus.length === 0) return;
 		const targets: Cpu16[] = [];
 		if (shorthand === APIC_SHORTHAND_NONE) {
 			for (const ap of this.apCpus) {
-				if (ap.apicId === destApicId) {
+				if (ap.apicId > externalCount && ap.apicId === destApicId) {
 					targets.push(ap);
 				}
 			}
 		} else if (shorthand === APIC_SHORTHAND_ALL_INCL || shorthand === APIC_SHORTHAND_ALL_EXCL) {
 			for (const ap of this.apCpus) {
-				targets.push(ap);
+				if (ap.apicId > externalCount) {
+					targets.push(ap);
+				}
 			}
 		}
 
@@ -477,11 +483,15 @@ export class VibeDosMachine {
 
 	stepFrame(cycles = 50000): StepFrameResult {
 		const executed = this.cpu.run(cycles);
-		if (!this.externalApWorkers) {
-			for (let i = 0; i < this.apCpus.length; i++) {
+		const externalCount = this.externalApWorkers
+			? (this.externalApWorkerCount > 0 ? this.externalApWorkerCount : this.apCpus.length)
+			: 0;
+		if (externalCount < this.apCpus.length) {
+			const apCycles = Math.min(cycles, 20_000);
+			for (let i = externalCount; i < this.apCpus.length; i++) {
 				const ap = this.apCpus[i];
 				if (!ap.halted && !ap.terminated) {
-					ap.run(cycles);
+					ap.run(apCycles);
 				}
 			}
 		}

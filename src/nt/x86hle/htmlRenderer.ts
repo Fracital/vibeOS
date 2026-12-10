@@ -1528,6 +1528,23 @@ const RENDERER_CSS = `
 	box-shadow: inset -1px -1px 0 var(--w32-shadow);
 	pointer-events: none;
 }
+.w32-trackbar.w32-trackbar-vert {
+	flex-direction: column;
+	justify-content: center;
+	padding: 6px 0;
+}
+.w32-trackbar.w32-trackbar-vert .w32-trackbar-groove {
+	width: 4px;
+	height: 100%;
+}
+.w32-trackbar.w32-trackbar-vert .w32-trackbar-thumb {
+	left: 50%;
+	top: 0;
+	width: 18px;
+	height: 11px;
+	margin-left: -9px;
+	margin-top: -5px;
+}
 .w32-toolbar {
 	display: flex;
 	align-items: center;
@@ -3419,8 +3436,10 @@ export class Win32HtmlRenderer {
 		}
 
 		if (cls === 'msctls_trackbar32') {
+			const isVert = (snap.style & 0x0002) !== 0; // TBS_VERT
 			const tb = this.doc.createElement('div');
-			tb.className = 'w32-ctrl w32-trackbar';
+			tb.className = isVert ? 'w32-ctrl w32-trackbar w32-trackbar-vert' : 'w32-ctrl w32-trackbar';
+			tb.dataset.tbVert = isVert ? '1' : '0';
 			const groove = this.doc.createElement('div');
 			groove.className = 'w32-trackbar-groove';
 			const thumb = this.doc.createElement('div');
@@ -3428,14 +3447,23 @@ export class Win32HtmlRenderer {
 			groove.appendChild(thumb);
 			tb.appendChild(groove);
 
-			const updatePosFromClientX = (clientX: number, endTrack = false): number => {
+			const updatePosFromPointer = (clientX: number, clientY: number, endTrack = false): number => {
 				const rect = groove.getBoundingClientRect();
-				const ratio = rect.width > 0 ? Math.max(0, Math.min(1, (clientX - rect.left) / rect.width)) : 0;
+				const vert = tb.dataset.tbVert === '1';
+				const ratio = vert
+					? (rect.height > 0 ? Math.max(0, Math.min(1, (clientY - rect.top) / rect.height)) : 0)
+					: (rect.width > 0 ? Math.max(0, Math.min(1, (clientX - rect.left) / rect.width)) : 0);
 				const min = Number(tb.dataset.tbMin ?? '0');
 				const max = Number(tb.dataset.tbMax ?? '100');
 				const nextPos = Math.round(min + ratio * Math.max(0, max - min));
 				tb.dataset.tbPos = String(nextPos);
-				thumb.style.left = `${ratio * 100}%`;
+				if (vert) {
+					thumb.style.top = `${ratio * 100}%`;
+					thumb.style.left = '50%';
+				} else {
+					thumb.style.left = `${ratio * 100}%`;
+					thumb.style.top = '50%';
+				}
 				if (this.attachedKernel) {
 					void this.attachedKernel.win32.handleTrackbarScroll(snap.hwnd, nextPos, endTrack);
 				}
@@ -3445,9 +3473,9 @@ export class Win32HtmlRenderer {
 				if (ev.button !== 0) return;
 				ev.preventDefault();
 				ev.stopPropagation();
-				let lastPos = updatePosFromClientX(ev.clientX, false);
+				let lastPos = updatePosFromPointer(ev.clientX, ev.clientY, false);
 				const onMove = (mEv: PointerEvent) => {
-					lastPos = updatePosFromClientX(mEv.clientX, false);
+					lastPos = updatePosFromPointer(mEv.clientX, mEv.clientY, false);
 				};
 				const onUp = () => {
 					this.doc.removeEventListener('pointermove', onMove);
@@ -3790,6 +3818,9 @@ export class Win32HtmlRenderer {
 		}
 
 		if (cls === 'msctls_trackbar32') {
+			const isVert = (snap.style & 0x0002) !== 0; // TBS_VERT
+			el.classList.toggle('w32-trackbar-vert', isVert);
+			el.dataset.tbVert = isVert ? '1' : '0';
 			const tb = snap.trackbar ?? { min: 0, max: 100, pos: 0 };
 			el.dataset.tbMin = String(tb.min);
 			el.dataset.tbMax = String(tb.max);
@@ -3798,7 +3829,13 @@ export class Win32HtmlRenderer {
 			if (thumb) {
 				const span = Math.max(1, tb.max - tb.min);
 				const ratio = Math.max(0, Math.min(1, (tb.pos - tb.min) / span));
-				thumb.style.left = `${ratio * 100}%`;
+				if (isVert) {
+					thumb.style.top = `${ratio * 100}%`;
+					thumb.style.left = '50%';
+				} else {
+					thumb.style.left = `${ratio * 100}%`;
+					thumb.style.top = '50%';
+				}
 			}
 			return;
 		}

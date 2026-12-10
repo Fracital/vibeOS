@@ -11104,7 +11104,7 @@ export class Win32HleSubsystem {
 					return win.listView.rows.length;
 				case 0x1005: // LVM_GETITEMA
 				case 0x104b: { // LVM_GETITEMW
-					const wide = msg === 0x104b || isWide;
+					const wide = msg === 0x104b;
 					if (lParam === 0) return 0;
 					const mask = this.mem.readU32(lParam + 0);
 					const iItem = this.mem.readI32(lParam + 4);
@@ -11131,7 +11131,7 @@ export class Win32HleSubsystem {
 				}
 				case 0x102d: // LVM_GETITEMTEXTA
 				case 0x1073: { // LVM_GETITEMTEXTW
-					const wide = msg === 0x1073 || isWide;
+					const wide = msg === 0x1073;
 					const iItem = wParam | 0;
 					if (lParam === 0 || iItem < 0 || iItem >= win.listView.rows.length) return 0;
 					const iSubItem = this.mem.readI32(lParam + 8);
@@ -11145,7 +11145,7 @@ export class Win32HleSubsystem {
 				}
 				case 0x101b: // LVM_INSERTCOLUMNA
 				case 0x1061: { // LVM_INSERTCOLUMNW
-					const wide = msg === 0x1061 || isWide;
+					const wide = msg === 0x1061;
 					const idx = Math.max(0, Math.min(wParam | 0, win.listView.columns.length));
 					let width = 96;
 					let text = '';
@@ -11161,7 +11161,7 @@ export class Win32HleSubsystem {
 				}
 				case 0x1007: // LVM_INSERTITEMA
 				case 0x104d: { // LVM_INSERTITEMW
-					const wide = msg === 0x104d || isWide;
+					const wide = msg === 0x104d;
 					let idx = win.listView.rows.length;
 					let text = '';
 					let itemState = 0;
@@ -11191,7 +11191,7 @@ export class Win32HleSubsystem {
 				case 0x104c: // LVM_SETITEMW
 				case 0x102e: // LVM_SETITEMTEXTA
 				case 0x1074: { // LVM_SETITEMTEXTW
-					const wide = msg === 0x104c || msg === 0x1074 || isWide;
+					const wide = msg === 0x104c || msg === 0x1074;
 					const isTextOnly = msg === 0x102e || msg === 0x1074;
 					if (lParam !== 0) {
 						const mask = isTextOnly ? 0x01 : this.mem.readU32(lParam + 0);
@@ -11319,7 +11319,7 @@ export class Win32HleSubsystem {
 				case 0x1100: // TVM_INSERTITEMA
 				case 0x1132: { // TVM_INSERTITEMW
 					if (lParam === 0) return 0;
-					const wide = msg === 0x1132 || isWide;
+					const wide = msg === 0x1132;
 					const rawParent = this.mem.readU32(lParam + 0);
 					const parentHItem = isRoot(rawParent) ? 0 : rawParent;
 					const mask = this.mem.readU32(lParam + 8);
@@ -11412,7 +11412,7 @@ export class Win32HleSubsystem {
 				case 0x110c: // TVM_GETITEMA
 				case 0x113e: { // TVM_GETITEMW
 					if (lParam === 0) return 0;
-					const wide = msg === 0x113e || isWide;
+					const wide = msg === 0x113e;
 					const mask = this.mem.readU32(lParam + 0);
 					const hItem = this.mem.readU32(lParam + 4);
 					const node = tv.nodes.find((n) => n.hItem === hItem);
@@ -11441,7 +11441,7 @@ export class Win32HleSubsystem {
 				case 0x110d: // TVM_SETITEMA
 				case 0x113f: { // TVM_SETITEMW
 					if (lParam === 0) return 0;
-					const wide = msg === 0x113f || isWide;
+					const wide = msg === 0x113f;
 					const mask = this.mem.readU32(lParam + 0);
 					const hItem = this.mem.readU32(lParam + 4);
 					const node = tv.nodes.find((n) => n.hItem === hItem);

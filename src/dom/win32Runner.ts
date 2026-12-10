@@ -1737,8 +1737,6 @@ export function openSupermiumWin32App(
 						},
 					});
 
-					profiler.setPhase('pe-loading');
-					const tLoad0 = performance.now();
 					await hleKernel.loadBundle({
 						exeName: 'chrome.exe',
 						files,
@@ -1746,9 +1744,6 @@ export function openSupermiumWin32App(
 						cwd: SUPERMIUM_MOUNT_DIR,
 					});
 					if (disposed || !renderer) return;
-					profiler.recordPeLoadMs(performance.now() - tLoad0);
-					profiler.attach(hleKernel);
-					profiler.setPhase('crt-init');
 
 					detachRenderer = renderer.attachToKernel(hleKernel);
 					hostSync.attachKernel(hleKernel);
