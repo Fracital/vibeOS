@@ -5,11 +5,12 @@
 
 import type { Ne2000Nic } from './ne2000';
 
-export const DEFAULT_WISP_URL = 'wss://wisp.holyubofficial.net/';
+export const DEFAULT_WISP_URL = 'wss://holywisp.fracit.al/';
 
 export const GUEST_IP = 0x0A00020F; // 10.0.2.15
 export const GATEWAY_IP = 0x0A000202; // 10.0.2.2
 export const DNS_IP = 0x0A000203; // 10.0.2.3
+export const HTTP_PROXY_PORT = 8080; // 10.0.2.2:8080 HTTP/1.1 TLS-offloading proxy
 export const SUBNET_MASK = 0xFFFFFF00; // 255.255.255.0
 export const UPSTREAM_DNS_IP_STR = '1.1.1.1';
 export const GATEWAY_MAC = new Uint8Array([0x52, 0x55, 0x0A, 0x00, 0x02, 0x02]);
@@ -63,10 +64,36 @@ export interface WebSocketLike {
 	close(code?: number, reason?: string): void;
 }
 
+export interface ProxyHttpRequest {
+	method: string;
+	url: string;
+	headers: Record<string, string>;
+	body?: Uint8Array;
+}
+
+export interface ProxyHttpResponse {
+	status: number;
+	statusText: string;
+	headers: Record<string, string>;
+	body: Uint8Array;
+}
+
 export interface WispNetworkStackOptions {
 	wispUrl?: string;
 	webSocketFactory?: (url: string) => WebSocketLike;
+	httpFetcher?: (req: ProxyHttpRequest) => Promise<ProxyHttpResponse>;
 	now?: () => number;
+}
+
+interface HttpProxyState {
+	mode: 'reading' | 'fetching' | 'tunnel';
+	chunks: Uint8Array[];
+	bufferedBytes: number;
+	headerEnd: number;
+	contentLength: number;
+	method: string;
+	target: string;
+	headers: Record<string, string>;
 }
 
 interface TcpConn {
@@ -82,6 +109,7 @@ interface TcpConn {
 	state: 'SYN_RCVD' | 'ESTABLISHED' | 'FIN_WAIT' | 'CLOSED';
 	wispCredit: number;
 	wispPending: Uint8Array[];
+	proxy?: HttpProxyState;
 }
 
 interface UdpFlow {
@@ -234,11 +262,120 @@ function extractDnsMinTtl(buf: Uint8Array, off: number, len: number): number {
 	return found ? Math.max(1, Math.min(MAX_DNS_TTL_SEC, minTtl)) : 0;
 }
 
+const MAX_PROXY_REQUEST_BYTES = 2 * 1024 * 1024;
+const HOP_BY_HOP_HEADERS = new Set([
+	'connection',
+	'keep-alive',
+	'proxy-authenticate',
+	'proxy-authorization',
+	'te',
+	'trailer',
+	'transfer-encoding',
+	'upgrade',
+	'content-encoding',
+	'content-length',
+	'strict-transport-security',
+	'content-security-policy',
+	'content-security-policy-report-only',
+]);
+
+const textEncoder = new TextEncoder();
+const textDecoder = new TextDecoder('latin1');
+
+function concatChunks(chunks: Uint8Array[], totalLen: number): Uint8Array {
+	if (chunks.length === 1 && chunks[0].length === totalLen) return chunks[0];
+	const out = new Uint8Array(totalLen);
+	let off = 0;
+	for (const c of chunks) {
+		out.set(c, off);
+		off += c.length;
+	}
+	return out;
+}
+
+function findHeaderEnd(buf: Uint8Array): number {
+	for (let i = 0; i + 3 < buf.length; i++) {
+		if (buf[i] === 13 && buf[i + 1] === 10 && buf[i + 2] === 13 && buf[i + 3] === 10) {
+			return i + 4;
+		}
+	}
+	return -1;
+}
+
+function defaultProxyHttpFetcher(req: ProxyHttpRequest): Promise<ProxyHttpResponse> {
+	const doFetch = async (url: string): Promise<ProxyHttpResponse> => {
+		const g = globalThis as unknown as {
+			libcurl?: { ready?: boolean; fetch?: (input: string, init?: RequestInit) => Promise<Response> };
+		};
+		const fetchImpl =
+			g.libcurl && g.libcurl.ready && typeof g.libcurl.fetch === 'function'
+				? g.libcurl.fetch.bind(g.libcurl)
+				: globalThis.fetch.bind(globalThis);
+		const headers: Record<string, string> = {};
+		for (const [k, v] of Object.entries(req.headers)) {
+			const lower = k.toLowerCase();
+			if (
+				lower === 'host' ||
+				lower === 'proxy-connection' ||
+				lower === 'connection' ||
+				lower === 'accept-encoding' ||
+				lower === 'content-length'
+			) {
+				continue;
+			}
+			headers[k] = v;
+		}
+		const init: RequestInit = {
+			method: req.method,
+			headers,
+			redirect: 'follow',
+		};
+		if (req.body && req.body.length > 0 && req.method !== 'GET' && req.method !== 'HEAD') {
+			init.body = req.body.slice();
+		}
+		const resp = await fetchImpl(url, init);
+		const respHeaders: Record<string, string> = {};
+		resp.headers.forEach((value, key) => {
+			respHeaders[key.toLowerCase()] = value;
+		});
+		const body = req.method === 'HEAD' ? new Uint8Array(0) : new Uint8Array(await resp.arrayBuffer());
+		return {
+			status: resp.status,
+			statusText: resp.statusText || 'OK',
+			headers: respHeaders,
+			body,
+		};
+	};
+
+	return doFetch(req.url);
+}
+
+function buildProxyLandingHtml(wispUrl: string): string {
+	return [
+		'<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 3.2 Final//EN">',
+		'<html><head><title>vibeDOS Wisp HTTP/HTTPS Gateway</title></head>',
+		'<body bgcolor="#ffffff" text="#111111" link="#0000cc" vlink="#551a8b">',
+		'<h1>vibeDOS Wisp HTTP/1.1 TLS-Offloading Proxy</h1>',
+		'<p>Gateway active at <b>10.0.2.2:8080</b> over Wisp relay <code>' + wispUrl + '</code>.</p>',
+		'<p>Configure your retro browser HTTP proxy to <b>10.0.2.2</b> port <b>8080</b>. Plain <code>http://</code> requests are automatically upgraded to modern TLS 1.3 HTTPS over Wisp and returned as clean HTTP/1.1 HTML.</p>',
+		'<h2>Quick Test Links</h2>',
+		'<ul>',
+		'<li><a href="http://example.com/">Example Domain (HTTPS via proxy)</a></li>',
+		'<li><a href="http://frogfind.com/">FrogFind Retro Search</a></li>',
+		'<li><a href="http://68k.news/">68k.news Headlines</a></li>',
+		'<li><a href="http://theoldnet.com/">The Old Net</a></li>',
+		'</ul>',
+		'<p>Mount the vibeOS Networking &amp; Browser Tools Disk (<b>D:</b>) and open <code>D:\\BROWSERS.HTM</code> for browser downloads and DOS/Win3.1 configs.</p>',
+		'</body></html>',
+	].join('\r\n');
+}
+
 export class WispNetworkStack {
 	readonly nic: Ne2000Nic;
 	readonly wispUrl: string;
 
 	private readonly wsFactory: (url: string) => WebSocketLike;
+	private readonly httpFetcher: (req: ProxyHttpRequest) => Promise<ProxyHttpResponse>;
 	private readonly now: () => number;
 
 	// Single preallocated scratch buffers (zero per-packet heap allocations)
@@ -268,6 +405,7 @@ export class WispNetworkStack {
 		this.wsFactory =
 			options?.webSocketFactory ??
 			((url: string) => new WebSocket(url) as unknown as WebSocketLike);
+		this.httpFetcher = options?.httpFetcher ?? defaultProxyHttpFetcher;
 		this.guestMac.set(nic.mac);
 		nic.onTxFrame = (frame) => this.handleGuestFrame(frame);
 	}
@@ -985,9 +1123,11 @@ export class WispNetworkStack {
 			const existing = this.tcpByKey.get(key);
 			if (existing) {
 				this.tcpByKey.delete(key);
-				this.streamsById.delete(existing.streamId);
+				const hadWisp = this.streamsById.delete(existing.streamId);
 				existing.state = 'CLOSED';
-				this.sendWispClose(existing.streamId);
+				if (hadWisp) {
+					this.sendWispClose(existing.streamId);
+				}
 			}
 			return;
 		}
@@ -1001,6 +1141,7 @@ export class WispNetworkStack {
 			}
 			const streamId = this.nextStreamId++;
 			const initHostSeq = (0x10000000 + streamId * 0x10000) >>> 0;
+			const isLocalProxy = dstIp === GATEWAY_IP && dstPort === HTTP_PROXY_PORT;
 			const conn: TcpConn = {
 				kind: 'tcp',
 				key,
@@ -1014,11 +1155,26 @@ export class WispNetworkStack {
 				state: 'SYN_RCVD',
 				wispCredit: this.initialBufferSize,
 				wispPending: [],
+				...(isLocalProxy
+					? {
+							proxy: {
+								mode: 'reading',
+								chunks: [],
+								bufferedBytes: 0,
+								headerEnd: -1,
+								contentLength: 0,
+								method: '',
+								target: '',
+								headers: {},
+							},
+						}
+					: {}),
 			};
 			this.tcpByKey.set(key, conn);
-			this.streamsById.set(streamId, conn);
-
-			this.sendWispConnect(streamId, WISP_STREAM_TCP, dstPort, formatIpv4(dstIp));
+			if (!isLocalProxy) {
+				this.streamsById.set(streamId, conn);
+				this.sendWispConnect(streamId, WISP_STREAM_TCP, dstPort, formatIpv4(dstIp));
+			}
 			this.sendTcpSegment(
 				dstIp,
 				dstPort,
@@ -1069,7 +1225,11 @@ export class WispNetworkStack {
 			const seqDiff = (seq - conn.guestSeq) | 0;
 			if (seqDiff === 0) {
 				conn.guestSeq = (conn.guestSeq + payloadLen) >>> 0;
-				this.sendWispData(conn, frame, payloadOff, payloadLen);
+				if (conn.proxy && conn.proxy.mode !== 'tunnel') {
+					this.handleHttpProxyPayload(conn, frame, payloadOff, payloadLen);
+				} else {
+					this.sendWispData(conn, frame, payloadOff, payloadLen);
+				}
 				needAck = true;
 			} else if (seqDiff < 0) {
 				// Retransmitted or partially overlapping segment
@@ -1077,7 +1237,11 @@ export class WispNetworkStack {
 				if (overlap < payloadLen) {
 					const freshLen = payloadLen - overlap;
 					conn.guestSeq = (conn.guestSeq + freshLen) >>> 0;
-					this.sendWispData(conn, frame, payloadOff + overlap, freshLen);
+					if (conn.proxy && conn.proxy.mode !== 'tunnel') {
+						this.handleHttpProxyPayload(conn, frame, payloadOff + overlap, freshLen);
+					} else {
+						this.sendWispData(conn, frame, payloadOff + overlap, freshLen);
+					}
 				}
 				needAck = true;
 			} else {
@@ -1105,12 +1269,14 @@ export class WispNetworkStack {
 			conn.hostSeq = (conn.hostSeq + 1) >>> 0;
 			conn.state = 'CLOSED';
 			this.tcpByKey.delete(key);
-			this.streamsById.delete(conn.streamId);
-			this.sendWispClose(conn.streamId);
+			const hadWisp = this.streamsById.delete(conn.streamId);
+			if (hadWisp) {
+				this.sendWispClose(conn.streamId);
+			}
 			return;
 		}
 
-		if (needAck) {
+		if (needAck && conn.state !== 'CLOSED') {
 			this.sendTcpSegment(
 				conn.remoteIp,
 				conn.remotePort,
@@ -1126,6 +1292,208 @@ export class WispNetworkStack {
 				false
 			);
 		}
+	}
+
+	private handleHttpProxyPayload(conn: TcpConn, frame: Uint8Array, payloadOff: number, payloadLen: number): void {
+		const proxy = conn.proxy;
+		if (!proxy || proxy.mode !== 'reading') return;
+		if (proxy.bufferedBytes + payloadLen > MAX_PROXY_REQUEST_BYTES) {
+			this.sendHttpProxyError(conn, 413, 'Payload Too Large', 'Request exceeded 2 MiB proxy limit.');
+			return;
+		}
+		proxy.chunks.push(frame.slice(payloadOff, payloadOff + payloadLen));
+		proxy.bufferedBytes += payloadLen;
+
+		const combined = concatChunks(proxy.chunks, proxy.bufferedBytes);
+		if (proxy.headerEnd < 0) {
+			const end = findHeaderEnd(combined);
+			if (end < 0) return;
+			proxy.headerEnd = end;
+			const headerText = textDecoder.decode(combined.subarray(0, end - 4));
+			const lines = headerText.split('\r\n');
+			const reqLine = (lines[0] ?? '').trim();
+			const match = /^([A-Z]+)\s+(\S+)\s+HTTP\/1\.[01]$/i.exec(reqLine);
+			if (!match) {
+				this.sendHttpProxyError(conn, 400, 'Bad Request', 'Malformed HTTP proxy request line.');
+				return;
+			}
+			proxy.method = match[1].toUpperCase();
+			proxy.target = match[2];
+			proxy.headers = {};
+			for (let i = 1; i < lines.length; i++) {
+				const colon = lines[i].indexOf(':');
+				if (colon > 0) {
+					const name = lines[i].slice(0, colon).trim().toLowerCase();
+					const val = lines[i].slice(colon + 1).trim();
+					proxy.headers[name] = val;
+				}
+			}
+			const clRaw = proxy.headers['content-length'];
+			proxy.contentLength = clRaw ? Math.max(0, Number.parseInt(clRaw, 10) || 0) : 0;
+		}
+
+		// Handle CONNECT host:port tunnel immediately once headers are received.
+		if (proxy.method === 'CONNECT') {
+			const hp = proxy.target.trim();
+			const lastColon = hp.lastIndexOf(':');
+			const host = lastColon > 0 ? hp.slice(0, lastColon) : hp;
+			const port = lastColon > 0 ? Number.parseInt(hp.slice(lastColon + 1), 10) || 443 : 443;
+			if (!host) {
+				this.sendHttpProxyError(conn, 400, 'Bad Request', 'Missing target host for CONNECT.');
+				return;
+			}
+			proxy.mode = 'tunnel';
+			proxy.chunks.length = 0;
+			proxy.bufferedBytes = 0;
+			this.streamsById.set(conn.streamId, conn);
+			this.sendWispConnect(conn.streamId, WISP_STREAM_TCP, port, host);
+			const established = textEncoder.encode(
+				'HTTP/1.1 200 Connection Established\r\nProxy-Agent: vibeDOS-WispProxy/1.0\r\n\r\n'
+			);
+			this.deliverTcpPayloadFromWisp(conn, established, 0, established.length);
+			if (combined.length > proxy.headerEnd) {
+				this.sendWispData(conn, combined, proxy.headerEnd, combined.length - proxy.headerEnd);
+			}
+			return;
+		}
+
+		const bodyAvailable = combined.length - proxy.headerEnd;
+		if (bodyAvailable < proxy.contentLength) {
+			return;
+		}
+
+		proxy.mode = 'fetching';
+		const body =
+			proxy.contentLength > 0
+				? combined.slice(proxy.headerEnd, proxy.headerEnd + proxy.contentLength)
+				: undefined;
+		proxy.chunks.length = 0;
+		proxy.bufferedBytes = 0;
+
+		let resolvedUrl = proxy.target;
+		if (!/^https?:\/\//i.test(resolvedUrl)) {
+			const host = proxy.headers['host'] || '10.0.2.2:8080';
+			const path = resolvedUrl.startsWith('/') ? resolvedUrl : '/' + resolvedUrl;
+			resolvedUrl = `http://${host}${path}`;
+		}
+
+		// Built-in local status / launchpad page at http://10.0.2.2:8080/ or http://vibeos.local/
+		try {
+			const parsed = new URL(resolvedUrl);
+			const h = parsed.hostname.toLowerCase();
+			if (h === '10.0.2.2' || h === 'vibeos.local' || h === 'proxy.vibeos' || h === 'proxy') {
+				const htmlBytes = textEncoder.encode(buildProxyLandingHtml(this.wispUrl));
+				this.sendHttpProxyResponse(conn, {
+					status: 200,
+					statusText: 'OK',
+					headers: { 'content-type': 'text/html; charset=iso-8859-1' },
+					body: htmlBytes,
+				});
+				return;
+			}
+		} catch {
+			this.sendHttpProxyError(conn, 400, 'Bad Request', 'Invalid target URL.');
+			return;
+		}
+
+		const fetchWithTlsUpgrade = async (): Promise<ProxyHttpResponse> => {
+			if (/^http:\/\//i.test(resolvedUrl)) {
+				const upgradedUrl = 'https://' + resolvedUrl.slice(7);
+				try {
+					return await this.httpFetcher({
+						method: proxy.method,
+						url: upgradedUrl,
+						headers: proxy.headers,
+						body,
+					});
+				} catch {
+					return await this.httpFetcher({
+						method: proxy.method,
+						url: resolvedUrl,
+						headers: proxy.headers,
+						body,
+					});
+				}
+			}
+			return await this.httpFetcher({
+				method: proxy.method,
+				url: resolvedUrl,
+				headers: proxy.headers,
+				body,
+			});
+		};
+
+		void fetchWithTlsUpgrade()
+			.then((resp) => {
+				if (this.closed || conn.state === 'CLOSED') return;
+				this.sendHttpProxyResponse(conn, resp);
+			})
+			.catch((err) => {
+				if (this.closed || conn.state === 'CLOSED') return;
+				const msg = err instanceof Error ? err.message : String(err);
+				this.sendHttpProxyError(conn, 502, 'Bad Gateway', `Wisp TLS proxy fetch failed: ${msg}`);
+			});
+	}
+
+	private sendHttpProxyResponse(conn: TcpConn, resp: ProxyHttpResponse): void {
+		if (conn.state === 'CLOSED') return;
+		const status = resp.status || 200;
+		const statusText = resp.statusText || 'OK';
+		const lines: string[] = [`HTTP/1.1 ${status} ${statusText}`];
+		let hasContentType = false;
+		for (const [rawKey, rawVal] of Object.entries(resp.headers)) {
+			const key = rawKey.toLowerCase();
+			if (HOP_BY_HOP_HEADERS.has(key)) continue;
+			if (key === 'content-type') hasContentType = true;
+			let val = rawVal;
+			// Rewrite https:// redirects to http:// so 16-bit browsers follow them through 10.0.2.2:8080.
+			if (key === 'location' && /^https:\/\//i.test(val)) {
+				val = 'http://' + val.slice(8);
+			}
+			lines.push(`${rawKey}: ${val}`);
+		}
+		if (!hasContentType) {
+			lines.push('Content-Type: application/octet-stream');
+		}
+		lines.push(`Content-Length: ${resp.body.length}`);
+		lines.push('Connection: close');
+		lines.push('X-VibeDOS-Proxy: Wisp-TLS-Offload');
+		lines.push('', '');
+
+		const headerBytes = textEncoder.encode(lines.join('\r\n'));
+		const full = new Uint8Array(headerBytes.length + resp.body.length);
+		full.set(headerBytes, 0);
+		if (resp.body.length > 0) {
+			full.set(resp.body, headerBytes.length);
+		}
+		this.deliverTcpPayloadFromWisp(conn, full, 0, full.length);
+		this.sendTcpSegment(
+			conn.remoteIp,
+			conn.remotePort,
+			conn.guestIp,
+			conn.guestPort,
+			conn.hostSeq,
+			conn.guestSeq,
+			TCP_FLAG_FIN | TCP_FLAG_ACK,
+			null,
+			0,
+			0,
+			false,
+			false
+		);
+		conn.hostSeq = (conn.hostSeq + 1) >>> 0;
+		conn.state = 'CLOSED';
+		this.tcpByKey.delete(conn.key);
+	}
+
+	private sendHttpProxyError(conn: TcpConn, status: number, statusText: string, detail: string): void {
+		const html = `<html><head><title>${status} ${statusText}</title></head><body><h1>${status} ${statusText}</h1><p>${detail}</p></body></html>`;
+		this.sendHttpProxyResponse(conn, {
+			status,
+			statusText,
+			headers: { 'content-type': 'text/html; charset=iso-8859-1' },
+			body: textEncoder.encode(html),
+		});
 	}
 
 	private sendTcpSegment(

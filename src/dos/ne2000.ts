@@ -308,16 +308,19 @@ export class Ne2000Nic implements IoPortHandler {
 		}
 	}
 
-	private advanceRemoteDma(bytes: number): void {
+	private wrapRemoteAddr(addr: number): number {
 		const pstartAddr = this.pstart << 8;
 		const pstopAddr = this.pstop << 8;
 		const canWrap = this.pstart >= 0x40 && this.pstop <= 0x80 && this.pstop > this.pstart;
-
-		let nextAddr = (this.rsar + bytes) & 0xFFFF;
-		if (canWrap && this.rsar >= pstartAddr && this.rsar < pstopAddr && nextAddr >= pstopAddr) {
-			nextAddr = pstartAddr + (nextAddr - pstopAddr);
+		let next = addr & 0xFFFF;
+		if (canWrap && this.rsar >= pstartAddr && this.rsar < pstopAddr && next >= pstopAddr) {
+			next = pstartAddr + (next - pstopAddr);
 		}
-		this.rsar = nextAddr & 0xFFFF;
+		return next & 0xFFFF;
+	}
+
+	private advanceRemoteDma(bytes: number): void {
+		this.rsar = this.wrapRemoteAddr(this.rsar + bytes);
 
 		if (this.rbcr > 0) {
 			this.rbcr = this.rbcr > bytes ? this.rbcr - bytes : 0;
@@ -336,7 +339,7 @@ export class Ne2000Nic implements IoPortHandler {
 
 	private readData16(): number {
 		const lo = this.readNicMem8(this.rsar);
-		const hi = this.readNicMem8((this.rsar + 1) & 0xFFFF);
+		const hi = this.readNicMem8(this.wrapRemoteAddr(this.rsar + 1));
 		this.advanceRemoteDma(2);
 		return lo | (hi << 8);
 	}
@@ -348,7 +351,7 @@ export class Ne2000Nic implements IoPortHandler {
 
 	private writeData16(val: number): void {
 		this.writeNicMem8(this.rsar, val & 0xFF);
-		this.writeNicMem8((this.rsar + 1) & 0xFFFF, (val >>> 8) & 0xFF);
+		this.writeNicMem8(this.wrapRemoteAddr(this.rsar + 1), (val >>> 8) & 0xFF);
 		this.advanceRemoteDma(2);
 	}
 
@@ -366,7 +369,11 @@ export class Ne2000Nic implements IoPortHandler {
 			this.tsr = TSR_PTX;
 			this.isr |= NE2000_ISR_PTX;
 			this.cr &= ~CR_TXP;
-			if (this.onTxFrame) {
+			if ((this.tcr & 0x06) !== 0) {
+				// DP8390 loopback mode (used by DOS/Win3.1 NE2000 driver self-tests):
+				// loop back into the RX ring instead of transmitting onto Wisp.
+				this.receiveFrame(frame, false);
+			} else if (this.onTxFrame) {
 				this.onTxFrame(frame);
 			}
 			this.updateIrq();
@@ -387,7 +394,8 @@ export class Ne2000Nic implements IoPortHandler {
 			return this.readData8();
 		}
 		if (off >= 0x18 && off <= 0x1F) {
-			// Reset port: read triggers soft reset and sets ISR.RST
+			// Reset port: read triggers soft reset, stops DP8390, and sets ISR.RST.
+			this.cr = CR_STP | CR_RD_ABORT;
 			this.isr |= NE2000_ISR_RST;
 			return 0x00;
 		}

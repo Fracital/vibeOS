@@ -67,6 +67,7 @@ const OS_PRESETS = {
 		label: 'Windows 1.01',
 		kind: 'local',
 		localPath: 'scripts/v86/images/windows101.img',
+		extraHdaLocalPath: 'public/vibedos-disks/win101-extras.img',
 		drive: 0x00,
 		memoryMb: 16,
 		maxInsns: 25_000_000,
@@ -74,6 +75,98 @@ const OS_PRESETS = {
 		minWidth: 640,
 		minHeight: 200,
 		minNonBlackRatio: 0.05,
+		stableFramesNeeded: 8,
+		keyEvents: [],
+	},
+	win203: {
+		label: 'Windows 2.03',
+		kind: 'remote',
+		url: 'https://i.copy.sh/windows2.img',
+		totalSize: 4_177_920,
+		chunkSize: 262_144,
+		useParts: false,
+		partfileFormat: 'range',
+		drive: 0x80,
+		memoryMb: 16,
+		maxInsns: 40_000_000,
+		minInsns: 8_000_000,
+		minWidth: 640,
+		minHeight: 480,
+		minNonBlackRatio: 0.3,
+		stableFramesNeeded: 10,
+		keyEvents: [],
+	},
+	win30: {
+		label: 'Windows 3.0',
+		kind: 'remote',
+		url: 'https://i.copy.sh/windows30.img',
+		totalSize: 25_165_824,
+		chunkSize: 262_144,
+		useParts: false,
+		partfileFormat: 'range',
+		drive: 0x80,
+		memoryMb: 32,
+		maxInsns: 80_000_000,
+		minInsns: 12_000_000,
+		minWidth: 640,
+		minHeight: 480,
+		minNonBlackRatio: 0.3,
+		stableFramesNeeded: 10,
+		keyEvents: [],
+	},
+	msdos622: {
+		label: 'MS-DOS 6.22',
+		kind: 'remote',
+		url: 'https://i.copy.sh/msdos.img',
+		totalSize: 8_388_608,
+		chunkSize: 262_144,
+		useParts: false,
+		partfileFormat: 'range',
+		drive: 0x80,
+		memoryMb: 16,
+		maxInsns: 25_000_000,
+		minInsns: 6_000_000,
+		minWidth: 320,
+		minHeight: 200,
+		minNonBlackRatio: 0.004,
+		allowTextMode: true,
+		stableFramesNeeded: 8,
+		keyEvents: [],
+	},
+	freegem: {
+		label: 'FreeDOS 1.1 + FreeGEM',
+		kind: 'remote',
+		url: 'https://i.copy.sh/freegem/.bin',
+		totalSize: 209_715_200,
+		chunkSize: 262_144,
+		useParts: true,
+		partfileFormat: 'range',
+		drive: 0x80,
+		memoryMb: 32,
+		maxInsns: 120_000_000,
+		minInsns: 65_000_000,
+		minWidth: 640,
+		minHeight: 480,
+		minNonBlackRatio: 0.5,
+		stableFramesNeeded: 10,
+		keyEvents: [],
+	},
+	drdos: {
+		label: 'DR DOS 9.0',
+		kind: 'remote',
+		url: 'https://i.copy.sh/drdos9_boot16_en.img',
+		totalSize: 125_829_120,
+		chunkSize: 262_144,
+		useParts: false,
+		partfileFormat: 'range',
+		drive: 0x80,
+		memoryMb: 32,
+		maxInsns: 30_000_000,
+		minInsns: 8_000_000,
+		minWidth: 320,
+		minHeight: 200,
+		minNonBlackRatio: 0.01,
+		allowTextMode: true,
 		stableFramesNeeded: 8,
 		keyEvents: [],
 	},
@@ -532,6 +625,13 @@ function generateOsSnapshot(osKey, opts) {
 
 	const disk = createDiskSource(osKey, preset, opts.cacheDir);
 	const vm = new VibeDosMachine({ memoryMb: preset.memoryMb, cpuCount: 2 });
+	if (preset.extraHdaLocalPath && preset.drive < 0x80) {
+		const extraPath = resolve(REPO_ROOT, preset.extraHdaLocalPath);
+		if (!existsSync(extraPath)) {
+			throw new Error(`Missing extra HDA disk image: ${extraPath}`);
+		}
+		vm.attachHda(new Uint8Array(readFileSync(extraPath)), false);
+	}
 	const booted = vm.bootDiskImage(disk, preset.drive);
 	if (!booted) {
 		throw new Error(`Failed to boot ${osKey} disk image`);
@@ -650,6 +750,10 @@ function generateOsSnapshot(osKey, opts) {
 			vm2.attachHda(disk2, false);
 		} else {
 			vm2.bios.attachBlockDevice(preset.drive, disk2, false);
+			if (preset.extraHdaLocalPath) {
+				const extraPath = resolve(REPO_ROOT, preset.extraHdaLocalPath);
+				vm2.attachHda(new Uint8Array(readFileSync(extraPath)), false);
+			}
 		}
 		const loadedBr = readFileSync(outPath);
 		const decompressed = new Uint8Array(zlib.brotliDecompressSync(loadedBr));

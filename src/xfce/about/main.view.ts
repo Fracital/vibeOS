@@ -75,17 +75,25 @@ const xfce4AboutCss = `
 .xfce4-about-license-dialog .dialog-action-area button {
 	min-height: 28px;
 	min-width: 78px;
-	padding: 4px 12px;
+	padding: 4px 10px;
 	box-sizing: border-box;
 	display: inline-flex;
 	align-items: center;
 	justify-content: center;
-	gap: 6px;
+	gap: 4px;
+	--vgtk-button-image-spacing: 4px;
+}
+.xfce4-about-license-dialog .dialog-action-area button > .g-box {
+	gap: 4px !important;
+	align-items: center;
+	justify-content: center;
 }
 .xfce4-about-license-dialog .dialog-action-area button img {
 	width: 16px !important;
 	height: 16px !important;
 	flex: 0 0 16px;
+	margin: 0 !important;
+	padding: 0 !important;
 }
 .xfce4-about .xfce4-about-system:not([hidden]):not([data-vgtk-inactive]) {
 	display: flex !important;
@@ -149,18 +157,26 @@ const xfce4AboutCss = `
 .xfce4-about .xfce4-about-actions button {
 	min-height: 28px;
 	min-width: 78px;
-	padding: 4px 12px;
+	padding: 4px 10px;
 	flex: 0 0 auto;
 	box-sizing: border-box;
 	display: inline-flex;
 	align-items: center;
 	justify-content: center;
-	gap: 6px;
+	gap: 4px;
+	--vgtk-button-image-spacing: 4px;
+}
+.xfce4-about .xfce4-about-actions button > .g-box {
+	gap: 4px !important;
+	align-items: center;
+	justify-content: center;
 }
 .xfce4-about .xfce4-about-actions button img {
 	width: 16px !important;
 	height: 16px !important;
 	flex: 0 0 16px;
+	margin: 0 !important;
+	padding: 0 !important;
 }
 `;
 
@@ -580,7 +596,7 @@ export function createView(context: ViewContext): ViewProgram {
 	] as const) {
 		const button = new GtkButton({ visible: true });
 		if (iconName) {
-			const box = new GtkBox({ orientation: 'horizontal', spacing: 6, visible: true, halign: 'center', valign: 'center' });
+			const box = new GtkBox({ orientation: 'horizontal', spacing: 4, visible: true, halign: 'center', valign: 'center' });
 			box.packStart(icon(iconName, 16), false, false);
 			box.packStart(new GtkLabel({ label: title, visible: true }), false, false);
 			button.add(box);

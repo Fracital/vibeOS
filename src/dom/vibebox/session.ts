@@ -1,5 +1,5 @@
 // Shared multi-engine VM session interface for vibeBox (v86, unkernel SMP Linux, DosWasmX DOSBox-X, vibeDOS).
-import type { VmConfig } from './model';
+import type { VmConfig, VmStorageSlot } from './model';
 import type { NetworkTelemetry } from './network';
 
 export type VmEngine = 'v86' | 'unkernel' | 'doswasmx' | 'vibedos';
@@ -64,6 +64,7 @@ export interface VmSession {
 	isPointerLocked?(): boolean;
 	setAudioMuted(muted: boolean): void;
 	setCableConnected(connected: boolean): void;
+	attachSecondaryDisk?(slot: VmStorageSlot | null): Promise<void>;
 	setFocused(focused: boolean): void;
 	setVisible(visible: boolean): void;
 	setScale(mode: 'fit' | 'fixed', scale?: number): void;

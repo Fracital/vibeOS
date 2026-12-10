@@ -4,7 +4,11 @@ import { stompFetch } from './browser';
 import { getKernel } from './kernel';
 import { NtKernel } from '../nt/ntoskrnl';
 import { X86HleKernel, type X86HleRunResult, type X86HleStepLoopHandle } from '../nt/x86hle/runner';
-import { Win32HtmlRenderer } from '../nt/x86hle/htmlRenderer';
+import {
+	Win32HtmlRenderer,
+	type Win32HtmlTheme,
+	type Win32SecondaryWindowHost,
+} from '../nt/x86hle/htmlRenderer';
 import { openWin32HtmlHelp } from '../nt/x86hle/htmlHelpViewer';
 import {
 	isCleanWin32Title,
@@ -13,6 +17,7 @@ import {
 	WS_THICKFRAME,
 	type Win32FileDialogRequest,
 	type Win32MessageBoxEvent,
+	type Win32WindowSnapshot,
 	type Win32WindowTreeSnapshot,
 } from '../nt/x86hle/win32Hle';
 import { createFetchWinNetTransport } from '../nt/x86hle/winNet';
@@ -267,6 +272,92 @@ function openWin32MessageBox(
 	return dlgWin;
 }
 
+function measureDesktopFrameChrome(targetWin: DesktopWindow): { frameW: number; frameH: number } {
+	const outerW = targetWin.element.offsetWidth;
+	const outerH = targetWin.element.offsetHeight;
+	const innerW = targetWin.content.clientWidth;
+	const innerH = targetWin.content.clientHeight;
+	const frameW = outerW > innerW && innerW > 0 ? outerW - innerW : 6;
+	const frameH = outerH > innerH && innerH > 0 ? outerH - innerH : 33;
+	return { frameW, frameH };
+}
+
+function createSecondaryDesktopWindowHost(
+	api: DesktopAPI,
+	parentWin: DesktopWindow,
+	spec: { id: string; icon?: string },
+	theme: Win32HtmlTheme,
+	snap: Win32WindowSnapshot,
+	onUserClose: () => void,
+): Win32SecondaryWindowHost {
+	const initClientW = Math.max(120, Math.round(snap.clientRect.right - snap.clientRect.left));
+	const initClientH = Math.max(60, Math.round(snap.clientRect.bottom - snap.clientRect.top));
+	const initMenuBarH = snap.menu && snap.menu.items.length > 0 ? 19 : 0;
+	const isResizable = (snap.style & WS_THICKFRAME) !== 0;
+	const initTitle = isCleanWin32Title(snap.text)
+		? snap.text.trim()
+		: (snap.text.trim() || 'Dialog');
+
+	const hostContainer = document.createElement('div');
+	hostContainer.className = `w32-desktop w32-theme-${theme} w32-embedded`;
+	hostContainer.style.position = 'relative';
+	hostContainer.style.width = '100%';
+	hostContainer.style.height = '100%';
+	hostContainer.style.overflow = 'hidden';
+
+	let closingFromGuest = false;
+	let closed = false;
+
+	const dlgWin = api.openWindow({
+		title: initTitle,
+		appId: `${spec.id}-dialog`,
+		icon: iconUrl(spec.icon ?? 'categories/16/applications-system.png'),
+		width: initClientW + 6,
+		height: initClientH + initMenuBarH + 33,
+		minWidth: Math.min(initClientW, 160),
+		minHeight: Math.min(initClientH + initMenuBarH, 80),
+		position: 'center',
+		resizable: isResizable,
+		render: (win: DesktopWindow) => {
+			win.content.replaceChildren(hostContainer);
+			return () => {
+				closed = true;
+				if (!closingFromGuest) {
+					onUserClose();
+				}
+			};
+		},
+	});
+	dlgWin.setTransientFor(parentWin);
+
+	return {
+		container: hostContainer,
+		setTitle(title: string): void {
+			if (!closed && title.trim().length > 0) {
+				dlgWin.setTitle(title.trim());
+			}
+		},
+		setClientSize(width: number, height: number, menuBarHeight: number, initial: boolean): void {
+			if (closed) return;
+			const { frameW, frameH } = measureDesktopFrameChrome(dlgWin);
+			const targetW = Math.max(120, Math.round(width)) + frameW;
+			const targetH = Math.max(60, Math.round(height) + Math.max(0, Math.round(menuBarHeight))) + frameH;
+			dlgWin.setSize(targetW, targetH, { initial });
+		},
+		focus(): void {
+			if (!closed) {
+				dlgWin.focus();
+			}
+		},
+		close(): void {
+			if (closed) return;
+			closingFromGuest = true;
+			closed = true;
+			dlgWin.close();
+		},
+	};
+}
+
 function isAbortError(err: unknown): boolean {
 	return err instanceof DOMException && err.name === 'AbortError';
 }
@@ -494,6 +585,10 @@ export function openEmulatedWin2kApp(
 					if (!disposed && isCleanWin32Title(title)) {
 						win.setTitle(title.trim());
 					}
+				},
+				createSecondaryWindowHost: (snap, onUserClose) => {
+					if (disposed) return null;
+					return createSecondaryDesktopWindowHost(api, win, spec, 'win2k', snap, onUserClose);
 				},
 			});
 			stage.addEventListener('pointerdown', (ev) => {
@@ -787,6 +882,10 @@ export function openBundledWin32App(
 					if (!disposed && isCleanWin32Title(title)) {
 						win.setTitle(title.trim());
 					}
+				},
+				createSecondaryWindowHost: (snap, onUserClose) => {
+					if (disposed) return null;
+					return createSecondaryDesktopWindowHost(api, win, spec, 'win2k', snap, onUserClose);
 				},
 			});
 			stage.addEventListener('pointerdown', (ev) => {

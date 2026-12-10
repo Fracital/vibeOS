@@ -216,6 +216,8 @@ export function saveVibeDosSnapshot(machine: VibeDosMachine): Uint8Array {
 		},
 		serialMouse: machine.serialMouse.exportState(),
 		inPortMouse: machine.inPortMouse.exportState(),
+		vmmouse: machine.vmmouse.exportState(),
+		usbTablet: machine.usbTablet.exportState(),
 	};
 
 	const encoder = new TextEncoder();
@@ -478,6 +480,18 @@ export function restoreVibeDosSnapshot(machine: VibeDosMachine, buf: Uint8Array)
 
 	if (meta.inPortMouse) {
 		machine.inPortMouse.importState(meta.inPortMouse);
+	}
+
+	if (meta.vmmouse) {
+		machine.vmmouse.importState(meta.vmmouse);
+	} else {
+		machine.vmmouse.reset();
+	}
+
+	if (meta.usbTablet) {
+		machine.usbTablet.importState(meta.usbTablet, machine.memory);
+	} else {
+		machine.usbTablet.reset();
 	}
 
 	if (meta.bios) {

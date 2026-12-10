@@ -4,7 +4,7 @@ import { createGtkMenubar } from '../gtkMenubar';
 import type { DesktopAPI, DesktopWindow } from '../types';
 import { iconUrl } from '../types';
 import { getHostProcess } from '../hostProcessRegistry';
-import { getDefaultVms, vibeBoxStore } from './model';
+import { VIBEDOS_NET_TOOLS_SLOT, getDefaultVms, vibeBoxStore } from './model';
 import type { VmConfig } from './model';
 import { V86Session } from './v86Bridge';
 import { DosWasmXSession } from './dosWasmXBridge';
@@ -1258,6 +1258,36 @@ export function openQemuWindow(api: DesktopAPI, options: QemuWindowOptions): Qem
 								label: 'Power _Down',
 								sensitive: Boolean(session),
 								activate: () => powerDownVm(),
+							},
+							'separator',
+							{
+								label: 'Mount _Networking & Browser Tools Disk (D:)',
+								kind: 'check',
+								checked: activeConfig?.storage.cdrom?.url === VIBEDOS_NET_TOOLS_SLOT.url,
+								sensitive: Boolean(activeConfig),
+								activate: () => {
+									if (!activeConfig) return;
+									const slot = { ...VIBEDOS_NET_TOOLS_SLOT };
+									activeConfig = {
+										...activeConfig,
+										storage: { ...activeConfig.storage, cdrom: slot },
+									};
+									appendMonitor('Mounting vibeos-net-tools.img as secondary drive (D:)...');
+									if (session?.attachSecondaryDisk) {
+										void session
+											.attachSecondaryDisk(slot)
+											.then(() => {
+												appendMonitor('Mounted vibeos-net-tools.img as D: (0x81). Reset VM if DOS/Windows already booted.');
+												statusHint.textContent = 'Mounted D: (vibeos-net-tools.img)';
+											})
+											.catch((err) => {
+												appendMonitor(`Failed to mount D: tools disk: ${err instanceof Error ? err.message : String(err)}`);
+											});
+									} else {
+										appendMonitor('Attached vibeos-net-tools.img as D:. Reset VM to access D:\\.');
+										statusHint.textContent = 'Attached D: (vibeos-net-tools.img)';
+									}
+								},
 							},
 							'separator',
 							{

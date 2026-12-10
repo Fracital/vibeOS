@@ -5,7 +5,7 @@
 
 import { VibeDosMachine, type IdeBlockDevice } from './vibeDos';
 import { IDE_SECTOR_SIZE } from './ide';
-import { DEFAULT_WISP_URL, WispNetworkStack } from './wispNet';
+import { DEFAULT_WISP_URL, WispNetworkStack, type ProxyHttpRequest, type ProxyHttpResponse } from './wispNet';
 import {
 	CTRL_KEY_HEAD,
 	CTRL_KEY_RING_BASE,
@@ -385,6 +385,7 @@ export type VibeDosWorkerHostMessage =
 		memoryMb?: number;
 		fdaBytes?: Uint8Array | null;
 		hdaBytes?: Uint8Array | null;
+		hdbBytes?: Uint8Array | null;
 		hdaRemote?: VibeDosRemoteDiskConfig | null;
 		stateBytes?: ArrayBuffer | null;
 		memoryBuffer?: SharedArrayBuffer | ArrayBuffer;
@@ -392,6 +393,17 @@ export type VibeDosWorkerHostMessage =
 		fbBuffer?: SharedArrayBuffer | ArrayBuffer;
 		cyclesPerSlice?: number;
 		wispUrl?: string;
+	}
+	| { type: 'attach-hdb'; hdbBytes: Uint8Array | null }
+	| {
+		type: 'http-proxy-response';
+		requestId: number;
+		ok: boolean;
+		status?: number;
+		statusText?: string;
+		headers?: Record<string, string>;
+		body?: Uint8Array;
+		error?: string;
 	}
 	| { type: 'disk-chunk-prefetch'; chunkIndex: number; data: Uint8Array }
 	| { type: 'key'; scancode: number; ascii?: number; hardware?: boolean }
@@ -411,6 +423,14 @@ export type VibeDosWorkerHostMessage =
 export type VibeDosWorkerOutMessage =
 	| { type: 'booted'; isShared: boolean; width: number; height: number; mode: number }
 	| { type: 'disk-read-chunk'; chunkIndex: number; prefetch?: number[] }
+	| {
+		type: 'http-proxy-request';
+		requestId: number;
+		method: string;
+		url: string;
+		headers: Record<string, string>;
+		body?: Uint8Array;
+	}
 	| {
 		type: 'frame';
 		seq: number;
@@ -472,7 +492,13 @@ export class VibeDosDedicatedWorker {
 	private lastMemoryMb: number | undefined;
 	private lastFdaBytes: Uint8Array | null = null;
 	private lastHdaBytes: Uint8Array | null = null;
+	private lastHdbBytes: Uint8Array | null = null;
 	private lastHdaRemote: VibeDosRemoteDiskConfig | null = null;
+	private nextProxyReqId = 1;
+	private readonly pendingProxyRequests = new Map<
+		number,
+		{ resolve: (resp: ProxyHttpResponse) => void; reject: (err: Error) => void }
+	>();
 	private lastWispUrl: string = DEFAULT_WISP_URL;
 	private remoteHdaDevice: ChunkedRemoteIdeBlockDevice | null = null;
 
@@ -598,6 +624,31 @@ export class VibeDosDedicatedWorker {
 				return;
 			}
 
+			case 'attach-hdb': {
+				this.lastHdbBytes = msg.hdbBytes ?? null;
+				if (this.machine && this.lastHdbBytes) {
+					this.machine.attachDiskImage(0x81, this.lastHdbBytes, false);
+				}
+				return;
+			}
+
+			case 'http-proxy-response': {
+				const pending = this.pendingProxyRequests.get(msg.requestId);
+				if (!pending) return;
+				this.pendingProxyRequests.delete(msg.requestId);
+				if (msg.ok) {
+					pending.resolve({
+						status: msg.status ?? 200,
+						statusText: msg.statusText ?? 'OK',
+						headers: msg.headers ?? {},
+						body: msg.body ?? new Uint8Array(0),
+					});
+				} else {
+					pending.reject(new Error(msg.error || 'Host HTTP proxy fetch failed'));
+				}
+				return;
+			}
+
 			case 'reset': {
 				if (!this.lastDiskBytes && !this.lastHdaRemote) {
 					this.post({ type: 'error', message: 'Cannot reset vibeDOS worker before boot.' });
@@ -612,6 +663,7 @@ export class VibeDosDedicatedWorker {
 					memoryMb: this.lastMemoryMb,
 					fdaBytes: this.lastFdaBytes,
 					hdaBytes: this.lastHdaBytes,
+					hdbBytes: this.lastHdbBytes,
 					hdaRemote: this.lastHdaRemote,
 					memoryBuffer: this.memoryBuffer,
 					controlBuffer: this.controlBuffer,
@@ -632,6 +684,10 @@ export class VibeDosDedicatedWorker {
 				}
 				this.wispNet?.close();
 				this.wispNet = null;
+				for (const pending of this.pendingProxyRequests.values()) {
+					pending.reject(new Error('VM stopped'));
+				}
+				this.pendingProxyRequests.clear();
 				this.running = false;
 				this.paused = false;
 				this.bridge?.setState(WORKER_STATE_IDLE);
@@ -773,6 +829,7 @@ export class VibeDosDedicatedWorker {
 		this.lastMemoryMb = msg.memoryMb;
 		this.lastFdaBytes = msg.fdaBytes ?? null;
 		this.lastHdaBytes = msg.hdaBytes ?? null;
+		this.lastHdbBytes = msg.hdbBytes ?? null;
 		this.lastHdaRemote = msg.hdaRemote ?? null;
 		this.lastWispUrl = msg.wispUrl || DEFAULT_WISP_URL;
 		this.cyclesPerSlice = Math.max(
@@ -810,6 +867,9 @@ export class VibeDosDedicatedWorker {
 			}
 			if (this.lastFdaBytes) {
 				machine.attachDiskImage(0x00, this.lastFdaBytes, false);
+			}
+			if (this.lastHdbBytes) {
+				machine.attachDiskImage(0x81, this.lastHdbBytes, false);
 			}
 			if (this.lastHdaBytes) {
 				this.remoteHdaDevice = null;
@@ -868,7 +928,22 @@ export class VibeDosDedicatedWorker {
 
 			const bridge = new SharedControlBridge(ctrlBuf, videoBuf);
 			this.machine = machine;
-			this.wispNet = new WispNetworkStack(machine.nic, { wispUrl: this.lastWispUrl });
+			this.wispNet = new WispNetworkStack(machine.nic, {
+				wispUrl: this.lastWispUrl,
+				httpFetcher: (req: ProxyHttpRequest) =>
+					new Promise<ProxyHttpResponse>((resolve, reject) => {
+						const requestId = this.nextProxyReqId++;
+						this.pendingProxyRequests.set(requestId, { resolve, reject });
+						this.post({
+							type: 'http-proxy-request',
+							requestId,
+							method: req.method,
+							url: req.url,
+							headers: req.headers,
+							body: req.body,
+						});
+					}),
+			});
 			machine.nic.onRxIrq = () => this.wakeNow();
 			this.bridge = bridge;
 			this.lastMouseSeq = bridge.isShared
@@ -944,6 +1019,24 @@ export class VibeDosDedicatedWorker {
 			}
 			this.lastMouseX = tx;
 			this.lastMouseY = ty;
+			this.maybeReportMouseStatus();
+			return;
+		}
+
+		// Hardware absolute pointers (VMMouse backdoor > USB HID Tablet) bypass relative corner-homing.
+		if (machine.isAbsoluteMouseActive()) {
+			if (
+				!forceSync &&
+				this.lastMouseX === tx &&
+				this.lastMouseY === ty &&
+				mask === this.lastMouseButtons
+			) {
+				return;
+			}
+			machine.setMouseState(tx, ty, mask);
+			this.lastMouseX = tx;
+			this.lastMouseY = ty;
+			this.lastMouseButtons = mask;
 			this.maybeReportMouseStatus();
 			return;
 		}
@@ -1029,7 +1122,7 @@ export class VibeDosDedicatedWorker {
 			this.sandboXpMouseActive = true;
 		}
 		const active = this.sandboXpMouseActive || machine.isGuestMouseActive();
-		const absolute = this.sandboXpMouseActive;
+		const absolute = this.sandboXpMouseActive || machine.isAbsoluteMouseActive();
 		if (active !== this.lastGuestMouseActive || absolute !== this.lastGuestMouseAbsolute) {
 			this.lastGuestMouseActive = active;
 			this.lastGuestMouseAbsolute = absolute;

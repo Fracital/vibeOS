@@ -7,6 +7,7 @@ import type { DesktopAPI, DesktopWindow } from '../types';
 import { assetUrl } from '../types';
 import { QMainWindow, QStatusBar } from '../../vqt/widgets';
 import {
+	VIBEDOS_NET_TOOLS_SLOT,
 	defaultEnable3d,
 	defaultGraphicsController,
 	is3dCapableController,
@@ -2419,8 +2420,35 @@ export function launchVmRuntime(
 				delete nextStorage[slot];
 				vm = { ...vm, storage: nextStorage };
 				vibeBoxStore.upsertVm(vm);
+				if (slot === 'cdrom') {
+					void session.attachSecondaryDisk?.(null);
+				}
 				syncLeds();
 				showStatus(slot === 'cdrom' ? 'Removed optical disk from virtual drive' : 'Removed floppy disk from virtual drive');
+			};
+
+			const isNetToolsMounted = (): boolean =>
+				vm.storage.cdrom?.url === VIBEDOS_NET_TOOLS_SLOT.url;
+
+			const mountNetToolsDisk = (): void => {
+				const slot = { ...VIBEDOS_NET_TOOLS_SLOT };
+				vm = { ...vm, storage: { ...vm.storage, cdrom: slot } };
+				vibeBoxStore.upsertVm(vm);
+				syncLeds();
+				showStatus('Mounting Networking & Browser Tools Disk (D:)...');
+				if (session.attachSecondaryDisk) {
+					void session
+						.attachSecondaryDisk(slot)
+						.then(() => {
+							showStatus('Mounted Networking & Browser Tools Disk (D:). Reset VM if DOS/Windows already booted.');
+						})
+						.catch((err) => {
+							const msg = err instanceof Error ? err.message : String(err);
+							showStatus(`Failed to mount D: tools disk: ${msg}`);
+						});
+				} else {
+					showStatus('Attached Networking & Browser Tools Disk (D:). Reset VM to access D:\\.');
+				}
 			};
 
 			// Authentic VirtualBox 7.0 Runtime Menu Bar: Machine, View, Input, Devices, Help
@@ -2670,6 +2698,12 @@ export function launchVmRuntime(
 									},
 									'separator',
 									{
+										label: 'Mount Networking & Browser Tools Disk (D:)',
+										kind: 'check',
+										checked: isNetToolsMounted(),
+										activate: mountNetToolsDisk,
+									},
+									{
 										label: 'Choose a disk file...',
 										sensitive: Boolean(callbacks?.openSettings),
 										activate: () => callbacks?.openSettings?.(vmId, 'storage', windowHandle),
@@ -2702,6 +2736,14 @@ export function launchVmRuntime(
 									},
 								],
 							},
+							{
+								label: 'Mount Networking & Browser Tools Disk (D:)',
+								icon: 'cd_16px.png',
+								kind: 'check',
+								checked: isNetToolsMounted(),
+								activate: mountNetToolsDisk,
+							},
+							'separator',
 							{
 								label: '_Audio',
 								icon: 'audio_16px.png',

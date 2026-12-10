@@ -744,6 +744,20 @@ class VibeDosHostApp {
 				return;
 			}
 
+			case 'attach-hdb': {
+				if (!this.worker) return;
+				const transfer: Transferable[] = msg.hdbBytes ? [msg.hdbBytes.buffer] : [];
+				this.postToWorker({ type: 'attach-hdb', hdbBytes: msg.hdbBytes ?? null }, transfer);
+				return;
+			}
+
+			case 'http-proxy-response': {
+				if (!this.worker) return;
+				const transfer: Transferable[] = msg.body ? [msg.body.buffer] : [];
+				this.postToWorker(msg, transfer);
+				return;
+			}
+
 			case 'disk-chunk-response': {
 				this.handleDiskChunkResponse(msg);
 				return;
@@ -1012,7 +1026,7 @@ class VibeDosHostApp {
 			const useShared = typeof SharedArrayBuffer !== 'undefined';
 			const memoryMb = Math.max(
 				16,
-				Math.min(256, msg.memoryMb || (msg.hdaBytes || msg.hdaRemote ? 64 : 16))
+				Math.min(3584, msg.memoryMb || (msg.hdaBytes || msg.hdaRemote ? 64 : 16))
 			);
 			this.graphicsController = msg.graphicsController ?? 'VBoxSVGA';
 			this.enable3d = this.graphicsController !== 'None' && (msg.enable3d ?? true);
@@ -1127,6 +1141,7 @@ class VibeDosHostApp {
 				memoryMb,
 				fdaBytes: msg.fdaBytes ?? null,
 				hdaBytes: msg.hdaBytes ?? null,
+				hdbBytes: msg.hdbBytes ?? null,
 				hdaRemote,
 				stateBytes: msg.stateBytes ?? null,
 				controlBuffer: controlBuffer ?? undefined,
@@ -1214,6 +1229,22 @@ class VibeDosHostApp {
 					chunkIndex: msg.chunkIndex,
 					prefetch: msg.prefetch,
 				});
+				return;
+			}
+
+			case 'http-proxy-request': {
+				const transfer: Transferable[] = msg.body ? [msg.body.buffer] : [];
+				this.postToParent(
+					{
+						type: 'http-proxy-request',
+						requestId: msg.requestId,
+						method: msg.method,
+						url: msg.url,
+						headers: msg.headers,
+						body: msg.body,
+					},
+					transfer
+				);
 				return;
 			}
 

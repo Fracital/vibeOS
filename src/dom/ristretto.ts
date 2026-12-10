@@ -914,21 +914,61 @@ const svgIcon = (paths: string, size = 16): SVGSVGElement => {
 	return svg;
 };
 
+const toolbarImgIcon = (src: string): HTMLImageElement => {
+	const img = document.createElement('img');
+	img.src = src;
+	img.alt = '';
+	img.width = 20;
+	img.height = 20;
+	img.draggable = false;
+	img.setAttribute('aria-hidden', 'true');
+	return img;
+};
+
+const zoomBoxSvg = (inner: string): SVGSVGElement => {
+	const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+	svg.setAttribute('width', '20');
+	svg.setAttribute('height', '20');
+	svg.setAttribute('viewBox', '0 0 20 20');
+	svg.setAttribute('aria-hidden', 'true');
+	svg.innerHTML =
+		'<rect x="2.5" y="2.5" width="15" height="15" rx="3.2" ry="3.2" fill="#bfc5cf" stroke="#262a34" stroke-width="1"/>' +
+		'<rect x="3.5" y="3.5" width="13" height="13" rx="2.3" ry="2.3" fill="none" stroke="rgba(255,255,255,0.45)" stroke-width="0.9"/>' +
+		inner;
+	return svg;
+};
+
+const createEmptyWatermarkSvg = (): SVGSVGElement => {
+	const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+	svg.setAttribute('viewBox', '0 0 240 240');
+	svg.setAttribute('aria-hidden', 'true');
+	svg.innerHTML =
+		'<rect x="16" y="16" width="208" height="208" rx="44" ry="44" fill="currentColor" fill-opacity="0.045"/>' +
+		'<circle cx="152" cy="88" r="24" fill="currentColor" fill-opacity="0.085"/>' +
+		'<path d="M56 176V128L96 88L142 136L164 116L186 138V176Z" fill="currentColor" fill-opacity="0.085"/>';
+	return svg;
+};
+
+const TOOLBAR_TANGO = {
+	open: '/tango/actions/24/document-open.png',
+	save: '/tango/actions/24/document-save.png',
+	close: '/tango/actions/24/process-stop.png',
+	edit: '/tango/apps/24/accessories-text-editor.png',
+	prev: '/tango/actions/24/go-previous.png',
+	play: '/tango/actions/24/media-playback-start.png',
+	pause: '/tango/actions/24/media-playback-pause.png',
+	next: '/tango/actions/24/go-next.png',
+	fullscreen: '/tango/actions/24/view-fullscreen.png',
+} as const;
+
+const ZOOM_GLYPHS = {
+	in: '<path d="M9 6h2v3h3v2h-3v3H9v-3H6V9h3V6z" fill="#3b404c"/>',
+	out: '<rect x="6" y="9" width="8" height="2" rx="0.4" fill="#3b404c"/>',
+	one: '<path d="M9.4 6.2h1.7v7.6H9.3V8.2l-1.5.9-.7-1.3 2.3-1.6z" fill="#3b404c"/>',
+	fit: '<path d="M5.5 5.5h3.3v1.5H7v1.8H5.5V5.5zm5.7 0h3.3v3.3H13V7h-1.8V5.5zM5.5 11.2H7V13h1.8v1.5H5.5v-3.3zm7.5 0h1.5v3.3h-3.3V13H13v-1.8z" fill="#3b404c"/>',
+} as const;
+
 const ICONS = {
-	open: '<path d="M1.5 3A1.5 1.5 0 0 1 3 1.5h3.1l1.4 1.5H13A1.5 1.5 0 0 1 14.5 4.5v1H3.4a1.5 1.5 0 0 0-1.45 1.12L1.5 8.2V3zm1.9 3.7h11.3l-1.5 6.1A1.5 1.5 0 0 1 11.75 14H2.5a1 1 0 0 1-.97-1.24l1.4-5.4a.8.8 0 0 1 .47-.66z"/>',
-	save: '<path d="M2.5 2A1.5 1.5 0 0 0 1 3.5v9A1.5 1.5 0 0 0 2.5 14h11a1.5 1.5 0 0 0 1.5-1.5V5.1L11.9 2H2.5zm2 1.5h5v3h-5v-3zm-1 6h9v3h-9v-3z"/>',
-	trash: '<path d="M6 1.5h4l.7 1.5H14v1.4H2V3h3.3L6 1.5zM3.2 5.4h9.6l-.7 8.1a1.3 1.3 0 0 1-1.3 1.2H5.2a1.3 1.3 0 0 1-1.3-1.2l-.7-8.1zm3 1.8v5.5h1.2V7.2H6.2zm2.4 0v5.5h1.2V7.2H8.6z"/>',
-	prev: '<path d="M10.5 2.5L4.5 8l6 5.5V2.5z"/>',
-	next: '<path d="M5.5 2.5L11.5 8l-6 5.5V2.5z"/>',
-	play: '<path d="M4 2.5L13 8l-9 5.5V2.5z"/>',
-	pause: '<rect x="3.5" y="2.5" width="3.2" height="11" rx="0.6"/><rect x="9.3" y="2.5" width="3.2" height="11" rx="0.6"/>',
-	rotateLeft: '<path d="M7.8 2.2A5.8 5.8 0 1 1 2.2 9.4h1.6A4.3 4.3 0 1 0 7.8 3.7V6L4.2 3.1 7.8.2v2z"/>',
-	rotateRight: '<path d="M8.2 2.2A5.8 5.8 0 1 0 13.8 9.4h-1.6A4.3 4.3 0 1 1 8.2 3.7V6l3.6-2.9L8.2.2v2z"/>',
-	zoomIn: '<path d="M6.8 1.8a5 5 0 1 0 3.04 8.97l3.2 3.2 1.13-1.13-3.2-3.2A5 5 0 0 0 6.8 1.8zm0 1.5a3.5 3.5 0 1 1 0 7 3.5 3.5 0 0 1 0-7zM6.1 4.6v1.5H4.6v1.4h1.5V9h1.4V7.5H9V6.1H7.5V4.6H6.1z"/>',
-	zoomOut: '<path d="M6.8 1.8a5 5 0 1 0 3.04 8.97l3.2 3.2 1.13-1.13-3.2-3.2A5 5 0 0 0 6.8 1.8zm0 1.5a3.5 3.5 0 1 1 0 7 3.5 3.5 0 0 1 0-7zM4.6 6.1v1.4H9V6.1H4.6z"/>',
-	zoom100: '<path d="M2 3h12v10H2V3zm1.4 1.4v7.2h9.2V4.4H3.4zm1.5 1.3h1.4v4.6H5.1V6.8h-.8V5.7h.6zm2.5 1h1.2v1.2H7.4V6.7zm0 2.1h1.2V10H7.4V8.8zm2.3-3.1h1.4v4.6H9.9V6.8h-.8V5.7h.6z"/>',
-	zoomFit: '<path d="M2 2h4.2v1.5H3.5v2.7H2V2zm7.8 0H14v4.2h-1.5V3.5H9.8V2zM2 9.8h1.5v2.7h2.7V14H2V9.8zm10.5 0H14V14H9.8v-1.5h2.7V9.8z"/>',
-	fullscreen: '<path d="M2 2h4.5v1.6H3.6v2.9H2V2zm7.5 0H14v4.5h-1.6V3.6H9.5V2zM2 9.5h1.6v2.9h2.9V14H2V9.5zm10.4 0H14V14H9.5v-1.6h2.9V9.5z"/>',
 	image: '<path d="M2.5 2.5h11a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1zm.5 1.5v7.2l2.6-2.8 2 2.1 2.7-3.1L13 10.7V4H3zm2.6 1.2a1.1 1.1 0 1 1 0 2.2 1.1 1.1 0 0 1 0-2.2z"/>',
 	close: '<path d="M4.2 3.2L8 7l3.8-3.8 1 1L9 8l3.8 3.8-1 1L8 9l-3.8 3.8-1-1L7 8 3.2 4.2l1-1z"/>',
 } as const;
@@ -1272,6 +1312,8 @@ export function openRistrettoWindow(desktop: DesktopAPI, initialPath?: string): 
 			thumbbar.setAttribute('aria-label', 'Image thumbnails');
 
 			const viewport = el('div', 'vo-rst-viewport');
+			const emptyWatermark = el('div', 'vo-rst-empty-watermark');
+			emptyWatermark.append(createEmptyWatermarkSvg());
 			const stage = el('div', 'vo-rst-stage');
 			const imgWrap = el('div', 'vo-rst-img-wrap');
 			const imgEl = el('img', 'vo-rst-image');
@@ -1280,7 +1322,7 @@ export function openRistrettoWindow(desktop: DesktopAPI, initialPath?: string): 
 			imgWrap.append(imgEl);
 			stage.append(imgWrap);
 
-			viewport.append(stage);
+			viewport.append(emptyWatermark, stage);
 			workspace.append(thumbbar, viewport);
 
 			const showToast = (msg: string): void => {
@@ -1312,13 +1354,25 @@ export function openRistrettoWindow(desktop: DesktopAPI, initialPath?: string): 
 				}
 			);
 
-			// Toolbar buttons
+			// Toolbar buttons (3 spaced groups matching real Xfce Ristretto)
 			const toolbar = el('div', 'vo-rst-toolbar');
 			toolbar.setAttribute('role', 'toolbar');
 			toolbar.setAttribute('aria-label', 'Image viewer toolbar');
 
+			const tbLeftGroup = el('div', 'vo-rst-tb-group');
+			const tbCenterGroup = el('div', 'vo-rst-tb-group');
+			const tbRightGroup = el('div', 'vo-rst-tb-group');
+			toolbar.append(
+				tbLeftGroup,
+				el('span', 'vo-rst-tb-spacer'),
+				tbCenterGroup,
+				el('span', 'vo-rst-tb-spacer'),
+				tbRightGroup
+			);
+
 			const makeTbBtn = (
-				iconSvg: string,
+				group: HTMLElement,
+				iconNode: HTMLElement | SVGSVGElement,
 				title: string,
 				onClick: () => void
 			): HTMLButtonElement => {
@@ -1326,14 +1380,63 @@ export function openRistrettoWindow(desktop: DesktopAPI, initialPath?: string): 
 				btn.type = 'button';
 				btn.title = title;
 				btn.setAttribute('aria-label', title);
-				btn.append(svgIcon(iconSvg, 15));
+				btn.append(iconNode);
 				btn.addEventListener('click', onClick);
-				toolbar.append(btn);
+				group.append(btn);
 				return btn;
 			};
 
-			const addTbSep = (): void => {
-				toolbar.append(el('span', 'vo-rst-tb-sep'));
+			let editMenuGrab: HTMLElement | null = null;
+			let editMenuPopup: HTMLElement | null = null;
+
+			const closeEditMenu = (): void => {
+				if (editMenuPopup) {
+					editMenuPopup.remove();
+					editMenuPopup = null;
+				}
+				if (editMenuGrab) {
+					editMenuGrab.remove();
+					editMenuGrab = null;
+				}
+			};
+
+			const openEditWithMenu = (anchor: HTMLElement): void => {
+				if (currentIndex < 0) return;
+				if (editMenuPopup) {
+					closeEditMenu();
+					return;
+				}
+				editMenuGrab = el('div', 'vo-rst-menu-grab');
+				editMenuGrab.addEventListener('pointerdown', (e) => {
+					e.preventDefault();
+					closeEditMenu();
+				});
+				document.body.append(editMenuGrab);
+
+				editMenuPopup = el('div', 'vo-rst-popup');
+				editMenuPopup.setAttribute('role', 'menu');
+				const items: Array<{ label: string; action: () => void }> = [
+					{ label: 'File Manager (Thunar)', action: () => void openWithThunar() },
+					{ label: 'Web Browser', action: openWithBrowser },
+				];
+				for (const itemSpec of items) {
+					const item = el('div', 'vo-rst-menu-item');
+					item.setAttribute('role', 'menuitem');
+					item.append(el('span', 'vo-rst-menu-label', itemSpec.label));
+					item.addEventListener('click', (e) => {
+						e.stopPropagation();
+						closeEditMenu();
+						itemSpec.action();
+					});
+					editMenuPopup.append(item);
+				}
+				document.body.append(editMenuPopup);
+				const rect = anchor.getBoundingClientRect();
+				const popRect = editMenuPopup.getBoundingClientRect();
+				const left = Math.min(rect.left, Math.max(4, window.innerWidth - popRect.width - 4));
+				const top = Math.min(rect.bottom + 2, Math.max(4, window.innerHeight - popRect.height - 4));
+				editMenuPopup.style.left = `${left}px`;
+				editMenuPopup.style.top = `${top}px`;
 			};
 
 			const applyPreferencesToDom = (): void => {
@@ -1344,7 +1447,7 @@ export function openRistrettoWindow(desktop: DesktopAPI, initialPath?: string): 
 				thumbbar.dataset.thumbSize = prefs.thumbSize;
 				viewport.style.setProperty(
 					'--vo-rst-canvas-bg',
-					prefs.overrideBg ? prefs.bgColor : '#23262e'
+					prefs.overrideBg ? prefs.bgColor : '#353945'
 				);
 				imgWrap.classList.toggle('vo-checkerboard', prefs.checkerboard);
 				slideshow.setTimeoutSeconds(prefs.slideshowTimeout);
@@ -1364,6 +1467,7 @@ export function openRistrettoWindow(desktop: DesktopAPI, initialPath?: string): 
 			const applyTransform = (): void => {
 				const hasImg = currentIndex >= 0 && naturalWidth > 0 && naturalHeight > 0;
 				imgWrap.hidden = !hasImg;
+				emptyWatermark.hidden = hasImg;
 				if (!hasImg) {
 					viewport.classList.remove('vo-pannable', 'vo-panning');
 					updateStatusBar();
@@ -1447,6 +1551,10 @@ export function openRistrettoWindow(desktop: DesktopAPI, initialPath?: string): 
 					sbZoom.textContent = '';
 					sbSize.textContent = '';
 					sbIndex.textContent = '';
+					sbDims.hidden = true;
+					sbZoom.hidden = true;
+					sbSize.hidden = true;
+					sbIndex.hidden = true;
 					win.setTitle('Image Viewer');
 					return;
 				}
@@ -1460,6 +1568,10 @@ export function openRistrettoWindow(desktop: DesktopAPI, initialPath?: string): 
 				sbZoom.textContent = zoomText;
 				sbSize.textContent = sizeText;
 				sbIndex.textContent = idxText;
+				sbDims.hidden = false;
+				sbZoom.hidden = false;
+				sbSize.hidden = false;
+				sbIndex.hidden = false;
 				win.setTitle(`${entry.name} - Image Viewer`);
 			};
 
@@ -2334,38 +2446,37 @@ export function openRistrettoWindow(desktop: DesktopAPI, initialPath?: string): 
 				await selectIndex(0);
 			};
 
-			// Toolbar assembly (exact Ristretto button groups)
-			makeTbBtn(ICONS.open, 'Open (Ctrl+O)', () => void openPortalChooser('open-file'));
-			addTbSep();
-			const tbSave = makeTbBtn(ICONS.save, 'Save a Copy (Ctrl+S)', () => void openPortalChooser('save-copy'));
-			const tbDelete = makeTbBtn(ICONS.trash, 'Delete (Delete)', openDeleteDialog);
-			addTbSep();
-			const tbPrev = makeTbBtn(ICONS.prev, 'Previous Image (Left)', goPrev);
-			const tbNext = makeTbBtn(ICONS.next, 'Next Image (Right)', goNext);
-			const tbPlay = makeTbBtn(ICONS.play, 'Play Slideshow (F5)', () => {
+			// Toolbar assembly (exact 3 spaced groups matching real Xfce Ristretto)
+			// Left group: Open, Save Copy, Close, Edit/Open With
+			makeTbBtn(tbLeftGroup, toolbarImgIcon(TOOLBAR_TANGO.open), 'Open (Ctrl+O)', () => void openPortalChooser('open-file'));
+			const tbSave = makeTbBtn(tbLeftGroup, toolbarImgIcon(TOOLBAR_TANGO.save), 'Save a Copy (Ctrl+S)', () => void openPortalChooser('save-copy'));
+			const tbClose = makeTbBtn(tbLeftGroup, toolbarImgIcon(TOOLBAR_TANGO.close), 'Close (Ctrl+W)', closeCurrentImage);
+			tbLeftGroup.append(el('span', 'vo-rst-tb-gap'));
+			const tbEdit = makeTbBtn(tbLeftGroup, toolbarImgIcon(TOOLBAR_TANGO.edit), 'Edit / Open With', () => openEditWithMenu(tbEdit));
+
+			// Center group: Previous, Play Slideshow, Next
+			const tbPrev = makeTbBtn(tbCenterGroup, toolbarImgIcon(TOOLBAR_TANGO.prev), 'Previous Image (Left)', goPrev);
+			const tbPlay = makeTbBtn(tbCenterGroup, toolbarImgIcon(TOOLBAR_TANGO.play), 'Play Slideshow (F5)', () => {
 				if (entries.length > 1) slideshow.toggle();
 			});
-			addTbSep();
-			const tbRotL = makeTbBtn(ICONS.rotateLeft, 'Rotate Counter-Clockwise (Ctrl+[)', () => doRotate('ccw'));
-			const tbRotR = makeTbBtn(ICONS.rotateRight, 'Rotate Clockwise (Ctrl+])', () => doRotate('cw'));
-			addTbSep();
-			const tbZoomIn = makeTbBtn(ICONS.zoomIn, 'Zoom In (+)', () => applyZoom('in'));
-			const tbZoomOut = makeTbBtn(ICONS.zoomOut, 'Zoom Out (-)', () => applyZoom('out'));
-			const tbZoom100 = makeTbBtn(ICONS.zoom100, 'Normal Size 1:1 (Ctrl+0)', applyNormalSize);
-			const tbZoomFit = makeTbBtn(ICONS.zoomFit, 'Best Fit (Ctrl+=)', applyFitMode);
-			addTbSep();
-			const tbFullscreen = makeTbBtn(ICONS.fullscreen, 'Fullscreen (F11)', () => toggleFullscreen());
+			const tbNext = makeTbBtn(tbCenterGroup, toolbarImgIcon(TOOLBAR_TANGO.next), 'Next Image (Right)', goNext);
+
+			// Right group: Zoom In, Zoom Out, Normal Size (1), Fit to Window, Fullscreen
+			const tbZoomIn = makeTbBtn(tbRightGroup, zoomBoxSvg(ZOOM_GLYPHS.in), 'Zoom In (+)', () => applyZoom('in'));
+			const tbZoomOut = makeTbBtn(tbRightGroup, zoomBoxSvg(ZOOM_GLYPHS.out), 'Zoom Out (-)', () => applyZoom('out'));
+			const tbZoom100 = makeTbBtn(tbRightGroup, zoomBoxSvg(ZOOM_GLYPHS.one), 'Normal Size 1:1 (Ctrl+0)', applyNormalSize);
+			const tbZoomFit = makeTbBtn(tbRightGroup, zoomBoxSvg(ZOOM_GLYPHS.fit), 'Fit to Window (Ctrl+=)', applyFitMode);
+			const tbFullscreen = makeTbBtn(tbRightGroup, toolbarImgIcon(TOOLBAR_TANGO.fullscreen), 'Fullscreen (F11)', () => toggleFullscreen());
 
 			const updateControls = (): void => {
 				const hasImg = currentIndex >= 0;
 				const hasMultiple = entries.length > 1;
 				tbSave.disabled = !hasImg;
-				tbDelete.disabled = !hasImg;
+				tbClose.disabled = !hasImg;
+				tbEdit.disabled = !hasImg;
 				tbPrev.disabled = !hasMultiple;
 				tbNext.disabled = !hasMultiple;
 				tbPlay.disabled = !hasMultiple;
-				tbRotL.disabled = !hasImg;
-				tbRotR.disabled = !hasImg;
 				tbZoomIn.disabled = !hasImg;
 				tbZoomOut.disabled = !hasImg;
 				tbZoom100.disabled = !hasImg;
@@ -2378,7 +2489,8 @@ export function openRistrettoWindow(desktop: DesktopAPI, initialPath?: string): 
 				const playing = slideshow.isPlaying();
 				tbPlay.classList.toggle('vo-active', playing);
 				tbPlay.title = playing ? 'Pause Slideshow (F5)' : 'Play Slideshow (F5)';
-				tbPlay.replaceChildren(svgIcon(playing ? ICONS.pause : ICONS.play, 15));
+				tbPlay.setAttribute('aria-label', tbPlay.title);
+				tbPlay.replaceChildren(toolbarImgIcon(playing ? TOOLBAR_TANGO.pause : TOOLBAR_TANGO.play));
 			};
 
 			// Menubar assembly (File, Edit, View, Go, Help)
@@ -2724,6 +2836,7 @@ export function openRistrettoWindow(desktop: DesktopAPI, initialPath?: string): 
 				windowAbort.abort();
 				slideshow.dispose();
 				menubar.dispose();
+				closeEditMenu();
 				resizeObserver.disconnect();
 				root.removeEventListener('keydown', onKeydown);
 				if (toastTimer !== null) clearTimeout(toastTimer);

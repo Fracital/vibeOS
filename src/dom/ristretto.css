@@ -154,15 +154,15 @@
 	background: var(--vgtk-color-borders, var(--gtk-borders, #2b2e39));
 }
 
-/* GTK3 Arc-Dark Toolbar */
+/* GTK3 Arc-Dark Toolbar (3 spaced groups matching real Xfce Ristretto) */
 .vo-rst-toolbar {
 	display: flex;
 	align-items: center;
 	flex: none;
-	gap: 2px;
-	height: 32px;
-	min-height: 32px;
-	padding: 0 4px;
+	gap: 4px;
+	height: 36px;
+	min-height: 36px;
+	padding: 0 8px;
 	background: var(--vgtk-color-theme_bg_color, #383c4a);
 	border-bottom: 1px solid var(--vgtk-color-borders, #2b2e39);
 	box-sizing: border-box;
@@ -174,49 +174,73 @@
 	display: none;
 }
 
+.vo-rst-tb-group {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	flex: none;
+}
+
+.vo-rst-tb-spacer {
+	flex: 1 1 12px;
+	min-width: 8px;
+}
+
+.vo-rst-tb-gap {
+	width: 10px;
+	flex: none;
+}
+
 .vo-rst-tb-btn {
 	display: inline-flex;
 	align-items: center;
 	justify-content: center;
-	width: 26px;
-	height: 26px;
+	width: 28px;
+	height: 28px;
 	padding: 0;
 	border: 1px solid transparent;
-	border-radius: 2px;
+	border-radius: 3px;
 	background: transparent;
 	color: var(--vgtk-color-theme_fg_color, #d3dae3);
 	cursor: pointer;
 	flex: none;
 	box-sizing: border-box;
+	outline: none;
+}
+
+.vo-rst-tb-btn img,
+.vo-rst-tb-btn svg {
+	width: 20px;
+	height: 20px;
+	object-fit: contain;
+	display: block;
+	pointer-events: none;
 }
 
 .vo-rst-tb-btn:hover:not(:disabled) {
-	background: var(--vgtk-color-button_bg_color, #404552);
-	border-color: var(--vgtk-color-borders, #2b2e39);
+	background: rgb(255 255 255 / 8%);
+	border-color: rgb(255 255 255 / 22%);
+}
+
+.vo-rst-tb-btn:focus-visible:not(:disabled) {
+	background: rgb(255 255 255 / 6%);
+	border-color: rgb(255 255 255 / 35%);
 }
 
 .vo-rst-tb-btn:active:not(:disabled) {
-	background: #262a34;
-	border-color: var(--vgtk-color-borders, #2b2e39);
+	background: rgb(0 0 0 / 24%);
+	border-color: rgb(255 255 255 / 20%);
 }
 
 .vo-rst-tb-btn.vo-active {
-	background: var(--vgtk-color-theme_selected_bg_color, #5294e2);
-	border-color: #3f7ec9;
-	color: #ffffff;
+	background: rgb(0 0 0 / 20%);
+	border-color: rgb(255 255 255 / 24%);
 }
 
 .vo-rst-tb-btn:disabled {
-	opacity: 0.36;
+	opacity: 0.44;
+	filter: saturate(0.75);
 	cursor: default;
-}
-
-.vo-rst-tb-sep {
-	width: 1px;
-	height: 18px;
-	margin: 0 3px;
-	background: var(--vgtk-color-borders, #2b2e39);
-	flex: none;
 }
 
 /* Main Workspace (Viewport + Configurable Thumbnailbar) */
@@ -376,10 +400,33 @@
 	min-height: 0;
 	position: relative;
 	overflow: hidden;
-	background: var(--vo-rst-canvas-bg, #23262e);
+	background: var(--vo-rst-canvas-bg, #353945);
 	display: flex;
 	align-items: center;
 	justify-content: center;
+}
+
+.vo-rst-empty-watermark {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 100%;
+	height: 100%;
+	pointer-events: none;
+	user-select: none;
+}
+
+.vo-rst-empty-watermark[hidden] {
+	display: none;
+}
+
+.vo-rst-empty-watermark svg {
+	width: min(56%, 260px);
+	height: min(56%, 260px);
+	max-width: 260px;
+	max-height: 260px;
+	color: var(--vgtk-color-theme_fg_color, #d3dae3);
+	display: block;
 }
 
 .vo-rst-viewport.vo-pannable {
@@ -440,11 +487,11 @@
 	flex: none;
 	height: 22px;
 	min-height: 22px;
-	padding: 0 8px;
-	background: var(--vgtk-color-theme_base_color, #2f343f);
-	border-top: 1px solid var(--vgtk-color-borders, #2b2e39);
-	color: #9ba5b5;
-	font-size: 11px;
+	padding: 0 6px;
+	background: var(--vgtk-color-theme_bg_color, #353945);
+	border-top: 1px solid rgb(0 0 0 / 16%);
+	color: var(--vgtk-color-theme_fg_color, #d3dae3);
+	font-size: 11.5px;
 	box-sizing: border-box;
 	gap: 0;
 	overflow: hidden;
@@ -469,6 +516,10 @@
 	border-left: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #2b2e39));
 	white-space: nowrap;
 	color: #b8c0cc;
+}
+
+.vo-rst-sb-cell[hidden] {
+	display: none;
 }
 
 .vo-rst-sb-cell:last-child {

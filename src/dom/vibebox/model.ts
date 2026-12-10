@@ -118,8 +118,13 @@ export interface VmSnapshot {
 
 export const STATIC_VIBEDOS_PREVIEWS = new Set([
 	'vibedos-msdos',
+	'vibedos-msdos622',
 	'vibedos-freedos',
+	'vibedos-freegem',
+	'vibedos-drdos',
 	'vibedos-win101',
+	'vibedos-win203',
+	'vibedos-win30',
 	'vibedos-win31',
 	'vibedos-win95',
 	'vibedos-win98',
@@ -197,6 +202,15 @@ export interface VirtualNetwork {
 }
 
 export const DEFAULT_WISP_RELAY = 'wss://holywisp.fracit.al/';
+export const VIBEDOS_NET_TOOLS_SLOT: VmStorageSlot = {
+	kind: 'cdrom',
+	source: 'remote',
+	label: 'vibeos-net-tools.img (D:)',
+	url: '/vibedos-extras/vibeos-net-tools.img',
+	size: 2_621_440,
+};
+export const VIBEDOS_MAX_MEMORY_MB = 3584;
+export const V86_MAX_MEMORY_MB = 2048;
 const STORAGE_KEY = 'vibebox.v1';
 const remoteUrl = (name: string): string => `https://i.copy.sh/${name}`;
 
@@ -352,15 +366,74 @@ const PRESET_SEEDS: PresetSeed[] = [
 		group: 'Windows',
 		osFamily: 'win31',
 		osLabel: 'Windows 1.01 (vibeDOS)',
-		description: 'Original 1985 Microsoft Windows 1.01 floppy booted natively on vibeDOS.',
+		description: 'Original 1985 Microsoft Windows 1.01 floppy booted natively on vibeDOS with Clock, Calendar, Cardfile, Notepad, Paint, Reversi, Write, Calculator, Terminal, Control Panel, and an attached C: extras disk (README, notes, Paint .MSP art, launcher).',
 		engine: 'vibedos',
 		cpuCount: 2,
 		memoryMb: 16,
 		vgaMemoryMb: 2,
+		graphicsController: 'VBoxSVGA',
+		enable3d: true,
 		stateImageUrl: '/vibedos-states/win101.vds.br',
 		bootOrder: ['fda', 'hda', 'cdrom'],
 		storage: {
 			fda: { kind: 'fda', source: 'preset', label: 'windows101.img', image: 'windows101.img', size: 1474560 },
+			hda: { kind: 'hda', source: 'preset', label: 'win101-extras.img', url: '/vibedos-disks/win101-extras.img', size: 2064384 },
+		},
+	},
+	{
+		key: 'vibedos-win203',
+		name: 'Windows 2.03 (vibeDOS)',
+		group: 'Windows',
+		osFamily: 'win31',
+		osLabel: 'Windows 2.03 (vibeDOS)',
+		description: 'Microsoft Windows 2.03 overlapping-window desktop over MS-DOS 3.30 booted natively on vibeDOS with VGA graphics and Wisp networking.',
+		engine: 'vibedos',
+		cpuCount: 2,
+		memoryMb: 16,
+		vgaMemoryMb: 4,
+		graphicsController: 'VBoxSVGA',
+		enable3d: true,
+		stateImageUrl: '/vibedos-states/win203.vds.br',
+		bootOrder: ['hda', 'fda', 'cdrom'],
+		storage: {
+			hda: {
+				kind: 'hda',
+				source: 'remote',
+				label: 'windows2.img',
+				url: remoteUrl('windows2.img'),
+				size: 4177920,
+				async: true,
+				fixedChunkSize: 262144,
+				useParts: false,
+			},
+		},
+	},
+	{
+		key: 'vibedos-win30',
+		name: 'Windows 3.0 (vibeDOS)',
+		group: 'Windows',
+		osFamily: 'win31',
+		osLabel: 'Windows 3.0 (vibeDOS)',
+		description: 'Microsoft Windows 3.0 with Program Manager, Accessories, Games, and CorelDRAW booted natively on vibeDOS over Wisp streaming.',
+		engine: 'vibedos',
+		cpuCount: 2,
+		memoryMb: 32,
+		vgaMemoryMb: 8,
+		graphicsController: 'VBoxSVGA',
+		enable3d: true,
+		stateImageUrl: '/vibedos-states/win30.vds.br',
+		bootOrder: ['hda', 'fda', 'cdrom'],
+		storage: {
+			hda: {
+				kind: 'hda',
+				source: 'remote',
+				label: 'windows30.img',
+				url: remoteUrl('windows30.img'),
+				size: 25165824,
+				async: true,
+				fixedChunkSize: 262144,
+				useParts: false,
+			},
 		},
 	},
 	{
@@ -545,6 +618,34 @@ const PRESET_SEEDS: PresetSeed[] = [
 		},
 	},
 	{
+		key: 'vibedos-msdos622',
+		name: 'MS-DOS 6.22 (vibeDOS)',
+		group: 'DOS',
+		osFamily: 'dos',
+		osLabel: 'MS-DOS 6.22 (vibeDOS)',
+		description: 'Classic MS-DOS 6.22 hard disk image with SMARTDRV, DOSKEY, and standard utilities streamed over Wisp and booted natively on vibeDOS.',
+		engine: 'vibedos',
+		cpuCount: 2,
+		memoryMb: 16,
+		vgaMemoryMb: 2,
+		graphicsController: 'VBoxSVGA',
+		enable3d: true,
+		bootOrder: ['hda', 'fda', 'cdrom'],
+		stateImageUrl: '/vibedos-states/msdos622.vds.br',
+		storage: {
+			hda: {
+				kind: 'hda',
+				source: 'remote',
+				label: 'msdos.img',
+				url: remoteUrl('msdos.img'),
+				size: 8388608,
+				async: true,
+				fixedChunkSize: 262144,
+				useParts: false,
+			},
+		},
+	},
+	{
 		key: 'vibedos-msdos',
 		name: 'MS-DOS 4.01 (vibeDOS)',
 		group: 'DOS',
@@ -562,6 +663,34 @@ const PRESET_SEEDS: PresetSeed[] = [
 		},
 	},
 	{
+		key: 'vibedos-freegem',
+		name: 'FreeDOS 1.1 + FreeGEM (vibeDOS)',
+		group: 'DOS',
+		osFamily: 'dos',
+		osLabel: 'FreeDOS 1.1 + FreeGEM (vibeDOS)',
+		description: 'Full 200 MB FreeDOS 1.1 hard disk with the 800x600 SVGA OpenGEM graphical desktop, CuteMouse, DOSLFN, and Wisp chunk streaming on vibeDOS.',
+		engine: 'vibedos',
+		cpuCount: 2,
+		memoryMb: 32,
+		vgaMemoryMb: 8,
+		graphicsController: 'VBoxSVGA',
+		enable3d: true,
+		bootOrder: ['hda', 'fda', 'cdrom'],
+		stateImageUrl: '/vibedos-states/freegem.vds.br',
+		storage: {
+			hda: {
+				kind: 'hda',
+				source: 'remote',
+				label: 'freegem/.bin',
+				url: remoteUrl('freegem/.bin'),
+				size: 209715200,
+				async: true,
+				fixedChunkSize: 262144,
+				useParts: true,
+			},
+		},
+	},
+	{
 		key: 'vibedos-freedos',
 		name: 'FreeDOS 7.22 (vibeDOS)',
 		group: 'DOS',
@@ -576,6 +705,34 @@ const PRESET_SEEDS: PresetSeed[] = [
 		stateImageUrl: '/vibedos-states/freedos.vds.br',
 		storage: {
 			fda: { kind: 'fda', source: 'preset', label: 'freedos722.img', image: 'freedos722.img', size: 737280 },
+		},
+	},
+	{
+		key: 'vibedos-drdos',
+		name: 'DR DOS 9.0 (vibeDOS)',
+		group: 'DOS',
+		osFamily: 'dos',
+		osLabel: 'DR DOS 9.0 (vibeDOS)',
+		description: 'DR DOS 9.0 FAT16 hard disk image with EMS and LBA support streamed over Wisp and booted natively on vibeDOS.',
+		engine: 'vibedos',
+		cpuCount: 2,
+		memoryMb: 32,
+		vgaMemoryMb: 4,
+		graphicsController: 'VBoxSVGA',
+		enable3d: true,
+		bootOrder: ['hda', 'fda', 'cdrom'],
+		stateImageUrl: '/vibedos-states/drdos.vds.br',
+		storage: {
+			hda: {
+				kind: 'hda',
+				source: 'remote',
+				label: 'drdos9_boot16_en.img',
+				url: remoteUrl('drdos9_boot16_en.img'),
+				size: 125829120,
+				async: true,
+				fixedChunkSize: 262144,
+				useParts: false,
+			},
 		},
 	},
 	{
@@ -1242,6 +1399,9 @@ export class VibeBoxStore {
 					if (def && norm.stateImageUrl === undefined && def.stateImageUrl !== undefined) {
 						norm.stateImageUrl = def.stateImageUrl;
 					}
+					if (def && norm.id === 'vibedos-win101' && !norm.storage.hda && def.storage.hda) {
+						norm.storage.hda = { ...def.storage.hda };
+					}
 					loaded.push(norm);
 				}
 				for (const def of defaults) {
@@ -1344,9 +1504,14 @@ export class VibeBoxStore {
 			'vibedos-win98',
 			'vibedos-win95',
 			'vibedos-win31',
+			'vibedos-win30',
+			'vibedos-win203',
 			'vibedos-win101',
+			'vibedos-freegem',
 			'vibedos-freedos',
+			'vibedos-msdos622',
 			'vibedos-msdos',
+			'vibedos-drdos',
 		];
 		const vibedos: VmConfig[] = [];
 		const others: VmConfig[] = [];

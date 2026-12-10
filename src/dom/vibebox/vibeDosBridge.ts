@@ -5,6 +5,7 @@
 import { assetUrl } from '../types';
 import { stompFetch } from '../browser';
 import {
+	VIBEDOS_MAX_MEMORY_MB,
 	defaultEnable3d,
 	defaultGraphicsController,
 	is3dCapableController,
@@ -547,6 +548,14 @@ export class VibeDosSession implements VmSession {
 			}
 
 			const fdaBytes = await fdaPromise;
+			let hdbBytes: Uint8Array | null = null;
+			if (this.config.storage.cdrom && this.config.storage.cdrom.source !== 'none') {
+				try {
+					hdbBytes = await loadDiskSlotBytes(this.config.storage.cdrom, abort.signal);
+				} catch {
+					// Secondary tools disk is optional; continue booting if fetch fails.
+				}
+			}
 			if (this.destroyed || sequence !== this.generation || abort.signal.aborted) {
 				return;
 			}
@@ -555,6 +564,7 @@ export class VibeDosSession implements VmSession {
 			this.totalDiskBytes =
 				(fdaBytes?.byteLength ?? 0) +
 				(hdaBytes?.byteLength ?? 0) +
+				(hdbBytes?.byteLength ?? 0) +
 				(hdaStream?.totalSize ?? 0);
 
 			const hasHda = Boolean(hdaBytes || hdaStream);
@@ -663,6 +673,15 @@ export class VibeDosSession implements VmSession {
 				this.callbacks.onDiskActivity?.('hd', 'read');
 			}
 
+			let hdbPayload: Uint8Array | null = null;
+			if (hdbBytes) {
+				hdbPayload = new Uint8Array(hdbBytes.byteLength);
+				hdbPayload.set(hdbBytes);
+				transfer.push(hdbPayload.buffer);
+				this.diskReads++;
+				this.callbacks.onDiskActivity?.('cd', 'read');
+			}
+
 			let hdaRemote: VibeDosRemoteDiskMeta | null = null;
 			if (hdaStream) {
 				const initialCopies = hdaInitialChunks.map((entry) => {
@@ -685,7 +704,7 @@ export class VibeDosSession implements VmSession {
 
 			const memoryMb = Math.max(
 				16,
-				Math.min(256, this.config.memoryMb || (hdaBytes || hdaStream ? 64 : 16))
+				Math.min(VIBEDOS_MAX_MEMORY_MB, this.config.memoryMb || (hdaBytes || hdaStream ? 64 : 16))
 			);
 			const cpuCount = Math.max(1, Math.min(8, Math.floor(this.config.cpuCount ?? 2)));
 			const vramMb = Math.max(
@@ -748,6 +767,7 @@ export class VibeDosSession implements VmSession {
 					enable3d,
 					fdaBytes: fdaPayload,
 					hdaBytes: hdaPayload,
+					hdbBytes: hdbPayload,
 					hdaRemote,
 					stateBytes,
 				},
@@ -1016,6 +1036,11 @@ export class VibeDosSession implements VmSession {
 
 			case 'disk-read-chunk': {
 				void this.handleRunnerDiskReadChunk(msg.chunkIndex, msg.prefetch ?? [], sequence);
+				return;
+			}
+
+			case 'http-proxy-request': {
+				void this.handleRunnerHttpProxyRequest(msg, sequence);
 				return;
 			}
 
@@ -1345,6 +1370,94 @@ export class VibeDosSession implements VmSession {
 				[payload]
 			);
 		});
+	}
+
+	async attachSecondaryDisk(slot: VmStorageSlot | null): Promise<void> {
+		if (!slot || slot.source === 'none') {
+			delete this.config.storage.cdrom;
+			this.postToRunner({ type: 'attach-hdb', hdbBytes: null });
+			return;
+		}
+		this.config.storage.cdrom = { ...slot };
+		const bytes = await loadDiskSlotBytes(slot, new AbortController().signal);
+		if (!bytes || this.destroyed) return;
+		const copy = new Uint8Array(bytes.byteLength);
+		copy.set(bytes);
+		this.diskReads++;
+		this.callbacks.onDiskActivity?.('cd', 'read');
+		this.postToRunner({ type: 'attach-hdb', hdbBytes: copy }, [copy.buffer]);
+	}
+
+	private async handleRunnerHttpProxyRequest(
+		msg: Extract<RunnerToHostMsg, { type: 'http-proxy-request' }>,
+		sequence: number
+	): Promise<void> {
+		try {
+			const cleanHeaders: Record<string, string> = {};
+			for (const [k, v] of Object.entries(msg.headers)) {
+				const lower = k.toLowerCase();
+				if (
+					lower === 'host' ||
+					lower === 'proxy-connection' ||
+					lower === 'connection' ||
+					lower === 'accept-encoding' ||
+					lower === 'content-length'
+				) {
+					continue;
+				}
+				cleanHeaders[k] = v;
+			}
+			const bodyPayload =
+				msg.body && msg.body.byteLength > 0 && msg.method !== 'GET' && msg.method !== 'HEAD'
+					? msg.body.slice()
+					: undefined;
+			let resp: Response;
+			try {
+				resp = await stompFetch(msg.url, {
+					method: msg.method,
+					headers: cleanHeaders,
+					...(bodyPayload ? { body: bodyPayload } : {}),
+				});
+			} catch {
+				resp = await fetch(msg.url, {
+					method: msg.method,
+					headers: cleanHeaders,
+					redirect: 'follow',
+					...(bodyPayload ? { body: bodyPayload } : {}),
+				});
+			}
+			const respHeaders: Record<string, string> = {};
+			resp.headers.forEach((value, key) => {
+				respHeaders[key.toLowerCase()] = value;
+			});
+			const body =
+				msg.method === 'HEAD'
+					? new Uint8Array(0)
+					: new Uint8Array(await resp.arrayBuffer());
+			if (this.destroyed || sequence !== this.generation) return;
+			this.callbacks.onNetActivity?.('rx');
+			const transfer: Transferable[] = body.byteLength > 0 ? [body.buffer] : [];
+			this.postToRunner(
+				{
+					type: 'http-proxy-response',
+					requestId: msg.requestId,
+					ok: true,
+					status: resp.status,
+					statusText: resp.statusText || 'OK',
+					headers: respHeaders,
+					body,
+				},
+				transfer
+			);
+		} catch (err) {
+			if (this.destroyed || sequence !== this.generation) return;
+			this.postToRunner({
+				type: 'http-proxy-response',
+				requestId: msg.requestId,
+				ok: false,
+				error: err instanceof Error ? err.message : String(err),
+			});
+		}
 	}
 
 	getStats(): VmSessionStats {

@@ -17,6 +17,7 @@ import { Cpu16 } from './cpu16';
 import { DualDmaController } from './dma';
 import { DosExtenders } from './dosExtenders';
 import { DosKernel, MemoryDosFs, parseMzHeader, parseNeHeader, type DosFsLike } from './dosKernel';
+import { HyperVEnlightenments } from './hyperv';
 import { IdeController, MemoryIdeBlockDevice, type IdeBlockDevice } from './ide';
 import { DosMemory, type DosMemoryOptions } from './memory';
 import {
@@ -38,7 +39,9 @@ import {
 	type SnapshotSummary,
 } from './snapshot';
 import { BochsSvga, type SvgaFrame } from './svga';
+import { UsbHidTablet } from './usbTablet';
 import { VgaController, type VideoFrame } from './vga';
+import { VmMouse } from './vmmouse';
 
 export {
 	AudioHardware,
@@ -48,6 +51,7 @@ export {
 	DosKernel,
 	DosMemory,
 	DualDmaController,
+	HyperVEnlightenments,
 	IdeController,
 	InPortMouse,
 	IoApic,
@@ -59,7 +63,9 @@ export {
 	PciBus,
 	SerialMouse,
 	SubpixelDeltaAccumulator,
+	UsbHidTablet,
 	VgaController,
+	VmMouse,
 	buildCornerHomingSteps,
 	computePaintedVideoRect,
 	inspectVibeDosSnapshot,
@@ -98,10 +104,13 @@ export class VibeDosMachine {
 	readonly pci: PciBus;
 	readonly serialMouse: SerialMouse;
 	readonly inPortMouse: InPortMouse;
+	readonly vmmouse: VmMouse;
+	readonly usbTablet: UsbHidTablet;
 	readonly dma: DualDmaController;
 	readonly audio: AudioHardware;
 	readonly apic: LocalApic;
 	readonly ioApic: IoApic;
+	readonly hyperv: HyperVEnlightenments;
 	readonly cpuCount: number;
 	readonly dosExtenders: DosExtenders;
 	readonly cpu: Cpu16;
@@ -134,12 +143,20 @@ export class VibeDosMachine {
 		this.nic = new Ne2000Nic();
 		this.nic.attachToMemory(this.memory);
 
+		this.vmmouse = new VmMouse();
+		this.vmmouse.attachToMemory(this.memory);
+
+		this.usbTablet = new UsbHidTablet();
+		this.usbTablet.attachToMemory(this.memory);
+
 		this.pci = new PciBus({
 			vgaLfbBase: this.svga.lfbBase,
 			vgaLfbSize: this.svga.vramSize,
 			onVgaBar0Relocate: (newBase) => this.svga.relocateLfb(this.memory, newBase),
 			nicIoBase: this.nic.pciIoBase,
 			onNicBar0Relocate: (newBase) => this.nic.relocatePciBase(this.memory, newBase),
+			usbIoBase: this.usbTablet.ioBase,
+			onUsbBar4Relocate: (newBase) => this.usbTablet.relocateIoBase(this.memory, newBase),
 		});
 		this.pci.attachToMemory(this.memory);
 		// Enable PIIX3 (00:01.1) Primary & Secondary IDE decode bits (reg 0x40/0x42 bit 15)
@@ -167,16 +184,31 @@ export class VibeDosMachine {
 		this.ioApic = new IoApic(this.cpuCount);
 		this.ioApic.attachToMemory(this.memory);
 
+		this.hyperv = new HyperVEnlightenments({
+			maxVcpus: this.cpuCount,
+			maxLogicalProcessors: this.cpuCount,
+			gpuParavirt: true,
+			onApicEoi: () => this.apic.write32(0x0B0, 0),
+			onApicIcrWrite: (lo, hi) => {
+				this.apic.write32(0x310, hi);
+				this.apic.write32(0x300, lo);
+			},
+			onApicTprRead: () => this.apic.read32(0x080),
+			onApicTprWrite: (val) => this.apic.write32(0x080, val),
+		});
+
 		this.dosExtenders = new DosExtenders(this.memory);
 
 		this.cpu = new Cpu16(this.memory);
 		this.cpu.apicId = 0;
 		this.cpu.cpuCount = this.cpuCount;
+		this.cpu.hyperv = this.hyperv;
 		this.apCpus = [];
 		for (let id = 1; id < this.cpuCount; id++) {
 			const ap = new Cpu16(this.memory);
 			ap.apicId = id;
 			ap.cpuCount = this.cpuCount;
+			ap.hyperv = this.hyperv;
 			ap.halted = true;
 			this.apCpus.push(ap);
 		}
@@ -247,6 +279,7 @@ export class VibeDosMachine {
 		this.cpu.cpuCount = this.cpuCount;
 		this.apic.reset();
 		this.ioApic.reset();
+		this.hyperv.reset();
 		for (let i = 0; i < this.apCpus.length; i++) {
 			const ap = this.apCpus[i];
 			const id = i + 1;
@@ -345,6 +378,9 @@ export class VibeDosMachine {
 				this.memory.picMaster.raiseIrq(0);
 			}
 			this.memory.tickRtc();
+			if (this.usbTablet.isRunning()) {
+				this.usbTablet.processFrame();
+			}
 		} else {
 			// Default 18.2 Hz DOS timer (reload 0 / 65536) ticks quickly so real-mode boot
 			// delays finish promptly; high-frequency OS timers (e.g. Win2K/XP 10ms reload=11949)
@@ -358,6 +394,9 @@ export class VibeDosMachine {
 				if (this.memory.pit.tick(ticks)) {
 					this.memory.picMaster.raiseIrq(0);
 					this.memory.tickRtc();
+					if (this.usbTablet.isRunning()) {
+						this.usbTablet.processFrame();
+					}
 				}
 			}
 		}
@@ -396,8 +435,14 @@ export class VibeDosMachine {
 		this.cpu.halted = false;
 	}
 
+	isAbsoluteMouseActive(): boolean {
+		return this.vmmouse.isAbsoluteActive() || this.usbTablet.isActive();
+	}
+
 	isGuestMouseActive(): boolean {
 		return (
+			this.vmmouse.isAbsoluteActive() ||
+			this.usbTablet.isActive() ||
 			(this.memory.isAuxEnabled() && this.memory.isAuxReporting()) ||
 			this.serialMouse.isListening() ||
 			this.inPortMouse.isListening() ||
@@ -439,6 +484,22 @@ export class VibeDosMachine {
 		this.lastMouseY = ny;
 		this.lastMouseButtons = btn;
 
+		if (this.vmmouse.isAbsoluteActive()) {
+			const screen = this.getScreenSize();
+			this.vmmouse.setAbsolutePosition(nx, ny, screen.width, screen.height, btn, 0);
+			this.cpu.halted = false;
+			this.bios.setMouseState(nx, ny, btn, this.cpu);
+			return;
+		}
+
+		if (this.usbTablet.isActive()) {
+			const screen = this.getScreenSize();
+			this.usbTablet.setAbsolutePosition(nx, ny, screen.width, screen.height, btn, 0);
+			this.cpu.halted = false;
+			this.bios.setMouseState(nx, ny, btn, this.cpu);
+			return;
+		}
+
 		if (changed) {
 			this.dispatchRelativeMouse(dx, dy, btn);
 			this.cpu.halted = false;
@@ -449,6 +510,7 @@ export class VibeDosMachine {
 	// Pin the active relative guest mouse device (PS/2 > Serial > InPort) to (0, 0) using fast homing steps,
 	// then walk to exact (x, y) using acceleration-safe micro-steps so the guest cursor snaps
 	// 1:1 to the host pointer on entry, mode change, or driver initialization.
+	// Skips corner-homing when an absolute hardware pointer (VMMouse or USB HID Tablet) is active.
 	homeAndSyncMouse(x: number, y: number, buttons: number): void {
 		const screen = this.getScreenSize();
 		const maxX = Math.max(0, screen.width - 1);
@@ -456,6 +518,12 @@ export class VibeDosMachine {
 		const tx = Math.max(0, Math.min(maxX, Math.round(x)));
 		const ty = Math.max(0, Math.min(maxY, Math.round(y)));
 		const btn = buttons & 0x07;
+
+		if (this.isAbsoluteMouseActive()) {
+			this.setMouseState(tx, ty, btn);
+			return;
+		}
+
 		const homeDx = -(Math.max(1, screen.width) + 32);
 		const homeDy = -(Math.max(1, screen.height) + 32);
 
@@ -498,6 +566,20 @@ export class VibeDosMachine {
 		this.lastMouseX = nx;
 		this.lastMouseY = ny;
 		this.lastMouseButtons = btn;
+
+		if (this.vmmouse.isAbsoluteActive()) {
+			this.vmmouse.setAbsolutePosition(nx, ny, screen.width, screen.height, btn, 0);
+			this.cpu.halted = false;
+			this.bios.setMouseState(nx, ny, btn, this.cpu);
+			return;
+		}
+
+		if (this.usbTablet.isActive()) {
+			this.usbTablet.setAbsolutePosition(nx, ny, screen.width, screen.height, btn, 0);
+			this.cpu.halted = false;
+			this.bios.setMouseState(nx, ny, btn, this.cpu);
+			return;
+		}
 
 		if (changed) {
 			this.dispatchRelativeMouse(dx, dy, btn);

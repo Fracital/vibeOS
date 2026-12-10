@@ -6,6 +6,7 @@
 import {
 	isCleanWin32Title,
 	isHelperWin32Window,
+	isSecondaryTopLevelWin32Window,
 	selectPrimaryWin32Window,
 	type Win32MenuItemSnapshot,
 	type Win32MenuSnapshot,
@@ -90,11 +91,23 @@ export interface Win32MenuItemExtended extends Win32MenuItemSnapshot {
 	children?: Win32MenuItemExtended[];
 }
 
+export interface Win32SecondaryWindowHost {
+	container: HTMLElement;
+	setTitle(title: string): void;
+	setClientSize(width: number, height: number, menuBarHeight: number, initial: boolean): void;
+	focus(): void;
+	close(): void;
+}
+
 export interface Win32HtmlRendererOptions {
 	theme?: Win32HtmlTheme;
 	embedded?: boolean;
 	onHostMessage?: (msg: X86HleHostMessage) => void;
 	onTitleChange?: (title: string) => void;
+	createSecondaryWindowHost?: (
+		snap: Win32WindowSnapshot,
+		onUserClose: () => void,
+	) => Win32SecondaryWindowHost | null;
 	autoInjectStyles?: boolean;
 	enableAudio?: boolean;
 }
@@ -117,6 +130,9 @@ interface CachedFramebuffer {
 interface WindowDomRecord {
 	hwnd: number;
 	isPrimaryEmbedded: boolean;
+	externalHost: Win32SecondaryWindowHost | null;
+	lastExternalTitle: string;
+	lastExternalSizeKey: string;
 	root: HTMLDivElement;
 	titleBar: HTMLDivElement | null;
 	titleText: HTMLSpanElement | null;
@@ -1161,6 +1177,10 @@ export class Win32HtmlRenderer {
 	private readonly embedded: boolean;
 	private onHostMessage: ((msg: X86HleHostMessage) => void) | null;
 	private readonly onTitleChange: ((title: string) => void) | null;
+	private readonly createSecondaryWindowHost:
+		| ((snap: Win32WindowSnapshot, onUserClose: () => void) => Win32SecondaryWindowHost | null)
+		| null;
+	private readonly closedByUserHwnds = new Set<number>();
 	private primaryEmbeddedHwnd = 0;
 	private lastReportedTitle = '';
 	private activeHwnd = 0;
@@ -1177,6 +1197,7 @@ export class Win32HtmlRenderer {
 		this.doc = container.ownerDocument;
 		this.onHostMessage = options.onHostMessage ?? null;
 		this.onTitleChange = options.onTitleChange ?? null;
+		this.createSecondaryWindowHost = options.createSecondaryWindowHost ?? null;
 		this.enableAudio = options.enableAudio ?? true;
 		this.embedded = options.embedded ?? false;
 		this.audio = new Win32WebAudioPlayer();
@@ -1219,7 +1240,8 @@ export class Win32HtmlRenderer {
 		if (!popup) return;
 		popup.style.left = '0';
 		popup.style.right = 'auto';
-		const desktopRect = this.desktopEl.getBoundingClientRect();
+		const desktopEl = topEl.closest<HTMLElement>('.w32-desktop') ?? this.desktopEl;
+		const desktopRect = desktopEl.getBoundingClientRect();
 		const popupRect = popup.getBoundingClientRect();
 		if (desktopRect.width > 0 && popupRect.right > desktopRect.right) {
 			popup.style.left = 'auto';
@@ -1315,25 +1337,66 @@ export class Win32HtmlRenderer {
 			}
 		}
 
-		for (const winSnap of tree.windows) {
-			// Never render hidden/message-only helper windows (CalcMsgPumpWnd, IME, tooltips, etc.) in embedded mode.
-			if (this.embedded && (winSnap.parentHwnd !== 0 || isHelperWin32Window(winSnap))) {
-				continue;
+		const visibleTreeHwnds = new Set<number>();
+		for (const w of tree.windows) {
+			if (w.visible) visibleTreeHwnds.add(w.hwnd);
+		}
+		for (const hwnd of this.closedByUserHwnds) {
+			if (!visibleTreeHwnds.has(hwnd)) {
+				this.closedByUserHwnds.delete(hwnd);
 			}
-			const isPrimaryEmbedded = this.embedded && winSnap.hwnd === this.primaryEmbeddedHwnd;
+		}
+
+		for (const winSnap of tree.windows) {
+			let isPrimaryEmbedded = false;
+			let shouldUseExternalHost = false;
+			if (this.embedded) {
+				if (winSnap.hwnd === this.primaryEmbeddedHwnd) {
+					if (winSnap.parentHwnd !== 0 || isHelperWin32Window(winSnap)) {
+						continue;
+					}
+					isPrimaryEmbedded = true;
+				} else if (isSecondaryTopLevelWin32Window(winSnap, this.primaryEmbeddedHwnd)) {
+					if (this.closedByUserHwnds.has(winSnap.hwnd)) {
+						continue;
+					}
+					shouldUseExternalHost = this.createSecondaryWindowHost !== null;
+				} else {
+					continue;
+				}
+			}
+
 			seen.add(winSnap.hwnd);
 			let rec = this.windows.get(winSnap.hwnd);
-			if (rec && rec.isPrimaryEmbedded !== isPrimaryEmbedded) {
+			const expectFillMode = isPrimaryEmbedded || shouldUseExternalHost;
+			const hostModeMismatch =
+				rec !== undefined &&
+				(rec.isPrimaryEmbedded !== expectFillMode || (rec.externalHost !== null) !== shouldUseExternalHost);
+			if (rec && hostModeMismatch) {
 				rec.root.remove();
+				rec.externalHost?.close();
 				this.windows.delete(winSnap.hwnd);
 				rec = undefined;
 			}
 			if (!rec) {
-				rec = this.createTopLevelWindow(winSnap, isPrimaryEmbedded);
+				let externalHost: Win32SecondaryWindowHost | null = null;
+				if (shouldUseExternalHost && this.createSecondaryWindowHost) {
+					const targetHwnd = winSnap.hwnd;
+					externalHost = this.createSecondaryWindowHost(winSnap, () => {
+						this.closedByUserHwnds.add(targetHwnd);
+						this.emitHostMessage({ type: 'close-window', hwnd: targetHwnd });
+					});
+				}
+				const fillContainer = isPrimaryEmbedded || externalHost !== null;
+				rec = this.createTopLevelWindow(winSnap, fillContainer, externalHost);
 				this.windows.set(winSnap.hwnd, rec);
-				this.desktopEl.appendChild(rec.root);
+				if (externalHost) {
+					externalHost.container.appendChild(rec.root);
+				} else {
+					this.desktopEl.appendChild(rec.root);
+				}
 				this.focusWindow(winSnap.hwnd);
-				if (isPrimaryEmbedded) {
+				if (fillContainer) {
 					rec.root.focus({ preventScroll: true });
 				}
 			}
@@ -1343,6 +1406,7 @@ export class Win32HtmlRenderer {
 		for (const [hwnd, rec] of this.windows.entries()) {
 			if (!seen.has(hwnd)) {
 				rec.root.remove();
+				rec.externalHost?.close();
 				this.windows.delete(hwnd);
 			}
 		}
@@ -1363,7 +1427,7 @@ export class Win32HtmlRenderer {
 			let topSecondary: WindowDomRecord | null = null;
 			let topZ = -1;
 			for (const rec of this.windows.values()) {
-				if (!rec.isPrimaryEmbedded && rec.root.style.display !== 'none') {
+				if (!rec.isPrimaryEmbedded && !rec.externalHost && rec.root.style.display !== 'none') {
 					const z = parseInt(rec.root.style.zIndex || '0', 10) || 0;
 					if (z >= topZ) {
 						topZ = z;
@@ -1463,13 +1527,19 @@ export class Win32HtmlRenderer {
 		return banner;
 	}
 
-	private createTopLevelWindow(snap: Win32WindowSnapshot, isPrimaryEmbedded = false): WindowDomRecord {
+	private createTopLevelWindow(
+		snap: Win32WindowSnapshot,
+		isPrimaryEmbedded = false,
+		externalHost: Win32SecondaryWindowHost | null = null,
+	): WindowDomRecord {
 		const root = this.doc.createElement('div');
-		root.className = isPrimaryEmbedded
-			? 'w32-window w32-embedded-primary'
-			: this.embedded
-				? 'w32-window w32-embedded-secondary'
-				: 'w32-window';
+		root.className = externalHost
+			? 'w32-window w32-embedded-primary w32-external-secondary'
+			: isPrimaryEmbedded
+				? 'w32-window w32-embedded-primary'
+				: this.embedded
+					? 'w32-window w32-embedded-secondary'
+					: 'w32-window';
 		root.dataset.hwnd = String(snap.hwnd);
 		root.tabIndex = 0;
 
@@ -1555,6 +1625,9 @@ export class Win32HtmlRenderer {
 		const rec: WindowDomRecord = {
 			hwnd: snap.hwnd,
 			isPrimaryEmbedded,
+			externalHost,
+			lastExternalTitle: '',
+			lastExternalSizeKey: '',
 			root,
 			titleBar,
 			titleText,
@@ -1764,7 +1837,13 @@ export class Win32HtmlRenderer {
 		this.activeHwnd = hwnd;
 		this.zCounter += 1;
 		for (const [id, rec] of this.windows.entries()) {
-			if (rec.isPrimaryEmbedded) {
+			if (rec.externalHost) {
+				rec.root.style.zIndex = '1';
+				rec.root.classList.toggle('w32-inactive', id !== hwnd);
+				if (id === hwnd) {
+					rec.externalHost.focus();
+				}
+			} else if (rec.isPrimaryEmbedded) {
 				rec.root.style.zIndex = '1';
 				rec.root.classList.toggle('w32-inactive', id !== hwnd);
 			} else if (id === hwnd) {
@@ -1789,7 +1868,22 @@ export class Win32HtmlRenderer {
 
 		const clientW = Math.max(1, Math.round(snap.clientRect.right - snap.clientRect.left));
 		const clientH = Math.max(1, Math.round(snap.clientRect.bottom - snap.clientRect.top));
-		if (!rec.isPrimaryEmbedded) {
+		if (rec.externalHost) {
+			const nextTitle = isCleanWin32Title(snap.text)
+				? snap.text.trim()
+				: (snap.text.trim() || snap.className);
+			if (nextTitle && nextTitle !== rec.lastExternalTitle) {
+				rec.lastExternalTitle = nextTitle;
+				rec.externalHost.setTitle(nextTitle);
+			}
+			const menuBarH = snap.menu && snap.menu.items.length > 0 ? 19 : 0;
+			const sizeKey = `${clientW}x${clientH}+${menuBarH}`;
+			if (sizeKey !== rec.lastExternalSizeKey) {
+				const isInitial = rec.lastExternalSizeKey === '';
+				rec.lastExternalSizeKey = sizeKey;
+				rec.externalHost.setClientSize(clientW, clientH, menuBarH, isInitial);
+			}
+		} else if (!rec.isPrimaryEmbedded) {
 			rec.clientArea.style.width = `${clientW}px`;
 			rec.clientArea.style.height = `${clientH}px`;
 		}
@@ -1814,7 +1908,7 @@ export class Win32HtmlRenderer {
 		}
 
 		// Pure framebuffer apps (e.g. DOOM, Spider Solitaire) with no child controls scale cleanly inside embedded host windows.
-		const isPureCanvas = rec.isPrimaryEmbedded && snap.children.length === 0;
+		const isPureCanvas = rec.isPrimaryEmbedded && !rec.externalHost && snap.children.length === 0;
 		rec.root.classList.toggle('w32-pure-canvas', isPureCanvas);
 
 		// Sync 1:1 canvas size if no larger framebuffer has been blitted yet
@@ -2586,7 +2680,11 @@ export class Win32HtmlRenderer {
 		this.doc.removeEventListener('mousedown', this.docClickHandler);
 		this.doc.removeEventListener('keydown', this.docKeyHandler);
 		this.audio.close();
+		for (const rec of this.windows.values()) {
+			rec.externalHost?.close();
+		}
 		this.windows.clear();
+		this.closedByUserHwnds.clear();
 		this.fbCache.clear();
 		this.desktopEl.remove();
 	}

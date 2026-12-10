@@ -1,0 +1,275 @@
+// Stealth Hyper-V TLFS enlightenments (CPUID 0x40000000..0x40000005, Hyper-V MSRs, and GPU-P capability).
+// Standard CPUID leaves (0, 1, 0x80000002..0x80000004) remain clean real Intel hardware strings
+// so ordinary hardware probes see a standard PC with no hypervisor-present giveaway.
+
+export const HV_CPUID_VENDOR_AND_MAX_FUNCTIONS = 0x40000000;
+export const HV_CPUID_INTERFACE = 0x40000001;
+export const HV_CPUID_VERSION = 0x40000002;
+export const HV_CPUID_FEATURES = 0x40000003;
+export const HV_CPUID_ENLIGHTMENT_INFO = 0x40000004;
+export const HV_CPUID_IMPLEMENT_LIMITS = 0x40000005;
+
+// "Microsoft Hv" in little-endian EBX, ECX, EDX
+export const HV_VENDOR_EBX = 0x7263694D; // "Micr"
+export const HV_VENDOR_ECX = 0x666F736F; // "osof"
+export const HV_VENDOR_EDX = 0x76482074; // "t Hv"
+
+// "Hv#1" interface signature
+export const HV_INTERFACE_EAX = 0x31237648;
+
+// Hypervisor version: build 2600, major 10 minor 0
+export const HV_VERSION_BUILD = 2600;
+export const HV_VERSION_MAJOR_MINOR = 0x000A0000;
+
+// Leaf 0x40000003 EAX partition privilege flags (Hyper-V TLFS)
+export const HV_PRIV_VP_RUNTIME = 1 << 0;
+export const HV_PRIV_TIME_REF_COUNT = 1 << 1;
+export const HV_PRIV_SYNIC = 1 << 2;
+export const HV_PRIV_SYNTHETIC_TIMERS = 1 << 3;
+export const HV_PRIV_APIC_ACCESS = 1 << 4;
+export const HV_PRIV_HYPERCALL = 1 << 5;
+export const HV_PRIV_VP_INDEX = 1 << 6;
+export const HV_PRIV_REFERENCE_TSC = 1 << 9;
+
+// Leaf 0x40000003 EDX misc feature flags + GPU-P paravirt capability
+export const HV_MISC_GUEST_IDLE = 1 << 5;
+export const HV_MISC_DIRECT_SYNTHETIC_TIMERS = 1 << 19;
+export const HV_MISC_GPUP_PARAVIRT = 1 << 24;
+
+// Leaf 0x40000004 EAX enlightenment recommendations
+export const HV_REC_APIC_ACCESS_MSRS = 1 << 3;
+export const HV_REC_RELAXED_TIMING = 1 << 5;
+export const HV_REC_SPINLOCK_RETRIES = 0x00000FFF;
+
+// Hyper-V synthetic MSRs
+export const HV_X64_MSR_GUEST_OS_ID = 0x40000000;
+export const HV_X64_MSR_HYPERCALL = 0x40000001;
+export const HV_X64_MSR_VP_INDEX = 0x40000002;
+export const HV_X64_MSR_TIME_REF_COUNT = 0x40000020;
+export const HV_X64_MSR_EOI = 0x40000070;
+export const HV_X64_MSR_ICR = 0x40000071;
+export const HV_X64_MSR_TPR = 0x40000072;
+
+export interface HyperVCpuidResult {
+	eax: number;
+	ebx: number;
+	ecx: number;
+	edx: number;
+}
+
+export interface HyperVMsrValue {
+	lo: number;
+	hi: number;
+}
+
+export interface HyperVEnlightenmentsOptions {
+	maxVcpus?: number;
+	maxLogicalProcessors?: number;
+	gpuParavirt?: boolean;
+	onApicEoi?: () => void;
+	onApicIcrWrite?: (lo: number, hi: number) => void;
+	onApicTprRead?: () => number;
+	onApicTprWrite?: (val: number) => void;
+}
+
+export class HyperVEnlightenments {
+	readonly maxVcpus: number;
+	readonly maxLogicalProcessors: number;
+	readonly gpuParavirt: boolean;
+
+	guestOsIdLo = 0;
+	guestOsIdHi = 0;
+	hypercallLo = 0;
+	hypercallHi = 0;
+	icrLo = 0;
+	icrHi = 0;
+	tpr = 0;
+	eoiCount = 0;
+
+	private readonly bootTimeMs: number;
+	private lastTimeRefTicks = 0n;
+	private readonly onApicEoi?: () => void;
+	private readonly onApicIcrWrite?: (lo: number, hi: number) => void;
+	private readonly onApicTprRead?: () => number;
+	private readonly onApicTprWrite?: (val: number) => void;
+
+	constructor(options?: HyperVEnlightenmentsOptions) {
+		this.maxVcpus = Math.max(1, Math.floor(options?.maxVcpus ?? 8));
+		this.maxLogicalProcessors = Math.max(
+			this.maxVcpus,
+			Math.floor(options?.maxLogicalProcessors ?? this.maxVcpus),
+		);
+		this.gpuParavirt = options?.gpuParavirt ?? true;
+		this.onApicEoi = options?.onApicEoi;
+		this.onApicIcrWrite = options?.onApicIcrWrite;
+		this.onApicTprRead = options?.onApicTprRead;
+		this.onApicTprWrite = options?.onApicTprWrite;
+		this.bootTimeMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+	}
+
+	reset(): void {
+		this.guestOsIdLo = 0;
+		this.guestOsIdHi = 0;
+		this.hypercallLo = 0;
+		this.hypercallHi = 0;
+		this.icrLo = 0;
+		this.icrHi = 0;
+		this.tpr = 0;
+		this.eoiCount = 0;
+		this.lastTimeRefTicks = 0n;
+	}
+
+	cpuid(leaf: number): HyperVCpuidResult | null {
+		const id = leaf >>> 0;
+		switch (id) {
+			case HV_CPUID_VENDOR_AND_MAX_FUNCTIONS:
+				return {
+					eax: HV_CPUID_IMPLEMENT_LIMITS,
+					ebx: HV_VENDOR_EBX,
+					ecx: HV_VENDOR_ECX,
+					edx: HV_VENDOR_EDX,
+				};
+
+			case HV_CPUID_INTERFACE:
+				return {
+					eax: HV_INTERFACE_EAX,
+					ebx: 0,
+					ecx: 0,
+					edx: 0,
+				};
+
+			case HV_CPUID_VERSION:
+				return {
+					eax: HV_VERSION_BUILD,
+					ebx: HV_VERSION_MAJOR_MINOR,
+					ecx: 0,
+					edx: 0,
+				};
+
+			case HV_CPUID_FEATURES: {
+				const eax =
+					(HV_PRIV_VP_RUNTIME |
+						HV_PRIV_TIME_REF_COUNT |
+						HV_PRIV_SYNIC |
+						HV_PRIV_SYNTHETIC_TIMERS |
+						HV_PRIV_APIC_ACCESS |
+						HV_PRIV_HYPERCALL |
+						HV_PRIV_VP_INDEX |
+						HV_PRIV_REFERENCE_TSC) >>>
+					0;
+				const edx =
+					(HV_MISC_GUEST_IDLE |
+						HV_MISC_DIRECT_SYNTHETIC_TIMERS |
+						(this.gpuParavirt ? HV_MISC_GPUP_PARAVIRT : 0)) >>>
+					0;
+				return { eax, ebx: 0, ecx: 0, edx };
+			}
+
+			case HV_CPUID_ENLIGHTMENT_INFO:
+				return {
+					eax: (HV_REC_APIC_ACCESS_MSRS | HV_REC_RELAXED_TIMING) >>> 0,
+					ebx: HV_REC_SPINLOCK_RETRIES,
+					ecx: 0,
+					edx: 0,
+				};
+
+			case HV_CPUID_IMPLEMENT_LIMITS:
+				return {
+					eax: this.maxVcpus >>> 0,
+					ebx: this.maxLogicalProcessors >>> 0,
+					ecx: 0,
+					edx: 0,
+				};
+
+			default:
+				return null;
+		}
+	}
+
+	// Read monotonic 100ns partition reference counter (10 MHz ticks).
+	readTimeRefCount(cycles = 0): HyperVMsrValue {
+		const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+		const elapsedMs = Math.max(0, nowMs - this.bootTimeMs);
+		const wallTicks = BigInt(Math.floor(elapsedMs * 10_000));
+		const candidate = wallTicks + BigInt(cycles >>> 0);
+		if (candidate > this.lastTimeRefTicks) {
+			this.lastTimeRefTicks = candidate;
+		} else {
+			this.lastTimeRefTicks += 1n;
+		}
+		return {
+			lo: Number(this.lastTimeRefTicks & 0xFFFFFFFFn) >>> 0,
+			hi: Number((this.lastTimeRefTicks >> 32n) & 0xFFFFFFFFn) >>> 0,
+		};
+	}
+
+	readMsr(msrId: number, vpIndex: number, cycles = 0): HyperVMsrValue | null {
+		switch (msrId >>> 0) {
+			case HV_X64_MSR_GUEST_OS_ID:
+				return { lo: this.guestOsIdLo, hi: this.guestOsIdHi };
+
+			case HV_X64_MSR_HYPERCALL:
+				return { lo: this.hypercallLo, hi: this.hypercallHi };
+
+			case HV_X64_MSR_VP_INDEX:
+				return { lo: vpIndex >>> 0, hi: 0 };
+
+			case HV_X64_MSR_TIME_REF_COUNT:
+				return this.readTimeRefCount(cycles);
+
+			case HV_X64_MSR_EOI:
+				return { lo: 0, hi: 0 };
+
+			case HV_X64_MSR_ICR:
+				return { lo: this.icrLo, hi: this.icrHi };
+
+			case HV_X64_MSR_TPR: {
+				const val = this.onApicTprRead ? this.onApicTprRead() : this.tpr;
+				return { lo: val >>> 0, hi: 0 };
+			}
+
+			default:
+				return null;
+		}
+	}
+
+	writeMsr(msrId: number, lo: number, hi: number): boolean {
+		const low = lo >>> 0;
+		const high = hi >>> 0;
+		switch (msrId >>> 0) {
+			case HV_X64_MSR_GUEST_OS_ID:
+				this.guestOsIdLo = low;
+				this.guestOsIdHi = high;
+				return true;
+
+			case HV_X64_MSR_HYPERCALL:
+				this.hypercallLo = low;
+				this.hypercallHi = high;
+				return true;
+
+			case HV_X64_MSR_VP_INDEX:
+			case HV_X64_MSR_TIME_REF_COUNT:
+				// Read-only synthetic MSRs ignore writes safely.
+				return true;
+
+			case HV_X64_MSR_EOI:
+				this.eoiCount++;
+				this.onApicEoi?.();
+				return true;
+
+			case HV_X64_MSR_ICR:
+				this.icrLo = low;
+				this.icrHi = high;
+				this.onApicIcrWrite?.(low, high);
+				return true;
+
+			case HV_X64_MSR_TPR:
+				this.tpr = low & 0xFF;
+				this.onApicTprWrite?.(this.tpr);
+				return true;
+
+			default:
+				return false;
+		}
+	}
+}

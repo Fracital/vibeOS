@@ -2,7 +2,7 @@
 // and automatic fallback to ArrayBuffer message passing when SharedArrayBuffer is unavailable.
 
 import { MemoryDosFs } from './dosKernel';
-import { TOTAL_RAM_SIZE } from './memory';
+import { MAX_MEMORY_MB, TOTAL_RAM_SIZE } from './memory';
 import { VibeDosMachine, type VideoFrame } from './vibeDos';
 
 export const SHARED_CONTROL_BYTES = 4096;
@@ -40,7 +40,7 @@ export interface VibeDosSharedBuffers {
 export function createVibeDosBuffers(preferShared = true, memoryMb?: number): VibeDosSharedBuffers {
 	const ramBytes =
 		memoryMb !== undefined && Number.isFinite(memoryMb) && memoryMb >= 1
-			? Math.max(TOTAL_RAM_SIZE, Math.min(256, Math.floor(memoryMb)) * 1024 * 1024)
+			? Math.max(TOTAL_RAM_SIZE, Math.min(MAX_MEMORY_MB, Math.floor(memoryMb)) * 1024 * 1024)
 			: TOTAL_RAM_SIZE;
 	const useShared = preferShared && typeof SharedArrayBuffer !== 'undefined';
 	if (useShared) {

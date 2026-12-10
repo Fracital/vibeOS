@@ -212,7 +212,7 @@ test('1. AOT BFS walks CALL/JMP/Jcc/IDT/stack seeds, hits JIT on run #1 without 
 		mem.write32(0x40004, 0x20300);
 	}
 
-	const aot = cpuJit.jit.aotCompileReachable(cpuJit);
+	const aot = cpuJit.jit.aotCompileReachable(cpuJit, { maxTimeMs: 500 });
 	const statsBefore = cpuJit.jit.getStats();
 	assert.ok(
 		aot.compiledBlocks >= 6,
@@ -256,7 +256,7 @@ test('2. AOT handles 2-level paged PM32 cleanly without mutating CR2 and hits on
 	}
 
 	// Pass an unmapped address as an extra seed to verify AOT never faults or corrupts CR2.
-	const aot = cpuJit.jit.aotCompileReachable(cpuJit, { seeds: [0xC0FFEE00] });
+	const aot = cpuJit.jit.aotCompileReachable(cpuJit, { seeds: [0xC0FFEE00], maxTimeMs: 500 });
 	assert.equal(cpuJit.mmu.cr2 >>> 0, 0xDEADBEEF, 'AOT must not corrupt CR2 on unmapped seed');
 	assert.ok(aot.compiledBlocks >= 5, `Expected >= 5 paged AOT blocks, got ${aot.compiledBlocks}`);
 
@@ -303,7 +303,7 @@ test('3. AOT walks 16-bit Real Mode JMP into LOOP self-loop and executes via WAS
 		writeBytes(mem, 0x10100, code);
 	}
 
-	const aot = cpuJit.jit.aotCompileReachable(cpuJit);
+	const aot = cpuJit.jit.aotCompileReachable(cpuJit, { maxTimeMs: 500 });
 	assert.ok(aot.compiledBlocks >= 1, `Expected RM16 AOT to pre-compile reachable self-loop, got ${aot.compiledBlocks}`);
 
 	cpuInterp.run(500);

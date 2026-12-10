@@ -1771,31 +1771,32 @@ export function openGnomeDisks(api: DesktopAPI): DesktopWindow {
 
 			const csdSep = el('div', 'vo-disks-csd-sep');
 
-			// Use the OS's real .vo-window-controls buttons so xfwmTheme.ts skins them
-			// 1:1 identically to every other Xfce window in the active theme.
-			const winControls = el('div', 'vo-window-controls vo-disks-win-controls');
+			const winControls = el('div', 'vo-disks-win-controls');
 
-			const minBtn = el('button', 'vo-window-minimize');
+			const minBtn = el('button', 'vo-disks-win-btn vo-disks-win-min');
 			minBtn.type = 'button';
 			minBtn.setAttribute('aria-label', 'Minimize window');
+			minBtn.append(svgIcon(ICONS.minimize, 14));
 			minBtn.addEventListener('mousedown', (e) => e.stopPropagation());
 			minBtn.addEventListener('click', (e) => {
 				e.stopPropagation();
 				win.minimize();
 			});
 
-			const maxBtn = el('button', 'vo-window-maximize');
+			const maxBtn = el('button', 'vo-disks-win-btn vo-disks-win-max');
 			maxBtn.type = 'button';
 			maxBtn.setAttribute('aria-label', 'Maximize window');
+			maxBtn.append(svgIcon(ICONS.maximize, 14));
 			maxBtn.addEventListener('mousedown', (e) => e.stopPropagation());
 			maxBtn.addEventListener('click', (e) => {
 				e.stopPropagation();
 				win.toggleMaximize();
 			});
 
-			const closeWinBtn = el('button', 'vo-window-close');
+			const closeWinBtn = el('button', 'vo-disks-win-btn vo-disks-win-close');
 			closeWinBtn.type = 'button';
 			closeWinBtn.setAttribute('aria-label', 'Close Disks');
+			closeWinBtn.append(svgIcon(ICONS.close, 12));
 			closeWinBtn.addEventListener('mousedown', (e) => e.stopPropagation());
 			closeWinBtn.addEventListener('click', (e) => {
 				e.stopPropagation();

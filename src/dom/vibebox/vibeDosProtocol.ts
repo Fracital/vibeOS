@@ -53,9 +53,21 @@ export type HostToRunnerMsg =
 		enable3d?: boolean;
 		fdaBytes?: Uint8Array | null;
 		hdaBytes?: Uint8Array | null;
+		hdbBytes?: Uint8Array | null;
 		hdaRemote?: VibeDosRemoteDiskMeta | null;
 		stateBytes?: ArrayBuffer | null;
 		cyclesPerSlice?: number;
+	}
+	| { type: 'attach-hdb'; hdbBytes: Uint8Array | null }
+	| {
+		type: 'http-proxy-response';
+		requestId: number;
+		ok: boolean;
+		status?: number;
+		statusText?: string;
+		headers?: Record<string, string>;
+		body?: Uint8Array;
+		error?: string;
 	}
 	| {
 		type: 'disk-chunk-response';
@@ -127,6 +139,14 @@ export type RunnerToHostMsg =
 		type: 'disk-read-chunk';
 		chunkIndex: number;
 		prefetch?: number[];
+	}
+	| {
+		type: 'http-proxy-request';
+		requestId: number;
+		method: string;
+		url: string;
+		headers: Record<string, string>;
+		body?: Uint8Array;
 	}
 	| {
 		type: 'regs';

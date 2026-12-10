@@ -10,7 +10,7 @@ export const CALLBACK_BASE_OFF = 0x1000;
 export const CALLBACK_STRIDE = 8;
 export const TOTAL_RAM_SIZE = 0x110000; // 1 MiB + 64 KiB HMA (minimum real-mode size)
 export const DEFAULT_MEMORY_MB = 16;
-export const MAX_MEMORY_MB = 256;
+export const MAX_MEMORY_MB = 3584; // Max 32-bit low RAM below the 0xE0000000 PCI MMIO hole
 
 // BIOS Data Area (0x0040:0x0000 -> physical 0x0400)
 export const BDA_BASE = 0x0400;
@@ -60,6 +60,15 @@ export interface IoPortHandler {
 	out16?(port: number, value: number): void;
 	in32?(port: number): number;
 	out32?(port: number, value: number): void;
+}
+
+export interface VmportCpuContext {
+	eax: number;
+	ebx: number;
+	ecx: number;
+	edx: number;
+	esi: number;
+	edi: number;
 }
 
 interface MmioRegion {
@@ -375,14 +384,14 @@ function toBcd(n: number): number {
 	return (((Math.floor(n / 10) % 10) << 4) | (n % 10)) & 0xFF;
 }
 
-// Unified WASM32 linear memory metadata layout (at metaBase = ramSize, 2 x 64 KiB pages = 128 KiB).
-export const WASM_META_PAGES = 2;
+// Unified WASM32 linear memory metadata layout (at metaBase = ramSize, 16 x 64 KiB pages = 1 MiB).
+export const WASM_META_PAGES = 16;
 export const WASM_META_CPU_STATE_OFF = 0x00000; // 4 KiB
 export const WASM_META_TLB_TAG_OFF = 0x01000;   // 16 KiB (4096 x u32)
 export const WASM_META_TLB_PHYS_OFF = 0x05000;  // 16 KiB (4096 x u32)
 export const WASM_META_TLB_FLAGS_OFF = 0x09000; // 4 KiB (4096 x u8)
-export const WASM_META_JIT_PAGES_OFF = 0x0A000; // 64 KiB (up to 65536 x 4 KiB pages = 256 MiB)
-export const WASM_META_JIT_LINES_OFF = 0x1A000; // 8 KiB (8192 x u8)
+export const WASM_META_JIT_LINES_OFF = 0x0A000; // 8 KiB (8192 x u8)
+export const WASM_META_JIT_PAGES_OFF = 0x0C000; // 896 KiB (up to 917504 x 4 KiB pages = 3584 MiB)
 
 export interface DosMemoryOptions {
 	shared?: boolean;
@@ -427,6 +436,9 @@ export class DosMemory {
 
 	// Registered I/O port handlers (e.g., IDE, Bochs VBE, PCI)
 	private readonly ioPortRanges: IoPortRange[] = [];
+
+	// VMware VMPort backdoor handler (port 0x5658 with EAX = 'VMXh')
+	vmportHandler: ((cpu: VmportCpuContext) => boolean) | null = null;
 
 	// Keyboard and PS/2 auxiliary mouse 8042 controller state
 	private readonly kbdQueue: KbdQueueEntry[] = [];
@@ -508,13 +520,15 @@ export class DosMemory {
 			const pages = (this.ramSize >>> 16) + WASM_META_PAGES;
 			const wantShared = Boolean(options?.shared && typeof SharedArrayBuffer !== 'undefined');
 			let wasmMem: WebAssembly.Memory | null = null;
+			let wasmErr: unknown = null;
 			if (typeof WebAssembly !== 'undefined' && typeof WebAssembly.Memory === 'function') {
 				try {
 					const desc: WebAssembly.MemoryDescriptor = wantShared
 						? { initial: pages, maximum: pages, shared: true }
 						: { initial: pages, maximum: pages };
 					wasmMem = new WebAssembly.Memory(desc);
-				} catch {
+				} catch (err) {
+					wasmErr = err;
 					wasmMem = null;
 				}
 			}
@@ -528,12 +542,21 @@ export class DosMemory {
 			} else {
 				this.wasmMemory = null;
 				this.metaBase = 0;
-				if (wantShared) {
-					this.backingBuffer = new SharedArrayBuffer(this.ramSize);
-					this.isShared = true;
-				} else {
-					this.backingBuffer = new ArrayBuffer(this.ramSize);
-					this.isShared = false;
+				try {
+					if (wantShared) {
+						this.backingBuffer = new SharedArrayBuffer(this.ramSize);
+						this.isShared = true;
+					} else {
+						this.backingBuffer = new ArrayBuffer(this.ramSize);
+						this.isShared = false;
+					}
+				} catch (err) {
+					const detail = err instanceof Error ? err.message : String(err);
+					const wasmDetail = wasmErr instanceof Error ? `; WebAssembly.Memory: ${wasmErr.message}` : '';
+					throw new Error(
+						`Failed to allocate ${this.memoryMb} MB of guest RAM (${this.ramSize} bytes). ` +
+							`Host browser tab rejected the allocation; lower Base Memory in VM Settings. (${detail}${wasmDetail})`,
+					);
 				}
 			}
 		}
@@ -545,10 +568,11 @@ export class DosMemory {
 		this.ram32 = new Uint32Array(this.backingBuffer, 0, this.ramSize >>> 2);
 		const numPages = this.ramSize >>> 12;
 		if (this.wasmMemory !== null) {
+			const maxMetaJitPages = WASM_META_PAGES * 65536 - WASM_META_JIT_PAGES_OFF;
 			this.jitCodePages = new Uint8Array(
 				this.backingBuffer,
 				this.metaBase + WASM_META_JIT_PAGES_OFF,
-				Math.min(65536, numPages),
+				Math.min(maxMetaJitPages, numPages),
 			);
 			this.jitCodeLines = new Uint8Array(
 				this.backingBuffer,

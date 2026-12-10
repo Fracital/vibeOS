@@ -18,6 +18,10 @@ ${s} {
 	--vgtk-color-borders: #aca899;
 	--vgtk-color-insensitive_fg_color: #aca899;
 	--vgtk-color-menu_bg: #ffffff;
+	--vgtk-color-tooltip_bg_color: #ffffe1;
+	--vgtk-color-tooltip_fg_color: #000000;
+	--vgtk-color-btn_light: #f1efe2;
+	--vgtk-color-btn_dk_shadow: #716f64;
 	--vgtk-font-family: Tahoma, "MS Sans Serif", "Open Sans", sans-serif;
 	--vgtk-font-size: 11px;
 	font-family: Tahoma, "MS Sans Serif", "Open Sans", sans-serif;
@@ -304,6 +308,13 @@ ${s} ::-webkit-scrollbar-button:single-button:active {
 }
 ${s} ::-webkit-scrollbar-corner {
 	background: #ece9d8;
+}
+${s} .g-tooltip {
+	background-color: #ffffe1;
+	color: #000000;
+	border: 1px solid #000000;
+	border-radius: 0;
+	box-shadow: 2px 2px 2px rgba(0, 0, 0, 0.25);
 }
 `;
 	}

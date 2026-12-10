@@ -1728,17 +1728,24 @@ export class PcBios {
 				cpu.setInterruptCarry(true);
 				return;
 			}
+			const PCI_MMIO_HOLE_BASE = 0xE0000000;
+			const usableHighEnd = Math.min(this.memory.ramSize, PCI_MMIO_HOLE_BASE);
 			const entries: Array<{ base: number; length: number; type: number }> = [
 				{ base: 0x00000000, length: 0x000A0000, type: 1 }, // 0..640 KiB usable
 				{ base: 0x000A0000, length: 0x00060000, type: 2 }, // 640 KiB..1 MiB reserved
 			];
-			if (this.memory.ramSize > 0x100000) {
+			if (usableHighEnd > 0x100000) {
 				entries.push({
 					base: 0x00100000,
-					length: this.memory.ramSize - 0x100000,
-					type: 1, // 1 MiB..ramSize usable
+					length: usableHighEnd - 0x100000,
+					type: 1, // 1 MiB..ramSize usable (below 0xE0000000 PCI MMIO hole)
 				});
 			}
+			entries.push({
+				base: PCI_MMIO_HOLE_BASE,
+				length: 0x20000000,
+				type: 2, // 0xE0000000..0xFFFFFFFF reserved PCI MMIO / APIC / BIOS ROM hole
+			});
 			const idx = cpu.ebx >>> 0;
 			if (idx >= entries.length) {
 				cpu.setInterruptCarry(true);

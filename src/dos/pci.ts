@@ -3,6 +3,13 @@
 import type { DosMemory, IoPortHandler } from './memory';
 import { NE2000_DEFAULT_IRQ, NE2000_IO_SIZE, NE2000_PCI_IO_BASE } from './ne2000';
 import { SVGA_LFB_BASE, SVGA_VRAM_SIZE } from './svga';
+import {
+	USB_UHCI_DEFAULT_IRQ,
+	USB_UHCI_DEVICE_ID,
+	USB_UHCI_IO_BASE,
+	USB_UHCI_IO_SIZE,
+	USB_UHCI_VENDOR_ID,
+} from './usbTablet';
 
 export const PCI_CONFIG_ADDRESS = 0x0CF8;
 export const PCI_CONFIG_DATA = 0x0CFC;
@@ -232,6 +239,8 @@ export interface PciBusOptions {
 	onVgaBar0Relocate?: (newBase: number) => void;
 	nicIoBase?: number;
 	onNicBar0Relocate?: (newBase: number) => void;
+	usbIoBase?: number;
+	onUsbBar4Relocate?: (newBase: number) => void;
 }
 
 function bdfKey(bus: number, slot: number, func: number): number {
@@ -301,6 +310,38 @@ export class PciBus implements IoPortHandler {
 				},
 			],
 		}));
+
+		// 00:01.2: Intel 82371SB (PIIX3) USB 1.1 UHCI Controller (BAR4 I/O 0xC200, 32 bytes, IRQ 10)
+		const usbIoBase = (options?.usbIoBase ?? USB_UHCI_IO_BASE) & 0xFFE0;
+		const uhciDev = new PciDevice({
+			bus: 0,
+			slot: 1,
+			func: 2,
+			vendorId: USB_UHCI_VENDOR_ID,
+			deviceId: USB_UHCI_DEVICE_ID,
+			revisionId: 0x01,
+			classCode: 0x0C,
+			subclass: 0x03,
+			progIf: 0x00,
+			headerType: 0x00,
+			command: 0x0005,
+			status: 0x0280,
+			interruptLine: USB_UHCI_DEFAULT_IRQ,
+			interruptPin: 4,
+			bars: [
+				{
+					index: 4,
+					base: usbIoBase,
+					size: USB_UHCI_IO_SIZE,
+					isIo: true,
+					onRelocate: options?.onUsbBar4Relocate,
+				},
+			],
+		});
+		uhciDev.config[0x60] = 0x10; // SBRN: USB 1.0/1.1 release number
+		uhciDev.config[0xC0] = 0x00; // LEGSUP low
+		uhciDev.config[0xC1] = 0x20; // LEGSUP high: PIRQD enabled, legacy SMI off
+		this.addDevice(uhciDev);
 
 		// 00:02.0: Bochs/QEMU VBE VGA adapter (BAR0 = 16 MiB prefetchable LFB at 0xE0000000)
 		this.addDevice(new PciDevice({

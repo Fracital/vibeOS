@@ -16,6 +16,8 @@ const { Ne2000Nic, NE2000_PCI_IO_BASE, NE2000_ISA_IO_BASE, NE2000_ISR_PRX, NE200
 const { VibeDosMachine } = await import('./vibeDos.ts');
 const {
 	WispNetworkStack,
+	DEFAULT_WISP_URL,
+	HTTP_PROXY_PORT,
 	WISP_CONNECT,
 	WISP_DATA,
 	WISP_CONTINUE,
@@ -579,6 +581,260 @@ test('WispNetworkStack: TCP SYN -> Wisp CONNECT, CONTINUE flow control, and coal
 	assert.equal(v2.getUint16(16, false) - 40, 540, 'Segment 2 payload must be 540 bytes');
 	assert.equal(v2.getUint32(34 + 4, false), (hostAckBase + 1460) >>> 0, 'Segment 2 SEQ must advance by 1460');
 	assert.equal(seg2.frame[34 + 13], 0x18, 'Last segment should have PSH|ACK set');
+
+	stack.close();
+});
+
+test('ISA NE2000 (0x300): 8-bit & 16-bit PIO Remote DMA, loopback self-test, and Crynwr packet driver TX/RX', () => {
+	assert.equal(DEFAULT_WISP_URL, 'wss://holywisp.fracit.al/', 'Default Wisp relay should be wss://holywisp.fracit.al/');
+
+	const mem = new DosMemory({ memoryMb: 4 });
+	const nic = new Ne2000Nic({ irq: 5 });
+	nic.attachToMemory(mem);
+
+	const base = NE2000_ISA_IO_BASE; // 0x300
+	assert.equal(base, 0x300);
+
+	// 1. Crynwr NE2000.COM reset probe at 0x31F stops DP8390 and asserts ISR.RST
+	mem.in8(base + 0x1F);
+	mem.out8(base + 0x1F, 0x00);
+	assert.equal((mem.in8(base + 0x00) & 0x01) !== 0, true, 'CR.STP should be set after reset port read');
+	assert.equal((mem.in8(base + 0x07) & NE2000_ISR_RST) !== 0, true, 'ISR.RST should be set after reset');
+
+	// 2. 8-bit PIO Remote DMA PROM read at 0x310 (Crynwr 16-bit detection checks doubled bytes)
+	mem.out8(base + 0x00, 0x21); // STP, Page 0
+	mem.out8(base + 0x0E, 0x48); // DCR WTS=0 (8-bit mode during probe)
+	mem.out8(base + 0x08, 0x00); // RSAR0 = 0
+	mem.out8(base + 0x09, 0x00); // RSAR1 = 0
+	mem.out8(base + 0x0A, 0x20); // RBCR0 = 32
+	mem.out8(base + 0x0B, 0x00); // RBCR1 = 0
+	mem.out8(base + 0x00, 0x0A); // STA + Remote Read
+	const promBytes = new Uint8Array(32);
+	for (let i = 0; i < 32; i++) {
+		promBytes[i] = mem.in8(base + 0x10);
+	}
+	for (let i = 0; i < 6; i++) {
+		assert.equal(promBytes[i * 2], nic.mac[i], `PROM even byte ${i * 2} should match MAC`);
+		assert.equal(promBytes[i * 2 + 1], nic.mac[i], `PROM odd byte ${i * 2 + 1} should double MAC`);
+	}
+	assert.equal(promBytes[28], 0x57);
+	assert.equal(promBytes[31], 0x57);
+
+	// 3. Init at ISA 0x300 and run DP8390 loopback self-test (TCR = 0x02)
+	initNe2000(mem, base);
+	mem.out8(base + 0x0D, 0x02); // TCR loopback mode 1
+	let wireTxCount = 0;
+	nic.onTxFrame = () => {
+		wireTxCount++;
+	};
+	const loopFrame = new Uint8Array(64).fill(0x5A);
+	mem.out8(base + 0x08, 0x00);
+	mem.out8(base + 0x09, 0x40);
+	mem.out8(base + 0x0A, 64);
+	mem.out8(base + 0x0B, 0x00);
+	mem.out8(base + 0x00, 0x12); // Remote Write
+	for (let i = 0; i < 64; i++) {
+		mem.out8(base + 0x10, loopFrame[i]); // 8-bit PIO remote write
+	}
+	mem.out8(base + 0x04, 0x40);
+	mem.out8(base + 0x05, 64);
+	mem.out8(base + 0x06, 0x00);
+	mem.out8(base + 0x00, 0x26); // STA + TXP
+	assert.equal(wireTxCount, 0, 'Loopback TX must not emit to Wisp wire');
+	const looped = readRxFrameFromNic(nic);
+	assert.ok(looped, 'Loopback frame must arrive in RX ring');
+	assert.equal(looped.frame[0], 0x5A);
+
+	// 4. Normal mode TX/RX via ISA 0x300 (16-bit PIO DMA) with WispNetworkStack ARP reply + IRQ 5
+	mem.out8(base + 0x0D, 0x00); // TCR normal
+	mem.out8(base + 0x07, 0x7F); // Clear ISR
+	mem.picMaster.irr = 0;
+
+	const stack = new WispNetworkStack(nic, {
+		webSocketFactory: (url) => new MockWebSocket(url),
+	});
+
+	// Build ARP request for gateway 10.0.2.2 and transmit via ISA 0x300 16-bit PIO
+	const arpReq = new Uint8Array(42);
+	const av = new DataView(arpReq.buffer);
+	arpReq.fill(0xFF, 0, 6);
+	arpReq.set(nic.mac, 6);
+	arpReq[12] = 0x08;
+	arpReq[13] = 0x06;
+	av.setUint16(14, 1, false);
+	av.setUint16(16, 0x0800, false);
+	arpReq[18] = 6;
+	arpReq[19] = 4;
+	av.setUint16(20, 1, false);
+	arpReq.set(nic.mac, 22);
+	av.setUint32(28, GUEST_IP, false);
+	av.setUint32(38, GATEWAY_IP, false);
+
+	mem.out8(base + 0x08, 0x00);
+	mem.out8(base + 0x09, 0x40);
+	mem.out8(base + 0x0A, arpReq.length);
+	mem.out8(base + 0x0B, 0x00);
+	mem.out8(base + 0x00, 0x12); // Remote Write
+	for (let i = 0; i < arpReq.length; i += 2) {
+		mem.out16(base + 0x10, arpReq[i] | (arpReq[i + 1] << 8));
+	}
+	mem.out8(base + 0x04, 0x40);
+	mem.out8(base + 0x05, arpReq.length);
+	mem.out8(base + 0x06, 0x00);
+	mem.out8(base + 0x00, 0x26); // STA + TXP
+
+	assert.equal((mem.picMaster.irr & (1 << 5)) !== 0, true, 'ISA NE2000 should assert configured IRQ 5 on master PIC');
+	const arpReply = readRxFrameFromNic(nic);
+	assert.ok(arpReply, 'ARP reply should be received on ISA 0x300 NIC');
+	assert.equal((arpReply.frame[12] << 8) | arpReply.frame[13], 0x0806);
+	assert.deepEqual(Array.from(arpReply.frame.subarray(22, 28)), Array.from(GATEWAY_MAC));
+
+	stack.close();
+});
+
+test('WispNetworkStack: 10.0.2.2:8080 HTTP/1.1 TLS-Offloading Proxy (GET upgrade, local status page, CONNECT tunnel)', async () => {
+	const mem = new DosMemory({ memoryMb: 4 });
+	const nic = new Ne2000Nic();
+	nic.attachToMemory(mem);
+	initNe2000(mem, NE2000_ISA_IO_BASE);
+
+	let mockWs = null;
+	const fetchedRequests = [];
+	const stack = new WispNetworkStack(nic, {
+		webSocketFactory: (url) => {
+			mockWs = new MockWebSocket(url);
+			return mockWs;
+		},
+		httpFetcher: async (req) => {
+			fetchedRequests.push(req);
+			return {
+				status: 200,
+				statusText: 'OK',
+				headers: {
+					'content-type': 'text/html; charset=utf-8',
+					'transfer-encoding': 'chunked',
+					'strict-transport-security': 'max-age=31536000',
+					location: 'https://example.com/welcome',
+				},
+				body: new TextEncoder().encode('<html><body><h1>Hello Retro Browser</h1></body></html>'),
+			};
+		},
+	});
+
+	function makeProxyTcpFrame(guestPort, seq, ack, flags, payload = new Uint8Array(0)) {
+		const tcp = new Uint8Array(20 + payload.length);
+		const tv = new DataView(tcp.buffer);
+		tv.setUint16(0, guestPort, false);
+		tv.setUint16(2, HTTP_PROXY_PORT, false);
+		tv.setUint32(4, seq >>> 0, false);
+		tv.setUint32(8, ack >>> 0, false);
+		tcp[12] = 0x50;
+		tcp[13] = flags;
+		tv.setUint16(14, 16384, false);
+		tcp.set(payload, 20);
+		tv.setUint16(16, transportChecksum(tcp, GUEST_IP, GATEWAY_IP, 6, 0, tcp.length), false);
+		return buildIpv4Frame(nic.mac, GATEWAY_MAC, GUEST_IP, GATEWAY_IP, 6, tcp);
+	}
+
+	function drainTcpPayloads(nicRef) {
+		const chunks = [];
+		let sawFin = false;
+		let rx = readRxFrameFromNic(nicRef);
+		while (rx) {
+			const v = new DataView(rx.frame.buffer, rx.frame.byteOffset, rx.frame.byteLength);
+			const ipLen = v.getUint16(16, false);
+			const tcpHdrLen = ((rx.frame[34 + 12] >>> 4) & 0x0F) * 4;
+			const flags = rx.frame[34 + 13];
+			if ((flags & 0x01) !== 0) sawFin = true;
+			const payloadLen = ipLen - 20 - tcpHdrLen;
+			if (payloadLen > 0) {
+				chunks.push(rx.frame.slice(34 + tcpHdrLen, 34 + tcpHdrLen + payloadLen));
+			}
+			rx = readRxFrameFromNic(nicRef);
+		}
+		const total = chunks.reduce((acc, c) => acc + c.length, 0);
+		const joined = new Uint8Array(total);
+		let off = 0;
+		for (const c of chunks) {
+			joined.set(c, off);
+			off += c.length;
+		}
+		return { text: new TextDecoder().decode(joined), sawFin };
+	}
+
+	// 1. Plain HTTP GET http://example.com/ -> automatically upgraded to https://example.com/
+	stack.handleGuestFrame(makeProxyTcpFrame(40100, 1000, 0, 0x02)); // SYN
+	const synAck1 = readRxFrameFromNic(nic);
+	assert.ok(synAck1, 'Proxy should answer SYN with SYN|ACK');
+	assert.equal(mockWs, null, 'Local HTTP proxy GET must not open raw Wisp socket to 10.0.2.2');
+	const hostSeq1 = (new DataView(synAck1.frame.buffer, synAck1.frame.byteOffset).getUint32(34 + 4, false) + 1) >>> 0;
+
+	const httpGet = new TextEncoder().encode('GET http://example.com/ HTTP/1.0\r\nHost: example.com\r\nUser-Agent: Netscape/4.08\r\n\r\n');
+	stack.handleGuestFrame(makeProxyTcpFrame(40100, 1001, hostSeq1, 0x18, httpGet));
+
+	// Wait a microtask tick for async httpFetcher resolution
+	await new Promise((r) => setTimeout(r, 10));
+
+	assert.equal(fetchedRequests.length, 1, 'httpFetcher should be invoked once');
+	assert.equal(fetchedRequests[0].url, 'https://example.com/', 'Plain http:// URL should upgrade to https://');
+	const resp1 = drainTcpPayloads(nic);
+	assert.equal(resp1.sawFin, true, 'Proxy should send FIN|ACK after completing HTTP/1.1 response');
+	assert.ok(resp1.text.startsWith('HTTP/1.1 200 OK\r\n'), 'Response should be clean HTTP/1.1 200 OK');
+	assert.ok(resp1.text.includes('<h1>Hello Retro Browser</h1>'), 'Response should include HTML body');
+	assert.ok(resp1.text.includes('location: http://example.com/welcome'), 'HTTPS Location header should rewrite to http://');
+	assert.equal(resp1.text.toLowerCase().includes('transfer-encoding:'), false, 'Hop-by-hop Transfer-Encoding must be stripped');
+	assert.equal(resp1.text.toLowerCase().includes('strict-transport-security:'), false, 'HSTS header must be stripped');
+
+	// 2. Local gateway landing page at http://10.0.2.2:8080/
+	stack.handleGuestFrame(makeProxyTcpFrame(40101, 2000, 0, 0x02));
+	const synAck2 = readRxFrameFromNic(nic);
+	assert.ok(synAck2);
+	const hostSeq2 = (new DataView(synAck2.frame.buffer, synAck2.frame.byteOffset).getUint32(34 + 4, false) + 1) >>> 0;
+	const localGet = new TextEncoder().encode('GET / HTTP/1.0\r\nHost: 10.0.2.2:8080\r\n\r\n');
+	stack.handleGuestFrame(makeProxyTcpFrame(40101, 2001, hostSeq2, 0x18, localGet));
+	const resp2 = drainTcpPayloads(nic);
+	assert.ok(resp2.text.includes('vibeDOS Wisp HTTP/1.1 TLS-Offloading Proxy'), 'Local gateway page should render');
+	assert.equal(fetchedRequests.length, 1, 'Local landing page must not trigger upstream fetch');
+
+	// 3. CONNECT tunnel (e.g. RetroZilla / Mypal HTTPS over proxy)
+	stack.handleGuestFrame(makeProxyTcpFrame(40102, 3000, 0, 0x02));
+	const synAck3 = readRxFrameFromNic(nic);
+	assert.ok(synAck3);
+	const hostSeq3 = (new DataView(synAck3.frame.buffer, synAck3.frame.byteOffset).getUint32(34 + 4, false) + 1) >>> 0;
+	const connectReq = new TextEncoder().encode('CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n');
+	stack.handleGuestFrame(makeProxyTcpFrame(40102, 3001, hostSeq3, 0x18, connectReq));
+
+	assert.ok(mockWs, 'CONNECT should open Wisp WebSocket');
+	assert.equal(mockWs.sent.length, 1, 'CONNECT should emit WISP_CONNECT');
+	assert.equal(mockWs.sent[0][0], WISP_CONNECT);
+	assert.equal(mockWs.sent[0][5], WISP_STREAM_TCP);
+	assert.equal(new DataView(mockWs.sent[0].buffer).getUint16(6, true), 443);
+	assert.equal(new TextDecoder().decode(mockWs.sent[0].subarray(8)), 'example.com');
+	const tunnelStreamId = new DataView(mockWs.sent[0].buffer).getUint32(1, true);
+
+	const resp3 = drainTcpPayloads(nic);
+	assert.ok(resp3.text.includes('HTTP/1.1 200 Connection Established'), 'CONNECT must reply 200 Connection Established');
+
+	// Send tunnel payload after CONNECT and receive Wisp DATA back
+	const tlsClientHello = new Uint8Array([0x16, 0x03, 0x01, 0x00, 0x05, 0x01, 0x02, 0x03, 0x04, 0x05]);
+	stack.handleGuestFrame(makeProxyTcpFrame(40102, 3001 + connectReq.length, hostSeq3, 0x18, tlsClientHello));
+	assert.equal(mockWs.sent.length, 2, 'Post-CONNECT bytes must forward over Wisp DATA');
+	assert.equal(mockWs.sent[1][0], WISP_DATA);
+	assert.deepEqual(Array.from(mockWs.sent[1].subarray(5)), Array.from(tlsClientHello));
+
+	// Drain ACK and inject Wisp DATA from server
+	drainTcpPayloads(nic);
+	const serverReply = new Uint8Array(5 + 4);
+	serverReply[0] = WISP_DATA;
+	new DataView(serverReply.buffer).setUint32(1, tunnelStreamId, true);
+	serverReply.set([0x16, 0x03, 0x03, 0xAA], 5);
+	mockWs.emitMessage(serverReply);
+	const rxTunnel = readRxFrameFromNic(nic);
+	assert.ok(rxTunnel, 'Wisp DATA on CONNECT tunnel should deliver to guest');
+	const tv = new DataView(rxTunnel.frame.buffer, rxTunnel.frame.byteOffset, rxTunnel.frame.byteLength);
+	const tcpOff = 34 + (((rxTunnel.frame[34 + 12] >>> 4) & 0x0F) * 4);
+	const ipLen = tv.getUint16(16, false);
+	assert.deepEqual(Array.from(rxTunnel.frame.subarray(tcpOff, 14 + ipLen)), [0x16, 0x03, 0x03, 0xAA]);
 
 	stack.close();
 });

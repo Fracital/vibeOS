@@ -147,9 +147,54 @@
 .vo-disks-win-controls {
 	display: inline-flex;
 	align-items: center;
-	gap: 4px;
-	margin-left: 2px;
+	gap: 6px;
+	margin-left: 4px;
 	flex-shrink: 0;
+}
+
+.vo-disks-win-btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 22px;
+	height: 22px;
+	min-width: 0;
+	min-height: 0;
+	padding: 0;
+	margin: 0;
+	border: 0;
+	border-radius: 50%;
+	background: transparent;
+	color: #cfd4de;
+	cursor: pointer;
+	box-sizing: border-box;
+	transition: background-color 120ms ease, color 120ms ease;
+}
+
+.vo-disks-win-btn:hover {
+	background: rgb(255 255 255 / 12%);
+	color: #ffffff;
+}
+
+.vo-disks-win-btn:active {
+	background: rgb(255 255 255 / 18%);
+}
+
+.vo-disks-win-btn.vo-disks-win-close {
+	width: 18px;
+	height: 18px;
+	margin-left: 2px;
+	background: #d9595c;
+	color: #2b2e38;
+}
+
+.vo-disks-win-btn.vo-disks-win-close:hover {
+	background: #e56b6e;
+	color: #1f222a;
+}
+
+.vo-disks-win-btn.vo-disks-win-close:active {
+	background: #c6484b;
 }
 
 /* Standard dialog buttons */

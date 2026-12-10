@@ -21,6 +21,8 @@ import {
 import {
 	DEFAULT_WISP_RELAY,
 	GRAPHICS_CONTROLLERS,
+	V86_MAX_MEMORY_MB,
+	VIBEDOS_MAX_MEMORY_MB,
 	VM_GROUPS,
 	createDefaultVms,
 	defaultEnable3d,
@@ -431,7 +433,7 @@ function buildSystemPage(draft: VmConfig): HTMLElement {
 	const form = new QFormLayout();
 	mbPane.setLayout(form);
 
-	const maxMem = draft.engine === 'vibedos' ? 256 : 512;
+	const maxMem = draft.engine === 'vibedos' ? VIBEDOS_MAX_MEMORY_MB : V86_MAX_MEMORY_MB;
 	const recommendedMem = (() => {
 		if (draft.osFamily === 'dos') return 16;
 		if (draft.osFamily === 'win31') return draft.id === 'vibedos-win101' ? 16 : 64;
@@ -440,13 +442,16 @@ function buildSystemPage(draft: VmConfig): HTMLElement {
 		if (draft.engine === 'unkernel') return 512;
 		return 256;
 	})();
-	const memOptimalMax = Math.round(maxMem * 0.625);
-	const memWarningMax = Math.round(maxMem * 0.8125);
+	const memOptimalMax = 1024;
+	const memWarningMax = draft.engine === 'vibedos' ? 2048 : 1536;
 	const memNote = document.createElement('div');
 	memNote.className = 'vibebox-note';
 	const updateMemNote = (val: number): void => {
 		if (val > memWarningMax) {
-			memNote.textContent = `More than ${memWarningMax} MB of host browser memory assigned (recommended: ${recommendedMem} MB).`;
+			memNote.textContent = `Warning: ${val} MB exceeds ${memWarningMax} MB of host browser tab RAM and may fail to allocate or slow down the browser (recommended: ${recommendedMem} MB).`;
+			memNote.style.color = '#d94238';
+		} else if (val > memOptimalMax) {
+			memNote.textContent = `High host browser memory (${val} MB). Ensure your host system has sufficient free RAM (recommended: ${recommendedMem} MB).`;
 			memNote.style.color = '#e69f28';
 		} else if (val < recommendedMem) {
 			memNote.textContent = `Recommended memory size for ${draft.osLabel || 'this OS'} is ${recommendedMem} MB.`;

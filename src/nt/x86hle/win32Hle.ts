@@ -65,9 +65,10 @@ const OPEN_ALWAYS = 4;
 const TRUNCATE_EXISTING = 5;
 
 // Window styles
+export const WS_POPUP = 0x8000_0000;
 const WS_VISIBLE = 0x1000_0000;
 const WS_DISABLED = 0x0800_0000;
-const WS_CHILD = 0x4000_0000;
+export const WS_CHILD = 0x4000_0000;
 const WS_MINIMIZE = 0x2000_0000;
 const WS_MAXIMIZE = 0x0100_0000;
 const WS_CAPTION = 0x00c0_0000;
@@ -232,6 +233,25 @@ export function isCleanWin32Title(title: string): boolean {
 	const lower = trimmed.toLowerCase();
 	if (lower === 'dialog' || HELPER_WIN32_NAMES.has(lower)) return false;
 	return true;
+}
+
+export function isTopLevelOwnedWin32Dialog(w: Pick<Win32WindowSnapshot, 'style' | 'isStandardControl' | 'className'>): boolean {
+	if ((w.style & WS_CHILD) !== 0 || w.isStandardControl) return false;
+	return (w.style & WS_POPUP) !== 0 || w.className === '#32770' || w.className === 'ShellAboutDialog';
+}
+
+export function isSecondaryTopLevelWin32Window(
+	w: Win32WindowSnapshot,
+	primaryHwnd: number,
+): boolean {
+	if (!w.visible) return false;
+	if (w.hwnd === primaryHwnd) return false;
+	if (isHelperWin32Window(w)) return false;
+	if ((w.style & WS_CHILD) !== 0 || w.isStandardControl) return false;
+	const width = w.clientRect.right - w.clientRect.left;
+	const height = w.clientRect.bottom - w.clientRect.top;
+	if (width <= 0 || height <= 0) return false;
+	return w.parentHwnd === 0 || isTopLevelOwnedWin32Dialog(w);
 }
 
 export function selectPrimaryWin32Window(
@@ -431,6 +451,128 @@ export interface Win32HleCallbacks {
 	onAudioPlay?: OnAudioPlayCallback;
 }
 
+export type Win32CompatProfile = 'win95' | 'win98' | 'winme' | 'winnt4' | 'win2k' | 'winxp';
+
+export interface Win32CompatVersionInfo {
+	profile: Win32CompatProfile;
+	majorVersion: number;
+	minorVersion: number;
+	buildNumber: number;
+	platformId: number; // 1 = VER_PLATFORM_WIN32_WINDOWS, 2 = VER_PLATFORM_WIN32_NT
+	csdVersion: string;
+	servicePackMajor: number;
+	servicePackMinor: number;
+	suiteMask: number;
+	productType: number; // 1 = VER_NT_WORKSTATION
+	totalPhysMb: number;
+}
+
+export const WIN32_COMPAT_PROFILES: Readonly<Record<Win32CompatProfile, Win32CompatVersionInfo>> = {
+	win95: {
+		profile: 'win95',
+		majorVersion: 4,
+		minorVersion: 0,
+		buildNumber: 950,
+		platformId: 1,
+		csdVersion: ' ',
+		servicePackMajor: 0,
+		servicePackMinor: 0,
+		suiteMask: 0,
+		productType: 1,
+		totalPhysMb: 128,
+	},
+	win98: {
+		profile: 'win98',
+		majorVersion: 4,
+		minorVersion: 10,
+		buildNumber: 2222,
+		platformId: 1,
+		csdVersion: ' A ',
+		servicePackMajor: 0,
+		servicePackMinor: 0,
+		suiteMask: 0,
+		productType: 1,
+		totalPhysMb: 256,
+	},
+	winme: {
+		profile: 'winme',
+		majorVersion: 4,
+		minorVersion: 90,
+		buildNumber: 3000,
+		platformId: 1,
+		csdVersion: ' ',
+		servicePackMajor: 0,
+		servicePackMinor: 0,
+		suiteMask: 0,
+		productType: 1,
+		totalPhysMb: 256,
+	},
+	winnt4: {
+		profile: 'winnt4',
+		majorVersion: 4,
+		minorVersion: 0,
+		buildNumber: 1381,
+		platformId: 2,
+		csdVersion: 'Service Pack 6',
+		servicePackMajor: 6,
+		servicePackMinor: 0,
+		suiteMask: 0,
+		productType: 1,
+		totalPhysMb: 256,
+	},
+	win2k: {
+		profile: 'win2k',
+		majorVersion: 5,
+		minorVersion: 0,
+		buildNumber: 2195,
+		platformId: 2,
+		csdVersion: 'Service Pack 4',
+		servicePackMajor: 4,
+		servicePackMinor: 0,
+		suiteMask: 0x0100,
+		productType: 1,
+		totalPhysMb: 512,
+	},
+	winxp: {
+		profile: 'winxp',
+		majorVersion: 5,
+		minorVersion: 1,
+		buildNumber: 2600,
+		platformId: 2,
+		csdVersion: 'Service Pack 3',
+		servicePackMajor: 3,
+		servicePackMinor: 0,
+		suiteMask: 0x0100,
+		productType: 1,
+		totalPhysMb: 1024,
+	},
+};
+
+function defaultHostCpuCount(): number {
+	if (
+		typeof navigator !== 'undefined' &&
+		typeof navigator.hardwareConcurrency === 'number' &&
+		Number.isFinite(navigator.hardwareConcurrency) &&
+		navigator.hardwareConcurrency >= 1
+	) {
+		return Math.min(32, Math.floor(navigator.hardwareConcurrency));
+	}
+	return 4;
+}
+
+function compareVersionCondition(actual: number, expected: number, cond: number): boolean {
+	switch (cond) {
+		case 1: return actual === expected; // VER_EQUAL
+		case 2: return actual > expected;   // VER_GREATER
+		case 3: return actual >= expected;  // VER_GREATER_EQUAL
+		case 4: return actual < expected;   // VER_LESS
+		case 5: return actual <= expected;  // VER_LESS_EQUAL
+		case 6: return (actual & expected) === expected; // VER_AND
+		case 7: return (actual & expected) !== 0;        // VER_OR
+		default: return actual >= expected;
+	}
+}
+
 export interface Win32HleOptions {
 	commandLine?: string;
 	imageBase?: number;
@@ -440,6 +582,8 @@ export interface Win32HleOptions {
 	moduleLookup?: Win32ModuleLookup;
 	threadManager?: Win32ThreadManager;
 	netTransport?: WinNetTransport;
+	compatProfile?: Win32CompatProfile;
+	cpuCount?: number;
 }
 
 function mapCreateFileDisposition(dwCreationDisposition: number): NtFileDispositionValue {
@@ -531,6 +675,8 @@ export class Win32HleSubsystem {
 	readonly libernt: LiberNtDllPack;
 	readonly pipes: Win32PipeManager;
 	readonly msvcrt: MsvcrtStdio;
+	compatProfile: Win32CompatProfile;
+	cpuCount: number;
 
 	private moduleLookup?: Win32ModuleLookup;
 	private readonly enc = new TextEncoder();
@@ -669,6 +815,18 @@ export class Win32HleSubsystem {
 		this.callbacks = options.callbacks ?? {};
 		this.moduleLookup = options.moduleLookup;
 		this.mainModuleBase = (options.imageBase ?? 0x0040_0000) >>> 0;
+		this.compatProfile = options.compatProfile ?? 'winxp';
+		this.cpuCount = Math.max(
+			1,
+			Math.min(
+				32,
+				Math.floor(
+					options.cpuCount !== undefined && Number.isFinite(options.cpuCount)
+						? options.cpuCount
+						: defaultHostCpuCount(),
+				),
+			),
+		);
 
 		this.gdi = new GdiEngine();
 		this.audio = new Win32AudioEngine(mem, imports, {
@@ -1048,7 +1206,7 @@ export class Win32HleSubsystem {
 		}
 		const roots: Win32WindowSnapshot[] = [];
 		for (const snap of byHwnd.values()) {
-			if (snap.parentHwnd !== 0 && byHwnd.has(snap.parentHwnd)) {
+			if (snap.parentHwnd !== 0 && !isTopLevelOwnedWin32Dialog(snap) && byHwnd.has(snap.parentHwnd)) {
 				byHwnd.get(snap.parentHwnd)!.children.push(snap);
 			} else {
 				roots.push(snap);
@@ -2630,8 +2788,13 @@ export class Win32HleSubsystem {
 			}
 
 			case 'GetVersion': {
-				// Windows 2000 / NT 5.0 compatible (or 10.0)
-				const ver = (26100 << 16) | (0 << 8) | 10;
+				const v = WIN32_COMPAT_PROFILES[this.compatProfile];
+				const loWord = ((v.minorVersion & 0xff) << 8) | (v.majorVersion & 0xff);
+				const hiWord =
+					v.platformId === 1
+						? (0x8000 | (v.buildNumber & 0x7fff))
+						: (v.buildNumber & 0x7fff);
+				const ver = ((hiWord << 16) | loWord) >>> 0;
 				this.returnStdcall(cpu, ver, 0);
 				return;
 			}
@@ -2640,20 +2803,106 @@ export class Win32HleSubsystem {
 			case 'GetVersionExW': {
 				const isWide = fn === 'GetVersionExW';
 				const lpInfo = this.readArg(cpu, 0);
+				const v = WIN32_COMPAT_PROFILES[this.compatProfile];
 				if (lpInfo !== 0) {
 					const cbSize = this.mem.readU32(lpInfo);
 					if (cbSize >= 20) {
-						this.mem.writeU32(lpInfo + 4, 5); // dwMajorVersion (Win2k/XP compatible)
-						this.mem.writeU32(lpInfo + 8, 0); // dwMinorVersion
-						this.mem.writeU32(lpInfo + 12, 2195); // dwBuildNumber
-						this.mem.writeU32(lpInfo + 16, 2); // VER_PLATFORM_WIN32_NT
+						this.mem.writeU32(lpInfo + 4, v.majorVersion);
+						this.mem.writeU32(lpInfo + 8, v.minorVersion);
+						this.mem.writeU32(lpInfo + 12, v.buildNumber);
+						this.mem.writeU32(lpInfo + 16, v.platformId);
 						if (isWide && cbSize >= 276) {
-							this.mem.writeWString(lpInfo + 20, '', 128);
+							this.mem.zero(lpInfo + 20, 256);
+							this.mem.writeWString(lpInfo + 20, v.csdVersion, 128);
+							if (cbSize >= 284) {
+								this.mem.writeU16(lpInfo + 276, v.servicePackMajor);
+								this.mem.writeU16(lpInfo + 278, v.servicePackMinor);
+								this.mem.writeU16(lpInfo + 280, v.suiteMask);
+								this.mem.writeU8(lpInfo + 282, v.productType);
+								this.mem.writeU8(lpInfo + 283, 0);
+							}
 						} else if (!isWide && cbSize >= 148) {
-							this.mem.writeCString(lpInfo + 20, '', 128);
+							this.mem.zero(lpInfo + 20, 128);
+							this.mem.writeCString(lpInfo + 20, v.csdVersion, 128);
+							if (cbSize >= 156) {
+								this.mem.writeU16(lpInfo + 148, v.servicePackMajor);
+								this.mem.writeU16(lpInfo + 150, v.servicePackMinor);
+								this.mem.writeU16(lpInfo + 152, v.suiteMask);
+								this.mem.writeU8(lpInfo + 154, v.productType);
+								this.mem.writeU8(lpInfo + 155, 0);
+							}
 						}
 					}
 				}
+				this.returnStdcall(cpu, 1, 1);
+				return;
+			}
+
+			case 'GetSystemInfo':
+			case 'GetNativeSystemInfo': {
+				const lpSysInfo = this.readArg(cpu, 0);
+				if (lpSysInfo !== 0) {
+					const cpus = Math.max(1, Math.min(32, this.cpuCount));
+					const activeMask = cpus >= 32 ? 0xffff_ffff : ((1 << cpus) - 1) >>> 0;
+					this.mem.zero(lpSysInfo, 36);
+					this.mem.writeU16(lpSysInfo + 0, 0); // PROCESSOR_ARCHITECTURE_INTEL
+					this.mem.writeU16(lpSysInfo + 2, 0); // wReserved
+					this.mem.writeU32(lpSysInfo + 4, 4096); // dwPageSize
+					this.mem.writeU32(lpSysInfo + 8, 0x0001_0000); // lpMinimumApplicationAddress
+					this.mem.writeU32(lpSysInfo + 12, 0x7ffe_ffff); // lpMaximumApplicationAddress
+					this.mem.writeU32(lpSysInfo + 16, activeMask); // dwActiveProcessorMask
+					this.mem.writeU32(lpSysInfo + 20, cpus); // dwNumberOfProcessors
+					this.mem.writeU32(lpSysInfo + 24, 586); // PROCESSOR_INTEL_PENTIUM
+					this.mem.writeU32(lpSysInfo + 28, 65536); // dwAllocationGranularity
+					this.mem.writeU16(lpSysInfo + 32, 6); // wProcessorLevel
+					this.mem.writeU16(lpSysInfo + 34, 0x0101); // wProcessorRevision
+				}
+				this.returnStdcall(cpu, 0, 1);
+				return;
+			}
+
+			case 'GlobalMemoryStatus': {
+				const lpBuf = this.readArg(cpu, 0);
+				if (lpBuf !== 0) {
+					const v = WIN32_COMPAT_PROFILES[this.compatProfile];
+					const totalPhys = Math.min(0xffff_ffff, v.totalPhysMb * 1024 * 1024) >>> 0;
+					const availPhys = Math.floor(totalPhys * 0.75) >>> 0;
+					const totalPage = Math.min(0xffff_ffff, totalPhys * 2) >>> 0;
+					const availPage = Math.floor(totalPage * 0.75) >>> 0;
+					this.mem.writeU32(lpBuf + 0, 32); // dwLength
+					this.mem.writeU32(lpBuf + 4, 25); // dwMemoryLoad
+					this.mem.writeU32(lpBuf + 8, totalPhys);
+					this.mem.writeU32(lpBuf + 12, availPhys);
+					this.mem.writeU32(lpBuf + 16, totalPage);
+					this.mem.writeU32(lpBuf + 20, availPage);
+					this.mem.writeU32(lpBuf + 24, 0x7ffe_0000); // dwTotalVirtual
+					this.mem.writeU32(lpBuf + 28, 0x6ffe_0000); // dwAvailVirtual
+				}
+				this.returnStdcall(cpu, 0, 1);
+				return;
+			}
+
+			case 'GlobalMemoryStatusEx': {
+				const lpBuf = this.readArg(cpu, 0);
+				if (lpBuf === 0 || this.mem.readU32(lpBuf) < 64) {
+					this.mem.setLastError(87); // ERROR_INVALID_PARAMETER
+					this.returnStdcall(cpu, 0, 1);
+					return;
+				}
+				const v = WIN32_COMPAT_PROFILES[this.compatProfile];
+				const totalPhys = BigInt(v.totalPhysMb) * 1024n * 1024n;
+				const availPhys = (totalPhys * 3n) / 4n;
+				const totalPage = totalPhys * 2n;
+				const availPage = (totalPage * 3n) / 4n;
+				this.mem.writeU32(lpBuf + 0, 64); // dwLength
+				this.mem.writeU32(lpBuf + 4, 25); // dwMemoryLoad
+				this.mem.writeU64(lpBuf + 8, totalPhys);
+				this.mem.writeU64(lpBuf + 16, availPhys);
+				this.mem.writeU64(lpBuf + 24, totalPage);
+				this.mem.writeU64(lpBuf + 32, availPage);
+				this.mem.writeU64(lpBuf + 40, 0x7ffe_0000n); // ullTotalVirtual
+				this.mem.writeU64(lpBuf + 48, 0x6ffe_0000n); // ullAvailVirtual
+				this.mem.writeU64(lpBuf + 56, 0n); // ullAvailExtendedVirtual
 				this.returnStdcall(cpu, 1, 1);
 				return;
 			}
@@ -3836,8 +4085,62 @@ export class Win32HleSubsystem {
 
 			case 'VerifyVersionInfoA':
 			case 'VerifyVersionInfoW': {
-				// 3rd arg is DWORDLONG (8 bytes on stack) => 4 stack dwords total
-				this.returnStdcall(cpu, 1, 4);
+				// BOOL VerifyVersionInfo(LPOSVERSIONINFOEX lpVersionInfo, DWORD dwTypeMask, DWORDLONG dwlConditionMask)
+				const isWide = fn === 'VerifyVersionInfoW';
+				const lpInfo = this.readArg(cpu, 0);
+				const typeMask = this.readArg(cpu, 1) >>> 0;
+				const condLo = BigInt(this.readArg(cpu, 2) >>> 0);
+				const condHi = BigInt(this.readArg(cpu, 3) >>> 0);
+				const condMask = (condHi << 32n) | condLo;
+				const v = WIN32_COMPAT_PROFILES[this.compatProfile];
+				let ok = true;
+				if (lpInfo !== 0 && typeMask !== 0) {
+					const condFor = (bitIndex: number): number =>
+						Number((condMask >> BigInt(bitIndex * 3)) & 0x7n);
+					const expMajor = this.mem.readU32(lpInfo + 4);
+					const expMinor = this.mem.readU32(lpInfo + 8);
+					const expBuild = this.mem.readU32(lpInfo + 12);
+					const expPlatform = this.mem.readU32(lpInfo + 16);
+					const spOff = isWide ? 276 : 148;
+					const expSpMajor = this.mem.readU16(lpInfo + spOff);
+					const expSpMinor = this.mem.readU16(lpInfo + spOff + 2);
+					const expSuite = this.mem.readU16(lpInfo + spOff + 4);
+					const expProd = this.mem.readU8(lpInfo + spOff + 6);
+
+					if ((typeMask & 0x02) !== 0 && !compareVersionCondition(v.majorVersion, expMajor, condFor(1))) {
+						ok = false;
+					}
+					if (ok && (typeMask & 0x01) !== 0) {
+						const majorCond = (typeMask & 0x02) !== 0 ? condFor(1) : 0;
+						const skipMinor =
+							(majorCond === 3 || majorCond === 2) && v.majorVersion > expMajor;
+						if (!skipMinor && !compareVersionCondition(v.minorVersion, expMinor, condFor(0))) {
+							ok = false;
+						}
+					}
+					if (ok && (typeMask & 0x04) !== 0 && !compareVersionCondition(v.buildNumber, expBuild, condFor(2))) {
+						ok = false;
+					}
+					if (ok && (typeMask & 0x08) !== 0 && !compareVersionCondition(v.platformId, expPlatform, condFor(3))) {
+						ok = false;
+					}
+					if (ok && (typeMask & 0x20) !== 0 && !compareVersionCondition(v.servicePackMajor, expSpMajor, condFor(5))) {
+						ok = false;
+					}
+					if (ok && (typeMask & 0x10) !== 0 && !compareVersionCondition(v.servicePackMinor, expSpMinor, condFor(4))) {
+						ok = false;
+					}
+					if (ok && (typeMask & 0x40) !== 0 && !compareVersionCondition(v.suiteMask, expSuite, condFor(6))) {
+						ok = false;
+					}
+					if (ok && (typeMask & 0x80) !== 0 && !compareVersionCondition(v.productType, expProd, condFor(7))) {
+						ok = false;
+					}
+				}
+				if (!ok) {
+					this.mem.setLastError(1150); // ERROR_OLD_WIN_VERSION
+				}
+				this.returnStdcall(cpu, ok ? 1 : 0, 4);
 				return;
 			}
 
@@ -3880,7 +4183,8 @@ export class Win32HleSubsystem {
 			}
 
 			case 'GetProcessVersion': {
-				this.returnStdcall(cpu, 0x0005_0001, 1);
+				const v = WIN32_COMPAT_PROFILES[this.compatProfile];
+				this.returnStdcall(cpu, ((v.majorVersion << 16) | (v.minorVersion & 0xffff)) >>> 0, 1);
 				return;
 			}
 
@@ -5754,6 +6058,9 @@ export class Win32HleSubsystem {
 				if (lpDialogFunc !== 0 && this.callbacks.onInvokeWndProc) {
 					await this.callbacks.onInvokeWndProc(lpDialogFunc, dlgWin.hwnd, WM_INITDIALOG, 0, dwInitParam);
 				}
+				if (this.activeDialogResult === null) {
+					dlgWin.visible = true;
+				}
 				this.emitWindowTree();
 				if (this.interactiveMode && this.callbackDepth === 0 && this.activeDialogResult === null) {
 					this.activeModalDialog = { hwnd: dlgWin.hwnd, dlgProc: lpDialogFunc || dlgWin.wndProc, argCount: 5 };
@@ -5793,6 +6100,9 @@ export class Win32HleSubsystem {
 				const dlgWin = this.createDialogWindowFromTemplate(hInstance, tpl, hWndParent, lpDialogFunc, dwInitParam);
 				if (lpDialogFunc !== 0 && this.callbacks.onInvokeWndProc) {
 					await this.callbacks.onInvokeWndProc(lpDialogFunc, dlgWin.hwnd, WM_INITDIALOG, 0, dwInitParam);
+				}
+				if (this.activeDialogResult === null) {
+					dlgWin.visible = true;
 				}
 				this.emitWindowTree();
 				this.returnStdcall(cpu, dlgWin.hwnd, 5);
@@ -12742,6 +13052,33 @@ export class Win32HleSubsystem {
 			case 'atoi':
 			case '_wtoi': {
 				this.dispatchMsvcrt(cpu, fn);
+				return;
+			}
+
+			case 'RtlGetVersion': {
+				const pInfo = this.readArg(cpu, 0);
+				if (pInfo === 0) {
+					this.returnStdcall(cpu, 0xc000_000d, 1); // STATUS_INVALID_PARAMETER
+					return;
+				}
+				const v = WIN32_COMPAT_PROFILES[this.compatProfile];
+				const structSize = this.mem.readU32(pInfo);
+				this.mem.writeU32(pInfo + 4, v.majorVersion);
+				this.mem.writeU32(pInfo + 8, v.minorVersion);
+				this.mem.writeU32(pInfo + 12, v.buildNumber);
+				this.mem.writeU32(pInfo + 16, v.platformId);
+				this.mem.zero(pInfo + 20, 256);
+				if (v.csdVersion) {
+					this.mem.writeWString(pInfo + 20, v.csdVersion, 128);
+				}
+				if (structSize >= 284) {
+					this.mem.writeU16(pInfo + 276, v.servicePackMajor);
+					this.mem.writeU16(pInfo + 278, v.servicePackMinor);
+					this.mem.writeU16(pInfo + 280, v.suiteMask);
+					this.mem.writeU8(pInfo + 282, v.productType);
+					this.mem.writeU8(pInfo + 283, 0);
+				}
+				this.returnStdcall(cpu, 0, 1); // STATUS_SUCCESS
 				return;
 			}
 

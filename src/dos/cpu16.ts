@@ -3,6 +3,7 @@
 import { DosMemory } from './memory';
 import { CR0_ET, CR0_PE, CR0_TS, X86Mmu } from './mmu';
 import { DosWasmJit } from './dosWasmJit';
+import type { HyperVEnlightenments } from './hyperv';
 import {
 	CpuException,
 	type DescriptorMemory,
@@ -78,6 +79,16 @@ const FLAGS_FIXED_ON = 0x0002;
 const FLAGS_MASK_16 = 0x7FD5;
 const EFLAGS_MASK = 0x00277FD5;
 
+const CPUID_BRAND_WORDS = (() => {
+	const brand = 'Intel(R) Core(TM)2 Duo CPU     E8400  @ 3.00GHz\0';
+	const words = new Uint32Array(12);
+	for (let i = 0; i < 48; i++) {
+		const ch = i < brand.length ? brand.charCodeAt(i) & 0xFF : 0;
+		words[i >>> 2] |= ch << ((i & 3) * 8);
+	}
+	return words;
+})();
+
 const PARITY_TABLE = new Uint8Array(256);
 for (let i = 0; i < 256; i++) {
 	let bits = 0;
@@ -142,6 +153,7 @@ export class Cpu16 {
 	cycles = 0;
 	apicId = 0;
 	cpuCount = 1;
+	hyperv: HyperVEnlightenments | null = null;
 
 	private irqInhibit = false;
 	private segOverride = -1;
@@ -2815,6 +2827,9 @@ export class Cpu16 {
 			}
 			case 0xED: {
 				const port = this.dx;
+				if (port === 0x5658 && this.op32 && this.memory.vmportHandler && (this.eax >>> 0) === 0x564D5868) {
+					if (this.memory.vmportHandler(this)) return;
+				}
 				this.checkIoPermission(port, this.op32 ? 4 : 2);
 				if (this.op32) this.eax = this.in32(port);
 				else this.ax = this.memory.in16(port);
@@ -2828,6 +2843,9 @@ export class Cpu16 {
 			}
 			case 0xEF: {
 				const port = this.dx;
+				if (port === 0x5658 && this.op32 && this.memory.vmportHandler && (this.eax >>> 0) === 0x564D5868) {
+					if (this.memory.vmportHandler(this)) return;
+				}
 				this.checkIoPermission(port, this.op32 ? 4 : 2);
 				if (this.op32) this.out32(port, this.eax);
 				else this.memory.out16(port, this.ax);
@@ -3361,10 +3379,15 @@ export class Cpu16 {
 			}
 
 			// WRMSR (0F 30)
-			case 0x30:
+			case 0x30: {
 				this.requireCpl0();
-				this.msrs.set(this.ecx, { lo: this.eax, hi: this.edx });
+				const msrId = this.ecx >>> 0;
+				if (this.hyperv?.writeMsr(msrId, this.eax, this.edx)) {
+					return;
+				}
+				this.msrs.set(msrId, { lo: this.eax, hi: this.edx });
 				return;
+			}
 
 			// RDTSC (0F 31)
 			case 0x31:
@@ -3376,6 +3399,12 @@ export class Cpu16 {
 			case 0x32: {
 				this.requireCpl0();
 				const msrId = this.ecx >>> 0;
+				const hvMsr = this.hyperv?.readMsr(msrId, this.apicId, this.cycles);
+				if (hvMsr) {
+					this.eax = hvMsr.lo;
+					this.edx = hvMsr.hi;
+					return;
+				}
 				const entry = this.msrs.get(msrId);
 				if (entry) {
 					this.eax = entry.lo;
@@ -3399,7 +3428,7 @@ export class Cpu16 {
 
 			// CPUID (0F A2)
 			case 0xA2: {
-				const leaf = this.eax;
+				const leaf = this.eax >>> 0;
 				if (leaf === 0) {
 					this.eax = 1;
 					// "GenuineIntel"
@@ -3410,6 +3439,7 @@ export class Cpu16 {
 					this.eax = 0x00000543; // Family 5, Model 4, Stepping 3
 					const logicalCount = Math.max(1, this.cpuCount) & 0xFF;
 					this.ebx = (((this.apicId & 0xFF) << 24) | (logicalCount << 16) | 0x00000800) >>> 0;
+					// Keep ECX bit 31 clear (stealth) so standard hardware probes see a real Intel PC.
 					this.ecx = 0;
 					// FPU | VME | DE | PSE | TSC | MSR | CX8 | APIC | PGE (+ HTT when cpuCount > 1)
 					let edx = 0x0000213F | (1 << 9);
@@ -3417,6 +3447,30 @@ export class Cpu16 {
 						edx |= 1 << 28;
 					}
 					this.edx = edx >>> 0;
+				} else if (leaf >= 0x40000000 && leaf <= 0x40000005 && this.hyperv) {
+					const hv = this.hyperv.cpuid(leaf);
+					if (hv) {
+						this.eax = hv.eax;
+						this.ebx = hv.ebx;
+						this.ecx = hv.ecx;
+						this.edx = hv.edx;
+					} else {
+						this.eax = 0;
+						this.ebx = 0;
+						this.ecx = 0;
+						this.edx = 0;
+					}
+				} else if (leaf === 0x80000000) {
+					this.eax = 0x80000004;
+					this.ebx = 0;
+					this.ecx = 0;
+					this.edx = 0;
+				} else if (leaf >= 0x80000002 && leaf <= 0x80000004) {
+					const base = (leaf - 0x80000002) * 4;
+					this.eax = CPUID_BRAND_WORDS[base];
+					this.ebx = CPUID_BRAND_WORDS[base + 1];
+					this.ecx = CPUID_BRAND_WORDS[base + 2];
+					this.edx = CPUID_BRAND_WORDS[base + 3];
 				} else {
 					this.eax = 0;
 					this.ebx = 0;
