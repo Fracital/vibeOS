@@ -8,6 +8,22 @@ export const DEFAULT_WIN2K_BASE_URL = 'https://i.copy.sh/windows2k-v2/';
 export const DEFAULT_CHUNK_SIZE = 262144;
 export const DEFAULT_DISK_SIZE = 2147483648;
 
+export const SANDBOXP_WINXP_BASE_URL = 'https://pixelsuft.github.io/SandboXP/xp_out/';
+export const SANDBOXP_WINXP_CHUNK_SIZE = 134211;
+export const SANDBOXP_WINXP_DISK_SIZE = 2684215296;
+export const SANDBOXP_WINXP_PARTITION_OFFSET = 32256; // Sector 63 * 512
+
+export type ChunkUrlFormatter = (chunkIndex: number, start: number, end: number) => string;
+
+export const SANDBOXP_WINXP_CONFIG: Readonly<RemoteDiskOptions> = {
+	baseUrl: SANDBOXP_WINXP_BASE_URL,
+	totalSize: SANDBOXP_WINXP_DISK_SIZE,
+	chunkSize: SANDBOXP_WINXP_CHUNK_SIZE,
+	partitionOffset: SANDBOXP_WINXP_PARTITION_OFFSET,
+	chunkUrlFormatter: (_chunkIndex: number, start: number): string =>
+		`${SANDBOXP_WINXP_BASE_URL}xp-${start}.img`,
+};
+
 const CHUNK_IDB_NAME = 'vibeos-win2k-chunks-v1';
 const CHUNK_IDB_STORE = 'chunks';
 const FILE_IDB_NAME = 'vibeos-win2k-files-v1';
@@ -34,12 +50,15 @@ export interface RemoteDiskOptions {
 	chunkSize?: number;
 	totalSize?: number;
 	partitionOffset?: number;
+	chunkUrlFormatter?: ChunkUrlFormatter;
 	fetchChunk?: FetchChunkFn;
 	fetch?: FetchLike;
 	useIdbCache?: boolean;
 	sharedChunkCache?: Map<number, Uint8Array>;
 	onProgress?: (loadedBytes: number, detail?: string) => void;
 }
+
+export type ChunkedDiskReaderOptions = RemoteDiskOptions;
 
 export interface DiskReaderStats {
 	chunksFetched: number;
@@ -246,6 +265,7 @@ export class ChunkedDiskReader {
 	};
 
 	private readonly fetchChunk: FetchChunkFn;
+	private readonly chunkUrlFormatter?: ChunkUrlFormatter;
 	private readonly useIdbCache: boolean;
 	private readonly onProgress?: (loadedBytes: number, detail?: string) => void;
 	private readonly cache: Map<number, Uint8Array>;
@@ -255,6 +275,7 @@ export class ChunkedDiskReader {
 		this.baseUrl = normalizeBaseUrl(options.baseUrl ?? DEFAULT_WIN2K_BASE_URL);
 		this.chunkSize = options.chunkSize ?? DEFAULT_CHUNK_SIZE;
 		this.totalSize = options.totalSize ?? DEFAULT_DISK_SIZE;
+		this.chunkUrlFormatter = options.chunkUrlFormatter;
 		this.fetchChunk = resolveFetchChunk(options);
 		this.useIdbCache = options.useIdbCache ?? typeof indexedDB !== 'undefined';
 		this.cache = options.sharedChunkCache ?? new Map<number, Uint8Array>();
@@ -264,6 +285,9 @@ export class ChunkedDiskReader {
 	chunkUrl(chunkIndex: number): string {
 		const start = chunkIndex * this.chunkSize;
 		const end = Math.min(start + this.chunkSize, this.totalSize);
+		if (this.chunkUrlFormatter) {
+			return this.chunkUrlFormatter(chunkIndex, start, end);
+		}
 		return `${this.baseUrl}${start}-${end}.img`;
 	}
 
@@ -273,10 +297,22 @@ export class ChunkedDiskReader {
 		return `${this.baseUrl}|${start}-${end}`;
 	}
 
+	private padChunk(raw: Uint8Array, expectedLength: number): Uint8Array {
+		if (raw.byteLength >= expectedLength) {
+			return raw;
+		}
+		// Some chunked images (such as SandboXP) strip trailing zero bytes from chunks.
+		const padded = new Uint8Array(expectedLength);
+		padded.set(raw, 0);
+		return padded;
+	}
+
 	async getChunk(chunkIndex: number): Promise<Uint8Array> {
-		if (chunkIndex < 0 || chunkIndex * this.chunkSize >= this.totalSize) {
+		const chunkStart = chunkIndex * this.chunkSize;
+		if (chunkIndex < 0 || chunkStart >= this.totalSize) {
 			throw new RangeError(`Chunk index ${chunkIndex} out of bounds for disk size ${this.totalSize}`);
 		}
+		const expectedLength = Math.min(this.chunkSize, this.totalSize - chunkStart);
 
 		const cached = this.cache.get(chunkIndex);
 		if (cached) {
@@ -294,17 +330,19 @@ export class ChunkedDiskReader {
 			const idbKey = this.chunkCacheKey(chunkIndex);
 			if (idb) {
 				const fromIdb = await idb.get(idbKey);
-				if (fromIdb && fromIdb.byteLength > 0) {
+				if (fromIdb !== null) {
+					const padded = this.padChunk(fromIdb, expectedLength);
 					this.stats.idbCacheHits++;
-					this.cache.set(chunkIndex, fromIdb);
-					return fromIdb;
+					this.cache.set(chunkIndex, padded);
+					return padded;
 				}
 			}
 
 			const url = this.chunkUrl(chunkIndex);
-			const data = await this.fetchChunk(url);
+			const rawData = await this.fetchChunk(url);
 			this.stats.chunksFetched++;
-			this.stats.bytesFetched += data.byteLength;
+			this.stats.bytesFetched += rawData.byteLength;
+			const data = this.padChunk(rawData, expectedLength);
 			this.cache.set(chunkIndex, data);
 			this.onProgress?.(
 				this.stats.bytesFetched,
@@ -353,15 +391,13 @@ export class ChunkedDiskReader {
 		}
 
 		const out = new Uint8Array(length);
-		let written = 0;
 		for (let i = 0; i < chunks.length; i++) {
 			const chunk = chunks[i];
 			const chunkStart = chunkIndices[i] * this.chunkSize;
 			const sliceStart = Math.max(0, offset - chunkStart);
 			const sliceEnd = Math.min(chunk.byteLength, offset + length - chunkStart);
 			if (sliceEnd > sliceStart) {
-				out.set(chunk.subarray(sliceStart, sliceEnd), written);
-				written += sliceEnd - sliceStart;
+				out.set(chunk.subarray(sliceStart, sliceEnd), chunkStart + sliceStart - offset);
 			}
 		}
 		return out;
@@ -1075,26 +1111,23 @@ function warmWin2kIdbStores(useIdb: boolean): void {
 
 function getOrCreateVolume(options?: RemoteDiskOptions): AsyncNtfsVolume {
 	const sharedChunkCache = options?.sharedChunkCache ?? getSharedChunkCache(options);
-	// If custom fetchChunk/fetch/partitionOffset/chunkSize/onProgress is passed, create a fresh volume instance
+	// If custom fetchChunk/fetch/onProgress is passed, create a fresh volume instance
 	// backed by the shared per-disk chunk cache so MBR/boot/$MFT/directory chunks stay hot across launches.
-	if (
-		options?.fetchChunk ||
-		options?.fetch ||
-		options?.onProgress ||
-		options?.partitionOffset !== undefined ||
-		options?.chunkSize !== undefined ||
-		options?.totalSize !== undefined
-	) {
+	if (options?.fetchChunk || options?.fetch || options?.onProgress) {
 		const disk = new ChunkedDiskReader({ ...options, sharedChunkCache });
 		return new AsyncNtfsVolume(disk, options.partitionOffset);
 	}
 
 	const baseUrl = normalizeBaseUrl(options?.baseUrl ?? DEFAULT_WIN2K_BASE_URL);
-	let vol = sharedVolumes.get(baseUrl);
+	const chunkSize = options?.chunkSize ?? DEFAULT_CHUNK_SIZE;
+	const totalSize = options?.totalSize ?? DEFAULT_DISK_SIZE;
+	const partKey = options?.partitionOffset ?? 'auto';
+	const volumeKey = `${baseUrl}|${chunkSize}|${totalSize}|${partKey}`;
+	let vol = sharedVolumes.get(volumeKey);
 	if (!vol) {
-		const disk = new ChunkedDiskReader({ baseUrl, useIdbCache: options?.useIdbCache, sharedChunkCache });
-		vol = new AsyncNtfsVolume(disk);
-		sharedVolumes.set(baseUrl, vol);
+		const disk = new ChunkedDiskReader({ ...options, baseUrl, chunkSize, totalSize, sharedChunkCache });
+		vol = new AsyncNtfsVolume(disk, options?.partitionOffset);
+		sharedVolumes.set(volumeKey, vol);
 	}
 	return vol;
 }
@@ -1198,6 +1231,24 @@ export async function extractWin2kBundle(
 		exeName: baseNameOf(exePath),
 		files,
 	};
+}
+
+export async function extractWinXpFile(winPath: string, options?: RemoteDiskOptions): Promise<Uint8Array> {
+	return extractWin2kFile(winPath, {
+		...SANDBOXP_WINXP_CONFIG,
+		...options,
+	});
+}
+
+export async function extractWinXpBundle(
+	exePath: string,
+	extraPaths: readonly string[] = [],
+	options?: RemoteDiskOptions
+): Promise<ExtractedWin2kBundle> {
+	return extractWin2kBundle(exePath, extraPaths, {
+		...SANDBOXP_WINXP_CONFIG,
+		...options,
+	});
 }
 
 export function clearWin2kExtractorMemoryCache(): void {

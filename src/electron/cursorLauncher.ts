@@ -24,7 +24,7 @@ const CURSOR_APP_PREFIX = '/electron-apps/cursor/app/';
 const CURSOR_SW_PATH = '/electron-apps/cursor/app/sw.js';
 const CURSOR_ICON_PATH = '/electron-apps/cursor/icon.png';
 const CURSOR_SENTINEL_PATH = `${CURSOR_APP_PREFIX}out/vs/workbench/workbench.desktop.main.js`;
-const CURSOR_DEFAULT_MODEL_ID = 'claude-sonnet-4-6';
+const CURSOR_DEFAULT_MODEL_ID = 'claude-sonnet-5-5';
 
 export interface LaunchCursorOptions {
 	folder?: string;
@@ -77,12 +77,68 @@ declare global {
 
 const CURSOR_BYOK_MODELS: readonly CursorByokModel[] = [
 	{
-		id: 'claude-sonnet-4-6',
-		name: 'Claude Sonnet 4.6',
+		id: 'claude-opus-5-5',
+		name: 'Claude Opus 5.5',
 		provider: 'anthropic-puter',
 		defaultOn: true,
 		supportsAgent: true,
-		contextWindow: 200000,
+		contextWindow: 1000000,
+	},
+	{
+		id: 'claude-sonnet-5-5',
+		name: 'Claude Sonnet 5.5',
+		provider: 'anthropic-puter',
+		defaultOn: true,
+		supportsAgent: true,
+		contextWindow: 1000000,
+	},
+	{
+		id: 'claude-haiku-5-5',
+		name: 'Claude Haiku 5.5',
+		provider: 'anthropic-puter',
+		defaultOn: true,
+		supportsAgent: true,
+		contextWindow: 1000000,
+	},
+	{
+		id: 'claude-opus-5',
+		name: 'Claude Opus 5',
+		provider: 'anthropic-puter',
+		defaultOn: true,
+		supportsAgent: true,
+		contextWindow: 1000000,
+	},
+	{
+		id: 'claude-sonnet-5',
+		name: 'Claude Sonnet 5',
+		provider: 'anthropic-puter',
+		defaultOn: true,
+		supportsAgent: true,
+		contextWindow: 1000000,
+	},
+	{
+		id: 'claude-fable-5-2',
+		name: 'Claude Fable 5.2',
+		provider: 'anthropic-puter',
+		defaultOn: true,
+		supportsAgent: true,
+		contextWindow: 1000000,
+	},
+	{
+		id: 'claude-fable-5-1',
+		name: 'Claude Fable 5.1',
+		provider: 'anthropic-puter',
+		defaultOn: true,
+		supportsAgent: true,
+		contextWindow: 1000000,
+	},
+	{
+		id: 'claude-fable-5',
+		name: 'Claude Fable 5',
+		provider: 'anthropic-puter',
+		defaultOn: true,
+		supportsAgent: true,
+		contextWindow: 1000000,
 	},
 	{
 		id: 'claude-opus-4-8',
@@ -90,7 +146,31 @@ const CURSOR_BYOK_MODELS: readonly CursorByokModel[] = [
 		provider: 'anthropic-puter',
 		defaultOn: true,
 		supportsAgent: true,
-		contextWindow: 200000,
+		contextWindow: 1000000,
+	},
+	{
+		id: 'claude-opus-4-7',
+		name: 'Claude Opus 4.7',
+		provider: 'anthropic-puter',
+		defaultOn: true,
+		supportsAgent: true,
+		contextWindow: 1000000,
+	},
+	{
+		id: 'claude-opus-4-6',
+		name: 'Claude Opus 4.6',
+		provider: 'anthropic-puter',
+		defaultOn: true,
+		supportsAgent: true,
+		contextWindow: 1000000,
+	},
+	{
+		id: 'claude-sonnet-4-6',
+		name: 'Claude Sonnet 4.6',
+		provider: 'anthropic-puter',
+		defaultOn: true,
+		supportsAgent: true,
+		contextWindow: 1000000,
 	},
 	{
 		id: 'claude-haiku-4-5-20251001',

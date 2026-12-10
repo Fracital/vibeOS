@@ -415,17 +415,16 @@ export function openQemuWindow(api: DesktopAPI, options: QemuWindowOptions): Qem
 					: 'Ctrl+Alt+G to grab';
 			};
 
+			// Keep 720x400 and 640x400 DOS text/VGA modes at their native un-stretched aspect ratio.
+			// Only aspect-correct ultra-wide 200-line CGA modes (640x200 -> 640x400, 320x200 -> 640x400).
 			const getCrtDisplaySize = (nativeW: number, nativeH: number): { width: number; height: number } => {
 				const w = Math.max(320, Math.round(nativeW));
 				const h = Math.max(200, Math.round(nativeH));
-				if (
-					(w === 320 && (h === 200 || h === 240 || h === 400)) ||
-					(w === 640 && (h === 200 || h === 350 || h === 400))
-				) {
-					return { width: 640, height: 480 };
+				if ((w === 640 || w === 320) && h === 200) {
+					return { width: 640, height: 400 };
 				}
-				if (w === 720 && (h === 350 || h === 400)) {
-					return { width: 720, height: 540 };
+				if (w === 320 && h === 240) {
+					return { width: 640, height: 480 };
 				}
 				return { width: w, height: h };
 			};
@@ -978,7 +977,7 @@ export function openQemuWindow(api: DesktopAPI, options: QemuWindowOptions): Qem
 					engine === 'doswasmx'
 						? 'Choose a DOS or Windows image to boot in DosWasmX.'
 						: engine === 'vibedos'
-							? 'Choose a DOS or Windows 1.0 image to boot natively in vibeDOS.'
+							? 'Choose a DOS or Windows image (1.01 through XP) to boot natively in vibeDOS.'
 							: 'Choose an x86 virtual machine or built-in image to boot in v86.';
 				titleWrap.append(h, sub);
 				header.append(titleWrap);

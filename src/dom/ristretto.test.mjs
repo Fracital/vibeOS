@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import {
 	buildCssTransform,
 	clampPan,
 	computeBestFitScale,
+	createImageBlob,
 	createSlideshowController,
 	formatAspectRatio,
 	formatFileSize,
@@ -20,6 +22,7 @@ import {
 	rotateClockwise,
 	rotateCounterClockwise,
 	scanImageDirectory,
+	toSafeUint8Array,
 	zoomAtPoint,
 	zoomStep,
 } from './ristretto.ts';
@@ -362,4 +365,39 @@ test('loadImageFile reads image bytes, stat metadata, dimensions, and EXIF from 
 	assert.equal(loaded.height, 1600);
 	assert.equal(loaded.exif?.make, 'Fujifilm');
 	assert.equal(loaded.exif?.iso, 400);
+});
+
+test('toSafeUint8Array and createImageBlob copy SharedArrayBuffer-backed bytes into a non-shared Blob', async () => {
+	const png = makePngHeader(640, 480);
+	const sab = new SharedArrayBuffer(png.byteLength);
+	const sharedView = new Uint8Array(sab);
+	sharedView.set(png);
+
+	const safe = toSafeUint8Array(sharedView);
+	assert.ok(safe.buffer instanceof ArrayBuffer);
+	assert.equal(safe.byteLength, png.byteLength);
+	assert.deepEqual(Array.from(safe), Array.from(png));
+
+	const blob = createImageBlob(sharedView, 'image/png');
+	assert.equal(blob.type, 'image/png');
+	assert.equal(blob.size, png.byteLength);
+	const roundTrip = new Uint8Array(await blob.arrayBuffer());
+	assert.deepEqual(Array.from(roundTrip), Array.from(png));
+});
+
+test('loadImageFile preserves raw binary bytes and dimensions for real wallpaper PNG', async () => {
+	const diskBytes = new Uint8Array(await readFile(new URL('../../public/wallpapers/vibeOS/SysYA.png', import.meta.url)));
+	const wpPath = '/usr/share/backgrounds/xfce/vibeOS/SysYA.png';
+	const files = new Map([[wpPath, { bytes: diskBytes, mtimeMs: 1730000000000 }]]);
+	const dirs = new Map([['/usr/share/backgrounds/xfce/vibeOS', ['SysYA.png']]]);
+	const fs = createMockVfs(files, dirs);
+
+	const loaded = await loadImageFile(fs, wpPath);
+	assert.equal(loaded.mimeType, 'image/png');
+	assert.equal(loaded.size, diskBytes.byteLength);
+	assert.ok(loaded.width > 0 && loaded.height > 0);
+	assert.deepEqual(Array.from(loaded.bytes.subarray(0, 8)), [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+	const blob = createImageBlob(loaded.bytes, loaded.mimeType);
+	assert.equal(blob.size, diskBytes.byteLength);
+	assert.equal(blob.type, 'image/png');
 });

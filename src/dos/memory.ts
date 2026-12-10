@@ -294,9 +294,19 @@ export class DosMemory {
 	readonly backingBuffer: ArrayBuffer | SharedArrayBuffer;
 	readonly isShared: boolean;
 	readonly ramSize: number;
+	readonly ramSizeMinus1: number;
+	readonly ramSizeMinus3: number;
 	readonly memoryMb: number;
 	readonly ram: Uint8Array;
+	readonly ramView: DataView;
+	readonly ram16: Uint16Array;
+	readonly ram32: Uint32Array;
 	a20Enabled = true;
+	hasLowMmio = false;
+	hasJitPages = false;
+	readonly jitCodePages: Uint8Array;
+	readonly jitCodeLines = new Uint8Array(8192);
+	smcVersion = 0;
 
 	readonly picMaster = new Pic8259(0x08);
 	readonly picSlave = new Pic8259(0x70);
@@ -365,9 +375,50 @@ export class DosMemory {
 				this.isShared = false;
 			}
 		}
+		this.ramSizeMinus1 = this.ramSize - 1;
+		this.ramSizeMinus3 = this.ramSize - 3;
 		this.ram = new Uint8Array(this.backingBuffer, 0, this.ramSize);
+		this.ramView = new DataView(this.backingBuffer, 0, this.ramSize);
+		this.ram16 = new Uint16Array(this.backingBuffer, 0, this.ramSize >>> 1);
+		this.ram32 = new Uint32Array(this.backingBuffer, 0, this.ramSize >>> 2);
+		this.jitCodePages = new Uint8Array(this.ramSize >>> 12);
 		this.initBda();
 		this.initCmos();
+	}
+
+	markJitCodePage(physAddr: number, byteLen = 64): void {
+		const start = physAddr >>> 0;
+		const end = (start + Math.max(1, byteLen) - 1) >>> 0;
+		const p0 = start >>> 12;
+		const p1 = end >>> 12;
+		for (let p = p0; p <= p1 && p < this.jitCodePages.length; p++) {
+			this.jitCodePages[p] = 1;
+		}
+		const l0 = start >>> 6;
+		const l1 = end >>> 6;
+		for (let l = l0; l <= l1; l++) {
+			this.jitCodeLines[l & 0x1FFF] = 1;
+		}
+		this.hasJitPages = true;
+	}
+
+	clearJitCodePages(): void {
+		if (this.hasJitPages) {
+			this.jitCodePages.fill(0);
+			this.jitCodeLines.fill(0);
+			this.hasJitPages = false;
+		}
+	}
+
+	private updateLowMmioFlag(): void {
+		for (let i = 0; i < this.mmioRegions.length; i++) {
+			const r = this.mmioRegions[i];
+			if (r.base < CONVENTIONAL_END || (r.base < this.ramSize && r.end > 0x100000)) {
+				this.hasLowMmio = true;
+				return;
+			}
+		}
+		this.hasLowMmio = false;
 	}
 
 	initBda(): void {
@@ -422,6 +473,7 @@ export class DosMemory {
 		if (len === 0) return;
 		this.unregisterMmio(start);
 		this.mmioRegions.push({ base: start, end: start + len, handler });
+		this.updateLowMmioFlag();
 	}
 
 	unregisterMmio(base: number): boolean {
@@ -429,6 +481,7 @@ export class DosMemory {
 		const idx = this.mmioRegions.findIndex((r) => r.base === start);
 		if (idx < 0) return false;
 		this.mmioRegions.splice(idx, 1);
+		this.updateLowMmioFlag();
 		return true;
 	}
 
@@ -476,8 +529,77 @@ export class DosMemory {
 		return lin & 0xFFFFF;
 	}
 
-	readPhys8(addr: number): number {
-		const a = this.maskA20(addr);
+	readPhysFast8(addr: number): number {
+		const a = this.a20Enabled ? (addr >>> 0) : ((addr & 0xFFEFFFFF) >>> 0);
+		if (!this.hasLowMmio && (a < CONVENTIONAL_END || (a >= 0x100000 && a < this.ramSize))) {
+			return this.ram[a];
+		}
+		return this.readPhys8Slow(a);
+	}
+
+	writePhysFast8(addr: number, value: number): void {
+		const a = this.a20Enabled ? (addr >>> 0) : ((addr & 0xFFEFFFFF) >>> 0);
+		if (!this.hasLowMmio && (a < CONVENTIONAL_END || (a >= 0x100000 && a < this.ramSize))) {
+			this.ram[a] = value & 0xFF;
+			if (this.hasJitPages && this.jitCodePages[a >>> 12] !== 0 && this.jitCodeLines[(a >>> 6) & 0x1FFF] !== 0) {
+				this.smcVersion++;
+			}
+			return;
+		}
+		this.writePhys8Slow(a, value & 0xFF);
+	}
+
+	readPhysFast16(addr: number): number {
+		const a = this.a20Enabled ? (addr >>> 0) : ((addr & 0xFFEFFFFF) >>> 0);
+		if (!this.hasLowMmio && (a < 0x9FFFF || (a >= 0x100000 && a < this.ramSizeMinus1))) {
+			return (a & 1) === 0 ? this.ram16[a >>> 1] : this.ramView.getUint16(a, true);
+		}
+		return this.readPhys16Slow(addr, a);
+	}
+
+	writePhysFast16(addr: number, value: number): void {
+		const a = this.a20Enabled ? (addr >>> 0) : ((addr & 0xFFEFFFFF) >>> 0);
+		if (!this.hasLowMmio && (a < 0x9FFFF || (a >= 0x100000 && a < this.ramSizeMinus1))) {
+			if ((a & 1) === 0) this.ram16[a >>> 1] = value & 0xFFFF;
+			else this.ramView.setUint16(a, value & 0xFFFF, true);
+			if (
+				this.hasJitPages &&
+				(this.jitCodePages[a >>> 12] !== 0 || this.jitCodePages[(a + 1) >>> 12] !== 0) &&
+				(this.jitCodeLines[(a >>> 6) & 0x1FFF] !== 0 || this.jitCodeLines[((a + 1) >>> 6) & 0x1FFF] !== 0)
+			) {
+				this.smcVersion++;
+			}
+			return;
+		}
+		this.writePhys16Slow(addr, a, value & 0xFFFF);
+	}
+
+	readPhysFast32(addr: number): number {
+		const a = this.a20Enabled ? (addr >>> 0) : ((addr & 0xFFEFFFFF) >>> 0);
+		if (!this.hasLowMmio && (a < 0x9FFFD || (a >= 0x100000 && a < this.ramSizeMinus3))) {
+			return (a & 3) === 0 ? this.ram32[a >>> 2] : this.ramView.getUint32(a, true);
+		}
+		return this.readPhys32Slow(addr, a);
+	}
+
+	writePhysFast32(addr: number, value: number): void {
+		const a = this.a20Enabled ? (addr >>> 0) : ((addr & 0xFFEFFFFF) >>> 0);
+		if (!this.hasLowMmio && (a < 0x9FFFD || (a >= 0x100000 && a < this.ramSizeMinus3))) {
+			if ((a & 3) === 0) this.ram32[a >>> 2] = value >>> 0;
+			else this.ramView.setUint32(a, value >>> 0, true);
+			if (
+				this.hasJitPages &&
+				(this.jitCodePages[a >>> 12] !== 0 || this.jitCodePages[(a + 3) >>> 12] !== 0) &&
+				(this.jitCodeLines[(a >>> 6) & 0x1FFF] !== 0 || this.jitCodeLines[((a + 3) >>> 6) & 0x1FFF] !== 0)
+			) {
+				this.smcVersion++;
+			}
+			return;
+		}
+		this.writePhys32Slow(addr, a, value >>> 0);
+	}
+
+	private readPhys8Slow(a: number): number {
 		if (this.video !== null && a >= VRAM_START && a < VRAM_END) {
 			return this.video.readMem(a);
 		}
@@ -491,9 +613,7 @@ export class DosMemory {
 		return 0xFF;
 	}
 
-	writePhys8(addr: number, value: number): void {
-		const a = this.maskA20(addr);
-		const v = value & 0xFF;
+	private writePhys8Slow(a: number, v: number): void {
 		if (this.video !== null && a >= VRAM_START && a < VRAM_END) {
 			this.video.writeMem(a, v);
 			return;
@@ -509,11 +629,13 @@ export class DosMemory {
 		}
 		if (a < this.ramSize) {
 			this.ram[a] = v;
+			if (this.hasJitPages && this.jitCodePages[a >>> 12] !== 0 && this.jitCodeLines[(a >>> 6) & 0x1FFF] !== 0) {
+				this.smcVersion++;
+			}
 		}
 	}
 
-	readPhys16(addr: number): number {
-		const a = this.maskA20(addr);
+	private readPhys16Slow(addr: number, a: number): number {
 		const mmio = this.findMmio(a);
 		if (mmio !== null && mmio.handler.read16 && a + 2 <= mmio.end) {
 			return mmio.handler.read16(a - mmio.base) & 0xFFFF;
@@ -525,12 +647,10 @@ export class DosMemory {
 		) {
 			return this.ram[a] | (this.ram[a + 1] << 8);
 		}
-		return this.readPhys8(addr) | (this.readPhys8((addr + 1) >>> 0) << 8);
+		return this.readPhysFast8(addr) | (this.readPhysFast8((addr + 1) >>> 0) << 8);
 	}
 
-	writePhys16(addr: number, value: number): void {
-		const a = this.maskA20(addr);
-		const v = value & 0xFFFF;
+	private writePhys16Slow(addr: number, a: number, v: number): void {
 		const mmio = this.findMmio(a);
 		if (mmio !== null && mmio.handler.write16 && a + 2 <= mmio.end) {
 			mmio.handler.write16(a - mmio.base, v);
@@ -544,14 +664,20 @@ export class DosMemory {
 		) {
 			this.ram[a] = v & 0xFF;
 			this.ram[a + 1] = (v >> 8) & 0xFF;
+			if (
+				this.hasJitPages &&
+				(this.jitCodePages[a >>> 12] !== 0 || this.jitCodePages[(a + 1) >>> 12] !== 0) &&
+				(this.jitCodeLines[(a >>> 6) & 0x1FFF] !== 0 || this.jitCodeLines[((a + 1) >>> 6) & 0x1FFF] !== 0)
+			) {
+				this.smcVersion++;
+			}
 			return;
 		}
-		this.writePhys8(addr, v & 0xFF);
-		this.writePhys8((addr + 1) >>> 0, (v >> 8) & 0xFF);
+		this.writePhysFast8(addr, v & 0xFF);
+		this.writePhysFast8((addr + 1) >>> 0, (v >> 8) & 0xFF);
 	}
 
-	readPhys32(addr: number): number {
-		const a = this.maskA20(addr);
+	private readPhys32Slow(addr: number, a: number): number {
 		const mmio = this.findMmio(a);
 		if (mmio !== null && mmio.handler.read32 && a + 4 <= mmio.end) {
 			return mmio.handler.read32(a - mmio.base) >>> 0;
@@ -568,12 +694,10 @@ export class DosMemory {
 				(this.ram[a + 3] << 24)
 			) >>> 0;
 		}
-		return (this.readPhys16(addr) | (this.readPhys16((addr + 2) >>> 0) << 16)) >>> 0;
+		return (this.readPhysFast16(addr) | (this.readPhysFast16((addr + 2) >>> 0) << 16)) >>> 0;
 	}
 
-	writePhys32(addr: number, value: number): void {
-		const a = this.maskA20(addr);
-		const v = value >>> 0;
+	private writePhys32Slow(addr: number, a: number, v: number): void {
 		const mmio = this.findMmio(a);
 		if (mmio !== null && mmio.handler.write32 && a + 4 <= mmio.end) {
 			mmio.handler.write32(a - mmio.base, v);
@@ -589,10 +713,41 @@ export class DosMemory {
 			this.ram[a + 1] = (v >>> 8) & 0xFF;
 			this.ram[a + 2] = (v >>> 16) & 0xFF;
 			this.ram[a + 3] = (v >>> 24) & 0xFF;
+			if (
+				this.hasJitPages &&
+				(this.jitCodePages[a >>> 12] !== 0 || this.jitCodePages[(a + 3) >>> 12] !== 0) &&
+				(this.jitCodeLines[(a >>> 6) & 0x1FFF] !== 0 || this.jitCodeLines[((a + 3) >>> 6) & 0x1FFF] !== 0)
+			) {
+				this.smcVersion++;
+			}
 			return;
 		}
-		this.writePhys16(addr, v & 0xFFFF);
-		this.writePhys16((addr + 2) >>> 0, (v >>> 16) & 0xFFFF);
+		this.writePhysFast16(addr, v & 0xFFFF);
+		this.writePhysFast16((addr + 2) >>> 0, (v >>> 16) & 0xFFFF);
+	}
+
+	readPhys8(addr: number): number {
+		return this.readPhysFast8(addr);
+	}
+
+	writePhys8(addr: number, value: number): void {
+		this.writePhysFast8(addr, value);
+	}
+
+	readPhys16(addr: number): number {
+		return this.readPhysFast16(addr);
+	}
+
+	writePhys16(addr: number, value: number): void {
+		this.writePhysFast16(addr, value);
+	}
+
+	readPhys32(addr: number): number {
+		return this.readPhysFast32(addr);
+	}
+
+	writePhys32(addr: number, value: number): void {
+		this.writePhysFast32(addr, value);
 	}
 
 	read8(addr: number): number {

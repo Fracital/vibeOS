@@ -517,6 +517,7 @@ export class MsvcrtStdio {
 		fmt: string,
 		readU32AtOffset: (byteOffset: number) => number,
 		readF64AtOffset: (byteOffset: number) => number,
+		wide = false,
 	): string {
 		let out = '';
 		let offset = 0;
@@ -587,6 +588,7 @@ export class MsvcrtStdio {
 
 			// Length modifiers
 			let isLongLong = false;
+			let charLenMod = '';
 			if (fmt.startsWith('I64', i)) {
 				isLongLong = true;
 				i += 3;
@@ -596,6 +598,7 @@ export class MsvcrtStdio {
 			} else if (fmt.startsWith('hh', i)) {
 				i += 2;
 			} else if (fmt[i] === 'l' || fmt[i] === 'h' || fmt[i] === 'z' || fmt[i] === 't' || fmt[i] === 'j') {
+				charLenMod = fmt[i];
 				i++;
 			}
 
@@ -695,7 +698,8 @@ export class MsvcrtStdio {
 				case 's': {
 					const ptr = readU32AtOffset(offset) >>> 0;
 					offset += 4;
-					let s = ptr === 0 ? '(null)' : this.mem.readCString(ptr);
+					const useWide = wide ? charLenMod !== 'h' : charLenMod === 'l';
+					let s = ptr === 0 ? '(null)' : useWide ? this.mem.readWString(ptr) : this.mem.readCString(ptr);
 					if (precision >= 0 && s.length > precision) s = s.slice(0, precision);
 					piece = s;
 					break;
@@ -703,14 +707,14 @@ export class MsvcrtStdio {
 				case 'S': {
 					const ptr = readU32AtOffset(offset) >>> 0;
 					offset += 4;
-					let s = ptr === 0 ? '(null)' : this.mem.readWString(ptr);
+					let s = ptr === 0 ? '(null)' : wide ? this.mem.readCString(ptr) : this.mem.readWString(ptr);
 					if (precision >= 0 && s.length > precision) s = s.slice(0, precision);
 					piece = s;
 					break;
 				}
 				case 'c':
 				case 'C': {
-					const ch = readU32AtOffset(offset) & 0xff;
+					const ch = readU32AtOffset(offset) & (wide ? 0xffff : 0xff);
 					offset += 4;
 					piece = String.fromCharCode(ch);
 					break;
@@ -767,20 +771,22 @@ export class MsvcrtStdio {
 		return out;
 	}
 
-	private formatPrintfArgs(cpu: X86Cpu, fmt: string, firstArgIdx: number): string {
+	private formatPrintfArgs(cpu: X86Cpu, fmt: string, firstArgIdx: number, wide = false): string {
 		const baseEsp = (cpu.esp + 4 + firstArgIdx * 4) >>> 0;
 		return this.formatPrintfFromSlots(
 			fmt,
 			(off) => this.mem.readU32((baseEsp + off) >>> 0),
 			(off) => this.mem.readF64((baseEsp + off) >>> 0),
+			wide,
 		);
 	}
 
-	private formatPrintfVaList(fmt: string, vaListPtr: number): string {
+	private formatPrintfVaList(fmt: string, vaListPtr: number, wide = false): string {
 		return this.formatPrintfFromSlots(
 			fmt,
 			(off) => this.mem.readU32((vaListPtr + off) >>> 0),
 			(off) => this.mem.readF64((vaListPtr + off) >>> 0),
+			wide,
 		);
 	}
 
@@ -1173,7 +1179,9 @@ export class MsvcrtStdio {
 			}
 
 			// ---- Heap & Memory ----
-			case 'malloc': {
+			case 'malloc':
+			case '??2@YAPAXI@Z':
+			case '??_U@YAPAXI@Z': {
 				const size = this.readArg(cpu, 0);
 				this.returnCdecl(cpu, this.mem.heapAlloc(Math.max(1, size), false));
 				return true;
@@ -1209,7 +1217,9 @@ export class MsvcrtStdio {
 				return true;
 			}
 
-			case 'free': {
+			case 'free':
+			case '??3@YAXPAX@Z':
+			case '??_V@YAXPAX@Z': {
 				const ptr = this.readArg(cpu, 0);
 				if (ptr !== 0) this.mem.heapFree(ptr);
 				this.returnCdecl(cpu, 0);
@@ -1747,6 +1757,46 @@ export class MsvcrtStdio {
 				return true;
 			}
 
+			case 'snwprintf':
+			case '_snwprintf':
+			case 'vsnwprintf':
+			case '_vsnwprintf': {
+				const dstPtr = this.readArg(cpu, 0);
+				const count = this.readArg(cpu, 1);
+				const fmtPtr = this.readArg(cpu, 2);
+				const fmt = fmtPtr === 0 ? '' : this.mem.readWString(fmtPtr);
+				const isV = fn === 'vsnwprintf' || fn === '_vsnwprintf';
+				const out = isV
+					? this.formatPrintfVaList(fmt, this.readArg(cpu, 3), true)
+					: this.formatPrintfArgs(cpu, fmt, 3, true);
+				if (dstPtr !== 0 && count > 0) {
+					this.mem.writeWString(dstPtr, out, count);
+				}
+				const isUnderscore = fn.startsWith('_');
+				if (isUnderscore && count > 0 && out.length >= count) {
+					this.returnCdecl(cpu, -1 >>> 0);
+				} else {
+					this.returnCdecl(cpu, out.length >>> 0);
+				}
+				return true;
+			}
+
+			case 'swprintf':
+			case 'vswprintf': {
+				const dstPtr = this.readArg(cpu, 0);
+				const fmtPtr = this.readArg(cpu, 1);
+				const fmt = fmtPtr === 0 ? '' : this.mem.readWString(fmtPtr);
+				const out =
+					fn === 'vswprintf'
+						? this.formatPrintfVaList(fmt, this.readArg(cpu, 2), true)
+						: this.formatPrintfArgs(cpu, fmt, 2, true);
+				if (dstPtr !== 0) {
+					this.mem.writeWString(dstPtr, out);
+				}
+				this.returnCdecl(cpu, out.length >>> 0);
+				return true;
+			}
+
 			case 'snprintf':
 			case '_snprintf':
 			case 'vsnprintf':
@@ -2067,6 +2117,68 @@ export class MsvcrtStdio {
 					true,
 				);
 				this.returnCdecl(cpu, val);
+				return true;
+			}
+
+			case '_wtoi':
+			case '_wtol': {
+				const strPtr = this.readArg(cpu, 0);
+				const text = strPtr === 0 ? '' : this.mem.readWString(strPtr, 128).trim();
+				const parsed = Number.parseInt(text, 10);
+				this.returnCdecl(cpu, (Number.isNaN(parsed) ? 0 : parsed | 0) >>> 0);
+				return true;
+			}
+
+			case 'wcstol':
+			case 'wcstoul': {
+				const strPtr = this.readArg(cpu, 0);
+				const endPtrOut = this.readArg(cpu, 1);
+				let base = this.readArg(cpu, 2) | 0;
+				const unsigned = fn === 'wcstoul';
+				if (strPtr === 0) {
+					if (endPtrOut !== 0) this.mem.writeU32(endPtrOut, 0);
+					this.returnCdecl(cpu, 0);
+					return true;
+				}
+				const text = this.mem.readWString(strPtr, 512);
+				let i = 0;
+				while (i < text.length && /\s/.test(text[i])) i++;
+				let neg = false;
+				if (text[i] === '+') i++;
+				else if (text[i] === '-') {
+					neg = true;
+					i++;
+				}
+				if (base === 0) {
+					if (text[i] === '0' && (text[i + 1] === 'x' || text[i + 1] === 'X')) {
+						base = 16;
+						i += 2;
+					} else if (text[i] === '0') {
+						base = 8;
+					} else {
+						base = 10;
+					}
+				} else if (base === 16 && text[i] === '0' && (text[i + 1] === 'x' || text[i + 1] === 'X')) {
+					i += 2;
+				}
+				let acc = 0;
+				let digits = 0;
+				while (i < text.length) {
+					const ch = text.charCodeAt(i);
+					let d = -1;
+					if (ch >= 48 && ch <= 57) d = ch - 48;
+					else if (ch >= 65 && ch <= 90) d = ch - 55;
+					else if (ch >= 97 && ch <= 122) d = ch - 87;
+					if (d < 0 || d >= base) break;
+					acc = acc * base + d;
+					digits++;
+					i++;
+				}
+				if (endPtrOut !== 0) {
+					this.mem.writeU32(endPtrOut, digits > 0 ? (strPtr + i * 2) >>> 0 : strPtr >>> 0);
+				}
+				const result = neg ? (-acc) | 0 : unsigned ? acc >>> 0 : acc | 0;
+				this.returnCdecl(cpu, result >>> 0);
 				return true;
 			}
 

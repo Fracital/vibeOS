@@ -434,6 +434,9 @@
 }
 
 .vibebox-search-wrap {
+	display: flex;
+	align-items: center;
+	gap: 4px;
 	padding: 5px 6px;
 	border-bottom: 1px solid var(--gtk-borders, #b8b8b8);
 	background: var(--gtk-base, #ffffff);
@@ -441,11 +444,23 @@
 }
 
 .vibebox-search-wrap .vqt-lineedit {
-	width: 100%;
+	flex: 1 1 auto;
+	min-width: 0;
 	min-height: 23px;
 	padding: 2px 6px;
 	font-size: 11.5px;
 	border-radius: 2px;
+}
+
+.vibebox-engine-filter {
+	flex: 0 0 auto;
+	height: 23px;
+	padding: 0 4px;
+	font-size: 11px;
+	border: 1px solid var(--gtk-borders, #b8b8b8);
+	border-radius: 2px;
+	background: var(--gtk-base, #ffffff);
+	color: var(--gtk-text, #1f1f1f);
 }
 
 .vibebox-vm-list {

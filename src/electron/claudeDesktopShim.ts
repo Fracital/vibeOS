@@ -11,6 +11,7 @@ import { parseAsar, type AsarArchive } from './asar';
 import {
 	handlePuterApiFetch,
 	installPuterFetchInterceptor,
+	listPuterModels,
 	mapToPuterModel,
 	puterChat,
 	VIBEOS_DEMO_USER,
@@ -26,7 +27,43 @@ const CLAUDE_SW_PATH = '/electron-apps/claude/app/sw.js';
 const CLAUDE_INDEX_PATH = '/electron-apps/claude/app/index.html';
 const CLAUDE_ICON_PATH = '/electron-apps/claude/icon.png';
 const CLAUDE_AVATAR_PATH = '/electron-apps/claude/avatar.png';
-const CLAUDE_DEFAULT_MODEL = 'claude-sonnet-4-6';
+const CLAUDE_DEFAULT_MODEL = 'claude-sonnet-5-5';
+
+export const CLAUDE_DESKTOP_APP_VERSION = '1.1.0';
+export const CLAUDE_DESKTOP_ELECTRON_VERSION = '35.0.0';
+export const CLAUDE_DESKTOP_USER_AGENT =
+	`Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) ` +
+	`Claude/${CLAUDE_DESKTOP_APP_VERSION} Chrome/134.0.0.0 ` +
+	`Electron/${CLAUDE_DESKTOP_ELECTRON_VERSION} Safari/537.36`;
+
+export function withClaudeDesktopHeaders(init?: RequestInit): RequestInit {
+	const headers = new Headers(init?.headers);
+	headers.set('anthropic-client-platform', 'desktop_app');
+	const existingVersion = headers.get('anthropic-client-version');
+	if (!existingVersion || existingVersion === 'unknown') {
+		headers.set('anthropic-client-version', CLAUDE_DESKTOP_APP_VERSION);
+	}
+	headers.set('User-Agent', CLAUDE_DESKTOP_USER_AGENT);
+	return {
+		...init,
+		headers,
+	};
+}
+
+export function isClaudeExternalApiUrl(url: string): boolean {
+	try {
+		const host = new URL(url).hostname.toLowerCase();
+		return (
+			host === 'claude.ai' ||
+			host.endsWith('.claude.ai') ||
+			host === 'claude.com' ||
+			host.endsWith('.claude.com') ||
+			host === 'api.anthropic.com'
+		);
+	} catch {
+		return false;
+	}
+}
 
 interface ClaudeIonManifest {
 	version?: string;
@@ -174,23 +211,104 @@ export const CLAUDE_DEMO_CURRENT_USER_ACCESS = {
 	],
 };
 
-export const CLAUDE_DEMO_MODELS = [
+export interface ClaudeDemoModelEntry {
+	id: string;
+	model: string;
+	name: string;
+	display_name: string;
+	description: string;
+	section: string;
+	context_window: number;
+	puter_model: string;
+}
+
+export const CLAUDE_DEMO_MODELS: ClaudeDemoModelEntry[] = [
 	{
-		id: 'claude-sonnet-4-6',
-		model: 'claude-sonnet-4-6',
-		name: 'Sonnet 4.6',
-		display_name: 'Sonnet 4.6',
+		id: 'claude-opus-5-5',
+		model: 'claude-opus-5-5',
+		name: 'Opus 5.5',
+		display_name: 'Opus 5.5',
+		description: 'Flagship deep reasoning via Puter AI',
+		section: 'main',
+		context_window: 1_000_000,
+		puter_model: 'claude-opus-5-5',
+	},
+	{
+		id: 'claude-sonnet-5-5',
+		model: 'claude-sonnet-5-5',
+		name: 'Sonnet 5.5',
+		display_name: 'Sonnet 5.5',
 		description: 'Balanced speed and intelligence via Puter AI',
 		section: 'main',
 		context_window: 1_000_000,
-		puter_model: 'claude-sonnet-4-6',
+		puter_model: 'claude-sonnet-5-5',
+	},
+	{
+		id: 'claude-haiku-5-5',
+		model: 'claude-haiku-5-5',
+		name: 'Haiku 5.5',
+		display_name: 'Haiku 5.5',
+		description: 'Fast everyday assistant via Puter AI',
+		section: 'main',
+		context_window: 1_000_000,
+		puter_model: 'claude-haiku-5-5',
+	},
+	{
+		id: 'claude-opus-5',
+		model: 'claude-opus-5',
+		name: 'Opus 5',
+		display_name: 'Opus 5',
+		description: 'Deep reasoning via Puter AI',
+		section: 'main',
+		context_window: 1_000_000,
+		puter_model: 'claude-opus-5',
+	},
+	{
+		id: 'claude-sonnet-5',
+		model: 'claude-sonnet-5',
+		name: 'Sonnet 5',
+		display_name: 'Sonnet 5',
+		description: 'Balanced coding and writing via Puter AI',
+		section: 'main',
+		context_window: 1_000_000,
+		puter_model: 'claude-sonnet-5',
+	},
+	{
+		id: 'claude-fable-5-2',
+		model: 'claude-fable-5-2',
+		name: 'Fable 5.2',
+		display_name: 'Fable 5.2',
+		description: 'Creative writing and synthesis via Puter AI',
+		section: 'main',
+		context_window: 1_000_000,
+		puter_model: 'claude-fable-5-2',
+	},
+	{
+		id: 'claude-fable-5-1',
+		model: 'claude-fable-5-1',
+		name: 'Fable 5.1',
+		display_name: 'Fable 5.1',
+		description: 'Creative writing via Puter AI',
+		section: 'main',
+		context_window: 1_000_000,
+		puter_model: 'claude-fable-5-1',
+	},
+	{
+		id: 'claude-fable-5',
+		model: 'claude-fable-5',
+		name: 'Fable 5',
+		display_name: 'Fable 5',
+		description: 'Creative model via Puter AI',
+		section: 'main',
+		context_window: 1_000_000,
+		puter_model: 'claude-fable-5',
 	},
 	{
 		id: 'claude-opus-4-8',
 		model: 'claude-opus-4-8',
 		name: 'Opus 4.8',
 		display_name: 'Opus 4.8',
-		description: 'Flagship deep reasoning via Puter AI',
+		description: 'Deep reasoning via Puter AI',
 		section: 'main',
 		context_window: 1_000_000,
 		puter_model: 'claude-opus-4-8',
@@ -216,6 +334,16 @@ export const CLAUDE_DEMO_MODELS = [
 		puter_model: 'claude-opus-4-6',
 	},
 	{
+		id: 'claude-sonnet-4-6',
+		model: 'claude-sonnet-4-6',
+		name: 'Sonnet 4.6',
+		display_name: 'Sonnet 4.6',
+		description: 'Balanced speed and intelligence via Puter AI',
+		section: 'main',
+		context_window: 1_000_000,
+		puter_model: 'claude-sonnet-4-6',
+	},
+	{
 		id: 'claude-haiku-4-5-20251001',
 		model: 'claude-haiku-4-5-20251001',
 		name: 'Haiku 4.5',
@@ -226,6 +354,37 @@ export const CLAUDE_DEMO_MODELS = [
 		puter_model: 'claude-haiku-4-5-20251001',
 	},
 ];
+
+let liveClaudeModelsWarmPromise: Promise<void> | null = null;
+
+function warmLiveClaudeModels(): Promise<void> {
+	if (liveClaudeModelsWarmPromise) return liveClaudeModelsWarmPromise;
+	liveClaudeModelsWarmPromise = listPuterModels()
+		.then((liveModels) => {
+			const existingIds = new Set(CLAUDE_DEMO_MODELS.map((m) => m.id.toLowerCase()));
+			for (const m of liveModels) {
+				if (m.provider !== 'anthropic') continue;
+				if (m.id.includes('/') || !m.id.toLowerCase().startsWith('claude-')) continue;
+				if (existingIds.has(m.id.toLowerCase())) continue;
+				existingIds.add(m.id.toLowerCase());
+				const shortName = m.name.replace(/^Claude\s+/i, '').trim() || m.id;
+				CLAUDE_DEMO_MODELS.push({
+					id: m.id,
+					model: m.id,
+					name: shortName,
+					display_name: shortName,
+					description: 'Claude model via Puter AI',
+					section: 'main',
+					context_window: m.maxInputTokens || 200_000,
+					puter_model: m.id,
+				});
+			}
+		})
+		.catch(() => {
+			liveClaudeModelsWarmPromise = null;
+		});
+	return liveClaudeModelsWarmPromise;
+}
 
 export const CLAUDE_DEMO_BOOTSTRAP = {
 	account: CLAUDE_DEMO_ACCOUNT,
@@ -273,6 +432,8 @@ export const CLAUDE_DEMO_BOOTSTRAP = {
 	],
 	feature_flags: {
 		desktop_app_enabled: true,
+		show_claude_desktop_download_link: false,
+		is_desktop_upsell_enabled: false,
 		artifacts_enabled: true,
 		projects_enabled: true,
 		explore_enabled: true,
@@ -288,6 +449,8 @@ export const CLAUDE_DEMO_BOOTSTRAP = {
 			bad_moon_rising: { defaultValue: true },
 			claude_code_waffles: { defaultValue: true },
 			claude_ai_sot_has_desktop: { defaultValue: true },
+			show_claude_desktop_download_link: { defaultValue: false },
+			is_desktop_upsell_enabled: { defaultValue: false },
 			ccr_v2_enabled: { defaultValue: true },
 			tengu_code_web: { defaultValue: true },
 		},
@@ -1984,6 +2147,7 @@ async function handleClaudeDesktopApiFetchInner(
 			/^\/(?:edge-)?api\/bootstrap\/[^/]+(?:\/app_start)?$/i.test(pathname) ||
 			/^\/api\/organizations\/[^/]+\/bootstrap$/i.test(pathname))
 	) {
+		void warmLiveClaudeModels();
 		return jsonResponse(CLAUDE_DEMO_BOOTSTRAP);
 	}
 
@@ -2189,6 +2353,7 @@ async function handleClaudeDesktopApiFetchInner(
 		return jsonResponse({ servers: [], tools: [], resources: [], prompts: [] });
 	}
 	if (/^\/api\/organizations\/[^/]+\/(?:model_configs|models)$/i.test(pathname)) {
+		void warmLiveClaudeModels();
 		return jsonResponse(CLAUDE_DEMO_MODELS);
 	}
 	if (/^\/api\/organizations\/[^/]+\/usage$/i.test(pathname)) {
@@ -2553,9 +2718,15 @@ function installClaudeFetchInterceptor(targetWindow?: Window): () => void {
 		}
 
 		if (urlStr) {
-			const intercepted = await handleClaudeDesktopApiFetch(urlStr, effectiveInit);
+			const normalizedInit = isClaudeExternalApiUrl(urlStr)
+				? withClaudeDesktopHeaders(effectiveInit)
+				: effectiveInit;
+			const intercepted = await handleClaudeDesktopApiFetch(urlStr, normalizedInit);
 			if (intercepted) {
 				return intercepted;
+			}
+			if (isClaudeExternalApiUrl(urlStr)) {
+				return originalFetch(input, normalizedInit);
 			}
 		}
 
@@ -2650,6 +2821,8 @@ export function installClaudeDesktopShims(): void {
 		}
 		return null;
 	};
+
+	void warmLiveClaudeModels();
 
 	g.__vibeosClaudeDesktopShim = {
 		account: CLAUDE_DEMO_ACCOUNT,
@@ -2806,7 +2979,9 @@ async function attachClaudeAsarPort(worker: ServiceWorker, archive: AsarArchive)
 						bytes = new TextEncoder().encode(patched);
 					}
 				}
-				// Render Darcy Reed's avatar image in the bottom-left sidebar profile button.
+				// Render Darcy Reed's avatar image in the bottom-left sidebar profile button,
+				// and show the account email (vibeos@fracit.al) in the opened profile popup header
+				// instead of repeating "Darcy Reed / Ultra".
 				if (/^assets\/v1\/shared-19-[^/]+\.js$/i.test(relPath)) {
 					const text = new TextDecoder('utf-8').decode(bytes);
 					const targetAvatar =
@@ -2814,7 +2989,13 @@ async function attachClaudeAsarPort(worker: ServiceWorker, archive: AsarArchive)
 					const avatarUrl = assetUrl(CLAUDE_AVATAR_PATH);
 					const replacementAvatar =
 						`let e=a==="sm"?16:20;return J1($,6,e)?K1($,6,e,T("img",{src:${JSON.stringify(avatarUrl)},alt:${JSON.stringify(VIBEOS_DEMO_USER.name)},width:e,height:e,className:"shrink-0 rounded-full object-cover"})):$[7]`;
-					const patched = text.replace(targetAvatar, replacementAvatar);
+					const targetMenuHeader =
+						'"data-testid":"user-menu-header",children:u}),d&&T("div",{dir:x?"auto":void 0,className:k("truncate font-normal",x&&"[text-align:-webkit-match-parent] [text-align:match-parent]"),"data-testid":"user-menu-header-org",children:f?`${d} \\u00B7 ${f}`:d})';
+					const replacementMenuHeader =
+						`"data-testid":"user-menu-header",children:c.email_address||${JSON.stringify(VIBEOS_DEMO_USER.email)}}),null`;
+					const patched = text
+						.replace(targetAvatar, replacementAvatar)
+						.replace(targetMenuHeader, replacementMenuHeader);
 					if (patched !== text) {
 						bytes = new TextEncoder().encode(patched);
 					}
@@ -2948,7 +3129,7 @@ export async function launchClaudeDesktop(
 	const hostBridge: ClaudeHostBridge = {
 		sessionId,
 		async handleApiFetch(url: string, init?: RequestInit): Promise<Response> {
-			const res = await handleClaudeDesktopApiFetch(url, init);
+			const res = await handleClaudeDesktopApiFetch(url, withClaudeDesktopHeaders(init));
 			return res ?? jsonResponse({});
 		},
 	};
@@ -2977,6 +3158,7 @@ export async function launchClaudeDesktop(
 		name: 'Claude',
 		icon: assetUrl(CLAUDE_ICON_PATH),
 	});
+	runtime.session.defaultSession.setUserAgent(CLAUDE_DESKTOP_USER_AGENT);
 
 	const win = new runtime.BrowserWindow({
 		title: 'Claude',
@@ -2986,6 +3168,7 @@ export async function launchClaudeDesktop(
 		height: 740,
 		backgroundColor: '#151515',
 	});
+	win.webContents.setUserAgent(CLAUDE_DESKTOP_USER_AGENT);
 
 	win.on('closed', () => {
 		window.__vibeosClaudeHosts?.delete(sessionId);

@@ -213,11 +213,31 @@ async function remoteFetch(): Promise<(url: string, init: RequestInit) => Promis
 export function installCopyShRelay(): void {
 	if (relayInstalled) return;
 	const NativeXHR = window.XMLHttpRequest;
-	const matches = (url: string): boolean => {
+	const matchesRelayedHost = (url: string): boolean => {
 		try {
-			return ['copy.sh', 'i.copy.sh', 'c.copy.sh'].includes(new URL(url, location.href).hostname);
+			return ['copy.sh', 'i.copy.sh', 'c.copy.sh', 'pixelsuft.github.io'].includes(
+				new URL(url, location.href).hostname
+			);
 		} catch {
 			return false;
+		}
+	};
+	// SandboXP hosts sparse partfiles at xp_out/xp-<start>.img (trailing zeros stripped),
+	// whereas v86's AsyncXHRPartfileBuffer requests xp-<start>-<end>.img.
+	// Route through Wisp (remoteFetch) so it works under COEP and behind network filters.
+	const parseSandboXpChunk = (url: string): { chunkUrl: string; padToBytes: number } | null => {
+		try {
+			const parsed = new URL(url, location.href);
+			if (parsed.hostname !== 'pixelsuft.github.io') return null;
+			const m = parsed.pathname.match(/^(.*\/xp)-(\d+)-(\d+)(\.img)$/i);
+			if (!m) return null;
+			const start = Number(m[2]);
+			const end = Number(m[3]);
+			const padToBytes = Math.max(0, end - start);
+			parsed.pathname = `${m[1]}-${m[2]}${m[4]}`;
+			return { chunkUrl: parsed.href, padToBytes };
+		} catch {
+			return null;
 		}
 	};
 	const setState = (xhr: XMLHttpRequest, values: Record<string, unknown>) => {
@@ -241,6 +261,7 @@ export function installCopyShRelay(): void {
 		let request: {
 			method: string;
 			url: string;
+			padToBytes: number;
 			headers: Record<string, string>;
 			abort: AbortController;
 			response?: Response;
@@ -264,7 +285,10 @@ export function installCopyShRelay(): void {
 			url: unknown,
 			...args: unknown[]
 		) => {
-			if (!matches(String(url))) {
+			const rawUrl = String(url);
+			const sandboXp = parseSandboXpChunk(rawUrl);
+			const isRelayed = Boolean(sandboXp) || matchesRelayedHost(rawUrl);
+			if (!isRelayed) {
 				request = null;
 				originalOpen(method, url, ...args);
 				return;
@@ -272,7 +296,8 @@ export function installCopyShRelay(): void {
 			if (args[0] === false) throw new Error('Synchronous requests are unavailable for streamed VM disks');
 			request = {
 				method: String(method).toUpperCase(),
-				url: new URL(String(url), location.href).href,
+				url: sandboXp ? sandboXp.chunkUrl : new URL(rawUrl, location.href).href,
+				padToBytes: sandboXp ? sandboXp.padToBytes : 0,
 				headers: {},
 				abort: new AbortController(),
 			};
@@ -326,7 +351,8 @@ export function installCopyShRelay(): void {
 						}
 					}
 					if (item.abort.signal.aborted) return;
-					const bytes = new Uint8Array(loaded);
+					const outLen = item.padToBytes > loaded ? item.padToBytes : loaded;
+					const bytes = new Uint8Array(outLen);
 					let offset = 0;
 					for (const chunk of chunks) {
 						bytes.set(chunk, offset);

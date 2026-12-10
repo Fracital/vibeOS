@@ -564,6 +564,59 @@ export class LiberNtDllPack {
 		const normFn = fn.startsWith('Zw') ? 'Nt' + fn.slice(2) : fn;
 
 		switch (normFn) {
+			case 'wcstol':
+			case 'wcstoul': {
+				const strPtr = readArg(cpu, 0);
+				const endPtrOut = readArg(cpu, 1);
+				let base = readArg(cpu, 2) | 0;
+				const unsigned = normFn === 'wcstoul';
+				if (strPtr === 0) {
+					if (endPtrOut !== 0) mem.writeU32(endPtrOut, 0);
+					returnCdecl(cpu, 0);
+					return true;
+				}
+				const text = mem.readWString(strPtr, 512);
+				let i = 0;
+				while (i < text.length && /\s/.test(text[i])) i++;
+				let neg = false;
+				if (text[i] === '+') i++;
+				else if (text[i] === '-') {
+					neg = true;
+					i++;
+				}
+				if (base === 0) {
+					if (text[i] === '0' && (text[i + 1] === 'x' || text[i + 1] === 'X')) {
+						base = 16;
+						i += 2;
+					} else if (text[i] === '0') {
+						base = 8;
+					} else {
+						base = 10;
+					}
+				} else if (base === 16 && text[i] === '0' && (text[i + 1] === 'x' || text[i + 1] === 'X')) {
+					i += 2;
+				}
+				let acc = 0;
+				let digits = 0;
+				while (i < text.length) {
+					const ch = text.charCodeAt(i);
+					let d = -1;
+					if (ch >= 48 && ch <= 57) d = ch - 48;
+					else if (ch >= 65 && ch <= 90) d = ch - 55;
+					else if (ch >= 97 && ch <= 122) d = ch - 87;
+					if (d < 0 || d >= base) break;
+					acc = acc * base + d;
+					digits++;
+					i++;
+				}
+				if (endPtrOut !== 0) {
+					mem.writeU32(endPtrOut, digits > 0 ? (strPtr + i * 2) >>> 0 : strPtr >>> 0);
+				}
+				const result = neg ? (-acc) | 0 : unsigned ? acc >>> 0 : acc | 0;
+				returnCdecl(cpu, result >>> 0);
+				return true;
+			}
+
 			case 'NtCreateFile': {
 				const pHandle = readArg(cpu, 0);
 				const desiredAccess = readArg(cpu, 1);
@@ -1949,6 +2002,10 @@ export class LiberNtDllPack {
 				returnStdcall(cpu, S_OK, 2);
 				return true;
 
+			case 'CoInitializeSecurity':
+				returnStdcall(cpu, S_OK, 9);
+				return true;
+
 			case 'CoUninitialize':
 			case 'OleUninitialize':
 				if (this.comInitCount > 0) this.comInitCount--;
@@ -2248,6 +2305,80 @@ export class LiberNtDllPack {
 			isWide ? mem.writeWString(addr, text, maxChars) : mem.writeCString(addr, text, maxChars);
 
 		switch (fn) {
+			case 'wnsprintfA':
+			case 'wnsprintfW':
+			case 'wvnsprintfA':
+			case 'wvnsprintfW': {
+				const dstPtr = readArg(cpu, 0);
+				const cchDest = readArg(cpu, 1) | 0;
+				const fmtPtr = readArg(cpu, 2);
+				const isV = fn.startsWith('wvn');
+				const fmt = readS(fmtPtr);
+				// Minimal printf formatter for %s, %d, %u, %x, %X, %c, %%
+				let argOff = 0;
+				const basePtr = isV ? readArg(cpu, 3) : (cpu.esp + 4 + 3 * 4) >>> 0;
+				const nextU32 = (): number => {
+					const v = mem.readU32((basePtr + argOff) >>> 0);
+					argOff += 4;
+					return v;
+				};
+				let out = '';
+				for (let i = 0; i < fmt.length; i++) {
+					if (fmt[i] !== '%' || i + 1 >= fmt.length) {
+						out += fmt[i];
+						continue;
+					}
+					i++;
+					if (fmt[i] === '%') {
+						out += '%';
+						continue;
+					}
+					while (i < fmt.length && /[-+ #0-9.*hlI]/.test(fmt[i])) i++;
+					const sp = fmt[i] ?? '';
+					if (sp === 'd' || sp === 'i') out += String(nextU32() | 0);
+					else if (sp === 'u') out += String(nextU32() >>> 0);
+					else if (sp === 'x') out += (nextU32() >>> 0).toString(16);
+					else if (sp === 'X') out += (nextU32() >>> 0).toString(16).toUpperCase();
+					else if (sp === 'c' || sp === 'C') out += String.fromCharCode(nextU32() & 0xffff);
+					else if (sp === 's') {
+						const p = nextU32();
+						out += p === 0 ? '' : isWide ? mem.readWString(p) : mem.readCString(p);
+					} else if (sp === 'S') {
+						const p = nextU32();
+						out += p === 0 ? '' : isWide ? mem.readCString(p) : mem.readWString(p);
+					}
+				}
+				const clipped = cchDest > 0 ? out.slice(0, cchDest - 1) : '';
+				if (dstPtr !== 0 && cchDest > 0) {
+					writeS(dstPtr, clipped, cchDest);
+				}
+				if (isV) {
+					returnStdcall(cpu, clipped.length >>> 0, 4);
+				} else {
+					// wnsprintfA/W is cdecl (caller cleans stack)
+					const retAddr = mem.readU32(cpu.esp);
+					cpu.esp = (cpu.esp + 4) >>> 0;
+					cpu.eax = clipped.length >>> 0;
+					cpu.eip = retAddr;
+				}
+				return true;
+			}
+
+			case 'IsOS':
+			case 'Ordinal#437': {
+				// Windows XP SP3 / NT workstation check (OS_NT=5, OS_PROFESSIONAL=6, OS_XP=27, OS_ANYSERVER=29)
+				const dwOS = readArg(cpu, 0) >>> 0;
+				const isTrue =
+					dwOS === 5 || // OS_NT
+					dwOS === 6 || // OS_PROFESSIONAL
+					dwOS === 11 || // OS_WIN2000ORGREATER
+					dwOS === 25 || // OS_WINXPORGREATER
+					dwOS === 27 || // OS_WHISTLERORGREATER
+					dwOS === 31; // OS_FASTUSERSWITCHING
+				returnStdcall(cpu, isTrue ? 1 : 0, 1);
+				return true;
+			}
+
 			case 'PathFileExistsA':
 			case 'PathFileExistsW': {
 				const p = readS(readArg(cpu, 0));
@@ -3281,6 +3412,24 @@ export class LiberNtDllPack {
 				const h = this.allocHandle();
 				this.devInfoSets.add(h);
 				returnStdcall(cpu, h, 4);
+				return true;
+			}
+
+			case 'SetupDiCreateDeviceInfoList': {
+				const h = this.allocHandle();
+				this.devInfoSets.add(h);
+				returnStdcall(cpu, h, 2);
+				return true;
+			}
+
+			case 'SetupDiOpenDeviceInterfaceA':
+			case 'SetupDiOpenDeviceInterfaceW': {
+				returnStdcall(cpu, 0, 4);
+				return true;
+			}
+
+			case 'SetupDiEnumDeviceInterfaces': {
+				returnStdcall(cpu, 0, 5);
 				return true;
 			}
 

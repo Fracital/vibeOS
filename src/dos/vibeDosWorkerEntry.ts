@@ -3,7 +3,8 @@
 // synchronizing framebuffer output and lock-free keyboard/mouse input over SharedArrayBuffer + Atomics
 // (with automatic transferable ImageData fallback when SharedArrayBuffer is unavailable).
 
-import { VibeDosMachine } from './vibeDos';
+import { VibeDosMachine, type IdeBlockDevice } from './vibeDos';
+import { IDE_SECTOR_SIZE } from './ide';
 import {
 	CTRL_KEY_HEAD,
 	CTRL_KEY_RING_BASE,
@@ -30,10 +31,243 @@ export const CTRL_CPU_SYS_MICROS = 15;
 // (bit 16 clear = BIOS scancode + ASCII pair from SharedControlBridge.pushKey).
 export const KEY_RING_HARDWARE_FLAG = 0x10000;
 
+// SharedArrayBuffer Int32 slots for synchronous remote disk chunk reads from worker -> main thread.
+export const DISK_SYNC_CTRL_STATE = 0; // 0 = waiting, 1 = ready, -1 = error
+export const DISK_SYNC_CTRL_BYTES = 1; // number of bytes copied into syncDataBuffer
+export const DISK_SYNC_CTRL_CHUNK = 2; // requested chunk index
+export const DISK_SYNC_CTRL_INTS = 8;
+
 const DEFAULT_CYCLES_PER_SLICE = 200_000;
 const CHUNK_CYCLES = 25_000;
 const MAX_SLICE_BUDGET_MS = 10;
 const TARGET_SLICE_MS = 16;
+const DEFAULT_MAX_CACHED_CHUNKS = 256;
+const DISK_SYNC_WAIT_TIMEOUT_MS = 30_000;
+
+export interface VibeDosRemoteDiskConfig {
+	url: string;
+	totalSize: number;
+	chunkSize: number;
+	useParts: boolean;
+	partfileFormat?: 'range' | 'start';
+	initialChunks?: Array<{ index: number; data: Uint8Array }>;
+	syncCtrlBuffer?: SharedArrayBuffer;
+	syncDataBuffer?: SharedArrayBuffer;
+}
+
+export function buildRemoteChunkUrl(
+	baseUrl: string,
+	chunkIndex: number,
+	chunkSize: number,
+	partfileFormat: 'range' | 'start' = 'range'
+): string {
+	const extMatch = baseUrl.match(/\.[^.]+(\.zst)?$/);
+	const ext = extMatch ? extMatch[0] : '';
+	let prefix = baseUrl.substring(0, baseUrl.length - ext.length);
+	if (!prefix.endsWith('/')) prefix += '-';
+	const start = chunkIndex * chunkSize;
+	if (partfileFormat === 'start') {
+		return `${prefix}${start}${ext}`;
+	}
+	const end = start + chunkSize;
+	return `${prefix}${start}-${end}${ext}`;
+}
+
+export class ChunkedRemoteIdeBlockDevice implements IdeBlockDevice {
+	readonly sizeBytes: number;
+	readonly chunkSize: number;
+	readonly url: string;
+	readonly useParts: boolean;
+	readonly partfileFormat: 'range' | 'start';
+	readonly readOnly = false;
+
+	private readonly totalChunks: number;
+	private readonly maxCachedChunks: number;
+	private readonly chunkCache = new Map<number, Uint8Array>();
+	private readonly cowOverlay = new Map<number, Uint8Array>();
+	private readonly syncCtrl: Int32Array | null;
+	private readonly syncData: Uint8Array | null;
+	private readonly requestChunk: (chunkIndex: number, prefetch: number[]) => void;
+
+	constructor(
+		config: VibeDosRemoteDiskConfig,
+		requestChunk: (chunkIndex: number, prefetch: number[]) => void,
+		maxCachedChunks = DEFAULT_MAX_CACHED_CHUNKS
+	) {
+		this.url = config.url;
+		this.sizeBytes = Math.max(0, Math.floor(config.totalSize));
+		this.chunkSize = Math.max(IDE_SECTOR_SIZE, Math.floor(config.chunkSize || 262_144));
+		this.useParts = config.useParts;
+		this.partfileFormat = config.partfileFormat ?? 'range';
+		this.totalChunks = Math.max(1, Math.ceil(this.sizeBytes / this.chunkSize));
+		this.maxCachedChunks = Math.max(8, maxCachedChunks);
+		this.syncCtrl = config.syncCtrlBuffer ? new Int32Array(config.syncCtrlBuffer) : null;
+		this.syncData = config.syncDataBuffer ? new Uint8Array(config.syncDataBuffer) : null;
+		this.requestChunk = requestChunk;
+
+		if (config.initialChunks) {
+			for (const entry of config.initialChunks) {
+				this.seedChunk(entry.index, entry.data);
+			}
+		}
+	}
+
+	seedChunk(chunkIndex: number, data: Uint8Array): void {
+		if (chunkIndex < 0 || chunkIndex >= this.totalChunks) return;
+		const normalized =
+			data.byteLength === this.chunkSize
+				? data
+				: (() => {
+						const buf = new Uint8Array(this.chunkSize);
+						buf.set(data.subarray(0, Math.min(data.byteLength, this.chunkSize)), 0);
+						return buf;
+					})();
+		if (this.chunkCache.has(chunkIndex)) {
+			this.chunkCache.delete(chunkIndex);
+		}
+		this.chunkCache.set(chunkIndex, normalized);
+		while (this.chunkCache.size > this.maxCachedChunks) {
+			const oldest = this.chunkCache.keys().next().value;
+			if (oldest === undefined || oldest === 0) break;
+			this.chunkCache.delete(oldest);
+		}
+	}
+
+	clearWrites(): void {
+		this.cowOverlay.clear();
+	}
+
+	getCachedChunkCount(): number {
+		return this.chunkCache.size;
+	}
+
+	getCowSectorCount(): number {
+		return this.cowOverlay.size;
+	}
+
+	private getChunk(chunkIndex: number): Uint8Array {
+		if (chunkIndex < 0 || chunkIndex >= this.totalChunks) {
+			return new Uint8Array(this.chunkSize);
+		}
+		const cached = this.chunkCache.get(chunkIndex);
+		if (cached !== undefined) {
+			// Refresh LRU order.
+			this.chunkCache.delete(chunkIndex);
+			this.chunkCache.set(chunkIndex, cached);
+			return cached;
+		}
+		return this.fetchChunkSync(chunkIndex);
+	}
+
+	private fetchChunkSync(chunkIndex: number): Uint8Array {
+		if (this.syncCtrl && this.syncData) {
+			const prefetch: number[] = [];
+			for (let i = 1; i <= 2; i++) {
+				const nextIdx = chunkIndex + i;
+				if (nextIdx < this.totalChunks && !this.chunkCache.has(nextIdx)) {
+					prefetch.push(nextIdx);
+				}
+			}
+
+			Atomics.store(this.syncCtrl, DISK_SYNC_CTRL_STATE, 0);
+			Atomics.store(this.syncCtrl, DISK_SYNC_CTRL_BYTES, 0);
+			Atomics.store(this.syncCtrl, DISK_SYNC_CTRL_CHUNK, chunkIndex);
+			this.requestChunk(chunkIndex, prefetch);
+
+			const waitResult = Atomics.wait(
+				this.syncCtrl,
+				DISK_SYNC_CTRL_STATE,
+				0,
+				DISK_SYNC_WAIT_TIMEOUT_MS
+			);
+			const state = Atomics.load(this.syncCtrl, DISK_SYNC_CTRL_STATE);
+			if (waitResult !== 'timed-out' && state === 1) {
+				const len = Math.max(
+					0,
+					Math.min(this.chunkSize, Atomics.load(this.syncCtrl, DISK_SYNC_CTRL_BYTES))
+				);
+				const out = new Uint8Array(this.chunkSize);
+				if (len > 0) {
+					out.set(this.syncData.subarray(0, len), 0);
+				}
+				this.seedChunk(chunkIndex, out);
+				return out;
+			}
+			return new Uint8Array(this.chunkSize);
+		}
+
+		// Fallback for worker contexts without SharedArrayBuffer (direct CORS/same-origin URLs only).
+		if (typeof XMLHttpRequest !== 'undefined') {
+			try {
+				const xhr = new XMLHttpRequest();
+				if (this.useParts) {
+					xhr.open(
+						'GET',
+						buildRemoteChunkUrl(this.url, chunkIndex, this.chunkSize, this.partfileFormat),
+						false
+					);
+				} else {
+					const start = chunkIndex * this.chunkSize;
+					const end = Math.min(this.sizeBytes - 1, start + this.chunkSize - 1);
+					xhr.open('GET', this.url, false);
+					xhr.setRequestHeader('Range', `bytes=${start}-${end}`);
+				}
+				xhr.responseType = 'arraybuffer';
+				xhr.send();
+				if ((xhr.status === 200 || xhr.status === 206) && xhr.response instanceof ArrayBuffer) {
+					const bytes = new Uint8Array(xhr.response);
+					this.seedChunk(chunkIndex, bytes);
+					return this.chunkCache.get(chunkIndex) ?? bytes;
+				}
+			} catch {
+				// Return zeroed chunk if synchronous XHR is blocked.
+			}
+		}
+
+		return new Uint8Array(this.chunkSize);
+	}
+
+	readSectors(lba: number, count: number): Uint8Array {
+		const out = new Uint8Array(count * IDE_SECTOR_SIZE);
+		if (count <= 0 || lba < 0) return out;
+
+		for (let i = 0; i < count; i++) {
+			const sectorLba = lba + i;
+			const destOff = i * IDE_SECTOR_SIZE;
+			const cow = this.cowOverlay.get(sectorLba);
+			if (cow !== undefined) {
+				out.set(cow, destOff);
+				continue;
+			}
+
+			const byteOff = sectorLba * IDE_SECTOR_SIZE;
+			if (byteOff >= this.sizeBytes) continue;
+
+			const chunkIndex = Math.floor(byteOff / this.chunkSize);
+			const offInChunk = byteOff - chunkIndex * this.chunkSize;
+			const firstAvail = Math.min(IDE_SECTOR_SIZE, this.chunkSize - offInChunk);
+			const chunk = this.getChunk(chunkIndex);
+			out.set(chunk.subarray(offInChunk, offInChunk + firstAvail), destOff);
+
+			if (firstAvail < IDE_SECTOR_SIZE) {
+				const nextChunk = this.getChunk(chunkIndex + 1);
+				out.set(nextChunk.subarray(0, IDE_SECTOR_SIZE - firstAvail), destOff + firstAvail);
+			}
+		}
+		return out;
+	}
+
+	writeSectors(lba: number, data: Uint8Array): void {
+		const count = Math.floor(data.byteLength / IDE_SECTOR_SIZE);
+		for (let i = 0; i < count; i++) {
+			const sectorLba = lba + i;
+			if (sectorLba < 0 || sectorLba * IDE_SECTOR_SIZE >= this.sizeBytes) continue;
+			const copy = new Uint8Array(IDE_SECTOR_SIZE);
+			copy.set(data.subarray(i * IDE_SECTOR_SIZE, (i + 1) * IDE_SECTOR_SIZE));
+			this.cowOverlay.set(sectorLba, copy);
+		}
+	}
+}
 
 export interface VibeDosCpuRegs {
 	ax: number;
@@ -60,15 +294,17 @@ export interface VibeDosCpuRegs {
 export type VibeDosWorkerHostMessage =
 	| {
 		type: 'boot';
-		diskBytes: Uint8Array;
+		diskBytes?: Uint8Array | null;
 		bootDrive: number;
 		fdaBytes?: Uint8Array | null;
 		hdaBytes?: Uint8Array | null;
+		hdaRemote?: VibeDosRemoteDiskConfig | null;
 		memoryBuffer?: SharedArrayBuffer | ArrayBuffer;
 		controlBuffer?: SharedArrayBuffer | ArrayBuffer;
 		fbBuffer?: SharedArrayBuffer | ArrayBuffer;
 		cyclesPerSlice?: number;
 	}
+	| { type: 'disk-chunk-prefetch'; chunkIndex: number; data: Uint8Array }
 	| { type: 'key'; scancode: number; ascii?: number; hardware?: boolean }
 	| { type: 'wake' }
 	| { type: 'mouse'; x: number; y: number; buttons: number }
@@ -81,6 +317,7 @@ export type VibeDosWorkerHostMessage =
 
 export type VibeDosWorkerOutMessage =
 	| { type: 'booted'; isShared: boolean; width: number; height: number; mode: number }
+	| { type: 'disk-read-chunk'; chunkIndex: number; prefetch?: number[] }
 	| {
 		type: 'frame';
 		seq: number;
@@ -125,9 +362,13 @@ export class VibeDosDedicatedWorker {
 	private lastBootDrive = 0x00;
 	private lastFdaBytes: Uint8Array | null = null;
 	private lastHdaBytes: Uint8Array | null = null;
+	private lastHdaRemote: VibeDosRemoteDiskConfig | null = null;
+	private remoteHdaDevice: ChunkedRemoteIdeBlockDevice | null = null;
 
 	private cyclesPerSlice = DEFAULT_CYCLES_PER_SLICE;
 	private loopTimer: ReturnType<typeof setTimeout> | null = null;
+	private sliceChannel: MessageChannel | null = null;
+	private immediateSlicePending = false;
 	private inSlice = false;
 	private running = false;
 	private paused = false;
@@ -148,6 +389,11 @@ export class VibeDosDedicatedWorker {
 		switch (msg.type) {
 			case 'boot': {
 				this.handleBoot(msg);
+				return;
+			}
+
+			case 'disk-chunk-prefetch': {
+				this.remoteHdaDevice?.seedChunk(msg.chunkIndex, msg.data);
 				return;
 			}
 
@@ -207,16 +453,18 @@ export class VibeDosDedicatedWorker {
 			}
 
 			case 'reset': {
-				if (!this.lastDiskBytes) {
+				if (!this.lastDiskBytes && !this.lastHdaRemote) {
 					this.post({ type: 'error', message: 'Cannot reset vibeDOS worker before boot.' });
 					return;
 				}
+				this.remoteHdaDevice?.clearWrites();
 				this.handleBoot({
 					type: 'boot',
 					diskBytes: this.lastDiskBytes,
 					bootDrive: this.lastBootDrive,
 					fdaBytes: this.lastFdaBytes,
 					hdaBytes: this.lastHdaBytes,
+					hdaRemote: this.lastHdaRemote,
 					memoryBuffer: this.memoryBuffer,
 					controlBuffer: this.controlBuffer,
 					fbBuffer: this.fbBuffer,
@@ -266,10 +514,11 @@ export class VibeDosDedicatedWorker {
 		this.running = false;
 		this.paused = false;
 
-		this.lastDiskBytes = msg.diskBytes;
+		this.lastDiskBytes = msg.diskBytes ?? null;
 		this.lastBootDrive = msg.bootDrive;
 		this.lastFdaBytes = msg.fdaBytes ?? null;
 		this.lastHdaBytes = msg.hdaBytes ?? null;
+		this.lastHdaRemote = msg.hdaRemote ?? null;
 		this.cyclesPerSlice = Math.max(
 			10_000,
 			Math.min(500_000, msg.cyclesPerSlice ?? DEFAULT_CYCLES_PER_SLICE)
@@ -303,10 +552,41 @@ export class VibeDosDedicatedWorker {
 				machine.attachDiskImage(0x00, this.lastFdaBytes, false);
 			}
 			if (this.lastHdaBytes) {
+				this.remoteHdaDevice = null;
 				machine.attachDiskImage(0x80, this.lastHdaBytes, false);
+			} else if (this.lastHdaRemote) {
+				if (
+					!this.remoteHdaDevice ||
+					this.remoteHdaDevice.url !== this.lastHdaRemote.url ||
+					this.remoteHdaDevice.sizeBytes !== this.lastHdaRemote.totalSize
+				) {
+					this.remoteHdaDevice = new ChunkedRemoteIdeBlockDevice(
+						this.lastHdaRemote,
+						(chunkIndex, prefetch) => {
+							this.post({ type: 'disk-read-chunk', chunkIndex, prefetch });
+						}
+					);
+				} else {
+					this.remoteHdaDevice.clearWrites();
+				}
+				machine.attachHda(this.remoteHdaDevice, false);
+			} else {
+				this.remoteHdaDevice = null;
 			}
 
-			const ok = machine.bootDiskImage(msg.diskBytes, msg.bootDrive);
+			const bootSource: Uint8Array | IdeBlockDevice | null =
+				msg.bootDrive === 0x80 && this.remoteHdaDevice
+					? this.remoteHdaDevice
+					: this.lastDiskBytes ?? (msg.bootDrive === 0x00 ? this.lastFdaBytes : this.lastHdaBytes);
+			if (!bootSource) {
+				this.post({
+					type: 'error',
+					message: 'Selected boot disk is missing.',
+				});
+				return;
+			}
+
+			const ok = machine.bootDiskImage(bootSource, msg.bootDrive);
 			if (!ok) {
 				this.post({
 					type: 'error',
@@ -528,11 +808,25 @@ export class VibeDosDedicatedWorker {
 	}
 
 	private scheduleNextSlice(delayMs: number): void {
-		if (this.loopTimer !== null || !this.running || this.paused) return;
-		this.loopTimer = setTimeout(() => this.runSlice(), delayMs);
+		if (this.loopTimer !== null || this.immediateSlicePending || !this.running || this.paused) return;
+		if (delayMs <= 0 && typeof MessageChannel !== 'undefined') {
+			if (!this.sliceChannel) {
+				this.sliceChannel = new MessageChannel();
+				this.sliceChannel.port1.onmessage = () => {
+					if (!this.immediateSlicePending) return;
+					this.immediateSlicePending = false;
+					this.runSlice();
+				};
+			}
+			this.immediateSlicePending = true;
+			this.sliceChannel.port2.postMessage(0);
+			return;
+		}
+		this.loopTimer = setTimeout(() => this.runSlice(), Math.max(0, delayMs));
 	}
 
 	private clearLoop(): void {
+		this.immediateSlicePending = false;
 		if (this.loopTimer !== null) {
 			clearTimeout(this.loopTimer);
 			this.loopTimer = null;

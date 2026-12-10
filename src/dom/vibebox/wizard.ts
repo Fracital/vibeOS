@@ -185,7 +185,7 @@ export function openNewVmWizard(
 
 			const engineCombo = new QComboBox();
 			engineCombo.addItem('v86 (x86-32 WASM JIT)', 'v86');
-			engineCombo.addItem('vibeDOS (16-bit x86 Real-Mode)', 'vibedos');
+			engineCombo.addItem('vibeDOS (Native x86 16/32-bit)', 'vibedos');
 			engineCombo.addItem('DosWasmX (DOSBox-X WASM)', 'doswasmx');
 			engineCombo.addItem('unkernel (Linux 7.x SMP)', 'unkernel');
 			engineCombo.setCurrentData('v86');

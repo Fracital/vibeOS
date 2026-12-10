@@ -1210,19 +1210,16 @@ export function launchVmRuntime(
 
 			centralWrap.append(viewport, keybarEl);
 
-			// Map classic non-square DOS/CGA/EGA/VGA modes (640x200, 320x200, 640x350, 640x400, 720x400)
-			// to their 4:3 CRT display aspect ratio so Windows 1.01 and DOS apps are never squished.
+			// Keep 720x400 and 640x400 DOS text/VGA modes at their native un-stretched aspect ratio.
+			// Only aspect-correct ultra-wide 200-line CGA modes (640x200 -> 640x400, 320x200 -> 640x400).
 			const getCrtDisplaySize = (nativeW: number, nativeH: number): { width: number; height: number } => {
 				const w = Math.max(320, Math.round(nativeW));
 				const h = Math.max(200, Math.round(nativeH));
-				if (
-					(w === 320 && (h === 200 || h === 240 || h === 400)) ||
-					(w === 640 && (h === 200 || h === 350 || h === 400))
-				) {
-					return { width: 640, height: 480 };
+				if ((w === 640 || w === 320) && h === 200) {
+					return { width: 640, height: 400 };
 				}
-				if (w === 720 && (h === 350 || h === 400)) {
-					return { width: 720, height: 540 };
+				if (w === 320 && h === 240) {
+					return { width: 640, height: 480 };
 				}
 				return { width: w, height: h };
 			};

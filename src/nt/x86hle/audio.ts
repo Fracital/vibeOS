@@ -394,6 +394,146 @@ export class Win32AudioEngine {
 				return true;
 			}
 
+			case 'waveOutMessage': {
+				// (hwo, uMsg, dw1, dw2)
+				this.returnStdcall(cpu, 0, 4);
+				return true;
+			}
+
+			case 'waveOutGetDevCapsA':
+			case 'waveOutGetDevCapsW': {
+				// (uDeviceID, pwoc, cbwoc)
+				const pwoc = this.readArg(cpu, 1);
+				const cbwoc = this.readArg(cpu, 2) >>> 0;
+				const isWide = fn === 'waveOutGetDevCapsW';
+				if (pwoc !== 0 && cbwoc >= 8) {
+					this.mem.zero(pwoc, cbwoc);
+					this.mem.writeU16(pwoc + 0, 1); // wMid
+					this.mem.writeU16(pwoc + 2, 1); // wPid
+					this.mem.writeU32(pwoc + 4, 0x0100); // vDriverVersion
+					if (cbwoc >= (isWide ? 72 : 40)) {
+						if (isWide) {
+							this.mem.writeWString(pwoc + 8, 'vibeOS WaveOut', 32);
+						} else {
+							this.mem.writeCString(pwoc + 8, 'vibeOS WaveOut', 32);
+						}
+					}
+					const fmtOff = isWide ? 72 : 40;
+					if (cbwoc >= fmtOff + 12) {
+						this.mem.writeU32(pwoc + fmtOff, 0x0000_0fff); // dwFormats (all PCM)
+						this.mem.writeU16(pwoc + fmtOff + 4, 2); // wChannels = stereo
+						this.mem.writeU32(pwoc + fmtOff + 8, 0x0004); // dwSupport = WAVECAPS_VOLUME
+					}
+				}
+				this.returnStdcall(cpu, 0, 3); // MMSYSERR_NOERROR
+				return true;
+			}
+
+			case 'mixerGetNumDevs': {
+				this.returnStdcall(cpu, 1, 0);
+				return true;
+			}
+
+			case 'mixerOpen': {
+				const phmx = this.readArg(cpu, 0);
+				if (phmx !== 0) this.mem.writeU32(phmx, 0x5500_0001);
+				this.returnStdcall(cpu, 0, 5);
+				return true;
+			}
+
+			case 'mixerClose': {
+				this.returnStdcall(cpu, 0, 1);
+				return true;
+			}
+
+			case 'mixerGetDevCapsA':
+			case 'mixerGetDevCapsW': {
+				const pmxcaps = this.readArg(cpu, 1);
+				const cbmxcaps = this.readArg(cpu, 2) >>> 0;
+				const isWide = fn === 'mixerGetDevCapsW';
+				if (pmxcaps !== 0 && cbmxcaps >= 8) {
+					this.mem.zero(pmxcaps, cbmxcaps);
+					this.mem.writeU16(pmxcaps + 0, 1);
+					this.mem.writeU16(pmxcaps + 2, 1);
+					this.mem.writeU32(pmxcaps + 4, 0x0100);
+					if (cbmxcaps >= (isWide ? 72 : 40)) {
+						if (isWide) this.mem.writeWString(pmxcaps + 8, 'vibeOS Mixer', 32);
+						else this.mem.writeCString(pmxcaps + 8, 'vibeOS Mixer', 32);
+					}
+					const destOff = isWide ? 76 : 44;
+					if (cbmxcaps >= destOff + 4) {
+						this.mem.writeU32(pmxcaps + destOff, 1); // cDestinations = 1
+					}
+				}
+				this.returnStdcall(cpu, 0, 3);
+				return true;
+			}
+
+			case 'mixerGetLineInfoA':
+			case 'mixerGetLineInfoW':
+			case 'mixerGetLineControlsA':
+			case 'mixerGetLineControlsW':
+			case 'mixerGetControlDetailsA':
+			case 'mixerGetControlDetailsW':
+			case 'mixerSetControlDetails': {
+				this.returnStdcall(cpu, 0, 3);
+				return true;
+			}
+
+			case 'mixerMessage': {
+				this.returnStdcall(cpu, 0, 4);
+				return true;
+			}
+
+			case 'mixerGetID': {
+				const puMxId = this.readArg(cpu, 1);
+				if (puMxId !== 0) this.mem.writeU32(puMxId, 0);
+				this.returnStdcall(cpu, 0, 3);
+				return true;
+			}
+
+			case 'waveOutGetPosition': {
+				const pmmt = this.readArg(cpu, 1);
+				const cbmmt = this.readArg(cpu, 2) >>> 0;
+				if (pmmt !== 0 && cbmmt > 0) this.mem.zero(pmmt, cbmmt);
+				this.returnStdcall(cpu, 0, 3);
+				return true;
+			}
+
+			case 'mciSendCommandA':
+			case 'mciSendCommandW': {
+				this.returnStdcall(cpu, 0, 4);
+				return true;
+			}
+
+			case 'mciSendStringA':
+			case 'mciSendStringW': {
+				this.returnStdcall(cpu, 0, 4);
+				return true;
+			}
+
+			case 'mciGetErrorStringA':
+			case 'mciGetErrorStringW': {
+				this.returnStdcall(cpu, 1, 3);
+				return true;
+			}
+
+			case 'timeSetEvent': {
+				this.returnStdcall(cpu, 1, 5);
+				return true;
+			}
+
+			case 'timeKillEvent': {
+				this.returnStdcall(cpu, 0, 1);
+				return true;
+			}
+
+			case 'timeBeginPeriod':
+			case 'timeEndPeriod': {
+				this.returnStdcall(cpu, 0, 1);
+				return true;
+			}
+
 			default:
 				return false;
 		}

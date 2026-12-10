@@ -17,10 +17,13 @@ const {
 	AsyncNtfsVolume,
 	ChunkedDiskReader,
 	DEFAULT_WIN2K_BASE_URL,
+	SANDBOXP_WINXP_CONFIG,
 	WIN2K_SYSTEM_PATHS,
 	clearWin2kExtractorMemoryCache,
 	extractWin2kBundle,
 	extractWin2kFile,
+	extractWinXpBundle,
+	extractWinXpFile,
 } = await import('./remoteDiskExtractor.ts');
 
 test('ChunkedDiskReader spans chunk boundaries and deduplicates concurrent reads', async () => {
@@ -137,4 +140,82 @@ test('High-level extractWin2kFile and extractWin2kBundle extract and cache sol.e
 		},
 	});
 	assert.equal(cachedSol.byteLength, bundle.files['sol.exe'].byteLength);
+});
+
+test('ChunkedDiskReader zero-pads short trailing-zero chunks and uses chunkUrlFormatter', async () => {
+	const chunkSize = 16;
+	const totalSize = 40; // chunks: [0..16), [16..32), [32..40)
+	const seenUrls = [];
+
+	// Simulate trailing-zero stripping: chunk 0 has only 5 non-zero bytes, chunk 1 is all zeros (0 bytes), chunk 2 has 3 bytes.
+	const rawChunks = {
+		0: Uint8Array.from([1, 2, 3, 4, 5]),
+		16: new Uint8Array(0),
+		32: Uint8Array.from([0xaa, 0xbb, 0xcc]),
+	};
+
+	const reader = new ChunkedDiskReader({
+		baseUrl: 'https://mock.local/xp_out/',
+		chunkSize,
+		totalSize,
+		useIdbCache: false,
+		chunkUrlFormatter: (_idx, start) => `https://mock.local/xp_out/xp-${start}.img`,
+		fetchChunk: async (url) => {
+			seenUrls.push(url);
+			const m = url.match(/xp-(\d+)\.img$/);
+			assert.ok(m, `unexpected url: ${url}`);
+			return rawChunks[Number(m[1])];
+		},
+	});
+
+	// Multi-chunk read spanning all 3 short chunks (offset 3..36, length 33)
+	const span = await reader.readBytes(3, 33);
+	assert.equal(span.byteLength, 33);
+	assert.deepEqual(seenUrls, [
+		'https://mock.local/xp_out/xp-0.img',
+		'https://mock.local/xp_out/xp-16.img',
+		'https://mock.local/xp_out/xp-32.img',
+	]);
+	// Bytes 3..4 from chunk 0
+	assert.equal(span[0], 4);
+	assert.equal(span[1], 5);
+	// Bytes 5..31 must be zero-padded
+	for (let i = 2; i < 29; i++) {
+		assert.equal(span[i], 0, `expected zero padding at span[${i}]`);
+	}
+	// Bytes 32..34 from chunk 2 must align at span[29..31]
+	assert.equal(span[29], 0xaa);
+	assert.equal(span[30], 0xbb);
+	assert.equal(span[31], 0xcc);
+	assert.equal(span[32], 0);
+});
+
+test('Live SandboXP Windows XP NTFS image extraction verifies real XP PE32 binaries', async () => {
+	clearWin2kExtractorMemoryCache();
+
+	const targets = [
+		'WINDOWS/system32/winver.exe',
+		'WINDOWS/system32/winmine.exe',
+		'WINDOWS/system32/notepad.exe',
+		'WINDOWS/system32/calc.exe',
+		'WINDOWS/regedit.exe',
+	];
+
+	for (const xpPath of targets) {
+		const bytes = await extractWinXpFile(xpPath, { useIdbCache: false });
+		assert.ok(bytes.byteLength > 1024, `${xpPath} too small: ${bytes.byteLength} bytes`);
+		const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+		assert.equal(dv.getUint16(0, true), 0x5a4d, `${xpPath}: missing MZ header`);
+		const parsed = parsePeImage(bytes);
+		assert.equal(parsed.machine, PeMachine.I386);
+		assert.equal(parsed.isPe32Plus, false);
+	}
+
+	const solBundle = await extractWinXpBundle('WINDOWS/system32/sol.exe', ['WINDOWS/system32/cards.dll'], {
+		useIdbCache: false,
+	});
+	assert.equal(solBundle.exeName, 'sol.exe');
+	assert.ok(solBundle.files['sol.exe'] instanceof Uint8Array);
+	assert.ok(solBundle.files['cards.dll'] instanceof Uint8Array);
+	assert.equal(SANDBOXP_WINXP_CONFIG.chunkSize, 134211);
 });

@@ -7,7 +7,7 @@ import { X86HleKernel, type X86HleRunResult, type X86HleStepLoopHandle } from '.
 import { Win32HtmlRenderer } from '../nt/x86hle/htmlRenderer';
 import type { Win32WindowTreeSnapshot } from '../nt/x86hle/win32Hle';
 import { createFetchWinNetTransport } from '../nt/x86hle/winNet';
-import { extractWin2kBundle } from '../nt/x86hle/remoteDiskExtractor';
+import { extractWin2kBundle, extractWinXpBundle } from '../nt/x86hle/remoteDiskExtractor';
 
 export interface BundledWin32AppExtraFile {
 	url: string;
@@ -36,6 +36,7 @@ export interface Win2kAppSpec {
 	title: string;
 	exePath: string;
 	companionPaths?: readonly string[];
+	source?: 'winxp' | 'win2k';
 	icon?: string;
 	width?: number;
 	height?: number;
@@ -44,6 +45,8 @@ export interface Win2kAppSpec {
 	cwd?: string;
 	baseUrl?: string;
 }
+
+export type WinXpAppSpec = Win2kAppSpec;
 
 function basenameOf(path: string): string {
 	const normalized = path.replace(/\\/g, '/');
@@ -213,12 +216,14 @@ export function openEmulatedWin2kApp(
 
 			const boot = async (): Promise<void> => {
 				try {
+					const source = spec.source ?? 'winxp';
+					const extractBundle = source === 'win2k' ? extractWin2kBundle : extractWinXpBundle;
 					const [extracted, ntKernel] = await Promise.all([
-						extractWin2kBundle(
+						extractBundle(
 							spec.exePath,
 							spec.companionPaths ? [...spec.companionPaths] : undefined,
 							{
-								baseUrl: spec.baseUrl,
+								...(spec.baseUrl ? { baseUrl: spec.baseUrl } : {}),
 								fetchChunk,
 							},
 						),
@@ -272,7 +277,7 @@ export function openEmulatedWin2kApp(
 						exeName: extracted.exeName,
 						files: extracted.files,
 						args: launchArgs.length > 0 ? [...launchArgs] : undefined,
-						cwd: spec.cwd ?? 'C:\\WINNT\\system32',
+						cwd: spec.cwd ?? (source === 'win2k' ? 'C:\\WINNT\\system32' : 'C:\\WINDOWS\\system32'),
 					});
 					if (disposed || !renderer) return;
 
@@ -284,7 +289,12 @@ export function openEmulatedWin2kApp(
 						onExit: (result: X86HleRunResult) => {
 							if (disposed) return;
 							if (result.exitCode === 0 && sawWindow) {
-								win.close();
+								const hasVisibleWin = hleKernel
+									.getWindowTreeSnapshot()
+									.windows.some((w) => w.visible);
+								if (!hasVisibleWin) {
+									win.close();
+								}
 								return;
 							}
 							if (result.exitCode !== 0 || !sawWindow) {
@@ -315,6 +325,14 @@ export function openEmulatedWin2kApp(
 			};
 		},
 	});
+}
+
+export function openEmulatedWinXpApp(
+	api: DesktopAPI,
+	spec: WinXpAppSpec,
+	args: readonly string[] = [],
+): DesktopWindow {
+	return openEmulatedWin2kApp(api, { ...spec, source: spec.source ?? 'winxp' }, args);
 }
 
 export function openBundledWin32App(

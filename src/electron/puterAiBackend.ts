@@ -46,6 +46,26 @@ export const PUTER_DEFAULT_MODEL = 'claude-haiku-5-5';
 
 export const PUTER_CURATED_MODELS: ReadonlyArray<PuterModelInfo> = [
 	{
+		id: 'claude-opus-5-5',
+		name: 'Claude Opus 5.5',
+		provider: 'anthropic',
+		family: 'claude-opus-5.5',
+		maxInputTokens: 1_000_000,
+		maxOutputTokens: 128_000,
+		toolCalling: true,
+		vision: true,
+	},
+	{
+		id: 'claude-sonnet-5-5',
+		name: 'Claude Sonnet 5.5',
+		provider: 'anthropic',
+		family: 'claude-sonnet-5.5',
+		maxInputTokens: 1_000_000,
+		maxOutputTokens: 128_000,
+		toolCalling: true,
+		vision: true,
+	},
+	{
 		id: 'claude-haiku-5-5',
 		name: 'Claude Haiku 5.5',
 		provider: 'anthropic',
@@ -56,10 +76,50 @@ export const PUTER_CURATED_MODELS: ReadonlyArray<PuterModelInfo> = [
 		vision: true,
 	},
 	{
-		id: 'claude-sonnet-4-6',
-		name: 'Claude Sonnet 4.6',
+		id: 'claude-opus-5',
+		name: 'Claude Opus 5',
 		provider: 'anthropic',
-		family: 'claude-sonnet-4.6',
+		family: 'claude-opus-5',
+		maxInputTokens: 1_000_000,
+		maxOutputTokens: 128_000,
+		toolCalling: true,
+		vision: true,
+	},
+	{
+		id: 'claude-sonnet-5',
+		name: 'Claude Sonnet 5',
+		provider: 'anthropic',
+		family: 'claude-sonnet-5',
+		maxInputTokens: 1_000_000,
+		maxOutputTokens: 128_000,
+		toolCalling: true,
+		vision: true,
+	},
+	{
+		id: 'claude-fable-5-2',
+		name: 'Claude Fable 5.2',
+		provider: 'anthropic',
+		family: 'claude-fable-5.2',
+		maxInputTokens: 1_000_000,
+		maxOutputTokens: 128_000,
+		toolCalling: true,
+		vision: true,
+	},
+	{
+		id: 'claude-fable-5-1',
+		name: 'Claude Fable 5.1',
+		provider: 'anthropic',
+		family: 'claude-fable-5.1',
+		maxInputTokens: 1_000_000,
+		maxOutputTokens: 128_000,
+		toolCalling: true,
+		vision: true,
+	},
+	{
+		id: 'claude-fable-5',
+		name: 'Claude Fable 5',
+		provider: 'anthropic',
+		family: 'claude-fable-5',
 		maxInputTokens: 1_000_000,
 		maxOutputTokens: 128_000,
 		toolCalling: true,
@@ -90,6 +150,16 @@ export const PUTER_CURATED_MODELS: ReadonlyArray<PuterModelInfo> = [
 		name: 'Claude Opus 4.6',
 		provider: 'anthropic',
 		family: 'claude-opus-4.6',
+		maxInputTokens: 1_000_000,
+		maxOutputTokens: 128_000,
+		toolCalling: true,
+		vision: true,
+	},
+	{
+		id: 'claude-sonnet-4-6',
+		name: 'Claude Sonnet 4.6',
+		provider: 'anthropic',
+		family: 'claude-sonnet-4.6',
 		maxInputTokens: 1_000_000,
 		maxOutputTokens: 128_000,
 		toolCalling: true,
@@ -368,6 +438,31 @@ function normalizeProvider(rawProvider: unknown, id: string): string {
 	return p || 'puter';
 }
 
+const DIRECT_FIRST_PARTY_PROVIDERS = new Set([
+	'claude',
+	'anthropic',
+	'gemini',
+	'google',
+	'openai',
+	'openai-completion',
+	'openai-responses',
+	'deepseek',
+]);
+
+const DIRECT_PROVIDER_ORDER: Record<string, number> = {
+	anthropic: 0,
+	google: 1,
+	openai: 2,
+	deepseek: 3,
+};
+
+function isDirectFirstPartyEntry(rawProvider: unknown, id: string): boolean {
+	if (id.includes('/')) return false;
+	const p = typeof rawProvider === 'string' ? rawProvider.trim().toLowerCase() : '';
+	if (DIRECT_FIRST_PARTY_PROVIDERS.has(p)) return true;
+	return /^(claude-|gemini-|gpt-|o1|o3|o4|deepseek-)/i.test(id);
+}
+
 function normalizeRawModelList(raw: unknown): PuterModelInfo[] {
 	const items: unknown[] = Array.isArray(raw)
 		? raw
@@ -377,17 +472,25 @@ function normalizeRawModelList(raw: unknown): PuterModelInfo[] {
 				? Object.values(raw as Record<string, unknown>)
 				: [];
 
-	const byId = new Map<string, PuterModelInfo>();
+	const seen = new Set<string>();
+	const curatedList: PuterModelInfo[] = [];
 	for (const curated of PUTER_CURATED_MODELS) {
-		byId.set(curated.id, curated);
+		seen.add(curated.id);
+		curatedList.push(curated);
 	}
+
+	// Keep direct first-party providers (claude/anthropic, gemini/google, openai, deepseek)
+	// ahead of third-party catalogs (alibaba, openrouter, etc.) so pickers never truncate them.
+	const directDiscovered: PuterModelInfo[] = [];
+	const otherDiscovered: PuterModelInfo[] = [];
 
 	for (const entry of items) {
 		if (!entry) continue;
 		if (typeof entry === 'string') {
 			const id = entry.trim();
-			if (!id || byId.has(id)) continue;
-			byId.set(id, {
+			if (!id || seen.has(id)) continue;
+			seen.add(id);
+			const model: PuterModelInfo = {
 				id,
 				name: id,
 				provider: normalizeProvider('', id),
@@ -395,14 +498,19 @@ function normalizeRawModelList(raw: unknown): PuterModelInfo[] {
 				maxInputTokens: 128_000,
 				maxOutputTokens: 32_768,
 				toolCalling: true,
-			});
+			};
+			if (isDirectFirstPartyEntry('', id)) {
+				directDiscovered.push(model);
+			} else {
+				otherDiscovered.push(model);
+			}
 			continue;
 		}
 		if (typeof entry !== 'object') continue;
 		const rec = entry as Record<string, unknown>;
 		const id = typeof rec.id === 'string' ? rec.id.trim() : typeof rec.name === 'string' ? rec.name.trim() : '';
-		if (!id) continue;
-		if (byId.has(id)) continue;
+		if (!id || seen.has(id)) continue;
+		seen.add(id);
 		const name = typeof rec.name === 'string' && rec.name.trim() ? rec.name.trim() : id;
 		const maxInputTokens =
 			typeof rec.context === 'number' && rec.context > 0
@@ -416,7 +524,7 @@ function normalizeRawModelList(raw: unknown): PuterModelInfo[] {
 				: typeof rec.max_output_tokens === 'number' && rec.max_output_tokens > 0
 					? rec.max_output_tokens
 					: 32_768;
-		byId.set(id, {
+		const model: PuterModelInfo = {
 			id,
 			name,
 			provider: normalizeProvider(rec.provider, id),
@@ -424,10 +532,22 @@ function normalizeRawModelList(raw: unknown): PuterModelInfo[] {
 			maxInputTokens,
 			maxOutputTokens,
 			toolCalling: true,
-		});
+		};
+		if (isDirectFirstPartyEntry(rec.provider, id)) {
+			directDiscovered.push(model);
+		} else {
+			otherDiscovered.push(model);
+		}
 	}
 
-	return [...byId.values()];
+	directDiscovered.sort((a, b) => {
+		const pa = DIRECT_PROVIDER_ORDER[a.provider] ?? 99;
+		const pb = DIRECT_PROVIDER_ORDER[b.provider] ?? 99;
+		if (pa !== pb) return pa - pb;
+		return a.id.localeCompare(b.id);
+	});
+
+	return [...curatedList, ...directDiscovered, ...otherDiscovered];
 }
 
 export async function listPuterModels(forceRefresh = false): Promise<PuterModelInfo[]> {
@@ -486,9 +606,10 @@ export function mapToPuterModel(requested?: string): string {
 	if (!clean) return PUTER_DEFAULT_MODEL;
 	const lower = clean.toLowerCase();
 
-	// Pass modern 2026 model IDs and provider-qualified IDs straight through untouched.
+	// Pass modern 2026 model IDs, cached live IDs, and provider-qualified IDs straight through untouched.
 	if (
 		CURATED_MODEL_IDS.has(lower) ||
+		Boolean(cachedLiveModels?.some((m) => m.id.toLowerCase() === lower)) ||
 		clean.includes('/') ||
 		clean.includes(':') ||
 		/^claude-(?:opus|sonnet|haiku|fable)-(?:4-[5-9]|5)/i.test(lower) ||
@@ -501,10 +622,11 @@ export function mapToPuterModel(requested?: string): string {
 	}
 
 	// Map legacy/alias names to current 2026 equivalents.
-	if (lower.includes('claude')) {
-		if (lower.includes('opus')) return 'claude-opus-4-8';
+	if (lower === 'opus' || lower === 'sonnet' || lower === 'haiku' || lower === 'fable' || lower.includes('claude')) {
+		if (lower.includes('opus')) return 'claude-opus-5-5';
 		if (lower.includes('haiku')) return 'claude-haiku-5-5';
-		return 'claude-sonnet-4-6';
+		if (lower.includes('fable')) return 'claude-fable-5-2';
+		return 'claude-sonnet-5-5';
 	}
 
 	if (lower.includes('gemini')) {
@@ -527,6 +649,8 @@ export function mapToPuterModel(requested?: string): string {
 
 	return clean;
 }
+
+export const resolvePuterModel = mapToPuterModel;
 
 function flattenContent(content: unknown): string {
 	if (typeof content === 'string') return content;
@@ -1554,9 +1678,10 @@ async function handleOpenAiChatCompletions(body: Record<string, unknown>): Promi
 
 function handleOpenAiModels(): Response {
 	const created = Math.floor(Date.now() / 1000);
+	const models = cachedLiveModels ?? PUTER_CURATED_MODELS;
 	return jsonResponse({
 		object: 'list',
-		data: PUTER_CURATED_MODELS.map((m) => ({
+		data: models.map((m) => ({
 			id: m.id,
 			object: 'model',
 			created,

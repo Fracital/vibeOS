@@ -428,7 +428,7 @@ function buildSystemPage(draft: VmConfig): HTMLElement {
 	const engineCpuText = (eng: string): string => {
 		if (eng === 'unkernel') return 'unkernel runs a real Linux 7.x WASM kernel with multi-core SMP Web Workers (aarch64 JIT).';
 		if (eng === 'doswasmx') return 'DosWasmX runs DOSBox-X in a cross-site isolated WASM runner (single-core x86 + Sound Blaster 16).';
-		if (eng === 'vibedos') return 'vibeDOS runs a native 16-bit x86 real-mode CPU, VGA controller, BIOS, and DOS kernel in TypeScript.';
+		if (eng === 'vibedos') return 'vibeDOS runs a native 16/32-bit x86 CPU, Bochs SVGA, ATA/IDE chunked streaming, SoundBlaster 16, BIOS, and DOS kernel in TypeScript.';
 		return 'v86 emulates a single-core 32-bit x86 processor in WebAssembly (cross-site isolated WASM JIT).';
 	};
 	const cpuNote = new QLabel(engineCpuText(initialEngine));
@@ -445,7 +445,7 @@ function buildSystemPage(draft: VmConfig): HTMLElement {
 	engineCombo.addItem('v86 (x86-32 WASM JIT)', 'v86');
 	engineCombo.addItem('unkernel (Linux 7.x SMP Multi-Core)', 'unkernel');
 	engineCombo.addItem('DosWasmX (DOSBox-X WASM)', 'doswasmx');
-	engineCombo.addItem('vibeDOS (16-bit x86 Real-Mode)', 'vibedos');
+	engineCombo.addItem('vibeDOS (Native x86 16/32-bit)', 'vibedos');
 	engineCombo.setCurrentData(initialEngine);
 	accelForm.addRow('Emulation Engine:', engineCombo);
 
@@ -667,11 +667,29 @@ function buildStoragePage(draft: VmConfig): HTMLElement {
 			if (!url) return;
 			const parts = url.split('/');
 			const label = parts[parts.length - 1] || url;
+			const isSandboXp = /pixelsuft\.github\.io\/SandboXP\/xp_out\/xp\.img$/i.test(url);
+			const isPartDir = /\/\.(img|iso|bin)$/i.test(url);
 			draft.storage[selectedSlot] = {
 				kind: selectedSlot,
 				source: 'remote',
 				label,
 				url,
+				...(isSandboXp
+					? {
+							size: 2684215296,
+							async: true,
+							fixedChunkSize: 134211,
+							useParts: true,
+							partfileFormat: 'start' as const,
+						}
+					: isPartDir
+						? {
+								async: true,
+								fixedChunkSize: 262144,
+								useParts: true,
+								partfileFormat: 'range' as const,
+							}
+						: {}),
 			};
 			renderTree();
 			renderAttributes();

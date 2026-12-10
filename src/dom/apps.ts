@@ -24,7 +24,7 @@ import { openRistrettoWindow } from './ristretto';
 import { openRemminaWindow } from './remmina';
 import { launchStandaloneEmulator } from './emulator';
 import { launchStandaloneVibeDos } from './vibebox/qemuWindow';
-import { openBundledWin32App, openEmulatedWin2kApp } from './win32Runner';
+import { openBundledWin32App, openEmulatedWinXpApp } from './win32Runner';
 import { assetUrl, iconUrl } from './types';
 import {
 	cachedSiteInfo,
@@ -2071,6 +2071,303 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 				),
 		},
 		{
+			id: 'win2k-notepad',
+			name: 'Notepad',
+			genericName: 'Text Editor',
+			comment: 'Notepad running on the x86 Win32 HLE runtime',
+			icon: 'apps/16/accessories-text-editor.png',
+			categories: ['Wine', 'Utility', 'TextEditor'],
+			keywords: ['windows', 'wine', 'win32', 'notepad', 'text', 'editor'],
+			accepts: 'files',
+			mimeTypes: ['text/plain', 'application/x-zerosize'],
+			launch: (args) => {
+				const path = firstPath(args);
+				openEmulatedWinXpApp(
+					api,
+					{
+						id: 'win2k-notepad',
+						title: 'Notepad',
+						exePath: 'WINDOWS/system32/notepad.exe',
+						icon: 'apps/16/accessories-text-editor.png',
+						width: 560,
+						height: 420,
+					},
+					path !== undefined ? [path] : []
+				);
+			},
+		},
+		{
+			id: 'win2k-calc',
+			name: 'Calculator',
+			genericName: 'Calculator',
+			comment: 'Calculator running on the x86 Win32 HLE runtime',
+			icon: 'apps/16/accessories-calculator.png',
+			categories: ['Wine', 'Utility', 'Calculator'],
+			keywords: ['windows', 'wine', 'win32', 'calculator', 'calc', 'math'],
+			launch: (args) =>
+				openEmulatedWinXpApp(
+					api,
+					{
+						id: 'win2k-calc',
+						title: 'Calculator',
+						exePath: 'WINDOWS/system32/calc.exe',
+						icon: 'apps/16/accessories-calculator.png',
+						width: 310,
+						height: 310,
+						minWidth: 260,
+						minHeight: 260,
+					},
+					args
+				),
+		},
+		{
+			id: 'winxp-mspaint',
+			name: 'Paint',
+			genericName: 'Image Editor',
+			comment: 'Paint running on the x86 Win32 HLE runtime',
+			icon: 'categories/16/applications-graphics.png',
+			categories: ['Wine', 'Graphics', 'RasterGraphics'],
+			keywords: ['windows', 'wine', 'win32', 'paint', 'mspaint', 'draw', 'image'],
+			launch: (args) =>
+				openEmulatedWinXpApp(
+					api,
+					{
+						id: 'winxp-mspaint',
+						title: 'Paint',
+						exePath: 'WINDOWS/system32/mspaint.exe',
+						companionPaths: ['WINDOWS/system32/MFC42u.DLL'],
+						icon: 'categories/16/applications-graphics.png',
+						width: 680,
+						height: 500,
+					},
+					args
+				),
+		},
+		{
+			id: 'winxp-wordpad',
+			name: 'WordPad',
+			genericName: 'Word Processor',
+			comment: 'WordPad running on the x86 Win32 HLE runtime',
+			icon: 'apps/16/gnome-word.png',
+			categories: ['Wine', 'Office', 'WordProcessor'],
+			keywords: ['windows', 'wine', 'win32', 'wordpad', 'rtf', 'document', 'editor'],
+			launch: (args) =>
+				openEmulatedWinXpApp(
+					api,
+					{
+						id: 'winxp-wordpad',
+						title: 'WordPad',
+						exePath: 'Program Files/Windows NT/Accessories/wordpad.exe',
+						companionPaths: ['WINDOWS/system32/MFC42u.DLL'],
+						icon: 'apps/16/gnome-word.png',
+						width: 640,
+						height: 480,
+						cwd: 'C:\\Program Files\\Windows NT\\Accessories',
+					},
+					args
+				),
+		},
+		{
+			id: 'win2k-taskmgr',
+			name: 'Task Manager',
+			genericName: 'System Monitor',
+			comment: 'Task Manager running on the x86 Win32 HLE runtime',
+			icon: 'apps/16/gnome-system-monitor.png',
+			categories: ['Wine', 'System', 'Monitor'],
+			keywords: ['windows', 'wine', 'win32', 'task', 'manager', 'taskmgr', 'processes'],
+			launch: (args) =>
+				openEmulatedWinXpApp(
+					api,
+					{
+						id: 'win2k-taskmgr',
+						title: 'Task Manager',
+						exePath: 'WINDOWS/system32/taskmgr.exe',
+						icon: 'apps/16/gnome-system-monitor.png',
+						width: 520,
+						height: 460,
+					},
+					args
+				),
+		},
+		{
+			id: 'win2k-regedit',
+			name: 'Registry Editor',
+			genericName: 'Registry Editor',
+			comment: 'Registry Editor running on the x86 Win32 HLE runtime',
+			icon: 'categories/16/applications-system.png',
+			categories: ['Wine', 'System'],
+			keywords: ['windows', 'wine', 'win32', 'registry', 'regedit'],
+			launch: (args) =>
+				openEmulatedWinXpApp(
+					api,
+					{
+						id: 'win2k-regedit',
+						title: 'Registry Editor',
+						exePath: 'WINDOWS/regedit.exe',
+						icon: 'categories/16/applications-system.png',
+						width: 680,
+						height: 500,
+						cwd: 'C:\\WINDOWS',
+					},
+					args
+				),
+		},
+		{
+			id: 'winxp-charmap',
+			name: 'Character Map',
+			genericName: 'Character Map',
+			comment: 'Character Map running on the x86 Win32 HLE runtime',
+			icon: 'apps/16/accessories-character-map.png',
+			categories: ['Wine', 'Utility'],
+			keywords: ['windows', 'wine', 'win32', 'charmap', 'character', 'unicode', 'font'],
+			launch: (args) =>
+				openEmulatedWinXpApp(
+					api,
+					{
+						id: 'winxp-charmap',
+						title: 'Character Map',
+						exePath: 'WINDOWS/system32/charmap.exe',
+						companionPaths: ['WINDOWS/system32/GetUName.dll'],
+						icon: 'apps/16/accessories-character-map.png',
+						width: 520,
+						height: 440,
+					},
+					args
+				),
+		},
+		{
+			id: 'winxp-sndvol32',
+			name: 'Volume Control',
+			genericName: 'Audio Mixer',
+			comment: 'Volume Control running on the x86 Win32 HLE runtime',
+			icon: 'status/16/audio-volume-high.png',
+			categories: ['Wine', 'AudioVideo', 'Mixer'],
+			keywords: ['windows', 'wine', 'win32', 'volume', 'mixer', 'sound', 'sndvol32'],
+			launch: (args) =>
+				openEmulatedWinXpApp(
+					api,
+					{
+						id: 'winxp-sndvol32',
+						title: 'Volume Control',
+						exePath: 'WINDOWS/system32/sndvol32.exe',
+						icon: 'status/16/audio-volume-high.png',
+						width: 460,
+						height: 300,
+					},
+					args
+				),
+		},
+		{
+			id: 'winxp-winver',
+			name: 'About Windows',
+			genericName: 'System Information',
+			comment: 'About Windows running on the x86 Win32 HLE runtime',
+			icon: 'status/16/dialog-information.png',
+			categories: ['Wine', 'System'],
+			keywords: ['windows', 'wine', 'win32', 'winver', 'about', 'version'],
+			launch: (args) =>
+				openEmulatedWinXpApp(
+					api,
+					{
+						id: 'winxp-winver',
+						title: 'About Windows',
+						exePath: 'WINDOWS/system32/winver.exe',
+						icon: 'status/16/dialog-information.png',
+						width: 440,
+						height: 340,
+					},
+					args
+				),
+		},
+		{
+			id: 'winxp-mplay32',
+			name: 'Media Player',
+			genericName: 'Media Player',
+			comment: 'Media Player running on the x86 Win32 HLE runtime',
+			icon: 'categories/16/applications-multimedia.png',
+			categories: ['Wine', 'AudioVideo', 'Player'],
+			keywords: ['windows', 'wine', 'win32', 'media', 'player', 'mplay32', 'audio', 'video'],
+			launch: (args) =>
+				openEmulatedWinXpApp(
+					api,
+					{
+						id: 'winxp-mplay32',
+						title: 'Media Player',
+						exePath: 'WINDOWS/system32/mplay32.exe',
+						icon: 'categories/16/applications-multimedia.png',
+						width: 460,
+						height: 220,
+					},
+					args
+				),
+		},
+		{
+			id: 'winxp-osk',
+			name: 'On-Screen Keyboard',
+			genericName: 'Accessibility Keyboard',
+			comment: 'On-Screen Keyboard running on the x86 Win32 HLE runtime',
+			icon: 'devices/16/input-keyboard.png',
+			categories: ['Wine', 'Utility', 'Accessibility'],
+			keywords: ['windows', 'wine', 'win32', 'keyboard', 'osk', 'accessibility'],
+			launch: (args) =>
+				openEmulatedWinXpApp(
+					api,
+					{
+						id: 'winxp-osk',
+						title: 'On-Screen Keyboard',
+						exePath: 'WINDOWS/system32/osk.exe',
+						icon: 'devices/16/input-keyboard.png',
+						width: 640,
+						height: 240,
+					},
+					args
+				),
+		},
+		{
+			id: 'winxp-clipbrd',
+			name: 'ClipBook Viewer',
+			genericName: 'Clipboard Viewer',
+			comment: 'ClipBook Viewer running on the x86 Win32 HLE runtime',
+			icon: 'categories/16/applications-accessories.png',
+			categories: ['Wine', 'Utility'],
+			keywords: ['windows', 'wine', 'win32', 'clipboard', 'clipbrd', 'clipbook'],
+			launch: (args) =>
+				openEmulatedWinXpApp(
+					api,
+					{
+						id: 'winxp-clipbrd',
+						title: 'ClipBook Viewer',
+						exePath: 'WINDOWS/system32/clipbrd.exe',
+						icon: 'categories/16/applications-accessories.png',
+						width: 540,
+						height: 380,
+					},
+					args
+				),
+		},
+		{
+			id: 'winxp-dxdiag',
+			name: 'DirectX Diagnostic',
+			genericName: 'System Diagnostics',
+			comment: 'DirectX Diagnostic Tool running on the x86 Win32 HLE runtime',
+			icon: 'devices/16/video-display.png',
+			categories: ['Wine', 'System'],
+			keywords: ['windows', 'wine', 'win32', 'directx', 'dxdiag', 'diagnostic'],
+			launch: (args) =>
+				openEmulatedWinXpApp(
+					api,
+					{
+						id: 'winxp-dxdiag',
+						title: 'DirectX Diagnostic',
+						exePath: 'WINDOWS/system32/dxdiag.exe',
+						icon: 'devices/16/video-display.png',
+						width: 640,
+						height: 480,
+					},
+					args
+				),
+		},
+		{
 			id: 'win2k-winmine',
 			name: 'Minesweeper',
 			genericName: 'Minesweeper',
@@ -2079,13 +2376,12 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			categories: ['Wine', 'Game', 'LogicGame'],
 			keywords: ['windows', 'wine', 'win32', 'minesweeper', 'winmine', 'game'],
 			launch: (args) =>
-				openEmulatedWin2kApp(
+				openEmulatedWinXpApp(
 					api,
 					{
 						id: 'win2k-winmine',
 						title: 'Minesweeper',
-						exePath: 'WINNT/system32/winmine.exe',
-						companionPaths: ['WINNT/system32/msvcrt.dll'],
+						exePath: 'WINDOWS/system32/winmine.exe',
 						icon: gamesIcon,
 						width: 240,
 						height: 310,
@@ -2104,13 +2400,13 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			categories: ['Wine', 'Game', 'CardGame'],
 			keywords: ['windows', 'wine', 'win32', 'solitaire', 'cards', 'game'],
 			launch: (args) =>
-				openEmulatedWin2kApp(
+				openEmulatedWinXpApp(
 					api,
 					{
 						id: 'win2k-sol',
 						title: 'Solitaire',
-						exePath: 'WINNT/system32/sol.exe',
-						companionPaths: ['WINNT/system32/cards.dll', 'WINNT/system32/msvcrt.dll'],
+						exePath: 'WINDOWS/system32/sol.exe',
+						companionPaths: ['WINDOWS/system32/cards.dll'],
 						icon: gamesIcon,
 						width: 680,
 						height: 520,
@@ -2129,13 +2425,13 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			categories: ['Wine', 'Game', 'CardGame'],
 			keywords: ['windows', 'wine', 'win32', 'freecell', 'cards', 'game'],
 			launch: (args) =>
-				openEmulatedWin2kApp(
+				openEmulatedWinXpApp(
 					api,
 					{
 						id: 'win2k-freecell',
 						title: 'FreeCell',
-						exePath: 'WINNT/system32/freecell.exe',
-						companionPaths: ['WINNT/system32/cards.dll', 'WINNT/system32/msvcrt.dll'],
+						exePath: 'WINDOWS/system32/freecell.exe',
+						companionPaths: ['WINDOWS/system32/cards.dll'],
 						icon: gamesIcon,
 						width: 680,
 						height: 520,
@@ -2146,100 +2442,71 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 				),
 		},
 		{
-			id: 'win2k-notepad',
-			name: 'Notepad',
-			genericName: 'Text Editor',
-			comment: 'Notepad running on the x86 Win32 HLE runtime',
-			icon: 'apps/16/accessories-text-editor.png',
-			categories: ['Wine', 'Utility', 'TextEditor'],
-			keywords: ['windows', 'wine', 'win32', 'notepad', 'text', 'editor'],
-			accepts: 'files',
-			mimeTypes: ['text/plain', 'application/x-zerosize'],
-			launch: (args) => {
-				const path = firstPath(args);
-				openEmulatedWin2kApp(
-					api,
-					{
-						id: 'win2k-notepad',
-						title: 'Notepad',
-						exePath: 'WINNT/system32/notepad.exe',
-						companionPaths: ['WINNT/system32/msvcrt.dll'],
-						icon: 'apps/16/accessories-text-editor.png',
-						width: 560,
-						height: 420,
-					},
-					path !== undefined ? [path] : []
-				);
-			},
-		},
-		{
-			id: 'win2k-calc',
-			name: 'Calculator',
-			genericName: 'Calculator',
-			comment: 'Calculator running on the x86 Win32 HLE runtime',
-			icon: 'apps/16/accessories-calculator.png',
-			categories: ['Wine', 'Utility', 'Calculator'],
-			keywords: ['windows', 'wine', 'win32', 'calculator', 'calc', 'math'],
+			id: 'winxp-spider',
+			name: 'Spider Solitaire',
+			genericName: 'Spider Solitaire',
+			comment: 'Spider Solitaire running on the x86 Win32 HLE runtime',
+			icon: gamesIcon,
+			categories: ['Wine', 'Game', 'CardGame'],
+			keywords: ['windows', 'wine', 'win32', 'spider', 'solitaire', 'cards', 'game'],
 			launch: (args) =>
-				openEmulatedWin2kApp(
+				openEmulatedWinXpApp(
 					api,
 					{
-						id: 'win2k-calc',
-						title: 'Calculator',
-						exePath: 'WINNT/system32/calc.exe',
-						companionPaths: ['WINNT/system32/msvcrt.dll'],
-						icon: 'apps/16/accessories-calculator.png',
-						width: 310,
-						height: 310,
-						minWidth: 260,
-						minHeight: 260,
+						id: 'winxp-spider',
+						title: 'Spider Solitaire',
+						exePath: 'WINDOWS/system32/spider.exe',
+						icon: gamesIcon,
+						width: 720,
+						height: 540,
+						minWidth: 480,
+						minHeight: 360,
 					},
 					args
 				),
 		},
 		{
-			id: 'win2k-taskmgr',
-			name: 'Task Manager',
-			genericName: 'System Monitor',
-			comment: 'Task Manager running on the x86 Win32 HLE runtime',
-			icon: 'apps/16/gnome-system-monitor.png',
-			categories: ['Wine', 'System', 'Monitor'],
-			keywords: ['windows', 'wine', 'win32', 'task', 'manager', 'taskmgr', 'processes'],
+			id: 'winxp-mshearts',
+			name: 'Hearts',
+			genericName: 'Hearts',
+			comment: 'Hearts running on the x86 Win32 HLE runtime',
+			icon: gamesIcon,
+			categories: ['Wine', 'Game', 'CardGame'],
+			keywords: ['windows', 'wine', 'win32', 'hearts', 'mshearts', 'cards', 'game'],
 			launch: (args) =>
-				openEmulatedWin2kApp(
+				openEmulatedWinXpApp(
 					api,
 					{
-						id: 'win2k-taskmgr',
-						title: 'Task Manager',
-						exePath: 'WINNT/system32/taskmgr.exe',
-						companionPaths: ['WINNT/system32/msvcrt.dll'],
-						icon: 'apps/16/gnome-system-monitor.png',
-						width: 520,
-						height: 460,
-					},
-					args
-				),
-		},
-		{
-			id: 'win2k-regedit',
-			name: 'Registry Editor',
-			genericName: 'Registry Editor',
-			comment: 'Registry Editor running on the x86 Win32 HLE runtime',
-			icon: 'categories/16/applications-system.png',
-			categories: ['Wine', 'System'],
-			keywords: ['windows', 'wine', 'win32', 'registry', 'regedit'],
-			launch: (args) =>
-				openEmulatedWin2kApp(
-					api,
-					{
-						id: 'win2k-regedit',
-						title: 'Registry Editor',
-						exePath: 'WINNT/regedit.exe',
-						companionPaths: ['WINNT/system32/msvcrt.dll'],
-						icon: 'categories/16/applications-system.png',
+						id: 'winxp-mshearts',
+						title: 'Hearts',
+						exePath: 'WINDOWS/system32/mshearts.exe',
+						companionPaths: ['WINDOWS/system32/MFC42u.DLL'],
+						icon: gamesIcon,
 						width: 680,
-						height: 500,
-						cwd: 'C:\\WINNT',
+						height: 520,
+					},
+					args
+				),
+		},
+		{
+			id: 'winxp-pinball',
+			name: '3D Pinball',
+			genericName: 'Pinball',
+			comment: '3D Pinball Space Cadet running on the x86 Win32 HLE runtime',
+			icon: gamesIcon,
+			categories: ['Wine', 'Game', 'ArcadeGame'],
+			keywords: ['windows', 'wine', 'win32', 'pinball', 'space', 'cadet', 'game'],
+			launch: (args) =>
+				openEmulatedWinXpApp(
+					api,
+					{
+						id: 'winxp-pinball',
+						title: '3D Pinball',
+						exePath: 'Program Files/Windows NT/Pinball/PINBALL.EXE',
+						icon: gamesIcon,
+						width: 640,
+						height: 480,
+						cwd: 'C:\\Program Files\\Windows NT\\Pinball',
 					},
 					args
 				),
@@ -2299,6 +2566,18 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 		'win2k-calc',
 		'win2k-taskmgr',
 		'win2k-regedit',
+		'winxp-mspaint',
+		'winxp-wordpad',
+		'winxp-charmap',
+		'winxp-sndvol32',
+		'winxp-winver',
+		'winxp-mplay32',
+		'winxp-osk',
+		'winxp-clipbrd',
+		'winxp-dxdiag',
+		'winxp-spider',
+		'winxp-mshearts',
+		'winxp-pinball',
 	]);
 	if (nativeEnabled) for (const app of apps) if (!menuApps.has(app.id)) app.noDisplay = true;
 	return apps;

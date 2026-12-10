@@ -928,8 +928,8 @@ function registerVscodeWorkbenchPuterHook(): void {
 				void listPuterModels()
 					.then((live) => {
 						if (live.length > currentModels.length) {
-							// Keep curated 2026 models first and cap total entries so the picker stays fast.
-							currentModels = live.slice(0, 40);
+							// Curated and direct first-party models are ordered first; cap total so the picker stays fast.
+							currentModels = live.slice(0, 100);
 							for (const fn of [...listeners]) {
 								try {
 									fn();

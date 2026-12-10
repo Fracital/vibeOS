@@ -16,7 +16,7 @@ const OPENCODE_SW_PATH = '/electron-apps/opencode/app/sw.js';
 const OPENCODE_BOOT_PATH = '/electron-apps/opencode/app/boot.html';
 const OPENCODE_ICON_PATH = '/electron-apps/opencode/icon.png';
 const OPENCODE_DEFAULT_PROVIDER = 'anthropic';
-const OPENCODE_DEFAULT_MODEL = 'claude-haiku-5-5';
+const OPENCODE_DEFAULT_MODEL = 'claude-sonnet-5-5';
 
 interface OpenCodeHostBridge {
 	windowId: string;
@@ -292,10 +292,19 @@ function buildProviderCatalog(): {
 				env: [],
 				source: 'env',
 				models: {
-					'claude-haiku-5-5': makeModel('claude-haiku-5-5', 'Claude Haiku 5.5', 200000, 32768),
-					'claude-sonnet-4-6': makeModel('claude-sonnet-4-6', 'Claude Sonnet 4.6', 200000, 32768),
-					'claude-opus-4-8': makeModel('claude-opus-4-8', 'Claude Opus 4.8', 200000, 32768),
-					'claude-haiku-4-5-20251001': makeModel('claude-haiku-4-5-20251001', 'Claude Haiku 4.5', 200000, 16384),
+					'claude-opus-5-5': makeModel('claude-opus-5-5', 'Claude Opus 5.5', 1000000, 128000),
+					'claude-sonnet-5-5': makeModel('claude-sonnet-5-5', 'Claude Sonnet 5.5', 1000000, 128000),
+					'claude-haiku-5-5': makeModel('claude-haiku-5-5', 'Claude Haiku 5.5', 1000000, 128000),
+					'claude-opus-5': makeModel('claude-opus-5', 'Claude Opus 5', 1000000, 128000),
+					'claude-sonnet-5': makeModel('claude-sonnet-5', 'Claude Sonnet 5', 1000000, 128000),
+					'claude-fable-5-2': makeModel('claude-fable-5-2', 'Claude Fable 5.2', 1000000, 128000),
+					'claude-fable-5-1': makeModel('claude-fable-5-1', 'Claude Fable 5.1', 1000000, 128000),
+					'claude-fable-5': makeModel('claude-fable-5', 'Claude Fable 5', 1000000, 128000),
+					'claude-opus-4-8': makeModel('claude-opus-4-8', 'Claude Opus 4.8', 1000000, 128000),
+					'claude-opus-4-7': makeModel('claude-opus-4-7', 'Claude Opus 4.7', 1000000, 128000),
+					'claude-opus-4-6': makeModel('claude-opus-4-6', 'Claude Opus 4.6', 1000000, 128000),
+					'claude-sonnet-4-6': makeModel('claude-sonnet-4-6', 'Claude Sonnet 4.6', 1000000, 128000),
+					'claude-haiku-4-5-20251001': makeModel('claude-haiku-4-5-20251001', 'Claude Haiku 4.5', 200000, 64000),
 				},
 			},
 			{
@@ -746,7 +755,7 @@ function createOpenCodeServerShim(
 						description: 'Read-only planning and architecture agent',
 						mode: 'primary',
 						builtIn: true,
-						model: { providerID: OPENCODE_DEFAULT_PROVIDER, modelID: 'claude-opus-4-8', model: 'claude-opus-4-8' },
+						model: { providerID: OPENCODE_DEFAULT_PROVIDER, modelID: 'claude-opus-5-5', model: 'claude-opus-5-5' },
 					},
 				],
 			});

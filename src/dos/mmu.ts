@@ -32,6 +32,7 @@ const TLB_FLAG_WRITABLE = 0x02;
 const TLB_FLAG_USER = 0x04;
 const TLB_FLAG_DIRTY = 0x08;
 const TLB_FLAG_GLOBAL = 0x10;
+const TLB_FLAG_DIRECT_RAM = 0x20;
 
 export class X86Mmu {
 	readonly memory: DosMemory;
@@ -45,6 +46,10 @@ export class X86Mmu {
 	cr2 = 0;
 	cr3 = 0;
 	cr4 = 0;
+
+	pagingActive = false;
+	wpActive = false;
+	tlbEpoch = 0;
 
 	constructor(memory: DosMemory) {
 		this.memory = memory;
@@ -72,12 +77,16 @@ export class X86Mmu {
 		this.cr2 = 0;
 		this.cr3 = 0;
 		this.cr4 = 0;
+		this.pagingActive = false;
+		this.wpActive = false;
 		this.flushTlb(true);
 	}
 
 	setCr0(val: number): void {
 		const prev = this.cr0;
 		this.cr0 = val >>> 0;
+		this.pagingActive = (this.cr0 & CR0_PG) !== 0;
+		this.wpActive = (this.cr0 & CR0_WP) !== 0;
 		if (((prev ^ this.cr0) & (CR0_PG | CR0_WP)) !== 0) {
 			this.flushTlb(true);
 		}
@@ -97,6 +106,7 @@ export class X86Mmu {
 	}
 
 	flushTlb(flushGlobal = false): void {
+		this.tlbEpoch = (this.tlbEpoch + 1) | 0;
 		if (flushGlobal || !this.pgeEnabled) {
 			this.tlbTag.fill(TLB_INVALID_TAG);
 			this.tlbFlags.fill(0);
@@ -111,9 +121,39 @@ export class X86Mmu {
 	}
 
 	invlpg(linearAddr: number): void {
+		this.tlbEpoch = (this.tlbEpoch + 1) | 0;
 		const slot = ((linearAddr >>> 12) & TLB_MASK);
 		this.tlbTag[slot] = TLB_INVALID_TAG;
 		this.tlbFlags[slot] = 0;
+	}
+
+	// Fast TLB-only lookup returning direct physical byte offset, or -1 on miss/permission check.
+	translateFast(linearAddr: number, isWrite: boolean, isUser: boolean): number {
+		const lin = linearAddr >>> 0;
+		if (!this.pagingActive) return lin;
+		const vpn = lin >>> 12;
+		const slot = vpn & TLB_MASK;
+		if (this.tlbTag[slot] !== vpn) return -1;
+		const flags = this.tlbFlags[slot];
+		if (isUser && (flags & TLB_FLAG_USER) === 0) return -1;
+		if (isWrite) {
+			if ((flags & TLB_FLAG_DIRTY) === 0) return -1;
+			if ((flags & TLB_FLAG_WRITABLE) === 0 && (isUser || this.wpActive)) return -1;
+		}
+		return (this.tlbPhys[slot] | (lin & 0xFFF)) >>> 0;
+	}
+
+	// Resolve a 4 KiB code page to its direct RAM physical base, or -1 if non-RAM.
+	translateCodePage(linearPage: number, isUser: boolean): number {
+		const page = linearPage & 0xFFFFF000;
+		const phys = this.pagingActive
+			? this.translateLinear(page >>> 0, false, isUser)
+			: (page >>> 0);
+		const p = this.memory.a20Enabled ? phys : ((phys & 0xFFEFFFFF) >>> 0);
+		if (!this.memory.hasLowMmio && (p < 0xA0000 || (p >= 0x100000 && p + 0x1000 <= this.memory.ramSize))) {
+			return p;
+		}
+		return -1;
 	}
 
 	// Translate a 32-bit linear address to a 32-bit physical address.
@@ -225,31 +265,93 @@ export class X86Mmu {
 		global: boolean,
 	): void {
 		const slot = vpn & TLB_MASK;
+		const pp = physPage >>> 0;
+		const directRam =
+			!this.memory.hasLowMmio &&
+			(pp < 0xA0000 || (pp >= 0x100000 && pp + 0x1000 <= this.memory.ramSize));
 		this.tlbTag[slot] = vpn >>> 0;
-		this.tlbPhys[slot] = physPage >>> 0;
+		this.tlbPhys[slot] = pp;
 		this.tlbFlags[slot] =
 			TLB_FLAG_PRESENT |
 			(writable ? TLB_FLAG_WRITABLE : 0) |
 			(user ? TLB_FLAG_USER : 0) |
 			(dirty ? TLB_FLAG_DIRTY : 0) |
-			(global ? TLB_FLAG_GLOBAL : 0);
+			(global ? TLB_FLAG_GLOBAL : 0) |
+			(directRam ? TLB_FLAG_DIRECT_RAM : 0);
 	}
 
 	readLinear8(linearAddr: number, isUser: boolean): number {
-		const phys = this.translateLinear(linearAddr, false, isUser);
-		return this.memory.read8(phys);
+		const lin = linearAddr >>> 0;
+		if (!this.pagingActive) {
+			return this.memory.readPhysFast8(lin);
+		}
+		const vpn = lin >>> 12;
+		const slot = vpn & TLB_MASK;
+		if (this.tlbTag[slot] === vpn) {
+			const flags = this.tlbFlags[slot];
+			if (!isUser || (flags & TLB_FLAG_USER) !== 0) {
+				const phys = (this.tlbPhys[slot] | (lin & 0xFFF)) >>> 0;
+				if ((flags & TLB_FLAG_DIRECT_RAM) !== 0 && this.memory.a20Enabled) {
+					return this.memory.ram[phys];
+				}
+				return this.memory.readPhysFast8(phys);
+			}
+		}
+		const phys = this.walkPageTables(lin, false, isUser);
+		return this.memory.readPhysFast8(phys);
 	}
 
 	writeLinear8(linearAddr: number, val: number, isUser: boolean): void {
-		const phys = this.translateLinear(linearAddr, true, isUser);
-		this.memory.write8(phys, val & 0xFF);
+		const lin = linearAddr >>> 0;
+		if (!this.pagingActive) {
+			this.memory.writePhysFast8(lin, val);
+			return;
+		}
+		const vpn = lin >>> 12;
+		const slot = vpn & TLB_MASK;
+		if (this.tlbTag[slot] === vpn) {
+			const flags = this.tlbFlags[slot];
+			if (
+				(!isUser || (flags & TLB_FLAG_USER) !== 0) &&
+				(flags & TLB_FLAG_DIRTY) !== 0 &&
+				((flags & TLB_FLAG_WRITABLE) !== 0 || (!isUser && !this.wpActive))
+			) {
+				const phys = (this.tlbPhys[slot] | (lin & 0xFFF)) >>> 0;
+				if ((flags & TLB_FLAG_DIRECT_RAM) !== 0 && this.memory.a20Enabled && !this.memory.hasJitPages) {
+					this.memory.ram[phys] = val & 0xFF;
+					return;
+				}
+				this.memory.writePhysFast8(phys, val);
+				return;
+			}
+		}
+		const phys = this.walkPageTables(lin, true, isUser);
+		this.memory.writePhysFast8(phys, val);
 	}
 
 	readLinear16(linearAddr: number, isUser: boolean): number {
 		const lin = linearAddr >>> 0;
-		if ((this.cr0 & CR0_PG) === 0 || (lin & 0xFFF) <= 0xFFE) {
-			const phys = this.translateLinear(lin, false, isUser);
-			return this.memory.read16(phys);
+		if (!this.pagingActive) {
+			return this.memory.readPhysFast16(lin);
+		}
+		const pageOff = lin & 0xFFF;
+		if (pageOff <= 0xFFE) {
+			const vpn = lin >>> 12;
+			const slot = vpn & TLB_MASK;
+			if (this.tlbTag[slot] === vpn) {
+				const flags = this.tlbFlags[slot];
+				if (!isUser || (flags & TLB_FLAG_USER) !== 0) {
+					const phys = (this.tlbPhys[slot] | pageOff) >>> 0;
+					if ((flags & TLB_FLAG_DIRECT_RAM) !== 0 && this.memory.a20Enabled) {
+						return (phys & 1) === 0
+							? this.memory.ram16[phys >>> 1]
+							: this.memory.ramView.getUint16(phys, true);
+					}
+					return this.memory.readPhysFast16(phys);
+				}
+			}
+			const phys = this.walkPageTables(lin, false, isUser);
+			return this.memory.readPhysFast16(phys);
 		}
 		const b0 = this.readLinear8(lin, isUser);
 		const b1 = this.readLinear8((lin + 1) >>> 0, isUser);
@@ -258,23 +360,65 @@ export class X86Mmu {
 
 	writeLinear16(linearAddr: number, val: number, isUser: boolean): void {
 		const lin = linearAddr >>> 0;
-		if ((this.cr0 & CR0_PG) === 0 || (lin & 0xFFF) <= 0xFFE) {
-			const phys = this.translateLinear(lin, true, isUser);
-			this.memory.write16(phys, val & 0xFFFF);
+		if (!this.pagingActive) {
+			this.memory.writePhysFast16(lin, val);
+			return;
+		}
+		const pageOff = lin & 0xFFF;
+		if (pageOff <= 0xFFE) {
+			const vpn = lin >>> 12;
+			const slot = vpn & TLB_MASK;
+			if (this.tlbTag[slot] === vpn) {
+				const flags = this.tlbFlags[slot];
+				if (
+					(!isUser || (flags & TLB_FLAG_USER) !== 0) &&
+					(flags & TLB_FLAG_DIRTY) !== 0 &&
+					((flags & TLB_FLAG_WRITABLE) !== 0 || (!isUser && !this.wpActive))
+				) {
+					const phys = (this.tlbPhys[slot] | pageOff) >>> 0;
+					if ((flags & TLB_FLAG_DIRECT_RAM) !== 0 && this.memory.a20Enabled && !this.memory.hasJitPages) {
+						if ((phys & 1) === 0) this.memory.ram16[phys >>> 1] = val & 0xFFFF;
+						else this.memory.ramView.setUint16(phys, val & 0xFFFF, true);
+						return;
+					}
+					this.memory.writePhysFast16(phys, val);
+					return;
+				}
+			}
+			const phys = this.walkPageTables(lin, true, isUser);
+			this.memory.writePhysFast16(phys, val);
 			return;
 		}
 		// Validate both pages before writing so a fault on the second byte does not corrupt the first.
 		const p0 = this.translateLinear(lin, true, isUser);
 		const p1 = this.translateLinear((lin + 1) >>> 0, true, isUser);
-		this.memory.write8(p0, val & 0xFF);
-		this.memory.write8(p1, (val >> 8) & 0xFF);
+		this.memory.writePhysFast8(p0, val & 0xFF);
+		this.memory.writePhysFast8(p1, (val >> 8) & 0xFF);
 	}
 
 	readLinear32(linearAddr: number, isUser: boolean): number {
 		const lin = linearAddr >>> 0;
-		if ((this.cr0 & CR0_PG) === 0 || (lin & 0xFFF) <= 0xFFC) {
-			const phys = this.translateLinear(lin, false, isUser);
-			return this.memory.read32(phys);
+		if (!this.pagingActive) {
+			return this.memory.readPhysFast32(lin);
+		}
+		const pageOff = lin & 0xFFF;
+		if (pageOff <= 0xFFC) {
+			const vpn = lin >>> 12;
+			const slot = vpn & TLB_MASK;
+			if (this.tlbTag[slot] === vpn) {
+				const flags = this.tlbFlags[slot];
+				if (!isUser || (flags & TLB_FLAG_USER) !== 0) {
+					const phys = (this.tlbPhys[slot] | pageOff) >>> 0;
+					if ((flags & TLB_FLAG_DIRECT_RAM) !== 0 && this.memory.a20Enabled) {
+						return (phys & 3) === 0
+							? this.memory.ram32[phys >>> 2]
+							: this.memory.ramView.getUint32(phys, true);
+					}
+					return this.memory.readPhysFast32(phys);
+				}
+			}
+			const phys = this.walkPageTables(lin, false, isUser);
+			return this.memory.readPhysFast32(phys);
 		}
 		const b0 = this.readLinear8(lin, isUser);
 		const b1 = this.readLinear8((lin + 1) >>> 0, isUser);
@@ -285,18 +429,42 @@ export class X86Mmu {
 
 	writeLinear32(linearAddr: number, val: number, isUser: boolean): void {
 		const lin = linearAddr >>> 0;
-		if ((this.cr0 & CR0_PG) === 0 || (lin & 0xFFF) <= 0xFFC) {
-			const phys = this.translateLinear(lin, true, isUser);
-			this.memory.write32(phys, val >>> 0);
+		if (!this.pagingActive) {
+			this.memory.writePhysFast32(lin, val);
+			return;
+		}
+		const pageOff = lin & 0xFFF;
+		if (pageOff <= 0xFFC) {
+			const vpn = lin >>> 12;
+			const slot = vpn & TLB_MASK;
+			if (this.tlbTag[slot] === vpn) {
+				const flags = this.tlbFlags[slot];
+				if (
+					(!isUser || (flags & TLB_FLAG_USER) !== 0) &&
+					(flags & TLB_FLAG_DIRTY) !== 0 &&
+					((flags & TLB_FLAG_WRITABLE) !== 0 || (!isUser && !this.wpActive))
+				) {
+					const phys = (this.tlbPhys[slot] | pageOff) >>> 0;
+					if ((flags & TLB_FLAG_DIRECT_RAM) !== 0 && this.memory.a20Enabled && !this.memory.hasJitPages) {
+						if ((phys & 3) === 0) this.memory.ram32[phys >>> 2] = val >>> 0;
+						else this.memory.ramView.setUint32(phys, val >>> 0, true);
+						return;
+					}
+					this.memory.writePhysFast32(phys, val);
+					return;
+				}
+			}
+			const phys = this.walkPageTables(lin, true, isUser);
+			this.memory.writePhysFast32(phys, val);
 			return;
 		}
 		const p0 = this.translateLinear(lin, true, isUser);
 		const p1 = this.translateLinear((lin + 1) >>> 0, true, isUser);
 		const p2 = this.translateLinear((lin + 2) >>> 0, true, isUser);
 		const p3 = this.translateLinear((lin + 3) >>> 0, true, isUser);
-		this.memory.write8(p0, val & 0xFF);
-		this.memory.write8(p1, (val >>> 8) & 0xFF);
-		this.memory.write8(p2, (val >>> 16) & 0xFF);
-		this.memory.write8(p3, (val >>> 24) & 0xFF);
+		this.memory.writePhysFast8(p0, val & 0xFF);
+		this.memory.writePhysFast8(p1, (val >>> 8) & 0xFF);
+		this.memory.writePhysFast8(p2, (val >>> 16) & 0xFF);
+		this.memory.writePhysFast8(p3, (val >>> 24) & 0xFF);
 	}
 }

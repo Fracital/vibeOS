@@ -247,6 +247,7 @@ export class InPortMouse implements IoPortHandler {
 	private accumDx = 0;
 	private accumDy = 0;
 	private buttons = 0;
+	private lastLatchedButtons = 0;
 	private latchedStatus = 0;
 	private latchedDx = 0;
 	private latchedDy = 0;
@@ -268,27 +269,40 @@ export class InPortMouse implements IoPortHandler {
 		this.accumDx = 0;
 		this.accumDy = 0;
 		this.buttons = 0;
+		this.lastLatchedButtons = 0;
 		this.latchedStatus = 0;
 		this.latchedDx = 0;
 		this.latchedDy = 0;
 	}
 
+	private buildStatusByte(moved: boolean, buttons: number, prevButtons: number): number {
+		const leftNow = (buttons & 0x01) !== 0;
+		const rightNow = (buttons & 0x02) !== 0;
+		const midNow = (buttons & 0x04) !== 0;
+		const leftPrev = (prevButtons & 0x01) !== 0;
+		const rightPrev = (prevButtons & 0x02) !== 0;
+		const midPrev = (prevButtons & 0x04) !== 0;
+		return (
+			(moved ? 0x40 : 0) |
+			(leftNow !== leftPrev ? 0x20 : 0) |
+			(midNow !== midPrev ? 0x10 : 0) |
+			(rightNow !== rightPrev ? 0x08 : 0) |
+			(leftNow ? 0x04 : 0) |
+			(midNow ? 0x02 : 0) |
+			(rightNow ? 0x01 : 0)
+		);
+	}
+
 	onPointerMove(dx: number, dy: number, buttons: number): void {
 		const btn = buttons & 0x07;
-		const changed = btn !== this.buttons;
 		this.accumDx = clampInt8(this.accumDx + Math.trunc(dx));
 		this.accumDy = clampInt8(this.accumDy + Math.trunc(dy));
 		this.buttons = btn;
 
 		if ((this.modeReg & 0x20) === 0) {
-			// Not held: update live latched state
+			// Not held: update live latched state with per-button transition bits
 			const moved = this.accumDx !== 0 || this.accumDy !== 0;
-			this.latchedStatus =
-				(moved ? 0x40 : 0) |
-				(changed ? 0x20 : 0) |
-				((btn & 0x01) ? 0x04 : 0) | // left
-				((btn & 0x04) ? 0x02 : 0) | // middle
-				((btn & 0x02) ? 0x01 : 0);  // right
+			this.latchedStatus = this.buildStatusByte(moved, btn, this.lastLatchedButtons);
 			this.latchedDx = this.accumDx & 0xFF;
 			this.latchedDy = this.accumDy & 0xFF;
 		}
@@ -346,13 +360,10 @@ export class InPortMouse implements IoPortHandler {
 			const prevHold = (this.modeReg & 0x20) !== 0;
 			const nextHold = (v & 0x20) !== 0;
 			if (!prevHold && nextHold) {
-				// Latch current counters on hold 0->1
+				// Latch current counters and per-button transition bits on hold 0->1
 				const moved = this.accumDx !== 0 || this.accumDy !== 0;
-				this.latchedStatus =
-					(moved ? 0x40 : 0) |
-					((this.buttons & 0x01) ? 0x04 : 0) |
-					((this.buttons & 0x04) ? 0x02 : 0) |
-					((this.buttons & 0x02) ? 0x01 : 0);
+				this.latchedStatus = this.buildStatusByte(moved, this.buttons, this.lastLatchedButtons);
+				this.lastLatchedButtons = this.buttons;
 				this.latchedDx = this.accumDx & 0xFF;
 				this.latchedDy = this.accumDy & 0xFF;
 				this.accumDx = 0;

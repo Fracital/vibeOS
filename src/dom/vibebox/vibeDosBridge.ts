@@ -15,8 +15,13 @@ import {
 	CTRL_CPU_USER_MICROS,
 	CTRL_INSN_HI,
 	CTRL_INSN_LO,
+	DISK_SYNC_CTRL_BYTES,
+	DISK_SYNC_CTRL_INTS,
+	DISK_SYNC_CTRL_STATE,
 	KEY_RING_HARDWARE_FLAG,
+	buildRemoteChunkUrl,
 	type VibeDosCpuRegs,
+	type VibeDosRemoteDiskConfig,
 	type VibeDosWorkerHostMessage,
 	type VibeDosWorkerOutMessage,
 } from '../../dos/vibeDosWorkerEntry';
@@ -271,6 +276,166 @@ async function fetchBytesWithProgress(
 	return out;
 }
 
+const DEFAULT_REMOTE_CHUNK_SIZE = 262_144;
+const REMOTE_MAIN_CACHE_MAX_CHUNKS = 128;
+
+function needsStompRelay(url: string): boolean {
+	try {
+		const parsed = new URL(url, location.href);
+		if (parsed.origin === location.origin) return false;
+		// Route cross-origin disk images (including copy.sh and github.io) through Wisp/stompFetch
+		// so they work reliably under COEP and behind network filters.
+		return true;
+	} catch {
+		return true;
+	}
+}
+
+function inferPartfileFormat(slot: VmStorageSlot): 'range' | 'start' {
+	if (slot.partfileFormat) return slot.partfileFormat;
+	if (slot.url && /pixelsuft\.github\.io\/SandboXP\//i.test(slot.url)) {
+		return 'start';
+	}
+	return 'range';
+}
+
+function isStreamedRemoteSlot(slot: VmStorageSlot | undefined): boolean {
+	return Boolean(slot && slot.source === 'remote' && slot.url && (slot.useParts || slot.async));
+}
+
+class RemoteDiskChunkStream {
+	readonly url: string;
+	readonly label: string;
+	readonly chunkSize: number;
+	readonly useParts: boolean;
+	readonly partfileFormat: 'range' | 'start';
+	readonly useRelay: boolean;
+	totalSize: number;
+
+	private readonly cache = new Map<number, Uint8Array>();
+	private readonly inFlight = new Map<number, Promise<Uint8Array>>();
+
+	constructor(slot: VmStorageSlot) {
+		if (!slot.url) {
+			throw new Error(`Remote disk slot "${slot.label}" is missing a URL.`);
+		}
+		if (slot.url.toLowerCase().endsWith('.zst')) {
+			throw new Error(
+				`vibeDOS does not yet support zstd-compressed disk images ("${slot.label}"). Use an uncompressed .img or chunked .img directory.`
+			);
+		}
+		this.url = slot.url;
+		this.label = slot.label || slot.url;
+		this.chunkSize =
+			slot.fixedChunkSize && slot.fixedChunkSize >= 512
+				? slot.fixedChunkSize
+				: DEFAULT_REMOTE_CHUNK_SIZE;
+		this.useParts = Boolean(slot.useParts);
+		this.partfileFormat = inferPartfileFormat(slot);
+		this.useRelay = needsStompRelay(this.url);
+		this.totalSize = slot.size && slot.size > 0 ? slot.size : 0;
+	}
+
+	get totalChunks(): number {
+		return this.totalSize > 0 ? Math.max(1, Math.ceil(this.totalSize / this.chunkSize)) : 1;
+	}
+
+	getCached(chunkIndex: number): Uint8Array | undefined {
+		const hit = this.cache.get(chunkIndex);
+		if (hit) {
+			this.cache.delete(chunkIndex);
+			this.cache.set(chunkIndex, hit);
+		}
+		return hit;
+	}
+
+	private putCache(chunkIndex: number, data: Uint8Array): void {
+		if (this.cache.has(chunkIndex)) {
+			this.cache.delete(chunkIndex);
+		}
+		this.cache.set(chunkIndex, data);
+		while (this.cache.size > REMOTE_MAIN_CACHE_MAX_CHUNKS) {
+			const oldest = this.cache.keys().next().value;
+			if (oldest === undefined || oldest === 0) break;
+			this.cache.delete(oldest);
+		}
+	}
+
+	async fetchChunk(chunkIndex: number, signal?: AbortSignal): Promise<Uint8Array> {
+		const cached = this.getCached(chunkIndex);
+		if (cached) return cached;
+
+		const existing = this.inFlight.get(chunkIndex);
+		if (existing) return existing;
+
+		const task = this.fetchChunkInternal(chunkIndex, signal).finally(() => {
+			this.inFlight.delete(chunkIndex);
+		});
+		this.inFlight.set(chunkIndex, task);
+		return task;
+	}
+
+	private async fetchChunkInternal(chunkIndex: number, signal?: AbortSignal): Promise<Uint8Array> {
+		const headers: Record<string, string> = {};
+		let requestUrl = this.url;
+		const start = chunkIndex * this.chunkSize;
+
+		if (this.useParts) {
+			requestUrl = buildRemoteChunkUrl(this.url, chunkIndex, this.chunkSize, this.partfileFormat);
+			if (this.useRelay) {
+				headers['Accept-Encoding'] = 'identity';
+			}
+		} else {
+			if (this.useRelay) {
+				headers['Accept-Encoding'] = 'identity';
+			}
+			const end =
+				this.totalSize > 0
+					? Math.min(this.totalSize - 1, start + this.chunkSize - 1)
+					: start + this.chunkSize - 1;
+			headers.Range = `bytes=${start}-${end}`;
+		}
+
+		const response = this.useRelay
+			? await stompFetch(requestUrl, { headers, signal })
+			: await fetch(requestUrl, { headers, signal });
+
+		if (!response.ok) {
+			throw new Error(
+				`Failed to stream chunk ${chunkIndex} of ${this.label}: HTTP ${response.status} ${response.statusText}`.trim()
+			);
+		}
+
+		if (this.totalSize <= 0) {
+			const contentRange = response.headers.get('content-range');
+			const rangeMatch = contentRange?.match(/\/(\d+)$/);
+			if (rangeMatch) {
+				this.totalSize = Number(rangeMatch[1]) || 0;
+			} else {
+				const cl = Number(response.headers.get('content-length')) || 0;
+				if (cl > 0) this.totalSize = cl;
+			}
+		}
+
+		let raw = new Uint8Array(await response.arrayBuffer());
+		if (this.totalSize <= 0) {
+			this.totalSize = raw.byteLength;
+		}
+		// SandboXP and sparse partfile hosts strip trailing zeros from chunks;
+		// pad short chunks back to Math.min(chunkSize, totalSize - start).
+		if (this.useParts && this.totalSize > start) {
+			const expectedLen = Math.min(this.chunkSize, this.totalSize - start);
+			if (raw.byteLength < expectedLen) {
+				const padded = new Uint8Array(expectedLen);
+				padded.set(raw, 0);
+				raw = padded;
+			}
+		}
+		this.putCache(chunkIndex, raw);
+		return raw;
+	}
+}
+
 async function loadDiskSlotBytes(
 	slot: VmStorageSlot | undefined,
 	signal: AbortSignal,
@@ -294,12 +459,18 @@ async function loadDiskSlotBytes(
 	}
 
 	if (slot.source === 'remote' && slot.url) {
-		if (slot.useParts) {
+		if (slot.url.toLowerCase().endsWith('.zst')) {
 			throw new Error(
-				`vibeDOS requires a single disk image (.img). "${slot.label}" is a chunked v86 disk directory.`
+				`vibeDOS does not yet support zstd-compressed disk images ("${slot.label}").`
 			);
 		}
-		return await fetchBytesWithProgress(slot.url, slot.label || slot.url, true, signal, onProgress);
+		return await fetchBytesWithProgress(
+			slot.url,
+			slot.label || slot.url,
+			needsStompRelay(slot.url),
+			signal,
+			onProgress
+		);
 	}
 
 	return null;
@@ -331,6 +502,12 @@ export class VibeDosSession implements VmSession {
 
 	private fdaBytes: Uint8Array | null = null;
 	private hdaBytes: Uint8Array | null = null;
+	private hdaStream: RemoteDiskChunkStream | null = null;
+	private hdaInitialChunks: Array<{ index: number; data: Uint8Array }> = [];
+	private diskSyncCtrlBuffer: SharedArrayBuffer | null = null;
+	private diskSyncDataBuffer: SharedArrayBuffer | null = null;
+	private diskSyncCtrl: Int32Array | null = null;
+	private diskSyncData: Uint8Array | null = null;
 	private bootDrive = 0x00;
 
 	private rafId = 0;
@@ -468,18 +645,47 @@ export class VibeDosSession implements VmSession {
 		this.callbacks.onProgress?.(`Loading ${this.config.name} (vibeDOS)...`, 0.05);
 
 		try {
-			const [fdaBytes, hdaBytes] = await Promise.all([
-				loadDiskSlotBytes(this.config.storage.fda, abort.signal, (label, frac) => {
+			const hdaIsStreamed = isStreamedRemoteSlot(this.config.storage.hda);
+			let hdaStream: RemoteDiskChunkStream | null = null;
+			let hdaInitialChunks: Array<{ index: number; data: Uint8Array }> = [];
+
+			const fdaPromise = loadDiskSlotBytes(this.config.storage.fda, abort.signal, (label, frac) => {
+				if (sequence === this.generation && !this.destroyed) {
+					this.callbacks.onProgress?.(label, frac * 0.85);
+				}
+			});
+
+			let hdaBytes: Uint8Array | null = null;
+			if (hdaIsStreamed && this.config.storage.hda) {
+				hdaStream = new RemoteDiskChunkStream(this.config.storage.hda);
+				this.callbacks.onProgress?.(`Streaming ${hdaStream.label} (boot sector)...`, 0.2);
+				const chunk0 = await hdaStream.fetchChunk(0, abort.signal);
+				hdaInitialChunks.push({ index: 0, data: chunk0 });
+				if (sequence === this.generation && !this.destroyed) {
+					this.callbacks.onProgress?.(`Warming ${hdaStream.label} cache...`, 0.55);
+				}
+				// Warm chunks 1 and 2 in parallel so early BIOS and OS boot reads hit cache immediately.
+				const warmIndices = [1, 2].filter((idx) => idx < hdaStream!.totalChunks);
+				const warmResults = await Promise.allSettled(
+					warmIndices.map((idx) => hdaStream!.fetchChunk(idx, abort.signal).then((data) => ({ index: idx, data })))
+				);
+				for (const res of warmResults) {
+					if (res.status === 'fulfilled') {
+						hdaInitialChunks.push(res.value);
+					}
+				}
+				if (sequence === this.generation && !this.destroyed) {
+					this.callbacks.onProgress?.(`Ready to stream ${hdaStream.label}`, 0.85);
+				}
+			} else {
+				hdaBytes = await loadDiskSlotBytes(this.config.storage.hda, abort.signal, (label, frac) => {
 					if (sequence === this.generation && !this.destroyed) {
 						this.callbacks.onProgress?.(label, frac * 0.85);
 					}
-				}),
-				loadDiskSlotBytes(this.config.storage.hda, abort.signal, (label, frac) => {
-					if (sequence === this.generation && !this.destroyed) {
-						this.callbacks.onProgress?.(label, frac * 0.85);
-					}
-				}),
-			]);
+				});
+			}
+
+			const fdaBytes = await fdaPromise;
 
 			if (this.destroyed || sequence !== this.generation || abort.signal.aborted) {
 				return;
@@ -487,25 +693,33 @@ export class VibeDosSession implements VmSession {
 
 			this.fdaBytes = fdaBytes;
 			this.hdaBytes = hdaBytes;
-			this.totalDiskBytes = (fdaBytes?.byteLength ?? 0) + (hdaBytes?.byteLength ?? 0);
+			this.hdaStream = hdaStream;
+			this.hdaInitialChunks = hdaInitialChunks;
+			this.totalDiskBytes =
+				(fdaBytes?.byteLength ?? 0) +
+				(hdaBytes?.byteLength ?? 0) +
+				(hdaStream?.totalSize ?? 0);
 
+			const hasHda = Boolean(hdaBytes || hdaStream);
 			let bootDrive: number | null = null;
 			for (const slotKind of this.config.bootOrder) {
 				if (slotKind === 'fda' && fdaBytes) {
 					bootDrive = 0x00;
 					break;
 				}
-				if (slotKind === 'hda' && hdaBytes) {
+				if (slotKind === 'hda' && hasHda) {
 					bootDrive = 0x80;
 					break;
 				}
 			}
 			if (bootDrive === null) {
 				if (fdaBytes) bootDrive = 0x00;
-				else if (hdaBytes) bootDrive = 0x80;
+				else if (hasHda) bootDrive = 0x80;
 			}
 			if (bootDrive === null) {
-				throw new Error('vibeDOS requires a bootable floppy (fda) or hard disk (hda) image.');
+				throw new Error(
+					'vibeDOS requires a bootable floppy (fda) or hard disk (hda) image. Attach an image or remote URL in Settings -> Storage.'
+				);
 			}
 			this.bootDrive = bootDrive;
 
@@ -555,6 +769,15 @@ export class VibeDosSession implements VmSession {
 		}
 		this.pendingRegsRequests.clear();
 
+		if (this.diskSyncCtrl) {
+			Atomics.store(this.diskSyncCtrl, DISK_SYNC_CTRL_STATE, -1);
+			Atomics.notify(this.diskSyncCtrl, DISK_SYNC_CTRL_STATE, 1);
+		}
+		this.diskSyncCtrl = null;
+		this.diskSyncData = null;
+		this.diskSyncCtrlBuffer = null;
+		this.diskSyncDataBuffer = null;
+
 		if (this.worker) {
 			try {
 				this.worker.postMessage({ type: 'stop' } satisfies VibeDosWorkerHostMessage);
@@ -574,7 +797,10 @@ export class VibeDosSession implements VmSession {
 		this.terminateWorker();
 		this.machine = null;
 
-		const bootBytes = this.bootDrive === 0x00 ? this.fdaBytes : this.hdaBytes;
+		const bootBytes =
+			this.bootDrive === 0x00
+				? this.fdaBytes
+				: this.hdaBytes ?? this.hdaInitialChunks[0]?.data ?? null;
 		if (!bootBytes) {
 			throw new Error('Selected boot disk is missing.');
 		}
@@ -584,30 +810,61 @@ export class VibeDosSession implements VmSession {
 
 		if (typeof Worker !== 'undefined') {
 			try {
-				this.bootWorker(bootBytes, sequence);
+				this.bootWorker(this.hdaStream && this.bootDrive === 0x80 ? null : bootBytes, sequence);
 				return;
-			} catch {
-				// Fall back cleanly to in-process VibeDosMachine if Worker creation fails.
+			} catch (err) {
 				this.terminateWorker();
+				if (this.hdaStream) {
+					throw err;
+				}
 			}
+		}
+
+		if (this.hdaStream) {
+			throw new Error('Streamed remote disk images in vibeDOS require Web Worker support.');
 		}
 
 		this.bootMachineInProcess();
 	}
 
-	private bootWorker(bootBytes: Uint8Array, sequence: number): void {
+	private bootWorker(bootBytes: Uint8Array | null, sequence: number): void {
 		// Keep new URL(...) inline inside new Worker(...) so Vite bundles vibeDosWorkerEntry.ts as JS.
 		const worker = new Worker(new URL('../../dos/vibeDosWorkerEntry.ts', import.meta.url), {
 			type: 'module',
 		});
 
 		const useShared = typeof SharedArrayBuffer !== 'undefined';
-		const memoryMb = Math.max(16, Math.min(256, this.config.memoryMb || (this.hdaBytes ? 64 : 16)));
+		const memoryMb = Math.max(
+			16,
+			Math.min(256, this.config.memoryMb || (this.hdaBytes || this.hdaStream ? 64 : 16))
+		);
 		const buffers = useShared ? createVibeDosBuffers(true, memoryMb) : null;
 		const sharedBridge =
 			buffers && buffers.isShared
 				? new SharedControlBridge(buffers.controlBuffer, buffers.videoBuffer)
 				: null;
+
+		let hdaRemote: VibeDosRemoteDiskConfig | null = null;
+		if (this.hdaStream) {
+			if (useShared) {
+				this.diskSyncCtrlBuffer = new SharedArrayBuffer(DISK_SYNC_CTRL_INTS * 4);
+				this.diskSyncDataBuffer = new SharedArrayBuffer(
+					Math.max(this.hdaStream.chunkSize, 1024 * 1024)
+				);
+				this.diskSyncCtrl = new Int32Array(this.diskSyncCtrlBuffer);
+				this.diskSyncData = new Uint8Array(this.diskSyncDataBuffer);
+			}
+			hdaRemote = {
+				url: this.hdaStream.url,
+				totalSize: this.hdaStream.totalSize,
+				chunkSize: this.hdaStream.chunkSize,
+				useParts: this.hdaStream.useParts,
+				partfileFormat: this.hdaStream.partfileFormat,
+				initialChunks: this.hdaInitialChunks,
+				syncCtrlBuffer: this.diskSyncCtrlBuffer ?? undefined,
+				syncDataBuffer: this.diskSyncDataBuffer ?? undefined,
+			};
+		}
 
 		this.worker = worker;
 		this.sharedBridge = sharedBridge;
@@ -620,20 +877,20 @@ export class VibeDosSession implements VmSession {
 			this.diskReads++;
 			this.callbacks.onDiskActivity?.('fd', 'read');
 		}
-		if (this.hdaBytes) {
+		if (this.hdaBytes || this.hdaStream) {
 			this.diskReads++;
 			this.callbacks.onDiskActivity?.('hd', 'read');
 		}
 
 		worker.onmessage = (event: MessageEvent<VibeDosWorkerOutMessage>): void => {
 			if (this.destroyed || sequence !== this.generation || this.worker !== worker) return;
-			this.handleWorkerMessage(event.data);
+			this.handleWorkerMessage(event.data, sequence);
 		};
 
 		worker.onerror = (event: ErrorEvent): void => {
 			if (this.destroyed || sequence !== this.generation || this.worker !== worker) return;
 			event.preventDefault();
-			if (!this.workerBooted) {
+			if (!this.workerBooted && !this.hdaStream) {
 				// Worker failed to initialize; fall back to in-process execution transparently.
 				this.terminateWorker();
 				try {
@@ -653,6 +910,7 @@ export class VibeDosSession implements VmSession {
 			bootDrive: this.bootDrive,
 			fdaBytes: this.fdaBytes,
 			hdaBytes: this.hdaBytes,
+			hdaRemote,
 			memoryBuffer: buffers?.isShared ? buffers.ramBuffer : undefined,
 			controlBuffer: buffers?.isShared ? buffers.controlBuffer : undefined,
 			fbBuffer: buffers?.isShared ? buffers.videoBuffer : undefined,
@@ -660,7 +918,59 @@ export class VibeDosSession implements VmSession {
 		worker.postMessage(bootMsg);
 	}
 
-	private handleWorkerMessage(msg: VibeDosWorkerOutMessage): void {
+	private async handleWorkerDiskReadChunk(
+		chunkIndex: number,
+		prefetch: number[],
+		sequence: number
+	): Promise<void> {
+		const stream = this.hdaStream;
+		const ctrl = this.diskSyncCtrl;
+		const dataView = this.diskSyncData;
+		if (!stream || !ctrl || !dataView) return;
+
+		try {
+			const signal = this.loadAbort?.signal;
+			const bytes = await stream.fetchChunk(chunkIndex, signal);
+			if (this.destroyed || sequence !== this.generation || this.diskSyncCtrl !== ctrl) {
+				return;
+			}
+			const copyLen = Math.min(bytes.byteLength, dataView.byteLength);
+			dataView.set(bytes.subarray(0, copyLen), 0);
+			Atomics.store(ctrl, DISK_SYNC_CTRL_BYTES, copyLen);
+			Atomics.store(ctrl, DISK_SYNC_CTRL_STATE, 1);
+			Atomics.notify(ctrl, DISK_SYNC_CTRL_STATE, 1);
+
+			this.diskReads++;
+			this.callbacks.onDiskActivity?.('hd', 'read');
+
+			// Kick off background prefetches and push resolved chunks to the worker cache.
+			for (const nextIdx of prefetch) {
+				if (nextIdx < 0 || nextIdx >= stream.totalChunks) continue;
+				void stream
+					.fetchChunk(nextIdx, signal)
+					.then((prefetched) => {
+						if (this.destroyed || sequence !== this.generation || !this.worker) return;
+						const copy = new Uint8Array(prefetched.byteLength);
+						copy.set(prefetched);
+						this.worker.postMessage(
+							{ type: 'disk-chunk-prefetch', chunkIndex: nextIdx, data: copy } satisfies VibeDosWorkerHostMessage,
+							[copy.buffer]
+						);
+					})
+					.catch(() => {
+						// Ignore speculative prefetch failures.
+					});
+			}
+		} catch {
+			if (this.diskSyncCtrl === ctrl) {
+				Atomics.store(ctrl, DISK_SYNC_CTRL_BYTES, 0);
+				Atomics.store(ctrl, DISK_SYNC_CTRL_STATE, -1);
+				Atomics.notify(ctrl, DISK_SYNC_CTRL_STATE, 1);
+			}
+		}
+	}
+
+	private handleWorkerMessage(msg: VibeDosWorkerOutMessage, sequence: number): void {
 		if (!msg || typeof msg !== 'object') return;
 
 		switch (msg.type) {
@@ -673,6 +983,11 @@ export class VibeDosSession implements VmSession {
 						this.lastFrameSeq = meta.seq;
 					}
 				}
+				return;
+			}
+
+			case 'disk-read-chunk': {
+				void this.handleWorkerDiskReadChunk(msg.chunkIndex, msg.prefetch ?? [], sequence);
 				return;
 			}
 
@@ -801,20 +1116,33 @@ export class VibeDosSession implements VmSession {
 	}
 
 	sendMouse(x: number, y: number, buttons: number): void {
-		this.pushMouse(x, y, buttons);
+		this.pushMouse(x, y, buttons, true);
 	}
 
-	private pushMouse(x: number, y: number, buttons: number): void {
+	private pushMouse(x: number, y: number, buttons: number, isButtonEdge = false): void {
+		const mask = buttons & 0x07;
 		if (this.worker) {
-			if (this.sharedBridge?.isShared) {
-				this.sharedBridge.setMouse(x, y, buttons);
+			if (this.sharedBridge?.isShared && !isButtonEdge) {
+				this.sharedBridge.setMouse(x, y, mask);
 				this.postToWorker({ type: 'wake' });
 				return;
 			}
-			this.postToWorker({ type: 'mouse', x, y, buttons });
+			// Send button transitions over postMessage so rapid press/release clicks at dx=0, dy=0
+			// are delivered in order and wake the worker immediately without being coalesced.
+			if (this.sharedBridge?.isShared) {
+				this.sharedBridge.setMouse(x, y, mask);
+			}
+			this.postToWorker({ type: 'mouse', x, y, buttons: mask });
 			return;
 		}
-		this.machine?.setMouseState(x, y, buttons);
+		if (this.machine) {
+			this.machine.setMouseState(x, y, mask);
+			if (isButtonEdge && this.running && !this.paused) {
+				const res = this.machine.stepFrame(4_000);
+				this.instructionCount += res.executed;
+				if (this.visible) this.blitVideoFrame();
+			}
+		}
 	}
 
 	private syncSharedTelemetry(): void {
@@ -993,7 +1321,10 @@ export class VibeDosSession implements VmSession {
 			releaseAllModifiers();
 		};
 
-		const forwardMouse = (event: PointerEvent): void => {
+		const pointerButtonBit = (button: number): number =>
+			button === 0 ? 1 : button === 2 ? 2 : button === 1 ? 4 : 0;
+
+		const forwardMouse = (event: PointerEvent, edge: 'move' | 'down' | 'up' = 'move'): void => {
 			if (!this.running || this.paused || this.destroyed || !this.hasBackend() || !this.mouseEnabled) return;
 			const rect = canvas.getBoundingClientRect();
 			if (rect.width <= 0 || rect.height <= 0) return;
@@ -1001,13 +1332,26 @@ export class VibeDosSession implements VmSession {
 			const ny = Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height));
 			const gx = Math.round(nx * Math.max(1, this.nativeWidth - 1));
 			const gy = Math.round(ny * Math.max(1, this.nativeHeight - 1));
-			const buttons = event.buttons & 0x07;
-			this.pushMouse(gx, gy, buttons);
+			let buttons = event.buttons & 0x07;
+			if (edge === 'down') {
+				buttons |= pointerButtonBit(event.button);
+			} else if (edge === 'up') {
+				buttons &= ~pointerButtonBit(event.button);
+			}
+			this.pushMouse(gx, gy, buttons, edge !== 'move');
+		};
+
+		const onPointerMove = (event: PointerEvent): void => {
+			forwardMouse(event, 'move');
 		};
 
 		const onPointerDown = (event: PointerEvent): void => {
 			canvas.focus({ preventScroll: true });
-			forwardMouse(event);
+			forwardMouse(event, 'down');
+		};
+
+		const onPointerUp = (event: PointerEvent): void => {
+			forwardMouse(event, 'up');
 		};
 
 		const onContextMenu = (event: MouseEvent): void => {
@@ -1017,17 +1361,17 @@ export class VibeDosSession implements VmSession {
 		this.onKeyDownBound = onKeyDown;
 		this.onKeyUpBound = onKeyUp;
 		this.onBlurBound = onBlur;
-		this.onPointerMoveBound = forwardMouse;
+		this.onPointerMoveBound = onPointerMove;
 		this.onPointerDownBound = onPointerDown;
-		this.onPointerUpBound = forwardMouse;
+		this.onPointerUpBound = onPointerUp;
 		this.onContextMenuBound = onContextMenu;
 
 		window.addEventListener('keydown', onKeyDown);
 		window.addEventListener('keyup', onKeyUp);
 		window.addEventListener('blur', onBlur);
-		canvas.addEventListener('pointermove', forwardMouse);
+		canvas.addEventListener('pointermove', onPointerMove);
 		canvas.addEventListener('pointerdown', onPointerDown);
-		canvas.addEventListener('pointerup', forwardMouse);
+		canvas.addEventListener('pointerup', onPointerUp);
 		canvas.addEventListener('contextmenu', onContextMenu);
 	}
 

@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
 import {
+	REMMINA_ICON_DATA_URI,
+	REMMINA_PROTOCOL_ICONS,
+	REMMINA_UI_ICONS,
 	RFB_ENCODING_COPYRECT,
 	RFB_ENCODING_DESKTOP_SIZE,
 	RFB_ENCODING_RAW,
@@ -485,4 +490,24 @@ test('RDP X.224 and SPICE REDQ builders and response parsers work', () => {
 	const parsedSpice = parseSpiceLinkReply(spiceResp);
 	assert.equal(parsedSpice.ok, true);
 	assert.match(parsedSpice.detail, /SPICE v2\.2/);
+});
+
+// ============================================================================
+// 7. Real Tango Icon References (No Invented SVGs)
+// ============================================================================
+
+test('all Remmina protocol and UI icons reference existing Tango PNG assets', () => {
+	const tangoRoot = path.resolve(import.meta.dirname, '../../tango');
+	assert.ok(!REMMINA_ICON_DATA_URI.startsWith('data:image/svg+xml'));
+	assert.match(REMMINA_ICON_DATA_URI, /\/tango\/.+\.png$/);
+
+	const allPaths = [
+		...Object.values(REMMINA_PROTOCOL_ICONS),
+		...Object.values(REMMINA_UI_ICONS),
+	];
+	assert.ok(allPaths.length >= 20);
+	for (const rel of allPaths) {
+		const full = path.join(tangoRoot, rel);
+		assert.ok(fs.existsSync(full), `Missing Tango icon asset: ${rel}`);
+	}
 });

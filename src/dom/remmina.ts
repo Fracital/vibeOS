@@ -4,8 +4,12 @@
 // SSH session launcher, and RDP/SPICE handshake probes.
 import type { DesktopAPI, DesktopWindow } from './types';
 
+let resolveIconUrl = (name: string): string => (name.startsWith('/') ? name : `/tango/${name}`);
 if (typeof document !== 'undefined') {
 	void import('./remmina.css');
+	void import('./types').then((m) => {
+		resolveIconUrl = m.iconUrl;
+	});
 }
 
 export type RemminaProtocol = 'RDP' | 'VNC' | 'SSH' | 'SPICE' | 'WWW';
@@ -80,15 +84,36 @@ export const PROTOCOL_DEFAULT_PORT: Record<RemminaProtocol, number> = {
 	WWW: 443,
 };
 
-export const REMMINA_ICON_DATA_URI =
-	'data:image/svg+xml;utf8,' +
-	encodeURIComponent(
-		'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">' +
-			'<circle cx="24" cy="24" r="21" fill="#2f343f" stroke="#5294e2" stroke-width="3"/>' +
-			'<path d="M14 17l10 6-10 6v-4.2L18.2 23 14 21.2V17z" fill="#5294e2"/>' +
-			'<path d="M34 31l-10-6 10-6v4.2L29.8 25 34 26.8V31z" fill="#4e9a51"/>' +
-			'</svg>'
-	);
+export const REMMINA_PROTOCOL_ICONS: Readonly<Record<RemminaProtocol, string>> = {
+	RDP: 'apps/16/preferences-desktop-remote-desktop.png',
+	VNC: 'devices/16/video-display.png',
+	SSH: 'apps/16/utilities-terminal.png',
+	SPICE: 'places/16/network-server.png',
+	WWW: 'apps/16/internet-web-browser.png',
+};
+
+export const REMMINA_UI_ICONS = {
+	appWindow: 'apps/24/preferences-desktop-remote-desktop.png',
+	appAbout: 'apps/44/preferences-desktop-remote-desktop.png',
+	newProfile: 'actions/16/document-new.png',
+	addTab: 'actions/16/list-add.png',
+	quickConnectGo: 'actions/16/go-next.png',
+	search: 'actions/16/edit-find.png',
+	viewGrouped: 'places/16/folder.png',
+	viewList: 'status/16/folder-open.png',
+	mainMenu: 'categories/16/gtk-preferences.png',
+	pinToolbar: 'actions/16/lock.png',
+	fullscreen: 'actions/16/view-fullscreen.png',
+	dynamicResolution: 'actions/16/view-refresh.png',
+	scale: 'devices/16/video-display.png',
+	grabKeyboard: 'devices/16/input-keyboard.png',
+	sendKeys: 'apps/16/preferences-desktop-keyboard-shortcuts.png',
+	screenshot: 'devices/16/camera-photo.png',
+	viewOnly: 'actions/16/preview-file.png',
+	disconnect: 'actions/16/process-stop.png',
+} as const;
+
+export const REMMINA_ICON_DATA_URI = resolveIconUrl(REMMINA_UI_ICONS.appWindow);
 
 const DEFAULT_PREFERENCES: RemminaPreferences = {
 	wispRelayUrl: DEFAULT_WISP_RELAY,
@@ -1799,34 +1824,20 @@ const el = <K extends keyof HTMLElementTagNameMap>(
 	return node;
 };
 
-const svgIcon = (paths: string, size = 14): SVGSVGElement => {
-	const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-	svg.setAttribute('width', String(size));
-	svg.setAttribute('height', String(size));
-	svg.setAttribute('viewBox', '0 0 16 16');
-	svg.setAttribute('fill', 'currentColor');
-	svg.setAttribute('aria-hidden', 'true');
-	svg.innerHTML = paths;
-	return svg;
+const tangoImg = (
+	iconPath: string,
+	alt = '',
+	size = 16,
+	className = 'vo-remmina-icon'
+): HTMLImageElement => {
+	const img = el('img', className);
+	img.src = resolveIconUrl(iconPath);
+	img.alt = alt;
+	img.width = size;
+	img.height = size;
+	img.draggable = false;
+	return img;
 };
-
-const ICONS = {
-	plus: '<path d="M7.2 2.5h1.6v4.7h4.7v1.6H8.8v4.7H7.2V8.8H2.5V7.2h4.7V2.5z"/>',
-	search: '<path d="M6.8 2a4.8 4.8 0 1 0 2.95 8.58l3.33 3.33 1.13-1.13-3.33-3.33A4.8 4.8 0 0 0 6.8 2zm0 1.6a3.2 3.2 0 1 1 0 6.4 3.2 3.2 0 0 1 0-6.4z"/>',
-	list: '<rect x="2" y="3" width="12" height="1.8" rx="0.4"/><rect x="2" y="7.1" width="12" height="1.8" rx="0.4"/><rect x="2" y="11.2" width="12" height="1.8" rx="0.4"/>',
-	tree: '<rect x="2" y="2.5" width="5" height="2" rx="0.4"/><rect x="5" y="6.8" width="9" height="1.8" rx="0.4"/><rect x="5" y="11" width="9" height="1.8" rx="0.4"/><rect x="3" y="4.5" width="1.2" height="7.4"/>',
-	menu: '<rect x="2" y="3" width="12" height="1.6" rx="0.5"/><rect x="2" y="7.2" width="12" height="1.6" rx="0.5"/><rect x="2" y="11.4" width="12" height="1.6" rx="0.5"/>',
-	play: '<path d="M4.5 3L13 8l-8.5 5V3z"/>',
-	pin: '<path d="M9.8 2.2l4 4-1.2 1.2-1-.3-2.4 2.4.4 2.3-1.1 1.1-2.6-2.6-3.1 3.1-1-1 3.1-3.1-2.6-2.6 1.1-1.1 2.3.4 2.4-2.4-.3-1 1.2-1.2z"/>',
-	fullscreen: '<path d="M2 2h4.5v1.6H3.6v2.9H2V2zm7.5 0H14v4.5h-1.6V3.6H9.5V2zM2 9.5h1.6v2.9h2.9V14H2V9.5zm10.4 0H14V14H9.5v-1.6h2.9V9.5z"/>',
-	dynres: '<path d="M2 3h12v8H2V3zm1.5 1.5v5h9v-5h-9zM5.5 12.5h5V14h-5v-1.5z"/>',
-	scale: '<path d="M2 2h12v12H2V2zm1.5 1.5v9h9v-9h-9zm1.5 1.5h3v1.5H6.5V8H5V5zm6 6H8V9.5h1.5V8H11v3z"/>',
-	keyboard: '<path d="M1.5 4h13a.5.5 0 0 1 .5.5v7a.5.5 0 0 1-.5.5h-13a.5.5 0 0 1-.5-.5v-7a.5.5 0 0 1 .5-.5zm1.5 2v1.4h1.4V6H3zm2.4 0v1.4h1.4V6H5.4zm2.4 0v1.4h1.4V6H7.8zm2.4 0v1.4h1.4V6h-1.4zm2.4 0v1.4H14V6h-1.4zM4.5 9.2v1.4h7V9.2h-7z"/>',
-	keys: '<path d="M2 3.5h5v4H2v-4zm7 0h5v4H9v-4zM5.5 8.8h5v4h-5v-4z"/>',
-	camera: '<path d="M5.5 3L4.4 4.5H2.5A1.5 1.5 0 0 0 1 6v6a1.5 1.5 0 0 0 1.5 1.5h11A1.5 1.5 0 0 0 15 12V6a1.5 1.5 0 0 0-1.5-1.5h-1.9L10.5 3h-5zM8 6.2a2.8 2.8 0 1 1 0 5.6 2.8 2.8 0 0 1 0-5.6z"/>',
-	eye: '<path d="M8 3.5C4.2 3.5 1.5 8 1.5 8s2.7 4.5 6.5 4.5S14.5 8 14.5 8 11.8 3.5 8 3.5zm0 7.2a2.7 2.7 0 1 1 0-5.4 2.7 2.7 0 0 1 0 5.4z"/>',
-	disconnect: '<path d="M7.2 2h1.6v6H7.2V2zm3.2 1.6a5.2 5.2 0 1 1-4.8 0l.7 1.4a3.6 3.6 0 1 0 3.4 0l.7-1.4z"/>',
-} as const;
 
 const formatLastUsed = (iso: string): string => {
 	if (!iso) return 'Never';
@@ -1875,7 +1886,6 @@ interface SessionTabState {
 	overlayEl: HTMLElement | null;
 	logEl: HTMLElement | null;
 	titleEl: HTMLElement | null;
-	dotEl: HTMLElement | null;
 	tabEl: HTMLElement | null;
 }
 
@@ -1940,7 +1950,6 @@ class RemminaSessionManager {
 			overlayEl: null,
 			logEl: null,
 			titleEl: null,
-			dotEl: null,
 			tabEl: null,
 		};
 
@@ -2048,7 +2057,7 @@ class RemminaSessionManager {
 		const tab = this.getActiveTab();
 
 		const addToolBtn = (
-			iconSvg: string,
+			iconPath: string,
 			title: string,
 			active: boolean,
 			onClick: (btn: HTMLButtonElement) => void,
@@ -2059,14 +2068,14 @@ class RemminaSessionManager {
 			btn.title = title;
 			btn.classList.toggle('is-active', active);
 			btn.classList.toggle('is-danger', danger);
-			btn.appendChild(svgIcon(iconSvg, 14));
+			btn.appendChild(tangoImg(iconPath, '', 16));
 			btn.addEventListener('click', () => onClick(btn));
 			this.vtoolbarEl!.appendChild(btn);
 			return btn;
 		};
 
 		addToolBtn(
-			ICONS.pin,
+			REMMINA_UI_ICONS.pinToolbar,
 			this.toolbarPinned ? 'Unpin toolbar (auto-hide)' : 'Pin toolbar',
 			this.toolbarPinned,
 			() => {
@@ -2076,7 +2085,7 @@ class RemminaSessionManager {
 		);
 
 		addToolBtn(
-			ICONS.fullscreen,
+			REMMINA_UI_ICONS.fullscreen,
 			'Toggle Fullscreen',
 			Boolean(this.win?.isFullscreen?.()),
 			() => {
@@ -2090,7 +2099,7 @@ class RemminaSessionManager {
 		);
 
 		addToolBtn(
-			ICONS.dynres,
+			REMMINA_UI_ICONS.dynamicResolution,
 			'Toggle Dynamic Resolution Update',
 			Boolean(tab?.dynamicResolution),
 			() => {
@@ -2106,7 +2115,7 @@ class RemminaSessionManager {
 		);
 
 		addToolBtn(
-			ICONS.scale,
+			REMMINA_UI_ICONS.scale,
 			tab?.scaled ? 'Scaled Mode (Fit to Window)' : '1:1 Native Resolution Mode',
 			Boolean(tab?.scaled),
 			() => {
@@ -2119,7 +2128,7 @@ class RemminaSessionManager {
 		);
 
 		addToolBtn(
-			ICONS.keyboard,
+			REMMINA_UI_ICONS.grabKeyboard,
 			'Grab All Keyboard Events',
 			Boolean(tab?.grabKeyboard),
 			() => {
@@ -2133,7 +2142,7 @@ class RemminaSessionManager {
 			}
 		);
 
-		addToolBtn(ICONS.keys, 'Send Key Combinations', false, (btn) => {
+		addToolBtn(REMMINA_UI_ICONS.sendKeys, 'Send Key Combinations', false, (btn) => {
 			if (this.openDropdownEl) {
 				this.closeDropdown();
 				return;
@@ -2160,13 +2169,13 @@ class RemminaSessionManager {
 			this.vtoolbarZoneEl?.classList.add('is-menu-open');
 		});
 
-		addToolBtn(ICONS.camera, 'Take Screenshot', false, () => {
+		addToolBtn(REMMINA_UI_ICONS.screenshot, 'Take Screenshot', false, () => {
 			const active = this.getActiveTab();
 			if (active) void this.takeScreenshot(active);
 		});
 
 		addToolBtn(
-			ICONS.eye,
+			REMMINA_UI_ICONS.viewOnly,
 			'Toggle View-Only Mode',
 			Boolean(tab?.viewOnly),
 			() => {
@@ -2181,7 +2190,7 @@ class RemminaSessionManager {
 		this.vtoolbarEl.appendChild(el('div', 'vo-remmina-vtool-sep'));
 
 		addToolBtn(
-			ICONS.disconnect,
+			REMMINA_UI_ICONS.disconnect,
 			'Disconnect / Close Tab',
 			false,
 			() => {
@@ -2200,23 +2209,28 @@ class RemminaSessionManager {
 				'div',
 				'vo-remmina-session-tab' + (tab.id === this.activeTabId ? ' is-active' : '')
 			);
-			const dot = el('span', `vo-remmina-tab-dot state-${tab.status}`);
+			const protoIcon = tangoImg(
+				REMMINA_PROTOCOL_ICONS[tab.profile.protocol],
+				tab.profile.protocol,
+				16,
+				'vo-remmina-tab-icon'
+			);
 			const label = el(
 				'span',
 				'vo-remmina-tab-label',
-				`${tab.profile.protocol}: ${tab.profile.name || tab.target.host}`
+				tab.profile.name || tab.target.host
 			);
-			const closeBtn = el('button', 'vo-remmina-tab-close', 'x');
+			const closeBtn = el('button', 'vo-remmina-tab-close', '\u00d7');
 			closeBtn.type = 'button';
 			closeBtn.title = 'Close session tab';
+			closeBtn.setAttribute('aria-label', 'Close session tab');
 			closeBtn.addEventListener('click', (ev) => {
 				ev.stopPropagation();
 				this.closeTab(tab.id);
 			});
 
 			tabBtn.addEventListener('click', () => this.activateTab(tab.id));
-			tabBtn.append(dot, label, closeBtn);
-			tab.dotEl = dot;
+			tabBtn.append(protoIcon, label, closeBtn);
 			tab.tabEl = tabBtn;
 			this.tabsBarEl.appendChild(tabBtn);
 		}
@@ -2226,7 +2240,7 @@ class RemminaSessionManager {
 		addBtn.title = 'Open Connection Manager';
 		addBtn.style.width = '24px';
 		addBtn.style.height = '24px';
-		addBtn.appendChild(svgIcon(ICONS.plus, 12));
+		addBtn.appendChild(tangoImg(REMMINA_UI_ICONS.addTab, '', 16));
 		addBtn.addEventListener('click', () => this.onFocusManager());
 		this.tabsBarEl.appendChild(addBtn);
 	}
@@ -2259,13 +2273,15 @@ class RemminaSessionManager {
 			const overlay = el('div', 'vo-remmina-overlay-card');
 			const box = el('div', 'vo-remmina-overlay-box');
 			const title = el('div', 'vo-remmina-overlay-title');
-			const badge = el(
-				'span',
-				`vo-remmina-proto-badge proto-${tab.profile.protocol.toLowerCase()}`,
-				tab.profile.protocol
+			const protoIcon = tangoImg(
+				REMMINA_PROTOCOL_ICONS[tab.profile.protocol],
+				tab.profile.protocol,
+				16,
+				'vo-remmina-proto-icon'
 			);
+			const protoText = el('span', 'vo-remmina-proto-text', tab.profile.protocol);
 			const titleSpan = el('span', '', tab.statusText);
-			title.append(badge, titleSpan);
+			title.append(protoIcon, protoText, titleSpan);
 
 			const logEl = el('div', 'vo-remmina-log');
 			const actions = el('div', 'vo-remmina-overlay-actions');
@@ -2353,7 +2369,6 @@ class RemminaSessionManager {
 		tab.status = status;
 		tab.statusText = text;
 		if (tab.titleEl) tab.titleEl.textContent = text;
-		if (tab.dotEl) tab.dotEl.className = `vo-remmina-tab-dot state-${status}`;
 	}
 
 	private openTransport(tab: SessionTabState): ByteStream {
@@ -2936,9 +2951,12 @@ export const openRemminaWindow = (desktop: DesktopAPI, initialTarget?: string): 
 
 				const tdGroup = el('td', 'vo-remmina-muted', p.group || '');
 				const tdProto = el('td');
-				tdProto.appendChild(
-					el('span', `vo-remmina-proto-badge proto-${p.protocol.toLowerCase()}`, p.protocol)
+				const protoCell = el('div', 'vo-remmina-proto-cell');
+				protoCell.append(
+					tangoImg(REMMINA_PROTOCOL_ICONS[p.protocol], p.protocol, 16, 'vo-remmina-proto-icon'),
+					el('span', 'vo-remmina-proto-text', p.protocol)
 				);
+				tdProto.appendChild(protoCell);
 				const tdServer = el('td', 'vo-remmina-mono', p.server);
 				const tdLast = el('td', 'vo-remmina-muted', formatLastUsed(p.lastUsed));
 
@@ -3521,9 +3539,10 @@ export const openRemminaWindow = (desktop: DesktopAPI, initialTarget?: string): 
 		body.style.textAlign = 'center';
 
 		const img = el('img');
-		img.src = REMMINA_ICON_DATA_URI;
-		img.width = 56;
-		img.height = 56;
+		img.src = resolveIconUrl(REMMINA_UI_ICONS.appAbout);
+		img.alt = 'Remmina';
+		img.width = 44;
+		img.height = 44;
 		body.append(
 			img,
 			el('div', 'vo-remmina-empty-title', 'Remmina'),
@@ -3590,7 +3609,7 @@ export const openRemminaWindow = (desktop: DesktopAPI, initialTarget?: string): 
 			const newBtn = el('button', 'vo-remmina-icon-btn');
 			newBtn.type = 'button';
 			newBtn.title = 'Create a new connection profile (Ctrl+N)';
-			newBtn.appendChild(svgIcon(ICONS.plus, 15));
+			newBtn.appendChild(tangoImg(REMMINA_UI_ICONS.newProfile, '', 16));
 			newBtn.addEventListener('click', () => openProfileEditor());
 
 			const qcWrap = el('div', 'vo-remmina-quickconnect');
@@ -3602,7 +3621,7 @@ export const openRemminaWindow = (desktop: DesktopAPI, initialTarget?: string): 
 			}
 			qcInput = el('input', 'vo-remmina-qc-input');
 			qcInput.type = 'text';
-			qcInput.placeholder = 'Server name or IP address';
+			qcInput.placeholder = 'Enter a server name...';
 			qcInput.addEventListener('keydown', (ev) => {
 				if (ev.key === 'Enter') {
 					ev.preventDefault();
@@ -3612,14 +3631,32 @@ export const openRemminaWindow = (desktop: DesktopAPI, initialTarget?: string): 
 			const qcGoBtn = el('button', 'vo-remmina-qc-go');
 			qcGoBtn.type = 'button';
 			qcGoBtn.title = 'Quick Connect';
-			qcGoBtn.appendChild(svgIcon(ICONS.play, 12));
+			qcGoBtn.appendChild(tangoImg(REMMINA_UI_ICONS.quickConnectGo, '', 16));
 			qcGoBtn.addEventListener('click', () => quickConnect(qcInput.value));
 			qcWrap.append(qcProtoSelect, qcInput, qcGoBtn);
+
+			viewToggleBtn = el('button', 'vo-remmina-icon-btn');
+			viewToggleBtn.type = 'button';
+			viewToggleBtn.title = 'Switch between List and Grouped view';
+			viewToggleBtn.appendChild(tangoImg(REMMINA_UI_ICONS.viewGrouped, '', 16));
+			viewToggleBtn.addEventListener('click', () => {
+				viewMode = viewMode === 'list' ? 'tree' : 'list';
+				viewToggleBtn.innerHTML = '';
+				viewToggleBtn.appendChild(
+					tangoImg(
+						viewMode === 'list' ? REMMINA_UI_ICONS.viewGrouped : REMMINA_UI_ICONS.viewList,
+						'',
+						16
+					)
+				);
+				viewToggleBtn.classList.toggle('is-active', viewMode === 'tree');
+				renderProfiles();
+			});
 
 			filterToggleBtn = el('button', 'vo-remmina-icon-btn');
 			filterToggleBtn.type = 'button';
 			filterToggleBtn.title = 'Filter connection profiles (Ctrl+F)';
-			filterToggleBtn.appendChild(svgIcon(ICONS.search, 14));
+			filterToggleBtn.appendChild(tangoImg(REMMINA_UI_ICONS.search, '', 16));
 			filterToggleBtn.addEventListener('click', () => {
 				filterOpen = !filterOpen;
 				filterBarEl.classList.toggle('is-hidden', !filterOpen);
@@ -3633,22 +3670,12 @@ export const openRemminaWindow = (desktop: DesktopAPI, initialTarget?: string): 
 				}
 			});
 
-			viewToggleBtn = el('button', 'vo-remmina-icon-btn');
-			viewToggleBtn.type = 'button';
-			viewToggleBtn.title = 'Switch between List and Tree view';
-			viewToggleBtn.appendChild(svgIcon(ICONS.list, 14));
-			viewToggleBtn.addEventListener('click', () => {
-				viewMode = viewMode === 'list' ? 'tree' : 'list';
-				viewToggleBtn.innerHTML = '';
-				viewToggleBtn.appendChild(svgIcon(viewMode === 'list' ? ICONS.list : ICONS.tree, 14));
-				viewToggleBtn.classList.toggle('is-active', viewMode === 'tree');
-				renderProfiles();
-			});
-
 			const menuBtn = el('button', 'vo-remmina-icon-btn');
 			menuBtn.type = 'button';
 			menuBtn.title = 'Main menu';
-			menuBtn.appendChild(svgIcon(ICONS.menu, 14));
+			menuBtn.setAttribute('aria-label', 'Main menu');
+			menuBtn.dataset.role = 'main-menu';
+			menuBtn.appendChild(tangoImg(REMMINA_UI_ICONS.mainMenu, '', 16));
 			menuBtn.addEventListener('click', () => openHamburgerMenu(menuBtn));
 
 			toolbar.append(
@@ -3656,8 +3683,8 @@ export const openRemminaWindow = (desktop: DesktopAPI, initialTarget?: string): 
 				el('div', 'vo-remmina-toolbar-sep'),
 				qcWrap,
 				el('div', 'vo-remmina-toolbar-sep'),
-				filterToggleBtn,
 				viewToggleBtn,
+				filterToggleBtn,
 				menuBtn
 			);
 

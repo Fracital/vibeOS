@@ -8,6 +8,11 @@ import { openShellTerminal } from '../dom/terminal';
 import { assetUrl, type DesktopAPI } from '../dom/types';
 import { launchAsarApp } from './loader';
 import {
+	CLAUDE_DESKTOP_APP_VERSION,
+	CLAUDE_DESKTOP_USER_AGENT,
+	isClaudeExternalApiUrl,
+} from './claudeDesktopShim';
+import {
 	handlePuterApiFetch,
 	installPuterFetchInterceptor,
 	puterChat,
@@ -156,7 +161,15 @@ function ensureAiBridge(api: DesktopAPI): void {
 		},
 		async httpFetch(url: string, init?: VibeosHttpFetchInit): Promise<VibeosHttpFetchResponse> {
 			const method = init?.method ?? 'GET';
-			const headers = init?.headers;
+			const headers: Record<string, string> | undefined = isClaudeExternalApiUrl(url)
+				? {
+						...(init?.headers ?? {}),
+						'anthropic-client-platform': 'desktop_app',
+						'anthropic-client-version':
+							init?.headers?.['anthropic-client-version'] || CLAUDE_DESKTOP_APP_VERSION,
+						'User-Agent': CLAUDE_DESKTOP_USER_AGENT,
+					}
+				: init?.headers;
 			const body = init?.body;
 			const puterRes = await handlePuterApiFetch(url, { method, headers, body });
 			if (puterRes) {

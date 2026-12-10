@@ -320,6 +320,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 			let selectedVmId: string | null = options?.selectVmId ?? null;
 			let vmSubMode: VmSubMode = 'details';
 			let searchQuery = '';
+			let engineFilter: 'all' | 'vibedos' | 'v86' | 'doswasmx' | 'unkernel' = 'all';
 			const collapsedGroups = new Set<string>();
 			const collapsedCards = new Set<string>();
 			let selectedSnapId: string | null = null;
@@ -1002,7 +1003,26 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 				searchQuery = text.trim().toLowerCase();
 				renderVmList();
 			});
-			searchWrap.appendChild(searchInput.element);
+			const engineSelect = document.createElement('select');
+			engineSelect.className = 'vibebox-engine-filter';
+			engineSelect.title = 'Filter by emulation engine';
+			for (const [value, label] of [
+				['all', 'All'],
+				['vibedos', 'vibeDOS'],
+				['v86', 'v86'],
+				['doswasmx', 'DosWasmX'],
+				['unkernel', 'unkernel'],
+			] as const) {
+				const opt = document.createElement('option');
+				opt.value = value;
+				opt.textContent = label;
+				engineSelect.appendChild(opt);
+			}
+			engineSelect.addEventListener('change', () => {
+				engineFilter = engineSelect.value as typeof engineFilter;
+				renderVmList();
+			});
+			searchWrap.append(searchInput.element, engineSelect);
 
 			const vmListEl = document.createElement('div');
 			vmListEl.className = 'vibebox-vm-list';
@@ -1080,14 +1100,19 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 
 				vmListEl.replaceChildren();
 				const allVms = vibeBoxStore.getVms();
+				const byEngine =
+					engineFilter === 'all'
+						? allVms
+						: allVms.filter((vm) => (vm.engine ?? 'v86') === engineFilter);
 				const filtered = searchQuery
-					? allVms.filter(
+					? byEngine.filter(
 							(vm) =>
 								vm.name.toLowerCase().includes(searchQuery) ||
 								vm.osLabel.toLowerCase().includes(searchQuery) ||
-								vm.group.toLowerCase().includes(searchQuery)
+								vm.group.toLowerCase().includes(searchQuery) ||
+								(vm.engine ?? 'v86').toLowerCase().includes(searchQuery)
 						)
-					: allVms;
+					: byEngine;
 
 				const groupOrder: string[] = [...VM_GROUPS, 'Systems', 'Games'];
 				for (const vm of filtered) {
@@ -1347,7 +1372,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 						: vm.engine === 'doswasmx'
 							? 'DosWasmX (DOSBox-X WASM)'
 							: vm.engine === 'vibedos'
-								? 'vibeDOS (16-bit x86 Real-Mode)'
+								? 'vibeDOS (Native x86 16/32-bit)'
 								: 'v86 WASM JIT';
 				leftCol.appendChild(
 					makeDetailsCard(vm, 'system', 'System', 'chipset_24px.png', 'system', [

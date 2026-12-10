@@ -643,7 +643,54 @@
 	border-color: var(--vgtk-color-theme_selected_bg_color, #5294e2);
 }
 
-/* Modal Dialogs (Properties, Preferences, File Chooser, About, Confirm) */
+/* Match GTK3 Arc-Dark scrolledwindow scrollbars (overriding desktop.css classic scrollbars). */
+#vibeos-root .vo-rst-root :is(.vo-rst-thumbbar, .vo-rst-dialog-body) {
+	scrollbar-width: thin;
+	scrollbar-color: rgba(255, 255, 255, 0.28) transparent;
+}
+
+#vibeos-root .vo-rst-root :is(.vo-rst-thumbbar, .vo-rst-dialog-body)::-webkit-scrollbar {
+	width: 6px;
+	height: 6px;
+	background: transparent;
+}
+
+#vibeos-root .vo-rst-root :is(.vo-rst-thumbbar, .vo-rst-dialog-body)::-webkit-scrollbar-track {
+	background: transparent;
+	border: none;
+}
+
+#vibeos-root .vo-rst-root :is(.vo-rst-thumbbar, .vo-rst-dialog-body)::-webkit-scrollbar-thumb {
+	background: rgba(255, 255, 255, 0.28);
+	border: none;
+	border-radius: 3px;
+}
+
+#vibeos-root .vo-rst-root :is(.vo-rst-thumbbar, .vo-rst-dialog-body)::-webkit-scrollbar-thumb:hover {
+	background: rgba(255, 255, 255, 0.44);
+}
+
+#vibeos-root .vo-rst-root :is(.vo-rst-thumbbar, .vo-rst-dialog-body)::-webkit-scrollbar-thumb:active {
+	background: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #5294e2));
+}
+
+#vibeos-root .vo-rst-root :is(.vo-rst-thumbbar, .vo-rst-dialog-body)::-webkit-scrollbar-button {
+	display: none;
+}
+
+#vibeos-root .vo-rst-root :is(.vo-rst-thumbbar, .vo-rst-dialog-body)::-webkit-scrollbar-corner {
+	background: transparent;
+}
+
+#vibeos-root .vo-rst-root .vo-rst-toolbar {
+	scrollbar-width: none;
+}
+
+#vibeos-root .vo-rst-root .vo-rst-toolbar::-webkit-scrollbar {
+	display: none;
+}
+
+/* Modal Dialogs (Properties, Preferences, About, Confirm) */
 .vo-rst-modal-backdrop {
 	position: absolute;
 	inset: 0;
@@ -668,10 +715,6 @@
 	border-radius: 3px;
 	box-shadow: 0 8px 24px rgb(0 0 0 / 48%);
 	overflow: hidden;
-}
-
-.vo-rst-dialog.vo-wide {
-	width: 560px;
 }
 
 .vo-rst-dialog-header {
@@ -771,106 +814,6 @@
 	align-items: center;
 	gap: 8px;
 	cursor: pointer;
-}
-
-/* VFS File Chooser inside Dialog */
-.vo-rst-chooser-bar {
-	display: flex;
-	align-items: center;
-	gap: 6px;
-}
-
-.vo-rst-chooser-bar .vo-rst-input {
-	flex: 1;
-	min-width: 0;
-}
-
-.vo-rst-chooser-layout {
-	display: flex;
-	gap: 8px;
-	height: 260px;
-	min-height: 200px;
-}
-
-.vo-rst-chooser-places {
-	width: 126px;
-	flex: none;
-	display: flex;
-	flex-direction: column;
-	gap: 2px;
-	padding: 4px;
-	background: #2f343f;
-	border: 1px solid var(--vgtk-color-borders, #2b2e39);
-	border-radius: 3px;
-	overflow-y: auto;
-}
-
-.vo-rst-place-btn {
-	display: flex;
-	align-items: center;
-	gap: 6px;
-	padding: 5px 8px;
-	border: none;
-	border-radius: 2px;
-	background: transparent;
-	color: #d3dae3;
-	font-family: inherit;
-	font-size: 8.5pt;
-	text-align: left;
-	cursor: pointer;
-}
-
-.vo-rst-place-btn:hover {
-	background: #404552;
-}
-
-.vo-rst-place-btn.vo-active {
-	background: var(--vgtk-color-theme_selected_bg_color, #5294e2);
-	color: #ffffff;
-}
-
-.vo-rst-chooser-list {
-	flex: 1;
-	min-width: 0;
-	background: #2b2f3a;
-	border: 1px solid var(--vgtk-color-borders, #2b2e39);
-	border-radius: 3px;
-	overflow-y: auto;
-	display: flex;
-	flex-direction: column;
-}
-
-.vo-rst-chooser-row {
-	display: flex;
-	align-items: center;
-	gap: 8px;
-	padding: 5px 8px;
-	cursor: default;
-	font-size: 9pt;
-	border-bottom: 1px solid rgb(255 255 255 / 3%);
-}
-
-.vo-rst-chooser-row:hover {
-	background: rgb(255 255 255 / 6%);
-}
-
-.vo-rst-chooser-row.vo-selected {
-	background: var(--vgtk-color-theme_selected_bg_color, #5294e2);
-	color: #ffffff;
-}
-
-.vo-rst-chooser-row-name {
-	flex: 1;
-	min-width: 0;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-}
-
-.vo-rst-chooser-row-meta {
-	font-size: 8pt;
-	opacity: 0.72;
-	flex: none;
 }
 
 /* About Dialog */

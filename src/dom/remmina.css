@@ -306,43 +306,28 @@
 	white-space: nowrap;
 }
 
-.vo-remmina-proto-badge {
+.vo-remmina-icon,
+.vo-remmina-proto-icon,
+.vo-remmina-tab-icon {
+	width: 16px;
+	height: 16px;
+	display: block;
+	flex-shrink: 0;
+	pointer-events: none;
+}
+
+.vo-remmina-proto-cell {
 	display: inline-flex;
 	align-items: center;
-	justify-content: center;
-	min-width: 44px;
-	padding: 1px 6px;
-	border-radius: 3px;
-	font-size: 10.5px;
-	font-weight: 700;
-	letter-spacing: 0.03em;
-	color: #ffffff;
-	background: #5294e2;
-	flex-shrink: 0;
+	gap: 6px;
+	min-width: 0;
 }
 
-.vo-remmina-proto-badge.proto-rdp {
-	background: #4a89dc;
-}
-
-.vo-remmina-proto-badge.proto-vnc {
-	background: #4e9a51;
-}
-
-.vo-remmina-proto-badge.proto-ssh {
-	background: #c97d2e;
-}
-
-.vo-remmina-proto-badge.proto-spice {
-	background: #8f60c4;
-}
-
-.vo-remmina-proto-badge.proto-www {
-	background: #36988f;
-}
-
-.vo-remmina-row.is-selected .vo-remmina-proto-badge {
-	box-shadow: inset 0 0 0 1px rgb(255 255 255 / 40%);
+.vo-remmina-proto-text {
+	font-size: 12px;
+	font-weight: 400;
+	color: inherit;
+	white-space: nowrap;
 }
 
 .vo-remmina-muted {
@@ -697,26 +682,6 @@
 	border-color: #5294e2;
 	border-bottom-color: #404552;
 	color: #ffffff;
-}
-
-.vo-remmina-tab-dot {
-	width: 7px;
-	height: 7px;
-	border-radius: 50%;
-	background: #8b95a5;
-	flex-shrink: 0;
-}
-
-.vo-remmina-tab-dot.state-connecting {
-	background: #e0a846;
-}
-
-.vo-remmina-tab-dot.state-connected {
-	background: #57c46b;
-}
-
-.vo-remmina-tab-dot.state-error {
-	background: #cc575d;
 }
 
 .vo-remmina-tab-label {

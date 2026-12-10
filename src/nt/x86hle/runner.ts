@@ -597,6 +597,10 @@ export class X86HleKernel {
 		this.win32.setImageBase(loaded.loadBase);
 		this.cpu.eip = loaded.entryPoint;
 		this.cpu.esp = loaded.stackTop;
+		// Push synthetic return thunk on top of the initial stack so EXEs whose entry point
+		// ends with `ret` (like Windows XP winver.exe) exit cleanly with exitCode = EAX.
+		const processReturnThunk = this.imports.register('kernel32.dll', '__ProcessReturn', null);
+		this.mem.writeU32(loaded.stackTop, processReturnThunk.thunkAddr);
 		this.cpu.halted = false;
 		if (this.jit) this.jit.invalidateAll();
 

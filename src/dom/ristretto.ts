@@ -747,11 +747,34 @@ export const createSlideshowController = (
 };
 
 // VFS scanning and file loading
-const toUint8Array = (raw: Uint8Array | ArrayBuffer | string): Uint8Array => {
-	if (raw instanceof Uint8Array) return raw;
-	if (raw instanceof ArrayBuffer) return new Uint8Array(raw);
-	return new TextEncoder().encode(raw);
+export const toSafeUint8Array = (
+	raw: Uint8Array | ArrayBufferLike | ArrayBufferView | string
+): Uint8Array<ArrayBuffer> => {
+	if (typeof raw === 'string') {
+		const encoded = new TextEncoder().encode(raw);
+		const copy = new Uint8Array(new ArrayBuffer(encoded.byteLength));
+		copy.set(encoded);
+		return copy;
+	}
+	if (raw instanceof Uint8Array) {
+		const copy = new Uint8Array(new ArrayBuffer(raw.byteLength));
+		copy.set(raw);
+		return copy;
+	}
+	if (ArrayBuffer.isView(raw)) {
+		const view = new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
+		const copy = new Uint8Array(new ArrayBuffer(view.byteLength));
+		copy.set(view);
+		return copy;
+	}
+	const view = new Uint8Array(raw);
+	const copy = new Uint8Array(new ArrayBuffer(view.byteLength));
+	copy.set(view);
+	return copy;
 };
+
+export const createImageBlob = (bytes: Uint8Array, mimeType: string): Blob =>
+	new Blob([toSafeUint8Array(bytes)], { type: mimeType || 'application/octet-stream' });
 
 export const scanImageDirectory = async (
 	fs: RistrettoFsAdapter,
@@ -770,7 +793,7 @@ export const scanImageDirectory = async (
 		if (!name || name.startsWith('.') || !isImageFileName(name)) continue;
 		const fullPath = joinPath(normDir, name);
 		try {
-			const st = fs.lstat ? await fs.lstat(fullPath) : await fs.stat(fullPath);
+			const st = await fs.stat(fullPath);
 			if (!st.isFile) continue;
 			entries.push({
 				path: fullPath,
@@ -795,7 +818,7 @@ export const loadImageFile = async (
 ): Promise<LoadedImageData> => {
 	const normPath = normalizeVfsPath(filePath);
 	const raw = await fs.readFile(normPath);
-	const bytes = toUint8Array(raw);
+	const bytes = toSafeUint8Array(raw);
 	let size = bytes.byteLength;
 	let mtimeMs = 0;
 	try {
@@ -907,7 +930,6 @@ const ICONS = {
 	zoomFit: '<path d="M2 2h4.2v1.5H3.5v2.7H2V2zm7.8 0H14v4.2h-1.5V3.5H9.8V2zM2 9.8h1.5v2.7h2.7V14H2V9.8zm10.5 0H14V14H9.8v-1.5h2.7V9.8z"/>',
 	fullscreen: '<path d="M2 2h4.5v1.6H3.6v2.9H2V2zm7.5 0H14v4.5h-1.6V3.6H9.5V2zM2 9.5h1.6v2.9h2.9V14H2V9.5zm10.4 0H14V14H9.5v-1.6h2.9V9.5z"/>',
 	image: '<path d="M2.5 2.5h11a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1zm.5 1.5v7.2l2.6-2.8 2 2.1 2.7-3.1L13 10.7V4H3zm2.6 1.2a1.1 1.1 0 1 1 0 2.2 1.1 1.1 0 0 1 0-2.2z"/>',
-	folder: '<path d="M1.5 3.2A1.2 1.2 0 0 1 2.7 2h3.5l1.3 1.4h5.8a1.2 1.2 0 0 1 1.2 1.2v7.7a1.2 1.2 0 0 1-1.2 1.2H2.7a1.2 1.2 0 0 1-1.2-1.2V3.2z"/>',
 	close: '<path d="M4.2 3.2L8 7l3.8-3.8 1 1L9 8l3.8 3.8-1 1L8 9l-3.8 3.8-1-1L7 8 3.2 4.2l1-1z"/>',
 } as const;
 
@@ -1136,14 +1158,33 @@ const createRistrettoMenubar = (menus: MenuBarSpec[]): MenubarHandle => {
 	};
 };
 
-// Kernel VFS adapter helper (lazy import so unit tests run cleanly in Node)
+// VFS adapter backed by fsPromises (reads/writes raw binary bytes via readFileBytes/writeFileBytes,
+// including lazy built-in wallpapers under /usr/share/backgrounds/xfce, /usr/share/wallpapers,
+// and /home/user/Pictures/wallpapers). Lazy import keeps Node unit tests runnable without DOM.
 const getVfsAdapter = async (): Promise<{ fs: RistrettoFsAdapter; home: string } | null> => {
 	try {
-		const mod = await import('./kernel');
-		const kernel = await mod.getKernel();
+		const [fsMod, kernelMod] = await Promise.all([
+			import('./fsPromises'),
+			import('./kernel').catch(() => null),
+		]);
+		const wrapStat = (st: Awaited<ReturnType<typeof fsMod.stat>>): RistrettoStat => ({
+			isFile: st.isFile(),
+			isDirectory: st.isDirectory(),
+			size: st.size,
+			mtimeMs: st.mtimeMs,
+		});
+		const adapter: RistrettoFsAdapter = {
+			readdir: (p) => fsMod.readdir(p),
+			stat: async (p) => wrapStat(await fsMod.stat(p)),
+			lstat: async (p) => wrapStat(await fsMod.lstat(p)),
+			readFile: (p) => fsMod.readFile(p),
+			writeFile: (p, data) => fsMod.writeFile(p, data),
+			unlink: (p) => fsMod.unlink(p),
+			mkdir: (p) => fsMod.mkdir(p, { recursive: true }),
+		};
 		return {
-			fs: kernel.fs as unknown as RistrettoFsAdapter,
-			home: mod.KERNEL_HOME || '/home/user',
+			fs: adapter,
+			home: kernelMod?.KERNEL_HOME || '/home/user',
 		};
 	} catch {
 		return null;
@@ -1167,6 +1208,7 @@ export function openRistrettoWindow(desktop: DesktopAPI, initialPath?: string): 
 			win.content.append(root);
 
 			let destroyed = false;
+			const windowAbort = new AbortController();
 			let prefs = loadPreferences();
 			let entries: RistrettoImageEntry[] = [];
 			let currentIndex = -1;
@@ -1495,7 +1537,7 @@ export function openRistrettoWindow(desktop: DesktopAPI, initialPath?: string): 
 				if (!entry) return null;
 				const transformed = rotation !== 0 || flipH || flipV;
 				if (!transformed && currentLoaded) {
-					return new Blob([new Uint8Array(currentLoaded.bytes)], { type: currentLoaded.mimeType });
+					return createImageBlob(currentLoaded.bytes, currentLoaded.mimeType);
 				}
 				if (!transformed && entry.localBlob) {
 					return entry.localBlob;
@@ -1564,11 +1606,22 @@ export function openRistrettoWindow(desktop: DesktopAPI, initialPath?: string): 
 				const entry = currentIndex >= 0 ? entries[currentIndex] : null;
 				if (!entry) return;
 
-				// Check if this is a built-in /wallpapers/... path accepted by DesktopAPI.changeWallpaper
+				// Check if this is a built-in /wallpapers/... URL or a VFS built-in wallpaper path
 				if (/^\/wallpapers\/[^"\\<>]+$/i.test(entry.path) || /^wallpapers\/[\w-]+\.png$/i.test(entry.path)) {
 					desktop.changeWallpaper(entry.path);
 					showToast('Desktop wallpaper updated');
 					return;
+				}
+				try {
+					const wpMod = await import('./builtinWallpapers.mjs');
+					const builtin = wpMod.getBuiltinWallpaperFile(entry.path);
+					if (builtin) {
+						desktop.changeWallpaper(wpMod.wallpaperUrl(builtin.path));
+						showToast('Desktop wallpaper updated');
+						return;
+					}
+				} catch {
+					// Fall through to generic VFS wallpaper apply
 				}
 
 				// For arbitrary VFS or host images, apply directly to live xfdesktop #vo-wallpaper
@@ -1652,14 +1705,14 @@ export function openRistrettoWindow(desktop: DesktopAPI, initialPath?: string): 
 			};
 
 			// Dialog builder helper
-			const createModal = (title: string, wide = false): {
+			const createModal = (title: string): {
 				backdrop: HTMLElement;
 				body: HTMLElement;
 				footer: HTMLElement;
 			} => {
 				closeModal();
 				const backdrop = el('div', 'vo-rst-modal-backdrop');
-				const dialog = el('div', wide ? 'vo-rst-dialog vo-wide' : 'vo-rst-dialog');
+				const dialog = el('div', 'vo-rst-dialog');
 				const header = el('div', 'vo-rst-dialog-header');
 				header.append(el('span', '', title));
 				const closeBtn = el('button', 'vo-rst-dialog-close');
@@ -1907,249 +1960,86 @@ export function openRistrettoWindow(desktop: DesktopAPI, initialPath?: string): 
 				showToast(`Deleted ${entry.name}`);
 			};
 
-			// VFS File / Folder Chooser dialog
-			const openVfsChooser = async (mode: 'open-file' | 'open-folder' | 'save-copy'): Promise<void> => {
-				const vfs = await getVfsAdapter();
-				const home = vfs?.home ?? '/home/user';
-				let browseDir = currentDir || home;
-				let selectedPath: string | null = null;
-
-				const title =
-					mode === 'open-file'
-						? 'Open Image'
-						: mode === 'open-folder'
-							? 'Open Folder'
-							: 'Save a Copy';
-				const { body, footer } = createModal(title, true);
-
-				const pathBar = el('div', 'vo-rst-chooser-bar');
-				const upBtn = el('button', 'vo-rst-btn', 'Up');
-				upBtn.type = 'button';
-				const pathInput = el('input', 'vo-rst-input');
-				pathInput.value = browseDir;
-				pathBar.append(upBtn, pathInput);
-				body.append(pathBar);
-
-				const layout = el('div', 'vo-rst-chooser-layout');
-				const places = el('div', 'vo-rst-chooser-places');
-				const list = el('div', 'vo-rst-chooser-list');
-				layout.append(places, list);
-				body.append(layout);
-
-				let saveNameInput: HTMLInputElement | null = null;
-				if (mode === 'save-copy') {
-					const nameBar = el('div', 'vo-rst-chooser-bar');
-					nameBar.append(el('span', '', 'Filename:'));
-					saveNameInput = el('input', 'vo-rst-input');
-					const curName = entries[currentIndex]?.name ?? 'image.png';
-					const dot = curName.lastIndexOf('.');
-					saveNameInput.value =
-						dot > 0 ? `${curName.slice(0, dot)}-copy${curName.slice(dot)}` : `${curName}-copy.png`;
-					nameBar.append(saveNameInput);
-					body.append(nameBar);
-				}
-
-				const placeDefs = [
-					{ label: 'Home', path: home },
-					{ label: 'Pictures', path: joinPath(home, 'Pictures') },
-					{ label: 'Desktop', path: joinPath(home, 'Desktop') },
-					{ label: 'Downloads', path: joinPath(home, 'Downloads') },
-					{ label: 'Root (/)', path: '/' },
-				];
-
-				const renderPlaces = (): void => {
-					places.replaceChildren();
-					for (const p of placeDefs) {
-						const btn = el('button', 'vo-rst-place-btn', p.label);
-						btn.type = 'button';
-						btn.classList.toggle('vo-active', normalizeVfsPath(browseDir) === normalizeVfsPath(p.path));
-						btn.addEventListener('click', () => void loadDir(p.path));
-						places.append(btn);
-					}
+			// OS GTK3 GtkFileChooserDialog via xdg-desktop-portal (no custom file modal)
+			const openPortalChooser = async (mode: 'open-file' | 'open-folder' | 'save-copy'): Promise<void> => {
+				const { showPortalFileChooser } = await import('../vgtk/platform/xdgPortal');
+				const imageFilter = {
+					name: 'Images',
+					extensions: [...IMAGE_EXTENSIONS],
 				};
 
-				const primaryBtn = el(
-					'button',
-					'vo-rst-btn vo-primary',
-					mode === 'save-copy' ? 'Save' : 'Open'
-				);
-				primaryBtn.type = 'button';
-
-				const loadDir = async (dir: string): Promise<void> => {
-					browseDir = normalizeVfsPath(dir);
-					pathInput.value = browseDir;
-					selectedPath = mode === 'open-folder' ? browseDir : null;
-					renderPlaces();
-					list.replaceChildren();
-
-					if (!vfs) {
-						list.append(el('div', 'vo-rst-chooser-row', 'Filesystem is still booting...'));
-						return;
-					}
-
-					let names: string[];
-					try {
-						names = await vfs.fs.readdir(browseDir);
-					} catch {
-						list.append(el('div', 'vo-rst-chooser-row', `Cannot read ${browseDir}`));
-						return;
-					}
-
-					const dirs: string[] = [];
-					const files: Array<{ name: string; size: number }> = [];
-					for (const name of names) {
-						if (!name || name.startsWith('.')) continue;
-						const full = joinPath(browseDir, name);
-						try {
-							const st = await vfs.fs.stat(full);
-							if (st.isDirectory) dirs.push(name);
-							else if (st.isFile && (mode !== 'open-file' || isImageFileName(name))) {
-								files.push({ name, size: st.size || 0 });
-							}
-						} catch {
-							// skip unreadable
-						}
-					}
-
-					dirs.sort(naturalCompare);
-					files.sort((a, b) => naturalCompare(a.name, b.name));
-
-					for (const d of dirs) {
-						const row = el('div', 'vo-rst-chooser-row');
-						const full = joinPath(browseDir, d);
-						row.append(
-							svgIcon(ICONS.folder, 14),
-							el('span', 'vo-rst-chooser-row-name', d),
-							el('span', 'vo-rst-chooser-row-meta', 'Folder')
-						);
-						row.addEventListener('click', () => {
-							for (const child of list.children) child.classList.remove('vo-selected');
-							row.classList.add('vo-selected');
-							if (mode === 'open-folder') selectedPath = full;
-						});
-						row.addEventListener('dblclick', () => void loadDir(full));
-						list.append(row);
-					}
-
-					if (mode !== 'open-folder') {
-						for (const f of files) {
-							const row = el('div', 'vo-rst-chooser-row');
-							const full = joinPath(browseDir, f.name);
-							row.append(
-								svgIcon(ICONS.image, 14),
-								el('span', 'vo-rst-chooser-row-name', f.name),
-								el('span', 'vo-rst-chooser-row-meta', formatFileSize(f.size))
-							);
-							row.addEventListener('click', () => {
-								for (const child of list.children) child.classList.remove('vo-selected');
-								row.classList.add('vo-selected');
-								selectedPath = full;
-								if (saveNameInput) saveNameInput.value = f.name;
-							});
-							row.addEventListener('dblclick', () => {
-								if (mode === 'open-file') {
-									closeModal();
-									void openVfsPath(full);
-								}
-							});
-							list.append(row);
-						}
-					}
-
-					if (dirs.length === 0 && (mode === 'open-folder' || files.length === 0)) {
-						list.append(
-							el(
-								'div',
-								'vo-rst-chooser-row',
-								mode === 'open-file' ? 'No image files in this folder' : 'Folder is empty'
-							)
-						);
-					}
-				};
-
-				upBtn.addEventListener('click', () => void loadDir(dirname(browseDir)));
-				pathInput.addEventListener('keydown', (e) => {
-					if (e.key === 'Enter') void loadDir(pathInput.value);
-				});
-
-				// Extra host OS button (open local file or download copy)
 				if (mode === 'open-file') {
-					const hostBtn = el('button', 'vo-rst-btn', 'From Host Computer...');
-					hostBtn.type = 'button';
-					hostBtn.style.marginRight = 'auto';
-					hostBtn.addEventListener('click', () => {
-						const input = document.createElement('input');
-						input.type = 'file';
-						input.accept = 'image/*';
-						input.multiple = true;
-						input.addEventListener('change', () => {
-							if (input.files && input.files.length > 0) {
-								closeModal();
-								void openLocalFiles(Array.from(input.files));
-							}
-						});
-						input.click();
-					});
-					footer.append(hostBtn);
-				} else if (mode === 'save-copy') {
-					const dlBtn = el('button', 'vo-rst-btn', 'Download to Host...');
-					dlBtn.type = 'button';
-					dlBtn.style.marginRight = 'auto';
-					dlBtn.addEventListener('click', async () => {
-						const blob = await getCurrentExportBlob();
-						if (!blob) return;
-						const url = URL.createObjectURL(blob);
-						const a = document.createElement('a');
-						a.href = url;
-						a.download = saveNameInput?.value.trim() || entries[currentIndex]?.name || 'image.png';
-						a.click();
-						setTimeout(() => URL.revokeObjectURL(url), 1000);
-						closeModal();
-						showToast('Downloaded image copy');
-					});
-					footer.append(dlBtn);
+					const res = await showPortalFileChooser(
+						{
+							mode: 'open',
+							title: 'Open Image',
+							currentFolder: currentDir,
+							filters: [imageFilter],
+						},
+						windowAbort.signal
+					);
+					if (destroyed || res.canceled || res.filePaths.length === 0) return;
+					await openVfsPath(res.filePaths[0]);
+					return;
 				}
 
-				const cancelBtn = el('button', 'vo-rst-btn', 'Cancel');
-				cancelBtn.type = 'button';
-				cancelBtn.addEventListener('click', closeModal);
+				if (mode === 'open-folder') {
+					const res = await showPortalFileChooser(
+						{
+							mode: 'select-folder',
+							title: 'Open Folder',
+							currentFolder: currentDir,
+						},
+						windowAbort.signal
+					);
+					if (destroyed || res.canceled || res.filePaths.length === 0) return;
+					await openVfsDirectory(res.filePaths[0]);
+					return;
+				}
 
-				primaryBtn.addEventListener('click', async () => {
-					if (mode === 'open-file') {
-						if (!selectedPath) return;
-						closeModal();
-						await openVfsPath(selectedPath);
-					} else if (mode === 'open-folder') {
-						const target = selectedPath || browseDir;
-						closeModal();
-						await openVfsDirectory(target);
-					} else {
-						const outName = saveNameInput?.value.trim();
-						if (!outName || !vfs) return;
-						const target = joinPath(browseDir, outName);
-						const blob = await getCurrentExportBlob();
-						if (!blob) return;
-						const buf = new Uint8Array(await blob.arrayBuffer());
-						try {
-							await vfs.fs.writeFile(target, buf);
-							closeModal();
-							showToast(`Saved copy to ${target}`);
-							if (normalizeVfsPath(dirname(target)) === normalizeVfsPath(currentDir)) {
-								const refreshed = await scanImageDirectory(vfs.fs, currentDir);
-								const activePath = entries[currentIndex]?.path;
-								entries = refreshed;
-								currentIndex = Math.max(0, entries.findIndex((e) => e.path === activePath));
-								renderThumbnails();
-								updateStatusBar();
-							}
-						} catch {
-							showToast(`Failed to save ${target}`);
-						}
+				const entry = currentIndex >= 0 ? entries[currentIndex] : null;
+				if (!entry) return;
+				const curName = entry.name || 'image.png';
+				const dot = curName.lastIndexOf('.');
+				const suggestedName =
+					dot > 0 ? `${curName.slice(0, dot)}-copy${curName.slice(dot)}` : `${curName}-copy.png`;
+				const res = await showPortalFileChooser(
+					{
+						mode: 'save',
+						title: 'Save a Copy',
+						currentFolder: currentDir,
+						currentName: suggestedName,
+						filters: [imageFilter],
+					},
+					windowAbort.signal
+				);
+				if (destroyed || res.canceled || res.filePaths.length === 0) return;
+				const target = normalizeVfsPath(res.filePaths[0]);
+				const vfs = await getVfsAdapter();
+				if (!vfs) {
+					showToast('Filesystem unavailable');
+					return;
+				}
+				const blob = await getCurrentExportBlob();
+				if (!blob) {
+					showToast('Could not export image');
+					return;
+				}
+				const buf = new Uint8Array(await blob.arrayBuffer());
+				try {
+					await vfs.fs.writeFile(target, buf);
+					showToast(`Saved copy to ${target}`);
+					if (normalizeVfsPath(dirname(target)) === normalizeVfsPath(currentDir)) {
+						const refreshed = await scanImageDirectory(vfs.fs, currentDir);
+						const activePath = entries[currentIndex]?.path;
+						entries = refreshed;
+						currentIndex = Math.max(0, entries.findIndex((e) => e.path === activePath));
+						renderThumbnails();
+						updateStatusBar();
 					}
-				});
-
-				footer.append(cancelBtn, primaryBtn);
-				await loadDir(browseDir);
+				} catch {
+					showToast(`Failed to save ${target}`);
+				}
 			};
 
 			// Help Contents dialog
@@ -2225,8 +2115,8 @@ export function openRistrettoWindow(desktop: DesktopAPI, initialPath?: string): 
 						if (!vfs || destroyed) return;
 						try {
 							const raw = await vfs.fs.readFile(entry.path);
-							const bytes = toUint8Array(raw);
-							url = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: entry.mimeType }));
+							const bytes = toSafeUint8Array(raw);
+							url = URL.createObjectURL(createImageBlob(bytes, entry.mimeType));
 							thumbUrls.set(entry.path, url);
 						} catch {
 							return;
@@ -2296,9 +2186,7 @@ export function openRistrettoWindow(desktop: DesktopAPI, initialPath?: string): 
 						if (!vfs) throw new Error('VFS unavailable');
 						loaded = await loadImageFile(vfs.fs, entry.path);
 						if (gen !== loadGeneration || destroyed) return;
-						nextUrl = URL.createObjectURL(
-							new Blob([new Uint8Array(loaded.bytes)], { type: loaded.mimeType })
-						);
+						nextUrl = URL.createObjectURL(createImageBlob(loaded.bytes, loaded.mimeType));
 					} else if (entry.localBlob) {
 						const bytes = new Uint8Array(await entry.localBlob.arrayBuffer());
 						if (gen !== loadGeneration || destroyed) return;
@@ -2395,7 +2283,20 @@ export function openRistrettoWindow(desktop: DesktopAPI, initialPath?: string): 
 
 				const vfs = await getVfsAdapter();
 				if (!vfs) return;
-				const norm = normalizeVfsPath(targetPath);
+				let norm = normalizeVfsPath(targetPath);
+				// Map built-in /wallpapers/... web URLs to their VFS path under /usr/share/wallpapers
+				if (norm.startsWith('/wallpapers/')) {
+					try {
+						const rel = targetPath
+							.slice('/wallpapers/'.length)
+							.split('/')
+							.map((seg) => decodeURIComponent(seg))
+							.join('/');
+						norm = normalizeVfsPath('/usr/share/wallpapers/' + rel);
+					} catch {
+						norm = normalizeVfsPath('/usr/share/wallpapers/' + targetPath.slice('/wallpapers/'.length));
+					}
+				}
 				try {
 					const st = await vfs.fs.stat(norm);
 					if (st.isDirectory) {
@@ -2459,9 +2360,9 @@ export function openRistrettoWindow(desktop: DesktopAPI, initialPath?: string): 
 			};
 
 			// Toolbar assembly (exact Ristretto button groups)
-			makeTbBtn(ICONS.open, 'Open (Ctrl+O)', () => void openVfsChooser('open-file'));
+			makeTbBtn(ICONS.open, 'Open (Ctrl+O)', () => void openPortalChooser('open-file'));
 			addTbSep();
-			const tbSave = makeTbBtn(ICONS.save, 'Save a Copy (Ctrl+S)', () => void openVfsChooser('save-copy'));
+			const tbSave = makeTbBtn(ICONS.save, 'Save a Copy (Ctrl+S)', () => void openPortalChooser('save-copy'));
 			const tbDelete = makeTbBtn(ICONS.trash, 'Delete (Delete)', openDeleteDialog);
 			addTbSep();
 			const tbPrev = makeTbBtn(ICONS.prev, 'Previous Image (Left)', goPrev);
@@ -2512,9 +2413,9 @@ export function openRistrettoWindow(desktop: DesktopAPI, initialPath?: string): 
 					rows: () => {
 						const hasImg = currentIndex >= 0;
 						return [
-							{ label: '_Open...', accel: 'Ctrl+O', action: () => void openVfsChooser('open-file') },
-							{ label: 'Open _Folder...', action: () => void openVfsChooser('open-folder') },
-							{ label: '_Save a Copy...', accel: 'Ctrl+S', disabled: !hasImg, action: () => void openVfsChooser('save-copy') },
+							{ label: '_Open...', accel: 'Ctrl+O', action: () => void openPortalChooser('open-file') },
+							{ label: 'Open _Folder...', action: () => void openPortalChooser('open-folder') },
+							{ label: '_Save a Copy...', accel: 'Ctrl+S', disabled: !hasImg, action: () => void openPortalChooser('save-copy') },
 							'separator',
 							{ label: '_Properties...', accel: 'Alt+Return', disabled: !hasImg, action: openPropertiesDialog },
 							{ label: 'P_rint...', accel: 'Ctrl+P', disabled: !hasImg, action: printCurrentImage },
@@ -2647,7 +2548,7 @@ export function openRistrettoWindow(desktop: DesktopAPI, initialPath?: string): 
 			root.append(menubar.element, toolbar, workspace, statusbar);
 
 			// Empty state button and fullscreen exit pill
-			emptyOpenBtn.addEventListener('click', () => void openVfsChooser('open-file'));
+			emptyOpenBtn.addEventListener('click', () => void openPortalChooser('open-file'));
 			fsPill.addEventListener('click', () => toggleFullscreen(false));
 
 			// Mouse-wheel zoom centered on cursor
@@ -2776,10 +2677,10 @@ export function openRistrettoWindow(desktop: DesktopAPI, initialPath?: string): 
 
 				if (ctrl && key.toLowerCase() === 'o') {
 					event.preventDefault();
-					void openVfsChooser('open-file');
+					void openPortalChooser('open-file');
 				} else if (ctrl && key.toLowerCase() === 's') {
 					event.preventDefault();
-					if (currentIndex >= 0) void openVfsChooser('save-copy');
+					if (currentIndex >= 0) void openPortalChooser('save-copy');
 				} else if (ctrl && key.toLowerCase() === 'p') {
 					event.preventDefault();
 					printCurrentImage();
@@ -2862,6 +2763,7 @@ export function openRistrettoWindow(desktop: DesktopAPI, initialPath?: string): 
 
 			return () => {
 				destroyed = true;
+				windowAbort.abort();
 				slideshow.dispose();
 				menubar.dispose();
 				resizeObserver.disconnect();

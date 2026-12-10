@@ -9,6 +9,8 @@ export const WASM_PAGE_SIZE = 0x10000; // 64 KiB
 export const CPU_STATE_ADDR = 0x0000_1000; // 4 KiB: shared register state for wasmJit
 export const TEB_ADDR = 0x0000_2000; // 4 KiB: Thread Environment Block (FS base)
 export const PEB_ADDR = 0x0000_3000; // 4 KiB: Process Environment Block
+export const KUSER_SHARED_DATA_PHYS = 0x0000_4000; // 4 KiB: backing page for KUSER_SHARED_DATA (0x7FFE0000)
+export const KUSER_SHARED_DATA_VA = 0x7ffe_0000;
 export const KERNEL_STRINGS_BASE = 0x0001_0000; // 960 KiB: command line, env, static HLE strings
 export const KERNEL_STRINGS_LIMIT = 0x0010_0000;
 export const STACK_LIMIT = 0x0010_0000; // 1 MiB guest stack
@@ -128,6 +130,24 @@ export class GuestMemory {
 			typeof SharedArrayBuffer !== 'undefined' && this.wasmMemory.buffer instanceof SharedArrayBuffer;
 		this.u8 = new Uint8Array(this.wasmMemory.buffer);
 		this.view = new DataView(this.wasmMemory.buffer);
+		this.initKUserSharedData();
+	}
+
+	private initKUserSharedData(): void {
+		const base = KUSER_SHARED_DATA_PHYS;
+		this.view.setUint32(base + 0x000, 1000, true); // TickCountLowDeprecated
+		this.view.setUint32(base + 0x004, 0x0fa0_0000, true); // TickCountMultiplier
+		const sysRoot = 'C:\\WINDOWS';
+		for (let i = 0; i < sysRoot.length; i++) {
+			this.view.setUint16(base + 0x030 + i * 2, sysRoot.charCodeAt(i), true);
+		}
+		this.view.setUint16(base + 0x030 + sysRoot.length * 2, 0, true);
+		this.view.setUint32(base + 0x264, 1, true); // NtProductType = NtProductWinNt
+		this.u8[base + 0x268] = 1; // ProductTypeIsValid
+		this.view.setUint32(base + 0x26c, 5, true); // NtMajorVersion (Windows XP = 5.1)
+		this.view.setUint32(base + 0x270, 1, true); // NtMinorVersion
+		this.view.setUint32(base + 0x2d0, 0x0100, true); // SuiteMask = VER_SUITE_SINGLEUSERTS
+		this.view.setUint32(base + 0x2e8, 65536, true); // NumberOfPhysicalPages (256 MiB)
 	}
 
 	get byteLength(): number {
@@ -157,6 +177,9 @@ export class GuestMemory {
 
 	private checkBounds(addr: number, size: number): number {
 		const u = addr >>> 0;
+		if (u >= KUSER_SHARED_DATA_VA && u + size <= KUSER_SHARED_DATA_VA + PAGE_SIZE) {
+			return KUSER_SHARED_DATA_PHYS + (u - KUSER_SHARED_DATA_VA);
+		}
 		if (u + size > this.u8.byteLength) {
 			throw new GuestMemoryError(`Out-of-bounds memory access (size=${size}, limit=0x${this.u8.byteLength.toString(16)})`, u);
 		}
