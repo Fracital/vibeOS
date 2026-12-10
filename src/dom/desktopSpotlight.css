@@ -1,0 +1,100 @@
+.vo-spotlight {
+	position: absolute;
+	right: calc(var(--vo-workarea-right, 0px) + 16px);
+	bottom: calc(var(--vo-workarea-bottom, 0px) + 16px);
+	z-index: 4;
+	width: 320px;
+	max-width: calc(100% - var(--vo-workarea-left, 0px) - var(--vo-workarea-right, 0px) - 32px);
+	border-radius: 16px;
+	background: #232323;
+	color: #ffffffdb;
+	border: 1px solid #ffffff14;
+	box-shadow:
+		0 8px 32px #00000080,
+		inset 0 0 0 1px #ffffff10;
+	overflow: hidden;
+	opacity: 0;
+	pointer-events: none;
+	transition: opacity 300ms ease;
+	font-family: Inter, 'Open Sans', system-ui, -apple-system, sans-serif;
+}
+
+.vo-spotlight.vo-spotlight-visible {
+	opacity: 1;
+	pointer-events: auto;
+}
+
+.vo-spotlight-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	padding: 6px 12px;
+	background: #00000030;
+	border-bottom: 1px solid #ffffff0f;
+}
+
+.vo-spotlight-tag {
+	display: inline-flex;
+	align-items: center;
+	min-height: 14px;
+	user-select: none;
+	-webkit-user-select: none;
+}
+
+.vo-spotlight-close {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 20px;
+	height: 20px;
+	padding: 0;
+	border: 0;
+	border-radius: 6px;
+	background: transparent;
+	color: #ffffffa5;
+	cursor: pointer;
+	transition:
+		color 150ms ease,
+		background-color 150ms ease;
+}
+
+.vo-spotlight-close:hover,
+.vo-spotlight-close:focus-visible {
+	color: #ffffffdb;
+	background: rgb(255 255 255 / 12%);
+	outline: none;
+}
+
+.vo-spotlight-close svg {
+	width: 14px;
+	height: 14px;
+	display: block;
+	pointer-events: none;
+}
+
+.vo-spotlight-stage {
+	position: relative;
+	width: 320px;
+	height: 266px;
+	background: #141418;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	overflow: hidden;
+}
+
+.vo-spotlight-frame {
+	width: 300px;
+	height: 250px;
+	border: 0;
+	display: block;
+	background: transparent;
+	color-scheme: dark;
+	overflow: hidden;
+}
+
+@media (max-width: 520px), (max-height: 400px) {
+	.vo-spotlight {
+		display: none;
+	}
+}

@@ -30,6 +30,7 @@ const WS_CAPTION = 0x00c0_0000;
 const WS_BORDER = 0x0080_0000;
 const WS_SYSMENU = 0x0008_0000;
 const WS_MINIMIZEBOX = 0x0002_0000;
+const WS_GROUP = 0x0002_0000;
 const WS_MAXIMIZEBOX = 0x0001_0000;
 const WS_CHILD = 0x4000_0000;
 
@@ -202,6 +203,66 @@ const RENDERER_CSS = `
 	box-shadow: none;
 	padding: 0;
 	background: var(--w32-face);
+	z-index: 1;
+}
+.w32-window.w32-embedded-secondary {
+	position: absolute;
+	background: var(--w32-face);
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #2b2e39));
+	border-radius: var(--xfwm-frame-radius-tl, 6px) var(--xfwm-frame-radius-tr, 6px) var(--xfwm-frame-radius-br, 3px) var(--xfwm-frame-radius-bl, 3px);
+	box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+	padding: 0;
+	overflow: hidden;
+	max-width: calc(100% - 8px);
+	max-height: calc(100% - 8px);
+}
+.w32-window.w32-embedded-secondary > .w32-vo-titlebar {
+	height: 28px;
+	min-height: 28px;
+	width: 100%;
+	background: var(--vgtk-color-theme_bg_color, var(--gtk-bg, #2f343f));
+	border-bottom: 1px solid var(--vgtk-color-borders, var(--gtk-borders, rgba(0, 0, 0, 0.28)));
+	color: var(--xfwm-frame-color-active, var(--vgtk-color-theme_fg_color, #ffffff));
+	font-family: var(--xfwm-title-family, var(--vgtk-font-family, 'Open Sans', sans-serif));
+	font-size: var(--xfwm-title-size, 13px);
+	font-weight: var(--xfwm-title-weight, 600);
+	font-style: var(--xfwm-title-style, normal);
+	text-shadow: var(--xfwm-frame-shadow-active, none);
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	padding: 0 8px 0 10px;
+	margin: 0;
+	gap: 8px;
+	cursor: var(--vo-cursor-default, default);
+	touch-action: none;
+	flex-shrink: 0;
+}
+.w32-window.w32-embedded-secondary.w32-inactive > .w32-vo-titlebar {
+	color: var(--xfwm-frame-color-inactive, #b8bfc9);
+	text-shadow: var(--xfwm-frame-shadow-inactive, none);
+	opacity: 0.9;
+}
+.w32-window.w32-embedded-secondary > .w32-vo-titlebar > .w32-title-text {
+	font-family: inherit;
+	font-size: inherit;
+	font-weight: inherit;
+	line-height: 20px;
+	pointer-events: none;
+}
+.w32-window.w32-embedded-secondary > .w32-vo-titlebar > .w32-vo-controls {
+	position: static;
+	transform: none;
+	display: flex;
+	align-items: center;
+	gap: 3px;
+	height: 18px;
+	flex-shrink: 0;
+}
+.w32-window.w32-embedded-secondary > .w32-client {
+	max-width: 100%;
+	max-height: calc(100% - 28px);
+	overflow: auto;
 }
 .w32-window.w32-embedded-primary > .w32-menubar {
 	width: 100%;
@@ -447,11 +508,10 @@ const RENDERER_CSS = `
 	border-right: 1px solid var(--w32-dkshadow);
 	border-bottom: 1px solid var(--w32-dkshadow);
 	box-shadow: inset -1px -1px 0 var(--w32-shadow);
-	padding: 0 4px;
+	padding: 0 2px;
 	text-align: center;
 	cursor: default;
 	overflow: hidden;
-	text-overflow: ellipsis;
 	white-space: nowrap;
 }
 .w32-btn.w32-btn-default {
@@ -464,8 +524,7 @@ const RENDERER_CSS = `
 	border-right: 1px solid var(--w32-light);
 	border-bottom: 1px solid var(--w32-light);
 	box-shadow: inset 1px 1px 0 var(--w32-shadow);
-	padding-top: 1px;
-	padding-left: 5px;
+	padding: 1px 1px 0 3px;
 }
 .w32-btn:disabled {
 	color: var(--w32-shadow);
@@ -985,8 +1044,11 @@ export class Win32HtmlRenderer {
 	private primaryEmbeddedHwnd = 0;
 	private lastReportedTitle = '';
 	private activeHwnd = 0;
-	private zCounter = 10;
+	private zCounter = 100;
 	private openMenuEl: HTMLElement | null = null;
+	private openMenuViaHover = false;
+	private attachedKernel: X86HleKernel | null = null;
+	private activeDragCleanup: (() => void) | null = null;
 	private readonly docClickHandler: (ev: MouseEvent) => void;
 	private readonly docKeyHandler: (ev: KeyboardEvent) => void;
 
@@ -1028,6 +1090,20 @@ export class Win32HtmlRenderer {
 		if (this.openMenuEl) {
 			this.openMenuEl.classList.remove('w32-open');
 			this.openMenuEl = null;
+		}
+		this.openMenuViaHover = false;
+	}
+
+	private positionMenuPopup(topEl: HTMLElement): void {
+		const popup = topEl.querySelector<HTMLElement>(':scope > .w32-menu-popup');
+		if (!popup) return;
+		popup.style.left = '0';
+		popup.style.right = 'auto';
+		const desktopRect = this.desktopEl.getBoundingClientRect();
+		const popupRect = popup.getBoundingClientRect();
+		if (desktopRect.width > 0 && popupRect.right > desktopRect.right) {
+			popup.style.left = 'auto';
+			popup.style.right = '0';
 		}
 	}
 
@@ -1099,6 +1175,13 @@ export class Win32HtmlRenderer {
 	renderWindowTree(tree: Win32WindowTreeSnapshot): void {
 		const seen = new Set<number>();
 		const primary = selectPrimaryWin32Window(tree.windows);
+		let checkedStateByHwnd: Map<number, number> | undefined;
+		if (this.attachedKernel) {
+			checkedStateByHwnd = new Map<number, number>();
+			for (const w of this.attachedKernel.win32.getAllWindows()) {
+				checkedStateByHwnd.set(w.hwnd, w.checkedState);
+			}
+		}
 
 		if (this.embedded) {
 			const currentPrimary = tree.windows.find((w) => w.hwnd === this.primaryEmbeddedHwnd);
@@ -1134,7 +1217,7 @@ export class Win32HtmlRenderer {
 					rec.root.focus({ preventScroll: true });
 				}
 			}
-			this.syncTopLevelWindow(rec, winSnap);
+			this.syncTopLevelWindow(rec, winSnap, checkedStateByHwnd);
 		}
 
 		for (const [hwnd, rec] of this.windows.entries()) {
@@ -1156,6 +1239,24 @@ export class Win32HtmlRenderer {
 	}
 
 	focusPrimaryWindow(): void {
+		if (this.embedded) {
+			let topSecondary: WindowDomRecord | null = null;
+			let topZ = -1;
+			for (const rec of this.windows.values()) {
+				if (!rec.isPrimaryEmbedded && rec.root.style.display !== 'none') {
+					const z = parseInt(rec.root.style.zIndex || '0', 10) || 0;
+					if (z >= topZ) {
+						topZ = z;
+						topSecondary = rec;
+					}
+				}
+			}
+			if (topSecondary) {
+				this.focusWindow(topSecondary.hwnd);
+				topSecondary.root.focus({ preventScroll: true });
+				return;
+			}
+		}
 		const rec = this.windows.get(this.primaryEmbeddedHwnd) ?? this.windows.values().next().value;
 		if (rec) {
 			this.focusWindow(rec.hwnd);
@@ -1195,17 +1296,22 @@ export class Win32HtmlRenderer {
 
 	private createTopLevelWindow(snap: Win32WindowSnapshot, isPrimaryEmbedded = false): WindowDomRecord {
 		const root = this.doc.createElement('div');
-		root.className = isPrimaryEmbedded ? 'w32-window w32-embedded-primary' : 'w32-window';
+		root.className = isPrimaryEmbedded
+			? 'w32-window w32-embedded-primary'
+			: this.embedded
+				? 'w32-window w32-embedded-secondary'
+				: 'w32-window';
 		root.dataset.hwnd = String(snap.hwnd);
 		root.tabIndex = 0;
 
-		const hasCaption = !isPrimaryEmbedded && ((snap.style & WS_CAPTION) === WS_CAPTION || snap.style === 0);
+		const hasCaption =
+			!isPrimaryEmbedded && (this.embedded || (snap.style & WS_CAPTION) === WS_CAPTION || snap.style === 0);
 		let titleBar: HTMLDivElement | null = null;
 		let titleText: HTMLSpanElement | null = null;
 
 		if (hasCaption) {
 			titleBar = this.doc.createElement('div');
-			titleBar.className = 'w32-titlebar';
+			titleBar.className = this.embedded ? 'w32-vo-titlebar' : 'w32-titlebar';
 
 			titleText = this.doc.createElement('span');
 			titleText.className = 'w32-title-text';
@@ -1213,10 +1319,10 @@ export class Win32HtmlRenderer {
 			titleBar.appendChild(titleText);
 
 			const btns = this.doc.createElement('div');
-			btns.className = 'w32-caption-btns';
+			btns.className = this.embedded ? 'vo-window-controls w32-vo-controls' : 'w32-caption-btns';
 
-			const hasSysMenu = (snap.style & WS_SYSMENU) !== 0 || snap.style === 0;
-			if ((snap.style & WS_MINIMIZEBOX) !== 0) {
+			const hasSysMenu = this.embedded || (snap.style & WS_SYSMENU) !== 0 || snap.style === 0;
+			if (!this.embedded && (snap.style & WS_MINIMIZEBOX) !== 0) {
 				const minBtn = this.doc.createElement('button');
 				minBtn.type = 'button';
 				minBtn.className = 'w32-caption-btn';
@@ -1224,7 +1330,7 @@ export class Win32HtmlRenderer {
 				minBtn.title = 'Minimize';
 				btns.appendChild(minBtn);
 			}
-			if ((snap.style & WS_MAXIMIZEBOX) !== 0) {
+			if (!this.embedded && (snap.style & WS_MAXIMIZEBOX) !== 0) {
 				const maxBtn = this.doc.createElement('button');
 				maxBtn.type = 'button';
 				maxBtn.className = 'w32-caption-btn';
@@ -1235,9 +1341,17 @@ export class Win32HtmlRenderer {
 			if (hasSysMenu) {
 				const closeBtn = this.doc.createElement('button');
 				closeBtn.type = 'button';
-				closeBtn.className = 'w32-caption-btn';
-				closeBtn.textContent = '\u00d7';
+				if (this.embedded) {
+					closeBtn.className = 'vo-window-close';
+					closeBtn.setAttribute('aria-label', `Close ${snap.text || snap.className || 'dialog'}`);
+				} else {
+					closeBtn.className = 'w32-caption-btn';
+					closeBtn.textContent = '\u00d7';
+				}
 				closeBtn.title = 'Close';
+				closeBtn.addEventListener('pointerdown', (ev) => {
+					ev.stopPropagation();
+				});
 				closeBtn.addEventListener('click', (ev) => {
 					ev.stopPropagation();
 					this.emitHostMessage({ type: 'close-window', hwnd: snap.hwnd });
@@ -1291,32 +1405,73 @@ export class Win32HtmlRenderer {
 			this.focusWindow(rec.hwnd);
 		});
 
-		// Titlebar dragging
+		// Titlebar dragging (pointer events with capture + container clamping)
 		if (rec.titleBar) {
-			rec.titleBar.addEventListener('mousedown', (ev: MouseEvent) => {
+			const titleBar = rec.titleBar;
+			titleBar.addEventListener('pointerdown', (ev: PointerEvent) => {
 				if (ev.button !== 0) return;
-				if ((ev.target as HTMLElement | null)?.closest('.w32-caption-btn')) return;
+				if ((ev.target as HTMLElement | null)?.closest('button, .w32-caption-btn, .vo-window-controls')) return;
 				ev.preventDefault();
+				ev.stopPropagation();
 				this.focusWindow(rec.hwnd);
+				this.activeDragCleanup?.();
 
+				const pointerId = ev.pointerId;
 				const startX = ev.clientX;
 				const startY = ev.clientY;
-				const startLeft = parseInt(rec.root.style.left || '0', 10) || 0;
-				const startTop = parseInt(rec.root.style.top || '0', 10) || 0;
+				const startLeft = rec.root.offsetLeft;
+				const startTop = rec.root.offsetTop;
 
-				const onMove = (moveEv: MouseEvent) => {
-					const nextLeft = Math.round(startLeft + (moveEv.clientX - startX));
-					const nextTop = Math.max(0, Math.round(startTop + (moveEv.clientY - startY)));
+				try {
+					titleBar.setPointerCapture(pointerId);
+				} catch {
+					// Pointer capture may fail for synthetic events.
+				}
+
+				const onMove = (moveEv: PointerEvent) => {
+					if (moveEv.pointerId !== pointerId) return;
+					const deskW = this.desktopEl.clientWidth;
+					const deskH = this.desktopEl.clientHeight;
+					const winW = rec.root.offsetWidth;
+					const titleH = titleBar.offsetHeight || 28;
+					const rawLeft = Math.round(startLeft + (moveEv.clientX - startX));
+					const rawTop = Math.round(startTop + (moveEv.clientY - startY));
+					const maxLeft = deskW > 0 ? Math.max(0, deskW - Math.min(winW, deskW)) : rawLeft;
+					const maxTop = deskH > 0 ? Math.max(0, deskH - titleH) : rawTop;
+					const nextLeft = deskW > 0 ? Math.max(0, Math.min(maxLeft, rawLeft)) : rawLeft;
+					const nextTop = deskH > 0 ? Math.max(0, Math.min(maxTop, rawTop)) : Math.max(0, rawTop);
 					rec.root.style.left = `${nextLeft}px`;
 					rec.root.style.top = `${nextTop}px`;
 					rec.userMoved = true;
 				};
-				const onUp = () => {
-					this.doc.removeEventListener('mousemove', onMove);
-					this.doc.removeEventListener('mouseup', onUp);
+
+				const cleanup = () => {
+					titleBar.removeEventListener('pointermove', onMove);
+					titleBar.removeEventListener('pointerup', onUp);
+					titleBar.removeEventListener('pointercancel', onUp);
+					this.doc.defaultView?.removeEventListener('blur', cleanup);
+					try {
+						if (titleBar.hasPointerCapture(pointerId)) {
+							titleBar.releasePointerCapture(pointerId);
+						}
+					} catch {
+						// Ignore if already released.
+					}
+					if (this.activeDragCleanup === cleanup) {
+						this.activeDragCleanup = null;
+					}
 				};
-				this.doc.addEventListener('mousemove', onMove);
-				this.doc.addEventListener('mouseup', onUp);
+
+				const onUp = (upEv: PointerEvent) => {
+					if (upEv.pointerId !== pointerId) return;
+					cleanup();
+				};
+
+				this.activeDragCleanup = cleanup;
+				titleBar.addEventListener('pointermove', onMove);
+				titleBar.addEventListener('pointerup', onUp);
+				titleBar.addEventListener('pointercancel', onUp);
+				this.doc.defaultView?.addEventListener('blur', cleanup);
 			});
 		}
 
@@ -1434,7 +1589,10 @@ export class Win32HtmlRenderer {
 		this.activeHwnd = hwnd;
 		this.zCounter += 1;
 		for (const [id, rec] of this.windows.entries()) {
-			if (id === hwnd) {
+			if (rec.isPrimaryEmbedded) {
+				rec.root.style.zIndex = '1';
+				rec.root.classList.toggle('w32-inactive', id !== hwnd);
+			} else if (id === hwnd) {
 				rec.root.classList.remove('w32-inactive');
 				rec.root.style.zIndex = String(this.zCounter);
 			} else {
@@ -1443,14 +1601,12 @@ export class Win32HtmlRenderer {
 		}
 	}
 
-	private syncTopLevelWindow(rec: WindowDomRecord, snap: Win32WindowSnapshot): void {
+	private syncTopLevelWindow(
+		rec: WindowDomRecord,
+		snap: Win32WindowSnapshot,
+		checkedStateByHwnd?: Map<number, number>,
+	): void {
 		rec.root.style.display = snap.visible ? 'flex' : 'none';
-		if (!rec.isPrimaryEmbedded && !rec.userMoved) {
-			const left = Math.max(0, Math.round(snap.rect.left));
-			const top = Math.max(0, Math.round(snap.rect.top));
-			rec.root.style.left = `${left}px`;
-			rec.root.style.top = `${top}px`;
-		}
 
 		if (rec.titleText) {
 			rec.titleText.textContent = snap.text || snap.className;
@@ -1461,6 +1617,25 @@ export class Win32HtmlRenderer {
 		if (!rec.isPrimaryEmbedded) {
 			rec.clientArea.style.width = `${clientW}px`;
 			rec.clientArea.style.height = `${clientH}px`;
+		}
+
+		if (!rec.isPrimaryEmbedded && !rec.userMoved) {
+			if (this.embedded) {
+				const deskW = this.desktopEl.clientWidth;
+				const deskH = this.desktopEl.clientHeight;
+				const titleH = rec.titleBar ? rec.titleBar.offsetHeight || 28 : 0;
+				const dialogW = rec.root.offsetWidth || clientW + 2;
+				const dialogH = rec.root.offsetHeight || clientH + titleH + 2;
+				const left = deskW > 0 ? Math.max(0, Math.round((deskW - dialogW) / 2)) : 0;
+				const top = deskH > 0 ? Math.max(0, Math.round((deskH - dialogH) / 2)) : 0;
+				rec.root.style.left = `${left}px`;
+				rec.root.style.top = `${top}px`;
+			} else {
+				const left = Math.max(0, Math.round(snap.rect.left));
+				const top = Math.max(0, Math.round(snap.rect.top));
+				rec.root.style.left = `${left}px`;
+				rec.root.style.top = `${top}px`;
+			}
 		}
 
 		// Pure framebuffer apps (e.g. DOOM, Spider Solitaire) with no child controls scale cleanly inside embedded host windows.
@@ -1479,7 +1654,7 @@ export class Win32HtmlRenderer {
 		}
 
 		this.syncMenuBar(rec, snap.hwnd, snap.menu);
-		this.syncChildControls(rec, snap.hwnd, snap.children);
+		this.syncChildControls(rec, snap.hwnd, snap.children, checkedStateByHwnd);
 	}
 
 	private buildMenuPopup(
@@ -1572,7 +1747,9 @@ export class Win32HtmlRenderer {
 			rec.menuBar.className = 'w32-menubar';
 			rec.root.insertBefore(rec.menuBar, rec.clientArea);
 		}
-		this.closeOpenMenu();
+		if (this.openMenuEl && rec.menuBar.contains(this.openMenuEl)) {
+			this.closeOpenMenu();
+		}
 		rec.menuBar.textContent = '';
 
 		const items = menu.items as Win32MenuItemExtended[];
@@ -1597,16 +1774,18 @@ export class Win32HtmlRenderer {
 							return;
 						}
 						ev.stopPropagation();
+						this.focusWindow(hwnd);
 						const wasOpen = topEl.classList.contains('w32-open');
-						if (this.openMenuEl && this.openMenuEl !== topEl) {
-							this.openMenuEl.classList.remove('w32-open');
-						}
-						if (wasOpen) {
-							topEl.classList.remove('w32-open');
-							this.openMenuEl = null;
+						if (wasOpen && !this.openMenuViaHover) {
+							this.closeOpenMenu();
 						} else {
+							if (this.openMenuEl && this.openMenuEl !== topEl) {
+								this.openMenuEl.classList.remove('w32-open');
+							}
 							topEl.classList.add('w32-open');
 							this.openMenuEl = topEl;
+							this.openMenuViaHover = false;
+							this.positionMenuPopup(topEl);
 						}
 					});
 					topEl.addEventListener('mouseenter', () => {
@@ -1614,6 +1793,8 @@ export class Win32HtmlRenderer {
 							this.openMenuEl.classList.remove('w32-open');
 							topEl.classList.add('w32-open');
 							this.openMenuEl = topEl;
+							this.openMenuViaHover = true;
+							this.positionMenuPopup(topEl);
 						}
 					});
 				}
@@ -1629,7 +1810,12 @@ export class Win32HtmlRenderer {
 		}
 	}
 
-	private syncChildControls(rec: WindowDomRecord, parentHwnd: number, children: Win32WindowSnapshot[]): void {
+	private syncChildControls(
+		rec: WindowDomRecord,
+		parentHwnd: number,
+		children: Win32WindowSnapshot[],
+		checkedStateByHwnd?: Map<number, number>,
+	): void {
 		const seen = new Set<number>();
 
 		const walk = (
@@ -1639,16 +1825,20 @@ export class Win32HtmlRenderer {
 			offsetY: number,
 			parentVisible: boolean,
 		) => {
+			let radioGroupIdx = 0;
 			for (const child of nodes) {
+				if ((child.style & WS_GROUP) !== 0) {
+					radioGroupIdx += 1;
+				}
 				seen.add(child.hwnd);
 				let el = rec.controls.get(child.hwnd);
 				if (!el) {
-					el = this.createControlElement(ownerHwnd, child);
+					el = this.createControlElement(ownerHwnd, child, radioGroupIdx);
 					rec.controls.set(child.hwnd, el);
 					rec.controlsLayer.appendChild(el);
 				}
 				const effectiveVisible = parentVisible && child.visible;
-				this.updateControlElement(el, child, offsetX, offsetY, effectiveVisible);
+				this.updateControlElement(el, child, offsetX, offsetY, effectiveVisible, radioGroupIdx, checkedStateByHwnd);
 
 				if (child.children.length > 0) {
 					walk(
@@ -1672,7 +1862,7 @@ export class Win32HtmlRenderer {
 		}
 	}
 
-	private createControlElement(parentHwnd: number, snap: Win32WindowSnapshot): HTMLElement {
+	private createControlElement(parentHwnd: number, snap: Win32WindowSnapshot, radioGroupIdx = 0): HTMLElement {
 		const cls = snap.className.toLowerCase();
 
 		if (cls === 'button') {
@@ -1695,16 +1885,18 @@ export class Win32HtmlRenderer {
 				const isRadio = btnType === BS_RADIOBUTTON || btnType === BS_AUTORADIOBUTTON;
 				const label = this.doc.createElement('label');
 				label.className = 'w32-ctrl w32-check-label';
+				label.dataset.parentHwnd = String(parentHwnd);
 				const input = this.doc.createElement('input');
 				input.type = isRadio ? 'radio' : 'checkbox';
 				if (isRadio) {
-					input.name = `w32-radio-${parentHwnd}`;
+					input.name = `w32-radio-${parentHwnd}-${radioGroupIdx}`;
 				}
 				input.addEventListener('change', () => {
+					const ctrlId = Number(label.dataset.controlId) || snap.controlId;
 					this.emitHostMessage({
 						type: 'command',
 						hwnd: parentHwnd,
-						id: snap.controlId,
+						id: ctrlId,
 						notifyCode: BN_CLICKED,
 						controlHwnd: snap.hwnd,
 					});
@@ -1867,6 +2059,8 @@ export class Win32HtmlRenderer {
 		offsetX: number,
 		offsetY: number,
 		effectiveVisible = snap.visible,
+		radioGroupIdx = 0,
+		checkedStateByHwnd?: Map<number, number>,
 	): void {
 		const left = Math.round(offsetX + snap.rect.left);
 		const top = Math.round(offsetY + snap.rect.top);
@@ -1893,7 +2087,23 @@ export class Win32HtmlRenderer {
 			} else if (el.classList.contains('w32-check-label')) {
 				const input = el.querySelector('input');
 				const span = el.querySelector('span');
-				if (input) input.disabled = !snap.enabled;
+				if (input) {
+					input.disabled = !snap.enabled;
+					if (input.type === 'radio') {
+						const groupName = `w32-radio-${el.dataset.parentHwnd || snap.parentHwnd}-${radioGroupIdx}`;
+						if (input.name !== groupName) {
+							input.name = groupName;
+						}
+					}
+					const snapChecked = (snap as Win32WindowSnapshot & { checkedState?: number }).checkedState;
+					const checkedState = snapChecked !== undefined ? snapChecked : checkedStateByHwnd?.get(snap.hwnd);
+					if (checkedState !== undefined) {
+						const shouldCheck = checkedState === 1;
+						const shouldIndet = checkedState === 2;
+						if (input.checked !== shouldCheck) input.checked = shouldCheck;
+						if (input.indeterminate !== shouldIndet) input.indeterminate = shouldIndet;
+					}
+				}
 				if (span && el.dataset.lastText !== snap.text) {
 					el.dataset.lastText = snap.text;
 					renderMnemonicText(this.doc, span, snap.text);
@@ -1940,8 +2150,12 @@ export class Win32HtmlRenderer {
 					selEl.appendChild(opt);
 				}
 			}
-			if (snap.selectedIndex !== undefined && snap.selectedIndex >= 0 && snap.selectedIndex < selEl.options.length) {
-				selEl.selectedIndex = snap.selectedIndex;
+			if (snap.selectedIndex !== undefined) {
+				if (snap.selectedIndex === -1) {
+					selEl.selectedIndex = -1;
+				} else if (snap.selectedIndex >= 0 && snap.selectedIndex < selEl.options.length) {
+					selEl.selectedIndex = snap.selectedIndex;
+				}
 			}
 			return;
 		}
@@ -2099,6 +2313,7 @@ export class Win32HtmlRenderer {
 
 	// Convenience helper for in-process rendering directly beside an X86HleKernel.
 	attachToKernel(kernel: X86HleKernel): () => void {
+		this.attachedKernel = kernel;
 		const prevHandler = this.onHostMessage;
 		this.onHostMessage = (msg) => {
 			if (msg.type === 'mouse-event') {
@@ -2129,6 +2344,9 @@ export class Win32HtmlRenderer {
 		}
 
 		return () => {
+			if (this.attachedKernel === kernel) {
+				this.attachedKernel = null;
+			}
 			this.onHostMessage = prevHandler;
 		};
 	}
@@ -2164,6 +2382,9 @@ export class Win32HtmlRenderer {
 	}
 
 	destroy(): void {
+		this.activeDragCleanup?.();
+		this.activeDragCleanup = null;
+		this.attachedKernel = null;
 		this.doc.removeEventListener('mousedown', this.docClickHandler);
 		this.doc.removeEventListener('keydown', this.docKeyHandler);
 		this.audio.close();

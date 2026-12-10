@@ -235,6 +235,43 @@ export class SerialMouse implements IoPortHandler {
 				return;
 		}
 	}
+
+	exportState(): {
+		rxQueue: number[];
+		dll: number;
+		dlm: number;
+		ier: number;
+		lcr: number;
+		mcr: number;
+		scr: number;
+		threIntPending: boolean;
+		lastButtons: number;
+	} {
+		return {
+			rxQueue: this.rxQueue.slice(),
+			dll: this.dll & 0xFF,
+			dlm: this.dlm & 0xFF,
+			ier: this.ier & 0xFF,
+			lcr: this.lcr & 0xFF,
+			mcr: this.mcr & 0xFF,
+			scr: this.scr & 0xFF,
+			threIntPending: this.threIntPending,
+			lastButtons: this.lastButtons & 0x03,
+		};
+	}
+
+	importState(state: ReturnType<SerialMouse['exportState']>): void {
+		this.rxQueue.length = 0;
+		for (const b of state.rxQueue) this.rxQueue.push(b & 0xFF);
+		this.dll = state.dll & 0xFF;
+		this.dlm = state.dlm & 0xFF;
+		this.ier = state.ier & 0xFF;
+		this.lcr = state.lcr & 0xFF;
+		this.mcr = state.mcr & 0xFF;
+		this.scr = state.scr & 0xFF;
+		this.threIntPending = Boolean(state.threIntPending);
+		this.lastButtons = state.lastButtons & 0x03;
+	}
 }
 
 // Microsoft Bus / InPort Mouse (0x23C..0x23F, IRQ5)
@@ -392,5 +429,44 @@ export class InPortMouse implements IoPortHandler {
 				}
 			}
 		}
+	}
+
+	exportState(): {
+		addrReg: number;
+		modeReg: number;
+		idToggle: boolean;
+		accumDx: number;
+		accumDy: number;
+		buttons: number;
+		lastLatchedButtons: number;
+		latchedStatus: number;
+		latchedDx: number;
+		latchedDy: number;
+	} {
+		return {
+			addrReg: this.addrReg & 0x07,
+			modeReg: this.modeReg & 0xFF,
+			idToggle: this.idToggle,
+			accumDx: this.accumDx,
+			accumDy: this.accumDy,
+			buttons: this.buttons & 0x07,
+			lastLatchedButtons: this.lastLatchedButtons & 0x07,
+			latchedStatus: this.latchedStatus & 0xFF,
+			latchedDx: this.latchedDx & 0xFF,
+			latchedDy: this.latchedDy & 0xFF,
+		};
+	}
+
+	importState(state: ReturnType<InPortMouse['exportState']>): void {
+		this.addrReg = state.addrReg & 0x07;
+		this.modeReg = state.modeReg & 0xFF;
+		this.idToggle = Boolean(state.idToggle);
+		this.accumDx = state.accumDx;
+		this.accumDy = state.accumDy;
+		this.buttons = state.buttons & 0x07;
+		this.lastLatchedButtons = state.lastLatchedButtons & 0x07;
+		this.latchedStatus = state.latchedStatus & 0xFF;
+		this.latchedDx = state.latchedDx & 0xFF;
+		this.latchedDy = state.latchedDy & 0xFF;
 	}
 }

@@ -561,4 +561,58 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 		this.dirty = false;
 		return { width, height, bpp, rgba: out };
 	}
+
+	exportState(): {
+		lfbBase: number;
+		indexReg: number;
+		dispiId: number;
+		xres: number;
+		yres: number;
+		bpp: number;
+		enableFlags: number;
+		bank: number;
+		virtWidth: number;
+		virtHeight: number;
+		xOffset: number;
+		yOffset: number;
+		palette: Uint8Array;
+	} {
+		return {
+			lfbBase: this.lfbBase >>> 0,
+			indexReg: this.indexReg & 0xFFFF,
+			dispiId: this.dispiId & 0xFFFF,
+			xres: this.xres,
+			yres: this.yres,
+			bpp: this.bpp,
+			enableFlags: this.enableFlags & 0xFFFF,
+			bank: this.bank & 0xFFFF,
+			virtWidth: this.virtWidth,
+			virtHeight: this.virtHeight,
+			xOffset: this.xOffset,
+			yOffset: this.yOffset,
+			palette: new Uint8Array(this.palette),
+		};
+	}
+
+	importState(state: ReturnType<BochsSvga['exportState']>, memory?: DosMemory): void {
+		if (memory && (state.lfbBase >>> 0) !== this.lfbBase) {
+			this.relocateLfb(memory, state.lfbBase >>> 0);
+		} else {
+			this.lfbBase = state.lfbBase >>> 0;
+		}
+		this.indexReg = state.indexReg & 0xFFFF;
+		this.dispiId = state.dispiId & 0xFFFF;
+		this.xres = state.xres;
+		this.yres = state.yres;
+		this.bpp = state.bpp;
+		this.enableFlags = state.enableFlags & 0xFFFF;
+		this.bank = state.bank & 0xFFFF;
+		this.virtWidth = state.virtWidth;
+		this.virtHeight = state.virtHeight;
+		this.xOffset = state.xOffset;
+		this.yOffset = state.yOffset;
+		this.palette.set(state.palette.subarray(0, Math.min(this.palette.length, state.palette.length)));
+		this.rebuildPalette32();
+		this.dirty = true;
+	}
 }

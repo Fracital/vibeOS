@@ -1424,8 +1424,9 @@ export function openRistrettoWindow(desktop: DesktopAPI, initialPath?: string): 
 			};
 
 			const toggleFullscreen = (force?: boolean): void => {
-				const next = force ?? !isFullscreen;
-				if (next === isFullscreen) return;
+				const currentlyFull = win.isFullscreen ? win.isFullscreen() : isFullscreen;
+				const next = force ?? !currentlyFull;
+				if (next === isFullscreen && next === currentlyFull) return;
 				isFullscreen = next;
 				if (win.toggleFullscreen && win.isFullscreen?.() !== isFullscreen) {
 					win.toggleFullscreen();

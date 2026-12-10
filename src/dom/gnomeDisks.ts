@@ -771,71 +771,79 @@ export function openGnomeDisks(api: DesktopAPI): DesktopWindow {
 			const benchPath = '/tmp/.gnome-disks-bench.bin';
 			let kernelFs: Awaited<ReturnType<typeof getKernel>>['fs'] | null = null;
 
-			if (drive.kind === 'system') {
-				try {
-					const kernel = await getKernel();
-					kernelFs = kernel.fs;
-					await kernelFs.writeFileBytes(benchPath, payload);
-				} catch {
-					kernelFs = null;
-				}
-			}
-
-			for (let i = 0; i < totalSamples; i++) {
-				if (aborted || destroyed) break;
-
-				if (doWrite && kernelFs) {
-					const t0 = performance.now();
-					await kernelFs.writeFileBytes(benchPath, payload);
-					const dtSec = Math.max(0.0005, (performance.now() - t0) / 1000);
-					writeSamples.push(sampleMB / dtSec);
+			let benchError: unknown = null;
+			try {
+				if (drive.kind === 'system') {
+					try {
+						const kernel = await getKernel();
+						kernelFs = kernel.fs;
+						await kernelFs.writeFileBytes(benchPath, payload);
+					} catch {
+						kernelFs = null;
+					}
 				}
 
-				const r0 = performance.now();
-				if (drive.kind === 'image' && drive.fileRef) {
-					const maxOff = Math.max(0, drive.fileRef.size - sampleBytes);
-					const off = Math.floor((maxOff * i) / Math.max(1, totalSamples - 1));
-					const buf = await drive.fileRef.slice(off, off + Math.min(sampleBytes, drive.fileRef.size)).arrayBuffer();
-					const dtSec = Math.max(0.0005, (performance.now() - r0) / 1000);
-					readSamples.push(buf.byteLength / (1024 * 1024) / dtSec);
-				} else if (kernelFs) {
-					const data = await kernelFs.readFileBytes(benchPath);
-					const dtSec = Math.max(0.0005, (performance.now() - r0) / 1000);
-					readSamples.push(data.byteLength / (1024 * 1024) / dtSec);
-				} else {
-					const copy = new Uint8Array(payload.byteLength);
-					copy.set(payload);
-					const dtSec = Math.max(0.0005, (performance.now() - r0) / 1000);
-					readSamples.push(copy.byteLength / (1024 * 1024) / dtSec);
-				}
+				for (let i = 0; i < totalSamples; i++) {
+					if (aborted || destroyed) break;
 
-				const a0 = performance.now();
+					if (doWrite && kernelFs) {
+						const t0 = performance.now();
+						await kernelFs.writeFileBytes(benchPath, payload);
+						const dtSec = Math.max(0.0005, (performance.now() - t0) / 1000);
+						writeSamples.push(sampleMB / dtSec);
+					}
+
+					const r0 = performance.now();
+					if (drive.kind === 'image' && drive.fileRef) {
+						const maxOff = Math.max(0, drive.fileRef.size - sampleBytes);
+						const off = Math.floor((maxOff * i) / Math.max(1, totalSamples - 1));
+						const buf = await drive.fileRef.slice(off, off + Math.min(sampleBytes, drive.fileRef.size)).arrayBuffer();
+						const dtSec = Math.max(0.0005, (performance.now() - r0) / 1000);
+						readSamples.push(buf.byteLength / (1024 * 1024) / dtSec);
+					} else if (kernelFs) {
+						const data = await kernelFs.readFileBytes(benchPath);
+						const dtSec = Math.max(0.0005, (performance.now() - r0) / 1000);
+						readSamples.push(data.byteLength / (1024 * 1024) / dtSec);
+					} else {
+						const copy = new Uint8Array(payload.byteLength);
+						copy.set(payload);
+						const dtSec = Math.max(0.0005, (performance.now() - r0) / 1000);
+						readSamples.push(copy.byteLength / (1024 * 1024) / dtSec);
+					}
+
+					const a0 = performance.now();
+					if (kernelFs) {
+						await kernelFs.stat(benchPath).catch(() => {});
+					} else if (drive.kind === 'image' && drive.fileRef) {
+						await drive.fileRef.slice(0, 512).arrayBuffer();
+					}
+					accessSamples.push(Math.max(0.05, performance.now() - a0));
+
+					const avg = (arr: number[]): number =>
+						arr.length ? arr.reduce((s, v) => s + v, 0) / arr.length : 0;
+
+					statRead.val.textContent = `${avg(readSamples).toFixed(1)} MB/s`;
+					statWrite.val.textContent = writeSamples.length ? `${avg(writeSamples).toFixed(1)} MB/s` : 'Skipped';
+					statAccess.val.textContent = `${avg(accessSamples).toFixed(2)} msec`;
+					statusText.textContent = `Sample ${i + 1} of ${totalSamples}`;
+					drawGraph(totalSamples);
+
+					await new Promise((r) => window.setTimeout(r, 20));
+				}
+			} catch (err) {
+				benchError = err;
+			} finally {
 				if (kernelFs) {
-					await kernelFs.stat(benchPath).catch(() => {});
-				} else if (drive.kind === 'image' && drive.fileRef) {
-					await drive.fileRef.slice(0, 512).arrayBuffer();
+					await kernelFs.rm(benchPath).catch(() => {});
 				}
-				accessSamples.push(Math.max(0.05, performance.now() - a0));
-
-				const avg = (arr: number[]): number =>
-					arr.length ? arr.reduce((s, v) => s + v, 0) / arr.length : 0;
-
-				statRead.val.textContent = `${avg(readSamples).toFixed(1)} MB/s`;
-				statWrite.val.textContent = writeSamples.length ? `${avg(writeSamples).toFixed(1)} MB/s` : 'Skipped';
-				statAccess.val.textContent = `${avg(accessSamples).toFixed(2)} msec`;
-				statusText.textContent = `Sample ${i + 1} of ${totalSamples}`;
-				drawGraph(totalSamples);
-
-				await new Promise((r) => window.setTimeout(r, 20));
+				running = false;
+				startBtn.textContent = 'Start Benchmark...';
+				if (benchError) {
+					statusText.textContent = `Benchmark failed: ${benchError instanceof Error ? benchError.message : String(benchError)}`;
+				} else {
+					statusText.textContent = aborted ? 'Benchmark stopped' : 'Benchmark complete';
+				}
 			}
-
-			if (kernelFs) {
-				await kernelFs.rm(benchPath).catch(() => {});
-			}
-
-			running = false;
-			startBtn.textContent = 'Start Benchmark...';
-			statusText.textContent = aborted ? 'Benchmark stopped' : 'Benchmark complete';
 		});
 	};
 

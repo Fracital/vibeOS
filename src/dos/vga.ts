@@ -924,4 +924,103 @@ export class VgaController implements VideoMemoryDevice {
 		if (copyToUnaligned !== null) copyToUnaligned.set(this.rgbaBuffer);
 		return { width: w, height: h, mode: this.mode, rgba: out };
 	}
+
+	exportState(): {
+		mode: number;
+		width: number;
+		height: number;
+		textCols: number;
+		textRows: number;
+		latch: number[];
+		dac: Uint8Array;
+		dacWriteIndex: number;
+		dacWriteComp: number;
+		dacReadIndex: number;
+		dacReadComp: number;
+		dacMask: number;
+		miscOutput: number;
+		seqIndex: number;
+		seqRegs: number[];
+		gcIndex: number;
+		gcRegs: number[];
+		crtcIndex: number;
+		crtcRegs: number[];
+		attrIndex: number;
+		attrFlipFlop: boolean;
+		attrPalette: number[];
+		attrRegs: number[];
+		cgaPalette: number;
+		cgaIntensity: number;
+		cgaBackground: number;
+		statusToggle: number;
+		blinkTick: number;
+	} {
+		return {
+			mode: this.mode & 0xFF,
+			width: this.width,
+			height: this.height,
+			textCols: this.textCols,
+			textRows: this.textRows,
+			latch: Array.from(this.latch),
+			dac: new Uint8Array(this.dac),
+			dacWriteIndex: this.dacWriteIndex & 0xFF,
+			dacWriteComp: this.dacWriteComp,
+			dacReadIndex: this.dacReadIndex & 0xFF,
+			dacReadComp: this.dacReadComp,
+			dacMask: this.dacMask & 0xFF,
+			miscOutput: this.miscOutput & 0xFF,
+			seqIndex: this.seqIndex & 0xFF,
+			seqRegs: Array.from(this.seqRegs),
+			gcIndex: this.gcIndex & 0xFF,
+			gcRegs: Array.from(this.gcRegs),
+			crtcIndex: this.crtcIndex & 0xFF,
+			crtcRegs: Array.from(this.crtcRegs),
+			attrIndex: this.attrIndex & 0xFF,
+			attrFlipFlop: this.attrFlipFlop,
+			attrPalette: Array.from(this.attrPalette),
+			attrRegs: Array.from(this.attrRegs),
+			cgaPalette: this.cgaPalette,
+			cgaIntensity: this.cgaIntensity,
+			cgaBackground: this.cgaBackground,
+			statusToggle: this.statusToggle,
+			blinkTick: this.blinkTick,
+		};
+	}
+
+	importState(state: ReturnType<VgaController['exportState']>): void {
+		this.mode = state.mode & 0xFF;
+		this.width = state.width;
+		this.height = state.height;
+		this.textCols = state.textCols;
+		this.textRows = state.textRows;
+		for (let i = 0; i < 4; i++) this.latch[i] = (state.latch[i] ?? 0) & 0xFF;
+		this.dac.set(state.dac.subarray(0, Math.min(this.dac.length, state.dac.length)));
+		this.dacWriteIndex = state.dacWriteIndex & 0xFF;
+		this.dacWriteComp = state.dacWriteComp;
+		this.dacReadIndex = state.dacReadIndex & 0xFF;
+		this.dacReadComp = state.dacReadComp;
+		this.dacMask = state.dacMask & 0xFF;
+		this.miscOutput = state.miscOutput & 0xFF;
+		this.seqIndex = state.seqIndex & 0xFF;
+		for (let i = 0; i < this.seqRegs.length; i++) this.seqRegs[i] = (state.seqRegs[i] ?? 0) & 0xFF;
+		this.gcIndex = state.gcIndex & 0xFF;
+		for (let i = 0; i < this.gcRegs.length; i++) this.gcRegs[i] = (state.gcRegs[i] ?? 0) & 0xFF;
+		this.crtcIndex = state.crtcIndex & 0xFF;
+		for (let i = 0; i < this.crtcRegs.length; i++) this.crtcRegs[i] = (state.crtcRegs[i] ?? 0) & 0xFF;
+		this.attrIndex = state.attrIndex & 0xFF;
+		this.attrFlipFlop = Boolean(state.attrFlipFlop);
+		for (let i = 0; i < this.attrPalette.length; i++) this.attrPalette[i] = (state.attrPalette[i] ?? 0) & 0xFF;
+		for (let i = 0; i < this.attrRegs.length; i++) this.attrRegs[i] = (state.attrRegs[i] ?? 0) & 0xFF;
+		this.cgaPalette = state.cgaPalette;
+		this.cgaIntensity = state.cgaIntensity;
+		this.cgaBackground = state.cgaBackground;
+		this.statusToggle = state.statusToggle;
+		this.blinkTick = state.blinkTick;
+		this.dacDirty = true;
+		const needed = Math.max(1, this.width * this.height * 4);
+		if (this.rgbaBuffer.length !== needed) {
+			this.rgbaBuffer = new Uint8ClampedArray(needed);
+			this.rgba32 = new Uint32Array(this.rgbaBuffer.buffer);
+		}
+	}
 }

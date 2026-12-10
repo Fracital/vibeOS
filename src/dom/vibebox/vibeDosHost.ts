@@ -40,6 +40,9 @@ import type {
 const PROD_PARENT_ORIGIN = 'https://vibeos.fracit.al';
 const WORKER_RUNNER_ORIGIN = 'https://vibeos.yeetahyeetah.workers.dev';
 const TELEMETRY_INTERVAL_MS = 250;
+const GPU_INIT_TIMEOUT_MS = 4000;
+const HELLO_RETRY_INTERVAL_MS = 400;
+const HELLO_MAX_RETRIES = 15;
 
 const MODIFIER_CODES = new Set([
 	'ShiftLeft',
@@ -241,6 +244,12 @@ function isAllowedParentOrigin(origin: string): boolean {
 	}
 	try {
 		const parsed = new URL(origin);
+		if (
+			parsed.protocol === 'https:' &&
+			(parsed.hostname.endsWith('.fracit.al') || parsed.hostname.endsWith('.yeetahyeetah.workers.dev'))
+		) {
+			return true;
+		}
 		return (
 			(parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1') &&
 			(parsed.protocol === 'http:' || parsed.protocol === 'https:')
@@ -252,19 +261,27 @@ function isAllowedParentOrigin(origin: string): boolean {
 
 class VibeDosHostApp {
 	private readonly container: HTMLElement;
-	private readonly canvas: HTMLCanvasElement;
+	private canvas: HTMLCanvasElement;
 	private ctx: CanvasRenderingContext2D | null = null;
 	private imageData: ImageData | null = null;
 
 	private port: MessagePort | null = null;
+	private helloRetryTimer: ReturnType<typeof setInterval> | null = null;
 	private worker: Worker | null = null;
 	private gpuWorker: Worker | null = null;
+	private gpuInitTimer: ReturnType<typeof setTimeout> | null = null;
 	private gpuBackend: VibeDosGpuBackend | null = null;
 	private gpuInfo: VibeDosGpuInfo | null = null;
 	private shaderMode: VibeDosShaderMode = 'nearest';
 	private canvasTransferred = false;
 	private gpuActive = false;
+	private gpuReady = false;
 	private pendingCaptures = new Map<number, { kind: 'preview' | 'screenshot' }>();
+	private onCanvasPointerEnter: ((event: PointerEvent) => void) | null = null;
+	private onCanvasPointerMove: ((event: PointerEvent) => void) | null = null;
+	private onCanvasPointerDown: ((event: PointerEvent) => void) | null = null;
+	private onCanvasPointerUp: ((event: PointerEvent) => void) | null = null;
+	private onCanvasContextMenu: ((event: MouseEvent) => void) | null = null;
 
 	private sharedBridge: SharedControlBridge | null = null;
 	private diskSyncCtrlBuffer: SharedArrayBuffer | null = null;
@@ -350,6 +367,82 @@ class VibeDosHostApp {
 		return this.ctx;
 	}
 
+	private clearGpuInitTimer(): void {
+		if (this.gpuInitTimer !== null) {
+			clearTimeout(this.gpuInitTimer);
+			this.gpuInitTimer = null;
+		}
+	}
+
+	private bindCanvasListeners(canvas: HTMLCanvasElement): void {
+		if (this.onCanvasPointerEnter) canvas.addEventListener('pointerenter', this.onCanvasPointerEnter);
+		if (this.onCanvasPointerMove) canvas.addEventListener('pointermove', this.onCanvasPointerMove);
+		if (this.onCanvasPointerDown) canvas.addEventListener('pointerdown', this.onCanvasPointerDown);
+		if (this.onCanvasPointerUp) canvas.addEventListener('pointerup', this.onCanvasPointerUp);
+		if (this.onCanvasContextMenu) canvas.addEventListener('contextmenu', this.onCanvasContextMenu);
+	}
+
+	private replaceTransferredCanvas(): void {
+		if (!this.canvasTransferred) return;
+		const oldCanvas = this.canvas;
+		const fresh = document.createElement('canvas');
+		fresh.id = 'screen_canvas';
+		fresh.tabIndex = 0;
+		fresh.width = Math.max(1, this.nativeWidth);
+		fresh.height = Math.max(1, this.nativeHeight);
+		fresh.style.display = 'block';
+		fresh.style.background = '#000000';
+		fresh.style.outline = 'none';
+		fresh.style.imageRendering = this.shaderMode === 'nearest' ? 'pixelated' : 'auto';
+		fresh.dataset.shaderMode = this.shaderMode;
+		if (oldCanvas.parentNode) {
+			oldCanvas.parentNode.replaceChild(fresh, oldCanvas);
+		} else {
+			this.container.appendChild(fresh);
+		}
+		this.canvas = fresh;
+		this.canvasTransferred = false;
+		this.ctx = null;
+		this.imageData = null;
+		this.bindCanvasListeners(fresh);
+		this.updateCanvasCursor();
+		this.applyViewportFit();
+	}
+
+	private fallbackToMainThread2d(reason: string): void {
+		console.warn('[vibeDOS] Switching to main-thread 2D canvas fallback:', reason);
+		this.clearGpuInitTimer();
+		this.rejectPendingCaptures();
+		this.gpuActive = false;
+		this.gpuReady = false;
+		this.gpuBackend = null;
+		if (this.gpuWorker) {
+			try {
+				this.gpuWorker.postMessage({ type: 'stop' } satisfies VibeDosGpuWorkerInMsg);
+			} catch {
+				// Ignore teardown postMessage errors.
+			}
+			this.gpuWorker.terminate();
+			this.gpuWorker = null;
+		}
+		this.replaceTransferredCanvas();
+		this.gpuInfo = {
+			backend: '2d',
+			adapterName: 'Canvas 2D (Main Thread)',
+			vendor: 'Browser',
+			architecture: 'Software',
+			maxTextureSize: 4096,
+			shaderMode: this.shaderMode,
+		};
+		this.canvas.dataset.gpuBackend = '2d';
+		this.canvas.dataset.shaderMode = this.shaderMode;
+		this.postToParent({ type: 'gpu-info', gpuInfo: this.gpuInfo });
+		if (this.worker) {
+			this.lastFrameSeq = 0;
+			this.startLoop();
+		}
+	}
+
 	private setupGpuWorker(
 		controlBuffer: SharedArrayBuffer,
 		videoBuffer: SharedArrayBuffer
@@ -368,14 +461,17 @@ class VibeDosHostApp {
 			return false;
 		}
 		try {
-			const offscreen = this.canvas.transferControlToOffscreen();
-			this.canvasTransferred = true;
+			// Construct the worker before transferring canvas control so a synchronous Worker
+			// construction error never neuters the main-thread canvas.
 			// Keep new URL(...) inline inside new Worker(...) so Vite bundles vibeDosGpuWorker.ts as JS.
 			const gpuWorker = new Worker(new URL('./vibeDosGpuWorker.ts', import.meta.url), {
 				type: 'module',
 			});
+			const offscreen = this.canvas.transferControlToOffscreen();
+			this.canvasTransferred = true;
 			this.gpuWorker = gpuWorker;
 			this.gpuActive = true;
+			this.gpuReady = false;
 
 			gpuWorker.onmessage = (ev: MessageEvent<VibeDosGpuWorkerOutMsg>): void => {
 				if (this.gpuWorker !== gpuWorker) return;
@@ -385,9 +481,20 @@ class VibeDosHostApp {
 			gpuWorker.onerror = (ev: ErrorEvent): void => {
 				if (this.gpuWorker !== gpuWorker) return;
 				ev.preventDefault();
-				console.error('[vibeDOS GPU worker]', ev.message || 'worker error');
-				this.rejectPendingCaptures();
+				this.fallbackToMainThread2d(ev.message || 'GPU worker error');
 			};
+
+			gpuWorker.onmessageerror = (): void => {
+				if (this.gpuWorker !== gpuWorker) return;
+				this.fallbackToMainThread2d('GPU worker message deserialization error');
+			};
+
+			this.clearGpuInitTimer();
+			this.gpuInitTimer = setTimeout(() => {
+				if (this.gpuWorker === gpuWorker && !this.gpuReady) {
+					this.fallbackToMainThread2d('GPU worker initialization timed out');
+				}
+			}, GPU_INIT_TIMEOUT_MS);
 
 			this.postToGpuWorker(
 				{
@@ -402,8 +509,7 @@ class VibeDosHostApp {
 			this.syncGpuActiveState();
 			return true;
 		} catch (error) {
-			console.warn('[vibeDOS] Falling back to main-thread 2D rendering:', error);
-			this.gpuActive = false;
+			this.fallbackToMainThread2d(error instanceof Error ? error.message : String(error));
 			return false;
 		}
 	}
@@ -412,6 +518,8 @@ class VibeDosHostApp {
 		if (!msg || typeof msg !== 'object') return;
 		switch (msg.type) {
 			case 'ready': {
+				this.clearGpuInitTimer();
+				this.gpuReady = true;
 				this.gpuBackend = msg.backend;
 				this.gpuInfo = msg.gpuInfo;
 				this.canvas.dataset.gpuBackend = msg.backend;
@@ -450,8 +558,7 @@ class VibeDosHostApp {
 			}
 
 			case 'error': {
-				console.error('[vibeDOS GPU worker]', msg.message);
-				this.rejectPendingCaptures();
+				this.fallbackToMainThread2d(msg.message || 'GPU worker reported an error');
 				return;
 			}
 		}
@@ -478,8 +585,10 @@ class VibeDosHostApp {
 	}
 
 	private shutdownGpuWorker(): void {
+		this.clearGpuInitTimer();
 		this.rejectPendingCaptures();
 		this.gpuActive = false;
+		this.gpuReady = false;
 		this.gpuBackend = null;
 		this.gpuInfo = null;
 		if (this.gpuWorker) {
@@ -515,6 +624,13 @@ class VibeDosHostApp {
 		}
 	}
 
+	private clearHelloRetry(): void {
+		if (this.helloRetryTimer !== null) {
+			clearInterval(this.helloRetryTimer);
+			this.helloRetryTimer = null;
+		}
+	}
+
 	private startHandshake(): void {
 		window.addEventListener('message', (event: MessageEvent) => {
 			if (event.source !== window.parent) return;
@@ -523,10 +639,12 @@ class VibeDosHostApp {
 			if (!data || data.protocol !== VIBEDOS_HOST_PROTOCOL || data.type !== 'attach') return;
 			const attachedPort = event.ports[0];
 			if (!attachedPort) return;
+			this.clearHelloRetry();
 			this.attachPort(attachedPort);
 		});
 
-		if (window.parent && window.parent !== window) {
+		const sendHello = (): void => {
+			if (!window.parent || window.parent === window || this.port) return;
 			const hello: VibeDosHandshakeMsg = {
 				type: 'hello',
 				protocol: VIBEDOS_HOST_PROTOCOL,
@@ -537,6 +655,19 @@ class VibeDosHostApp {
 			} catch {
 				// Ignore if parent window is already closing.
 			}
+		};
+
+		if (window.parent && window.parent !== window) {
+			sendHello();
+			let attempts = 0;
+			this.helloRetryTimer = setInterval(() => {
+				attempts++;
+				if (this.port || attempts >= HELLO_MAX_RETRIES) {
+					this.clearHelloRetry();
+					return;
+				}
+				sendHello();
+			}, HELLO_RETRY_INTERVAL_MS);
 		}
 	}
 
@@ -842,6 +973,15 @@ class VibeDosHostApp {
 				});
 			};
 
+			worker.onmessageerror = (): void => {
+				if (this.worker !== worker) return;
+				this.running = false;
+				this.postToParent({
+					type: 'error',
+					message: 'vibeDOS worker message deserialization failed.',
+				});
+			};
+
 			const bootBytes =
 				msg.hdaRemote && msg.bootDrive === 0x80
 					? null
@@ -853,15 +993,18 @@ class VibeDosHostApp {
 				type: 'boot',
 				diskBytes: bootBytes,
 				bootDrive: msg.bootDrive,
+				cpuCount: msg.cpuCount,
 				fdaBytes: msg.fdaBytes ?? null,
 				hdaBytes: msg.hdaBytes ?? null,
 				hdaRemote,
+				stateBytes: msg.stateBytes ?? null,
 				memoryBuffer: buffers?.isShared ? buffers.ramBuffer : undefined,
 				controlBuffer: buffers?.isShared ? buffers.controlBuffer : undefined,
 				fbBuffer: buffers?.isShared ? buffers.videoBuffer : undefined,
 				cyclesPerSlice: msg.cyclesPerSlice,
 			};
-			worker.postMessage(bootMsg);
+			const transfer: Transferable[] = msg.stateBytes ? [msg.stateBytes] : [];
+			worker.postMessage(bootMsg, transfer);
 			this.startLoop();
 		} catch (error) {
 			this.terminateWorker();
@@ -1437,32 +1580,29 @@ class VibeDosHostApp {
 			this.syncGuestCursorTo(gx, gy, buttons, edge !== 'move');
 		};
 
-		this.canvas.addEventListener('pointerenter', (event: PointerEvent) => {
+		this.onCanvasPointerEnter = (event: PointerEvent) => {
 			forwardMouse(event, 'enter');
-		});
-
-		this.canvas.addEventListener('pointermove', (event: PointerEvent) => {
+		};
+		this.onCanvasPointerMove = (event: PointerEvent) => {
 			forwardMouse(event, 'move');
-		});
-
-		this.canvas.addEventListener('pointerdown', (event: PointerEvent) => {
+		};
+		this.onCanvasPointerDown = (event: PointerEvent) => {
 			this.canvas.focus({ preventScroll: true });
 			forwardMouse(event, 'down');
-		});
-
-		this.canvas.addEventListener('pointerup', (event: PointerEvent) => {
+		};
+		this.onCanvasPointerUp = (event: PointerEvent) => {
 			forwardMouse(event, 'up');
-		});
+		};
+		this.onCanvasContextMenu = (event: MouseEvent) => {
+			event.preventDefault();
+		};
+		this.bindCanvasListeners(this.canvas);
 
 		window.addEventListener('pointerup', (event: PointerEvent) => {
 			if (this.lastMouseButtons === 0) return;
 			if (event.target === this.canvas) return;
 			const nextButtons = (event.buttons & 0x07) & ~pointerButtonBit(event.button);
 			this.syncGuestCursorTo(this.guestMouseX, this.guestMouseY, nextButtons, true);
-		});
-
-		this.canvas.addEventListener('contextmenu', (event: MouseEvent) => {
-			event.preventDefault();
 		});
 
 		document.addEventListener('pointerlockchange', () => {
@@ -1475,6 +1615,7 @@ class VibeDosHostApp {
 		});
 
 		window.addEventListener('pagehide', () => {
+			this.clearHelloRetry();
 			this.stopLoop();
 			this.terminateWorker();
 			this.shutdownGpuWorker();

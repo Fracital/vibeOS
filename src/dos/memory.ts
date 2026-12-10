@@ -176,6 +176,44 @@ export class Pic8259 {
 	readData(): number {
 		return this.imr;
 	}
+
+	exportState(): {
+		imr: number;
+		irr: number;
+		isr: number;
+		vectorBase: number;
+		icwStep: number;
+		icw4Needed: boolean;
+		readIsr: boolean;
+	} {
+		return {
+			imr: this.imr & 0xFF,
+			irr: this.irr & 0xFF,
+			isr: this.isr & 0xFF,
+			vectorBase: this.vectorBase & 0xFF,
+			icwStep: this.icwStep,
+			icw4Needed: this.icw4Needed,
+			readIsr: this.readIsr,
+		};
+	}
+
+	importState(state: {
+		imr: number;
+		irr: number;
+		isr: number;
+		vectorBase: number;
+		icwStep: number;
+		icw4Needed: boolean;
+		readIsr: boolean;
+	}): void {
+		this.imr = state.imr & 0xFF;
+		this.irr = state.irr & 0xFF;
+		this.isr = state.isr & 0xFF;
+		this.vectorBase = state.vectorBase & 0xFF;
+		this.icwStep = state.icwStep | 0;
+		this.icw4Needed = Boolean(state.icw4Needed);
+		this.readIsr = Boolean(state.readIsr);
+	}
 }
 
 interface PitChannel {
@@ -300,6 +338,27 @@ export class Pit8253 {
 		ch.readHigh = false;
 		ch.latched = null;
 		return (val >> 8) & 0xFF;
+	}
+
+	exportState(): { channels: PitChannel[] } {
+		return {
+			channels: this.channels.map((ch) => ({ ...ch })),
+		};
+	}
+
+	importState(state: { channels: PitChannel[] }): void {
+		for (let i = 0; i < 3; i++) {
+			const src = state.channels[i];
+			if (!src) continue;
+			const dst = this.channels[i];
+			dst.reload = src.reload;
+			dst.count = src.count;
+			dst.mode = src.mode;
+			dst.accessMode = src.accessMode;
+			dst.latched = src.latched;
+			dst.readHigh = Boolean(src.readHigh);
+			dst.writeHigh = Boolean(src.writeHigh);
+		}
 	}
 }
 
@@ -1581,5 +1640,127 @@ export class DosMemory {
 			case 0x37: return toBcd(Math.floor(now.getFullYear() / 100));
 			default: return this.cmosRam[reg & 0x7F];
 		}
+	}
+
+	exportState(): {
+		ramSize: number;
+		memoryMb: number;
+		a20Enabled: boolean;
+		picMaster: ReturnType<Pic8259['exportState']>;
+		picSlave: ReturnType<Pic8259['exportState']>;
+		pit: ReturnType<Pit8253['exportState']>;
+		kbd: {
+			queue: KbdQueueEntry[];
+			lastByte: number;
+			lastIsAux: boolean;
+			pendingCommand: number;
+			commandByte: number;
+			auxEnabled: boolean;
+			auxReporting: boolean;
+			auxSampleRate: number;
+			auxResolution: number;
+			auxScaling21: boolean;
+			auxRemoteMode: boolean;
+			auxExpectParam: number;
+			auxButtons: number;
+		};
+		port61: number;
+		refreshToggle: number;
+		cmosIndex: number;
+		cmosRam: number[];
+		fdc: {
+			dor: number;
+			ccr: number;
+			cmd: number;
+			paramExpected: number;
+			params: number[];
+			result: number[];
+			senseQueue: Array<[number, number]>;
+			cyl: number[];
+		};
+	} {
+		return {
+			ramSize: this.ramSize,
+			memoryMb: this.memoryMb,
+			a20Enabled: this.a20Enabled,
+			picMaster: this.picMaster.exportState(),
+			picSlave: this.picSlave.exportState(),
+			pit: this.pit.exportState(),
+			kbd: {
+				queue: this.kbdQueue.map((e) => ({ byte: e.byte & 0xFF, isAux: Boolean(e.isAux) })),
+				lastByte: this.kbdLastByte & 0xFF,
+				lastIsAux: this.kbdLastIsAux,
+				pendingCommand: this.kbdPendingCommand & 0xFF,
+				commandByte: this.kbdCommandByte & 0xFF,
+				auxEnabled: this.auxEnabled,
+				auxReporting: this.auxReporting,
+				auxSampleRate: this.auxSampleRate,
+				auxResolution: this.auxResolution,
+				auxScaling21: this.auxScaling21,
+				auxRemoteMode: this.auxRemoteMode,
+				auxExpectParam: this.auxExpectParam,
+				auxButtons: this.auxButtons,
+			},
+			port61: this.port61 & 0xFF,
+			refreshToggle: this.refreshToggle & 0xFF,
+			cmosIndex: this.cmosIndex & 0x7F,
+			cmosRam: Array.from(this.cmosRam),
+			fdc: {
+				dor: this.fdcDor & 0xFF,
+				ccr: this.fdcCcr & 0xFF,
+				cmd: this.fdcCmd & 0xFF,
+				paramExpected: this.fdcParamExpected,
+				params: this.fdcParams.slice(),
+				result: this.fdcResult.slice(),
+				senseQueue: this.fdcSenseQueue.map(([a, b]): [number, number] => [a & 0xFF, b & 0xFF]),
+				cyl: Array.from(this.fdcCyl),
+			},
+		};
+	}
+
+	importState(state: ReturnType<DosMemory['exportState']>): void {
+		this.a20Enabled = Boolean(state.a20Enabled);
+		this.picMaster.importState(state.picMaster);
+		this.picSlave.importState(state.picSlave);
+		this.pit.importState(state.pit);
+		this.kbdQueue.length = 0;
+		for (const e of state.kbd.queue) {
+			this.kbdQueue.push({ byte: e.byte & 0xFF, isAux: Boolean(e.isAux) });
+		}
+		this.kbdLastByte = state.kbd.lastByte & 0xFF;
+		this.kbdLastIsAux = Boolean(state.kbd.lastIsAux);
+		this.kbdPendingCommand = state.kbd.pendingCommand & 0xFF;
+		this.kbdCommandByte = state.kbd.commandByte & 0xFF;
+		this.auxEnabled = Boolean(state.kbd.auxEnabled);
+		this.auxReporting = Boolean(state.kbd.auxReporting);
+		this.auxSampleRate = state.kbd.auxSampleRate;
+		this.auxResolution = state.kbd.auxResolution;
+		this.auxScaling21 = Boolean(state.kbd.auxScaling21);
+		this.auxRemoteMode = Boolean(state.kbd.auxRemoteMode);
+		this.auxExpectParam = state.kbd.auxExpectParam;
+		this.auxButtons = state.kbd.auxButtons;
+		this.port61 = state.port61 & 0xFF;
+		this.refreshToggle = state.refreshToggle & 0xFF;
+		this.cmosIndex = state.cmosIndex & 0x7F;
+		for (let i = 0; i < 128; i++) {
+			this.cmosRam[i] = (state.cmosRam[i] ?? 0) & 0xFF;
+		}
+		this.fdcDor = state.fdc.dor & 0xFF;
+		this.fdcCcr = state.fdc.ccr & 0xFF;
+		this.fdcCmd = state.fdc.cmd & 0xFF;
+		this.fdcParamExpected = state.fdc.paramExpected;
+		this.fdcParams.length = 0;
+		this.fdcParams.push(...state.fdc.params);
+		this.fdcResult.length = 0;
+		this.fdcResult.push(...state.fdc.result);
+		this.fdcSenseQueue.length = 0;
+		for (const [a, b] of state.fdc.senseQueue) {
+			this.fdcSenseQueue.push([a & 0xFF, b & 0xFF]);
+		}
+		for (let i = 0; i < 4; i++) {
+			this.fdcCyl[i] = (state.fdc.cyl[i] ?? 0) & 0xFF;
+		}
+		this.clearJitCodePages();
+		this.smcVersion = (this.smcVersion + 1) | 0;
 	}
 }

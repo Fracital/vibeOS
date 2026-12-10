@@ -230,7 +230,7 @@ export const xfceDirectoryFiles: Readonly<Record<string, string>> = {
 	'xfce-network.directory': directory('applications-internet', 'Internet', 'Applications for Internet access'),
 	'xfce-office.directory': directory('applications-office', 'Office', 'Office and productivity applications'),
 	'xfce-other.directory': directory('applications-other', 'Other', "Applications that don't fit into other categories"),
-	'xfce-personal.directory': directory('preferences-desktop-personal', 'Personal', 'Personal settings'),
+	'xfce-personal.directory': directory('preferences-desktop', 'Personal', 'Personal settings'),
 	'xfce-science.directory': directory('applications-science', 'Science', 'Scientific software'),
 	'xfce-screensavers.directory': directory('preferences-desktop-screensaver', 'Screensavers', 'Screensaver applets'),
 	'xfce-settings.directory': directory('preferences-desktop', 'Settings', 'Desktop and system settings applications'),

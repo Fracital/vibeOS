@@ -191,6 +191,39 @@ export class PciDevice {
 			}
 		}
 	}
+
+	exportState(): {
+		bus: number;
+		slot: number;
+		func: number;
+		config: Uint8Array;
+		probingBars: number[];
+	} {
+		const probingBars: number[] = [];
+		for (const [off, bar] of this.bars) {
+			if (bar.probing) probingBars.push(off);
+		}
+		probingBars.sort((a, b) => a - b);
+		return {
+			bus: this.bus,
+			slot: this.slot,
+			func: this.func,
+			config: new Uint8Array(this.config),
+			probingBars,
+		};
+	}
+
+	importState(state: { config: Uint8Array; probingBars?: number[] }): void {
+		this.config.set(state.config.subarray(0, Math.min(256, state.config.length)));
+		const probing = new Set(state.probingBars ?? []);
+		for (const [off, bar] of this.bars) {
+			bar.probing = probing.has(off);
+			if (bar.onRelocate) {
+				const aligned = (this.getU32Raw(off) & bar.mask) >>> 0;
+				bar.onRelocate(aligned);
+			}
+		}
+	}
 }
 
 export interface PciBusOptions {
@@ -427,5 +460,27 @@ export class PciBus implements IoPortHandler {
 		}
 		this.out16(port, v & 0xFFFF);
 		this.out16(port + 2, (v >>> 16) & 0xFFFF);
+	}
+
+	exportState(): {
+		configAddress: number;
+		devices: Array<ReturnType<PciDevice['exportState']>>;
+	} {
+		const keys = Array.from(this.devices.keys()).sort((a, b) => a - b);
+		return {
+			configAddress: this.configAddress >>> 0,
+			devices: keys.map((k) => this.devices.get(k)!.exportState()),
+		};
+	}
+
+	importState(state: ReturnType<PciBus['exportState']>): void {
+		this.configAddress = state.configAddress >>> 0;
+		for (const devState of state.devices) {
+			const key = bdfKey(devState.bus, devState.slot, devState.func);
+			const dev = this.devices.get(key);
+			if (dev) {
+				dev.importState(devState);
+			}
+		}
 	}
 }

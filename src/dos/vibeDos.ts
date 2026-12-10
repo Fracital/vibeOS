@@ -1,6 +1,16 @@
 // vibeDOS machine orchestrator: wires DosMemory, VgaController, BochsSvga, IdeController,
 // PciBus, SerialMouse, InPortMouse, DualDmaController, AudioHardware, DosExtenders, Cpu16, PcBios, and DosKernel.
 
+import {
+	APIC_DELIVERY_FIXED,
+	APIC_DELIVERY_INIT,
+	APIC_DELIVERY_SIPI,
+	APIC_SHORTHAND_ALL_EXCL,
+	APIC_SHORTHAND_ALL_INCL,
+	APIC_SHORTHAND_NONE,
+	IoApic,
+	LocalApic,
+} from './apic';
 import { AudioHardware } from './audioHardware';
 import { PcBios, type DiskImage } from './bios';
 import { Cpu16 } from './cpu16';
@@ -12,6 +22,12 @@ import { DosMemory, type DosMemoryOptions } from './memory';
 import { Ne2000Nic } from './ne2000';
 import { PciBus } from './pci';
 import { InPortMouse, SerialMouse } from './serialMouse';
+import {
+	inspectVibeDosSnapshot,
+	restoreVibeDosSnapshot,
+	saveVibeDosSnapshot,
+	type SnapshotSummary,
+} from './snapshot';
 import { BochsSvga, type SvgaFrame } from './svga';
 import { VgaController, type VideoFrame } from './vga';
 
@@ -25,6 +41,8 @@ export {
 	DualDmaController,
 	IdeController,
 	InPortMouse,
+	IoApic,
+	LocalApic,
 	MemoryDosFs,
 	MemoryIdeBlockDevice,
 	Ne2000Nic,
@@ -32,15 +50,19 @@ export {
 	PciBus,
 	SerialMouse,
 	VgaController,
+	inspectVibeDosSnapshot,
 	parseMzHeader,
 	parseNeHeader,
+	restoreVibeDosSnapshot,
+	saveVibeDosSnapshot,
 };
-export type { DiskImage, DosFsLike, DosMemoryOptions, IdeBlockDevice, SvgaFrame, VideoFrame };
+export type { DiskImage, DosFsLike, DosMemoryOptions, IdeBlockDevice, SnapshotSummary, SvgaFrame, VideoFrame };
 
 export interface VibeDosOptions {
 	shared?: boolean;
 	memoryBuffer?: ArrayBuffer | SharedArrayBuffer;
 	memoryMb?: number;
+	cpuCount?: number;
 	hdaBytes?: Uint8Array | IdeBlockDevice;
 }
 
@@ -64,8 +86,12 @@ export class VibeDosMachine {
 	readonly inPortMouse: InPortMouse;
 	readonly dma: DualDmaController;
 	readonly audio: AudioHardware;
+	readonly apic: LocalApic;
+	readonly ioApic: IoApic;
+	readonly cpuCount: number;
 	readonly dosExtenders: DosExtenders;
 	readonly cpu: Cpu16;
+	readonly apCpus: Cpu16[];
 	readonly bios: PcBios;
 	readonly dos: DosKernel;
 
@@ -119,10 +145,29 @@ export class VibeDosMachine {
 		this.audio = new AudioHardware();
 		this.audio.attachToMemory(this.memory, this.dma);
 
+		this.cpuCount = Math.max(1, Math.min(8, Math.floor(options?.cpuCount ?? 1)));
+		this.apic = new LocalApic(0, (destApicId, deliveryMode, vector, shorthand) =>
+			this.handleIpi(destApicId, deliveryMode, vector, shorthand),
+		);
+		this.apic.attachToMemory(this.memory);
+		this.ioApic = new IoApic(this.cpuCount);
+		this.ioApic.attachToMemory(this.memory);
+
 		this.dosExtenders = new DosExtenders(this.memory);
 
 		this.cpu = new Cpu16(this.memory);
+		this.cpu.apicId = 0;
+		this.cpu.cpuCount = this.cpuCount;
+		this.apCpus = [];
+		for (let id = 1; id < this.cpuCount; id++) {
+			const ap = new Cpu16(this.memory);
+			ap.apicId = id;
+			ap.cpuCount = this.cpuCount;
+			ap.halted = true;
+			this.apCpus.push(ap);
+		}
 		this.bios = new PcBios(this.memory, this.vga);
+		this.bios.installMpTable(this.cpuCount);
 		this.bios.setSvga(this.svga);
 		this.dos = new DosKernel(this.memory, this.bios);
 		this.bios.attachDosExtenders(this.dosExtenders);
@@ -183,6 +228,18 @@ export class VibeDosMachine {
 		}
 
 		this.cpu.reset();
+		this.cpu.apicId = 0;
+		this.cpu.cpuCount = this.cpuCount;
+		this.apic.reset();
+		this.ioApic.reset();
+		for (let i = 0; i < this.apCpus.length; i++) {
+			const ap = this.apCpus[i];
+			const id = i + 1;
+			ap.reset();
+			ap.apicId = id;
+			ap.cpuCount = this.cpuCount;
+			ap.halted = true;
+		}
 
 		// When booting a real OS disk image, detach built-in DOS/extender hooks from the IVT
 		// and clear the "EMMXXXX0" signature at F000:000A so guest OSes (e.g. Win95/98 V86MMGR
@@ -216,8 +273,54 @@ export class VibeDosMachine {
 		return this.dos.loadProgram(path, args, this.cpu, false);
 	}
 
+	private handleIpi(
+		destApicId: number,
+		deliveryMode: number,
+		vector: number,
+		shorthand: number,
+	): void {
+		if (this.apCpus.length === 0) return;
+		const targets: Cpu16[] = [];
+		if (shorthand === APIC_SHORTHAND_NONE) {
+			for (const ap of this.apCpus) {
+				if (ap.apicId === destApicId) {
+					targets.push(ap);
+				}
+			}
+		} else if (shorthand === APIC_SHORTHAND_ALL_INCL || shorthand === APIC_SHORTHAND_ALL_EXCL) {
+			for (const ap of this.apCpus) {
+				targets.push(ap);
+			}
+		}
+
+		for (const ap of targets) {
+			const id = ap.apicId;
+			if (deliveryMode === APIC_DELIVERY_INIT) {
+				ap.reset();
+				ap.apicId = id;
+				ap.cpuCount = this.cpuCount;
+				ap.halted = true;
+			} else if (deliveryMode === APIC_DELIVERY_SIPI) {
+				ap.reset();
+				ap.apicId = id;
+				ap.cpuCount = this.cpuCount;
+				ap.cs = ((vector & 0xFF) << 8) & 0xFFFF;
+				ap.ip = 0;
+				ap.halted = false;
+			} else if (deliveryMode === APIC_DELIVERY_FIXED) {
+				ap.halted = false;
+			}
+		}
+	}
+
 	stepFrame(cycles = 50000): StepFrameResult {
 		const executed = this.cpu.run(cycles);
+		for (let i = 0; i < this.apCpus.length; i++) {
+			const ap = this.apCpus[i];
+			if (!ap.halted && !ap.terminated) {
+				ap.run(cycles);
+			}
+		}
 		if (this.cpu.halted) {
 			// Fast-forward PIT when halted so HLT-based timer waits wake up on the next IRQ 0.
 			const ch0 = this.memory.pit.channels[0];
@@ -368,5 +471,42 @@ export class VibeDosMachine {
 
 	getConsoleOutput(): string {
 		return this.bios.consoleOutput;
+	}
+
+	exportMachineMeta(): {
+		cpuCount: number;
+		pitInsnAccum: number;
+		lastMouseX: number | null;
+		lastMouseY: number | null;
+		lastMouseButtons: number;
+	} {
+		return {
+			cpuCount: this.cpuCount,
+			pitInsnAccum: this.pitInsnAccum,
+			lastMouseX: this.lastMouseX,
+			lastMouseY: this.lastMouseY,
+			lastMouseButtons: this.lastMouseButtons,
+		};
+	}
+
+	importMachineMeta(meta: {
+		cpuCount?: number;
+		pitInsnAccum: number;
+		lastMouseX: number | null;
+		lastMouseY: number | null;
+		lastMouseButtons: number;
+	}): void {
+		this.pitInsnAccum = meta.pitInsnAccum ?? 0;
+		this.lastMouseX = meta.lastMouseX ?? null;
+		this.lastMouseY = meta.lastMouseY ?? null;
+		this.lastMouseButtons = meta.lastMouseButtons ?? 0;
+	}
+
+	saveState(): Uint8Array {
+		return saveVibeDosSnapshot(this);
+	}
+
+	restoreState(buf: Uint8Array): void {
+		restoreVibeDosSnapshot(this, buf);
 	}
 }

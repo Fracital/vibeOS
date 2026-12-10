@@ -1015,6 +1015,66 @@
 	accent-color: var(--gtk-selected-bg, #3584e4);
 }
 
+.vibebox-processor-form.vqt-form-grid {
+	align-items: start;
+	row-gap: 12px;
+}
+
+.vibebox-processor-form.vqt-form-grid > label {
+	padding-top: 3px;
+}
+
+.vibebox-color-slider-row {
+	display: flex;
+	align-items: flex-start;
+	gap: 8px;
+	width: 100%;
+	min-width: 0;
+}
+
+.vibebox-color-slider-col {
+	display: flex;
+	flex-direction: column;
+	flex: 1 1 auto;
+	min-width: 80px;
+	gap: 2px;
+}
+
+.vibebox-color-slider-input {
+	width: 100%;
+	margin: 2px 0 0 0;
+	accent-color: var(--gtk-selected-bg, #3584e4);
+}
+
+.vibebox-color-slider-bar {
+	height: 4px;
+	width: 100%;
+	border-radius: 1px;
+	box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.14);
+}
+
+.vibebox-color-slider-ticks {
+	display: flex;
+	justify-content: space-between;
+	font-size: 10.5px;
+	line-height: 1.2;
+	opacity: 0.78;
+	margin-top: 1px;
+	user-select: none;
+}
+
+.vibebox-color-slider-spin-wrap {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	flex-shrink: 0;
+}
+
+.vibebox-color-slider-suffix {
+	font-size: 12px;
+	user-select: none;
+}
+
 .vibebox-boot-list {
 	display: flex;
 	flex-direction: column;

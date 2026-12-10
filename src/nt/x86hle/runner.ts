@@ -330,6 +330,19 @@ export class X86HleKernel {
 	private readonly callbacks: X86HleKernelCallbacks;
 	private readonly timers = new Map<string, RegisteredTimer>();
 	private lastRenderedTreeVersion = -1;
+	// Serializes top-level CPU work (runFrame, runLoaded, host-triggered WndProc
+	// calls) so re-entrant callbacks like onWindowTreeUpdate -> resizePrimaryWindow
+	// or async DOM events never interleave on the shared X86Cpu instance.
+	private cpuQueue: Promise<void> = Promise.resolve();
+
+	private enqueueCpuTask<T>(task: () => Promise<T>): Promise<T> {
+		const run = this.cpuQueue.then(task, task);
+		this.cpuQueue = run.then(
+			() => undefined,
+			() => undefined,
+		);
+		return run;
+	}
 
 	constructor(options: X86HleRunOptions) {
 		this.kernel = options.kernel;
@@ -638,6 +651,10 @@ export class X86HleKernel {
 	}
 
 	async runLoaded(maxSteps = this.maxSteps): Promise<X86HleRunResult> {
+		return this.enqueueCpuTask(() => this.runLoadedInternal(maxSteps));
+	}
+
+	private async runLoadedInternal(maxSteps = this.maxSteps): Promise<X86HleRunResult> {
 		if (!this.loadedImage) {
 			throw new Error('No PE32 image loaded into X86HleKernel');
 		}
@@ -678,6 +695,10 @@ export class X86HleKernel {
 	// Execute a bounded instruction slice, tick WM_TIMER timers, and flush dirty
 	// framebuffers and window tree updates without blocking the browser UI thread.
 	async runFrame(maxInstructions = 50_000, maxWallMs = 10): Promise<X86HleFrameResult> {
+		return this.enqueueCpuTask(() => this.runFrameInternal(maxInstructions, maxWallMs));
+	}
+
+	private async runFrameInternal(maxInstructions = 50_000, maxWallMs = 10): Promise<X86HleFrameResult> {
 		if (!this.loadedImage) {
 			throw new Error('No PE32 image loaded into X86HleKernel');
 		}
@@ -853,12 +874,9 @@ export class X86HleKernel {
 	}
 
 	private async invokeGuestStdcall(entryAddr: number, args: number[]): Promise<number> {
+		const savedRegs = new Uint32Array(this.cpu.regs);
 		const savedEip = this.cpu.eip;
-		const savedEsp = this.cpu.esp;
-		const savedEbx = this.cpu.ebx;
-		const savedEbp = this.cpu.ebp;
-		const savedEsi = this.cpu.esi;
-		const savedEdi = this.cpu.edi;
+		const savedEflags = this.cpu.eflags;
 		this.win32.callbackDepth++;
 		// Push arguments right-to-left (stdcall) and then sentinel return address
 		for (let i = args.length - 1; i >= 0; i--) {
@@ -868,6 +886,7 @@ export class X86HleKernel {
 		this.cpu.eip = entryAddr >>> 0;
 
 		let guard = 0;
+		let retVal = 0;
 		try {
 			while (!this.cpu.halted && !this.win32.exited && this.cpu.eip !== WNDPROC_RETURN_SENTINEL && guard < 10_000_000) {
 				guard++;
@@ -885,20 +904,16 @@ export class X86HleKernel {
 					break;
 				}
 			}
+			retVal = this.cpu.eax;
 		} finally {
 			this.win32.callbackDepth--;
+			// Restore full CPU context so host-initiated callbacks between frames
+			// never clobber caller-saved registers, EFLAGS, or ESP.
+			this.cpu.regs.set(savedRegs);
+			this.cpu.eip = savedEip;
+			this.cpu.eflags = savedEflags;
 		}
 
-		const retVal = this.cpu.eax;
-		// If the callback did not cleanly return to the sentinel, restore stack and callee-saved registers.
-		if (this.cpu.eip !== WNDPROC_RETURN_SENTINEL) {
-			this.cpu.esp = savedEsp;
-			this.cpu.ebx = savedEbx;
-			this.cpu.ebp = savedEbp;
-			this.cpu.esi = savedEsi;
-			this.cpu.edi = savedEdi;
-		}
-		this.cpu.eip = savedEip;
 		return retVal;
 	}
 
@@ -1051,17 +1066,19 @@ export class X86HleKernel {
 	}
 
 	async injectTabSelect(tabHwnd: number, index: number): Promise<void> {
-		await this.win32.selectTabControlItem(tabHwnd, index);
+		return this.enqueueCpuTask(() => this.win32.selectTabControlItem(tabHwnd, index));
 	}
 
 	async resizeWindow(hwnd: number, width: number, height: number): Promise<void> {
-		await this.win32.resizeWindowFromHost(hwnd, width, height);
+		return this.enqueueCpuTask(() => this.win32.resizeWindowFromHost(hwnd, width, height));
 	}
 
 	async resizePrimaryWindow(width: number, height: number): Promise<void> {
-		const primary = selectPrimaryWin32Window(this.win32.getWindowTreeSnapshot().windows);
-		if (!primary) return;
-		await this.win32.resizeWindowFromHost(primary.hwnd, width, height);
+		return this.enqueueCpuTask(async () => {
+			const primary = selectPrimaryWin32Window(this.win32.getWindowTreeSnapshot().windows);
+			if (!primary) return;
+			await this.win32.resizeWindowFromHost(primary.hwnd, width, height);
+		});
 	}
 
 	registerTimer(hwnd: number, timerId: number, intervalMs: number): void {

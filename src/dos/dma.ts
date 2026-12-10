@@ -224,6 +224,46 @@ class DmaController8237 {
 				break;
 		}
 	}
+
+	exportState(): {
+		flipFlop: boolean;
+		command: number;
+		status: number;
+		temp: number;
+		channels: DmaChannelState[];
+	} {
+		return {
+			flipFlop: this.flipFlop,
+			command: this.command & 0xFF,
+			status: this.status & 0xFF,
+			temp: this.temp & 0xFF,
+			channels: this.channels.map((ch) => ({ ...ch })),
+		};
+	}
+
+	importState(state: ReturnType<DmaController8237['exportState']>): void {
+		this.flipFlop = Boolean(state.flipFlop);
+		this.command = state.command & 0xFF;
+		this.status = state.status & 0xFF;
+		this.temp = state.temp & 0xFF;
+		for (let i = 0; i < 4; i++) {
+			const src = state.channels[i];
+			if (!src) continue;
+			const dst = this.channels[i];
+			dst.baseAddr = src.baseAddr & 0xFFFF;
+			dst.currentAddr = src.currentAddr & 0xFFFF;
+			dst.baseCount = src.baseCount & 0xFFFF;
+			dst.currentCount = src.currentCount & 0xFFFF;
+			dst.page = src.page & 0xFF;
+			dst.masked = Boolean(src.masked);
+			dst.request = Boolean(src.request);
+			dst.transferType = src.transferType & 0x03;
+			dst.autoInit = Boolean(src.autoInit);
+			dst.decrement = Boolean(src.decrement);
+			dst.mode = src.mode & 0x03;
+			dst.tcReached = Boolean(src.tcReached);
+		}
+	}
 }
 
 export class DualDmaController {
@@ -415,5 +455,25 @@ export class DualDmaController {
 		}
 		state.currentCount = nextCount & 0xFFFF;
 		return false;
+	}
+
+	exportState(): {
+		master: ReturnType<DmaController8237['exportState']>;
+		slave: ReturnType<DmaController8237['exportState']>;
+		pageLatch: number[];
+	} {
+		return {
+			master: this.master.exportState(),
+			slave: this.slave.exportState(),
+			pageLatch: Array.from(this.pageLatch),
+		};
+	}
+
+	importState(state: ReturnType<DualDmaController['exportState']>): void {
+		this.master.importState(state.master);
+		this.slave.importState(state.slave);
+		for (let i = 0; i < this.pageLatch.length; i++) {
+			this.pageLatch[i] = (state.pageLatch[i] ?? 0) & 0xFF;
+		}
 	}
 }

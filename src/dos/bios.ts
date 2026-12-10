@@ -2,7 +2,7 @@
 
 import { Cpu16, REG_EDI, SREG_ES } from './cpu16';
 import type { DosExtenders } from './dosExtenders';
-import { MemoryIdeBlockDevice, type IdeBlockDevice } from './ide';
+import { MemoryIdeBlockDevice, type DirtySectorEntry, type IdeBlockDevice } from './ide';
 import {
 	BochsSvga,
 	VBE_DISPI_DISABLED,
@@ -158,6 +158,12 @@ const INT08_ROM_OFF = 0xFEA5;
 const INT09_ROM_OFF = 0xE987;
 const INT13_ROM_OFF = 0xEC59;
 
+// Intel MP Specification v1.4 tables in BIOS ROM (well below sysConfigOff 0xE6F5)
+export const MP_CONFIG_ROM_OFF = 0xE400;
+export const MP_FLOATING_ROM_OFF = 0xE600;
+export const MP_CONFIG_ROM_PHYS = (BIOS_ROM_SEG << 4) + MP_CONFIG_ROM_OFF;
+export const MP_FLOATING_ROM_PHYS = (BIOS_ROM_SEG << 4) + MP_FLOATING_ROM_OFF;
+
 // VBE 2.0 VGA Option ROM tables at C000:0100 (OEM string) and C000:0140 (mode list)
 const VBE_ROM_SEG = 0xC000;
 const VBE_OEM_STR_OFF = 0x0100;
@@ -274,6 +280,170 @@ export class PcBios {
 
 	setSvga(svga: BochsSvga): void {
 		this.svga = svga;
+	}
+
+	// Install Intel MP Specification v1.4 Floating Pointer Structure (_MP_) at F000:E600
+	// and MP Configuration Table (PCMP) at F000:E400.
+	installMpTable(cpuCount: number): void {
+		const count = Math.max(1, Math.min(8, Math.floor(cpuCount)));
+		const pcmpBase = MP_CONFIG_ROM_PHYS;
+		const mpBase = MP_FLOATING_ROM_PHYS;
+
+		// Clear target ROM region (0xFE400..0xFE610) before writing fresh tables.
+		for (let addr = pcmpBase; addr < mpBase + 16; addr++) {
+			this.memory.writeRom8(addr, 0);
+		}
+
+		const pcmpBytes: number[] = [];
+		const pushU8 = (v: number): void => {
+			pcmpBytes.push(v & 0xFF);
+		};
+		const pushU16 = (v: number): void => {
+			pcmpBytes.push(v & 0xFF, (v >>> 8) & 0xFF);
+		};
+		const pushU32 = (v: number): void => {
+			pcmpBytes.push(v & 0xFF, (v >>> 8) & 0xFF, (v >>> 16) & 0xFF, (v >>> 24) & 0xFF);
+		};
+		const pushAscii = (str: string, len: number): void => {
+			for (let i = 0; i < len; i++) {
+				pcmpBytes.push(i < str.length ? str.charCodeAt(i) & 0x7F : 0x20);
+			}
+		};
+
+		// Reserve 44-byte PCMP header (filled once entry count and length are known).
+		for (let i = 0; i < 44; i++) pcmpBytes.push(0);
+
+		let entryCount = 0;
+		const cpuFeatures = (0x0000213F | (1 << 9) | (count > 1 ? 1 << 28 : 0)) >>> 0;
+
+		// Type 0: Processor entries (20 bytes each)
+		for (let apicId = 0; apicId < count; apicId++) {
+			pushU8(0); // Entry Type = Processor
+			pushU8(apicId); // Local APIC ID
+			pushU8(0x14); // Local APIC Version
+			pushU8(apicId === 0 ? 0x03 : 0x01); // Bit 0 = Enabled, Bit 1 = BSP
+			pushU32(0x00000543); // CPU signature (Family 5, Model 4, Stepping 3)
+			pushU32(cpuFeatures); // Feature flags
+			pushU32(0); // Reserved
+			pushU32(0); // Reserved
+			entryCount++;
+		}
+
+		// Type 1: Bus entries (8 bytes each): ISA (bus 0) and PCI (bus 1)
+		pushU8(1);
+		pushU8(0);
+		pushAscii('ISA', 6);
+		entryCount++;
+
+		pushU8(1);
+		pushU8(1);
+		pushAscii('PCI', 6);
+		entryCount++;
+
+		// Type 2: I/O APIC entry (8 bytes)
+		const ioApicId = count;
+		pushU8(2); // Entry Type = I/O APIC
+		pushU8(ioApicId); // I/O APIC ID
+		pushU8(0x11); // I/O APIC Version
+		pushU8(0x01); // Flags: Enabled
+		pushU32(0xFEC00000); // I/O APIC physical address
+		entryCount++;
+
+		// Type 3: I/O Interrupt Assignment entries (8 bytes each)
+		// Standard ISA IRQ 0..15 mapped 1:1 to I/O APIC INTIN 0..15
+		for (let irq = 0; irq < 16; irq++) {
+			pushU8(3); // Entry Type = I/O Interrupt Assignment
+			pushU8(0); // Interrupt Type = INT
+			pushU16(0x0000); // Polarity & Trigger Mode: conforms to ISA bus
+			pushU8(0); // Source Bus ID = 0 (ISA)
+			pushU8(irq); // Source Bus IRQ
+			pushU8(ioApicId); // Destination I/O APIC ID
+			pushU8(irq); // Destination I/O APIC INTIN#
+			entryCount++;
+		}
+
+		// Standard PCI INTA..INTD mapped to I/O APIC INTIN 16..19
+		for (let pin = 0; pin < 4; pin++) {
+			pushU8(3); // Entry Type = I/O Interrupt Assignment
+			pushU8(0); // Interrupt Type = INT
+			pushU16(0x000F); // Active-low, level-triggered
+			pushU8(1); // Source Bus ID = 1 (PCI)
+			pushU8(pin); // Source Bus IRQ (dev 0, INT A..D)
+			pushU8(ioApicId); // Destination I/O APIC ID
+			pushU8(16 + pin); // Destination I/O APIC INTIN#
+			entryCount++;
+		}
+
+		// Fill 44-byte PCMP header
+		const totalLen = pcmpBytes.length;
+		const writeHdrU16 = (off: number, v: number): void => {
+			pcmpBytes[off] = v & 0xFF;
+			pcmpBytes[off + 1] = (v >>> 8) & 0xFF;
+		};
+		const writeHdrU32 = (off: number, v: number): void => {
+			pcmpBytes[off] = v & 0xFF;
+			pcmpBytes[off + 1] = (v >>> 8) & 0xFF;
+			pcmpBytes[off + 2] = (v >>> 16) & 0xFF;
+			pcmpBytes[off + 3] = (v >>> 24) & 0xFF;
+		};
+		const writeHdrAscii = (off: number, str: string, len: number): void => {
+			for (let i = 0; i < len; i++) {
+				pcmpBytes[off + i] = i < str.length ? str.charCodeAt(i) & 0x7F : 0x20;
+			}
+		};
+
+		writeHdrAscii(0, 'PCMP', 4);
+		writeHdrU16(4, totalLen);
+		pcmpBytes[6] = 4; // Spec revision 1.4
+		pcmpBytes[7] = 0; // Checksum placeholder
+		writeHdrAscii(8, 'VIBEDOS ', 8);
+		writeHdrAscii(16, 'VIBEOS SMP  ', 12);
+		writeHdrU32(28, 0); // OEM table pointer
+		writeHdrU16(32, 0); // OEM table size
+		writeHdrU16(34, entryCount);
+		writeHdrU32(36, 0xFEE00000); // Local APIC base address
+		writeHdrU16(40, 0); // Extended table length
+		pcmpBytes[42] = 0; // Extended table checksum
+		pcmpBytes[43] = 0; // Reserved
+
+		let pcmpSum = 0;
+		for (let i = 0; i < totalLen; i++) {
+			pcmpSum = (pcmpSum + pcmpBytes[i]) & 0xFF;
+		}
+		pcmpBytes[7] = (256 - pcmpSum) & 0xFF;
+
+		for (let i = 0; i < totalLen; i++) {
+			this.memory.writeRom8(pcmpBase + i, pcmpBytes[i]);
+		}
+
+		// Build 16-byte MP Floating Pointer Structure (_MP_) at F000:E600
+		const mpBytes = new Uint8Array(16);
+		mpBytes[0] = 0x5F; // '_'
+		mpBytes[1] = 0x4D; // 'M'
+		mpBytes[2] = 0x50; // 'P'
+		mpBytes[3] = 0x5F; // '_'
+		mpBytes[4] = pcmpBase & 0xFF;
+		mpBytes[5] = (pcmpBase >>> 8) & 0xFF;
+		mpBytes[6] = (pcmpBase >>> 16) & 0xFF;
+		mpBytes[7] = (pcmpBase >>> 24) & 0xFF;
+		mpBytes[8] = 1; // Length = 1 paragraph (16 bytes)
+		mpBytes[9] = 4; // Spec revision 1.4
+		mpBytes[10] = 0; // Checksum placeholder
+		mpBytes[11] = 0; // MP Feature Byte 1 (0 = MP config table present)
+		mpBytes[12] = 0; // MP Feature Byte 2 (PIC mode)
+		mpBytes[13] = 0;
+		mpBytes[14] = 0;
+		mpBytes[15] = 0;
+
+		let mpSum = 0;
+		for (let i = 0; i < 16; i++) {
+			mpSum = (mpSum + mpBytes[i]) & 0xFF;
+		}
+		mpBytes[10] = (256 - mpSum) & 0xFF;
+
+		for (let i = 0; i < 16; i++) {
+			this.memory.writeRom8(mpBase + i, mpBytes[i]);
+		}
 	}
 
 	private writeSvgaDispi(svga: BochsSvga, index: number, value: number): void {
@@ -1767,6 +1937,88 @@ export class PcBios {
 				cpu.ch = 0x04;   // PS/2 / bus mouse
 				cpu.cl = 0x00;
 				return;
+		}
+	}
+
+	exportState(): {
+		lastDiskStatus: number;
+		currentVbeMode: number;
+		consoleOutput: string;
+		mouse: MouseState;
+		extraDiskDirtySectors: Array<{ drive: number; sectors: DirtySectorEntry[] }>;
+	} {
+		const extraDiskDirtySectors: Array<{ drive: number; sectors: DirtySectorEntry[] }> = [];
+		const drives = Array.from(this.disks.keys()).sort((a, b) => a - b);
+		for (const drive of drives) {
+			// Drives 0x80 and 0x81 are serialized via IdeController to avoid duplicate entries.
+			if (drive === 0x80 || drive === 0x81) continue;
+			const disk = this.disks.get(drive);
+			if (!disk || !disk.blockDevice.exportDirtySectors) continue;
+			const sectors = disk.blockDevice.exportDirtySectors();
+			if (sectors.length > 0) {
+				extraDiskDirtySectors.push({
+					drive,
+					sectors: sectors.map((e) => ({ lba: e.lba, data: new Uint8Array(e.data) })),
+				});
+			}
+		}
+		return {
+			lastDiskStatus: this.lastDiskStatus & 0xFF,
+			currentVbeMode: this.currentVbeMode & 0xFFFF,
+			consoleOutput: this.consoleOutput,
+			mouse: {
+				...this.mouse,
+				pressCount: [...this.mouse.pressCount] as [number, number, number],
+				releaseCount: [...this.mouse.releaseCount] as [number, number, number],
+				lastPressX: [...this.mouse.lastPressX] as [number, number, number],
+				lastPressY: [...this.mouse.lastPressY] as [number, number, number],
+				lastReleaseX: [...this.mouse.lastReleaseX] as [number, number, number],
+				lastReleaseY: [...this.mouse.lastReleaseY] as [number, number, number],
+			},
+			extraDiskDirtySectors,
+		};
+	}
+
+	importState(state: ReturnType<PcBios['exportState']>): void {
+		this.lastDiskStatus = state.lastDiskStatus & 0xFF;
+		this.currentVbeMode = state.currentVbeMode & 0xFFFF;
+		this.consoleOutput = state.consoleOutput ?? '';
+		if (state.mouse) {
+			const m = this.mouse;
+			const s = state.mouse;
+			m.x = s.x;
+			m.y = s.y;
+			m.buttons = s.buttons;
+			m.minX = s.minX;
+			m.maxX = s.maxX;
+			m.minY = s.minY;
+			m.maxY = s.maxY;
+			m.cursorVisible = s.cursorVisible;
+			m.userMask = s.userMask;
+			m.userSeg = s.userSeg;
+			m.userOff = s.userOff;
+			for (let i = 0; i < 3; i++) {
+				m.pressCount[i] = s.pressCount[i] ?? 0;
+				m.releaseCount[i] = s.releaseCount[i] ?? 0;
+				m.lastPressX[i] = s.lastPressX[i] ?? 0;
+				m.lastPressY[i] = s.lastPressY[i] ?? 0;
+				m.lastReleaseX[i] = s.lastReleaseX[i] ?? 0;
+				m.lastReleaseY[i] = s.lastReleaseY[i] ?? 0;
+			}
+		}
+		if (state.extraDiskDirtySectors) {
+			for (const entry of state.extraDiskDirtySectors) {
+				const disk = this.disks.get(entry.drive);
+				if (!disk) continue;
+				disk.blockDevice.clearDirtySectors?.();
+				if (disk.blockDevice.importDirtySectors) {
+					disk.blockDevice.importDirtySectors(entry.sectors);
+				} else if (!disk.readOnly && disk.blockDevice.writeSectors) {
+					for (const sec of entry.sectors) {
+						disk.blockDevice.writeSectors(sec.lba, sec.data);
+					}
+				}
+			}
 		}
 	}
 }

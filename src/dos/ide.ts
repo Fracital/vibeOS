@@ -27,17 +27,26 @@ export const ATA_ER_ABRT = 0x04;
 export const ATA_ER_TK0NF = 0x02;
 export const ATA_ER_AMNF = 0x01;
 
+export interface DirtySectorEntry {
+	lba: number;
+	data: Uint8Array;
+}
+
 export interface IdeBlockDevice {
 	readonly sizeBytes: number;
 	readonly readOnly?: boolean;
 	readSectors(lba: number, count: number): Uint8Array;
 	readSectorsInto?(lba: number, count: number, dest: Uint8Array, destOffset: number): boolean;
 	writeSectors?(lba: number, data: Uint8Array): void;
+	exportDirtySectors?(): DirtySectorEntry[];
+	importDirtySectors?(sectors: ReadonlyArray<DirtySectorEntry>): void;
+	clearDirtySectors?(): void;
 }
 
 export class MemoryIdeBlockDevice implements IdeBlockDevice {
 	readonly data: Uint8Array;
 	readonly readOnly: boolean;
+	private readonly dirtyLbas = new Set<number>();
 
 	constructor(image: Uint8Array, readOnly = false) {
 		this.data = image;
@@ -78,6 +87,40 @@ export class MemoryIdeBlockDevice implements IdeBlockDevice {
 		if (byteOff < 0 || byteOff >= this.data.byteLength) return;
 		const avail = Math.min(src.byteLength, this.data.byteLength - byteOff);
 		this.data.set(src.subarray(0, avail), byteOff);
+		const count = Math.ceil(avail / IDE_SECTOR_SIZE);
+		for (let i = 0; i < count; i++) {
+			this.dirtyLbas.add(lba + i);
+		}
+	}
+
+	exportDirtySectors(): DirtySectorEntry[] {
+		const lbas = Array.from(this.dirtyLbas).sort((a, b) => a - b);
+		const out: DirtySectorEntry[] = [];
+		for (const lba of lbas) {
+			const off = lba * IDE_SECTOR_SIZE;
+			if (off < 0 || off >= this.data.byteLength) continue;
+			const sector = new Uint8Array(IDE_SECTOR_SIZE);
+			const avail = Math.min(IDE_SECTOR_SIZE, this.data.byteLength - off);
+			sector.set(this.data.subarray(off, off + avail), 0);
+			out.push({ lba, data: sector });
+		}
+		return out;
+	}
+
+	importDirtySectors(sectors: ReadonlyArray<DirtySectorEntry>): void {
+		this.dirtyLbas.clear();
+		if (this.readOnly) return;
+		for (const entry of sectors) {
+			const off = entry.lba * IDE_SECTOR_SIZE;
+			if (off < 0 || off >= this.data.byteLength) continue;
+			const avail = Math.min(entry.data.byteLength, IDE_SECTOR_SIZE, this.data.byteLength - off);
+			this.data.set(entry.data.subarray(0, avail), off);
+			this.dirtyLbas.add(entry.lba);
+		}
+	}
+
+	clearDirtySectors(): void {
+		this.dirtyLbas.clear();
 	}
 }
 
@@ -738,5 +781,127 @@ export class IdeController implements IoPortHandler {
 
 	isIrqPending(): boolean {
 		return this.irqPending;
+	}
+
+	exportState(): {
+		errorReg: number;
+		featuresReg: number;
+		sectorCountReg: number;
+		lbaLowReg: number;
+		lbaMidReg: number;
+		lbaHighReg: number;
+		driveHeadReg: number;
+		statusReg: number;
+		controlReg: number;
+		irqPending: boolean;
+		transferDir: TransferDirection;
+		transferOffset: number;
+		transferLength: number;
+		transferLba: number;
+		transferSectorsRemaining: number;
+		transferChunkSectors: number;
+		transferLbaMode: boolean;
+		transferData: Uint8Array | null;
+		drives: Array<{
+			currentCylinders: number;
+			currentHeads: number;
+			currentSpt: number;
+			multipleSectors: number;
+			cowSectors: DirtySectorEntry[];
+			deviceDirtySectors: DirtySectorEntry[];
+		} | null>;
+	} {
+		const drives = this.drives.map((d) => {
+			if (!d) return null;
+			const cowSectors: DirtySectorEntry[] = Array.from(d.cowOverlay.entries())
+				.sort((a, b) => a[0] - b[0])
+				.map(([lba, data]) => ({ lba, data: new Uint8Array(data) }));
+			const deviceDirtySectors = d.device.exportDirtySectors
+				? d.device.exportDirtySectors().map((e) => ({ lba: e.lba, data: new Uint8Array(e.data) }))
+				: [];
+			return {
+				currentCylinders: d.currentCylinders,
+				currentHeads: d.currentHeads,
+				currentSpt: d.currentSpt,
+				multipleSectors: d.multipleSectors,
+				cowSectors,
+				deviceDirtySectors,
+			};
+		});
+		return {
+			errorReg: this.errorReg & 0xFF,
+			featuresReg: this.featuresReg & 0xFF,
+			sectorCountReg: this.sectorCountReg & 0xFF,
+			lbaLowReg: this.lbaLowReg & 0xFF,
+			lbaMidReg: this.lbaMidReg & 0xFF,
+			lbaHighReg: this.lbaHighReg & 0xFF,
+			driveHeadReg: this.driveHeadReg & 0xFF,
+			statusReg: this.statusReg & 0xFF,
+			controlReg: this.controlReg & 0xFF,
+			irqPending: this.irqPending,
+			transferDir: this.transferDir,
+			transferOffset: this.transferOffset,
+			transferLength: this.transferLength,
+			transferLba: this.transferLba,
+			transferSectorsRemaining: this.transferSectorsRemaining,
+			transferChunkSectors: this.transferChunkSectors,
+			transferLbaMode: this.transferLbaMode,
+			transferData:
+				this.transferDir !== 'none' && this.transferLength > 0
+					? this.transferBuf.slice(0, this.transferLength)
+					: null,
+			drives,
+		};
+	}
+
+	importState(state: ReturnType<IdeController['exportState']>): void {
+		this.errorReg = state.errorReg & 0xFF;
+		this.featuresReg = state.featuresReg & 0xFF;
+		this.sectorCountReg = state.sectorCountReg & 0xFF;
+		this.lbaLowReg = state.lbaLowReg & 0xFF;
+		this.lbaMidReg = state.lbaMidReg & 0xFF;
+		this.lbaHighReg = state.lbaHighReg & 0xFF;
+		this.driveHeadReg = state.driveHeadReg & 0xFF;
+		this.statusReg = state.statusReg & 0xFF;
+		this.controlReg = state.controlReg & 0xFF;
+		this.irqPending = Boolean(state.irqPending);
+		this.transferDir = state.transferDir;
+		this.transferOffset = state.transferOffset;
+		this.transferLength = state.transferLength;
+		this.transferLba = state.transferLba;
+		this.transferSectorsRemaining = state.transferSectorsRemaining;
+		this.transferChunkSectors = state.transferChunkSectors;
+		this.transferLbaMode = Boolean(state.transferLbaMode);
+		if (state.transferData && state.transferData.byteLength > 0) {
+			const buf = this.ensureTransferBuf(state.transferData.byteLength);
+			buf.set(state.transferData, 0);
+		}
+		for (let slot = 0; slot < 2; slot++) {
+			const d = this.drives[slot];
+			const src = state.drives[slot];
+			if (!d || !src) continue;
+			d.currentCylinders = src.currentCylinders;
+			d.currentHeads = src.currentHeads;
+			d.currentSpt = src.currentSpt;
+			d.multipleSectors = src.multipleSectors;
+			d.cowOverlay.clear();
+			for (const entry of src.cowSectors) {
+				d.cowOverlay.set(entry.lba, new Uint8Array(entry.data));
+			}
+			d.device.clearDirtySectors?.();
+			if (src.deviceDirtySectors.length > 0) {
+				if (d.device.importDirtySectors) {
+					d.device.importDirtySectors(src.deviceDirtySectors);
+				} else if (!d.useCow && d.device.writeSectors) {
+					for (const entry of src.deviceDirtySectors) {
+						d.device.writeSectors(entry.lba, entry.data);
+					}
+				} else {
+					for (const entry of src.deviceDirtySectors) {
+						d.cowOverlay.set(entry.lba, new Uint8Array(entry.data));
+					}
+				}
+			}
+		}
 	}
 }

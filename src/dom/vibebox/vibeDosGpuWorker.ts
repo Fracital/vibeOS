@@ -192,6 +192,32 @@ const GPU_TEX_USAGE_COPY_DST = 0x02;
 const GPU_TEX_USAGE_TEXTURE_BINDING = 0x04;
 const GPU_BUFFER_USAGE_COPY_DST = 0x08;
 const GPU_BUFFER_USAGE_UNIFORM = 0x40;
+const WEBGPU_INIT_TIMEOUT_MS = 2500;
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | null> {
+	return new Promise<T | null>((resolve, reject) => {
+		let settled = false;
+		const timer = setTimeout(() => {
+			if (settled) return;
+			settled = true;
+			resolve(null);
+		}, ms);
+		promise.then(
+			(val) => {
+				if (settled) return;
+				settled = true;
+				clearTimeout(timer);
+				resolve(val);
+			},
+			(err) => {
+				if (settled) return;
+				settled = true;
+				clearTimeout(timer);
+				reject(err);
+			}
+		);
+	});
+}
 
 const WGSL_FULLSCREEN_SHADER = /* wgsl */ `
 struct VsOut {
@@ -527,7 +553,10 @@ class VibeDosGpuRenderer {
 			const nav = (globalThis as unknown as { navigator?: GpuNavigatorLike }).navigator;
 			if (!nav?.gpu) return false;
 
-			const adapter = await nav.gpu.requestAdapter({ powerPreference: 'high-performance' });
+			const adapter = await withTimeout(
+				nav.gpu.requestAdapter({ powerPreference: 'high-performance' }),
+				WEBGPU_INIT_TIMEOUT_MS
+			);
 			if (!adapter || this.stopped) return false;
 
 			let adapterInfo = adapter.info;
@@ -536,16 +565,16 @@ class VibeDosGpuRenderer {
 			);
 			if (!hasAdapterFields && typeof adapter.requestAdapterInfo === 'function') {
 				try {
-					adapterInfo = await adapter.requestAdapterInfo();
+					adapterInfo = (await withTimeout(adapter.requestAdapterInfo(), 1000)) ?? undefined;
 				} catch {
 					// Ignore optional requestAdapterInfo failures.
 				}
 			}
 			if (this.stopped) return false;
 
-			const device = await adapter.requestDevice();
-			if (this.stopped) {
-				device.destroy();
+			const device = await withTimeout(adapter.requestDevice(), WEBGPU_INIT_TIMEOUT_MS);
+			if (!device || this.stopped) {
+				device?.destroy();
 				return false;
 			}
 
@@ -742,6 +771,16 @@ class VibeDosGpuRenderer {
 			this.glVao = vao;
 			this.glTexture = texture;
 			this.glParamsLoc = uParams;
+			canvas.addEventListener?.(
+				'webglcontextlost',
+				(ev) => {
+					ev.preventDefault();
+					if (this.stopped || this.gl !== gl) return;
+					this.cancelLoop();
+					this.post({ type: 'error', message: 'WebGL2 context lost on OffscreenCanvas.' });
+				},
+				{ once: true }
+			);
 			this.gpuInfo = {
 				backend: 'webgl2',
 				adapterName,
@@ -837,17 +876,31 @@ class VibeDosGpuRenderer {
 			try {
 				uploader(slice);
 				return;
-			} catch (err) {
-				if (err instanceof TypeError) {
-					this.directSharedUploadAllowed = false;
-				} else {
-					throw err;
-				}
+			} catch {
+				// Some browsers (including Firefox WebGL2/WebGPU) reject SharedArrayBuffer-backed
+				// views in texture upload APIs; fall back permanently to the non-shared staging buffer.
+				this.directSharedUploadAllowed = false;
 			}
 		}
 		const buf = this.ensureUploadBuf(byteLen);
 		buf.set(slice, 0);
 		uploader(buf.subarray(0, byteLen));
+	}
+
+	private stepRenderTick(): void {
+		try {
+			this.presentLatestIfChanged();
+			this.maybeEmitUploadTelemetry();
+		} catch (error) {
+			this.cancelLoop();
+			const message = error instanceof Error ? error.message : String(error);
+			this.post({
+				type: 'error',
+				message: `GPU render loop failed (${this.backend ?? 'unknown'}): ${message}`,
+			});
+			return;
+		}
+		this.scheduleLoop();
 	}
 
 	private scheduleLoop(): void {
@@ -858,17 +911,13 @@ class VibeDosGpuRenderer {
 			this.rafId = this.scope.requestAnimationFrame(() => {
 				this.rafId = 0;
 				if (this.stopped || !this.active || !this.bridge) return;
-				this.presentLatestIfChanged();
-				this.maybeEmitUploadTelemetry();
-				this.scheduleLoop();
+				this.stepRenderTick();
 			});
 		} else {
 			this.timeoutId = setTimeout(() => {
 				this.timeoutId = null;
 				if (this.stopped || !this.active || !this.bridge) return;
-				this.presentLatestIfChanged();
-				this.maybeEmitUploadTelemetry();
-				this.scheduleLoop();
+				this.stepRenderTick();
 			}, 16);
 		}
 	}

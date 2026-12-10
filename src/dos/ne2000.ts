@@ -573,4 +573,97 @@ export class Ne2000Nic implements IoPortHandler {
 		this.out16(port, v & 0xFFFF);
 		this.out16((port + 2) & 0xFFFF, (v >>> 16) & 0xFFFF);
 	}
+
+	exportState(): {
+		pciBase: number;
+		mac: number[];
+		cr: number;
+		pstart: number;
+		pstop: number;
+		bnry: number;
+		tpsr: number;
+		tbcr: number;
+		tsr: number;
+		isr: number;
+		imr: number;
+		rsar: number;
+		rbcr: number;
+		rcr: number;
+		tcr: number;
+		dcr: number;
+		rsr: number;
+		curr: number;
+		par: number[];
+		mar: number[];
+		reg9346Cr: number;
+		config1: number;
+		config2: number;
+		config3: number;
+		irqAsserted: boolean;
+		sram: Uint8Array;
+	} {
+		return {
+			pciBase: this.pciBase & 0xFFFF,
+			mac: Array.from(this.mac),
+			cr: this.cr & 0xFF,
+			pstart: this.pstart & 0xFF,
+			pstop: this.pstop & 0xFF,
+			bnry: this.bnry & 0xFF,
+			tpsr: this.tpsr & 0xFF,
+			tbcr: this.tbcr & 0xFFFF,
+			tsr: this.tsr & 0xFF,
+			isr: this.isr & 0xFF,
+			imr: this.imr & 0xFF,
+			rsar: this.rsar & 0xFFFF,
+			rbcr: this.rbcr & 0xFFFF,
+			rcr: this.rcr & 0xFF,
+			tcr: this.tcr & 0xFF,
+			dcr: this.dcr & 0xFF,
+			rsr: this.rsr & 0xFF,
+			curr: this.curr & 0xFF,
+			par: Array.from(this.par),
+			mar: Array.from(this.mar),
+			reg9346Cr: this.reg9346Cr & 0xFF,
+			config1: this.config1 & 0xFF,
+			config2: this.config2 & 0xFF,
+			config3: this.config3 & 0xFF,
+			irqAsserted: this.irqAsserted,
+			sram: new Uint8Array(this.sram),
+		};
+	}
+
+	importState(state: ReturnType<Ne2000Nic['exportState']>, memory?: DosMemory): void {
+		const targetBase = state.pciBase & 0xFFE0;
+		if (memory && targetBase !== this.pciBase) {
+			this.relocatePciBase(memory, targetBase);
+		} else {
+			this.pciBase = targetBase;
+		}
+		for (let i = 0; i < 6; i++) this.mac[i] = (state.mac[i] ?? this.mac[i]) & 0xFF;
+		this.buildProm();
+		this.cr = state.cr & 0xFF;
+		this.pstart = state.pstart & 0xFF;
+		this.pstop = state.pstop & 0xFF;
+		this.bnry = state.bnry & 0xFF;
+		this.tpsr = state.tpsr & 0xFF;
+		this.tbcr = state.tbcr & 0xFFFF;
+		this.tsr = state.tsr & 0xFF;
+		this.isr = state.isr & 0xFF;
+		this.imr = state.imr & 0xFF;
+		this.rsar = state.rsar & 0xFFFF;
+		this.rbcr = state.rbcr & 0xFFFF;
+		this.rcr = state.rcr & 0xFF;
+		this.tcr = state.tcr & 0xFF;
+		this.dcr = state.dcr & 0xFF;
+		this.rsr = state.rsr & 0xFF;
+		this.curr = state.curr & 0xFF;
+		for (let i = 0; i < 6; i++) this.par[i] = (state.par[i] ?? 0) & 0xFF;
+		for (let i = 0; i < 8; i++) this.mar[i] = (state.mar[i] ?? 0) & 0xFF;
+		this.reg9346Cr = state.reg9346Cr & 0xFF;
+		this.config1 = state.config1 & 0xFF;
+		this.config2 = state.config2 & 0xFF;
+		this.config3 = state.config3 & 0xFF;
+		this.irqAsserted = Boolean(state.irqAsserted);
+		this.sram.set(state.sram.subarray(0, Math.min(this.sram.length, state.sram.length)));
+	}
 }

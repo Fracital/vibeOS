@@ -43,9 +43,11 @@ export type HostToRunnerMsg =
 		type: 'boot';
 		bootDrive: number;
 		memoryMb: number;
+		cpuCount?: number;
 		fdaBytes?: Uint8Array | null;
 		hdaBytes?: Uint8Array | null;
 		hdaRemote?: VibeDosRemoteDiskMeta | null;
+		stateBytes?: ArrayBuffer | null;
 		cyclesPerSlice?: number;
 	}
 	| {

@@ -188,6 +188,23 @@ export class ChunkedRemoteIdeBlockDevice implements IdeBlockDevice {
 		this.cowOverlay.clear();
 	}
 
+	clearDirtySectors(): void {
+		this.cowOverlay.clear();
+	}
+
+	exportDirtySectors(): Array<{ lba: number; data: Uint8Array }> {
+		return Array.from(this.cowOverlay.entries())
+			.sort((a, b) => a[0] - b[0])
+			.map(([lba, data]) => ({ lba, data: new Uint8Array(data) }));
+	}
+
+	importDirtySectors(sectors: ReadonlyArray<{ lba: number; data: Uint8Array }>): void {
+		this.cowOverlay.clear();
+		for (const entry of sectors) {
+			this.cowOverlay.set(entry.lba, new Uint8Array(entry.data));
+		}
+	}
+
 	getCachedChunkCount(): number {
 		return this.chunkCache.size;
 	}
@@ -362,9 +379,11 @@ export type VibeDosWorkerHostMessage =
 		type: 'boot';
 		diskBytes?: Uint8Array | null;
 		bootDrive: number;
+		cpuCount?: number;
 		fdaBytes?: Uint8Array | null;
 		hdaBytes?: Uint8Array | null;
 		hdaRemote?: VibeDosRemoteDiskConfig | null;
+		stateBytes?: ArrayBuffer | null;
 		memoryBuffer?: SharedArrayBuffer | ArrayBuffer;
 		controlBuffer?: SharedArrayBuffer | ArrayBuffer;
 		fbBuffer?: SharedArrayBuffer | ArrayBuffer;
@@ -428,6 +447,7 @@ export class VibeDosDedicatedWorker {
 
 	private lastDiskBytes: Uint8Array | null = null;
 	private lastBootDrive = 0x00;
+	private lastCpuCount = 2;
 	private lastFdaBytes: Uint8Array | null = null;
 	private lastHdaBytes: Uint8Array | null = null;
 	private lastHdaRemote: VibeDosRemoteDiskConfig | null = null;
@@ -535,6 +555,7 @@ export class VibeDosDedicatedWorker {
 					type: 'boot',
 					diskBytes: this.lastDiskBytes,
 					bootDrive: this.lastBootDrive,
+					cpuCount: this.lastCpuCount,
 					fdaBytes: this.lastFdaBytes,
 					hdaBytes: this.lastHdaBytes,
 					hdaRemote: this.lastHdaRemote,
@@ -594,6 +615,8 @@ export class VibeDosDedicatedWorker {
 
 		this.lastDiskBytes = msg.diskBytes ?? null;
 		this.lastBootDrive = msg.bootDrive;
+		const cpuCount = Math.max(1, Math.min(8, Math.floor(msg.cpuCount ?? 2)));
+		this.lastCpuCount = cpuCount;
 		this.lastFdaBytes = msg.fdaBytes ?? null;
 		this.lastHdaBytes = msg.hdaBytes ?? null;
 		this.lastHdaRemote = msg.hdaRemote ?? null;
@@ -626,7 +649,7 @@ export class VibeDosDedicatedWorker {
 			// Clear RAM so a warm reset into an existing shared buffer starts clean.
 			new Uint8Array(ramBuf).fill(0);
 
-			const machine = new VibeDosMachine({ memoryBuffer: ramBuf });
+			const machine = new VibeDosMachine({ memoryBuffer: ramBuf, cpuCount });
 			if (this.lastFdaBytes) {
 				machine.attachDiskImage(0x00, this.lastFdaBytes, false);
 			}
@@ -672,6 +695,14 @@ export class VibeDosDedicatedWorker {
 					message: 'Disk image does not contain a valid 0x55AA boot sector.',
 				});
 				return;
+			}
+
+			if (msg.stateBytes && msg.stateBytes.byteLength >= 24) {
+				try {
+					machine.restoreState(new Uint8Array(msg.stateBytes));
+				} catch {
+					// Fall back cleanly to the cold-booted machine if snapshot restore fails.
+				}
 			}
 
 			const bridge = new SharedControlBridge(ctrlBuf, videoBuf);

@@ -7,6 +7,7 @@ import { X86HleKernel, type X86HleRunResult, type X86HleStepLoopHandle } from '.
 import { Win32HtmlRenderer } from '../nt/x86hle/htmlRenderer';
 import {
 	isCleanWin32Title,
+	isHelperWin32Window,
 	selectPrimaryWin32Window,
 	WS_THICKFRAME,
 	type Win32WindowTreeSnapshot,
@@ -102,6 +103,8 @@ function createHostWindowSync(
 	let lastSentHostW = 0;
 	let lastSentHostH = 0;
 	let resizePending = false;
+	let queuedResize = false;
+	let disposed = false;
 	let resizeObserver: ResizeObserver | null = null;
 
 	const measureFrameChrome = (): { frameW: number; frameH: number } => {
@@ -115,7 +118,7 @@ function createHostWindowSync(
 	};
 
 	const pushStageSizeToGuest = (): void => {
-		if (!activeKernel || !lastPrimaryThickFrame || lastPrimaryHwnd === 0) return;
+		if (disposed || !activeKernel || !lastPrimaryThickFrame || lastPrimaryHwnd === 0) return;
 		const rect = stage.getBoundingClientRect();
 		const stageW = Math.round(rect.width);
 		const stageH = Math.round(rect.height);
@@ -123,14 +126,22 @@ function createHostWindowSync(
 		const menuBarH = getRenderer()?.getPrimaryMenuBarHeight() ?? lastMenuBarH;
 		const targetW = Math.max(1, stageW);
 		const targetH = Math.max(1, stageH - menuBarH);
+		if (resizePending) {
+			queuedResize = true;
+			return;
+		}
 		if (targetW === lastSentHostW && targetH === lastSentHostH) return;
 		if (targetW === lastGuestW && targetH === lastGuestH) return;
 		lastSentHostW = targetW;
 		lastSentHostH = targetH;
-		if (resizePending) return;
 		resizePending = true;
+		queuedResize = false;
 		void activeKernel.resizePrimaryWindow(targetW, targetH).finally(() => {
 			resizePending = false;
+			if (queuedResize && !disposed) {
+				queuedResize = false;
+				pushStageSizeToGuest();
+			}
 		});
 	};
 
@@ -147,7 +158,14 @@ function createHostWindowSync(
 			pushStageSizeToGuest();
 		},
 		onWindowTree(tree: Win32WindowTreeSnapshot): void {
-			const primary = selectPrimaryWin32Window(tree.windows);
+			const currentPrimary =
+				lastPrimaryHwnd !== 0 ? tree.windows.find((w) => w.hwnd === lastPrimaryHwnd) : undefined;
+			const keepCurrent =
+				currentPrimary &&
+				currentPrimary.visible &&
+				currentPrimary.parentHwnd === 0 &&
+				!isHelperWin32Window(currentPrimary);
+			const primary = keepCurrent ? currentPrimary : selectPrimaryWin32Window(tree.windows);
 			if (!primary) return;
 
 			const isFirstAppearance = !sawWindow || primary.hwnd !== lastPrimaryHwnd;
@@ -210,6 +228,8 @@ function createHostWindowSync(
 			return sawWindow;
 		},
 		dispose(): void {
+			disposed = true;
+			queuedResize = false;
 			if (resizeObserver) {
 				resizeObserver.disconnect();
 				resizeObserver = null;
@@ -271,7 +291,11 @@ export function openEmulatedWin2kApp(
 					}
 				},
 			});
-			stage.addEventListener('pointerdown', () => {
+			stage.addEventListener('pointerdown', (ev) => {
+				const target = ev.target as HTMLElement | null;
+				if (target?.closest('.w32-window:not(.w32-embedded-primary), .w32-msgbox-backdrop')) {
+					return;
+				}
 				renderer?.focusPrimaryWindow();
 			});
 			const hostSync = createHostWindowSync(win, stage, () => renderer, spec);
@@ -550,7 +574,11 @@ export function openBundledWin32App(
 					}
 				},
 			});
-			stage.addEventListener('pointerdown', () => {
+			stage.addEventListener('pointerdown', (ev) => {
+				const target = ev.target as HTMLElement | null;
+				if (target?.closest('.w32-window:not(.w32-embedded-primary), .w32-msgbox-backdrop')) {
+					return;
+				}
 				renderer?.focusPrimaryWindow();
 			});
 			const hostSync = createHostWindowSync(win, stage, () => renderer, spec);

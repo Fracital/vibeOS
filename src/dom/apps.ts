@@ -1142,7 +1142,7 @@ function openWindowDemo(api: DesktopAPI): void {
 function openCatPicture(api: DesktopAPI): void {
 	api.openWindow({
 		title: 'CPAITC (Internet Cat Picture System)',
-		icon: iconUrl('apps/16/pix.png'),
+		icon: iconUrl('mimetypes/16/image-x-generic.png'),
 		width: 600,
 		height: 450,
 		render: (win) => {
@@ -1673,7 +1673,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			categories: ['System', 'Emulator'],
 			launch: () => api.openEmulator('windows95'),
 		},
-		web('nsvg', 'Nsvg', 'https://cojmar.github.io/nsvg/', 'mimetypes/16/svg.png', 1000, 800, ['Graphics', 'VectorGraphics']),
+		web('nsvg', 'Nsvg', 'https://cojmar.github.io/nsvg/', 'mimetypes/16/image-x-generic.png', 1000, 800, ['Graphics', 'VectorGraphics']),
 		{
 			id: 'chrome-canvas',
 			name: 'Chrome Canvas',
@@ -1697,7 +1697,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			id: 'cpaitc',
 			name: 'CPAITC',
 			comment: 'Internet Cat Picture System',
-			icon: 'apps/16/pix.png',
+			icon: 'mimetypes/16/image-x-generic.png',
 			categories: ['Network'],
 			launch: () => openCatPicture(api),
 		},
@@ -1892,7 +1892,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			id: 'file-manager',
 			name: 'File Manager',
 			comment: 'Browse the guest file system',
-			icon: 'places/16/folder-home.png',
+			icon: 'apps/16/system-file-manager.png',
 			categories: ['System', 'FileTools', 'FileManager'],
 			accepts: 'files',
 			launch: (args) => {
@@ -1958,7 +1958,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			name: 'Ristretto Image Viewer',
 			genericName: 'Image Viewer',
 			comment: 'Look at your images easily',
-			icon: 'apps/24/xviewer.png',
+			icon: 'mimetypes/24/image-x-generic.png',
 			categories: ['Graphics', 'Viewer'],
 			keywords: ['image', 'photo', 'picture', 'viewer', 'slideshow', 'gallery', 'ristretto'],
 			mimeTypes: [
@@ -2148,7 +2148,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			name: 'WordPad',
 			genericName: 'Word Processor',
 			comment: 'WordPad running on the x86 Win32 HLE runtime',
-			icon: 'apps/16/gnome-word.png',
+			icon: 'mimetypes/16/x-office-document.png',
 			categories: ['Wine'],
 			keywords: ['windows', 'wine', 'win32', 'wordpad', 'rtf', 'document', 'editor'],
 			launch: (args) =>
@@ -2159,7 +2159,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 						title: 'WordPad',
 						exePath: 'Program Files/Windows NT/Accessories/wordpad.exe',
 						companionPaths: ['WINDOWS/system32/MFC42u.DLL'],
-						icon: 'apps/16/gnome-word.png',
+						icon: 'mimetypes/16/x-office-document.png',
 						width: 640,
 						height: 480,
 						cwd: 'C:\\Program Files\\Windows NT\\Accessories',
@@ -2172,7 +2172,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			name: 'Task Manager',
 			genericName: 'System Monitor',
 			comment: 'Task Manager running on the x86 Win32 HLE runtime',
-			icon: 'apps/16/gnome-system-monitor.png',
+			icon: 'apps/16/utilities-system-monitor.png',
 			categories: ['Wine'],
 			keywords: ['windows', 'wine', 'win32', 'task', 'manager', 'taskmgr', 'processes'],
 			launch: (args) =>
@@ -2182,7 +2182,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 						id: 'win2k-taskmgr',
 						title: 'Task Manager',
 						exePath: 'WINDOWS/system32/taskmgr.exe',
-						icon: 'apps/16/gnome-system-monitor.png',
+						icon: 'apps/16/utilities-system-monitor.png',
 						width: 520,
 						height: 460,
 					},

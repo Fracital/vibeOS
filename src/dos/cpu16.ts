@@ -140,6 +140,8 @@ export class Cpu16 {
 	terminated = false;
 	exitCode = 0;
 	cycles = 0;
+	apicId = 0;
+	cpuCount = 1;
 
 	private irqInhibit = false;
 	private segOverride = -1;
@@ -207,6 +209,150 @@ export class Cpu16 {
 
 	invalidateCodeCache(): void {
 		this.codePageLinear = -1;
+	}
+
+	exportState(): {
+		regs: number[];
+		sregs: number[];
+		segCache: SegmentReg[];
+		dr: number[];
+		eip: number;
+		eflags: number;
+		mmu: { cr0: number; cr2: number; cr3: number; cr4: number };
+		pmode: boolean;
+		v86: boolean;
+		gdtr: DescriptorTableReg;
+		idtr: DescriptorTableReg;
+		ldtr: SystemSegReg;
+		tr: SystemSegReg;
+		cpl: number;
+		halted: boolean;
+		terminated: boolean;
+		exitCode: number;
+		cycles: number;
+		apicId: number;
+		cpuCount: number;
+		irqInhibit: boolean;
+		msrs: Array<[number, number, number]>;
+	} {
+		const msrs = Array.from(this.msrs.entries())
+			.sort((a, b) => a[0] - b[0])
+			.map(([id, v]): [number, number, number] => [id >>> 0, v.lo >>> 0, v.hi >>> 0]);
+		return {
+			regs: Array.from(this.regs),
+			sregs: Array.from(this.sregs),
+			segCache: this.segCache.map((s) => ({ ...s })),
+			dr: Array.from(this.dr),
+			eip: this.eip >>> 0,
+			eflags: this.eflags >>> 0,
+			mmu: this.mmu.exportState(),
+			pmode: this.pmode,
+			v86: this.v86,
+			gdtr: { base: this.gdtr.base >>> 0, limit: this.gdtr.limit & 0xFFFF },
+			idtr: { base: this.idtr.base >>> 0, limit: this.idtr.limit & 0xFFFF },
+			ldtr: { ...this.ldtr },
+			tr: { ...this.tr },
+			cpl: this.cpl & 3,
+			halted: this.halted,
+			terminated: this.terminated,
+			exitCode: this.exitCode,
+			cycles: this.cycles,
+			apicId: this.apicId,
+			cpuCount: this.cpuCount,
+			irqInhibit: this.irqInhibit,
+			msrs,
+		};
+	}
+
+	importState(state: {
+		regs: number[];
+		sregs: number[];
+		segCache: SegmentReg[];
+		dr: number[];
+		eip: number;
+		eflags: number;
+		mmu: { cr0: number; cr2: number; cr3: number; cr4: number };
+		gdtr: DescriptorTableReg;
+		idtr: DescriptorTableReg;
+		ldtr: SystemSegReg;
+		tr: SystemSegReg;
+		cpl: number;
+		halted: boolean;
+		terminated: boolean;
+		exitCode: number;
+		cycles: number;
+		apicId?: number;
+		cpuCount?: number;
+		irqInhibit: boolean;
+		msrs?: Array<[number, number, number]>;
+	}): void {
+		for (let i = 0; i < 8; i++) {
+			this.regs[i] = (state.regs[i] ?? 0) >>> 0;
+			this.dr[i] = (state.dr[i] ?? 0) >>> 0;
+		}
+		for (let i = 0; i < 6; i++) {
+			this.sregs[i] = (state.sregs[i] ?? 0) & 0xFFFF;
+			const seg = state.segCache[i];
+			this.segCache[i] = seg
+				? {
+						selector: seg.selector & 0xFFFF,
+						base: seg.base >>> 0,
+						limit: seg.limit >>> 0,
+						access: seg.access & 0xFF,
+						granularity: seg.granularity & 0xFF,
+						is32: Boolean(seg.is32),
+						dpl: seg.dpl & 3,
+						present: Boolean(seg.present),
+						type: seg.type & 0x1F,
+					}
+				: makeRealModeSegment(this.sregs[i]);
+		}
+		this.eip = state.eip >>> 0;
+		this.eflags = state.eflags >>> 0;
+		this.mmu.importState(state.mmu);
+		this.gdtr = { base: state.gdtr.base >>> 0, limit: state.gdtr.limit & 0xFFFF };
+		this.idtr = { base: state.idtr.base >>> 0, limit: state.idtr.limit & 0xFFFF };
+		this.ldtr = {
+			selector: state.ldtr.selector & 0xFFFF,
+			base: state.ldtr.base >>> 0,
+			limit: state.ldtr.limit >>> 0,
+			access: state.ldtr.access & 0xFF,
+			type: state.ldtr.type & 0x1F,
+			present: Boolean(state.ldtr.present),
+			is32: Boolean(state.ldtr.is32),
+		};
+		this.tr = {
+			selector: state.tr.selector & 0xFFFF,
+			base: state.tr.base >>> 0,
+			limit: state.tr.limit >>> 0,
+			access: state.tr.access & 0xFF,
+			type: state.tr.type & 0x1F,
+			present: Boolean(state.tr.present),
+			is32: Boolean(state.tr.is32),
+		};
+		this.cpl = state.cpl & 3;
+		this.halted = Boolean(state.halted);
+		this.terminated = Boolean(state.terminated);
+		this.exitCode = state.exitCode | 0;
+		this.cycles = state.cycles;
+		if (typeof state.apicId === 'number') this.apicId = state.apicId & 0xFF;
+		if (typeof state.cpuCount === 'number') this.cpuCount = Math.max(1, state.cpuCount & 0xFF);
+		this.irqInhibit = Boolean(state.irqInhibit);
+		this.segOverride = -1;
+		this.repPrefix = 0;
+		this.op32 = false;
+		this.addr32 = false;
+		this.inException = false;
+		this.inDoubleFault = false;
+		this.msrs.clear();
+		if (state.msrs) {
+			for (const [id, lo, hi] of state.msrs) {
+				this.msrs.set(id >>> 0, { lo: lo >>> 0, hi: hi >>> 0 });
+			}
+		}
+		this.codePageLinear = -1;
+		this.jit.clearCache();
+		this.memory.clearJitCodePages();
 	}
 
 	// Control register accessors (kept synchronized with X86Mmu)
@@ -3222,9 +3368,19 @@ export class Cpu16 {
 			// RDMSR (0F 32)
 			case 0x32: {
 				this.requireCpl0();
-				const entry = this.msrs.get(this.ecx);
-				this.eax = entry ? entry.lo : 0;
-				this.edx = entry ? entry.hi : 0;
+				const msrId = this.ecx >>> 0;
+				const entry = this.msrs.get(msrId);
+				if (entry) {
+					this.eax = entry.lo;
+					this.edx = entry.hi;
+				} else if (msrId === 0x1B) {
+					// IA32_APIC_BASE: 0xFEE00000 | EN (bit 11) | BSP (bit 8 for apicId 0)
+					this.eax = this.apicId === 0 ? 0xFEE00900 : 0xFEE00800;
+					this.edx = 0;
+				} else {
+					this.eax = 0;
+					this.edx = 0;
+				}
 				return;
 			}
 
@@ -3245,10 +3401,15 @@ export class Cpu16 {
 					this.ecx = 0x6C65746E;
 				} else if (leaf === 1) {
 					this.eax = 0x00000543; // Family 5, Model 4, Stepping 3
-					this.ebx = 0;
+					const logicalCount = Math.max(1, this.cpuCount) & 0xFF;
+					this.ebx = (((this.apicId & 0xFF) << 24) | (logicalCount << 16) | 0x00000800) >>> 0;
 					this.ecx = 0;
-					// FPU | VME | DE | PSE | TSC | MSR | CX8 | PGE
-					this.edx = 0x0000213F;
+					// FPU | VME | DE | PSE | TSC | MSR | CX8 | APIC | PGE (+ HTT when cpuCount > 1)
+					let edx = 0x0000213F | (1 << 9);
+					if (this.cpuCount > 1) {
+						edx |= 1 << 28;
+					}
+					this.edx = edx >>> 0;
 				} else {
 					this.eax = 0;
 					this.ebx = 0;

@@ -97,6 +97,25 @@ export class X86Mmu {
 		this.flushTlb(true);
 	}
 
+	exportState(): { cr0: number; cr2: number; cr3: number; cr4: number } {
+		return {
+			cr0: this.cr0 >>> 0,
+			cr2: this.cr2 >>> 0,
+			cr3: this.cr3 >>> 0,
+			cr4: this.cr4 >>> 0,
+		};
+	}
+
+	importState(state: { cr0: number; cr2: number; cr3: number; cr4: number }): void {
+		this.cr0 = state.cr0 >>> 0;
+		this.cr2 = state.cr2 >>> 0;
+		this.cr3 = state.cr3 >>> 0;
+		this.cr4 = state.cr4 >>> 0;
+		this.pagingActive = (this.cr0 & CR0_PG) !== 0;
+		this.wpActive = (this.cr0 & CR0_WP) !== 0;
+		this.flushTlb(true);
+	}
+
 	setCr0(val: number): void {
 		const prev = this.cr0;
 		this.cr0 = val >>> 0;

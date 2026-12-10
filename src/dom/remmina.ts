@@ -1961,11 +1961,20 @@ class RemminaSessionManager {
 		}
 		this.tabs = [];
 		this.activeTabId = null;
+		this.closeDropdown();
 		if (this.toastTimer) {
 			clearTimeout(this.toastTimer);
 			this.toastTimer = null;
 		}
+		this.rootEl = null;
+		this.tabsBarEl = null;
+		this.bodyEl = null;
+		this.vtoolbarZoneEl = null;
+		this.vtoolbarEl = null;
+		this.toastEl = null;
+		const w = this.win;
 		this.win = null;
+		w?.close();
 	}
 
 	private ensureWindow(): void {
@@ -2709,8 +2718,25 @@ class RemminaSessionManager {
 
 		canvas.addEventListener('mousemove', (ev) => {
 			if (tab.viewOnly || tab.status !== 'connected' || !tab.stream) return;
+			// Re-sync button mask if a button was released outside the canvas.
+			let actualMask = 0;
+			if (ev.buttons & 1) actualMask |= 1;
+			if (ev.buttons & 4) actualMask |= 2;
+			if (ev.buttons & 2) actualMask |= 4;
+			if (tab.pointerMask !== actualMask) {
+				tab.pointerMask = actualMask;
+			}
 			const { x, y } = mapCoords(ev);
 			tab.stream.send(encodePointerEvent(tab.pointerMask, x, y));
+		});
+
+		canvas.addEventListener('blur', () => {
+			if (tab.pointerMask !== 0 && !tab.viewOnly && tab.status === 'connected' && tab.stream) {
+				tab.pointerMask = 0;
+				tab.stream.send(encodePointerEvent(0, 0, 0));
+			} else {
+				tab.pointerMask = 0;
+			}
 		});
 
 		canvas.addEventListener('mousedown', (ev) => {

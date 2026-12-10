@@ -28,7 +28,7 @@ import {
 export type { VibeDosGpuInfo, VibeDosShaderMode };
 
 const SANDBOX_ORIGIN = 'https://vibeos.yeetahyeetah.workers.dev';
-const RUNNER_HANDSHAKE_TIMEOUT_MS = 6000;
+const RUNNER_HANDSHAKE_TIMEOUT_MS = 12000;
 const DEFAULT_REMOTE_CHUNK_SIZE = 262_144;
 const REMOTE_MAIN_CACHE_MAX_CHUNKS = 128;
 
@@ -576,13 +576,27 @@ export class VibeDosSession implements VmSession {
 			this.callbacks.onProgress?.(`Starting isolated vibeDOS host...`, 0.88);
 			let target = selectVibeDosOrigin();
 			let mounted = await this.mountRunner(screenContainer, target, sequence);
-			if (!mounted && target.crossOrigin && sequence === this.generation && !this.destroyed) {
-				// Fall back cleanly to same-origin /vibedos-host if cross-origin handshake timed out.
-				target = {
+			const parentIsolated = Boolean(self.crossOriginIsolated);
+			if (
+				target.crossOrigin &&
+				sequence === this.generation &&
+				!this.destroyed &&
+				(!mounted || (parentIsolated && !mounted.crossOriginIsolated))
+			) {
+				// Fall back cleanly to same-origin /vibedos-host if cross-origin handshake timed out
+				// or if the browser (e.g. Firefox without cross-origin-isolated iframe delegation)
+				// denied SharedArrayBuffer in the cross-origin iframe while same-origin is isolated.
+				const fallbackTarget: VibeDosOriginTarget = {
 					origin: location.origin,
 					url: `${location.origin}/vibedos-host`,
 					crossOrigin: false,
 				};
+				if (mounted) {
+					mounted.port.close();
+					this.unmountIframe(mounted.iframe, screenContainer);
+					mounted = null;
+				}
+				target = fallbackTarget;
 				mounted = await this.mountRunner(screenContainer, target, sequence);
 			}
 
@@ -658,6 +672,31 @@ export class VibeDosSession implements VmSession {
 				16,
 				Math.min(256, this.config.memoryMb || (hdaBytes || hdaStream ? 64 : 16))
 			);
+			const cpuCount = Math.max(1, Math.min(8, Math.floor(this.config.cpuCount ?? 2)));
+
+			let stateBytes: ArrayBuffer | null = null;
+			if (this.config.stateImageUrl && !this.config.bootMenu) {
+				try {
+					const stateUrl = assetUrl(this.config.stateImageUrl);
+					const res = await fetch(stateUrl, { signal: abort.signal });
+					if (res.ok) {
+						const buf = await res.arrayBuffer();
+						if (buf.byteLength >= 24) {
+							const hdr = new Uint8Array(buf, 0, 4);
+							if (hdr[0] === 0x56 && hdr[1] === 0x44 && hdr[2] === 0x53 && hdr[3] === 0x31) {
+								stateBytes = buf;
+								transfer.push(buf);
+							}
+						}
+					}
+				} catch {
+					// Fall back silently to cold boot if snapshot fetch fails or is unavailable.
+				}
+			}
+
+			if (this.destroyed || sequence !== this.generation || abort.signal.aborted) {
+				return;
+			}
 
 			this.postToRunner({
 				type: 'set-input',
@@ -676,9 +715,11 @@ export class VibeDosSession implements VmSession {
 					type: 'boot',
 					bootDrive,
 					memoryMb,
+					cpuCount,
 					fdaBytes: fdaPayload,
 					hdaBytes: hdaPayload,
 					hdaRemote,
+					stateBytes,
 				},
 				transfer
 			);
@@ -732,7 +773,7 @@ export class VibeDosSession implements VmSession {
 		screenContainer: HTMLElement,
 		target: VibeDosOriginTarget,
 		sequence: number
-	): Promise<{ iframe: HTMLIFrameElement; port: MessagePort } | null> {
+	): Promise<{ iframe: HTMLIFrameElement; port: MessagePort; crossOriginIsolated: boolean } | null> {
 		return new Promise((resolve) => {
 			for (const child of Array.from(screenContainer.children)) {
 				if (child instanceof HTMLElement && !child.classList.contains('vibebox-runner-frame')) {
@@ -746,8 +787,9 @@ export class VibeDosSession implements VmSession {
 
 			const iframe = document.createElement('iframe');
 			iframe.className = 'vibebox-runner-frame';
-			iframe.src = target.url;
+			// Set allow policy before src so browsers apply cross-origin-isolated delegation on initial load.
 			iframe.setAttribute('allow', 'cross-origin-isolated; fullscreen');
+			iframe.src = target.url;
 			iframe.style.width = '100%';
 			iframe.style.height = '100%';
 			iframe.style.border = '0';
@@ -755,7 +797,7 @@ export class VibeDosSession implements VmSession {
 			iframe.style.background = '#000000';
 
 			let settled = false;
-			const finish = (port: MessagePort | null): void => {
+			const finish = (port: MessagePort | null, crossOriginIsolated = false): void => {
 				if (settled) return;
 				settled = true;
 				window.clearTimeout(timer);
@@ -766,7 +808,7 @@ export class VibeDosSession implements VmSession {
 					resolve(null);
 					return;
 				}
-				resolve({ iframe, port });
+				resolve({ iframe, port, crossOriginIsolated });
 			};
 
 			const onHello = (event: MessageEvent): void => {
@@ -787,7 +829,7 @@ export class VibeDosSession implements VmSession {
 					finish(null);
 					return;
 				}
-				finish(channel.port1);
+				finish(channel.port1, Boolean(data.crossOriginIsolated));
 			};
 
 			const timer = window.setTimeout(() => {
@@ -1140,7 +1182,7 @@ export class VibeDosSession implements VmSession {
 			startedAt: this.startedAt,
 			uptimeMs: this.startedAt ? Date.now() - this.startedAt : 0,
 			memoryMb: this.config.memoryMb,
-			cpuCount: 1,
+			cpuCount: Math.max(1, Math.min(8, Math.floor(this.config.cpuCount ?? 2))),
 			engine: this.engine,
 			net: { txPackets: 0, rxPackets: 0, txBytes: 0, rxBytes: 0 },
 			diskReads: this.diskReads,

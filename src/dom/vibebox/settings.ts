@@ -143,6 +143,131 @@ function createRangeSpinRow(
 	return wrap;
 }
 
+interface ColorScaleSegment {
+	from: number;
+	to: number;
+	tone: 'optimal' | 'warning' | 'error';
+}
+
+interface ColorScaleSliderOptions {
+	min: number;
+	max: number;
+	step?: number;
+	value: number;
+	minLabel: string;
+	maxLabel: string;
+	suffix?: string;
+	toolTip?: string;
+	segments: ColorScaleSegment[];
+	onChange: (val: number) => void;
+}
+
+interface ColorScaleSliderControl {
+	element: HTMLElement;
+	setValue: (val: number) => void;
+	setEnabled: (enabled: boolean) => void;
+}
+
+function createColorScaleSliderRow(opts: ColorScaleSliderOptions): ColorScaleSliderControl {
+	const { min, max, step = 1, minLabel, maxLabel, suffix, toolTip, segments, onChange } = opts;
+	const clamp = (v: number): number => Math.max(min, Math.min(max, Math.round(v)));
+	const initial = clamp(opts.value);
+
+	const row = document.createElement('div');
+	row.className = 'vibebox-color-slider-row';
+
+	const sliderCol = document.createElement('div');
+	sliderCol.className = 'vibebox-color-slider-col';
+
+	const slider = document.createElement('input');
+	slider.type = 'range';
+	slider.className = 'vibebox-color-slider-input';
+	slider.min = String(min);
+	slider.max = String(max);
+	slider.step = String(step);
+	slider.value = String(initial);
+	if (toolTip) slider.title = toolTip;
+
+	const bar = document.createElement('div');
+	bar.className = 'vibebox-color-slider-bar';
+	const span = Math.max(1, max - min);
+	const toneColor: Record<ColorScaleSegment['tone'], string> = {
+		optimal: '#53b644',
+		warning: '#e69f28',
+		error: '#d94238',
+	};
+	const stops: string[] = [];
+	for (const seg of segments) {
+		const startPct = Math.max(0, Math.min(100, ((seg.from - min) / span) * 100));
+		const endPct = Math.max(startPct, Math.min(100, ((seg.to - min) / span) * 100));
+		const color = toneColor[seg.tone];
+		stops.push(`${color} ${startPct.toFixed(2)}%`, `${color} ${endPct.toFixed(2)}%`);
+	}
+	if (stops.length > 0) {
+		bar.style.background = `linear-gradient(to right, ${stops.join(', ')})`;
+	}
+
+	const ticks = document.createElement('div');
+	ticks.className = 'vibebox-color-slider-ticks';
+	const leftTick = document.createElement('span');
+	leftTick.textContent = minLabel;
+	const rightTick = document.createElement('span');
+	rightTick.textContent = maxLabel;
+	ticks.append(leftTick, rightTick);
+
+	sliderCol.append(slider, bar, ticks);
+
+	const spinWrap = document.createElement('div');
+	spinWrap.className = 'vibebox-color-slider-spin-wrap';
+	const spin = new QSpinBox(min, max, initial);
+	spin.setFixedWidth(suffix ? 62 : 74);
+	if (toolTip) spin.setToolTip(toolTip);
+	spinWrap.appendChild(spin.element);
+
+	if (suffix) {
+		const suffixEl = document.createElement('span');
+		suffixEl.className = 'vibebox-color-slider-suffix';
+		suffixEl.textContent = suffix;
+		spinWrap.appendChild(suffixEl);
+	}
+
+	const applyValue = (raw: number, emit: boolean): void => {
+		const next = clamp(raw);
+		slider.value = String(next);
+		spin.setValue(next);
+		if (emit) onChange(next);
+	};
+
+	slider.addEventListener('input', () => {
+		applyValue(Number(slider.value), true);
+	});
+	spin.valueChanged.connect((v) => {
+		if (!Number.isFinite(v)) return;
+		applyValue(v, true);
+	});
+	spin.element.addEventListener('input', () => {
+		const raw = (spin.element as HTMLInputElement).value.trim();
+		if (raw === '') return;
+		const parsed = Number(raw);
+		if (!Number.isFinite(parsed)) return;
+		const next = clamp(parsed);
+		slider.value = String(next);
+		onChange(next);
+	});
+
+	row.append(sliderCol, spinWrap);
+
+	return {
+		element: row,
+		setValue: (val: number) => applyValue(val, false),
+		setEnabled: (enabled: boolean) => {
+			slider.disabled = !enabled;
+			spin.setEnabled(enabled);
+			row.classList.toggle('vqt-disabled', !enabled);
+		},
+	};
+}
+
 function buildPageContainer(title: string, iconFile: string): { root: HTMLElement; body: HTMLElement } {
 	const root = document.createElement('div');
 	root.className = 'vibebox-settings-page-wrap';
@@ -301,10 +426,58 @@ function buildSystemPage(draft: VmConfig): HTMLElement {
 	const form = new QFormLayout();
 	mbPane.setLayout(form);
 
-	const memRow = createRangeSpinRow(16, 512, 8, draft.memoryMb, 'MB', (val) => {
-		draft.memoryMb = val;
+	const maxMem = draft.engine === 'vibedos' ? 256 : 512;
+	const recommendedMem = (() => {
+		if (draft.osFamily === 'dos') return 16;
+		if (draft.osFamily === 'win31') return draft.id === 'vibedos-win101' ? 16 : 64;
+		if (draft.osFamily === 'win95') return 128;
+		if (draft.osFamily === 'win98' || draft.osFamily === 'win2k') return 256;
+		if (draft.engine === 'unkernel') return 512;
+		return 256;
+	})();
+	const memOptimalMax = Math.round(maxMem * 0.625);
+	const memWarningMax = Math.round(maxMem * 0.8125);
+	const memNote = document.createElement('div');
+	memNote.className = 'vibebox-note';
+	const updateMemNote = (val: number): void => {
+		if (val > memWarningMax) {
+			memNote.textContent = `More than ${memWarningMax} MB of host browser memory assigned (recommended: ${recommendedMem} MB).`;
+			memNote.style.color = '#e69f28';
+		} else if (val < recommendedMem) {
+			memNote.textContent = `Recommended memory size for ${draft.osLabel || 'this OS'} is ${recommendedMem} MB.`;
+			memNote.style.color = '';
+		} else {
+			memNote.textContent = `Recommended memory size: ${recommendedMem} MB.`;
+			memNote.style.color = '';
+		}
+	};
+	const memControl = createColorScaleSliderRow({
+		min: 4,
+		max: maxMem,
+		step: 4,
+		value: Math.min(maxMem, draft.memoryMb),
+		minLabel: '4 MB',
+		maxLabel: `${maxMem} MB`,
+		suffix: 'MB',
+		toolTip: 'Controls the amount of RAM (in megabytes) allocated to the virtual machine.',
+		segments: [
+			{ from: 4, to: memOptimalMax, tone: 'optimal' },
+			{ from: memOptimalMax, to: memWarningMax, tone: 'warning' },
+			{ from: memWarningMax, to: maxMem, tone: 'error' },
+		],
+		onChange: (val) => {
+			draft.memoryMb = val;
+			updateMemNote(val);
+		},
 	});
-	form.addRow('Base Memory:', memRow);
+	updateMemNote(Math.min(maxMem, draft.memoryMb));
+	const memWrap = document.createElement('div');
+	memWrap.style.display = 'flex';
+	memWrap.style.flexDirection = 'column';
+	memWrap.style.gap = '4px';
+	memWrap.style.width = '100%';
+	memWrap.append(memControl.element, memNote);
+	form.addRow('Base Memory:', memWrap);
 
 	// Reorderable Boot Order list
 	const bootWrap = document.createElement('div');
@@ -406,34 +579,86 @@ function buildSystemPage(draft: VmConfig): HTMLElement {
 
 	tabs.addTab(mbPane, 'Motherboard');
 
-	// Processor tab
+	// Processor tab (UIMachineSettingsSystem.ui -> m_pTabProcessor)
 	const cpuPane = new QWidget();
+	cpuPane.element.classList.add('vibebox-processor-form');
 	const cpuForm = new QFormLayout();
 	cpuPane.setLayout(cpuForm);
 
 	const initialEngine = draft.engine ?? 'v86';
-	const cpuSpin = new QSpinBox(1, 8, Math.max(1, Math.min(8, draft.cpuCount ?? (initialEngine === 'unkernel' ? 4 : 1))));
-	cpuSpin.setEnabled(initialEngine === 'unkernel');
-	cpuSpin.setFixedWidth(74);
-	cpuSpin.valueChanged.connect((val) => {
-		draft.cpuCount = Math.max(1, Math.min(8, Math.round(val)));
-	});
-	cpuForm.addRow('Processor(s):', cpuSpin);
-
-	const capSpin = new QSpinBox(100, 100, 100);
-	capSpin.setEnabled(false);
-	capSpin.setFixedWidth(74);
-	cpuForm.addRow('Execution Cap (%):', capSpin);
-
-	const engineCpuText = (eng: string): string => {
-		if (eng === 'unkernel') return 'unkernel runs a real Linux 7.x WASM kernel with multi-core SMP Web Workers (aarch64 JIT).';
-		if (eng === 'doswasmx') return 'DosWasmX runs DOSBox-X in a cross-site isolated WASM runner (single-core x86 + Sound Blaster 16).';
-		if (eng === 'vibedos') return 'vibeDOS runs a native 16/32-bit x86 CPU, Bochs SVGA, ATA/IDE chunked streaming, SoundBlaster 16, BIOS, and DOS kernel in TypeScript.';
-		return 'v86 emulates a single-core 32-bit x86 processor in WebAssembly (cross-site isolated WASM JIT).';
+	const hostCores = Math.max(1, typeof navigator !== 'undefined' && navigator.hardwareConcurrency ? navigator.hardwareConcurrency : 8);
+	const maxCpus = Math.max(8, hostCores);
+	const defaultCpuCountForEngine = (eng: VmEngine): number => {
+		if (eng === 'unkernel') return Math.min(maxCpus, 4);
+		if (eng === 'vibedos') return Math.min(maxCpus, 2);
+		return 1;
 	};
-	const cpuNote = new QLabel(engineCpuText(initialEngine));
-	cpuNote.element.className = 'vibebox-note';
-	cpuForm.addRow('', cpuNote);
+
+	const cpuOptimalEnd = Math.max(1, Math.floor(hostCores / 2));
+	const cpuWarningEnd = hostCores < maxCpus ? hostCores : Math.max(cpuOptimalEnd + 1, maxCpus - 1);
+	const initialCpus = Math.max(1, Math.min(maxCpus, draft.cpuCount ?? defaultCpuCountForEngine(initialEngine)));
+	const cpuSlider = createColorScaleSliderRow({
+		min: 1,
+		max: maxCpus,
+		step: 1,
+		value: initialCpus,
+		minLabel: '1 CPU',
+		maxLabel: `${maxCpus} CPUs`,
+		toolTip: 'Controls the number of virtual CPUs in the virtual machine. You need hardware virtualization support on your host system to use more than one virtual CPU.',
+		segments: [
+			{ from: 1, to: cpuOptimalEnd, tone: 'optimal' },
+			{ from: cpuOptimalEnd, to: cpuWarningEnd, tone: 'warning' },
+			{ from: cpuWarningEnd, to: maxCpus, tone: 'error' },
+		],
+		onChange: (val) => {
+			draft.cpuCount = val;
+		},
+	});
+	cpuForm.addRow('Processor(s):', cpuSlider.element);
+
+	const initialCap = Math.max(1, Math.min(100, draft.cpuExecutionCap ?? 100));
+	const capSlider = createColorScaleSliderRow({
+		min: 1,
+		max: 100,
+		step: 1,
+		value: initialCap,
+		minLabel: '1%',
+		maxLabel: '100%',
+		suffix: '%',
+		toolTip: 'Limits the amount of time that each virtual CPU is allowed to run for. Each virtual CPU will be allowed to use up to this percentage of the processing time available on one physical CPU. The execution cap can be disabled by setting it to 100%. Setting the cap too low can make the machine feel slow to respond.',
+		segments: [
+			{ from: 1, to: 40, tone: 'error' },
+			{ from: 40, to: 75, tone: 'warning' },
+			{ from: 75, to: 100, tone: 'optimal' },
+		],
+		onChange: (val) => {
+			draft.cpuExecutionCap = val;
+		},
+	});
+	cpuForm.addRow('Execution Cap:', capSlider.element);
+
+	const cpuExtWrap = new QWidget();
+	const cpuExtLayout = new QVBoxLayout();
+	cpuExtLayout.setSpacing(4);
+	cpuExtWrap.setLayout(cpuExtLayout);
+
+	const initialPaeNx = draft.paeNx ?? (initialEngine === 'vibedos' || initialEngine === 'unkernel');
+	const paeNxCheck = new QCheckBox('Enable PAE/NX', initialPaeNx);
+	paeNxCheck.setToolTip('Enables the Physical Address Extension (PAE) feature of the host CPU to be exposed to the virtual machine.');
+	paeNxCheck.toggled.connect((v) => {
+		draft.paeNx = v;
+	});
+
+	const nestedVirtCheck = new QCheckBox('Enable Nested VT-x/AMD-V', draft.nestedVirt ?? false);
+	nestedVirtCheck.setToolTip('Enables nested virtualization, with support for Intel VT-x and AMD-V.');
+	nestedVirtCheck.toggled.connect((v) => {
+		draft.nestedVirt = v;
+	});
+
+	cpuExtLayout.addWidget(paeNxCheck);
+	cpuExtLayout.addWidget(nestedVirtCheck);
+	cpuForm.addRow('Extended Features:', cpuExtWrap);
+
 	tabs.addTab(cpuPane, 'Processor');
 
 	// Acceleration tab
@@ -464,16 +689,20 @@ function buildSystemPage(draft: VmConfig): HTMLElement {
 		const eng = val as VmEngine;
 		draft.engine = eng;
 		const isUnkernel = eng === 'unkernel';
-		cpuSpin.setEnabled(isUnkernel);
 		distroCombo.setEnabled(isUnkernel);
-		if (isUnkernel) {
-			if (!draft.cpuCount || draft.cpuCount < 2) draft.cpuCount = 4;
-			cpuSpin.setValue(draft.cpuCount);
+		if (eng === 'unkernel') {
+			if (!draft.cpuCount || draft.cpuCount <= 1) draft.cpuCount = Math.min(maxCpus, 4);
+			cpuSlider.setValue(draft.cpuCount);
 			if (!draft.unkernelDistro) draft.unkernelDistro = 'alpine';
+			if (draft.paeNx === undefined) paeNxCheck.setChecked(true);
+		} else if (eng === 'vibedos') {
+			if (!draft.cpuCount || draft.cpuCount <= 1) draft.cpuCount = Math.min(maxCpus, 2);
+			cpuSlider.setValue(draft.cpuCount);
+			if (draft.paeNx === undefined) paeNxCheck.setChecked(true);
 		} else {
-			cpuSpin.setValue(1);
+			draft.cpuCount = 1;
+			cpuSlider.setValue(1);
 		}
-		cpuNote.setText(engineCpuText(eng));
 	});
 
 	const jitCheck = new QCheckBox('Enable WebAssembly JIT Execution', initialEngine !== 'doswasmx' && initialEngine !== 'vibedos');

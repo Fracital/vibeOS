@@ -1014,6 +1014,204 @@ export class Win32HleSubsystem {
 		return { windows: roots };
 	}
 
+	private openHelpTopicsDialog(helpFile: string, uCommand: number): number {
+		// HH_CLOSE_ALL (0x0012) or HELP_QUIT (0x0002) closes existing help dialogs.
+		if (uCommand === 0x0012 || uCommand === 0x0002) {
+			for (const [h, w] of this.windows) {
+				if (w.className === '#32770' && w.text.endsWith(' Help')) {
+					this.destroyWindowTree(h);
+				}
+			}
+			return 0;
+		}
+		const base = (helpFile.split(/[\\/]/).pop() || 'Windows').replace(/\.(chm|hlp).*$/i, '').toLowerCase();
+		const topics: Record<string, { title: string; body: string }> = {
+			calc: {
+				title: 'Calculator Help',
+				body: [
+					'Calculator Overview',
+					'',
+					'Use Calculator to perform standard arithmetic or scientific calculations.',
+					'',
+					'Standard vs. Scientific View:',
+					'  - Click View -> Standard for basic calculations.',
+					'  - Click View -> Scientific for trigonometry, logarithms, statistics, and Hex/Dec/Oct/Bin conversions.',
+					'',
+					'Keyboard Shortcuts:',
+					'  - Digits 0-9, +, -, *, /, Enter (=), Backspace, Esc (Clear), Del (CE)',
+					'  - F5: Hex, F6: Decimal, F7: Octal, F8: Binary',
+					'  - F2: Degrees, F3: Radians, F4: Grads',
+					'  - Ctrl+C: Copy result, Ctrl+V: Paste number',
+				].join('\r\n'),
+			},
+			notepad: {
+				title: 'Notepad Help',
+				body: [
+					'Notepad Overview',
+					'',
+					'Notepad is a basic text editor for plain text documents.',
+					'',
+					'Shortcuts:',
+					'  - Ctrl+N: New, Ctrl+O: Open, Ctrl+S: Save',
+					'  - Ctrl+Z: Undo, Ctrl+X: Cut, Ctrl+C: Copy, Ctrl+V: Paste',
+					'  - Ctrl+F: Find, F3: Find Next, Ctrl+H: Replace, F5: Insert Time/Date',
+				].join('\r\n'),
+			},
+			winmine: {
+				title: 'Minesweeper Help',
+				body: [
+					'Minesweeper Overview',
+					'',
+					'Uncover all squares that do not contain mines without detonating one.',
+					'  - Left-click a square to reveal it.',
+					'  - Right-click to flag a suspected mine.',
+					'  - Numbers indicate how many mines touch the 8 neighboring squares.',
+				].join('\r\n'),
+			},
+			sol: {
+				title: 'Solitaire Help',
+				body: [
+					'Solitaire Overview',
+					'',
+					'Build four foundation piles in ascending order from Ace to King by suit.',
+					'Click the deck to draw cards and drag cards in alternating colors on the tableau.',
+				].join('\r\n'),
+			},
+		};
+		const entry = topics[base] ?? {
+			title: `${base ? base[0].toUpperCase() + base.slice(1) : 'Windows'} Help`,
+			body: [
+				`${base ? base[0].toUpperCase() + base.slice(1) : 'Windows'} Help Topics`,
+				'',
+				`Help file: ${helpFile || '(default)'}`,
+				'',
+				'Use the application menu bar and keyboard shortcuts to operate this Win32 program in vibeOS.',
+			].join('\r\n'),
+		};
+
+		// Reuse existing help dialog if already open
+		for (const [h, w] of this.windows) {
+			if (w.className === '#32770' && w.text === entry.title) {
+				this.activeHwnd = h;
+				this.emitWindowTree();
+				return h;
+			}
+		}
+
+		const dlgW = 430;
+		const dlgH = 310;
+		const dlgHwnd = this.nextHwnd;
+		this.nextHwnd += 4;
+		const surface = createSurface(dlgW, dlgH, this.gdi.getSysColor(15));
+		this.windows.set(dlgHwnd, {
+			hwnd: dlgHwnd,
+			parentHwnd: 0,
+			className: '#32770',
+			isStandardControl: false,
+			text: entry.title,
+			x: 36,
+			y: 28,
+			width: dlgW,
+			height: dlgH,
+			style: WS_VISIBLE,
+			exStyle: 0,
+			controlId: 0,
+			visible: true,
+			enabled: true,
+			wndProc: 0,
+			hMenu: 0,
+			framebuffer: surface.rgba,
+			surface,
+			dirty: true,
+			userData: 0,
+			checkedState: 0,
+			extraBytes: new Map(),
+		});
+
+		const editHwnd = this.nextHwnd;
+		this.nextHwnd += 4;
+		const editSurf = createSurface(dlgW - 24, dlgH - 64, 0xffffff);
+		this.windows.set(editHwnd, {
+			hwnd: editHwnd,
+			parentHwnd: dlgHwnd,
+			className: 'EDIT',
+			isStandardControl: true,
+			text: entry.body,
+			x: 12,
+			y: 12,
+			width: dlgW - 24,
+			height: dlgH - 64,
+			style: WS_VISIBLE | 0x40000000 | 0x0004 | 0x0800 | 0x00200000, // WS_CHILD | ES_MULTILINE | ES_READONLY | WS_VSCROLL
+			exStyle: 0x00000200, // WS_EX_CLIENTEDGE
+			controlId: 100,
+			visible: true,
+			enabled: true,
+			wndProc: 0,
+			hMenu: 0,
+			framebuffer: editSurf.rgba,
+			surface: editSurf,
+			dirty: false,
+			userData: 0,
+			checkedState: 0,
+			extraBytes: new Map(),
+		});
+
+		const btnHwnd = this.nextHwnd;
+		this.nextHwnd += 4;
+		const btnSurf = createSurface(75, 24, this.gdi.getSysColor(15));
+		this.windows.set(btnHwnd, {
+			hwnd: btnHwnd,
+			parentHwnd: dlgHwnd,
+			className: 'BUTTON',
+			isStandardControl: true,
+			text: 'Close',
+			x: dlgW - 87,
+			y: dlgH - 36,
+			width: 75,
+			height: 24,
+			style: WS_VISIBLE | 0x40000000 | 0x00000001, // WS_CHILD | BS_DEFPUSHBUTTON
+			exStyle: 0,
+			controlId: 1, // IDOK -> closes dialog via destroyWindowTree
+			visible: true,
+			enabled: true,
+			wndProc: 0,
+			hMenu: 0,
+			framebuffer: btnSurf.rgba,
+			surface: btnSurf,
+			dirty: false,
+			userData: 0,
+			checkedState: 0,
+			extraBytes: new Map(),
+		});
+
+		this.activeHwnd = dlgHwnd;
+		this.emitWindowTree();
+		return dlgHwnd;
+	}
+
+	private destroyWindowTree(hwnd: number): boolean {
+		if (!this.windows.has(hwnd)) return false;
+		const toDelete = new Set<number>([hwnd]);
+		let added = true;
+		while (added) {
+			added = false;
+			for (const [childHwnd, child] of this.windows) {
+				if (!toDelete.has(childHwnd) && toDelete.has(child.parentHwnd)) {
+					toDelete.add(childHwnd);
+					added = true;
+				}
+			}
+		}
+		for (const h of toDelete) {
+			this.windows.delete(h);
+			if (this.captureHwnd === h) this.captureHwnd = 0;
+			if (this.focusHwnd === h) this.focusHwnd = 0;
+			if (this.activeHwnd === h) this.activeHwnd = 0;
+		}
+		this.emitWindowTree();
+		return true;
+	}
+
 	private emitWindowTree(): void {
 		this.windowTreeVersion++;
 		if (this.callbacks.onWindowTreeUpdate) {
@@ -1249,8 +1447,14 @@ export class Win32HleSubsystem {
 			return;
 		}
 		if (dll === 'hhctrl.ocx') {
-			if (fn === 'HtmlHelpA' || fn === 'HtmlHelpW') {
-				this.returnStdcall(cpu, 0, 4);
+			// Ordinal#14 = HtmlHelpA, Ordinal#15 = HtmlHelpW (4 stdcall args)
+			if (fn === 'HtmlHelpA' || fn === 'HtmlHelpW' || fn === 'Ordinal#14' || fn === 'Ordinal#15') {
+				const isWide = fn === 'HtmlHelpW' || fn === 'Ordinal#15';
+				const filePtr = this.readArg(cpu, 1);
+				const uCommand = this.readArg(cpu, 2);
+				const helpFile = filePtr !== 0 ? this.readStr(filePtr, isWide) : '';
+				const dlgHwnd = this.openHelpTopicsDialog(helpFile, uCommand);
+				this.returnStdcall(cpu, dlgHwnd, 4);
 				return;
 			}
 		}
@@ -1273,13 +1477,6 @@ export class Win32HleSubsystem {
 		if (dll === 'winsta.dll') {
 			this.dispatchWinsta(cpu, fn);
 			return;
-		}
-		if (dll === 'hhctrl.ocx') {
-			// Ordinal#14 = HtmlHelpA, Ordinal#15 = HtmlHelpW (4 stdcall args)
-			if (fn === 'HtmlHelpA' || fn === 'HtmlHelpW' || fn === 'Ordinal#14' || fn === 'Ordinal#15') {
-				this.returnStdcall(cpu, 0, 4);
-				return;
-			}
 		}
 		if (dll === 'mscoree.dll') {
 			if (fn === 'CorExitProcess') {
@@ -4062,11 +4259,7 @@ export class Win32HleSubsystem {
 
 			case 'DestroyWindow': {
 				const hwnd = this.readArg(cpu, 0);
-				const existed = this.windows.delete(hwnd);
-				if (this.captureHwnd === hwnd) this.captureHwnd = 0;
-				if (this.focusHwnd === hwnd) this.focusHwnd = 0;
-				if (this.activeHwnd === hwnd) this.activeHwnd = 0;
-				if (existed) this.emitWindowTree();
+				const existed = this.destroyWindowTree(hwnd);
 				this.returnStdcall(cpu, existed ? 1 : 0, 1);
 				return;
 			}
@@ -4547,8 +4740,7 @@ export class Win32HleSubsystem {
 				const lParam = this.readArg(cpu, 3);
 				let ret = 0;
 				if (msg === WM_CLOSE) {
-					this.windows.delete(hwnd);
-					this.emitWindowTree();
+					this.destroyWindowTree(hwnd);
 				} else if (msg === WM_ERASEBKGND) {
 					const win = this.windows.get(hwnd);
 					const cls = win ? this.windowClasses.get(win.className.toLowerCase()) : undefined;
@@ -4753,6 +4945,14 @@ export class Win32HleSubsystem {
 					res = await this.callbacks.onInvokeWndProc(lParam, hwnd, message, wParam, (Date.now() - this.startTimeMs) >>> 0);
 				} else if (win && win.wndProc !== 0 && this.callbacks.onInvokeWndProc) {
 					res = await this.callbacks.onInvokeWndProc(win.wndProc, hwnd, message, wParam, lParam);
+				} else if (
+					win &&
+					win.wndProc === 0 &&
+					win.className === '#32770' &&
+					(message === WM_CLOSE ||
+						(message === WM_COMMAND && ((wParam & 0xffff) === 1 || (wParam & 0xffff) === 2)))
+				) {
+					this.destroyWindowTree(hwnd);
 				}
 				this.returnStdcall(cpu, res, 1);
 				return;
@@ -5768,12 +5968,17 @@ export class Win32HleSubsystem {
 				return;
 			}
 
-			// Help stubs
+			// Help (WinHelp / HtmlHelp)
 			case 'WinHelpA':
 			case 'WinHelpW':
 			case 'HtmlHelpA':
 			case 'HtmlHelpW': {
-				this.returnStdcall(cpu, 1, 4);
+				const isWide = fn.endsWith('W');
+				const filePtr = this.readArg(cpu, 1);
+				const uCommand = this.readArg(cpu, 2);
+				const helpFile = filePtr !== 0 ? this.readStr(filePtr, isWide) : '';
+				const dlgHwnd = this.openHelpTopicsDialog(helpFile, uCommand);
+				this.returnStdcall(cpu, dlgHwnd || 1, 4);
 				return;
 			}
 
@@ -9868,7 +10073,7 @@ export class Win32HleSubsystem {
 
 				const dlgWin: GuestWindow = {
 					hwnd: dlgHwnd,
-					parentHwnd: hwndParent,
+					parentHwnd: 0,
 					className: '#32770',
 					isStandardControl: false,
 					text: caption,

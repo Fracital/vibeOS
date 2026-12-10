@@ -21,6 +21,7 @@ import {createWindowContextMenu, type WindowContextMenu} from './windowContextMe
 import {easyResizeEdge, startMoveResize, type ResizeEdge} from './windowMoveResize';
 import {installEasyClickModifier, pagePoint, setXfwmFrameKeys, watchXfwmFrameInput, type PointerPoint} from './xfwmFrameInput';
 import {mountDesktopIcons} from './desktopIcons';
+import {mountDesktopSpotlight} from './desktopSpotlight';
 import {openFileManager} from './fileManager';
 import {openShellTerminal} from './terminal';
 import {createPanelPlugins, legacyPluginId, panelPluginInfo, panelWindowFor, pluginFor, pluginType} from './panelPlugins';
@@ -2915,6 +2916,12 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	};
 	if(nativeEnabled)void bootNativeShell();
 	// an embedding host opens the desktop on its own tabs, not on the welcome screen
-	if(!host)bootWelcome(api);
+	if(!host){
+		bootWelcome(api);
+		mountDesktopSpotlight({
+			host: root,
+			openUrl: (url) => api.openBrowser(url),
+		});
+	}
 	return api;
 }

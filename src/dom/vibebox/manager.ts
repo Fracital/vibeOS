@@ -1372,12 +1372,12 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 						: vm.engine === 'doswasmx'
 							? 'DosWasmX (DOSBox-X WASM)'
 							: vm.engine === 'vibedos'
-								? 'vibeDOS (Native x86 16/32-bit)'
+								? `vibeDOS (${vm.cpuCount ?? 2} cores, WASM32 Arena JIT + WebGPU)`
 								: 'v86 WASM JIT';
 				leftCol.appendChild(
 					makeDetailsCard(vm, 'system', 'System', 'chipset_24px.png', 'system', [
 						['Base Memory:', `${vm.memoryMb} MB`],
-						['Processors:', vm.engine === 'unkernel' ? `${vm.cpuCount ?? 4} (SMP Web Workers)` : '1'],
+						['Processors:', vm.engine === 'unkernel' ? `${vm.cpuCount ?? 4} (SMP Web Workers)` : vm.engine === 'vibedos' ? `${vm.cpuCount ?? 2} (Multithreaded Web Workers)` : '1'],
 						['Boot Order:', vm.bootOrder.map((b) => bootNames[b]).join(', ')],
 						['Acceleration:', `${engineLabel}${vm.acpi ? ', ACPI' : ''}${vm.fastBoot ? ', Fast Boot' : ''}`],
 					])
@@ -1485,7 +1485,19 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 				previewBox.addEventListener('dblclick', () => {
 					startVm(vm.id);
 				});
-				const previewUrl = vibeBoxStore.getPreview(vm.id);
+				const STATIC_VIBEDOS_PREVIEWS = new Set([
+					'vibedos-msdos',
+					'vibedos-freedos',
+					'vibedos-win101',
+					'vibedos-win31',
+					'vibedos-win95',
+					'vibedos-winnt4',
+					'vibedos-win2k',
+					'vibedos-winxp',
+				]);
+				const previewUrl =
+					vibeBoxStore.getPreview(vm.id) ||
+					(STATIC_VIBEDOS_PREVIEWS.has(vm.id) ? `/vibedos-previews/${vm.id}.png` : undefined);
 				if (previewUrl) {
 					const img = document.createElement('img');
 					img.className = 'vibebox-preview-img';

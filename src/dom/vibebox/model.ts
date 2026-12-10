@@ -88,6 +88,9 @@ export interface VmConfig {
 	description: string;
 	engine?: VmEngine;
 	cpuCount?: number;
+	cpuExecutionCap?: number;
+	paeNx?: boolean;
+	nestedVirt?: boolean;
 	unkernelDistro?: UnkernelDistro;
 	memoryMb: number;
 	vgaMemoryMb: number;
@@ -210,6 +213,9 @@ interface PresetSeed {
 	description: string;
 	engine?: VmEngine;
 	cpuCount?: number;
+	cpuExecutionCap?: number;
+	paeNx?: boolean;
+	nestedVirt?: boolean;
 	unkernelDistro?: UnkernelDistro;
 	memoryMb?: number;
 	vgaMemoryMb?: number;
@@ -282,8 +288,10 @@ const PRESET_SEEDS: PresetSeed[] = [
 		osLabel: 'Windows 1.01 (vibeDOS)',
 		description: 'Original 1985 Microsoft Windows 1.01 floppy booted natively on vibeDOS.',
 		engine: 'vibedos',
+		cpuCount: 2,
 		memoryMb: 16,
 		vgaMemoryMb: 2,
+		stateImageUrl: '/vibedos-states/win101.vds.br',
 		bootOrder: ['fda', 'hda', 'cdrom'],
 		storage: {
 			fda: { kind: 'fda', source: 'preset', label: 'windows101.img', image: 'windows101.img', size: 1474560 },
@@ -297,8 +305,10 @@ const PRESET_SEEDS: PresetSeed[] = [
 		osLabel: 'Windows 3.1 (vibeDOS)',
 		description: 'Windows 3.1 hard disk image booted natively on vibeDOS with Bochs SVGA and SoundBlaster 16.',
 		engine: 'vibedos',
-		memoryMb: 32,
-		vgaMemoryMb: 4,
+		cpuCount: 2,
+		memoryMb: 64,
+		vgaMemoryMb: 8,
+		stateImageUrl: '/vibedos-states/win31.vds.br',
 		bootOrder: ['hda', 'fda', 'cdrom'],
 		storage: {
 			hda: {
@@ -319,7 +329,8 @@ const PRESET_SEEDS: PresetSeed[] = [
 		osLabel: 'Windows 95 (vibeDOS)',
 		description: 'Streamed Windows 95 hard disk image booted natively on vibeDOS with chunked IDE streaming and Bochs SVGA.',
 		engine: 'vibedos',
-		memoryMb: 64,
+		cpuCount: 2,
+		memoryMb: 128,
 		vgaMemoryMb: 8,
 		bootOrder: ['hda', 'fda', 'cdrom'],
 		storage: {
@@ -341,10 +352,11 @@ const PRESET_SEEDS: PresetSeed[] = [
 		group: 'Windows',
 		osFamily: 'win98',
 		osLabel: 'Windows 98 (vibeDOS)',
-		description: 'Streamed Windows 98 SE hard disk image booted natively on vibeDOS with chunked IDE streaming and 128 MB RAM.',
+		description: 'Streamed Windows 98 SE hard disk image booted natively on vibeDOS with chunked IDE streaming and 256 MB RAM.',
 		engine: 'vibedos',
-		memoryMb: 128,
-		vgaMemoryMb: 8,
+		cpuCount: 2,
+		memoryMb: 256,
+		vgaMemoryMb: 16,
 		bootOrder: ['hda', 'fda', 'cdrom'],
 		storage: {
 			hda: {
@@ -365,10 +377,11 @@ const PRESET_SEEDS: PresetSeed[] = [
 		group: 'Windows',
 		osFamily: 'win98',
 		osLabel: 'Windows ME (vibeDOS)',
-		description: 'Streamed Windows ME hard disk image booted natively on vibeDOS with chunked IDE streaming and 128 MB RAM.',
+		description: 'Streamed Windows ME hard disk image booted natively on vibeDOS with chunked IDE streaming and 256 MB RAM.',
 		engine: 'vibedos',
-		memoryMb: 128,
-		vgaMemoryMb: 8,
+		cpuCount: 2,
+		memoryMb: 256,
+		vgaMemoryMb: 16,
 		bootOrder: ['hda', 'fda', 'cdrom'],
 		storage: {
 			hda: {
@@ -389,11 +402,13 @@ const PRESET_SEEDS: PresetSeed[] = [
 		group: 'Windows',
 		osFamily: 'win2k',
 		osLabel: 'Windows NT 4.0 (vibeDOS)',
-		description: 'Streamed Windows NT 4.0 hard disk image booted natively on vibeDOS with chunked IDE streaming and 128 MB RAM.',
+		description: 'Streamed Windows NT 4.0 hard disk image booted natively on vibeDOS with chunked IDE streaming and 256 MB RAM.',
 		engine: 'vibedos',
-		memoryMb: 128,
-		vgaMemoryMb: 8,
+		cpuCount: 2,
+		memoryMb: 256,
+		vgaMemoryMb: 16,
 		bootOrder: ['hda', 'fda', 'cdrom'],
+		stateImageUrl: '/vibedos-states/winnt4.vds.br',
 		storage: {
 			hda: {
 				kind: 'hda',
@@ -415,6 +430,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 		osLabel: 'Windows 2000 (vibeDOS)',
 		description: 'Streamed Windows 2000 Professional hard disk image booted natively on vibeDOS with chunked IDE streaming and 256 MB RAM.',
 		engine: 'vibedos',
+		cpuCount: 2,
 		memoryMb: 256,
 		vgaMemoryMb: 8,
 		bootOrder: ['hda', 'fda', 'cdrom'],
@@ -437,10 +453,11 @@ const PRESET_SEEDS: PresetSeed[] = [
 		group: 'Windows',
 		osFamily: 'win2k',
 		osLabel: 'Windows XP (vibeDOS)',
-		description: 'Streamed Windows XP (SandboXP) hard disk image booted natively on vibeDOS over Wisp chunk streaming.',
+		description: 'Streamed Windows XP (SandboXP) hard disk image booted natively on vibeDOS over Wisp chunk streaming with 256 MB RAM.',
 		engine: 'vibedos',
-		memoryMb: 128,
-		vgaMemoryMb: 4,
+		cpuCount: 2,
+		memoryMb: 256,
+		vgaMemoryMb: 16,
 		acpi: false,
 		bootOrder: ['hda', 'cdrom', 'fda'],
 		storage: {
@@ -465,6 +482,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 		osLabel: 'MS-DOS 4.01 (vibeDOS)',
 		description: 'MS-DOS 4.01 boot floppy running natively on vibeDOS.',
 		engine: 'vibedos',
+		cpuCount: 2,
 		memoryMb: 16,
 		vgaMemoryMb: 2,
 		bootOrder: ['fda', 'hda', 'cdrom'],
@@ -480,6 +498,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 		osLabel: 'FreeDOS 7.22 (vibeDOS)',
 		description: 'FreeDOS 720 KB floppy image running natively on vibeDOS.',
 		engine: 'vibedos',
+		cpuCount: 2,
 		memoryMb: 16,
 		vgaMemoryMb: 2,
 		bootOrder: ['fda', 'hda', 'cdrom'],
@@ -1210,7 +1229,33 @@ export class VibeBoxStore {
 	}
 
 	getVms(): VmConfig[] {
-		return this.vms.map((vm) => cloneVmConfig(vm));
+		const flagshipOrder = [
+			'vibedos-winxp',
+			'vibedos-win2k',
+			'vibedos-winnt4',
+			'vibedos-winme',
+			'vibedos-win98',
+			'vibedos-win95',
+			'vibedos-win31',
+			'vibedos-win101',
+			'vibedos-freedos',
+			'vibedos-msdos',
+		];
+		const vibedos: VmConfig[] = [];
+		const others: VmConfig[] = [];
+		for (const vm of this.vms) {
+			if (vm.engine === 'vibedos') vibedos.push(cloneVmConfig(vm));
+			else others.push(cloneVmConfig(vm));
+		}
+		vibedos.sort((a, b) => {
+			const ia = flagshipOrder.indexOf(a.id);
+			const ib = flagshipOrder.indexOf(b.id);
+			if (ia !== -1 && ib !== -1) return ia - ib;
+			if (ia !== -1) return -1;
+			if (ib !== -1) return 1;
+			return a.name.localeCompare(b.name);
+		});
+		return [...vibedos, ...others];
 	}
 
 	getVm(id: string): VmConfig | undefined {

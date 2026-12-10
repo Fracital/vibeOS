@@ -250,20 +250,30 @@ export default defineConfig({
 		plugins: [pixopsChunk, {
 			name: 'vibeos-cross-origin-isolation',
 			configureServer(server) {
-				server.middlewares.use((_request, response, next) => {
+				server.middlewares.use((request, response, next) => {
 					response.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
 					response.setHeader('Cross-Origin-Embedder-Policy', 'credentialless');
 					response.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
 					response.setHeader('Origin-Agent-Cluster', '?1');
+					const pathname = (request.url ?? '').split('?', 1)[0];
+					if (/^\/vibedos-states\/[^/]+\.vds\.br$/.test(pathname)) {
+						response.setHeader('Content-Encoding', 'br');
+						response.setHeader('Content-Type', 'application/octet-stream');
+					}
 					next();
 				});
 			},
 			configurePreviewServer(server) {
-				server.middlewares.use((_request, response, next) => {
+				server.middlewares.use((request, response, next) => {
 					response.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
 					response.setHeader('Cross-Origin-Embedder-Policy', 'credentialless');
 					response.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
 					response.setHeader('Origin-Agent-Cluster', '?1');
+					const pathname = (request.url ?? '').split('?', 1)[0];
+					if (/^\/vibedos-states\/[^/]+\.vds\.br$/.test(pathname)) {
+						response.setHeader('Content-Encoding', 'br');
+						response.setHeader('Content-Type', 'application/octet-stream');
+					}
 					next();
 				});
 			},
