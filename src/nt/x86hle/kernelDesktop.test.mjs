@@ -109,7 +109,7 @@ test('all 10 Windows OS profiles return distinct authentic themes and version sp
 			icons: ['My Documents', 'My Computer', 'My Network Places', 'Recycle Bin', 'Command Prompt'],
 		},
 		win7: {
-			compatProfile: 'winxp',
+			compatProfile: 'win7',
 			title: 'Windows 7 Ultimate',
 			desktopColor: '#1B5E9E',
 			taskbarHeightPx: 40,
@@ -120,7 +120,7 @@ test('all 10 Windows OS profiles return distinct authentic themes and version sp
 			icons: ['Recycle Bin', 'Computer', 'Control Panel', 'Command Prompt'],
 		},
 		win81: {
-			compatProfile: 'winxp',
+			compatProfile: 'win81',
 			title: 'Windows 8.1 Pro',
 			desktopColor: '#0078D7',
 			taskbarBackground: '#1B1B1B',
@@ -132,7 +132,7 @@ test('all 10 Windows OS profiles return distinct authentic themes and version sp
 			icons: ['Recycle Bin', 'This PC', 'Control Panel', 'Command Prompt'],
 		},
 		win10: {
-			compatProfile: 'winxp',
+			compatProfile: 'win10',
 			title: 'Windows 10 Pro',
 			desktopColor: '#004275',
 			taskbarBackground: 'rgba(16, 16, 16, 0.85)',
@@ -144,7 +144,7 @@ test('all 10 Windows OS profiles return distinct authentic themes and version sp
 			icons: ['Recycle Bin', 'This PC', 'Command Prompt'],
 		},
 		win11: {
-			compatProfile: 'winxp',
+			compatProfile: 'win11',
 			title: 'Windows 11 Pro',
 			desktopColor: '#0E4A8F',
 			taskbarBackground: 'rgba(32, 32, 32, 0.78)',
@@ -163,7 +163,7 @@ test('all 10 Windows OS profiles return distinct authentic themes and version sp
 	for (const profile of KERNEL_OS_PROFILES) {
 		const theme = getKernelOsTheme(profile);
 		const exp = expected[profile];
-		const isClassic = profile in WIN32_COMPAT_PROFILES;
+		const isClassic = !['win7', 'win81', 'win10', 'win11'].includes(profile);
 
 		assert.equal(theme.profile, profile);
 		assert.equal(theme.compatProfile, exp.compatProfile);
@@ -187,7 +187,7 @@ test('all 10 Windows OS profiles return distinct authentic themes and version sp
 			assert.deepEqual(theme.versionInfo, compat);
 			assert.equal(theme.defaultRamMb, compat.totalPhysMb);
 		} else {
-			assert.equal(theme.versionInfo.profile, 'winxp');
+			assert.equal(theme.versionInfo.profile, profile);
 			assert.ok(theme.versionInfo.majorVersion >= 6, `${profile} has modern NT major version`);
 			assert.equal(theme.defaultRamMb, theme.versionInfo.totalPhysMb);
 		}
@@ -619,7 +619,7 @@ test('clicking the close button on a framed window invokes onClose, removes the 
 		session.launchApp('winxp-explorer');
 		assert.deepEqual(
 			launched,
-			[{ appId: 'explorer:win11', compatProfile: 'winxp' }],
+			[{ appId: 'explorer:win11', compatProfile: 'win11' }],
 			'File Explorer launches edition-specific explorer:win11',
 		);
 

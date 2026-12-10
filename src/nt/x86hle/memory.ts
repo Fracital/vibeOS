@@ -119,6 +119,23 @@ export class GuestMemory {
 	private heapCursor = 0;
 	private heapLimit = 0;
 	readonly defaultHeapHandle = 0x0001_0000;
+	private readonly codeInvalidationListeners = new Set<(addr: number, len: number) => void>();
+
+	addCodeInvalidationListener(listener: (addr: number, len: number) => void): () => void {
+		this.codeInvalidationListeners.add(listener);
+		return () => {
+			this.codeInvalidationListeners.delete(listener);
+		};
+	}
+
+	notifyCodeWrite(addr: number, len: number): void {
+		if (this.codeInvalidationListeners.size === 0 || len <= 0) return;
+		const start = addr >>> 0;
+		const length = len >>> 0;
+		for (const listener of this.codeInvalidationListeners) {
+			listener(start, length);
+		}
+	}
 
 	constructor(initialMb = 16, maxMb = 512, options: GuestMemoryOptions = {}) {
 		const initialPages = Math.max(256, Math.ceil((initialMb * 1024 * 1024) / WASM_PAGE_SIZE));
@@ -378,12 +395,14 @@ export class GuestMemory {
 		if (data.length === 0) return;
 		const u = this.checkBounds(addr, data.length);
 		this.u8.set(data, u);
+		this.notifyCodeWrite(addr, data.length);
 	}
 
 	zero(addr: number, length: number): void {
 		if (length <= 0) return;
 		const u = this.checkBounds(addr, length);
 		this.u8.fill(0, u, u + length);
+		this.notifyCodeWrite(addr, length);
 	}
 
 	// Bulk overlapping-safe copy (memcpy/memmove) with a single bounds check per side.
@@ -394,6 +413,7 @@ export class GuestMemory {
 		const s = this.checkBounds(src, n);
 		if (d === s) return;
 		this.u8.copyWithin(d, s, s + n);
+		this.notifyCodeWrite(dst, n);
 	}
 
 	// Bulk byte fill (memset) with a single bounds check.
@@ -402,6 +422,7 @@ export class GuestMemory {
 		if (n === 0) return;
 		const d = this.checkBounds(dst, n);
 		this.u8.fill(val & 0xff, d, d + n);
+		this.notifyCodeWrite(dst, n);
 	}
 
 	// Bulk 16-bit fill (wmemset) with a single bounds check.

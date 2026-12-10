@@ -267,6 +267,7 @@ const OS_PRESETS = {
 		partfileFormat: 'range',
 		drive: 0x80,
 		memoryMb: 256,
+		cpuidMaxBasicLeaf: 3,
 		maxInsns: 800_000_000,
 		minInsns: 280_000_000,
 		minWidth: 640,
@@ -325,6 +326,66 @@ const OS_PRESETS = {
 			{ atInsns: 850_000_000, kind: 'enter' },
 			{ atInsns: 1_000_000_000, kind: 'enter' },
 		],
+	},
+	'win2k-smp': {
+		label: 'Windows 2000 (SMP 4-CPU)',
+		kind: 'remote',
+		url: 'https://pages.eli.gift/vibedos/win2k-smp.img',
+		totalSize: 2_147_483_648,
+		chunkSize: 262_144,
+		useParts: false,
+		partfileFormat: 'range',
+		drive: 0x80,
+		memoryMb: 2048,
+		cpuCount: 4,
+		maxInsns: 4_500_000_000,
+		minInsns: 3_000_000_000,
+		minWidth: 640,
+		minHeight: 480,
+		minNonBlackRatio: 0.25,
+		stableFramesNeeded: 20,
+		keyEvents: [
+			{ atInsns: 1_800_000_000, kind: 'enter' },
+			{ atInsns: 2_500_000_000, kind: 'enter' },
+		],
+	},
+	tiny7: {
+		label: 'Windows 7 (Tiny 7 x86)',
+		kind: 'remote',
+		url: 'https://pages.eli.gift/vibedos/tiny7-x86.img',
+		totalSize: 34_359_738_368,
+		chunkSize: 262_144,
+		useParts: false,
+		partfileFormat: 'range',
+		drive: 0x80,
+		memoryMb: 1024,
+		cpuCount: 2,
+		maxInsns: 25_000_000_000,
+		minInsns: 6_500_000_000,
+		minWidth: 800,
+		minHeight: 600,
+		minNonBlackRatio: 0.35,
+		stableFramesNeeded: 40,
+		keyEvents: [],
+	},
+	tiny10: {
+		label: 'Windows 10 (Tiny 10 x86)',
+		kind: 'remote',
+		url: 'https://pages.eli.gift/vibedos/tiny10-x86.img',
+		totalSize: 4_294_967_296,
+		chunkSize: 262_144,
+		useParts: false,
+		partfileFormat: 'range',
+		drive: 0x80,
+		memoryMb: 1536,
+		cpuCount: 4,
+		maxInsns: 30_000_000_000,
+		minInsns: 9_000_000_000,
+		minWidth: 1024,
+		minHeight: 768,
+		minNonBlackRatio: 0.35,
+		stableFramesNeeded: 40,
+		keyEvents: [],
 	},
 };
 
@@ -392,8 +453,12 @@ class CachedRemoteBlockDevice {
 		const cacheFile = join(this.diskCacheDir, `chunk-${chunkIndex}.bin`);
 		let raw = null;
 		if (existsSync(cacheFile)) {
-			raw = readFileSync(cacheFile);
-		} else {
+			const cached = readFileSync(cacheFile);
+			if (cached.byteLength === this.chunkSize) {
+				raw = cached;
+			}
+		}
+		if (raw === null) {
 			raw = this.fetchChunkToDisk(chunkIndex, cacheFile);
 		}
 		const normalized = new Uint8Array(this.chunkSize);
@@ -696,8 +761,9 @@ function generateOsSnapshot(osKey, opts) {
 	const disk = createDiskSource(osKey, preset, opts.cacheDir);
 	const vm = new VibeDosMachine({
 		memoryMb: preset.memoryMb,
-		cpuCount: 2,
+		cpuCount: preset.cpuCount ?? 2,
 		nicIrq: preset.nicIrq,
+		cpuidMaxBasicLeaf: preset.cpuidMaxBasicLeaf,
 	});
 	// Attach an offline local network stack so guest DHCP/ARP/ICMP during boot complete immediately
 	// without making any external WebSocket connections.
@@ -836,8 +902,9 @@ function generateOsSnapshot(osKey, opts) {
 		const disk2 = createDiskSource(osKey, preset, opts.cacheDir);
 		const vm2 = new VibeDosMachine({
 			memoryMb: preset.memoryMb,
-			cpuCount: 2,
+			cpuCount: preset.cpuCount ?? 2,
 			nicIrq: preset.nicIrq,
+			cpuidMaxBasicLeaf: preset.cpuidMaxBasicLeaf,
 		});
 		if (preset.drive >= 0x80) {
 			vm2.attachHda(disk2, false);

@@ -41,6 +41,7 @@ import {
 	type ConhostSnapshot,
 } from './conhost';
 import { addRefExplorerThreadRef, tryDispatchExplorerDll } from './explorerDlls';
+import { UwpRuntimeHost, tryDispatchUwpDll } from '../uwp/uwpDlls';
 import { Win32ThreadManager } from './threading';
 import { Win32NetEngine, type WinNetTransport } from './winNet';
 import { Win32GraphicsEngine } from './winGraphics';
@@ -985,6 +986,8 @@ export interface Win32HleCallbacks {
 	onAudioPlay?: OnAudioPlayCallback;
 	onConsoleUpdate?: (snapshot: ConhostSnapshot) => void;
 	onConsoleTitleChange?: (title: string) => void;
+	onExit?: (exitCode: number, reason: 'exit-process' | 'post-quit') => void;
+	onShutdown?: (flags: number) => void;
 }
 
 export type Win32CompatProfile =
@@ -1309,6 +1312,7 @@ export class Win32HleSubsystem {
 	readonly kernel: NtKernel;
 	readonly mem: GuestMemory;
 	readonly imports: HleImportRegistry;
+	private uwpHost: UwpRuntimeHost | null = null;
 	readonly callbacks: Win32HleCallbacks;
 	readonly gdi: GdiEngine;
 	readonly audio: Win32AudioEngine;
@@ -1468,6 +1472,8 @@ export class Win32HleSubsystem {
 	private readonly systemMenus = new Map<number, number>();
 	private readonly fileMappings = new Map<number, { fileHandle: number; size: number }>();
 	private nextFileMapping = 0x0007_0010;
+	private readonly iocpPorts = new Map<number, Array<{ bytes: number; key: number; overlapped: number }>>();
+	private nextIocpHandle = 0x0008_0010;
 	private readonly findHandles = new Map<
 		number,
 		{ entries: Array<{ name: string; isDirectory: boolean; size: number; mtimeMs: number }>; index: number }
@@ -1507,6 +1513,14 @@ export class Win32HleSubsystem {
 
 	exited = false;
 	exitCode = 0;
+	quitPosted = false;
+	private exitNotified = false;
+
+	private notifyProcessExit(code: number, reason: 'exit-process' | 'post-quit'): void {
+		if (this.exitNotified) return;
+		this.exitNotified = true;
+		this.callbacks.onExit?.(code | 0, reason);
+	}
 
 	constructor(
 		kernel: NtKernel,
@@ -1673,6 +1687,7 @@ export class Win32HleSubsystem {
 			onExit: (code) => {
 				this.exitCode = code;
 				this.exited = true;
+				this.notifyProcessExit(code, 'exit-process');
 			},
 		});
 
@@ -4443,9 +4458,11 @@ export class Win32HleSubsystem {
 		}
 		if (dll === 'mscoree.dll') {
 			if (fn === 'CorExitProcess') {
-				this.exitCode = this.readArg(cpu, 0) | 0;
+				const code = this.readArg(cpu, 0) | 0;
+				this.exitCode = code;
 				this.exited = true;
 				cpu.halted = true;
+				this.notifyProcessExit(code, 'exit-process');
 				return;
 			}
 		}
@@ -4521,8 +4538,31 @@ export class Win32HleSubsystem {
 		) {
 			return;
 		}
+		if (
+			tryDispatchUwpDll(
+				dll,
+				fn,
+				cpu,
+				this.mem,
+				this.boundReadArg,
+				this.boundReturnStdcall,
+				this.getUwpHost(),
+			)
+		) {
+			return;
+		}
 		if (this.tryCatalogFallback(cpu, dll, fn)) return;
 		throw new Error(`Unimplemented Win32 HLE import ${dll}!${fn}`);
+	}
+
+	private getUwpHost(): UwpRuntimeHost {
+		if (!this.uwpHost) {
+			this.uwpHost = new UwpRuntimeHost({
+				kernel: this.kernel,
+				imports: this.imports,
+			});
+		}
+		return this.uwpHost;
 	}
 
 	// =========================================================================
@@ -4535,13 +4575,16 @@ export class Win32HleSubsystem {
 				this.exitCode = code;
 				this.exited = true;
 				cpu.halted = true;
+				this.notifyProcessExit(code, 'exit-process');
 				return;
 			}
 
 			case '__ProcessReturn': {
-				this.exitCode = cpu.eax | 0;
+				const code = cpu.eax | 0;
+				this.exitCode = code;
 				this.exited = true;
 				cpu.halted = true;
+				this.notifyProcessExit(code, 'exit-process');
 				return;
 			}
 
@@ -7053,6 +7096,49 @@ export class Win32HleSubsystem {
 				return;
 			}
 
+			case 'LCMapStringEx': {
+				// (lpLocaleName, dwMapFlags, lpSrcStr, cchSrc, lpDestStr, cchDest, lpVersionInfo, lpReserved, sortHandle)
+				const dwMapFlags = this.readArg(cpu, 1) >>> 0;
+				const lpSrcStr = this.readArg(cpu, 2);
+				const cchSrc = this.readArg(cpu, 3) | 0;
+				const lpDestStr = this.readArg(cpu, 4);
+				const cchDest = this.readArg(cpu, 5) | 0;
+				if (lpSrcStr === 0) {
+					this.mem.setLastError(87);
+					this.returnStdcall(cpu, 0, 9);
+					return;
+				}
+				const includeNul = cchSrc < 0;
+				let src = includeNul ? this.mem.readWString(lpSrcStr) : this.mem.readWString(lpSrcStr, cchSrc);
+				if ((dwMapFlags & 0x0000_0100) !== 0 /* LCMAP_LOWERCASE */) src = src.toLowerCase();
+				else if ((dwMapFlags & 0x0000_0200) !== 0 /* LCMAP_UPPERCASE */) src = src.toUpperCase();
+				const reqLen = src.length + (includeNul ? 1 : 0);
+				if (cchDest === 0 || lpDestStr === 0) {
+					this.returnStdcall(cpu, reqLen, 9);
+					return;
+				}
+				if (cchDest < reqLen) {
+					this.mem.setLastError(122); // ERROR_INSUFFICIENT_BUFFER
+					this.returnStdcall(cpu, 0, 9);
+					return;
+				}
+				for (let i = 0; i < src.length; i++) {
+					this.mem.writeU16((lpDestStr + i * 2) >>> 0, src.charCodeAt(i));
+				}
+				if (includeNul) {
+					this.mem.writeU16((lpDestStr + src.length * 2) >>> 0, 0);
+				}
+				this.returnStdcall(cpu, reqLen, 9);
+				return;
+			}
+
+			case 'RtlCaptureStackBackTrace': {
+				const hashPtr = this.readArg(cpu, 3);
+				if (hashPtr !== 0) this.mem.writeU32(hashPtr, 0);
+				this.returnStdcall(cpu, 0, 4);
+				return;
+			}
+
 			case 'SetEvent': {
 				const hEvent = this.readArg(cpu, 0);
 				const ok = this.threads.setEvent(hEvent);
@@ -8122,6 +8208,95 @@ export class Win32HleSubsystem {
 				return;
 			}
 
+			case 'CreateIoCompletionPort': {
+				const existingPort = this.readArg(cpu, 1) >>> 0;
+				if (existingPort !== 0 && this.iocpPorts.has(existingPort)) {
+					this.returnStdcall(cpu, existingPort, 4);
+					return;
+				}
+				const handle = this.nextIocpHandle;
+				this.nextIocpHandle += 4;
+				this.iocpPorts.set(handle, []);
+				this.returnStdcall(cpu, handle, 4);
+				return;
+			}
+
+			case 'PostQueuedCompletionStatus': {
+				const hPort = this.readArg(cpu, 0) >>> 0;
+				const bytes = this.readArg(cpu, 1) >>> 0;
+				const key = this.readArg(cpu, 2) >>> 0;
+				const overlapped = this.readArg(cpu, 3) >>> 0;
+				const q = this.iocpPorts.get(hPort);
+				if (!q) {
+					this.mem.setLastError(6);
+					this.returnStdcall(cpu, 0, 4);
+					return;
+				}
+				q.push({ bytes, key, overlapped });
+				this.returnStdcall(cpu, 1, 4);
+				return;
+			}
+
+			case 'GetQueuedCompletionStatus': {
+				const hPort = this.readArg(cpu, 0) >>> 0;
+				const lpBytes = this.readArg(cpu, 1);
+				const lpKey = this.readArg(cpu, 2);
+				const lpOverlapped = this.readArg(cpu, 3);
+				const q = this.iocpPorts.get(hPort);
+				if (!q) {
+					if (lpOverlapped !== 0) this.mem.writeU32(lpOverlapped, 0);
+					this.mem.setLastError(6);
+					this.returnStdcall(cpu, 0, 5);
+					return;
+				}
+				const item = q.shift();
+				if (!item) {
+					if (lpOverlapped !== 0) this.mem.writeU32(lpOverlapped, 0);
+					this.mem.setLastError(258); // WAIT_TIMEOUT
+					this.returnStdcall(cpu, 0, 5);
+					return;
+				}
+				if (lpBytes !== 0) this.mem.writeU32(lpBytes, item.bytes);
+				if (lpKey !== 0) this.mem.writeU32(lpKey, item.key);
+				if (lpOverlapped !== 0) this.mem.writeU32(lpOverlapped, item.overlapped);
+				this.returnStdcall(cpu, 1, 5);
+				return;
+			}
+
+			case 'GetQueuedCompletionStatusEx': {
+				const hPort = this.readArg(cpu, 0) >>> 0;
+				const entriesPtr = this.readArg(cpu, 1);
+				const ulCount = this.readArg(cpu, 2) >>> 0;
+				const lpRemoved = this.readArg(cpu, 3);
+				const q = this.iocpPorts.get(hPort);
+				if (!q) {
+					if (lpRemoved !== 0) this.mem.writeU32(lpRemoved, 0);
+					this.mem.setLastError(6);
+					this.returnStdcall(cpu, 0, 6);
+					return;
+				}
+				let removed = 0;
+				while (removed < ulCount && q.length > 0) {
+					const item = q.shift()!;
+					if (entriesPtr !== 0) {
+						const off = (entriesPtr + removed * 16) >>> 0;
+						this.mem.writeU32(off + 0, item.key);
+						this.mem.writeU32(off + 4, item.overlapped);
+						this.mem.writeU32(off + 8, 0);
+						this.mem.writeU32(off + 12, item.bytes);
+					}
+					removed++;
+				}
+				if (lpRemoved !== 0) this.mem.writeU32(lpRemoved, removed);
+				if (removed === 0) {
+					this.mem.setLastError(258); // WAIT_TIMEOUT
+					this.returnStdcall(cpu, 0, 6);
+					return;
+				}
+				this.returnStdcall(cpu, 1, 6);
+				return;
+			}
+
 			case 'CreateFileMappingA':
 			case 'CreateFileMappingW': {
 				const hFile = this.readArg(cpu, 0);
@@ -8718,8 +8893,11 @@ export class Win32HleSubsystem {
 
 			case 'DdeNameService':
 			case 'DdeConnect':
-			case 'DdePostAdvise':
 				this.returnStdcall(cpu, 1, 4);
+				return;
+
+			case 'DdePostAdvise':
+				this.returnStdcall(cpu, 1, 3);
 				return;
 
 			case 'DdeDisconnect':
@@ -9650,16 +9828,19 @@ export class Win32HleSubsystem {
 			}
 
 			case 'PostQuitMessage': {
-				const code = this.readArg(cpu, 0);
+				const code = this.readArg(cpu, 0) | 0;
+				this.quitPosted = true;
+				this.exitCode = code;
 				this.messageQueue.push({
 					hwnd: 0,
 					message: WM_QUIT,
-					wParam: code,
+					wParam: code >>> 0,
 					lParam: 0,
 					time: (Date.now() - this.startTimeMs) >>> 0,
 					ptX: 0,
 					ptY: 0,
 				});
+				this.notifyProcessExit(code, 'post-quit');
 				this.returnStdcall(cpu, 0, 1);
 				return;
 			}
@@ -10739,6 +10920,7 @@ export class Win32HleSubsystem {
 					tpl = this.loadDialogTemplateFromResource(hInstance, lpTemplate, isWide);
 				}
 				const dlgWin = this.createDialogWindowFromTemplate(hInstance, tpl, hWndParent, lpDialogFunc, dwInitParam);
+				await this.invokeCbtCreateWnd(cpu, dlgWin, hInstance);
 				this.activeDialogHwnd = dlgWin.hwnd;
 				this.activeDialogResult = null;
 				if (lpDialogFunc !== 0 && this.callbacks.onInvokeWndProc) {
@@ -10785,6 +10967,7 @@ export class Win32HleSubsystem {
 				}
 
 				const dlgWin = this.createDialogWindowFromTemplate(hInstance, tpl, hWndParent, lpDialogFunc, dwInitParam);
+				await this.invokeCbtCreateWnd(cpu, dlgWin, hInstance);
 				if (lpDialogFunc !== 0 && this.callbacks.onInvokeWndProc) {
 					await this.callbacks.onInvokeWndProc(lpDialogFunc, dlgWin.hwnd, WM_INITDIALOG, 0, dwInitParam);
 				}
@@ -12632,6 +12815,13 @@ export class Win32HleSubsystem {
 				return;
 			}
 
+			case 'ExitWindowsEx': {
+				const uFlags = this.readArg(cpu, 0) >>> 0;
+				this.callbacks.onShutdown?.(uFlags);
+				this.returnStdcall(cpu, 1, 2);
+				return;
+			}
+
 			default:
 				if (allowUnhandled) {
 					this.lastDispatchHandled = false;
@@ -12806,6 +12996,37 @@ export class Win32HleSubsystem {
 			this.moduleLookup?.findResource?.(this.mainModuleBase, RT_DIALOG, key);
 		if (!res) return null;
 		return parseDialogTemplate(res.data);
+	}
+
+	private async invokeCbtCreateWnd(cpu: X86Cpu, win: GuestWindow, hInstance: number): Promise<void> {
+		if (this.cbtHooks.length === 0) return;
+		const csAddr = this.mem.heapAlloc(48, true);
+		this.mem.writeU32(csAddr + 0, win.userData >>> 0);
+		this.mem.writeU32(csAddr + 4, (hInstance || this.mainModuleBase) >>> 0);
+		this.mem.writeU32(csAddr + 8, win.hMenu >>> 0);
+		this.mem.writeU32(csAddr + 12, win.parentHwnd >>> 0);
+		this.mem.writeU32(csAddr + 16, win.height >>> 0);
+		this.mem.writeU32(csAddr + 20, win.width >>> 0);
+		this.mem.writeU32(csAddr + 24, win.y >>> 0);
+		this.mem.writeU32(csAddr + 28, win.x >>> 0);
+		this.mem.writeU32(csAddr + 32, win.style >>> 0);
+		this.mem.writeU32(csAddr + 36, 0);
+		this.mem.writeU32(csAddr + 40, 0);
+		this.mem.writeU32(csAddr + 44, win.exStyle >>> 0);
+		const cbtAddr = this.mem.heapAlloc(8, true);
+		this.mem.writeU32(cbtAddr + 0, csAddr);
+		this.mem.writeU32(cbtAddr + 4, 0);
+		const hook = this.cbtHooks[this.cbtHooks.length - 1];
+		await cpu.callGuestStdcallAsync(
+			hook.proc,
+			[3 /* HCBT_CREATEWND */, win.hwnd, cbtAddr],
+			async (addr) => {
+				await this.dispatch(cpu, addr);
+			},
+			200_000,
+		);
+		this.mem.heapFree(cbtAddr);
+		this.mem.heapFree(csAddr);
 	}
 
 	private createDialogWindowFromTemplate(
@@ -18946,6 +19167,24 @@ export class Win32HleSubsystem {
 				return;
 			}
 
+			case 'RegisterTraceGuidsA':
+			case 'RegisterTraceGuidsW': {
+				// (RequestAddress, RequestContext, ControlGuid, GuidCount, TraceGuidReg, MofImagePath, MofResourceName, RegistrationHandle)
+				const regHandle = this.readArg(cpu, 7);
+				if (regHandle !== 0) {
+					this.mem.writeU32(regHandle, 0x4554_5702);
+					this.mem.writeU32(regHandle + 4, 0);
+				}
+				this.returnStdcall(cpu, 0, 8);
+				return;
+			}
+
+			case 'UnregisterTraceGuids': {
+				// (RegHandleLo, RegHandleHi)
+				this.returnStdcall(cpu, 0, 2);
+				return;
+			}
+
 			case 'RegGetValueA':
 			case 'RegGetValueW': {
 				// (hkey, lpSubKey, lpValue, dwFlags, pdwType, pvData, pcbData)
@@ -19009,6 +19248,26 @@ export class Win32HleSubsystem {
 					this.mem.writeBytes(pvData, encoded);
 				}
 				this.returnStdcall(cpu, 0, 7);
+				return;
+			}
+
+			case 'InitiateSystemShutdownA':
+			case 'InitiateSystemShutdownW': {
+				const forceAppsClosed = this.readArg(cpu, 3) !== 0;
+				const rebootAfterShutdown = this.readArg(cpu, 4) !== 0;
+				const flags = (rebootAfterShutdown ? 0x0002 : 0x0001) | (forceAppsClosed ? 0x0004 : 0);
+				this.callbacks.onShutdown?.(flags);
+				this.returnStdcall(cpu, 1, 5);
+				return;
+			}
+
+			case 'InitiateSystemShutdownExA':
+			case 'InitiateSystemShutdownExW': {
+				const forceAppsClosed = this.readArg(cpu, 3) !== 0;
+				const rebootAfterShutdown = this.readArg(cpu, 4) !== 0;
+				const flags = (rebootAfterShutdown ? 0x0002 : 0x0001) | (forceAppsClosed ? 0x0004 : 0);
+				this.callbacks.onShutdown?.(flags);
+				this.returnStdcall(cpu, 1, 6);
 				return;
 			}
 
@@ -21917,6 +22176,16 @@ export class Win32HleSubsystem {
 					this.mem.writeU8(dst + n, 0);
 				}
 				this.returnCdecl(cpu, n >>> 0);
+				return;
+			}
+
+			case 'NtShutdownSystem':
+			case 'ZwShutdownSystem': {
+				const action = this.readArg(cpu, 0) >>> 0;
+				// SHUTDOWN_ACTION: 0 = ShutdownNoReboot, 1 = ShutdownReboot, 2 = ShutdownPowerOff
+				const flags = action === 1 ? 0x0002 : action === 2 ? 0x0008 : 0x0001;
+				this.callbacks.onShutdown?.(flags);
+				this.returnStdcall(cpu, 0, 1);
 				return;
 			}
 

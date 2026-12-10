@@ -43,6 +43,8 @@ const {
 	DwmCompositor,
 	UxThemeRenderer,
 	getDefaultDwmProfileForOs,
+	detectDwmSnapZone,
+	computeDwmSnapRect,
 } = await import('./dwmCompositor.ts');
 
 function createSurface(width, height) {
@@ -464,4 +466,85 @@ test('renderWindowFrame builds hardware-composited DOM chrome with attributes an
 	dwm.setProfile('mica-11');
 	assert.equal(win.frameElement.dataset.dwmStyle, 'mica-11');
 	assert.equal(win.frameElement.style.getPropertyValue('--dwm-titlebar-h'), '32px');
+});
+
+test('Aero Snap edge/corner detection, snapWindow, restoreWindowBounds, and mica-11 Snap Layouts flyout', () => {
+	// Edge and corner detection on a 1200x800 desktop
+	assert.equal(detectDwmSnapZone(6, 400, 1200, 800), 'left');
+	assert.equal(detectDwmSnapZone(1194, 400, 1200, 800), 'right');
+	assert.equal(detectDwmSnapZone(600, 5, 1200, 800), 'maximize');
+	assert.equal(detectDwmSnapZone(10, 10, 1200, 800), 'top-left');
+	assert.equal(detectDwmSnapZone(1190, 12, 1200, 800), 'top-right');
+	assert.equal(detectDwmSnapZone(15, 790, 1200, 800), 'bottom-left');
+	assert.equal(detectDwmSnapZone(1185, 788, 1200, 800), 'bottom-right');
+	assert.equal(detectDwmSnapZone(600, 400, 1200, 800), null);
+
+	// Snap rect geometry
+	assert.deepEqual(computeDwmSnapRect('left', 1200, 800), { x: 0, y: 0, width: 600, height: 800 });
+	assert.deepEqual(computeDwmSnapRect('right', 1200, 800), { x: 600, y: 0, width: 600, height: 800 });
+	assert.deepEqual(computeDwmSnapRect('top-right', 1200, 800), { x: 600, y: 0, width: 600, height: 400 });
+	assert.deepEqual(computeDwmSnapRect('bottom-left', 1200, 800), { x: 0, y: 400, width: 600, height: 400 });
+	assert.deepEqual(computeDwmSnapRect('left-two-thirds', 1200, 800), { x: 0, y: 0, width: 800, height: 800 });
+	assert.deepEqual(computeDwmSnapRect('right-one-third', 1200, 800), { x: 800, y: 0, width: 400, height: 800 });
+	assert.deepEqual(computeDwmSnapRect('col-center', 1200, 800), { x: 400, y: 0, width: 400, height: 800 });
+
+	const mockDoc = createMockDocument();
+	const desktop = mockDoc.createElement('div');
+	desktop.clientWidth = 1200;
+	desktop.clientHeight = 800;
+
+	const dwm = new DwmCompositor({
+		container: desktop,
+		documentRef: mockDoc,
+		profile: 'mica-11',
+	});
+
+	const win = dwm.createWindow({
+		hwnd: 0x5001,
+		title: 'Notepad',
+		x: 120,
+		y: 90,
+		width: 500,
+		height: 360,
+	});
+
+	// Snap to left half and verify preSnapBounds is saved
+	assert.equal(dwm.snapWindow(0x5001, 'left'), true);
+	assert.equal(win.x, 0);
+	assert.equal(win.y, 0);
+	assert.equal(win.width, 600);
+	assert.equal(win.height, 800);
+	assert.equal(win.snapZone, 'left');
+	assert.equal(win.frameElement.dataset.snapped, 'left');
+	assert.deepEqual(win.preSnapBounds, { x: 120, y: 90, width: 500, height: 360 });
+
+	// Re-snap to bottom-right preserves original floating preSnapBounds
+	assert.equal(dwm.snapWindow(0x5001, 'bottom-right'), true);
+	assert.equal(win.x, 600);
+	assert.equal(win.y, 400);
+	assert.equal(win.width, 600);
+	assert.equal(win.height, 400);
+	assert.deepEqual(win.preSnapBounds, { x: 120, y: 90, width: 500, height: 360 });
+
+	// Restore returns original bounds
+	assert.equal(dwm.restoreWindowBounds(0x5001), true);
+	assert.equal(win.x, 120);
+	assert.equal(win.y, 90);
+	assert.equal(win.width, 500);
+	assert.equal(win.height, 360);
+	assert.equal(win.snapZone, null);
+	assert.equal(win.preSnapBounds, null);
+
+	// Snap Layouts flyout activates in mica-11 with 4 layout groups
+	assert.equal(dwm.showSnapLayoutsForWindow(0x5001), true);
+	const flyout = desktop.querySelector('.w32-dwm-snap-layouts');
+	assert.ok(flyout);
+	assert.equal(flyout.dataset.visible, 'true');
+	assert.equal(flyout.children.length, 4);
+	dwm.hideSnapLayouts();
+	assert.equal(flyout.dataset.visible, 'false');
+
+	// Snap Layouts flyout does not open in aero-glass
+	dwm.setProfile('aero-glass');
+	assert.equal(dwm.showSnapLayoutsForWindow(0x5001), false);
 });

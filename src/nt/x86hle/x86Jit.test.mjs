@@ -1,0 +1,494 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { registerHooks } from 'node:module';
+
+registerHooks({
+	resolve(specifier, context, next) {
+		if (specifier.startsWith('.') && !/\.[a-z]+$/.test(specifier)) {
+			return next(specifier + '.ts', context);
+		}
+		return next(specifier, context);
+	},
+});
+
+const { GuestMemory, HLE_THUNK_BASE, STACK_TOP, TEB_ADDR } = await import('./memory.ts');
+const { X86Cpu, REG, EFLAGS } = await import('./cpu.ts');
+
+const CODE_BASE = 0x0040_1000;
+const DATA_BASE = 0x0041_0000;
+
+function u32le(v) {
+	const u = v >>> 0;
+	return [u & 0xff, (u >>> 8) & 0xff, (u >>> 16) & 0xff, (u >>> 24) & 0xff];
+}
+
+function u16le(v) {
+	const u = v & 0xffff;
+	return [u & 0xff, (u >>> 8) & 0xff];
+}
+
+/**
+ * Runs the exact same program on a pure-interpreter X86Cpu and a JIT-enabled
+ * X86Cpu (hotThreshold=1), asserting bit-for-bit parity of all 8 GPRs, EFLAGS,
+ * EIP, instructionCount, and data/stack memory.
+ */
+function assertJitParity({
+	code,
+	initRegs = {},
+	initEflags = 0x0000_0202,
+	initMem = [],
+	maxSteps = 100_000,
+	checkMemRanges = [],
+}) {
+	const memInterp = new GuestMemory(16, 32);
+	const memJit = new GuestMemory(16, 32);
+	const codeBytes = Uint8Array.from(code);
+	memInterp.writeBytes(CODE_BASE, codeBytes);
+	memJit.writeBytes(CODE_BASE, codeBytes);
+
+	for (const { addr, bytes } of initMem) {
+		const b = Uint8Array.from(bytes);
+		memInterp.writeBytes(addr, b);
+		memJit.writeBytes(addr, b);
+	}
+
+	const cpuInterp = new X86Cpu(memInterp);
+	const cpuJit = new X86Cpu(memJit);
+	cpuInterp.jitEnabled = false;
+	cpuJit.jitEnabled = true;
+	cpuJit.jit.hotThreshold = 1;
+
+	for (const cpu of [cpuInterp, cpuJit]) {
+		cpu.eip = CODE_BASE;
+		cpu.eflags = initEflags;
+		for (const [k, v] of Object.entries(initRegs)) {
+			cpu.regs[Number(k)] = v >>> 0;
+		}
+	}
+
+	// Run interpreter until INT3 (0xCC), HLE thunk, halted, or maxSteps.
+	for (let i = 0; i < maxSteps && !cpuInterp.halted; i++) {
+		const res = cpuInterp.step();
+		if (res.kind !== 'ok') break;
+	}
+
+	// Run JIT burst + fallback step until INT3 / HLE / halted / maxSteps.
+	let jitSteps = 0;
+	while (jitSteps < maxSteps && !cpuJit.halted) {
+		const ran = cpuJit.stepBurst(maxSteps - jitSteps);
+		if (ran > 0) {
+			jitSteps += ran;
+			continue;
+		}
+		jitSteps++;
+		const res = cpuJit.step();
+		if (res.kind !== 'ok') break;
+	}
+
+	for (let r = 0; r < 8; r++) {
+		assert.equal(
+			cpuJit.regs[r] >>> 0,
+			cpuInterp.regs[r] >>> 0,
+			`GPR[${r}] mismatch: jit=0x${(cpuJit.regs[r] >>> 0).toString(16)} interp=0x${(cpuInterp.regs[r] >>> 0).toString(16)}`,
+		);
+	}
+	assert.equal(
+		cpuJit.eflags | 0,
+		cpuInterp.eflags | 0,
+		`EFLAGS mismatch: jit=0x${(cpuJit.eflags >>> 0).toString(16)} interp=0x${(cpuInterp.eflags >>> 0).toString(16)}`,
+	);
+	assert.equal(
+		cpuJit.eip >>> 0,
+		cpuInterp.eip >>> 0,
+		`EIP mismatch: jit=0x${(cpuJit.eip >>> 0).toString(16)} interp=0x${(cpuInterp.eip >>> 0).toString(16)}`,
+	);
+	assert.equal(cpuJit.instructionCount, cpuInterp.instructionCount, 'instructionCount mismatch');
+
+	for (const [addr, len] of checkMemRanges) {
+		assert.deepEqual(
+			memJit.readBytes(addr, len),
+			memInterp.readBytes(addr, len),
+			`Memory mismatch at 0x${addr.toString(16)}..+${len}`,
+		);
+	}
+
+	assert.ok(cpuJit.jitStats.blocksCompiled > 0, 'Expected at least 1 JIT block compiled');
+	assert.ok(cpuJit.jitStats.jitInsns > 0, 'Expected JIT instructions > 0');
+
+	return { cpuInterp, cpuJit, memInterp, memJit };
+}
+
+test('x86Jit parity: 32/16/8-bit ALU ops, ADC/SBB, CMP, TEST, and exact EFLAGS', () => {
+	// Test overflow, carry, borrow, parity, AF, ZF, SF across ADD/OR/ADC/SBB/AND/SUB/XOR/CMP/TEST.
+	const code = [
+		0xb8, ...u32le(0x7fff_ffff), // mov eax, 0x7fffffff
+		0x83, 0xc0, 0x01,            // add eax, 1 -> 0x80000000 (OF=1, SF=1, AF=1, CF=0)
+		0x9c,                        // pushfd (capture flags after add)
+		0xbb, ...u32le(0xffff_ffff), // mov ebx, 0xffffffff
+		0x83, 0xc3, 0x01,            // add ebx, 1 -> 0 (CF=1, ZF=1, PF=1, AF=1)
+		0x9c,                        // pushfd
+		0x11, 0xd8,                  // adc eax, ebx -> 0x80000001 (uses CF=1)
+		0x9c,                        // pushfd
+		0x2d, ...u32le(0x8000_0002), // sub eax, 0x80000002 -> 0xffffffff (CF=1, SF=1)
+		0x9c,                        // pushfd
+		0x19, 0xdb,                  // sbb ebx, ebx -> 0xffffffff (uses CF=1)
+		0x9c,                        // pushfd
+		0x31, 0xc3,                  // xor ebx, eax -> 0 (ZF=1, CF=0, OF=0)
+		0x9c,                        // pushfd
+		0x0c, 0x55,                  // or al, 0x55
+		0x9c,                        // pushfd
+		0x24, 0x0f,                  // and al, 0x0f
+		0x9c,                        // pushfd
+		0x80, 0xc4, 0x7f,            // add ah, 0x7f
+		0x9c,                        // pushfd
+		0x66, 0x05, ...u16le(0x8001),// add ax, 0x8001 (16-bit)
+		0x9c,                        // pushfd
+		0x85, 0xc0,                  // test eax, eax
+		0x9c,                        // pushfd
+		0xa8, 0x05,                  // test al, 0x05
+		0x9c,                        // pushfd
+		0x3d, ...u32le(0x1234_5678), // cmp eax, 0x12345678
+		0xcc,                        // int3
+	];
+
+	assertJitParity({
+		code,
+		checkMemRanges: [[STACK_TOP - 64, 64]],
+	});
+});
+
+test('x86Jit parity: INC/DEC CF preservation, NEG, NOT, MUL, IMUL, DIV, IDIV, CWDE, CDQ', () => {
+	const code = [
+		0xf9,                        // stc (CF=1)
+		0xb8, ...u32le(0x7fff_ffff), // mov eax, 0x7fffffff
+		0x40,                        // inc eax -> 0x80000000, OF=1, CF still 1!
+		0x9c,                        // pushfd
+		0x48,                        // dec eax -> 0x7fffffff, OF=1, CF still 1!
+		0x9c,                        // pushfd
+		0xf7, 0xd8,                  // neg eax -> -0x7fffffff, CF=1
+		0x9c,                        // pushfd
+		0xf7, 0xd0,                  // not eax (flags unchanged)
+		0x9c,                        // pushfd
+		0xb8, ...u32le(0x1234_5678), // mov eax, 0x12345678
+		0xb9, ...u32le(0x0000_0100), // mov ecx, 0x100
+		0xf7, 0xe1,                  // mul ecx -> EDX:EAX = 0x12 : 0x34567800, CF=OF=1
+		0x9c,                        // pushfd
+		0xb8, ...u32le(-123456),     // mov eax, -123456
+		0x99,                        // cdq -> edx = -1
+		0xb9, ...u32le(77),          // mov ecx, 77
+		0xf7, 0xf9,                  // idiv ecx -> eax = -1603, edx = -25
+		0x69, 0xd8, ...u32le(1000),  // imul ebx, eax, 1000
+		0x9c,                        // pushfd
+		0x6b, 0xf3, 0xfd,            // imul esi, ebx, -3
+		0x9c,                        // pushfd
+		0x0f, 0xaf, 0xf1,            // imul esi, ecx
+		0x9c,                        // pushfd
+		0xb8, ...u32le(0x0000_8005), // mov eax, 0x8005
+		0x98,                        // cwde -> 0xffff8005
+		0xba, ...u32le(0),           // mov edx, 0
+		0xb8, ...u32le(100000),      // mov eax, 100000
+		0xb9, ...u32le(333),         // mov ecx, 333
+		0xf7, 0xf1,                  // div ecx -> eax=300, edx=100
+		0xcc,                        // int3
+	];
+
+	assertJitParity({
+		code,
+		checkMemRanges: [[STACK_TOP - 64, 64]],
+	});
+});
+
+test('x86Jit parity: SHL, SHR, SAR, ROL, ROR (imm8, 1, CL, count=0, 8/16/32-bit)', () => {
+	const code = [
+		0xb8, ...u32le(0x8000_0005), // mov eax, 0x80000005
+		0xd1, 0xe0,                  // shl eax, 1 (CF=1, OF=1)
+		0x9c,                        // pushfd
+		0xd1, 0xe8,                  // shr eax, 1
+		0x9c,                        // pushfd
+		0xb8, ...u32le(0x8000_0005), // mov eax, 0x80000005
+		0xd1, 0xf8,                  // sar eax, 1 (OF=0, CF=1)
+		0x9c,                        // pushfd
+		0xc1, 0xc0, 0x05,            // rol eax, 5
+		0x9c,                        // pushfd
+		0xc1, 0xc8, 0x03,            // ror eax, 3
+		0x9c,                        // pushfd
+		0xb9, ...u32le(0),           // mov ecx, 0
+		0xd3, 0xe0,                  // shl eax, cl (count=0 -> flags untouched!)
+		0x9c,                        // pushfd
+		0xb9, ...u32le(7),           // mov ecx, 7
+		0xd3, 0xf8,                  // sar eax, cl
+		0x9c,                        // pushfd
+		0xd2, 0xc0,                  // rol al, cl
+		0x9c,                        // pushfd
+		0x66, 0xc1, 0xe8, 0x04,      // shr ax, 4
+		0x9c,                        // pushfd
+		0xcc,                        // int3
+	];
+
+	assertJitParity({
+		code,
+		checkMemRanges: [[STACK_TOP - 64, 64]],
+	});
+});
+
+test('x86Jit parity: LEA/SIB, MOVZX, MOVSX, XCHG, BSWAP, FS: TEB read, moffs', () => {
+	const code = [
+		// Store value at TEB + 0x18 via FS: override and read it back
+		0xb8, ...u32le(0xdead_beef),       // mov eax, 0xdeadbeef
+		0x64, 0xa3, ...u32le(0x18),        // mov fs:[0x18], eax
+		0x31, 0xc0,                        // xor eax, eax
+		0x64, 0x8b, 0x05, ...u32le(0x18),  // mov eax, fs:[0x18]
+		// LEA with SIB (base + index*4 + disp8)
+		0xbb, ...u32le(DATA_BASE),         // mov ebx, DATA_BASE
+		0xb9, ...u32le(3),                 // mov ecx, 3
+		0x8d, 0x54, 0x8b, 0x10,            // lea edx, [ebx + ecx*4 + 0x10]
+		// Write via SIB and read back with MOVZX / MOVSX
+		0xc7, 0x02, ...u32le(0x0000_ff85), // mov dword [edx], 0x0000ff85
+		0x0f, 0xb6, 0x32,                  // movzx esi, byte [edx] -> 0x85
+		0x0f, 0xbe, 0x3a,                  // movsx edi, byte [edx] -> 0xffffff85
+		0x0f, 0xb7, 0x02,                  // movzx eax, word [edx] -> 0xff85
+		0x0f, 0xbf, 0x0a,                  // movsx ecx, word [edx] -> 0xffffff85
+		// XCHG reg-reg and reg-mem, plus BSWAP
+		0x96,                              // xchg eax, esi
+		0x87, 0x02,                        // xchg [edx], eax
+		0x0f, 0xc8,                        // bswap eax
+		0xcc,                              // int3
+	];
+
+	assertJitParity({
+		code,
+		checkMemRanges: [
+			[DATA_BASE, 64],
+			[TEB_ADDR + 0x18, 4],
+		],
+	});
+});
+
+test('x86Jit parity: SETcc, CMOVcc, CALL/RET/RET imm16, LEAVE, PUSH/POP r/m', () => {
+	// Main at CODE_BASE calls helper at CODE_BASE + 0x40 (stdcall, 2 args)
+	const mainCode = [
+		0x6a, 0x0a,                        // push 10
+		0x68, ...u32le(25),                // push 25
+		0xe8, ...u32le(0x40 - 12),         // call helper (retEip = CODE_BASE + 12, target = CODE_BASE + 0x40)
+		// Test SETcc and CMOVcc on result in EAX (should be 35)
+		0x83, 0xf8, 0x23,                  // cmp eax, 35
+		0x0f, 0x94, 0xc3,                  // sete bl -> 1
+		0x0f, 0x95, 0xc7,                  // setne bh -> 0
+		0xb9, ...u32le(0x1111_2222),       // mov ecx, 0x11112222
+		0xba, ...u32le(0x3333_4444),       // mov edx, 0x33334444
+		0x0f, 0x44, 0xf1,                  // cmove esi, ecx
+		0x0f, 0x45, 0xf2,                  // cmovne esi, edx
+		// PUSH [mem] / POP [mem]
+		0xbf, ...u32le(DATA_BASE),         // mov edi, DATA_BASE
+		0x89, 0x37,                        // mov [edi], esi
+		0xff, 0x37,                        // push dword [edi]
+		0x8f, 0x47, 0x04,                  // pop dword [edi + 4]
+		0xcc,                              // int3
+	];
+
+	const helperCode = [
+		0x55,                              // push ebp
+		0x89, 0xe5,                        // mov ebp, esp
+		0x8b, 0x45, 0x08,                  // mov eax, [ebp+8]
+		0x03, 0x45, 0x0c,                  // add eax, [ebp+12]
+		0xc9,                              // leave
+		0xc2, ...u16le(8),                 // ret 8
+	];
+
+	const full = new Uint8Array(0x60);
+	full.set(mainCode, 0);
+	full.set(helperCode, 0x40);
+
+	const { cpuJit } = assertJitParity({
+		code: full,
+		checkMemRanges: [[DATA_BASE, 16]],
+	});
+	assert.equal(cpuJit.regs[REG.EAX], 35);
+	assert.equal(cpuJit.regs[REG.ESI], 0x1111_2222);
+	assert.equal(cpuJit.regs[REG.EBX] & 0xffff, 0x0001);
+});
+
+test('x86Jit parity: REP STOSB/STOSD, REP MOVSB/MOVSD (forward, backward, overlapping)', () => {
+	const code = [
+		// 1. REP STOSD: fill 16 dwords at DATA_BASE with 0xCAFEBABE
+		0xfc,                              // cld
+		0xb8, ...u32le(0xcafe_babe),       // mov eax, 0xcafebabe
+		0xbf, ...u32le(DATA_BASE),         // mov edi, DATA_BASE
+		0xb9, ...u32le(16),                // mov ecx, 16
+		0xf3, 0xab,                        // rep stosd
+		// 2. REP MOVSD: copy 16 dwords from DATA_BASE to DATA_BASE + 0x100
+		0xbe, ...u32le(DATA_BASE),         // mov esi, DATA_BASE
+		0xbf, ...u32le(DATA_BASE + 0x100), // mov edi, DATA_BASE + 0x100
+		0xb9, ...u32le(16),                // mov ecx, 16
+		0xf3, 0xa5,                        // rep movsd
+		// 3. REP STOSB: fill 10 bytes at DATA_BASE + 0x200 with 0x5A
+		0xb0, 0x5a,                        // mov al, 0x5a
+		0xbf, ...u32le(DATA_BASE + 0x200), // mov edi, DATA_BASE + 0x200
+		0xb9, ...u32le(10),                // mov ecx, 10
+		0xf3, 0xaa,                        // rep stosb
+		// 4. Overlapping forward REP MOVSB (pattern repeat: seed byte 0x42 at +0x300, copy +0x300 -> +0x301 for 8 bytes)
+		0xc6, 0x05, ...u32le(DATA_BASE + 0x300), 0x42, // mov byte [DATA_BASE+0x300], 0x42
+		0xbe, ...u32le(DATA_BASE + 0x300), // mov esi, DATA_BASE + 0x300
+		0xbf, ...u32le(DATA_BASE + 0x301), // mov edi, DATA_BASE + 0x301
+		0xb9, ...u32le(8),                 // mov ecx, 8
+		0xf3, 0xa4,                        // rep movsb
+		// 5. Backward REP STOSB (DF=1)
+		0xfd,                              // std
+		0xb0, 0x99,                        // mov al, 0x99
+		0xbf, ...u32le(DATA_BASE + 0x407), // mov edi, DATA_BASE + 0x407
+		0xb9, ...u32le(8),                 // mov ecx, 8
+		0xf3, 0xaa,                        // rep stosb
+		0xfc,                              // cld
+		0xcc,                              // int3
+	];
+
+	const { memJit } = assertJitParity({
+		code,
+		checkMemRanges: [[DATA_BASE, 0x410]],
+	});
+	assert.equal(memJit.readU32(DATA_BASE + 0x100), 0xcafe_babe);
+	assert.equal(memJit.readU8(DATA_BASE + 0x308), 0x42);
+	assert.equal(memJit.readU8(DATA_BASE + 0x400), 0x99);
+});
+
+test('x86Jit: stops cleanly on HLE thunk calls and invalidates on self-modifying code', () => {
+	const mem = new GuestMemory(16, 32);
+	const cpu = new X86Cpu(mem);
+	cpu.jit.hotThreshold = 1;
+
+	// Program 1: mov eax, 111; call [DATA_BASE] (where [DATA_BASE] = HLE_THUNK_BASE)
+	mem.writeU32(DATA_BASE, HLE_THUNK_BASE);
+	const prog1 = Uint8Array.from([
+		0xb8, ...u32le(111),             // mov eax, 111
+		0xff, 0x15, ...u32le(DATA_BASE), // call [DATA_BASE]
+	]);
+	mem.writeBytes(CODE_BASE, prog1);
+	cpu.eip = CODE_BASE;
+
+	const ran1 = cpu.stepBurst(100);
+	assert.equal(ran1, 2);
+	assert.equal(cpu.regs[REG.EAX], 111);
+	assert.equal(cpu.eip >>> 0, HLE_THUNK_BASE);
+	assert.equal(cpu.jit.hasBlock(CODE_BASE), true);
+
+	// Self-modifying code: overwrite CODE_BASE via mem.writeBytes -> must invalidate cached block!
+	const prog2 = Uint8Array.from([
+		0xb8, ...u32le(999),             // mov eax, 999
+		0xff, 0x15, ...u32le(DATA_BASE), // call [DATA_BASE]
+	]);
+	mem.writeBytes(CODE_BASE, prog2);
+	assert.equal(cpu.jit.hasBlock(CODE_BASE), false, 'writeBytes must invalidate overlapping JIT block');
+
+	cpu.eip = CODE_BASE;
+	cpu.regs[REG.ESP] = STACK_TOP;
+	const ran2 = cpu.stepBurst(100);
+	assert.equal(ran2, 2);
+	assert.equal(cpu.regs[REG.EAX], 999);
+	assert.equal(cpu.eip >>> 0, HLE_THUNK_BASE);
+});
+
+test('x86Jit benchmark: hot Win32 x86-32 loop achieves >= 4x speedup with exact parity and >99% JIT hit rate', () => {
+	// Realistic hot inner loop:
+	//   uint32_t acc = 0x12345678, i = 0;
+	//   for (i = 0; i < N; i++) {
+	//       acc = ((acc << 5) ^ (acc >> 3)) + (i * 3) + 7;
+	//       buf[i & 255] = acc;
+	//   }
+	// Total 10 instructions per iteration:
+	//   00: 89 c2             mov edx, eax
+	//   02: c1 e2 05          shl edx, 5
+	//   05: c1 e8 03          shr eax, 3
+	//   08: 31 d0             xor eax, edx
+	//   0a: 8d 54 49 07       lea edx, [ecx + ecx*2 + 7]
+	//   0e: 01 d0             add eax, edx
+	//   10: 89 ca             mov edx, ecx
+	//   12: 81 e2 ff 00 00 00 and edx, 0xff
+	//   18: 89 04 93          mov [ebx + edx*4], eax
+	//   1b: 41                inc ecx
+	//   1c: 39 f1             cmp ecx, esi
+	//   1e: 75 e0             jne -32 (back to 0x00)
+	//   20: cc                int3
+	// (12 instructions per iteration)
+	const loopCode = Uint8Array.from([
+		0x89, 0xc2,                         // mov edx, eax
+		0xc1, 0xe2, 0x05,                   // shl edx, 5
+		0xc1, 0xe8, 0x03,                   // shr eax, 3
+		0x31, 0xd0,                         // xor eax, edx
+		0x8d, 0x54, 0x49, 0x07,             // lea edx, [ecx + ecx*2 + 7]
+		0x01, 0xd0,                         // add eax, edx
+		0x89, 0xca,                         // mov edx, ecx
+		0x81, 0xe2, 0xff, 0x00, 0x00, 0x00, // and edx, 0xff
+		0x89, 0x04, 0x93,                   // mov [ebx + edx*4], eax
+		0x41,                               // inc ecx
+		0x39, 0xf1,                         // cmp ecx, esi
+		0x75, 0xe0,                         // jne loop (back 32 bytes to offset 0)
+		0xcc,                               // int3
+	]);
+
+	const ITERS = 200_000; // 2,400,000 x86 instructions per run
+
+	function runBench(useJit) {
+		const mem = new GuestMemory(16, 32);
+		mem.writeBytes(CODE_BASE, loopCode);
+		const cpu = new X86Cpu(mem);
+		cpu.jitEnabled = useJit;
+		cpu.eip = CODE_BASE;
+		cpu.regs[REG.EAX] = 0x1234_5678;
+		cpu.regs[REG.ECX] = 0;
+		cpu.regs[REG.EBX] = DATA_BASE;
+		cpu.regs[REG.ESI] = ITERS;
+
+		const t0 = performance.now();
+		if (useJit) {
+			let steps = 0;
+			const maxSteps = ITERS * 15;
+			while (steps < maxSteps && !cpu.halted) {
+				const ran = cpu.stepBurst(maxSteps - steps);
+				if (ran > 0) {
+					steps += ran;
+					continue;
+				}
+				steps++;
+				const res = cpu.step();
+				if (res.kind !== 'ok') break;
+			}
+		} else {
+			while (!cpu.halted) {
+				const res = cpu.step();
+				if (res.kind !== 'ok') break;
+			}
+		}
+		const dtMs = performance.now() - t0;
+		return {
+			eax: cpu.regs[REG.EAX] >>> 0,
+			eflags: cpu.eflags | 0,
+			insns: cpu.instructionCount,
+			dtMs,
+			mips: (cpu.instructionCount / 1e6) / (dtMs / 1000),
+			stats: cpu.jitStats,
+			sampleWord: mem.readU32(DATA_BASE + ((ITERS - 1) & 255) * 4),
+		};
+	}
+
+	// Warm up V8 slightly before measuring
+	runBench(false);
+	runBench(true);
+
+	const interp = runBench(false);
+	const jit = runBench(true);
+
+	assert.equal(jit.eax, interp.eax, 'Benchmark EAX parity mismatch');
+	assert.equal(jit.eflags, interp.eflags, 'Benchmark EFLAGS parity mismatch');
+	assert.equal(jit.sampleWord, interp.sampleWord, 'Benchmark memory parity mismatch');
+	assert.equal(jit.insns, interp.insns, 'Benchmark instruction count mismatch');
+
+	const hitRate = (jit.stats.jitInsns / (jit.stats.jitInsns + jit.stats.interpInsns)) * 100;
+	const speedup = jit.mips / interp.mips;
+
+	console.log(
+		`[x86Jit bench] insns=${jit.insns} | interp=${interp.mips.toFixed(1)} MIPS (${interp.dtMs.toFixed(2)}ms) | jit=${jit.mips.toFixed(1)} MIPS (${jit.dtMs.toFixed(2)}ms) | speedup=${speedup.toFixed(2)}x | hitRate=${hitRate.toFixed(2)}% | blocks=${jit.stats.blocksCompiled}`,
+	);
+
+	assert.ok(hitRate > 99, `Expected JIT hit rate > 99%, got ${hitRate.toFixed(2)}%`);
+	assert.ok(speedup >= 4, `Expected JIT speedup >= 4x, got ${speedup.toFixed(2)}x`);
+});

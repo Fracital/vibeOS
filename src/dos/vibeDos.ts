@@ -109,6 +109,7 @@ export interface VibeDosOptions {
 	memoryBuffer?: ArrayBuffer | SharedArrayBuffer;
 	memoryMb?: number;
 	cpuCount?: number;
+	cpuidMaxBasicLeaf?: number;
 	nicIrq?: number;
 	enableAhci?: boolean;
 	hdaBytes?: Uint8Array | IdeBlockDevice;
@@ -315,6 +316,7 @@ export class VibeDosMachine {
 		this.cpu = new Cpu16(this.memory);
 		this.cpu.apicId = 0;
 		this.cpu.cpuCount = this.cpuCount;
+		this.cpu.cpuidMaxBasicLeaf = options?.cpuidMaxBasicLeaf;
 		this.cpu.hyperv = this.hyperv;
 		this.cpu.hvRefTscPage = this.hvRefTscPage;
 		this.cpu.hvApicAssistPage = this.hvApicAssistPage;
@@ -332,6 +334,7 @@ export class VibeDosMachine {
 			const ap = new Cpu16(this.memory, { isAp: true });
 			ap.apicId = id;
 			ap.cpuCount = this.cpuCount;
+			ap.cpuidMaxBasicLeaf = options?.cpuidMaxBasicLeaf;
 			ap.hyperv = this.hyperv;
 			ap.hvRefTscPage = this.hvRefTscPage;
 			ap.hvApicAssistPage = this.hvApicAssistPage;
@@ -546,28 +549,94 @@ export class VibeDosMachine {
 
 	stepFrame(cycles = 50000): StepFrameResult {
 		this.activeApic = this.apic;
-		const executed = this.cpu.run(cycles);
 		const externalCount = this.externalApWorkers
 			? (this.externalApWorkerCount > 0 ? this.externalApWorkerCount : this.apCpus.length)
 			: 0;
+		let hasActiveInlineAp = false;
 		if (externalCount < this.apCpus.length) {
-			const apCycles = Math.min(cycles, 20_000);
 			for (let i = externalCount; i < this.apCpus.length; i++) {
 				const ap = this.apCpus[i];
-				const apApic = this.apApics[i];
 				if (!ap.halted && !ap.terminated) {
-					// Keep package-wide invariant TSC synchronized across BSP and APs
-					// so Windows 10 HalpTscSynchronization converges immediately.
-					ap.cycles = this.cpu.cycles;
-					this.activeApic = apApic;
-					ap.run(apCycles);
-				}
-				apApic.tick(apCycles);
-				if (apApic.hasPendingInterrupt()) {
-					ap.halted = false;
+					hasActiveInlineAp = true;
+					break;
 				}
 			}
-			this.activeApic = this.apic;
+		}
+
+		let executed = 0;
+		if (!hasActiveInlineAp) {
+			executed = this.cpu.run(cycles);
+			if (externalCount < this.apCpus.length) {
+				const apCycles = Math.min(cycles, 20_000);
+				for (let i = externalCount; i < this.apCpus.length; i++) {
+					const ap = this.apCpus[i];
+					const apApic = this.apApics[i];
+					if (!ap.halted && !ap.terminated) {
+						ap.cycles = this.cpu.cycles;
+						this.activeApic = apApic;
+						ap.run(apCycles);
+						if (ap.cycles > this.cpu.cycles) {
+							this.cpu.cycles = ap.cycles;
+						}
+					}
+					apApic.tick(apCycles);
+					if (apApic.hasPendingInterrupt()) {
+						ap.halted = false;
+					}
+				}
+				this.activeApic = this.apic;
+			}
+		} else {
+			// Interleave BSP and active inline APs in small synchronized quanta so tight
+			// SMP barriers (e.g. Windows 7/10 HalpTscSynchronization with IF=0) see <64 cycle
+			// round-trip latency and a strictly monotonic package-wide TSC.
+			while (executed < cycles && !this.cpu.terminated) {
+				const tightBarrier = (this.cpu.eflags & FLAG_IF) === 0;
+				const quantum = tightBarrier ? 32 : 2000;
+				const slice = Math.min(quantum, cycles - executed);
+				const baseTsc = this.cpu.cycles;
+
+				let bspRan = 0;
+				if (!this.cpu.halted) {
+					this.activeApic = this.apic;
+					bspRan = this.cpu.run(slice);
+				}
+				executed += Math.max(bspRan, slice);
+				let roundMaxTsc = this.cpu.cycles;
+
+				let anyApActive = false;
+				for (let i = externalCount; i < this.apCpus.length; i++) {
+					const ap = this.apCpus[i];
+					const apApic = this.apApics[i];
+					if (!ap.halted && !ap.terminated) {
+						anyApActive = true;
+						ap.cycles = baseTsc;
+						this.activeApic = apApic;
+						const apRan = ap.run(slice);
+						if (ap.cycles > roundMaxTsc) {
+							roundMaxTsc = ap.cycles;
+						}
+						apApic.tick(Math.max(apRan, 1));
+					} else {
+						apApic.tick(slice);
+					}
+					if (apApic.hasPendingInterrupt()) {
+						ap.halted = false;
+						anyApActive = true;
+					}
+				}
+				this.cpu.cycles = roundMaxTsc;
+				this.activeApic = this.apic;
+				if (this.cpu.halted) break;
+				if (!anyApActive) {
+					// All APs went idle mid-frame: finish the remaining budget on BSP directly.
+					const rem = cycles - executed;
+					if (rem > 0) {
+						executed += this.cpu.run(rem);
+					}
+					break;
+				}
+			}
 		}
 		this.inPortMouse.tick();
 		if (this.cpu.halted) {
@@ -819,7 +888,10 @@ export class VibeDosMachine {
 		}
 
 		if (changed) {
-			this.dispatchRelativeMouse(dx, dy, btn);
+			// Relative Pointer Lock deltas emit full single-packet steps (up to +/-127)
+			// instead of 2px micro-steps so Win9x/ME VMOUSE.VXD's 10-packet ring buffer
+			// never overflows and Mouse Integration OFF stays crisp and 1:1.
+			this.dispatchRelativeMouse(dx, dy, btn, 127);
 			this.cpu.halted = false;
 		}
 		this.bios.setMouseState(nx, ny, btn, this.cpu);

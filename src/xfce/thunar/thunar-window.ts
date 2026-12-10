@@ -598,7 +598,7 @@ export async function createThunarWindowWorker(rawContext:WorkerContext,setTitle
 					shortcuts.setGVfsMounts(next);
 					for(const page of tabs.getPages()){
 						const cur=page.view.getCurrentDirectory()?.uri??'';
-						if(cur.startsWith('file:///run/user/1000/gvfs/')){
+						if(cur.startsWith('file:///run/user/1000/gvfs/')||cur.startsWith('file:///mnt/vm/')){
 							const stillMounted=[...mountedPaths].some(base=>cur===base||cur.startsWith(base+'/'));
 							if(!stillMounted)void page.view.navigate(localLocation(home).uri);
 						}
@@ -804,6 +804,13 @@ export async function createThunarWindowWorker(rawContext:WorkerContext,setTitle
 						const chosen=selected.map(uri=>view.model.getFiles().find(file=>file.uri===uri)).filter((file):file is ThunarFile=>file!==undefined);
 						const list=chosen.length?chosen:directory?[directory]:[];
 						if(list.length)await propertiesDialogs.open(list,true);
+						return;
+					}
+					case 'request-properties-uri':{
+						if(typeof message.payload==='string'&&message.payload){
+							const target=await files.getForUri(message.payload).catch(()=>null);
+							if(target&&!disposed)await propertiesDialogs.open([target],true);
+						}
 						return;
 					}
 					case 'app-bulk-rename':{

@@ -1,0 +1,877 @@
+{
+  "edition": "win81",
+  "source": "edge:/srv/static/pages.eli.gift/vibedos/tiny81-x86.img (Windows/Resources/Themes/Aero/aero.msstyles)",
+  "colors": {
+    "scrollbar": "#c8c8c8",
+    "background": "#000000",
+    "activeCaption": "#99b4d1",
+    "inactiveCaption": "#bfcddb",
+    "menu": "#f0f0f0",
+    "window": "#ffffff",
+    "windowFrame": "#646464",
+    "menuText": "#000000",
+    "windowText": "#000000",
+    "captionText": "#000000",
+    "activeBorder": "#b4b4b4",
+    "inactiveBorder": "#f4f7fc",
+    "appWorkspace": "#ababab",
+    "highlight": "#3399ff",
+    "highlightText": "#ffffff",
+    "btnFace": "#f0f0f0",
+    "btnShadow": "#a0a0a0",
+    "grayText": "#6d6d6d",
+    "btnText": "#000000",
+    "inactiveCaptionText": "#000000",
+    "btnHighlight": "#ffffff",
+    "dkShadow3d": "#696969",
+    "light3d": "#e3e3e3",
+    "infoText": "#000000",
+    "infoBk": "#ffffe1",
+    "buttonAlternateFace": "#000000",
+    "hotTracking": "#0066cc",
+    "gradientActiveCaption": "#b9d1ea",
+    "gradientInactiveCaption": "#d7e4f2",
+    "menuHilight": "#3399ff",
+    "menuBar": "#f0f0f0",
+    "pushButtonText": "#000000",
+    "menuItemText": "#000000",
+    "menuItemHotText": "#000000",
+    "menuBarItemText": "#000000"
+  },
+  "sprites": {
+    "button-normal": {
+      "file": "button-normal.png",
+      "width": 13,
+      "height": 23,
+      "sizingMargins": [
+        6,
+        6,
+        5,
+        5
+      ],
+      "contentMargins": [
+        3,
+        3,
+        3,
+        3
+      ],
+      "resourceId": 523
+    },
+    "button-hover": {
+      "file": "button-hover.png",
+      "width": 13,
+      "height": 23,
+      "sizingMargins": [
+        6,
+        6,
+        5,
+        5
+      ],
+      "contentMargins": [
+        3,
+        3,
+        3,
+        3
+      ],
+      "resourceId": 523
+    },
+    "button-pressed": {
+      "file": "button-pressed.png",
+      "width": 13,
+      "height": 23,
+      "sizingMargins": [
+        6,
+        6,
+        5,
+        5
+      ],
+      "contentMargins": [
+        3,
+        3,
+        3,
+        3
+      ],
+      "resourceId": 523
+    },
+    "button-disabled": {
+      "file": "button-disabled.png",
+      "width": 13,
+      "height": 23,
+      "sizingMargins": [
+        6,
+        6,
+        5,
+        5
+      ],
+      "contentMargins": [
+        3,
+        3,
+        3,
+        3
+      ],
+      "resourceId": 523
+    },
+    "button-default": {
+      "file": "button-default.png",
+      "width": 13,
+      "height": 23,
+      "sizingMargins": [
+        6,
+        6,
+        5,
+        5
+      ],
+      "contentMargins": [
+        3,
+        3,
+        3,
+        3
+      ],
+      "resourceId": 523
+    },
+    "checkbox-unchecked-normal": {
+      "file": "checkbox-unchecked-normal.png",
+      "width": 13,
+      "height": 13,
+      "sizingMargins": null,
+      "contentMargins": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "resourceId": 509
+    },
+    "checkbox-unchecked-hover": {
+      "file": "checkbox-unchecked-hover.png",
+      "width": 13,
+      "height": 13,
+      "sizingMargins": null,
+      "contentMargins": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "resourceId": 509
+    },
+    "checkbox-unchecked-pressed": {
+      "file": "checkbox-unchecked-pressed.png",
+      "width": 13,
+      "height": 13,
+      "sizingMargins": null,
+      "contentMargins": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "resourceId": 509
+    },
+    "checkbox-unchecked-disabled": {
+      "file": "checkbox-unchecked-disabled.png",
+      "width": 13,
+      "height": 13,
+      "sizingMargins": null,
+      "contentMargins": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "resourceId": 509
+    },
+    "checkbox-checked-normal": {
+      "file": "checkbox-checked-normal.png",
+      "width": 13,
+      "height": 13,
+      "sizingMargins": null,
+      "contentMargins": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "resourceId": 509
+    },
+    "checkbox-checked-hover": {
+      "file": "checkbox-checked-hover.png",
+      "width": 13,
+      "height": 13,
+      "sizingMargins": null,
+      "contentMargins": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "resourceId": 509
+    },
+    "checkbox-checked-pressed": {
+      "file": "checkbox-checked-pressed.png",
+      "width": 13,
+      "height": 13,
+      "sizingMargins": null,
+      "contentMargins": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "resourceId": 509
+    },
+    "checkbox-checked-disabled": {
+      "file": "checkbox-checked-disabled.png",
+      "width": 13,
+      "height": 13,
+      "sizingMargins": null,
+      "contentMargins": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "resourceId": 509
+    },
+    "radio-unchecked-normal": {
+      "file": "radio-unchecked-normal.png",
+      "width": 13,
+      "height": 13,
+      "sizingMargins": null,
+      "contentMargins": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "resourceId": 524
+    },
+    "radio-unchecked-hover": {
+      "file": "radio-unchecked-hover.png",
+      "width": 13,
+      "height": 13,
+      "sizingMargins": null,
+      "contentMargins": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "resourceId": 524
+    },
+    "radio-unchecked-pressed": {
+      "file": "radio-unchecked-pressed.png",
+      "width": 13,
+      "height": 13,
+      "sizingMargins": null,
+      "contentMargins": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "resourceId": 524
+    },
+    "radio-unchecked-disabled": {
+      "file": "radio-unchecked-disabled.png",
+      "width": 13,
+      "height": 13,
+      "sizingMargins": null,
+      "contentMargins": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "resourceId": 524
+    },
+    "radio-checked-normal": {
+      "file": "radio-checked-normal.png",
+      "width": 13,
+      "height": 13,
+      "sizingMargins": null,
+      "contentMargins": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "resourceId": 524
+    },
+    "radio-checked-hover": {
+      "file": "radio-checked-hover.png",
+      "width": 13,
+      "height": 13,
+      "sizingMargins": null,
+      "contentMargins": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "resourceId": 524
+    },
+    "radio-checked-pressed": {
+      "file": "radio-checked-pressed.png",
+      "width": 13,
+      "height": 13,
+      "sizingMargins": null,
+      "contentMargins": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "resourceId": 524
+    },
+    "radio-checked-disabled": {
+      "file": "radio-checked-disabled.png",
+      "width": 13,
+      "height": 13,
+      "sizingMargins": null,
+      "contentMargins": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "resourceId": 524
+    },
+    "tab-normal": {
+      "file": "tab-normal.png",
+      "width": 5,
+      "height": 19,
+      "sizingMargins": [
+        2,
+        2,
+        13,
+        4
+      ],
+      "contentMargins": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "resourceId": 858
+    },
+    "tab-hover": {
+      "file": "tab-hover.png",
+      "width": 5,
+      "height": 19,
+      "sizingMargins": [
+        2,
+        2,
+        13,
+        4
+      ],
+      "contentMargins": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "resourceId": 858
+    },
+    "tab-selected": {
+      "file": "tab-selected.png",
+      "width": 5,
+      "height": 19,
+      "sizingMargins": [
+        2,
+        2,
+        13,
+        4
+      ],
+      "contentMargins": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "resourceId": 858
+    },
+    "tab-disabled": {
+      "file": "tab-disabled.png",
+      "width": 5,
+      "height": 19,
+      "sizingMargins": [
+        2,
+        2,
+        13,
+        4
+      ],
+      "contentMargins": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "resourceId": 858
+    },
+    "tab-pane": {
+      "file": "tab-pane.png",
+      "width": 5,
+      "height": 4,
+      "sizingMargins": [
+        1,
+        3,
+        1,
+        2
+      ],
+      "contentMargins": [
+        4,
+        4,
+        4,
+        4
+      ],
+      "resourceId": 857
+    },
+    "scrollbar-arrow-up-normal": {
+      "file": "scrollbar-arrow-up-normal.png",
+      "width": 17,
+      "height": 17,
+      "sizingMargins": [
+        8,
+        8,
+        8,
+        8
+      ],
+      "contentMargins": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "resourceId": "776+777"
+    },
+    "scrollbar-arrow-up-hover": {
+      "file": "scrollbar-arrow-up-hover.png",
+      "width": 17,
+      "height": 17,
+      "sizingMargins": [
+        8,
+        8,
+        8,
+        8
+      ],
+      "contentMargins": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "resourceId": "776+777"
+    },
+    "scrollbar-arrow-up-pressed": {
+      "file": "scrollbar-arrow-up-pressed.png",
+      "width": 17,
+      "height": 17,
+      "sizingMargins": [
+        8,
+        8,
+        8,
+        8
+      ],
+      "contentMargins": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "resourceId": "776+777"
+    },
+    "scrollbar-arrow-down-normal": {
+      "file": "scrollbar-arrow-down-normal.png",
+      "width": 17,
+      "height": 17,
+      "sizingMargins": [
+        8,
+        8,
+        8,
+        8
+      ],
+      "contentMargins": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "resourceId": "776+777"
+    },
+    "scrollbar-arrow-down-hover": {
+      "file": "scrollbar-arrow-down-hover.png",
+      "width": 17,
+      "height": 17,
+      "sizingMargins": [
+        8,
+        8,
+        8,
+        8
+      ],
+      "contentMargins": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "resourceId": "776+777"
+    },
+    "scrollbar-arrow-down-pressed": {
+      "file": "scrollbar-arrow-down-pressed.png",
+      "width": 17,
+      "height": 17,
+      "sizingMargins": [
+        8,
+        8,
+        8,
+        8
+      ],
+      "contentMargins": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "resourceId": "776+777"
+    },
+    "scrollbar-arrow-left-normal": {
+      "file": "scrollbar-arrow-left-normal.png",
+      "width": 17,
+      "height": 17,
+      "sizingMargins": [
+        8,
+        8,
+        8,
+        8
+      ],
+      "contentMargins": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "resourceId": "776+777"
+    },
+    "scrollbar-arrow-left-hover": {
+      "file": "scrollbar-arrow-left-hover.png",
+      "width": 17,
+      "height": 17,
+      "sizingMargins": [
+        8,
+        8,
+        8,
+        8
+      ],
+      "contentMargins": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "resourceId": "776+777"
+    },
+    "scrollbar-arrow-left-pressed": {
+      "file": "scrollbar-arrow-left-pressed.png",
+      "width": 17,
+      "height": 17,
+      "sizingMargins": [
+        8,
+        8,
+        8,
+        8
+      ],
+      "contentMargins": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "resourceId": "776+777"
+    },
+    "scrollbar-arrow-right-normal": {
+      "file": "scrollbar-arrow-right-normal.png",
+      "width": 17,
+      "height": 17,
+      "sizingMargins": [
+        8,
+        8,
+        8,
+        8
+      ],
+      "contentMargins": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "resourceId": "776+777"
+    },
+    "scrollbar-arrow-right-hover": {
+      "file": "scrollbar-arrow-right-hover.png",
+      "width": 17,
+      "height": 17,
+      "sizingMargins": [
+        8,
+        8,
+        8,
+        8
+      ],
+      "contentMargins": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "resourceId": "776+777"
+    },
+    "scrollbar-arrow-right-pressed": {
+      "file": "scrollbar-arrow-right-pressed.png",
+      "width": 17,
+      "height": 17,
+      "sizingMargins": [
+        8,
+        8,
+        8,
+        8
+      ],
+      "contentMargins": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "resourceId": "776+777"
+    },
+    "scrollbar-thumb-vert-normal": {
+      "file": "scrollbar-thumb-vert-normal.png",
+      "width": 17,
+      "height": 11,
+      "sizingMargins": [
+        8,
+        8,
+        5,
+        5
+      ],
+      "contentMargins": [
+        0,
+        0,
+        4,
+        4
+      ],
+      "resourceId": 798
+    },
+    "scrollbar-thumb-vert-hover": {
+      "file": "scrollbar-thumb-vert-hover.png",
+      "width": 17,
+      "height": 11,
+      "sizingMargins": [
+        8,
+        8,
+        5,
+        5
+      ],
+      "contentMargins": [
+        0,
+        0,
+        4,
+        4
+      ],
+      "resourceId": 798
+    },
+    "scrollbar-thumb-vert-pressed": {
+      "file": "scrollbar-thumb-vert-pressed.png",
+      "width": 17,
+      "height": 11,
+      "sizingMargins": [
+        8,
+        8,
+        5,
+        5
+      ],
+      "contentMargins": [
+        0,
+        0,
+        4,
+        4
+      ],
+      "resourceId": 798
+    },
+    "scrollbar-thumb-horz-normal": {
+      "file": "scrollbar-thumb-horz-normal.png",
+      "width": 20,
+      "height": 17,
+      "sizingMargins": [
+        11,
+        8,
+        8,
+        8
+      ],
+      "contentMargins": [
+        4,
+        4,
+        1,
+        1
+      ],
+      "resourceId": 797
+    },
+    "scrollbar-thumb-horz-hover": {
+      "file": "scrollbar-thumb-horz-hover.png",
+      "width": 20,
+      "height": 17,
+      "sizingMargins": [
+        11,
+        8,
+        8,
+        8
+      ],
+      "contentMargins": [
+        4,
+        4,
+        1,
+        1
+      ],
+      "resourceId": 797
+    },
+    "scrollbar-thumb-horz-pressed": {
+      "file": "scrollbar-thumb-horz-pressed.png",
+      "width": 20,
+      "height": 17,
+      "sizingMargins": [
+        11,
+        8,
+        8,
+        8
+      ],
+      "contentMargins": [
+        4,
+        4,
+        1,
+        1
+      ],
+      "resourceId": 797
+    },
+    "scrollbar-track-vert": {
+      "file": "scrollbar-track-vert.png",
+      "width": 14,
+      "height": 1,
+      "sizingMargins": [
+        10,
+        3,
+        0,
+        0
+      ],
+      "contentMargins": null,
+      "resourceId": 791
+    },
+    "scrollbar-track-horz": {
+      "file": "scrollbar-track-horz.png",
+      "width": 1,
+      "height": 8,
+      "sizingMargins": [
+        0,
+        0,
+        4,
+        3
+      ],
+      "contentMargins": null,
+      "resourceId": 790
+    },
+    "scrollbar-gripper-vert": {
+      "file": "scrollbar-gripper-vert.png",
+      "width": 9,
+      "height": 10,
+      "sizingMargins": null,
+      "contentMargins": null,
+      "resourceId": 786
+    },
+    "scrollbar-gripper-horz": {
+      "file": "scrollbar-gripper-horz.png",
+      "width": 10,
+      "height": 9,
+      "sizingMargins": null,
+      "contentMargins": null,
+      "resourceId": 781
+    },
+    "menu-bar-bg": {
+      "file": "menu-bar-bg.png",
+      "width": 3,
+      "height": 25,
+      "sizingMargins": [
+        1,
+        1,
+        9,
+        15
+      ],
+      "contentMargins": null,
+      "resourceId": 1063
+    },
+    "menu-bar-item-hover": {
+      "file": "menu-bar-item-hover.png",
+      "width": 9,
+      "height": 9,
+      "sizingMargins": [
+        4,
+        4,
+        4,
+        4
+      ],
+      "contentMargins": [
+        7,
+        7,
+        3,
+        3
+      ],
+      "resourceId": 1064
+    },
+    "menu-bar-item-pressed": {
+      "file": "menu-bar-item-pressed.png",
+      "width": 9,
+      "height": 9,
+      "sizingMargins": [
+        4,
+        4,
+        4,
+        4
+      ],
+      "contentMargins": [
+        7,
+        7,
+        3,
+        3
+      ],
+      "resourceId": 1064
+    },
+    "menu-popup-item-hover": {
+      "file": "menu-popup-item-hover.png",
+      "width": 7,
+      "height": 7,
+      "sizingMargins": [
+        3,
+        3,
+        3,
+        3
+      ],
+      "contentMargins": [
+        0,
+        0,
+        1,
+        1
+      ],
+      "resourceId": 1074
+    },
+    "menu-popup-separator": {
+      "file": "menu-popup-separator.png",
+      "width": 1,
+      "height": 5,
+      "sizingMargins": [
+        0,
+        0,
+        3,
+        1
+      ],
+      "contentMargins": null,
+      "resourceId": 1075
+    }
+  }
+}

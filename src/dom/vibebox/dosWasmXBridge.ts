@@ -650,7 +650,7 @@ export class DosWasmXSession implements VmSession {
 		// Visibility is managed by the parent window container.
 	}
 
-	setScale(mode: 'fit' | 'fixed', scale?: number): void {
+	setScale(mode: 'fit' | 'fill' | 'fixed', scale?: number): void {
 		this.postToRunner({ type: 'setScale', mode, scale });
 	}
 

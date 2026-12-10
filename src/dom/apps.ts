@@ -23,13 +23,28 @@ import { openGnomeDisks } from './gnomeDisks';
 import { openRistrettoWindow } from './ristretto';
 import { openRemminaWindow } from './remmina';
 import { launchStandaloneEmulator } from './emulator';
-import { openBundledWin32App, openEmulatedWinXpApp, openSupermiumWin32App, withWin32CompatProfile } from './win32Runner';
+import {
+	openBundledWin32App,
+	openEmulatedWinXpApp,
+	openSupermiumWin32App,
+	withWin32CompatProfile,
+	withWin32SessionShutdown,
+} from './win32Runner';
+import {
+	MINECRAFT_1122_FALLBACK_ICON,
+	MINECRAFT_1122_ICON,
+	MINECRAFT_1122_JAR_URL,
+	openMinecraft1122,
+	runJavaJar,
+} from './javaRunner';
 import {
 	createKernelDesktop,
 	getKernelOsTheme,
 	type KernelDesktopSession,
 	type KernelOsProfileId,
 } from '../nt/x86hle/kernelDesktop';
+import { getKernel } from './kernel';
+import { provisionWindowsPrefix } from '../nt/prefixManager';
 import '../nt/x86hle/kernelDesktop.css';
 import '../nt/x86hle/dwmCompositor.css';
 import { assetUrl, iconUrl } from './types';
@@ -127,6 +142,12 @@ const KERNEL_DESKTOP_APP_ALIASES: Record<string, string> = {
 	'iexplore.exe': 'winxp-supermium',
 	edge: 'winxp-supermium',
 	supermium: 'winxp-supermium',
+	java: 'vibedos-java',
+	'java.exe': 'vibedos-java',
+	javaw: 'vibedos-java',
+	'javaw.exe': 'vibedos-java',
+	minecraft: 'game-minecraft-1122',
+	'minecraft.exe': 'game-minecraft-1122',
 };
 
 function createDwmDesktopApiProxy(api: DesktopAPI, session: KernelDesktopSession): DesktopAPI {
@@ -250,6 +271,11 @@ export function openKernelWindowsDesktop(
 	icon: string,
 ): DesktopWindow {
 	const theme = getKernelOsTheme(profile);
+	// Provision this edition's Wine/vibeDOS prefix (fs-tree, real binary registry hives,
+	// and modular software catalog packages) in the background without blocking desktop boot.
+	void getKernel()
+		.then((vibeKernel) => provisionWindowsPrefix(profile, vibeKernel.fs))
+		.catch(() => {});
 	return api.openWindow({
 		title: `${theme.title} (Kernel-Less Desktop)`,
 		appId: `${profile}-desktop`,
@@ -278,72 +304,74 @@ export function openKernelWindowsDesktop(
 					if (!trimmed) return;
 					const lower = trimmed.toLowerCase();
 					const dwmApi = session ? createDwmDesktopApiProxy(api, session) : api;
-					withWin32CompatProfile(compatProfile, () => {
-						if (lower.startsWith('explorer:')) {
-							const edition = lower.slice('explorer:'.length) || profile;
-							const editionTitle =
-								edition === 'win11' || edition === 'win10' || edition === 'win81'
-									? 'File Explorer'
-									: 'Windows Explorer';
-							const remoteExplorerEditions = new Set(['win7', 'win81', 'win10', 'win11']);
-							if (remoteExplorerEditions.has(edition)) {
-								openBundledWin32App(dwmApi, {
-									id: `explorer-${edition}`,
-									title: editionTitle,
-									exeUrl: `https://pages.eli.gift/vibedos/explorers/${edition}/explorer.exe`,
-									exeName: 'explorer.exe',
-									args: args ? [args] : [],
-									cwd: 'C:\\Windows',
-									icon: winxpIcon('system-file-manager.png'),
-									width: 780,
-									height: 540,
-									compatProfile,
-								});
+					withWin32SessionShutdown(() => win.close(), () => {
+						withWin32CompatProfile(compatProfile, () => {
+							if (lower.startsWith('explorer:')) {
+								const edition = lower.slice('explorer:'.length) || profile;
+								const editionTitle =
+									edition === 'win11' || edition === 'win10' || edition === 'win81'
+										? 'File Explorer'
+										: 'Windows Explorer';
+								const remoteExplorerEditions = new Set(['win7', 'win81', 'win10', 'win11']);
+								if (remoteExplorerEditions.has(edition)) {
+									openBundledWin32App(dwmApi, {
+										id: `explorer-${edition}`,
+										title: editionTitle,
+										exeUrl: `https://pages.eli.gift/vibedos/explorers/${edition}/explorer.exe`,
+										exeName: 'explorer.exe',
+										args: args ? [args] : [],
+										cwd: 'C:\\Windows',
+										icon: winxpIcon('system-file-manager.png'),
+										width: 780,
+										height: 540,
+										compatProfile,
+									});
+									return;
+								}
+								openEmulatedWinXpApp(
+									dwmApi,
+									{
+										id: `explorer-${edition}`,
+										title: editionTitle,
+										exePath: 'WINDOWS/explorer.exe',
+										icon: winxpIcon('system-file-manager.png'),
+										width: 780,
+										height: 540,
+										compatProfile,
+									},
+									args ? [args] : []
+								);
 								return;
 							}
-							openEmulatedWinXpApp(
-								dwmApi,
-								{
-									id: `explorer-${edition}`,
-									title: editionTitle,
-									exePath: 'WINDOWS/explorer.exe',
-									icon: winxpIcon('system-file-manager.png'),
-									width: 780,
-									height: 540,
-									compatProfile,
-								},
-								args ? [args] : []
-							);
-							return;
-						}
-						const resolvedId = KERNEL_DESKTOP_APP_ALIASES[lower] ?? trimmed;
-						if (resolvedId === 'winxp-cmd' || resolvedId === 'terminal') {
-							const isWin11 = profile === 'win11';
-							openEmulatedWinXpApp(
-								dwmApi,
-								{
-									id: 'winxp-cmd',
-									title: isWin11 ? 'Windows Terminal' : 'Command Prompt',
-									exePath: 'WINDOWS/system32/cmd.exe',
-									icon: winxpIcon('utilities-terminal.png'),
-									cwd: 'C:\\',
-									width: 690,
-									height: 450,
-									consoleStyle: isWin11 ? 'win11-terminal' : 'classic',
-									compatProfile,
-								},
-								args ? [args] : []
-							);
-							return;
-						}
-						if (resolvedId === 'browser') {
-							api.openBrowser(args);
-							return;
-						}
-						const app = vibeosApplications(dwmApi).find((item) => item.id === resolvedId);
-						if (app) {
-							app.launch(args ? [args] : []);
-						}
+							const resolvedId = KERNEL_DESKTOP_APP_ALIASES[lower] ?? trimmed;
+							if (resolvedId === 'winxp-cmd' || resolvedId === 'terminal') {
+								const isWin11 = profile === 'win11';
+								openEmulatedWinXpApp(
+									dwmApi,
+									{
+										id: 'winxp-cmd',
+										title: isWin11 ? 'Windows Terminal' : 'Command Prompt',
+										exePath: 'WINDOWS/system32/cmd.exe',
+										icon: winxpIcon('utilities-terminal.png'),
+										cwd: 'C:\\',
+										width: 690,
+										height: 450,
+										consoleStyle: isWin11 ? 'win11-terminal' : 'classic',
+										compatProfile,
+									},
+									args ? [args] : []
+								);
+								return;
+							}
+							if (resolvedId === 'browser') {
+								api.openBrowser(args);
+								return;
+							}
+							const app = vibeosApplications(dwmApi).find((item) => item.id === resolvedId);
+							if (app) {
+								app.launch(args ? [args] : []);
+							}
+						});
 					});
 				},
 			});
@@ -2351,6 +2379,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 						extraFiles: [{ url: '/win32-games/doom/freedoom1.wad.gz', name: 'freedoom1.wad' }],
 						args: ['-iwad', 'C:\\doom\\freedoom1.wad'],
 						icon: winxpIcon('input-gaming.png'),
+						preferGui: true,
 						width: 642,
 						height: 432,
 						minWidth: 322,
@@ -2358,6 +2387,43 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 					},
 					args
 				),
+		},
+		{
+			id: 'game-minecraft-1122',
+			name: 'Minecraft 1.12.2',
+			genericName: 'Sandbox Game',
+			comment: 'Minecraft 1.12.2 on vibeDOS Java 8 WebGL2 + V8 JIT runtime',
+			icon: (() => {
+				provideIcon(MINECRAFT_1122_ICON, MINECRAFT_1122_FALLBACK_ICON);
+				return MINECRAFT_1122_ICON;
+			})(),
+			categories: ['Game', 'Wine'],
+			keywords: ['minecraft', '1.12.2', 'java', 'lwjgl', 'webgl2', 'sandbox', 'game'],
+			launch: (args) => openMinecraft1122(api, args ?? []),
+		},
+		{
+			id: 'vibedos-java',
+			name: 'vibeDOS Java 8 Runtime',
+			genericName: 'Java 8 JVM',
+			comment: 'Run Java 8 JAR files with V8 JIT and LWJGL2 WebGL2 acceleration',
+			icon: MINECRAFT_1122_FALLBACK_ICON,
+			categories: ['Wine', 'Development'],
+			keywords: ['java', 'java.exe', 'javaw', 'jvm', 'jar', 'jre8', 'vibedos'],
+			launch: (args) => {
+				const argv = args ?? [];
+				const jarFlagIdx = argv.indexOf('-jar');
+				if (jarFlagIdx >= 0 && argv[jarFlagIdx + 1]) {
+					const jarUrl = argv[jarFlagIdx + 1];
+					const rest = argv.slice(jarFlagIdx + 2);
+					runJavaJar(api, jarUrl, undefined, rest);
+					return;
+				}
+				if (argv[0] && (argv[0].endsWith('.jar') || argv[0].startsWith('http'))) {
+					runJavaJar(api, argv[0], argv[1], argv.slice(2));
+					return;
+				}
+				runJavaJar(api, MINECRAFT_1122_JAR_URL, 'net.minecraft.client.main.Main', argv);
+			},
 		},
 		{
 			id: 'win2k-notepad',
@@ -2996,6 +3062,8 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 		'game-tetris',
 		'game-breakout',
 		'game-doom-win32',
+		'game-minecraft-1122',
+		'vibedos-java',
 		'vm-floppybird',
 		'vm-tetros',
 		'vm-invaders',

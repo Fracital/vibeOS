@@ -429,6 +429,7 @@ export class DosMemory {
 	readonly jitCodePages: Uint8Array;
 	readonly jitCodeLines: Uint8Array;
 	smcVersion = 0;
+	onSmcWrite: ((physAddr: number, width: number) => void) | null = null;
 
 	readonly picMaster = new Pic8259(0x08);
 	readonly picSlave = new Pic8259(0x70);
@@ -775,7 +776,8 @@ export class DosMemory {
 		if (!this.hasLowMmio && (a < CONVENTIONAL_END || (a >= 0x100000 && a < this.ramSize))) {
 			this.ram[a] = value & 0xFF;
 			if (this.hasJitPages && this.jitCodePages[a >>> 12] !== 0 && this.jitCodeLines[(a >>> 6) & 0x1FFF] !== 0) {
-				this.smcVersion++;
+				if (this.onSmcWrite !== null) this.onSmcWrite(a, 1);
+				else this.smcVersion++;
 			}
 			return;
 		}
@@ -800,7 +802,8 @@ export class DosMemory {
 				(this.jitCodePages[a >>> 12] !== 0 || this.jitCodePages[(a + 1) >>> 12] !== 0) &&
 				(this.jitCodeLines[(a >>> 6) & 0x1FFF] !== 0 || this.jitCodeLines[((a + 1) >>> 6) & 0x1FFF] !== 0)
 			) {
-				this.smcVersion++;
+				if (this.onSmcWrite !== null) this.onSmcWrite(a, 2);
+				else this.smcVersion++;
 			}
 			return;
 		}
@@ -825,7 +828,8 @@ export class DosMemory {
 				(this.jitCodePages[a >>> 12] !== 0 || this.jitCodePages[(a + 3) >>> 12] !== 0) &&
 				(this.jitCodeLines[(a >>> 6) & 0x1FFF] !== 0 || this.jitCodeLines[((a + 3) >>> 6) & 0x1FFF] !== 0)
 			) {
-				this.smcVersion++;
+				if (this.onSmcWrite !== null) this.onSmcWrite(a, 4);
+				else this.smcVersion++;
 			}
 			return;
 		}
@@ -870,7 +874,8 @@ export class DosMemory {
 		if (a < this.ramSize) {
 			this.ram[a] = v;
 			if (this.hasJitPages && this.jitCodePages[a >>> 12] !== 0 && this.jitCodeLines[(a >>> 6) & 0x1FFF] !== 0) {
-				this.smcVersion++;
+				if (this.onSmcWrite !== null) this.onSmcWrite(a, 1);
+				else this.smcVersion++;
 			}
 		}
 	}
@@ -909,7 +914,8 @@ export class DosMemory {
 				(this.jitCodePages[a >>> 12] !== 0 || this.jitCodePages[(a + 1) >>> 12] !== 0) &&
 				(this.jitCodeLines[(a >>> 6) & 0x1FFF] !== 0 || this.jitCodeLines[((a + 1) >>> 6) & 0x1FFF] !== 0)
 			) {
-				this.smcVersion++;
+				if (this.onSmcWrite !== null) this.onSmcWrite(a, 2);
+				else this.smcVersion++;
 			}
 			return;
 		}
@@ -958,7 +964,8 @@ export class DosMemory {
 				(this.jitCodePages[a >>> 12] !== 0 || this.jitCodePages[(a + 3) >>> 12] !== 0) &&
 				(this.jitCodeLines[(a >>> 6) & 0x1FFF] !== 0 || this.jitCodeLines[((a + 3) >>> 6) & 0x1FFF] !== 0)
 			) {
-				this.smcVersion++;
+				if (this.onSmcWrite !== null) this.onSmcWrite(a, 4);
+				else this.smcVersion++;
 			}
 			return;
 		}
@@ -1155,11 +1162,41 @@ export class DosMemory {
 		return (pending & -pending) < (master.isr & -master.isr);
 	}
 
+	private isAuxIrqDeliverable(): boolean {
+		return (
+			(this.kbdCommandByte & 0x02) !== 0 &&
+			(this.picMaster.imr & 0x04) === 0 &&
+			(this.picSlave.imr & 0x10) === 0
+		);
+	}
+
 	private enqueue8042(byte: number, isAux: boolean): void {
-		const wasEmpty = this.kbdQueue.length === 0;
-		this.kbdQueue.push({ byte: byte & 0xFF, isAux });
-		if (wasEmpty) {
+		const entry: KbdQueueEntry = { byte: byte & 0xFF, isAux };
+		if (this.kbdQueue.length === 0) {
+			this.kbdQueue.push(entry);
 			this.raise8042Irq(isAux);
+			return;
+		}
+		if (!isAux && !this.isAuxIrqDeliverable()) {
+			// Prevent keyboard scancodes from starving behind unread PS/2 aux bytes when IRQ 12
+			// is disabled or masked in the PIC. Keep keyboard bytes in FIFO order ahead of stuck aux bytes.
+			let insertIdx = this.kbdQueue.length;
+			for (let i = 0; i < this.kbdQueue.length; i++) {
+				if (this.kbdQueue[i].isAux) {
+					insertIdx = i;
+					break;
+				}
+			}
+			this.kbdQueue.splice(insertIdx, 0, entry);
+			if (insertIdx === 0 || ((this.picMaster.irr & 0x02) === 0 && (this.picMaster.isr & 0x02) === 0)) {
+				this.raise8042Irq(false);
+			}
+			return;
+		}
+		this.kbdQueue.push(entry);
+		if (!isAux && !this.kbdQueue[0].isAux && (this.picMaster.irr & 0x02) === 0 && (this.picMaster.isr & 0x02) === 0) {
+			// Re-arm IRQ 1 if a keyboard byte is already at the head but IRQ 1 is neither pending nor in-service.
+			this.raise8042Irq(false);
 		}
 	}
 
@@ -1196,9 +1233,10 @@ export class DosMemory {
 		}
 
 		const { dx: ix, dy: iy } = this.auxFrac.add(dx, dy);
+		const btnChanged = b !== prevButtons;
 		if (ix === 0 && iy === 0) {
-			if (b !== prevButtons || (dx === 0 && dy === 0)) {
-				this.emitPs2SinglePacket(0, 0, b);
+			if (btnChanged || (dx === 0 && dy === 0)) {
+				this.emitPs2SinglePacket(0, 0, b, btnChanged);
 			}
 			return;
 		}
@@ -1206,12 +1244,25 @@ export class DosMemory {
 		const steps = splitMouseDelta(ix, iy, maxStep);
 		for (let i = 0; i < steps.length; i++) {
 			const step = steps[i];
-			const stepBtn = i === steps.length - 1 ? b : prevButtons;
-			this.emitPs2SinglePacket(step.dx, step.dy, stepBtn);
+			const isLast = i === steps.length - 1;
+			const stepBtn = isLast ? b : prevButtons;
+			this.emitPs2SinglePacket(step.dx, step.dy, stepBtn, isLast && btnChanged);
 		}
 	}
 
-	private emitPs2SinglePacket(dx: number, dy: number, buttons: number): void {
+	private emitPs2SinglePacket(dx: number, dy: number, buttons: number, isButtonEdge = false): void {
+		// Never drop button-edge packets (clicks must always reach the guest).
+		// For pure motion packets, cap tightly at 48 bytes when IRQ 12 is masked/disabled
+		// so unread aux bytes never starve keyboard scancodes, and at 4096 bytes otherwise.
+		if (!isButtonEdge) {
+			const limit = this.isAuxIrqDeliverable() ? 4096 : 48;
+			let auxBytes = 0;
+			for (let i = 0; i < this.kbdQueue.length; i++) {
+				if (this.kbdQueue[i].isAux) auxBytes++;
+			}
+			if (auxBytes >= limit) return;
+		}
+
 		const rx = Math.trunc(dx);
 		const ry = Math.trunc(dy);
 		const xOverflow = rx > 255 || rx < -256 ? 0x40 : 0;
@@ -1387,6 +1438,13 @@ export class DosMemory {
 				this.kbdLastByte = entry.byte;
 				this.kbdLastIsAux = entry.isAux;
 				if (this.kbdQueue.length > 0) {
+					if (this.kbdQueue[0].isAux && !this.isAuxIrqDeliverable()) {
+						const kbdIdx = this.kbdQueue.findIndex((item) => !item.isAux);
+						if (kbdIdx > 0) {
+							const [kbdEntry] = this.kbdQueue.splice(kbdIdx, 1);
+							this.kbdQueue.unshift(kbdEntry);
+						}
+					}
 					this.raise8042Irq(this.kbdQueue[0].isAux);
 				}
 			}
@@ -1452,6 +1510,9 @@ export class DosMemory {
 			if (cmd === 0x60) {
 				this.kbdCommandByte = v;
 				this.auxEnabled = (v & 0x20) === 0;
+				if (this.kbdQueue.length > 0) {
+					this.raise8042Irq(this.kbdQueue[0].isAux);
+				}
 				return;
 			}
 			if (cmd === 0xD1) {
@@ -1507,6 +1568,9 @@ export class DosMemory {
 				case 0xA8: // Enable aux port
 					this.auxEnabled = true;
 					this.kbdCommandByte &= ~0x20;
+					if (this.kbdQueue.length > 0 && this.kbdQueue[0].isAux) {
+						this.raise8042Irq(true);
+					}
 					break;
 				case 0xA9: // Test aux port
 				case 0xAB: // Test keyboard port
@@ -1520,6 +1584,9 @@ export class DosMemory {
 					break;
 				case 0xAE: // Enable keyboard
 					this.kbdCommandByte &= ~0x10;
+					if (this.kbdQueue.length > 0 && !this.kbdQueue[0].isAux) {
+						this.raise8042Irq(false);
+					}
 					break;
 				case 0xDD:
 					this.a20Enabled = false;

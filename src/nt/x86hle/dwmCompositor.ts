@@ -307,6 +307,104 @@ export interface DwmTimingInfo {
 
 export type DwmWindowAction = 'minimize' | 'maximize' | 'restore' | 'close';
 
+export type DwmSnapZone =
+	| 'left'
+	| 'right'
+	| 'maximize'
+	| 'top-left'
+	| 'top-right'
+	| 'bottom-left'
+	| 'bottom-right'
+	| 'left-two-thirds'
+	| 'right-one-third'
+	| 'col-left'
+	| 'col-center'
+	| 'col-right';
+
+export interface DwmRect {
+	x: number;
+	y: number;
+	width: number;
+	height: number;
+}
+
+export function detectDwmSnapZone(
+	x: number,
+	y: number,
+	containerW: number,
+	containerH: number,
+): DwmSnapZone | null {
+	if (containerW <= 0 || containerH <= 0) {
+		return null;
+	}
+	const cornerThreshold = 28;
+	const edgeX = 12;
+	const edgeTop = 10;
+
+	if (x <= cornerThreshold && y <= cornerThreshold) {
+		return 'top-left';
+	}
+	if (x >= containerW - cornerThreshold && y <= cornerThreshold) {
+		return 'top-right';
+	}
+	if (x <= cornerThreshold && y >= containerH - cornerThreshold) {
+		return 'bottom-left';
+	}
+	if (x >= containerW - cornerThreshold && y >= containerH - cornerThreshold) {
+		return 'bottom-right';
+	}
+	if (y <= edgeTop) {
+		return 'maximize';
+	}
+	if (x <= edgeX) {
+		return 'left';
+	}
+	if (x >= containerW - edgeX) {
+		return 'right';
+	}
+	return null;
+}
+
+export function computeDwmSnapRect(
+	zone: DwmSnapZone,
+	containerW: number,
+	containerH: number,
+): DwmRect {
+	const w = Math.max(0, Math.round(containerW));
+	const h = Math.max(0, Math.round(containerH));
+	const halfW = Math.round(w / 2);
+	const halfH = Math.round(h / 2);
+	const twoThirdsW = Math.round((w * 2) / 3);
+	const oneThirdW = Math.round(w / 3);
+
+	switch (zone) {
+		case 'left':
+			return { x: 0, y: 0, width: halfW, height: h };
+		case 'right':
+			return { x: halfW, y: 0, width: w - halfW, height: h };
+		case 'maximize':
+			return { x: 0, y: 0, width: w, height: h };
+		case 'top-left':
+			return { x: 0, y: 0, width: halfW, height: halfH };
+		case 'top-right':
+			return { x: halfW, y: 0, width: w - halfW, height: halfH };
+		case 'bottom-left':
+			return { x: 0, y: halfH, width: halfW, height: h - halfH };
+		case 'bottom-right':
+			return { x: halfW, y: halfH, width: w - halfW, height: h - halfH };
+		case 'left-two-thirds':
+			return { x: 0, y: 0, width: twoThirdsW, height: h };
+		case 'right-one-third':
+			return { x: twoThirdsW, y: 0, width: w - twoThirdsW, height: h };
+		case 'col-left':
+			return { x: 0, y: 0, width: oneThirdW, height: h };
+		case 'col-center':
+			return { x: oneThirdW, y: 0, width: oneThirdW, height: h };
+		case 'col-right':
+			return { x: oneThirdW * 2, y: 0, width: w - oneThirdW * 2, height: h };
+	}
+}
+
 export interface DwmWindowSurface {
 	hwnd: number;
 	title: string;
@@ -319,6 +417,8 @@ export interface DwmWindowSurface {
 	active: boolean;
 	minimized: boolean;
 	maximized: boolean;
+	snapZone?: DwmSnapZone | null;
+	preSnapBounds?: DwmRect | null;
 	glassMargins: DwmMargins;
 	blurBehind: boolean;
 	blurTransitionOnMaximized: boolean;
@@ -1860,6 +1960,12 @@ export class DwmCompositor {
 	private onWindowResize?: (hwnd: number, x: number, y: number, width: number, height: number) => void;
 	private onWindowFocus?: (hwnd: number) => void;
 
+	private snapPreviewEl: HTMLElement | null = null;
+	private snapLayoutsEl: HTMLElement | null = null;
+	private snapLayoutsHwnd: number | null = null;
+	private snapLayoutsHoverTimer: ReturnType<typeof setTimeout> | null = null;
+	private snapLayoutsHideTimer: ReturnType<typeof setTimeout> | null = null;
+
 	public readonly uxTheme: UxThemeRenderer;
 
 	constructor(options: DwmCompositorOptions = {}) {
@@ -1890,6 +1996,18 @@ export class DwmCompositor {
 	}
 
 	public setContainer(container: HTMLElement | null): void {
+		if (this.container !== container) {
+			this.hideSnapPreview();
+			this.hideSnapLayouts();
+			if (this.snapPreviewEl && this.snapPreviewEl.parentNode) {
+				this.snapPreviewEl.parentNode.removeChild(this.snapPreviewEl);
+			}
+			this.snapPreviewEl = null;
+			if (this.snapLayoutsEl && this.snapLayoutsEl.parentNode) {
+				this.snapLayoutsEl.parentNode.removeChild(this.snapLayoutsEl);
+			}
+			this.snapLayoutsEl = null;
+		}
 		this.container = container;
 		if (container && !this.documentRef && container.ownerDocument) {
 			this.documentRef = container.ownerDocument;
@@ -1969,6 +2087,8 @@ export class DwmCompositor {
 			active: init.active ?? true,
 			minimized: init.minimized ?? false,
 			maximized: init.maximized ?? false,
+			snapZone: init.snapZone ?? null,
+			preSnapBounds: init.preSnapBounds ? { ...init.preSnapBounds } : null,
 			glassMargins: init.glassMargins
 				? { ...init.glassMargins }
 				: { left: 0, right: 0, top: 0, bottom: 0 },
@@ -2054,9 +2174,10 @@ export class DwmCompositor {
 		if (!surface) {
 			return false;
 		}
-		if (surface.frameElement && surface.frameElement.parentNode) {
-			surface.frameElement.parentNode.removeChild(surface.frameElement);
+		if (this.snapLayoutsHwnd === hwnd) {
+			this.hideSnapLayouts();
 		}
+		const frame = surface.frameElement;
 		surface.frameElement = null;
 		this.windows.delete(hwnd);
 
@@ -2065,7 +2186,379 @@ export class DwmCompositor {
 				this.DwmUnregisterThumbnail(handle);
 			}
 		}
+
+		if (frame && frame.parentNode) {
+			const canAnimateClose =
+				typeof window !== 'undefined' &&
+				typeof requestAnimationFrame === 'function' &&
+				Boolean(frame.isConnected);
+			if (canAnimateClose) {
+				let removed = false;
+				const removeNow = (): void => {
+					if (removed) return;
+					removed = true;
+					if (frame.parentNode) {
+						frame.parentNode.removeChild(frame);
+					}
+				};
+				frame.dataset.anim = 'closing';
+				frame.style.pointerEvents = 'none';
+				frame.addEventListener('animationend', removeNow, { once: true });
+				setTimeout(removeNow, 130);
+			} else {
+				frame.parentNode.removeChild(frame);
+			}
+		}
 		return true;
+	}
+
+	private getContainerBounds(): { left: number; top: number; width: number; height: number } {
+		const el = this.container;
+		if (!el) {
+			return { left: 0, top: 0, width: 0, height: 0 };
+		}
+		if (typeof el.getBoundingClientRect === 'function') {
+			const rect = el.getBoundingClientRect();
+			if (rect.width > 0 && rect.height > 0) {
+				return { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
+			}
+		}
+		return {
+			left: 0,
+			top: 0,
+			width: el.clientWidth || el.offsetWidth || 0,
+			height: el.clientHeight || el.offsetHeight || 0,
+		};
+	}
+
+	public snapWindow(hwnd: number, zone: DwmSnapZone): boolean {
+		const win = this.windows.get(hwnd);
+		if (!win) {
+			return false;
+		}
+		if (zone === 'maximize') {
+			if (!win.maximizable) {
+				return false;
+			}
+		} else if (!win.resizable) {
+			return false;
+		}
+
+		const bounds = this.getContainerBounds();
+		if (zone !== 'maximize' && (bounds.width <= 0 || bounds.height <= 0)) {
+			return false;
+		}
+
+		if (!win.preSnapBounds && !win.maximized && !win.snapZone) {
+			win.preSnapBounds = { x: win.x, y: win.y, width: win.width, height: win.height };
+		}
+
+		const wasMaximized = win.maximized;
+		if (zone === 'maximize') {
+			win.maximized = true;
+			win.snapZone = 'maximize';
+			this.renderWindowFrame(win);
+			this.onWindowAction?.(hwnd, 'maximize');
+			return true;
+		}
+
+		const rect = computeDwmSnapRect(zone, bounds.width, bounds.height);
+		win.maximized = false;
+		win.snapZone = zone;
+		win.x = rect.x;
+		win.y = rect.y;
+		win.width = rect.width;
+		win.height = rect.height;
+		this.renderWindowFrame(win);
+		this.onWindowResize?.(hwnd, win.x, win.y, win.width, win.height);
+		if (wasMaximized) {
+			this.onWindowAction?.(hwnd, 'restore');
+		}
+		return true;
+	}
+
+	public restoreWindowBounds(hwnd: number): boolean {
+		const win = this.windows.get(hwnd);
+		if (!win) {
+			return false;
+		}
+		const saved = win.preSnapBounds;
+		win.maximized = false;
+		win.snapZone = null;
+		win.preSnapBounds = null;
+		if (saved) {
+			win.x = saved.x;
+			win.y = saved.y;
+			win.width = saved.width;
+			win.height = saved.height;
+		}
+		this.renderWindowFrame(win);
+		this.onWindowResize?.(hwnd, win.x, win.y, win.width, win.height);
+		this.onWindowAction?.(hwnd, 'restore');
+		return true;
+	}
+
+	private ensureSnapPreviewElement(): HTMLElement | null {
+		if (!this.container || !this.documentRef) {
+			return null;
+		}
+		if (!this.snapPreviewEl) {
+			const el = this.documentRef.createElement('div');
+			el.className = 'w32-dwm-snap-preview';
+			el.dataset.visible = 'false';
+			this.container.appendChild(el);
+			this.snapPreviewEl = el;
+		} else if (this.snapPreviewEl.parentNode !== this.container) {
+			this.container.appendChild(this.snapPreviewEl);
+		}
+		return this.snapPreviewEl;
+	}
+
+	private showSnapPreview(
+		zone: DwmSnapZone,
+		originX?: number,
+		originY?: number,
+		surface?: DwmWindowSurface,
+	): void {
+		const el = this.ensureSnapPreviewElement();
+		if (!el) {
+			return;
+		}
+		const bounds = this.getContainerBounds();
+		if (bounds.width <= 0 || bounds.height <= 0) {
+			return;
+		}
+		const activeProfile = surface?.styleProfile ?? this.profile;
+		const inset =
+			activeProfile === 'mica-11' || activeProfile === 'fluent-10'
+				? 6
+				: activeProfile === 'aero-glass'
+					? 4
+					: 2;
+		const rect = computeDwmSnapRect(zone, bounds.width, bounds.height);
+		const tx = Math.round(rect.x + inset);
+		const ty = Math.round(rect.y + inset);
+		const tw = Math.max(24, Math.round(rect.width - inset * 2));
+		const th = Math.max(24, Math.round(rect.height - inset * 2));
+
+		el.dataset.dwmStyle = activeProfile;
+		el.dataset.darkMode = surface?.darkMode ? 'true' : 'false';
+		el.style.zIndex = String(this.nextZIndex + 40);
+
+		const wasVisible = el.dataset.visible === 'true';
+		if (!wasVisible && originX != null && originY != null) {
+			const startW = 56;
+			const startH = 40;
+			const sx = Math.max(0, Math.min(bounds.width - startW, Math.round(originX - startW / 2)));
+			const sy = Math.max(0, Math.min(bounds.height - startH, Math.round(originY - startH / 2)));
+			el.dataset.instant = 'true';
+			el.style.transform = `translate3d(${sx}px, ${sy}px, 0)`;
+			el.style.width = `${startW}px`;
+			el.style.height = `${startH}px`;
+			void el.offsetWidth;
+			delete el.dataset.instant;
+		}
+
+		el.dataset.zone = zone;
+		el.dataset.visible = 'true';
+		el.style.transform = `translate3d(${tx}px, ${ty}px, 0)`;
+		el.style.width = `${tw}px`;
+		el.style.height = `${th}px`;
+	}
+
+	private hideSnapPreview(): void {
+		if (!this.snapPreviewEl) {
+			return;
+		}
+		this.snapPreviewEl.dataset.visible = 'false';
+		this.snapPreviewEl.dataset.zone = '';
+	}
+
+	private clearSnapLayoutsTimers(): void {
+		if (this.snapLayoutsHoverTimer !== null) {
+			clearTimeout(this.snapLayoutsHoverTimer);
+			this.snapLayoutsHoverTimer = null;
+		}
+		if (this.snapLayoutsHideTimer !== null) {
+			clearTimeout(this.snapLayoutsHideTimer);
+			this.snapLayoutsHideTimer = null;
+		}
+	}
+
+	private scheduleHideSnapLayouts(): void {
+		if (this.snapLayoutsHideTimer !== null) {
+			clearTimeout(this.snapLayoutsHideTimer);
+		}
+		this.snapLayoutsHideTimer = setTimeout(() => {
+			this.snapLayoutsHideTimer = null;
+			this.hideSnapLayouts();
+		}, 180);
+	}
+
+	private ensureSnapLayoutsElement(): HTMLElement | null {
+		if (!this.container || !this.documentRef) {
+			return null;
+		}
+		if (this.snapLayoutsEl) {
+			if (this.snapLayoutsEl.parentNode !== this.container) {
+				this.container.appendChild(this.snapLayoutsEl);
+			}
+			return this.snapLayoutsEl;
+		}
+
+		const doc = this.documentRef;
+		const flyout = doc.createElement('div');
+		flyout.className = 'w32-dwm-snap-layouts';
+		flyout.dataset.visible = 'false';
+		flyout.setAttribute('role', 'menu');
+		flyout.setAttribute('aria-label', 'Snap layouts');
+
+		const layouts: Array<{
+			id: string;
+			className: string;
+			zones: Array<{ zone: DwmSnapZone; label: string }>;
+		}> = [
+			{
+				id: '50-50',
+				className: 'w32-dwm-snap-grid-50-50',
+				zones: [
+					{ zone: 'left', label: 'Left half' },
+					{ zone: 'right', label: 'Right half' },
+				],
+			},
+			{
+				id: '66-33',
+				className: 'w32-dwm-snap-grid-66-33',
+				zones: [
+					{ zone: 'left-two-thirds', label: 'Left two-thirds' },
+					{ zone: 'right-one-third', label: 'Right one-third' },
+				],
+			},
+			{
+				id: '3-col',
+				className: 'w32-dwm-snap-grid-3col',
+				zones: [
+					{ zone: 'col-left', label: 'Left third' },
+					{ zone: 'col-center', label: 'Center third' },
+					{ zone: 'col-right', label: 'Right third' },
+				],
+			},
+			{
+				id: '4-quad',
+				className: 'w32-dwm-snap-grid-quad',
+				zones: [
+					{ zone: 'top-left', label: 'Top left' },
+					{ zone: 'top-right', label: 'Top right' },
+					{ zone: 'bottom-left', label: 'Bottom left' },
+					{ zone: 'bottom-right', label: 'Bottom right' },
+				],
+			},
+		];
+
+		for (const layout of layouts) {
+			const group = doc.createElement('div');
+			group.className = `w32-dwm-snap-layout-group ${layout.className}`;
+			group.dataset.layoutId = layout.id;
+			for (const z of layout.zones) {
+				const btn = doc.createElement('button');
+				btn.type = 'button';
+				btn.className = 'w32-dwm-snap-zone';
+				btn.dataset.snapZone = z.zone;
+				btn.setAttribute('aria-label', z.label);
+				btn.title = z.label;
+				btn.addEventListener('pointerdown', (ev) => {
+					ev.stopPropagation();
+				});
+				btn.addEventListener('pointerenter', () => {
+					const targetWin = this.snapLayoutsHwnd != null ? this.windows.get(this.snapLayoutsHwnd) : undefined;
+					if (targetWin) {
+						this.showSnapPreview(z.zone, undefined, undefined, targetWin);
+					}
+				});
+				btn.addEventListener('pointerleave', () => {
+					this.hideSnapPreview();
+				});
+				btn.addEventListener('click', (ev) => {
+					ev.stopPropagation();
+					const targetHwnd = this.snapLayoutsHwnd;
+					this.hideSnapPreview();
+					this.hideSnapLayouts();
+					if (targetHwnd != null) {
+						this.snapWindow(targetHwnd, z.zone);
+					}
+				});
+				group.appendChild(btn);
+			}
+			flyout.appendChild(group);
+		}
+
+		flyout.addEventListener('pointerenter', () => {
+			if (this.snapLayoutsHideTimer !== null) {
+				clearTimeout(this.snapLayoutsHideTimer);
+				this.snapLayoutsHideTimer = null;
+			}
+		});
+		flyout.addEventListener('pointerleave', () => {
+			this.hideSnapPreview();
+			this.scheduleHideSnapLayouts();
+		});
+
+		this.container.appendChild(flyout);
+		this.snapLayoutsEl = flyout;
+		return flyout;
+	}
+
+	public showSnapLayoutsForWindow(hwnd: number, anchorBtn?: HTMLElement | null): boolean {
+		const win = this.windows.get(hwnd);
+		if (!win || !win.maximizable || !win.resizable) {
+			return false;
+		}
+		const activeProfile = win.styleProfile ?? this.profile;
+		if (activeProfile !== 'mica-11') {
+			return false;
+		}
+		const flyout = this.ensureSnapLayoutsElement();
+		if (!flyout) {
+			return false;
+		}
+		this.clearSnapLayoutsTimers();
+		this.snapLayoutsHwnd = hwnd;
+		flyout.dataset.darkMode = win.darkMode ? 'true' : 'false';
+		flyout.style.zIndex = String(this.nextZIndex + 60);
+
+		const bounds = this.getContainerBounds();
+		const flyoutW = 248;
+		const flyoutH = 148;
+		let left = Math.round(win.x + win.width - flyoutW - 8);
+		let top = Math.round(win.y + 36);
+
+		if (anchorBtn && typeof anchorBtn.getBoundingClientRect === 'function') {
+			const btnRect = anchorBtn.getBoundingClientRect();
+			if (btnRect.width > 0 && btnRect.height > 0) {
+				left = Math.round(btnRect.right - bounds.left - flyoutW + 24);
+				top = Math.round(btnRect.bottom - bounds.top + 6);
+			}
+		}
+
+		if (bounds.width > 0) {
+			left = Math.max(8, Math.min(bounds.width - flyoutW - 8, left));
+		}
+		if (bounds.height > 0) {
+			top = Math.max(8, Math.min(bounds.height - flyoutH - 8, top));
+		}
+
+		flyout.style.transform = `translate3d(${left}px, ${top}px, 0)`;
+		flyout.dataset.visible = 'true';
+		return true;
+	}
+
+	public hideSnapLayouts(): void {
+		this.clearSnapLayoutsTimers();
+		this.snapLayoutsHwnd = null;
+		if (this.snapLayoutsEl) {
+			this.snapLayoutsEl.dataset.visible = 'false';
+		}
+		this.hideSnapPreview();
 	}
 
 	// --- Win32 dwmapi.dll entry points ---
@@ -2530,6 +3023,7 @@ export class DwmCompositor {
 		frame.dataset.active = surface.active ? 'true' : 'false';
 		frame.dataset.minimized = surface.minimized ? 'true' : 'false';
 		frame.dataset.maximized = surface.maximized ? 'true' : 'false';
+		frame.dataset.snapped = surface.snapZone ? surface.snapZone : 'false';
 		frame.dataset.darkMode = surface.darkMode ? 'true' : 'false';
 		frame.dataset.cloaked = surface.cloak ? 'true' : 'false';
 		frame.dataset.blurBehind = surface.blurBehind ? 'true' : 'false';
@@ -2731,6 +3225,18 @@ export class DwmCompositor {
 		const frame = doc.createElement('div');
 		frame.className = 'w32-dwm-win';
 		frame.setAttribute('role', 'dialog');
+		frame.dataset.anim = 'open';
+		if (typeof frame.addEventListener === 'function') {
+			frame.addEventListener(
+				'animationend',
+				() => {
+					if (frame.dataset.anim === 'open') {
+						delete frame.dataset.anim;
+					}
+				},
+				{ once: true },
+			);
+		}
 
 		const glassSheet = doc.createElement('div');
 		glassSheet.className = 'w32-dwm-glass-sheet';
@@ -2834,21 +3340,76 @@ export class DwmCompositor {
 
 		maxBtn.addEventListener('click', (ev) => {
 			ev.stopPropagation();
+			this.hideSnapLayouts();
 			const win = this.windows.get(hwnd);
 			if (!win || !win.maximizable) {
 				return;
 			}
-			win.maximized = !win.maximized;
-			this.renderWindowFrame(win);
-			this.onWindowAction?.(hwnd, win.maximized ? 'maximize' : 'restore');
+			if (win.maximized) {
+				this.restoreWindowBounds(hwnd);
+			} else {
+				this.snapWindow(hwnd, 'maximize');
+			}
+		});
+
+		// Windows 11 Snap Layouts flyout on maximize button hover (mica-11)
+		maxBtn.addEventListener('pointerenter', () => {
+			const win = this.windows.get(hwnd);
+			if (!win || !win.maximizable || !win.resizable) {
+				return;
+			}
+			const activeProfile = win.styleProfile ?? this.profile;
+			if (activeProfile !== 'mica-11') {
+				return;
+			}
+			if (this.snapLayoutsHideTimer !== null) {
+				clearTimeout(this.snapLayoutsHideTimer);
+				this.snapLayoutsHideTimer = null;
+			}
+			if (this.snapLayoutsHoverTimer !== null) {
+				clearTimeout(this.snapLayoutsHoverTimer);
+			}
+			this.snapLayoutsHoverTimer = setTimeout(() => {
+				this.snapLayoutsHoverTimer = null;
+				this.showSnapLayoutsForWindow(hwnd, maxBtn);
+			}, 350);
+		});
+
+		maxBtn.addEventListener('pointerleave', () => {
+			if (this.snapLayoutsHoverTimer !== null) {
+				clearTimeout(this.snapLayoutsHoverTimer);
+				this.snapLayoutsHoverTimer = null;
+			}
+			if (this.snapLayoutsHwnd === hwnd) {
+				this.scheduleHideSnapLayouts();
+			}
 		});
 
 		closeBtn.addEventListener('click', (ev) => {
 			ev.stopPropagation();
+			this.hideSnapLayouts();
 			this.onWindowAction?.(hwnd, 'close');
 		});
 
-		// Titlebar pointer drag
+		// Double-click titlebar to toggle maximize / restore
+		titlebar.addEventListener('dblclick', (ev) => {
+			const target = ev.target as HTMLElement | null;
+			if (target && typeof target.closest === 'function' && target.closest('.w32-dwm-btn')) {
+				return;
+			}
+			const win = this.windows.get(hwnd);
+			if (!win || !win.maximizable) {
+				return;
+			}
+			this.hideSnapLayouts();
+			if (win.maximized) {
+				this.restoreWindowBounds(hwnd);
+			} else {
+				this.snapWindow(hwnd, 'maximize');
+			}
+		});
+
+		// Titlebar pointer drag with Aero Snap & Windows 11 edge/corner snapping
 		titlebar.addEventListener('pointerdown', (ev) => {
 			const pe = ev as PointerEvent;
 			const target = pe.target as HTMLElement | null;
@@ -2856,23 +3417,98 @@ export class DwmCompositor {
 				return;
 			}
 			const win = this.windows.get(hwnd);
-			if (!win || win.maximized) {
+			if (!win) {
 				return;
 			}
-			const startX = pe.clientX;
-			const startY = pe.clientY;
-			const origX = win.x;
-			const origY = win.y;
+			this.hideSnapLayouts();
+			let startX = pe.clientX;
+			let startY = pe.clientY;
+			let origX = win.x;
+			let origY = win.y;
+			const preDragBounds: DwmRect = win.preSnapBounds
+				? { ...win.preSnapBounds }
+				: { x: win.x, y: win.y, width: win.width, height: win.height };
+			const wasSnapped = Boolean(win.maximized || win.snapZone);
+			let didDrag = false;
+			let activeSnapZone: DwmSnapZone | null = null;
+
+			const frameRect =
+				typeof frame.getBoundingClientRect === 'function'
+					? frame.getBoundingClientRect()
+					: { left: win.x, top: win.y, width: win.width, height: win.height };
+
 			const onMove = (moveEv: Event): void => {
 				const me = moveEv as PointerEvent;
+				const dx = me.clientX - startX;
+				const dy = me.clientY - startY;
+				if (!didDrag && Math.hypot(dx, dy) < 4) {
+					return;
+				}
+				const bounds = this.getContainerBounds();
+
+				if (!didDrag) {
+					didDrag = true;
+					frame.dataset.dragging = 'true';
+					if (wasSnapped) {
+						const restoreW = preDragBounds.width || Math.min(640, Math.max(320, bounds.width * 0.65));
+						const restoreH = preDragBounds.height || Math.min(420, Math.max(240, bounds.height * 0.65));
+						const rawRatioX = frameRect.width > 0 ? (startX - frameRect.left) / frameRect.width : 0.5;
+						const ratioX = Math.max(0.15, Math.min(0.85, rawRatioX));
+						const offsetY = Math.max(4, Math.min(28, startY - frameRect.top));
+
+						win.maximized = false;
+						win.snapZone = null;
+						win.preSnapBounds = null;
+						win.width = restoreW;
+						win.height = restoreH;
+						origX = me.clientX - bounds.left - restoreW * ratioX;
+						origY = Math.max(0, me.clientY - bounds.top - offsetY);
+						startX = me.clientX;
+						startY = me.clientY;
+						win.x = origX;
+						win.y = origY;
+						frame.dataset.maximized = 'false';
+						frame.dataset.snapped = 'false';
+						frame.style.width = `${Math.round(win.width)}px`;
+						frame.style.height = `${Math.round(win.height)}px`;
+						if (this.documentRef) {
+							maxBtn.setAttribute('aria-label', 'Maximize');
+							this.setCaptionButtonGlyph(this.documentRef, maxBtn, 'maximize', win.styleProfile ?? this.profile);
+						}
+						this.onWindowAction?.(hwnd, 'restore');
+						this.onWindowResize?.(hwnd, win.x, win.y, win.width, win.height);
+					}
+				}
+
 				win.x = origX + (me.clientX - startX);
 				win.y = origY + (me.clientY - startY);
 				frame.style.transform = `translate3d(${Math.round(win.x)}px, ${Math.round(win.y)}px, 0)`;
 				this.onWindowMove?.(hwnd, win.x, win.y);
+
+				if (win.resizable && bounds.width > 0 && bounds.height > 0) {
+					const relX = me.clientX - bounds.left;
+					const relY = me.clientY - bounds.top;
+					const zone = detectDwmSnapZone(relX, relY, bounds.width, bounds.height);
+					if (zone && (zone !== 'maximize' || win.maximizable)) {
+						activeSnapZone = zone;
+						this.showSnapPreview(zone, relX, relY, win);
+					} else if (activeSnapZone !== null) {
+						activeSnapZone = null;
+						this.hideSnapPreview();
+					}
+				}
 			};
 			const onUp = (): void => {
 				this.documentRef?.removeEventListener('pointermove', onMove);
 				this.documentRef?.removeEventListener('pointerup', onUp);
+				delete frame.dataset.dragging;
+				this.hideSnapPreview();
+				if (didDrag && activeSnapZone) {
+					if (!win.preSnapBounds) {
+						win.preSnapBounds = preDragBounds;
+					}
+					this.snapWindow(hwnd, activeSnapZone);
+				}
 			};
 			this.documentRef?.addEventListener('pointermove', onMove);
 			this.documentRef?.addEventListener('pointerup', onUp);
@@ -2891,6 +3527,8 @@ export class DwmCompositor {
 				return;
 			}
 			ev.stopPropagation();
+			this.hideSnapLayouts();
+			frame.dataset.resizing = 'true';
 			const startX = pe.clientX;
 			const startY = pe.clientY;
 			const origX = win.x;
@@ -2922,6 +3560,11 @@ export class DwmCompositor {
 					nh = Math.max(minH, origH - dy);
 					ny = origY + (origH - nh);
 				}
+				if (win.snapZone) {
+					win.snapZone = null;
+					win.preSnapBounds = null;
+					frame.dataset.snapped = 'false';
+				}
 				win.x = nx;
 				win.y = ny;
 				win.width = nw;
@@ -2932,6 +3575,7 @@ export class DwmCompositor {
 				this.onWindowResize?.(hwnd, nx, ny, nw, nh);
 			};
 			const onUp = (): void => {
+				delete frame.dataset.resizing;
 				this.documentRef?.removeEventListener('pointermove', onMove);
 				this.documentRef?.removeEventListener('pointerup', onUp);
 			};

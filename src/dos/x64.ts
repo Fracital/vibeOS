@@ -1571,7 +1571,14 @@ export class X64Engine {
 
 	step(): void {
 		if (this.halted) return;
-		this.syncMmu();
+		if (
+			this.mmu.cr3 !== this.cr3 ||
+			this.mmu.cr0 !== this.cr0 ||
+			this.mmu.cr4 !== this.cr4 ||
+			this.mmu.efer !== this.msr.efer
+		) {
+			this.syncMmu();
+		}
 		const startRip = this.rip;
 		try {
 			const { prefixes, opcode } = this.decodePrefixes();
@@ -2637,8 +2644,16 @@ export class X64Engine {
 				return;
 			}
 			case 0x0B: throw new X64Fault(VEC_UD); // UD2
+			case 0x0D: // PREFETCHW / NOP
+			case 0x18: // PREFETCHNTA / PREFETCHT0 / PREFETCHT1 / PREFETCHT2
+			case 0x19:
+			case 0x1A:
+			case 0x1B:
+			case 0x1C:
+			case 0x1D:
+			case 0x1E: // HINT_NOP / ENDBR64 / ENDBR32
 			case 0x1F: {
-				// Multi-byte NOP
+				// Multi-byte NOP / Prefetch hint
 				this.decodeModRm(p);
 				return;
 			}
@@ -2986,29 +3001,69 @@ export class X64Engine {
 			// SSE / SSE2 instructions
 			case 0x10:
 			case 0x11:
+			case 0x12:
+			case 0x13:
+			case 0x14:
+			case 0x15:
+			case 0x16:
+			case 0x17:
 			case 0x28:
 			case 0x29:
 			case 0x2A:
+			case 0x2B:
 			case 0x2C:
 			case 0x2D:
 			case 0x2E:
 			case 0x2F:
+			case 0x50:
 			case 0x51:
+			case 0x54:
+			case 0x55:
+			case 0x56:
 			case 0x57:
 			case 0x58:
 			case 0x59:
 			case 0x5A:
 			case 0x5C:
 			case 0x5E:
+			case 0x60:
+			case 0x61:
+			case 0x62:
+			case 0x64:
+			case 0x65:
+			case 0x66:
+			case 0x68:
+			case 0x69:
+			case 0x6A:
+			case 0x6C:
+			case 0x6D:
 			case 0x6E:
 			case 0x6F:
+			case 0x70:
+			case 0x71:
+			case 0x72:
+			case 0x73:
+			case 0x74:
+			case 0x75:
+			case 0x76:
 			case 0x7E:
 			case 0x7F:
+			case 0xC6:
+			case 0xD4:
 			case 0xD6:
+			case 0xD7:
 			case 0xDB:
 			case 0xDF:
+			case 0xE7:
 			case 0xEB:
-			case 0xEF: {
+			case 0xEF:
+			case 0xF8:
+			case 0xF9:
+			case 0xFA:
+			case 0xFB:
+			case 0xFC:
+			case 0xFD:
+			case 0xFE: {
 				this.execSse(op, p);
 				return;
 			}
@@ -3232,15 +3287,335 @@ export class X64Engine {
 			return;
 		}
 
-		// MOVAPS / MOVAPD (0F 28 load, 0F 29 store)
+		// MOVLPS / MOVHLPS / MOVDDUP / MOVSLDUP (0F 12), MOVLPS store (0F 13)
+		if (op === 0x12) {
+			if (p.rep === 0xF2) {
+				// MOVDDUP xmm1, xmm2/m64
+				const v = m.isMem ? this.readV64(this.resolveAddr(m, p), 'read', this.cpl, m.isStack) : this.getXmmU64(m.rm, 0);
+				this.setXmmU64(m.reg, 0, v);
+				this.setXmmU64(m.reg, 1, v);
+			} else if (p.rep === 0xF3) {
+				// MOVSLDUP xmm1, xmm2/m128
+				const [sLo, sHi] = this.readSse128(m, p);
+				const d0 = sLo & 0xFFFFFFFFn;
+				const d2 = sHi & 0xFFFFFFFFn;
+				this.setXmmU64(m.reg, 0, d0 | (d0 << 32n));
+				this.setXmmU64(m.reg, 1, d2 | (d2 << 32n));
+			} else if (m.isMem) {
+				// MOVLPS / MOVLPD xmm1, m64
+				this.setXmmU64(m.reg, 0, this.readV64(this.resolveAddr(m, p), 'read', this.cpl, m.isStack));
+			} else {
+				// MOVHLPS xmm1, xmm2
+				this.setXmmU64(m.reg, 0, this.getXmmU64(m.rm, 1));
+			}
+			return;
+		}
+		if (op === 0x13) {
+			if (!m.isMem) throw new X64Fault(VEC_UD);
+			this.writeV64(this.resolveAddr(m, p), this.getXmmU64(m.reg, 0), this.cpl, m.isStack);
+			return;
+		}
+		// UNPCKLPS / UNPCKLPD (0F 14), UNPCKHPS / UNPCKHPD (0F 15)
+		if (op === 0x14 || op === 0x15) {
+			const [sLo, sHi] = this.readSse128(m, p);
+			const dLo = this.getXmmU64(m.reg, 0);
+			const dHi = this.getXmmU64(m.reg, 1);
+			if (p.p66) {
+				if (op === 0x14) {
+					this.setXmmU64(m.reg, 0, dLo);
+					this.setXmmU64(m.reg, 1, sLo);
+				} else {
+					this.setXmmU64(m.reg, 0, dHi);
+					this.setXmmU64(m.reg, 1, sHi);
+				}
+			} else if (op === 0x14) {
+				const d0 = dLo & 0xFFFFFFFFn;
+				const d1 = (dLo >> 32n) & 0xFFFFFFFFn;
+				const s0 = sLo & 0xFFFFFFFFn;
+				const s1 = (sLo >> 32n) & 0xFFFFFFFFn;
+				this.setXmmU64(m.reg, 0, d0 | (s0 << 32n));
+				this.setXmmU64(m.reg, 1, d1 | (s1 << 32n));
+			} else {
+				const d2 = dHi & 0xFFFFFFFFn;
+				const d3 = (dHi >> 32n) & 0xFFFFFFFFn;
+				const s2 = sHi & 0xFFFFFFFFn;
+				const s3 = (sHi >> 32n) & 0xFFFFFFFFn;
+				this.setXmmU64(m.reg, 0, d2 | (s2 << 32n));
+				this.setXmmU64(m.reg, 1, d3 | (s3 << 32n));
+			}
+			return;
+		}
+		// MOVHPS / MOVLHPS / MOVSHDUP (0F 16), MOVHPS store (0F 17)
+		if (op === 0x16) {
+			if (p.rep === 0xF3) {
+				// MOVSHDUP xmm1, xmm2/m128
+				const [sLo, sHi] = this.readSse128(m, p);
+				const d1 = (sLo >> 32n) & 0xFFFFFFFFn;
+				const d3 = (sHi >> 32n) & 0xFFFFFFFFn;
+				this.setXmmU64(m.reg, 0, d1 | (d1 << 32n));
+				this.setXmmU64(m.reg, 1, d3 | (d3 << 32n));
+			} else if (m.isMem) {
+				// MOVHPS / MOVHPD xmm1, m64
+				this.setXmmU64(m.reg, 1, this.readV64(this.resolveAddr(m, p), 'read', this.cpl, m.isStack));
+			} else {
+				// MOVLHPS xmm1, xmm2
+				this.setXmmU64(m.reg, 1, this.getXmmU64(m.rm, 0));
+			}
+			return;
+		}
+		if (op === 0x17) {
+			if (!m.isMem) throw new X64Fault(VEC_UD);
+			this.writeV64(this.resolveAddr(m, p), this.getXmmU64(m.reg, 1), this.cpl, m.isStack);
+			return;
+		}
+
+		// MOVAPS / MOVAPD (0F 28 load, 0F 29 store), MOVNTPS / MOVNTPD (0F 2B), MOVNTDQ (66 0F E7)
 		if (op === 0x28) {
 			const [lo, hi] = this.readSse128(m, p);
 			this.setXmmU64(m.reg, 0, lo);
 			this.setXmmU64(m.reg, 1, hi);
 			return;
 		}
-		if (op === 0x29) {
+		if (op === 0x29 || op === 0x2B || op === 0xE7) {
 			this.writeSse128(m, p, this.getXmmU64(m.reg, 0), this.getXmmU64(m.reg, 1));
+			return;
+		}
+
+		// PUNPCKLQDQ (66 0F 6C) / PUNPCKHQDQ (66 0F 6D)
+		if (op === 0x6C || op === 0x6D) {
+			const [sLo, sHi] = this.readSse128(m, p);
+			if (op === 0x6C) {
+				this.setXmmU64(m.reg, 1, sLo);
+			} else {
+				this.setXmmU64(m.reg, 0, this.getXmmU64(m.reg, 1));
+				this.setXmmU64(m.reg, 1, sHi);
+			}
+			return;
+		}
+
+		// PSHUFD (66 0F 70) / PSHUFLW (F2 0F 70) / PSHUFHW (F3 0F 70)
+		if (op === 0x70) {
+			const [sLo, sHi] = this.readSse128(m, p);
+			const imm = this.fetchU8();
+			if (p.rep === 0xF2) {
+				const w = [
+					sLo & 0xFFFFn,
+					(sLo >> 16n) & 0xFFFFn,
+					(sLo >> 32n) & 0xFFFFn,
+					(sLo >> 48n) & 0xFFFFn,
+				];
+				const lo = w[imm & 3] | (w[(imm >> 2) & 3] << 16n) | (w[(imm >> 4) & 3] << 32n) | (w[(imm >> 6) & 3] << 48n);
+				this.setXmmU64(m.reg, 0, lo);
+				this.setXmmU64(m.reg, 1, sHi);
+			} else if (p.rep === 0xF3) {
+				const w = [
+					sHi & 0xFFFFn,
+					(sHi >> 16n) & 0xFFFFn,
+					(sHi >> 32n) & 0xFFFFn,
+					(sHi >> 48n) & 0xFFFFn,
+				];
+				const hi = w[imm & 3] | (w[(imm >> 2) & 3] << 16n) | (w[(imm >> 4) & 3] << 32n) | (w[(imm >> 6) & 3] << 48n);
+				this.setXmmU64(m.reg, 0, sLo);
+				this.setXmmU64(m.reg, 1, hi);
+			} else {
+				const d = [
+					sLo & 0xFFFFFFFFn,
+					(sLo >> 32n) & 0xFFFFFFFFn,
+					sHi & 0xFFFFFFFFn,
+					(sHi >> 32n) & 0xFFFFFFFFn,
+				];
+				this.setXmmU64(m.reg, 0, d[imm & 3] | (d[(imm >> 2) & 3] << 32n));
+				this.setXmmU64(m.reg, 1, d[(imm >> 4) & 3] | (d[(imm >> 6) & 3] << 32n));
+			}
+			return;
+		}
+
+		// SHUFPS / SHUFPD (0F C6 ib)
+		if (op === 0xC6) {
+			const [sLo, sHi] = this.readSse128(m, p);
+			const dLo = this.getXmmU64(m.reg, 0);
+			const dHi = this.getXmmU64(m.reg, 1);
+			const imm = this.fetchU8();
+			if (p.p66) {
+				this.setXmmU64(m.reg, 0, (imm & 1) ? dHi : dLo);
+				this.setXmmU64(m.reg, 1, (imm & 2) ? sHi : sLo);
+			} else {
+				const d = [dLo & 0xFFFFFFFFn, (dLo >> 32n) & 0xFFFFFFFFn, dHi & 0xFFFFFFFFn, (dHi >> 32n) & 0xFFFFFFFFn];
+				const s = [sLo & 0xFFFFFFFFn, (sLo >> 32n) & 0xFFFFFFFFn, sHi & 0xFFFFFFFFn, (sHi >> 32n) & 0xFFFFFFFFn];
+				this.setXmmU64(m.reg, 0, d[imm & 3] | (d[(imm >> 2) & 3] << 32n));
+				this.setXmmU64(m.reg, 1, s[(imm >> 4) & 3] | (s[(imm >> 6) & 3] << 32n));
+			}
+			return;
+		}
+
+		// SSE2 shift immediate groups: 0F 71 (W), 0F 72 (D), 0F 73 (Q / DQ)
+		if (op === 0x71 || op === 0x72 || op === 0x73) {
+			const imm = this.fetchU8();
+			const sub = m.reg & 7;
+			const dLo = this.getXmmU64(m.rm, 0);
+			const dHi = this.getXmmU64(m.rm, 1);
+			if (op === 0x73 && (sub === 3 || sub === 7)) {
+				// PSRLDQ (/3) / PSLLDQ (/7) - byte shift across full 128-bit XMM
+				const bytes = Math.min(imm, 16);
+				const v = dLo | (dHi << 64n);
+				const res = sub === 3
+					? (v >> BigInt(bytes * 8))
+					: ((v << BigInt(bytes * 8)) & ((1n << 128n) - 1n));
+				this.setXmmU64(m.rm, 0, res & MASK64);
+				this.setXmmU64(m.rm, 1, (res >> 64n) & MASK64);
+				return;
+			}
+			const bits = op === 0x71 ? 16 : op === 0x72 ? 32 : 64;
+			const mask = (1n << BigInt(bits)) - 1n;
+			const signBit = 1n << BigInt(bits - 1);
+			const lanes = 64 / bits;
+			const shiftLane = (val: bigint): bigint => {
+				if (sub === 2) {
+					// Logical right shift
+					return imm >= bits ? 0n : (val >> BigInt(imm));
+				}
+				if (sub === 4 && op !== 0x73) {
+					// Arithmetic right shift
+					const neg = (val & signBit) !== 0n;
+					if (imm >= bits) return neg ? mask : 0n;
+					const s = val >> BigInt(imm);
+					if (!neg) return s;
+					return (s | (mask << BigInt(bits - imm))) & mask;
+				}
+				if (sub === 6) {
+					// Logical left shift
+					return imm >= bits ? 0n : ((val << BigInt(imm)) & mask);
+				}
+				throw new X64Fault(VEC_UD);
+			};
+			let rLo = 0n;
+			let rHi = 0n;
+			for (let i = 0; i < lanes; i++) {
+				const sh = BigInt(i * bits);
+				rLo |= shiftLane((dLo >> sh) & mask) << sh;
+				rHi |= shiftLane((dHi >> sh) & mask) << sh;
+			}
+			this.setXmmU64(m.rm, 0, rLo);
+			this.setXmmU64(m.rm, 1, rHi);
+			return;
+		}
+
+		// PUNPCKL/HBW, WD, DQ (0F 60/61/62/68/69/6A)
+		if (op === 0x60 || op === 0x61 || op === 0x62 || op === 0x68 || op === 0x69 || op === 0x6A) {
+			const [sLo, sHi] = this.readSse128(m, p);
+			const dLo = this.getXmmU64(m.reg, 0);
+			const dHi = this.getXmmU64(m.reg, 1);
+			const high = op >= 0x68;
+			const elemBits = (op & 3) === 0 ? 8 : (op & 3) === 1 ? 16 : 32;
+			const elemMask = (1n << BigInt(elemBits)) - 1n;
+			const dSrc = high ? dHi : dLo;
+			const sSrc = high ? sHi : sLo;
+			const count = 64 / elemBits;
+			let out = 0n;
+			for (let i = 0; i < count; i++) {
+				const sh = BigInt(i * elemBits);
+				const de = (dSrc >> sh) & elemMask;
+				const se = (sSrc >> sh) & elemMask;
+				out |= de << BigInt(i * 2 * elemBits);
+				out |= se << BigInt((i * 2 + 1) * elemBits);
+			}
+			this.setXmmU64(m.reg, 0, out & MASK64);
+			this.setXmmU64(m.reg, 1, (out >> 64n) & MASK64);
+			return;
+		}
+
+		// PCMPGTB (64), PCMPGTW (65), PCMPGTD (66)
+		if (op === 0x64 || op === 0x65 || op === 0x66) {
+			const [sLo, sHi] = this.readSse128(m, p);
+			const dLo = this.getXmmU64(m.reg, 0);
+			const dHi = this.getXmmU64(m.reg, 1);
+			const elemBits = op === 0x64 ? 8 : op === 0x65 ? 16 : 32;
+			const elemMask = (1n << BigInt(elemBits)) - 1n;
+			const signBit = 1n << BigInt(elemBits - 1);
+			const toSigned = (v: bigint): bigint => ((v & signBit) !== 0n ? v - (1n << BigInt(elemBits)) : v);
+			const lanes = 64 / elemBits;
+			let rLo = 0n;
+			let rHi = 0n;
+			for (let i = 0; i < lanes; i++) {
+				const sh = BigInt(i * elemBits);
+				if (toSigned((dLo >> sh) & elemMask) > toSigned((sLo >> sh) & elemMask)) rLo |= elemMask << sh;
+				if (toSigned((dHi >> sh) & elemMask) > toSigned((sHi >> sh) & elemMask)) rHi |= elemMask << sh;
+			}
+			this.setXmmU64(m.reg, 0, rLo);
+			this.setXmmU64(m.reg, 1, rHi);
+			return;
+		}
+
+		// PADD/PSUB packed integer: PADDQ (D4), PSUBB/W/D/Q (F8..FB), PADDB/W/D (FC..FE)
+		if (op === 0xD4 || (op >= 0xF8 && op <= 0xFE)) {
+			const [sLo, sHi] = this.readSse128(m, p);
+			const dLo = this.getXmmU64(m.reg, 0);
+			const dHi = this.getXmmU64(m.reg, 1);
+			const isSub = op >= 0xF8 && op <= 0xFB;
+			const elemBits =
+				op === 0xF8 || op === 0xFC ? 8 :
+				op === 0xF9 || op === 0xFD ? 16 :
+				op === 0xFA || op === 0xFE ? 32 : 64;
+			const elemMask = (1n << BigInt(elemBits)) - 1n;
+			const lanes = 64 / elemBits;
+			let rLo = 0n;
+			let rHi = 0n;
+			for (let i = 0; i < lanes; i++) {
+				const sh = BigInt(i * elemBits);
+				const a0 = (dLo >> sh) & elemMask;
+				const b0 = (sLo >> sh) & elemMask;
+				const a1 = (dHi >> sh) & elemMask;
+				const b1 = (sHi >> sh) & elemMask;
+				rLo |= ((isSub ? a0 - b0 : a0 + b0) & elemMask) << sh;
+				rHi |= ((isSub ? a1 - b1 : a1 + b1) & elemMask) << sh;
+			}
+			this.setXmmU64(m.reg, 0, rLo);
+			this.setXmmU64(m.reg, 1, rHi);
+			return;
+		}
+
+		// PCMPEQB (74), PCMPEQW (75), PCMPEQD (76)
+		if (op === 0x74 || op === 0x75 || op === 0x76) {
+			const [sLo, sHi] = this.readSse128(m, p);
+			const dLo = this.getXmmU64(m.reg, 0);
+			const dHi = this.getXmmU64(m.reg, 1);
+			const elemBits = op === 0x74 ? 8 : op === 0x75 ? 16 : 32;
+			const elemMask = (1n << BigInt(elemBits)) - 1n;
+			const lanes = 64 / elemBits;
+			let rLo = 0n;
+			let rHi = 0n;
+			for (let i = 0; i < lanes; i++) {
+				const sh = BigInt(i * elemBits);
+				if (((dLo >> sh) & elemMask) === ((sLo >> sh) & elemMask)) rLo |= elemMask << sh;
+				if (((dHi >> sh) & elemMask) === ((sHi >> sh) & elemMask)) rHi |= elemMask << sh;
+			}
+			this.setXmmU64(m.reg, 0, rLo);
+			this.setXmmU64(m.reg, 1, rHi);
+			return;
+		}
+
+		// MOVMSKPS / MOVMSKPD (0F 50), PMOVMSKB (66 0F D7)
+		if (op === 0x50) {
+			let mask = 0;
+			const base = (m.rm & 15) * 16;
+			if (p.p66) {
+				if ((this.xmm[base + 7] & 0x80) !== 0) mask |= 1;
+				if ((this.xmm[base + 15] & 0x80) !== 0) mask |= 2;
+			} else {
+				for (let i = 0; i < 4; i++) {
+					if ((this.xmm[base + i * 4 + 3] & 0x80) !== 0) mask |= 1 << i;
+				}
+			}
+			this.setReg32(m.reg, mask);
+			return;
+		}
+		if (op === 0xD7) {
+			let mask = 0;
+			const base = (m.rm & 15) * 16;
+			for (let i = 0; i < 16; i++) {
+				if ((this.xmm[base + i] & 0x80) !== 0) mask |= 1 << i;
+			}
+			this.setReg32(m.reg, mask);
 			return;
 		}
 
@@ -3290,18 +3665,18 @@ export class X64Engine {
 			return;
 		}
 
-		// Bitwise: PXOR (EF), XORPS/PD (57), POR (EB), PAND (DB), PANDN (DF)
-		if (op === 0xEF || op === 0x57 || op === 0xEB || op === 0xDB || op === 0xDF) {
+		// Bitwise: PXOR (EF), XORPS/PD (57), POR (EB), ORPS/PD (56), PAND (DB), ANDPS/PD (54), PANDN (DF), ANDNPS/PD (55)
+		if (op === 0xEF || op === 0x57 || op === 0xEB || op === 0x56 || op === 0xDB || op === 0x54 || op === 0xDF || op === 0x55) {
 			const [sLo, sHi] = this.readSse128(m, p);
 			const dLo = this.getXmmU64(m.reg, 0);
 			const dHi = this.getXmmU64(m.reg, 1);
 			if (op === 0xEF || op === 0x57) {
 				this.setXmmU64(m.reg, 0, dLo ^ sLo);
 				this.setXmmU64(m.reg, 1, dHi ^ sHi);
-			} else if (op === 0xEB) {
+			} else if (op === 0xEB || op === 0x56) {
 				this.setXmmU64(m.reg, 0, dLo | sLo);
 				this.setXmmU64(m.reg, 1, dHi | sHi);
-			} else if (op === 0xDB) {
+			} else if (op === 0xDB || op === 0x54) {
 				this.setXmmU64(m.reg, 0, dLo & sLo);
 				this.setXmmU64(m.reg, 1, dHi & sHi);
 			} else {

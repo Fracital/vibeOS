@@ -20,6 +20,7 @@ export interface TinyPresetSeed {
 	bootOrder: ('fda' | 'cdrom' | 'hda')[];
 	storage: VmConfig['storage'];
 	previewUrl?: string;
+	stateImageUrl?: string;
 }
 
 const EDGE_VIBEDOS_BASE = 'https://pages.eli.gift/vibedos';
@@ -41,6 +42,8 @@ export const TINY_WINDOWS_PRESETS: readonly TinyPresetSeed[] = [
 		enable3d: true,
 		acpi: true,
 		bootOrder: ['hda', 'fda', 'cdrom'],
+		previewUrl: '/vibedos-previews/vibedos-win2k-smp.png',
+		stateImageUrl: `${EDGE_VIBEDOS_BASE}/states/win2k-smp.vds.br`,
 		storage: {
 			hda: {
 				kind: 'hda',

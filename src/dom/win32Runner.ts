@@ -10,6 +10,13 @@ import {
 	type LiveWin32ProcessHandle,
 } from './win32ProcessRegistry';
 import { NtKernel } from '../nt/ntoskrnl';
+import type { NtFsLike } from '../nt/types';
+import {
+	ensureCatalogBinary,
+	getDefaultPrefixManager,
+	getPrefixPath,
+	loadPrefixHivesIntoRegistry,
+} from '../nt/prefixManager';
 import { X86HleKernel, type X86HleRunResult, type X86HleStepLoopHandle } from '../nt/x86hle/runner';
 import {
 	getWinXpMessageBoxIconUrl,
@@ -80,10 +87,12 @@ export interface BundledWin32AppSpec {
 	memoryMb?: number;
 	maxMemoryMb?: number;
 	consoleStyle?: 'classic' | 'win11-terminal';
+	preferGui?: boolean;
 	compatProfile?: Win32CompatProfile;
 }
 
 let activeWin32CompatOverride: Win32CompatProfile | undefined;
+let activeWin32SessionShutdown: ((flags: number) => void) | undefined;
 
 export function withWin32CompatProfile<T>(profile: Win32CompatProfile, fn: () => T): T {
 	const prev = activeWin32CompatOverride;
@@ -93,6 +102,65 @@ export function withWin32CompatProfile<T>(profile: Win32CompatProfile, fn: () =>
 	} finally {
 		activeWin32CompatOverride = prev;
 	}
+}
+
+export function withWin32SessionShutdown<T>(onShutdown: (flags: number) => void, fn: () => T): T {
+	const prev = activeWin32SessionShutdown;
+	activeWin32SessionShutdown = onShutdown;
+	try {
+		return fn();
+	} finally {
+		activeWin32SessionShutdown = prev;
+	}
+}
+
+async function initNtKernelForProfile(
+	vibeFs: NtFsLike,
+	compatProfile?: Win32CompatProfile,
+): Promise<NtKernel> {
+	let prefix: string | undefined;
+	let kernelFs: NtFsLike = vibeFs;
+	if (compatProfile) {
+		const provisioned = getDefaultPrefixManager().getProvisioned(compatProfile);
+		if (provisioned) {
+			prefix = provisioned.prefixPath;
+			kernelFs = provisioned.shadowFs;
+		} else {
+			const candidatePrefix = getPrefixPath(compatProfile);
+			if (await vibeFs.exists(`${candidatePrefix}/prefix.json`)) {
+				prefix = candidatePrefix;
+			}
+		}
+	}
+	const nk = new NtKernel(kernelFs, prefix);
+	await nk.init();
+	if (compatProfile) {
+		await loadPrefixHivesIntoRegistry(compatProfile, nk.registry, vibeFs).catch(() => {});
+	}
+	return nk;
+}
+
+async function tryLoadCatalogBinaryForProfile(
+	vibeFs: NtFsLike,
+	compatProfile: Win32CompatProfile | undefined,
+	exeName: string,
+	signal?: AbortSignal,
+): Promise<Uint8Array | null> {
+	if (!compatProfile) return null;
+	const provisioned = getDefaultPrefixManager().getProvisioned(compatProfile);
+	if (!provisioned?.catalog) return null;
+	try {
+		const materialized = await ensureCatalogBinary(compatProfile, exeName, vibeFs, {
+			preferArch: 'x86',
+			signal,
+		});
+		if (materialized && materialized.resolved.entry.arch === 'x86' && materialized.bytes.byteLength >= 64) {
+			return materialized.bytes;
+		}
+	} catch {
+		// Fall back cleanly to the default bundled or disk-extracted binary.
+	}
+	return null;
 }
 
 export interface Win2kAppSpec {
@@ -109,6 +177,7 @@ export interface Win2kAppSpec {
 	cwd?: string;
 	baseUrl?: string;
 	consoleStyle?: 'classic' | 'win11-terminal';
+	preferGui?: boolean;
 	compatProfile?: Win32CompatProfile;
 }
 
@@ -250,6 +319,9 @@ const WIN32_COMMAND_ALIASES: Readonly<Record<string, string>> = {
 	vscode: 'vscode',
 	code: 'vscode',
 	vibedos: 'vibedos-emulator',
+	java: 'vibedos-java',
+	javaw: 'vibedos-java',
+	minecraft: 'game-minecraft-1122',
 };
 
 const RUN_DIALOG_SUGGESTIONS: readonly string[] = [
@@ -730,6 +802,7 @@ function createSecondaryDesktopWindowHost(
 	theme: Win32HtmlTheme,
 	snap: Win32WindowSnapshot,
 	onUserClose: () => void,
+	osProfile?: Win32CompatProfile,
 ): Win32SecondaryWindowHost {
 	const initClientW = Math.max(120, Math.round(snap.clientRect.right - snap.clientRect.left));
 	const initClientH = Math.max(60, Math.round(snap.clientRect.bottom - snap.clientRect.top));
@@ -741,6 +814,9 @@ function createSecondaryDesktopWindowHost(
 
 	const hostContainer = document.createElement('div');
 	hostContainer.className = `w32-desktop w32-theme-${theme} w32-embedded`;
+	if (osProfile) {
+		hostContainer.dataset.w32Os = osProfile;
+	}
 	hostContainer.style.position = 'relative';
 	hostContainer.style.width = '100%';
 	hostContainer.style.height = '100%';
@@ -814,7 +890,7 @@ function createHostWindowSync(
 	win: DesktopWindow,
 	stage: HTMLElement,
 	getRenderer: () => Win32HtmlRenderer | null,
-	spec: { minWidth?: number; minHeight?: number },
+	spec: { minWidth?: number; minHeight?: number; onAllWindowsClosed?: () => void },
 ): HostWindowSyncController {
 	let activeKernel: X86HleKernel | null = null;
 	let sawWindow = false;
@@ -895,7 +971,11 @@ function createHostWindowSync(
 			const primary = keepCurrent ? currentPrimary : selectPrimaryWin32Window(tree.windows);
 			if (!primary) {
 				if (sawWindow && tree.windows.length === 0 && !disposed) {
-					win.close();
+					if (spec.onAllWindowsClosed) {
+						spec.onAllWindowsClosed();
+					} else {
+						win.close();
+					}
 				}
 				return;
 			}
@@ -1388,6 +1468,8 @@ export function openEmulatedWin2kApp(
 	spec: Win2kAppSpec,
 	args: readonly string[] = [],
 ): DesktopWindow {
+	const resolvedCompatProfile = spec.compatProfile ?? activeWin32CompatOverride;
+	const sessionShutdown = activeWin32SessionShutdown;
 	return api.openWindow({
 		title: spec.title,
 		appId: spec.id,
@@ -1432,6 +1514,7 @@ export function openEmulatedWin2kApp(
 			});
 			let renderer: Win32HtmlRenderer | null = new Win32HtmlRenderer(stage, {
 				theme: 'win2k',
+				osProfile: resolvedCompatProfile,
 				embedded: true,
 				autoInjectStyles: true,
 				enableAudio: true,
@@ -1444,7 +1527,15 @@ export function openEmulatedWin2kApp(
 				},
 				createSecondaryWindowHost: (snap, onUserClose) => {
 					if (disposed) return null;
-					return createSecondaryDesktopWindowHost(api, win, spec, 'win2k', snap, onUserClose);
+					return createSecondaryDesktopWindowHost(
+						api,
+						win,
+						spec,
+						'win2k',
+						snap,
+						onUserClose,
+						resolvedCompatProfile,
+					);
 				},
 			});
 			stage.addEventListener('pointerdown', (ev) => {
@@ -1454,13 +1545,29 @@ export function openEmulatedWin2kApp(
 				}
 				renderer?.focusPrimaryWindow();
 			});
-			const hostSync = createHostWindowSync(win, stage, () => renderer, spec);
+			let isConsoleApp = false;
 			let detachRenderer: (() => void) | null = null;
 			let conhostView: MountedConhostView | null = null;
 			let stepLoopHandle: X86HleStepLoopHandle | null = null;
 			const stderrChunks: string[] = [];
 
-			const stopRuntime = (): void => {
+			let stopRuntime = (): void => {};
+			const closeImmediately = (): void => {
+				if (disposed) return;
+				disposed = true;
+				root.style.display = 'none';
+				win.element.style.display = 'none';
+				abortController.abort();
+				stopRuntime();
+				win.close();
+			};
+
+			const hostSync = createHostWindowSync(win, stage, () => renderer, {
+				...spec,
+				onAllWindowsClosed: closeImmediately,
+			});
+
+			stopRuntime = (): void => {
 				processHandle.unregister();
 				hostSync.dispose();
 				if (stepLoopHandle) {
@@ -1561,13 +1668,22 @@ export function openEmulatedWin2kApp(
 								fetchChunk,
 							},
 						),
-						getKernel().then(async (vibeKernel) => {
-							const nk = new NtKernel(vibeKernel.fs);
-							await nk.init();
-							return nk;
-						}),
+						getKernel().then((vibeKernel) =>
+							initNtKernelForProfile(vibeKernel.fs, resolvedCompatProfile),
+						),
 					]);
 					if (disposed || !renderer) return;
+
+					// Prefer the active edition's cataloged x86 binary when available.
+					const catalogExeBytes = await tryLoadCatalogBinaryForProfile(
+						ntKernel.fs,
+						resolvedCompatProfile,
+						extracted.exeName,
+						abortController.signal,
+					);
+					if (catalogExeBytes) {
+						extracted.files[extracted.exeName] = catalogExeBytes;
+					}
 
 					const launchArgs = args.filter((a) => a.length > 0);
 					const commandLine =
@@ -1579,7 +1695,7 @@ export function openEmulatedWin2kApp(
 						kernel: ntKernel,
 						commandLine,
 						pid: processHandle.pid,
-						compatProfile: activeWin32CompatOverride,
+						compatProfile: resolvedCompatProfile,
 						systemProvider: win32SystemProvider,
 						netTransport: createFetchWinNetTransport((url, init) =>
 							stompFetch(url, init as Parameters<typeof stompFetch>[1]),
@@ -1587,6 +1703,9 @@ export function openEmulatedWin2kApp(
 						callbacks: {
 							onStderr: (text) => {
 								if (stderrChunks.length < 64) stderrChunks.push(text);
+							},
+							onShutdown: (flags) => {
+								if (!disposed) sessionShutdown?.(flags);
 							},
 							onWindowTreeUpdate: (tree) => {
 								if (disposed || !renderer) return;
@@ -1628,6 +1747,12 @@ export function openEmulatedWin2kApp(
 								if (disposed || !renderer) return;
 								renderer.playAudioPcm(packet.sampleRate, packet.channels, packet.format, packet.pcm);
 							},
+							onExit: (exitCode, reason) => {
+								if (disposed) return;
+								if (isConsoleApp || (exitCode === 0 && (hostSync.sawPrimaryWindow() || reason === 'post-quit'))) {
+									closeImmediately();
+								}
+							},
 						},
 					});
 
@@ -1639,10 +1764,22 @@ export function openEmulatedWin2kApp(
 					});
 					if (disposed || !renderer) return;
 
-					const isConsoleApp = hleKernel.loadedImage?.info.subsystem === 3;
+					isConsoleApp = hleKernel.loadedImage?.info.subsystem === 3 && !spec.preferGui;
+					const promoteToGui = (tree?: ReturnType<X86HleKernel['getWindowTreeSnapshot']>): void => {
+						if (!isConsoleApp || !renderer || !hleKernel) return;
+						isConsoleApp = false;
+						if (conhostView) {
+							conhostView.dispose();
+							conhostView = null;
+						}
+						detachRenderer = renderer.attachToKernel(hleKernel);
+						hostSync.attachKernel(hleKernel);
+						const snap = tree ?? hleKernel.getWindowTreeSnapshot();
+						renderer.renderWindowTree(snap);
+						hostSync.onWindowTree(snap);
+						renderer.focusPrimaryWindow();
+					};
 					if (isConsoleApp) {
-						renderer.destroy();
-						renderer = null;
 						const resolvedConsoleStyle: 'classic' | 'win11-terminal' =
 							spec.consoleStyle ??
 							(win.content.closest('.kd-profile-win11') ? 'win11-terminal' : 'classic');
@@ -1654,6 +1791,14 @@ export function openEmulatedWin2kApp(
 							initialTitle: spec.title,
 							onTitleChange: (title) => processHandle.updateTitle(title),
 						});
+						const prevOnTree = hleKernel.win32.callbacks.onWindowTreeUpdate;
+						hleKernel.win32.callbacks.onWindowTreeUpdate = (tree) => {
+							if (isConsoleApp && tree.windows.some((w) => w.visible && w.parentHwnd === 0)) {
+								promoteToGui(tree);
+								return;
+							}
+							prevOnTree?.(tree);
+						};
 					} else {
 						detachRenderer = renderer.attachToKernel(hleKernel);
 						hostSync.attachKernel(hleKernel);
@@ -1667,7 +1812,7 @@ export function openEmulatedWin2kApp(
 						onExit: (result: X86HleRunResult) => {
 							if (disposed) return;
 							if (isConsoleApp || (result.exitCode === 0 && hostSync.sawPrimaryWindow())) {
-								win.close();
+								closeImmediately();
 								return;
 							}
 							if (result.exitCode !== 0 || !hostSync.sawPrimaryWindow()) {
@@ -1693,6 +1838,8 @@ export function openEmulatedWin2kApp(
 
 			return () => {
 				disposed = true;
+				root.style.display = 'none';
+				win.element.style.display = 'none';
 				abortController.abort();
 				stopRuntime();
 			};
@@ -1724,6 +1871,8 @@ export function openBundledWin32App(
 	spec: BundledWin32AppSpec,
 	extraArgs: readonly string[] = [],
 ): DesktopWindow {
+	const resolvedCompatProfile = spec.compatProfile ?? activeWin32CompatOverride;
+	const sessionShutdown = activeWin32SessionShutdown;
 	const exeBasename = basenameOf(spec.exeName);
 	const defaultDirName = exeBasename.replace(/\.exe$/i, '') || 'app';
 	const mountCwd = spec.cwd ?? `C:\\${defaultDirName}`;
@@ -1773,6 +1922,7 @@ export function openBundledWin32App(
 			});
 			let renderer: Win32HtmlRenderer | null = new Win32HtmlRenderer(stage, {
 				theme: 'win2k',
+				osProfile: resolvedCompatProfile,
 				embedded: true,
 				autoInjectStyles: true,
 				enableAudio: true,
@@ -1785,7 +1935,15 @@ export function openBundledWin32App(
 				},
 				createSecondaryWindowHost: (snap, onUserClose) => {
 					if (disposed) return null;
-					return createSecondaryDesktopWindowHost(api, win, spec, 'win2k', snap, onUserClose);
+					return createSecondaryDesktopWindowHost(
+						api,
+						win,
+						spec,
+						'win2k',
+						snap,
+						onUserClose,
+						resolvedCompatProfile,
+					);
 				},
 			});
 			stage.addEventListener('pointerdown', (ev) => {
@@ -1795,13 +1953,29 @@ export function openBundledWin32App(
 				}
 				renderer?.focusPrimaryWindow();
 			});
-			const hostSync = createHostWindowSync(win, stage, () => renderer, spec);
+			let isConsoleApp = false;
 			let detachRenderer: (() => void) | null = null;
 			let conhostView: MountedConhostView | null = null;
 			let stepLoopHandle: X86HleStepLoopHandle | null = null;
 			const stderrChunks: string[] = [];
 
-			const stopRuntime = (): void => {
+			let stopRuntime = (): void => {};
+			const closeImmediately = (): void => {
+				if (disposed) return;
+				disposed = true;
+				root.style.display = 'none';
+				win.element.style.display = 'none';
+				abortController.abort();
+				stopRuntime();
+				win.close();
+			};
+
+			const hostSync = createHostWindowSync(win, stage, () => renderer, {
+				...spec,
+				onAllWindowsClosed: closeImmediately,
+			});
+
+			stopRuntime = (): void => {
 				processHandle.unregister();
 				hostSync.dispose();
 				if (stepLoopHandle) {
@@ -1894,16 +2068,20 @@ export function openBundledWin32App(
 			const boot = async (): Promise<void> => {
 				try {
 					const extraList = spec.extraFiles ?? [];
-					const [exeBytes, extraEntries, ntKernel] = await Promise.all([
-						fetchStaticAsset(spec.exeUrl),
+					const ntKernel = await getKernel().then((vibeKernel) =>
+						initNtKernelForProfile(vibeKernel.fs, resolvedCompatProfile),
+					);
+					const catalogExeBytes = await tryLoadCatalogBinaryForProfile(
+						ntKernel.fs,
+						resolvedCompatProfile,
+						exeBasename,
+						abortController.signal,
+					);
+					const [exeBytes, extraEntries] = await Promise.all([
+						catalogExeBytes ? Promise.resolve(catalogExeBytes) : fetchStaticAsset(spec.exeUrl),
 						Promise.all(
 							extraList.map(async (extra) => [extra.name, await fetchStaticAsset(extra.url)] as const),
 						),
-						getKernel().then(async (vibeKernel) => {
-							const nk = new NtKernel(vibeKernel.fs);
-							await nk.init();
-							return nk;
-						}),
 					]);
 					if (disposed || !renderer) return;
 
@@ -1923,7 +2101,7 @@ export function openBundledWin32App(
 						kernel: ntKernel,
 						commandLine,
 						pid: processHandle.pid,
-						compatProfile: activeWin32CompatOverride,
+						compatProfile: resolvedCompatProfile,
 						systemProvider: win32SystemProvider,
 						memoryMb: spec.memoryMb ?? 48,
 						maxMemoryMb: spec.maxMemoryMb ?? 128,
@@ -1933,6 +2111,9 @@ export function openBundledWin32App(
 						callbacks: {
 							onStderr: (text) => {
 								if (stderrChunks.length < 64) stderrChunks.push(text);
+							},
+							onShutdown: (flags) => {
+								if (!disposed) sessionShutdown?.(flags);
 							},
 							onWindowTreeUpdate: (tree) => {
 								if (disposed || !renderer) return;
@@ -1974,6 +2155,12 @@ export function openBundledWin32App(
 								if (disposed || !renderer) return;
 								renderer.playAudioPcm(packet.sampleRate, packet.channels, packet.format, packet.pcm);
 							},
+							onExit: (exitCode, reason) => {
+								if (disposed) return;
+								if (isConsoleApp || (exitCode === 0 && (hostSync.sawPrimaryWindow() || reason === 'post-quit'))) {
+									closeImmediately();
+								}
+							},
 						},
 					});
 
@@ -1985,11 +2172,23 @@ export function openBundledWin32App(
 					});
 					if (disposed || !renderer) return;
 
-					const isConsoleApp = hleKernel.loadedImage?.info.subsystem === 3;
+					isConsoleApp = hleKernel.loadedImage?.info.subsystem === 3 && !spec.preferGui;
 					let bundledConhostView: MountedConhostView | null = null;
+					const promoteBundledToGui = (tree?: ReturnType<X86HleKernel['getWindowTreeSnapshot']>): void => {
+						if (!isConsoleApp || !renderer || !hleKernel) return;
+						isConsoleApp = false;
+						if (bundledConhostView) {
+							bundledConhostView.dispose();
+							bundledConhostView = null;
+						}
+						detachRenderer = renderer.attachToKernel(hleKernel);
+						hostSync.attachKernel(hleKernel);
+						const snap = tree ?? hleKernel.getWindowTreeSnapshot();
+						renderer.renderWindowTree(snap);
+						hostSync.onWindowTree(snap);
+						renderer.focusPrimaryWindow();
+					};
 					if (isConsoleApp) {
-						renderer.destroy();
-						renderer = null;
 						const resolvedConsoleStyle: 'classic' | 'win11-terminal' =
 							spec.consoleStyle ??
 							(win.content.closest('.kd-profile-win11') ? 'win11-terminal' : 'classic');
@@ -2005,6 +2204,14 @@ export function openBundledWin32App(
 							bundledConhostView?.dispose();
 							bundledConhostView = null;
 						};
+						const prevOnTree = hleKernel.win32.callbacks.onWindowTreeUpdate;
+						hleKernel.win32.callbacks.onWindowTreeUpdate = (tree) => {
+							if (isConsoleApp && tree.windows.some((w) => w.visible && w.parentHwnd === 0)) {
+								promoteBundledToGui(tree);
+								return;
+							}
+							prevOnTree?.(tree);
+						};
 					} else {
 						detachRenderer = renderer.attachToKernel(hleKernel);
 						hostSync.attachKernel(hleKernel);
@@ -2019,7 +2226,7 @@ export function openBundledWin32App(
 						onExit: (result: X86HleRunResult) => {
 							if (disposed) return;
 							if (isConsoleApp || (result.exitCode === 0 && hostSync.sawPrimaryWindow())) {
-								win.close();
+								closeImmediately();
 								return;
 							}
 							if (result.exitCode !== 0 || !hostSync.sawPrimaryWindow()) {
@@ -2045,6 +2252,8 @@ export function openBundledWin32App(
 
 			return () => {
 				disposed = true;
+				root.style.display = 'none';
+				win.element.style.display = 'none';
 				abortController.abort();
 				stopRuntime();
 			};
@@ -2056,6 +2265,8 @@ export function openSupermiumWin32App(
 	api: DesktopAPI,
 	extraArgs: readonly string[] = [],
 ): DesktopWindow {
+	const resolvedCompatProfile = activeWin32CompatOverride;
+	const sessionShutdown = activeWin32SessionShutdown;
 	const spec: BundledWin32AppSpec = {
 		id: 'winxp-supermium',
 		title: 'Supermium',
@@ -2122,6 +2333,7 @@ export function openSupermiumWin32App(
 
 			let renderer: Win32HtmlRenderer | null = new Win32HtmlRenderer(stage, {
 				theme: 'win2k',
+				osProfile: resolvedCompatProfile,
 				embedded: true,
 				autoInjectStyles: true,
 				enableAudio: true,
@@ -2134,7 +2346,15 @@ export function openSupermiumWin32App(
 				},
 				createSecondaryWindowHost: (snap, onUserClose) => {
 					if (disposed) return null;
-					return createSecondaryDesktopWindowHost(api, win, spec, 'win2k', snap, onUserClose);
+					return createSecondaryDesktopWindowHost(
+						api,
+						win,
+						spec,
+						'win2k',
+						snap,
+						onUserClose,
+						resolvedCompatProfile,
+					);
 				},
 			});
 
@@ -2196,11 +2416,9 @@ export function openSupermiumWin32App(
 						Promise.all(
 							eagerAssets.map(async (asset) => [asset.relPath, await fetchAssetBytes(asset.url)] as const),
 						),
-						getKernel().then(async (vibeKernel) => {
-							const nk = new NtKernel(vibeKernel.fs);
-							await nk.init();
-							return nk;
-						}),
+						getKernel().then((vibeKernel) =>
+							initNtKernelForProfile(vibeKernel.fs, resolvedCompatProfile),
+						),
 					]);
 					if (disposed || !renderer) return;
 					profiler.recordFetchMs(performance.now() - tFetch0);
@@ -2221,7 +2439,7 @@ export function openSupermiumWin32App(
 						kernel: ntKernel,
 						commandLine,
 						pid: processHandle.pid,
-						compatProfile: activeWin32CompatOverride,
+						compatProfile: resolvedCompatProfile,
 						systemProvider: win32SystemProvider,
 						memoryMb: spec.memoryMb ?? 64,
 						maxMemoryMb: spec.maxMemoryMb ?? 512,
@@ -2243,6 +2461,9 @@ export function openSupermiumWin32App(
 							stompFetch(url, init as Parameters<typeof stompFetch>[1]),
 						),
 						callbacks: {
+							onShutdown: (flags) => {
+								if (!disposed) sessionShutdown?.(flags);
+							},
 							onWindowTreeUpdate: (tree) => {
 								if (disposed || !renderer) return;
 								if (tree.windows.some((w) => w.visible)) {
@@ -2320,6 +2541,8 @@ export function openSupermiumWin32App(
 
 			return () => {
 				disposed = true;
+				root.style.display = 'none';
+				win.element.style.display = 'none';
 				abortController.abort();
 				stopRuntime();
 			};
@@ -2380,6 +2603,8 @@ export function openWin32ExeFromVmDisk(
 	relPath: string,
 	extraArgs: readonly string[] = [],
 ): DesktopWindow {
+	const resolvedCompatProfile = activeWin32CompatOverride;
+	const sessionShutdown = activeWin32SessionShutdown;
 	const normRel = normalizeVmRelPath(relPath);
 	const exeName = basenameOf(normRel) || 'program.exe';
 	const parentSlash = normRel.lastIndexOf('/');
@@ -2500,6 +2725,7 @@ export function openWin32ExeFromVmDisk(
 			let renderer: Win32HtmlRenderer | null = new Win32HtmlRenderer(stage, {
 				theme: 'win2k',
 				winTheme: mount.winTheme,
+				osProfile: resolvedCompatProfile,
 				embedded: true,
 				autoInjectStyles: true,
 				enableAudio: true,
@@ -2510,7 +2736,15 @@ export function openWin32ExeFromVmDisk(
 				},
 				createSecondaryWindowHost: (snap, onUserClose) => {
 					if (disposed) return null;
-					return createSecondaryDesktopWindowHost(api, win, { id: appId }, 'win2k', snap, onUserClose);
+					return createSecondaryDesktopWindowHost(
+						api,
+						win,
+						{ id: appId },
+						'win2k',
+						snap,
+						onUserClose,
+						resolvedCompatProfile,
+					);
 				},
 			});
 
@@ -2522,12 +2756,28 @@ export function openWin32ExeFromVmDisk(
 				renderer?.focusPrimaryWindow();
 			});
 
-			const hostSync = createHostWindowSync(win, stage, () => renderer, { minWidth: 220, minHeight: 160 });
 			let detachRenderer: (() => void) | null = null;
 			let stepLoopHandle: X86HleStepLoopHandle | null = null;
 			const stderrChunks: string[] = [];
 
-			const stopRuntime = (): void => {
+			let stopRuntime = (): void => {};
+			const closeImmediately = (): void => {
+				if (disposed) return;
+				disposed = true;
+				dwmWin.style.display = 'none';
+				win.element.style.display = 'none';
+				abortController.abort();
+				stopRuntime();
+				win.close();
+			};
+
+			const hostSync = createHostWindowSync(win, stage, () => renderer, {
+				minWidth: 220,
+				minHeight: 160,
+				onAllWindowsClosed: closeImmediately,
+			});
+
+			stopRuntime = (): void => {
 				processHandle.unregister();
 				hostSync.dispose();
 				if (stepLoopHandle) {
@@ -2648,7 +2898,7 @@ export function openWin32ExeFromVmDisk(
 						kernel: ntKernel,
 						commandLine,
 						pid: processHandle.pid,
-						compatProfile: activeWin32CompatOverride,
+						compatProfile: resolvedCompatProfile,
 						systemProvider: win32SystemProvider,
 						netTransport: createFetchWinNetTransport((url, init) =>
 							stompFetch(url, init as Parameters<typeof stompFetch>[1]),
@@ -2656,6 +2906,9 @@ export function openWin32ExeFromVmDisk(
 						callbacks: {
 							onStderr: (text) => {
 								if (stderrChunks.length < 64) stderrChunks.push(text);
+							},
+							onShutdown: (flags) => {
+								if (!disposed) sessionShutdown?.(flags);
 							},
 							onWindowTreeUpdate: (tree) => {
 								if (disposed || !renderer) return;
@@ -2697,6 +2950,12 @@ export function openWin32ExeFromVmDisk(
 								if (disposed || !renderer) return;
 								renderer.playAudioPcm(packet.sampleRate, packet.channels, packet.format, packet.pcm);
 							},
+							onExit: (exitCode, reason) => {
+								if (disposed) return;
+								if (exitCode === 0 && (hostSync.sawPrimaryWindow() || reason === 'post-quit')) {
+									closeImmediately();
+								}
+							},
 						},
 					});
 
@@ -2719,7 +2978,7 @@ export function openWin32ExeFromVmDisk(
 						onExit: (result: X86HleRunResult) => {
 							if (disposed) return;
 							if (result.exitCode === 0 && hostSync.sawPrimaryWindow()) {
-								win.close();
+								closeImmediately();
 								return;
 							}
 							if (result.exitCode !== 0 || !hostSync.sawPrimaryWindow()) {
@@ -2745,6 +3004,8 @@ export function openWin32ExeFromVmDisk(
 
 			return () => {
 				disposed = true;
+				dwmWin.style.display = 'none';
+				win.element.style.display = 'none';
 				abortController.abort();
 				unbindTitlebar();
 				unsubState?.();

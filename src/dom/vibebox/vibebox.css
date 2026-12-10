@@ -1324,6 +1324,13 @@
 	height: 100%;
 }
 
+.vibebox-runner-frame {
+	display: block;
+	width: 100%;
+	height: 100%;
+	border: 0;
+}
+
 .vibebox-screen canvas,
 .vibebox-canvas {
 	display: block;
@@ -1581,6 +1588,71 @@
 
 .vibebox-led.vibebox-led-inactive {
 	opacity: 0.45;
+}
+
+.vibebox-led.vibebox-led-seamless {
+	opacity: 1;
+	padding: 0 6px;
+	border: 1px solid rgba(128, 128, 128, 0.35);
+	background: rgba(128, 128, 128, 0.08);
+	border-radius: 3px;
+}
+
+.vibebox-led.vibebox-led-seamless:hover {
+	background: rgba(53, 132, 228, 0.16);
+	border-color: rgba(53, 132, 228, 0.55);
+}
+
+.vibebox-led.vibebox-led-seamless.vibebox-led-seamless-on {
+	background: rgba(53, 132, 228, 0.24);
+	border-color: #3584e4;
+	color: #1b6acb;
+}
+
+.vibebox-menubar-actions {
+	margin-left: auto;
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	padding: 0 6px;
+	flex-shrink: 0;
+}
+
+.vibebox-menubar-quickbtn {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	height: 19px;
+	padding: 0 7px;
+	border: 1px solid rgba(128, 128, 128, 0.38);
+	border-radius: 3px;
+	background: rgba(128, 128, 128, 0.1);
+	color: inherit;
+	font: inherit;
+	font-size: 11px;
+	font-weight: 600;
+	line-height: 1;
+	cursor: var(--vo-cursor-default, default);
+	appearance: none;
+	white-space: nowrap;
+}
+
+.vibebox-menubar-quickbtn:hover {
+	background: rgba(53, 132, 228, 0.18);
+	border-color: rgba(53, 132, 228, 0.65);
+}
+
+.vibebox-menubar-quickbtn.is-active {
+	background: rgba(53, 132, 228, 0.24);
+	border-color: #3584e4;
+	color: #1b6acb;
+}
+
+.vibebox-menubar-seamless img {
+	display: block;
+	width: 14px;
+	height: 14px;
+	flex-shrink: 0;
 }
 
 .vibebox-led-icon {
@@ -1929,7 +2001,8 @@
 .vo-window.vibebox-window-seamless.vibebox-seamless-pass-through .vibebox-runtime,
 .vo-window.vibebox-window-seamless.vibebox-seamless-pass-through .vibebox-runtime-central,
 .vo-window.vibebox-window-seamless.vibebox-seamless-pass-through .vibebox-viewport,
-.vo-window.vibebox-window-seamless.vibebox-seamless-pass-through .vibebox-screen {
+.vo-window.vibebox-window-seamless.vibebox-seamless-pass-through .vibebox-screen,
+.vo-window.vibebox-window-seamless.vibebox-seamless-pass-through .vibebox-runner-frame {
 	pointer-events: none !important;
 }
 

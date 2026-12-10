@@ -13,6 +13,7 @@ import { GtkLabel } from '../../vgtk/widgets/label';
 import { GtkSeparator } from '../../vgtk/widgets/separator';
 import type { ViewContext } from '../../vgtk/shell';
 import { googleDrive, subscribeGoogleDrive, type GoogleDriveStatus } from '../../dom/googleDriveSync';
+import type { GVfsMount } from '../../gvfs/types';
 import { GOOGLE_DRIVE_ICON_DATA_URI } from './thunar-shortcuts-model';
 import { filenameExtension } from './thunar-util';
 import { labelSetA11yRelation } from './thunar-gtk-extensions.view';
@@ -487,5 +488,179 @@ export function showGoogleDriveDialog(
 	dialog.connect('response',close);
 	try{release=context.mountTransient(dialog);dialog.present()}
 	catch(error){close();throw error}
+	return close;
+}
+
+export function showVmMountPropertiesDialog(
+	context:ViewContext,
+	mount:GVfsMount,
+	callbacks:{
+		onOpen:(uri:string)=>void;
+		onMount:()=>Promise<boolean>;
+		onUnmount:()=>Promise<boolean>;
+		finished:()=>void;
+	}
+):()=>void{
+	if(!context.mountTransient){callbacks.finished();return()=>{}}
+	const meta=mount.metadata??{};
+	const targetPath=mount.friendlyPath??mount.mountPath;
+	const osLabel=typeof meta.osLabel==='string'&&meta.osLabel?meta.osLabel:'Virtual Machine';
+	const engineLabel=typeof meta.engine==='string'&&meta.engine?meta.engine:'vibeDOS';
+	const bridgeLabel=typeof meta.bridgeMode==='string'&&meta.bridgeMode?meta.bridgeMode:'Live VM Kernel Bridge';
+
+	const dialog=new GtkDialog({
+		title:`${mount.label} - Properties`,
+		modal:true,
+		resizable:true,
+		'default-width':430,
+	});
+	dialog.addButton('Close',-6);
+	dialog.setDefaultResponse(-6);
+	Object.assign(dialog.getActionArea().element.style,{padding:'6px 12px 10px 12px',boxSizing:'border-box'});
+
+	const body=new GtkBox({orientation:'vertical',spacing:12,'margin-start':16,'margin-end':16,'margin-top':14,'margin-bottom':8});
+	Object.assign(body.element.style,{minWidth:'0',maxWidth:'100%',boxSizing:'border-box',overflow:'hidden'});
+
+	const header=new GtkBox({orientation:'horizontal',spacing:12});
+	Object.assign(header.element.style,{minWidth:'0',maxWidth:'100%',alignItems:'center'});
+	const iconSrc=mount.mounted?(mount.iconUrl||''):(mount.dimmedIconUrl||mount.iconUrl||'');
+	const logo=new GtkImage({src:iconSrc,'pixel-size':32,valign:'start'});
+	logo.setSizeRequest(32,32);
+	logo.element.style.imageRendering='pixelated';
+	const imgEl=logo.element.querySelector('img');
+	if(imgEl)imgEl.style.imageRendering='pixelated';
+	const headerText=new GtkBox({orientation:'vertical',spacing:2,hexpand:true});
+	Object.assign(headerText.element.style,{minWidth:'0',flex:'1 1 0'});
+	const titleLabel=new GtkLabel({label:mount.label,xalign:0});
+	titleLabel.element.style.fontWeight='700';
+	titleLabel.element.style.fontSize='1.08em';
+	const subtitleLabel=new GtkLabel({label:`${osLabel} (${engineLabel})`,xalign:0,wrap:true});
+	Object.assign(subtitleLabel.element.style,{opacity:'0.82',overflowWrap:'anywhere'});
+	headerText.packStart(titleLabel);
+	headerText.packStart(subtitleLabel);
+	header.packStart(logo);
+	header.packStart(headerText,true,true);
+	body.packStart(header);
+
+	const grid=new GtkGrid({'row-spacing':6,'column-spacing':12});
+	const addRow=(row:number,labelText:string,valueText:string):GtkLabel=>{
+		const k=new GtkLabel({label:labelText,xalign:1});
+		k.element.style.fontWeight='600';
+		k.element.style.opacity='0.82';
+		const v=new GtkLabel({label:valueText,xalign:0,wrap:true});
+		v.element.style.overflowWrap='anywhere';
+		grid.attach(k,0,row,1,1);
+		grid.attach(v,1,row,1,1);
+		return v;
+	};
+	const statusValue=addRow(0,'Status:',mount.mounted?'Mounted (running VM)':'Unmounted (VM still running)');
+	addRow(1,'Kernel Bridge:',bridgeLabel);
+	addRow(2,'Mount Path:',targetPath);
+	addRow(3,'GVfs URI:',mount.uri);
+	const fsValue=addRow(4,'Filesystem:',typeof meta.fsType==='string'&&meta.fsType?meta.fsType.toUpperCase():'Detecting...');
+	const spaceValue=addRow(5,'Disk Space:',mount.mounted?'Checking...':'Mount to inspect disk space');
+	body.packStart(grid);
+
+	const barTrack=document.createElement('div');
+	Object.assign(barTrack.style,{
+		width:'100%',
+		height:'10px',
+		borderRadius:'3px',
+		background:'var(--vgtk-color-borders, rgba(128,128,128,0.24))',
+		overflow:'hidden',
+		display:'none',
+	});
+	const barFill=document.createElement('div');
+	Object.assign(barFill.style,{
+		height:'100%',
+		width:'0%',
+		background:'#3584e4',
+		transition:'width 120ms ease',
+	});
+	barTrack.append(barFill);
+	body.element.append(barTrack);
+
+	const actionsBox=new GtkBox({orientation:'horizontal',spacing:8,'margin-top':4});
+	const openBtn=new GtkButton({label:'Open in Thunar',sensitive:mount.mounted});
+	const toggleBtn=new GtkButton({label:mount.mounted?'Unmount':'Mount'});
+	actionsBox.packStart(openBtn);
+	actionsBox.packStart(toggleBtn);
+	body.packStart(actionsBox);
+
+	dialog.getContentArea().packStart(body,true,true);
+	dialog.showAll();
+
+	let closed=false;
+	let release=()=>{};
+
+	const refreshSpace=()=>{
+		if(!mount.mounted||typeof mount.backend.statfs!=='function'){
+			barTrack.style.display='none';
+			spaceValue.setProperty('label',mount.mounted?'Unknown':'Mount to inspect disk space');
+			return;
+		}
+		void mount.backend.statfs().then((sf)=>{
+			if(closed)return;
+			if(sf.type)fsValue.setProperty('label',sf.type.toUpperCase());
+			if(typeof sf.totalBytes==='number'&&sf.totalBytes>0){
+				const used=typeof sf.usedBytes==='number'?sf.usedBytes:Math.max(0,sf.totalBytes-(sf.freeBytes??0));
+				const free=typeof sf.freeBytes==='number'?sf.freeBytes:Math.max(0,sf.totalBytes-used);
+				const pct=Math.min(100,Math.max(0,Math.round((used/sf.totalBytes)*100)));
+				spaceValue.setProperty('label',`${fmtBytes(free)} free of ${fmtBytes(sf.totalBytes)} (${pct}% used)`);
+				barTrack.style.display='block';
+				barFill.style.width=`${pct}%`;
+			}else{
+				spaceValue.setProperty('label','Live VM volume');
+				barTrack.style.display='none';
+			}
+		}).catch(()=>{
+			if(closed)return;
+			spaceValue.setProperty('label','Live VM volume (booting or unformatted)');
+			barTrack.style.display='none';
+		});
+	};
+
+	const syncUi=()=>{
+		const mountedNow=mount.mounted;
+		statusValue.setProperty('label',mountedNow?'Mounted (running VM)':'Unmounted (VM still running)');
+		openBtn.setSensitive(mountedNow);
+		toggleBtn.setProperty('label',mountedNow?'Unmount':'Mount');
+		const nextIcon=mountedNow?(mount.iconUrl||''):(mount.dimmedIconUrl||mount.iconUrl||'');
+		if(nextIcon)logo.setProperty('src',nextIcon);
+		refreshSpace();
+	};
+
+	openBtn.connect('clicked',()=>{
+		if(!mount.mounted)return;
+		callbacks.onOpen('file://'+encodeURI(targetPath));
+		close();
+	});
+
+	toggleBtn.connect('clicked',()=>{
+		toggleBtn.setSensitive(false);
+		const task=mount.mounted?callbacks.onUnmount():callbacks.onMount();
+		void task.finally(()=>{
+			if(closed)return;
+			toggleBtn.setSensitive(true);
+			syncUi();
+		});
+	});
+
+	const close=()=>{
+		if(closed)return;
+		closed=true;
+		release();
+		dialog.destroy();
+		callbacks.finished();
+	};
+	dialog.connect('response',close);
+	try{
+		release=context.mountTransient(dialog);
+		dialog.present();
+		refreshSpace();
+	}catch(error){
+		close();
+		throw error;
+	}
 	return close;
 }

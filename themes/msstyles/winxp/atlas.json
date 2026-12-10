@@ -1,0 +1,726 @@
+{
+  "edition": "winxp",
+  "source": "edge:/srv/static/pages.eli.gift/vibedos/images/reactos.img (ReactOS/Resources/Themes/Lunar/lunar.msstyles; xp.img has no luna.msstyles)",
+  "colors": {
+    "background": "#48636c",
+    "activeCaption": "#4c6168",
+    "inactiveCaption": "#808080",
+    "menu": "#ffffff",
+    "window": "#ffffff",
+    "menuText": "#4b4b4b",
+    "captionText": "#ffffff",
+    "highlight": "#719ab3",
+    "highlightText": "#ffffff",
+    "btnFace": "#f1eee2",
+    "btnShadow": "#a2a2a2",
+    "grayText": "#aca899",
+    "inactiveCaptionText": "#b4b4b4",
+    "btnHighlight": "#ffffff",
+    "dkShadow3d": "#a2a2a2",
+    "light3d": "#f1efe2",
+    "hotTracking": "#000080",
+    "gradientActiveCaption": "#85aec7",
+    "gradientInactiveCaption": "#c0c0c0",
+    "menuHilight": "#719ab3",
+    "menuBar": "#f1eee2",
+    "pushButtonText": "#4b4b4b",
+    "tabItemText": "#5a5a5a"
+  },
+  "sprites": {
+    "button-normal": {
+      "file": "button-normal.png",
+      "width": 22,
+      "height": 23,
+      "sizingMargins": [
+        8,
+        8,
+        9,
+        9
+      ],
+      "contentMargins": [
+        3,
+        3,
+        3,
+        3
+      ],
+      "resourceId": "REACTOS_BUTTON_BMP"
+    },
+    "button-hover": {
+      "file": "button-hover.png",
+      "width": 22,
+      "height": 23,
+      "sizingMargins": [
+        8,
+        8,
+        9,
+        9
+      ],
+      "contentMargins": [
+        3,
+        3,
+        3,
+        3
+      ],
+      "resourceId": "REACTOS_BUTTON_BMP"
+    },
+    "button-pressed": {
+      "file": "button-pressed.png",
+      "width": 22,
+      "height": 23,
+      "sizingMargins": [
+        8,
+        8,
+        9,
+        9
+      ],
+      "contentMargins": [
+        3,
+        3,
+        3,
+        3
+      ],
+      "resourceId": "REACTOS_BUTTON_BMP"
+    },
+    "button-disabled": {
+      "file": "button-disabled.png",
+      "width": 22,
+      "height": 23,
+      "sizingMargins": [
+        8,
+        8,
+        9,
+        9
+      ],
+      "contentMargins": [
+        3,
+        3,
+        3,
+        3
+      ],
+      "resourceId": "REACTOS_BUTTON_BMP"
+    },
+    "button-default": {
+      "file": "button-default.png",
+      "width": 22,
+      "height": 23,
+      "sizingMargins": [
+        8,
+        8,
+        9,
+        9
+      ],
+      "contentMargins": [
+        3,
+        3,
+        3,
+        3
+      ],
+      "resourceId": "REACTOS_BUTTON_BMP"
+    },
+    "checkbox-unchecked-normal": {
+      "file": "checkbox-unchecked-normal.png",
+      "width": 13,
+      "height": 13,
+      "sizingMargins": null,
+      "contentMargins": null,
+      "resourceId": "REACTOS_CHECKBOX13_BMP"
+    },
+    "checkbox-unchecked-hover": {
+      "file": "checkbox-unchecked-hover.png",
+      "width": 13,
+      "height": 13,
+      "sizingMargins": null,
+      "contentMargins": null,
+      "resourceId": "REACTOS_CHECKBOX13_BMP"
+    },
+    "checkbox-unchecked-pressed": {
+      "file": "checkbox-unchecked-pressed.png",
+      "width": 13,
+      "height": 13,
+      "sizingMargins": null,
+      "contentMargins": null,
+      "resourceId": "REACTOS_CHECKBOX13_BMP"
+    },
+    "checkbox-unchecked-disabled": {
+      "file": "checkbox-unchecked-disabled.png",
+      "width": 13,
+      "height": 13,
+      "sizingMargins": null,
+      "contentMargins": null,
+      "resourceId": "REACTOS_CHECKBOX13_BMP"
+    },
+    "checkbox-checked-normal": {
+      "file": "checkbox-checked-normal.png",
+      "width": 13,
+      "height": 13,
+      "sizingMargins": null,
+      "contentMargins": null,
+      "resourceId": "REACTOS_CHECKBOX13_BMP"
+    },
+    "checkbox-checked-hover": {
+      "file": "checkbox-checked-hover.png",
+      "width": 13,
+      "height": 13,
+      "sizingMargins": null,
+      "contentMargins": null,
+      "resourceId": "REACTOS_CHECKBOX13_BMP"
+    },
+    "checkbox-checked-pressed": {
+      "file": "checkbox-checked-pressed.png",
+      "width": 13,
+      "height": 13,
+      "sizingMargins": null,
+      "contentMargins": null,
+      "resourceId": "REACTOS_CHECKBOX13_BMP"
+    },
+    "checkbox-checked-disabled": {
+      "file": "checkbox-checked-disabled.png",
+      "width": 13,
+      "height": 13,
+      "sizingMargins": null,
+      "contentMargins": null,
+      "resourceId": "REACTOS_CHECKBOX13_BMP"
+    },
+    "radio-unchecked-normal": {
+      "file": "radio-unchecked-normal.png",
+      "width": 13,
+      "height": 13,
+      "sizingMargins": null,
+      "contentMargins": null,
+      "resourceId": "REACTOS_RADIOBUTTON13_BMP"
+    },
+    "radio-unchecked-hover": {
+      "file": "radio-unchecked-hover.png",
+      "width": 13,
+      "height": 13,
+      "sizingMargins": null,
+      "contentMargins": null,
+      "resourceId": "REACTOS_RADIOBUTTON13_BMP"
+    },
+    "radio-unchecked-pressed": {
+      "file": "radio-unchecked-pressed.png",
+      "width": 13,
+      "height": 13,
+      "sizingMargins": null,
+      "contentMargins": null,
+      "resourceId": "REACTOS_RADIOBUTTON13_BMP"
+    },
+    "radio-unchecked-disabled": {
+      "file": "radio-unchecked-disabled.png",
+      "width": 13,
+      "height": 13,
+      "sizingMargins": null,
+      "contentMargins": null,
+      "resourceId": "REACTOS_RADIOBUTTON13_BMP"
+    },
+    "radio-checked-normal": {
+      "file": "radio-checked-normal.png",
+      "width": 13,
+      "height": 13,
+      "sizingMargins": null,
+      "contentMargins": null,
+      "resourceId": "REACTOS_RADIOBUTTON13_BMP"
+    },
+    "radio-checked-hover": {
+      "file": "radio-checked-hover.png",
+      "width": 13,
+      "height": 13,
+      "sizingMargins": null,
+      "contentMargins": null,
+      "resourceId": "REACTOS_RADIOBUTTON13_BMP"
+    },
+    "radio-checked-pressed": {
+      "file": "radio-checked-pressed.png",
+      "width": 13,
+      "height": 13,
+      "sizingMargins": null,
+      "contentMargins": null,
+      "resourceId": "REACTOS_RADIOBUTTON13_BMP"
+    },
+    "radio-checked-disabled": {
+      "file": "radio-checked-disabled.png",
+      "width": 13,
+      "height": 13,
+      "sizingMargins": null,
+      "contentMargins": null,
+      "resourceId": "REACTOS_RADIOBUTTON13_BMP"
+    },
+    "tab-normal": {
+      "file": "tab-normal.png",
+      "width": 18,
+      "height": 18,
+      "sizingMargins": [
+        6,
+        6,
+        6,
+        6
+      ],
+      "contentMargins": [
+        3,
+        3,
+        0,
+        0
+      ],
+      "resourceId": "REACTOS_TABITEM_BMP"
+    },
+    "tab-hover": {
+      "file": "tab-hover.png",
+      "width": 18,
+      "height": 18,
+      "sizingMargins": [
+        6,
+        6,
+        6,
+        6
+      ],
+      "contentMargins": [
+        3,
+        3,
+        0,
+        0
+      ],
+      "resourceId": "REACTOS_TABITEM_BMP"
+    },
+    "tab-selected": {
+      "file": "tab-selected.png",
+      "width": 18,
+      "height": 18,
+      "sizingMargins": [
+        6,
+        6,
+        6,
+        6
+      ],
+      "contentMargins": [
+        3,
+        3,
+        0,
+        0
+      ],
+      "resourceId": "REACTOS_TABITEM_BMP"
+    },
+    "tab-disabled": {
+      "file": "tab-disabled.png",
+      "width": 18,
+      "height": 18,
+      "sizingMargins": [
+        6,
+        6,
+        6,
+        6
+      ],
+      "contentMargins": [
+        3,
+        3,
+        0,
+        0
+      ],
+      "resourceId": "REACTOS_TABITEM_BMP"
+    },
+    "tab-pane": {
+      "file": "tab-pane.png",
+      "width": 48,
+      "height": 48,
+      "sizingMargins": [
+        2,
+        4,
+        2,
+        4
+      ],
+      "contentMargins": null,
+      "resourceId": "REACTOS_TABPANEEDGE_BMP"
+    },
+    "scrollbar-arrow-up-normal": {
+      "file": "scrollbar-arrow-up-normal.png",
+      "width": 15,
+      "height": 16,
+      "sizingMargins": [
+        5,
+        5,
+        5,
+        5
+      ],
+      "contentMargins": [
+        0,
+        0,
+        3,
+        3
+      ],
+      "resourceId": "REACTOS_SCROLLARROWS_BMP+NORMAL_SCROLLARROWGLYPHS_BMP"
+    },
+    "scrollbar-arrow-up-hover": {
+      "file": "scrollbar-arrow-up-hover.png",
+      "width": 15,
+      "height": 16,
+      "sizingMargins": [
+        5,
+        5,
+        5,
+        5
+      ],
+      "contentMargins": [
+        0,
+        0,
+        3,
+        3
+      ],
+      "resourceId": "REACTOS_SCROLLARROWS_BMP+NORMAL_SCROLLARROWGLYPHS_BMP"
+    },
+    "scrollbar-arrow-up-pressed": {
+      "file": "scrollbar-arrow-up-pressed.png",
+      "width": 15,
+      "height": 16,
+      "sizingMargins": [
+        5,
+        5,
+        5,
+        5
+      ],
+      "contentMargins": [
+        0,
+        0,
+        3,
+        3
+      ],
+      "resourceId": "REACTOS_SCROLLARROWS_BMP+NORMAL_SCROLLARROWGLYPHS_BMP"
+    },
+    "scrollbar-arrow-down-normal": {
+      "file": "scrollbar-arrow-down-normal.png",
+      "width": 15,
+      "height": 16,
+      "sizingMargins": [
+        5,
+        5,
+        5,
+        5
+      ],
+      "contentMargins": [
+        0,
+        0,
+        3,
+        3
+      ],
+      "resourceId": "REACTOS_SCROLLARROWS_BMP+NORMAL_SCROLLARROWGLYPHS_BMP"
+    },
+    "scrollbar-arrow-down-hover": {
+      "file": "scrollbar-arrow-down-hover.png",
+      "width": 15,
+      "height": 16,
+      "sizingMargins": [
+        5,
+        5,
+        5,
+        5
+      ],
+      "contentMargins": [
+        0,
+        0,
+        3,
+        3
+      ],
+      "resourceId": "REACTOS_SCROLLARROWS_BMP+NORMAL_SCROLLARROWGLYPHS_BMP"
+    },
+    "scrollbar-arrow-down-pressed": {
+      "file": "scrollbar-arrow-down-pressed.png",
+      "width": 15,
+      "height": 16,
+      "sizingMargins": [
+        5,
+        5,
+        5,
+        5
+      ],
+      "contentMargins": [
+        0,
+        0,
+        3,
+        3
+      ],
+      "resourceId": "REACTOS_SCROLLARROWS_BMP+NORMAL_SCROLLARROWGLYPHS_BMP"
+    },
+    "scrollbar-arrow-left-normal": {
+      "file": "scrollbar-arrow-left-normal.png",
+      "width": 15,
+      "height": 16,
+      "sizingMargins": [
+        5,
+        5,
+        5,
+        5
+      ],
+      "contentMargins": [
+        0,
+        0,
+        3,
+        3
+      ],
+      "resourceId": "REACTOS_SCROLLARROWS_BMP+NORMAL_SCROLLARROWGLYPHS_BMP"
+    },
+    "scrollbar-arrow-left-hover": {
+      "file": "scrollbar-arrow-left-hover.png",
+      "width": 15,
+      "height": 16,
+      "sizingMargins": [
+        5,
+        5,
+        5,
+        5
+      ],
+      "contentMargins": [
+        0,
+        0,
+        3,
+        3
+      ],
+      "resourceId": "REACTOS_SCROLLARROWS_BMP+NORMAL_SCROLLARROWGLYPHS_BMP"
+    },
+    "scrollbar-arrow-left-pressed": {
+      "file": "scrollbar-arrow-left-pressed.png",
+      "width": 15,
+      "height": 16,
+      "sizingMargins": [
+        5,
+        5,
+        5,
+        5
+      ],
+      "contentMargins": [
+        0,
+        0,
+        3,
+        3
+      ],
+      "resourceId": "REACTOS_SCROLLARROWS_BMP+NORMAL_SCROLLARROWGLYPHS_BMP"
+    },
+    "scrollbar-arrow-right-normal": {
+      "file": "scrollbar-arrow-right-normal.png",
+      "width": 15,
+      "height": 16,
+      "sizingMargins": [
+        5,
+        5,
+        5,
+        5
+      ],
+      "contentMargins": [
+        0,
+        0,
+        3,
+        3
+      ],
+      "resourceId": "REACTOS_SCROLLARROWS_BMP+NORMAL_SCROLLARROWGLYPHS_BMP"
+    },
+    "scrollbar-arrow-right-hover": {
+      "file": "scrollbar-arrow-right-hover.png",
+      "width": 15,
+      "height": 16,
+      "sizingMargins": [
+        5,
+        5,
+        5,
+        5
+      ],
+      "contentMargins": [
+        0,
+        0,
+        3,
+        3
+      ],
+      "resourceId": "REACTOS_SCROLLARROWS_BMP+NORMAL_SCROLLARROWGLYPHS_BMP"
+    },
+    "scrollbar-arrow-right-pressed": {
+      "file": "scrollbar-arrow-right-pressed.png",
+      "width": 15,
+      "height": 16,
+      "sizingMargins": [
+        5,
+        5,
+        5,
+        5
+      ],
+      "contentMargins": [
+        0,
+        0,
+        3,
+        3
+      ],
+      "resourceId": "REACTOS_SCROLLARROWS_BMP+NORMAL_SCROLLARROWGLYPHS_BMP"
+    },
+    "scrollbar-thumb-vert-normal": {
+      "file": "scrollbar-thumb-vert-normal.png",
+      "width": 15,
+      "height": 22,
+      "sizingMargins": [
+        5,
+        5,
+        5,
+        5
+      ],
+      "contentMargins": [
+        0,
+        0,
+        4,
+        4
+      ],
+      "resourceId": "REACTOS_SCROLLTHUMBVERTICAL_BMP"
+    },
+    "scrollbar-thumb-vert-hover": {
+      "file": "scrollbar-thumb-vert-hover.png",
+      "width": 15,
+      "height": 22,
+      "sizingMargins": [
+        5,
+        5,
+        5,
+        5
+      ],
+      "contentMargins": [
+        0,
+        0,
+        4,
+        4
+      ],
+      "resourceId": "REACTOS_SCROLLTHUMBVERTICAL_BMP"
+    },
+    "scrollbar-thumb-vert-pressed": {
+      "file": "scrollbar-thumb-vert-pressed.png",
+      "width": 15,
+      "height": 22,
+      "sizingMargins": [
+        5,
+        5,
+        5,
+        5
+      ],
+      "contentMargins": [
+        0,
+        0,
+        4,
+        4
+      ],
+      "resourceId": "REACTOS_SCROLLTHUMBVERTICAL_BMP"
+    },
+    "scrollbar-thumb-horz-normal": {
+      "file": "scrollbar-thumb-horz-normal.png",
+      "width": 22,
+      "height": 16,
+      "sizingMargins": [
+        5,
+        5,
+        5,
+        5
+      ],
+      "contentMargins": [
+        4,
+        4,
+        0,
+        0
+      ],
+      "resourceId": "REACTOS_SCROLLTHUMBHORIZONTAL_BMP"
+    },
+    "scrollbar-thumb-horz-hover": {
+      "file": "scrollbar-thumb-horz-hover.png",
+      "width": 22,
+      "height": 16,
+      "sizingMargins": [
+        5,
+        5,
+        5,
+        5
+      ],
+      "contentMargins": [
+        4,
+        4,
+        0,
+        0
+      ],
+      "resourceId": "REACTOS_SCROLLTHUMBHORIZONTAL_BMP"
+    },
+    "scrollbar-thumb-horz-pressed": {
+      "file": "scrollbar-thumb-horz-pressed.png",
+      "width": 22,
+      "height": 16,
+      "sizingMargins": [
+        5,
+        5,
+        5,
+        5
+      ],
+      "contentMargins": [
+        4,
+        4,
+        0,
+        0
+      ],
+      "resourceId": "REACTOS_SCROLLTHUMBHORIZONTAL_BMP"
+    },
+    "scrollbar-track-vert": {
+      "file": "scrollbar-track-vert.png",
+      "width": 15,
+      "height": 17,
+      "sizingMargins": [
+        1,
+        1,
+        0,
+        0
+      ],
+      "contentMargins": null,
+      "resourceId": "REACTOS_SCROLLSHAFTVERTICAL_BMP"
+    },
+    "scrollbar-track-horz": {
+      "file": "scrollbar-track-horz.png",
+      "width": 17,
+      "height": 16,
+      "sizingMargins": [
+        0,
+        0,
+        1,
+        1
+      ],
+      "contentMargins": null,
+      "resourceId": "REACTOS_SCROLLSHAFTHORIZONTAL_BMP"
+    },
+    "scrollbar-gripper-vert": {
+      "file": "scrollbar-gripper-vert.png",
+      "width": 6,
+      "height": 10,
+      "sizingMargins": null,
+      "contentMargins": null,
+      "resourceId": "REACTOS_SCROLLTHUMBGRIPPERVERTICAL_BMP"
+    },
+    "scrollbar-gripper-horz": {
+      "file": "scrollbar-gripper-horz.png",
+      "width": 9,
+      "height": 7,
+      "sizingMargins": null,
+      "contentMargins": null,
+      "resourceId": "REACTOS_SCROLLTHUMBGRIPPERHORIZONTAL_BMP"
+    },
+    "menu-popup-item-hover": {
+      "file": "menu-popup-item-hover.png",
+      "width": 4,
+      "height": 4,
+      "sizingMargins": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "contentMargins": null,
+      "resourceId": "SYSMETRICS_MENUHILIGHT"
+    },
+    "menu-bar-bg": {
+      "file": "menu-bar-bg.png",
+      "width": 4,
+      "height": 4,
+      "sizingMargins": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "contentMargins": null,
+      "resourceId": "SYSMETRICS_MENUBAR"
+    }
+  }
+}

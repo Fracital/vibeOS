@@ -362,6 +362,7 @@ export class X86HleKernel {
 	// calls) so re-entrant callbacks like onWindowTreeUpdate -> resizePrimaryWindow
 	// or async DOM events never interleave on the shared X86Cpu instance.
 	private cpuQueue: Promise<void> = Promise.resolve();
+	private activeStepLoopWake: (() => void) | null = null;
 
 	private enqueueCpuTask<T>(task: () => Promise<T>): Promise<T> {
 		const run = this.cpuQueue.then(task, task);
@@ -396,7 +397,12 @@ export class X86HleKernel {
 			cooperativeRunner: (thread) => this.runGuestThreadCooperative(thread),
 		});
 		this.cpu = new X86Cpu(this.mem);
-		this.jit = (options.enableJit ?? true) ? new WasmJitCache(options.jitThreshold ?? 2) : null;
+		const jitEnabled = options.enableJit ?? true;
+		this.cpu.jitEnabled = jitEnabled;
+		if (options.jitThreshold !== undefined) {
+			this.cpu.jit.hotThreshold = options.jitThreshold;
+		}
+		this.jit = jitEnabled ? new WasmJitCache(options.jitThreshold ?? 2) : null;
 		this.maxSteps = options.maxSteps ?? 10_000_000;
 		this.callbacks = options.callbacks ?? {};
 		this.customDllResolver = options.resolveDllBytes;
@@ -813,6 +819,7 @@ export class X86HleKernel {
 		this.mem.writeU32(loaded.stackTop, processReturnThunk.thunkAddr);
 		this.cpu.halted = false;
 		if (this.jit) this.jit.invalidateAll();
+		this.cpu.jit.clear();
 
 		this.setupStaticTlsForLoadedModules();
 		this.recordLoadedModules(this.mountedCwdWin);
@@ -849,6 +856,13 @@ export class X86HleKernel {
 			}
 			if (this.jit) {
 				const burst = this.jit.tryExecuteBurst(this.cpu, maxSteps - steps, undefined, onSyncHle);
+				if (burst > 0) {
+					steps += burst;
+					continue;
+				}
+			}
+			if (this.cpu.jitEnabled) {
+				const burst = this.cpu.stepBurst(maxSteps - steps, onSyncHle);
 				if (burst > 0) {
 					steps += burst;
 					continue;
@@ -941,6 +955,17 @@ export class X86HleKernel {
 						continue;
 					}
 				}
+				if (this.cpu.jitEnabled) {
+					const remaining = Math.min(maxInstructions - steps, maxInstructions - (this.cpu.instructionCount - startInsns));
+					const burst = this.cpu.stepBurst(Math.min(remaining, 100_000), onSyncHle);
+					if (burst > 0) {
+						steps += burst;
+						if (performance.now() >= deadline) {
+							break;
+						}
+						continue;
+					}
+				}
 				steps++;
 				const res = this.cpu.step();
 				if (res.kind === 'hle') {
@@ -987,9 +1012,25 @@ export class X86HleKernel {
 		const maxWallMs = options.maxWallMs ?? 12;
 		const intervalMs = options.frameIntervalMs ?? 16;
 		let running = true;
+		let tickInFlight = false;
+		let wakeQueued = false;
 		let totalSteps = 0;
 		let rafId: number | null = null;
 		let timeoutId: ReturnType<typeof setTimeout> | null = null;
+
+		const cancelPending = () => {
+			const g = globalThis as unknown as {
+				cancelAnimationFrame?: (id: number) => void;
+			};
+			if (rafId !== null && typeof g.cancelAnimationFrame === 'function') {
+				g.cancelAnimationFrame(rafId);
+				rafId = null;
+			}
+			if (timeoutId !== null) {
+				clearTimeout(timeoutId);
+				timeoutId = null;
+			}
+		};
 
 		const scheduleNext = () => {
 			if (!running) return;
@@ -1009,44 +1050,73 @@ export class X86HleKernel {
 			}
 		};
 
-		const tick = async () => {
+		const wakeNow = () => {
 			if (!running) return;
+			if (tickInFlight) {
+				wakeQueued = true;
+				return;
+			}
+			cancelPending();
+			queueMicrotask(() => {
+				if (running && !tickInFlight) {
+					void tick();
+				}
+			});
+		};
+
+		const tick = async () => {
+			if (!running || tickInFlight) return;
+			tickInFlight = true;
+			wakeQueued = false;
 			try {
 				const frame = await this.runFrame(maxPerFrame, maxWallMs);
 				totalSteps += frame.steps;
+				if (!running) return;
 				if (options.onFrame) options.onFrame(frame);
 				if (frame.exited || frame.halted) {
 					running = false;
+					if (this.activeStepLoopWake === wakeNow) {
+						this.activeStepLoopWake = null;
+					}
 					if (options.onExit && this.loadedImage) {
 						options.onExit(this.buildRunResult(totalSteps));
 					}
 					return;
 				}
-				scheduleNext();
+				if (wakeQueued) {
+					wakeQueued = false;
+					queueMicrotask(() => {
+						if (running && !tickInFlight) {
+							void tick();
+						}
+					});
+				} else {
+					scheduleNext();
+				}
 			} catch (err) {
 				running = false;
+				if (this.activeStepLoopWake === wakeNow) {
+					this.activeStepLoopWake = null;
+				}
 				if (options.onError) {
 					options.onError(err);
 				}
+			} finally {
+				tickInFlight = false;
 			}
 		};
 
+		this.activeStepLoopWake = wakeNow;
 		scheduleNext();
 
 		return {
 			stop: () => {
 				running = false;
-				const g = globalThis as unknown as {
-					cancelAnimationFrame?: (id: number) => void;
-				};
-				if (rafId !== null && typeof g.cancelAnimationFrame === 'function') {
-					g.cancelAnimationFrame(rafId);
-					rafId = null;
+				wakeQueued = false;
+				if (this.activeStepLoopWake === wakeNow) {
+					this.activeStepLoopWake = null;
 				}
-				if (timeoutId !== null) {
-					clearTimeout(timeoutId);
-					timeoutId = null;
-				}
+				cancelPending();
 			},
 			isRunning: () => running,
 		};
@@ -1103,6 +1173,13 @@ export class X86HleKernel {
 						WNDPROC_RETURN_SENTINEL,
 						onSyncHle,
 					);
+					if (burst > 0) {
+						guard += burst;
+						continue;
+					}
+				}
+				if (this.cpu.jitEnabled) {
+					const burst = this.cpu.stepBurst(Math.min(maxGuard - guard, 100_000), onSyncHle);
 					if (burst > 0) {
 						guard += burst;
 						continue;
@@ -1175,6 +1252,13 @@ export class X86HleKernel {
 						WNDPROC_RETURN_SENTINEL,
 						onSyncHle,
 					);
+					if (burst > 0) {
+						guard += burst;
+						continue;
+					}
+				}
+				if (this.cpu.jitEnabled) {
+					const burst = this.cpu.stepBurst(Math.min(maxGuard - guard, 100_000), onSyncHle);
 					if (burst > 0) {
 						guard += burst;
 						continue;
@@ -1265,6 +1349,16 @@ export class X86HleKernel {
 						WNDPROC_RETURN_SENTINEL,
 						onSyncHle,
 					);
+					if (burst > 0) {
+						steps += burst;
+						if (performance.now() >= deadline) {
+							break;
+						}
+						continue;
+					}
+				}
+				if (this.cpu.jitEnabled) {
+					const burst = this.cpu.stepBurst(Math.min(maxInstructions - steps, 100_000), onSyncHle);
 					if (burst > 0) {
 						steps += burst;
 						if (performance.now() >= deadline) {
@@ -1376,6 +1470,7 @@ export class X86HleKernel {
 			ptX: 0,
 			ptY: 0,
 		});
+		this.activeStepLoopWake?.();
 	}
 
 	injectTimer(hwnd: number, timerId = 1, nowMs = Date.now()): void {
@@ -1400,6 +1495,7 @@ export class X86HleKernel {
 			ptX: 0,
 			ptY: 0,
 		});
+		this.activeStepLoopWake?.();
 	}
 
 	async injectTabSelect(tabHwnd: number, index: number): Promise<void> {
@@ -1495,6 +1591,7 @@ export type X86HleWorkerMessage =
 	| { type: 'window-tree'; tree: Win32WindowTreeSnapshot }
 	| { type: 'message-box'; event: Win32MessageBoxEvent }
 	| { type: 'open-help'; req: Win32HelpRequest }
+	| { type: 'shutdown'; flags: number }
 	| { type: 'audio'; sampleRate: number; channels: number; format: 'f32' | 'i16'; pcm: ArrayBuffer }
 	| { type: 'frame-done'; steps: number; instructions: number; exited: boolean; exitCode: number }
 	| { type: 'exit'; exitCode: number; instructions: number; jitStats: WasmJitStats }
@@ -1570,6 +1667,7 @@ export function attachX86HleWorkerPort(
 			return 1;
 		},
 		onOpenHelp: (req) => port.postMessage({ type: 'open-help', req }),
+		onShutdown: (flags) => port.postMessage({ type: 'shutdown', flags }),
 		onFramebufferUpdate: (hwnd, width, height, rgba) => {
 			const copy = new Uint8ClampedArray(rgba);
 			port.postMessage(

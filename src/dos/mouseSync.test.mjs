@@ -315,5 +315,6 @@ test('5. PS/2 takes priority over Serial (no 2x duplicate motion), moveMouseDelt
 	const relPs2 = drainPs2Packets(vm.memory);
 	assert.equal(relPs2.reduce((s, p) => s + p.dx, 0), 1000);
 	assert.equal(relPs2.reduce((s, p) => s + p.dy, 0), 500);
-	assert.ok(relPs2.every((p) => Math.abs(p.dx) <= MAX_UNACCEL_MOUSE_STEP && Math.abs(p.dy) <= MAX_UNACCEL_MOUSE_STEP));
+	assert.ok(relPs2.every((p) => Math.abs(p.dx) <= 127 && Math.abs(p.dy) <= 127));
+	assert.ok(relPs2.length <= 10);
 });

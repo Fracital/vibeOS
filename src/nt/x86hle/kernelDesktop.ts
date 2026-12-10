@@ -634,7 +634,7 @@ const WIN11_WALLPAPER_CSS = realWallpaperUrl('win11-img0.jpg');
 
 const MODERN_VERSION_INFOS: Readonly<Record<ModernKernelOsProfileId, Win32CompatVersionInfo>> = {
 	win7: {
-		profile: 'winxp',
+		profile: 'win7',
 		majorVersion: 6,
 		minorVersion: 1,
 		buildNumber: 7601,
@@ -647,7 +647,7 @@ const MODERN_VERSION_INFOS: Readonly<Record<ModernKernelOsProfileId, Win32Compat
 		totalPhysMb: 4096,
 	},
 	win81: {
-		profile: 'winxp',
+		profile: 'win81',
 		majorVersion: 6,
 		minorVersion: 3,
 		buildNumber: 9600,
@@ -660,7 +660,7 @@ const MODERN_VERSION_INFOS: Readonly<Record<ModernKernelOsProfileId, Win32Compat
 		totalPhysMb: 4096,
 	},
 	win10: {
-		profile: 'winxp',
+		profile: 'win10',
 		majorVersion: 10,
 		minorVersion: 0,
 		buildNumber: 19045,
@@ -673,7 +673,7 @@ const MODERN_VERSION_INFOS: Readonly<Record<ModernKernelOsProfileId, Win32Compat
 		totalPhysMb: 8192,
 	},
 	win11: {
-		profile: 'winxp',
+		profile: 'win11',
 		majorVersion: 10,
 		minorVersion: 0,
 		buildNumber: 22631,
@@ -1812,6 +1812,8 @@ function createIconImg(src: string, className: string, alt = ''): HTMLImageEleme
 	img.src = src;
 	img.alt = alt;
 	img.draggable = false;
+	img.decoding = 'async';
+	img.loading = 'eager';
 	return img;
 }
 
@@ -2904,21 +2906,39 @@ export class KernelDesktopSession {
 		this.applySeamlessVisualState();
 	}
 
+	private preDecodeMenuIcons(root: HTMLElement): void {
+		if (typeof root.querySelectorAll !== 'function') return;
+		for (const node of root.querySelectorAll('img')) {
+			const img = node as HTMLImageElement;
+			if (typeof img.decode === 'function') {
+				img.decode().catch(() => {});
+			}
+		}
+	}
+
 	private buildStartMenuElement(theme: KernelOsTheme): HTMLDivElement {
 		const menu = document.createElement('div');
 		menu.setAttribute('role', 'menu');
 
 		if (theme.startMenuLayout === 'aero7' && theme.aero7) {
-			return this.buildAero7StartMenu(menu, theme, theme.aero7);
+			const out = this.buildAero7StartMenu(menu, theme, theme.aero7);
+			this.preDecodeMenuIcons(out);
+			return out;
 		}
 		if (theme.startMenuLayout === 'metro81' && theme.metro81) {
-			return this.buildMetro81StartScreen(menu, theme.metro81);
+			const out = this.buildMetro81StartScreen(menu, theme.metro81);
+			this.preDecodeMenuIcons(out);
+			return out;
 		}
 		if (theme.startMenuLayout === 'fluent10' && theme.fluent10) {
-			return this.buildFluent10StartMenu(menu, theme, theme.fluent10);
+			const out = this.buildFluent10StartMenu(menu, theme, theme.fluent10);
+			this.preDecodeMenuIcons(out);
+			return out;
 		}
 		if (theme.startMenuLayout === 'mica11' && theme.mica11) {
-			return this.buildMica11StartMenu(menu, theme, theme.mica11);
+			const out = this.buildMica11StartMenu(menu, theme, theme.mica11);
+			this.preDecodeMenuIcons(out);
+			return out;
 		}
 
 		menu.className =
@@ -2966,6 +2986,7 @@ export class KernelDesktopSession {
 
 			footer.append(logOffBtn, shutBtn);
 			menu.append(header, body, footer);
+			this.preDecodeMenuIcons(menu);
 			return menu;
 		}
 
@@ -2982,6 +3003,7 @@ export class KernelDesktopSession {
 		this.appendMenuEntries(list, theme.startMenu);
 
 		menu.append(banner, list);
+		this.preDecodeMenuIcons(menu);
 		return menu;
 	}
 
@@ -4092,14 +4114,214 @@ html, body {
 		cfg: KernelMica11Config,
 	): HTMLDivElement {
 		menu.className = 'w32-kdesk-startmenu w32-kdesk-startmenu--mica11';
-		this.mountWin11WebViewPanel(
-			menu,
-			1101,
-			0x1101,
-			560,
-			490,
-			this.buildWin11StartWebViewHtml(theme, cfg),
-		);
+
+		const isMonoIcon = (url: string): boolean => url.includes('/fluent/');
+		const allApps = searchKernelStartApps(theme, '').map((a) => ({
+			label: a.label,
+			appId: a.appId ?? '',
+			action: a.action,
+			iconUrl: a.iconUrl ?? modernColorIcon('apps'),
+		}));
+		const pinned = cfg.pinnedApps.map((a) => ({
+			label: a.label,
+			appId: a.appId ?? '',
+			action: a.action,
+			iconUrl: a.iconUrl ?? modernColorIcon('apps'),
+		}));
+		const recommended = [
+			{
+				label: 'Windows Explorer (explorer.exe)',
+				subtitle: 'Official Shell Explorer',
+				appId: 'winxp-explorer',
+				iconUrl: modernColorIcon('folder'),
+			},
+			...cfg.recommended.slice(0, 3),
+		];
+
+		// Top pill search bar
+		const searchWrap = document.createElement('div');
+		searchWrap.className = 'w32-kdesk-win11-startsearch';
+		const searchIcon = createIconImg(modernFluentIcon('search'), 'w32-kdesk-win11-search-icon');
+		const searchInput = document.createElement('input');
+		searchInput.type = 'search';
+		searchInput.className = 'w32-kdesk-win11-startsearch-input';
+		searchInput.placeholder = cfg.searchPlaceholder;
+		searchInput.setAttribute('autocomplete', 'off');
+		searchWrap.append(searchIcon, searchInput);
+
+		// Scrollable body
+		const body = document.createElement('div');
+		body.className = 'w32-kdesk-win11-body';
+
+		const pinnedSection = document.createElement('div');
+		pinnedSection.className = 'w32-kdesk-win11-section';
+
+		const pinnedHead = document.createElement('div');
+		pinnedHead.className = 'w32-kdesk-win11-sec-head';
+		const pinnedTitle = document.createElement('span');
+		pinnedTitle.className = 'w32-kdesk-win11-section-title';
+		pinnedTitle.textContent = 'Pinned';
+		const allAppsBtn = document.createElement('button');
+		allAppsBtn.type = 'button';
+		allAppsBtn.className = 'w32-kdesk-win11-pillbtn';
+		allAppsBtn.textContent = 'All apps >';
+		pinnedHead.append(pinnedTitle, allAppsBtn);
+
+		const pinnedGrid = document.createElement('div');
+		pinnedGrid.className = 'w32-kdesk-win11-pinned';
+
+		let showingAll = false;
+		const renderApps = (
+			list: ReadonlyArray<{
+				label: string;
+				appId: string;
+				action?: KernelStartMenuAction;
+				iconUrl: string;
+			}>,
+		): void => {
+			pinnedGrid.innerHTML = '';
+			for (const app of list) {
+				const btn = document.createElement('button');
+				btn.type = 'button';
+				btn.className = 'w32-kdesk-win11-app';
+				const img = createIconImg(
+					app.iconUrl,
+					isMonoIcon(app.iconUrl)
+						? 'w32-kdesk-win11-app-icon is-mono'
+						: 'w32-kdesk-win11-app-icon',
+				);
+				const lbl = document.createElement('span');
+				lbl.className = 'w32-kdesk-win11-app-label';
+				lbl.textContent = app.label;
+				btn.append(img, lbl);
+				btn.addEventListener('click', (ev) => {
+					ev.stopPropagation();
+					this.closeStartMenu();
+					if (app.action) this.handleMenuAction(app.action);
+					else if (app.appId) this.launchApp(app.appId);
+				});
+				pinnedGrid.appendChild(btn);
+			}
+		};
+
+		renderApps(pinned);
+		pinnedSection.append(pinnedHead, pinnedGrid);
+
+		allAppsBtn.addEventListener('click', (ev) => {
+			ev.stopPropagation();
+			showingAll = !showingAll;
+			allAppsBtn.textContent = showingAll ? '< Back' : 'All apps >';
+			pinnedTitle.textContent = showingAll ? 'All apps' : 'Pinned';
+			renderApps(showingAll ? allApps.slice(0, 18) : pinned);
+		});
+
+		searchInput.addEventListener('input', () => {
+			const q = searchInput.value.trim().toLowerCase();
+			if (!q) {
+				pinnedTitle.textContent = showingAll ? 'All apps' : 'Pinned';
+				renderApps(showingAll ? allApps.slice(0, 18) : pinned);
+				return;
+			}
+			pinnedTitle.textContent = 'Search results';
+			const matches = allApps.filter(
+				(a) => a.label.toLowerCase().includes(q) || a.appId.toLowerCase().includes(q),
+			);
+			renderApps(matches.slice(0, 12));
+		});
+
+		searchInput.addEventListener('keydown', (ev) => {
+			if (ev.key === 'Enter') {
+				const first = pinnedGrid.querySelector<HTMLButtonElement>('button.w32-kdesk-win11-app');
+				first?.click();
+			} else if (ev.key === 'Escape') {
+				this.closeStartMenu();
+			}
+		});
+
+		// Recommended section
+		const recSection = document.createElement('div');
+		recSection.className = 'w32-kdesk-win11-section';
+		const recHead = document.createElement('div');
+		recHead.className = 'w32-kdesk-win11-sec-head';
+		const recTitle = document.createElement('span');
+		recTitle.className = 'w32-kdesk-win11-section-title';
+		recTitle.textContent = 'Recommended';
+		recHead.appendChild(recTitle);
+
+		const recGrid = document.createElement('div');
+		recGrid.className = 'w32-kdesk-win11-recommended';
+		for (const item of recommended) {
+			const btn = document.createElement('button');
+			btn.type = 'button';
+			btn.className = 'w32-kdesk-win11-rec-item';
+			const img = createIconImg(
+				item.iconUrl,
+				isMonoIcon(item.iconUrl)
+					? 'w32-kdesk-win11-rec-icon is-mono'
+					: 'w32-kdesk-win11-rec-icon',
+			);
+			const meta = document.createElement('span');
+			meta.className = 'w32-kdesk-win11-rec-meta';
+			const t = document.createElement('span');
+			t.className = 'w32-kdesk-win11-rec-title';
+			t.textContent = item.label;
+			const s = document.createElement('span');
+			s.className = 'w32-kdesk-win11-rec-sub';
+			s.textContent = item.subtitle;
+			meta.append(t, s);
+			btn.append(img, meta);
+			btn.addEventListener('click', (ev) => {
+				ev.stopPropagation();
+				this.closeStartMenu();
+				this.launchApp(item.appId);
+			});
+			recGrid.appendChild(btn);
+		}
+		recSection.append(recHead, recGrid);
+
+		body.append(pinnedSection, recSection);
+
+		// Footer: User, Load Theme, Power
+		const footer = document.createElement('div');
+		footer.className = 'w32-kdesk-win11-footer';
+
+		const userBtn = document.createElement('button');
+		userBtn.type = 'button';
+		userBtn.className = 'w32-kdesk-win11-userbtn';
+		const userAvatar = createIconImg(modernColorIcon('person'), 'w32-kdesk-win11-user-avatar');
+		const userLabel = document.createElement('span');
+		userLabel.textContent = this.userName;
+		userBtn.append(userAvatar, userLabel);
+		userBtn.addEventListener('click', (ev) => {
+			ev.stopPropagation();
+			this.closeStartMenu();
+			this.launchApp('winxp-explorer');
+		});
+
+		const themeBtn = document.createElement('button');
+		themeBtn.type = 'button';
+		themeBtn.className = 'w32-kdesk-win11-userbtn';
+		const themeIcon = createIconImg(modernFluentIcon('settings'), 'w32-kdesk-win11-footer-icon is-mono');
+		const themeLabel = document.createElement('span');
+		themeLabel.textContent = 'Load Theme';
+		themeBtn.append(themeIcon, themeLabel);
+		themeBtn.addEventListener('click', (ev) => {
+			ev.stopPropagation();
+			this.handleMenuAction('load-theme');
+		});
+
+		const powerBtn = document.createElement('button');
+		powerBtn.type = 'button';
+		powerBtn.className = 'w32-kdesk-win11-powerbtn';
+		powerBtn.title = 'Power';
+		powerBtn.appendChild(createIconImg(modernFluentIcon('power'), 'w32-kdesk-win11-footer-icon is-mono'));
+		powerBtn.addEventListener('click', (ev) => {
+			ev.stopPropagation();
+			this.handleMenuAction('shutdown');
+		});
+
+		footer.append(userBtn, themeBtn, powerBtn);
+		menu.append(searchWrap, body, footer);
 		return menu;
 	}
 
@@ -4179,6 +4401,8 @@ html, body {
 				img.src = entry.iconUrl;
 				img.alt = '';
 				img.draggable = false;
+				img.decoding = 'async';
+				img.loading = 'eager';
 				btn.appendChild(img);
 			}
 

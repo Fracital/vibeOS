@@ -10,19 +10,79 @@
 	box-sizing: border-box;
 	user-select: none;
 	overflow: visible;
-	will-change: transform;
+	will-change: transform, opacity;
 	contain: layout style;
 	font-family: 'Segoe UI', 'Open Sans', Tahoma, sans-serif;
 	font-size: 12px;
 	line-height: 1.25;
 	color: #000000;
+	transition:
+		transform 200ms cubic-bezier(0.1, 0.9, 0.2, 1),
+		width 200ms cubic-bezier(0.1, 0.9, 0.2, 1),
+		height 200ms cubic-bezier(0.1, 0.9, 0.2, 1),
+		opacity 180ms cubic-bezier(0.1, 0.9, 0.2, 1),
+		scale 180ms cubic-bezier(0.1, 0.9, 0.2, 1),
+		translate 180ms cubic-bezier(0.1, 0.9, 0.2, 1),
+		border-radius 180ms cubic-bezier(0.1, 0.9, 0.2, 1),
+		visibility 0s linear 0s;
+}
+
+.w32-dwm-win[data-dragging='true'],
+.w32-dwm-win[data-resizing='true'] {
+	transition: none !important;
+}
+
+.w32-dwm-win[data-anim='open'] {
+	animation: w32-dwm-window-open 200ms cubic-bezier(0.1, 0.9, 0.2, 1) both;
+}
+
+.w32-dwm-win[data-anim='closing'] {
+	animation: w32-dwm-window-close 120ms cubic-bezier(0.1, 0.9, 0.2, 1) forwards;
+	pointer-events: none;
+}
+
+@keyframes w32-dwm-window-open {
+	from {
+		opacity: 0;
+		scale: 0.95;
+		translate: 0 8px;
+	}
+	to {
+		opacity: 1;
+		scale: 1;
+		translate: 0 0;
+	}
+}
+
+@keyframes w32-dwm-window-close {
+	from {
+		opacity: 1;
+		scale: 1;
+	}
+	to {
+		opacity: 0;
+		scale: 0.95;
+	}
 }
 
 .w32-dwm-win * {
 	box-sizing: border-box;
 }
 
-.w32-dwm-win[data-minimized='true'],
+.w32-dwm-win[data-minimized='true'] {
+	visibility: hidden;
+	pointer-events: none;
+	opacity: 0;
+	scale: 0.88;
+	translate: 0 24px;
+	transition:
+		transform 180ms cubic-bezier(0.1, 0.9, 0.2, 1),
+		opacity 180ms cubic-bezier(0.1, 0.9, 0.2, 1),
+		scale 180ms cubic-bezier(0.1, 0.9, 0.2, 1),
+		translate 180ms cubic-bezier(0.1, 0.9, 0.2, 1),
+		visibility 0s linear 180ms;
+}
+
 .w32-dwm-win[data-cloaked='true'] {
 	visibility: hidden;
 	pointer-events: none;
@@ -930,4 +990,221 @@
 
 .w32-dwm-win[data-dwm-style='mica-11'][data-dark-mode='true'] .w32-dwm-client {
 	background: #202020;
+}
+
+/* ========================================================================== */
+/* Aero Snap & Windows 11 Snap Preview Overlay                                */
+/* ========================================================================== */
+
+.w32-dwm-snap-preview {
+	position: absolute;
+	top: 0;
+	left: 0;
+	box-sizing: border-box;
+	pointer-events: none;
+	opacity: 0;
+	visibility: hidden;
+	border-radius: 6px;
+	backdrop-filter: blur(18px) saturate(1.6);
+	-webkit-backdrop-filter: blur(18px) saturate(1.6);
+	background: rgba(255, 255, 255, 0.26);
+	border: 1px solid rgba(255, 255, 255, 0.72);
+	box-shadow:
+		inset 0 0 0 1px rgba(255, 255, 255, 0.35),
+		0 10px 32px rgba(0, 0, 0, 0.22);
+	will-change: transform, width, height, opacity;
+	transition:
+		transform 200ms cubic-bezier(0.1, 0.9, 0.2, 1),
+		width 200ms cubic-bezier(0.1, 0.9, 0.2, 1),
+		height 200ms cubic-bezier(0.1, 0.9, 0.2, 1),
+		opacity 160ms cubic-bezier(0.1, 0.9, 0.2, 1),
+		visibility 0s linear 160ms;
+}
+
+.w32-dwm-snap-preview[data-instant='true'] {
+	transition: none !important;
+}
+
+.w32-dwm-snap-preview[data-visible='true'] {
+	opacity: 1;
+	visibility: visible;
+	transition:
+		transform 200ms cubic-bezier(0.1, 0.9, 0.2, 1),
+		width 200ms cubic-bezier(0.1, 0.9, 0.2, 1),
+		height 200ms cubic-bezier(0.1, 0.9, 0.2, 1),
+		opacity 160ms cubic-bezier(0.1, 0.9, 0.2, 1),
+		visibility 0s linear 0s;
+}
+
+.w32-dwm-snap-preview[data-dwm-style='mica-11'] {
+	border-radius: 8px;
+	background: rgba(245, 248, 252, 0.36);
+	border: 1px solid rgba(255, 255, 255, 0.78);
+	box-shadow:
+		inset 0 1px 0 rgba(255, 255, 255, 0.65),
+		0 16px 40px rgba(0, 0, 0, 0.22),
+		0 2px 8px rgba(0, 0, 0, 0.12);
+}
+
+.w32-dwm-snap-preview[data-dwm-style='mica-11'][data-dark-mode='true'] {
+	background: rgba(44, 48, 56, 0.44);
+	border: 1px solid rgba(255, 255, 255, 0.24);
+	box-shadow:
+		inset 0 1px 0 rgba(255, 255, 255, 0.16),
+		0 16px 40px rgba(0, 0, 0, 0.42);
+}
+
+.w32-dwm-snap-preview[data-dwm-style='aero-glass'] {
+	border-radius: 6px;
+	background: linear-gradient(
+		160deg,
+		rgba(165, 214, 255, 0.38) 0%,
+		rgba(104, 178, 252, 0.22) 55%,
+		rgba(195, 232, 255, 0.32) 100%
+	);
+	border: 1px solid rgba(255, 255, 255, 0.88);
+	box-shadow:
+		inset 0 0 0 1px rgba(90, 176, 255, 0.55),
+		0 0 22px rgba(72, 172, 255, 0.65),
+		0 6px 20px rgba(0, 32, 68, 0.28);
+}
+
+.w32-dwm-snap-preview[data-dwm-style='fluent-10'] {
+	border-radius: 0;
+	background: rgba(255, 255, 255, 0.2);
+	border: 1px solid rgba(255, 255, 255, 0.68);
+	box-shadow:
+		inset 0 0 0 1px rgba(0, 120, 215, 0.35),
+		0 8px 24px rgba(0, 0, 0, 0.2);
+}
+
+.w32-dwm-snap-preview[data-dwm-style='classic95'],
+.w32-dwm-snap-preview[data-dwm-style='classic98'],
+.w32-dwm-snap-preview[data-dwm-style='classic2k'] {
+	border-radius: 0;
+	backdrop-filter: none;
+	-webkit-backdrop-filter: none;
+	background: rgba(0, 0, 128, 0.14);
+	border: 2px solid #000080;
+	box-shadow: none;
+}
+
+/* ========================================================================== */
+/* Windows 11 Snap Layouts Flyout (mica-11 maximize hover)                    */
+/* ========================================================================== */
+
+.w32-dwm-snap-layouts {
+	position: absolute;
+	top: 0;
+	left: 0;
+	width: 248px;
+	padding: 12px;
+	box-sizing: border-box;
+	display: grid;
+	grid-template-columns: repeat(2, 1fr);
+	gap: 10px;
+	border-radius: 8px;
+	background: rgba(246, 246, 246, 0.86);
+	backdrop-filter: blur(28px) saturate(1.5);
+	-webkit-backdrop-filter: blur(28px) saturate(1.5);
+	border: 1px solid rgba(0, 0, 0, 0.12);
+	box-shadow:
+		0 16px 36px rgba(0, 0, 0, 0.24),
+		0 2px 8px rgba(0, 0, 0, 0.12);
+	opacity: 0;
+	visibility: hidden;
+	pointer-events: none;
+	scale: 0.96;
+	transform-origin: top right;
+	transition:
+		opacity 160ms cubic-bezier(0.1, 0.9, 0.2, 1),
+		scale 180ms cubic-bezier(0.1, 0.9, 0.2, 1),
+		visibility 0s linear 160ms;
+}
+
+.w32-dwm-snap-layouts[data-visible='true'] {
+	opacity: 1;
+	visibility: visible;
+	pointer-events: auto;
+	scale: 1;
+	transition:
+		opacity 160ms cubic-bezier(0.1, 0.9, 0.2, 1),
+		scale 180ms cubic-bezier(0.1, 0.9, 0.2, 1),
+		visibility 0s linear 0s;
+}
+
+.w32-dwm-snap-layouts[data-dark-mode='true'] {
+	background: rgba(40, 40, 40, 0.88);
+	border-color: rgba(255, 255, 255, 0.14);
+	box-shadow:
+		0 16px 36px rgba(0, 0, 0, 0.48),
+		0 2px 8px rgba(0, 0, 0, 0.28);
+}
+
+.w32-dwm-snap-layout-group {
+	display: grid;
+	gap: 4px;
+	height: 54px;
+	padding: 2px;
+	border-radius: 5px;
+}
+
+.w32-dwm-snap-grid-50-50 {
+	grid-template-columns: 1fr 1fr;
+}
+
+.w32-dwm-snap-grid-66-33 {
+	grid-template-columns: 2fr 1fr;
+}
+
+.w32-dwm-snap-grid-3col {
+	grid-template-columns: 1fr 1fr 1fr;
+}
+
+.w32-dwm-snap-grid-quad {
+	grid-template-columns: 1fr 1fr;
+	grid-template-rows: 1fr 1fr;
+}
+
+.w32-dwm-snap-zone {
+	appearance: none;
+	margin: 0;
+	padding: 0;
+	border-radius: 3px;
+	border: 1px solid rgba(0, 0, 0, 0.22);
+	background: rgba(0, 0, 0, 0.06);
+	cursor: pointer;
+	transition:
+		background-color 110ms ease,
+		border-color 110ms ease,
+		transform 110ms cubic-bezier(0.1, 0.9, 0.2, 1);
+}
+
+.w32-dwm-snap-zone:hover {
+	background: #0067c0;
+	border-color: #00549e;
+}
+
+.w32-dwm-snap-zone:active {
+	background: #00549e;
+	transform: scale(0.96);
+}
+
+.w32-dwm-snap-layouts[data-dark-mode='true'] .w32-dwm-snap-zone {
+	border-color: rgba(255, 255, 255, 0.22);
+	background: rgba(255, 255, 255, 0.08);
+}
+
+.w32-dwm-snap-layouts[data-dark-mode='true'] .w32-dwm-snap-zone:hover {
+	background: #60cdff;
+	border-color: #7cd6ff;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.w32-dwm-win,
+	.w32-dwm-snap-preview,
+	.w32-dwm-snap-layouts {
+		transition: none !important;
+		animation: none !important;
+	}
 }

@@ -127,6 +127,10 @@ export class FatFilesystem implements DiskFilesystem {
 	private totalClusters: number;
 	private fatCache: Uint8Array | null = null;
 
+	invalidateCache(): void {
+		this.fatCache = null;
+	}
+
 	private constructor(
 		dev: BlockDevice,
 		fsType: 'fat16' | 'fat32',

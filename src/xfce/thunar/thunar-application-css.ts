@@ -17,6 +17,7 @@ export const thunarApplicationCss = `
 .thunar .g-toolbar .g-toolbutton > button img:not([hidden]) { display: block !important; width: 16px !important; height: 16px !important; max-width: 16px !important; max-height: 16px !important; }
 .thunar .g-toolbar .g-entry { flex: 1 1 auto !important; width: 100% !important; min-width: 0 !important; height: 26px !important; min-height: 26px !important; align-self: center !important; box-sizing: border-box !important; }
 .thunar .sidebar, .thunar .sidebar .g-treeview { user-select: none !important; -webkit-user-select: none !important; }
+.thunar .sidebar .g-treeview img[src*="crispEdges"] { image-rendering: pixelated !important; image-rendering: crisp-edges !important; }
 .thunar .sidebar .g-treeview:active, .thunar .sidebar .g-treeview.view:active, .thunar .sidebar .g-treeview:focus, .thunar .sidebar .g-treeview.view:focus { background-color: inherit !important; }
 .thunar .sidebar .g-treeview tbody tr:not(.selected):active { background-color: transparent !important; }
 .thunar #example { border-radius: 10px !important; }

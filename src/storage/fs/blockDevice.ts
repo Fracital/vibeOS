@@ -31,6 +31,7 @@ export interface DiskFilesystem {
 	readdir(path: string): Promise<string[]>;
 	readFile(path: string): Promise<Uint8Array>;
 	statfs(): Promise<DiskStatfs>;
+	invalidateCache?(): void;
 }
 
 export const normalizeDiskPath = (path: string): string => {

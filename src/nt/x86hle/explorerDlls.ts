@@ -1723,6 +1723,26 @@ function dispatchShell32Ordinals(
 		case 'Ordinal#899': // SetExplorerServerMode(mode) -> 1 arg, S_OK
 			returnStdcall(cpu, S_OK, 1);
 			return true;
+		case 'SHBindToObject': {
+			// HRESULT SHBindToObject(IShellFolder *psf, PCUIDLIST_ABSOLUTE pidl, IBindCtx *pbc, REFIID riid, void **ppv)
+			const ppv = readArg(cpu, 4);
+			if (ppv !== 0) mem.writeU32(ppv, 0);
+			returnStdcall(cpu, E_NOTIMPL, 5);
+			return true;
+		}
+		case 'SHGetKnownFolderIDList': {
+			const ppidl = readArg(cpu, 3);
+			if (ppidl !== 0) mem.writeU32(ppidl, createEmptyPidl(mem));
+			returnStdcall(cpu, S_OK, 4);
+			return true;
+		}
+		case 'SHGetFolderPathEx': {
+			const pszPath = readArg(cpu, 3);
+			const cchPath = readArg(cpu, 4) | 0;
+			if (pszPath !== 0 && cchPath > 0) mem.writeWString(pszPath, 'C:\\WINDOWS', cchPath);
+			returnStdcall(cpu, S_OK, 5);
+			return true;
+		}
 		default:
 			return false;
 	}
@@ -1954,12 +1974,9 @@ export function tryDispatchExplorerDll(
 		return dispatchShdocvw(fn, cpu, mem, readArg, returnStdcall);
 	}
 
-	// 4. shell32.dll ordinals
+	// 4. shell32.dll ordinals and explorer shell helpers
 	if (d === 'shell32.dll') {
-		if (fn.startsWith('Ordinal#')) {
-			return dispatchShell32Ordinals(fn, cpu, mem, readArg, returnStdcall);
-		}
-		return false;
+		return dispatchShell32Ordinals(fn, cpu, mem, readArg, returnStdcall);
 	}
 
 	// 5. uxtheme.dll ordinals & Win10 DPI export

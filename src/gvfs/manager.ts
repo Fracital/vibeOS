@@ -31,12 +31,15 @@ const toMountInfo = (mount: GVfsMount): GVfsMountInfo => ({
 	label: mount.label,
 	iconName: mount.iconName,
 	iconUrl: mount.iconUrl,
+	dimmedIconUrl: mount.dimmedIconUrl,
+	pixelatedIcon: mount.pixelatedIcon,
 	mountPath: mount.mountPath,
 	friendlyPath: mount.friendlyPath,
 	mounted: mount.mounted,
 	removable: mount.removable,
 	canEject: mount.canEject,
 	readOnly: mount.readOnly,
+	metadata: mount.metadata,
 });
 
 export interface GVfsMountOptions {
@@ -127,15 +130,24 @@ export class GVfsManager {
 			scheme,
 			id,
 			uri: mountUriFor(scheme, id),
-			label: backend.label,
+			get label() {
+				return backend.label;
+			},
 			iconName: backend.iconName,
 			iconUrl: backend.iconUrl,
+			dimmedIconUrl: backend.dimmedIconUrl,
+			pixelatedIcon: backend.pixelatedIcon,
 			mountPath,
 			friendlyPath,
-			mounted: backend.mounted,
+			get mounted() {
+				return backend.mounted;
+			},
 			removable: backend.removable,
 			canEject: backend.canEject,
 			readOnly: backend.readOnly,
+			get metadata() {
+				return backend.metadata;
+			},
 			backend,
 		};
 
@@ -169,13 +181,16 @@ export class GVfsManager {
 		return mount;
 	}
 
-	async unmount(keyOrPathOrUri: string): Promise<boolean> {
+	async unmount(keyOrPathOrUri: string, options: { remove?: boolean } = {}): Promise<boolean> {
 		const target = this.findMount(keyOrPathOrUri);
 		if (!target) return false;
 
-		this.backendUnsubs.get(target.key)?.();
-		this.backendUnsubs.delete(target.key);
-		this.mounts.delete(target.key);
+		const keepListed = Boolean(target.backend.keepWhenUnmounted) && !options.remove;
+		if (!keepListed) {
+			this.backendUnsubs.get(target.key)?.();
+			this.backendUnsubs.delete(target.key);
+			this.mounts.delete(target.key);
+		}
 
 		if (typeof target.backend.unmount === 'function') {
 			await target.backend.unmount();
@@ -185,6 +200,23 @@ export class GVfsManager {
 		this.emitChange({ type: 'unmount', path: target.mountPath, uri: target.uri, mountKey: target.key });
 		if (target.friendlyPath) {
 			this.emitChange({ type: 'unmount', path: target.friendlyPath, uri: target.uri, mountKey: target.key });
+		}
+		return true;
+	}
+
+	async remount(keyOrPathOrUri: string): Promise<boolean> {
+		const target = this.findMount(keyOrPathOrUri);
+		if (!target) return false;
+		if (!target.backend.mounted) {
+			if (typeof target.backend.mount === 'function') {
+				await target.backend.mount();
+			}
+			if (!target.backend.mounted) return false;
+			this.emitMounts();
+			this.emitChange({ type: 'mount', path: target.mountPath, uri: target.uri, mountKey: target.key });
+			if (target.friendlyPath) {
+				this.emitChange({ type: 'mount', path: target.friendlyPath, uri: target.uri, mountKey: target.key });
+			}
 		}
 		return true;
 	}
@@ -290,7 +322,17 @@ export class GVfsManager {
 	}
 
 	isVirtualAncestorDir(absPath: string): boolean {
-		return VIRTUAL_ANCESTORS.has(normalizePosix(absPath));
+		const norm = normalizePosix(absPath);
+		if (VIRTUAL_ANCESTORS.has(norm)) return true;
+		if (norm.startsWith('/mnt/') && norm.length > '/mnt/'.length) {
+			const prefix = norm + '/';
+			for (const mount of this.mounts.values()) {
+				if (mount.backend.mounted && mount.friendlyPath && mount.friendlyPath.startsWith(prefix)) {
+					return true;
+				}
+			}
+		}
+		return false;
 	}
 
 	getVirtualSubdirs(dirPath: string): string[] {
@@ -303,19 +345,33 @@ export class GVfsManager {
 				.filter((mount) => mount.backend.mounted)
 				.map((mount) => mount.key);
 		}
+		if (target.startsWith('/mnt/') && target.length > '/mnt/'.length) {
+			const prefix = target + '/';
+			const names = new Set<string>();
+			for (const mount of this.mounts.values()) {
+				if (!mount.backend.mounted || !mount.friendlyPath) continue;
+				if (mount.friendlyPath.startsWith(prefix)) {
+					const rest = mount.friendlyPath.slice(prefix.length);
+					const first = rest.split('/')[0];
+					if (first) names.add(first);
+				}
+			}
+			return [...names].sort();
+		}
 		return [];
 	}
 
 	getFriendlyMntEntries(): string[] {
-		const names: string[] = [];
+		const names = new Set<string>();
 		for (const mount of this.mounts.values()) {
 			if (!mount.backend.mounted || !mount.friendlyPath) continue;
 			if (mount.friendlyPath.startsWith('/mnt/')) {
 				const rest = mount.friendlyPath.slice('/mnt/'.length);
-				if (rest && !rest.includes('/')) names.push(rest);
+				const first = rest.split('/')[0];
+				if (first) names.add(first);
 			}
 		}
-		return names.sort();
+		return [...names].sort();
 	}
 
 	getSupportedSchemes(): string[] {

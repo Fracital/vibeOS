@@ -526,3 +526,318 @@ test('6. Wired Hypervisor WASM, HPET, ACPI 2.0, modern CPUID, and SMP AP mailbox
 	assert.equal(cpu.ip, 0);
 	assert.equal(Atomics.load(mailbox, AP_SLOT_STATE), 1);
 });
+
+test('7. 16-bit Protected Mode (Win98 USER/GDI/VGA) JIT + byte-range SMC + 32-bit LEAVE/IMUL/SETcc match interpreter', () => {
+	const setupPm16 = (jitEnabled) => {
+		const mem = new DosMemory({ memoryMb: 4 });
+		const cpu = new Cpu16(mem);
+		setupFlatPmode(mem, cpu, jitEnabled);
+		cpu.jit.hotThreshold = 1;
+
+		// Configure 16-bit Protected Mode segments with non-zero bases (like Win98 USER.EXE/GDI.EXE/VGA.DRV)
+		const csBase = 0x20000;
+		const dsBase = 0x22000;
+		const ssBase = 0x24000;
+		const esBase = 0x26000;
+		cpu.setSegmentCache(1, { selector: 0x08, base: csBase, limit: 0x0FFF, access: 0x9A, type: 0x0A, dpl: 0, s: 1, is32: false, isLong: false, present: true });
+		cpu.setSegmentCache(3, { selector: 0x10, base: dsBase, limit: 0xFFFF, access: 0x92, type: 0x02, dpl: 0, s: 1, is32: false, isLong: false, present: true });
+		cpu.setSegmentCache(2, { selector: 0x18, base: ssBase, limit: 0xFFFF, access: 0x92, type: 0x02, dpl: 0, s: 1, is32: false, isLong: false, present: true });
+		cpu.setSegmentCache(0, { selector: 0x20, base: esBase, limit: 0xFFFF, access: 0x92, type: 0x02, dpl: 0, s: 1, is32: false, isLong: false, present: true });
+
+		// Populate source buffer at DS:0x0010 (4 words)
+		for (let i = 0; i < 4; i++) {
+			mem.write16(dsBase + 0x10 + i * 2, 0x1234 + i * 0x1111);
+		}
+
+		// 16-bit PM program exercising VGA.DRV-style ROR + LODSW + STOSW self-loop, CALL/RET/LEAVE, SS: override:
+		// 0000: BE 10 00        MOV SI, 0x0010
+		// 0003: BF 20 00        MOV DI, 0x0020
+		// 0006: B9 04 00        MOV CX, 4
+		// 0009: B5 04           MOV CH, 4   (wait: keep CX=4 -> use BP=8 for loop counter, CL=4 for rotate)
+		// Actually:
+		// 0000: BE 10 00        MOV SI, 0x0010
+		// 0003: BF 20 00        MOV DI, 0x0020
+		// 0006: B1 04           MOV CL, 4
+		// 0008: BD 08 00        MOV BP, 8
+		// loop (000B):
+		// 000B: AD              LODSW
+		// 000C: D3 C8           ROR AX, CL
+		// 000E: AB              STOSW
+		// 000F: 83 ED 02        SUB BP, 2
+		// 0012: 75 F7           JNZ 000B (-9)
+		// 0014: 6A 07           PUSH 7
+		// 0016: E8 01 00        CALL 001A (+1)
+		// 0019: F4              HLT
+		// callee (001A):
+		// 001A: 55              PUSH BP
+		// 001B: 89 E5           MOV BP, SP
+		// 001D: 36 8B 46 04     MOV AX, SS:[BP+4]
+		// 0021: 05 23 00        ADD AX, 0x0023
+		// 0024: C9              LEAVE
+		// 0025: C2 02 00        RET 2
+		const code16 = [
+			0xBE, 0x10, 0x00,
+			0xBF, 0x20, 0x00,
+			0xB1, 0x04,
+			0xBD, 0x08, 0x00,
+			0xAD,
+			0xD3, 0xC8,
+			0xAB,
+			0x83, 0xED, 0x02,
+			0x75, 0xF7,
+			0x6A, 0x07,
+			0xE8, 0x01, 0x00,
+			0xF4,
+			0x55,
+			0x89, 0xE5,
+			0x36, 0x8B, 0x46, 0x04,
+			0x05, 0x23, 0x00,
+			0xC9,
+			0xC2, 0x02, 0x00,
+		];
+		writeBytes(mem, csBase, code16);
+		cpu.eip = 0;
+		cpu.regs[4] = 0x1000;
+		return { mem, cpu, csBase, esBase };
+	};
+
+	const interp16 = setupPm16(false);
+	const jit16 = setupPm16(true);
+	interp16.cpu.run(200);
+	jit16.cpu.run(200);
+
+	assert.ok(jit16.cpu.jit.getStats().jitExecutions >= 2, 'Expected PM16 JIT to execute compiled blocks');
+	assert.equal(jit16.cpu.regs[0] & 0xFFFF, 42);
+	assertCpuEqual(interp16.cpu, jit16.cpu, 'PM16 JIT vs Interpreter');
+	for (let i = 0; i < 4; i++) {
+		assert.equal(
+			jit16.mem.read16(jit16.esBase + 0x20 + i * 2),
+			interp16.mem.read16(interp16.esBase + 0x20 + i * 2),
+			`PM16 ES:DI word ${i} mismatch`,
+		);
+	}
+
+	// Verify byte-range SMC invalidation: writing to data on the same 4KB page does NOT flush unrelated code blocks
+	const flushesBefore = jit16.cpu.jit.getStats().cacheFlushes;
+	jit16.mem.writePhysFast32(jit16.csBase + 0x800, 0x12345678);
+	assert.equal(jit16.cpu.jit.getStats().cacheFlushes, flushesBefore, 'Data write on same 4KB page must not flush code block');
+	jit16.mem.writePhysFast8(jit16.csBase + 0x00, 0x90);
+	assert.ok(jit16.cpu.jit.getStats().cacheFlushes > flushesBefore, 'Overlapping code write must invalidate block');
+});
+
+test('8. PM32 JIT REP string loops (MOVSD/STOSD/CMPSD/SCASB), CMOVcc, BSF/BSR, BT/BTS/BTR/BTC, SHLD/SHRD, CMPXCHG/XADD, PUSHAD/POPAD, DIV/IDIV match interpreter', () => {
+	const codeAddr = 0x20000;
+	const bufSrc = 0x28000;
+	const bufDst = 0x28100;
+	const memScratch = 0x28200;
+
+	const u32 = (v) => [v & 0xFF, (v >>> 8) & 0xFF, (v >>> 16) & 0xFF, (v >>> 24) & 0xFF];
+
+	// Program exercising all newly JIT-compiled PM32 opcodes in paged mode:
+	const prog = [
+		// CLD; REP STOSD (4 dwords of 0xCAFEBABE at bufSrc)
+		0xFC,
+		0xB8, ...u32(0xCAFEBABE),
+		0xBF, ...u32(bufSrc),
+		0xB9, ...u32(4),
+		0xF3, 0xAB,
+		// REP MOVSD (4 dwords bufSrc -> bufDst)
+		0xBE, ...u32(bufSrc),
+		0xBF, ...u32(bufDst),
+		0xB9, ...u32(4),
+		0xF3, 0xA5,
+		// REPE CMPSD (compare bufSrc vs bufDst, 4 dwords -> all equal, ECX=0, ZF=1)
+		0xBE, ...u32(bufSrc),
+		0xBF, ...u32(bufDst),
+		0xB9, ...u32(4),
+		0xF3, 0xA7,
+		// CMOVZ EAX, EBX (ZF=1 -> EAX = EBX); CMOVNZ EDX, EBX (ZF=1 -> EDX unchanged)
+		0xBB, ...u32(0x11223344),
+		0xBA, ...u32(0x55667788),
+		0x0F, 0x44, 0xC3, // CMOVE EAX, EBX
+		0x0F, 0x45, 0xD3, // CMOVNE EDX, EBX
+		// BSWAP EAX -> 0x44332211
+		0x0F, 0xC8,
+		// BSF ECX, EAX (bit 0 -> 0); BSR ESI, EAX (bit 30 -> 30)
+		0x0F, 0xBC, 0xC8,
+		0x0F, 0xBD, 0xF0,
+		// BSF with zero (ZF=1, ECX unchanged)
+		0x31, 0xFF, // XOR EDI, EDI
+		0x0F, 0xBC, 0xCF, // BSF ECX, EDI
+		// BT / BTS / BTR / BTC on register and memory (including negative bit index!)
+		0xC7, 0x05, ...u32(memScratch), ...u32(0x00000010), // mov dword [memScratch], 0x10
+		0x0F, 0xBA, 0x25, ...u32(memScratch), 4,            // BT [memScratch], 4 -> CF=1
+		0x0F, 0xBA, 0x2D, ...u32(memScratch), 7,            // BTS [memScratch], 7 -> CF=0, sets bit 7
+		0x0F, 0xBA, 0x35, ...u32(memScratch), 4,            // BTR [memScratch], 4 -> CF=1, clears bit 4
+		0x0F, 0xBA, 0x3D, ...u32(memScratch), 7,            // BTC [memScratch], 7 -> CF=1, flips bit 7
+		0x0F, 0xAB, 0xD0,                                   // BTS EAX, EDX (reg-reg)
+		// SHLD EAX, EDX, 5; SHRD EAX, EBX, 1
+		0x0F, 0xA4, 0xD0, 5,
+		0x0F, 0xAC, 0xD8, 1,
+		// LOCK CMPXCHG [memScratch+4], EBX (equal case then unequal case)
+		0xC7, 0x05, ...u32(memScratch + 4), ...u32(0x12345678),
+		0xB8, ...u32(0x12345678),
+		0xF0, 0x0F, 0xB1, 0x1D, ...u32(memScratch + 4),     // equal: [memScratch+4] = EBX, ZF=1
+		0xF0, 0x0F, 0xB1, 0x15, ...u32(memScratch + 4),     // unequal: EAX = [memScratch+4], ZF=0
+		// LOCK XADD [memScratch+4], EAX
+		0xF0, 0x0F, 0xC1, 0x05, ...u32(memScratch + 4),
+		// XCHG EAX, [memScratch+4]
+		0x87, 0x05, ...u32(memScratch + 4),
+		// PUSHAD; POPAD; PUSHFD; POP [memScratch+8]
+		0x60,
+		0x61,
+		0x9C,
+		0x8F, 0x05, ...u32(memScratch + 8),
+		// 66 FF /0 (INC word ptr [memScratch+12]), 66 0F B6 C0 (MOVZX AX, AL), C0 E0 02 (SHL AL, 2)
+		0x66, 0xC7, 0x05, ...u32(memScratch + 12), 0xFE, 0xFF,
+		0x66, 0xFF, 0x05, ...u32(memScratch + 12),
+		0x66, 0x0F, 0xB6, 0xC0,
+		0xC0, 0xE0, 0x02,
+		// DIV & IDIV (32-bit)
+		0xB8, ...u32(100000),
+		0xBA, ...u32(0),
+		0xB9, ...u32(37),
+		0xF7, 0xF1, // DIV ECX -> EAX=2702, EDX=26
+		0xB8, ...u32((-1000) >>> 0),
+		0x99,       // CDQ
+		0xB9, ...u32(13),
+		0xF7, 0xF9, // IDIV ECX -> EAX=-76, EDX=-12
+		// REPNE SCASB (find 0x00 in "Hi\0" at memScratch+16)
+		0xC7, 0x05, ...u32(memScratch + 16), 0x48, 0x69, 0x00, 0x21,
+		0xBF, ...u32(memScratch + 16),
+		0x31, 0xC0,
+		0xB9, ...u32(8),
+		0xF2, 0xAE,
+		0xF4, // HLT
+	];
+
+	const runCase = (enableJit) => {
+		const mem = new DosMemory({ memoryMb: 4 });
+		const cpu = new Cpu16(mem);
+		cpu.jit.enabled = enableJit;
+		cpu.jit.hotThreshold = 1;
+		setupFlatPmode(mem, cpu, true);
+		writeBytes(mem, codeAddr, prog);
+		cpu.eip = codeAddr;
+		cpu.regs[4] = 0x30000;
+		cpu.run(200);
+		return { mem, cpu };
+	};
+
+	const interp = runCase(false);
+	const jit = runCase(true);
+
+	assert.ok(jit.cpu.jit.getStats().jitExecutions >= 1, 'Expected PM32 JIT to execute expanded opcodes');
+	assert.ok(jit.cpu.jit.getStats().jitInstructions >= 40, `Expected >=40 JIT insns, got ${jit.cpu.jit.getStats().jitInstructions}`);
+	assertCpuEqual(interp.cpu, jit.cpu, 'PM32 expanded opcodes JIT vs Interpreter');
+	for (let off = 0; off < 16; off += 4) {
+		assert.equal(
+			jit.mem.read32(bufDst + off),
+			interp.mem.read32(bufDst + off),
+			`REP MOVSD bufDst+${off} mismatch`,
+		);
+	}
+	assert.equal(jit.mem.read32(memScratch), interp.mem.read32(memScratch), 'BT* memScratch mismatch');
+	assert.equal(jit.mem.read32(memScratch + 4), interp.mem.read32(memScratch + 4), 'CMPXCHG/XADD/XCHG mismatch');
+	assert.equal(jit.mem.read16(memScratch + 12), interp.mem.read16(memScratch + 12), '66 FF /0 mismatch');
+});
+
+test('9. V86 mode (EFLAGS.VM=1) paged JIT + 16-bit REPNE SCASB & REP MOVSB + PM16 small ss.limit match interpreter', () => {
+	const codeSeg = 0x2000;
+	const codeBase = codeSeg << 4;
+	const dataSeg = 0x2100;
+	const dataBase = dataSeg << 4;
+
+	// V86 program:
+	//   FC                CLD
+	//   BE 00 00          MOV SI, 0
+	//   BF 20 00          MOV DI, 0x20
+	//   B9 06 00          MOV CX, 6
+	//   F3 A4             REP MOVSB
+	//   BF 20 00          MOV DI, 0x20
+	//   B0 00             MOV AL, 0
+	//   B9 10 00          MOV CX, 16
+	//   F2 AE             REPNE SCASB
+	//   FE 0E 40 00       DEC byte ptr [0x40]
+	//   C0 C0 03          ROL AL, 3
+	//   F4                HLT (note: in V86, HLT raises #GP, so stop with JMP $)
+	// Use a counted LOOP then stop on an unsupported opcode (0x9B WAIT) after work completes.
+	const v86Code = [
+		0xFC,
+		0xBE, 0x00, 0x00,
+		0xBF, 0x20, 0x00,
+		0xB9, 0x06, 0x00,
+		0xF3, 0xA4,
+		0xBF, 0x20, 0x00,
+		0xB0, 0x00,
+		0xB9, 0x10, 0x00,
+		0xF2, 0xAE,
+		0xFE, 0x0E, 0x40, 0x00,
+		0xB0, 0x5A,
+		0xC0, 0xC0, 0x03,
+		0x9B, // WAIT (terminates JIT block cleanly at 12 insns)
+	];
+
+	const runV86 = (enableJit) => {
+		const mem = new DosMemory({ memoryMb: 4 });
+		const cpu = new Cpu16(mem);
+		cpu.jit.enabled = enableJit;
+		cpu.jit.hotThreshold = 1;
+		setupFlatPmode(mem, cpu, true);
+		// Make page table user-accessible (PTE_US = 0x04) for V86 Ring 3!
+		const pdAddr = 0x10000;
+		const pt0Addr = 0x11000;
+		mem.write32(pdAddr + 0, pt0Addr | 0x27);
+		for (let i = 0; i < 1024; i++) {
+			mem.write32(pt0Addr + i * 4, (i << 12) | 0x27);
+		}
+		cpu.mmu.flushTlb();
+		// Enter V86 mode (CPL=3, EFLAGS.VM=1)
+		cpu.cpl = 3;
+		cpu.eflags = 0x00020002; // VM=1
+		cpu.sregs[1] = codeSeg;
+		cpu.sregs[3] = dataSeg;
+		cpu.sregs[0] = dataSeg;
+		cpu.sregs[2] = dataSeg;
+		for (const idx of [0, 1, 2, 3]) {
+			const sel = cpu.sregs[idx];
+			cpu.setSegmentCache(idx, {
+				selector: sel,
+				base: sel << 4,
+				limit: 0xFFFF,
+				access: 0xF3,
+				granularity: 0,
+				is32: false,
+				dpl: 3,
+				present: true,
+				type: 0x03,
+			});
+		}
+		writeBytes(mem, codeBase, v86Code);
+		writeBytes(mem, dataBase, [0x56, 0x69, 0x62, 0x65, 0x00, 0x21]); // "Vibe\0!"
+		mem.write8(dataBase + 0x40, 10);
+		cpu.eip = 0;
+		cpu.regs[4] = 0x0800;
+		cpu.run(12);
+		return { mem, cpu };
+	};
+
+	const v86Interp = runV86(false);
+	const v86Jit = runV86(true);
+	assert.ok(v86Jit.cpu.jit.getStats().jitExecutions >= 1, 'Expected V86 JIT to execute compiled block');
+	assertCpuEqual(v86Interp.cpu, v86Jit.cpu, 'V86 JIT vs Interpreter');
+	assert.equal(v86Jit.mem.read8(dataBase + 0x40), 9);
+	assert.equal(v86Jit.mem.read8(dataBase + 0x23), 0x65);
+
+	// Also verify RM16 unconditional self-loop (EB FE = JMP $-2) executes via WASM JIT
+	const memRm = new DosMemory({ memoryMb: 4 });
+	const cpuRm = new Cpu16(memRm);
+	cpuRm.jit.enabled = true;
+	cpuRm.jit.hotThreshold = 1;
+	cpuRm.sregs[1] = 0x1000;
+	cpuRm.eip = 0;
+	writeBytes(memRm, 0x10000, [0xEB, 0xFE]);
+	const ran = cpuRm.run(1000);
+	assert.equal(ran, 1000);
+	assert.ok(cpuRm.jit.getStats().jitInstructions >= 999, 'Expected RM16 EB FE self-loop to run in WASM JIT');
+});

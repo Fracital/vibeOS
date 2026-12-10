@@ -1664,6 +1664,14 @@ export class UnkernelSession implements VmSession {
 	}
 
 	setKeyboardEnabled(enabled: boolean): void {
+		// Moving focus from the outer screenContainer into wrapperEl fires blur on screenContainer;
+		// keep guest keyboard active when wrapperEl itself holds focus.
+		if (!enabled && this.wrapperEl) {
+			const active = document.activeElement;
+			if (active === this.wrapperEl || (active && this.wrapperEl.contains(active))) {
+				return;
+			}
+		}
 		this.keyboardEnabled = enabled;
 	}
 
@@ -1700,8 +1708,8 @@ export class UnkernelSession implements VmSession {
 		this.visible = visible;
 	}
 
-	setScale(mode: 'fit' | 'fixed', scale?: number): void {
-		this.scaleMode = mode;
+	setScale(mode: 'fit' | 'fill' | 'fixed', scale?: number): void {
+		this.scaleMode = mode === 'fixed' ? 'fixed' : 'fit';
 		if (scale !== undefined && scale > 0) {
 			this.fixedScale = scale;
 		}

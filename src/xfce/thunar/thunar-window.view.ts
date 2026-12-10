@@ -38,7 +38,7 @@ import { ThunarPropertiesDialogsView } from './thunar-properties-dialog.view';
 import { ThunarChooserDialogsView } from './thunar-chooser-dialog.view';
 import { ThunarRenamerDialogsView } from './thunar-renamer-dialog.view';
 import { showThunarMenu, suppressDomContextMenu, isContextMenuKey, type MenuNodeView, type MenuPointer } from './thunar-menu.view';
-import { showCreateFileDialog, showCopyConflictDialog, showSelectPatternDialog, showErrorDialog, showRenameFileDialog, showOpenFoldersDialog, showAppMessageDialog, showAboutDialog, showGoogleDriveDialog, type AppMessageDialogSpec } from './thunar-dialogs.view';
+import { showCreateFileDialog, showCopyConflictDialog, showSelectPatternDialog, showErrorDialog, showRenameFileDialog, showOpenFoldersDialog, showAppMessageDialog, showAboutDialog, showGoogleDriveDialog, showVmMountPropertiesDialog, type AppMessageDialogSpec } from './thunar-dialogs.view';
 import { googleDrive, subscribeGoogleDrive, type GoogleDriveStatus } from '../../dom/googleDriveSync';
 import { gvfsManager } from '../../gvfs/manager';
 type MenuAction=null|[label:string,action?:string,accel?:string];
@@ -443,21 +443,50 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 		});
 		if(menu){popup=menu;menu.connect('deactivate',()=>{if(popup===menu)popup=undefined})}
 	};
+	const openVmPropertiesDialog=(mountKey:string)=>{
+		const mount=gvfsManager.getMount(mountKey);
+		if(!mount)return;
+		closeDialog?.();
+		closeDialog=showVmMountPropertiesDialog(context,mount,{
+			onOpen:(uri)=>{if(!disposed)context.send('open',uri)},
+			onMount:()=>gvfsManager.remount(mount.key),
+			onUnmount:()=>gvfsManager.unmount(mount.key),
+			finished:()=>{closeDialog=undefined},
+		});
+	};
 	const showGVfsDeviceMenu=(row:Shortcut,placement:MenuPlacement)=>{
 		const key=row.deviceId?.slice(5)??'';
 		const mount=gvfsManager.getMount(key);
 		if(!mount)return;
-		const items:MenuItem[]=[];
+		const items:MenuNodeView[]=[];
 		const handlers:Array<(()=>void)|undefined>=[];
-		const addItem=(item:MenuItem,fn:()=>void)=>{items.push(item);handlers.push(fn)};
-		const addSep=()=>{items.push({kind:'separator',label:'',tooltip:'',accel:'',useUnderline:false,sensitive:true,icon:null});handlers.push(undefined)};
-		if(row.uri){
-			addItem({kind:'image',label:'_Open',tooltip:`Open ${mount.label}`,accel:'',useUnderline:true,sensitive:true,icon:{kind:'name',name:'document-open'},action:'gvfs-open'},()=>context.send('open',row.uri!));
-			addItem({kind:'image',label:'Open in New _Tab',tooltip:`Open ${mount.label} in a new tab`,accel:'',useUnderline:true,sensitive:true,icon:{kind:'name',name:'tab-new'},action:'gvfs-open-tab'},()=>context.send('open-uri-in-new-tab',row.uri!));
-		}
-		if(mount.canEject){
-			if(items.length)addSep();
-			addItem({kind:'image',label:mount.removable?'_Eject':'_Unmount',tooltip:`Unmount ${mount.label}`,accel:'',useUnderline:true,sensitive:true,icon:{kind:'name',name:'media-eject'},action:'gvfs-unmount'},()=>void gvfsManager.unmount(mount.key));
+		const addItem=(item:MenuNodeView,fn:()=>void)=>{items.push(item);handlers.push(fn)};
+		const addSep=()=>{items.push({kind:'separator'});handlers.push(undefined)};
+		if(mount.mounted){
+			const targetPath=mount.friendlyPath??mount.mountPath;
+			const openUri=row.uri||'file://'+encodeURI(targetPath);
+			addItem({kind:'image',label:'_Open',tooltip:`Open ${mount.label}`,accel:'',useUnderline:true,sensitive:true,icon:{kind:'name',name:'document-open'},action:'gvfs-open'},()=>context.send('open',openUri));
+			addItem({kind:'image',label:'Open in New _Tab',tooltip:`Open ${mount.label} in a new tab`,accel:'',useUnderline:true,sensitive:true,icon:{kind:'name',name:'tab-new'},action:'gvfs-open-tab'},()=>context.send('open-uri-in-new-tab',openUri));
+			if(mount.canEject){
+				addSep();
+				addItem({kind:'image',label:mount.removable?'_Eject':'_Unmount',tooltip:`Unmount ${mount.label}`,accel:'',useUnderline:true,sensitive:true,icon:{kind:'name',name:'media-eject'},action:'gvfs-unmount'},()=>void gvfsManager.unmount(mount.key));
+			}
+			addSep();
+			addItem({kind:'image',label:'_Properties...',tooltip:`View properties of ${mount.label}`,accel:'',useUnderline:true,sensitive:true,icon:{kind:'name',name:'document-properties'},action:'gvfs-properties'},()=>{
+				if(mount.scheme==='vm')openVmPropertiesDialog(mount.key);
+				else context.send('request-properties-uri',openUri);
+			});
+		}else{
+			addItem({kind:'image',label:'_Mount',tooltip:`Mount ${mount.label}`,accel:'',useUnderline:true,sensitive:true,icon:{kind:'name',name:'drive-harddisk'},action:'gvfs-mount'},()=>{
+				void gvfsManager.remount(mount.key).then(ok=>{
+					if(ok&&!disposed){
+						const targetPath=mount.friendlyPath??mount.mountPath;
+						context.send('open','file://'+encodeURI(targetPath));
+					}
+				});
+			});
+			addSep();
+			addItem({kind:'image',label:'_Properties...',tooltip:`View properties of ${mount.label}`,accel:'',useUnderline:true,sensitive:true,icon:{kind:'name',name:'document-properties'},action:'gvfs-properties'},()=>openVmPropertiesDialog(mount.key));
 		}
 		popup?.popdown();
 		const menu=showThunarMenu(items,{
@@ -691,6 +720,20 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 				context.send('open','file:///mnt/gdrive');
 			}
 			return;
+		}
+		if(row?.deviceId?.startsWith('gvfs:')){
+			const key=row.deviceId.slice(5);
+			const mount=gvfsManager.getMount(key);
+			if(mount&&!mount.mounted){
+				void gvfsManager.remount(key).then(ok=>{
+					if(ok&&!disposed){
+						const targetPath=mount.friendlyPath??mount.mountPath;
+						context.send('open','file://'+encodeURI(targetPath));
+					}
+				});
+				return;
+			}
+			if(row.uri){context.send('open',row.uri);return}
 		}
 		if(row?.uri)context.send('open',row.uri);
 	});

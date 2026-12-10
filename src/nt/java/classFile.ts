@@ -21,50 +21,52 @@ export const ACC_SYNTHETIC = 0x1000;
 export const ACC_ANNOTATION = 0x2000;
 export const ACC_ENUM = 0x4000;
 
-export const enum ConstantTag {
-	Utf8 = 1,
-	Integer = 3,
-	Float = 4,
-	Long = 5,
-	Double = 6,
-	Class = 7,
-	String = 8,
-	Fieldref = 9,
-	Methodref = 10,
-	InterfaceMethodref = 11,
-	NameAndType = 12,
-	MethodHandle = 15,
-	MethodType = 16,
-	InvokeDynamic = 18,
-}
+export const ConstantTag = {
+	Utf8: 1,
+	Integer: 3,
+	Float: 4,
+	Long: 5,
+	Double: 6,
+	Class: 7,
+	String: 8,
+	Fieldref: 9,
+	Methodref: 10,
+	InterfaceMethodref: 11,
+	NameAndType: 12,
+	MethodHandle: 15,
+	MethodType: 16,
+	InvokeDynamic: 18,
+} as const;
+export type ConstantTag = (typeof ConstantTag)[keyof typeof ConstantTag];
 
-export const enum MethodHandleKind {
-	GetField = 1,
-	GetStatic = 2,
-	PutField = 3,
-	PutStatic = 4,
-	InvokeVirtual = 5,
-	InvokeStatic = 6,
-	InvokeSpecial = 7,
-	NewInvokeSpecial = 8,
-	InvokeInterface = 9,
-}
+export const MethodHandleKind = {
+	GetField: 1,
+	GetStatic: 2,
+	PutField: 3,
+	PutStatic: 4,
+	InvokeVirtual: 5,
+	InvokeStatic: 6,
+	InvokeSpecial: 7,
+	NewInvokeSpecial: 8,
+	InvokeInterface: 9,
+} as const;
+export type MethodHandleKind = (typeof MethodHandleKind)[keyof typeof MethodHandleKind];
 
 export type ConstantPoolEntry =
-	| { tag: ConstantTag.Utf8; value: string }
-	| { tag: ConstantTag.Integer; value: number }
-	| { tag: ConstantTag.Float; value: number }
-	| { tag: ConstantTag.Long; value: bigint }
-	| { tag: ConstantTag.Double; value: number }
-	| { tag: ConstantTag.Class; nameIndex: number }
-	| { tag: ConstantTag.String; stringIndex: number }
-	| { tag: ConstantTag.Fieldref; classIndex: number; nameAndTypeIndex: number }
-	| { tag: ConstantTag.Methodref; classIndex: number; nameAndTypeIndex: number }
-	| { tag: ConstantTag.InterfaceMethodref; classIndex: number; nameAndTypeIndex: number }
-	| { tag: ConstantTag.NameAndType; nameIndex: number; descriptorIndex: number }
-	| { tag: ConstantTag.MethodHandle; referenceKind: MethodHandleKind; referenceIndex: number }
-	| { tag: ConstantTag.MethodType; descriptorIndex: number }
-	| { tag: ConstantTag.InvokeDynamic; bootstrapMethodAttrIndex: number; nameAndTypeIndex: number };
+	| { tag: typeof ConstantTag.Utf8; value: string }
+	| { tag: typeof ConstantTag.Integer; value: number }
+	| { tag: typeof ConstantTag.Float; value: number }
+	| { tag: typeof ConstantTag.Long; value: bigint }
+	| { tag: typeof ConstantTag.Double; value: number }
+	| { tag: typeof ConstantTag.Class; nameIndex: number }
+	| { tag: typeof ConstantTag.String; stringIndex: number }
+	| { tag: typeof ConstantTag.Fieldref; classIndex: number; nameAndTypeIndex: number }
+	| { tag: typeof ConstantTag.Methodref; classIndex: number; nameAndTypeIndex: number }
+	| { tag: typeof ConstantTag.InterfaceMethodref; classIndex: number; nameAndTypeIndex: number }
+	| { tag: typeof ConstantTag.NameAndType; nameIndex: number; descriptorIndex: number }
+	| { tag: typeof ConstantTag.MethodHandle; referenceKind: MethodHandleKind; referenceIndex: number }
+	| { tag: typeof ConstantTag.MethodType; descriptorIndex: number }
+	| { tag: typeof ConstantTag.InvokeDynamic; bootstrapMethodAttrIndex: number; nameAndTypeIndex: number };
 
 export interface ExceptionTableEntry {
 	startPc: number;

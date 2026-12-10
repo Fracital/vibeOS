@@ -214,7 +214,7 @@ test('uxtheme, dwmapi, slc, shcore, netapi32, powrprof, wtsapi32, winsta, dui70,
 	assert.equal(call('powrprof.dll', 'PowerDeterminePlatformRole', []).eax, 1);
 	assert.equal(call('wtsapi32.dll', 'WTSRegisterSessionNotification', [1, 0]).eax, 1);
 	assert.equal(call('winsta.dll', 'WinStationRegisterConsoleNotification', [0, 1, 0]).eax, 1);
-	assert.equal(call('dui70.dll', 'InitProcessPriv', [0, 0, 0, 0, 0]).eax, 0);
+	assert.equal(call('dui70.dll', 'InitProcessPriv', [8, 0x1000000, 1, 1]).eax, 0);
 
 	// WinRT HSTRING lifecycle
 	const wHello = mem.allocStaticStringW('HelloWinRT');
@@ -226,4 +226,48 @@ test('uxtheme, dwmapi, slc, shcore, netapi32, powrprof, wtsapi32, winsta, dui70,
 	assert.equal(mem.readU32(lenOut), 10);
 	assert.equal(mem.readWString(raw.eax), 'HelloWinRT');
 	assert.equal(call('api-ms-win-core-winrt-string-l1-1-0.dll', 'WindowsDeleteString', [hStr]).eax, 0);
+});
+
+test('explorerDlls: SHGetAllAccessSA, SHCreateThreadRef, desk.cpl, ninput, shell32 #885/#899, comctl32 DSA/DPA', () => {
+	const { mem, call } = createHarness();
+
+	// shlwapi!Ordinal#563 (SHGetAllAccessSA) takes 0 args
+	assert.equal(call('shlwapi.dll', 'Ordinal#563', []).eax, 0);
+
+	// shlwapi!SHCreateThreadRef / SHSetThreadRef / SHGetThreadRef / SHReleaseThreadRef
+	const pcRef = mem.heapAlloc(4, true);
+	const ppunk = mem.heapAlloc(4, true);
+	assert.equal(call('shlwapi.dll', 'SHCreateThreadRef', [pcRef, ppunk]).eax, 0);
+	assert.equal(mem.readU32(pcRef), 1);
+	const punk = mem.readU32(ppunk);
+	assert.notEqual(punk, 0);
+	assert.equal(call('shlwapi.dll', 'SHSetThreadRef', [punk]).eax, 0);
+	const ppunkOut = mem.heapAlloc(4, true);
+	assert.equal(call('shlwapi.dll', 'SHGetThreadRef', [ppunkOut]).eax, 0);
+	assert.equal(mem.readU32(ppunkOut), punk);
+	assert.equal(call('shlwapi.dll', 'SHReleaseThreadRef', []).eax, 0);
+
+	// desk.cpl, ninput.dll, shell32 #885/#899
+	assert.equal(call('desk.cpl.dll', 'UpdateCharsetChanges', []).eax, 1);
+	assert.equal(call('ninput.dll', 'Ordinal#2506', [0x1234]).eax, 0);
+	assert.equal(call('shell32.dll', 'Ordinal#885', [0]).eax, 0);
+	assert.equal(call('shell32.dll', 'Ordinal#899', [2]).eax, 0);
+
+	// comctl32.dll DSA (#320..#327) and DPA (#328..#337)
+	const hdsa = call('comctl32.dll', 'Ordinal#320', [8, 4]).eax;
+	assert.notEqual(hdsa, 0);
+	const itemBuf = mem.heapAlloc(8, true);
+	mem.writeU32(itemBuf, 0x11223344);
+	mem.writeU32(itemBuf + 4, 0x55667788);
+	assert.equal(call('comctl32.dll', 'Ordinal#324', [hdsa, 0x7fffffff, itemBuf]).eax, 0);
+	const ptr = call('comctl32.dll', 'Ordinal#323', [hdsa, 0]).eax;
+	assert.equal(mem.readU32(ptr), 0x11223344);
+	assert.equal(mem.readU32(ptr + 4), 0x55667788);
+	assert.equal(call('comctl32.dll', 'Ordinal#321', [hdsa]).eax, 1);
+
+	const hdpa = call('comctl32.dll', 'Ordinal#328', [4]).eax;
+	assert.notEqual(hdpa, 0);
+	assert.equal(call('comctl32.dll', 'Ordinal#334', [hdpa, 0x7fffffff, 0xdeadbeef]).eax, 0);
+	assert.equal(call('comctl32.dll', 'Ordinal#332', [hdpa, 0]).eax, 0xdeadbeef);
+	assert.equal(call('comctl32.dll', 'Ordinal#329', [hdpa]).eax, 1);
 });

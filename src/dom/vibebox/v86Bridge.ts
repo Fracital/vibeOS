@@ -1726,10 +1726,16 @@ export class V86Session implements VmSession {
 	}
 
 	setKeyboardEnabled(enabled: boolean): void {
-		// Moving focus from the parent screen container into the cross-origin iframe fires blur
-		// on the container; keep guest keyboard active when the iframe itself holds focus.
-		if (this.remoteActive && !enabled && document.activeElement === this.remoteIframe) {
-			return;
+		// Moving focus from the parent screen container into the cross-origin iframe or a child
+		// element inside the screen container fires blur on the container; keep guest keyboard active.
+		if (!enabled) {
+			const active = document.activeElement;
+			if (
+				(this.remoteActive && active === this.remoteIframe) ||
+				(this.screenContainer && active && this.screenContainer.contains(active))
+			) {
+				return;
+			}
 		}
 		this.instance?.keyboard_set_status(enabled);
 	}
@@ -1805,20 +1811,38 @@ export class V86Session implements VmSession {
 	}
 
 	setFocused(focused: boolean): void {
-		if (this.remoteActive && !focused && document.activeElement === this.remoteIframe) {
-			this.focused = true;
-			return;
+		const active = document.activeElement;
+		if (!focused) {
+			if (
+				(this.remoteActive && active === this.remoteIframe) ||
+				(this.screenContainer && active && this.screenContainer.contains(active))
+			) {
+				this.focused = true;
+				return;
+			}
 		}
 		this.focused = focused;
+		if (focused && this.remoteActive && this.remoteIframe) {
+			const isHostInput =
+				active instanceof HTMLElement &&
+				(active.tagName === 'INPUT' ||
+					active.tagName === 'TEXTAREA' ||
+					active.tagName === 'SELECT' ||
+					active.isContentEditable);
+			if (!isHostInput) {
+				this.remoteIframe.focus({ preventScroll: true });
+				this.postRemote({ type: 'focus' });
+			}
+		}
 	}
 
 	setVisible(visible: boolean): void {
 		this.visible = visible;
 	}
 
-	setScale(mode: 'fit' | 'fixed', scale?: number): void {
+	setScale(mode: 'fit' | 'fill' | 'fixed', scale?: number): void {
 		if (this.remoteActive) {
-			this.postRemote({ type: 'setScale', mode, scale });
+			this.postRemote({ type: 'setScale', mode: mode === 'fixed' ? 'fixed' : 'fit', scale });
 		}
 	}
 
@@ -2115,6 +2139,9 @@ export class V86Session implements VmSession {
 		const onMouseDownOrUp = (event: MouseEvent): void => {
 			if (!this.mouseEnabled || this.paused || !vm.is_running()) return;
 			vm.mouse_set_status(true);
+			if (event.type === 'mousedown') {
+				vm.keyboard_set_status(true);
+			}
 			if (isSandboXp && !isLockedToVm()) {
 				const pos = mapClientToGuest(event.clientX, event.clientY);
 				if (pos) {

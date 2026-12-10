@@ -21,7 +21,7 @@ import { UnkernelSession } from './unkernelBridge';
 import { DosWasmXSession } from './dosWasmXBridge';
 import { VibeDosSession } from './vibeDosBridge';
 import { activeVmSessions, type VmSession } from './session';
-import { registerRunningVmDisk, unregisterRunningVmDisk } from '../vmDiskMount';
+import { notifyVmDiskWrite, registerRunningVmDisk, unregisterRunningVmDisk } from '../vmDiskMount';
 
 function createVmSession(vm: VmConfig): VmSession {
 	if (vm.engine === 'unkernel') return new UnkernelSession(vm);
@@ -743,6 +743,11 @@ const LED_ICONS: Record<string, LedIconSet> = {
 		disabled: 'mouse_16px.png',
 		fallbackSvg: 'mouse',
 	},
+	seamless: {
+		idle: 'mouse_can_seamless_16px.png',
+		disabled: 'mouse_can_seamless_16px.png',
+		fallbackSvg: 'mouse',
+	},
 	hostkey: {
 		idle: 'hostkey_16px.png',
 		pressed: 'hostkey_pressed_16px.png',
@@ -922,7 +927,7 @@ export function launchVmRuntime(
 				acpiShutdown: (closeAfter = false) => triggerAcpiShutdown(closeAfter),
 				powerOffAndClose: performPowerOffAndClose,
 			});
-			registerRunningVmDisk(vm);
+			registerRunningVmDisk(vm, { session });
 			windowHandle.focus();
 			if (typeof requestAnimationFrame === 'function') {
 				requestAnimationFrame(() => {
@@ -1706,8 +1711,11 @@ export function launchVmRuntime(
 			};
 
 			// View Modes & Fit-to-Window scaling (works for both VGA canvas, text-mode div, and cross-site runner iframe)
+			let syncQuickActionButtons = (): void => {};
+
 			const applyDisplayScale = (): void => {
-				const fitToWindow = seamlessMode || scaledMode || (autoResizeGuest && scalePercent === 100);
+				const fillWindow = seamlessMode || scaledMode;
+				const fitToWindow = fillWindow || autoResizeGuest;
 				viewport.classList.toggle('vibebox-scaled', fitToWindow);
 
 				if (session.isRemote() || session instanceof VibeDosSession) {
@@ -1715,7 +1723,11 @@ export function launchVmRuntime(
 					screenEl.style.width = '100%';
 					screenEl.style.height = '100%';
 					screenEl.style.transform = '';
-					session.setScale(fitToWindow ? 'fit' : 'fixed', Math.max(0.5, scalePercent / 100));
+					session.setScale(
+						fillWindow ? 'fill' : fitToWindow ? 'fit' : 'fixed',
+						Math.max(0.5, scalePercent / 100)
+					);
+					syncQuickActionButtons();
 					return;
 				}
 
@@ -1727,10 +1739,25 @@ export function launchVmRuntime(
 				const vpH = viewport.clientHeight;
 				const overflowsViewport = vpW > 0 && vpH > 0 && (displayW > vpW || displayH > vpH);
 
-				if (fitToWindow || overflowsViewport) {
+				if (fillWindow) {
 					viewport.style.overflow = 'hidden';
 					if (native.isGraphical) {
-						// Fit the 4:3 CRT display rectangle cleanly inside the viewport on window resize
+						screenEl.style.width = vpW > 0 ? `${vpW}px` : '100%';
+						screenEl.style.height = vpH > 0 ? `${vpH}px` : '100%';
+						screenEl.style.transform = '';
+					} else if (vpW > 0 && vpH > 0) {
+						const textW = Math.max(textScreen.offsetWidth, textScreen.scrollWidth) > 64
+							? Math.max(textScreen.offsetWidth, textScreen.scrollWidth)
+							: displayW;
+						const textH = textScreen.offsetHeight > 64 ? textScreen.offsetHeight : displayH;
+						screenEl.style.width = `${textW}px`;
+						screenEl.style.height = `${textH}px`;
+						screenEl.style.transform = `scale(${(vpW / textW).toFixed(4)}, ${(vpH / textH).toFixed(4)})`;
+					}
+				} else if (fitToWindow || overflowsViewport) {
+					viewport.style.overflow = 'hidden';
+					if (native.isGraphical) {
+						// Fit the guest display cleanly inside the viewport on window resize preserving aspect ratio
 						if (vpW > 0 && vpH > 0) {
 							const fitFactor = Math.min(vpW / displayW, vpH / displayH);
 							screenEl.style.width = `${Math.max(1, Math.round(displayW * fitFactor))}px`;
@@ -1777,6 +1804,7 @@ export function launchVmRuntime(
 						screenEl.style.transform = Math.abs(fitFactor - 1) < 0.001 ? '' : `scale(${fitFactor.toFixed(4)})`;
 					}
 				}
+				syncQuickActionButtons();
 			};
 
 			let adjustingWindowSize = false;
@@ -1805,6 +1833,7 @@ export function launchVmRuntime(
 				applyDisplayScale();
 			});
 			viewportResizeObserver.observe(viewport);
+			viewportResizeObserver.observe(windowHandle.content);
 
 			const unsubWindowState = windowHandle.onStateChange?.(() => {
 				if (closed) return;
@@ -1837,11 +1866,19 @@ export function launchVmRuntime(
 				const titleH = 30;
 				const borderW = 4;
 				const borderH = 4;
+				const chromeH = titleH + menuH + statusH + keybarH + borderH;
 
-				const maxW = Math.max(420, window.innerWidth - 24);
-				const maxH = Math.max(320, window.innerHeight - 40);
-				const targetW = Math.max(420, Math.min(maxW, guestW + borderW));
-				const targetH = Math.max(320, Math.min(maxH, guestH + titleH + menuH + statusH + keybarH + borderH));
+				// Cap auto-fit to a comfortable desktop window (<= 82% of viewport, preserving guest aspect ratio)
+				// so restoring a snapshot never blows up to fill the entire screen.
+				const maxAvailW = Math.max(420, Math.round((window.innerWidth - 48) * (isAuto ? 0.82 : 0.96)));
+				const maxAvailH = Math.max(320, Math.round((window.innerHeight - 88) * (isAuto ? 0.84 : 0.96)));
+				const maxGuestW = Math.max(320, Math.min(isAuto ? 840 : maxAvailW - borderW, maxAvailW - borderW));
+				const maxGuestH = Math.max(240, Math.min(isAuto ? 630 : maxAvailH - chromeH, maxAvailH - chromeH));
+				const fitScale = Math.min(1, maxGuestW / Math.max(1, guestW), maxGuestH / Math.max(1, guestH));
+				const fittedW = Math.round(guestW * fitScale);
+				const fittedH = Math.round(guestH * fitScale);
+				const targetW = Math.max(420, fittedW + borderW);
+				const targetH = Math.max(320, fittedH + chromeH);
 
 				adjustingWindowSize = true;
 				if (!isAuto) userResizedWindow = false;
@@ -1948,7 +1985,13 @@ export function launchVmRuntime(
 			let seamlessLastCompositeMs = 0;
 			let seamlessScratchCanvas: HTMLCanvasElement | null = null;
 			let seamlessScratchCtx: CanvasRenderingContext2D | null = null;
+			let seamlessRgbaScratch: Uint8ClampedArray<ArrayBuffer> | null = null;
+			let seamlessOutImageData: ImageData | null = null;
+			let seamlessToolbarPeekTimer = 0;
 			const seamlessOutCtx = seamlessCanvas.getContext('2d');
+
+			const findActiveRunnerFrame = (): HTMLIFrameElement | null =>
+				screenEl.querySelector<HTMLIFrameElement>('iframe.vibebox-runner-frame');
 
 			const findActiveGuestCanvas = (): HTMLCanvasElement | null => {
 				if (canvasScreen.width > 0 && canvasScreen.height > 0 && canvasScreen.style.display !== 'none') {
@@ -1970,12 +2013,56 @@ export function launchVmRuntime(
 				if (now - seamlessLastCompositeMs < 40) return;
 				seamlessLastCompositeMs = now;
 
+				const runnerFrame = findActiveRunnerFrame();
+
 				if (seamlessCompositor.getMode() === 'full' || !seamlessOutCtx) {
 					seamlessCanvas.hidden = true;
 					canvasScreen.style.opacity = '';
+					if (runnerFrame) runnerFrame.style.opacity = '';
 					return;
 				}
 
+				// Path 1: Isolated runner sessions (vibeDOS WebGPU/WebGL2/OffscreenCanvas) via MessagePort RGBA transfer
+				if (typeof session.requestSeamlessFrame === 'function') {
+					const frame = session.requestSeamlessFrame();
+					if (!frame || frame.width <= 0 || frame.height <= 0) {
+						seamlessCanvas.hidden = true;
+						if (runnerFrame) runnerFrame.style.opacity = '';
+						return;
+					}
+					const w = frame.width;
+					const h = frame.height;
+					const byteLen = w * h * 4;
+					if (frame.rgba.length < byteLen) return;
+
+					if (!seamlessRgbaScratch || seamlessRgbaScratch.length !== byteLen) {
+						seamlessRgbaScratch = new Uint8ClampedArray(new ArrayBuffer(byteLen));
+					}
+					seamlessRgbaScratch.set(frame.rgba.subarray(0, byteLen));
+
+					if (seamlessCanvas.width !== w || seamlessCanvas.height !== h) {
+						seamlessCanvas.width = w;
+						seamlessCanvas.height = h;
+						seamlessOutImageData = null;
+					}
+					if (!seamlessOutImageData || seamlessOutImageData.width !== w || seamlessOutImageData.height !== h) {
+						seamlessOutImageData = seamlessOutCtx.createImageData(w, h);
+					}
+
+					const adaptiveTaskbarPx = Math.max(28, Math.min(44, Math.round(h * 0.06)));
+					seamlessCompositor.setTaskbarHeightPx(adaptiveTaskbarPx);
+					seamlessCompositor.processFrame(seamlessRgbaScratch, w, h);
+
+					seamlessOutImageData.data.set(seamlessRgbaScratch);
+					seamlessOutCtx.clearRect(0, 0, w, h);
+					seamlessOutCtx.putImageData(seamlessOutImageData, 0, 0);
+					seamlessCanvas.style.display = '';
+					seamlessCanvas.hidden = false;
+					if (runnerFrame) runnerFrame.style.opacity = '0';
+					return;
+				}
+
+				// Path 2: In-process canvas sessions (v86, DosWasmX, unkernel)
 				const srcCanvas = findActiveGuestCanvas();
 				if (!srcCanvas) {
 					seamlessCanvas.hidden = true;
@@ -2014,6 +2101,7 @@ export function launchVmRuntime(
 
 					seamlessOutCtx.clearRect(0, 0, w, h);
 					seamlessOutCtx.putImageData(imgData, 0, 0);
+					seamlessCanvas.style.display = '';
 					seamlessCanvas.hidden = false;
 					srcCanvas.style.opacity = '0';
 				} catch {
@@ -2023,7 +2111,7 @@ export function launchVmRuntime(
 				}
 			};
 
-			const onSeamlessPointerMove = (ev: PointerEvent): void => {
+			const applySeamlessHitTestAtClientPoint = (clientX: number, clientY: number): void => {
 				if (!seamlessMode || closed) return;
 				if (childDialogs.hasOpen()) {
 					windowHandle.element.classList.remove('vibebox-seamless-pass-through');
@@ -2033,10 +2121,10 @@ export function launchVmRuntime(
 				// Keep the mini-toolbar hover lip responsive at all times.
 				const tbRect = fsToolbarWrap.getBoundingClientRect();
 				if (
-					ev.clientX >= tbRect.left &&
-					ev.clientX <= tbRect.right &&
-					ev.clientY >= tbRect.top &&
-					ev.clientY <= tbRect.bottom
+					clientX >= tbRect.left &&
+					clientX <= tbRect.right &&
+					clientY >= tbRect.top &&
+					clientY <= tbRect.bottom
 				) {
 					windowHandle.element.classList.remove('vibebox-seamless-pass-through');
 					return;
@@ -2048,8 +2136,12 @@ export function launchVmRuntime(
 				}
 
 				const rect = screenEl.getBoundingClientRect();
-				const opaque = seamlessCompositor.isOpaqueAtClientPoint(ev.clientX, ev.clientY, rect);
+				const opaque = seamlessCompositor.isOpaqueAtClientPoint(clientX, clientY, rect);
 				windowHandle.element.classList.toggle('vibebox-seamless-pass-through', !opaque);
+			};
+
+			const onSeamlessPointerMove = (ev: PointerEvent): void => {
+				applySeamlessHitTestAtClientPoint(ev.clientX, ev.clientY);
 			};
 
 			const stopSeamlessCompositor = (): void => {
@@ -2057,11 +2149,21 @@ export function launchVmRuntime(
 					window.cancelAnimationFrame(seamlessRaf);
 					seamlessRaf = 0;
 				}
+				if (seamlessToolbarPeekTimer) {
+					window.clearTimeout(seamlessToolbarPeekTimer);
+					seamlessToolbarPeekTimer = 0;
+				}
 				window.removeEventListener('pointermove', onSeamlessPointerMove);
+				session.setSeamlessMode?.(false);
 				seamlessCanvas.hidden = true;
 				canvasScreen.style.opacity = '';
 				for (const c of screenEl.querySelectorAll('canvas')) {
 					if (c !== seamlessCanvas) c.style.opacity = '';
+				}
+				const runnerFrame = findActiveRunnerFrame();
+				if (runnerFrame) {
+					runnerFrame.style.opacity = '';
+					runnerFrame.style.background = '#000000';
 				}
 				windowHandle.element.classList.remove('vibebox-seamless-pass-through');
 			};
@@ -2092,14 +2194,38 @@ export function launchVmRuntime(
 					viewport.style.background = 'transparent';
 					screenEl.style.background = 'transparent';
 
+					session.setSeamlessMode?.(true, (normX, normY) => {
+						const rect = screenEl.getBoundingClientRect();
+						if (rect.width <= 0 || rect.height <= 0) return;
+						applySeamlessHitTestAtClientPoint(
+							rect.left + normX * rect.width,
+							rect.top + normY * rect.height
+						);
+					});
+
 					seamlessLastCompositeMs = 0;
 					window.addEventListener('pointermove', onSeamlessPointerMove, { passive: true });
 					seamlessRaf = window.requestAnimationFrame(compositeSeamlessFrame);
 
-					showStatus(`Seamless mode enabled (press ${hostKeyLabel(vm.hostKey)}+L to exit)`);
+					// Briefly reveal the bottom mini-toolbar so Exit Seamless (Host+L) is immediately visible.
+					if (!miniToolbarPinned) {
+						fsToolbarWrap.classList.add('is-pinned');
+						if (seamlessToolbarPeekTimer) window.clearTimeout(seamlessToolbarPeekTimer);
+						seamlessToolbarPeekTimer = window.setTimeout(() => {
+							seamlessToolbarPeekTimer = 0;
+							if (!miniToolbarPinned) fsToolbarWrap.classList.remove('is-pinned');
+						}, 2600);
+					}
+
+					showStatus(
+						`Seamless mode enabled (press ${hostKeyLabel(vm.hostKey)}+L or click Exit Seamless in the bottom toolbar)`
+					);
 				} else {
 					seamlessMode = false;
 					stopSeamlessCompositor();
+					if (!miniToolbarPinned) {
+						fsToolbarWrap.classList.remove('is-pinned');
+					}
 					winEl.classList.remove('vibebox-window-seamless');
 					mainWin.element.classList.remove('vibebox-seamless-active');
 					viewport.classList.remove('vibebox-seamless-active');
@@ -2120,6 +2246,8 @@ export function launchVmRuntime(
 					showStatus('Exited seamless mode');
 				}
 				applyChromeVisibility();
+				syncLeds();
+				syncQuickActionButtons();
 				restoreScreenFocus();
 			};
 
@@ -2154,13 +2282,14 @@ export function launchVmRuntime(
 						const detail = document.createElement('p');
 						detail.className = 'vibebox-confirm-detail';
 						detail.textContent =
-							`Guest windows and the guest taskbar will merge directly onto your host desktop with live click-through. ` +
-							`You can go back to windowed mode at any time by pressing ${hostLabel}+L or using the floating mini-toolbar.`;
+							`Guest windows and the guest taskbar will integrate directly onto your host desktop with live click-through. ` +
+							`Exit at any time with ${hostLabel}+L or the floating bottom mini-toolbar "Exit Seamless" button.`;
 
 						const suppressLabel = document.createElement('label');
 						suppressLabel.className = 'vqt-checkbox vibebox-suppress-check';
 						const suppressInput = document.createElement('input');
 						suppressInput.type = 'checkbox';
+						suppressInput.checked = true;
 						suppressLabel.append(suppressInput, document.createTextNode('Do not show this message again'));
 
 						textCol.append(msg, detail, suppressLabel);
@@ -2478,6 +2607,12 @@ export function launchVmRuntime(
 			});
 			makeLed('video', { clickable: true, onClick: takeScreenshot });
 			makeLed('mouse', { clickable: true, onClick: toggleMouseIntegration });
+			const seamlessLed = makeLed('seamless', {
+				clickable: true,
+				text: 'Seamless',
+				onClick: toggleSeamlessMode,
+			});
+			seamlessLed.el.classList.add('vibebox-led-seamless');
 			const hostKeyLed = makeLed('hostkey', { text: hostKeyLabel(vm.hostKey) });
 
 			const setLedState = (item: LedItem | undefined, enabled: boolean, title: string): void => {
@@ -2587,6 +2722,13 @@ export function launchVmRuntime(
 							? 'Mouse Integration: Enabled (Host+I to toggle)'
 							: 'Mouse Integration: Disabled (click screen to capture pointer)'
 				);
+
+				setLedState(
+					seamlessLed,
+					seamlessMode,
+					`Seamless Mode (${hostKeyLabel(vm.hostKey)}+L) - Integrate guest windows onto the desktop`
+				);
+				seamlessLed.el.classList.toggle('vibebox-led-seamless-on', seamlessMode);
 
 				if (hostKeyLed.labelEl) {
 					const label = hostKeyLabel(vm.hostKey);
@@ -3633,6 +3775,53 @@ export function launchVmRuntime(
 				}
 			);
 
+			// Quick right-aligned Fit-to-Window and Seamless Mode buttons in the VM menubar
+			const menubarActions = document.createElement('div');
+			menubarActions.className = 'vibebox-menubar-actions';
+
+			const menubarFitBtn = document.createElement('button');
+			menubarFitBtn.type = 'button';
+			menubarFitBtn.className = 'vibebox-menubar-quickbtn';
+			menubarFitBtn.textContent = 'Fit';
+			menubarFitBtn.addEventListener('click', (ev) => {
+				ev.stopPropagation();
+				toggleAutoResizeGuest();
+			});
+
+			const menubarSeamlessBtn = document.createElement('button');
+			menubarSeamlessBtn.type = 'button';
+			menubarSeamlessBtn.className = 'vibebox-menubar-quickbtn vibebox-menubar-seamless';
+			const seamlessBtnIcon = document.createElement('img');
+			seamlessBtnIcon.width = 14;
+			seamlessBtnIcon.height = 14;
+			seamlessBtnIcon.alt = '';
+			seamlessBtnIcon.draggable = false;
+			seamlessBtnIcon.src = VBOX_ICON_URL('mouse_can_seamless_16px.png');
+			const seamlessBtnText = document.createElement('span');
+			seamlessBtnText.textContent = 'Seamless';
+			menubarSeamlessBtn.append(seamlessBtnIcon, seamlessBtnText);
+			menubarSeamlessBtn.addEventListener('click', (ev) => {
+				ev.stopPropagation();
+				toggleSeamlessMode();
+			});
+
+			menubarActions.append(menubarFitBtn, menubarSeamlessBtn);
+			menubar.element.appendChild(menubarActions);
+
+			syncQuickActionButtons = (): void => {
+				const fitOn = autoResizeGuest || scaledMode;
+				menubarFitBtn.classList.toggle('is-active', fitOn);
+				menubarFitBtn.setAttribute('aria-pressed', fitOn ? 'true' : 'false');
+				menubarFitBtn.title = fitOn
+					? `Auto-resize / Fit Guest to Window: On (${hostKeyLabel(vm.hostKey)}+G to toggle, ${hostKeyLabel(vm.hostKey)}+A to adjust window)`
+					: `Auto-resize / Fit Guest to Window: Off (${hostKeyLabel(vm.hostKey)}+G to enable)`;
+
+				menubarSeamlessBtn.classList.toggle('is-active', seamlessMode);
+				menubarSeamlessBtn.setAttribute('aria-pressed', seamlessMode ? 'true' : 'false');
+				menubarSeamlessBtn.title = `Seamless Mode (${hostKeyLabel(vm.hostKey)}+L) - Integrate guest windows onto the desktop`;
+			};
+			syncQuickActionButtons();
+
 			mainWin.setMenuBar(menubar.element);
 			mainWin.setCentralWidget(centralWrap);
 			mainWin.setStatusBar(statusBar);
@@ -3978,7 +4167,7 @@ export function launchVmRuntime(
 							if (!scaledMode && autoResizeGuest) adjustWindowSize(true);
 							applyDisplayScale();
 							focusVmDisplay();
-							registerRunningVmDisk(vm);
+							registerRunningVmDisk(vm, { session });
 						},
 						onError: (msg) => {
 							if (closed) return;
@@ -3996,6 +4185,9 @@ export function launchVmRuntime(
 						onDiskActivity: (drive, kind) => {
 							if (closed) return;
 							pulseLed(drive, kind);
+							if (kind === 'write') {
+								notifyVmDiskWrite(vmId);
+							}
 						},
 						onNetActivity: (dir) => {
 							if (closed) return;

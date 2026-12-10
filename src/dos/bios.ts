@@ -923,6 +923,10 @@ export class PcBios {
 		}
 	}
 
+	getDisk(drive: number): DiskImage | undefined {
+		return this.disks.get(drive & 0xFF);
+	}
+
 	attachDisk(drive: number, imageBytes: Uint8Array, readOnly = false): DiskImage {
 		const copy = new Uint8Array(imageBytes.length);
 		copy.set(imageBytes);

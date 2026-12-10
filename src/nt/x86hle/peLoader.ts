@@ -411,6 +411,9 @@ function applyRelocations(
 		cursor += blockSize;
 	}
 
+	if (relocationsApplied > 0) {
+		mem.notifyCodeWrite(loadBase, info.sizeOfImage);
+	}
 	return relocationsApplied;
 }
 

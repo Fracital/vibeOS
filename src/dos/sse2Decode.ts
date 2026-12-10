@@ -391,44 +391,49 @@ export function execSse2Opcode0F(
 			return false;
 		}
 
-		// Packed integer unpack / pack / compare (66 0F 60..6D)
-		case 0x60: { const m = host.decodeModRm(); simd.punpcklbw(m.reg, readSrc128(host, m)); return true; }
-		case 0x61: { const m = host.decodeModRm(); simd.punpcklwd(m.reg, readSrc128(host, m)); return true; }
-		case 0x62: { const m = host.decodeModRm(); simd.punpckldq(m.reg, readSrc128(host, m)); return true; }
-		case 0x63: { const m = host.decodeModRm(); simd.packsswb(m.reg, readSrc128(host, m)); return true; }
-		case 0x64: { const m = host.decodeModRm(); simd.pcmpgtb(m.reg, readSrc128(host, m)); return true; }
-		case 0x65: { const m = host.decodeModRm(); simd.pcmpgtw(m.reg, readSrc128(host, m)); return true; }
-		case 0x66: { const m = host.decodeModRm(); simd.pcmpgtd(m.reg, readSrc128(host, m)); return true; }
-		case 0x67: { const m = host.decodeModRm(); simd.packuswb(m.reg, readSrc128(host, m)); return true; }
-		case 0x68: { const m = host.decodeModRm(); simd.punpckhbw(m.reg, readSrc128(host, m)); return true; }
-		case 0x69: { const m = host.decodeModRm(); simd.punpckhwd(m.reg, readSrc128(host, m)); return true; }
-		case 0x6A: { const m = host.decodeModRm(); simd.punpckhdq(m.reg, readSrc128(host, m)); return true; }
-		case 0x6B: { const m = host.decodeModRm(); simd.packssdw(m.reg, readSrc128(host, m)); return true; }
+		// Packed integer unpack / pack / compare (0F 60..6B = 64-bit MMX when prefix===0, 66 0F 60..6D = 128-bit SSE2)
+		case 0x60: { const m = host.decodeModRm(); simd.punpcklbw(m.reg, prefix === 0x66 ? readSrc128(host, m) : readSrc64(host, m)); return true; }
+		case 0x61: { const m = host.decodeModRm(); simd.punpcklwd(m.reg, prefix === 0x66 ? readSrc128(host, m) : readSrc64(host, m)); return true; }
+		case 0x62: { const m = host.decodeModRm(); simd.punpckldq(m.reg, prefix === 0x66 ? readSrc128(host, m) : readSrc64(host, m)); return true; }
+		case 0x63: { const m = host.decodeModRm(); simd.packsswb(m.reg, prefix === 0x66 ? readSrc128(host, m) : readSrc64(host, m)); return true; }
+		case 0x64: { const m = host.decodeModRm(); simd.pcmpgtb(m.reg, prefix === 0x66 ? readSrc128(host, m) : readSrc64(host, m)); return true; }
+		case 0x65: { const m = host.decodeModRm(); simd.pcmpgtw(m.reg, prefix === 0x66 ? readSrc128(host, m) : readSrc64(host, m)); return true; }
+		case 0x66: { const m = host.decodeModRm(); simd.pcmpgtd(m.reg, prefix === 0x66 ? readSrc128(host, m) : readSrc64(host, m)); return true; }
+		case 0x67: { const m = host.decodeModRm(); simd.packuswb(m.reg, prefix === 0x66 ? readSrc128(host, m) : readSrc64(host, m)); return true; }
+		case 0x68: { const m = host.decodeModRm(); simd.punpckhbw(m.reg, prefix === 0x66 ? readSrc128(host, m) : readSrc64(host, m)); return true; }
+		case 0x69: { const m = host.decodeModRm(); simd.punpckhwd(m.reg, prefix === 0x66 ? readSrc128(host, m) : readSrc64(host, m)); return true; }
+		case 0x6A: { const m = host.decodeModRm(); simd.punpckhdq(m.reg, prefix === 0x66 ? readSrc128(host, m) : readSrc64(host, m)); return true; }
+		case 0x6B: { const m = host.decodeModRm(); simd.packssdw(m.reg, prefix === 0x66 ? readSrc128(host, m) : readSrc64(host, m)); return true; }
 		case 0x6C: { const m = host.decodeModRm(); simd.punpcklqdq(m.reg, readSrc128(host, m)); return true; }
 		case 0x6D: { const m = host.decodeModRm(); simd.punpckhqdq(m.reg, readSrc128(host, m)); return true; }
 
-		// MOVD xmm, r/m32 (66 0F 6E)
+		// MOVD mm/xmm, r/m32 (0F 6E / 66 0F 6E)
 		case 0x6E: {
 			const m = host.decodeModRm();
 			simd.movdFromGpr(m.reg, host.readRm32(m));
 			return true;
 		}
 
-		// MOVDQA (66 0F 6F), MOVDQU (F3 0F 6F)
+		// MOVQ mm, mm/m64 (0F 6F), MOVDQA (66 0F 6F), MOVDQU (F3 0F 6F)
 		case 0x6F: {
 			const m = host.decodeModRm();
-			const src = readSrc128(host, m);
-			if (prefix === 0xF3) simd.movdqu(m.reg, src);
-			else simd.movdqa(m.reg, src);
+			if (prefix === 0) {
+				simd.movq(m.reg, readSrc64(host, m));
+			} else if (prefix === 0xF3) {
+				simd.movdqu(m.reg, readSrc128(host, m));
+			} else {
+				simd.movdqa(m.reg, readSrc128(host, m));
+			}
 			return true;
 		}
 
-		// PSHUFD (66), PSHUFHW (F3), PSHUFLW (F2) (0F 70)
+		// PSHUFW (0F 70, 64-bit MMX), PSHUFD (66), PSHUFHW (F3), PSHUFLW (F2)
 		case 0x70: {
 			const m = host.decodeModRm();
-			const src = readSrc128(host, m);
+			const src = prefix === 0 ? readSrc64(host, m) : readSrc128(host, m);
 			const imm = host.fetch8();
-			if (prefix === 0xF3) simd.pshufhw(m.reg, src, imm);
+			if (prefix === 0) simd.pshuflw(m.reg, src, imm);
+			else if (prefix === 0xF3) simd.pshufhw(m.reg, src, imm);
 			else if (prefix === 0xF2) simd.pshuflw(m.reg, src, imm);
 			else simd.pshufd(m.reg, src, imm);
 			return true;
@@ -464,16 +469,16 @@ export function execSse2Opcode0F(
 			return true;
 		}
 
-		// PCMPEQB/W/D (0F 74..76)
-		case 0x74: { const m = host.decodeModRm(); simd.pcmpeqb(m.reg, readSrc128(host, m)); return true; }
-		case 0x75: { const m = host.decodeModRm(); simd.pcmpeqw(m.reg, readSrc128(host, m)); return true; }
-		case 0x76: { const m = host.decodeModRm(); simd.pcmpeqd(m.reg, readSrc128(host, m)); return true; }
+		// PCMPEQB/W/D (0F 74..76: 64-bit MMX when prefix===0, 128-bit SSE2 when 0x66)
+		case 0x74: { const m = host.decodeModRm(); simd.pcmpeqb(m.reg, prefix === 0x66 ? readSrc128(host, m) : readSrc64(host, m)); return true; }
+		case 0x75: { const m = host.decodeModRm(); simd.pcmpeqw(m.reg, prefix === 0x66 ? readSrc128(host, m) : readSrc64(host, m)); return true; }
+		case 0x76: { const m = host.decodeModRm(); simd.pcmpeqd(m.reg, prefix === 0x66 ? readSrc128(host, m) : readSrc64(host, m)); return true; }
 
 		// EMMS (0F 77)
 		case 0x77:
 			return true;
 
-		// MOVD r/m32, xmm (66 0F 7E) / MOVQ xmm, xmm/m64 (F3 0F 7E)
+		// MOVD r/m32, mm/xmm (0F 7E / 66 0F 7E) / MOVQ xmm, xmm/m64 (F3 0F 7E)
 		case 0x7E: {
 			const m = host.decodeModRm();
 			if (prefix === 0xF3) {
@@ -484,12 +489,15 @@ export function execSse2Opcode0F(
 			return true;
 		}
 
-		// MOVDQA / MOVDQU store (66/F3 0F 7F)
+		// MOVQ mm/m64, mm (0F 7F) / MOVDQA / MOVDQU store (66/F3 0F 7F)
 		case 0x7F: {
 			const m = host.decodeModRm();
 			if (m.mod === 3) {
-				if (prefix === 0xF3) simd.movdqu(m.rm, m.reg);
+				if (prefix === 0) simd.movq(m.rm, m.reg);
+				else if (prefix === 0xF3) simd.movdqu(m.rm, m.reg);
 				else simd.movdqa(m.rm, m.reg);
+			} else if (prefix === 0) {
+				writeMemU64(host, m, simd.movqToGpr(m.reg));
 			} else {
 				writeMem128FromXmm(host, m, m.reg);
 			}
@@ -542,12 +550,12 @@ export function execSse2Opcode0F(
 			return true;
 		}
 
-		// Packed shifts, arithmetic, logical, conversions (0F D1..FF)
-		case 0xD1: { const m = host.decodeModRm(); simd.psrlwXmm(m.reg, readSrc128(host, m)); return true; }
-		case 0xD2: { const m = host.decodeModRm(); simd.psrldXmm(m.reg, readSrc128(host, m)); return true; }
-		case 0xD3: { const m = host.decodeModRm(); simd.psrlqXmm(m.reg, readSrc128(host, m)); return true; }
-		case 0xD4: { const m = host.decodeModRm(); simd.paddq(m.reg, readSrc128(host, m)); return true; }
-		case 0xD5: { const m = host.decodeModRm(); simd.pmullw(m.reg, readSrc128(host, m)); return true; }
+		// Packed shifts, arithmetic, logical, conversions (0F D1..FF: 64-bit MMX when prefix===0, 128-bit SSE2 when 0x66)
+		case 0xD1: { const m = host.decodeModRm(); simd.psrlwXmm(m.reg, prefix === 0x66 ? readSrc128(host, m) : readSrc64(host, m)); return true; }
+		case 0xD2: { const m = host.decodeModRm(); simd.psrldXmm(m.reg, prefix === 0x66 ? readSrc128(host, m) : readSrc64(host, m)); return true; }
+		case 0xD3: { const m = host.decodeModRm(); simd.psrlqXmm(m.reg, prefix === 0x66 ? readSrc128(host, m) : readSrc64(host, m)); return true; }
+		case 0xD4: { const m = host.decodeModRm(); simd.paddq(m.reg, prefix === 0x66 ? readSrc128(host, m) : readSrc64(host, m)); return true; }
+		case 0xD5: { const m = host.decodeModRm(); simd.pmullw(m.reg, prefix === 0x66 ? readSrc128(host, m) : readSrc64(host, m)); return true; }
 
 		// MOVQ xmm/m64, xmm (66 0F D6)
 		case 0xD6: {
@@ -560,27 +568,28 @@ export function execSse2Opcode0F(
 			return true;
 		}
 
-		// PMOVMSKB r32, xmm (66 0F D7)
+		// PMOVMSKB r32, mm/xmm (0F D7 / 66 0F D7)
 		case 0xD7: {
 			const m = host.decodeModRm();
-			host.setReg32(m.reg, simd.pmovmskb(m.rm) >>> 0);
+			const bits = simd.pmovmskb(m.rm) >>> 0;
+			host.setReg32(m.reg, prefix === 0x66 ? bits : (bits & 0xFF));
 			return true;
 		}
 
-		case 0xD8: { const m = host.decodeModRm(); simd.psubusb(m.reg, readSrc128(host, m)); return true; }
-		case 0xD9: { const m = host.decodeModRm(); simd.psubusw(m.reg, readSrc128(host, m)); return true; }
-		case 0xDA: { const m = host.decodeModRm(); simd.pminub(m.reg, readSrc128(host, m)); return true; }
-		case 0xDB: { const m = host.decodeModRm(); simd.pand(m.reg, readSrc128(host, m)); return true; }
-		case 0xDC: { const m = host.decodeModRm(); simd.paddusb(m.reg, readSrc128(host, m)); return true; }
-		case 0xDD: { const m = host.decodeModRm(); simd.paddusw(m.reg, readSrc128(host, m)); return true; }
-		case 0xDE: { const m = host.decodeModRm(); simd.pmaxub(m.reg, readSrc128(host, m)); return true; }
-		case 0xDF: { const m = host.decodeModRm(); simd.pandn(m.reg, readSrc128(host, m)); return true; }
-		case 0xE0: { const m = host.decodeModRm(); simd.pavgb(m.reg, readSrc128(host, m)); return true; }
-		case 0xE1: { const m = host.decodeModRm(); simd.psrawXmm(m.reg, readSrc128(host, m)); return true; }
-		case 0xE2: { const m = host.decodeModRm(); simd.psradXmm(m.reg, readSrc128(host, m)); return true; }
-		case 0xE3: { const m = host.decodeModRm(); simd.pavgw(m.reg, readSrc128(host, m)); return true; }
-		case 0xE4: { const m = host.decodeModRm(); simd.pmulhuw(m.reg, readSrc128(host, m)); return true; }
-		case 0xE5: { const m = host.decodeModRm(); simd.pmulhw(m.reg, readSrc128(host, m)); return true; }
+		case 0xD8: { const m = host.decodeModRm(); simd.psubusb(m.reg, prefix === 0x66 ? readSrc128(host, m) : readSrc64(host, m)); return true; }
+		case 0xD9: { const m = host.decodeModRm(); simd.psubusw(m.reg, prefix === 0x66 ? readSrc128(host, m) : readSrc64(host, m)); return true; }
+		case 0xDA: { const m = host.decodeModRm(); simd.pminub(m.reg, prefix === 0x66 ? readSrc128(host, m) : readSrc64(host, m)); return true; }
+		case 0xDB: { const m = host.decodeModRm(); simd.pand(m.reg, prefix === 0x66 ? readSrc128(host, m) : readSrc64(host, m)); return true; }
+		case 0xDC: { const m = host.decodeModRm(); simd.paddusb(m.reg, prefix === 0x66 ? readSrc128(host, m) : readSrc64(host, m)); return true; }
+		case 0xDD: { const m = host.decodeModRm(); simd.paddusw(m.reg, prefix === 0x66 ? readSrc128(host, m) : readSrc64(host, m)); return true; }
+		case 0xDE: { const m = host.decodeModRm(); simd.pmaxub(m.reg, prefix === 0x66 ? readSrc128(host, m) : readSrc64(host, m)); return true; }
+		case 0xDF: { const m = host.decodeModRm(); simd.pandn(m.reg, prefix === 0x66 ? readSrc128(host, m) : readSrc64(host, m)); return true; }
+		case 0xE0: { const m = host.decodeModRm(); simd.pavgb(m.reg, prefix === 0x66 ? readSrc128(host, m) : readSrc64(host, m)); return true; }
+		case 0xE1: { const m = host.decodeModRm(); simd.psrawXmm(m.reg, prefix === 0x66 ? readSrc128(host, m) : readSrc64(host, m)); return true; }
+		case 0xE2: { const m = host.decodeModRm(); simd.psradXmm(m.reg, prefix === 0x66 ? readSrc128(host, m) : readSrc64(host, m)); return true; }
+		case 0xE3: { const m = host.decodeModRm(); simd.pavgw(m.reg, prefix === 0x66 ? readSrc128(host, m) : readSrc64(host, m)); return true; }
+		case 0xE4: { const m = host.decodeModRm(); simd.pmulhuw(m.reg, prefix === 0x66 ? readSrc128(host, m) : readSrc64(host, m)); return true; }
+		case 0xE5: { const m = host.decodeModRm(); simd.pmulhw(m.reg, prefix === 0x66 ? readSrc128(host, m) : readSrc64(host, m)); return true; }
 
 		// CVTTPD2DQ (66), CVTDQ2PD (F3), CVTPD2DQ (F2) (0F E6)
 		case 0xE6: {
@@ -591,37 +600,39 @@ export function execSse2Opcode0F(
 			return true;
 		}
 
-		// MOVNTDQ m128, xmm (66 0F E7)
+		// MOVNTQ m64, mm (0F E7) / MOVNTDQ m128, xmm (66 0F E7)
 		case 0xE7: {
 			const m = host.decodeModRm();
 			if (m.mod === 3) return false;
-			writeMem128FromXmm(host, m, m.reg);
+			if (prefix === 0) writeMemU64(host, m, simd.movqToGpr(m.reg));
+			else writeMem128FromXmm(host, m, m.reg);
 			return true;
 		}
 
-		case 0xE8: { const m = host.decodeModRm(); simd.psubsb(m.reg, readSrc128(host, m)); return true; }
-		case 0xE9: { const m = host.decodeModRm(); simd.psubsw(m.reg, readSrc128(host, m)); return true; }
-		case 0xEA: { const m = host.decodeModRm(); simd.pminsw(m.reg, readSrc128(host, m)); return true; }
-		case 0xEB: { const m = host.decodeModRm(); simd.por(m.reg, readSrc128(host, m)); return true; }
-		case 0xEC: { const m = host.decodeModRm(); simd.paddsb(m.reg, readSrc128(host, m)); return true; }
-		case 0xED: { const m = host.decodeModRm(); simd.paddsw(m.reg, readSrc128(host, m)); return true; }
-		case 0xEE: { const m = host.decodeModRm(); simd.pmaxsw(m.reg, readSrc128(host, m)); return true; }
-		case 0xEF: { const m = host.decodeModRm(); simd.pxor(m.reg, readSrc128(host, m)); return true; }
-		case 0xF1: { const m = host.decodeModRm(); simd.psllwXmm(m.reg, readSrc128(host, m)); return true; }
-		case 0xF2: { const m = host.decodeModRm(); simd.pslldXmm(m.reg, readSrc128(host, m)); return true; }
-		case 0xF3: { const m = host.decodeModRm(); simd.psllqXmm(m.reg, readSrc128(host, m)); return true; }
-		case 0xF4: { const m = host.decodeModRm(); simd.pmuludq(m.reg, readSrc128(host, m)); return true; }
-		case 0xF5: { const m = host.decodeModRm(); simd.pmaddwd(m.reg, readSrc128(host, m)); return true; }
-		case 0xF6: { const m = host.decodeModRm(); simd.psadbw(m.reg, readSrc128(host, m)); return true; }
+		case 0xE8: { const m = host.decodeModRm(); simd.psubsb(m.reg, prefix === 0x66 ? readSrc128(host, m) : readSrc64(host, m)); return true; }
+		case 0xE9: { const m = host.decodeModRm(); simd.psubsw(m.reg, prefix === 0x66 ? readSrc128(host, m) : readSrc64(host, m)); return true; }
+		case 0xEA: { const m = host.decodeModRm(); simd.pminsw(m.reg, prefix === 0x66 ? readSrc128(host, m) : readSrc64(host, m)); return true; }
+		case 0xEB: { const m = host.decodeModRm(); simd.por(m.reg, prefix === 0x66 ? readSrc128(host, m) : readSrc64(host, m)); return true; }
+		case 0xEC: { const m = host.decodeModRm(); simd.paddsb(m.reg, prefix === 0x66 ? readSrc128(host, m) : readSrc64(host, m)); return true; }
+		case 0xED: { const m = host.decodeModRm(); simd.paddsw(m.reg, prefix === 0x66 ? readSrc128(host, m) : readSrc64(host, m)); return true; }
+		case 0xEE: { const m = host.decodeModRm(); simd.pmaxsw(m.reg, prefix === 0x66 ? readSrc128(host, m) : readSrc64(host, m)); return true; }
+		case 0xEF: { const m = host.decodeModRm(); simd.pxor(m.reg, prefix === 0x66 ? readSrc128(host, m) : readSrc64(host, m)); return true; }
+		case 0xF1: { const m = host.decodeModRm(); simd.psllwXmm(m.reg, prefix === 0x66 ? readSrc128(host, m) : readSrc64(host, m)); return true; }
+		case 0xF2: { const m = host.decodeModRm(); simd.pslldXmm(m.reg, prefix === 0x66 ? readSrc128(host, m) : readSrc64(host, m)); return true; }
+		case 0xF3: { const m = host.decodeModRm(); simd.psllqXmm(m.reg, prefix === 0x66 ? readSrc128(host, m) : readSrc64(host, m)); return true; }
+		case 0xF4: { const m = host.decodeModRm(); simd.pmuludq(m.reg, prefix === 0x66 ? readSrc128(host, m) : readSrc64(host, m)); return true; }
+		case 0xF5: { const m = host.decodeModRm(); simd.pmaddwd(m.reg, prefix === 0x66 ? readSrc128(host, m) : readSrc64(host, m)); return true; }
+		case 0xF6: { const m = host.decodeModRm(); simd.psadbw(m.reg, prefix === 0x66 ? readSrc128(host, m) : readSrc64(host, m)); return true; }
 
-		// MASKMOVDQU xmm1, xmm2 (66 0F F7)
+		// MASKMOVQ mm1, mm2 (0F F7, 8 bytes) / MASKMOVDQU xmm1, xmm2 (66 0F F7, 16 bytes)
 		case 0xF7: {
 			const m = host.decodeModRm();
 			const srcOff = (m.reg & 7) << 4;
 			const maskOff = (m.rm & 7) << 4;
 			const seg = host.getDefaultDataSeg();
 			const edi = host.getEdi();
-			for (let i = 0; i < 16; i++) {
+			const len = prefix === 0x66 ? 16 : 8;
+			for (let i = 0; i < len; i++) {
 				if ((simd.xmmU8[maskOff + i] & 0x80) !== 0) {
 					host.writeMem8(seg, (edi + i) >>> 0, simd.xmmU8[srcOff + i]);
 				}
@@ -629,13 +640,13 @@ export function execSse2Opcode0F(
 			return true;
 		}
 
-		case 0xF8: { const m = host.decodeModRm(); simd.psubb(m.reg, readSrc128(host, m)); return true; }
-		case 0xF9: { const m = host.decodeModRm(); simd.psubw(m.reg, readSrc128(host, m)); return true; }
-		case 0xFA: { const m = host.decodeModRm(); simd.psubd(m.reg, readSrc128(host, m)); return true; }
-		case 0xFB: { const m = host.decodeModRm(); simd.psubq(m.reg, readSrc128(host, m)); return true; }
-		case 0xFC: { const m = host.decodeModRm(); simd.paddb(m.reg, readSrc128(host, m)); return true; }
-		case 0xFD: { const m = host.decodeModRm(); simd.paddw(m.reg, readSrc128(host, m)); return true; }
-		case 0xFE: { const m = host.decodeModRm(); simd.paddd(m.reg, readSrc128(host, m)); return true; }
+		case 0xF8: { const m = host.decodeModRm(); simd.psubb(m.reg, prefix === 0x66 ? readSrc128(host, m) : readSrc64(host, m)); return true; }
+		case 0xF9: { const m = host.decodeModRm(); simd.psubw(m.reg, prefix === 0x66 ? readSrc128(host, m) : readSrc64(host, m)); return true; }
+		case 0xFA: { const m = host.decodeModRm(); simd.psubd(m.reg, prefix === 0x66 ? readSrc128(host, m) : readSrc64(host, m)); return true; }
+		case 0xFB: { const m = host.decodeModRm(); simd.psubq(m.reg, prefix === 0x66 ? readSrc128(host, m) : readSrc64(host, m)); return true; }
+		case 0xFC: { const m = host.decodeModRm(); simd.paddb(m.reg, prefix === 0x66 ? readSrc128(host, m) : readSrc64(host, m)); return true; }
+		case 0xFD: { const m = host.decodeModRm(); simd.paddw(m.reg, prefix === 0x66 ? readSrc128(host, m) : readSrc64(host, m)); return true; }
+		case 0xFE: { const m = host.decodeModRm(); simd.paddd(m.reg, prefix === 0x66 ? readSrc128(host, m) : readSrc64(host, m)); return true; }
 
 		default:
 			return false;

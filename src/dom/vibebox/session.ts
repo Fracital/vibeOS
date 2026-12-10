@@ -67,7 +67,7 @@ export interface VmSession {
 	attachSecondaryDisk?(slot: VmStorageSlot | null): Promise<void>;
 	setFocused(focused: boolean): void;
 	setVisible(visible: boolean): void;
-	setScale(mode: 'fit' | 'fixed', scale?: number): void;
+	setScale(mode: 'fit' | 'fill' | 'fixed', scale?: number): void;
 	getNativeDisplaySize(): { width: number; height: number; isGraphical: boolean };
 	getInstance(): unknown;
 	isRunning(): boolean;
@@ -77,8 +77,13 @@ export interface VmSession {
 	isRemote(): boolean;
 	capturePreview(): string | null;
 	captureScreenshot(): string | null;
+	setSeamlessMode?(enabled: boolean, onPointerNorm?: (normX: number, normY: number) => void): void;
+	requestSeamlessFrame?(): { width: number; height: number; rgba: Uint8ClampedArray } | null;
 	saveState(): Promise<ArrayBuffer>;
 	restoreState(buf: ArrayBuffer): Promise<void>;
+	getLiveDiskInfo?(): Promise<{ size: number; sectorSize: number; drive: number; readOnly: boolean } | null>;
+	readLiveDisk?(offset: number, length: number): Promise<Uint8Array>;
+	writeLiveDisk?(offset: number, data: Uint8Array): Promise<void>;
 	getStats(): VmSessionStats;
 	destroy(): Promise<void>;
 }

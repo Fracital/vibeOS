@@ -22,7 +22,9 @@ import {
 } from '../hostProcessRegistry';
 import {
 	VIBEDOS_HOST_PROTOCOL,
+	VIBEDOS_MODIFIER_CODES,
 	buildRemoteChunkUrl,
+	domCodeToPs2Scancodes,
 	type HostToRunnerMsg,
 	type RunnerToHostMsg,
 	type VibeDosCpuRegs,
@@ -31,6 +33,21 @@ import {
 	type VibeDosRemoteDiskMeta,
 	type VibeDosShaderMode,
 } from './vibeDosProtocol';
+
+function isEditableOrMenuElement(target: EventTarget | null): boolean {
+	if (!(target instanceof HTMLElement)) return false;
+	const tag = target.tagName;
+	if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+	if (target.isContentEditable) return true;
+	if (
+		target.closest(
+			'[role="dialog"], [role="menu"], .vibebox-dialog, .vibebox-menu, .vibebox-popup, .vibebox-keybar, .context-menu, .app-menu, .menu-popup'
+		)
+	) {
+		return true;
+	}
+	return false;
+}
 
 export type { VibeDosGpuInfo, VibeDosShaderMode };
 
@@ -394,6 +411,18 @@ export class VibeDosSession implements VmSession {
 		number,
 		{ resolve: () => void; reject: (err: Error) => void }
 	>();
+	private pendingDiskInfoRequests = new Map<
+		number,
+		(info: { size: number; sectorSize: number; drive: number; readOnly: boolean } | null) => void
+	>();
+	private pendingDiskReadRequests = new Map<
+		number,
+		{ resolve: (data: Uint8Array) => void; reject: (err: Error) => void }
+	>();
+	private pendingDiskWriteRequests = new Map<
+		number,
+		{ resolve: () => void; reject: (err: Error) => void }
+	>();
 	private lastPreviewDataUrl: string | null = null;
 	private lastScreenshotDataUrl: string | null = null;
 
@@ -418,8 +447,14 @@ export class VibeDosSession implements VmSession {
 	private gpuInfo: VibeDosGpuInfo | null = null;
 	private shaderMode: VibeDosShaderMode = 'nearest';
 	private gpuInfoListeners = new Set<(info: VibeDosGpuInfo | null) => void>();
+	private latestSeamlessFrame: { width: number; height: number; rgba: Uint8ClampedArray } | null = null;
+	private seamlessFrameInFlight = false;
+	private onSeamlessPointerNorm: ((normX: number, normY: number) => void) | null = null;
 
 	private loadAbort: AbortController | null = null;
+	private parentKeyCleanup: (() => void) | null = null;
+	private parentHeldModifiers = new Set<string>();
+	private parentSyntheticModifiers = new Set<string>();
 	private hostPid: number | null = null;
 	private cpuUserMicros = 0;
 	private cpuSystemMicros = 0;
@@ -488,6 +523,78 @@ export class VibeDosSession implements VmSession {
 				resolve(regs);
 			});
 			this.postToRunner({ type: 'get-regs', requestId });
+		});
+	}
+
+	async getLiveDiskInfo(): Promise<{ size: number; sectorSize: number; drive: number; readOnly: boolean } | null> {
+		if (!this.port || this.destroyed) return null;
+		const requestId = this.reqIdCounter++;
+		return await new Promise((resolve) => {
+			const timer = window.setTimeout(() => {
+				if (this.pendingDiskInfoRequests.delete(requestId)) {
+					resolve(null);
+				}
+			}, 3000);
+			this.pendingDiskInfoRequests.set(requestId, (info) => {
+				window.clearTimeout(timer);
+				resolve(info);
+			});
+			this.postToRunner({ type: 'vm-disk-info', requestId });
+		});
+	}
+
+	async readLiveDisk(offset: number, length: number): Promise<Uint8Array> {
+		if (!this.port || this.destroyed) {
+			throw new Error('vibeDOS session is not running.');
+		}
+		const requestId = this.reqIdCounter++;
+		return await new Promise<Uint8Array>((resolve, reject) => {
+			const timer = window.setTimeout(() => {
+				if (this.pendingDiskReadRequests.delete(requestId)) {
+					reject(new Error('Timed out reading live VM disk.'));
+				}
+			}, 10000);
+			this.pendingDiskReadRequests.set(requestId, {
+				resolve: (data) => {
+					window.clearTimeout(timer);
+					resolve(data);
+				},
+				reject: (err) => {
+					window.clearTimeout(timer);
+					reject(err);
+				},
+			});
+			this.postToRunner({ type: 'vm-disk-read', requestId, offset, length });
+		});
+	}
+
+	async writeLiveDisk(offset: number, data: Uint8Array): Promise<void> {
+		if (!this.port || this.destroyed) {
+			throw new Error('vibeDOS session is not running.');
+		}
+		const requestId = this.reqIdCounter++;
+		const copy = new Uint8Array(data.byteLength);
+		copy.set(data);
+		return await new Promise<void>((resolve, reject) => {
+			const timer = window.setTimeout(() => {
+				if (this.pendingDiskWriteRequests.delete(requestId)) {
+					reject(new Error('Timed out writing live VM disk.'));
+				}
+			}, 10000);
+			this.pendingDiskWriteRequests.set(requestId, {
+				resolve: () => {
+					window.clearTimeout(timer);
+					resolve();
+				},
+				reject: (err) => {
+					window.clearTimeout(timer);
+					reject(err);
+				},
+			});
+			this.postToRunner(
+				{ type: 'vm-disk-write', requestId, offset, data: copy },
+				copy.byteLength > 0 ? [copy.buffer] : undefined
+			);
 		});
 	}
 
@@ -667,6 +774,7 @@ export class VibeDosSession implements VmSession {
 			this.iframe = mounted.iframe;
 			this.port = mounted.port;
 			this.crossOrigin = target.crossOrigin;
+			this.installParentKeyboardBridge();
 			this.startedAt = Date.now();
 			this.diskReads = 0;
 			this.diskWrites = 0;
@@ -864,7 +972,11 @@ export class VibeDosSession implements VmSession {
 	): Promise<{ iframe: HTMLIFrameElement; port: MessagePort; crossOriginIsolated: boolean } | null> {
 		return new Promise((resolve) => {
 			for (const child of Array.from(screenContainer.children)) {
-				if (child instanceof HTMLElement && !child.classList.contains('vibebox-runner-frame')) {
+				if (
+					child instanceof HTMLElement &&
+					!child.classList.contains('vibebox-runner-frame') &&
+					!child.classList.contains('vibebox-seamless-canvas')
+				) {
 					if (child.dataset.vibedosHidden !== 'true') {
 						child.dataset.vibedosPrevDisplay = child.style.display;
 						child.dataset.vibedosHidden = 'true';
@@ -934,6 +1046,7 @@ export class VibeDosSession implements VmSession {
 	}
 
 	private teardownRunner(): void {
+		this.uninstallParentKeyboardBridge();
 		for (const resolve of this.pendingRegsRequests.values()) {
 			resolve(null);
 		}
@@ -946,6 +1059,18 @@ export class VibeDosSession implements VmSession {
 			pending.reject(new Error('vibeDOS session closed before restoreState completed.'));
 		}
 		this.pendingRestoreStateRequests.clear();
+		for (const resolve of this.pendingDiskInfoRequests.values()) {
+			resolve(null);
+		}
+		this.pendingDiskInfoRequests.clear();
+		for (const pending of this.pendingDiskReadRequests.values()) {
+			pending.reject(new Error('vibeDOS session closed before live disk read completed.'));
+		}
+		this.pendingDiskReadRequests.clear();
+		for (const pending of this.pendingDiskWriteRequests.values()) {
+			pending.reject(new Error('vibeDOS session closed before live disk write completed.'));
+		}
+		this.pendingDiskWriteRequests.clear();
 
 		if (this.port) {
 			this.postToRunner({ type: 'stop' });
@@ -970,6 +1095,140 @@ export class VibeDosSession implements VmSession {
 			this.gpuInfo = null;
 			this.emitGpuInfo();
 		}
+	}
+
+	private releaseParentModifiers(): void {
+		if (this.parentHeldModifiers.size === 0) {
+			this.parentSyntheticModifiers.clear();
+			return;
+		}
+		const codes: number[] = [];
+		for (const code of Array.from(this.parentHeldModifiers)) {
+			const brk = domCodeToPs2Scancodes(code, true);
+			if (brk) codes.push(...brk);
+		}
+		this.parentHeldModifiers.clear();
+		this.parentSyntheticModifiers.clear();
+		if (codes.length > 0 && this.port && !this.destroyed) {
+			this.postToRunner({ type: 'scancodes', codes });
+		}
+	}
+
+	private uninstallParentKeyboardBridge(): void {
+		this.releaseParentModifiers();
+		this.parentKeyCleanup?.();
+		this.parentKeyCleanup = null;
+	}
+
+	private installParentKeyboardBridge(): void {
+		this.uninstallParentKeyboardBridge();
+
+		const syncModifierGroup = (
+			codes: number[],
+			active: boolean,
+			leftCode: string,
+			rightCode: string
+		): void => {
+			const leftHeld = this.parentHeldModifiers.has(leftCode);
+			const rightHeld = this.parentHeldModifiers.has(rightCode);
+			if (active) {
+				if (!leftHeld && !rightHeld) {
+					this.parentHeldModifiers.add(leftCode);
+					this.parentSyntheticModifiers.add(leftCode);
+					const make = domCodeToPs2Scancodes(leftCode, false);
+					if (make) codes.push(...make);
+				}
+			} else {
+				if (leftHeld) {
+					this.parentHeldModifiers.delete(leftCode);
+					this.parentSyntheticModifiers.delete(leftCode);
+					const brk = domCodeToPs2Scancodes(leftCode, true);
+					if (brk) codes.push(...brk);
+				}
+				if (rightHeld) {
+					this.parentHeldModifiers.delete(rightCode);
+					this.parentSyntheticModifiers.delete(rightCode);
+					const brk = domCodeToPs2Scancodes(rightCode, true);
+					if (brk) codes.push(...brk);
+				}
+			}
+		};
+
+		const shouldForwardParentKey = (event: KeyboardEvent): boolean => {
+			if (this.destroyed || !this.port) return false;
+			if (!this.focused || !this.keyboardEnabled || !this.running || this.paused) return false;
+			// When the iframe itself has focus, vibeDosHost.ts handles keydown/keyup directly.
+			if (this.iframe && document.activeElement === this.iframe) return false;
+			if (isEditableOrMenuElement(event.target) || isEditableOrMenuElement(document.activeElement)) {
+				return false;
+			}
+			if (event.metaKey || (event.ctrlKey && event.altKey)) return false;
+			return true;
+		};
+
+		const onKeyDown = (event: KeyboardEvent): void => {
+			if (!shouldForwardParentKey(event)) return;
+			const scancodes = domCodeToPs2Scancodes(event.code, false);
+			if (!scancodes) return;
+			event.preventDefault();
+
+			if (VIBEDOS_MODIFIER_CODES.has(event.code)) {
+				if (event.repeat) return;
+				this.parentSyntheticModifiers.delete(event.code);
+				this.parentHeldModifiers.add(event.code);
+				this.postToRunner({ type: 'scancodes', codes: scancodes });
+				return;
+			}
+
+			const codes: number[] = [];
+			syncModifierGroup(codes, event.shiftKey, 'ShiftLeft', 'ShiftRight');
+			syncModifierGroup(codes, event.ctrlKey, 'ControlLeft', 'ControlRight');
+			syncModifierGroup(codes, event.altKey, 'AltLeft', 'AltRight');
+			codes.push(...scancodes);
+			this.postToRunner({ type: 'scancodes', codes });
+		};
+
+		const onKeyUp = (event: KeyboardEvent): void => {
+			if (!shouldForwardParentKey(event)) return;
+			const scancodes = domCodeToPs2Scancodes(event.code, true);
+			if (!scancodes) return;
+			event.preventDefault();
+
+			if (VIBEDOS_MODIFIER_CODES.has(event.code)) {
+				this.parentHeldModifiers.delete(event.code);
+				this.parentSyntheticModifiers.delete(event.code);
+				this.postToRunner({ type: 'scancodes', codes: scancodes });
+				return;
+			}
+
+			const codes: number[] = [...scancodes];
+			for (const modCode of Array.from(this.parentSyntheticModifiers)) {
+				const stillDown =
+					((modCode === 'ShiftLeft' || modCode === 'ShiftRight') && event.shiftKey) ||
+					((modCode === 'ControlLeft' || modCode === 'ControlRight') && event.ctrlKey) ||
+					((modCode === 'AltLeft' || modCode === 'AltRight') && event.altKey);
+				if (stillDown) continue;
+				this.parentSyntheticModifiers.delete(modCode);
+				this.parentHeldModifiers.delete(modCode);
+				const brk = domCodeToPs2Scancodes(modCode, true);
+				if (brk) codes.push(...brk);
+			}
+			this.postToRunner({ type: 'scancodes', codes });
+		};
+
+		const onWindowBlur = (): void => {
+			this.releaseParentModifiers();
+		};
+
+		window.addEventListener('keydown', onKeyDown);
+		window.addEventListener('keyup', onKeyUp);
+		window.addEventListener('blur', onWindowBlur);
+
+		this.parentKeyCleanup = () => {
+			window.removeEventListener('keydown', onKeyDown);
+			window.removeEventListener('keyup', onKeyUp);
+			window.removeEventListener('blur', onWindowBlur);
+		};
 	}
 
 	private async handleRunnerDiskReadChunk(
@@ -1041,6 +1300,10 @@ export class VibeDosSession implements VmSession {
 				}
 				vibeBoxStore.setState(this.vmId, 'running');
 				this.callbacks.onReady?.();
+				if (this.focused && this.iframe && !isEditableOrMenuElement(document.activeElement)) {
+					this.iframe.focus({ preventScroll: true });
+					this.postToRunner({ type: 'focus' });
+				}
 				window.setTimeout(() => {
 					if (sequence === this.generation && !this.destroyed && this.port) {
 						this.capturePreview();
@@ -1137,9 +1400,60 @@ export class VibeDosSession implements VmSession {
 				return;
 			}
 
+			case 'vm-disk-info-result': {
+				const resolve = this.pendingDiskInfoRequests.get(msg.requestId);
+				if (resolve) {
+					this.pendingDiskInfoRequests.delete(msg.requestId);
+					if (msg.ok && typeof msg.size === 'number') {
+						resolve({
+							size: msg.size,
+							sectorSize: msg.sectorSize ?? 512,
+							drive: msg.drive ?? 0x80,
+							readOnly: Boolean(msg.readOnly),
+						});
+					} else {
+						resolve(null);
+					}
+				}
+				return;
+			}
+
+			case 'vm-disk-read-result': {
+				const pending = this.pendingDiskReadRequests.get(msg.requestId);
+				if (pending) {
+					this.pendingDiskReadRequests.delete(msg.requestId);
+					if (msg.ok && msg.data) {
+						pending.resolve(msg.data);
+					} else {
+						pending.reject(new Error(msg.error || 'Failed to read live VM disk.'));
+					}
+				}
+				return;
+			}
+
+			case 'vm-disk-write-result': {
+				const pending = this.pendingDiskWriteRequests.get(msg.requestId);
+				if (pending) {
+					this.pendingDiskWriteRequests.delete(msg.requestId);
+					if (msg.ok) {
+						pending.resolve();
+					} else {
+						pending.reject(new Error(msg.error || 'Failed to write live VM disk.'));
+					}
+				}
+				return;
+			}
+
 			case 'pointer-lock': {
 				this.pointerLocked = msg.locked;
 				this.callbacks.onPointerLockChange?.(msg.locked);
+				return;
+			}
+
+			case 'focus-request': {
+				this.focused = true;
+				this.keyboardEnabled = true;
+				this.postToRunner({ type: 'set-input', focused: true, keyboard: true });
 				return;
 			}
 
@@ -1147,6 +1461,23 @@ export class VibeDosSession implements VmSession {
 				if (msg.absolute) {
 					this.callbacks.onMouseIntegration?.(true);
 				}
+				return;
+			}
+
+			case 'seamless-frame': {
+				this.seamlessFrameInFlight = false;
+				if (msg.width > 0 && msg.height > 0 && msg.rgbaBuffer.byteLength >= msg.width * msg.height * 4) {
+					this.latestSeamlessFrame = {
+						width: msg.width,
+						height: msg.height,
+						rgba: new Uint8ClampedArray(msg.rgbaBuffer),
+					};
+				}
+				return;
+			}
+
+			case 'seamless-pointer': {
+				this.onSeamlessPointerNorm?.(msg.normX, msg.normY);
 				return;
 			}
 
@@ -1262,6 +1593,11 @@ export class VibeDosSession implements VmSession {
 	}
 
 	setKeyboardEnabled(enabled: boolean): void {
+		// Moving focus from the parent screen container into the vibedos-host iframe fires blur
+		// on the container; keep guest keyboard active when the iframe itself holds focus.
+		if (!enabled && this.iframe && document.activeElement === this.iframe) {
+			return;
+		}
 		this.keyboardEnabled = enabled;
 		this.postToRunner({ type: 'set-input', keyboard: enabled });
 	}
@@ -1300,8 +1636,19 @@ export class VibeDosSession implements VmSession {
 	}
 
 	setFocused(focused: boolean): void {
+		if (!focused && this.iframe && document.activeElement === this.iframe) {
+			this.focused = true;
+			return;
+		}
 		this.focused = focused;
+		if (!focused) {
+			this.releaseParentModifiers();
+		}
 		this.postToRunner({ type: 'set-input', focused });
+		if (focused && this.iframe && !isEditableOrMenuElement(document.activeElement)) {
+			this.iframe.focus({ preventScroll: true });
+			this.postToRunner({ type: 'focus' });
+		}
 	}
 
 	setVisible(visible: boolean): void {
@@ -1309,8 +1656,31 @@ export class VibeDosSession implements VmSession {
 		this.postToRunner({ type: 'set-input', visible });
 	}
 
-	setScale(mode: 'fit' | 'fixed', scale?: number): void {
+	setScale(mode: 'fit' | 'fill' | 'fixed', scale?: number): void {
 		this.postToRunner({ type: 'set-scale', mode, scale });
+	}
+
+	setSeamlessMode(enabled: boolean, onPointerNorm?: (normX: number, normY: number) => void): void {
+		this.onSeamlessPointerNorm = enabled ? (onPointerNorm ?? null) : null;
+		this.seamlessFrameInFlight = false;
+		if (!enabled) {
+			this.latestSeamlessFrame = null;
+		}
+		if (this.iframe) {
+			this.iframe.style.background = enabled ? 'transparent' : '#000000';
+			if (!enabled) {
+				this.iframe.style.opacity = '';
+			}
+		}
+		this.postToRunner({ type: 'set-seamless', enabled });
+	}
+
+	requestSeamlessFrame(): { width: number; height: number; rgba: Uint8ClampedArray } | null {
+		if (!this.seamlessFrameInFlight && this.port && !this.destroyed) {
+			this.seamlessFrameInFlight = true;
+			this.postToRunner({ type: 'request-seamless-frame' });
+		}
+		return this.latestSeamlessFrame;
 	}
 
 	getNativeDisplaySize(): { width: number; height: number; isGraphical: boolean } {

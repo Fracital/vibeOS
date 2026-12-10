@@ -8,6 +8,7 @@ import {
 	isHelperWin32Window,
 	isSecondaryTopLevelWin32Window,
 	selectPrimaryWin32Window,
+	type Win32CompatProfile,
 	type Win32ContextMenuSnapshot,
 	type Win32MenuItemSnapshot,
 	type Win32MenuSnapshot,
@@ -108,6 +109,7 @@ export interface Win32SecondaryWindowHost {
 export interface Win32HtmlRendererOptions {
 	theme?: Win32HtmlTheme;
 	winTheme?: Win32WindowsTheme;
+	osProfile?: Win32CompatProfile;
 	embedded?: boolean;
 	onHostMessage?: (msg: X86HleHostMessage) => void;
 	onTitleChange?: (title: string) => void;
@@ -1710,6 +1712,785 @@ const RENDERER_CSS = `
 	min-width: 72px;
 	height: 22px;
 }
+
+/* =========================================================================
+   Per-OS uxtheme Client Controls & Dropdown Menus
+   Applies when data-w32-os is set on .w32-desktop and .w32-window.
+   Classic profiles (win95/win98/winme/winnt4/win2k) and standalone Wine apps
+   without data-w32-os stay on classic #d4d0c8 chrome above.
+   ========================================================================= */
+
+/* --- Windows XP (Luna) --------------------------------------------------- */
+.w32-desktop[data-w32-os="winxp"],
+.w32-window[data-w32-os="winxp"] {
+	--w32-face: #ece9d8;
+	--w32-light: #ffffff;
+	--w32-hilight: #f5f4ea;
+	--w32-shadow: #aca899;
+	--w32-dkshadow: #716f64;
+	--w32-sel-bg: #316ac5;
+	--w32-sel-fg: #ffffff;
+	font-family: "Tahoma", "Noto Sans", sans-serif;
+	font-size: 11px;
+}
+.w32-desktop[data-w32-os="winxp"] .w32-menubar,
+.w32-window[data-w32-os="winxp"] .w32-menubar {
+	background: #ece9d8;
+	border-bottom: 1px solid #d8d2bd;
+	box-shadow: none;
+}
+.w32-desktop[data-w32-os="winxp"] .w32-menu-popup,
+.w32-window[data-w32-os="winxp"] .w32-menu-popup,
+.w32-desktop[data-w32-os="winxp"] .w32-menu-subpopup,
+.w32-window[data-w32-os="winxp"] .w32-menu-subpopup {
+	background: #ffffff;
+	border: 1px solid #aca899;
+	box-shadow: 2px 2px 3px rgba(0, 0, 0, 0.25);
+	padding: 2px;
+}
+.w32-desktop[data-w32-os="winxp"] .w32-menu-item:hover:not(.w32-disabled),
+.w32-window[data-w32-os="winxp"] .w32-menu-item:hover:not(.w32-disabled),
+.w32-desktop[data-w32-os="winxp"] .w32-menu-top:hover:not(.w32-disabled),
+.w32-window[data-w32-os="winxp"] .w32-menu-top:hover:not(.w32-disabled),
+.w32-desktop[data-w32-os="winxp"] .w32-menu-top.w32-open,
+.w32-window[data-w32-os="winxp"] .w32-menu-top.w32-open {
+	background: #316ac5;
+	color: #ffffff;
+}
+.w32-desktop[data-w32-os="winxp"] .w32-menu-sep,
+.w32-window[data-w32-os="winxp"] .w32-menu-sep {
+	height: 1px;
+	margin: 3px 2px;
+	border: none;
+	background: #aca899;
+}
+.w32-desktop[data-w32-os="winxp"] .w32-btn,
+.w32-window[data-w32-os="winxp"] .w32-btn,
+.w32-window.w32-shell-about[data-w32-os="winxp"] .w32-btn {
+	background: linear-gradient(180deg, #ffffff 0%, #f4f3ee 82%, #d6d0c5 100%);
+	color: #000000;
+	border: 1px solid #003c74;
+	border-radius: 3px;
+	box-shadow: inset 0 -1px 2px rgba(0, 0, 0, 0.08);
+	padding: 0 4px;
+}
+.w32-desktop[data-w32-os="winxp"] .w32-btn:hover:not(:disabled),
+.w32-window[data-w32-os="winxp"] .w32-btn:hover:not(:disabled),
+.w32-window.w32-shell-about[data-w32-os="winxp"] .w32-btn:hover:not(:disabled) {
+	box-shadow: inset 0 0 0 1px #fdd889, inset 0 0 0 2px #f8b330;
+}
+.w32-desktop[data-w32-os="winxp"] .w32-btn.w32-btn-default,
+.w32-window[data-w32-os="winxp"] .w32-btn.w32-btn-default {
+	outline: none;
+	box-shadow: inset 0 0 0 1px #cee7ff, inset 0 0 0 2px #6982ee;
+}
+.w32-desktop[data-w32-os="winxp"] .w32-btn:active:not(:disabled),
+.w32-window[data-w32-os="winxp"] .w32-btn:active:not(:disabled),
+.w32-window.w32-shell-about[data-w32-os="winxp"] .w32-btn:active:not(:disabled) {
+	background: linear-gradient(180deg, #e5e4dc 0%, #eeede5 100%);
+	border: 1px solid #003c74;
+	box-shadow: inset 1px 1px 2px rgba(0, 0, 0, 0.16);
+	padding: 0 4px;
+}
+.w32-desktop[data-w32-os="winxp"] .w32-tab-item,
+.w32-window[data-w32-os="winxp"] .w32-tab-item,
+.w32-desktop[data-w32-os="winxp"] .w32-tab-btn,
+.w32-window[data-w32-os="winxp"] .w32-tab-btn {
+	background: linear-gradient(180deg, #ffffff 0%, #f0efe8 100%);
+	border: 1px solid #919b9c;
+	border-bottom: none;
+	border-radius: 3px 3px 0 0;
+	box-shadow: none;
+}
+.w32-desktop[data-w32-os="winxp"] .w32-tab-item:hover:not(.w32-tab-active),
+.w32-window[data-w32-os="winxp"] .w32-tab-item:hover:not(.w32-tab-active) {
+	border-top: 2px solid #ffc73c;
+}
+.w32-desktop[data-w32-os="winxp"] .w32-tab-item.w32-tab-active,
+.w32-window[data-w32-os="winxp"] .w32-tab-item.w32-tab-active {
+	background: #fcfcfe;
+	border-top: 2px solid #e68b2c;
+}
+.w32-desktop[data-w32-os="winxp"] .w32-tab-body,
+.w32-window[data-w32-os="winxp"] .w32-tab-body {
+	background: #fcfcfe;
+	border: 1px solid #919b9c;
+	box-shadow: none;
+}
+.w32-desktop[data-w32-os="winxp"] .w32-edit,
+.w32-window[data-w32-os="winxp"] .w32-edit,
+.w32-desktop[data-w32-os="winxp"] .w32-listbox,
+.w32-window[data-w32-os="winxp"] .w32-listbox,
+.w32-desktop[data-w32-os="winxp"] .w32-combobox,
+.w32-window[data-w32-os="winxp"] .w32-combobox,
+.w32-desktop[data-w32-os="winxp"] .w32-listview,
+.w32-window[data-w32-os="winxp"] .w32-listview,
+.w32-desktop[data-w32-os="winxp"] .w32-treeview,
+.w32-window[data-w32-os="winxp"] .w32-treeview {
+	border: 1px solid #7f9db9;
+	box-shadow: none;
+}
+.w32-desktop[data-w32-os="winxp"] .w32-lv-col,
+.w32-window[data-w32-os="winxp"] .w32-lv-col,
+.w32-desktop[data-w32-os="winxp"] .w32-header-item,
+.w32-window[data-w32-os="winxp"] .w32-header-item {
+	background: linear-gradient(180deg, #faf9f4 0%, #ebeadb 100%);
+	border: none;
+	border-right: 1px solid #c7c5b2;
+	border-bottom: 2px solid #d6d2c2;
+	box-shadow: none;
+}
+.w32-desktop[data-w32-os="winxp"] .w32-check-label input,
+.w32-window[data-w32-os="winxp"] .w32-check-label input {
+	accent-color: #21a121;
+}
+.w32-window.w32-shell-about[data-w32-os="winxp"] > .w32-client {
+	background: #ece9d8;
+}
+
+/* --- Windows 7 (Aero) ---------------------------------------------------- */
+.w32-desktop[data-w32-os="win7"],
+.w32-window[data-w32-os="win7"] {
+	--w32-face: #f0f0f0;
+	--w32-light: #ffffff;
+	--w32-hilight: #f5f5f5;
+	--w32-shadow: #a0a0a0;
+	--w32-dkshadow: #696969;
+	--w32-sel-bg: #3399ff;
+	--w32-sel-fg: #ffffff;
+	font-family: "Segoe UI", "Noto Sans", sans-serif;
+	font-size: 12px;
+	-webkit-font-smoothing: antialiased;
+}
+.w32-desktop[data-w32-os="win7"] *,
+.w32-desktop[data-w32-os="win7"] *::before,
+.w32-desktop[data-w32-os="win7"] *::after,
+.w32-window[data-w32-os="win7"] * {
+	font-family: "Segoe UI", "Noto Sans", sans-serif;
+}
+.w32-desktop[data-w32-os="win7"] .w32-menubar,
+.w32-window[data-w32-os="win7"] .w32-menubar {
+	height: 21px;
+	min-height: 21px;
+	background: linear-gradient(180deg, #ffffff 0%, #f5f6fa 45%, #e5eaf5 46%, #e1e6f6 100%);
+	border-bottom: 1px solid #b6bcc6;
+	box-shadow: none;
+	padding: 0 3px;
+}
+.w32-desktop[data-w32-os="win7"] .w32-menu-top,
+.w32-window[data-w32-os="win7"] .w32-menu-top {
+	height: 18px;
+	padding: 0 6px;
+	font-size: 12px;
+	border-radius: 2px;
+}
+.w32-desktop[data-w32-os="win7"] .w32-menu-top:hover:not(.w32-disabled),
+.w32-window[data-w32-os="win7"] .w32-menu-top:hover:not(.w32-disabled),
+.w32-desktop[data-w32-os="win7"] .w32-menu-top.w32-open,
+.w32-window[data-w32-os="win7"] .w32-menu-top.w32-open {
+	background: linear-gradient(180deg, rgba(235, 244, 254, 0.92) 0%, rgba(207, 228, 254, 0.92) 100%);
+	color: #000000;
+	box-shadow: inset 0 0 0 1px #aecff7;
+}
+.w32-desktop[data-w32-os="win7"] .w32-menu-popup,
+.w32-window[data-w32-os="win7"] .w32-menu-popup,
+.w32-desktop[data-w32-os="win7"] .w32-menu-subpopup,
+.w32-window[data-w32-os="win7"] .w32-menu-subpopup {
+	background: linear-gradient(90deg, #f1f1f1 0px, #f1f1f1 24px, #e2e3e3 24px, #ffffff 25px, #f0f0f0 26px);
+	border: 1px solid #979797;
+	box-shadow: 2px 2px 4px rgba(0, 0, 0, 0.28);
+	padding: 2px;
+}
+.w32-desktop[data-w32-os="win7"] .w32-menu-item,
+.w32-window[data-w32-os="win7"] .w32-menu-item {
+	font-size: 12px;
+	padding: 3px 16px 3px 6px;
+	border-radius: 2px;
+}
+.w32-desktop[data-w32-os="win7"] .w32-menu-item:hover:not(.w32-disabled),
+.w32-window[data-w32-os="win7"] .w32-menu-item:hover:not(.w32-disabled) {
+	background: linear-gradient(180deg, rgba(235, 244, 254, 0.92) 0%, rgba(207, 228, 254, 0.92) 100%);
+	color: #000000;
+	box-shadow: inset 0 0 0 1px #aecff7;
+}
+.w32-desktop[data-w32-os="win7"] .w32-menu-sep,
+.w32-window[data-w32-os="win7"] .w32-menu-sep {
+	height: 2px;
+	margin: 3px 2px 3px 26px;
+	border-top: 1px solid #e0e0e0;
+	border-bottom: 1px solid #ffffff;
+}
+.w32-desktop[data-w32-os="win7"] .w32-btn,
+.w32-window[data-w32-os="win7"] .w32-btn,
+.w32-window.w32-shell-about[data-w32-os="win7"] .w32-btn {
+	background: linear-gradient(180deg, #f2f2f2 0%, #ebebeb 50%, #dddddd 50%, #cfcfcf 100%);
+	color: #000000;
+	border: 1px solid #707070;
+	border-radius: 3px;
+	box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.65);
+	padding: 0 6px;
+}
+.w32-desktop[data-w32-os="win7"] .w32-btn:hover:not(:disabled),
+.w32-window[data-w32-os="win7"] .w32-btn:hover:not(:disabled),
+.w32-window.w32-shell-about[data-w32-os="win7"] .w32-btn:hover:not(:disabled) {
+	background: linear-gradient(180deg, #eaf6fd 0%, #d9f0fc 50%, #bee6fd 50%, #a7d9f5 100%);
+	border-color: #3c7fb1;
+	box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.75);
+}
+.w32-desktop[data-w32-os="win7"] .w32-btn.w32-btn-default,
+.w32-window[data-w32-os="win7"] .w32-btn.w32-btn-default {
+	border-color: #3c7fb1;
+	outline: none;
+	box-shadow: inset 0 0 0 1px #8fd3ff;
+}
+.w32-desktop[data-w32-os="win7"] .w32-btn:active:not(:disabled),
+.w32-window[data-w32-os="win7"] .w32-btn:active:not(:disabled),
+.w32-window.w32-shell-about[data-w32-os="win7"] .w32-btn:active:not(:disabled) {
+	background: linear-gradient(180deg, #e5f4fc 0%, #c4e5f6 50%, #98d1ef 50%, #68b3db 100%);
+	border-color: #2c628b;
+	box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.18);
+	padding: 0 6px;
+}
+.w32-desktop[data-w32-os="win7"] .w32-tab-item,
+.w32-window[data-w32-os="win7"] .w32-tab-item,
+.w32-desktop[data-w32-os="win7"] .w32-tab-btn,
+.w32-window[data-w32-os="win7"] .w32-tab-btn {
+	background: linear-gradient(180deg, #f2f2f2 0%, #ebebeb 50%, #dddddd 50%, #cfcfcf 100%);
+	border: 1px solid #898c95;
+	border-bottom: none;
+	border-radius: 2px 2px 0 0;
+	box-shadow: none;
+}
+.w32-desktop[data-w32-os="win7"] .w32-tab-item:hover:not(.w32-tab-active),
+.w32-window[data-w32-os="win7"] .w32-tab-item:hover:not(.w32-tab-active) {
+	background: linear-gradient(180deg, #eaf6fd 0%, #d9f0fc 50%, #bee6fd 50%, #a7d9f5 100%);
+	border-color: #3c7fb1;
+}
+.w32-desktop[data-w32-os="win7"] .w32-tab-item.w32-tab-active,
+.w32-window[data-w32-os="win7"] .w32-tab-item.w32-tab-active {
+	background: #ffffff;
+	border-color: #898c95;
+}
+.w32-desktop[data-w32-os="win7"] .w32-tab-body,
+.w32-window[data-w32-os="win7"] .w32-tab-body {
+	background: #ffffff;
+	border: 1px solid #898c95;
+	box-shadow: none;
+}
+.w32-desktop[data-w32-os="win7"] .w32-edit,
+.w32-window[data-w32-os="win7"] .w32-edit,
+.w32-desktop[data-w32-os="win7"] .w32-listbox,
+.w32-window[data-w32-os="win7"] .w32-listbox,
+.w32-desktop[data-w32-os="win7"] .w32-combobox,
+.w32-window[data-w32-os="win7"] .w32-combobox,
+.w32-desktop[data-w32-os="win7"] .w32-listview,
+.w32-window[data-w32-os="win7"] .w32-listview,
+.w32-desktop[data-w32-os="win7"] .w32-treeview,
+.w32-window[data-w32-os="win7"] .w32-treeview {
+	border: 1px solid #abadb3;
+	box-shadow: none;
+}
+.w32-desktop[data-w32-os="win7"] .w32-edit:focus,
+.w32-window[data-w32-os="win7"] .w32-edit:focus {
+	border-color: #3c7fb1;
+}
+.w32-desktop[data-w32-os="win7"] .w32-lv-col,
+.w32-window[data-w32-os="win7"] .w32-lv-col,
+.w32-desktop[data-w32-os="win7"] .w32-header-item,
+.w32-window[data-w32-os="win7"] .w32-header-item {
+	background: linear-gradient(180deg, #ffffff 0%, #f2f2f2 100%);
+	border: none;
+	border-right: 1px solid #d5d5d5;
+	border-bottom: 1px solid #d5d5d5;
+	box-shadow: none;
+}
+.w32-desktop[data-w32-os="win7"] .w32-statusbar,
+.w32-window[data-w32-os="win7"] .w32-statusbar {
+	background: #f0f0f0;
+	border-top: 1px solid #d5d5d5;
+}
+.w32-desktop[data-w32-os="win7"] .w32-statusbar-pane,
+.w32-window[data-w32-os="win7"] .w32-statusbar-pane {
+	border: none;
+	border-right: 1px solid #d7d7d7;
+}
+.w32-desktop[data-w32-os="win7"] .w32-check-label input,
+.w32-window[data-w32-os="win7"] .w32-check-label input {
+	accent-color: #3c7fb1;
+}
+.w32-window.w32-shell-about[data-w32-os="win7"] > .w32-client {
+	background: #f0f0f0;
+}
+
+/* --- Windows 8.1 & Windows 10 (Flat Fluent / Metro) ---------------------- */
+.w32-desktop[data-w32-os="win81"],
+.w32-window[data-w32-os="win81"],
+.w32-desktop[data-w32-os="win10"],
+.w32-window[data-w32-os="win10"] {
+	--w32-face: #f0f0f0;
+	--w32-light: #ffffff;
+	--w32-hilight: #f5f5f5;
+	--w32-shadow: #cccccc;
+	--w32-dkshadow: #adadad;
+	--w32-sel-bg: #0078d7;
+	--w32-sel-fg: #ffffff;
+	font-family: "Segoe UI", "Noto Sans", sans-serif;
+	font-size: 12px;
+	-webkit-font-smoothing: antialiased;
+}
+.w32-desktop[data-w32-os="win81"] *,
+.w32-desktop[data-w32-os="win81"] *::before,
+.w32-desktop[data-w32-os="win81"] *::after,
+.w32-window[data-w32-os="win81"] *,
+.w32-desktop[data-w32-os="win10"] *,
+.w32-desktop[data-w32-os="win10"] *::before,
+.w32-desktop[data-w32-os="win10"] *::after,
+.w32-window[data-w32-os="win10"] * {
+	font-family: "Segoe UI", "Noto Sans", sans-serif;
+}
+.w32-desktop[data-w32-os="win81"] .w32-menubar,
+.w32-window[data-w32-os="win81"] .w32-menubar,
+.w32-desktop[data-w32-os="win10"] .w32-menubar,
+.w32-window[data-w32-os="win10"] .w32-menubar {
+	height: 22px;
+	min-height: 22px;
+	background: #ffffff;
+	border-bottom: 1px solid #e5e5e5;
+	box-shadow: none;
+	padding: 0 2px;
+}
+.w32-desktop[data-w32-os="win81"] .w32-menu-top,
+.w32-window[data-w32-os="win81"] .w32-menu-top,
+.w32-desktop[data-w32-os="win10"] .w32-menu-top,
+.w32-window[data-w32-os="win10"] .w32-menu-top {
+	height: 20px;
+	padding: 0 7px;
+	font-size: 12px;
+}
+.w32-desktop[data-w32-os="win81"] .w32-menu-top:hover:not(.w32-disabled),
+.w32-window[data-w32-os="win81"] .w32-menu-top:hover:not(.w32-disabled),
+.w32-desktop[data-w32-os="win81"] .w32-menu-top.w32-open,
+.w32-window[data-w32-os="win81"] .w32-menu-top.w32-open,
+.w32-desktop[data-w32-os="win10"] .w32-menu-top:hover:not(.w32-disabled),
+.w32-window[data-w32-os="win10"] .w32-menu-top:hover:not(.w32-disabled),
+.w32-desktop[data-w32-os="win10"] .w32-menu-top.w32-open,
+.w32-window[data-w32-os="win10"] .w32-menu-top.w32-open {
+	background: #e5f3ff;
+	color: #000000;
+	box-shadow: inset 0 0 0 1px #cce8ff;
+}
+.w32-desktop[data-w32-os="win81"] .w32-menu-popup,
+.w32-window[data-w32-os="win81"] .w32-menu-popup,
+.w32-desktop[data-w32-os="win81"] .w32-menu-subpopup,
+.w32-window[data-w32-os="win81"] .w32-menu-subpopup,
+.w32-desktop[data-w32-os="win10"] .w32-menu-popup,
+.w32-window[data-w32-os="win10"] .w32-menu-popup,
+.w32-desktop[data-w32-os="win10"] .w32-menu-subpopup,
+.w32-window[data-w32-os="win10"] .w32-menu-subpopup {
+	background: #ffffff;
+	border: 1px solid #cccccc;
+	box-shadow: 0 2px 8px rgba(0, 0, 0, 0.16);
+	padding: 2px 0;
+}
+.w32-desktop[data-w32-os="win81"] .w32-menu-item,
+.w32-window[data-w32-os="win81"] .w32-menu-item,
+.w32-desktop[data-w32-os="win10"] .w32-menu-item,
+.w32-window[data-w32-os="win10"] .w32-menu-item {
+	font-size: 12px;
+	padding: 4px 18px 4px 8px;
+}
+.w32-desktop[data-w32-os="win81"] .w32-menu-item:hover:not(.w32-disabled),
+.w32-window[data-w32-os="win81"] .w32-menu-item:hover:not(.w32-disabled),
+.w32-desktop[data-w32-os="win10"] .w32-menu-item:hover:not(.w32-disabled),
+.w32-window[data-w32-os="win10"] .w32-menu-item:hover:not(.w32-disabled) {
+	background: #e5e5e5;
+	color: #000000;
+}
+.w32-desktop[data-w32-os="win81"] .w32-menu-sep,
+.w32-window[data-w32-os="win81"] .w32-menu-sep,
+.w32-desktop[data-w32-os="win10"] .w32-menu-sep,
+.w32-window[data-w32-os="win10"] .w32-menu-sep {
+	height: 1px;
+	margin: 3px 6px;
+	border: none;
+	background: #d7d7d7;
+}
+.w32-desktop[data-w32-os="win81"] .w32-btn,
+.w32-window[data-w32-os="win81"] .w32-btn,
+.w32-window.w32-shell-about[data-w32-os="win81"] .w32-btn,
+.w32-desktop[data-w32-os="win10"] .w32-btn,
+.w32-window[data-w32-os="win10"] .w32-btn,
+.w32-window.w32-shell-about[data-w32-os="win10"] .w32-btn {
+	background: #e1e1e1;
+	color: #000000;
+	border: 1px solid #adadad;
+	border-radius: 0;
+	box-shadow: none;
+	padding: 0 6px;
+	transition: background-color 80ms ease, border-color 80ms ease;
+}
+.w32-desktop[data-w32-os="win81"] .w32-btn:hover:not(:disabled),
+.w32-window[data-w32-os="win81"] .w32-btn:hover:not(:disabled),
+.w32-window.w32-shell-about[data-w32-os="win81"] .w32-btn:hover:not(:disabled),
+.w32-desktop[data-w32-os="win10"] .w32-btn:hover:not(:disabled),
+.w32-window[data-w32-os="win10"] .w32-btn:hover:not(:disabled),
+.w32-window.w32-shell-about[data-w32-os="win10"] .w32-btn:hover:not(:disabled) {
+	background: #e5f1fb;
+	border-color: #0078d7;
+}
+.w32-desktop[data-w32-os="win81"] .w32-btn.w32-btn-default,
+.w32-window[data-w32-os="win81"] .w32-btn.w32-btn-default,
+.w32-desktop[data-w32-os="win10"] .w32-btn.w32-btn-default,
+.w32-window[data-w32-os="win10"] .w32-btn.w32-btn-default {
+	border: 1px solid #0078d7;
+	box-shadow: inset 0 0 0 1px #0078d7;
+	outline: none;
+}
+.w32-desktop[data-w32-os="win81"] .w32-btn:active:not(:disabled),
+.w32-window[data-w32-os="win81"] .w32-btn:active:not(:disabled),
+.w32-window.w32-shell-about[data-w32-os="win81"] .w32-btn:active:not(:disabled),
+.w32-desktop[data-w32-os="win10"] .w32-btn:active:not(:disabled),
+.w32-window[data-w32-os="win10"] .w32-btn:active:not(:disabled),
+.w32-window.w32-shell-about[data-w32-os="win10"] .w32-btn:active:not(:disabled) {
+	background: #cce4f7;
+	border-color: #005499;
+	box-shadow: none;
+	padding: 0 6px;
+}
+.w32-desktop[data-w32-os="win81"] .w32-tab-item,
+.w32-window[data-w32-os="win81"] .w32-tab-item,
+.w32-desktop[data-w32-os="win81"] .w32-tab-btn,
+.w32-window[data-w32-os="win81"] .w32-tab-btn,
+.w32-desktop[data-w32-os="win10"] .w32-tab-item,
+.w32-window[data-w32-os="win10"] .w32-tab-item,
+.w32-desktop[data-w32-os="win10"] .w32-tab-btn,
+.w32-window[data-w32-os="win10"] .w32-tab-btn {
+	background: #f0f0f0;
+	border: 1px solid #d9d9d9;
+	border-bottom: none;
+	border-radius: 0;
+	box-shadow: none;
+}
+.w32-desktop[data-w32-os="win81"] .w32-tab-item:hover:not(.w32-tab-active),
+.w32-window[data-w32-os="win81"] .w32-tab-item:hover:not(.w32-tab-active),
+.w32-desktop[data-w32-os="win10"] .w32-tab-item:hover:not(.w32-tab-active),
+.w32-window[data-w32-os="win10"] .w32-tab-item:hover:not(.w32-tab-active) {
+	background: #d8eaf9;
+	border-color: #0078d7;
+}
+.w32-desktop[data-w32-os="win81"] .w32-tab-item.w32-tab-active,
+.w32-window[data-w32-os="win81"] .w32-tab-item.w32-tab-active,
+.w32-desktop[data-w32-os="win10"] .w32-tab-item.w32-tab-active,
+.w32-window[data-w32-os="win10"] .w32-tab-item.w32-tab-active {
+	background: #ffffff;
+	border-color: #cccccc;
+}
+.w32-desktop[data-w32-os="win81"] .w32-tab-body,
+.w32-window[data-w32-os="win81"] .w32-tab-body,
+.w32-desktop[data-w32-os="win10"] .w32-tab-body,
+.w32-window[data-w32-os="win10"] .w32-tab-body {
+	background: #ffffff;
+	border: 1px solid #cccccc;
+	box-shadow: none;
+}
+.w32-desktop[data-w32-os="win81"] .w32-edit,
+.w32-window[data-w32-os="win81"] .w32-edit,
+.w32-desktop[data-w32-os="win81"] .w32-listbox,
+.w32-window[data-w32-os="win81"] .w32-listbox,
+.w32-desktop[data-w32-os="win81"] .w32-combobox,
+.w32-window[data-w32-os="win81"] .w32-combobox,
+.w32-desktop[data-w32-os="win81"] .w32-listview,
+.w32-window[data-w32-os="win81"] .w32-listview,
+.w32-desktop[data-w32-os="win81"] .w32-treeview,
+.w32-window[data-w32-os="win81"] .w32-treeview,
+.w32-desktop[data-w32-os="win10"] .w32-edit,
+.w32-window[data-w32-os="win10"] .w32-edit,
+.w32-desktop[data-w32-os="win10"] .w32-listbox,
+.w32-window[data-w32-os="win10"] .w32-listbox,
+.w32-desktop[data-w32-os="win10"] .w32-combobox,
+.w32-window[data-w32-os="win10"] .w32-combobox,
+.w32-desktop[data-w32-os="win10"] .w32-listview,
+.w32-window[data-w32-os="win10"] .w32-listview,
+.w32-desktop[data-w32-os="win10"] .w32-treeview,
+.w32-window[data-w32-os="win10"] .w32-treeview {
+	border: 1px solid #7a7a7a;
+	box-shadow: none;
+}
+.w32-desktop[data-w32-os="win81"] .w32-edit:focus,
+.w32-window[data-w32-os="win81"] .w32-edit:focus,
+.w32-desktop[data-w32-os="win10"] .w32-edit:focus,
+.w32-window[data-w32-os="win10"] .w32-edit:focus {
+	border-color: #0078d7;
+}
+.w32-desktop[data-w32-os="win81"] .w32-lv-col,
+.w32-window[data-w32-os="win81"] .w32-lv-col,
+.w32-desktop[data-w32-os="win81"] .w32-header-item,
+.w32-window[data-w32-os="win81"] .w32-header-item,
+.w32-desktop[data-w32-os="win10"] .w32-lv-col,
+.w32-window[data-w32-os="win10"] .w32-lv-col,
+.w32-desktop[data-w32-os="win10"] .w32-header-item,
+.w32-window[data-w32-os="win10"] .w32-header-item {
+	background: #ffffff;
+	border: none;
+	border-right: 1px solid #e5e5e5;
+	border-bottom: 1px solid #e5e5e5;
+	box-shadow: none;
+}
+.w32-desktop[data-w32-os="win81"] .w32-statusbar,
+.w32-window[data-w32-os="win81"] .w32-statusbar,
+.w32-desktop[data-w32-os="win10"] .w32-statusbar,
+.w32-window[data-w32-os="win10"] .w32-statusbar {
+	background: #f0f0f0;
+	border-top: 1px solid #d7d7d7;
+}
+.w32-desktop[data-w32-os="win81"] .w32-statusbar-pane,
+.w32-window[data-w32-os="win81"] .w32-statusbar-pane,
+.w32-desktop[data-w32-os="win10"] .w32-statusbar-pane,
+.w32-window[data-w32-os="win10"] .w32-statusbar-pane {
+	border: none;
+	border-right: 1px solid #d7d7d7;
+}
+.w32-desktop[data-w32-os="win81"] .w32-check-label input,
+.w32-window[data-w32-os="win81"] .w32-check-label input,
+.w32-desktop[data-w32-os="win10"] .w32-check-label input,
+.w32-window[data-w32-os="win10"] .w32-check-label input {
+	accent-color: #0078d7;
+}
+.w32-window.w32-shell-about[data-w32-os="win81"] > .w32-client,
+.w32-window.w32-shell-about[data-w32-os="win10"] > .w32-client {
+	background: #f0f0f0;
+}
+
+/* --- Windows 11 (Mica / Fluent 2) ---------------------------------------- */
+.w32-desktop[data-w32-os="win11"],
+.w32-window[data-w32-os="win11"] {
+	--w32-face: #f3f3f3;
+	--w32-light: #ffffff;
+	--w32-hilight: #fafafa;
+	--w32-shadow: rgba(0, 0, 0, 0.12);
+	--w32-dkshadow: rgba(0, 0, 0, 0.22);
+	--w32-sel-bg: #0067c0;
+	--w32-sel-fg: #ffffff;
+	font-family: "Segoe UI Variable", "Segoe UI", "Noto Sans", sans-serif;
+	font-size: 12px;
+	-webkit-font-smoothing: antialiased;
+}
+.w32-desktop[data-w32-os="win11"] *,
+.w32-desktop[data-w32-os="win11"] *::before,
+.w32-desktop[data-w32-os="win11"] *::after,
+.w32-window[data-w32-os="win11"] * {
+	font-family: "Segoe UI Variable", "Segoe UI", "Noto Sans", sans-serif;
+}
+.w32-desktop[data-w32-os="win11"] .w32-menubar,
+.w32-window[data-w32-os="win11"] .w32-menubar {
+	height: 26px;
+	min-height: 26px;
+	background: #f9f9f9;
+	border-bottom: 1px solid rgba(0, 0, 0, 0.06);
+	box-shadow: none;
+	padding: 2px 4px;
+	gap: 2px;
+}
+.w32-desktop[data-w32-os="win11"] .w32-menu-top,
+.w32-window[data-w32-os="win11"] .w32-menu-top {
+	height: 22px;
+	padding: 0 8px;
+	font-size: 12px;
+	color: #1a1a1a;
+	border-radius: 4px;
+	transition: background-color 80ms ease;
+}
+.w32-desktop[data-w32-os="win11"] .w32-menu-top:hover:not(.w32-disabled),
+.w32-window[data-w32-os="win11"] .w32-menu-top:hover:not(.w32-disabled),
+.w32-desktop[data-w32-os="win11"] .w32-menu-top.w32-open,
+.w32-window[data-w32-os="win11"] .w32-menu-top.w32-open {
+	background: rgba(0, 0, 0, 0.05);
+	color: #1a1a1a;
+}
+.w32-desktop[data-w32-os="win11"] .w32-menu-popup,
+.w32-window[data-w32-os="win11"] .w32-menu-popup,
+.w32-desktop[data-w32-os="win11"] .w32-menu-subpopup,
+.w32-window[data-w32-os="win11"] .w32-menu-subpopup {
+	background: rgba(249, 249, 249, 0.94);
+	backdrop-filter: blur(24px) saturate(1.5);
+	-webkit-backdrop-filter: blur(24px) saturate(1.5);
+	border: 1px solid rgba(0, 0, 0, 0.08);
+	border-radius: 8px;
+	box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16);
+	padding: 4px;
+	margin-top: 2px;
+}
+.w32-desktop[data-w32-os="win11"] .w32-menu-item,
+.w32-window[data-w32-os="win11"] .w32-menu-item {
+	font-size: 12px;
+	line-height: 16px;
+	color: #1a1a1a;
+	padding: 5px 12px 5px 8px;
+	border-radius: 4px;
+	transition: background-color 60ms ease;
+}
+.w32-desktop[data-w32-os="win11"] .w32-menu-item:hover:not(.w32-disabled),
+.w32-window[data-w32-os="win11"] .w32-menu-item:hover:not(.w32-disabled) {
+	background: rgba(0, 0, 0, 0.05);
+	color: #1a1a1a;
+}
+.w32-desktop[data-w32-os="win11"] .w32-menu-item.w32-disabled,
+.w32-window[data-w32-os="win11"] .w32-menu-item.w32-disabled {
+	color: rgba(0, 0, 0, 0.36);
+	text-shadow: none;
+}
+.w32-desktop[data-w32-os="win11"] .w32-menu-sep,
+.w32-window[data-w32-os="win11"] .w32-menu-sep {
+	height: 1px;
+	margin: 4px 8px;
+	border: none;
+	background: rgba(0, 0, 0, 0.08);
+}
+.w32-desktop[data-w32-os="win11"] .w32-btn,
+.w32-window[data-w32-os="win11"] .w32-btn,
+.w32-window.w32-shell-about[data-w32-os="win11"] .w32-btn {
+	background: rgba(255, 255, 255, 0.85);
+	color: #1a1a1a;
+	border: 1px solid rgba(0, 0, 0, 0.09);
+	border-bottom-color: rgba(0, 0, 0, 0.16);
+	border-radius: 4px;
+	box-shadow: 0 1px 1px rgba(0, 0, 0, 0.04);
+	padding: 0 8px;
+	transition: background-color 80ms ease, border-color 80ms ease;
+}
+.w32-desktop[data-w32-os="win11"] .w32-btn:hover:not(:disabled),
+.w32-window[data-w32-os="win11"] .w32-btn:hover:not(:disabled),
+.w32-window.w32-shell-about[data-w32-os="win11"] .w32-btn:hover:not(:disabled) {
+	background: rgba(249, 249, 249, 0.96);
+	border-color: rgba(0, 0, 0, 0.12);
+}
+.w32-desktop[data-w32-os="win11"] .w32-btn.w32-btn-default,
+.w32-window[data-w32-os="win11"] .w32-btn.w32-btn-default {
+	background: #0067c0;
+	color: #ffffff;
+	border: 1px solid rgba(0, 0, 0, 0.08);
+	border-bottom-color: rgba(0, 0, 0, 0.25);
+	outline: none;
+}
+.w32-desktop[data-w32-os="win11"] .w32-btn.w32-btn-default:hover:not(:disabled),
+.w32-window[data-w32-os="win11"] .w32-btn.w32-btn-default:hover:not(:disabled) {
+	background: #1975c5;
+}
+.w32-desktop[data-w32-os="win11"] .w32-btn:active:not(:disabled),
+.w32-window[data-w32-os="win11"] .w32-btn:active:not(:disabled),
+.w32-window.w32-shell-about[data-w32-os="win11"] .w32-btn:active:not(:disabled) {
+	background: rgba(240, 240, 240, 0.9);
+	color: rgba(0, 0, 0, 0.65);
+	border: 1px solid rgba(0, 0, 0, 0.08);
+	box-shadow: none;
+	padding: 0 8px;
+}
+.w32-desktop[data-w32-os="win11"] .w32-tab-item,
+.w32-window[data-w32-os="win11"] .w32-tab-item,
+.w32-desktop[data-w32-os="win11"] .w32-tab-btn,
+.w32-window[data-w32-os="win11"] .w32-tab-btn {
+	background: transparent;
+	color: #444444;
+	border: 1px solid transparent;
+	border-bottom: none;
+	border-radius: 6px 6px 0 0;
+	box-shadow: none;
+	padding: 2px 10px;
+}
+.w32-desktop[data-w32-os="win11"] .w32-tab-item:hover:not(.w32-tab-active),
+.w32-window[data-w32-os="win11"] .w32-tab-item:hover:not(.w32-tab-active) {
+	background: rgba(0, 0, 0, 0.04);
+	color: #1a1a1a;
+}
+.w32-desktop[data-w32-os="win11"] .w32-tab-item.w32-tab-active,
+.w32-window[data-w32-os="win11"] .w32-tab-item.w32-tab-active {
+	background: #ffffff;
+	color: #1a1a1a;
+	border-color: rgba(0, 0, 0, 0.08);
+	box-shadow: inset 0 2px 0 #0067c0;
+}
+.w32-desktop[data-w32-os="win11"] .w32-tab-body,
+.w32-window[data-w32-os="win11"] .w32-tab-body {
+	background: #ffffff;
+	border: 1px solid rgba(0, 0, 0, 0.08);
+	border-radius: 6px;
+	box-shadow: none;
+}
+.w32-desktop[data-w32-os="win11"] .w32-edit,
+.w32-window[data-w32-os="win11"] .w32-edit,
+.w32-desktop[data-w32-os="win11"] .w32-listbox,
+.w32-window[data-w32-os="win11"] .w32-listbox,
+.w32-desktop[data-w32-os="win11"] .w32-combobox,
+.w32-window[data-w32-os="win11"] .w32-combobox,
+.w32-desktop[data-w32-os="win11"] .w32-listview,
+.w32-window[data-w32-os="win11"] .w32-listview,
+.w32-desktop[data-w32-os="win11"] .w32-treeview,
+.w32-window[data-w32-os="win11"] .w32-treeview {
+	background: #ffffff;
+	border: 1px solid rgba(0, 0, 0, 0.09);
+	border-bottom-color: rgba(0, 0, 0, 0.42);
+	border-radius: 4px;
+	box-shadow: none;
+}
+.w32-desktop[data-w32-os="win11"] .w32-edit:focus,
+.w32-window[data-w32-os="win11"] .w32-edit:focus {
+	border-bottom: 2px solid #0067c0;
+}
+.w32-desktop[data-w32-os="win11"] .w32-lv-header,
+.w32-window[data-w32-os="win11"] .w32-lv-header,
+.w32-desktop[data-w32-os="win11"] .w32-header,
+.w32-window[data-w32-os="win11"] .w32-header {
+	background: #fafafa;
+	border-bottom: 1px solid rgba(0, 0, 0, 0.08);
+}
+.w32-desktop[data-w32-os="win11"] .w32-lv-col,
+.w32-window[data-w32-os="win11"] .w32-lv-col,
+.w32-desktop[data-w32-os="win11"] .w32-header-item,
+.w32-window[data-w32-os="win11"] .w32-header-item {
+	background: #fafafa;
+	color: #444444;
+	border: none;
+	border-right: 1px solid rgba(0, 0, 0, 0.06);
+	box-shadow: none;
+}
+.w32-desktop[data-w32-os="win11"] .w32-statusbar,
+.w32-window[data-w32-os="win11"] .w32-statusbar {
+	background: #f3f3f3;
+	border-top: 1px solid rgba(0, 0, 0, 0.06);
+}
+.w32-desktop[data-w32-os="win11"] .w32-statusbar-pane,
+.w32-window[data-w32-os="win11"] .w32-statusbar-pane {
+	border: none;
+	border-right: 1px solid rgba(0, 0, 0, 0.08);
+	color: #444444;
+}
+.w32-desktop[data-w32-os="win11"] .w32-check-label input,
+.w32-window[data-w32-os="win11"] .w32-check-label input {
+	accent-color: #0067c0;
+}
+.w32-desktop[data-w32-os="win11"] .w32-textarea::-webkit-scrollbar,
+.w32-desktop[data-w32-os="win11"] .w32-listbox::-webkit-scrollbar,
+.w32-desktop[data-w32-os="win11"] .w32-treeview::-webkit-scrollbar,
+.w32-desktop[data-w32-os="win11"] .w32-listview::-webkit-scrollbar,
+.w32-desktop[data-w32-os="win11"] .w32-window::-webkit-scrollbar,
+.w32-desktop[data-w32-os="win11"] .w32-client::-webkit-scrollbar {
+	width: 10px;
+	height: 10px;
+}
+.w32-desktop[data-w32-os="win11"] .w32-textarea::-webkit-scrollbar-thumb,
+.w32-desktop[data-w32-os="win11"] .w32-listbox::-webkit-scrollbar-thumb,
+.w32-desktop[data-w32-os="win11"] .w32-treeview::-webkit-scrollbar-thumb,
+.w32-desktop[data-w32-os="win11"] .w32-listview::-webkit-scrollbar-thumb,
+.w32-desktop[data-w32-os="win11"] .w32-window::-webkit-scrollbar-thumb,
+.w32-desktop[data-w32-os="win11"] .w32-client::-webkit-scrollbar-thumb {
+	border: 3px solid transparent;
+	border-radius: 6px;
+	background-clip: padding-box;
+	background-color: rgba(96, 96, 96, 0.52);
+}
+.w32-window.w32-shell-about[data-w32-os="win11"] > .w32-client {
+	background: #f3f3f3;
+}
 `;
 
 // Parse Win32 mnemonic labels ("&File" -> <u>F</u>ile, "&&" -> "&").
@@ -2058,11 +2839,28 @@ export class Win32WebAudioPlayer {
 	}
 }
 
+function osProfileToWinTheme(profile: Win32CompatProfile): Win32WindowsTheme {
+	switch (profile) {
+		case 'win11':
+			return 'mica11';
+		case 'win10':
+		case 'win81':
+			return 'fluent10';
+		case 'win7':
+			return 'aero';
+		case 'winxp':
+			return 'luna-blue';
+		default:
+			return 'classic';
+	}
+}
+
 export class Win32HtmlRenderer {
 	readonly container: HTMLElement;
 	readonly desktopEl: HTMLDivElement;
 	readonly audio: Win32WebAudioPlayer;
 	private readonly doc: Document;
+	private readonly osProfile: Win32CompatProfile | undefined;
 	private readonly windows = new Map<number, WindowDomRecord>();
 	private readonly childCanvases = new Map<number, ChildCanvasRecord>();
 	private readonly fbCache = new Map<number, CachedFramebuffer>();
@@ -2104,11 +2902,16 @@ export class Win32HtmlRenderer {
 		}
 
 		const theme = options.theme ?? 'win2k';
+		this.osProfile = options.osProfile;
 		this.desktopEl = this.doc.createElement('div');
 		this.desktopEl.className = this.embedded
 			? `w32-desktop w32-theme-${theme} w32-embedded`
 			: `w32-desktop w32-theme-${theme}`;
-		this.desktopEl.dataset.winTheme = options.winTheme ?? 'luna-blue';
+		this.desktopEl.dataset.winTheme =
+			options.winTheme ?? (this.osProfile ? osProfileToWinTheme(this.osProfile) : 'luna-blue');
+		if (this.osProfile) {
+			this.desktopEl.dataset.w32Os = this.osProfile;
+		}
 		this.container.appendChild(this.desktopEl);
 
 		this.docClickHandler = (ev: MouseEvent) => {
@@ -2186,31 +2989,24 @@ export class Win32HtmlRenderer {
 	private positionMenuPopup(topEl: HTMLElement): void {
 		const popup = topEl.querySelector<HTMLElement>(':scope > .w32-menu-popup');
 		if (!popup) return;
-		const triggerRect = topEl.getBoundingClientRect();
-		const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
-		const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
-		if (triggerRect.width > 0 || triggerRect.height > 0) {
-			// Use fixed viewport positioning so dropdowns escape narrow windows and float above desktop chrome.
-			popup.style.position = 'fixed';
-			popup.style.zIndex = '99999';
-			popup.style.right = 'auto';
-			popup.style.left = `${Math.round(triggerRect.left)}px`;
-			popup.style.top = `${Math.round(triggerRect.bottom)}px`;
-			const popupRect = popup.getBoundingClientRect();
-			let left = Math.round(triggerRect.left);
-			let top = Math.round(triggerRect.bottom);
-			if (left + popupRect.width > vw - 4) {
-				left = Math.max(4, Math.round(vw - popupRect.width - 4));
-			}
-			if (top + popupRect.height > vh - 4) {
-				top = Math.max(4, Math.round(triggerRect.top - popupRect.height));
-			}
-			popup.style.left = `${left}px`;
-			popup.style.top = `${top}px`;
-			return;
-		}
+		// Compute offset relative to the menu bar trigger (never position:fixed inside a transformed DWM ancestor,
+		// because CSS transform creates a containing block that doubles the window's (x, y) offset!).
+		popup.style.position = 'absolute';
+		popup.style.top = '100%';
 		popup.style.left = '0';
 		popup.style.right = 'auto';
+		popup.style.zIndex = '99999';
+		const triggerRect = topEl.getBoundingClientRect();
+		const popupRect = popup.getBoundingClientRect();
+		const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+		const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+		if (popupRect.right > vw - 4) {
+			const shiftLeft = Math.round(vw - 4 - popupRect.right);
+			popup.style.left = `${shiftLeft}px`;
+		}
+		if (triggerRect.bottom + popupRect.height > vh - 4 && triggerRect.top > popupRect.height) {
+			popup.style.top = `${-Math.round(popupRect.height)}px`;
+		}
 	}
 
 	getPrimaryHwnd(): number {
@@ -2552,14 +3348,32 @@ export class Win32HtmlRenderer {
 		const banner = this.doc.createElement('div');
 		banner.className = 'w32-shell-about-banner';
 
+		const fallbackUrl = '/icons/windows-xp/winxp-about-banner.png';
+		const modernBannerProfiles: Readonly<Record<string, string>> = {
+			win7: 'Windows 7',
+			win81: 'Windows 8.1',
+			win10: 'Windows 10',
+			win11: 'Windows 11',
+		};
+		const modernLabel = this.osProfile ? modernBannerProfiles[this.osProfile] : undefined;
+		const bannerUrl = modernLabel
+			? `/icons/windows-real/banners/${this.osProfile}-about-banner.png`
+			: fallbackUrl;
+
 		const img = this.doc.createElement('img');
 		img.className = 'w32-shell-about-banner-img';
-		img.setAttribute('src', '/icons/windows-xp/winxp-about-banner.png');
+		img.setAttribute('src', bannerUrl);
+		if (modernLabel) {
+			img.onerror = () => {
+				img.onerror = null;
+				img.setAttribute('src', fallbackUrl);
+			};
+		}
 		img.setAttribute('decoding', 'sync');
 		img.setAttribute('fetchpriority', 'high');
 		img.setAttribute('width', '413');
 		img.setAttribute('height', '77');
-		img.setAttribute('alt', 'Microsoft Windows XP Professional');
+		img.setAttribute('alt', modernLabel ?? 'Microsoft Windows XP Professional');
 		img.setAttribute('draggable', 'false');
 
 		banner.appendChild(img);
@@ -2580,6 +3394,9 @@ export class Win32HtmlRenderer {
 					? 'w32-window w32-embedded-secondary'
 					: 'w32-window';
 		root.dataset.hwnd = String(snap.hwnd);
+		if (this.osProfile) {
+			root.dataset.w32Os = this.osProfile;
+		}
 		root.tabIndex = 0;
 
 		const hasCaption =

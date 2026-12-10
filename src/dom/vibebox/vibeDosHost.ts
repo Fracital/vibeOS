@@ -30,6 +30,8 @@ import {
 } from '../../dos/vibeDosWorkerEntry';
 import {
 	VIBEDOS_HOST_PROTOCOL,
+	VIBEDOS_MODIFIER_CODES,
+	domCodeToPs2Scancodes,
 	type HostToRunnerMsg,
 	type RunnerToHostMsg,
 	type VibeDosGpuBackend,
@@ -50,119 +52,9 @@ const GPU_INIT_TIMEOUT_MS = 4000;
 const HELLO_RETRY_INTERVAL_MS = 400;
 const HELLO_MAX_RETRIES = 15;
 
-const MODIFIER_CODES = new Set([
-	'ShiftLeft',
-	'ShiftRight',
-	'ControlLeft',
-	'ControlRight',
-	'AltLeft',
-	'AltRight',
-]);
+const SHIFTED_CHARS = new Set('~!@#$%^&*()_+{}|:"<>?ABCDEFGHIJKLMNOPQRSTUVWXYZ');
 
-// DOM KeyboardEvent.code -> PC AT Set-1 make scancode
-const DOM_CODE_TO_SCANCODE: Readonly<Record<string, number>> = {
-	Escape: 0x01,
-	Digit1: 0x02,
-	Digit2: 0x03,
-	Digit3: 0x04,
-	Digit4: 0x05,
-	Digit5: 0x06,
-	Digit6: 0x07,
-	Digit7: 0x08,
-	Digit8: 0x09,
-	Digit9: 0x0a,
-	Digit0: 0x0b,
-	Minus: 0x0c,
-	Equal: 0x0d,
-	Backspace: 0x0e,
-	Tab: 0x0f,
-	KeyQ: 0x10,
-	KeyW: 0x11,
-	KeyE: 0x12,
-	KeyR: 0x13,
-	KeyT: 0x14,
-	KeyY: 0x15,
-	KeyU: 0x16,
-	KeyI: 0x17,
-	KeyO: 0x18,
-	KeyP: 0x19,
-	BracketLeft: 0x1a,
-	BracketRight: 0x1b,
-	Enter: 0x1c,
-	NumpadEnter: 0x1c,
-	ControlLeft: 0x1d,
-	ControlRight: 0x1d,
-	KeyA: 0x1e,
-	KeyS: 0x1f,
-	KeyD: 0x20,
-	KeyF: 0x21,
-	KeyG: 0x22,
-	KeyH: 0x23,
-	KeyJ: 0x24,
-	KeyK: 0x25,
-	KeyL: 0x26,
-	Semicolon: 0x27,
-	Quote: 0x28,
-	Backquote: 0x29,
-	ShiftLeft: 0x2a,
-	Backslash: 0x2b,
-	KeyZ: 0x2c,
-	KeyX: 0x2d,
-	KeyC: 0x2e,
-	KeyV: 0x2f,
-	KeyB: 0x30,
-	KeyN: 0x31,
-	KeyM: 0x32,
-	Comma: 0x33,
-	Period: 0x34,
-	Slash: 0x35,
-	ShiftRight: 0x36,
-	NumpadMultiply: 0x37,
-	AltLeft: 0x38,
-	AltRight: 0x38,
-	Space: 0x39,
-	CapsLock: 0x3a,
-	F1: 0x3b,
-	F2: 0x3c,
-	F3: 0x3d,
-	F4: 0x3e,
-	F5: 0x3f,
-	F6: 0x40,
-	F7: 0x41,
-	F8: 0x42,
-	F9: 0x43,
-	F10: 0x44,
-	NumLock: 0x45,
-	ScrollLock: 0x46,
-	Home: 0x47,
-	ArrowUp: 0x48,
-	PageUp: 0x49,
-	NumpadSubtract: 0x4a,
-	ArrowLeft: 0x4b,
-	ArrowRight: 0x4d,
-	NumpadAdd: 0x4e,
-	End: 0x4f,
-	ArrowDown: 0x50,
-	PageDown: 0x51,
-	Insert: 0x52,
-	Delete: 0x53,
-	Numpad0: 0x52,
-	Numpad1: 0x4f,
-	Numpad2: 0x50,
-	Numpad3: 0x51,
-	Numpad4: 0x4b,
-	Numpad5: 0x4c,
-	Numpad6: 0x4d,
-	Numpad7: 0x47,
-	Numpad8: 0x48,
-	Numpad9: 0x49,
-	NumpadDecimal: 0x53,
-	NumpadDivide: 0x35,
-	F11: 0x57,
-	F12: 0x58,
-};
-
-// Map single ASCII character to approximate Set-1 scancode for sendText()
+// Map single ASCII character to PC AT Set-1 scancode for sendText()
 const CHAR_TO_SCANCODE: Readonly<Record<string, number>> = {
 	'\r': 0x1c,
 	'\n': 0x1c,
@@ -321,8 +213,10 @@ class VibeDosHostApp {
 	private mouseIntegration = true;
 	private guestMouseActive = false;
 	private pointerInsideVideo = false;
-	private scaleMode: 'fit' | 'fixed' = 'fit';
+	private scaleMode: 'fit' | 'fill' | 'fixed' = 'fit';
 	private fixedScale = 1;
+	private seamlessMode = false;
+	private lastSeamlessPointerSentMs = 0;
 	private nativeWidth = 720;
 	private nativeHeight = 400;
 	private containerResizeObserver: ResizeObserver | null = null;
@@ -829,24 +723,36 @@ class VibeDosHostApp {
 			}
 
 			case 'focus': {
+				this.focused = true;
+				window.focus();
 				this.canvas.focus({ preventScroll: true });
 				return;
 			}
 
-			case 'send-scancodes': {
+			case 'send-scancodes':
+			case 'scancodes': {
 				if (!this.worker || !msg.codes.length) return;
-				for (const code of msg.codes) {
-					this.pushHardwareScancode(code & 0xff, true);
-				}
+				this.pushScancodeSequence(msg.codes, true);
 				return;
 			}
 
 			case 'send-text': {
 				if (!this.worker || !msg.text) return;
+				const seq: number[] = [];
 				for (const ch of msg.text) {
-					const ascii = ch === '\n' ? 0x0d : ch.charCodeAt(0) & 0xff;
-					const scancode = CHAR_TO_SCANCODE[ch.toLowerCase()] ?? 0;
-					this.pushBiosKey(scancode, ascii, true);
+					const scancode = CHAR_TO_SCANCODE[ch.toLowerCase()];
+					if (scancode !== undefined) {
+						const needsShift = SHIFTED_CHARS.has(ch);
+						if (needsShift) seq.push(0x2a);
+						seq.push(scancode & 0xff, (scancode & 0xff) | 0x80);
+						if (needsShift) seq.push(0xaa);
+					} else {
+						const ascii = ch === '\n' ? 0x0d : ch.charCodeAt(0) & 0xff;
+						this.pushBiosKey(0, ascii, true);
+					}
+				}
+				if (seq.length > 0) {
+					this.pushScancodeSequence(seq, true);
 				}
 				return;
 			}
@@ -883,11 +789,64 @@ class VibeDosHostApp {
 			}
 
 			case 'set-scale': {
-				this.scaleMode = msg.mode === 'fixed' ? 'fixed' : 'fit';
+				this.scaleMode =
+					msg.mode === 'fixed' ? 'fixed' : msg.mode === 'fill' ? 'fill' : 'fit';
 				if (msg.mode === 'fixed' && typeof msg.scale === 'number' && msg.scale > 0) {
 					this.fixedScale = msg.scale;
 				}
 				this.applyViewportFit();
+				return;
+			}
+
+			case 'set-seamless': {
+				this.seamlessMode = Boolean(msg.enabled);
+				const bg = this.seamlessMode ? 'transparent' : '#000000';
+				document.documentElement.style.background = bg;
+				document.body.style.background = bg;
+				this.container.style.background = bg;
+				this.canvas.style.background = bg;
+				this.applyViewportFit();
+				return;
+			}
+
+			case 'request-seamless-frame': {
+				const w = Math.max(0, this.nativeWidth);
+				const h = Math.max(0, this.nativeHeight);
+				const byteLen = w * h * 4;
+				if (w <= 0 || h <= 0 || !this.port) return;
+				let src: Uint8Array | Uint8ClampedArray | null = null;
+				if (this.sharedBridge && this.sharedBridge.videoBytes.byteLength >= byteLen) {
+					src = this.sharedBridge.videoBytes.subarray(0, byteLen);
+				} else if (
+					this.imageData &&
+					this.imageData.width === w &&
+					this.imageData.height === h &&
+					this.imageData.data.byteLength >= byteLen
+				) {
+					src = this.imageData.data;
+				} else if (this.ctx && !this.canvasTransferred) {
+					try {
+						src = this.ctx.getImageData(0, 0, w, h).data;
+					} catch {
+						src = null;
+					}
+				}
+				if (!src) return;
+				const copy = new Uint8Array(byteLen);
+				copy.set(src.subarray(0, byteLen));
+				try {
+					this.port.postMessage(
+						{
+							type: 'seamless-frame',
+							width: w,
+							height: h,
+							rgbaBuffer: copy.buffer,
+						} satisfies RunnerToHostMsg,
+						[copy.buffer]
+					);
+				} catch {
+					// Ignore closed port during teardown.
+				}
 				return;
 			}
 
@@ -927,6 +886,62 @@ class VibeDosHostApp {
 					return;
 				}
 				this.postToWorker({ type: 'get-regs', requestId: msg.requestId });
+				return;
+			}
+
+			case 'vm-disk-info': {
+				if (!this.worker) {
+					this.postToParent({
+						type: 'vm-disk-info-result',
+						requestId: msg.requestId,
+						ok: false,
+						error: 'vibeDOS worker is not running.',
+					});
+					return;
+				}
+				this.postToWorker({ type: 'vm-disk-info', requestId: msg.requestId });
+				return;
+			}
+
+			case 'vm-disk-read': {
+				if (!this.worker) {
+					this.postToParent({
+						type: 'vm-disk-read-result',
+						requestId: msg.requestId,
+						ok: false,
+						error: 'vibeDOS worker is not running.',
+					});
+					return;
+				}
+				this.postToWorker({
+					type: 'vm-disk-read',
+					requestId: msg.requestId,
+					offset: msg.offset,
+					length: msg.length,
+				});
+				return;
+			}
+
+			case 'vm-disk-write': {
+				if (!this.worker) {
+					this.postToParent({
+						type: 'vm-disk-write-result',
+						requestId: msg.requestId,
+						ok: false,
+						error: 'vibeDOS worker is not running.',
+					});
+					return;
+				}
+				const transfer: Transferable[] = msg.data.byteLength > 0 ? [msg.data.buffer] : [];
+				this.postToWorker(
+					{
+						type: 'vm-disk-write',
+						requestId: msg.requestId,
+						offset: msg.offset,
+						data: msg.data,
+					},
+					transfer
+				);
 				return;
 			}
 
@@ -1302,6 +1317,45 @@ class VibeDosHostApp {
 				return;
 			}
 
+			case 'vm-disk-info-result': {
+				this.postToParent({
+					type: 'vm-disk-info-result',
+					requestId: msg.requestId,
+					ok: msg.ok,
+					size: msg.size,
+					sectorSize: msg.sectorSize,
+					drive: msg.drive,
+					readOnly: msg.readOnly,
+					error: msg.error,
+				});
+				return;
+			}
+
+			case 'vm-disk-read-result': {
+				const transfer: Transferable[] = msg.data && msg.data.byteLength > 0 ? [msg.data.buffer] : [];
+				this.postToParent(
+					{
+						type: 'vm-disk-read-result',
+						requestId: msg.requestId,
+						ok: msg.ok,
+						data: msg.data,
+						error: msg.error,
+					},
+					transfer
+				);
+				return;
+			}
+
+			case 'vm-disk-write-result': {
+				this.postToParent({
+					type: 'vm-disk-write-result',
+					requestId: msg.requestId,
+					ok: msg.ok,
+					error: msg.error,
+				});
+				return;
+			}
+
 			case 'restore-state-result': {
 				if (msg.ok && msg.width && msg.height && msg.width > 0 && msg.height > 0) {
 					this.handleNativeResize(msg.width, msg.height, true);
@@ -1530,6 +1584,14 @@ class VibeDosHostApp {
 		const w = Math.max(1, this.nativeWidth);
 		const h = Math.max(1, this.nativeHeight);
 
+		if (this.seamlessMode || this.scaleMode === 'fill') {
+			this.canvas.style.objectFit = 'fill';
+			this.canvas.style.aspectRatio = '';
+			this.canvas.style.width = '100%';
+			this.canvas.style.height = '100%';
+			return;
+		}
+
 		this.canvas.style.objectFit = 'contain';
 		this.canvas.style.aspectRatio = `${w} / ${h}`;
 
@@ -1592,6 +1654,14 @@ class VibeDosHostApp {
 			}
 		}
 		this.postToWorker({ type: 'key', scancode: code, hardware: true });
+	}
+
+	private pushScancodeSequence(codes: readonly number[], wake = true): void {
+		if (!this.worker || codes.length === 0) return;
+		const lastIdx = codes.length - 1;
+		for (let i = 0; i < codes.length; i++) {
+			this.pushHardwareScancode(codes[i] & 0xff, wake && i === lastIdx);
+		}
 	}
 
 	private pushBiosKey(scancode: number, ascii: number, wake = true): void {
@@ -1747,9 +1817,7 @@ class VibeDosHostApp {
 		const syncModifierGroup = (
 			active: boolean,
 			leftCode: string,
-			rightCode: string,
-			leftScan: number,
-			rightScan: number
+			rightCode: string
 		): void => {
 			const leftHeld = this.heldModifiers.has(leftCode);
 			const rightHeld = this.heldModifiers.has(rightCode);
@@ -1757,18 +1825,21 @@ class VibeDosHostApp {
 				if (!leftHeld && !rightHeld) {
 					this.heldModifiers.add(leftCode);
 					this.syntheticModifiers.add(leftCode);
-					this.pushHardwareScancode(leftScan, false);
+					const make = domCodeToPs2Scancodes(leftCode, false);
+					if (make) this.pushScancodeSequence(make, false);
 				}
 			} else {
 				if (leftHeld) {
 					this.heldModifiers.delete(leftCode);
 					this.syntheticModifiers.delete(leftCode);
-					this.pushHardwareScancode(leftScan | 0x80, false);
+					const brk = domCodeToPs2Scancodes(leftCode, true);
+					if (brk) this.pushScancodeSequence(brk, false);
 				}
 				if (rightHeld) {
 					this.heldModifiers.delete(rightCode);
 					this.syntheticModifiers.delete(rightCode);
-					this.pushHardwareScancode(rightScan | 0x80, false);
+					const brk = domCodeToPs2Scancodes(rightCode, true);
+					if (brk) this.pushScancodeSequence(brk, false);
 				}
 			}
 		};
@@ -1781,20 +1852,22 @@ class VibeDosHostApp {
 						((code === 'ControlLeft' || code === 'ControlRight') && event.ctrlKey) ||
 						((code === 'AltLeft' || code === 'AltRight') && event.altKey));
 				if (stillDown) continue;
-				const scan = DOM_CODE_TO_SCANCODE[code];
+				const brk = domCodeToPs2Scancodes(code, true);
 				this.syntheticModifiers.delete(code);
 				this.heldModifiers.delete(code);
-				if (scan !== undefined) this.pushHardwareScancode(scan | 0x80, false);
+				if (brk) this.pushScancodeSequence(brk, false);
 			}
 		};
 
 		const releaseAllModifiers = (): void => {
+			const seq: number[] = [];
 			for (const code of Array.from(this.heldModifiers)) {
-				const scan = DOM_CODE_TO_SCANCODE[code];
-				if (scan !== undefined) this.pushHardwareScancode(scan | 0x80, false);
+				const brk = domCodeToPs2Scancodes(code, true);
+				if (brk) seq.push(...brk);
 			}
 			this.heldModifiers.clear();
 			this.syntheticModifiers.clear();
+			if (seq.length > 0) this.pushScancodeSequence(seq, true);
 		};
 
 		window.addEventListener('keydown', (event: KeyboardEvent) => {
@@ -1812,40 +1885,46 @@ class VibeDosHostApp {
 			if (!isInputActive()) return;
 			// Let QEMU / desktop Ctrl+Alt+* and OS Meta shortcuts pass through.
 			if (event.metaKey || (event.ctrlKey && event.altKey)) return;
-			const scancode = DOM_CODE_TO_SCANCODE[event.code];
-			if (scancode === undefined) return;
+			const scancodes = domCodeToPs2Scancodes(event.code, false);
+			if (!scancodes) return;
 			event.preventDefault();
 
-			if (MODIFIER_CODES.has(event.code)) {
+			if (VIBEDOS_MODIFIER_CODES.has(event.code)) {
 				if (event.repeat) return;
 				this.syntheticModifiers.delete(event.code);
 				this.heldModifiers.add(event.code);
-				this.pushHardwareScancode(scancode, true);
+				this.pushScancodeSequence(scancodes, true);
 				return;
 			}
 
-			syncModifierGroup(event.shiftKey, 'ShiftLeft', 'ShiftRight', 0x2a, 0x36);
-			syncModifierGroup(event.ctrlKey, 'ControlLeft', 'ControlRight', 0x1d, 0x1d);
-			syncModifierGroup(event.altKey, 'AltLeft', 'AltRight', 0x38, 0x38);
-			this.pushHardwareScancode(scancode, true);
+			syncModifierGroup(event.shiftKey, 'ShiftLeft', 'ShiftRight');
+			syncModifierGroup(event.ctrlKey, 'ControlLeft', 'ControlRight');
+			syncModifierGroup(event.altKey, 'AltLeft', 'AltRight');
+			this.pushScancodeSequence(scancodes, true);
 		});
 
 		window.addEventListener('keyup', (event: KeyboardEvent) => {
 			if (!isInputActive()) return;
 			if (event.metaKey || (event.ctrlKey && event.altKey)) return;
-			const scancode = DOM_CODE_TO_SCANCODE[event.code];
-			if (scancode === undefined) return;
+			const scancodes = domCodeToPs2Scancodes(event.code, true);
+			if (!scancodes) return;
 			event.preventDefault();
 
-			if (MODIFIER_CODES.has(event.code)) {
+			if (VIBEDOS_MODIFIER_CODES.has(event.code)) {
 				this.heldModifiers.delete(event.code);
 				this.syntheticModifiers.delete(event.code);
-				this.pushHardwareScancode(scancode | 0x80, true);
+				this.pushScancodeSequence(scancodes, true);
 				return;
 			}
 
-			this.pushHardwareScancode(scancode | 0x80, true);
+			this.pushScancodeSequence(scancodes, true);
 			releaseSyntheticModifiers(event);
+		});
+
+		window.addEventListener('focus', () => {
+			this.focused = true;
+			this.canvas.focus({ preventScroll: true });
+			this.postToParent({ type: 'focus-request' });
 		});
 
 		window.addEventListener('blur', () => {
@@ -1935,10 +2014,25 @@ class VibeDosHostApp {
 			}
 		};
 		this.onCanvasPointerMove = (event: PointerEvent) => {
+			if (this.seamlessMode && this.port) {
+				const now = performance.now();
+				if (now - this.lastSeamlessPointerSentMs >= 32) {
+					const rect = this.canvas.getBoundingClientRect();
+					if (rect.width > 0 && rect.height > 0) {
+						this.lastSeamlessPointerSentMs = now;
+						const normX = (event.clientX - rect.left) / rect.width;
+						const normY = (event.clientY - rect.top) / rect.height;
+						this.postToParent({ type: 'seamless-pointer', normX, normY });
+					}
+				}
+			}
 			forwardMouse(event, 'move');
 		};
 		this.onCanvasPointerDown = (event: PointerEvent) => {
+			this.focused = true;
+			window.focus();
 			this.canvas.focus({ preventScroll: true });
+			this.postToParent({ type: 'focus-request' });
 			if (!this.mouseIntegration && !isPointerLocked()) {
 				if (this.running && !this.paused && this.mouseEnabled) {
 					this.lockMouse();
@@ -1956,7 +2050,10 @@ class VibeDosHostApp {
 		this.bindCanvasListeners(this.canvas);
 		this.container.addEventListener('pointerdown', (event: PointerEvent) => {
 			if (event.target === this.canvas) return;
+			this.focused = true;
+			window.focus();
 			this.canvas.focus({ preventScroll: true });
+			this.postToParent({ type: 'focus-request' });
 			if (!this.mouseIntegration && !isPointerLocked()) {
 				if (this.running && !this.paused && this.mouseEnabled) {
 					this.lockMouse();

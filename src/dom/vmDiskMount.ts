@@ -6,10 +6,13 @@
 
 import type { DesktopAPI } from './types';
 import type { VmConfig, VmOsFamily, VmStorageSlot } from './vibebox/model';
-import type { BlockDevice, DiskFilesystem } from '../storage/fs/blockDevice';
+import type { VmSession } from './vibebox/session';
+import type { BlockDevice, DiskFilesystem, DiskStatfs } from '../storage/fs/blockDevice';
 import type { DwmStyleProfile } from '../nt/x86hle/dwmCompositor';
 import type { Win32WindowsTheme } from '../nt/x86hle/htmlRenderer';
 import type { NtFsLike, NtFsStat } from '../nt/types';
+import { gvfsManager } from '../gvfs/manager';
+import type { GVfsBackend, GVfsChangeEvent, GVfsStat, GVfsStatFs } from '../gvfs/types';
 
 export const VM_MOUNT_ROOT = '/mnt/vm';
 export const DEFAULT_VM_DISK_ICON = 'devices/16/drive-harddisk.png';
@@ -43,17 +46,26 @@ export interface MountedVmDisk {
 	readonly dwmStyle: DwmStyleProfile;
 	readonly winTheme: Win32WindowsTheme;
 	readonly icon: string;
+	readonly dimmedIcon?: string;
 	readonly slot?: VmStorageSlot;
+	readonly liveBridge?: boolean;
 	fsType?: string;
 	listDir(relPath?: string): Promise<VmDiskDirEntry[]>;
 	stat(relPath?: string): Promise<VmDiskStat>;
 	readFile(relPath: string): Promise<Uint8Array>;
+	writeFile?(relPath: string, data: Uint8Array): Promise<void>;
+	mkdir?(relPath: string): Promise<void>;
+	rm?(relPath: string, recursive?: boolean): Promise<void>;
+	rename?(fromRelPath: string, toRelPath: string): Promise<void>;
+	statfs?(): Promise<DiskStatfs>;
+	invalidateCache?(): void;
 	exists(relPath: string): Promise<boolean>;
 }
 
 export interface RegisterRunningVmDiskOptions {
 	blockDevice?: BlockDevice;
 	fs?: DiskFilesystem;
+	session?: VmSession;
 	icon?: string;
 }
 
@@ -165,6 +177,156 @@ export function zDrivePathToPosix(winPath: string): string | null {
 
 export function cleanVmLabel(name: string): string {
 	return name.replace(/\s*\(vibeDOS\)\s*$/i, '').trim() || name.trim() || 'Windows VM';
+}
+
+// Crisp 16x16 pixelated OS logo sprites (rendered with shape-rendering="crispEdges"
+// and image-rendering: pixelated in Thunar's Devices sidebar).
+const wrapPixelSvg = (body: string, dimmed: boolean): string => {
+	const filter = dimmed ? '<defs><filter id="d"><feColorMatrix type="saturate" values="0.25"/></filter></defs>' : '';
+	const content = dimmed ? `<g opacity="0.46" filter="url(#d)">${body}</g>` : body;
+	return (
+		'data:image/svg+xml,' +
+		encodeURIComponent(
+			`<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" shape-rendering="crispEdges">${filter}${content}</svg>`
+		)
+	);
+};
+
+// Classic Windows 95/98/ME pixelated waving 4-color flag with pixel trail on the left.
+const WIN9X_PIXEL_BODY =
+	// Black pixel trail on the left (classic Win9x flying window dots)
+	'<rect x="1" y="4" width="1" height="1" fill="#000"/>' +
+	'<rect x="3" y="4" width="1" height="1" fill="#000"/>' +
+	'<rect x="2" y="6" width="1" height="1" fill="#000"/>' +
+	'<rect x="1" y="8" width="1" height="1" fill="#000"/>' +
+	'<rect x="3" y="8" width="1" height="1" fill="#000"/>' +
+	'<rect x="2" y="10" width="1" height="1" fill="#000"/>' +
+	'<rect x="1" y="12" width="1" height="1" fill="#000"/>' +
+	// Black flag outline and center cross
+	'<rect x="5" y="2" width="5" height="1" fill="#000"/>' +
+	'<rect x="10" y="3" width="5" height="1" fill="#000"/>' +
+	'<rect x="4" y="3" width="1" height="10" fill="#000"/>' +
+	'<rect x="9" y="3" width="1" height="10" fill="#000"/>' +
+	'<rect x="14" y="4" width="1" height="10" fill="#000"/>' +
+	'<rect x="5" y="7" width="4" height="1" fill="#000"/>' +
+	'<rect x="10" y="8" width="4" height="1" fill="#000"/>' +
+	'<rect x="5" y="12" width="5" height="1" fill="#000"/>' +
+	'<rect x="10" y="13" width="5" height="1" fill="#000"/>' +
+	// Red pane (top-left)
+	'<rect x="5" y="3" width="4" height="4" fill="#ff2400"/>' +
+	'<rect x="5" y="3" width="2" height="1" fill="#ff6a4d"/>' +
+	// Green pane (top-right)
+	'<rect x="10" y="4" width="4" height="4" fill="#00b432"/>' +
+	'<rect x="10" y="4" width="2" height="1" fill="#4ce06e"/>' +
+	// Blue pane (bottom-left)
+	'<rect x="5" y="8" width="4" height="4" fill="#0074e8"/>' +
+	'<rect x="5" y="8" width="2" height="1" fill="#4da6ff"/>' +
+	// Yellow pane (bottom-right)
+	'<rect x="10" y="9" width="4" height="4" fill="#ffd400"/>' +
+	'<rect x="10" y="9" width="2" height="1" fill="#fff066"/>';
+
+// Windows 3.x pixelated flag.
+const WIN3X_PIXEL_BODY =
+	'<rect x="2" y="5" width="1" height="1" fill="#000"/>' +
+	'<rect x="2" y="9" width="1" height="1" fill="#000"/>' +
+	'<rect x="4" y="2" width="10" height="12" fill="#000"/>' +
+	'<rect x="5" y="3" width="3" height="4" fill="#e02020"/>' +
+	'<rect x="9" y="3" width="4" height="4" fill="#20a820"/>' +
+	'<rect x="5" y="8" width="3" height="5" fill="#0080c8"/>' +
+	'<rect x="9" y="8" width="4" height="5" fill="#f0d000"/>';
+
+// Windows NT 4 / 2000 / XP pixelated 4-pane waving flag.
+const WINXP_PIXEL_BODY =
+	'<rect x="2" y="2" width="5" height="1" fill="#b82410"/>' +
+	'<rect x="2" y="3" width="5" height="4" fill="#ef4222"/>' +
+	'<rect x="3" y="3" width="2" height="1" fill="#ff8464"/>' +
+	'<rect x="9" y="3" width="5" height="4" fill="#5ec22e"/>' +
+	'<rect x="10" y="3" width="2" height="1" fill="#9be868"/>' +
+	'<rect x="2" y="8" width="5" height="4" fill="#1c84e8"/>' +
+	'<rect x="3" y="8" width="2" height="1" fill="#6cb8ff"/>' +
+	'<rect x="9" y="9" width="5" height="4" fill="#f8c214"/>' +
+	'<rect x="10" y="9" width="2" height="1" fill="#ffe668"/>';
+
+// Windows 7 pixelated glowing orb with 4-color flag.
+const WIN7_PIXEL_BODY =
+	'<rect x="4" y="1" width="8" height="14" fill="#185a9d"/>' +
+	'<rect x="2" y="3" width="12" height="10" fill="#185a9d"/>' +
+	'<rect x="1" y="4" width="14" height="8" fill="#185a9d"/>' +
+	'<rect x="4" y="2" width="8" height="12" fill="#2a82c9"/>' +
+	'<rect x="2" y="4" width="12" height="8" fill="#2a82c9"/>' +
+	'<rect x="4" y="4" width="3" height="3" fill="#f25022"/>' +
+	'<rect x="8" y="4" width="4" height="3" fill="#7fba00"/>' +
+	'<rect x="4" y="8" width="3" height="4" fill="#00a4ef"/>' +
+	'<rect x="8" y="8" width="4" height="4" fill="#ffb900"/>' +
+	'<rect x="5" y="2" width="6" height="1" fill="#8ad4ff"/>';
+
+// Windows 8 / 10 pixelated cyan 4-pane window.
+const WIN10_PIXEL_BODY =
+	'<rect x="2" y="3" width="5" height="4" fill="#00adef"/>' +
+	'<rect x="8" y="2" width="6" height="5" fill="#00adef"/>' +
+	'<rect x="2" y="8" width="5" height="5" fill="#00adef"/>' +
+	'<rect x="8" y="8" width="6" height="6" fill="#00adef"/>';
+
+// Windows 11 pixelated flat 4-square blue logo.
+const WIN11_PIXEL_BODY =
+	'<rect x="2" y="2" width="5" height="5" fill="#0078d4"/>' +
+	'<rect x="9" y="2" width="5" height="5" fill="#1a8ee8"/>' +
+	'<rect x="2" y="9" width="5" height="5" fill="#1a8ee8"/>' +
+	'<rect x="9" y="9" width="5" height="5" fill="#3aa6f5"/>';
+
+// MS-DOS / FreeDOS pixelated retro terminal prompt.
+const DOS_PIXEL_BODY =
+	'<rect x="1" y="2" width="14" height="11" fill="#404040"/>' +
+	'<rect x="2" y="3" width="12" height="9" fill="#0c0c0c"/>' +
+	'<rect x="3" y="5" width="2" height="1" fill="#d0d0d0"/>' +
+	'<rect x="3" y="6" width="1" height="2" fill="#d0d0d0"/>' +
+	'<rect x="3" y="8" width="2" height="1" fill="#d0d0d0"/>' +
+	'<rect x="6" y="6" width="1" height="1" fill="#d0d0d0"/>' +
+	'<rect x="6" y="8" width="1" height="1" fill="#d0d0d0"/>' +
+	'<rect x="8" y="6" width="1" height="1" fill="#50ff50"/>' +
+	'<rect x="9" y="7" width="1" height="1" fill="#50ff50"/>' +
+	'<rect x="8" y="8" width="1" height="1" fill="#50ff50"/>' +
+	'<rect x="10" y="9" width="2" height="1" fill="#50ff50"/>' +
+	'<rect x="5" y="13" width="6" height="2" fill="#787878"/>';
+
+// Linux pixelated Tux penguin sprite.
+const LINUX_PIXEL_BODY =
+	'<rect x="5" y="2" width="6" height="4" fill="#1c1c1c"/>' +
+	'<rect x="4" y="6" width="8" height="6" fill="#1c1c1c"/>' +
+	'<rect x="6" y="3" width="1" height="1" fill="#fff"/>' +
+	'<rect x="9" y="3" width="1" height="1" fill="#fff"/>' +
+	'<rect x="7" y="4" width="2" height="2" fill="#f5a623"/>' +
+	'<rect x="6" y="7" width="4" height="5" fill="#f2f2f2"/>' +
+	'<rect x="4" y="12" width="3" height="2" fill="#f5a623"/>' +
+	'<rect x="9" y="12" width="3" height="2" fill="#f5a623"/>';
+
+// Generic VM retro CRT monitor sprite.
+const GENERIC_VM_PIXEL_BODY =
+	'<rect x="2" y="2" width="12" height="9" fill="#606878"/>' +
+	'<rect x="3" y="3" width="10" height="7" fill="#1f4f82"/>' +
+	'<rect x="4" y="4" width="4" height="1" fill="#7cc0ff"/>' +
+	'<rect x="4" y="6" width="6" height="1" fill="#a8d8ff"/>' +
+	'<rect x="6" y="11" width="4" height="2" fill="#505866"/>' +
+	'<rect x="4" y="13" width="8" height="1" fill="#404854"/>';
+
+export function getVmOsIconDataUri(
+	osFamily: VmOsFamily | string,
+	osLabel = '',
+	vmId = '',
+	dimmed = false,
+): string {
+	const hay = `${vmId} ${osLabel} ${osFamily}`.toLowerCase();
+	let body: string;
+	if (/win11|windows\s*11|tiny11/.test(hay)) body = WIN11_PIXEL_BODY;
+	else if (/win10|windows\s*10|tiny10|win8|windows\s*8/.test(hay)) body = WIN10_PIXEL_BODY;
+	else if (/win7|windows\s*7|vista/.test(hay)) body = WIN7_PIXEL_BODY;
+	else if (/winxp|windows\s*xp|sandboxp|win2k|windows\s*2000|winnt4|nt\s*4/.test(hay)) body = WINXP_PIXEL_BODY;
+	else if (/win95|windows\s*95|win98|windows\s*98|winme|windows\s*me/.test(hay)) body = WIN9X_PIXEL_BODY;
+	else if (/win31|win30|win1|windows\s*3|windows\s*1/.test(hay)) body = WIN3X_PIXEL_BODY;
+	else if (/linux|ubuntu|debian|arch|alpine|fedora|dsl|buildroot|kolibri/.test(hay)) body = LINUX_PIXEL_BODY;
+	else if (/dos|freedos|ms-dos/.test(hay)) body = DOS_PIXEL_BODY;
+	else body = GENERIC_VM_PIXEL_BODY;
+	return wrapPixelSvg(body, dimmed);
 }
 
 export function inferVmDwmStyle(
@@ -416,6 +578,27 @@ class RemoteSlotBlockDevice implements BlockDevice {
 	}
 }
 
+class LiveSessionBlockDevice implements BlockDevice {
+	size: number;
+	readonly sectorSize: number;
+	private readonly session: VmSession;
+
+	constructor(session: VmSession, size: number, sectorSize = 512) {
+		this.session = session;
+		this.size = size;
+		this.sectorSize = sectorSize;
+	}
+
+	async read(offset: number, length: number): Promise<Uint8Array> {
+		if (!this.session.readLiveDisk) {
+			throw new Error('Running VM session does not expose a live disk bridge');
+		}
+		if (offset < 0 || length < 0) throw new RangeError('negative read offset or length');
+		if (length === 0 || offset >= this.size) return new Uint8Array(0);
+		return this.session.readLiveDisk(offset, Math.min(length, this.size - offset));
+	}
+}
+
 async function createBlockDeviceForSlot(slot: VmStorageSlot): Promise<BlockDevice> {
 	const { MemoryBlockDevice } = await import('../storage/fs/blockDevice');
 
@@ -478,8 +661,18 @@ function selectPrimaryVmSlot(vm: VmConfig): VmStorageSlot | undefined {
 // Live Registry
 // ---------------------------------------------------------------------------
 
+export interface VmDiskWriteEvent {
+	vmId: string;
+	relPath?: string;
+	op: 'write' | 'delete' | 'rename' | 'disk-write';
+	source: 'vm' | 'host';
+}
+
 const mountedDisks = new Map<string, MountedVmDisk>();
 const listeners = new Set<(disks: MountedVmDisk[]) => void>();
+const diskChangeNotifiers = new Map<string, (event: GVfsChangeEvent) => void>();
+const diskOverlayInvalidators = new Map<string, (relPath?: string) => void>();
+const vmDiskWriteListeners = new Map<string, Set<(event: VmDiskWriteEvent) => void>>();
 
 function notifyListeners(): void {
 	const snapshot = listMountedVmDisks();
@@ -488,6 +681,18 @@ function notifyListeners(): void {
 			cb(snapshot);
 		} catch {
 			// Listener errors must not break registry updates.
+		}
+	}
+}
+
+function emitVmDiskWriteEvent(event: VmDiskWriteEvent): void {
+	const set = vmDiskWriteListeners.get(event.vmId);
+	if (!set || set.size === 0) return;
+	for (const cb of set) {
+		try {
+			cb(event);
+		} catch {
+			// Isolate write listener errors.
 		}
 	}
 }
@@ -507,6 +712,50 @@ export function onMountedVmDisksChanged(cb: (disks: MountedVmDisk[]) => void): (
 	};
 }
 
+export function onVmDiskWrite(
+	vmId: string,
+	listener: (event: VmDiskWriteEvent) => void,
+): () => void {
+	let set = vmDiskWriteListeners.get(vmId);
+	if (!set) {
+		set = new Set();
+		vmDiskWriteListeners.set(vmId, set);
+	}
+	set.add(listener);
+	return () => {
+		const cur = vmDiskWriteListeners.get(vmId);
+		if (!cur) return;
+		cur.delete(listener);
+		if (cur.size === 0) {
+			vmDiskWriteListeners.delete(vmId);
+		}
+	};
+}
+
+export function notifyVmDiskWrite(vmId: string, relPath?: string): void {
+	const disk = mountedDisks.get(vmId);
+	if (!disk) return;
+	const normRel = relPath ? normalizeVmRelPath(relPath) : undefined;
+	diskOverlayInvalidators.get(vmId)?.(normRel);
+	disk.invalidateCache?.();
+	diskChangeNotifiers.get(vmId)?.({ type: 'modify', path: normRel ?? '/' });
+	emitVmDiskWriteEvent({
+		vmId,
+		relPath: normRel,
+		op: 'disk-write',
+		source: 'vm',
+	});
+}
+
+const hashVmIno = (vmId: string, relPath: string): number => {
+	const text = vmId + ':' + relPath;
+	let hash = 0x811c9dc5;
+	for (let i = 0; i < text.length; i++) {
+		hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193) >>> 0;
+	}
+	return hash || 1;
+};
+
 export function registerRunningVmDisk(
 	vm: VmConfig,
 	options: RegisterRunningVmDiskOptions = {},
@@ -516,15 +765,64 @@ export function registerRunningVmDisk(
 	const mountPath = `${VM_MOUNT_ROOT}/${vm.id}`;
 	const dwmStyle = inferVmDwmStyle(vm);
 	const winTheme = dwmStyleToWin32HtmlTheme(dwmStyle);
+	const iconUri = options.icon ?? getVmOsIconDataUri(vm.osFamily, vm.osLabel, vm.id, false);
+	const dimmedIconUri = getVmOsIconDataUri(vm.osFamily, vm.osLabel, vm.id, true);
+	const session = options.session;
+	const hasLiveBridge = Boolean(session?.readLiveDisk);
 
 	let fsInstance: DiskFilesystem | null = options.fs ?? null;
 	let fsPromise: Promise<DiskFilesystem> | null = null;
+	let usingLiveBridge = false;
+
+	// Live write overlay for host-initiated edits/creations/deletes on top of the
+	// running VM's live disk state.
+	const overlayFiles = new Map<string, { data: Uint8Array; mtimeMs: number }>();
+	const overlayDirs = new Map<string, { mtimeMs: number }>();
+	const overlayDeleted = new Set<string>();
+
+	const isDeleted = (normRel: string): boolean => {
+		if (overlayDeleted.has(normRel)) return true;
+		let cur = normRel;
+		while (cur.length > 1) {
+			const slash = cur.lastIndexOf('/');
+			cur = slash <= 0 ? '/' : cur.slice(0, slash);
+			if (cur === '/') break;
+			if (overlayDeleted.has(cur)) return true;
+		}
+		return false;
+	};
+
+	const ensureOverlayParents = (normRel: string): void => {
+		const now = Date.now();
+		let cur = normRel;
+		while (cur.length > 1) {
+			const slash = cur.lastIndexOf('/');
+			cur = slash <= 0 ? '/' : cur.slice(0, slash);
+			if (cur === '/') break;
+			overlayDeleted.delete(cur);
+			if (!overlayDirs.has(cur)) overlayDirs.set(cur, { mtimeMs: now });
+		}
+	};
 
 	const ensureFs = async (): Promise<DiskFilesystem> => {
 		if (fsInstance) return fsInstance;
 		if (!fsPromise) {
 			fsPromise = (async () => {
-				const dev = options.blockDevice ?? (slot ? await createBlockDeviceForSlot(slot) : null);
+				let dev: BlockDevice | null = options.blockDevice ?? null;
+				if (!dev && session?.getLiveDiskInfo && session.readLiveDisk) {
+					try {
+						const info = await session.getLiveDiskInfo();
+						if (info && info.size > 0) {
+							dev = new LiveSessionBlockDevice(session, info.size, info.sectorSize || 512);
+							usingLiveBridge = true;
+						}
+					} catch {
+						// Fall back to slot device if the VM worker is still booting.
+					}
+				}
+				if (!dev && slot) {
+					dev = await createBlockDeviceForSlot(slot);
+				}
 				if (!dev) {
 					throw new Error(`VM "${cleanName}" has no attached hard disk`);
 				}
@@ -540,6 +838,23 @@ export function registerRunningVmDisk(
 		return fsPromise;
 	};
 
+	const gvfsSubscribers = new Set<(event: GVfsChangeEvent) => void>();
+	const emitGvfsChange = (event: GVfsChangeEvent): void => {
+		for (const listener of gvfsSubscribers) {
+			try {
+				listener(event);
+			} catch {
+				// isolate subscriber errors
+			}
+		}
+	};
+	diskChangeNotifiers.set(vm.id, emitGvfsChange);
+	diskOverlayInvalidators.set(vm.id, (relPath?: string) => {
+		if (!relPath || relPath === '/') return;
+		overlayFiles.delete(relPath);
+		overlayDeleted.delete(relPath);
+	});
+
 	const mount: MountedVmDisk = {
 		vmId: vm.id,
 		name: cleanName,
@@ -549,46 +864,104 @@ export function registerRunningVmDisk(
 		osLabel: vm.osLabel,
 		dwmStyle,
 		winTheme,
-		icon: options.icon ?? DEFAULT_VM_DISK_ICON,
+		icon: iconUri,
+		dimmedIcon: dimmedIconUri,
 		slot,
+		liveBridge: hasLiveBridge,
 		fsType: options.fs?.fsType,
 
+		invalidateCache(): void {
+			if (fsInstance) {
+				fsInstance.invalidateCache?.();
+			}
+		},
+
 		async listDir(relPath = '/'): Promise<VmDiskDirEntry[]> {
-			const fs = await ensureFs();
 			const normRel = normalizeVmRelPath(relPath);
-			const names = await fs.readdir(normRel);
-			const entries: VmDiskDirEntry[] = [];
-			for (const name of names) {
-				if (!name || name === '.' || name === '..') continue;
-				const childRel = normRel === '/' ? `/${name}` : `${normRel}/${name}`;
+			const byName = new Map<string, VmDiskDirEntry>();
+
+			if (!isDeleted(normRel)) {
 				try {
-					const st = await fs.stat(childRel);
-					entries.push({
-						name,
-						relPath: childRel,
-						path: `${mountPath}${childRel}`,
-						directory: st.isDirectory,
-						size: st.size,
-						modified: st.mtimeMs,
-					});
-				} catch {
-					entries.push({
-						name,
-						relPath: childRel,
-						path: `${mountPath}${childRel}`,
-						directory: false,
-						size: 0,
-						modified: 0,
-					});
+					const fs = await ensureFs();
+					const names = await fs.readdir(normRel);
+					for (const name of names) {
+						if (!name || name === '.' || name === '..') continue;
+						const childRel = normRel === '/' ? `/${name}` : `${normRel}/${name}`;
+						if (isDeleted(childRel)) continue;
+						try {
+							const st = await fs.stat(childRel);
+							byName.set(name, {
+								name,
+								relPath: childRel,
+								path: `${mountPath}${childRel}`,
+								directory: st.isDirectory,
+								size: st.size,
+								modified: st.mtimeMs,
+							});
+						} catch {
+							byName.set(name, {
+								name,
+								relPath: childRel,
+								path: `${mountPath}${childRel}`,
+								directory: false,
+								size: 0,
+								modified: 0,
+							});
+						}
+					}
+				} catch (err) {
+					if (normRel !== '/' && !overlayDirs.has(normRel)) {
+						throw err;
+					}
 				}
 			}
-			return entries;
+
+			const prefix = normRel === '/' ? '/' : `${normRel}/`;
+			for (const [dirPath, info] of overlayDirs) {
+				if (!dirPath.startsWith(prefix)) continue;
+				const rest = dirPath.slice(prefix.length);
+				if (!rest || rest.includes('/')) continue;
+				byName.set(rest, {
+					name: rest,
+					relPath: dirPath,
+					path: `${mountPath}${dirPath}`,
+					directory: true,
+					size: 0,
+					modified: info.mtimeMs,
+				});
+			}
+			for (const [filePath, info] of overlayFiles) {
+				if (!filePath.startsWith(prefix)) continue;
+				const rest = filePath.slice(prefix.length);
+				if (!rest || rest.includes('/')) continue;
+				byName.set(rest, {
+					name: rest,
+					relPath: filePath,
+					path: `${mountPath}${filePath}`,
+					directory: false,
+					size: info.data.byteLength,
+					modified: info.mtimeMs,
+				});
+			}
+
+			return [...byName.values()];
 		},
 
 		async stat(relPath = '/'): Promise<VmDiskStat> {
 			const normRel = normalizeVmRelPath(relPath);
 			if (normRel === '/') {
-				return { isFile: false, isDirectory: true, size: 0, mtimeMs: 0 };
+				return { isFile: false, isDirectory: true, size: 0, mtimeMs: Date.now() };
+			}
+			const ovFile = overlayFiles.get(normRel);
+			if (ovFile) {
+				return { isFile: true, isDirectory: false, size: ovFile.data.byteLength, mtimeMs: ovFile.mtimeMs };
+			}
+			const ovDir = overlayDirs.get(normRel);
+			if (ovDir) {
+				return { isFile: false, isDirectory: true, size: 0, mtimeMs: ovDir.mtimeMs };
+			}
+			if (isDeleted(normRel)) {
+				throw Object.assign(new Error(`ENOENT: no such file or directory, stat '${normRel}'`), { code: 'ENOENT' });
 			}
 			const fs = await ensureFs();
 			const st = await fs.stat(normRel);
@@ -601,14 +974,89 @@ export function registerRunningVmDisk(
 		},
 
 		async readFile(relPath: string): Promise<Uint8Array> {
-			const fs = await ensureFs();
 			const normRel = normalizeVmRelPath(relPath);
+			const ovFile = overlayFiles.get(normRel);
+			if (ovFile) return ovFile.data.slice();
+			if (isDeleted(normRel)) {
+				throw Object.assign(new Error(`ENOENT: no such file or directory, open '${normRel}'`), { code: 'ENOENT' });
+			}
+			const fs = await ensureFs();
 			return fs.readFile(normRel);
+		},
+
+		async writeFile(relPath: string, data: Uint8Array): Promise<void> {
+			const normRel = normalizeVmRelPath(relPath);
+			ensureOverlayParents(normRel);
+			overlayDeleted.delete(normRel);
+			overlayDirs.delete(normRel);
+			overlayFiles.set(normRel, { data: data.slice(), mtimeMs: Date.now() });
+			emitGvfsChange({ type: 'modify', path: normRel });
+		},
+
+		async mkdir(relPath: string): Promise<void> {
+			const normRel = normalizeVmRelPath(relPath);
+			if (normRel === '/') return;
+			ensureOverlayParents(normRel);
+			overlayDeleted.delete(normRel);
+			overlayDirs.set(normRel, { mtimeMs: Date.now() });
+			emitGvfsChange({ type: 'create', path: normRel });
+		},
+
+		async rm(relPath: string, recursive = false): Promise<void> {
+			const normRel = normalizeVmRelPath(relPath);
+			if (normRel === '/') return;
+			overlayFiles.delete(normRel);
+			overlayDirs.delete(normRel);
+			overlayDeleted.add(normRel);
+			if (recursive) {
+				const prefix = `${normRel}/`;
+				for (const key of [...overlayFiles.keys()]) {
+					if (key.startsWith(prefix)) overlayFiles.delete(key);
+				}
+				for (const key of [...overlayDirs.keys()]) {
+					if (key.startsWith(prefix)) overlayDirs.delete(key);
+				}
+			}
+			emitGvfsChange({ type: 'delete', path: normRel });
+		},
+
+		async rename(fromRelPath: string, toRelPath: string): Promise<void> {
+			const fromNorm = normalizeVmRelPath(fromRelPath);
+			const toNorm = normalizeVmRelPath(toRelPath);
+			if (fromNorm === toNorm) return;
+			const st = await mount.stat(fromNorm);
+			if (st.isDirectory) {
+				await mount.mkdir!(toNorm);
+				await mount.rm!(fromNorm, true);
+			} else {
+				const bytes = await mount.readFile(fromNorm);
+				await mount.writeFile!(toNorm, bytes);
+				await mount.rm!(fromNorm, false);
+			}
+			emitGvfsChange({ type: 'rename', path: toNorm });
+		},
+
+		async statfs(): Promise<DiskStatfs> {
+			try {
+				const fs = await ensureFs();
+				return await fs.statfs();
+			} catch {
+				const fallbackSize = slot?.size && slot.size > 0 ? slot.size : 0;
+				return {
+					fsType: 'fat32',
+					label: cleanName,
+					totalBytes: fallbackSize,
+					freeBytes: Math.floor(fallbackSize * 0.5),
+					blockSize: 4096,
+				};
+			}
 		},
 
 		async exists(relPath: string): Promise<boolean> {
 			const normRel = normalizeVmRelPath(relPath);
 			if (normRel === '/') return true;
+			if (overlayFiles.has(normRel) || overlayDirs.has(normRel)) return true;
+			if (isDeleted(normRel)) return false;
 			try {
 				const fs = await ensureFs();
 				await fs.stat(normRel);
@@ -619,13 +1067,121 @@ export function registerRunningVmDisk(
 		},
 	};
 
+	// Register this running VM into the real GVfsManager so /mnt/vm/<vmId> and
+	// Thunar's Devices sidebar expose it live (and allow unmounting/remounting
+	// without shutting down the VM).
+	let gvfsMounted = true;
+	const gvfsBackend: GVfsBackend = {
+		scheme: 'vm',
+		id: vm.id,
+		label: cleanName,
+		iconName: 'computer',
+		iconUrl: iconUri,
+		dimmedIconUrl: dimmedIconUri,
+		pixelatedIcon: true,
+		get mounted() {
+			return gvfsMounted;
+		},
+		removable: false,
+		canEject: true,
+		keepWhenUnmounted: true,
+		readOnly: false,
+		friendlyMountPath: mountPath,
+		get metadata() {
+			return {
+				vmId: vm.id,
+				vmName: cleanName,
+				osFamily: vm.osFamily,
+				osLabel: vm.osLabel,
+				engine: session?.engine ?? vm.engine ?? 'vibedos',
+				bridgeMode: usingLiveBridge || hasLiveBridge ? 'Live VM Kernel Bridge' : 'Disk Image Bridge',
+				fsType: mount.fsType ?? 'Auto',
+			};
+		},
+		async stat(relPath: string): Promise<GVfsStat> {
+			const normRel = normalizeVmRelPath(relPath);
+			const st = await mount.stat(normRel);
+			const mtime = st.mtimeMs || Date.now();
+			return {
+				isFile: st.isFile,
+				isDirectory: st.isDirectory,
+				isSymlink: false,
+				size: st.size,
+				mtimeMs: mtime,
+				atimeMs: mtime,
+				ctimeMs: mtime,
+				mode: st.isDirectory ? 0o040755 : 0o100644,
+				uid: 1000,
+				gid: 1000,
+				ino: hashVmIno(vm.id, normRel),
+				nlink: st.isDirectory ? 2 : 1,
+				rdev: 0,
+				blksize: 4096,
+				blocks: Math.ceil(st.size / 512),
+			};
+		},
+		async readdir(relPath: string): Promise<string[]> {
+			const entries = await mount.listDir(relPath);
+			return entries.map((e) => e.name);
+		},
+		async readFile(relPath: string): Promise<Uint8Array> {
+			return mount.readFile(relPath);
+		},
+		async writeFile(relPath: string, data: Uint8Array): Promise<void> {
+			await mount.writeFile!(relPath, data);
+		},
+		async mkdir(relPath: string): Promise<void> {
+			await mount.mkdir!(relPath);
+		},
+		async unlink(relPath: string): Promise<void> {
+			await mount.rm!(relPath, false);
+		},
+		async rm(relPath: string, recursive?: boolean): Promise<void> {
+			await mount.rm!(relPath, Boolean(recursive));
+		},
+		async rename(fromRelPath: string, toRelPath: string): Promise<void> {
+			await mount.rename!(fromRelPath, toRelPath);
+		},
+		async statfs(): Promise<GVfsStatFs> {
+			const sf = await mount.statfs!();
+			const used = Math.max(0, sf.totalBytes - sf.freeBytes);
+			return {
+				type: sf.fsType,
+				totalBytes: sf.totalBytes,
+				freeBytes: sf.freeBytes,
+				availableBytes: sf.freeBytes,
+				usedBytes: used,
+				filesystemId: `vm:${vm.id}`,
+				maxNameLength: 255,
+				capacityScope: 'mount',
+			};
+		},
+		mount(): void {
+			gvfsMounted = true;
+			mount.invalidateCache?.();
+		},
+		unmount(): void {
+			gvfsMounted = false;
+		},
+		subscribe(listener: (event: GVfsChangeEvent) => void): () => void {
+			gvfsSubscribers.add(listener);
+			return () => {
+				gvfsSubscribers.delete(listener);
+			};
+		},
+	};
+
 	mountedDisks.set(vm.id, mount);
+	gvfsManager.mount(gvfsBackend, { friendlyPath: mountPath });
 	notifyListeners();
 	return mount;
 }
 
 export function unregisterRunningVmDisk(vmId: string): boolean {
 	const removed = mountedDisks.delete(vmId);
+	diskChangeNotifiers.delete(vmId);
+	diskOverlayInvalidators.delete(vmId);
+	void gvfsManager.unmount(`vm:${vmId}`, { remove: true });
 	if (removed) {
 		notifyListeners();
 	}
@@ -633,6 +1189,13 @@ export function unregisterRunningVmDisk(vmId: string): boolean {
 }
 
 export function clearMountedVmDisks(): void {
+	const ids = [...mountedDisks.keys()];
+	diskChangeNotifiers.clear();
+	diskOverlayInvalidators.clear();
+	vmDiskWriteListeners.clear();
+	for (const id of ids) {
+		void gvfsManager.unmount(`vm:${id}`, { remove: true });
+	}
 	if (mountedDisks.size === 0) return;
 	mountedDisks.clear();
 	notifyListeners();

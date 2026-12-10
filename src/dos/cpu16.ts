@@ -563,6 +563,43 @@ export class Cpu16 {
 		this.codePageLinear = -1;
 	}
 
+	private syncX64CsAndCheckExit(prevCs: number): void {
+		const lma = (this.x64.msr.efer & EFER_LMA) !== 0n;
+		if (!lma) {
+			this.exitLongMode64();
+			return;
+		}
+		if (this.x64.cs !== prevCs) {
+			// Sync MMU first so GDT reads see any CR3/CR0/CR4 changes made in 64-bit mode.
+			this.syncLongModeState();
+			const csSel = this.x64.cs & 0xFFFF;
+			const csDesc = loadSegmentDescriptor(this.descMem, csSel, this.gdtr, this.ldtr);
+			if (csDesc) {
+				this.setSegmentCache(SREG_CS, csDesc);
+				if (!csDesc.isLong || csDesc.is32) {
+					this.exitLongMode64();
+				}
+			}
+		}
+	}
+
+	private exitLongMode64(): void {
+		this.syncLongModeState();
+		this.mmu.flushTlb(true);
+		const segs = [SREG_ES, SREG_CS, SREG_SS, SREG_DS, SREG_FS, SREG_GS];
+		for (const s of segs) {
+			const sel = this.sregs[s] & 0xFFFF;
+			if ((sel & 0xFFFC) !== 0) {
+				const desc = loadSegmentDescriptor(this.descMem, sel, this.gdtr, this.ldtr);
+				if (desc) {
+					this.setSegmentCache(s, desc);
+				}
+			}
+		}
+		this.longMode64Active = false;
+		this.codePageLinear = -1;
+	}
+
 	private mirrorX64State(): void {
 		const x = this.x64;
 		for (let i = 0; i < 8; i++) {
@@ -582,8 +619,10 @@ export class Cpu16 {
 		this.mmu.cr2 = Number(x.cr2 & 0xFFFFFFFFn) >>> 0;
 		this.mmu.cr3 = Number(x.cr3 & 0xFFFFFFFFn) >>> 0;
 		this.mmu.cr4 = Number(x.cr4 & 0xFFFFFFFFn) >>> 0;
-		this.gdtr = { base: Number(x.gdtr.base & 0xFFFFFFFFn) >>> 0, limit: x.gdtr.limit & 0xFFFF };
-		this.idtr = { base: Number(x.idtr.base & 0xFFFFFFFFn) >>> 0, limit: x.idtr.limit & 0xFFFF };
+		this.gdtr.base = Number(x.gdtr.base & 0xFFFFFFFFn) >>> 0;
+		this.gdtr.limit = x.gdtr.limit & 0xFFFF;
+		this.idtr.base = Number(x.idtr.base & 0xFFFFFFFFn) >>> 0;
+		this.idtr.limit = x.idtr.limit & 0xFFFF;
 		this.tr.selector = x.tr.selector & 0xFFFF;
 		this.tr.base = Number(x.tr.base & 0xFFFFFFFFn) >>> 0;
 		this.tr.limit = x.tr.limit >>> 0;
@@ -719,10 +758,59 @@ export class Cpu16 {
 		cpuCount: number;
 		irqInhibit: boolean;
 		msrs: Array<[number, number, number]>;
+		longMode64Active?: boolean;
+		msrBank?: Record<string, string>;
+		xcr0?: string;
+		mxcsr?: number;
+		x64?: {
+			regs: string[];
+			rip: string;
+			rflags: string;
+			cr0: string;
+			cr2: string;
+			cr3: string;
+			cr4: string;
+			cr8: string;
+			dr: string[];
+			gdtr: { base: string; limit: number };
+			idtr: { base: string; limit: number };
+			ldtr: { selector: number; base: string; limit: number };
+			tr: { selector: number; base: string; limit: number };
+			es: number;
+			cs: number;
+			ss: number;
+			ds: number;
+			fs: number;
+			gs: number;
+			cpl: number;
+			halted: boolean;
+			mxcsr: number;
+			xcr0: string;
+			tsc: string;
+			xmm: number[];
+			msr: Record<string, string>;
+		};
 	} {
 		const msrs = Array.from(this.msrs.entries())
 			.sort((a, b) => a[0] - b[0])
 			.map(([id, v]): [number, number, number] => [id >>> 0, v.lo >>> 0, v.hi >>> 0]);
+		const x = this.x64;
+		const hex64 = (v: bigint): string => (v & 0xFFFFFFFFFFFFFFFFn).toString(16);
+		const msrBankObj: Record<string, string> = {
+			efer: hex64(this.msrBank.efer),
+			star: hex64(this.msrBank.star),
+			lstar: hex64(this.msrBank.lstar),
+			cstar: hex64(this.msrBank.cstar),
+			sfmask: hex64(this.msrBank.sfmask),
+			fsBase: hex64(this.msrBank.fsBase),
+			gsBase: hex64(this.msrBank.gsBase),
+			kernelGsBase: hex64(this.msrBank.kernelGsBase),
+			tscAux: hex64(this.msrBank.tscAux),
+			apicBase: hex64(this.msrBank.apicBase),
+			pat: hex64(this.msrBank.pat),
+			miscEnable: hex64(this.msrBank.miscEnable),
+			xss: hex64(this.msrBank.xss),
+		};
 		return {
 			regs: Array.from(this.regs),
 			sregs: Array.from(this.sregs),
@@ -746,6 +834,53 @@ export class Cpu16 {
 			cpuCount: this.cpuCount,
 			irqInhibit: this.irqInhibit,
 			msrs,
+			longMode64Active: this.longMode64Active,
+			msrBank: msrBankObj,
+			xcr0: hex64(this.xsaveState.xcr0),
+			mxcsr: this.simd.mxcsr >>> 0,
+			x64: this.longMode64Active || (this.msrBank.efer & EFER_LMA) !== 0n
+				? {
+						regs: Array.from(x.regs, hex64),
+						rip: hex64(x.rip),
+						rflags: hex64(x.rflags),
+						cr0: hex64(x.cr0),
+						cr2: hex64(x.cr2),
+						cr3: hex64(x.cr3),
+						cr4: hex64(x.cr4),
+						cr8: hex64(x.cr8),
+						dr: Array.from(x.dr, hex64),
+						gdtr: { base: hex64(x.gdtr.base), limit: x.gdtr.limit & 0xFFFF },
+						idtr: { base: hex64(x.idtr.base), limit: x.idtr.limit & 0xFFFF },
+						ldtr: { selector: x.ldtr.selector & 0xFFFF, base: hex64(x.ldtr.base), limit: x.ldtr.limit >>> 0 },
+						tr: { selector: x.tr.selector & 0xFFFF, base: hex64(x.tr.base), limit: x.tr.limit >>> 0 },
+						es: x.es & 0xFFFF,
+						cs: x.cs & 0xFFFF,
+						ss: x.ss & 0xFFFF,
+						ds: x.ds & 0xFFFF,
+						fs: x.fs & 0xFFFF,
+						gs: x.gs & 0xFFFF,
+						cpl: x.cpl & 3,
+						halted: x.halted,
+						mxcsr: x.mxcsr >>> 0,
+						xcr0: hex64(x.xcr0),
+						tsc: hex64(x.tsc),
+						xmm: Array.from(x.xmm),
+						msr: {
+							efer: hex64(x.msr.efer),
+							star: hex64(x.msr.star),
+							lstar: hex64(x.msr.lstar),
+							cstar: hex64(x.msr.cstar),
+							fmask: hex64(x.msr.fmask),
+							fsBase: hex64(x.msr.fsBase),
+							gsBase: hex64(x.msr.gsBase),
+							kernelGsBase: hex64(x.msr.kernelGsBase),
+							tscAux: hex64(x.msr.tscAux),
+							apicBase: hex64(x.msr.apicBase),
+							pat: hex64(x.msr.pat),
+							miscEnable: hex64(x.msr.miscEnable),
+						},
+					}
+				: undefined,
 		};
 	}
 
@@ -770,6 +905,38 @@ export class Cpu16 {
 		cpuCount?: number;
 		irqInhibit: boolean;
 		msrs?: Array<[number, number, number]>;
+		longMode64Active?: boolean;
+		msrBank?: Record<string, string>;
+		xcr0?: string;
+		mxcsr?: number;
+		x64?: {
+			regs: string[];
+			rip: string;
+			rflags: string;
+			cr0: string;
+			cr2: string;
+			cr3: string;
+			cr4: string;
+			cr8: string;
+			dr: string[];
+			gdtr: { base: string; limit: number };
+			idtr: { base: string; limit: number };
+			ldtr: { selector: number; base: string; limit: number };
+			tr: { selector: number; base: string; limit: number };
+			es: number;
+			cs: number;
+			ss: number;
+			ds: number;
+			fs: number;
+			gs: number;
+			cpl: number;
+			halted: boolean;
+			mxcsr: number;
+			xcr0: string;
+			tsc: string;
+			xmm: number[];
+			msr: Record<string, string>;
+		};
 	}): void {
 		for (let i = 0; i < 8; i++) {
 			this.regs[i] = (state.regs[i] ?? 0) >>> 0;
@@ -786,6 +953,7 @@ export class Cpu16 {
 						access: seg.access & 0xFF,
 						granularity: seg.granularity & 0xFF,
 						is32: Boolean(seg.is32),
+						isLong: Boolean(seg.isLong),
 						dpl: seg.dpl & 3,
 						present: Boolean(seg.present),
 						type: seg.type & 0x1F,
@@ -836,8 +1004,81 @@ export class Cpu16 {
 			}
 		}
 		this.codePageLinear = -1;
-		this.longMode64Active = false;
 		this.lastX64Fault = null;
+		const parseHex64 = (s: string | undefined, fallback = 0n): bigint =>
+			s ? BigInt('0x' + s) : fallback;
+		if (state.msrBank) {
+			const mb = state.msrBank;
+			this.msrBank.efer = parseHex64(mb.efer, this.msrBank.efer);
+			this.msrBank.star = parseHex64(mb.star, 0n);
+			this.msrBank.lstar = parseHex64(mb.lstar, 0n);
+			this.msrBank.cstar = parseHex64(mb.cstar, 0n);
+			this.msrBank.sfmask = parseHex64(mb.sfmask, 0n);
+			this.msrBank.fsBase = parseHex64(mb.fsBase, 0n);
+			this.msrBank.gsBase = parseHex64(mb.gsBase, 0n);
+			this.msrBank.kernelGsBase = parseHex64(mb.kernelGsBase, 0n);
+			this.msrBank.tscAux = parseHex64(mb.tscAux, 0n);
+			this.msrBank.apicBase = parseHex64(mb.apicBase, this.msrBank.apicBase);
+			this.msrBank.pat = parseHex64(mb.pat, this.msrBank.pat);
+			this.msrBank.miscEnable = parseHex64(mb.miscEnable, this.msrBank.miscEnable);
+			this.msrBank.xss = parseHex64(mb.xss, 0n);
+		}
+		if (state.xcr0) this.xsaveState.xcr0 = parseHex64(state.xcr0, 1n);
+		if (typeof state.mxcsr === 'number') this.simd.mxcsr = state.mxcsr >>> 0;
+		if (state.x64) {
+			const sx = state.x64;
+			const x = this.x64;
+			for (let i = 0; i < 16; i++) {
+				x.regs[i] = parseHex64(sx.regs[i], 0n);
+			}
+			x.rip = parseHex64(sx.rip, 0n);
+			x.rflags = parseHex64(sx.rflags, 2n);
+			x.cr0 = parseHex64(sx.cr0, 0n);
+			x.cr2 = parseHex64(sx.cr2, 0n);
+			x.cr3 = parseHex64(sx.cr3, 0n);
+			x.cr4 = parseHex64(sx.cr4, 0n);
+			x.cr8 = parseHex64(sx.cr8, 0n);
+			for (let i = 0; i < 8; i++) {
+				x.dr[i] = parseHex64(sx.dr?.[i], 0n);
+			}
+			x.gdtr = { base: parseHex64(sx.gdtr.base, 0n), limit: sx.gdtr.limit & 0xFFFF };
+			x.idtr = { base: parseHex64(sx.idtr.base, 0n), limit: sx.idtr.limit & 0xFFFF };
+			x.ldtr = { selector: sx.ldtr.selector & 0xFFFF, base: parseHex64(sx.ldtr.base, 0n), limit: sx.ldtr.limit >>> 0 };
+			x.tr = { selector: sx.tr.selector & 0xFFFF, base: parseHex64(sx.tr.base, 0n), limit: sx.tr.limit >>> 0 };
+			x.es = sx.es & 0xFFFF;
+			x.cs = sx.cs & 0xFFFF;
+			x.ss = sx.ss & 0xFFFF;
+			x.ds = sx.ds & 0xFFFF;
+			x.fs = sx.fs & 0xFFFF;
+			x.gs = sx.gs & 0xFFFF;
+			x.cpl = sx.cpl & 3;
+			x.halted = Boolean(sx.halted);
+			x.mxcsr = sx.mxcsr >>> 0;
+			x.xcr0 = parseHex64(sx.xcr0, 1n);
+			x.tsc = parseHex64(sx.tsc, 0n);
+			if (sx.xmm) {
+				for (let i = 0; i < Math.min(sx.xmm.length, x.xmm.length); i++) {
+					x.xmm[i] = sx.xmm[i] & 0xFF;
+				}
+			}
+			if (sx.msr) {
+				x.msr.efer = parseHex64(sx.msr.efer, 0n);
+				x.msr.star = parseHex64(sx.msr.star, 0n);
+				x.msr.lstar = parseHex64(sx.msr.lstar, 0n);
+				x.msr.cstar = parseHex64(sx.msr.cstar, 0n);
+				x.msr.fmask = parseHex64(sx.msr.fmask, 0n);
+				x.msr.fsBase = parseHex64(sx.msr.fsBase, 0n);
+				x.msr.gsBase = parseHex64(sx.msr.gsBase, 0n);
+				x.msr.kernelGsBase = parseHex64(sx.msr.kernelGsBase, 0n);
+				x.msr.tscAux = parseHex64(sx.msr.tscAux, 0n);
+				x.msr.apicBase = parseHex64(sx.msr.apicBase, x.msr.apicBase);
+				x.msr.pat = parseHex64(sx.msr.pat, x.msr.pat);
+				x.msr.miscEnable = parseHex64(sx.msr.miscEnable, x.msr.miscEnable);
+			}
+			x.syncMmu();
+			x.mmu.flushTlb(true);
+		}
+		this.longMode64Active = Boolean(state.longMode64Active && state.x64);
 		this.syncLongModeState();
 		this.jit.clearCache();
 		this.memory.clearJitCodePages();
@@ -2234,6 +2475,7 @@ export class Cpu16 {
 				return false;
 			}
 			this.x64.tsc = BigInt(this.cycles);
+			const prevCs = this.x64.cs;
 			try {
 				this.x64.step();
 			} catch (err) {
@@ -2248,9 +2490,7 @@ export class Cpu16 {
 			}
 			this.cycles++;
 			this.mirrorX64State();
-			if ((this.x64.msr.efer & EFER_LMA) === 0n) {
-				this.longMode64Active = false;
-			}
+			this.syncX64CsAndCheckExit(prevCs);
 			return !this.terminated;
 		}
 
@@ -2325,8 +2565,70 @@ export class Cpu16 {
 		const jit = this.jit;
 		const mem = this.memory;
 		let checkJit = true;
-		let justExitedJit = false;
+		let jitRetryCountdown = 0;
 		while (count < maxInstructions && !this.terminated) {
+			if (this.longMode64Active) {
+				if (this.halted || this.x64.halted) {
+					if (
+						(this.x64.rflags & 0x200n) !== 0n &&
+						(mem.hasPendingIrq() || (this.localApic !== null && this.localApic.hasPendingInterrupt()))
+					) {
+						if (!this.step()) break;
+						count++;
+						continue;
+					}
+					this.halted = true;
+					break;
+				}
+				const x = this.x64;
+				let ran = 0;
+				while (count < maxInstructions && !this.terminated && this.longMode64Active && !x.halted) {
+					if (
+						(x.rflags & 0x200n) !== 0n &&
+						(mem.hasPendingIrq() || (this.localApic !== null && this.localApic.hasPendingInterrupt()))
+					) {
+						this.mirrorX64State();
+						if (!this.step()) {
+							ran = 0;
+							break;
+						}
+						count++;
+						ran = 0;
+						continue;
+					}
+					x.tsc = BigInt(this.cycles);
+					const prevCs = x.cs;
+					try {
+						x.step();
+					} catch (err) {
+						if (err instanceof X64Fault) {
+							this.lastX64Fault = err;
+							this.halted = true;
+							x.halted = true;
+							this.mirrorX64State();
+							return count;
+						}
+						throw err;
+					}
+					this.cycles++;
+					count++;
+					ran++;
+					if (x.cs !== prevCs || (x.msr.efer & EFER_LMA) === 0n) {
+						this.mirrorX64State();
+						this.syncX64CsAndCheckExit(prevCs);
+						ran = 0;
+						if (!this.longMode64Active) break;
+					}
+				}
+				if (ran > 0) {
+					this.mirrorX64State();
+				}
+				if (x.halted) {
+					this.halted = true;
+					break;
+				}
+				continue;
+			}
 			if (
 				checkJit &&
 				!this.longMode64Active &&
@@ -2339,7 +2641,7 @@ export class Cpu16 {
 				if (ran > 0) {
 					count += ran;
 					checkJit = true;
-					justExitedJit = true;
+					jitRetryCountdown = 4;
 					continue;
 				}
 			}
@@ -2347,11 +2649,11 @@ export class Cpu16 {
 			if (!this.step()) break;
 			count++;
 			const nextEip = this.eip;
-			if (justExitedJit) {
-				justExitedJit = false;
+			if (jitRetryCountdown > 0) {
+				jitRetryCountdown--;
 				checkJit = true;
 			} else {
-				checkJit = nextEip <= prevEip || (nextEip - prevEip) > 15;
+				checkJit = nextEip <= prevEip || (nextEip - prevEip) > 15 || (count & 7) === 0;
 			}
 		}
 		return count;

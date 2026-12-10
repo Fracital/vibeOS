@@ -425,6 +425,7 @@ export type VibeDosWorkerHostMessage =
 		cyclesPerSlice?: number;
 		wispUrl?: string;
 		nicIrq?: number;
+		cpuidMaxBasicLeaf?: number;
 	}
 	| { type: 'attach-hdb'; hdbBytes: Uint8Array | null }
 	| {
@@ -450,6 +451,9 @@ export type VibeDosWorkerHostMessage =
 	| { type: 'get-regs'; requestId?: number }
 	| { type: 'save-state'; requestId: number }
 	| { type: 'restore-state'; requestId: number; stateBytes: ArrayBuffer }
+	| { type: 'vm-disk-info'; requestId: number }
+	| { type: 'vm-disk-read'; requestId: number; offset: number; length: number }
+	| { type: 'vm-disk-write'; requestId: number; offset: number; data: Uint8Array }
 	| VibeDosWorkerCommand;
 
 export type VibeDosWorkerOutMessage =
@@ -492,6 +496,29 @@ export type VibeDosWorkerOutMessage =
 		ok: boolean;
 		width?: number;
 		height?: number;
+		error?: string;
+	}
+	| {
+		type: 'vm-disk-info-result';
+		requestId: number;
+		ok: boolean;
+		size?: number;
+		sectorSize?: number;
+		drive?: number;
+		readOnly?: boolean;
+		error?: string;
+	}
+	| {
+		type: 'vm-disk-read-result';
+		requestId: number;
+		ok: boolean;
+		data?: Uint8Array;
+		error?: string;
+	}
+	| {
+		type: 'vm-disk-write-result';
+		requestId: number;
+		ok: boolean;
 		error?: string;
 	}
 	| { type: 'terminated'; exitCode: number; instructionCount: number }
@@ -538,6 +565,7 @@ export class VibeDosDedicatedWorker {
 	>();
 	private lastWispUrl: string = DEFAULT_WISP_URL;
 	private lastNicIrq: number | undefined;
+	private lastCpuidMaxBasicLeaf: number | undefined;
 	private remoteHdaDevice: ChunkedRemoteIdeBlockDevice | null = null;
 
 	private cyclesPerSlice = DEFAULT_CYCLES_PER_SLICE;
@@ -710,6 +738,7 @@ export class VibeDosDedicatedWorker {
 					cyclesPerSlice: this.cyclesPerSlice,
 					wispUrl: this.lastWispUrl,
 					nicIrq: this.lastNicIrq,
+					cpuidMaxBasicLeaf: this.lastCpuidMaxBasicLeaf,
 				});
 				return;
 			}
@@ -745,6 +774,110 @@ export class VibeDosDedicatedWorker {
 					requestId: msg.requestId,
 					regs: this.readCpuRegs(),
 				});
+				return;
+			}
+
+			case 'vm-disk-info': {
+				const hda = this.machine?.bios.getDisk(0x80);
+				const fda = hda ? undefined : this.machine?.bios.getDisk(0x00);
+				const disk = hda ?? fda;
+				if (!disk) {
+					this.post({
+						type: 'vm-disk-info-result',
+						requestId: msg.requestId,
+						ok: false,
+						error: 'No live disk attached in running VM.',
+					});
+					return;
+				}
+				this.post({
+					type: 'vm-disk-info-result',
+					requestId: msg.requestId,
+					ok: true,
+					size: disk.sizeBytes,
+					sectorSize: IDE_SECTOR_SIZE,
+					drive: hda ? 0x80 : 0x00,
+					readOnly: disk.readOnly,
+				});
+				return;
+			}
+
+			case 'vm-disk-read': {
+				const disk = this.machine?.bios.getDisk(0x80) ?? this.machine?.bios.getDisk(0x00);
+				if (!disk) {
+					this.post({
+						type: 'vm-disk-read-result',
+						requestId: msg.requestId,
+						ok: false,
+						error: 'No live disk attached in running VM.',
+					});
+					return;
+				}
+				try {
+					const offset = Math.max(0, Math.floor(msg.offset));
+					const length = Math.max(0, Math.floor(msg.length));
+					if (length === 0 || offset >= disk.sizeBytes) {
+						const empty = new Uint8Array(0);
+						this.post({ type: 'vm-disk-read-result', requestId: msg.requestId, ok: true, data: empty }, [empty.buffer]);
+						return;
+					}
+					const clampedLen = Math.min(length, disk.sizeBytes - offset);
+					const startLba = Math.floor(offset / IDE_SECTOR_SIZE);
+					const endLba = Math.floor((offset + clampedLen - 1) / IDE_SECTOR_SIZE);
+					const sectorCount = endLba - startLba + 1;
+					const raw = disk.blockDevice.readSectors(startLba, sectorCount);
+					const relStart = offset - startLba * IDE_SECTOR_SIZE;
+					const slice = raw.slice(relStart, relStart + clampedLen);
+					this.post(
+						{ type: 'vm-disk-read-result', requestId: msg.requestId, ok: true, data: slice },
+						[slice.buffer]
+					);
+				} catch (err) {
+					this.post({
+						type: 'vm-disk-read-result',
+						requestId: msg.requestId,
+						ok: false,
+						error: err instanceof Error ? err.message : String(err),
+					});
+				}
+				return;
+			}
+
+			case 'vm-disk-write': {
+				const disk = this.machine?.bios.getDisk(0x80) ?? this.machine?.bios.getDisk(0x00);
+				if (!disk || disk.readOnly || typeof disk.blockDevice.writeSectors !== 'function') {
+					this.post({
+						type: 'vm-disk-write-result',
+						requestId: msg.requestId,
+						ok: false,
+						error: 'Live VM disk is read-only or unavailable.',
+					});
+					return;
+				}
+				try {
+					const offset = Math.max(0, Math.floor(msg.offset));
+					const data = msg.data;
+					if (data.byteLength === 0 || offset >= disk.sizeBytes) {
+						this.post({ type: 'vm-disk-write-result', requestId: msg.requestId, ok: true });
+						return;
+					}
+					const clampedLen = Math.min(data.byteLength, disk.sizeBytes - offset);
+					const startLba = Math.floor(offset / IDE_SECTOR_SIZE);
+					const endLba = Math.floor((offset + clampedLen - 1) / IDE_SECTOR_SIZE);
+					const sectorCount = endLba - startLba + 1;
+					const buf = disk.blockDevice.readSectors(startLba, sectorCount);
+					const relStart = offset - startLba * IDE_SECTOR_SIZE;
+					buf.set(data.subarray(0, clampedLen), relStart);
+					disk.blockDevice.writeSectors(startLba, buf);
+					this.post({ type: 'vm-disk-write-result', requestId: msg.requestId, ok: true });
+				} catch (err) {
+					this.post({
+						type: 'vm-disk-write-result',
+						requestId: msg.requestId,
+						ok: false,
+						error: err instanceof Error ? err.message : String(err),
+					});
+				}
 				return;
 			}
 
@@ -888,6 +1021,10 @@ export class VibeDosDedicatedWorker {
 		// Windows 95's pre-installed ISA NE2000 driver uses I/O 0x300 on IRQ 10.
 		const nicIrq = msg.nicIrq ?? (this.lastHdaRemote?.url?.includes('windows95') ? 10 : undefined);
 		this.lastNicIrq = nicIrq;
+		// Windows NT 4.0 ntoskrnl KiSetProcessorType overflows its stack buffer when CPUID(0).EAX > 3.
+		const cpuidMaxBasicLeaf =
+			msg.cpuidMaxBasicLeaf ?? (this.lastHdaRemote?.url?.includes('winnt4') ? 3 : undefined);
+		this.lastCpuidMaxBasicLeaf = cpuidMaxBasicLeaf;
 		this.cyclesPerSlice = Math.max(
 			10_000,
 			Math.min(32_000_000, msg.cyclesPerSlice ?? DEFAULT_CYCLES_PER_SLICE)
@@ -920,7 +1057,12 @@ export class VibeDosDedicatedWorker {
 			if (msg.memoryBuffer) {
 				// Clear RAM so a warm reset into an existing shared buffer starts clean.
 				new Uint8Array(msg.memoryBuffer).fill(0);
-				machine = new VibeDosMachine({ memoryBuffer: msg.memoryBuffer, cpuCount, nicIrq });
+				machine = new VibeDosMachine({
+					memoryBuffer: msg.memoryBuffer,
+					cpuCount,
+					nicIrq,
+					cpuidMaxBasicLeaf,
+				});
 			} else {
 				// Allocate a worker-private WebAssembly.Memory (shared when SMP AP workers are active)
 				// so DosWasmJit runs with inlineMem=true.
@@ -930,6 +1072,7 @@ export class VibeDosDedicatedWorker {
 					memoryMb,
 					cpuCount,
 					nicIrq,
+					cpuidMaxBasicLeaf,
 					shared: canUseSmpWorkers,
 				});
 			}

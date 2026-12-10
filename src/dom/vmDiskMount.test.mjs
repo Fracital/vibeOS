@@ -18,10 +18,12 @@ const {
 	createVmMountedNtFs,
 	dwmStyleToWin32HtmlTheme,
 	getMountedVmDisk,
+	getVmOsIconDataUri,
 	inferVmDwmStyle,
 	isVmMountPath,
 	isWin32ExecutableName,
 	listMountedVmDisks,
+	notifyVmDiskWrite,
 	onMountedVmDisksChanged,
 	openVmDiskFile,
 	parseVmMountPath,
@@ -33,6 +35,7 @@ const {
 	zDrivePathToPosix,
 } = await import('./vmDiskMount.ts');
 const { NtObjectManager } = await import('../nt/objectManager.ts');
+const { gvfsManager } = await import('../gvfs/manager.ts');
 
 function makeMockVm(overrides = {}) {
 	return {
@@ -380,4 +383,89 @@ test('inferVmDwmStyle and dwmStyleToWin32HtmlTheme match Windows editions', () =
 	assert.equal(dwmStyleToWin32HtmlTheme('aero-glass'), 'aero');
 	assert.equal(dwmStyleToWin32HtmlTheme('fluent-10'), 'fluent10');
 	assert.equal(dwmStyleToWin32HtmlTheme('mica-11'), 'mica11');
+});
+
+test('running VM registers into GVfsManager, exposes /mnt/vm/<id>, and supports unmount/remount without killing VM', async () => {
+	clearMountedVmDisks();
+	let invalidated = 0;
+	const mockDiskFs = makeMockDiskFs({
+		'AUTOEXEC.BAT': new TextEncoder().encode('echo hello\r\n'),
+	});
+	mockDiskFs.invalidateCache = () => {
+		invalidated++;
+	};
+
+	const vm = makeMockVm({
+		id: 'vibedos-win95',
+		name: 'Windows 95 (vibeDOS)',
+		osFamily: 'win95',
+		osLabel: 'Windows 95 OSR2',
+	});
+	registerRunningVmDisk(vm, { fs: mockDiskFs });
+
+	// Visible under /mnt -> vm -> vibedos-win95
+	assert.deepEqual(gvfsManager.getFriendlyMntEntries(), ['vm']);
+	assert.equal(gvfsManager.isVirtualAncestorDir('/mnt/vm'), true);
+	assert.deepEqual(gvfsManager.getVirtualSubdirs('/mnt/vm'), ['vibedos-win95']);
+
+	const resolved = gvfsManager.resolvePosixPath('/mnt/vm/vibedos-win95/AUTOEXEC.BAT');
+	assert.ok(resolved);
+	assert.equal(resolved.mount.key, 'vm:vibedos-win95');
+	assert.equal(resolved.mount.label, 'Windows 95');
+	assert.equal(resolved.mount.pixelatedIcon, true);
+	assert.ok(resolved.mount.iconUrl?.includes('crispEdges'));
+	assert.ok(resolved.mount.dimmedIconUrl?.includes('opacity%3D%220.46%22'));
+	assert.equal(resolved.relPath, '/AUTOEXEC.BAT');
+
+	// Read and write through GVfs backend
+	const bytes = await resolved.mount.backend.readFile('/AUTOEXEC.BAT');
+	assert.equal(new TextDecoder().decode(bytes), 'echo hello\r\n');
+	await resolved.mount.backend.writeFile('/NOTES.TXT', new TextEncoder().encode('live from thunar'));
+	const dirNames = await resolved.mount.backend.readdir('/');
+	assert.ok(dirNames.includes('AUTOEXEC.BAT'));
+	assert.ok(dirNames.includes('NOTES.TXT'));
+
+	// Live guest write invalidates FS cache and emits GVfs change event
+	const events = [];
+	const unsub = gvfsManager.subscribeChanges((ev) => events.push(ev));
+	notifyVmDiskWrite('vibedos-win95');
+	unsub();
+	assert.equal(invalidated, 1);
+	assert.ok(events.some((e) => e.type === 'modify' && e.path === '/mnt/vm/vibedos-win95'));
+
+	// Unmounting keeps VM listed in Devices sidebar (dimmed, mounted: false) without removing it
+	assert.equal(await gvfsManager.unmount('vm:vibedos-win95'), true);
+	assert.equal(gvfsManager.resolvePosixPath('/mnt/vm/vibedos-win95'), null);
+	assert.deepEqual(gvfsManager.getFriendlyMntEntries(), []);
+	const infoAfterUnmount = gvfsManager.listMountInfos().find((m) => m.key === 'vm:vibedos-win95');
+	assert.ok(infoAfterUnmount);
+	assert.equal(infoAfterUnmount.mounted, false);
+
+	// Remounting brings /mnt/vm/vibedos-win95 back live
+	assert.equal(await gvfsManager.remount('vm:vibedos-win95'), true);
+	assert.deepEqual(gvfsManager.getFriendlyMntEntries(), ['vm']);
+	assert.ok(gvfsManager.resolvePosixPath('/mnt/vm/vibedos-win95'));
+
+	// Shutting down VM removes it completely from GVfsManager
+	unregisterRunningVmDisk('vibedos-win95');
+	await new Promise((r) => setTimeout(r, 10));
+	assert.equal(gvfsManager.getMount('vm:vibedos-win95'), undefined);
+	assert.deepEqual(gvfsManager.getFriendlyMntEntries(), []);
+});
+
+test('getVmOsIconDataUri returns distinct crisp pixelated sprites for OS families', () => {
+	const win95 = getVmOsIconDataUri('win95', 'Windows 95', 'vibedos-win95');
+	const winxp = getVmOsIconDataUri('win2k', 'Windows XP', 'vibedos-winxp');
+	const win11 = getVmOsIconDataUri('win2k', 'Windows 11', 'vibedos-tiny11');
+	const linux = getVmOsIconDataUri('linux', 'Alpine Linux', 'alpine');
+	const dos = getVmOsIconDataUri('dos', 'FreeDOS', 'freedos');
+
+	for (const uri of [win95, winxp, win11, linux, dos]) {
+		assert.ok(uri.startsWith('data:image/svg+xml,'));
+		assert.ok(uri.includes('crispEdges'));
+	}
+	assert.notEqual(win95, winxp);
+	assert.notEqual(winxp, win11);
+	assert.notEqual(win95, linux);
+	assert.notEqual(linux, dos);
 });

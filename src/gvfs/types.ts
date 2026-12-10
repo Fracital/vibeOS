@@ -49,11 +49,15 @@ export interface GVfsBackend {
 	readonly label: string;
 	readonly iconName: string;
 	readonly iconUrl?: string;
+	readonly dimmedIconUrl?: string;
+	readonly pixelatedIcon?: boolean;
 	readonly mounted: boolean;
 	readonly removable: boolean;
 	readonly canEject: boolean;
+	readonly keepWhenUnmounted?: boolean;
 	readonly readOnly: boolean;
 	readonly friendlyMountPath?: string;
+	readonly metadata?: Readonly<Record<string, string | number | boolean>>;
 	stat(relPath: string): Promise<GVfsStat>;
 	readdir(relPath: string): Promise<string[]>;
 	readFile(relPath: string): Promise<Uint8Array>;
@@ -63,6 +67,7 @@ export interface GVfsBackend {
 	rm?(relPath: string, recursive?: boolean): Promise<void>;
 	rename?(fromRelPath: string, toRelPath: string, noReplace?: boolean): Promise<void>;
 	statfs?(): Promise<GVfsStatFs>;
+	mount?(): Promise<void> | void;
 	unmount?(): Promise<void> | void;
 	subscribe?(listener: (event: GVfsChangeEvent) => void): () => void;
 }
@@ -75,12 +80,15 @@ export interface GVfsMount {
 	readonly label: string;
 	readonly iconName: string;
 	readonly iconUrl?: string;
+	readonly dimmedIconUrl?: string;
+	readonly pixelatedIcon?: boolean;
 	readonly mountPath: string;
 	readonly friendlyPath?: string;
 	readonly mounted: boolean;
 	readonly removable: boolean;
 	readonly canEject: boolean;
 	readonly readOnly: boolean;
+	readonly metadata?: Readonly<Record<string, string | number | boolean>>;
 	readonly backend: GVfsBackend;
 }
 
@@ -92,12 +100,15 @@ export interface GVfsMountInfo {
 	readonly label: string;
 	readonly iconName: string;
 	readonly iconUrl?: string;
+	readonly dimmedIconUrl?: string;
+	readonly pixelatedIcon?: boolean;
 	readonly mountPath: string;
 	readonly friendlyPath?: string;
 	readonly mounted: boolean;
 	readonly removable: boolean;
 	readonly canEject: boolean;
 	readonly readOnly: boolean;
+	readonly metadata?: Readonly<Record<string, string | number | boolean>>;
 }
 
 export type GVfsMetadataValue = string | string[];

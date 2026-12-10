@@ -9,6 +9,7 @@ import {
 	STACK_TOP,
 	TEB_ADDR,
 } from './memory';
+import { X86HleJit, type X86JitStats } from './x86Jit';
 
 export const REG = {
 	EAX: 0,
@@ -95,6 +96,9 @@ export class X86Cpu {
 	readonly segs = new Uint16Array([0x0023, 0x001b, 0x0023, 0x0023, 0x003b, 0x0000]);
 	halted = false;
 	instructionCount = 0;
+	jitEnabled = true;
+	readonly jit: X86HleJit;
+	private interpInstructionCount = 0;
 
 	// x87 FPU state (8-slot register stack)
 	readonly st = new Float64Array(8);
@@ -132,6 +136,17 @@ export class X86Cpu {
 	constructor(mem: GuestMemory) {
 		this.mem = mem;
 		this.regs[REG.ESP] = STACK_TOP;
+		this.jit = new X86HleJit();
+		this.mem.addCodeInvalidationListener((addr, len) => this.jit.invalidateRange(addr, len));
+	}
+
+	get jitStats(): X86JitStats {
+		return this.jit.getStats(this.interpInstructionCount);
+	}
+
+	stepBurst(maxSteps: number, onSyncHle?: (cpu: X86Cpu, thunkAddr: number) => boolean): number {
+		if (!this.jitEnabled || maxSteps <= 0 || this.halted) return 0;
+		return this.jit.runJitBurst(this, maxSteps, onSyncHle);
 	}
 
 	get eax(): number { return this.regs[REG.EAX]; }
@@ -212,11 +227,19 @@ export class X86Cpu {
 		this.halted = false;
 
 		let returnedNormally = false;
-		for (let i = 0; i < maxSteps; i++) {
+		for (let i = 0; i < maxSteps; ) {
 			if ((this.eip >>> 0) === CALLBACK_RETURN_SENTINEL) {
 				returnedNormally = true;
 				break;
 			}
+			if (this.jitEnabled) {
+				const ran = this.jit.runJitBurst(this, maxSteps - i);
+				if (ran > 0) {
+					i += ran;
+					continue;
+				}
+			}
+			i++;
 			const res = this.step();
 			if (res.kind === 'hle') {
 				if (onHleThunk) {
@@ -277,11 +300,19 @@ export class X86Cpu {
 		this.halted = false;
 
 		let returnedNormally = false;
-		for (let i = 0; i < maxSteps; i++) {
+		for (let i = 0; i < maxSteps; ) {
 			if ((this.eip >>> 0) === CALLBACK_RETURN_SENTINEL) {
 				returnedNormally = true;
 				break;
 			}
+			if (this.jitEnabled) {
+				const ran = this.jit.runJitBurst(this, maxSteps - i);
+				if (ran > 0) {
+					i += ran;
+					continue;
+				}
+			}
+			i++;
 			const res = this.step();
 			if (res.kind === 'hle') {
 				if (onHleThunk) {
@@ -730,6 +761,7 @@ export class X86Cpu {
 		}
 
 		this.instructionCount++;
+		this.interpInstructionCount++;
 
 		// Standard ALU block 0x00..0x3D (ADD, OR, ADC, SBB, AND, SUB, XOR, CMP)
 		if ((op & 0xc0) === 0x00 && (op & 7) <= 5) {
@@ -2937,6 +2969,11 @@ export class X86Cpu {
 					return STEP_OK;
 				}
 				break;
+			}
+			case 0x0b: {
+				// UD2: intentional undefined instruction trap (e.g. Chromium CHECK / IMMEDIATE_CRASH)
+				this.halted = true;
+				return { kind: 'int3', eip: startEip };
 			}
 		}
 

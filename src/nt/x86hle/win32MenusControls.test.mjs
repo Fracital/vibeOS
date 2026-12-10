@@ -629,3 +629,19 @@ test('ntdll.dll forwards _snwprintf, _wtoi, swscanf and implements 64-bit CRT he
 	const r = (BigInt(cpu.regs[2] >>> 0) << 32n) | BigInt(rLo >>> 0);
 	assert.equal(r, 1n);
 });
+
+test('Shutdown APIs: ExitWindowsEx, InitiateSystemShutdown(Ex)A/W, NtShutdownSystem invoke onShutdown', async () => {
+	const received = [];
+	const { callApi } = createHarness({
+		onShutdown: (flags) => received.push(flags),
+	});
+
+	assert.equal(await callApi('user32.dll', 'ExitWindowsEx', [0x0008 /* EWX_POWEROFF */, 0]), 1);
+	assert.equal(await callApi('advapi32.dll', 'InitiateSystemShutdownA', [0, 0, 0, 1, 0]), 1);
+	assert.equal(await callApi('advapi32.dll', 'InitiateSystemShutdownW', [0, 0, 0, 0, 1]), 1);
+	assert.equal(await callApi('advapi32.dll', 'InitiateSystemShutdownExA', [0, 0, 0, 1, 1, 0]), 1);
+	assert.equal(await callApi('advapi32.dll', 'InitiateSystemShutdownExW', [0, 0, 0, 0, 0, 0]), 1);
+	assert.equal(await callApi('ntdll.dll', 'NtShutdownSystem', [2 /* ShutdownPowerOff */]), 0);
+
+	assert.deepEqual(received, [0x0008, 0x0005, 0x0002, 0x0006, 0x0001, 0x0008]);
+});
