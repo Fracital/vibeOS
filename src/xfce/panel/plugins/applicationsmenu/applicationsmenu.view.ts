@@ -23,7 +23,7 @@ export function applicationsMenuOrientation(mode: number, showTitle: boolean, la
 	return orientation;
 }
 
-const APPS_MENU_CACHE_KEY = 'vibeos.appsmenu.nodes.v5';
+const APPS_MENU_CACHE_KEY = 'vibeos.appsmenu.nodes.v6';
 
 // Session-scoped blob: URLs become invalid after a page reload; strip them
 // before persisting and when reading older cached entries from localStorage.

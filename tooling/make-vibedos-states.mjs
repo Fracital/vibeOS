@@ -671,7 +671,7 @@ function generateOsSnapshot(osKey, opts) {
 
 	while (totalInsns < maxInsns) {
 		const res = vm.stepFrame(frameChunk);
-		totalInsns += res.executed;
+		totalInsns += res.executed > 0 ? res.executed : frameChunk;
 
 		for (const ev of pendingKeys) {
 			if (!ev.fired && totalInsns >= ev.atInsns) {

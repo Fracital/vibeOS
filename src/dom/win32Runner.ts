@@ -1543,7 +1543,7 @@ export function openSupermiumWin32App(
 ): DesktopWindow {
 	const spec: BundledWin32AppSpec = {
 		id: 'winxp-supermium',
-		title: `Supermium ${SUPERMIUM_VERSION} (Win32 HLE)`,
+		title: 'Supermium',
 		exeUrl: SUPERMIUM_ASSETS[0].url,
 		exeName: 'chrome.exe',
 		cwd: SUPERMIUM_MOUNT_DIR,
@@ -1566,95 +1566,32 @@ export function openSupermiumWin32App(
 		resizable: true,
 		render: (win: DesktopWindow) => {
 			const root = document.createElement('div');
-			root.className = 'vo-app-root vo-win32-runner vo-supermium-hle';
+			root.className = 'vo-app-root vo-win32-runner';
 			root.style.position = 'relative';
 			root.style.width = '100%';
 			root.style.height = '100%';
-			root.style.display = 'flex';
-			root.style.flexDirection = 'column';
 			root.style.overflow = 'hidden';
-			root.style.background = '#1e1f24';
-			root.style.color = '#e6e8ef';
-			root.style.fontFamily = '"Tahoma", "Noto Sans", sans-serif';
-			root.style.fontSize = '12px';
-
-			const toolbar = document.createElement('div');
-			toolbar.style.display = 'flex';
-			toolbar.style.alignItems = 'center';
-			toolbar.style.justifyContent = 'space-between';
-			toolbar.style.gap = '8px';
-			toolbar.style.padding = '4px 8px';
-			toolbar.style.background = '#ece9d8';
-			toolbar.style.color = '#000000';
-			toolbar.style.borderBottom = '1px solid #aca899';
-			toolbar.style.fontSize = '11px';
-			toolbar.style.flexShrink = '0';
-
-			const statusBadge = document.createElement('span');
-			statusBadge.textContent = `Supermium ${SUPERMIUM_VERSION} (32-bit x86 Win32 HLE): fetching chrome.exe...`;
-
-			const btnRow = document.createElement('div');
-			btnRow.style.display = 'flex';
-			btnRow.style.gap = '6px';
-
-			const toggleBtn = document.createElement('button');
-			toggleBtn.type = 'button';
-			toggleBtn.textContent = 'Hide Profiler';
-			toggleBtn.style.fontSize = '11px';
-			toggleBtn.style.padding = '2px 8px';
-			toggleBtn.style.cursor = 'pointer';
-
-			btnRow.append(toggleBtn);
-			toolbar.append(statusBadge, btnRow);
-
-			const bodyWrap = document.createElement('div');
-			bodyWrap.style.position = 'relative';
-			bodyWrap.style.flex = '1';
-			bodyWrap.style.width = '100%';
-			bodyWrap.style.height = '100%';
-			bodyWrap.style.overflow = 'hidden';
+			root.style.background = '#ffffff';
 
 			const stage = document.createElement('div');
 			stage.style.position = 'absolute';
 			stage.style.inset = '0';
 			stage.style.overflow = 'hidden';
-			stage.style.background = '#000000';
 
-			const overlay = document.createElement('div');
-			overlay.style.position = 'absolute';
-			overlay.style.right = '12px';
-			overlay.style.top = '12px';
-			overlay.style.width = '440px';
-			overlay.style.maxWidth = 'calc(100% - 24px)';
-			overlay.style.maxHeight = 'calc(100% - 24px)';
-			overlay.style.overflow = 'auto';
-			overlay.style.padding = '12px';
-			overlay.style.background = 'rgba(20, 22, 28, 0.94)';
-			overlay.style.border = '1px solid #4d5568';
-			overlay.style.borderRadius = '4px';
-			overlay.style.boxShadow = '0 6px 20px rgba(0, 0, 0, 0.45)';
-			overlay.style.color = '#e6e8ef';
-			overlay.style.fontFamily = 'monospace';
-			overlay.style.fontSize = '11px';
-			overlay.style.lineHeight = '1.45';
-			overlay.style.userSelect = 'text';
-			overlay.style.zIndex = '50';
+			const statusEl = document.createElement('div');
+			statusEl.style.position = 'absolute';
+			statusEl.style.inset = '0';
+			statusEl.style.display = 'flex';
+			statusEl.style.alignItems = 'center';
+			statusEl.style.justifyContent = 'center';
+			statusEl.style.padding = '16px';
+			statusEl.style.fontFamily = '"Tahoma", "Noto Sans", sans-serif';
+			statusEl.style.fontSize = '12px';
+			statusEl.style.color = '#333333';
+			statusEl.style.background = '#f0f0f0';
+			statusEl.textContent = 'Starting Supermium...';
 
-			const profilePre = document.createElement('pre');
-			profilePre.style.margin = '0';
-			profilePre.style.whiteSpace = 'pre-wrap';
-			profilePre.style.wordBreak = 'break-word';
-			overlay.append(profilePre);
-
-			let overlayVisible = true;
-			toggleBtn.addEventListener('click', () => {
-				overlayVisible = !overlayVisible;
-				overlay.style.display = overlayVisible ? 'block' : 'none';
-				toggleBtn.textContent = overlayVisible ? 'Hide Profiler' : 'Show Profiler';
-			});
-
-			bodyWrap.append(stage, overlay);
-			root.append(toolbar, bodyWrap);
+			root.append(stage, statusEl);
 			win.content.replaceChildren(root);
 
 			const abortController = new AbortController();
@@ -1689,21 +1626,8 @@ export function openSupermiumWin32App(
 			const hostSync = createHostWindowSync(win, stage, () => renderer, spec);
 			let detachRenderer: (() => void) | null = null;
 			let stepLoopHandle: X86HleStepLoopHandle | null = null;
-			let hudTimer: number | null = null;
-
-			const updateHud = (): void => {
-				if (disposed) return;
-				const snap = profiler.snapshot(12);
-				profilePre.textContent = formatSupermiumProfileText(snap);
-				statusBadge.textContent =
-					`Supermium ${snap.version} | ${snap.phase} | ${snap.instructions.toLocaleString()} insns (${snap.mips.toFixed(2)} MIPS) | EIP 0x${snap.eip.toString(16)}`;
-			};
 
 			const stopRuntime = (): void => {
-				if (hudTimer !== null) {
-					window.clearInterval(hudTimer);
-					hudTimer = null;
-				}
 				profiler.detach();
 				processHandle.unregister();
 				hostSync.dispose();
@@ -1741,10 +1665,16 @@ export function openSupermiumWin32App(
 				return new Uint8Array(await proxied.arrayBuffer());
 			};
 
+			const showFailure = (msg: string): void => {
+				statusEl.style.display = 'flex';
+				statusEl.style.color = '#8b0000';
+				statusEl.style.whiteSpace = 'pre-wrap';
+				statusEl.textContent = msg;
+			};
+
 			const boot = async (): Promise<void> => {
 				try {
 					profiler.setPhase('fetching');
-					updateHud();
 					const tFetch0 = performance.now();
 					const eagerAssets = SUPERMIUM_ASSETS.filter((a) => a.eager);
 					const [fetchedEntries, ntKernel] = await Promise.all([
@@ -1779,11 +1709,15 @@ export function openSupermiumWin32App(
 						callbacks: {
 							onWindowTreeUpdate: (tree) => {
 								if (disposed || !renderer) return;
+								if (tree.windows.some((w) => w.visible)) {
+									statusEl.style.display = 'none';
+								}
 								renderer.renderWindowTree(tree);
 								hostSync.onWindowTree(tree);
 							},
 							onFramebufferUpdate: (hwnd, width, height, rgba) => {
 								if (disposed || !renderer) return;
+								statusEl.style.display = 'none';
 								renderer.updateFramebuffer(hwnd, width, height, rgba);
 							},
 							onMessageBox: (event) => {
@@ -1804,7 +1738,6 @@ export function openSupermiumWin32App(
 					});
 
 					profiler.setPhase('pe-loading');
-					updateHud();
 					const tLoad0 = performance.now();
 					await hleKernel.loadBundle({
 						exeName: 'chrome.exe',
@@ -1816,14 +1749,11 @@ export function openSupermiumWin32App(
 					profiler.recordPeLoadMs(performance.now() - tLoad0);
 					profiler.attach(hleKernel);
 					profiler.setPhase('crt-init');
-					updateHud();
 
 					detachRenderer = renderer.attachToKernel(hleKernel);
 					hostSync.attachKernel(hleKernel);
 					hostSync.onWindowTree(hleKernel.getWindowTreeSnapshot());
 					renderer.focusPrimaryWindow();
-
-					hudTimer = window.setInterval(updateHud, 250);
 
 					stepLoopHandle = hleKernel.stepLoop({
 						maxInstructionsPerFrame: 4_000_000,
@@ -1831,42 +1761,27 @@ export function openSupermiumWin32App(
 						frameIntervalMs: 16,
 						onExit: (result: X86HleRunResult) => {
 							if (disposed) return;
-							if (hudTimer !== null) {
-								window.clearInterval(hudTimer);
-								hudTimer = null;
-							}
 							const detail = result.stderr.trim() || result.stdout.trim();
 							const reason = detail
-								? `chrome.exe halted (exitCode=${result.exitCode}, insns=${result.instructions}): ${detail}`
-								: `chrome.exe halted (exitCode=${result.exitCode}, insns=${result.instructions}, EIP=0x${(hleKernel.cpu.eip >>> 0).toString(16)})`;
+								? `Supermium exited (code ${result.exitCode}): ${detail}`
+								: `Supermium exited (code ${result.exitCode}, EIP 0x${(hleKernel.cpu.eip >>> 0).toString(16)})`;
 							profiler.setPhase('halted', reason);
-							overlayVisible = true;
-							overlay.style.display = 'block';
-							toggleBtn.textContent = 'Hide Profiler';
-							updateHud();
+							console.debug('[Supermium]', formatSupermiumProfileText(profiler.snapshot(8)));
+							showFailure(reason);
 						},
 						onError: (err: unknown) => {
 							if (disposed || isAbortError(err)) return;
-							if (hudTimer !== null) {
-								window.clearInterval(hudTimer);
-								hudTimer = null;
-							}
 							const { summary } = formatError(err);
 							profiler.setPhase('error', summary);
-							overlayVisible = true;
-							overlay.style.display = 'block';
-							toggleBtn.textContent = 'Hide Profiler';
-							updateHud();
+							console.debug('[Supermium]', formatSupermiumProfileText(profiler.snapshot(8)));
+							showFailure(summary);
 						},
 					});
 				} catch (err) {
 					if (disposed || isAbortError(err)) return;
 					const { summary } = formatError(err);
 					profiler.setPhase('error', summary);
-					overlayVisible = true;
-					overlay.style.display = 'block';
-					toggleBtn.textContent = 'Hide Profiler';
-					updateHud();
+					showFailure(summary);
 				}
 			};
 

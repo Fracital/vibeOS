@@ -1,4 +1,5 @@
 // vibeBox data model, preset catalog, persistent store and inline SVG icon set.
+import { TINY_WINDOWS_PRESETS } from './tinyPresets';
 
 export type VmState = 'powered-off' | 'running' | 'paused' | 'saved' | 'aborted';
 
@@ -763,6 +764,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 			},
 		},
 	},
+	...TINY_WINDOWS_PRESETS,
 	{
 		key: 'vibedos-86dos',
 		name: '86-DOS',
@@ -1533,7 +1535,10 @@ export class VibeBoxStore {
 			return this.vms.map((vm) => cloneVmConfig(vm)).sort((a, b) => b.name.localeCompare(a.name));
 		}
 		const flagshipOrder = [
+			'vibedos-tiny10',
+			'vibedos-tiny7',
 			'vibedos-winxp',
+			'vibedos-win2k-smp',
 			'vibedos-win2k',
 			'vibedos-winnt4',
 			'vibedos-winnt35',
