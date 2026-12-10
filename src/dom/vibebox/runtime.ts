@@ -685,12 +685,20 @@ export function launchVmRuntime(
 	let allowClose = false;
 	let requestCloseDialog: (() => void) | null = null;
 
+	const isHiResGuest = vm.presetKey === 'windowsxp' || Boolean(vm.stateImageUrl);
+	const defaultWinWidth = isHiResGuest
+		? Math.min(820, Math.max(700, window.innerWidth - 32))
+		: 700;
+	const defaultWinHeight = isHiResGuest
+		? Math.min(680, Math.max(500, window.innerHeight - 56))
+		: 500;
+
 	const win = api.openWindow({
 		title: `${vm.name} [Running] - vibeBox`,
 		appId: 'vibebox-runtime',
 		icon: 'apps/24/bash.png',
-		width: 700,
-		height: 500,
+		width: defaultWinWidth,
+		height: defaultWinHeight,
 		minWidth: 420,
 		minHeight: 320,
 		resizable: true,
@@ -1297,15 +1305,51 @@ export function launchVmRuntime(
 				}
 			};
 
+			let adjustingWindowSize = false;
+			let userResizedWindow = false;
+			let lastObservedVpW = 0;
+			let lastObservedVpH = 0;
+
 			const viewportResizeObserver = new ResizeObserver(() => {
-				if (!closed) applyDisplayScale();
+				if (closed) return;
+				const vpW = viewport.clientWidth;
+				const vpH = viewport.clientHeight;
+				if (
+					!adjustingWindowSize &&
+					emulatorReady &&
+					!windowHandle.isMaximized() &&
+					!fullscreenMode &&
+					lastObservedVpW > 0 &&
+					lastObservedVpH > 0 &&
+					(vpW !== lastObservedVpW || vpH !== lastObservedVpH)
+				) {
+					userResizedWindow = true;
+				}
+				lastObservedVpW = vpW;
+				lastObservedVpH = vpH;
+				applyDisplayScale();
 			});
 			viewportResizeObserver.observe(viewport);
 
-			// Adjust Window Size (Host+A): resize host DesktopWindow to fit guest 4:3 CRT display + chrome
-			const adjustWindowSize = (): void => {
+			const unsubWindowState = windowHandle.onStateChange?.(() => {
+				if (closed) return;
+				applyDisplayScale();
+				requestAnimationFrame(() => {
+					if (!closed) applyDisplayScale();
+				});
+			});
+
+			// Adjust Window Size (Host+A): resize host DesktopWindow to fit guest display + chrome
+			const adjustWindowSize = (isAuto = false): void => {
 				if (fullscreenMode) return;
-				if (windowHandle.isMaximized()) windowHandle.toggleMaximize();
+				if (isAuto) {
+					if (windowHandle.isMaximized() || userResizedWindow) {
+						applyDisplayScale();
+						return;
+					}
+				} else if (windowHandle.isMaximized()) {
+					windowHandle.toggleMaximize();
+				}
 				const native = session.getNativeDisplaySize();
 				const crt = getCrtDisplaySize(native.width, native.height);
 				const factor = scaledMode || autoResizeGuest ? 1 : Math.max(0.5, scalePercent / 100);
@@ -1324,6 +1368,8 @@ export function launchVmRuntime(
 				const targetW = Math.max(420, Math.min(maxW, guestW + borderW));
 				const targetH = Math.max(320, Math.min(maxH, guestH + titleH + menuH + statusH + keybarH + borderH));
 
+				adjustingWindowSize = true;
+				if (!isAuto) userResizedWindow = false;
 				const winEl = windowHandle.element;
 				winEl.style.width = `${targetW}px`;
 				winEl.style.height = `${targetH}px`;
@@ -1339,7 +1385,17 @@ export function launchVmRuntime(
 				}
 
 				applyDisplayScale();
-				showStatus(`Adjusted window to ${native.width}x${native.height}`);
+				lastObservedVpW = viewport.clientWidth;
+				lastObservedVpH = viewport.clientHeight;
+				requestAnimationFrame(() => {
+					adjustingWindowSize = false;
+					if (!closed) {
+						lastObservedVpW = viewport.clientWidth;
+						lastObservedVpH = viewport.clientHeight;
+						applyDisplayScale();
+					}
+				});
+				if (!isAuto) showStatus(`Adjusted window to ${native.width}x${native.height}`);
 			};
 
 			const applyChromeVisibility = (): void => {
@@ -3013,7 +3069,7 @@ export function launchVmRuntime(
 							updateWindowTitle();
 							syncPauseOverlay();
 							syncLeds();
-							if (!scaledMode && autoResizeGuest) adjustWindowSize();
+							if (!scaledMode && autoResizeGuest) adjustWindowSize(true);
 							applyDisplayScale();
 							maybeDismissSplash();
 						},
@@ -3039,7 +3095,7 @@ export function launchVmRuntime(
 						},
 						onScreenSize: () => {
 							if (closed) return;
-							if (!scaledMode && autoResizeGuest) adjustWindowSize();
+							if (!scaledMode && autoResizeGuest) adjustWindowSize(true);
 							applyDisplayScale();
 						},
 						onStopped: () => {
@@ -3086,6 +3142,7 @@ export function launchVmRuntime(
 				window.removeEventListener('keyup', onWindowKeyUp, true);
 				window.removeEventListener('blur', onWindowBlur);
 				viewportResizeObserver.disconnect();
+				unsubWindowState?.();
 				window.clearInterval(previewInterval);
 				if (splashMinTimer) window.clearTimeout(splashMinTimer);
 				if (splashBlinkTimer) window.clearTimeout(splashBlinkTimer);

@@ -88,6 +88,9 @@ export const xfceApplicationsMenu = `<!DOCTYPE Menu PUBLIC "-//freedesktop//DTD 
         <Include>
             <Category>Development</Category>
         </Include>
+        <Exclude>
+            <Category>Wine</Category>
+        </Exclude>
     </Menu>
 
     <Menu>
@@ -96,6 +99,9 @@ export const xfceApplicationsMenu = `<!DOCTYPE Menu PUBLIC "-//freedesktop//DTD 
         <Include>
             <Category>Education</Category>
         </Include>
+        <Exclude>
+            <Category>Wine</Category>
+        </Exclude>
     </Menu>
 
     <Menu>
@@ -115,6 +121,9 @@ export const xfceApplicationsMenu = `<!DOCTYPE Menu PUBLIC "-//freedesktop//DTD 
         <Include>
             <Category>Graphics</Category>
         </Include>
+        <Exclude>
+            <Category>Wine</Category>
+        </Exclude>
     </Menu>
 
     <Menu>
@@ -125,6 +134,9 @@ export const xfceApplicationsMenu = `<!DOCTYPE Menu PUBLIC "-//freedesktop//DTD 
             <Category>Video</Category>
             <Category>AudioVideo</Category>
         </Include>
+        <Exclude>
+            <Category>Wine</Category>
+        </Exclude>
     </Menu>
 
     <Menu>
@@ -135,6 +147,7 @@ export const xfceApplicationsMenu = `<!DOCTYPE Menu PUBLIC "-//freedesktop//DTD 
         </Include>
         <Exclude>
             <Or>
+                <Category>Wine</Category>
                 <Filename>xfce4-mail-reader.desktop</Filename>
                 <Filename>xfce4-web-browser.desktop</Filename>
             </Or>
@@ -147,6 +160,9 @@ export const xfceApplicationsMenu = `<!DOCTYPE Menu PUBLIC "-//freedesktop//DTD 
         <Include>
             <Category>Office</Category>
         </Include>
+        <Exclude>
+            <Category>Wine</Category>
+        </Exclude>
     </Menu>
 
     <Menu>
@@ -155,6 +171,9 @@ export const xfceApplicationsMenu = `<!DOCTYPE Menu PUBLIC "-//freedesktop//DTD 
         <Include>
             <Category>Science</Category>
         </Include>
+        <Exclude>
+            <Category>Wine</Category>
+        </Exclude>
     </Menu>
 
     <Menu>
@@ -216,7 +235,7 @@ export const xfceDirectoryFiles: Readonly<Record<string, string>> = {
 	'xfce-screensavers.directory': directory('preferences-desktop-screensaver', 'Screensavers', 'Screensaver applets'),
 	'xfce-settings.directory': directory('preferences-desktop', 'Settings', 'Desktop and system settings applications'),
 	'xfce-system.directory': directory('applications-system', 'System', 'System tools and utilities'),
-	'xfce-wine.directory': directory('applications-other', 'Wine', 'Windows applications'),
+	'xfce-wine.directory': directory('preferences-desktop-remote-desktop', 'Wine', 'Windows applications'),
 };
 
 type MenuRule =

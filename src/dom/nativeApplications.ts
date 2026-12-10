@@ -10,8 +10,10 @@ import { assetUrl } from './types';
 import type { DesktopEntry } from './desktopEntry';
 import { desktopEntryFromText } from './desktopEntry';
 import { entryIcon, provideIcon, setNativeApplications, systemApplicationsDir } from './appRegistry';
+import { getKernel } from './kernel';
 import { nativeSessionApps, nativeSessionBase, openNativeSessionApp } from './nativeSession';
 import type { NativeSessionApp } from './nativeSession';
+import { xfceApplicationsMenu, xfceDirectoryFiles } from './xdgMenu';
 import { jsOnlyProgramsSelected } from '../vgtk/platform/nativeDefaults';
 
 type RootfsFile = [path: string, mode: number, start: number, end: number];
@@ -360,6 +362,41 @@ const install = async (api: DesktopAPI): Promise<void> => {
 	await finishInstall(api, files, programs, null, paths, base);
 };
 
+// Native Garcon reads /etc/xdg/menus/xfce-applications.menu and
+// /usr/share/desktop-directories from the packed read-only rootfs, which lacks
+// the Wine submenu. Mirror the menu and Wine directory entry into the writable
+// XDG_CONFIG_HOME and XDG_DATA_HOME/vibeos overlay paths that Garcon searches
+// first so Applications Menu, Whisker Menu, Appfinder and xfdesktop all keep
+// Wine apps in their own top-level Wine folder.
+const syncNativeMenuConfig = async (): Promise<void> => {
+	try {
+		const { fs } = await getKernel();
+		const menuDir = '/home/user/.config/menus';
+		const menuPath = menuDir + '/xfce-applications.menu';
+		const wineDirEntry = xfceDirectoryFiles['xfce-wine.directory'];
+		const directoryDirs = [
+			'/home/user/.local/share/vibeos/desktop-directories',
+			'/home/user/.local/share/desktop-directories',
+		];
+		await Promise.all([menuDir, ...directoryDirs].map((dir) => fs.mkdir(dir, { recursive: true })));
+		const existingMenu = await fs.readFile(menuPath).catch(() => null);
+		if (existingMenu !== xfceApplicationsMenu) {
+			await fs.writeFile(menuPath, xfceApplicationsMenu);
+		}
+		if (wineDirEntry) {
+			await Promise.all(
+				directoryDirs.map(async (dir) => {
+					const path = dir + '/xfce-wine.directory';
+					const existing = await fs.readFile(path).catch(() => null);
+					if (existing !== wineDirEntry) await fs.writeFile(path, wineDirEntry);
+				})
+			);
+		}
+	} catch {
+		// kernel filesystem unavailable: applicationsmenu still isolates Wine items
+	}
+};
+
 // Shared tail for the catalog path and the rootfs path: register the files
 // and resolve the icons. With a catalog the icons come inline as base64; the
 // fallback still reads icon byte ranges from rootfs.data.
@@ -389,6 +426,7 @@ const finishInstall = async (
 		if (/^NoDisplay=/m.test(file.text)) file.text = file.text.replace(/^NoDisplay=.*$/m, 'NoDisplay=true');
 		else file.text = file.text.replace(/\[Desktop Entry\][^\n]*\n/, (header) => header + 'NoDisplay=true\n');
 	}
+	const menuConfigSynced = syncNativeMenuConfig();
 	const written = setNativeApplications(files, programs, async (argv, entry) => {
 		const pid = await openNativeSessionApp(api, {
 			title: entry?.name ?? argv[0],
@@ -445,7 +483,7 @@ const finishInstall = async (
 	// so the sync setNativeApplications started covers it: a new full pass here
 	// rewrote nothing and, once rootfs.data.gz made the icons come after that
 	// sync, cost 0.9 s in Firefox while the session booted
-	await written;
+	await Promise.all([written, menuConfigSynced]);
 	performance.mark('vibeos:apps-synced');
 	window.dispatchEvent(new Event('vibeos:apps-changed'));
 };

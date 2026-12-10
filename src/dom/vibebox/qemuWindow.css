@@ -114,14 +114,23 @@
 	display: flex;
 	align-items: center;
 	justify-content: center;
+	flex-shrink: 0;
+	overflow: hidden;
 	transform-origin: center center;
 	background: #000000;
+}
+
+.qemu-gtk-vga-page.qemu-gtk-fit .qemu-gtk-screen {
+	max-width: 100%;
+	max-height: 100%;
 }
 
 .qemu-gtk-screen > canvas {
 	display: block;
 	width: 100% !important;
 	height: 100% !important;
+	max-width: 100%;
+	max-height: 100%;
 	object-fit: fill;
 	image-rendering: pixelated;
 	image-rendering: crisp-edges;

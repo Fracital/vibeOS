@@ -81,6 +81,8 @@ export interface V86Instance {
 	serial_send_bytes?(port: number, data: Uint8Array): void;
 	mouse_set_status(enabled: boolean): void;
 	lock_mouse(): void | Promise<void>;
+	read_memory?(offset: number, length: number): Uint8Array;
+	write_memory?(data: Uint8Array, offset: number): void;
 	save_state(): Promise<ArrayBuffer>;
 	restore_state(buffer: ArrayBuffer): Promise<void>;
 }
@@ -120,6 +122,57 @@ const v86Base = (): string => assetUrl('/scripts/v86/');
 const SANDBOX_ORIGIN = 'https://vibeos.yeetahyeetah.workers.dev';
 const SANDBOX_RUNNER_URL = `${SANDBOX_ORIGIN}/vm-runner`;
 const SANDBOX_READY_TIMEOUT_MS = 4000;
+const SANDBOXP_MOUSE_OFFSET = 0x02320008;
+const SANDBOXP_MOUSE_BUFFER_SIZE = 9;
+const SANDBOXP_CURSOR_OFFSET = 0x023243e4;
+const SANDBOXP_CURSOR_BUFFER_SIZE = 10;
+const V86_UNACCEL_STEP = 3;
+
+function hasSandboXpMouseBuffer(bytes: Uint8Array, offset = 0): boolean {
+	if (bytes.length < offset + SANDBOXP_MOUSE_BUFFER_SIZE) return false;
+	let i = 0;
+	let xDigits = 0;
+	while (i < SANDBOXP_MOUSE_BUFFER_SIZE) {
+		const c = bytes[offset + i];
+		if (c >= 0x30 && c <= 0x39) {
+			xDigits++;
+			i++;
+		} else {
+			break;
+		}
+	}
+	if (xDigits < 1 || xDigits > 4 || i >= SANDBOXP_MOUSE_BUFFER_SIZE) return false;
+	if (bytes[offset + i] !== 0x78) return false; // ASCII 'x'
+	i++;
+	let yDigits = 0;
+	while (i < SANDBOXP_MOUSE_BUFFER_SIZE) {
+		const c = bytes[offset + i];
+		if (c >= 0x30 && c <= 0x39) {
+			yDigits++;
+			i++;
+		} else {
+			break;
+		}
+	}
+	if (yDigits < 1 || yDigits > 4) return false;
+	while (i < SANDBOXP_MOUSE_BUFFER_SIZE) {
+		if (bytes[offset + i] !== 0) return false;
+		i++;
+	}
+	return true;
+}
+
+function encodeSandboXpMouseCoords(gx: number, gy: number): Uint8Array {
+	const x = Math.max(0, Math.min(9999, Math.round(gx)));
+	const y = Math.max(0, Math.min(9999, Math.round(gy)));
+	const str = `${x}x${y}`;
+	const buf = new Uint8Array(SANDBOXP_MOUSE_BUFFER_SIZE);
+	const len = Math.min(str.length, SANDBOXP_MOUSE_BUFFER_SIZE);
+	for (let i = 0; i < len; i++) {
+		buf[i] = str.charCodeAt(i) & 0x7f;
+	}
+	return buf;
+}
 
 function shouldUseCrossOriginRunner(): boolean {
 	if (hostNetwork) return false;
@@ -626,6 +679,16 @@ export class V86Session implements VmSession {
 	private previewCanvas: HTMLCanvasElement | null = null;
 	private previewCtx: CanvasRenderingContext2D | null = null;
 	private pacerCleanup: (() => void) | null = null;
+	private mouseBridgeCleanup: (() => void) | null = null;
+	private vmwareAbsoluteMouse = false;
+	private sandboXpMouseActive = false;
+	private mouseEnabled = true;
+	private syncedGuestX = 320;
+	private syncedGuestY = 240;
+	private lastUnlockedX: number | null = null;
+	private lastUnlockedY: number | null = null;
+	private lockedSubX = 0;
+	private lockedSubY = 0;
 	private remoteIframe: HTMLIFrameElement | null = null;
 	private remoteActive = false;
 	private remoteRunning = false;
@@ -800,7 +863,10 @@ export class V86Session implements VmSession {
 			this.startedAt = Date.now();
 			this.diskReads = 0;
 			this.diskWrites = 0;
+			this.vmwareAbsoluteMouse = false;
+			this.sandboXpMouseActive = false;
 			this.installMainThreadPacer(vm);
+			this.installMouseBridge(vm, screenContainer);
 
 			if (primaryAdapter) {
 				this.attachedNet = attachV86Network(this.vmId, vm, primaryAdapter, networkDef, {
@@ -839,6 +905,19 @@ export class V86Session implements VmSession {
 				});
 			}
 
+			const syncCanvasSizeFromDom = (): void => {
+				if (sequence !== this.generation || this.destroyed) return;
+				const canvas = screenContainer.querySelector('canvas');
+				if (canvas && canvas.style.display !== 'none' && canvas.width > 0 && canvas.height > 0) {
+					if (this.nativeWidth !== canvas.width || this.nativeHeight !== canvas.height || !this.isGraphicalMode) {
+						this.nativeWidth = canvas.width;
+						this.nativeHeight = canvas.height;
+						this.isGraphicalMode = true;
+						this.callbacks.onScreenSize?.(canvas.width, canvas.height, true);
+					}
+				}
+			};
+
 			vm.add_listener('emulator-started', () => {
 				if (sequence !== this.generation || this.destroyed) return;
 				const audio = vm.speaker_adapter?.audio_context;
@@ -854,11 +933,15 @@ export class V86Session implements VmSession {
 				}
 				this.paused = false;
 				vibeBoxStore.setState(this.vmId, 'running');
+				syncCanvasSizeFromDom();
+				if (this.isSandboXp()) this.detectSandboXpMouseDriver(vm);
 				this.callbacks.onReady?.();
 			});
 
 			vm.add_listener('emulator-ready', () => {
 				if (sequence !== this.generation || this.destroyed) return;
+				syncCanvasSizeFromDom();
+				if (this.isSandboXp()) this.detectSandboXpMouseDriver(vm);
 				this.callbacks.onReady?.();
 			});
 
@@ -912,29 +995,61 @@ export class V86Session implements VmSession {
 				this.callbacks.onDiskActivity?.('hd', 'write');
 			});
 
+			const handleGraphicalSize = (w: number, h: number): void => {
+				this.nativeWidth = w;
+				this.nativeHeight = h;
+				this.isGraphicalMode = true;
+				if (this.isSandboXp()) this.detectSandboXpMouseDriver(vm);
+				this.callbacks.onScreenSize?.(w, h, true);
+			};
+
+			const handleTextSize = (cols: number, rows: number): void => {
+				const canvas = screenContainer.querySelector('canvas');
+				if (canvas && canvas.style.display !== 'none' && canvas.width > 0 && canvas.height > 0) {
+					handleGraphicalSize(canvas.width, canvas.height);
+					return;
+				}
+				this.nativeWidth = Math.max(320, cols * 9);
+				this.nativeHeight = Math.max(200, rows * 16);
+				this.isGraphicalMode = false;
+				this.callbacks.onScreenSize?.(this.nativeWidth, this.nativeHeight, false);
+			};
+
+			// Current vendored libv86.js emits 'screen-set-size' with [w, h, bpp] (bpp === 0 means text mode).
+			vm.add_listener('screen-set-size', (raw) => {
+				if (sequence !== this.generation || this.destroyed) return;
+				if (Array.isArray(raw) && typeof raw[0] === 'number' && typeof raw[1] === 'number' && raw[0] > 0 && raw[1] > 0) {
+					const bpp = typeof raw[2] === 'number' ? raw[2] : 0;
+					if (bpp > 0) {
+						handleGraphicalSize(raw[0], raw[1]);
+					} else {
+						handleTextSize(raw[0], raw[1]);
+					}
+				}
+			});
+
 			vm.add_listener('screen-set-size-graphical', (raw) => {
 				if (sequence !== this.generation || this.destroyed) return;
 				if (Array.isArray(raw) && typeof raw[0] === 'number' && typeof raw[1] === 'number' && raw[0] > 0 && raw[1] > 0) {
-					this.nativeWidth = raw[0];
-					this.nativeHeight = raw[1];
-					this.isGraphicalMode = true;
-					this.callbacks.onScreenSize?.(raw[0], raw[1], true);
+					handleGraphicalSize(raw[0], raw[1]);
 				}
 			});
 
 			vm.add_listener('screen-set-size-text', (raw) => {
 				if (sequence !== this.generation || this.destroyed) return;
 				if (Array.isArray(raw) && typeof raw[0] === 'number' && typeof raw[1] === 'number' && raw[0] > 0 && raw[1] > 0) {
-					this.nativeWidth = Math.max(320, raw[0] * 9);
-					this.nativeHeight = Math.max(200, raw[1] * 16);
-					this.isGraphicalMode = false;
-					this.callbacks.onScreenSize?.(this.nativeWidth, this.nativeHeight, false);
+					handleTextSize(raw[0], raw[1]);
 				}
 			});
 
 			vm.add_listener('mouse-enable', (enabled) => {
 				if (sequence !== this.generation || this.destroyed) return;
 				this.callbacks.onMouseIntegration?.(Boolean(enabled));
+			});
+
+			vm.add_listener('vmware-absolute-mouse', (enabled) => {
+				if (sequence !== this.generation || this.destroyed) return;
+				this.vmwareAbsoluteMouse = Boolean(enabled);
 			});
 
 			for (let port = 0; port < 4; port++) {
@@ -1481,6 +1596,7 @@ export class V86Session implements VmSession {
 	reset(): void {
 		if (!this.instance) return;
 		this.paused = false;
+		this.sandboXpMouseActive = false;
 		this.instance.restart();
 		vibeBoxStore.setState(this.vmId, 'running');
 	}
@@ -1544,7 +1660,11 @@ export class V86Session implements VmSession {
 	}
 
 	setMouseEnabled(enabled: boolean): void {
+		this.mouseEnabled = enabled;
 		this.instance?.mouse_set_status(enabled);
+		if (!enabled && this.screenContainer) {
+			this.screenContainer.style.cursor = '';
+		}
 	}
 
 	sendSerial(data: string): void {
@@ -1572,6 +1692,21 @@ export class V86Session implements VmSession {
 	}
 
 	lockMouse(): void {
+		if (this.remoteActive) {
+			this.postRemote({ type: 'lockMouse' });
+			return;
+		}
+		const target = this.screenContainer?.querySelector('canvas') ?? this.screenContainer;
+		if (target && typeof target.requestPointerLock === 'function') {
+			if (document.pointerLockElement === target) return;
+			try {
+				const res = target.requestPointerLock() as unknown as Promise<void> | undefined;
+				if (res && typeof res.catch === 'function') res.catch(() => undefined);
+				return;
+			} catch {
+				// Fall back to v86's built-in lock_mouse if direct canvas lock fails.
+			}
+		}
 		void this.instance?.lock_mouse();
 	}
 
@@ -1618,11 +1753,11 @@ export class V86Session implements VmSession {
 		}
 		if (this.screenContainer) {
 			const canvas = this.screenContainer.querySelector('canvas');
-			if (this.isGraphicalMode && canvas && canvas.width > 0 && canvas.height > 0) {
+			if (canvas && canvas.style.display !== 'none' && canvas.width > 0 && canvas.height > 0) {
 				return { width: canvas.width, height: canvas.height, isGraphical: true };
 			}
 			const textEl = this.screenContainer.querySelector<HTMLElement>('.vibebox-text-screen, div');
-			if (!this.isGraphicalMode && textEl) {
+			if (textEl && textEl.style.display !== 'none') {
 				const textW = Math.max(textEl.offsetWidth, textEl.scrollWidth);
 				const textH = Math.max(textEl.offsetHeight, textEl.scrollHeight);
 				if (textW > 64 && textH > 64) {
@@ -1716,6 +1851,252 @@ export class V86Session implements VmSession {
 		};
 	}
 
+	private isSandboXp(): boolean {
+		if (this.config.presetKey === 'windowsxp') return true;
+		const hdaUrl = this.config.storage.hda?.url;
+		return Boolean(hdaUrl && /pixelsuft\.github\.io\/SandboXP\//i.test(hdaUrl));
+	}
+
+	private detectSandboXpMouseDriver(vm: V86Instance): boolean {
+		if (this.sandboXpMouseActive) return true;
+		try {
+			if (typeof vm.read_memory === 'function') {
+				const slice = vm.read_memory(SANDBOXP_MOUSE_OFFSET, SANDBOXP_MOUSE_BUFFER_SIZE);
+				if (hasSandboXpMouseBuffer(slice, 0)) {
+					this.sandboXpMouseActive = true;
+					return true;
+				}
+				return false;
+			}
+		} catch {
+			// Fall back to direct mem8 inspection if read_memory rejects an unmapped offset.
+		}
+		const mem8 = vm.v86?.cpu?.mem8;
+		if (mem8 && hasSandboXpMouseBuffer(mem8, SANDBOXP_MOUSE_OFFSET)) {
+			this.sandboXpMouseActive = true;
+			return true;
+		}
+		return false;
+	}
+
+	// Pointer-lock-free mouse bridge for v86 guests:
+	// - SandboXP (Windows XP): writes exact 1:1 guest coordinates as NUL-padded 9-byte ASCII "<x>x<y>"
+	//   to guest RAM at 0x02320008 (matching SandboXP drivers/mouse.c) and polls cursor handle at 0x023243E4.
+	// - Other legacy Windows/DOS guests (Win95/98/2k/etc.): maps unlocked hover coordinates into
+	//   guest-space micro-stepped deltas (<= 3px) so PS/2 tracking works without pointer lock or
+	//   acceleration drift, while keeping native movementX/Y working when pointer lock is active.
+	private installMouseBridge(vm: V86Instance, screenContainer: HTMLElement): void {
+		this.mouseBridgeCleanup?.();
+		this.mouseBridgeCleanup = null;
+
+		const isSandboXp = this.isSandboXp();
+		let cursorPollTimer = 0;
+
+		const getDisplayTarget = (): HTMLElement =>
+			screenContainer.querySelector('canvas') ?? screenContainer;
+
+		const getGuestDims = (): { w: number; h: number } => {
+			const size = this.getNativeDisplaySize();
+			return {
+				w: Math.max(1, size.width),
+				h: Math.max(1, size.height),
+			};
+		};
+
+		const isLockedToVm = (): boolean => {
+			const lockEl = document.pointerLockElement;
+			return Boolean(lockEl && (screenContainer.contains(lockEl) || lockEl === document.body));
+		};
+
+		const mapClientToGuest = (clientX: number, clientY: number): { gx: number; gy: number } | null => {
+			const target = getDisplayTarget();
+			const rect = target.getBoundingClientRect();
+			if (rect.width <= 0 || rect.height <= 0) return null;
+			const { w, h } = getGuestDims();
+			const nx = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+			const ny = Math.max(0, Math.min(1, (clientY - rect.top) / rect.height));
+			return {
+				gx: Math.max(0, Math.min(w - 1, Math.round(nx * (w - 1)))),
+				gy: Math.max(0, Math.min(h - 1, Math.round(ny * (h - 1)))),
+			};
+		};
+
+		const writeSandboXpCoords = (gx: number, gy: number): boolean => {
+			if (!this.detectSandboXpMouseDriver(vm)) return false;
+			const packet = encodeSandboXpMouseCoords(gx, gy);
+			if (typeof vm.write_memory === 'function') {
+				try {
+					vm.write_memory(packet, SANDBOXP_MOUSE_OFFSET);
+					return true;
+				} catch {
+					// Fall back to direct mem8 write below.
+				}
+			}
+			const mem8 = vm.v86?.cpu?.mem8;
+			if (!mem8 || mem8.length < SANDBOXP_MOUSE_OFFSET + SANDBOXP_MOUSE_BUFFER_SIZE) return false;
+			mem8.set(packet, SANDBOXP_MOUSE_OFFSET);
+			return true;
+		};
+
+		const sendMicroSteppedDelta = (dx: number, dy: number): void => {
+			const bus = vm.bus;
+			if (!bus) return;
+			let remX = Math.trunc(dx);
+			let remY = Math.trunc(dy);
+			while (remX !== 0 || remY !== 0) {
+				const stepX = remX > V86_UNACCEL_STEP ? V86_UNACCEL_STEP : remX < -V86_UNACCEL_STEP ? -V86_UNACCEL_STEP : remX;
+				const stepY = remY > V86_UNACCEL_STEP ? V86_UNACCEL_STEP : remY < -V86_UNACCEL_STEP ? -V86_UNACCEL_STEP : remY;
+				remX -= stepX;
+				remY -= stepY;
+				bus.send('mouse-delta', [stepX, -stepY]);
+			}
+		};
+
+		const onMouseEnter = (event: MouseEvent): void => {
+			if (!this.mouseEnabled || this.paused || !vm.is_running()) return;
+			vm.mouse_set_status(true);
+			if (isLockedToVm()) return;
+			const pos = mapClientToGuest(event.clientX, event.clientY);
+			if (!pos) return;
+			this.lastUnlockedX = pos.gx;
+			this.lastUnlockedY = pos.gy;
+			this.syncedGuestX = pos.gx;
+			this.syncedGuestY = pos.gy;
+			if (isSandboXp && writeSandboXpCoords(pos.gx, pos.gy)) {
+				screenContainer.style.cursor = 'none';
+			}
+		};
+
+		const onMouseLeave = (): void => {
+			this.lastUnlockedX = null;
+			this.lastUnlockedY = null;
+			if (isSandboXp && this.sandboXpMouseActive) {
+				screenContainer.style.cursor = '';
+			}
+		};
+
+		const onMouseMove = (event: MouseEvent): void => {
+			if (!this.mouseEnabled || this.paused || !vm.is_running()) return;
+			if (this.vmwareAbsoluteMouse) return;
+
+			const locked = isLockedToVm();
+			if (isSandboXp) {
+				if (locked) {
+					const { w, h } = getGuestDims();
+					this.lockedSubX += event.movementX || 0;
+					this.lockedSubY += event.movementY || 0;
+					const stepX = Math.trunc(this.lockedSubX);
+					const stepY = Math.trunc(this.lockedSubY);
+					this.lockedSubX -= stepX;
+					this.lockedSubY -= stepY;
+					this.syncedGuestX = Math.max(0, Math.min(w - 1, this.syncedGuestX + stepX));
+					this.syncedGuestY = Math.max(0, Math.min(h - 1, this.syncedGuestY + stepY));
+					if (writeSandboXpCoords(this.syncedGuestX, this.syncedGuestY)) {
+						event.stopPropagation();
+						return;
+					}
+				} else {
+					const pos = mapClientToGuest(event.clientX, event.clientY);
+					if (pos) {
+						this.syncedGuestX = pos.gx;
+						this.syncedGuestY = pos.gy;
+						if (writeSandboXpCoords(pos.gx, pos.gy)) {
+							screenContainer.style.cursor = 'none';
+							event.stopPropagation();
+							return;
+						}
+					}
+				}
+			}
+
+			if (locked) {
+				// Let v86's mouse_adapter consume native movementX/movementY while pointer-locked.
+				return;
+			}
+
+			const pos = mapClientToGuest(event.clientX, event.clientY);
+			if (!pos) return;
+			if (this.lastUnlockedX === null || this.lastUnlockedY === null) {
+				this.lastUnlockedX = pos.gx;
+				this.lastUnlockedY = pos.gy;
+				this.syncedGuestX = pos.gx;
+				this.syncedGuestY = pos.gy;
+				event.stopPropagation();
+				return;
+			}
+			const dx = pos.gx - this.lastUnlockedX;
+			const dy = pos.gy - this.lastUnlockedY;
+			this.lastUnlockedX = pos.gx;
+			this.lastUnlockedY = pos.gy;
+			this.syncedGuestX = pos.gx;
+			this.syncedGuestY = pos.gy;
+			if (dx !== 0 || dy !== 0) {
+				sendMicroSteppedDelta(dx, dy);
+			}
+			// Prevent v86's window listener from double-sending unscaled raw movementX/Y.
+			event.stopPropagation();
+		};
+
+		const onMouseDownOrUp = (event: MouseEvent): void => {
+			if (!this.mouseEnabled || this.paused || !vm.is_running()) return;
+			vm.mouse_set_status(true);
+			if (isSandboXp && !isLockedToVm()) {
+				const pos = mapClientToGuest(event.clientX, event.clientY);
+				if (pos) {
+					this.syncedGuestX = pos.gx;
+					this.syncedGuestY = pos.gy;
+					writeSandboXpCoords(pos.gx, pos.gy);
+				}
+			}
+		};
+
+		const onPointerLockChange = (): void => {
+			this.lockedSubX = 0;
+			this.lockedSubY = 0;
+			this.lastUnlockedX = null;
+			this.lastUnlockedY = null;
+		};
+
+		screenContainer.addEventListener('mouseenter', onMouseEnter);
+		screenContainer.addEventListener('mouseleave', onMouseLeave);
+		screenContainer.addEventListener('mousemove', onMouseMove);
+		screenContainer.addEventListener('mousedown', onMouseDownOrUp);
+		screenContainer.addEventListener('mouseup', onMouseDownOrUp);
+		document.addEventListener('pointerlockchange', onPointerLockChange);
+
+		if (isSandboXp) {
+			cursorPollTimer = window.setInterval(() => {
+				if (this.destroyed || this.paused || !vm.is_running()) return;
+				if (!this.detectSandboXpMouseDriver(vm)) return;
+				const mem8 = vm.v86?.cpu?.mem8;
+				if (mem8 && mem8.length >= SANDBOXP_CURSOR_OFFSET + SANDBOXP_CURSOR_BUFFER_SIZE) {
+					// Read ASCII decimal cursor handle written by drivers/mouse.c (itoa into mouse_buffer).
+					let digits = 0;
+					for (let i = 0; i < SANDBOXP_CURSOR_BUFFER_SIZE; i++) {
+						const c = mem8[SANDBOXP_CURSOR_OFFSET + i];
+						if (c === 0) break;
+						if (c >= 0x30 && c <= 0x39) digits++;
+					}
+					// Windows XP renders its own cursor in the framebuffer; hide host cursor while synced.
+					if (digits > 0 && !isLockedToVm()) {
+						screenContainer.style.cursor = 'none';
+					}
+				}
+			}, 120);
+		}
+
+		this.mouseBridgeCleanup = () => {
+			if (cursorPollTimer) window.clearInterval(cursorPollTimer);
+			screenContainer.removeEventListener('mouseenter', onMouseEnter);
+			screenContainer.removeEventListener('mouseleave', onMouseLeave);
+			screenContainer.removeEventListener('mousemove', onMouseMove);
+			screenContainer.removeEventListener('mousedown', onMouseDownOrUp);
+			screenContainer.removeEventListener('mouseup', onMouseDownOrUp);
+			document.removeEventListener('pointerlockchange', onPointerLockChange);
+			screenContainer.style.cursor = '';
+		};
+	}
+
 	// Lightweight downscaled JPEG preview for vibeBox Manager (avoids 40-80ms main-thread PNG encodes).
 	capturePreview(): string | null {
 		if (this.remoteActive) {
@@ -1785,7 +2166,9 @@ export class V86Session implements VmSession {
 		}
 		const wasRunning = this.instance.is_running();
 		if (wasRunning) await this.instance.stop();
+		this.sandboXpMouseActive = false;
 		await this.instance.restore_state(buf);
+		if (this.isSandboXp()) this.detectSandboXpMouseDriver(this.instance);
 		if (wasRunning) {
 			this.paused = false;
 			this.instance.run();
@@ -1814,6 +2197,10 @@ export class V86Session implements VmSession {
 	private async teardownInstance(): Promise<void> {
 		this.pacerCleanup?.();
 		this.pacerCleanup = null;
+		this.mouseBridgeCleanup?.();
+		this.mouseBridgeCleanup = null;
+		this.vmwareAbsoluteMouse = false;
+		this.sandboXpMouseActive = false;
 		const vm = this.instance;
 		const load = this.loadPromise;
 		this.instance = null;

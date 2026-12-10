@@ -11,6 +11,82 @@ export const DEFAULT_ICON_NAME = 'org.xfce.panel.applicationsmenu';
 export const DEFAULT_ICON_SIZE = 16;
 export const DIALOG_ICON_SIZE = 48;
 export const DEFAULT_EDITOR = 'menulibre';
+export const WINE_MENU_ICON = 'preferences-desktop-remote-desktop';
+
+const isWineEntry = (entry: DesktopEntry): boolean => entry.categories.includes('Wine');
+
+const cleanSeparators = (nodes: MenuNode[]): MenuNode[] =>
+	nodes.filter((node, i) =>
+		node.kind !== 'separator' ||
+		(i > 0 && nodes[i - 1].kind !== 'separator' && nodes.slice(i + 1).some(m => m.kind !== 'separator'))
+	);
+
+// Guarantees Wine/Windows applications appear only in a dedicated top-level
+// Wine submenu and never leak into Accessories, Games, System, Multimedia,
+// Graphics, Office, or Other (even if Garcon read the stock rootfs menu before
+// the user overlay menu was synced).
+export function isolateWineMenu(nodes: MenuNode[]): MenuNode[] {
+	const wineItems = new Map<string, DesktopEntry>();
+	let existingWineMenu: Extract<MenuNode, { kind: 'menu' }> | undefined;
+
+	const collectWine = (list: MenuNode[]): void => {
+		for (const node of list) {
+			if (node.kind === 'item') wineItems.set(node.entry.id, node.entry);
+			else if (node.kind === 'menu') collectWine(node.children);
+		}
+	};
+
+	const stripWine = (list: MenuNode[], topLevel: boolean): MenuNode[] => {
+		const out: MenuNode[] = [];
+		for (const node of list) {
+			if (node.kind === 'separator') {
+				out.push(node);
+			} else if (node.kind === 'item') {
+				if (isWineEntry(node.entry)) wineItems.set(node.entry.id, node.entry);
+				else out.push(node);
+			} else if (topLevel && node.name === 'Wine') {
+				existingWineMenu = node;
+				collectWine(node.children);
+			} else {
+				const children = cleanSeparators(stripWine(node.children, false));
+				if (children.some(child => child.kind !== 'separator')) {
+					out.push({ ...node, children });
+				}
+			}
+		}
+		return cleanSeparators(out);
+	};
+
+	const filtered = stripWine(nodes, true);
+	if (!wineItems.size) return nodes;
+
+	const wineChildren: MenuNode[] = [...wineItems.values()]
+		.sort((a, b) => a.name.localeCompare(b.name))
+		.map(entry => ({ kind: 'item' as const, entry }));
+	const wineMenu: MenuNode = {
+		kind: 'menu',
+		id: existingWineMenu?.id || '/Xfce/Wine',
+		name: 'Wine',
+		icon: existingWineMenu?.icon || WINE_MENU_ICON,
+		directory: existingWineMenu?.directory ?? null,
+		children: wineChildren,
+	};
+
+	let insertAt = -1;
+	let lastCategoryIndex = -1;
+	for (let i = 0; i < filtered.length; i++) {
+		const node = filtered[i];
+		if (node.kind !== 'menu' || node.name === 'Settings') continue;
+		if (node.name.localeCompare('Wine') > 0 && insertAt === -1) {
+			insertAt = i;
+		}
+		lastCategoryIndex = i;
+	}
+	if (insertAt !== -1) filtered.splice(insertAt, 0, wineMenu);
+	else if (lastCategoryIndex !== -1) filtered.splice(lastCategoryIndex + 1, 0, wineMenu);
+	else filtered.push(wineMenu);
+	return cleanSeparators(filtered);
+}
 
 export type ApplicationsMenuNode =
 	| { kind: 'separator' }
@@ -250,7 +326,8 @@ export class ApplicationsMenuPlugin {
 				}
 			}
 		};
-		const nodes = await Promise.all(tree.children.map(convert));
+		const rootChildren = this.customMenu && this.customMenuFile ? tree.children : isolateWineMenu(tree.children);
+		const nodes = await Promise.all(rootChildren.map(convert));
 		this.entries.clear();
 		for (const [id, entry] of entries) this.entries.set(id, entry);
 		this.nodes = nodes;

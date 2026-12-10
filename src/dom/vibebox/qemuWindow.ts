@@ -380,7 +380,7 @@ export function openQemuWindow(api: DesktopAPI, options: QemuWindowOptions): Qem
 			statusSep3.textContent = '|';
 			const statusHint = document.createElement('span');
 			statusHint.className = 'qemu-gtk-status-hint';
-			statusHint.textContent = 'Ctrl+Alt+G to grab';
+			statusHint.textContent = 'Mouse synced (Ctrl+Alt+G to grab)';
 			statusRight.append(statusState, statusSep3, statusHint);
 
 			statusBar.append(statusLeft, statusRight);
@@ -412,7 +412,7 @@ export function openQemuWindow(api: DesktopAPI, options: QemuWindowOptions): Qem
 				}
 				statusHint.textContent = inputGrabbed
 					? 'Grabbed (Ctrl+Alt+G to release)'
-					: 'Ctrl+Alt+G to grab';
+					: 'Mouse synced (Ctrl+Alt+G to grab)';
 			};
 
 			// Keep 720x400 and 640x400 DOS text/VGA modes at their native un-stretched aspect ratio.
@@ -490,18 +490,20 @@ export function openQemuWindow(api: DesktopAPI, options: QemuWindowOptions): Qem
 						session.setKeyboardEnabled(true);
 						session.setMouseEnabled(true);
 						session.lockMouse();
-					}
-					const target = screenHost.querySelector('canvas') ?? vgaStage;
-					if (typeof target.requestPointerLock === 'function' && document.pointerLockElement !== target) {
-						try {
-							const res = target.requestPointerLock() as unknown as Promise<void> | undefined;
-							if (res && typeof res.catch === 'function') res.catch(() => undefined);
-						} catch {
-							// Pointer lock may be rejected outside a direct user gesture.
+					} else {
+						const target = screenHost.querySelector('canvas') ?? vgaStage;
+						if (typeof target.requestPointerLock === 'function' && document.pointerLockElement !== target) {
+							try {
+								const res = target.requestPointerLock() as unknown as Promise<void> | undefined;
+								if (res && typeof res.catch === 'function') res.catch(() => undefined);
+							} catch {
+								// Pointer lock may be rejected outside a direct user gesture.
+							}
 						}
 					}
 				} else {
-					if (document.pointerLockElement && root.contains(document.pointerLockElement)) {
+					const lockEl = document.pointerLockElement;
+					if (lockEl && (root.contains(lockEl) || lockEl === document.body)) {
 						document.exitPointerLock?.();
 					}
 				}
@@ -510,7 +512,8 @@ export function openQemuWindow(api: DesktopAPI, options: QemuWindowOptions): Qem
 			};
 
 			const onPointerLockChange = (): void => {
-				const lockedInside = Boolean(document.pointerLockElement && root.contains(document.pointerLockElement));
+				const lockEl = document.pointerLockElement;
+				const lockedInside = Boolean(lockEl && (root.contains(lockEl) || lockEl === document.body));
 				if (!lockedInside && inputGrabbed) {
 					inputGrabbed = false;
 					updateTitle();
@@ -1318,6 +1321,12 @@ export function openQemuWindow(api: DesktopAPI, options: QemuWindowOptions): Qem
 			const unsubFocus = w.onStateChange?.(({ focused }) => {
 				session?.setFocused(focused);
 				if (!focused && inputGrabbed) setGrab(false);
+				if (zoomToFit && activeTab === 'vga') {
+					applyViewportScale();
+					requestAnimationFrame(() => {
+						if (!disposed && zoomToFit && activeTab === 'vga') applyViewportScale();
+					});
+				}
 			});
 
 			setActiveTab('vga');
@@ -1338,7 +1347,8 @@ export function openQemuWindow(api: DesktopAPI, options: QemuWindowOptions): Qem
 				clearInterval(perfTimer);
 				unsubFocus?.();
 				menubar.dispose();
-				if (document.pointerLockElement && root.contains(document.pointerLockElement)) {
+				const lockEl = document.pointerLockElement;
+				if (lockEl && (root.contains(lockEl) || lockEl === document.body)) {
 					document.exitPointerLock?.();
 				}
 				if (session) {

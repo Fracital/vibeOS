@@ -43,6 +43,56 @@ const MAX_SLICE_BUDGET_MS = 10;
 const TARGET_SLICE_MS = 16;
 const DEFAULT_MAX_CACHED_CHUNKS = 256;
 const DISK_SYNC_WAIT_TIMEOUT_MS = 30_000;
+const VIBEDOS_MOUSE_UNACCEL_STEP = 3;
+const VIBEDOS_MOUSE_MAX_STEPS = 24;
+const SANDBOXP_MOUSE_OFFSET = 0x02320008;
+const SANDBOXP_MOUSE_BUFFER_SIZE = 9;
+
+export function hasSandboXpMouseBuffer(mem: Uint8Array, offset = SANDBOXP_MOUSE_OFFSET): boolean {
+	if (mem.length < offset + SANDBOXP_MOUSE_BUFFER_SIZE) return false;
+	let i = 0;
+	let xDigits = 0;
+	while (i < SANDBOXP_MOUSE_BUFFER_SIZE) {
+		const c = mem[offset + i];
+		if (c >= 0x30 && c <= 0x39) {
+			xDigits++;
+			i++;
+		} else {
+			break;
+		}
+	}
+	if (xDigits < 1 || xDigits > 4 || i >= SANDBOXP_MOUSE_BUFFER_SIZE) return false;
+	if (mem[offset + i] !== 0x78) return false; // ASCII 'x'
+	i++;
+	let yDigits = 0;
+	while (i < SANDBOXP_MOUSE_BUFFER_SIZE) {
+		const c = mem[offset + i];
+		if (c >= 0x30 && c <= 0x39) {
+			yDigits++;
+			i++;
+		} else {
+			break;
+		}
+	}
+	if (yDigits < 1 || yDigits > 4) return false;
+	while (i < SANDBOXP_MOUSE_BUFFER_SIZE) {
+		if (mem[offset + i] !== 0) return false;
+		i++;
+	}
+	return true;
+}
+
+export function writeSandboXpMouseCoords(mem: Uint8Array, gx: number, gy: number): boolean {
+	if (mem.length < SANDBOXP_MOUSE_OFFSET + SANDBOXP_MOUSE_BUFFER_SIZE) return false;
+	const x = Math.max(0, Math.min(9999, Math.round(gx)));
+	const y = Math.max(0, Math.min(9999, Math.round(gy)));
+	const str = `${x}x${y}`;
+	const len = Math.min(str.length, SANDBOXP_MOUSE_BUFFER_SIZE);
+	for (let i = 0; i < SANDBOXP_MOUSE_BUFFER_SIZE; i++) {
+		mem[SANDBOXP_MOUSE_OFFSET + i] = i < len ? str.charCodeAt(i) & 0x7f : 0;
+	}
+	return true;
+}
 
 export interface VibeDosRemoteDiskConfig {
 	url: string;
@@ -373,6 +423,10 @@ export class VibeDosDedicatedWorker {
 	private running = false;
 	private paused = false;
 	private lastMouseSeq = 0;
+	private lastMouseX: number | null = null;
+	private lastMouseY: number | null = null;
+	private lastMouseButtons = 0;
+	private sandboXpMouseActive = false;
 	private instructionCount = 0;
 	private cpuUserMicros = 0;
 	private cpuSysMicros = 0;
@@ -429,7 +483,7 @@ export class VibeDosDedicatedWorker {
 					}
 					return;
 				}
-				this.machine.setMouseState(msg.x, msg.y, msg.buttons & 0x07);
+				this.applyMouseInput(msg.x, msg.y, msg.buttons & 0x07);
 				this.wakeNow();
 				return;
 			}
@@ -601,6 +655,10 @@ export class VibeDosDedicatedWorker {
 			this.lastMouseSeq = bridge.isShared
 				? Atomics.load(bridge.ctrl, 9)
 				: bridge.ctrl[9];
+			this.lastMouseX = null;
+			this.lastMouseY = null;
+			this.lastMouseButtons = 0;
+			this.sandboXpMouseActive = false;
 			this.instructionCount = 0;
 			this.cpuUserMicros = 0;
 			this.cpuSysMicros = 0;
@@ -632,6 +690,84 @@ export class VibeDosDedicatedWorker {
 		}
 	}
 
+	private applyMouseInput(x: number, y: number, buttons: number): void {
+		const machine = this.machine;
+		if (!machine) return;
+		const tx = Math.round(x);
+		const ty = Math.round(y);
+		const mask = buttons & 0x07;
+
+		// Backport of SandboXP direct-RAM mouse driver (drivers/mouse.c at 0x02320008, 9-byte ASCII "<x>x<y>\0...").
+		const ram = machine.memory.ram;
+		if (!this.sandboXpMouseActive && hasSandboXpMouseBuffer(ram)) {
+			this.sandboXpMouseActive = true;
+		}
+		if (this.sandboXpMouseActive) {
+			writeSandboXpMouseCoords(ram, tx, ty);
+			if (mask !== this.lastMouseButtons) {
+				machine.moveMouseDelta(0, 0, mask);
+				this.lastMouseButtons = mask;
+			}
+			this.lastMouseX = tx;
+			this.lastMouseY = ty;
+			return;
+		}
+
+		if (this.lastMouseX === null || this.lastMouseY === null) {
+			this.lastMouseX = tx;
+			this.lastMouseY = ty;
+			this.lastMouseButtons = mask;
+			machine.setMouseState(tx, ty, mask);
+			return;
+		}
+
+		const prevButtons = this.lastMouseButtons;
+		let curX = this.lastMouseX;
+		let curY = this.lastMouseY;
+		const totalDx = tx - curX;
+		const totalDy = ty - curY;
+
+		if (totalDx === 0 && totalDy === 0) {
+			if (mask !== prevButtons) {
+				this.lastMouseButtons = mask;
+				machine.setMouseState(tx, ty, mask);
+			}
+			return;
+		}
+
+		// Micro-step deltas into <= 3px packets so Windows 1.01/95/98/XP PS/2 and Serial mouse drivers
+		// never trigger ballistic acceleration overshoot or 8-bit serial delta overflow.
+		let steps = 0;
+		while ((curX !== tx || curY !== ty) && steps < VIBEDOS_MOUSE_MAX_STEPS - 1) {
+			const remX = tx - curX;
+			const remY = ty - curY;
+			const stepX =
+				remX > VIBEDOS_MOUSE_UNACCEL_STEP
+					? VIBEDOS_MOUSE_UNACCEL_STEP
+					: remX < -VIBEDOS_MOUSE_UNACCEL_STEP
+						? -VIBEDOS_MOUSE_UNACCEL_STEP
+						: remX;
+			const stepY =
+				remY > VIBEDOS_MOUSE_UNACCEL_STEP
+					? VIBEDOS_MOUSE_UNACCEL_STEP
+					: remY < -VIBEDOS_MOUSE_UNACCEL_STEP
+						? -VIBEDOS_MOUSE_UNACCEL_STEP
+						: remY;
+			curX += stepX;
+			curY += stepY;
+			steps++;
+			const isFinal = curX === tx && curY === ty;
+			machine.setMouseState(curX, curY, isFinal ? mask : prevButtons);
+		}
+
+		if (curX !== tx || curY !== ty) {
+			machine.setMouseState(tx, ty, mask);
+		}
+		this.lastMouseX = tx;
+		this.lastMouseY = ty;
+		this.lastMouseButtons = mask;
+	}
+
 	private drainSharedInputs(): void {
 		if (!this.machine || !this.bridge) return;
 		const bridge = this.bridge;
@@ -659,11 +795,11 @@ export class VibeDosDedicatedWorker {
 			}
 		}
 
-		// Drain atomic mouse state if updated since last slice.
+		// Drain atomic mouse state if updated directly via SharedControlBridge.
 		const mouse = bridge.pollMouse(this.lastMouseSeq);
 		if (mouse) {
 			this.lastMouseSeq = mouse.seq;
-			this.machine.injectMouse(mouse.x, mouse.y, mouse.buttons);
+			this.applyMouseInput(mouse.x, mouse.y, mouse.buttons);
 		}
 	}
 

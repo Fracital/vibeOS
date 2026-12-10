@@ -17,6 +17,7 @@ import {
 } from '../types';
 import type { X86Cpu } from './cpu';
 import { GuestMemory, PAGE_READWRITE, PEB_ADDR } from './memory';
+import type { HleImportRegistry } from './peLoader';
 
 export type ReadArgFn = (cpu: X86Cpu, index: number) => number;
 export type ReturnStdcallFn = (cpu: X86Cpu, retVal: number, argCount: number) => void;
@@ -64,6 +65,185 @@ interface BCryptHashEntry {
 
 interface ImmContextState {
 	open: boolean;
+}
+
+type DxDiagPropValue = string | number | boolean;
+
+interface DxDiagNode {
+	name: string;
+	props: Map<string, DxDiagPropValue>;
+	children: DxDiagNode[];
+}
+
+function buildDxDiagTree(): DxDiagNode {
+	const makeNode = (
+		name: string,
+		props: Record<string, DxDiagPropValue> = {},
+		children: DxDiagNode[] = [],
+	): DxDiagNode => ({
+		name,
+		props: new Map(Object.entries(props)),
+		children,
+	});
+
+	const nowStr = new Date().toLocaleString('en-US');
+
+	const sysInfo = makeNode('DxDiag_SystemInfo', {
+		szTimeEnglish: nowStr,
+		szTimeLocalized: nowStr,
+		szMachineName: 'VIBEOS-XP',
+		szOSExLocalized: 'Microsoft Windows XP Professional (5.1, Build 2600) Service Pack 3',
+		szOSEnglish: 'Windows XP Professional (5.1, Build 2600)',
+		szOSExLongLocalized: 'Microsoft Windows XP Professional (5.1, Build 2600) Service Pack 3',
+		szLanguagesLocalized: 'English (Regional Setting: English)',
+		szLanguagesEnglish: 'English (Regional Setting: English)',
+		szSystemManufacturerEnglish: 'vibeOS',
+		szSystemModelEnglish: 'vibeOS x86 HLE Workstation',
+		szBIOSEnglish: 'vibeOS Virtual BIOS 1.0',
+		szProcessorEnglish: 'Intel Pentium 4 3.00GHz (x86 HLE)',
+		szPhysicalMemoryEnglish: '512MB RAM',
+		szPageFileLocalized: '128MB used, 896MB available',
+		szPageFileEnglish: '128MB used, 896MB available',
+		szWindowsDir: 'C:\\WINDOWS',
+		szDirectXVersionLongEnglish: 'DirectX 9.0c (4.09.0000.0904)',
+		szDirectXVersionEnglish: 'DirectX 9.0c',
+		szSetupParamEnglish: 'Not found',
+		szDxDiagVersion: '5.03.2600.5512',
+		dwDirectXVersionMajor: 9,
+		dwDirectXVersionMinor: 0,
+		szDirectXVersionLetter: 'c',
+		bDebug: false,
+		bNECPC98: false,
+		dwOSMajorVersion: 5,
+		dwOSMinorVersion: 1,
+		dwOSBuildNumber: 2600,
+		dwOSPlatformID: 2,
+		dwPhysicalMemoryMB: 512,
+	});
+
+	const display0 = makeNode('0', {
+		szDescription: 'vibeOS Virtual SVGA 3D Adapter',
+		szManufacturer: 'vibeOS',
+		szChipType: 'vibeOS HLE GPU',
+		szDACType: 'Internal RAMDAC',
+		szDeviceKey: 'Enum\\PCI\\VEN_15AD&DEV_0405',
+		szKeyDeviceID: 'Enum\\PCI\\VEN_15AD&DEV_0405',
+		szKeyDeviceKey: '0000',
+		szDisplayMemoryLocalized: '256.0 MB',
+		szDisplayMemoryEnglish: '256.0 MB',
+		szDisplayModeLocalized: '1024 x 768 (32 bit) (60Hz)',
+		szDisplayModeEnglish: '1024 x 768 (32 bit) (60Hz)',
+		szMonitorName: 'vibeOS Virtual Monitor',
+		szMonitorMaxRes: '1920,1080',
+		szDriverName: 'vibeos_d3d.dll',
+		szDriverVersion: '6.14.0010.0001',
+		szDriverAttributes: 'Final Retail',
+		szDriverLanguageEnglish: 'English',
+		szDriverLanguageLocalized: 'English',
+		szDriverDateEnglish: '12/1/2026 00:00:00',
+		szDriverDateLocalized: '12/1/2026 00:00:00',
+		lDriverSize: 524288,
+		szMiniVdd: 'vibeos_vdd.sys',
+		szMiniVddDate: '12/1/2026 00:00:00',
+		lMiniVddSize: 65536,
+		szVdd: 'n/a',
+		bCanRenderWindow: true,
+		bDriverBeta: false,
+		bDriverDebug: false,
+		bDriverSigned: true,
+		bDriverSignedValid: true,
+		szDDIVersionEnglish: '9 (or higher)',
+		szDDIVersionLocalized: '9 (or higher)',
+		bDDAccelerationEnabled: true,
+		b3DAccelerationEnabled: true,
+		bAGPEnabled: true,
+		bDDAccelerationExists: true,
+		b3DAccelerationExists: true,
+		bAGPExists: true,
+		szNotesLocalized: 'No problems found.',
+		szNotesEnglish: 'No problems found.',
+	});
+
+	const sound0 = makeNode('0', {
+		szDescription: 'vibeOS WebAudio Output',
+		szHardwareID: 'VIBEOS\\AUDIO0',
+		szManufacturerID: '1',
+		szProductID: '1',
+		szType: 'WDM',
+		szDriverName: 'vibeos_audio.sys',
+		szDriverVersion: '5.01.2600.0000',
+		szDriverAttributes: 'Final Retail',
+		szDriverLanguageEnglish: 'English',
+		szDriverLanguageLocalized: 'English',
+		szDriverDateEnglish: '12/1/2026 00:00:00',
+		szDriverDateLocalized: '12/1/2026 00:00:00',
+		lDriverSize: 131072,
+		bDriverBeta: false,
+		bDriverDebug: false,
+		bDriverSigned: true,
+		bDriverSignedValid: true,
+		bDefaultSoundPlayback: true,
+		bDefaultVoicePlayback: true,
+		szNotesLocalized: 'No problems found.',
+		szNotesEnglish: 'No problems found.',
+	});
+
+	const inputDevices = makeNode('DxDiag_DirectInputDevices', {}, [
+		makeNode('0', {
+			szInstanceName: 'vibeOS Virtual Keyboard',
+			bAttached: true,
+			dwVendorID: 0,
+			dwProductID: 0,
+		}),
+		makeNode('1', {
+			szInstanceName: 'vibeOS Virtual Mouse',
+			bAttached: true,
+			dwVendorID: 0,
+			dwProductID: 0,
+		}),
+	]);
+
+	return makeNode('root', {}, [
+		sysInfo,
+		makeNode('DxDiag_DisplayDevices', {}, [display0]),
+		makeNode('DxDiag_DirectSound', {}, [
+			makeNode('DxDiag_SoundDevices', {}, [sound0]),
+			makeNode('DxDiag_SoundCaptureDevices', {}, []),
+		]),
+		makeNode('DxDiag_DirectMusic', {
+			szNotesLocalized: 'No problems found.',
+			szNotesEnglish: 'No problems found.',
+		}, [makeNode('DxDiag_MusicPorts', {}, [])]),
+		makeNode('DxDiag_DirectInput', {
+			szNotesLocalized: 'No problems found.',
+			szNotesEnglish: 'No problems found.',
+		}, [inputDevices]),
+		makeNode('DxDiag_DirectPlay', {
+			szNotesLocalized: 'No problems found.',
+			szNotesEnglish: 'No problems found.',
+		}, [makeNode('DxDiag_DirectPlaySPs', {}, [])]),
+		makeNode('DxDiag_DirectShowFilters', {}, []),
+		makeNode('DxDiag_SystemFiles', {}, []),
+		makeNode('DxDiag_LogicalDisks', {}, []),
+	]);
+}
+
+function isClsidDxDiagProvider(mem: GuestMemory, ptr: number): boolean {
+	if (ptr === 0) return false;
+	// CLSID_DxDiagProvider = {A65B8071-3BFE-4213-9A5B-491DA4461CA7}
+	return (
+		(mem.readU32(ptr) >>> 0) === 0xa65b_8071 &&
+		mem.readU16(ptr + 4) === 0x3bfe &&
+		mem.readU16(ptr + 6) === 0x4213 &&
+		mem.readU8(ptr + 8) === 0x9a &&
+		mem.readU8(ptr + 9) === 0x5b &&
+		mem.readU8(ptr + 10) === 0x49 &&
+		mem.readU8(ptr + 11) === 0x1d &&
+		mem.readU8(ptr + 12) === 0xa4 &&
+		mem.readU8(ptr + 13) === 0x46 &&
+		mem.readU8(ptr + 14) === 0x1c &&
+		mem.readU8(ptr + 15) === 0xa7
+	);
 }
 
 interface NtFileObjectLike {
@@ -495,6 +675,58 @@ export class LiberNtDllPack {
 	private readonly devInfoSets = new Set<number>();
 	private readonly bootTimeMs = Date.now();
 	private comInitCount = 0;
+	private readonly imports: HleImportRegistry | null;
+	private readonly comVtables = new Map<string, number>();
+	private readonly dxDiagContainers = new Map<number, DxDiagNode>();
+	private dxDiagRoot: DxDiagNode | null = null;
+
+	constructor(imports?: HleImportRegistry) {
+		this.imports = imports ?? null;
+	}
+
+	private getOrCreateComVtable(mem: GuestMemory, ifaceName: string, methods: readonly string[]): number {
+		const cached = this.comVtables.get(ifaceName);
+		if (cached !== undefined) return cached;
+		if (!this.imports) return 0;
+		const vtableAddr = mem.heapAlloc(methods.length * 4, true);
+		for (let i = 0; i < methods.length; i++) {
+			const entry = this.imports.register('ole32.dll', `${ifaceName}::${methods[i]}`);
+			mem.writeU32(vtableAddr + i * 4, entry.thunkAddr);
+		}
+		this.comVtables.set(ifaceName, vtableAddr);
+		return vtableAddr;
+	}
+
+	private allocDxDiagContainer(mem: GuestMemory, node: DxDiagNode): number {
+		const vtable = this.getOrCreateComVtable(mem, 'IDxDiagContainer', [
+			'QueryInterface',
+			'AddRef',
+			'Release',
+			'GetNumberOfChildContainers',
+			'EnumChildContainerNames',
+			'GetChildContainer',
+			'GetNumberOfProps',
+			'EnumPropNames',
+			'GetProp',
+		]);
+		const obj = mem.heapAlloc(16, true);
+		mem.writeU32(obj, vtable);
+		mem.writeU32(obj + 4, 1); // refCount
+		this.dxDiagContainers.set(obj, node);
+		return obj;
+	}
+
+	private allocBstrFromString(mem: GuestMemory, text: string): number {
+		const byteLen = text.length * 2;
+		const base = mem.heapAlloc(4 + byteLen + 2, true);
+		if (base === 0) return 0;
+		mem.writeU32(base, byteLen);
+		for (let i = 0; i < text.length; i++) {
+			mem.writeU16(base + 4 + i * 2, text.charCodeAt(i));
+		}
+		mem.writeU16(base + 4 + byteLen, 0);
+		return (base + 4) >>> 0;
+	}
 
 	private allocHandle(): number {
 		const h = this.nextSynthHandle >>> 0;
@@ -2013,9 +2245,198 @@ export class LiberNtDllPack {
 				return true;
 
 			case 'CoCreateInstance': {
+				const rclsid = readArg(cpu, 0);
 				const ppv = readArg(cpu, 4);
+				if (this.imports && isClsidDxDiagProvider(mem, rclsid)) {
+					const vtable = this.getOrCreateComVtable(mem, 'IDxDiagProvider', [
+						'QueryInterface',
+						'AddRef',
+						'Release',
+						'Initialize',
+						'GetRootContainer',
+					]);
+					const obj = mem.heapAlloc(16, true);
+					mem.writeU32(obj, vtable);
+					mem.writeU32(obj + 4, 1);
+					if (ppv !== 0) mem.writeU32(ppv, obj);
+					returnStdcall(cpu, S_OK, 5);
+					return true;
+				}
 				if (ppv !== 0) mem.writeU32(ppv, 0);
 				returnStdcall(cpu, REGDB_E_CLASSNOTREG, 5);
+				return true;
+			}
+
+			case 'IDxDiagProvider::QueryInterface':
+			case 'IDxDiagContainer::QueryInterface': {
+				const self = readArg(cpu, 0);
+				const ppv = readArg(cpu, 2);
+				if (ppv !== 0) mem.writeU32(ppv, self);
+				returnStdcall(cpu, S_OK, 3);
+				return true;
+			}
+
+			case 'IDxDiagProvider::AddRef':
+			case 'IDxDiagContainer::AddRef': {
+				const self = readArg(cpu, 0);
+				const next = self !== 0 ? ((mem.readU32(self + 4) + 1) >>> 0) : 1;
+				if (self !== 0) mem.writeU32(self + 4, next);
+				returnStdcall(cpu, next, 1);
+				return true;
+			}
+
+			case 'IDxDiagProvider::Release':
+			case 'IDxDiagContainer::Release': {
+				const self = readArg(cpu, 0);
+				const cur = self !== 0 ? mem.readU32(self + 4) : 1;
+				const next = cur > 0 ? cur - 1 : 0;
+				if (self !== 0) mem.writeU32(self + 4, next);
+				returnStdcall(cpu, next, 1);
+				return true;
+			}
+
+			case 'IDxDiagProvider::Initialize': {
+				this.dxDiagRoot = buildDxDiagTree();
+				returnStdcall(cpu, S_OK, 2);
+				return true;
+			}
+
+			case 'IDxDiagProvider::GetRootContainer': {
+				const ppInstance = readArg(cpu, 1);
+				if (!this.dxDiagRoot) this.dxDiagRoot = buildDxDiagTree();
+				const containerObj = this.allocDxDiagContainer(mem, this.dxDiagRoot);
+				if (ppInstance !== 0) mem.writeU32(ppInstance, containerObj);
+				returnStdcall(cpu, S_OK, 2);
+				return true;
+			}
+
+			case 'IDxDiagContainer::GetNumberOfChildContainers': {
+				const self = readArg(cpu, 0);
+				const pdwCount = readArg(cpu, 1);
+				const node = this.dxDiagContainers.get(self);
+				if (pdwCount !== 0) mem.writeU32(pdwCount, node ? node.children.length : 0);
+				returnStdcall(cpu, node ? S_OK : E_INVALIDARG, 2);
+				return true;
+			}
+
+			case 'IDxDiagContainer::EnumChildContainerNames': {
+				const self = readArg(cpu, 0);
+				const dwIndex = readArg(cpu, 1) >>> 0;
+				const pwszContainer = readArg(cpu, 2);
+				const cchContainer = readArg(cpu, 3) >>> 0;
+				const node = this.dxDiagContainers.get(self);
+				if (!node || dwIndex >= node.children.length) {
+					returnStdcall(cpu, E_INVALIDARG, 4);
+					return true;
+				}
+				const name = node.children[dwIndex].name;
+				if (pwszContainer !== 0 && cchContainer > 0) {
+					mem.writeWString(pwszContainer, name.slice(0, cchContainer - 1));
+				}
+				returnStdcall(cpu, S_OK, 4);
+				return true;
+			}
+
+			case 'IDxDiagContainer::GetChildContainer': {
+				const self = readArg(cpu, 0);
+				const pwszContainer = readArg(cpu, 1);
+				const ppInstance = readArg(cpu, 2);
+				const startNode = this.dxDiagContainers.get(self);
+				if (!startNode || pwszContainer === 0) {
+					if (ppInstance !== 0) mem.writeU32(ppInstance, 0);
+					returnStdcall(cpu, E_INVALIDARG, 3);
+					return true;
+				}
+				let node: DxDiagNode = startNode;
+				const path = mem.readWString(pwszContainer);
+				const parts = path.split('.').filter(Boolean);
+				for (const part of parts) {
+					const lower = part.toLowerCase();
+					const next: DxDiagNode | undefined = node.children.find((c) => c.name.toLowerCase() === lower);
+					if (!next) {
+						if (ppInstance !== 0) mem.writeU32(ppInstance, 0);
+						returnStdcall(cpu, E_INVALIDARG, 3);
+						return true;
+					}
+					node = next;
+				}
+				const childObj = this.allocDxDiagContainer(mem, node);
+				if (ppInstance !== 0) mem.writeU32(ppInstance, childObj);
+				returnStdcall(cpu, S_OK, 3);
+				return true;
+			}
+
+			case 'IDxDiagContainer::GetNumberOfProps': {
+				const self = readArg(cpu, 0);
+				const pdwCount = readArg(cpu, 1);
+				const node = this.dxDiagContainers.get(self);
+				if (pdwCount !== 0) mem.writeU32(pdwCount, node ? node.props.size : 0);
+				returnStdcall(cpu, node ? S_OK : E_INVALIDARG, 2);
+				return true;
+			}
+
+			case 'IDxDiagContainer::EnumPropNames': {
+				const self = readArg(cpu, 0);
+				const dwIndex = readArg(cpu, 1) >>> 0;
+				const pwszPropName = readArg(cpu, 2);
+				const cchPropName = readArg(cpu, 3) >>> 0;
+				const node = this.dxDiagContainers.get(self);
+				if (!node) {
+					returnStdcall(cpu, E_INVALIDARG, 4);
+					return true;
+				}
+				const keys = [...node.props.keys()];
+				if (dwIndex >= keys.length) {
+					returnStdcall(cpu, E_INVALIDARG, 4);
+					return true;
+				}
+				if (pwszPropName !== 0 && cchPropName > 0) {
+					mem.writeWString(pwszPropName, keys[dwIndex].slice(0, cchPropName - 1));
+				}
+				returnStdcall(cpu, S_OK, 4);
+				return true;
+			}
+
+			case 'IDxDiagContainer::GetProp': {
+				const self = readArg(cpu, 0);
+				const pwszPropName = readArg(cpu, 1);
+				const pvarProp = readArg(cpu, 2);
+				const node = this.dxDiagContainers.get(self);
+				if (!node || pwszPropName === 0 || pvarProp === 0) {
+					returnStdcall(cpu, E_INVALIDARG, 3);
+					return true;
+				}
+				const propName = mem.readWString(pwszPropName);
+				let val = node.props.get(propName);
+				if (val === undefined) {
+					const lower = propName.toLowerCase();
+					for (const [k, v] of node.props.entries()) {
+						if (k.toLowerCase() === lower) {
+							val = v;
+							break;
+						}
+					}
+				}
+				if (val === undefined) {
+					returnStdcall(cpu, E_INVALIDARG, 3);
+					return true;
+				}
+				// Clear 16-byte VARIANT struct
+				mem.writeU32(pvarProp + 0, 0);
+				mem.writeU32(pvarProp + 4, 0);
+				mem.writeU32(pvarProp + 8, 0);
+				mem.writeU32(pvarProp + 12, 0);
+				if (typeof val === 'string') {
+					mem.writeU16(pvarProp + 0, 8); // VT_BSTR
+					mem.writeU32(pvarProp + 8, this.allocBstrFromString(mem, val));
+				} else if (typeof val === 'boolean') {
+					mem.writeU16(pvarProp + 0, 11); // VT_BOOL
+					mem.writeU16(pvarProp + 8, val ? 0xffff : 0x0000);
+				} else {
+					mem.writeU16(pvarProp + 0, 19); // VT_UI4
+					mem.writeU32(pvarProp + 8, val >>> 0);
+				}
+				returnStdcall(cpu, S_OK, 3);
 				return true;
 			}
 
@@ -2126,7 +2547,19 @@ export class LiberNtDllPack {
 		readArg: ReadArgFn,
 		returnStdcall: ReturnStdcallFn,
 	): boolean {
-		switch (fn) {
+		const resolved =
+			fn === 'Ordinal#2' ? 'SysAllocString' :
+			fn === 'Ordinal#4' ? 'SysAllocStringLen' :
+			fn === 'Ordinal#6' ? 'SysFreeString' :
+			fn === 'Ordinal#7' ? 'SysStringLen' :
+			fn === 'Ordinal#8' ? 'VariantInit' :
+			fn === 'Ordinal#9' ? 'VariantClear' :
+			fn === 'Ordinal#10' ? 'VariantCopy' :
+			fn === 'Ordinal#12' ? 'VariantChangeType' :
+			fn === 'Ordinal#149' ? 'SysStringByteLen' :
+			fn === 'Ordinal#150' ? 'SysAllocStringByteLen' :
+			fn;
+		switch (resolved) {
 			case 'SysAllocString': {
 				const psz = readArg(cpu, 0);
 				if (psz === 0) {

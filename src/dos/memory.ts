@@ -211,23 +211,43 @@ export class Pit8253 {
 		};
 	}
 
-	tick(cycles: number): boolean {
-		const ch0 = this.channels[0];
-		ch0.count -= cycles;
-		if (ch0.count <= 0) {
-			const reload = ch0.reload > 0 ? ch0.reload : 0x10000;
-			ch0.count = reload + (ch0.count % reload);
+	private advanceChannel(chIdx: number, cycles: number): boolean {
+		const ch = this.channels[chIdx];
+		const reload = ch.reload > 0 ? ch.reload : 0x10000;
+		ch.count -= cycles;
+		if (ch.count <= 0) {
+			ch.count = reload + (ch.count % reload);
+			if (ch.count <= 0) ch.count = reload;
 			return true;
 		}
 		return false;
 	}
 
+	tick(cycles: number): boolean {
+		this.advanceChannel(1, cycles);
+		this.advanceChannel(2, cycles);
+		return this.advanceChannel(0, cycles);
+	}
+
 	writeControl(val: number): void {
 		const chIdx = (val >> 6) & 0x03;
-		if (chIdx === 3) return;
+		if (chIdx === 3) {
+			// 8254 Read-Back Command: bit 5 = 0 latches count for selected channels (bits 1..3).
+			if ((val & 0x20) === 0) {
+				for (let i = 0; i < 3; i++) {
+					if ((val & (2 << i)) !== 0) {
+						this.advanceChannel(i, 17);
+						this.channels[i].latched = this.channels[i].count & 0xFFFF;
+						this.channels[i].readHigh = false;
+					}
+				}
+			}
+			return;
+		}
 		const ch = this.channels[chIdx];
 		const access = (val >> 4) & 0x03;
 		if (access === 0) {
+			this.advanceChannel(chIdx, 17);
 			ch.latched = ch.count & 0xFFFF;
 			ch.readHigh = false;
 			return;
@@ -261,6 +281,9 @@ export class Pit8253 {
 
 	readChannel(chIdx: number): number {
 		const ch = this.channels[chIdx];
+		if (ch.latched === null && !ch.readHigh) {
+			this.advanceChannel(chIdx, 17);
+		}
 		const val = ch.latched !== null ? ch.latched : (ch.count & 0xFFFF);
 		if (ch.accessMode === 1) {
 			ch.latched = null;
@@ -1266,6 +1289,20 @@ export class DosMemory {
 		this.out16((port + 2) & 0xFFFF, (v >>> 16) & 0xFFFF);
 	}
 
+	// Advance MC146818 RTC periodic / update-ended interrupt (IRQ 8) when enabled in Status B.
+	tickRtc(): boolean {
+		const regB = this.cmosRam[0x0B];
+		let flags = 0;
+		if ((regB & 0x40) !== 0) flags |= 0x40; // PIE -> PF
+		if ((regB & 0x10) !== 0) flags |= 0x10; // UIE -> UF
+		if (flags !== 0) {
+			this.cmosRam[0x0C] |= 0x80 | flags; // IRQF | PF/UF
+			this.raiseIrq(8);
+			return true;
+		}
+		return false;
+	}
+
 	private readCmos(reg: number): number {
 		const now = new Date();
 		switch (reg) {
@@ -1276,6 +1313,11 @@ export class DosMemory {
 			case 0x07: return toBcd(now.getDate());
 			case 0x08: return toBcd(now.getMonth() + 1);
 			case 0x09: return toBcd(now.getFullYear() % 100);
+			case 0x0C: {
+				const v = this.cmosRam[0x0C];
+				this.cmosRam[0x0C] = 0;
+				return v;
+			}
 			case 0x32: return toBcd(Math.floor(now.getFullYear() / 100));
 			default: return this.cmosRam[reg & 0x7F];
 		}

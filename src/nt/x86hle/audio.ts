@@ -159,6 +159,13 @@ export class Win32AudioEngine {
 	private readonly imports: HleImportRegistry;
 	private readonly onAudioPlay?: OnAudioPlayCallback;
 	private readonly startTimeMs: number;
+	private virtualTimeOffsetMs = 0;
+
+	advanceVirtualTime(ms: number): void {
+		if (ms > 0) {
+			this.virtualTimeOffsetMs += Math.min(ms, 60_000);
+		}
+	}
 
 	private nextWaveOutHandle = 0x0007_0010;
 	private readonly waveOutDevs = new Map<number, WaveOutDevice>();
@@ -239,7 +246,7 @@ export class Win32AudioEngine {
 			}
 
 			case 'timeGetTime': {
-				const elapsed = (Date.now() - this.startTimeMs) >>> 0;
+				const elapsed = (Date.now() - this.startTimeMs + this.virtualTimeOffsetMs) >>> 0;
 				this.returnStdcall(cpu, elapsed, 0);
 				return true;
 			}

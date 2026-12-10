@@ -906,6 +906,7 @@ function mountPortalGtkDialog(dialog: GtkDialog, appId: string, icon?: string): 
 function buildGtkFileFilter(filter: FileChooserFilter): GtkFileFilter {
 	const gf = new GtkFileFilter();
 	gf.setName(filter.name || 'Files');
+	if (filter.tooltip) gf.setTooltip(filter.tooltip);
 	let added = false;
 	if (filter.extensions) {
 		for (const rawExt of filter.extensions) {
@@ -1586,8 +1587,19 @@ function parseFsAccessTypes(types: unknown): FileChooserFilter[] {
 			}
 		}
 		if (extensions.length > 0 || mimeTypes.length > 0) {
+			const extTokens = extensions.map(e => `.${e}`);
+			const fullTokens = extTokens.length > 0 ? extTokens : mimeTypes;
+			const shortList =
+				fullTokens.length > 4 ? `${fullTokens.slice(0, 3).join(', ')}, ...` : fullTokens.join(', ');
+			const fullList = fullTokens.join(', ');
 			filters.push({
-				name: item.description || extensions.map(e => `.${e}`).join(', ') || mimeTypes.join(', '),
+				name: item.description || (fullTokens.length > 4 ? `Accepted files (${shortList})` : shortList),
+				tooltip:
+					item.description && fullTokens.length > 0
+						? `${item.description} (${fullList})`
+						: fullTokens.length > 4
+							? `Accepted files (${fullList})`
+							: undefined,
 				extensions,
 				mimeTypes,
 			});

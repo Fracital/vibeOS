@@ -2049,7 +2049,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			genericName: 'First-Person Shooter',
 			comment: 'DOOM (Freedoom Phase 1) running natively on the x86 Win32 HLE runtime',
 			icon: 'categories/24/applications-games.png',
-			categories: ['Game', 'ActionGame'],
+			categories: ['Wine'],
 			keywords: ['doom', 'freedoom', 'fps', 'win32', 'game', 'shooter'],
 			launch: (args) =>
 				openBundledWin32App(
@@ -2076,7 +2076,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			genericName: 'Text Editor',
 			comment: 'Notepad running on the x86 Win32 HLE runtime',
 			icon: 'apps/16/accessories-text-editor.png',
-			categories: ['Wine', 'Utility', 'TextEditor'],
+			categories: ['Wine'],
 			keywords: ['windows', 'wine', 'win32', 'notepad', 'text', 'editor'],
 			accepts: 'files',
 			mimeTypes: ['text/plain', 'application/x-zerosize'],
@@ -2102,7 +2102,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			genericName: 'Calculator',
 			comment: 'Calculator running on the x86 Win32 HLE runtime',
 			icon: 'apps/16/accessories-calculator.png',
-			categories: ['Wine', 'Utility', 'Calculator'],
+			categories: ['Wine'],
 			keywords: ['windows', 'wine', 'win32', 'calculator', 'calc', 'math'],
 			launch: (args) =>
 				openEmulatedWinXpApp(
@@ -2126,7 +2126,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			genericName: 'Image Editor',
 			comment: 'Paint running on the x86 Win32 HLE runtime',
 			icon: 'categories/16/applications-graphics.png',
-			categories: ['Wine', 'Graphics', 'RasterGraphics'],
+			categories: ['Wine'],
 			keywords: ['windows', 'wine', 'win32', 'paint', 'mspaint', 'draw', 'image'],
 			launch: (args) =>
 				openEmulatedWinXpApp(
@@ -2149,7 +2149,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			genericName: 'Word Processor',
 			comment: 'WordPad running on the x86 Win32 HLE runtime',
 			icon: 'apps/16/gnome-word.png',
-			categories: ['Wine', 'Office', 'WordProcessor'],
+			categories: ['Wine'],
 			keywords: ['windows', 'wine', 'win32', 'wordpad', 'rtf', 'document', 'editor'],
 			launch: (args) =>
 				openEmulatedWinXpApp(
@@ -2173,7 +2173,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			genericName: 'System Monitor',
 			comment: 'Task Manager running on the x86 Win32 HLE runtime',
 			icon: 'apps/16/gnome-system-monitor.png',
-			categories: ['Wine', 'System', 'Monitor'],
+			categories: ['Wine'],
 			keywords: ['windows', 'wine', 'win32', 'task', 'manager', 'taskmgr', 'processes'],
 			launch: (args) =>
 				openEmulatedWinXpApp(
@@ -2195,7 +2195,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			genericName: 'Registry Editor',
 			comment: 'Registry Editor running on the x86 Win32 HLE runtime',
 			icon: 'categories/16/applications-system.png',
-			categories: ['Wine', 'System'],
+			categories: ['Wine'],
 			keywords: ['windows', 'wine', 'win32', 'registry', 'regedit'],
 			launch: (args) =>
 				openEmulatedWinXpApp(
@@ -2218,7 +2218,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			genericName: 'Character Map',
 			comment: 'Character Map running on the x86 Win32 HLE runtime',
 			icon: 'apps/16/accessories-character-map.png',
-			categories: ['Wine', 'Utility'],
+			categories: ['Wine'],
 			keywords: ['windows', 'wine', 'win32', 'charmap', 'character', 'unicode', 'font'],
 			launch: (args) =>
 				openEmulatedWinXpApp(
@@ -2241,7 +2241,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			genericName: 'Audio Mixer',
 			comment: 'Volume Control running on the x86 Win32 HLE runtime',
 			icon: 'status/16/audio-volume-high.png',
-			categories: ['Wine', 'AudioVideo', 'Mixer'],
+			categories: ['Wine'],
 			keywords: ['windows', 'wine', 'win32', 'volume', 'mixer', 'sound', 'sndvol32'],
 			launch: (args) =>
 				openEmulatedWinXpApp(
@@ -2263,7 +2263,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			genericName: 'System Information',
 			comment: 'About Windows running on the x86 Win32 HLE runtime',
 			icon: 'status/16/dialog-information.png',
-			categories: ['Wine', 'System'],
+			categories: ['Wine'],
 			keywords: ['windows', 'wine', 'win32', 'winver', 'about', 'version'],
 			launch: (args) =>
 				openEmulatedWinXpApp(
@@ -2285,7 +2285,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			genericName: 'Media Player',
 			comment: 'Media Player running on the x86 Win32 HLE runtime',
 			icon: 'categories/16/applications-multimedia.png',
-			categories: ['Wine', 'AudioVideo', 'Player'],
+			categories: ['Wine'],
 			keywords: ['windows', 'wine', 'win32', 'media', 'player', 'mplay32', 'audio', 'video'],
 			launch: (args) =>
 				openEmulatedWinXpApp(
@@ -2307,7 +2307,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			genericName: 'Accessibility Keyboard',
 			comment: 'On-Screen Keyboard running on the x86 Win32 HLE runtime',
 			icon: 'devices/16/input-keyboard.png',
-			categories: ['Wine', 'Utility', 'Accessibility'],
+			categories: ['Wine'],
 			keywords: ['windows', 'wine', 'win32', 'keyboard', 'osk', 'accessibility'],
 			launch: (args) =>
 				openEmulatedWinXpApp(
@@ -2329,7 +2329,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			genericName: 'Clipboard Viewer',
 			comment: 'ClipBook Viewer running on the x86 Win32 HLE runtime',
 			icon: 'categories/16/applications-accessories.png',
-			categories: ['Wine', 'Utility'],
+			categories: ['Wine'],
 			keywords: ['windows', 'wine', 'win32', 'clipboard', 'clipbrd', 'clipbook'],
 			launch: (args) =>
 				openEmulatedWinXpApp(
@@ -2351,7 +2351,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			genericName: 'System Diagnostics',
 			comment: 'DirectX Diagnostic Tool running on the x86 Win32 HLE runtime',
 			icon: 'devices/16/video-display.png',
-			categories: ['Wine', 'System'],
+			categories: ['Wine'],
 			keywords: ['windows', 'wine', 'win32', 'directx', 'dxdiag', 'diagnostic'],
 			launch: (args) =>
 				openEmulatedWinXpApp(
@@ -2373,7 +2373,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			genericName: 'Minesweeper',
 			comment: 'Minesweeper running on the x86 Win32 HLE runtime',
 			icon: gamesIcon,
-			categories: ['Wine', 'Game', 'LogicGame'],
+			categories: ['Wine'],
 			keywords: ['windows', 'wine', 'win32', 'minesweeper', 'winmine', 'game'],
 			launch: (args) =>
 				openEmulatedWinXpApp(
@@ -2397,7 +2397,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			genericName: 'Solitaire',
 			comment: 'Solitaire running on the x86 Win32 HLE runtime',
 			icon: gamesIcon,
-			categories: ['Wine', 'Game', 'CardGame'],
+			categories: ['Wine'],
 			keywords: ['windows', 'wine', 'win32', 'solitaire', 'cards', 'game'],
 			launch: (args) =>
 				openEmulatedWinXpApp(
@@ -2422,7 +2422,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			genericName: 'FreeCell',
 			comment: 'FreeCell running on the x86 Win32 HLE runtime',
 			icon: gamesIcon,
-			categories: ['Wine', 'Game', 'CardGame'],
+			categories: ['Wine'],
 			keywords: ['windows', 'wine', 'win32', 'freecell', 'cards', 'game'],
 			launch: (args) =>
 				openEmulatedWinXpApp(
@@ -2447,7 +2447,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			genericName: 'Spider Solitaire',
 			comment: 'Spider Solitaire running on the x86 Win32 HLE runtime',
 			icon: gamesIcon,
-			categories: ['Wine', 'Game', 'CardGame'],
+			categories: ['Wine'],
 			keywords: ['windows', 'wine', 'win32', 'spider', 'solitaire', 'cards', 'game'],
 			launch: (args) =>
 				openEmulatedWinXpApp(
@@ -2471,7 +2471,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			genericName: 'Hearts',
 			comment: 'Hearts running on the x86 Win32 HLE runtime',
 			icon: gamesIcon,
-			categories: ['Wine', 'Game', 'CardGame'],
+			categories: ['Wine'],
 			keywords: ['windows', 'wine', 'win32', 'hearts', 'mshearts', 'cards', 'game'],
 			launch: (args) =>
 				openEmulatedWinXpApp(
@@ -2494,7 +2494,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			genericName: 'Pinball',
 			comment: '3D Pinball Space Cadet running on the x86 Win32 HLE runtime',
 			icon: gamesIcon,
-			categories: ['Wine', 'Game', 'ArcadeGame'],
+			categories: ['Wine'],
 			keywords: ['windows', 'wine', 'win32', 'pinball', 'space', 'cadet', 'game'],
 			launch: (args) =>
 				openEmulatedWinXpApp(

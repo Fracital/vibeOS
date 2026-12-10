@@ -597,6 +597,153 @@ function normalizeResourceKey(key: number | string): number | string {
 	return key.toUpperCase();
 }
 
+export function parseDialogTemplate(data: Uint8Array): ParsedDialogTemplate | null {
+	if (data.byteLength < 18) return null;
+
+	const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+	const isExtended = view.getUint16(0, true) === 1 && view.getUint16(2, true) === 0xffff;
+
+	let helpId = 0;
+	let style = 0;
+	let exStyle = 0;
+	let itemCount = 0;
+	let x = 0;
+	let y = 0;
+	let width = 0;
+	let height = 0;
+	let pos = 0;
+
+	if (isExtended) {
+		if (view.byteLength < 26) return null;
+		helpId = view.getUint32(4, true);
+		exStyle = view.getUint32(8, true);
+		style = view.getUint32(12, true);
+		itemCount = view.getUint16(16, true);
+		x = view.getInt16(18, true);
+		y = view.getInt16(20, true);
+		width = view.getInt16(22, true);
+		height = view.getInt16(24, true);
+		pos = 26;
+	} else {
+		style = view.getUint32(0, true);
+		exStyle = view.getUint32(4, true);
+		itemCount = view.getUint16(8, true);
+		x = view.getInt16(10, true);
+		y = view.getInt16(12, true);
+		width = view.getInt16(14, true);
+		height = view.getInt16(16, true);
+		pos = 18;
+	}
+
+	const menuRes = readSzOrOrd(view, pos);
+	pos = menuRes.nextOffset;
+	const menuName: string | number | null =
+		menuRes.kind === 'empty'
+			? null
+			: menuRes.kind === 'ordinal'
+				? menuRes.ordinal
+				: menuRes.text;
+
+	const classRes = readSzOrOrd(view, pos);
+	pos = classRes.nextOffset;
+	const className = resolveDialogClass(classRes);
+
+	const titleRes = readUtf16Z(view, pos);
+	pos = titleRes.nextOffset;
+
+	let fontSize = 0;
+	let fontName = '';
+	if ((style & DS_SETFONT) !== 0 || (style & DS_SHELLFONT) === DS_SHELLFONT) {
+		if (pos + 2 <= view.byteLength) {
+			fontSize = view.getUint16(pos, true);
+			pos += 2;
+			if (isExtended && pos + 4 <= view.byteLength) {
+				// weight (u16), italic (u8), charset (u8)
+				pos += 4;
+			}
+			const fontRes = readUtf16Z(view, pos);
+			fontName = fontRes.text;
+			pos = fontRes.nextOffset;
+		}
+	}
+
+	const controls: ParsedDialogControl[] = [];
+	for (let i = 0; i < itemCount; i++) {
+		pos = align4(pos);
+		let ctrlHelpId = 0;
+		let ctrlExStyle = 0;
+		let ctrlStyle = 0;
+		let cx = 0;
+		let cy = 0;
+		let cw = 0;
+		let ch = 0;
+		let ctrlId = 0;
+
+		if (isExtended) {
+			if (pos + 24 > view.byteLength) break;
+			ctrlHelpId = view.getUint32(pos, true);
+			ctrlExStyle = view.getUint32(pos + 4, true);
+			ctrlStyle = view.getUint32(pos + 8, true);
+			cx = view.getInt16(pos + 12, true);
+			cy = view.getInt16(pos + 14, true);
+			cw = view.getInt16(pos + 16, true);
+			ch = view.getInt16(pos + 18, true);
+			ctrlId = view.getUint32(pos + 20, true);
+			pos += 24;
+		} else {
+			if (pos + 18 > view.byteLength) break;
+			ctrlStyle = view.getUint32(pos, true);
+			ctrlExStyle = view.getUint32(pos + 4, true);
+			cx = view.getInt16(pos + 8, true);
+			cy = view.getInt16(pos + 10, true);
+			cw = view.getInt16(pos + 12, true);
+			ch = view.getInt16(pos + 14, true);
+			ctrlId = view.getUint16(pos + 16, true);
+			pos += 18;
+		}
+
+		const ctrlClassRes = readSzOrOrd(view, pos);
+		pos = ctrlClassRes.nextOffset;
+		const ctrlTitleRes = readSzOrOrd(view, pos);
+		pos = ctrlTitleRes.nextOffset;
+
+		if (pos + 2 <= view.byteLength) {
+			const extraCount = view.getUint16(pos, true);
+			pos += 2 + extraCount;
+		}
+
+		controls.push({
+			id: ctrlId,
+			className: resolveDialogClass(ctrlClassRes),
+			title: ctrlTitleRes.text,
+			x: cx,
+			y: cy,
+			width: cw,
+			height: ch,
+			style: ctrlStyle,
+			exStyle: ctrlExStyle,
+			helpId: ctrlHelpId,
+		});
+	}
+
+	return {
+		isExtended,
+		title: titleRes.text,
+		className,
+		menuName,
+		x,
+		y,
+		width,
+		height,
+		style,
+		exStyle,
+		helpId,
+		fontName,
+		fontSize,
+		controls,
+	};
+}
+
 export class ResourceTable {
 	private readonly mem: GuestMemory;
 	private readonly imageBase: number;
@@ -828,150 +975,8 @@ export class ResourceTable {
 
 	loadDialog(nameOrId: number | string, lang?: number): ParsedDialogTemplate | null {
 		const res = this.findResource(RT_DIALOG, nameOrId, lang);
-		if (!res || res.data.byteLength < 18) return null;
-
-		const view = new DataView(res.data.buffer, res.data.byteOffset, res.data.byteLength);
-		const isExtended = view.getUint16(0, true) === 1 && view.getUint16(2, true) === 0xffff;
-
-		let helpId = 0;
-		let style = 0;
-		let exStyle = 0;
-		let itemCount = 0;
-		let x = 0;
-		let y = 0;
-		let width = 0;
-		let height = 0;
-		let pos = 0;
-
-		if (isExtended) {
-			if (view.byteLength < 26) return null;
-			helpId = view.getUint32(4, true);
-			exStyle = view.getUint32(8, true);
-			style = view.getUint32(12, true);
-			itemCount = view.getUint16(16, true);
-			x = view.getInt16(18, true);
-			y = view.getInt16(20, true);
-			width = view.getInt16(22, true);
-			height = view.getInt16(24, true);
-			pos = 26;
-		} else {
-			style = view.getUint32(0, true);
-			exStyle = view.getUint32(4, true);
-			itemCount = view.getUint16(8, true);
-			x = view.getInt16(10, true);
-			y = view.getInt16(12, true);
-			width = view.getInt16(14, true);
-			height = view.getInt16(16, true);
-			pos = 18;
-		}
-
-		const menuRes = readSzOrOrd(view, pos);
-		pos = menuRes.nextOffset;
-		const menuName: string | number | null =
-			menuRes.kind === 'empty'
-				? null
-				: menuRes.kind === 'ordinal'
-					? menuRes.ordinal
-					: menuRes.text;
-
-		const classRes = readSzOrOrd(view, pos);
-		pos = classRes.nextOffset;
-		const className = resolveDialogClass(classRes);
-
-		const titleRes = readUtf16Z(view, pos);
-		pos = titleRes.nextOffset;
-
-		let fontSize = 0;
-		let fontName = '';
-		if ((style & DS_SETFONT) !== 0 || (style & DS_SHELLFONT) === DS_SHELLFONT) {
-			if (pos + 2 <= view.byteLength) {
-				fontSize = view.getUint16(pos, true);
-				pos += 2;
-				if (isExtended && pos + 4 <= view.byteLength) {
-					// weight (u16), italic (u8), charset (u8)
-					pos += 4;
-				}
-				const fontRes = readUtf16Z(view, pos);
-				fontName = fontRes.text;
-				pos = fontRes.nextOffset;
-			}
-		}
-
-		const controls: ParsedDialogControl[] = [];
-		for (let i = 0; i < itemCount; i++) {
-			pos = align4(pos);
-			let ctrlHelpId = 0;
-			let ctrlExStyle = 0;
-			let ctrlStyle = 0;
-			let cx = 0;
-			let cy = 0;
-			let cw = 0;
-			let ch = 0;
-			let ctrlId = 0;
-
-			if (isExtended) {
-				if (pos + 24 > view.byteLength) break;
-				ctrlHelpId = view.getUint32(pos, true);
-				ctrlExStyle = view.getUint32(pos + 4, true);
-				ctrlStyle = view.getUint32(pos + 8, true);
-				cx = view.getInt16(pos + 12, true);
-				cy = view.getInt16(pos + 14, true);
-				cw = view.getInt16(pos + 16, true);
-				ch = view.getInt16(pos + 18, true);
-				ctrlId = view.getUint32(pos + 20, true);
-				pos += 24;
-			} else {
-				if (pos + 18 > view.byteLength) break;
-				ctrlStyle = view.getUint32(pos, true);
-				ctrlExStyle = view.getUint32(pos + 4, true);
-				cx = view.getInt16(pos + 8, true);
-				cy = view.getInt16(pos + 10, true);
-				cw = view.getInt16(pos + 12, true);
-				ch = view.getInt16(pos + 14, true);
-				ctrlId = view.getUint16(pos + 16, true);
-				pos += 18;
-			}
-
-			const ctrlClassRes = readSzOrOrd(view, pos);
-			pos = ctrlClassRes.nextOffset;
-			const ctrlTitleRes = readSzOrOrd(view, pos);
-			pos = ctrlTitleRes.nextOffset;
-
-			if (pos + 2 <= view.byteLength) {
-				const extraCount = view.getUint16(pos, true);
-				pos += 2 + extraCount;
-			}
-
-			controls.push({
-				id: ctrlId,
-				className: resolveDialogClass(ctrlClassRes),
-				title: ctrlTitleRes.text,
-				x: cx,
-				y: cy,
-				width: cw,
-				height: ch,
-				style: ctrlStyle,
-				exStyle: ctrlExStyle,
-				helpId: ctrlHelpId,
-			});
-		}
-
-		return {
-			isExtended,
-			title: titleRes.text,
-			className,
-			menuName,
-			x,
-			y,
-			width,
-			height,
-			style,
-			exStyle,
-			helpId,
-			fontName,
-			fontSize,
-			controls,
-		};
+		if (!res) return null;
+		return parseDialogTemplate(res.data);
 	}
 
 	loadAccelerators(nameOrId: number | string, lang?: number): ParsedAccelerator[] {

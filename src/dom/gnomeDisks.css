@@ -144,37 +144,12 @@
 	margin: 0 4px;
 }
 
-.vo-disks-csd-btn {
+.vo-disks-win-controls {
 	display: inline-flex;
 	align-items: center;
-	justify-content: center;
-	width: 22px;
-	height: 22px;
-	padding: 0;
-	border: 0;
-	border-radius: 50%;
-	background: transparent;
-	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #b8c0cc));
-	cursor: pointer;
+	gap: 4px;
+	margin-left: 2px;
 	flex-shrink: 0;
-}
-
-.vo-disks-csd-btn:hover {
-	background: rgb(255 255 255 / 12%);
-	color: #ffffff;
-}
-
-.vo-disks-csd-btn.vo-close {
-	background: #cc575d;
-	color: #2f343f;
-	width: 18px;
-	height: 18px;
-	margin-left: 3px;
-}
-
-.vo-disks-csd-btn.vo-close:hover {
-	background: #e0666c;
-	color: #ffffff;
 }
 
 /* Standard dialog buttons */

@@ -38,6 +38,7 @@ export async function listGuestDirectory(fs: FileSystem, path: string, options: 
 
 export interface FileChooserFilter {
 	name: string;
+	tooltip?: string;
 	extensions?: readonly string[];
 	patterns?: readonly string[];
 	mimeTypes?: readonly string[];
@@ -193,8 +194,15 @@ export function parseAcceptAttribute(accept: string): FileChooserFilter[] {
 		}
 	}
 	if (extensions.length === 0 && mimeTypes.length === 0) return [];
+	const labelTokens = tokens.length > 4 ? `${tokens.slice(0, 3).join(', ')}, ...` : tokens.join(', ');
+	const fullLabel = `Accepted files (${tokens.join(', ')})`;
 	return [
-		{ name: `Accepted (${tokens.join(', ')})`, extensions, mimeTypes },
+		{
+			name: `Accepted files (${labelTokens})`,
+			tooltip: tokens.length > 4 ? fullLabel : undefined,
+			extensions,
+			mimeTypes,
+		},
 		{ name: 'All Files', extensions: ['*'] },
 	];
 }

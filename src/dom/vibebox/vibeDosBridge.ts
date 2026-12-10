@@ -20,6 +20,8 @@ import {
 	DISK_SYNC_CTRL_STATE,
 	KEY_RING_HARDWARE_FLAG,
 	buildRemoteChunkUrl,
+	hasSandboXpMouseBuffer,
+	writeSandboXpMouseCoords,
 	type VibeDosCpuRegs,
 	type VibeDosRemoteDiskConfig,
 	type VibeDosWorkerHostMessage,
@@ -538,12 +540,25 @@ export class VibeDosSession implements VmSession {
 	private onKeyDownBound: ((e: KeyboardEvent) => void) | null = null;
 	private onKeyUpBound: ((e: KeyboardEvent) => void) | null = null;
 	private onBlurBound: (() => void) | null = null;
+	private onPointerEnterBound: ((e: PointerEvent) => void) | null = null;
 	private onPointerMoveBound: ((e: PointerEvent) => void) | null = null;
 	private onPointerDownBound: ((e: PointerEvent) => void) | null = null;
 	private onPointerUpBound: ((e: PointerEvent) => void) | null = null;
+	private onWindowPointerUpBound: ((e: PointerEvent) => void) | null = null;
 	private onContextMenuBound: ((e: MouseEvent) => void) | null = null;
+	private onPointerLockChangeBound: (() => void) | null = null;
 	private heldModifiers = new Set<string>();
 	private syntheticModifiers = new Set<string>();
+	private mouseSynced = false;
+	private guestMouseX = 320;
+	private guestMouseY = 200;
+	private lastMouseButtons = 0;
+	private inProcessMouseX: number | null = null;
+	private inProcessMouseY: number | null = null;
+	private inProcessMouseButtons = 0;
+	private inProcessSandboXpMouse = false;
+	private lockedSubX = 0;
+	private lockedSubY = 0;
 
 	constructor(config: VmConfig, processMeta?: VmProcessMeta) {
 		this.vmId = config.id;
@@ -796,6 +811,7 @@ export class VibeDosSession implements VmSession {
 	private bootBackend(sequence: number): void {
 		this.terminateWorker();
 		this.machine = null;
+		this.resetMouseSync();
 
 		const bootBytes =
 			this.bootDrive === 0x00
@@ -1121,22 +1137,54 @@ export class VibeDosSession implements VmSession {
 
 	private pushMouse(x: number, y: number, buttons: number, isButtonEdge = false): void {
 		const mask = buttons & 0x07;
+		this.lastMouseButtons = mask;
 		if (this.worker) {
-			if (this.sharedBridge?.isShared && !isButtonEdge) {
-				this.sharedBridge.setMouse(x, y, mask);
-				this.postToWorker({ type: 'wake' });
-				return;
-			}
-			// Send button transitions over postMessage so rapid press/release clicks at dx=0, dy=0
-			// are delivered in order and wake the worker immediately without being coalesced.
-			if (this.sharedBridge?.isShared) {
-				this.sharedBridge.setMouse(x, y, mask);
-			}
+			// Route all mouse events exclusively over ordered postMessage so moves and button edges
+			// are never double-delivered or reordered against SharedControlBridge.setMouse().
 			this.postToWorker({ type: 'mouse', x, y, buttons: mask });
 			return;
 		}
 		if (this.machine) {
-			this.machine.setMouseState(x, y, mask);
+			const ram = this.machine.memory.ram;
+			if (!this.inProcessSandboXpMouse && hasSandboXpMouseBuffer(ram)) {
+				this.inProcessSandboXpMouse = true;
+			}
+			if (this.inProcessSandboXpMouse) {
+				writeSandboXpMouseCoords(ram, x, y);
+				if (mask !== this.inProcessMouseButtons) {
+					this.machine.moveMouseDelta(0, 0, mask);
+					this.inProcessMouseButtons = mask;
+				}
+				this.inProcessMouseX = x;
+				this.inProcessMouseY = y;
+			} else if (this.inProcessMouseX === null || this.inProcessMouseY === null) {
+				this.inProcessMouseX = x;
+				this.inProcessMouseY = y;
+				this.inProcessMouseButtons = mask;
+				this.machine.setMouseState(x, y, mask);
+			} else {
+				const prevBtn = this.inProcessMouseButtons;
+				let curX = this.inProcessMouseX;
+				let curY = this.inProcessMouseY;
+				let steps = 0;
+				while ((curX !== x || curY !== y) && steps < 23) {
+					const remX = x - curX;
+					const remY = y - curY;
+					const stepX = remX > 3 ? 3 : remX < -3 ? -3 : remX;
+					const stepY = remY > 3 ? 3 : remY < -3 ? -3 : remY;
+					curX += stepX;
+					curY += stepY;
+					steps++;
+					const isFinal = curX === x && curY === y;
+					this.machine.setMouseState(curX, curY, isFinal ? mask : prevBtn);
+				}
+				if (curX !== x || curY !== y || (steps === 0 && mask !== prevBtn)) {
+					this.machine.setMouseState(x, y, mask);
+				}
+				this.inProcessMouseX = x;
+				this.inProcessMouseY = y;
+				this.inProcessMouseButtons = mask;
+			}
 			if (isButtonEdge && this.running && !this.paused) {
 				const res = this.machine.stepFrame(4_000);
 				this.instructionCount += res.executed;
@@ -1153,6 +1201,50 @@ export class VibeDosSession implements VmSession {
 		this.instructionCount = hi * 0x100000000 + lo;
 		this.cpuUserMicros = Atomics.load(ctrl, CTRL_CPU_USER_MICROS) >>> 0;
 		this.cpuSystemMicros = Atomics.load(ctrl, CTRL_CPU_SYS_MICROS) >>> 0;
+	}
+
+	private resetMouseSync(): void {
+		this.mouseSynced = false;
+		this.guestMouseX = Math.floor(this.nativeWidth / 2);
+		this.guestMouseY = Math.floor(this.nativeHeight / 2);
+		this.lastMouseButtons = 0;
+		this.inProcessMouseX = null;
+		this.inProcessMouseY = null;
+		this.inProcessMouseButtons = 0;
+		this.inProcessSandboXpMouse = false;
+		this.lockedSubX = 0;
+		this.lockedSubY = 0;
+	}
+
+	private updateCanvasCursor(): void {
+		if (!this.canvas) return;
+		// Standard 80x25 VGA text mode is 720x400 where DOS prompts have no guest cursor;
+		// hide the host cursor in graphical modes so only the 1:1 synced guest cursor is visible.
+		const isTextMode = this.nativeWidth === 720 && this.nativeHeight === 400;
+		this.canvas.style.cursor = this.mouseEnabled && !isTextMode ? 'none' : 'default';
+	}
+
+	private syncGuestCursorTo(targetX: number, targetY: number, buttons: number, isButtonEdge: boolean): void {
+		const maxX = Math.max(0, this.nativeWidth - 1);
+		const maxY = Math.max(0, this.nativeHeight - 1);
+		const tx = Math.max(0, Math.min(maxX, Math.round(targetX)));
+		const ty = Math.max(0, Math.min(maxY, Math.round(targetY)));
+
+		if (!this.mouseSynced) {
+			this.mouseSynced = true;
+			this.guestMouseX = tx;
+			this.guestMouseY = ty;
+			this.pushMouse(tx, ty, buttons, isButtonEdge);
+			return;
+		}
+
+		if (!isButtonEdge && tx === this.guestMouseX && ty === this.guestMouseY && (buttons & 0x07) === this.lastMouseButtons) {
+			return;
+		}
+
+		this.guestMouseX = tx;
+		this.guestMouseY = ty;
+		this.pushMouse(tx, ty, buttons, isButtonEdge);
 	}
 
 	private mountCanvas(container: HTMLElement): void {
@@ -1185,6 +1277,7 @@ export class VibeDosSession implements VmSession {
 		this.canvas = canvas;
 		this.ctx = ctx;
 		this.imageData = ctx.createImageData(this.nativeWidth, this.nativeHeight);
+		this.updateCanvasCursor();
 
 		this.attachInputListeners(canvas);
 		container.appendChild(canvas);
@@ -1324,21 +1417,50 @@ export class VibeDosSession implements VmSession {
 		const pointerButtonBit = (button: number): number =>
 			button === 0 ? 1 : button === 2 ? 2 : button === 1 ? 4 : 0;
 
-		const forwardMouse = (event: PointerEvent, edge: 'move' | 'down' | 'up' = 'move'): void => {
+		const isPointerLocked = (): boolean => {
+			const lockEl = document.pointerLockElement;
+			return Boolean(
+				lockEl &&
+					(lockEl === canvas || this.screenContainer?.contains(lockEl) || lockEl === document.body)
+			);
+		};
+
+		const forwardMouse = (event: PointerEvent, edge: 'enter' | 'move' | 'down' | 'up' = 'move'): void => {
 			if (!this.running || this.paused || this.destroyed || !this.hasBackend() || !this.mouseEnabled) return;
-			const rect = canvas.getBoundingClientRect();
-			if (rect.width <= 0 || rect.height <= 0) return;
-			const nx = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
-			const ny = Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height));
-			const gx = Math.round(nx * Math.max(1, this.nativeWidth - 1));
-			const gy = Math.round(ny * Math.max(1, this.nativeHeight - 1));
 			let buttons = event.buttons & 0x07;
 			if (edge === 'down') {
 				buttons |= pointerButtonBit(event.button);
 			} else if (edge === 'up') {
 				buttons &= ~pointerButtonBit(event.button);
 			}
-			this.pushMouse(gx, gy, buttons, edge !== 'move');
+
+			const rect = canvas.getBoundingClientRect();
+			if (isPointerLocked()) {
+				// During pointer lock, clientX/clientY are frozen; advance tracked guest position via movementX/Y.
+				const scaleX = rect.width > 0 ? Math.max(0.5, Math.min(2, this.nativeWidth / rect.width)) : 1;
+				const scaleY = rect.height > 0 ? Math.max(0.5, Math.min(2, this.nativeHeight / rect.height)) : 1;
+				this.lockedSubX += (event.movementX || 0) * scaleX;
+				this.lockedSubY += (event.movementY || 0) * scaleY;
+				const stepX = Math.trunc(this.lockedSubX);
+				const stepY = Math.trunc(this.lockedSubY);
+				this.lockedSubX -= stepX;
+				this.lockedSubY -= stepY;
+				const nextX = Math.max(0, Math.min(Math.max(0, this.nativeWidth - 1), this.guestMouseX + stepX));
+				const nextY = Math.max(0, Math.min(Math.max(0, this.nativeHeight - 1), this.guestMouseY + stepY));
+				this.syncGuestCursorTo(nextX, nextY, buttons, edge === 'down' || edge === 'up');
+				return;
+			}
+
+			if (rect.width <= 0 || rect.height <= 0) return;
+			const nx = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
+			const ny = Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height));
+			const gx = Math.round(nx * Math.max(1, this.nativeWidth - 1));
+			const gy = Math.round(ny * Math.max(1, this.nativeHeight - 1));
+			this.syncGuestCursorTo(gx, gy, buttons, edge !== 'move');
+		};
+
+		const onPointerEnter = (event: PointerEvent): void => {
+			forwardMouse(event, 'enter');
 		};
 
 		const onPointerMove = (event: PointerEvent): void => {
@@ -1354,25 +1476,43 @@ export class VibeDosSession implements VmSession {
 			forwardMouse(event, 'up');
 		};
 
+		const onWindowPointerUp = (event: PointerEvent): void => {
+			if (this.lastMouseButtons === 0) return;
+			if (event.target === canvas) return;
+			const nextButtons = (event.buttons & 0x07) & ~pointerButtonBit(event.button);
+			this.syncGuestCursorTo(this.guestMouseX, this.guestMouseY, nextButtons, true);
+		};
+
 		const onContextMenu = (event: MouseEvent): void => {
 			event.preventDefault();
+		};
+
+		const onPointerLockChange = (): void => {
+			this.lockedSubX = 0;
+			this.lockedSubY = 0;
 		};
 
 		this.onKeyDownBound = onKeyDown;
 		this.onKeyUpBound = onKeyUp;
 		this.onBlurBound = onBlur;
+		this.onPointerEnterBound = onPointerEnter;
 		this.onPointerMoveBound = onPointerMove;
 		this.onPointerDownBound = onPointerDown;
 		this.onPointerUpBound = onPointerUp;
+		this.onWindowPointerUpBound = onWindowPointerUp;
 		this.onContextMenuBound = onContextMenu;
+		this.onPointerLockChangeBound = onPointerLockChange;
 
 		window.addEventListener('keydown', onKeyDown);
 		window.addEventListener('keyup', onKeyUp);
 		window.addEventListener('blur', onBlur);
+		window.addEventListener('pointerup', onWindowPointerUp);
+		canvas.addEventListener('pointerenter', onPointerEnter);
 		canvas.addEventListener('pointermove', onPointerMove);
 		canvas.addEventListener('pointerdown', onPointerDown);
 		canvas.addEventListener('pointerup', onPointerUp);
 		canvas.addEventListener('contextmenu', onContextMenu);
+		document.addEventListener('pointerlockchange', onPointerLockChange);
 	}
 
 	private detachInputListeners(canvas: HTMLCanvasElement): void {
@@ -1390,6 +1530,10 @@ export class VibeDosSession implements VmSession {
 			window.removeEventListener('blur', this.onBlurBound);
 			this.onBlurBound = null;
 		}
+		if (this.onPointerEnterBound) {
+			canvas.removeEventListener('pointerenter', this.onPointerEnterBound);
+			this.onPointerEnterBound = null;
+		}
 		if (this.onPointerMoveBound) {
 			canvas.removeEventListener('pointermove', this.onPointerMoveBound);
 			this.onPointerMoveBound = null;
@@ -1402,9 +1546,17 @@ export class VibeDosSession implements VmSession {
 			canvas.removeEventListener('pointerup', this.onPointerUpBound);
 			this.onPointerUpBound = null;
 		}
+		if (this.onWindowPointerUpBound) {
+			window.removeEventListener('pointerup', this.onWindowPointerUpBound);
+			this.onWindowPointerUpBound = null;
+		}
 		if (this.onContextMenuBound) {
 			canvas.removeEventListener('contextmenu', this.onContextMenuBound);
 			this.onContextMenuBound = null;
+		}
+		if (this.onPointerLockChangeBound) {
+			document.removeEventListener('pointerlockchange', this.onPointerLockChangeBound);
+			this.onPointerLockChangeBound = null;
 		}
 	}
 
@@ -1417,11 +1569,16 @@ export class VibeDosSession implements VmSession {
 			this.imageData.width !== width ||
 			this.imageData.height !== height
 		) {
+			const sizeChanged = width !== this.nativeWidth || height !== this.nativeHeight;
 			this.nativeWidth = width;
 			this.nativeHeight = height;
 			this.canvas.width = width;
 			this.canvas.height = height;
 			this.imageData = this.ctx.createImageData(width, height);
+			if (sizeChanged) {
+				this.resetMouseSync();
+				this.updateCanvasCursor();
+			}
 			this.callbacks.onScreenSize?.(width, height, true);
 		}
 		return true;
@@ -1563,6 +1720,7 @@ export class VibeDosSession implements VmSession {
 				this.instructionCount = 0;
 				this.paused = false;
 				this.running = true;
+				this.resetMouseSync();
 				this.postToWorker({ type: 'reset' });
 				vibeBoxStore.setState(this.vmId, 'running');
 				return;
@@ -1633,10 +1791,18 @@ export class VibeDosSession implements VmSession {
 
 	setMouseEnabled(enabled: boolean): void {
 		this.mouseEnabled = enabled;
+		this.updateCanvasCursor();
 	}
 
 	lockMouse(): void {
-		// vibeDOS uses absolute INT 33h pointer coordinates directly over the canvas.
+		if (!this.canvas || typeof this.canvas.requestPointerLock !== 'function') return;
+		if (document.pointerLockElement === this.canvas) return;
+		try {
+			const res = this.canvas.requestPointerLock() as unknown as Promise<void> | undefined;
+			if (res && typeof res.catch === 'function') res.catch(() => undefined);
+		} catch {
+			// Pointer lock is optional and may be rejected outside a direct user gesture.
+		}
 	}
 
 	setAudioMuted(muted: boolean): void {

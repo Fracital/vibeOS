@@ -805,6 +805,9 @@ export class Win32ThreadManager {
 
 			if (tryAcquireEvent()) return WAIT_OBJECT_0;
 			if (timeoutMs === 0) return WAIT_TIMEOUT;
+			// Without a worker-backed peer thread nothing can signal this event while we block.
+			const hasWorker = [...this.threadsByHandle.values()].some((t) => t.workerBacked && !t.terminated);
+			if (!hasWorker) return WAIT_TIMEOUT;
 
 			const deadline = timeoutMs === INFINITE ? Date.now() + 1000 : Date.now() + timeoutMs;
 			while (Date.now() < deadline) {
@@ -830,6 +833,8 @@ export class Win32ThreadManager {
 
 		if (tryAcquireMutex()) return WAIT_OBJECT_0;
 		if (timeoutMs === 0) return WAIT_TIMEOUT;
+		const hasWorker = [...this.threadsByHandle.values()].some((t) => t.workerBacked && !t.terminated);
+		if (!hasWorker) return WAIT_TIMEOUT;
 
 		const deadline = timeoutMs === INFINITE ? Date.now() + 1000 : Date.now() + timeoutMs;
 		while (Date.now() < deadline) {

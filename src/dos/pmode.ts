@@ -565,6 +565,11 @@ export function dispatchProtectedInterrupt(
 		const oldEs = cpu.sregs[SREG_ES];
 
 		cpu.cpl = newCpl;
+		if (fromV86) {
+			// Clear VM before pushing the Ring-0 stack frame so SS:ESP uses protected-mode
+			// descriptor addressing rather than V86 (SS<<4)+(ESP&0xFFFF).
+			cpu.eflags = (oldEflags & ~EFLAG_VM) >>> 0;
+		}
 		cpu.setSegmentCache(SREG_SS, newSsDesc);
 		cpu.regs[REG_ESP] = newSsDesc.is32 ? (tssStack.esp >>> 0) : ((cpu.regs[REG_ESP] & 0xFFFF0000) | (tssStack.esp & 0xFFFF));
 

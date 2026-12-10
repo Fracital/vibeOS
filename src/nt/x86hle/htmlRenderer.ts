@@ -85,7 +85,9 @@ export interface Win32MenuItemExtended extends Win32MenuItemSnapshot {
 
 export interface Win32HtmlRendererOptions {
 	theme?: Win32HtmlTheme;
+	embedded?: boolean;
 	onHostMessage?: (msg: X86HleHostMessage) => void;
+	onTitleChange?: (title: string) => void;
 	autoInjectStyles?: boolean;
 	enableAudio?: boolean;
 }
@@ -107,6 +109,7 @@ interface CachedFramebuffer {
 
 interface WindowDomRecord {
 	hwnd: number;
+	isPrimaryEmbedded: boolean;
 	root: HTMLDivElement;
 	titleBar: HTMLDivElement | null;
 	titleText: HTMLSpanElement | null;
@@ -182,6 +185,45 @@ const RENDERER_CSS = `
 	flex-direction: column;
 	outline: none;
 }
+.w32-desktop.w32-embedded {
+	background: var(--w32-face);
+	overflow: hidden;
+}
+.w32-window.w32-embedded-primary {
+	position: relative;
+	left: 0 !important;
+	top: 0 !important;
+	width: 100%;
+	height: 100%;
+	border: none;
+	box-shadow: none;
+	padding: 0;
+	background: var(--w32-face);
+}
+.w32-window.w32-embedded-primary > .w32-menubar {
+	width: 100%;
+	flex-shrink: 0;
+}
+.w32-window.w32-embedded-primary > .w32-client {
+	flex: 1;
+	width: 100% !important;
+	height: auto !important;
+	min-height: 0;
+	overflow: auto;
+}
+.w32-window.w32-embedded-primary.w32-pure-canvas > .w32-client {
+	background: #000000;
+	overflow: hidden;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+}
+.w32-window.w32-embedded-primary.w32-pure-canvas > .w32-client > .w32-gdi-canvas {
+	position: static;
+	width: 100% !important;
+	height: 100% !important;
+	object-fit: contain;
+}
 .w32-window.w32-borderless {
 	border: none;
 	box-shadow: none;
@@ -225,15 +267,19 @@ const RENDERER_CSS = `
 	margin: 0;
 	background: var(--w32-face);
 	color: #000000;
-	font-size: 9px;
+	font-family: "Marlett", "Segoe UI Symbol", "Tahoma", sans-serif;
+	font-size: 10px;
 	font-weight: 700;
 	line-height: 12px;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
 	text-align: center;
 	border-top: 1px solid var(--w32-light);
 	border-left: 1px solid var(--w32-light);
 	border-right: 1px solid var(--w32-dkshadow);
 	border-bottom: 1px solid var(--w32-dkshadow);
-	box-shadow: inset -1px -1px 0 var(--w32-shadow);
+	box-shadow: inset -1px -1px 0 var(--w32-shadow), inset 1px 1px 0 var(--w32-hilight);
 	cursor: default;
 }
 .w32-caption-btn:active {
@@ -497,6 +543,120 @@ const RENDERER_CSS = `
 	background: var(--w32-hilight);
 	border: 1px solid var(--w32-shadow);
 }
+.w32-tabcontrol {
+	display: flex;
+	flex-direction: column;
+	pointer-events: none;
+}
+.w32-tab-strip {
+	display: flex;
+	align-items: flex-end;
+	height: 22px;
+	padding-left: 2px;
+	gap: 1px;
+	position: relative;
+	z-index: 2;
+	pointer-events: auto;
+}
+.w32-tab-item {
+	background: var(--w32-face);
+	color: #000000;
+	border-top: 1px solid var(--w32-light);
+	border-left: 1px solid var(--w32-light);
+	border-right: 1px solid var(--w32-dkshadow);
+	border-bottom: none;
+	box-shadow: inset -1px 0 0 var(--w32-shadow);
+	border-top-left-radius: 2px;
+	border-top-right-radius: 2px;
+	padding: 2px 8px 2px 8px;
+	height: 19px;
+	font-size: 11px;
+	line-height: 14px;
+	cursor: default;
+	white-space: nowrap;
+}
+.w32-tab-item.w32-tab-active {
+	height: 21px;
+	padding-bottom: 3px;
+	margin-bottom: -1px;
+	font-weight: 400;
+	z-index: 3;
+}
+.w32-tab-body {
+	flex: 1;
+	background: var(--w32-face);
+	border-top: 1px solid var(--w32-light);
+	border-left: 1px solid var(--w32-light);
+	border-right: 1px solid var(--w32-dkshadow);
+	border-bottom: 1px solid var(--w32-dkshadow);
+	box-shadow: inset 1px 1px 0 var(--w32-hilight), inset -1px -1px 0 var(--w32-shadow);
+	pointer-events: none;
+}
+.w32-listview {
+	background: #ffffff;
+	color: #000000;
+	border-top: 1px solid var(--w32-shadow);
+	border-left: 1px solid var(--w32-shadow);
+	border-right: 1px solid var(--w32-light);
+	border-bottom: 1px solid var(--w32-light);
+	box-shadow: inset 1px 1px 0 var(--w32-dkshadow), inset -1px -1px 0 var(--w32-face);
+	display: flex;
+	flex-direction: column;
+	overflow: hidden;
+}
+.w32-lv-header {
+	display: flex;
+	background: var(--w32-face);
+	border-bottom: 1px solid var(--w32-shadow);
+	flex-shrink: 0;
+	overflow: hidden;
+}
+.w32-lv-col {
+	padding: 2px 5px;
+	font-size: 11px;
+	line-height: 14px;
+	color: #000000;
+	background: var(--w32-face);
+	border-top: 1px solid var(--w32-light);
+	border-left: 1px solid var(--w32-light);
+	border-right: 1px solid var(--w32-dkshadow);
+	border-bottom: 1px solid var(--w32-shadow);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	flex-shrink: 0;
+}
+.w32-lv-body {
+	flex: 1;
+	overflow: auto;
+	background: #ffffff;
+}
+.w32-lv-row {
+	display: flex;
+	align-items: center;
+	height: 17px;
+	cursor: default;
+}
+.w32-lv-row.w32-lv-selected {
+	background: var(--w32-sel-bg);
+	color: var(--w32-sel-fg);
+}
+.w32-lv-cell {
+	padding: 1px 5px;
+	font-size: 11px;
+	line-height: 15px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	flex-shrink: 0;
+}
+.w32-progress {
+	background: var(--w32-face);
+	border-top: 1px solid var(--w32-shadow);
+	border-left: 1px solid var(--w32-shadow);
+	border-right: 1px solid var(--w32-light);
+	border-bottom: 1px solid var(--w32-light);
+}
 .w32-msgbox-backdrop {
 	position: absolute;
 	inset: 0;
@@ -630,6 +790,55 @@ function mouseButtonsToWin32Mk(ev: MouseEvent): number {
 	return mk;
 }
 
+const VK_TO_SCANCODE: Record<number, number> = {
+	0x08: 0x0e, // Backspace
+	0x09: 0x0f, // Tab
+	0x0d: 0x1c, // Enter
+	0x10: 0x2a, // Shift
+	0x11: 0x1d, // Control
+	0x12: 0x38, // Alt
+	0x1b: 0x01, // Escape
+	0x20: 0x39, // Space
+	0x25: 0x4b, // Left
+	0x26: 0x48, // Up
+	0x27: 0x4d, // Right
+	0x28: 0x50, // Down
+	0x30: 0x0b, 0x31: 0x02, 0x32: 0x03, 0x33: 0x04, 0x34: 0x05,
+	0x35: 0x06, 0x36: 0x07, 0x37: 0x08, 0x38: 0x09, 0x39: 0x0a,
+	0x41: 0x1e, 0x42: 0x30, 0x43: 0x2e, 0x44: 0x20, 0x45: 0x12,
+	0x46: 0x21, 0x47: 0x22, 0x48: 0x23, 0x49: 0x17, 0x4a: 0x24,
+	0x4b: 0x25, 0x4c: 0x26, 0x4d: 0x32, 0x4e: 0x31, 0x4f: 0x18,
+	0x50: 0x19, 0x51: 0x10, 0x52: 0x13, 0x53: 0x1f, 0x54: 0x14,
+	0x55: 0x16, 0x56: 0x2f, 0x57: 0x11, 0x58: 0x2d, 0x59: 0x15,
+	0x5a: 0x2c,
+};
+
+function makeWin32KeyLParam(vk: number, isUp: boolean): number {
+	const scan = VK_TO_SCANCODE[vk & 0xff] ?? 0;
+	const isExtended = vk === 0x25 || vk === 0x26 || vk === 0x27 || vk === 0x28 || vk === 0x2d || vk === 0x2e;
+	let lParam = 1 | ((scan & 0xff) << 16);
+	if (isExtended) lParam |= 1 << 24;
+	if (isUp) lParam |= (1 << 30) | (1 << 31);
+	return lParam >>> 0;
+}
+
+function shouldPreventGameKeyDefault(ev: KeyboardEvent): boolean {
+	switch (ev.key) {
+		case 'ArrowUp':
+		case 'ArrowDown':
+		case 'ArrowLeft':
+		case 'ArrowRight':
+		case ' ':
+		case 'Tab':
+		case 'Alt':
+		case 'Control':
+		case 'Backspace':
+			return true;
+		default:
+			return false;
+	}
+}
+
 // WebAudio PCM player for winmm.dll / dsound.dll audio packets.
 export class Win32WebAudioPlayer {
 	private ctx: AudioContext | null = null;
@@ -731,7 +940,11 @@ export class Win32HtmlRenderer {
 	private readonly windows = new Map<number, WindowDomRecord>();
 	private readonly fbCache = new Map<number, CachedFramebuffer>();
 	private readonly enableAudio: boolean;
+	private readonly embedded: boolean;
 	private onHostMessage: ((msg: X86HleHostMessage) => void) | null;
+	private readonly onTitleChange: ((title: string) => void) | null;
+	private primaryEmbeddedHwnd = 0;
+	private lastReportedTitle = '';
 	private activeHwnd = 0;
 	private zCounter = 10;
 	private openMenuEl: HTMLElement | null = null;
@@ -741,7 +954,9 @@ export class Win32HtmlRenderer {
 		this.container = container;
 		this.doc = container.ownerDocument;
 		this.onHostMessage = options.onHostMessage ?? null;
+		this.onTitleChange = options.onTitleChange ?? null;
 		this.enableAudio = options.enableAudio ?? true;
+		this.embedded = options.embedded ?? false;
 		this.audio = new Win32WebAudioPlayer();
 
 		if (options.autoInjectStyles ?? true) {
@@ -750,7 +965,9 @@ export class Win32HtmlRenderer {
 
 		const theme = options.theme ?? 'win2k';
 		this.desktopEl = this.doc.createElement('div');
-		this.desktopEl.className = `w32-desktop w32-theme-${theme}`;
+		this.desktopEl.className = this.embedded
+			? `w32-desktop w32-theme-${theme} w32-embedded`
+			: `w32-desktop w32-theme-${theme}`;
 		this.container.appendChild(this.desktopEl);
 
 		this.docClickHandler = (ev: MouseEvent) => {
@@ -821,14 +1038,23 @@ export class Win32HtmlRenderer {
 	renderWindowTree(tree: Win32WindowTreeSnapshot): void {
 		const seen = new Set<number>();
 
+		if (this.embedded && (this.primaryEmbeddedHwnd === 0 || !tree.windows.some((w) => w.hwnd === this.primaryEmbeddedHwnd))) {
+			const primary = tree.windows.find((w) => w.visible) ?? tree.windows[0];
+			this.primaryEmbeddedHwnd = primary ? primary.hwnd : 0;
+		}
+
 		for (const winSnap of tree.windows) {
 			seen.add(winSnap.hwnd);
 			let rec = this.windows.get(winSnap.hwnd);
 			if (!rec) {
-				rec = this.createTopLevelWindow(winSnap);
+				const isPrimaryEmbedded = this.embedded && winSnap.hwnd === this.primaryEmbeddedHwnd;
+				rec = this.createTopLevelWindow(winSnap, isPrimaryEmbedded);
 				this.windows.set(winSnap.hwnd, rec);
 				this.desktopEl.appendChild(rec.root);
 				this.focusWindow(winSnap.hwnd);
+				if (isPrimaryEmbedded) {
+					rec.root.focus({ preventScroll: true });
+				}
 			}
 			this.syncTopLevelWindow(rec, winSnap);
 		}
@@ -838,6 +1064,23 @@ export class Win32HtmlRenderer {
 				rec.root.remove();
 				this.windows.delete(hwnd);
 			}
+		}
+
+		if (this.onTitleChange) {
+			const primary = tree.windows.find((w) => w.hwnd === this.primaryEmbeddedHwnd) ?? tree.windows.find((w) => w.visible) ?? tree.windows[0];
+			const title = primary?.text.trim() ?? '';
+			if (title.length > 0 && title !== this.lastReportedTitle) {
+				this.lastReportedTitle = title;
+				this.onTitleChange(title);
+			}
+		}
+	}
+
+	focusPrimaryWindow(): void {
+		const rec = this.windows.get(this.primaryEmbeddedHwnd) ?? this.windows.values().next().value;
+		if (rec) {
+			this.focusWindow(rec.hwnd);
+			rec.root.focus({ preventScroll: true });
 		}
 	}
 
@@ -871,13 +1114,13 @@ export class Win32HtmlRenderer {
 		rec.ctx.putImageData(imgData, 0, 0);
 	}
 
-	private createTopLevelWindow(snap: Win32WindowSnapshot): WindowDomRecord {
+	private createTopLevelWindow(snap: Win32WindowSnapshot, isPrimaryEmbedded = false): WindowDomRecord {
 		const root = this.doc.createElement('div');
-		root.className = 'w32-window';
+		root.className = isPrimaryEmbedded ? 'w32-window w32-embedded-primary' : 'w32-window';
 		root.dataset.hwnd = String(snap.hwnd);
 		root.tabIndex = 0;
 
-		const hasCaption = (snap.style & WS_CAPTION) === WS_CAPTION || snap.style === 0;
+		const hasCaption = !isPrimaryEmbedded && ((snap.style & WS_CAPTION) === WS_CAPTION || snap.style === 0);
 		let titleBar: HTMLDivElement | null = null;
 		let titleText: HTMLSpanElement | null = null;
 
@@ -906,7 +1149,7 @@ export class Win32HtmlRenderer {
 				const maxBtn = this.doc.createElement('button');
 				maxBtn.type = 'button';
 				maxBtn.className = 'w32-caption-btn';
-				maxBtn.textContent = '[]';
+				maxBtn.textContent = '\u25a1';
 				maxBtn.title = 'Maximize';
 				btns.appendChild(maxBtn);
 			}
@@ -914,7 +1157,7 @@ export class Win32HtmlRenderer {
 				const closeBtn = this.doc.createElement('button');
 				closeBtn.type = 'button';
 				closeBtn.className = 'w32-caption-btn';
-				closeBtn.textContent = 'X';
+				closeBtn.textContent = '\u00d7';
 				closeBtn.title = 'Close';
 				closeBtn.addEventListener('click', (ev) => {
 					ev.stopPropagation();
@@ -925,7 +1168,7 @@ export class Win32HtmlRenderer {
 
 			titleBar.appendChild(btns);
 			root.appendChild(titleBar);
-		} else if ((snap.style & WS_BORDER) === 0) {
+		} else if (!isPrimaryEmbedded && (snap.style & WS_BORDER) === 0) {
 			root.classList.add('w32-borderless');
 		}
 
@@ -944,6 +1187,7 @@ export class Win32HtmlRenderer {
 
 		const rec: WindowDomRecord = {
 			hwnd: snap.hwnd,
+			isPrimaryEmbedded,
 			root,
 			titleBar,
 			titleText,
@@ -997,13 +1241,16 @@ export class Win32HtmlRenderer {
 			});
 		}
 
-		// Pixel-exact client mouse forwarding on the GDI canvas
+		// Pixel-exact (or proportionally scaled) client mouse forwarding on the GDI canvas
 		const getClientCoords = (ev: MouseEvent): { x: number; y: number } => {
-			const rect = rec.clientArea.getBoundingClientRect();
+			const targetEl = rec.root.classList.contains('w32-pure-canvas') ? rec.canvas : rec.clientArea;
+			const rect = targetEl.getBoundingClientRect();
 			const maxW = Math.max(1, rec.canvas.width || Math.round(rect.width));
 			const maxH = Math.max(1, rec.canvas.height || Math.round(rect.height));
-			const x = Math.max(0, Math.min(maxW - 1, Math.floor(ev.clientX - rect.left)));
-			const y = Math.max(0, Math.min(maxH - 1, Math.floor(ev.clientY - rect.top)));
+			const scaleX = rect.width > 0 ? maxW / rect.width : 1;
+			const scaleY = rect.height > 0 ? maxH / rect.height : 1;
+			const x = Math.max(0, Math.min(maxW - 1, Math.floor((ev.clientX - rect.left) * scaleX)));
+			const y = Math.max(0, Math.min(maxH - 1, Math.floor((ev.clientY - rect.top) * scaleY)));
 			return { x, y };
 		};
 
@@ -1063,12 +1310,16 @@ export class Win32HtmlRenderer {
 			if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) {
 				return;
 			}
+			if (shouldPreventGameKeyDefault(ev)) {
+				ev.preventDefault();
+			}
 			const vk = domKeyToWin32Vk(ev);
 			this.emitHostMessage({
 				type: 'key-event',
 				hwnd: rec.hwnd,
 				kind: 'down',
 				keyCode: vk,
+				lParam: makeWin32KeyLParam(vk, false),
 			});
 			if (ev.key.length === 1 && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
 				this.emitHostMessage({
@@ -1076,6 +1327,7 @@ export class Win32HtmlRenderer {
 					hwnd: rec.hwnd,
 					kind: 'char',
 					keyCode: ev.key.charCodeAt(0),
+					lParam: makeWin32KeyLParam(vk, false),
 				});
 			}
 		});
@@ -1085,12 +1337,16 @@ export class Win32HtmlRenderer {
 			if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) {
 				return;
 			}
+			if (shouldPreventGameKeyDefault(ev)) {
+				ev.preventDefault();
+			}
 			const vk = domKeyToWin32Vk(ev);
 			this.emitHostMessage({
 				type: 'key-event',
 				hwnd: rec.hwnd,
 				kind: 'up',
 				keyCode: vk,
+				lParam: makeWin32KeyLParam(vk, true),
 			});
 		});
 	}
@@ -1110,7 +1366,7 @@ export class Win32HtmlRenderer {
 
 	private syncTopLevelWindow(rec: WindowDomRecord, snap: Win32WindowSnapshot): void {
 		rec.root.style.display = snap.visible ? 'flex' : 'none';
-		if (!rec.userMoved) {
+		if (!rec.isPrimaryEmbedded && !rec.userMoved) {
 			const left = Math.max(0, Math.round(snap.rect.left));
 			const top = Math.max(0, Math.round(snap.rect.top));
 			rec.root.style.left = `${left}px`;
@@ -1123,8 +1379,14 @@ export class Win32HtmlRenderer {
 
 		const clientW = Math.max(1, Math.round(snap.clientRect.right - snap.clientRect.left));
 		const clientH = Math.max(1, Math.round(snap.clientRect.bottom - snap.clientRect.top));
-		rec.clientArea.style.width = `${clientW}px`;
-		rec.clientArea.style.height = `${clientH}px`;
+		if (!rec.isPrimaryEmbedded) {
+			rec.clientArea.style.width = `${clientW}px`;
+			rec.clientArea.style.height = `${clientH}px`;
+		}
+
+		// Pure framebuffer apps (e.g. DOOM, Spider Solitaire) with no child controls scale cleanly inside embedded host windows.
+		const isPureCanvas = rec.isPrimaryEmbedded && snap.children.length === 0;
+		rec.root.classList.toggle('w32-pure-canvas', isPureCanvas);
 
 		// Sync 1:1 canvas size if no larger framebuffer has been blitted yet
 		const cached = this.fbCache.get(snap.hwnd);
@@ -1253,7 +1515,13 @@ export class Win32HtmlRenderer {
 	private syncChildControls(rec: WindowDomRecord, parentHwnd: number, children: Win32WindowSnapshot[]): void {
 		const seen = new Set<number>();
 
-		const walk = (nodes: Win32WindowSnapshot[], ownerHwnd: number, offsetX: number, offsetY: number) => {
+		const walk = (
+			nodes: Win32WindowSnapshot[],
+			ownerHwnd: number,
+			offsetX: number,
+			offsetY: number,
+			parentVisible: boolean,
+		) => {
 			for (const child of nodes) {
 				seen.add(child.hwnd);
 				let el = rec.controls.get(child.hwnd);
@@ -1262,15 +1530,22 @@ export class Win32HtmlRenderer {
 					rec.controls.set(child.hwnd, el);
 					rec.controlsLayer.appendChild(el);
 				}
-				this.updateControlElement(el, child, offsetX, offsetY);
+				const effectiveVisible = parentVisible && child.visible;
+				this.updateControlElement(el, child, offsetX, offsetY, effectiveVisible);
 
 				if (child.children.length > 0) {
-					walk(child.children, child.hwnd, offsetX + child.rect.left, offsetY + child.rect.top);
+					walk(
+						child.children,
+						child.hwnd,
+						offsetX + child.rect.left,
+						offsetY + child.rect.top,
+						effectiveVisible,
+					);
 				}
 			}
 		};
 
-		walk(children, parentHwnd, 0, 0);
+		walk(children, parentHwnd, 0, 0, true);
 
 		for (const [hwnd, el] of rec.controls.entries()) {
 			if (!seen.has(hwnd)) {
@@ -1337,7 +1612,7 @@ export class Win32HtmlRenderer {
 			return btn;
 		}
 
-		if (cls === 'edit') {
+		if (cls === 'edit' || cls === 'richedit20w' || cls === 'richedit20a') {
 			const isMultiline = (snap.style & ES_MULTILINE) !== 0;
 			const el = isMultiline ? this.doc.createElement('textarea') : this.doc.createElement('input');
 			if (!isMultiline) {
@@ -1397,6 +1672,44 @@ export class Win32HtmlRenderer {
 			return sel;
 		}
 
+		if (cls === 'systabcontrol32') {
+			const wrap = this.doc.createElement('div');
+			wrap.className = 'w32-ctrl w32-tabcontrol';
+			const strip = this.doc.createElement('div');
+			strip.className = 'w32-tab-strip';
+			const body = this.doc.createElement('div');
+			body.className = 'w32-tab-body';
+			wrap.appendChild(strip);
+			wrap.appendChild(body);
+			return wrap;
+		}
+
+		if (cls === 'syslistview32') {
+			const lv = this.doc.createElement('div');
+			lv.className = 'w32-ctrl w32-listview';
+			const hdr = this.doc.createElement('div');
+			hdr.className = 'w32-lv-header';
+			const body = this.doc.createElement('div');
+			body.className = 'w32-lv-body';
+			lv.appendChild(hdr);
+			lv.appendChild(body);
+			return lv;
+		}
+
+		if (cls === 'msctls_progress32') {
+			const pb = this.doc.createElement('div');
+			pb.className = 'w32-ctrl w32-progress';
+			return pb;
+		}
+
+		if (cls === 'davesframeclass') {
+			const fs = this.doc.createElement('fieldset');
+			fs.className = 'w32-ctrl w32-groupbox';
+			const legend = this.doc.createElement('legend');
+			fs.appendChild(legend);
+			return fs;
+		}
+
 		if (cls === 'msctls_statusbar32') {
 			const bar = this.doc.createElement('div');
 			bar.className = 'w32-ctrl w32-statusbar';
@@ -1434,6 +1747,7 @@ export class Win32HtmlRenderer {
 		snap: Win32WindowSnapshot,
 		offsetX: number,
 		offsetY: number,
+		effectiveVisible = snap.visible,
 	): void {
 		const left = Math.round(offsetX + snap.rect.left);
 		const top = Math.round(offsetY + snap.rect.top);
@@ -1446,7 +1760,7 @@ export class Win32HtmlRenderer {
 		el.style.top = `${top}px`;
 		el.style.width = `${width}px`;
 		el.style.height = `${height}px`;
-		el.style.display = snap.visible ? '' : 'none';
+		el.style.display = effectiveVisible ? '' : 'none';
 
 		const cls = snap.className.toLowerCase();
 		if (cls === 'button') {
@@ -1466,7 +1780,13 @@ export class Win32HtmlRenderer {
 			return;
 		}
 
-		if (cls === 'edit') {
+		if (cls === 'davesframeclass') {
+			const legend = el.querySelector('legend');
+			if (legend) renderMnemonicText(this.doc, legend, snap.text);
+			return;
+		}
+
+		if (cls === 'edit' || cls === 'richedit20w' || cls === 'richedit20a') {
 			const editEl = el as HTMLInputElement | HTMLTextAreaElement;
 			editEl.disabled = !snap.enabled;
 			if (this.doc.activeElement !== editEl && editEl.value !== snap.text) {
@@ -1478,19 +1798,104 @@ export class Win32HtmlRenderer {
 		if (cls === 'listbox' || cls === 'combobox') {
 			const selEl = el as HTMLSelectElement;
 			selEl.disabled = !snap.enabled;
-			if (snap.text && selEl.options.length === 0) {
-				for (const line of snap.text.split('\n')) {
+			const items = snap.listItems ?? (snap.text ? snap.text.split('\n') : []);
+			const sig = items.join('\u0000');
+			if (selEl.dataset.itemsSig !== sig) {
+				selEl.dataset.itemsSig = sig;
+				selEl.textContent = '';
+				for (const item of items) {
 					const opt = this.doc.createElement('option');
-					opt.textContent = line;
+					opt.textContent = item;
 					selEl.appendChild(opt);
+				}
+			}
+			if (snap.selectedIndex !== undefined && snap.selectedIndex >= 0 && snap.selectedIndex < selEl.options.length) {
+				selEl.selectedIndex = snap.selectedIndex;
+			}
+			return;
+		}
+
+		if (cls === 'systabcontrol32') {
+			const strip = el.querySelector('.w32-tab-strip');
+			if (strip && snap.tabs) {
+				const sig = `${snap.tabs.selectedIndex}:${snap.tabs.items.join('\u0000')}`;
+				if (el.dataset.tabSig !== sig) {
+					el.dataset.tabSig = sig;
+					strip.textContent = '';
+					for (let i = 0; i < snap.tabs.items.length; i++) {
+						const tabBtn = this.doc.createElement('button');
+						tabBtn.type = 'button';
+						tabBtn.className = i === snap.tabs.selectedIndex ? 'w32-tab-item w32-tab-active' : 'w32-tab-item';
+						renderMnemonicText(this.doc, tabBtn, snap.tabs.items[i]);
+						const tabIdx = i;
+						tabBtn.addEventListener('click', (ev) => {
+							ev.stopPropagation();
+							this.emitHostMessage({ type: 'tab-select', hwnd: snap.hwnd, index: tabIdx });
+						});
+						strip.appendChild(tabBtn);
+					}
+				}
+			}
+			return;
+		}
+
+		if (cls === 'syslistview32') {
+			const hdr = el.querySelector('.w32-lv-header');
+			const body = el.querySelector('.w32-lv-body');
+			if (hdr && body && snap.listView) {
+				const sig = JSON.stringify(snap.listView);
+				if (el.dataset.lvSig !== sig) {
+					el.dataset.lvSig = sig;
+					hdr.textContent = '';
+					const cols = snap.listView.columns;
+					for (const col of cols) {
+						const cEl = this.doc.createElement('div');
+						cEl.className = 'w32-lv-col';
+						cEl.style.width = `${Math.max(36, col.width)}px`;
+						cEl.textContent = col.text;
+						hdr.appendChild(cEl);
+					}
+					body.textContent = '';
+					for (let r = 0; r < snap.listView.rows.length; r++) {
+						const row = snap.listView.rows[r];
+						const rEl = this.doc.createElement('div');
+						rEl.className = r === snap.listView.selectedIndex ? 'w32-lv-row w32-lv-selected' : 'w32-lv-row';
+						const cellCount = Math.max(cols.length, row.length);
+						for (let c = 0; c < cellCount; c++) {
+							const cell = this.doc.createElement('div');
+							cell.className = 'w32-lv-cell';
+							cell.style.width = `${Math.max(36, cols[c]?.width ?? 100)}px`;
+							cell.textContent = row[c] ?? '';
+							rEl.appendChild(cell);
+						}
+						body.appendChild(rEl);
+					}
 				}
 			}
 			return;
 		}
 
 		if (cls === 'msctls_statusbar32') {
-			const pane = el.querySelector('.w32-statusbar-pane');
-			if (pane) pane.textContent = snap.text;
+			const parts = snap.statusParts && snap.statusParts.length > 0 ? snap.statusParts : [snap.text];
+			const sig = parts.join('\u0000');
+			if (el.dataset.sbSig !== sig) {
+				el.dataset.sbSig = sig;
+				el.textContent = '';
+				for (const part of parts) {
+					if (part === '' && parts.length > 1) continue;
+					const pane = this.doc.createElement('div');
+					pane.className = 'w32-statusbar-pane';
+					pane.textContent = part;
+					el.appendChild(pane);
+				}
+				const grip = this.doc.createElement('div');
+				grip.className = 'w32-statusbar-grip';
+				el.appendChild(grip);
+			}
+			return;
+		}
+
+		if (cls === 'msctls_progress32' || cls === '#32770') {
 			return;
 		}
 
@@ -1514,7 +1919,7 @@ export class Win32HtmlRenderer {
 		const closeBtn = this.doc.createElement('button');
 		closeBtn.type = 'button';
 		closeBtn.className = 'w32-caption-btn';
-		closeBtn.textContent = 'X';
+		closeBtn.textContent = '\u00d7';
 		closeBtn.addEventListener('click', () => backdrop.remove());
 		titleBar.appendChild(closeBtn);
 		box.appendChild(titleBar);
@@ -1570,6 +1975,10 @@ export class Win32HtmlRenderer {
 				kernel.injectCommand(msg.hwnd, msg.id, msg.notifyCode ?? 0, msg.controlHwnd ?? 0);
 			} else if (msg.type === 'close-window') {
 				kernel.injectClose(msg.hwnd);
+			} else if (msg.type === 'tab-select') {
+				void kernel.injectTabSelect(msg.hwnd, msg.index);
+			} else if (msg.type === 'resize-window') {
+				void kernel.resizeWindow(msg.hwnd, msg.width, msg.height);
 			} else if (msg.type === 'timer') {
 				if (msg.hwnd !== undefined) {
 					kernel.injectTimer(msg.hwnd, msg.timerId ?? 1, msg.nowMs ?? Date.now());

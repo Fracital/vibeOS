@@ -1881,6 +1881,36 @@ export class DosWasmJit {
 					break;
 				}
 
+				// LOOP rel8 (0xE2) - terminator (32-bit ECX)
+				if (op === 0xE2) {
+					if (cursor + 1 > maxBytes) { cursor = instrStartCursor; break; }
+					const rel = readS8();
+					const fallthrough = (startEip + cursor) >>> 0;
+					const target = (fallthrough + rel) >>> 0;
+					body.regGet(1);
+					body.i32Const(1);
+					body.op(WASM.I32_SUB);
+					body.localTee(LOC.TMP_RES);
+					body.regSet(1);
+					instrCount++;
+					if (target === startEip) {
+						isSelfLoop = true;
+						body.localGet(LOC.TMP_RES);
+						body.i32Const(0);
+						body.op(WASM.I32_NE);
+					} else {
+						body.i32Const(target | 0);
+						body.i32Const(fallthrough | 0);
+						body.localGet(LOC.TMP_RES);
+						body.i32Const(0);
+						body.op(WASM.I32_NE);
+						body.op(WASM.SELECT);
+						body.localSet(LOC.NEXT_EIP);
+					}
+					terminated = true;
+					break;
+				}
+
 				// JMP rel8 (0xEB) / JMP rel32 (0xE9) - terminator
 				if (op === 0xEB || op === 0xE9) {
 					const immBytes = op === 0xEB ? 1 : 4;

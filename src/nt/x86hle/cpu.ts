@@ -85,6 +85,8 @@ export class X86Cpu {
 	eip = 0;
 	eflags = 0x0000_0202; // IF=1, reserved bit 1=1
 	fsBase = TEB_ADDR;
+	// Standard Win32 flat ring-3 segment selectors: ES, CS, SS, DS, FS, GS
+	readonly segs = new Uint16Array([0x0023, 0x001b, 0x0023, 0x0023, 0x003b, 0x0000]);
 	halted = false;
 	instructionCount = 0;
 
@@ -781,6 +783,39 @@ export class X86Cpu {
 				}
 				this.setReg8(REG.EAX, al);
 				this.setReg8(4, ah);
+				return { kind: 'ok' };
+			}
+
+			case 0x06: { // PUSH ES
+				if (op16) this.push16(this.segs[0]);
+				else this.push32(this.segs[0]);
+				return { kind: 'ok' };
+			}
+			case 0x07: { // POP ES
+				this.segs[0] = (op16 ? this.pop16() : this.pop32()) & 0xffff;
+				return { kind: 'ok' };
+			}
+			case 0x0e: { // PUSH CS
+				if (op16) this.push16(this.segs[1]);
+				else this.push32(this.segs[1]);
+				return { kind: 'ok' };
+			}
+			case 0x16: { // PUSH SS
+				if (op16) this.push16(this.segs[2]);
+				else this.push32(this.segs[2]);
+				return { kind: 'ok' };
+			}
+			case 0x17: { // POP SS
+				this.segs[2] = (op16 ? this.pop16() : this.pop32()) & 0xffff;
+				return { kind: 'ok' };
+			}
+			case 0x1e: { // PUSH DS
+				if (op16) this.push16(this.segs[3]);
+				else this.push32(this.segs[3]);
+				return { kind: 'ok' };
+			}
+			case 0x1f: { // POP DS
+				this.segs[3] = (op16 ? this.pop16() : this.pop32()) & 0xffff;
 				return { kind: 'ok' };
 			}
 
@@ -1994,6 +2029,25 @@ export class X86Cpu {
 			case 0xa5: { // SHLD r/m, r, CL
 				const m = this.decodeModRm(segBase);
 				this.execDoubleShift(false, m, op16 ? this.getReg16(m.reg) : this.regs[m.reg], this.regs[REG.ECX] & 0xff, op16);
+				return { kind: 'ok' };
+			}
+
+			case 0xa0: { // PUSH FS
+				if (op16) this.push16(this.segs[4]);
+				else this.push32(this.segs[4]);
+				return { kind: 'ok' };
+			}
+			case 0xa1: { // POP FS
+				this.segs[4] = (op16 ? this.pop16() : this.pop32()) & 0xffff;
+				return { kind: 'ok' };
+			}
+			case 0xa8: { // PUSH GS
+				if (op16) this.push16(this.segs[5]);
+				else this.push32(this.segs[5]);
+				return { kind: 'ok' };
+			}
+			case 0xa9: { // POP GS
+				this.segs[5] = (op16 ? this.pop16() : this.pop32()) & 0xffff;
 				return { kind: 'ok' };
 			}
 

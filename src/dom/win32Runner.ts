@@ -116,8 +116,17 @@ export function openEmulatedWin2kApp(
 			let disposed = false;
 			let renderer: Win32HtmlRenderer | null = new Win32HtmlRenderer(stage, {
 				theme: 'win2k',
+				embedded: true,
 				autoInjectStyles: true,
 				enableAudio: true,
+				onTitleChange: (title) => {
+					if (!disposed && title.trim().length > 0) {
+						win.setTitle(title.trim());
+					}
+				},
+			});
+			stage.addEventListener('pointerdown', () => {
+				renderer?.focusPrimaryWindow();
 			});
 			let detachRenderer: (() => void) | null = null;
 			let stepLoopHandle: X86HleStepLoopHandle | null = null;
@@ -282,6 +291,7 @@ export function openEmulatedWin2kApp(
 					if (disposed || !renderer) return;
 
 					detachRenderer = renderer.attachToKernel(hleKernel);
+					renderer.focusPrimaryWindow();
 
 					stepLoopHandle = hleKernel.stepLoop({
 						maxInstructionsPerFrame: 50_000,
@@ -382,8 +392,17 @@ export function openBundledWin32App(
 			let disposed = false;
 			let renderer: Win32HtmlRenderer | null = new Win32HtmlRenderer(stage, {
 				theme: 'win2k',
+				embedded: true,
 				autoInjectStyles: true,
 				enableAudio: true,
+				onTitleChange: (title) => {
+					if (!disposed && title.trim().length > 0) {
+						win.setTitle(title.trim());
+					}
+				},
+			});
+			stage.addEventListener('pointerdown', () => {
+				renderer?.focusPrimaryWindow();
 			});
 			let detachRenderer: (() => void) | null = null;
 			let stepLoopHandle: X86HleStepLoopHandle | null = null;
@@ -555,6 +574,7 @@ export function openBundledWin32App(
 					if (disposed || !renderer) return;
 
 					detachRenderer = renderer.attachToKernel(hleKernel);
+					renderer.focusPrimaryWindow();
 
 					stepLoopHandle = hleKernel.stepLoop({
 						maxInstructionsPerFrame: 200_000,

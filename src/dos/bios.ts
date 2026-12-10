@@ -191,6 +191,13 @@ export class PcBios {
 			this.memory.writeRom8(0xFFFF5 + i, dateStr.charCodeAt(i));
 		}
 		this.memory.writeRom8(0xFFFFE, 0xFC);
+
+		// PCI BIOS ROM signature ("PCI ") in F000:E000 so NTDETECT.COM (Win2k/WinXP)
+		// detects the PCI bus and invokes INT 1Ah / AX=B101h.
+		const pciSig = 'PCI ';
+		for (let i = 0; i < pciSig.length; i++) {
+			this.memory.writeRom8(0xFE000 + i, pciSig.charCodeAt(i));
+		}
 	}
 
 	private installInterrupts(): void {
@@ -1107,7 +1114,164 @@ export class PcBios {
 			cpu.setInterruptCarry(false);
 			return;
 		}
+		if (ah === 0xB1) {
+			this.handlePciBios(cpu);
+			return;
+		}
 		cpu.setInterruptCarry(true);
+	}
+
+	// INT 1Ah / AH=B1h: PCI BIOS 2.10 (Mechanism #1 via 0xCF8/0xCFC)
+	private handlePciBios(cpu: Cpu16): void {
+		const al = cpu.al;
+		const pciAddr = (bus: number, devFunc: number, reg: number): number =>
+			(0x80000000 | ((bus & 0xFF) << 16) | ((devFunc & 0xFF) << 8) | (reg & 0xFC)) >>> 0;
+
+		switch (al) {
+			case 0x01: // PCI BIOS Installation Check
+				cpu.edx = 0x20494350; // "PCI "
+				cpu.ah = 0x00;        // Present
+				cpu.al = 0x01;        // Configuration Mechanism #1 supported
+				cpu.bx = 0x0210;      // PCI version 2.10
+				cpu.cl = 0x00;        // Last PCI bus number = 0
+				cpu.setInterruptCarry(false);
+				return;
+
+			case 0x02: { // Find PCI Device (CX=deviceId, DX=vendorId, SI=index)
+				const wantVendor = cpu.dx & 0xFFFF;
+				const wantDevice = cpu.cx & 0xFFFF;
+				let idx = cpu.si & 0xFFFF;
+				if (wantVendor === 0xFFFF) {
+					cpu.ah = 0x83; // Bad vendor ID
+					cpu.setInterruptCarry(true);
+					return;
+				}
+				for (let dev = 0; dev < 32; dev++) {
+					for (let fn = 0; fn < 8; fn++) {
+						const df = (dev << 3) | fn;
+						this.memory.out32(0xCF8, pciAddr(0, df, 0));
+						const id = this.memory.in32(0xCFC);
+						if ((id & 0xFFFF) === 0xFFFF) {
+							if (fn === 0) break;
+							continue;
+						}
+						if ((id & 0xFFFF) === wantVendor && ((id >>> 16) & 0xFFFF) === wantDevice) {
+							if (idx === 0) {
+								cpu.bh = 0;
+								cpu.bl = df;
+								cpu.ah = 0x00;
+								cpu.setInterruptCarry(false);
+								return;
+							}
+							idx--;
+						}
+						if (fn === 0) {
+							this.memory.out32(0xCF8, pciAddr(0, df, 0x0C));
+							const hdr = (this.memory.in32(0xCFC) >>> 16) & 0xFF;
+							if ((hdr & 0x80) === 0) break;
+						}
+					}
+				}
+				cpu.ah = 0x86; // Device not found
+				cpu.setInterruptCarry(true);
+				return;
+			}
+
+			case 0x03: { // Find PCI Class Code (ECX=classCode 24-bit, SI=index)
+				const wantClass = cpu.ecx & 0xFFFFFF;
+				let idx = cpu.si & 0xFFFF;
+				for (let dev = 0; dev < 32; dev++) {
+					for (let fn = 0; fn < 8; fn++) {
+						const df = (dev << 3) | fn;
+						this.memory.out32(0xCF8, pciAddr(0, df, 0));
+						const id = this.memory.in32(0xCFC);
+						if ((id & 0xFFFF) === 0xFFFF) {
+							if (fn === 0) break;
+							continue;
+						}
+						this.memory.out32(0xCF8, pciAddr(0, df, 0x08));
+						const cc = (this.memory.in32(0xCFC) >>> 8) & 0xFFFFFF;
+						if (cc === wantClass) {
+							if (idx === 0) {
+								cpu.bh = 0;
+								cpu.bl = df;
+								cpu.ah = 0x00;
+								cpu.setInterruptCarry(false);
+								return;
+							}
+							idx--;
+						}
+						if (fn === 0) {
+							this.memory.out32(0xCF8, pciAddr(0, df, 0x0C));
+							const hdr = (this.memory.in32(0xCFC) >>> 16) & 0xFF;
+							if ((hdr & 0x80) === 0) break;
+						}
+					}
+				}
+				cpu.ah = 0x86;
+				cpu.setInterruptCarry(true);
+				return;
+			}
+
+			case 0x08: { // Read Configuration Byte
+				const reg = cpu.di & 0xFF;
+				this.memory.out32(0xCF8, pciAddr(cpu.bh, cpu.bl, reg));
+				cpu.cl = this.memory.in8(0xCFC + (reg & 3));
+				cpu.ah = 0x00;
+				cpu.setInterruptCarry(false);
+				return;
+			}
+
+			case 0x09: { // Read Configuration Word
+				const reg = cpu.di & 0xFF;
+				this.memory.out32(0xCF8, pciAddr(cpu.bh, cpu.bl, reg));
+				cpu.cx = this.memory.in16(0xCFC + (reg & 2));
+				cpu.ah = 0x00;
+				cpu.setInterruptCarry(false);
+				return;
+			}
+
+			case 0x0A: { // Read Configuration Dword
+				const reg = cpu.di & 0xFF;
+				this.memory.out32(0xCF8, pciAddr(cpu.bh, cpu.bl, reg));
+				cpu.ecx = this.memory.in32(0xCFC);
+				cpu.ah = 0x00;
+				cpu.setInterruptCarry(false);
+				return;
+			}
+
+			case 0x0B: { // Write Configuration Byte
+				const reg = cpu.di & 0xFF;
+				this.memory.out32(0xCF8, pciAddr(cpu.bh, cpu.bl, reg));
+				this.memory.out8(0xCFC + (reg & 3), cpu.cl);
+				cpu.ah = 0x00;
+				cpu.setInterruptCarry(false);
+				return;
+			}
+
+			case 0x0C: { // Write Configuration Word
+				const reg = cpu.di & 0xFF;
+				this.memory.out32(0xCF8, pciAddr(cpu.bh, cpu.bl, reg));
+				this.memory.out16(0xCFC + (reg & 2), cpu.cx);
+				cpu.ah = 0x00;
+				cpu.setInterruptCarry(false);
+				return;
+			}
+
+			case 0x0D: { // Write Configuration Dword
+				const reg = cpu.di & 0xFF;
+				this.memory.out32(0xCF8, pciAddr(cpu.bh, cpu.bl, reg));
+				this.memory.out32(0xCFC, cpu.ecx);
+				cpu.ah = 0x00;
+				cpu.setInterruptCarry(false);
+				return;
+			}
+
+			default:
+				cpu.ah = 0x81; // Function not supported
+				cpu.setInterruptCarry(true);
+				return;
+		}
 	}
 
 	// INT 33h: Microsoft Mouse Driver

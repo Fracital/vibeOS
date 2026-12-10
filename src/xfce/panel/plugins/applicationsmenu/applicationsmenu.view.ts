@@ -23,7 +23,7 @@ export function applicationsMenuOrientation(mode: number, showTitle: boolean, la
 	return orientation;
 }
 
-const APPS_MENU_CACHE_KEY = 'vibeos.appsmenu.nodes.v2';
+const APPS_MENU_CACHE_KEY = 'vibeos.appsmenu.nodes.v3';
 
 function loadCachedMenuNodes(): ApplicationsMenuNode[] {
 	try {

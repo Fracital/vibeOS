@@ -1763,37 +1763,39 @@ export function openGnomeDisks(api: DesktopAPI): DesktopWindow {
 
 			const csdSep = el('div', 'vo-disks-csd-sep');
 
-			const minBtn = el('button', 'vo-disks-csd-btn');
+			// Use the OS's real .vo-window-controls buttons so xfwmTheme.ts skins them
+			// 1:1 identically to every other Xfce window in the active theme.
+			const winControls = el('div', 'vo-window-controls vo-disks-win-controls');
+
+			const minBtn = el('button', 'vo-window-minimize');
 			minBtn.type = 'button';
-			minBtn.setAttribute('aria-label', 'Minimize');
-			minBtn.append(svgIcon(ICONS.minimize, 12));
+			minBtn.setAttribute('aria-label', 'Minimize window');
 			minBtn.addEventListener('mousedown', (e) => e.stopPropagation());
 			minBtn.addEventListener('click', (e) => {
 				e.stopPropagation();
 				win.minimize();
 			});
 
-			const maxBtn = el('button', 'vo-disks-csd-btn');
+			const maxBtn = el('button', 'vo-window-maximize');
 			maxBtn.type = 'button';
-			maxBtn.setAttribute('aria-label', 'Maximize');
-			maxBtn.append(svgIcon(ICONS.maximize, 12));
+			maxBtn.setAttribute('aria-label', 'Maximize window');
 			maxBtn.addEventListener('mousedown', (e) => e.stopPropagation());
 			maxBtn.addEventListener('click', (e) => {
 				e.stopPropagation();
 				win.toggleMaximize();
 			});
 
-			const closeWinBtn = el('button', 'vo-disks-csd-btn vo-close');
+			const closeWinBtn = el('button', 'vo-window-close');
 			closeWinBtn.type = 'button';
-			closeWinBtn.setAttribute('aria-label', 'Close');
-			closeWinBtn.append(svgIcon(ICONS.close, 11));
+			closeWinBtn.setAttribute('aria-label', 'Close Disks');
 			closeWinBtn.addEventListener('mousedown', (e) => e.stopPropagation());
 			closeWinBtn.addEventListener('click', (e) => {
 				e.stopPropagation();
 				win.close();
 			});
 
-			rightActions.append(headerDriveMenuWrapEl, csdSep, minBtn, maxBtn, closeWinBtn);
+			winControls.append(minBtn, maxBtn, closeWinBtn);
+			rightActions.append(headerDriveMenuWrapEl, csdSep, winControls);
 			headerRight.append(leftSpacer, titleWrap, rightActions);
 
 			headerbar.append(headerLeft, headerRight);

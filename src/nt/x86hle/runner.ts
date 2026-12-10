@@ -655,13 +655,24 @@ export class X86HleKernel {
 			throw new Error('No PE32 image loaded into X86HleKernel');
 		}
 
+		this.win32.interactiveMode = true;
+		this.win32.waitingForMessage = false;
 		this.tickTimers(Date.now());
 
 		let steps = 0;
 		const startInsns = this.cpu.instructionCount;
+
+		if (this.win32.activeModalDialog) {
+			const ended = await this.win32.pumpModalDialogMessages();
+			if (!ended) {
+				this.win32.waitingForMessage = true;
+			}
+		}
+
 		while (
 			!this.cpu.halted &&
 			!this.win32.exited &&
+			!this.win32.waitingForMessage &&
 			steps < maxInstructions &&
 			this.cpu.instructionCount - startInsns < maxInstructions
 		) {
@@ -810,6 +821,12 @@ export class X86HleKernel {
 
 	private async invokeGuestStdcall(entryAddr: number, args: number[]): Promise<number> {
 		const savedEip = this.cpu.eip;
+		const savedEsp = this.cpu.esp;
+		const savedEbx = this.cpu.ebx;
+		const savedEbp = this.cpu.ebp;
+		const savedEsi = this.cpu.esi;
+		const savedEdi = this.cpu.edi;
+		this.win32.callbackDepth++;
 		// Push arguments right-to-left (stdcall) and then sentinel return address
 		for (let i = args.length - 1; i >= 0; i--) {
 			this.cpu.push32(args[i]);
@@ -818,24 +835,36 @@ export class X86HleKernel {
 		this.cpu.eip = entryAddr >>> 0;
 
 		let guard = 0;
-		while (!this.cpu.halted && !this.win32.exited && this.cpu.eip !== WNDPROC_RETURN_SENTINEL && guard < 1_000_000) {
-			guard++;
-			if (this.mem.isHleThunk(this.cpu.eip)) {
-				await this.win32.dispatch(this.cpu, this.cpu.eip);
-				continue;
+		try {
+			while (!this.cpu.halted && !this.win32.exited && this.cpu.eip !== WNDPROC_RETURN_SENTINEL && guard < 10_000_000) {
+				guard++;
+				if (this.mem.isHleThunk(this.cpu.eip)) {
+					await this.win32.dispatch(this.cpu, this.cpu.eip);
+					continue;
+				}
+				if (this.jit && this.jit.tryExecute(this.cpu)) {
+					continue;
+				}
+				const res = this.cpu.step();
+				if (res.kind === 'hle') {
+					await this.win32.dispatch(this.cpu, res.thunkAddr);
+				} else if (res.kind === 'int3' || res.kind === 'halted') {
+					break;
+				}
 			}
-			if (this.jit && this.jit.tryExecute(this.cpu)) {
-				continue;
-			}
-			const res = this.cpu.step();
-			if (res.kind === 'hle') {
-				await this.win32.dispatch(this.cpu, res.thunkAddr);
-			} else if (res.kind === 'int3' || res.kind === 'halted') {
-				break;
-			}
+		} finally {
+			this.win32.callbackDepth--;
 		}
 
 		const retVal = this.cpu.eax;
+		// If the callback did not cleanly return to the sentinel, restore stack and callee-saved registers.
+		if (this.cpu.eip !== WNDPROC_RETURN_SENTINEL) {
+			this.cpu.esp = savedEsp;
+			this.cpu.ebx = savedEbx;
+			this.cpu.ebp = savedEbp;
+			this.cpu.esi = savedEsi;
+			this.cpu.edi = savedEdi;
+		}
 		this.cpu.eip = savedEip;
 		return retVal;
 	}
@@ -857,28 +886,33 @@ export class X86HleKernel {
 		this.cpu.push32(WNDPROC_RETURN_SENTINEL);
 		this.cpu.eip = thread.startAddr;
 
+		this.win32.callbackDepth++;
 		let guard = 0;
-		while (
-			!this.cpu.halted &&
-			!thread.terminated &&
-			!this.win32.exited &&
-			this.cpu.eip !== WNDPROC_RETURN_SENTINEL &&
-			guard < 1_000_000
-		) {
-			guard++;
-			if (this.mem.isHleThunk(this.cpu.eip)) {
-				await this.win32.dispatch(this.cpu, this.cpu.eip);
-				continue;
+		try {
+			while (
+				!this.cpu.halted &&
+				!thread.terminated &&
+				!this.win32.exited &&
+				this.cpu.eip !== WNDPROC_RETURN_SENTINEL &&
+				guard < 1_000_000
+			) {
+				guard++;
+				if (this.mem.isHleThunk(this.cpu.eip)) {
+					await this.win32.dispatch(this.cpu, this.cpu.eip);
+					continue;
+				}
+				if (this.jit && this.jit.tryExecute(this.cpu)) {
+					continue;
+				}
+				const res = this.cpu.step();
+				if (res.kind === 'hle') {
+					await this.win32.dispatch(this.cpu, res.thunkAddr);
+				} else if (res.kind === 'int3' || res.kind === 'halted') {
+					break;
+				}
 			}
-			if (this.jit && this.jit.tryExecute(this.cpu)) {
-				continue;
-			}
-			const res = this.cpu.step();
-			if (res.kind === 'hle') {
-				await this.win32.dispatch(this.cpu, res.thunkAddr);
-			} else if (res.kind === 'int3' || res.kind === 'halted') {
-				break;
-			}
+		} finally {
+			this.win32.callbackDepth--;
 		}
 
 		const retVal = thread.terminated ? thread.exitCode : (this.cpu.eax >>> 0);
@@ -983,6 +1017,14 @@ export class X86HleKernel {
 		});
 	}
 
+	async injectTabSelect(tabHwnd: number, index: number): Promise<void> {
+		await this.win32.selectTabControlItem(tabHwnd, index);
+	}
+
+	async resizeWindow(hwnd: number, width: number, height: number): Promise<void> {
+		await this.win32.resizeWindowFromHost(hwnd, width, height);
+	}
+
 	registerTimer(hwnd: number, timerId: number, intervalMs: number): void {
 		const key = `${hwnd >>> 0}:${timerId >>> 0}`;
 		this.timers.set(key, {
@@ -1046,6 +1088,8 @@ export type X86HleHostMessage =
 	| { type: 'command'; hwnd: number; id: number; notifyCode?: number; controlHwnd?: number }
 	| { type: 'timer'; hwnd?: number; timerId?: number; nowMs?: number }
 	| { type: 'close-window'; hwnd: number }
+	| { type: 'tab-select'; hwnd: number; index: number }
+	| { type: 'resize-window'; hwnd: number; width: number; height: number }
 	| { type: 'step-frame'; maxInstructions?: number }
 	| { type: 'stop' }
 	| { type: 'vfs-response'; reqId: number; ok: boolean; data?: unknown; error?: string };

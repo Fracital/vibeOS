@@ -3,12 +3,14 @@
 
 import { BDA_EQUIPMENT, type DosMemory, type IoPortHandler } from './memory';
 
-const MAX_RX_QUEUE = 64;
+const MAX_RX_QUEUE = 1024;
+const MAX_UNACCEL_STEP = 3;
+const MAX_INPORT_ACCUM = 4096;
 
-function clampInt8(v: number): number {
+function clampStep(v: number, limit: number): number {
 	const n = Math.trunc(v);
-	if (n > 127) return 127;
-	if (n < -127) return -127;
+	if (n > limit) return limit;
+	if (n < -limit) return -limit;
 	return n;
 }
 
@@ -91,10 +93,11 @@ export class SerialMouse implements IoPortHandler {
 		}
 		this.lastButtons = btn;
 
-		// Split large deltas into <= 127-pixel chunks so fast host moves do not wrap
+		// Split deltas into <= 3-mickey micro-steps so Windows 1.01 MOUSE.DRV never triggers
+		// 2x mouse acceleration, keeping 1 mickey = 1 guest pixel in sync with the host cursor.
 		do {
-			const stepX = clampInt8(remX);
-			const stepY = clampInt8(remY);
+			const stepX = clampStep(remX, MAX_UNACCEL_STEP);
+			const stepY = clampStep(remY, MAX_UNACCEL_STEP);
 			remX -= stepX;
 			remY -= stepY;
 
@@ -295,16 +298,18 @@ export class InPortMouse implements IoPortHandler {
 
 	onPointerMove(dx: number, dy: number, buttons: number): void {
 		const btn = buttons & 0x07;
-		this.accumDx = clampInt8(this.accumDx + Math.trunc(dx));
-		this.accumDy = clampInt8(this.accumDy + Math.trunc(dy));
+		this.accumDx = clampStep(this.accumDx + Math.trunc(dx), MAX_INPORT_ACCUM);
+		this.accumDy = clampStep(this.accumDy + Math.trunc(dy), MAX_INPORT_ACCUM);
 		this.buttons = btn;
 
 		if ((this.modeReg & 0x20) === 0) {
-			// Not held: update live latched state with per-button transition bits
-			const moved = this.accumDx !== 0 || this.accumDy !== 0;
+			// Not held: expose clamped micro-step so drivers do not trigger acceleration
+			const stepX = clampStep(this.accumDx, MAX_UNACCEL_STEP);
+			const stepY = clampStep(this.accumDy, MAX_UNACCEL_STEP);
+			const moved = stepX !== 0 || stepY !== 0;
 			this.latchedStatus = this.buildStatusByte(moved, btn, this.lastLatchedButtons);
-			this.latchedDx = this.accumDx & 0xFF;
-			this.latchedDy = this.accumDy & 0xFF;
+			this.latchedDx = stepX & 0xFF;
+			this.latchedDy = stepY & 0xFF;
 		}
 
 		// Raise IRQ5 when data or timer interrupts are enabled (modeReg bit 0, bit 3, or bit 4)
@@ -360,14 +365,17 @@ export class InPortMouse implements IoPortHandler {
 			const prevHold = (this.modeReg & 0x20) !== 0;
 			const nextHold = (v & 0x20) !== 0;
 			if (!prevHold && nextHold) {
-				// Latch current counters and per-button transition bits on hold 0->1
-				const moved = this.accumDx !== 0 || this.accumDy !== 0;
+				// Latch at most +/-3 mickeys per interrupt on hold 0->1 so guest mouse drivers
+				// never trigger 2x acceleration and stay 1:1 synced with the host cursor.
+				const stepX = clampStep(this.accumDx, MAX_UNACCEL_STEP);
+				const stepY = clampStep(this.accumDy, MAX_UNACCEL_STEP);
+				const moved = stepX !== 0 || stepY !== 0;
 				this.latchedStatus = this.buildStatusByte(moved, this.buttons, this.lastLatchedButtons);
 				this.lastLatchedButtons = this.buttons;
-				this.latchedDx = this.accumDx & 0xFF;
-				this.latchedDy = this.accumDy & 0xFF;
-				this.accumDx = 0;
-				this.accumDy = 0;
+				this.latchedDx = stepX & 0xFF;
+				this.latchedDy = stepY & 0xFF;
+				this.accumDx -= stepX;
+				this.accumDy -= stepY;
 			}
 			this.modeReg = v;
 			// When a driver probes the InPort IRQ line using timer/test interrupt mode:
@@ -378,6 +386,9 @@ export class InPortMouse implements IoPortHandler {
 					this.memory.raiseIrq(this.irq);
 				} else if ((v & 0x07) === 0x00 && this.irq < 8) {
 					this.memory.picMaster.irr &= ~(1 << this.irq);
+				} else if (prevHold && !nextHold && (this.accumDx !== 0 || this.accumDy !== 0) && (v & 0x19) !== 0) {
+					// Drain remaining micro-steps immediately after the ISR releases HOLD.
+					this.memory.raiseIrq(this.irq);
 				}
 			}
 		}

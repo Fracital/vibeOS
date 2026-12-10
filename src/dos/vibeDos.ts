@@ -93,6 +93,10 @@ export class VibeDosMachine {
 			onVgaBar0Relocate: (newBase) => this.svga.relocateLfb(this.memory, newBase),
 		});
 		this.pci.attachToMemory(this.memory);
+		// Enable PIIX3 (00:01.1) Primary & Secondary IDE decode bits (reg 0x40/0x42 bit 15)
+		// so Windows PCIIDE/INTELIDE drivers probe 0x1F0..0x1F7 and 0x170..0x177.
+		this.memory.out32(0xCF8, 0x80000940);
+		this.memory.out32(0xCFC, 0x80008000);
 
 		this.serialMouse = new SerialMouse();
 		this.serialMouse.attachToMemory(this.memory);
@@ -170,6 +174,18 @@ export class VibeDosMachine {
 
 		this.cpu.reset();
 
+		// When booting a real OS disk image, detach built-in DOS/extender hooks from the IVT
+		// and clear the "EMMXXXX0" signature at F000:000A so guest OSes (e.g. Win95/98 V86MMGR
+		// and HIMEM.SYS) see a clean bare-metal PC BIOS rather than a pre-installed EMS/XMS/DOS.
+		for (let i = 0; i < 8; i++) {
+			this.memory.write8(0xF000A + i, 0);
+		}
+		this.memory.setInterruptVector(0x67, 0x0000, 0x0000);
+		const defaultIret = this.memory.getInterruptVector(0x1C);
+		for (const vec of [0x20, 0x21, 0x27, 0x2F]) {
+			this.memory.setInterruptVector(vec, defaultIret.seg, defaultIret.off);
+		}
+
 		for (let i = 0; i < 512; i++) {
 			this.memory.write8(0x7C00 + i, bootSector[i]);
 		}
@@ -199,6 +215,7 @@ export class VibeDosMachine {
 			if (this.memory.pit.tick(65536)) {
 				this.memory.picMaster.raiseIrq(0);
 			}
+			this.memory.tickRtc();
 		}
 		return {
 			executed,
