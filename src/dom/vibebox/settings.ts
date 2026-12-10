@@ -437,6 +437,20 @@ function buildSystemPage(draft: VmConfig): HTMLElement {
 	const form = new QFormLayout();
 	mbPane.setLayout(form);
 
+	const initialEngine: VmEngine = draft.engine ?? 'v86';
+	const backendOptions: Array<{ label: string; value: VmEngine }> = [
+		{ label: 'vibeDOS (Native TS/WASM)', value: 'vibedos' },
+		{ label: 'v86 (x86 WASM)', value: 'v86' },
+		{ label: 'DosWasmX (DOSBox-X)', value: 'doswasmx' },
+		{ label: 'unkernel (Linux SMP)', value: 'unkernel' },
+	];
+
+	const mbBackendCombo = new QComboBox();
+	for (const opt of backendOptions) mbBackendCombo.addItem(opt.label, opt.value);
+	mbBackendCombo.setCurrentData(initialEngine);
+	mbBackendCombo.setToolTip('Selects the emulation backend used when starting this virtual machine.');
+	form.addRow('Emulation Backend:', mbBackendCombo);
+
 	const maxMem = draft.engine === 'vibedos' ? VIBEDOS_MAX_MEMORY_MB : V86_MAX_MEMORY_MB;
 	const recommendedMem = (() => {
 		if (draft.osFamily === 'dos') return 16;
@@ -599,7 +613,6 @@ function buildSystemPage(draft: VmConfig): HTMLElement {
 	const cpuForm = new QFormLayout();
 	cpuPane.setLayout(cpuForm);
 
-	const initialEngine = draft.engine ?? 'v86';
 	const hostCores = Math.max(1, typeof navigator !== 'undefined' && navigator.hardwareConcurrency ? navigator.hardwareConcurrency : 8);
 	const maxCpus = Math.max(8, hostCores);
 	const defaultCpuCountForEngine = (eng: VmEngine): number => {
@@ -681,12 +694,9 @@ function buildSystemPage(draft: VmConfig): HTMLElement {
 	accelPane.setLayout(accelForm);
 
 	const engineCombo = new QComboBox();
-	engineCombo.addItem('v86 (x86-32 WASM JIT)', 'v86');
-	engineCombo.addItem('unkernel (Linux 7.x SMP Multi-Core)', 'unkernel');
-	engineCombo.addItem('DosWasmX (DOSBox-X WASM)', 'doswasmx');
-	engineCombo.addItem('vibeDOS (Native x86 16/32-bit)', 'vibedos');
+	for (const opt of backendOptions) engineCombo.addItem(opt.label, opt.value);
 	engineCombo.setCurrentData(initialEngine);
-	accelForm.addRow('Emulation Engine:', engineCombo);
+	accelForm.addRow('Emulation Backend:', engineCombo);
 
 	const distroCombo = new QComboBox();
 	distroCombo.addItem('Alpine Linux 3.24 (local, sub-second boot)', 'alpine');
@@ -699,29 +709,42 @@ function buildSystemPage(draft: VmConfig): HTMLElement {
 	});
 	accelForm.addRow('unkernel Distro:', distroCombo);
 
-	engineCombo.currentDataChanged.connect((val) => {
-		const eng = val as VmEngine;
-		draft.engine = eng;
-		const isUnkernel = eng === 'unkernel';
-		distroCombo.setEnabled(isUnkernel);
-		if (eng === 'unkernel') {
-			if (!draft.cpuCount || draft.cpuCount <= 1) draft.cpuCount = Math.min(maxCpus, 4);
-			cpuSlider.setValue(draft.cpuCount);
-			if (!draft.unkernelDistro) draft.unkernelDistro = 'alpine';
-			if (draft.paeNx === undefined) paeNxCheck.setChecked(true);
-		} else if (eng === 'vibedos') {
-			if (!draft.cpuCount || draft.cpuCount <= 1) draft.cpuCount = Math.min(maxCpus, 2);
-			cpuSlider.setValue(draft.cpuCount);
-			if (draft.paeNx === undefined) paeNxCheck.setChecked(true);
-		} else {
-			draft.cpuCount = 1;
-			cpuSlider.setValue(1);
-		}
-	});
-
 	const jitCheck = new QCheckBox('Enable WebAssembly JIT Execution', initialEngine !== 'doswasmx' && initialEngine !== 'vibedos');
 	jitCheck.setEnabled(false);
 	accelForm.addRow('Hardware Virtualization:', jitCheck);
+
+	let syncingEngine = false;
+	const applyBackendChange = (val: string): void => {
+		if (syncingEngine) return;
+		syncingEngine = true;
+		try {
+			const eng = val as VmEngine;
+			draft.engine = eng;
+			mbBackendCombo.setCurrentData(eng);
+			engineCombo.setCurrentData(eng);
+			const isUnkernel = eng === 'unkernel';
+			distroCombo.setEnabled(isUnkernel);
+			jitCheck.setChecked(eng !== 'doswasmx' && eng !== 'vibedos');
+			if (eng === 'unkernel') {
+				if (!draft.cpuCount || draft.cpuCount <= 1) draft.cpuCount = Math.min(maxCpus, 4);
+				cpuSlider.setValue(draft.cpuCount);
+				if (!draft.unkernelDistro) draft.unkernelDistro = 'alpine';
+				if (draft.paeNx === undefined) paeNxCheck.setChecked(true);
+			} else if (eng === 'vibedos') {
+				if (!draft.cpuCount || draft.cpuCount <= 1) draft.cpuCount = Math.min(maxCpus, 2);
+				cpuSlider.setValue(draft.cpuCount);
+				if (draft.paeNx === undefined) paeNxCheck.setChecked(true);
+			} else {
+				draft.cpuCount = 1;
+				cpuSlider.setValue(1);
+			}
+		} finally {
+			syncingEngine = false;
+		}
+	};
+
+	mbBackendCombo.currentDataChanged.connect(applyBackendChange);
+	engineCombo.currentDataChanged.connect(applyBackendChange);
 	tabs.addTab(accelPane, 'Acceleration');
 
 	body.appendChild(tabs.element);

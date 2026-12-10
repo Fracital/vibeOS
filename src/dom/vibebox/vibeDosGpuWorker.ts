@@ -1034,24 +1034,7 @@ class VibeDosGpuRenderer {
 			this.post({ type: 'resize', width, height });
 		}
 
-		// Use WASM SIMD128 DirtyTileTracker (64x64 tiles) to detect truly changed rects
-		// and skip zero-change GPU uploads completely on idle frames.
-		const tracker = this.getDirtyTracker();
-		if (tracker && this.videoU32) {
-			const dirtyRects = tracker.updateFromRgba32(this.videoU32, width, height);
-			if (resized) {
-				this.uploadDirtyRows(videoBytes, width, height, 0, height, true);
-			} else if (dirtyRects.length === 0) {
-				if (!this.hasRenderedFrame) {
-					this.uploadDirtyRows(videoBytes, width, height, 0, height, false);
-					this.drawCurrentTexture();
-					this.hasRenderedFrame = true;
-				}
-				return;
-			} else {
-				this.uploadDirtyRects(videoBytes, width, dirtyRects);
-			}
-		} else if (dirtyH > 0) {
+		if (dirtyH > 0) {
 			this.uploadDirtyRows(videoBytes, width, height, y0, dirtyH, resized);
 		}
 

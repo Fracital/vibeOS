@@ -23,7 +23,6 @@ import { openGnomeDisks } from './gnomeDisks';
 import { openRistrettoWindow } from './ristretto';
 import { openRemminaWindow } from './remmina';
 import { launchStandaloneEmulator } from './emulator';
-import { launchStandaloneVibeDos } from './vibebox/qemuWindow';
 import { openBundledWin32App, openEmulatedWinXpApp, openSupermiumWin32App } from './win32Runner';
 import {
 	createKernelDesktop,
@@ -1921,16 +1920,6 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			launch: () => launchStandaloneEmulator(api, 'doswasmx'),
 		},
 		{
-			id: 'vibedos-emulator',
-			name: 'vibeDOS',
-			genericName: 'MS-DOS Emulator',
-			comment: 'Standalone vibeDOS MS-DOS emulator with QEMU GTK interface',
-			icon: emulatorIcon,
-			categories: ['System', 'Emulator'],
-			keywords: ['dos', 'msdos', 'vibedos', 'emulator', 'retro'],
-			launch: (args) => launchStandaloneVibeDos(api, args[0]),
-		},
-		{
 			id: 'emulator-windows95',
 			name: 'Windows 95',
 			comment: 'Windows 95 in vibeBox',
@@ -2942,7 +2931,6 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 		'emulator',
 		'v86-emulator',
 		'doswasmx-emulator',
-		'vibedos-emulator',
 		'gnome-disks',
 		'ristretto',
 		'remmina',

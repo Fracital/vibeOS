@@ -4,6 +4,13 @@
   Cross-Origin-Resource-Policy: cross-origin
   Origin-Agent-Cluster: ?1
 
+# HTML entrypoints are never content-hashed; never serve stale builds in Firefox or CDN cache
+/
+  Cache-Control: no-cache, no-store, must-revalidate
+
+/*.html
+  Cache-Control: no-cache, no-store, must-revalidate
+
 # native runtimes keep fixed file names: revalidate so a loader and its
 # .wasm module always come from the same staged build
 /native/*
@@ -22,7 +29,11 @@
   Cache-Control: public, max-age=31536000, immutable
 
 # Pre-compressed Brotli-11 vibeDOS VM snapshots: served raw and decompressed in JS
-# via src/dos/brotliDecode.ts (Cloudflare Workers Static Assets ignores Content-Encoding: br)
+# via src/dos/brotliDecode.ts (Cloudflare Workers Static Assets ignores Content-Encoding: br).
+# Revalidate on reload so updated snapshots are never pinned for a year in Firefox.
 /vibedos-states/*.vds.br
   Content-Type: application/octet-stream
-  Cache-Control: public, max-age=31536000, immutable
+  Cache-Control: public, max-age=0, must-revalidate
+
+/vibedos-previews/*
+  Cache-Control: public, max-age=0, must-revalidate

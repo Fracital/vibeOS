@@ -795,13 +795,8 @@ export function launchVmRuntime(
 	let allowClose = false;
 	let requestCloseDialog: (() => void) | null = null;
 
-	const isHiResGuest = vm.presetKey === 'windowsxp' || Boolean(vm.stateImageUrl);
-	const defaultWinWidth = isHiResGuest
-		? Math.min(820, Math.max(700, window.innerWidth - 32))
-		: 700;
-	const defaultWinHeight = isHiResGuest
-		? Math.min(680, Math.max(500, window.innerHeight - 56))
-		: 500;
+	const defaultWinWidth = Math.min(1040, Math.max(820, window.innerWidth - 48));
+	const defaultWinHeight = Math.min(844, Math.max(676, window.innerHeight - 72));
 
 	const win = api.openWindow({
 		title: `${cleanVmDisplayName(vm.name)} [Running] - vibeBox`,
@@ -1726,8 +1721,9 @@ export function launchVmRuntime(
 				const displayH = crt.height;
 				const vpW = viewport.clientWidth;
 				const vpH = viewport.clientHeight;
+				const overflowsViewport = vpW > 0 && vpH > 0 && (displayW > vpW || displayH > vpH);
 
-				if (fitToWindow) {
+				if (fitToWindow || overflowsViewport) {
 					viewport.style.overflow = 'hidden';
 					if (native.isGraphical) {
 						// Fit the 4:3 CRT display rectangle cleanly inside the viewport on window resize

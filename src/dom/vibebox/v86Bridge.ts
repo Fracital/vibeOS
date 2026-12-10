@@ -127,6 +127,58 @@ const SANDBOXP_MOUSE_BUFFER_SIZE = 9;
 const SANDBOXP_CURSOR_OFFSET = 0x023243e4;
 const SANDBOXP_CURSOR_BUFFER_SIZE = 10;
 const V86_UNACCEL_STEP = 3;
+const V86_STATE_MAGIC = 0x86768676;
+const ZSTD_STATE_MAGIC = 0xfd2fb528;
+const VIBEDOS_SNAPSHOT_ERROR =
+	'Cannot restore a vibeDOS snapshot into the v86 backend. Switch the VM backend to vibeDOS in Settings or cold boot.';
+
+function isVibeDosStateUrl(url?: string): boolean {
+	return Boolean(url && /\.vds(\.br)?(\?|$)/i.test(url));
+}
+
+function isStateImageFile(fileName: string | undefined, stateUrl: string | undefined): boolean {
+	if (!fileName || !stateUrl) return false;
+	if (fileName === stateUrl) return true;
+	const tail = stateUrl.split('/').pop();
+	return Boolean(tail && (fileName === tail || fileName.endsWith(`/${tail}`)));
+}
+
+function hasVds1Magic(buf: ArrayBuffer): boolean {
+	if (buf.byteLength < 4) return false;
+	const hdr = new Uint8Array(buf, 0, 4);
+	return hdr[0] === 0x56 && hdr[1] === 0x44 && hdr[2] === 0x53 && hdr[3] === 0x31;
+}
+
+function hasV86OrZstdMagic(buf: ArrayBuffer): boolean {
+	if (buf.byteLength < 4) return false;
+	const magic = new DataView(buf, 0, 4).getUint32(0, true);
+	return magic === V86_STATE_MAGIC || magic === ZSTD_STATE_MAGIC;
+}
+
+async function rejectIfVibeDosSnapshot(buf: ArrayBuffer): Promise<void> {
+	if (hasVds1Magic(buf)) {
+		throw new Error(VIBEDOS_SNAPSHOT_ERROR);
+	}
+	if (!hasV86OrZstdMagic(buf) && buf.byteLength >= 4) {
+		try {
+			const { brotliDecode } = await import('../../dos/brotliDecode');
+			const decoded = brotliDecode(new Uint8Array(buf));
+			if (
+				decoded.byteLength >= 4 &&
+				decoded[0] === 0x56 &&
+				decoded[1] === 0x44 &&
+				decoded[2] === 0x53 &&
+				decoded[3] === 0x31
+			) {
+				throw new Error(VIBEDOS_SNAPSHOT_ERROR);
+			}
+		} catch (error) {
+			if (error instanceof Error && error.message === VIBEDOS_SNAPSHOT_ERROR) {
+				throw error;
+			}
+		}
+	}
+}
 
 function hasSandboXpMouseBuffer(bytes: Uint8Array, offset = 0): boolean {
 	if (bytes.length < offset + SANDBOXP_MOUSE_BUFFER_SIZE) return false;
@@ -833,7 +885,11 @@ export class V86Session implements VmSession {
 							},
 						}
 					: {}),
-				...(!cold && this.config.stateImageUrl && !localState && !streamedStateBuf
+				...(!cold &&
+				this.config.stateImageUrl &&
+				!isVibeDosStateUrl(this.config.stateImageUrl) &&
+				!localState &&
+				!streamedStateBuf
 					? { initial_state: { url: this.config.stateImageUrl } }
 					: {}),
 				preserve_mac_from_state_image: this.config.preserveMacFromState ?? !streamed,
@@ -964,7 +1020,16 @@ export class V86Session implements VmSession {
 			vm.add_listener('download-error', (raw) => {
 				if (sequence !== this.generation || this.destroyed) return;
 				const event = raw as { file_name?: string };
-				this.callbacks.onError?.(`Failed to download ${event.file_name ?? 'disk'}`);
+				const fileName = event.file_name ?? 'disk';
+				if (v86Options.initial_state?.url && isStateImageFile(event.file_name, v86Options.initial_state.url)) {
+					console.warn(
+						`v86: failed to download saved state ${fileName} for ${this.config.name}, falling back to cold boot`
+					);
+					this.callbacks.onProgress?.(`Saved state unavailable (${fileName}), falling back to cold boot...`, 0);
+					void this.start(screenContainer, callbacks, { cold: true });
+					return;
+				}
+				this.callbacks.onError?.(`Failed to download ${fileName}`);
 			});
 
 			const resolveIdeDrive = (raw: unknown): 'hd' | 'cd' => {
@@ -1417,6 +1482,16 @@ export class V86Session implements VmSession {
 					resolveLoad?.();
 					resolveLoad = null;
 					const fileName = typeof msg.file_name === 'string' ? msg.file_name : 'disk';
+					if (v86Options.initial_state?.url && isStateImageFile(fileName, v86Options.initial_state.url)) {
+						console.warn(
+							`v86: failed to download saved state ${fileName} for ${this.config.name}, falling back to cold boot`
+						);
+						this.callbacks.onProgress?.(`Saved state unavailable (${fileName}), falling back to cold boot...`, 0);
+						if (sequence === this.generation && !this.destroyed) {
+							void this.start(screenContainer, callbacks, { cold: true });
+						}
+						break;
+					}
 					this.callbacks.onError?.(`Failed to download ${fileName}`);
 					break;
 				}
@@ -2156,8 +2231,16 @@ export class V86Session implements VmSession {
 
 	async restoreState(buf: ArrayBuffer): Promise<void> {
 		if (!this.instance) throw new Error('VM is not running');
+		await rejectIfVibeDosSnapshot(buf);
 		if (this.remoteActive) {
-			await this.requestRemoteRestoreState(buf);
+			try {
+				await this.requestRemoteRestoreState(buf);
+			} catch (error) {
+				const detail = error instanceof Error ? error.message : String(error);
+				throw new Error(
+					`Failed to restore v86 state (${detail}). The snapshot may be incompatible with this VM's v86 configuration; try a cold boot.`
+				);
+			}
 			if (!this.paused) {
 				this.remoteRunning = true;
 				vibeBoxStore.setState(this.vmId, 'running');
@@ -2167,7 +2250,14 @@ export class V86Session implements VmSession {
 		const wasRunning = this.instance.is_running();
 		if (wasRunning) await this.instance.stop();
 		this.sandboXpMouseActive = false;
-		await this.instance.restore_state(buf);
+		try {
+			await this.instance.restore_state(buf);
+		} catch (error) {
+			const detail = error instanceof Error ? error.message : String(error);
+			throw new Error(
+				`Failed to restore v86 state (${detail}). The snapshot may be incompatible with this VM's v86 configuration; try a cold boot.`
+			);
+		}
 		if (this.isSandboXp()) this.detectSandboXpMouseDriver(this.instance);
 		if (wasRunning) {
 			this.paused = false;

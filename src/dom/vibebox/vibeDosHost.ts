@@ -1518,11 +1518,9 @@ class VibeDosHostApp {
 		this.canvas.style.aspectRatio = `${w} / ${h}`;
 
 		if (this.scaleMode === 'fit') {
-			// Fit exact pixel dimensions so canvas.getBoundingClientRect() matches rendered
-			// guest pixels without stretching. Prefer crisp integer scaling (1x, 2x, ...)
-			// when the container fits at least 1x; preserve exact aspect ratio when downscaling.
-			const rawFactor = Math.min(vpW / w, vpH / h);
-			const factor = rawFactor >= 1 ? Math.floor(rawFactor) : rawFactor;
+			// Fit exact aspect ratio cleanly inside the container so canvas.getBoundingClientRect()
+			// matches rendered guest pixels without stretching or tiny letterboxed windows.
+			const factor = Math.min(vpW / w, vpH / h);
 			const cssW = Math.max(1, Math.min(vpW, Math.round(w * factor)));
 			const cssH = Math.max(1, Math.min(vpH, Math.round(h * factor)));
 			this.canvas.style.width = `${cssW}px`;
