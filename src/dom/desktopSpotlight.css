@@ -30,9 +30,10 @@
 }
 
 .vo-spotlight-head {
+	position: relative;
 	display: flex;
 	align-items: center;
-	justify-content: space-between;
+	justify-content: flex-start;
 	padding: 6px 12px;
 	background: #00000030;
 	border-bottom: 1px solid #ffffff0f;
@@ -47,32 +48,45 @@
 }
 
 .vo-spotlight-close {
+	position: absolute;
+	left: 50%;
+	top: 50%;
+	transform: translate(-50%, -50%);
 	display: flex;
 	align-items: center;
 	justify-content: center;
-	width: 20px;
-	height: 20px;
+	width: 12px;
+	height: 12px;
+	min-width: 0;
+	min-height: 0;
 	padding: 0;
+	margin: 0;
 	border: 0;
-	border-radius: 6px;
+	border-radius: 3px;
+	box-sizing: border-box;
+	appearance: none;
+	-webkit-appearance: none;
 	background: transparent;
-	color: #ffffffa5;
+	color: rgb(255 255 255 / 26%);
+	opacity: 0.55;
 	cursor: pointer;
 	transition:
 		color 150ms ease,
+		opacity 150ms ease,
 		background-color 150ms ease;
 }
 
 .vo-spotlight-close:hover,
 .vo-spotlight-close:focus-visible {
-	color: #ffffffdb;
-	background: rgb(255 255 255 / 12%);
+	color: rgb(255 255 255 / 62%);
+	opacity: 1;
+	background: rgb(255 255 255 / 6%);
 	outline: none;
 }
 
 .vo-spotlight-close svg {
-	width: 14px;
-	height: 14px;
+	width: 9px;
+	height: 9px;
 	display: block;
 	pointer-events: none;
 }
