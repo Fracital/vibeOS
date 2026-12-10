@@ -1,16 +1,26 @@
 // Standalone 32-bit x86-to-WASM Win32 HLE kernel runner.
 // Designed to run directly beside NtKernel OR inside a dedicated Web Worker
 // or separate-origin iframe via a typed postMessage protocol (framebuffer blits,
-// structured Win32 window/control tree snapshots, stdout/stderr, input, and VFS RPC).
+// structured Win32 window/control tree snapshots, stdout/stderr, audio PCM,
+// input, WM_COMMAND, WM_TIMER, and VFS RPC).
 
 import type { NtKernel } from '../ntoskrnl';
 import { GuestMemory } from './memory';
-import { HleImportRegistry, loadPe32, type LoadedPeImage, type LoadPeOptions } from './peLoader';
+import {
+	HleImportRegistry,
+	ModuleLoader,
+	type DllMainEntry,
+	type LoadedPeImage,
+	type LoadPeOptions,
+} from './peLoader';
 import { X86Cpu } from './cpu';
 import { WasmJitCache, type WasmJitStats } from './wasmJit';
+import { SharedGuestMemory, Win32ThreadManager, type ManagedThread } from './threading';
 import {
 	Win32HleSubsystem,
 	WM_CHAR,
+	WM_CLOSE,
+	WM_COMMAND,
 	WM_KEYDOWN,
 	WM_KEYUP,
 	WM_LBUTTONDOWN,
@@ -18,10 +28,211 @@ import {
 	WM_MOUSEMOVE,
 	type Win32HleCallbacks,
 	type Win32MessageBoxEvent,
+	type Win32ModuleLookup,
 	type Win32WindowTreeSnapshot,
 } from './win32Hle';
 
 const WNDPROC_RETURN_SENTINEL = 0xf0ff_fffc;
+const DLL_PROCESS_ATTACH = 1;
+
+// Additional Win32 message constants used by the runner and HTML renderer
+export const WM_TIMER = 0x0113;
+export const WM_RBUTTONDOWN = 0x0204;
+export const WM_RBUTTONUP = 0x0205;
+export const WM_MBUTTONDOWN = 0x0207;
+export const WM_MBUTTONUP = 0x0208;
+
+// Mouse key state flags (wParam for WM_MOUSE*)
+export const MK_LBUTTON = 0x0001;
+export const MK_RBUTTON = 0x0002;
+export const MK_SHIFT = 0x0004;
+export const MK_CONTROL = 0x0008;
+export const MK_MBUTTON = 0x0010;
+
+export type X86HleMouseKind = 'move' | 'ldown' | 'lup' | 'rdown' | 'rup' | 'mdown' | 'mup';
+
+export interface X86HleBundle {
+	exeName: string;
+	files: Record<string, Uint8Array>;
+	args?: string[];
+	env?: Record<string, string>;
+	cwd?: string;
+}
+
+export interface X86HleMountedBundle {
+	cwdPosix: string;
+	cwdWin: string;
+	exePosixPath: string;
+	exeWinPath: string;
+	mountedFiles: string[];
+}
+
+export interface X86HleDemoRecipe {
+	id: string;
+	title: string;
+	os: 'win2k' | 'win95';
+	exeName: string;
+	requiredFiles: readonly string[];
+	optionalFiles?: readonly string[];
+	defaultDir: string;
+	description: string;
+	retrowin32Query: string;
+	recommendedWindowSize: { width: number; height: number };
+}
+
+// Clean descriptors for classic retrowin32-style Win2k/Win95 demos.
+// No Microsoft binaries are bundled in git; callers supply user-provided files
+// or fetch from a configured archive base URL using fetchDemoBundle().
+export const RETROWIN32_DEMO_RECIPES: readonly X86HleDemoRecipe[] = [
+	{
+		id: 'winmine',
+		title: 'Minesweeper (Windows 2000)',
+		os: 'win2k',
+		exeName: 'winmine.exe',
+		requiredFiles: ['winmine.exe', 'msvcrt.dll'],
+		defaultDir: 'archive/win2k/',
+		description: 'Windows 2000 Minesweeper with custom GDI tile blits, timer LEDs, and right-click flagging.',
+		retrowin32Query: 'exe=winmine.exe&dir=archive%2fwin2k%2f&file=msvcrt.dll',
+		recommendedWindowSize: { width: 164, height: 248 },
+	},
+	{
+		id: 'sol',
+		title: 'Solitaire (Windows 2000)',
+		os: 'win2k',
+		exeName: 'sol.exe',
+		requiredFiles: ['sol.exe', 'cards.dll'],
+		defaultDir: 'archive/win2k/',
+		description: 'Windows 2000 Solitaire loading card face bitmaps from companion cards.dll.',
+		retrowin32Query: 'exe=sol.exe&dir=archive%2fwin2k%2f&file=cards.dll',
+		recommendedWindowSize: { width: 640, height: 480 },
+	},
+	{
+		id: 'freecell',
+		title: 'FreeCell (Windows 2000)',
+		os: 'win2k',
+		exeName: 'freecell.exe',
+		requiredFiles: ['freecell.exe', 'cards.dll'],
+		defaultDir: 'archive/win2k/',
+		description: 'Windows 2000 FreeCell using cards.dll card rendering and Win32 menu commands.',
+		retrowin32Query: 'exe=freecell.exe&dir=archive%2fwin2k%2f&file=cards.dll',
+		recommendedWindowSize: { width: 640, height: 480 },
+	},
+	{
+		id: 'calc',
+		title: 'Calculator (Windows 2000)',
+		os: 'win2k',
+		exeName: 'calc.exe',
+		requiredFiles: ['calc.exe'],
+		optionalFiles: ['msvcrt.dll'],
+		defaultDir: 'archive/win2k/',
+		description: 'Windows 2000 Calculator using standard Win32 BUTTON and EDIT controls.',
+		retrowin32Query: 'exe=calc.exe&dir=archive%2fwin2k%2f',
+		recommendedWindowSize: { width: 260, height: 260 },
+	},
+	{
+		id: 'notepad',
+		title: 'Notepad (Windows 2000)',
+		os: 'win2k',
+		exeName: 'notepad.exe',
+		requiredFiles: ['notepad.exe'],
+		optionalFiles: ['msvcrt.dll'],
+		defaultDir: 'archive/win2k/',
+		description: 'Windows 2000 Notepad with multiline EDIT control, menubar, and status bar.',
+		retrowin32Query: 'exe=notepad.exe&dir=archive%2fwin2k%2f',
+		recommendedWindowSize: { width: 520, height: 380 },
+	},
+];
+
+export function getDemoRecipeById(id: string): X86HleDemoRecipe | undefined {
+	const needle = id.trim().toLowerCase();
+	return RETROWIN32_DEMO_RECIPES.find((r) => r.id === needle || r.exeName.toLowerCase() === needle);
+}
+
+export function createBundleFromFileMap(
+	recipe: X86HleDemoRecipe,
+	files: Record<string, Uint8Array>,
+	options: { args?: string[]; env?: Record<string, string>; cwd?: string } = {},
+): X86HleBundle {
+	const lowerLookup = new Map<string, string>();
+	for (const name of Object.keys(files)) {
+		lowerLookup.set(name.toLowerCase(), name);
+	}
+	const missing: string[] = [];
+	for (const req of recipe.requiredFiles) {
+		if (!lowerLookup.has(req.toLowerCase())) {
+			missing.push(req);
+		}
+	}
+	if (missing.length > 0) {
+		throw new Error(`Demo bundle "${recipe.id}" is missing required files: ${missing.join(', ')}`);
+	}
+	return {
+		exeName: recipe.exeName,
+		files: { ...files },
+		args: options.args,
+		env: options.env,
+		cwd: options.cwd ?? `C:\\Demos\\${recipe.id}`,
+	};
+}
+
+export async function fetchDemoBundle(
+	recipe: X86HleDemoRecipe,
+	archiveBaseUrl: string,
+	options: {
+		fetcher?: typeof fetch;
+		args?: string[];
+		env?: Record<string, string>;
+		cwd?: string;
+	} = {},
+): Promise<X86HleBundle> {
+	const doFetch = options.fetcher ?? globalThis.fetch;
+	if (typeof doFetch !== 'function') {
+		throw new Error('fetch is not available in this environment');
+	}
+	const base = archiveBaseUrl.replace(/\/+$/, '');
+	const dir = recipe.defaultDir.replace(/^\/+|\/+$/g, '');
+	const prefix = dir ? `${base}/${dir}` : base;
+
+	const files: Record<string, Uint8Array> = {};
+	for (const fileName of recipe.requiredFiles) {
+		const url = `${prefix}/${encodeURIComponent(fileName)}`;
+		const res = await doFetch(url);
+		if (!res.ok) {
+			throw new Error(`Failed to fetch required demo file ${fileName} from ${url} (HTTP ${res.status})`);
+		}
+		files[fileName] = new Uint8Array(await res.arrayBuffer());
+	}
+	if (recipe.optionalFiles) {
+		for (const fileName of recipe.optionalFiles) {
+			const url = `${prefix}/${encodeURIComponent(fileName)}`;
+			try {
+				const res = await doFetch(url);
+				if (res.ok) {
+					files[fileName] = new Uint8Array(await res.arrayBuffer());
+				}
+			} catch {
+				// Optional companion DLLs are best-effort.
+			}
+		}
+	}
+
+	return createBundleFromFileMap(recipe, files, {
+		args: options.args,
+		env: options.env,
+		cwd: options.cwd,
+	});
+}
+
+export interface X86HleAudioPacket {
+	sampleRate: number;
+	channels: number;
+	format: 'f32' | 'i16';
+	pcm: ArrayBuffer;
+}
+
+export interface X86HleKernelCallbacks extends Omit<Win32HleCallbacks, 'onInvokeWndProc'> {
+	onAudioPcm?: (packet: X86HleAudioPacket) => void;
+}
 
 export interface X86HleRunOptions {
 	kernel: NtKernel;
@@ -30,11 +241,12 @@ export interface X86HleRunOptions {
 	stdin?: string | Uint8Array;
 	memoryMb?: number;
 	maxMemoryMb?: number;
+	sharedMemory?: boolean;
 	enableJit?: boolean;
 	jitThreshold?: number;
 	maxSteps?: number;
 	loadOptions?: LoadPeOptions;
-	callbacks?: Omit<Win32HleCallbacks, 'onInvokeWndProc'>;
+	callbacks?: X86HleKernelCallbacks;
 }
 
 export interface X86HleRunResult {
@@ -50,45 +262,347 @@ export interface X86HleRunResult {
 	messageBoxes: Win32MessageBoxEvent[];
 }
 
+export interface X86HleFrameResult {
+	steps: number;
+	instructions: number;
+	exited: boolean;
+	exitCode: number;
+	halted: boolean;
+	dirtyWindows: number[];
+}
+
+export interface X86HleStepLoopOptions {
+	maxInstructionsPerFrame?: number;
+	frameIntervalMs?: number;
+	onFrame?: (result: X86HleFrameResult) => void;
+	onExit?: (result: X86HleRunResult) => void;
+	onError?: (error: unknown) => void;
+}
+
+export interface X86HleStepLoopHandle {
+	stop: () => void;
+	isRunning: () => boolean;
+}
+
+interface RegisteredTimer {
+	hwnd: number;
+	timerId: number;
+	intervalMs: number;
+	lastFiredMs: number;
+}
+
+function sanitizeRelativeBundlePath(name: string): string {
+	const parts = name
+		.replace(/\\/g, '/')
+		.split('/')
+		.filter((p) => p.length > 0 && p !== '.' && p !== '..');
+	if (parts.length === 0) {
+		throw new Error(`Invalid bundle file path: ${name}`);
+	}
+	return parts.join('/');
+}
+
+function quoteWinArg(arg: string): string {
+	if (!/[\s"]/.test(arg)) return arg;
+	return `"${arg.replace(/"/g, '\\"')}"`;
+}
+
 export class X86HleKernel {
 	readonly kernel: NtKernel;
 	readonly mem: GuestMemory;
 	readonly imports: HleImportRegistry;
+	readonly moduleLoader: ModuleLoader;
+	readonly threads: Win32ThreadManager;
 	readonly cpu: X86Cpu;
 	readonly jit: WasmJitCache | null;
 	readonly win32: Win32HleSubsystem;
 	loadedImage: LoadedPeImage | null = null;
+	readonly mountedBundleFiles = new Map<string, Uint8Array>();
+	private readonly modulePaths = new Map<number, string>();
+	private readonly initializedDlls = new Set<number>();
+	private mountedCwdPosix: string | null = null;
+	private mountedCwdWin: string | null = null;
 	private readonly maxSteps: number;
+	private readonly callbacks: X86HleKernelCallbacks;
+	private readonly timers = new Map<string, RegisteredTimer>();
+	private lastTreeSignature = '';
 
 	constructor(options: X86HleRunOptions) {
 		this.kernel = options.kernel;
-		this.mem = new GuestMemory(options.memoryMb ?? 16, options.maxMemoryMb ?? 64);
+		this.mem = options.sharedMemory
+			? new SharedGuestMemory(options.memoryMb ?? 16, options.maxMemoryMb ?? 64)
+			: new GuestMemory(options.memoryMb ?? 16, options.maxMemoryMb ?? 64);
 		this.imports = new HleImportRegistry();
+		this.moduleLoader = new ModuleLoader(this.mem, this.imports);
+		this.threads = new Win32ThreadManager(this.mem, {
+			cooperativeRunner: (thread) => this.runGuestThreadCooperative(thread),
+		});
 		this.cpu = new X86Cpu(this.mem);
 		this.jit = (options.enableJit ?? true) ? new WasmJitCache(options.jitThreshold ?? 2) : null;
 		this.maxSteps = options.maxSteps ?? 10_000_000;
+		this.callbacks = options.callbacks ?? {};
+
+		const userOnAudioPlay = options.callbacks?.onAudioPlay;
+		const userOnAudioPcm = options.callbacks?.onAudioPcm;
+		const bridgedAudioPlay =
+			userOnAudioPlay || userOnAudioPcm
+				? (pcm: Float32Array, sampleRate: number, channels: number) => {
+						if (userOnAudioPlay) {
+							userOnAudioPlay(pcm, sampleRate, channels);
+						}
+						if (userOnAudioPcm) {
+							const copy = new Float32Array(pcm);
+							userOnAudioPcm({
+								sampleRate,
+								channels,
+								format: 'f32',
+								pcm: copy.buffer,
+							});
+						}
+				  }
+				: undefined;
 
 		this.win32 = new Win32HleSubsystem(this.kernel, this.mem, this.imports, {
 			commandLine: options.commandLine,
 			env: options.env,
 			stdin: options.stdin,
+			threadManager: this.threads,
 			callbacks: {
 				...options.callbacks,
+				onAudioPlay: bridgedAudioPlay,
 				onInvokeWndProc: (wndProc, hwnd, msg, wParam, lParam) =>
 					this.invokeGuestStdcall(wndProc, [hwnd, msg, wParam, lParam]),
 			},
 		});
+		this.win32.setModuleLookup(this.createModuleLookup());
 	}
 
-	loadPe(bytes: Uint8Array, loadOptions: LoadPeOptions = {}): LoadedPeImage {
-		const loaded = loadPe32(bytes, this.mem, this.imports, loadOptions);
+	private resolveDllBytesSync(dllName: string): Uint8Array | null {
+		const slashIdx = Math.max(dllName.lastIndexOf('/'), dllName.lastIndexOf('\\'));
+		const base = (slashIdx >= 0 ? dllName.slice(slashIdx + 1) : dllName).trim().toLowerCase();
+		if (!base) return null;
+		const candidates = base.includes('.') ? [base] : [base, `${base}.dll`];
+		for (const cand of candidates) {
+			const direct = this.mountedBundleFiles.get(cand);
+			if (direct) return direct;
+			for (const [key, bytes] of this.mountedBundleFiles.entries()) {
+				if (key === cand || key.endsWith(`/${cand}`)) {
+					return bytes;
+				}
+			}
+		}
+		return null;
+	}
+
+	private async resolveDllBytesAsync(dllName: string): Promise<Uint8Array | null> {
+		const fromBundle = this.resolveDllBytesSync(dllName);
+		if (fromBundle) return fromBundle;
+
+		const slashIdx = Math.max(dllName.lastIndexOf('/'), dllName.lastIndexOf('\\'));
+		const base = (slashIdx >= 0 ? dllName.slice(slashIdx + 1) : dllName).trim();
+		if (!base) return null;
+		const names = base.includes('.') ? [base] : [base, `${base}.dll`];
+		const searchDirs: string[] = [];
+		if (this.mountedCwdPosix) searchDirs.push(this.mountedCwdPosix);
+		searchDirs.push('/Windows/System32', '/Windows');
+
+		for (const dir of searchDirs) {
+			for (const name of names) {
+				const candidatePath = `${dir}/${name}`;
+				try {
+					if (await this.kernel.fs.exists(candidatePath)) {
+						return await this.kernel.fs.readFileBytes(candidatePath);
+					}
+				} catch {
+					// Ignore unreadable VFS paths during DLL search.
+				}
+			}
+		}
+		return null;
+	}
+
+	private recordLoadedModules(cwdWin: string | null): void {
+		const dirPrefix = (cwdWin ?? 'C:\\Windows\\System32').replace(/\\+$/, '');
+		for (const mod of this.moduleLoader.listModules()) {
+			this.win32.loadedModules.set(mod.name, mod.loadBase);
+			this.win32.moduleNamesByHandle.set(mod.loadBase, mod.name);
+			if (!this.modulePaths.has(mod.loadBase)) {
+				this.modulePaths.set(mod.loadBase, `${dirPrefix}\\${mod.name}`);
+			}
+		}
+	}
+
+	private invokeDllMains(dllMains: DllMainEntry[]): void {
+		for (const entry of dllMains) {
+			if (entry.entryPoint === 0 || this.initializedDlls.has(entry.hModule)) {
+				continue;
+			}
+			this.initializedDlls.add(entry.hModule);
+			this.cpu.callGuestStdcall(
+				entry.entryPoint,
+				[entry.hModule, DLL_PROCESS_ATTACH, 0],
+				(thunkAddr) => {
+					void this.win32.dispatch(this.cpu, thunkAddr);
+				},
+			);
+		}
+	}
+
+	private createModuleLookup(): Win32ModuleLookup {
+		return {
+			findModule: (name: string) => {
+				const mod = this.moduleLoader.getModule(name);
+				return mod ? mod.loadBase : null;
+			},
+			loadModule: async (name: string) => {
+				const existing = this.moduleLoader.getModule(name);
+				if (existing) return existing.loadBase;
+				const bytes = await this.resolveDllBytesAsync(name);
+				if (!bytes || bytes.byteLength < 0x40) return null;
+				const res = this.moduleLoader.loadDll(name, bytes, (dep) => this.resolveDllBytesSync(dep));
+				this.recordLoadedModules(this.mountedCwdWin);
+				this.invokeDllMains(res.dllMains);
+				return res.module.loadBase;
+			},
+			getProcAddress: (hModule: number, nameOrOrdinal: string | number) => {
+				const mod = this.moduleLoader.getModule(hModule);
+				if (!mod) return null;
+				return this.moduleLoader.resolveExport(hModule, nameOrOrdinal, (dep) => this.resolveDllBytesSync(dep));
+			},
+			getModuleFileName: (hModule: number) => {
+				const recorded = this.modulePaths.get(hModule >>> 0);
+				if (recorded) return recorded;
+				const mod = this.moduleLoader.getModule(hModule);
+				if (!mod) return null;
+				const dir = (this.mountedCwdWin ?? 'C:\\Windows\\System32').replace(/\\+$/, '');
+				return `${dir}\\${mod.name}`;
+			},
+			findResource: (hModule: number, type: number | string, name: number | string) => {
+				const targetHandle = hModule !== 0 ? hModule >>> 0 : (this.loadedImage?.loadBase ?? 0);
+				const mod = this.moduleLoader.getModule(targetHandle);
+				if (!mod || !mod.resources) return null;
+				const res = mod.resources.findResource(type, name);
+				if (!res) return null;
+				return {
+					data: res.data,
+					guestAddr: (mod.loadBase + res.dataRva) >>> 0,
+				};
+			},
+			loadString: (hModule: number, id: number) => {
+				const targetHandle = hModule !== 0 ? hModule >>> 0 : (this.loadedImage?.loadBase ?? 0);
+				const mod = this.moduleLoader.getModule(targetHandle);
+				if (!mod || !mod.resources) return null;
+				return mod.resources.loadString(id);
+			},
+		};
+	}
+
+	async mountBundle(bundle: X86HleBundle): Promise<X86HleMountedBundle> {
+		await this.kernel.init();
+
+		const cwdInput = bundle.cwd ?? 'C:\\Users\\user\\app';
+		const cwdPosix = this.kernel.objectManager.windowsToPosix(cwdInput);
+		await this.kernel.fs.mkdir(cwdPosix, { recursive: true });
+
+		if (bundle.env) {
+			for (const [k, v] of Object.entries(bundle.env)) {
+				this.win32.env.set(k.toUpperCase(), v);
+			}
+		}
+
+		const mountedFiles: string[] = [];
+		let matchedExeKey: string | null = null;
+		const wantedExeLower = sanitizeRelativeBundlePath(bundle.exeName).toLowerCase();
+
+		for (const [rawName, data] of Object.entries(bundle.files)) {
+			const rel = sanitizeRelativeBundlePath(rawName);
+			const fullPosix = `${cwdPosix}/${rel}`;
+			const slashIdx = fullPosix.lastIndexOf('/');
+			if (slashIdx > 0) {
+				await this.kernel.fs.mkdir(fullPosix.slice(0, slashIdx), { recursive: true });
+			}
+			await this.kernel.fs.writeFileBytes(fullPosix, data);
+			this.mountedBundleFiles.set(rel.toLowerCase(), data);
+			mountedFiles.push(fullPosix);
+
+			if (rel.toLowerCase() === wantedExeLower || rel.toLowerCase().endsWith(`/${wantedExeLower}`)) {
+				matchedExeKey = rel;
+			}
+		}
+
+		if (!matchedExeKey) {
+			throw new Error(`Bundle is missing executable "${bundle.exeName}"`);
+		}
+
+		const exePosixPath = `${cwdPosix}/${matchedExeKey}`;
+		const cwdWin = cwdInput.includes(':') ? cwdInput : `C:\\Users\\user\\app`;
+		const exeWinPath = `${cwdWin.replace(/\\+$/, '')}\\${matchedExeKey.replace(/\//g, '\\')}`;
+		this.mountedCwdPosix = cwdPosix;
+		this.mountedCwdWin = cwdWin;
+
+		// Ensure the working directory is first in PATH so LoadLibrary finds companion DLLs
+		const prevPath = this.win32.env.get('PATH') ?? 'C:\\Windows\\System32;C:\\Windows';
+		if (!prevPath.toLowerCase().startsWith(cwdWin.toLowerCase())) {
+			this.win32.env.set('PATH', `${cwdWin};${prevPath}`);
+		}
+
+		return {
+			cwdPosix,
+			cwdWin,
+			exePosixPath,
+			exeWinPath,
+			mountedFiles,
+		};
+	}
+
+	async loadBundle(bundle: X86HleBundle, loadOptions: LoadPeOptions = {}): Promise<{
+		mounted: X86HleMountedBundle;
+		loaded: LoadedPeImage;
+	}> {
+		const mounted = await this.mountBundle(bundle);
+		const exeBytes = await this.kernel.fs.readFileBytes(mounted.exePosixPath);
+		const loaded = this.loadExe(bundle.exeName, exeBytes, loadOptions);
+		this.modulePaths.set(loaded.loadBase, mounted.exeWinPath);
+
+		if (bundle.args && bundle.args.length > 0) {
+			const cmdLine = [quoteWinArg(mounted.exeWinPath), ...bundle.args.map(quoteWinArg)].join(' ');
+			this.win32.env.set('VIBEOS_CMDLINE', cmdLine);
+		}
+
+		return { mounted, loaded };
+	}
+
+	async runBundle(
+		bundle: X86HleBundle,
+		loadOptions: LoadPeOptions = {},
+		maxSteps = this.maxSteps,
+	): Promise<X86HleRunResult> {
+		await this.loadBundle(bundle, loadOptions);
+		return this.runLoaded(maxSteps);
+	}
+
+	loadExe(exeName: string, bytes: Uint8Array, loadOptions: LoadPeOptions = {}): LoadedPeImage {
+		const res = this.moduleLoader.loadExe(
+			exeName,
+			bytes,
+			(dep) => this.resolveDllBytesSync(dep),
+			loadOptions,
+		);
+		const loaded = res.loadedImage;
 		this.loadedImage = loaded;
 		this.win32.setImageBase(loaded.loadBase);
 		this.cpu.eip = loaded.entryPoint;
 		this.cpu.esp = loaded.stackTop;
 		this.cpu.halted = false;
 		if (this.jit) this.jit.invalidateAll();
+
+		this.recordLoadedModules(this.mountedCwdWin);
+		this.invokeDllMains(res.dllMains);
 		return loaded;
+	}
+
+	loadPe(bytes: Uint8Array, loadOptions: LoadPeOptions = {}): LoadedPeImage {
+		return this.loadExe('app.exe', bytes, loadOptions);
 	}
 
 	async runLoaded(maxSteps = this.maxSteps): Promise<X86HleRunResult> {
@@ -113,6 +627,152 @@ export class X86HleKernel {
 			}
 		}
 
+		return this.buildRunResult(steps);
+	}
+
+	async runPe(bytes: Uint8Array, loadOptions: LoadPeOptions = {}, maxSteps = this.maxSteps): Promise<X86HleRunResult> {
+		this.loadPe(bytes, loadOptions);
+		return this.runLoaded(maxSteps);
+	}
+
+	// Execute a bounded instruction slice, tick WM_TIMER timers, and flush dirty
+	// framebuffers and window tree updates without blocking the browser UI thread.
+	async runFrame(maxInstructions = 50_000): Promise<X86HleFrameResult> {
+		if (!this.loadedImage) {
+			throw new Error('No PE32 image loaded into X86HleKernel');
+		}
+
+		this.tickTimers(Date.now());
+
+		let steps = 0;
+		const startInsns = this.cpu.instructionCount;
+		while (
+			!this.cpu.halted &&
+			!this.win32.exited &&
+			steps < maxInstructions &&
+			this.cpu.instructionCount - startInsns < maxInstructions
+		) {
+			steps++;
+			if (this.mem.isHleThunk(this.cpu.eip)) {
+				await this.win32.dispatch(this.cpu, this.cpu.eip);
+				continue;
+			}
+			if (this.jit && this.jit.tryExecute(this.cpu)) {
+				continue;
+			}
+			const res = this.cpu.step();
+			if (res.kind === 'hle') {
+				await this.win32.dispatch(this.cpu, res.thunkAddr);
+			} else if (res.kind === 'int3' || res.kind === 'halted') {
+				break;
+			}
+		}
+
+		const dirtyWindows: number[] = [];
+		for (const win of this.win32.getAllWindows()) {
+			if (win.dirty) {
+				win.dirty = false;
+				dirtyWindows.push(win.hwnd);
+				if (this.callbacks.onFramebufferUpdate) {
+					this.callbacks.onFramebufferUpdate(win.hwnd, win.width, win.height, win.framebuffer);
+				}
+			}
+		}
+
+		if (this.callbacks.onWindowTreeUpdate) {
+			const tree = this.win32.getWindowTreeSnapshot();
+			const sig = JSON.stringify(tree);
+			if (sig !== this.lastTreeSignature) {
+				this.lastTreeSignature = sig;
+				this.callbacks.onWindowTreeUpdate(tree);
+			}
+		}
+
+		return {
+			steps,
+			instructions: this.cpu.instructionCount,
+			exited: this.win32.exited,
+			exitCode: this.win32.exitCode,
+			halted: this.cpu.halted,
+			dirtyWindows,
+		};
+	}
+
+	// Cooperative browser/worker frame loop interleaving guest execution,
+	// WM_TIMER ticks, queued mouse/keyboard/WM_COMMAND events, and renders.
+	stepLoop(options: X86HleStepLoopOptions = {}): X86HleStepLoopHandle {
+		const maxPerFrame = options.maxInstructionsPerFrame ?? 50_000;
+		const intervalMs = options.frameIntervalMs ?? 16;
+		let running = true;
+		let totalSteps = 0;
+		let rafId: number | null = null;
+		let timeoutId: ReturnType<typeof setTimeout> | null = null;
+
+		const scheduleNext = () => {
+			if (!running) return;
+			const g = globalThis as unknown as {
+				requestAnimationFrame?: (cb: () => void) => number;
+			};
+			if (typeof g.requestAnimationFrame === 'function' && intervalMs <= 20) {
+				rafId = g.requestAnimationFrame(() => {
+					rafId = null;
+					void tick();
+				});
+			} else {
+				timeoutId = setTimeout(() => {
+					timeoutId = null;
+					void tick();
+				}, intervalMs);
+			}
+		};
+
+		const tick = async () => {
+			if (!running) return;
+			try {
+				const frame = await this.runFrame(maxPerFrame);
+				totalSteps += frame.steps;
+				if (options.onFrame) options.onFrame(frame);
+				if (frame.exited || frame.halted) {
+					running = false;
+					if (options.onExit && this.loadedImage) {
+						options.onExit(this.buildRunResult(totalSteps));
+					}
+					return;
+				}
+				scheduleNext();
+			} catch (err) {
+				running = false;
+				if (options.onError) {
+					options.onError(err);
+				}
+			}
+		};
+
+		scheduleNext();
+
+		return {
+			stop: () => {
+				running = false;
+				const g = globalThis as unknown as {
+					cancelAnimationFrame?: (id: number) => void;
+				};
+				if (rafId !== null && typeof g.cancelAnimationFrame === 'function') {
+					g.cancelAnimationFrame(rafId);
+					rafId = null;
+				}
+				if (timeoutId !== null) {
+					clearTimeout(timeoutId);
+					timeoutId = null;
+				}
+			},
+			isRunning: () => running,
+		};
+	}
+
+	private buildRunResult(steps: number): X86HleRunResult {
+		if (!this.loadedImage) {
+			throw new Error('No PE32 image loaded into X86HleKernel');
+		}
 		return {
 			exitCode: this.win32.exitCode,
 			exited: this.win32.exited,
@@ -127,11 +787,6 @@ export class X86HleKernel {
 			windowTree: this.win32.getWindowTreeSnapshot(),
 			messageBoxes: [...this.win32.messageBoxes],
 		};
-	}
-
-	async runPe(bytes: Uint8Array, loadOptions: LoadPeOptions = {}, maxSteps = this.maxSteps): Promise<X86HleRunResult> {
-		this.loadPe(bytes, loadOptions);
-		return this.runLoaded(maxSteps);
 	}
 
 	private async invokeGuestStdcall(entryAddr: number, args: number[]): Promise<number> {
@@ -166,12 +821,142 @@ export class X86HleKernel {
 		return retVal;
 	}
 
-	injectKeyEvent(hwnd: number, kind: 'down' | 'up' | 'char', keyCode: number): void {
+	private async runGuestThreadCooperative(thread: ManagedThread): Promise<number> {
+		const savedRegs = new Uint32Array(this.cpu.regs);
+		const savedEip = this.cpu.eip;
+		const savedEflags = this.cpu.eflags;
+		const savedFsBase = this.cpu.fsBase;
+		const savedHalted = this.cpu.halted;
+
+		this.cpu.regs.fill(0);
+		this.cpu.esp = thread.stackBase;
+		this.cpu.fsBase = thread.tebAddr;
+		this.cpu.halted = false;
+
+		// Win32 ThreadProc is stdcall: DWORD WINAPI ThreadProc(LPVOID lpParameter)
+		this.cpu.push32(thread.param);
+		this.cpu.push32(WNDPROC_RETURN_SENTINEL);
+		this.cpu.eip = thread.startAddr;
+
+		let guard = 0;
+		while (
+			!this.cpu.halted &&
+			!thread.terminated &&
+			!this.win32.exited &&
+			this.cpu.eip !== WNDPROC_RETURN_SENTINEL &&
+			guard < 1_000_000
+		) {
+			guard++;
+			if (this.mem.isHleThunk(this.cpu.eip)) {
+				await this.win32.dispatch(this.cpu, this.cpu.eip);
+				continue;
+			}
+			if (this.jit && this.jit.tryExecute(this.cpu)) {
+				continue;
+			}
+			const res = this.cpu.step();
+			if (res.kind === 'hle') {
+				await this.win32.dispatch(this.cpu, res.thunkAddr);
+			} else if (res.kind === 'int3' || res.kind === 'halted') {
+				break;
+			}
+		}
+
+		const retVal = thread.terminated ? thread.exitCode : (this.cpu.eax >>> 0);
+		this.cpu.regs.set(savedRegs);
+		this.cpu.eip = savedEip;
+		this.cpu.eflags = savedEflags;
+		this.cpu.fsBase = savedFsBase;
+		this.cpu.halted = savedHalted || this.win32.exited;
+		return retVal;
+	}
+
+	injectKeyEvent(hwnd: number, kind: 'down' | 'up' | 'char', keyCode: number, lParam = 0): void {
 		const message = kind === 'down' ? WM_KEYDOWN : kind === 'up' ? WM_KEYUP : WM_CHAR;
 		this.win32.postMessage({
 			hwnd,
 			message,
 			wParam: keyCode >>> 0,
+			lParam: lParam >>> 0,
+			time: Date.now() >>> 0,
+			ptX: 0,
+			ptY: 0,
+		});
+	}
+
+	injectMouseEvent(hwnd: number, kind: X86HleMouseKind, x: number, y: number, buttons?: number): void {
+		let message: number;
+		let defaultButtons = 0;
+		switch (kind) {
+			case 'move':
+				message = WM_MOUSEMOVE;
+				break;
+			case 'ldown':
+				message = WM_LBUTTONDOWN;
+				defaultButtons = MK_LBUTTON;
+				break;
+			case 'lup':
+				message = WM_LBUTTONUP;
+				break;
+			case 'rdown':
+				message = WM_RBUTTONDOWN;
+				defaultButtons = MK_RBUTTON;
+				break;
+			case 'rup':
+				message = WM_RBUTTONUP;
+				break;
+			case 'mdown':
+				message = WM_MBUTTONDOWN;
+				defaultButtons = MK_MBUTTON;
+				break;
+			case 'mup':
+				message = WM_MBUTTONUP;
+				break;
+		}
+		const ix = Math.trunc(x);
+		const iy = Math.trunc(y);
+		const lParam = ((iy & 0xffff) << 16) | (ix & 0xffff);
+		this.win32.postMessage({
+			hwnd,
+			message,
+			wParam: (buttons !== undefined ? buttons : defaultButtons) >>> 0,
+			lParam: lParam >>> 0,
+			time: Date.now() >>> 0,
+			ptX: ix,
+			ptY: iy,
+		});
+	}
+
+	injectCommand(hwnd: number, id: number, notifyCode = 0, controlHwnd = 0): void {
+		const wParam = (((notifyCode & 0xffff) << 16) | (id & 0xffff)) >>> 0;
+		this.win32.postMessage({
+			hwnd,
+			message: WM_COMMAND,
+			wParam,
+			lParam: controlHwnd >>> 0,
+			time: Date.now() >>> 0,
+			ptX: 0,
+			ptY: 0,
+		});
+	}
+
+	injectTimer(hwnd: number, timerId = 1, nowMs = Date.now()): void {
+		this.win32.postMessage({
+			hwnd,
+			message: WM_TIMER,
+			wParam: timerId >>> 0,
+			lParam: 0,
+			time: nowMs >>> 0,
+			ptX: 0,
+			ptY: 0,
+		});
+	}
+
+	injectClose(hwnd: number): void {
+		this.win32.postMessage({
+			hwnd,
+			message: WM_CLOSE,
+			wParam: 0,
 			lParam: 0,
 			time: Date.now() >>> 0,
 			ptX: 0,
@@ -179,18 +964,36 @@ export class X86HleKernel {
 		});
 	}
 
-	injectMouseEvent(hwnd: number, kind: 'move' | 'ldown' | 'lup', x: number, y: number): void {
-		const message = kind === 'move' ? WM_MOUSEMOVE : kind === 'ldown' ? WM_LBUTTONDOWN : WM_LBUTTONUP;
-		const lParam = ((y & 0xffff) << 16) | (x & 0xffff);
-		this.win32.postMessage({
-			hwnd,
-			message,
-			wParam: kind === 'ldown' ? 1 : 0,
-			lParam: lParam >>> 0,
-			time: Date.now() >>> 0,
-			ptX: x,
-			ptY: y,
+	registerTimer(hwnd: number, timerId: number, intervalMs: number): void {
+		const key = `${hwnd >>> 0}:${timerId >>> 0}`;
+		this.timers.set(key, {
+			hwnd: hwnd >>> 0,
+			timerId: timerId >>> 0,
+			intervalMs: Math.max(10, Math.trunc(intervalMs)),
+			lastFiredMs: Date.now(),
 		});
+	}
+
+	unregisterTimer(hwnd: number, timerId: number): void {
+		this.timers.delete(`${hwnd >>> 0}:${timerId >>> 0}`);
+	}
+
+	tickTimers(nowMs = Date.now()): number {
+		let fired = 0;
+		for (const timer of this.timers.values()) {
+			if (nowMs - timer.lastFiredMs >= timer.intervalMs) {
+				timer.lastFiredMs = nowMs;
+				this.injectTimer(timer.hwnd, timer.timerId, nowMs);
+				fired++;
+			}
+		}
+		return fired;
+	}
+
+	emitAudioPcm(packet: X86HleAudioPacket): void {
+		if (this.callbacks.onAudioPcm) {
+			this.callbacks.onAudioPcm(packet);
+		}
 	}
 
 	getWindowFramebuffer(hwnd: number): { width: number; height: number; rgba: Uint8ClampedArray } | null {
@@ -209,17 +1012,34 @@ export class X86HleKernel {
 // -----------------------------------------------------------------------------
 
 export type X86HleHostMessage =
-	| { type: 'run-pe'; peBytes: ArrayBuffer; commandLine?: string; env?: Record<string, string> }
-	| { type: 'key-event'; hwnd: number; kind: 'down' | 'up' | 'char'; keyCode: number }
-	| { type: 'mouse-event'; hwnd: number; kind: 'move' | 'ldown' | 'lup'; x: number; y: number }
+	| { type: 'run-pe'; peBytes: ArrayBuffer; commandLine?: string; env?: Record<string, string>; stepMode?: 'run' | 'loop' }
+	| {
+			type: 'run-bundle';
+			exeName: string;
+			files: Record<string, ArrayBuffer>;
+			args?: string[];
+			env?: Record<string, string>;
+			cwd?: string;
+			stepMode?: 'run' | 'loop';
+	  }
+	| { type: 'key-event'; hwnd: number; kind: 'down' | 'up' | 'char'; keyCode: number; lParam?: number }
+	| { type: 'mouse-event'; hwnd: number; kind: X86HleMouseKind; x: number; y: number; buttons?: number }
+	| { type: 'command'; hwnd: number; id: number; notifyCode?: number; controlHwnd?: number }
+	| { type: 'timer'; hwnd?: number; timerId?: number; nowMs?: number }
+	| { type: 'close-window'; hwnd: number }
+	| { type: 'step-frame'; maxInstructions?: number }
+	| { type: 'stop' }
 	| { type: 'vfs-response'; reqId: number; ok: boolean; data?: unknown; error?: string };
 
 export type X86HleWorkerMessage =
+	| { type: 'ready'; origin?: string; exeName?: string }
 	| { type: 'stdout'; text: string }
 	| { type: 'stderr'; text: string }
 	| { type: 'framebuffer'; hwnd: number; width: number; height: number; rgba: ArrayBuffer }
 	| { type: 'window-tree'; tree: Win32WindowTreeSnapshot }
 	| { type: 'message-box'; event: Win32MessageBoxEvent }
+	| { type: 'audio'; sampleRate: number; channels: number; format: 'f32' | 'i16'; pcm: ArrayBuffer }
+	| { type: 'frame-done'; steps: number; instructions: number; exited: boolean; exitCode: number }
 	| { type: 'exit'; exitCode: number; instructions: number; jitStats: WasmJitStats }
 	| { type: 'error'; message: string }
 	| { type: 'vfs-request'; reqId: number; op: string; args: unknown[] };
@@ -229,51 +1049,242 @@ export interface X86HleMessagePortLike {
 	addEventListener?(type: 'message', listener: (ev: { data: X86HleHostMessage }) => void): void;
 }
 
+export interface X86HleVfsRpcClient {
+	call<T = unknown>(op: string, args: unknown[]): Promise<T>;
+	resolveResponse(msg: Extract<X86HleHostMessage, { type: 'vfs-response' }>): void;
+	rejectAll(reason: Error): void;
+}
+
+export function createX86HleVfsRpcClient(port: X86HleMessagePortLike): X86HleVfsRpcClient {
+	let nextReqId = 1;
+	const pending = new Map<number, { resolve: (val: unknown) => void; reject: (err: Error) => void }>();
+
+	return {
+		call<T = unknown>(op: string, args: unknown[]): Promise<T> {
+			const reqId = nextReqId++;
+			return new Promise<T>((resolve, reject) => {
+				pending.set(reqId, {
+					resolve: resolve as (val: unknown) => void,
+					reject,
+				});
+				port.postMessage({ type: 'vfs-request', reqId, op, args });
+			});
+		},
+		resolveResponse(msg): void {
+			const entry = pending.get(msg.reqId);
+			if (!entry) return;
+			pending.delete(msg.reqId);
+			if (msg.ok) {
+				entry.resolve(msg.data);
+			} else {
+				entry.reject(new Error(msg.error ?? 'VFS RPC failed'));
+			}
+		},
+		rejectAll(reason: Error): void {
+			for (const entry of pending.values()) {
+				entry.reject(reason);
+			}
+			pending.clear();
+		},
+	};
+}
+
 export function attachX86HleWorkerPort(
 	port: X86HleMessagePortLike,
 	kernel: NtKernel,
 ): (msg: X86HleHostMessage) => Promise<void> {
 	let activeRunner: X86HleKernel | null = null;
+	let activeLoop: X86HleStepLoopHandle | null = null;
+	const vfsRpc = createX86HleVfsRpcClient(port);
+
+	const stopActiveLoop = () => {
+		if (activeLoop) {
+			activeLoop.stop();
+			activeLoop = null;
+		}
+	};
+
+	const makeCallbacks = (): X86HleKernelCallbacks => ({
+		onStdout: (text) => port.postMessage({ type: 'stdout', text }),
+		onStderr: (text) => port.postMessage({ type: 'stderr', text }),
+		onWindowTreeUpdate: (tree) => port.postMessage({ type: 'window-tree', tree }),
+		onMessageBox: (event) => {
+			port.postMessage({ type: 'message-box', event });
+			return 1;
+		},
+		onFramebufferUpdate: (hwnd, width, height, rgba) => {
+			const copy = new Uint8ClampedArray(rgba);
+			port.postMessage(
+				{ type: 'framebuffer', hwnd, width, height, rgba: copy.buffer },
+				[copy.buffer],
+			);
+		},
+		onAudioPcm: (packet) => {
+			const copy = packet.pcm.slice(0);
+			port.postMessage(
+				{
+					type: 'audio',
+					sampleRate: packet.sampleRate,
+					channels: packet.channels,
+					format: packet.format,
+					pcm: copy,
+				},
+				[copy],
+			);
+		},
+	});
 
 	const handleMessage = async (msg: X86HleHostMessage): Promise<void> => {
+		if (!msg || typeof msg !== 'object') return;
+
+		if (msg.type === 'vfs-response') {
+			vfsRpc.resolveResponse(msg);
+			return;
+		}
 		if (msg.type === 'key-event') {
-			activeRunner?.injectKeyEvent(msg.hwnd, msg.kind, msg.keyCode);
+			activeRunner?.injectKeyEvent(msg.hwnd, msg.kind, msg.keyCode, msg.lParam ?? 0);
 			return;
 		}
 		if (msg.type === 'mouse-event') {
-			activeRunner?.injectMouseEvent(msg.hwnd, msg.kind, msg.x, msg.y);
+			activeRunner?.injectMouseEvent(msg.hwnd, msg.kind, msg.x, msg.y, msg.buttons);
+			return;
+		}
+		if (msg.type === 'command') {
+			activeRunner?.injectCommand(msg.hwnd, msg.id, msg.notifyCode ?? 0, msg.controlHwnd ?? 0);
+			return;
+		}
+		if (msg.type === 'timer') {
+			if (!activeRunner) return;
+			if (msg.hwnd !== undefined) {
+				activeRunner.injectTimer(msg.hwnd, msg.timerId ?? 1, msg.nowMs ?? Date.now());
+			} else {
+				activeRunner.tickTimers(msg.nowMs ?? Date.now());
+			}
+			return;
+		}
+		if (msg.type === 'close-window') {
+			activeRunner?.injectClose(msg.hwnd);
+			return;
+		}
+		if (msg.type === 'stop') {
+			stopActiveLoop();
+			return;
+		}
+		if (msg.type === 'step-frame') {
+			if (!activeRunner) return;
+			try {
+				const frame = await activeRunner.runFrame(msg.maxInstructions);
+				port.postMessage({
+					type: 'frame-done',
+					steps: frame.steps,
+					instructions: frame.instructions,
+					exited: frame.exited,
+					exitCode: frame.exitCode,
+				});
+			} catch (err) {
+				port.postMessage({
+					type: 'error',
+					message: err instanceof Error ? err.message : String(err),
+				});
+			}
+			return;
+		}
+		if (msg.type === 'run-bundle') {
+			stopActiveLoop();
+			try {
+				const files: Record<string, Uint8Array> = {};
+				for (const [name, buf] of Object.entries(msg.files)) {
+					files[name] = new Uint8Array(buf);
+				}
+				const cmdLine = msg.args && msg.args.length > 0
+					? [msg.exeName, ...msg.args.map(quoteWinArg)].join(' ')
+					: msg.exeName;
+				activeRunner = new X86HleKernel({
+					kernel,
+					commandLine: cmdLine,
+					env: msg.env,
+					callbacks: makeCallbacks(),
+				});
+				await activeRunner.loadBundle({
+					exeName: msg.exeName,
+					files,
+					args: msg.args,
+					env: msg.env,
+					cwd: msg.cwd,
+				});
+				port.postMessage({ type: 'ready', exeName: msg.exeName });
+
+				if (msg.stepMode === 'loop') {
+					activeLoop = activeRunner.stepLoop({
+						onExit: (res) => {
+							port.postMessage({
+								type: 'exit',
+								exitCode: res.exitCode,
+								instructions: res.instructions,
+								jitStats: res.jitStats,
+							});
+						},
+						onError: (err) => {
+							port.postMessage({
+								type: 'error',
+								message: err instanceof Error ? err.message : String(err),
+							});
+						},
+					});
+				} else {
+					const res = await activeRunner.runLoaded();
+					port.postMessage({
+						type: 'exit',
+						exitCode: res.exitCode,
+						instructions: res.instructions,
+						jitStats: res.jitStats,
+					});
+				}
+			} catch (err) {
+				port.postMessage({
+					type: 'error',
+					message: err instanceof Error ? err.message : String(err),
+				});
+			}
 			return;
 		}
 		if (msg.type === 'run-pe') {
+			stopActiveLoop();
 			try {
 				activeRunner = new X86HleKernel({
 					kernel,
 					commandLine: msg.commandLine,
 					env: msg.env,
-					callbacks: {
-						onStdout: (text) => port.postMessage({ type: 'stdout', text }),
-						onStderr: (text) => port.postMessage({ type: 'stderr', text }),
-						onWindowTreeUpdate: (tree) => port.postMessage({ type: 'window-tree', tree }),
-						onMessageBox: (event) => {
-							port.postMessage({ type: 'message-box', event });
-							return 1;
-						},
-						onFramebufferUpdate: (hwnd, width, height, rgba) => {
-							const copy = new Uint8ClampedArray(rgba);
-							port.postMessage(
-								{ type: 'framebuffer', hwnd, width, height, rgba: copy.buffer },
-								[copy.buffer],
-							);
-						},
-					},
+					callbacks: makeCallbacks(),
 				});
-				const res = await activeRunner.runPe(new Uint8Array(msg.peBytes));
-				port.postMessage({
-					type: 'exit',
-					exitCode: res.exitCode,
-					instructions: res.instructions,
-					jitStats: res.jitStats,
-				});
+				if (msg.stepMode === 'loop') {
+					activeRunner.loadPe(new Uint8Array(msg.peBytes));
+					port.postMessage({ type: 'ready' });
+					activeLoop = activeRunner.stepLoop({
+						onExit: (res) => {
+							port.postMessage({
+								type: 'exit',
+								exitCode: res.exitCode,
+								instructions: res.instructions,
+								jitStats: res.jitStats,
+							});
+						},
+						onError: (err) => {
+							port.postMessage({
+								type: 'error',
+								message: err instanceof Error ? err.message : String(err),
+							});
+						},
+					});
+				} else {
+					const res = await activeRunner.runPe(new Uint8Array(msg.peBytes));
+					port.postMessage({
+						type: 'exit',
+						exitCode: res.exitCode,
+						instructions: res.instructions,
+						jitStats: res.jitStats,
+					});
+				}
 			} catch (err) {
 				port.postMessage({
 					type: 'error',

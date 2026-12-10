@@ -15,6 +15,8 @@ export const STACK_LIMIT = 0x0010_0000; // 1 MiB guest stack
 export const STACK_TOP = 0x001f_f000;
 export const DEFAULT_IMAGE_BASE = 0x0040_0000;
 export const DYNAMIC_ALLOC_BASE = 0x0080_0000; // VirtualAlloc / HeapAlloc region
+export const IMAGE_ALLOC_BASE = 0x1000_0000; // Base for dynamically mapped PE images (DLLs / relocated EXEs)
+export const IMAGE_ALLOC_ALIGNMENT = 0x10000; // 64 KiB Windows allocation granularity
 
 // Reserved synthetic HLE import thunk address range (not backed by RAM).
 export const HLE_THUNK_BASE = 0xf100_0000;
@@ -72,29 +74,58 @@ export function isHleThunkAddress(addr: number): boolean {
 	return u >= HLE_THUNK_BASE && u < HLE_THUNK_LIMIT;
 }
 
+export interface GuestMemoryOptions {
+	shared?: boolean;
+	wasmMemory?: WebAssembly.Memory;
+}
+
 export class GuestMemory {
 	readonly wasmMemory: WebAssembly.Memory;
+	readonly isShared: boolean;
 	readonly maxBytes: number;
 	u8: Uint8Array;
 	view: DataView;
 
 	private stringCursor = KERNEL_STRINGS_BASE;
 	private virtualCursor = DYNAMIC_ALLOC_BASE;
+	private imageCursor = IMAGE_ALLOC_BASE;
 	private readonly virtualBlocks = new Map<number, VirtualAllocBlock>();
+	private readonly imageBlocks = new Map<number, VirtualAllocBlock>();
 	private readonly heapBlocks = new Map<number, HeapBlock>();
 	private readonly freeHeapList: HeapBlock[] = [];
 	private heapCursor = 0;
 	private heapLimit = 0;
 	readonly defaultHeapHandle = 0x0001_0000;
 
-	constructor(initialMb = 16, maxMb = 64) {
+	constructor(initialMb = 16, maxMb = 512, options: GuestMemoryOptions = {}) {
 		const initialPages = Math.max(256, Math.ceil((initialMb * 1024 * 1024) / WASM_PAGE_SIZE));
 		const maximumPages = Math.max(initialPages, Math.ceil((maxMb * 1024 * 1024) / WASM_PAGE_SIZE));
 		this.maxBytes = maximumPages * WASM_PAGE_SIZE;
-		this.wasmMemory = new WebAssembly.Memory({
-			initial: initialPages,
-			maximum: maximumPages,
-		});
+		if (options.wasmMemory) {
+			this.wasmMemory = options.wasmMemory;
+		} else if (options.shared && typeof SharedArrayBuffer !== 'undefined') {
+			let mem: WebAssembly.Memory;
+			try {
+				mem = new WebAssembly.Memory({
+					initial: initialPages,
+					maximum: maximumPages,
+					shared: true,
+				});
+			} catch {
+				mem = new WebAssembly.Memory({
+					initial: initialPages,
+					maximum: maximumPages,
+				});
+			}
+			this.wasmMemory = mem;
+		} else {
+			this.wasmMemory = new WebAssembly.Memory({
+				initial: initialPages,
+				maximum: maximumPages,
+			});
+		}
+		this.isShared =
+			typeof SharedArrayBuffer !== 'undefined' && this.wasmMemory.buffer instanceof SharedArrayBuffer;
 		this.u8 = new Uint8Array(this.wasmMemory.buffer);
 		this.view = new DataView(this.wasmMemory.buffer);
 	}
@@ -104,7 +135,7 @@ export class GuestMemory {
 	}
 
 	private refreshViews(): void {
-		if (this.u8.buffer !== this.wasmMemory.buffer) {
+		if (this.u8.buffer !== this.wasmMemory.buffer || this.u8.byteLength !== this.wasmMemory.buffer.byteLength) {
 			this.u8 = new Uint8Array(this.wasmMemory.buffer);
 			this.view = new DataView(this.wasmMemory.buffer);
 		}
@@ -162,6 +193,26 @@ export class GuestMemory {
 		return this.view.getInt32(u, true);
 	}
 
+	readU64(addr: number): bigint {
+		const u = this.checkBounds(addr, 8);
+		return this.view.getBigUint64(u, true);
+	}
+
+	readI64(addr: number): bigint {
+		const u = this.checkBounds(addr, 8);
+		return this.view.getBigInt64(u, true);
+	}
+
+	readF32(addr: number): number {
+		const u = this.checkBounds(addr, 4);
+		return this.view.getFloat32(u, true);
+	}
+
+	readF64(addr: number): number {
+		const u = this.checkBounds(addr, 8);
+		return this.view.getFloat64(u, true);
+	}
+
 	writeU8(addr: number, value: number): void {
 		const u = this.checkBounds(addr, 1);
 		this.u8[u] = value & 0xff;
@@ -175,6 +226,21 @@ export class GuestMemory {
 	writeU32(addr: number, value: number): void {
 		const u = this.checkBounds(addr, 4);
 		this.view.setUint32(u, value >>> 0, true);
+	}
+
+	writeU64(addr: number, value: bigint): void {
+		const u = this.checkBounds(addr, 8);
+		this.view.setBigUint64(u, BigInt.asUintN(64, value), true);
+	}
+
+	writeF32(addr: number, value: number): void {
+		const u = this.checkBounds(addr, 4);
+		this.view.setFloat32(u, value, true);
+	}
+
+	writeF64(addr: number, value: number): void {
+		const u = this.checkBounds(addr, 8);
+		this.view.setFloat64(u, value, true);
 	}
 
 	readBytes(addr: number, length: number): Uint8Array {
@@ -331,7 +397,68 @@ export class GuestMemory {
 				return true;
 			}
 		}
+		for (const blk of this.imageBlocks.values()) {
+			if (base < blk.base + blk.size && end > blk.base) {
+				return true;
+			}
+		}
 		return false;
+	}
+
+	reserveImageRange(base: number, size: number): boolean {
+		const alignedBase = (base >>> 0) & ~(IMAGE_ALLOC_ALIGNMENT - 1);
+		const alignedSize = alignUp(Math.max(1, size >>> 0), IMAGE_ALLOC_ALIGNMENT);
+		if (alignedBase + alignedSize > this.maxBytes) return false;
+		if (this.overlapsVirtual(alignedBase, alignedSize)) return false;
+		this.imageBlocks.set(alignedBase, { base: alignedBase, size: alignedSize, protect: PAGE_READWRITE });
+		return true;
+	}
+
+	allocateImageBase(size: number, preferredBase = 0): number {
+		const alignedSize = alignUp(Math.max(1, size >>> 0), IMAGE_ALLOC_ALIGNMENT);
+
+		if (preferredBase !== 0) {
+			const alignedPref = (preferredBase >>> 0) & ~(IMAGE_ALLOC_ALIGNMENT - 1);
+			if (
+				alignedPref >= PAGE_SIZE &&
+				alignedPref + alignedSize <= this.maxBytes &&
+				!this.overlapsVirtual(alignedPref, alignedSize)
+			) {
+				this.ensureCapacity(alignedPref + alignedSize);
+				this.zero(alignedPref, alignedSize);
+				this.imageBlocks.set(alignedPref, { base: alignedPref, size: alignedSize, protect: PAGE_READWRITE });
+				return alignedPref;
+			}
+		}
+
+		let candidate = alignUp(this.imageCursor, IMAGE_ALLOC_ALIGNMENT);
+		while (candidate + alignedSize <= this.maxBytes) {
+			if (!this.overlapsVirtual(candidate, alignedSize)) {
+				this.ensureCapacity(candidate + alignedSize);
+				this.zero(candidate, alignedSize);
+				this.imageBlocks.set(candidate, { base: candidate, size: alignedSize, protect: PAGE_READWRITE });
+				this.imageCursor = alignUp(candidate + alignedSize, IMAGE_ALLOC_ALIGNMENT);
+				return candidate;
+			}
+			candidate = alignUp(candidate + IMAGE_ALLOC_ALIGNMENT, IMAGE_ALLOC_ALIGNMENT);
+		}
+
+		// Fallback for smaller GuestMemory instances where maxBytes < IMAGE_ALLOC_BASE.
+		candidate = alignUp(DYNAMIC_ALLOC_BASE, IMAGE_ALLOC_ALIGNMENT);
+		while (candidate + alignedSize <= this.maxBytes) {
+			if (!this.overlapsVirtual(candidate, alignedSize)) {
+				this.ensureCapacity(candidate + alignedSize);
+				this.zero(candidate, alignedSize);
+				this.imageBlocks.set(candidate, { base: candidate, size: alignedSize, protect: PAGE_READWRITE });
+				return candidate;
+			}
+			candidate = alignUp(candidate + IMAGE_ALLOC_ALIGNMENT, IMAGE_ALLOC_ALIGNMENT);
+		}
+
+		throw new GuestMemoryError(
+			`Unable to allocate PE image range of ${alignedSize} bytes (max ${this.maxBytes})`,
+			candidate,
+		);
 	}
 
 	private findFreeVirtualRange(alignedSize: number): number {

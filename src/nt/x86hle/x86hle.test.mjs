@@ -16,6 +16,7 @@ const { GuestMemory, DEFAULT_IMAGE_BASE, STACK_TOP } = await import('./memory.ts
 const { X86Cpu, REG } = await import('./cpu.ts');
 const { compileBasicBlock } = await import('./wasmJit.ts');
 const { X86HleKernel, attachX86HleWorkerPort } = await import('./runner.ts');
+const { SharedGuestMemory, SyscallMailbox, WAIT_OBJECT_0 } = await import('./threading.ts');
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -201,17 +202,23 @@ class X86Asm {
 function buildPe32({
 	imageBase = DEFAULT_IMAGE_BASE,
 	subsystem = 3, // WINDOWS_CUI
-	imports = [], // Array<{ dll: string, funcs: string[] }>
+	isDll = false,
+	entryPointRva = 0x1000,
+	imports = [], // Array<{ dll: string, funcs: Array<string | number> }>
+	exports = null, // { dllName: string, ordinalBase?: number, funcs: Array<{ name?: string, ordinal: number, rva: number }> }
 	rdata = new Uint8Array(0),
+	rsrc = null, // Uint8Array built for RVA 0x6000
 	buildCode, // (ctx: { iat: Record<string, number>, rdataVa: number, textVa: number }) => { code: Uint8Array, relocOffsets?: number[] }
 }) {
 	const TEXT_RVA = 0x1000;
 	const RDATA_RVA = 0x2000;
 	const IDATA_RVA = 0x3000;
 	const RELOC_RVA = 0x4000;
+	const EDATA_RVA = 0x5000;
+	const RSRC_RVA = 0x6000;
 
 	// Build .idata section first so we know exact IAT virtual addresses for buildCode()
-	const idata = new Uint8Array(0x1000);
+	const idata = new Uint8Array(0x2000);
 	const idataView = new DataView(idata.buffer);
 	const descCount = imports.length;
 	const descTableSize = (descCount + 1) * 20;
@@ -231,7 +238,10 @@ function buildPe32({
 		cursor += (imp.funcs.length + 1) * 4;
 		dllMeta.push({ dll: imp.dll, funcs: imp.funcs, iltOff, iatOff });
 		for (let i = 0; i < imp.funcs.length; i++) {
-			const key = `${imp.dll.toLowerCase()}!${imp.funcs[i]}`;
+			const f = imp.funcs[i];
+			const key = typeof f === 'number'
+				? `${imp.dll.toLowerCase()}!#${f}`
+				: `${imp.dll.toLowerCase()}!${f}`;
 			iatMap[key] = (imageBase + IDATA_RVA + iatOff + i * 4) >>> 0;
 		}
 	}
@@ -250,13 +260,20 @@ function buildPe32({
 		cursor = align4(cursor);
 
 		for (let i = 0; i < meta.funcs.length; i++) {
-			const hintNameOff = cursor;
-			idataView.setUint16(hintNameOff, 0, true);
-			cursor = writeCString(idata, hintNameOff + 2, meta.funcs[i]);
-			cursor = align4(cursor);
-			const hintNameRva = IDATA_RVA + hintNameOff;
-			idataView.setUint32(meta.iltOff + i * 4, hintNameRva, true);
-			idataView.setUint32(meta.iatOff + i * 4, hintNameRva, true);
+			const f = meta.funcs[i];
+			if (typeof f === 'number') {
+				const ordVal = (0x8000_0000 | (f & 0xffff)) >>> 0;
+				idataView.setUint32(meta.iltOff + i * 4, ordVal, true);
+				idataView.setUint32(meta.iatOff + i * 4, ordVal, true);
+			} else {
+				const hintNameOff = cursor;
+				idataView.setUint16(hintNameOff, 0, true);
+				cursor = writeCString(idata, hintNameOff + 2, f);
+				cursor = align4(cursor);
+				const hintNameRva = IDATA_RVA + hintNameOff;
+				idataView.setUint32(meta.iltOff + i * 4, hintNameRva, true);
+				idataView.setUint32(meta.iatOff + i * 4, hintNameRva, true);
+			}
 		}
 
 		const descOff = d * 20;
@@ -292,6 +309,56 @@ function buildPe32({
 		relocDirSize = blockSize;
 	}
 
+	// Build optional .edata export directory at EDATA_RVA
+	let edataRawBytes = new Uint8Array(0);
+	let edataDirSize = 0;
+	if (exports && exports.funcs.length > 0) {
+		const edata = new Uint8Array(0x1000);
+		const ev = new DataView(edata.buffer);
+		const ordinalBase = exports.ordinalBase ?? 1;
+		const maxOrd = Math.max(...exports.funcs.map((f) => f.ordinal));
+		const numFuncs = maxOrd - ordinalBase + 1;
+		const namedFuncs = exports.funcs
+			.filter((f) => typeof f.name === 'string' && f.name.length > 0)
+			.sort((a, b) => a.name.localeCompare(b.name));
+
+		let ecur = 40; // IMAGE_EXPORT_DIRECTORY is 40 bytes
+		const eatOff = ecur;
+		ecur += numFuncs * 4;
+		const namesOff = ecur;
+		ecur += namedFuncs.length * 4;
+		const nameOrdsOff = ecur;
+		ecur = align4(ecur + namedFuncs.length * 2);
+
+		const dllNameOff = ecur;
+		ecur = writeCString(edata, ecur, exports.dllName);
+		ecur = align4(ecur);
+
+		for (const f of exports.funcs) {
+			const idx = f.ordinal - ordinalBase;
+			ev.setUint32(eatOff + idx * 4, f.rva >>> 0, true);
+		}
+		for (let i = 0; i < namedFuncs.length; i++) {
+			const f = namedFuncs[i];
+			const symOff = ecur;
+			ecur = writeCString(edata, ecur, f.name);
+			ecur = align4(ecur);
+			ev.setUint32(namesOff + i * 4, EDATA_RVA + symOff, true);
+			ev.setUint16(nameOrdsOff + i * 2, (f.ordinal - ordinalBase) & 0xffff, true);
+		}
+
+		ev.setUint32(12, EDATA_RVA + dllNameOff, true); // Name
+		ev.setUint32(16, ordinalBase >>> 0, true); // Base
+		ev.setUint32(20, numFuncs >>> 0, true); // NumberOfFunctions
+		ev.setUint32(24, namedFuncs.length >>> 0, true); // NumberOfNames
+		ev.setUint32(28, EDATA_RVA + eatOff, true); // AddressOfFunctions
+		ev.setUint32(32, EDATA_RVA + namesOff, true); // AddressOfNames
+		ev.setUint32(36, EDATA_RVA + nameOrdsOff, true); // AddressOfNameOrdinals
+
+		edataDirSize = ecur;
+		edataRawBytes = edata.subarray(0, ecur);
+	}
+
 	const padFile = (arr) => {
 		const len = Math.max(0x200, (arr.length + 0x1ff) & ~0x1ff);
 		const out = new Uint8Array(len);
@@ -303,15 +370,25 @@ function buildPe32({
 	const rdataRaw = padFile(rdata);
 	const idataRaw = padFile(idata.subarray(0, Math.max(0x200, cursor)));
 	const relocRaw = hasReloc ? padFile(relocSec.subarray(0, relocDirSize)) : new Uint8Array(0);
+	const edataRaw = edataDirSize > 0 ? padFile(edataRawBytes) : new Uint8Array(0);
+	const rsrcRaw = rsrc && rsrc.length > 0 ? padFile(rsrc) : new Uint8Array(0);
 
 	const sections = [
 		{ name: '.text', rva: TEXT_RVA, raw: textRaw, vsize: Math.max(codeBytes.length, 0x200), chars: 0x6000_0020 },
-		{ name: '.rdata', rva: RDATA_RVA, raw: rdataRaw, vsize: Math.max(rdata.length, 0x200), chars: 0x4000_0040 },
+		{ name: '.rdata', rva: RDATA_RVA, raw: rdataRaw, vsize: Math.max(rdata.length, 0x200), chars: 0xc000_0040 },
 		{ name: '.idata', rva: IDATA_RVA, raw: idataRaw, vsize: Math.max(cursor, 0x200), chars: 0xc000_0040 },
 	];
 	if (hasReloc) {
 		sections.push({ name: '.reloc', rva: RELOC_RVA, raw: relocRaw, vsize: relocDirSize, chars: 0x4200_0040 });
 	}
+	if (edataDirSize > 0) {
+		sections.push({ name: '.edata', rva: EDATA_RVA, raw: edataRaw, vsize: edataDirSize, chars: 0x4000_0040 });
+	}
+	if (rsrc && rsrc.length > 0) {
+		sections.push({ name: '.rsrc', rva: RSRC_RVA, raw: rsrcRaw, vsize: rsrc.length, chars: 0x4000_0040 });
+	}
+
+	const maxSecEnd = Math.max(...sections.map((s) => ((s.rva + s.vsize + 0xfff) & ~0xfff)));
 
 	const headersSize = 0x400;
 	let totalSize = headersSize;
@@ -331,24 +408,38 @@ function buildPe32({
 	v.setUint16(0x84, 0x014c, true); // IMAGE_FILE_MACHINE_I386
 	v.setUint16(0x86, sections.length, true); // NumberOfSections
 	v.setUint16(0x94, 0xe0, true); // SizeOfOptionalHeader (224 bytes for PE32)
-	v.setUint16(0x96, 0x0102, true); // EXECUTABLE_IMAGE | 32BIT_MACHINE
+	v.setUint16(0x96, 0x0102 | (isDll ? 0x2000 : 0), true); // EXECUTABLE_IMAGE | 32BIT_MACHINE | (DLL)
 
 	// Optional Header PE32 (0x98..0x177)
 	const opt = 0x98;
 	v.setUint16(opt + 0, 0x010b, true); // PE32 magic
-	v.setUint32(opt + 16, TEXT_RVA, true); // AddressOfEntryPoint
+	v.setUint32(opt + 16, entryPointRva >>> 0, true); // AddressOfEntryPoint
 	v.setUint32(opt + 28, imageBase >>> 0, true); // ImageBase
 	v.setUint32(opt + 32, 0x1000, true); // SectionAlignment
 	v.setUint32(opt + 36, 0x200, true); // FileAlignment
 	v.setUint16(opt + 40, 6, true); // MajorOperatingSystemVersion
-	v.setUint32(opt + 56, hasReloc ? 0x5000 : 0x4000, true); // SizeOfImage
+	v.setUint32(opt + 56, maxSecEnd >>> 0, true); // SizeOfImage
 	v.setUint32(opt + 60, headersSize, true); // SizeOfHeaders
 	v.setUint16(opt + 68, subsystem, true); // Subsystem
 	v.setUint32(opt + 92, 16, true); // NumberOfRvaAndSizes
 
+	// Data Directory 0: Export Table
+	if (edataDirSize > 0) {
+		v.setUint32(opt + 96 + 0 * 8, EDATA_RVA, true);
+		v.setUint32(opt + 96 + 0 * 8 + 4, edataDirSize, true);
+	}
+
 	// Data Directory 1: Import Table
-	v.setUint32(opt + 96 + 1 * 8, IDATA_RVA, true);
-	v.setUint32(opt + 96 + 1 * 8 + 4, descTableSize, true);
+	if (imports.length > 0) {
+		v.setUint32(opt + 96 + 1 * 8, IDATA_RVA, true);
+		v.setUint32(opt + 96 + 1 * 8 + 4, descTableSize, true);
+	}
+
+	// Data Directory 2: Resource Table
+	if (rsrc && rsrc.length > 0) {
+		v.setUint32(opt + 96 + 2 * 8, RSRC_RVA, true);
+		v.setUint32(opt + 96 + 2 * 8 + 4, rsrc.length, true);
+	}
 
 	// Data Directory 5: Base Relocation Table
 	if (hasReloc) {
@@ -892,4 +983,787 @@ test('runner: attachX86HleWorkerPort streams stdout and exit over postMessage pr
 
 	assert.ok(outbound.some((m) => m.type === 'stdout' && m.text === 'worker-origin-ok\n'));
 	assert.ok(outbound.some((m) => m.type === 'exit' && m.exitCode === 0));
+});
+
+/**
+ * Helper: build a real 3-level PE32 .rsrc section mapped at rsrcRva (default 0x6000).
+ */
+function buildRsrcSection(entries, rsrcRva = 0x6000) {
+	// Group by typeId -> nameId -> langId
+	const byType = new Map();
+	for (const e of entries) {
+		if (!byType.has(e.typeId)) byType.set(e.typeId, []);
+		byType.get(e.typeId).push({
+			nameId: e.nameId,
+			langId: e.langId ?? 0x0409,
+			data: e.data,
+		});
+	}
+
+	const buf = new Uint8Array(0x2000);
+	const v = new DataView(buf.buffer);
+	const align4 = (n) => (n + 3) & ~3;
+
+	const typeIds = [...byType.keys()].sort((a, b) => a - b);
+	let cursor = 16 + typeIds.length * 8;
+
+	// Root directory (offset 0)
+	v.setUint16(12, 0, true); // NumberOfNamedEntries
+	v.setUint16(14, typeIds.length, true); // NumberOfIdEntries
+
+	for (let ti = 0; ti < typeIds.length; ti++) {
+		const typeId = typeIds[ti];
+		const items = byType.get(typeId).sort((a, b) => a.nameId - b.nameId);
+		const nameDirOff = cursor;
+		cursor += 16 + items.length * 8;
+
+		// Root entry
+		const rootEnt = 16 + ti * 8;
+		v.setUint32(rootEnt + 0, typeId >>> 0, true);
+		v.setUint32(rootEnt + 4, (0x8000_0000 | nameDirOff) >>> 0, true);
+
+		// Name directory
+		v.setUint16(nameDirOff + 12, 0, true);
+		v.setUint16(nameDirOff + 14, items.length, true);
+
+		for (let ni = 0; ni < items.length; ni++) {
+			const item = items[ni];
+			const langDirOff = cursor;
+			cursor += 16 + 8; // 1 language entry
+			const dataEntryOff = cursor;
+			cursor += 16; // IMAGE_RESOURCE_DATA_ENTRY
+			cursor = align4(cursor);
+			const payloadOff = cursor;
+			buf.set(item.data, payloadOff);
+			cursor = align4(cursor + item.data.length);
+
+			// Name entry -> lang subdir
+			const nameEnt = nameDirOff + 16 + ni * 8;
+			v.setUint32(nameEnt + 0, item.nameId >>> 0, true);
+			v.setUint32(nameEnt + 4, (0x8000_0000 | langDirOff) >>> 0, true);
+
+			// Lang directory
+			v.setUint16(langDirOff + 12, 0, true);
+			v.setUint16(langDirOff + 14, 1, true);
+			v.setUint32(langDirOff + 16, item.langId >>> 0, true);
+			v.setUint32(langDirOff + 20, dataEntryOff >>> 0, true);
+
+			// Data entry
+			v.setUint32(dataEntryOff + 0, (rsrcRva + payloadOff) >>> 0, true); // DataRva
+			v.setUint32(dataEntryOff + 4, item.data.length >>> 0, true); // Size
+			v.setUint32(dataEntryOff + 8, 1252, true); // CodePage
+			v.setUint32(dataEntryOff + 12, 0, true); // Reserved
+		}
+	}
+
+	return buf.subarray(0, cursor);
+}
+
+/**
+ * Helper: build a real 16-entry RT_STRING block containing a single string at indexInBlock.
+ */
+function buildStringTableBlock(indexInBlock, text) {
+	const totalBytes = 16 * 2 + text.length * 2;
+	const out = new Uint8Array(totalBytes);
+	const v = new DataView(out.buffer);
+	let pos = 0;
+	for (let i = 0; i < 16; i++) {
+		if (i === indexInBlock) {
+			v.setUint16(pos, text.length, true);
+			pos += 2;
+			for (let c = 0; c < text.length; c++) {
+				v.setUint16(pos, text.charCodeAt(c), true);
+				pos += 2;
+			}
+		} else {
+			v.setUint16(pos, 0, true);
+			pos += 2;
+		}
+	}
+	return out;
+}
+
+/**
+ * Helper: build a real 16-bit mono PCM RIFF/WAVE file in memory.
+ */
+function buildTestWav(sampleRate = 22050, sampleCount = 64) {
+	const dataBytes = sampleCount * 2;
+	const buf = new Uint8Array(44 + dataBytes);
+	const v = new DataView(buf.buffer);
+	buf.set(enc.encode('RIFF'), 0);
+	v.setUint32(4, 36 + dataBytes, true);
+	buf.set(enc.encode('WAVE'), 8);
+	buf.set(enc.encode('fmt '), 12);
+	v.setUint32(16, 16, true); // fmt chunk size
+	v.setUint16(20, 1, true); // PCM
+	v.setUint16(22, 1, true); // mono
+	v.setUint32(24, sampleRate, true);
+	v.setUint32(28, sampleRate * 2, true); // byte rate
+	v.setUint16(32, 2, true); // block align
+	v.setUint16(34, 16, true); // bits per sample
+	buf.set(enc.encode('data'), 36);
+	v.setUint32(40, dataBytes, true);
+	for (let i = 0; i < sampleCount; i++) {
+		const sample = Math.round(Math.sin((i / sampleCount) * Math.PI * 2) * 16000);
+		v.setInt16(44 + i * 2, sample, true);
+	}
+	return buf;
+}
+
+// -----------------------------------------------------------------------------
+// Test 7: Multi-DLL + .reloc + DllMain + Export by Name & Ordinal
+// -----------------------------------------------------------------------------
+test('E2E: Multi-DLL bundle rebases helper.dll via .reloc, runs DllMain, and calls exports by name and ordinal', async () => {
+	const fs = createMemoryFs();
+	const kernel = new NtKernel(fs);
+	await kernel.init();
+
+	let addTwoOff = 0;
+	let getFlagOff = 0;
+
+	// Build helper.dll with same preferred ImageBase (0x00400000) as app.exe so ModuleLoader MUST rebase it!
+	const dllBytes = buildPe32({
+		imageBase: DEFAULT_IMAGE_BASE,
+		isDll: true,
+		entryPointRva: 0x1000,
+		rdata: new Uint8Array(16), // [rdataVa + 0] stores DllMain init flag
+		buildCode: ({ rdataVa }) => {
+			const asm = new X86Asm();
+			// DllMain(hModule, fdwReason, lpvReserved) at offset 0:
+			// MOV DWORD PTR [rdataVa], 0xCAFEBABE (C7 05 <addr32(reloc)> <imm32>)
+			asm.u8(0xc7);
+			asm.u8(0x05);
+			asm.u32Reloc(rdataVa);
+			asm.u32(0xcafe_babe);
+			// MOV EAX, 1; RET 12
+			asm.movRegImm32(REG.EAX, 1);
+			asm.u8(0xc2);
+			asm.u16(12);
+
+			// Export 1 (by name "AddTwo", ordinal 1): int __stdcall AddTwo(int a, int b)
+			addTwoOff = asm.bytes.length;
+			// MOV EAX, [ESP + 4]
+			asm.u8(0x8b);
+			asm.u8(0x44);
+			asm.u8(0x24);
+			asm.u8(0x04);
+			// ADD EAX, [ESP + 8]
+			asm.u8(0x03);
+			asm.u8(0x44);
+			asm.u8(0x24);
+			asm.u8(0x08);
+			// RET 8
+			asm.u8(0xc2);
+			asm.u16(8);
+
+			// Export 2 (by ordinal 2): DWORD __stdcall GetInitFlag(void)
+			getFlagOff = asm.bytes.length;
+			// MOV EAX, [rdataVa] (A1 <addr32(reloc)>)
+			asm.u8(0xa1);
+			asm.u32Reloc(rdataVa);
+			// RET
+			asm.u8(0xc3);
+
+			return { code: asm.build(), relocOffsets: asm.relocOffsets };
+		},
+		exports: {
+			dllName: 'helper.dll',
+			ordinalBase: 1,
+			funcs: [
+				{ name: 'AddTwo', ordinal: 1, rva: 0x1000 + 18 },
+				{ ordinal: 2, rva: 0x1000 + 29 },
+			],
+		},
+	});
+	// Verify our computed export offsets match the emitted code offsets
+	assert.equal(addTwoOff, 18);
+	assert.equal(getFlagOff, 29);
+
+	// Build app.exe importing helper.dll!AddTwo (by name) and helper.dll!#2 (by ordinal)
+	const exeBytes = buildPe32({
+		imageBase: DEFAULT_IMAGE_BASE,
+		imports: [
+			{ dll: 'helper.dll', funcs: ['AddTwo', 2] },
+			{ dll: 'kernel32.dll', funcs: ['ExitProcess'] },
+		],
+		buildCode: ({ iat }) => {
+			const asm = new X86Asm();
+			// Call helper.dll!#2 (GetInitFlag) -> must return 0xCAFEBABE
+			asm.callIat(iat['helper.dll!#2']);
+			// CMP EAX, 0xCAFEBABE (3D BE BA FE CA)
+			asm.u8(0x3d);
+			asm.u32(0xcafe_babe);
+			// JZ +8 (skip failure exit)
+			asm.u8(0x74);
+			asm.u8(8);
+			asm.pushImm8(99);
+			asm.callIat(iat['kernel32.dll!ExitProcess']);
+
+			// Call helper.dll!AddTwo(19, 23) -> 42
+			asm.pushImm8(23);
+			asm.pushImm8(19);
+			asm.callIat(iat['helper.dll!AddTwo']);
+			// ExitProcess(eax)
+			asm.pushReg(REG.EAX);
+			asm.callIat(iat['kernel32.dll!ExitProcess']);
+			return { code: asm.build() };
+		},
+	});
+
+	const runner = new X86HleKernel({ kernel });
+	const res = await runner.runBundle({
+		exeName: 'app.exe',
+		files: {
+			'app.exe': exeBytes,
+			'helper.dll': dllBytes,
+		},
+	});
+
+	assert.equal(res.exited, true);
+	assert.equal(res.exitCode, 42);
+
+	const helperMod = runner.moduleLoader.getModule('helper.dll');
+	assert.ok(helperMod !== null);
+	assert.notEqual(helperMod.loadBase, DEFAULT_IMAGE_BASE, 'helper.dll should be rebased away from app.exe');
+	assert.ok(helperMod.relocationsApplied >= 2, 'helper.dll .reloc entries should be applied');
+	assert.equal(runner.mem.readU32(helperMod.loadBase + 0x2000), 0xcafe_babe, 'DllMain should have initialized helper.dll data');
+});
+
+// -----------------------------------------------------------------------------
+// Test 8: Real .rsrc RT_STRING + RT_BITMAP + CreateCompatibleDC + BitBlt SRCCOPY & SRCINVERT
+// -----------------------------------------------------------------------------
+test('E2E: real .rsrc RT_STRING and RT_BITMAP with LoadStringA, LoadBitmapA, CreateCompatibleDC, and BitBlt SRCCOPY/SRCINVERT', async () => {
+	const fs = createMemoryFs();
+	const kernel = new NtKernel(fs);
+	await kernel.init();
+
+	// Build 4x4 24-bit bottom-up DIB (40-byte BITMAPINFOHEADER + 4 rows * 12 bytes = 88 bytes)
+	const dib = new Uint8Array(40 + 4 * 12);
+	const dv = new DataView(dib.buffer);
+	dv.setUint32(0, 40, true); // biSize
+	dv.setInt32(4, 4, true); // biWidth
+	dv.setInt32(8, 4, true); // biHeight (positive = bottom-up)
+	dv.setUint16(12, 1, true); // biPlanes
+	dv.setUint16(14, 24, true); // biBitCount
+	dv.setUint32(16, 0, true); // biCompression = BI_RGB
+	for (let row = 0; row < 4; row++) {
+		for (let x = 0; x < 4; x++) {
+			const off = 40 + row * 12 + x * 3;
+			// Default pixel (R=0x40, G=0x80, B=0xC0) stored as BGR
+			dib[off + 0] = 0xc0;
+			dib[off + 1] = 0x80;
+			dib[off + 2] = 0x40;
+		}
+	}
+	// Bottom-up row 3 is top row (y = 0):
+	// (x=0, y=0) -> R=0x11, G=0x22, B=0x33
+	dib[40 + 3 * 12 + 0] = 0x33;
+	dib[40 + 3 * 12 + 1] = 0x22;
+	dib[40 + 3 * 12 + 2] = 0x11;
+	// (x=3, y=0) -> R=0xAA, G=0xBB, B=0xCC
+	dib[40 + 3 * 12 + 9] = 0xcc;
+	dib[40 + 3 * 12 + 10] = 0xbb;
+	dib[40 + 3 * 12 + 11] = 0xaa;
+
+	const expectedStr = 'Hello Resource!';
+	const rsrcBytes = buildRsrcSection([
+		{ typeId: 6, nameId: 1, data: buildStringTableBlock(5, expectedStr) }, // RT_STRING ID 5
+		{ typeId: 2, nameId: 101, data: dib }, // RT_BITMAP ID 101
+	]);
+
+	const classStr = 'RsrcWin\0';
+	const titleStr = 'RsrcTest\0';
+	const rdata = new Uint8Array(128);
+	rdata.set(enc.encode(classStr), 0);
+	const titleOff = classStr.length;
+	rdata.set(enc.encode(titleStr), titleOff);
+	const strBufOff = 32; // writable buffer in .rdata for LoadStringA
+
+	const fbUpdates = [];
+	const peBytes = buildPe32({
+		subsystem: 2,
+		rdata,
+		rsrc: rsrcBytes,
+		imports: [
+			{ dll: 'kernel32.dll', funcs: ['GetStdHandle', 'WriteFile', 'ExitProcess'] },
+			{ dll: 'user32.dll', funcs: ['CreateWindowExA', 'BeginPaint', 'EndPaint', 'LoadStringA', 'LoadBitmapA'] },
+			{ dll: 'gdi32.dll', funcs: ['CreateCompatibleDC', 'SelectObject', 'BitBlt', 'DeleteDC', 'DeleteObject'] },
+		],
+		buildCode: ({ iat, rdataVa }) => {
+			const asm = new X86Asm();
+			asm.pushReg(REG.EBP);
+			asm.movRegReg(REG.EBP, REG.ESP);
+			asm.subEspImm8(96);
+
+			// 1. LoadStringA(0, 5, strBuf, 64) -> eax = length
+			asm.pushImm8(64);
+			asm.pushImm32(rdataVa + strBufOff);
+			asm.pushImm8(5);
+			asm.pushImm8(0);
+			asm.callIat(iat['user32.dll!LoadStringA']);
+			asm.movRegReg(REG.ESI, REG.EAX); // esi = strLen
+
+			// Write loaded string to stdout
+			asm.pushImm8(0xf5);
+			asm.callIat(iat['kernel32.dll!GetStdHandle']);
+			asm.leaRegEbpDisp(REG.EDX, -4 & 0xff);
+			asm.pushImm8(0);
+			asm.pushReg(REG.EDX);
+			asm.pushReg(REG.ESI);
+			asm.pushImm32(rdataVa + strBufOff);
+			asm.pushReg(REG.EAX);
+			asm.callIat(iat['kernel32.dll!WriteFile']);
+
+			// 2. CreateWindowExA(0, "RsrcWin", "RsrcTest", WS_VISIBLE, 0, 0, 32, 32, 0, 0, 0, 0)
+			asm.pushImm8(0);
+			asm.pushImm8(0);
+			asm.pushImm8(0);
+			asm.pushImm8(0);
+			asm.pushImm32(32);
+			asm.pushImm32(32);
+			asm.pushImm8(0);
+			asm.pushImm8(0);
+			asm.pushImm32(0x1000_0000);
+			asm.pushImm32(rdataVa + titleOff);
+			asm.pushImm32(rdataVa);
+			asm.pushImm8(0);
+			asm.callIat(iat['user32.dll!CreateWindowExA']);
+			asm.movRegReg(REG.ESI, REG.EAX); // esi = hwnd
+
+			// 3. BeginPaint(hwnd, &ps at [ebp-80])
+			asm.leaRegEbpDisp(REG.EBX, -80 & 0xff);
+			asm.pushReg(REG.EBX);
+			asm.pushReg(REG.ESI);
+			asm.callIat(iat['user32.dll!BeginPaint']);
+			asm.movRegReg(REG.EDI, REG.EAX); // edi = hdc
+
+			// 4. LoadBitmapA(0, 101) -> [ebp-8] = hBmp
+			asm.pushImm32(101);
+			asm.pushImm8(0);
+			asm.callIat(iat['user32.dll!LoadBitmapA']);
+			// mov [ebp-8], eax
+			asm.u8(0x89);
+			asm.u8(0x45);
+			asm.u8(-8 & 0xff);
+
+			// 5. CreateCompatibleDC(hdc) -> ebx = memDc
+			asm.pushReg(REG.EDI);
+			asm.callIat(iat['gdi32.dll!CreateCompatibleDC']);
+			asm.movRegReg(REG.EBX, REG.EAX);
+
+			// 6. SelectObject(memDc, hBmp)
+			asm.u8(0x8b);
+			asm.u8(0x45);
+			asm.u8(-8 & 0xff);
+			asm.pushReg(REG.EAX);
+			asm.pushReg(REG.EBX);
+			asm.callIat(iat['gdi32.dll!SelectObject']);
+
+			// 7. BitBlt(hdc, 2, 3, 4, 4, memDc, 0, 0, SRCCOPY=0x00CC0020)
+			asm.pushImm32(0x00cc_0020);
+			asm.pushImm8(0);
+			asm.pushImm8(0);
+			asm.pushReg(REG.EBX);
+			asm.pushImm8(4);
+			asm.pushImm8(4);
+			asm.pushImm8(3);
+			asm.pushImm8(2);
+			asm.pushReg(REG.EDI);
+			asm.callIat(iat['gdi32.dll!BitBlt']);
+
+			// 8. BitBlt(hdc, 10, 3, 4, 4, memDc, 0, 0, SRCINVERT=0x00660046)
+			asm.pushImm32(0x0066_0046);
+			asm.pushImm8(0);
+			asm.pushImm8(0);
+			asm.pushReg(REG.EBX);
+			asm.pushImm8(4);
+			asm.pushImm8(4);
+			asm.pushImm8(3);
+			asm.pushImm8(10);
+			asm.pushReg(REG.EDI);
+			asm.callIat(iat['gdi32.dll!BitBlt']);
+
+			// 9. Cleanup + EndPaint + ExitProcess(0)
+			asm.pushReg(REG.EBX);
+			asm.callIat(iat['gdi32.dll!DeleteDC']);
+			asm.u8(0x8b);
+			asm.u8(0x45);
+			asm.u8(-8 & 0xff);
+			asm.pushReg(REG.EAX);
+			asm.callIat(iat['gdi32.dll!DeleteObject']);
+			asm.leaRegEbpDisp(REG.EDX, -80 & 0xff);
+			asm.pushReg(REG.EDX);
+			asm.pushReg(REG.ESI);
+			asm.callIat(iat['user32.dll!EndPaint']);
+			asm.pushImm8(0);
+			asm.callIat(iat['kernel32.dll!ExitProcess']);
+			return { code: asm.build() };
+		},
+	});
+
+	const runner = new X86HleKernel({
+		kernel,
+		callbacks: {
+			onFramebufferUpdate: (hwnd, width, height, rgba) => {
+				fbUpdates.push({ hwnd, width, height, rgba: new Uint8ClampedArray(rgba) });
+			},
+		},
+	});
+	const res = await runner.runPe(peBytes);
+
+	assert.equal(res.exited, true);
+	assert.equal(res.exitCode, 0);
+	assert.equal(res.stdout, expectedStr);
+	assert.equal(fbUpdates.length, 1);
+
+	const fb = fbUpdates[0];
+	const px = (x, y) => {
+		const o = (y * fb.width + x) * 4;
+		return [fb.rgba[o], fb.rgba[o + 1], fb.rgba[o + 2], fb.rgba[o + 3]];
+	};
+	// SRCCOPY at (2, 3) and (5, 3)
+	assert.deepEqual(px(2, 3), [0x11, 0x22, 0x33, 255]);
+	assert.deepEqual(px(5, 3), [0xaa, 0xbb, 0xcc, 255]);
+	assert.deepEqual(px(3, 4), [0x40, 0x80, 0xc0, 255]);
+	// SRCINVERT against white (255, 255, 255) at (10, 3) and (13, 3)
+	assert.deepEqual(px(10, 3), [0xff ^ 0x11, 0xff ^ 0x22, 0xff ^ 0x33, 255]);
+	assert.deepEqual(px(13, 3), [0xff ^ 0xaa, 0xff ^ 0xbb, 0xff ^ 0xcc, 255]);
+});
+
+// -----------------------------------------------------------------------------
+// Test 9: Real x87 FPU + SSE2 inside PE32
+// -----------------------------------------------------------------------------
+test('E2E: real x87 FPU (FLD/FMUL/FADDP/FSQRT/FCOMP/FNSTSW/SAHF) + SSE2 (CVTSI2SD/ADDSD/CVTTSD2SI) inside PE32', async () => {
+	const fs = createMemoryFs();
+	const kernel = new NtKernel(fs);
+	await kernel.init();
+
+	const rdata = new Uint8Array(24);
+	const rv = new DataView(rdata.buffer);
+	rv.setFloat64(0, 3.0, true);
+	rv.setFloat64(8, 4.0, true);
+	rv.setFloat64(16, 5.0, true);
+
+	const peBytes = buildPe32({
+		rdata,
+		imports: [{ dll: 'kernel32.dll', funcs: ['ExitProcess'] }],
+		buildCode: ({ iat, rdataVa }) => {
+			const asm = new X86Asm();
+			// x87 FPU: compute sqrt(3.0^2 + 4.0^2) and compare against 5.0
+			// FLD QWORD PTR [rdataVa + 0] (DD 05 <addr>)
+			asm.u8(0xdd);
+			asm.u8(0x05);
+			asm.u32(rdataVa);
+			// FMUL ST(0), ST(0) (D8 C8)
+			asm.u8(0xd8);
+			asm.u8(0xc8);
+			// FLD QWORD PTR [rdataVa + 8]
+			asm.u8(0xdd);
+			asm.u8(0x05);
+			asm.u32(rdataVa + 8);
+			// FMUL ST(0), ST(0)
+			asm.u8(0xd8);
+			asm.u8(0xc8);
+			// FADDP ST(1), ST(0) (DE C1) -> ST(0) = 25.0
+			asm.u8(0xde);
+			asm.u8(0xc1);
+			// FSQRT (D9 FA) -> ST(0) = 5.0
+			asm.u8(0xd9);
+			asm.u8(0xfa);
+			// FCOMP QWORD PTR [rdataVa + 16] (DC 1D <addr>)
+			asm.u8(0xdc);
+			asm.u8(0x1d);
+			asm.u32(rdataVa + 16);
+			// FNSTSW AX (DF E0) + SAHF (9E)
+			asm.u8(0xdf);
+			asm.u8(0xe0);
+			asm.u8(0x9e);
+			// JZ +8 (skip failure exit)
+			asm.u8(0x74);
+			asm.u8(8);
+			asm.pushImm8(99);
+			asm.callIat(iat['kernel32.dll!ExitProcess']);
+
+			// SSE2: CVTSI2SD XMM0, ECX (17) + CVTSI2SD XMM1, EDX (25) -> ADDSD -> CVTTSD2SI EAX, XMM0 (42)
+			asm.movRegImm32(REG.ECX, 17);
+			asm.movRegImm32(REG.EDX, 25);
+			// CVTSI2SD XMM0, ECX (F2 0F 2A C1)
+			asm.u8(0xf2);
+			asm.u8(0x0f);
+			asm.u8(0x2a);
+			asm.u8(0xc1);
+			// CVTSI2SD XMM1, EDX (F2 0F 2A CA)
+			asm.u8(0xf2);
+			asm.u8(0x0f);
+			asm.u8(0x2a);
+			asm.u8(0xca);
+			// ADDSD XMM0, XMM1 (F2 0F 58 C1)
+			asm.u8(0xf2);
+			asm.u8(0x0f);
+			asm.u8(0x58);
+			asm.u8(0xc1);
+			// CVTTSD2SI EAX, XMM0 (F2 0F 2C C0)
+			asm.u8(0xf2);
+			asm.u8(0x0f);
+			asm.u8(0x2c);
+			asm.u8(0xc0);
+
+			asm.pushReg(REG.EAX);
+			asm.callIat(iat['kernel32.dll!ExitProcess']);
+			return { code: asm.build() };
+		},
+	});
+
+	const runner = new X86HleKernel({ kernel });
+	const res = await runner.runPe(peBytes);
+
+	assert.equal(res.exited, true);
+	assert.equal(res.exitCode, 42);
+});
+
+// -----------------------------------------------------------------------------
+// Test 10: cards.dll + winmm.dll PlaySoundA + ddraw.dll COM + CreateThread/WaitForSingleObject + SharedArrayBuffer SyscallMailbox
+// -----------------------------------------------------------------------------
+test('E2E: cards.dll + winmm.dll WAV PlaySoundA + ddraw.dll DirectDrawCreate + CreateThread/WaitForSingleObject + SharedArrayBuffer SyscallMailbox', async () => {
+	const fs = createMemoryFs();
+	const kernel = new NtKernel(fs);
+	await kernel.init();
+
+	// Part A: SharedGuestMemory + SyscallMailbox Atomics round-trip
+	const sharedMem = new SharedGuestMemory(16, 32);
+	assert.equal(sharedMem.isShared, typeof SharedArrayBuffer !== 'undefined');
+	const mailbox = new SyscallMailbox();
+	assert.equal(mailbox.isShared, typeof SharedArrayBuffer !== 'undefined');
+
+	const pendingRpc = mailbox.requestSyscallAsync(7, 0x001f_f000, 1208, 1000);
+	const serviced = mailbox.servicePendingSyscall((req) => {
+		assert.equal(req.thunkId, 7);
+		assert.equal(req.esp, 0x001f_f000);
+		assert.equal(req.tid, 1208);
+		return { eax: 0x1337, esp: (req.esp + 8) >>> 0, errorCode: 0, ok: true };
+	});
+	assert.equal(serviced, true);
+	const rpcResult = await pendingRpc;
+	assert.equal(rpcResult.ok, true);
+	assert.equal(rpcResult.eax, 0x1337);
+	assert.equal(rpcResult.esp, 0x001f_f008);
+
+	// Part B: Real PE32 exercising cards.dll, winmm.dll PlaySoundA, ddraw.dll DirectDrawCreate,
+	// and CreateEventA + CreateThread + SetEvent + WaitForSingleObject + GetExitCodeThread.
+	const wavBytes = buildTestWav(22050, 64);
+	const classStr = 'FullWin\0';
+	const rdata = new Uint8Array(32 + wavBytes.length);
+	rdata.set(enc.encode(classStr), 0);
+	const wavOff = 32;
+	rdata.set(wavBytes, wavOff);
+
+	const audioEvents = [];
+	const fbUpdates = [];
+
+	const peBytes = buildPe32({
+		subsystem: 2,
+		rdata,
+		imports: [
+			{
+				dll: 'kernel32.dll',
+				funcs: ['CreateEventA', 'SetEvent', 'CreateThread', 'WaitForSingleObject', 'GetExitCodeThread', 'CloseHandle', 'ExitProcess'],
+			},
+			{ dll: 'user32.dll', funcs: ['CreateWindowExA', 'BeginPaint', 'EndPaint'] },
+			{ dll: 'cards.dll', funcs: ['cdtInit', 'cdtDraw', 'cdtTerm'] },
+			{ dll: 'winmm.dll', funcs: ['PlaySoundA'] },
+			{ dll: 'ddraw.dll', funcs: ['DirectDrawCreate'] },
+		],
+		buildCode: ({ iat, rdataVa, textVa }) => {
+			const asm = new X86Asm();
+			// Jump over inline ThreadProc placed at the start of .text so its address is known statically.
+			// JMP rel8 (patched right after ThreadProc)
+			asm.u8(0xeb);
+			const jmpPatchIdx = asm.bytes.length;
+			asm.u8(0);
+
+			// ThreadProc(LPVOID lpParam = hEvent): calls SetEvent(lpParam) and returns 77
+			const threadProcVa = (textVa + asm.bytes.length) >>> 0;
+			// push dword ptr [esp + 4] (FF 74 24 04)
+			asm.u8(0xff);
+			asm.u8(0x74);
+			asm.u8(0x24);
+			asm.u8(0x04);
+			asm.callIat(iat['kernel32.dll!SetEvent']);
+			asm.movRegImm32(REG.EAX, 77);
+			asm.u8(0xc2);
+			asm.u16(4); // RET 4
+
+			// Patch JMP rel8 target to main entry
+			asm.bytes[jmpPatchIdx] = (asm.bytes.length - (jmpPatchIdx + 1)) & 0xff;
+
+			asm.pushReg(REG.EBP);
+			asm.movRegReg(REG.EBP, REG.ESP);
+			asm.subEspImm8(112);
+
+			// 1. cards.dll!cdtInit(&dx at [ebp-4], &dy at [ebp-8])
+			asm.leaRegEbpDisp(REG.EDX, -8 & 0xff);
+			asm.leaRegEbpDisp(REG.ECX, -4 & 0xff);
+			asm.pushReg(REG.EDX);
+			asm.pushReg(REG.ECX);
+			asm.callIat(iat['cards.dll!cdtInit']);
+
+			// Create window (100x120) and draw card via cards.dll!cdtDraw
+			asm.pushImm8(0);
+			asm.pushImm8(0);
+			asm.pushImm8(0);
+			asm.pushImm8(0);
+			asm.pushImm32(120);
+			asm.pushImm32(100);
+			asm.pushImm8(0);
+			asm.pushImm8(0);
+			asm.pushImm32(0x1000_0000);
+			asm.pushImm32(rdataVa);
+			asm.pushImm32(rdataVa);
+			asm.pushImm8(0);
+			asm.callIat(iat['user32.dll!CreateWindowExA']);
+			asm.movRegReg(REG.ESI, REG.EAX); // esi = hwnd
+
+			asm.leaRegEbpDisp(REG.EBX, -88 & 0xff);
+			asm.pushReg(REG.EBX);
+			asm.pushReg(REG.ESI);
+			asm.callIat(iat['user32.dll!BeginPaint']);
+			asm.movRegReg(REG.EDI, REG.EAX); // edi = hdc
+
+			// cdtDraw(hdc, 4, 4, 0 /* Ace of Clubs */, 0 /* face up */, 0x00FFFFFF)
+			asm.pushImm32(0x00ff_ffff);
+			asm.pushImm8(0);
+			asm.pushImm8(0);
+			asm.pushImm8(4);
+			asm.pushImm8(4);
+			asm.pushReg(REG.EDI);
+			asm.callIat(iat['cards.dll!cdtDraw']);
+
+			asm.leaRegEbpDisp(REG.EBX, -88 & 0xff);
+			asm.pushReg(REG.EBX);
+			asm.pushReg(REG.ESI);
+			asm.callIat(iat['user32.dll!EndPaint']);
+			asm.callIat(iat['cards.dll!cdtTerm']);
+
+			// 2. winmm.dll!PlaySoundA(wavPtr, 0, SND_MEMORY=0x0004)
+			asm.pushImm32(0x0004);
+			asm.pushImm8(0);
+			asm.pushImm32(rdataVa + wavOff);
+			asm.callIat(iat['winmm.dll!PlaySoundA']);
+
+			// 3. ddraw.dll!DirectDrawCreate(0, &lpDD at [ebp-12], 0)
+			asm.leaRegEbpDisp(REG.ECX, -12 & 0xff);
+			asm.pushImm8(0);
+			asm.pushReg(REG.ECX);
+			asm.pushImm8(0);
+			asm.callIat(iat['ddraw.dll!DirectDrawCreate']);
+			// Call lpDD->SetCooperativeLevel(hwnd, DDSCL_NORMAL=8) via COM vtable slot 20 (offset 0x50)
+			// mov eax, [ebp-12] (lpDD)
+			asm.u8(0x8b);
+			asm.u8(0x45);
+			asm.u8(-12 & 0xff);
+			// mov edx, [eax] (vtable)
+			asm.u8(0x8b);
+			asm.u8(0x10);
+			asm.pushImm8(8); // DDSCL_NORMAL
+			asm.pushReg(REG.ESI); // hwnd
+			asm.pushReg(REG.EAX); // this = lpDD
+			// call dword ptr [edx + 0x50] (FF 52 50)
+			asm.u8(0xff);
+			asm.u8(0x52);
+			asm.u8(0x50);
+			// Call lpDD->Release() via COM vtable slot 2 (offset 0x08)
+			asm.u8(0x8b);
+			asm.u8(0x45);
+			asm.u8(-12 & 0xff);
+			asm.u8(0x8b);
+			asm.u8(0x10);
+			asm.pushReg(REG.EAX);
+			asm.u8(0xff);
+			asm.u8(0x52);
+			asm.u8(0x08);
+
+			// 4. CreateEventA(0, manualReset=1, initialState=0, 0) -> ebx = hEvent
+			asm.pushImm8(0);
+			asm.pushImm8(0);
+			asm.pushImm8(1);
+			asm.pushImm8(0);
+			asm.callIat(iat['kernel32.dll!CreateEventA']);
+			asm.movRegReg(REG.EBX, REG.EAX);
+
+			// CreateThread(0, 0, threadProcVa, hEvent, 0, &tid at [ebp-16]) -> edi = hThread
+			asm.leaRegEbpDisp(REG.EDX, -16 & 0xff);
+			asm.pushReg(REG.EDX);
+			asm.pushImm8(0);
+			asm.pushReg(REG.EBX); // lpParameter = hEvent
+			asm.pushImm32(threadProcVa);
+			asm.pushImm8(0);
+			asm.pushImm8(0);
+			asm.callIat(iat['kernel32.dll!CreateThread']);
+			asm.movRegReg(REG.EDI, REG.EAX);
+
+			// WaitForSingleObject(hThread, INFINITE)
+			asm.pushImm32(0xffff_ffff);
+			asm.pushReg(REG.EDI);
+			asm.callIat(iat['kernel32.dll!WaitForSingleObject']);
+
+			// WaitForSingleObject(hEvent, 0) -> must be WAIT_OBJECT_0 (0) since thread called SetEvent
+			asm.pushImm8(0);
+			asm.pushReg(REG.EBX);
+			asm.callIat(iat['kernel32.dll!WaitForSingleObject']);
+			// TEST EAX, EAX; JZ +8; ExitProcess(98)
+			asm.u8(0x85);
+			asm.u8(0xc0);
+			asm.u8(0x74);
+			asm.u8(8);
+			asm.pushImm8(98);
+			asm.callIat(iat['kernel32.dll!ExitProcess']);
+
+			// GetExitCodeThread(hThread, &exitCode at [ebp-20])
+			asm.leaRegEbpDisp(REG.ECX, -20 & 0xff);
+			asm.pushReg(REG.ECX);
+			asm.pushReg(REG.EDI);
+			asm.callIat(iat['kernel32.dll!GetExitCodeThread']);
+
+			// CloseHandle(hThread), CloseHandle(hEvent)
+			asm.pushReg(REG.EDI);
+			asm.callIat(iat['kernel32.dll!CloseHandle']);
+			asm.pushReg(REG.EBX);
+			asm.callIat(iat['kernel32.dll!CloseHandle']);
+
+			// ExitProcess([ebp-20]) -> 77
+			asm.u8(0x8b);
+			asm.u8(0x45);
+			asm.u8(-20 & 0xff);
+			asm.pushReg(REG.EAX);
+			asm.callIat(iat['kernel32.dll!ExitProcess']);
+			return { code: asm.build() };
+		},
+	});
+
+	const runner = new X86HleKernel({
+		kernel,
+		sharedMemory: true,
+		callbacks: {
+			onAudioPlay: (pcm, sampleRate, channels) => {
+				audioEvents.push({ length: pcm.length, sampleRate, channels });
+			},
+			onFramebufferUpdate: (hwnd, width, height, rgba) => {
+				fbUpdates.push({ hwnd, width, height, rgba: new Uint8ClampedArray(rgba) });
+			},
+		},
+	});
+	const res = await runner.runPe(peBytes);
+
+	assert.equal(res.exited, true);
+	assert.equal(res.exitCode, 77);
+	assert.equal(audioEvents.length, 1);
+	assert.equal(audioEvents[0].sampleRate, 22050);
+	assert.equal(audioEvents[0].channels, 1);
+	assert.equal(audioEvents[0].length, 64);
+	assert.equal(fbUpdates.length, 1);
+	// Verify cards.dll actually drew non-white pixels onto the window framebuffer
+	const hasDrawnCardPixel = fbUpdates[0].rgba.some((val, idx) => (idx % 4) !== 3 && val !== 255);
+	assert.equal(hasDrawnCardPixel, true);
+	// Verify WAIT_OBJECT_0 constant exported cleanly
+	assert.equal(WAIT_OBJECT_0, 0);
 });

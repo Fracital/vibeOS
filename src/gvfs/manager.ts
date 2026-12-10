@@ -2,6 +2,7 @@
 // deterministic POSIX paths under /run/user/1000/gvfs/<scheme>:<id> (and
 // optional /mnt/<slug> aliases), and emits reactive mount/change notifications.
 import type { GVfsBackend, GVfsChangeEvent, GVfsMount, GVfsMountInfo } from './types';
+import type { DiskDriveInfo, DiskMountManager, DiskVolumeStatFs } from '../storage/fs/diskMountManager';
 
 export const GVFS_MOUNT_ROOT = '/run/user/1000/gvfs';
 
@@ -52,6 +53,53 @@ export class GVfsManager {
 	private readonly backendUnsubs = new Map<string, () => void>();
 	private readonly mountListeners = new Set<(mounts: GVfsMount[]) => void>();
 	private readonly changeListeners = new Set<(event: GVfsChangeEvent) => void>();
+	private readonly volumeListeners = new Set<(volumes: DiskVolumeStatFs[]) => void>();
+	private diskManager: DiskMountManager | null = null;
+	private diskUnsub: (() => void) | null = null;
+
+	attachDiskManager(manager: DiskMountManager): void {
+		if (this.diskManager === manager) return;
+		this.diskUnsub?.();
+		this.diskManager = manager;
+		this.diskUnsub = manager.subscribe(() => {
+			this.emitVolumes();
+		});
+		this.emitVolumes();
+	}
+
+	getDiskManager(): DiskMountManager | null {
+		return this.diskManager;
+	}
+
+	getDrives(): DiskDriveInfo[] {
+		return this.diskManager ? this.diskManager.getDrives() : [];
+	}
+
+	getVolumes(): DiskVolumeStatFs[] {
+		return this.diskManager ? this.diskManager.getMountedVolumeStatFs() : [];
+	}
+
+	getStatFsForPath(absPath: string): DiskVolumeStatFs | null {
+		return this.diskManager ? this.diskManager.getStatFsForPath(absPath) : null;
+	}
+
+	subscribeVolumes(listener: (volumes: DiskVolumeStatFs[]) => void): () => void {
+		this.volumeListeners.add(listener);
+		return () => {
+			this.volumeListeners.delete(listener);
+		};
+	}
+
+	private emitVolumes(): void {
+		const snapshot = this.getVolumes();
+		for (const listener of this.volumeListeners) {
+			try {
+				listener(snapshot);
+			} catch {
+				// isolate subscriber errors
+			}
+		}
+	}
 
 	mount(backend: GVfsBackend, options: GVfsMountOptions = {}): GVfsMount {
 		const scheme = sanitizeSegment(backend.scheme.toLowerCase());

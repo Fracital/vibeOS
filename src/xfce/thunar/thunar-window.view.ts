@@ -750,7 +750,12 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 		context.send('gvfs-mounts',gvfsManager.listMountInfos() as unknown as CloneValue);
 	};
 	const stopGVfsSub=gvfsManager.subscribeMounts(()=>pushGVfsMounts());
-	root.showAll();context.send('window-init');pushGoogleDriveState(googleDrive.getStatus());pushGVfsMounts();
+	const pushDiskVolumes=()=>{
+		if(disposed)return;
+		context.send('disk-volumes',gvfsManager.getVolumes() as unknown as CloneValue);
+	};
+	const stopVolumeSub=gvfsManager.subscribeVolumes(()=>pushDiskVolumes());
+	root.showAll();context.send('window-init');pushGoogleDriveState(googleDrive.getStatus());pushGVfsMounts();pushDiskVolumes();
 	return {
 		receive(message:ProgramMessage){
 			if(disposed||preferencesDialogs.receive(message))return;
@@ -839,6 +844,6 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 				case 'error':setStatus(String(message.payload));break;
 			}
 		},
-		dispose(){disposed=true;stopGoogleDriveSub();stopGVfsSub();cancelHistoryMenu();closeDialog?.();preferencesDialogs.dispose();propertiesDialogs.dispose();chooserDialogs.dispose();renamerDialogs.dispose();for(const menu of menubarMenus)menu.destroy();if(popup&&!menubarMenus.includes(popup))popup.destroy();pathEntry.dispose();locationButtons.dispose();for(const id of [...pages.keys()])disposePage(id);store.dispose();root.destroy();removeApplicationCss()},
+		dispose(){disposed=true;stopGoogleDriveSub();stopGVfsSub();stopVolumeSub();cancelHistoryMenu();closeDialog?.();preferencesDialogs.dispose();propertiesDialogs.dispose();chooserDialogs.dispose();renamerDialogs.dispose();for(const menu of menubarMenus)menu.destroy();if(popup&&!menubarMenus.includes(popup))popup.destroy();pathEntry.dispose();locationButtons.dispose();for(const id of [...pages.keys()])disposePage(id);store.dispose();root.destroy();removeApplicationCss()},
 	};
 }

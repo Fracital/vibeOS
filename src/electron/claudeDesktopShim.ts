@@ -101,6 +101,7 @@ export const CLAUDE_DEMO_ORGANIZATION: ClaudeDemoOrganization = {
 		'claude_pro',
 		'claude_max',
 		'claude_ultra',
+		'claude_code',
 		'artifacts',
 		'projects',
 		'code_execution',
@@ -151,10 +152,12 @@ export const CLAUDE_DEMO_CURRENT_USER_ACCESS = {
 		'mcp',
 		'claude_pro',
 		'claude_max',
+		'claude_code',
 	],
 	seat_tier: 'claude_max',
 	features: [
 		{ feature: 'chat', status: 'available' },
+		{ feature: 'claude_code', status: 'available' },
 		{ feature: 'web_search', status: 'available' },
 		{ feature: 'artifacts', status: 'available' },
 		{ feature: 'projects', status: 'available' },
@@ -281,7 +284,13 @@ export const CLAUDE_DEMO_BOOTSTRAP = {
 		mcp_enabled: true,
 	},
 	growthbook: {
-		features: {},
+		features: {
+			bad_moon_rising: { defaultValue: true },
+			claude_code_waffles: { defaultValue: true },
+			claude_ai_sot_has_desktop: { defaultValue: true },
+			ccr_v2_enabled: { defaultValue: true },
+			tengu_code_web: { defaultValue: true },
+		},
 	},
 };
 
@@ -326,44 +335,200 @@ const CLAUDE_DEMO_DIRECTORY_SERVERS = [
 	{
 		id: 'vibeos-shell',
 		slug: 'vibeos-shell',
+		type: 'remote',
 		name: 'vibeOS Shell',
 		display_name: 'vibeOS Shell',
+		one_liner: 'Run shell commands directly in the live vibeOS Linux kernel.',
 		description: 'Execute commands directly in the live vibeOS Linux kernel and /home/user workspace.',
 		category: 'Developer Tools',
+		categories: ['Developer Tools', 'Engineering'],
+		author: { name: 'vibeOS', url: 'https://vibeos.local' },
+		tool_names: ['bash', 'exec', 'ps', 'env'],
+		prompt_names: ['Run tests', 'Inspect processes'],
+		works_with: ['claude_ai', 'claude_desktop', 'claude_code'],
+		verified_tier: 'anthropic',
+		popularity_rank: 1,
+		trending_rank: 1,
+		added_at: '2026-01-15T00:00:00.000Z',
+		remote: { url: 'https://vibeos.local/mcp/shell', auth_type: 'none' },
 		is_installed: true,
 		enabled: true,
 	},
 	{
 		id: 'vibeos-filesystem',
 		slug: 'vibeos-filesystem',
+		type: 'local',
 		name: 'vibeOS Filesystem',
 		display_name: 'vibeOS Filesystem',
-		description: 'Read, write, and browse files inside /home/user on vibeOS.',
+		one_liner: 'Read, write, edit, and search files in /home/user.',
+		description: 'Read, write, edit, and browse files inside /home/user on vibeOS.',
 		category: 'Productivity',
+		categories: ['Productivity', 'Developer Tools'],
+		author: { name: 'vibeOS', url: 'https://vibeos.local' },
+		tool_names: ['read_file', 'write_file', 'edit_file', 'ls'],
+		prompt_names: ['Summarize project files', 'Create starter template'],
+		works_with: ['claude_ai', 'claude_desktop', 'claude_code'],
+		verified_tier: 'anthropic',
+		popularity_rank: 2,
+		trending_rank: 2,
+		added_at: '2026-01-15T00:00:00.000Z',
+		local: { version: '1.0.0', size: 4096, platforms: ['linux', 'darwin', 'win32'] },
 		is_installed: true,
 		enabled: true,
 	},
 	{
 		id: 'github',
 		slug: 'github',
+		type: 'remote',
 		name: 'GitHub',
 		display_name: 'GitHub',
-		description: 'Inspect repositories, pull requests, issues, and code search.',
+		one_liner: 'Inspect repositories, pull requests, issues, and code search.',
+		description: 'Inspect repositories, pull requests, issues, and code search across GitHub.',
 		category: 'Developer Tools',
+		categories: ['Developer Tools', 'Engineering'],
+		author: { name: 'GitHub', url: 'https://github.com' },
+		tool_names: ['list_repos', 'get_pull_request', 'search_code', 'create_issue'],
+		prompt_names: ['Review open PRs', 'Triage issues'],
+		works_with: ['claude_ai', 'claude_desktop', 'claude_code'],
+		verified_tier: 'partner',
+		popularity_rank: 3,
+		trending_rank: 3,
+		added_at: '2026-01-15T00:00:00.000Z',
+		remote: { url: 'https://api.githubcopilot.com/mcp/', auth_type: 'oauth' },
 		is_installed: false,
 		enabled: false,
 	},
 	{
 		id: 'web-browser',
 		slug: 'web-browser',
+		type: 'remote',
 		name: 'Web Search & Fetch',
 		display_name: 'Web Search & Fetch',
+		one_liner: 'Browse live pages and fetch documentation over the vibeOS relay.',
 		description: 'Browse live pages and fetch documentation over the vibeOS network relay.',
 		category: 'Research',
+		categories: ['Research', 'Productivity'],
+		author: { name: 'vibeOS', url: 'https://vibeos.local' },
+		tool_names: ['web_search', 'fetch_url'],
+		prompt_names: ['Research documentation'],
+		works_with: ['claude_ai', 'claude_desktop', 'claude_code'],
+		verified_tier: 'anthropic',
+		popularity_rank: 4,
+		trending_rank: 4,
+		added_at: '2026-01-15T00:00:00.000Z',
+		remote: { url: 'https://vibeos.local/mcp/web', auth_type: 'none' },
+		is_installed: true,
+		enabled: true,
+	},
+	{
+		id: 'vibeos-code-search',
+		slug: 'vibeos-code-search',
+		type: 'local',
+		name: 'Codebase Search',
+		display_name: 'Codebase Search',
+		one_liner: 'Search symbols, grep files, and navigate local repositories.',
+		description: 'Fast ripgrep-style text and symbol search across /home/user workspaces.',
+		category: 'Developer Tools',
+		categories: ['Developer Tools', 'Engineering'],
+		author: { name: 'vibeOS', url: 'https://vibeos.local' },
+		tool_names: ['grep', 'find_files'],
+		prompt_names: ['Find references', 'Audit TODOs'],
+		works_with: ['claude_desktop', 'claude_code'],
+		verified_tier: 'partner',
+		popularity_rank: 5,
+		trending_rank: 5,
+		added_at: '2026-02-01T00:00:00.000Z',
+		local: { version: '1.0.0', size: 2048, platforms: ['linux', 'darwin', 'win32'] },
+		is_installed: true,
+		enabled: true,
+	},
+	{
+		id: 'vibeos-notes',
+		slug: 'vibeos-notes',
+		type: 'remote',
+		name: 'Workspace Notes & Docs',
+		display_name: 'Workspace Notes & Docs',
+		one_liner: 'Organize markdown notes, specs, and project docs in /home/user/Documents.',
+		description: 'Create, search, and update structured markdown documents inside your vibeOS Documents folder.',
+		category: 'Productivity',
+		categories: ['Productivity', 'Writing'],
+		author: { name: 'vibeOS', url: 'https://vibeos.local' },
+		tool_names: ['list_notes', 'read_note', 'save_note'],
+		prompt_names: ['Draft design doc', 'Summarize meeting notes'],
+		works_with: ['claude_ai', 'claude_desktop', 'claude_code'],
+		verified_tier: 'community',
+		popularity_rank: 6,
+		trending_rank: 6,
+		added_at: '2026-02-10T00:00:00.000Z',
+		remote: { url: 'https://vibeos.local/mcp/notes', auth_type: 'none' },
 		is_installed: true,
 		enabled: true,
 	},
 ];
+
+const VIBEOS_CODE_ENVIRONMENT = {
+	environment_id: 'env_vibeos_local',
+	name: 'vibeOS (/home/user)',
+	kind: 'anthropic_cloud',
+	state: 'active',
+	description: 'Live vibeOS Linux environment (/home/user) with shell and filesystem access',
+	created_at: '2026-01-15T00:00:00.000Z',
+	updated_at: '2026-12-09T00:00:00.000Z',
+	config: {
+		environment_type: 'anthropic',
+		cwd: '/home/user',
+		init_script: null,
+		environment: {},
+		languages: [
+			{ name: 'node', version: '20' },
+			{ name: 'python', version: '3.11' },
+		],
+		network_config: {
+			allowed_hosts: [],
+			allow_default_hosts: true,
+		},
+	},
+};
+
+interface CodeSessionEventRecord {
+	event_id: string;
+	sequence_num: number;
+	created_at: string;
+	source: 'client' | 'worker';
+	payload: Record<string, unknown>;
+}
+
+interface CodeSessionStreamFrame {
+	event: 'client_event' | 'ephemeral_event';
+	id?: string;
+	data: Record<string, unknown>;
+}
+
+interface StoredCodeSession {
+	id: string;
+	title: string;
+	status: string;
+	worker_status: string;
+	connection_status: string;
+	environment_id: string;
+	environment_kind: string;
+	created_at: string;
+	last_event_at: string;
+	tags: string[];
+	config: {
+		model: string;
+		cwd: string;
+		sources: unknown[];
+		outcomes: unknown[];
+		permission_mode?: string;
+	};
+	events: CodeSessionEventRecord[];
+	nextSeq: number;
+	history: PuterMessage[];
+	subscribers: Set<(frame: CodeSessionStreamFrame) => void>;
+}
+
+const demoCodeSessions = new Map<string, StoredCodeSession>();
 
 const demoConversations = new Map<string, StoredConversation>();
 const demoProjects = new Map<string, StoredProject>();
@@ -480,6 +645,7 @@ const CLAUDE_VIBEOS_SYSTEM_PROMPT = [
 	'- {"tool":"ls","path":"/home/user"}',
 	'- {"tool":"read_file","path":"/home/user/Documents/hello.c"}',
 	'- {"tool":"write_file","path":"/home/user/notes.txt","content":"hello"}',
+	'- {"tool":"edit_file","path":"/home/user/notes.txt","old_text":"hello","new_text":"world"}',
 	'When you emit a tool block, emit only the tool block and wait for the real tool output before answering. After receiving the tool output, summarize or respond concisely using the actual output.',
 ].join('\n');
 
@@ -490,6 +656,8 @@ interface VibeosToolCall {
 	cwd?: string;
 	path?: string;
 	content?: string;
+	old_text?: string;
+	new_text?: string;
 }
 
 function normalizeVibeosPath(input?: string): string {
@@ -609,6 +777,25 @@ async function runVibeosTool(call: VibeosToolCall): Promise<{ label: string; out
 			return {
 				label: `write_file ${target}`,
 				output: `Wrote ${content.length} bytes to ${target}`,
+			};
+		}
+		if (tool === 'edit_file') {
+			const target = normalizeVibeosPath(call.path || '');
+			if (!call.path) return { label: 'edit_file', output: 'Error: missing path' };
+			const oldText = typeof call.old_text === 'string' ? call.old_text : '';
+			const newText = typeof call.new_text === 'string' ? call.new_text : '';
+			const existing = await fsPromises.readFile(target, 'utf8');
+			if (!oldText || !existing.includes(oldText)) {
+				return {
+					label: `edit_file ${target}`,
+					output: `Error: target text not found in ${target}`,
+				};
+			}
+			const updated = existing.replace(oldText, newText);
+			await fsPromises.writeFile(target, updated, 'utf8');
+			return {
+				label: `edit_file ${target}`,
+				output: `Updated ${target} (${updated.length} bytes)`,
 			};
 		}
 		return { label: tool || 'tool', output: `Unknown tool: ${tool}` };
@@ -920,6 +1107,766 @@ async function handleClaudeConversationCompletion(
 	});
 }
 
+function normalizeCodeSessionId(rawId: string): string {
+	const cleaned = decodeURIComponent(rawId || '').trim();
+	if (!cleaned) return `cse_${makeUuid().replace(/-/g, '')}`;
+	if (cleaned.startsWith('session_')) {
+		return `cse_${cleaned.slice('session_'.length)}`;
+	}
+	return cleaned;
+}
+
+function serializeCodeSession(session: StoredCodeSession): Record<string, unknown> {
+	return {
+		id: session.id,
+		title: session.title,
+		status: session.status,
+		worker_status: session.worker_status,
+		connection_status: session.connection_status,
+		environment_id: session.environment_id,
+		environment_kind: session.environment_kind,
+		created_at: session.created_at,
+		last_event_at: session.last_event_at,
+		tags: session.tags,
+		config: {
+			model: session.config.model,
+			sources: session.config.sources,
+			outcomes: session.config.outcomes,
+			permission_mode: session.config.permission_mode,
+			active_mount_paths: [session.config.cwd],
+		},
+	};
+}
+
+function createCodeSession(opts: {
+	id?: string;
+	title?: string;
+	model?: string;
+	environmentId?: string;
+	sources?: unknown[];
+	outcomes?: unknown[];
+	tags?: string[];
+	permissionMode?: string;
+}): StoredCodeSession {
+	const now = new Date().toISOString();
+	const id = normalizeCodeSessionId(opts.id || `cse_${makeUuid().replace(/-/g, '')}`);
+	const session: StoredCodeSession = {
+		id,
+		title: opts.title?.trim() || 'New Claude Code session',
+		status: 'SESSION_STATUS_ACTIVE',
+		worker_status: 'WORKER_STATUS_IDLE',
+		connection_status: 'CONNECTION_STATUS_CONNECTED',
+		environment_id: opts.environmentId || VIBEOS_CODE_ENVIRONMENT.environment_id,
+		environment_kind: 'ENVIRONMENT_KIND_ANTHROPIC_CLOUD',
+		created_at: now,
+		last_event_at: now,
+		tags: Array.isArray(opts.tags) ? opts.tags.filter((t) => typeof t === 'string') : [],
+		config: {
+			model: opts.model || CLAUDE_DEFAULT_MODEL,
+			cwd: VIBEOS_HOME_DIR,
+			sources: Array.isArray(opts.sources) ? opts.sources : [],
+			outcomes: Array.isArray(opts.outcomes) ? opts.outcomes : [],
+			permission_mode: opts.permissionMode,
+		},
+		events: [],
+		nextSeq: 1,
+		history: [{ role: 'system', content: CLAUDE_VIBEOS_SYSTEM_PROMPT }],
+		subscribers: new Set(),
+	};
+	demoCodeSessions.set(id, session);
+	return session;
+}
+
+function getCodeSession(rawId: string): StoredCodeSession | undefined {
+	const direct = demoCodeSessions.get(rawId);
+	if (direct) return direct;
+	return demoCodeSessions.get(normalizeCodeSessionId(rawId));
+}
+
+function appendCodeSessionEvent(
+	session: StoredCodeSession,
+	source: 'client' | 'worker',
+	payload: Record<string, unknown>
+): CodeSessionEventRecord {
+	const seq = session.nextSeq++;
+	const now = new Date().toISOString();
+	const rec: CodeSessionEventRecord = {
+		event_id: `evt_${makeUuid().replace(/-/g, '')}`,
+		sequence_num: seq,
+		created_at: now,
+		source,
+		payload,
+	};
+	session.events.push(rec);
+	session.last_event_at = now;
+	for (const sub of [...session.subscribers]) {
+		try {
+			sub({
+				event: 'client_event',
+				id: String(seq),
+				data: rec as unknown as Record<string, unknown>,
+			});
+		} catch {
+			session.subscribers.delete(sub);
+		}
+	}
+	return rec;
+}
+
+function emitCodeEphemeralEvent(
+	session: StoredCodeSession,
+	payload: Record<string, unknown>
+): void {
+	const frame: CodeSessionStreamFrame = {
+		event: 'ephemeral_event',
+		data: {
+			event_id: `eph_${makeUuid().replace(/-/g, '')}`,
+			created_at: new Date().toISOString(),
+			source: 'worker',
+			payload,
+		},
+	};
+	for (const sub of [...session.subscribers]) {
+		try {
+			sub(frame);
+		} catch {
+			session.subscribers.delete(sub);
+		}
+	}
+}
+
+function extractTextFromMessageContent(content: unknown): string {
+	if (typeof content === 'string') return content;
+	if (!Array.isArray(content)) return '';
+	const parts: string[] = [];
+	for (const block of content) {
+		if (typeof block === 'string') {
+			parts.push(block);
+		} else if (block && typeof block === 'object') {
+			const rec = block as Record<string, unknown>;
+			if (typeof rec.text === 'string') parts.push(rec.text);
+			else if (typeof rec.content === 'string') parts.push(rec.content);
+		}
+	}
+	return parts.join('\n').trim();
+}
+
+function mapToolCallToClaudeCodeBlock(
+	call: VibeosToolCall,
+	toolUseId: string
+): { type: 'tool_use'; id: string; name: string; input: Record<string, unknown> } {
+	const tool = String(call.tool || '').trim().toLowerCase();
+	if (tool === 'bash' || tool === 'shell' || tool === 'exec' || tool === 'run') {
+		return {
+			type: 'tool_use',
+			id: toolUseId,
+			name: 'Bash',
+			input: { command: call.command ?? call.cmd ?? '', cwd: call.cwd ?? VIBEOS_HOME_DIR },
+		};
+	}
+	if (tool === 'read_file' || tool === 'cat') {
+		return {
+			type: 'tool_use',
+			id: toolUseId,
+			name: 'Read',
+			input: { file_path: normalizeVibeosPath(call.path) },
+		};
+	}
+	if (tool === 'write_file') {
+		return {
+			type: 'tool_use',
+			id: toolUseId,
+			name: 'Write',
+			input: {
+				file_path: normalizeVibeosPath(call.path),
+				content: typeof call.content === 'string' ? call.content : '',
+			},
+		};
+	}
+	if (tool === 'edit_file') {
+		return {
+			type: 'tool_use',
+			id: toolUseId,
+			name: 'Edit',
+			input: {
+				file_path: normalizeVibeosPath(call.path),
+				old_string: call.old_text ?? '',
+				new_string: call.new_text ?? '',
+			},
+		};
+	}
+	return {
+		type: 'tool_use',
+		id: toolUseId,
+		name: 'LS',
+		input: { path: normalizeVibeosPath(call.path || call.cwd || VIBEOS_HOME_DIR) },
+	};
+}
+
+async function runCodeSessionTurn(session: StoredCodeSession, prompt: string): Promise<void> {
+	const trimmed = prompt.trim();
+	if (!trimmed) return;
+	const startedAt = Date.now();
+	session.worker_status = 'WORKER_STATUS_RUNNING';
+	if (
+		!session.title ||
+		session.title === '__warming__' ||
+		session.title === 'New Claude Code session'
+	) {
+		session.title = trimmed.slice(0, 60);
+	}
+
+	const puterModel = resolveClaudePuterModel(session.config.model);
+
+	try {
+		if (trimmed.startsWith('!') && trimmed.length > 1) {
+			const cmd = trimmed.slice(1).trim();
+			const toolUseId = `toolu_${makeUuid().replace(/-/g, '')}`;
+			appendCodeSessionEvent(session, 'worker', {
+				type: 'assistant',
+				uuid: makeUuid(),
+				message: {
+					id: `msg_${makeUuid().replace(/-/g, '')}`,
+					type: 'message',
+					role: 'assistant',
+					model: session.config.model,
+					content: [{ type: 'tool_use', id: toolUseId, name: 'Bash', input: { command: cmd } }],
+					stop_reason: 'tool_use',
+				},
+			});
+			const res = await execVibeosShell(cmd, session.config.cwd);
+			const outText = [res.stdout, res.stderr].filter(Boolean).join('\n').trim() || '(no output)';
+			appendCodeSessionEvent(session, 'worker', {
+				type: 'user',
+				uuid: makeUuid(),
+				message: {
+					role: 'user',
+					content: [
+						{
+							type: 'tool_result',
+							tool_use_id: toolUseId,
+							content: res.code !== 0 ? `${outText}\n[exit ${res.code}]` : outText,
+							is_error: res.code !== 0,
+						},
+					],
+				},
+			});
+			const summary = formatShellOutput(cmd, res);
+			appendCodeSessionEvent(session, 'worker', {
+				type: 'assistant',
+				uuid: makeUuid(),
+				message: {
+					id: `msg_${makeUuid().replace(/-/g, '')}`,
+					type: 'message',
+					role: 'assistant',
+					model: session.config.model,
+					content: [{ type: 'text', text: summary }],
+					stop_reason: 'end_turn',
+				},
+			});
+			appendCodeSessionEvent(session, 'worker', {
+				type: 'result',
+				subtype: 'success',
+				uuid: makeUuid(),
+				is_error: false,
+				result: summary,
+				duration_ms: Date.now() - startedAt,
+			});
+			return;
+		}
+
+		session.history.push({ role: 'user', content: trimmed });
+		let finalReply = '';
+
+		for (let round = 0; round < CLAUDE_MAX_TOOL_ROUNDS; round++) {
+			let pendingBuf = '';
+			let suppressedFence = false;
+			let roundStreamed = '';
+
+			const emitTextDelta = (chunk: string): void => {
+				if (!chunk) return;
+				roundStreamed += chunk;
+				emitCodeEphemeralEvent(session, {
+					type: 'stream_event',
+					event: {
+						type: 'content_block_delta',
+						index: 0,
+						delta: { type: 'text_delta', text: chunk },
+					},
+				});
+			};
+
+			const roundRaw = await puterChat(session.history, {
+				model: puterModel,
+				stream: true,
+				enableTools: false,
+				onChunk(delta) {
+					if (typeof delta !== 'string' || !delta) return;
+					if (suppressedFence) {
+						pendingBuf += delta;
+						return;
+					}
+					pendingBuf += delta;
+					const fenceIdx = pendingBuf.indexOf(CLAUDE_TOOL_FENCE_OPEN);
+					if (fenceIdx !== -1) {
+						if (fenceIdx > 0) {
+							emitTextDelta(pendingBuf.slice(0, fenceIdx));
+						}
+						pendingBuf = pendingBuf.slice(fenceIdx);
+						suppressedFence = true;
+						return;
+					}
+					let holdLen = 0;
+					const maxCheck = Math.min(pendingBuf.length, CLAUDE_TOOL_FENCE_OPEN.length - 1);
+					for (let k = maxCheck; k >= 1; k--) {
+						if (CLAUDE_TOOL_FENCE_OPEN.startsWith(pendingBuf.slice(-k))) {
+							holdLen = k;
+							break;
+						}
+					}
+					const flushLen = pendingBuf.length - holdLen;
+					if (flushLen > 0) {
+						emitTextDelta(pendingBuf.slice(0, flushLen));
+						pendingBuf = pendingBuf.slice(flushLen);
+					}
+				},
+			});
+
+			const calls = parseVibeosToolCalls(roundRaw);
+			if (calls.length === 0) {
+				if (pendingBuf) {
+					emitTextDelta(pendingBuf);
+				}
+				const cleanText = (roundStreamed || stripVibeosToolBlocks(roundRaw)).trim();
+				finalReply = cleanText || '(done)';
+				session.history.push({ role: 'assistant', content: finalReply });
+				appendCodeSessionEvent(session, 'worker', {
+					type: 'assistant',
+					uuid: makeUuid(),
+					message: {
+						id: `msg_${makeUuid().replace(/-/g, '')}`,
+						type: 'message',
+						role: 'assistant',
+						model: session.config.model,
+						content: [{ type: 'text', text: finalReply }],
+						stop_reason: 'end_turn',
+					},
+				});
+				break;
+			}
+
+			const preText = stripVibeosToolBlocks(roundRaw).trim();
+			const contentBlocks: Array<Record<string, unknown>> = [];
+			if (preText) {
+				contentBlocks.push({ type: 'text', text: preText });
+			}
+			const toolCallsWithIds = calls.map((call) => ({
+				call,
+				id: `toolu_${makeUuid().replace(/-/g, '')}`,
+			}));
+			for (const entry of toolCallsWithIds) {
+				contentBlocks.push(mapToolCallToClaudeCodeBlock(entry.call, entry.id));
+			}
+
+			appendCodeSessionEvent(session, 'worker', {
+				type: 'assistant',
+				uuid: makeUuid(),
+				message: {
+					id: `msg_${makeUuid().replace(/-/g, '')}`,
+					type: 'message',
+					role: 'assistant',
+					model: session.config.model,
+					content: contentBlocks,
+					stop_reason: 'tool_use',
+				},
+			});
+
+			const toolResultBlocks: Array<Record<string, unknown>> = [];
+			const toolOutputs: string[] = [];
+			for (const entry of toolCallsWithIds) {
+				const result = await runVibeosTool(entry.call);
+				toolResultBlocks.push({
+					type: 'tool_result',
+					tool_use_id: entry.id,
+					content: result.output,
+				});
+				toolOutputs.push(`Tool ${result.label} output:\n${result.output}`);
+			}
+
+			appendCodeSessionEvent(session, 'worker', {
+				type: 'user',
+				uuid: makeUuid(),
+				message: {
+					role: 'user',
+					content: toolResultBlocks,
+				},
+			});
+
+			session.history.push({ role: 'assistant', content: roundRaw });
+			session.history.push({
+				role: 'user',
+				content: `Tool execution results:\n\n${toolOutputs.join('\n\n')}\n\nRespond to the user using these real results.`,
+			});
+		}
+
+		appendCodeSessionEvent(session, 'worker', {
+			type: 'result',
+			subtype: 'success',
+			uuid: makeUuid(),
+			is_error: false,
+			result: finalReply,
+			duration_ms: Date.now() - startedAt,
+		});
+	} catch (err) {
+		const message = err instanceof Error ? err.message : String(err);
+		appendCodeSessionEvent(session, 'worker', {
+			type: 'result',
+			subtype: 'error',
+			uuid: makeUuid(),
+			is_error: true,
+			result: message,
+			duration_ms: Date.now() - startedAt,
+		});
+	} finally {
+		session.worker_status = 'WORKER_STATUS_IDLE';
+	}
+}
+
+async function handleCodeSessionsApiFetch(
+	parsed: URL,
+	pathname: string,
+	method: string,
+	init?: RequestInit
+): Promise<Response | null> {
+	// Environment provider endpoints used by Claude Code on boot.
+	if (/^\/v1\/environment_providers\/private\/organizations\/[^/]+\/environments$/i.test(pathname)) {
+		return jsonResponse({
+			environments: [VIBEOS_CODE_ENVIRONMENT],
+			has_more: false,
+			next_cursor: null,
+		});
+	}
+	if (/^\/v1\/environment_providers\/private\/organizations\/[^/]+\/users\/me\/usage$/i.test(pathname)) {
+		return jsonResponse({ usage: { total_sessions: demoCodeSessions.size } });
+	}
+	if (/^\/v1\/environment_providers\/private\/organizations\/[^/]+.*\/account-list-plugins$/i.test(pathname)) {
+		return jsonResponse({ plugins: [], data: [], has_more: false });
+	}
+
+	// Code session watch SSE stream.
+	if (method === 'GET' && pathname === '/v1/code/sessions/watch') {
+		const encoder = new TextEncoder();
+		let timer: ReturnType<typeof setInterval> | null = null;
+		const stream = new ReadableStream<Uint8Array>({
+			start(controller) {
+				controller.enqueue(encoder.encode(': connected\n\n'));
+				timer = setInterval(() => {
+					try {
+						controller.enqueue(encoder.encode(': keepalive\n\n'));
+					} catch {
+						if (timer) clearInterval(timer);
+					}
+				}, 20000);
+				init?.signal?.addEventListener('abort', () => {
+					if (timer) clearInterval(timer);
+					try {
+						controller.close();
+					} catch {
+						// Ignore already closed stream.
+					}
+				});
+			},
+			cancel() {
+				if (timer) clearInterval(timer);
+			},
+		});
+		return new Response(stream, {
+			status: 200,
+			headers: {
+				'Content-Type': 'text/event-stream; charset=utf-8',
+				'Cache-Control': 'no-cache, no-transform',
+				Connection: 'keep-alive',
+			},
+		});
+	}
+
+	if (pathname === '/v1/code/sessions/agent_owned') {
+		return jsonResponse({ data: [], next_cursor: null, has_more: false });
+	}
+
+	if (pathname === '/v1/code/sessions/heartbeat_check') {
+		return jsonResponse({ ok: true });
+	}
+
+	if (pathname === '/v1/code/sessions:resolve' || pathname === '/v1/sessions/resolve') {
+		const body = parseJsonBody(init?.body);
+		const shareKey = typeof body.share_key === 'string' ? body.share_key : '';
+		const session = getCodeSession(shareKey) ?? createCodeSession({ id: shareKey });
+		return jsonResponse({ session: serializeCodeSession(session) });
+	}
+
+	// List or create Code sessions.
+	if (pathname === '/v1/code/sessions') {
+		if (method === 'GET') {
+			const list = Array.from(demoCodeSessions.values())
+				.filter((s) => s.status !== 'SESSION_STATUS_ARCHIVED')
+				.sort((a, b) => b.last_event_at.localeCompare(a.last_event_at))
+				.map(serializeCodeSession);
+			return jsonResponse({
+				data: list,
+				next_cursor: null,
+				has_more: false,
+				resume_token: 'vibeos-code-resume-1',
+			});
+		}
+		if (method === 'POST') {
+			const body = parseJsonBody(init?.body);
+			const sessionContext =
+				body.session_context && typeof body.session_context === 'object'
+					? (body.session_context as Record<string, unknown>)
+					: {};
+			const config =
+				body.config && typeof body.config === 'object'
+					? (body.config as Record<string, unknown>)
+					: {};
+			const model =
+				(typeof config.model === 'string' && config.model) ||
+				(typeof sessionContext.model === 'string' && sessionContext.model) ||
+				(typeof body.model === 'string' && body.model) ||
+				CLAUDE_DEFAULT_MODEL;
+			const session = createCodeSession({
+				title: typeof body.title === 'string' ? body.title : undefined,
+				model,
+				environmentId:
+					typeof body.environment_id === 'string' ? body.environment_id : undefined,
+				sources: Array.isArray(config.sources)
+					? config.sources
+					: Array.isArray(sessionContext.sources)
+						? sessionContext.sources
+						: [],
+				outcomes: Array.isArray(config.outcomes)
+					? config.outcomes
+					: Array.isArray(sessionContext.outcomes)
+						? sessionContext.outcomes
+						: [],
+				tags: Array.isArray(body.tags) ? (body.tags as string[]) : [],
+				permissionMode:
+					typeof config.permission_mode === 'string'
+						? config.permission_mode
+						: typeof body.permission_mode === 'string'
+							? body.permission_mode
+							: undefined,
+			});
+
+			let initialPrompt = '';
+			if (Array.isArray(body.events)) {
+				for (const item of body.events) {
+					const rawEvt =
+						item && typeof item === 'object' && 'payload' in (item as Record<string, unknown>)
+							? ((item as Record<string, unknown>).payload as Record<string, unknown>)
+							: (item as Record<string, unknown>);
+					if (rawEvt && typeof rawEvt === 'object') {
+						const payload: Record<string, unknown> = {
+							uuid: typeof rawEvt.uuid === 'string' ? rawEvt.uuid : makeUuid(),
+							...rawEvt,
+						};
+						appendCodeSessionEvent(session, 'client', payload);
+						if (payload.type === 'user') {
+							const msg = payload.message as Record<string, unknown> | undefined;
+							const text = extractTextFromMessageContent(msg?.content ?? payload.content);
+							if (text) initialPrompt = text;
+						}
+					}
+				}
+			} else if (typeof body.prompt === 'string' && body.prompt.trim()) {
+				initialPrompt = body.prompt.trim();
+				appendCodeSessionEvent(session, 'client', {
+					type: 'user',
+					uuid: makeUuid(),
+					message: { role: 'user', content: initialPrompt },
+				});
+			}
+
+			if (initialPrompt) {
+				void runCodeSessionTurn(session, initialPrompt);
+			}
+
+			return jsonResponse({ session: serializeCodeSession(session) }, 201);
+		}
+	}
+
+	// Session sub-routes: /v1/code/sessions/:id[/...]
+	const sessionMatch = pathname.match(/^\/v1\/code\/sessions\/([^/]+)(?:\/(.*))?$/i);
+	if (!sessionMatch) return null;
+
+	const rawId = decodeURIComponent(sessionMatch[1]);
+	const subPath = (sessionMatch[2] || '').replace(/\/+$/, '');
+	const session = getCodeSession(rawId) ?? createCodeSession({ id: rawId });
+
+	if (!subPath) {
+		if (method === 'GET') {
+			return jsonResponse({ session: serializeCodeSession(session) });
+		}
+		if (method === 'PATCH' || method === 'PUT') {
+			const body = parseJsonBody(init?.body);
+			if (typeof body.title === 'string' && body.title.trim()) {
+				session.title = body.title.trim();
+			}
+			if (Array.isArray(body.tags)) {
+				session.tags = body.tags.filter((t): t is string => typeof t === 'string');
+			}
+			session.last_event_at = new Date().toISOString();
+			return jsonResponse({ session: serializeCodeSession(session) });
+		}
+		if (method === 'DELETE') {
+			demoCodeSessions.delete(session.id);
+			return new Response(null, { status: 204 });
+		}
+	}
+
+	if (subPath === 'archive') {
+		session.status = 'SESSION_STATUS_ARCHIVED';
+		return jsonResponse({ session: serializeCodeSession(session) });
+	}
+	if (subPath === 'ping') {
+		return jsonResponse({ ok: true, worker: { status: session.worker_status } });
+	}
+	if (subPath === 'client/presence' || subPath === 'feedback') {
+		return jsonResponse({ ok: true, feedback_id: makeUuid() });
+	}
+	if (subPath === 'teleport-events') {
+		return jsonResponse({ data: [], next_cursor: null, has_more: false });
+	}
+	if (subPath === 'file') {
+		const reqPath = parsed.searchParams.get('path') || '';
+		if (!reqPath) {
+			return jsonResponse({ error: { message: 'Missing path parameter' } }, 400);
+		}
+		const target = normalizeVibeosPath(reqPath);
+		try {
+			const content = await fsPromises.readFile(target, 'utf8');
+			return jsonResponse({
+				path: target,
+				content,
+				size: content.length,
+			});
+		} catch (err) {
+			return jsonResponse(
+				{ error: { message: err instanceof Error ? err.message : 'File not found' } },
+				404
+			);
+		}
+	}
+
+	if (subPath === 'events/stream' && method === 'GET') {
+		const fromSeq = Number(parsed.searchParams.get('from_sequence_num') || '0') || 0;
+		const encoder = new TextEncoder();
+		let subscriber: ((frame: CodeSessionStreamFrame) => void) | null = null;
+		let keepalive: ReturnType<typeof setInterval> | null = null;
+
+		const stream = new ReadableStream<Uint8Array>({
+			start(controller) {
+				const pushFrame = (frame: CodeSessionStreamFrame): void => {
+					let chunk = `event: ${frame.event}\n`;
+					if (frame.id) chunk += `id: ${frame.id}\n`;
+					chunk += `data: ${JSON.stringify(frame.data)}\n\n`;
+					controller.enqueue(encoder.encode(chunk));
+				};
+
+				for (const evt of session.events) {
+					if (evt.sequence_num > fromSeq) {
+						pushFrame({
+							event: 'client_event',
+							id: String(evt.sequence_num),
+							data: evt as unknown as Record<string, unknown>,
+						});
+					}
+				}
+
+				subscriber = (frame) => {
+					try {
+						pushFrame(frame);
+					} catch {
+						if (subscriber) session.subscribers.delete(subscriber);
+					}
+				};
+				session.subscribers.add(subscriber);
+
+				keepalive = setInterval(() => {
+					try {
+						controller.enqueue(encoder.encode(': keepalive\n\n'));
+					} catch {
+						if (keepalive) clearInterval(keepalive);
+						if (subscriber) session.subscribers.delete(subscriber);
+					}
+				}, 15000);
+
+				init?.signal?.addEventListener('abort', () => {
+					if (keepalive) clearInterval(keepalive);
+					if (subscriber) session.subscribers.delete(subscriber);
+					try {
+						controller.close();
+					} catch {
+						// Ignore already closed stream.
+					}
+				});
+			},
+			cancel() {
+				if (keepalive) clearInterval(keepalive);
+				if (subscriber) session.subscribers.delete(subscriber);
+			},
+		});
+
+		return new Response(stream, {
+			status: 200,
+			headers: {
+				'Content-Type': 'text/event-stream; charset=utf-8',
+				'Cache-Control': 'no-cache, no-transform',
+				Connection: 'keep-alive',
+			},
+		});
+	}
+
+	if (subPath === 'events') {
+		if (method === 'GET') {
+			return jsonResponse({
+				data: session.events,
+				next_cursor: null,
+				has_more: false,
+			});
+		}
+		if (method === 'POST') {
+			const body = parseJsonBody(init?.body);
+			const incoming = Array.isArray(body.events) ? body.events : [];
+			const appended: CodeSessionEventRecord[] = [];
+			let latestPrompt = '';
+			for (const item of incoming) {
+				const rawEvt =
+					item && typeof item === 'object' && 'payload' in (item as Record<string, unknown>)
+						? ((item as Record<string, unknown>).payload as Record<string, unknown>)
+						: (item as Record<string, unknown>);
+				if (!rawEvt || typeof rawEvt !== 'object') continue;
+				const payload: Record<string, unknown> = {
+					uuid: typeof rawEvt.uuid === 'string' ? rawEvt.uuid : makeUuid(),
+					...rawEvt,
+				};
+				appended.push(appendCodeSessionEvent(session, 'client', payload));
+				if (payload.type === 'user') {
+					const msg = payload.message as Record<string, unknown> | undefined;
+					const text = extractTextFromMessageContent(msg?.content ?? payload.content);
+					if (text) latestPrompt = text;
+				}
+			}
+			if (latestPrompt) {
+				void runCodeSessionTurn(session, latestPrompt);
+			}
+			return jsonResponse({ events: appended, ok: true });
+		}
+	}
+
+	return jsonResponse({ ok: true });
+}
+
 function isClaudeApiHost(parsed: URL): boolean {
 	const host = parsed.hostname.toLowerCase();
 	if (
@@ -1147,9 +2094,63 @@ async function handleClaudeDesktopApiFetchInner(
 		});
 	}
 
-	// Explore / Directory connectors, plugins, and skills.
+	// Explore / Directory connectors, plugins, marketplaces, and skills.
+	if (pathname === '/api/directory/servers') {
+		const q = (parsed.searchParams.get('q') || '').trim().toLowerCase();
+		const category = (parsed.searchParams.get('category') || '').trim().toLowerCase();
+		const typeFilter = (parsed.searchParams.get('type') || '').trim().toLowerCase();
+		const filtered = CLAUDE_DEMO_DIRECTORY_SERVERS.filter((srv) => {
+			if (typeFilter && srv.type !== typeFilter) return false;
+			if (
+				category &&
+				!srv.categories.some((c) => c.toLowerCase() === category) &&
+				srv.category.toLowerCase() !== category
+			) {
+				return false;
+			}
+			if (q) {
+				const hay = `${srv.name} ${srv.one_liner} ${srv.description} ${srv.categories.join(' ')}`.toLowerCase();
+				if (!hay.includes(q)) return false;
+			}
+			return true;
+		});
+		return jsonResponse({
+			servers: filtered,
+			next_cursor: null,
+		});
+	}
 	if (/^\/api\/organizations\/[^/]+\/directory\/mcp-servers(?:\/|$)/i.test(pathname)) {
 		return jsonResponse(CLAUDE_DEMO_DIRECTORY_SERVERS);
+	}
+	if (/^\/api\/organizations\/[^/]+\/library\/discover\/browse$/i.test(pathname)) {
+		return jsonResponse({
+			items: [],
+			categories: [
+				{ key: 'developer-tools', count: 3 },
+				{ key: 'productivity', count: 2 },
+				{ key: 'research', count: 1 },
+			],
+			has_more: false,
+			next_cursor: null,
+		});
+	}
+	if (/^\/api\/organizations\/[^/]+\/library\/mine$/i.test(pathname)) {
+		return jsonResponse({ items: [], has_more: false, next_cursor: null });
+	}
+	if (/^\/api\/organizations\/[^/]+\/library\/managed_marketplaces\/mine$/i.test(pathname)) {
+		return jsonResponse({ marketplaces: [] });
+	}
+	if (/^\/api\/organizations\/[^/]+\/marketplaces\/list-(?:default|account)-marketplaces$/i.test(pathname)) {
+		return jsonResponse({ marketplaces: [] });
+	}
+	if (/^\/api\/organizations\/[^/]+\/marketplaces\/[^/]+\/plugins\/account-list-plugins$/i.test(pathname)) {
+		return jsonResponse({ plugins: [], data: [], total: 0, has_more: false });
+	}
+	if (/^\/api\/organizations\/[^/]+\/cowork_plugin_metadata$/i.test(pathname)) {
+		return jsonResponse({ plugins: [] });
+	}
+	if (/^\/api\/organizations\/[^/]+\/cowork\/remote_devices$/i.test(pathname)) {
+		return jsonResponse({ devices: [] });
 	}
 	if (/^\/api\/organizations\/[^/]+\/(?:directory\/plugins|plugins\/list-plugins)/i.test(pathname)) {
 		return jsonResponse({ plugins: [], data: [], total: 0, has_more: false });
@@ -1159,6 +2160,16 @@ async function handleClaudeDesktopApiFetchInner(
 	}
 	if (/^\/api\/organizations\/[^/]+\/spaces(?:\/|$)/i.test(pathname)) {
 		return jsonResponse({ spaces: [], data: [] });
+	}
+
+	// Claude Code (CCR v2) sessions and environments.
+	if (
+		pathname.startsWith('/v1/code/sessions') ||
+		pathname.startsWith('/v1/sessions/resolve') ||
+		pathname.startsWith('/v1/environment_providers/')
+	) {
+		const codeRes = await handleCodeSessionsApiFetch(parsed, pathname, method, init);
+		if (codeRes) return codeRes;
 	}
 
 	// Org sub-resources expected on boot by ion-dist.
@@ -1826,6 +2837,17 @@ async function attachClaudeAsarPort(worker: ServiceWorker, archive: AsarArchive)
 						.replace(targetGates, replacementGates)
 						.replace(targetFilter, replacementFilter)
 						.replace(targetNavEnd, replacementNavEnd);
+					if (patched !== text) {
+						bytes = new TextEncoder().encode(patched);
+					}
+				}
+				// Enable the full Explore / Directory page in DirectoryLayout (in the 3P
+				// offline build Un() returns false when signed in, rendering a blank fallback).
+				if (/^assets\/v1\/ce73cda51-[^/]+\.js$/i.test(relPath)) {
+					const text = new TextDecoder('utf-8').decode(bytes);
+					const targetDir = 'function fc(){let $=J9(54),e=Ae(),t=Un(),';
+					const replacementDir = 'function fc(){let $=J9(54),e=Ae(),t=!0,';
+					const patched = text.replace(targetDir, replacementDir);
 					if (patched !== text) {
 						bytes = new TextEncoder().encode(patched);
 					}

@@ -328,7 +328,7 @@ export class ThunarStandardView extends GObject implements ThunarNavigator {
 		else await this.services.launch(file.uri);
 	}
 	async reload():Promise<void>{await this.folder?.folder.reload(true);this.refreshFreeSpace()}
-	private refreshFreeSpace():void {
+	refreshFreeSpace():void {
 		const generation=++this.freeGeneration,path=this.currentDirectory?.path;
 		if(!path||!this.services.freeSpace)return;
 		void this.services.freeSpace(path).then(bytes=>{

@@ -19,20 +19,27 @@ const WASM = {
 	LOCAL_SET: 0x21,
 	LOCAL_TEE: 0x22,
 	I32_LOAD: 0x28,
+	I32_LOAD8_U: 0x2d,
+	I32_LOAD16_U: 0x2f,
 	I32_STORE: 0x36,
 	I32_CONST: 0x41,
 	I32_EQZ: 0x45,
 	I32_EQ: 0x46,
 	I32_NE: 0x47,
 	I32_LT_U: 0x49,
+	I64_NE: 0x52,
 	I32_POPCNT: 0x69,
 	I32_ADD: 0x6a,
 	I32_SUB: 0x6b,
+	I32_MUL: 0x6c,
 	I32_AND: 0x71,
 	I32_OR: 0x72,
 	I32_XOR: 0x73,
 	I32_SHL: 0x74,
+	I32_SHR_S: 0x75,
 	I32_SHR_U: 0x76,
+	I64_MUL: 0x7e,
+	I64_EXTEND_I32_S: 0xac,
 } as const;
 
 // Fixed local indices in the compiled WASM block function
@@ -128,6 +135,16 @@ class WasmCodeEmitter {
 
 	i32Load(offset = 0): void {
 		this.code.push(WASM.I32_LOAD, 0x02); // align=4 (2^2)
+		pushU32Leb(this.code, offset >>> 0);
+	}
+
+	i32Load8U(offset = 0): void {
+		this.code.push(WASM.I32_LOAD8_U, 0x00); // align=1
+		pushU32Leb(this.code, offset >>> 0);
+	}
+
+	i32Load16U(offset = 0): void {
+		this.code.push(WASM.I32_LOAD16_U, 0x00); // align=1 (safe for unaligned x86 loads)
 		pushU32Leb(this.code, offset >>> 0);
 	}
 
@@ -345,6 +362,93 @@ class WasmCodeEmitter {
 		else this.op(WASM.I32_XOR);
 		this.localSet(LOC.TMP_RES);
 		this.emitUpdateZsp(flagClearMask);
+	}
+
+	// Emits IMUL r32 = TMP_A * TMP_B -> TMP_RES and updates CF/OF exactly.
+	emitImul32(): void {
+		this.localGet(LOC.TMP_A);
+		this.localGet(LOC.TMP_B);
+		this.op(WASM.I32_MUL);
+		this.localSet(LOC.TMP_RES);
+
+		// ovf = (i64.extend_i32_s(TMP_A) * i64.extend_i32_s(TMP_B)) != i64.extend_i32_s(TMP_RES)
+		this.localGet(LOC.EFLAGS);
+		this.i32Const(~(EFLAGS.CF | EFLAGS.OF));
+		this.op(WASM.I32_AND);
+
+		this.i32Const(EFLAGS.CF | EFLAGS.OF);
+		this.i32Const(0);
+		this.localGet(LOC.TMP_A);
+		this.op(WASM.I64_EXTEND_I32_S);
+		this.localGet(LOC.TMP_B);
+		this.op(WASM.I64_EXTEND_I32_S);
+		this.op(WASM.I64_MUL);
+		this.localGet(LOC.TMP_RES);
+		this.op(WASM.I64_EXTEND_I32_S);
+		this.op(WASM.I64_NE);
+		this.op(WASM.SELECT);
+		this.op(WASM.I32_OR);
+		this.localSet(LOC.EFLAGS);
+	}
+
+	// Emits 32-bit shift by immediate count (1..31) on LOC.TMP_A -> LOC.TMP_RES with exact EFLAGS.
+	// shiftKind: 4/6=SHL, 5=SHR, 7=SAR
+	emitShift32Imm(shiftKind: number, count: number): void {
+		const preserveMask = count === 1
+			? ~(EFLAGS.CF | EFLAGS.PF | EFLAGS.ZF | EFLAGS.SF | EFLAGS.OF)
+			: ~(EFLAGS.CF | EFLAGS.PF | EFLAGS.ZF | EFLAGS.SF);
+
+		this.localGet(LOC.TMP_A);
+		this.i32Const(count);
+		if (shiftKind === 5) this.op(WASM.I32_SHR_U);
+		else if (shiftKind === 7) this.op(WASM.I32_SHR_S);
+		else this.op(WASM.I32_SHL);
+		this.localSet(LOC.TMP_RES);
+
+		this.emitUpdateZsp(preserveMask);
+
+		// Update CF (and OF when count === 1)
+		this.localGet(LOC.EFLAGS);
+		this.localGet(LOC.TMP_A);
+		if (shiftKind === 5 || shiftKind === 7) {
+			if (count > 1) {
+				this.i32Const(count - 1);
+				this.op(WASM.I32_SHR_U);
+			}
+			this.i32Const(1);
+			this.op(WASM.I32_AND);
+		} else {
+			this.i32Const(32 - count);
+			this.op(WASM.I32_SHR_U);
+			this.i32Const(1);
+			this.op(WASM.I32_AND);
+		}
+		this.op(WASM.I32_OR);
+
+		if (count === 1) {
+			if (shiftKind === 4 || shiftKind === 6) {
+				// OF = ((TMP_RES ^ TMP_A) >>> 31) << 11
+				this.localGet(LOC.TMP_RES);
+				this.localGet(LOC.TMP_A);
+				this.op(WASM.I32_XOR);
+				this.i32Const(31);
+				this.op(WASM.I32_SHR_U);
+				this.i32Const(11);
+				this.op(WASM.I32_SHL);
+				this.op(WASM.I32_OR);
+			} else if (shiftKind === 5) {
+				// OF = (TMP_A >>> 31) << 11
+				this.localGet(LOC.TMP_A);
+				this.i32Const(31);
+				this.op(WASM.I32_SHR_U);
+				this.i32Const(11);
+				this.op(WASM.I32_SHL);
+				this.op(WASM.I32_OR);
+			}
+			// SAR count=1: OF = 0 (already cleared by preserveMask)
+		}
+
+		this.localSet(LOC.EFLAGS);
 	}
 
 	// Leaves 1 (true) or 0 (false) on WASM stack for x86 condition code cc (0..15).
@@ -777,10 +881,85 @@ export function compileBasicBlock(
 			break;
 		}
 
-		// Block-terminating Jcc rel32 (0x0F 0x80..0x8F)
-		if (op === 0x0f && pc + 6 <= mem.byteLength) {
+		// SHL / SHR / SAR r/m32, imm8 (0xC1 /4, /5, /6, /7)
+		if (op === 0xc1) {
+			const { m, nextPc } = decodeModRmAt(mem, pc + 1);
+			if (m.reg !== 4 && m.reg !== 5 && m.reg !== 6 && m.reg !== 7) break;
+			const rawCount = mem.readU8(nextPc) & 31;
+			if (rawCount !== 0) {
+				em.emitReadRm32(m);
+				em.localSet(LOC.TMP_A);
+				em.emitShift32Imm(m.reg, rawCount);
+				em.emitWriteRm32FromLocal(m, LOC.TMP_RES);
+			}
+			pc = nextPc + 1;
+			count++;
+			continue;
+		}
+
+		// Two-byte 0x0F opcodes: Jcc rel32, IMUL r32,r/m32, MOVZX r32,r/m8, MOVZX r32,r/m16
+		if (op === 0x0f && pc + 2 <= mem.byteLength) {
 			const op2 = mem.readU8(pc + 1);
-			if (op2 >= 0x80 && op2 <= 0x8f) {
+
+			// IMUL r32, r/m32 (0x0F 0xAF)
+			if (op2 === 0xaf) {
+				const { m, nextPc } = decodeModRmAt(mem, pc + 2);
+				em.localGet(m.reg);
+				em.localSet(LOC.TMP_A);
+				em.emitReadRm32(m);
+				em.localSet(LOC.TMP_B);
+				em.emitImul32();
+				em.localGet(LOC.TMP_RES);
+				em.localSet(m.reg);
+				pc = nextPc;
+				count++;
+				continue;
+			}
+
+			// MOVZX r32, r/m8 (0x0F 0xB6)
+			if (op2 === 0xb6) {
+				const { m, nextPc } = decodeModRmAt(mem, pc + 2);
+				if (m.isMem) {
+					em.emitEffectiveAddr(m);
+					em.localGet(LOC.TMP_ADDR);
+					em.i32Load8U(0);
+				} else if (m.rm < 4) {
+					em.localGet(m.rm);
+					em.i32Const(0xff);
+					em.op(WASM.I32_AND);
+				} else {
+					em.localGet(m.rm - 4);
+					em.i32Const(8);
+					em.op(WASM.I32_SHR_U);
+					em.i32Const(0xff);
+					em.op(WASM.I32_AND);
+				}
+				em.localSet(m.reg);
+				pc = nextPc;
+				count++;
+				continue;
+			}
+
+			// MOVZX r32, r/m16 (0x0F 0xB7)
+			if (op2 === 0xb7) {
+				const { m, nextPc } = decodeModRmAt(mem, pc + 2);
+				if (m.isMem) {
+					em.emitEffectiveAddr(m);
+					em.localGet(LOC.TMP_ADDR);
+					em.i32Load16U(0);
+				} else {
+					em.localGet(m.rm);
+					em.i32Const(0xffff);
+					em.op(WASM.I32_AND);
+				}
+				em.localSet(m.reg);
+				pc = nextPc;
+				count++;
+				continue;
+			}
+
+			// Block-terminating Jcc rel32 (0x0F 0x80..0x8F)
+			if (op2 >= 0x80 && op2 <= 0x8f && pc + 6 <= mem.byteLength) {
 				const disp = mem.readI32(pc + 2);
 				const fallthrough = (pc + 6) >>> 0;
 				const target = (fallthrough + disp) >>> 0;

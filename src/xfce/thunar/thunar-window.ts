@@ -61,7 +61,49 @@ export function windowTitle(state:Pick<StandardViewState,'directory'|'displayNam
 	const name=full?state.fullParsedPath:state.displayName;
 	return without?name:`${name} - Thunar`;
 }
-export async function createThunarWindowWorker(context:WorkerContext,setTitle?:(title:string)=>void|Promise<void>,openNewWindow?:(uri:string,state?:NewWindowState)=>Promise<void>,setIcon?:(icon:string)=>void|Promise<void>):Promise<ThunarWindowProgram>{
+export async function createThunarWindowWorker(rawContext:WorkerContext,setTitle?:(title:string)=>void|Promise<void>,openNewWindow?:(uri:string,state?:NewWindowState)=>Promise<void>,setIcon?:(icon:string)=>void|Promise<void>):Promise<ThunarWindowProgram>{
+	type LiveDiskVolume={type:string;filesystemId:string;totalBytes:number;freeBytes:number;availableBytes:number;usedBytes:number;mountPoint:string;maxNameLength?:number;capacityScope?:'origin'|'mount'|'shared-kernel'};
+	let liveDiskVolumes:LiveDiskVolume[]=[];
+	const findLiveVolume=(absPath:string):LiveDiskVolume|null=>{
+		const cleaned=absPath.replace(/\/+/g,'/');
+		const target=cleaned.length>1?cleaned.replace(/\/+$/,''):cleaned;
+		let best:LiveDiskVolume|null=null;
+		let bestLen=-1;
+		for(const vol of liveDiskVolumes){
+			const mp=vol.mountPoint;
+			const matches=mp==='/'?target.startsWith('/'):target===mp||target.startsWith(mp+'/');
+			if(matches&&mp.length>bestLen){best=vol;bestLen=mp.length}
+		}
+		return best;
+	};
+	const baseFs=rawContext.services.fs;
+	const wrappedFs=new Proxy(baseFs,{
+		get(target,prop,receiver){
+			if(prop==='statfs'){
+				if(typeof target.statfs!=='function'&&liveDiskVolumes.length===0)return undefined;
+				return async(path:string)=>{
+					const live=findLiveVolume(path);
+					if(live){
+						return {
+							type:live.type,
+							filesystemId:live.filesystemId,
+							totalBytes:live.totalBytes,
+							freeBytes:live.freeBytes,
+							availableBytes:live.availableBytes,
+							usedBytes:live.usedBytes,
+							maxNameLength:live.maxNameLength??255,
+							capacityScope:live.capacityScope,
+						};
+					}
+					if(typeof target.statfs==='function')return target.statfs.call(target,path);
+					return {type:'unknown',filesystemId:'unknown',totalBytes:null,freeBytes:null,availableBytes:null,maxNameLength:255};
+				};
+			}
+			const value=Reflect.get(target,prop,receiver);
+			return typeof value==='function'?value.bind(target):value;
+		},
+	});
+	const context:WorkerContext={...rawContext,services:{...rawContext.services,fs:wrappedFs}};
 	const resources=await createStandardViewResources(context);
 	const {preferences:prefs,files,metadata,home,scale}=resources;
 	// thunar_window_init reads misc-use-csd once: only new windows follow it
@@ -535,6 +577,13 @@ export async function createThunarWindowWorker(context:WorkerContext,setTitle?:(
 								}
 							}
 						}
+					}
+					return;
+				}
+				if(message.type==='disk-volumes'){
+					liveDiskVolumes=Array.isArray(message.payload)?(message.payload as unknown as LiveDiskVolume[]):[];
+					for(const page of tabs.getPages()){
+						page.view.session.view.refreshFreeSpace();
 					}
 					return;
 				}

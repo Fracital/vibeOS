@@ -1,0 +1,907 @@
+// vibeDOS PC BIOS interrupts (INT 08h/09h/10h/11h/12h/13h/15h/16h/1Ah/1Ch/33h) via DOSBox callbacks.
+
+import { Cpu16 } from './cpu16';
+import {
+	BDA_ACTIVE_PAGE,
+	BDA_CURSOR_POS,
+	BDA_CURSOR_SHAPE,
+	BDA_EQUIPMENT,
+	BDA_KBD_BUF_PTR_END,
+	BDA_KBD_BUF_PTR_START,
+	BDA_KBD_HEAD,
+	BDA_KBD_SHIFT1,
+	BDA_KBD_TAIL,
+	BDA_MEM_KB,
+	BDA_TIMER_MIDNIGHT,
+	BDA_TIMER_TICKS,
+	BDA_VIDEO_COLS,
+	BDA_VIDEO_MODE,
+	BIOS_ROM_SEG,
+	DosMemory,
+} from './memory';
+import { VgaController } from './vga';
+
+export interface DiskGeometry {
+	cylinders: number;
+	heads: number;
+	sectorsPerTrack: number;
+	driveType: number; // CMOS/INT 13h/08h floppy type (4 = 1.44M, 0 = HDD)
+}
+
+export interface DiskImage {
+	data: Uint8Array;
+	geometry: DiskGeometry;
+	readOnly: boolean;
+}
+
+export interface MouseState {
+	x: number;
+	y: number;
+	buttons: number;
+	minX: number;
+	maxX: number;
+	minY: number;
+	maxY: number;
+	cursorVisible: number;
+	userMask: number;
+	userSeg: number;
+	userOff: number;
+	pressCount: [number, number, number];
+	releaseCount: [number, number, number];
+	lastPressX: [number, number, number];
+	lastPressY: [number, number, number];
+	lastReleaseX: [number, number, number];
+	lastReleaseY: [number, number, number];
+}
+
+// Callback IDs in BIOS ROM (0x00..0x3F reserved for BIOS, 0x40..0x7F reserved for DOS)
+export const CB_INT08 = 0x08;
+export const CB_INT09 = 0x09;
+export const CB_INT10 = 0x10;
+export const CB_INT11 = 0x11;
+export const CB_INT12 = 0x12;
+export const CB_INT13 = 0x13;
+export const CB_INT15 = 0x15;
+export const CB_INT16 = 0x16;
+export const CB_INT1A = 0x1A;
+export const CB_INT1C = 0x1C;
+export const CB_INT33 = 0x33;
+export const CB_DEFAULT_IRET = 0x3F;
+
+// Standard XT Set 1 scancode -> ASCII (unshifted)
+const SCANCODE_TO_ASCII: Record<number, number> = {
+	0x01: 0x1B, 0x02: 0x31, 0x03: 0x32, 0x04: 0x33, 0x05: 0x34, 0x06: 0x35,
+	0x07: 0x36, 0x08: 0x37, 0x09: 0x38, 0x0A: 0x39, 0x0B: 0x30, 0x0C: 0x2D,
+	0x0D: 0x3D, 0x0E: 0x08, 0x0F: 0x09, 0x10: 0x71, 0x11: 0x77, 0x12: 0x65,
+	0x13: 0x72, 0x14: 0x74, 0x15: 0x79, 0x16: 0x75, 0x17: 0x69, 0x18: 0x6F,
+	0x19: 0x70, 0x1A: 0x5B, 0x1B: 0x5D, 0x1C: 0x0D, 0x1E: 0x61, 0x1F: 0x73,
+	0x20: 0x64, 0x21: 0x66, 0x22: 0x67, 0x23: 0x68, 0x24: 0x6A, 0x25: 0x6B,
+	0x26: 0x6C, 0x27: 0x3B, 0x28: 0x27, 0x29: 0x60, 0x2B: 0x5C, 0x2C: 0x7A,
+	0x2D: 0x78, 0x2E: 0x63, 0x2F: 0x76, 0x30: 0x62, 0x31: 0x6E, 0x32: 0x6D,
+	0x33: 0x2C, 0x34: 0x2E, 0x35: 0x2F, 0x39: 0x20,
+};
+
+function toBcd(n: number): number {
+	return (((Math.floor(n / 10) % 10) << 4) | (n % 10)) & 0xFF;
+}
+
+export function detectDiskGeometry(byteLength: number, drive: number): DiskGeometry {
+	if (drive < 0x80) {
+		switch (byteLength) {
+			case 163840: return { cylinders: 40, heads: 1, sectorsPerTrack: 8, driveType: 1 };
+			case 184320: return { cylinders: 40, heads: 1, sectorsPerTrack: 9, driveType: 1 };
+			case 327680: return { cylinders: 40, heads: 2, sectorsPerTrack: 8, driveType: 1 };
+			case 368640: return { cylinders: 40, heads: 2, sectorsPerTrack: 9, driveType: 1 };
+			case 737280: return { cylinders: 80, heads: 2, sectorsPerTrack: 9, driveType: 3 };
+			case 1228800: return { cylinders: 80, heads: 2, sectorsPerTrack: 15, driveType: 2 };
+			case 1474560: return { cylinders: 80, heads: 2, sectorsPerTrack: 18, driveType: 4 };
+			case 2949120: return { cylinders: 80, heads: 2, sectorsPerTrack: 36, driveType: 6 };
+			default: {
+				const totalSectors = Math.max(1, Math.ceil(byteLength / 512));
+				const spt = 18;
+				const heads = 2;
+				const cyls = Math.max(1, Math.ceil(totalSectors / (heads * spt)));
+				return { cylinders: cyls, heads, sectorsPerTrack: spt, driveType: 4 };
+			}
+		}
+	}
+	const totalSectors = Math.max(1, Math.ceil(byteLength / 512));
+	const heads = 16;
+	const spt = 63;
+	const cyls = Math.max(1, Math.min(1024, Math.ceil(totalSectors / (heads * spt))));
+	return { cylinders: cyls, heads, sectorsPerTrack: spt, driveType: 0 };
+}
+
+export class PcBios {
+	readonly memory: DosMemory;
+	readonly vga: VgaController;
+	readonly disks = new Map<number, DiskImage>();
+	private lastDiskStatus = 0;
+
+	consoleOutput = '';
+
+	readonly mouse: MouseState = {
+		x: 0,
+		y: 0,
+		buttons: 0,
+		minX: 0,
+		maxX: 639,
+		minY: 0,
+		maxY: 199,
+		cursorVisible: -1,
+		userMask: 0,
+		userSeg: 0,
+		userOff: 0,
+		pressCount: [0, 0, 0],
+		releaseCount: [0, 0, 0],
+		lastPressX: [0, 0, 0],
+		lastPressY: [0, 0, 0],
+		lastReleaseX: [0, 0, 0],
+		lastReleaseY: [0, 0, 0],
+	};
+
+	// BIOS system config table in ROM at F000:E6F5
+	private readonly sysConfigOff = 0xE6F5;
+
+	constructor(memory: DosMemory, vga: VgaController) {
+		this.memory = memory;
+		this.vga = vga;
+		this.installRomTables();
+		this.installInterrupts();
+	}
+
+	private installRomTables(): void {
+		// System configuration table for INT 15h/C0h
+		const base = (BIOS_ROM_SEG << 4) + this.sysConfigOff;
+		const cfg = [0x08, 0x00, 0xFC, 0x01, 0x00, 0x70, 0x00, 0x00, 0x00, 0x00];
+		for (let i = 0; i < cfg.length; i++) {
+			this.memory.writeRom8(base + i, cfg[i]);
+		}
+		// ROM date at F000:FFF5 ("01/01/92") and model byte at F000:FFFE (0xFC = AT)
+		const dateStr = '01/01/92';
+		for (let i = 0; i < dateStr.length; i++) {
+			this.memory.writeRom8(0xFFFF5 + i, dateStr.charCodeAt(i));
+		}
+		this.memory.writeRom8(0xFFFFE, 0xFC);
+	}
+
+	private installInterrupts(): void {
+		const defAddr = this.memory.registerCallback<Cpu16>(CB_DEFAULT_IRET, () => {}, 'iret');
+		for (let v = 0; v < 256; v++) {
+			this.memory.setInterruptVector(v, defAddr.seg, defAddr.off);
+		}
+
+		this.memory.installInterruptCallback<Cpu16>(0x08, CB_INT08, (cpu) => this.handleInt08(cpu));
+		this.memory.installInterruptCallback<Cpu16>(0x09, CB_INT09, (cpu) => this.handleInt09(cpu));
+		this.memory.installInterruptCallback<Cpu16>(0x10, CB_INT10, (cpu) => this.handleInt10(cpu));
+		this.memory.installInterruptCallback<Cpu16>(0x11, CB_INT11, (cpu) => {
+			cpu.ax = this.memory.read16(BDA_EQUIPMENT);
+		});
+		this.memory.installInterruptCallback<Cpu16>(0x12, CB_INT12, (cpu) => {
+			cpu.ax = this.memory.read16(BDA_MEM_KB);
+		});
+		this.memory.installInterruptCallback<Cpu16>(0x13, CB_INT13, (cpu) => this.handleInt13(cpu));
+		this.memory.installInterruptCallback<Cpu16>(0x15, CB_INT15, (cpu) => this.handleInt15(cpu));
+		this.memory.installInterruptCallback<Cpu16>(0x16, CB_INT16, (cpu) => this.handleInt16(cpu));
+		this.memory.installInterruptCallback<Cpu16>(0x1A, CB_INT1A, (cpu) => this.handleInt1A(cpu));
+		this.memory.installInterruptCallback<Cpu16>(0x1C, CB_INT1C, () => {});
+		this.memory.installInterruptCallback<Cpu16>(0x33, CB_INT33, (cpu) => this.handleInt33(cpu));
+	}
+
+	attachDisk(drive: number, imageBytes: Uint8Array, readOnly = false): DiskImage {
+		const copy = new Uint8Array(imageBytes.length);
+		copy.set(imageBytes);
+		const disk: DiskImage = {
+			data: copy,
+			geometry: detectDiskGeometry(copy.length, drive),
+			readOnly,
+		};
+		this.disks.set(drive & 0xFF, disk);
+		return disk;
+	}
+
+	// Push a key (scancode, ascii) directly into the BDA keyboard circular buffer.
+	enqueueBiosKey(scancode: number, ascii: number): boolean {
+		const start = this.memory.read16(BDA_KBD_BUF_PTR_START);
+		const end = this.memory.read16(BDA_KBD_BUF_PTR_END);
+		const head = this.memory.read16(BDA_KBD_HEAD);
+		const tail = this.memory.read16(BDA_KBD_TAIL);
+		let nextTail = tail + 2;
+		if (nextTail >= end) nextTail = start;
+		if (nextTail === head) return false; // Buffer full
+		const word = ((scancode & 0xFF) << 8) | (ascii & 0xFF);
+		this.memory.write16(0x0400 + tail, word);
+		this.memory.write16(BDA_KBD_TAIL, nextTail);
+		return true;
+	}
+
+	peekBiosKey(): number | null {
+		const head = this.memory.read16(BDA_KBD_HEAD);
+		const tail = this.memory.read16(BDA_KBD_TAIL);
+		if (head === tail) return null;
+		return this.memory.read16(0x0400 + head);
+	}
+
+	popBiosKey(): number | null {
+		const start = this.memory.read16(BDA_KBD_BUF_PTR_START);
+		const end = this.memory.read16(BDA_KBD_BUF_PTR_END);
+		const head = this.memory.read16(BDA_KBD_HEAD);
+		const tail = this.memory.read16(BDA_KBD_TAIL);
+		if (head === tail) return null;
+		const word = this.memory.read16(0x0400 + head);
+		let nextHead = head + 2;
+		if (nextHead >= end) nextHead = start;
+		this.memory.write16(BDA_KBD_HEAD, nextHead);
+		return word;
+	}
+
+	// Update mouse state and optionally dispatch installed INT 33h/0Ch user callback.
+	updateMouse(x: number, y: number, buttons: number, cpu?: Cpu16): void {
+		const m = this.mouse;
+		const clampedX = Math.max(m.minX, Math.min(m.maxX, Math.round(x)));
+		const clampedY = Math.max(m.minY, Math.min(m.maxY, Math.round(y)));
+		const newButtons = buttons & 0x07;
+
+		let eventMask = 0;
+		if (clampedX !== m.x || clampedY !== m.y) eventMask |= 0x01;
+
+		for (let b = 0; b < 3; b++) {
+			const bit = 1 << b;
+			const wasDown = (m.buttons & bit) !== 0;
+			const isDown = (newButtons & bit) !== 0;
+			if (!wasDown && isDown) {
+				m.pressCount[b]++;
+				m.lastPressX[b] = clampedX;
+				m.lastPressY[b] = clampedY;
+				eventMask |= b === 0 ? 0x02 : b === 1 ? 0x08 : 0x20;
+			} else if (wasDown && !isDown) {
+				m.releaseCount[b]++;
+				m.lastReleaseX[b] = clampedX;
+				m.lastReleaseY[b] = clampedY;
+				eventMask |= b === 0 ? 0x04 : b === 1 ? 0x10 : 0x40;
+			}
+		}
+
+		m.x = clampedX;
+		m.y = clampedY;
+		m.buttons = newButtons;
+
+		if (cpu && m.userSeg !== 0 && (eventMask & m.userMask) !== 0) {
+			this.invokeMouseHandler(cpu, eventMask);
+		}
+	}
+
+	private invokeMouseHandler(cpu: Cpu16, eventMask: number): void {
+		// Save guest registers, execute the far callback with Microsoft Mouse ABI, then restore.
+		const savedRegs = new Uint16Array(cpu.regs);
+		const savedSregs = new Uint16Array(cpu.sregs);
+		const savedIp = cpu.ip;
+		const savedFlags = cpu.flags;
+		const savedHalted = cpu.halted;
+
+		const sentinelAddr = this.memory.registerCallback<Cpu16>(0x3E, () => {}, 'retf');
+		cpu.push16(sentinelAddr.seg);
+		cpu.push16(sentinelAddr.off);
+		cpu.cs = this.mouse.userSeg;
+		cpu.ip = this.mouse.userOff;
+		cpu.ax = eventMask;
+		cpu.bx = this.mouse.buttons;
+		cpu.cx = this.mouse.x;
+		cpu.dx = this.mouse.y;
+		cpu.si = 0;
+		cpu.di = 0;
+		cpu.halted = false;
+
+		let guard = 0;
+		while (guard < 10000 && !cpu.terminated) {
+			if (cpu.cs === sentinelAddr.seg && cpu.ip === sentinelAddr.off) break;
+			if (!cpu.step()) break;
+			guard++;
+		}
+
+		cpu.regs.set(savedRegs);
+		cpu.sregs.set(savedSregs);
+		cpu.ip = savedIp;
+		cpu.flags = savedFlags;
+		cpu.halted = savedHalted;
+	}
+
+	// INT 08h: System Timer (IRQ 0, 18.2 Hz)
+	private handleInt08(cpu: Cpu16): void {
+		let ticks = (this.memory.read32(BDA_TIMER_TICKS) + 1) >>> 0;
+		if (ticks >= 0x1800B0) {
+			ticks = 0;
+			this.memory.write8(BDA_TIMER_MIDNIGHT, 1);
+		}
+		this.memory.write32(BDA_TIMER_TICKS, ticks);
+		this.memory.out8(0x20, 0x20); // EOI to master PIC
+		// Chain INT 1Ch (user timer tick)
+		cpu.softwareInterrupt(0x1C);
+	}
+
+	// INT 09h: Hardware Keyboard (IRQ 1)
+	private handleInt09(_cpu: Cpu16): void {
+		const scancode = this.memory.in8(0x60);
+		let shift1 = this.memory.read8(BDA_KBD_SHIFT1);
+		if (scancode === 0x2A) shift1 |= 0x02;
+		else if (scancode === 0xAA) shift1 &= ~0x02;
+		else if (scancode === 0x36) shift1 |= 0x01;
+		else if (scancode === 0xB6) shift1 &= ~0x01;
+		else if (scancode === 0x1D) shift1 |= 0x04;
+		else if (scancode === 0x9D) shift1 &= ~0x04;
+		else if (scancode === 0x38) shift1 |= 0x08;
+		else if (scancode === 0xB8) shift1 &= ~0x08;
+		else if ((scancode & 0x80) === 0) {
+			const ascii = SCANCODE_TO_ASCII[scancode] ?? 0;
+			this.enqueueBiosKey(scancode, ascii);
+		}
+		this.memory.write8(BDA_KBD_SHIFT1, shift1);
+		this.memory.out8(0x20, 0x20); // EOI
+	}
+
+	// INT 10h: Video BIOS
+	private handleInt10(cpu: Cpu16): void {
+		const ah = cpu.ah;
+		const cols = this.vga.textCols;
+		const rows = this.vga.textRows;
+
+		switch (ah) {
+			case 0x00: { // Set video mode
+				this.vga.setMode(cpu.al);
+				return;
+			}
+			case 0x01: { // Set cursor shape
+				this.memory.write8(BDA_CURSOR_SHAPE, cpu.cl);
+				this.memory.write8(BDA_CURSOR_SHAPE + 1, cpu.ch);
+				return;
+			}
+			case 0x02: { // Set cursor position (BH=page, DH=row, DL=col)
+				const page = cpu.bh & 7;
+				this.memory.write8(BDA_CURSOR_POS + page * 2, cpu.dl);
+				this.memory.write8(BDA_CURSOR_POS + page * 2 + 1, cpu.dh);
+				return;
+			}
+			case 0x03: { // Get cursor position and shape
+				const page = cpu.bh & 7;
+				cpu.dl = this.memory.read8(BDA_CURSOR_POS + page * 2);
+				cpu.dh = this.memory.read8(BDA_CURSOR_POS + page * 2 + 1);
+				cpu.cl = this.memory.read8(BDA_CURSOR_SHAPE);
+				cpu.ch = this.memory.read8(BDA_CURSOR_SHAPE + 1);
+				return;
+			}
+			case 0x05: { // Select active page
+				this.memory.write8(BDA_ACTIVE_PAGE, cpu.al & 7);
+				return;
+			}
+			case 0x06: // Scroll up window
+			case 0x07: { // Scroll down window
+				const lines = cpu.al;
+				const attr = cpu.bh;
+				const top = Math.min(rows - 1, cpu.ch);
+				const left = Math.min(cols - 1, cpu.cl);
+				const bottom = Math.min(rows - 1, cpu.dh);
+				const right = Math.min(cols - 1, cpu.dl);
+				this.scrollWindow(ah === 0x06, lines, attr, top, left, bottom, right);
+				return;
+			}
+			case 0x08: { // Read char & attr at cursor
+				const page = cpu.bh & 7;
+				const col = this.memory.read8(BDA_CURSOR_POS + page * 2);
+				const row = this.memory.read8(BDA_CURSOR_POS + page * 2 + 1);
+				const addr = 0xB8000 + (row * cols + col) * 2;
+				cpu.al = this.memory.ram[addr];
+				cpu.ah = this.memory.ram[addr + 1];
+				return;
+			}
+			case 0x09: // Write char & attr at cursor
+			case 0x0A: { // Write char only at cursor
+				const page = cpu.bh & 7;
+				const col = this.memory.read8(BDA_CURSOR_POS + page * 2);
+				const row = this.memory.read8(BDA_CURSOR_POS + page * 2 + 1);
+				const count = cpu.cx;
+				const ch = cpu.al;
+				const attr = cpu.bl;
+				for (let i = 0; i < count; i++) {
+					const idx = row * cols + col + i;
+					if (idx >= cols * rows) break;
+					const addr = 0xB8000 + idx * 2;
+					this.memory.ram[addr] = ch;
+					if (ah === 0x09) this.memory.ram[addr + 1] = attr;
+				}
+				return;
+			}
+			case 0x0B: { // Set CGA palette / background
+				this.vga.setCgaPalette(cpu.bh, cpu.bl);
+				return;
+			}
+			case 0x0C: { // Write pixel (AL=color, CX=x, DX=y)
+				this.vga.plotPixel(cpu.cx, cpu.dx, cpu.al);
+				return;
+			}
+			case 0x0D: { // Read pixel (CX=x, DX=y -> AL=color)
+				cpu.al = this.vga.readPixel(cpu.cx, cpu.dx);
+				return;
+			}
+			case 0x0E: { // Teletype output (AL=char)
+				this.teletypeChar(cpu.al);
+				return;
+			}
+			case 0x0F: { // Get current video mode
+				cpu.al = this.memory.read8(BDA_VIDEO_MODE);
+				cpu.ah = this.memory.read16(BDA_VIDEO_COLS) & 0xFF;
+				cpu.bh = this.memory.read8(BDA_ACTIVE_PAGE);
+				return;
+			}
+			case 0x10: { // Palette & DAC services
+				const al = cpu.al;
+				if (al === 0x10) {
+					// Set individual DAC register (BX=reg, DH=R, CH=G, CL=B)
+					const idx = cpu.bx & 0xFF;
+					this.vga.dac[idx * 3] = cpu.dh & 0x3F;
+					this.vga.dac[idx * 3 + 1] = cpu.ch & 0x3F;
+					this.vga.dac[idx * 3 + 2] = cpu.cl & 0x3F;
+				} else if (al === 0x12) {
+					// Set block of DAC registers (BX=start, CX=count, ES:DX=table)
+					const start = cpu.bx & 0xFF;
+					const count = cpu.cx;
+					for (let i = 0; i < count; i++) {
+						const idx = (start + i) & 0xFF;
+						const off = (cpu.dx + i * 3) & 0xFFFF;
+						this.vga.dac[idx * 3] = this.memory.readSeg8(cpu.es, off) & 0x3F;
+						this.vga.dac[idx * 3 + 1] = this.memory.readSeg8(cpu.es, (off + 1) & 0xFFFF) & 0x3F;
+						this.vga.dac[idx * 3 + 2] = this.memory.readSeg8(cpu.es, (off + 2) & 0xFFFF) & 0x3F;
+					}
+				} else if (al === 0x15) {
+					// Read individual DAC register
+					const idx = cpu.bx & 0xFF;
+					cpu.dh = this.vga.dac[idx * 3];
+					cpu.ch = this.vga.dac[idx * 3 + 1];
+					cpu.cl = this.vga.dac[idx * 3 + 2];
+				} else if (al === 0x17) {
+					// Read block of DAC registers
+					const start = cpu.bx & 0xFF;
+					const count = cpu.cx;
+					for (let i = 0; i < count; i++) {
+						const idx = (start + i) & 0xFF;
+						const off = (cpu.dx + i * 3) & 0xFFFF;
+						this.memory.writeSeg8(cpu.es, off, this.vga.dac[idx * 3]);
+						this.memory.writeSeg8(cpu.es, (off + 1) & 0xFFFF, this.vga.dac[idx * 3 + 1]);
+						this.memory.writeSeg8(cpu.es, (off + 2) & 0xFFFF, this.vga.dac[idx * 3 + 2]);
+					}
+				}
+				return;
+			}
+			case 0x11: { // Character generator / font info
+				if (cpu.al === 0x30) {
+					cpu.cx = 16;
+					cpu.dl = rows - 1;
+					cpu.es = BIOS_ROM_SEG;
+					cpu.bp = 0xFA6E;
+				}
+				return;
+			}
+			case 0x12: { // Alternate select (EGA/VGA info)
+				if (cpu.bl === 0x10) {
+					cpu.bh = 0; // Color mode
+					cpu.bl = 3; // 256 KB EGA/VGA RAM
+					cpu.ch = 0;
+					cpu.cl = 9; // EGA switch settings
+				}
+				return;
+			}
+			case 0x13: { // Write string (ES:BP=str, CX=len, DH=row, DL=col, BL=attr, AL=mode)
+				const page = cpu.bh & 7;
+				const writeMode = cpu.al;
+				const savedCol = this.memory.read8(BDA_CURSOR_POS + page * 2);
+				const savedRow = this.memory.read8(BDA_CURSOR_POS + page * 2 + 1);
+				this.memory.write8(BDA_CURSOR_POS + page * 2, cpu.dl);
+				this.memory.write8(BDA_CURSOR_POS + page * 2 + 1, cpu.dh);
+				const len = cpu.cx;
+				let off = cpu.bp;
+				for (let i = 0; i < len; i++) {
+					const ch = this.memory.readSeg8(cpu.es, off);
+					off = (off + 1) & 0xFFFF;
+					if (writeMode & 2) off = (off + 1) & 0xFFFF;
+					this.teletypeChar(ch);
+				}
+				if ((writeMode & 1) === 0) {
+					this.memory.write8(BDA_CURSOR_POS + page * 2, savedCol);
+					this.memory.write8(BDA_CURSOR_POS + page * 2 + 1, savedRow);
+				}
+				return;
+			}
+			case 0x1A: { // Display combination code
+				if (cpu.al === 0x00) {
+					cpu.al = 0x1A;
+					cpu.bl = 0x08; // VGA with analog color display
+					cpu.bh = 0x00;
+				}
+				return;
+			}
+		}
+	}
+
+	teletypeChar(byte: number): void {
+		const ch = byte & 0xFF;
+		this.consoleOutput += String.fromCharCode(ch);
+
+		const cols = this.vga.textCols;
+		const rows = this.vga.textRows;
+		const page = this.memory.read8(BDA_ACTIVE_PAGE) & 7;
+		let col = this.memory.read8(BDA_CURSOR_POS + page * 2);
+		let row = this.memory.read8(BDA_CURSOR_POS + page * 2 + 1);
+
+		if (ch === 0x0D) {
+			col = 0;
+		} else if (ch === 0x0A) {
+			row++;
+		} else if (ch === 0x08) {
+			if (col > 0) col--;
+		} else if (ch === 0x07) {
+			// Bell
+		} else {
+			if (this.vga.mode <= 0x03 || this.vga.mode === 0x07) {
+				const addr = 0xB8000 + (row * cols + col) * 2;
+				this.memory.ram[addr] = ch;
+			}
+			col++;
+			if (col >= cols) {
+				col = 0;
+				row++;
+			}
+		}
+
+		if (row >= rows) {
+			this.scrollWindow(true, 1, 0x07, 0, 0, rows - 1, cols - 1);
+			row = rows - 1;
+		}
+
+		this.memory.write8(BDA_CURSOR_POS + page * 2, col);
+		this.memory.write8(BDA_CURSOR_POS + page * 2 + 1, row);
+	}
+
+	private scrollWindow(
+		up: boolean,
+		lines: number,
+		attr: number,
+		top: number,
+		left: number,
+		bottom: number,
+		right: number,
+	): void {
+		const cols = this.vga.textCols;
+		const height = bottom - top + 1;
+		if (lines === 0 || lines >= height) {
+			for (let r = top; r <= bottom; r++) {
+				for (let c = left; c <= right; c++) {
+					const a = 0xB8000 + (r * cols + c) * 2;
+					this.memory.ram[a] = 0x20;
+					this.memory.ram[a + 1] = attr;
+				}
+			}
+			return;
+		}
+		if (up) {
+			for (let r = top; r <= bottom - lines; r++) {
+				for (let c = left; c <= right; c++) {
+					const dst = 0xB8000 + (r * cols + c) * 2;
+					const src = 0xB8000 + ((r + lines) * cols + c) * 2;
+					this.memory.ram[dst] = this.memory.ram[src];
+					this.memory.ram[dst + 1] = this.memory.ram[src + 1];
+				}
+			}
+			for (let r = bottom - lines + 1; r <= bottom; r++) {
+				for (let c = left; c <= right; c++) {
+					const dst = 0xB8000 + (r * cols + c) * 2;
+					this.memory.ram[dst] = 0x20;
+					this.memory.ram[dst + 1] = attr;
+				}
+			}
+		} else {
+			for (let r = bottom; r >= top + lines; r--) {
+				for (let c = left; c <= right; c++) {
+					const dst = 0xB8000 + (r * cols + c) * 2;
+					const src = 0xB8000 + ((r - lines) * cols + c) * 2;
+					this.memory.ram[dst] = this.memory.ram[src];
+					this.memory.ram[dst + 1] = this.memory.ram[src + 1];
+				}
+			}
+			for (let r = top; r < top + lines; r++) {
+				for (let c = left; c <= right; c++) {
+					const dst = 0xB8000 + (r * cols + c) * 2;
+					this.memory.ram[dst] = 0x20;
+					this.memory.ram[dst + 1] = attr;
+				}
+			}
+		}
+	}
+
+	// INT 13h: Disk BIOS (CHS floppy & HDD images)
+	private handleInt13(cpu: Cpu16): void {
+		const ah = cpu.ah;
+		const drive = cpu.dl;
+
+		if (ah === 0x00) { // Reset disk system
+			this.lastDiskStatus = 0;
+			cpu.ah = 0;
+			cpu.setInterruptCarry(false);
+			return;
+		}
+		if (ah === 0x01) { // Get status of last operation
+			cpu.al = this.lastDiskStatus;
+			cpu.ah = 0;
+			cpu.setInterruptCarry(this.lastDiskStatus !== 0);
+			return;
+		}
+
+		const disk = this.disks.get(drive);
+		if (!disk) {
+			this.lastDiskStatus = 0x01; // Bad command / no drive
+			cpu.ah = 0x01;
+			cpu.setInterruptCarry(true);
+			return;
+		}
+
+		if (ah === 0x02 || ah === 0x03 || ah === 0x04) {
+			const count = cpu.al;
+			const cyl = cpu.ch | ((cpu.cl & 0xC0) << 2);
+			const sector = cpu.cl & 0x3F;
+			const head = cpu.dh;
+			const g = disk.geometry;
+
+			if (sector < 1 || sector > g.sectorsPerTrack || head >= g.heads || cyl >= g.cylinders) {
+				this.lastDiskStatus = 0x04; // Sector not found
+				cpu.ah = 0x04;
+				cpu.al = 0;
+				cpu.setInterruptCarry(true);
+				return;
+			}
+
+			const lba = (cyl * g.heads + head) * g.sectorsPerTrack + (sector - 1);
+			const byteOff = lba * 512;
+			const byteLen = count * 512;
+
+			if (byteOff + byteLen > disk.data.length) {
+				this.lastDiskStatus = 0x04;
+				cpu.ah = 0x04;
+				cpu.al = 0;
+				cpu.setInterruptCarry(true);
+				return;
+			}
+
+			if (ah === 0x02) { // Read sectors -> ES:BX
+				for (let i = 0; i < byteLen; i++) {
+					this.memory.writeSeg8(cpu.es, (cpu.bx + i) & 0xFFFF, disk.data[byteOff + i]);
+				}
+			} else if (ah === 0x03) { // Write sectors <- ES:BX
+				if (disk.readOnly) {
+					this.lastDiskStatus = 0x03; // Write protected
+					cpu.ah = 0x03;
+					cpu.al = 0;
+					cpu.setInterruptCarry(true);
+					return;
+				}
+				for (let i = 0; i < byteLen; i++) {
+					disk.data[byteOff + i] = this.memory.readSeg8(cpu.es, (cpu.bx + i) & 0xFFFF);
+				}
+			}
+			// ah === 0x04 verify succeeds if within image bounds
+			this.lastDiskStatus = 0;
+			cpu.ah = 0;
+			cpu.al = count;
+			cpu.setInterruptCarry(false);
+			return;
+		}
+
+		if (ah === 0x08) { // Get drive parameters
+			const g = disk.geometry;
+			const maxCyl = Math.max(0, g.cylinders - 1);
+			cpu.ah = 0;
+			cpu.bl = g.driveType;
+			cpu.ch = maxCyl & 0xFF;
+			cpu.cl = (g.sectorsPerTrack & 0x3F) | ((maxCyl >> 2) & 0xC0);
+			cpu.dh = Math.max(0, g.heads - 1);
+			cpu.dl = drive < 0x80 ? 1 : 1;
+			this.lastDiskStatus = 0;
+			cpu.setInterruptCarry(false);
+			return;
+		}
+
+		if (ah === 0x15) { // Get disk type
+			if (drive < 0x80) {
+				cpu.ah = 0x02; // Floppy with change-line support
+			} else {
+				const totalSectors = Math.floor(disk.data.length / 512);
+				cpu.ah = 0x03; // Fixed disk
+				cpu.cx = (totalSectors >>> 16) & 0xFFFF;
+				cpu.dx = totalSectors & 0xFFFF;
+			}
+			cpu.setInterruptCarry(false);
+			return;
+		}
+
+		this.lastDiskStatus = 0x01;
+		cpu.ah = 0x01;
+		cpu.setInterruptCarry(true);
+	}
+
+	// INT 15h: System services
+	private handleInt15(cpu: Cpu16): void {
+		const ah = cpu.ah;
+		if (ah === 0x88) { // Extended memory size in KB
+			cpu.ax = 0;
+			cpu.setInterruptCarry(false);
+			return;
+		}
+		if (ah === 0xC0) { // System configuration table
+			cpu.es = BIOS_ROM_SEG;
+			cpu.bx = this.sysConfigOff;
+			cpu.ah = 0;
+			cpu.setInterruptCarry(false);
+			return;
+		}
+		if (ah === 0x86) { // Wait
+			cpu.ah = 0;
+			cpu.setInterruptCarry(false);
+			return;
+		}
+		cpu.ah = 0x86;
+		cpu.setInterruptCarry(true);
+	}
+
+	// INT 16h: Keyboard BIOS
+	private handleInt16(cpu: Cpu16): void {
+		const ah = cpu.ah;
+		if (ah === 0x00 || ah === 0x10) {
+			const key = this.popBiosKey();
+			if (key === null) {
+				// Rewind IP back to 0xFE 0x38 <id> and halt until a key is injected.
+				cpu.ip = (cpu.ip - 3) & 0xFFFF;
+				cpu.halted = true;
+				return;
+			}
+			cpu.ax = key;
+			return;
+		}
+		if (ah === 0x01 || ah === 0x11) {
+			const key = this.peekBiosKey();
+			if (key === null) {
+				cpu.setInterruptZero(true);
+			} else {
+				cpu.ax = key;
+				cpu.setInterruptZero(false);
+			}
+			return;
+		}
+		if (ah === 0x02 || ah === 0x12) {
+			cpu.al = this.memory.read8(BDA_KBD_SHIFT1);
+			if (ah === 0x12) cpu.ah = this.memory.read8(BDA_KBD_SHIFT1 + 1);
+			return;
+		}
+		if (ah === 0x05) { // Push key into keyboard buffer (CH=scan, CL=ascii)
+			const ok = this.enqueueBiosKey(cpu.ch, cpu.cl);
+			cpu.al = ok ? 0 : 1;
+			return;
+		}
+	}
+
+	// INT 1Ah: Time of day & RTC
+	private handleInt1A(cpu: Cpu16): void {
+		const ah = cpu.ah;
+		if (ah === 0x00) {
+			const ticks = this.memory.read32(BDA_TIMER_TICKS);
+			cpu.cx = (ticks >>> 16) & 0xFFFF;
+			cpu.dx = ticks & 0xFFFF;
+			cpu.al = this.memory.read8(BDA_TIMER_MIDNIGHT);
+			this.memory.write8(BDA_TIMER_MIDNIGHT, 0);
+			return;
+		}
+		if (ah === 0x01) {
+			const ticks = ((cpu.cx << 16) >>> 0) | cpu.dx;
+			this.memory.write32(BDA_TIMER_TICKS, ticks);
+			return;
+		}
+		const now = new Date();
+		if (ah === 0x02) { // Read RTC time
+			cpu.ch = toBcd(now.getHours());
+			cpu.cl = toBcd(now.getMinutes());
+			cpu.dh = toBcd(now.getSeconds());
+			cpu.dl = 0;
+			cpu.setInterruptCarry(false);
+			return;
+		}
+		if (ah === 0x04) { // Read RTC date
+			cpu.ch = toBcd(Math.floor(now.getFullYear() / 100));
+			cpu.cl = toBcd(now.getFullYear() % 100);
+			cpu.dh = toBcd(now.getMonth() + 1);
+			cpu.dl = toBcd(now.getDate());
+			cpu.setInterruptCarry(false);
+			return;
+		}
+		cpu.setInterruptCarry(true);
+	}
+
+	// INT 33h: Microsoft Mouse Driver
+	private handleInt33(cpu: Cpu16): void {
+		const m = this.mouse;
+		switch (cpu.ax) {
+			case 0x0000: // Reset mouse driver
+				m.minX = 0;
+				m.maxX = Math.max(639, this.vga.width - 1);
+				m.minY = 0;
+				m.maxY = Math.max(199, this.vga.height - 1);
+				m.cursorVisible = -1;
+				m.userMask = 0;
+				m.userSeg = 0;
+				m.userOff = 0;
+				cpu.ax = 0xFFFF; // Driver installed
+				cpu.bx = 2;      // 2-button Microsoft mouse
+				return;
+			case 0x0001: // Show cursor
+				m.cursorVisible = Math.min(0, m.cursorVisible + 1);
+				return;
+			case 0x0002: // Hide cursor
+				m.cursorVisible--;
+				return;
+			case 0x0003: // Get position and button status
+				cpu.bx = m.buttons;
+				cpu.cx = m.x & 0xFFFF;
+				cpu.dx = m.y & 0xFFFF;
+				return;
+			case 0x0004: // Set mouse position
+				m.x = Math.max(m.minX, Math.min(m.maxX, cpu.cx));
+				m.y = Math.max(m.minY, Math.min(m.maxY, cpu.dx));
+				return;
+			case 0x0005: { // Get button press info
+				const b = Math.min(2, cpu.bx);
+				cpu.ax = m.buttons;
+				cpu.bx = m.pressCount[b];
+				cpu.cx = m.lastPressX[b];
+				cpu.dx = m.lastPressY[b];
+				m.pressCount[b] = 0;
+				return;
+			}
+			case 0x0006: { // Get button release info
+				const b = Math.min(2, cpu.bx);
+				cpu.ax = m.buttons;
+				cpu.bx = m.releaseCount[b];
+				cpu.cx = m.lastReleaseX[b];
+				cpu.dx = m.lastReleaseY[b];
+				m.releaseCount[b] = 0;
+				return;
+			}
+			case 0x0007: // Set horizontal min/max
+				m.minX = Math.min(cpu.cx, cpu.dx);
+				m.maxX = Math.max(cpu.cx, cpu.dx);
+				m.x = Math.max(m.minX, Math.min(m.maxX, m.x));
+				return;
+			case 0x0008: // Set vertical min/max
+				m.minY = Math.min(cpu.cx, cpu.dx);
+				m.maxY = Math.max(cpu.cx, cpu.dx);
+				m.y = Math.max(m.minY, Math.min(m.maxY, m.y));
+				return;
+			case 0x000C: // Install user event handler (CX=mask, ES:DX=handler)
+				m.userMask = cpu.cx;
+				m.userSeg = cpu.es;
+				m.userOff = cpu.dx;
+				return;
+			case 0x0014: { // Swap user event handlers
+				const oldMask = m.userMask;
+				const oldSeg = m.userSeg;
+				const oldOff = m.userOff;
+				m.userMask = cpu.cx;
+				m.userSeg = cpu.es;
+				m.userOff = cpu.dx;
+				cpu.cx = oldMask;
+				cpu.es = oldSeg;
+				cpu.dx = oldOff;
+				return;
+			}
+			case 0x0024: // Get software version, mouse type, IRQ
+				cpu.bx = 0x0800; // Version 8.00
+				cpu.ch = 0x04;   // PS/2 / bus mouse
+				cpu.cl = 0x00;
+				return;
+		}
+	}
+}

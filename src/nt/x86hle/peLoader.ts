@@ -1,12 +1,14 @@
-// Real PE32 (i386) image loader for the x86-32 Win32 HLE kernel runner.
-// Maps headers and sections into GuestMemory, zeroes BSS, applies .reloc
-// IMAGE_REL_BASED_HIGHLOW relocations, and patches the Import Address Table
+// Real PE32 (i386) image and multi-DLL loader for the x86-32 Win32 HLE kernel runner.
+// Maps headers and sections into GuestMemory, zeroes BSS, applies .reloc base
+// relocations, parses export tables (including forwarded exports) and .rsrc resources,
+// resolves guest-to-guest DLL imports recursively, and patches remaining IAT entries
 // with synthetic HLE thunk addresses in 0xF100_0000..0xF1FF_FFFF.
 
 import { parsePeImage, PeParseError } from '../pe';
 import { PeMachine, type PeImageInfo } from '../types';
 import {
 	alignUp,
+	DYNAMIC_ALLOC_BASE,
 	GuestMemory,
 	HLE_THUNK_BASE,
 	HLE_THUNK_LIMIT,
@@ -15,12 +17,18 @@ import {
 	STACK_LIMIT,
 	STACK_TOP,
 } from './memory';
+import { ResourceTable } from './resources';
 
+const IMAGE_DIRECTORY_ENTRY_EXPORT = 0;
 const IMAGE_DIRECTORY_ENTRY_IMPORT = 1;
 const IMAGE_DIRECTORY_ENTRY_BASERELOC = 5;
 
 const IMAGE_REL_BASED_ABSOLUTE = 0;
+const IMAGE_REL_BASED_HIGH = 1;
+const IMAGE_REL_BASED_LOW = 2;
 const IMAGE_REL_BASED_HIGHLOW = 3;
+
+const MIN_MODULE_BASE = 0x0020_0000;
 
 export interface HleThunkEntry {
 	id: number;
@@ -74,6 +82,15 @@ export class HleImportRegistry {
 	}
 }
 
+export interface ParsedExports {
+	dllName: string;
+	ordinalBase: number;
+	byName: Map<string, number>;
+	byOrdinal: Map<number, number>;
+	forwarded: Map<string, string>;
+	forwardedByOrdinal: Map<number, string>;
+}
+
 export interface ResolvedImportRecord {
 	dllName: string;
 	funcName: string;
@@ -91,12 +108,620 @@ export interface LoadedPeImage {
 	stackLimit: number;
 	relocationsApplied: number;
 	resolvedImports: ResolvedImportRecord[];
+	exports?: ParsedExports;
+	resources?: ResourceTable | null;
+}
+
+export interface LoadedModule {
+	name: string;
+	loadBase: number;
+	sizeOfImage: number;
+	entryPoint: number;
+	info: PeImageInfo;
+	exports: ParsedExports;
+	resources: ResourceTable | null;
+	dllMainRva?: number;
+	isDll: boolean;
+	relocationsApplied: number;
+	resolvedImports: ResolvedImportRecord[];
 }
 
 export interface LoadPeOptions {
 	preferredBase?: number;
 	pid?: number;
 	tid?: number;
+}
+
+export type DllFileResolver = (dllName: string) => Uint8Array | null;
+
+export interface DllMainEntry {
+	hModule: number;
+	entryPoint: number;
+	name: string;
+}
+
+export interface LoadDllResult {
+	module: LoadedModule;
+	dllMains: DllMainEntry[];
+}
+
+export interface LoadExeResult {
+	module: LoadedModule;
+	loadedImage: LoadedPeImage;
+	dllMains: DllMainEntry[];
+}
+
+function createEmptyExports(): ParsedExports {
+	return {
+		dllName: '',
+		ordinalBase: 1,
+		byName: new Map<string, number>(),
+		byOrdinal: new Map<number, number>(),
+		forwarded: new Map<string, string>(),
+		forwardedByOrdinal: new Map<number, string>(),
+	};
+}
+
+export function parseExportTable(
+	mem: GuestMemory,
+	imageBase: number,
+	pe: PeImageInfo,
+): ParsedExports {
+	const result = createEmptyExports();
+	const exportDir = pe.dataDirectories[IMAGE_DIRECTORY_ENTRY_EXPORT];
+	if (!exportDir || exportDir.virtualAddress === 0 || exportDir.size < 40) {
+		return result;
+	}
+
+	const baseAddr = imageBase >>> 0;
+	const dirRva = exportDir.virtualAddress >>> 0;
+	const dirEndRva = (dirRva + exportDir.size) >>> 0;
+	const dirAddr = (baseAddr + dirRva) >>> 0;
+	if (dirAddr + 40 > mem.byteLength) {
+		return result;
+	}
+
+	const nameRva = mem.readU32(dirAddr + 12);
+	const ordinalBase = mem.readU32(dirAddr + 16);
+	const numberOfFunctions = mem.readU32(dirAddr + 20);
+	const numberOfNames = mem.readU32(dirAddr + 24);
+	const addressOfFunctionsRva = mem.readU32(dirAddr + 28);
+	const addressOfNamesRva = mem.readU32(dirAddr + 32);
+	const addressOfNameOrdinalsRva = mem.readU32(dirAddr + 36);
+
+	result.ordinalBase = ordinalBase;
+	if (nameRva > 0) {
+		result.dllName = mem.readCString((baseAddr + nameRva) >>> 0);
+	}
+
+	const eatAddr = (baseAddr + addressOfFunctionsRva) >>> 0;
+	const maxFuncs = Math.min(numberOfFunctions, 65536);
+	if (addressOfFunctionsRva > 0 && eatAddr + maxFuncs * 4 <= mem.byteLength) {
+		for (let i = 0; i < maxFuncs; i++) {
+			const funcRva = mem.readU32(eatAddr + i * 4);
+			if (funcRva === 0) continue;
+			const ordinal = (ordinalBase + i) >>> 0;
+
+			if (funcRva >= dirRva && funcRva < dirEndRva) {
+				const forwardTarget = mem.readCString((baseAddr + funcRva) >>> 0);
+				if (forwardTarget.length > 0) {
+					result.forwardedByOrdinal.set(ordinal, forwardTarget);
+				}
+			} else {
+				result.byOrdinal.set(ordinal, (baseAddr + funcRva) >>> 0);
+			}
+		}
+	}
+
+	const namesAddr = (baseAddr + addressOfNamesRva) >>> 0;
+	const ordinalsAddr = (baseAddr + addressOfNameOrdinalsRva) >>> 0;
+	const maxNames = Math.min(numberOfNames, 65536);
+	if (
+		addressOfNamesRva > 0 &&
+		addressOfNameOrdinalsRva > 0 &&
+		namesAddr + maxNames * 4 <= mem.byteLength &&
+		ordinalsAddr + maxNames * 2 <= mem.byteLength
+	) {
+		for (let i = 0; i < maxNames; i++) {
+			const symNameRva = mem.readU32(namesAddr + i * 4);
+			const ordIndex = mem.readU16(ordinalsAddr + i * 2);
+			if (symNameRva === 0) continue;
+			const symName = mem.readCString((baseAddr + symNameRva) >>> 0);
+			if (symName.length === 0) continue;
+
+			const ordinal = (ordinalBase + ordIndex) >>> 0;
+			const fwd = result.forwardedByOrdinal.get(ordinal);
+			if (fwd !== undefined) {
+				result.forwarded.set(symName, fwd);
+			} else {
+				const va = result.byOrdinal.get(ordinal);
+				if (va !== undefined) {
+					result.byName.set(symName, va);
+				}
+			}
+		}
+	}
+
+	return result;
+}
+
+function mapPeSections(
+	bytes: Uint8Array,
+	info: PeImageInfo,
+	mem: GuestMemory,
+	loadBase: number,
+	alignedImageSize: number,
+): void {
+	mem.ensureCapacity(loadBase + alignedImageSize);
+	mem.zero(loadBase, alignedImageSize);
+
+	const headerLen = Math.min(info.sizeOfHeaders, bytes.length);
+	if (headerLen > 0) {
+		mem.writeBytes(loadBase, bytes.subarray(0, headerLen));
+	}
+
+	for (const sec of info.sections) {
+		const dest = (loadBase + sec.virtualAddress) >>> 0;
+		const span = Math.max(sec.virtualSize, sec.sizeOfRawData);
+		if (span > 0) {
+			mem.ensureCapacity(dest + span);
+			mem.zero(dest, span);
+		}
+		if (sec.sizeOfRawData > 0 && sec.pointerToRawData < bytes.length) {
+			const copyLen = Math.min(sec.sizeOfRawData, bytes.length - sec.pointerToRawData);
+			mem.writeBytes(dest, bytes.subarray(sec.pointerToRawData, sec.pointerToRawData + copyLen));
+		}
+	}
+}
+
+function applyRelocations(
+	mem: GuestMemory,
+	loadBase: number,
+	preferredBase: number,
+	info: PeImageInfo,
+): number {
+	let relocationsApplied = 0;
+	const delta = (loadBase - preferredBase) | 0;
+	const relocDir = info.dataDirectories[IMAGE_DIRECTORY_ENTRY_BASERELOC];
+	if (delta === 0 || !relocDir || relocDir.virtualAddress === 0 || relocDir.size === 0) {
+		return 0;
+	}
+
+	const relocStart = (loadBase + relocDir.virtualAddress) >>> 0;
+	const relocEnd = (relocStart + relocDir.size) >>> 0;
+	let cursor = relocStart;
+
+	while (cursor + 8 <= relocEnd && cursor + 8 <= mem.byteLength) {
+		const pageRva = mem.readU32(cursor);
+		const blockSize = mem.readU32(cursor + 4);
+		if (blockSize < 8 || cursor + blockSize > relocEnd) break;
+		const entryCount = (blockSize - 8) >>> 1;
+
+		for (let i = 0; i < entryCount; i++) {
+			const entry = mem.readU16(cursor + 8 + i * 2);
+			const type = entry >>> 12;
+			const offset = entry & 0x0fff;
+			if (type === IMAGE_REL_BASED_ABSOLUTE) {
+				continue;
+			}
+			const patchAddr = (loadBase + pageRva + offset) >>> 0;
+			if (type === IMAGE_REL_BASED_HIGHLOW) {
+				const orig = mem.readU32(patchAddr);
+				mem.writeU32(patchAddr, (orig + delta) >>> 0);
+				relocationsApplied++;
+			} else if (type === IMAGE_REL_BASED_HIGH) {
+				const orig = mem.readU16(patchAddr);
+				mem.writeU16(patchAddr, (orig + ((delta >>> 16) & 0xffff)) & 0xffff);
+				relocationsApplied++;
+			} else if (type === IMAGE_REL_BASED_LOW) {
+				const orig = mem.readU16(patchAddr);
+				mem.writeU16(patchAddr, (orig + (delta & 0xffff)) & 0xffff);
+				relocationsApplied++;
+			}
+		}
+
+		cursor += blockSize;
+	}
+
+	return relocationsApplied;
+}
+
+function normalizeModuleName(rawName: string): string {
+	const slashIdx = Math.max(rawName.lastIndexOf('/'), rawName.lastIndexOf('\\'));
+	const base = slashIdx >= 0 ? rawName.slice(slashIdx + 1) : rawName;
+	return base.trim().toLowerCase();
+}
+
+export class ModuleLoader {
+	readonly mem: GuestMemory;
+	readonly imports: HleImportRegistry;
+	readonly modulesByName = new Map<string, LoadedModule>();
+	readonly modulesByHandle = new Map<number, LoadedModule>();
+
+	constructor(mem: GuestMemory, imports: HleImportRegistry) {
+		this.mem = mem;
+		this.imports = imports;
+	}
+
+	private overlapsLoadedModule(base: number, size: number): boolean {
+		const end = (base + size) >>> 0;
+		for (const mod of this.modulesByHandle.values()) {
+			const modEnd = (mod.loadBase + mod.sizeOfImage) >>> 0;
+			if (base < modEnd && end > mod.loadBase) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private chooseLoadBase(preferredBase: number, alignedImageSize: number): number {
+		const pref = preferredBase >>> 0;
+		const fitsInMemory =
+			pref >= MIN_MODULE_BASE &&
+			pref + alignedImageSize <= this.mem.maxBytes &&
+			!this.overlapsLoadedModule(pref, alignedImageSize);
+
+		if (fitsInMemory) {
+			if (pref >= DYNAMIC_ALLOC_BASE) {
+				// Reserve in GuestMemory's virtual allocator so HeapAlloc/VirtualAlloc do not collide.
+				const reserved = this.mem.virtualAlloc(pref, alignedImageSize);
+				if (reserved !== 0 && !this.overlapsLoadedModule(reserved, alignedImageSize)) {
+					return reserved;
+				}
+			} else {
+				return pref;
+			}
+		}
+
+		// Rebase into a guaranteed free virtual allocation inside GuestMemory.
+		const rebased = this.mem.virtualAlloc(0, alignedImageSize);
+		if (rebased === 0) {
+			throw new Error(
+				`Failed to allocate ${alignedImageSize} bytes for rebased PE module (preferred 0x${pref.toString(16)})`,
+			);
+		}
+		return rebased;
+	}
+
+	getModule(nameOrHandle: string | number): LoadedModule | null {
+		if (typeof nameOrHandle === 'number') {
+			return this.modulesByHandle.get(nameOrHandle >>> 0) ?? null;
+		}
+		const norm = normalizeModuleName(nameOrHandle);
+		const exact = this.modulesByName.get(norm);
+		if (exact) return exact;
+		if (!norm.includes('.')) {
+			return this.modulesByName.get(`${norm}.dll`) ?? null;
+		}
+		return null;
+	}
+
+	listModules(): LoadedModule[] {
+		return [...this.modulesByHandle.values()];
+	}
+
+	registerExistingModule(name: string, loaded: LoadedPeImage): LoadedModule {
+		const normName = normalizeModuleName(name);
+		const existing = this.modulesByHandle.get(loaded.loadBase >>> 0);
+		if (existing) return existing;
+
+		const exports = loaded.exports ?? parseExportTable(this.mem, loaded.loadBase, loaded.info);
+		const resources =
+			loaded.resources !== undefined
+				? loaded.resources
+				: ResourceTable.fromPeImage(this.mem, loaded.loadBase, loaded.info);
+
+		const mod: LoadedModule = {
+			name: normName,
+			loadBase: loaded.loadBase >>> 0,
+			sizeOfImage: loaded.sizeOfImage,
+			entryPoint: loaded.entryPoint >>> 0,
+			info: loaded.info,
+			exports,
+			resources,
+			dllMainRva: loaded.info.isDll && loaded.info.entryPointRva !== 0 ? loaded.info.entryPointRva : undefined,
+			isDll: loaded.info.isDll,
+			relocationsApplied: loaded.relocationsApplied,
+			resolvedImports: loaded.resolvedImports,
+		};
+		this.modulesByName.set(normName, mod);
+		this.modulesByHandle.set(mod.loadBase, mod);
+		return mod;
+	}
+
+	loadExe(
+		name: string,
+		bytes: Uint8Array,
+		fileResolver?: DllFileResolver,
+		options: LoadPeOptions = {},
+	): LoadExeResult {
+		const dllMains: DllMainEntry[] = [];
+		const mod = this.loadModuleInternal(name, bytes, fileResolver, options, dllMains, false);
+		this.mem.initTebPeb(mod.loadBase, options.pid ?? 1200, options.tid ?? 1204);
+
+		const loadedImage: LoadedPeImage = {
+			info: mod.info,
+			loadBase: mod.loadBase,
+			sizeOfImage: mod.sizeOfImage,
+			entryPoint: mod.entryPoint,
+			stackTop: STACK_TOP,
+			stackLimit: STACK_LIMIT,
+			relocationsApplied: mod.relocationsApplied,
+			resolvedImports: mod.resolvedImports,
+			exports: mod.exports,
+			resources: mod.resources,
+		};
+
+		return { module: mod, loadedImage, dllMains };
+	}
+
+	loadDll(
+		name: string,
+		bytes: Uint8Array,
+		fileResolver?: DllFileResolver,
+		options: LoadPeOptions = {},
+	): LoadDllResult {
+		const normName = normalizeModuleName(name);
+		const existing = this.getModule(normName);
+		if (existing) {
+			return { module: existing, dllMains: [] };
+		}
+
+		const dllMains: DllMainEntry[] = [];
+		const mod = this.loadModuleInternal(normName, bytes, fileResolver, options, dllMains, true);
+		return { module: mod, dllMains };
+	}
+
+	private loadModuleInternal(
+		rawName: string,
+		bytes: Uint8Array,
+		fileResolver: DllFileResolver | undefined,
+		options: LoadPeOptions,
+		dllMains: DllMainEntry[],
+		treatAsDll: boolean,
+	): LoadedModule {
+		const normName = normalizeModuleName(rawName);
+		const info = parsePeImage(bytes);
+
+		if (info.machine !== PeMachine.I386 || info.isPe32Plus) {
+			throw new PeParseError(
+				`Unsupported PE architecture for x86-32 HLE: ${info.machineName} (expected i386 PE32)`,
+			);
+		}
+
+		const preferredBase = Number(info.imageBase) >>> 0;
+		const requestedBase =
+			options.preferredBase !== undefined ? options.preferredBase >>> 0 : preferredBase;
+		const alignedImageSize = alignUp(Math.max(info.sizeOfImage, PAGE_SIZE), PAGE_SIZE);
+		const loadBase = this.chooseLoadBase(requestedBase, alignedImageSize);
+
+		mapPeSections(bytes, info, this.mem, loadBase, alignedImageSize);
+		const relocationsApplied = applyRelocations(this.mem, loadBase, preferredBase, info);
+		const exports = parseExportTable(this.mem, loadBase, info);
+		const resources = ResourceTable.fromPeImage(this.mem, loadBase, info);
+
+		const isDll = info.isDll || treatAsDll;
+		const dllMainRva = isDll && info.entryPointRva !== 0 ? info.entryPointRva : undefined;
+		const entryPoint = info.entryPointRva !== 0 ? (loadBase + info.entryPointRva) >>> 0 : 0;
+
+		const resolvedImports: ResolvedImportRecord[] = [];
+		const mod: LoadedModule = {
+			name: normName,
+			loadBase,
+			sizeOfImage: alignedImageSize,
+			entryPoint,
+			info,
+			exports,
+			resources,
+			dllMainRva,
+			isDll,
+			relocationsApplied,
+			resolvedImports,
+		};
+
+		// Register before resolving imports to break circular DLL dependency cycles.
+		this.modulesByName.set(normName, mod);
+		this.modulesByHandle.set(loadBase, mod);
+		if (exports.dllName.length > 0) {
+			const exportNorm = normalizeModuleName(exports.dllName);
+			if (!this.modulesByName.has(exportNorm)) {
+				this.modulesByName.set(exportNorm, mod);
+			}
+		}
+
+		this.resolveModuleImports(mod, fileResolver, dllMains);
+
+		if (isDll && dllMainRva !== undefined) {
+			dllMains.push({
+				hModule: loadBase,
+				entryPoint,
+				name: normName,
+			});
+		}
+
+		return mod;
+	}
+
+	private resolveModuleImports(
+		mod: LoadedModule,
+		fileResolver: DllFileResolver | undefined,
+		dllMains: DllMainEntry[],
+	): void {
+		const importDir = mod.info.dataDirectories[IMAGE_DIRECTORY_ENTRY_IMPORT];
+		if (!importDir || importDir.virtualAddress === 0) return;
+
+		let descAddr = (mod.loadBase + importDir.virtualAddress) >>> 0;
+		for (let d = 0; d < 256; d++, descAddr += 20) {
+			if (descAddr + 20 > this.mem.byteLength) break;
+			const originalFirstThunk = this.mem.readU32(descAddr + 0);
+			const timeDateStamp = this.mem.readU32(descAddr + 4);
+			const forwarderChain = this.mem.readU32(descAddr + 8);
+			const nameRva = this.mem.readU32(descAddr + 12);
+			const firstThunk = this.mem.readU32(descAddr + 16);
+
+			if (
+				originalFirstThunk === 0 &&
+				timeDateStamp === 0 &&
+				forwarderChain === 0 &&
+				nameRva === 0 &&
+				firstThunk === 0
+			) {
+				break;
+			}
+
+			const dllName = this.mem.readCString((mod.loadBase + nameRva) >>> 0);
+			const lookupRva = originalFirstThunk !== 0 ? originalFirstThunk : firstThunk;
+			if (lookupRva === 0 || firstThunk === 0) continue;
+
+			// Attempt to load secondary guest DLL before falling back to HLE thunks.
+			let guestTarget = this.getModule(dllName);
+			if (!guestTarget && fileResolver) {
+				const dllBytes = fileResolver(dllName);
+				if (dllBytes && dllBytes.byteLength >= 0x40) {
+					guestTarget = this.loadModuleInternal(dllName, dllBytes, fileResolver, {}, dllMains, true);
+				}
+			}
+
+			let lookupAddr = (mod.loadBase + lookupRva) >>> 0;
+			let iatAddr = (mod.loadBase + firstThunk) >>> 0;
+
+			for (let t = 0; t < 2048; t++, lookupAddr += 4, iatAddr += 4) {
+				const thunkVal = this.mem.readU32(lookupAddr);
+				if (thunkVal === 0) break;
+
+				let funcName: string;
+				let ordinal: number | null = null;
+				if ((thunkVal & 0x8000_0000) !== 0) {
+					ordinal = thunkVal & 0xffff;
+					funcName = `Ordinal#${ordinal}`;
+				} else {
+					funcName = this.mem.readCString((mod.loadBase + thunkVal + 2) >>> 0);
+				}
+
+				let resolvedAddr: number | null = null;
+				if (guestTarget) {
+					resolvedAddr = this.resolveExportInternal(
+						guestTarget,
+						ordinal !== null ? ordinal : funcName,
+						fileResolver,
+						dllMains,
+						0,
+					);
+				}
+
+				if (resolvedAddr !== null) {
+					this.mem.writeU32(iatAddr, resolvedAddr);
+					mod.resolvedImports.push({
+						dllName: normalizeModuleName(dllName),
+						funcName,
+						ordinal,
+						iatAddr,
+						thunkAddr: resolvedAddr,
+					});
+				} else {
+					const entry = this.imports.register(dllName, funcName, ordinal);
+					this.mem.writeU32(iatAddr, entry.thunkAddr);
+					mod.resolvedImports.push({
+						dllName: entry.dllName,
+						funcName: entry.funcName,
+						ordinal: entry.ordinal,
+						iatAddr,
+						thunkAddr: entry.thunkAddr,
+					});
+				}
+			}
+		}
+	}
+
+	resolveExport(
+		moduleNameOrHandle: string | number,
+		nameOrOrdinal: string | number,
+		fileResolver?: DllFileResolver,
+	): number | null {
+		const mod = this.getModule(moduleNameOrHandle);
+		if (mod) {
+			return this.resolveExportInternal(mod, nameOrOrdinal, fileResolver, null, 0);
+		}
+
+		// Fall back to HLE thunk registration for system DLL names not mapped as guest DLLs.
+		if (typeof moduleNameOrHandle === 'string') {
+			const normDll = normalizeModuleName(moduleNameOrHandle);
+			const dllWithExt = normDll.includes('.') ? normDll : `${normDll}.dll`;
+			if (typeof nameOrOrdinal === 'number') {
+				const ord = nameOrOrdinal & 0xffff;
+				return this.imports.register(dllWithExt, `Ordinal#${ord}`, ord).thunkAddr;
+			}
+			return this.imports.register(dllWithExt, nameOrOrdinal, null).thunkAddr;
+		}
+
+		return null;
+	}
+
+	private resolveExportInternal(
+		mod: LoadedModule,
+		nameOrOrdinal: string | number,
+		fileResolver: DllFileResolver | undefined,
+		dllMains: DllMainEntry[] | null,
+		depth: number,
+	): number | null {
+		if (depth > 8) return null;
+
+		let forwardTarget: string | undefined;
+		if (typeof nameOrOrdinal === 'number') {
+			const ord = nameOrOrdinal >>> 0;
+			const direct = mod.exports.byOrdinal.get(ord);
+			if (direct !== undefined) return direct;
+			forwardTarget = mod.exports.forwardedByOrdinal.get(ord);
+		} else {
+			const direct = mod.exports.byName.get(nameOrOrdinal);
+			if (direct !== undefined) return direct;
+			forwardTarget = mod.exports.forwarded.get(nameOrOrdinal);
+		}
+
+		if (!forwardTarget) return null;
+
+		// Forwarded export format: "TARGETDLL.ExportName" or "TARGETDLL.#Ordinal"
+		const dotIdx = forwardTarget.lastIndexOf('.');
+		if (dotIdx <= 0 || dotIdx >= forwardTarget.length - 1) return null;
+
+		const rawTargetDll = forwardTarget.slice(0, dotIdx);
+		const targetSym = forwardTarget.slice(dotIdx + 1);
+		const targetDll = rawTargetDll.includes('.') ? rawTargetDll : `${rawTargetDll}.dll`;
+
+		let targetQuery: string | number = targetSym;
+		let targetOrdinal: number | null = null;
+		if (targetSym.startsWith('#')) {
+			const parsed = Number.parseInt(targetSym.slice(1), 10);
+			if (Number.isFinite(parsed)) {
+				targetQuery = parsed;
+				targetOrdinal = parsed;
+			}
+		}
+
+		let targetMod = this.getModule(targetDll);
+		if (!targetMod && fileResolver) {
+			const dllBytes = fileResolver(targetDll);
+			if (dllBytes && dllBytes.byteLength >= 0x40) {
+				const collector = dllMains ?? [];
+				targetMod = this.loadModuleInternal(targetDll, dllBytes, fileResolver, {}, collector, true);
+			}
+		}
+
+		if (targetMod) {
+			const resolved = this.resolveExportInternal(
+				targetMod,
+				targetQuery,
+				fileResolver,
+				dllMains,
+				depth + 1,
+			);
+			if (resolved !== null) return resolved;
+		}
+
+		// Forwarded to an HLE-implemented system DLL (for example NTDLL.RtlAllocateHeap).
+		const funcName = targetOrdinal !== null ? `Ordinal#${targetOrdinal}` : targetSym;
+		return this.imports.register(targetDll, funcName, targetOrdinal).thunkAddr;
+	}
 }
 
 export function loadPe32(
@@ -117,61 +742,10 @@ export function loadPe32(
 	const loadBase = (options.preferredBase !== undefined ? options.preferredBase : preferredBase) >>> 0;
 	const alignedImageSize = alignUp(Math.max(info.sizeOfImage, PAGE_SIZE), PAGE_SIZE);
 
-	mem.ensureCapacity(loadBase + alignedImageSize);
-	mem.zero(loadBase, alignedImageSize);
+	mapPeSections(bytes, info, mem, loadBase, alignedImageSize);
+	const relocationsApplied = applyRelocations(mem, loadBase, preferredBase, info);
 
-	// 1. Map PE headers
-	const headerLen = Math.min(info.sizeOfHeaders, bytes.length);
-	if (headerLen > 0) {
-		mem.writeBytes(loadBase, bytes.subarray(0, headerLen));
-	}
-
-	// 2. Map every section and ensure BSS (virtualSize > sizeOfRawData) is zeroed
-	for (const sec of info.sections) {
-		const dest = (loadBase + sec.virtualAddress) >>> 0;
-		const span = Math.max(sec.virtualSize, sec.sizeOfRawData);
-		if (span > 0) {
-			mem.ensureCapacity(dest + span);
-			mem.zero(dest, span);
-		}
-		if (sec.sizeOfRawData > 0 && sec.pointerToRawData < bytes.length) {
-			const copyLen = Math.min(sec.sizeOfRawData, bytes.length - sec.pointerToRawData);
-			mem.writeBytes(dest, bytes.subarray(sec.pointerToRawData, sec.pointerToRawData + copyLen));
-		}
-	}
-
-	// 3. Apply .reloc base relocations if loaded at a different base than ImageBase
-	let relocationsApplied = 0;
-	const delta = (loadBase - preferredBase) | 0;
-	const relocDir = info.dataDirectories[IMAGE_DIRECTORY_ENTRY_BASERELOC];
-	if (delta !== 0 && relocDir && relocDir.virtualAddress > 0 && relocDir.size > 0) {
-		const relocStart = (loadBase + relocDir.virtualAddress) >>> 0;
-		const relocEnd = (relocStart + relocDir.size) >>> 0;
-		let cursor = relocStart;
-		while (cursor + 8 <= relocEnd) {
-			const pageRva = mem.readU32(cursor);
-			const blockSize = mem.readU32(cursor + 4);
-			if (blockSize < 8 || cursor + blockSize > relocEnd) break;
-			const entryCount = (blockSize - 8) >>> 1;
-			for (let i = 0; i < entryCount; i++) {
-				const entry = mem.readU16(cursor + 8 + i * 2);
-				const type = entry >>> 12;
-				const offset = entry & 0x0fff;
-				if (type === IMAGE_REL_BASED_ABSOLUTE) {
-					continue;
-				}
-				if (type === IMAGE_REL_BASED_HIGHLOW) {
-					const patchAddr = (loadBase + pageRva + offset) >>> 0;
-					const orig = mem.readU32(patchAddr);
-					mem.writeU32(patchAddr, (orig + delta) >>> 0);
-					relocationsApplied++;
-				}
-			}
-			cursor += blockSize;
-		}
-	}
-
-	// 4. Walk Import Directory Table and patch guest IAT with synthetic HLE thunk addresses
+	// Walk Import Directory Table and patch guest IAT with synthetic HLE thunk addresses
 	const resolvedImports: ResolvedImportRecord[] = [];
 	const importDir = info.dataDirectories[IMAGE_DIRECTORY_ENTRY_IMPORT];
 	if (importDir && importDir.virtualAddress > 0) {
@@ -227,7 +801,10 @@ export function loadPe32(
 		}
 	}
 
-	// 5. Initialize TEB and PEB
+	const exports = parseExportTable(mem, loadBase, info);
+	const resources = ResourceTable.fromPeImage(mem, loadBase, info);
+
+	// Initialize TEB and PEB
 	mem.initTebPeb(loadBase, options.pid ?? 1200, options.tid ?? 1204);
 
 	return {
@@ -239,5 +816,7 @@ export function loadPe32(
 		stackLimit: STACK_LIMIT,
 		relocationsApplied,
 		resolvedImports,
+		exports,
+		resources,
 	};
 }
