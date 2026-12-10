@@ -1,4 +1,4 @@
-// Preset definitions for Tiny Windows (7, 10) and Windows 2000 SMP images hosted on pages.eli.gift.
+// Preset definitions for Tiny Windows (7, 8.1, 10, 11) and Windows 2000 SMP images hosted on pages.eli.gift.
 // Kept separate from model.ts so the model.ts owner can wire these presets in cleanly.
 
 import type { GraphicsControllerType, VmConfig, VmEngine, VmGroup, VmOsFamily } from './model';
@@ -108,6 +108,64 @@ export const TINY_WINDOWS_PRESETS: readonly TinyPresetSeed[] = [
 				label: 'tiny10-x86.img',
 				url: `${EDGE_VIBEDOS_BASE}/tiny10-x86.img`,
 				size: 4_294_967_296,
+				async: true,
+				fixedChunkSize: 262_144,
+				useParts: false,
+			},
+		},
+	},
+	{
+		key: 'vibedos-tiny81',
+		name: 'Windows 8.1 (Tiny 8.1)',
+		group: 'Windows',
+		osFamily: 'win2k',
+		osLabel: 'Windows 8.1 Pro Tiny81 (64-bit)',
+		description:
+			'Tiny 8.1 (Windows 8.1 Pro x64) clean pre-installed 96-DPI 1024x768 desktop image with pagefile and hibernation disabled, streamed over HTTP Range requests.',
+		engine: 'vibedos',
+		cpuCount: 4,
+		memoryMb: 1536,
+		vgaMemoryMb: 32,
+		graphicsController: 'VBoxSVGA',
+		enable3d: true,
+		acpi: true,
+		bootOrder: ['hda', 'cdrom', 'fda'],
+		storage: {
+			hda: {
+				kind: 'hda',
+				source: 'remote',
+				label: 'tiny81-x86.img',
+				url: `${EDGE_VIBEDOS_BASE}/tiny81-x86.img`,
+				size: 12_884_901_888,
+				async: true,
+				fixedChunkSize: 262_144,
+				useParts: false,
+			},
+		},
+	},
+	{
+		key: 'vibedos-tiny11',
+		name: 'Windows 11 (Tiny 11 x64)',
+		group: 'Windows',
+		osFamily: 'win2k',
+		osLabel: 'Windows 11 Pro Tiny11 (64-bit)',
+		description:
+			'Tiny 11 x64 (Windows 11 Pro 22H2) clean pre-installed 96-DPI 1024x768 desktop image with pagefile and hibernation disabled, streamed over HTTP Range requests.',
+		engine: 'vibedos',
+		cpuCount: 4,
+		memoryMb: 2048,
+		vgaMemoryMb: 32,
+		graphicsController: 'VBoxSVGA',
+		enable3d: true,
+		acpi: true,
+		bootOrder: ['hda', 'cdrom', 'fda'],
+		storage: {
+			hda: {
+				kind: 'hda',
+				source: 'remote',
+				label: 'tiny11-x64.img',
+				url: `${EDGE_VIBEDOS_BASE}/tiny11-x64.img`,
+				size: 21_474_836_480,
 				async: true,
 				fixedChunkSize: 262_144,
 				useParts: false,

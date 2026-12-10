@@ -1,7 +1,7 @@
 // vibeDOS i386 16/32-bit x86 CPU (Real Mode, 32-bit Protected Mode, V86, Paging) with DOSBox callback traps.
 
 import { DosMemory } from './memory';
-import { CR0_ET, CR0_PE, CR0_TS, X86Mmu } from './mmu';
+import { CR0_ET, CR0_PE, CR0_PG, CR0_TS, CR4_PAE, X86Mmu } from './mmu';
 import { DosWasmJit } from './dosWasmJit';
 import type { HyperVEnlightenments } from './hyperv';
 import {
@@ -12,10 +12,28 @@ import {
 	type HyperVReferenceTscPage,
 	type HypervisorWasmAccelerator,
 } from './hypervisorWasm';
-import { CpuIdController, UnifiedMsrBank, joinU64, splitU64 } from './cpuidMsr';
+import {
+	CpuIdController,
+	EFER_LMA,
+	EFER_NXE,
+	MSR_IA32_CSTAR,
+	MSR_IA32_EFER,
+	MSR_IA32_FS_BASE,
+	MSR_IA32_GS_BASE,
+	MSR_IA32_KERNEL_GS_BASE,
+	MSR_IA32_LSTAR,
+	MSR_IA32_SFMASK,
+	MSR_IA32_STAR,
+	MSR_IA32_TSC_AUX,
+	UnifiedMsrBank,
+	joinU64,
+	splitU64,
+} from './cpuidMsr';
 import { SimdUnit } from './sse2';
+import { execSse2Opcode0F, type Sse2Host } from './sse2Decode';
 import { X87MmxUnit } from './x87Mmx';
 import { YmmBank } from './avxFmaCrypto';
+import { X64Engine, X64Fault, type X64PhysMemory } from './x64';
 import {
 	CpuFaultError,
 	createXsaveState,
@@ -171,12 +189,15 @@ export class Cpu16 {
 	hvApicAssistPage: HyperVApicAssistPage | null = null;
 	localApic: { hasPendingInterrupt(): boolean; takePendingVector(): number } | null = null;
 
-	// Modern x86 architectural units (SSE2/SSSE3/SSE4, x87/MMX, AVX/FMA/Crypto, XSAVE, MSR/CPUID)
+	// Modern x86 architectural units (SSE2/SSSE3/SSE4, x87/MMX, AVX/FMA/Crypto, XSAVE, MSR/CPUID, IA-32e x86-64)
 	readonly simd = new SimdUnit();
 	readonly x87 = new X87MmxUnit();
 	readonly ymm = new YmmBank();
 	readonly xsaveState: XsaveState = createXsaveState();
 	readonly msrBank: UnifiedMsrBank;
+	readonly x64: X64Engine;
+	lastX64Fault: X64Fault | null = null;
+	private longMode64Active = false;
 	private cpuidCtrl: CpuIdController;
 	private readonly hvWasm: HypervisorWasmAccelerator | null;
 
@@ -195,8 +216,10 @@ export class Cpu16 {
 	private irqInhibit = false;
 	private segOverride = -1;
 	private repPrefix = 0; // 0 = none, 0xF2 = REPNE, 0xF3 = REP/REPE
+	private has66Prefix = false;
 	private op32 = false;
 	private addr32 = false;
+	private readonly sse2Host: Sse2Host;
 	private inException = false;
 	private inDoubleFault = false;
 	private readonly msrs = new Map<number, { lo: number; hi: number }>();
@@ -261,7 +284,300 @@ export class Cpu16 {
 			},
 		});
 		this.cpuidCtrl = this.buildCpuidController();
+		this.x64 = this.createX64Engine();
+		this.sse2Host = {
+			simd: this.simd,
+			decodeModRm: () => this.decodeModRm(),
+			fetch8: () => this.fetch8(),
+			readMem32: (segIdx, off) => this.readMem32(segIdx, off),
+			writeMem32: (segIdx, off, val) => this.writeMem32(segIdx, off, val),
+			getReg32: (idx) => this.regs[idx & 7] >>> 0,
+			setReg32: (idx, val) => { this.regs[idx & 7] = val >>> 0; },
+			setCmpFlags: (zf, pf, cf) => {
+				this.setFlag(FLAG_ZF, zf);
+				this.setFlag(FLAG_PF, pf);
+				this.setFlag(FLAG_CF, cf);
+				this.setFlag(FLAG_OF, false);
+				this.setFlag(FLAG_SF, false);
+				this.setFlag(FLAG_AF, false);
+			},
+			readRm32: (m) => this.readRm32(m),
+			writeRm32: (m, val) => this.writeRm32(m, val),
+			writeMem8: (segIdx, off, val) => this.writeMem8(segIdx, off, val),
+			getDefaultDataSeg: () => this.dataSegIdx(SREG_DS),
+			getEdi: () => this.edi >>> 0,
+		};
 		this.reset();
+	}
+
+	private createX64Engine(): X64Engine {
+		const mem = this.memory;
+		const phys: X64PhysMemory = {
+			readU8: (paddr: bigint) => mem.read8(Number(paddr)),
+			readU16: (paddr: bigint) => mem.read16(Number(paddr)),
+			readU32: (paddr: bigint) => mem.read32(Number(paddr)),
+			readU64: (paddr: bigint) => {
+				const a = Number(paddr);
+				return joinU64(mem.read32(a), mem.read32(a + 4));
+			},
+			writeU8: (paddr: bigint, val: number) => mem.write8(Number(paddr), val),
+			writeU16: (paddr: bigint, val: number) => mem.write16(Number(paddr), val),
+			writeU32: (paddr: bigint, val: number) => mem.write32(Number(paddr), val),
+			writeU64: (paddr: bigint, val: bigint) => {
+				const a = Number(paddr);
+				const { lo, hi } = splitU64(val);
+				mem.write32(a, lo);
+				mem.write32(a + 4, hi);
+			},
+			readPort8: (port: number) => mem.in8(port),
+			readPort16: (port: number) => mem.in16(port),
+			readPort32: (port: number) => mem.in32(port),
+			writePort8: (port: number, val: number) => mem.out8(port, val),
+			writePort16: (port: number, val: number) => mem.out16(port, val),
+			writePort32: (port: number, val: number) => mem.out32(port, val),
+		};
+		const eng = new X64Engine(phys);
+		eng.onCpuid = (leaf: number, subleaf: number) => this.queryCpuid(leaf, subleaf);
+		eng.onMsrRead = (msrId: number) => this.readMsrU64(msrId);
+		eng.onMsrWrite = (msrId: number, value: bigint) => {
+			this.writeMsrU64(msrId, value);
+			return true;
+		};
+		eng.rethrowUnhandledFaults = true;
+		return eng;
+	}
+
+	private isLongModeMsr(msrId: number): boolean {
+		return (
+			msrId === MSR_IA32_EFER ||
+			msrId === MSR_IA32_STAR ||
+			msrId === MSR_IA32_LSTAR ||
+			msrId === MSR_IA32_CSTAR ||
+			msrId === MSR_IA32_SFMASK ||
+			msrId === MSR_IA32_FS_BASE ||
+			msrId === MSR_IA32_GS_BASE ||
+			msrId === MSR_IA32_KERNEL_GS_BASE ||
+			msrId === MSR_IA32_TSC_AUX
+		);
+	}
+
+	private queryCpuid(leaf: number, subleaf: number): { eax: number; ebx: number; ecx: number; edx: number } {
+		const fn = leaf >>> 0;
+		const sub = subleaf >>> 0;
+		const res = this.cpuidCtrl.query(fn, sub);
+		let eax = res.eax >>> 0;
+		let ebx = res.ebx >>> 0;
+		let ecx = res.ecx >>> 0;
+		let edx = res.edx >>> 0;
+		if (fn === 1) {
+			const logicalCount = Math.max(1, this._cpuCount) & 0xFF;
+			ebx = (((this.apicId & 0xFF) << 24) | (logicalCount << 16) | (res.ebx & 0x0000FFFF)) >>> 0;
+			// Advertise only ECX features implemented in both Cpu16 and X64Engine:
+			// CMPXCHG16B (64-bit), POPCNT, XSAVE, OSXSAVE (dynamic from CR4), HYPERVISOR.
+			// Keep SSE3/SSSE3/SSE4/AVX/FMA/AES-NI/RDRAND masked so neither 32-bit nor 64-bit guests #UD.
+			const supportedEcx =
+				(1 << 13) | // CMPXCHG16B (CX16)
+				(1 << 23) | // POPCNT
+				(1 << 26) | // XSAVE
+				(1 << 27) | // OSXSAVE (dynamic from CR4)
+				(1 << 31);  // HYPERVISOR
+			ecx = (ecx & supportedEcx) >>> 0;
+			if (this._cpuCount <= 1) {
+				edx = (edx & ~(1 << 28)) >>> 0;
+			}
+		} else if (fn === 7) {
+			eax = 0;
+			ebx = 0;
+			ecx = 0;
+			edx = 0;
+		} else if (fn === 0x80000001) {
+			// Full x86-64 Long Mode features:
+			// ECX: LAHF/SAHF (0), LZCNT (5)
+			// EDX: SYSCALL/SYSRET (11), NX (20), Page1GB (26), RDTSCP (27), LM (29)
+			ecx = (ecx & ((1 << 0) | (1 << 5))) >>> 0;
+			edx = (edx & ((1 << 11) | (1 << 20) | (1 << 26) | (1 << 27) | (1 << 29))) >>> 0;
+		}
+		return { eax, ebx, ecx, edx };
+	}
+
+	private readMsrU64(msrId: number): bigint {
+		const id = msrId >>> 0;
+		if (id === HV_X64_MSR_REFERENCE_TSC && this.hvRefTscPage) {
+			const v = this.hvRefTscPage.readMsr();
+			return joinU64(v.lo, v.hi);
+		}
+		if (id === HV_X64_MSR_APIC_ASSIST_PAGE && this.hvApicAssistPage) {
+			const v = this.hvApicAssistPage.readMsr();
+			return joinU64(v.lo, v.hi);
+		}
+		const hvMsr = this.hyperv?.readMsr(id, this.apicId, this.cycles);
+		if (hvMsr) {
+			return joinU64(hvMsr.lo, hvMsr.hi);
+		}
+		if (id === 0x1B) {
+			const entry = this.msrs.get(0x1B);
+			if (entry) return joinU64(entry.lo, entry.hi);
+			return BigInt((this.apicId === 0 ? 0xFEE00900 : 0xFEE00800) >>> 0);
+		}
+		if (this.isLongModeMsr(id)) {
+			return this.msrBank.read(id);
+		}
+		const entry = this.msrs.get(id);
+		if (entry) {
+			return joinU64(entry.lo, entry.hi);
+		}
+		return this.msrBank.read(id);
+	}
+
+	private writeMsrU64(msrId: number, value: bigint): void {
+		const id = msrId >>> 0;
+		const { lo, hi } = splitU64(value);
+		if (id === HV_X64_MSR_REFERENCE_TSC && this.hvRefTscPage) {
+			this.hvRefTscPage.writeMsr(lo, hi, this.memory.ram);
+			return;
+		}
+		if (id === HV_X64_MSR_APIC_ASSIST_PAGE && this.hvApicAssistPage) {
+			this.hvApicAssistPage.writeMsr(lo, hi, this.memory.ram);
+			return;
+		}
+		if (this.hyperv?.writeMsr(id, lo, hi)) {
+			return;
+		}
+		if (this.isLongModeMsr(id)) {
+			if (id === MSR_IA32_EFER) {
+				this.msrBank.write(id, value);
+				this.syncLongModeState();
+				return;
+			}
+			this.msrBank.write(id, value);
+			return;
+		}
+		this.msrs.set(id, { lo, hi });
+		try {
+			this.msrBank.write(id, value);
+		} catch {
+			// Custom or unimplemented MSR already recorded in this.msrs.
+		}
+	}
+
+	isLongModeActive(): boolean {
+		return (this.msrBank.efer & EFER_LMA) !== 0n;
+	}
+
+	isLongMode64(): boolean {
+		return this.longMode64Active;
+	}
+
+	private syncLongModeState(): void {
+		const lma = this.msrBank.updateLma(
+			(this.mmu.cr0 & CR0_PG) !== 0,
+			(this.mmu.cr4 & CR4_PAE) !== 0,
+		);
+		const nxe = (this.msrBank.efer & EFER_NXE) !== 0n;
+		this.mmu.setLongMode(lma, nxe);
+		if (!lma && this.longMode64Active) {
+			this.longMode64Active = false;
+		}
+	}
+
+	private checkLongMode64Transition(): void {
+		const cs = this.segCache[SREG_CS];
+		const shouldBe64 = this.isLongModeActive() && Boolean(cs.isLong) && !cs.is32;
+		if (shouldBe64 && !this.longMode64Active) {
+			this.enterLongMode64();
+		} else if (!shouldBe64 && this.longMode64Active) {
+			this.longMode64Active = false;
+		}
+	}
+
+	private enterLongMode64(): void {
+		const x = this.x64;
+		for (let i = 0; i < 8; i++) {
+			x.regs[i] = BigInt(this.regs[i] >>> 0);
+		}
+		x.rip = BigInt(this.eip >>> 0);
+		x.rflags = BigInt((this.eflags | FLAGS_FIXED_ON) >>> 0);
+		x.cr0 = BigInt(this.mmu.cr0 >>> 0);
+		x.cr2 = BigInt(this.mmu.cr2 >>> 0);
+		x.cr3 = BigInt(this.mmu.cr3 >>> 0);
+		x.cr4 = BigInt(this.mmu.cr4 >>> 0);
+		x.gdtr = { base: BigInt(this.gdtr.base >>> 0), limit: this.gdtr.limit & 0xFFFF };
+		x.idtr = { base: BigInt(this.idtr.base >>> 0), limit: this.idtr.limit & 0xFFFF };
+		x.ldtr = {
+			selector: this.ldtr.selector & 0xFFFF,
+			base: BigInt(this.ldtr.base >>> 0),
+			limit: this.ldtr.limit >>> 0,
+		};
+		x.tr = {
+			selector: this.tr.selector & 0xFFFF,
+			base: BigInt(this.tr.base >>> 0),
+			limit: this.tr.limit >>> 0,
+		};
+		x.es = this.sregs[SREG_ES] & 0xFFFF;
+		x.cs = this.sregs[SREG_CS] & 0xFFFF;
+		x.ss = this.sregs[SREG_SS] & 0xFFFF;
+		x.ds = this.sregs[SREG_DS] & 0xFFFF;
+		x.fs = this.sregs[SREG_FS] & 0xFFFF;
+		x.gs = this.sregs[SREG_GS] & 0xFFFF;
+		x.cpl = this.cpl & 3;
+		x.msr.efer = this.msrBank.efer;
+		x.msr.star = this.msrBank.star;
+		x.msr.lstar = this.msrBank.lstar;
+		x.msr.cstar = this.msrBank.cstar;
+		x.msr.fmask = this.msrBank.sfmask;
+		x.msr.fsBase = this.msrBank.fsBase;
+		x.msr.gsBase = this.msrBank.gsBase;
+		x.msr.kernelGsBase = this.msrBank.kernelGsBase;
+		x.msr.tscAux = this.msrBank.tscAux;
+		x.msr.apicBase = this.msrBank.apicBase;
+		x.msr.pat = this.msrBank.pat;
+		x.msr.miscEnable = this.msrBank.miscEnable;
+		x.xcr0 = this.xsaveState.xcr0;
+		x.mxcsr = this.simd.mxcsr >>> 0;
+		x.tsc = BigInt(this.cycles);
+		x.halted = this.halted;
+		x.syncMmu();
+		x.mmu.flushTlb(true);
+		this.lastX64Fault = null;
+		this.longMode64Active = true;
+		this.codePageLinear = -1;
+	}
+
+	private mirrorX64State(): void {
+		const x = this.x64;
+		for (let i = 0; i < 8; i++) {
+			this.regs[i] = Number(x.regs[i] & 0xFFFFFFFFn) >>> 0;
+		}
+		this.eip = Number(x.rip & 0xFFFFFFFFn) >>> 0;
+		this.eflags = Number(x.rflags & 0xFFFFFFFFn) >>> 0;
+		this.sregs[SREG_ES] = x.es & 0xFFFF;
+		this.sregs[SREG_CS] = x.cs & 0xFFFF;
+		this.sregs[SREG_SS] = x.ss & 0xFFFF;
+		this.sregs[SREG_DS] = x.ds & 0xFFFF;
+		this.sregs[SREG_FS] = x.fs & 0xFFFF;
+		this.sregs[SREG_GS] = x.gs & 0xFFFF;
+		this.cpl = x.cpl & 3;
+		this.halted = x.halted;
+		this.mmu.cr0 = Number(x.cr0 & 0xFFFFFFFFn) >>> 0;
+		this.mmu.cr2 = Number(x.cr2 & 0xFFFFFFFFn) >>> 0;
+		this.mmu.cr3 = Number(x.cr3 & 0xFFFFFFFFn) >>> 0;
+		this.mmu.cr4 = Number(x.cr4 & 0xFFFFFFFFn) >>> 0;
+		this.gdtr = { base: Number(x.gdtr.base & 0xFFFFFFFFn) >>> 0, limit: x.gdtr.limit & 0xFFFF };
+		this.idtr = { base: Number(x.idtr.base & 0xFFFFFFFFn) >>> 0, limit: x.idtr.limit & 0xFFFF };
+		this.tr.selector = x.tr.selector & 0xFFFF;
+		this.tr.base = Number(x.tr.base & 0xFFFFFFFFn) >>> 0;
+		this.tr.limit = x.tr.limit >>> 0;
+		this.xsaveState.xcr0 = x.xcr0;
+		this.simd.mxcsr = x.mxcsr >>> 0;
+		this.msrBank.efer = x.msr.efer;
+		this.msrBank.star = x.msr.star;
+		this.msrBank.lstar = x.msr.lstar;
+		this.msrBank.cstar = x.msr.cstar;
+		this.msrBank.sfmask = x.msr.fmask;
+		this.msrBank.fsBase = x.msr.fsBase;
+		this.msrBank.gsBase = x.msr.gsBase;
+		this.msrBank.kernelGsBase = x.msr.kernelGsBase;
+		this.msrBank.tscAux = x.msr.tscAux;
 	}
 
 	private buildCpuidController(): CpuIdController {
@@ -336,6 +652,21 @@ export class Cpu16 {
 		this.xsaveState.xmm.fill(0);
 		this.xsaveState.ymmHi.fill(0);
 		this.xsaveState.stMm.fill(0);
+		this.longMode64Active = false;
+		this.lastX64Fault = null;
+		this.x64.regs.fill(0n);
+		this.x64.rip = 0n;
+		this.x64.rflags = 0x2n;
+		this.x64.cr0 = 0n;
+		this.x64.cr2 = 0n;
+		this.x64.cr3 = 0n;
+		this.x64.cr4 = 0n;
+		this.x64.cr8 = 0n;
+		this.x64.msr.reset();
+		this.x64.xcr0 = 1n;
+		this.x64.halted = false;
+		this.x64.syncMmu();
+		this.x64.mmu.flushTlb(true);
 		this.codePageLinear = -1;
 		this.jit.clearCache();
 	}
@@ -484,19 +815,22 @@ export class Cpu16 {
 			}
 		}
 		this.codePageLinear = -1;
+		this.longMode64Active = false;
+		this.lastX64Fault = null;
+		this.syncLongModeState();
 		this.jit.clearCache();
 		this.memory.clearJitCodePages();
 	}
 
 	// Control register accessors (kept synchronized with X86Mmu)
 	get cr0(): number { return this.mmu.cr0; }
-	set cr0(v: number) { this.mmu.setCr0(v); }
+	set cr0(v: number) { this.mmu.setCr0(v); this.syncLongModeState(); }
 	get cr2(): number { return this.mmu.cr2; }
 	set cr2(v: number) { this.mmu.cr2 = v >>> 0; }
 	get cr3(): number { return this.mmu.cr3; }
 	set cr3(v: number) { this.mmu.setCr3(v); }
 	get cr4(): number { return this.mmu.cr4; }
-	set cr4(v: number) { this.mmu.setCr4(v); }
+	set cr4(v: number) { this.mmu.setCr4(v); this.syncLongModeState(); }
 
 	get pmode(): boolean { return (this.mmu.cr0 & CR0_PE) !== 0; }
 	get v86(): boolean { return this.pmode && (this.eflags & FLAG_VM) !== 0; }
@@ -1804,12 +2138,21 @@ export class Cpu16 {
 	}
 
 	deliverPendingIrq(): boolean {
-		if (!this.getFlag(FLAG_IF) || this.irqInhibit) return false;
+		const ifSet = this.longMode64Active
+			? (this.x64.rflags & BigInt(FLAG_IF)) !== 0n
+			: this.getFlag(FLAG_IF);
+		if (!ifSet || this.irqInhibit) return false;
 		if (this.localApic !== null) {
 			const apicVec = this.localApic.takePendingVector();
 			if (apicVec >= 16) {
 				this.halted = false;
-				this.softwareInterrupt(apicVec, false);
+				if (this.longMode64Active) {
+					this.x64.halted = false;
+					this.x64.deliverInterrupt(apicVec, undefined, false);
+					this.mirrorX64State();
+				} else {
+					this.softwareInterrupt(apicVec, false);
+				}
 				return true;
 			}
 		}
@@ -1831,13 +2174,64 @@ export class Cpu16 {
 				return false;
 			}
 		}
-		this.softwareInterrupt(vec, false);
+		if (this.longMode64Active) {
+			this.halted = false;
+			this.x64.halted = false;
+			this.x64.deliverInterrupt(vec, undefined, false);
+			this.mirrorX64State();
+		} else {
+			this.softwareInterrupt(vec, false);
+		}
 		return true;
 	}
 
 	// Execute a single instruction (returns false if halted or terminated).
 	step(): boolean {
 		if (this.terminated) return false;
+
+		if (this.longMode64Active) {
+			if (this.irqInhibit) {
+				this.irqInhibit = false;
+			} else if (
+				(this.x64.rflags & BigInt(FLAG_IF)) !== 0n &&
+				(this.memory.hasPendingIrq() || (this.localApic !== null && this.localApic.hasPendingInterrupt()))
+			) {
+				try {
+					this.deliverPendingIrq();
+				} catch (err) {
+					if (err instanceof X64Fault) {
+						this.lastX64Fault = err;
+						this.halted = true;
+						this.x64.halted = true;
+						return false;
+					}
+					throw err;
+				}
+			}
+			if (this.halted || this.x64.halted) {
+				this.halted = true;
+				return false;
+			}
+			this.x64.tsc = BigInt(this.cycles);
+			try {
+				this.x64.step();
+			} catch (err) {
+				if (err instanceof X64Fault) {
+					this.lastX64Fault = err;
+					this.halted = true;
+					this.x64.halted = true;
+					this.mirrorX64State();
+					return false;
+				}
+				throw err;
+			}
+			this.cycles++;
+			this.mirrorX64State();
+			if ((this.x64.msr.efer & EFER_LMA) === 0n) {
+				this.longMode64Active = false;
+			}
+			return !this.terminated;
+		}
 
 		if (this.irqInhibit) {
 			this.irqInhibit = false;
@@ -1865,6 +2259,7 @@ export class Cpu16 {
 		const default32 = (this.mmu.cr0 & CR0_PE) !== 0 && (this.eflags & FLAG_VM) === 0 && this.segCache[SREG_CS].is32;
 		this.segOverride = -1;
 		this.repPrefix = 0;
+		this.has66Prefix = false;
 		this.op32 = default32;
 		this.addr32 = default32;
 
@@ -1882,7 +2277,7 @@ export class Cpu16 {
 					else if (op === 0x3E) { this.segOverride = SREG_DS; op = this.fetch8(); }
 					else if (op === 0x64) { this.segOverride = SREG_FS; op = this.fetch8(); }
 					else if (op === 0x65) { this.segOverride = SREG_GS; op = this.fetch8(); }
-					else if (op === 0x66) { this.op32 = !default32; op = this.fetch8(); }
+					else if (op === 0x66) { this.has66Prefix = true; this.op32 = !default32; op = this.fetch8(); }
 					else if (op === 0x67) { this.addr32 = !default32; op = this.fetch8(); }
 					else if (op === 0xF0) { op = this.fetch8(); } // LOCK
 					else if (op === 0xF2 || op === 0xF3) { this.repPrefix = op; op = this.fetch8(); }
@@ -1913,6 +2308,7 @@ export class Cpu16 {
 		while (count < maxInstructions && !this.terminated) {
 			if (
 				checkJit &&
+				!this.longMode64Active &&
 				!this.halted &&
 				jit.enabled &&
 				!this.irqInhibit &&
@@ -2011,12 +2407,14 @@ export class Cpu16 {
 			false,
 		);
 		const targetOff = this.op32 ? (newIp >>> 0) : (newIp & 0xFFFF);
-		if (this.pmode && !this.v86 && targetOff > desc.limit) {
+		const entering64 = this.isLongModeActive() && Boolean(desc.isLong) && !desc.is32;
+		if (this.pmode && !this.v86 && !entering64 && targetOff > desc.limit) {
 			throw new CpuException(EXC_GP, 0);
 		}
 		this.cpl = newCpl;
 		this.setSegmentCache(SREG_CS, desc);
 		this.eip = targetOff;
+		this.checkLongMode64Transition();
 	}
 
 	private farCall(newCs: number, newIp: number): void {
@@ -2143,7 +2541,8 @@ export class Cpu16 {
 			false,
 		);
 		const targetOff = this.op32 ? (newIp >>> 0) : (newIp & 0xFFFF);
-		if (this.pmode && !this.v86 && targetOff > desc.limit) {
+		const entering64 = this.isLongModeActive() && Boolean(desc.isLong) && !desc.is32;
+		if (this.pmode && !this.v86 && !entering64 && targetOff > desc.limit) {
 			throw new CpuException(EXC_GP, 0);
 		}
 		this.pushOp(this.sregs[SREG_CS]);
@@ -2151,6 +2550,7 @@ export class Cpu16 {
 		this.cpl = newCpl;
 		this.setSegmentCache(SREG_CS, desc);
 		this.eip = targetOff;
+		this.checkLongMode64Transition();
 	}
 
 	private farRet(popBytes: number): void {
@@ -2202,6 +2602,7 @@ export class Cpu16 {
 		}
 		this.setSegmentCache(SREG_CS, desc);
 		this.eip = this.op32 ? (newIp >>> 0) : (newIp & 0xFFFF);
+		this.checkLongMode64Transition();
 	}
 
 	private in32(port: number): number {
@@ -2806,6 +3207,7 @@ export class Cpu16 {
 					return;
 				}
 				performProtectedIret(this, this.op32, EFLAGS_MASK, FLAGS_FIXED_ON);
+				this.checkLongMode64Transition();
 				return;
 			}
 
@@ -3486,10 +3888,17 @@ export class Cpu16 {
 						// LMSW updates bits 0..3 and cannot clear CR0.PE once set.
 						const peKeep = this.mmu.cr0 & CR0_PE;
 						this.mmu.setCr0((this.mmu.cr0 & ~0x000F) | (val & 0x000F) | peKeep);
+						this.syncLongModeState();
 						return;
 					}
-					case 7: { // INVLPG m or RDTSCP (0F 01 F9)
+					case 7: { // INVLPG m or SWAPGS (0F 01 F8) / RDTSCP (0F 01 F9)
 						if (m.mod === 3) {
+							if (m.rm === 0) {
+								// SWAPGS
+								this.requireCpl0();
+								this.msrBank.swapGs();
+								return;
+							}
 							if (m.rm === 1) {
 								this.eax = this.cycles >>> 0;
 								this.edx = Math.floor(this.cycles / 0x100000000) >>> 0;
@@ -3597,11 +4006,19 @@ export class Cpu16 {
 				const cr = (byte >> 3) & 7;
 				const rm = byte & 7;
 				const val = this.regs[rm] >>> 0;
-				if (cr === 0) this.mmu.setCr0(val | CR0_ET);
-				else if (cr === 2) this.mmu.cr2 = val;
-				else if (cr === 3) this.mmu.setCr3(val);
-				else if (cr === 4) this.mmu.setCr4(val);
-				else throw new CpuException(EXC_UD);
+				if (cr === 0) {
+					this.mmu.setCr0(val | CR0_ET);
+					this.syncLongModeState();
+				} else if (cr === 2) {
+					this.mmu.cr2 = val;
+				} else if (cr === 3) {
+					this.mmu.setCr3(val);
+				} else if (cr === 4) {
+					this.mmu.setCr4(val);
+					this.syncLongModeState();
+				} else {
+					throw new CpuException(EXC_UD);
+				}
 				return;
 			}
 
@@ -3618,24 +4035,7 @@ export class Cpu16 {
 			// WRMSR (0F 30)
 			case 0x30: {
 				this.requireCpl0();
-				const msrId = this.ecx >>> 0;
-				if (msrId === HV_X64_MSR_REFERENCE_TSC && this.hvRefTscPage) {
-					this.hvRefTscPage.writeMsr(this.eax, this.edx, this.memory.ram);
-					return;
-				}
-				if (msrId === HV_X64_MSR_APIC_ASSIST_PAGE && this.hvApicAssistPage) {
-					this.hvApicAssistPage.writeMsr(this.eax, this.edx, this.memory.ram);
-					return;
-				}
-				if (this.hyperv?.writeMsr(msrId, this.eax, this.edx)) {
-					return;
-				}
-				this.msrs.set(msrId, { lo: this.eax, hi: this.edx });
-				try {
-					this.msrBank.write(msrId, joinU64(this.eax, this.edx));
-				} catch {
-					// Custom or unimplemented MSR already recorded in this.msrs.
-				}
+				this.writeMsrU64(this.ecx >>> 0, joinU64(this.eax, this.edx));
 				return;
 			}
 
@@ -3648,45 +4048,7 @@ export class Cpu16 {
 			// RDMSR (0F 32)
 			case 0x32: {
 				this.requireCpl0();
-				const msrId = this.ecx >>> 0;
-				if (msrId === HV_X64_MSR_REFERENCE_TSC && this.hvRefTscPage) {
-					const v = this.hvRefTscPage.readMsr();
-					this.eax = v.lo;
-					this.edx = v.hi;
-					return;
-				}
-				if (msrId === HV_X64_MSR_APIC_ASSIST_PAGE && this.hvApicAssistPage) {
-					const v = this.hvApicAssistPage.readMsr();
-					this.eax = v.lo;
-					this.edx = v.hi;
-					return;
-				}
-				const hvMsr = this.hyperv?.readMsr(msrId, this.apicId, this.cycles);
-				if (hvMsr) {
-					this.eax = hvMsr.lo;
-					this.edx = hvMsr.hi;
-					return;
-				}
-				if (msrId === 0x1B) {
-					// IA32_APIC_BASE: 0xFEE00000 | EN (bit 11) | BSP (bit 8 for apicId 0)
-					const entry = this.msrs.get(0x1B);
-					if (entry) {
-						this.eax = entry.lo;
-						this.edx = entry.hi;
-					} else {
-						this.eax = this.apicId === 0 ? 0xFEE00900 : 0xFEE00800;
-						this.edx = 0;
-					}
-					return;
-				}
-				const entry = this.msrs.get(msrId);
-				if (entry) {
-					this.eax = entry.lo;
-					this.edx = entry.hi;
-					return;
-				}
-				const banked = this.msrBank.read(msrId);
-				const { lo, hi } = splitU64(banked);
+				const { lo, hi } = splitU64(this.readMsrU64(this.ecx >>> 0));
 				this.eax = lo;
 				this.edx = hi;
 				return;
@@ -3770,23 +4132,13 @@ export class Cpu16 {
 			case 0xA8: this.pushOp(this.sregs[SREG_GS]); return;
 			case 0xA9: this.loadSegReg(SREG_GS, this.popOp() & 0xFFFF); return;
 
-			// CPUID (0F A2) - delegates to CpuIdController (multi-core topology, SSE2/AVX/AES-NI/SHA-NI/XSAVE + Hyper-V)
+			// CPUID (0F A2) - delegates to CpuIdController with x86-64 Long Mode features
 			case 0xA2: {
-				const leaf = this.eax >>> 0;
-				const subleaf = this.ecx >>> 0;
-				const res = this.cpuidCtrl.query(leaf, subleaf);
-				this.eax = res.eax >>> 0;
-				this.ebx = res.ebx >>> 0;
-				this.ecx = res.ecx >>> 0;
-				let edx = res.edx >>> 0;
-				if (leaf === 1) {
-					const logicalCount = Math.max(1, this._cpuCount) & 0xFF;
-					this.ebx = (((this.apicId & 0xFF) << 24) | (logicalCount << 16) | (res.ebx & 0x0000FFFF)) >>> 0;
-					if (this._cpuCount <= 1) {
-						edx = (edx & ~(1 << 28)) >>> 0;
-					}
-				}
-				this.edx = edx;
+				const res = this.queryCpuid(this.eax >>> 0, this.ecx >>> 0);
+				this.eax = res.eax;
+				this.ebx = res.ebx;
+				this.ecx = res.ecx;
+				this.edx = res.edx;
 				return;
 			}
 
@@ -3961,7 +4313,27 @@ export class Cpu16 {
 				return;
 			}
 
-			// BSF (0F BC) / BSR (0F BD)
+			// POPCNT (F3 0F B8)
+			case 0xB8: {
+				if (this.repPrefix !== 0xF3) throw new CpuException(EXC_UD);
+				const m = this.decodeModRm();
+				let v = this.readRmOp(m) >>> 0;
+				let cnt = 0;
+				while (v !== 0) {
+					v = (v & (v - 1)) >>> 0;
+					cnt++;
+				}
+				this.setRegOp(m.reg, cnt);
+				this.setFlag(FLAG_ZF, cnt === 0);
+				this.setFlag(FLAG_CF, false);
+				this.setFlag(FLAG_OF, false);
+				this.setFlag(FLAG_SF, false);
+				this.setFlag(FLAG_PF, false);
+				this.setFlag(FLAG_AF, false);
+				return;
+			}
+
+			// BSF (0F BC) / BSR (0F BD) / LZCNT (F3 0F BD)
 			case 0xBC: {
 				const m = this.decodeModRm();
 				const v = this.readRmOp(m);
@@ -3977,12 +4349,29 @@ export class Cpu16 {
 			}
 			case 0xBD: {
 				const m = this.decodeModRm();
-				const v = this.readRmOp(m);
+				const v = this.readRmOp(m) >>> 0;
+				const bits = this.op32 ? 32 : 16;
+				if (this.repPrefix === 0xF3) {
+					// LZCNT
+					if (v === 0) {
+						this.setRegOp(m.reg, bits);
+						this.setFlag(FLAG_CF, true);
+						this.setFlag(FLAG_ZF, false);
+					} else {
+						let idx = bits - 1;
+						while (idx > 0 && ((v >>> idx) & 1) === 0) idx--;
+						const lead = bits - 1 - idx;
+						this.setRegOp(m.reg, lead);
+						this.setFlag(FLAG_CF, false);
+						this.setFlag(FLAG_ZF, lead === 0);
+					}
+					return;
+				}
 				if (v === 0) {
 					this.setFlag(FLAG_ZF, true);
 				} else {
 					this.setFlag(FLAG_ZF, false);
-					let idx = this.op32 ? 31 : 15;
+					let idx = bits - 1;
 					while (idx > 0 && ((v >>> idx) & 1) === 0) idx--;
 					this.setRegOp(m.reg, idx);
 				}
@@ -4055,8 +4444,16 @@ export class Cpu16 {
 				return;
 			}
 
-			default:
+			default: {
+				const simdPrefix: 0 | 0x66 | 0xF2 | 0xF3 =
+					this.repPrefix === 0xF2 ? 0xF2 :
+					this.repPrefix === 0xF3 ? 0xF3 :
+					this.has66Prefix ? 0x66 : 0;
+				if (execSse2Opcode0F(this.sse2Host, op2, simdPrefix)) {
+					return;
+				}
 				throw new CpuException(EXC_UD);
+			}
 		}
 	}
 

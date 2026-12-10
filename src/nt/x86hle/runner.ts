@@ -375,7 +375,7 @@ export class X86HleKernel {
 		if (typeof trySync !== 'function') return undefined;
 		return (cpu: X86Cpu, thunkAddr: number): boolean => {
 			if (!trySync.call(this.win32, cpu, thunkAddr)) return false;
-			if (this.win32.exited || this.win32.waitingForMessage || cpu.halted) return false;
+			if (this.win32.exited || this.win32.waitingForMessage || this.win32.waitingForConsoleInput || cpu.halted) return false;
 			if (stopCheck && stopCheck()) return false;
 			return true;
 		};
@@ -461,6 +461,17 @@ export class X86HleKernel {
 		const names = base.includes('.') ? [base] : [base, `${base}.dll`];
 		const searchDirs: string[] = [];
 		if (this.mountedCwdPosix) searchDirs.push(this.mountedCwdPosix);
+		const driveC = this.kernel.objectManager.getDrive('C');
+		if (driveC) {
+			searchDirs.push(
+				`${driveC}/Windows/System32`,
+				`${driveC}/WINDOWS/system32`,
+				`${driveC}/WINNT/system32`,
+				`${driveC}/Windows`,
+				`${driveC}/WINDOWS`,
+				`${driveC}/WINNT`,
+			);
+		}
 		searchDirs.push('/Windows/System32', '/Windows');
 
 		for (const dir of searchDirs) {
@@ -671,6 +682,12 @@ export class X86HleKernel {
 				if (!mod || !mod.resources) return null;
 				return mod.resources.loadString(id);
 			},
+			loadMessage: (hModule: number, messageId: number) => {
+				const targetHandle = hModule !== 0 ? hModule >>> 0 : (this.loadedImage?.loadBase ?? 0);
+				const mod = this.moduleLoader.getModule(targetHandle);
+				if (!mod || !mod.resources) return null;
+				return mod.resources.loadMessage(messageId);
+			},
 		};
 	}
 
@@ -800,9 +817,10 @@ export class X86HleKernel {
 		if (this.pendingTlsCallbacks.length > 0 || this.pendingDllMains.length > 0) {
 			await this.flushPendingDllMains();
 		}
+		this.win32.waitingForConsoleInput = false;
 		const onSyncHle = this.getSyncHleHook();
 		let steps = 0;
-		while (!this.cpu.halted && !this.win32.exited && steps < maxSteps) {
+		while (!this.cpu.halted && !this.win32.exited && !this.win32.waitingForConsoleInput && steps < maxSteps) {
 			if (this.mem.isHleThunk(this.cpu.eip)) {
 				steps++;
 				if (!this.win32.tryDispatchSync(this.cpu, this.cpu.eip)) {
@@ -854,63 +872,70 @@ export class X86HleKernel {
 
 		this.win32.interactiveMode = true;
 		this.win32.waitingForMessage = false;
+		this.win32.waitingForConsoleInput = false;
 		this.tickTimers(Date.now());
 
 		let steps = 0;
 		const startInsns = this.cpu.instructionCount;
 		const deadline = maxWallMs > 0 ? performance.now() + maxWallMs : Number.POSITIVE_INFINITY;
 
-		if (this.win32.activeModalDialog) {
-			const ended = await this.win32.pumpModalDialogMessages();
-			if (!ended) {
-				this.win32.waitingForMessage = true;
-			}
-		}
-
-		if (this.suspendedGuiThread && !this.win32.waitingForMessage) {
-			await this.pumpSuspendedGuiThread(maxInstructions, deadline);
-		}
-
-		const onSyncHle = this.getSyncHleHook();
-		while (
-			!this.cpu.halted &&
-			!this.win32.exited &&
-			!this.win32.waitingForMessage &&
-			steps < maxInstructions &&
-			this.cpu.instructionCount - startInsns < maxInstructions
-		) {
-			if ((steps & 0x1fff) === 0 && steps > 0 && performance.now() >= deadline) {
-				break;
-			}
-			if (this.mem.isHleThunk(this.cpu.eip)) {
-				steps++;
-				if (!this.win32.tryDispatchSync(this.cpu, this.cpu.eip)) {
-					const pending: Promise<void> | void = this.win32.dispatch(this.cpu, this.cpu.eip);
-					if (pending !== undefined) await pending;
+		this.win32.beginWindowTreeBatch();
+		try {
+			if (this.win32.activeModalDialog) {
+				const ended = await this.win32.pumpModalDialogMessages();
+				if (!ended) {
+					this.win32.waitingForMessage = true;
 				}
-				continue;
 			}
-			if (this.jit) {
-				const remaining = Math.min(maxInstructions - steps, maxInstructions - (this.cpu.instructionCount - startInsns));
-				const burst = this.jit.tryExecuteBurst(this.cpu, Math.min(remaining, 100_000), undefined, onSyncHle);
-				if (burst > 0) {
-					steps += burst;
-					if (performance.now() >= deadline) {
-						break;
+
+			if (this.suspendedGuiThread && !this.win32.waitingForMessage) {
+				await this.pumpSuspendedGuiThread(maxInstructions, deadline);
+			}
+
+			const onSyncHle = this.getSyncHleHook();
+			while (
+				!this.cpu.halted &&
+				!this.win32.exited &&
+				!this.win32.waitingForMessage &&
+				!this.win32.waitingForConsoleInput &&
+				steps < maxInstructions &&
+				this.cpu.instructionCount - startInsns < maxInstructions
+			) {
+				if ((steps & 0x1fff) === 0 && steps > 0 && performance.now() >= deadline) {
+					break;
+				}
+				if (this.mem.isHleThunk(this.cpu.eip)) {
+					steps++;
+					if (!this.win32.tryDispatchSync(this.cpu, this.cpu.eip)) {
+						const pending: Promise<void> | void = this.win32.dispatch(this.cpu, this.cpu.eip);
+						if (pending !== undefined) await pending;
 					}
 					continue;
 				}
-			}
-			steps++;
-			const res = this.cpu.step();
-			if (res.kind === 'hle') {
-				if (!this.win32.tryDispatchSync(this.cpu, res.thunkAddr)) {
-					const pending: Promise<void> | void = this.win32.dispatch(this.cpu, res.thunkAddr);
-					if (pending !== undefined) await pending;
+				if (this.jit) {
+					const remaining = Math.min(maxInstructions - steps, maxInstructions - (this.cpu.instructionCount - startInsns));
+					const burst = this.jit.tryExecuteBurst(this.cpu, Math.min(remaining, 100_000), undefined, onSyncHle);
+					if (burst > 0) {
+						steps += burst;
+						if (performance.now() >= deadline) {
+							break;
+						}
+						continue;
+					}
 				}
-			} else if (res.kind === 'int3' || res.kind === 'halted') {
-				break;
+				steps++;
+				const res = this.cpu.step();
+				if (res.kind === 'hle') {
+					if (!this.win32.tryDispatchSync(this.cpu, res.thunkAddr)) {
+						const pending: Promise<void> | void = this.win32.dispatch(this.cpu, res.thunkAddr);
+						if (pending !== undefined) await pending;
+					}
+				} else if (res.kind === 'int3' || res.kind === 'halted') {
+					break;
+				}
 			}
+		} finally {
+			this.win32.endWindowTreeBatch();
 		}
 
 		const dirtyWindows: number[] = [];
@@ -925,10 +950,7 @@ export class X86HleKernel {
 			}
 		}
 
-		if (this.callbacks.onWindowTreeUpdate && this.win32.windowTreeVersion !== this.lastRenderedTreeVersion) {
-			this.lastRenderedTreeVersion = this.win32.windowTreeVersion;
-			this.callbacks.onWindowTreeUpdate(this.win32.getWindowTreeSnapshot());
-		}
+		this.lastRenderedTreeVersion = this.win32.windowTreeVersion;
 
 		return {
 			steps,

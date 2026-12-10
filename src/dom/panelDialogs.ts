@@ -10,6 +10,8 @@ import { pluginProperty, setPluginProperty } from './xfceLayout';
 import { panelPluginInfo, pluginType } from './panelPlugins';
 import type { PanelManager } from './panelPlugins';
 import { flattenApplications, resolveLauncherItem } from './panelBuiltins';
+import { applicationEntry, onApplicationsChanged } from './appRegistry';
+import { openLauncherEditorDialog } from './xfceLauncherDialog';
 import { sessionAction } from './sessionActions';
 import type { AppEntry } from './types';
 import './panelDialogs.css';
@@ -484,19 +486,88 @@ export const createPanelDialogs = (options: PanelDialogOptions): PanelDialogs =>
 			save(entries);
 		};
 		const addExisting = tool('+', 'Add one or more existing items to the launcher', () => chooseItems());
-		const addLink = tool('Link', 'Add a new hyperlink', () => {
-			const url = window.prompt('Hyperlink address:', 'https://');
-			if (url === null) return;
-			const value = url.trim();
-			if (!validLauncherItem(value) || !/^https?:\/\//i.test(value)) {
-				window.alert('Enter an http or https address.');
+		const addNew = tool('New', 'Add a new empty item', () => {
+			const desktopId = `launcher-${Date.now()}.desktop`;
+			void openLauncherEditorDialog({
+				api: options.api,
+				mode: 'create-launcher',
+				desktopId,
+				onSaved() {
+					const entries = items();
+					if (!entries.includes(desktopId) && entries.length < 64) {
+						entries.push(desktopId);
+						selected = entries.length - 1;
+						save(entries);
+					}
+				},
+			});
+		});
+		const editSelected = tool('✎', 'Edit the currently selected item', () => {
+			const item = items()[selected];
+			if (item === undefined) return;
+			if (/^https?:\/\//i.test(item)) {
+				const resolved = resolveLauncherItem(item, options);
+				void openLauncherEditorDialog({
+					api: options.api,
+					mode: 'edit',
+					initial: {
+						type: 'Link',
+						name: resolved.name,
+						url: item,
+						icon: resolved.icon,
+					},
+					onSaved(result) {
+						const nextUrl = result.url.trim();
+						if (!nextUrl || !validLauncherItem(nextUrl)) return;
+						const entries = items();
+						entries[selected] = nextUrl;
+						save(entries);
+					},
+				});
 				return;
 			}
-			const entries = items();
-			if (entries.includes(value) || entries.length >= 64) return;
-			entries.push(value);
-			selected = entries.length - 1;
-			save(entries);
+			const existing = applicationEntry(item);
+			const desktopId = existing?.id ?? (item.endsWith('.desktop') ? item : `${item.replace(/[^A-Za-z0-9_.-]/g, '-')}.desktop`);
+			void openLauncherEditorDialog({
+				api: options.api,
+				mode: 'edit',
+				desktopId,
+				initial: existing
+					? {
+							type: existing.type === 'Link' ? 'Link' : 'Application',
+							name: existing.name,
+							comment: existing.comment,
+							exec: existing.exec,
+							url: existing.url,
+							workingDirectory: existing.workingDirectory,
+							icon: existing.icon,
+							terminal: existing.terminal,
+							startupNotify: existing.startupNotify,
+						}
+					: {
+							type: 'Application',
+							name: resolveLauncherItem(item, options).name,
+						},
+				onSaved() {
+					draw();
+				},
+			});
+		});
+		const addLink = tool('Link', 'Add a new hyperlink', () => {
+			void openLauncherEditorDialog({
+				api: options.api,
+				mode: 'create-link',
+				initial: { type: 'Link', url: 'https://' },
+				onSaved(result) {
+					const value = result.url.trim();
+					if (!validLauncherItem(value) || !/^https?:\/\//i.test(value)) return;
+					const entries = items();
+					if (entries.includes(value) || entries.length >= 64) return;
+					entries.push(value);
+					selected = entries.length - 1;
+					save(entries);
+				},
+			});
 		});
 		const remove = tool('−', 'Remove the currently selected item', () => {
 			const item = items()[selected];
@@ -517,7 +588,7 @@ export const createPanelDialogs = (options: PanelDialogOptions): PanelDialogs =>
 		});
 		const up = tool('↑', 'Move the currently selected item up by one row', () => move(-1));
 		const down = tool('↓', 'Move the currently selected item down by one row', () => move(1));
-		toolbar.append(addExisting, addLink, remove, up, down);
+		toolbar.append(addExisting, addNew, editSelected, addLink, remove, up, down);
 		const draw = (): void => {
 			const entries = items();
 			selected = Math.max(0, Math.min(selected, entries.length - 1));
@@ -535,9 +606,14 @@ export const createPanelDialogs = (options: PanelDialogOptions): PanelDialogs =>
 					selected = index;
 					draw();
 				});
+				row.addEventListener('dblclick', () => {
+					selected = index;
+					editSelected.click();
+				});
 				list.append(row);
 			});
 			if (!entries.length) list.append(create('p', 'vo-xfce-muted', 'This launcher has no items.'));
+			editSelected.disabled = !entries.length;
 			remove.disabled = !entries.length;
 			up.disabled = selected <= 0;
 			down.disabled = selected >= entries.length - 1;
@@ -634,12 +710,17 @@ export const createPanelDialogs = (options: PanelDialogOptions): PanelDialogs =>
 			])
 		);
 		draw();
-		return xfconf.subscribe(
+		const unsubXfconf = xfconf.subscribe(
 			(change) => {
 				if (change.path === '/plugins/plugin-' + plugin + '/items' && pluginType(plugin) === 'launcher') draw();
 			},
 			{ channel: 'xfce4-panel' }
 		);
+		const unsubApps = onApplicationsChanged(() => draw());
+		return () => {
+			unsubXfconf();
+			unsubApps();
+		};
 	};
 
 	// plugins/tasklist/tasklist-dialog.glade

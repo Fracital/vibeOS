@@ -1,0 +1,289 @@
+/* XFCE4 exo-desktop-item-edit, Properties, and Open With dialog styles */
+.vo-xfce-dlg {
+	display: flex;
+	flex-direction: column;
+	height: 100%;
+	min-width: 0;
+	min-height: 0;
+	background: var(--vgtk-color-theme_bg_color, var(--gtk-bg, #ededed));
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #292929));
+	font-family: var(--vgtk-font-family, var(--gtk-font-family, 'Open Sans', sans-serif));
+	font-size: var(--gtk-font-size, 12px);
+}
+
+.vo-xfce-dlg [hidden] {
+	display: none !important;
+}
+
+.vo-xfce-dlg-body {
+	flex: 1 1 auto;
+	min-height: 0;
+	overflow-y: auto;
+	padding: 12px 14px;
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+}
+
+.vo-xfce-dlg-grid {
+	display: grid;
+	grid-template-columns: 124px 1fr;
+	align-items: center;
+	gap: 8px 10px;
+}
+
+.vo-xfce-dlg-grid label {
+	text-align: right;
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #292929));
+}
+
+.vo-xfce-dlg-input {
+	box-sizing: border-box;
+	width: 100%;
+	min-height: 27px;
+	padding: 3px 7px;
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-entry-border, #a8a8a8));
+	border-radius: 3px;
+	background: var(--vgtk-color-theme_base_color, var(--gtk-entry-bg, #ffffff));
+	color: var(--vgtk-color-theme_text_color, var(--gtk-text, #222222));
+	font: inherit;
+}
+
+.vo-xfce-dlg-input:focus {
+	outline: none;
+	border-color: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #3584e4));
+}
+
+.vo-xfce-dlg-input-row {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+}
+
+.vo-xfce-dlg-input-row .vo-xfce-dlg-input {
+	flex: 1 1 auto;
+	min-width: 0;
+}
+
+.vo-xfce-dlg-icon-row {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+}
+
+.vo-xfce-dlg-icon-btn {
+	width: 58px;
+	height: 58px;
+	padding: 4px;
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #a0a0a0));
+	border-radius: 3px;
+	background: var(--vgtk-color-button_bg, linear-gradient(#fafafa, #e6e6e6));
+	color: var(--vgtk-color-insensitive_fg_color, #666666);
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	cursor: default;
+	flex: 0 0 auto;
+	font-size: 11px;
+	text-align: center;
+}
+
+.vo-xfce-dlg-icon-btn:hover {
+	border-color: var(--vgtk-color-theme_selected_bg_color, #3584e4);
+}
+
+.vo-xfce-dlg-icon-btn img {
+	width: 48px;
+	height: 48px;
+	object-fit: contain;
+	pointer-events: none;
+}
+
+.vo-xfce-dlg-icon-meta {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	min-width: 0;
+}
+
+.vo-xfce-dlg-icon-name {
+	font-size: 11px;
+	color: var(--vgtk-color-insensitive_fg_color, #555555);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.vo-xfce-dlg-options {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+
+.vo-xfce-dlg-check {
+	display: flex;
+	align-items: center;
+	gap: 7px;
+	text-align: left !important;
+	cursor: default;
+}
+
+.vo-xfce-dlg-footer {
+	display: flex;
+	align-items: center;
+	justify-content: flex-end;
+	gap: 8px;
+	padding: 8px 12px;
+	border-top: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #c4c4c4));
+	background: var(--vgtk-color-theme_bg_color, var(--gtk-bg, #e3e3e3));
+	flex: 0 0 auto;
+}
+
+.vo-xfce-dlg-btn {
+	min-width: 72px;
+	min-height: 27px;
+	padding: 3px 12px;
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #a0a0a0));
+	border-radius: 3px;
+	background: var(--vgtk-color-button_bg, linear-gradient(#f8f8f8, #e6e6e6));
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #222222));
+	font: inherit;
+	cursor: default;
+}
+
+.vo-xfce-dlg-btn:hover:not(:disabled) {
+	filter: brightness(0.97);
+}
+
+.vo-xfce-dlg-btn:disabled {
+	opacity: 0.5;
+}
+
+.vo-xfce-dlg-btn-primary {
+	border-color: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #3584e4));
+	background: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #3584e4));
+	color: var(--vgtk-color-theme_selected_fg_color, var(--gtk-selected-fg, #ffffff));
+}
+
+.vo-xfce-dlg-error {
+	margin: 0;
+	color: #b52b27;
+	font-size: 11px;
+}
+
+/* Properties notebook */
+.vo-xfce-dlg-tabs {
+	display: flex;
+	gap: 2px;
+	padding: 8px 12px 0;
+	border-bottom: 1px solid var(--vgtk-color-borders, #c4c4c4);
+	background: var(--vgtk-color-theme_bg_color, #e6e6e6);
+	flex: 0 0 auto;
+}
+
+.vo-xfce-dlg-tab {
+	padding: 5px 12px;
+	border: 1px solid transparent;
+	border-bottom: 0;
+	border-radius: 3px 3px 0 0;
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	cursor: default;
+}
+
+.vo-xfce-dlg-tab.vo-selected {
+	border-color: var(--vgtk-color-borders, #c4c4c4);
+	background: var(--vgtk-color-theme_bg_color, #ededed);
+	font-weight: 600;
+	margin-bottom: -1px;
+	padding-bottom: 6px;
+}
+
+.vo-xfce-dlg-prop-head {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	padding-bottom: 8px;
+	border-bottom: 1px solid var(--vgtk-color-borders, #d4d4d4);
+}
+
+.vo-xfce-dlg-prop-table {
+	display: grid;
+	grid-template-columns: 100px 1fr;
+	gap: 6px 10px;
+}
+
+.vo-xfce-dlg-prop-label {
+	font-weight: 600;
+	text-align: right;
+	color: var(--vgtk-color-insensitive_fg_color, #555555);
+}
+
+.vo-xfce-dlg-prop-value {
+	word-break: break-word;
+}
+
+/* Open With / Command chooser list */
+.vo-xfce-dlg-list {
+	flex: 1 1 auto;
+	min-height: 160px;
+	overflow-y: auto;
+	border: 1px solid var(--vgtk-color-borders, #a8a8a8);
+	border-radius: 2px;
+	background: var(--vgtk-color-theme_base_color, #ffffff);
+	color: var(--vgtk-color-theme_text_color, #222222);
+	padding: 3px;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+
+.vo-xfce-dlg-list-row {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	width: 100%;
+	border: 0;
+	border-radius: 2px;
+	padding: 5px 8px;
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	text-align: left;
+	cursor: default;
+}
+
+.vo-xfce-dlg-list-row:hover {
+	background: rgb(53 132 228 / 12%);
+}
+
+.vo-xfce-dlg-list-row.vo-selected {
+	background: var(--vgtk-color-theme_selected_bg_color, #3584e4);
+	color: var(--vgtk-color-theme_selected_fg_color, #ffffff);
+}
+
+.vo-xfce-dlg-list-row img {
+	width: 24px;
+	height: 24px;
+	object-fit: contain;
+	flex: 0 0 auto;
+}
+
+.vo-xfce-dlg-list-text {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+}
+
+.vo-xfce-dlg-list-text strong,
+.vo-xfce-dlg-list-text small {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.vo-xfce-dlg-list-text small {
+	opacity: 0.78;
+	font-size: 11px;
+}

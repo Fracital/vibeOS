@@ -2558,11 +2558,19 @@ export class DwmCompositor {
 			}
 		}
 
-		// Sync maximize/restore button label and glyph
+		// Sync caption button glyphs (Classic pixel Marlett vs modern vector)
+		const minBtn = frame.querySelector('.w32-dwm-btn-min') as HTMLElement | null;
+		if (minBtn) {
+			this.setCaptionButtonGlyph(doc, minBtn, 'minimize', this.profile);
+		}
 		const maxBtn = frame.querySelector('.w32-dwm-btn-max') as HTMLElement | null;
 		if (maxBtn) {
 			maxBtn.setAttribute('aria-label', surface.maximized ? 'Restore' : 'Maximize');
-			this.setCaptionButtonGlyph(doc, maxBtn, surface.maximized ? 'restore' : 'maximize');
+			this.setCaptionButtonGlyph(doc, maxBtn, surface.maximized ? 'restore' : 'maximize', this.profile);
+		}
+		const closeBtn = frame.querySelector('.w32-dwm-btn-close') as HTMLElement | null;
+		if (closeBtn) {
+			this.setCaptionButtonGlyph(doc, closeBtn, 'close', this.profile);
 		}
 
 		// Mount client canvas if provided and not yet attached
@@ -2578,7 +2586,16 @@ export class DwmCompositor {
 		doc: Document,
 		btn: HTMLElement,
 		kind: 'minimize' | 'maximize' | 'restore' | 'close',
+		styleProfile: DwmStyleProfile = this.profile,
 	): void {
+		const isClassic =
+			styleProfile === 'classic95' || styleProfile === 'classic98' || styleProfile === 'classic2k';
+		const glyphKey = `${isClassic ? 'classic' : 'modern'}:${kind}`;
+		if (btn.dataset.glyphKey === glyphKey) {
+			return;
+		}
+		btn.dataset.glyphKey = glyphKey;
+
 		if (typeof doc.createElementNS !== 'function') {
 			btn.textContent =
 				kind === 'minimize'
@@ -2593,13 +2610,6 @@ export class DwmCompositor {
 		const svgNs = 'http://www.w3.org/2000/svg';
 		const svg = doc.createElementNS(svgNs, 'svg');
 		svg.setAttribute('class', 'w32-dwm-btn-glyph');
-		svg.setAttribute('viewBox', '0 0 11 11');
-		svg.setAttribute('width', '11');
-		svg.setAttribute('height', '11');
-		svg.setAttribute('fill', 'none');
-		svg.setAttribute('stroke', 'currentColor');
-		svg.setAttribute('stroke-width', '1.2');
-		svg.setAttribute('stroke-linecap', 'square');
 		svg.setAttribute('aria-hidden', 'true');
 
 		const addEl = (tag: string, attrs: Record<string, string>): void => {
@@ -2610,16 +2620,70 @@ export class DwmCompositor {
 			svg.appendChild(el);
 		};
 
-		if (kind === 'minimize') {
-			addEl('line', { x1: '0.5', y1: '5.5', x2: '10.5', y2: '5.5' });
-		} else if (kind === 'maximize') {
-			addEl('rect', { x: '1', y: '1', width: '9', height: '9' });
-		} else if (kind === 'restore') {
-			addEl('rect', { x: '1', y: '3', width: '7', height: '7' });
-			addEl('path', { d: 'M3 3V1H10V8H8' });
+		if (isClassic) {
+			// Exact 9x9 pixel-bitmap Marlett glyphs used by Windows 95/98/NT4/2000
+			// caption buttons (16x14 px), rendered with crispEdges and zero antialiasing.
+			svg.setAttribute('viewBox', '0 0 9 9');
+			svg.setAttribute('width', '9');
+			svg.setAttribute('height', '9');
+			svg.setAttribute('fill', 'currentColor');
+			svg.setAttribute('stroke', 'none');
+			svg.setAttribute('shape-rendering', 'crispEdges');
+
+			if (kind === 'minimize') {
+				addEl('rect', { x: '1', y: '7', width: '6', height: '2' });
+			} else if (kind === 'maximize') {
+				addEl('rect', { x: '0', y: '0', width: '9', height: '2' });
+				addEl('rect', { x: '0', y: '2', width: '1', height: '7' });
+				addEl('rect', { x: '8', y: '2', width: '1', height: '7' });
+				addEl('rect', { x: '1', y: '8', width: '7', height: '1' });
+			} else if (kind === 'restore') {
+				// Rear window box
+				addEl('rect', { x: '2', y: '0', width: '6', height: '2' });
+				addEl('rect', { x: '2', y: '2', width: '1', height: '1' });
+				addEl('rect', { x: '7', y: '2', width: '1', height: '4' });
+				addEl('rect', { x: '6', y: '5', width: '1', height: '1' });
+				// Front window box
+				addEl('rect', { x: '0', y: '3', width: '6', height: '2' });
+				addEl('rect', { x: '0', y: '5', width: '1', height: '4' });
+				addEl('rect', { x: '5', y: '5', width: '1', height: '4' });
+				addEl('rect', { x: '1', y: '8', width: '4', height: '1' });
+			} else {
+				// 8x7 stepped 2px-wide Marlett 'r' close glyph
+				addEl('rect', { x: '0', y: '1', width: '2', height: '1' });
+				addEl('rect', { x: '6', y: '1', width: '2', height: '1' });
+				addEl('rect', { x: '1', y: '2', width: '2', height: '1' });
+				addEl('rect', { x: '5', y: '2', width: '2', height: '1' });
+				addEl('rect', { x: '2', y: '3', width: '2', height: '1' });
+				addEl('rect', { x: '4', y: '3', width: '2', height: '1' });
+				addEl('rect', { x: '3', y: '4', width: '2', height: '1' });
+				addEl('rect', { x: '2', y: '5', width: '2', height: '1' });
+				addEl('rect', { x: '4', y: '5', width: '2', height: '1' });
+				addEl('rect', { x: '1', y: '6', width: '2', height: '1' });
+				addEl('rect', { x: '5', y: '6', width: '2', height: '1' });
+				addEl('rect', { x: '0', y: '7', width: '2', height: '1' });
+				addEl('rect', { x: '6', y: '7', width: '2', height: '1' });
+			}
 		} else {
-			addEl('line', { x1: '1', y1: '1', x2: '10', y2: '10' });
-			addEl('line', { x1: '10', y1: '1', x2: '1', y2: '10' });
+			svg.setAttribute('viewBox', '0 0 11 11');
+			svg.setAttribute('width', '11');
+			svg.setAttribute('height', '11');
+			svg.setAttribute('fill', 'none');
+			svg.setAttribute('stroke', 'currentColor');
+			svg.setAttribute('stroke-width', '1.2');
+			svg.setAttribute('stroke-linecap', 'square');
+
+			if (kind === 'minimize') {
+				addEl('line', { x1: '0.5', y1: '5.5', x2: '10.5', y2: '5.5' });
+			} else if (kind === 'maximize') {
+				addEl('rect', { x: '1', y: '1', width: '9', height: '9' });
+			} else if (kind === 'restore') {
+				addEl('rect', { x: '1', y: '3', width: '7', height: '7' });
+				addEl('path', { d: 'M3 3V1H10V8H8' });
+			} else {
+				addEl('line', { x1: '1', y1: '1', x2: '10', y2: '10' });
+				addEl('line', { x1: '10', y1: '1', x2: '1', y2: '10' });
+			}
 		}
 
 		btn.textContent = '';

@@ -120,8 +120,9 @@ const KERNEL_DESKTOP_APP_ALIASES: Record<string, string> = {
 	'mshearts.exe': 'winxp-mshearts',
 	pinball: 'winxp-pinball',
 	'pinball.exe': 'winxp-pinball',
-	cmd: 'terminal',
-	'cmd.exe': 'terminal',
+	cmd: 'winxp-cmd',
+	'cmd.exe': 'winxp-cmd',
+	terminal: 'winxp-cmd',
 	iexplore: 'winxp-supermium',
 	'iexplore.exe': 'winxp-supermium',
 	edge: 'winxp-supermium',
@@ -298,8 +299,22 @@ export function openKernelWindowsDesktop(
 						return;
 					}
 					const resolvedId = KERNEL_DESKTOP_APP_ALIASES[lower] ?? trimmed;
-					if (resolvedId === 'terminal') {
-						openShellTerminal(dwmApi);
+					if (resolvedId === 'winxp-cmd' || resolvedId === 'terminal') {
+						const isWin11 = profile === 'win11';
+						openEmulatedWinXpApp(
+							dwmApi,
+							{
+								id: 'winxp-cmd',
+								title: isWin11 ? 'Windows Terminal' : 'Command Prompt',
+								exePath: 'WINDOWS/system32/cmd.exe',
+								icon: winxpIcon('utilities-terminal.png'),
+								cwd: 'C:\\',
+								width: 690,
+								height: 450,
+								consoleStyle: isWin11 ? 'win11-terminal' : 'classic',
+							},
+							args ? [args] : []
+						);
 						return;
 					}
 					if (resolvedId === 'browser') {
@@ -2541,6 +2556,29 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 						icon: winxpIcon('audio-volume-high.png'),
 						width: 460,
 						height: 300,
+					},
+					args
+				),
+		},
+		{
+			id: 'winxp-cmd',
+			name: 'Command Prompt',
+			genericName: 'Win32 Command Prompt',
+			comment: 'Real Windows cmd.exe running in Win32 Console Host (conhost)',
+			icon: winxpIcon('utilities-terminal.png'),
+			categories: ['Wine', 'System'],
+			keywords: ['windows', 'wine', 'win32', 'cmd', 'command', 'prompt', 'conhost', 'dos', 'shell'],
+			launch: (args) =>
+				openEmulatedWinXpApp(
+					api,
+					{
+						id: 'winxp-cmd',
+						title: 'Command Prompt',
+						exePath: 'WINDOWS/system32/cmd.exe',
+						icon: winxpIcon('utilities-terminal.png'),
+						cwd: 'C:\\',
+						width: 690,
+						height: 450,
 					},
 					args
 				),

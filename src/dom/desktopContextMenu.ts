@@ -12,6 +12,8 @@ export interface DesktopContextMenuOptions {
 	applications?: () => AppEntry[];
 	listWindows(): DesktopWindow[];
 	refresh(): void;
+	createLauncher?: () => void;
+	createUrlLink?: () => void;
 	createFolder?: () => void;
 	createFile?: () => void;
 	paste?: () => void;
@@ -197,6 +199,16 @@ export const createDesktopContextMenu = (options: DesktopContextMenuOptions) => 
 			applications.addEventListener('pointerenter', () => showApplications(applications));
 		}
 		separator(rootMenu);
+		if (options.createLauncher)
+			row(
+				rootMenu,
+				'Create Launcher...',
+				options.createLauncher,
+				'',
+				'mimetypes/16/application-x-executable.png'
+			);
+		if (options.createUrlLink)
+			row(rootMenu, 'Create URL Link...', options.createUrlLink, '', 'apps/16/internet-web-browser.png');
 		if (options.createFolder)
 			row(rootMenu, 'Create Folder...', options.createFolder, '', 'actions/16/folder-new.png');
 		if (options.createFile)
@@ -205,7 +217,8 @@ export const createDesktopContextMenu = (options: DesktopContextMenuOptions) => 
 			const paste = row(rootMenu, 'Paste', options.paste, '', 'actions/16/edit-paste.png');
 			paste.disabled = !options.canPaste?.();
 		}
-		if (options.createFolder || options.createFile) separator(rootMenu);
+		if (options.createLauncher || options.createUrlLink || options.createFolder || options.createFile)
+			separator(rootMenu);
 		row(rootMenu, 'Open Terminal', () => options.launch('terminal'), '', 'apps/16/xfce-terminal.png');
 		row(rootMenu, 'Open File Manager', () => options.launch('file-manager'), '', 'places/16/folder-home.png');
 		separator(rootMenu);

@@ -111,6 +111,7 @@ export class GuestMemory {
 	private imageCursor = IMAGE_ALLOC_BASE;
 	private readonly virtualBlocks = new Map<number, VirtualAllocBlock>();
 	private readonly imageBlocks = new Map<number, VirtualAllocBlock>();
+	private readonly highMappings: Array<{ vaStart: number; vaEnd: number; physBase: number }> = [];
 	private readonly heapBlocks = new Map<number, HeapBlock>();
 	private readonly freeHeapBuckets: HeapBlock[][] = HEAP_SIZE_CLASSES.map(() => []);
 	private readonly freeLargeHeapBlocks: HeapBlock[] = [];
@@ -199,15 +200,66 @@ export class GuestMemory {
 		this.refreshViews();
 	}
 
-	private checkBounds(addr: number, size: number): number {
+	mapHighRegion(vaBase: number, size: number): boolean {
+		const vaStart = vaBase >>> 0;
+		const alignedSize = alignUp(Math.max(size, PAGE_SIZE), PAGE_SIZE);
+		const vaEnd = (vaStart + alignedSize) >>> 0;
+		if (vaEnd <= vaStart) return false;
+		for (const m of this.highMappings) {
+			if (vaStart < m.vaEnd && vaEnd > m.vaStart) {
+				return false;
+			}
+		}
+		const physBase = this.virtualAlloc(0, alignedSize);
+		if (physBase === 0) return false;
+		this.highMappings.push({ vaStart, vaEnd, physBase });
+		return true;
+	}
+
+	isHighMapped(addr: number, size = 1): boolean {
+		const u = addr >>> 0;
+		for (const m of this.highMappings) {
+			if (u >= m.vaStart && u + size <= m.vaEnd) return true;
+		}
+		return false;
+	}
+
+	isMapped(addr: number, size = 1): boolean {
+		const u = addr >>> 0;
+		if (u + size <= this.u8.byteLength) return true;
+		return this.resolveHighMapping(u, size) !== null;
+	}
+
+	toPhysical(addr: number, size = 1): number {
+		const u = addr >>> 0;
+		if (u + size <= this.u8.byteLength) return u;
+		const mapped = this.resolveHighMapping(u, size);
+		return mapped ? mapped.phys : -1;
+	}
+
+	private resolveHighMapping(addr: number, size: number): { phys: number; maxAvail: number } | null {
 		const u = addr >>> 0;
 		if (u >= KUSER_SHARED_DATA_VA && u + size <= KUSER_SHARED_DATA_VA + PAGE_SIZE) {
-			return KUSER_SHARED_DATA_PHYS + (u - KUSER_SHARED_DATA_VA);
+			const off = u - KUSER_SHARED_DATA_VA;
+			return { phys: KUSER_SHARED_DATA_PHYS + off, maxAvail: PAGE_SIZE - off };
 		}
-		if (u + size > this.u8.byteLength) {
-			throw new GuestMemoryError(`Out-of-bounds memory access (size=${size}, limit=0x${this.u8.byteLength.toString(16)})`, u);
+		for (const m of this.highMappings) {
+			if (u >= m.vaStart && u + size <= m.vaEnd) {
+				const off = u - m.vaStart;
+				return { phys: m.physBase + off, maxAvail: m.vaEnd - u };
+			}
 		}
-		return u;
+		return null;
+	}
+
+	private checkBounds(addr: number, size: number): number {
+		const u = addr >>> 0;
+		if (u + size <= this.u8.byteLength) {
+			return u;
+		}
+		const mapped = this.resolveHighMapping(u, size);
+		if (mapped) return mapped.phys;
+		throw new GuestMemoryError(`Out-of-bounds memory access (size=${size}, limit=0x${this.u8.byteLength.toString(16)})`, u);
 	}
 
 	readU8(addr: number): number {
@@ -486,52 +538,76 @@ export class GuestMemory {
 	// Native Uint8Array.indexOf(0) scan for NUL-terminated byte strings.
 	strlenFast(addr: number, maxLen?: number): number {
 		const u = addr >>> 0;
-		if (u === 0 || u >= this.u8.byteLength) return 0;
-		const avail = this.u8.byteLength - u;
+		if (u === 0) return 0;
+		let phys = u;
+		let avail = 0;
+		if (u < this.u8.byteLength) {
+			avail = this.u8.byteLength - u;
+		} else {
+			const mapped = this.resolveHighMapping(u, 1);
+			if (!mapped) return 0;
+			phys = mapped.phys;
+			avail = mapped.maxAvail;
+		}
 		const cap = maxLen !== undefined ? Math.min(avail, maxLen >>> 0) : avail;
 		if (cap === 0) return 0;
-		const idx = this.u8.indexOf(0, u);
-		if (idx === -1 || idx >= u + cap) return cap;
-		return idx - u;
+		const idx = this.u8.indexOf(0, phys);
+		if (idx === -1 || idx >= phys + cap) return cap;
+		return idx - phys;
 	}
 
 	// Native Uint16Array.indexOf(0) scan for NUL-terminated UTF-16LE strings.
 	wcslenFast(addr: number, maxChars?: number): number {
 		const u = addr >>> 0;
-		if (u === 0 || u + 2 > this.u8.byteLength) return 0;
-		const maxAvail = (this.u8.byteLength - u) >>> 1;
+		if (u === 0) return 0;
+		let phys = u;
+		let maxAvail = 0;
+		if (u + 2 <= this.u8.byteLength) {
+			maxAvail = (this.u8.byteLength - u) >>> 1;
+		} else {
+			const mapped = this.resolveHighMapping(u, 2);
+			if (!mapped) return 0;
+			phys = mapped.phys;
+			maxAvail = mapped.maxAvail >>> 1;
+		}
 		const cap = maxChars !== undefined ? Math.min(maxAvail, maxChars >>> 0) : maxAvail;
 		if (cap === 0) return 0;
-		if ((u & 1) === 0) {
-			const start = u >>> 1;
+		if ((phys & 1) === 0) {
+			const start = phys >>> 1;
 			const idx = this.u16.indexOf(0, start);
 			if (idx === -1 || idx >= start + cap) return cap;
 			return idx - start;
 		}
 		const view = this.view;
 		for (let i = 0; i < cap; i++) {
-			if (view.getUint16(u + i * 2, true) === 0) return i;
+			if (view.getUint16(phys + i * 2, true) === 0) return i;
 		}
 		return cap;
 	}
 
 	readCString(addr: number, maxLen = 4096): string {
 		const u = addr >>> 0;
-		if (u === 0 || u >= this.u8.byteLength) return '';
+		if (u === 0) return '';
+		let phys = u;
+		if (u >= this.u8.byteLength) {
+			const mapped = this.resolveHighMapping(u, 1);
+			if (!mapped) return '';
+			phys = mapped.phys;
+		}
 		const len = this.strlenFast(u, maxLen);
 		if (len === 0) return '';
 		const u8 = this.u8;
 		if (len <= 64) {
 			let out = '';
-			const end = u + len;
-			for (let i = u; i < end; i++) {
+			const end = phys + len;
+			for (let i = phys; i < end; i++) {
 				out += String.fromCharCode(u8[i]);
 			}
 			return out;
 		}
 		const chunks: string[] = [];
-		const end = u + len;
-		for (let pos = u; pos < end; pos += 4096) {
+		const end = phys + len;
+		for (let pos = phys; pos < end; pos += 4096) {
 			const sliceEnd = Math.min(end, pos + 4096);
 			chunks.push(String.fromCharCode.apply(null, u8.subarray(pos, sliceEnd) as unknown as number[]));
 		}
@@ -552,11 +628,17 @@ export class GuestMemory {
 
 	readWString(addr: number, maxChars = 4096): string {
 		const u = addr >>> 0;
-		if (u === 0 || u + 2 > this.u8.byteLength) return '';
+		if (u === 0) return '';
+		let phys = u;
+		if (u + 2 > this.u8.byteLength) {
+			const mapped = this.resolveHighMapping(u, 2);
+			if (!mapped) return '';
+			phys = mapped.phys;
+		}
 		const len = this.wcslenFast(u, maxChars);
 		if (len === 0) return '';
-		if ((u & 1) === 0) {
-			const start = u >>> 1;
+		if ((phys & 1) === 0) {
+			const start = phys >>> 1;
 			const u16 = this.u16;
 			if (len <= 64) {
 				let out = '';
@@ -577,7 +659,7 @@ export class GuestMemory {
 		let out = '';
 		const view = this.view;
 		for (let i = 0; i < len; i++) {
-			out += String.fromCharCode(view.getUint16(u + i * 2, true));
+			out += String.fromCharCode(view.getUint16(phys + i * 2, true));
 		}
 		return out;
 	}

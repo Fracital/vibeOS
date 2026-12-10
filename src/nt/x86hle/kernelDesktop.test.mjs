@@ -117,7 +117,7 @@ test('all 10 Windows OS profiles return distinct authentic themes and version sp
 			hasQuickLaunch: false,
 			startMenuLayout: 'aero7',
 			startButtonText: '',
-			icons: ['Computer', 'Recycle Bin', 'Control Panel', 'Command Prompt'],
+			icons: ['Recycle Bin', 'Computer', 'Control Panel', 'Command Prompt'],
 		},
 		win81: {
 			compatProfile: 'winxp',
@@ -129,7 +129,7 @@ test('all 10 Windows OS profiles return distinct authentic themes and version sp
 			hasQuickLaunch: false,
 			startMenuLayout: 'metro81',
 			startButtonText: '',
-			icons: ['This PC', 'Recycle Bin', 'Control Panel', 'Command Prompt'],
+			icons: ['Recycle Bin', 'This PC', 'Control Panel', 'Command Prompt'],
 		},
 		win10: {
 			compatProfile: 'winxp',
@@ -141,7 +141,7 @@ test('all 10 Windows OS profiles return distinct authentic themes and version sp
 			hasQuickLaunch: false,
 			startMenuLayout: 'fluent10',
 			startButtonText: '',
-			icons: ['This PC', 'Recycle Bin', 'Microsoft Edge', 'Command Prompt'],
+			icons: ['Recycle Bin', 'This PC', 'Command Prompt'],
 		},
 		win11: {
 			compatProfile: 'winxp',
@@ -153,7 +153,7 @@ test('all 10 Windows OS profiles return distinct authentic themes and version sp
 			hasQuickLaunch: false,
 			startMenuLayout: 'mica11',
 			startButtonText: '',
-			icons: ['This PC', 'Recycle Bin', 'Microsoft Edge', 'Terminal'],
+			icons: ['Recycle Bin', 'This PC', 'Terminal'],
 		},
 	};
 
@@ -198,7 +198,7 @@ test('all 10 Windows OS profiles return distinct authentic themes and version sp
 		);
 		for (const icon of theme.desktopIcons) {
 			assert.ok(icon.appId.length > 0, `${profile} icon ${icon.label} has appId`);
-			const expectedPrefix = isClassic ? '/icons/windows-xp/' : '/icons/windows-modern/';
+			const expectedPrefix = isClassic ? '/icons/windows-xp/' : '/icons/windows-real/';
 			assert.ok(
 				icon.iconUrl.startsWith(expectedPrefix),
 				`${profile} icon ${icon.label} uses ${expectedPrefix}`,
@@ -254,7 +254,7 @@ test('Windows XP uses Luna Blue taskbar, green start button, Bliss wallpaper, an
 	assert.match(xp.taskbarBackground, /#3F8CF3/i);
 	assert.match(xp.startButtonBackground, /#3C9B3C/i);
 	assert.match(xp.startButtonBackground, /#297A29/i);
-	assert.match(xp.desktopBackground, /radial-gradient/);
+	assert.match(xp.desktopBackground, /winxp-bliss\.jpg/);
 	assert.ok(xp.xpPinnedApps && xp.xpPinnedApps.length >= 5, 'XP has pinned apps left column');
 	assert.ok(xp.xpPlaces && xp.xpPlaces.length >= 5, 'XP has places right column');
 	assert.ok(
@@ -271,8 +271,8 @@ test('Windows 7 Ultimate configures Aero Glass taskbar, Start Orb, Aero Start me
 	assert.equal(w7.versionInfo.majorVersion, 6);
 	assert.equal(w7.versionInfo.minorVersion, 1);
 	assert.equal(w7.versionInfo.buildNumber, 7601);
-	assert.match(w7.desktopBackground, /win7-harmony\.svg/);
-	assert.ok(w7.pinnedTaskbarApps && w7.pinnedTaskbarApps.length >= 4, 'Win7 has Superbar pinned icons');
+	assert.match(w7.desktopBackground, /win7-img0\.jpg/);
+	assert.ok(w7.pinnedTaskbarApps && w7.pinnedTaskbarApps.length >= 3, 'Win7 has Superbar pinned icons');
 	assert.ok(w7.aero7, 'Win7 exposes aero7 config');
 	assert.equal(w7.aero7.hasAeroPeek, true);
 	assert.equal(w7.aero7.searchPlaceholder, 'Search programs and files');
@@ -304,17 +304,14 @@ test('Windows 8.1 Pro configures Metro taskbar, Live Tile Start Screen, and Char
 	assert.equal(w81.versionInfo.majorVersion, 6);
 	assert.equal(w81.versionInfo.minorVersion, 3);
 	assert.equal(w81.versionInfo.buildNumber, 9600);
-	assert.match(w81.desktopBackground, /win8-flowers\.svg/);
+	assert.match(w81.desktopBackground, /win81-img0\.jpg/);
 	assert.ok(w81.metro81, 'Win8.1 exposes metro81 config');
 	assert.equal(w81.metro81.accentColor, '#0078D7');
 
 	const tileLabels = w81.metro81.tiles.map((t) => t.label);
 	for (const required of [
 		'Desktop',
-		'Mail',
-		'Photos',
-		'Store',
-		'Internet Explorer / Supermium',
+		'File Explorer',
 		'Notepad',
 		'Calculator',
 		'Paint',
@@ -336,7 +333,7 @@ test('Windows 10 Pro configures Fluent Acrylic taskbar, Search filtering, Action
 	assert.equal(w10.taskbarHeightPx, 40);
 	assert.equal(w10.versionInfo.majorVersion, 10);
 	assert.equal(w10.versionInfo.buildNumber, 19045);
-	assert.match(w10.desktopBackground, /win10-hero\.svg/);
+	assert.match(w10.desktopBackground, /win10-img0\.jpg/);
 	assert.ok(w10.fluent10, 'Win10 exposes fluent10 config');
 	assert.equal(w10.fluent10.searchPlaceholder, 'Type here to search');
 	assert.equal(w10.fluent10.hasTaskView, true);
@@ -367,26 +364,24 @@ test('Windows 11 Pro configures 48px centered Mica taskbar, floating rounded Sta
 	assert.equal(w11.taskbarHeightPx, 48);
 	assert.equal(w11.versionInfo.majorVersion, 10);
 	assert.equal(w11.versionInfo.buildNumber, 22631);
-	assert.match(w11.desktopBackground, /win11-bloom-dark\.svg/);
+	assert.match(w11.desktopBackground, /win11-img0\.jpg/);
 	assert.ok(w11.mica11, 'Win11 exposes mica11 config');
 	assert.equal(w11.mica11.centeredTaskbar, true);
 	assert.equal(w11.mica11.searchPlaceholder, 'Search for apps, settings, and documents');
-	assert.equal(w11.mica11.pinnedApps.length, 12, 'Win11 Pinned 6-column grid has 12 apps');
+	assert.equal(w11.mica11.pinnedApps.length, 10, 'Win11 Pinned grid has 10 built-in apps');
 
 	const pinnedLabels = w11.mica11.pinnedApps.map((a) => a.label);
 	for (const required of [
-		'Edge / Supermium',
+		'File Explorer',
 		'Notepad',
 		'Calculator',
 		'Paint',
-		'Explorer',
 		'Task Manager',
 		'Terminal',
-		'Regedit',
-		'Settings',
+		'Registry Editor',
+		'Control Panel',
 		'Solitaire',
 		'Minesweeper',
-		'DOOM',
 	]) {
 		assert.ok(pinnedLabels.includes(required), `Win11 Pinned grid includes ${required}`);
 	}

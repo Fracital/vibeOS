@@ -690,6 +690,65 @@ const FALLBACK_GLYPH_5X9: readonly number[] = [0x1f, 0x11, 0x11, 0x11, 0x11, 0x1
 export const FONT_CELL_W = 6;
 export const FONT_CELL_H = 12;
 
+interface RasterizedText {
+	width: number;
+	height: number;
+	ascent: number;
+	alpha: Uint8Array;
+}
+
+interface CachedFontMetrics {
+	tmHeight: number;
+	tmAscent: number;
+	tmDescent: number;
+	tmAveCharWidth: number;
+	tmMaxCharWidth: number;
+}
+
+function buildCssFont(font: GdiFont): { css: string; px: number } {
+	const px = Math.max(8, Math.min(160, font.height > 0 ? font.height : FONT_CELL_H));
+	const safeFace = (font.faceName || 'MS Sans Serif')
+		.replace(/["';\\\r\n]/g, '')
+		.trim() || 'MS Sans Serif';
+	const lower = safeFace.toLowerCase();
+	let stack: string;
+	if (
+		lower.includes('mono') ||
+		lower.includes('courier') ||
+		lower.includes('consolas') ||
+		lower.includes('fixedsys') ||
+		lower.includes('terminal') ||
+		lower.includes('lucida console')
+	) {
+		stack = `"${safeFace}", "Liberation Mono", "DejaVu Sans Mono", monospace`;
+	} else if (
+		!lower.includes('sans') &&
+		(lower.includes('serif') ||
+			lower.includes('times') ||
+			lower.includes('georgia') ||
+			lower.includes('cambria') ||
+			lower.includes('palatino'))
+	) {
+		stack = `"${safeFace}", "Liberation Serif", "DejaVu Serif", serif`;
+	} else if (lower.includes('comic')) {
+		stack = `"${safeFace}", "Comic Neue", cursive`;
+	} else if (lower.includes('emoji')) {
+		stack = `"${safeFace}", "Noto Color Emoji", "Apple Color Emoji", emoji`;
+	} else if (
+		lower === 'symbol' ||
+		lower.startsWith('wingdings') ||
+		lower === 'webdings' ||
+		lower === 'marlett'
+	) {
+		stack = `"${safeFace}", "Segoe UI Symbol", "DejaVu Sans", sans-serif`;
+	} else {
+		stack = `"${safeFace}", "Liberation Sans", "DejaVu Sans", sans-serif`;
+	}
+	const italic = font.italic ? 'italic ' : '';
+	const weight = font.weight >= 600 ? 'bold ' : '';
+	return { css: `${italic}${weight}${px}px ${stack}`, px };
+}
+
 export class GdiEngine {
 	private readonly objects = new Map<number, GdiObject>();
 	private readonly dcs = new Map<number, GdiDc>();
@@ -697,6 +756,11 @@ export class GdiEngine {
 	private nextGdiHandle = 0x0003_0100;
 	private nextDcHandle = 0x0004_0010;
 	readonly defaultBitmapHandle: number;
+	private textCanvas: OffscreenCanvas | HTMLCanvasElement | null = null;
+	private textCanvasCtx: OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D | null = null;
+	private textCanvasUnavailable = false;
+	private readonly fontMetricsCache = new Map<string, CachedFontMetrics>();
+	private readonly textRasterCache = new Map<string, RasterizedText>();
 
 	constructor() {
 		// Pre-register GDI stock objects at handles (0x8000_0000 | stockId)
@@ -4593,11 +4657,157 @@ export class GdiEngine {
 	}
 
 	// -------------------------------------------------------------------------
-	// Text rendering & metrics (crisp 6x12 bitmap font)
+	// Text rendering & metrics (Browser Canvas2D rasterizer + 6x12 Node fallback)
 	// -------------------------------------------------------------------------
-	private getFontCellMetrics(dc: GdiDc): { charW: number; charH: number; bold: boolean; underline: boolean } {
+	private getSelectedFont(dc: GdiDc): GdiFont | null {
 		const obj = this.getObject(dc.selectedFont);
-		if (obj && obj.kind === 'font') {
+		return obj && obj.kind === 'font' ? obj : null;
+	}
+
+	private ensureTextCanvas(
+		minW: number,
+		minH: number,
+	): OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D | null {
+		if (this.textCanvasUnavailable) return null;
+		const reqW = Math.min(2048, Math.max(256, minW | 0));
+		const reqH = Math.min(512, Math.max(64, minH | 0));
+		if (this.textCanvas && this.textCanvasCtx) {
+			if (this.textCanvas.width < reqW) this.textCanvas.width = reqW;
+			if (this.textCanvas.height < reqH) this.textCanvas.height = reqH;
+			return this.textCanvasCtx;
+		}
+		try {
+			if (typeof OffscreenCanvas !== 'undefined') {
+				const canvas = new OffscreenCanvas(reqW, reqH);
+				const ctx = canvas.getContext('2d', { willReadFrequently: true });
+				if (ctx) {
+					this.textCanvas = canvas;
+					this.textCanvasCtx = ctx;
+					return ctx;
+				}
+			}
+			if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
+				const canvas = document.createElement('canvas');
+				canvas.width = reqW;
+				canvas.height = reqH;
+				const ctx = canvas.getContext('2d', { willReadFrequently: true });
+				if (ctx) {
+					this.textCanvas = canvas;
+					this.textCanvasCtx = ctx;
+					return ctx;
+				}
+			}
+		} catch {
+			// Fall back to built-in 6x12 bitmap font in headless environments.
+		}
+		this.textCanvasUnavailable = true;
+		return null;
+	}
+
+	private measureCanvasFont(font: GdiFont): CachedFontMetrics | null {
+		const ctx = this.ensureTextCanvas(1, 1);
+		if (!ctx) return null;
+		const { css, px } = buildCssFont(font);
+		const cached = this.fontMetricsCache.get(css);
+		if (cached) return cached;
+
+		ctx.font = css;
+		ctx.textBaseline = 'alphabetic';
+		const sample = ctx.measureText('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz');
+		const wideSample = ctx.measureText('W');
+		const rawAscent =
+			typeof sample.fontBoundingBoxAscent === 'number' && sample.fontBoundingBoxAscent > 0
+				? sample.fontBoundingBoxAscent
+				: typeof sample.actualBoundingBoxAscent === 'number' && sample.actualBoundingBoxAscent > 0
+					? sample.actualBoundingBoxAscent
+					: px * 0.8;
+		const rawDescent =
+			typeof sample.fontBoundingBoxDescent === 'number' && sample.fontBoundingBoxDescent > 0
+				? sample.fontBoundingBoxDescent
+				: typeof sample.actualBoundingBoxDescent === 'number' && sample.actualBoundingBoxDescent > 0
+					? sample.actualBoundingBoxDescent
+					: px * 0.25;
+		const tmAscent = Math.max(1, Math.ceil(rawAscent));
+		const tmDescent = Math.max(1, Math.ceil(rawDescent));
+		const tmHeight = Math.max(px, tmAscent + tmDescent);
+		const tmAveCharWidth = Math.max(4, Math.round(sample.width / 52));
+		const tmMaxCharWidth = Math.max(tmAveCharWidth, Math.ceil(wideSample.width));
+
+		const metrics: CachedFontMetrics = {
+			tmHeight,
+			tmAscent,
+			tmDescent,
+			tmAveCharWidth,
+			tmMaxCharWidth,
+		};
+		if (this.fontMetricsCache.size >= 256) {
+			const oldest = this.fontMetricsCache.keys().next().value;
+			if (oldest !== undefined) this.fontMetricsCache.delete(oldest);
+		}
+		this.fontMetricsCache.set(css, metrics);
+		return metrics;
+	}
+
+	private rasterizeTextCanvas(font: GdiFont, text: string): RasterizedText | null {
+		if (text.length === 0) return null;
+		const fm = this.measureCanvasFont(font);
+		if (!fm) return null;
+		const { css } = buildCssFont(font);
+		const cacheable = text.length <= 128;
+		const cacheKey = cacheable ? `${css}\0${text}` : '';
+		if (cacheable) {
+			const hit = this.textRasterCache.get(cacheKey);
+			if (hit) {
+				// Refresh LRU order.
+				this.textRasterCache.delete(cacheKey);
+				this.textRasterCache.set(cacheKey, hit);
+				return hit;
+			}
+		}
+
+		const ctx = this.ensureTextCanvas(1, 1);
+		if (!ctx) return null;
+		ctx.font = css;
+		ctx.textBaseline = 'alphabetic';
+		const measured = ctx.measureText(text);
+		const padRight = font.italic ? 3 : 1;
+		const w = Math.min(2048, Math.max(1, Math.ceil(measured.width) + padRight));
+		const h = Math.min(512, Math.max(1, fm.tmHeight + 1));
+		const drawCtx = this.ensureTextCanvas(w, h);
+		if (!drawCtx) return null;
+
+		drawCtx.clearRect(0, 0, w, h);
+		drawCtx.font = css;
+		drawCtx.textBaseline = 'alphabetic';
+		drawCtx.textAlign = 'left';
+		drawCtx.fillStyle = '#ffffff';
+		drawCtx.fillText(text, 0, fm.tmAscent);
+
+		const img = drawCtx.getImageData(0, 0, w, h).data;
+		const alpha = new Uint8Array(w * h);
+		for (let i = 0; i < alpha.length; i++) {
+			alpha[i] = img[i * 4 + 3];
+		}
+
+		const raster: RasterizedText = {
+			width: w,
+			height: h,
+			ascent: fm.tmAscent,
+			alpha,
+		};
+		if (cacheable) {
+			if (this.textRasterCache.size >= 1024) {
+				const oldest = this.textRasterCache.keys().next().value;
+				if (oldest !== undefined) this.textRasterCache.delete(oldest);
+			}
+			this.textRasterCache.set(cacheKey, raster);
+		}
+		return raster;
+	}
+
+	private getFontCellMetrics(dc: GdiDc): { charW: number; charH: number; bold: boolean; underline: boolean } {
+		const obj = this.getSelectedFont(dc);
+		if (obj) {
 			const scale = obj.height >= 20 ? 2 : 1;
 			return {
 				charW: FONT_CELL_W * scale,
@@ -4611,12 +4821,59 @@ export class GdiEngine {
 
 	getTextExtent(hdc: number, text: string): { cx: number; cy: number } {
 		const dc = this.dcs.get(hdc >>> 0);
+		if (dc) {
+			const font = this.getSelectedFont(dc);
+			if (font) {
+				const fm = this.measureCanvasFont(font);
+				const ctx = fm ? this.ensureTextCanvas(1, 1) : null;
+				if (fm && ctx) {
+					if (text.length === 0) return { cx: 0, cy: fm.tmHeight };
+					ctx.font = buildCssFont(font).css;
+					return { cx: Math.ceil(ctx.measureText(text).width), cy: fm.tmHeight };
+				}
+			}
+		}
 		const m = dc ? this.getFontCellMetrics(dc) : { charW: FONT_CELL_W, charH: FONT_CELL_H };
 		return { cx: text.length * m.charW, cy: m.charH };
 	}
 
 	getTextExtentExPoint(hdc: number, text: string, maxExtent: number): GdiTextExtentEx {
 		const dc = this.dcs.get(hdc >>> 0);
+		if (dc) {
+			const font = this.getSelectedFont(dc);
+			if (font) {
+				const fm = this.measureCanvasFont(font);
+				const ctx = fm ? this.ensureTextCanvas(1, 1) : null;
+				if (fm && ctx) {
+					ctx.font = buildCssFont(font).css;
+					const dx: number[] = new Array(text.length);
+					let fitCount = 0;
+					let totalW = 0;
+					if (text.length <= 256) {
+						for (let i = 0; i < text.length; i++) {
+							const cumW = Math.ceil(ctx.measureText(text.slice(0, i + 1)).width);
+							dx[i] = cumW;
+							totalW = cumW;
+							if (maxExtent < 0 || cumW <= maxExtent) {
+								fitCount = i + 1;
+							}
+						}
+					} else {
+						let acc = 0;
+						for (let i = 0; i < text.length; i++) {
+							acc += ctx.measureText(text[i]).width;
+							const cumW = Math.ceil(acc);
+							dx[i] = cumW;
+							totalW = cumW;
+							if (maxExtent < 0 || cumW <= maxExtent) {
+								fitCount = i + 1;
+							}
+						}
+					}
+					return { fitCount, dx, width: totalW, height: fm.tmHeight };
+				}
+			}
+		}
 		const m = dc ? this.getFontCellMetrics(dc) : { charW: FONT_CELL_W, charH: FONT_CELL_H };
 		const dx: number[] = new Array(text.length);
 		let fitCount = 0;
@@ -4644,9 +4901,31 @@ export class GdiEngine {
 		tmAveCharWidth: number;
 		tmMaxCharWidth: number;
 		tmWeight: number;
+		tmItalic: boolean;
+		tmUnderlined: boolean;
+		faceName: string;
 	} {
 		const dc = this.dcs.get(hdc >>> 0);
-		const m = dc ? this.getFontCellMetrics(dc) : { charW: FONT_CELL_W, charH: FONT_CELL_H, bold: false };
+		const font = dc ? this.getSelectedFont(dc) : null;
+		if (font) {
+			const fm = this.measureCanvasFont(font);
+			if (fm) {
+				return {
+					tmHeight: fm.tmHeight,
+					tmAscent: fm.tmAscent,
+					tmDescent: fm.tmDescent,
+					tmInternalLeading: Math.max(0, fm.tmHeight - font.height),
+					tmExternalLeading: 0,
+					tmAveCharWidth: fm.tmAveCharWidth,
+					tmMaxCharWidth: fm.tmMaxCharWidth,
+					tmWeight: font.weight || 400,
+					tmItalic: font.italic,
+					tmUnderlined: font.underline,
+					faceName: font.faceName,
+				};
+			}
+		}
+		const m = dc ? this.getFontCellMetrics(dc) : { charW: FONT_CELL_W, charH: FONT_CELL_H, bold: false, underline: false };
 		const tmHeight = m.charH;
 		const tmDescent = Math.max(2, Math.floor(tmHeight / 5));
 		return {
@@ -4657,7 +4936,10 @@ export class GdiEngine {
 			tmExternalLeading: 0,
 			tmAveCharWidth: m.charW,
 			tmMaxCharWidth: m.charW,
-			tmWeight: m.bold ? 700 : 400,
+			tmWeight: font ? (font.weight || (m.bold ? 700 : 400)) : 400,
+			tmItalic: font?.italic ?? false,
+			tmUnderlined: font?.underline ?? false,
+			faceName: font?.faceName ?? 'MS Sans Serif',
 		};
 	}
 
@@ -4670,10 +4952,82 @@ export class GdiEngine {
 		text: string,
 		underlineIndex = -1,
 	): void {
+		if (text.length === 0) return;
+		const [fgR, fgG, fgB] = colorRefToRgb(dc.textColor);
+		const font = this.getSelectedFont(dc);
+
+		// Real browser Canvas2D font rasterizer path
+		if (font) {
+			const raster = this.rasterizeTextCanvas(font, text);
+			if (raster) {
+				if (dc.bkMode === OPAQUE) {
+					const [bgR, bgG, bgB] = colorRefToRgb(dc.bkColor);
+					this.fillSurfaceRect(
+						surface,
+						clip,
+						startX,
+						startY,
+						startX + raster.width,
+						startY + raster.height,
+						bgR,
+						bgG,
+						bgB,
+					);
+				}
+
+				const x0 = Math.max(clip.left, startX);
+				const y0 = Math.max(clip.top, startY);
+				const x1 = Math.min(clip.right, startX + raster.width);
+				const y1 = Math.min(clip.bottom, startY + raster.height);
+				const rgba = surface.rgba;
+				const surfW = surface.width;
+				const alpha = raster.alpha;
+				const rw = raster.width;
+
+				for (let dy = y0; dy < y1; dy++) {
+					const sy = dy - startY;
+					const srcRow = sy * rw;
+					const dstRow = dy * surfW;
+					for (let dx = x0; dx < x1; dx++) {
+						const a = alpha[srcRow + (dx - startX)];
+						if (a === 0) continue;
+						const off = (dstRow + dx) * 4;
+						if (a === 255) {
+							rgba[off] = fgR;
+							rgba[off + 1] = fgG;
+							rgba[off + 2] = fgB;
+							rgba[off + 3] = 255;
+						} else {
+							const inv = 255 - a;
+							rgba[off] = (fgR * a + rgba[off] * inv + 127) / 255;
+							rgba[off + 1] = (fgG * a + rgba[off + 1] * inv + 127) / 255;
+							rgba[off + 2] = (fgB * a + rgba[off + 2] * inv + 127) / 255;
+							rgba[off + 3] = 255;
+						}
+					}
+				}
+
+				const uy = startY + Math.min(raster.height - 1, raster.ascent + 2);
+				if (font.underline) {
+					this.fillSurfaceRect(surface, clip, startX, uy, startX + raster.width, uy + 1, fgR, fgG, fgB);
+				} else if (underlineIndex >= 0 && underlineIndex < text.length) {
+					const ctx = this.ensureTextCanvas(1, 1);
+					if (ctx) {
+						ctx.font = buildCssFont(font).css;
+						const ux = startX + Math.floor(ctx.measureText(text.slice(0, underlineIndex)).width);
+						const uw = Math.max(4, Math.ceil(ctx.measureText(text[underlineIndex]).width));
+						this.fillSurfaceRect(surface, clip, ux, uy, ux + uw, uy + 1, fgR, fgG, fgB);
+					}
+				}
+				surface.dirty = true;
+				return;
+			}
+		}
+
+		// Headless Node fallback: crisp 5x9 bitmap font inside a 6x12 cell
 		const m = this.getFontCellMetrics(dc);
 		const scale = m.charH >= 24 ? 2 : 1;
 		const totalW = text.length * m.charW;
-		const [fgR, fgG, fgB] = colorRefToRgb(dc.textColor);
 
 		if (dc.bkMode === OPAQUE && totalW > 0) {
 			const [bgR, bgG, bgB] = colorRefToRgb(dc.bkColor);
@@ -4717,6 +5071,7 @@ export class GdiEngine {
 		if (!surface) return false;
 		const clip = this.getClipBounds(dc, surface);
 		const ext = this.getTextExtent(hdc, text);
+		const tm = this.getTextMetrics(hdc);
 
 		let px = this.tx(dc, x);
 		let py = this.ty(dc, y);
@@ -4726,7 +5081,7 @@ export class GdiEngine {
 
 		const vert = dc.textAlign & (TA_BOTTOM | TA_BASELINE);
 		if (vert === TA_BOTTOM) py -= ext.cy;
-		else if (vert === TA_BASELINE) py -= Math.floor(ext.cy * 0.8);
+		else if (vert === TA_BASELINE) py -= tm.tmAscent;
 
 		this.renderTextRun(surface, clip, dc, px, py, text);
 		return true;
@@ -4768,7 +5123,19 @@ export class GdiEngine {
 		}
 
 		if (text.length > 0) {
-			this.renderTextRun(surface, clip, dc, this.tx(dc, x), this.ty(dc, y), text);
+			const ext = this.getTextExtent(hdc, text);
+			const tm = this.getTextMetrics(hdc);
+			let px = this.tx(dc, x);
+			let py = this.ty(dc, y);
+			const horiz = dc.textAlign & (TA_CENTER | TA_RIGHT);
+			if (horiz === TA_RIGHT) px -= ext.cx;
+			else if (horiz === TA_CENTER) px -= Math.floor(ext.cx / 2);
+
+			const vert = dc.textAlign & (TA_BOTTOM | TA_BASELINE);
+			if (vert === TA_BOTTOM) py -= ext.cy;
+			else if (vert === TA_BASELINE) py -= tm.tmAscent;
+
+			this.renderTextRun(surface, clip, dc, px, py, text);
 		}
 		return true;
 	}
@@ -4782,7 +5149,9 @@ export class GdiEngine {
 		const noPrefix = (format & DT_NOPREFIX) !== 0;
 		const singleLine = (format & DT_SINGLELINE) !== 0;
 		const calcRect = (format & DT_CALCRECT) !== 0;
-		const m = this.getFontCellMetrics(dc);
+		const tm = this.getTextMetrics(hdc);
+		const lineH = tm.tmHeight;
+		const avgCharW = Math.max(1, tm.tmAveCharWidth);
 
 		// Parse '&' mnemonics
 		const parseLine = (line: string): { text: string; underlineIdx: number } => {
@@ -4809,35 +5178,47 @@ export class GdiEngine {
 			: rawText.split(/\r?\n/);
 
 		const rectW = Math.max(0, rect.right - rect.left);
-		const lines: Array<{ text: string; underlineIdx: number }> = [];
+		const lines: Array<{ text: string; underlineIdx: number; width: number }> = [];
 
 		for (const rl of rawLines) {
 			const parsed = parseLine(rl);
-			if (!singleLine && (format & DT_WORDBREAK) !== 0 && rectW >= m.charW) {
-				const maxChars = Math.max(1, Math.floor(rectW / m.charW));
+			if (!singleLine && (format & DT_WORDBREAK) !== 0 && rectW >= avgCharW) {
 				let rem = parsed.text;
 				let first = true;
-				while (rem.length > maxChars) {
+				while (rem.length > 0 && this.getTextExtent(hdc, rem).cx > rectW) {
+					const fit = this.getTextExtentExPoint(hdc, rem, rectW).fitCount;
+					const maxChars = Math.max(1, fit);
+					if (maxChars >= rem.length) break;
 					let split = rem.lastIndexOf(' ', maxChars);
 					if (split <= 0) split = maxChars;
+					const seg = rem.slice(0, split).trimEnd();
 					lines.push({
-						text: rem.slice(0, split).trimEnd(),
+						text: seg,
 						underlineIdx: first && parsed.underlineIdx < split ? parsed.underlineIdx : -1,
+						width: this.getTextExtent(hdc, seg).cx,
 					});
 					rem = rem.slice(split).trimStart();
 					first = false;
 				}
-				lines.push({ text: rem, underlineIdx: first ? parsed.underlineIdx : -1 });
+				lines.push({
+					text: rem,
+					underlineIdx: first ? parsed.underlineIdx : -1,
+					width: this.getTextExtent(hdc, rem).cx,
+				});
 			} else {
-				lines.push(parsed);
+				lines.push({
+					text: parsed.text,
+					underlineIdx: parsed.underlineIdx,
+					width: this.getTextExtent(hdc, parsed.text).cx,
+				});
 			}
 		}
 
 		let maxLineW = 0;
 		for (const l of lines) {
-			maxLineW = Math.max(maxLineW, l.text.length * m.charW);
+			maxLineW = Math.max(maxLineW, l.width);
 		}
-		const totalH = lines.length * m.charH;
+		const totalH = lines.length * lineH;
 
 		if (calcRect) {
 			rect.right = rect.left + maxLineW;
@@ -4857,21 +5238,20 @@ export class GdiEngine {
 
 		let startY = this.ty(dc, rect.top);
 		if (singleLine && (format & DT_VCENTER) !== 0) {
-			startY = this.ty(dc, rect.top) + Math.floor((rect.bottom - rect.top - m.charH) / 2);
+			startY = this.ty(dc, rect.top) + Math.floor((rect.bottom - rect.top - lineH) / 2);
 		} else if (singleLine && (format & DT_BOTTOM) !== 0) {
-			startY = this.ty(dc, rect.bottom) - m.charH;
+			startY = this.ty(dc, rect.bottom) - lineH;
 		}
 
 		for (let i = 0; i < lines.length; i++) {
 			const l = lines[i];
-			const lw = l.text.length * m.charW;
 			let startX = this.tx(dc, rect.left);
 			if (format & DT_CENTER) {
-				startX = this.tx(dc, rect.left) + Math.floor((rect.right - rect.left - lw) / 2);
+				startX = this.tx(dc, rect.left) + Math.floor((rect.right - rect.left - l.width) / 2);
 			} else if (format & DT_RIGHT) {
-				startX = this.tx(dc, rect.right) - lw;
+				startX = this.tx(dc, rect.right) - l.width;
 			}
-			this.renderTextRun(surface, clip, dc, startX, startY + i * m.charH, l.text, l.underlineIdx);
+			this.renderTextRun(surface, clip, dc, startX, startY + i * lineH, l.text, l.underlineIdx);
 		}
 
 		return totalH;

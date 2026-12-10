@@ -262,3 +262,229 @@ test('GetDIBits & SetDIBits 32-bpp round-trip and blocking MessageBoxW Promise',
 	const mbRes = await callApi('user32.dll', 'MessageBoxW', [0, allocWStr('Save?'), allocWStr('Notepad'), 4 /* MB_YESNO */]);
 	assert.equal(mbRes, 6);
 });
+
+test('CreateDialogIndirectParamW respects WS_VISIBLE on child tab pages, TCM_ADJUSTRECT, and LVN_GETDISPINFOW', async () => {
+	const dispInfoCalls = [];
+	const { mem, hle, callApi, allocWStr } = createHarness({
+		onInvokeWndProc: async (proc, hwnd, msg, _wParam, lParam) => {
+			if (proc === 0x0040_2222 && msg === 0x004e /* WM_NOTIFY */ && lParam !== 0) {
+				const code = mem.readU32(lParam + 8);
+				if (code === 0xffff_ff4f /* LVN_GETDISPINFOW */) {
+					const row = mem.readI32(lParam + 16);
+					const col = mem.readI32(lParam + 20);
+					const psz = mem.readU32(lParam + 32);
+					dispInfoCalls.push([row, col]);
+					const label = col === 0 ? 'taskmgr.exe' : '1024';
+					for (let i = 0; i < label.length; i++) mem.writeU16(psz + i * 2, label.charCodeAt(i));
+					mem.writeU16(psz + label.length * 2, 0);
+					return 1;
+				}
+			}
+			return 0;
+		},
+	});
+
+	// Build a minimal DLGTEMPLATE (18 bytes header + 3 zero u16s = 24 bytes) for a child page WITHOUT WS_VISIBLE
+	const buildChildDlgTemplate = (style) => {
+		const ptr = mem.heapAlloc(32, true);
+		mem.writeU32(ptr + 0, style >>> 0); // style
+		mem.writeU32(ptr + 4, 0); // dwExtendedStyle
+		mem.writeU16(ptr + 8, 0); // cdit
+		mem.writeU16(ptr + 10, 0); // x
+		mem.writeU16(ptr + 12, 0); // y
+		mem.writeU16(ptr + 14, 200); // cx
+		mem.writeU16(ptr + 16, 150); // cy
+		return ptr;
+	};
+
+	const hMain = await callApi('user32.dll', 'CreateWindowExW', [
+		0, allocWStr('STATIC'), allocWStr('Windows Task Manager'), 0x10cf_0000,
+		10, 10, 420, 380, 0, 0, 0, 0,
+	]);
+	const hTab = await callApi('user32.dll', 'CreateWindowExW', [
+		0, allocWStr('SysTabControl32'), allocWStr(''), 0x5000_0000,
+		4, 4, 400, 340, hMain, 1001, 0, 0,
+	]);
+
+	// Insert 2 tabs and verify TCM_GETROWCOUNT & TCM_ADJUSTRECT
+	const tci = mem.heapAlloc(28, true);
+	mem.writeU32(tci + 0, 1); // TCIF_TEXT
+	mem.writeU32(tci + 12, allocWStr('Applications'));
+	await callApi('user32.dll', 'SendMessageW', [hTab, 0x133e /* TCM_INSERTITEMW */, 0, tci]);
+	mem.writeU32(tci + 12, allocWStr('Networking'));
+	await callApi('user32.dll', 'SendMessageW', [hTab, 0x133e /* TCM_INSERTITEMW */, 1, tci]);
+	assert.equal(await callApi('user32.dll', 'SendMessageW', [hTab, 0x132c /* TCM_GETROWCOUNT */, 0, 0]), 1);
+
+	const rc = mem.heapAlloc(16, true);
+	mem.writeU32(rc + 0, 4);
+	mem.writeU32(rc + 4, 4);
+	mem.writeU32(rc + 8, 404);
+	mem.writeU32(rc + 12, 344);
+	await callApi('user32.dll', 'SendMessageW', [hTab, 0x1328 /* TCM_ADJUSTRECT */, 0, rc]);
+	assert.equal(mem.readI32(rc + 0), 8);
+	assert.equal(mem.readI32(rc + 4), 28);
+	assert.equal(mem.readI32(rc + 8), 400);
+	assert.equal(mem.readI32(rc + 12), 340);
+
+	// Hidden child page (WS_CHILD without WS_VISIBLE) must stay hidden after CreateDialogIndirectParamW
+	const hiddenTpl = buildChildDlgTemplate(0x4000_0000 /* WS_CHILD */);
+	const hNetPage = await callApi('user32.dll', 'CreateDialogIndirectParamW', [0, hiddenTpl, hMain, 0x0040_2222, 0]);
+	assert.equal(hle.getWindow(hNetPage)?.visible, false);
+	assert.equal(await callApi('user32.dll', 'IsWindowVisible', [hNetPage]), 0);
+
+	// A visible child ListView inside the hidden page must report IsWindowVisible === 0
+	const hNetLv = await callApi('user32.dll', 'CreateWindowExW', [
+		0, allocWStr('SysListView32'), allocWStr(''), 0x5000_0001 /* WS_CHILD | WS_VISIBLE | LVS_REPORT */,
+		0, 0, 380, 200, hNetPage, 2001, 0, 0,
+	]);
+	assert.equal(await callApi('user32.dll', 'IsWindowVisible', [hNetLv]), 0);
+
+	// Showing the page makes both the page and its child visible
+	await callApi('user32.dll', 'ShowWindow', [hNetPage, 5 /* SW_SHOW */]);
+	assert.equal(await callApi('user32.dll', 'IsWindowVisible', [hNetPage]), 1);
+	assert.equal(await callApi('user32.dll', 'IsWindowVisible', [hNetLv]), 1);
+
+	// Add 2 columns and insert a callback item (LPSTR_TEXTCALLBACK = 0xFFFFFFFF)
+	const col = mem.heapAlloc(32, true);
+	mem.writeU32(col + 0, 0x06); // LVCF_WIDTH | LVCF_TEXT
+	mem.writeU32(col + 8, 120);
+	mem.writeU32(col + 12, allocWStr('Image Name'));
+	await callApi('user32.dll', 'SendMessageW', [hNetLv, 0x1061 /* LVM_INSERTCOLUMNW */, 0, col]);
+	mem.writeU32(col + 12, allocWStr('PID'));
+	await callApi('user32.dll', 'SendMessageW', [hNetLv, 0x1061 /* LVM_INSERTCOLUMNW */, 1, col]);
+
+	const lvi = mem.heapAlloc(48, true);
+	mem.writeU32(lvi + 0, 0x01); // LVIF_TEXT
+	mem.writeU32(lvi + 4, 0); // iItem
+	mem.writeU32(lvi + 20, 0xffff_ffff); // LPSTR_TEXTCALLBACK
+	await callApi('user32.dll', 'SendMessageW', [hNetLv, 0x104d /* LVM_INSERTITEMW */, 0, lvi]);
+	assert.deepEqual(hle.getWindow(hNetLv)?.listView?.rows, [['taskmgr.exe', '1024']]);
+	assert.deepEqual(dispInfoCalls, [[0, 0], [0, 1]]);
+});
+
+test('Registry: RegEnumValueW size query (lpData=NULL), ERROR_MORE_DATA, RegQueryInfoKeyW maxValueLen, FormatMessageW va_list*', async () => {
+	const { mem, kernel, callApi, allocWStr } = createHarness();
+	const phKey = mem.heapAlloc(4, true);
+	const subKey = allocWStr('System\\CurrentControlSet\\Control\\Session Manager\\Environment');
+	assert.equal(
+		await callApi('advapi32.dll', 'RegOpenKeyExW', [0x8000_0002 /* HKLM */, subKey, 0, 0x20019, phKey]),
+		0,
+	);
+	const hKey = mem.readU32(phKey);
+	assert.ok(hKey !== 0);
+
+	// 1. RegEnumValueW with lpData=0 must still write required byte length into *lpcbData
+	const nameBuf = mem.heapAlloc(512, true);
+	const pCch = mem.heapAlloc(4, true);
+	const pType = mem.heapAlloc(4, true);
+	const pCb = mem.heapAlloc(4, true);
+	mem.writeU32(pCch, 256);
+	mem.writeU32(pCb, 0);
+	assert.equal(await callApi('advapi32.dll', 'RegEnumValueW', [hKey, 0, nameBuf, pCch, 0, pType, 0, pCb]), 0);
+	const valName = mem.readWString(nameBuf);
+	const neededBytes = mem.readU32(pCb);
+	assert.ok(valName.length > 0);
+	assert.ok(neededBytes >= 4, `Expected non-zero lpcbData when lpData=NULL, got ${neededBytes}`);
+
+	// 2. RegEnumValueW with too-small lpData buffer must return ERROR_MORE_DATA (234) and report needed size
+	const tinyBuf = mem.heapAlloc(2, true);
+	mem.writeU32(pCch, 256);
+	mem.writeU32(pCb, 2);
+	assert.equal(await callApi('advapi32.dll', 'RegEnumValueW', [hKey, 0, nameBuf, pCch, 0, pType, tinyBuf, pCb]), 234);
+	assert.equal(mem.readU32(pCb), neededBytes);
+
+	// 3. RegQueryValueExW with the reported size succeeds
+	const dataBuf = mem.heapAlloc(neededBytes, true);
+	mem.writeU32(pCb, neededBytes);
+	assert.equal(await callApi('advapi32.dll', 'RegQueryValueExW', [hKey, allocWStr(valName), 0, pType, dataBuf, pCb]), 0);
+	assert.equal(mem.readU32(pCb), neededBytes);
+
+	// 4. RegQueryInfoKeyW reports exact max value byte length (not hardcoded 256)
+	const longStr = 'A'.repeat(200); // 402 bytes in UTF-16LE including NUL
+	kernel.registry.setValue('HKLM\\System\\CurrentControlSet\\Control\\Session Manager\\Environment', 'LongTestVal', {
+		type: 1,
+		data: longStr,
+	});
+	const pMaxValLen = mem.heapAlloc(4, true);
+	assert.equal(
+		await callApi('advapi32.dll', 'RegQueryInfoKeyW', [hKey, 0, 0, 0, 0, 0, 0, 0, 0, pMaxValLen, 0, 0]),
+		0,
+	);
+	assert.equal(mem.readU32(pMaxValLen), (longStr.length + 1) * 2);
+
+	// 5. FormatMessageW with va_list* (without FORMAT_MESSAGE_ARGUMENT_ARRAY) vs FORMAT_MESSAGE_ARGUMENT_ARRAY
+	const fmtStr = allocWStr('Cannot display %1: failed');
+	const argStr = allocWStr('ComSpec');
+	const argArray = mem.heapAlloc(8, true);
+	mem.writeU32(argArray, argStr);
+	const vaListPtr = mem.heapAlloc(4, true);
+	mem.writeU32(vaListPtr, argArray);
+	const outBuf = mem.heapAlloc(256, true);
+	// Without 0x2000: Arguments is va_list*
+	await callApi('kernel32.dll', 'FormatMessageW', [0x0400 /* FROM_STRING */, fmtStr, 0, 0, outBuf, 128, vaListPtr]);
+	assert.equal(mem.readWString(outBuf), 'Cannot display ComSpec: failed');
+	// With 0x2000: Arguments is DWORD_PTR[]
+	await callApi('kernel32.dll', 'FormatMessageW', [0x2400 /* FROM_STRING | ARGUMENT_ARRAY */, fmtStr, 0, 0, outBuf, 128, argArray]);
+	assert.equal(mem.readWString(outBuf), 'Cannot display ComSpec: failed');
+});
+
+test('SysTreeView32 & SysListView32 double-click notifications and expand toggle', async () => {
+	const notifyCodes = [];
+	const { mem, hle, callApi, allocWStr } = createHarness({
+		onInvokeWndProc: async (_wndProc, _hwnd, msg, _wParam, lParam) => {
+			if (msg === 0x004e /* WM_NOTIFY */ && lParam !== 0) {
+				notifyCodes.push(mem.readU32(lParam + 8) | 0);
+			}
+			return 0;
+		},
+	});
+
+	const mainHwnd = await callApi('user32.dll', 'CreateWindowExW', [
+		0, allocWStr('RegEdit_RegEdit'), allocWStr('Registry Editor'), 0x10cf_0000,
+		0, 0, 640, 480, 0, 0, 0, 0,
+	]);
+	hle.getWindow(mainHwnd).wndProc = 0x0040_1234;
+
+	const tvHwnd = await callApi('user32.dll', 'CreateWindowExW', [
+		0, allocWStr('SysTreeView32'), allocWStr(''), 0x5000_0000,
+		0, 0, 200, 400, mainHwnd, 100, 0, 0,
+	]);
+	const tvis = mem.heapAlloc(48, true);
+	mem.writeU32(tvis + 0, 0); // hParent = TVI_ROOT
+	mem.writeU32(tvis + 4, 0xffff_0002); // hInsertAfter = TVI_LAST
+	mem.writeU32(tvis + 8, 0x0041); // TVIF_TEXT | TVIF_CHILDREN
+	mem.writeU32(tvis + 24, allocWStr('HKEY_LOCAL_MACHINE'));
+	mem.writeU32(tvis + 40, 1); // cChildren = 1
+	const hRoot = await callApi('user32.dll', 'SendMessageW', [tvHwnd, 0x1132 /* TVM_INSERTITEMW */, 0, tvis]);
+	assert.ok(hRoot !== 0);
+	const initialExpanded = hle.getWindow(tvHwnd).treeView.nodes[0].expanded;
+
+	// Double-click toggles expand/collapse and dispatches NM_DBLCLK + TVN_ITEMEXPANDING/EXPANDED
+	notifyCodes.length = 0;
+	await hle.handleTreeViewAction(tvHwnd, 'dblclick', hRoot);
+	assert.equal(hle.getWindow(tvHwnd).treeView.nodes[0].expanded, !initialExpanded);
+	assert.ok(notifyCodes.includes(-3), 'Expected NM_DBLCLK (-3)');
+	assert.ok(notifyCodes.includes(-454), 'Expected TVN_ITEMEXPANDINGW (-454)');
+	assert.ok(notifyCodes.includes(-455), 'Expected TVN_ITEMEXPANDEDW (-455)');
+
+	// Second double-click toggles back
+	await hle.handleTreeViewAction(tvHwnd, 'dblclick', hRoot);
+	assert.equal(hle.getWindow(tvHwnd).treeView.nodes[0].expanded, initialExpanded);
+
+	// Double-clicking a ListView row selects it and dispatches NM_DBLCLK (-3) and LVN_ITEMACTIVATE (-114)
+	const lvHwnd = await callApi('user32.dll', 'CreateWindowExW', [
+		0, allocWStr('SysListView32'), allocWStr(''), 0x5000_0001,
+		200, 0, 400, 400, mainHwnd, 101, 0, 0,
+	]);
+	const lvi = mem.heapAlloc(48, true);
+	mem.writeU32(lvi + 0, 0x01); // LVIF_TEXT
+	mem.writeU32(lvi + 4, 0);
+	mem.writeU32(lvi + 20, allocWStr('ComSpec'));
+	await callApi('user32.dll', 'SendMessageW', [lvHwnd, 0x104d /* LVM_INSERTITEMW */, 0, lvi]);
+
+	notifyCodes.length = 0;
+	await hle.handleListViewAction(lvHwnd, 'dblclick', 0);
+	assert.equal(hle.getWindow(lvHwnd).listView.selectedIndex, 0);
+	assert.ok(notifyCodes.includes(-3), 'Expected NM_DBLCLK (-3)');
+	assert.ok(notifyCodes.includes(-114), 'Expected LVN_ITEMACTIVATE (-114)');
+});

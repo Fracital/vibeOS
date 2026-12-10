@@ -23,6 +23,7 @@ export const CR4_PGE = 1n << 7n;
 export const CR4_OSFXSR = 1n << 9n;
 export const CR4_OSXMMEXCPT = 1n << 10n;
 export const CR4_FSGSBASE = 1n << 16n;
+export const CR4_OSXSAVE = 1n << 18n;
 
 // IA32_EFER bits
 export const EFER_SCE = 1n << 0n;
@@ -292,6 +293,22 @@ export class MsrBank {
 		this.extra = new Map();
 	}
 
+	reset(): void {
+		this.efer = 0n;
+		this.star = 0n;
+		this.lstar = 0n;
+		this.cstar = 0n;
+		this.fmask = 0n;
+		this.fsBase = 0n;
+		this.gsBase = 0n;
+		this.kernelGsBase = 0n;
+		this.apicBase = 0xFEE00900n;
+		this.pat = 0x0007040600070406n;
+		this.tscAux = 0n;
+		this.miscEnable = 0x00000001n;
+		this.extra.clear();
+	}
+
 	read(msr: number): bigint {
 		const id = msr >>> 0;
 		switch (id) {
@@ -383,14 +400,15 @@ export function execCpuid(leaf: number, subleaf = 0): CpuidResult {
 			};
 		case 0x00000001: {
 			// Feature flags:
-			// ECX: SSE3(0), SSSE3(9), CX16(13), SSE4.1(19), SSE4.2(20), POPCNT(23)
+			// ECX: SSE3(0), SSSE3(9), CX16(13), SSE4.1(19), SSE4.2(20), POPCNT(23), XSAVE(26)
 			const ecx =
 				(1 << 0) |
 				(1 << 9) |
 				(1 << 13) |
 				(1 << 19) |
 				(1 << 20) |
-				(1 << 23);
+				(1 << 23) |
+				(1 << 26);
 			// EDX: FPU(0), VME(1), DE(2), PSE(3), TSC(4), MSR(5), PAE(6), MCE(7),
 			// CX8(8), APIC(9), SEP(11), MTRR(12), PGE(13), MCA(14), CMOV(15),
 			// PAT(16), PSE36(17), CLFSH(19), MMX(23), FXSR(24), SSE(25), SSE2(26)
@@ -931,9 +949,13 @@ export class X64Engine {
 	mxcsr: number;
 
 	tsc: bigint;
+	xcr0: bigint;
 	halted: boolean;
 	instructionCount: bigint;
 	rethrowUnhandledFaults: boolean;
+	onCpuid: ((leaf: number, subleaf: number) => CpuidResult) | null;
+	onMsrRead: ((msrId: number) => bigint | null) | null;
+	onMsrWrite: ((msrId: number, value: bigint) => boolean) | null;
 
 	constructor(phys?: X64PhysMemory) {
 		this.phys = phys ?? new SimplePhysMemory();
@@ -969,9 +991,13 @@ export class X64Engine {
 		this.mxcsr = 0x1F80;
 
 		this.tsc = 0n;
+		this.xcr0 = 1n;
 		this.halted = false;
 		this.instructionCount = 0n;
 		this.rethrowUnhandledFaults = true;
+		this.onCpuid = null;
+		this.onMsrRead = null;
+		this.onMsrWrite = null;
 
 		// Default to Long Mode active when constructed standalone; callers can configure CR0/EFER.
 		this.msr.efer = EFER_LME | EFER_LMA | EFER_SCE | EFER_NXE;
@@ -2649,7 +2675,10 @@ export class X64Engine {
 					this.msr.updateLma((this.cr0 & CR0_PG) !== 0n);
 					this.syncMmu();
 					this.mmu.flushTlb(true);
+					this.onMsrWrite?.(msrId, this.msr.efer);
+					return;
 				}
+				this.onMsrWrite?.(msrId, val);
 				return;
 			}
 			case 0x31: {
@@ -2662,14 +2691,32 @@ export class X64Engine {
 				// RDMSR
 				if (this.cpl !== 0) throw new X64Fault(VEC_GP, 0);
 				const msrId = this.getReg32(REG_RCX);
-				const val = this.msr.read(msrId);
+				let val: bigint;
+				if (
+					msrId === MSR_IA32_EFER ||
+					msrId === MSR_IA32_STAR ||
+					msrId === MSR_IA32_LSTAR ||
+					msrId === MSR_IA32_CSTAR ||
+					msrId === MSR_IA32_FMASK ||
+					msrId === MSR_IA32_FS_BASE ||
+					msrId === MSR_IA32_GS_BASE ||
+					msrId === MSR_IA32_KERNEL_GS_BASE ||
+					msrId === MSR_IA32_TSC_AUX
+				) {
+					val = this.msr.read(msrId);
+				} else {
+					const delegated = this.onMsrRead ? this.onMsrRead(msrId) : null;
+					val = delegated !== null ? (delegated & MASK64) : this.msr.read(msrId);
+				}
 				this.setReg32(REG_RAX, Number(val & 0xFFFFFFFFn));
 				this.setReg32(REG_RDX, Number((val >> 32n) & 0xFFFFFFFFn));
 				return;
 			}
 			case 0xA2: {
 				// CPUID
-				const res = execCpuid(this.getReg32(REG_RAX), this.getReg32(REG_RCX));
+				const leaf = this.getReg32(REG_RAX);
+				const subleaf = this.getReg32(REG_RCX);
+				const res = this.onCpuid ? this.onCpuid(leaf, subleaf) : execCpuid(leaf, subleaf);
 				this.setReg32(REG_RAX, res.eax);
 				this.setReg32(REG_RBX, res.ebx);
 				this.setReg32(REG_RCX, res.ecx);
@@ -2878,6 +2925,64 @@ export class X64Engine {
 				this.writeRm(m, sz, sum, p);
 				return;
 			}
+			case 0xC7: {
+				// Group 9: CMPXCHG8B (0F C7 /1), CMPXCHG16B (REX.W + 0F C7 /1), RDRAND (/6), RDSEED (/7)
+				const m = this.decodeModRm(p);
+				const sub = m.reg & 7;
+				if (!m.isMem) {
+					if (sub === 6 || sub === 7) {
+						// RDRAND / RDSEED r16/32/64
+						const sz = this.opSize(p);
+						const hi = BigInt((Math.random() * 0x100000000) >>> 0);
+						const lo = BigInt((Math.random() * 0x100000000) >>> 0);
+						const rnd = ((hi << 32n) | lo) & sizeMask(sz);
+						this.setReg(m.rm, sz, rnd, p.hasRex);
+						this.setFlag(FLAG_CF, true);
+						this.setFlag(FLAG_OF, false);
+						this.setFlag(FLAG_SF, false);
+						this.setFlag(FLAG_ZF, false);
+						this.setFlag(FLAG_AF, false);
+						this.setFlag(FLAG_PF, false);
+						return;
+					}
+					throw new X64Fault(VEC_UD);
+				}
+				if (sub === 1) {
+					const addr = this.resolveAddr(m, p);
+					if (p.rexW) {
+						// CMPXCHG16B m128: requires 16-byte alignment
+						if ((addr & 0xFn) !== 0n) {
+							throw new X64Fault(VEC_GP, 0, undefined, 'CMPXCHG16B requires 16-byte alignment');
+						}
+						const memLo = this.readV64(addr, 'read', this.cpl, m.isStack);
+						const memHi = this.readV64((addr + 8n) & MASK64, 'read', this.cpl, m.isStack);
+						if (this.regs[REG_RAX] === memLo && this.regs[REG_RDX] === memHi) {
+							this.writeV64(addr, this.regs[REG_RBX], this.cpl, m.isStack);
+							this.writeV64((addr + 8n) & MASK64, this.regs[REG_RCX], this.cpl, m.isStack);
+							this.setFlag(FLAG_ZF, true);
+						} else {
+							this.regs[REG_RAX] = memLo;
+							this.regs[REG_RDX] = memHi;
+							this.setFlag(FLAG_ZF, false);
+						}
+					} else {
+						// CMPXCHG8B m64
+						const memLo = this.readV32(addr, 'read', this.cpl, m.isStack);
+						const memHi = this.readV32((addr + 4n) & MASK64, 'read', this.cpl, m.isStack);
+						if (this.getReg32(REG_RAX) === memLo && this.getReg32(REG_RDX) === memHi) {
+							this.writeV32(addr, this.getReg32(REG_RBX), this.cpl, m.isStack);
+							this.writeV32((addr + 4n) & MASK64, this.getReg32(REG_RCX), this.cpl, m.isStack);
+							this.setFlag(FLAG_ZF, true);
+						} else {
+							this.setReg32(REG_RAX, memLo);
+							this.setReg32(REG_RDX, memHi);
+							this.setFlag(FLAG_ZF, false);
+						}
+					}
+					return;
+				}
+				throw new X64Fault(VEC_UD);
+			}
 			// SSE / SSE2 instructions
 			case 0x10:
 			case 0x11:
@@ -2916,10 +3021,34 @@ export class X64Engine {
 		const m = this.decodeModRm(p);
 		if (!m.isMem) {
 			const rawModRm = (m.mod << 6) | ((m.reg & 7) << 3) | (m.rm & 7);
+			if (rawModRm === 0xD0) {
+				// XGETBV
+				if ((this.cr4 & CR4_OSXSAVE) === 0n) throw new X64Fault(VEC_UD);
+				const xcr = this.getReg32(REG_RCX);
+				if (xcr !== 0 && xcr !== 1) throw new X64Fault(VEC_GP, 0);
+				const val = xcr === 0 ? this.xcr0 : this.xcr0;
+				this.setReg32(REG_RAX, Number(val & 0xFFFFFFFFn));
+				this.setReg32(REG_RDX, Number((val >> 32n) & 0xFFFFFFFFn));
+				return;
+			}
+			if (rawModRm === 0xD1) {
+				// XSETBV
+				if ((this.cr4 & CR4_OSXSAVE) === 0n) throw new X64Fault(VEC_UD);
+				if (this.cpl !== 0) throw new X64Fault(VEC_GP, 0);
+				if (this.getReg32(REG_RCX) !== 0) throw new X64Fault(VEC_GP, 0);
+				const next = (BigInt(this.getReg32(REG_RDX)) << 32n) | BigInt(this.getReg32(REG_RAX));
+				if ((next & 1n) === 0n || (next & ~7n) !== 0n || ((next & 4n) !== 0n && (next & 2n) === 0n)) {
+					throw new X64Fault(VEC_GP, 0);
+				}
+				this.xcr0 = next;
+				return;
+			}
 			if (rawModRm === 0xF8) {
 				// SWAPGS
 				if (this.cpl !== 0) throw new X64Fault(VEC_GP, 0);
 				this.msr.swapGs();
+				this.onMsrWrite?.(MSR_IA32_GS_BASE, this.msr.gsBase);
+				this.onMsrWrite?.(MSR_IA32_KERNEL_GS_BASE, this.msr.kernelGsBase);
 				return;
 			}
 			if (rawModRm === 0xF9) {

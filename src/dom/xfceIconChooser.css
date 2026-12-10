@@ -1,0 +1,359 @@
+/* 1:1 XFCE4 ExoIconChooserDialog ("Select an Icon") styles */
+.vo-icon-chooser {
+	display: flex;
+	flex-direction: column;
+	height: 100%;
+	min-width: 0;
+	min-height: 0;
+	background: var(--vgtk-color-theme_bg_color, var(--gtk-bg, #ededed));
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #292929));
+	font-family: var(--vgtk-font-family, var(--gtk-font-family, 'Open Sans', sans-serif));
+	font-size: var(--gtk-font-size, 12px);
+	user-select: none;
+}
+
+.vo-icon-chooser [hidden] {
+	display: none !important;
+}
+
+.vo-icon-chooser-controls {
+	display: grid;
+	grid-template-columns: auto 1fr;
+	align-items: center;
+	gap: 8px 12px;
+	padding: 12px 12px 8px;
+	flex: 0 0 auto;
+}
+
+.vo-icon-chooser-controls label {
+	white-space: nowrap;
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #292929));
+}
+
+.vo-icon-chooser-select {
+	width: 100%;
+	min-height: 28px;
+	padding: 2px 8px;
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #a8a8a8));
+	border-radius: 3px;
+	background: var(--vgtk-color-theme_base_color, var(--gtk-entry-bg, #ffffff));
+	color: var(--vgtk-color-theme_text_color, var(--gtk-text, #222222));
+	font: inherit;
+}
+
+.vo-icon-chooser-search-wrap {
+	position: relative;
+	display: flex;
+	align-items: center;
+}
+
+.vo-icon-chooser-search {
+	box-sizing: border-box;
+	width: 100%;
+	min-height: 28px;
+	padding: 3px 26px 3px 8px;
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-entry-border, #a8a8a8));
+	border-radius: 3px;
+	background: var(--vgtk-color-theme_base_color, var(--gtk-entry-bg, #ffffff));
+	color: var(--vgtk-color-theme_text_color, var(--gtk-text, #222222));
+	font: inherit;
+}
+
+.vo-icon-chooser-search:focus {
+	outline: none;
+	border-color: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #3584e4));
+	box-shadow: inset 0 0 0 1px var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #3584e4));
+}
+
+.vo-icon-chooser-clear {
+	position: absolute;
+	right: 4px;
+	width: 20px;
+	height: 20px;
+	border: 0;
+	border-radius: 2px;
+	padding: 0;
+	background: transparent;
+	color: var(--vgtk-color-insensitive_fg_color, #666666);
+	font-size: 15px;
+	line-height: 1;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	cursor: pointer;
+}
+
+.vo-icon-chooser-clear:hover {
+	background: rgb(0 0 0 / 10%);
+	color: var(--vgtk-color-theme_fg_color, #222222);
+}
+
+.vo-icon-chooser-body {
+	flex: 1 1 auto;
+	min-height: 0;
+	padding: 0 12px 10px;
+	display: flex;
+	flex-direction: column;
+}
+
+/* Sunken white GTK3 GtkIconView */
+.vo-icon-chooser-view {
+	flex: 1 1 auto;
+	min-height: 0;
+	overflow-y: auto;
+	overflow-x: hidden;
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #a8a8a8));
+	border-radius: 2px;
+	background: var(--vgtk-color-theme_base_color, #ffffff);
+	color: var(--vgtk-color-theme_text_color, #222222);
+	padding: 8px;
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));
+	grid-auto-rows: max-content;
+	gap: 6px;
+	align-content: start;
+	box-shadow: inset 0 1px 2px rgb(0 0 0 / 8%);
+	overscroll-behavior: contain;
+}
+
+.vo-icon-chooser-view:focus {
+	outline: none;
+	border-color: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #3584e4));
+}
+
+.vo-icon-chooser-tile {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: flex-start;
+	gap: 5px;
+	padding: 7px 5px 6px;
+	border: 1px solid transparent;
+	border-radius: 3px;
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	font-size: 11px;
+	line-height: 1.25;
+	text-align: center;
+	cursor: default;
+	content-visibility: auto;
+	contain-intrinsic-size: 92px 88px;
+}
+
+.vo-icon-chooser-tile:hover {
+	background: rgb(53 132 228 / 12%);
+	border-color: rgb(53 132 228 / 28%);
+}
+
+.vo-icon-chooser-tile.vo-selected,
+.vo-icon-chooser-tile[aria-selected='true'] {
+	background: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #3584e4));
+	color: var(--vgtk-color-theme_selected_fg_color, var(--gtk-selected-fg, #ffffff));
+	border-color: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #3584e4));
+}
+
+.vo-icon-chooser-tile img {
+	width: 48px;
+	height: 48px;
+	object-fit: contain;
+	image-rendering: auto;
+	flex: 0 0 auto;
+	pointer-events: none;
+}
+
+.vo-icon-chooser-tile span {
+	width: 100%;
+	display: -webkit-box;
+	-webkit-line-clamp: 2;
+	-webkit-box-orient: vertical;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	overflow-wrap: anywhere;
+	pointer-events: none;
+}
+
+.vo-icon-chooser-empty {
+	grid-column: 1 / -1;
+	padding: 36px 16px;
+	text-align: center;
+	color: var(--vgtk-color-insensitive_fg_color, #666666);
+	font-size: 12px;
+}
+
+/* Image Files (GtkFileChooserWidget stand-in) */
+.vo-icon-chooser-files {
+	flex: 1 1 auto;
+	min-height: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.vo-icon-chooser-files-bar {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+}
+
+.vo-icon-chooser-files-path {
+	flex: 1 1 auto;
+	min-width: 0;
+	min-height: 26px;
+	padding: 2px 7px;
+	border: 1px solid var(--vgtk-color-borders, #a8a8a8);
+	border-radius: 3px;
+	background: var(--vgtk-color-theme_base_color, #ffffff);
+	color: var(--vgtk-color-theme_text_color, #222222);
+	font: inherit;
+}
+
+.vo-icon-chooser-files-split {
+	flex: 1 1 auto;
+	min-height: 0;
+	display: grid;
+	grid-template-columns: 118px 1fr 136px;
+	gap: 8px;
+}
+
+.vo-icon-chooser-places,
+.vo-icon-chooser-filelist,
+.vo-icon-chooser-preview {
+	border: 1px solid var(--vgtk-color-borders, #a8a8a8);
+	border-radius: 2px;
+	background: var(--vgtk-color-theme_base_color, #ffffff);
+	color: var(--vgtk-color-theme_text_color, #222222);
+	overflow-y: auto;
+	min-height: 0;
+}
+
+.vo-icon-chooser-places {
+	display: flex;
+	flex-direction: column;
+	padding: 3px;
+	gap: 2px;
+}
+
+.vo-icon-chooser-place,
+.vo-icon-chooser-file-row {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	width: 100%;
+	border: 0;
+	border-radius: 2px;
+	padding: 4px 6px;
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	text-align: left;
+	cursor: default;
+}
+
+.vo-icon-chooser-place:hover,
+.vo-icon-chooser-file-row:hover {
+	background: rgb(53 132 228 / 12%);
+}
+
+.vo-icon-chooser-place.vo-selected,
+.vo-icon-chooser-file-row.vo-selected {
+	background: var(--vgtk-color-theme_selected_bg_color, #3584e4);
+	color: var(--vgtk-color-theme_selected_fg_color, #ffffff);
+}
+
+.vo-icon-chooser-place img,
+.vo-icon-chooser-file-row img {
+	width: 16px;
+	height: 16px;
+	object-fit: contain;
+	flex: 0 0 auto;
+}
+
+.vo-icon-chooser-file-row span,
+.vo-icon-chooser-place span {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.vo-icon-chooser-filelist {
+	padding: 3px;
+	display: flex;
+	flex-direction: column;
+	gap: 1px;
+}
+
+.vo-icon-chooser-preview {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 8px;
+	padding: 10px;
+	text-align: center;
+}
+
+.vo-icon-chooser-preview img {
+	max-width: 96px;
+	max-height: 96px;
+	object-fit: contain;
+}
+
+.vo-icon-chooser-preview small {
+	color: var(--vgtk-color-insensitive_fg_color, #666666);
+	font-size: 11px;
+	word-break: break-word;
+}
+
+/* Bottom action bar */
+.vo-icon-chooser-footer {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	padding: 8px 12px;
+	border-top: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #c4c4c4));
+	background: var(--vgtk-color-theme_bg_color, var(--gtk-bg, #e3e3e3));
+	flex: 0 0 auto;
+}
+
+.vo-icon-chooser-status {
+	font-size: 11px;
+	color: var(--vgtk-color-insensitive_fg_color, #666666);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.vo-icon-chooser-actions {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	flex: 0 0 auto;
+}
+
+.vo-icon-chooser-btn {
+	min-width: 74px;
+	min-height: 27px;
+	padding: 3px 12px;
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #a0a0a0));
+	border-radius: 3px;
+	background: var(--vgtk-color-button_bg, linear-gradient(#f8f8f8, #e6e6e6));
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #222222));
+	font: inherit;
+	cursor: default;
+}
+
+.vo-icon-chooser-btn:hover:not(:disabled) {
+	filter: brightness(0.97);
+}
+
+.vo-icon-chooser-btn:disabled {
+	opacity: 0.5;
+}
+
+.vo-icon-chooser-btn-primary {
+	border-color: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #3584e4));
+	background: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #3584e4));
+	color: var(--vgtk-color-theme_selected_fg_color, var(--gtk-selected-fg, #ffffff));
+}

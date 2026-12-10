@@ -214,7 +214,7 @@ export const VIBEDOS_NET_TOOLS_SLOT: VmStorageSlot = {
 export const VIBEDOS_MAX_MEMORY_MB = 3584;
 export const V86_MAX_MEMORY_MB = 2048;
 const STORAGE_KEY = 'vibebox.v1';
-const remoteUrl = (name: string): string => `https://i.copy.sh/${name}`;
+const edgeImageUrl = (name: string): string => `https://pages.eli.gift/vibedos/images/${name}`;
 
 export function generateMac(): string {
 	const bytes = new Uint8Array(3);
@@ -352,7 +352,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 				kind: 'hda',
 				source: 'remote',
 				label: 'windows2.img',
-				url: remoteUrl('windows2.img'),
+				url: edgeImageUrl('windows2.img'),
 				size: 4177920,
 				async: true,
 				fixedChunkSize: 262144,
@@ -380,7 +380,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 				kind: 'hda',
 				source: 'remote',
 				label: 'windows30.img',
-				url: remoteUrl('windows30.img'),
+				url: edgeImageUrl('windows30.img'),
 				size: 25165824,
 				async: true,
 				fixedChunkSize: 262144,
@@ -406,9 +406,10 @@ const PRESET_SEEDS: PresetSeed[] = [
 				kind: 'hda',
 				source: 'remote',
 				label: 'win31.img',
-				url: remoteUrl('win31.img'),
+				url: edgeImageUrl('win31.img'),
 				size: 34463744,
 				async: false,
+				useParts: false,
 			},
 		},
 	},
@@ -429,12 +430,12 @@ const PRESET_SEEDS: PresetSeed[] = [
 			hda: {
 				kind: 'hda',
 				source: 'remote',
-				label: 'windows95-v3/.img',
-				url: remoteUrl('windows95-v3/.img'),
+				label: 'win95.img',
+				url: edgeImageUrl('win95.img'),
 				size: 471859200,
 				async: true,
 				fixedChunkSize: 262144,
-				useParts: true,
+				useParts: false,
 			},
 		},
 	},
@@ -455,12 +456,12 @@ const PRESET_SEEDS: PresetSeed[] = [
 			hda: {
 				kind: 'hda',
 				source: 'remote',
-				label: 'windows98/.img',
-				url: remoteUrl('windows98/.img'),
+				label: 'win98.img',
+				url: edgeImageUrl('win98.img'),
 				size: 314572800,
 				async: true,
 				fixedChunkSize: 262144,
-				useParts: true,
+				useParts: false,
 			},
 		},
 	},
@@ -481,12 +482,12 @@ const PRESET_SEEDS: PresetSeed[] = [
 			hda: {
 				kind: 'hda',
 				source: 'remote',
-				label: 'windowsme-v3/.img',
-				url: remoteUrl('windowsme-v3/.img'),
+				label: 'winme.img',
+				url: edgeImageUrl('winme.img'),
 				size: 1073741824,
 				async: true,
 				fixedChunkSize: 262144,
-				useParts: true,
+				useParts: false,
 			},
 		},
 	},
@@ -507,12 +508,12 @@ const PRESET_SEEDS: PresetSeed[] = [
 			hda: {
 				kind: 'hda',
 				source: 'remote',
-				label: 'winnt4_noacpi/.img',
-				url: remoteUrl('winnt4_noacpi/.img'),
+				label: 'winnt4.img',
+				url: edgeImageUrl('winnt4.img'),
 				size: 523837440,
 				async: true,
 				fixedChunkSize: 262144,
-				useParts: true,
+				useParts: false,
 			},
 		},
 	},
@@ -528,17 +529,17 @@ const PRESET_SEEDS: PresetSeed[] = [
 		memoryMb: 256,
 		vgaMemoryMb: 8,
 		bootOrder: ['hda', 'fda', 'cdrom'],
-		stateImageUrl: '/vibedos-states/win2k.vds.br',
+		stateImageUrl: 'https://pages.eli.gift/vibedos/states/win2k.vds.br',
 		storage: {
 			hda: {
 				kind: 'hda',
 				source: 'remote',
-				label: 'windows2k-v2/.img',
-				url: remoteUrl('windows2k-v2/.img'),
+				label: 'win2k.img',
+				url: edgeImageUrl('win2k.img'),
 				size: 2147483648,
 				async: true,
 				fixedChunkSize: 262144,
-				useParts: true,
+				useParts: false,
 			},
 		},
 	},
@@ -560,13 +561,12 @@ const PRESET_SEEDS: PresetSeed[] = [
 			hda: {
 				kind: 'hda',
 				source: 'remote',
-				label: 'xp_out/xp.img',
-				url: 'https://pixelsuft.github.io/SandboXP/xp_out/xp.img',
+				label: 'xp.img',
+				url: edgeImageUrl('xp.img'),
 				size: 2684215296,
 				async: true,
-				fixedChunkSize: 134211,
-				useParts: true,
-				partfileFormat: 'start',
+				fixedChunkSize: 262144,
+				useParts: false,
 			},
 		},
 	},
@@ -590,7 +590,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 				kind: 'hda',
 				source: 'remote',
 				label: 'msdos.img',
-				url: remoteUrl('msdos.img'),
+				url: edgeImageUrl('msdos.img'),
 				size: 8388608,
 				async: true,
 				fixedChunkSize: 262144,
@@ -634,12 +634,12 @@ const PRESET_SEEDS: PresetSeed[] = [
 			hda: {
 				kind: 'hda',
 				source: 'remote',
-				label: 'freegem/.bin',
-				url: remoteUrl('freegem/.bin'),
+				label: 'freegem.img',
+				url: edgeImageUrl('freegem.img'),
 				size: 209715200,
 				async: true,
 				fixedChunkSize: 262144,
-				useParts: true,
+				useParts: false,
 			},
 		},
 	},
@@ -680,7 +680,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 				kind: 'hda',
 				source: 'remote',
 				label: 'drdos9_boot16_en.img',
-				url: remoteUrl('drdos9_boot16_en.img'),
+				url: edgeImageUrl('drdos9_boot16_en.img'),
 				size: 125829120,
 				async: true,
 				fixedChunkSize: 262144,
@@ -704,12 +704,12 @@ const PRESET_SEEDS: PresetSeed[] = [
 			hda: {
 				kind: 'hda',
 				source: 'remote',
-				label: 'windowsnt351-v2/.img',
-				url: remoteUrl('windowsnt351-v2/.img'),
+				label: 'winnt351.img',
+				url: edgeImageUrl('winnt351.img'),
 				size: 163577856,
 				async: true,
 				fixedChunkSize: 262144,
-				useParts: true,
+				useParts: false,
 			},
 		},
 	},
@@ -729,12 +729,12 @@ const PRESET_SEEDS: PresetSeed[] = [
 			hda: {
 				kind: 'hda',
 				source: 'remote',
-				label: 'winnt31/.img',
-				url: remoteUrl('winnt31/.img'),
+				label: 'winnt31.img',
+				url: edgeImageUrl('winnt31.img'),
 				size: 91226112,
 				async: true,
 				fixedChunkSize: 262144,
-				useParts: true,
+				useParts: false,
 			},
 		},
 	},
@@ -755,12 +755,12 @@ const PRESET_SEEDS: PresetSeed[] = [
 			hda: {
 				kind: 'hda',
 				source: 'remote',
-				label: 'reactos-v3/.img',
-				url: remoteUrl('reactos-v3/.img'),
+				label: 'reactos.img',
+				url: edgeImageUrl('reactos.img'),
 				size: 734003200,
 				async: true,
 				fixedChunkSize: 1048576,
-				useParts: true,
+				useParts: false,
 			},
 		},
 	},
@@ -778,7 +778,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 		vgaMemoryMb: 2,
 		bootOrder: ['fda', 'hda', 'cdrom'],
 		storage: {
-			fda: { kind: 'fda', source: 'remote', label: 'pc86dos.img', url: remoteUrl('pc86dos.img'), size: 163840 },
+			fda: { kind: 'fda', source: 'remote', label: 'pc86dos.img', url: edgeImageUrl('pc86dos.img'), size: 163840, useParts: false },
 		},
 	},
 	{
@@ -797,12 +797,12 @@ const PRESET_SEEDS: PresetSeed[] = [
 			hda: {
 				kind: 'hda',
 				source: 'remote',
-				label: 'psychdos/.img',
-				url: remoteUrl('psychdos/.img'),
+				label: 'psychdos.img',
+				url: edgeImageUrl('psychdos.img'),
 				size: 549453824,
 				async: true,
 				fixedChunkSize: 262144,
-				useParts: true,
+				useParts: false,
 			},
 		},
 	},
@@ -819,7 +819,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 		vgaMemoryMb: 4,
 		bootOrder: ['fda', 'hda', 'cdrom'],
 		storage: {
-			fda: { kind: 'fda', source: 'remote', label: 'xcom144.img', url: remoteUrl('xcom144.img'), size: 1474560 },
+			fda: { kind: 'fda', source: 'remote', label: 'xcom144.img', url: edgeImageUrl('xcom144.img'), size: 1474560, useParts: false },
 		},
 	},
 	{
@@ -835,7 +835,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 		vgaMemoryMb: 4,
 		bootOrder: ['fda', 'hda', 'cdrom'],
 		storage: {
-			fda: { kind: 'fda', source: 'remote', label: 'cpm386.img', url: remoteUrl('cpm386.img'), size: 1474560 },
+			fda: { kind: 'fda', source: 'remote', label: 'cpm386.img', url: edgeImageUrl('cpm386.img'), size: 1474560, useParts: false },
 		},
 	},
 	{
@@ -883,7 +883,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 		vgaMemoryMb: 8,
 		bootOrder: ['cdrom', 'hda', 'fda'],
 		storage: {
-			cdrom: { kind: 'cdrom', source: 'remote', label: 'linux4.iso', url: remoteUrl('linux4.iso'), size: 7731200, async: false },
+			cdrom: { kind: 'cdrom', source: 'remote', label: 'linux4.iso', url: edgeImageUrl('linux4.iso'), size: 7731200, async: false, useParts: false },
 		},
 	},
 	{
@@ -899,7 +899,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 		vgaMemoryMb: 8,
 		bootOrder: ['hda', 'cdrom', 'fda'],
 		storage: {
-			hda: { kind: 'hda', source: 'remote', label: 'bl3-5.img', url: remoteUrl('bl3-5.img'), size: 104857600, async: false },
+			hda: { kind: 'hda', source: 'remote', label: 'bl3-5.img', url: edgeImageUrl('bl3-5.img'), size: 104857600, async: false, useParts: false },
 		},
 	},
 	{
@@ -915,7 +915,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 		vgaMemoryMb: 8,
 		bootOrder: ['cdrom', 'hda', 'fda'],
 		storage: {
-			cdrom: { kind: 'cdrom', source: 'remote', label: 'dsl-4.11.rc2.iso', url: remoteUrl('dsl-4.11.rc2.iso'), size: 52824064, async: false },
+			cdrom: { kind: 'cdrom', source: 'remote', label: 'dsl-4.11.rc2.iso', url: edgeImageUrl('dsl-4.11.rc2.iso'), size: 52824064, async: false, useParts: false },
 		},
 	},
 	{
@@ -931,7 +931,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 		vgaMemoryMb: 8,
 		bootOrder: ['cdrom', 'hda', 'fda'],
 		storage: {
-			cdrom: { kind: 'cdrom', source: 'remote', label: 'TinyCore-11.0.iso', url: remoteUrl('TinyCore-11.0.iso'), size: 19922944, async: false },
+			cdrom: { kind: 'cdrom', source: 'remote', label: 'TinyCore-11.0.iso', url: edgeImageUrl('TinyCore-11.0.iso'), size: 19922944, async: false, useParts: false },
 		},
 	},
 	{
@@ -947,7 +947,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 		vgaMemoryMb: 4,
 		bootOrder: ['hda', 'cdrom', 'fda'],
 		storage: {
-			hda: { kind: 'hda', source: 'remote', label: 'elks-hd32-fat.img', url: remoteUrl('elks-hd32-fat.img'), size: 32514048, async: false },
+			hda: { kind: 'hda', source: 'remote', label: 'elks-hd32-fat.img', url: edgeImageUrl('elks-hd32-fat.img'), size: 32514048, async: false, useParts: false },
 		},
 	},
 	{
@@ -966,12 +966,12 @@ const PRESET_SEEDS: PresetSeed[] = [
 			hda: {
 				kind: 'hda',
 				source: 'remote',
-				label: 'freebsd/.img',
-				url: remoteUrl('freebsd/.img'),
+				label: 'freebsd.img',
+				url: edgeImageUrl('freebsd.img'),
 				size: 2147483648,
 				async: true,
 				fixedChunkSize: 1048576,
-				useParts: true,
+				useParts: false,
 			},
 		},
 	},
@@ -991,12 +991,12 @@ const PRESET_SEEDS: PresetSeed[] = [
 			hda: {
 				kind: 'hda',
 				source: 'remote',
-				label: 'openbsd/.img',
-				url: remoteUrl('openbsd/.img'),
+				label: 'openbsd.img',
+				url: edgeImageUrl('openbsd.img'),
 				size: 1073741824,
 				async: true,
 				fixedChunkSize: 1048576,
-				useParts: true,
+				useParts: false,
 			},
 		},
 	},
@@ -1016,12 +1016,12 @@ const PRESET_SEEDS: PresetSeed[] = [
 			hda: {
 				kind: 'hda',
 				source: 'remote',
-				label: 'netbsd/.img',
-				url: remoteUrl('netbsd/.img'),
+				label: 'netbsd.img',
+				url: edgeImageUrl('netbsd.img'),
 				size: 511000064,
 				async: true,
 				fixedChunkSize: 1048576,
-				useParts: true,
+				useParts: false,
 			},
 		},
 	},
@@ -1041,12 +1041,12 @@ const PRESET_SEEDS: PresetSeed[] = [
 			cdrom: {
 				kind: 'cdrom',
 				source: 'remote',
-				label: 'minix-3.3.0/.iso',
-				url: remoteUrl('minix-3.3.0/.iso'),
+				label: 'minix-3.3.0.iso',
+				url: edgeImageUrl('minix-3.3.0.iso'),
 				size: 605581312,
 				async: true,
 				fixedChunkSize: 1048576,
-				useParts: true,
+				useParts: false,
 			},
 		},
 	},
@@ -1066,12 +1066,12 @@ const PRESET_SEEDS: PresetSeed[] = [
 			hda: {
 				kind: 'hda',
 				source: 'remote',
-				label: 'unix-v7x86-0.8a/.img',
-				url: remoteUrl('unix-v7x86-0.8a/.img'),
+				label: 'unix-v7.img',
+				url: edgeImageUrl('unix-v7.img'),
 				size: 152764416,
 				async: true,
 				fixedChunkSize: 262144,
-				useParts: true,
+				useParts: false,
 			},
 		},
 	},
@@ -1418,7 +1418,7 @@ export class VibeBoxStore {
 					if (def && norm.cpuCount === undefined && def.cpuCount !== undefined) {
 						norm.cpuCount = def.cpuCount;
 					}
-					if (def && norm.stateImageUrl === undefined && def.stateImageUrl !== undefined) {
+					if (def && def.stateImageUrl !== undefined && (norm.stateImageUrl === undefined || norm.stateImageUrl === '/vibedos-states/win2k.vds.br')) {
 						norm.stateImageUrl = def.stateImageUrl;
 					}
 					if (def && norm.id === 'vibedos-win101' && !norm.storage.hda && def.storage.hda) {

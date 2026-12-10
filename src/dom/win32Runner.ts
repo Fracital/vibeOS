@@ -12,6 +12,8 @@ import {
 import { NtKernel } from '../nt/ntoskrnl';
 import { X86HleKernel, type X86HleRunResult, type X86HleStepLoopHandle } from '../nt/x86hle/runner';
 import {
+	getWinXpMessageBoxIconUrl,
+	renderWin32TextWithLinks,
 	Win32HtmlRenderer,
 	type Win32HtmlTheme,
 	type Win32SecondaryWindowHost,
@@ -32,7 +34,21 @@ import {
 	type Win32WindowTreeSnapshot,
 } from '../nt/x86hle/win32Hle';
 import { createFetchWinNetTransport } from '../nt/x86hle/winNet';
+import {
+	CAMPBELL_PALETTE_16,
+	VGA_PALETTE_16,
+	type ConhostSnapshot,
+} from '../nt/x86hle/conhost';
 import { extractWin2kBundle, extractWinXpBundle } from '../nt/x86hle/remoteDiskExtractor';
+import { extractPePrimaryIconDataUrl } from '../nt/x86hle/peIconExtractor';
+import { HLE_OVERRIDE_DLLS } from '../nt/x86hle/peLoader';
+import '../nt/x86hle/dwmCompositor.css';
+import {
+	createVmMountedNtFs,
+	normalizeVmRelPath,
+	vmMountPathToWinPath,
+	type MountedVmDisk,
+} from './vmDiskMount';
 import {
 	buildSupermiumCommandLine,
 	formatSupermiumProfileText,
@@ -62,6 +78,7 @@ export interface BundledWin32AppSpec {
 	minHeight?: number;
 	memoryMb?: number;
 	maxMemoryMb?: number;
+	consoleStyle?: 'classic' | 'win11-terminal';
 }
 
 export interface Win2kAppSpec {
@@ -77,6 +94,7 @@ export interface Win2kAppSpec {
 	minHeight?: number;
 	cwd?: string;
 	baseUrl?: string;
+	consoleStyle?: 'classic' | 'win11-terminal';
 }
 
 export type WinXpAppSpec = Win2kAppSpec;
@@ -204,8 +222,8 @@ const WIN32_COMMAND_ALIASES: Readonly<Record<string, string>> = {
 	chrome: 'winxp-supermium',
 	chromium: 'winxp-supermium',
 	iexplore: 'winxp-supermium',
-	cmd: 'terminal',
-	command: 'terminal',
+	cmd: 'winxp-cmd',
+	command: 'winxp-cmd',
 	terminal: 'terminal',
 	bash: 'terminal',
 	sh: 'terminal',
@@ -535,6 +553,8 @@ function getMessageBoxIcon(type: number): string {
 	switch (type & 0x00f0) {
 		case 0x0010:
 			return 'status/16/dialog-error.png';
+		case 0x0020:
+			return 'status/16/dialog-question.png';
 		case 0x0030:
 			return 'status/16/dialog-warning.png';
 		case 0x0040:
@@ -550,10 +570,12 @@ function openWin32MessageBox(
 	parentWin?: DesktopWindow,
 ): DesktopWindow {
 	const text = event.text || '';
+	const bodyIconUrl = getWinXpMessageBoxIconUrl(event.type);
 	const lines = text.split(/\r?\n/);
 	const longestLine = lines.reduce((max, line) => Math.max(max, line.length), 0);
-	const estimatedRows = lines.reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / 54)), 0);
-	const width = Math.max(300, Math.min(460, Math.round(longestLine * 6.8 + 72)));
+	const estimatedRows = lines.reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / 50)), 0);
+	const iconPad = bodyIconUrl ? 48 : 0;
+	const width = Math.max(300, Math.min(480, Math.round(longestLine * 6.8 + 72 + iconPad)));
 	const height = Math.max(138, Math.min(340, estimatedRows * 18 + 104));
 	const buttons = getMessageBoxButtons(event.type);
 
@@ -574,30 +596,51 @@ function openWin32MessageBox(
 			root.style.height = '100%';
 			root.style.display = 'flex';
 			root.style.flexDirection = 'column';
-			root.style.background = '#ece9d8';
+			root.style.background = '#d4d0c8';
 			root.style.color = '#000000';
-			root.style.fontFamily = '"Tahoma", "Noto Sans", sans-serif';
-			root.style.fontSize = '12px';
+			root.style.fontFamily = '"Tahoma", "MS Sans Serif", "Noto Sans", sans-serif';
+			root.style.fontSize = '11px';
 			root.style.boxSizing = 'border-box';
 
 			const body = document.createElement('div');
 			body.style.flex = '1';
+			body.style.display = 'flex';
+			body.style.alignItems = 'flex-start';
+			body.style.gap = '12px';
 			body.style.padding = '16px 18px 12px 18px';
 			body.style.overflow = 'auto';
-			body.style.whiteSpace = 'pre-wrap';
-			body.style.wordBreak = 'break-word';
-			body.style.lineHeight = '1.4';
-			body.style.userSelect = 'text';
-			body.textContent = text;
+
+			if (bodyIconUrl) {
+				const iconImg = document.createElement('img');
+				iconImg.src = bodyIconUrl;
+				iconImg.alt = '';
+				iconImg.width = 32;
+				iconImg.height = 32;
+				iconImg.draggable = false;
+				iconImg.style.width = '32px';
+				iconImg.style.height = '32px';
+				iconImg.style.flexShrink = '0';
+				iconImg.style.imageRendering = 'pixelated';
+				iconImg.style.display = 'block';
+				body.appendChild(iconImg);
+			}
+
+			const textEl = document.createElement('div');
+			textEl.style.flex = '1';
+			textEl.style.whiteSpace = 'pre-wrap';
+			textEl.style.wordBreak = 'break-word';
+			textEl.style.lineHeight = '1.4';
+			textEl.style.userSelect = 'text';
+			renderWin32TextWithLinks(document, textEl, text, false);
+			body.appendChild(textEl);
 
 			const footer = document.createElement('div');
 			footer.style.display = 'flex';
-			footer.style.justifyContent = 'flex-end';
+			footer.style.justifyContent = 'center';
 			footer.style.alignItems = 'center';
 			footer.style.gap = '8px';
-			footer.style.padding = '10px 16px 12px 16px';
-			footer.style.borderTop = '1px solid #d4d0c8';
-			footer.style.background = '#e4e0d0';
+			footer.style.padding = '8px 16px 12px 16px';
+			footer.style.background = '#d4d0c8';
 			footer.style.flexShrink = '0';
 
 			let firstBtn: HTMLButtonElement | null = null;
@@ -605,15 +648,22 @@ function openWin32MessageBox(
 				const btn = document.createElement('button');
 				btn.type = 'button';
 				btn.textContent = buttons[i];
-				btn.style.minWidth = '74px';
-				btn.style.height = '24px';
+				btn.style.minWidth = '75px';
+				btn.style.height = '23px';
 				btn.style.padding = '0 12px';
-				btn.style.fontFamily = '"Tahoma", "Noto Sans", sans-serif';
+				btn.style.fontFamily = '"Tahoma", "MS Sans Serif", "Noto Sans", sans-serif';
 				btn.style.fontSize = '11px';
 				btn.style.color = '#000000';
-				btn.style.background = 'linear-gradient(180deg, #ffffff 0%, #ece9d8 85%, #dcd6c2 100%)';
-				btn.style.border = i === 0 ? '1px solid #003c74' : '1px solid #7f9db9';
-				btn.style.borderRadius = '3px';
+				btn.style.background = '#d4d0c8';
+				btn.style.borderTop = '1px solid #ffffff';
+				btn.style.borderLeft = '1px solid #ffffff';
+				btn.style.borderRight = '1px solid #404040';
+				btn.style.borderBottom = '1px solid #404040';
+				btn.style.boxShadow =
+					i === 0
+						? 'inset 1px 1px 0 #dfdfdf, inset -1px -1px 0 #808080, 0 0 0 1px #000000'
+						: 'inset 1px 1px 0 #dfdfdf, inset -1px -1px 0 #808080';
+				btn.style.borderRadius = '0';
 				btn.style.cursor = 'pointer';
 				btn.addEventListener('click', () => win.close());
 				if (i === 0) firstBtn = btn;
@@ -771,8 +821,8 @@ function createHostWindowSync(
 	const measureFrameChrome = (): { frameW: number; frameH: number } => {
 		const outerW = win.element.offsetWidth;
 		const outerH = win.element.offsetHeight;
-		const innerW = win.content.clientWidth;
-		const innerH = win.content.clientHeight;
+		const innerW = stage.clientWidth > 0 ? stage.clientWidth : win.content.clientWidth;
+		const innerH = stage.clientHeight > 0 ? stage.clientHeight : win.content.clientHeight;
 		const frameW = outerW > innerW && innerW > 0 ? outerW - innerW : 2;
 		const frameH = outerH > innerH && innerH > 0 ? outerH - innerH : 32;
 		return { frameW, frameH };
@@ -844,11 +894,32 @@ function createHostWindowSync(
 				win.setTitle(title);
 			}
 
-			const clientW = Math.max(1, Math.round(primary.clientRect.right - primary.clientRect.left));
-			const clientH = Math.max(1, Math.round(primary.clientRect.bottom - primary.clientRect.top));
+			const rawClientW = Math.max(1, Math.round(primary.clientRect.right - primary.clientRect.left));
+			const rawClientH = Math.max(1, Math.round(primary.clientRect.bottom - primary.clientRect.top));
 			const menuBarH = primary.menu && primary.menu.items.length > 0 ? 19 : 0;
 			const isThickFrame = (primary.style & WS_THICKFRAME) !== 0;
 			const isPureCanvas = primary.children.length === 0;
+			let clientW = rawClientW;
+			let clientH = rawClientH;
+			if (!isThickFrame && primary.children.length > 0) {
+				let maxChildRight = 0;
+				let maxChildBottom = 0;
+				for (const child of primary.children) {
+					if (!child.visible) continue;
+					if (child.rect.right > maxChildRight && child.rect.right <= rawClientW + 48) {
+						maxChildRight = Math.ceil(child.rect.right);
+					}
+					if (child.rect.bottom > maxChildBottom && child.rect.bottom <= rawClientH + 48) {
+						maxChildBottom = Math.ceil(child.rect.bottom);
+					}
+				}
+				if (maxChildRight >= rawClientW - 3) {
+					clientW = Math.max(rawClientW, maxChildRight + 6);
+				}
+				if (maxChildBottom >= rawClientH - 2) {
+					clientH = Math.max(rawClientH, maxChildBottom + 4);
+				}
+			}
 			const guestSizeChanged = clientW !== lastGuestW || clientH !== lastGuestH || menuBarH !== lastMenuBarH;
 
 			const hasExplicitSize = primary.hasExplicitSize === true;
@@ -907,6 +978,392 @@ function createHostWindowSync(
 				resizeObserver = null;
 			}
 			activeKernel = null;
+		},
+	};
+}
+
+function domKeyToWin32Vk(ev: KeyboardEvent): number {
+	const k = ev.key;
+	if (k === 'Enter') return 0x0d;
+	if (k === 'Backspace') return 0x08;
+	if (k === 'Tab') return 0x09;
+	if (k === 'Escape') return 0x1b;
+	if (k === 'ArrowLeft') return 0x25;
+	if (k === 'ArrowUp') return 0x26;
+	if (k === 'ArrowRight') return 0x27;
+	if (k === 'ArrowDown') return 0x28;
+	if (k === 'Delete') return 0x2e;
+	if (k === 'Home') return 0x24;
+	if (k === 'End') return 0x23;
+	if (k === 'PageUp') return 0x21;
+	if (k === 'PageDown') return 0x22;
+	if (k.length === 1) {
+		const code = k.toUpperCase().charCodeAt(0);
+		if (code >= 0x20 && code <= 0x7e) return code;
+	}
+	return ev.keyCode || 0;
+}
+
+interface MountedConhostView {
+	render(snapshot?: ConhostSnapshot): void;
+	setTitle(title: string): void;
+	focus(): void;
+	dispose(): void;
+}
+
+function mountWin32ConhostView(options: {
+	hostEl: HTMLElement;
+	win: DesktopWindow;
+	hleKernel: X86HleKernel;
+	style: 'classic' | 'win11-terminal';
+	initialTitle: string;
+	onTitleChange?: (title: string) => void;
+}): MountedConhostView {
+	const { hostEl, win, hleKernel, style, initialTitle, onTitleChange } = options;
+	const conhost = hleKernel.win32.conhost;
+	const isWin11 = style === 'win11-terminal';
+	const palette = isWin11 ? CAMPBELL_PALETTE_16 : VGA_PALETTE_16;
+	const bgDefault = palette[0];
+	const fontFamily = isWin11
+		? "'Cascadia Mono', 'Consolas', 'Lucida Console', 'Courier New', monospace"
+		: "'Consolas', 'Lucida Console', 'Courier New', monospace";
+	const fontSize = 14;
+	const lineHeight = 18;
+
+	hostEl.innerHTML = '';
+	hostEl.style.display = 'flex';
+	hostEl.style.flexDirection = 'column';
+	hostEl.style.width = '100%';
+	hostEl.style.height = '100%';
+	hostEl.style.background = isWin11 ? '#1c1c1c' : bgDefault;
+	hostEl.style.overflow = 'hidden';
+
+	let tabTitleEl: HTMLElement | null = null;
+	if (isWin11) {
+		const tabBar = document.createElement('div');
+		tabBar.style.display = 'flex';
+		tabBar.style.alignItems = 'flex-end';
+		tabBar.style.gap = '4px';
+		tabBar.style.height = '34px';
+		tabBar.style.padding = '4px 8px 0 8px';
+		tabBar.style.background = 'rgba(32, 32, 32, 0.94)';
+		tabBar.style.backdropFilter = 'blur(20px)';
+		tabBar.style.borderBottom = '1px solid rgba(255, 255, 255, 0.08)';
+		tabBar.style.userSelect = 'none';
+		tabBar.style.flexShrink = '0';
+
+		const activeTab = document.createElement('div');
+		activeTab.style.display = 'flex';
+		activeTab.style.alignItems = 'center';
+		activeTab.style.gap = '8px';
+		activeTab.style.height = '30px';
+		activeTab.style.padding = '0 10px 0 12px';
+		activeTab.style.background = '#0c0c0c';
+		activeTab.style.color = '#f2f2f2';
+		activeTab.style.fontFamily = "'Segoe UI Variable', 'Segoe UI', sans-serif";
+		activeTab.style.fontSize = '12px';
+		activeTab.style.borderRadius = '8px 8px 0 0';
+		activeTab.style.border = '1px solid rgba(255, 255, 255, 0.08)';
+		activeTab.style.borderBottom = 'none';
+		activeTab.style.maxWidth = '240px';
+
+		const glyph = document.createElement('span');
+		glyph.textContent = '>_';
+		glyph.style.fontFamily = fontFamily;
+		glyph.style.fontSize = '11px';
+		glyph.style.fontWeight = '700';
+		glyph.style.color = '#cccccc';
+		glyph.style.background = '#1f1f1f';
+		glyph.style.padding = '1px 4px';
+		glyph.style.borderRadius = '3px';
+
+		tabTitleEl = document.createElement('span');
+		tabTitleEl.textContent = initialTitle || 'Command Prompt';
+		tabTitleEl.style.overflow = 'hidden';
+		tabTitleEl.style.textOverflow = 'ellipsis';
+		tabTitleEl.style.whiteSpace = 'nowrap';
+
+		const closeBtn = document.createElement('button');
+		closeBtn.type = 'button';
+		closeBtn.textContent = '×';
+		closeBtn.title = 'Close Tab';
+		closeBtn.style.background = 'transparent';
+		closeBtn.style.border = 'none';
+		closeBtn.style.color = '#b0b0b0';
+		closeBtn.style.cursor = 'pointer';
+		closeBtn.style.fontSize = '14px';
+		closeBtn.style.lineHeight = '1';
+		closeBtn.style.padding = '0 2px';
+		closeBtn.addEventListener('click', () => win.close());
+
+		activeTab.append(glyph, tabTitleEl, closeBtn);
+		tabBar.appendChild(activeTab);
+		hostEl.appendChild(tabBar);
+	}
+
+	const viewport = document.createElement('div');
+	viewport.tabIndex = 0;
+	viewport.style.position = 'relative';
+	viewport.style.flex = '1';
+	viewport.style.width = '100%';
+	viewport.style.height = '100%';
+	viewport.style.background = bgDefault;
+	viewport.style.outline = 'none';
+	viewport.style.overflow = 'hidden';
+	viewport.style.cursor = 'text';
+	viewport.style.padding = isWin11 ? '8px 10px' : '4px 6px';
+	viewport.style.boxSizing = 'border-box';
+
+	const canvas = document.createElement('canvas');
+	canvas.style.display = 'block';
+	canvas.style.width = '100%';
+	canvas.style.height = '100%';
+	viewport.appendChild(canvas);
+	hostEl.appendChild(viewport);
+
+	const ctx = canvas.getContext('2d');
+	let cellWidth = 8.4;
+	if (ctx) {
+		ctx.font = `${fontSize}px ${fontFamily}`;
+		const measured = ctx.measureText('M').width;
+		if (measured > 4 && measured < 20) {
+			cellWidth = measured;
+		}
+	}
+
+	let disposed = false;
+	let cursorBlinkOn = true;
+	let focused = true;
+	let scrollOffsetOverride: number | null = null;
+	let lastRenderedVersion = -1;
+
+	const paint = (snap?: ConhostSnapshot): void => {
+		if (disposed || !ctx) return;
+		const s = snap ?? conhost.getSnapshot();
+		const dpr = Math.max(1, window.devicePixelRatio || 1);
+		const rect = viewport.getBoundingClientRect();
+		const padX = isWin11 ? 20 : 12;
+		const padY = isWin11 ? 16 : 8;
+		const availW = Math.max(160, Math.floor(rect.width - padX));
+		const availH = Math.max(90, Math.floor(rect.height - padY));
+
+		if (canvas.width !== Math.floor(availW * dpr) || canvas.height !== Math.floor(availH * dpr)) {
+			canvas.width = Math.floor(availW * dpr);
+			canvas.height = Math.floor(availH * dpr);
+		}
+
+		ctx.save();
+		ctx.scale(dpr, dpr);
+		ctx.fillStyle = bgDefault;
+		ctx.fillRect(0, 0, availW, availH);
+		ctx.font = `${fontSize}px ${fontFamily}`;
+		ctx.textBaseline = 'top';
+
+		const topRow =
+			scrollOffsetOverride !== null
+				? Math.max(0, Math.min(s.windowTop, scrollOffsetOverride))
+				: s.windowTop;
+		const visRows = Math.min(s.rows, s.bufferRows - topRow);
+
+		for (let r = 0; r < visRows; r++) {
+			const bufRow = topRow + r;
+			const rowStart = bufRow * s.cols;
+			const py = r * lineHeight;
+
+			let c = 0;
+			while (c < s.cols) {
+				const attr = s.attrs[rowStart + c] & 0xff;
+				const fgIdx = attr & 0x0f;
+				const bgIdx = (attr >>> 4) & 0x0f;
+				let runEnd = c + 1;
+				while (runEnd < s.cols && (s.attrs[rowStart + runEnd] & 0xff) === attr) {
+					runEnd++;
+				}
+
+				const px = c * cellWidth;
+				const runW = (runEnd - c) * cellWidth;
+				if (bgIdx !== 0) {
+					ctx.fillStyle = palette[bgIdx] ?? bgDefault;
+					ctx.fillRect(px, py, Math.ceil(runW), lineHeight);
+				}
+
+				let text = '';
+				let hasNonSpace = false;
+				for (let k = c; k < runEnd; k++) {
+					const ch = s.chars[rowStart + k];
+					if (ch !== 0x20 && ch !== 0) hasNonSpace = true;
+					text += String.fromCharCode(ch || 0x20);
+				}
+				if (hasNonSpace) {
+					ctx.fillStyle = palette[fgIdx] ?? palette[7];
+					ctx.fillText(text, px, py + 2);
+				}
+				c = runEnd;
+			}
+		}
+
+		// Blinking cursor
+		if (s.cursorVisible && cursorBlinkOn && s.cursorY >= topRow && s.cursorY < topRow + visRows) {
+			const cx = s.cursorX * cellWidth;
+			const cy = (s.cursorY - topRow) * lineHeight;
+			const cursorH = Math.max(2, Math.round((lineHeight * Math.max(10, s.cursorSize)) / 100));
+			const cursorFg = palette[s.attributes & 0x0f] ?? palette[7];
+			ctx.fillStyle = cursorFg;
+			ctx.fillRect(cx, cy + lineHeight - cursorH, Math.max(2, Math.ceil(cellWidth)), cursorH);
+		}
+
+		ctx.restore();
+		lastRenderedVersion = s.version;
+	};
+
+	const syncResize = (): void => {
+		if (disposed) return;
+		const rect = viewport.getBoundingClientRect();
+		const padX = isWin11 ? 20 : 12;
+		const padY = isWin11 ? 16 : 8;
+		const availW = Math.max(160, rect.width - padX);
+		const availH = Math.max(90, rect.height - padY);
+		const cols = Math.max(40, Math.floor(availW / cellWidth));
+		const rows = Math.max(10, Math.floor(availH / lineHeight));
+		if (cols !== conhost.width || rows !== conhost.visibleRows) {
+			conhost.resize(cols, rows);
+		}
+		paint();
+	};
+
+	const onKeyDown = (ev: KeyboardEvent): void => {
+		if (disposed) return;
+		if (ev.key === 'Shift' || ev.key === 'Control' || ev.key === 'Alt' || ev.key === 'Meta') {
+			return;
+		}
+		// Copy buffer text on Ctrl+Shift+C
+		if (ev.ctrlKey && ev.shiftKey && (ev.key === 'C' || ev.key === 'c')) {
+			ev.preventDefault();
+			const txt = conhost.getVisibleText();
+			void navigator.clipboard?.writeText?.(txt).catch(() => undefined);
+			return;
+		}
+		// Paste on Ctrl+V / Ctrl+Shift+V
+		if (ev.ctrlKey && !ev.altKey && (ev.key === 'v' || ev.key === 'V')) {
+			ev.preventDefault();
+			void navigator.clipboard
+				?.readText?.()
+				.then((text) => {
+					if (!disposed && text) {
+						scrollOffsetOverride = null;
+						conhost.feedInput(text);
+						paint();
+					}
+				})
+				.catch(() => undefined);
+			return;
+		}
+
+		ev.preventDefault();
+		ev.stopPropagation();
+		scrollOffsetOverride = null;
+		cursorBlinkOn = true;
+		conhost.handleKeyDown(ev.key, domKeyToWin32Vk(ev), ev.ctrlKey, ev.altKey, ev.shiftKey);
+		paint();
+	};
+
+	const onPaste = (ev: ClipboardEvent): void => {
+		if (disposed) return;
+		const text = ev.clipboardData?.getData('text/plain');
+		if (!text) return;
+		ev.preventDefault();
+		scrollOffsetOverride = null;
+		conhost.feedInput(text);
+		paint();
+	};
+
+	const onWheel = (ev: WheelEvent): void => {
+		if (disposed) return;
+		const delta = Math.sign(ev.deltaY) * 3;
+		const base = scrollOffsetOverride ?? conhost.windowTop;
+		const next = Math.max(0, Math.min(conhost.windowTop, base + delta));
+		scrollOffsetOverride = next === conhost.windowTop ? null : next;
+		paint();
+	};
+
+	const onPointerDown = (): void => {
+		viewport.focus();
+	};
+
+	const onFocus = (): void => {
+		focused = true;
+		cursorBlinkOn = true;
+		paint();
+	};
+
+	const onBlur = (): void => {
+		focused = false;
+		cursorBlinkOn = true;
+		paint();
+	};
+
+	viewport.addEventListener('keydown', onKeyDown);
+	viewport.addEventListener('paste', onPaste);
+	viewport.addEventListener('wheel', onWheel, { passive: true });
+	viewport.addEventListener('pointerdown', onPointerDown);
+	viewport.addEventListener('focus', onFocus);
+	viewport.addEventListener('blur', onBlur);
+
+	const resizeObserver =
+		typeof ResizeObserver !== 'undefined'
+			? new ResizeObserver(() => {
+					syncResize();
+				})
+			: null;
+	resizeObserver?.observe(viewport);
+
+	const blinkTimer = window.setInterval(() => {
+		if (disposed) return;
+		if (focused) {
+			cursorBlinkOn = !cursorBlinkOn;
+			paint();
+		} else if (conhost.version !== lastRenderedVersion) {
+			paint();
+		}
+	}, 530);
+
+	conhost.setCallbacks({
+		onUpdate: (snap) => {
+			scrollOffsetOverride = null;
+			paint(snap);
+		},
+		onTitleChange: (title) => {
+			if (disposed) return;
+			const clean = title.trim() || initialTitle;
+			if (tabTitleEl) tabTitleEl.textContent = clean;
+			win.setTitle(isWin11 ? 'Windows Terminal' : clean);
+			onTitleChange?.(clean);
+		},
+	});
+
+	requestAnimationFrame(() => {
+		if (disposed) return;
+		syncResize();
+		viewport.focus();
+	});
+
+	return {
+		render: (snap) => paint(snap),
+		setTitle: (title) => {
+			if (tabTitleEl) tabTitleEl.textContent = title;
+		},
+		focus: () => viewport.focus(),
+		dispose: () => {
+			disposed = true;
+			window.clearInterval(blinkTimer);
+			resizeObserver?.disconnect();
+			viewport.removeEventListener('keydown', onKeyDown);
+			viewport.removeEventListener('paste', onPaste);
+			viewport.removeEventListener('wheel', onWheel);
+			viewport.removeEventListener('pointerdown', onPointerDown);
+			viewport.removeEventListener('focus', onFocus);
+			viewport.removeEventListener('blur', onBlur);
+			conhost.setCallbacks({});
 		},
 	};
 }
@@ -984,6 +1441,7 @@ export function openEmulatedWin2kApp(
 			});
 			const hostSync = createHostWindowSync(win, stage, () => renderer, spec);
 			let detachRenderer: (() => void) | null = null;
+			let conhostView: MountedConhostView | null = null;
 			let stepLoopHandle: X86HleStepLoopHandle | null = null;
 			const stderrChunks: string[] = [];
 
@@ -993,6 +1451,10 @@ export function openEmulatedWin2kApp(
 				if (stepLoopHandle) {
 					stepLoopHandle.stop();
 					stepLoopHandle = null;
+				}
+				if (conhostView) {
+					conhostView.dispose();
+					conhostView = null;
 				}
 				if (detachRenderer) {
 					detachRenderer();
@@ -1161,22 +1623,35 @@ export function openEmulatedWin2kApp(
 					});
 					if (disposed || !renderer) return;
 
-					detachRenderer = renderer.attachToKernel(hleKernel);
-					hostSync.attachKernel(hleKernel);
-					hostSync.onWindowTree(hleKernel.getWindowTreeSnapshot());
-					renderer.focusPrimaryWindow();
+					const isConsoleApp = hleKernel.loadedImage?.info.subsystem === 3;
+					if (isConsoleApp) {
+						renderer.destroy();
+						renderer = null;
+						const resolvedConsoleStyle: 'classic' | 'win11-terminal' =
+							spec.consoleStyle ??
+							(win.content.closest('.kd-profile-win11') ? 'win11-terminal' : 'classic');
+						conhostView = mountWin32ConhostView({
+							hostEl: stage,
+							win,
+							hleKernel,
+							style: resolvedConsoleStyle,
+							initialTitle: spec.title,
+							onTitleChange: (title) => processHandle.updateTitle(title),
+						});
+					} else {
+						detachRenderer = renderer.attachToKernel(hleKernel);
+						hostSync.attachKernel(hleKernel);
+						hostSync.onWindowTree(hleKernel.getWindowTreeSnapshot());
+						renderer.focusPrimaryWindow();
+					}
 
 					stepLoopHandle = hleKernel.stepLoop({
 						maxInstructionsPerFrame: 500_000,
 						frameIntervalMs: 16,
 						onExit: (result: X86HleRunResult) => {
 							if (disposed) return;
-							if (result.exitCode === 0 && hostSync.sawPrimaryWindow()) {
-								const hasVisibleWin =
-									selectPrimaryWin32Window(hleKernel.getWindowTreeSnapshot().windows) !== null;
-								if (!hasVisibleWin) {
-									win.close();
-								}
+							if (isConsoleApp || (result.exitCode === 0 && hostSync.sawPrimaryWindow())) {
+								win.close();
 								return;
 							}
 							if (result.exitCode !== 0 || !hostSync.sawPrimaryWindow()) {
@@ -1306,6 +1781,7 @@ export function openBundledWin32App(
 			});
 			const hostSync = createHostWindowSync(win, stage, () => renderer, spec);
 			let detachRenderer: (() => void) | null = null;
+			let conhostView: MountedConhostView | null = null;
 			let stepLoopHandle: X86HleStepLoopHandle | null = null;
 			const stderrChunks: string[] = [];
 
@@ -1315,6 +1791,10 @@ export function openBundledWin32App(
 				if (stepLoopHandle) {
 					stepLoopHandle.stop();
 					stepLoopHandle = null;
+				}
+				if (conhostView) {
+					conhostView.dispose();
+					conhostView = null;
 				}
 				if (detachRenderer) {
 					detachRenderer();
@@ -1488,10 +1968,32 @@ export function openBundledWin32App(
 					});
 					if (disposed || !renderer) return;
 
-					detachRenderer = renderer.attachToKernel(hleKernel);
-					hostSync.attachKernel(hleKernel);
-					hostSync.onWindowTree(hleKernel.getWindowTreeSnapshot());
-					renderer.focusPrimaryWindow();
+					const isConsoleApp = hleKernel.loadedImage?.info.subsystem === 3;
+					let bundledConhostView: MountedConhostView | null = null;
+					if (isConsoleApp) {
+						renderer.destroy();
+						renderer = null;
+						const resolvedConsoleStyle: 'classic' | 'win11-terminal' =
+							spec.consoleStyle ??
+							(win.content.closest('.kd-profile-win11') ? 'win11-terminal' : 'classic');
+						bundledConhostView = mountWin32ConhostView({
+							hostEl: stage,
+							win,
+							hleKernel,
+							style: resolvedConsoleStyle,
+							initialTitle: spec.title,
+							onTitleChange: (title) => processHandle.updateTitle(title),
+						});
+						detachRenderer = () => {
+							bundledConhostView?.dispose();
+							bundledConhostView = null;
+						};
+					} else {
+						detachRenderer = renderer.attachToKernel(hleKernel);
+						hostSync.attachKernel(hleKernel);
+						hostSync.onWindowTree(hleKernel.getWindowTreeSnapshot());
+						renderer.focusPrimaryWindow();
+					}
 
 					stepLoopHandle = hleKernel.stepLoop({
 						maxInstructionsPerFrame: 8_000_000,
@@ -1499,12 +2001,8 @@ export function openBundledWin32App(
 						frameIntervalMs: 16,
 						onExit: (result: X86HleRunResult) => {
 							if (disposed) return;
-							if (result.exitCode === 0 && hostSync.sawPrimaryWindow()) {
-								const hasVisibleWin =
-									selectPrimaryWin32Window(hleKernel.getWindowTreeSnapshot().windows) !== null;
-								if (!hasVisibleWin) {
-									win.close();
-								}
+							if (isConsoleApp || (result.exitCode === 0 && hostSync.sawPrimaryWindow())) {
+								win.close();
 								return;
 							}
 							if (result.exitCode !== 0 || !hostSync.sawPrimaryWindow()) {
@@ -1785,6 +2283,432 @@ export function openSupermiumWin32App(
 			return () => {
 				disposed = true;
 				abortController.abort();
+				stopRuntime();
+			};
+		},
+	});
+}
+
+function createDwmButtonGlyph(kind: 'min' | 'max' | 'close'): SVGSVGElement {
+	const ns = 'http://www.w3.org/2000/svg';
+	const svg = document.createElementNS(ns, 'svg');
+	svg.setAttribute('viewBox', '0 0 10 10');
+	svg.setAttribute('width', '10');
+	svg.setAttribute('height', '10');
+	svg.setAttribute('class', 'w32-dwm-btn-glyph');
+	svg.setAttribute('aria-hidden', 'true');
+	if (kind === 'min') {
+		const line = document.createElementNS(ns, 'line');
+		line.setAttribute('x1', '1');
+		line.setAttribute('y1', '8');
+		line.setAttribute('x2', '9');
+		line.setAttribute('y2', '8');
+		line.setAttribute('stroke', 'currentColor');
+		line.setAttribute('stroke-width', '1.4');
+		svg.appendChild(line);
+	} else if (kind === 'max') {
+		const rect = document.createElementNS(ns, 'rect');
+		rect.setAttribute('x', '1.5');
+		rect.setAttribute('y', '1.5');
+		rect.setAttribute('width', '7');
+		rect.setAttribute('height', '7');
+		rect.setAttribute('fill', 'none');
+		rect.setAttribute('stroke', 'currentColor');
+		rect.setAttribute('stroke-width', '1.3');
+		svg.appendChild(rect);
+	} else {
+		const l1 = document.createElementNS(ns, 'line');
+		l1.setAttribute('x1', '2');
+		l1.setAttribute('y1', '2');
+		l1.setAttribute('x2', '8');
+		l1.setAttribute('y2', '8');
+		l1.setAttribute('stroke', 'currentColor');
+		l1.setAttribute('stroke-width', '1.4');
+		const l2 = document.createElementNS(ns, 'line');
+		l2.setAttribute('x1', '8');
+		l2.setAttribute('y1', '2');
+		l2.setAttribute('x2', '2');
+		l2.setAttribute('y2', '8');
+		l2.setAttribute('stroke', 'currentColor');
+		l2.setAttribute('stroke-width', '1.4');
+		svg.append(l1, l2);
+	}
+	return svg;
+}
+
+export function openWin32ExeFromVmDisk(
+	api: DesktopAPI,
+	mount: MountedVmDisk,
+	relPath: string,
+	extraArgs: readonly string[] = [],
+): DesktopWindow {
+	const normRel = normalizeVmRelPath(relPath);
+	const exeName = basenameOf(normRel) || 'program.exe';
+	const parentSlash = normRel.lastIndexOf('/');
+	const parentRel = parentSlash > 0 ? normRel.slice(0, parentSlash) : '/';
+	const cwdWin = vmMountPathToWinPath(mount.vmId, parentRel);
+	const appId = `vm-exe-${mount.vmId}-${exeName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
+	const defaultIcon = iconUrl('mimetypes/24/application-x-executable.png');
+
+	return api.openWindow({
+		title: exeName,
+		appId,
+		icon: defaultIcon,
+		width: 640,
+		height: 460,
+		minWidth: 220,
+		minHeight: 160,
+		resizable: true,
+		frameless: true,
+		render: (win: DesktopWindow) => {
+			win.element.classList.add('vo-window-win32-seamless');
+
+			const dwmWin = document.createElement('div');
+			dwmWin.className = 'w32-dwm-win';
+			dwmWin.dataset.dwmStyle = mount.dwmStyle;
+			dwmWin.dataset.active = 'true';
+			dwmWin.dataset.maximized = 'false';
+			dwmWin.style.position = 'relative';
+			dwmWin.style.width = '100%';
+			dwmWin.style.height = '100%';
+
+			const glassSheet = document.createElement('div');
+			glassSheet.className = 'w32-dwm-glass-sheet';
+
+			const titlebar = document.createElement('div');
+			titlebar.className = 'w32-dwm-titlebar';
+
+			const dwmIcon = document.createElement('img');
+			dwmIcon.className = 'w32-dwm-icon';
+			dwmIcon.src = defaultIcon;
+			dwmIcon.alt = '';
+			dwmIcon.draggable = false;
+
+			const dwmTitle = document.createElement('span');
+			dwmTitle.className = 'w32-dwm-title';
+			dwmTitle.textContent = exeName;
+
+			const controls = document.createElement('div');
+			controls.className = 'w32-dwm-controls';
+
+			const makeCaptionBtn = (
+				kind: 'min' | 'max' | 'close',
+				label: string,
+				onClick: () => void,
+			): HTMLButtonElement => {
+				const btn = document.createElement('button');
+				btn.type = 'button';
+				btn.className = `w32-dwm-btn w32-dwm-btn-${kind}`;
+				btn.title = label;
+				btn.setAttribute('aria-label', label);
+				btn.appendChild(createDwmButtonGlyph(kind));
+				btn.addEventListener('pointerdown', (ev) => {
+					ev.stopPropagation();
+				});
+				btn.addEventListener('click', (ev) => {
+					ev.stopPropagation();
+					onClick();
+				});
+				return btn;
+			};
+
+			controls.append(
+				makeCaptionBtn('min', 'Minimize', () => win.minimize()),
+				makeCaptionBtn('max', 'Maximize', () => win.toggleMaximize()),
+				makeCaptionBtn('close', 'Close', () => win.close()),
+			);
+			titlebar.append(dwmIcon, dwmTitle, controls);
+
+			const unbindTitlebar = win.bindTitlebar(titlebar);
+			const unsubState = win.onStateChange?.(({ focused, maximized }) => {
+				dwmWin.dataset.active = String(focused);
+				dwmWin.dataset.maximized = String(maximized);
+			});
+
+			const clientWrap = document.createElement('div');
+			clientWrap.className = 'w32-dwm-client';
+			clientWrap.style.display = 'flex';
+			clientWrap.style.flexDirection = 'column';
+
+			const stage = document.createElement('div');
+			stage.style.flex = '1';
+			stage.style.width = '100%';
+			stage.style.height = '100%';
+			stage.style.position = 'relative';
+			stage.style.overflow = 'hidden';
+			stage.style.display = 'block';
+
+			clientWrap.append(stage);
+			dwmWin.append(glassSheet, titlebar, clientWrap);
+			win.content.replaceChildren(dwmWin);
+
+			const abortController = new AbortController();
+			let disposed = false;
+			const processHandle: LiveWin32ProcessHandle = registerLiveWin32Process({
+				imageName: exeName,
+				windowTitle: exeName,
+				workingSetBytes: 8 * 1024 * 1024,
+				terminate: () => win.close(),
+			});
+
+			const setWindowTitle = (nextTitle: string): void => {
+				const clean = nextTitle.trim();
+				if (!clean || disposed) return;
+				dwmTitle.textContent = clean;
+				win.setTitle(clean);
+				processHandle.updateTitle(clean);
+			};
+
+			let renderer: Win32HtmlRenderer | null = new Win32HtmlRenderer(stage, {
+				theme: 'win2k',
+				winTheme: mount.winTheme,
+				embedded: true,
+				autoInjectStyles: true,
+				enableAudio: true,
+				onTitleChange: (title) => {
+					if (!disposed && isCleanWin32Title(title)) {
+						setWindowTitle(title);
+					}
+				},
+				createSecondaryWindowHost: (snap, onUserClose) => {
+					if (disposed) return null;
+					return createSecondaryDesktopWindowHost(api, win, { id: appId }, 'win2k', snap, onUserClose);
+				},
+			});
+
+			stage.addEventListener('pointerdown', (ev) => {
+				const target = ev.target as HTMLElement | null;
+				if (target?.closest('.w32-window:not(.w32-embedded-primary), .w32-msgbox-backdrop')) {
+					return;
+				}
+				renderer?.focusPrimaryWindow();
+			});
+
+			const hostSync = createHostWindowSync(win, stage, () => renderer, { minWidth: 220, minHeight: 160 });
+			let detachRenderer: (() => void) | null = null;
+			let stepLoopHandle: X86HleStepLoopHandle | null = null;
+			const stderrChunks: string[] = [];
+
+			const stopRuntime = (): void => {
+				processHandle.unregister();
+				hostSync.dispose();
+				if (stepLoopHandle) {
+					stepLoopHandle.stop();
+					stepLoopHandle = null;
+				}
+				if (detachRenderer) {
+					detachRenderer();
+					detachRenderer = null;
+				}
+				if (renderer) {
+					renderer.destroy();
+					renderer = null;
+				}
+			};
+
+			const showError = (heading: string, err: unknown): void => {
+				if (disposed) return;
+				stopRuntime();
+				const { summary, detail } = formatError(err);
+
+				const errorPane = document.createElement('div');
+				errorPane.style.flex = '1';
+				errorPane.style.display = 'flex';
+				errorPane.style.flexDirection = 'column';
+				errorPane.style.padding = '16px';
+				errorPane.style.gap = '8px';
+				errorPane.style.overflow = 'auto';
+				errorPane.style.background = '#d4d0c8';
+				errorPane.style.color = '#000000';
+				errorPane.style.userSelect = 'text';
+
+				const titleEl = document.createElement('div');
+				titleEl.style.fontWeight = '700';
+				titleEl.style.color = '#800000';
+				titleEl.textContent = heading;
+
+				const targetEl = document.createElement('div');
+				targetEl.style.fontSize = '11px';
+				targetEl.style.color = '#404040';
+				targetEl.textContent = `VM disk path: ${vmMountPathToWinPath(mount.vmId, normRel)} (${mount.displayLabel})`;
+
+				const msgEl = document.createElement('pre');
+				msgEl.style.margin = '0';
+				msgEl.style.padding = '8px';
+				msgEl.style.background = '#ffffff';
+				msgEl.style.border = '1px solid #808080';
+				msgEl.style.whiteSpace = 'pre-wrap';
+				msgEl.style.wordBreak = 'break-word';
+				msgEl.style.fontFamily = 'monospace';
+				msgEl.style.fontSize = '11px';
+				const lines = [summary];
+				if (stderrChunks.length > 0) lines.push('', 'stderr:', stderrChunks.join(''));
+				if (detail) lines.push('', detail);
+				msgEl.textContent = lines.join('\n');
+
+				errorPane.append(titleEl, targetEl, msgEl);
+				stage.replaceChildren(errorPane);
+			};
+
+			const boot = async (): Promise<void> => {
+				try {
+					const [exeBytes, vibeKernel] = await Promise.all([
+						mount.readFile(normRel),
+						getKernel(),
+					]);
+					if (disposed || !renderer) return;
+
+					const iconDataUrl = extractPePrimaryIconDataUrl(exeBytes, { size: 32 });
+					if (iconDataUrl && !disposed) {
+						dwmIcon.src = iconDataUrl;
+						win.setIcon(iconDataUrl);
+					}
+
+					const vmFs = createVmMountedNtFs(vibeKernel.fs, mount);
+					const ntKernel = new NtKernel(vmFs);
+					await ntKernel.init();
+					if (disposed || !renderer) return;
+
+					const files: Record<string, Uint8Array> = {
+						[exeName.toLowerCase()]: exeBytes,
+					};
+
+					// Pre-stage companion DLLs in the same folder on the VM disk (best effort).
+					try {
+						const siblings = await mount.listDir(parentRel);
+						const dllCandidates = siblings
+							.filter(
+								(e) =>
+									!e.directory &&
+									/\.dll$/i.test(e.name) &&
+									e.size > 0 &&
+									e.size <= 16 * 1024 * 1024 &&
+									!HLE_OVERRIDE_DLLS.has(e.name.toLowerCase()),
+							)
+							.slice(0, 12);
+						await Promise.all(
+							dllCandidates.map(async (entry) => {
+								try {
+									files[entry.name.toLowerCase()] = await mount.readFile(entry.relPath);
+								} catch {
+									// Ignore unreadable companion DLL.
+								}
+							}),
+						);
+					} catch {
+						// Companion scan is best effort; runtime DLL lookup also reads C:\ directly.
+					}
+					if (disposed || !renderer) return;
+
+					const launchArgs = extraArgs.filter((a) => a.length > 0);
+					const commandLine =
+						launchArgs.length > 0
+							? [exeName, ...launchArgs.map(quoteWinArg)].join(' ')
+							: exeName;
+
+					const hleKernel = new X86HleKernel({
+						kernel: ntKernel,
+						commandLine,
+						pid: processHandle.pid,
+						systemProvider: win32SystemProvider,
+						netTransport: createFetchWinNetTransport((url, init) =>
+							stompFetch(url, init as Parameters<typeof stompFetch>[1]),
+						),
+						callbacks: {
+							onStderr: (text) => {
+								if (stderrChunks.length < 64) stderrChunks.push(text);
+							},
+							onWindowTreeUpdate: (tree) => {
+								if (disposed || !renderer) return;
+								renderer.renderWindowTree(tree);
+								hostSync.onWindowTree(tree);
+							},
+							onFramebufferUpdate: (hwnd, width, height, rgba) => {
+								if (disposed || !renderer) return;
+								renderer.updateFramebuffer(hwnd, width, height, rgba);
+							},
+							onMessageBox: (event) => {
+								if (!disposed) {
+									openWin32MessageBox(api, event, win);
+								}
+								return 1;
+							},
+							onOpenHelp: ({ helpFile, command }) => {
+								if (!disposed) {
+									openWin32HtmlHelp(api, helpFile, command);
+								}
+							},
+							onFileDialog: (req) => {
+								if (disposed) return Promise.resolve(null);
+								return handleWin32FileDialog(ntKernel, req);
+							},
+							onShellExecute: (req) => {
+								if (disposed) return false;
+								return handleWin32ShellExecute(api, req);
+							},
+							onRunFileDialog: (req) => {
+								if (disposed) return Promise.resolve(null);
+								return openWin32RunDialog(api, ntKernel, req, win);
+							},
+							onBrowseFolder: (req) => {
+								if (disposed) return Promise.resolve(null);
+								return handleWin32BrowseFolder(ntKernel, req);
+							},
+							onAudioPcm: (packet) => {
+								if (disposed || !renderer) return;
+								renderer.playAudioPcm(packet.sampleRate, packet.channels, packet.format, packet.pcm);
+							},
+						},
+					});
+
+					await hleKernel.loadBundle({
+						exeName,
+						files,
+						args: launchArgs.length > 0 ? [...launchArgs] : undefined,
+						cwd: cwdWin,
+					});
+					if (disposed || !renderer) return;
+
+					detachRenderer = renderer.attachToKernel(hleKernel);
+					hostSync.attachKernel(hleKernel);
+					hostSync.onWindowTree(hleKernel.getWindowTreeSnapshot());
+					renderer.focusPrimaryWindow();
+
+					stepLoopHandle = hleKernel.stepLoop({
+						maxInstructionsPerFrame: 500_000,
+						frameIntervalMs: 16,
+						onExit: (result: X86HleRunResult) => {
+							if (disposed) return;
+							if (result.exitCode === 0 && hostSync.sawPrimaryWindow()) {
+								win.close();
+								return;
+							}
+							if (result.exitCode !== 0 || !hostSync.sawPrimaryWindow()) {
+								const extra = result.stderr.trim() || result.stdout.trim();
+								const msg = extra
+									? `${exeName} exited with code ${result.exitCode}\n\n${extra}`
+									: `${exeName} exited with code ${result.exitCode} after ${result.instructions} instructions.`;
+								showError(`${exeName} exited`, new Error(msg));
+							}
+						},
+						onError: (err: unknown) => {
+							if (disposed || isAbortError(err)) return;
+							showError(`Win32 runtime error in ${exeName}`, err);
+						},
+					});
+				} catch (err) {
+					if (disposed || isAbortError(err)) return;
+					showError(`Failed to launch ${exeName}`, err);
+				}
+			};
+
+			void boot();
+
+			return () => {
+				disposed = true;
+				abortController.abort();
+				unbindTitlebar();
+				unsubState?.();
 				stopRuntime();
 			};
 		},

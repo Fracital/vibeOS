@@ -237,7 +237,7 @@ export function parseExportTable(
 	const dirRva = exportDir.virtualAddress >>> 0;
 	const dirEndRva = (dirRva + exportDir.size) >>> 0;
 	const dirAddr = (baseAddr + dirRva) >>> 0;
-	if (dirAddr + 40 > mem.byteLength) {
+	if (!mem.isMapped(dirAddr, 40)) {
 		return result;
 	}
 
@@ -256,7 +256,7 @@ export function parseExportTable(
 
 	const eatAddr = (baseAddr + addressOfFunctionsRva) >>> 0;
 	const maxFuncs = Math.min(numberOfFunctions, 65536);
-	if (addressOfFunctionsRva > 0 && eatAddr + maxFuncs * 4 <= mem.byteLength) {
+	if (addressOfFunctionsRva > 0 && mem.isMapped(eatAddr, maxFuncs * 4)) {
 		for (let i = 0; i < maxFuncs; i++) {
 			const funcRva = mem.readU32(eatAddr + i * 4);
 			if (funcRva === 0) continue;
@@ -279,8 +279,8 @@ export function parseExportTable(
 	if (
 		addressOfNamesRva > 0 &&
 		addressOfNameOrdinalsRva > 0 &&
-		namesAddr + maxNames * 4 <= mem.byteLength &&
-		ordinalsAddr + maxNames * 2 <= mem.byteLength
+		mem.isMapped(namesAddr, maxNames * 4) &&
+		mem.isMapped(ordinalsAddr, maxNames * 2)
 	) {
 		for (let i = 0; i < maxNames; i++) {
 			const symNameRva = mem.readU32(namesAddr + i * 4);
@@ -315,7 +315,7 @@ export function parseTlsDirectory(
 		return null;
 	}
 	const dirAddr = ((imageBase >>> 0) + (tlsDir.virtualAddress >>> 0)) >>> 0;
-	if (dirAddr + 24 > mem.byteLength) {
+	if (!mem.isMapped(dirAddr, 24)) {
 		return null;
 	}
 	return {
@@ -335,7 +335,10 @@ function mapPeSections(
 	loadBase: number,
 	alignedImageSize: number,
 ): void {
-	mem.ensureCapacity(loadBase + alignedImageSize);
+	const highMapped = mem.isHighMapped(loadBase, alignedImageSize);
+	if (!highMapped) {
+		mem.ensureCapacity(loadBase + alignedImageSize);
+	}
 	mem.zero(loadBase, alignedImageSize);
 
 	const headerLen = Math.min(info.sizeOfHeaders, bytes.length);
@@ -347,7 +350,9 @@ function mapPeSections(
 		const dest = (loadBase + sec.virtualAddress) >>> 0;
 		const span = Math.max(sec.virtualSize, sec.sizeOfRawData);
 		if (span > 0) {
-			mem.ensureCapacity(dest + span);
+			if (!highMapped) {
+				mem.ensureCapacity(dest + span);
+			}
 			mem.zero(dest, span);
 		}
 		if (sec.sizeOfRawData > 0 && sec.pointerToRawData < bytes.length) {
@@ -437,7 +442,7 @@ export class ModuleLoader {
 		return false;
 	}
 
-	private chooseLoadBase(preferredBase: number, alignedImageSize: number): number {
+	private chooseLoadBase(preferredBase: number, alignedImageSize: number, hasRelocations = true): number {
 		const pref = preferredBase >>> 0;
 		const fitsInMemory =
 			pref >= MIN_MODULE_BASE &&
@@ -454,6 +459,18 @@ export class ModuleLoader {
 			} else {
 				return pref;
 			}
+		}
+
+		// Non-relocatable high-base system images (such as cmd.exe at 0x4AD00000) cannot be rebased;
+		// map their preferred VA range via GuestMemory high-region translation.
+		if (
+			!hasRelocations &&
+			pref >= MIN_MODULE_BASE &&
+			pref + alignedImageSize <= HLE_THUNK_BASE &&
+			!this.overlapsLoadedModule(pref, alignedImageSize) &&
+			this.mem.mapHighRegion(pref, alignedImageSize)
+		) {
+			return pref;
 		}
 
 		// Rebase into a guaranteed free virtual allocation inside GuestMemory.
@@ -582,7 +599,9 @@ export class ModuleLoader {
 		const requestedBase =
 			options.preferredBase !== undefined ? options.preferredBase >>> 0 : preferredBase;
 		const alignedImageSize = alignUp(Math.max(info.sizeOfImage, PAGE_SIZE), PAGE_SIZE);
-		const loadBase = this.chooseLoadBase(requestedBase, alignedImageSize);
+		const relocDir = info.dataDirectories[5];
+		const hasRelocations = !!(relocDir && relocDir.virtualAddress !== 0 && relocDir.size > 0);
+		const loadBase = this.chooseLoadBase(requestedBase, alignedImageSize, hasRelocations);
 
 		mapPeSections(bytes, info, this.mem, loadBase, alignedImageSize);
 		const relocationsApplied = applyRelocations(this.mem, loadBase, preferredBase, info);
@@ -643,7 +662,7 @@ export class ModuleLoader {
 
 		let descAddr = (mod.loadBase + importDir.virtualAddress) >>> 0;
 		for (let d = 0; d < 256; d++, descAddr += 20) {
-			if (descAddr + 20 > this.mem.byteLength) break;
+			if (!this.mem.isMapped(descAddr, 20)) break;
 			const originalFirstThunk = this.mem.readU32(descAddr + 0);
 			const timeDateStamp = this.mem.readU32(descAddr + 4);
 			const forwarderChain = this.mem.readU32(descAddr + 8);

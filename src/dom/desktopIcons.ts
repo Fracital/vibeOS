@@ -11,7 +11,16 @@ import {
 } from './guestClipboard';
 import { isGuestDrag, guestDragEffect, dropGuestFiles } from './guestDrag';
 import { isInsideTrash, moveToTrash } from './trash';
+import type { DesktopAPI } from './types';
 import { assetUrl } from './types';
+import type { DesktopEntry } from './desktopEntry';
+import { desktopEntryFromText } from './desktopEntry';
+import { entryIcon, iconSrcset, launchEntry, setIconImage } from './appRegistry';
+import {
+	openFilePropertiesDialog,
+	openLauncherEditorDialog,
+	openWithDialog,
+} from './xfceLauncherDialog';
 import './desktopIcons.css';
 
 const desktopDirectory = '/home/user/Desktop';
@@ -23,6 +32,7 @@ interface DesktopIconEntry {
 	directory: boolean;
 	size: number;
 	modified: number;
+	desktopEntry?: DesktopEntry | null;
 }
 
 interface Placement {
@@ -32,6 +42,7 @@ interface Placement {
 
 export interface DesktopIconOptions {
 	host: HTMLElement;
+	api?: DesktopAPI;
 	openFileManager(path: string): void;
 	openFile?(path: string): void;
 }
@@ -73,13 +84,38 @@ const loadPlacements = (): Record<string, Placement> => {
 	}
 };
 
+const applyDesktopEntryIcon = (img: HTMLImageElement, entry: DesktopIconEntry): void => {
+	const icon = entry.desktopEntry?.icon?.trim();
+	if (icon) {
+		if (/^(?:https?:|data:|blob:)/i.test(icon)) {
+			img.src = icon;
+			return;
+		}
+		if (icon.startsWith('/')) {
+			img.src = assetUrl(icon);
+			return;
+		}
+		const resolved = entryIcon(icon);
+		const srcset = iconSrcset(resolved);
+		if (srcset) {
+			img.sizes = '42px';
+			img.srcset = srcset;
+		}
+		setIconImage(img, icon);
+		return;
+	}
+	img.src = iconFor(entry);
+};
+
 const iconFor = (entry: DesktopIconEntry): string =>
 	assetUrl(
 		entry.directory
 			? '/tango/places/32/folder.png'
-			: /\.(txt|md|json|js|mjs|ts|css|html|xml|yml|yaml|sh|log)$/i.test(entry.name)
-				? '/tango/mimetypes/32/text-x-generic.png'
-				: '/tango/mimetypes/32/package-x-generic.png'
+			: entry.name.endsWith('.desktop')
+				? '/tango/mimetypes/32/application-x-executable.png'
+				: /\.(txt|md|json|js|mjs|ts|css|html|xml|yml|yaml|sh|log)$/i.test(entry.name)
+					? '/tango/mimetypes/32/text-x-generic.png'
+					: '/tango/mimetypes/32/package-x-generic.png'
 	);
 
 const readableSize = (size: number): string =>
@@ -230,11 +266,18 @@ export const mountDesktopIcons = (options: DesktopIconOptions): DesktopIconContr
 		if (paths.length) guestClipboardSet({ path: paths[0], paths, cut });
 	};
 	const showProperties = async (entry: DesktopIconEntry): Promise<void> => {
+		if (options.api) {
+			await openFilePropertiesDialog(options.api, entry.path, () => void refresh());
+			return;
+		}
 		const info = await fs.stat(entry.path);
 		if (disposed) return;
 		dismissDialog();
 		const overlay = document.createElement('div');
 		overlay.className = 'vo-desktop-icon-dialog';
+		overlay.addEventListener('click', (event) => {
+			if (event.target === overlay) dismissDialog();
+		});
 		const panel = document.createElement('section');
 		panel.className = 'vo-desktop-icon-properties';
 		panel.setAttribute('role', 'dialog');
@@ -261,6 +304,9 @@ export const mountDesktopIcons = (options: DesktopIconOptions): DesktopIconContr
 		close.addEventListener('click', dismissDialog);
 		panel.append(close);
 		overlay.append(panel);
+		overlay.addEventListener('keydown', (event) => {
+			if (event.key === 'Escape') dismissDialog();
+		});
 		options.host.append(overlay);
 		dialog = overlay;
 		close.focus();
@@ -272,6 +318,12 @@ export const mountDesktopIcons = (options: DesktopIconOptions): DesktopIconContr
 		dismissDialog();
 		const overlay = document.createElement('div');
 		overlay.className = 'vo-desktop-icon-dialog';
+		overlay.addEventListener('click', (event) => {
+			if (event.target === overlay) dismissDialog();
+		});
+		overlay.addEventListener('keydown', (event) => {
+			if (event.key === 'Escape') dismissDialog();
+		});
 		const panel = document.createElement('section');
 		panel.className = 'vo-desktop-icon-properties';
 		panel.setAttribute('role', 'dialog');
@@ -305,6 +357,10 @@ export const mountDesktopIcons = (options: DesktopIconOptions): DesktopIconContr
 	const openFile = async (entry: DesktopIconEntry): Promise<void> => {
 		if (entry.directory) {
 			options.openFileManager(entry.path);
+			return;
+		}
+		if (entry.desktopEntry) {
+			await launchEntry(entry.desktopEntry);
 			return;
 		}
 		if (options.openFile) {
@@ -419,6 +475,17 @@ export const mountDesktopIcons = (options: DesktopIconOptions): DesktopIconContr
 			popup.append(button);
 		};
 		if (!multiple) add('Open', () => openFile(entry));
+		if (!multiple && !entry.directory && options.api)
+			add('Open With...', () => openWithDialog(options.api!, entry.path));
+		if (!multiple && !entry.directory && entry.name.endsWith('.desktop') && options.api)
+			add('Edit Launcher...', () =>
+				void openLauncherEditorDialog({
+					api: options.api!,
+					mode: 'edit',
+					filePath: entry.path,
+					onSaved: () => void refresh(),
+				})
+			);
 		if (!multiple && entry.directory) add('Open in New Window', () => options.openFileManager(entry.path));
 		add('Cut', () => copySelection(true));
 		add('Copy', () => copySelection(false));
@@ -470,14 +537,18 @@ export const mountDesktopIcons = (options: DesktopIconOptions): DesktopIconContr
 			button.type = 'button';
 			button.className = 'vo-desktop-icon';
 			button.dataset.path = entry.path;
-			button.title = entry.name;
+			button.dataset.name = entry.name;
+			const displayName = entry.desktopEntry?.name || entry.name;
+			button.title = entry.desktopEntry?.comment
+				? `${displayName} (${entry.desktopEntry.comment})`
+				: displayName;
 			button.setAttribute('aria-selected', String(selectedPaths.has(entry.path)));
 			if (selectedPaths.has(entry.path)) button.classList.add('vo-selected');
 			const img = document.createElement('img');
-			img.src = iconFor(entry);
+			applyDesktopEntryIcon(img, entry);
 			img.alt = '';
 			const title = document.createElement('span');
-			title.textContent = entry.name;
+			title.textContent = displayName;
 			button.append(img, title);
 			const saved = placements[entry.name];
 			let column = saved?.column ?? -1;
@@ -531,7 +602,7 @@ export const mountDesktopIcons = (options: DesktopIconOptions): DesktopIconContr
 								.filter((icon) => selectedPaths.has(icon.dataset.path ?? ''))
 								.map((icon) => ({
 									icon,
-									name: icon.title,
+									name: icon.dataset.name ?? icon.title,
 									column: Math.round(icon.offsetLeft / 94),
 									row: Math.round(icon.offsetTop / 102),
 								}))
@@ -737,12 +808,26 @@ export const mountDesktopIcons = (options: DesktopIconOptions): DesktopIconContr
 							try {
 								const path = desktopDirectory + '/' + name;
 								const stat = await kernel.fs.stat(path);
+								let desktopEntry: DesktopEntry | null = null;
+								if (!stat.isDirectory && name.endsWith('.desktop')) {
+									try {
+										const bytes = await fs.readFile(path);
+										const text = new TextDecoder().decode(bytes);
+										desktopEntry = desktopEntryFromText(
+											name,
+											path,
+											text,
+											navigator.language || 'en'
+										);
+									} catch {}
+								}
 								return {
 									name,
 									path,
 									directory: stat.isDirectory,
 									size: stat.size,
 									modified: stat.mtimeMs,
+									desktopEntry,
 								};
 							} catch {
 								return prior.get(name) ?? null;

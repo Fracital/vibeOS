@@ -1,0 +1,908 @@
+// Live VM Disk Registry and Mount Bridge for vibeOS.
+// Tracks running vibeBox VMs, exposes their primary disk at /mnt/vm/<vmId>
+// (supporting FAT12/16/32, NTFS, exFAT, ext2/3/4 over cached BlockDevice reads),
+// routes .exe launches to vibeDOS Suite (Win32 HLE) with C:\ = VM disk and
+// Z:\ = vibeOS root (/), and stages non-EXE files to native vibeOS apps.
+
+import type { DesktopAPI } from './types';
+import type { VmConfig, VmOsFamily, VmStorageSlot } from './vibebox/model';
+import type { BlockDevice, DiskFilesystem } from '../storage/fs/blockDevice';
+import type { DwmStyleProfile } from '../nt/x86hle/dwmCompositor';
+import type { Win32WindowsTheme } from '../nt/x86hle/htmlRenderer';
+import type { NtFsLike, NtFsStat } from '../nt/types';
+
+export const VM_MOUNT_ROOT = '/mnt/vm';
+export const DEFAULT_VM_DISK_ICON = 'devices/16/drive-harddisk.png';
+const DEFAULT_REMOTE_CHUNK_SIZE = 262_144;
+const REMOTE_CACHE_MAX_CHUNKS = 256;
+const DEFAULT_WINE_PREFIX = '/home/user/.wine';
+
+export interface VmDiskStat {
+	isFile: boolean;
+	isDirectory: boolean;
+	size: number;
+	mtimeMs: number;
+}
+
+export interface VmDiskDirEntry {
+	name: string;
+	path: string;
+	relPath: string;
+	directory: boolean;
+	size: number;
+	modified: number;
+}
+
+export interface MountedVmDisk {
+	readonly vmId: string;
+	readonly name: string;
+	readonly displayLabel: string;
+	readonly mountPath: string;
+	readonly osFamily: VmOsFamily;
+	readonly osLabel: string;
+	readonly dwmStyle: DwmStyleProfile;
+	readonly winTheme: Win32WindowsTheme;
+	readonly icon: string;
+	readonly slot?: VmStorageSlot;
+	fsType?: string;
+	listDir(relPath?: string): Promise<VmDiskDirEntry[]>;
+	stat(relPath?: string): Promise<VmDiskStat>;
+	readFile(relPath: string): Promise<Uint8Array>;
+	exists(relPath: string): Promise<boolean>;
+}
+
+export interface RegisterRunningVmDiskOptions {
+	blockDevice?: BlockDevice;
+	fs?: DiskFilesystem;
+	icon?: string;
+}
+
+export interface ParsedVmMountPath {
+	vmId: string;
+	relPath: string;
+	mount: MountedVmDisk | undefined;
+}
+
+export type VmDiskOpenRoute =
+	| { kind: 'win32-exe'; vmId: string; relPath: string; winPath: string }
+	| { kind: 'image'; vmId: string; relPath: string }
+	| { kind: 'html'; vmId: string; relPath: string }
+	| { kind: 'text'; vmId: string; relPath: string }
+	| { kind: 'open-with'; vmId: string; relPath: string };
+
+export interface OpenVmDiskFileHandlers {
+	launchWin32Exe?: (api: DesktopAPI, mount: MountedVmDisk, relPath: string) => unknown | Promise<unknown>;
+	openStagedApp?: (appId: string, args: string[]) => boolean | Promise<boolean>;
+	openWith?: (api: DesktopAPI, stagedPath: string) => unknown | Promise<unknown>;
+	stageFile?: (mount: MountedVmDisk, relPath: string) => Promise<string>;
+}
+
+const WIN32_EXEC_RE = /\.(exe|com|bat|scr)$/i;
+const IMAGE_EXT_RE = /\.(png|jpe?g|gif|bmp|webp|svg|ico)$/i;
+const HTML_EXT_RE = /\.(html?|xhtml)$/i;
+const TEXT_EXT_RE = /\.(txt|ini|cfg|conf|inf|log|md|json|xml|csv|reg|cmd|ps1|sh|c|h|cpp|hpp|js|mjs|ts|css|py|yml|yaml)$/i;
+
+export function normalizePosix(path: string): string {
+	const raw = path.replace(/\\/g, '/');
+	const parts = raw.split('/');
+	const out: string[] = [];
+	for (const part of parts) {
+		if (!part || part === '.') continue;
+		if (part === '..') {
+			out.pop();
+		} else {
+			out.push(part);
+		}
+	}
+	return '/' + out.join('/');
+}
+
+export function normalizeVmRelPath(relPath = '/'): string {
+	const cleaned = relPath.replace(/\\/g, '/').replace(/^[A-Za-z]:/, '');
+	return normalizePosix(cleaned);
+}
+
+export function isWin32ExecutableName(name: string): boolean {
+	return WIN32_EXEC_RE.test(name.trim());
+}
+
+export function isVmMountPath(path: string): boolean {
+	const norm = normalizePosix(path);
+	return norm === VM_MOUNT_ROOT || norm.startsWith(`${VM_MOUNT_ROOT}/`);
+}
+
+export function parseVmMountPath(path: string): ParsedVmMountPath | null {
+	const norm = normalizePosix(path);
+	if (!norm.startsWith(`${VM_MOUNT_ROOT}/`)) return null;
+	const rest = norm.slice(VM_MOUNT_ROOT.length + 1);
+	if (!rest) return null;
+	const slash = rest.indexOf('/');
+	const vmId = slash >= 0 ? rest.slice(0, slash) : rest;
+	const relPath = slash >= 0 ? normalizePosix(rest.slice(slash)) : '/';
+	if (!vmId) return null;
+	return {
+		vmId,
+		relPath,
+		mount: mountedDisks.get(vmId),
+	};
+}
+
+export function vmMountPathToWinPath(mountPathOrVmId: string, relPath?: string): string {
+	let rel: string;
+	if (relPath !== undefined) {
+		rel = normalizeVmRelPath(relPath);
+	} else {
+		const parsed = parseVmMountPath(mountPathOrVmId);
+		rel = parsed ? parsed.relPath : normalizeVmRelPath(mountPathOrVmId);
+	}
+	if (rel === '/') return 'C:\\';
+	return `C:\\${rel.slice(1).replace(/\//g, '\\')}`;
+}
+
+export function winPathToVmMountPath(vmId: string, winPath: string): string {
+	const stripped = winPath
+		.trim()
+		.replace(/^\\\\\?\\|^\\\?\?\\/, '')
+		.replace(/^[A-Za-z]:/, '')
+		.replace(/\\/g, '/');
+	const rel = normalizePosix(stripped);
+	return rel === '/' ? `${VM_MOUNT_ROOT}/${vmId}` : `${VM_MOUNT_ROOT}/${vmId}${rel}`;
+}
+
+export function posixToZDrivePath(posixPath: string): string {
+	const norm = normalizePosix(posixPath);
+	if (norm === '/') return 'Z:\\';
+	return `Z:\\${norm.slice(1).replace(/\//g, '\\')}`;
+}
+
+export function zDrivePathToPosix(winPath: string): string | null {
+	const cleaned = winPath.trim().replace(/^\\\\\?\\|^\\\?\?\\/, '');
+	const match = /^([A-Za-z]):(.*)$/.exec(cleaned);
+	if (!match || match[1].toUpperCase() !== 'Z') return null;
+	const rest = match[2].replace(/\\/g, '/');
+	return normalizePosix(rest || '/');
+}
+
+export function cleanVmLabel(name: string): string {
+	return name.replace(/\s*\(vibeDOS\)\s*$/i, '').trim() || name.trim() || 'Windows VM';
+}
+
+export function inferVmDwmStyle(
+	vm: Pick<VmConfig, 'id' | 'name' | 'osFamily' | 'osLabel'>,
+): DwmStyleProfile {
+	const hay = `${vm.id} ${vm.name} ${vm.osLabel} ${vm.osFamily}`.toLowerCase();
+	if (/win11|windows\s*11|tiny11/.test(hay)) return 'mica-11';
+	if (/win10|windows\s*10|tiny10/.test(hay)) return 'fluent-10';
+	if (/win8|windows\s*8/.test(hay)) return 'metro-81';
+	if (/win7|windows\s*7|vista/.test(hay)) return 'aero-glass';
+	if (/winxp|windows\s*xp|sandboxp/.test(hay)) return 'luna-blue';
+	if (/win2k|windows\s*2000|winnt4|nt\s*4/.test(hay)) return 'classic2k';
+	if (/win98|windows\s*98|winme|windows\s*me/.test(hay)) return 'classic98';
+	if (/win95|windows\s*95|win31|windows\s*3|dos/.test(hay)) return 'classic95';
+	if (vm.osFamily === 'win2k') return 'classic2k';
+	if (vm.osFamily === 'win98') return 'classic98';
+	if (vm.osFamily === 'win95' || vm.osFamily === 'win31' || vm.osFamily === 'dos') return 'classic95';
+	return 'luna-blue';
+}
+
+export function dwmStyleToWin32HtmlTheme(style: DwmStyleProfile): Win32WindowsTheme {
+	switch (style) {
+		case 'classic95':
+		case 'classic98':
+		case 'classic2k':
+			return 'classic';
+		case 'luna-blue':
+		case 'luna-olive':
+		case 'luna-silver':
+			return 'luna-blue';
+		case 'aero-glass':
+		case 'metro-81':
+			return 'aero';
+		case 'fluent-10':
+			return 'fluent10';
+		case 'mica-11':
+			return 'mica11';
+		default:
+			return 'luna-blue';
+	}
+}
+
+export function classifyVmDiskFileRoute(vmId: string, relPath: string): VmDiskOpenRoute {
+	const normRel = normalizeVmRelPath(relPath);
+	const base = normRel.slice(normRel.lastIndexOf('/') + 1);
+	if (isWin32ExecutableName(base)) {
+		return {
+			kind: 'win32-exe',
+			vmId,
+			relPath: normRel,
+			winPath: vmMountPathToWinPath(vmId, normRel),
+		};
+	}
+	if (IMAGE_EXT_RE.test(base)) {
+		return { kind: 'image', vmId, relPath: normRel };
+	}
+	if (HTML_EXT_RE.test(base)) {
+		return { kind: 'html', vmId, relPath: normRel };
+	}
+	if (TEXT_EXT_RE.test(base)) {
+		return { kind: 'text', vmId, relPath: normRel };
+	}
+	return { kind: 'open-with', vmId, relPath: normRel };
+}
+
+// ---------------------------------------------------------------------------
+// Lazy caching BlockDevice for remote / preset / uploaded VM storage slots
+// ---------------------------------------------------------------------------
+
+function needsStompRelay(url: string): boolean {
+	try {
+		if (typeof location === 'undefined') return false;
+		const parsed = new URL(url, location.href);
+		if (parsed.origin === location.origin) return false;
+		if (parsed.origin === 'https://pages.eli.gift' && parsed.pathname.startsWith('/vibedos/')) {
+			return false;
+		}
+		return true;
+	} catch {
+		return true;
+	}
+}
+
+function inferPartfileFormat(slot: VmStorageSlot): 'range' | 'start' {
+	if (slot.partfileFormat) return slot.partfileFormat;
+	if (slot.url && /pixelsuft\.github\.io\/SandboXP\//i.test(slot.url)) {
+		return 'start';
+	}
+	return 'range';
+}
+
+function buildPartUrl(
+	baseUrl: string,
+	chunkIndex: number,
+	chunkSize: number,
+	partfileFormat: 'range' | 'start',
+): string {
+	const start = chunkIndex * chunkSize;
+	const end = start + chunkSize;
+	if (partfileFormat === 'start') {
+		const trimmed = baseUrl.endsWith('/') ? baseUrl.slice(0, -1) : baseUrl;
+		return `${trimmed}/xp-${start}.img`;
+	}
+	const prefix = baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`;
+	return `${prefix}${start}-${end}.img`;
+}
+
+class RemoteSlotBlockDevice implements BlockDevice {
+	size: number;
+	readonly sectorSize = 512;
+	private readonly slot: VmStorageSlot;
+	private readonly chunkSize: number;
+	private readonly useParts: boolean;
+	private readonly partfileFormat: 'range' | 'start';
+	private readonly useRelay: boolean;
+	private readonly cache = new Map<number, Uint8Array>();
+	private readonly inFlight = new Map<number, Promise<Uint8Array>>();
+	private fullBuffer: Uint8Array | null = null;
+
+	constructor(slot: VmStorageSlot) {
+		this.slot = slot;
+		this.chunkSize =
+			slot.fixedChunkSize && slot.fixedChunkSize >= 512
+				? slot.fixedChunkSize
+				: DEFAULT_REMOTE_CHUNK_SIZE;
+		this.useParts = Boolean(slot.useParts);
+		this.partfileFormat = inferPartfileFormat(slot);
+		this.useRelay = slot.url ? needsStompRelay(slot.url) : false;
+		this.size = slot.size && slot.size > 0 ? slot.size : 2 * 1024 * 1024 * 1024;
+	}
+
+	private putCache(idx: number, data: Uint8Array): void {
+		if (this.cache.has(idx)) this.cache.delete(idx);
+		this.cache.set(idx, data);
+		while (this.cache.size > REMOTE_CACHE_MAX_CHUNKS) {
+			const oldest = this.cache.keys().next().value;
+			if (oldest === undefined || oldest === 0) break;
+			this.cache.delete(oldest);
+		}
+	}
+
+	private async doFetch(url: string, headers: Record<string, string>): Promise<Response> {
+		if (this.useRelay) {
+			const { stompFetch } = await import('./browser');
+			return stompFetch(url, { headers });
+		}
+		return fetch(url, { headers });
+	}
+
+	private async fetchChunk(chunkIndex: number): Promise<Uint8Array> {
+		const hit = this.cache.get(chunkIndex);
+		if (hit) {
+			this.cache.delete(chunkIndex);
+			this.cache.set(chunkIndex, hit);
+			return hit;
+		}
+		const pending = this.inFlight.get(chunkIndex);
+		if (pending) return pending;
+
+		const task = this.fetchChunkInternal(chunkIndex).finally(() => {
+			this.inFlight.delete(chunkIndex);
+		});
+		this.inFlight.set(chunkIndex, task);
+		return task;
+	}
+
+	private async fetchChunkInternal(chunkIndex: number): Promise<Uint8Array> {
+		const url = this.slot.url;
+		if (!url) throw new Error(`VM disk slot "${this.slot.label}" has no URL`);
+		const start = chunkIndex * this.chunkSize;
+		const headers: Record<string, string> = {};
+		let requestUrl = url;
+
+		if (this.useParts) {
+			requestUrl = buildPartUrl(url, chunkIndex, this.chunkSize, this.partfileFormat);
+			if (this.useRelay) headers['Accept-Encoding'] = 'identity';
+		} else {
+			if (this.useRelay) headers['Accept-Encoding'] = 'identity';
+			const end = Math.min(this.size - 1, start + this.chunkSize - 1);
+			headers.Range = `bytes=${start}-${end}`;
+		}
+
+		const response = await this.doFetch(requestUrl, headers);
+		if (!response.ok) {
+			throw new Error(`HTTP ${response.status} reading VM disk chunk ${chunkIndex} (${this.slot.label})`);
+		}
+
+		const contentRange = response.headers.get('content-range');
+		const rangeMatch = contentRange?.match(/\/(\d+)$/);
+		if (rangeMatch) {
+			const total = Number(rangeMatch[1]);
+			if (total > 0) this.size = total;
+		}
+
+		let raw = new Uint8Array(await response.arrayBuffer());
+		if (!this.useParts && response.status === 200 && chunkIndex === 0 && raw.byteLength > this.chunkSize) {
+			this.fullBuffer = raw;
+			this.size = raw.byteLength;
+			return raw.subarray(0, Math.min(this.chunkSize, raw.byteLength));
+		}
+
+		if (this.useParts && this.size > start) {
+			const expectedLen = Math.min(this.chunkSize, this.size - start);
+			if (raw.byteLength < expectedLen) {
+				const padded = new Uint8Array(expectedLen);
+				padded.set(raw, 0);
+				raw = padded;
+			}
+		}
+
+		this.putCache(chunkIndex, raw);
+		return raw;
+	}
+
+	async read(offset: number, length: number): Promise<Uint8Array> {
+		if (offset < 0 || length < 0) throw new RangeError('negative read offset or length');
+		if (length === 0 || offset >= this.size) return new Uint8Array(0);
+		if (this.fullBuffer) {
+			const end = Math.min(this.fullBuffer.byteLength, offset + length);
+			return this.fullBuffer.subarray(offset, end);
+		}
+
+		const clampedLen = Math.min(length, this.size - offset);
+		const firstChunk = Math.floor(offset / this.chunkSize);
+		const lastChunk = Math.floor((offset + clampedLen - 1) / this.chunkSize);
+
+		if (firstChunk === lastChunk) {
+			const chunk = await this.fetchChunk(firstChunk);
+			const rel = offset - firstChunk * this.chunkSize;
+			return chunk.subarray(rel, Math.min(chunk.byteLength, rel + clampedLen));
+		}
+
+		const out = new Uint8Array(clampedLen);
+		const chunks = await Promise.all(
+			Array.from({ length: lastChunk - firstChunk + 1 }, (_, i) => this.fetchChunk(firstChunk + i)),
+		);
+		let outPos = 0;
+		for (let i = 0; i < chunks.length; i++) {
+			const chunkIdx = firstChunk + i;
+			const chunkStart = chunkIdx * this.chunkSize;
+			const copyStart = Math.max(0, offset - chunkStart);
+			const copyEnd = Math.min(chunks[i].byteLength, offset + clampedLen - chunkStart);
+			if (copyEnd > copyStart) {
+				out.set(chunks[i].subarray(copyStart, copyEnd), outPos);
+				outPos += copyEnd - copyStart;
+			}
+		}
+		return out;
+	}
+}
+
+async function createBlockDeviceForSlot(slot: VmStorageSlot): Promise<BlockDevice> {
+	const { MemoryBlockDevice } = await import('../storage/fs/blockDevice');
+
+	if (slot.source === 'upload' && slot.uploadId) {
+		const { vibeBoxStore } = await import('./vibebox/model');
+		const uploaded = vibeBoxStore.uploadedFiles.get(slot.uploadId);
+		if (!uploaded) {
+			throw new Error(`Uploaded disk "${slot.label}" is not available in memory`);
+		}
+		return new MemoryBlockDevice(new Uint8Array(uploaded.buffer));
+	}
+
+	if (slot.source === 'preset') {
+		const { assetUrl } = await import('./types');
+		const imageName = slot.image || slot.label;
+		const url = slot.url ? assetUrl(slot.url) : assetUrl(`/scripts/v86/images/${imageName}`);
+		const res = await fetch(url);
+		if (!res.ok) throw new Error(`Failed to fetch preset VM disk "${imageName}": HTTP ${res.status}`);
+		return new MemoryBlockDevice(new Uint8Array(await res.arrayBuffer()));
+	}
+
+	if (slot.source === 'remote' && slot.url) {
+		return new RemoteSlotBlockDevice(slot);
+	}
+
+	throw new Error(`VM disk slot "${slot.label}" has unsupported source "${slot.source}"`);
+}
+
+async function openVmFilesystemFromDevice(dev: BlockDevice): Promise<DiskFilesystem> {
+	const { SliceBlockDevice } = await import('../storage/fs/blockDevice');
+	const { parsePartitionTable } = await import('../storage/fs/partitionTable');
+	const { openFilesystem } = await import('../storage/fs/diskMountManager');
+
+	const table = await parsePartitionTable(dev);
+	if (table.partitions.length > 0) {
+		for (const part of table.partitions) {
+			const slice = new SliceBlockDevice(dev, part.offsetBytes, part.sizeBytes);
+			try {
+				const fs = await openFilesystem(slice);
+				if (fs) return fs;
+			} catch {
+				// Try next partition.
+			}
+		}
+	}
+
+	const rawFs = await openFilesystem(dev);
+	if (rawFs) return rawFs;
+	throw new Error('Could not recognize a FAT/NTFS/ext filesystem on this VM disk');
+}
+
+function selectPrimaryVmSlot(vm: VmConfig): VmStorageSlot | undefined {
+	if (vm.storage.hda && vm.storage.hda.source !== 'none') return vm.storage.hda;
+	if (vm.storage.fda && vm.storage.fda.source !== 'none') return vm.storage.fda;
+	if (vm.storage.cdrom && vm.storage.cdrom.source !== 'none') return vm.storage.cdrom;
+	return undefined;
+}
+
+// ---------------------------------------------------------------------------
+// Live Registry
+// ---------------------------------------------------------------------------
+
+const mountedDisks = new Map<string, MountedVmDisk>();
+const listeners = new Set<(disks: MountedVmDisk[]) => void>();
+
+function notifyListeners(): void {
+	const snapshot = listMountedVmDisks();
+	for (const cb of listeners) {
+		try {
+			cb(snapshot);
+		} catch {
+			// Listener errors must not break registry updates.
+		}
+	}
+}
+
+export function listMountedVmDisks(): MountedVmDisk[] {
+	return [...mountedDisks.values()];
+}
+
+export function getMountedVmDisk(vmId: string): MountedVmDisk | undefined {
+	return mountedDisks.get(vmId);
+}
+
+export function onMountedVmDisksChanged(cb: (disks: MountedVmDisk[]) => void): () => void {
+	listeners.add(cb);
+	return () => {
+		listeners.delete(cb);
+	};
+}
+
+export function registerRunningVmDisk(
+	vm: VmConfig,
+	options: RegisterRunningVmDiskOptions = {},
+): MountedVmDisk {
+	const slot = selectPrimaryVmSlot(vm);
+	const cleanName = cleanVmLabel(vm.name);
+	const mountPath = `${VM_MOUNT_ROOT}/${vm.id}`;
+	const dwmStyle = inferVmDwmStyle(vm);
+	const winTheme = dwmStyleToWin32HtmlTheme(dwmStyle);
+
+	let fsInstance: DiskFilesystem | null = options.fs ?? null;
+	let fsPromise: Promise<DiskFilesystem> | null = null;
+
+	const ensureFs = async (): Promise<DiskFilesystem> => {
+		if (fsInstance) return fsInstance;
+		if (!fsPromise) {
+			fsPromise = (async () => {
+				const dev = options.blockDevice ?? (slot ? await createBlockDeviceForSlot(slot) : null);
+				if (!dev) {
+					throw new Error(`VM "${cleanName}" has no attached hard disk`);
+				}
+				const opened = await openVmFilesystemFromDevice(dev);
+				fsInstance = opened;
+				mount.fsType = opened.fsType;
+				return opened;
+			})().catch((err) => {
+				fsPromise = null;
+				throw err;
+			});
+		}
+		return fsPromise;
+	};
+
+	const mount: MountedVmDisk = {
+		vmId: vm.id,
+		name: cleanName,
+		displayLabel: `${cleanName} (C:)`,
+		mountPath,
+		osFamily: vm.osFamily,
+		osLabel: vm.osLabel,
+		dwmStyle,
+		winTheme,
+		icon: options.icon ?? DEFAULT_VM_DISK_ICON,
+		slot,
+		fsType: options.fs?.fsType,
+
+		async listDir(relPath = '/'): Promise<VmDiskDirEntry[]> {
+			const fs = await ensureFs();
+			const normRel = normalizeVmRelPath(relPath);
+			const names = await fs.readdir(normRel);
+			const entries: VmDiskDirEntry[] = [];
+			for (const name of names) {
+				if (!name || name === '.' || name === '..') continue;
+				const childRel = normRel === '/' ? `/${name}` : `${normRel}/${name}`;
+				try {
+					const st = await fs.stat(childRel);
+					entries.push({
+						name,
+						relPath: childRel,
+						path: `${mountPath}${childRel}`,
+						directory: st.isDirectory,
+						size: st.size,
+						modified: st.mtimeMs,
+					});
+				} catch {
+					entries.push({
+						name,
+						relPath: childRel,
+						path: `${mountPath}${childRel}`,
+						directory: false,
+						size: 0,
+						modified: 0,
+					});
+				}
+			}
+			return entries;
+		},
+
+		async stat(relPath = '/'): Promise<VmDiskStat> {
+			const normRel = normalizeVmRelPath(relPath);
+			if (normRel === '/') {
+				return { isFile: false, isDirectory: true, size: 0, mtimeMs: 0 };
+			}
+			const fs = await ensureFs();
+			const st = await fs.stat(normRel);
+			return {
+				isFile: st.isFile,
+				isDirectory: st.isDirectory,
+				size: st.size,
+				mtimeMs: st.mtimeMs,
+			};
+		},
+
+		async readFile(relPath: string): Promise<Uint8Array> {
+			const fs = await ensureFs();
+			const normRel = normalizeVmRelPath(relPath);
+			return fs.readFile(normRel);
+		},
+
+		async exists(relPath: string): Promise<boolean> {
+			const normRel = normalizeVmRelPath(relPath);
+			if (normRel === '/') return true;
+			try {
+				const fs = await ensureFs();
+				await fs.stat(normRel);
+				return true;
+			} catch {
+				return false;
+			}
+		},
+	};
+
+	mountedDisks.set(vm.id, mount);
+	notifyListeners();
+	return mount;
+}
+
+export function unregisterRunningVmDisk(vmId: string): boolean {
+	const removed = mountedDisks.delete(vmId);
+	if (removed) {
+		notifyListeners();
+	}
+	return removed;
+}
+
+export function clearMountedVmDisks(): void {
+	if (mountedDisks.size === 0) return;
+	mountedDisks.clear();
+	notifyListeners();
+}
+
+// ---------------------------------------------------------------------------
+// Composite NtFsLike adapter: C:\ -> mounted VM disk (with write overlay),
+// Z:\ (and any POSIX path outside drive_c) -> real vibeOS VFS (including /mnt/vm/...)
+// ---------------------------------------------------------------------------
+
+export function createVmMountedNtFs(
+	baseFs: NtFsLike,
+	mount: MountedVmDisk,
+	prefix = DEFAULT_WINE_PREFIX,
+): NtFsLike {
+	const driveCRoot = `${normalizePosix(prefix)}/drive_c`;
+	const overlayFiles = new Map<string, Uint8Array>();
+	const overlayDirs = new Set<string>([driveCRoot]);
+
+	const toDriveCRel = (posixPath: string): string | null => {
+		const norm = normalizePosix(posixPath);
+		if (norm === driveCRoot) return '/';
+		if (norm.startsWith(`${driveCRoot}/`)) {
+			return norm.slice(driveCRoot.length);
+		}
+		return null;
+	};
+
+	const ensureOverlayParentDirs = (normPath: string): void => {
+		let cur = normPath;
+		while (cur.length > driveCRoot.length) {
+			const slash = cur.lastIndexOf('/');
+			if (slash <= 0) break;
+			cur = cur.slice(0, slash);
+			if (cur.startsWith(driveCRoot)) {
+				overlayDirs.add(cur);
+			}
+		}
+	};
+
+	const decodeUtf8 = (bytes: Uint8Array): string => new TextDecoder().decode(bytes);
+	const encodeUtf8 = (text: string): Uint8Array => new TextEncoder().encode(text);
+
+	return {
+		async exists(path: string): Promise<boolean> {
+			const norm = normalizePosix(path);
+			const relC = toDriveCRel(norm);
+			if (relC !== null) {
+				if (overlayFiles.has(norm) || overlayDirs.has(norm)) return true;
+				if (await mount.exists(relC)) return true;
+				return baseFs.exists(norm);
+			}
+			const vmParsed = parseVmMountPath(norm);
+			if (vmParsed?.mount) {
+				return vmParsed.mount.exists(vmParsed.relPath);
+			}
+			if (norm === VM_MOUNT_ROOT) return true;
+			return baseFs.exists(norm);
+		},
+
+		async stat(path: string): Promise<NtFsStat> {
+			const norm = normalizePosix(path);
+			const relC = toDriveCRel(norm);
+			if (relC !== null) {
+				const ov = overlayFiles.get(norm);
+				if (ov) {
+					return { isFile: true, isDirectory: false, size: ov.byteLength, mtimeMs: Date.now() };
+				}
+				if (overlayDirs.has(norm)) {
+					return { isFile: false, isDirectory: true, size: 0, mtimeMs: Date.now() };
+				}
+				try {
+					return await mount.stat(relC);
+				} catch {
+					return baseFs.stat(norm);
+				}
+			}
+			if (norm === VM_MOUNT_ROOT) {
+				return { isFile: false, isDirectory: true, size: 0, mtimeMs: Date.now() };
+			}
+			const vmParsed = parseVmMountPath(norm);
+			if (vmParsed?.mount) {
+				return vmParsed.mount.stat(vmParsed.relPath);
+			}
+			return baseFs.stat(norm);
+		},
+
+		async readdir(path: string): Promise<string[]> {
+			const norm = normalizePosix(path);
+			const relC = toDriveCRel(norm);
+			if (relC !== null) {
+				const names = new Set<string>();
+				try {
+					const entries = await mount.listDir(relC);
+					for (const e of entries) names.add(e.name);
+				} catch {
+					// Directory might exist only in overlay or baseFs.
+				}
+				try {
+					if (await baseFs.exists(norm)) {
+						for (const n of await baseFs.readdir(norm)) names.add(n);
+					}
+				} catch {
+					// Ignore missing baseFs directory.
+				}
+				const prefixDir = norm === '/' ? '/' : `${norm}/`;
+				for (const key of [...overlayFiles.keys(), ...overlayDirs.values()]) {
+					if (key.startsWith(prefixDir)) {
+						const rest = key.slice(prefixDir.length);
+						const first = rest.split('/')[0];
+						if (first) names.add(first);
+					}
+				}
+				return [...names].sort((a, b) => a.localeCompare(b));
+			}
+			if (norm === VM_MOUNT_ROOT) {
+				return listMountedVmDisks().map((d) => d.vmId);
+			}
+			const vmParsed = parseVmMountPath(norm);
+			if (vmParsed?.mount) {
+				const entries = await vmParsed.mount.listDir(vmParsed.relPath);
+				return entries.map((e) => e.name);
+			}
+			return baseFs.readdir(norm);
+		},
+
+		async readFileBytes(path: string): Promise<Uint8Array> {
+			const norm = normalizePosix(path);
+			const relC = toDriveCRel(norm);
+			if (relC !== null) {
+				const ov = overlayFiles.get(norm);
+				if (ov) return ov.slice();
+				try {
+					return await mount.readFile(relC);
+				} catch {
+					return baseFs.readFileBytes(norm);
+				}
+			}
+			const vmParsed = parseVmMountPath(norm);
+			if (vmParsed?.mount) {
+				return vmParsed.mount.readFile(vmParsed.relPath);
+			}
+			return baseFs.readFileBytes(norm);
+		},
+
+		async readFile(path: string): Promise<string> {
+			const bytes = await this.readFileBytes(path);
+			return decodeUtf8(bytes);
+		},
+
+		async writeFileBytes(path: string, data: Uint8Array): Promise<void> {
+			const norm = normalizePosix(path);
+			const relC = toDriveCRel(norm);
+			if (relC !== null) {
+				ensureOverlayParentDirs(norm);
+				overlayFiles.set(norm, data.slice());
+				return;
+			}
+			await baseFs.writeFileBytes(norm, data);
+		},
+
+		async writeFile(path: string, data: string): Promise<void> {
+			await this.writeFileBytes(path, encodeUtf8(data));
+		},
+
+		async mkdir(path: string, opts?: { recursive?: boolean }): Promise<void> {
+			const norm = normalizePosix(path);
+			const relC = toDriveCRel(norm);
+			if (relC !== null) {
+				ensureOverlayParentDirs(norm);
+				overlayDirs.add(norm);
+				return;
+			}
+			await baseFs.mkdir(norm, opts);
+		},
+
+		async rm(path: string, opts?: { recursive?: boolean }): Promise<void> {
+			const norm = normalizePosix(path);
+			const relC = toDriveCRel(norm);
+			if (relC !== null) {
+				overlayFiles.delete(norm);
+				overlayDirs.delete(norm);
+				return;
+			}
+			await baseFs.rm(norm, opts);
+		},
+
+		async rename(from: string, to: string): Promise<void> {
+			const normFrom = normalizePosix(from);
+			const normTo = normalizePosix(to);
+			if (toDriveCRel(normFrom) !== null || toDriveCRel(normTo) !== null) {
+				const bytes = await this.readFileBytes(normFrom);
+				await this.writeFileBytes(normTo, bytes);
+				await this.rm(normFrom);
+				return;
+			}
+			await baseFs.rename(normFrom, normTo);
+		},
+	};
+}
+
+// ---------------------------------------------------------------------------
+// File opening bridge (EXE -> vibeDOS Suite Win32 HLE; non-EXE -> native apps)
+// ---------------------------------------------------------------------------
+
+async function defaultStageVmFile(mount: MountedVmDisk, relPath: string): Promise<string> {
+	const fs = await import('./fsPromises');
+	const normRel = normalizeVmRelPath(relPath);
+	const base = normRel.slice(normRel.lastIndexOf('/') + 1) || 'file';
+	const stageDir = `/tmp/vm-open/${mount.vmId}`;
+	await fs.mkdir(stageDir, { recursive: true });
+	const stagedPath = `${stageDir}/${base}`;
+	const bytes = await mount.readFile(normRel);
+	await fs.writeFile(stagedPath, bytes);
+	return stagedPath;
+}
+
+export async function openVmDiskFile(
+	api: DesktopAPI,
+	mount: MountedVmDisk,
+	relPath: string,
+	handlers: OpenVmDiskFileHandlers = {},
+): Promise<VmDiskOpenRoute> {
+	const route = classifyVmDiskFileRoute(mount.vmId, relPath);
+
+	if (route.kind === 'win32-exe') {
+		if (handlers.launchWin32Exe) {
+			await handlers.launchWin32Exe(api, mount, route.relPath);
+		} else {
+			const { openWin32ExeFromVmDisk } = await import('./win32Runner');
+			openWin32ExeFromVmDisk(api, mount, route.relPath);
+		}
+		return route;
+	}
+
+	const stage = handlers.stageFile ?? defaultStageVmFile;
+	const stagedPath = await stage(mount, route.relPath);
+
+	if (route.kind === 'html') {
+		const bytes = await mount.readFile(route.relPath);
+		const blob = new Blob([bytes.slice()], { type: 'text/html' });
+		const url = URL.createObjectURL(blob);
+		api.openBrowser(url);
+		return route;
+	}
+
+	const openApp =
+		handlers.openStagedApp ??
+		(async (appId: string, args: string[]) => {
+			const { openVibeosApp } = await import('./appRegistry');
+			return openVibeosApp(appId, args);
+		});
+
+	if (route.kind === 'image') {
+		const launched = await openApp('ristretto', [stagedPath]);
+		if (launched) return route;
+	}
+
+	if (route.kind === 'text') {
+		const launched = await openApp('org.xfce.mousepad', [stagedPath]);
+		if (launched) return route;
+		const launchedFallback = await openApp('text-editor', [stagedPath]);
+		if (launchedFallback) return route;
+	}
+
+	if (handlers.openWith) {
+		await handlers.openWith(api, stagedPath);
+	} else {
+		const { openWithDialog } = await import('./xfceLauncherDialog');
+		await openWithDialog(api, stagedPath);
+	}
+	return route;
+}

@@ -58,6 +58,8 @@ const ES_READONLY = 0x0800;
 const SS_TYPEMASK = 0x001f;
 const SS_CENTER = 0x0001;
 const SS_RIGHT = 0x0002;
+const SS_ICON = 0x0003;
+const SS_BITMAP = 0x000e;
 const SS_ETCHEDHORZ = 0x0010;
 const SS_SUNKEN = 0x1000;
 
@@ -353,8 +355,11 @@ const RENDERER_CSS = `
 }
 .w32-caption-btns {
 	display: flex;
-	gap: 2px;
+	gap: 0;
 	align-items: center;
+}
+.w32-caption-btn-close {
+	margin-left: 2px;
 }
 .w32-caption-btn {
 	width: 16px;
@@ -363,20 +368,23 @@ const RENDERER_CSS = `
 	margin: 0;
 	background: var(--w32-face);
 	color: #000000;
-	font-family: "Marlett", "Segoe UI Symbol", "Tahoma", sans-serif;
-	font-size: 10px;
-	font-weight: 700;
-	line-height: 12px;
 	display: inline-flex;
 	align-items: center;
 	justify-content: center;
-	text-align: center;
 	border-top: 1px solid var(--w32-light);
 	border-left: 1px solid var(--w32-light);
 	border-right: 1px solid var(--w32-dkshadow);
 	border-bottom: 1px solid var(--w32-dkshadow);
 	box-shadow: inset -1px -1px 0 var(--w32-shadow), inset 1px 1px 0 var(--w32-hilight);
 	cursor: default;
+}
+.w32-caption-btn svg {
+	width: 9px;
+	height: 9px;
+	display: block;
+	image-rendering: pixelated;
+	shape-rendering: crispEdges;
+	pointer-events: none;
 }
 .w32-caption-btn:active {
 	border-top: 1px solid var(--w32-dkshadow);
@@ -632,6 +640,31 @@ const RENDERER_CSS = `
 	background: transparent;
 	overflow: visible;
 }
+.w32-static.w32-static-icon-host {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	overflow: visible;
+}
+.w32-static-icon {
+	width: 32px;
+	height: 32px;
+	object-fit: contain;
+	image-rendering: pixelated;
+	display: block;
+}
+.w32-static.w32-syslink {
+	pointer-events: auto;
+}
+.w32-link {
+	color: #0000ee;
+	text-decoration: underline;
+	cursor: pointer;
+	pointer-events: auto;
+}
+.w32-link:hover {
+	color: #0000cc;
+}
 .w32-window.w32-shell-about {
 	--w32-face: #d4d0c8;
 	--w32-light: #ffffff;
@@ -649,8 +682,9 @@ const RENDERER_CSS = `
 .w32-shell-about-banner {
 	position: absolute;
 	left: 0;
+	right: 0;
 	top: 0;
-	width: 413px;
+	width: 100%;
 	height: 77px;
 	line-height: 0;
 	overflow: hidden;
@@ -659,9 +693,9 @@ const RENDERER_CSS = `
 }
 .w32-shell-about-banner-img {
 	display: block;
-	width: 413px;
+	width: 100%;
 	height: 77px;
-	image-rendering: pixelated;
+	object-fit: fill;
 	user-select: none;
 }
 .w32-window.w32-shell-about .w32-static {
@@ -1618,11 +1652,25 @@ const RENDERER_CSS = `
 	padding: 3px;
 }
 .w32-msgbox-body {
+	display: flex;
+	align-items: flex-start;
+	gap: 12px;
 	padding: 14px 16px 10px 16px;
 	font-size: 11px;
 	color: #000000;
+}
+.w32-msgbox-icon {
+	width: 32px;
+	height: 32px;
+	flex-shrink: 0;
+	image-rendering: pixelated;
+	display: block;
+}
+.w32-msgbox-text {
+	flex: 1;
 	white-space: pre-wrap;
 	word-break: break-word;
+	line-height: 1.4;
 }
 .w32-msgbox-actions {
 	display: flex;
@@ -1637,8 +1685,7 @@ const RENDERER_CSS = `
 `;
 
 // Parse Win32 mnemonic labels ("&File" -> <u>F</u>ile, "&&" -> "&").
-function renderMnemonicText(doc: Document, target: HTMLElement, text: string): void {
-	target.textContent = '';
+function appendMnemonicNodes(doc: Document, target: HTMLElement, text: string): void {
 	let i = 0;
 	let underlined = false;
 	while (i < text.length) {
@@ -1661,6 +1708,104 @@ function renderMnemonicText(doc: Document, target: HTMLElement, text: string): v
 		}
 		target.appendChild(doc.createTextNode(ch));
 		i++;
+	}
+}
+
+function renderMnemonicText(doc: Document, target: HTMLElement, text: string): void {
+	target.textContent = '';
+	appendMnemonicNodes(doc, target, text);
+}
+
+export function getWinXpMessageBoxIconUrl(mbType: number): string | null {
+	switch (mbType & 0x00f0) {
+		case 0x0010: // MB_ICONHAND / MB_ICONERROR / MB_ICONSTOP
+			return '/icons/windows-xp/dialog-error.png';
+		case 0x0020: // MB_ICONQUESTION
+			return '/icons/windows-xp/dialog-question.png';
+		case 0x0030: // MB_ICONEXCLAMATION / MB_ICONWARNING
+			return '/icons/windows-xp/dialog-warning.png';
+		case 0x0040: // MB_ICONASTERISK / MB_ICONINFORMATION
+			return '/icons/windows-xp/dialog-information.png';
+		default:
+			return null;
+	}
+}
+
+function sanitizeHttpUrl(rawUrl: string): string | null {
+	const trimmed = rawUrl.trim();
+	if (!trimmed) return null;
+	try {
+		const parsed = new URL(trimmed);
+		if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+			return parsed.href;
+		}
+		return null;
+	} catch {
+		return null;
+	}
+}
+
+// Safely parse Win32 SysLink / Link Window / STATIC `<A HREF="...">...</A>` markup
+// into DOM nodes (never innerHTML), strictly allowing only http: and https: URLs.
+export function renderWin32TextWithLinks(
+	doc: Document,
+	target: HTMLElement,
+	text: string,
+	parseMnemonics = false,
+): void {
+	target.textContent = '';
+	const appendPlain = (segment: string): void => {
+		if (!segment) return;
+		if (parseMnemonics) {
+			appendMnemonicNodes(doc, target, segment);
+		} else {
+			target.appendChild(doc.createTextNode(segment));
+		}
+	};
+
+	const openRe = /<a\b([^>]*?)(?:>|$)/gi;
+	let cursor = 0;
+	let match: RegExpExecArray | null;
+	while ((match = openRe.exec(text)) !== null) {
+		const matchStart = match.index;
+		if (matchStart > cursor) {
+			appendPlain(text.slice(cursor, matchStart));
+		}
+		const attrs = match[1] ?? '';
+		const openEnd = openRe.lastIndex;
+		const hrefMatch = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"']+))/i.exec(attrs);
+		const rawHref = hrefMatch ? (hrefMatch[1] ?? hrefMatch[2] ?? hrefMatch[3] ?? '') : '';
+		const safeHref = sanitizeHttpUrl(rawHref);
+
+		const closeRe = /<\/a\s*>/gi;
+		closeRe.lastIndex = openEnd;
+		const closeMatch = closeRe.exec(text);
+		let label: string;
+		if (closeMatch) {
+			label = text.slice(openEnd, closeMatch.index);
+			cursor = closeRe.lastIndex;
+			openRe.lastIndex = cursor;
+		} else {
+			// Truncated or unclosed <A HREF="..."> tag: render remaining text (or URL) gracefully.
+			label = text.slice(openEnd).trim();
+			cursor = text.length;
+			openRe.lastIndex = cursor;
+		}
+
+		if (safeHref) {
+			const a = doc.createElement('a');
+			a.className = 'w32-link';
+			a.href = safeHref;
+			a.target = '_blank';
+			a.rel = 'noopener noreferrer';
+			a.textContent = label || safeHref;
+			target.appendChild(a);
+		} else if (label) {
+			appendPlain(label);
+		}
+	}
+	if (cursor < text.length) {
+		appendPlain(text.slice(cursor));
 	}
 }
 
@@ -2408,12 +2553,51 @@ export class Win32HtmlRenderer {
 			const btns = this.doc.createElement('div');
 			btns.className = this.embedded ? 'vo-window-controls w32-vo-controls' : 'w32-caption-btns';
 
+			const createClassicMarlettGlyph = (kind: 'min' | 'max' | 'close'): SVGElement | Text => {
+				if (typeof this.doc.createElementNS !== 'function') {
+					return this.doc.createTextNode(kind === 'min' ? '_' : kind === 'max' ? '\u25a1' : '\u00d7');
+				}
+				const ns = 'http://www.w3.org/2000/svg';
+				const svg = this.doc.createElementNS(ns, 'svg');
+				svg.setAttribute('viewBox', '0 0 9 9');
+				svg.setAttribute('width', '9');
+				svg.setAttribute('height', '9');
+				svg.setAttribute('fill', 'currentColor');
+				svg.setAttribute('shape-rendering', 'crispEdges');
+				svg.setAttribute('aria-hidden', 'true');
+				const addRect = (x: number, y: number, w: number, h: number): void => {
+					const r = this.doc.createElementNS(ns, 'rect');
+					r.setAttribute('x', String(x));
+					r.setAttribute('y', String(y));
+					r.setAttribute('width', String(w));
+					r.setAttribute('height', String(h));
+					svg.appendChild(r);
+				};
+				if (kind === 'min') {
+					addRect(1, 7, 6, 2);
+				} else if (kind === 'max') {
+					addRect(0, 0, 9, 2);
+					addRect(0, 2, 1, 7);
+					addRect(8, 2, 1, 7);
+					addRect(1, 8, 7, 1);
+				} else {
+					addRect(0, 1, 2, 1); addRect(6, 1, 2, 1);
+					addRect(1, 2, 2, 1); addRect(5, 2, 2, 1);
+					addRect(2, 3, 2, 1); addRect(4, 3, 2, 1);
+					addRect(3, 4, 2, 1);
+					addRect(2, 5, 2, 1); addRect(4, 5, 2, 1);
+					addRect(1, 6, 2, 1); addRect(5, 6, 2, 1);
+					addRect(0, 7, 2, 1); addRect(6, 7, 2, 1);
+				}
+				return svg;
+			};
+
 			const hasSysMenu = this.embedded || (snap.style & WS_SYSMENU) !== 0 || snap.style === 0;
 			if (!this.embedded && (snap.style & WS_MINIMIZEBOX) !== 0) {
 				const minBtn = this.doc.createElement('button');
 				minBtn.type = 'button';
 				minBtn.className = 'w32-caption-btn';
-				minBtn.textContent = '_';
+				minBtn.appendChild(createClassicMarlettGlyph('min'));
 				minBtn.title = 'Minimize';
 				btns.appendChild(minBtn);
 			}
@@ -2421,7 +2605,7 @@ export class Win32HtmlRenderer {
 				const maxBtn = this.doc.createElement('button');
 				maxBtn.type = 'button';
 				maxBtn.className = 'w32-caption-btn';
-				maxBtn.textContent = '\u25a1';
+				maxBtn.appendChild(createClassicMarlettGlyph('max'));
 				maxBtn.title = 'Maximize';
 				btns.appendChild(maxBtn);
 			}
@@ -2432,8 +2616,8 @@ export class Win32HtmlRenderer {
 					closeBtn.className = 'vo-window-close';
 					closeBtn.setAttribute('aria-label', `Close ${snap.text || snap.className || 'dialog'}`);
 				} else {
-					closeBtn.className = 'w32-caption-btn';
-					closeBtn.textContent = '\u00d7';
+					closeBtn.className = 'w32-caption-btn w32-caption-btn-close';
+					closeBtn.appendChild(createClassicMarlettGlyph('close'));
 				}
 				closeBtn.title = 'Close';
 				closeBtn.addEventListener('pointerdown', (ev) => {
@@ -3513,12 +3697,27 @@ export class Win32HtmlRenderer {
 			return wrap;
 		}
 
+		if (cls === 'syslink' || cls === 'link window') {
+			const div = this.doc.createElement('div');
+			div.className = 'w32-ctrl w32-static w32-syslink';
+			return div;
+		}
+
 		// STATIC or generic child window fallback
 		const div = this.doc.createElement('div');
 		div.className = 'w32-ctrl w32-static';
 		const staticType = snap.style & SS_TYPEMASK;
 		if (staticType === SS_ETCHEDHORZ) {
 			div.classList.add('w32-etched-horz');
+			return div;
+		}
+		if (cls === 'static' && (staticType === SS_ICON || staticType === SS_BITMAP)) {
+			div.classList.add('w32-static-icon-host');
+			const img = this.doc.createElement('img');
+			img.className = 'w32-static-icon';
+			img.alt = '';
+			img.draggable = false;
+			div.appendChild(img);
 			return div;
 		}
 		if (staticType === SS_CENTER) div.style.textAlign = 'center';
@@ -3691,9 +3890,38 @@ export class Win32HtmlRenderer {
 			const hdr = el.querySelector('.w32-lv-header');
 			const body = el.querySelector('.w32-lv-body');
 			if (hdr && body && snap.listView) {
-				const sig = JSON.stringify(snap.listView);
-				if (el.dataset.lvSig !== sig) {
-					el.dataset.lvSig = sig;
+				const bodyEl = body as HTMLElement;
+				if (!bodyEl.dataset.lvBound) {
+					bodyEl.dataset.lvBound = '1';
+					const getRowIdx = (target: EventTarget | null): number => {
+						const rowEl = (target as HTMLElement | null)?.closest('.w32-lv-row') as HTMLElement | null;
+						if (!rowEl || rowEl.dataset.lvRow === undefined) return -1;
+						const idx = Number(rowEl.dataset.lvRow);
+						return Number.isInteger(idx) && idx >= 0 ? idx : -1;
+					};
+					bodyEl.addEventListener('click', (ev) => {
+						const idx = getRowIdx(ev.target);
+						if (idx < 0) return;
+						ev.stopPropagation();
+						void this.attachedKernel?.win32.handleListViewAction(snap.hwnd, 'click', idx);
+					});
+					bodyEl.addEventListener('dblclick', (ev) => {
+						const idx = getRowIdx(ev.target);
+						if (idx < 0) return;
+						ev.stopPropagation();
+						void this.attachedKernel?.win32.handleListViewAction(snap.hwnd, 'dblclick', idx);
+					});
+					bodyEl.addEventListener('contextmenu', (ev) => {
+						const idx = getRowIdx(ev.target);
+						if (idx < 0) return;
+						ev.preventDefault();
+						ev.stopPropagation();
+						void this.attachedKernel?.win32.handleListViewAction(snap.hwnd, 'rclick', idx);
+					});
+				}
+				const structSig = JSON.stringify({ columns: snap.listView.columns, rows: snap.listView.rows });
+				if (el.dataset.lvSig !== structSig) {
+					el.dataset.lvSig = structSig;
 					hdr.textContent = '';
 					const cols = snap.listView.columns;
 					for (const col of cols) {
@@ -3706,8 +3934,8 @@ export class Win32HtmlRenderer {
 					body.textContent = '';
 					for (let r = 0; r < snap.listView.rows.length; r++) {
 						const row = snap.listView.rows[r];
-						const rowIdx = r;
 						const rEl = this.doc.createElement('div');
+						rEl.dataset.lvRow = String(r);
 						rEl.className = r === snap.listView.selectedIndex ? 'w32-lv-row w32-lv-selected' : 'w32-lv-row';
 						const cellCount = Math.max(cols.length, row.length);
 						for (let c = 0; c < cellCount; c++) {
@@ -3717,20 +3945,15 @@ export class Win32HtmlRenderer {
 							cell.textContent = row[c] ?? '';
 							rEl.appendChild(cell);
 						}
-						rEl.addEventListener('click', (ev) => {
-							ev.stopPropagation();
-							void this.attachedKernel?.win32.handleListViewAction(snap.hwnd, 'click', rowIdx);
-						});
-						rEl.addEventListener('dblclick', (ev) => {
-							ev.stopPropagation();
-							void this.attachedKernel?.win32.handleListViewAction(snap.hwnd, 'dblclick', rowIdx);
-						});
-						rEl.addEventListener('contextmenu', (ev) => {
-							ev.preventDefault();
-							ev.stopPropagation();
-							void this.attachedKernel?.win32.handleListViewAction(snap.hwnd, 'rclick', rowIdx);
-						});
 						body.appendChild(rEl);
+					}
+					el.dataset.lvSel = String(snap.listView.selectedIndex);
+				} else if (el.dataset.lvSel !== String(snap.listView.selectedIndex)) {
+					// Update selection class in place so a dblclick on an unselected row is never cancelled by DOM teardown.
+					el.dataset.lvSel = String(snap.listView.selectedIndex);
+					const rowEls = body.querySelectorAll('.w32-lv-row');
+					for (let r = 0; r < rowEls.length; r++) {
+						rowEls[r].classList.toggle('w32-lv-selected', r === snap.listView.selectedIndex);
 					}
 				}
 			}
@@ -3739,9 +3962,45 @@ export class Win32HtmlRenderer {
 
 		if (cls === 'systreeview32') {
 			if (snap.treeView) {
-				const sig = JSON.stringify(snap.treeView);
-				if (el.dataset.tvSig !== sig) {
-					el.dataset.tvSig = sig;
+				if (!el.dataset.tvBound) {
+					el.dataset.tvBound = '1';
+					const getRowHItem = (target: EventTarget | null): number => {
+						const rowEl = (target as HTMLElement | null)?.closest('.w32-tv-row') as HTMLElement | null;
+						if (!rowEl || rowEl.dataset.tvHitem === undefined) return 0;
+						const hItem = Number(rowEl.dataset.tvHitem);
+						return Number.isFinite(hItem) ? hItem >>> 0 : 0;
+					};
+					el.addEventListener('click', (ev) => {
+						const target = ev.target as HTMLElement | null;
+						const hItem = getRowHItem(target);
+						if (!hItem) return;
+						ev.stopPropagation();
+						const toggleEl = target?.closest('.w32-tv-toggle') as HTMLElement | null;
+						if (toggleEl && !toggleEl.classList.contains('w32-tv-leaf')) {
+							void this.attachedKernel?.win32.handleTreeViewAction(snap.hwnd, 'toggle', hItem);
+							return;
+						}
+						void this.attachedKernel?.win32.handleTreeViewAction(snap.hwnd, 'select', hItem);
+					});
+					el.addEventListener('dblclick', (ev) => {
+						const target = ev.target as HTMLElement | null;
+						const hItem = getRowHItem(target);
+						if (!hItem) return;
+						ev.stopPropagation();
+						if (target?.closest('.w32-tv-toggle')) return;
+						void this.attachedKernel?.win32.handleTreeViewAction(snap.hwnd, 'dblclick', hItem);
+					});
+					el.addEventListener('contextmenu', (ev) => {
+						const hItem = getRowHItem(ev.target);
+						if (!hItem) return;
+						ev.preventDefault();
+						ev.stopPropagation();
+						void this.attachedKernel?.win32.handleTreeViewAction(snap.hwnd, 'rclick', hItem);
+					});
+				}
+				const structSig = JSON.stringify(snap.treeView.nodes);
+				if (el.dataset.tvSig !== structSig) {
+					el.dataset.tvSig = structSig;
 					el.textContent = '';
 					const nodes = snap.treeView.nodes;
 					const byParent = new Map<number, typeof nodes>();
@@ -3755,6 +4014,7 @@ export class Win32HtmlRenderer {
 						if (!children) return;
 						for (const node of children) {
 							const row = this.doc.createElement('div');
+							row.dataset.tvHitem = String(node.hItem >>> 0);
 							row.className =
 								node.hItem === snap.treeView!.selectedHItem ? 'w32-tv-row w32-tv-selected' : 'w32-tv-row';
 							row.style.paddingLeft = `${4 + depth * 16}px`;
@@ -3762,28 +4022,9 @@ export class Win32HtmlRenderer {
 							const toggle = this.doc.createElement('span');
 							toggle.className = hasKids ? 'w32-tv-toggle' : 'w32-tv-toggle w32-tv-leaf';
 							toggle.textContent = hasKids ? (node.expanded ? '-' : '+') : '';
-							if (hasKids) {
-								toggle.addEventListener('click', (ev) => {
-									ev.stopPropagation();
-									void this.attachedKernel?.win32.handleTreeViewAction(snap.hwnd, 'toggle', node.hItem);
-								});
-							}
 							const label = this.doc.createElement('span');
 							label.className = 'w32-tv-label';
 							label.textContent = node.text;
-							row.addEventListener('click', (ev) => {
-								ev.stopPropagation();
-								void this.attachedKernel?.win32.handleTreeViewAction(snap.hwnd, 'select', node.hItem);
-							});
-							row.addEventListener('dblclick', (ev) => {
-								ev.stopPropagation();
-								void this.attachedKernel?.win32.handleTreeViewAction(snap.hwnd, 'dblclick', node.hItem);
-							});
-							row.addEventListener('contextmenu', (ev) => {
-								ev.preventDefault();
-								ev.stopPropagation();
-								void this.attachedKernel?.win32.handleTreeViewAction(snap.hwnd, 'rclick', node.hItem);
-							});
 							row.append(toggle, label);
 							el.appendChild(row);
 							if (node.expanded) {
@@ -3792,6 +4033,16 @@ export class Win32HtmlRenderer {
 						}
 					};
 					renderLevel(0, 0);
+					el.dataset.tvSel = String(snap.treeView.selectedHItem);
+				} else if (el.dataset.tvSel !== String(snap.treeView.selectedHItem)) {
+					// Update selection class in place so a dblclick on an unselected tree item is never cancelled by DOM teardown.
+					el.dataset.tvSel = String(snap.treeView.selectedHItem);
+					const targetStr = String(snap.treeView.selectedHItem >>> 0);
+					const rowEls = el.querySelectorAll('.w32-tv-row');
+					for (let i = 0; i < rowEls.length; i++) {
+						const rEl = rowEls[i] as HTMLElement;
+						rEl.classList.toggle('w32-tv-selected', rEl.dataset.tvHitem === targetStr);
+					}
 				}
 			}
 			return;
@@ -3964,9 +4215,43 @@ export class Win32HtmlRenderer {
 			return;
 		}
 
+		if (cls === 'static') {
+			const staticType = snap.style & SS_TYPEMASK;
+			if (staticType === SS_ICON || staticType === SS_BITMAP) {
+				const iconUrl = snap.iconUrl || '/icons/windows-xp/application-x-executable.png';
+				let img = el.querySelector<HTMLImageElement>('img.w32-static-icon');
+				if (!img) {
+					el.textContent = '';
+					img = this.doc.createElement('img');
+					img.className = 'w32-static-icon';
+					img.alt = '';
+					img.draggable = false;
+					el.appendChild(img);
+				}
+				if (el.dataset.lastIconUrl !== iconUrl) {
+					el.dataset.lastIconUrl = iconUrl;
+					img.src = iconUrl;
+				}
+				return;
+			}
+		}
+
+		if (cls === 'syslink' || cls === 'link window') {
+			if (el.dataset.lastText !== snap.text) {
+				el.dataset.lastText = snap.text;
+				renderWin32TextWithLinks(this.doc, el, snap.text, false);
+			}
+			return;
+		}
+
 		if (el.dataset.lastText !== snap.text) {
 			el.dataset.lastText = snap.text;
-			renderMnemonicText(this.doc, el, snap.text);
+			if (/<a\b/i.test(snap.text)) {
+				el.style.pointerEvents = 'auto';
+				renderWin32TextWithLinks(this.doc, el, snap.text, true);
+			} else {
+				renderMnemonicText(this.doc, el, snap.text);
+			}
 		}
 	}
 
@@ -3998,15 +4283,52 @@ export class Win32HtmlRenderer {
 
 			const closeBtn = this.doc.createElement('button');
 			closeBtn.type = 'button';
-			closeBtn.className = 'w32-caption-btn';
-			closeBtn.textContent = '\u00d7';
+			closeBtn.className = 'w32-caption-btn w32-caption-btn-close';
+			if (typeof this.doc.createElementNS === 'function') {
+				const ns = 'http://www.w3.org/2000/svg';
+				const svg = this.doc.createElementNS(ns, 'svg');
+				svg.setAttribute('viewBox', '0 0 9 9');
+				svg.setAttribute('width', '9');
+				svg.setAttribute('height', '9');
+				svg.setAttribute('fill', 'currentColor');
+				svg.setAttribute('shape-rendering', 'crispEdges');
+				svg.setAttribute('aria-hidden', 'true');
+				for (const [x, y] of [
+					[0, 1], [6, 1], [1, 2], [5, 2], [2, 3], [4, 3], [3, 4],
+					[2, 5], [4, 5], [1, 6], [5, 6], [0, 7], [6, 7],
+				]) {
+					const r = this.doc.createElementNS(ns, 'rect');
+					r.setAttribute('x', String(x));
+					r.setAttribute('y', String(y));
+					r.setAttribute('width', '2');
+					r.setAttribute('height', '1');
+					svg.appendChild(r);
+				}
+				closeBtn.appendChild(svg);
+			} else {
+				closeBtn.textContent = '\u00d7';
+			}
 			closeBtn.addEventListener('click', () => finish(closeId));
 			titleBar.appendChild(closeBtn);
 			box.appendChild(titleBar);
 
 			const body = this.doc.createElement('div');
 			body.className = 'w32-msgbox-body';
-			body.textContent = event.text;
+			const iconUrl = getWinXpMessageBoxIconUrl(event.type);
+			if (iconUrl) {
+				const iconImg = this.doc.createElement('img');
+				iconImg.className = 'w32-msgbox-icon';
+				iconImg.src = iconUrl;
+				iconImg.alt = '';
+				iconImg.width = 32;
+				iconImg.height = 32;
+				iconImg.draggable = false;
+				body.appendChild(iconImg);
+			}
+			const textEl = this.doc.createElement('div');
+			textEl.className = 'w32-msgbox-text';
+			renderWin32TextWithLinks(this.doc, textEl, event.text, false);
+			body.appendChild(textEl);
 			box.appendChild(body);
 
 			const actions = this.doc.createElement('div');

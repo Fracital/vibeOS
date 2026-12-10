@@ -21,6 +21,7 @@ import { UnkernelSession } from './unkernelBridge';
 import { DosWasmXSession } from './dosWasmXBridge';
 import { VibeDosSession } from './vibeDosBridge';
 import { activeVmSessions, type VmSession } from './session';
+import { registerRunningVmDisk, unregisterRunningVmDisk } from '../vmDiskMount';
 
 function createVmSession(vm: VmConfig): VmSession {
 	if (vm.engine === 'unkernel') return new UnkernelSession(vm);
@@ -101,6 +102,7 @@ export async function saveVmStateAndClose(vmId: string): Promise<boolean> {
 		savedState: true,
 	});
 	await session.destroy();
+	unregisterRunningVmDisk(vmId);
 	vibeBoxStore.setState(vmId, 'saved');
 	return true;
 }
@@ -130,6 +132,7 @@ export function powerOffVmRuntime(vmId: string): boolean {
 	const session = activeVmSessions.get(vmId);
 	if (!session) return false;
 	void session.destroy().finally(() => {
+		unregisterRunningVmDisk(vmId);
 		vibeBoxStore.setState(vmId, 'powered-off');
 	});
 	return true;
@@ -919,6 +922,7 @@ export function launchVmRuntime(
 				acpiShutdown: (closeAfter = false) => triggerAcpiShutdown(closeAfter),
 				powerOffAndClose: performPowerOffAndClose,
 			});
+			registerRunningVmDisk(vm);
 			windowHandle.focus();
 			if (typeof requestAnimationFrame === 'function') {
 				requestAnimationFrame(() => {
@@ -3972,6 +3976,7 @@ export function launchVmRuntime(
 							if (!scaledMode && autoResizeGuest) adjustWindowSize(true);
 							applyDisplayScale();
 							focusVmDisplay();
+							registerRunningVmDisk(vm);
 						},
 						onError: (msg) => {
 							if (closed) return;
@@ -4113,6 +4118,7 @@ export function launchVmRuntime(
 				}
 
 				const finalState: VmState = preserveSavedState ? 'saved' : 'powered-off';
+				unregisterRunningVmDisk(vmId);
 				void session.destroy().finally(() => {
 					vibeBoxStore.setState(vmId, finalState);
 				});

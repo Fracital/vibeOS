@@ -1,0 +1,229 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { registerHooks } from 'node:module';
+
+registerHooks({
+	resolve(specifier, context, next) {
+		if (specifier.startsWith('.') && !/\.[a-z]+$/.test(specifier)) {
+			return next(specifier + '.ts', context);
+		}
+		return next(specifier, context);
+	},
+});
+
+const { GuestMemory } = await import('./memory.ts');
+const { X86Cpu } = await import('./cpu.ts');
+const { tryDispatchExplorerDll, resetExplorerDllState } = await import('./explorerDlls.ts');
+
+function createHarness() {
+	resetExplorerDllState();
+	const mem = new GuestMemory();
+	const cpu = new X86Cpu(mem);
+	const stackBase = mem.virtualAlloc(0x0040_0000, 0x10000);
+	const initialEsp = (stackBase + 0x8000) >>> 0;
+	const retAddr = 0x0012_3456;
+
+	const readArg = (c, idx) => mem.readU32((c.esp + 4 + idx * 4) >>> 0);
+	const returnStdcall = (c, retVal, argCount) => {
+		const ra = mem.readU32(c.esp);
+		c.esp = (c.esp + 4 + argCount * 4) >>> 0;
+		c.eax = retVal >>> 0;
+		c.eip = ra;
+	};
+
+	function call(dll, fn, args = []) {
+		cpu.esp = initialEsp;
+		cpu.eip = 0;
+		cpu.eax = 0xdead_beef;
+		mem.writeU32(cpu.esp, retAddr);
+		for (let i = 0; i < args.length; i++) {
+			mem.writeU32((cpu.esp + 4 + i * 4) >>> 0, args[i] >>> 0);
+		}
+		const handled = tryDispatchExplorerDll(dll, fn, cpu, mem, readArg, returnStdcall);
+		return {
+			handled,
+			eax: cpu.eax >>> 0,
+			eip: cpu.eip >>> 0,
+			poppedArgs: ((cpu.esp - initialEsp - 4) / 4) | 0,
+		};
+	}
+
+	return { mem, cpu, retAddr, call };
+}
+
+test('shlwapi.dll StopWatch ordinals (#241..#254) return cleanly with exact stdcall arg counts', () => {
+	const { call, retAddr } = createHarness();
+
+	const mode = call('shlwapi.dll', 'Ordinal#241', []);
+	assert.equal(mode.handled, true);
+	assert.equal(mode.eax, 0);
+	assert.equal(mode.eip, retAddr);
+	assert.equal(mode.poppedArgs, 0);
+
+	const flush = call('shlwapi.dll', 'Ordinal#242', []);
+	assert.equal(flush.handled, true);
+	assert.equal(flush.eax, 0);
+	assert.equal(flush.poppedArgs, 0);
+
+	const swW = call('shlwapi.dll', 'Ordinal#244', [1, 0, 0, 0, 0]);
+	assert.equal(swW.handled, true);
+	assert.equal(swW.eax, 0);
+	assert.equal(swW.poppedArgs, 5);
+
+	const swEx = call('shlwapi.dll', 'Ordinal#254', [1, 0, 0, 0, 0, 0]);
+	assert.equal(swEx.handled, true);
+	assert.equal(swEx.poppedArgs, 6);
+
+	const perf = call('shlwapi.dll', 'Ordinal#250', []);
+	assert.equal(perf.handled, true);
+	assert.equal(perf.poppedArgs, 0);
+});
+
+test('shlwapi.dll string, GUID, shared memory, QISearch, mnemonic, and HLS color helpers work', () => {
+	const { mem, call } = createHarness();
+
+	// Shared memory #7/#8/#9/#10
+	const srcBuf = mem.heapAlloc(16, true);
+	mem.writeU32(srcBuf, 0x1122_3344);
+	const alloc = call('shlwapi.dll', 'Ordinal#7', [srcBuf, 16, 1234]);
+	assert.equal(alloc.handled, true);
+	assert.notEqual(alloc.eax, 0);
+	assert.equal(alloc.poppedArgs, 3);
+
+	const lock = call('shlwapi.dll', 'Ordinal#8', [alloc.eax, 1234]);
+	assert.equal(lock.eax, alloc.eax);
+	assert.equal(mem.readU32(lock.eax), 0x1122_3344);
+
+	assert.equal(call('shlwapi.dll', 'Ordinal#9', [lock.eax]).eax, 1);
+	assert.equal(call('shlwapi.dll', 'Ordinal#10', [alloc.eax, 1234]).eax, 1);
+
+	// GUIDFromStringW (#270) and SHStringFromGUIDW (#24) roundtrip
+	const guidStrPtr = mem.allocStaticStringW('{12345678-9ABC-DEF0-1234-56789ABCDEF0}');
+	const guidBuf = mem.heapAlloc(16, true);
+	const parsed = call('shlwapi.dll', 'Ordinal#270', [guidStrPtr, guidBuf]);
+	assert.equal(parsed.eax, 1);
+	assert.equal(parsed.poppedArgs, 2);
+
+	const outGuidStr = mem.heapAlloc(128, true);
+	const fmt = call('shlwapi.dll', 'Ordinal#24', [guidBuf, outGuidStr, 64]);
+	assert.equal(fmt.poppedArgs, 3);
+	assert.equal(mem.readWString(outGuidStr), '{12345678-9ABC-DEF0-1234-56789ABCDEF0}');
+
+	// QISearch (#219)
+	const qitab = mem.heapAlloc(16, true);
+	mem.writeU32(qitab + 0, guidBuf);
+	mem.writeU32(qitab + 4, 0x20);
+	mem.writeU32(qitab + 8, 0);
+	mem.writeU32(qitab + 12, 0);
+	const ppv = mem.heapAlloc(4, true);
+	const qi = call('shlwapi.dll', 'Ordinal#219', [0x1000, qitab, guidBuf, ppv]);
+	assert.equal(qi.eax, 0);
+	assert.equal(mem.readU32(ppv), 0x1020);
+
+	// SHStripMneumonicW (#225)
+	const menuPtr = mem.heapAlloc(64, true);
+	mem.writeWString(menuPtr, '&File');
+	const mn = call('shlwapi.dll', 'Ordinal#225', [menuPtr]);
+	assert.equal(mn.eax, 'F'.charCodeAt(0));
+	assert.equal(mem.readWString(menuPtr), 'File');
+
+	// ColorRGBToHLS & ColorHLSToRGB
+	const hPtr = mem.heapAlloc(2, true);
+	const lPtr = mem.heapAlloc(2, true);
+	const sPtr = mem.heapAlloc(2, true);
+	const red = 0x0000_00ff;
+	assert.equal(call('shlwapi.dll', 'ColorRGBToHLS', [red, hPtr, lPtr, sPtr]).poppedArgs, 4);
+	const h = mem.readU16(hPtr);
+	const l = mem.readU16(lPtr);
+	const s = mem.readU16(sPtr);
+	const back = call('shlwapi.dll', 'ColorHLSToRGB', [h, l, s]);
+	assert.equal(back.poppedArgs, 3);
+	assert.equal(back.eax & 0xff, 255);
+	assert.equal((back.eax >>> 8) & 0xff, 0);
+	assert.equal((back.eax >>> 16) & 0xff, 0);
+
+	// SHStrDupW
+	const srcW = mem.allocStaticStringW('Explorer');
+	const outDup = mem.heapAlloc(4, true);
+	const dup = call('shlwapi.dll', 'SHStrDupW', [srcW, outDup]);
+	assert.equal(dup.eax, 0);
+	assert.equal(mem.readWString(mem.readU32(outDup)), 'Explorer');
+
+	// SHGlobalCounterIncrement/GetValue/Decrement (#222..#224)
+	assert.equal(call('shlwapi.dll', 'Ordinal#223', [7]).eax, 1);
+	assert.equal(call('shlwapi.dll', 'Ordinal#222', [7]).eax, 1);
+	assert.equal(call('shlwapi.dll', 'Ordinal#224', [7]).eax, 0);
+});
+
+test('browseui.dll, shdocvw.dll, and shell32.dll ordinals work with exact stdcall cleanup', () => {
+	const { mem, call } = createHarness();
+
+	assert.equal(call('browseui.dll', 'Ordinal#106', [0]).eax, 0);
+	assert.equal(call('browseui.dll', 'Ordinal#107', [0]).eax, 1);
+	const tp = call('browseui.dll', 'Ordinal#123', [0, 0, 0, 0]);
+	assert.notEqual(tp.eax, 0);
+	assert.equal(tp.poppedArgs, 4);
+	assert.equal(call('browseui.dll', 'Ordinal#126', [tp.eax]).poppedArgs, 1);
+
+	assert.equal(call('shdocvw.dll', 'Ordinal#104', []).eax, 2);
+	assert.equal(call('shdocvw.dll', 'Ordinal#110', []).eax, 1);
+	assert.equal(call('shdocvw.dll', 'Ordinal#121', []).eax, 0);
+
+	assert.equal(call('shell32.dll', 'Ordinal#680', []).eax, 1);
+	assert.equal(call('shell32.dll', 'Ordinal#100', [0]).eax, 0);
+	const pidl = call('shell32.dll', 'Ordinal#162', [0]);
+	assert.notEqual(pidl.eax, 0);
+	assert.equal(call('shell32.dll', 'Ordinal#152', [pidl.eax]).eax, 2);
+	assert.equal(call('shell32.dll', 'Ordinal#155', [pidl.eax]).poppedArgs, 1);
+
+	const loc = call('shell32.dll', 'Ordinal#200', [0, 32]);
+	assert.notEqual(loc.eax, 0);
+	assert.equal(call('shell32.dll', 'Ordinal#201', [loc.eax]).eax, 0);
+	assert.equal(call('shell32.dll', 'Ordinal#894', [0, 0]).handled, true);
+});
+
+test('uxtheme, dwmapi, slc, shcore, netapi32, powrprof, wtsapi32, winsta, dui70, and WinRT HSTRING work', () => {
+	const { mem, call } = createHarness();
+
+	assert.equal(call('uxtheme.dll', 'Ordinal#86', [0, 0]).handled, true);
+	assert.equal(call('uxtheme.dll', 'Ordinal#104', []).poppedArgs, 0);
+	assert.equal(call('uxtheme.dll', 'OpenThemeDataForDpi', [0, 0, 96]).poppedArgs, 3);
+
+	const dwmParams = mem.heapAlloc(32, true);
+	assert.equal(call('dwmapi.dll', 'Ordinal#127', [dwmParams]).eax, 0);
+	assert.equal(mem.readU32(dwmParams), 0x6b74b8fc);
+
+	const slVal = mem.heapAlloc(4, true);
+	assert.equal(call('slc.dll', 'SLGetWindowsInformationDWORD', [0, slVal]).eax, 0);
+	assert.equal(mem.readU32(slVal), 1);
+
+	const dpiX = mem.heapAlloc(4, true);
+	const dpiY = mem.heapAlloc(4, true);
+	assert.equal(call('shcore.dll', 'GetDpiForMonitor', [0, 0, dpiX, dpiY]).eax, 0);
+	assert.equal(mem.readU32(dpiX), 96);
+	assert.equal(mem.readU32(dpiY), 96);
+
+	const pNameBuf = mem.heapAlloc(4, true);
+	const pStatus = mem.heapAlloc(4, true);
+	assert.equal(call('netapi32.dll', 'NetGetJoinInformation', [0, pNameBuf, pStatus]).eax, 0);
+	const namePtr = mem.readU32(pNameBuf);
+	assert.equal(mem.readWString(namePtr), 'WORKGROUP');
+	assert.equal(mem.readU32(pStatus), 2);
+	assert.equal(call('netapi32.dll', 'NetApiBufferFree', [namePtr]).eax, 0);
+
+	assert.equal(call('powrprof.dll', 'PowerDeterminePlatformRole', []).eax, 1);
+	assert.equal(call('wtsapi32.dll', 'WTSRegisterSessionNotification', [1, 0]).eax, 1);
+	assert.equal(call('winsta.dll', 'WinStationRegisterConsoleNotification', [0, 1, 0]).eax, 1);
+	assert.equal(call('dui70.dll', 'InitProcessPriv', [0, 0, 0, 0, 0]).eax, 0);
+
+	// WinRT HSTRING lifecycle
+	const wHello = mem.allocStaticStringW('HelloWinRT');
+	const hStrOut = mem.heapAlloc(4, true);
+	assert.equal(call('api-ms-win-core-winrt-string-l1-1-0.dll', 'WindowsCreateString', [wHello, 10, hStrOut]).eax, 0);
+	const hStr = mem.readU32(hStrOut);
+	const lenOut = mem.heapAlloc(4, true);
+	const raw = call('api-ms-win-core-winrt-string-l1-1-0.dll', 'WindowsGetStringRawBuffer', [hStr, lenOut]);
+	assert.equal(mem.readU32(lenOut), 10);
+	assert.equal(mem.readWString(raw.eax), 'HelloWinRT');
+	assert.equal(call('api-ms-win-core-winrt-string-l1-1-0.dll', 'WindowsDeleteString', [hStr]).eax, 0);
+});

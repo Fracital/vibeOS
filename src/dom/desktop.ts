@@ -21,6 +21,7 @@ import {createWindowContextMenu, type WindowContextMenu} from './windowContextMe
 import {easyResizeEdge, startMoveResize, type ResizeEdge} from './windowMoveResize';
 import {installEasyClickModifier, pagePoint, setXfwmFrameKeys, watchXfwmFrameInput, type PointerPoint} from './xfwmFrameInput';
 import {mountDesktopIcons} from './desktopIcons';
+import {openLauncherEditorDialog} from './xfceLauncherDialog';
 import {mountDesktopSpotlight} from './desktopSpotlight';
 import {openFileManager} from './fileManager';
 import {openShellTerminal} from './terminal';
@@ -2161,6 +2162,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 
 	mountDesktopIcons({
 		host: root,
+		api,
 		openFileManager(path){openFileManager(api,path);},
 	});
 
@@ -2380,6 +2382,20 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			applicationMenu.querySelector<HTMLButtonElement>('.vo-menu-item')?.focus({preventScroll: true});
 		},
 		listWindows: () => [...windowHandles.values()],
+		createLauncher: () => {
+			void openLauncherEditorDialog({
+				api,
+				mode: 'create-launcher',
+				directory: '/home/user/Desktop',
+			});
+		},
+		createUrlLink: () => {
+			void openLauncherEditorDialog({
+				api,
+				mode: 'create-link',
+				directory: '/home/user/Desktop',
+			});
+		},
 		...(globalThis.crossOriginIsolated && typeof navigator.storage?.getDirectory === 'function' ? {
 			createFolder: () => {void createDesktopFile('folder');},
 			createFile: () => {void createDesktopFile('file');},

@@ -782,7 +782,16 @@
 .w32-kdesk-tray-icon {
 	width: 14px;
 	height: 14px;
+	object-fit: contain;
 	filter: brightness(0) invert(1);
+	pointer-events: none;
+}
+
+.w32-kdesk-tray-chevron {
+	width: 16px;
+	height: 16px;
+	object-fit: contain;
+	image-rendering: crisp-edges;
 	pointer-events: none;
 }
 

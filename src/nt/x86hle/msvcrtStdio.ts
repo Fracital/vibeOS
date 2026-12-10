@@ -2819,19 +2819,21 @@ export class MsvcrtStdio {
 				}
 				const u8 = this.mem.u8;
 				const memLen = u8.byteLength;
-				let ia = aPtr >>> 0;
-				let ib = bPtr >>> 0;
+				let ia = this.mem.toPhysical(aPtr, 1);
+				let ib = this.mem.toPhysical(bPtr, 1);
 				let diff = 0;
-				while (ia < memLen && ib < memLen) {
-					let ca = u8[ia++];
-					let cb = u8[ib++];
-					if (ca >= 65 && ca <= 90) ca += 32;
-					if (cb >= 65 && cb <= 90) cb += 32;
-					if (ca !== cb) {
-						diff = ca < cb ? -1 : 1;
-						break;
+				if (ia >= 0 && ib >= 0) {
+					while (ia < memLen && ib < memLen) {
+						let ca = u8[ia++];
+						let cb = u8[ib++];
+						if (ca >= 65 && ca <= 90) ca += 32;
+						if (cb >= 65 && cb <= 90) cb += 32;
+						if (ca !== cb) {
+							diff = ca < cb ? -1 : 1;
+							break;
+						}
+						if (ca === 0) break;
 					}
-					if (ca === 0) break;
 				}
 				this.returnCdecl(cpu, diff >>> 0);
 				return true;
@@ -2866,21 +2868,23 @@ export class MsvcrtStdio {
 				}
 				const u8 = this.mem.u8;
 				const memLen = u8.byteLength;
-				let ia = aPtr >>> 0;
-				let ib = bPtr >>> 0;
+				let ia = this.mem.toPhysical(aPtr, 1);
+				let ib = this.mem.toPhysical(bPtr, 1);
 				let rem = n >>> 0;
 				let diff = 0;
-				while (rem > 0 && ia < memLen && ib < memLen) {
-					let ca = u8[ia++];
-					let cb = u8[ib++];
-					if (ca >= 65 && ca <= 90) ca += 32;
-					if (cb >= 65 && cb <= 90) cb += 32;
-					if (ca !== cb) {
-						diff = ca < cb ? -1 : 1;
-						break;
+				if (ia >= 0 && ib >= 0) {
+					while (rem > 0 && ia < memLen && ib < memLen) {
+						let ca = u8[ia++];
+						let cb = u8[ib++];
+						if (ca >= 65 && ca <= 90) ca += 32;
+						if (cb >= 65 && cb <= 90) cb += 32;
+						if (ca !== cb) {
+							diff = ca < cb ? -1 : 1;
+							break;
+						}
+						if (ca === 0) break;
+						rem--;
 					}
-					if (ca === 0) break;
-					rem--;
 				}
 				this.returnCdecl(cpu, diff >>> 0);
 				return true;
@@ -2939,9 +2943,13 @@ export class MsvcrtStdio {
 				if (fn === 'strchr') {
 					this.returnCdecl(cpu, this.mem.memchrFast(strPtr, chCode, len));
 				} else {
-					const u = strPtr >>> 0;
-					const idx = this.mem.u8.lastIndexOf(chCode, u + len - 1);
-					this.returnCdecl(cpu, idx >= u ? idx >>> 0 : 0);
+					const phys = this.mem.toPhysical(strPtr, len);
+					if (phys < 0) {
+						this.returnCdecl(cpu, 0);
+					} else {
+						const idx = this.mem.u8.lastIndexOf(chCode, phys + len - 1);
+						this.returnCdecl(cpu, idx >= phys ? ((strPtr >>> 0) + (idx - phys)) >>> 0 : 0);
+					}
 				}
 				return true;
 			}
@@ -2967,12 +2975,13 @@ export class MsvcrtStdio {
 					this.returnCdecl(cpu, this.mem.wmemchrFast(strPtr, chCode, len));
 				} else {
 					const u = strPtr >>> 0;
+					const phys = this.mem.toPhysical(u, len * 2);
 					let found = 0;
-					if ((u & 1) === 0) {
-						const start = u >>> 1;
+					if (phys >= 0 && (phys & 1) === 0) {
+						const start = phys >>> 1;
 						const idx = this.mem.u16.lastIndexOf(chCode, start + len - 1);
 						if (idx >= start) found = (u + (idx - start) * 2) >>> 0;
-					} else {
+					} else if (phys >= 0) {
 						for (let i = len - 1; i >= 0; i--) {
 							if (this.mem.readU16(u + i * 2) === chCode) {
 								found = (u + i * 2) >>> 0;
@@ -3061,11 +3070,13 @@ export class MsvcrtStdio {
 					this.returnCdecl(cpu, 0);
 					return true;
 				}
-				if ((aPtr & 1) === 0 && (bPtr & 1) === 0) {
+				const physA = this.mem.toPhysical(aPtr, 2);
+				const physB = this.mem.toPhysical(bPtr, 2);
+				if (physA >= 0 && physB >= 0 && (physA & 1) === 0 && (physB & 1) === 0) {
 					const u16 = this.mem.u16;
 					const maxU16 = u16.length;
-					let ia = aPtr >>> 1;
-					let ib = bPtr >>> 1;
+					let ia = physA >>> 1;
+					let ib = physB >>> 1;
 					let diff = 0;
 					while (ia < maxU16 && ib < maxU16) {
 						let ca = u16[ia++];
@@ -3096,11 +3107,13 @@ export class MsvcrtStdio {
 					this.returnCdecl(cpu, 0);
 					return true;
 				}
-				if ((aPtr & 1) === 0 && (bPtr & 1) === 0) {
+				const physA = this.mem.toPhysical(aPtr, 2);
+				const physB = this.mem.toPhysical(bPtr, 2);
+				if (physA >= 0 && physB >= 0 && (physA & 1) === 0 && (physB & 1) === 0) {
 					const u16 = this.mem.u16;
 					const maxU16 = u16.length;
-					let ia = aPtr >>> 1;
-					let ib = bPtr >>> 1;
+					let ia = physA >>> 1;
+					let ib = physB >>> 1;
 					let rem = n;
 					let diff = 0;
 					while (rem > 0 && ia < maxU16 && ib < maxU16) {

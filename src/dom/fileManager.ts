@@ -1,9 +1,17 @@
 // vibeOS file manager. Navigation and file actions follow the Thunar model.
 // Browser-backed Dusk storage is not a native GVfs or GIO filesystem.
 import type { DesktopAPI, DesktopWindow } from './types';
-import { iconUrl } from './types';
+import { assetUrl, iconUrl } from './types';
 import * as fs from './fsPromises';
 import { getKernel } from './kernel';
+import type { DesktopEntry } from './desktopEntry';
+import { desktopEntryFromText } from './desktopEntry';
+import { launchEntry, setIconImage } from './appRegistry';
+import {
+	openFilePropertiesDialog,
+	openLauncherEditorDialog,
+	openWithDialog,
+} from './xfceLauncherDialog';
 import {
 	guestClipboardGet,
 	guestClipboardSet,
@@ -22,9 +30,25 @@ import {
 	emptyTrash,
 	trashOriginalPath,
 } from './trash';
+import {
+	VM_MOUNT_ROOT,
+	isVmMountPath,
+	isWin32ExecutableName,
+	listMountedVmDisks,
+	onMountedVmDisksChanged,
+	openVmDiskFile,
+	parseVmMountPath,
+	type MountedVmDisk,
+} from './vmDiskMount';
 import './fileManager.css';
 
-type FileAction = { label: string; run: () => void | Promise<void>; disabled?: boolean; separator?: boolean };
+type FileAction = {
+	label: string;
+	run: () => void | Promise<void>;
+	disabled?: boolean;
+	separator?: boolean;
+	bold?: boolean;
+};
 type FileEntry = {
 	name: string;
 	path: string;
@@ -32,6 +56,7 @@ type FileEntry = {
 	size: number;
 	modified: number;
 	originalPath?: string | null;
+	desktopEntry?: DesktopEntry | null;
 };
 type SortBy = 'name' | 'size' | 'modified';
 
@@ -78,9 +103,11 @@ const validateName = (value: string | null): string | null => {
 const iconFor = (file: FileEntry): string =>
 	file.directory
 		? folderIcon
-		: /\.(txt|md|json|js|mjs|ts|css|html|xml|yml|yaml|sh|log)$/i.test(file.name)
-			? documentIcon
-			: binaryIcon;
+		: file.name.endsWith('.desktop') || isWin32ExecutableName(file.name)
+			? 'mimetypes/24/application-x-executable.png'
+			: /\.(txt|md|json|js|mjs|ts|css|html|xml|yml|yaml|sh|log|ini|cfg|inf)$/i.test(file.name)
+				? documentIcon
+				: binaryIcon;
 const showError = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
 export const openFileManager = (api: DesktopAPI, startDirectory = workspace, previewFile?: string): DesktopWindow => {
@@ -168,6 +195,43 @@ export const openFileManager = (api: DesktopAPI, startDirectory = workspace, pre
 				place.dataset.path = path;
 				sidebar.append(place);
 			}
+			const devicesWrap = node('div', 'vo-files-devices');
+			sidebar.append(devicesWrap);
+			const renderDevicesSidebar = (disks: MountedVmDisk[]): void => {
+				devicesWrap.replaceChildren();
+				if (disks.length === 0) return;
+				devicesWrap.append(node('div', 'vo-files-sidebar-section', 'Devices'));
+				for (const disk of disks) {
+					const devBtn = button(
+						disk.displayLabel,
+						() => void navigate(disk.mountPath),
+						'vo-files-place vo-files-device',
+					);
+					devBtn.title = `${disk.displayLabel} (${disk.mountPath})`;
+					const img = node('img');
+					img.src = iconUrl(disk.icon);
+					img.alt = '';
+					devBtn.prepend(img);
+					devBtn.dataset.path = disk.mountPath;
+					if (location === disk.mountPath || location.startsWith(`${disk.mountPath}/`)) {
+						devBtn.classList.add('vo-selected');
+					}
+					devicesWrap.append(devBtn);
+				}
+			};
+			renderDevicesSidebar(listMountedVmDisks());
+			const unsubscribeVmDisks = onMountedVmDisksChanged((disks) => {
+				if (disposed) return;
+				renderDevicesSidebar(disks);
+				if (location === VM_MOUNT_ROOT) {
+					void refresh();
+				} else {
+					const parsed = parseVmMountPath(location);
+					if (parsed && !parsed.mount) {
+						void navigate(home);
+					}
+				}
+			});
 			const panel = node('div', 'vo-files-panel');
 			const header = node('div', 'vo-files-list-header');
 			const headerName = button('Name', () => sortBy('name'));
@@ -260,7 +324,7 @@ export const openFileManager = (api: DesktopAPI, startDirectory = workspace, pre
 							dismiss();
 							void run(item.run);
 						},
-						'vo-files-menu-item'
+						item.bold ? 'vo-files-menu-item vo-bold' : 'vo-files-menu-item'
 					);
 					control.disabled = item.disabled === true;
 					control.setAttribute('role', 'menuitem');
@@ -341,6 +405,46 @@ export const openFileManager = (api: DesktopAPI, startDirectory = workspace, pre
 			const refresh = async (): Promise<void> => {
 				const current = ++generation;
 				try {
+					if (location === VM_MOUNT_ROOT) {
+						const disks = listMountedVmDisks();
+						if (disposed || current !== generation) return;
+						entries = disks.map((disk) => ({
+							name: disk.vmId,
+							path: disk.mountPath,
+							directory: true,
+							size: 0,
+							modified: 0,
+						}));
+						selectedPaths = new Set(
+							entries.filter((entry) => selectedPaths.has(entry.path)).map((entry) => entry.path)
+						);
+						if (!selected || !selectedPaths.has(selected)) selected = [...selectedPaths][0] ?? null;
+						if (selectionAnchor && !entries.some((entry) => entry.path === selectionAnchor))
+							selectionAnchor = selected;
+						draw();
+						return;
+					}
+					const vmLoc = parseVmMountPath(location);
+					if (vmLoc) {
+						if (!vmLoc.mount) throw Error(`VM disk is no longer mounted: ${vmLoc.vmId}`);
+						const vmEntries = await vmLoc.mount.listDir(vmLoc.relPath);
+						if (disposed || current !== generation) return;
+						entries = vmEntries.map((item) => ({
+							name: item.name,
+							path: item.path,
+							directory: item.directory,
+							size: item.size,
+							modified: item.modified,
+						}));
+						selectedPaths = new Set(
+							entries.filter((entry) => selectedPaths.has(entry.path)).map((entry) => entry.path)
+						);
+						if (!selected || !selectedPaths.has(selected)) selected = [...selectedPaths][0] ?? null;
+						if (selectionAnchor && !entries.some((entry) => entry.path === selectionAnchor))
+							selectionAnchor = selected;
+						draw();
+						return;
+					}
 					const items = await fs.readdir(location, { withFileTypes: true });
 					const files = new Array<FileEntry | null>(items.length).fill(null);
 					let next = 0;
@@ -353,6 +457,18 @@ export const openFileManager = (api: DesktopAPI, startDirectory = workspace, pre
 								const path = fs.resolvePath(item.name, location);
 								try {
 									const info = await fs.stat(path);
+									let desktopEntry: DesktopEntry | null = null;
+									if (!info.isDirectory() && item.name.endsWith('.desktop')) {
+										try {
+											const bytes = await fs.readFile(path);
+											desktopEntry = desktopEntryFromText(
+												item.name,
+												path,
+												new TextDecoder().decode(bytes),
+												navigator.language || 'en'
+											);
+										} catch {}
+									}
 									files[index] = {
 										name: item.name,
 										path,
@@ -360,6 +476,7 @@ export const openFileManager = (api: DesktopAPI, startDirectory = workspace, pre
 										size: info.size,
 										modified: info.mtimeMs,
 										originalPath: isTrashedEntry(path) ? await trashOriginalPath(path) : null,
+										desktopEntry,
 									};
 								} catch (error) {
 									// An entry may disappear between readdir and stat when a
@@ -389,8 +506,17 @@ export const openFileManager = (api: DesktopAPI, startDirectory = workspace, pre
 			const navigate = async (next: string, useHistory = false): Promise<void> => {
 				try {
 					const resolved = fs.resolvePath(next, location);
-					const info = await fs.stat(resolved);
-					if (!info.isDirectory()) throw Error('Not a directory: ' + resolved);
+					if (resolved === VM_MOUNT_ROOT) {
+						// Virtual directory listing all running VM disk mounts.
+					} else if (isVmMountPath(resolved)) {
+						const parsed = parseVmMountPath(resolved);
+						if (!parsed?.mount) throw Error('VM disk not mounted: ' + resolved);
+						const info = await parsed.mount.stat(parsed.relPath);
+						if (!info.isDirectory) throw Error('Not a directory: ' + resolved);
+					} else {
+						const info = await fs.stat(resolved);
+						if (!info.isDirectory()) throw Error('Not a directory: ' + resolved);
+					}
 					location = resolved;
 					selected = null;
 					selectedPaths.clear();
@@ -584,24 +710,7 @@ export const openFileManager = (api: DesktopAPI, startDirectory = workspace, pre
 				report('Duplicated ' + created.length + ' item' + (created.length === 1 ? '' : 's'));
 			};
 			const properties = async (path = selected ?? location): Promise<void> => {
-				const info = await fs.stat(path);
-				const box = node('div', 'vo-files-properties');
-				const panel = node('section', 'vo-files-properties-dialog');
-				panel.append(node('h3', '', 'Properties'));
-				for (const line of [
-					['Name', basename(path)],
-					['Location', path],
-					['Type', info.isDirectory() ? 'Folder' : 'File'],
-					['Size', displaySize(info.size)],
-					['Modified', Number.isFinite(info.mtimeMs) ? new Date(info.mtimeMs).toLocaleString() : 'Unknown'],
-				] as const) {
-					const row = node('p');
-					row.append(node('strong', '', line[0] + ': '), document.createTextNode(line[1]));
-					panel.append(row);
-				}
-				panel.append(button('Close', () => box.remove(), 'vo-files-dialog-close'));
-				box.append(panel);
-				root.append(box);
+				await openFilePropertiesDialog(api, path, () => void refresh());
 			};
 			const selectionProperties = async (): Promise<void> => {
 				const files = selection();
@@ -633,6 +742,15 @@ export const openFileManager = (api: DesktopAPI, startDirectory = workspace, pre
 					await navigate(file.path);
 					return;
 				}
+				const vmParsed = parseVmMountPath(file.path);
+				if (vmParsed?.mount) {
+					await openVmDiskFile(api, vmParsed.mount, vmParsed.relPath);
+					return;
+				}
+				if (file.desktopEntry) {
+					await launchEntry(file.desktopEntry);
+					return;
+				}
 				if (file.size > 1024 * 1024) throw Error('Preview limited to files under 1 MiB');
 				const data = await fs.readFile(file.path);
 				if (data.some((byte) => byte === 0)) {
@@ -656,9 +774,52 @@ export const openFileManager = (api: DesktopAPI, startDirectory = workspace, pre
 				const multiple = files.length > 1;
 				const file = entries.find((entry) => entry.path === selected);
 				const inTrash = isInsideTrash(location);
+				const inVmDisk = isVmMountPath(location);
 				const actions: FileAction[] = [];
 				if (file) {
+					const vmFile = parseVmMountPath(file.path);
+					if (vmFile?.mount && !file.directory) {
+						const mount = vmFile.mount;
+						const relPath = vmFile.relPath;
+						const stageAndOpenWith = async (): Promise<void> => {
+							const stageDir = `/tmp/vm-open/${mount.vmId}`;
+							await fs.mkdir(stageDir, { recursive: true });
+							const stagedPath = `${stageDir}/${file.name}`;
+							const bytes = await mount.readFile(relPath);
+							await fs.writeFile(stagedPath, bytes);
+							await openWithDialog(api, stagedPath);
+						};
+						if (!multiple && isWin32ExecutableName(file.name)) {
+							actions.push({
+								label: 'Run with vibeDOS',
+								bold: true,
+								run: () => void openVmDiskFile(api, mount, relPath),
+							});
+							actions.push({ label: 'Open With...', run: stageAndOpenWith });
+						} else if (!multiple) {
+							actions.push({
+								label: 'Open',
+								bold: true,
+								run: () => void openVmDiskFile(api, mount, relPath),
+							});
+							actions.push({ label: 'Open With...', run: stageAndOpenWith });
+						}
+						return actions;
+					}
 					if (!multiple) actions.push({ label: 'Open', run: () => openEntry(file) });
+					if (!multiple && !file.directory)
+						actions.push({ label: 'Open With...', run: () => openWithDialog(api, file.path) });
+					if (!multiple && !file.directory && file.name.endsWith('.desktop') && !inTrash)
+						actions.push({
+							label: 'Edit Launcher...',
+							run: () =>
+								void openLauncherEditorDialog({
+									api,
+									mode: 'edit',
+									filePath: file.path,
+									onSaved: () => void refresh(),
+								}),
+						});
 					if (file.directory && !multiple)
 						actions.push({
 							label: 'Open in New Window',
@@ -666,6 +827,7 @@ export const openFileManager = (api: DesktopAPI, startDirectory = workspace, pre
 								openFileManager(api, file.path);
 							},
 						});
+					if (inVmDisk) return actions;
 					actions.push({ label: '', run: () => {}, separator: true });
 					actions.push({ label: 'Cut', run: () => copyOrCut(true), disabled: inTrash });
 					actions.push({ label: 'Copy', run: () => copyOrCut(false) });
@@ -682,6 +844,26 @@ export const openFileManager = (api: DesktopAPI, startDirectory = workspace, pre
 					actions.push({ label: 'Properties...', run: selectionProperties });
 				} else {
 					if (!inTrash) {
+						actions.push({
+							label: 'Create Launcher...',
+							run: () =>
+								void openLauncherEditorDialog({
+									api,
+									mode: 'create-launcher',
+									directory: location,
+									onSaved: () => void refresh(),
+								}),
+						});
+						actions.push({
+							label: 'Create URL Link...',
+							run: () =>
+								void openLauncherEditorDialog({
+									api,
+									mode: 'create-link',
+									directory: location,
+									onSaved: () => void refresh(),
+								}),
+						});
 						actions.push({ label: 'Create Folder...', run: () => newEntry(true) });
 						actions.push({ label: 'Create Empty File...', run: () => newEntry(false) });
 						actions.push({ label: 'Paste', run: paste, disabled: !guestClipboardGet() });
@@ -709,7 +891,13 @@ export const openFileManager = (api: DesktopAPI, startDirectory = workspace, pre
 				}
 				sidebar
 					.querySelectorAll<HTMLButtonElement>('button')
-					.forEach((place) => place.classList.toggle('vo-selected', place.dataset.path === location));
+					.forEach((place) => {
+						const p = place.dataset.path ?? '';
+						const active = place.classList.contains('vo-files-device')
+							? location === p || location.startsWith(`${p}/`)
+							: p === location;
+						place.classList.toggle('vo-selected', active);
+					});
 				list.replaceChildren();
 				const visible = visibleEntries();
 				const displayedPaths = new Set(visible.map((entry) => entry.path));
@@ -727,7 +915,14 @@ export const openFileManager = (api: DesktopAPI, startDirectory = workspace, pre
 					if (selectedPaths.has(file.path)) row.classList.add('vo-selected');
 					const first = node('span', 'vo-files-row-name');
 					const icon = node('img');
-					icon.src = iconUrl(iconFor(file));
+					const desktopIcon = file.desktopEntry?.icon?.trim();
+					if (desktopIcon) {
+						if (/^(?:https?:|data:|blob:)/i.test(desktopIcon)) icon.src = desktopIcon;
+						else if (desktopIcon.startsWith('/')) icon.src = assetUrl(desktopIcon);
+						else setIconImage(icon, desktopIcon);
+					} else {
+						icon.src = iconUrl(iconFor(file));
+					}
 					icon.alt = '';
 					first.append(icon, node('span', '', file.originalPath ? basename(file.originalPath) : file.name));
 					row.append(
@@ -787,6 +982,28 @@ export const openFileManager = (api: DesktopAPI, startDirectory = workspace, pre
 							run: () => {
 								openFileManager(api, location);
 							},
+						},
+						{
+							label: 'Create Launcher...',
+							run: () =>
+								void openLauncherEditorDialog({
+									api,
+									mode: 'create-launcher',
+									directory: location,
+									onSaved: () => void refresh(),
+								}),
+							disabled: isInsideTrash(location),
+						},
+						{
+							label: 'Create URL Link...',
+							run: () =>
+								void openLauncherEditorDialog({
+									api,
+									mode: 'create-link',
+									directory: location,
+									onSaved: () => void refresh(),
+								}),
+							disabled: isInsideTrash(location),
 						},
 						{ label: 'Create Folder...', run: () => newEntry(true), disabled: isInsideTrash(location) },
 						{
@@ -1029,6 +1246,7 @@ export const openFileManager = (api: DesktopAPI, startDirectory = workspace, pre
 				dismiss();
 				menuCleanup();
 				unsubscribeFiles();
+				unsubscribeVmDisks();
 				window.removeEventListener('vibeos:files-changed', onExternalChange);
 				window.removeEventListener('focus', onExternalChange);
 				document.removeEventListener('visibilitychange', onVisible);

@@ -12,6 +12,7 @@ import type { DirectoryMenuPreferences } from './directoryMenu';
 import type { ShortcutAction } from './xfconf';
 import { openWelcome, readWelcomeOnBoot, saveWelcomeOnBoot } from './welcome';
 import { appearancePage, createSettingsMnemonics, mnemonicNotebook, xfwmStylePage } from './appearanceSettings';
+import { iconToPanelButtonIcon, openXfceIconChooser } from './xfceIconChooser';
 import './xfceSettings.css';
 
 export type XfceSettingsPage =
@@ -681,8 +682,27 @@ const panelPage = (
 	directoryIconCustom.addEventListener('change', () =>
 		updateDirectory({ iconName: directoryIconCustom.value.trim() })
 	);
+	const directoryIconBrowse = button('Select Icon...', () => {
+		void openXfceIconChooser({
+			api,
+			initialIcon: readDirectoryMenuPreferences().iconName,
+		}).then((chosen) => {
+			if (!chosen) return;
+			const mapped = iconToPanelButtonIcon(chosen);
+			if (!mapped) {
+				directoryError.textContent = 'Choose a Tango theme icon or HTTPS image URL for the Directory Menu.';
+				return;
+			}
+			directoryIconSelect.value = directoryIconChoices.some((choice) => choice.path === mapped)
+				? mapped
+				: '__custom__';
+			directoryIconCustom.hidden = directoryIconSelect.value !== '__custom__';
+			directoryIconCustom.value = directoryIconSelect.value === '__custom__' ? mapped : '';
+			updateDirectory({ iconName: mapped });
+		});
+	});
 	const directoryIconControls = create('div', 'vo-xfce-appmenu-icon-controls');
-	directoryIconControls.append(directoryIconSelect, directoryIconCustom);
+	directoryIconControls.append(directoryIconSelect, directoryIconBrowse, directoryIconCustom);
 	directoryIconRow.control.append(directoryIconControls);
 	directorySettings.append(directoryIconRow.root);
 	const sortField = field('Sort entries');
@@ -863,8 +883,25 @@ const panelPage = (
 		if (iconSelect.value !== '__custom__') commitIcon(iconSelect.value);
 	});
 	customIcon.addEventListener('change', () => commitIcon(customIcon.value.trim()));
+	const iconBrowse = button('Select Icon...', () => {
+		void openXfceIconChooser({
+			api,
+			initialIcon: xfconf.getProperty('xfce4-panel', '/plugins/plugin-1/button-icon'),
+		}).then((chosen) => {
+			if (!chosen) return;
+			const mapped = iconToPanelButtonIcon(chosen);
+			if (!mapped) {
+				iconError.textContent = 'Choose a Tango theme icon or HTTPS image URL for the Applications Menu.';
+				return;
+			}
+			iconSelect.value = iconChoices.some((choice) => choice.value === mapped) ? mapped : '__custom__';
+			customIcon.hidden = iconSelect.value !== '__custom__';
+			customIcon.value = iconSelect.value === '__custom__' ? mapped : '';
+			commitIcon(mapped);
+		});
+	});
 	const iconControls = create('div', 'vo-xfce-appmenu-icon-controls');
-	iconControls.append(iconSelect, customIcon, iconError);
+	iconControls.append(iconSelect, iconBrowse, customIcon, iconError);
 	iconRow.control.append(iconControls);
 	applicationsMenu.append(iconRow.root);
 	const titleRow = field('Button title');

@@ -402,6 +402,18 @@ body.vo-desktop-menu-open iframe,
 	border-radius: 0;
 }
 
+.vo-window-frameless.vo-window-win32-seamless {
+	background: transparent;
+	border: 0;
+	border-radius: 0;
+	box-shadow: none;
+}
+
+.vo-window-frameless.vo-window-win32-seamless > .vo-window-content {
+	border-radius: 0;
+	background: transparent;
+}
+
 /* A replacement titlebar lives inside the client. Keep that strip visible
    when rolled up; the existing content clip hides everything below it. */
 #vibeos-root .vo-window.vo-shaded[data-xfwm-replacement-titlebar] > .vo-window-content {

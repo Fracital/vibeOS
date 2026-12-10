@@ -224,9 +224,24 @@ export interface KernelDesktopSessionOptions {
 }
 
 export const WIN_MODERN_ICON_BASE_URL = '/icons/windows-modern';
+export const WIN_REAL_ICON_BASE_URL = '/icons/windows-real';
+
+type RealWindowsIconSet = 'winxp' | 'win7' | 'win81' | 'win10' | 'win11';
 
 function xpIcon(name: string): string {
 	return `${WINXP_ICON_BASE_URL}/${name}`;
+}
+
+function realIcon(ver: RealWindowsIconSet, name: string): string {
+	return `${WIN_REAL_ICON_BASE_URL}/${ver}/${name}.png`;
+}
+
+function realCommonIcon(name: string): string {
+	return `${WIN_REAL_ICON_BASE_URL}/common/${name}.png`;
+}
+
+function realWallpaperUrl(fileName: string): string {
+	return `url('${WIN_REAL_ICON_BASE_URL}/wallpapers/${fileName}')`;
 }
 
 function modernColorIcon(name: string): string {
@@ -239,10 +254,6 @@ function modernFluentIcon(name: string): string {
 
 function modernBrandIcon(name: string): string {
 	return `${WIN_MODERN_ICON_BASE_URL}/brand/${name}.svg`;
-}
-
-function modernWallpaperUrl(name: string): string {
-	return `url('${WIN_MODERN_ICON_BASE_URL}/wallpapers/${name}.svg')`;
 }
 
 function buildProgramsSubmenu(profile: Win32CompatProfileId): KernelStartMenuEntry[] {
@@ -614,35 +625,15 @@ function buildQuickLaunch(): KernelQuickLaunchItem[] {
 	];
 }
 
-const BLISS_WALLPAPER_CSS = [
-	modernWallpaperUrl('xp-bliss'),
-	'radial-gradient(ellipse 140% 58% at 50% 108%, #3c8c26 0%, #5cb236 42%, #76c843 56%, transparent 57%)',
-	'radial-gradient(ellipse 95% 44% at 18% 96%, #4da12d 0%, #66bd3b 54%, transparent 56%)',
-	'radial-gradient(ellipse 90% 38% at 88% 98%, #2e7b1f 0%, #4a9d2c 52%, transparent 54%)',
-	'radial-gradient(ellipse 46% 18% at 24% 26%, rgba(255, 255, 255, 0.72) 0%, rgba(255, 255, 255, 0) 70%)',
-	'radial-gradient(ellipse 38% 15% at 72% 20%, rgba(255, 255, 255, 0.65) 0%, rgba(255, 255, 255, 0) 72%)',
-	'linear-gradient(to bottom, #1f5fc4 0%, #3b82e6 38%, #85bdf8 62%, #3b6ea5 100%)',
-].join(', ');
+const BLISS_WALLPAPER_CSS = realWallpaperUrl('winxp-bliss.jpg');
 
-const WIN7_WALLPAPER_CSS = [
-	modernWallpaperUrl('win7-harmony'),
-	'linear-gradient(135deg, #0b3c78 0%, #1668b3 36%, #2895d6 68%, #0e4a86 100%)',
-].join(', ');
+const WIN7_WALLPAPER_CSS = realWallpaperUrl('win7-img0.jpg');
 
-const WIN81_WALLPAPER_CSS = [
-	modernWallpaperUrl('win8-flowers'),
-	'linear-gradient(135deg, #004e8c 0%, #0078d7 52%, #003b73 100%)',
-].join(', ');
+const WIN81_WALLPAPER_CSS = realWallpaperUrl('win81-img0.jpg');
 
-const WIN10_WALLPAPER_CSS = [
-	modernWallpaperUrl('win10-hero'),
-	'linear-gradient(154deg, #021124 0%, #042548 45%, #004275 74%, #011428 100%)',
-].join(', ');
+const WIN10_WALLPAPER_CSS = realWallpaperUrl('win10-img0.jpg');
 
-const WIN11_WALLPAPER_CSS = [
-	modernWallpaperUrl('win11-bloom-dark'),
-	'linear-gradient(160deg, #081c3a 0%, #0c3369 48%, #071936 100%)',
-].join(', ');
+const WIN11_WALLPAPER_CSS = realWallpaperUrl('win11-img0.jpg');
 
 const MODERN_VERSION_INFOS: Readonly<Record<ModernKernelOsProfileId, Win32CompatVersionInfo>> = {
 	win7: {
@@ -736,52 +727,45 @@ function buildAero7Config(): KernelAero7Config {
 	return {
 		pinnedApps: [
 			{
-				id: 'w7-ie',
-				label: 'Internet Explorer',
-				appId: 'winxp-supermium',
-				iconUrl: modernColorIcon('globe'),
-			},
-			{
 				id: 'w7-notepad',
 				label: 'Notepad',
 				appId: 'win2k-notepad',
-				iconUrl: modernColorIcon('notepad'),
-				separatorBefore: true,
+				iconUrl: realIcon('win7', 'notepad'),
 			},
 			{
 				id: 'w7-calc',
 				label: 'Calculator',
 				appId: 'win2k-calc',
-				iconUrl: modernFluentIcon('calculator'),
+				iconUrl: realIcon('win7', 'calc'),
 			},
 			{
 				id: 'w7-paint',
 				label: 'Paint',
 				appId: 'winxp-mspaint',
-				iconUrl: modernColorIcon('paint'),
+				iconUrl: realIcon('win7', 'mspaint'),
 			},
 			{
 				id: 'w7-wordpad',
 				label: 'WordPad',
 				appId: 'winxp-wordpad',
-				iconUrl: modernColorIcon('document'),
+				iconUrl: realIcon('win7', 'notepad'),
 			},
 			{
 				id: 'w7-cmd',
 				label: 'Command Prompt',
 				appId: 'terminal',
-				iconUrl: modernColorIcon('terminal'),
+				iconUrl: realIcon('win7', 'cmd'),
 			},
 			{
 				id: 'w7-taskmgr',
 				label: 'Task Manager',
 				appId: 'win2k-taskmgr',
-				iconUrl: modernColorIcon('shield'),
+				iconUrl: realIcon('win7', 'control-panel'),
 			},
 			{
 				id: 'w7-all-programs',
 				label: 'All Programs',
-				iconUrl: modernColorIcon('apps'),
+				iconUrl: realIcon('win7', 'folder'),
 				separatorBefore: true,
 				children: programsChildren,
 			},
@@ -791,63 +775,63 @@ function buildAero7Config(): KernelAero7Config {
 				id: 'w7-place-user',
 				label: 'Administrator',
 				appId: 'winxp-explorer',
-				iconUrl: modernColorIcon('person'),
+				iconUrl: realIcon('win7', 'user-folder'),
 			},
 			{
 				id: 'w7-place-docs',
 				label: 'Documents',
 				appId: 'winxp-explorer',
-				iconUrl: modernColorIcon('document'),
+				iconUrl: realIcon('win7', 'folder'),
 			},
 			{
 				id: 'w7-place-pics',
 				label: 'Pictures',
 				appId: 'winxp-mspaint',
-				iconUrl: modernColorIcon('image'),
+				iconUrl: realIcon('win7', 'mspaint'),
 			},
 			{
 				id: 'w7-place-music',
 				label: 'Music',
 				appId: 'winxp-mplay32',
-				iconUrl: modernColorIcon('video'),
+				iconUrl: realIcon('win7', 'folder'),
 			},
 			{
 				id: 'w7-place-games',
 				label: 'Games',
 				appId: 'win2k-sol',
-				iconUrl: modernFluentIcon('gamepad'),
+				iconUrl: realIcon('win7', 'folder'),
 			},
 			{
 				id: 'w7-place-computer',
 				label: 'Computer',
 				appId: 'winxp-explorer',
-				iconUrl: modernColorIcon('computer'),
+				iconUrl: realIcon('win7', 'computer'),
 				separatorBefore: true,
 			},
 			{
 				id: 'w7-place-control',
 				label: 'Control Panel',
 				appId: 'win2k-regedit',
-				iconUrl: modernColorIcon('settings'),
+				iconUrl: realIcon('win7', 'control-panel'),
 				separatorBefore: true,
 			},
 			{
 				id: 'w7-place-devices',
 				label: 'Devices and Printers',
 				appId: 'winxp-dxdiag',
-				iconUrl: modernColorIcon('computer'),
+				iconUrl: realIcon('win7', 'computer'),
 			},
 			{
 				id: 'w7-place-defaults',
 				label: 'Default Programs',
 				appId: 'winxp-winver',
-				iconUrl: modernColorIcon('apps'),
+				iconUrl: realIcon('win7', 'control-panel'),
 			},
 			{
 				id: 'w7-place-help',
 				label: 'Help and Support',
 				action: 'help',
-				iconUrl: modernColorIcon('shield'),
+				iconUrl: realIcon('win7', 'network'),
 			},
 		],
 		searchPlaceholder: 'Search programs and files',
@@ -866,42 +850,17 @@ function buildMetro81Config(): KernelMetro81Config {
 				action: 'desktop',
 				color: '#0078D7',
 				size: 'wide',
-				iconUrl: modernColorIcon('computer'),
+				iconUrl: realIcon('win81', 'computer'),
 				subtitle: 'Return to desktop',
 			},
 			{
-				id: 'm81-mail',
-				label: 'Mail',
-				appId: 'winxp-supermium',
-				color: '#0078D7',
+				id: 'm81-explorer',
+				label: 'File Explorer',
+				appId: 'winxp-explorer',
+				color: '#0063B1',
 				size: 'wide',
-				iconUrl: modernColorIcon('mail'),
-				subtitle: 'Inbox ready',
-			},
-			{
-				id: 'm81-photos',
-				label: 'Photos',
-				appId: 'winxp-mspaint',
-				color: '#00A300',
-				size: 'medium',
-				iconUrl: modernColorIcon('image'),
-			},
-			{
-				id: 'm81-store',
-				label: 'Store',
-				appId: 'winxp-supermium',
-				color: '#00A300',
-				size: 'medium',
-				iconUrl: modernColorIcon('apps'),
-			},
-			{
-				id: 'm81-ie',
-				label: 'Internet Explorer / Supermium',
-				appId: 'winxp-supermium',
-				color: '#2B5797',
-				size: 'wide',
-				iconUrl: modernColorIcon('globe'),
-				subtitle: 'Web Browser',
+				iconUrl: realIcon('win81', 'explorer'),
+				subtitle: 'This PC',
 			},
 			{
 				id: 'm81-notepad',
@@ -909,7 +868,7 @@ function buildMetro81Config(): KernelMetro81Config {
 				appId: 'win2k-notepad',
 				color: '#0078D7',
 				size: 'medium',
-				iconUrl: modernColorIcon('notepad'),
+				iconUrl: realIcon('win81', 'notepad'),
 			},
 			{
 				id: 'm81-calc',
@@ -917,7 +876,7 @@ function buildMetro81Config(): KernelMetro81Config {
 				appId: 'win2k-calc',
 				color: '#00A300',
 				size: 'medium',
-				iconUrl: modernFluentIcon('calculator'),
+				iconUrl: realIcon('win81', 'calc'),
 			},
 			{
 				id: 'm81-paint',
@@ -925,7 +884,7 @@ function buildMetro81Config(): KernelMetro81Config {
 				appId: 'winxp-mspaint',
 				color: '#DA532C',
 				size: 'medium',
-				iconUrl: modernColorIcon('paint'),
+				iconUrl: realIcon('win81', 'mspaint'),
 			},
 			{
 				id: 'm81-taskmgr',
@@ -933,7 +892,7 @@ function buildMetro81Config(): KernelMetro81Config {
 				appId: 'win2k-taskmgr',
 				color: '#603CBA',
 				size: 'medium',
-				iconUrl: modernColorIcon('shield'),
+				iconUrl: realIcon('win81', 'control-panel'),
 			},
 			{
 				id: 'm81-regedit',
@@ -941,7 +900,7 @@ function buildMetro81Config(): KernelMetro81Config {
 				appId: 'win2k-regedit',
 				color: '#B91D47',
 				size: 'medium',
-				iconUrl: modernColorIcon('settings'),
+				iconUrl: realIcon('win81', 'control-panel'),
 			},
 			{
 				id: 'm81-cmd',
@@ -949,7 +908,7 @@ function buildMetro81Config(): KernelMetro81Config {
 				appId: 'terminal',
 				color: '#2B5797',
 				size: 'medium',
-				iconUrl: modernColorIcon('terminal'),
+				iconUrl: realIcon('win81', 'cmd'),
 			},
 			{
 				id: 'm81-control',
@@ -957,7 +916,7 @@ function buildMetro81Config(): KernelMetro81Config {
 				appId: 'win2k-regedit',
 				color: '#603CBA',
 				size: 'medium',
-				iconUrl: modernColorIcon('settings'),
+				iconUrl: realIcon('win81', 'control-panel'),
 			},
 		],
 		charms: ['Search', 'Share', 'Start', 'Devices', 'Settings'],
@@ -976,13 +935,13 @@ function buildFluent10Config(): KernelFluent10Config {
 				title: 'Productivity',
 				tiles: [
 					{
-						id: 'f10-edge',
-						label: 'Microsoft Edge',
-						appId: 'winxp-supermium',
-						color: '#0078D7',
+						id: 'f10-explorer',
+						label: 'File Explorer',
+						appId: 'winxp-explorer',
+						color: '#0063B1',
 						size: 'wide',
-						iconUrl: modernColorIcon('globe'),
-						subtitle: 'Supermium Engine',
+						iconUrl: realIcon('win10', 'explorer'),
+						subtitle: 'This PC',
 					},
 					{
 						id: 'f10-notepad',
@@ -990,7 +949,7 @@ function buildFluent10Config(): KernelFluent10Config {
 						appId: 'win2k-notepad',
 						color: '#2B5797',
 						size: 'medium',
-						iconUrl: modernColorIcon('notepad'),
+						iconUrl: realIcon('win10', 'notepad'),
 					},
 					{
 						id: 'f10-calc',
@@ -998,7 +957,7 @@ function buildFluent10Config(): KernelFluent10Config {
 						appId: 'win2k-calc',
 						color: '#107C10',
 						size: 'medium',
-						iconUrl: modernFluentIcon('calculator'),
+						iconUrl: realIcon('win10', 'calc'),
 					},
 					{
 						id: 'f10-paint',
@@ -1006,15 +965,7 @@ function buildFluent10Config(): KernelFluent10Config {
 						appId: 'winxp-mspaint',
 						color: '#DA532C',
 						size: 'medium',
-						iconUrl: modernColorIcon('paint'),
-					},
-					{
-						id: 'f10-explorer',
-						label: 'File Explorer',
-						appId: 'winxp-explorer',
-						color: '#0063B1',
-						size: 'medium',
-						iconUrl: modernColorIcon('folder'),
+						iconUrl: realIcon('win10', 'mspaint'),
 					},
 				],
 			},
@@ -1027,7 +978,7 @@ function buildFluent10Config(): KernelFluent10Config {
 						appId: 'win2k-sol',
 						color: '#00A300',
 						size: 'medium',
-						iconUrl: modernFluentIcon('gamepad'),
+						iconUrl: xpIcon('applications-games.png'),
 					},
 					{
 						id: 'f10-winmine',
@@ -1035,7 +986,7 @@ function buildFluent10Config(): KernelFluent10Config {
 						appId: 'win2k-winmine',
 						color: '#603CBA',
 						size: 'medium',
-						iconUrl: modernFluentIcon('gamepad'),
+						iconUrl: xpIcon('applications-games.png'),
 					},
 					{
 						id: 'f10-taskmgr',
@@ -1043,7 +994,7 @@ function buildFluent10Config(): KernelFluent10Config {
 						appId: 'win2k-taskmgr',
 						color: '#4C4A48',
 						size: 'medium',
-						iconUrl: modernColorIcon('shield'),
+						iconUrl: realIcon('win10', 'control-panel'),
 					},
 					{
 						id: 'f10-cmd',
@@ -1051,7 +1002,7 @@ function buildFluent10Config(): KernelFluent10Config {
 						appId: 'terminal',
 						color: '#2B5797',
 						size: 'medium',
-						iconUrl: modernColorIcon('terminal'),
+						iconUrl: realIcon('win10', 'cmd'),
 					},
 				],
 			},
@@ -1064,18 +1015,16 @@ function buildMica11Config(): KernelMica11Config {
 		centeredTaskbar: true,
 		searchPlaceholder: 'Search for apps, settings, and documents',
 		pinnedApps: [
-			{ id: 'w11-edge', label: 'Edge / Supermium', appId: 'winxp-supermium', iconUrl: modernColorIcon('globe') },
-			{ id: 'w11-notepad', label: 'Notepad', appId: 'win2k-notepad', iconUrl: modernColorIcon('notepad') },
-			{ id: 'w11-calc', label: 'Calculator', appId: 'win2k-calc', iconUrl: modernFluentIcon('calculator') },
-			{ id: 'w11-paint', label: 'Paint', appId: 'winxp-mspaint', iconUrl: modernColorIcon('paint') },
-			{ id: 'w11-explorer', label: 'Explorer', appId: 'winxp-explorer', iconUrl: modernColorIcon('folder') },
-			{ id: 'w11-taskmgr', label: 'Task Manager', appId: 'win2k-taskmgr', iconUrl: modernColorIcon('shield') },
-			{ id: 'w11-terminal', label: 'Terminal', appId: 'terminal', iconUrl: modernColorIcon('terminal') },
-			{ id: 'w11-regedit', label: 'Regedit', appId: 'win2k-regedit', iconUrl: modernColorIcon('settings') },
-			{ id: 'w11-settings', label: 'Settings', appId: 'win2k-regedit', iconUrl: modernColorIcon('settings') },
-			{ id: 'w11-sol', label: 'Solitaire', appId: 'win2k-sol', iconUrl: modernFluentIcon('gamepad') },
-			{ id: 'w11-mine', label: 'Minesweeper', appId: 'win2k-winmine', iconUrl: modernFluentIcon('gamepad') },
-			{ id: 'w11-doom', label: 'DOOM', appId: 'doom', iconUrl: modernFluentIcon('gamepad') },
+			{ id: 'w11-explorer', label: 'File Explorer', appId: 'winxp-explorer', iconUrl: realIcon('win11', 'explorer') },
+			{ id: 'w11-notepad', label: 'Notepad', appId: 'win2k-notepad', iconUrl: realIcon('win11', 'notepad') },
+			{ id: 'w11-calc', label: 'Calculator', appId: 'win2k-calc', iconUrl: realIcon('win11', 'calc') },
+			{ id: 'w11-paint', label: 'Paint', appId: 'winxp-mspaint', iconUrl: realIcon('win11', 'mspaint') },
+			{ id: 'w11-taskmgr', label: 'Task Manager', appId: 'win2k-taskmgr', iconUrl: realIcon('win11', 'control-panel') },
+			{ id: 'w11-terminal', label: 'Terminal', appId: 'terminal', iconUrl: realIcon('win11', 'cmd') },
+			{ id: 'w11-regedit', label: 'Registry Editor', appId: 'win2k-regedit', iconUrl: realIcon('win11', 'control-panel') },
+			{ id: 'w11-control', label: 'Control Panel', appId: 'win2k-regedit', iconUrl: realIcon('win11', 'control-panel') },
+			{ id: 'w11-sol', label: 'Solitaire', appId: 'win2k-sol', iconUrl: xpIcon('applications-games.png') },
+			{ id: 'w11-mine', label: 'Minesweeper', appId: 'win2k-winmine', iconUrl: xpIcon('applications-games.png') },
 		],
 		recommended: [
 			{
@@ -1083,28 +1032,28 @@ function buildMica11Config(): KernelMica11Config {
 				label: 'Welcome to Windows 11.txt',
 				subtitle: 'Recently added',
 				appId: 'win2k-notepad',
-				iconUrl: modernColorIcon('notepad'),
+				iconUrl: realIcon('win11', 'notepad'),
 			},
 			{
 				id: 'w11-rec-sys32',
 				label: 'System32',
 				subtitle: '10m ago',
 				appId: 'winxp-explorer',
-				iconUrl: modernColorIcon('folder'),
+				iconUrl: realIcon('win11', 'folder'),
 			},
 			{
 				id: 'w11-rec-dxdiag',
 				label: 'DirectX Diagnostic',
 				subtitle: 'Frequently used',
 				appId: 'winxp-dxdiag',
-				iconUrl: modernColorIcon('shield'),
+				iconUrl: realIcon('win11', 'control-panel'),
 			},
 			{
 				id: 'w11-rec-winver',
 				label: 'About Windows',
 				subtitle: 'System info',
 				appId: 'winxp-winver',
-				iconUrl: modernColorIcon('computer'),
+				iconUrl: realIcon('win11', 'computer'),
 			},
 		],
 		quickSettingsToggles: ['Wi-Fi', 'Bluetooth', 'Airplane mode', 'Night light'],
@@ -1554,55 +1503,49 @@ export function getKernelOsTheme(profile: KernelOsProfileId): KernelOsTheme {
 				userName: 'Administrator',
 				desktopIcons: [
 					{
-						id: 'icon-computer',
-						label: 'Computer',
-						appId: 'winxp-explorer',
-						iconUrl: modernColorIcon('computer'),
-					},
-					{
 						id: 'icon-recycle',
 						label: 'Recycle Bin',
 						appId: 'winxp-explorer',
-						iconUrl: modernFluentIcon('trash'),
+						iconUrl: realIcon('win7', 'recycle-bin-empty'),
+					},
+					{
+						id: 'icon-computer',
+						label: 'Computer',
+						appId: 'winxp-explorer',
+						iconUrl: realIcon('win7', 'computer'),
 					},
 					{
 						id: 'icon-control',
 						label: 'Control Panel',
 						appId: 'win2k-regedit',
-						iconUrl: modernColorIcon('settings'),
+						iconUrl: realIcon('win7', 'control-panel'),
 					},
 					{
 						id: 'icon-cmd',
 						label: 'Command Prompt',
 						appId: 'terminal',
-						iconUrl: modernColorIcon('terminal'),
+						iconUrl: realIcon('win7', 'cmd'),
 					},
 				],
 				quickLaunch: [],
 				pinnedTaskbarApps: [
 					{
-						id: 'w7-sb-ie',
-						label: 'Internet Explorer',
-						appId: 'winxp-supermium',
-						iconUrl: modernColorIcon('globe'),
-					},
-					{
 						id: 'w7-sb-explorer',
 						label: 'Windows Explorer',
 						appId: 'winxp-explorer',
-						iconUrl: modernColorIcon('folder'),
+						iconUrl: realIcon('win7', 'explorer'),
 					},
 					{
 						id: 'w7-sb-cmd',
 						label: 'Command Prompt',
 						appId: 'terminal',
-						iconUrl: modernColorIcon('terminal'),
+						iconUrl: realIcon('win7', 'cmd'),
 					},
 					{
 						id: 'w7-sb-notepad',
 						label: 'Notepad',
 						appId: 'win2k-notepad',
-						iconUrl: modernColorIcon('notepad'),
+						iconUrl: realIcon('win7', 'notepad'),
 					},
 				],
 				startMenu: buildUnifiedModernStartMenu(),
@@ -1634,55 +1577,49 @@ export function getKernelOsTheme(profile: KernelOsProfileId): KernelOsTheme {
 				userName: 'Administrator',
 				desktopIcons: [
 					{
-						id: 'icon-this-pc',
-						label: 'This PC',
-						appId: 'winxp-explorer',
-						iconUrl: modernColorIcon('computer'),
-					},
-					{
 						id: 'icon-recycle',
 						label: 'Recycle Bin',
 						appId: 'winxp-explorer',
-						iconUrl: modernFluentIcon('trash'),
+						iconUrl: realIcon('win81', 'recycle-bin-empty'),
+					},
+					{
+						id: 'icon-this-pc',
+						label: 'This PC',
+						appId: 'winxp-explorer',
+						iconUrl: realIcon('win81', 'computer'),
 					},
 					{
 						id: 'icon-control',
 						label: 'Control Panel',
 						appId: 'win2k-regedit',
-						iconUrl: modernColorIcon('settings'),
+						iconUrl: realIcon('win81', 'control-panel'),
 					},
 					{
 						id: 'icon-cmd',
 						label: 'Command Prompt',
 						appId: 'terminal',
-						iconUrl: modernColorIcon('terminal'),
+						iconUrl: realIcon('win81', 'cmd'),
 					},
 				],
 				quickLaunch: [],
 				pinnedTaskbarApps: [
 					{
-						id: 'w81-sb-ie',
-						label: 'Internet Explorer',
-						appId: 'winxp-supermium',
-						iconUrl: modernColorIcon('globe'),
-					},
-					{
 						id: 'w81-sb-explorer',
 						label: 'File Explorer',
 						appId: 'winxp-explorer',
-						iconUrl: modernColorIcon('folder'),
+						iconUrl: realIcon('win81', 'explorer'),
 					},
 					{
 						id: 'w81-sb-cmd',
 						label: 'Command Prompt',
 						appId: 'terminal',
-						iconUrl: modernColorIcon('terminal'),
+						iconUrl: realIcon('win81', 'cmd'),
 					},
 					{
 						id: 'w81-sb-notepad',
 						label: 'Notepad',
 						appId: 'win2k-notepad',
-						iconUrl: modernColorIcon('notepad'),
+						iconUrl: realIcon('win81', 'notepad'),
 					},
 				],
 				startMenu: buildUnifiedModernStartMenu(),
@@ -1714,28 +1651,22 @@ export function getKernelOsTheme(profile: KernelOsProfileId): KernelOsTheme {
 				userName: 'Administrator',
 				desktopIcons: [
 					{
-						id: 'icon-this-pc',
-						label: 'This PC',
-						appId: 'winxp-explorer',
-						iconUrl: modernColorIcon('computer'),
-					},
-					{
 						id: 'icon-recycle',
 						label: 'Recycle Bin',
 						appId: 'winxp-explorer',
-						iconUrl: modernFluentIcon('trash'),
+						iconUrl: realIcon('win10', 'recycle-bin-empty'),
 					},
 					{
-						id: 'icon-edge',
-						label: 'Microsoft Edge',
-						appId: 'winxp-supermium',
-						iconUrl: modernColorIcon('globe'),
+						id: 'icon-this-pc',
+						label: 'This PC',
+						appId: 'winxp-explorer',
+						iconUrl: realIcon('win10', 'computer'),
 					},
 					{
 						id: 'icon-cmd',
 						label: 'Command Prompt',
 						appId: 'terminal',
-						iconUrl: modernColorIcon('terminal'),
+						iconUrl: realIcon('win10', 'cmd'),
 					},
 				],
 				quickLaunch: [],
@@ -1744,25 +1675,19 @@ export function getKernelOsTheme(profile: KernelOsProfileId): KernelOsTheme {
 						id: 'w10-sb-explorer',
 						label: 'File Explorer',
 						appId: 'winxp-explorer',
-						iconUrl: modernColorIcon('folder'),
-					},
-					{
-						id: 'w10-sb-edge',
-						label: 'Microsoft Edge',
-						appId: 'winxp-supermium',
-						iconUrl: modernColorIcon('globe'),
+						iconUrl: realIcon('win10', 'explorer'),
 					},
 					{
 						id: 'w10-sb-notepad',
 						label: 'Notepad',
 						appId: 'win2k-notepad',
-						iconUrl: modernColorIcon('notepad'),
+						iconUrl: realIcon('win10', 'notepad'),
 					},
 					{
 						id: 'w10-sb-cmd',
 						label: 'Command Prompt',
 						appId: 'terminal',
-						iconUrl: modernColorIcon('terminal'),
+						iconUrl: realIcon('win10', 'cmd'),
 					},
 				],
 				startMenu: buildUnifiedModernStartMenu(),
@@ -1794,28 +1719,22 @@ export function getKernelOsTheme(profile: KernelOsProfileId): KernelOsTheme {
 				userName: 'Administrator',
 				desktopIcons: [
 					{
-						id: 'icon-this-pc',
-						label: 'This PC',
-						appId: 'winxp-explorer',
-						iconUrl: modernColorIcon('computer'),
-					},
-					{
 						id: 'icon-recycle',
 						label: 'Recycle Bin',
 						appId: 'winxp-explorer',
-						iconUrl: modernFluentIcon('trash'),
+						iconUrl: realIcon('win11', 'recycle-bin-empty'),
 					},
 					{
-						id: 'icon-edge',
-						label: 'Microsoft Edge',
-						appId: 'winxp-supermium',
-						iconUrl: modernColorIcon('globe'),
+						id: 'icon-this-pc',
+						label: 'This PC',
+						appId: 'winxp-explorer',
+						iconUrl: realIcon('win11', 'computer'),
 					},
 					{
 						id: 'icon-terminal',
 						label: 'Terminal',
 						appId: 'terminal',
-						iconUrl: modernColorIcon('terminal'),
+						iconUrl: realIcon('win11', 'cmd'),
 					},
 				],
 				quickLaunch: [],
@@ -1824,19 +1743,19 @@ export function getKernelOsTheme(profile: KernelOsProfileId): KernelOsTheme {
 						id: 'w11-sb-explorer',
 						label: 'File Explorer',
 						appId: 'winxp-explorer',
-						iconUrl: modernColorIcon('folder'),
+						iconUrl: realIcon('win11', 'explorer'),
 					},
 					{
-						id: 'w11-sb-supermium',
-						label: 'Supermium',
-						appId: 'winxp-supermium',
-						iconUrl: modernColorIcon('globe'),
+						id: 'w11-sb-notepad',
+						label: 'Notepad',
+						appId: 'win2k-notepad',
+						iconUrl: realIcon('win11', 'notepad'),
 					},
 					{
 						id: 'w11-sb-terminal',
 						label: 'Terminal',
 						appId: 'terminal',
-						iconUrl: modernColorIcon('terminal'),
+						iconUrl: realIcon('win11', 'cmd'),
 					},
 				],
 				startMenu: buildUnifiedModernStartMenu(),
@@ -2729,7 +2648,7 @@ export class KernelDesktopSession {
 			searchPill.className = 'w32-kdesk-win11-searchpill';
 			searchPill.dataset.role = 'win11-search-trigger';
 			searchPill.append(
-				createIconImg(modernFluentIcon('search'), 'w32-kdesk-fluent-icon', ''),
+				createIconImg(realCommonIcon('search'), 'w32-kdesk-fluent-icon', ''),
 				Object.assign(document.createElement('span'), { textContent: 'Search' }),
 			);
 			searchPill.addEventListener('click', (ev) => {
@@ -2744,7 +2663,7 @@ export class KernelDesktopSession {
 			taskViewBtn.className = 'w32-kdesk-superbar-btn';
 			taskViewBtn.title = 'Task View';
 			taskViewBtn.appendChild(
-				createIconImg(modernFluentIcon('window-multiple'), 'w32-kdesk-fluent-icon', 'Task View'),
+				createIconImg(realCommonIcon('task-view'), 'w32-kdesk-fluent-icon', 'Task View'),
 			);
 			taskViewBtn.addEventListener('click', () => this.launchApp('win2k-taskmgr'));
 			centerDock.appendChild(taskViewBtn);
@@ -2785,7 +2704,7 @@ export class KernelDesktopSession {
 				const searchWrap = document.createElement('div');
 				searchWrap.className = 'w32-kdesk-win10-search';
 
-				const searchIcon = createIconImg(modernFluentIcon('search'), 'w32-kdesk-win10-search-icon');
+				const searchIcon = createIconImg(realCommonIcon('search'), 'w32-kdesk-win10-search-icon');
 				const searchInput = document.createElement('input');
 				searchInput.type = 'search';
 				searchInput.className = 'w32-kdesk-win10-search-input';
@@ -2896,7 +2815,9 @@ export class KernelDesktopSession {
 			chevron.type = 'button';
 			chevron.className = 'w32-kdesk-tray-btn';
 			chevron.title = 'Show hidden icons';
-			chevron.textContent = '^';
+			chevron.appendChild(
+				createIconImg(realCommonIcon('tray-chevron-light'), 'w32-kdesk-tray-chevron', 'Show hidden icons'),
+			);
 			tray.appendChild(chevron);
 
 			const qsBtn = document.createElement('button');
@@ -2905,8 +2826,8 @@ export class KernelDesktopSession {
 			qsBtn.dataset.role = 'quick-settings-trigger';
 			qsBtn.title = 'Quick Settings';
 			qsBtn.append(
-				createIconImg(modernFluentIcon('wifi'), 'w32-kdesk-tray-icon', 'Wi-Fi'),
-				createIconImg(modernFluentIcon('speaker'), 'w32-kdesk-tray-icon', 'Volume'),
+				createIconImg(realIcon('win11', 'wifi-tray'), 'w32-kdesk-tray-icon', 'Wi-Fi'),
+				createIconImg(realIcon('win11', 'volume-tray'), 'w32-kdesk-tray-icon', 'Volume'),
 				createIconImg(modernFluentIcon('battery'), 'w32-kdesk-tray-icon', 'Battery'),
 			);
 			qsBtn.addEventListener('click', (ev) => {
@@ -3921,17 +3842,17 @@ html, body {
 			iconUrl: a.iconUrl ?? modernColorIcon('apps'),
 		}));
 		const topApps = [
-			{ label: 'File Explorer', appId: 'winxp-explorer', iconUrl: modernColorIcon('folder') },
-			{ label: 'Microsoft Edge', appId: 'winxp-supermium', iconUrl: modernColorIcon('globe') },
-			{ label: 'Terminal', appId: 'terminal', iconUrl: modernColorIcon('terminal') },
-			{ label: 'Notepad', appId: 'win2k-notepad', iconUrl: modernColorIcon('notepad') },
-			{ label: 'Task Manager', appId: 'win2k-taskmgr', iconUrl: modernColorIcon('shield') },
+			{ label: 'File Explorer', appId: 'winxp-explorer', iconUrl: realIcon('win11', 'explorer') },
+			{ label: 'Terminal', appId: 'terminal', iconUrl: realIcon('win11', 'cmd') },
+			{ label: 'Notepad', appId: 'win2k-notepad', iconUrl: realIcon('win11', 'notepad') },
+			{ label: 'Paint', appId: 'winxp-mspaint', iconUrl: realIcon('win11', 'mspaint') },
+			{ label: 'Task Manager', appId: 'win2k-taskmgr', iconUrl: realIcon('win11', 'control-panel') },
 		];
 		const payload = JSON.stringify({
 			placeholder: cfg.searchPlaceholder,
 			topApps,
 			allApps,
-			searchIcon: modernFluentIcon('search'),
+			searchIcon: realCommonIcon('search'),
 		}).replace(/<\//g, '<\\/');
 
 		return `<!DOCTYPE html>

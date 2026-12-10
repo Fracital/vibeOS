@@ -108,16 +108,26 @@ export class X86Cpu {
 	readonly xmmF64 = new Float64Array(this.xmmBuf);
 	readonly xmmF32 = new Float32Array(this.xmmBuf);
 	readonly xmmU32 = new Uint32Array(this.xmmBuf);
+	readonly xmmI32 = new Int32Array(this.xmmBuf);
 	readonly xmmU16 = new Uint16Array(this.xmmBuf);
+	readonly xmmI16 = new Int16Array(this.xmmBuf);
 	readonly xmmU8 = new Uint8Array(this.xmmBuf);
+	readonly xmmI8 = new Int8Array(this.xmmBuf);
+	mxcsr = 0x1f80;
 
 	// Reusable scratch buffers to avoid per-instruction heap allocations in hot loops
 	private readonly modRm: ModRmDecoded = { mod: 0, reg: 0, rm: 0, isMem: false, addr: 0 };
 	private readonly xmmTmpBuf = new ArrayBuffer(16);
 	private readonly xmmTmpU32 = new Uint32Array(this.xmmTmpBuf);
+	private readonly xmmTmpI32 = new Int32Array(this.xmmTmpBuf);
 	private readonly xmmTmpU16 = new Uint16Array(this.xmmTmpBuf);
+	private readonly xmmTmpI16 = new Int16Array(this.xmmTmpBuf);
+	private readonly xmmTmpU8 = new Uint8Array(this.xmmTmpBuf);
+	private readonly xmmTmpI8 = new Int8Array(this.xmmTmpBuf);
 	private readonly xmmTmpF32 = new Float32Array(this.xmmTmpBuf);
 	private readonly xmmTmpF64 = new Float64Array(this.xmmTmpBuf);
+	private readonly xmmTmp2Buf = new ArrayBuffer(16);
+	private readonly xmmTmp2U8 = new Uint8Array(this.xmmTmp2Buf);
 
 	constructor(mem: GuestMemory) {
 		this.mem = mem;
@@ -2091,6 +2101,8 @@ export class X86Cpu {
 				return STEP_OK;
 			}
 
+			case 0x0d: // PREFETCHW / NOP
+			case 0x18: // PREFETCH* / HINT_NOP
 			case 0x1f: { // Multi-byte NOP
 				this.decodeModRm(segBase);
 				return STEP_OK;
@@ -2103,7 +2115,9 @@ export class X86Cpu {
 				return STEP_OK;
 			}
 
-			case 0x29: { // MOVAPS / MOVAPD xmm/m128, xmm
+			case 0x29: // MOVAPS / MOVAPD xmm/m128, xmm
+			case 0x2b: // MOVNTPS / MOVNTPD m128, xmm
+			case 0xe7: { // MOVNTDQ m128, xmm
 				const m = this.decodeModRm(segBase);
 				this.writeXmm128(m, m.reg);
 				return STEP_OK;
@@ -2159,6 +2173,29 @@ export class X86Cpu {
 				return STEP_OK;
 			}
 
+			case 0x38: // Three-byte 0F 38 (SSSE3 / SSE4.1 / MOVBE / CRC32)
+				return this.execThreeByte38(segBase, op16, rep, startEip);
+
+			case 0x3a: // Three-byte 0F 3A (SSSE3 / SSE4.1 / SSE4.2)
+				return this.execThreeByte3A(segBase, op16, rep, startEip);
+
+			case 0x50: { // MOVMSKPS / MOVMSKPD r32, xmm
+				const m = this.decodeModRm(segBase);
+				const src4 = m.rm * 4;
+				if (op16) { // MOVMSKPD
+					const b0 = (this.xmmU32[src4 + 1] >>> 31) & 1;
+					const b1 = (this.xmmU32[src4 + 3] >>> 31) & 1;
+					this.regs[m.reg] = (b0 | (b1 << 1)) >>> 0;
+				} else { // MOVMSKPS
+					const b0 = (this.xmmU32[src4] >>> 31) & 1;
+					const b1 = (this.xmmU32[src4 + 1] >>> 31) & 1;
+					const b2 = (this.xmmU32[src4 + 2] >>> 31) & 1;
+					const b3 = (this.xmmU32[src4 + 3] >>> 31) & 1;
+					this.regs[m.reg] = (b0 | (b1 << 1) | (b2 << 2) | (b3 << 3)) >>> 0;
+				}
+				return STEP_OK;
+			}
+
 			case 0x51: { // SQRTSS / SQRTSD / SQRTPS / SQRTPD
 				const m = this.decodeModRm(segBase);
 				if (rep === 0xf3) {
@@ -2174,6 +2211,30 @@ export class X86Cpu {
 				} else {
 					this.readXmm128(m, this.xmmTmpU32);
 					for (let i = 0; i < 4; i++) this.xmmF32[m.reg * 4 + i] = Math.sqrt(this.xmmTmpF32[i]);
+				}
+				return STEP_OK;
+			}
+
+			case 0x52: { // RSQRTSS (F3) / RSQRTPS (NP)
+				const m = this.decodeModRm(segBase);
+				if (rep === 0xf3) {
+					const b = m.isMem ? this.mem.readF32(m.addr) : this.xmmF32[m.rm * 4];
+					this.xmmF32[m.reg * 4] = 1 / Math.sqrt(b);
+				} else {
+					this.readXmm128(m, this.xmmTmpU32);
+					for (let i = 0; i < 4; i++) this.xmmF32[m.reg * 4 + i] = 1 / Math.sqrt(this.xmmTmpF32[i]);
+				}
+				return STEP_OK;
+			}
+
+			case 0x53: { // RCPSS (F3) / RCPPS (NP)
+				const m = this.decodeModRm(segBase);
+				if (rep === 0xf3) {
+					const b = m.isMem ? this.mem.readF32(m.addr) : this.xmmF32[m.rm * 4];
+					this.xmmF32[m.reg * 4] = 1 / b;
+				} else {
+					this.readXmm128(m, this.xmmTmpU32);
+					for (let i = 0; i < 4; i++) this.xmmF32[m.reg * 4 + i] = 1 / this.xmmTmpF32[i];
 				}
 				return STEP_OK;
 			}
@@ -2222,7 +2283,7 @@ export class X86Cpu {
 				return STEP_OK;
 			}
 
-			case 0x5a: { // CVTSS2SD (F3) / CVTSD2SS (F2)
+			case 0x5a: { // CVTSS2SD (F3) / CVTSD2SS (F2) / CVTPD2PS (66) / CVTPS2PD (NP)
 				const m = this.decodeModRm(segBase);
 				if (rep === 0xf3) {
 					const b = m.isMem ? this.mem.readF32(m.addr) : this.xmmF32[m.rm * 4];
@@ -2230,9 +2291,109 @@ export class X86Cpu {
 				} else if (rep === 0xf2) {
 					const b = m.isMem ? this.mem.readF64(m.addr) : this.xmmF64[m.rm * 2];
 					this.xmmF32[m.reg * 4] = b;
+				} else if (op16) { // CVTPD2PS
+					this.readXmm128(m, this.xmmTmpU32);
+					const dst4 = m.reg * 4;
+					this.xmmF32[dst4] = this.xmmTmpF64[0];
+					this.xmmF32[dst4 + 1] = this.xmmTmpF64[1];
+					this.xmmU32[dst4 + 2] = 0;
+					this.xmmU32[dst4 + 3] = 0;
+				} else { // CVTPS2PD
+					const f0 = m.isMem ? this.mem.readF32(m.addr) : this.xmmF32[m.rm * 4];
+					const f1 = m.isMem ? this.mem.readF32((m.addr + 4) >>> 0) : this.xmmF32[m.rm * 4 + 1];
+					this.xmmF64[m.reg * 2] = f0;
+					this.xmmF64[m.reg * 2 + 1] = f1;
 				}
 				return STEP_OK;
 			}
+
+			case 0x5b: { // CVTDQ2PS (NP) / CVTPS2DQ (66) / CVTTPS2DQ (F3)
+				const m = this.decodeModRm(segBase);
+				this.readXmm128(m, this.xmmTmpU32);
+				const dst4 = m.reg * 4;
+				if (rep === 0xf3) { // CVTTPS2DQ
+					for (let i = 0; i < 4; i++) {
+						const t = Math.trunc(this.xmmTmpF32[i]);
+						this.xmmU32[dst4 + i] = (!Number.isFinite(t) || t < -2147483648 || t > 2147483647) ? 0x8000_0000 : (t | 0) >>> 0;
+					}
+				} else if (op16) { // CVTPS2DQ
+					for (let i = 0; i < 4; i++) {
+						const r = this.sseRound(this.xmmTmpF32[i], 4);
+						this.xmmU32[dst4 + i] = (!Number.isFinite(r) || r < -2147483648 || r > 2147483647) ? 0x8000_0000 : (r | 0) >>> 0;
+					}
+				} else { // CVTDQ2PS
+					for (let i = 0; i < 4; i++) {
+						this.xmmF32[dst4 + i] = this.xmmTmpI32[i];
+					}
+				}
+				return STEP_OK;
+			}
+
+			case 0x60: // PUNPCKLBW
+			case 0x61: // PUNPCKLWD
+			case 0x62: // PUNPCKLDQ
+			case 0x63: // PACKSSWB
+			case 0x64: // PCMPGTB
+			case 0x65: // PCMPGTW
+			case 0x66: // PCMPGTD
+			case 0x67: // PACKUSWB
+			case 0x68: // PUNPCKHBW
+			case 0x69: // PUNPCKHWD
+			case 0x6a: // PUNPCKHDQ
+			case 0x6b: // PACKSSDW
+			case 0x6c: // PUNPCKLQDQ
+			case 0x6d: // PUNPCKHQDQ
+			case 0x71: // PSRLW / PSRAW / PSLLW imm8
+			case 0x72: // PSRLD / PSRAD / PSLLD imm8
+			case 0x73: // PSRLQ / PSRLDQ / PSLLQ / PSLLDQ imm8
+			case 0x74: // PCMPEQB
+			case 0x75: // PCMPEQW
+			case 0x76: // PCMPEQD
+			case 0xd1: // PSRLW xmm, xmm/m128
+			case 0xd2: // PSRLD xmm, xmm/m128
+			case 0xd3: // PSRLQ xmm, xmm/m128
+			case 0xd4: // PADDQ
+			case 0xd5: // PMULLW
+			case 0xd8: // PSUBUSB
+			case 0xd9: // PSUBUSW
+			case 0xda: // PMINUB
+			case 0xdb: // PAND
+			case 0xdc: // PADDUSB
+			case 0xdd: // PADDUSW
+			case 0xde: // PMAXUB
+			case 0xdf: // PANDN
+			case 0xe0: // PAVGB
+			case 0xe1: // PSRAW xmm, xmm/m128
+			case 0xe2: // PSRAD xmm, xmm/m128
+			case 0xe3: // PAVGW
+			case 0xe4: // PMULHUW
+			case 0xe5: // PMULHW
+			case 0xe6: // CVTTPD2DQ / CVTDQ2PD / CVTPD2DQ
+			case 0xe8: // PSUBSB
+			case 0xe9: // PSUBSW
+			case 0xea: // PMINSW
+			case 0xeb: // POR
+			case 0xec: // PADDSB
+			case 0xed: // PADDSW
+			case 0xee: // PMAXSW
+			case 0xf0: // LDDQU
+			case 0xf1: // PSLLW xmm, xmm/m128
+			case 0xf2: // PSLLD xmm, xmm/m128
+			case 0xf3: // PSLLQ xmm, xmm/m128
+			case 0xf4: // PMULUDQ
+			case 0xf5: // PMADDWD
+			case 0xf6: // PSADBW
+			case 0xf8: // PSUBB
+			case 0xf9: // PSUBW
+			case 0xfa: // PSUBD
+			case 0xfb: // PSUBQ
+			case 0xfc: // PADDB
+			case 0xfd: // PADDW
+			case 0xfe: // PADDD
+				return this.execSse2Int(op2, segBase, op16, rep, startEip);
+
+			case 0x77: // EMMS
+				return STEP_OK;
 
 			case 0x6e: { // MOVD xmm, r/m32
 				const m = this.decodeModRm(segBase);
@@ -2343,6 +2504,18 @@ export class X86Cpu {
 				return STEP_OK;
 			}
 
+			case 0xd7: { // PMOVMSKB r32, xmm / mm
+				const m = this.decodeModRm(segBase);
+				const count = op16 ? 16 : 8;
+				const base = m.rm * 16;
+				let mask = 0;
+				for (let i = 0; i < count; i++) {
+					if ((this.xmmU8[base + i] & 0x80) !== 0) mask |= 1 << i;
+				}
+				this.regs[m.reg] = mask >>> 0;
+				return STEP_OK;
+			}
+
 			// --- Integer 0x0F opcodes ---
 			case 0xa2: { // CPUID
 				const leaf = this.regs[REG.EAX];
@@ -2423,6 +2596,48 @@ export class X86Cpu {
 				return STEP_OK;
 			}
 
+			case 0xae: { // FXSAVE, FXRSTOR, LDMXCSR, STMXCSR, LFENCE, MFENCE, SFENCE, CLFLUSH
+				const m = this.decodeModRm(segBase);
+				if (!m.isMem) {
+					if (m.reg === 5 || m.reg === 6 || m.reg === 7) {
+						// LFENCE / MFENCE / SFENCE
+						return STEP_OK;
+					}
+					break;
+				}
+				switch (m.reg) {
+					case 0: { // FXSAVE m512byte
+						this.mem.writeU16(m.addr, this.fpuControlWord);
+						this.mem.writeU16((m.addr + 2) >>> 0, this.getFpuStatusWord());
+						this.mem.writeU32((m.addr + 24) >>> 0, this.mxcsr);
+						this.mem.writeU32((m.addr + 28) >>> 0, 0xffff); // MXCSR_MASK
+						for (let i = 0; i < 32; i++) {
+							this.mem.writeU32((m.addr + 160 + i * 4) >>> 0, this.xmmU32[i]);
+						}
+						return STEP_OK;
+					}
+					case 1: { // FXRSTOR m512byte
+						this.fpuControlWord = this.mem.readU16(m.addr);
+						this.fpuStatusWord = this.mem.readU16((m.addr + 2) >>> 0);
+						this.fpuTop = (this.fpuStatusWord >>> FPU_SW.TOP_SHIFT) & 7;
+						this.mxcsr = this.mem.readU32((m.addr + 24) >>> 0);
+						for (let i = 0; i < 32; i++) {
+							this.xmmU32[i] = this.mem.readU32((m.addr + 160 + i * 4) >>> 0);
+						}
+						return STEP_OK;
+					}
+					case 2: // LDMXCSR m32
+						this.mxcsr = this.mem.readU32(m.addr);
+						return STEP_OK;
+					case 3: // STMXCSR m32
+						this.mem.writeU32(m.addr, this.mxcsr);
+						return STEP_OK;
+					case 7: // CLFLUSH m8
+						return STEP_OK;
+				}
+				break;
+			}
+
 			case 0xaf: { // IMUL r32/r16, r/m
 				const m = this.decodeModRm(segBase);
 				if (op16) {
@@ -2495,6 +2710,22 @@ export class X86Cpu {
 				return STEP_OK;
 			}
 
+			case 0xb8: { // F3 0F B8: POPCNT r, r/m
+				if (rep === 0xf3) {
+					const m = this.decodeModRm(segBase);
+					const src = op16 ? this.readRm16(m) : this.readRm32(m);
+					let v = src >>> 0;
+					v = v - ((v >>> 1) & 0x5555_5555);
+					v = (v & 0x3333_3333) + ((v >>> 2) & 0x3333_3333);
+					const cnt = Math.imul((v + (v >>> 4)) & 0x0f0f_0f0f, 0x0101_0101) >>> 24;
+					if (op16) this.setReg16(m.reg, cnt);
+					else this.regs[m.reg] = cnt;
+					this.eflags = ((this.eflags & ~ARITH_FLAGS_MASK) | (src === 0 ? EFLAGS.ZF : 0)) | 0;
+					return STEP_OK;
+				}
+				break;
+			}
+
 			case 0xba: { // Group 8: BT/BTS/BTR/BTC r/m, imm8
 				const m = this.decodeModRm(segBase);
 				const imm = this.fetchU8();
@@ -2511,9 +2742,18 @@ export class X86Cpu {
 				return STEP_OK;
 			}
 
-			case 0xbc: { // BSF r, r/m
+			case 0xbc: { // BSF r, r/m (or F3: TZCNT r, r/m)
 				const m = this.decodeModRm(segBase);
 				const src = op16 ? this.readRm16(m) : this.readRm32(m);
+				if (rep === 0xf3) { // TZCNT
+					const bits = op16 ? 16 : 32;
+					const res = src === 0 ? bits : (31 - Math.clz32(src & -src));
+					if (op16) this.setReg16(m.reg, res);
+					else this.regs[m.reg] = res;
+					this.setFlag(EFLAGS.CF, src === 0);
+					this.setFlag(EFLAGS.ZF, res === 0);
+					return STEP_OK;
+				}
 				if (src === 0) {
 					this.setFlag(EFLAGS.ZF, true);
 				} else {
@@ -2525,9 +2765,18 @@ export class X86Cpu {
 				return STEP_OK;
 			}
 
-			case 0xbd: { // BSR r, r/m
+			case 0xbd: { // BSR r, r/m (or F3: LZCNT r, r/m)
 				const m = this.decodeModRm(segBase);
 				const src = op16 ? this.readRm16(m) : this.readRm32(m);
+				if (rep === 0xf3) { // LZCNT
+					const bits = op16 ? 16 : 32;
+					const res = src === 0 ? bits : (op16 ? (Math.clz32(src) - 16) : Math.clz32(src));
+					if (op16) this.setReg16(m.reg, res);
+					else this.regs[m.reg] = res;
+					this.setFlag(EFLAGS.CF, src === 0);
+					this.setFlag(EFLAGS.ZF, res === 0);
+					return STEP_OK;
+				}
 				if (src === 0) {
 					this.setFlag(EFLAGS.ZF, true);
 				} else {
@@ -2581,9 +2830,1077 @@ export class X86Cpu {
 				}
 				return STEP_OK;
 			}
+
+			case 0xc2: { // CMPPS / CMPPD / CMPSS / CMPSD
+				const m = this.decodeModRm(segBase);
+				const pred = this.fetchU8() & 7;
+				const dst4 = m.reg * 4;
+				const dst2 = m.reg * 2;
+				if (rep === 0xf3) { // CMPSS
+					const b = m.isMem ? this.mem.readF32(m.addr) : this.xmmF32[m.rm * 4];
+					this.xmmU32[dst4] = this.sseCmpPred(this.xmmF32[dst4], b, pred) ? 0xffff_ffff : 0;
+				} else if (rep === 0xf2) { // CMPSD
+					const b = m.isMem ? this.mem.readF64(m.addr) : this.xmmF64[m.rm * 2];
+					const mask = this.sseCmpPred(this.xmmF64[dst2], b, pred) ? 0xffff_ffff : 0;
+					this.xmmU32[dst4] = mask;
+					this.xmmU32[dst4 + 1] = mask;
+				} else if (op16) { // CMPPD
+					this.readXmm128(m, this.xmmTmpU32);
+					const m0 = this.sseCmpPred(this.xmmF64[dst2], this.xmmTmpF64[0], pred) ? 0xffff_ffff : 0;
+					const m1 = this.sseCmpPred(this.xmmF64[dst2 + 1], this.xmmTmpF64[1], pred) ? 0xffff_ffff : 0;
+					this.xmmU32[dst4] = m0;
+					this.xmmU32[dst4 + 1] = m0;
+					this.xmmU32[dst4 + 2] = m1;
+					this.xmmU32[dst4 + 3] = m1;
+				} else { // CMPPS
+					this.readXmm128(m, this.xmmTmpU32);
+					for (let i = 0; i < 4; i++) {
+						this.xmmU32[dst4 + i] = this.sseCmpPred(this.xmmF32[dst4 + i], this.xmmTmpF32[i], pred) ? 0xffff_ffff : 0;
+					}
+				}
+				return STEP_OK;
+			}
+
+			case 0xc4: { // PINSRW xmm/mm, r32/m16, imm8
+				const m = this.decodeModRm(segBase);
+				const imm = this.fetchU8();
+				const val = m.isMem ? this.mem.readU16(m.addr) : (this.regs[m.rm] & 0xffff);
+				const lane = op16 ? (imm & 7) : (imm & 3);
+				this.xmmU16[m.reg * 8 + lane] = val;
+				return STEP_OK;
+			}
+
+			case 0xc5: { // PEXTRW r32, xmm/mm, imm8
+				const m = this.decodeModRm(segBase);
+				const imm = this.fetchU8();
+				const lane = op16 ? (imm & 7) : (imm & 3);
+				this.regs[m.reg] = this.xmmU16[m.rm * 8 + lane];
+				return STEP_OK;
+			}
+
+			case 0xc6: { // SHUFPS / SHUFPD xmm1, xmm2/m128, imm8
+				const m = this.decodeModRm(segBase);
+				const imm = this.fetchU8();
+				this.readXmm128(m, this.xmmTmpU32);
+				const dst4 = m.reg * 4;
+				const a0 = this.xmmU32[dst4];
+				const a1 = this.xmmU32[dst4 + 1];
+				const a2 = this.xmmU32[dst4 + 2];
+				const a3 = this.xmmU32[dst4 + 3];
+				if (op16) { // SHUFPD
+					if ((imm & 1) !== 0) {
+						this.xmmU32[dst4] = a2;
+						this.xmmU32[dst4 + 1] = a3;
+					} else {
+						this.xmmU32[dst4] = a0;
+						this.xmmU32[dst4 + 1] = a1;
+					}
+					if ((imm & 2) !== 0) {
+						this.xmmU32[dst4 + 2] = this.xmmTmpU32[2];
+						this.xmmU32[dst4 + 3] = this.xmmTmpU32[3];
+					} else {
+						this.xmmU32[dst4 + 2] = this.xmmTmpU32[0];
+						this.xmmU32[dst4 + 3] = this.xmmTmpU32[1];
+					}
+				} else { // SHUFPS
+					const s0 = imm & 3;
+					const s1 = (imm >>> 2) & 3;
+					this.xmmU32[dst4] = s0 === 0 ? a0 : s0 === 1 ? a1 : s0 === 2 ? a2 : a3;
+					this.xmmU32[dst4 + 1] = s1 === 0 ? a0 : s1 === 1 ? a1 : s1 === 2 ? a2 : a3;
+					this.xmmU32[dst4 + 2] = this.xmmTmpU32[(imm >>> 4) & 3];
+					this.xmmU32[dst4 + 3] = this.xmmTmpU32[(imm >>> 6) & 3];
+				}
+				return STEP_OK;
+			}
+
+			case 0xc7: { // Group 9: CMPXCHG8B m64 (/1), RDRAND r (/6), RDSEED r (/7)
+				const m = this.decodeModRm(segBase);
+				if (m.isMem && m.reg === 1) { // CMPXCHG8B m64
+					const lo = this.mem.readU32(m.addr);
+					const hi = this.mem.readU32((m.addr + 4) >>> 0);
+					if (lo === this.regs[REG.EAX] && hi === this.regs[REG.EDX]) {
+						this.setFlag(EFLAGS.ZF, true);
+						this.mem.writeU32(m.addr, this.regs[REG.EBX]);
+						this.mem.writeU32((m.addr + 4) >>> 0, this.regs[REG.ECX]);
+					} else {
+						this.setFlag(EFLAGS.ZF, false);
+						this.regs[REG.EAX] = lo;
+						this.regs[REG.EDX] = hi;
+					}
+					return STEP_OK;
+				}
+				if (!m.isMem && (m.reg === 6 || m.reg === 7)) { // RDRAND / RDSEED
+					const rnd = (Math.floor(Math.random() * 0x1_0000_0000) ^ (this.instructionCount * 0x9e37_79b9)) >>> 0;
+					if (op16) this.setReg16(m.rm, rnd & 0xffff);
+					else this.regs[m.rm] = rnd;
+					this.eflags = ((this.eflags & ~ARITH_FLAGS_MASK) | EFLAGS.CF) | 0;
+					return STEP_OK;
+				}
+				break;
+			}
 		}
 
 		throw new X86DecodeError(`Unsupported two-byte x86 opcode 0x0F 0x${op2.toString(16).padStart(2, '0')}`, startEip, op2);
+	}
+
+	private sseCmpPred(a: number, b: number, pred: number): boolean {
+		switch (pred & 7) {
+			case 0: return a === b;
+			case 1: return a < b;
+			case 2: return a <= b;
+			case 3: return Number.isNaN(a) || Number.isNaN(b);
+			case 4: return !(a === b);
+			case 5: return !(a < b);
+			case 6: return !(a <= b);
+			case 7: return !Number.isNaN(a) && !Number.isNaN(b);
+			default: return false;
+		}
+	}
+
+	private sseRound(val: number, imm: number): number {
+		if (!Number.isFinite(val)) return val;
+		const mode = (imm & 4) !== 0 ? ((this.mxcsr >>> 13) & 3) : (imm & 3);
+		if (mode === 0) {
+			const t = Math.trunc(val);
+			const frac = Math.abs(val - t);
+			if (frac < 0.5) return t;
+			if (frac > 0.5) return val >= 0 ? t + 1 : t - 1;
+			return (t % 2 === 0) ? t : (val >= 0 ? t + 1 : t - 1);
+		}
+		if (mode === 1) return Math.floor(val);
+		if (mode === 2) return Math.ceil(val);
+		return Math.trunc(val);
+	}
+
+	private crc32Byte(crc: number, byte: number): number {
+		let c = (crc ^ (byte & 0xff)) >>> 0;
+		for (let i = 0; i < 8; i++) {
+			c = (c & 1) !== 0 ? ((c >>> 1) ^ 0x82f6_3b78) >>> 0 : (c >>> 1);
+		}
+		return c;
+	}
+
+	private readXmmLowBytes(m: ModRmDecoded, count: number): void {
+		if (m.isMem) {
+			for (let i = 0; i < count; i++) {
+				this.xmmTmpU8[i] = this.mem.readU8((m.addr + i) >>> 0);
+			}
+		} else {
+			const base = m.rm * 16;
+			for (let i = 0; i < count; i++) {
+				this.xmmTmpU8[i] = this.xmmU8[base + i];
+			}
+		}
+	}
+
+	private execSse2Int(op2: number, segBase: number, op16: boolean, rep: 0 | 0xf2 | 0xf3, startEip: number): CpuStepResult {
+		const m = this.decodeModRm(segBase);
+		const dst16 = m.reg * 16;
+		const dst8 = m.reg * 8;
+		const dst4 = m.reg * 4;
+		const dst2 = m.reg * 2;
+
+		const clampI8 = (v: number): number => (v < -128 ? -128 : v > 127 ? 127 : v);
+		const clampU8 = (v: number): number => (v < 0 ? 0 : v > 255 ? 255 : v);
+		const clampI16 = (v: number): number => (v < -32768 ? -32768 : v > 32767 ? 32767 : v);
+		const clampU16 = (v: number): number => (v < 0 ? 0 : v > 65535 ? 65535 : v);
+
+		// Immediate shift groups (0x71, 0x72, 0x73) operate on m.rm as destination
+		if (op2 === 0x71 || op2 === 0x72 || op2 === 0x73) {
+			const imm = this.fetchU8();
+			const r16 = m.rm * 16;
+			const r8 = m.rm * 8;
+			const r4 = m.rm * 4;
+			if (op2 === 0x71) { // word shifts
+				if (m.reg === 2) { // PSRLW
+					for (let i = 0; i < 8; i++) this.xmmU16[r8 + i] = imm >= 16 ? 0 : (this.xmmU16[r8 + i] >>> imm);
+					return STEP_OK;
+				}
+				if (m.reg === 4) { // PSRAW
+					const sh = imm >= 16 ? 15 : imm;
+					for (let i = 0; i < 8; i++) this.xmmI16[r8 + i] = this.xmmI16[r8 + i] >> sh;
+					return STEP_OK;
+				}
+				if (m.reg === 6) { // PSLLW
+					for (let i = 0; i < 8; i++) this.xmmU16[r8 + i] = imm >= 16 ? 0 : ((this.xmmU16[r8 + i] << imm) & 0xffff);
+					return STEP_OK;
+				}
+			} else if (op2 === 0x72) { // dword shifts
+				if (m.reg === 2) { // PSRLD
+					for (let i = 0; i < 4; i++) this.xmmU32[r4 + i] = imm >= 32 ? 0 : (this.xmmU32[r4 + i] >>> imm);
+					return STEP_OK;
+				}
+				if (m.reg === 4) { // PSRAD
+					const sh = imm >= 32 ? 31 : imm;
+					for (let i = 0; i < 4; i++) this.xmmI32[r4 + i] = this.xmmI32[r4 + i] >> sh;
+					return STEP_OK;
+				}
+				if (m.reg === 6) { // PSLLD
+					for (let i = 0; i < 4; i++) this.xmmU32[r4 + i] = imm >= 32 ? 0 : ((this.xmmU32[r4 + i] << imm) >>> 0);
+					return STEP_OK;
+				}
+			} else { // 0x73 qword / byte shifts
+				if (m.reg === 2) { // PSRLQ
+					for (let q = 0; q < 2; q++) {
+						const lo = this.xmmU32[r4 + q * 2];
+						const hi = this.xmmU32[r4 + q * 2 + 1];
+						if (imm >= 64) {
+							this.xmmU32[r4 + q * 2] = 0;
+							this.xmmU32[r4 + q * 2 + 1] = 0;
+						} else if (imm >= 32) {
+							this.xmmU32[r4 + q * 2] = hi >>> (imm - 32);
+							this.xmmU32[r4 + q * 2 + 1] = 0;
+						} else if (imm > 0) {
+							this.xmmU32[r4 + q * 2] = ((lo >>> imm) | (hi << (32 - imm))) >>> 0;
+							this.xmmU32[r4 + q * 2 + 1] = hi >>> imm;
+						}
+					}
+					return STEP_OK;
+				}
+				if (m.reg === 3) { // PSRLDQ (byte shift right)
+					const n = imm > 16 ? 16 : imm;
+					for (let i = 0; i < 16; i++) this.xmmTmp2U8[i] = this.xmmU8[r16 + i];
+					for (let i = 0; i < 16; i++) this.xmmU8[r16 + i] = i + n < 16 ? this.xmmTmp2U8[i + n] : 0;
+					return STEP_OK;
+				}
+				if (m.reg === 6) { // PSLLQ
+					for (let q = 0; q < 2; q++) {
+						const lo = this.xmmU32[r4 + q * 2];
+						const hi = this.xmmU32[r4 + q * 2 + 1];
+						if (imm >= 64) {
+							this.xmmU32[r4 + q * 2] = 0;
+							this.xmmU32[r4 + q * 2 + 1] = 0;
+						} else if (imm >= 32) {
+							this.xmmU32[r4 + q * 2] = 0;
+							this.xmmU32[r4 + q * 2 + 1] = (lo << (imm - 32)) >>> 0;
+						} else if (imm > 0) {
+							this.xmmU32[r4 + q * 2] = (lo << imm) >>> 0;
+							this.xmmU32[r4 + q * 2 + 1] = ((hi << imm) | (lo >>> (32 - imm))) >>> 0;
+						}
+					}
+					return STEP_OK;
+				}
+				if (m.reg === 7) { // PSLLDQ (byte shift left)
+					const n = imm > 16 ? 16 : imm;
+					for (let i = 0; i < 16; i++) this.xmmTmp2U8[i] = this.xmmU8[r16 + i];
+					for (let i = 0; i < 16; i++) this.xmmU8[r16 + i] = i >= n ? this.xmmTmp2U8[i - n] : 0;
+					return STEP_OK;
+				}
+			}
+			throw new X86DecodeError(`Unsupported SSE2 shift 0x0F 0x${op2.toString(16)} /${m.reg}`, startEip, op2);
+		}
+
+		this.readXmm128(m, this.xmmTmpU32);
+
+		switch (op2) {
+			case 0xf0: // LDDQU
+				this.xmmU32.set(this.xmmTmpU32, dst4);
+				return STEP_OK;
+
+			case 0x60: { // PUNPCKLBW
+				for (let i = 0; i < 8; i++) this.xmmTmp2U8[i] = this.xmmU8[dst16 + i];
+				for (let i = 0; i < 8; i++) {
+					this.xmmU8[dst16 + i * 2] = this.xmmTmp2U8[i];
+					this.xmmU8[dst16 + i * 2 + 1] = this.xmmTmpU8[i];
+				}
+				return STEP_OK;
+			}
+			case 0x68: { // PUNPCKHBW
+				for (let i = 0; i < 8; i++) this.xmmTmp2U8[i] = this.xmmU8[dst16 + 8 + i];
+				for (let i = 0; i < 8; i++) {
+					this.xmmU8[dst16 + i * 2] = this.xmmTmp2U8[i];
+					this.xmmU8[dst16 + i * 2 + 1] = this.xmmTmpU8[8 + i];
+				}
+				return STEP_OK;
+			}
+			case 0x61: { // PUNPCKLWD
+				const a0 = this.xmmU16[dst8];
+				const a1 = this.xmmU16[dst8 + 1];
+				const a2 = this.xmmU16[dst8 + 2];
+				const a3 = this.xmmU16[dst8 + 3];
+				this.xmmU16[dst8] = a0; this.xmmU16[dst8 + 1] = this.xmmTmpU16[0];
+				this.xmmU16[dst8 + 2] = a1; this.xmmU16[dst8 + 3] = this.xmmTmpU16[1];
+				this.xmmU16[dst8 + 4] = a2; this.xmmU16[dst8 + 5] = this.xmmTmpU16[2];
+				this.xmmU16[dst8 + 6] = a3; this.xmmU16[dst8 + 7] = this.xmmTmpU16[3];
+				return STEP_OK;
+			}
+			case 0x69: { // PUNPCKHWD
+				const a4 = this.xmmU16[dst8 + 4];
+				const a5 = this.xmmU16[dst8 + 5];
+				const a6 = this.xmmU16[dst8 + 6];
+				const a7 = this.xmmU16[dst8 + 7];
+				this.xmmU16[dst8] = a4; this.xmmU16[dst8 + 1] = this.xmmTmpU16[4];
+				this.xmmU16[dst8 + 2] = a5; this.xmmU16[dst8 + 3] = this.xmmTmpU16[5];
+				this.xmmU16[dst8 + 4] = a6; this.xmmU16[dst8 + 5] = this.xmmTmpU16[6];
+				this.xmmU16[dst8 + 6] = a7; this.xmmU16[dst8 + 7] = this.xmmTmpU16[7];
+				return STEP_OK;
+			}
+			case 0x62: { // PUNPCKLDQ
+				const a0 = this.xmmU32[dst4];
+				const a1 = this.xmmU32[dst4 + 1];
+				this.xmmU32[dst4] = a0;
+				this.xmmU32[dst4 + 1] = this.xmmTmpU32[0];
+				this.xmmU32[dst4 + 2] = a1;
+				this.xmmU32[dst4 + 3] = this.xmmTmpU32[1];
+				return STEP_OK;
+			}
+			case 0x6a: { // PUNPCKHDQ
+				const a2 = this.xmmU32[dst4 + 2];
+				const a3 = this.xmmU32[dst4 + 3];
+				this.xmmU32[dst4] = a2;
+				this.xmmU32[dst4 + 1] = this.xmmTmpU32[2];
+				this.xmmU32[dst4 + 2] = a3;
+				this.xmmU32[dst4 + 3] = this.xmmTmpU32[3];
+				return STEP_OK;
+			}
+			case 0x6c: { // PUNPCKLQDQ
+				this.xmmU32[dst4 + 2] = this.xmmTmpU32[0];
+				this.xmmU32[dst4 + 3] = this.xmmTmpU32[1];
+				return STEP_OK;
+			}
+			case 0x6d: { // PUNPCKHQDQ
+				this.xmmU32[dst4] = this.xmmU32[dst4 + 2];
+				this.xmmU32[dst4 + 1] = this.xmmU32[dst4 + 3];
+				this.xmmU32[dst4 + 2] = this.xmmTmpU32[2];
+				this.xmmU32[dst4 + 3] = this.xmmTmpU32[3];
+				return STEP_OK;
+			}
+			case 0x63: { // PACKSSWB
+				for (let i = 0; i < 8; i++) this.xmmTmp2U8[i] = clampI8(this.xmmI16[dst8 + i]) & 0xff;
+				for (let i = 0; i < 8; i++) this.xmmTmp2U8[8 + i] = clampI8(this.xmmTmpI16[i]) & 0xff;
+				for (let i = 0; i < 16; i++) this.xmmU8[dst16 + i] = this.xmmTmp2U8[i];
+				return STEP_OK;
+			}
+			case 0x67: { // PACKUSWB
+				for (let i = 0; i < 8; i++) this.xmmTmp2U8[i] = clampU8(this.xmmI16[dst8 + i]);
+				for (let i = 0; i < 8; i++) this.xmmTmp2U8[8 + i] = clampU8(this.xmmTmpI16[i]);
+				for (let i = 0; i < 16; i++) this.xmmU8[dst16 + i] = this.xmmTmp2U8[i];
+				return STEP_OK;
+			}
+			case 0x6b: { // PACKSSDW
+				const w0 = clampI16(this.xmmI32[dst4]);
+				const w1 = clampI16(this.xmmI32[dst4 + 1]);
+				const w2 = clampI16(this.xmmI32[dst4 + 2]);
+				const w3 = clampI16(this.xmmI32[dst4 + 3]);
+				this.xmmI16[dst8] = w0; this.xmmI16[dst8 + 1] = w1;
+				this.xmmI16[dst8 + 2] = w2; this.xmmI16[dst8 + 3] = w3;
+				for (let i = 0; i < 4; i++) this.xmmI16[dst8 + 4 + i] = clampI16(this.xmmTmpI32[i]);
+				return STEP_OK;
+			}
+
+			case 0x64: // PCMPGTB
+				for (let i = 0; i < 16; i++) this.xmmU8[dst16 + i] = this.xmmI8[dst16 + i] > this.xmmTmpI8[i] ? 0xff : 0;
+				return STEP_OK;
+			case 0x65: // PCMPGTW
+				for (let i = 0; i < 8; i++) this.xmmU16[dst8 + i] = this.xmmI16[dst8 + i] > this.xmmTmpI16[i] ? 0xffff : 0;
+				return STEP_OK;
+			case 0x66: // PCMPGTD
+				for (let i = 0; i < 4; i++) this.xmmU32[dst4 + i] = this.xmmI32[dst4 + i] > this.xmmTmpI32[i] ? 0xffff_ffff : 0;
+				return STEP_OK;
+			case 0x74: // PCMPEQB
+				for (let i = 0; i < 16; i++) this.xmmU8[dst16 + i] = this.xmmU8[dst16 + i] === this.xmmTmpU8[i] ? 0xff : 0;
+				return STEP_OK;
+			case 0x75: // PCMPEQW
+				for (let i = 0; i < 8; i++) this.xmmU16[dst8 + i] = this.xmmU16[dst8 + i] === this.xmmTmpU16[i] ? 0xffff : 0;
+				return STEP_OK;
+			case 0x76: // PCMPEQD
+				for (let i = 0; i < 4; i++) this.xmmU32[dst4 + i] = this.xmmU32[dst4 + i] === this.xmmTmpU32[i] ? 0xffff_ffff : 0;
+				return STEP_OK;
+
+			case 0xd1: { // PSRLW xmm, xmm/m128
+				const c = this.xmmTmpU32[1] !== 0 ? 16 : this.xmmTmpU32[0];
+				for (let i = 0; i < 8; i++) this.xmmU16[dst8 + i] = c >= 16 ? 0 : (this.xmmU16[dst8 + i] >>> c);
+				return STEP_OK;
+			}
+			case 0xd2: { // PSRLD xmm, xmm/m128
+				const c = this.xmmTmpU32[1] !== 0 ? 32 : this.xmmTmpU32[0];
+				for (let i = 0; i < 4; i++) this.xmmU32[dst4 + i] = c >= 32 ? 0 : (this.xmmU32[dst4 + i] >>> c);
+				return STEP_OK;
+			}
+			case 0xd3: { // PSRLQ xmm, xmm/m128
+				const c = this.xmmTmpU32[1] !== 0 ? 64 : this.xmmTmpU32[0];
+				for (let q = 0; q < 2; q++) {
+					const lo = this.xmmU32[dst4 + q * 2];
+					const hi = this.xmmU32[dst4 + q * 2 + 1];
+					if (c >= 64) { this.xmmU32[dst4 + q * 2] = 0; this.xmmU32[dst4 + q * 2 + 1] = 0; }
+					else if (c >= 32) { this.xmmU32[dst4 + q * 2] = hi >>> (c - 32); this.xmmU32[dst4 + q * 2 + 1] = 0; }
+					else if (c > 0) { this.xmmU32[dst4 + q * 2] = ((lo >>> c) | (hi << (32 - c))) >>> 0; this.xmmU32[dst4 + q * 2 + 1] = hi >>> c; }
+				}
+				return STEP_OK;
+			}
+			case 0xe1: { // PSRAW xmm, xmm/m128
+				const c = this.xmmTmpU32[1] !== 0 || this.xmmTmpU32[0] >= 16 ? 15 : this.xmmTmpU32[0];
+				for (let i = 0; i < 8; i++) this.xmmI16[dst8 + i] = this.xmmI16[dst8 + i] >> c;
+				return STEP_OK;
+			}
+			case 0xe2: { // PSRAD xmm, xmm/m128
+				const c = this.xmmTmpU32[1] !== 0 || this.xmmTmpU32[0] >= 32 ? 31 : this.xmmTmpU32[0];
+				for (let i = 0; i < 4; i++) this.xmmI32[dst4 + i] = this.xmmI32[dst4 + i] >> c;
+				return STEP_OK;
+			}
+			case 0xf1: { // PSLLW xmm, xmm/m128
+				const c = this.xmmTmpU32[1] !== 0 ? 16 : this.xmmTmpU32[0];
+				for (let i = 0; i < 8; i++) this.xmmU16[dst8 + i] = c >= 16 ? 0 : ((this.xmmU16[dst8 + i] << c) & 0xffff);
+				return STEP_OK;
+			}
+			case 0xf2: { // PSLLD xmm, xmm/m128
+				const c = this.xmmTmpU32[1] !== 0 ? 32 : this.xmmTmpU32[0];
+				for (let i = 0; i < 4; i++) this.xmmU32[dst4 + i] = c >= 32 ? 0 : ((this.xmmU32[dst4 + i] << c) >>> 0);
+				return STEP_OK;
+			}
+			case 0xf3: { // PSLLQ xmm, xmm/m128
+				const c = this.xmmTmpU32[1] !== 0 ? 64 : this.xmmTmpU32[0];
+				for (let q = 0; q < 2; q++) {
+					const lo = this.xmmU32[dst4 + q * 2];
+					const hi = this.xmmU32[dst4 + q * 2 + 1];
+					if (c >= 64) { this.xmmU32[dst4 + q * 2] = 0; this.xmmU32[dst4 + q * 2 + 1] = 0; }
+					else if (c >= 32) { this.xmmU32[dst4 + q * 2] = 0; this.xmmU32[dst4 + q * 2 + 1] = (lo << (c - 32)) >>> 0; }
+					else if (c > 0) { this.xmmU32[dst4 + q * 2] = (lo << c) >>> 0; this.xmmU32[dst4 + q * 2 + 1] = ((hi << c) | (lo >>> (32 - c))) >>> 0; }
+				}
+				return STEP_OK;
+			}
+
+			case 0xd4: { // PADDQ
+				for (let q = 0; q < 2; q++) {
+					const aLo = this.xmmU32[dst4 + q * 2];
+					const aHi = this.xmmU32[dst4 + q * 2 + 1];
+					const bLo = this.xmmTmpU32[q * 2];
+					const bHi = this.xmmTmpU32[q * 2 + 1];
+					const lo = aLo + bLo;
+					this.xmmU32[dst4 + q * 2] = lo >>> 0;
+					this.xmmU32[dst4 + q * 2 + 1] = (aHi + bHi + (lo > 0xffff_ffff ? 1 : 0)) >>> 0;
+				}
+				return STEP_OK;
+			}
+			case 0xfb: { // PSUBQ
+				for (let q = 0; q < 2; q++) {
+					const aLo = this.xmmU32[dst4 + q * 2];
+					const aHi = this.xmmU32[dst4 + q * 2 + 1];
+					const bLo = this.xmmTmpU32[q * 2];
+					const bHi = this.xmmTmpU32[q * 2 + 1];
+					const lo = aLo - bLo;
+					this.xmmU32[dst4 + q * 2] = lo >>> 0;
+					this.xmmU32[dst4 + q * 2 + 1] = (aHi - bHi - (lo < 0 ? 1 : 0)) >>> 0;
+				}
+				return STEP_OK;
+			}
+			case 0xd5: // PMULLW
+				for (let i = 0; i < 8; i++) this.xmmU16[dst8 + i] = (this.xmmI16[dst8 + i] * this.xmmTmpI16[i]) & 0xffff;
+				return STEP_OK;
+			case 0xe4: // PMULHUW
+				for (let i = 0; i < 8; i++) this.xmmU16[dst8 + i] = ((this.xmmU16[dst8 + i] * this.xmmTmpU16[i]) >>> 16) & 0xffff;
+				return STEP_OK;
+			case 0xe5: // PMULHW
+				for (let i = 0; i < 8; i++) this.xmmU16[dst8 + i] = ((this.xmmI16[dst8 + i] * this.xmmTmpI16[i]) >> 16) & 0xffff;
+				return STEP_OK;
+			case 0xf4: { // PMULUDQ
+				for (let q = 0; q < 2; q++) {
+					const prod = BigInt(this.xmmU32[dst4 + q * 2]) * BigInt(this.xmmTmpU32[q * 2]);
+					this.xmmU32[dst4 + q * 2] = Number(prod & 0xffff_ffffn);
+					this.xmmU32[dst4 + q * 2 + 1] = Number((prod >> 32n) & 0xffff_ffffn);
+				}
+				return STEP_OK;
+			}
+			case 0xf5: { // PMADDWD
+				for (let i = 0; i < 4; i++) {
+					const p0 = this.xmmI16[dst8 + i * 2] * this.xmmTmpI16[i * 2];
+					const p1 = this.xmmI16[dst8 + i * 2 + 1] * this.xmmTmpI16[i * 2 + 1];
+					this.xmmI32[dst4 + i] = (p0 + p1) | 0;
+				}
+				return STEP_OK;
+			}
+			case 0xf6: { // PSADBW
+				let s0 = 0;
+				let s1 = 0;
+				for (let i = 0; i < 8; i++) s0 += Math.abs(this.xmmU8[dst16 + i] - this.xmmTmpU8[i]);
+				for (let i = 8; i < 16; i++) s1 += Math.abs(this.xmmU8[dst16 + i] - this.xmmTmpU8[i]);
+				this.xmmU32[dst4] = s0 & 0xffff;
+				this.xmmU32[dst4 + 1] = 0;
+				this.xmmU32[dst4 + 2] = s1 & 0xffff;
+				this.xmmU32[dst4 + 3] = 0;
+				return STEP_OK;
+			}
+
+			case 0xd8: // PSUBUSB
+				for (let i = 0; i < 16; i++) this.xmmU8[dst16 + i] = clampU8(this.xmmU8[dst16 + i] - this.xmmTmpU8[i]);
+				return STEP_OK;
+			case 0xd9: // PSUBUSW
+				for (let i = 0; i < 8; i++) this.xmmU16[dst8 + i] = clampU16(this.xmmU16[dst8 + i] - this.xmmTmpU16[i]);
+				return STEP_OK;
+			case 0xdc: // PADDUSB
+				for (let i = 0; i < 16; i++) this.xmmU8[dst16 + i] = clampU8(this.xmmU8[dst16 + i] + this.xmmTmpU8[i]);
+				return STEP_OK;
+			case 0xdd: // PADDUSW
+				for (let i = 0; i < 8; i++) this.xmmU16[dst8 + i] = clampU16(this.xmmU16[dst8 + i] + this.xmmTmpU16[i]);
+				return STEP_OK;
+			case 0xe8: // PSUBSB
+				for (let i = 0; i < 16; i++) this.xmmI8[dst16 + i] = clampI8(this.xmmI8[dst16 + i] - this.xmmTmpI8[i]);
+				return STEP_OK;
+			case 0xe9: // PSUBSW
+				for (let i = 0; i < 8; i++) this.xmmI16[dst8 + i] = clampI16(this.xmmI16[dst8 + i] - this.xmmTmpI16[i]);
+				return STEP_OK;
+			case 0xec: // PADDSB
+				for (let i = 0; i < 16; i++) this.xmmI8[dst16 + i] = clampI8(this.xmmI8[dst16 + i] + this.xmmTmpI8[i]);
+				return STEP_OK;
+			case 0xed: // PADDSW
+				for (let i = 0; i < 8; i++) this.xmmI16[dst8 + i] = clampI16(this.xmmI16[dst8 + i] + this.xmmTmpI16[i]);
+				return STEP_OK;
+
+			case 0xda: // PMINUB
+				for (let i = 0; i < 16; i++) if (this.xmmTmpU8[i] < this.xmmU8[dst16 + i]) this.xmmU8[dst16 + i] = this.xmmTmpU8[i];
+				return STEP_OK;
+			case 0xde: // PMAXUB
+				for (let i = 0; i < 16; i++) if (this.xmmTmpU8[i] > this.xmmU8[dst16 + i]) this.xmmU8[dst16 + i] = this.xmmTmpU8[i];
+				return STEP_OK;
+			case 0xea: // PMINSW
+				for (let i = 0; i < 8; i++) if (this.xmmTmpI16[i] < this.xmmI16[dst8 + i]) this.xmmI16[dst8 + i] = this.xmmTmpI16[i];
+				return STEP_OK;
+			case 0xee: // PMAXSW
+				for (let i = 0; i < 8; i++) if (this.xmmTmpI16[i] > this.xmmI16[dst8 + i]) this.xmmI16[dst8 + i] = this.xmmTmpI16[i];
+				return STEP_OK;
+
+			case 0xdb: // PAND
+				for (let i = 0; i < 4; i++) this.xmmU32[dst4 + i] = (this.xmmU32[dst4 + i] & this.xmmTmpU32[i]) >>> 0;
+				return STEP_OK;
+			case 0xdf: // PANDN
+				for (let i = 0; i < 4; i++) this.xmmU32[dst4 + i] = ((~this.xmmU32[dst4 + i]) & this.xmmTmpU32[i]) >>> 0;
+				return STEP_OK;
+			case 0xeb: // POR
+				for (let i = 0; i < 4; i++) this.xmmU32[dst4 + i] = (this.xmmU32[dst4 + i] | this.xmmTmpU32[i]) >>> 0;
+				return STEP_OK;
+
+			case 0xe0: // PAVGB
+				for (let i = 0; i < 16; i++) this.xmmU8[dst16 + i] = (this.xmmU8[dst16 + i] + this.xmmTmpU8[i] + 1) >>> 1;
+				return STEP_OK;
+			case 0xe3: // PAVGW
+				for (let i = 0; i < 8; i++) this.xmmU16[dst8 + i] = (this.xmmU16[dst8 + i] + this.xmmTmpU16[i] + 1) >>> 1;
+				return STEP_OK;
+
+			case 0xe6: { // CVTTPD2DQ (66) / CVTDQ2PD (F3) / CVTPD2DQ (F2)
+				if (rep === 0xf3) { // CVTDQ2PD
+					this.xmmF64[dst2] = this.xmmTmpI32[0];
+					this.xmmF64[dst2 + 1] = this.xmmTmpI32[1];
+				} else if (rep === 0xf2) { // CVTPD2DQ
+					for (let i = 0; i < 2; i++) {
+						const r = this.sseRound(this.xmmTmpF64[i], 4);
+						this.xmmU32[dst4 + i] = (!Number.isFinite(r) || r < -2147483648 || r > 2147483647) ? 0x8000_0000 : (r | 0) >>> 0;
+					}
+					this.xmmU32[dst4 + 2] = 0;
+					this.xmmU32[dst4 + 3] = 0;
+				} else if (op16) { // CVTTPD2DQ
+					for (let i = 0; i < 2; i++) {
+						const t = Math.trunc(this.xmmTmpF64[i]);
+						this.xmmU32[dst4 + i] = (!Number.isFinite(t) || t < -2147483648 || t > 2147483647) ? 0x8000_0000 : (t | 0) >>> 0;
+					}
+					this.xmmU32[dst4 + 2] = 0;
+					this.xmmU32[dst4 + 3] = 0;
+				}
+				return STEP_OK;
+			}
+
+			case 0xf8: // PSUBB
+				for (let i = 0; i < 16; i++) this.xmmU8[dst16 + i] = (this.xmmU8[dst16 + i] - this.xmmTmpU8[i]) & 0xff;
+				return STEP_OK;
+			case 0xf9: // PSUBW
+				for (let i = 0; i < 8; i++) this.xmmU16[dst8 + i] = (this.xmmU16[dst8 + i] - this.xmmTmpU16[i]) & 0xffff;
+				return STEP_OK;
+			case 0xfa: // PSUBD
+				for (let i = 0; i < 4; i++) this.xmmU32[dst4 + i] = (this.xmmU32[dst4 + i] - this.xmmTmpU32[i]) >>> 0;
+				return STEP_OK;
+			case 0xfc: // PADDB
+				for (let i = 0; i < 16; i++) this.xmmU8[dst16 + i] = (this.xmmU8[dst16 + i] + this.xmmTmpU8[i]) & 0xff;
+				return STEP_OK;
+			case 0xfd: // PADDW
+				for (let i = 0; i < 8; i++) this.xmmU16[dst8 + i] = (this.xmmU16[dst8 + i] + this.xmmTmpU16[i]) & 0xffff;
+				return STEP_OK;
+			case 0xfe: // PADDD
+				for (let i = 0; i < 4; i++) this.xmmU32[dst4 + i] = (this.xmmU32[dst4 + i] + this.xmmTmpU32[i]) >>> 0;
+				return STEP_OK;
+		}
+
+		throw new X86DecodeError(`Unsupported SSE2 integer opcode 0x0F 0x${op2.toString(16).padStart(2, '0')}`, startEip, op2);
+	}
+
+	private execThreeByte38(segBase: number, op16: boolean, rep: 0 | 0xf2 | 0xf3, startEip: number): CpuStepResult {
+		const op3 = this.fetchU8();
+		const m = this.decodeModRm(segBase);
+
+		switch (op3) {
+			case 0x00: { // PSHUFB xmm1, xmm2/m128
+				this.readXmm128(m, this.xmmTmpU32);
+				const dst16 = m.reg * 16;
+				for (let i = 0; i < 16; i++) this.xmmTmp2U8[i] = this.xmmU8[dst16 + i];
+				for (let i = 0; i < 16; i++) {
+					const ctrl = this.xmmTmpU8[i];
+					this.xmmU8[dst16 + i] = (ctrl & 0x80) !== 0 ? 0 : this.xmmTmp2U8[ctrl & 0x0f];
+				}
+				return STEP_OK;
+			}
+
+			case 0x17: { // PTEST xmm1, xmm2/m128
+				this.readXmm128(m, this.xmmTmpU32);
+				const dst4 = m.reg * 4;
+				let andZero = 0;
+				let andNotZero = 0;
+				for (let i = 0; i < 4; i++) {
+					const d = this.xmmU32[dst4 + i];
+					const s = this.xmmTmpU32[i];
+					andZero |= d & s;
+					andNotZero |= (~d) & s;
+				}
+				this.eflags = (
+					(this.eflags & ~ARITH_FLAGS_MASK) |
+					(andZero === 0 ? EFLAGS.ZF : 0) |
+					(andNotZero === 0 ? EFLAGS.CF : 0)
+				) | 0;
+				return STEP_OK;
+			}
+
+			case 0x20: { // PMOVSXBW xmm1, xmm2/m64
+				this.readXmmLowBytes(m, 8);
+				const dst8 = m.reg * 8;
+				for (let i = 0; i < 8; i++) this.xmmI16[dst8 + i] = this.xmmTmpI8[i];
+				return STEP_OK;
+			}
+			case 0x21: { // PMOVSXBD xmm1, xmm2/m32
+				this.readXmmLowBytes(m, 4);
+				const dst4 = m.reg * 4;
+				for (let i = 0; i < 4; i++) this.xmmI32[dst4 + i] = this.xmmTmpI8[i];
+				return STEP_OK;
+			}
+			case 0x22: { // PMOVSXBQ xmm1, xmm2/m16
+				this.readXmmLowBytes(m, 2);
+				const dst4 = m.reg * 4;
+				const v0 = this.xmmTmpI8[0];
+				const v1 = this.xmmTmpI8[1];
+				this.xmmI32[dst4] = v0;
+				this.xmmI32[dst4 + 1] = v0 >> 31;
+				this.xmmI32[dst4 + 2] = v1;
+				this.xmmI32[dst4 + 3] = v1 >> 31;
+				return STEP_OK;
+			}
+			case 0x23: { // PMOVSXWD xmm1, xmm2/m64
+				this.readXmmLowBytes(m, 8);
+				const dst4 = m.reg * 4;
+				for (let i = 0; i < 4; i++) this.xmmI32[dst4 + i] = this.xmmTmpI16[i];
+				return STEP_OK;
+			}
+			case 0x24: { // PMOVSXWQ xmm1, xmm2/m32
+				this.readXmmLowBytes(m, 4);
+				const dst4 = m.reg * 4;
+				const v0 = this.xmmTmpI16[0];
+				const v1 = this.xmmTmpI16[1];
+				this.xmmI32[dst4] = v0;
+				this.xmmI32[dst4 + 1] = v0 >> 31;
+				this.xmmI32[dst4 + 2] = v1;
+				this.xmmI32[dst4 + 3] = v1 >> 31;
+				return STEP_OK;
+			}
+			case 0x25: { // PMOVSXDQ xmm1, xmm2/m64
+				this.readXmmLowBytes(m, 8);
+				const dst4 = m.reg * 4;
+				const v0 = this.xmmTmpI32[0];
+				const v1 = this.xmmTmpI32[1];
+				this.xmmI32[dst4] = v0;
+				this.xmmI32[dst4 + 1] = v0 >> 31;
+				this.xmmI32[dst4 + 2] = v1;
+				this.xmmI32[dst4 + 3] = v1 >> 31;
+				return STEP_OK;
+			}
+
+			case 0x29: { // PCMPEQQ xmm1, xmm2/m128
+				this.readXmm128(m, this.xmmTmpU32);
+				const dst4 = m.reg * 4;
+				const eq0 = (this.xmmU32[dst4] === this.xmmTmpU32[0] && this.xmmU32[dst4 + 1] === this.xmmTmpU32[1]) ? 0xffff_ffff : 0;
+				const eq1 = (this.xmmU32[dst4 + 2] === this.xmmTmpU32[2] && this.xmmU32[dst4 + 3] === this.xmmTmpU32[3]) ? 0xffff_ffff : 0;
+				this.xmmU32[dst4] = eq0;
+				this.xmmU32[dst4 + 1] = eq0;
+				this.xmmU32[dst4 + 2] = eq1;
+				this.xmmU32[dst4 + 3] = eq1;
+				return STEP_OK;
+			}
+
+			case 0x30: { // PMOVZXBW xmm1, xmm2/m64
+				this.readXmmLowBytes(m, 8);
+				const dst8 = m.reg * 8;
+				for (let i = 0; i < 8; i++) this.xmmU16[dst8 + i] = this.xmmTmpU8[i];
+				return STEP_OK;
+			}
+			case 0x31: { // PMOVZXBD xmm1, xmm2/m32
+				this.readXmmLowBytes(m, 4);
+				const dst4 = m.reg * 4;
+				for (let i = 0; i < 4; i++) this.xmmU32[dst4 + i] = this.xmmTmpU8[i];
+				return STEP_OK;
+			}
+			case 0x32: { // PMOVZXBQ xmm1, xmm2/m16
+				this.readXmmLowBytes(m, 2);
+				const dst4 = m.reg * 4;
+				this.xmmU32[dst4] = this.xmmTmpU8[0];
+				this.xmmU32[dst4 + 1] = 0;
+				this.xmmU32[dst4 + 2] = this.xmmTmpU8[1];
+				this.xmmU32[dst4 + 3] = 0;
+				return STEP_OK;
+			}
+			case 0x33: { // PMOVZXWD xmm1, xmm2/m64
+				this.readXmmLowBytes(m, 8);
+				const dst4 = m.reg * 4;
+				for (let i = 0; i < 4; i++) this.xmmU32[dst4 + i] = this.xmmTmpU16[i];
+				return STEP_OK;
+			}
+			case 0x34: { // PMOVZXWQ xmm1, xmm2/m32
+				this.readXmmLowBytes(m, 4);
+				const dst4 = m.reg * 4;
+				this.xmmU32[dst4] = this.xmmTmpU16[0];
+				this.xmmU32[dst4 + 1] = 0;
+				this.xmmU32[dst4 + 2] = this.xmmTmpU16[1];
+				this.xmmU32[dst4 + 3] = 0;
+				return STEP_OK;
+			}
+			case 0x35: { // PMOVZXDQ xmm1, xmm2/m64
+				this.readXmmLowBytes(m, 8);
+				const dst4 = m.reg * 4;
+				this.xmmU32[dst4] = this.xmmTmpU32[0];
+				this.xmmU32[dst4 + 1] = 0;
+				this.xmmU32[dst4 + 2] = this.xmmTmpU32[1];
+				this.xmmU32[dst4 + 3] = 0;
+				return STEP_OK;
+			}
+
+			case 0x38: { // PMINSB
+				this.readXmm128(m, this.xmmTmpU32);
+				const dst16 = m.reg * 16;
+				for (let i = 0; i < 16; i++) {
+					if (this.xmmTmpI8[i] < this.xmmI8[dst16 + i]) this.xmmI8[dst16 + i] = this.xmmTmpI8[i];
+				}
+				return STEP_OK;
+			}
+			case 0x39: { // PMINSD
+				this.readXmm128(m, this.xmmTmpU32);
+				const dst4 = m.reg * 4;
+				for (let i = 0; i < 4; i++) {
+					if (this.xmmTmpI32[i] < this.xmmI32[dst4 + i]) this.xmmI32[dst4 + i] = this.xmmTmpI32[i];
+				}
+				return STEP_OK;
+			}
+			case 0x3a: { // PMINUW
+				this.readXmm128(m, this.xmmTmpU32);
+				const dst8 = m.reg * 8;
+				for (let i = 0; i < 8; i++) {
+					if (this.xmmTmpU16[i] < this.xmmU16[dst8 + i]) this.xmmU16[dst8 + i] = this.xmmTmpU16[i];
+				}
+				return STEP_OK;
+			}
+			case 0x3b: { // PMINUD
+				this.readXmm128(m, this.xmmTmpU32);
+				const dst4 = m.reg * 4;
+				for (let i = 0; i < 4; i++) {
+					if (this.xmmTmpU32[i] < this.xmmU32[dst4 + i]) this.xmmU32[dst4 + i] = this.xmmTmpU32[i];
+				}
+				return STEP_OK;
+			}
+			case 0x3c: { // PMAXSB
+				this.readXmm128(m, this.xmmTmpU32);
+				const dst16 = m.reg * 16;
+				for (let i = 0; i < 16; i++) {
+					if (this.xmmTmpI8[i] > this.xmmI8[dst16 + i]) this.xmmI8[dst16 + i] = this.xmmTmpI8[i];
+				}
+				return STEP_OK;
+			}
+			case 0x3d: { // PMAXSD
+				this.readXmm128(m, this.xmmTmpU32);
+				const dst4 = m.reg * 4;
+				for (let i = 0; i < 4; i++) {
+					if (this.xmmTmpI32[i] > this.xmmI32[dst4 + i]) this.xmmI32[dst4 + i] = this.xmmTmpI32[i];
+				}
+				return STEP_OK;
+			}
+			case 0x3e: { // PMAXUW
+				this.readXmm128(m, this.xmmTmpU32);
+				const dst8 = m.reg * 8;
+				for (let i = 0; i < 8; i++) {
+					if (this.xmmTmpU16[i] > this.xmmU16[dst8 + i]) this.xmmU16[dst8 + i] = this.xmmTmpU16[i];
+				}
+				return STEP_OK;
+			}
+			case 0x3f: { // PMAXUD
+				this.readXmm128(m, this.xmmTmpU32);
+				const dst4 = m.reg * 4;
+				for (let i = 0; i < 4; i++) {
+					if (this.xmmTmpU32[i] > this.xmmU32[dst4 + i]) this.xmmU32[dst4 + i] = this.xmmTmpU32[i];
+				}
+				return STEP_OK;
+			}
+
+			case 0x40: { // PMULLD xmm1, xmm2/m128
+				this.readXmm128(m, this.xmmTmpU32);
+				const dst4 = m.reg * 4;
+				for (let i = 0; i < 4; i++) {
+					this.xmmU32[dst4 + i] = Math.imul(this.xmmI32[dst4 + i], this.xmmTmpI32[i]) >>> 0;
+				}
+				return STEP_OK;
+			}
+
+			case 0xf0: { // CRC32 r32, r/m8 (F2) OR MOVBE r, m
+				if (rep === 0xf2) {
+					this.regs[m.reg] = this.crc32Byte(this.regs[m.reg], this.readRm8(m));
+					return STEP_OK;
+				}
+				if (m.isMem) {
+					if (op16) {
+						const v = this.mem.readU16(m.addr);
+						this.setReg16(m.reg, ((v & 0xff) << 8) | ((v >>> 8) & 0xff));
+					} else {
+						const v = this.mem.readU32(m.addr);
+						this.regs[m.reg] = (
+							((v & 0xff) << 24) |
+							((v & 0xff00) << 8) |
+							((v >>> 8) & 0xff00) |
+							((v >>> 24) & 0xff)
+						) >>> 0;
+					}
+					return STEP_OK;
+				}
+				break;
+			}
+
+			case 0xf1: { // CRC32 r32, r/m16|32 (F2) OR MOVBE m, r
+				if (rep === 0xf2) {
+					let c = this.regs[m.reg];
+					if (op16) {
+						const v = this.readRm16(m);
+						c = this.crc32Byte(c, v & 0xff);
+						c = this.crc32Byte(c, (v >>> 8) & 0xff);
+					} else {
+						const v = this.readRm32(m);
+						c = this.crc32Byte(c, v & 0xff);
+						c = this.crc32Byte(c, (v >>> 8) & 0xff);
+						c = this.crc32Byte(c, (v >>> 16) & 0xff);
+						c = this.crc32Byte(c, (v >>> 24) & 0xff);
+					}
+					this.regs[m.reg] = c;
+					return STEP_OK;
+				}
+				if (m.isMem) {
+					if (op16) {
+						const v = this.getReg16(m.reg);
+						this.mem.writeU16(m.addr, ((v & 0xff) << 8) | ((v >>> 8) & 0xff));
+					} else {
+						const v = this.regs[m.reg];
+						this.mem.writeU32(m.addr, (
+							((v & 0xff) << 24) |
+							((v & 0xff00) << 8) |
+							((v >>> 8) & 0xff00) |
+							((v >>> 24) & 0xff)
+						) >>> 0);
+					}
+					return STEP_OK;
+				}
+				break;
+			}
+		}
+
+		throw new X86DecodeError(`Unsupported three-byte x86 opcode 0x0F 0x38 0x${op3.toString(16).padStart(2, '0')}`, startEip, op3);
+	}
+
+	private execThreeByte3A(segBase: number, _op16: boolean, _rep: 0 | 0xf2 | 0xf3, startEip: number): CpuStepResult {
+		const op3 = this.fetchU8();
+		const m = this.decodeModRm(segBase);
+		const imm = this.fetchU8();
+
+		switch (op3) {
+			case 0x08: { // ROUNDPS xmm1, xmm2/m128, imm8
+				this.readXmm128(m, this.xmmTmpU32);
+				const dst4 = m.reg * 4;
+				for (let i = 0; i < 4; i++) this.xmmF32[dst4 + i] = this.sseRound(this.xmmTmpF32[i], imm);
+				return STEP_OK;
+			}
+			case 0x09: { // ROUNDPD xmm1, xmm2/m128, imm8
+				this.readXmm128(m, this.xmmTmpU32);
+				const dst2 = m.reg * 2;
+				this.xmmF64[dst2] = this.sseRound(this.xmmTmpF64[0], imm);
+				this.xmmF64[dst2 + 1] = this.sseRound(this.xmmTmpF64[1], imm);
+				return STEP_OK;
+			}
+			case 0x0a: { // ROUNDSS xmm1, xmm2/m32, imm8
+				const b = m.isMem ? this.mem.readF32(m.addr) : this.xmmF32[m.rm * 4];
+				this.xmmF32[m.reg * 4] = this.sseRound(b, imm);
+				return STEP_OK;
+			}
+			case 0x0b: { // ROUNDSD xmm1, xmm2/m64, imm8
+				const b = m.isMem ? this.mem.readF64(m.addr) : this.xmmF64[m.rm * 2];
+				this.xmmF64[m.reg * 2] = this.sseRound(b, imm);
+				return STEP_OK;
+			}
+			case 0x0f: { // PALIGNR xmm1, xmm2/m128, imm8
+				this.readXmm128(m, this.xmmTmpU32);
+				const dst16 = m.reg * 16;
+				for (let i = 0; i < 16; i++) this.xmmTmp2U8[i] = this.xmmU8[dst16 + i];
+				for (let i = 0; i < 16; i++) {
+					const idx = i + imm;
+					if (idx < 16) this.xmmU8[dst16 + i] = this.xmmTmpU8[idx];
+					else if (idx < 32) this.xmmU8[dst16 + i] = this.xmmTmp2U8[idx - 16];
+					else this.xmmU8[dst16 + i] = 0;
+				}
+				return STEP_OK;
+			}
+			case 0x14: { // PEXTRB r32/m8, xmm, imm8
+				const v = this.xmmU8[m.reg * 16 + (imm & 15)];
+				if (m.isMem) this.mem.writeU8(m.addr, v);
+				else this.regs[m.rm] = v;
+				return STEP_OK;
+			}
+			case 0x15: { // PEXTRW r32/m16, xmm, imm8
+				const v = this.xmmU16[m.reg * 8 + (imm & 7)];
+				if (m.isMem) this.mem.writeU16(m.addr, v);
+				else this.regs[m.rm] = v;
+				return STEP_OK;
+			}
+			case 0x16: // PEXTRD r/m32, xmm, imm8
+			case 0x17: { // EXTRACTPS r/m32, xmm, imm8
+				const v = this.xmmU32[m.reg * 4 + (imm & 3)];
+				this.writeRm32(m, v);
+				return STEP_OK;
+			}
+			case 0x20: { // PINSRB xmm, r32/m8, imm8
+				const v = m.isMem ? this.mem.readU8(m.addr) : (this.regs[m.rm] & 0xff);
+				this.xmmU8[m.reg * 16 + (imm & 15)] = v;
+				return STEP_OK;
+			}
+			case 0x21: { // INSERTPS xmm1, xmm2/m32, imm8
+				const srcVal = m.isMem
+					? this.mem.readU32(m.addr)
+					: this.xmmU32[m.rm * 4 + ((imm >>> 6) & 3)];
+				const dst4 = m.reg * 4;
+				this.xmmU32[dst4 + ((imm >>> 4) & 3)] = srcVal;
+				for (let i = 0; i < 4; i++) {
+					if ((imm & (1 << i)) !== 0) this.xmmU32[dst4 + i] = 0;
+				}
+				return STEP_OK;
+			}
+			case 0x22: { // PINSRD xmm, r/m32, imm8
+				const v = this.readRm32(m);
+				this.xmmU32[m.reg * 4 + (imm & 3)] = v;
+				return STEP_OK;
+			}
+			case 0x60: // PCMPESTRM
+			case 0x61: // PCMPESTRI
+			case 0x62: // PCMPISTRM
+			case 0x63: { // PCMPISTRI
+				this.execPcmpStr(op3, m, imm);
+				return STEP_OK;
+			}
+		}
+
+		throw new X86DecodeError(`Unsupported three-byte x86 opcode 0x0F 0x3A 0x${op3.toString(16).padStart(2, '0')}`, startEip, op3);
+	}
+
+	private execPcmpStr(op3: number, m: ModRmDecoded, imm: number): void {
+		this.readXmm128(m, this.xmmTmpU32);
+		const isExplicit = op3 === 0x60 || op3 === 0x61;
+		const isMask = op3 === 0x60 || op3 === 0x62;
+		const isWord = (imm & 1) !== 0;
+		const isSigned = (imm & 2) !== 0;
+		const aggMode = (imm >>> 2) & 3;
+		const polarity = (imm >>> 4) & 3;
+		const outSel = (imm >>> 6) & 1;
+		const lanes = isWord ? 8 : 16;
+
+		const readA = (i: number): number => {
+			if (isWord) return isSigned ? this.xmmI16[m.reg * 8 + i] : this.xmmU16[m.reg * 8 + i];
+			return isSigned ? this.xmmI8[m.reg * 16 + i] : this.xmmU8[m.reg * 16 + i];
+		};
+		const readB = (i: number): number => {
+			if (isWord) return isSigned ? this.xmmTmpI16[i] : this.xmmTmpU16[i];
+			return isSigned ? this.xmmTmpI8[i] : this.xmmTmpU8[i];
+		};
+
+		let lenA = lanes;
+		let lenB = lanes;
+		if (isExplicit) {
+			const ea = Math.abs(this.regs[REG.EAX] | 0);
+			const ed = Math.abs(this.regs[REG.EDX] | 0);
+			lenA = ea > lanes ? lanes : ea;
+			lenB = ed > lanes ? lanes : ed;
+		} else {
+			for (let i = 0; i < lanes; i++) {
+				if (readA(i) === 0) { lenA = i; break; }
+			}
+			for (let i = 0; i < lanes; i++) {
+				if (readB(i) === 0) { lenB = i; break; }
+			}
+		}
+
+		let intRes1 = 0;
+		if (aggMode === 0) { // Equal any
+			for (let j = 0; j < lenB; j++) {
+				const bj = readB(j);
+				for (let i = 0; i < lenA; i++) {
+					if (readA(i) === bj) { intRes1 |= 1 << j; break; }
+				}
+			}
+		} else if (aggMode === 1) { // Ranges
+			for (let j = 0; j < lenB; j++) {
+				const bj = readB(j);
+				for (let i = 0; i + 1 < lenA; i += 2) {
+					if (bj >= readA(i) && bj <= readA(i + 1)) { intRes1 |= 1 << j; break; }
+				}
+			}
+		} else if (aggMode === 2) { // Equal each
+			for (let j = 0; j < lanes; j++) {
+				if (j < lenA && j < lenB) {
+					if (readA(j) === readB(j)) intRes1 |= 1 << j;
+				} else if (j >= lenA && j >= lenB) {
+					intRes1 |= 1 << j;
+				}
+			}
+		} else { // Equal ordered (substring search)
+			for (let j = 0; j < lanes; j++) {
+				let match = true;
+				for (let i = 0; i < lenA; i++) {
+					const k = j + i;
+					if (k >= lanes) break;
+					if (k >= lenB || readA(i) !== readB(k)) { match = false; break; }
+				}
+				if (match) intRes1 |= 1 << j;
+			}
+		}
+
+		const fullMask = (1 << lanes) - 1;
+		let intRes2 = intRes1 & fullMask;
+		if (polarity === 1) {
+			intRes2 = (~intRes1) & fullMask;
+		} else if (polarity === 3) {
+			const validB = lenB === lanes ? fullMask : ((1 << lenB) - 1);
+			intRes2 = (intRes1 ^ validB) & fullMask;
+		}
+
+		if (isMask) {
+			this.xmmU32[0] = 0;
+			this.xmmU32[1] = 0;
+			this.xmmU32[2] = 0;
+			this.xmmU32[3] = 0;
+			if (outSel === 0) {
+				this.xmmU32[0] = intRes2 >>> 0;
+			} else if (isWord) {
+				for (let i = 0; i < 8; i++) this.xmmU16[i] = (intRes2 & (1 << i)) !== 0 ? 0xffff : 0;
+			} else {
+				for (let i = 0; i < 16; i++) this.xmmU8[i] = (intRes2 & (1 << i)) !== 0 ? 0xff : 0;
+			}
+		} else {
+			if (intRes2 === 0) {
+				this.regs[REG.ECX] = lanes;
+			} else if (outSel === 0) {
+				this.regs[REG.ECX] = 31 - Math.clz32(intRes2 & -intRes2);
+			} else {
+				this.regs[REG.ECX] = 31 - Math.clz32(intRes2);
+			}
+		}
+
+		const cf = intRes2 !== 0 ? EFLAGS.CF : 0;
+		const zf = lenB < lanes ? EFLAGS.ZF : 0;
+		const sf = lenA < lanes ? EFLAGS.SF : 0;
+		const of = (intRes2 & 1) !== 0 ? EFLAGS.OF : 0;
+		this.eflags = ((this.eflags & ~ARITH_FLAGS_MASK) | cf | zf | sf | of) | 0;
 	}
 
 	// --- x87 FPU helpers and decoder (0xD8..0xDF) ---

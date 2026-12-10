@@ -300,6 +300,18 @@
 	color: #d4d0c8;
 }
 
+.w32-dwm-win[data-dwm-style='classic95'] .w32-dwm-controls,
+.w32-dwm-win[data-dwm-style='classic98'] .w32-dwm-controls,
+.w32-dwm-win[data-dwm-style='classic2k'] .w32-dwm-controls {
+	gap: 0;
+}
+
+.w32-dwm-win[data-dwm-style='classic95'] .w32-dwm-btn-close,
+.w32-dwm-win[data-dwm-style='classic98'] .w32-dwm-btn-close,
+.w32-dwm-win[data-dwm-style='classic2k'] .w32-dwm-btn-close {
+	margin-left: 2px;
+}
+
 .w32-dwm-win[data-dwm-style='classic95'] .w32-dwm-btn,
 .w32-dwm-win[data-dwm-style='classic98'] .w32-dwm-btn,
 .w32-dwm-win[data-dwm-style='classic2k'] .w32-dwm-btn {
@@ -321,7 +333,14 @@
 .w32-dwm-win[data-dwm-style='classic2k'] .w32-dwm-btn .w32-dwm-btn-glyph {
 	width: 9px;
 	height: 9px;
-	stroke-width: 1.5;
+	image-rendering: pixelated;
+	shape-rendering: crispEdges;
+}
+
+.w32-dwm-win[data-dwm-style='classic95'] .w32-dwm-btn:active .w32-dwm-btn-glyph,
+.w32-dwm-win[data-dwm-style='classic98'] .w32-dwm-btn:active .w32-dwm-btn-glyph,
+.w32-dwm-win[data-dwm-style='classic2k'] .w32-dwm-btn:active .w32-dwm-btn-glyph {
+	transform: translate(1px, 1px);
 }
 
 .w32-dwm-win[data-dwm-style='classic2k'] .w32-dwm-btn {

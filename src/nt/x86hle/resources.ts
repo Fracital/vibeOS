@@ -772,12 +772,12 @@ export class ResourceTable {
 
 	private readResourceDirString(offset: number): string {
 		const base = (this.imageBase + this.rsrcRva + offset) >>> 0;
-		if (offset + 2 > this.rsrcSize || base + 2 > this.mem.byteLength) {
+		if (offset + 2 > this.rsrcSize || !this.mem.isMapped(base, 2)) {
 			return '';
 		}
 		const charLen = this.mem.readU16(base);
 		const byteLen = charLen * 2;
-		if (base + 2 + byteLen > this.mem.byteLength) {
+		if (!this.mem.isMapped(base + 2, byteLen)) {
 			return '';
 		}
 		let out = '';
@@ -798,7 +798,7 @@ export class ResourceTable {
 		if (dirOffset + 16 > this.rsrcSize) return;
 
 		const dirAddr = (this.imageBase + this.rsrcRva + dirOffset) >>> 0;
-		if (dirAddr + 16 > this.mem.byteLength) return;
+		if (!this.mem.isMapped(dirAddr, 16)) return;
 
 		visited.add(dirOffset);
 
@@ -810,7 +810,7 @@ export class ResourceTable {
 			const entryOff = dirOffset + 16 + i * 8;
 			if (entryOff + 8 > this.rsrcSize) break;
 			const entryAddr = (this.imageBase + this.rsrcRva + entryOff) >>> 0;
-			if (entryAddr + 8 > this.mem.byteLength) break;
+			if (!this.mem.isMapped(entryAddr, 8)) break;
 
 			const nameOrId = this.mem.readU32(entryAddr);
 			const dataOrSub = this.mem.readU32(entryAddr + 4);
@@ -834,7 +834,7 @@ export class ResourceTable {
 			} else if (!isSubdir) {
 				if (targetOffset + 16 > this.rsrcSize) continue;
 				const dataEntryAddr = (this.imageBase + this.rsrcRva + targetOffset) >>> 0;
-				if (dataEntryAddr + 16 > this.mem.byteLength) continue;
+				if (!this.mem.isMapped(dataEntryAddr, 16)) continue;
 
 				const dataRva = this.mem.readU32(dataEntryAddr + 0);
 				const size = this.mem.readU32(dataEntryAddr + 4);
@@ -892,7 +892,7 @@ export class ResourceTable {
 		}
 
 		const absAddr = (this.imageBase + chosen.dataRva) >>> 0;
-		if (absAddr + chosen.size > this.mem.byteLength) {
+		if (!this.mem.isMapped(absAddr, chosen.size)) {
 			return null;
 		}
 
@@ -941,6 +941,55 @@ export class ResourceTable {
 			pos += byteLen;
 		}
 
+		return null;
+	}
+
+	loadMessage(messageId: number, lang?: number): string | null {
+		const id = messageId >>> 0;
+		const res = this.findResource(RT_MESSAGETABLE, 1, lang);
+		if (!res || res.data.byteLength < 4) return null;
+
+		const view = new DataView(res.data.buffer, res.data.byteOffset, res.data.byteLength);
+		const numBlocks = view.getUint32(0, true);
+		for (let b = 0; b < numBlocks; b++) {
+			const blockOff = 4 + b * 12;
+			if (blockOff + 12 > view.byteLength) break;
+			const lowId = view.getUint32(blockOff, true);
+			const highId = view.getUint32(blockOff + 4, true);
+			if (id < lowId || id > highId) continue;
+
+			let entryOff = view.getUint32(blockOff + 8, true);
+			const targetIndex = id - lowId;
+			for (let idx = 0; idx <= targetIndex; idx++) {
+				if (entryOff + 4 > view.byteLength) return null;
+				const entryLen = view.getUint16(entryOff, true);
+				const flags = view.getUint16(entryOff + 2, true);
+				if (entryLen < 4 || entryOff + entryLen > view.byteLength) return null;
+				if (idx === targetIndex) {
+					const payloadStart = entryOff + 4;
+					const payloadLen = entryLen - 4;
+					if ((flags & 0x0001) !== 0) {
+						// MESSAGE_RESOURCE_UNICODE (UTF-16LE)
+						let out = '';
+						for (let pos = 0; pos + 1 < payloadLen; pos += 2) {
+							const ch = view.getUint16(payloadStart + pos, true);
+							if (ch === 0) break;
+							out += String.fromCharCode(ch);
+						}
+						return out;
+					}
+					let out = '';
+					for (let pos = 0; pos < payloadLen; pos++) {
+						const ch = view.getUint8(payloadStart + pos);
+						if (ch === 0) break;
+						out += String.fromCharCode(ch);
+					}
+					return out;
+				}
+				entryOff += entryLen;
+			}
+			return null;
+		}
 		return null;
 	}
 

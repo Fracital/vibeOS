@@ -39,6 +39,7 @@ export interface SegmentReg {
 	access: number;
 	granularity: number;
 	is32: boolean;
+	isLong?: boolean;
 	dpl: number;
 	present: boolean;
 	type: number;
@@ -117,6 +118,7 @@ export function makeRealModeSegment(selector: number, dpl = 0): SegmentReg {
 		access: 0x93 | ((dpl & 3) << 5),
 		granularity: 0,
 		is32: false,
+		isLong: false,
 		dpl: dpl & 3,
 		present: true,
 		type: 0x3,
@@ -131,6 +133,7 @@ export function makeNullSegment(selector = 0): SegmentReg {
 		access: 0,
 		granularity: 0,
 		is32: false,
+		isLong: false,
 		dpl: 0,
 		present: false,
 		type: 0,
@@ -227,6 +230,7 @@ export function loadSegmentDescriptor(
 	const type = access & 0x0F;
 	const dpl = (access >>> 5) & 3;
 	const present = (access & 0x80) !== 0;
+	const isLong = ((hi >>> 21) & 1) !== 0;
 	const is32 = ((hi >>> 22) & 1) !== 0;
 
 	return {
@@ -236,6 +240,7 @@ export function loadSegmentDescriptor(
 		access,
 		granularity,
 		is32,
+		isLong,
 		dpl,
 		present,
 		type,

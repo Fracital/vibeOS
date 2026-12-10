@@ -162,6 +162,15 @@ export function resolveApiSetDll(dllName: string): string {
 	if (lower.startsWith('api-ms-win-shcore-')) {
 		return 'shcore.dll';
 	}
+	if (lower.startsWith('api-ms-win-downlevel-shell32-')) {
+		return 'shell32.dll';
+	}
+	if (lower.startsWith('api-ms-win-downlevel-user32-')) {
+		return 'user32.dll';
+	}
+	if (lower.startsWith('api-ms-win-downlevel-oleaut32-')) {
+		return 'oleaut32.dll';
+	}
 	if (lower.startsWith('api-ms-win-core-shlwapi-') || lower.startsWith('api-ms-win-downlevel-shlwapi-')) {
 		return 'shlwapi.dll';
 	}
@@ -169,14 +178,15 @@ export function resolveApiSetDll(dllName: string): string {
 		lower.startsWith('api-ms-win-core-registry-') ||
 		lower.startsWith('api-ms-win-security-') ||
 		lower.startsWith('api-ms-win-eventing-') ||
-		lower.startsWith('api-ms-win-service-')
+		lower.startsWith('api-ms-win-service-') ||
+		lower.startsWith('api-ms-win-downlevel-advapi32-')
 	) {
 		return 'advapi32.dll';
 	}
 	if (lower.startsWith('api-ms-win-core-com-') || lower.startsWith('api-ms-win-downlevel-ole32-')) {
 		return 'ole32.dll';
 	}
-	if (lower.startsWith('api-ms-win-core-version-')) {
+	if (lower.startsWith('api-ms-win-core-version-') || lower.startsWith('api-ms-win-downlevel-version-')) {
 		return 'version.dll';
 	}
 	if (lower.startsWith('api-ms-win-core-psapi-')) {
