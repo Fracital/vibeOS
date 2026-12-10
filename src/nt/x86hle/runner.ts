@@ -670,6 +670,7 @@ export class X86HleKernel {
 				const bytes = await this.resolveDllBytesAsync(name);
 				if (!bytes || bytes.byteLength < 0x40) return null;
 				const res = this.moduleLoader.loadDll(name, bytes, (dep) => this.resolveDllBytesSync(dep));
+				this.cpu.prefetchAotForPe(bytes, res.module.loadBase);
 				this.setupStaticTlsForLoadedModules();
 				this.recordLoadedModules(this.mountedCwdWin);
 				this.enqueueDllMains(res.dllMains);
@@ -820,6 +821,7 @@ export class X86HleKernel {
 		this.cpu.halted = false;
 		if (this.jit) this.jit.invalidateAll();
 		this.cpu.jit.clear();
+		this.cpu.prefetchAotForPe(bytes, loaded.loadBase);
 
 		this.setupStaticTlsForLoadedModules();
 		this.recordLoadedModules(this.mountedCwdWin);

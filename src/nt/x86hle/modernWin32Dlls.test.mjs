@@ -101,7 +101,7 @@ test('resolveApiSetDll maps Windows API-Set forwarders to canonical HLE DLLs', (
 	assert.equal(resolveApiSetDll('api-ms-win-core-psapi-l1-1-0.dll'), 'psapi.dll');
 	assert.equal(resolveApiSetDll('api-ms-win-core-synch-l1-2-0.dll'), 'kernel32.dll');
 	assert.equal(resolveApiSetDll('api-ms-win-downlevel-kernel32-l2-1-0.dll'), 'kernel32.dll');
-	assert.equal(resolveApiSetDll('ext-ms-win-ntuser-window-l1-1-0.dll'), 'kernel32.dll');
+	assert.equal(resolveApiSetDll('ext-ms-win-ntuser-window-l1-1-0.dll'), 'user32.dll');
 	// Non-API-set names remain unchanged
 	assert.equal(resolveApiSetDll('user32.dll'), 'user32.dll');
 	assert.equal(resolveApiSetDll('Kernel32.DLL'), 'Kernel32.DLL');

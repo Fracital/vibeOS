@@ -149,7 +149,7 @@ export class ThunarChooserDialog {
 		// destroy the chooser dialog if the file is deleted
 		this.destroySignal=file.connect('destroy',()=>this.destroy());
 		// allocate the new chooser model; thunar_chooser_dialog_expand runs in the view
-		const model=new ThunarChooserModel(await this.services.metadata.contentType(file),this.services.appInfo,this.services.garcon,this.services.env);
+		const model=new ThunarChooserModel(await this.services.metadata.contentType(file),this.services.appInfo,this.services.garcon,this.services.env,file.uri);
 		await model.reload();
 		if(this.file!==file)return;
 		this.model=model;

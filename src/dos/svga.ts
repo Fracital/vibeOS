@@ -118,6 +118,18 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 	dirtyY0 = 0;
 	dirtyY1 = 0;
 
+	// When true, the host DOM owns cursor rendering so any hardware cursor overlay is suppressed
+	// while still tracking cursor geometry/hotspot for instant restoration on game capture.
+	hostDomCursorActive = true;
+	private hwCursorVisible = false;
+	private hwCursorX = 0;
+	private hwCursorY = 0;
+	private hwCursorHotX = 0;
+	private hwCursorHotY = 0;
+	private hwCursorWidth = 0;
+	private hwCursorHeight = 0;
+	private hwCursorRgba: Uint8Array | null = null;
+
 	constructor(vramSize = SVGA_VRAM_SIZE, lfbBase = SVGA_LFB_BASE) {
 		this.vramSize = vramSize;
 		this.vram = new Uint8Array(vramSize);
@@ -226,6 +238,117 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 		this.palette.set(rgbTriplets.subarray(0, len), 0);
 		this.rebuildPalette32();
 		this.markFullDirty();
+	}
+
+	setHostDomCursorActive(active: boolean): void {
+		const next = Boolean(active);
+		if (this.hostDomCursorActive === next) return;
+		this.hostDomCursorActive = next;
+		if (this.hwCursorVisible && this.hwCursorRgba !== null) {
+			this.markFullDirty();
+		}
+	}
+
+	isHostDomCursorActive(): boolean {
+		return this.hostDomCursorActive;
+	}
+
+	setHardwareCursor(
+		visible: boolean,
+		width = 0,
+		height = 0,
+		hotX = 0,
+		hotY = 0,
+		rgba: Uint8Array | null = null,
+	): void {
+		this.hwCursorVisible = Boolean(visible);
+		this.hwCursorWidth = Math.max(0, Math.trunc(width));
+		this.hwCursorHeight = Math.max(0, Math.trunc(height));
+		this.hwCursorHotX = Math.trunc(hotX);
+		this.hwCursorHotY = Math.trunc(hotY);
+		this.hwCursorRgba = rgba ? new Uint8Array(rgba) : null;
+		if (!this.hostDomCursorActive) {
+			this.markFullDirty();
+		}
+	}
+
+	moveHardwareCursor(x: number, y: number): void {
+		const nx = Math.trunc(x);
+		const ny = Math.trunc(y);
+		if (nx === this.hwCursorX && ny === this.hwCursorY) return;
+		this.hwCursorX = nx;
+		this.hwCursorY = ny;
+		if (!this.hostDomCursorActive && this.hwCursorVisible && this.hwCursorRgba !== null) {
+			this.markFullDirty();
+		}
+	}
+
+	getHardwareCursorState(): {
+		visible: boolean;
+		x: number;
+		y: number;
+		hotX: number;
+		hotY: number;
+		width: number;
+		height: number;
+		suppressed: boolean;
+	} {
+		return {
+			visible: this.hwCursorVisible,
+			x: this.hwCursorX,
+			y: this.hwCursorY,
+			hotX: this.hwCursorHotX,
+			hotY: this.hwCursorHotY,
+			width: this.hwCursorWidth,
+			height: this.hwCursorHeight,
+			suppressed: this.hostDomCursorActive,
+		};
+	}
+
+	private compositeHardwareCursor(
+		out32: Uint32Array,
+		width: number,
+		startY: number,
+		endY: number,
+	): void {
+		const rgba = this.hwCursorRgba;
+		if (this.hostDomCursorActive || !this.hwCursorVisible || !rgba) return;
+		const cw = this.hwCursorWidth;
+		const ch = this.hwCursorHeight;
+		if (cw <= 0 || ch <= 0 || rgba.length < cw * ch * 4) return;
+		const originX = this.hwCursorX - this.hwCursorHotX;
+		const originY = this.hwCursorY - this.hwCursorHotY;
+		const y0 = Math.max(startY, originY);
+		const y1 = Math.min(endY, originY + ch);
+		const x0 = Math.max(0, originX);
+		const x1 = Math.min(width, originX + cw);
+		for (let dy = y0; dy < y1; dy++) {
+			const sy = dy - originY;
+			const rowDst = dy * width;
+			const rowSrc = sy * cw;
+			for (let dx = x0; dx < x1; dx++) {
+				const sx = dx - originX;
+				const off = (rowSrc + sx) * 4;
+				const a = rgba[off + 3];
+				if (a === 0) continue;
+				const r = rgba[off];
+				const g = rgba[off + 1];
+				const b = rgba[off + 2];
+				if (a === 255) {
+					out32[rowDst + dx] = (0xFF000000 | (b << 16) | (g << 8) | r) >>> 0;
+				} else {
+					const bg = out32[rowDst + dx];
+					const bgR = bg & 0xFF;
+					const bgG = (bg >>> 8) & 0xFF;
+					const bgB = (bg >>> 16) & 0xFF;
+					const inv = 255 - a;
+					const outR = (r * a + bgR * inv) >> 8;
+					const outG = (g * a + bgG * inv) >> 8;
+					const outB = (b * a + bgB * inv) >> 8;
+					out32[rowDst + dx] = (0xFF000000 | (outB << 16) | (outG << 8) | outR) >>> 0;
+				}
+			}
+		}
 	}
 
 	private bytesPerPixel(): number {
@@ -669,6 +792,10 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 					}
 				}
 			}
+		}
+
+		if (!this.hostDomCursorActive && this.hwCursorVisible && this.hwCursorRgba !== null) {
+			this.compositeHardwareCursor(out32, width, startY, endY);
 		}
 
 		if (copyToUnaligned !== null && this.rgbaBuffer !== null) {

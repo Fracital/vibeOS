@@ -221,11 +221,22 @@ export class HStringTable {
 		return this.allocHeapHString(mem, text);
 	}
 
-	readJs(hstring: number): string {
+	readJs(hstring: number, mem?: GuestMemory): string {
 		const h = hstring >>> 0;
 		if (h === 0) return '';
 		const rec = this.strings.get(h);
-		return rec ? rec.text : '';
+		if (rec) return rec.text;
+		// C++/WinRT constructs fast-pass HSTRING_HEADER structs inline on the stack
+		// without calling WindowsCreateStringReference: { flags(u32), len(u32), pad(8), ptr(u32) }.
+		if (mem && h >= 0x1000 && h + 20 <= mem.byteLength) {
+			const flags = mem.readU32(h);
+			const len = mem.readU32((h + 4) >>> 0);
+			const strPtr = mem.readU32((h + 16) >>> 0);
+			if ((flags & 1) !== 0 && len > 0 && len < 65536 && strPtr >= 0x1000 && strPtr + len * 2 <= mem.byteLength) {
+				return readUtf16Exact(mem, strPtr, len);
+			}
+		}
+		return '';
 	}
 
 	has(hstring: number): boolean {
@@ -950,7 +961,7 @@ export class WinRtRuntime {
 
 	roGetActivationFactory(mem: GuestMemory, classIdHString: number, riidPtr: number, outFactoryPtr: number): number {
 		if (!outFactoryPtr) return E_POINTER;
-		const className = this.hstrings.readJs(classIdHString);
+		const className = this.hstrings.readJs(classIdHString, mem);
 		if (!className) {
 			mem.writeU32(outFactoryPtr, 0);
 			return E_INVALIDARG;
@@ -973,7 +984,7 @@ export class WinRtRuntime {
 
 	roActivateInstance(mem: GuestMemory, classIdHString: number, outInstancePtr: number): number {
 		if (!outInstancePtr) return E_POINTER;
-		const className = this.hstrings.readJs(classIdHString);
+		const className = this.hstrings.readJs(classIdHString, mem);
 		if (!className) {
 			mem.writeU32(outInstancePtr, 0);
 			return E_INVALIDARG;

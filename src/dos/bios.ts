@@ -203,26 +203,46 @@ const VBE_MODE_LIST_OFF = 0x0140;
 const VBE_OEM_STR_PTR = ((VBE_ROM_SEG << 16) | VBE_OEM_STR_OFF) >>> 0;
 const VBE_MODE_LIST_PTR = ((VBE_ROM_SEG << 16) | VBE_MODE_LIST_OFF) >>> 0;
 
-interface VbeModeEntry {
+export interface VbeModeEntry {
 	mode: number;
 	width: number;
 	height: number;
 	bpp: number;
 }
 
-const VBE_MODES: ReadonlyArray<VbeModeEntry> = [
+export const VBE_MODES: ReadonlyArray<VbeModeEntry> = [
 	{ mode: 0x0101, width: 640, height: 480, bpp: 8 },
 	{ mode: 0x0103, width: 800, height: 600, bpp: 8 },
 	{ mode: 0x0105, width: 1024, height: 768, bpp: 8 },
+	{ mode: 0x0107, width: 1280, height: 1024, bpp: 8 },
 	{ mode: 0x0111, width: 640, height: 480, bpp: 16 },
 	{ mode: 0x0112, width: 640, height: 480, bpp: 24 },
 	{ mode: 0x0114, width: 800, height: 600, bpp: 16 },
 	{ mode: 0x0115, width: 800, height: 600, bpp: 24 },
 	{ mode: 0x0117, width: 1024, height: 768, bpp: 16 },
 	{ mode: 0x0118, width: 1024, height: 768, bpp: 24 },
+	{ mode: 0x011A, width: 1280, height: 1024, bpp: 16 },
+	{ mode: 0x011B, width: 1280, height: 1024, bpp: 24 },
 	{ mode: 0x0140, width: 640, height: 480, bpp: 32 },
 	{ mode: 0x0141, width: 800, height: 600, bpp: 32 },
 	{ mode: 0x0142, width: 1024, height: 768, bpp: 32 },
+	{ mode: 0x0143, width: 1280, height: 1024, bpp: 32 },
+	// Standard widescreen, HD, Full HD, and QHD VBE modes
+	{ mode: 0x0144, width: 1280, height: 720, bpp: 16 },
+	{ mode: 0x0145, width: 1280, height: 720, bpp: 32 },
+	{ mode: 0x0146, width: 1280, height: 800, bpp: 16 },
+	{ mode: 0x0147, width: 1280, height: 800, bpp: 32 },
+	{ mode: 0x0148, width: 1366, height: 768, bpp: 16 },
+	{ mode: 0x0149, width: 1366, height: 768, bpp: 32 },
+	{ mode: 0x014A, width: 1440, height: 900, bpp: 16 },
+	{ mode: 0x014B, width: 1440, height: 900, bpp: 32 },
+	{ mode: 0x014C, width: 1600, height: 900, bpp: 16 },
+	{ mode: 0x014D, width: 1600, height: 900, bpp: 32 },
+	{ mode: 0x014E, width: 1680, height: 1050, bpp: 16 },
+	{ mode: 0x014F, width: 1680, height: 1050, bpp: 32 },
+	{ mode: 0x0150, width: 1920, height: 1080, bpp: 16 },
+	{ mode: 0x0151, width: 1920, height: 1080, bpp: 32 },
+	{ mode: 0x0152, width: 2560, height: 1440, bpp: 32 },
 ];
 
 export class PcBios {
@@ -237,6 +257,10 @@ export class PcBios {
 	consoleOutput = '';
 
 	private mouseCustomBounds = false;
+	hostDomCursorActive = true;
+	private cursorDrawn = false;
+	private cursorDrawnCell = -1;
+	private cursorSavedAttr = 0;
 
 	readonly mouse: MouseState = {
 		x: 0,
@@ -1014,6 +1038,66 @@ export class PcBios {
 		m.maxY = Math.max(199, screenH - 1);
 	}
 
+	setHostDomCursorActive(active: boolean): void {
+		const next = Boolean(active);
+		if (this.hostDomCursorActive === next) return;
+		this.hostDomCursorActive = next;
+		if (next) {
+			this.eraseCursor();
+		} else if (this.mouse.cursorVisible >= 0) {
+			this.drawCursor();
+		}
+	}
+
+	isHostDomCursorActive(): boolean {
+		return this.hostDomCursorActive;
+	}
+
+	isCursorDrawnByGuest(): boolean {
+		return !this.hostDomCursorActive && this.mouse.cursorVisible >= 0;
+	}
+
+	isGuestCursorHidden(): boolean {
+		return this.mouse.cursorVisible < 0;
+	}
+
+	eraseCursor(): void {
+		if (!this.cursorDrawn || this.cursorDrawnCell < 0) return;
+		const attrAddr = 0xB8000 + this.cursorDrawnCell * 2 + 1;
+		if (attrAddr < this.memory.ram.length) {
+			this.memory.ram[attrAddr] = this.cursorSavedAttr & 0xFF;
+			this.vga.dirty = true;
+		}
+		this.cursorDrawn = false;
+		this.cursorDrawnCell = -1;
+	}
+
+	drawCursor(): void {
+		if (this.hostDomCursorActive || this.mouse.cursorVisible < 0) {
+			this.eraseCursor();
+			return;
+		}
+		if (this.svga?.isEnabled() || !this.vga.isTextMode()) {
+			this.eraseCursor();
+			return;
+		}
+		const cols = Math.max(1, this.vga.textCols || 80);
+		const rows = Math.max(1, this.vga.textRows || 25);
+		const col = Math.max(0, Math.min(cols - 1, Math.floor(this.mouse.x / 8)));
+		const row = Math.max(0, Math.min(rows - 1, Math.floor(this.mouse.y / 8)));
+		const cell = row * cols + col;
+		if (this.cursorDrawn && this.cursorDrawnCell === cell) return;
+		this.eraseCursor();
+		const attrAddr = 0xB8000 + cell * 2 + 1;
+		if (attrAddr < this.memory.ram.length) {
+			this.cursorSavedAttr = this.memory.ram[attrAddr];
+			this.memory.ram[attrAddr] = (this.cursorSavedAttr ^ 0x77) & 0xFF;
+			this.cursorDrawn = true;
+			this.cursorDrawnCell = cell;
+			this.vga.dirty = true;
+		}
+	}
+
 	// Update mouse state and optionally dispatch installed INT 33h/0Ch user callback.
 	updateMouse(x: number, y: number, buttons: number, cpu?: Cpu16): void {
 		const m = this.mouse;
@@ -1047,6 +1131,7 @@ export class PcBios {
 		m.x = clampedX;
 		m.y = clampedY;
 		m.buttons = newButtons;
+		this.drawCursor();
 
 		if (cpu && m.userSeg !== 0 && (eventMask & m.userMask) !== 0) {
 			this.invokeMouseHandler(cpu, eventMask);
@@ -2370,6 +2455,7 @@ export class PcBios {
 			case 0x0000: // Reset mouse driver
 				this.mouseCustomBounds = false;
 				this.syncMouseBoundsToVideoMode();
+				this.eraseCursor();
 				m.cursorVisible = -1;
 				m.userMask = 0;
 				m.userSeg = 0;
@@ -2379,9 +2465,11 @@ export class PcBios {
 				return;
 			case 0x0001: // Show cursor
 				m.cursorVisible = Math.min(0, m.cursorVisible + 1);
+				this.drawCursor();
 				return;
 			case 0x0002: // Hide cursor
 				m.cursorVisible--;
+				this.eraseCursor();
 				return;
 			case 0x0003: // Get position and button status
 				cpu.bx = m.buttons;
@@ -2391,6 +2479,7 @@ export class PcBios {
 			case 0x0004: // Set mouse position
 				m.x = Math.max(m.minX, Math.min(m.maxX, cpu.cx));
 				m.y = Math.max(m.minY, Math.min(m.maxY, cpu.dx));
+				this.drawCursor();
 				return;
 			case 0x0005: { // Get button press info
 				const b = Math.min(2, cpu.bx);

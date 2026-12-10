@@ -10,6 +10,7 @@ import {
 	TEB_ADDR,
 } from './memory';
 import { X86HleJit, type X86JitStats } from './x86Jit';
+import { defaultAotWasmLoader, type LoadedAotModule } from './aotWasmLoader';
 
 export const REG = {
 	EAX: 0,
@@ -142,6 +143,21 @@ export class X86Cpu {
 
 	get jitStats(): X86JitStats {
 		return this.jit.getStats(this.interpInstructionCount);
+	}
+
+	attachAotModule(mod: LoadedAotModule): void {
+		this.jit.attachAotModule(mod);
+	}
+
+	prefetchAotForPe(peBytes: Uint8Array, loadBase: number, knownSha256?: string): void {
+		if (!this.jitEnabled) return;
+		defaultAotWasmLoader.prefetchForPeBytes(
+			peBytes,
+			this.mem,
+			loadBase,
+			(mod) => this.jit.attachAotModule(mod),
+			knownSha256,
+		);
 	}
 
 	stepBurst(maxSteps: number, onSyncHle?: (cpu: X86Cpu, thunkAddr: number) => boolean): number {

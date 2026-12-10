@@ -96,6 +96,11 @@ export type HostToRunnerMsg =
 		mouseIntegration?: boolean;
 		focused?: boolean;
 		visible?: boolean;
+		pointerSpeed?: number;
+		enhancePointerPrecision?: boolean;
+		mouseSpeed?: number;
+		mouseThreshold1?: number;
+		mouseThreshold2?: number;
 	}
 	| {
 		type: 'set-scale';
@@ -205,7 +210,7 @@ export type RunnerToHostMsg =
 	}
 	| { type: 'pointer-lock'; locked: boolean }
 	| { type: 'focus-request' }
-	| { type: 'mouse-status'; active: boolean; absolute: boolean }
+	| { type: 'mouse-status'; active: boolean; absolute: boolean; rawCapture?: boolean }
 	| {
 		type: 'seamless-frame';
 		width: number;

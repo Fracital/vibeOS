@@ -86,6 +86,10 @@ export class VmMouse implements IoPortHandler {
 		return this.enabled && this.absolute;
 	}
 
+	isRelativeRequested(): boolean {
+		return this.enabled && !this.absolute;
+	}
+
 	getQueueLength(): number {
 		return this.queue.length;
 	}

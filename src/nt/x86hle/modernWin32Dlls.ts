@@ -153,6 +153,13 @@ export function resolveApiSetDll(dllName: string): string {
 	if (progwrpTarget) {
 		return progwrpTarget;
 	}
+	if (
+		lower.startsWith('api-ms-win-core-winrt-') ||
+		lower.startsWith('api-ms-win-ro-') ||
+		lower.startsWith('api-ms-win-appmodel-runtime-')
+	) {
+		return dllName;
+	}
 	if (lower.startsWith('api-ms-win-crt-')) {
 		return 'msvcrt.dll';
 	}
@@ -162,15 +169,41 @@ export function resolveApiSetDll(dllName: string): string {
 	if (lower.startsWith('api-ms-win-shcore-')) {
 		return 'shcore.dll';
 	}
-	if (lower.startsWith('api-ms-win-downlevel-shell32-')) {
+	if (
+		lower.startsWith('api-ms-win-downlevel-shell32-') ||
+		lower.startsWith('api-ms-win-shell-') ||
+		lower.startsWith('api-ms-win-storage-') ||
+		lower.startsWith('api-ms-win-core-commandlinetoargv-') ||
+		lower.startsWith('ext-ms-win-shell-') ||
+		lower.startsWith('ext-ms-win-shell32-') ||
+		lower.startsWith('ext-ms-win-storage-') ||
+		lower === 'windows.storage.dll'
+	) {
 		return 'shell32.dll';
 	}
 	if (
 		lower.startsWith('api-ms-win-downlevel-user32-') ||
 		lower.startsWith('api-ms-win-ntuser-') ||
-		lower.startsWith('api-ms-win-rtcore-ntuser-')
+		lower.startsWith('api-ms-win-rtcore-ntuser-') ||
+		lower.startsWith('ext-ms-win-ntuser-') ||
+		lower.startsWith('ext-ms-win-rtcore-ntuser-')
 	) {
 		return 'user32.dll';
+	}
+	if (lower.startsWith('ext-ms-win-gdi-')) {
+		return 'gdi32.dll';
+	}
+	if (lower.startsWith('ext-ms-win-uxtheme-')) {
+		return 'uxtheme.dll';
+	}
+	if (lower.startsWith('ext-ms-win-dwmapi-')) {
+		return 'dwmapi.dll';
+	}
+	if (lower.startsWith('ext-ms-win-session-winsta-')) {
+		return 'winsta.dll';
+	}
+	if (lower.startsWith('ext-ms-win-session-usertoken-')) {
+		return 'wtsapi32.dll';
 	}
 	if (lower.startsWith('api-ms-win-downlevel-oleaut32-')) {
 		return 'oleaut32.dll';
@@ -178,13 +211,14 @@ export function resolveApiSetDll(dllName: string): string {
 	if (
 		lower.startsWith('api-ms-win-core-shlwapi-') ||
 		lower.startsWith('api-ms-win-core-path-') ||
+		lower.startsWith('api-ms-win-core-url-') ||
 		lower.startsWith('api-ms-win-shlwapi-') ||
 		lower.startsWith('api-ms-win-downlevel-shlwapi-')
 	) {
 		return 'shlwapi.dll';
 	}
 	if (
-		lower.startsWith('api-ms-win-core-registry-') ||
+		lower.startsWith('api-ms-win-core-registry') ||
 		lower.startsWith('api-ms-win-security-') ||
 		lower.startsWith('api-ms-win-eventing-') ||
 		lower.startsWith('api-ms-win-service-') ||
@@ -192,7 +226,11 @@ export function resolveApiSetDll(dllName: string): string {
 	) {
 		return 'advapi32.dll';
 	}
-	if (lower.startsWith('api-ms-win-core-com-') || lower.startsWith('api-ms-win-downlevel-ole32-')) {
+	if (
+		lower.startsWith('api-ms-win-core-com-') ||
+		lower.startsWith('api-ms-win-downlevel-ole32-') ||
+		lower.startsWith('ext-ms-win-com-')
+	) {
 		return 'ole32.dll';
 	}
 	if (lower.startsWith('api-ms-win-core-version-') || lower.startsWith('api-ms-win-downlevel-version-')) {
@@ -1816,6 +1854,15 @@ export class ModernWin32DllPack {
 	private dispatchUserenv(cpu: X86Cpu, fn: string): boolean {
 		const mem = cpu.mem;
 		switch (fn) {
+			case 'GetProfileType': {
+				// BOOL GetProfileType(DWORD *dwFlags) -> 0 = local profile, returns TRUE
+				const pFlags = this.readArg(cpu, 0);
+				if (pFlags !== 0) {
+					mem.writeU32(pFlags, 0);
+				}
+				this.returnStdcall(cpu, 1, 1);
+				return true;
+			}
 			case 'GetUserProfileDirectoryA':
 			case 'GetUserProfileDirectoryW': {
 				const bufPtr = this.readArg(cpu, 1);

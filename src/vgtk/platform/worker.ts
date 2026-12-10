@@ -172,7 +172,8 @@ rpc.handle('initialize',async(sessionEnv:Record<string,string>,snapshot:WmSnapsh
 			await desktopSpawn(['xfce-open',uri]);
 		},
 	};
-	const appInfo=new GuestAppInfoService(fs,env,rootLauncher);
+	const queryWindowsAssoc=(uri:string)=>rpc.call<{defaultApp:import('../../dom/appInfoModel').AppInfo|null;recommendedApps:import('../../dom/appInfoModel').AppInfo[]}|null>('win32.queryFileAssociations',[uri]).catch(()=>null);
+	const appInfo=new GuestAppInfoService(fs,env,rootLauncher,{queryWindowsAssoc});
 	const services:PlatformServices={
 		fs,env,xfconf,garcon,appInfo,icons,fonts,theme,bus,processes,session,thumbnails,statusIcons,display:wm.display,windows:wm.windows,windowState:wm.windowState,
 		fileClipboard:{
@@ -248,7 +249,7 @@ rpc.handle('initialize',async(sessionEnv:Record<string,string>,snapshot:WmSnapsh
 			};
 			// Emscripten's PAGESIZE (musl arch/emscripten/bits/limits.h)
 			const system:PlatformServices['system']={pageSize:65536,uname:()=>rpc.call('guest.system.uname'),statvfs:path=>rpc.call('guest.system.statvfs',[pid,path])};
-			const scopedAppInfo=new GuestAppInfoService(fs,processEnv,launcher);
+			const scopedAppInfo=new GuestAppInfoService(fs,processEnv,launcher,{queryWindowsAssoc});
 			return {services:{...shared,fs,env:processEnv,garcon,appInfo:scopedAppInfo,launcher,system,windows:pick?.windows??shared.windows,pty:ptys?.scoped(pid)},dispose:()=>{pick?.dispose();captures.release(pid);void ptys?.release(pid).catch(console.error);garcon.dispose();fs.dispose();const id=processInstances.get(pid);if(id){processInstances.delete(pid);processPreferences.delete(id);void dropTheme(id).catch(console.error);}}};
 		},
 		unregisterProcess:async(id,pid,code,signal)=>{try{await rpc.call<void>('process.unregister',[id,pid,code,signal]);}finally{await dropTheme(id);}},

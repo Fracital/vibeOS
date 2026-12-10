@@ -271,3 +271,68 @@ test('explorerDlls: SHGetAllAccessSA, SHCreateThreadRef, desk.cpl, ninput, shell
 	assert.equal(call('comctl32.dll', 'Ordinal#332', [hdpa, 0]).eax, 0xdeadbeef);
 	assert.equal(call('comctl32.dll', 'Ordinal#329', [hdpa]).eax, 1);
 });
+
+test('explorerDlls: Win11 and Win8.1 explorer.exe imports (shell32, shcore, desk.cpl, dui70, winlangdb, bcp47langs, OOBE, WinRT)', () => {
+	const { mem, call } = createHarness();
+
+	// shell32 #292 (SHCreateDirectory), #904 / SetThreadFlags, SHGetKnownFolderPath
+	const dirRes = call('shell32.dll', 'Ordinal#292', [0, 0]);
+	assert.equal(dirRes.handled, true);
+	assert.equal(dirRes.eax, 0);
+	assert.equal(dirRes.poppedArgs, 2);
+
+	const tfOrd = call('shell32.dll', 'Ordinal#904', [1, 1]);
+	assert.equal(tfOrd.eax, 0);
+	assert.equal(tfOrd.poppedArgs, 2);
+
+	const tfName = call('shell32.dll', 'SetThreadFlags', [1, 1]);
+	assert.equal(tfName.eax, 0);
+	assert.equal(tfName.poppedArgs, 2);
+
+	const ppszPath = mem.heapAlloc(4, true);
+	const kf = call('shell32.dll', 'SHGetKnownFolderPath', [0, 0, 0, ppszPath]);
+	assert.equal(kf.eax, 0);
+	assert.equal(kf.poppedArgs, 4);
+	assert.notEqual(mem.readU32(ppszPath), 0);
+
+	// shcore #123 (SHRegGetBoolValueFromHKCUHKLM) takes 3 stdcall args and returns fDefault
+	const regBool = call('shcore.dll', 'Ordinal#123', [0, 0, 1]);
+	assert.equal(regBool.eax, 1);
+	assert.equal(regBool.poppedArgs, 3);
+
+	// shcore forwards IsOS to shlwapi and returns FALSE for OS_WOW6432 (30)
+	const wow = call('shcore.dll', 'IsOS', [30]);
+	assert.equal(wow.eax, 0);
+	assert.equal(wow.poppedArgs, 1);
+
+	// desk.cpl!UpdateUIfontsDueToDPIchange (2 args), comctl32!#20 (1 arg), dui70!InitProcessPriv (5 args)
+	const dpi = call('desk.cpl.dll', 'UpdateUIfontsDueToDPIchange', [96, 96]);
+	assert.equal(dpi.eax, 1);
+	assert.equal(dpi.poppedArgs, 2);
+
+	const cc20 = call('comctl32.dll', 'Ordinal#20', [1]);
+	assert.equal(cc20.eax, 1);
+	assert.equal(cc20.poppedArgs, 1);
+
+	const duiWin7 = call('dui70.dll', 'InitProcessPriv', [8, 0x1000000, 1, 1]);
+	assert.equal(duiWin7.eax, 0);
+	assert.equal(duiWin7.poppedArgs, 4);
+
+	const dui = call('dui70.dll', 'InitProcessPriv', [14, 0x400000, 1, 1, 1]);
+	assert.equal(dui.eax, 0);
+	assert.equal(dui.poppedArgs, 5);
+
+	// winlangdb, bcp47langs, OOBEComplete, and WinRT DllGetActivationFactory
+	assert.equal(call('winlangdb.dll', 'EnsureLanguageProfileExists', []).eax, 0);
+	assert.equal(call('bcp47langs.dll', 'SqmLanguageProfileData', []).eax, 0);
+
+	const oobeOut = mem.heapAlloc(4, true);
+	const oobe = call('api-ms-win-oobe-notification-l1-1-0.dll', 'OOBEComplete', [oobeOut]);
+	assert.equal(oobe.eax, 1);
+	assert.equal(mem.readU32(oobeOut), 1);
+
+	const factoryOut = mem.heapAlloc(4, true);
+	const dgaf = call('windowsudk.applicationmodel.appextensions.dll', 'DllGetActivationFactory', [0, factoryOut]);
+	assert.equal(dgaf.eax, 0x8004_0111);
+	assert.equal(dgaf.poppedArgs, 2);
+});

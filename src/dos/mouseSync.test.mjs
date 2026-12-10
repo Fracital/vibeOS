@@ -13,10 +13,13 @@ registerHooks({
 
 const {
 	HOMING_FAST_STEP,
+	HostVirtualCursor,
 	MAX_UNACCEL_MOUSE_STEP,
 	SubpixelDeltaAccumulator,
+	applyPointerAcceleration,
 	buildCornerHomingSteps,
 	computePaintedVideoRect,
+	getPointerSpeedMultiplier,
 	mapClientToGuestCoords,
 	splitMouseDelta,
 } = await import('./mouseSync.ts');
@@ -317,4 +320,109 @@ test('5. PS/2 takes priority over Serial (no 2x duplicate motion), moveMouseDelt
 	assert.equal(relPs2.reduce((s, p) => s + p.dy, 0), 500);
 	assert.ok(relPs2.every((p) => Math.abs(p.dx) <= 127 && Math.abs(p.dy) <= 127));
 	assert.ok(relPs2.length <= 10);
+});
+
+test('6. hostDomCursorActive suppresses INT 33h and SVGA guest cursor drawing while preserving live coordinates and restoring on capture', () => {
+	const vm = new VibeDosMachine();
+	assert.equal(vm.isHostDomCursorActive(), true);
+	assert.equal(vm.bios.isHostDomCursorActive(), true);
+	assert.equal(vm.svga.isHostDomCursorActive(), true);
+
+	// Initialize VGA text mode cell at col=10, row=5 (x=80, y=40) with known attribute 0x07
+	const cell = 5 * 80 + 10;
+	const attrAddr = 0xB8000 + cell * 2 + 1;
+	vm.memory.ram[attrAddr] = 0x07;
+
+	// Guest enables INT 33h cursor (cursorVisible = 0) and host moves pointer to (80, 40) with left button down
+	vm.bios.mouse.cursorVisible = 0;
+	vm.setMouseState(80, 40, 1);
+
+	// Coordinates and buttons must remain 100% live, while text-mode XOR cursor drawing is suppressed
+	assert.equal(vm.bios.mouse.x, 80);
+	assert.equal(vm.bios.mouse.y, 40);
+	assert.equal(vm.bios.mouse.buttons, 1);
+	assert.equal(vm.bios.isCursorDrawnByGuest(), false);
+	assert.equal(vm.memory.ram[attrAddr], 0x07);
+
+	// Switching to guest raw capture (hostDomCursorActive = false) immediately draws the INT 33h text cursor
+	vm.setHostDomCursorActive(false);
+	assert.equal(vm.bios.isCursorDrawnByGuest(), true);
+	assert.equal(vm.memory.ram[attrAddr], 0x07 ^ 0x77);
+
+	// Returning ownership to the host DOM cursor immediately erases the guest cursor without corrupting VRAM
+	vm.setHostDomCursorActive(true);
+	assert.equal(vm.bios.isCursorDrawnByGuest(), false);
+	assert.equal(vm.memory.ram[attrAddr], 0x07);
+
+	// Verify BochsSvga hardware cursor overlay is suppressed while hostDomCursorActive is true
+	// and composited immediately when hostDomCursorActive becomes false
+	const writeVbe = (idx, val) => {
+		vm.memory.out16(0x01CE, idx);
+		vm.memory.out16(0x01CF, val);
+	};
+	writeVbe(4, 0x00);
+	writeVbe(1, 64);
+	writeVbe(2, 64);
+	writeVbe(3, 32);
+	writeVbe(4, 0x41);
+	const cursorRgba = new Uint8Array([255, 0, 0, 255]); // 1x1 solid red cursor
+	vm.svga.setHardwareCursor(true, 1, 1, 0, 0, cursorRgba);
+	vm.svga.moveHardwareCursor(12, 10);
+
+	const suppressedFrame = vm.svga.renderRgba();
+	const pxOff = (10 * 64 + 12) * 4;
+	assert.equal(suppressedFrame.rgba[pxOff], 0);
+	assert.equal(vm.svga.getHardwareCursorState().suppressed, true);
+
+	vm.setHostDomCursorActive(false);
+	const guestCursorFrame = vm.svga.renderRgba();
+	assert.equal(guestCursorFrame.rgba[pxOff], 255);
+	assert.equal(guestCursorFrame.rgba[pxOff + 1], 0);
+	assert.equal(guestCursorFrame.rgba[pxOff + 2], 0);
+	assert.equal(vm.svga.getHardwareCursorState().suppressed, false);
+});
+
+test('7. HostVirtualCursor and applyPointerAcceleration obey Windows pointerSpeed and Enhance Pointer Precision', () => {
+	assert.equal(getPointerSpeedMultiplier(10), 1.0);
+	assert.equal(getPointerSpeedMultiplier(6), 0.5);
+	assert.equal(getPointerSpeedMultiplier(14), 2.0);
+
+	// Linear mode at default speed 10 preserves 1:1 delta
+	const lin = applyPointerAcceleration(5, -3, { pointerSpeed: 10, enhancePointerPrecision: false });
+	assert.deepEqual(lin, { dx: 5, dy: -3 });
+
+	// Speed slider 14 (2.0x) doubles delta linearly when EPP is off
+	const fastLin = applyPointerAcceleration(5, -3, { pointerSpeed: 14, enhancePointerPrecision: false });
+	assert.deepEqual(fastLin, { dx: 10, dy: -6 });
+
+	// Enhance Pointer Precision applies ballistic acceleration above threshold1/threshold2
+	const slowEpp = applyPointerAcceleration(2, 0, {
+		pointerSpeed: 10,
+		enhancePointerPrecision: true,
+		mouseSpeed: 2,
+		threshold1: 6,
+		threshold2: 10,
+	}, 8);
+	const fastEpp = applyPointerAcceleration(16, 0, {
+		pointerSpeed: 10,
+		enhancePointerPrecision: true,
+		mouseSpeed: 2,
+		threshold1: 6,
+		threshold2: 10,
+	}, 8);
+	assert.ok(slowEpp.dx < 2, `below threshold1 should damp fine motion, got ${slowEpp.dx}`);
+	assert.ok(fastEpp.dx > 32, `above threshold2 with mouseSpeed=2 should accelerate >2x, got ${fastEpp.dx}`);
+
+	// HostVirtualCursor clamps to guest bounds and maps to painted CSS coordinates
+	const vc = new HostVirtualCursor(800, 600, { pointerSpeed: 10, enhancePointerPrecision: false });
+	vc.setPosition(400, 300);
+	const step = vc.applyDelta(50, -25, 100);
+	assert.deepEqual(step, { x: 450, y: 275, dx: 50, dy: -25 });
+	const clamped = vc.applyDelta(2000, -2000, 108);
+	assert.equal(clamped.x, 799);
+	assert.equal(clamped.y, 0);
+
+	const css = vc.mapToDisplayCoords({ left: 100, top: 50, width: 800, height: 600 }, 'contain');
+	assert.equal(Math.round(css.left), 900);
+	assert.equal(Math.round(css.top), 50);
 });

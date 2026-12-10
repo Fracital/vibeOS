@@ -6,7 +6,7 @@ import { MAX_MEMORY_MB, TOTAL_RAM_SIZE } from './memory';
 import { VibeDosMachine, type VideoFrame } from './vibeDos';
 
 export const SHARED_CONTROL_BYTES = 4096;
-export const MAX_VIDEO_RGBA_BYTES = 1280 * 1024 * 4;
+export const MAX_VIDEO_RGBA_BYTES = 2560 * 1440 * 4;
 
 export const CTRL_STATE = 0; // 0=idle, 1=running, 2=halted, 3=exited
 export const CTRL_EXIT_CODE = 1;

@@ -162,3 +162,50 @@ test('vibebox.seamless.skipConfirm storage helpers persist and clear cleanly', (
 	setSeamlessConfirmSkipped(false, fakeStorage);
 	assert.equal(isSeamlessConfirmSkipped(fakeStorage), false);
 });
+
+test('SeamlessCompositor preserves Windows Start Menu popup above bottom-left Start button', () => {
+	const width = 200;
+	const height = 150;
+	const taskbarHeightPx = 28;
+	// Classic Windows 98 teal wallpaper (#008080)
+	const fb = createFramebuffer(width, height, 0, 128, 128);
+	// Classic grey taskbar along the bottom
+	fillRect(fb, width, height, 0, height - taskbarHeightPx, width, taskbarHeightPx, 192, 192, 192);
+	// Start button at bottom-left
+	fillRect(fb, width, height, 2, height - taskbarHeightPx + 3, 46, taskbarHeightPx - 6, 192, 192, 192);
+	// Open Start Menu popup anchored at x=0 directly above the taskbar (classic grey + dark blue sidebar)
+	const startMenuW = 84;
+	const startMenuH = 92;
+	const startMenuTop = height - taskbarHeightPx - startMenuH;
+	fillRect(fb, width, height, 0, startMenuTop, startMenuW, startMenuH, 192, 192, 192);
+	fillRect(fb, width, height, 2, startMenuTop + 2, 14, startMenuH - 4, 0, 0, 128);
+
+	const compositor = new SeamlessCompositor({
+		tolerance: 30,
+		taskbarHeightPx,
+		mode: 'mask',
+		useFloodFill: true,
+	});
+
+	compositor.processFrame(fb, width, height);
+
+	// Desktop wallpaper right of and above the Start Menu is punched out and click-through
+	assert.equal(fb[(10 * width + 10) * 4 + 3], 0);
+	assert.equal(compositor.isOpaqueAt(10, 10), false);
+	assert.equal(fb[((startMenuTop + 20) * width + 140) * 4 + 3], 0);
+	assert.equal(compositor.isOpaqueAt(140, startMenuTop + 20), false);
+
+	// Start button on taskbar is 100% opaque and clickable
+	assert.equal(fb[((height - 10) * width + 18) * 4 + 3], 255);
+	assert.equal(compositor.isOpaqueAt(18, height - 10), true);
+
+	// Open Start Menu popup (both sidebar and menu item rows) is 100% opaque and clickable
+	assert.equal(fb[((startMenuTop + 16) * width + 6) * 4 + 3], 255);
+	assert.equal(compositor.isOpaqueAt(6, startMenuTop + 16), true);
+	assert.equal(fb[((startMenuTop + 40) * width + 48) * 4 + 3], 255);
+	assert.equal(compositor.isOpaqueAt(48, startMenuTop + 40), true);
+
+	const rect = { left: 0, top: 26, width: 400, height: 300 };
+	assert.equal(compositor.isOpaqueAtClientPoint(96, 26 + (startMenuTop + 40) * 2, rect), true);
+	assert.equal(compositor.isOpaqueAtClientPoint(280, 26 + (startMenuTop + 20) * 2, rect), false);
+});

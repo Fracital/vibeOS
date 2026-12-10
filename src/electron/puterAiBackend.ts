@@ -1550,7 +1550,50 @@ export async function puterChat(
 	}
 
 	// Build conversation with vibeOS agent system prompt injected once.
-	const conversation: Array<Record<string, unknown>> = baseMessages.map((m) => ({ ...m }));
+	// Puter's AI gateway rejects messages with missing or empty `content`, so normalize every entry.
+	const sanitizePuterMessages = (
+		msgs: Array<Record<string, unknown>>,
+		stripNativeTools = false
+	): Array<Record<string, unknown>> => {
+		const out: Array<Record<string, unknown>> = [];
+		for (const raw of msgs) {
+			const role = typeof raw.role === 'string' && raw.role ? raw.role : 'user';
+			const textContent =
+				typeof raw.content === 'string'
+					? raw.content
+					: raw.content != null
+						? String(raw.content)
+						: '';
+			if (stripNativeTools && role === 'tool') {
+				const toolName = typeof raw.name === 'string' && raw.name ? raw.name : 'tool';
+				out.push({
+					role: 'user',
+					content: `[Tool ${toolName} output]\n${textContent || '(no output)'}`,
+				});
+				continue;
+			}
+			if (stripNativeTools && raw.tool_calls) {
+				const callsText = textContent.trim() ? textContent : '(executed tools)';
+				out.push({ role: 'assistant', content: callsText });
+				continue;
+			}
+			if (!textContent.trim() && !raw.tool_calls) {
+				// Skip empty history turns so Puter never sees an empty message.
+				continue;
+			}
+			const next: Record<string, unknown> = {
+				...raw,
+				role,
+				content: textContent.trim() ? textContent : 'Calling tools...',
+			};
+			out.push(next);
+		}
+		return out;
+	};
+
+	const conversation: Array<Record<string, unknown>> = sanitizePuterMessages(
+		baseMessages.map((m) => ({ ...m }))
+	);
 	const existingSysIdx = conversation.findIndex((m) => m.role === 'system');
 	if (existingSysIdx >= 0) {
 		const prev = String(conversation[existingSysIdx].content ?? '');
@@ -1581,17 +1624,19 @@ export async function puterChat(
 
 		let resp: unknown;
 		try {
-			resp = await ai.chat(conversation, roundOpts);
+			const payload = sanitizePuterMessages(conversation, !nativeToolsSupported);
+			resp = await ai.chat(payload, roundOpts);
 			if (isPuterErrorResponse(resp)) {
 				throw resp;
 			}
 		} catch (err) {
 			if (nativeToolsSupported && !isPuterAuthError(err)) {
-				// Retry without native tools parameter if this Puter model rejects tool schemas.
+				// Retry without native tools parameter if this Puter model rejects tool schemas or role=tool.
 				nativeToolsSupported = false;
 				delete roundOpts.tools;
 				try {
-					resp = await ai.chat(conversation, roundOpts);
+					const fallbackPayload = sanitizePuterMessages(conversation, true);
+					resp = await ai.chat(fallbackPayload, roundOpts);
 					if (isPuterErrorResponse(resp)) {
 						throw resp;
 					}
@@ -1709,7 +1754,7 @@ export async function puterChat(
 		if (nativeCalls.length > 0) {
 			conversation.push({
 				role: 'assistant',
-				content: roundRawText || '',
+				content: roundRawText.trim() ? roundRawText : 'Calling tools...',
 				tool_calls: nativeCalls.map((c) => ({
 					id: c.id,
 					type: 'function',
@@ -1724,13 +1769,16 @@ export async function puterChat(
 					role: 'tool',
 					tool_call_id: call.id,
 					name: call.name,
-					content: output,
+					content: output && output.trim() ? output : '(no output)',
 				});
 			}
 		} else {
-			conversation.push({ role: 'assistant', content: roundRawText });
+			conversation.push({
+				role: 'assistant',
+				content: roundRawText.trim() ? roundRawText : '(executed tools)',
+			});
 			const summaryLines = toolResults.map(
-				({ call, output }) => `[Tool ${call.name} output]\n${output}`
+				({ call, output }) => `[Tool ${call.name} output]\n${output || '(no output)'}`
 			);
 			conversation.push({
 				role: 'user',

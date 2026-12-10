@@ -10,14 +10,23 @@ import {GioError} from './thunar-file';
 export type {AppInfo};
 
 export function associationSource(service:AppInfoService):AppInfoSource{
-	return {defaultForType:(mime,uris)=>service.defaultForType(mime,uris),allForType:mime=>service.allForType(mime),
-		queryDefaultHandler:uri=>service.queryDefaultHandler(uri),appInfoEqual,appInfoShouldShow:thunarAppInfoShouldShow};
+	return {
+		defaultForType:(mime,uris)=>service.defaultForType(mime,uris),
+		allForType:mime=>service.allForType(mime),
+		queryDefaultHandler:uri=>service.queryDefaultHandler(uri),
+		...(service.defaultForUri?{defaultForUri:(uri:string,mime:string|null,uris?:boolean)=>service.defaultForUri!(uri,mime,uris)}:{}),
+		...(service.recommendedForUri?{recommendedForUri:(uri:string,mime:string|null)=>service.recommendedForUri!(uri,mime)}:{}),
+		appInfoEqual,
+		appInfoShouldShow:thunarAppInfoShouldShow,
+	};
 }
 
 export interface AppInfoSource {
 	defaultForType(mime:string,mustSupportUris?:boolean):Promise<AppInfo|null>;
 	allForType(mime:string):Promise<AppInfo[]>;
 	queryDefaultHandler(uri:string):Promise<AppInfo|null>;
+	defaultForUri?(uri:string,mime:string|null,mustSupportUris?:boolean):Promise<AppInfo|null>;
+	recommendedForUri?(uri:string,mime:string|null):Promise<AppInfo[]>;
 	appInfoEqual(a:AppInfo,b:AppInfo):boolean;
 	appInfoShouldShow(app:AppInfo):boolean;
 }
@@ -29,6 +38,10 @@ export interface AssociationContentTypes {
 
 export async function getDefaultHandler(file:ThunarFile,source:AppInfoSource,types:AssociationContentTypes):Promise<AppInfo|null>{
 	const mime=await types.contentType(file);
+	if(source.defaultForUri){
+		const uriApp=await source.defaultForUri(file.uri,mime,file.path===null);
+		if(uriApp!==null)return uriApp;
+	}
 	const app=mime===null?null:await source.defaultForType(mime,file.path===null);
 	return app??await source.queryDefaultHandler(file.uri);
 }
@@ -38,10 +51,20 @@ export async function fileListGetApplications(files:readonly ThunarFile[],source
 	let previousType:string|null=null;
 	for(const file of files){
 		const currentType=await types.contentType(file);
-		if(currentType!==null&&previousType!==null&&types.contentTypeEquals(previousType,currentType))continue;
+		if(!source.recommendedForUri&&currentType!==null&&previousType!==null&&types.contentTypeEquals(previousType,currentType))continue;
 		previousType=currentType;
 		let list:AppInfo[]=[];
-		if(currentType!==null){
+		if(source.recommendedForUri){
+			list=[...await source.recommendedForUri(file.uri,currentType)];
+			const preferred=source.defaultForUri
+				?await source.defaultForUri(file.uri,currentType,false)
+				:(currentType!==null?await source.defaultForType(currentType,false):null);
+			if(preferred!==null){
+				const index=list.findIndex(app=>source.appInfoEqual(app,preferred));
+				if(index>=0)list.splice(index,1);
+				list.unshift(preferred);
+			}
+		}else if(currentType!==null){
 			list=[...await source.allForType(currentType)];
 			const preferred=await source.defaultForType(currentType,false);
 			if(preferred!==null){

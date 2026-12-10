@@ -12,10 +12,12 @@ registerHooks({
 });
 
 const { VibeDosMachine, MemoryDosFs, parseNeHeader } = await import('./vibeDos.ts');
+const { VBE_MODES } = await import('./bios.ts');
 const {
 	VibeDosWorkerRuntime,
 	SharedControlBridge,
 	createVibeDosBuffers,
+	MAX_VIDEO_RGBA_BYTES,
 	WORKER_STATE_EXITED,
 } = await import('./worker.ts');
 
@@ -527,4 +529,110 @@ test('5. Win16 NE header parser and SharedArrayBuffer/Atomics worker bridge', ()
 	assert.equal(meta.seq, 1);
 	assert.equal(meta.width, 720);
 	assert.equal(meta.height, 400);
+});
+
+test('10. VBE 2.0 advertises 1080p & widescreen modes with 16 MiB VRAM and switches to 1920x1080x32', () => {
+	const requiredModes = [
+		[1280, 720, 16],
+		[1280, 720, 32],
+		[1280, 800, 16],
+		[1280, 800, 32],
+		[1280, 1024, 16],
+		[1280, 1024, 32],
+		[1366, 768, 16],
+		[1366, 768, 32],
+		[1440, 900, 16],
+		[1440, 900, 32],
+		[1600, 900, 16],
+		[1600, 900, 32],
+		[1680, 1050, 16],
+		[1680, 1050, 32],
+		[1920, 1080, 16],
+		[1920, 1080, 32],
+		[2560, 1440, 32],
+	];
+	for (const [w, h, bpp] of requiredModes) {
+		const found = VBE_MODES.find((m) => m.width === w && m.height === h && m.bpp === bpp);
+		assert.ok(found, `Expected VBE_MODES to include ${w}x${h}x${bpp}`);
+	}
+
+	assert.ok(MAX_VIDEO_RGBA_BYTES >= 2560 * 1440 * 4, 'MAX_VIDEO_RGBA_BYTES must fit 2560x1440x32');
+
+	const mode1080 = VBE_MODES.find((m) => m.width === 1920 && m.height === 1080 && m.bpp === 32);
+	assert.ok(mode1080);
+
+	const vm = new VibeDosMachine();
+	const fs = new MemoryDosFs();
+
+	// Real-mode .COM that queries VBE controller info (4F00h -> ES:0400h),
+	// queries 1920x1080x32 mode info (4F01h -> ES:0600h), and activates 1920x1080x32 LFB (4F02h).
+	const code = [
+		// AX=4F00h, DI=0400h, INT 10h
+		0xB8, ...u16le(0x4F00),
+		0xBF, ...u16le(0x0400),
+		0xCD, 0x10,
+		// AX=4F01h, CX=mode1080, DI=0600h, INT 10h
+		0xB8, ...u16le(0x4F01),
+		0xB9, ...u16le(mode1080.mode),
+		0xBF, ...u16le(0x0600),
+		0xCD, 0x10,
+		// AX=4F02h, BX=mode1080 | 0x4000 (LFB), INT 10h
+		0xB8, ...u16le(0x4F02),
+		0xBB, ...u16le(mode1080.mode | 0x4000),
+		0xCD, 0x10,
+		// Exit 0
+		0xB8, ...u16le(0x4C00),
+		0xCD, 0x21,
+	];
+	fs.writeFile('VBE1080.COM', new Uint8Array(code));
+	vm.mountDrive('C', fs);
+
+	const loaded = vm.runProgram('C:\\VBE1080.COM');
+	assert.equal(loaded.ok, true);
+	const res = vm.runUntilExit(100_000);
+	assert.equal(res.terminated, true);
+	assert.equal(res.exitCode, 0);
+
+	const esBase = vm.cpu.segCache[0].base;
+	const ctrlOff = esBase + 0x0400;
+	const totalMem64k = vm.memory.read16(ctrlOff + 0x12);
+	assert.equal(totalMem64k, 256, 'VBE TotalMemory must report 16 MiB (256 x 64 KiB blocks)');
+
+	// Verify VideoModePtr ROM list contains mode1080.mode
+	const modeListPtr = vm.memory.read32(ctrlOff + 0x0E);
+	const listPhys = (((modeListPtr >>> 16) & 0xFFFF) << 4) + (modeListPtr & 0xFFFF);
+	const romModes = [];
+	for (let i = 0; i < 64; i++) {
+		const m = vm.memory.read16(listPhys + i * 2);
+		if (m === 0xFFFF) break;
+		romModes.push(m);
+	}
+	assert.ok(romModes.includes(mode1080.mode), 'ROM VideoModePtr list must contain 1920x1080x32');
+
+	// Verify VBE ModeInfoBlock for 1920x1080x32
+	const infoOff = esBase + 0x0600;
+	assert.equal(vm.memory.read16(infoOff + 0x10), 1920 * 4);
+	assert.equal(vm.memory.read16(infoOff + 0x12), 1920);
+	assert.equal(vm.memory.read16(infoOff + 0x14), 1080);
+	assert.equal(vm.memory.read8(infoOff + 0x19), 32);
+	assert.equal(vm.memory.read32(infoOff + 0x28) >>> 0, vm.svga.lfbBase >>> 0);
+
+	// Verify BochsSvga switched to 1920x1080x32 LFB and renders a full 1920x1080 frame cleanly
+	const mode = vm.svga.getMode();
+	assert.equal(mode.enabled, true);
+	assert.equal(mode.lfbEnabled, true);
+	assert.equal(mode.width, 1920);
+	assert.equal(mode.height, 1080);
+	assert.equal(mode.bpp, 32);
+
+	// Write a bright pixel in LFB and verify render output
+	vm.svga.write32(0, 0x00112233);
+	const frame = vm.getVideoFrame();
+	assert.equal(frame.width, 1920);
+	assert.equal(frame.height, 1080);
+	assert.equal(frame.rgba.length, 1920 * 1080 * 4);
+	assert.equal(frame.rgba[0], 0x11);
+	assert.equal(frame.rgba[1], 0x22);
+	assert.equal(frame.rgba[2], 0x33);
+	assert.equal(frame.rgba[3], 0xFF);
 });

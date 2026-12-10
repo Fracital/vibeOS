@@ -52,6 +52,7 @@ const APPMODEL_DLLS = new Set([
 	'api-ms-win-appmodel-runtime-l1-1-0.dll',
 	'api-ms-win-appmodel-runtime-l1-1-1.dll',
 	'api-ms-win-appmodel-runtime-l1-1-2.dll',
+	'api-ms-win-appmodel-runtime-l1-1-3.dll',
 ]);
 
 const WINRT_CORE_DLLS = new Set([
@@ -88,6 +89,41 @@ export class UwpRuntimeHost {
 		this.xaml = new XamlHost(options.theme ?? 'dark');
 		registerUwpAppModelClasses(this.winrt, this.appModel);
 		registerXamlClasses(this.winrt, this.xaml);
+		// Windows 11 Explorer queries WindowsUdk.ApplicationModel.AppExtensions.XamlExtensions
+		// during shell startup to probe for optional XAML shell extensions.
+		const IID_IXamlExtensions = '34a95314-ca5c-5fad-ae7c-1a90181166c1';
+		const IID_IXamlExtensionsFactory = '18c02f2e-2754-5a20-8bd5-0b34ce79da2b';
+		this.winrt.registerClass({
+			className: 'WindowsUdk.ApplicationModel.AppExtensions.XamlExtensions',
+			factoryIids: [IID_IXamlExtensions, IID_IXamlExtensionsFactory],
+			instanceIids: [IID_IXamlExtensions],
+			factoryMethods: [
+				{
+					name: 'GetDefault',
+					handler: (_self, cpu, m, readArg, returnStdcall) => {
+						const outInst = readArg(cpu, 1);
+						const inst = this.winrt.createInstance(m, 'WindowsUdk.ApplicationModel.AppExtensions.XamlExtensions');
+						if (outInst !== 0) m.writeU32(outInst, inst ? inst.addr : 0);
+						returnStdcall(cpu, 0, 2);
+					},
+				},
+			],
+			activateInstance: (mem, rt) =>
+				rt.com.createInspectable(mem, {
+					className: 'WindowsUdk.ApplicationModel.AppExtensions.XamlExtensions',
+					iids: [IID_IXamlExtensions],
+					extraMethods: [
+						{
+							name: 'IsExtensionAvailable',
+							handler: (_self, cpu, m, readArg, returnStdcall) => {
+								const outBool = readArg(cpu, 3);
+								if (outBool !== 0) m.writeU8(outBool, 0);
+								returnStdcall(cpu, 0, 4);
+							},
+						},
+					],
+				}),
+		});
 	}
 
 	nextGuid(): string {

@@ -35,6 +35,211 @@ export interface MouseDeltaStep {
 	dy: number;
 }
 
+// Windows Control Panel pointer speed slider (1..20) sensitivity factors (10 = 1.0x linear).
+export const WINDOWS_POINTER_SPEED_FACTORS: readonly number[] = [
+	0.03125, // 1
+	0.0625,  // 2
+	0.125,   // 3
+	0.25,    // 4
+	0.375,   // 5
+	0.5,     // 6
+	0.625,   // 7
+	0.75,    // 8
+	0.875,   // 9
+	1.0,     // 10 (default)
+	1.25,    // 11
+	1.5,     // 12
+	1.75,    // 13
+	2.0,     // 14
+	2.25,    // 15
+	2.5,     // 16
+	2.75,    // 17
+	3.0,     // 18
+	3.25,    // 19
+	3.5,     // 20
+];
+
+export interface PointerAccelerationSettings {
+	// Windows Control Panel pointer speed slider: 1..20 (default 10 = 1.0x).
+	pointerSpeed: number;
+	// Windows "Enhance Pointer Precision" ballistic curve.
+	enhancePointerPrecision: boolean;
+	// Windows Control Panel MouseSpeed (0 = off, 1 = threshold1 2x, 2 = threshold1 2x + threshold2 4x).
+	mouseSpeed?: number;
+	// Windows MouseThreshold1 in counts per report (default 6).
+	threshold1?: number;
+	// Windows MouseThreshold2 in counts per report (default 10).
+	threshold2?: number;
+}
+
+export const DEFAULT_POINTER_ACCELERATION: Readonly<PointerAccelerationSettings> = {
+	pointerSpeed: 10,
+	enhancePointerPrecision: false,
+	mouseSpeed: 1,
+	threshold1: 6,
+	threshold2: 10,
+};
+
+export function getPointerSpeedMultiplier(pointerSpeed: number): number {
+	const idx = Math.max(1, Math.min(20, Math.round(pointerSpeed || 10))) - 1;
+	return WINDOWS_POINTER_SPEED_FACTORS[idx];
+}
+
+// Apply Windows-style pointer speed and optional Enhance Pointer Precision ballistic acceleration
+// directly on the host so the emulated guest CPU never throttles pointer responsiveness.
+export function applyPointerAcceleration(
+	dx: number,
+	dy: number,
+	settings: Partial<PointerAccelerationSettings> = DEFAULT_POINTER_ACCELERATION,
+	dtMs?: number,
+): MouseDeltaStep {
+	if (dx === 0 && dy === 0) return { dx: 0, dy: 0 };
+	const baseScale = getPointerSpeedMultiplier(settings.pointerSpeed ?? DEFAULT_POINTER_ACCELERATION.pointerSpeed);
+	const epp = Boolean(settings.enhancePointerPrecision);
+	const mouseSpeed = settings.mouseSpeed ?? DEFAULT_POINTER_ACCELERATION.mouseSpeed ?? 1;
+
+	let accel = 1.0;
+	if (epp && mouseSpeed > 0) {
+		const rawMag = Math.hypot(dx, dy);
+		// Normalize velocity to a 125 Hz (8 ms) report interval when timestamps are available.
+		const mag =
+			dtMs !== undefined && dtMs > 0
+				? rawMag * (8 / Math.max(1, Math.min(32, dtMs)))
+				: rawMag;
+		const t1 = Math.max(1, settings.threshold1 ?? DEFAULT_POINTER_ACCELERATION.threshold1 ?? 6);
+		const t2 = Math.max(t1 + 1, settings.threshold2 ?? DEFAULT_POINTER_ACCELERATION.threshold2 ?? 10);
+
+		if (mag < t1) {
+			// Subtle precision damping for fine pixel targeting below threshold1.
+			accel = 0.75 + 0.25 * (mag / t1);
+		} else if (mouseSpeed >= 2 && mag >= t2) {
+			// Second ballistic tier (up to 4x) above threshold2.
+			const extra = Math.min(1, (mag - t2) / Math.max(4, t2));
+			accel = 2.0 + 2.0 * extra;
+		} else {
+			// First ballistic tier (1x..2x) between threshold1 and threshold2.
+			const t = Math.min(1, (mag - t1) / Math.max(1, t2 - t1));
+			accel = 1.0 + t;
+		}
+	}
+
+	const gain = baseScale * accel;
+	return { dx: dx * gain, dy: dy * gain };
+}
+
+// Host-side virtual cursor controller used during Pointer Lock in desktop mode
+// (e.g. Mouse Integration OFF) so the host DOM renders a 120Hz zero-lag cursor with
+// configurable pointer speed/acceleration while syncing exact (x, y) into the guest.
+export class HostVirtualCursor {
+	private x: number;
+	private y: number;
+	private width: number;
+	private height: number;
+	private settings: PointerAccelerationSettings;
+	private lastTimestampMs: number | null = null;
+
+	constructor(
+		width = 720,
+		height = 400,
+		settings: Partial<PointerAccelerationSettings> = DEFAULT_POINTER_ACCELERATION,
+	) {
+		this.width = Math.max(1, Math.trunc(width));
+		this.height = Math.max(1, Math.trunc(height));
+		this.x = Math.floor(this.width / 2);
+		this.y = Math.floor(this.height / 2);
+		this.settings = {
+			pointerSpeed: settings.pointerSpeed ?? DEFAULT_POINTER_ACCELERATION.pointerSpeed,
+			enhancePointerPrecision:
+				settings.enhancePointerPrecision ?? DEFAULT_POINTER_ACCELERATION.enhancePointerPrecision,
+			mouseSpeed: settings.mouseSpeed ?? DEFAULT_POINTER_ACCELERATION.mouseSpeed,
+			threshold1: settings.threshold1 ?? DEFAULT_POINTER_ACCELERATION.threshold1,
+			threshold2: settings.threshold2 ?? DEFAULT_POINTER_ACCELERATION.threshold2,
+		};
+	}
+
+	setBounds(width: number, height: number): void {
+		this.width = Math.max(1, Math.trunc(width));
+		this.height = Math.max(1, Math.trunc(height));
+		this.x = Math.max(0, Math.min(this.width - 1, this.x));
+		this.y = Math.max(0, Math.min(this.height - 1, this.y));
+	}
+
+	setSettings(partial: Partial<PointerAccelerationSettings>): void {
+		if (typeof partial.pointerSpeed === 'number' && Number.isFinite(partial.pointerSpeed)) {
+			this.settings.pointerSpeed = Math.max(1, Math.min(20, Math.round(partial.pointerSpeed)));
+		}
+		if (typeof partial.enhancePointerPrecision === 'boolean') {
+			this.settings.enhancePointerPrecision = partial.enhancePointerPrecision;
+		}
+		if (typeof partial.mouseSpeed === 'number' && Number.isFinite(partial.mouseSpeed)) {
+			this.settings.mouseSpeed = Math.max(0, Math.min(2, Math.trunc(partial.mouseSpeed)));
+		}
+		if (typeof partial.threshold1 === 'number' && Number.isFinite(partial.threshold1)) {
+			this.settings.threshold1 = Math.max(1, Math.trunc(partial.threshold1));
+		}
+		if (typeof partial.threshold2 === 'number' && Number.isFinite(partial.threshold2)) {
+			this.settings.threshold2 = Math.max(2, Math.trunc(partial.threshold2));
+		}
+	}
+
+	getSettings(): PointerAccelerationSettings {
+		return { ...this.settings };
+	}
+
+	setPosition(x: number, y: number): void {
+		this.x = Math.max(0, Math.min(this.width - 1, x));
+		this.y = Math.max(0, Math.min(this.height - 1, y));
+		this.lastTimestampMs = null;
+	}
+
+	getPosition(): { x: number; y: number } {
+		return {
+			x: Math.max(0, Math.min(this.width - 1, Math.round(this.x))),
+			y: Math.max(0, Math.min(this.height - 1, Math.round(this.y))),
+		};
+	}
+
+	applyDelta(
+		rawDx: number,
+		rawDy: number,
+		timestampMs?: number,
+	): { x: number; y: number; dx: number; dy: number } {
+		let dtMs: number | undefined;
+		if (timestampMs !== undefined && Number.isFinite(timestampMs)) {
+			if (this.lastTimestampMs !== null && timestampMs > this.lastTimestampMs) {
+				dtMs = timestampMs - this.lastTimestampMs;
+			}
+			this.lastTimestampMs = timestampMs;
+		}
+		const prevIntX = Math.round(this.x);
+		const prevIntY = Math.round(this.y);
+		const scaled = applyPointerAcceleration(rawDx, rawDy, this.settings, dtMs);
+		this.x = Math.max(0, Math.min(this.width - 1, this.x + scaled.dx));
+		this.y = Math.max(0, Math.min(this.height - 1, this.y + scaled.dy));
+		const nextIntX = Math.max(0, Math.min(this.width - 1, Math.round(this.x)));
+		const nextIntY = Math.max(0, Math.min(this.height - 1, Math.round(this.y)));
+		return {
+			x: nextIntX,
+			y: nextIntY,
+			dx: nextIntX - prevIntX,
+			dy: nextIntY - prevIntY,
+		};
+	}
+
+	mapToDisplayCoords(
+		rect: DisplayRect,
+		objectFit: CanvasObjectFit = 'contain',
+	): { left: number; top: number } {
+		const painted = computePaintedVideoRect(rect, this.width, this.height, objectFit);
+		const nx = this.width > 1 ? this.x / (this.width - 1) : 0;
+		const ny = this.height > 1 ? this.y / (this.height - 1) : 0;
+		return {
+			left: painted.left + nx * painted.width,
+			top: painted.top + ny * painted.height,
+		};
+	}
+}
+
 // Compute the actual painted video sub-rect inside a canvas bounding box,
 // accounting for letterboxing (top/bottom bars) or pillarboxing (left/right bars)
 // when object-fit: contain preserves aspect ratio.

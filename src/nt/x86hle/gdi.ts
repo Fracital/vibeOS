@@ -272,6 +272,7 @@ export interface GdiFont {
 	weight: number;
 	italic: boolean;
 	underline: boolean;
+	strikeOut?: boolean;
 	faceName: string;
 	stock: boolean;
 }
@@ -754,6 +755,7 @@ export class GdiEngine {
 	private readonly objects = new Map<number, GdiObject>();
 	private readonly dcs = new Map<number, GdiDc>();
 	private readonly sysColorBrushes = new Map<number, number>();
+	private readonly sysColors: number[] = [...WIN2K_SYS_COLORS];
 	private nextGdiHandle = 0x0003_0100;
 	private nextDcHandle = 0x0004_0010;
 	readonly defaultBitmapHandle: number;
@@ -860,9 +862,48 @@ export class GdiEngine {
 		return h;
 	}
 
+	setCompatProfile(profile: string): void {
+		for (let i = 0; i < WIN2K_SYS_COLORS.length; i++) {
+			this.sysColors[i] = WIN2K_SYS_COLORS[i];
+		}
+		if (profile === 'win11' || profile === 'win10' || profile === 'win81' || profile === 'win7') {
+			// Modern Windows (7 / 8.1 / 10 / 11) light gray dialog face (#f0f0f0) and softer 3D edges
+			const highlight =
+				profile === 'win11' ? 0x00c0_6700 : profile === 'win7' ? 0x00ff_9933 : 0x00d7_7800;
+			this.sysColors[4] = 0x00f0_f0f0; // COLOR_MENU
+			this.sysColors[10] = 0x00b4_b4b4; // COLOR_ACTIVEBORDER
+			this.sysColors[11] = 0x00fc_f7f4; // COLOR_INACTIVEBORDER
+			this.sysColors[13] = highlight; // COLOR_HIGHLIGHT
+			this.sysColors[15] = 0x00f0_f0f0; // COLOR_BTNFACE / COLOR_3DFACE (#f0f0f0)
+			this.sysColors[16] = 0x00a0_a0a0; // COLOR_BTNSHADOW / COLOR_3DSHADOW (#a0a0a0)
+			this.sysColors[21] = 0x0069_6969; // COLOR_3DDKSHADOW (#696969)
+			this.sysColors[22] = 0x00e3_e3e3; // COLOR_3DLIGHT (#e3e3e3)
+			this.sysColors[29] = highlight; // COLOR_MENUHILIGHT
+			this.sysColors[30] = 0x00f0_f0f0; // COLOR_MENUBAR
+		} else if (profile === 'winxp') {
+			// Authentic Windows XP Luna dialog face (#ece9d8)
+			this.sysColors[4] = 0x00d8_e9ec; // COLOR_MENU
+			this.sysColors[13] = 0x00c5_6a31; // COLOR_HIGHLIGHT (#316ac5)
+			this.sysColors[15] = 0x00d8_e9ec; // COLOR_BTNFACE / COLOR_3DFACE (#ece9d8)
+			this.sysColors[16] = 0x0099_a8ac; // COLOR_BTNSHADOW / COLOR_3DSHADOW (#aca899)
+			this.sysColors[21] = 0x0064_6f71; // COLOR_3DDKSHADOW (#716f64)
+			this.sysColors[22] = 0x00e2_eff1; // COLOR_3DLIGHT (#f1efe2)
+			this.sysColors[29] = 0x00c5_6a31; // COLOR_MENUHILIGHT
+			this.sysColors[30] = 0x00d8_e9ec; // COLOR_MENUBAR
+		}
+		for (let i = 0; i < this.sysColors.length; i++) {
+			const h = this.sysColorBrushes.get(i);
+			if (h === undefined) continue;
+			const obj = this.objects.get(h);
+			if (obj && obj.kind === 'brush') {
+				obj.colorRef = this.sysColors[i];
+			}
+		}
+	}
+
 	getSysColor(index: number): number {
-		if (index >= 0 && index < WIN2K_SYS_COLORS.length) {
-			return WIN2K_SYS_COLORS[index];
+		if (index >= 0 && index < this.sysColors.length) {
+			return this.sysColors[index];
 		}
 		return 0x00c0_c0c0;
 	}
@@ -1117,6 +1158,7 @@ export class GdiEngine {
 		italic: boolean,
 		underline: boolean,
 		faceName: string,
+		strikeOut = false,
 	): number {
 		const handle = this.allocHandle();
 		this.objects.set(handle, {
@@ -1127,6 +1169,7 @@ export class GdiEngine {
 			weight,
 			italic,
 			underline,
+			strikeOut,
 			faceName: faceName || 'MS Sans Serif',
 			stock: false,
 		});

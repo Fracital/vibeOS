@@ -298,10 +298,20 @@ export class GuestKernelMouseSync {
 	private pendingNudgeX = 0;
 	private pendingPreX = 0;
 	private pendingPreY = 0;
+	private hostDomCursorActive = true;
 	private readonly scanIntervalMs: number;
 
-	constructor(options?: { scanIntervalMs?: number }) {
+	constructor(options?: { scanIntervalMs?: number; hostDomCursorActive?: boolean }) {
 		this.scanIntervalMs = Math.max(0, options?.scanIntervalMs ?? DEFAULT_SCAN_INTERVAL_MS);
+		this.hostDomCursorActive = options?.hostDomCursorActive ?? true;
+	}
+
+	setHostDomCursorActive(active: boolean): void {
+		this.hostDomCursorActive = Boolean(active);
+	}
+
+	isHostDomCursorActive(): boolean {
+		return this.hostDomCursorActive;
 	}
 
 	reset(): void {

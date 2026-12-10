@@ -23,7 +23,21 @@ import {
 	lookupBuiltinMimeType,
 	shouldPreferBuiltinOverGlobs2,
 } from './mimeRegistry';
+import {
+	isWindowsDrivePath,
+	queryWindowsFileAssociations,
+	windowsRecommendedAppToAppInfo,
+} from '../../nt/windowsFileAssoc';
 import type { AppInfoService, DesktopEntry, FileSystem, Launcher } from './types';
+
+export interface WindowsAssocQueryResult {
+	defaultApp: AppInfo | null;
+	recommendedApps: AppInfo[];
+}
+
+export interface GuestAppInfoOptions {
+	queryWindowsAssoc?: (uri: string) => Promise<WindowsAssocQueryResult | null>;
+}
 
 const textDecoder = new TextDecoder();
 const textEncoder = new TextEncoder();
@@ -150,6 +164,7 @@ export class GuestAppInfoService implements AppInfoService {
 	private readonly locale: string;
 	private readonly userAppsDir: string;
 	private readonly mimeappsPath: string;
+	private readonly queryWindowsAssoc?: (uri: string) => Promise<WindowsAssocQueryResult | null>;
 	private indexCache?: { gen: number; promise: Promise<AppInfoIndex> };
 	private readonly customUserIds = new Set<string>();
 	private writeQueue: Promise<void> = Promise.resolve();
@@ -157,11 +172,13 @@ export class GuestAppInfoService implements AppInfoService {
 	constructor(
 		fs: FileSystem,
 		env: Readonly<Record<string, string>>,
-		launcher: Pick<Launcher, 'launch' | 'spawn' | 'openUri'>
+		launcher: Pick<Launcher, 'launch' | 'spawn' | 'openUri'>,
+		options?: GuestAppInfoOptions,
 	) {
 		this.fs = fs;
 		this.env = env;
 		this.launcher = launcher;
+		this.queryWindowsAssoc = options?.queryWindowsAssoc;
 		this.home = env.HOME && env.HOME.startsWith('/') ? env.HOME : '/home/user';
 		this.configHome = env.XDG_CONFIG_HOME || this.home + '/.config';
 		this.configDirs = (env.XDG_CONFIG_DIRS || '/etc/xdg').split(':').filter(p => p.startsWith('/'));
@@ -387,6 +404,27 @@ export class GuestAppInfoService implements AppInfoService {
 		await this.getIndex();
 	}
 
+	private async resolveWindowsAssocForUri(uri: string): Promise<WindowsAssocQueryResult | null> {
+		if (!isWindowsDrivePath(uri)) return null;
+		if (this.queryWindowsAssoc) {
+			try {
+				const remote = await this.queryWindowsAssoc(uri);
+				if (remote) return remote;
+			} catch {
+				// Fall back to local built-in Windows association table.
+			}
+		}
+		const localPath = uriToLocalPath(uri) ?? uri;
+		const recs = queryWindowsFileAssociations(localPath);
+		if (!recs.length) return null;
+		const apps = recs.map(windowsRecommendedAppToAppInfo);
+		const defaultIdx = recs.findIndex(r => r.isDefault);
+		return {
+			defaultApp: defaultIdx >= 0 ? apps[defaultIdx] : apps[0] ?? null,
+			recommendedApps: apps,
+		};
+	}
+
 	async defaultForType(mime: string, mustSupportUris = false): Promise<AppInfo | null> {
 		const index = await this.getIndex();
 		return index.model.defaultForType(mime, mustSupportUris);
@@ -395,6 +433,37 @@ export class GuestAppInfoService implements AppInfoService {
 	async allForType(mime: string): Promise<AppInfo[]> {
 		const index = await this.getIndex();
 		return index.model.allForType(mime);
+	}
+
+	async defaultForUri(uri: string, mime?: string | null, mustSupportUris = false): Promise<AppInfo | null> {
+		const winAssoc = await this.resolveWindowsAssocForUri(uri);
+		if (winAssoc?.defaultApp) return winAssoc.defaultApp;
+		if (mime) {
+			const app = await this.defaultForType(mime, mustSupportUris);
+			if (app) return app;
+		}
+		return this.queryDefaultHandler(uri);
+	}
+
+	async recommendedForUri(uri: string, mime?: string | null): Promise<AppInfo[]> {
+		const [winAssoc, xdgApps] = await Promise.all([
+			this.resolveWindowsAssocForUri(uri),
+			mime ? this.allForType(mime) : Promise.resolve([] as AppInfo[]),
+		]);
+		if (!winAssoc?.recommendedApps.length) return xdgApps;
+		const merged: AppInfo[] = [];
+		const seen = new Set<string>();
+		for (const app of winAssoc.recommendedApps) {
+			if (app.id && seen.has(app.id)) continue;
+			if (app.id) seen.add(app.id);
+			merged.push(app);
+		}
+		for (const app of xdgApps) {
+			if (app.id && seen.has(app.id)) continue;
+			if (app.id) seen.add(app.id);
+			merged.push(app);
+		}
+		return merged;
 	}
 
 	async getAll(): Promise<AppInfo[]> {
@@ -408,6 +477,8 @@ export class GuestAppInfoService implements AppInfoService {
 	}
 
 	async queryDefaultHandler(uri: string): Promise<AppInfo | null> {
+		const winAssoc = await this.resolveWindowsAssocForUri(uri);
+		if (winAssoc?.defaultApp) return winAssoc.defaultApp;
 		const index = await this.getIndex();
 		const localPath = uriToLocalPath(uri);
 		if (localPath !== null) {

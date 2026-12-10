@@ -252,6 +252,8 @@ export interface AppInfoService {
 	defaultForType(mime: string, mustSupportUris?: boolean): Promise<AppInfo | null>;
 	allForType(mime: string): Promise<AppInfo[]>;
 	queryDefaultHandler(uri: string): Promise<AppInfo | null>;
+	defaultForUri?(uri: string, mime?: string | null, mustSupportUris?: boolean): Promise<AppInfo | null>;
+	recommendedForUri?(uri: string, mime?: string | null): Promise<AppInfo[]>;
 	launchAppInfo(app: AppInfo, uris: readonly string[]): Promise<boolean>;
 	getAll?(): Promise<AppInfo[]>;
 	setAsDefaultForType?(app: AppInfo, mime: string): Promise<void>;

@@ -291,6 +291,11 @@ export class NtRegistry {
 			data: 'C:\\Users\\user\\AppData\\Local\\Temp',
 		});
 		this.setValue('HKCU\\Software\\Wine', 'Version', { type: RegValueType.REG_SZ, data: 'win11' });
+		// Pre-seed DxDiag WHQL check preference so dxdiag.exe does not block on a first-run prompt.
+		this.setValue('HKCU\\Software\\Microsoft\\DirectX Diagnostic Tool', 'Allow WHQL Checks', {
+			type: RegValueType.REG_DWORD,
+			data: 0,
+		});
 
 		this.setValue('HKCR\\.txt', '', { type: RegValueType.REG_SZ, data: 'txtfile' });
 		this.setValue('HKCR\\txtfile\\shell\\open\\command', '', {
@@ -298,8 +303,52 @@ export class NtRegistry {
 			data: 'C:\\Windows\\System32\\notepad.exe "%1"',
 		});
 		this.setValue('HKCR\\.exe', '', { type: RegValueType.REG_SZ, data: 'exefile' });
+		this.setValue('HKCR\\exefile\\shell\\open\\command', '', {
+			type: RegValueType.REG_SZ,
+			data: '"%1" %*',
+		});
+		this.setValue('HKCR\\.com', '', { type: RegValueType.REG_SZ, data: 'comfile' });
+		this.setValue('HKCR\\comfile\\shell\\open\\command', '', {
+			type: RegValueType.REG_SZ,
+			data: '"%1" %*',
+		});
 		this.setValue('HKCR\\.bat', '', { type: RegValueType.REG_SZ, data: 'batfile' });
+		this.setValue('HKCR\\batfile\\shell\\open\\command', '', {
+			type: RegValueType.REG_SZ,
+			data: '"%1" %*',
+		});
+		this.setValue('HKCR\\batfile\\shell\\edit\\command', '', {
+			type: RegValueType.REG_EXPAND_SZ,
+			data: 'C:\\Windows\\System32\\notepad.exe "%1"',
+		});
 		this.setValue('HKCR\\.cmd', '', { type: RegValueType.REG_SZ, data: 'cmdfile' });
+		this.setValue('HKCR\\cmdfile\\shell\\open\\command', '', {
+			type: RegValueType.REG_SZ,
+			data: '"%1" %*',
+		});
+		this.setValue('HKCR\\cmdfile\\shell\\edit\\command', '', {
+			type: RegValueType.REG_EXPAND_SZ,
+			data: 'C:\\Windows\\System32\\notepad.exe "%1"',
+		});
+		this.setValue('HKCR\\.reg', '', { type: RegValueType.REG_SZ, data: 'regfile' });
+		this.setValue('HKCR\\regfile\\shell\\open\\command', '', {
+			type: RegValueType.REG_EXPAND_SZ,
+			data: 'regedit.exe "%1"',
+		});
+		this.setValue('HKCR\\regfile\\shell\\edit\\command', '', {
+			type: RegValueType.REG_EXPAND_SZ,
+			data: 'C:\\Windows\\System32\\notepad.exe "%1"',
+		});
+		this.setValue('HKCR\\.bmp', '', { type: RegValueType.REG_SZ, data: 'Paint.Picture' });
+		this.setValue('HKCR\\Paint.Picture\\shell\\open\\command', '', {
+			type: RegValueType.REG_EXPAND_SZ,
+			data: 'C:\\Windows\\System32\\mspaint.exe "%1"',
+		});
+		this.setValue('HKCR\\.rtf', '', { type: RegValueType.REG_SZ, data: 'rtffile' });
+		this.setValue('HKCR\\rtffile\\shell\\open\\command', '', {
+			type: RegValueType.REG_EXPAND_SZ,
+			data: 'C:\\Windows\\System32\\wordpad.exe "%1"',
+		});
 
 		for (const entry of getWebView2RegistryEntries()) {
 			const fullKey = `${entry.root}\\${entry.subKey}`;

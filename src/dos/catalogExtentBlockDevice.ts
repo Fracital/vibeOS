@@ -1,0 +1,594 @@
+// Flat zero-copy sparse extent block device implementing IdeBlockDevice.
+// Maps disk LBA ranges directly onto cached decompressed .vpack.br buffers
+// with a flat sorted Uint32Array extent table and a Map COW dirty-sector overlay.
+
+import { brotliDecode } from './brotliDecode';
+import { IDE_SECTOR_SIZE, type DirtySectorEntry, type IdeBlockDevice } from './ide';
+
+export const VEXT_MAGIC_0 = 0x56; // 'V'
+export const VEXT_MAGIC_1 = 0x45; // 'E'
+export const VEXT_MAGIC_2 = 0x58; // 'X'
+export const VEXT_MAGIC_3 = 0x54; // 'T'
+export const VEXT_VERSION = 1;
+export const EXTENT_STRIDE = 4; // [lbaStart, lbaCount, packId, packByteOffset]
+
+const VEXT_HEADER_BYTES = 28;
+const textEncoder = new TextEncoder();
+const textDecoder = new TextDecoder();
+
+export interface CatalogExtentMapData {
+	totalSectors: number;
+	sectorSize?: number;
+	packUrls: string[];
+	extents: Uint32Array;
+}
+
+export interface CatalogExtentBlockDeviceOptions {
+	readOnly?: boolean;
+	packs?: ReadonlyArray<Uint8Array | null>;
+	syncPackLoader?: (packId: number, url: string) => Uint8Array | null;
+}
+
+export function isVextBytes(bytes: Uint8Array): boolean {
+	return (
+		bytes.byteLength >= 4 &&
+		bytes[0] === VEXT_MAGIC_0 &&
+		bytes[1] === VEXT_MAGIC_1 &&
+		bytes[2] === VEXT_MAGIC_2 &&
+		bytes[3] === VEXT_MAGIC_3
+	);
+}
+
+class GrowableWriter {
+	private buf: Uint8Array;
+	private pos = 0;
+
+	constructor(initialCapacity = 1024) {
+		this.buf = new Uint8Array(Math.max(64, initialCapacity));
+	}
+
+	private ensure(extra: number): void {
+		const needed = this.pos + extra;
+		if (needed <= this.buf.byteLength) return;
+		let nextCap = this.buf.byteLength;
+		while (nextCap < needed) {
+			nextCap *= 2;
+		}
+		const next = new Uint8Array(nextCap);
+		next.set(this.buf.subarray(0, this.pos), 0);
+		this.buf = next;
+	}
+
+	writeU16LE(v: number): void {
+		this.ensure(2);
+		this.buf[this.pos++] = v & 0xff;
+		this.buf[this.pos++] = (v >>> 8) & 0xff;
+	}
+
+	writeU32LE(v: number): void {
+		this.ensure(4);
+		this.buf[this.pos++] = v & 0xff;
+		this.buf[this.pos++] = (v >>> 8) & 0xff;
+		this.buf[this.pos++] = (v >>> 16) & 0xff;
+		this.buf[this.pos++] = (v >>> 24) & 0xff;
+	}
+
+	writeU64LE(v: number): void {
+		const lo = v >>> 0;
+		const hi = Math.floor(v / 0x100000000) >>> 0;
+		this.writeU32LE(lo);
+		this.writeU32LE(hi);
+	}
+
+	writeBytes(src: Uint8Array): void {
+		this.ensure(src.byteLength);
+		this.buf.set(src, this.pos);
+		this.pos += src.byteLength;
+	}
+
+	// Unsigned LEB128 supporting 53-bit safe integers.
+	writeVarUint(value: number): void {
+		this.ensure(10);
+		let v = value;
+		while (v >= 0x80) {
+			this.buf[this.pos++] = (v % 0x80) | 0x80;
+			v = Math.floor(v / 0x80);
+		}
+		this.buf[this.pos++] = v & 0x7f;
+	}
+
+	// Signed zigzag LEB128 supporting signed deltas up to +/-2^52.
+	writeVarSint(value: number): void {
+		const encoded = value >= 0 ? value * 2 : -value * 2 - 1;
+		this.writeVarUint(encoded);
+	}
+
+	finish(): Uint8Array {
+		return this.buf.slice(0, this.pos);
+	}
+}
+
+function readU16LE(buf: Uint8Array, off: number): number {
+	return buf[off] | (buf[off + 1] << 8);
+}
+
+function readU32LE(buf: Uint8Array, off: number): number {
+	return (buf[off] | (buf[off + 1] << 8) | (buf[off + 2] << 16) | (buf[off + 3] << 24)) >>> 0;
+}
+
+function readU64LE(buf: Uint8Array, off: number): number {
+	const lo = readU32LE(buf, off);
+	const hi = readU32LE(buf, off + 4);
+	return hi * 0x100000000 + lo;
+}
+
+export function serializeCatalogExtentMap(map: CatalogExtentMapData): Uint8Array {
+	const sectorSize = map.sectorSize ?? IDE_SECTOR_SIZE;
+	if (map.extents.length % EXTENT_STRIDE !== 0) {
+		throw new Error(`extents Uint32Array length (${map.extents.length}) must be a multiple of ${EXTENT_STRIDE}.`);
+	}
+	const extentCount = map.extents.length >>> 2;
+	const packCount = map.packUrls.length;
+	const writer = new GrowableWriter(VEXT_HEADER_BYTES + packCount * 48 + extentCount * 6);
+
+	// Header (28 bytes)
+	writer.writeBytes(new Uint8Array([VEXT_MAGIC_0, VEXT_MAGIC_1, VEXT_MAGIC_2, VEXT_MAGIC_3]));
+	writer.writeU16LE(VEXT_VERSION);
+	writer.writeU16LE(0); // flags
+	writer.writeU64LE(map.totalSectors);
+	writer.writeU32LE(sectorSize);
+	writer.writeU32LE(packCount);
+	writer.writeU32LE(extentCount);
+
+	// Pack URLs
+	for (let i = 0; i < packCount; i++) {
+		const encoded = textEncoder.encode(map.packUrls[i]);
+		if (encoded.byteLength > 0xffff) {
+			throw new Error(`pack URL at index ${i} exceeds 65535 bytes.`);
+		}
+		writer.writeU16LE(encoded.byteLength);
+		writer.writeBytes(encoded);
+	}
+
+	// Delta-encoded sorted extents
+	let prevLbaEnd = 0;
+	let prevPackId = 0;
+	let prevPackEndOffset = 0;
+	const ext = map.extents;
+
+	for (let i = 0; i < extentCount; i++) {
+		const base = i << 2;
+		const lbaStart = ext[base];
+		const lbaCount = ext[base + 1];
+		const packId = ext[base + 2];
+		const packByteOffset = ext[base + 3];
+
+		if (lbaStart < prevLbaEnd) {
+			throw new Error(
+				`extents must be sorted and non-overlapping (extent ${i} starts at ${lbaStart}, previous ended at ${prevLbaEnd}).`
+			);
+		}
+		if (packId >= packCount) {
+			throw new Error(`extent ${i} references packId ${packId}, but packCount is ${packCount}.`);
+		}
+
+		const lbaGap = lbaStart - prevLbaEnd;
+		const expectedOff = packId === prevPackId ? prevPackEndOffset : 0;
+		const deltaOff = packByteOffset - expectedOff;
+
+		writer.writeVarUint(lbaGap);
+		writer.writeVarUint(lbaCount);
+		writer.writeVarUint(packId);
+		writer.writeVarSint(deltaOff);
+
+		prevLbaEnd = lbaStart + lbaCount;
+		prevPackId = packId;
+		prevPackEndOffset = packByteOffset + lbaCount * sectorSize;
+	}
+
+	return writer.finish();
+}
+
+export function parseCatalogExtentMap(input: Uint8Array): CatalogExtentMapData {
+	const raw = isVextBytes(input) ? input : brotliDecode(input);
+	if (raw.byteLength < VEXT_HEADER_BYTES || !isVextBytes(raw)) {
+		throw new Error('Invalid CatalogExtentMap: missing VEXT header.');
+	}
+
+	const version = readU16LE(raw, 4);
+	if (version !== VEXT_VERSION) {
+		throw new Error(`Unsupported CatalogExtentMap version ${version} (expected ${VEXT_VERSION}).`);
+	}
+	const totalSectors = readU64LE(raw, 8);
+	const sectorSize = readU32LE(raw, 16);
+	const packCount = readU32LE(raw, 20);
+	const extentCount = readU32LE(raw, 24);
+
+	let pos = VEXT_HEADER_BYTES;
+	const len = raw.byteLength;
+
+	const packUrls: string[] = new Array(packCount);
+	for (let i = 0; i < packCount; i++) {
+		if (pos + 2 > len) {
+			throw new Error(`Truncated VEXT pack URL table at index ${i}.`);
+		}
+		const urlLen = readU16LE(raw, pos);
+		pos += 2;
+		if (pos + urlLen > len) {
+			throw new Error(`Truncated VEXT pack URL bytes at index ${i}.`);
+		}
+		packUrls[i] = textDecoder.decode(raw.subarray(pos, pos + urlLen));
+		pos += urlLen;
+	}
+
+	const extents = new Uint32Array(extentCount * EXTENT_STRIDE);
+	let prevLbaEnd = 0;
+	let prevPackId = 0;
+	let prevPackEndOffset = 0;
+
+	for (let i = 0; i < extentCount; i++) {
+		// Decode lbaGap
+		let lbaGap = 0;
+		let mult = 1;
+		for (;;) {
+			if (pos >= len) throw new Error(`Truncated VEXT extent stream at extent ${i} (lbaGap).`);
+			const b = raw[pos++];
+			lbaGap += (b & 0x7f) * mult;
+			if ((b & 0x80) === 0) break;
+			mult *= 128;
+		}
+
+		// Decode lbaCount
+		let lbaCount = 0;
+		mult = 1;
+		for (;;) {
+			if (pos >= len) throw new Error(`Truncated VEXT extent stream at extent ${i} (lbaCount).`);
+			const b = raw[pos++];
+			lbaCount += (b & 0x7f) * mult;
+			if ((b & 0x80) === 0) break;
+			mult *= 128;
+		}
+
+		// Decode packId
+		let packId = 0;
+		mult = 1;
+		for (;;) {
+			if (pos >= len) throw new Error(`Truncated VEXT extent stream at extent ${i} (packId).`);
+			const b = raw[pos++];
+			packId += (b & 0x7f) * mult;
+			if ((b & 0x80) === 0) break;
+			mult *= 128;
+		}
+
+		// Decode zigzag deltaOff
+		let zz = 0;
+		mult = 1;
+		for (;;) {
+			if (pos >= len) throw new Error(`Truncated VEXT extent stream at extent ${i} (deltaOff).`);
+			const b = raw[pos++];
+			zz += (b & 0x7f) * mult;
+			if ((b & 0x80) === 0) break;
+			mult *= 128;
+		}
+		const deltaOff = zz % 2 === 0 ? zz / 2 : -(zz + 1) / 2;
+
+		const lbaStart = prevLbaEnd + lbaGap;
+		const expectedOff = packId === prevPackId ? prevPackEndOffset : 0;
+		const packByteOffset = expectedOff + deltaOff;
+
+		const base = i << 2;
+		extents[base] = lbaStart >>> 0;
+		extents[base + 1] = lbaCount >>> 0;
+		extents[base + 2] = packId >>> 0;
+		extents[base + 3] = packByteOffset >>> 0;
+
+		prevLbaEnd = lbaStart + lbaCount;
+		prevPackId = packId;
+		prevPackEndOffset = packByteOffset + lbaCount * sectorSize;
+	}
+
+	return { totalSectors, sectorSize, packUrls, extents };
+}
+
+export class CatalogExtentBlockDevice implements IdeBlockDevice {
+	readonly totalSectors: number;
+	readonly sectorSize: number;
+	readonly sizeBytes: number;
+	readonly readOnly: boolean;
+	readonly packUrls: readonly string[];
+	readonly extents: Uint32Array;
+	readonly extentCount: number;
+
+	private readonly packs: (Uint8Array | null)[];
+	private readonly dirtySectors = new Map<number, Uint8Array>();
+	private readonly syncPackLoader: ((packId: number, url: string) => Uint8Array | null) | null;
+
+	constructor(map: CatalogExtentMapData, options: CatalogExtentBlockDeviceOptions = {}) {
+		if (map.extents.length % EXTENT_STRIDE !== 0) {
+			throw new Error(`extents Uint32Array length (${map.extents.length}) must be a multiple of ${EXTENT_STRIDE}.`);
+		}
+		this.totalSectors = map.totalSectors;
+		this.sectorSize = map.sectorSize ?? IDE_SECTOR_SIZE;
+		this.sizeBytes = this.totalSectors * this.sectorSize;
+		this.readOnly = options.readOnly ?? false;
+		this.packUrls = map.packUrls.slice();
+		this.extents = map.extents;
+		this.extentCount = map.extents.length >>> 2;
+		this.syncPackLoader = options.syncPackLoader ?? null;
+
+		this.packs = new Array<Uint8Array | null>(this.packUrls.length).fill(null);
+		if (options.packs) {
+			const limit = Math.min(options.packs.length, this.packs.length);
+			for (let i = 0; i < limit; i++) {
+				this.packs[i] = options.packs[i] ?? null;
+			}
+		}
+	}
+
+	static fromExtentMapBytes(
+		bytes: Uint8Array,
+		options: CatalogExtentBlockDeviceOptions = {}
+	): CatalogExtentBlockDevice {
+		return new CatalogExtentBlockDevice(parseCatalogExtentMap(bytes), options);
+	}
+
+	get dirtySectorCount(): number {
+		return this.dirtySectors.size;
+	}
+
+	isPackLoaded(packId: number): boolean {
+		return packId >= 0 && packId < this.packs.length && this.packs[packId] !== null;
+	}
+
+	getPackData(packId: number): Uint8Array | null {
+		if (packId < 0 || packId >= this.packs.length) return null;
+		return this.packs[packId];
+	}
+
+	setPackData(packId: number, data: Uint8Array, isCompressed = false): Uint8Array {
+		if (packId < 0 || packId >= this.packs.length) {
+			throw new Error(`packId ${packId} out of bounds (0..${this.packs.length - 1}).`);
+		}
+		const decoded = isCompressed ? brotliDecode(data) : data;
+		this.packs[packId] = decoded;
+		return decoded;
+	}
+
+	async preloadPacks(
+		fetcher: (url: string) => Promise<Uint8Array>,
+		packIds?: ReadonlyArray<number>
+	): Promise<void> {
+		const ids = packIds ?? Array.from({ length: this.packUrls.length }, (_, i) => i);
+		await Promise.all(
+			ids.map(async (packId) => {
+				if (packId < 0 || packId >= this.packUrls.length) return;
+				if (this.packs[packId] !== null) return;
+				const url = this.packUrls[packId];
+				const bytes = await fetcher(url);
+				const isBrotli = url.endsWith('.br');
+				this.packs[packId] = isBrotli ? brotliDecode(bytes) : bytes;
+			})
+		);
+	}
+
+	// O(log N) binary search returning the extent index covering `lba`, or -1 if in a hole.
+	findExtentIndex(lba: number): number {
+		let lo = 0;
+		let hi = this.extentCount - 1;
+		const ext = this.extents;
+		while (lo <= hi) {
+			const mid = (lo + hi) >>> 1;
+			const base = mid << 2;
+			const start = ext[base];
+			if (lba < start) {
+				hi = mid - 1;
+			} else if (lba >= start + ext[base + 1]) {
+				lo = mid + 1;
+			} else {
+				return mid;
+			}
+		}
+		return -1;
+	}
+
+	// Lower bound: returns the first extent index whose end (lbaStart + lbaCount) > lba.
+	private findFirstExtentAtOrAfter(lba: number): number {
+		let lo = 0;
+		let hi = this.extentCount;
+		const ext = this.extents;
+		while (lo < hi) {
+			const mid = (lo + hi) >>> 1;
+			const base = mid << 2;
+			if (ext[base] + ext[base + 1] <= lba) {
+				lo = mid + 1;
+			} else {
+				hi = mid;
+			}
+		}
+		return lo;
+	}
+
+	private resolvePack(packId: number): Uint8Array | null {
+		let pack = this.packs[packId];
+		if (pack !== null) return pack;
+		if (this.syncPackLoader !== null) {
+			const url = this.packUrls[packId];
+			const loaded = this.syncPackLoader(packId, url);
+			if (loaded !== null) {
+				pack = url.endsWith('.br') ? brotliDecode(loaded) : loaded;
+				this.packs[packId] = pack;
+				return pack;
+			}
+		}
+		return null;
+	}
+
+	readSectorsInto(lba: number, count: number, dest: Uint8Array, destOffset = 0): boolean {
+		if (count <= 0) return true;
+		const secSize = this.sectorSize;
+		const totalBytes = count * secSize;
+		if (destOffset < 0 || destOffset + totalBytes > dest.byteLength) return false;
+		if (lba < 0 || lba >= this.totalSectors) {
+			dest.fill(0, destOffset, destOffset + totalBytes);
+			return true;
+		}
+
+		// Hot path: single-sector read.
+		if (count === 1) {
+			if (this.dirtySectors.size > 0) {
+				const dirty = this.dirtySectors.get(lba);
+				if (dirty !== undefined) {
+					dest.set(dirty, destOffset);
+					return true;
+				}
+			}
+			const idx = this.findExtentIndex(lba);
+			if (idx < 0) {
+				dest.fill(0, destOffset, destOffset + secSize);
+				return true;
+			}
+			const base = idx << 2;
+			const pack = this.resolvePack(this.extents[base + 2]);
+			if (pack === null) {
+				dest.fill(0, destOffset, destOffset + secSize);
+				return true;
+			}
+			const packOff = this.extents[base + 3] + (lba - this.extents[base]) * secSize;
+			if (packOff + secSize <= pack.byteLength) {
+				dest.set(pack.subarray(packOff, packOff + secSize), destOffset);
+			} else if (packOff < pack.byteLength) {
+				const avail = pack.byteLength - packOff;
+				dest.set(pack.subarray(packOff, pack.byteLength), destOffset);
+				dest.fill(0, destOffset + avail, destOffset + secSize);
+			} else {
+				dest.fill(0, destOffset, destOffset + secSize);
+			}
+			return true;
+		}
+
+		// Multi-sector read: advance linearly across sorted extents after one binary search.
+		let curLba = lba;
+		let remaining = count;
+		let outOff = destOffset;
+		const ext = this.extents;
+		const extCount = this.extentCount;
+		let extIdx = this.findFirstExtentAtOrAfter(curLba);
+
+		while (remaining > 0) {
+			if (extIdx >= extCount) {
+				dest.fill(0, outOff, outOff + remaining * secSize);
+				break;
+			}
+			const base = extIdx << 2;
+			const extStart = ext[base];
+			const extLen = ext[base + 1];
+			const extEnd = extStart + extLen;
+
+			if (curLba < extStart) {
+				const holeSectors = Math.min(remaining, extStart - curLba);
+				const holeBytes = holeSectors * secSize;
+				dest.fill(0, outOff, outOff + holeBytes);
+				curLba += holeSectors;
+				remaining -= holeSectors;
+				outOff += holeBytes;
+				continue;
+			}
+
+			const takeSectors = Math.min(remaining, extEnd - curLba);
+			const takeBytes = takeSectors * secSize;
+			const pack = this.resolvePack(ext[base + 2]);
+			if (pack === null) {
+				dest.fill(0, outOff, outOff + takeBytes);
+			} else {
+				const packOff = ext[base + 3] + (curLba - extStart) * secSize;
+				if (packOff + takeBytes <= pack.byteLength) {
+					dest.set(pack.subarray(packOff, packOff + takeBytes), outOff);
+				} else if (packOff < pack.byteLength) {
+					const avail = pack.byteLength - packOff;
+					dest.set(pack.subarray(packOff, pack.byteLength), outOff);
+					dest.fill(0, outOff + avail, outOff + takeBytes);
+				} else {
+					dest.fill(0, outOff, outOff + takeBytes);
+				}
+			}
+
+			curLba += takeSectors;
+			remaining -= takeSectors;
+			outOff += takeBytes;
+			if (curLba >= extEnd) {
+				extIdx++;
+			}
+		}
+
+		// Overlay COW dirty sectors if any writes have occurred.
+		if (this.dirtySectors.size > 0) {
+			for (let i = 0; i < count; i++) {
+				const dirty = this.dirtySectors.get(lba + i);
+				if (dirty !== undefined) {
+					dest.set(dirty, destOffset + i * secSize);
+				}
+			}
+		}
+
+		return true;
+	}
+
+	readSectors(lba: number, count: number): Uint8Array {
+		const out = new Uint8Array(Math.max(0, count) * this.sectorSize);
+		if (count <= 0) return out;
+		this.readSectorsInto(lba, count, out, 0);
+		return out;
+	}
+
+	writeSectors(lba: number, src: Uint8Array): void {
+		if (this.readOnly) return;
+		if (lba < 0 || lba >= this.totalSectors) return;
+		const secSize = this.sectorSize;
+		const count = Math.ceil(src.byteLength / secSize);
+		for (let i = 0; i < count; i++) {
+			const targetLba = lba + i;
+			if (targetLba >= this.totalSectors) break;
+			const srcOff = i * secSize;
+			const avail = Math.min(secSize, src.byteLength - srcOff);
+			let sector = this.dirtySectors.get(targetLba);
+			if (sector === undefined) {
+				sector = new Uint8Array(secSize);
+				if (avail < secSize) {
+					// Preserve untouched tail bytes of a partial-sector write.
+					this.readSectorsInto(targetLba, 1, sector, 0);
+				}
+				this.dirtySectors.set(targetLba, sector);
+			}
+			sector.set(src.subarray(srcOff, srcOff + avail), 0);
+		}
+	}
+
+	exportDirtySectors(): DirtySectorEntry[] {
+		const lbas = Array.from(this.dirtySectors.keys()).sort((a, b) => a - b);
+		const out: DirtySectorEntry[] = new Array(lbas.length);
+		for (let i = 0; i < lbas.length; i++) {
+			const lba = lbas[i];
+			const data = this.dirtySectors.get(lba)!;
+			out[i] = { lba, data: data.slice() };
+		}
+		return out;
+	}
+
+	importDirtySectors(sectors: ReadonlyArray<DirtySectorEntry>): void {
+		this.dirtySectors.clear();
+		if (this.readOnly) return;
+		const secSize = this.sectorSize;
+		for (let i = 0; i < sectors.length; i++) {
+			const entry = sectors[i];
+			if (entry.lba < 0 || entry.lba >= this.totalSectors) continue;
+			const copy = new Uint8Array(secSize);
+			const avail = Math.min(secSize, entry.data.byteLength);
+			copy.set(entry.data.subarray(0, avail), 0);
+			this.dirtySectors.set(entry.lba, copy);
+		}
+	}
+
+	clearDirtySectors(): void {
+		this.dirtySectors.clear();
+	}
+}

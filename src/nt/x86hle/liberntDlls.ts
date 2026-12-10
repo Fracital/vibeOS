@@ -217,7 +217,9 @@ function buildDxDiagTree(): DxDiagNode {
 		szAGPStatusLocalized: 'Enabled',
 		szNotesLocalized: 'No problems found.',
 		szNotesEnglish: 'No problems found.',
-	});
+	}, [
+		makeNode('DXVADeinterlaceCaps', {}, []),
+	]);
 
 	const sound0 = makeNode('0', {
 		szDescription: 'vibeOS WebAudio Output',
@@ -258,6 +260,116 @@ function buildDxDiagTree(): DxDiagNode {
 		}),
 	]);
 
+	const musicPorts = [
+		makeNode('0', {
+			szDescription: 'Microsoft Synthesizer',
+			bSoftware: true,
+			bKernelMode: false,
+			bUsesDLS: true,
+			bExternal: false,
+			bDefaultPort: true,
+			bOutputPort: true,
+			dwMaxAudioChannels: 1000,
+			dwMaxChannelGroups: 1000,
+		}),
+	];
+
+	const dxFiles = [
+		{ name: 'ddraw.dll', ver: '5.03.2600.5512', size: 279552 },
+		{ name: 'd3d8.dll', ver: '5.03.2600.5512', size: 1179648 },
+		{ name: 'd3d9.dll', ver: '5.03.2600.5512', size: 1689088 },
+		{ name: 'dsound.dll', ver: '5.03.2600.5512', size: 367616 },
+		{ name: 'dinput8.dll', ver: '5.03.2600.5512', size: 181760 },
+		{ name: 'dmusic.dll', ver: '5.03.2600.5512', size: 104448 },
+		{ name: 'dplayx.dll', ver: '5.03.2600.5512', size: 229888 },
+		{ name: 'quartz.dll', ver: '6.05.2600.5512', size: 1291776 },
+		{ name: 'dxdiagn.dll', ver: '5.03.2600.5512', size: 2113536 },
+	].map((f, idx) =>
+		makeNode(String(idx), {
+			szName: f.name,
+			szVersion: f.ver,
+			szAttributes: 'Final Retail',
+			szLanguageEnglish: 'English',
+			szLanguageLocalized: 'English',
+			szDatestampEnglish: '4/14/2008 00:12:00',
+			szDatestampLocalized: '4/14/2008 00:12:00',
+			lNumBytes: f.size,
+			bBeta: false,
+			bDebug: false,
+			bExists: true,
+			bProblem: false,
+			bSigned: true,
+			bSignedValid: true,
+		}),
+	);
+
+	const dplaySps = makeNode('DxDiag_DirectPlaySPs', {}, [
+		makeNode('0', {
+			szNameLocalized: 'DirectPlay8 TCP/IP Service Provider',
+			szNameEnglish: 'DirectPlay8 TCP/IP Service Provider',
+			szFile: 'dpnet.dll',
+			szVersionLocalized: '5.03.2600.5512',
+			szVersionEnglish: '5.03.2600.5512',
+			bRegistryOK: true,
+			bFileMissing: false,
+			szGuid: '{EBFE7BA0-628D-11D2-AE0F-006097B01411}',
+		}),
+	]);
+
+	const sysDevices = makeNode('DxDiag_SystemDevices', {}, [
+		makeNode('0', {
+			szDescription: 'vibeOS Virtual SVGA 3D Adapter',
+			szDeviceID: 'PCI\\VEN_15AD&DEV_0405&SUBSYS_040515AD&REV_00',
+		}, [
+			makeNode('Drivers', {}, [
+				makeNode('0', {
+					szPath: 'C:\\WINDOWS\\system32\\drivers\\vibeos_vdd.sys',
+					szVersion: '6.14.0010.0001',
+					szAttributes: 'Final Retail',
+					szLanguageEnglish: 'English',
+					szDatestampEnglish: '12/1/2026 00:00:00',
+					lNumBytes: 65536,
+					bSigned: true,
+					bSignedValid: true,
+				}),
+			]),
+		]),
+		makeNode('1', {
+			szDescription: 'vibeOS WebAudio Output',
+			szDeviceID: 'VIBEOS\\AUDIO0',
+		}, [
+			makeNode('Drivers', {}, [
+				makeNode('0', {
+					szPath: 'C:\\WINDOWS\\system32\\drivers\\vibeos_audio.sys',
+					szVersion: '5.01.2600.0000',
+					szAttributes: 'Final Retail',
+					szLanguageEnglish: 'English',
+					szDatestampEnglish: '12/1/2026 00:00:00',
+					lNumBytes: 131072,
+					bSigned: true,
+					bSignedValid: true,
+				}),
+			]),
+		]),
+		makeNode('2', {
+			szDescription: 'vibeOS Virtual Ethernet Adapter',
+			szDeviceID: 'PCI\\VEN_1AF4&DEV_1000&SUBSYS_00011AF4&REV_00',
+		}, [
+			makeNode('Drivers', {}, [
+				makeNode('0', {
+					szPath: 'C:\\WINDOWS\\system32\\drivers\\vibeos_net.sys',
+					szVersion: '5.01.2600.0000',
+					szAttributes: 'Final Retail',
+					szLanguageEnglish: 'English',
+					szDatestampEnglish: '12/1/2026 00:00:00',
+					lNumBytes: 98304,
+					bSigned: true,
+					bSignedValid: true,
+				}),
+			]),
+		]),
+	]);
+
 	return makeNode('root', {}, [
 		sysInfo,
 		makeNode('DxDiag_DisplayDevices', {}, [display0]),
@@ -272,19 +384,35 @@ function buildDxDiagTree(): DxDiagNode {
 			szNotesLocalized: 'No problems found.',
 			szNotesEnglish: 'No problems found.',
 		}, [
-			makeNode('DxDiag_DirectMusicPorts', {}, []),
-			makeNode('DxDiag_MusicPorts', {}, []),
+			makeNode('DxDiag_DirectMusicPorts', {}, musicPorts),
+			makeNode('DxDiag_MusicPorts', {}, musicPorts),
 		]),
 		makeNode('DxDiag_DirectInput', {
 			szNotesLocalized: 'No problems found.',
 			szNotesEnglish: 'No problems found.',
-		}, [inputDevices]),
+		}, [
+			inputDevices,
+			makeNode('DxDiag_DirectInputGameports', {}, []),
+			makeNode('DxDiag_DirectInputUSBRoot', {}, []),
+			makeNode('DxDiag_DirectInputPS2Devices', {}, []),
+			makeNode('DxDiag_DirectInputPollDevices', {}, []),
+		]),
 		makeNode('DxDiag_DirectPlay', {
 			szNotesLocalized: 'No problems found.',
 			szNotesEnglish: 'No problems found.',
-		}, [makeNode('DxDiag_DirectPlaySPs', {}, [])]),
+		}, [
+			dplaySps,
+			makeNode('DxDiag_DirectPlayApps', {}, []),
+			makeNode('DxDiag_DirectPlayVoiceCodecs', {}, []),
+			makeNode('DxDiag_DirectPlayAdapters', {}, []),
+		]),
 		makeNode('DxDiag_DirectShowFilters', {}, []),
-		makeNode('DxDiag_SystemFiles', {}, []),
+		makeNode('DxDiag_DirectXFiles', {
+			szNotesLocalized: 'No problems found.',
+			szNotesEnglish: 'No problems found.',
+		}, dxFiles),
+		makeNode('DxDiag_SystemFiles', {}, dxFiles),
+		sysDevices,
 		makeNode('DxDiag_LogicalDisks', {}, []),
 	]);
 }

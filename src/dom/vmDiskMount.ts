@@ -18,6 +18,9 @@ export const VM_MOUNT_ROOT = '/mnt/vm';
 export const DEFAULT_VM_DISK_ICON = 'devices/16/drive-harddisk.png';
 const DEFAULT_REMOTE_CHUNK_SIZE = 262_144;
 const REMOTE_CACHE_MAX_CHUNKS = 256;
+const LIVE_DISK_CHUNK_SIZE = 65_536;
+const LIVE_DISK_MAX_RPC_BYTES = 262_144;
+const LIVE_DISK_CACHE_MAX_CHUNKS = 128;
 const DEFAULT_WINE_PREFIX = '/home/user/.wine';
 
 export interface VmDiskStat {
@@ -192,60 +195,91 @@ const wrapPixelSvg = (body: string, dimmed: boolean): string => {
 	);
 };
 
-// Classic Windows 95/98/ME pixelated waving 4-color flag with pixel trail on the left.
+// Authentic 16x16 Windows 95/98/ME/NT4/2000 Start-button flying-window flag:
+// italicized waving 4-pane red/green/blue/yellow flag with crisp 1px black outline
+// and classic detached flying pixel trail streaming off the left edge.
 const WIN9X_PIXEL_BODY =
-	// Black pixel trail on the left (classic Win9x flying window dots)
-	'<rect x="1" y="4" width="1" height="1" fill="#000"/>' +
-	'<rect x="3" y="4" width="1" height="1" fill="#000"/>' +
+	// Left flying pixel trail (black + red upper trail, black + blue lower trail)
+	'<rect x="1" y="3" width="1" height="1" fill="#000"/>' +
+	'<rect x="3" y="3" width="1" height="1" fill="#e02010"/>' +
+	'<rect x="2" y="4" width="1" height="1" fill="#000"/>' +
+	'<rect x="4" y="4" width="1" height="1" fill="#000"/>' +
+	'<rect x="1" y="5" width="1" height="1" fill="#000"/>' +
+	'<rect x="3" y="5" width="1" height="1" fill="#e02010"/>' +
 	'<rect x="2" y="6" width="1" height="1" fill="#000"/>' +
+	'<rect x="2" y="7" width="1" height="1" fill="#000"/>' +
 	'<rect x="1" y="8" width="1" height="1" fill="#000"/>' +
-	'<rect x="3" y="8" width="1" height="1" fill="#000"/>' +
-	'<rect x="2" y="10" width="1" height="1" fill="#000"/>' +
-	'<rect x="1" y="12" width="1" height="1" fill="#000"/>' +
-	// Black flag outline and center cross
-	'<rect x="5" y="2" width="5" height="1" fill="#000"/>' +
+	'<rect x="3" y="8" width="1" height="1" fill="#0070e8"/>' +
+	'<rect x="2" y="9" width="1" height="1" fill="#000"/>' +
+	'<rect x="1" y="10" width="1" height="1" fill="#000"/>' +
+	'<rect x="3" y="10" width="1" height="1" fill="#0070e8"/>' +
+	'<rect x="2" y="11" width="1" height="1" fill="#000"/>' +
+	// Crisp 1px black outline and center cross for the slanted waving flag
+	'<rect x="6" y="1" width="4" height="1" fill="#000"/>' +
+	'<rect x="5" y="2" width="1" height="4" fill="#000"/>' +
+	'<rect x="10" y="2" width="1" height="4" fill="#000"/>' +
 	'<rect x="10" y="3" width="5" height="1" fill="#000"/>' +
-	'<rect x="4" y="3" width="1" height="10" fill="#000"/>' +
-	'<rect x="9" y="3" width="1" height="10" fill="#000"/>' +
-	'<rect x="14" y="4" width="1" height="10" fill="#000"/>' +
-	'<rect x="5" y="7" width="4" height="1" fill="#000"/>' +
-	'<rect x="10" y="8" width="4" height="1" fill="#000"/>' +
-	'<rect x="5" y="12" width="5" height="1" fill="#000"/>' +
-	'<rect x="10" y="13" width="5" height="1" fill="#000"/>' +
+	'<rect x="15" y="4" width="1" height="3" fill="#000"/>' +
+	'<rect x="5" y="6" width="6" height="1" fill="#000"/>' +
+	'<rect x="4" y="7" width="1" height="6" fill="#000"/>' +
+	'<rect x="9" y="7" width="1" height="7" fill="#000"/>' +
+	'<rect x="14" y="7" width="1" height="6" fill="#000"/>' +
+	'<rect x="9" y="8" width="6" height="1" fill="#000"/>' +
+	'<rect x="4" y="12" width="6" height="1" fill="#000"/>' +
+	'<rect x="9" y="13" width="5" height="1" fill="#000"/>' +
 	// Red pane (top-left)
-	'<rect x="5" y="3" width="4" height="4" fill="#ff2400"/>' +
-	'<rect x="5" y="3" width="2" height="1" fill="#ff6a4d"/>' +
-	// Green pane (top-right)
-	'<rect x="10" y="4" width="4" height="4" fill="#00b432"/>' +
-	'<rect x="10" y="4" width="2" height="1" fill="#4ce06e"/>' +
-	// Blue pane (bottom-left)
-	'<rect x="5" y="8" width="4" height="4" fill="#0074e8"/>' +
-	'<rect x="5" y="8" width="2" height="1" fill="#4da6ff"/>' +
-	// Yellow pane (bottom-right)
-	'<rect x="10" y="9" width="4" height="4" fill="#ffd400"/>' +
-	'<rect x="10" y="9" width="2" height="1" fill="#fff066"/>';
+	'<rect x="6" y="2" width="4" height="4" fill="#ff2010"/>' +
+	'<rect x="6" y="2" width="2" height="1" fill="#ff7050"/>' +
+	// Green pane (top-right, waving 2px down and slanting left at bottom row)
+	'<rect x="11" y="4" width="4" height="3" fill="#00b020"/>' +
+	'<rect x="10" y="7" width="4" height="1" fill="#00b020"/>' +
+	'<rect x="11" y="4" width="2" height="1" fill="#5ce868"/>' +
+	// Blue pane (bottom-left, shifted 1px left for italic slant)
+	'<rect x="5" y="7" width="4" height="5" fill="#0070e8"/>' +
+	'<rect x="5" y="7" width="2" height="1" fill="#58b8ff"/>' +
+	// Yellow pane (bottom-right, shifted 1px left and 1px down)
+	'<rect x="10" y="9" width="4" height="4" fill="#ffd800"/>' +
+	'<rect x="10" y="9" width="2" height="1" fill="#fff480"/>';
 
 // Windows 3.x pixelated flag.
 const WIN3X_PIXEL_BODY =
-	'<rect x="2" y="5" width="1" height="1" fill="#000"/>' +
-	'<rect x="2" y="9" width="1" height="1" fill="#000"/>' +
+	'<rect x="1" y="4" width="1" height="1" fill="#000"/>' +
+	'<rect x="2" y="6" width="1" height="1" fill="#000"/>' +
+	'<rect x="1" y="9" width="1" height="1" fill="#000"/>' +
+	'<rect x="2" y="11" width="1" height="1" fill="#000"/>' +
 	'<rect x="4" y="2" width="10" height="12" fill="#000"/>' +
 	'<rect x="5" y="3" width="3" height="4" fill="#e02020"/>' +
 	'<rect x="9" y="3" width="4" height="4" fill="#20a820"/>' +
 	'<rect x="5" y="8" width="3" height="5" fill="#0080c8"/>' +
 	'<rect x="9" y="8" width="4" height="5" fill="#f0d000"/>';
 
-// Windows NT 4 / 2000 / XP pixelated 4-pane waving flag.
+// Windows XP pixelated slanted waving 4-pane Luna flag with crisp dark outline.
 const WINXP_PIXEL_BODY =
-	'<rect x="2" y="2" width="5" height="1" fill="#b82410"/>' +
-	'<rect x="2" y="3" width="5" height="4" fill="#ef4222"/>' +
-	'<rect x="3" y="3" width="2" height="1" fill="#ff8464"/>' +
-	'<rect x="9" y="3" width="5" height="4" fill="#5ec22e"/>' +
-	'<rect x="10" y="3" width="2" height="1" fill="#9be868"/>' +
-	'<rect x="2" y="8" width="5" height="4" fill="#1c84e8"/>' +
-	'<rect x="3" y="8" width="2" height="1" fill="#6cb8ff"/>' +
-	'<rect x="9" y="9" width="5" height="4" fill="#f8c214"/>' +
-	'<rect x="10" y="9" width="2" height="1" fill="#ffe668"/>';
+	// Crisp dark-tinted outline around the waving 4-pane flag
+	'<rect x="3" y="1" width="5" height="1" fill="#7a1808"/>' +
+	'<rect x="2" y="2" width="1" height="5" fill="#7a1808"/>' +
+	'<rect x="8" y="2" width="1" height="5" fill="#205018"/>' +
+	'<rect x="9" y="2" width="5" height="1" fill="#2a6b14"/>' +
+	'<rect x="14" y="3" width="1" height="5" fill="#2a6b14"/>' +
+	'<rect x="2" y="7" width="6" height="1" fill="#103870"/>' +
+	'<rect x="1" y="8" width="1" height="5" fill="#0c3c78"/>' +
+	'<rect x="7" y="8" width="1" height="5" fill="#7a5800"/>' +
+	'<rect x="8" y="8" width="6" height="1" fill="#8c6400"/>' +
+	'<rect x="13" y="9" width="1" height="5" fill="#8c6400"/>' +
+	'<rect x="2" y="13" width="5" height="1" fill="#0c3c78"/>' +
+	'<rect x="8" y="14" width="5" height="1" fill="#8c6400"/>' +
+	// Red pane (top-left)
+	'<rect x="3" y="2" width="5" height="5" fill="#f0421c"/>' +
+	'<rect x="4" y="2" width="3" height="1" fill="#ff8464"/>' +
+	// Green pane (top-right)
+	'<rect x="9" y="3" width="5" height="5" fill="#68c428"/>' +
+	'<rect x="10" y="3" width="3" height="1" fill="#a8f06c"/>' +
+	// Blue pane (bottom-left, slanted 1px left)
+	'<rect x="2" y="8" width="5" height="5" fill="#1c8cf0"/>' +
+	'<rect x="3" y="8" width="3" height="1" fill="#70c4ff"/>' +
+	// Yellow pane (bottom-right, slanted 1px left and 1px down)
+	'<rect x="8" y="9" width="5" height="5" fill="#fcc214"/>' +
+	'<rect x="9" y="9" width="3" height="1" fill="#ffea78"/>';
 
 // Windows 7 pixelated glowing orb with 4-color flag.
 const WIN7_PIXEL_BODY =
@@ -320,9 +354,11 @@ export function getVmOsIconDataUri(
 	if (/win11|windows\s*11|tiny11/.test(hay)) body = WIN11_PIXEL_BODY;
 	else if (/win10|windows\s*10|tiny10|win8|windows\s*8/.test(hay)) body = WIN10_PIXEL_BODY;
 	else if (/win7|windows\s*7|vista/.test(hay)) body = WIN7_PIXEL_BODY;
-	else if (/winxp|windows\s*xp|sandboxp|win2k|windows\s*2000|winnt4|nt\s*4/.test(hay)) body = WINXP_PIXEL_BODY;
-	else if (/win95|windows\s*95|win98|windows\s*98|winme|windows\s*me/.test(hay)) body = WIN9X_PIXEL_BODY;
+	else if (/winxp|windows\s*xp|sandboxp/.test(hay)) body = WINXP_PIXEL_BODY;
+	else if (/win95|windows\s*95|win98|windows\s*98|winme|windows\s*me|win2k|windows\s*2000|winnt4|nt\s*4/.test(hay))
+		body = WIN9X_PIXEL_BODY;
 	else if (/win31|win30|win1|windows\s*3|windows\s*1/.test(hay)) body = WIN3X_PIXEL_BODY;
+	else if (/windows/.test(hay)) body = WIN9X_PIXEL_BODY;
 	else if (/linux|ubuntu|debian|arch|alpine|fedora|dsl|buildroot|kolibri/.test(hay)) body = LINUX_PIXEL_BODY;
 	else if (/dos|freedos|ms-dos/.test(hay)) body = DOS_PIXEL_BODY;
 	else body = GENERIC_VM_PIXEL_BODY;
@@ -578,15 +614,98 @@ class RemoteSlotBlockDevice implements BlockDevice {
 	}
 }
 
-class LiveSessionBlockDevice implements BlockDevice {
+export class LiveSessionBlockDevice implements BlockDevice {
 	size: number;
 	readonly sectorSize: number;
-	private readonly session: VmSession;
+	readonly chunkSize: number;
+	readonly maxRpcBytes: number;
+	readonly maxCachedChunks: number;
+	private readonly session: Pick<VmSession, 'readLiveDisk' | 'writeLiveDisk'>;
+	private readonly cache = new Map<number, Uint8Array>();
+	private readonly inFlight = new Map<number, Promise<Uint8Array>>();
+	private generation = 0;
 
-	constructor(session: VmSession, size: number, sectorSize = 512) {
+	constructor(
+		session: Pick<VmSession, 'readLiveDisk' | 'writeLiveDisk'>,
+		size: number,
+		sectorSize = 512,
+		options?: { chunkSize?: number; maxRpcBytes?: number; maxCachedChunks?: number },
+	) {
 		this.session = session;
 		this.size = size;
 		this.sectorSize = sectorSize;
+		this.chunkSize = Math.max(sectorSize, options?.chunkSize ?? LIVE_DISK_CHUNK_SIZE);
+		this.maxRpcBytes = Math.max(this.chunkSize, options?.maxRpcBytes ?? LIVE_DISK_MAX_RPC_BYTES);
+		this.maxCachedChunks = Math.max(4, options?.maxCachedChunks ?? LIVE_DISK_CACHE_MAX_CHUNKS);
+	}
+
+	private getCached(chunkIdx: number): Uint8Array | undefined {
+		const hit = this.cache.get(chunkIdx);
+		if (hit) {
+			this.cache.delete(chunkIdx);
+			this.cache.set(chunkIdx, hit);
+		}
+		return hit;
+	}
+
+	private putCache(chunkIdx: number, data: Uint8Array): void {
+		if (this.cache.has(chunkIdx)) {
+			this.cache.delete(chunkIdx);
+		}
+		this.cache.set(chunkIdx, data);
+		while (this.cache.size > this.maxCachedChunks) {
+			const oldest = this.cache.keys().next().value;
+			if (oldest === undefined) break;
+			this.cache.delete(oldest);
+		}
+	}
+
+	invalidateCache(offset?: number, length?: number): void {
+		this.generation++;
+		if (offset !== undefined && length !== undefined && length > 0) {
+			const first = Math.floor(Math.max(0, offset) / this.chunkSize);
+			const last = Math.floor(Math.max(0, offset + length - 1) / this.chunkSize);
+			for (let idx = first; idx <= last; idx++) {
+				this.cache.delete(idx);
+				this.inFlight.delete(idx);
+			}
+			return;
+		}
+		this.cache.clear();
+		this.inFlight.clear();
+	}
+
+	private startCoalescedFetch(startChunk: number, chunkCount: number): void {
+		if (!this.session.readLiveDisk) return;
+		const startByte = startChunk * this.chunkSize;
+		const readLen = Math.min(chunkCount * this.chunkSize, Math.max(0, this.size - startByte));
+		const fetchGen = this.generation;
+
+		const batchPromise = this.session.readLiveDisk(startByte, readLen).then((raw) => {
+			const chunks: Uint8Array[] = [];
+			for (let i = 0; i < chunkCount; i++) {
+				const relStart = i * this.chunkSize;
+				const relEnd = Math.min(raw.byteLength, relStart + this.chunkSize);
+				const slice = relStart < raw.byteLength ? raw.subarray(relStart, relEnd) : new Uint8Array(0);
+				chunks.push(slice);
+				if (this.generation === fetchGen) {
+					this.putCache(startChunk + i, slice);
+				}
+			}
+			return chunks;
+		});
+
+		for (let i = 0; i < chunkCount; i++) {
+			const idx = startChunk + i;
+			const chunkPromise = batchPromise
+				.then((chunks) => chunks[i] ?? new Uint8Array(0))
+				.finally(() => {
+					if (this.inFlight.get(idx) === chunkPromise) {
+						this.inFlight.delete(idx);
+					}
+				});
+			this.inFlight.set(idx, chunkPromise);
+		}
 	}
 
 	async read(offset: number, length: number): Promise<Uint8Array> {
@@ -595,7 +714,92 @@ class LiveSessionBlockDevice implements BlockDevice {
 		}
 		if (offset < 0 || length < 0) throw new RangeError('negative read offset or length');
 		if (length === 0 || offset >= this.size) return new Uint8Array(0);
-		return this.session.readLiveDisk(offset, Math.min(length, this.size - offset));
+
+		const clampedLen = Math.min(length, this.size - offset);
+		const firstChunk = Math.floor(offset / this.chunkSize);
+		const lastChunk = Math.floor((offset + clampedLen - 1) / this.chunkSize);
+
+		// Fast path: single-chunk cache hit avoids all Promise/array overhead.
+		if (firstChunk === lastChunk) {
+			const cached = this.getCached(firstChunk);
+			if (cached) {
+				const rel = offset - firstChunk * this.chunkSize;
+				return cached.subarray(rel, Math.min(cached.byteLength, rel + clampedLen));
+			}
+		}
+
+		// Coalesce contiguous uncached chunks into batched RPCs (up to maxRpcBytes each).
+		const maxBatchChunks = Math.max(1, Math.floor(this.maxRpcBytes / this.chunkSize));
+		let idx = firstChunk;
+		while (idx <= lastChunk) {
+			if (this.cache.has(idx) || this.inFlight.has(idx)) {
+				idx++;
+				continue;
+			}
+			const runStart = idx;
+			let runCount = 0;
+			while (
+				idx <= lastChunk &&
+				runCount < maxBatchChunks &&
+				!this.cache.has(idx) &&
+				!this.inFlight.has(idx)
+			) {
+				runCount++;
+				idx++;
+			}
+			this.startCoalescedFetch(runStart, runCount);
+		}
+
+		if (firstChunk === lastChunk) {
+			const cached = this.getCached(firstChunk);
+			const chunk = cached ?? (await this.inFlight.get(firstChunk)!);
+			const rel = offset - firstChunk * this.chunkSize;
+			return chunk.subarray(rel, Math.min(chunk.byteLength, rel + clampedLen));
+		}
+
+		const chunkPromises: Array<Promise<Uint8Array>> = [];
+		for (let c = firstChunk; c <= lastChunk; c++) {
+			const cached = this.getCached(c);
+			if (cached) {
+				chunkPromises.push(Promise.resolve(cached));
+			} else {
+				const pending = this.inFlight.get(c);
+				if (pending) {
+					chunkPromises.push(pending);
+				} else {
+					this.startCoalescedFetch(c, 1);
+					chunkPromises.push(this.inFlight.get(c)!);
+				}
+			}
+		}
+
+		const chunks = await Promise.all(chunkPromises);
+		const out = new Uint8Array(clampedLen);
+		let outPos = 0;
+		for (let i = 0; i < chunks.length; i++) {
+			const chunkStart = (firstChunk + i) * this.chunkSize;
+			const copyStart = Math.max(0, offset - chunkStart);
+			const copyEnd = Math.min(chunks[i].byteLength, offset + clampedLen - chunkStart);
+			if (copyEnd > copyStart) {
+				out.set(chunks[i].subarray(copyStart, copyEnd), outPos);
+				outPos += copyEnd - copyStart;
+			}
+		}
+		return outPos === clampedLen ? out : out.subarray(0, outPos);
+	}
+
+	async write(offset: number, data: Uint8Array): Promise<void> {
+		if (!this.session.writeLiveDisk) {
+			throw new Error('Running VM session does not expose a live disk write bridge');
+		}
+		if (offset < 0) throw new RangeError('negative write offset');
+		if (data.byteLength === 0 || offset >= this.size) return;
+		this.invalidateCache(offset, data.byteLength);
+		try {
+			await this.session.writeLiveDisk(offset, data);
+		} finally {
+			this.invalidateCache(offset, data.byteLength);
+		}
 	}
 }
 
@@ -773,6 +977,7 @@ export function registerRunningVmDisk(
 	let fsInstance: DiskFilesystem | null = options.fs ?? null;
 	let fsPromise: Promise<DiskFilesystem> | null = null;
 	let usingLiveBridge = false;
+	let liveBlockDevice: LiveSessionBlockDevice | null = null;
 
 	// Live write overlay for host-initiated edits/creations/deletes on top of the
 	// running VM's live disk state.
@@ -813,7 +1018,8 @@ export function registerRunningVmDisk(
 					try {
 						const info = await session.getLiveDiskInfo();
 						if (info && info.size > 0) {
-							dev = new LiveSessionBlockDevice(session, info.size, info.sectorSize || 512);
+							liveBlockDevice = new LiveSessionBlockDevice(session, info.size, info.sectorSize || 512);
+							dev = liveBlockDevice;
 							usingLiveBridge = true;
 						}
 					} catch {
@@ -871,6 +1077,7 @@ export function registerRunningVmDisk(
 		fsType: options.fs?.fsType,
 
 		invalidateCache(): void {
+			liveBlockDevice?.invalidateCache();
 			if (fsInstance) {
 				fsInstance.invalidateCache?.();
 			}

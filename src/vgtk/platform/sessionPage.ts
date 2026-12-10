@@ -921,6 +921,78 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		if(dead||typeof appId!=='string'||!appId)return false;
 		return openVibeosApp(appId,Array.isArray(args)?args.map(String):[]);
 	});
+	const win32VmExeScanCache=new Map<string,Promise<string[]>>();
+	const win32RegistryCache=new Map<string,Promise<import('../../nt/registry').NtRegistry>>();
+	const WIN32_PROBE_DIRS=[
+		'/WINDOWS/system32','/WINNT/system32','/Windows/System32',
+		'/WINDOWS','/WINNT','/Windows',
+		'/Program Files/Windows NT/Accessories','/Program Files/Accessories',
+		'/Program Files/Internet Explorer','/Program Files/Windows Media Player',
+	];
+	rpc.handle('win32.queryFileAssociations',async(uri:string)=>{
+		if(dead||typeof uri!=='string'||!uri)return null;
+		const {parseWindowsDriveContext,queryWindowsFileAssociations,windowsRecommendedAppToAppInfo}=await import('../../nt/windowsFileAssoc');
+		const ctx=parseWindowsDriveContext(uri);
+		if(!ctx)return null;
+		let existingExePaths:string[]=[];
+		if(ctx.kind==='vm'&&ctx.vmId){
+			const vmId=ctx.vmId;
+			let scanPromise=win32VmExeScanCache.get(vmId);
+			if(!scanPromise){
+				scanPromise=(async()=>{
+					const {getMountedVmDisk}=await import('../../dom/vmDiskMount');
+					const mount=getMountedVmDisk(vmId);
+					if(!mount)return [];
+					const found:string[]=[];
+					for(const dir of WIN32_PROBE_DIRS){
+						try{
+							const entries=await mount.listDir(dir);
+							for(const entry of entries){
+								if(!entry.directory&&/\.(exe|com)$/i.test(entry.name))found.push(entry.relPath);
+							}
+						}catch{
+							// directory does not exist on this VM
+						}
+					}
+					return found;
+				})().catch(()=>{win32VmExeScanCache.delete(vmId);return [];});
+				win32VmExeScanCache.set(vmId,scanPromise);
+			}
+			existingExePaths=await scanPromise;
+		}
+		const regKey=ctx.osId||ctx.vmId||'default';
+		let regPromise=win32RegistryCache.get(regKey);
+		if(!regPromise){
+			regPromise=(async()=>{
+				const {NtRegistry}=await import('../../nt/registry');
+				const reg=new NtRegistry();
+				if(ctx.osId){
+					try{
+						const {loadPrefixHivesIntoRegistry}=await import('../../nt/prefixManager');
+						await loadPrefixHivesIntoRegistry(ctx.osId,reg);
+					}catch{
+						// Prefix hives not provisioned yet; seeded registry defaults still apply.
+					}
+				}
+				return reg;
+			})();
+			win32RegistryCache.set(regKey,regPromise);
+		}
+		const registry=await regPromise;
+		const recs=queryWindowsFileAssociations(ctx.relPath,{
+			registry,
+			osId:ctx.osId,
+			vmId:ctx.vmId,
+			existingExePaths,
+		});
+		if(!recs.length)return null;
+		const recommendedApps=recs.map(windowsRecommendedAppToAppInfo);
+		const defaultIdx=recs.findIndex(r=>r.isDefault);
+		return {
+			defaultApp:defaultIdx>=0?recommendedApps[defaultIdx]:recommendedApps[0]??null,
+			recommendedApps,
+		};
+	});
 	// ppid names the native process that launches the program (Settings Manager
 	// starting a dialog), so the child is that process's child as in the wasm build.
 	rpc.handle('guest.spawn',(argv:string[],options?:{cwd?:string;env?:Record<string,string>;ppid?:number})=>{

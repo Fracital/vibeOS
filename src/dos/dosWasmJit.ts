@@ -2094,12 +2094,28 @@ class WasmEmitter {
 	}
 }
 
-function buildWasmModuleBytes(
-	bodyCode: number[],
-	memPages: number,
-	memShared: boolean,
-	branchHints?: readonly BranchHint[],
-): Uint8Array {
+// Cached static locals header: 2 local declaration groups (EXTRA_LOCALS i32 + EXTRA_I64_LOCALS i64).
+const WASM_LOCALS_HEADER: Uint8Array = (() => {
+	const arr: number[] = [];
+	pushU32Leb(arr, 2);
+	pushU32Leb(arr, LOC.EXTRA_LOCALS);
+	arr.push(WASM.TYPE_I32);
+	pushU32Leb(arr, LOC.EXTRA_I64_LOCALS);
+	arr.push(WASM.TYPE_I64);
+	return new Uint8Array(arr);
+})();
+
+// Cached module prefixes keyed by (memPages << 1) | (memShared ? 1 : 0):
+// basePrefixCache holds magic + version + type + import sections.
+// singlePrefixCache appends single-function + export("run") sections.
+const wasmBasePrefixCache = new Map<number, Uint8Array>();
+const wasmSinglePrefixCache = new Map<number, Uint8Array>();
+
+function getWasmBasePrefix(memPages: number, memShared: boolean): Uint8Array {
+	const cacheKey = (memPages << 1) | (memShared ? 1 : 0);
+	const cached = wasmBasePrefixCache.get(cacheKey);
+	if (cached !== undefined) return cached;
+
 	const out: number[] = [
 		0x00, 0x61, 0x73, 0x6D, // \0asm
 		0x01, 0x00, 0x00, 0x00, // version 1
@@ -2107,7 +2123,7 @@ function buildWasmModuleBytes(
 
 	// Type section (id=1):
 	// type 0: (i32) -> (i32)       [r8, r16, r32, run]
-	// type 1: (i32, i32) -> ()     [w8, w16, w32]
+	// type 1: (i32, i32) -> ()     [w8, w16, w32, raiseExc]
 	const typeSec: number[] = [
 		2,
 		0x60, 1, WASM.TYPE_I32, 1, WASM.TYPE_I32,
@@ -2118,7 +2134,6 @@ function buildWasmModuleBytes(
 	// Import section (id=2): memory + r8, r16, r32, w8, w16, w32, raiseExc
 	const impSec: number[] = [];
 	pushU32Leb(impSec, 8);
-	// env.memory (min=memPages, max=memPages, shared=memShared)
 	pushAscii(impSec, 'env');
 	pushAscii(impSec, 'memory');
 	impSec.push(0x02, memShared ? 0x03 : 0x01);
@@ -2140,49 +2155,225 @@ function buildWasmModuleBytes(
 	}
 	pushSection(out, 2, impSec);
 
-	// Function section (id=3): 1 function of type 0 (index 7)
-	pushSection(out, 3, [1, 0]);
+	const bytes = new Uint8Array(out);
+	wasmBasePrefixCache.set(cacheKey, bytes);
+	return bytes;
+}
 
+function getWasmSinglePrefix(memPages: number, memShared: boolean): Uint8Array {
+	const cacheKey = (memPages << 1) | (memShared ? 1 : 0);
+	const cached = wasmSinglePrefixCache.get(cacheKey);
+	if (cached !== undefined) return cached;
+
+	const base = getWasmBasePrefix(memPages, memShared);
+	const tail: number[] = [];
+	// Function section (id=3): 1 function of type 0 (index 7)
+	pushSection(tail, 3, [1, 0]);
 	// Export section (id=7): export "run" -> func 7
 	const expSec: number[] = [1];
 	pushAscii(expSec, 'run');
 	expSec.push(0x00, 7);
-	pushSection(out, 7, expSec);
+	pushSection(tail, 7, expSec);
 
-	// Locals header: 2 local declaration groups: EXTRA_LOCALS of i32, EXTRA_I64_LOCALS of i64
-	const localsHeader: number[] = [];
-	pushU32Leb(localsHeader, 2);
-	pushU32Leb(localsHeader, LOC.EXTRA_LOCALS);
-	localsHeader.push(WASM.TYPE_I32);
-	pushU32Leb(localsHeader, LOC.EXTRA_I64_LOCALS);
-	localsHeader.push(WASM.TYPE_I64);
+	const bytes = new Uint8Array(base.byteLength + tail.length);
+	bytes.set(base, 0);
+	bytes.set(tail, base.byteLength);
+	wasmSinglePrefixCache.set(cacheKey, bytes);
+	return bytes;
+}
 
-	// Custom section (id=0): metadata.code.branch_hint (must precede Code section)
+function u32LebLength(v: number): number {
+	let n = 1;
+	let u = v >>> 0;
+	while (u >= 0x80) {
+		u >>>= 7;
+		n++;
+	}
+	return n;
+}
+
+function writeU32Leb(dst: Uint8Array, pos: number, v: number): number {
+	let u = v >>> 0;
+	while (u >= 0x80) {
+		dst[pos++] = (u & 0x7f) | 0x80;
+		u >>>= 7;
+	}
+	dst[pos++] = u;
+	return pos;
+}
+
+function buildWasmModuleBytes(
+	bodyCode: number[],
+	memPages: number,
+	memShared: boolean,
+	branchHints?: readonly BranchHint[],
+): Uint8Array {
+	const prefix = getWasmSinglePrefix(memPages, memShared);
+	const localsLen = WASM_LOCALS_HEADER.byteLength;
+	const funcBodyLen = localsLen + bodyCode.length + 1; // + WASM.END
+	const codePayloadLen = 1 + u32LebLength(funcBodyLen) + funcBodyLen; // count(1) + len + body
+	const codeSecLen = 1 + u32LebLength(codePayloadLen) + codePayloadLen;
+
+	// Optional Custom section (id=0): metadata.code.branch_hint (must precede Code section)
+	let hintSecBytes: number[] | null = null;
 	if (branchHints && branchHints.length > 0) {
-		const hintSec: number[] = [];
-		pushAscii(hintSec, 'metadata.code.branch_hint');
-		pushU32Leb(hintSec, 1); // 1 function
-		pushU32Leb(hintSec, 7); // func_idx = 7 (after 7 imported fns r8..raiseExc)
-		pushU32Leb(hintSec, branchHints.length);
+		const hintPayload: number[] = [];
+		pushAscii(hintPayload, 'metadata.code.branch_hint');
+		pushU32Leb(hintPayload, 1); // 1 function
+		pushU32Leb(hintPayload, 7); // func_idx = 7
+		pushU32Leb(hintPayload, branchHints.length);
 		for (let i = 0; i < branchHints.length; i++) {
-			pushU32Leb(hintSec, localsHeader.length + branchHints[i].offset);
-			hintSec.push(1, branchHints[i].likely);
+			pushU32Leb(hintPayload, localsLen + branchHints[i].offset);
+			hintPayload.push(1, branchHints[i].likely);
 		}
-		pushSection(out, 0, hintSec);
+		hintSecBytes = [];
+		pushSection(hintSecBytes, 0, hintPayload);
 	}
 
-	// Code section (id=10)
-	const funcBody: number[] = [...localsHeader];
-	for (let i = 0; i < bodyCode.length; i++) funcBody.push(bodyCode[i]);
-	funcBody.push(WASM.END);
+	const totalLen = prefix.byteLength + (hintSecBytes !== null ? hintSecBytes.length : 0) + codeSecLen;
+	const out = new Uint8Array(totalLen);
+	let pos = 0;
+	out.set(prefix, pos);
+	pos += prefix.byteLength;
 
-	const codeSec: number[] = [];
-	pushU32Leb(codeSec, 1);
-	pushU32Leb(codeSec, funcBody.length);
-	for (let i = 0; i < funcBody.length; i++) codeSec.push(funcBody[i]);
-	pushSection(out, 10, codeSec);
+	if (hintSecBytes !== null) {
+		out.set(hintSecBytes, pos);
+		pos += hintSecBytes.length;
+	}
 
-	return new Uint8Array(out);
+	// Code section (id=10) written directly into the exact-sized Uint8Array.
+	out[pos++] = 10;
+	pos = writeU32Leb(out, pos, codePayloadLen);
+	out[pos++] = 1; // 1 function body
+	pos = writeU32Leb(out, pos, funcBodyLen);
+	out.set(WASM_LOCALS_HEADER, pos);
+	pos += localsLen;
+	for (let i = 0; i < bodyCode.length; i++) {
+		out[pos++] = bodyCode[i];
+	}
+	out[pos++] = WASM.END;
+
+	return out;
+}
+
+interface EmittedDosBlock {
+	key: number;
+	startEip: number;
+	endEip: number;
+	csBase: number;
+	physPage: number;
+	physStart: number;
+	physEnd: number;
+	fastSlot: number;
+	instrCount: number;
+	isSelfLoop: boolean;
+	is32: boolean;
+	isPaged: boolean;
+	isUser: boolean;
+	usesFs: boolean;
+	usesEs: boolean;
+	targetEip: number;
+	fallthroughEip: number;
+	code: number[];
+	branchHints: BranchHint[];
+}
+
+// Compile N independent basic blocks into a single WebAssembly.Module exporting f0..f(N-1).
+// Eliminates per-block WebAssembly.Module + WebAssembly.Instance overhead during AOT warmup.
+function buildBatchedWasmModuleBytes(
+	blocks: readonly EmittedDosBlock[],
+	memPages: number,
+	memShared: boolean,
+): Uint8Array {
+	const count = blocks.length;
+	const base = getWasmBasePrefix(memPages, memShared);
+	const localsLen = WASM_LOCALS_HEADER.byteLength;
+
+	// Function section (id=3): `count` functions, all of type 0.
+	const funcSecPayload: number[] = [];
+	pushU32Leb(funcSecPayload, count);
+	for (let i = 0; i < count; i++) funcSecPayload.push(0);
+	const funcSec: number[] = [];
+	pushSection(funcSec, 3, funcSecPayload);
+
+	// Export section (id=7): export "f0" -> 7, "f1" -> 8, ...
+	const expSecPayload: number[] = [];
+	pushU32Leb(expSecPayload, count);
+	for (let i = 0; i < count; i++) {
+		pushAscii(expSecPayload, `f${i}`);
+		expSecPayload.push(0x00);
+		pushU32Leb(expSecPayload, 7 + i);
+	}
+	const expSec: number[] = [];
+	pushSection(expSec, 7, expSecPayload);
+
+	// Optional branch_hint custom section across all blocks with hints.
+	let hintedFuncs = 0;
+	for (let i = 0; i < count; i++) {
+		if (blocks[i].branchHints.length > 0) hintedFuncs++;
+	}
+	let hintSec: number[] | null = null;
+	if (hintedFuncs > 0) {
+		const hintPayload: number[] = [];
+		pushAscii(hintPayload, 'metadata.code.branch_hint');
+		pushU32Leb(hintPayload, hintedFuncs);
+		for (let i = 0; i < count; i++) {
+			const hints = blocks[i].branchHints;
+			if (hints.length === 0) continue;
+			pushU32Leb(hintPayload, 7 + i);
+			pushU32Leb(hintPayload, hints.length);
+			for (let j = 0; j < hints.length; j++) {
+				pushU32Leb(hintPayload, localsLen + hints[j].offset);
+				hintPayload.push(1, hints[j].likely);
+			}
+		}
+		hintSec = [];
+		pushSection(hintSec, 0, hintPayload);
+	}
+
+	// Compute exact Code section size.
+	let codePayloadLen = u32LebLength(count);
+	for (let i = 0; i < count; i++) {
+		const bodyLen = localsLen + blocks[i].code.length + 1;
+		codePayloadLen += u32LebLength(bodyLen) + bodyLen;
+	}
+	const codeSecLen = 1 + u32LebLength(codePayloadLen) + codePayloadLen;
+
+	const totalLen =
+		base.byteLength +
+		funcSec.length +
+		expSec.length +
+		(hintSec !== null ? hintSec.length : 0) +
+		codeSecLen;
+	const out = new Uint8Array(totalLen);
+	let pos = 0;
+	out.set(base, pos);
+	pos += base.byteLength;
+	out.set(funcSec, pos);
+	pos += funcSec.length;
+	out.set(expSec, pos);
+	pos += expSec.length;
+	if (hintSec !== null) {
+		out.set(hintSec, pos);
+		pos += hintSec.length;
+	}
+
+	out[pos++] = 10;
+	pos = writeU32Leb(out, pos, codePayloadLen);
+	pos = writeU32Leb(out, pos, count);
+	for (let i = 0; i < count; i++) {
+		const code = blocks[i].code;
+		const bodyLen = localsLen + code.length + 1;
+		pos = writeU32Leb(out, pos, bodyLen);
+		out.set(WASM_LOCALS_HEADER, pos);
+		pos += localsLen;
+		for (let j = 0; j < code.length; j++) {
+			out[pos++] = code[j];
+		}
+		out[pos++] = WASM.END;
+	}
+
+	return out;
 }
 
 export interface CompiledDosBlock {
@@ -3063,8 +3254,44 @@ export class DosWasmJit {
 		let qHead = 0;
 		let initialPageValid = false;
 
-		while (qHead < queue.length && compiledCount < maxBlocks && visited.size < maxVisited) {
-			if (this.blocks.size >= MAX_CACHE_BLOCKS) break;
+		// Batch emitted AOT blocks into multi-function WebAssembly modules (up to 64 per module)
+		// sharing the same (isPaged, isUser) imports to slash cold WebAssembly.Module overhead.
+		const AOT_BATCH_SIZE = 64;
+		const pendingBatch: EmittedDosBlock[] = [];
+		let batchIsPaged = false;
+		let batchIsUser = false;
+
+		const registerCompiledBlock = (block: CompiledDosBlock): void => {
+			const slot = block.fastSlot;
+			this.blocks.set(block.key, block);
+			this.trackBlockPage(block);
+			this.fastBlocks[slot] = block;
+			this.memory.markJitCodePage(
+				block.physStart,
+				Math.max(16, (block.endEip - block.startEip) & 0xFFF),
+			);
+			this.lastSmcVersion = this.memory.smcVersion;
+			this.stats.compiledBlocks++;
+			this.stats.aotBlocksCompiled++;
+			compiledCount++;
+		};
+
+		const flushAotBatch = (): void => {
+			if (pendingBatch.length === 0) return;
+			const batch = pendingBatch.splice(0, pendingBatch.length);
+			if (batch.length === 1) {
+				const single = this.instantiateEmittedBlock(batch[0]);
+				if (single) registerCompiledBlock(single);
+				return;
+			}
+			const compiled = this.instantiateEmittedBatch(batch, batchIsPaged, batchIsUser);
+			for (let i = 0; i < compiled.length; i++) {
+				registerCompiledBlock(compiled[i]);
+			}
+		};
+
+		while (qHead < queue.length && (compiledCount + pendingBatch.length) < maxBlocks && visited.size < maxVisited) {
+			if ((this.blocks.size + pendingBatch.length) >= MAX_CACHE_BLOCKS) break;
 			if (nowMs() - tStart >= maxTimeMs) break;
 
 			const item = queue[qHead++];
@@ -3106,7 +3333,7 @@ export class DosWasmJit {
 			if (this.blocks.has(key) || this.uncompilable.has(key)) continue;
 
 			outTargets.length = 0;
-			const block = this.compileBlock(
+			const emitted = this.emitBlockBody(
 				key,
 				item.eip,
 				item.csBase,
@@ -3117,19 +3344,21 @@ export class DosWasmJit {
 				pageInfo.physPage,
 			);
 
-			if (block) {
-				const slot = ((item.eip ^ (item.eip >>> 12) ^ (item.csBase >>> 4)) & FAST_TABLE_MASK);
-				this.blocks.set(key, block);
-				this.trackBlockPage(block);
-				this.fastBlocks[slot] = block;
-				this.memory.markJitCodePage(
-					block.physPage + ((item.csBase + item.eip) & 0xFFF),
-					Math.max(16, (block.endEip - block.startEip) & 0xFFF),
-				);
-				this.lastSmcVersion = this.memory.smcVersion;
-				this.stats.compiledBlocks++;
-				this.stats.aotBlocksCompiled++;
-				compiledCount++;
+			if (emitted) {
+				if (
+					pendingBatch.length > 0 &&
+					(batchIsPaged !== emitted.isPaged || batchIsUser !== emitted.isUser)
+				) {
+					flushAotBatch();
+				}
+				if (pendingBatch.length === 0) {
+					batchIsPaged = emitted.isPaged;
+					batchIsUser = emitted.isUser;
+				}
+				pendingBatch.push(emitted);
+				if (pendingBatch.length >= AOT_BATCH_SIZE) {
+					flushAotBatch();
+				}
 
 				// Warm the TLB for already-accessed pages so cross-page jumps hit immediately.
 				if (isPaged && pageInfo.accessed) {
@@ -3146,6 +3375,8 @@ export class DosWasmJit {
 				enqueue(outTargets[i], item.csBase, item.csSel, item.isUser);
 			}
 		}
+
+		flushAotBatch();
 
 		// Ensure current EIP's page is resident in the TLB so instruction #1 hits immediately.
 		if (isPaged && initialPageValid) {
@@ -3462,6 +3693,123 @@ export class DosWasmJit {
 		isPm16 = false,
 		csLimit = 0xFFFF,
 	): CompiledDosBlock | null {
+		const emitted = this.emitBlockBody(
+			key,
+			startEip,
+			csBase,
+			is32,
+			isPaged,
+			isUser,
+			outTargets,
+			pretranslatedPhysPage,
+			isPm16,
+			csLimit,
+		);
+		if (emitted === null) return null;
+		return this.instantiateEmittedBlock(emitted);
+	}
+
+	private instantiateEmittedBlock(emitted: EmittedDosBlock): CompiledDosBlock | null {
+		try {
+			const bytes = buildWasmModuleBytes(emitted.code, this.memPages, this.memShared, emitted.branchHints);
+			const mod = new WebAssembly.Module(bytes as unknown as BufferSource);
+			const imports = emitted.isPaged
+				? (emitted.isUser ? this.pagedUserImports : this.pagedImports)
+				: this.physImports;
+			const inst = new WebAssembly.Instance(mod, imports);
+			const fn = inst.exports.run as (maxIters: number) => number;
+			return {
+				key: emitted.key,
+				startEip: emitted.startEip,
+				endEip: emitted.endEip,
+				csBase: emitted.csBase,
+				physPage: emitted.physPage,
+				physStart: emitted.physStart,
+				physEnd: emitted.physEnd,
+				fastSlot: emitted.fastSlot,
+				instrCount: emitted.instrCount,
+				isSelfLoop: emitted.isSelfLoop,
+				is32: emitted.is32,
+				isPaged: emitted.isPaged,
+				isUser: emitted.isUser,
+				usesFs: emitted.usesFs,
+				usesEs: emitted.usesEs,
+				cacheGen: this.cacheGen,
+				targetEip: emitted.targetEip,
+				fallthroughEip: emitted.fallthroughEip,
+				nextTaken: null,
+				nextFallthrough: null,
+				fn,
+			};
+		} catch {
+			return null;
+		}
+	}
+
+	private instantiateEmittedBatch(
+		batch: readonly EmittedDosBlock[],
+		isPaged: boolean,
+		isUser: boolean,
+	): CompiledDosBlock[] {
+		try {
+			const bytes = buildBatchedWasmModuleBytes(batch, this.memPages, this.memShared);
+			const mod = new WebAssembly.Module(bytes as unknown as BufferSource);
+			const imports = isPaged
+				? (isUser ? this.pagedUserImports : this.pagedImports)
+				: this.physImports;
+			const inst = new WebAssembly.Instance(mod, imports);
+			const exportsObj = inst.exports as Record<string, (maxIters: number) => number>;
+			const out: CompiledDosBlock[] = new Array(batch.length);
+			for (let i = 0; i < batch.length; i++) {
+				const emitted = batch[i];
+				out[i] = {
+					key: emitted.key,
+					startEip: emitted.startEip,
+					endEip: emitted.endEip,
+					csBase: emitted.csBase,
+					physPage: emitted.physPage,
+					physStart: emitted.physStart,
+					physEnd: emitted.physEnd,
+					fastSlot: emitted.fastSlot,
+					instrCount: emitted.instrCount,
+					isSelfLoop: emitted.isSelfLoop,
+					is32: emitted.is32,
+					isPaged: emitted.isPaged,
+					isUser: emitted.isUser,
+					usesFs: emitted.usesFs,
+					usesEs: emitted.usesEs,
+					cacheGen: this.cacheGen,
+					targetEip: emitted.targetEip,
+					fallthroughEip: emitted.fallthroughEip,
+					nextTaken: null,
+					nextFallthrough: null,
+					fn: exportsObj[`f${i}`],
+				};
+			}
+			return out;
+		} catch {
+			// Fallback to per-block compilation if any single block in the batch fails validation.
+			const out: CompiledDosBlock[] = [];
+			for (let i = 0; i < batch.length; i++) {
+				const single = this.instantiateEmittedBlock(batch[i]);
+				if (single !== null) out.push(single);
+			}
+			return out;
+		}
+	}
+
+	private emitBlockBody(
+		key: number,
+		startEip: number,
+		csBase: number,
+		is32: boolean,
+		isPaged: boolean,
+		isUser: boolean,
+		outTargets?: number[],
+		pretranslatedPhysPage = -1,
+		isPm16 = false,
+		csLimit = 0xFFFF,
+	): EmittedDosBlock | null {
 		const startLin = (csBase + startEip) >>> 0;
 		const linPage = (startLin & 0xFFFFF000) >>> 0;
 		const physPage = pretranslatedPhysPage >= 0
@@ -7111,42 +7459,29 @@ export class DosWasmJit {
 			full.i32Const(instrCount);
 		}
 
-		try {
-			const bytes = buildWasmModuleBytes(full.code, this.memPages, this.memShared, full.branchHints);
-			const mod = new WebAssembly.Module(bytes as unknown as BufferSource);
-			const imports = isPaged
-				? (isUser ? this.pagedUserImports : this.pagedImports)
-				: this.physImports;
-			const inst = new WebAssembly.Instance(mod, imports);
-			const fn = inst.exports.run as (maxIters: number) => number;
-			if (!terminated) {
-				blockFallthroughEip = endEip;
-			}
-			return {
-				key,
-				startEip,
-				endEip,
-				csBase,
-				physPage,
-				physStart: codeBase,
-				physEnd: codeBase + cursor,
-				fastSlot: ((startEip ^ (startEip >>> 12) ^ (csBase >>> 4)) & FAST_TABLE_MASK),
-				instrCount,
-				isSelfLoop,
-				is32,
-				isPaged,
-				isUser,
-				usesFs,
-				usesEs,
-				cacheGen: this.cacheGen,
-				targetEip: blockTargetEip,
-				fallthroughEip: blockFallthroughEip,
-				nextTaken: null,
-				nextFallthrough: null,
-				fn,
-			};
-		} catch {
-			return null;
+		if (!terminated) {
+			blockFallthroughEip = endEip;
 		}
+		return {
+			key,
+			startEip,
+			endEip,
+			csBase,
+			physPage,
+			physStart: codeBase,
+			physEnd: codeBase + cursor,
+			fastSlot: ((startEip ^ (startEip >>> 12) ^ (csBase >>> 4)) & FAST_TABLE_MASK),
+			instrCount,
+			isSelfLoop,
+			is32,
+			isPaged,
+			isUser,
+			usesFs,
+			usesEs,
+			targetEip: blockTargetEip,
+			fallthroughEip: blockFallthroughEip,
+			code: full.code,
+			branchHints: full.branchHints,
+		};
 	}
 }

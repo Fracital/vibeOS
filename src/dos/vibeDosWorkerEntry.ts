@@ -444,6 +444,7 @@ export type VibeDosWorkerHostMessage =
 	| { type: 'frame-ack' }
 	| { type: 'mouse'; x: number; y: number; buttons: number; sync?: boolean }
 	| { type: 'mouse-delta'; dx: number; dy: number; buttons: number }
+	| { type: 'set-host-cursor'; active: boolean }
 	| { type: 'pause' }
 	| { type: 'resume' }
 	| { type: 'reset' }
@@ -522,7 +523,7 @@ export type VibeDosWorkerOutMessage =
 		error?: string;
 	}
 	| { type: 'terminated'; exitCode: number; instructionCount: number }
-	| { type: 'mouse-status'; active: boolean; absolute: boolean }
+	| { type: 'mouse-status'; active: boolean; absolute: boolean; rawCapture?: boolean }
 	| { type: 'state'; state: 'running' | 'paused' | 'stopped' | 'terminated'; exitCode?: number }
 	| { type: 'error'; message: string }
 	| VibeDosWorkerEvent;
@@ -586,8 +587,10 @@ export class VibeDosDedicatedWorker {
 	private lastMouseScreenH = 0;
 	private sandboXpMouseActive = false;
 	private readonly guestMouseSync = new GuestKernelMouseSync();
+	private hostDomCursorActive = true;
 	private lastGuestMouseActive = false;
 	private lastGuestMouseAbsolute = false;
+	private lastGuestRawCapture = false;
 	private instructionCount = 0;
 	private cpuUserMicros = 0;
 	private cpuSysMicros = 0;
@@ -670,6 +673,13 @@ export class VibeDosDedicatedWorker {
 				if (!this.machine) return;
 				this.applyMouseDelta(msg.dx, msg.dy, msg.buttons & 0x07);
 				this.wakeNow();
+				return;
+			}
+
+			case 'set-host-cursor': {
+				this.hostDomCursorActive = Boolean(msg.active);
+				this.machine?.setHostDomCursorActive(this.hostDomCursorActive);
+				this.guestMouseSync.setHostDomCursorActive(this.hostDomCursorActive);
 				return;
 			}
 
@@ -939,8 +949,11 @@ export class VibeDosDedicatedWorker {
 					this.lastMouseScreenH = 0;
 					this.sandboXpMouseActive = false;
 					this.guestMouseSync.reset();
+					this.machine.setHostDomCursorActive(this.hostDomCursorActive);
+					this.guestMouseSync.setHostDomCursorActive(this.hostDomCursorActive);
 					this.lastGuestMouseActive = false;
 					this.lastGuestMouseAbsolute = false;
+					this.lastGuestRawCapture = false;
 					this.maybeReportMouseStatus();
 					this.lastAotIdleKey = '';
 					this.aotIdleWarmups = 0;
@@ -1173,8 +1186,11 @@ export class VibeDosDedicatedWorker {
 			this.lastMouseScreenH = 0;
 			this.sandboXpMouseActive = false;
 			this.guestMouseSync.reset();
+			machine.setHostDomCursorActive(this.hostDomCursorActive);
+			this.guestMouseSync.setHostDomCursorActive(this.hostDomCursorActive);
 			this.lastGuestMouseActive = false;
 			this.lastGuestMouseAbsolute = false;
+			this.lastGuestRawCapture = false;
 			this.instructionCount = 0;
 			this.cpuUserMicros = 0;
 			this.cpuSysMicros = 0;
@@ -1352,10 +1368,16 @@ export class VibeDosDedicatedWorker {
 			this.guestMouseSync.detect(machine.memory.ram, screen.width, screen.height) !== null;
 		const active = this.sandboXpMouseActive || kernelMouseActive || machine.isGuestMouseActive();
 		const absolute = this.sandboXpMouseActive || kernelMouseActive || machine.isAbsoluteMouseActive();
-		if (active !== this.lastGuestMouseActive || absolute !== this.lastGuestMouseAbsolute) {
+		const rawCapture = !this.sandboXpMouseActive && !kernelMouseActive && machine.isGuestRawCaptureActive();
+		if (
+			active !== this.lastGuestMouseActive ||
+			absolute !== this.lastGuestMouseAbsolute ||
+			rawCapture !== this.lastGuestRawCapture
+		) {
 			this.lastGuestMouseActive = active;
 			this.lastGuestMouseAbsolute = absolute;
-			this.post({ type: 'mouse-status', active, absolute });
+			this.lastGuestRawCapture = rawCapture;
+			this.post({ type: 'mouse-status', active, absolute, rawCapture });
 		}
 	}
 

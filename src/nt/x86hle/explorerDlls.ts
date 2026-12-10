@@ -779,17 +779,16 @@ function dispatchShlwapiExplorer(
 		case 'Ordinal#437':
 		case 'IsOS': {
 			const dwOS = readArg(cpu, 0);
-			// Return TRUE for Windows NT / 2000 / XP / Vista / Win7 desktop capabilities
+			// shlwapi.h OS_* constants: return FALSE for OS_WOW6432 (30) so 32-bit
+			// SysWOW64/explorer.exe runs natively instead of handing off to 64-bit explorer.
 			const isTrue =
 				dwOS === 1 || // OS_WINNT
-				dwOS === 2 || // OS_WIN2000ORGREATER
-				dwOS === 3 || // OS_WINXPORGREATER
+				dwOS === 2 || // OS_WIN2000ORGREATER (legacy)
+				dwOS === 3 || // OS_WINXPORGREATER (legacy)
 				dwOS === 4 || // OS_WIN2000PRO
 				dwOS === 14 || // OS_PROFESSIONAL
 				dwOS === 24 || // OS_FASTUSERSWITCHING
-				dwOS === 27 || // OS_WOW6432
-				dwOS === 29 || // OS_VISTAORGREATER
-				dwOS === 30; // OS_WIN7ORGREATER
+				dwOS === 29; // OS_VISTAORGREATER
 			returnStdcall(cpu, isTrue ? 1 : 0, 1);
 			return true;
 		}
@@ -1458,6 +1457,28 @@ function dispatchShell32Ordinals(
 		case 'SHChangeNotifyRegister':
 			returnStdcall(cpu, nextChangeNotifyId++, 6);
 			return true;
+		case 'Ordinal#292':
+		case 'SHCreateDirectory':
+			// int SHCreateDirectory(HWND hwnd, LPCWSTR pszPath) -> ERROR_SUCCESS (0)
+			returnStdcall(cpu, 0, 2);
+			return true;
+		case 'Ordinal#904':
+		case 'SetThreadFlags':
+			// HRESULT SetThreadFlags(DWORD dwMask, DWORD dwFlags)
+			returnStdcall(cpu, S_OK, 2);
+			return true;
+		case 'SHGetKnownFolderPath': {
+			// HRESULT SHGetKnownFolderPath(REFKNOWNFOLDERID rfid, DWORD dwFlags, HANDLE hToken, PWSTR* ppszPath)
+			const ppszPath = readArg(cpu, 3);
+			if (ppszPath !== 0) {
+				const pathStr = 'C:\\Users\\User\\AppData\\Local';
+				const buf = mem.heapAlloc((pathStr.length + 1) * 2, true);
+				mem.writeWString(buf, pathStr);
+				mem.writeU32(ppszPath, buf);
+			}
+			returnStdcall(cpu, S_OK, 4);
+			return true;
+		}
 		case 'Ordinal#4':
 		case 'SHChangeNotifyDeregister':
 			returnStdcall(cpu, 1, 1);
@@ -2068,6 +2089,9 @@ export function tryDispatchExplorerDll(
 	// 10. shcore.dll & api-ms-win-shcore-*
 	if (d === 'shcore.dll' || d.startsWith('api-ms-win-shcore-')) {
 		switch (fn) {
+			case 'SHTaskPoolAllowThreadOptOut':
+				returnStdcall(cpu, 1, 1);
+				return true;
 			case 'Ordinal#1':
 				returnStdcall(cpu, E_NOTIMPL, 3);
 				return true;
@@ -2078,7 +2102,8 @@ export function tryDispatchExplorerDll(
 				returnStdcall(cpu, ERROR_SUCCESS, 6);
 				return true;
 			case 'Ordinal#123':
-				returnStdcall(cpu, 0, 4);
+				// SHRegGetBoolValueFromHKCUHKLM(pszKey, pszValue, fDefault) -> 3 stdcall args
+				returnStdcall(cpu, readArg(cpu, 2) ? 1 : 0, 3);
 				return true;
 			case 'Ordinal#126':
 				returnStdcall(cpu, E_FAIL, 4);
@@ -2145,13 +2170,19 @@ export function tryDispatchExplorerDll(
 				returnStdcall(cpu, S_OK, 2);
 				return true;
 			}
-			case 'SHTaskPoolQueueTask':
+			case 'SHTaskPoolQueueTask': {
+				const ppToken = readArg(cpu, 5);
+				if (ppToken !== 0) mem.writeU32(ppToken, 0);
 				returnStdcall(cpu, S_OK, 6);
 				return true;
+			}
 			case 'SHUnicodeToAnsi':
 			case 'SHAnsiToUnicode':
 				return dispatchShlwapiExplorer(fn, cpu, mem, readArg, returnStdcall);
 			default:
+				if (!fn.startsWith('Ordinal#')) {
+					return dispatchShlwapiExplorer(fn, cpu, mem, readArg, returnStdcall);
+				}
 				return false;
 		}
 	}
@@ -2301,10 +2332,12 @@ export function tryDispatchExplorerDll(
 	}
 	if (d === 'dui70.dll') {
 		switch (fn) {
-			case 'InitProcessPriv':
-				// Win7/Win8/Win10 x86 InitProcessPriv(uVersion, hModule, fRegister, fEnableUIA) -> 4 args
-				returnStdcall(cpu, S_OK, 4);
+			case 'InitProcessPriv': {
+				// Win7 (uVersion <= 8) takes 4 args (@16); Win8.1+ (uVersion >= 14) takes 5 args (@20).
+				const uVersion = readArg(cpu, 0) >>> 0;
+				returnStdcall(cpu, S_OK, uVersion >= 14 ? 5 : 4);
 				return true;
+			}
 			case 'UnInitProcessPriv':
 				returnStdcall(cpu, S_OK, 1);
 				return true;
@@ -2408,6 +2441,33 @@ export function tryDispatchExplorerDll(
 			returnStdcall(cpu, 1, 0);
 			return true;
 		}
+		if (fn === 'UpdateUIfontsDueToDPIchange') {
+			returnStdcall(cpu, 1, 2);
+			return true;
+		}
+		return false;
+	}
+	if (d === 'bcp47langs.dll') {
+		if (fn === 'SqmLanguageProfileData') {
+			returnStdcall(cpu, S_OK, 0);
+			return true;
+		}
+		return false;
+	}
+	if (d === 'winlangdb.dll') {
+		if (fn === 'EnsureLanguageProfileExists') {
+			returnStdcall(cpu, S_OK, 0);
+			return true;
+		}
+		return false;
+	}
+	if (d === 'api-ms-win-oobe-notification-l1-1-0.dll') {
+		if (fn === 'OOBEComplete') {
+			const pComplete = readArg(cpu, 0);
+			if (pComplete !== 0) mem.writeU32(pComplete, 1);
+			returnStdcall(cpu, 1, 1);
+			return true;
+		}
 		return false;
 	}
 	if (d === 'ninput.dll') {
@@ -2416,6 +2476,19 @@ export function tryDispatchExplorerDll(
 			return true;
 		}
 		return false;
+	}
+
+	if (fn === 'DllGetActivationFactory') {
+		const ppFactory = readArg(cpu, 1);
+		if (ppFactory !== 0) mem.writeU32(ppFactory, 0);
+		returnStdcall(cpu, 0x8004_0111, 2); // CLASS_E_CLASSNOTAVAILABLE
+		return true;
+	}
+	if (fn === 'DllGetClassObject') {
+		const ppv = readArg(cpu, 2);
+		if (ppv !== 0) mem.writeU32(ppv, 0);
+		returnStdcall(cpu, 0x8004_0111, 3); // CLASS_E_CLASSNOTAVAILABLE
+		return true;
 	}
 
 	return false;
@@ -2438,6 +2511,10 @@ function dispatchComctl32Explorer(
 	// struct _DSA { int cItem; void *aItem; int cItemAlloc; int cbItem; int cItemGrow; } (20 bytes)
 	// struct _DPA { int cp; void **pp; HANDLE hHeap; int cpAlloc; int cpGrow; } (20 bytes)
 	switch (fn) {
+		case 'Ordinal#20':
+			// comctl32!#20 (1 stdcall arg)
+			returnStdcall(cpu, 1, 1);
+			return true;
 		case 'Ordinal#320':
 		case 'DSA_Create': {
 			const cbItem = Math.max(1, readArg(cpu, 0) | 0);

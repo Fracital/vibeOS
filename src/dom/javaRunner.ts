@@ -12,11 +12,38 @@ export const JAVA8_RT_JAR_URL = 'https://pages.eli.gift/vibedos/java8/lib/rt.jar
 export const MINECRAFT_1122_ICON = '/icons/minecraft-1.12.2.png';
 export const MINECRAFT_1122_FALLBACK_ICON = '/tango/categories/24/applications-games.png';
 
+interface ManifestArtifact {
+	url?: string;
+	filename?: string;
+	name?: string;
+	size?: number;
+	sha1?: string;
+}
+
 interface MinecraftManifest {
 	mainClass?: string;
-	clientJar?: string;
-	rtJar?: string;
-	libraries?: string[];
+	clientJar?: string | ManifestArtifact;
+	rtJar?: string | ManifestArtifact;
+	libraries?: Array<string | ManifestArtifact>;
+}
+
+function resolveArtifactUrl(
+	entry: string | ManifestArtifact | undefined,
+	fallbackUrl: string,
+	baseUrl?: string
+): string {
+	if (!entry) return fallbackUrl;
+	const raw = typeof entry === 'string' ? entry : entry.url ?? entry.filename ?? '';
+	if (!raw) return fallbackUrl;
+	if (raw.startsWith('http://') || raw.startsWith('https://') || raw.startsWith('/')) {
+		return raw;
+	}
+	return baseUrl ? `${baseUrl}${raw}` : raw;
+}
+
+function resolveArtifactName(entry: string | ManifestArtifact, fallbackName: string): string {
+	if (typeof entry === 'string') return entry.split('/').pop() || fallbackName;
+	return entry.filename ?? entry.name ?? entry.url?.split('/').pop() ?? fallbackName;
 }
 
 async function fetchBytes(url: string): Promise<Uint8Array> {
@@ -31,92 +58,24 @@ function createJavaWindow(
 	api: DesktopAPI,
 	title: string,
 	icon: string,
-	initialUsername: string,
 	onLaunch: (ctx: {
 		win: DesktopWindow;
 		canvas: HTMLCanvasElement;
 		bridge: LwjglBridge;
-		log: (line: string, isErr?: boolean) => void;
-		setStatus: (text: string) => void;
-		setStats: (fps: number, jitCount: number, classes: number) => void;
-		getUsername: () => string;
 	}) => Promise<void>
 ): DesktopWindow {
 	return api.openWindow({
 		title,
 		icon,
-		width: 900,
-		height: 560,
-		minWidth: 520,
-		minHeight: 360,
+		width: 854,
+		height: 480,
+		minWidth: 320,
+		minHeight: 240,
 		resizable: true,
 		render: (win) => {
-			const root = document.createElement('div');
-			root.style.display = 'flex';
-			root.style.flexDirection = 'column';
-			root.style.width = '100%';
-			root.style.height = '100%';
-			root.style.background = '#111418';
-			root.style.color = '#e6edf3';
-			root.style.fontFamily = "'Open Sans', sans-serif";
-			root.style.fontSize = '12px';
-			root.style.overflow = 'hidden';
-
-			const toolbar = document.createElement('div');
-			toolbar.style.display = 'flex';
-			toolbar.style.alignItems = 'center';
-			toolbar.style.gap = '8px';
-			toolbar.style.padding = '6px 10px';
-			toolbar.style.background = '#1a2029';
-			toolbar.style.borderBottom = '1px solid #2b3442';
-			toolbar.style.flexShrink = '0';
-
-			const userLabel = document.createElement('span');
-			userLabel.textContent = 'Player:';
-			userLabel.style.opacity = '0.8';
-
-			const userInput = document.createElement('input');
-			userInput.type = 'text';
-			userInput.value = initialUsername;
-			userInput.maxLength = 16;
-			userInput.style.width = '110px';
-			userInput.style.padding = '2px 6px';
-			userInput.style.background = '#0d1117';
-			userInput.style.color = '#e6edf3';
-			userInput.style.border = '1px solid #30363d';
-			userInput.style.borderRadius = '3px';
-			userInput.style.fontSize = '12px';
-
-			const statusEl = document.createElement('span');
-			statusEl.textContent = 'Ready';
-			statusEl.style.flex = '1';
-			statusEl.style.overflow = 'hidden';
-			statusEl.style.textOverflow = 'ellipsis';
-			statusEl.style.whiteSpace = 'nowrap';
-			statusEl.style.color = '#8b949e';
-
-			const metricsEl = document.createElement('span');
-			metricsEl.textContent = '0 FPS | JIT: 0';
-			metricsEl.style.fontFamily = "'Roboto Mono', monospace";
-			metricsEl.style.fontSize = '11px';
-			metricsEl.style.color = '#58a6ff';
-
-			const consoleBtn = document.createElement('button');
-			consoleBtn.textContent = 'Console';
-			consoleBtn.style.padding = '3px 8px';
-			consoleBtn.style.background = '#21262d';
-			consoleBtn.style.color = '#e6edf3';
-			consoleBtn.style.border = '1px solid #30363d';
-			consoleBtn.style.borderRadius = '3px';
-			consoleBtn.style.cursor = 'pointer';
-
-			toolbar.append(userLabel, userInput, statusEl, metricsEl, consoleBtn);
-
-			const stage = document.createElement('div');
-			stage.style.position = 'relative';
-			stage.style.flex = '1';
-			stage.style.minHeight = '0';
-			stage.style.background = '#000';
+			win.content.style.padding = '0';
+			win.content.style.overflow = 'hidden';
+			win.content.style.background = '#000';
 
 			const canvas = document.createElement('canvas');
 			canvas.width = 854;
@@ -126,29 +85,8 @@ function createJavaWindow(
 			canvas.style.height = '100%';
 			canvas.style.display = 'block';
 			canvas.style.outline = 'none';
-			stage.append(canvas);
-
-			const consolePanel = document.createElement('pre');
-			consolePanel.style.margin = '0';
-			consolePanel.style.padding = '8px 10px';
-			consolePanel.style.height = '140px';
-			consolePanel.style.overflow = 'auto';
-			consolePanel.style.background = '#0d1117';
-			consolePanel.style.borderTop = '1px solid #2b3442';
-			consolePanel.style.fontFamily = "'Roboto Mono', monospace";
-			consolePanel.style.fontSize = '11px';
-			consolePanel.style.lineHeight = '1.4';
-			consolePanel.style.color = '#c9d1d9';
-			consolePanel.style.display = 'block';
-
-			let consoleVisible = true;
-			consoleBtn.addEventListener('click', () => {
-				consoleVisible = !consoleVisible;
-				consolePanel.style.display = consoleVisible ? 'block' : 'none';
-			});
-
-			root.append(toolbar, stage, consolePanel);
-			win.content.append(root);
+			canvas.style.background = '#000';
+			win.content.append(canvas);
 
 			const bridge = new LwjglBridge();
 			bridge.attachCanvas(canvas);
@@ -161,23 +99,6 @@ function createJavaWindow(
 				}
 			};
 
-			const log = (line: string, isErr = false): void => {
-				const span = document.createElement('div');
-				span.textContent = line;
-				if (isErr) span.style.color = '#f85149';
-				consolePanel.append(span);
-				consolePanel.scrollTop = consolePanel.scrollHeight;
-			};
-
-			const setStatus = (text: string): void => {
-				statusEl.textContent = text;
-			};
-
-			const setStats = (fps: number, jitCount: number, classes: number): void => {
-				metricsEl.textContent = `${fps} FPS | JIT: ${jitCount} | Cls: ${classes}`;
-			};
-
-			// Pointer Lock + mouse + keyboard forwarding to LWJGL2
 			const onCanvasClick = (): void => {
 				canvas.focus();
 				if (document.pointerLockElement !== canvas && bridge.mouseGrabbed) {
@@ -185,12 +106,10 @@ function createJavaWindow(
 				}
 			};
 			const onKeyDown = (e: KeyboardEvent): void => {
-				if (document.activeElement === userInput) return;
 				bridge.pushKeyEvent(e.code, true, e.key);
 				if (e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault();
 			};
 			const onKeyUp = (e: KeyboardEvent): void => {
-				if (document.activeElement === userInput) return;
 				bridge.pushKeyEvent(e.code, false, e.key);
 			};
 			const onMouseMove = (e: MouseEvent): void => {
@@ -222,17 +141,9 @@ function createJavaWindow(
 					bridge.resize(w, h);
 				}
 			});
-			resizeObserver.observe(stage);
+			resizeObserver.observe(win.content);
 
-			void onLaunch({
-				win,
-				canvas,
-				bridge,
-				log,
-				setStatus,
-				setStats,
-				getUsername: () => userInput.value.trim() || 'Player',
-			});
+			void onLaunch({ win, canvas, bridge });
 
 			return () => {
 				bridge.closeRequested = true;
@@ -257,22 +168,18 @@ export function runJavaJar(
 ): DesktopWindow {
 	return createJavaWindow(
 		api,
-		`vibeDOS Java 8 - ${mainClass ?? jarUrl.split('/').pop() ?? 'app.jar'}`,
+		mainClass ?? jarUrl.split('/').pop() ?? 'Java Application',
 		MINECRAFT_1122_FALLBACK_ICON,
-		'Player',
-		async ({ bridge, log, setStatus, setStats }) => {
+		async ({ bridge }) => {
 			try {
 				const cp = new JarClassPath();
-				setStatus('Loading JRE 8 rt.jar...');
 				try {
 					const rtBytes = await fetchBytes(JAVA8_RT_JAR_URL);
 					cp.addJar(rtBytes, 'rt.jar');
-					log(`[vibeDOS JVM] Loaded Temurin JRE 8 rt.jar (${(rtBytes.byteLength / 1048576).toFixed(1)} MiB)`);
 				} catch {
-					log('[vibeDOS JVM] Remote rt.jar unavailable; using built-in JDK 8 native bootstrap');
+					// Continue with built-in JDK 8 core intrinsics.
 				}
 
-				setStatus(`Downloading ${jarUrl}...`);
 				const jarBytes = await fetchBytes(jarUrl);
 				const jar = cp.addJar(jarBytes, jarUrl.split('/').pop() ?? 'app.jar');
 				const manifest = jar.readManifest();
@@ -283,20 +190,13 @@ export function runJavaJar(
 
 				const vm = new JavaVm(cp, {
 					jitThreshold: 12,
-					stdout: (t) => log(t),
-					stderr: (t) => log(t, true),
+					stdout: (t) => console.debug('[vibeDOS JVM]', t),
+					stderr: (t) => console.warn('[vibeDOS JVM]', t),
 				});
 				vm.attachLwjgl(bridge);
-
-				setStatus(`Running ${entryClass}...`);
-				log(`[vibeDOS JVM] Starting ${entryClass} ${args.join(' ')}`);
 				vm.runMain(entryClass, args);
-				setStats(60, vm.stats.compiledMethods, vm.stats.classesLoaded);
-				setStatus(`Finished ${entryClass}`);
 			} catch (err) {
-				const msg = err instanceof Error ? err.message : String(err);
-				setStatus(`Error: ${msg}`);
-				log(`[vibeDOS JVM] Error: ${msg}`, true);
+				console.error('[vibeDOS JVM] Failed to run JAR:', err);
 			}
 		}
 	);
@@ -305,63 +205,58 @@ export function runJavaJar(
 export function openMinecraft1122(api: DesktopAPI, extraArgs: readonly string[] = []): DesktopWindow {
 	return createJavaWindow(
 		api,
-		'Minecraft 1.12.2 (vibeDOS Java 8 WebGL2)',
+		'Minecraft 1.12.2',
 		MINECRAFT_1122_ICON,
-		'Steve',
-		async ({ bridge, log, setStatus, setStats, getUsername }) => {
-			let rafId = 0;
+		async ({ bridge }) => {
 			try {
 				const cp = new JarClassPath();
-				setStatus('Fetching Minecraft 1.12.2 manifest...');
 				let manifest: MinecraftManifest = {};
 				try {
 					const res = await fetch(MINECRAFT_1122_MANIFEST_URL, { mode: 'cors' });
 					if (res.ok) {
 						manifest = (await res.json()) as MinecraftManifest;
-						log(`[Minecraft] Loaded manifest from ${MINECRAFT_1122_MANIFEST_URL}`);
 					}
 				} catch {
-					log('[Minecraft] Manifest unavailable; falling back to direct JAR URLs');
+					// Fall back to direct hosted JAR URLs.
 				}
 
-				const rtUrl = manifest.rtJar ?? JAVA8_RT_JAR_URL;
-				setStatus('Loading Temurin JRE 8 rt.jar...');
-				try {
-					const rtBytes = await fetchBytes(rtUrl);
+				const rtUrl = resolveArtifactUrl(manifest.rtJar, JAVA8_RT_JAR_URL);
+				const clientUrl = resolveArtifactUrl(manifest.clientJar, MINECRAFT_1122_JAR_URL);
+
+				const [rtBytes, clientBytes] = await Promise.all([
+					fetchBytes(rtUrl).catch(() => null),
+					fetchBytes(clientUrl),
+				]);
+				if (rtBytes) {
 					cp.addJar(rtBytes, 'rt.jar');
-					log(`[vibeDOS JVM] Loaded rt.jar (${(rtBytes.byteLength / 1048576).toFixed(1)} MiB)`);
-				} catch {
-					log('[vibeDOS JVM] rt.jar not reachable; using built-in JDK 8 core intrinsics');
 				}
+				cp.addJar(clientBytes, '1.12.2.jar');
 
-				const clientUrl = manifest.clientJar ?? MINECRAFT_1122_JAR_URL;
-				setStatus('Downloading Minecraft 1.12.2 client JAR...');
-				const clientBytes = await fetchBytes(clientUrl);
-				const clientJar = cp.addJar(clientBytes, '1.12.2.jar');
-				log(
-					`[Minecraft] Loaded 1.12.2.jar (${(clientBytes.byteLength / 1048576).toFixed(2)} MiB, ${clientJar.entries.size} entries)`
-				);
-
-				if (Array.isArray(manifest.libraries)) {
-					for (let i = 0; i < manifest.libraries.length; i++) {
-						const lib = manifest.libraries[i];
-						const libUrl = lib.startsWith('http') ? lib : `${MINECRAFT_1122_LIBS_BASE}${lib}`;
-						setStatus(`Loading library ${i + 1}/${manifest.libraries.length}: ${lib}`);
-						try {
-							const bytes = await fetchBytes(libUrl);
-							cp.addJar(bytes, lib);
-						} catch {
-							log(`[Minecraft] Skipped optional library ${lib}`);
-						}
+				if (Array.isArray(manifest.libraries) && manifest.libraries.length > 0) {
+					const fetched = await Promise.all(
+						manifest.libraries.map(async (lib, idx) => {
+							const libUrl = resolveArtifactUrl(lib, '', MINECRAFT_1122_LIBS_BASE);
+							const libName = resolveArtifactName(lib, `lib-${idx}.jar`);
+							if (!libUrl) return null;
+							try {
+								const bytes = await fetchBytes(libUrl);
+								return { bytes, name: libName };
+							} catch {
+								return null;
+							}
+						})
+					);
+					for (const item of fetched) {
+						if (item) cp.addJar(item.bytes, item.name);
 					}
 				}
 
 				const vm = new JavaVm(cp, {
 					jitThreshold: 8,
-					stdout: (t) => log(t),
-					stderr: (t) => log(t, true),
+					stdout: (t) => console.debug('[Minecraft]', t),
+					stderr: (t) => console.warn('[Minecraft]', t),
 					systemProperties: {
-						'user.name': getUsername(),
+						'user.name': 'Player',
 						'org.lwjgl.opengl.Display.allowSoftwareOpenGL': 'false',
 					},
 				});
@@ -370,7 +265,7 @@ export function openMinecraft1122(api: DesktopAPI, extraArgs: readonly string[] 
 				const mainClass = manifest.mainClass ?? 'net.minecraft.client.main.Main';
 				const launchArgs = [
 					'--username',
-					getUsername(),
+					'Player',
 					'--version',
 					'1.12.2',
 					'--gameDir',
@@ -392,32 +287,9 @@ export function openMinecraft1122(api: DesktopAPI, extraArgs: readonly string[] 
 					...extraArgs,
 				];
 
-				let frames = 0;
-				let lastFpsTick = performance.now();
-				const tickHud = (): void => {
-					if (bridge.closeRequested) return;
-					frames++;
-					const now = performance.now();
-					if (now - lastFpsTick >= 500) {
-						const fps = Math.round((frames * 1000) / (now - lastFpsTick));
-						setStats(fps, vm.stats.compiledMethods, vm.stats.classesLoaded);
-						frames = 0;
-						lastFpsTick = now;
-					}
-					rafId = requestAnimationFrame(tickHud);
-				};
-				rafId = requestAnimationFrame(tickHud);
-
-				setStatus(`Booting ${mainClass}...`);
-				log(`[Minecraft] Invoking ${mainClass}.main(${launchArgs.join(' ')})`);
 				vm.runMain(mainClass, launchArgs);
-				setStats(60, vm.stats.compiledMethods, vm.stats.classesLoaded);
-				setStatus('Running');
 			} catch (err) {
-				if (rafId) cancelAnimationFrame(rafId);
-				const msg = err instanceof Error ? err.message : String(err);
-				setStatus(`Boot halted: ${msg}`);
-				log(`[Minecraft] ${msg}`, true);
+				console.error('[Minecraft] Boot failed:', err);
 			}
 		}
 	);

@@ -740,6 +740,24 @@ export class VibeDosMachine {
 		this.cpu.halted = false;
 	}
 
+	private hostDomCursorActive = true;
+
+	setHostDomCursorActive(active: boolean): void {
+		this.hostDomCursorActive = Boolean(active);
+		this.bios.setHostDomCursorActive(this.hostDomCursorActive);
+		this.svga.setHostDomCursorActive(this.hostDomCursorActive);
+	}
+
+	isHostDomCursorActive(): boolean {
+		return this.hostDomCursorActive;
+	}
+
+	// Returns true only when the guest explicitly requests raw relative pointer capture
+	// (e.g. a VMMouse guest switching to relative mode for a 3D game).
+	isGuestRawCaptureActive(): boolean {
+		return this.vmmouse.isRelativeRequested();
+	}
+
 	isAbsoluteMouseActive(): boolean {
 		return this.vmmouse.isAbsoluteActive() || this.usbTablet.isActive();
 	}

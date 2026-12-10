@@ -202,6 +202,7 @@ interface VBoxMenuSpec {
 }
 interface VBoxMenubar {
 	element: HTMLElement;
+	isOpen(): boolean;
 	close(): void;
 	dispose(): void;
 }
@@ -224,9 +225,12 @@ function parseMnemonicLabel(label: string, className: string): { node: HTMLEleme
 	return { node, mnemonic: key.toLowerCase() };
 }
 
-function createVBoxMenubar(menus: VBoxMenuSpec[], options: { label: string; onClose?: () => void }): VBoxMenubar {
+function createVBoxMenubar(
+	menus: VBoxMenuSpec[],
+	options: { label: string; className?: string; onOpen?: () => void; onClose?: () => void }
+): VBoxMenubar {
 	const bar = document.createElement('nav');
-	bar.className = 'vo-gtk-menubar';
+	bar.className = options.className ? `vo-gtk-menubar ${options.className}` : 'vo-gtk-menubar';
 	bar.setAttribute('role', 'menubar');
 	bar.setAttribute('aria-label', options.label);
 
@@ -654,6 +658,7 @@ function createVBoxMenubar(menus: VBoxMenuSpec[], options: { label: string; onCl
 			window.addEventListener('keydown', keydown, true);
 			window.addEventListener('blur', close);
 			window.addEventListener('resize', close);
+			options.onOpen?.();
 		}
 	};
 
@@ -670,6 +675,7 @@ function createVBoxMenubar(menus: VBoxMenuSpec[], options: { label: string; onCl
 
 	return {
 		element: bar,
+		isOpen: () => open !== null,
 		close,
 		dispose() {
 			close();
@@ -1490,26 +1496,31 @@ export function launchVmRuntime(
 				}
 			};
 
-			// Authentic VirtualBox UIMiniToolBar for Full-screen and Seamless (Immersive) Modes
+			// Authentic VirtualBox 7.x UIMiniToolBar for Full-screen and Seamless Modes
 			let miniToolbarPinned = false;
+			let showMiniToolbarEnabled = true;
+			let miniToolbarPosition: 'top' | 'bottom' = 'top';
+			let miniMenubar: VBoxMenubar | null = null;
+
 			const fsToolbarWrap = document.createElement('div');
-			fsToolbarWrap.className = 'vibebox-mini-toolbar-wrap';
+			fsToolbarWrap.className = 'vibebox-mini-toolbar-wrap is-top';
 			fsToolbarWrap.hidden = true;
 
 			const fsToolbar = document.createElement('div');
 			fsToolbar.className = 'vibebox-mini-toolbar';
 
-			const makeMiniBtn = (
-				text: string,
+			const makeMiniIconBtn = (
+				svgMarkup: string,
 				title: string,
 				onClick: () => void,
 				extraClass = ''
 			): HTMLButtonElement => {
 				const btn = document.createElement('button');
 				btn.type = 'button';
-				btn.className = extraClass ? `vibebox-mini-btn ${extraClass}` : 'vibebox-mini-btn';
-				btn.textContent = text;
+				btn.className = extraClass ? `vibebox-mini-icon-btn ${extraClass}` : 'vibebox-mini-icon-btn';
 				btn.title = title;
+				btn.setAttribute('aria-label', title);
+				btn.innerHTML = svgMarkup;
 				btn.addEventListener('click', (ev) => {
 					ev.stopPropagation();
 					onClick();
@@ -1517,19 +1528,45 @@ export function launchVmRuntime(
 				return btn;
 			};
 
+			const PIN_SVG =
+				'<svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">' +
+				'<path d="M5.5 2.5h5v1.5l-1 1v3l1.5 1.5V11H8.75v3.5h-1.5V11H5V9.5L6.5 8V5l-1-1V2.5z" fill="currentColor"/>' +
+				'</svg>';
+			const MINIMIZE_SVG =
+				'<svg width="11" height="11" viewBox="0 0 12 12" fill="none" aria-hidden="true">' +
+				'<rect x="2" y="8.5" width="8" height="1.5" fill="currentColor"/>' +
+				'</svg>';
+			const RESTORE_SVG =
+				'<svg width="11" height="11" viewBox="0 0 12 12" fill="none" aria-hidden="true">' +
+				'<path d="M4 2h6v6H8.5V3.5H4V2zm-2 2h6v6H2V4zm1.5 1.5v3h3v-3h-3z" fill="currentColor"/>' +
+				'</svg>';
+			const CLOSE_SVG =
+				'<svg width="11" height="11" viewBox="0 0 12 12" fill="none" aria-hidden="true">' +
+				'<path d="M2.6 2.6l6.8 6.8M9.4 2.6l-6.8 6.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="square"/>' +
+				'</svg>';
+
 			const syncMiniToolbarPin = (): void => {
 				fsToolbarWrap.classList.toggle('is-pinned', miniToolbarPinned);
-				miniPinBtn.classList.toggle('is-active', miniToolbarPinned);
-				miniPinBtn.textContent = miniToolbarPinned ? 'Unpin' : 'Pin';
+				miniPinBtn.classList.toggle('is-pinned', miniToolbarPinned);
+				miniPinBtn.setAttribute('aria-pressed', miniToolbarPinned ? 'true' : 'false');
 				miniPinBtn.title = miniToolbarPinned
-					? 'Unpin mini-toolbar (auto-hide to 4px lip)'
-					: 'Pin mini-toolbar so it stays visible';
+					? 'Auto-hide Mini ToolBar'
+					: 'Pin Mini ToolBar';
 			};
 
-			const miniPinBtn = makeMiniBtn('Pin', 'Pin mini-toolbar so it stays visible', () => {
-				miniToolbarPinned = !miniToolbarPinned;
-				syncMiniToolbarPin();
-			});
+			const miniPinBtn = makeMiniIconBtn(
+				PIN_SVG,
+				'Pin Mini ToolBar',
+				() => {
+					miniToolbarPinned = !miniToolbarPinned;
+					syncMiniToolbarPin();
+				},
+				'vibebox-mini-pin-btn'
+			);
+			syncMiniToolbarPin();
+
+			const miniMenuHost = document.createElement('div');
+			miniMenuHost.className = 'vibebox-mini-menu-host';
 
 			const fsVmName = document.createElement('span');
 			fsVmName.className = 'vibebox-mini-vm-name';
@@ -1542,99 +1579,44 @@ export function launchVmRuntime(
 				useFloodFill: true,
 			});
 
-			const syncMiniMaskBtn = (): void => {
-				const isMask = seamlessCompositor.getMode() === 'mask';
-				miniMaskBtn.textContent = isMask ? 'Mask Wallpaper' : 'Full Overlay';
-				miniMaskBtn.classList.toggle('is-active', isMask);
-				miniMaskBtn.title = isMask
-					? 'Wallpaper alpha-punch active (click for solid borderless Full Overlay)'
-					: 'Solid borderless Full Overlay active (click for smart Wallpaper Masking)';
-			};
+			const miniWinActions = document.createElement('div');
+			miniWinActions.className = 'vibebox-mini-win-actions';
 
-			const miniMaskBtn = makeMiniBtn(
-				'Mask Wallpaper',
-				'Toggle between smart wallpaper masking and solid borderless overlay',
+			const miniMinimizeBtn = makeMiniIconBtn(
+				MINIMIZE_SVG,
+				'Minimize',
 				() => {
-					const nextMode = seamlessCompositor.getMode() === 'mask' ? 'full' : 'mask';
-					seamlessCompositor.setMode(nextMode);
-					if (nextMode === 'full') {
-						seamlessCanvas.hidden = true;
-						canvasScreen.style.opacity = '';
-						windowHandle.element.classList.remove('vibebox-seamless-pass-through');
-					}
-					syncMiniMaskBtn();
-					showStatus(
-						nextMode === 'mask'
-							? 'Seamless mode: Wallpaper masking enabled'
-							: 'Seamless mode: Full borderless overlay enabled'
-					);
+					windowHandle.minimize();
 				}
 			);
-			syncMiniMaskBtn();
 
-			const miniViewBtn = makeMiniBtn('View', 'Toggle Seamless / Full-screen view', () => {
-				if (seamlessMode) {
-					applySeamlessMode(false);
-					applyFullscreenMode(true);
-				} else {
-					applyFullscreenMode(false);
-					applySeamlessMode(true);
+			const miniRestoreBtn = makeMiniIconBtn(
+				RESTORE_SVG,
+				'Restore',
+				() => {
+					if (fullscreenMode) applyFullscreenMode(false);
+					else if (seamlessMode) applySeamlessMode(false);
 				}
-			});
-
-			const miniInputBtn = makeMiniBtn('Input', 'Toggle Mouse Integration (Host+I)', () => {
-				toggleMouseIntegration();
-			});
-
-			const miniMachineBtn = makeMiniBtn('Machine', 'Send Ctrl+Alt+Del to guest', () => {
-				void session.sendCtrlAltDel();
-				showStatus('Sent Ctrl+Alt+Del');
-			});
-
-			const miniExitSeamlessBtn = makeMiniBtn(
-				'Exit Seamless (Host+L)',
-				`Exit Seamless Mode (${hostKeyLabel(vm.hostKey)}+L)`,
-				() => toggleSeamlessMode(),
-				'vibebox-mini-btn-accent'
 			);
 
-			const miniFullscreenBtn = makeMiniBtn(
-				'Full-screen (Host+F)',
-				`Switch to Full-screen Mode (${hostKeyLabel(vm.hostKey)}+F)`,
-				() => toggleFullscreenMode()
-			);
-
-			const miniMinimizeBtn = makeMiniBtn('Minimize', 'Minimize virtual machine window', () => {
-				windowHandle.minimize();
-			});
-
-			const miniCloseBtn = makeMiniBtn(
+			const miniCloseBtn = makeMiniIconBtn(
+				CLOSE_SVG,
 				'Close',
-				'Close Virtual Machine (Host+Q)',
 				() => openCloseVmDialog(),
-				'vibebox-mini-btn-danger'
+				'vibebox-mini-close-btn'
 			);
 
-			const syncMiniToolbarButtons = (): void => {
-				miniMaskBtn.hidden = !seamlessMode;
-				miniExitSeamlessBtn.hidden = !seamlessMode;
-				miniFullscreenBtn.textContent = fullscreenMode ? 'Exit Full-screen (Host+F)' : 'Full-screen (Host+F)';
-				miniFullscreenBtn.classList.toggle('vibebox-mini-btn-accent', fullscreenMode);
-				miniViewBtn.title = seamlessMode ? 'Switch to Full-screen Mode' : 'Switch to Seamless Mode';
+			miniWinActions.append(miniMinimizeBtn, miniRestoreBtn, miniCloseBtn);
+
+			const syncMiniToolbarLayout = (): void => {
+				fsToolbarWrap.classList.toggle('is-top', miniToolbarPosition === 'top');
+				fsToolbarWrap.classList.toggle('is-bottom', miniToolbarPosition === 'bottom');
+				miniRestoreBtn.title = seamlessMode
+					? `Restore window (exit Seamless Mode, ${hostKeyLabel(vm.hostKey)}+L)`
+					: `Restore window (exit Full-screen Mode, ${hostKeyLabel(vm.hostKey)}+F)`;
 			};
 
-			fsToolbar.append(
-				miniPinBtn,
-				fsVmName,
-				miniViewBtn,
-				miniInputBtn,
-				miniMachineBtn,
-				miniMaskBtn,
-				miniExitSeamlessBtn,
-				miniFullscreenBtn,
-				miniMinimizeBtn,
-				miniCloseBtn
-			);
+			fsToolbar.append(miniPinBtn, miniMenuHost, fsVmName, miniWinActions);
 			fsToolbarWrap.appendChild(fsToolbar);
 
 			viewport.append(screenEl, biosOverlay, restoreOverlay, fsToolbarWrap);
@@ -1711,11 +1693,13 @@ export function launchVmRuntime(
 			};
 
 			// View Modes & Fit-to-Window scaling (works for both VGA canvas, text-mode div, and cross-site runner iframe)
-			let syncQuickActionButtons = (): void => {};
+			let syncSeamlessCanvasRect = (): void => {};
 
 			const applyDisplayScale = (): void => {
-				const fillWindow = seamlessMode || scaledMode;
-				const fitToWindow = fillWindow || autoResizeGuest;
+				// Never non-aspect-ratio stretch in Seamless (Immersive) mode: keep exact aspect-preserving fit
+				// so guest windows, cursors, and pointer coordinates stay proportional with zero distortion.
+				const fillWindow = !seamlessMode && scaledMode;
+				const fitToWindow = seamlessMode || fillWindow || autoResizeGuest;
 				viewport.classList.toggle('vibebox-scaled', fitToWindow);
 
 				if (session.isRemote() || session instanceof VibeDosSession) {
@@ -1727,7 +1711,7 @@ export function launchVmRuntime(
 						fillWindow ? 'fill' : fitToWindow ? 'fit' : 'fixed',
 						Math.max(0.5, scalePercent / 100)
 					);
-					syncQuickActionButtons();
+					if (seamlessMode) syncSeamlessCanvasRect();
 					return;
 				}
 
@@ -1804,7 +1788,7 @@ export function launchVmRuntime(
 						screenEl.style.transform = Math.abs(fitFactor - 1) < 0.001 ? '' : `scale(${fitFactor.toFixed(4)})`;
 					}
 				}
-				syncQuickActionButtons();
+				if (seamlessMode) syncSeamlessCanvasRect();
 			};
 
 			let adjustingWindowSize = false;
@@ -1914,10 +1898,11 @@ export function launchVmRuntime(
 				const hideChrome = fullscreenMode || seamlessMode;
 				menubar.element.hidden = hideChrome || !vm.showMenubar;
 				statusBar.element.hidden = hideChrome || !vm.showStatusbar;
-				const showMiniToolbar = fullscreenMode || seamlessMode;
+				const showMiniToolbar = (fullscreenMode || seamlessMode) && showMiniToolbarEnabled;
 				fsToolbarWrap.hidden = !showMiniToolbar;
 				fsToolbarWrap.style.display = showMiniToolbar ? 'flex' : 'none';
-				syncMiniToolbarButtons();
+				if (!showMiniToolbar) miniMenubar?.close();
+				syncMiniToolbarLayout();
 				applyDisplayScale();
 			};
 
@@ -2007,6 +1992,68 @@ export function launchVmRuntime(
 				return null;
 			};
 
+			const getSeamlessGuestSize = (): { width: number; height: number } => {
+				if (seamlessCanvas.width > 0 && seamlessCanvas.height > 0) {
+					return { width: seamlessCanvas.width, height: seamlessCanvas.height };
+				}
+				const native = session.getNativeDisplaySize();
+				return {
+					width: Math.max(1, Math.round(native.width)),
+					height: Math.max(1, Math.round(native.height)),
+				};
+			};
+
+			const getSeamlessRenderedRect = (): { left: number; top: number; width: number; height: number } => {
+				if (!(session.isRemote() || session instanceof VibeDosSession)) {
+					const srcCanvas = findActiveGuestCanvas();
+					const targetRect = (srcCanvas ?? screenEl).getBoundingClientRect();
+					return {
+						left: targetRect.left,
+						top: targetRect.top,
+						width: targetRect.width,
+						height: targetRect.height,
+					};
+				}
+				const containerRect = screenEl.getBoundingClientRect();
+				const { width: guestW, height: guestH } = getSeamlessGuestSize();
+				if (containerRect.width <= 0 || containerRect.height <= 0 || guestW <= 0 || guestH <= 0) {
+					return {
+						left: containerRect.left,
+						top: containerRect.top,
+						width: containerRect.width,
+						height: containerRect.height,
+					};
+				}
+				const factor = Math.min(containerRect.width / guestW, containerRect.height / guestH);
+				const cssW = Math.max(1, Math.min(containerRect.width, Math.round(guestW * factor)));
+				const cssH = Math.max(1, Math.min(containerRect.height, Math.round(guestH * factor)));
+				const offsetX = Math.round((containerRect.width - cssW) / 2);
+				const offsetY = Math.round((containerRect.height - cssH) / 2);
+				return {
+					left: containerRect.left + offsetX,
+					top: containerRect.top + offsetY,
+					width: cssW,
+					height: cssH,
+				};
+			};
+
+			syncSeamlessCanvasRect = (): void => {
+				if (!seamlessMode) return;
+				if (!(session.isRemote() || session instanceof VibeDosSession)) {
+					seamlessCanvas.style.left = '0px';
+					seamlessCanvas.style.top = '0px';
+					seamlessCanvas.style.width = '100%';
+					seamlessCanvas.style.height = '100%';
+					return;
+				}
+				const containerRect = screenEl.getBoundingClientRect();
+				const rendered = getSeamlessRenderedRect();
+				seamlessCanvas.style.left = `${Math.round(rendered.left - containerRect.left)}px`;
+				seamlessCanvas.style.top = `${Math.round(rendered.top - containerRect.top)}px`;
+				seamlessCanvas.style.width = `${Math.round(rendered.width)}px`;
+				seamlessCanvas.style.height = `${Math.round(rendered.height)}px`;
+			};
+
 			const compositeSeamlessFrame = (now: number): void => {
 				if (!seamlessMode || closed) return;
 				seamlessRaf = window.requestAnimationFrame(compositeSeamlessFrame);
@@ -2056,6 +2103,7 @@ export function launchVmRuntime(
 					seamlessOutImageData.data.set(seamlessRgbaScratch);
 					seamlessOutCtx.clearRect(0, 0, w, h);
 					seamlessOutCtx.putImageData(seamlessOutImageData, 0, 0);
+					syncSeamlessCanvasRect();
 					seamlessCanvas.style.display = '';
 					seamlessCanvas.hidden = false;
 					if (runnerFrame) runnerFrame.style.opacity = '0';
@@ -2101,6 +2149,7 @@ export function launchVmRuntime(
 
 					seamlessOutCtx.clearRect(0, 0, w, h);
 					seamlessOutCtx.putImageData(imgData, 0, 0);
+					syncSeamlessCanvasRect();
 					seamlessCanvas.style.display = '';
 					seamlessCanvas.hidden = false;
 					srcCanvas.style.opacity = '0';
@@ -2113,21 +2162,24 @@ export function launchVmRuntime(
 
 			const applySeamlessHitTestAtClientPoint = (clientX: number, clientY: number): void => {
 				if (!seamlessMode || closed) return;
-				if (childDialogs.hasOpen()) {
+				if (childDialogs.hasOpen() || miniMenubar?.isOpen()) {
 					windowHandle.element.classList.remove('vibebox-seamless-pass-through');
 					return;
 				}
 
-				// Keep the mini-toolbar hover lip responsive at all times.
-				const tbRect = fsToolbarWrap.getBoundingClientRect();
-				if (
-					clientX >= tbRect.left &&
-					clientX <= tbRect.right &&
-					clientY >= tbRect.top &&
-					clientY <= tbRect.bottom
-				) {
-					windowHandle.element.classList.remove('vibebox-seamless-pass-through');
-					return;
+				// Keep only the centered mini-toolbar hover lip responsive so host desktop edges remain click-through.
+				if (!fsToolbarWrap.hidden) {
+					const tbRect = fsToolbar.getBoundingClientRect();
+					const wrapRect = fsToolbarWrap.getBoundingClientRect();
+					const inX = clientX >= tbRect.left - 4 && clientX <= tbRect.right + 4;
+					const inY =
+						miniToolbarPosition === 'top'
+							? clientY >= wrapRect.top && clientY <= Math.max(tbRect.bottom, wrapRect.top + 8)
+							: clientY >= Math.min(tbRect.top, wrapRect.bottom - 8) && clientY <= wrapRect.bottom;
+					if (inX && inY) {
+						windowHandle.element.classList.remove('vibebox-seamless-pass-through');
+						return;
+					}
 				}
 
 				if (seamlessCompositor.getMode() === 'full' || seamlessCanvas.hidden) {
@@ -2135,7 +2187,7 @@ export function launchVmRuntime(
 					return;
 				}
 
-				const rect = screenEl.getBoundingClientRect();
+				const rect = getSeamlessRenderedRect();
 				const opaque = seamlessCompositor.isOpaqueAtClientPoint(clientX, clientY, rect);
 				windowHandle.element.classList.toggle('vibebox-seamless-pass-through', !opaque);
 			};
@@ -2195,7 +2247,7 @@ export function launchVmRuntime(
 					screenEl.style.background = 'transparent';
 
 					session.setSeamlessMode?.(true, (normX, normY) => {
-						const rect = screenEl.getBoundingClientRect();
+						const rect = getSeamlessRenderedRect();
 						if (rect.width <= 0 || rect.height <= 0) return;
 						applySeamlessHitTestAtClientPoint(
 							rect.left + normX * rect.width,
@@ -2207,8 +2259,8 @@ export function launchVmRuntime(
 					window.addEventListener('pointermove', onSeamlessPointerMove, { passive: true });
 					seamlessRaf = window.requestAnimationFrame(compositeSeamlessFrame);
 
-					// Briefly reveal the bottom mini-toolbar so Exit Seamless (Host+L) is immediately visible.
-					if (!miniToolbarPinned) {
+					// Briefly reveal the mini-toolbar so the user sees its top-edge hover location.
+					if (!miniToolbarPinned && showMiniToolbarEnabled) {
 						fsToolbarWrap.classList.add('is-pinned');
 						if (seamlessToolbarPeekTimer) window.clearTimeout(seamlessToolbarPeekTimer);
 						seamlessToolbarPeekTimer = window.setTimeout(() => {
@@ -2218,7 +2270,7 @@ export function launchVmRuntime(
 					}
 
 					showStatus(
-						`Seamless mode enabled (press ${hostKeyLabel(vm.hostKey)}+L or click Exit Seamless in the bottom toolbar)`
+						`Seamless mode enabled (press ${hostKeyLabel(vm.hostKey)}+L or click Restore in the mini-toolbar)`
 					);
 				} else {
 					seamlessMode = false;
@@ -2247,7 +2299,6 @@ export function launchVmRuntime(
 				}
 				applyChromeVisibility();
 				syncLeds();
-				syncQuickActionButtons();
 				restoreScreenFocus();
 			};
 
@@ -2609,7 +2660,6 @@ export function launchVmRuntime(
 			makeLed('mouse', { clickable: true, onClick: toggleMouseIntegration });
 			const seamlessLed = makeLed('seamless', {
 				clickable: true,
-				text: 'Seamless',
 				onClick: toggleSeamlessMode,
 			});
 			seamlessLed.el.classList.add('vibebox-led-seamless');
@@ -3331,11 +3381,42 @@ export function launchVmRuntime(
 				}
 			};
 
-			// Authentic VirtualBox 7.0 Runtime Menu Bar: Machine, View, Input, Devices, Help
-			const menubar = createVBoxMenubar(
-				[
-					{
-						label: '_Machine',
+			// Authentic VirtualBox 7.x Runtime Menu Bar: File, Machine, View, Input, Devices, Help
+			const runtimeMenuSpecs: VBoxMenuSpec[] = [
+				{
+					label: '_File',
+					rows: (): VBoxMenuRow[] => [
+						{
+							label: '_Preferences...',
+							icon: 'vm_settings_32px.png',
+							sensitive: Boolean(callbacks?.openSettings),
+							activate: () => callbacks?.openSettings?.(vmId, 'user-interface', windowHandle),
+						},
+						{
+							label: '_Virtual Media Manager...',
+							icon: 'media_manager_32px.png',
+							sensitive: Boolean(callbacks?.openSettings),
+							activate: () => callbacks?.openSettings?.(vmId, 'storage', windowHandle),
+						},
+						'separator',
+						{
+							label: '_Reset All Warnings',
+							activate: () => {
+								resetAllWarnings();
+								showStatus('All warning dialogs have been reset.');
+							},
+						},
+						'separator',
+						{
+							label: '_Close...',
+							icon: 'vm_poweroff_16px.png',
+							accel: 'Host+Q',
+							activate: openCloseVmDialog,
+						},
+					],
+				},
+				{
+					label: '_Machine',
 						rows: (): VBoxMenuRow[] => [
 							{
 								label: '_Settings...',
@@ -3494,6 +3575,40 @@ export function launchVmRuntime(
 											vm = { ...vm, showStatusbar: !vm.showStatusbar };
 											vibeBoxStore.upsertVm(vm);
 											applyChromeVisibility();
+										},
+									},
+								],
+							},
+							{
+								label: 'Mini _ToolBar',
+								icon: 'interface_24px.png',
+								submenu: (): VBoxMenuRow[] => [
+									{
+										label: 'Show in Full-screen / Seamless',
+										kind: 'check',
+										checked: showMiniToolbarEnabled,
+										activate: () => {
+											showMiniToolbarEnabled = !showMiniToolbarEnabled;
+											applyChromeVisibility();
+										},
+									},
+									'separator',
+									{
+										label: 'Show at Top of Screen',
+										kind: 'radio',
+										checked: miniToolbarPosition === 'top',
+										activate: () => {
+											miniToolbarPosition = 'top';
+											syncMiniToolbarLayout();
+										},
+									},
+									{
+										label: 'Show at Bottom of Screen',
+										kind: 'radio',
+										checked: miniToolbarPosition === 'bottom',
+										activate: () => {
+											miniToolbarPosition = 'bottom';
+											syncMiniToolbarLayout();
 										},
 									},
 								],
@@ -3763,64 +3878,34 @@ export function launchVmRuntime(
 							},
 						],
 					},
-				],
-				{
-					label: `${cleanVmDisplayName(vm.name)} menu`,
-					onClose: () => {
-						if (!closed && !childDialogs.hasOpen()) {
-							if (typeof session.focus === 'function') session.focus();
-							else screenEl.focus({ preventScroll: true });
-						}
-					},
+			];
+
+			const restoreVmFocusAfterMenu = (): void => {
+				if (!closed && !childDialogs.hasOpen()) {
+					if (typeof session.focus === 'function') session.focus();
+					else screenEl.focus({ preventScroll: true });
 				}
-			);
-
-			// Quick right-aligned Fit-to-Window and Seamless Mode buttons in the VM menubar
-			const menubarActions = document.createElement('div');
-			menubarActions.className = 'vibebox-menubar-actions';
-
-			const menubarFitBtn = document.createElement('button');
-			menubarFitBtn.type = 'button';
-			menubarFitBtn.className = 'vibebox-menubar-quickbtn';
-			menubarFitBtn.textContent = 'Fit';
-			menubarFitBtn.addEventListener('click', (ev) => {
-				ev.stopPropagation();
-				toggleAutoResizeGuest();
-			});
-
-			const menubarSeamlessBtn = document.createElement('button');
-			menubarSeamlessBtn.type = 'button';
-			menubarSeamlessBtn.className = 'vibebox-menubar-quickbtn vibebox-menubar-seamless';
-			const seamlessBtnIcon = document.createElement('img');
-			seamlessBtnIcon.width = 14;
-			seamlessBtnIcon.height = 14;
-			seamlessBtnIcon.alt = '';
-			seamlessBtnIcon.draggable = false;
-			seamlessBtnIcon.src = VBOX_ICON_URL('mouse_can_seamless_16px.png');
-			const seamlessBtnText = document.createElement('span');
-			seamlessBtnText.textContent = 'Seamless';
-			menubarSeamlessBtn.append(seamlessBtnIcon, seamlessBtnText);
-			menubarSeamlessBtn.addEventListener('click', (ev) => {
-				ev.stopPropagation();
-				toggleSeamlessMode();
-			});
-
-			menubarActions.append(menubarFitBtn, menubarSeamlessBtn);
-			menubar.element.appendChild(menubarActions);
-
-			syncQuickActionButtons = (): void => {
-				const fitOn = autoResizeGuest || scaledMode;
-				menubarFitBtn.classList.toggle('is-active', fitOn);
-				menubarFitBtn.setAttribute('aria-pressed', fitOn ? 'true' : 'false');
-				menubarFitBtn.title = fitOn
-					? `Auto-resize / Fit Guest to Window: On (${hostKeyLabel(vm.hostKey)}+G to toggle, ${hostKeyLabel(vm.hostKey)}+A to adjust window)`
-					: `Auto-resize / Fit Guest to Window: Off (${hostKeyLabel(vm.hostKey)}+G to enable)`;
-
-				menubarSeamlessBtn.classList.toggle('is-active', seamlessMode);
-				menubarSeamlessBtn.setAttribute('aria-pressed', seamlessMode ? 'true' : 'false');
-				menubarSeamlessBtn.title = `Seamless Mode (${hostKeyLabel(vm.hostKey)}+L) - Integrate guest windows onto the desktop`;
 			};
-			syncQuickActionButtons();
+
+			const menubar = createVBoxMenubar(runtimeMenuSpecs, {
+				label: `${cleanVmDisplayName(vm.name)} menu`,
+				className: 'vibebox-runtime-menubar',
+				onClose: restoreVmFocusAfterMenu,
+			});
+
+			miniMenubar = createVBoxMenubar(runtimeMenuSpecs, {
+				label: `${cleanVmDisplayName(vm.name)} mini toolbar menu`,
+				className: 'vibebox-mini-menubar',
+				onOpen: () => {
+					fsToolbarWrap.classList.add('is-menu-open');
+					windowHandle.element.classList.remove('vibebox-seamless-pass-through');
+				},
+				onClose: () => {
+					fsToolbarWrap.classList.remove('is-menu-open');
+					restoreVmFocusAfterMenu();
+				},
+			});
+			miniMenuHost.appendChild(miniMenubar.element);
 
 			mainWin.setMenuBar(menubar.element);
 			mainWin.setCentralWidget(centralWrap);
@@ -4305,6 +4390,7 @@ export function launchVmRuntime(
 				closeDialogWin = null;
 				closeDialogOpen = false;
 				menubar.dispose();
+				miniMenubar?.dispose();
 
 				const currentEntry = runtimeWindows.get(vmId);
 				if (currentEntry && currentEntry.win === windowHandle) {

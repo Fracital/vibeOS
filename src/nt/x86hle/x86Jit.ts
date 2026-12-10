@@ -9,6 +9,7 @@ import {
 	HLE_THUNK_LIMIT,
 } from './memory';
 import type { X86Cpu } from './cpu';
+import type { LoadedAotModule } from './aotWasmLoader';
 
 const CALLBACK_RETURN_SENTINEL = 0xf0ff_fffc;
 const MAX_BLOCK_INSNS = 64;
@@ -30,6 +31,8 @@ export interface X86JitStats {
 	blocksCompiled: number;
 	jitInsns: number;
 	interpInsns: number;
+	aotInsns?: number;
+	aotModulesLoaded?: number;
 }
 
 type CompiledBlockFn = (
@@ -1784,9 +1787,11 @@ export class X86HleJit {
 	private readonly execCounts = new Map<number, number>();
 	private readonly failedAddrs = new Set<number>();
 	private readonly compiledPages = new Map<number, Set<number>>();
+	private readonly aotModules: LoadedAotModule[] = [];
 
 	private blocksCompiledCount = 0;
 	private jitInsnsCount = 0;
+	private aotInsnsCount = 0;
 
 	constructor(hotThreshold = 8) {
 		this.hotThreshold = Math.max(1, hotThreshold | 0);
@@ -1805,7 +1810,32 @@ export class X86HleJit {
 			blocksCompiled: this.blocksCompiledCount,
 			jitInsns: this.jitInsnsCount,
 			interpInsns,
+			aotInsns: this.aotInsnsCount,
+			aotModulesLoaded: this.aotModules.length,
 		};
+	}
+
+	attachAotModule(mod: LoadedAotModule): void {
+		const idx = this.aotModules.findIndex((m) => m.loadBase === mod.loadBase);
+		if (idx >= 0) {
+			this.aotModules[idx] = mod;
+		} else {
+			this.aotModules.push(mod);
+		}
+	}
+
+	detachAotModule(loadBase: number): void {
+		const base = loadBase >>> 0;
+		const idx = this.aotModules.findIndex((m) => m.loadBase === base);
+		if (idx >= 0) this.aotModules.splice(idx, 1);
+	}
+
+	getAotModules(): readonly LoadedAotModule[] {
+		return this.aotModules;
+	}
+
+	get aotInsns(): number {
+		return this.aotInsnsCount;
 	}
 
 	hasBlock(eip: number): boolean {
@@ -1822,10 +1852,15 @@ export class X86HleJit {
 		this.execCounts.clear();
 		this.failedAddrs.clear();
 		this.compiledPages.clear();
+		this.aotModules.length = 0;
 	}
 
 	invalidateRange(addr: number, len: number): void {
-		if (this.blocks.size === 0 || len <= 0) return;
+		if (len <= 0) return;
+		for (let i = 0; i < this.aotModules.length; i++) {
+			this.aotModules[i].invalidateRange(addr, len);
+		}
+		if (this.blocks.size === 0) return;
 		const start = addr >>> 0;
 		const end = (start + (len >>> 0)) >>> 0;
 		const firstPage = start >>> 12;
@@ -1951,6 +1986,34 @@ export class X86HleJit {
 				break;
 			}
 			if (eip === CALLBACK_RETURN_SENTINEL) break;
+
+			// Tier-0 AOT WebAssembly fast path: zero cold-compile stutter for pre-compiled PE32 modules.
+			if (this.aotModules.length > 0) {
+				let aotMod: LoadedAotModule | null = null;
+				let aotBlockIdx = -1;
+				for (let i = 0; i < this.aotModules.length; i++) {
+					const m = this.aotModules[i];
+					if (eip >= m.codeStartVa && eip < m.codeEndVa) {
+						const idx = m.lookupBlock(eip);
+						if (idx >= 0) {
+							aotMod = m;
+							aotBlockIdx = idx;
+							break;
+						}
+					}
+				}
+				if (aotMod !== null && aotBlockIdx >= 0) {
+					const ran = aotMod.executeBurst(cpu, aotBlockIdx, maxSteps - executed);
+					if (ran > 0) {
+						executed += ran;
+						cpu.instructionCount += ran;
+						this.jitInsnsCount += ran;
+						this.aotInsnsCount += ran;
+						curBlock = null;
+						continue;
+					}
+				}
+			}
 
 			let block: CompiledBlock | null = curBlock as CompiledBlock | null;
 			if (block === null || !block.valid || block.startEip !== eip) {

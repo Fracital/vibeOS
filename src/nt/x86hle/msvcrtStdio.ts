@@ -2095,6 +2095,58 @@ export class MsvcrtStdio {
 				return true;
 			}
 
+			case '__stdio_common_vswprintf':
+			case '__stdio_common_vswprintf_s':
+			case '__stdio_common_vsnwprintf_s': {
+				const isN = fn === '__stdio_common_vsnwprintf_s';
+				const optionsLo = this.readArg(cpu, 0);
+				const dstPtr = this.readArg(cpu, 2);
+				const bufCount = this.readArg(cpu, 3);
+				const maxCount = isN ? this.readArg(cpu, 4) : bufCount;
+				const fmtPtr = this.readArg(cpu, isN ? 5 : 4);
+				const vaPtr = this.readArg(cpu, isN ? 7 : 6);
+				const fmt = fmtPtr === 0 ? '' : this.mem.readWString(fmtPtr);
+				const out = this.formatPrintfVaList(fmt, vaPtr, true);
+				const limit = bufCount > 0 ? Math.min(bufCount, maxCount === 0xffff_ffff ? bufCount : maxCount + 1) : 0;
+				if (dstPtr !== 0 && limit > 0) {
+					this.mem.writeWString(dstPtr, out, limit);
+				}
+				// _CRT_INTERNAL_PRINTF_STANDARD_SNPRINTF_BEHAVIOR (0x2) returns needed length;
+				// legacy behavior returns -1 on truncation when dstPtr != 0.
+				const stdBehavior = (optionsLo & 0x2) !== 0;
+				if (!stdBehavior && dstPtr !== 0 && limit > 0 && out.length >= limit) {
+					this.returnCdecl(cpu, -1 >>> 0);
+				} else {
+					this.returnCdecl(cpu, out.length >>> 0);
+				}
+				return true;
+			}
+
+			case '__stdio_common_vsprintf':
+			case '__stdio_common_vsprintf_s':
+			case '__stdio_common_vsnprintf_s': {
+				const isN = fn === '__stdio_common_vsnprintf_s';
+				const optionsLo = this.readArg(cpu, 0);
+				const dstPtr = this.readArg(cpu, 2);
+				const bufCount = this.readArg(cpu, 3);
+				const maxCount = isN ? this.readArg(cpu, 4) : bufCount;
+				const fmtPtr = this.readArg(cpu, isN ? 5 : 4);
+				const vaPtr = this.readArg(cpu, isN ? 7 : 6);
+				const fmt = fmtPtr === 0 ? '' : this.mem.readCString(fmtPtr);
+				const out = this.formatPrintfVaList(fmt, vaPtr, false);
+				const limit = bufCount > 0 ? Math.min(bufCount, maxCount === 0xffff_ffff ? bufCount : maxCount + 1) : 0;
+				if (dstPtr !== 0 && limit > 0) {
+					this.mem.writeCString(dstPtr, out, limit);
+				}
+				const stdBehavior = (optionsLo & 0x2) !== 0;
+				if (!stdBehavior && dstPtr !== 0 && limit > 0 && out.length >= limit) {
+					this.returnCdecl(cpu, -1 >>> 0);
+				} else {
+					this.returnCdecl(cpu, out.length >>> 0);
+				}
+				return true;
+			}
+
 			case 'swprintf':
 			case 'vswprintf': {
 				const dstPtr = this.readArg(cpu, 0);

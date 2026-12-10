@@ -15,6 +15,8 @@ export interface ChooserAppInfoService {
 	// g_app_info_get_default_for_type and g_app_info_get_all_for_type
 	defaultForType(mime:string,mustSupportUris?:boolean):Promise<AppInfo|null>;
 	allForType(mime:string):Promise<AppInfo[]>;
+	defaultForUri?(uri:string,mime?:string|null,mustSupportUris?:boolean):Promise<AppInfo|null>;
+	recommendedForUri?(uri:string,mime?:string|null):Promise<AppInfo[]>;
 	// g_app_info_launch with the URIs of the files
 	launchAppInfo(app:AppInfo,uris:readonly string[]):Promise<boolean>;
 	// g_app_info_get_all
@@ -143,8 +145,9 @@ export class ThunarChooserModel {
 	private readonly service:ChooserAppInfoService|undefined;
 	private readonly garcon:Pick<Garcon,'listApplications'>|undefined;
 	private readonly env:Readonly<Record<string,string>>|undefined;
-	constructor(contentType:string,service:ChooserAppInfoService|undefined,garcon?:Pick<Garcon,'listApplications'>,env?:Readonly<Record<string,string>>){
-		this.contentType=contentType;this.service=service;this.garcon=garcon;this.env=env;
+	private readonly fileUri:string|undefined;
+	constructor(contentType:string,service:ChooserAppInfoService|undefined,garcon?:Pick<Garcon,'listApplications'>,env?:Readonly<Record<string,string>>,fileUri?:string){
+		this.contentType=contentType;this.service=service;this.garcon=garcon;this.env=env;this.fileUri=fileUri;
 	}
 
 	// thunar_chooser_model_append
@@ -164,12 +167,16 @@ export class ThunarChooserModel {
 	async reload():Promise<void>{
 		this.rows=[];
 		const service=this.service;
-		// get default application for this type
-		const defaultApp=await appInfoGetDefaultForType(service,this.contentType,false);
+		// get default application for this type (or URI-aware default on mounted drives)
+		const defaultApp=this.fileUri&&service?.defaultForUri
+			?await service.defaultForUri(this.fileUri,this.contentType,false)
+			:await appInfoGetDefaultForType(service,this.contentType,false);
 		// if a default application was already selected, display it
 		if(defaultApp)this.append('Default Application','org.xfce.settings.default-applications',[defaultApp]);
-		// append the applications for this type as recommended
-		const recommended=sortAppInfos(await appInfoGetAllForType(service,this.contentType));
+		// append the applications for this type as recommended (preserving URI-specific priority order)
+		const recommended=this.fileUri&&service?.recommendedForUri
+			?[...await service.recommendedForUri(this.fileUri,this.contentType)]
+			:sortAppInfos(await appInfoGetAllForType(service,this.contentType));
 		this.append('Recommended Applications','org.xfce.settings.default-applications',recommended);
 		// g_list_prepend reverses g_app_info_get_all before the stable sort;
 		// when no GAppInfo getAll() is installed, populate from Garcon's desktop entries.

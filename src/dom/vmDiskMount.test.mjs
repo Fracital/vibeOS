@@ -12,6 +12,7 @@ registerHooks({
 });
 
 const {
+	LiveSessionBlockDevice,
 	VM_MOUNT_ROOT,
 	classifyVmDiskFileRoute,
 	clearMountedVmDisks,
@@ -453,19 +454,140 @@ test('running VM registers into GVfsManager, exposes /mnt/vm/<id>, and supports 
 	assert.deepEqual(gvfsManager.getFriendlyMntEntries(), []);
 });
 
-test('getVmOsIconDataUri returns distinct crisp pixelated sprites for OS families', () => {
+test('getVmOsIconDataUri returns authentic 9x Start-button flag and distinct crisp pixelated sprites', () => {
 	const win95 = getVmOsIconDataUri('win95', 'Windows 95', 'vibedos-win95');
+	const winnt4 = getVmOsIconDataUri('win2k', 'Windows NT 4.0', 'vibedos-winnt4');
+	const win2k = getVmOsIconDataUri('win2k', 'Windows 2000', 'vibedos-win2k');
 	const winxp = getVmOsIconDataUri('win2k', 'Windows XP', 'vibedos-winxp');
 	const win11 = getVmOsIconDataUri('win2k', 'Windows 11', 'vibedos-tiny11');
 	const linux = getVmOsIconDataUri('linux', 'Alpine Linux', 'alpine');
 	const dos = getVmOsIconDataUri('dos', 'FreeDOS', 'freedos');
 
-	for (const uri of [win95, winxp, win11, linux, dos]) {
+	for (const uri of [win95, winnt4, win2k, winxp, win11, linux, dos]) {
 		assert.ok(uri.startsWith('data:image/svg+xml,'));
 		assert.ok(uri.includes('crispEdges'));
 	}
+	// Win95 / WinNT4 / Win2000 share the iconic 9x Start-button flying-window flag with black outline
+	assert.equal(win95, winnt4);
+	assert.equal(win95, win2k);
+	assert.ok(decodeURIComponent(win95).includes('fill="#000"'));
 	assert.notEqual(win95, winxp);
 	assert.notEqual(winxp, win11);
 	assert.notEqual(win95, linux);
 	assert.notEqual(linux, dos);
+});
+
+test('LiveSessionBlockDevice coalesces 64 KiB read-ahead chunks and invalidates on write / notifyVmDiskWrite', async () => {
+	const diskSize = 512 * 1024;
+	const diskBytes = new Uint8Array(diskSize);
+	for (let i = 0; i < diskSize; i++) {
+		diskBytes[i] = (i * 31 + 7) & 0xff;
+	}
+
+	const rpcCalls = [];
+	const mockSession = {
+		async getLiveDiskInfo() {
+			return { size: diskSize, sectorSize: 512, drive: 0x80, readOnly: false };
+		},
+		async readLiveDisk(offset, length) {
+			rpcCalls.push({ offset, length });
+			return diskBytes.slice(offset, Math.min(diskSize, offset + length));
+		},
+		async writeLiveDisk(offset, data) {
+			diskBytes.set(data, offset);
+		},
+	};
+
+	const dev = new LiveSessionBlockDevice(mockSession, diskSize, 512);
+
+	// 100 small 512B/1KB/4KB NTFS-style reads within the first 64 KiB region -> ONLY 1 RPC!
+	for (let i = 0; i < 100; i++) {
+		const len = i % 3 === 0 ? 4096 : i % 2 === 0 ? 1024 : 512;
+		const off = (i * 512) % (65536 - len);
+		const slice = await dev.read(off, len);
+		assert.equal(slice.byteLength, len);
+		assert.equal(slice[0], diskBytes[off]);
+		assert.equal(slice[len - 1], diskBytes[off + len - 1]);
+	}
+	assert.equal(rpcCalls.length, 1, '100 small reads inside one 64 KiB chunk should issue exactly 1 RPC');
+	assert.deepEqual(rpcCalls[0], { offset: 0, length: 65536 });
+
+	// Large read spanning 3 contiguous uncached 64 KiB chunks (chunks 2..4 = 192 KiB) -> 1 coalesced RPC!
+	const bigSlice = await dev.read(131072 + 100, 150000);
+	assert.equal(bigSlice.byteLength, 150000);
+	assert.equal(bigSlice[0], diskBytes[131072 + 100]);
+	assert.equal(bigSlice[149999], diskBytes[131072 + 100 + 149999]);
+	assert.equal(rpcCalls.length, 2, 'contiguous multi-chunk read should coalesce into 1 RPC up to 256 KiB');
+	assert.deepEqual(rpcCalls[1], { offset: 131072, length: 196608 });
+
+	// Write invalidates affected chunk so next read observes updated live bytes
+	const patched = new Uint8Array([0xde, 0xad, 0xbe, 0xef]);
+	await dev.write(512, patched);
+	const afterWrite = await dev.read(512, 4);
+	assert.deepEqual([...afterWrite], [0xde, 0xad, 0xbe, 0xef]);
+	assert.equal(rpcCalls.length, 3);
+
+	// Live guest write via notifyVmDiskWrite(vmId) invalidates LiveSessionBlockDevice cache too
+	clearMountedVmDisks();
+	const liveRpcCalls = [];
+	const liveImg = new Uint8Array(256 * 1024);
+	// Minimal FAT12/16-like boot sector won't be needed if we test via LiveSessionBlockDevice + notifyVmDiskWrite:
+	// Build a valid minimal FAT16 volume so ensureFs() opens LiveSessionBlockDevice through registerRunningVmDisk.
+	const liveSession = {
+		engine: 'vibedos',
+		async getLiveDiskInfo() {
+			return { size: liveImg.byteLength, sectorSize: 512, drive: 0x80, readOnly: false };
+		},
+		async readLiveDisk(offset, length) {
+			liveRpcCalls.push({ offset, length });
+			return liveImg.slice(offset, Math.min(liveImg.byteLength, offset + length));
+		},
+	};
+	// Write a minimal valid FAT16 BPB at offset 0 with 1 file "HELLO.TXT" containing "V1"
+	const dv = new DataView(liveImg.buffer);
+	liveImg[0] = 0xeb;
+	liveImg[1] = 0x3c;
+	liveImg[2] = 0x90;
+	dv.setUint16(11, 512, true); // bytesPerSector
+	liveImg[13] = 1; // sectorsPerCluster
+	dv.setUint16(14, 1, true); // reservedSectors
+	liveImg[16] = 1; // numFATs
+	dv.setUint16(17, 16, true); // rootEntryCount (1 sector)
+	dv.setUint16(19, 512, true); // totalSectors16 (256 KiB)
+	liveImg[21] = 0xf8; // media
+	dv.setUint16(22, 2, true); // fatSize16 (2 sectors)
+	liveImg.set(new TextEncoder().encode('FAT16   '), 54);
+	liveImg[510] = 0x55;
+	liveImg[511] = 0xaa;
+	// FAT16 at sector 1 (offset 512): cluster 0=0xfff8, 1=0xffff, 2=0xffff (EOF)
+	dv.setUint16(512, 0xfff8, true);
+	dv.setUint16(514, 0xffff, true);
+	dv.setUint16(516, 0xffff, true);
+	// Root dir at sector 3 (offset 1536): entry "HELLO   TXT", cluster 2, size 2
+	const entryOff = 3 * 512;
+	const nameBytes = new TextEncoder().encode('HELLO   TXT');
+	liveImg.set(nameBytes, entryOff);
+	liveImg[entryOff + 11] = 0x20;
+	dv.setUint16(entryOff + 26, 2, true);
+	dv.setUint32(entryOff + 28, 2, true);
+	// Data cluster 2 at sector 4 (offset 2048): "V1"
+	liveImg.set(new TextEncoder().encode('V1'), 4 * 512);
+
+	const mount = registerRunningVmDisk(
+		makeMockVm({ id: 'vibedos-winnt4', name: 'Windows NT 4.0', osFamily: 'win2k', osLabel: 'Windows NT 4.0' }),
+		{ session: liveSession },
+	);
+	const v1 = new TextDecoder().decode(await mount.readFile('/HELLO.TXT'));
+	assert.equal(v1, 'V1');
+	assert.equal(liveRpcCalls.length, 1, 'entire FAT mount + file read inside first 64 KiB should take 1 RPC');
+
+	// Simulate guest mutating the live disk and notifying the host
+	liveImg.set(new TextEncoder().encode('V2'), 4 * 512);
+	notifyVmDiskWrite('vibedos-winnt4');
+
+	const v2 = new TextDecoder().decode(await mount.readFile('/HELLO.TXT'));
+	assert.equal(v2, 'V2', 'notifyVmDiskWrite must invalidate LiveSessionBlockDevice cache');
+	assert.equal(liveRpcCalls.length, 2);
+
+	clearMountedVmDisks();
 });

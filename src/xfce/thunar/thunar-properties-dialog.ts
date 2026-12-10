@@ -193,6 +193,8 @@ const specialEmblems=new Set(['emblem-symbolic-link','emblem-unreadable','emblem
 export interface AppInfoLauncher {
 	defaultForType(mime:string,mustSupportUris?:boolean):Promise<AppInfo|null>;
 	allForType(mime:string):Promise<AppInfo[]>;
+	defaultForUri?(uri:string,mime?:string|null,mustSupportUris?:boolean):Promise<AppInfo|null>;
+	recommendedForUri?(uri:string,mime?:string|null):Promise<AppInfo[]>;
 	setAsDefaultForType?(app:AppInfo,mime:string):Promise<void>;
 }
 
@@ -565,9 +567,15 @@ export class ThunarPropertiesDialog {
 		const icon=async(app:AppInfo)=>app.icon?(await this.services.icons.lookup(app.icon,16,this.services.scale()).catch(()=>undefined))?.url??'':'';
 		if(type!==null){
 			tooltip='The selected application is used to open this and other files of type "'+await this.describe(type)+'".';
-			const preferred=service?await service.defaultForType(type,false).catch(()=>null):null;
+			const preferred=service
+				?(service.defaultForUri
+					?await service.defaultForUri(file.uri,type,false).catch(()=>null)
+					:await service.defaultForType(type,false).catch(()=>null))
+				:null;
 			if(preferred){
-				const all=[...await service!.allForType(type).catch(()=>[] as AppInfo[])].sort((a,b)=>a.name<b.name?-1:a.name>b.name?1:0);
+				const all=service!.recommendedForUri
+					?[...await service!.recommendedForUri(file.uri,type).catch(()=>[] as AppInfo[])]
+					:[...await service!.allForType(type).catch(()=>[] as AppInfo[])].sort((a,b)=>a.name<b.name?-1:a.name>b.name?1:0);
 				for(const app of all){
 					// thunar_g_app_info_should_show (dom/appInfoModel.ts thunarAppInfoShouldShow)
 					if(!app.thunarShouldShow)continue;

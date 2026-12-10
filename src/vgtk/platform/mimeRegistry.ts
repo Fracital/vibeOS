@@ -771,6 +771,10 @@ export const BUILTIN_MIME_EXTENSIONS: Readonly<Record<string, string>> = {
 	// Binaries, Windows PE, and WASM
 	wasm: 'application/wasm',
 	exe: 'application/vnd.microsoft.portable-executable',
+	com: 'application/x-ms-dos-executable',
+	scr: 'application/vnd.microsoft.portable-executable',
+	cpl: 'application/vnd.microsoft.portable-executable',
+	pif: 'application/x-ms-dos-executable',
 	dll: 'application/vnd.microsoft.portable-executable',
 	msi: 'application/x-msi',
 	so: 'application/x-sharedlib',
@@ -832,6 +836,8 @@ export const BUILTIN_MIME_ALIASES: Readonly<Record<string, string>> = {
 	'application/x-latex': 'text/x-tex',
 	'application/x-bibtex': 'text/x-bibtex',
 	'application/x-msdos-program': 'application/vnd.microsoft.portable-executable',
+	'application/x-ms-dos-executable': 'application/vnd.microsoft.portable-executable',
+	'application/x-msdownload': 'application/vnd.microsoft.portable-executable',
 	'application/x-dosexec': 'application/vnd.microsoft.portable-executable',
 };
 

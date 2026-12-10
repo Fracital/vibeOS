@@ -33,8 +33,11 @@ import {
 	WINXP_ICON_BASE_URL,
 	WS_THICKFRAME,
 	type Win32BrowseFolderRequest,
+	type Win32ColorDialogRequest,
 	type Win32CompatProfile,
 	type Win32FileDialogRequest,
+	type Win32FontDialogRequest,
+	type Win32FontDialogResult,
 	type Win32MessageBoxEvent,
 	type Win32RunFileDialogRequest,
 	type Win32ShellExecuteRequest,
@@ -604,6 +607,826 @@ function openWin32RunDialog(
 	});
 }
 
+interface Win32DialogPalette {
+	bg: string;
+	surface: string;
+	text: string;
+	border: string;
+	accent: string;
+	accentText: string;
+	fontFamily: string;
+	fontSize: string;
+	radius: string;
+	btnBg: string;
+	btnBorder: string;
+	primaryBg: string;
+	primaryText: string;
+	primaryBorder: string;
+}
+
+function getWin32DialogPalette(osProfile?: Win32CompatProfile): Win32DialogPalette {
+	switch (osProfile) {
+		case 'win11':
+			return {
+				bg: '#f3f3f3',
+				surface: '#ffffff',
+				text: '#1a1a1a',
+				border: '#d1d1d1',
+				accent: '#0067c0',
+				accentText: '#ffffff',
+				fontFamily: '"Segoe UI", "Noto Sans", sans-serif',
+				fontSize: '12px',
+				radius: '4px',
+				btnBg: '#fbfbfb',
+				btnBorder: '1px solid #d1d1d1',
+				primaryBg: '#0067c0',
+				primaryText: '#ffffff',
+				primaryBorder: '1px solid #005a9e',
+			};
+		case 'win10':
+		case 'win81':
+			return {
+				bg: '#f0f0f0',
+				surface: '#ffffff',
+				text: '#000000',
+				border: '#adadad',
+				accent: '#0078d7',
+				accentText: '#ffffff',
+				fontFamily: '"Segoe UI", "Noto Sans", sans-serif',
+				fontSize: '12px',
+				radius: '0px',
+				btnBg: '#e1e1e1',
+				btnBorder: '1px solid #adadad',
+				primaryBg: '#e1e1e1',
+				primaryText: '#000000',
+				primaryBorder: '2px solid #0078d7',
+			};
+		case 'win7':
+			return {
+				bg: '#f0f0f0',
+				surface: '#ffffff',
+				text: '#000000',
+				border: '#828790',
+				accent: '#3399ff',
+				accentText: '#ffffff',
+				fontFamily: '"Segoe UI", "Tahoma", sans-serif',
+				fontSize: '12px',
+				radius: '2px',
+				btnBg: 'linear-gradient(180deg, #f2f2f2 0%, #ebebeb 50%, #dddddd 51%, #cfcfcf 100%)',
+				btnBorder: '1px solid #707070',
+				primaryBg: 'linear-gradient(180deg, #f2f2f2 0%, #ebebeb 50%, #dddddd 51%, #cfcfcf 100%)',
+				primaryText: '#000000',
+				primaryBorder: '1px solid #3c7fb1',
+			};
+		case 'win95':
+		case 'win98':
+		case 'winme':
+		case 'winnt4':
+		case 'win2k':
+			return {
+				bg: '#d4d0c8',
+				surface: '#ffffff',
+				text: '#000000',
+				border: '#808080',
+				accent: '#0a246a',
+				accentText: '#ffffff',
+				fontFamily: '"MS Sans Serif", "Tahoma", sans-serif',
+				fontSize: '11px',
+				radius: '0px',
+				btnBg: '#d4d0c8',
+				btnBorder: '2px outset #ffffff',
+				primaryBg: '#d4d0c8',
+				primaryText: '#000000',
+				primaryBorder: '2px outset #000000',
+			};
+		case 'winxp':
+		default:
+			return {
+				bg: '#ece9d8',
+				surface: '#ffffff',
+				text: '#000000',
+				border: '#7f9db9',
+				accent: '#316ac5',
+				accentText: '#ffffff',
+				fontFamily: '"Tahoma", "Noto Sans", sans-serif',
+				fontSize: '11px',
+				radius: '3px',
+				btnBg: 'linear-gradient(180deg, #ffffff 0%, #ece9d8 85%, #dcd6c2 100%)',
+				btnBorder: '1px solid #7f9db9',
+				primaryBg: 'linear-gradient(180deg, #ffffff 0%, #ece9d8 85%, #dcd6c2 100%)',
+				primaryText: '#000000',
+				primaryBorder: '1px solid #003c74',
+			};
+	}
+}
+
+function makeWin32DialogButton(
+	text: string,
+	palette: Win32DialogPalette,
+	primary = false,
+): HTMLButtonElement {
+	const btn = document.createElement('button');
+	btn.type = 'button';
+	btn.textContent = text;
+	btn.style.minWidth = '76px';
+	btn.style.height = '24px';
+	btn.style.padding = '0 12px';
+	btn.style.fontFamily = palette.fontFamily;
+	btn.style.fontSize = palette.fontSize;
+	btn.style.color = primary ? palette.primaryText : palette.text;
+	btn.style.background = primary ? palette.primaryBg : palette.btnBg;
+	btn.style.border = primary ? palette.primaryBorder : palette.btnBorder;
+	btn.style.borderRadius = palette.radius;
+	btn.style.cursor = 'pointer';
+	btn.style.boxSizing = 'border-box';
+	return btn;
+}
+
+function colorRefToHex(colorRef: number): string {
+	const r = colorRef & 0xff;
+	const g = (colorRef >> 8) & 0xff;
+	const b = (colorRef >> 16) & 0xff;
+	return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`;
+}
+
+function hexToColorRef(hex: string): number {
+	const clean = hex.replace(/^#/, '').trim();
+	if (!/^[0-9a-fA-F]{6}$/.test(clean)) return 0;
+	const r = parseInt(clean.slice(0, 2), 16);
+	const g = parseInt(clean.slice(2, 4), 16);
+	const b = parseInt(clean.slice(4, 6), 16);
+	return ((b << 16) | (g << 8) | r) >>> 0;
+}
+
+function buildFontPreviewStack(faceName: string): string {
+	const safe = (faceName || 'MS Sans Serif').replace(/["';\\\r\n]/g, '').trim() || 'MS Sans Serif';
+	const lower = safe.toLowerCase();
+	if (
+		lower.includes('mono') ||
+		lower.includes('courier') ||
+		lower.includes('consolas') ||
+		lower.includes('fixedsys') ||
+		lower.includes('terminal') ||
+		lower.includes('lucida console')
+	) {
+		return `"${safe}", "Liberation Mono", "DejaVu Sans Mono", monospace`;
+	}
+	if (
+		!lower.includes('sans') &&
+		(lower.includes('serif') ||
+			lower.includes('times') ||
+			lower.includes('georgia') ||
+			lower.includes('cambria') ||
+			lower.includes('palatino'))
+	) {
+		return `"${safe}", "Liberation Serif", "DejaVu Serif", serif`;
+	}
+	if (lower.includes('comic')) {
+		return `"${safe}", "Comic Neue", cursive`;
+	}
+	return `"${safe}", "Liberation Sans", "DejaVu Sans", sans-serif`;
+}
+
+const DEFAULT_WIN32_FONT_FAMILIES: readonly string[] = [
+	'Arial',
+	'Arial Black',
+	'Calibri',
+	'Cambria',
+	'Comic Sans MS',
+	'Consolas',
+	'Courier New',
+	'DejaVu Sans',
+	'DejaVu Sans Mono',
+	'DejaVu Serif',
+	'Fixedsys',
+	'Franklin Gothic Medium',
+	'Georgia',
+	'Impact',
+	'Liberation Mono',
+	'Liberation Sans',
+	'Liberation Serif',
+	'Lucida Console',
+	'Lucida Sans Unicode',
+	'Marlett',
+	'Microsoft Sans Serif',
+	'MS Sans Serif',
+	'MS Serif',
+	'Noto Sans',
+	'Noto Serif',
+	'Palatino Linotype',
+	'Segoe UI',
+	'Segoe UI Emoji',
+	'Segoe UI Symbol',
+	'Symbol',
+	'System',
+	'Tahoma',
+	'Terminal',
+	'Times New Roman',
+	'Trebuchet MS',
+	'Verdana',
+	'Webdings',
+	'Wingdings',
+	'Wingdings 2',
+	'Wingdings 3',
+];
+
+const WIN32_FONT_STYLES: ReadonlyArray<{ label: string; weight: number; italic: boolean }> = [
+	{ label: 'Regular', weight: 400, italic: false },
+	{ label: 'Italic', weight: 400, italic: true },
+	{ label: 'Bold', weight: 700, italic: false },
+	{ label: 'Bold Italic', weight: 700, italic: true },
+];
+
+const WIN32_FONT_SIZES: readonly number[] = [8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 36, 48, 72];
+
+const WIN32_CLASSIC_48_COLORS: readonly string[] = [
+	'#ff8080', '#ffff80', '#80ff80', '#00ff80', '#80ffff', '#0080ff', '#ff80c0', '#ff80ff',
+	'#ff0000', '#ffff00', '#80ff00', '#00ff40', '#00ffff', '#0080c0', '#8080c0', '#ff00ff',
+	'#804040', '#ff8040', '#00ff00', '#008080', '#004080', '#8080ff', '#800040', '#ff0080',
+	'#800000', '#ff8000', '#008000', '#008040', '#0000ff', '#0000a0', '#800080', '#8000ff',
+	'#400000', '#804000', '#004000', '#004040', '#000080', '#000040', '#400040', '#400080',
+	'#000000', '#808000', '#808040', '#808080', '#408080', '#c0c0c0', '#400040', '#ffffff',
+];
+
+function openWin32FontDialog(
+	api: DesktopAPI,
+	req: Win32FontDialogRequest,
+	parentWin?: DesktopWindow,
+	osProfile?: Win32CompatProfile,
+): Promise<Win32FontDialogResult | null> {
+	return new Promise<Win32FontDialogResult | null>((resolve) => {
+		let settled = false;
+		const finish = (value: Win32FontDialogResult | null): void => {
+			if (settled) return;
+			settled = true;
+			resolve(value);
+		};
+
+		const palette = getWin32DialogPalette(osProfile);
+		const fontSet = new Map<string, string>();
+		for (const name of req.availableFonts && req.availableFonts.length > 0 ? req.availableFonts : DEFAULT_WIN32_FONT_FAMILIES) {
+			const clean = name.trim();
+			if (clean) fontSet.set(clean.toLowerCase(), clean);
+		}
+		if (typeof document !== 'undefined' && document.fonts) {
+			try {
+				for (const face of document.fonts) {
+					const raw = (face.family || '').replace(/^['"]|['"]$/g, '').trim();
+					if (raw && raw.length <= 31 && !fontSet.has(raw.toLowerCase())) {
+						fontSet.set(raw.toLowerCase(), raw);
+					}
+				}
+			} catch {
+				// Ignore restricted document.fonts access.
+			}
+		}
+		const initialFace = (req.faceName || 'Lucida Console').trim() || 'Lucida Console';
+		if (!fontSet.has(initialFace.toLowerCase())) {
+			fontSet.set(initialFace.toLowerCase(), initialFace);
+		}
+		const fontList = [...fontSet.values()].sort((a, b) => a.localeCompare(b, 'en', { sensitivity: 'base' }));
+
+		let selectedFace = fontSet.get(initialFace.toLowerCase()) ?? initialFace;
+		let selectedWeight = req.weight >= 600 ? 700 : 400;
+		let selectedItalic = Boolean(req.italic);
+		let selectedSize = Math.max(6, Math.min(144, Math.round(req.pointSize || 10)));
+		let selectedUnderline = Boolean(req.underline);
+		let selectedStrikeOut = Boolean(req.strikeOut);
+		let selectedColorHex = colorRefToHex(req.rgbColors ?? 0);
+		const showColorPicker = (req.flags & 0x0100 /* CF_EFFECTS */) !== 0;
+
+		const dlgWin = api.openWindow({
+			title: 'Font',
+			appId: 'win32-font-dialog',
+			width: 444,
+			height: 368,
+			minWidth: 420,
+			minHeight: 350,
+			position: 'center',
+			resizable: false,
+			render: (win: DesktopWindow) => {
+				const root = document.createElement('div');
+				root.className = 'vo-app-root vo-win32-font-dialog';
+				root.style.width = '100%';
+				root.style.height = '100%';
+				root.style.display = 'flex';
+				root.style.flexDirection = 'column';
+				root.style.background = palette.bg;
+				root.style.color = palette.text;
+				root.style.fontFamily = palette.fontFamily;
+				root.style.fontSize = palette.fontSize;
+				root.style.boxSizing = 'border-box';
+				root.style.padding = '10px 12px';
+				root.style.gap = '10px';
+				root.style.userSelect = 'none';
+
+				const topGrid = document.createElement('div');
+				topGrid.style.display = 'grid';
+				topGrid.style.gridTemplateColumns = '1.6fr 1.05fr 0.65fr';
+				topGrid.style.gap = '10px';
+				topGrid.style.flex = '0 0 auto';
+
+				const makeColumn = (labelText: string): {
+					col: HTMLDivElement;
+					input: HTMLInputElement;
+					list: HTMLDivElement;
+				} => {
+					const col = document.createElement('div');
+					col.style.display = 'flex';
+					col.style.flexDirection = 'column';
+					col.style.gap = '3px';
+					col.style.minWidth = '0';
+
+					const lbl = document.createElement('div');
+					lbl.textContent = labelText;
+					lbl.style.fontWeight = '400';
+
+					const input = document.createElement('input');
+					input.type = 'text';
+					input.style.width = '100%';
+					input.style.height = '21px';
+					input.style.padding = '0 4px';
+					input.style.border = `1px solid ${palette.border}`;
+					input.style.borderRadius = palette.radius;
+					input.style.background = palette.surface;
+					input.style.color = palette.text;
+					input.style.fontFamily = palette.fontFamily;
+					input.style.fontSize = palette.fontSize;
+					input.style.boxSizing = 'border-box';
+
+					const list = document.createElement('div');
+					list.setAttribute('role', 'listbox');
+					list.style.height = '112px';
+					list.style.overflowY = 'auto';
+					list.style.border = `1px solid ${palette.border}`;
+					list.style.borderRadius = palette.radius;
+					list.style.background = palette.surface;
+					list.style.boxSizing = 'border-box';
+
+					col.append(lbl, input, list);
+					return { col, input, list };
+				};
+
+				const faceCol = makeColumn('Font:');
+				const styleCol = makeColumn('Font style:');
+				const sizeCol = makeColumn('Size:');
+				topGrid.append(faceCol.col, styleCol.col, sizeCol.col);
+
+				const makeListItem = (label: string, onSelect: () => void, fontPreview?: string): HTMLDivElement => {
+					const row = document.createElement('div');
+					row.setAttribute('role', 'option');
+					row.textContent = label;
+					row.style.padding = '2px 5px';
+					row.style.cursor = 'pointer';
+					row.style.whiteSpace = 'nowrap';
+					row.style.overflow = 'hidden';
+					row.style.textOverflow = 'ellipsis';
+					if (fontPreview) {
+						row.style.fontFamily = fontPreview;
+					}
+					row.addEventListener('click', onSelect);
+					return row;
+				};
+
+				const faceRows = new Map<string, HTMLDivElement>();
+				const styleRows: Array<{ label: string; weight: number; italic: boolean; el: HTMLDivElement }> = [];
+				const sizeRows = new Map<number, HTMLDivElement>();
+
+				const midRow = document.createElement('div');
+				midRow.style.display = 'grid';
+				midRow.style.gridTemplateColumns = '1fr 1.45fr';
+				midRow.style.gap = '10px';
+				midRow.style.flex = '1 1 auto';
+				midRow.style.minHeight = '96px';
+
+				const effectsBox = document.createElement('fieldset');
+				effectsBox.style.margin = '0';
+				effectsBox.style.padding = '6px 8px';
+				effectsBox.style.border = `1px solid ${palette.border}`;
+				effectsBox.style.borderRadius = palette.radius;
+				effectsBox.style.display = 'flex';
+				effectsBox.style.flexDirection = 'column';
+				effectsBox.style.gap = '6px';
+				const effectsLegend = document.createElement('legend');
+				effectsLegend.textContent = 'Effects';
+				effectsLegend.style.padding = '0 4px';
+				effectsBox.appendChild(effectsLegend);
+
+				const makeCheckbox = (label: string, checked: boolean, onChange: (v: boolean) => void): HTMLLabelElement => {
+					const wrap = document.createElement('label');
+					wrap.style.display = 'flex';
+					wrap.style.alignItems = 'center';
+					wrap.style.gap = '6px';
+					wrap.style.cursor = 'pointer';
+					const cb = document.createElement('input');
+					cb.type = 'checkbox';
+					cb.checked = checked;
+					cb.addEventListener('change', () => onChange(cb.checked));
+					const txt = document.createElement('span');
+					txt.textContent = label;
+					wrap.append(cb, txt);
+					return wrap;
+				};
+
+				const strikeCheck = makeCheckbox('Strikeout', selectedStrikeOut, (v) => {
+					selectedStrikeOut = v;
+					updatePreview();
+				});
+				const underlineCheck = makeCheckbox('Underline', selectedUnderline, (v) => {
+					selectedUnderline = v;
+					updatePreview();
+				});
+				effectsBox.append(strikeCheck, underlineCheck);
+
+				if (showColorPicker) {
+					const colorRow = document.createElement('label');
+					colorRow.style.display = 'flex';
+					colorRow.style.alignItems = 'center';
+					colorRow.style.gap = '6px';
+					colorRow.style.marginTop = '2px';
+					const colorLbl = document.createElement('span');
+					colorLbl.textContent = 'Color:';
+					const colorInput = document.createElement('input');
+					colorInput.type = 'color';
+					colorInput.value = selectedColorHex;
+					colorInput.style.width = '44px';
+					colorInput.style.height = '20px';
+					colorInput.style.padding = '0';
+					colorInput.style.border = `1px solid ${palette.border}`;
+					colorInput.addEventListener('input', () => {
+						selectedColorHex = colorInput.value;
+						updatePreview();
+					});
+					colorRow.append(colorLbl, colorInput);
+					effectsBox.appendChild(colorRow);
+				}
+
+				const sampleBox = document.createElement('fieldset');
+				sampleBox.style.margin = '0';
+				sampleBox.style.padding = '6px 8px';
+				sampleBox.style.border = `1px solid ${palette.border}`;
+				sampleBox.style.borderRadius = palette.radius;
+				sampleBox.style.display = 'flex';
+				sampleBox.style.flexDirection = 'column';
+				const sampleLegend = document.createElement('legend');
+				sampleLegend.textContent = 'Sample';
+				sampleLegend.style.padding = '0 4px';
+				const sampleCanvas = document.createElement('div');
+				sampleCanvas.textContent = 'AaBbYyZz';
+				sampleCanvas.style.flex = '1';
+				sampleCanvas.style.display = 'flex';
+				sampleCanvas.style.alignItems = 'center';
+				sampleCanvas.style.justifyContent = 'center';
+				sampleCanvas.style.background = palette.surface;
+				sampleCanvas.style.border = `1px solid ${palette.border}`;
+				sampleCanvas.style.overflow = 'hidden';
+				sampleCanvas.style.whiteSpace = 'nowrap';
+				sampleCanvas.style.minHeight = '64px';
+				sampleBox.append(sampleLegend, sampleCanvas);
+
+				midRow.append(effectsBox, sampleBox);
+
+				const applyRowSelection = (el: HTMLDivElement, selected: boolean): void => {
+					el.setAttribute('aria-selected', selected ? 'true' : 'false');
+					el.style.background = selected ? palette.accent : '';
+					el.style.color = selected ? palette.accentText : palette.text;
+				};
+
+				const getStyleLabel = (): string => {
+					if (selectedWeight >= 600 && selectedItalic) return 'Bold Italic';
+					if (selectedWeight >= 600) return 'Bold';
+					if (selectedItalic) return 'Italic';
+					return 'Regular';
+				};
+
+				const updatePreview = (): void => {
+					faceCol.input.value = selectedFace;
+					styleCol.input.value = getStyleLabel();
+					sizeCol.input.value = String(selectedSize);
+
+					for (const [key, row] of faceRows) {
+						applyRowSelection(row, key === selectedFace.toLowerCase());
+					}
+					for (const st of styleRows) {
+						applyRowSelection(st.el, st.weight === selectedWeight && st.italic === selectedItalic);
+					}
+					for (const [sz, row] of sizeRows) {
+						applyRowSelection(row, sz === selectedSize);
+					}
+
+					const previewPx = Math.max(9, Math.min(48, Math.round((selectedSize * 96) / 72)));
+					sampleCanvas.style.fontFamily = buildFontPreviewStack(selectedFace);
+					sampleCanvas.style.fontSize = `${previewPx}px`;
+					sampleCanvas.style.fontWeight = selectedWeight >= 600 ? '700' : '400';
+					sampleCanvas.style.fontStyle = selectedItalic ? 'italic' : 'normal';
+					const decos: string[] = [];
+					if (selectedUnderline) decos.push('underline');
+					if (selectedStrikeOut) decos.push('line-through');
+					sampleCanvas.style.textDecoration = decos.length > 0 ? decos.join(' ') : 'none';
+					sampleCanvas.style.color = showColorPicker ? selectedColorHex : '#000000';
+				};
+
+				for (const name of fontList) {
+					const row = makeListItem(name, () => {
+						selectedFace = name;
+						updatePreview();
+					});
+					faceRows.set(name.toLowerCase(), row);
+					faceCol.list.appendChild(row);
+				}
+
+				for (const st of WIN32_FONT_STYLES) {
+					const row = makeListItem(st.label, () => {
+						selectedWeight = st.weight;
+						selectedItalic = st.italic;
+						updatePreview();
+					});
+					row.style.fontWeight = st.weight >= 600 ? '700' : '400';
+					row.style.fontStyle = st.italic ? 'italic' : 'normal';
+					styleRows.push({ ...st, el: row });
+					styleCol.list.appendChild(row);
+				}
+
+				for (const sz of WIN32_FONT_SIZES) {
+					const row = makeListItem(String(sz), () => {
+						selectedSize = sz;
+						updatePreview();
+					});
+					sizeRows.set(sz, row);
+					sizeCol.list.appendChild(row);
+				}
+
+				faceCol.input.addEventListener('input', () => {
+					const q = faceCol.input.value.trim().toLowerCase();
+					if (!q) return;
+					const match = fontList.find((f) => f.toLowerCase().startsWith(q));
+					if (match) {
+						selectedFace = match;
+						const row = faceRows.get(match.toLowerCase());
+						row?.scrollIntoView({ block: 'nearest' });
+						for (const [key, r] of faceRows) {
+							applyRowSelection(r, key === match.toLowerCase());
+						}
+						sampleCanvas.style.fontFamily = buildFontPreviewStack(selectedFace);
+					}
+				});
+
+				sizeCol.input.addEventListener('change', () => {
+					const parsed = parseInt(sizeCol.input.value, 10);
+					if (Number.isFinite(parsed) && parsed >= 6 && parsed <= 144) {
+						selectedSize = parsed;
+						updatePreview();
+					} else {
+						sizeCol.input.value = String(selectedSize);
+					}
+				});
+
+				const footer = document.createElement('div');
+				footer.style.display = 'flex';
+				footer.style.justifyContent = 'flex-end';
+				footer.style.gap = '8px';
+				footer.style.marginTop = 'auto';
+
+				const submit = (): void => {
+					const typedSize = parseInt(sizeCol.input.value, 10);
+					const finalSize = Number.isFinite(typedSize) && typedSize >= 6 && typedSize <= 144 ? typedSize : selectedSize;
+					finish({
+						faceName: selectedFace,
+						pointSize: finalSize,
+						weight: selectedWeight,
+						italic: selectedItalic,
+						underline: selectedUnderline,
+						strikeOut: selectedStrikeOut,
+						rgbColors: showColorPicker ? hexToColorRef(selectedColorHex) : req.rgbColors,
+					});
+					win.close();
+				};
+
+				const okBtn = makeWin32DialogButton('OK', palette, true);
+				okBtn.addEventListener('click', submit);
+				const cancelBtn = makeWin32DialogButton('Cancel', palette, false);
+				cancelBtn.addEventListener('click', () => {
+					finish(null);
+					win.close();
+				});
+				footer.append(okBtn, cancelBtn);
+
+				const onKeyDown = (ev: KeyboardEvent): void => {
+					if (ev.key === 'Enter') {
+						ev.preventDefault();
+						ev.stopPropagation();
+						submit();
+					} else if (ev.key === 'Escape') {
+						ev.preventDefault();
+						ev.stopPropagation();
+						finish(null);
+						win.close();
+					}
+				};
+				root.addEventListener('keydown', onKeyDown);
+
+				root.append(topGrid, midRow, footer);
+				win.content.replaceChildren(root);
+				updatePreview();
+
+				queueMicrotask(() => {
+					faceRows.get(selectedFace.toLowerCase())?.scrollIntoView({ block: 'center' });
+					sizeRows.get(selectedSize)?.scrollIntoView({ block: 'center' });
+					okBtn.focus();
+				});
+
+				return () => {
+					root.removeEventListener('keydown', onKeyDown);
+					finish(null);
+				};
+			},
+		});
+		if (parentWin) {
+			dlgWin.setTransientFor(parentWin);
+		}
+	});
+}
+
+function openWin32ColorDialog(
+	api: DesktopAPI,
+	req: Win32ColorDialogRequest,
+	parentWin?: DesktopWindow,
+	osProfile?: Win32CompatProfile,
+): Promise<number | null> {
+	return new Promise<number | null>((resolve) => {
+		let settled = false;
+		const finish = (value: number | null): void => {
+			if (settled) return;
+			settled = true;
+			resolve(value);
+		};
+
+		const palette = getWin32DialogPalette(osProfile);
+		let selectedHex = colorRefToHex(req.rgbColor ?? 0);
+
+		const dlgWin = api.openWindow({
+			title: 'Color',
+			appId: 'win32-color-dialog',
+			width: 340,
+			height: 300,
+			minWidth: 320,
+			minHeight: 280,
+			position: 'center',
+			resizable: false,
+			render: (win: DesktopWindow) => {
+				const root = document.createElement('div');
+				root.className = 'vo-app-root vo-win32-color-dialog';
+				root.style.width = '100%';
+				root.style.height = '100%';
+				root.style.display = 'flex';
+				root.style.flexDirection = 'column';
+				root.style.background = palette.bg;
+				root.style.color = palette.text;
+				root.style.fontFamily = palette.fontFamily;
+				root.style.fontSize = palette.fontSize;
+				root.style.boxSizing = 'border-box';
+				root.style.padding = '10px 12px';
+				root.style.gap = '10px';
+				root.style.userSelect = 'none';
+
+				const basicLbl = document.createElement('div');
+				basicLbl.textContent = 'Basic colors:';
+
+				const grid = document.createElement('div');
+				grid.style.display = 'grid';
+				grid.style.gridTemplateColumns = 'repeat(8, 1fr)';
+				grid.style.gap = '5px';
+
+				const swatches: Array<{ hex: string; btn: HTMLButtonElement }> = [];
+				const colorInput = document.createElement('input');
+				const hexInput = document.createElement('input');
+				const previewSwatch = document.createElement('div');
+				const rgbLabel = document.createElement('div');
+
+				const syncUi = (hex: string): void => {
+					selectedHex = hex.toLowerCase();
+					colorInput.value = selectedHex;
+					hexInput.value = selectedHex.toUpperCase();
+					previewSwatch.style.background = selectedHex;
+					const cr = hexToColorRef(selectedHex);
+					rgbLabel.textContent = `R: ${cr & 0xff}  G: ${(cr >> 8) & 0xff}  B: ${(cr >> 16) & 0xff}`;
+					for (const sw of swatches) {
+						sw.btn.style.outline = sw.hex === selectedHex ? `2px solid ${palette.accent}` : 'none';
+						sw.btn.style.outlineOffset = '1px';
+					}
+				};
+
+				for (const hex of WIN32_CLASSIC_48_COLORS) {
+					const btn = document.createElement('button');
+					btn.type = 'button';
+					btn.title = hex.toUpperCase();
+					btn.style.height = '20px';
+					btn.style.background = hex;
+					btn.style.border = `1px solid ${palette.border}`;
+					btn.style.cursor = 'pointer';
+					btn.style.padding = '0';
+					btn.addEventListener('click', () => syncUi(hex));
+					swatches.push({ hex: hex.toLowerCase(), btn });
+					grid.appendChild(btn);
+				}
+
+				const customRow = document.createElement('div');
+				customRow.style.display = 'flex';
+				customRow.style.alignItems = 'center';
+				customRow.style.gap = '8px';
+				customRow.style.marginTop = '2px';
+
+				previewSwatch.style.width = '36px';
+				previewSwatch.style.height = '24px';
+				previewSwatch.style.border = `1px solid ${palette.border}`;
+				previewSwatch.style.borderRadius = palette.radius;
+
+				colorInput.type = 'color';
+				colorInput.style.width = '36px';
+				colorInput.style.height = '24px';
+				colorInput.style.padding = '0';
+				colorInput.style.border = `1px solid ${palette.border}`;
+				colorInput.style.cursor = 'pointer';
+				colorInput.addEventListener('input', () => syncUi(colorInput.value));
+
+				hexInput.type = 'text';
+				hexInput.maxLength = 7;
+				hexInput.style.width = '76px';
+				hexInput.style.height = '22px';
+				hexInput.style.padding = '0 5px';
+				hexInput.style.border = `1px solid ${palette.border}`;
+				hexInput.style.borderRadius = palette.radius;
+				hexInput.style.background = palette.surface;
+				hexInput.style.color = palette.text;
+				hexInput.style.fontFamily = '"Consolas", "Liberation Mono", monospace';
+				hexInput.style.fontSize = '11px';
+				hexInput.addEventListener('change', () => {
+					const val = hexInput.value.trim();
+					if (/^#?[0-9a-fA-F]{6}$/.test(val)) {
+						syncUi(val.startsWith('#') ? val : `#${val}`);
+					} else {
+						hexInput.value = selectedHex.toUpperCase();
+					}
+				});
+
+				rgbLabel.style.fontSize = '11px';
+				rgbLabel.style.opacity = '0.85';
+				customRow.append(previewSwatch, colorInput, hexInput, rgbLabel);
+
+				const footer = document.createElement('div');
+				footer.style.display = 'flex';
+				footer.style.justifyContent = 'flex-end';
+				footer.style.gap = '8px';
+				footer.style.marginTop = 'auto';
+
+				const submit = (): void => {
+					finish(hexToColorRef(selectedHex));
+					win.close();
+				};
+
+				const okBtn = makeWin32DialogButton('OK', palette, true);
+				okBtn.addEventListener('click', submit);
+				const cancelBtn = makeWin32DialogButton('Cancel', palette, false);
+				cancelBtn.addEventListener('click', () => {
+					finish(null);
+					win.close();
+				});
+				footer.append(okBtn, cancelBtn);
+
+				const onKeyDown = (ev: KeyboardEvent): void => {
+					if (ev.key === 'Enter') {
+						ev.preventDefault();
+						ev.stopPropagation();
+						submit();
+					} else if (ev.key === 'Escape') {
+						ev.preventDefault();
+						ev.stopPropagation();
+						finish(null);
+						win.close();
+					}
+				};
+				root.addEventListener('keydown', onKeyDown);
+
+				root.append(basicLbl, grid, customRow, footer);
+				win.content.replaceChildren(root);
+				syncUi(selectedHex);
+
+				queueMicrotask(() => {
+					okBtn.focus();
+				});
+
+				return () => {
+					root.removeEventListener('keydown', onKeyDown);
+					finish(null);
+				};
+			},
+		});
+		if (parentWin) {
+			dlgWin.setTransientFor(parentWin);
+		}
+	});
+}
+
 function quoteWinArg(arg: string): string {
 	if (!/[\s"]/.test(arg)) return arg;
 	return `"${arg.replace(/"/g, '\\"')}"`;
@@ -651,19 +1474,56 @@ function getMessageBoxIcon(type: number): string {
 	}
 }
 
+function detectMessageBoxProfile(
+	parentWin?: DesktopWindow,
+	explicitProfile?: Win32CompatProfile,
+): Win32CompatProfile | undefined {
+	if (explicitProfile) return explicitProfile;
+	const hostEl = parentWin?.content ?? (typeof document !== 'undefined' ? document.body : null);
+	if (hostEl) {
+		const profiles: Win32CompatProfile[] = [
+			'win11',
+			'win10',
+			'win81',
+			'win7',
+			'winxp',
+			'win2k',
+			'winnt4',
+			'winme',
+			'win98',
+			'win95',
+		];
+		for (const p of profiles) {
+			if (hostEl.closest?.(`.kd-profile-${p}`) || document.querySelector?.(`.kd-profile-${p}`)) {
+				return p;
+			}
+		}
+	}
+	return activeWin32CompatOverride;
+}
+
 function openWin32MessageBox(
 	api: DesktopAPI,
 	event: Win32MessageBoxEvent,
 	parentWin?: DesktopWindow,
+	osProfile?: Win32CompatProfile,
 ): DesktopWindow {
 	const text = event.text || '';
+	const resolvedProfile = detectMessageBoxProfile(parentWin, osProfile);
+	const palette = getWin32DialogPalette(resolvedProfile);
+	const isModernSurface =
+		resolvedProfile === 'win7' ||
+		resolvedProfile === 'win81' ||
+		resolvedProfile === 'win10' ||
+		resolvedProfile === 'win11';
+	const surfaceBg = isModernSurface ? '#f0f0f0' : palette.bg;
 	const bodyIconUrl = getWinXpMessageBoxIconUrl(event.type);
 	const lines = text.split(/\r?\n/);
 	const longestLine = lines.reduce((max, line) => Math.max(max, line.length), 0);
-	const estimatedRows = lines.reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / 50)), 0);
+	const estimatedRows = lines.reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / 48)), 0);
 	const iconPad = bodyIconUrl ? 48 : 0;
-	const width = Math.max(300, Math.min(480, Math.round(longestLine * 6.8 + 72 + iconPad)));
-	const height = Math.max(138, Math.min(340, estimatedRows * 18 + 104));
+	const width = Math.max(320, Math.min(500, Math.round(longestLine * 7.2 + 76 + iconPad)));
+	const height = Math.max(156, Math.min(400, estimatedRows * 20 + 124));
 	const buttons = getMessageBoxButtons(event.type);
 
 	const dlgWin = api.openWindow({
@@ -672,8 +1532,8 @@ function openWin32MessageBox(
 		icon: iconUrl(getMessageBoxIcon(event.type)),
 		width,
 		height,
-		minWidth: 260,
-		minHeight: 130,
+		minWidth: 280,
+		minHeight: 144,
 		position: 'center',
 		resizable: false,
 		render: (win: DesktopWindow) => {
@@ -683,19 +1543,21 @@ function openWin32MessageBox(
 			root.style.height = '100%';
 			root.style.display = 'flex';
 			root.style.flexDirection = 'column';
-			root.style.background = '#d4d0c8';
-			root.style.color = '#000000';
-			root.style.fontFamily = '"Tahoma", "MS Sans Serif", "Noto Sans", sans-serif';
-			root.style.fontSize = '11px';
+			root.style.background = surfaceBg;
+			root.style.color = palette.text;
+			root.style.fontFamily = palette.fontFamily;
+			root.style.fontSize = palette.fontSize;
 			root.style.boxSizing = 'border-box';
+			root.style.overflow = 'hidden';
 
 			const body = document.createElement('div');
 			body.style.flex = '1';
 			body.style.display = 'flex';
-			body.style.alignItems = 'flex-start';
+			body.style.alignItems = 'center';
 			body.style.gap = '12px';
-			body.style.padding = '16px 18px 12px 18px';
-			body.style.overflow = 'auto';
+			body.style.padding = '16px 20px 12px 20px';
+			body.style.overflowX = 'hidden';
+			body.style.overflowY = estimatedRows > 10 ? 'auto' : 'hidden';
 
 			if (bodyIconUrl) {
 				const iconImg = document.createElement('img');
@@ -716,42 +1578,23 @@ function openWin32MessageBox(
 			textEl.style.flex = '1';
 			textEl.style.whiteSpace = 'pre-wrap';
 			textEl.style.wordBreak = 'break-word';
-			textEl.style.lineHeight = '1.4';
+			textEl.style.lineHeight = '1.45';
 			textEl.style.userSelect = 'text';
 			renderWin32TextWithLinks(document, textEl, text, false);
 			body.appendChild(textEl);
 
 			const footer = document.createElement('div');
 			footer.style.display = 'flex';
-			footer.style.justifyContent = 'center';
+			footer.style.justifyContent = isModernSurface ? 'flex-end' : 'center';
 			footer.style.alignItems = 'center';
 			footer.style.gap = '8px';
-			footer.style.padding = '8px 16px 12px 16px';
-			footer.style.background = '#d4d0c8';
+			footer.style.padding = '10px 16px 12px 16px';
+			footer.style.background = surfaceBg;
 			footer.style.flexShrink = '0';
 
 			let firstBtn: HTMLButtonElement | null = null;
 			for (let i = 0; i < buttons.length; i++) {
-				const btn = document.createElement('button');
-				btn.type = 'button';
-				btn.textContent = buttons[i];
-				btn.style.minWidth = '75px';
-				btn.style.height = '23px';
-				btn.style.padding = '0 12px';
-				btn.style.fontFamily = '"Tahoma", "MS Sans Serif", "Noto Sans", sans-serif';
-				btn.style.fontSize = '11px';
-				btn.style.color = '#000000';
-				btn.style.background = '#d4d0c8';
-				btn.style.borderTop = '1px solid #ffffff';
-				btn.style.borderLeft = '1px solid #ffffff';
-				btn.style.borderRight = '1px solid #404040';
-				btn.style.borderBottom = '1px solid #404040';
-				btn.style.boxShadow =
-					i === 0
-						? 'inset 1px 1px 0 #dfdfdf, inset -1px -1px 0 #808080, 0 0 0 1px #000000'
-						: 'inset 1px 1px 0 #dfdfdf, inset -1px -1px 0 #808080';
-				btn.style.borderRadius = '0';
-				btn.style.cursor = 'pointer';
+				const btn = makeWin32DialogButton(buttons[i], palette, i === 0);
 				btn.addEventListener('click', () => win.close());
 				if (i === 0) firstBtn = btn;
 				footer.appendChild(btn);
@@ -1025,14 +1868,16 @@ function createHostWindowSync(
 			lastGuestH = clientH;
 			lastMenuBarH = menuBarH;
 
+			const fallbackMinW = hasExplicitSize ? Math.min(spec.minWidth ?? 240, clientW) : (spec.minWidth ?? 240);
+			const fallbackMinH = hasExplicitSize ? Math.min(spec.minHeight ?? 180, clientH) : (spec.minHeight ?? 180);
 			const minW = Math.max(
 				120,
-				Math.round(primary.minWidth ?? (isThickFrame || isPureCanvas ? (spec.minWidth ?? 240) : clientW)),
+				Math.round(primary.minWidth ?? (isThickFrame || isPureCanvas ? fallbackMinW : clientW)),
 			);
 			const minH = Math.max(
-				80,
+				60,
 				Math.round(
-					(primary.minHeight ?? (isThickFrame || isPureCanvas ? (spec.minHeight ?? 180) : clientH)) +
+					(primary.minHeight ?? (isThickFrame || isPureCanvas ? fallbackMinH : clientH)) +
 						menuBarH,
 				),
 			);
@@ -1463,6 +2308,44 @@ function mountWin32ConhostView(options: {
 	};
 }
 
+function win32SurfaceBgForProfile(profile?: Win32CompatProfile): string {
+	if (profile === 'win11' || profile === 'win10' || profile === 'win81' || profile === 'win7') {
+		return '#f0f0f0';
+	}
+	if (profile === 'winxp') return '#ece9d8';
+	return '#d4d0c8';
+}
+
+function createDeferredWin32Reveal(win: DesktopWindow, maxDelayMs = 1800): {
+	reveal: () => void;
+	dispose: () => void;
+} {
+	let revealed = false;
+	const el = win.element;
+	if (el) {
+		el.style.visibility = 'hidden';
+		el.style.opacity = '0';
+		el.style.pointerEvents = 'none';
+	}
+	const reveal = (): void => {
+		if (revealed) return;
+		revealed = true;
+		clearTimeout(safetyTimer);
+		if (el && el.style.display !== 'none') {
+			el.style.visibility = '';
+			el.style.opacity = '';
+			el.style.pointerEvents = '';
+		}
+	};
+	const safetyTimer = setTimeout(reveal, maxDelayMs);
+	return {
+		reveal,
+		dispose: () => {
+			clearTimeout(safetyTimer);
+		},
+	};
+}
+
 export function openEmulatedWin2kApp(
 	api: DesktopAPI,
 	spec: Win2kAppSpec,
@@ -1476,10 +2359,11 @@ export function openEmulatedWin2kApp(
 		icon: iconUrl(spec.icon ?? 'categories/16/applications-system.png'),
 		width: spec.width ?? 560,
 		height: spec.height ?? 420,
-		minWidth: spec.minWidth ?? 240,
-		minHeight: spec.minHeight ?? 200,
+		minWidth: spec.minWidth ?? Math.min(240, spec.width ?? 240),
+		minHeight: spec.minHeight ?? Math.min(200, spec.height ?? 200),
 		resizable: true,
 		render: (win: DesktopWindow) => {
+			const deferredReveal = createDeferredWin32Reveal(win);
 			const root = document.createElement('div');
 			root.className = 'vo-app-root vo-win32-runner';
 			root.style.position = 'relative';
@@ -1488,7 +2372,7 @@ export function openEmulatedWin2kApp(
 			root.style.display = 'flex';
 			root.style.flexDirection = 'column';
 			root.style.overflow = 'hidden';
-			root.style.background = '#d4d0c8';
+			root.style.background = win32SurfaceBgForProfile(resolvedCompatProfile);
 			root.style.color = '#000000';
 			root.style.fontFamily = '"Tahoma", "Noto Sans", sans-serif';
 			root.style.fontSize = '12px';
@@ -1711,6 +2595,9 @@ export function openEmulatedWin2kApp(
 								if (disposed || !renderer) return;
 								renderer.renderWindowTree(tree);
 								hostSync.onWindowTree(tree);
+								if (tree.windows.some((w) => w.visible && w.parentHwnd === 0)) {
+									deferredReveal.reveal();
+								}
 							},
 							onFramebufferUpdate: (hwnd, width, height, rgba) => {
 								if (disposed || !renderer) return;
@@ -1730,6 +2617,14 @@ export function openEmulatedWin2kApp(
 							onFileDialog: (req) => {
 								if (disposed) return Promise.resolve(null);
 								return handleWin32FileDialog(ntKernel, req);
+							},
+							onFontDialog: (req) => {
+								if (disposed) return Promise.resolve(null);
+								return openWin32FontDialog(api, req, win, resolvedCompatProfile);
+							},
+							onColorDialog: (req) => {
+								if (disposed) return Promise.resolve(null);
+								return openWin32ColorDialog(api, req, win, resolvedCompatProfile);
 							},
 							onShellExecute: (req) => {
 								if (disposed) return false;
@@ -1791,6 +2686,7 @@ export function openEmulatedWin2kApp(
 							initialTitle: spec.title,
 							onTitleChange: (title) => processHandle.updateTitle(title),
 						});
+						deferredReveal.reveal();
 						const prevOnTree = hleKernel.win32.callbacks.onWindowTreeUpdate;
 						hleKernel.win32.callbacks.onWindowTreeUpdate = (tree) => {
 							if (isConsoleApp && tree.windows.some((w) => w.visible && w.parentHwnd === 0)) {
@@ -1887,6 +2783,7 @@ export function openBundledWin32App(
 		minHeight: spec.minHeight ?? 240,
 		resizable: true,
 		render: (win: DesktopWindow) => {
+			const deferredReveal = createDeferredWin32Reveal(win);
 			const root = document.createElement('div');
 			root.className = 'vo-app-root vo-win32-runner';
 			root.style.position = 'relative';
@@ -2119,6 +3016,9 @@ export function openBundledWin32App(
 								if (disposed || !renderer) return;
 								renderer.renderWindowTree(tree);
 								hostSync.onWindowTree(tree);
+								if (tree.windows.some((w) => w.visible && w.parentHwnd === 0)) {
+									deferredReveal.reveal();
+								}
 							},
 							onFramebufferUpdate: (hwnd, width, height, rgba) => {
 								if (disposed || !renderer) return;
@@ -2138,6 +3038,14 @@ export function openBundledWin32App(
 							onFileDialog: (req) => {
 								if (disposed) return Promise.resolve(null);
 								return handleWin32FileDialog(ntKernel, req);
+							},
+							onFontDialog: (req) => {
+								if (disposed) return Promise.resolve(null);
+								return openWin32FontDialog(api, req, win, resolvedCompatProfile);
+							},
+							onColorDialog: (req) => {
+								if (disposed) return Promise.resolve(null);
+								return openWin32ColorDialog(api, req, win, resolvedCompatProfile);
 							},
 							onShellExecute: (req) => {
 								if (disposed) return false;
@@ -2200,6 +3108,7 @@ export function openBundledWin32App(
 							initialTitle: spec.title,
 							onTitleChange: (title) => processHandle.updateTitle(title),
 						});
+						deferredReveal.reveal();
 						detachRenderer = () => {
 							bundledConhostView?.dispose();
 							bundledConhostView = null;
@@ -2689,6 +3598,7 @@ export function openWin32ExeFromVmDisk(
 			});
 
 			const clientWrap = document.createElement('div');
+			const deferredReveal = createDeferredWin32Reveal(win);
 			clientWrap.className = 'w32-dwm-client';
 			clientWrap.style.display = 'flex';
 			clientWrap.style.flexDirection = 'column';
@@ -2914,6 +3824,9 @@ export function openWin32ExeFromVmDisk(
 								if (disposed || !renderer) return;
 								renderer.renderWindowTree(tree);
 								hostSync.onWindowTree(tree);
+								if (tree.windows.some((w) => w.visible && w.parentHwnd === 0)) {
+									deferredReveal.reveal();
+								}
 							},
 							onFramebufferUpdate: (hwnd, width, height, rgba) => {
 								if (disposed || !renderer) return;
@@ -2933,6 +3846,14 @@ export function openWin32ExeFromVmDisk(
 							onFileDialog: (req) => {
 								if (disposed) return Promise.resolve(null);
 								return handleWin32FileDialog(ntKernel, req);
+							},
+							onFontDialog: (req) => {
+								if (disposed) return Promise.resolve(null);
+								return openWin32FontDialog(api, req, win, resolvedCompatProfile);
+							},
+							onColorDialog: (req) => {
+								if (disposed) return Promise.resolve(null);
+								return openWin32ColorDialog(api, req, win, resolvedCompatProfile);
 							},
 							onShellExecute: (req) => {
 								if (disposed) return false;

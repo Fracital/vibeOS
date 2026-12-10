@@ -12,6 +12,7 @@ import {
 	SharedControlBridge,
 } from '../../dos/worker';
 import {
+	HostVirtualCursor,
 	SubpixelDeltaAccumulator,
 	mapClientToGuestCoords,
 } from '../../dos/mouseSync';
@@ -212,7 +213,11 @@ class VibeDosHostApp {
 	private mouseEnabled = true;
 	private mouseIntegration = true;
 	private guestMouseActive = false;
+	private guestRawCapture = false;
+	private hostDomCursorActive = true;
 	private pointerInsideVideo = false;
+	private virtualCursorEl: HTMLDivElement | null = null;
+	private readonly virtualCursor = new HostVirtualCursor(720, 400);
 	private scaleMode: 'fit' | 'fill' | 'fixed' = 'fit';
 	private fixedScale = 1;
 	private seamlessMode = false;
@@ -702,13 +707,15 @@ class VibeDosHostApp {
 				this.paused = false;
 				this.running = true;
 				this.guestMouseActive = false;
+				this.guestRawCapture = false;
 				this.resetMouseSync();
-				this.updateCanvasCursor();
+				this.syncHostCursorState();
 				if (this.gpuActive) {
 					this.postToGpuWorker({ type: 'reset' });
 					this.syncGpuActiveState();
 				}
 				this.postToWorker({ type: 'reset' });
+				this.postToWorker({ type: 'set-host-cursor', active: this.hostDomCursorActive });
 				return;
 			}
 
@@ -766,7 +773,22 @@ class VibeDosHostApp {
 				if (typeof msg.keyboard === 'boolean') this.keyboardEnabled = msg.keyboard;
 				if (typeof msg.mouse === 'boolean') {
 					this.mouseEnabled = msg.mouse;
-					this.updateCanvasCursor();
+					this.syncHostCursorState();
+				}
+				if (
+					typeof msg.pointerSpeed === 'number' ||
+					typeof msg.enhancePointerPrecision === 'boolean' ||
+					typeof msg.mouseSpeed === 'number' ||
+					typeof msg.mouseThreshold1 === 'number' ||
+					typeof msg.mouseThreshold2 === 'number'
+				) {
+					this.virtualCursor.setSettings({
+						pointerSpeed: msg.pointerSpeed,
+						enhancePointerPrecision: msg.enhancePointerPrecision,
+						mouseSpeed: msg.mouseSpeed,
+						threshold1: msg.mouseThreshold1,
+						threshold2: msg.mouseThreshold2,
+					});
 				}
 				if (typeof msg.mouseIntegration === 'boolean') {
 					this.mouseIntegration = msg.mouseIntegration;
@@ -778,7 +800,7 @@ class VibeDosHostApp {
 						this.lockedDelta.reset();
 						this.pointerInsideVideo = false;
 					}
-					this.updateCanvasCursor();
+					this.syncHostCursorState();
 				}
 				if (typeof msg.focused === 'boolean') this.focused = msg.focused;
 				if (typeof msg.visible === 'boolean') {
@@ -991,7 +1013,9 @@ class VibeDosHostApp {
 					return;
 				}
 				this.guestMouseActive = false;
+				this.guestRawCapture = false;
 				this.resetMouseSync();
+				this.syncHostCursorState();
 				this.postToWorker(
 					{ type: 'restore-state', requestId: msg.requestId, stateBytes: msg.stateBytes },
 					[msg.stateBytes]
@@ -1036,8 +1060,9 @@ class VibeDosHostApp {
 		this.stopLoop();
 		this.terminateWorker();
 		this.guestMouseActive = false;
+		this.guestRawCapture = false;
 		this.resetMouseSync();
-		this.updateCanvasCursor();
+		this.syncHostCursorState();
 
 		try {
 			// Keep new URL(...) inline inside new Worker(...) so Vite bundles vibeDosWorkerEntry.ts as JS.
@@ -1172,6 +1197,7 @@ class VibeDosHostApp {
 			};
 			const transfer: Transferable[] = msg.stateBytes ? [msg.stateBytes] : [];
 			worker.postMessage(bootMsg, transfer);
+			this.syncHostCursorState();
 			this.startLoop();
 		} catch (error) {
 			this.terminateWorker();
@@ -1394,11 +1420,13 @@ class VibeDosHostApp {
 
 			case 'mouse-status': {
 				this.guestMouseActive = msg.active;
-				this.updateCanvasCursor();
+				this.guestRawCapture = Boolean(msg.rawCapture);
+				this.syncHostCursorState();
 				this.postToParent({
 					type: 'mouse-status',
 					active: msg.active,
 					absolute: msg.absolute,
+					rawCapture: this.guestRawCapture,
 				});
 				return;
 			}
@@ -1502,6 +1530,7 @@ class VibeDosHostApp {
 		if (!forceEmit && width === this.nativeWidth && height === this.nativeHeight) return;
 		this.nativeWidth = width;
 		this.nativeHeight = height;
+		this.virtualCursor.setBounds(width, height);
 		this.resetMouseSync();
 		this.updateCanvasCursor();
 		this.applyViewportFit();
@@ -1530,6 +1559,7 @@ class VibeDosHostApp {
 			const sizeChanged = width !== this.nativeWidth || height !== this.nativeHeight;
 			this.nativeWidth = width;
 			this.nativeHeight = height;
+			this.virtualCursor.setBounds(width, height);
 			this.canvas.width = width;
 			this.canvas.height = height;
 			ctx.imageSmoothingEnabled = this.shaderMode !== 'nearest';
@@ -1584,7 +1614,7 @@ class VibeDosHostApp {
 		const w = Math.max(1, this.nativeWidth);
 		const h = Math.max(1, this.nativeHeight);
 
-		if (this.seamlessMode || this.scaleMode === 'fill') {
+		if (!this.seamlessMode && this.scaleMode === 'fill') {
 			this.canvas.style.objectFit = 'fill';
 			this.canvas.style.aspectRatio = '';
 			this.canvas.style.width = '100%';
@@ -1595,7 +1625,7 @@ class VibeDosHostApp {
 		this.canvas.style.objectFit = 'contain';
 		this.canvas.style.aspectRatio = `${w} / ${h}`;
 
-		if (this.scaleMode === 'fit') {
+		if (this.seamlessMode || this.scaleMode === 'fit') {
 			// Fit exact aspect ratio cleanly inside the container so canvas.getBoundingClientRect()
 			// matches rendered guest pixels without stretching or tiny letterboxed windows.
 			const factor = Math.min(vpW / w, vpH / h);
@@ -1611,22 +1641,76 @@ class VibeDosHostApp {
 		}
 	}
 
+	private isPointerLocked(): boolean {
+		const lockEl = document.pointerLockElement;
+		return Boolean(
+			lockEl &&
+				(lockEl === this.canvas ||
+					this.container.contains(lockEl) ||
+					lockEl === document.body)
+		);
+	}
+
+	private ensureVirtualCursorElement(): HTMLDivElement {
+		if (this.virtualCursorEl) return this.virtualCursorEl;
+		const el = document.createElement('div');
+		el.setAttribute('aria-hidden', 'true');
+		el.style.position = 'fixed';
+		el.style.left = '0';
+		el.style.top = '0';
+		el.style.width = '18px';
+		el.style.height = '24px';
+		el.style.pointerEvents = 'none';
+		el.style.zIndex = '9999';
+		el.style.display = 'none';
+		el.style.willChange = 'transform';
+		el.innerHTML =
+			'<svg xmlns="http://www.w3.org/2000/svg" width="18" height="24" viewBox="0 0 18 24">' +
+			'<path d="M1 1 L1 19 L5.5 14.8 L9 22 L11.8 20.6 L8.3 13.5 L14.5 13.5 Z" ' +
+			'fill="#ffffff" stroke="#000000" stroke-width="1.4" stroke-linejoin="round"/></svg>';
+		this.container.appendChild(el);
+		this.virtualCursorEl = el;
+		return el;
+	}
+
+	private renderVirtualCursorOverlay(): void {
+		if (!this.virtualCursorEl || this.virtualCursorEl.style.display === 'none') return;
+		const rect = this.canvas.getBoundingClientRect();
+		if (rect.width <= 0 || rect.height <= 0) return;
+		const fitMode = !this.seamlessMode && this.scaleMode === 'fill' ? 'fill' : 'contain';
+		const coords = this.virtualCursor.mapToDisplayCoords(rect, fitMode);
+		this.virtualCursorEl.style.transform = `translate3d(${Math.round(coords.left)}px, ${Math.round(coords.top)}px, 0)`;
+	}
+
+	private syncHostCursorState(): void {
+		const locked = this.isPointerLocked();
+		// Host DOM always owns the cursor unless the guest explicitly requested raw relative
+		// capture (such as a 3D game hiding/locking the cursor) while Pointer Lock is active.
+		const hostOwnsCursor = !(locked && this.guestRawCapture);
+		this.hostDomCursorActive = hostOwnsCursor;
+		this.postToWorker({ type: 'set-host-cursor', active: hostOwnsCursor });
+		this.updateCanvasCursor();
+	}
+
 	private updateCanvasCursor(): void {
-		// Hide the redundant host cursor only in Mouse Integration ON mode while hovering
-		// over the active painted video rect and the guest OS has enabled its own cursor.
-		// In Mouse Integration OFF mode, show the host cursor until pointer lock hides it.
-		const isTextMode = this.nativeWidth === 720 && this.nativeHeight === 400;
-		const hideHostCursor =
-			this.mouseIntegration &&
-			this.mouseEnabled &&
-			!this.paused &&
-			!isTextMode &&
-			this.guestMouseActive &&
-			this.pointerInsideVideo;
-		const cursorValue = hideHostCursor ? 'none' : 'default';
+		const locked = this.isPointerLocked();
+		// Always show the native host DOM cursor when not pointer-locked so the slow emulated
+		// guest CPU never dictates cursor smoothness. Only hide the browser cursor under
+		// Pointer Lock, and in non-game desktop mode render our crisp 120Hz host DOM overlay.
+		const cursorValue = locked ? 'none' : 'default';
 		this.canvas.style.cursor = cursorValue;
 		this.container.style.cursor = cursorValue;
 		if (document.body) document.body.style.cursor = cursorValue;
+
+		const showVirtualOverlay =
+			locked && !this.guestRawCapture && this.running && !this.paused && this.mouseEnabled;
+		if (showVirtualOverlay) {
+			const el = this.ensureVirtualCursorElement();
+			el.style.display = 'block';
+			this.renderVirtualCursorOverlay();
+		} else if (this.virtualCursorEl) {
+			this.virtualCursorEl.style.display = 'none';
+		}
 	}
 
 	private resetMouseSync(): void {
@@ -1634,6 +1718,8 @@ class VibeDosHostApp {
 		this.mouseSynced = false;
 		this.guestMouseX = Math.floor(this.nativeWidth / 2);
 		this.guestMouseY = Math.floor(this.nativeHeight / 2);
+		this.virtualCursor.setBounds(this.nativeWidth, this.nativeHeight);
+		this.virtualCursor.setPosition(this.guestMouseX, this.guestMouseY);
 		this.lastMouseButtons = 0;
 		this.lockedDelta.reset();
 	}
@@ -1871,7 +1957,7 @@ class VibeDosHostApp {
 		};
 
 		window.addEventListener('keydown', (event: KeyboardEvent) => {
-			if (isPointerLocked()) {
+			if (this.isPointerLocked()) {
 				if (
 					event.code === 'ControlRight' ||
 					(event.ctrlKey && event.altKey && event.key.toLowerCase() === 'g')
@@ -1934,16 +2020,6 @@ class VibeDosHostApp {
 		const pointerButtonBit = (button: number): number =>
 			button === 0 ? 1 : button === 2 ? 2 : button === 1 ? 4 : 0;
 
-		const isPointerLocked = (): boolean => {
-			const lockEl = document.pointerLockElement;
-			return Boolean(
-				lockEl &&
-					(lockEl === this.canvas ||
-						this.container.contains(lockEl) ||
-						lockEl === document.body)
-			);
-		};
-
 		const forwardMouse = (
 			event: PointerEvent,
 			edge: 'enter' | 'move' | 'down' | 'up' = 'move'
@@ -1956,18 +2032,30 @@ class VibeDosHostApp {
 				buttons &= ~pointerButtonBit(event.button);
 			}
 
-			if (isPointerLocked()) {
-				// Pointer Lock mode (Mouse Integration OFF or explicit grab): use raw movementX/Y
-				// at 1.0x guest pixel ratio with sub-pixel remainder accumulation and pure relative
-				// deltas (no clamping to screen edges and no corner-homing jumps).
-				const { dx, dy } = this.lockedDelta.add(
-					event.movementX || 0,
-					event.movementY || 0
-				);
+			if (this.isPointerLocked()) {
 				const isButtonEdge = edge === 'down' || edge === 'up';
-				if (dx !== 0 || dy !== 0 || isButtonEdge || buttons !== this.lastMouseButtons) {
-					this.pushMouseDelta(dx, dy, buttons);
+				if (this.guestRawCapture) {
+					// Guest explicitly entered raw relative capture (e.g. 3D game): forward raw
+					// movementX/Y with sub-pixel remainder accumulation and no screen clamping.
+					const { dx, dy } = this.lockedDelta.add(
+						event.movementX || 0,
+						event.movementY || 0
+					);
+					if (dx !== 0 || dy !== 0 || isButtonEdge || buttons !== this.lastMouseButtons) {
+						this.pushMouseDelta(dx, dy, buttons);
+					}
+					return;
 				}
+				// Desktop Pointer Lock mode (e.g. Mouse Integration OFF): host DOM owns the cursor
+				// at 120Hz with Windows pointer speed and ballistic acceleration, syncing exact (x, y)
+				// straight into the guest kernel without letting the emulated CPU throttle pointer motion.
+				const moved = this.virtualCursor.applyDelta(
+					event.movementX || 0,
+					event.movementY || 0,
+					event.timeStamp
+				);
+				this.renderVirtualCursorOverlay();
+				this.syncGuestCursorTo(moved.x, moved.y, buttons, isButtonEdge);
 				return;
 			}
 
@@ -1978,13 +2066,14 @@ class VibeDosHostApp {
 
 			const rect = this.canvas.getBoundingClientRect();
 			if (rect.width <= 0 || rect.height <= 0) return;
+			const fitMode = !this.seamlessMode && this.scaleMode === 'fill' ? 'fill' : 'contain';
 			const mapped = mapClientToGuestCoords(
 				event.clientX,
 				event.clientY,
 				rect,
 				this.nativeWidth,
 				this.nativeHeight,
-				'contain'
+				fitMode
 			);
 			const wasInside = this.pointerInsideVideo;
 			if (mapped.inside !== this.pointerInsideVideo) {
@@ -2008,6 +2097,10 @@ class VibeDosHostApp {
 			forwardMouse(event, 'enter');
 		};
 		this.onCanvasPointerLeave = () => {
+			if (this.seamlessMode && this.port) {
+				this.lastSeamlessPointerSentMs = performance.now();
+				this.postToParent({ type: 'seamless-pointer', normX: -1, normY: -1 });
+			}
 			if (this.pointerInsideVideo) {
 				this.pointerInsideVideo = false;
 				this.updateCanvasCursor();
@@ -2033,7 +2126,7 @@ class VibeDosHostApp {
 			window.focus();
 			this.canvas.focus({ preventScroll: true });
 			this.postToParent({ type: 'focus-request' });
-			if (!this.mouseIntegration && !isPointerLocked()) {
+			if (!this.mouseIntegration && !this.isPointerLocked()) {
 				if (this.running && !this.paused && this.mouseEnabled) {
 					this.lockMouse();
 				}
@@ -2054,7 +2147,7 @@ class VibeDosHostApp {
 			window.focus();
 			this.canvas.focus({ preventScroll: true });
 			this.postToParent({ type: 'focus-request' });
-			if (!this.mouseIntegration && !isPointerLocked()) {
+			if (!this.mouseIntegration && !this.isPointerLocked()) {
 				if (this.running && !this.paused && this.mouseEnabled) {
 					this.lockMouse();
 				}
@@ -2073,9 +2166,13 @@ class VibeDosHostApp {
 		});
 
 		document.addEventListener('pointerlockchange', () => {
-			const locked = isPointerLocked();
+			const locked = this.isPointerLocked();
 			this.lockedDelta.reset();
-			this.updateCanvasCursor();
+			if (locked) {
+				this.virtualCursor.setBounds(this.nativeWidth, this.nativeHeight);
+				this.virtualCursor.setPosition(this.guestMouseX, this.guestMouseY);
+			}
+			this.syncHostCursorState();
 			this.postToParent({ type: 'pointer-lock', locked });
 		});
 

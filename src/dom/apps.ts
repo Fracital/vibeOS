@@ -24,12 +24,26 @@ import { openRistrettoWindow } from './ristretto';
 import { openRemminaWindow } from './remmina';
 import { launchStandaloneEmulator } from './emulator';
 import {
+	launchWin32Command,
 	openBundledWin32App,
 	openEmulatedWinXpApp,
 	openSupermiumWin32App,
+	openWin32ExeFromVmDisk,
 	withWin32CompatProfile,
 	withWin32SessionShutdown,
 } from './win32Runner';
+import {
+	getMountedVmDisk,
+	parseVmMountPath,
+	vmMountPathToWinPath,
+	type MountedVmDisk,
+} from './vmDiskMount';
+import {
+	extractWindowsExtension,
+	parseWindowsDriveContext,
+	queryWindowsFileAssociations,
+	WINDOWS_DIRECT_EXEC_EXTENSIONS,
+} from '../nt/windowsFileAssoc';
 import {
 	MINECRAFT_1122_FALLBACK_ICON,
 	MINECRAFT_1122_ICON,
@@ -60,7 +74,7 @@ import {
 import './catalog.css';
 import type { InstalledSite } from './catalog';
 import type { VibeosApp } from './appRegistry';
-import { addApplicationResolver, provideIcon, refreshUserApplications, setUserApplicationSeed, setVibeosApplications } from './appRegistry';
+import { addApplicationResolver, openVibeosApp, provideIcon, refreshUserApplications, setUserApplicationSeed, setVibeosApplications } from './appRegistry';
 // a static import that the lite build tree-shakes with the call below (a
 // dynamic import would still emit the native chunk into dist-lite)
 import { installNativeApplications } from './nativeApplications';
@@ -1913,6 +1927,132 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			return undefined;
 		}
 	};
+	const VM_WINDOWS_SEARCH_DIRS = [
+		'/WINDOWS/system32',
+		'/WINNT/system32',
+		'/Windows/System32',
+		'/WINDOWS',
+		'/WINNT',
+		'/Windows',
+		'/Program Files/Windows NT/Accessories',
+		'/Program Files/Accessories',
+		'/Program Files/Internet Explorer',
+		'/Program Files/Windows Media Player',
+	];
+	const FALLBACK_VIBEDOS_APP_BY_EXE: Readonly<Record<string, string>> = {
+		'notepad.exe': 'win2k-notepad',
+		'mspaint.exe': 'winxp-mspaint',
+		'pbrush.exe': 'winxp-mspaint',
+		'wordpad.exe': 'winxp-wordpad',
+		'write.exe': 'winxp-wordpad',
+		'regedit.exe': 'win2k-regedit',
+		'cmd.exe': 'win2k-cmd',
+		'command.com': 'win2k-cmd',
+		'wmplayer.exe': 'winxp-mplay32',
+		'mplayer2.exe': 'winxp-mplay32',
+		'mplay32.exe': 'winxp-mplay32',
+		'explorer.exe': 'win2k-explorer',
+		'calc.exe': 'win2k-calc',
+	};
+	const findNativeExeOnMount = async (
+		mount: MountedVmDisk,
+		exeName: string,
+		preferredRelPath?: string,
+	): Promise<string | null> => {
+		if (preferredRelPath) {
+			try {
+				if (await mount.exists(preferredRelPath)) return preferredRelPath;
+			} catch {
+				// fall through to directory scan
+			}
+		}
+		const target = exeName.toLowerCase();
+		for (const dir of VM_WINDOWS_SEARCH_DIRS) {
+			try {
+				const entries = await mount.listDir(dir);
+				const hit = entries.find((entry) => !entry.directory && entry.name.toLowerCase() === target);
+				if (hit) return hit.relPath;
+			} catch {
+				// directory not present on this Windows edition
+			}
+		}
+		return null;
+	};
+	const launchWithVibeDos = async (desktopApi: DesktopAPI, rawArgs: readonly string[]): Promise<void> => {
+		let vmAppExe: string | undefined;
+		let exeRelPath: string | undefined;
+		const positional: string[] = [];
+		for (let i = 0; i < rawArgs.length; i++) {
+			const token = rawArgs[i];
+			if (token === '--vm-app' && i + 1 < rawArgs.length) {
+				vmAppExe = rawArgs[++i];
+			} else if (token === '--exe-rel' && i + 1 < rawArgs.length) {
+				exeRelPath = rawArgs[++i];
+			} else {
+				positional.push(token);
+			}
+		}
+
+		const targetPath = firstPath(positional);
+		const extraArgs = positional.slice(1);
+		if (!targetPath) {
+			openVibeosApp('win2k-cmd');
+			return;
+		}
+
+		const vmParsed = parseVmMountPath(targetPath);
+		if (vmParsed) {
+			const mount = vmParsed.mount ?? getMountedVmDisk(vmParsed.vmId);
+			const targetWinPath = vmMountPathToWinPath(vmParsed.vmId, vmParsed.relPath);
+			if (vmAppExe) {
+				if (mount) {
+					const foundExe = await findNativeExeOnMount(mount, vmAppExe, exeRelPath);
+					if (foundExe) {
+						openWin32ExeFromVmDisk(desktopApi, mount, foundExe, [targetWinPath]);
+						return;
+					}
+				}
+				const fallbackId = FALLBACK_VIBEDOS_APP_BY_EXE[vmAppExe.toLowerCase()];
+				if (fallbackId && openVibeosApp(fallbackId, [targetWinPath])) return;
+				launchWin32Command(desktopApi, vmAppExe, targetWinPath);
+				return;
+			}
+
+			const ext = extractWindowsExtension(vmParsed.relPath);
+			if (mount && WINDOWS_DIRECT_EXEC_EXTENSIONS.has(ext)) {
+				openWin32ExeFromVmDisk(desktopApi, mount, vmParsed.relPath, extraArgs);
+				return;
+			}
+
+			const recs = queryWindowsFileAssociations(vmParsed.relPath, { vmId: vmParsed.vmId });
+			const primary = recs.find((rec) => rec.exeName && rec.exeName !== '%1');
+			if (primary) {
+				if (mount) {
+					const foundExe = await findNativeExeOnMount(mount, primary.exeName, primary.exeRelPath);
+					if (foundExe) {
+						openWin32ExeFromVmDisk(desktopApi, mount, foundExe, [targetWinPath]);
+						return;
+					}
+				}
+				const fallbackId = FALLBACK_VIBEDOS_APP_BY_EXE[primary.exeName.toLowerCase()];
+				if (fallbackId && openVibeosApp(fallbackId, [targetWinPath])) return;
+			}
+			if (mount) {
+				openWin32ExeFromVmDisk(desktopApi, mount, vmParsed.relPath, extraArgs);
+			}
+			return;
+		}
+
+		const driveCtx = parseWindowsDriveContext(targetPath);
+		const winTarget = driveCtx ? driveCtx.winPath : `Z:${targetPath.replace(/\//g, '\\')}`;
+		if (vmAppExe) {
+			const fallbackId = FALLBACK_VIBEDOS_APP_BY_EXE[vmAppExe.toLowerCase()];
+			if (fallbackId && openVibeosApp(fallbackId, [winTarget])) return;
+			launchWin32Command(desktopApi, vmAppExe, winTarget);
+			return;
+		}
+		launchWin32Command(desktopApi, targetPath, extraArgs.join(' '));
+	};
 	const apps: VibeosApp[] = [
 		settings('settings-manager', 'Settings Manager', 'categories/24/xfce4-settings.png', 'manager', 'Graphical Settings Manager for vibeOS'),
 		settings('settings-appearance', 'Appearance', 'apps/24/preferences-desktop-theme.png', 'appearance', 'Customize the look of your desktop'),
@@ -2402,6 +2542,30 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			launch: (args) => openMinecraft1122(api, args ?? []),
 		},
 		{
+			id: 'vibedos',
+			name: 'vibeDOS',
+			genericName: 'Windows Compatibility Layer',
+			comment: 'Run Windows executables and native Windows applications with vibeDOS',
+			icon: iconUrl('mimetypes/24/application-x-executable.png'),
+			categories: ['Wine', 'System'],
+			keywords: ['vibedos', 'wine', 'windows', 'exe', 'com', 'bat', 'cmd', 'msi', 'win32', 'dos'],
+			accepts: 'files',
+			mimeTypes: [
+				'application/vnd.microsoft.portable-executable',
+				'application/x-ms-dos-executable',
+				'application/x-dosexec',
+				'application/x-msdownload',
+				'application/x-msdos-program',
+				'application/x-bat',
+				'application/x-cmd',
+				'application/x-msi',
+				'application/x-executable',
+			],
+			launch: (args) => {
+				void launchWithVibeDos(api, args ?? []);
+			},
+		},
+		{
 			id: 'vibedos-java',
 			name: 'vibeDOS Java 8 Runtime',
 			genericName: 'Java 8 JVM',
@@ -2707,8 +2871,10 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 						title: 'Media Player',
 						exePath: 'WINDOWS/system32/mplay32.exe',
 						icon: winxpIcon('applications-multimedia.png'),
-						width: 350,
+						width: 400,
 						height: 126,
+						minWidth: 260,
+						minHeight: 120,
 					},
 					args
 				),

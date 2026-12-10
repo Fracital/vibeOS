@@ -1590,69 +1590,55 @@
 	opacity: 0.45;
 }
 
+/* Authentic VirtualBox 7.x Top Menubar (24px crisp system face, subtle hairline bottom border) */
+.vibebox-runtime-menubar.vo-gtk-menubar {
+	height: 24px;
+	min-height: 24px;
+	padding: 0 2px;
+	background: var(--gtk-bg, #f0f0f0);
+	color: var(--gtk-fg, #222222);
+	border-bottom: 1px solid var(--gtk-borders, #b8b8b8);
+	box-shadow: none;
+	font-size: 12px;
+	align-items: center;
+}
+
+.vibebox-runtime-menubar .vo-gtk-menubar-item {
+	height: 22px;
+	min-height: 22px;
+	padding: 0 8px;
+	border: 1px solid transparent;
+	border-radius: 0;
+	box-shadow: none;
+	line-height: 20px;
+}
+
+.vibebox-runtime-menubar .vo-gtk-menubar-item:hover {
+	background: rgba(128, 128, 128, 0.14);
+	border-color: rgba(128, 128, 128, 0.25);
+}
+
+.vibebox-runtime-menubar .vo-gtk-menubar-item.vo-selected {
+	background: var(--gtk-selected-bg, #3584e4);
+	color: var(--gtk-selected-fg, #ffffff);
+	border-color: var(--gtk-selected-bg, #3584e4);
+	box-shadow: none;
+}
+
 .vibebox-led.vibebox-led-seamless {
-	opacity: 1;
-	padding: 0 6px;
-	border: 1px solid rgba(128, 128, 128, 0.35);
-	background: rgba(128, 128, 128, 0.08);
-	border-radius: 3px;
+	opacity: 0.72;
 }
 
 .vibebox-led.vibebox-led-seamless:hover {
-	background: rgba(53, 132, 228, 0.16);
-	border-color: rgba(53, 132, 228, 0.55);
+	opacity: 1;
+	background: rgba(128, 128, 128, 0.16);
+	border-color: var(--gtk-borders, #b8b8b8);
 }
 
 .vibebox-led.vibebox-led-seamless.vibebox-led-seamless-on {
-	background: rgba(53, 132, 228, 0.24);
-	border-color: #3584e4;
-	color: #1b6acb;
-}
-
-.vibebox-menubar-actions {
-	margin-left: auto;
-	display: inline-flex;
-	align-items: center;
-	gap: 4px;
-	padding: 0 6px;
-	flex-shrink: 0;
-}
-
-.vibebox-menubar-quickbtn {
-	display: inline-flex;
-	align-items: center;
-	gap: 4px;
-	height: 19px;
-	padding: 0 7px;
-	border: 1px solid rgba(128, 128, 128, 0.38);
-	border-radius: 3px;
-	background: rgba(128, 128, 128, 0.1);
-	color: inherit;
-	font: inherit;
-	font-size: 11px;
-	font-weight: 600;
-	line-height: 1;
-	cursor: var(--vo-cursor-default, default);
-	appearance: none;
-	white-space: nowrap;
-}
-
-.vibebox-menubar-quickbtn:hover {
-	background: rgba(53, 132, 228, 0.18);
+	opacity: 1;
+	background: rgba(53, 132, 228, 0.2);
 	border-color: rgba(53, 132, 228, 0.65);
-}
-
-.vibebox-menubar-quickbtn.is-active {
-	background: rgba(53, 132, 228, 0.24);
-	border-color: #3584e4;
-	color: #1b6acb;
-}
-
-.vibebox-menubar-seamless img {
-	display: block;
-	width: 14px;
-	height: 14px;
-	flex-shrink: 0;
 }
 
 .vibebox-led-icon {
@@ -2008,12 +1994,11 @@
 
 .vibebox-seamless-canvas {
 	position: absolute;
-	inset: 0;
-	width: 100% !important;
-	height: 100% !important;
+	left: 0;
+	top: 0;
 	max-width: 100%;
 	max-height: 100%;
-	object-fit: fill;
+	object-fit: contain;
 	background: transparent;
 	pointer-events: none;
 	image-rendering: pixelated;
@@ -2021,96 +2006,165 @@
 	z-index: 3;
 }
 
+/* Authentic VirtualBox 7.x UIMiniToolBar (trapezoid dark metallic floating bar) */
 .vibebox-mini-toolbar-wrap {
 	position: absolute;
 	left: 0;
 	right: 0;
-	bottom: 0;
-	height: 36px;
+	height: 30px;
 	z-index: 25;
 	display: flex;
-	align-items: flex-end;
 	justify-content: center;
 	pointer-events: none;
+	filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.55));
+}
+
+.vibebox-mini-toolbar-wrap.is-top {
+	top: 0;
+	bottom: auto;
+	align-items: flex-start;
+}
+
+.vibebox-mini-toolbar-wrap.is-bottom {
+	bottom: 0;
+	top: auto;
+	align-items: flex-end;
 }
 
 .vibebox-mini-toolbar {
 	display: inline-flex;
 	align-items: center;
 	gap: 4px;
-	padding: 4px 10px;
-	background: rgba(24, 27, 32, 0.9);
-	backdrop-filter: blur(8px);
-	-webkit-backdrop-filter: blur(8px);
-	border: 1px solid rgba(255, 255, 255, 0.22);
-	border-bottom: none;
-	border-radius: 6px 6px 0 0;
-	box-shadow: 0 -2px 12px rgba(0, 0, 0, 0.42);
-	color: #f0f3f7;
-	font-size: 11px;
+	height: 26px;
+	padding: 0 18px;
+	background: linear-gradient(180deg, #4b5059 0%, #31353c 52%, #23262c 100%);
+	color: #eef2f7;
+	font-size: 11.5px;
 	pointer-events: auto !important;
-	transform: translateY(calc(100% - 4px));
-	transition: transform 150ms ease, background 150ms ease;
+	transition: transform 150ms ease;
 	user-select: none;
 }
 
+.vibebox-mini-toolbar-wrap.is-top .vibebox-mini-toolbar {
+	border-bottom: 1px solid rgba(255, 255, 255, 0.24);
+	box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+	clip-path: polygon(0 0, 100% 0, calc(100% - 14px) 100%, 14px 100%);
+	transform: translateY(calc(-100% + 4px));
+}
+
+.vibebox-mini-toolbar-wrap.is-bottom .vibebox-mini-toolbar {
+	border-top: 1px solid rgba(255, 255, 255, 0.24);
+	box-shadow: inset 0 -1px 0 rgba(255, 255, 255, 0.14);
+	clip-path: polygon(14px 0, calc(100% - 14px) 0, 100% 100%, 0 100%);
+	transform: translateY(calc(100% - 4px));
+}
+
 .vibebox-mini-toolbar-wrap:hover .vibebox-mini-toolbar,
-.vibebox-mini-toolbar-wrap.is-pinned .vibebox-mini-toolbar {
+.vibebox-mini-toolbar-wrap.is-pinned .vibebox-mini-toolbar,
+.vibebox-mini-toolbar-wrap.is-menu-open .vibebox-mini-toolbar {
 	transform: translateY(0);
 }
 
-.vibebox-mini-vm-name {
-	font-weight: 700;
-	font-size: 11px;
-	color: #dbe8fa;
-	padding: 0 6px 0 4px;
+.vibebox-mini-menu-host {
+	display: inline-flex;
+	align-items: center;
+	border-left: 1px solid rgba(255, 255, 255, 0.16);
 	border-right: 1px solid rgba(255, 255, 255, 0.16);
-	margin-right: 2px;
-	max-width: 150px;
+	padding: 0 3px;
+	margin: 0 2px;
+}
+
+.vibebox-mini-menubar.vo-gtk-menubar {
+	height: 22px;
+	min-height: 22px;
+	background: transparent;
+	color: #eef2f7;
+	border: none;
+	box-shadow: none;
+	font-size: 11.5px;
+	align-items: center;
+}
+
+.vibebox-mini-menubar .vo-gtk-menubar-item {
+	height: 20px;
+	min-height: 20px;
+	padding: 0 6px;
+	border-radius: 2px;
+	color: #eef2f7;
+	line-height: 20px;
+}
+
+.vibebox-mini-menubar .vo-gtk-menubar-item:hover {
+	background: rgba(255, 255, 255, 0.15);
+	color: #ffffff;
+}
+
+.vibebox-mini-menubar .vo-gtk-menubar-item.vo-selected {
+	background: #3584e4;
+	color: #ffffff;
+	box-shadow: none;
+}
+
+.vibebox-mini-vm-name {
+	font-weight: 600;
+	font-size: 11px;
+	color: #c9d6e6;
+	padding: 0 6px;
+	max-width: 140px;
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
 
-.vibebox-mini-btn {
-	background: rgba(255, 255, 255, 0.08);
-	color: #f4f6f8;
-	border: 1px solid rgba(255, 255, 255, 0.18);
-	border-radius: 3px;
-	padding: 2px 7px;
-	font-family: inherit;
-	font-size: 11px;
-	line-height: 1.3;
-	cursor: pointer;
-	white-space: nowrap;
-	transition: background 120ms ease, border-color 120ms ease;
+.vibebox-mini-win-actions {
+	display: inline-flex;
+	align-items: center;
+	gap: 2px;
+	padding-left: 4px;
+	border-left: 1px solid rgba(255, 255, 255, 0.16);
 }
 
-.vibebox-mini-btn:hover {
-	background: rgba(255, 255, 255, 0.18);
-	border-color: rgba(255, 255, 255, 0.36);
+.vibebox-mini-icon-btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 20px;
+	height: 20px;
+	padding: 0;
+	border: 1px solid transparent;
+	border-radius: 2px;
+	background: transparent;
+	color: #e6ecf2;
+	cursor: var(--vo-cursor-default, default);
+	appearance: none;
+	transition: background 110ms ease, border-color 110ms ease, transform 110ms ease;
 }
 
-.vibebox-mini-btn.is-active {
-	background: rgba(53, 132, 228, 0.42);
-	border-color: rgba(110, 178, 255, 0.72);
+.vibebox-mini-icon-btn:hover {
+	background: rgba(255, 255, 255, 0.16);
+	border-color: rgba(255, 255, 255, 0.25);
 	color: #ffffff;
 }
 
-.vibebox-mini-btn-accent {
-	background: rgba(45, 118, 214, 0.85);
-	border-color: rgba(120, 184, 255, 0.7);
+.vibebox-mini-pin-btn svg {
+	transform: rotate(45deg);
+	transition: transform 140ms ease;
+}
+
+.vibebox-mini-pin-btn.is-pinned {
+	background: rgba(53, 132, 228, 0.45);
+	border-color: rgba(120, 184, 255, 0.72);
 	color: #ffffff;
-	font-weight: 600;
 }
 
-.vibebox-mini-btn-accent:hover {
-	background: rgba(62, 136, 232, 0.95);
+.vibebox-mini-pin-btn.is-pinned svg {
+	transform: rotate(0deg);
 }
 
-.vibebox-mini-btn-danger:hover {
-	background: rgba(208, 56, 56, 0.82);
-	border-color: rgba(255, 130, 130, 0.7);
+.vibebox-mini-close-btn:hover {
+	background: rgba(212, 54, 54, 0.88);
+	border-color: rgba(255, 138, 138, 0.72);
+	color: #ffffff;
 }
 
 @media (max-width: 640px) {

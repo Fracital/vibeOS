@@ -645,3 +645,90 @@ test('Shutdown APIs: ExitWindowsEx, InitiateSystemShutdown(Ex)A/W, NtShutdownSys
 
 	assert.deepEqual(received, [0x0008, 0x0005, 0x0002, 0x0006, 0x0001, 0x0008]);
 });
+
+test('ChooseFontW, CreateFontIndirectW, WM_SETFONT, and ChooseColorW', async () => {
+	let capturedFontReq = null;
+	let fontReturn = {
+		faceName: 'Consolas',
+		pointSize: 18,
+		weight: 700,
+		italic: true,
+		underline: true,
+		strikeOut: true,
+		rgbColors: 0x00ff0080,
+	};
+	let colorReturn = 0x00112233;
+	const { mem, hle, callApi, allocWStr } = createHarness({
+		onFontDialog: async (req) => {
+			capturedFontReq = req;
+			return fontReturn;
+		},
+		onColorDialog: async () => colorReturn,
+	});
+
+	// Allocate LOGFONTW (92 bytes) and CHOOSEFONTW (60 bytes)
+	const lpLogFont = mem.heapAlloc(92, true);
+	mem.writeU32(lpLogFont + 0, (-13) >>> 0); // ~10pt
+	mem.writeU32(lpLogFont + 16, 400);
+	mem.writeWString(lpLogFont + 28, 'Lucida Console');
+
+	const lpcf = mem.heapAlloc(60, true);
+	mem.writeU32(lpcf + 0, 60);
+	mem.writeU32(lpcf + 12, lpLogFont);
+	mem.writeU32(lpcf + 16, 100);
+	mem.writeU32(lpcf + 20, 0x0141); // CF_SCREENFONTS | CF_INITTOLOGFONTSTRUCT | CF_EFFECTS
+	mem.writeU32(lpcf + 24, 0x000000ff);
+
+	const ok = await callApi('comdlg32.dll', 'ChooseFontW', [lpcf]);
+	assert.equal(ok, 1);
+	assert.equal(capturedFontReq.faceName, 'Lucida Console');
+	assert.equal(capturedFontReq.pointSize, 10);
+	assert.equal(capturedFontReq.weight, 400);
+	assert.equal(mem.readI32(lpLogFont + 0), -24); // -Math.round(18 * 96 / 72)
+	assert.equal(mem.readI32(lpLogFont + 16), 700);
+	assert.equal(mem.readU8(lpLogFont + 20), 1);
+	assert.equal(mem.readU8(lpLogFont + 21), 1);
+	assert.equal(mem.readU8(lpLogFont + 22), 1);
+	assert.equal(mem.readWString(lpLogFont + 28), 'Consolas');
+	assert.equal(mem.readI32(lpcf + 16), 180);
+	assert.equal(mem.readU32(lpcf + 24), 0x00ff0080);
+
+	// CreateFontIndirectW + WM_SETFONT on an Edit control propagates font to snapshot
+	const hFont = await callApi('gdi32.dll', 'CreateFontIndirectW', [lpLogFont]);
+	assert.ok(hFont > 0);
+	const editHwnd = await callApi('user32.dll', 'CreateWindowExW', [
+		0, allocWStr('EDIT'), allocWStr('Notepad text'), 0x5000_0004, 0, 0, 300, 200, 0, 0, 0, 0,
+	]);
+	assert.ok(editHwnd > 0);
+	await callApi('user32.dll', 'SendMessageW', [editHwnd, 0x0030 /* WM_SETFONT */, hFont, 1]);
+	assert.equal(await callApi('user32.dll', 'SendMessageW', [editHwnd, 0x0031 /* WM_GETFONT */, 0, 0]), hFont);
+
+	const tree = hle.getWindowTreeSnapshot();
+	const editSnap = tree.windows.find((w) => w.hwnd === editHwnd);
+	assert.ok(editSnap && editSnap.font);
+	assert.deepEqual(editSnap.font, {
+		faceName: 'Consolas',
+		heightPx: 24,
+		weight: 700,
+		italic: true,
+		underline: true,
+		strikeOut: true,
+	});
+
+	// Cancel returns 0 and leaves LOGFONTW intact
+	fontReturn = null;
+	const cancelled = await callApi('comdlg32.dll', 'ChooseFontW', [lpcf]);
+	assert.equal(cancelled, 0);
+	assert.equal(mem.readWString(lpLogFont + 28), 'Consolas');
+
+	// ChooseColorW OK and Cancel
+	const lpcc = mem.heapAlloc(36, true);
+	mem.writeU32(lpcc + 0, 36);
+	mem.writeU32(lpcc + 12, 0x00000000);
+	assert.equal(await callApi('comdlg32.dll', 'ChooseColorW', [lpcc]), 1);
+	assert.equal(mem.readU32(lpcc + 12), 0x00112233);
+
+	colorReturn = null;
+	assert.equal(await callApi('comdlg32.dll', 'ChooseColorW', [lpcc]), 0);
+	assert.equal(mem.readU32(lpcc + 12), 0x00112233);
+});
