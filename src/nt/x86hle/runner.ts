@@ -329,7 +329,7 @@ export class X86HleKernel {
 	private readonly maxSteps: number;
 	private readonly callbacks: X86HleKernelCallbacks;
 	private readonly timers = new Map<string, RegisteredTimer>();
-	private lastTreeSignature = '';
+	private lastRenderedTreeVersion = -1;
 
 	constructor(options: X86HleRunOptions) {
 		this.kernel = options.kernel;
@@ -746,13 +746,9 @@ export class X86HleKernel {
 			}
 		}
 
-		if (this.callbacks.onWindowTreeUpdate) {
-			const tree = this.win32.getWindowTreeSnapshot();
-			const sig = JSON.stringify(tree);
-			if (sig !== this.lastTreeSignature) {
-				this.lastTreeSignature = sig;
-				this.callbacks.onWindowTreeUpdate(tree);
-			}
+		if (this.callbacks.onWindowTreeUpdate && this.win32.windowTreeVersion !== this.lastRenderedTreeVersion) {
+			this.lastRenderedTreeVersion = this.win32.windowTreeVersion;
+			this.callbacks.onWindowTreeUpdate(this.win32.getWindowTreeSnapshot());
 		}
 
 		return {

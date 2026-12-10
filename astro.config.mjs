@@ -45,6 +45,10 @@ const portModule = /\/src\/xfce\/(?!screenshooter\/|fastfetch\/(?:tests|tools)\/
 const electronModule = /\/src\/electron\//;
 const gitModule = /\/node_modules\/isomorphic-git\//;
 const entryOnlyModule = /(?:\/src\/pages\/index\.astro|\/src\/dom\/(?:desktop|apps)\.ts$)/;
+// Separate-origin vibeDOS host page and emulator runtime stay out of the main
+// desktop chunk; vibeDosProtocol.ts is a tiny zero-dep leaf shared by both.
+const vibeDosHostModule = /(?:\/src\/pages\/vibedos-host\.astro|\/src\/dom\/vibebox\/vibeDos(?:Host|GpuWorker)\.ts$|\/src\/dos\/)/;
+const vibeDosProtocolModule = /\/src\/dom\/vibebox\/vibeDosProtocol\.ts$/;
 
 // only the two self-contained pixbuf modules may take the literal-pool path.
 // the final protected asset still gets its content hash in protect-build.
@@ -168,6 +172,8 @@ export default defineConfig({
 		headers: {
 			'Cross-Origin-Opener-Policy': 'same-origin',
 			'Cross-Origin-Embedder-Policy': 'credentialless',
+			'Cross-Origin-Resource-Policy': 'cross-origin',
+			'Origin-Agent-Cluster': '?1',
 		},
 	},
 	vite: {
@@ -194,6 +200,8 @@ export default defineConfig({
 										priority: 3,
 									},
 									{name: 'git', test: gitModule, priority: 3},
+									{name: 'vibedos-protocol', test: vibeDosProtocolModule, priority: 3},
+									{name: 'vibedos-host', test: vibeDosHostModule, priority: 3},
 									{
 										name: 'desktop',
 										test: id =>
@@ -202,13 +210,18 @@ export default defineConfig({
 											!portModule.test(id) &&
 											!electronModule.test(id) &&
 											!gitModule.test(id) &&
+											!vibeDosHostModule.test(id) &&
+											!vibeDosProtocolModule.test(id) &&
 											!entryOnlyModule.test(id),
 										priority: 2,
 									},
 									{name: 'electron', test: electronModule, priority: 1},
 								],
 							},
-							entryFileNames: '_astro/e.[hash].js',
+							entryFileNames: chunk =>
+								chunk.facadeModuleId && /\/src\/pages\/vibedos-host\.astro/.test(chunk.facadeModuleId)
+									? '_astro/vh.[hash].js'
+									: '_astro/e.[hash].js',
 							chunkFileNames: chunk =>
 								chunk.name === 'vgtk-pixops' ||
 								chunk.name === 'vgtk-text' ||
@@ -240,6 +253,8 @@ export default defineConfig({
 				server.middlewares.use((_request, response, next) => {
 					response.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
 					response.setHeader('Cross-Origin-Embedder-Policy', 'credentialless');
+					response.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+					response.setHeader('Origin-Agent-Cluster', '?1');
 					next();
 				});
 			},
@@ -247,6 +262,8 @@ export default defineConfig({
 				server.middlewares.use((_request, response, next) => {
 					response.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
 					response.setHeader('Cross-Origin-Embedder-Policy', 'credentialless');
+					response.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+					response.setHeader('Origin-Agent-Cluster', '?1');
 					next();
 				});
 			},
@@ -255,6 +272,8 @@ export default defineConfig({
 			headers: {
 				'Cross-Origin-Opener-Policy': 'same-origin',
 				'Cross-Origin-Embedder-Policy': 'credentialless',
+				'Cross-Origin-Resource-Policy': 'cross-origin',
+				'Origin-Agent-Cluster': '?1',
 			},
 		},
 	},

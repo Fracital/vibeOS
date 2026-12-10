@@ -31,6 +31,7 @@ export interface IdeBlockDevice {
 	readonly sizeBytes: number;
 	readonly readOnly?: boolean;
 	readSectors(lba: number, count: number): Uint8Array;
+	readSectorsInto?(lba: number, count: number, dest: Uint8Array, destOffset: number): boolean;
 	writeSectors?(lba: number, data: Uint8Array): void;
 }
 
@@ -47,12 +48,27 @@ export class MemoryIdeBlockDevice implements IdeBlockDevice {
 		return this.data.byteLength;
 	}
 
-	readSectors(lba: number, count: number): Uint8Array {
-		const out = new Uint8Array(count * IDE_SECTOR_SIZE);
+	readSectorsInto(lba: number, count: number, dest: Uint8Array, destOffset = 0): boolean {
+		if (count <= 0) return true;
+		const totalBytes = count * IDE_SECTOR_SIZE;
+		if (destOffset < 0 || destOffset + totalBytes > dest.byteLength) return false;
 		const byteOff = lba * IDE_SECTOR_SIZE;
-		if (byteOff < 0 || byteOff >= this.data.byteLength) return out;
-		const avail = Math.min(out.byteLength, this.data.byteLength - byteOff);
-		out.set(this.data.subarray(byteOff, byteOff + avail), 0);
+		if (byteOff < 0 || byteOff >= this.data.byteLength) {
+			dest.fill(0, destOffset, destOffset + totalBytes);
+			return true;
+		}
+		const avail = Math.min(totalBytes, this.data.byteLength - byteOff);
+		dest.set(this.data.subarray(byteOff, byteOff + avail), destOffset);
+		if (avail < totalBytes) {
+			dest.fill(0, destOffset + avail, destOffset + totalBytes);
+		}
+		return true;
+	}
+
+	readSectors(lba: number, count: number): Uint8Array {
+		const out = new Uint8Array(Math.max(0, count) * IDE_SECTOR_SIZE);
+		if (count <= 0) return out;
+		this.readSectorsInto(lba, count, out, 0);
 		return out;
 	}
 
@@ -145,9 +161,9 @@ export class IdeController implements IoPortHandler {
 	private controlReg = 0x00; // bit 1 = nIEN, bit 2 = SRST
 	private irqPending = false;
 
-	// PIO transfer state
+	// PIO transfer state (preallocated 128 KiB buffer covers max 256-sector ATA transfers)
 	private transferDir: TransferDirection = 'none';
-	private transferBuf: Uint8Array = new Uint8Array(0);
+	private transferBuf: Uint8Array = new Uint8Array(128 * 1024);
 	private transferOffset = 0;
 	private transferLength = 0;
 	private transferLba = 0;
@@ -236,22 +252,34 @@ export class IdeController implements IoPortHandler {
 		}
 	}
 
-	private readDriveSectors(drive: IdeDriveState, lba: number, count: number): Uint8Array {
-		const out = new Uint8Array(count * IDE_SECTOR_SIZE);
-		if (drive.cowOverlay.size === 0) {
-			const raw = drive.device.readSectors(lba, count);
-			out.set(raw.subarray(0, Math.min(raw.byteLength, out.byteLength)), 0);
-			return out;
+	private ensureTransferBuf(byteLen: number): Uint8Array {
+		if (this.transferBuf.byteLength < byteLen) {
+			this.transferBuf = new Uint8Array(byteLen);
 		}
-		const base = drive.device.readSectors(lba, count);
-		out.set(base.subarray(0, Math.min(base.byteLength, out.byteLength)), 0);
-		for (let i = 0; i < count; i++) {
-			const overlay = drive.cowOverlay.get(lba + i);
-			if (overlay !== undefined) {
-				out.set(overlay, i * IDE_SECTOR_SIZE);
+		return this.transferBuf;
+	}
+
+	private readDriveSectors(drive: IdeDriveState, lba: number, count: number, dest: Uint8Array): void {
+		const totalBytes = count * IDE_SECTOR_SIZE;
+		const usedDirect =
+			typeof drive.device.readSectorsInto === 'function' &&
+			drive.device.readSectorsInto(lba, count, dest, 0);
+		if (!usedDirect) {
+			const raw = drive.device.readSectors(lba, count);
+			const copyLen = Math.min(raw.byteLength, totalBytes);
+			dest.set(raw.subarray(0, copyLen), 0);
+			if (copyLen < totalBytes) {
+				dest.fill(0, copyLen, totalBytes);
 			}
 		}
-		return out;
+		if (drive.cowOverlay.size > 0) {
+			for (let i = 0; i < count; i++) {
+				const overlay = drive.cowOverlay.get(lba + i);
+				if (overlay !== undefined) {
+					dest.set(overlay, i * IDE_SECTOR_SIZE);
+				}
+			}
+		}
 	}
 
 	private writeDriveSectors(drive: IdeDriveState, lba: number, data: Uint8Array): void {
@@ -372,9 +400,11 @@ export class IdeController implements IoPortHandler {
 
 	private prepareNextReadChunk(drive: IdeDriveState): void {
 		const chunk = Math.min(this.transferChunkSectors, this.transferSectorsRemaining);
-		this.transferBuf = this.readDriveSectors(drive, this.transferLba, chunk);
+		const byteLen = chunk * IDE_SECTOR_SIZE;
+		const buf = this.ensureTransferBuf(byteLen);
+		this.readDriveSectors(drive, this.transferLba, chunk, buf);
 		this.transferOffset = 0;
-		this.transferLength = chunk * IDE_SECTOR_SIZE;
+		this.transferLength = byteLen;
 		this.transferDir = 'read';
 		this.statusReg = ATA_SR_DRDY | ATA_SR_DSC | ATA_SR_DRQ;
 		this.raiseInterrupt();
@@ -382,9 +412,10 @@ export class IdeController implements IoPortHandler {
 
 	private prepareNextWriteChunk(): void {
 		const chunk = Math.min(this.transferChunkSectors, this.transferSectorsRemaining);
-		this.transferBuf = new Uint8Array(chunk * IDE_SECTOR_SIZE);
+		const byteLen = chunk * IDE_SECTOR_SIZE;
+		this.ensureTransferBuf(byteLen);
 		this.transferOffset = 0;
-		this.transferLength = chunk * IDE_SECTOR_SIZE;
+		this.transferLength = byteLen;
 		this.transferDir = 'write';
 		this.statusReg = ATA_SR_DRDY | ATA_SR_DSC | ATA_SR_DRQ;
 	}
@@ -415,7 +446,8 @@ export class IdeController implements IoPortHandler {
 
 		switch (cmd) {
 			case 0xEC: { // IDENTIFY DEVICE
-				this.transferBuf = this.buildIdentifyBlock(drive);
+				const buf = this.ensureTransferBuf(IDE_SECTOR_SIZE);
+				buf.set(this.buildIdentifyBlock(drive), 0);
 				this.transferOffset = 0;
 				this.transferLength = IDE_SECTOR_SIZE;
 				this.transferSectorsRemaining = 0;
@@ -568,7 +600,7 @@ export class IdeController implements IoPortHandler {
 		const sectorsDone = Math.floor(this.transferLength / IDE_SECTOR_SIZE);
 		const drive = this.selectedDrive();
 		if (drive !== null) {
-			this.writeDriveSectors(drive, this.transferLba, this.transferBuf);
+			this.writeDriveSectors(drive, this.transferLba, this.transferBuf.subarray(0, this.transferLength));
 			this.transferLba += sectorsDone;
 			this.transferSectorsRemaining = Math.max(0, this.transferSectorsRemaining - sectorsDone);
 			this.sectorCountReg = this.transferSectorsRemaining & 0xFF;

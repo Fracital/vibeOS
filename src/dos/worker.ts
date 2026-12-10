@@ -6,7 +6,7 @@ import { TOTAL_RAM_SIZE } from './memory';
 import { VibeDosMachine, type VideoFrame } from './vibeDos';
 
 export const SHARED_CONTROL_BYTES = 4096;
-export const MAX_VIDEO_RGBA_BYTES = 640 * 480 * 4;
+export const MAX_VIDEO_RGBA_BYTES = 1280 * 1024 * 4;
 
 export const CTRL_STATE = 0; // 0=idle, 1=running, 2=halted, 3=exited
 export const CTRL_EXIT_CODE = 1;
@@ -21,7 +21,9 @@ export const CTRL_MOUSE_SEQ = 9;
 export const CTRL_KEY_HEAD = 10;
 export const CTRL_KEY_TAIL = 11;
 export const CTRL_KEY_RING_BASE = 16;
-export const CTRL_KEY_RING_MASK = 63; // 64-entry lock-free ring buffer
+export const CTRL_KEY_RING_MASK = 63; // 64-entry lock-free ring buffer (slots 16..79)
+export const CTRL_DIRTY_Y0 = 80;
+export const CTRL_DIRTY_Y1 = 81;
 
 export const WORKER_STATE_IDLE = 0;
 export const WORKER_STATE_RUNNING = 1;
@@ -134,12 +136,19 @@ export class SharedControlBridge {
 		};
 	}
 
-	publishFrame(frame: VideoFrame): number {
-		const byteLen = Math.min(frame.rgba.length, this.videoBytes.length);
-		this.videoBytes.set(frame.rgba.subarray(0, byteLen), 0);
+	publishFrame(frame: VideoFrame, dirtyY0?: number, dirtyY1?: number): number {
+		const isDirectTarget =
+			frame.rgba.buffer === this.videoBytes.buffer &&
+			frame.rgba.byteOffset === this.videoBytes.byteOffset;
+		if (!isDirectTarget) {
+			const byteLen = Math.min(frame.rgba.length, this.videoBytes.length);
+			this.videoBytes.set(frame.rgba.subarray(0, byteLen), 0);
+		}
 		this.store(CTRL_VIDEO_WIDTH, frame.width);
 		this.store(CTRL_VIDEO_HEIGHT, frame.height);
 		this.store(CTRL_VIDEO_MODE, frame.mode);
+		this.store(CTRL_DIRTY_Y0, dirtyY0 !== undefined ? dirtyY0 | 0 : 0);
+		this.store(CTRL_DIRTY_Y1, dirtyY1 !== undefined ? dirtyY1 | 0 : frame.height | 0);
 		if (this.isShared) {
 			const seq = Atomics.add(this.ctrl, CTRL_FRAME_SEQ, 1) + 1;
 			Atomics.notify(this.ctrl, CTRL_FRAME_SEQ);
@@ -149,12 +158,21 @@ export class SharedControlBridge {
 		return this.ctrl[CTRL_FRAME_SEQ];
 	}
 
-	readFrameMeta(): { seq: number; width: number; height: number; mode: number } {
+	readFrameMeta(): {
+		seq: number;
+		width: number;
+		height: number;
+		mode: number;
+		dirtyY0: number;
+		dirtyY1: number;
+	} {
 		return {
 			seq: this.load(CTRL_FRAME_SEQ),
 			width: this.load(CTRL_VIDEO_WIDTH),
 			height: this.load(CTRL_VIDEO_HEIGHT),
 			mode: this.load(CTRL_VIDEO_MODE),
+			dirtyY0: this.load(CTRL_DIRTY_Y0),
+			dirtyY1: this.load(CTRL_DIRTY_Y1),
 		};
 	}
 }
@@ -309,7 +327,7 @@ export class VibeDosWorkerRuntime {
 		if (!this.machine || !this.bridge) return;
 		this.drainSharedInputs();
 		const res = this.machine.stepFrame(cycles);
-		const frame = this.machine.getVideoFrame();
+		const frame = this.machine.getVideoFrame(this.bridge.isShared ? this.bridge.videoBytes : undefined);
 		const seq = this.bridge.publishFrame(frame);
 
 		if (res.terminated) {

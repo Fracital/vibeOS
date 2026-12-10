@@ -1,0 +1,584 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { registerHooks } from 'node:module';
+
+registerHooks({
+	resolve(specifier, context, next) {
+		if (specifier.startsWith('.') && !/\.[a-z]+$/.test(specifier)) {
+			return next(specifier + '.ts', context);
+		}
+		return next(specifier, context);
+	},
+});
+
+const { DosMemory } = await import('./memory.ts');
+const { Ne2000Nic, NE2000_PCI_IO_BASE, NE2000_ISA_IO_BASE, NE2000_ISR_PRX, NE2000_ISR_PTX, NE2000_ISR_RST } = await import('./ne2000.ts');
+const { VibeDosMachine } = await import('./vibeDos.ts');
+const {
+	WispNetworkStack,
+	WISP_CONNECT,
+	WISP_DATA,
+	WISP_CONTINUE,
+	WISP_STREAM_TCP,
+	WISP_STREAM_UDP,
+	GUEST_IP,
+	GATEWAY_IP,
+	DNS_IP,
+	GATEWAY_MAC,
+	ipv4Checksum,
+	transportChecksum,
+} = await import('./wispNet.ts');
+
+function pciAddr(bus, slot, func, offset) {
+	return (0x80000000 | ((bus & 0xFF) << 16) | ((slot & 0x1F) << 11) | ((func & 0x07) << 8) | (offset & 0xFC)) >>> 0;
+}
+
+function readPci32(mem, bus, slot, func, offset) {
+	mem.out32(0xCF8, pciAddr(bus, slot, func, offset));
+	return mem.in32(0xCFC);
+}
+
+function writePci32(mem, bus, slot, func, offset, val) {
+	mem.out32(0xCF8, pciAddr(bus, slot, func, offset));
+	mem.out32(0xCFC, val >>> 0);
+}
+
+function initNe2000(mem, base) {
+	// Stop NIC, select Page 0
+	mem.out8(base + 0x00, 0x21);
+	mem.out8(base + 0x0E, 0x49); // DCR: 16-bit WTS=1, LS=1, FT1=1
+	mem.out8(base + 0x0A, 0x00); // RBCR0
+	mem.out8(base + 0x0B, 0x00); // RBCR1
+	mem.out8(base + 0x0C, 0x04); // RCR: accept broadcast
+	mem.out8(base + 0x0D, 0x00); // TCR: normal
+	mem.out8(base + 0x01, 0x46); // PSTART
+	mem.out8(base + 0x02, 0x80); // PSTOP
+	mem.out8(base + 0x03, 0x46); // BNRY
+	mem.out8(base + 0x07, 0xFF); // Clear ISR
+	mem.out8(base + 0x0F, 0x03); // IMR: PRX + PTX
+	// Page 1: set CURR = 0x47
+	mem.out8(base + 0x00, 0x61);
+	mem.out8(base + 0x07, 0x47);
+	// Page 0: Start NIC
+	mem.out8(base + 0x00, 0x22);
+}
+
+function readRxFrameFromNic(nic) {
+	const pstart = nic.pstart;
+	const pstop = nic.pstop;
+	let page = nic.bnry + 1;
+	if (page >= pstop) page = pstart;
+	if (page === nic.curr) return null;
+
+	const hdrOff = (page << 8) - 0x4000;
+	const rsr = nic.sram[hdrOff];
+	const nextPage = nic.sram[hdrOff + 1];
+	const totalLen = nic.sram[hdrOff + 2] | (nic.sram[hdrOff + 3] << 8);
+	const payloadLen = totalLen - 4;
+
+	const ringStart = (pstart << 8) - 0x4000;
+	const ringEnd = (pstop << 8) - 0x4000;
+	const out = new Uint8Array(payloadLen);
+	let src = hdrOff + 4;
+	for (let i = 0; i < payloadLen; i++) {
+		if (src >= ringEnd) src = ringStart;
+		out[i] = nic.sram[src++];
+	}
+
+	let newBnry = nextPage - 1;
+	if (newBnry < pstart) newBnry = pstop - 1;
+	nic.bnry = newBnry;
+	return { rsr, nextPage, totalLen, frame: out };
+}
+
+class MockWebSocket {
+	constructor(url) {
+		this.url = url;
+		this.binaryType = '';
+		this.readyState = 1; // OPEN
+		this.onopen = null;
+		this.onmessage = null;
+		this.onerror = null;
+		this.onclose = null;
+		this.sent = [];
+		this.closed = false;
+	}
+	send(data) {
+		const view = data instanceof Uint8Array ? data : new Uint8Array(data);
+		this.sent.push(view.slice());
+	}
+	close() {
+		this.closed = true;
+		this.readyState = 3;
+	}
+	emitMessage(bytes) {
+		if (this.onmessage) {
+			const ab = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+			this.onmessage({ data: ab });
+		}
+	}
+}
+
+function buildIpv4Frame(srcMac, dstMac, srcIp, dstIp, proto, l4Bytes) {
+	const totalIpLen = 20 + l4Bytes.length;
+	const buf = new Uint8Array(14 + totalIpLen);
+	const view = new DataView(buf.buffer);
+	buf.set(dstMac, 0);
+	buf.set(srcMac, 6);
+	buf[12] = 0x08;
+	buf[13] = 0x00;
+	buf[14] = 0x45;
+	view.setUint16(16, totalIpLen, false);
+	view.setUint16(18, 0x1234, false);
+	view.setUint16(20, 0x4000, false);
+	buf[22] = 64;
+	buf[23] = proto;
+	view.setUint32(26, srcIp >>> 0, false);
+	view.setUint32(30, dstIp >>> 0, false);
+	view.setUint16(24, ipv4Checksum(buf, 14, 20), false);
+	buf.set(l4Bytes, 34);
+	return buf;
+}
+
+test('PCI 00:03.0 enumerates Realtek RTL8029AS (10EC:8029), BAR0 0xC101 (32B), IRQ 11, and relocates cleanly', () => {
+	const machine = new VibeDosMachine({ memoryMb: 4 });
+	const mem = machine.memory;
+
+	const id = readPci32(mem, 0, 3, 0, 0x00);
+	assert.equal(id & 0xFFFF, 0x10EC, 'Vendor ID should be Realtek 0x10EC');
+	assert.equal((id >>> 16) & 0xFFFF, 0x8029, 'Device ID should be RTL8029AS 0x8029');
+
+	const classReg = readPci32(mem, 0, 3, 0, 0x08);
+	assert.equal((classReg >>> 24) & 0xFF, 0x02, 'Class code should be Network (0x02)');
+	assert.equal((classReg >>> 16) & 0xFF, 0x00, 'Subclass should be Ethernet (0x00)');
+
+	const bar0 = readPci32(mem, 0, 3, 0, 0x10);
+	assert.equal(bar0, 0xC101, 'BAR0 should default to I/O 0xC101');
+
+	// Probe BAR0 size
+	writePci32(mem, 0, 3, 0, 0x10, 0xFFFFFFFF);
+	const barMask = readPci32(mem, 0, 3, 0, 0x10);
+	assert.equal((barMask & ~1) >>> 0, 0xFFFFFFE0, 'BAR0 size mask should decode 32 bytes');
+	assert.equal(barMask & 1, 1, 'BAR0 should be an I/O BAR');
+
+	// Relocate BAR0 to 0xD400
+	writePci32(mem, 0, 3, 0, 0x10, 0xD401);
+	assert.equal(readPci32(mem, 0, 3, 0, 0x10), 0xD401);
+	assert.equal(machine.nic.pciIoBase, 0xD400);
+
+	// Verify RTL8029AS ID readable at relocated PCI BAR0
+	mem.out8(0xD400, 0x21);
+	assert.equal(mem.in8(0xD40A), 0x50);
+	assert.equal(mem.in8(0xD40B), 0x43);
+
+	const irqReg = readPci32(mem, 0, 3, 0, 0x3C);
+	assert.equal(irqReg & 0xFF, 11, 'Interrupt Line should be IRQ 11');
+	assert.equal((irqReg >>> 8) & 0xFF, 1, 'Interrupt Pin should be INTA# (1)');
+});
+
+test('DP8390 PROM MAC read (doubled 16-bit), Reset Port, and TX/RX ring DMA + IRQ 11 + coalescing', () => {
+	const mem = new DosMemory({ memoryMb: 4 });
+	const nic = new Ne2000Nic();
+	nic.attachToMemory(mem);
+
+	// Reset port 0x1F sets ISR.RST on both PCI and legacy ISA bases
+	mem.in8(NE2000_ISA_IO_BASE + 0x1F);
+	assert.equal((mem.in8(NE2000_ISA_IO_BASE + 0x07) & NE2000_ISR_RST) !== 0, true);
+
+	// Read 32-byte doubled PROM via 16-bit Remote DMA from PCI BAR0 (0xC100)
+	const base = NE2000_PCI_IO_BASE;
+	mem.out8(base + 0x00, 0x21); // STP, Page 0
+	mem.out8(base + 0x0E, 0x49); // DCR WTS=1
+	mem.out8(base + 0x08, 0x00); // RSAR0 = 0
+	mem.out8(base + 0x09, 0x00); // RSAR1 = 0
+	mem.out8(base + 0x0A, 0x20); // RBCR0 = 32
+	mem.out8(base + 0x0B, 0x00); // RBCR1 = 0
+	mem.out8(base + 0x00, 0x0A); // STA + Remote Read
+
+	const words = [];
+	for (let i = 0; i < 16; i++) {
+		words.push(mem.in16(base + 0x10));
+	}
+	assert.deepEqual(
+		words.slice(0, 6).map((w) => w & 0xFF),
+		[0x52, 0x54, 0x00, 0x12, 0x34, 0x56],
+		'Low bytes of doubled PROM words should equal MAC 52:54:00:12:34:56'
+	);
+	assert.deepEqual(
+		words.slice(0, 6).map((w) => (w >>> 8) & 0xFF),
+		[0x52, 0x54, 0x00, 0x12, 0x34, 0x56],
+		'High bytes of doubled PROM words should equal MAC 52:54:00:12:34:56'
+	);
+	assert.equal(words[14], 0x5757, 'PROM word 14 should be 0x5757 NE2000 signature');
+	assert.equal(words[15], 0x5757, 'PROM word 15 should be 0x5757 NE2000 signature');
+
+	// TX test: write a 64-byte frame to SRAM 0x4000 via Remote DMA and trigger CR.TXP
+	initNe2000(mem, base);
+	let txCaptured = null;
+	nic.onTxFrame = (f) => {
+		txCaptured = f.slice();
+	};
+
+	const txPayload = new Uint8Array(64);
+	for (let i = 0; i < 64; i++) txPayload[i] = (0xA0 + i) & 0xFF;
+
+	mem.out8(base + 0x08, 0x00); // RSAR0
+	mem.out8(base + 0x09, 0x40); // RSAR1 = 0x4000
+	mem.out8(base + 0x0A, 64); // RBCR0
+	mem.out8(base + 0x0B, 0x00); // RBCR1
+	mem.out8(base + 0x00, 0x12); // STA + Remote Write
+	for (let i = 0; i < 64; i += 2) {
+		mem.out16(base + 0x10, txPayload[i] | (txPayload[i + 1] << 8));
+	}
+	mem.out8(base + 0x04, 0x40); // TPSR
+	mem.out8(base + 0x05, 64); // TBCR0
+	mem.out8(base + 0x06, 0x00); // TBCR1
+	mem.picSlave.irr = 0;
+	mem.picMaster.irr = 0;
+	mem.out8(base + 0x00, 0x26); // STA + TXP + Abort DMA
+
+	assert.ok(txCaptured, 'onTxFrame should fire on CR.TXP');
+	assert.deepEqual(Array.from(txCaptured), Array.from(txPayload));
+	assert.equal((mem.in8(base + 0x07) & NE2000_ISR_PTX) !== 0, true, 'ISR.PTX should be set');
+	assert.equal((mem.picSlave.irr & (1 << 3)) !== 0, true, 'IRQ 11 (slave bit 3) should be raised on TX');
+	assert.equal((mem.picMaster.irr & (1 << 2)) !== 0, true, 'Cascade IRQ 2 should be raised on master PIC');
+
+	// Clear ISR and test coalesced RX burst
+	mem.out8(base + 0x07, 0x7F);
+	mem.picSlave.irr = 0;
+	mem.picMaster.irr = 0;
+	let rxIrqCount = 0;
+	nic.onRxIrq = () => {
+		rxIrqCount++;
+	};
+
+	const f1 = new Uint8Array(60).fill(0x11);
+	const f2 = new Uint8Array(60).fill(0x22);
+	assert.equal(nic.receiveFrame(f1, true), true);
+	assert.equal(nic.receiveFrame(f2, true), true);
+	assert.equal(rxIrqCount, 0, 'Coalesced RX burst must not raise IRQ before flushRxIrq');
+	assert.equal(mem.picSlave.irr & (1 << 3), 0);
+
+	nic.flushRxIrq();
+	assert.equal(rxIrqCount, 1, 'flushRxIrq should raise IRQ 11 exactly once for the burst');
+	assert.equal((mem.in8(base + 0x07) & NE2000_ISR_PRX) !== 0, true);
+	assert.equal((mem.picSlave.irr & (1 << 3)) !== 0, true);
+
+	const r1 = readRxFrameFromNic(nic);
+	const r2 = readRxFrameFromNic(nic);
+	assert.ok(r1 && r2);
+	assert.equal(r1.rsr, 0x01);
+	assert.equal(r1.frame[0], 0x11);
+	assert.equal(r2.frame[0], 0x22);
+});
+
+test('WispNetworkStack: ARP reply for gateway/DNS and ICMP Echo Reply', () => {
+	const mem = new DosMemory({ memoryMb: 4 });
+	const nic = new Ne2000Nic();
+	nic.attachToMemory(mem);
+	initNe2000(mem, NE2000_PCI_IO_BASE);
+
+	const sockets = [];
+	const stack = new WispNetworkStack(nic, {
+		webSocketFactory: (url) => {
+			const ws = new MockWebSocket(url);
+			sockets.push(ws);
+			return ws;
+		},
+	});
+
+	// Build ARP request for 10.0.2.2
+	const arpReq = new Uint8Array(42);
+	const v = new DataView(arpReq.buffer);
+	arpReq.fill(0xFF, 0, 6);
+	arpReq.set(nic.mac, 6);
+	arpReq[12] = 0x08; arpReq[13] = 0x06;
+	v.setUint16(14, 1, false); // HTYPE
+	v.setUint16(16, 0x0800, false); // PTYPE
+	arpReq[18] = 6; arpReq[19] = 4;
+	v.setUint16(20, 1, false); // OPER = Request
+	arpReq.set(nic.mac, 22);
+	v.setUint32(28, GUEST_IP, false);
+	v.setUint32(38, GATEWAY_IP, false);
+
+	stack.handleGuestFrame(arpReq);
+	const rx = readRxFrameFromNic(nic);
+	assert.ok(rx, 'ARP reply should be injected into NIC RX ring');
+	const rv = new DataView(rx.frame.buffer, rx.frame.byteOffset, rx.frame.byteLength);
+	assert.equal(rv.getUint16(12, false), 0x0806);
+	assert.equal(rv.getUint16(20, false), 2, 'ARP opcode should be Reply (2)');
+	assert.deepEqual(Array.from(rx.frame.subarray(22, 28)), Array.from(GATEWAY_MAC));
+	assert.equal(rv.getUint32(28, false), GATEWAY_IP);
+	assert.equal(rv.getUint32(38, false), GUEST_IP);
+	assert.equal(sockets.length, 0, 'Local ARP must not open a WebSocket');
+
+	// ICMP Echo Request to 10.0.2.3
+	const icmp = new Uint8Array(12);
+	icmp[0] = 8; // Echo Request
+	icmp[4] = 0x12; icmp[5] = 0x34; // ID
+	icmp[6] = 0x00; icmp[7] = 0x01; // Seq
+	icmp[8] = 0x41; icmp[9] = 0x42; icmp[10] = 0x43; icmp[11] = 0x44;
+	const pingFrame = buildIpv4Frame(nic.mac, GATEWAY_MAC, GUEST_IP, DNS_IP, 1, icmp);
+	stack.handleGuestFrame(pingFrame);
+
+	const pingRx = readRxFrameFromNic(nic);
+	assert.ok(pingRx, 'ICMP Echo Reply should be injected');
+	assert.equal(pingRx.frame[34], 0, 'ICMP type should be Echo Reply (0)');
+	assert.equal(pingRx.frame[42], 0x41);
+	assert.equal(ipv4Checksum(pingRx.frame, 14, 20), 0, 'IPv4 header checksum must verify to 0');
+
+	stack.close();
+});
+
+test('WispNetworkStack: DHCP DISCOVER -> OFFER and REQUEST -> ACK lease', () => {
+	const mem = new DosMemory({ memoryMb: 4 });
+	const nic = new Ne2000Nic();
+	nic.attachToMemory(mem);
+	initNe2000(mem, NE2000_PCI_IO_BASE);
+
+	const stack = new WispNetworkStack(nic, {
+		webSocketFactory: (url) => new MockWebSocket(url),
+	});
+
+	function makeDhcpFrame(msgType, xid) {
+		const dhcp = new Uint8Array(244);
+		const dv = new DataView(dhcp.buffer);
+		dhcp[0] = 1; // BOOTREQUEST
+		dhcp[1] = 1; // Ethernet
+		dhcp[2] = 6; // HLEN
+		dv.setUint32(4, xid, false);
+		dhcp.set(nic.mac, 28);
+		dhcp[236] = 99; dhcp[237] = 130; dhcp[238] = 83; dhcp[239] = 99;
+		dhcp[240] = 53; dhcp[241] = 1; dhcp[242] = msgType;
+		dhcp[243] = 255;
+
+		const udp = new Uint8Array(8 + dhcp.length);
+		const uv = new DataView(udp.buffer);
+		uv.setUint16(0, 68, false);
+		uv.setUint16(2, 67, false);
+		uv.setUint16(4, udp.length, false);
+		udp.set(dhcp, 8);
+		return buildIpv4Frame(nic.mac, new Uint8Array(6).fill(0xFF), 0, 0xFFFFFFFF, 17, udp);
+	}
+
+	// DISCOVER -> OFFER
+	stack.handleGuestFrame(makeDhcpFrame(1, 0xCAFEBABE));
+	const offerRx = readRxFrameFromNic(nic);
+	assert.ok(offerRx, 'DHCP OFFER should be delivered');
+	const ov = new DataView(offerRx.frame.buffer, offerRx.frame.byteOffset, offerRx.frame.byteLength);
+	assert.equal(ipv4Checksum(offerRx.frame, 14, 20), 0);
+	const udpLen = ov.getUint16(38, false);
+	assert.equal(transportChecksum(offerRx.frame, GATEWAY_IP, 0xFFFFFFFF, 17, 34, udpLen), 0);
+	assert.equal(ov.getUint32(42 + 4, false), 0xCAFEBABE, 'XID must match');
+	assert.equal(ov.getUint32(42 + 16, false), GUEST_IP, 'YIADDR must be 10.0.2.15');
+	assert.equal(offerRx.frame[42 + 240], 53);
+	assert.equal(offerRx.frame[42 + 242], 2, 'Option 53 must be OFFER (2)');
+
+	// REQUEST -> ACK
+	stack.handleGuestFrame(makeDhcpFrame(3, 0xCAFEBABE));
+	const ackRx = readRxFrameFromNic(nic);
+	assert.ok(ackRx, 'DHCP ACK should be delivered');
+	const av = new DataView(ackRx.frame.buffer, ackRx.frame.byteOffset, ackRx.frame.byteLength);
+	assert.equal(av.getUint32(42 + 16, false), GUEST_IP, 'ACK YIADDR must be 10.0.2.15');
+	assert.equal(ackRx.frame[42 + 242], 5, 'Option 53 must be ACK (5)');
+
+	stack.close();
+});
+
+test('WispNetworkStack: DNS over Wisp UDP + TTL cache hit avoids second Wisp round-trip', () => {
+	const mem = new DosMemory({ memoryMb: 4 });
+	const nic = new Ne2000Nic();
+	nic.attachToMemory(mem);
+	initNe2000(mem, NE2000_PCI_IO_BASE);
+
+	let mockWs = null;
+	const stack = new WispNetworkStack(nic, {
+		webSocketFactory: (url) => {
+			mockWs = new MockWebSocket(url);
+			return mockWs;
+		},
+	});
+
+	function makeDnsQueryFrame(txid, srcPort) {
+		// Query for "example.com" A (type 1, class 1)
+		const q = new Uint8Array([
+			(txid >>> 8) & 0xFF, txid & 0xFF,
+			0x01, 0x00, // standard query, RD=1
+			0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+			7, 0x65, 0x78, 0x61, 0x6D, 0x70, 0x6C, 0x65,
+			3, 0x63, 0x6F, 0x6D, 0x00,
+			0x00, 0x01, 0x00, 0x01,
+		]);
+		const udp = new Uint8Array(8 + q.length);
+		const uv = new DataView(udp.buffer);
+		uv.setUint16(0, srcPort, false);
+		uv.setUint16(2, 53, false);
+		uv.setUint16(4, udp.length, false);
+		udp.set(q, 8);
+		return buildIpv4Frame(nic.mac, GATEWAY_MAC, GUEST_IP, DNS_IP, 17, udp);
+	}
+
+	stack.handleGuestFrame(makeDnsQueryFrame(0x1122, 50001));
+	assert.ok(mockWs, 'DNS cache miss should open Wisp WebSocket');
+	assert.equal(mockWs.binaryType, 'arraybuffer');
+	assert.equal(mockWs.sent.length, 2, 'Should send Wisp CONNECT (UDP) + Wisp DATA');
+	assert.equal(mockWs.sent[0][0], WISP_CONNECT);
+	assert.equal(mockWs.sent[0][5], WISP_STREAM_UDP);
+	const connectView = new DataView(mockWs.sent[0].buffer);
+	const streamId = connectView.getUint32(1, true);
+	assert.equal(connectView.getUint16(6, true), 53);
+	const host = new TextDecoder().decode(mockWs.sent[0].subarray(8));
+	assert.equal(host, '1.1.1.1', 'DNS to 10.0.2.3 should forward to 1.1.1.1:53');
+
+	// Simulate Wisp UDP DNS response with TTL=120s and A record 93.184.216.34
+	const dnsResp = new Uint8Array([
+		0x11, 0x22, // txid
+		0x81, 0x80, // standard response, no error
+		0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00,
+		7, 0x65, 0x78, 0x61, 0x6D, 0x70, 0x6C, 0x65,
+		3, 0x63, 0x6F, 0x6D, 0x00,
+		0x00, 0x01, 0x00, 0x01,
+		// Answer: pointer 0xC00C, type A, class IN, TTL 120, RDLEN 4, 93.184.216.34
+		0xC0, 0x0C, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x78, 0x00, 0x04, 93, 184, 216, 34,
+	]);
+	const wispResp = new Uint8Array(5 + dnsResp.length);
+	wispResp[0] = WISP_DATA;
+	new DataView(wispResp.buffer).setUint32(1, streamId, true);
+	wispResp.set(dnsResp, 5);
+	mockWs.emitMessage(wispResp);
+
+	const rx1 = readRxFrameFromNic(nic);
+	assert.ok(rx1, 'First DNS response should be delivered to guest');
+	assert.equal(stack.dnsCacheSize, 1, 'DNS response should be cached');
+
+	// Second query for same hostname with different txid (0x3344): must hit cache locally!
+	const sentBefore = mockWs.sent.length;
+	stack.handleGuestFrame(makeDnsQueryFrame(0x3344, 50002));
+	assert.equal(mockWs.sent.length, sentBefore, 'DNS cache hit must send 0 Wisp packets');
+	const rx2 = readRxFrameFromNic(nic);
+	assert.ok(rx2, 'Cached DNS response should be delivered immediately');
+	assert.equal(rx2.frame[42], 0x33, 'Cached DNS txid high byte must be patched');
+	assert.equal(rx2.frame[43], 0x44, 'Cached DNS txid low byte must be patched');
+	assert.equal(rx2.frame[42 + dnsResp.length - 4], 93);
+
+	stack.close();
+});
+
+test('WispNetworkStack: TCP SYN -> Wisp CONNECT, CONTINUE flow control, and coalesced multi-segment Wisp DATA checksums', () => {
+	const mem = new DosMemory({ memoryMb: 4 });
+	const nic = new Ne2000Nic();
+	nic.attachToMemory(mem);
+	initNe2000(mem, NE2000_PCI_IO_BASE);
+
+	let mockWs = null;
+	const stack = new WispNetworkStack(nic, {
+		webSocketFactory: (url) => {
+			mockWs = new MockWebSocket(url);
+			return mockWs;
+		},
+	});
+
+	const remoteIp = 0x5DB8D822; // 93.184.216.34
+	const guestPort = 49152;
+	const remotePort = 80;
+
+	function makeTcpFrame(seq, ack, flags, payload = new Uint8Array(0)) {
+		const tcp = new Uint8Array(20 + payload.length);
+		const tv = new DataView(tcp.buffer);
+		tv.setUint16(0, guestPort, false);
+		tv.setUint16(2, remotePort, false);
+		tv.setUint32(4, seq >>> 0, false);
+		tv.setUint32(8, ack >>> 0, false);
+		tcp[12] = 0x50;
+		tcp[13] = flags;
+		tv.setUint16(14, 65535, false);
+		tcp.set(payload, 20);
+		return buildIpv4Frame(nic.mac, GATEWAY_MAC, GUEST_IP, remoteIp, 6, tcp);
+	}
+
+	// 1. Guest sends SYN
+	stack.handleGuestFrame(makeTcpFrame(1000, 0, 0x02));
+	assert.ok(mockWs);
+	assert.equal(mockWs.sent.length, 1);
+	assert.equal(mockWs.sent[0][0], WISP_CONNECT);
+	assert.equal(mockWs.sent[0][5], WISP_STREAM_TCP);
+	const cView = new DataView(mockWs.sent[0].buffer);
+	const streamId = cView.getUint32(1, true);
+	assert.equal(cView.getUint16(6, true), 80);
+	assert.equal(new TextDecoder().decode(mockWs.sent[0].subarray(8)), '93.184.216.34');
+
+	// Verify SYN+ACK with MSS=1460, window=65535, and valid checksums
+	const synAckRx = readRxFrameFromNic(nic);
+	assert.ok(synAckRx, 'SYN+ACK should be injected');
+	const sv = new DataView(synAckRx.frame.buffer, synAckRx.frame.byteOffset, synAckRx.frame.byteLength);
+	assert.equal(ipv4Checksum(synAckRx.frame, 14, 20), 0, 'SYN+ACK IPv4 checksum must be valid');
+	const synAckIpLen = sv.getUint16(16, false);
+	assert.equal(transportChecksum(synAckRx.frame, remoteIp, GUEST_IP, 6, 34, synAckIpLen - 20), 0, 'SYN+ACK TCP checksum must be valid');
+	assert.equal(synAckRx.frame[34 + 13], 0x12, 'Flags must be SYN|ACK');
+	assert.equal(sv.getUint16(34 + 14, false), 65535, 'TCP window must be 65535');
+	assert.equal(sv.getUint16(34 + 22, false), 1460, 'MSS option must be 1460');
+	const hostAckBase = (sv.getUint32(34 + 4, false) + 1) >>> 0;
+	assert.equal(sv.getUint32(34 + 8, false), 1001, 'ACK must equal guest SYN seq + 1');
+
+	// 2. Test Wisp CONTINUE flow-control credit: set stream credit to 1, send 2 guest TCP chunks
+	const cont1 = new Uint8Array(9);
+	cont1[0] = WISP_CONTINUE;
+	new DataView(cont1.buffer).setUint32(1, streamId, true);
+	new DataView(cont1.buffer).setUint32(5, 1, true);
+	mockWs.emitMessage(cont1);
+
+	const req1 = new TextEncoder().encode('GET / ');
+	const req2 = new TextEncoder().encode('HTTP/1.0\r\n\r\n');
+	stack.handleGuestFrame(makeTcpFrame(1001, hostAckBase, 0x18, req1));
+	stack.handleGuestFrame(makeTcpFrame(1001 + req1.length, hostAckBase, 0x18, req2));
+	// Only 1 DATA packet should be sent so far (second is queued awaiting CONTINUE)
+	assert.equal(mockWs.sent.length, 2, 'Second chunk should wait for Wisp CONTINUE credit');
+	assert.equal(mockWs.sent[1][0], WISP_DATA);
+
+	// Drain ACKs from NIC ring
+	assert.ok(readRxFrameFromNic(nic));
+	assert.ok(readRxFrameFromNic(nic));
+
+	// Send CONTINUE with credit=4 -> queued chunk flushes immediately
+	const cont2 = new Uint8Array(9);
+	cont2[0] = WISP_CONTINUE;
+	new DataView(cont2.buffer).setUint32(1, streamId, true);
+	new DataView(cont2.buffer).setUint32(5, 4, true);
+	mockWs.emitMessage(cont2);
+	assert.equal(mockWs.sent.length, 3, 'Queued Wisp DATA should flush on CONTINUE');
+	assert.equal(new TextDecoder().decode(mockWs.sent[2].subarray(5)), 'HTTP/1.0\r\n\r\n');
+
+	// 3. Incoming Wisp DATA > 1460 bytes (2000 bytes -> 2 coalesced TCP segments: 1460 + 540)
+	mem.out8(NE2000_PCI_IO_BASE + 0x07, 0x7F);
+	let rxIrqs = 0;
+	nic.onRxIrq = () => {
+		rxIrqs++;
+	};
+	const bigPayload = new Uint8Array(2000);
+	for (let i = 0; i < bigPayload.length; i++) bigPayload[i] = i & 0xFF;
+	const wispIn = new Uint8Array(5 + bigPayload.length);
+	wispIn[0] = WISP_DATA;
+	new DataView(wispIn.buffer).setUint32(1, streamId, true);
+	wispIn.set(bigPayload, 5);
+	mockWs.emitMessage(wispIn);
+
+	assert.equal(rxIrqs, 1, 'Multi-segment Wisp DATA burst should coalesce into a single IRQ 11');
+
+	const seg1 = readRxFrameFromNic(nic);
+	const seg2 = readRxFrameFromNic(nic);
+	assert.ok(seg1 && seg2, '2000-byte payload should split into 2 TCP segments');
+
+	const v1 = new DataView(seg1.frame.buffer, seg1.frame.byteOffset, seg1.frame.byteLength);
+	const v2 = new DataView(seg2.frame.buffer, seg2.frame.byteOffset, seg2.frame.byteLength);
+	assert.equal(ipv4Checksum(seg1.frame, 14, 20), 0, 'Segment 1 IPv4 checksum must verify');
+	assert.equal(transportChecksum(seg1.frame, remoteIp, GUEST_IP, 6, 34, v1.getUint16(16, false) - 20), 0, 'Segment 1 TCP checksum must verify');
+	assert.equal(v1.getUint16(16, false) - 40, 1460, 'Segment 1 payload must be 1460 bytes');
+
+	assert.equal(ipv4Checksum(seg2.frame, 14, 20), 0, 'Segment 2 IPv4 checksum must verify');
+	assert.equal(transportChecksum(seg2.frame, remoteIp, GUEST_IP, 6, 34, v2.getUint16(16, false) - 20), 0, 'Segment 2 TCP checksum must verify');
+	assert.equal(v2.getUint16(16, false) - 40, 540, 'Segment 2 payload must be 540 bytes');
+	assert.equal(v2.getUint32(34 + 4, false), (hostAckBase + 1460) >>> 0, 'Segment 2 SEQ must advance by 1460');
+	assert.equal(seg2.frame[34 + 13], 0x18, 'Last segment should have PSH|ACK set');
+
+	stack.close();
+});

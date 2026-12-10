@@ -1,0 +1,1485 @@
+// Isolated cross-origin host runtime for vibeDOS.
+// Runs inside /vibedos-host, owns the dedicated CPU Web Worker, GPU OffscreenCanvas
+// render worker, and SharedArrayBuffer framebuffer/control/disk-sync rings, and bridges
+// control, telemetry, and streamed disk chunks over a MessagePort to the parent.
+import {
+	CTRL_KEY_HEAD,
+	CTRL_KEY_RING_BASE,
+	CTRL_KEY_RING_MASK,
+	CTRL_KEY_TAIL,
+	SharedControlBridge,
+	createVibeDosBuffers,
+} from '../../dos/worker';
+import {
+	CTRL_CPU_SYS_MICROS,
+	CTRL_CPU_USER_MICROS,
+	CTRL_INSN_HI,
+	CTRL_INSN_LO,
+	DISK_SYNC_CTRL_BYTES,
+	DISK_SYNC_CTRL_INTS,
+	DISK_SYNC_CTRL_STATE,
+	KEY_RING_HARDWARE_FLAG,
+	type VibeDosRemoteDiskConfig,
+	type VibeDosWorkerHostMessage,
+	type VibeDosWorkerOutMessage,
+} from '../../dos/vibeDosWorkerEntry';
+import {
+	VIBEDOS_HOST_PROTOCOL,
+	type HostToRunnerMsg,
+	type RunnerToHostMsg,
+	type VibeDosGpuBackend,
+	type VibeDosGpuInfo,
+	type VibeDosHandshakeMsg,
+	type VibeDosShaderMode,
+} from './vibeDosProtocol';
+import type {
+	VibeDosGpuWorkerInMsg,
+	VibeDosGpuWorkerOutMsg,
+} from './vibeDosGpuWorker';
+
+const PROD_PARENT_ORIGIN = 'https://vibeos.fracit.al';
+const WORKER_RUNNER_ORIGIN = 'https://vibeos.yeetahyeetah.workers.dev';
+const TELEMETRY_INTERVAL_MS = 250;
+
+const MODIFIER_CODES = new Set([
+	'ShiftLeft',
+	'ShiftRight',
+	'ControlLeft',
+	'ControlRight',
+	'AltLeft',
+	'AltRight',
+]);
+
+// DOM KeyboardEvent.code -> PC AT Set-1 make scancode
+const DOM_CODE_TO_SCANCODE: Readonly<Record<string, number>> = {
+	Escape: 0x01,
+	Digit1: 0x02,
+	Digit2: 0x03,
+	Digit3: 0x04,
+	Digit4: 0x05,
+	Digit5: 0x06,
+	Digit6: 0x07,
+	Digit7: 0x08,
+	Digit8: 0x09,
+	Digit9: 0x0a,
+	Digit0: 0x0b,
+	Minus: 0x0c,
+	Equal: 0x0d,
+	Backspace: 0x0e,
+	Tab: 0x0f,
+	KeyQ: 0x10,
+	KeyW: 0x11,
+	KeyE: 0x12,
+	KeyR: 0x13,
+	KeyT: 0x14,
+	KeyY: 0x15,
+	KeyU: 0x16,
+	KeyI: 0x17,
+	KeyO: 0x18,
+	KeyP: 0x19,
+	BracketLeft: 0x1a,
+	BracketRight: 0x1b,
+	Enter: 0x1c,
+	NumpadEnter: 0x1c,
+	ControlLeft: 0x1d,
+	ControlRight: 0x1d,
+	KeyA: 0x1e,
+	KeyS: 0x1f,
+	KeyD: 0x20,
+	KeyF: 0x21,
+	KeyG: 0x22,
+	KeyH: 0x23,
+	KeyJ: 0x24,
+	KeyK: 0x25,
+	KeyL: 0x26,
+	Semicolon: 0x27,
+	Quote: 0x28,
+	Backquote: 0x29,
+	ShiftLeft: 0x2a,
+	Backslash: 0x2b,
+	KeyZ: 0x2c,
+	KeyX: 0x2d,
+	KeyC: 0x2e,
+	KeyV: 0x2f,
+	KeyB: 0x30,
+	KeyN: 0x31,
+	KeyM: 0x32,
+	Comma: 0x33,
+	Period: 0x34,
+	Slash: 0x35,
+	ShiftRight: 0x36,
+	NumpadMultiply: 0x37,
+	AltLeft: 0x38,
+	AltRight: 0x38,
+	Space: 0x39,
+	CapsLock: 0x3a,
+	F1: 0x3b,
+	F2: 0x3c,
+	F3: 0x3d,
+	F4: 0x3e,
+	F5: 0x3f,
+	F6: 0x40,
+	F7: 0x41,
+	F8: 0x42,
+	F9: 0x43,
+	F10: 0x44,
+	NumLock: 0x45,
+	ScrollLock: 0x46,
+	Home: 0x47,
+	ArrowUp: 0x48,
+	PageUp: 0x49,
+	NumpadSubtract: 0x4a,
+	ArrowLeft: 0x4b,
+	ArrowRight: 0x4d,
+	NumpadAdd: 0x4e,
+	End: 0x4f,
+	ArrowDown: 0x50,
+	PageDown: 0x51,
+	Insert: 0x52,
+	Delete: 0x53,
+	Numpad0: 0x52,
+	Numpad1: 0x4f,
+	Numpad2: 0x50,
+	Numpad3: 0x51,
+	Numpad4: 0x4b,
+	Numpad5: 0x4c,
+	Numpad6: 0x4d,
+	Numpad7: 0x47,
+	Numpad8: 0x48,
+	Numpad9: 0x49,
+	NumpadDecimal: 0x53,
+	NumpadDivide: 0x35,
+	F11: 0x57,
+	F12: 0x58,
+};
+
+// Map single ASCII character to approximate Set-1 scancode for sendText()
+const CHAR_TO_SCANCODE: Readonly<Record<string, number>> = {
+	'\r': 0x1c,
+	'\n': 0x1c,
+	'\b': 0x0e,
+	'\t': 0x0f,
+	' ': 0x39,
+	'1': 0x02,
+	'!': 0x02,
+	'2': 0x03,
+	'@': 0x03,
+	'3': 0x04,
+	'#': 0x04,
+	'4': 0x05,
+	$: 0x05,
+	'5': 0x06,
+	'%': 0x06,
+	'6': 0x07,
+	'^': 0x07,
+	'7': 0x08,
+	'&': 0x08,
+	'8': 0x09,
+	'*': 0x09,
+	'9': 0x0a,
+	'(': 0x0a,
+	'0': 0x0b,
+	')': 0x0b,
+	'-': 0x0c,
+	_: 0x0c,
+	'=': 0x0d,
+	'+': 0x0d,
+	q: 0x10,
+	w: 0x11,
+	e: 0x12,
+	r: 0x13,
+	t: 0x14,
+	y: 0x15,
+	u: 0x16,
+	i: 0x17,
+	o: 0x18,
+	p: 0x19,
+	'[': 0x1a,
+	'{': 0x1a,
+	']': 0x1b,
+	'}': 0x1b,
+	a: 0x1e,
+	s: 0x1f,
+	d: 0x20,
+	f: 0x21,
+	g: 0x22,
+	h: 0x23,
+	j: 0x24,
+	k: 0x25,
+	l: 0x26,
+	';': 0x27,
+	':': 0x27,
+	"'": 0x28,
+	'"': 0x28,
+	'`': 0x29,
+	'~': 0x29,
+	'\\': 0x2b,
+	'|': 0x2b,
+	z: 0x2c,
+	x: 0x2d,
+	c: 0x2e,
+	v: 0x2f,
+	b: 0x30,
+	n: 0x31,
+	m: 0x32,
+	',': 0x33,
+	'<': 0x33,
+	'.': 0x34,
+	'>': 0x34,
+	'/': 0x35,
+	'?': 0x35,
+};
+
+function isAllowedParentOrigin(origin: string): boolean {
+	if (!origin || origin === 'null') return false;
+	if (
+		origin === PROD_PARENT_ORIGIN ||
+		origin === WORKER_RUNNER_ORIGIN ||
+		origin === location.origin
+	) {
+		return true;
+	}
+	try {
+		const parsed = new URL(origin);
+		return (
+			(parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1') &&
+			(parsed.protocol === 'http:' || parsed.protocol === 'https:')
+		);
+	} catch {
+		return false;
+	}
+}
+
+class VibeDosHostApp {
+	private readonly container: HTMLElement;
+	private readonly canvas: HTMLCanvasElement;
+	private ctx: CanvasRenderingContext2D | null = null;
+	private imageData: ImageData | null = null;
+
+	private port: MessagePort | null = null;
+	private worker: Worker | null = null;
+	private gpuWorker: Worker | null = null;
+	private gpuBackend: VibeDosGpuBackend | null = null;
+	private gpuInfo: VibeDosGpuInfo | null = null;
+	private shaderMode: VibeDosShaderMode = 'nearest';
+	private canvasTransferred = false;
+	private gpuActive = false;
+	private pendingCaptures = new Map<number, { kind: 'preview' | 'screenshot' }>();
+
+	private sharedBridge: SharedControlBridge | null = null;
+	private diskSyncCtrlBuffer: SharedArrayBuffer | null = null;
+	private diskSyncDataBuffer: SharedArrayBuffer | null = null;
+	private diskSyncCtrl: Int32Array | null = null;
+	private diskSyncData: Uint8Array | null = null;
+
+	private pendingWorkerFrame: {
+		width: number;
+		height: number;
+		imageData?: ImageData;
+		rgba?: Uint8ClampedArray;
+	} | null = null;
+	private lastFrameSeq = 0;
+	private rafId = 0;
+	private telemetryTimer: ReturnType<typeof setInterval> | null = null;
+	private lastTelemetrySentMs = 0;
+
+	private running = false;
+	private paused = false;
+	private focused = true;
+	private visible = true;
+	private keyboardEnabled = true;
+	private mouseEnabled = true;
+	private scaleMode: 'fit' | 'fixed' = 'fit';
+	private fixedScale = 1;
+	private nativeWidth = 640;
+	private nativeHeight = 400;
+
+	private instructionCount = 0;
+	private cpuUserMicros = 0;
+	private cpuSystemMicros = 0;
+
+	private heldModifiers = new Set<string>();
+	private syntheticModifiers = new Set<string>();
+	private mouseSynced = false;
+	private guestMouseX = 320;
+	private guestMouseY = 200;
+	private lastMouseButtons = 0;
+	private lockedSubX = 0;
+	private lockedSubY = 0;
+
+	constructor() {
+		const container = document.getElementById('screen_container');
+		const canvas = document.getElementById('screen_canvas');
+		if (!(container instanceof HTMLElement) || !(canvas instanceof HTMLCanvasElement)) {
+			throw new Error('vibeDOS host page is missing #screen_container or #screen_canvas');
+		}
+
+		// Do not call canvas.getContext('2d') here: transferControlToOffscreen()
+		// throws InvalidStateError if a rendering context was already acquired.
+		this.container = container;
+		this.canvas = canvas;
+		this.canvas.width = this.nativeWidth;
+		this.canvas.height = this.nativeHeight;
+
+		this.updateCanvasCursor();
+		this.applyViewportFit();
+		this.attachDomListeners();
+		this.startHandshake();
+	}
+
+	private postToGpuWorker(msg: VibeDosGpuWorkerInMsg, transfer?: Transferable[]): void {
+		if (!this.gpuWorker) return;
+		if (transfer && transfer.length > 0) {
+			this.gpuWorker.postMessage(msg, transfer);
+		} else {
+			this.gpuWorker.postMessage(msg);
+		}
+	}
+
+	private ensureFallback2dContext(): CanvasRenderingContext2D | null {
+		if (this.canvasTransferred) return null;
+		if (!this.ctx) {
+			const ctx = this.canvas.getContext('2d', { alpha: false });
+			if (!ctx) return null;
+			ctx.imageSmoothingEnabled = false;
+			this.ctx = ctx;
+		}
+		if (!this.imageData) {
+			this.imageData = this.ctx.createImageData(this.nativeWidth, this.nativeHeight);
+		}
+		return this.ctx;
+	}
+
+	private setupGpuWorker(
+		controlBuffer: SharedArrayBuffer,
+		videoBuffer: SharedArrayBuffer
+	): boolean {
+		if (this.gpuWorker) {
+			this.gpuActive = true;
+			this.postToGpuWorker({ type: 'rebind', controlBuffer, videoBuffer });
+			this.postToGpuWorker({ type: 'set-shader-mode', mode: this.shaderMode });
+			this.syncGpuActiveState();
+			if (this.gpuInfo) {
+				this.postToParent({ type: 'gpu-info', gpuInfo: this.gpuInfo });
+			}
+			return true;
+		}
+		if (this.canvasTransferred || typeof this.canvas.transferControlToOffscreen !== 'function') {
+			return false;
+		}
+		try {
+			const offscreen = this.canvas.transferControlToOffscreen();
+			this.canvasTransferred = true;
+			// Keep new URL(...) inline inside new Worker(...) so Vite bundles vibeDosGpuWorker.ts as JS.
+			const gpuWorker = new Worker(new URL('./vibeDosGpuWorker.ts', import.meta.url), {
+				type: 'module',
+			});
+			this.gpuWorker = gpuWorker;
+			this.gpuActive = true;
+
+			gpuWorker.onmessage = (ev: MessageEvent<VibeDosGpuWorkerOutMsg>): void => {
+				if (this.gpuWorker !== gpuWorker) return;
+				this.handleGpuWorkerMessage(ev.data);
+			};
+
+			gpuWorker.onerror = (ev: ErrorEvent): void => {
+				if (this.gpuWorker !== gpuWorker) return;
+				ev.preventDefault();
+				console.error('[vibeDOS GPU worker]', ev.message || 'worker error');
+				this.rejectPendingCaptures();
+			};
+
+			this.postToGpuWorker(
+				{
+					type: 'init',
+					canvas: offscreen,
+					controlBuffer,
+					videoBuffer,
+					shaderMode: this.shaderMode,
+				},
+				[offscreen]
+			);
+			this.syncGpuActiveState();
+			return true;
+		} catch (error) {
+			console.warn('[vibeDOS] Falling back to main-thread 2D rendering:', error);
+			this.gpuActive = false;
+			return false;
+		}
+	}
+
+	private handleGpuWorkerMessage(msg: VibeDosGpuWorkerOutMsg): void {
+		if (!msg || typeof msg !== 'object') return;
+		switch (msg.type) {
+			case 'ready': {
+				this.gpuBackend = msg.backend;
+				this.gpuInfo = msg.gpuInfo;
+				this.canvas.dataset.gpuBackend = msg.backend;
+				this.canvas.dataset.shaderMode = msg.gpuInfo.shaderMode;
+				console.info(
+					`[vibeDOS] GPU render worker ready (${msg.backend}: ${msg.gpuInfo.adapterName})`
+				);
+				this.postToParent({ type: 'gpu-info', gpuInfo: msg.gpuInfo });
+				return;
+			}
+
+			case 'gpu-info': {
+				this.gpuInfo = msg.gpuInfo;
+				this.canvas.dataset.gpuBackend = msg.gpuInfo.backend;
+				this.canvas.dataset.shaderMode = msg.gpuInfo.shaderMode;
+				this.postToParent({ type: 'gpu-info', gpuInfo: msg.gpuInfo });
+				return;
+			}
+
+			case 'resize': {
+				this.handleNativeResize(msg.width, msg.height);
+				return;
+			}
+
+			case 'capture-result': {
+				const pending = this.pendingCaptures.get(msg.reqId);
+				if (!pending) return;
+				this.pendingCaptures.delete(msg.reqId);
+				this.postToParent({
+					type: 'capture-result',
+					requestId: msg.reqId,
+					kind: pending.kind,
+					dataUrl: msg.dataUrl,
+				});
+				return;
+			}
+
+			case 'error': {
+				console.error('[vibeDOS GPU worker]', msg.message);
+				this.rejectPendingCaptures();
+				return;
+			}
+		}
+	}
+
+	private syncGpuActiveState(): void {
+		if (!this.gpuWorker || !this.gpuActive) return;
+		this.postToGpuWorker({
+			type: 'set-active',
+			active: this.running && !this.paused && this.visible,
+		});
+	}
+
+	private rejectPendingCaptures(): void {
+		for (const [reqId, pending] of this.pendingCaptures) {
+			this.postToParent({
+				type: 'capture-result',
+				requestId: reqId,
+				kind: pending.kind,
+				dataUrl: null,
+			});
+		}
+		this.pendingCaptures.clear();
+	}
+
+	private shutdownGpuWorker(): void {
+		this.rejectPendingCaptures();
+		this.gpuActive = false;
+		this.gpuBackend = null;
+		this.gpuInfo = null;
+		if (this.gpuWorker) {
+			try {
+				this.gpuWorker.postMessage({ type: 'stop' } satisfies VibeDosGpuWorkerInMsg);
+			} catch {
+				// Ignore teardown postMessage errors.
+			}
+			this.gpuWorker.terminate();
+			this.gpuWorker = null;
+		}
+	}
+
+	private postToParent(msg: RunnerToHostMsg, transfer?: Transferable[]): void {
+		if (!this.port) return;
+		try {
+			if (transfer && transfer.length > 0) {
+				this.port.postMessage(msg, transfer);
+			} else {
+				this.port.postMessage(msg);
+			}
+		} catch {
+			// Ignore MessagePort errors during teardown.
+		}
+	}
+
+	private postToWorker(msg: VibeDosWorkerHostMessage, transfer?: Transferable[]): void {
+		if (!this.worker) return;
+		if (transfer && transfer.length > 0) {
+			this.worker.postMessage(msg, transfer);
+		} else {
+			this.worker.postMessage(msg);
+		}
+	}
+
+	private startHandshake(): void {
+		window.addEventListener('message', (event: MessageEvent) => {
+			if (event.source !== window.parent) return;
+			if (!isAllowedParentOrigin(event.origin)) return;
+			const data = event.data as VibeDosHandshakeMsg | null;
+			if (!data || data.protocol !== VIBEDOS_HOST_PROTOCOL || data.type !== 'attach') return;
+			const attachedPort = event.ports[0];
+			if (!attachedPort) return;
+			this.attachPort(attachedPort);
+		});
+
+		if (window.parent && window.parent !== window) {
+			const hello: VibeDosHandshakeMsg = {
+				type: 'hello',
+				protocol: VIBEDOS_HOST_PROTOCOL,
+				crossOriginIsolated: Boolean(self.crossOriginIsolated),
+			};
+			try {
+				window.parent.postMessage(hello, '*');
+			} catch {
+				// Ignore if parent window is already closing.
+			}
+		}
+	}
+
+	private attachPort(port: MessagePort): void {
+		if (this.port) {
+			this.port.onmessage = null;
+			try {
+				this.port.close();
+			} catch {
+				// Ignore close errors.
+			}
+		}
+		this.port = port;
+		port.onmessage = (ev: MessageEvent<HostToRunnerMsg>) => {
+			this.handleHostMessage(ev.data);
+		};
+		port.start();
+	}
+
+	private handleHostMessage(msg: HostToRunnerMsg): void {
+		if (!msg || typeof msg !== 'object') return;
+
+		switch (msg.type) {
+			case 'boot': {
+				this.bootWorker(msg);
+				return;
+			}
+
+			case 'disk-chunk-response': {
+				this.handleDiskChunkResponse(msg);
+				return;
+			}
+
+			case 'disk-chunk-prefetch': {
+				if (!this.worker) return;
+				this.postToWorker(
+					{ type: 'disk-chunk-prefetch', chunkIndex: msg.chunkIndex, data: msg.data },
+					[msg.data.buffer]
+				);
+				return;
+			}
+
+			case 'pause': {
+				if (!this.worker || this.paused) return;
+				this.paused = true;
+				this.running = false;
+				this.syncGpuActiveState();
+				this.postToWorker({ type: 'pause' });
+				return;
+			}
+
+			case 'resume': {
+				if (!this.worker) return;
+				this.paused = false;
+				this.running = true;
+				this.syncGpuActiveState();
+				this.postToWorker({ type: 'resume' });
+				return;
+			}
+
+			case 'reset': {
+				if (!this.worker) return;
+				this.lastFrameSeq = 0;
+				this.pendingWorkerFrame = null;
+				this.instructionCount = 0;
+				this.cpuUserMicros = 0;
+				this.cpuSystemMicros = 0;
+				this.paused = false;
+				this.running = true;
+				this.resetMouseSync();
+				if (this.gpuActive) {
+					this.postToGpuWorker({ type: 'reset' });
+					this.syncGpuActiveState();
+				}
+				this.postToWorker({ type: 'reset' });
+				return;
+			}
+
+			case 'stop': {
+				this.stopLoop();
+				this.terminateWorker();
+				this.running = false;
+				this.paused = false;
+				this.postToParent({ type: 'state', state: 'stopped' });
+				return;
+			}
+
+			case 'focus': {
+				this.canvas.focus({ preventScroll: true });
+				return;
+			}
+
+			case 'send-scancodes': {
+				if (!this.worker || !msg.codes.length) return;
+				for (const code of msg.codes) {
+					if (code === 0xe0 || code === 0xe1) continue;
+					this.pushHardwareScancode(code & 0xff, true);
+				}
+				return;
+			}
+
+			case 'send-text': {
+				if (!this.worker || !msg.text) return;
+				for (const ch of msg.text) {
+					const ascii = ch === '\n' ? 0x0d : ch.charCodeAt(0) & 0xff;
+					const scancode = CHAR_TO_SCANCODE[ch.toLowerCase()] ?? 0;
+					this.pushBiosKey(scancode, ascii, true);
+				}
+				return;
+			}
+
+			case 'send-mouse': {
+				this.pushMouse(msg.x, msg.y, msg.buttons);
+				return;
+			}
+
+			case 'set-input': {
+				if (typeof msg.keyboard === 'boolean') this.keyboardEnabled = msg.keyboard;
+				if (typeof msg.mouse === 'boolean') {
+					this.mouseEnabled = msg.mouse;
+					this.updateCanvasCursor();
+				}
+				if (typeof msg.focused === 'boolean') this.focused = msg.focused;
+				if (typeof msg.visible === 'boolean') {
+					this.visible = msg.visible;
+					this.syncGpuActiveState();
+				}
+				return;
+			}
+
+			case 'set-scale': {
+				this.scaleMode = msg.mode === 'fixed' ? 'fixed' : 'fit';
+				if (msg.mode === 'fixed' && typeof msg.scale === 'number' && msg.scale > 0) {
+					this.fixedScale = msg.scale;
+				}
+				this.applyViewportFit();
+				return;
+			}
+
+			case 'set-shader-mode': {
+				const nextMode: VibeDosShaderMode =
+					msg.mode === 'linear' || msg.mode === 'crt' ? msg.mode : 'nearest';
+				this.shaderMode = nextMode;
+				this.canvas.dataset.shaderMode = nextMode;
+				this.canvas.style.imageRendering = nextMode === 'nearest' ? 'pixelated' : 'auto';
+				if (this.gpuWorker) {
+					this.postToGpuWorker({ type: 'set-shader-mode', mode: nextMode });
+				} else {
+					if (this.ctx) {
+						this.ctx.imageSmoothingEnabled = nextMode !== 'nearest';
+					}
+					if (this.gpuInfo) {
+						this.gpuInfo = { ...this.gpuInfo, shaderMode: nextMode };
+						this.postToParent({ type: 'gpu-info', gpuInfo: this.gpuInfo });
+					}
+				}
+				return;
+			}
+
+			case 'lock-mouse': {
+				this.lockMouse();
+				return;
+			}
+
+			case 'get-regs': {
+				if (!this.worker) {
+					this.postToParent({ type: 'regs', requestId: msg.requestId, regs: null });
+					return;
+				}
+				this.postToWorker({ type: 'get-regs', requestId: msg.requestId });
+				return;
+			}
+
+			case 'capture': {
+				if (this.gpuWorker && this.canvasTransferred) {
+					this.pendingCaptures.set(msg.requestId, { kind: msg.kind });
+					this.postToGpuWorker({ type: 'capture', reqId: msg.requestId });
+					return;
+				}
+				let dataUrl: string | null = null;
+				try {
+					dataUrl = this.canvas.toDataURL('image/png');
+				} catch {
+					dataUrl = null;
+				}
+				this.postToParent({
+					type: 'capture-result',
+					requestId: msg.requestId,
+					kind: msg.kind,
+					dataUrl,
+				});
+				return;
+			}
+		}
+	}
+
+	private terminateWorker(): void {
+		if (this.diskSyncCtrl) {
+			Atomics.store(this.diskSyncCtrl, DISK_SYNC_CTRL_BYTES, 0);
+			Atomics.store(this.diskSyncCtrl, DISK_SYNC_CTRL_STATE, -1);
+			Atomics.notify(this.diskSyncCtrl, DISK_SYNC_CTRL_STATE, 1);
+		}
+		this.diskSyncCtrl = null;
+		this.diskSyncData = null;
+		this.diskSyncCtrlBuffer = null;
+		this.diskSyncDataBuffer = null;
+
+		if (this.gpuWorker && this.gpuActive) {
+			this.postToGpuWorker({ type: 'detach' });
+		}
+		this.gpuActive = false;
+		this.rejectPendingCaptures();
+
+		if (this.worker) {
+			try {
+				this.worker.postMessage({ type: 'stop' } satisfies VibeDosWorkerHostMessage);
+			} catch {
+				// Ignore postMessage errors during teardown.
+			}
+			this.worker.terminate();
+			this.worker = null;
+		}
+		this.sharedBridge = null;
+		this.lastFrameSeq = 0;
+		this.pendingWorkerFrame = null;
+	}
+
+	private bootWorker(msg: Extract<HostToRunnerMsg, { type: 'boot' }>): void {
+		this.stopLoop();
+		this.terminateWorker();
+		this.resetMouseSync();
+
+		try {
+			// Keep new URL(...) inline inside new Worker(...) so Vite bundles vibeDosWorkerEntry.ts as JS.
+			const worker = new Worker(new URL('../../dos/vibeDosWorkerEntry.ts', import.meta.url), {
+				type: 'module',
+			});
+
+			const useShared = typeof SharedArrayBuffer !== 'undefined';
+			const memoryMb = Math.max(
+				16,
+				Math.min(256, msg.memoryMb || (msg.hdaBytes || msg.hdaRemote ? 64 : 16))
+			);
+			const buffers = useShared ? createVibeDosBuffers(true, memoryMb) : null;
+			const sharedBridge =
+				buffers && buffers.isShared
+					? new SharedControlBridge(buffers.controlBuffer, buffers.videoBuffer)
+					: null;
+
+			let hdaRemote: VibeDosRemoteDiskConfig | null = null;
+			if (msg.hdaRemote) {
+				if (useShared) {
+					this.diskSyncCtrlBuffer = new SharedArrayBuffer(DISK_SYNC_CTRL_INTS * 4);
+					this.diskSyncDataBuffer = new SharedArrayBuffer(
+						Math.max(msg.hdaRemote.chunkSize, 1024 * 1024)
+					);
+					this.diskSyncCtrl = new Int32Array(this.diskSyncCtrlBuffer);
+					this.diskSyncData = new Uint8Array(this.diskSyncDataBuffer);
+				}
+				hdaRemote = {
+					url: msg.hdaRemote.url,
+					totalSize: msg.hdaRemote.totalSize,
+					chunkSize: msg.hdaRemote.chunkSize,
+					useParts: msg.hdaRemote.useParts,
+					partfileFormat: msg.hdaRemote.partfileFormat,
+					initialChunks: msg.hdaRemote.initialChunks,
+					syncCtrlBuffer: this.diskSyncCtrlBuffer ?? undefined,
+					syncDataBuffer: this.diskSyncDataBuffer ?? undefined,
+				};
+			}
+
+			this.worker = worker;
+			this.sharedBridge = sharedBridge;
+			this.lastFrameSeq = 0;
+			this.pendingWorkerFrame = null;
+			this.instructionCount = 0;
+			this.cpuUserMicros = 0;
+			this.cpuSystemMicros = 0;
+			this.running = true;
+			this.paused = false;
+
+			if (
+				buffers &&
+				buffers.isShared &&
+				buffers.controlBuffer instanceof SharedArrayBuffer &&
+				buffers.videoBuffer instanceof SharedArrayBuffer
+			) {
+				this.setupGpuWorker(buffers.controlBuffer, buffers.videoBuffer);
+			}
+
+			worker.onmessage = (event: MessageEvent<VibeDosWorkerOutMessage>): void => {
+				if (this.worker !== worker) return;
+				this.handleWorkerMessage(event.data);
+			};
+
+			worker.onerror = (event: ErrorEvent): void => {
+				if (this.worker !== worker) return;
+				event.preventDefault();
+				this.running = false;
+				this.postToParent({
+					type: 'error',
+					message: event.message || 'vibeDOS worker encountered an error.',
+				});
+			};
+
+			const bootBytes =
+				msg.hdaRemote && msg.bootDrive === 0x80
+					? null
+					: msg.bootDrive === 0x00
+						? (msg.fdaBytes ?? null)
+						: (msg.hdaBytes ?? null);
+
+			const bootMsg: VibeDosWorkerHostMessage = {
+				type: 'boot',
+				diskBytes: bootBytes,
+				bootDrive: msg.bootDrive,
+				fdaBytes: msg.fdaBytes ?? null,
+				hdaBytes: msg.hdaBytes ?? null,
+				hdaRemote,
+				memoryBuffer: buffers?.isShared ? buffers.ramBuffer : undefined,
+				controlBuffer: buffers?.isShared ? buffers.controlBuffer : undefined,
+				fbBuffer: buffers?.isShared ? buffers.videoBuffer : undefined,
+				cyclesPerSlice: msg.cyclesPerSlice,
+			};
+			worker.postMessage(bootMsg);
+			this.startLoop();
+		} catch (error) {
+			this.terminateWorker();
+			this.running = false;
+			const message = error instanceof Error ? error.message : String(error);
+			this.postToParent({ type: 'error', message });
+		}
+	}
+
+	private handleDiskChunkResponse(
+		msg: Extract<HostToRunnerMsg, { type: 'disk-chunk-response' }>
+	): void {
+		const ctrl = this.diskSyncCtrl;
+		const dataView = this.diskSyncData;
+		if (!ctrl) return;
+
+		if (msg.ok && msg.data && dataView) {
+			const copyLen = Math.min(msg.data.byteLength, dataView.byteLength);
+			dataView.set(msg.data.subarray(0, copyLen), 0);
+			Atomics.store(ctrl, DISK_SYNC_CTRL_BYTES, copyLen);
+			Atomics.store(ctrl, DISK_SYNC_CTRL_STATE, 1);
+			Atomics.notify(ctrl, DISK_SYNC_CTRL_STATE, 1);
+			return;
+		}
+
+		Atomics.store(ctrl, DISK_SYNC_CTRL_BYTES, 0);
+		Atomics.store(ctrl, DISK_SYNC_CTRL_STATE, -1);
+		Atomics.notify(ctrl, DISK_SYNC_CTRL_STATE, 1);
+	}
+
+	private handleWorkerMessage(msg: VibeDosWorkerOutMessage): void {
+		if (!msg || typeof msg !== 'object') return;
+
+		switch (msg.type) {
+			case 'booted': {
+				if (this.gpuActive) {
+					if (msg.width > 0 && msg.height > 0) {
+						this.handleNativeResize(msg.width, msg.height);
+					}
+					this.syncGpuActiveState();
+				} else if (this.sharedBridge?.isShared) {
+					const meta = this.sharedBridge.readFrameMeta();
+					if (meta.width > 0 && meta.height > 0) {
+						this.blitSharedFrame(meta.width, meta.height);
+						this.lastFrameSeq = meta.seq;
+					}
+				} else if (msg.width > 0 && msg.height > 0) {
+					this.ensureCanvasSize(msg.width, msg.height);
+				}
+				if (!this.gpuActive && !this.gpuInfo) {
+					this.gpuInfo = {
+						backend: '2d',
+						adapterName: 'Canvas 2D (Main Thread)',
+						vendor: 'Browser',
+						architecture: 'Software',
+						maxTextureSize: 4096,
+						shaderMode: this.shaderMode,
+					};
+				}
+				this.postToParent({
+					type: 'ready',
+					isShared: msg.isShared,
+					width: msg.width,
+					height: msg.height,
+					mode: msg.mode,
+					gpuInfo: this.gpuInfo,
+				});
+				return;
+			}
+
+			case 'disk-read-chunk': {
+				this.postToParent({
+					type: 'disk-read-chunk',
+					chunkIndex: msg.chunkIndex,
+					prefetch: msg.prefetch,
+				});
+				return;
+			}
+
+			case 'frame': {
+				if ('instructionCount' in msg && typeof msg.instructionCount === 'number') {
+					this.instructionCount = msg.instructionCount;
+					this.cpuUserMicros = msg.userMicros;
+					this.cpuSystemMicros = msg.sysMicros;
+				}
+				if (msg.width > 0 && msg.height > 0 && ('imageData' in msg || msg.rgba)) {
+					this.pendingWorkerFrame = {
+						width: msg.width,
+						height: msg.height,
+						imageData: 'imageData' in msg ? msg.imageData : undefined,
+						rgba: msg.rgba,
+					};
+					if (this.running && !this.paused && this.visible) {
+						this.blitPendingWorkerFrame();
+					}
+				}
+				return;
+			}
+
+			case 'regs': {
+				this.postToParent({
+					type: 'regs',
+					requestId: msg.requestId ?? 0,
+					regs: msg.regs,
+				});
+				return;
+			}
+
+			case 'terminated': {
+				this.instructionCount = msg.instructionCount;
+				this.running = false;
+				this.paused = false;
+				this.syncGpuActiveState();
+				this.postToParent({
+					type: 'state',
+					state: 'terminated',
+					exitCode: msg.exitCode,
+					instructionCount: msg.instructionCount,
+				});
+				return;
+			}
+
+			case 'state': {
+				if (msg.state === 'paused') {
+					this.paused = true;
+					this.running = false;
+				} else if (msg.state === 'running') {
+					this.paused = false;
+					this.running = true;
+				} else if (msg.state === 'stopped' || msg.state === 'terminated') {
+					this.paused = false;
+					this.running = false;
+				}
+				this.syncGpuActiveState();
+				this.postToParent({
+					type: 'state',
+					state: msg.state,
+					exitCode: msg.exitCode,
+				});
+				return;
+			}
+
+			case 'error': {
+				this.postToParent({ type: 'error', message: msg.message });
+				return;
+			}
+		}
+	}
+
+	private syncSharedTelemetry(): void {
+		if (!this.sharedBridge?.isShared) return;
+		const ctrl = this.sharedBridge.ctrl;
+		const lo = Atomics.load(ctrl, CTRL_INSN_LO) >>> 0;
+		const hi = Atomics.load(ctrl, CTRL_INSN_HI) >>> 0;
+		this.instructionCount = hi * 0x100000000 + lo;
+		this.cpuUserMicros = Atomics.load(ctrl, CTRL_CPU_USER_MICROS) >>> 0;
+		this.cpuSystemMicros = Atomics.load(ctrl, CTRL_CPU_SYS_MICROS) >>> 0;
+	}
+
+	private maybeSendTelemetry(now: number): void {
+		if (now - this.lastTelemetrySentMs < TELEMETRY_INTERVAL_MS) return;
+		this.lastTelemetrySentMs = now;
+		this.postToParent({
+			type: 'telemetry',
+			instructionCount: this.instructionCount,
+			userMicros: this.cpuUserMicros,
+			sysMicros: this.cpuSystemMicros,
+			threadCount: this.worker ? (this.gpuActive ? 3 : 2) : 1,
+		});
+	}
+
+	private startLoop(): void {
+		this.stopLoop();
+		if (this.gpuActive) {
+			// GPU render worker owns frame presentation on its own thread; only poll
+			// telemetry on a low-frequency timer so the host thread stays idle.
+			this.telemetryTimer = setInterval(() => {
+				if (!this.worker) return;
+				this.syncSharedTelemetry();
+				this.maybeSendTelemetry(performance.now());
+			}, TELEMETRY_INTERVAL_MS);
+			return;
+		}
+		const tick = (now: number): void => {
+			if (!this.worker) return;
+			if (this.sharedBridge?.isShared) {
+				this.syncSharedTelemetry();
+				if (this.running && !this.paused && this.visible) {
+					const meta = this.sharedBridge.readFrameMeta();
+					if (meta.seq !== this.lastFrameSeq && meta.width > 0 && meta.height > 0) {
+						this.blitSharedFrame(meta.width, meta.height);
+						this.lastFrameSeq = meta.seq;
+					}
+				}
+			} else if (this.running && !this.paused && this.visible && this.pendingWorkerFrame) {
+				this.blitPendingWorkerFrame();
+			}
+			this.maybeSendTelemetry(now);
+			this.rafId = requestAnimationFrame(tick);
+		};
+		this.rafId = requestAnimationFrame(tick);
+	}
+
+	private stopLoop(): void {
+		if (this.rafId) {
+			cancelAnimationFrame(this.rafId);
+			this.rafId = 0;
+		}
+		if (this.telemetryTimer !== null) {
+			clearInterval(this.telemetryTimer);
+			this.telemetryTimer = null;
+		}
+	}
+
+	private handleNativeResize(width: number, height: number): void {
+		if (width <= 0 || height <= 0) return;
+		if (width === this.nativeWidth && height === this.nativeHeight) return;
+		this.nativeWidth = width;
+		this.nativeHeight = height;
+		this.resetMouseSync();
+		this.updateCanvasCursor();
+		this.applyViewportFit();
+		this.postToParent({
+			type: 'screen-size',
+			width,
+			height,
+			isGraphical: true,
+		});
+	}
+
+	private ensureCanvasSize(width: number, height: number): boolean {
+		if (width <= 0 || height <= 0) return false;
+		if (this.canvasTransferred) {
+			this.handleNativeResize(width, height);
+			return false;
+		}
+		const ctx = this.ensureFallback2dContext();
+		if (!ctx || !this.imageData) return false;
+		if (
+			width !== this.nativeWidth ||
+			height !== this.nativeHeight ||
+			this.imageData.width !== width ||
+			this.imageData.height !== height
+		) {
+			const sizeChanged = width !== this.nativeWidth || height !== this.nativeHeight;
+			this.nativeWidth = width;
+			this.nativeHeight = height;
+			this.canvas.width = width;
+			this.canvas.height = height;
+			this.imageData = ctx.createImageData(width, height);
+			if (sizeChanged) {
+				this.resetMouseSync();
+				this.updateCanvasCursor();
+				this.applyViewportFit();
+			}
+			this.postToParent({
+				type: 'screen-size',
+				width,
+				height,
+				isGraphical: true,
+			});
+		}
+		return true;
+	}
+
+	private blitSharedFrame(width: number, height: number): void {
+		if (this.gpuActive || !this.sharedBridge || !this.ensureCanvasSize(width, height)) return;
+		if (!this.ctx || !this.imageData) return;
+		const byteLen = Math.min(
+			width * height * 4,
+			this.imageData.data.length,
+			this.sharedBridge.videoBytes.length
+		);
+		this.imageData.data.set(this.sharedBridge.videoBytes.subarray(0, byteLen));
+		this.ctx.putImageData(this.imageData, 0, 0);
+	}
+
+	private blitPendingWorkerFrame(): void {
+		const pending = this.pendingWorkerFrame;
+		if (!pending) return;
+		this.pendingWorkerFrame = null;
+		if (this.gpuActive || !this.ensureCanvasSize(pending.width, pending.height)) return;
+		if (!this.ctx || !this.imageData) return;
+		if (pending.imageData) {
+			this.ctx.putImageData(pending.imageData, 0, 0);
+			return;
+		}
+		if (pending.rgba) {
+			const byteLen = Math.min(pending.rgba.length, this.imageData.data.length);
+			this.imageData.data.set(pending.rgba.subarray(0, byteLen));
+			this.ctx.putImageData(this.imageData, 0, 0);
+		}
+	}
+
+	private applyViewportFit(): void {
+		const vpW = window.innerWidth || 640;
+		const vpH = window.innerHeight || 400;
+		const w = Math.max(1, this.nativeWidth);
+		const h = Math.max(1, this.nativeHeight);
+
+		if (this.scaleMode === 'fit') {
+			// Fit exact pixel dimensions so canvas.getBoundingClientRect() matches rendered
+			// guest pixels without letterbox padding, keeping pointer coordinates 1:1.
+			const factor = Math.min(vpW / w, vpH / h);
+			this.canvas.style.width = `${Math.max(1, Math.floor(w * factor))}px`;
+			this.canvas.style.height = `${Math.max(1, Math.floor(h * factor))}px`;
+		} else {
+			const factor = Math.max(0.5, this.fixedScale || 1);
+			const fitFactor = factor <= 1 ? Math.min(factor, vpW / w, vpH / h) : factor;
+			this.canvas.style.width = `${Math.max(1, Math.round(w * fitFactor))}px`;
+			this.canvas.style.height = `${Math.max(1, Math.round(h * fitFactor))}px`;
+		}
+	}
+
+	private updateCanvasCursor(): void {
+		// Standard 80x25 VGA text mode is 720x400 where DOS prompts have no guest cursor;
+		// hide the host cursor in graphical modes so only the 1:1 synced guest cursor is visible.
+		const isTextMode = this.nativeWidth === 720 && this.nativeHeight === 400;
+		this.canvas.style.cursor = this.mouseEnabled && !isTextMode ? 'none' : 'default';
+	}
+
+	private resetMouseSync(): void {
+		this.mouseSynced = false;
+		this.guestMouseX = Math.floor(this.nativeWidth / 2);
+		this.guestMouseY = Math.floor(this.nativeHeight / 2);
+		this.lastMouseButtons = 0;
+		this.lockedSubX = 0;
+		this.lockedSubY = 0;
+	}
+
+	private pushHardwareScancode(scancode: number, wake = true): void {
+		if (!this.worker) return;
+		const code = scancode & 0xff;
+		if (this.sharedBridge?.isShared) {
+			const ctrl = this.sharedBridge.ctrl;
+			const head = Atomics.load(ctrl, CTRL_KEY_HEAD);
+			const tail = Atomics.load(ctrl, CTRL_KEY_TAIL);
+			const nextTail = (tail + 1) & CTRL_KEY_RING_MASK;
+			if (nextTail !== head) {
+				Atomics.store(ctrl, CTRL_KEY_RING_BASE + tail, KEY_RING_HARDWARE_FLAG | (code << 8));
+				Atomics.store(ctrl, CTRL_KEY_TAIL, nextTail);
+				if (wake) this.postToWorker({ type: 'wake' });
+				return;
+			}
+		}
+		this.postToWorker({ type: 'key', scancode: code, hardware: true });
+	}
+
+	private pushBiosKey(scancode: number, ascii: number, wake = true): void {
+		if (!this.worker) return;
+		const code = scancode & 0xff;
+		const ch = ascii & 0xff;
+		if (this.sharedBridge?.isShared && this.sharedBridge.pushKey(code, ch)) {
+			if (wake) this.postToWorker({ type: 'wake' });
+			return;
+		}
+		this.postToWorker({ type: 'key', scancode: code, ascii: ch, hardware: false });
+	}
+
+	private pushMouse(x: number, y: number, buttons: number): void {
+		const mask = buttons & 0x07;
+		this.lastMouseButtons = mask;
+		if (!this.worker) return;
+		// Route mouse events exclusively over ordered postMessage so moves and button edges
+		// are never double-delivered or reordered against SharedControlBridge.setMouse().
+		// SandboXP direct-RAM mouse and micro-stepping are applied inside vibeDosWorkerEntry.
+		this.postToWorker({ type: 'mouse', x, y, buttons: mask });
+	}
+
+	private syncGuestCursorTo(
+		targetX: number,
+		targetY: number,
+		buttons: number,
+		isButtonEdge: boolean
+	): void {
+		const maxX = Math.max(0, this.nativeWidth - 1);
+		const maxY = Math.max(0, this.nativeHeight - 1);
+		const tx = Math.max(0, Math.min(maxX, Math.round(targetX)));
+		const ty = Math.max(0, Math.min(maxY, Math.round(targetY)));
+
+		if (!this.mouseSynced) {
+			this.mouseSynced = true;
+			this.guestMouseX = tx;
+			this.guestMouseY = ty;
+			this.pushMouse(tx, ty, buttons);
+			return;
+		}
+
+		if (
+			!isButtonEdge &&
+			tx === this.guestMouseX &&
+			ty === this.guestMouseY &&
+			(buttons & 0x07) === this.lastMouseButtons
+		) {
+			return;
+		}
+
+		this.guestMouseX = tx;
+		this.guestMouseY = ty;
+		this.pushMouse(tx, ty, buttons);
+	}
+
+	private lockMouse(): void {
+		if (typeof this.canvas.requestPointerLock !== 'function') return;
+		if (document.pointerLockElement === this.canvas) return;
+		try {
+			const res = this.canvas.requestPointerLock() as unknown as Promise<void> | undefined;
+			if (res && typeof res.catch === 'function') res.catch(() => undefined);
+		} catch {
+			// Pointer lock is optional and may be rejected outside a direct user gesture.
+		}
+	}
+
+	private attachDomListeners(): void {
+		const isInputActive = (): boolean => {
+			if (!this.running || this.paused || !this.worker) return false;
+			if (!this.keyboardEnabled) return false;
+			return this.focused || document.hasFocus();
+		};
+
+		const syncModifierGroup = (
+			active: boolean,
+			leftCode: string,
+			rightCode: string,
+			leftScan: number,
+			rightScan: number
+		): void => {
+			const leftHeld = this.heldModifiers.has(leftCode);
+			const rightHeld = this.heldModifiers.has(rightCode);
+			if (active) {
+				if (!leftHeld && !rightHeld) {
+					this.heldModifiers.add(leftCode);
+					this.syntheticModifiers.add(leftCode);
+					this.pushHardwareScancode(leftScan, false);
+				}
+			} else {
+				if (leftHeld) {
+					this.heldModifiers.delete(leftCode);
+					this.syntheticModifiers.delete(leftCode);
+					this.pushHardwareScancode(leftScan | 0x80, false);
+				}
+				if (rightHeld) {
+					this.heldModifiers.delete(rightCode);
+					this.syntheticModifiers.delete(rightCode);
+					this.pushHardwareScancode(rightScan | 0x80, false);
+				}
+			}
+		};
+
+		const releaseSyntheticModifiers = (event?: KeyboardEvent): void => {
+			for (const code of Array.from(this.syntheticModifiers)) {
+				const stillDown =
+					event &&
+					(((code === 'ShiftLeft' || code === 'ShiftRight') && event.shiftKey) ||
+						((code === 'ControlLeft' || code === 'ControlRight') && event.ctrlKey) ||
+						((code === 'AltLeft' || code === 'AltRight') && event.altKey));
+				if (stillDown) continue;
+				const scan = DOM_CODE_TO_SCANCODE[code];
+				this.syntheticModifiers.delete(code);
+				this.heldModifiers.delete(code);
+				if (scan !== undefined) this.pushHardwareScancode(scan | 0x80, false);
+			}
+		};
+
+		const releaseAllModifiers = (): void => {
+			for (const code of Array.from(this.heldModifiers)) {
+				const scan = DOM_CODE_TO_SCANCODE[code];
+				if (scan !== undefined) this.pushHardwareScancode(scan | 0x80, false);
+			}
+			this.heldModifiers.clear();
+			this.syntheticModifiers.clear();
+		};
+
+		window.addEventListener('keydown', (event: KeyboardEvent) => {
+			if (!isInputActive()) return;
+			// Let QEMU / desktop Ctrl+Alt+* and OS Meta shortcuts pass through.
+			if (event.metaKey || (event.ctrlKey && event.altKey)) return;
+			const scancode = DOM_CODE_TO_SCANCODE[event.code];
+			if (scancode === undefined) return;
+			event.preventDefault();
+
+			if (MODIFIER_CODES.has(event.code)) {
+				if (event.repeat) return;
+				this.syntheticModifiers.delete(event.code);
+				this.heldModifiers.add(event.code);
+				this.pushHardwareScancode(scancode, false);
+				return;
+			}
+
+			syncModifierGroup(event.shiftKey, 'ShiftLeft', 'ShiftRight', 0x2a, 0x36);
+			syncModifierGroup(event.ctrlKey, 'ControlLeft', 'ControlRight', 0x1d, 0x1d);
+			syncModifierGroup(event.altKey, 'AltLeft', 'AltRight', 0x38, 0x38);
+			this.pushHardwareScancode(scancode, true);
+		});
+
+		window.addEventListener('keyup', (event: KeyboardEvent) => {
+			if (!isInputActive()) return;
+			if (event.metaKey || (event.ctrlKey && event.altKey)) return;
+			const scancode = DOM_CODE_TO_SCANCODE[event.code];
+			if (scancode === undefined) return;
+			event.preventDefault();
+
+			if (MODIFIER_CODES.has(event.code)) {
+				this.heldModifiers.delete(event.code);
+				this.syntheticModifiers.delete(event.code);
+				this.pushHardwareScancode(scancode | 0x80, false);
+				return;
+			}
+
+			this.pushHardwareScancode(scancode | 0x80, false);
+			releaseSyntheticModifiers(event);
+		});
+
+		window.addEventListener('blur', () => {
+			releaseAllModifiers();
+		});
+
+		const pointerButtonBit = (button: number): number =>
+			button === 0 ? 1 : button === 2 ? 2 : button === 1 ? 4 : 0;
+
+		const isPointerLocked = (): boolean => {
+			const lockEl = document.pointerLockElement;
+			return Boolean(
+				lockEl &&
+					(lockEl === this.canvas ||
+						this.container.contains(lockEl) ||
+						lockEl === document.body)
+			);
+		};
+
+		const forwardMouse = (
+			event: PointerEvent,
+			edge: 'enter' | 'move' | 'down' | 'up' = 'move'
+		): void => {
+			if (!this.running || this.paused || !this.worker || !this.mouseEnabled) return;
+			let buttons = event.buttons & 0x07;
+			if (edge === 'down') {
+				buttons |= pointerButtonBit(event.button);
+			} else if (edge === 'up') {
+				buttons &= ~pointerButtonBit(event.button);
+			}
+
+			const rect = this.canvas.getBoundingClientRect();
+			if (isPointerLocked()) {
+				// During pointer lock, clientX/clientY are frozen; advance tracked guest position via movementX/Y.
+				const scaleX =
+					rect.width > 0 ? Math.max(0.5, Math.min(2, this.nativeWidth / rect.width)) : 1;
+				const scaleY =
+					rect.height > 0 ? Math.max(0.5, Math.min(2, this.nativeHeight / rect.height)) : 1;
+				this.lockedSubX += (event.movementX || 0) * scaleX;
+				this.lockedSubY += (event.movementY || 0) * scaleY;
+				const stepX = Math.trunc(this.lockedSubX);
+				const stepY = Math.trunc(this.lockedSubY);
+				this.lockedSubX -= stepX;
+				this.lockedSubY -= stepY;
+				const nextX = Math.max(
+					0,
+					Math.min(Math.max(0, this.nativeWidth - 1), this.guestMouseX + stepX)
+				);
+				const nextY = Math.max(
+					0,
+					Math.min(Math.max(0, this.nativeHeight - 1), this.guestMouseY + stepY)
+				);
+				this.syncGuestCursorTo(nextX, nextY, buttons, edge === 'down' || edge === 'up');
+				return;
+			}
+
+			if (rect.width <= 0 || rect.height <= 0) return;
+			const nx = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
+			const ny = Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height));
+			const gx = Math.round(nx * Math.max(1, this.nativeWidth - 1));
+			const gy = Math.round(ny * Math.max(1, this.nativeHeight - 1));
+			this.syncGuestCursorTo(gx, gy, buttons, edge !== 'move');
+		};
+
+		this.canvas.addEventListener('pointerenter', (event: PointerEvent) => {
+			forwardMouse(event, 'enter');
+		});
+
+		this.canvas.addEventListener('pointermove', (event: PointerEvent) => {
+			forwardMouse(event, 'move');
+		});
+
+		this.canvas.addEventListener('pointerdown', (event: PointerEvent) => {
+			this.canvas.focus({ preventScroll: true });
+			forwardMouse(event, 'down');
+		});
+
+		this.canvas.addEventListener('pointerup', (event: PointerEvent) => {
+			forwardMouse(event, 'up');
+		});
+
+		window.addEventListener('pointerup', (event: PointerEvent) => {
+			if (this.lastMouseButtons === 0) return;
+			if (event.target === this.canvas) return;
+			const nextButtons = (event.buttons & 0x07) & ~pointerButtonBit(event.button);
+			this.syncGuestCursorTo(this.guestMouseX, this.guestMouseY, nextButtons, true);
+		});
+
+		this.canvas.addEventListener('contextmenu', (event: MouseEvent) => {
+			event.preventDefault();
+		});
+
+		document.addEventListener('pointerlockchange', () => {
+			this.lockedSubX = 0;
+			this.lockedSubY = 0;
+		});
+
+		window.addEventListener('resize', () => {
+			this.applyViewportFit();
+		});
+
+		window.addEventListener('pagehide', () => {
+			this.stopLoop();
+			this.terminateWorker();
+			this.shutdownGpuWorker();
+		});
+	}
+}
+
+new VibeDosHostApp();

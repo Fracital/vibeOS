@@ -307,13 +307,25 @@ function toBcd(n: number): number {
 	return (((Math.floor(n / 10) % 10) << 4) | (n % 10)) & 0xFF;
 }
 
+// Unified WASM32 linear memory metadata layout (at metaBase = ramSize, 2 x 64 KiB pages = 128 KiB).
+export const WASM_META_PAGES = 2;
+export const WASM_META_CPU_STATE_OFF = 0x00000; // 4 KiB
+export const WASM_META_TLB_TAG_OFF = 0x01000;   // 16 KiB (4096 x u32)
+export const WASM_META_TLB_PHYS_OFF = 0x05000;  // 16 KiB (4096 x u32)
+export const WASM_META_TLB_FLAGS_OFF = 0x09000; // 4 KiB (4096 x u8)
+export const WASM_META_JIT_PAGES_OFF = 0x0A000; // 64 KiB (up to 65536 x 4 KiB pages = 256 MiB)
+export const WASM_META_JIT_LINES_OFF = 0x1A000; // 8 KiB (8192 x u8)
+
 export interface DosMemoryOptions {
 	shared?: boolean;
 	buffer?: ArrayBuffer | SharedArrayBuffer;
+	wasmMemory?: WebAssembly.Memory;
 	memoryMb?: number;
 }
 
 export class DosMemory {
+	readonly wasmMemory: WebAssembly.Memory | null;
+	readonly metaBase: number;
 	readonly backingBuffer: ArrayBuffer | SharedArrayBuffer;
 	readonly isShared: boolean;
 	readonly ramSize: number;
@@ -328,7 +340,7 @@ export class DosMemory {
 	hasLowMmio = false;
 	hasJitPages = false;
 	readonly jitCodePages: Uint8Array;
-	readonly jitCodeLines = new Uint8Array(8192);
+	readonly jitCodeLines: Uint8Array;
 	smcVersion = 0;
 
 	readonly picMaster = new Pic8259(0x08);
@@ -336,6 +348,11 @@ export class DosMemory {
 	readonly pit = new Pit8253();
 
 	video: VideoMemoryDevice | null = null;
+	svgaBanked: {
+		isEnabled(): boolean;
+		readBanked(offset16: number): number;
+		writeBanked(offset16: number, value: number): void;
+	} | null = null;
 
 	// Registered MMIO regions (e.g., Bochs VBE LFB at 0xE0000000, APIC, PCI BARs)
 	private readonly mmioRegions: MmioRegion[] = [];
@@ -366,16 +383,44 @@ export class DosMemory {
 	private cmosIndex = 0;
 	private readonly cmosRam = new Uint8Array(128);
 
+	// 82077AA Floppy Disk Controller (ports 0x3F0..0x3F5, 0x3F7, IRQ 6)
+	private fdcDor = 0x0C;
+	private fdcCcr = 0x00;
+	private fdcCmd = 0;
+	private fdcParamExpected = 0;
+	private readonly fdcParams: number[] = [];
+	private readonly fdcResult: number[] = [];
+	private readonly fdcSenseQueue: Array<[number, number]> = [];
+	private readonly fdcCyl = new Uint8Array(4);
+
 	// DOSBox-style HLE callbacks indexed by callback ID (0..255)
 	private readonly callbacks = new Map<number, CallbackHandler>();
 
 	constructor(options?: DosMemoryOptions) {
-		if (options?.buffer) {
+		if (options?.wasmMemory) {
+			const metaBytes = WASM_META_PAGES * 65536;
+			const totalBytes = options.wasmMemory.buffer.byteLength;
+			if (totalBytes < TOTAL_RAM_SIZE + metaBytes) {
+				throw new Error(
+					`DosMemory wasmMemory too small: ${totalBytes} < ${TOTAL_RAM_SIZE + metaBytes}`,
+				);
+			}
+			this.wasmMemory = options.wasmMemory;
+			this.ramSize = totalBytes - metaBytes;
+			this.metaBase = this.ramSize;
+			this.memoryMb = Math.max(1, Math.floor(this.ramSize / (1024 * 1024)));
+			this.backingBuffer = options.wasmMemory.buffer;
+			this.isShared =
+				typeof SharedArrayBuffer !== 'undefined' &&
+				this.backingBuffer instanceof SharedArrayBuffer;
+		} else if (options?.buffer) {
 			if (options.buffer.byteLength < TOTAL_RAM_SIZE) {
 				throw new Error(
 					`DosMemory buffer too small: ${options.buffer.byteLength} < ${TOTAL_RAM_SIZE}`,
 				);
 			}
+			this.wasmMemory = null;
+			this.metaBase = 0;
 			this.ramSize = options.buffer.byteLength;
 			this.memoryMb = Math.max(1, Math.floor(this.ramSize / (1024 * 1024)));
 			this.backingBuffer = options.buffer;
@@ -390,12 +435,36 @@ export class DosMemory {
 			const clampedMb = Math.floor(reqMb);
 			this.memoryMb = clampedMb;
 			this.ramSize = Math.max(TOTAL_RAM_SIZE, clampedMb * 1024 * 1024);
-			if (options?.shared && typeof SharedArrayBuffer !== 'undefined') {
-				this.backingBuffer = new SharedArrayBuffer(this.ramSize);
-				this.isShared = true;
+			const pages = (this.ramSize >>> 16) + WASM_META_PAGES;
+			const wantShared = Boolean(options?.shared && typeof SharedArrayBuffer !== 'undefined');
+			let wasmMem: WebAssembly.Memory | null = null;
+			if (typeof WebAssembly !== 'undefined' && typeof WebAssembly.Memory === 'function') {
+				try {
+					const desc: WebAssembly.MemoryDescriptor = wantShared
+						? { initial: pages, maximum: pages, shared: true }
+						: { initial: pages, maximum: pages };
+					wasmMem = new WebAssembly.Memory(desc);
+				} catch {
+					wasmMem = null;
+				}
+			}
+			if (wasmMem !== null) {
+				this.wasmMemory = wasmMem;
+				this.metaBase = this.ramSize;
+				this.backingBuffer = wasmMem.buffer;
+				this.isShared =
+					typeof SharedArrayBuffer !== 'undefined' &&
+					this.backingBuffer instanceof SharedArrayBuffer;
 			} else {
-				this.backingBuffer = new ArrayBuffer(this.ramSize);
-				this.isShared = false;
+				this.wasmMemory = null;
+				this.metaBase = 0;
+				if (wantShared) {
+					this.backingBuffer = new SharedArrayBuffer(this.ramSize);
+					this.isShared = true;
+				} else {
+					this.backingBuffer = new ArrayBuffer(this.ramSize);
+					this.isShared = false;
+				}
 			}
 		}
 		this.ramSizeMinus1 = this.ramSize - 1;
@@ -404,7 +473,22 @@ export class DosMemory {
 		this.ramView = new DataView(this.backingBuffer, 0, this.ramSize);
 		this.ram16 = new Uint16Array(this.backingBuffer, 0, this.ramSize >>> 1);
 		this.ram32 = new Uint32Array(this.backingBuffer, 0, this.ramSize >>> 2);
-		this.jitCodePages = new Uint8Array(this.ramSize >>> 12);
+		const numPages = this.ramSize >>> 12;
+		if (this.wasmMemory !== null) {
+			this.jitCodePages = new Uint8Array(
+				this.backingBuffer,
+				this.metaBase + WASM_META_JIT_PAGES_OFF,
+				Math.min(65536, numPages),
+			);
+			this.jitCodeLines = new Uint8Array(
+				this.backingBuffer,
+				this.metaBase + WASM_META_JIT_LINES_OFF,
+				8192,
+			);
+		} else {
+			this.jitCodePages = new Uint8Array(numPages);
+			this.jitCodeLines = new Uint8Array(8192);
+		}
 		this.initBda();
 		this.initCmos();
 	}
@@ -623,6 +707,9 @@ export class DosMemory {
 	}
 
 	private readPhys8Slow(a: number): number {
+		if (this.svgaBanked !== null && a >= 0xA0000 && a < 0xB0000 && this.svgaBanked.isEnabled()) {
+			return this.svgaBanked.readBanked(a - 0xA0000);
+		}
 		if (this.video !== null && a >= VRAM_START && a < VRAM_END) {
 			return this.video.readMem(a);
 		}
@@ -637,6 +724,10 @@ export class DosMemory {
 	}
 
 	private writePhys8Slow(a: number, v: number): void {
+		if (this.svgaBanked !== null && a >= 0xA0000 && a < 0xB0000 && this.svgaBanked.isEnabled()) {
+			this.svgaBanked.writeBanked(a - 0xA0000, v);
+			return;
+		}
 		if (this.video !== null && a >= VRAM_START && a < VRAM_END) {
 			this.video.writeMem(a, v);
 			return;
@@ -1106,6 +1197,11 @@ export class DosMemory {
 			return this.video.in8(port);
 		}
 
+		// 82077AA Floppy Disk Controller (0x3F0..0x3F5, 0x3F7; 0x3F6 belongs to Primary IDE)
+		if (port >= 0x3F0 && port <= 0x3F7 && port !== 0x3F6) {
+			return this.readFdcPort(port);
+		}
+
 		// Registered I/O devices (IDE, Bochs VBE, PCI, etc.)
 		const io = this.findIoHandler(port);
 		if (io !== null && io.in8) {
@@ -1240,6 +1336,12 @@ export class DosMemory {
 			return;
 		}
 
+		// 82077AA Floppy Disk Controller (0x3F0..0x3F5, 0x3F7; 0x3F6 belongs to Primary IDE)
+		if (port >= 0x3F0 && port <= 0x3F7 && port !== 0x3F6) {
+			this.writeFdcPort(port, v);
+			return;
+		}
+
 		// Registered I/O devices
 		const io = this.findIoHandler(port);
 		if (io !== null && io.out8) {
@@ -1289,6 +1391,163 @@ export class DosMemory {
 		this.out16((port + 2) & 0xFFFF, (v >>> 16) & 0xFFFF);
 	}
 
+	private fdcReset(): void {
+		this.fdcCmd = 0;
+		this.fdcParamExpected = 0;
+		this.fdcParams.length = 0;
+		this.fdcResult.length = 0;
+		this.fdcSenseQueue.length = 0;
+		this.fdcCyl.fill(0);
+		for (let d = 0; d < 4; d++) {
+			this.fdcSenseQueue.push([0xC0 | d, 0x00]);
+		}
+		if ((this.fdcDor & 0x08) !== 0) {
+			this.raiseIrq(6);
+		}
+	}
+
+	private readFdcPort(port: number): number {
+		switch (port) {
+			case 0x3F2:
+				return this.fdcDor;
+			case 0x3F4:
+				if (this.fdcResult.length > 0) return 0xD0; // RQM | DIO | CB
+				if (this.fdcParamExpected > 0) return 0x90; // RQM | CB
+				return 0x80; // RQM
+			case 0x3F5:
+				return this.fdcResult.length > 0 ? this.fdcResult.shift()! : 0x00;
+			case 0x3F7:
+				return 0x80; // DIR: disk change / no disk
+			default:
+				return 0x00;
+		}
+	}
+
+	private writeFdcPort(port: number, v: number): void {
+		switch (port) {
+			case 0x3F2: {
+				const prevReset = (this.fdcDor & 0x04) !== 0;
+				const nextReset = (v & 0x04) !== 0;
+				this.fdcDor = v;
+				if (!prevReset && nextReset) {
+					this.fdcReset();
+				} else if (!nextReset) {
+					this.fdcCmd = 0;
+					this.fdcParamExpected = 0;
+					this.fdcParams.length = 0;
+					this.fdcResult.length = 0;
+				}
+				break;
+			}
+			case 0x3F4:
+				// DSR: bit 7 triggers software reset
+				if ((v & 0x80) !== 0) {
+					this.fdcReset();
+				}
+				break;
+			case 0x3F5:
+				this.writeFdcData(v);
+				break;
+			case 0x3F7:
+				this.fdcCcr = v;
+				break;
+			default:
+				break;
+		}
+	}
+
+	private writeFdcData(v: number): void {
+		if (this.fdcParamExpected > 0) {
+			this.fdcParams.push(v);
+			if (this.fdcParams.length >= this.fdcParamExpected) {
+				const cmd = this.fdcCmd;
+				const params = this.fdcParams.slice();
+				this.fdcParamExpected = 0;
+				this.fdcParams.length = 0;
+				this.executeFdcCommand(cmd, params);
+			}
+			return;
+		}
+
+		this.fdcResult.length = 0;
+		this.fdcParams.length = 0;
+		this.fdcCmd = v;
+		const op = v & 0x1F;
+		switch (op) {
+			case 0x03: // SPECIFY (2 params)
+			case 0x0F: // SEEK (2 params)
+				this.fdcParamExpected = 2;
+				break;
+			case 0x04: // SENSE DRIVE STATUS (1 param)
+			case 0x07: // RECALIBRATE (1 param)
+				this.fdcParamExpected = 1;
+				break;
+			case 0x13: // CONFIGURE (3 params)
+				this.fdcParamExpected = 3;
+				break;
+			default:
+				this.executeFdcCommand(v, []);
+				break;
+		}
+	}
+
+	private executeFdcCommand(cmd: number, params: number[]): void {
+		const op = cmd & 0x1F;
+		switch (op) {
+			case 0x08: { // SENSE INTERRUPT STATUS
+				if (this.fdcSenseQueue.length > 0) {
+					const [st0, pcn] = this.fdcSenseQueue.shift()!;
+					this.fdcResult.push(st0, pcn);
+				} else {
+					this.fdcResult.push(0x80);
+				}
+				break;
+			}
+			case 0x10: // VERSION
+				this.fdcResult.push(0x90);
+				break;
+			case 0x03: // SPECIFY (no result)
+			case 0x13: // CONFIGURE (no result)
+				break;
+			case 0x07: { // RECALIBRATE
+				const drive = params[0] & 0x03;
+				this.fdcCyl[drive] = 0;
+				this.fdcSenseQueue.push([0x20 | drive, 0x00]);
+				if ((this.fdcDor & 0x08) !== 0) {
+					this.raiseIrq(6);
+				}
+				break;
+			}
+			case 0x0F: { // SEEK
+				const drive = params[0] & 0x03;
+				const cyl = params[1] & 0xFF;
+				this.fdcCyl[drive] = cyl;
+				this.fdcSenseQueue.push([0x20 | drive, cyl]);
+				if ((this.fdcDor & 0x08) !== 0) {
+					this.raiseIrq(6);
+				}
+				break;
+			}
+			case 0x04: { // SENSE DRIVE STATUS (ST3 bit 4 = Track 0)
+				const drive = params[0] & 0x03;
+				const trk0 = (drive === 0 && this.fdcCyl[drive] === 0) ? 0x10 : 0x00;
+				this.fdcResult.push(0x28 | trk0 | (params[0] & 0x07));
+				break;
+			}
+			case 0x0E: // DUMPREG
+				for (let i = 0; i < 10; i++) {
+					this.fdcResult.push(0x00);
+				}
+				break;
+			case 0x14: // LOCK (0x94) / UNLOCK (0x14)
+				this.fdcResult.push((cmd & 0x80) !== 0 ? 0x10 : 0x00);
+				break;
+			default:
+				this.fdcResult.push(0x80); // Invalid command
+				break;
+		}
+	}
+
 	// Advance MC146818 RTC periodic / update-ended interrupt (IRQ 8) when enabled in Status B.
 	tickRtc(): boolean {
 		const regB = this.cmosRam[0x0B];
@@ -1318,7 +1577,8 @@ export class DosMemory {
 				this.cmosRam[0x0C] = 0;
 				return v;
 			}
-			case 0x32: return toBcd(Math.floor(now.getFullYear() / 100));
+			case 0x32:
+			case 0x37: return toBcd(Math.floor(now.getFullYear() / 100));
 			default: return this.cmosRam[reg & 0x7F];
 		}
 	}

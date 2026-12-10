@@ -9,6 +9,7 @@ import { DosExtenders } from './dosExtenders';
 import { DosKernel, MemoryDosFs, parseMzHeader, parseNeHeader, type DosFsLike } from './dosKernel';
 import { IdeController, MemoryIdeBlockDevice, type IdeBlockDevice } from './ide';
 import { DosMemory, type DosMemoryOptions } from './memory';
+import { Ne2000Nic } from './ne2000';
 import { PciBus } from './pci';
 import { InPortMouse, SerialMouse } from './serialMouse';
 import { BochsSvga, type SvgaFrame } from './svga';
@@ -26,6 +27,7 @@ export {
 	InPortMouse,
 	MemoryDosFs,
 	MemoryIdeBlockDevice,
+	Ne2000Nic,
 	PcBios,
 	PciBus,
 	SerialMouse,
@@ -56,6 +58,7 @@ export class VibeDosMachine {
 	readonly vga: VgaController;
 	readonly svga: BochsSvga;
 	readonly ide: IdeController;
+	readonly nic: Ne2000Nic;
 	readonly pci: PciBus;
 	readonly serialMouse: SerialMouse;
 	readonly inPortMouse: InPortMouse;
@@ -66,7 +69,7 @@ export class VibeDosMachine {
 	readonly bios: PcBios;
 	readonly dos: DosKernel;
 
-	private pitCycleAccum = 0;
+	private pitInsnAccum = 0;
 	private lastMouseX: number | null = null;
 	private lastMouseY: number | null = null;
 	private lastMouseButtons = 0;
@@ -83,14 +86,20 @@ export class VibeDosMachine {
 
 		this.svga = new BochsSvga();
 		this.svga.attachToMemory(this.memory);
+		this.memory.svgaBanked = this.svga;
 
 		this.ide = new IdeController();
 		this.ide.attachToMemory(this.memory);
+
+		this.nic = new Ne2000Nic();
+		this.nic.attachToMemory(this.memory);
 
 		this.pci = new PciBus({
 			vgaLfbBase: this.svga.lfbBase,
 			vgaLfbSize: this.svga.vramSize,
 			onVgaBar0Relocate: (newBase) => this.svga.relocateLfb(this.memory, newBase),
+			nicIoBase: this.nic.pciIoBase,
+			onNicBar0Relocate: (newBase) => this.nic.relocatePciBase(this.memory, newBase),
 		});
 		this.pci.attachToMemory(this.memory);
 		// Enable PIIX3 (00:01.1) Primary & Secondary IDE decode bits (reg 0x40/0x42 bit 15)
@@ -114,6 +123,7 @@ export class VibeDosMachine {
 
 		this.cpu = new Cpu16(this.memory);
 		this.bios = new PcBios(this.memory, this.vga);
+		this.bios.setSvga(this.svga);
 		this.dos = new DosKernel(this.memory, this.bios);
 		this.bios.attachDosExtenders(this.dosExtenders);
 
@@ -208,14 +218,30 @@ export class VibeDosMachine {
 
 	stepFrame(cycles = 50000): StepFrameResult {
 		const executed = this.cpu.run(cycles);
-		// Advance PIT even when halted so HLT-based timer waits wake up on IRQ 0.
-		this.pitCycleAccum += this.cpu.halted ? cycles : Math.max(1, executed);
-		if (this.pitCycleAccum >= 50000) {
-			this.pitCycleAccum = 0;
-			if (this.memory.pit.tick(65536)) {
+		if (this.cpu.halted) {
+			// Fast-forward PIT when halted so HLT-based timer waits wake up on the next IRQ 0.
+			const ch0 = this.memory.pit.channels[0];
+			const ticksToFire = ch0.count > 0 ? ch0.count : (ch0.reload > 0 ? ch0.reload : 0x10000);
+			this.pitInsnAccum = 0;
+			if (this.memory.pit.tick(ticksToFire)) {
 				this.memory.picMaster.raiseIrq(0);
 			}
 			this.memory.tickRtc();
+		} else {
+			// Default 18.2 Hz DOS timer (reload 0 / 65536) ticks quickly so real-mode boot
+			// delays finish promptly; high-frequency OS timers (e.g. Win2K/XP 10ms reload=11949)
+			// scale at ~84 insns/tick (~1M insns per 10ms) so bootvid DPCs never starve PASSIVE_LEVEL.
+			const ch0Reload = this.memory.pit.channels[0].reload;
+			const insnsPerTick = (ch0Reload === 0 || ch0Reload >= 0x10000) ? 4 : 84;
+			this.pitInsnAccum += executed;
+			const ticks = Math.floor(this.pitInsnAccum / insnsPerTick);
+			if (ticks > 0) {
+				this.pitInsnAccum -= ticks * insnsPerTick;
+				if (this.memory.pit.tick(ticks)) {
+					this.memory.picMaster.raiseIrq(0);
+					this.memory.tickRtc();
+				}
+			}
 		}
 		return {
 			executed,
@@ -307,9 +333,25 @@ export class VibeDosMachine {
 		return { width: this.vga.width, height: this.vga.height };
 	}
 
-	renderFrame(): VideoFrame {
+	renderFrame(target?: Uint8ClampedArray | Uint8Array): VideoFrame {
 		if (this.svga.isEnabled()) {
-			const f = this.svga.renderRgba();
+			if (this.vga.dacDirty && this.svga.getMode().bpp === 8) {
+				const dac = this.vga.dac;
+				for (let i = 0; i < 256; i++) {
+					const off = i * 3;
+					const r6 = dac[off] & 0x3F;
+					const g6 = dac[off + 1] & 0x3F;
+					const b6 = dac[off + 2] & 0x3F;
+					this.svga.setPaletteEntry(
+						i,
+						(r6 << 2) | (r6 >>> 4),
+						(g6 << 2) | (g6 >>> 4),
+						(b6 << 2) | (b6 >>> 4),
+					);
+				}
+				this.vga.dacDirty = false;
+			}
+			const f = this.svga.renderRgba(target);
 			return {
 				width: f.width,
 				height: f.height,
@@ -317,11 +359,11 @@ export class VibeDosMachine {
 				rgba: f.rgba,
 			};
 		}
-		return this.vga.renderRgba();
+		return this.vga.renderRgba(target);
 	}
 
-	getVideoFrame(): VideoFrame {
-		return this.renderFrame();
+	getVideoFrame(target?: Uint8ClampedArray | Uint8Array): VideoFrame {
+		return this.renderFrame(target);
 	}
 
 	getConsoleOutput(): string {

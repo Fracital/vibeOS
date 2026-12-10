@@ -42,6 +42,10 @@ const EGA_PALETTE_16: ReadonlyArray<[number, number, number]> = [
 	[0xFF, 0xFF, 0xFF], // 15 White
 ];
 
+const EGA_PALETTE_16_U32 = new Uint32Array(
+	EGA_PALETTE_16.map(([r, g, b]) => (0xFF000000 | (b << 16) | (g << 8) | r) >>> 0),
+);
+
 // Compact 8x8 font bitmaps for printable ASCII (0x20..0x7E), expanded to 8x16 VGA glyphs.
 const FONT_8X8: Record<number, readonly number[]> = {
 	0x20: [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
@@ -225,6 +229,8 @@ export class VgaController implements VideoMemoryDevice {
 
 	// 256-entry 6-bit VGA DAC palette (R, G, B in 0..63)
 	readonly dac = buildDefaultDac();
+	dacDirty = true;
+	private readonly dac32 = new Uint32Array(256);
 	private dacWriteIndex = 0;
 	private dacWriteComp = 0;
 	private dacReadIndex = 0;
@@ -250,6 +256,7 @@ export class VgaController implements VideoMemoryDevice {
 	private blinkTick = 0;
 
 	private rgbaBuffer = new Uint8ClampedArray(640 * 400 * 4);
+	private rgba32 = new Uint32Array(this.rgbaBuffer.buffer);
 
 	constructor(memory: DosMemory) {
 		this.memory = memory;
@@ -275,6 +282,26 @@ export class VgaController implements VideoMemoryDevice {
 
 	isPlanarMode(): boolean {
 		return this.mode === 0x0D || this.mode === 0x0E || this.mode === 0x10 || this.mode === 0x12;
+	}
+
+	private isUnchained256(): boolean {
+		return this.mode === 0x13 && (this.seqRegs[4] & 0x08) === 0;
+	}
+
+	getAttrPalette(index: number): number {
+		return this.attrPalette[index & 0x0F];
+	}
+
+	setAttrPalette(index: number, value: number): void {
+		this.attrPalette[index & 0x0F] = value & 0x3F;
+	}
+
+	getOverscanColor(): number {
+		return this.attrRegs[0x11];
+	}
+
+	setOverscanColor(value: number): void {
+		this.attrRegs[0x11] = value & 0xFF;
 	}
 
 	setMode(rawMode: number): void {
@@ -341,6 +368,8 @@ export class VgaController implements VideoMemoryDevice {
 				this.textRows = 25;
 				this.width = 320;
 				this.height = 200;
+				this.seqRegs[4] = 0x0E; // Chain-4 = 1
+				this.crtcRegs[0x09] = 0x41; // Max Scan Line = 1 (200 lines)
 				break;
 			default:
 				this.mode = 0x03;
@@ -358,6 +387,7 @@ export class VgaController implements VideoMemoryDevice {
 			loadEgaDac(this.dac);
 			for (let i = 0; i < 16; i++) this.attrPalette[i] = DEFAULT_EGA_ATTR_PALETTE[i];
 		}
+		this.dacDirty = true;
 
 		// CGA Color Select defaults: bright white foreground (15) in mode 06h, palette 1 high-intensity in 04h/05h
 		this.cgaBackground = this.mode === 0x06 ? 15 : 0;
@@ -366,6 +396,7 @@ export class VgaController implements VideoMemoryDevice {
 
 		if (this.rgbaBuffer.length !== this.width * this.height * 4) {
 			this.rgbaBuffer = new Uint8ClampedArray(this.width * this.height * 4);
+			this.rgba32 = new Uint32Array(this.rgbaBuffer.buffer);
 		}
 
 		if (clearVram) {
@@ -403,7 +434,7 @@ export class VgaController implements VideoMemoryDevice {
 
 	// Memory-mapped VRAM access (0xA0000..0xBFFFF)
 	readMem(physAddr: number): number {
-		if (physAddr >= 0xA0000 && physAddr < 0xB0000 && this.isPlanarMode()) {
+		if (physAddr >= 0xA0000 && physAddr < 0xB0000 && (this.isPlanarMode() || this.isUnchained256())) {
 			const off = physAddr - 0xA0000;
 			for (let p = 0; p < 4; p++) {
 				this.latch[p] = this.planes[p][off];
@@ -430,7 +461,7 @@ export class VgaController implements VideoMemoryDevice {
 
 	writeMem(physAddr: number, value: number): void {
 		const v = value & 0xFF;
-		if (physAddr >= 0xA0000 && physAddr < 0xB0000 && this.isPlanarMode()) {
+		if (physAddr >= 0xA0000 && physAddr < 0xB0000 && (this.isPlanarMode() || this.isUnchained256())) {
 			const off = physAddr - 0xA0000;
 			const mapMask = this.seqRegs[2] & 0x0F;
 			const writeMode = this.gcRegs[5] & 3;
@@ -541,6 +572,7 @@ export class VgaController implements VideoMemoryDevice {
 			case 0x3C8: this.dacWriteIndex = v; this.dacWriteComp = 0; return;
 			case 0x3C9: {
 				this.dac[this.dacWriteIndex * 3 + this.dacWriteComp] = v & 0x3F;
+				this.dacDirty = true;
 				this.dacWriteComp++;
 				if (this.dacWriteComp === 3) {
 					this.dacWriteComp = 0;
@@ -649,47 +681,121 @@ export class VgaController implements VideoMemoryDevice {
 		return 0;
 	}
 
-	renderRgba(): VideoFrame {
+	private refreshDac32(): Uint32Array {
+		const dac = this.dac;
+		const dac32 = this.dac32;
+		for (let i = 0; i < 256; i++) {
+			const di = i * 3;
+			const r = dac6To8(dac[di]);
+			const g = dac6To8(dac[di + 1]);
+			const b = dac6To8(dac[di + 2]);
+			dac32[i] = (0xFF000000 | (b << 16) | (g << 8) | r) >>> 0;
+		}
+		return dac32;
+	}
+
+	private resolveRenderTarget(
+		w: number,
+		h: number,
+		target?: Uint8ClampedArray | Uint8Array,
+	): { out: Uint8ClampedArray; out32: Uint32Array; copyToUnaligned: Uint8ClampedArray | null } {
+		const pixelCount = w * h;
+		const needed = pixelCount * 4;
+		if (target && target.length >= needed) {
+			const view =
+				target instanceof Uint8ClampedArray
+					? (target.length === needed ? target : target.subarray(0, needed))
+					: new Uint8ClampedArray(target.buffer, target.byteOffset, needed);
+			if ((view.byteOffset & 3) === 0) {
+				return {
+					out: view,
+					out32: new Uint32Array(view.buffer, view.byteOffset, pixelCount),
+					copyToUnaligned: null,
+				};
+			}
+			if (this.rgbaBuffer.length !== needed) {
+				this.rgbaBuffer = new Uint8ClampedArray(needed);
+				this.rgba32 = new Uint32Array(this.rgbaBuffer.buffer);
+			}
+			return { out: view, out32: this.rgba32, copyToUnaligned: view };
+		}
+		if (this.rgbaBuffer.length !== needed) {
+			this.rgbaBuffer = new Uint8ClampedArray(needed);
+			this.rgba32 = new Uint32Array(this.rgbaBuffer.buffer);
+		}
+		return { out: this.rgbaBuffer, out32: this.rgba32, copyToUnaligned: null };
+	}
+
+	renderRgba(target?: Uint8ClampedArray | Uint8Array): VideoFrame {
 		this.blinkTick++;
-		const out = this.rgbaBuffer;
-		const w = this.width;
-		const h = this.height;
 
 		if (this.mode === 0x13) {
-			// 320x200 256-color linear VGA
 			const mask = this.dacMask;
-			for (let i = 0; i < 64000; i++) {
-				const idx = this.memory.ram[0xA0000 + i] & mask;
-				const di = idx * 3;
-				const oi = i * 4;
-				out[oi] = dac6To8(this.dac[di]);
-				out[oi + 1] = dac6To8(this.dac[di + 1]);
-				out[oi + 2] = dac6To8(this.dac[di + 2]);
-				out[oi + 3] = 255;
+			const dac32 = this.refreshDac32();
+			if (this.isUnchained256()) {
+				// Mode X unchained 256-color planar VGA (320x200 or 320x400)
+				const startAddr = ((this.crtcRegs[0x0C] << 8) | this.crtcRegs[0x0D]) & 0xFFFF;
+				const targetH = (this.crtcRegs[0x09] & 0x1F) === 0 ? 400 : 200;
+				this.width = 320;
+				this.height = targetH;
+				const { out, out32, copyToUnaligned } = this.resolveRenderTarget(320, targetH, target);
+				const p0 = this.planes[0];
+				const p1 = this.planes[1];
+				const p2 = this.planes[2];
+				const p3 = this.planes[3];
+				for (let y = 0; y < targetH; y++) {
+					const rowBase = startAddr + y * 80;
+					let dst = y * 320;
+					for (let bx = 0; bx < 80; bx++) {
+						const off = (rowBase + bx) & 0xFFFF;
+						out32[dst++] = dac32[p0[off] & mask];
+						out32[dst++] = dac32[p1[off] & mask];
+						out32[dst++] = dac32[p2[off] & mask];
+						out32[dst++] = dac32[p3[off] & mask];
+					}
+				}
+				if (copyToUnaligned !== null) copyToUnaligned.set(this.rgbaBuffer);
+				return { width: 320, height: targetH, mode: this.mode, rgba: out };
 			}
-			return { width: w, height: h, mode: this.mode, rgba: out };
+
+			// 320x200 256-color linear VGA (Chain-4 = 1)
+			this.width = 320;
+			this.height = 200;
+			const { out, out32, copyToUnaligned } = this.resolveRenderTarget(320, 200, target);
+			const ram = this.memory.ram;
+			for (let i = 0; i < 64000; i++) {
+				out32[i] = dac32[ram[0xA0000 + i] & mask];
+			}
+			if (copyToUnaligned !== null) copyToUnaligned.set(this.rgbaBuffer);
+			return { width: 320, height: 200, mode: this.mode, rgba: out };
 		}
+
+		const w = this.width;
+		const h = this.height;
+		const { out, out32, copyToUnaligned } = this.resolveRenderTarget(w, h, target);
 
 		if (this.mode === 0x06) {
 			// 640x200 2-color CGA high-res: background is black, foreground is 0x3D9 bits 0..3 (default bright white 15)
-			const fg = EGA_PALETTE_16[this.cgaBackground & 0x0F];
-			const bg = EGA_PALETTE_16[0];
+			const fg = EGA_PALETTE_16_U32[this.cgaBackground & 0x0F];
+			const bg = EGA_PALETTE_16_U32[0];
+			const ram = this.memory.ram;
 			for (let y = 0; y < 200; y++) {
 				const bank = (y & 1) ? 0x2000 : 0x0000;
 				const rowBase = 0xB8000 + bank + (y >> 1) * 80;
-				const dstRow = y * 640 * 4;
+				let dst = y * 640;
 				for (let bx = 0; bx < 80; bx++) {
-					const byte = this.memory.ram[rowBase + bx];
-					for (let bit = 0; bit < 8; bit++) {
-						const c = (byte & (0x80 >> bit)) ? fg : bg;
-						const oi = dstRow + (bx * 8 + bit) * 4;
-						out[oi] = c[0];
-						out[oi + 1] = c[1];
-						out[oi + 2] = c[2];
-						out[oi + 3] = 255;
-					}
+					const byte = ram[rowBase + bx];
+					out32[dst++] = (byte & 0x80) ? fg : bg;
+					out32[dst++] = (byte & 0x40) ? fg : bg;
+					out32[dst++] = (byte & 0x20) ? fg : bg;
+					out32[dst++] = (byte & 0x10) ? fg : bg;
+					out32[dst++] = (byte & 0x08) ? fg : bg;
+					out32[dst++] = (byte & 0x04) ? fg : bg;
+					out32[dst++] = (byte & 0x02) ? fg : bg;
+					out32[dst++] = (byte & 0x01) ? fg : bg;
 				}
 			}
+			if (copyToUnaligned !== null) copyToUnaligned.set(this.rgbaBuffer);
 			return { width: w, height: h, mode: this.mode, rgba: out };
 		}
 
@@ -701,25 +807,29 @@ export class VgaController implements VideoMemoryDevice {
 				: this.cgaPalette === 1
 					? [this.cgaBackground, 3 | hi, 5 | hi, 7 | hi]
 					: [this.cgaBackground, 2 | hi, 4 | hi, 6 | hi];
+			const c0 = EGA_PALETTE_16_U32[pal[0] & 0x0F];
+			const c1 = EGA_PALETTE_16_U32[pal[1] & 0x0F];
+			const c2 = EGA_PALETTE_16_U32[pal[2] & 0x0F];
+			const c3 = EGA_PALETTE_16_U32[pal[3] & 0x0F];
+			const cgaColors = [c0, c1, c2, c3];
+			const ram = this.memory.ram;
 			for (let y = 0; y < 200; y++) {
 				const bank = (y & 1) ? 0x2000 : 0x0000;
 				const rowBase = 0xB8000 + bank + (y >> 1) * 80;
-				const dstRow = y * 320 * 4;
+				let dst = y * 320;
 				for (let bx = 0; bx < 80; bx++) {
-					const byte = this.memory.ram[rowBase + bx];
-					for (let px = 0; px < 4; px++) {
-						const ci = (byte >> ((3 - px) * 2)) & 3;
-						const c = EGA_PALETTE_16[pal[ci] & 0x0F];
-						const oi = dstRow + (bx * 4 + px) * 4;
-						out[oi] = c[0];
-						out[oi + 1] = c[1];
-						out[oi + 2] = c[2];
-						out[oi + 3] = 255;
-					}
+					const byte = ram[rowBase + bx];
+					out32[dst++] = cgaColors[(byte >> 6) & 3];
+					out32[dst++] = cgaColors[(byte >> 4) & 3];
+					out32[dst++] = cgaColors[(byte >> 2) & 3];
+					out32[dst++] = cgaColors[byte & 3];
 				}
 			}
+			if (copyToUnaligned !== null) copyToUnaligned.set(this.rgbaBuffer);
 			return { width: w, height: h, mode: this.mode, rgba: out };
 		}
+
+		const dac32 = this.refreshDac32();
 
 		if (this.isPlanarMode()) {
 			// EGA/VGA 16-color planar (0Dh/0Eh/10h/12h)
@@ -728,80 +838,90 @@ export class VgaController implements VideoMemoryDevice {
 			const planeEnable = this.attrRegs[0x12] & 0x0F;
 			const colorSelect = (this.attrRegs[0x14] & 0x0C) << 4;
 			const mask = this.dacMask;
+			const pal16 = new Uint32Array(16);
+			for (let c = 0; c < 16; c++) {
+				const dacIdx = ((this.attrPalette[c & planeEnable] & 0x3F) | colorSelect) & mask;
+				pal16[c] = dac32[dacIdx];
+			}
+			const plane0 = this.planes[0];
+			const plane1 = this.planes[1];
+			const plane2 = this.planes[2];
+			const plane3 = this.planes[3];
 			for (let y = 0; y < h; y++) {
 				const rowOff = (startAddr + y * stride) & 0xFFFF;
-				const dstRow = y * w * 4;
+				let dst = y * w;
 				for (let bx = 0; bx < stride; bx++) {
 					const off = (rowOff + bx) & 0xFFFF;
-					const p0 = this.planes[0][off];
-					const p1 = this.planes[1][off];
-					const p2 = this.planes[2][off];
-					const p3 = this.planes[3][off];
-					for (let bit = 0; bit < 8; bit++) {
-						const bitMask = 0x80 >> bit;
-						const colorIdx = (
-							((p0 & bitMask) ? 1 : 0) |
-							((p1 & bitMask) ? 2 : 0) |
-							((p2 & bitMask) ? 4 : 0) |
-							((p3 & bitMask) ? 8 : 0)
-						) & planeEnable;
-						const dacIdx = ((this.attrPalette[colorIdx] & 0x3F) | colorSelect) & mask;
-						const di = dacIdx * 3;
-						const oi = dstRow + (bx * 8 + bit) * 4;
-						out[oi] = dac6To8(this.dac[di]);
-						out[oi + 1] = dac6To8(this.dac[di + 1]);
-						out[oi + 2] = dac6To8(this.dac[di + 2]);
-						out[oi + 3] = 255;
+					const p0 = plane0[off];
+					const p1 = plane1[off];
+					const p2 = plane2[off];
+					const p3 = plane3[off];
+					for (let bit = 7; bit >= 0; bit--) {
+						const colorIdx =
+							((p0 >> bit) & 1) |
+							(((p1 >> bit) & 1) << 1) |
+							(((p2 >> bit) & 1) << 2) |
+							(((p3 >> bit) & 1) << 3);
+						out32[dst++] = pal16[colorIdx];
 					}
 				}
 			}
+			if (copyToUnaligned !== null) copyToUnaligned.set(this.rgbaBuffer);
 			return { width: w, height: h, mode: this.mode, rgba: out };
 		}
 
 		// Text modes (00h..03h, 07h)
 		const cols = this.textCols;
 		const rows = this.textRows;
-		const page = this.memory.ram[BDA_ACTIVE_PAGE] & 7;
-		const curCol = this.memory.ram[BDA_CURSOR_POS + page * 2];
-		const curRow = this.memory.ram[BDA_CURSOR_POS + page * 2 + 1];
-		const curStart = this.memory.ram[BDA_CURSOR_SHAPE + 1] & 0x1F;
-		const curHidden = (this.memory.ram[BDA_CURSOR_SHAPE + 1] & 0x20) !== 0;
+		const ram = this.memory.ram;
+		const page = ram[BDA_ACTIVE_PAGE] & 7;
+		const curCol = ram[BDA_CURSOR_POS + page * 2];
+		const curRow = ram[BDA_CURSOR_POS + page * 2 + 1];
+		const curStart = ram[BDA_CURSOR_SHAPE + 1] & 0x1F;
+		const curHidden = (ram[BDA_CURSOR_SHAPE + 1] & 0x20) !== 0;
 		const showCursor = !curHidden && ((this.blinkTick >> 4) & 1) === 0;
 		const dacMask = this.dacMask;
 
 		for (let row = 0; row < rows; row++) {
 			for (let col = 0; col < cols; col++) {
 				const cellAddr = 0xB8000 + (row * cols + col) * 2;
-				const ch = this.memory.ram[cellAddr];
-				const attr = this.memory.ram[cellAddr + 1];
-				const fgDi = ((this.attrPalette[attr & 0x0F] & 0x3F) & dacMask) * 3;
-				const bgDi = ((this.attrPalette[(attr >> 4) & 0x0F] & 0x3F) & dacMask) * 3;
-				const fgR = dac6To8(this.dac[fgDi]);
-				const fgG = dac6To8(this.dac[fgDi + 1]);
-				const fgB = dac6To8(this.dac[fgDi + 2]);
-				const bgR = dac6To8(this.dac[bgDi]);
-				const bgG = dac6To8(this.dac[bgDi + 1]);
-				const bgB = dac6To8(this.dac[bgDi + 2]);
+				const ch = ram[cellAddr];
+				const attr = ram[cellAddr + 1];
+				const fg32 = dac32[((this.attrPalette[attr & 0x0F] & 0x3F) & dacMask)];
+				const bg32 = dac32[((this.attrPalette[(attr >> 4) & 0x0F] & 0x3F) & dacMask)];
 				const glyph = FONT_8X8[ch] ?? FONT_8X8[0x20];
 				const isCursor = showCursor && row === curRow && col === curCol;
+				const cursorRowStart = Math.min(14, curStart * 2);
 
 				for (let gy = 0; gy < 16; gy++) {
 					const bits = glyph[gy >> 1];
 					const py = row * 16 + gy;
-					const cursorLine = isCursor && gy >= Math.min(14, curStart * 2);
-					const dstLine = (py * w + col * 8) * 4;
-					for (let gx = 0; gx < 8; gx++) {
-						const on = cursorLine || ((bits & (0x80 >> gx)) !== 0);
-						const oi = dstLine + gx * 4;
-						out[oi] = on ? fgR : bgR;
-						out[oi + 1] = on ? fgG : bgG;
-						out[oi + 2] = on ? fgB : bgB;
-						out[oi + 3] = 255;
+					const cursorLine = isCursor && gy >= cursorRowStart;
+					let dst = py * w + col * 8;
+					if (cursorLine) {
+						out32[dst++] = fg32;
+						out32[dst++] = fg32;
+						out32[dst++] = fg32;
+						out32[dst++] = fg32;
+						out32[dst++] = fg32;
+						out32[dst++] = fg32;
+						out32[dst++] = fg32;
+						out32[dst++] = fg32;
+					} else {
+						out32[dst++] = (bits & 0x80) ? fg32 : bg32;
+						out32[dst++] = (bits & 0x40) ? fg32 : bg32;
+						out32[dst++] = (bits & 0x20) ? fg32 : bg32;
+						out32[dst++] = (bits & 0x10) ? fg32 : bg32;
+						out32[dst++] = (bits & 0x08) ? fg32 : bg32;
+						out32[dst++] = (bits & 0x04) ? fg32 : bg32;
+						out32[dst++] = (bits & 0x02) ? fg32 : bg32;
+						out32[dst++] = (bits & 0x01) ? fg32 : bg32;
 					}
 				}
 			}
 		}
 
+		if (copyToUnaligned !== null) copyToUnaligned.set(this.rgbaBuffer);
 		return { width: w, height: h, mode: this.mode, rgba: out };
 	}
 }

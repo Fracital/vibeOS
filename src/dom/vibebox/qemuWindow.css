@@ -419,6 +419,35 @@
 	font-size: 11px;
 }
 
+.qemu-gtk-status-gpu {
+	appearance: none;
+	border: 1px solid transparent;
+	border-radius: 3px;
+	padding: 0 5px;
+	height: 16px;
+	line-height: 14px;
+	background: rgb(128 128 128 / 12%);
+	color: var(--gtk-fg, #2e3436);
+	font-family: 'Inconsolata', 'Roboto Mono', monospace;
+	font-size: 10.5px;
+	font-weight: 600;
+	cursor: pointer;
+	white-space: nowrap;
+}
+
+.qemu-gtk-status-gpu:hover {
+	background: rgb(128 128 128 / 22%);
+	border-color: var(--gtk-borders, #cdc7c2);
+}
+
+.qemu-gtk-status-gpu[data-backend='webgpu'] {
+	color: #1c71d8;
+}
+
+.qemu-gtk-status-gpu[data-shader-mode='crt'] {
+	color: #26a269;
+}
+
 .qemu-gtk-status-state {
 	font-weight: 600;
 }

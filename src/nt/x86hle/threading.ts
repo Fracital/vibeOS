@@ -457,6 +457,32 @@ export class Win32ThreadManager {
 		}
 	}
 
+	private async waitFutexSlotAsync(
+		slot: number,
+		expectedValue: number,
+		remainingMs: number,
+	): Promise<'ok' | 'not-equal' | 'timed-out'> {
+		if (remainingMs <= 0) return 'timed-out';
+		const atomicsWithAsync = Atomics as typeof Atomics & {
+			waitAsync?: (
+				typedArray: Int32Array,
+				index: number,
+				value: number,
+				timeout?: number,
+			) => { async: boolean; value: Promise<string> | string };
+		};
+		if (this.isShared && typeof atomicsWithAsync.waitAsync === 'function') {
+			const timeoutArg = Number.isFinite(remainingMs) ? remainingMs : undefined;
+			const res = atomicsWithAsync.waitAsync(this.futex, slot, expectedValue | 0, timeoutArg);
+			const status = res.async ? await res.value : res.value;
+			if (status === 'timed-out') return 'timed-out';
+			if (status === 'not-equal') return 'not-equal';
+			return 'ok';
+		}
+		await new Promise<void>((resolve) => setTimeout(resolve, 1));
+		return 'ok';
+	}
+
 	getCurrentTid(): number {
 		return this.currentTid;
 	}
@@ -781,13 +807,16 @@ export class Win32ThreadManager {
 				return this.futexLoad(thread.futexSlot) === 1 ? WAIT_OBJECT_0 : WAIT_TIMEOUT;
 			}
 			const deadline = timeoutMs === INFINITE ? Number.POSITIVE_INFINITY : Date.now() + timeoutMs;
-			while (Date.now() < deadline) {
+			while (true) {
 				if (this.futexLoad(thread.futexSlot) === 1 || thread.terminated) {
 					return WAIT_OBJECT_0;
 				}
-				await new Promise<void>((resolve) => setTimeout(resolve, 1));
+				const remaining = deadline === Number.POSITIVE_INFINITY ? Number.POSITIVE_INFINITY : deadline - Date.now();
+				if (remaining <= 0) break;
+				const status = await this.waitFutexSlotAsync(thread.futexSlot, 0, remaining);
+				if (status === 'timed-out') break;
 			}
-			return this.futexLoad(thread.futexSlot) === 1 ? WAIT_OBJECT_0 : WAIT_TIMEOUT;
+			return this.futexLoad(thread.futexSlot) === 1 || thread.terminated ? WAIT_OBJECT_0 : WAIT_TIMEOUT;
 		}
 
 		const obj = this.syncObjects.get(h);
@@ -810,9 +839,12 @@ export class Win32ThreadManager {
 			if (!hasWorker) return WAIT_TIMEOUT;
 
 			const deadline = timeoutMs === INFINITE ? Date.now() + 1000 : Date.now() + timeoutMs;
-			while (Date.now() < deadline) {
+			while (true) {
 				if (tryAcquireEvent()) return WAIT_OBJECT_0;
-				await new Promise<void>((resolve) => setTimeout(resolve, 1));
+				const remaining = deadline - Date.now();
+				if (remaining <= 0) break;
+				const status = await this.waitFutexSlotAsync(obj.futexSlot, 0, remaining);
+				if (status === 'timed-out') break;
 			}
 			return tryAcquireEvent() ? WAIT_OBJECT_0 : WAIT_TIMEOUT;
 		}
@@ -837,9 +869,12 @@ export class Win32ThreadManager {
 		if (!hasWorker) return WAIT_TIMEOUT;
 
 		const deadline = timeoutMs === INFINITE ? Date.now() + 1000 : Date.now() + timeoutMs;
-		while (Date.now() < deadline) {
+		while (true) {
 			if (tryAcquireMutex()) return WAIT_OBJECT_0;
-			await new Promise<void>((resolve) => setTimeout(resolve, 1));
+			const remaining = deadline - Date.now();
+			if (remaining <= 0) break;
+			const status = await this.waitFutexSlotAsync(obj.futexSlot, 1, remaining);
+			if (status === 'timed-out') break;
 		}
 		return tryAcquireMutex() ? WAIT_OBJECT_0 : WAIT_TIMEOUT;
 	}

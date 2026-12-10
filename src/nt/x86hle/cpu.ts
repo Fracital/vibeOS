@@ -48,6 +48,9 @@ export type CpuStepResult =
 	| { kind: 'int3'; eip: number }
 	| { kind: 'halted' };
 
+const STEP_OK = Object.freeze({ kind: 'ok' } as const);
+const STEP_HALTED = Object.freeze({ kind: 'halted' } as const);
+
 export class X86DecodeError extends Error {
 	readonly eip: number;
 	readonly opcode: number;
@@ -622,7 +625,7 @@ export class X86Cpu {
 	}
 
 	step(): CpuStepResult {
-		if (this.halted) return { kind: 'halted' };
+		if (this.halted) return STEP_HALTED;
 
 		if (this.mem.isHleThunk(this.eip)) {
 			return { kind: 'hle', thunkAddr: this.eip };
@@ -662,7 +665,7 @@ export class X86Cpu {
 				const m = this.decodeModRm(segBase);
 				const { res, writeBack } = this.aluOp(aluIdx, this.readRm8(m), this.getReg8(m.reg), 8);
 				if (writeBack) this.writeRm8(m, res);
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 			if (form === 1) {
 				const m = this.decodeModRm(segBase);
@@ -673,13 +676,13 @@ export class X86Cpu {
 					const { res, writeBack } = this.aluOp(aluIdx, this.readRm32(m), this.regs[m.reg], 32);
 					if (writeBack) this.writeRm32(m, res);
 				}
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 			if (form === 2) {
 				const m = this.decodeModRm(segBase);
 				const { res, writeBack } = this.aluOp(aluIdx, this.getReg8(m.reg), this.readRm8(m), 8);
 				if (writeBack) this.setReg8(m.reg, res);
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 			if (form === 3) {
 				const m = this.decodeModRm(segBase);
@@ -690,13 +693,13 @@ export class X86Cpu {
 					const { res, writeBack } = this.aluOp(aluIdx, this.regs[m.reg], this.readRm32(m), 32);
 					if (writeBack) this.regs[m.reg] = res;
 				}
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 			if (form === 4) {
 				const imm = this.fetchU8();
 				const { res, writeBack } = this.aluOp(aluIdx, this.getReg8(0), imm, 8);
 				if (writeBack) this.setReg8(0, res);
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 			if (form === 5) {
 				if (op16) {
@@ -708,7 +711,7 @@ export class X86Cpu {
 					const { res, writeBack } = this.aluOp(aluIdx, this.regs[0], imm, 32);
 					if (writeBack) this.regs[0] = res;
 				}
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 		}
 
@@ -717,7 +720,7 @@ export class X86Cpu {
 			const r = op & 7;
 			if (op16) this.setReg16(r, this.aluInc(this.getReg16(r), 16));
 			else this.regs[r] = this.aluInc(this.regs[r], 32);
-			return { kind: 'ok' };
+			return STEP_OK;
 		}
 
 		// DEC r32 (0x48..0x4F)
@@ -725,21 +728,21 @@ export class X86Cpu {
 			const r = op & 7;
 			if (op16) this.setReg16(r, this.aluDec(this.getReg16(r), 16));
 			else this.regs[r] = this.aluDec(this.regs[r], 32);
-			return { kind: 'ok' };
+			return STEP_OK;
 		}
 
 		// PUSH r32 / r16 (0x50..0x57)
 		if (op >= 0x50 && op <= 0x57) {
 			if (op16) this.push16(this.getReg16(op & 7));
 			else this.push32(this.regs[op & 7]);
-			return { kind: 'ok' };
+			return STEP_OK;
 		}
 
 		// POP r32 / r16 (0x58..0x5F)
 		if (op >= 0x58 && op <= 0x5f) {
 			if (op16) this.setReg16(op & 7, this.pop16());
 			else this.regs[op & 7] = this.pop32();
-			return { kind: 'ok' };
+			return STEP_OK;
 		}
 
 		// Jcc rel8 (0x70..0x7F)
@@ -748,13 +751,13 @@ export class X86Cpu {
 			if (this.evalCond(op & 0xf)) {
 				this.eip = (this.eip + disp) >>> 0;
 			}
-			return { kind: 'ok' };
+			return STEP_OK;
 		}
 
 		// MOV r8, imm8 (0xB0..0xB7)
 		if (op >= 0xb0 && op <= 0xb7) {
 			this.setReg8(op & 7, this.fetchU8());
-			return { kind: 'ok' };
+			return STEP_OK;
 		}
 
 		// MOV r32, imm32 (0xB8..0xBF)
@@ -762,7 +765,7 @@ export class X86Cpu {
 			const r = op & 7;
 			if (op16) this.setReg16(r, this.fetchU16());
 			else this.regs[r] = this.fetchU32();
-			return { kind: 'ok' };
+			return STEP_OK;
 		}
 
 		switch (op) {
@@ -790,7 +793,7 @@ export class X86Cpu {
 				}
 				this.setReg8(REG.EAX, al);
 				this.updateZsp(al, 8);
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0x2f: { // DAS
@@ -812,7 +815,7 @@ export class X86Cpu {
 				}
 				this.setReg8(REG.EAX, al);
 				this.updateZsp(al, 8);
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0x37: { // AAA
@@ -830,7 +833,7 @@ export class X86Cpu {
 				}
 				this.setReg8(REG.EAX, al);
 				this.setReg8(4, ah);
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0x3f: { // AAS
@@ -848,40 +851,40 @@ export class X86Cpu {
 				}
 				this.setReg8(REG.EAX, al);
 				this.setReg8(4, ah);
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0x06: { // PUSH ES
 				if (op16) this.push16(this.segs[0]);
 				else this.push32(this.segs[0]);
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 			case 0x07: { // POP ES
 				this.segs[0] = (op16 ? this.pop16() : this.pop32()) & 0xffff;
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 			case 0x0e: { // PUSH CS
 				if (op16) this.push16(this.segs[1]);
 				else this.push32(this.segs[1]);
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 			case 0x16: { // PUSH SS
 				if (op16) this.push16(this.segs[2]);
 				else this.push32(this.segs[2]);
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 			case 0x17: { // POP SS
 				this.segs[2] = (op16 ? this.pop16() : this.pop32()) & 0xffff;
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 			case 0x1e: { // PUSH DS
 				if (op16) this.push16(this.segs[3]);
 				else this.push32(this.segs[3]);
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 			case 0x1f: { // POP DS
 				this.segs[3] = (op16 ? this.pop16() : this.pop32()) & 0xffff;
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0x60: { // PUSHAD
@@ -894,7 +897,7 @@ export class X86Cpu {
 				this.push32(this.regs[REG.EBP]);
 				this.push32(this.regs[REG.ESI]);
 				this.push32(this.regs[REG.EDI]);
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0x61: { // POPAD
@@ -906,13 +909,13 @@ export class X86Cpu {
 				this.regs[REG.EDX] = this.pop32();
 				this.regs[REG.ECX] = this.pop32();
 				this.regs[REG.EAX] = this.pop32();
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0x68: { // PUSH imm32 / imm16
 				if (op16) this.push16(this.fetchU16());
 				else this.push32(this.fetchU32());
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0x69: { // IMUL r32, r/m32, imm32 (or 16-bit)
@@ -936,14 +939,14 @@ export class X86Cpu {
 					this.setFlag(EFLAGS.CF, ovf);
 					this.setFlag(EFLAGS.OF, ovf);
 				}
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0x6a: { // PUSH imm8 (sign-extended)
 				const imm = this.fetchI8();
 				if (op16) this.push16(imm & 0xffff);
 				else this.push32(imm >>> 0);
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0x6b: { // IMUL r32, r/m32, imm8 (or 16-bit)
@@ -967,7 +970,7 @@ export class X86Cpu {
 					this.setFlag(EFLAGS.CF, ovf);
 					this.setFlag(EFLAGS.OF, ovf);
 				}
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0x80:
@@ -976,7 +979,7 @@ export class X86Cpu {
 				const imm = this.fetchU8();
 				const { res, writeBack } = this.aluOp(m.reg, this.readRm8(m), imm, 8);
 				if (writeBack) this.writeRm8(m, res);
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0x81: { // ALU r/m32, imm32
@@ -990,7 +993,7 @@ export class X86Cpu {
 					const { res, writeBack } = this.aluOp(m.reg, this.readRm32(m), imm, 32);
 					if (writeBack) this.writeRm32(m, res);
 				}
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0x83: { // ALU r/m32, sign-extended imm8
@@ -1003,20 +1006,20 @@ export class X86Cpu {
 					const { res, writeBack } = this.aluOp(m.reg, this.readRm32(m), imm, 32);
 					if (writeBack) this.writeRm32(m, res);
 				}
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0x84: { // TEST r/m8, r8
 				const m = this.decodeModRm(segBase);
 				this.aluLogic(this.readRm8(m) & this.getReg8(m.reg), 8);
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0x85: { // TEST r/m32, r32
 				const m = this.decodeModRm(segBase);
 				if (op16) this.aluLogic(this.readRm16(m) & this.getReg16(m.reg), 16);
 				else this.aluLogic(this.readRm32(m) & this.regs[m.reg], 32);
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0x86: { // XCHG r/m8, r8
@@ -1025,7 +1028,7 @@ export class X86Cpu {
 				const b = this.getReg8(m.reg);
 				this.writeRm8(m, b);
 				this.setReg8(m.reg, a);
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0x87: { // XCHG r/m32, r32 (or 16-bit)
@@ -1041,50 +1044,50 @@ export class X86Cpu {
 					this.writeRm32(m, b);
 					this.regs[m.reg] = a;
 				}
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0x88: { // MOV r/m8, r8
 				const m = this.decodeModRm(segBase);
 				this.writeRm8(m, this.getReg8(m.reg));
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0x89: { // MOV r/m32, r32
 				const m = this.decodeModRm(segBase);
 				if (op16) this.writeRm16(m, this.getReg16(m.reg));
 				else this.writeRm32(m, this.regs[m.reg]);
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0x8a: { // MOV r8, r/m8
 				const m = this.decodeModRm(segBase);
 				this.setReg8(m.reg, this.readRm8(m));
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0x8b: { // MOV r32, r/m32
 				const m = this.decodeModRm(segBase);
 				if (op16) this.setReg16(m.reg, this.readRm16(m));
 				else this.regs[m.reg] = this.readRm32(m);
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0x8d: { // LEA r32, m
 				const m = this.decodeModRm(0);
 				this.regs[m.reg] = m.addr;
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0x8f: { // POP r/m32 / r/m16
 				const m = this.decodeModRm(segBase);
 				if (op16) this.writeRm16(m, this.pop16());
 				else this.writeRm32(m, this.pop32());
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0x90: // NOP
-				return { kind: 'ok' };
+				return STEP_OK;
 
 			case 0x91: case 0x92: case 0x93: case 0x94: case 0x95: case 0x96: case 0x97: { // XCHG EAX, r32 (or 16-bit)
 				const r = op & 7;
@@ -1097,7 +1100,7 @@ export class X86Cpu {
 					this.regs[REG.EAX] = this.regs[r];
 					this.regs[r] = tmp;
 				}
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0x98: { // CWDE / CBW
@@ -1108,7 +1111,7 @@ export class X86Cpu {
 					const ax = (this.regs[REG.EAX] << 16) >> 16;
 					this.regs[REG.EAX] = ax >>> 0;
 				}
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0x99: { // CDQ / CWD
@@ -1117,16 +1120,16 @@ export class X86Cpu {
 				} else {
 					this.regs[REG.EDX] = (this.regs[REG.EAX] & 0x8000_0000) !== 0 ? 0xffff_ffff : 0;
 				}
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0x9b: // WAIT / FWAIT
-				return { kind: 'ok' };
+				return STEP_OK;
 
 			case 0x9c: // PUSHFD / PUSHF
 				if (op16) this.push16(this.eflags & 0xffff);
 				else this.push32(this.eflags);
-				return { kind: 'ok' };
+				return STEP_OK;
 
 			case 0x9d: // POPFD / POPF
 				if (op16) {
@@ -1134,43 +1137,43 @@ export class X86Cpu {
 				} else {
 					this.eflags = (this.pop32() & 0x0025_0dd5) | 0x0000_0202;
 				}
-				return { kind: 'ok' };
+				return STEP_OK;
 
 			case 0x9e: { // SAHF
 				const ah = this.getReg8(4);
 				this.eflags = (this.eflags & ~0xd5) | (ah & 0xd5) | 0x02;
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0x9f: { // LAHF
 				this.setReg8(4, (this.eflags & 0xd5) | 0x02);
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0xa0: { // MOV AL, [moffs32]
 				const addr = (this.fetchU32() + segBase) >>> 0;
 				this.setReg8(REG.EAX, this.mem.readU8(addr));
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0xa1: { // MOV EAX, [moffs32]
 				const addr = (this.fetchU32() + segBase) >>> 0;
 				if (op16) this.setReg16(REG.EAX, this.mem.readU16(addr));
 				else this.regs[REG.EAX] = this.mem.readU32(addr);
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0xa2: { // MOV [moffs32], AL
 				const addr = (this.fetchU32() + segBase) >>> 0;
 				this.mem.writeU8(addr, this.getReg8(REG.EAX));
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0xa3: { // MOV [moffs32], EAX
 				const addr = (this.fetchU32() + segBase) >>> 0;
 				if (op16) this.mem.writeU16(addr, this.getReg16(REG.EAX));
 				else this.mem.writeU32(addr, this.regs[REG.EAX]);
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0xa4: // MOVSB
@@ -1187,20 +1190,20 @@ export class X86Cpu {
 
 			case 0xa8: { // TEST AL, imm8
 				this.aluLogic(this.getReg8(REG.EAX) & this.fetchU8(), 8);
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0xa9: { // TEST EAX, imm32
 				if (op16) this.aluLogic(this.getReg16(REG.EAX) & this.fetchU16(), 16);
 				else this.aluLogic(this.regs[REG.EAX] & this.fetchU32(), 32);
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0xc0: { // Shift r/m8, imm8
 				const m = this.decodeModRm(segBase);
 				const imm = this.fetchU8();
 				this.writeRm8(m, this.shiftOp(m.reg, this.readRm8(m), imm, 8));
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0xc1: { // Shift r/m32, imm8
@@ -1208,7 +1211,7 @@ export class X86Cpu {
 				const imm = this.fetchU8();
 				if (op16) this.writeRm16(m, this.shiftOp(m.reg, this.readRm16(m), imm, 16));
 				else this.writeRm32(m, this.shiftOp(m.reg, this.readRm32(m), imm, 32));
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0xc2: { // RET imm16 (stdcall)
@@ -1216,25 +1219,25 @@ export class X86Cpu {
 				const retAddr = this.pop32();
 				this.regs[REG.ESP] = (this.regs[REG.ESP] + imm) >>> 0;
 				this.eip = retAddr;
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0xc3: { // RET
 				this.eip = this.pop32();
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0xc6: { // MOV r/m8, imm8
 				const m = this.decodeModRm(segBase);
 				this.writeRm8(m, this.fetchU8());
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0xc7: { // MOV r/m32, imm32
 				const m = this.decodeModRm(segBase);
 				if (op16) this.writeRm16(m, this.fetchU16());
 				else this.writeRm32(m, this.fetchU32());
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0xc8: { // ENTER imm16, imm8
@@ -1251,13 +1254,13 @@ export class X86Cpu {
 				}
 				this.regs[REG.EBP] = frameTemp;
 				this.regs[REG.ESP] = (this.regs[REG.ESP] - allocSize) >>> 0;
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0xc9: { // LEAVE
 				this.regs[REG.ESP] = this.regs[REG.EBP];
 				this.regs[REG.EBP] = this.pop32();
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0xcc: // INT3
@@ -1266,20 +1269,20 @@ export class X86Cpu {
 			case 0xd0: { // Shift r/m8, 1
 				const m = this.decodeModRm(segBase);
 				this.writeRm8(m, this.shiftOp(m.reg, this.readRm8(m), 1, 8));
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0xd1: { // Shift r/m32, 1
 				const m = this.decodeModRm(segBase);
 				if (op16) this.writeRm16(m, this.shiftOp(m.reg, this.readRm16(m), 1, 16));
 				else this.writeRm32(m, this.shiftOp(m.reg, this.readRm32(m), 1, 32));
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0xd2: { // Shift r/m8, CL
 				const m = this.decodeModRm(segBase);
 				this.writeRm8(m, this.shiftOp(m.reg, this.readRm8(m), this.regs[REG.ECX] & 0xff, 8));
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0xd3: { // Shift r/m32, CL
@@ -1287,7 +1290,7 @@ export class X86Cpu {
 				const cl = this.regs[REG.ECX] & 0xff;
 				if (op16) this.writeRm16(m, this.shiftOp(m.reg, this.readRm16(m), cl, 16));
 				else this.writeRm32(m, this.shiftOp(m.reg, this.readRm32(m), cl, 32));
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0xd4: { // AAM imm8
@@ -1298,7 +1301,7 @@ export class X86Cpu {
 				const newAl = (al % base) & 0xff;
 				this.setReg8(REG.EAX, newAl);
 				this.updateZsp(newAl, 8);
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0xd5: { // AAD imm8
@@ -1309,13 +1312,13 @@ export class X86Cpu {
 				this.setReg8(REG.EAX, res);
 				this.setReg8(4, 0);
 				this.updateZsp(res, 8);
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0xd7: { // XLATB
 				const addr = (this.regs[REG.EBX] + this.getReg8(REG.EAX) + segBase) >>> 0;
 				this.setReg8(REG.EAX, this.mem.readU8(addr));
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0xd8:
@@ -1335,7 +1338,7 @@ export class X86Cpu {
 				if (nextEcx !== 0 && (this.eflags & EFLAGS.ZF) === 0) {
 					this.eip = (this.eip + disp) >>> 0;
 				}
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0xe1: { // LOOPE rel8
@@ -1345,7 +1348,7 @@ export class X86Cpu {
 				if (nextEcx !== 0 && (this.eflags & EFLAGS.ZF) !== 0) {
 					this.eip = (this.eip + disp) >>> 0;
 				}
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0xe2: { // LOOP rel8
@@ -1355,7 +1358,7 @@ export class X86Cpu {
 				if (nextEcx !== 0) {
 					this.eip = (this.eip + disp) >>> 0;
 				}
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0xe3: { // JECXZ / JCXZ rel8
@@ -1364,31 +1367,31 @@ export class X86Cpu {
 				if (cnt === 0) {
 					this.eip = (this.eip + disp) >>> 0;
 				}
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0xe8: { // CALL rel32
 				const disp = this.fetchI32();
 				this.push32(this.eip);
 				this.eip = (this.eip + disp) >>> 0;
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0xe9: { // JMP rel32
 				const disp = this.fetchI32();
 				this.eip = (this.eip + disp) >>> 0;
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0xeb: { // JMP rel8
 				const disp = this.fetchI8();
 				this.eip = (this.eip + disp) >>> 0;
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0xf5: // CMC
 				this.eflags ^= EFLAGS.CF;
-				return { kind: 'ok' };
+				return STEP_OK;
 
 			case 0xf6: { // Group 3 (8-bit)
 				const m = this.decodeModRm(segBase);
@@ -1397,21 +1400,21 @@ export class X86Cpu {
 					case 0:
 					case 1:
 						this.aluLogic(v & this.fetchU8(), 8);
-						return { kind: 'ok' };
+						return STEP_OK;
 					case 2: // NOT
 						this.writeRm8(m, (~v) & 0xff);
-						return { kind: 'ok' };
+						return STEP_OK;
 					case 3: // NEG
 						this.writeRm8(m, this.aluSub(0, v, 0, 8));
 						this.setFlag(EFLAGS.CF, v !== 0);
-						return { kind: 'ok' };
+						return STEP_OK;
 					case 4: { // MUL r/m8 -> AX = AL * r/m8
 						const res = (this.getReg8(REG.EAX) * v) & 0xffff;
 						this.setReg16(REG.EAX, res);
 						const ovf = (res & 0xff00) !== 0;
 						this.setFlag(EFLAGS.CF, ovf);
 						this.setFlag(EFLAGS.OF, ovf);
-						return { kind: 'ok' };
+						return STEP_OK;
 					}
 					case 5: { // IMUL r/m8 -> AX = signed AL * signed r/m8
 						const a = (this.getReg8(REG.EAX) << 24) >> 24;
@@ -1421,7 +1424,7 @@ export class X86Cpu {
 						const ovf = res < -128 || res > 127;
 						this.setFlag(EFLAGS.CF, ovf);
 						this.setFlag(EFLAGS.OF, ovf);
-						return { kind: 'ok' };
+						return STEP_OK;
 					}
 					case 6: { // DIV r/m8
 						if (v === 0) throw new X86DecodeError('Division by zero', startEip, op);
@@ -1430,7 +1433,7 @@ export class X86Cpu {
 						const r = (ax % v) & 0xff;
 						this.setReg8(REG.EAX, q);
 						this.setReg8(4, r); // AH
-						return { kind: 'ok' };
+						return STEP_OK;
 					}
 					case 7: { // IDIV r/m8
 						const d = (v << 24) >> 24;
@@ -1440,7 +1443,7 @@ export class X86Cpu {
 						const r = (ax % d) & 0xff;
 						this.setReg8(REG.EAX, q);
 						this.setReg8(4, r); // AH
-						return { kind: 'ok' };
+						return STEP_OK;
 					}
 				}
 				break;
@@ -1454,14 +1457,14 @@ export class X86Cpu {
 						case 0:
 						case 1:
 							this.aluLogic(v & this.fetchU16(), 16);
-							return { kind: 'ok' };
+							return STEP_OK;
 						case 2: // NOT
 							this.writeRm16(m, (~v) & 0xffff);
-							return { kind: 'ok' };
+							return STEP_OK;
 						case 3: // NEG
 							this.writeRm16(m, this.aluSub(0, v, 0, 16));
 							this.setFlag(EFLAGS.CF, v !== 0);
-							return { kind: 'ok' };
+							return STEP_OK;
 						case 4: { // MUL r/m16 -> DX:AX
 							const full = (this.getReg16(REG.EAX) * v) >>> 0;
 							this.setReg16(REG.EAX, full & 0xffff);
@@ -1469,7 +1472,7 @@ export class X86Cpu {
 							const ovf = (full >>> 16) !== 0;
 							this.setFlag(EFLAGS.CF, ovf);
 							this.setFlag(EFLAGS.OF, ovf);
-							return { kind: 'ok' };
+							return STEP_OK;
 						}
 						case 5: { // IMUL r/m16 -> DX:AX
 							const a = (this.getReg16(REG.EAX) << 16) >> 16;
@@ -1480,7 +1483,7 @@ export class X86Cpu {
 							const ovf = full < -32768 || full > 32767;
 							this.setFlag(EFLAGS.CF, ovf);
 							this.setFlag(EFLAGS.OF, ovf);
-							return { kind: 'ok' };
+							return STEP_OK;
 						}
 						case 6: { // DIV r/m16 -> AX = q, DX = r
 							if (v === 0) throw new X86DecodeError('Division by zero', startEip, op);
@@ -1489,7 +1492,7 @@ export class X86Cpu {
 							const r = (num % v) & 0xffff;
 							this.setReg16(REG.EAX, q);
 							this.setReg16(REG.EDX, r);
-							return { kind: 'ok' };
+							return STEP_OK;
 						}
 						case 7: { // IDIV r/m16 -> AX = q, DX = r
 							const d = (v << 16) >> 16;
@@ -1499,7 +1502,7 @@ export class X86Cpu {
 							const r = (num % d) & 0xffff;
 							this.setReg16(REG.EAX, q);
 							this.setReg16(REG.EDX, r);
-							return { kind: 'ok' };
+							return STEP_OK;
 						}
 					}
 					break;
@@ -1509,14 +1512,14 @@ export class X86Cpu {
 					case 0:
 					case 1:
 						this.aluLogic(v & this.fetchU32(), 32);
-						return { kind: 'ok' };
+						return STEP_OK;
 					case 2: // NOT
 						this.writeRm32(m, (~v) >>> 0);
-						return { kind: 'ok' };
+						return STEP_OK;
 					case 3: // NEG
 						this.writeRm32(m, this.aluSub(0, v, 0, 32));
 						this.setFlag(EFLAGS.CF, v !== 0);
-						return { kind: 'ok' };
+						return STEP_OK;
 					case 4: { // MUL r/m32 -> EDX:EAX
 						const full = BigInt(this.regs[REG.EAX]) * BigInt(v);
 						this.regs[REG.EAX] = Number(full & 0xffff_ffffn);
@@ -1524,7 +1527,7 @@ export class X86Cpu {
 						const ovf = this.regs[REG.EDX] !== 0;
 						this.setFlag(EFLAGS.CF, ovf);
 						this.setFlag(EFLAGS.OF, ovf);
-						return { kind: 'ok' };
+						return STEP_OK;
 					}
 					case 5: { // IMUL r/m32 -> EDX:EAX
 						const full = BigInt(this.regs[REG.EAX] | 0) * BigInt(v | 0);
@@ -1533,7 +1536,7 @@ export class X86Cpu {
 						const ovf = full !== BigInt(this.regs[REG.EAX] | 0);
 						this.setFlag(EFLAGS.CF, ovf);
 						this.setFlag(EFLAGS.OF, ovf);
-						return { kind: 'ok' };
+						return STEP_OK;
 					}
 					case 6: { // DIV r/m32 -> EAX = q, EDX = r
 						if (v === 0) throw new X86DecodeError('Division by zero', startEip, op);
@@ -1541,7 +1544,7 @@ export class X86Cpu {
 						const den = BigInt(v);
 						this.regs[REG.EAX] = Number((num / den) & 0xffff_ffffn);
 						this.regs[REG.EDX] = Number((num % den) & 0xffff_ffffn);
-						return { kind: 'ok' };
+						return STEP_OK;
 					}
 					case 7: { // IDIV r/m32 -> EAX = q, EDX = r
 						const den = BigInt(v | 0);
@@ -1549,7 +1552,7 @@ export class X86Cpu {
 						const num = (BigInt(this.regs[REG.EDX] | 0) << 32n) | BigInt(this.regs[REG.EAX]);
 						this.regs[REG.EAX] = Number(BigInt.asUintN(32, num / den));
 						this.regs[REG.EDX] = Number(BigInt.asUintN(32, num % den));
-						return { kind: 'ok' };
+						return STEP_OK;
 					}
 				}
 				break;
@@ -1557,33 +1560,33 @@ export class X86Cpu {
 
 			case 0xf8: // CLC
 				this.setFlag(EFLAGS.CF, false);
-				return { kind: 'ok' };
+				return STEP_OK;
 
 			case 0xf9: // STC
 				this.setFlag(EFLAGS.CF, true);
-				return { kind: 'ok' };
+				return STEP_OK;
 
 			case 0xfa: // CLI (user-mode no-op)
 			case 0xfb: // STI (user-mode no-op)
-				return { kind: 'ok' };
+				return STEP_OK;
 
 			case 0xfc: // CLD
 				this.setFlag(EFLAGS.DF, false);
-				return { kind: 'ok' };
+				return STEP_OK;
 
 			case 0xfd: // STD
 				this.setFlag(EFLAGS.DF, true);
-				return { kind: 'ok' };
+				return STEP_OK;
 
 			case 0xfe: { // Group 4 (8-bit INC/DEC)
 				const m = this.decodeModRm(segBase);
 				if (m.reg === 0) {
 					this.writeRm8(m, this.aluInc(this.readRm8(m), 8));
-					return { kind: 'ok' };
+					return STEP_OK;
 				}
 				if (m.reg === 1) {
 					this.writeRm8(m, this.aluDec(this.readRm8(m), 8));
-					return { kind: 'ok' };
+					return STEP_OK;
 				}
 				break;
 			}
@@ -1594,25 +1597,25 @@ export class X86Cpu {
 					case 0: // INC r/m
 						if (op16) this.writeRm16(m, this.aluInc(this.readRm16(m), 16));
 						else this.writeRm32(m, this.aluInc(this.readRm32(m), 32));
-						return { kind: 'ok' };
+						return STEP_OK;
 					case 1: // DEC r/m
 						if (op16) this.writeRm16(m, this.aluDec(this.readRm16(m), 16));
 						else this.writeRm32(m, this.aluDec(this.readRm32(m), 32));
-						return { kind: 'ok' };
+						return STEP_OK;
 					case 2: { // CALL r/m32 (used for indirect IAT calls CALL [imm32])
 						const target = this.readRm32(m);
 						this.push32(this.eip);
 						this.eip = target;
-						return { kind: 'ok' };
+						return STEP_OK;
 					}
 					case 4: { // JMP r/m32 (used for IAT thunks JMP [imm32])
 						this.eip = this.readRm32(m);
-						return { kind: 'ok' };
+						return STEP_OK;
 					}
 					case 6: // PUSH r/m
 						if (op16) this.push16(this.readRm16(m));
 						else this.push32(this.readRm32(m));
-						return { kind: 'ok' };
+						return STEP_OK;
 				}
 				break;
 			}
@@ -1761,7 +1764,7 @@ export class X86Cpu {
 				const val = this.readRm32(m);
 				if (this.evalCond(op2 & 0xf)) this.regs[m.reg] = val;
 			}
-			return { kind: 'ok' };
+			return STEP_OK;
 		}
 
 		// Jcc rel32 (0x0F 0x80..0x8F)
@@ -1770,14 +1773,14 @@ export class X86Cpu {
 			if (this.evalCond(op2 & 0xf)) {
 				this.eip = (this.eip + disp) >>> 0;
 			}
-			return { kind: 'ok' };
+			return STEP_OK;
 		}
 
 		// SETcc r/m8 (0x0F 0x90..0x9F)
 		if (op2 >= 0x90 && op2 <= 0x9f) {
 			const m = this.decodeModRm(segBase);
 			this.writeRm8(m, this.evalCond(op2 & 0xf) ? 1 : 0);
-			return { kind: 'ok' };
+			return STEP_OK;
 		}
 
 		// BSWAP r32 (0x0F 0xC8..0xCF)
@@ -1790,7 +1793,7 @@ export class X86Cpu {
 				((v >>> 8) & 0xff00) |
 				((v >>> 24) & 0xff)
 			) >>> 0;
-			return { kind: 'ok' };
+			return STEP_OK;
 		}
 
 		switch (op2) {
@@ -1820,7 +1823,7 @@ export class X86Cpu {
 					this.readXmm128(m, tmp);
 					this.xmmU32.set(tmp, dst4);
 				}
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0x11: { // MOVSS / MOVSD / MOVUPS / MOVUPD xmm/m, xmm
@@ -1836,12 +1839,12 @@ export class X86Cpu {
 				} else { // MOVUPS / MOVUPD
 					this.writeXmm128(m, m.reg);
 				}
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0x1f: { // Multi-byte NOP
 				this.decodeModRm(segBase);
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0x28: { // MOVAPS / MOVAPD xmm, xmm/m128
@@ -1849,13 +1852,13 @@ export class X86Cpu {
 				const tmp = new Uint32Array(4);
 				this.readXmm128(m, tmp);
 				this.xmmU32.set(tmp, m.reg * 4);
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0x29: { // MOVAPS / MOVAPD xmm/m128, xmm
 				const m = this.decodeModRm(segBase);
 				this.writeXmm128(m, m.reg);
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0x2a: { // CVTSI2SS (F3) / CVTSI2SD (F2)
@@ -1863,7 +1866,7 @@ export class X86Cpu {
 				const iv = this.readRm32(m) | 0;
 				if (rep === 0xf3) this.xmmF32[m.reg * 4] = iv;
 				else if (rep === 0xf2) this.xmmF64[m.reg * 2] = iv;
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0x2c: { // CVTTSS2SI (F3) / CVTTSD2SI (F2)
@@ -1873,7 +1876,7 @@ export class X86Cpu {
 					: (m.isMem ? this.mem.readF64(m.addr) : this.xmmF64[m.rm * 2]);
 				const t = Math.trunc(v);
 				this.regs[m.reg] = (!Number.isFinite(t) || t < -2147483648 || t > 2147483647) ? 0x8000_0000 : (t | 0) >>> 0;
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0x2d: { // CVTSS2SI (F3) / CVTSD2SI (F2)
@@ -1883,7 +1886,7 @@ export class X86Cpu {
 					: (m.isMem ? this.mem.readF64(m.addr) : this.xmmF64[m.rm * 2]);
 				const r = this.fpuRound(v);
 				this.regs[m.reg] = (!Number.isFinite(r) || r < -2147483648 || r > 2147483647) ? 0x8000_0000 : (r | 0) >>> 0;
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0x2e: // UCOMISS / UCOMISD
@@ -1898,14 +1901,14 @@ export class X86Cpu {
 					const b = m.isMem ? this.mem.readF32(m.addr) : this.xmmF32[m.rm * 4];
 					this.fpuCompareFlags(a, b);
 				}
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0x31: { // RDTSC
 				const ticks = BigInt(this.instructionCount) * 16n;
 				this.regs[REG.EAX] = Number(ticks & 0xffff_ffffn);
 				this.regs[REG.EDX] = Number((ticks >> 32n) & 0xffff_ffffn);
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0x51: { // SQRTSS / SQRTSD / SQRTPS / SQRTPD
@@ -1928,7 +1931,7 @@ export class X86Cpu {
 					const f32 = new Float32Array(tmp.buffer);
 					for (let i = 0; i < 4; i++) this.xmmF32[m.reg * 4 + i] = Math.sqrt(f32[i]);
 				}
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0x54: // ANDPS / ANDPD
@@ -1946,7 +1949,7 @@ export class X86Cpu {
 					else if (op2 === 0x56) this.xmmU32[dst + i] = (this.xmmU32[dst + i] | tmp[i]) >>> 0;
 					else this.xmmU32[dst + i] = (this.xmmU32[dst + i] ^ tmp[i]) >>> 0;
 				}
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0x58: // ADDSS / ADDSD / ADDPS / ADDPD
@@ -1980,7 +1983,7 @@ export class X86Cpu {
 						this.xmmF32[m.reg * 4 + i] = applyOp(this.xmmF32[m.reg * 4 + i], f32[i]);
 					}
 				}
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0x5a: { // CVTSS2SD (F3) / CVTSD2SS (F2)
@@ -1992,7 +1995,7 @@ export class X86Cpu {
 					const b = m.isMem ? this.mem.readF64(m.addr) : this.xmmF64[m.rm * 2];
 					this.xmmF32[m.reg * 4] = b;
 				}
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0x6e: { // MOVD xmm, r/m32
@@ -2002,7 +2005,7 @@ export class X86Cpu {
 				this.xmmU32[dst + 1] = 0;
 				this.xmmU32[dst + 2] = 0;
 				this.xmmU32[dst + 3] = 0;
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0x6f: { // MOVDQA (66) / MOVDQU (F3) xmm, xmm/m128
@@ -2010,7 +2013,7 @@ export class X86Cpu {
 				const tmp = new Uint32Array(4);
 				this.readXmm128(m, tmp);
 				this.xmmU32.set(tmp, m.reg * 4);
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0x7e: { // MOVD r/m32, xmm (66) / MOVQ xmm, xmm/m64 (F3)
@@ -2030,13 +2033,13 @@ export class X86Cpu {
 				} else { // MOVD r/m32, xmm
 					this.writeRm32(m, this.xmmU32[m.reg * 4]);
 				}
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0x7f: { // MOVDQA (66) / MOVDQU (F3) xmm/m128, xmm
 				const m = this.decodeModRm(segBase);
 				this.writeXmm128(m, m.reg);
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0xd6: { // MOVQ xmm/m64, xmm (66)
@@ -2052,7 +2055,7 @@ export class X86Cpu {
 					this.xmmU32[dst + 2] = 0;
 					this.xmmU32[dst + 3] = 0;
 				}
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			// --- Integer 0x0F opcodes ---
@@ -2075,64 +2078,64 @@ export class X86Cpu {
 					this.regs[REG.ECX] = 0;
 					this.regs[REG.EDX] = 0;
 				}
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0xa3: { // BT r/m, r
 				const m = this.decodeModRm(segBase);
 				this.execBitTest(0, m, op16 ? this.getReg16(m.reg) : this.regs[m.reg], false, op16);
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0xa4: { // SHLD r/m, r, imm8
 				const m = this.decodeModRm(segBase);
 				const imm = this.fetchU8();
 				this.execDoubleShift(false, m, op16 ? this.getReg16(m.reg) : this.regs[m.reg], imm, op16);
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0xa5: { // SHLD r/m, r, CL
 				const m = this.decodeModRm(segBase);
 				this.execDoubleShift(false, m, op16 ? this.getReg16(m.reg) : this.regs[m.reg], this.regs[REG.ECX] & 0xff, op16);
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0xa0: { // PUSH FS
 				if (op16) this.push16(this.segs[4]);
 				else this.push32(this.segs[4]);
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 			case 0xa1: { // POP FS
 				this.segs[4] = (op16 ? this.pop16() : this.pop32()) & 0xffff;
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 			case 0xa8: { // PUSH GS
 				if (op16) this.push16(this.segs[5]);
 				else this.push32(this.segs[5]);
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 			case 0xa9: { // POP GS
 				this.segs[5] = (op16 ? this.pop16() : this.pop32()) & 0xffff;
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0xab: { // BTS r/m, r
 				const m = this.decodeModRm(segBase);
 				this.execBitTest(1, m, op16 ? this.getReg16(m.reg) : this.regs[m.reg], false, op16);
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0xac: { // SHRD r/m, r, imm8
 				const m = this.decodeModRm(segBase);
 				const imm = this.fetchU8();
 				this.execDoubleShift(true, m, op16 ? this.getReg16(m.reg) : this.regs[m.reg], imm, op16);
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0xad: { // SHRD r/m, r, CL
 				const m = this.decodeModRm(segBase);
 				this.execDoubleShift(true, m, op16 ? this.getReg16(m.reg) : this.regs[m.reg], this.regs[REG.ECX] & 0xff, op16);
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0xaf: { // IMUL r32/r16, r/m
@@ -2155,7 +2158,7 @@ export class X86Cpu {
 					this.setFlag(EFLAGS.CF, ovf);
 					this.setFlag(EFLAGS.OF, ovf);
 				}
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0xb0: { // CMPXCHG r/m8, r8
@@ -2165,7 +2168,7 @@ export class X86Cpu {
 				this.aluSub(al, dst, 0, 8);
 				if (al === dst) this.writeRm8(m, this.getReg8(m.reg));
 				else this.setReg8(REG.EAX, dst);
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0xb1: { // CMPXCHG r/m32, r32 (or 16-bit)
@@ -2185,13 +2188,13 @@ export class X86Cpu {
 						this.regs[REG.EAX] = dst;
 					}
 				}
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0xb3: { // BTR r/m, r
 				const m = this.decodeModRm(segBase);
 				this.execBitTest(2, m, op16 ? this.getReg16(m.reg) : this.regs[m.reg], false, op16);
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0xb6: { // MOVZX r32, r/m8
@@ -2199,13 +2202,13 @@ export class X86Cpu {
 				const val = this.readRm8(m);
 				if (op16) this.setReg16(m.reg, val);
 				else this.regs[m.reg] = val;
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0xb7: { // MOVZX r32, r/m16
 				const m = this.decodeModRm(segBase);
 				this.regs[m.reg] = this.readRm16(m);
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0xba: { // Group 8: BT/BTS/BTR/BTC r/m, imm8
@@ -2213,7 +2216,7 @@ export class X86Cpu {
 				const imm = this.fetchU8();
 				if (m.reg >= 4 && m.reg <= 7) {
 					this.execBitTest((m.reg - 4) as 0 | 1 | 2 | 3, m, imm, true, op16);
-					return { kind: 'ok' };
+					return STEP_OK;
 				}
 				break;
 			}
@@ -2221,7 +2224,7 @@ export class X86Cpu {
 			case 0xbb: { // BTC r/m, r
 				const m = this.decodeModRm(segBase);
 				this.execBitTest(3, m, op16 ? this.getReg16(m.reg) : this.regs[m.reg], false, op16);
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0xbc: { // BSF r, r/m
@@ -2240,7 +2243,7 @@ export class X86Cpu {
 					if (op16) this.setReg16(m.reg, idx);
 					else this.regs[m.reg] = idx;
 				}
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0xbd: { // BSR r, r/m
@@ -2254,7 +2257,7 @@ export class X86Cpu {
 					if (op16) this.setReg16(m.reg, idx);
 					else this.regs[m.reg] = idx;
 				}
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0xbe: { // MOVSX r32, r/m8
@@ -2262,14 +2265,14 @@ export class X86Cpu {
 				const val = (this.readRm8(m) << 24) >> 24;
 				if (op16) this.setReg16(m.reg, val & 0xffff);
 				else this.regs[m.reg] = val >>> 0;
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0xbf: { // MOVSX r32, r/m16
 				const m = this.decodeModRm(segBase);
 				const val = (this.readRm16(m) << 16) >> 16;
 				this.regs[m.reg] = val >>> 0;
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0xc0: { // XADD r/m8, r8
@@ -2279,7 +2282,7 @@ export class X86Cpu {
 				const res = this.aluAdd(dst, src, 0, 8);
 				this.setReg8(m.reg, dst);
 				this.writeRm8(m, res);
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0xc1: { // XADD r/m32, r32 (or 16-bit)
@@ -2297,7 +2300,7 @@ export class X86Cpu {
 					this.regs[m.reg] = dst;
 					this.writeRm32(m, res);
 				}
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 		}
 
@@ -2483,7 +2486,7 @@ export class X86Cpu {
 			case 0xd8: {
 				const src = m.isMem ? this.mem.readF32(m.addr) : this.fpuGet(m.rm);
 				this.fpuArithSt0(m.reg, src);
-				return { kind: 'ok' };
+				return STEP_OK;
 			}
 
 			case 0xd9: {
@@ -2491,57 +2494,57 @@ export class X86Cpu {
 					switch (m.reg) {
 						case 0: // FLD m32fp
 							this.fpuPush(this.mem.readF32(m.addr));
-							return { kind: 'ok' };
+							return STEP_OK;
 						case 2: // FST m32fp
 							this.mem.writeF32(m.addr, this.fpuGet(0));
-							return { kind: 'ok' };
+							return STEP_OK;
 						case 3: // FSTP m32fp
 							this.mem.writeF32(m.addr, this.fpuPop());
-							return { kind: 'ok' };
+							return STEP_OK;
 						case 4: // FLDENV
 							this.fpuControlWord = this.mem.readU16(m.addr);
 							this.fpuStatusWord = this.mem.readU16((m.addr + 4) >>> 0);
 							this.fpuTop = (this.fpuStatusWord >>> FPU_SW.TOP_SHIFT) & 7;
 							this.fpuTagWord = this.mem.readU16((m.addr + 8) >>> 0);
-							return { kind: 'ok' };
+							return STEP_OK;
 						case 5: // FLDCW m16
 							this.fpuControlWord = this.mem.readU16(m.addr);
-							return { kind: 'ok' };
+							return STEP_OK;
 						case 6: // FNSTENV
 							this.mem.writeU16(m.addr, this.fpuControlWord);
 							this.mem.writeU16((m.addr + 4) >>> 0, this.getFpuStatusWord());
 							this.mem.writeU16((m.addr + 8) >>> 0, this.fpuTagWord);
-							return { kind: 'ok' };
+							return STEP_OK;
 						case 7: // FNSTCW m16
 							this.mem.writeU16(m.addr, this.fpuControlWord);
-							return { kind: 'ok' };
+							return STEP_OK;
 					}
 					break;
 				}
 
 				if (m.reg === 0) { // FLD ST(i)
 					this.fpuPush(this.fpuGet(m.rm));
-					return { kind: 'ok' };
+					return STEP_OK;
 				}
 				if (m.reg === 1) { // FXCH ST(i)
 					const a = this.fpuGet(0);
 					const b = this.fpuGet(m.rm);
 					this.fpuSet(0, b);
 					this.fpuSet(m.rm, a);
-					return { kind: 'ok' };
+					return STEP_OK;
 				}
 				switch (modrmByte) {
 					case 0xd0: // FNOP
-						return { kind: 'ok' };
+						return STEP_OK;
 					case 0xe0: // FCHS
 						this.fpuSet(0, -this.fpuGet(0));
-						return { kind: 'ok' };
+						return STEP_OK;
 					case 0xe1: // FABS
 						this.fpuSet(0, Math.abs(this.fpuGet(0)));
-						return { kind: 'ok' };
+						return STEP_OK;
 					case 0xe4: // FTST
 						this.fpuCompare(this.fpuGet(0), 0);
-						return { kind: 'ok' };
+						return STEP_OK;
 					case 0xe5: { // FXAM
 						const v = this.fpuGet(0);
 						const tag = (this.fpuTagWord >>> (this.fpuTop * 2)) & 3;
@@ -2559,32 +2562,32 @@ export class X86Cpu {
 							this.fpuStatusWord |= FPU_SW.C2;
 						}
 						this.fpuStatusWord = this.getFpuStatusWord();
-						return { kind: 'ok' };
+						return STEP_OK;
 					}
-					case 0xe8: this.fpuPush(1.0); return { kind: 'ok' }; // FLD1
-					case 0xe9: this.fpuPush(Math.log2(10)); return { kind: 'ok' }; // FLDL2T
-					case 0xea: this.fpuPush(Math.LOG2E); return { kind: 'ok' }; // FLDL2E
-					case 0xeb: this.fpuPush(Math.PI); return { kind: 'ok' }; // FLDPI
-					case 0xec: this.fpuPush(Math.log10(2)); return { kind: 'ok' }; // FLDLG2
-					case 0xed: this.fpuPush(Math.LN2); return { kind: 'ok' }; // FLDLN2
-					case 0xee: this.fpuPush(0.0); return { kind: 'ok' }; // FLDZ
+					case 0xe8: this.fpuPush(1.0); return STEP_OK; // FLD1
+					case 0xe9: this.fpuPush(Math.log2(10)); return STEP_OK; // FLDL2T
+					case 0xea: this.fpuPush(Math.LOG2E); return STEP_OK; // FLDL2E
+					case 0xeb: this.fpuPush(Math.PI); return STEP_OK; // FLDPI
+					case 0xec: this.fpuPush(Math.log10(2)); return STEP_OK; // FLDLG2
+					case 0xed: this.fpuPush(Math.LN2); return STEP_OK; // FLDLN2
+					case 0xee: this.fpuPush(0.0); return STEP_OK; // FLDZ
 					case 0xf0: // F2XM1
 						this.fpuSet(0, Math.pow(2, this.fpuGet(0)) - 1);
-						return { kind: 'ok' };
+						return STEP_OK;
 					case 0xf1: { // FYL2X
 						const x = this.fpuPop();
 						this.fpuSet(0, this.fpuGet(0) * Math.log2(x));
-						return { kind: 'ok' };
+						return STEP_OK;
 					}
 					case 0xf2: // FPTAN
 						this.fpuSet(0, Math.tan(this.fpuGet(0)));
 						this.fpuPush(1.0);
 						this.fpuStatusWord &= ~FPU_SW.C2;
-						return { kind: 'ok' };
+						return STEP_OK;
 					case 0xf3: { // FPATAN
 						const x = this.fpuPop();
 						this.fpuSet(0, Math.atan2(this.fpuGet(0), x));
-						return { kind: 'ok' };
+						return STEP_OK;
 					}
 					case 0xf4: { // FXTRACT
 						const v = this.fpuGet(0);
@@ -2596,7 +2599,7 @@ export class X86Cpu {
 							this.fpuSet(0, e);
 							this.fpuPush(v / Math.pow(2, e));
 						}
-						return { kind: 'ok' };
+						return STEP_OK;
 					}
 					case 0xf5: { // FPREM1
 						const a = this.fpuGet(0);
@@ -2604,49 +2607,49 @@ export class X86Cpu {
 						const q = Math.round(a / b);
 						this.fpuSet(0, a - q * b);
 						this.fpuStatusWord &= ~FPU_SW.C2;
-						return { kind: 'ok' };
+						return STEP_OK;
 					}
 					case 0xf6: // FDECSTP
 						this.fpuTop = (this.fpuTop - 1) & 7;
 						this.fpuStatusWord = this.getFpuStatusWord();
-						return { kind: 'ok' };
+						return STEP_OK;
 					case 0xf7: // FINCSTP
 						this.fpuTop = (this.fpuTop + 1) & 7;
 						this.fpuStatusWord = this.getFpuStatusWord();
-						return { kind: 'ok' };
+						return STEP_OK;
 					case 0xf8: // FPREM
 						this.fpuSet(0, this.fpuGet(0) % this.fpuGet(1));
 						this.fpuStatusWord &= ~FPU_SW.C2;
-						return { kind: 'ok' };
+						return STEP_OK;
 					case 0xf9: { // FYL2XP1
 						const x = this.fpuPop();
 						this.fpuSet(0, this.fpuGet(0) * Math.log2(x + 1));
-						return { kind: 'ok' };
+						return STEP_OK;
 					}
 					case 0xfa: // FSQRT
 						this.fpuSet(0, Math.sqrt(this.fpuGet(0)));
-						return { kind: 'ok' };
+						return STEP_OK;
 					case 0xfb: { // FSINCOS
 						const v = this.fpuGet(0);
 						this.fpuSet(0, Math.sin(v));
 						this.fpuPush(Math.cos(v));
 						this.fpuStatusWord &= ~FPU_SW.C2;
-						return { kind: 'ok' };
+						return STEP_OK;
 					}
 					case 0xfc: // FRNDINT
 						this.fpuSet(0, this.fpuRound(this.fpuGet(0)));
-						return { kind: 'ok' };
+						return STEP_OK;
 					case 0xfd: // FSCALE
 						this.fpuSet(0, this.fpuGet(0) * Math.pow(2, Math.trunc(this.fpuGet(1))));
-						return { kind: 'ok' };
+						return STEP_OK;
 					case 0xfe: // FSIN
 						this.fpuSet(0, Math.sin(this.fpuGet(0)));
 						this.fpuStatusWord &= ~FPU_SW.C2;
-						return { kind: 'ok' };
+						return STEP_OK;
 					case 0xff: // FCOS
 						this.fpuSet(0, Math.cos(this.fpuGet(0)));
 						this.fpuStatusWord &= ~FPU_SW.C2;
-						return { kind: 'ok' };
+						return STEP_OK;
 				}
 				break;
 			}
@@ -2654,22 +2657,22 @@ export class X86Cpu {
 			case 0xda: {
 				if (m.isMem) {
 					this.fpuArithSt0(m.reg, this.mem.readI32(m.addr));
-					return { kind: 'ok' };
+					return STEP_OK;
 				}
 				if (modrmByte === 0xe9) { // FUCOMPP
 					this.fpuCompare(this.fpuGet(0), this.fpuGet(1));
 					this.fpuPop();
 					this.fpuPop();
-					return { kind: 'ok' };
+					return STEP_OK;
 				}
 				// FCMOVcc (B=0, E=1, BE=2, U=3)
 				const cf = (this.eflags & EFLAGS.CF) !== 0;
 				const zf = (this.eflags & EFLAGS.ZF) !== 0;
 				const pf = (this.eflags & EFLAGS.PF) !== 0;
-				if (m.reg === 0) { if (cf) this.fpuSet(0, this.fpuGet(m.rm)); return { kind: 'ok' }; }
-				if (m.reg === 1) { if (zf) this.fpuSet(0, this.fpuGet(m.rm)); return { kind: 'ok' }; }
-				if (m.reg === 2) { if (cf || zf) this.fpuSet(0, this.fpuGet(m.rm)); return { kind: 'ok' }; }
-				if (m.reg === 3) { if (pf) this.fpuSet(0, this.fpuGet(m.rm)); return { kind: 'ok' }; }
+				if (m.reg === 0) { if (cf) this.fpuSet(0, this.fpuGet(m.rm)); return STEP_OK; }
+				if (m.reg === 1) { if (zf) this.fpuSet(0, this.fpuGet(m.rm)); return STEP_OK; }
+				if (m.reg === 2) { if (cf || zf) this.fpuSet(0, this.fpuGet(m.rm)); return STEP_OK; }
+				if (m.reg === 3) { if (pf) this.fpuSet(0, this.fpuGet(m.rm)); return STEP_OK; }
 				break;
 			}
 
@@ -2678,64 +2681,64 @@ export class X86Cpu {
 					switch (m.reg) {
 						case 0: // FILD m32int
 							this.fpuPush(this.mem.readI32(m.addr));
-							return { kind: 'ok' };
+							return STEP_OK;
 						case 1: // FISTTP m32int
 							this.mem.writeU32(m.addr, this.fpuToInt32(Math.trunc(this.fpuPop())));
-							return { kind: 'ok' };
+							return STEP_OK;
 						case 2: // FIST m32int
 							this.mem.writeU32(m.addr, this.fpuToInt32(this.fpuRound(this.fpuGet(0))));
-							return { kind: 'ok' };
+							return STEP_OK;
 						case 3: // FISTP m32int
 							this.mem.writeU32(m.addr, this.fpuToInt32(this.fpuRound(this.fpuPop())));
-							return { kind: 'ok' };
+							return STEP_OK;
 						case 5: // FLD m80fp
 							this.fpuPush(this.readF80(m.addr));
-							return { kind: 'ok' };
+							return STEP_OK;
 						case 7: // FSTP m80fp
 							this.writeF80(m.addr, this.fpuPop());
-							return { kind: 'ok' };
+							return STEP_OK;
 					}
 					break;
 				}
 				if (modrmByte === 0xe2) { // FNCLEX
 					this.fpuStatusWord &= ~0x80ff;
-					return { kind: 'ok' };
+					return STEP_OK;
 				}
 				if (modrmByte === 0xe3) { // FNINIT
 					this.fpuInit();
-					return { kind: 'ok' };
+					return STEP_OK;
 				}
 				if (m.reg === 5 || m.reg === 6) { // FUCOMI / FCOMI
 					this.fpuCompareFlags(this.fpuGet(0), this.fpuGet(m.rm));
-					return { kind: 'ok' };
+					return STEP_OK;
 				}
 				// FCMOVcc (NB=0, NE=1, NBE=2, NU=3)
 				const cf = (this.eflags & EFLAGS.CF) !== 0;
 				const zf = (this.eflags & EFLAGS.ZF) !== 0;
 				const pf = (this.eflags & EFLAGS.PF) !== 0;
-				if (m.reg === 0) { if (!cf) this.fpuSet(0, this.fpuGet(m.rm)); return { kind: 'ok' }; }
-				if (m.reg === 1) { if (!zf) this.fpuSet(0, this.fpuGet(m.rm)); return { kind: 'ok' }; }
-				if (m.reg === 2) { if (!cf && !zf) this.fpuSet(0, this.fpuGet(m.rm)); return { kind: 'ok' }; }
-				if (m.reg === 3) { if (!pf) this.fpuSet(0, this.fpuGet(m.rm)); return { kind: 'ok' }; }
+				if (m.reg === 0) { if (!cf) this.fpuSet(0, this.fpuGet(m.rm)); return STEP_OK; }
+				if (m.reg === 1) { if (!zf) this.fpuSet(0, this.fpuGet(m.rm)); return STEP_OK; }
+				if (m.reg === 2) { if (!cf && !zf) this.fpuSet(0, this.fpuGet(m.rm)); return STEP_OK; }
+				if (m.reg === 3) { if (!pf) this.fpuSet(0, this.fpuGet(m.rm)); return STEP_OK; }
 				break;
 			}
 
 			case 0xdc: {
 				if (m.isMem) {
 					this.fpuArithSt0(m.reg, this.mem.readF64(m.addr));
-					return { kind: 'ok' };
+					return STEP_OK;
 				}
 				const a = this.fpuGet(m.rm);
 				const b = this.fpuGet(0);
 				switch (m.reg) {
-					case 0: this.fpuSet(m.rm, a + b); return { kind: 'ok' }; // FADD ST(i), ST(0)
-					case 1: this.fpuSet(m.rm, a * b); return { kind: 'ok' }; // FMUL ST(i), ST(0)
-					case 2: this.fpuCompare(b, a); return { kind: 'ok' }; // FCOM ST(i)
-					case 3: this.fpuCompare(b, a); this.fpuPop(); return { kind: 'ok' }; // FCOMP ST(i)
-					case 4: this.fpuSet(m.rm, b - a); return { kind: 'ok' }; // FSUBR ST(i), ST(0)
-					case 5: this.fpuSet(m.rm, a - b); return { kind: 'ok' }; // FSUB ST(i), ST(0)
-					case 6: this.fpuSet(m.rm, b / a); return { kind: 'ok' }; // FDIVR ST(i), ST(0)
-					case 7: this.fpuSet(m.rm, a / b); return { kind: 'ok' }; // FDIV ST(i), ST(0)
+					case 0: this.fpuSet(m.rm, a + b); return STEP_OK; // FADD ST(i), ST(0)
+					case 1: this.fpuSet(m.rm, a * b); return STEP_OK; // FMUL ST(i), ST(0)
+					case 2: this.fpuCompare(b, a); return STEP_OK; // FCOM ST(i)
+					case 3: this.fpuCompare(b, a); this.fpuPop(); return STEP_OK; // FCOMP ST(i)
+					case 4: this.fpuSet(m.rm, b - a); return STEP_OK; // FSUBR ST(i), ST(0)
+					case 5: this.fpuSet(m.rm, a - b); return STEP_OK; // FSUB ST(i), ST(0)
+					case 6: this.fpuSet(m.rm, b / a); return STEP_OK; // FDIVR ST(i), ST(0)
+					case 7: this.fpuSet(m.rm, a / b); return STEP_OK; // FDIV ST(i), ST(0)
 				}
 				break;
 			}
@@ -2745,52 +2748,52 @@ export class X86Cpu {
 					switch (m.reg) {
 						case 0: // FLD m64fp
 							this.fpuPush(this.mem.readF64(m.addr));
-							return { kind: 'ok' };
+							return STEP_OK;
 						case 1: // FISTTP m64int
 							this.mem.writeU64(m.addr, this.fpuToInt64(Math.trunc(this.fpuPop())));
-							return { kind: 'ok' };
+							return STEP_OK;
 						case 2: // FST m64fp
 							this.mem.writeF64(m.addr, this.fpuGet(0));
-							return { kind: 'ok' };
+							return STEP_OK;
 						case 3: // FSTP m64fp
 							this.mem.writeF64(m.addr, this.fpuPop());
-							return { kind: 'ok' };
+							return STEP_OK;
 						case 4: // FRSTOR
 							this.fpuControlWord = this.mem.readU16(m.addr);
 							this.fpuStatusWord = this.mem.readU16((m.addr + 4) >>> 0);
 							this.fpuTop = (this.fpuStatusWord >>> FPU_SW.TOP_SHIFT) & 7;
 							this.fpuTagWord = this.mem.readU16((m.addr + 8) >>> 0);
-							return { kind: 'ok' };
+							return STEP_OK;
 						case 6: // FNSAVE
 							this.mem.writeU16(m.addr, this.fpuControlWord);
 							this.mem.writeU16((m.addr + 4) >>> 0, this.getFpuStatusWord());
 							this.mem.writeU16((m.addr + 8) >>> 0, this.fpuTagWord);
 							this.fpuInit();
-							return { kind: 'ok' };
+							return STEP_OK;
 						case 7: // FNSTSW m16
 							this.mem.writeU16(m.addr, this.getFpuStatusWord());
-							return { kind: 'ok' };
+							return STEP_OK;
 					}
 					break;
 				}
 				switch (m.reg) {
 					case 0: // FFREE ST(i)
 						this.fpuSetTag((this.fpuTop + m.rm) & 7, 3);
-						return { kind: 'ok' };
+						return STEP_OK;
 					case 2: // FST ST(i)
 						this.fpuSet(m.rm, this.fpuGet(0));
-						return { kind: 'ok' };
+						return STEP_OK;
 					case 3: // FSTP ST(i)
 						this.fpuSet(m.rm, this.fpuGet(0));
 						this.fpuPop();
-						return { kind: 'ok' };
+						return STEP_OK;
 					case 4: // FUCOM ST(i)
 						this.fpuCompare(this.fpuGet(0), this.fpuGet(m.rm));
-						return { kind: 'ok' };
+						return STEP_OK;
 					case 5: // FUCOMP ST(i)
 						this.fpuCompare(this.fpuGet(0), this.fpuGet(m.rm));
 						this.fpuPop();
-						return { kind: 'ok' };
+						return STEP_OK;
 				}
 				break;
 			}
@@ -2798,23 +2801,23 @@ export class X86Cpu {
 			case 0xde: {
 				if (m.isMem) {
 					this.fpuArithSt0(m.reg, this.mem.readI16(m.addr));
-					return { kind: 'ok' };
+					return STEP_OK;
 				}
 				if (modrmByte === 0xd9) { // FCOMPP
 					this.fpuCompare(this.fpuGet(0), this.fpuGet(1));
 					this.fpuPop();
 					this.fpuPop();
-					return { kind: 'ok' };
+					return STEP_OK;
 				}
 				const a = this.fpuGet(m.rm);
 				const b = this.fpuGet(0);
 				switch (m.reg) {
-					case 0: this.fpuSet(m.rm, a + b); this.fpuPop(); return { kind: 'ok' }; // FADDP
-					case 1: this.fpuSet(m.rm, a * b); this.fpuPop(); return { kind: 'ok' }; // FMULP
-					case 4: this.fpuSet(m.rm, b - a); this.fpuPop(); return { kind: 'ok' }; // FSUBRP
-					case 5: this.fpuSet(m.rm, a - b); this.fpuPop(); return { kind: 'ok' }; // FSUBP
-					case 6: this.fpuSet(m.rm, b / a); this.fpuPop(); return { kind: 'ok' }; // FDIVRP
-					case 7: this.fpuSet(m.rm, a / b); this.fpuPop(); return { kind: 'ok' }; // FDIVP
+					case 0: this.fpuSet(m.rm, a + b); this.fpuPop(); return STEP_OK; // FADDP
+					case 1: this.fpuSet(m.rm, a * b); this.fpuPop(); return STEP_OK; // FMULP
+					case 4: this.fpuSet(m.rm, b - a); this.fpuPop(); return STEP_OK; // FSUBRP
+					case 5: this.fpuSet(m.rm, a - b); this.fpuPop(); return STEP_OK; // FSUBP
+					case 6: this.fpuSet(m.rm, b / a); this.fpuPop(); return STEP_OK; // FDIVRP
+					case 7: this.fpuSet(m.rm, a / b); this.fpuPop(); return STEP_OK; // FDIVP
 				}
 				break;
 			}
@@ -2824,33 +2827,33 @@ export class X86Cpu {
 					switch (m.reg) {
 						case 0: // FILD m16int
 							this.fpuPush(this.mem.readI16(m.addr));
-							return { kind: 'ok' };
+							return STEP_OK;
 						case 1: // FISTTP m16int
 							this.mem.writeU16(m.addr, this.fpuToInt16(Math.trunc(this.fpuPop())));
-							return { kind: 'ok' };
+							return STEP_OK;
 						case 2: // FIST m16int
 							this.mem.writeU16(m.addr, this.fpuToInt16(this.fpuRound(this.fpuGet(0))));
-							return { kind: 'ok' };
+							return STEP_OK;
 						case 3: // FISTP m16int
 							this.mem.writeU16(m.addr, this.fpuToInt16(this.fpuRound(this.fpuPop())));
-							return { kind: 'ok' };
+							return STEP_OK;
 						case 5: // FILD m64int
 							this.fpuPush(Number(this.mem.readI64(m.addr)));
-							return { kind: 'ok' };
+							return STEP_OK;
 						case 7: // FISTP m64int
 							this.mem.writeU64(m.addr, this.fpuToInt64(this.fpuRound(this.fpuPop())));
-							return { kind: 'ok' };
+							return STEP_OK;
 					}
 					break;
 				}
 				if (modrmByte === 0xe0) { // FNSTSW AX
 					this.setReg16(REG.EAX, this.getFpuStatusWord());
-					return { kind: 'ok' };
+					return STEP_OK;
 				}
 				if (m.reg === 5 || m.reg === 6) { // FUCOMIP / FCOMIP
 					this.fpuCompareFlags(this.fpuGet(0), this.fpuGet(m.rm));
 					this.fpuPop();
-					return { kind: 'ok' };
+					return STEP_OK;
 				}
 				break;
 			}
@@ -2916,7 +2919,7 @@ export class X86Cpu {
 
 		if (rep === 0) {
 			runOnce();
-			return { kind: 'ok' };
+			return STEP_OK;
 		}
 
 		while (this.regs[REG.ECX] !== 0) {
@@ -2928,6 +2931,6 @@ export class X86Cpu {
 				if (rep === 0xf2 && zf) break;
 			}
 		}
-		return { kind: 'ok' };
+		return STEP_OK;
 	}
 }

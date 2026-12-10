@@ -450,20 +450,7 @@ export class PanelItembarView extends GtkContainer {
 	measureChildren(): void {
 		this.model.children = Array.from(this.items, ([id, { widget, option }]) => {
 			const length = this.model.horizontal ? widget.getPreferredWidth() : widget.getPreferredHeight();
-			let minimumLength = length.minimum;
-			let naturalLength = length.natural;
-			if (this.model.horizontal && option === ChildOption.None && widget.element.isConnected) {
-				const style = getComputedStyle(widget.element);
-				const borderX = (parseFloat(style.borderLeftWidth) || 0) + (parseFloat(style.borderRightWidth) || 0);
-				const padX = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
-				const firstChild = widget.element.firstElementChild as HTMLElement | null;
-				const contentW = firstChild ? Math.ceil(firstChild.scrollWidth + padX + borderX) : Math.ceil(widget.element.scrollWidth + borderX);
-				if (contentW > naturalLength) {
-					naturalLength = contentW;
-					minimumLength = Math.max(minimumLength, contentW);
-				}
-			}
-			return { id, option, visible: widget.getProperty<boolean>('visible'), minimumLength, naturalLength, row: 0 };
+			return { id, option, visible: widget.getProperty<boolean>('visible'), minimumLength: length.minimum, naturalLength: length.natural, row: 0 };
 		});
 	}
 
@@ -569,14 +556,16 @@ export class PanelWindowView extends GtkContainer implements PanelWindowHost {
 			const size = Math.round(entry.contentRect.width) + 'x' + Math.round(entry.contentRect.height);
 			const prev = this.requisitionNodes.get(entry.target);
 			this.requisitionNodes.set(entry.target, size);
-			// First observation after observe() records the baseline size without
-			// queueing a redundant relayout immediately after prepareItembar().
-			if (prev !== undefined && prev !== '' && prev !== size) changed = true;
+			if (prev !== undefined && prev !== size) changed = true;
 		}
 		if (changed) this.queueResize();
 	});
 	private readonly hiddenWindows = new Set<{ widget: GtkWidget; unmount: () => void }>();
 	private readonly themeChanged = () => { this.model.styleUpdated(); this.base.reapply(); this.queueResize(); this.queueDraw(); };
+	private readonly fontsLoaded = () => { if (!this.destroyed && this.element.isConnected) this.queueResize(); };
+	private readonly imageLoaded = (event: Event) => {
+		if (event.target instanceof HTMLImageElement && this.element.isConnected) this.queueResize();
+	};
 	private readonly unsubscribe: () => void;
 	private readonly releaseDrop: () => void;
 
@@ -602,6 +591,12 @@ export class PanelWindowView extends GtkContainer implements PanelWindowHost {
 		this.releaseDrop = dragDestSet(this, ['xfce-panel/plugin-name', 'xfce-panel/plugin-widget'],
 			drop => callbacks.drop?.(drop.data.type, drop.data.value, Math.trunc(drop.x), Math.trunc(drop.y)) ?? false);
 		this.element.ownerDocument.addEventListener('vgtk:theme-changed', this.themeChanged);
+		this.itembar.element.addEventListener('load', this.imageLoaded, true);
+		const fonts = this.element.ownerDocument.fonts;
+		if (fonts) {
+			fonts.addEventListener('loadingdone', this.fontsLoaded);
+			void fonts.ready.then(this.fontsLoaded);
+		}
 		this.model = new PanelWindow(this, id, autohideBlock);
 		this.model.styleUpdated();
 		let scale = this.monitor.scale;
@@ -635,7 +630,7 @@ export class PanelWindowView extends GtkContainer implements PanelWindowHost {
 		if (this.resizeFrame !== undefined) return;
 		this.resizeFrame = requestAnimationFrame(() => {
 			this.resizeFrame = undefined;
-			if (this.element.isConnected) this.relayout();
+			if (this.element.isConnected && this.shown) this.relayout();
 		});
 	}
 	queueDraw(): void {
@@ -870,14 +865,17 @@ export class PanelWindowView extends GtkContainer implements PanelWindowHost {
 	}
 
 	private observeRequisitions(): void {
-		// guest Pango installs natural text widths after the first allocation;
-		// follow realized content changes, as GTK queues a new size negotiation
-		const current = new Set(this.itembar.element.querySelectorAll('[data-vgtk-pango-text],img'));
+		// guest Pango, web fonts, and icons can settle after the first allocation;
+		// seed each node with its size at measurement time so genuine changes
+		// before the first ResizeObserver delivery are not swallowed
+		const current = new Set(this.itembar.element.querySelectorAll('[data-vgtk-pango-text],.g-label,img'));
 		for (const node of [...this.requisitionNodes.keys()]) if (!current.has(node)) {
 			this.requisitionObserver.unobserve(node); this.requisitionNodes.delete(node);
 		}
 		for (const node of current) if (!this.requisitionNodes.has(node)) {
-			this.requisitionNodes.set(node, ''); this.requisitionObserver.observe(node);
+			const rect = node.getBoundingClientRect();
+			this.requisitionNodes.set(node, Math.round(rect.width) + 'x' + Math.round(rect.height));
+			this.requisitionObserver.observe(node);
 		}
 	}
 
@@ -995,6 +993,8 @@ export class PanelWindowView extends GtkContainer implements PanelWindowHost {
 		this.unsubscribe();
 		this.releaseDrop();
 		this.element.ownerDocument.removeEventListener('vgtk:theme-changed', this.themeChanged);
+		this.itembar.element.removeEventListener('load', this.imageLoaded, true);
+		this.element.ownerDocument.fonts?.removeEventListener('loadingdone', this.fontsLoaded);
 		this.model.dispose();
 		for (const hidden of [...this.hiddenWindows]) { hidden.unmount(); hidden.widget.destroy(); }
 		this.hiddenWindows.clear();

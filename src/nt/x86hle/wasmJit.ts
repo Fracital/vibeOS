@@ -7,6 +7,7 @@ import {
 	CPU_STATE_ADDR,
 	CPU_STATE_OFFSETS,
 	GuestMemory,
+	WASM_PAGE_SIZE,
 } from './memory';
 import { EFLAGS, X86Cpu } from './cpu';
 
@@ -734,7 +735,7 @@ function decodeModRmAt(mem: GuestMemory, pc: number): { m: DecodedModRm; nextPc:
 	};
 }
 
-function buildWasmModuleBytes(bodyCode: number[]): Uint8Array {
+function buildWasmModuleBytes(bodyCode: number[], isShared = false, maximumPages = 0): Uint8Array {
 	const out: number[] = [
 		0x00, 0x61, 0x73, 0x6d, // \0asm
 		0x01, 0x00, 0x00, 0x00, // version 1
@@ -743,11 +744,16 @@ function buildWasmModuleBytes(bodyCode: number[]): Uint8Array {
 	// Section 1: Type section -> 1 func (i32) -> i32
 	pushSection(out, 1, [0x01, 0x60, 0x01, WASM.TYPE_I32, 0x01, WASM.TYPE_I32]);
 
-	// Section 2: Import section -> env.mem (memory min 1)
+	// Section 2: Import section -> env.mem (shared with max when SharedArrayBuffer-backed)
 	const impPayload: number[] = [0x01];
 	pushAscii(impPayload, 'env');
 	pushAscii(impPayload, 'mem');
-	impPayload.push(0x02, 0x00, 0x01); // memory, flags=0 (no max), min=1
+	if (isShared) {
+		impPayload.push(0x02, 0x03, 0x01); // memory, flags=0x03 (shared + max), min=1
+		pushU32Leb(impPayload, Math.max(1, maximumPages >>> 0));
+	} else {
+		impPayload.push(0x02, 0x00, 0x01); // memory, flags=0 (no max), min=1
+	}
 	pushSection(out, 2, impPayload);
 
 	// Section 3: Function section -> 1 func of type 0
@@ -1438,7 +1444,8 @@ export function compileBasicBlock(
 	// Return ITERS for self-loop blocks, NEXT_EIP for straight-line blocks
 	fn.localGet(selfLoop ? LOC.ITERS : LOC.NEXT_EIP);
 
-	const wasmBytes = buildWasmModuleBytes(fn.code);
+	const maximumPages = Math.max(1, Math.ceil(mem.maxBytes / WASM_PAGE_SIZE));
+	const wasmBytes = buildWasmModuleBytes(fn.code, mem.isShared, maximumPages);
 	const module = new WebAssembly.Module(wasmBytes as BufferSource);
 	const instance = new WebAssembly.Instance(module, {
 		env: { mem: mem.wasmMemory },

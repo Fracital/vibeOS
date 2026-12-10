@@ -10,10 +10,12 @@ import {
 	EXC_DE,
 	EXC_DF,
 	EXC_GP,
+	EXC_NP,
 	EXC_UD,
 	type SegmentReg,
 	type SystemSegReg,
 	dispatchProtectedInterrupt,
+	isCodeSegment,
 	isConformingCode,
 	isReadableSegment,
 	isSystemSegment,
@@ -27,6 +29,8 @@ import {
 	makeNullSystemSeg,
 	makeRealModeSegment,
 	performProtectedIret,
+	readTssStack,
+	tryLoadCallGate,
 } from './pmode';
 
 export const REG_AX = 0;
@@ -1474,7 +1478,7 @@ export class Cpu16 {
 		dispatchProtectedInterrupt(this, vec, isSoftwareInt, null);
 	}
 
-	private raiseException(err: CpuException, faultEip: number): void {
+	raiseException(err: CpuException, faultEip: number): void {
 		if (err.cr2 !== null) {
 			this.mmu.cr2 = err.cr2 >>> 0;
 		}
@@ -1567,6 +1571,7 @@ export class Cpu16 {
 		}
 
 		const startEip = this.eip;
+		const startEsp = this.regs[REG_ESP];
 		const default32 = (this.mmu.cr0 & CR0_PE) !== 0 && (this.eflags & FLAG_VM) === 0 && this.segCache[SREG_CS].is32;
 		this.segOverride = -1;
 		this.repPrefix = 0;
@@ -1599,6 +1604,7 @@ export class Cpu16 {
 			this.execOpcode(op);
 		} catch (err) {
 			if (err instanceof CpuException) {
+				this.regs[REG_ESP] = startEsp;
 				this.raiseException(err, startEip);
 			} else {
 				throw err;
@@ -1621,7 +1627,7 @@ export class Cpu16 {
 				!this.irqInhibit &&
 				((this.eflags & FLAG_IF) === 0 || pic.irr === 0)
 			) {
-				const ran = jit.tryExecute(maxInstructions - count);
+				const ran = jit.tryExecuteBurst(maxInstructions - count);
 				if (ran > 0) {
 					count += ran;
 					checkJit = true;
@@ -1637,7 +1643,66 @@ export class Cpu16 {
 		return count;
 	}
 
+	private checkIoPermission(port: number, width: number): void {
+		if (!this.pmode) return;
+		if (!this.v86 && this.cpl <= ((this.eflags >>> 12) & 3)) return;
+		if (!this.tr.present || this.tr.limit < 103) {
+			throw new CpuException(EXC_GP, 0);
+		}
+		// TSS IOPB reads are supervisor-level accesses even when invoked from Ring 3 or V86.
+		const iopbBase = this.mmu.readLinear16((this.tr.base + 102) >>> 0, false);
+		for (let i = 0; i < width; i++) {
+			const p = (port + i) & 0xFFFF;
+			const byteOff = iopbBase + (p >> 3);
+			if (byteOff > this.tr.limit) {
+				throw new CpuException(EXC_GP, 0);
+			}
+			const mask = this.mmu.readLinear8((this.tr.base + byteOff) >>> 0, false);
+			if ((mask & (1 << (p & 7))) !== 0) {
+				throw new CpuException(EXC_GP, 0);
+			}
+		}
+	}
+
 	private farJump(newCs: number, newIp: number): void {
+		if (this.pmode && !this.v86) {
+			const selector = newCs & 0xFFFF;
+			const gate = tryLoadCallGate(this.descMem, selector, this.gdtr, this.ldtr);
+			if (gate) {
+				const rpl = selector & 3;
+				if (this.cpl > gate.dpl || rpl > gate.dpl) {
+					throw new CpuException(EXC_GP, selector & 0xFFFC);
+				}
+				if (!gate.present) {
+					throw new CpuException(EXC_NP, selector & 0xFFFC);
+				}
+				if ((gate.targetSel & 0xFFFC) === 0) {
+					throw new CpuException(EXC_GP, 0);
+				}
+				const csDesc = loadSegmentDescriptor(this.descMem, gate.targetSel, this.gdtr, this.ldtr);
+				if (!isCodeSegment(csDesc)) {
+					throw new CpuException(EXC_GP, gate.targetSel & 0xFFFC);
+				}
+				// Far JMP through a Call Gate cannot elevate privilege.
+				if (isConformingCode(csDesc)) {
+					if (csDesc.dpl > this.cpl) {
+						throw new CpuException(EXC_GP, gate.targetSel & 0xFFFC);
+					}
+				} else if (csDesc.dpl !== this.cpl) {
+					throw new CpuException(EXC_GP, gate.targetSel & 0xFFFC);
+				}
+				if (!csDesc.present) {
+					throw new CpuException(EXC_NP, gate.targetSel & 0xFFFC);
+				}
+				if (gate.targetOff > csDesc.limit) {
+					throw new CpuException(EXC_GP, 0);
+				}
+				csDesc.selector = (gate.targetSel & 0xFFFC) | (this.cpl & 3);
+				this.setSegmentCache(SREG_CS, csDesc);
+				this.eip = gate.targetOff;
+				return;
+			}
+		}
 		const { desc, newCpl } = loadCodeSegment(
 			this.descMem,
 			newCs,
@@ -1648,12 +1713,128 @@ export class Cpu16 {
 			this.ldtr,
 			false,
 		);
+		const targetOff = this.op32 ? (newIp >>> 0) : (newIp & 0xFFFF);
+		if (this.pmode && !this.v86 && targetOff > desc.limit) {
+			throw new CpuException(EXC_GP, 0);
+		}
 		this.cpl = newCpl;
 		this.setSegmentCache(SREG_CS, desc);
-		this.eip = this.op32 ? (newIp >>> 0) : (newIp & 0xFFFF);
+		this.eip = targetOff;
 	}
 
 	private farCall(newCs: number, newIp: number): void {
+		if (this.pmode && !this.v86) {
+			const selector = newCs & 0xFFFF;
+			const gate = tryLoadCallGate(this.descMem, selector, this.gdtr, this.ldtr);
+			if (gate) {
+				const rpl = selector & 3;
+				if (this.cpl > gate.dpl || rpl > gate.dpl) {
+					throw new CpuException(EXC_GP, selector & 0xFFFC);
+				}
+				if (!gate.present) {
+					throw new CpuException(EXC_NP, selector & 0xFFFC);
+				}
+				if ((gate.targetSel & 0xFFFC) === 0) {
+					throw new CpuException(EXC_GP, 0);
+				}
+				const csDesc = loadSegmentDescriptor(this.descMem, gate.targetSel, this.gdtr, this.ldtr);
+				if (!isCodeSegment(csDesc) || csDesc.dpl > this.cpl) {
+					throw new CpuException(EXC_GP, gate.targetSel & 0xFFFC);
+				}
+				if (!csDesc.present) {
+					throw new CpuException(EXC_NP, gate.targetSel & 0xFFFC);
+				}
+				if (gate.targetOff > csDesc.limit) {
+					throw new CpuException(EXC_GP, 0);
+				}
+
+				const oldCs = this.sregs[SREG_CS];
+				const oldEip = this.eip >>> 0;
+				const conforming = isConformingCode(csDesc);
+
+				if (!conforming && csDesc.dpl < this.cpl) {
+					const newCpl = csDesc.dpl;
+					const tssStack = readTssStack(this.descMem, this.tr, newCpl);
+					const newSsDesc = loadDataSegment(
+						this.descMem,
+						tssStack.ss,
+						newCpl,
+						true,
+						false,
+						this.gdtr,
+						this.ldtr,
+						true,
+					);
+
+					// Copy parameters from the caller's stack before switching stacks.
+					const paramCount = gate.paramCount;
+					const paramSize = gate.is32 ? 4 : 2;
+					const callerStack32 = this.isStack32();
+					const callerSp = this.getStackPtr();
+					const params: number[] = [];
+					for (let i = 0; i < paramCount; i++) {
+						const off = callerStack32
+							? ((callerSp + i * paramSize) >>> 0)
+							: ((callerSp + i * paramSize) & 0xFFFF);
+						params.push(gate.is32 ? this.readMem32(SREG_SS, off) : this.readMem16(SREG_SS, off));
+					}
+
+					const oldCpl = this.cpl;
+					const oldSs = this.sregs[SREG_SS];
+					const oldSsCache = this.segCache[SREG_SS];
+					const oldEsp = this.regs[REG_ESP] >>> 0;
+
+					try {
+						this.cpl = newCpl;
+						this.setSegmentCache(SREG_SS, newSsDesc);
+						this.regs[REG_ESP] = newSsDesc.is32
+							? (tssStack.esp >>> 0)
+							: ((this.regs[REG_ESP] & 0xFFFF0000) | (tssStack.esp & 0xFFFF));
+
+						if (gate.is32) {
+							this.push32(oldSs);
+							this.push32(oldEsp);
+							for (let i = paramCount - 1; i >= 0; i--) {
+								this.push32(params[i]);
+							}
+							this.push32(oldCs);
+							this.push32(oldEip);
+						} else {
+							this.push16(oldSs);
+							this.push16(oldEsp & 0xFFFF);
+							for (let i = paramCount - 1; i >= 0; i--) {
+								this.push16(params[i]);
+							}
+							this.push16(oldCs);
+							this.push16(oldEip & 0xFFFF);
+						}
+					} catch (err) {
+						this.cpl = oldCpl;
+						this.setSegmentCache(SREG_SS, oldSsCache);
+						this.regs[REG_ESP] = oldEsp;
+						throw err;
+					}
+
+					csDesc.selector = (gate.targetSel & 0xFFFC) | (newCpl & 3);
+					this.setSegmentCache(SREG_CS, csDesc);
+					this.eip = gate.targetOff;
+					return;
+				}
+
+				// Same privilege or conforming target code segment.
+				if (gate.is32) {
+					this.push32(oldCs);
+					this.push32(oldEip);
+				} else {
+					this.push16(oldCs);
+					this.push16(oldEip & 0xFFFF);
+				}
+				csDesc.selector = (gate.targetSel & 0xFFFC) | (this.cpl & 3);
+				this.setSegmentCache(SREG_CS, csDesc);
+				this.eip = gate.targetOff;
+				return;
+			}
+		}
 		const { desc, newCpl } = loadCodeSegment(
 			this.descMem,
 			newCs,
@@ -1664,11 +1845,15 @@ export class Cpu16 {
 			this.ldtr,
 			false,
 		);
+		const targetOff = this.op32 ? (newIp >>> 0) : (newIp & 0xFFFF);
+		if (this.pmode && !this.v86 && targetOff > desc.limit) {
+			throw new CpuException(EXC_GP, 0);
+		}
 		this.pushOp(this.sregs[SREG_CS]);
 		this.pushOp(this.op32 ? this.eip : this.ip);
 		this.cpl = newCpl;
 		this.setSegmentCache(SREG_CS, desc);
-		this.eip = this.op32 ? (newIp >>> 0) : (newIp & 0xFFFF);
+		this.eip = targetOff;
 	}
 
 	private farRet(popBytes: number): void {
@@ -2130,9 +2315,10 @@ export class Cpu16 {
 				if (s === SREG_SS) this.irqInhibit = true;
 				return;
 			}
-			case 0x8F: { // POP rm16/32
+			case 0x8F: { // POP rm16/32 (compute EA after ESP increment per Intel SDM)
+				const val = this.popOp();
 				const m = this.decodeModRm();
-				this.writeRmOp(m, this.popOp());
+				this.writeRmOp(m, val);
 				return;
 			}
 
@@ -2442,30 +2628,58 @@ export class Cpu16 {
 			}
 
 			// IN / OUT
-			case 0xE4: this.al = this.memory.in8(this.fetch8()); return;
+			case 0xE4: {
+				const port = this.fetch8();
+				this.checkIoPermission(port, 1);
+				this.al = this.memory.in8(port);
+				return;
+			}
 			case 0xE5: {
 				const port = this.fetch8();
+				this.checkIoPermission(port, this.op32 ? 4 : 2);
 				if (this.op32) this.eax = this.in32(port);
 				else this.ax = this.memory.in16(port);
 				return;
 			}
-			case 0xE6: this.memory.out8(this.fetch8(), this.al); return;
+			case 0xE6: {
+				const port = this.fetch8();
+				this.checkIoPermission(port, 1);
+				this.memory.out8(port, this.al);
+				return;
+			}
 			case 0xE7: {
 				const port = this.fetch8();
+				this.checkIoPermission(port, this.op32 ? 4 : 2);
 				if (this.op32) this.out32(port, this.eax);
 				else this.memory.out16(port, this.ax);
 				return;
 			}
-			case 0xEC: this.al = this.memory.in8(this.dx); return;
-			case 0xED:
-				if (this.op32) this.eax = this.in32(this.dx);
-				else this.ax = this.memory.in16(this.dx);
+			case 0xEC: {
+				const port = this.dx;
+				this.checkIoPermission(port, 1);
+				this.al = this.memory.in8(port);
 				return;
-			case 0xEE: this.memory.out8(this.dx, this.al); return;
-			case 0xEF:
-				if (this.op32) this.out32(this.dx, this.eax);
-				else this.memory.out16(this.dx, this.ax);
+			}
+			case 0xED: {
+				const port = this.dx;
+				this.checkIoPermission(port, this.op32 ? 4 : 2);
+				if (this.op32) this.eax = this.in32(port);
+				else this.ax = this.memory.in16(port);
 				return;
+			}
+			case 0xEE: {
+				const port = this.dx;
+				this.checkIoPermission(port, 1);
+				this.memory.out8(port, this.al);
+				return;
+			}
+			case 0xEF: {
+				const port = this.dx;
+				this.checkIoPermission(port, this.op32 ? 4 : 2);
+				if (this.op32) this.out32(port, this.eax);
+				else this.memory.out16(port, this.ax);
+				return;
+			}
 
 			// CALL / JMP
 			case 0xE8: { // CALL rel16/rel32
@@ -3375,122 +3589,394 @@ export class Cpu16 {
 		const isRep = this.repPrefix !== 0;
 		const isCompare = op === 0xA6 || op === 0xA7 || op === 0xAE || op === 0xAF;
 		const isWordOp = op === 0xA5 || op === 0xA7 || op === 0xAB || op === 0xAD || op === 0xAF || op === 0x6D || op === 0x6F;
-		const stepSize = isWordOp ? (this.op32 ? 4 : 2) : 1;
+		const op32 = this.op32;
+		const addr32 = this.addr32;
+		const stepSize = isWordOp ? (op32 ? 4 : 2) : 1;
 		const delta = this.getFlag(FLAG_DF) ? -stepSize : stepSize;
 		const srcSegIdx = this.dataSegIdx(SREG_DS);
 		const dstSegIdx = SREG_ES;
 
-		const getCnt = () => (this.addr32 ? this.ecx : this.cx);
-		const decCnt = () => {
-			if (this.addr32) this.ecx = (this.ecx - 1) >>> 0;
-			else this.cx = (this.cx - 1) & 0xFFFF;
-		};
-		const getSi = () => (this.addr32 ? this.esi : this.si);
-		const getDi = () => (this.addr32 ? this.edi : this.di);
-		const advSi = () => {
-			if (this.addr32) this.esi = (this.esi + delta) >>> 0;
-			else this.si = (this.si + delta) & 0xFFFF;
-		};
-		const advDi = () => {
-			if (this.addr32) this.edi = (this.edi + delta) >>> 0;
-			else this.di = (this.di + delta) & 0xFFFF;
-		};
+		let cnt = isRep ? (addr32 ? (this.regs[REG_ECX] >>> 0) : (this.regs[REG_ECX] & 0xFFFF)) : 1;
+		if (isRep && cnt === 0) return;
 
-		if (isRep && getCnt() === 0) return;
+		if (op >= 0x6C && op <= 0x6F) {
+			const width = (op === 0x6C || op === 0x6E) ? 1 : (op32 ? 4 : 2);
+			this.checkIoPermission(this.dx, width);
+		}
+
+		let si = addr32 ? (this.regs[REG_ESI] >>> 0) : (this.regs[REG_ESI] & 0xFFFF);
+		let di = addr32 ? (this.regs[REG_EDI] >>> 0) : (this.regs[REG_EDI] & 0xFFFF);
+
+		// Page-clamped bulk fast path for DF=0 REP MOVS* and REP STOS* into direct RAM.
+		if (
+			isRep &&
+			cnt > 1 &&
+			delta > 0 &&
+			(op === 0xA4 || op === 0xA5 || op === 0xAA || op === 0xAB) &&
+			this.memory.a20Enabled &&
+			!this.memory.hasLowMmio
+		) {
+			const isMovs = op === 0xA4 || op === 0xA5;
+			const pm = (this.mmu.cr0 & CR0_PE) !== 0;
+			const v86 = pm && (this.eflags & FLAG_VM) !== 0;
+			let segOk = true;
+			let srcBase = 0;
+			let dstBase = 0;
+			let srcLimit = 0xFFFFFFFF;
+			let dstLimit = 0xFFFFFFFF;
+			let isUser = false;
+
+			if (!pm) {
+				const dstSel = this.sregs[dstSegIdx];
+				const dstCache = this.segCache[dstSegIdx];
+				if (dstCache.selector !== dstSel) {
+					dstCache.selector = dstSel;
+					dstCache.base = (dstSel << 4) >>> 0;
+				}
+				dstBase = dstCache.base;
+				dstLimit = dstCache.limit;
+				if (isMovs) {
+					const srcSel = this.sregs[srcSegIdx];
+					const srcCache = this.segCache[srcSegIdx];
+					if (srcCache.selector !== srcSel) {
+						srcCache.selector = srcSel;
+						srcCache.base = (srcSel << 4) >>> 0;
+					}
+					srcBase = srcCache.base;
+					srcLimit = srcCache.limit;
+				}
+			} else if (v86) {
+				dstBase = (this.sregs[dstSegIdx] << 4) >>> 0;
+				dstLimit = 0xFFFF;
+				if (isMovs) {
+					srcBase = (this.sregs[srcSegIdx] << 4) >>> 0;
+					srcLimit = 0xFFFF;
+				}
+				isUser = true;
+			} else {
+				const dstSeg = this.segCache[dstSegIdx];
+				if (!dstSeg.present || !isWritableSegment(dstSeg)) {
+					segOk = false;
+				} else {
+					dstBase = dstSeg.base;
+					if (isMovs) {
+						const srcSeg = this.segCache[srcSegIdx];
+						if (!srcSeg.present) segOk = false;
+						else srcBase = srcSeg.base;
+					}
+					isUser = this.cpl === 3;
+				}
+			}
+
+			if (segOk) {
+				const ram = this.ram;
+				const ramSize = this.memory.ramSize;
+				const mmu = this.mmu;
+				const maxOff = addr32 ? 0x100000000 : 0x10000;
+				const dstLimBound = Math.min(maxOff, dstLimit + 1);
+				const srcLimBound = Math.min(maxOff, srcLimit + 1);
+
+				while (cnt > 0) {
+					const dstOffRem = dstLimBound - di;
+					if (dstOffRem < stepSize) break;
+					const dstLin = (dstBase + di) >>> 0;
+					const dstPageRem = 0x1000 - (dstLin & 0xFFF);
+					let availBytes = dstOffRem < dstPageRem ? dstOffRem : dstPageRem;
+
+					let srcLin = 0;
+					if (isMovs) {
+						const srcOffRem = srcLimBound - si;
+						if (srcOffRem < stepSize) break;
+						srcLin = (srcBase + si) >>> 0;
+						const srcPageRem = 0x1000 - (srcLin & 0xFFF);
+						const srcAvail = srcOffRem < srcPageRem ? srcOffRem : srcPageRem;
+						if (srcAvail < availBytes) availBytes = srcAvail;
+					}
+
+					let chunkElems = Math.floor(availBytes / stepSize);
+					if (chunkElems > cnt) chunkElems = cnt;
+
+					if (chunkElems <= 0) {
+						if (isMovs) {
+							if (stepSize === 1) this.writeMem8(dstSegIdx, di, this.readMem8(srcSegIdx, si));
+							else if (stepSize === 4) this.writeMem32(dstSegIdx, di, this.readMem32(srcSegIdx, si));
+							else this.writeMem16(dstSegIdx, di, this.readMem16(srcSegIdx, si));
+							si = addr32 ? ((si + stepSize) >>> 0) : ((si + stepSize) & 0xFFFF);
+							if (addr32) this.regs[REG_ESI] = si;
+							else this.regs[REG_ESI] = (this.regs[REG_ESI] & 0xFFFF0000) | si;
+						} else {
+							if (stepSize === 1) this.writeMem8(dstSegIdx, di, this.regs[REG_EAX] & 0xFF);
+							else if (stepSize === 4) this.writeMem32(dstSegIdx, di, this.regs[REG_EAX] >>> 0);
+							else this.writeMem16(dstSegIdx, di, this.regs[REG_EAX] & 0xFFFF);
+						}
+						di = addr32 ? ((di + stepSize) >>> 0) : ((di + stepSize) & 0xFFFF);
+						cnt = (cnt - 1) >>> 0;
+						if (addr32) {
+							this.regs[REG_EDI] = di;
+							this.regs[REG_ECX] = cnt;
+						} else {
+							this.regs[REG_EDI] = (this.regs[REG_EDI] & 0xFFFF0000) | di;
+							this.regs[REG_ECX] = (this.regs[REG_ECX] & 0xFFFF0000) | (cnt & 0xFFFF);
+						}
+						continue;
+					}
+
+					const chunkBytes = chunkElems * stepSize;
+					const dstPhys = mmu.translateFast(dstLin, true, isUser);
+					if (
+						dstPhys < 0 ||
+						!(dstPhys < 0xA0000 || (dstPhys >= 0x100000 && dstPhys + chunkBytes <= ramSize))
+					) {
+						if (dstPhys < 0) {
+							if (isMovs) {
+								if (stepSize === 1) this.writeMem8(dstSegIdx, di, this.readMem8(srcSegIdx, si));
+								else if (stepSize === 4) this.writeMem32(dstSegIdx, di, this.readMem32(srcSegIdx, si));
+								else this.writeMem16(dstSegIdx, di, this.readMem16(srcSegIdx, si));
+								si = addr32 ? ((si + stepSize) >>> 0) : ((si + stepSize) & 0xFFFF);
+								if (addr32) this.regs[REG_ESI] = si;
+								else this.regs[REG_ESI] = (this.regs[REG_ESI] & 0xFFFF0000) | si;
+							} else {
+								if (stepSize === 1) this.writeMem8(dstSegIdx, di, this.regs[REG_EAX] & 0xFF);
+								else if (stepSize === 4) this.writeMem32(dstSegIdx, di, this.regs[REG_EAX] >>> 0);
+								else this.writeMem16(dstSegIdx, di, this.regs[REG_EAX] & 0xFFFF);
+							}
+							di = addr32 ? ((di + stepSize) >>> 0) : ((di + stepSize) & 0xFFFF);
+							cnt = (cnt - 1) >>> 0;
+							if (addr32) {
+								this.regs[REG_EDI] = di;
+								this.regs[REG_ECX] = cnt;
+							} else {
+								this.regs[REG_EDI] = (this.regs[REG_EDI] & 0xFFFF0000) | di;
+								this.regs[REG_ECX] = (this.regs[REG_ECX] & 0xFFFF0000) | (cnt & 0xFFFF);
+							}
+							continue;
+						}
+						break;
+					}
+
+					if (isMovs) {
+						const srcPhys = mmu.translateFast(srcLin, false, isUser);
+						if (
+							srcPhys < 0 ||
+							!(srcPhys < 0xA0000 || (srcPhys >= 0x100000 && srcPhys + chunkBytes <= ramSize))
+						) {
+							if (srcPhys < 0) {
+								if (stepSize === 1) this.writeMem8(dstSegIdx, di, this.readMem8(srcSegIdx, si));
+								else if (stepSize === 4) this.writeMem32(dstSegIdx, di, this.readMem32(srcSegIdx, si));
+								else this.writeMem16(dstSegIdx, di, this.readMem16(srcSegIdx, si));
+								si = addr32 ? ((si + stepSize) >>> 0) : ((si + stepSize) & 0xFFFF);
+								di = addr32 ? ((di + stepSize) >>> 0) : ((di + stepSize) & 0xFFFF);
+								cnt = (cnt - 1) >>> 0;
+								if (addr32) {
+									this.regs[REG_ESI] = si;
+									this.regs[REG_EDI] = di;
+									this.regs[REG_ECX] = cnt;
+								} else {
+									this.regs[REG_ESI] = (this.regs[REG_ESI] & 0xFFFF0000) | si;
+									this.regs[REG_EDI] = (this.regs[REG_EDI] & 0xFFFF0000) | di;
+									this.regs[REG_ECX] = (this.regs[REG_ECX] & 0xFFFF0000) | (cnt & 0xFFFF);
+								}
+								continue;
+							}
+							break;
+						}
+						// Forward overlap has repeat semantics on x86, not memmove.
+						if (dstPhys > srcPhys && dstPhys < srcPhys + chunkBytes) {
+							break;
+						}
+						ram.copyWithin(dstPhys, srcPhys, srcPhys + chunkBytes);
+						si = addr32 ? ((si + chunkBytes) >>> 0) : ((si + chunkBytes) & 0xFFFF);
+						if (addr32) this.regs[REG_ESI] = si;
+						else this.regs[REG_ESI] = (this.regs[REG_ESI] & 0xFFFF0000) | si;
+					} else {
+						if (stepSize === 1) {
+							ram.fill(this.regs[REG_EAX] & 0xFF, dstPhys, dstPhys + chunkBytes);
+						} else if (stepSize === 4) {
+							const val = this.regs[REG_EAX] >>> 0;
+							if ((dstPhys & 3) === 0) {
+								this.memory.ram32.fill(val, dstPhys >>> 2, (dstPhys + chunkBytes) >>> 2);
+							} else {
+								for (let p = dstPhys, end = dstPhys + chunkBytes; p < end; p += 4) {
+									this.ramView.setUint32(p, val, true);
+								}
+							}
+						} else {
+							const val = this.regs[REG_EAX] & 0xFFFF;
+							if ((dstPhys & 1) === 0) {
+								this.memory.ram16.fill(val, dstPhys >>> 1, (dstPhys + chunkBytes) >>> 1);
+							} else {
+								for (let p = dstPhys, end = dstPhys + chunkBytes; p < end; p += 2) {
+									this.ramView.setUint16(p, val, true);
+								}
+							}
+						}
+					}
+
+					if (this.memory.hasJitPages && this.memory.jitCodePages[dstPhys >>> 12] !== 0) {
+						this.memory.smcVersion++;
+					}
+
+					di = addr32 ? ((di + chunkBytes) >>> 0) : ((di + chunkBytes) & 0xFFFF);
+					cnt = (cnt - chunkElems) >>> 0;
+					if (addr32) {
+						this.regs[REG_EDI] = di;
+						this.regs[REG_ECX] = cnt;
+					} else {
+						this.regs[REG_EDI] = (this.regs[REG_EDI] & 0xFFFF0000) | di;
+						this.regs[REG_ECX] = (this.regs[REG_ECX] & 0xFFFF0000) | (cnt & 0xFFFF);
+					}
+				}
+				if (cnt === 0) return;
+			}
+		}
 
 		do {
 			switch (op) {
 				case 0x6C: // INSB
-					this.writeMem8(dstSegIdx, getDi(), this.memory.in8(this.dx));
-					advDi();
+					this.writeMem8(dstSegIdx, di, this.memory.in8(this.dx));
+					di = addr32 ? ((di + delta) >>> 0) : ((di + delta) & 0xFFFF);
+					if (addr32) this.regs[REG_EDI] = di;
+					else this.regs[REG_EDI] = (this.regs[REG_EDI] & 0xFFFF0000) | di;
 					break;
 				case 0x6D: // INSW / INSD
-					if (this.op32) this.writeMem32(dstSegIdx, getDi(), this.in32(this.dx));
-					else this.writeMem16(dstSegIdx, getDi(), this.memory.in16(this.dx));
-					advDi();
+					if (op32) this.writeMem32(dstSegIdx, di, this.in32(this.dx));
+					else this.writeMem16(dstSegIdx, di, this.memory.in16(this.dx));
+					di = addr32 ? ((di + delta) >>> 0) : ((di + delta) & 0xFFFF);
+					if (addr32) this.regs[REG_EDI] = di;
+					else this.regs[REG_EDI] = (this.regs[REG_EDI] & 0xFFFF0000) | di;
 					break;
 				case 0x6E: // OUTSB
-					this.memory.out8(this.dx, this.readMem8(srcSegIdx, getSi()));
-					advSi();
+					this.memory.out8(this.dx, this.readMem8(srcSegIdx, si));
+					si = addr32 ? ((si + delta) >>> 0) : ((si + delta) & 0xFFFF);
+					if (addr32) this.regs[REG_ESI] = si;
+					else this.regs[REG_ESI] = (this.regs[REG_ESI] & 0xFFFF0000) | si;
 					break;
 				case 0x6F: // OUTSW / OUTSD
-					if (this.op32) this.out32(this.dx, this.readMem32(srcSegIdx, getSi()));
-					else this.memory.out16(this.dx, this.readMem16(srcSegIdx, getSi()));
-					advSi();
+					if (op32) this.out32(this.dx, this.readMem32(srcSegIdx, si));
+					else this.memory.out16(this.dx, this.readMem16(srcSegIdx, si));
+					si = addr32 ? ((si + delta) >>> 0) : ((si + delta) & 0xFFFF);
+					if (addr32) this.regs[REG_ESI] = si;
+					else this.regs[REG_ESI] = (this.regs[REG_ESI] & 0xFFFF0000) | si;
 					break;
 				case 0xA4: // MOVSB
-					this.writeMem8(dstSegIdx, getDi(), this.readMem8(srcSegIdx, getSi()));
-					advSi();
-					advDi();
+					this.writeMem8(dstSegIdx, di, this.readMem8(srcSegIdx, si));
+					si = addr32 ? ((si + delta) >>> 0) : ((si + delta) & 0xFFFF);
+					di = addr32 ? ((di + delta) >>> 0) : ((di + delta) & 0xFFFF);
+					if (addr32) {
+						this.regs[REG_ESI] = si;
+						this.regs[REG_EDI] = di;
+					} else {
+						this.regs[REG_ESI] = (this.regs[REG_ESI] & 0xFFFF0000) | si;
+						this.regs[REG_EDI] = (this.regs[REG_EDI] & 0xFFFF0000) | di;
+					}
 					break;
 				case 0xA5: // MOVSW / MOVSD
-					if (this.op32) this.writeMem32(dstSegIdx, getDi(), this.readMem32(srcSegIdx, getSi()));
-					else this.writeMem16(dstSegIdx, getDi(), this.readMem16(srcSegIdx, getSi()));
-					advSi();
-					advDi();
+					if (op32) this.writeMem32(dstSegIdx, di, this.readMem32(srcSegIdx, si));
+					else this.writeMem16(dstSegIdx, di, this.readMem16(srcSegIdx, si));
+					si = addr32 ? ((si + delta) >>> 0) : ((si + delta) & 0xFFFF);
+					di = addr32 ? ((di + delta) >>> 0) : ((di + delta) & 0xFFFF);
+					if (addr32) {
+						this.regs[REG_ESI] = si;
+						this.regs[REG_EDI] = di;
+					} else {
+						this.regs[REG_ESI] = (this.regs[REG_ESI] & 0xFFFF0000) | si;
+						this.regs[REG_EDI] = (this.regs[REG_EDI] & 0xFFFF0000) | di;
+					}
 					break;
 				case 0xA6: { // CMPSB
-					const a = this.readMem8(srcSegIdx, getSi());
-					const b = this.readMem8(dstSegIdx, getDi());
+					const a = this.readMem8(srcSegIdx, si);
+					const b = this.readMem8(dstSegIdx, di);
 					this.sub8(a, b, 0);
-					advSi();
-					advDi();
+					si = addr32 ? ((si + delta) >>> 0) : ((si + delta) & 0xFFFF);
+					di = addr32 ? ((di + delta) >>> 0) : ((di + delta) & 0xFFFF);
+					if (addr32) {
+						this.regs[REG_ESI] = si;
+						this.regs[REG_EDI] = di;
+					} else {
+						this.regs[REG_ESI] = (this.regs[REG_ESI] & 0xFFFF0000) | si;
+						this.regs[REG_EDI] = (this.regs[REG_EDI] & 0xFFFF0000) | di;
+					}
 					break;
 				}
 				case 0xA7: { // CMPSW / CMPSD
-					if (this.op32) {
-						const a = this.readMem32(srcSegIdx, getSi());
-						const b = this.readMem32(dstSegIdx, getDi());
+					if (op32) {
+						const a = this.readMem32(srcSegIdx, si);
+						const b = this.readMem32(dstSegIdx, di);
 						this.sub32(a, b, 0);
 					} else {
-						const a = this.readMem16(srcSegIdx, getSi());
-						const b = this.readMem16(dstSegIdx, getDi());
+						const a = this.readMem16(srcSegIdx, si);
+						const b = this.readMem16(dstSegIdx, di);
 						this.sub16(a, b, 0);
 					}
-					advSi();
-					advDi();
+					si = addr32 ? ((si + delta) >>> 0) : ((si + delta) & 0xFFFF);
+					di = addr32 ? ((di + delta) >>> 0) : ((di + delta) & 0xFFFF);
+					if (addr32) {
+						this.regs[REG_ESI] = si;
+						this.regs[REG_EDI] = di;
+					} else {
+						this.regs[REG_ESI] = (this.regs[REG_ESI] & 0xFFFF0000) | si;
+						this.regs[REG_EDI] = (this.regs[REG_EDI] & 0xFFFF0000) | di;
+					}
 					break;
 				}
 				case 0xAA: // STOSB
-					this.writeMem8(dstSegIdx, getDi(), this.al);
-					advDi();
+					this.writeMem8(dstSegIdx, di, this.al);
+					di = addr32 ? ((di + delta) >>> 0) : ((di + delta) & 0xFFFF);
+					if (addr32) this.regs[REG_EDI] = di;
+					else this.regs[REG_EDI] = (this.regs[REG_EDI] & 0xFFFF0000) | di;
 					break;
 				case 0xAB: // STOSW / STOSD
-					if (this.op32) this.writeMem32(dstSegIdx, getDi(), this.eax);
-					else this.writeMem16(dstSegIdx, getDi(), this.ax);
-					advDi();
+					if (op32) this.writeMem32(dstSegIdx, di, this.eax);
+					else this.writeMem16(dstSegIdx, di, this.ax);
+					di = addr32 ? ((di + delta) >>> 0) : ((di + delta) & 0xFFFF);
+					if (addr32) this.regs[REG_EDI] = di;
+					else this.regs[REG_EDI] = (this.regs[REG_EDI] & 0xFFFF0000) | di;
 					break;
 				case 0xAC: // LODSB
-					this.al = this.readMem8(srcSegIdx, getSi());
-					advSi();
+					this.al = this.readMem8(srcSegIdx, si);
+					si = addr32 ? ((si + delta) >>> 0) : ((si + delta) & 0xFFFF);
+					if (addr32) this.regs[REG_ESI] = si;
+					else this.regs[REG_ESI] = (this.regs[REG_ESI] & 0xFFFF0000) | si;
 					break;
 				case 0xAD: // LODSW / LODSD
-					if (this.op32) this.eax = this.readMem32(srcSegIdx, getSi());
-					else this.ax = this.readMem16(srcSegIdx, getSi());
-					advSi();
+					if (op32) this.eax = this.readMem32(srcSegIdx, si);
+					else this.ax = this.readMem16(srcSegIdx, si);
+					si = addr32 ? ((si + delta) >>> 0) : ((si + delta) & 0xFFFF);
+					if (addr32) this.regs[REG_ESI] = si;
+					else this.regs[REG_ESI] = (this.regs[REG_ESI] & 0xFFFF0000) | si;
 					break;
 				case 0xAE: { // SCASB
-					const b = this.readMem8(dstSegIdx, getDi());
+					const b = this.readMem8(dstSegIdx, di);
 					this.sub8(this.al, b, 0);
-					advDi();
+					di = addr32 ? ((di + delta) >>> 0) : ((di + delta) & 0xFFFF);
+					if (addr32) this.regs[REG_EDI] = di;
+					else this.regs[REG_EDI] = (this.regs[REG_EDI] & 0xFFFF0000) | di;
 					break;
 				}
 				case 0xAF: { // SCASW / SCASD
-					if (this.op32) {
-						const b = this.readMem32(dstSegIdx, getDi());
+					if (op32) {
+						const b = this.readMem32(dstSegIdx, di);
 						this.sub32(this.eax, b, 0);
 					} else {
-						const b = this.readMem16(dstSegIdx, getDi());
+						const b = this.readMem16(dstSegIdx, di);
 						this.sub16(this.ax, b, 0);
 					}
-					advDi();
+					di = addr32 ? ((di + delta) >>> 0) : ((di + delta) & 0xFFFF);
+					if (addr32) this.regs[REG_EDI] = di;
+					else this.regs[REG_EDI] = (this.regs[REG_EDI] & 0xFFFF0000) | di;
 					break;
 				}
 			}
 
 			if (!isRep) break;
-			decCnt();
-			if (getCnt() === 0) break;
+			cnt = (cnt - 1) >>> 0;
+			if (addr32) {
+				this.regs[REG_ECX] = cnt;
+			} else {
+				cnt &= 0xFFFF;
+				this.regs[REG_ECX] = (this.regs[REG_ECX] & 0xFFFF0000) | cnt;
+			}
+			if (cnt === 0) break;
 			if (isCompare) {
 				const zf = this.getFlag(FLAG_ZF);
 				if (this.repPrefix === 0xF3 && !zf) break; // REPE

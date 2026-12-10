@@ -512,6 +512,7 @@ export class Win32HleSubsystem {
 	readonly loadedModules = new Map<string, number>();
 	readonly moduleNamesByHandle = new Map<number, string>();
 	readonly messageBoxes: Win32MessageBoxEvent[] = [];
+	windowTreeVersion = 0;
 
 	private stdoutParts: string[] = [];
 	private stderrParts: string[] = [];
@@ -882,10 +883,12 @@ export class Win32HleSubsystem {
 				const maxY = this.mem.readI32(mmiPtr + 36);
 				this.mem.heapFree(mmiPtr);
 				if (minX > 0 && minX < 2048) {
+					if (win.minTrackWidth !== minX) this.windowTreeVersion++;
 					win.minTrackWidth = minX;
 					nw = Math.max(nw, minX);
 				}
 				if (minY > 0 && minY < 2048) {
+					if (win.minTrackHeight !== minY) this.windowTreeVersion++;
 					win.minTrackHeight = minY;
 					nh = Math.max(nh, minY);
 				}
@@ -1012,6 +1015,7 @@ export class Win32HleSubsystem {
 	}
 
 	private emitWindowTree(): void {
+		this.windowTreeVersion++;
 		if (this.callbacks.onWindowTreeUpdate) {
 			this.callbacks.onWindowTreeUpdate(this.getWindowTreeSnapshot());
 		}
@@ -4237,15 +4241,18 @@ export class Win32HleSubsystem {
 				} else if (nIndex === -16) { // GWL_STYLE
 					prev = win.style;
 					win.style = dwNewLong;
+					if (prev !== dwNewLong) this.windowTreeVersion++;
 				} else if (nIndex === -20) { // GWL_EXSTYLE
 					prev = win.exStyle;
 					win.exStyle = dwNewLong;
+					if (prev !== dwNewLong) this.windowTreeVersion++;
 				} else if (nIndex === -21) { // GWL_USERDATA
 					prev = win.userData;
 					win.userData = dwNewLong;
 				} else if (nIndex === -12) { // GWL_ID
 					prev = win.controlId;
 					win.controlId = dwNewLong;
+					if (prev !== dwNewLong) this.windowTreeVersion++;
 				} else {
 					prev = win.extraBytes.get(nIndex) ?? 0;
 					win.extraBytes.set(nIndex, dwNewLong);
@@ -4309,6 +4316,7 @@ export class Win32HleSubsystem {
 
 			case 'DestroyMenu': {
 				const ok = this.menus.delete(this.readArg(cpu, 0));
+				if (ok) this.windowTreeVersion++;
 				this.returnStdcall(cpu, ok ? 1 : 0, 1);
 				return;
 			}
@@ -6496,6 +6504,7 @@ export class Win32HleSubsystem {
 							const dwTypeData = this.mem.readU32(lpmii + 36);
 							if (dwTypeData !== 0) it.text = this.readStr(dwTypeData, isWide);
 						}
+						this.windowTreeVersion++;
 					}
 				}
 				this.returnStdcall(cpu, 1, 4);
@@ -6525,6 +6534,7 @@ export class Win32HleSubsystem {
 					} else {
 						menu.items.push(entry);
 					}
+					this.windowTreeVersion++;
 				}
 				this.returnStdcall(cpu, 1, 4);
 				return;
@@ -7175,6 +7185,7 @@ export class Win32HleSubsystem {
 				case 0x014e: { // CB_SETCURSEL
 					const idx = wParam | 0;
 					if (idx < 0 || idx >= win.listItems.length) {
+						if (win.selectedIndex !== -1) this.windowTreeVersion++;
 						win.selectedIndex = -1;
 						return 0xffff_ffff;
 					}
@@ -7381,6 +7392,9 @@ export class Win32HleSubsystem {
 	}
 
 	private resizeWindowSurface(win: GuestWindow, x: number, y: number, width: number, height: number): void {
+		if (win.x !== x || win.y !== y || win.width !== width || win.height !== height) {
+			this.windowTreeVersion++;
+		}
 		win.x = x;
 		win.y = y;
 		if (win.width !== width || win.height !== height) {

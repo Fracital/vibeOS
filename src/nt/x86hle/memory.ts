@@ -51,9 +51,19 @@ export interface VirtualAllocBlock {
 	protect: number;
 }
 
+const HEAP_SIZE_CLASSES = [16, 32, 64, 128, 256, 512, 1024, 2048, 4096] as const;
+const HEAP_MAX_SMALL_SIZE = 4096;
+
+function heapBucketForSize(size: number): number {
+	if (size <= 16) return 0;
+	if (size > HEAP_MAX_SMALL_SIZE) return -1;
+	return 28 - Math.clz32((size - 1) >>> 0);
+}
+
 interface HeapBlock {
 	addr: number;
 	size: number;
+	bucket: number;
 	free: boolean;
 }
 
@@ -86,6 +96,7 @@ export class GuestMemory {
 	readonly isShared: boolean;
 	readonly maxBytes: number;
 	u8: Uint8Array;
+	u32: Uint32Array;
 	view: DataView;
 
 	private stringCursor = KERNEL_STRINGS_BASE;
@@ -94,7 +105,9 @@ export class GuestMemory {
 	private readonly virtualBlocks = new Map<number, VirtualAllocBlock>();
 	private readonly imageBlocks = new Map<number, VirtualAllocBlock>();
 	private readonly heapBlocks = new Map<number, HeapBlock>();
-	private readonly freeHeapList: HeapBlock[] = [];
+	private readonly freeHeapBuckets: HeapBlock[][] = HEAP_SIZE_CLASSES.map(() => []);
+	private readonly freeLargeHeapBlocks: HeapBlock[] = [];
+	private readonly freeLargeEndMap = new Map<number, HeapBlock>();
 	private heapCursor = 0;
 	private heapLimit = 0;
 	readonly defaultHeapHandle = 0x0001_0000;
@@ -129,6 +142,7 @@ export class GuestMemory {
 		this.isShared =
 			typeof SharedArrayBuffer !== 'undefined' && this.wasmMemory.buffer instanceof SharedArrayBuffer;
 		this.u8 = new Uint8Array(this.wasmMemory.buffer);
+		this.u32 = new Uint32Array(this.wasmMemory.buffer);
 		this.view = new DataView(this.wasmMemory.buffer);
 		this.initKUserSharedData();
 	}
@@ -157,6 +171,7 @@ export class GuestMemory {
 	private refreshViews(): void {
 		if (this.u8.buffer !== this.wasmMemory.buffer || this.u8.byteLength !== this.wasmMemory.buffer.byteLength) {
 			this.u8 = new Uint8Array(this.wasmMemory.buffer);
+			this.u32 = new Uint32Array(this.wasmMemory.buffer);
 			this.view = new DataView(this.wasmMemory.buffer);
 		}
 	}
@@ -207,13 +222,21 @@ export class GuestMemory {
 	}
 
 	readU32(addr: number): number {
-		const u = this.checkBounds(addr, 4);
-		return this.view.getUint32(u, true);
+		const u = addr >>> 0;
+		if (u + 4 <= this.u8.byteLength) {
+			return (u & 3) === 0 ? (this.u32[u >>> 2] >>> 0) : this.view.getUint32(u, true);
+		}
+		const mapped = this.checkBounds(u, 4);
+		return (mapped & 3) === 0 ? (this.u32[mapped >>> 2] >>> 0) : this.view.getUint32(mapped, true);
 	}
 
 	readI32(addr: number): number {
-		const u = this.checkBounds(addr, 4);
-		return this.view.getInt32(u, true);
+		const u = addr >>> 0;
+		if (u + 4 <= this.u8.byteLength) {
+			return (u & 3) === 0 ? (this.u32[u >>> 2] | 0) : this.view.getInt32(u, true);
+		}
+		const mapped = this.checkBounds(u, 4);
+		return (mapped & 3) === 0 ? (this.u32[mapped >>> 2] | 0) : this.view.getInt32(mapped, true);
 	}
 
 	readU64(addr: number): bigint {
@@ -247,8 +270,21 @@ export class GuestMemory {
 	}
 
 	writeU32(addr: number, value: number): void {
-		const u = this.checkBounds(addr, 4);
-		this.view.setUint32(u, value >>> 0, true);
+		const u = addr >>> 0;
+		if (u + 4 <= this.u8.byteLength) {
+			if ((u & 3) === 0) {
+				this.u32[u >>> 2] = value >>> 0;
+			} else {
+				this.view.setUint32(u, value >>> 0, true);
+			}
+			return;
+		}
+		const mapped = this.checkBounds(u, 4);
+		if ((mapped & 3) === 0) {
+			this.u32[mapped >>> 2] = value >>> 0;
+		} else {
+			this.view.setUint32(mapped, value >>> 0, true);
+		}
 	}
 
 	writeU64(addr: number, value: bigint): void {
@@ -505,23 +541,20 @@ export class GuestMemory {
 		return 0;
 	}
 
-	heapAlloc(size: number, zeroInit = false): number {
-		const alignedSize = alignUp(Math.max(8, size >>> 0), 8);
-
-		// First-fit from free list
-		for (let i = 0; i < this.freeHeapList.length; i++) {
-			const blk = this.freeHeapList[i];
-			if (blk.size >= alignedSize) {
-				this.freeHeapList.splice(i, 1);
-				blk.free = false;
-				if (zeroInit) this.zero(blk.addr, alignedSize);
-				return blk.addr;
+	private removeLargeFreeBlock(blk: HeapBlock): void {
+		this.freeLargeEndMap.delete((blk.addr + blk.size) >>> 0);
+		const idx = this.freeLargeHeapBlocks.indexOf(blk);
+		if (idx >= 0) {
+			const last = this.freeLargeHeapBlocks.pop()!;
+			if (idx < this.freeLargeHeapBlocks.length) {
+				this.freeLargeHeapBlocks[idx] = last;
 			}
 		}
+	}
 
-		// Bump from current heap arena, or allocate a new virtual chunk
-		if (this.heapCursor === 0 || this.heapCursor + alignedSize > this.heapLimit) {
-			const chunkSize = alignUp(Math.max(alignedSize, 256 * 1024), PAGE_SIZE);
+	private bumpHeapBlock(allocSize: number, bucket: number, zeroInit: boolean): number {
+		if (this.heapCursor === 0 || this.heapCursor + allocSize > this.heapLimit) {
+			const chunkSize = alignUp(Math.max(allocSize, 256 * 1024), PAGE_SIZE);
 			const base = this.virtualAlloc(0, chunkSize);
 			if (base === 0) return 0;
 			this.heapCursor = base;
@@ -529,11 +562,60 @@ export class GuestMemory {
 		}
 
 		const addr = this.heapCursor;
-		this.heapCursor += alignedSize;
-		const blk: HeapBlock = { addr, size: alignedSize, free: false };
+		this.heapCursor += allocSize;
+		const blk: HeapBlock = { addr, size: allocSize, bucket, free: false };
 		this.heapBlocks.set(addr, blk);
-		if (zeroInit) this.zero(addr, alignedSize);
+		if (zeroInit) this.zero(addr, allocSize);
 		return addr;
+	}
+
+	heapAlloc(size: number, zeroInit = false): number {
+		const reqSize = Math.max(1, size >>> 0);
+		const bucket = heapBucketForSize(reqSize);
+
+		// O(1) segregated size-class fast path for small blocks (<= 4096 bytes)
+		if (bucket >= 0) {
+			const allocSize = HEAP_SIZE_CLASSES[bucket];
+			const freeBucket = this.freeHeapBuckets[bucket];
+			if (freeBucket.length > 0) {
+				const blk = freeBucket.pop()!;
+				blk.free = false;
+				if (zeroInit) this.zero(blk.addr, allocSize);
+				return blk.addr;
+			}
+			return this.bumpHeapBlock(allocSize, bucket, zeroInit);
+		}
+
+		// Large block path (> 4096 bytes) with first-fit reuse and remainder splitting
+		const alignedSize = alignUp(reqSize, 8);
+		for (let i = 0; i < this.freeLargeHeapBlocks.length; i++) {
+			const blk = this.freeLargeHeapBlocks[i];
+			if (blk.size >= alignedSize) {
+				this.freeLargeEndMap.delete((blk.addr + blk.size) >>> 0);
+				const last = this.freeLargeHeapBlocks.pop()!;
+				if (i < this.freeLargeHeapBlocks.length) {
+					this.freeLargeHeapBlocks[i] = last;
+				}
+				const remainder = blk.size - alignedSize;
+				if (remainder > HEAP_MAX_SMALL_SIZE) {
+					const remBlk: HeapBlock = {
+						addr: (blk.addr + alignedSize) >>> 0,
+						size: remainder,
+						bucket: -1,
+						free: true,
+					};
+					blk.size = alignedSize;
+					this.heapBlocks.set(remBlk.addr, remBlk);
+					this.freeLargeHeapBlocks.push(remBlk);
+					this.freeLargeEndMap.set((remBlk.addr + remBlk.size) >>> 0, remBlk);
+				}
+				blk.free = false;
+				if (zeroInit) this.zero(blk.addr, blk.size);
+				return blk.addr;
+			}
+		}
+
+		return this.bumpHeapBlock(alignedSize, -1, zeroInit);
 	}
 
 	heapFree(addr: number): boolean {
@@ -542,7 +624,32 @@ export class GuestMemory {
 		const blk = this.heapBlocks.get(u);
 		if (!blk || blk.free) return false;
 		blk.free = true;
-		this.freeHeapList.push(blk);
+
+		// O(1) push back into segregated size-class bucket
+		if (blk.bucket >= 0) {
+			this.freeHeapBuckets[blk.bucket].push(blk);
+			return true;
+		}
+
+		// Large block free with O(1) forward and backward coalescing
+		const nextBlk = this.heapBlocks.get((blk.addr + blk.size) >>> 0);
+		if (nextBlk && nextBlk.free && nextBlk.bucket === -1) {
+			this.removeLargeFreeBlock(nextBlk);
+			this.heapBlocks.delete(nextBlk.addr);
+			blk.size += nextBlk.size;
+		}
+
+		const prevBlk = this.freeLargeEndMap.get(blk.addr);
+		if (prevBlk && prevBlk.free && prevBlk.bucket === -1) {
+			this.freeLargeEndMap.delete((prevBlk.addr + prevBlk.size) >>> 0);
+			this.heapBlocks.delete(blk.addr);
+			prevBlk.size += blk.size;
+			this.freeLargeEndMap.set((prevBlk.addr + prevBlk.size) >>> 0, prevBlk);
+			return true;
+		}
+
+		this.freeLargeHeapBlocks.push(blk);
+		this.freeLargeEndMap.set((blk.addr + blk.size) >>> 0, blk);
 		return true;
 	}
 

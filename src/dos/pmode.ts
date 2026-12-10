@@ -24,9 +24,11 @@ export const EFLAG_NT = 0x00004000;
 export const EFLAG_RF = 0x00010000;
 export const EFLAG_VM = 0x00020000;
 
+export const GATE_CALL_16 = 0x4;
 export const GATE_TASK_32 = 0x5;
 export const GATE_INT_16 = 0x6;
 export const GATE_TRAP_16 = 0x7;
+export const GATE_CALL_32 = 0xC;
 export const GATE_INT_32 = 0xE;
 export const GATE_TRAP_32 = 0xF;
 
@@ -61,6 +63,15 @@ export interface IdtGate {
 	offset: number;
 	selector: number;
 	type: number;
+	dpl: number;
+	present: boolean;
+}
+
+export interface CallGate {
+	is32: boolean;
+	targetSel: number;
+	targetOff: number;
+	paramCount: number;
 	dpl: number;
 	present: boolean;
 }
@@ -228,6 +239,64 @@ export function loadSegmentDescriptor(
 		dpl,
 		present,
 		type,
+	};
+}
+
+// Inspect a GDT/LDT selector to check if it points to a 16-bit (0x4) or 32-bit (0xC) Call Gate.
+// Returns null if the selector is null or refers to a non-call-gate descriptor.
+export function tryLoadCallGate(
+	mem: DescriptorMemory,
+	sel: number,
+	gdtr: DescriptorTableReg,
+	ldtr: SystemSegReg,
+): CallGate | null {
+	const selector = sel & 0xFFFF;
+	const ti = (selector >> 2) & 1;
+	const offset = selector & 0xFFF8;
+
+	if (ti === 0 && offset === 0) {
+		return null;
+	}
+
+	let tableBase: number;
+	let tableLimit: number;
+	if (ti === 0) {
+		tableBase = gdtr.base >>> 0;
+		tableLimit = gdtr.limit & 0xFFFF;
+	} else {
+		if (!ldtr.present) {
+			throw new CpuException(EXC_GP, selector & 0xFFFC);
+		}
+		tableBase = ldtr.base >>> 0;
+		tableLimit = ldtr.limit >>> 0;
+	}
+
+	if (offset + 7 > tableLimit) {
+		throw new CpuException(EXC_GP, selector & 0xFFFC);
+	}
+
+	const descAddr = (tableBase + offset) >>> 0;
+	const lo = mem.read32(descAddr);
+	const hi = mem.read32((descAddr + 4) >>> 0);
+	const access = (hi >>> 8) & 0xFF;
+
+	// Must be a system descriptor (S = 0) of type 0x4 (16-bit) or 0xC (32-bit).
+	if ((access & 0x10) !== 0) {
+		return null;
+	}
+	const type = access & 0x0F;
+	if (type !== GATE_CALL_16 && type !== GATE_CALL_32) {
+		return null;
+	}
+
+	const is32 = type === GATE_CALL_32;
+	return {
+		is32,
+		targetSel: (lo >>> 16) & 0xFFFF,
+		targetOff: is32 ? (((lo & 0xFFFF) | (hi & 0xFFFF0000)) >>> 0) : (lo & 0xFFFF),
+		paramCount: hi & 0x1F,
+		dpl: (access >>> 5) & 3,
+		present: (access & 0x80) !== 0,
 	};
 }
 
@@ -634,85 +703,91 @@ export function performProtectedIret(
 	eflagsMask: number,
 	flagsFixedOn: number,
 ): void {
-	const mem = cpu.getDescriptorMemory();
-	const oldCpl = cpu.cpl;
-	const oldIopl = (cpu.eflags & EFLAG_IOPL_MASK) >>> EFLAG_IOPL_SHIFT;
+	const savedEsp = cpu.regs[REG_ESP];
+	try {
+		const mem = cpu.getDescriptorMemory();
+		const oldCpl = cpu.cpl;
+		const oldIopl = (cpu.eflags & EFLAG_IOPL_MASK) >>> EFLAG_IOPL_SHIFT;
 
-	const newEip = op32 ? cpu.pop32() : cpu.pop16();
-	const newCs = (op32 ? cpu.pop32() : cpu.pop16()) & 0xFFFF;
-	const rawFlags = op32 ? cpu.pop32() : ((cpu.eflags & 0xFFFF0000) | cpu.pop16());
+		const newEip = op32 ? cpu.pop32() : cpu.pop16();
+		const newCs = (op32 ? cpu.pop32() : cpu.pop16()) & 0xFFFF;
+		const rawFlags = op32 ? cpu.pop32() : ((cpu.eflags & 0xFFFF0000) | cpu.pop16());
 
-	// Return to Virtual-8086 mode (Ring 0 + VM bit set in popped EFLAGS).
-	if (op32 && oldCpl === 0 && (rawFlags & EFLAG_VM) !== 0) {
-		const newEsp = cpu.pop32();
-		const newSs = cpu.pop32() & 0xFFFF;
-		const newEs = cpu.pop32() & 0xFFFF;
-		const newDs = cpu.pop32() & 0xFFFF;
-		const newFs = cpu.pop32() & 0xFFFF;
-		const newGs = cpu.pop32() & 0xFFFF;
+		// Return to Virtual-8086 mode (Ring 0 + VM bit set in popped EFLAGS).
+		if (op32 && oldCpl === 0 && (rawFlags & EFLAG_VM) !== 0) {
+			const newEsp = cpu.pop32();
+			const newSs = cpu.pop32() & 0xFFFF;
+			const newEs = cpu.pop32() & 0xFFFF;
+			const newDs = cpu.pop32() & 0xFFFF;
+			const newFs = cpu.pop32() & 0xFFFF;
+			const newGs = cpu.pop32() & 0xFFFF;
 
-		cpu.eflags = ((rawFlags & eflagsMask) | flagsFixedOn) >>> 0;
-		cpu.cpl = 3;
-		cpu.setSegmentCache(SREG_CS, makeRealModeSegment(newCs, 3));
-		cpu.setSegmentCache(SREG_SS, makeRealModeSegment(newSs, 3));
-		cpu.setSegmentCache(SREG_ES, makeRealModeSegment(newEs, 3));
-		cpu.setSegmentCache(SREG_DS, makeRealModeSegment(newDs, 3));
-		cpu.setSegmentCache(SREG_FS, makeRealModeSegment(newFs, 3));
-		cpu.setSegmentCache(SREG_GS, makeRealModeSegment(newGs, 3));
-		cpu.regs[REG_ESP] = newEsp >>> 0;
-		cpu.eip = newEip & 0xFFFF;
-		return;
-	}
+			cpu.eflags = ((rawFlags & eflagsMask) | flagsFixedOn) >>> 0;
+			cpu.cpl = 3;
+			cpu.setSegmentCache(SREG_CS, makeRealModeSegment(newCs, 3));
+			cpu.setSegmentCache(SREG_SS, makeRealModeSegment(newSs, 3));
+			cpu.setSegmentCache(SREG_ES, makeRealModeSegment(newEs, 3));
+			cpu.setSegmentCache(SREG_DS, makeRealModeSegment(newDs, 3));
+			cpu.setSegmentCache(SREG_FS, makeRealModeSegment(newFs, 3));
+			cpu.setSegmentCache(SREG_GS, makeRealModeSegment(newGs, 3));
+			cpu.regs[REG_ESP] = newEsp >>> 0;
+			cpu.eip = newEip & 0xFFFF;
+			return;
+		}
 
-	const { desc: csDesc, newCpl } = loadCodeSegment(
-		mem,
-		newCs,
-		oldCpl,
-		true,
-		false,
-		cpu.gdtr,
-		cpu.ldtr,
-		true,
-	);
-
-	if (newCpl > oldCpl) {
-		// Outer privilege level return (e.g., Ring 0 -> Ring 3): pop ESP and SS.
-		const newEsp = op32 ? cpu.pop32() : cpu.pop16();
-		const newSs = (op32 ? cpu.pop32() : cpu.pop16()) & 0xFFFF;
-		const ssDesc = loadDataSegment(
+		const { desc: csDesc, newCpl } = loadCodeSegment(
 			mem,
-			newSs,
-			newCpl,
+			newCs,
+			oldCpl,
 			true,
 			false,
 			cpu.gdtr,
 			cpu.ldtr,
 			true,
 		);
-		cpu.cpl = newCpl;
-		cpu.setSegmentCache(SREG_SS, ssDesc);
-		cpu.regs[REG_ESP] = ssDesc.is32
-			? (newEsp >>> 0)
-			: ((cpu.regs[REG_ESP] & 0xFFFF0000) | (newEsp & 0xFFFF));
 
-		// Clear data segments whose DPL is more privileged than the new CPL.
-		for (const sIdx of [SREG_ES, SREG_DS, SREG_FS, SREG_GS]) {
-			const seg = cpu.segCache[sIdx];
-			if ((seg.selector & 0xFFFC) !== 0 && !isConformingCode(seg) && seg.dpl < newCpl) {
-				cpu.setSegmentCache(sIdx, makeNullSegment(0));
+		if (newCpl > oldCpl) {
+			// Outer privilege level return (e.g., Ring 0 -> Ring 3): pop ESP and SS.
+			const newEsp = op32 ? cpu.pop32() : cpu.pop16();
+			const newSs = (op32 ? cpu.pop32() : cpu.pop16()) & 0xFFFF;
+			const ssDesc = loadDataSegment(
+				mem,
+				newSs,
+				newCpl,
+				true,
+				false,
+				cpu.gdtr,
+				cpu.ldtr,
+				true,
+			);
+			cpu.cpl = newCpl;
+			cpu.setSegmentCache(SREG_SS, ssDesc);
+			cpu.regs[REG_ESP] = ssDesc.is32
+				? (newEsp >>> 0)
+				: ((cpu.regs[REG_ESP] & 0xFFFF0000) | (newEsp & 0xFFFF));
+
+			// Clear data segments whose DPL is more privileged than the new CPL.
+			for (const sIdx of [SREG_ES, SREG_DS, SREG_FS, SREG_GS]) {
+				const seg = cpu.segCache[sIdx];
+				if ((seg.selector & 0xFFFC) !== 0 && !isConformingCode(seg) && seg.dpl < newCpl) {
+					cpu.setSegmentCache(sIdx, makeNullSegment(0));
+				}
 			}
 		}
-	}
 
-	// Update EFLAGS respecting CPL and IOPL privilege rules.
-	let allowedMask = eflagsMask & ~EFLAG_VM;
-	if (oldCpl > 0) {
-		allowedMask &= ~EFLAG_IOPL_MASK;
+		// Update EFLAGS respecting CPL and IOPL privilege rules.
+		let allowedMask = eflagsMask & ~EFLAG_VM;
+		if (oldCpl > 0) {
+			allowedMask &= ~EFLAG_IOPL_MASK;
+		}
+		if (oldCpl > oldIopl) {
+			allowedMask &= ~EFLAG_IF;
+		}
+		cpu.eflags = (((cpu.eflags & ~allowedMask) | (rawFlags & allowedMask) | flagsFixedOn) >>> 0);
+		cpu.setSegmentCache(SREG_CS, csDesc);
+		cpu.eip = op32 ? (newEip >>> 0) : (newEip & 0xFFFF);
+	} catch (err) {
+		cpu.regs[REG_ESP] = savedEsp;
+		throw err;
 	}
-	if (oldCpl > oldIopl) {
-		allowedMask &= ~EFLAG_IF;
-	}
-	cpu.eflags = (((cpu.eflags & ~allowedMask) | (rawFlags & allowedMask) | flagsFixedOn) >>> 0);
-	cpu.setSegmentCache(SREG_CS, csDesc);
-	cpu.eip = op32 ? (newEip >>> 0) : (newEip & 0xFFFF);
 }

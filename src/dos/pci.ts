@@ -1,6 +1,7 @@
 // vibeDOS PCI configuration space bus (ports 0xCF8 CONFIG_ADDRESS and 0xCFC CONFIG_DATA).
 
 import type { DosMemory, IoPortHandler } from './memory';
+import { NE2000_DEFAULT_IRQ, NE2000_IO_SIZE, NE2000_PCI_IO_BASE } from './ne2000';
 import { SVGA_LFB_BASE, SVGA_VRAM_SIZE } from './svga';
 
 export const PCI_CONFIG_ADDRESS = 0x0CF8;
@@ -196,6 +197,8 @@ export interface PciBusOptions {
 	vgaLfbBase?: number;
 	vgaLfbSize?: number;
 	onVgaBar0Relocate?: (newBase: number) => void;
+	nicIoBase?: number;
+	onNicBar0Relocate?: (newBase: number) => void;
 }
 
 function bdfKey(bus: number, slot: number, func: number): number {
@@ -288,6 +291,34 @@ export class PciBus implements IoPortHandler {
 					isIo: false,
 					prefetchable: true,
 					onRelocate: options?.onVgaBar0Relocate,
+				},
+			],
+		}));
+
+		// 00:03.0: Realtek RTL8029AS / NE2000 PCI Ethernet NIC (BAR0 I/O 0xC101, 32 bytes, IRQ 11)
+		const nicIoBase = (options?.nicIoBase ?? NE2000_PCI_IO_BASE) & 0xFFE0;
+		this.addDevice(new PciDevice({
+			bus: 0,
+			slot: 3,
+			func: 0,
+			vendorId: 0x10EC,
+			deviceId: 0x8029,
+			revisionId: 0x00,
+			classCode: 0x02,
+			subclass: 0x00,
+			progIf: 0x00,
+			headerType: 0x00,
+			command: 0x0001,
+			status: 0x0200,
+			interruptLine: NE2000_DEFAULT_IRQ,
+			interruptPin: 1,
+			bars: [
+				{
+					index: 0,
+					base: nicIoBase,
+					size: NE2000_IO_SIZE,
+					isIo: true,
+					onRelocate: options?.onNicBar0Relocate,
 				},
 			],
 		}));

@@ -116,7 +116,7 @@ export function createView(context: ViewContext): ViewProgram {
 	if (!display) throw Error('Native panel requires DisplayHost');
 	const panels = new Map<number, PanelWindowView>();
 	const showingDesktop = new Map<number, ShowDesktopView>();
-	const applicationsMenus = new Map<number, ApplicationsMenuView>();
+	const applicationsMenus = new Map<number, { widget: ApplicationsMenuView; panel: PanelWindowView }>();
 	const tasklists = new Map<number, { widget: TasklistView; panel: PanelWindowView }>();
 	const pagers = new Map<number, {widget:PagerView; panel:PanelWindowView}>();
 	const trays=new Map<number,{widget:SnPluginView;panel:PanelWindowView}>();
@@ -477,7 +477,7 @@ export function createView(context: ViewContext): ViewProgram {
 				if (data.name === 'launcher') launcherDialogs.state(plugin.id, data.state, plugin.properties);
 				if (sameJson(prevData, data)) continue;
 				if (data.name === 'showdesktop') showingDesktop.get(plugin.id)?.update(data.active, data.tooltip);
-				else if (data.name === 'applicationsmenu') { applicationsMenus.get(plugin.id)?.update(data.state); needsResize = true; }
+				else if (data.name === 'applicationsmenu') { applicationsMenus.get(plugin.id)?.widget.update(data.state); needsResize = true; }
 				else if (data.name === 'tasklist') { tasklists.get(plugin.id)?.widget.update(data.state); needsResize = true; }
 				else if (data.name === 'pager') { pagers.get(plugin.id)?.widget.update(data.state); needsResize = true; }
 				else if (data.name === 'systray') { trays.get(plugin.id)?.widget.update(data.state); needsResize = true; }
@@ -548,7 +548,7 @@ export function createView(context: ViewContext): ViewProgram {
 					const [widgetAnchor, menuAnchor] = anchors(model.snapPosition, model.horizontal);
 					const widget = new ApplicationsMenuView({state: data.state, size: metrics.getSize(), mode: model.mode, widgetAnchor, menuAnchor},
 						id => send('activate', id), active=>active?view.freezeAutohide():view.thawAutohide());
-					applicationsMenus.set(plugin.id, widget);
+					applicationsMenus.set(plugin.id, { widget, panel: view });
 					view.itembar.insert(plugin.id, widget, data.state.small ? ChildOption.Small : ChildOption.None);remotePopups.set(plugin.id,widget);
 				} else if (data.name === 'tasklist') {
 					const [widgetAnchor, menuAnchor] = anchors(model.snapPosition, model.horizontal);
@@ -710,7 +710,9 @@ export function createView(context: ViewContext): ViewProgram {
 				}
 				if (payload.data.name === 'showdesktop') showingDesktop.get(payload.id)?.update(payload.data.active, payload.data.tooltip);
 				if (payload.data.name === 'applicationsmenu') {
-					applicationsMenus.get(payload.id)?.update(payload.data.state);
+					const menu = applicationsMenus.get(payload.id);
+					menu?.widget.update(payload.data.state);
+					menu?.panel.queueResize();
 				}
 				if (payload.data.name === 'pager') {
 					const pager = pagers.get(payload.id);

@@ -1,8 +1,22 @@
 // vibeDOS PC BIOS interrupts (INT 08h/09h/10h/11h/12h/13h/15h/16h/1Ah/1Ch/33h) via DOSBox callbacks.
 
-import { Cpu16 } from './cpu16';
+import { Cpu16, REG_EDI, SREG_ES } from './cpu16';
 import type { DosExtenders } from './dosExtenders';
 import { MemoryIdeBlockDevice, type IdeBlockDevice } from './ide';
+import {
+	BochsSvga,
+	VBE_DISPI_DISABLED,
+	VBE_DISPI_ENABLED,
+	VBE_DISPI_INDEX_BANK,
+	VBE_DISPI_INDEX_BPP,
+	VBE_DISPI_INDEX_ENABLE,
+	VBE_DISPI_INDEX_XRES,
+	VBE_DISPI_INDEX_YRES,
+	VBE_DISPI_IOPORT_DATA,
+	VBE_DISPI_IOPORT_INDEX,
+	VBE_DISPI_LFB_ENABLED,
+	VBE_DISPI_NOCLEARMEM,
+} from './svga';
 import {
 	BDA_ACTIVE_PAGE,
 	BDA_CURSOR_POS,
@@ -139,11 +153,47 @@ export function detectDiskGeometry(byteLength: number, drive: number): DiskGeome
 	return { cylinders: cyls, heads, sectorsPerTrack: spt, driveType: 0 };
 }
 
+// Standard IBM PC BIOS ROM entry points for hardware IRQ / disk stubs (larger than 8-byte callback stride)
+const INT08_ROM_OFF = 0xFEA5;
+const INT09_ROM_OFF = 0xE987;
+const INT13_ROM_OFF = 0xEC59;
+
+// VBE 2.0 VGA Option ROM tables at C000:0100 (OEM string) and C000:0140 (mode list)
+const VBE_ROM_SEG = 0xC000;
+const VBE_OEM_STR_OFF = 0x0100;
+const VBE_MODE_LIST_OFF = 0x0140;
+const VBE_OEM_STR_PTR = ((VBE_ROM_SEG << 16) | VBE_OEM_STR_OFF) >>> 0;
+const VBE_MODE_LIST_PTR = ((VBE_ROM_SEG << 16) | VBE_MODE_LIST_OFF) >>> 0;
+
+interface VbeModeEntry {
+	mode: number;
+	width: number;
+	height: number;
+	bpp: number;
+}
+
+const VBE_MODES: ReadonlyArray<VbeModeEntry> = [
+	{ mode: 0x0101, width: 640, height: 480, bpp: 8 },
+	{ mode: 0x0103, width: 800, height: 600, bpp: 8 },
+	{ mode: 0x0105, width: 1024, height: 768, bpp: 8 },
+	{ mode: 0x0111, width: 640, height: 480, bpp: 16 },
+	{ mode: 0x0112, width: 640, height: 480, bpp: 24 },
+	{ mode: 0x0114, width: 800, height: 600, bpp: 16 },
+	{ mode: 0x0115, width: 800, height: 600, bpp: 24 },
+	{ mode: 0x0117, width: 1024, height: 768, bpp: 16 },
+	{ mode: 0x0118, width: 1024, height: 768, bpp: 24 },
+	{ mode: 0x0140, width: 640, height: 480, bpp: 32 },
+	{ mode: 0x0141, width: 800, height: 600, bpp: 32 },
+	{ mode: 0x0142, width: 1024, height: 768, bpp: 32 },
+];
+
 export class PcBios {
 	readonly memory: DosMemory;
 	readonly vga: VgaController;
 	readonly disks = new Map<number, DiskImage>();
 	dosExtenders: DosExtenders | null = null;
+	private svga: BochsSvga | null = null;
+	private currentVbeMode = 0x0003;
 	private lastDiskStatus = 0;
 
 	consoleOutput = '';
@@ -198,6 +248,44 @@ export class PcBios {
 		for (let i = 0; i < pciSig.length; i++) {
 			this.memory.writeRom8(0xFE000 + i, pciSig.charCodeAt(i));
 		}
+
+		// VGA Option ROM header at C000:0000 so NT4 videoprt/VBEMP trusts VideoModePtr in C000 segment.
+		this.memory.writeRom8(0xC0000, 0x55);
+		this.memory.writeRom8(0xC0001, 0xAA);
+		this.memory.writeRom8(0xC0002, 0x40); // 32 KiB VGA Option ROM
+		this.memory.writeRom8(0xC0003, 0xCB); // RETF
+
+		// VBE 2.0 OEM string at C000:0100 and uint16 mode list at C000:0140.
+		const vbeOemBase = (VBE_ROM_SEG << 4) + VBE_OEM_STR_OFF;
+		const vbeOemStr = 'vibeDOS VBE 2.0\0';
+		for (let i = 0; i < vbeOemStr.length; i++) {
+			this.memory.writeRom8(vbeOemBase + i, vbeOemStr.charCodeAt(i));
+		}
+		const vbeListBase = (VBE_ROM_SEG << 4) + VBE_MODE_LIST_OFF;
+		for (let i = 0; i < VBE_MODES.length; i++) {
+			const m = VBE_MODES[i].mode;
+			this.memory.writeRom8(vbeListBase + i * 2, m & 0xFF);
+			this.memory.writeRom8(vbeListBase + i * 2 + 1, (m >> 8) & 0xFF);
+		}
+		const termOff = vbeListBase + VBE_MODES.length * 2;
+		this.memory.writeRom8(termOff, 0xFF);
+		this.memory.writeRom8(termOff + 1, 0xFF);
+	}
+
+	setSvga(svga: BochsSvga): void {
+		this.svga = svga;
+	}
+
+	private writeSvgaDispi(svga: BochsSvga, index: number, value: number): void {
+		svga.out16(VBE_DISPI_IOPORT_INDEX, index);
+		svga.out16(VBE_DISPI_IOPORT_DATA, value);
+	}
+
+	private installRomStub(off: number, bytes: ReadonlyArray<number>): void {
+		const phys = (BIOS_ROM_SEG << 4) + (off & 0xFFFF);
+		for (let i = 0; i < bytes.length; i++) {
+			this.memory.writeRom8(phys + i, bytes[i]);
+		}
 	}
 
 	private installInterrupts(): void {
@@ -206,8 +294,30 @@ export class PcBios {
 			this.memory.setInterruptVector(v, defAddr.seg, defAddr.off);
 		}
 
-		this.memory.installInterruptCallback<Cpu16>(0x08, CB_INT08, (cpu) => this.handleInt08(cpu));
-		this.memory.installInterruptCallback<Cpu16>(0x09, CB_INT09, (cpu) => this.handleInt09(cpu));
+		// INT 08h (IRQ 0): HLE tick update, real x86 EOI (so V86 VPICD traps port 0x20), INT 1Ch, IRET.
+		this.memory.registerCallback<Cpu16>(CB_INT08, (cpu) => this.handleInt08(cpu));
+		this.installRomStub(INT08_ROM_OFF, [
+			0xFE, 0x38, CB_INT08, // HLE callback: BDA 0x46C/0x470 update
+			0x50,                 // push ax
+			0xB0, 0x20,           // mov al, 0x20
+			0xE6, 0x20,           // out 0x20, al
+			0x58,                 // pop ax
+			0xCD, 0x1C,           // int 1Ch
+			0xCF,                 // iret
+		]);
+		this.memory.setInterruptVector(0x08, BIOS_ROM_SEG, INT08_ROM_OFF);
+
+		// INT 09h (IRQ 1): HLE scancode translate/enqueue, real x86 EOI, IRET.
+		this.memory.registerCallback<Cpu16>(CB_INT09, (cpu) => this.handleInt09(cpu));
+		this.installRomStub(INT09_ROM_OFF, [
+			0xFE, 0x38, CB_INT09, // HLE callback: key translation/enqueue
+			0x50,                 // push ax
+			0xB0, 0x20,           // mov al, 0x20
+			0xE6, 0x20,           // out 0x20, al
+			0x58,                 // pop ax
+			0xCF,                 // iret
+		]);
+		this.memory.setInterruptVector(0x09, BIOS_ROM_SEG, INT09_ROM_OFF);
 		this.memory.installInterruptCallback<Cpu16>(0x10, CB_INT10, (cpu) => this.handleInt10(cpu));
 		this.memory.installInterruptCallback<Cpu16>(0x11, CB_INT11, (cpu) => {
 			cpu.ax = this.memory.read16(BDA_EQUIPMENT);
@@ -215,7 +325,24 @@ export class PcBios {
 		this.memory.installInterruptCallback<Cpu16>(0x12, CB_INT12, (cpu) => {
 			cpu.ax = this.memory.read16(BDA_MEM_KB);
 		});
-		this.memory.installInterruptCallback<Cpu16>(0x13, CB_INT13, (cpu) => this.handleInt13(cpu));
+		// INT 13h: execute real x86 OUT 0x3F2, 0x1C for floppy DL=0 so Win98 HSFLOP.PDR DOR trap maps drive 0.
+		this.memory.registerCallback<Cpu16>(CB_INT13, (cpu) => this.handleInt13(cpu));
+		this.installRomStub(INT13_ROM_OFF, [
+			0xF6, 0xC2, 0x80,       // test dl, 0x80
+			0x75, 0x0F,             // jnz +15 (skip FDC DOR write for HDD)
+			0x80, 0xFA, 0x00,       // cmp dl, 0
+			0x75, 0x0A,             // jne +10
+			0x50,                   // push ax
+			0x52,                   // push dx
+			0xB0, 0x1C,             // mov al, 0x1C (motor A + DMA/IRQ + normal)
+			0xBA, 0xF2, 0x03,       // mov dx, 0x03F2
+			0xEE,                   // out dx, al
+			0x5A,                   // pop dx
+			0x58,                   // pop ax
+			0xFE, 0x38, CB_INT13,   // HLE callback: INT 13h
+			0xCF,                   // iret
+		]);
+		this.memory.setInterruptVector(0x13, BIOS_ROM_SEG, INT13_ROM_OFF);
 		this.memory.installInterruptCallback<Cpu16>(0x15, CB_INT15, (cpu) => this.handleInt15(cpu));
 		this.memory.installInterruptCallback<Cpu16>(0x16, CB_INT16, (cpu) => this.handleInt16(cpu));
 		this.memory.installInterruptCallback<Cpu16>(0x1A, CB_INT1A, (cpu) => this.handleInt1A(cpu));
@@ -375,24 +502,20 @@ export class PcBios {
 		cpu.halted = savedHalted;
 	}
 
-	// INT 08h: System Timer (IRQ 0, 18.2 Hz)
-	private handleInt08(cpu: Cpu16): void {
+	// INT 08h: System Timer (IRQ 0, 18.2 Hz) - BDA tick update only; EOI & INT 1Ch run in ROM stub.
+	private handleInt08(_cpu: Cpu16): void {
 		let ticks = (this.memory.read32(BDA_TIMER_TICKS) + 1) >>> 0;
 		if (ticks >= 0x1800B0) {
 			ticks = 0;
 			this.memory.write8(BDA_TIMER_MIDNIGHT, 1);
 		}
 		this.memory.write32(BDA_TIMER_TICKS, ticks);
-		this.memory.out8(0x20, 0x20); // EOI to master PIC
-		// Chain INT 1Ch (user timer tick)
-		cpu.softwareInterrupt(0x1C);
 	}
 
-	// INT 09h: Hardware Keyboard (IRQ 1)
+	// INT 09h: Hardware Keyboard (IRQ 1) - key translation/enqueue only; EOI runs in ROM stub.
 	private handleInt09(_cpu: Cpu16): void {
 		const scancode = this.memory.in8(0x60);
 		if (scancode === 0xE0 || scancode === 0xE1) {
-			this.memory.out8(0x20, 0x20); // EOI
 			return;
 		}
 		let shift1 = this.memory.read8(BDA_KBD_SHIFT1);
@@ -470,7 +593,6 @@ export class PcBios {
 		}
 		this.memory.write8(BDA_KBD_SHIFT1, shift1);
 		this.memory.write8(BDA_KBD_SHIFT2, shift2);
-		this.memory.out8(0x20, 0x20); // EOI
 	}
 
 	// INT 10h: Video BIOS
@@ -481,7 +603,11 @@ export class PcBios {
 
 		switch (ah) {
 			case 0x00: { // Set video mode
+				if (this.svga?.isEnabled()) {
+					this.writeSvgaDispi(this.svga, VBE_DISPI_INDEX_ENABLE, VBE_DISPI_DISABLED);
+				}
 				this.vga.setMode(cpu.al);
+				this.currentVbeMode = cpu.al & 0x7F;
 				return;
 			}
 			case 0x01: { // Set cursor shape
@@ -568,7 +694,39 @@ export class PcBios {
 			}
 			case 0x10: { // Palette & DAC services
 				const al = cpu.al;
-				if (al === 0x10) {
+				if (al === 0x00) {
+					// Set single EGA/VGA attribute palette register (BL=reg 0..15, BH=color)
+					this.vga.setAttrPalette(cpu.bl & 0x0F, cpu.bh & 0x3F);
+				} else if (al === 0x01) {
+					// Set overscan (border) color register (BH=color)
+					this.vga.setOverscanColor(cpu.bh);
+				} else if (al === 0x02) {
+					// Set all 16 attribute palette registers + overscan from ES:DX (17 bytes)
+					const esBase = cpu.segCache[SREG_ES].base;
+					const dx = cpu.dx & 0xFFFF;
+					for (let i = 0; i < 16; i++) {
+						const addr = (esBase + ((dx + i) & 0xFFFF)) >>> 0;
+						this.vga.setAttrPalette(i, cpu.mmu.readLinear8(addr, false));
+					}
+					const overscanAddr = (esBase + ((dx + 16) & 0xFFFF)) >>> 0;
+					this.vga.setOverscanColor(cpu.mmu.readLinear8(overscanAddr, false));
+				} else if (al === 0x07) {
+					// Read single EGA/VGA attribute palette register (BL=reg -> BH=color)
+					cpu.bh = this.vga.getAttrPalette(cpu.bl & 0x0F);
+				} else if (al === 0x08) {
+					// Read overscan color register (-> BH=color)
+					cpu.bh = this.vga.getOverscanColor();
+				} else if (al === 0x09) {
+					// Read all 16 attribute palette registers + overscan into ES:DX (17 bytes)
+					const esBase = cpu.segCache[SREG_ES].base;
+					const dx = cpu.dx & 0xFFFF;
+					for (let i = 0; i < 16; i++) {
+						const addr = (esBase + ((dx + i) & 0xFFFF)) >>> 0;
+						cpu.mmu.writeLinear8(addr, this.vga.getAttrPalette(i), false);
+					}
+					const overscanAddr = (esBase + ((dx + 16) & 0xFFFF)) >>> 0;
+					cpu.mmu.writeLinear8(overscanAddr, this.vga.getOverscanColor(), false);
+				} else if (al === 0x10) {
 					// Set individual DAC register (BX=reg, DH=R, CH=G, CL=B)
 					const idx = cpu.bx & 0xFF;
 					this.vga.dac[idx * 3] = cpu.dh & 0x3F;
@@ -650,6 +808,226 @@ export class PcBios {
 					cpu.bl = 0x08; // VGA with analog color display
 					cpu.bh = 0x00;
 				}
+				return;
+			}
+			case 0x4F: { // VESA BIOS Extensions (VBE 2.0)
+				this.handleVbe(cpu);
+				return;
+			}
+		}
+	}
+
+	private handleVbe(cpu: Cpu16): void {
+		const svga = this.svga;
+		if (!svga) {
+			cpu.ax = 0x014F;
+			return;
+		}
+		const al = cpu.al;
+		const esBase = cpu.segCache[SREG_ES].base;
+		const di = cpu.regs[REG_EDI] & 0xFFFF;
+
+		switch (al) {
+			case 0x00: { // Get VBE Controller Information -> ES:DI
+				const buf = (esBase + di) >>> 0;
+				const isVbe2 =
+					cpu.mmu.readLinear8(buf, false) === 0x56 &&
+					cpu.mmu.readLinear8((buf + 1) >>> 0, false) === 0x42 &&
+					cpu.mmu.readLinear8((buf + 2) >>> 0, false) === 0x45 &&
+					cpu.mmu.readLinear8((buf + 3) >>> 0, false) === 0x32;
+				const clearLen = isVbe2 ? 512 : 256;
+				for (let i = 0; i < clearLen; i++) {
+					cpu.mmu.writeLinear8((buf + i) >>> 0, 0, false);
+				}
+				// Signature "VESA"
+				cpu.mmu.writeLinear8(buf, 0x56, false);
+				cpu.mmu.writeLinear8((buf + 1) >>> 0, 0x45, false);
+				cpu.mmu.writeLinear8((buf + 2) >>> 0, 0x53, false);
+				cpu.mmu.writeLinear8((buf + 3) >>> 0, 0x41, false);
+				// VbeVersion = 0x0200
+				cpu.mmu.writeLinear16((buf + 0x04) >>> 0, 0x0200, false);
+				// OemStringPtr = C000:0100
+				cpu.mmu.writeLinear32((buf + 0x06) >>> 0, VBE_OEM_STR_PTR, false);
+				// Capabilities = 0
+				cpu.mmu.writeLinear32((buf + 0x0A) >>> 0, 0, false);
+				// VideoModePtr = C000:0140
+				cpu.mmu.writeLinear32((buf + 0x0E) >>> 0, VBE_MODE_LIST_PTR, false);
+				// TotalMemory in 64 KiB blocks
+				cpu.mmu.writeLinear16((buf + 0x12) >>> 0, (svga.vramSize >>> 16) & 0xFFFF, false);
+				if (isVbe2) {
+					cpu.mmu.writeLinear16((buf + 0x14) >>> 0, 0x0200, false);
+					cpu.mmu.writeLinear32((buf + 0x16) >>> 0, VBE_OEM_STR_PTR, false);
+					cpu.mmu.writeLinear32((buf + 0x1A) >>> 0, VBE_OEM_STR_PTR, false);
+					cpu.mmu.writeLinear32((buf + 0x1E) >>> 0, VBE_OEM_STR_PTR, false);
+				}
+				cpu.ax = 0x004F;
+				return;
+			}
+			case 0x01: { // Get VBE Mode Information (CX=mode) -> ES:DI (256 bytes)
+				const modeNum = cpu.cx & 0x3FFF;
+				const entry = VBE_MODES.find((m) => m.mode === modeNum);
+				if (!entry) {
+					cpu.ax = 0x014F;
+					return;
+				}
+				const buf = (esBase + di) >>> 0;
+				for (let i = 0; i < 256; i++) {
+					cpu.mmu.writeLinear8((buf + i) >>> 0, 0, false);
+				}
+				const bytesPerPixel = entry.bpp >> 3;
+				const bytesPerScanLine = entry.width * bytesPerPixel;
+				const frameBytes = bytesPerScanLine * entry.height;
+				const imagePages = frameBytes > 0
+					? Math.max(0, Math.min(255, Math.floor(svga.vramSize / frameBytes) - 1))
+					: 0;
+
+				cpu.mmu.writeLinear16((buf + 0x00) >>> 0, 0x009B, false); // ModeAttributes (supported+color+graphics+LFB)
+				cpu.mmu.writeLinear8((buf + 0x02) >>> 0, 0x07, false);    // WinAAttributes
+				cpu.mmu.writeLinear8((buf + 0x03) >>> 0, 0x00, false);    // WinBAttributes
+				cpu.mmu.writeLinear16((buf + 0x04) >>> 0, 64, false);     // WinGranularity (64 KiB)
+				cpu.mmu.writeLinear16((buf + 0x06) >>> 0, 64, false);     // WinSize (64 KiB)
+				cpu.mmu.writeLinear16((buf + 0x08) >>> 0, 0xA000, false); // WinASegment
+				cpu.mmu.writeLinear16((buf + 0x0A) >>> 0, 0x0000, false); // WinBSegment
+				cpu.mmu.writeLinear32((buf + 0x0C) >>> 0, 0, false);      // WinFuncPtr
+				cpu.mmu.writeLinear16((buf + 0x10) >>> 0, bytesPerScanLine, false);
+				cpu.mmu.writeLinear16((buf + 0x12) >>> 0, entry.width, false);
+				cpu.mmu.writeLinear16((buf + 0x14) >>> 0, entry.height, false);
+				cpu.mmu.writeLinear8((buf + 0x16) >>> 0, 8, false);       // XCharSize
+				cpu.mmu.writeLinear8((buf + 0x17) >>> 0, 16, false);      // YCharSize
+				cpu.mmu.writeLinear8((buf + 0x18) >>> 0, 1, false);       // NumberOfPlanes
+				cpu.mmu.writeLinear8((buf + 0x19) >>> 0, entry.bpp, false);
+				cpu.mmu.writeLinear8((buf + 0x1A) >>> 0, 1, false);       // NumberOfBanks
+				cpu.mmu.writeLinear8((buf + 0x1B) >>> 0, entry.bpp === 8 ? 4 : 6, false); // MemoryModel
+				cpu.mmu.writeLinear8((buf + 0x1C) >>> 0, 0, false);       // BankSize
+				cpu.mmu.writeLinear8((buf + 0x1D) >>> 0, imagePages, false);
+				cpu.mmu.writeLinear8((buf + 0x1E) >>> 0, 1, false);       // Reserved_page
+
+				if (entry.bpp === 16) {
+					cpu.mmu.writeLinear8((buf + 0x1F) >>> 0, 5, false);  // RedMaskSize
+					cpu.mmu.writeLinear8((buf + 0x20) >>> 0, 11, false); // RedFieldPosition
+					cpu.mmu.writeLinear8((buf + 0x21) >>> 0, 6, false);  // GreenMaskSize
+					cpu.mmu.writeLinear8((buf + 0x22) >>> 0, 5, false);  // GreenFieldPosition
+					cpu.mmu.writeLinear8((buf + 0x23) >>> 0, 5, false);  // BlueMaskSize
+					cpu.mmu.writeLinear8((buf + 0x24) >>> 0, 0, false);  // BlueFieldPosition
+					cpu.mmu.writeLinear8((buf + 0x25) >>> 0, 0, false);  // RsvdMaskSize
+					cpu.mmu.writeLinear8((buf + 0x26) >>> 0, 0, false);  // RsvdFieldPosition
+				} else if (entry.bpp === 24 || entry.bpp === 32) {
+					cpu.mmu.writeLinear8((buf + 0x1F) >>> 0, 8, false);  // RedMaskSize
+					cpu.mmu.writeLinear8((buf + 0x20) >>> 0, 16, false); // RedFieldPosition
+					cpu.mmu.writeLinear8((buf + 0x21) >>> 0, 8, false);  // GreenMaskSize
+					cpu.mmu.writeLinear8((buf + 0x22) >>> 0, 8, false);  // GreenFieldPosition
+					cpu.mmu.writeLinear8((buf + 0x23) >>> 0, 8, false);  // BlueMaskSize
+					cpu.mmu.writeLinear8((buf + 0x24) >>> 0, 0, false);  // BlueFieldPosition
+					cpu.mmu.writeLinear8((buf + 0x25) >>> 0, entry.bpp === 32 ? 8 : 0, false);
+					cpu.mmu.writeLinear8((buf + 0x26) >>> 0, entry.bpp === 32 ? 24 : 0, false);
+				}
+
+				cpu.mmu.writeLinear32((buf + 0x28) >>> 0, svga.lfbBase >>> 0, false); // PhysBasePtr
+				cpu.ax = 0x004F;
+				return;
+			}
+			case 0x02: { // Set VBE Mode (BX)
+				const bx = cpu.bx;
+				const modeNum = bx & 0x3FFF;
+				const noClear = (bx & 0x8000) !== 0;
+				if (modeNum === 0x0003) {
+					this.writeSvgaDispi(svga, VBE_DISPI_INDEX_ENABLE, VBE_DISPI_DISABLED);
+					this.vga.setMode(noClear ? 0x83 : 0x03);
+					this.currentVbeMode = 0x0003;
+					cpu.ax = 0x004F;
+					return;
+				}
+				const entry = VBE_MODES.find((m) => m.mode === modeNum);
+				if (!entry) {
+					cpu.ax = 0x014F;
+					return;
+				}
+				this.writeSvgaDispi(svga, VBE_DISPI_INDEX_ENABLE, VBE_DISPI_DISABLED);
+				this.writeSvgaDispi(svga, VBE_DISPI_INDEX_XRES, entry.width);
+				this.writeSvgaDispi(svga, VBE_DISPI_INDEX_YRES, entry.height);
+				this.writeSvgaDispi(svga, VBE_DISPI_INDEX_BPP, entry.bpp);
+				const enableFlags =
+					VBE_DISPI_ENABLED |
+					VBE_DISPI_LFB_ENABLED |
+					(noClear ? VBE_DISPI_NOCLEARMEM : 0);
+				this.writeSvgaDispi(svga, VBE_DISPI_INDEX_ENABLE, enableFlags);
+				this.currentVbeMode = modeNum;
+				cpu.ax = 0x004F;
+				return;
+			}
+			case 0x03: { // Get Current VBE Mode
+				cpu.bx = this.currentVbeMode;
+				cpu.ax = 0x004F;
+				return;
+			}
+			case 0x05: { // Display Window Control (bank switching)
+				const bh = (cpu.bx >>> 8) & 0xFF;
+				const bl = cpu.bx & 0xFF;
+				if (bl !== 0) {
+					cpu.ax = 0x014F;
+					return;
+				}
+				if (bh === 0) {
+					this.writeSvgaDispi(svga, VBE_DISPI_INDEX_BANK, cpu.dx & 0xFFFF);
+					cpu.ax = 0x004F;
+					return;
+				}
+				if (bh === 1) {
+					svga.out16(VBE_DISPI_IOPORT_INDEX, VBE_DISPI_INDEX_BANK);
+					cpu.dx = svga.in16(VBE_DISPI_IOPORT_DATA) & 0xFFFF;
+					cpu.ax = 0x004F;
+					return;
+				}
+				cpu.ax = 0x014F;
+				return;
+			}
+			case 0x09: { // Set/Get Palette Data (BL=0x00/0x80 Set, BL=0x01 Get; CX=count, DX=start, ES:DI=buffer of [B,G,R,A])
+				const bl = cpu.bx & 0xFF;
+				const count = cpu.cx & 0xFFFF;
+				const start = cpu.dx & 0xFFFF;
+				const buf = (cpu.segCache[SREG_ES].base + (cpu.regs[REG_EDI] & 0xFFFF)) >>> 0;
+				if (bl === 0x00 || bl === 0x80) {
+					for (let i = 0; i < count && start + i < 256; i++) {
+						const entryOff = (buf + i * 4) >>> 0;
+						const b6 = cpu.mmu.readLinear8(entryOff, false) & 0x3F;
+						const g6 = cpu.mmu.readLinear8((entryOff + 1) >>> 0, false) & 0x3F;
+						const r6 = cpu.mmu.readLinear8((entryOff + 2) >>> 0, false) & 0x3F;
+						const idx = start + i;
+						this.vga.dac[idx * 3] = r6;
+						this.vga.dac[idx * 3 + 1] = g6;
+						this.vga.dac[idx * 3 + 2] = b6;
+						svga.setPaletteEntry(
+							idx,
+							(r6 << 2) | (r6 >>> 4),
+							(g6 << 2) | (g6 >>> 4),
+							(b6 << 2) | (b6 >>> 4),
+						);
+					}
+					this.vga.dacDirty = false;
+					cpu.ax = 0x004F;
+					return;
+				}
+				if (bl === 0x01) {
+					for (let i = 0; i < count && start + i < 256; i++) {
+						const entryOff = (buf + i * 4) >>> 0;
+						const idx = start + i;
+						cpu.mmu.writeLinear8(entryOff, this.vga.dac[idx * 3 + 2] & 0x3F, false);
+						cpu.mmu.writeLinear8((entryOff + 1) >>> 0, this.vga.dac[idx * 3 + 1] & 0x3F, false);
+						cpu.mmu.writeLinear8((entryOff + 2) >>> 0, this.vga.dac[idx * 3] & 0x3F, false);
+						cpu.mmu.writeLinear8((entryOff + 3) >>> 0, 0, false);
+					}
+					cpu.ax = 0x004F;
+					return;
+				}
+				cpu.ax = 0x014F;
+				return;
+			}
+			case 0x15: { // DDC / EDID (unsupported -> skip EDID and fall back to VBE modes)
+				cpu.ax = 0x014F;
+				return;
+			}
+			default: {
+				cpu.ax = 0x014F;
 				return;
 			}
 		}
@@ -770,6 +1148,29 @@ export class PcBios {
 
 		const disk = this.disks.get(drive);
 		if (!disk) {
+			// Advertised empty 1.44 MB floppy A: (matches CMOS 0x10=0x40 and BDA_EQUIPMENT)
+			if (drive === 0x00) {
+				if (ah === 0x08) {
+					cpu.ah = 0;
+					cpu.bl = 0x04; // 1.44 MB 3.5"
+					cpu.ch = 79;
+					cpu.cl = 18;
+					cpu.dh = 1;
+					cpu.dl = 1;
+					this.lastDiskStatus = 0;
+					cpu.setInterruptCarry(false);
+					return;
+				}
+				if (ah === 0x15) {
+					cpu.ah = 0x02; // Floppy with change-line support
+					cpu.setInterruptCarry(false);
+					return;
+				}
+				this.lastDiskStatus = 0x80; // Drive not ready / no disk
+				cpu.ah = 0x80;
+				cpu.setInterruptCarry(true);
+				return;
+			}
 			this.lastDiskStatus = 0x01; // Bad command / no drive
 			cpu.ah = 0x01;
 			cpu.setInterruptCarry(true);
@@ -803,10 +1204,11 @@ export class PcBios {
 				return;
 			}
 
-			if (ah === 0x02) { // Read sectors -> ES:BX
+			if (ah === 0x02) { // Read sectors -> ES:BX (via MMU linear so V86 paged buffers work)
 				const sectors = disk.blockDevice.readSectors(lba, count);
+				const dstBase = ((cpu.es << 4) + cpu.bx) >>> 0;
 				for (let i = 0; i < byteLen; i++) {
-					this.memory.writeSeg8(cpu.es, (cpu.bx + i) & 0xFFFF, sectors[i] ?? 0);
+					cpu.mmu.writeLinear8((dstBase + i) >>> 0, sectors[i] ?? 0, false);
 				}
 			} else if (ah === 0x03) { // Write sectors <- ES:BX
 				if (disk.readOnly || !disk.blockDevice.writeSectors) {
@@ -816,9 +1218,10 @@ export class PcBios {
 					cpu.setInterruptCarry(true);
 					return;
 				}
+				const srcBase = ((cpu.es << 4) + cpu.bx) >>> 0;
 				const buf = new Uint8Array(byteLen);
 				for (let i = 0; i < byteLen; i++) {
-					buf[i] = this.memory.readSeg8(cpu.es, (cpu.bx + i) & 0xFFFF);
+					buf[i] = cpu.mmu.readLinear8((srcBase + i) >>> 0, false);
 				}
 				disk.blockDevice.writeSectors(lba, buf);
 			}
@@ -878,22 +1281,19 @@ export class PcBios {
 		}
 
 		if (drive >= 0x80 && (ah === 0x42 || ah === 0x43)) { // Extended Read / Write via DAP at DS:SI
-			const dapSize = this.memory.readSeg8(cpu.ds, cpu.si);
+			const dapBase = ((cpu.ds << 4) + cpu.si) >>> 0;
+			const dapSize = cpu.mmu.readLinear8(dapBase, false);
 			if (dapSize < 16) {
 				this.lastDiskStatus = 0x01;
 				cpu.ah = 0x01;
 				cpu.setInterruptCarry(true);
 				return;
 			}
-			const count = this.memory.readSeg16(cpu.ds, (cpu.si + 2) & 0xFFFF);
-			const bufOff = this.memory.readSeg16(cpu.ds, (cpu.si + 4) & 0xFFFF);
-			const bufSeg = this.memory.readSeg16(cpu.ds, (cpu.si + 6) & 0xFFFF);
-			const lbaLo =
-				(this.memory.readSeg16(cpu.ds, (cpu.si + 8) & 0xFFFF) |
-					(this.memory.readSeg16(cpu.ds, (cpu.si + 10) & 0xFFFF) << 16)) >>> 0;
-			const lbaHi =
-				(this.memory.readSeg16(cpu.ds, (cpu.si + 12) & 0xFFFF) |
-					(this.memory.readSeg16(cpu.ds, (cpu.si + 14) & 0xFFFF) << 16)) >>> 0;
+			const count = cpu.mmu.readLinear16((dapBase + 2) >>> 0, false);
+			const bufOff = cpu.mmu.readLinear16((dapBase + 4) >>> 0, false);
+			const bufSeg = cpu.mmu.readLinear16((dapBase + 6) >>> 0, false);
+			const lbaLo = cpu.mmu.readLinear32((dapBase + 8) >>> 0, false) >>> 0;
+			const lbaHi = cpu.mmu.readLinear32((dapBase + 12) >>> 0, false) >>> 0;
 			const lba = lbaLo + lbaHi * 0x100000000;
 			const totalSectors = Math.floor(disk.sizeBytes / 512);
 
@@ -904,13 +1304,13 @@ export class PcBios {
 				return;
 			}
 
-			const physBase = ((bufSeg << 4) + bufOff) >>> 0;
+			const linBase = ((bufSeg << 4) + bufOff) >>> 0;
 			const byteLen = count * 512;
 
 			if (ah === 0x42) {
 				const sectors = disk.blockDevice.readSectors(lba, count);
 				for (let i = 0; i < byteLen; i++) {
-					this.memory.writePhys8((physBase + i) >>> 0, sectors[i] ?? 0);
+					cpu.mmu.writeLinear8((linBase + i) >>> 0, sectors[i] ?? 0, false);
 				}
 			} else {
 				if (disk.readOnly || !disk.blockDevice.writeSectors) {
@@ -921,7 +1321,7 @@ export class PcBios {
 				}
 				const buf = new Uint8Array(byteLen);
 				for (let i = 0; i < byteLen; i++) {
-					buf[i] = this.memory.readPhys8((physBase + i) >>> 0);
+					buf[i] = cpu.mmu.readLinear8((linBase + i) >>> 0, false);
 				}
 				disk.blockDevice.writeSectors(lba, buf);
 			}
@@ -933,7 +1333,8 @@ export class PcBios {
 		}
 
 		if (drive >= 0x80 && ah === 0x48) { // Get Extended Drive Parameters -> DS:SI
-			const bufSize = this.memory.readSeg16(cpu.ds, cpu.si);
+			const base = ((cpu.ds << 4) + cpu.si) >>> 0;
+			const bufSize = cpu.mmu.readLinear16(base, false);
 			if (bufSize < 0x1A) {
 				this.lastDiskStatus = 0x01;
 				cpu.ah = 0x01;
@@ -944,15 +1345,14 @@ export class PcBios {
 			const totalSectors = Math.floor(disk.sizeBytes / 512);
 			const totalLo = totalSectors >>> 0;
 			const totalHi = Math.floor(totalSectors / 0x100000000) >>> 0;
-			const base = this.memory.physAddr(cpu.ds, cpu.si);
-			this.memory.writePhys16(base + 0, 0x001A);
-			this.memory.writePhys16(base + 2, 0x0002); // CHS geometry valid
-			this.memory.writePhys32(base + 4, g.cylinders >>> 0);
-			this.memory.writePhys32(base + 8, g.heads >>> 0);
-			this.memory.writePhys32(base + 12, g.sectorsPerTrack >>> 0);
-			this.memory.writePhys32(base + 16, totalLo);
-			this.memory.writePhys32(base + 20, totalHi);
-			this.memory.writePhys16(base + 24, 512);
+			cpu.mmu.writeLinear16((base + 0) >>> 0, 0x001A, false);
+			cpu.mmu.writeLinear16((base + 2) >>> 0, 0x0002, false); // CHS geometry valid
+			cpu.mmu.writeLinear32((base + 4) >>> 0, g.cylinders >>> 0, false);
+			cpu.mmu.writeLinear32((base + 8) >>> 0, g.heads >>> 0, false);
+			cpu.mmu.writeLinear32((base + 12) >>> 0, g.sectorsPerTrack >>> 0, false);
+			cpu.mmu.writeLinear32((base + 16) >>> 0, totalLo, false);
+			cpu.mmu.writeLinear32((base + 20) >>> 0, totalHi, false);
+			cpu.mmu.writeLinear16((base + 24) >>> 0, 512, false);
 			this.lastDiskStatus = 0;
 			cpu.ah = 0;
 			cpu.setInterruptCarry(false);
@@ -1031,6 +1431,18 @@ export class PcBios {
 		if (ah === 0xC0) { // System configuration table
 			cpu.es = BIOS_ROM_SEG;
 			cpu.bx = this.sysConfigOff;
+			cpu.ah = 0;
+			cpu.setInterruptCarry(false);
+			return;
+		}
+		if (ah === 0xC2) { // PS/2 Pointing Device BIOS (needed by Win95 VBMOUSE.EXE / VBMOUSE.DRV)
+			const al = cpu.al;
+			if (al === 0x01) { // Reset pointing device
+				cpu.bh = 0xAA;
+				cpu.bl = 0x00;
+			} else if (al === 0x04) { // Get device type
+				cpu.bh = 0x00; // Standard PS/2 mouse
+			}
 			cpu.ah = 0;
 			cpu.setInterruptCarry(false);
 			return;

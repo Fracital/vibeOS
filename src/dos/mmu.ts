@@ -1,6 +1,11 @@
 // vibeDOS i386 2-level Paging MMU (4 KiB pages + 4 MiB PSE pages) with 4096-entry direct-mapped TLB.
 
-import { DosMemory } from './memory';
+import {
+	DosMemory,
+	WASM_META_TLB_FLAGS_OFF,
+	WASM_META_TLB_PHYS_OFF,
+	WASM_META_TLB_TAG_OFF,
+} from './memory';
 import { CpuException, EXC_PF } from './pmode';
 
 export const CR0_PE = 0x00000001;
@@ -27,20 +32,20 @@ const TLB_SIZE = 4096;
 const TLB_MASK = TLB_SIZE - 1;
 const TLB_INVALID_TAG = 0xFFFFFFFF;
 
-const TLB_FLAG_PRESENT = 0x01;
-const TLB_FLAG_WRITABLE = 0x02;
-const TLB_FLAG_USER = 0x04;
-const TLB_FLAG_DIRTY = 0x08;
-const TLB_FLAG_GLOBAL = 0x10;
-const TLB_FLAG_DIRECT_RAM = 0x20;
+export const TLB_FLAG_PRESENT = 0x01;
+export const TLB_FLAG_WRITABLE = 0x02;
+export const TLB_FLAG_USER = 0x04;
+export const TLB_FLAG_DIRTY = 0x08;
+export const TLB_FLAG_GLOBAL = 0x10;
+export const TLB_FLAG_DIRECT_RAM = 0x20;
 
 export class X86Mmu {
 	readonly memory: DosMemory;
 
 	// 4096-entry direct-mapped TLB indexed by (linearAddr >>> 12) & 0xFFF.
-	readonly tlbTag = new Uint32Array(TLB_SIZE);
-	readonly tlbPhys = new Uint32Array(TLB_SIZE);
-	readonly tlbFlags = new Uint8Array(TLB_SIZE);
+	readonly tlbTag: Uint32Array;
+	readonly tlbPhys: Uint32Array;
+	readonly tlbFlags: Uint8Array;
 
 	cr0 = CR0_ET;
 	cr2 = 0;
@@ -53,6 +58,16 @@ export class X86Mmu {
 
 	constructor(memory: DosMemory) {
 		this.memory = memory;
+		if (memory.wasmMemory !== null) {
+			const buf = memory.wasmMemory.buffer;
+			this.tlbTag = new Uint32Array(buf, memory.metaBase + WASM_META_TLB_TAG_OFF, TLB_SIZE);
+			this.tlbPhys = new Uint32Array(buf, memory.metaBase + WASM_META_TLB_PHYS_OFF, TLB_SIZE);
+			this.tlbFlags = new Uint8Array(buf, memory.metaBase + WASM_META_TLB_FLAGS_OFF, TLB_SIZE);
+		} else {
+			this.tlbTag = new Uint32Array(TLB_SIZE);
+			this.tlbPhys = new Uint32Array(TLB_SIZE);
+			this.tlbFlags = new Uint8Array(TLB_SIZE);
+		}
 		this.tlbTag.fill(TLB_INVALID_TAG);
 	}
 

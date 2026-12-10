@@ -4,12 +4,11 @@ import { createGtkMenubar } from '../gtkMenubar';
 import type { DesktopAPI, DesktopWindow } from '../types';
 import { iconUrl } from '../types';
 import { getHostProcess } from '../hostProcessRegistry';
-import type { VibeDosMachine } from '../../dos/vibeDos';
 import { vibeBoxStore } from './model';
 import type { VmConfig } from './model';
 import { V86Session } from './v86Bridge';
 import { DosWasmXSession } from './dosWasmXBridge';
-import { VibeDosSession } from './vibeDosBridge';
+import { VibeDosSession, type VibeDosGpuInfo, type VibeDosShaderMode } from './vibeDosBridge';
 import type { VmProcessMeta, VmSession } from './session';
 
 export type StandaloneEngine = 'v86' | 'doswasmx' | 'vibedos';
@@ -167,6 +166,24 @@ function engineDisplayName(engine: StandaloneEngine): string {
 	if (engine === 'doswasmx') return 'DosWasmX';
 	if (engine === 'vibedos') return 'vibeDOS';
 	return 'v86';
+}
+
+function gpuBackendDisplayName(backend: VibeDosGpuInfo['backend']): string {
+	if (backend === 'webgpu') return 'WebGPU';
+	if (backend === 'webgl2') return 'WebGL2';
+	return '2D';
+}
+
+function shaderModeDisplayName(mode: VibeDosShaderMode): string {
+	if (mode === 'linear') return 'Linear';
+	if (mode === 'crt') return 'CRT';
+	return 'Nearest';
+}
+
+function nextShaderMode(mode: VibeDosShaderMode): VibeDosShaderMode {
+	if (mode === 'nearest') return 'linear';
+	if (mode === 'linear') return 'crt';
+	return 'nearest';
 }
 
 function cloneConfigForStandalone(base: VmConfig, engine: StandaloneEngine): VmConfig {
@@ -367,7 +384,23 @@ export function openQemuWindow(api: DesktopAPI, options: QemuWindowOptions): Qem
 			const statusPerf = document.createElement('span');
 			statusPerf.className = 'qemu-gtk-status-metric';
 			statusPerf.textContent = '0 FPS';
-			statusLeft.append(statusEngine, statusSep1, statusRam, statusSep2, statusPerf);
+			const statusGpuSep = document.createElement('span');
+			statusGpuSep.className = 'qemu-gtk-status-sep';
+			statusGpuSep.textContent = '|';
+			statusGpuSep.hidden = true;
+			const statusGpuBtn = document.createElement('button');
+			statusGpuBtn.type = 'button';
+			statusGpuBtn.className = 'qemu-gtk-status-gpu';
+			statusGpuBtn.hidden = true;
+			statusLeft.append(
+				statusEngine,
+				statusSep1,
+				statusRam,
+				statusSep2,
+				statusPerf,
+				statusGpuSep,
+				statusGpuBtn
+			);
 
 			const statusRight = document.createElement('div');
 			statusRight.className = 'qemu-gtk-status-right';
@@ -386,6 +419,34 @@ export function openQemuWindow(api: DesktopAPI, options: QemuWindowOptions): Qem
 			statusBar.append(statusLeft, statusRight);
 			root.append(menubarWrap, tabBar, stack, statusBar);
 			w.content.append(root);
+
+			let unsubGpuInfo: (() => void) | null = null;
+
+			const updateGpuStatus = (info: VibeDosGpuInfo | null): void => {
+				if (engine !== 'vibedos' || !info) {
+					statusGpuSep.hidden = true;
+					statusGpuBtn.hidden = true;
+					return;
+				}
+				const backendLabel = gpuBackendDisplayName(info.backend);
+				const modeLabel = shaderModeDisplayName(info.shaderMode);
+				statusGpuSep.hidden = false;
+				statusGpuBtn.hidden = false;
+				statusGpuBtn.textContent =
+					info.shaderMode === 'nearest' ? backendLabel : `${backendLabel}: ${modeLabel}`;
+				statusGpuBtn.dataset.backend = info.backend;
+				statusGpuBtn.dataset.shaderMode = info.shaderMode;
+				const uploadsPart =
+					typeof info.uploadsPerSec === 'number' ? `, ${info.uploadsPerSec} uploads/s` : '';
+				statusGpuBtn.title = `${backendLabel} (${info.adapterName}, ${info.vendor}, max ${info.maxTextureSize}px${uploadsPart}) | Shader: ${modeLabel} (click to cycle Nearest / Linear / CRT)`;
+			};
+
+			statusGpuBtn.addEventListener('click', () => {
+				if (!(session instanceof VibeDosSession)) return;
+				const current = session.getGpuInfo()?.shaderMode ?? 'nearest';
+				session.setShaderMode(nextShaderMode(current));
+				updateGpuStatus(session.getGpuInfo());
+			});
 
 			const updateTitle = (): void => {
 				w.setTitle(buildTitle());
@@ -644,6 +705,7 @@ export function openQemuWindow(api: DesktopAPI, options: QemuWindowOptions): Qem
 							'  info registers       show CPU registers / execution counters',
 							'  info block           show attached block devices',
 							'  info mem             show guest memory and host process RSS/VSZ',
+							'  info gpu             show GPU render backend and adapter telemetry',
 							'  stop                 pause VM execution',
 							'  cont                 resume VM execution',
 							'  system_reset         cold reset the VM',
@@ -738,24 +800,52 @@ export function openQemuWindow(api: DesktopAPI, options: QemuWindowOptions): Qem
 							return;
 						}
 						if (engine === 'vibedos') {
-							const machine = session.getInstance() as VibeDosMachine | null;
 							const insns = session.getInstructionCounter?.() ?? 0;
-							if (machine?.cpu) {
-								const c = machine.cpu;
-								appendMonitor(`AX=${hex16(c.ax)} BX=${hex16(c.bx)} CX=${hex16(c.cx)} DX=${hex16(c.dx)}`);
-								appendMonitor(`SI=${hex16(c.si)} DI=${hex16(c.di)} BP=${hex16(c.bp)} SP=${hex16(c.sp)}`);
-								appendMonitor(`CS=${hex16(c.cs)} DS=${hex16(c.ds)} ES=${hex16(c.es)} SS=${hex16(c.ss)}`);
-								appendMonitor(`IP=${hex16(c.ip)} FL=${hex16(c.flags)} INSNS=${insns}`);
+							const regs = await (session as VibeDosSession).getRegs?.();
+							if (regs) {
+								appendMonitor(`AX=${hex16(regs.ax)} BX=${hex16(regs.bx)} CX=${hex16(regs.cx)} DX=${hex16(regs.dx)}`);
+								appendMonitor(`SI=${hex16(regs.si)} DI=${hex16(regs.di)} BP=${hex16(regs.bp)} SP=${hex16(regs.sp)}`);
+								appendMonitor(`CS=${hex16(regs.cs)} DS=${hex16(regs.ds)} ES=${hex16(regs.es)} SS=${hex16(regs.ss)}`);
+								appendMonitor(`IP=${hex16(regs.ip)} FL=${hex16(regs.flags)} INSNS=${regs.instructionCount || insns}`);
 								return;
 							}
-							appendMonitor(`vibeDOS CPU active (instructions=${insns})`);
+							appendMonitor(`vibeDOS CPU active (instructions=${insns}, remote=${session.isRemote()})`);
 							return;
 						}
 						const stats = session.getStats();
 						appendMonitor(`DosWasmX CPU active (uptime=${Math.round(stats.uptimeMs / 1000)}s, ram=${stats.memoryMb} MiB)`);
 						return;
 					}
-					appendMonitor(`unknown info subcommand: '${arg1 || '(none)'}'. Try: status, version, registers, block, mem`);
+					if (arg1 === 'gpu') {
+						if (!session) {
+							appendMonitor('No active VM session.');
+							return;
+						}
+						const native = session.getNativeDisplaySize();
+						if (engine === 'vibedos' && session instanceof VibeDosSession) {
+							const gpu = session.getGpuInfo();
+							if (gpu) {
+								appendMonitor(`Backend:          ${gpuBackendDisplayName(gpu.backend)}`);
+								appendMonitor(`Adapter:          ${gpu.adapterName}`);
+								appendMonitor(`Vendor:           ${gpu.vendor}`);
+								appendMonitor(`Architecture:     ${gpu.architecture}`);
+								appendMonitor(`Max Texture Size: ${gpu.maxTextureSize}x${gpu.maxTextureSize}`);
+								appendMonitor(`Resolution:       ${native.width}x${native.height}`);
+								appendMonitor(`Shader Mode:      ${shaderModeDisplayName(gpu.shaderMode)} (${gpu.shaderMode})`);
+								if (typeof gpu.uploadsPerSec === 'number') {
+									appendMonitor(`Texture Uploads:  ${gpu.uploadsPerSec}/s`);
+								}
+								return;
+							}
+							appendMonitor('Backend:          Initializing / 2D fallback');
+							appendMonitor(`Resolution:       ${native.width}x${native.height}`);
+							return;
+						}
+						appendMonitor(`Backend:          2D Canvas (${engineLabel})`);
+						appendMonitor(`Resolution:       ${native.width}x${native.height}`);
+						return;
+					}
+					appendMonitor(`unknown info subcommand: '${arg1 || '(none)'}'. Try: status, version, registers, block, mem, gpu`);
 					return;
 				}
 
@@ -875,6 +965,9 @@ export function openQemuWindow(api: DesktopAPI, options: QemuWindowOptions): Qem
 			};
 
 			const bootConfig = async (cfg: VmConfig): Promise<void> => {
+				unsubGpuInfo?.();
+				unsubGpuInfo = null;
+				updateGpuStatus(null);
 				if (session) {
 					await session.destroy();
 					session = null;
@@ -902,6 +995,13 @@ export function openQemuWindow(api: DesktopAPI, options: QemuWindowOptions): Qem
 							? new VibeDosSession(cfg, options.processMeta)
 							: new V86Session(cfg, options.processMeta);
 				session = nextSession;
+				if (nextSession instanceof VibeDosSession) {
+					unsubGpuInfo = nextSession.onGpuInfoChange((info) => {
+						if (session !== nextSession || disposed) return;
+						updateGpuStatus(info);
+					});
+					updateGpuStatus(nextSession.getGpuInfo());
+				}
 
 				try {
 					await nextSession.start(screenHost, {
@@ -1346,6 +1446,8 @@ export function openQemuWindow(api: DesktopAPI, options: QemuWindowOptions): Qem
 				cancelAnimationFrame(rafId);
 				clearInterval(perfTimer);
 				unsubFocus?.();
+				unsubGpuInfo?.();
+				unsubGpuInfo = null;
 				menubar.dispose();
 				const lockEl = document.pointerLockElement;
 				if (lockEl && (root.contains(lockEl) || lockEl === document.body)) {

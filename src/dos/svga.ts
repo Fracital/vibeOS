@@ -109,15 +109,29 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 	private yOffset = 0;
 
 	private readonly palette: Uint8Array;
+	private readonly palette32 = new Uint32Array(256);
+	private readonly vram32: Uint32Array | null;
 	private rgbaBuffer: Uint8ClampedArray | null = null;
+	private rgba32: Uint32Array | null = null;
 	dirty = false;
 
 	constructor(vramSize = SVGA_VRAM_SIZE, lfbBase = SVGA_LFB_BASE) {
 		this.vramSize = vramSize;
 		this.vram = new Uint8Array(vramSize);
+		this.vram32 = (vramSize & 3) === 0 ? new Uint32Array(this.vram.buffer) : null;
 		this.lfbBase = lfbBase >>> 0;
 		this.palette = buildDefaultPalette();
+		this.rebuildPalette32();
 		this.recomputeVirtHeight();
+	}
+
+	private rebuildPalette32(): void {
+		const pal = this.palette;
+		const pal32 = this.palette32;
+		for (let i = 0; i < 256; i++) {
+			const off = i * 3;
+			pal32[i] = (0xFF000000 | (pal[off + 2] << 16) | (pal[off + 1] << 8) | pal[off]) >>> 0;
+		}
 	}
 
 	attachToMemory(memory: DosMemory, lfbBase = this.lfbBase): void {
@@ -169,16 +183,22 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 	}
 
 	setPaletteEntry(index: number, r: number, g: number, b: number): void {
-		const i = (index & 0xFF) * 3;
-		this.palette[i] = r & 0xFF;
-		this.palette[i + 1] = g & 0xFF;
-		this.palette[i + 2] = b & 0xFF;
+		const idx = index & 0xFF;
+		const r8 = r & 0xFF;
+		const g8 = g & 0xFF;
+		const b8 = b & 0xFF;
+		const i = idx * 3;
+		this.palette[i] = r8;
+		this.palette[i + 1] = g8;
+		this.palette[i + 2] = b8;
+		this.palette32[idx] = (0xFF000000 | (b8 << 16) | (g8 << 8) | r8) >>> 0;
 		this.dirty = true;
 	}
 
 	setPalette(rgbTriplets: Uint8Array): void {
 		const len = Math.min(this.palette.length, rgbTriplets.length);
 		this.palette.set(rgbTriplets.subarray(0, len), 0);
+		this.rebuildPalette32();
 		this.dirty = true;
 	}
 
@@ -385,19 +405,40 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 		}
 	}
 
-	// Convert LFB VRAM (8/15/16/24/32 bpp) to RGBA Uint8ClampedArray
-	renderRgba(target?: Uint8ClampedArray): SvgaFrame {
+	// Convert LFB VRAM (8/15/16/24/32 bpp) to RGBA Uint8ClampedArray using packed Uint32Array writes.
+	renderRgba(target?: Uint8ClampedArray | Uint8Array): SvgaFrame {
 		const width = this.xres;
 		const height = this.yres;
-		const needed = width * height * 4;
+		const pixelCount = width * height;
+		const needed = pixelCount * 4;
 		let out: Uint8ClampedArray;
+		let out32: Uint32Array;
+		let copyToUnaligned: Uint8ClampedArray | null = null;
+
 		if (target && target.length >= needed) {
-			out = target;
+			const view =
+				target instanceof Uint8ClampedArray
+					? (target.length === needed ? target : target.subarray(0, needed))
+					: new Uint8ClampedArray(target.buffer, target.byteOffset, needed);
+			if ((view.byteOffset & 3) === 0) {
+				out = view;
+				out32 = new Uint32Array(view.buffer, view.byteOffset, pixelCount);
+			} else {
+				if (!this.rgbaBuffer || this.rgbaBuffer.length !== needed) {
+					this.rgbaBuffer = new Uint8ClampedArray(needed);
+					this.rgba32 = new Uint32Array(this.rgbaBuffer.buffer);
+				}
+				out = view;
+				out32 = this.rgba32!;
+				copyToUnaligned = view;
+			}
 		} else {
 			if (!this.rgbaBuffer || this.rgbaBuffer.length !== needed) {
 				this.rgbaBuffer = new Uint8ClampedArray(needed);
+				this.rgba32 = new Uint32Array(this.rgbaBuffer.buffer);
 			}
 			out = this.rgbaBuffer;
+			out32 = this.rgba32!;
 		}
 
 		const bpp = this.bpp;
@@ -408,49 +449,62 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 		const vramSize = this.vramSize;
 
 		if (bpp === 32) {
-			for (let y = 0; y < height; y++) {
-				const rowSrc = (y + this.yOffset) * stride + xOffBytes;
-				let dst = y * width * 4;
-				for (let x = 0; x < width; x++) {
-					const src = rowSrc + x * 4;
-					if (src + 3 < vramSize) {
-						out[dst] = vram[src + 2];     // R
-						out[dst + 1] = vram[src + 1]; // G
-						out[dst + 2] = vram[src];     // B
-						out[dst + 3] = 255;
+			const vram32 = this.vram32;
+			if (vram32 !== null && (stride & 3) === 0 && (xOffBytes & 3) === 0) {
+				const stride32 = stride >>> 2;
+				const xOff32 = xOffBytes >>> 2;
+				const vramLen32 = vram32.length;
+				for (let y = 0; y < height; y++) {
+					const rowSrc32 = (y + this.yOffset) * stride32 + xOff32;
+					let dst = y * width;
+					if (rowSrc32 >= 0 && rowSrc32 + width <= vramLen32) {
+						for (let x = 0; x < width; x++) {
+							const px = vram32[rowSrc32 + x];
+							out32[dst++] = (0xFF000000 | ((px & 0xFF) << 16) | (px & 0xFF00) | ((px >>> 16) & 0xFF)) >>> 0;
+						}
 					} else {
-						out[dst] = 0;
-						out[dst + 1] = 0;
-						out[dst + 2] = 0;
-						out[dst + 3] = 255;
+						for (let x = 0; x < width; x++) {
+							const s = rowSrc32 + x;
+							if (s >= 0 && s < vramLen32) {
+								const px = vram32[s];
+								out32[dst++] = (0xFF000000 | ((px & 0xFF) << 16) | (px & 0xFF00) | ((px >>> 16) & 0xFF)) >>> 0;
+							} else {
+								out32[dst++] = 0xFF000000;
+							}
+						}
 					}
-					dst += 4;
+				}
+			} else {
+				for (let y = 0; y < height; y++) {
+					const rowSrc = (y + this.yOffset) * stride + xOffBytes;
+					let dst = y * width;
+					for (let x = 0; x < width; x++) {
+						const src = rowSrc + x * 4;
+						if (src + 3 < vramSize) {
+							out32[dst++] = (0xFF000000 | (vram[src] << 16) | (vram[src + 1] << 8) | vram[src + 2]) >>> 0;
+						} else {
+							out32[dst++] = 0xFF000000;
+						}
+					}
 				}
 			}
 		} else if (bpp === 24) {
 			for (let y = 0; y < height; y++) {
 				const rowSrc = (y + this.yOffset) * stride + xOffBytes;
-				let dst = y * width * 4;
+				let dst = y * width;
 				for (let x = 0; x < width; x++) {
 					const src = rowSrc + x * 3;
 					if (src + 2 < vramSize) {
-						out[dst] = vram[src + 2];     // R
-						out[dst + 1] = vram[src + 1]; // G
-						out[dst + 2] = vram[src];     // B
-						out[dst + 3] = 255;
+						out32[dst++] = (0xFF000000 | (vram[src] << 16) | (vram[src + 1] << 8) | vram[src + 2]) >>> 0;
 					} else {
-						out[dst] = 0;
-						out[dst + 1] = 0;
-						out[dst + 2] = 0;
-						out[dst + 3] = 255;
+						out32[dst++] = 0xFF000000;
 					}
-					dst += 4;
 				}
 			}
 		} else if (bpp === 16) {
 			for (let y = 0; y < height; y++) {
 				const rowSrc = (y + this.yOffset) * stride + xOffBytes;
-				let dst = y * width * 4;
+				let dst = y * width;
 				for (let x = 0; x < width; x++) {
 					const src = rowSrc + x * 2;
 					if (src + 1 < vramSize) {
@@ -458,23 +512,19 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 						const r5 = (px >> 11) & 0x1F;
 						const g6 = (px >> 5) & 0x3F;
 						const b5 = px & 0x1F;
-						out[dst] = (r5 << 3) | (r5 >> 2);
-						out[dst + 1] = (g6 << 2) | (g6 >> 4);
-						out[dst + 2] = (b5 << 3) | (b5 >> 2);
-						out[dst + 3] = 255;
+						const r = (r5 << 3) | (r5 >> 2);
+						const g = (g6 << 2) | (g6 >> 4);
+						const b = (b5 << 3) | (b5 >> 2);
+						out32[dst++] = (0xFF000000 | (b << 16) | (g << 8) | r) >>> 0;
 					} else {
-						out[dst] = 0;
-						out[dst + 1] = 0;
-						out[dst + 2] = 0;
-						out[dst + 3] = 255;
+						out32[dst++] = 0xFF000000;
 					}
-					dst += 4;
 				}
 			}
 		} else if (bpp === 15) {
 			for (let y = 0; y < height; y++) {
 				const rowSrc = (y + this.yOffset) * stride + xOffBytes;
-				let dst = y * width * 4;
+				let dst = y * width;
 				for (let x = 0; x < width; x++) {
 					const src = rowSrc + x * 2;
 					if (src + 1 < vramSize) {
@@ -482,35 +532,30 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 						const r5 = (px >> 10) & 0x1F;
 						const g5 = (px >> 5) & 0x1F;
 						const b5 = px & 0x1F;
-						out[dst] = (r5 << 3) | (r5 >> 2);
-						out[dst + 1] = (g5 << 3) | (g5 >> 2);
-						out[dst + 2] = (b5 << 3) | (b5 >> 2);
-						out[dst + 3] = 255;
+						const r = (r5 << 3) | (r5 >> 2);
+						const g = (g5 << 3) | (g5 >> 2);
+						const b = (b5 << 3) | (b5 >> 2);
+						out32[dst++] = (0xFF000000 | (b << 16) | (g << 8) | r) >>> 0;
 					} else {
-						out[dst] = 0;
-						out[dst + 1] = 0;
-						out[dst + 2] = 0;
-						out[dst + 3] = 255;
+						out32[dst++] = 0xFF000000;
 					}
-					dst += 4;
 				}
 			}
 		} else {
 			// 8 bpp paletted
-			const pal = this.palette;
+			const pal32 = this.palette32;
 			for (let y = 0; y < height; y++) {
 				const rowSrc = (y + this.yOffset) * stride + xOffBytes;
-				let dst = y * width * 4;
+				let dst = y * width;
 				for (let x = 0; x < width; x++) {
 					const src = rowSrc + x;
-					const ci = src < vramSize ? vram[src] * 3 : 0;
-					out[dst] = pal[ci];
-					out[dst + 1] = pal[ci + 1];
-					out[dst + 2] = pal[ci + 2];
-					out[dst + 3] = 255;
-					dst += 4;
+					out32[dst++] = src < vramSize ? pal32[vram[src]] : 0xFF000000;
 				}
 			}
+		}
+
+		if (copyToUnaligned !== null && this.rgbaBuffer !== null) {
+			copyToUnaligned.set(this.rgbaBuffer);
 		}
 
 		this.dirty = false;

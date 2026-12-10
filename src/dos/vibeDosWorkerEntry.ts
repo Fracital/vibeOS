@@ -5,6 +5,7 @@
 
 import { VibeDosMachine, type IdeBlockDevice } from './vibeDos';
 import { IDE_SECTOR_SIZE } from './ide';
+import { DEFAULT_WISP_URL, WispNetworkStack } from './wispNet';
 import {
 	CTRL_KEY_HEAD,
 	CTRL_KEY_RING_BASE,
@@ -37,9 +38,9 @@ export const DISK_SYNC_CTRL_BYTES = 1; // number of bytes copied into syncDataBu
 export const DISK_SYNC_CTRL_CHUNK = 2; // requested chunk index
 export const DISK_SYNC_CTRL_INTS = 8;
 
-const DEFAULT_CYCLES_PER_SLICE = 200_000;
+const DEFAULT_CYCLES_PER_SLICE = 4_000_000;
 const CHUNK_CYCLES = 25_000;
-const MAX_SLICE_BUDGET_MS = 10;
+const MAX_SLICE_BUDGET_MS = 14;
 const TARGET_SLICE_MS = 16;
 const DEFAULT_MAX_CACHED_CHUNKS = 256;
 const DISK_SYNC_WAIT_TIMEOUT_MS = 30_000;
@@ -212,7 +213,7 @@ export class ChunkedRemoteIdeBlockDevice implements IdeBlockDevice {
 	private fetchChunkSync(chunkIndex: number): Uint8Array {
 		if (this.syncCtrl && this.syncData) {
 			const prefetch: number[] = [];
-			for (let i = 1; i <= 2; i++) {
+			for (let i = 1; i <= 6; i++) {
 				const nextIdx = chunkIndex + i;
 				if (nextIdx < this.totalChunks && !this.chunkCache.has(nextIdx)) {
 					prefetch.push(nextIdx);
@@ -277,33 +278,48 @@ export class ChunkedRemoteIdeBlockDevice implements IdeBlockDevice {
 		return new Uint8Array(this.chunkSize);
 	}
 
-	readSectors(lba: number, count: number): Uint8Array {
-		const out = new Uint8Array(count * IDE_SECTOR_SIZE);
-		if (count <= 0 || lba < 0) return out;
+	readSectorsInto(lba: number, count: number, dest: Uint8Array, destOffset = 0): boolean {
+		if (count <= 0) return true;
+		const totalBytes = count * IDE_SECTOR_SIZE;
+		if (destOffset < 0 || destOffset + totalBytes > dest.byteLength) return false;
+		if (lba < 0) {
+			dest.fill(0, destOffset, destOffset + totalBytes);
+			return true;
+		}
 
 		for (let i = 0; i < count; i++) {
 			const sectorLba = lba + i;
-			const destOff = i * IDE_SECTOR_SIZE;
+			const dst = destOffset + i * IDE_SECTOR_SIZE;
 			const cow = this.cowOverlay.get(sectorLba);
 			if (cow !== undefined) {
-				out.set(cow, destOff);
+				dest.set(cow, dst);
 				continue;
 			}
 
 			const byteOff = sectorLba * IDE_SECTOR_SIZE;
-			if (byteOff >= this.sizeBytes) continue;
+			if (byteOff >= this.sizeBytes) {
+				dest.fill(0, dst, dst + IDE_SECTOR_SIZE);
+				continue;
+			}
 
 			const chunkIndex = Math.floor(byteOff / this.chunkSize);
 			const offInChunk = byteOff - chunkIndex * this.chunkSize;
 			const firstAvail = Math.min(IDE_SECTOR_SIZE, this.chunkSize - offInChunk);
 			const chunk = this.getChunk(chunkIndex);
-			out.set(chunk.subarray(offInChunk, offInChunk + firstAvail), destOff);
+			dest.set(chunk.subarray(offInChunk, offInChunk + firstAvail), dst);
 
 			if (firstAvail < IDE_SECTOR_SIZE) {
 				const nextChunk = this.getChunk(chunkIndex + 1);
-				out.set(nextChunk.subarray(0, IDE_SECTOR_SIZE - firstAvail), destOff + firstAvail);
+				dest.set(nextChunk.subarray(0, IDE_SECTOR_SIZE - firstAvail), dst + firstAvail);
 			}
 		}
+		return true;
+	}
+
+	readSectors(lba: number, count: number): Uint8Array {
+		const out = new Uint8Array(Math.max(0, count) * IDE_SECTOR_SIZE);
+		if (count <= 0 || lba < 0) return out;
+		this.readSectorsInto(lba, count, out, 0);
 		return out;
 	}
 
@@ -353,6 +369,7 @@ export type VibeDosWorkerHostMessage =
 		controlBuffer?: SharedArrayBuffer | ArrayBuffer;
 		fbBuffer?: SharedArrayBuffer | ArrayBuffer;
 		cyclesPerSlice?: number;
+		wispUrl?: string;
 	}
 	| { type: 'disk-chunk-prefetch'; chunkIndex: number; data: Uint8Array }
 	| { type: 'key'; scancode: number; ascii?: number; hardware?: boolean }
@@ -401,6 +418,7 @@ const isWorkerScope =
 
 export class VibeDosDedicatedWorker {
 	private machine: VibeDosMachine | null = null;
+	private wispNet: WispNetworkStack | null = null;
 	private bridge: SharedControlBridge | null = null;
 	private legacyRuntime: VibeDosWorkerRuntime | null = null;
 
@@ -413,6 +431,7 @@ export class VibeDosDedicatedWorker {
 	private lastFdaBytes: Uint8Array | null = null;
 	private lastHdaBytes: Uint8Array | null = null;
 	private lastHdaRemote: VibeDosRemoteDiskConfig | null = null;
+	private lastWispUrl: string = DEFAULT_WISP_URL;
 	private remoteHdaDevice: ChunkedRemoteIdeBlockDevice | null = null;
 
 	private cyclesPerSlice = DEFAULT_CYCLES_PER_SLICE;
@@ -523,12 +542,15 @@ export class VibeDosDedicatedWorker {
 					controlBuffer: this.controlBuffer,
 					fbBuffer: this.fbBuffer,
 					cyclesPerSlice: this.cyclesPerSlice,
+					wispUrl: this.lastWispUrl,
 				});
 				return;
 			}
 
 			case 'stop': {
 				this.clearLoop();
+				this.wispNet?.close();
+				this.wispNet = null;
 				this.running = false;
 				this.paused = false;
 				this.bridge?.setState(WORKER_STATE_IDLE);
@@ -565,6 +587,8 @@ export class VibeDosDedicatedWorker {
 
 	private handleBoot(msg: Extract<VibeDosWorkerHostMessage, { type: 'boot' }>): void {
 		this.clearLoop();
+		this.wispNet?.close();
+		this.wispNet = null;
 		this.running = false;
 		this.paused = false;
 
@@ -573,9 +597,10 @@ export class VibeDosDedicatedWorker {
 		this.lastFdaBytes = msg.fdaBytes ?? null;
 		this.lastHdaBytes = msg.hdaBytes ?? null;
 		this.lastHdaRemote = msg.hdaRemote ?? null;
+		this.lastWispUrl = msg.wispUrl || DEFAULT_WISP_URL;
 		this.cyclesPerSlice = Math.max(
 			10_000,
-			Math.min(500_000, msg.cyclesPerSlice ?? DEFAULT_CYCLES_PER_SLICE)
+			Math.min(8_000_000, msg.cyclesPerSlice ?? DEFAULT_CYCLES_PER_SLICE)
 		);
 
 		this.memoryBuffer = msg.memoryBuffer;
@@ -651,6 +676,8 @@ export class VibeDosDedicatedWorker {
 
 			const bridge = new SharedControlBridge(ctrlBuf, videoBuf);
 			this.machine = machine;
+			this.wispNet = new WispNetworkStack(machine.nic, { wispUrl: this.lastWispUrl });
+			machine.nic.onRxIrq = () => this.wakeNow();
 			this.bridge = bridge;
 			this.lastMouseSeq = bridge.isShared
 				? Atomics.load(bridge.ctrl, 9)
@@ -664,7 +691,7 @@ export class VibeDosDedicatedWorker {
 			this.cpuSysMicros = 0;
 			this.storeTelemetry();
 
-			const initialFrame = machine.getVideoFrame();
+			const initialFrame = machine.getVideoFrame(bridge.isShared ? bridge.videoBytes : undefined);
 			const seq = bridge.publishFrame(initialFrame);
 			bridge.setState(WORKER_STATE_RUNNING, 0);
 
@@ -909,7 +936,7 @@ export class VibeDosDedicatedWorker {
 			this.instructionCount += executed;
 			const tStep = performance.now();
 
-			const frame = this.machine.getVideoFrame();
+			const frame = this.machine.getVideoFrame(this.bridge.isShared ? this.bridge.videoBytes : undefined);
 			const seq = this.bridge.publishFrame(frame);
 			const tEnd = performance.now();
 
