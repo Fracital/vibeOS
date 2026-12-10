@@ -129,6 +129,7 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 	private hwCursorWidth = 0;
 	private hwCursorHeight = 0;
 	private hwCursorRgba: Uint8Array | null = null;
+	private hwCursorRevision = 0;
 
 	constructor(vramSize = SVGA_VRAM_SIZE, lfbBase = SVGA_LFB_BASE) {
 		this.vramSize = vramSize;
@@ -267,6 +268,7 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 		this.hwCursorHotX = Math.trunc(hotX);
 		this.hwCursorHotY = Math.trunc(hotY);
 		this.hwCursorRgba = rgba ? new Uint8Array(rgba) : null;
+		this.hwCursorRevision++;
 		if (!this.hostDomCursorActive) {
 			this.markFullDirty();
 		}
@@ -292,6 +294,8 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 		width: number;
 		height: number;
 		suppressed: boolean;
+		hasBitmap: boolean;
+		revision: number;
 	} {
 		return {
 			visible: this.hwCursorVisible,
@@ -302,6 +306,28 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 			width: this.hwCursorWidth,
 			height: this.hwCursorHeight,
 			suppressed: this.hostDomCursorActive,
+			hasBitmap: this.hwCursorRgba !== null && this.hwCursorWidth > 0 && this.hwCursorHeight > 0,
+			revision: this.hwCursorRevision,
+		};
+	}
+
+	getHardwareCursorBitmap(): {
+		visible: boolean;
+		width: number;
+		height: number;
+		hotX: number;
+		hotY: number;
+		revision: number;
+		rgba: Uint8Array | null;
+	} {
+		return {
+			visible: this.hwCursorVisible,
+			width: this.hwCursorWidth,
+			height: this.hwCursorHeight,
+			hotX: this.hwCursorHotX,
+			hotY: this.hwCursorHotY,
+			revision: this.hwCursorRevision,
+			rgba: this.hwCursorRgba,
 		};
 	}
 

@@ -12,6 +12,7 @@ export const SUPERMIUM_MOUNT_DIR = 'C:\\Supermium';
 
 export const SUPERMIUM_DEFAULT_ARGS: readonly string[] = [
 	'--single-process',
+	'--in-process-gpu',
 	'--no-sandbox',
 	'--disable-gpu-sandbox',
 	'--disable-gpu',
@@ -67,7 +68,7 @@ export const SUPERMIUM_ASSETS: readonly SupermiumAssetEntry[] = [
 		relPath: `${SUPERMIUM_VERSION}/resources.pak`,
 		url: `${SUPERMIUM_BASE_URL}/${SUPERMIUM_VERSION}/resources.pak`,
 		approxBytes: 16_000_000,
-		eager: false,
+		eager: true,
 	},
 	{
 		relPath: `${SUPERMIUM_VERSION}/chrome.dll`,

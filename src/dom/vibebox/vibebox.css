@@ -452,17 +452,6 @@
 	border-radius: 2px;
 }
 
-.vibebox-engine-filter {
-	flex: 0 0 auto;
-	height: 23px;
-	padding: 0 4px;
-	font-size: 11px;
-	border: 1px solid var(--gtk-borders, #b8b8b8);
-	border-radius: 2px;
-	background: var(--gtk-base, #ffffff);
-	color: var(--gtk-text, #1f1f1f);
-}
-
 .vibebox-vm-list {
 	flex: 1 1 auto;
 	min-height: 0;
@@ -1269,7 +1258,7 @@
 }
 
 /* =========================================================================
-   VM Runtime Window: Viewport, v86 Screen, BIOS Splash & F12 Boot Menu
+   VM Runtime Window: Viewport, vibeDOS Screen, BIOS Splash & F12 Boot Menu
    ========================================================================= */
 
 .vibebox-runtime-central {
@@ -1331,7 +1320,7 @@
 	border: 0;
 }
 
-.vibebox-screen canvas,
+.vibebox-screen canvas:not(.vibebox-seamless-canvas),
 .vibebox-canvas {
 	display: block;
 	width: 100% !important;
@@ -1343,7 +1332,7 @@
 	image-rendering: crisp-edges;
 }
 
-.vibebox-viewport.vibebox-scaled .vibebox-screen canvas {
+.vibebox-viewport.vibebox-scaled .vibebox-screen canvas:not(.vibebox-seamless-canvas) {
 	width: 100% !important;
 	height: 100% !important;
 	max-width: 100%;

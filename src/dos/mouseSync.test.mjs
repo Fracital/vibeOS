@@ -24,6 +24,7 @@ const {
 	splitMouseDelta,
 } = await import('./mouseSync.ts');
 const { VibeDosMachine } = await import('./vibeDos.ts');
+const { VibeDosDedicatedWorker } = await import('./vibeDosWorkerEntry.ts');
 
 function enablePs2Mouse(mem) {
 	// Enable aux port (0xA8) and enable IRQ12 in command byte (bit 1, clear bit 5)
@@ -411,7 +412,7 @@ test('7. HostVirtualCursor and applyPointerAcceleration obey Windows pointerSpee
 		threshold2: 10,
 	}, 8);
 	assert.ok(slowEpp.dx < 2, `below threshold1 should damp fine motion, got ${slowEpp.dx}`);
-	assert.ok(fastEpp.dx > 32, `above threshold2 with mouseSpeed=2 should accelerate >2x, got ${fastEpp.dx}`);
+	assert.ok(fastEpp.dx > 20 && fastEpp.dx < 28, `above threshold2 with mouseSpeed=2 should accelerate gently (1.25x-1.65x), got ${fastEpp.dx}`);
 
 	// HostVirtualCursor clamps to guest bounds and maps to painted CSS coordinates
 	const vc = new HostVirtualCursor(800, 600, { pointerSpeed: 10, enhancePointerPrecision: false });
@@ -425,4 +426,83 @@ test('7. HostVirtualCursor and applyPointerAcceleration obey Windows pointerSpee
 	const css = vc.mapToDisplayCoords({ left: 100, top: 50, width: 800, height: 600 }, 'contain');
 	assert.equal(Math.round(css.left), 900);
 	assert.equal(Math.round(css.top), 50);
+});
+
+test('8. Clicking with forceSync=true and forceSync=false in VibeDosDedicatedWorker delivers immediate button edges without homing flood', () => {
+	const posted = [];
+	const worker = new VibeDosDedicatedWorker((msg) => posted.push(msg));
+	const vm = new VibeDosMachine();
+	// Configure 640x480x32 SVGA graphical mode and enable PS/2 mouse reporting
+	const writeVbe = (idx, val) => {
+		vm.memory.out16(0x01CE, idx);
+		vm.memory.out16(0x01CF, val);
+	};
+	writeVbe(4, 0x00);
+	writeVbe(1, 640);
+	writeVbe(2, 480);
+	writeVbe(3, 32);
+	writeVbe(4, 0x41);
+	enablePs2Mouse(vm.memory);
+
+	// Attach live machine to worker without spawning timers
+	worker['machine'] = vm;
+	worker['running'] = false;
+
+	// Case A: First-ever input is a pointerdown click with sync=true
+	worker.handleMessage({ type: 'mouse', x: 120, y: 80, buttons: 1, sync: true });
+	const firstDownPackets = drainPs2Packets(vm.memory);
+	assert.ok(firstDownPackets.length > 0);
+	// Last packet must carry left button down (1); earlier homing packets must have buttons=0
+	assert.equal(firstDownPackets[firstDownPackets.length - 1].buttons, 1);
+	assert.equal(firstDownPackets[0].buttons, 0);
+
+	worker.handleMessage({ type: 'mouse', x: 120, y: 80, buttons: 0, sync: false });
+	const firstUpPackets = drainPs2Packets(vm.memory);
+	assert.equal(firstUpPackets.length, 1);
+	assert.equal(firstUpPackets[0].buttons, 0);
+
+	// Case B: Subsequent click with sync=true (e.g. pointerdown without prior pointerenter)
+	// Must NOT flood the 8042 queue with corner-homing packets; must deliver button-down immediately.
+	worker.handleMessage({ type: 'mouse', x: 125, y: 82, buttons: 1, sync: true });
+	const secondDownPackets = drainPs2Packets(vm.memory);
+	assert.ok(
+		secondDownPackets.length <= 4,
+		`click with sync=true must not trigger corner-homing flood, got ${secondDownPackets.length} packets`
+	);
+	assert.equal(secondDownPackets[secondDownPackets.length - 1].buttons, 1);
+
+	worker.handleMessage({ type: 'mouse', x: 125, y: 82, buttons: 0, sync: true });
+	const secondUpPackets = drainPs2Packets(vm.memory);
+	assert.ok(secondUpPackets.length >= 1);
+	assert.equal(secondUpPackets[secondUpPackets.length - 1].buttons, 0);
+
+	// Verify mouse-status reported softwareCursor=true and hasHardwareCursor=false in graphical PS/2 mode
+	const statusMsgs = posted.filter((m) => m.type === 'mouse-status');
+	assert.ok(statusMsgs.length > 0);
+	const lastStatus = statusMsgs[statusMsgs.length - 1];
+	assert.equal(lastStatus.active, true);
+	assert.equal(lastStatus.hasHardwareCursor, false);
+	assert.equal(lastStatus.softwareCursor, true);
+
+	// Case C: Guest sets a 2x2 hardware cursor bitmap -> worker emits mouse-cursor with exact RGBA + hotspot
+	// and mouse-status flips to hasHardwareCursor=true, softwareCursor=false
+	const hwRgba = new Uint8Array([
+		0, 0, 0, 255,       255, 255, 255, 255,
+		255, 255, 255, 255, 0, 0, 0, 0,
+	]);
+	vm.svga.setHardwareCursor(true, 2, 2, 1, 0, hwRgba);
+	worker.handleMessage({ type: 'mouse', x: 130, y: 84, buttons: 0, sync: false });
+
+	const cursorMsgs = posted.filter((m) => m.type === 'mouse-cursor');
+	assert.equal(cursorMsgs.length, 1);
+	assert.equal(cursorMsgs[0].visible, true);
+	assert.equal(cursorMsgs[0].width, 2);
+	assert.equal(cursorMsgs[0].height, 2);
+	assert.equal(cursorMsgs[0].hotX, 1);
+	assert.equal(cursorMsgs[0].hotY, 0);
+	assert.deepEqual(Array.from(cursorMsgs[0].rgba), Array.from(hwRgba));
+
+	const hwStatus = posted.filter((m) => m.type === 'mouse-status').at(-1);
+	assert.equal(hwStatus.hasHardwareCursor, true);
+	assert.equal(hwStatus.softwareCursor, false);
 });

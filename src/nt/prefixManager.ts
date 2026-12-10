@@ -1635,7 +1635,9 @@ export class WindowsPrefixManager {
 
 		if (await fs.exists(vfsPath)) {
 			const bytes = await fs.readFileBytes(vfsPath);
-			return { bytes, vfsPath, winPath, resolved, fromCache: true };
+			if (bytes.byteLength >= 64 && bytes[0] === 0x4d && bytes[1] === 0x5a) {
+				return { bytes, vfsPath, winPath, resolved, fromCache: true };
+			}
 		}
 
 		const bytes = await fetchCatalogBlob(resolved.entry, mergedOpts, resolved.sourceOsId);

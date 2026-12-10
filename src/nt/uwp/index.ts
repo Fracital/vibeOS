@@ -3,4 +3,5 @@
 export * from './winrtCore';
 export * from './uwpAppModel';
 export * from './xamlHost';
+export * from './uwpCrtDlls';
 export * from './uwpDlls';

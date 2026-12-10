@@ -8,6 +8,7 @@ import { parsePeImage, PeParseError } from '../pe';
 import { PeMachine, type PeImageInfo } from '../types';
 import {
 	alignUp,
+	DEFAULT_IMAGE_BASE,
 	DYNAMIC_ALLOC_BASE,
 	GuestMemory,
 	HLE_THUNK_BASE,
@@ -28,6 +29,7 @@ const IMAGE_REL_BASED_ABSOLUTE = 0;
 const IMAGE_REL_BASED_HIGH = 1;
 const IMAGE_REL_BASED_LOW = 2;
 const IMAGE_REL_BASED_HIGHLOW = 3;
+const IMAGE_REL_BASED_DIR64 = 10;
 
 const MIN_MODULE_BASE = 0x0020_0000;
 
@@ -311,12 +313,23 @@ export function parseTlsDirectory(
 	pe: PeImageInfo,
 ): ParsedTlsDirectory | null {
 	const tlsDir = pe.dataDirectories[IMAGE_DIRECTORY_ENTRY_TLS];
-	if (!tlsDir || tlsDir.virtualAddress === 0 || tlsDir.size < 24) {
+	const minSize = pe.isPe32Plus ? 40 : 24;
+	if (!tlsDir || tlsDir.virtualAddress === 0 || tlsDir.size < minSize) {
 		return null;
 	}
 	const dirAddr = ((imageBase >>> 0) + (tlsDir.virtualAddress >>> 0)) >>> 0;
-	if (!mem.isMapped(dirAddr, 24)) {
+	if (!mem.isMapped(dirAddr, minSize)) {
 		return null;
+	}
+	if (pe.isPe32Plus) {
+		return {
+			tlsDataStart: Number(mem.readU64(dirAddr + 0) & 0xffff_ffffn) >>> 0,
+			tlsDataEnd: Number(mem.readU64(dirAddr + 8) & 0xffff_ffffn) >>> 0,
+			tlsIndexAddr: Number(mem.readU64(dirAddr + 16) & 0xffff_ffffn) >>> 0,
+			tlsCallbacksAddr: Number(mem.readU64(dirAddr + 24) & 0xffff_ffffn) >>> 0,
+			tlsZeroFillSize: mem.readU32(dirAddr + 32),
+			characteristics: mem.readU32(dirAddr + 36),
+		};
 	}
 	return {
 		tlsDataStart: mem.readU32(dirAddr + 0),
@@ -365,13 +378,14 @@ function mapPeSections(
 function applyRelocations(
 	mem: GuestMemory,
 	loadBase: number,
-	preferredBase: number,
+	preferredBase: bigint,
 	info: PeImageInfo,
 ): number {
 	let relocationsApplied = 0;
-	const delta = (loadBase - preferredBase) | 0;
+	const delta64 = BigInt(loadBase >>> 0) - preferredBase;
+	const delta = Number(BigInt.asIntN(32, delta64)) | 0;
 	const relocDir = info.dataDirectories[IMAGE_DIRECTORY_ENTRY_BASERELOC];
-	if (delta === 0 || !relocDir || relocDir.virtualAddress === 0 || relocDir.size === 0) {
+	if (delta64 === 0n || !relocDir || relocDir.virtualAddress === 0 || relocDir.size === 0) {
 		return 0;
 	}
 
@@ -379,7 +393,7 @@ function applyRelocations(
 	const relocEnd = (relocStart + relocDir.size) >>> 0;
 	let cursor = relocStart;
 
-	while (cursor + 8 <= relocEnd && cursor + 8 <= mem.byteLength) {
+	while (cursor + 8 <= relocEnd && mem.isMapped(cursor, 8)) {
 		const pageRva = mem.readU32(cursor);
 		const blockSize = mem.readU32(cursor + 4);
 		if (blockSize < 8 || cursor + blockSize > relocEnd) break;
@@ -393,7 +407,11 @@ function applyRelocations(
 				continue;
 			}
 			const patchAddr = (loadBase + pageRva + offset) >>> 0;
-			if (type === IMAGE_REL_BASED_HIGHLOW) {
+			if (type === IMAGE_REL_BASED_DIR64) {
+				const orig = mem.readU64(patchAddr);
+				mem.writeU64(patchAddr, (orig + delta64) & 0xffff_ffff_ffff_ffffn);
+				relocationsApplied++;
+			} else if (type === IMAGE_REL_BASED_HIGHLOW) {
 				const orig = mem.readU32(patchAddr);
 				mem.writeU32(patchAddr, (orig + delta) >>> 0);
 				relocationsApplied++;
@@ -545,7 +563,11 @@ export class ModuleLoader {
 	): LoadExeResult {
 		const dllMains: DllMainEntry[] = [];
 		const mod = this.loadModuleInternal(name, bytes, fileResolver, options, dllMains, false);
-		this.mem.initTebPeb(mod.loadBase, options.pid ?? 1200, options.tid ?? 1204);
+		if (mod.info.isPe32Plus) {
+			this.mem.initTebPeb64(mod.loadBase, options.pid ?? 1200, options.tid ?? 1204);
+		} else {
+			this.mem.initTebPeb(mod.loadBase, options.pid ?? 1200, options.tid ?? 1204);
+		}
 
 		const loadedImage: LoadedPeImage = {
 			info: mod.info,
@@ -592,22 +614,26 @@ export class ModuleLoader {
 		const normName = normalizeModuleName(rawName);
 		const info = parsePeImage(bytes);
 
-		if (info.machine !== PeMachine.I386 || info.isPe32Plus) {
+		const isPe32 = info.machine === PeMachine.I386 && !info.isPe32Plus;
+		const isPe64 = info.machine === PeMachine.AMD64 && info.isPe32Plus;
+		if (!isPe32 && !isPe64) {
 			throw new PeParseError(
-				`Unsupported PE architecture for x86-32 HLE: ${info.machineName} (expected i386 PE32)`,
+				`Unsupported PE architecture for HLE: ${info.machineName} (expected i386 PE32 or AMD64 PE32+)`,
 			);
 		}
 
-		const preferredBase = Number(info.imageBase) >>> 0;
+		const preferredBase64 = info.imageBase;
+		const defaultBase32 =
+			preferredBase64 > 0xffff_ffffn ? DEFAULT_IMAGE_BASE : (Number(preferredBase64) >>> 0);
 		const requestedBase =
-			options.preferredBase !== undefined ? options.preferredBase >>> 0 : preferredBase;
+			options.preferredBase !== undefined ? options.preferredBase >>> 0 : defaultBase32;
 		const alignedImageSize = alignUp(Math.max(info.sizeOfImage, PAGE_SIZE), PAGE_SIZE);
 		const relocDir = info.dataDirectories[5];
 		const hasRelocations = !!(relocDir && relocDir.virtualAddress !== 0 && relocDir.size > 0);
 		const loadBase = this.chooseLoadBase(requestedBase, alignedImageSize, hasRelocations);
 
 		mapPeSections(bytes, info, this.mem, loadBase, alignedImageSize);
-		const relocationsApplied = applyRelocations(this.mem, loadBase, preferredBase, info);
+		const relocationsApplied = applyRelocations(this.mem, loadBase, preferredBase64, info);
 		const exports = parseExportTable(this.mem, loadBase, info);
 		const resources = ResourceTable.fromPeImage(this.mem, loadBase, info);
 		const tls = parseTlsDirectory(this.mem, loadBase, info);
@@ -701,18 +727,31 @@ export class ModuleLoader {
 
 			let lookupAddr = (mod.loadBase + lookupRva) >>> 0;
 			let iatAddr = (mod.loadBase + firstThunk) >>> 0;
+			const isPe32Plus = mod.info.isPe32Plus;
+			const thunkStride = isPe32Plus ? 8 : 4;
 
-			for (let t = 0; t < 65536; t++, lookupAddr += 4, iatAddr += 4) {
-				const thunkVal = this.mem.readU32(lookupAddr);
-				if (thunkVal === 0) break;
-
+			for (let t = 0; t < 65536; t++, lookupAddr += thunkStride, iatAddr += thunkStride) {
 				let funcName: string;
 				let ordinal: number | null = null;
-				if ((thunkVal & 0x8000_0000) !== 0) {
-					ordinal = thunkVal & 0xffff;
-					funcName = `Ordinal#${ordinal}`;
+				if (isPe32Plus) {
+					const thunkVal64 = this.mem.readU64(lookupAddr);
+					if (thunkVal64 === 0n) break;
+					if ((thunkVal64 & 0x8000_0000_0000_0000n) !== 0n) {
+						ordinal = Number(thunkVal64 & 0xffffn);
+						funcName = `Ordinal#${ordinal}`;
+					} else {
+						const hintNameRva = Number(thunkVal64 & 0x7fff_ffffn) >>> 0;
+						funcName = this.mem.readCString((mod.loadBase + hintNameRva + 2) >>> 0);
+					}
 				} else {
-					funcName = this.mem.readCString((mod.loadBase + thunkVal + 2) >>> 0);
+					const thunkVal = this.mem.readU32(lookupAddr);
+					if (thunkVal === 0) break;
+					if ((thunkVal & 0x8000_0000) !== 0) {
+						ordinal = thunkVal & 0xffff;
+						funcName = `Ordinal#${ordinal}`;
+					} else {
+						funcName = this.mem.readCString((mod.loadBase + thunkVal + 2) >>> 0);
+					}
 				}
 
 				const interposeCrtLeaf =
@@ -730,7 +769,11 @@ export class ModuleLoader {
 				}
 
 				if (resolvedAddr !== null) {
-					this.mem.writeU32(iatAddr, resolvedAddr);
+					if (isPe32Plus) {
+						this.mem.writeU64(iatAddr, BigInt(resolvedAddr >>> 0));
+					} else {
+						this.mem.writeU32(iatAddr, resolvedAddr);
+					}
 					mod.resolvedImports.push({
 						dllName: normalizeModuleName(dllName),
 						funcName,
@@ -740,7 +783,11 @@ export class ModuleLoader {
 					});
 				} else {
 					const entry = this.imports.register(dllName, funcName, ordinal);
-					this.mem.writeU32(iatAddr, entry.thunkAddr);
+					if (isPe32Plus) {
+						this.mem.writeU64(iatAddr, BigInt(entry.thunkAddr >>> 0));
+					} else {
+						this.mem.writeU32(iatAddr, entry.thunkAddr);
+					}
 					mod.resolvedImports.push({
 						dllName: entry.dllName,
 						funcName: entry.funcName,
@@ -853,25 +900,30 @@ export function loadPe32(
 	options: LoadPeOptions = {},
 ): LoadedPeImage {
 	const info = parsePeImage(bytes);
+	const isPe32 = info.machine === PeMachine.I386 && !info.isPe32Plus;
+	const isPe64 = info.machine === PeMachine.AMD64 && info.isPe32Plus;
 
-	if (info.machine !== PeMachine.I386 || info.isPe32Plus) {
+	if (!isPe32 && !isPe64) {
 		throw new PeParseError(
-			`Unsupported PE architecture for x86-32 HLE: ${info.machineName} (expected i386 PE32)`,
+			`Unsupported PE architecture for HLE: ${info.machineName} (expected i386 PE32 or AMD64 PE32+)`,
 		);
 	}
 
-	const preferredBase = Number(info.imageBase) >>> 0;
-	const loadBase = (options.preferredBase !== undefined ? options.preferredBase : preferredBase) >>> 0;
+	const preferredBase64 = info.imageBase;
+	const defaultBase32 =
+		preferredBase64 > 0xffff_ffffn ? DEFAULT_IMAGE_BASE : (Number(preferredBase64) >>> 0);
+	const loadBase = (options.preferredBase !== undefined ? options.preferredBase : defaultBase32) >>> 0;
 	const alignedImageSize = alignUp(Math.max(info.sizeOfImage, PAGE_SIZE), PAGE_SIZE);
 
 	mapPeSections(bytes, info, mem, loadBase, alignedImageSize);
-	const relocationsApplied = applyRelocations(mem, loadBase, preferredBase, info);
+	const relocationsApplied = applyRelocations(mem, loadBase, preferredBase64, info);
 
 	// Walk Import Directory Table and patch guest IAT with synthetic HLE thunk addresses
 	const resolvedImports: ResolvedImportRecord[] = [];
 	const importDir = info.dataDirectories[IMAGE_DIRECTORY_ENTRY_IMPORT];
 	if (importDir && importDir.virtualAddress > 0) {
 		let descAddr = (loadBase + importDir.virtualAddress) >>> 0;
+		const thunkStride = info.isPe32Plus ? 8 : 4;
 		for (let d = 0; d < 256; d++, descAddr += 20) {
 			const originalFirstThunk = mem.readU32(descAddr + 0);
 			const timeDateStamp = mem.readU32(descAddr + 4);
@@ -896,22 +948,37 @@ export function loadPe32(
 			let lookupAddr = (loadBase + lookupRva) >>> 0;
 			let iatAddr = (loadBase + firstThunk) >>> 0;
 
-			for (let t = 0; t < 65536; t++, lookupAddr += 4, iatAddr += 4) {
-				const thunkVal = mem.readU32(lookupAddr);
-				if (thunkVal === 0) break;
-
+			for (let t = 0; t < 65536; t++, lookupAddr += thunkStride, iatAddr += thunkStride) {
 				let funcName: string;
 				let ordinal: number | null = null;
-				if ((thunkVal & 0x8000_0000) !== 0) {
-					ordinal = thunkVal & 0xffff;
-					funcName = `Ordinal#${ordinal}`;
+				if (info.isPe32Plus) {
+					const thunkVal64 = mem.readU64(lookupAddr);
+					if (thunkVal64 === 0n) break;
+					if ((thunkVal64 & 0x8000_0000_0000_0000n) !== 0n) {
+						ordinal = Number(thunkVal64 & 0xffffn);
+						funcName = `Ordinal#${ordinal}`;
+					} else {
+						const hintNameRva = Number(thunkVal64 & 0x7fff_ffffn) >>> 0;
+						funcName = mem.readCString((loadBase + hintNameRva + 2) >>> 0);
+					}
 				} else {
-					// Hint (2 bytes) + null-terminated ASCII name
-					funcName = mem.readCString((loadBase + thunkVal + 2) >>> 0);
+					const thunkVal = mem.readU32(lookupAddr);
+					if (thunkVal === 0) break;
+					if ((thunkVal & 0x8000_0000) !== 0) {
+						ordinal = thunkVal & 0xffff;
+						funcName = `Ordinal#${ordinal}`;
+					} else {
+						// Hint (2 bytes) + null-terminated ASCII name
+						funcName = mem.readCString((loadBase + thunkVal + 2) >>> 0);
+					}
 				}
 
 				const entry = imports.register(dllName, funcName, ordinal);
-				mem.writeU32(iatAddr, entry.thunkAddr);
+				if (info.isPe32Plus) {
+					mem.writeU64(iatAddr, BigInt(entry.thunkAddr >>> 0));
+				} else {
+					mem.writeU32(iatAddr, entry.thunkAddr);
+				}
 				resolvedImports.push({
 					dllName: entry.dllName,
 					funcName: entry.funcName,
@@ -928,7 +995,11 @@ export function loadPe32(
 	const tls = parseTlsDirectory(mem, loadBase, info);
 
 	// Initialize TEB and PEB
-	mem.initTebPeb(loadBase, options.pid ?? 1200, options.tid ?? 1204);
+	if (info.isPe32Plus) {
+		mem.initTebPeb64(loadBase, options.pid ?? 1200, options.tid ?? 1204);
+	} else {
+		mem.initTebPeb(loadBase, options.pid ?? 1200, options.tid ?? 1204);
+	}
 
 	return {
 		info,
@@ -944,3 +1015,5 @@ export function loadPe32(
 		tls,
 	};
 }
+
+export const loadPe64 = loadPe32;

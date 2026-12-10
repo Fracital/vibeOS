@@ -68,6 +68,12 @@ const {
 	UwpRuntimeHost,
 	tryDispatchUwpDll,
 } = await import('./uwpDlls.ts');
+const {
+	COOPERATIVE_WAIT_TIMEOUT,
+	RPC_E_DISCONNECTED,
+	RPC_E_WRONG_THREAD,
+	normalizeCppSymbol,
+} = await import('./uwpCrtDlls.ts');
 
 function createHarness(options = {}) {
 	const mem = new GuestMemory(16, 64);
@@ -106,7 +112,38 @@ function createHarness(options = {}) {
 		return callStdcall('winrt_com.dll', key, [objAddr, ...extraArgs]);
 	}
 
-	return { mem, cpu, imports, host, callStdcall, callCom };
+	function callCdecl(dll, fn, args = []) {
+		const espBefore = cpu.esp;
+		for (let i = args.length - 1; i >= 0; i--) {
+			cpu.esp = (cpu.esp - 4) >>> 0;
+			mem.writeU32(cpu.esp, args[i] >>> 0);
+		}
+		cpu.esp = (cpu.esp - 4) >>> 0;
+		mem.writeU32(cpu.esp, 0x0040_1000);
+		const handled = tryDispatchUwpDll(dll, fn, cpu, mem, readArg, returnStdcall, host);
+		assert.equal(handled, true, `Expected ${dll}!${fn} to be dispatched`);
+		assert.equal(cpu.eip, 0x0040_1000, `${dll}!${fn} should return to caller`);
+		assert.equal(cpu.esp, (espBefore - args.length * 4) >>> 0, `${dll}!${fn} cdecl stack mismatch`);
+		cpu.esp = espBefore;
+		return cpu.eax >>> 0;
+	}
+
+	function callCdeclF64(dll, fn, doubles = []) {
+		const espBefore = cpu.esp;
+		for (let i = doubles.length - 1; i >= 0; i--) {
+			cpu.esp = (cpu.esp - 8) >>> 0;
+			mem.writeF64(cpu.esp, doubles[i]);
+		}
+		cpu.esp = (cpu.esp - 4) >>> 0;
+		mem.writeU32(cpu.esp, 0x0040_1000);
+		const handled = tryDispatchUwpDll(dll, fn, cpu, mem, readArg, returnStdcall, host);
+		assert.equal(handled, true, `Expected ${dll}!${fn} to be dispatched`);
+		assert.equal(cpu.eip, 0x0040_1000, `${dll}!${fn} should return to caller`);
+		cpu.esp = espBefore;
+		return cpu.fpuPop();
+	}
+
+	return { mem, cpu, imports, host, callStdcall, callCdecl, callCdeclF64, callCom };
 }
 
 function createMemoryFs() {
@@ -569,4 +606,336 @@ test('XamlHost: DependencyProperty binding, WinUI theme resources, Grid/StackPan
 	obj.unregisterPropertyChangedCallback(CustomProp, cbToken);
 	obj.clearValue(CustomProp);
 	assert.equal(obj.getValue(CustomProp), 42);
+});
+
+test('vccorlib140_app.dll: Heap, ControlBlock, Activation, EventSource, WinRTraise, Console::WriteLine', () => {
+	const { mem, host, callStdcall, callCdecl } = createHarness();
+	const DLL = 'vccorlib140_app.dll';
+
+	// MSVC symbol normalization check
+	assert.equal(normalizeCppSymbol('?Allocate@Heap@Details@Platform@@SAPAXII@Z'), 'Platform::Details::Heap::Allocate');
+	assert.equal(normalizeCppSymbol('?_Xout_of_range@std@@YAXPEBD@Z'), 'std::_Xout_of_range');
+	assert.equal(normalizeCppSymbol('??0event@Concurrency@@QEAA@XZ'), 'Concurrency::event::ctor');
+
+	// Heap Allocate / Free (both mangled and demangled)
+	const p1 = callCdecl(DLL, '?Allocate@Heap@Details@Platform@@SAPAXII@Z', [64, 8]);
+	assert.notEqual(p1, 0);
+	callCdecl(DLL, '?Free@Heap@Details@Platform@@SAXPAX@Z', [p1]);
+	const p2 = callCdecl(DLL, 'Platform::Details::Heap::AllocateException', [32]);
+	assert.notEqual(p2, 0);
+	callCdecl(DLL, 'Platform::Details::Heap::FreeException', [p2]);
+
+	// InitializeData / UninitializeData
+	assert.equal(callCdecl(DLL, 'Platform::Details::InitializeData', [1]), S_OK);
+	assert.equal(host.crt.initializedData, true);
+	assert.equal(host.winrt.initialized, true);
+
+	// ControlBlock: CreateWeakReference, __abi_AddRef, ResolveWeakReference, __abi_Release
+	const targetObj = mem.heapAlloc(16, true);
+	const cbAddr = callCdecl(DLL, 'Platform::Details::ControlBlock::CreateWeakReference', [targetObj]);
+	assert.notEqual(cbAddr, 0);
+	assert.equal(callStdcall(DLL, 'Platform::Details::ControlBlock::__abi_AddRef', [cbAddr]), 2);
+
+	const iidBuf = mem.heapAlloc(16, true);
+	writeGuid(mem, iidBuf, IID_IInspectable);
+	const outResolved = mem.heapAlloc(4, true);
+	assert.equal(callStdcall(DLL, 'Platform::Details::ControlBlock::ResolveWeakReference', [cbAddr, iidBuf, outResolved]), S_OK);
+	assert.equal(mem.readU32(outResolved), targetObj);
+
+	// Release back to 0, then ResolveWeakReference should return null
+	assert.equal(callStdcall(DLL, 'Platform::Details::ControlBlock::__abi_Release', [cbAddr]), 2);
+	assert.equal(callStdcall(DLL, 'Platform::Details::ControlBlock::__abi_Release', [cbAddr]), 1);
+	assert.equal(callStdcall(DLL, 'Platform::Details::ControlBlock::__abi_Release', [cbAddr]), 0);
+	assert.equal(callStdcall(DLL, 'Platform::Details::ControlBlock::ResolveWeakReference', [cbAddr, iidBuf, outResolved]), S_OK);
+	assert.equal(mem.readU32(outResolved), 0);
+
+	// GetActivationFactory, CreateValue, ReCreateException
+	const hBtn = host.winrt.hstrings.createFromJs(mem, 'Windows.UI.Xaml.Controls.Button');
+	const outFactory = mem.heapAlloc(4, true);
+	writeGuid(mem, iidBuf, IID_IActivationFactory);
+	assert.equal(callStdcall(DLL, 'Platform::Details::GetActivationFactory', [hBtn, iidBuf, outFactory]), S_OK);
+	assert.notEqual(mem.readU32(outFactory), 0);
+
+	const valObj = callCdecl(DLL, 'Platform::Details::CreateValue', [4, 42]);
+	assert.notEqual(valObj, 0);
+	const exObj = callCdecl(DLL, 'Platform::Details::ReCreateException', [0x8007_0057]);
+	assert.notEqual(exObj, 0);
+
+	// EventSource lifecycle
+	const listPtr = mem.heapAlloc(4, true);
+	const tokenOut = mem.heapAlloc(8, true);
+	callCdecl(DLL, 'Platform::Details::EventSourceInitialize', [listPtr]);
+	const tok = callCdecl(DLL, 'Platform::Details::EventSourceAdd', [listPtr, 0, 0x0040_9900, tokenOut]);
+	assert.equal(mem.readU32(tokenOut), tok);
+	assert.equal(callCdecl(DLL, 'Platform::Details::EventSourceGetTargetArraySize', [listPtr]), 1);
+	callCdecl(DLL, 'Platform::Details::EventSourceRemove', [listPtr, 0, tok]);
+	assert.equal(callCdecl(DLL, 'Platform::Details::EventSourceGetTargetArraySize', [listPtr]), 0);
+	callCdecl(DLL, 'Platform::Details::EventSourceUninitialize', [listPtr]);
+
+	// __abi_WinRTraise* exception suite
+	assert.equal(callStdcall(DLL, '__abi_WinRTraiseException', [0x8000_4005]), 0x8000_4005);
+	assert.equal(callStdcall(DLL, '__abi_WinRTraiseCOMException', [0x8007_0005]), 0x8007_0005);
+	assert.equal(callStdcall(DLL, '__abi_WinRTraiseFailureException', []), 0x8000_4005);
+	assert.equal(callStdcall(DLL, '__abi_WinRTraiseOutOfMemoryException', []), 0x8007_000e);
+	assert.equal(callStdcall(DLL, '__abi_WinRTraiseInvalidArgumentException', []), 0x8007_0057);
+	assert.equal(callStdcall(DLL, '__abi_WinRTraiseNullReferenceException', []), 0x8000_4003);
+	assert.equal(callStdcall(DLL, '__abi_WinRTraiseNotImplementedException', []), 0x8000_4001);
+	assert.equal(callStdcall(DLL, '__abi_WinRTraiseAccessDeniedException', []), 0x8007_0005);
+	assert.equal(callStdcall(DLL, '__abi_WinRTraiseWrongThreadException', []), RPC_E_WRONG_THREAD);
+	assert.equal(callStdcall(DLL, '__abi_WinRTraiseDisconnectedException', []), RPC_E_DISCONNECTED);
+	assert.equal(callStdcall(DLL, '__abi_WinRTraiseChangedStateException', []), 0x8000_000c);
+	assert.equal(callStdcall(DLL, '__abi_WinRTraiseOutOfBoundsException', []), 0x8000_000b);
+	assert.equal(callStdcall(DLL, '__abi_WinRTraiseClassNotRegisteredException', []), REGDB_E_CLASSNOTREG);
+	assert.equal(host.crt.exceptions.length, 13);
+
+	// Console::WriteLine with HSTRING and raw UTF-16
+	const hMsg = host.winrt.hstrings.createFromJs(mem, 'Hello from C++/CX');
+	callCdecl(DLL, 'Platform::Details::Console::WriteLine', [hMsg]);
+	const wMsg = mem.allocStaticStringW('Raw wide line');
+	callCdecl(DLL, 'Platform::Details::Console::WriteLine', [wMsg]);
+	assert.deepEqual(host.crt.consoleOutput, ['Hello from C++/CX', 'Raw wide line']);
+
+	callCdecl(DLL, 'Platform::Details::UninitializeData', [0]);
+	assert.equal(host.crt.initializedData, false);
+});
+
+test('vcruntime140_app.dll & vcruntime140_1_app.dll: intrinsics, EH, RTTI, VCRT helpers', () => {
+	const { mem, callStdcall, callCdecl } = createHarness();
+	const DLL = 'vcruntime140_app.dll';
+	const DLL1 = 'vcruntime140_1_app.dll';
+
+	// memcpy, overlapping memmove, memset, memcmp, memchr
+	const bufA = mem.heapAlloc(32, true);
+	const bufB = mem.heapAlloc(32, true);
+	mem.writeCString(bufA, 'ABCDEFGH');
+	assert.equal(callCdecl(DLL, 'memcpy', [bufB, bufA, 9]), bufB);
+	assert.equal(mem.readCString(bufB), 'ABCDEFGH');
+	assert.equal(callCdecl(DLL, 'memcmp', [bufA, bufB, 8]), 0);
+	assert.equal(callCdecl(DLL, 'memmove', [bufB + 2, bufB, 6]), bufB + 2);
+	assert.equal(mem.readCString(bufB), 'ABABCDEF');
+	assert.equal(callCdecl(DLL, 'memset', [bufA, 0x5a, 4]), bufA);
+	assert.equal(mem.readCString(bufA), 'ZZZZEFGH');
+	assert.equal(callCdecl(DLL, 'memchr', [bufA, 0x45, 8]), bufA + 4);
+
+	// strchr, strrchr, strstr, wcschr, wcsrchr, wcsstr
+	const s = mem.allocStaticStringA('calc.exe.bak');
+	assert.equal(callCdecl(DLL, 'strchr', [s, '.'.charCodeAt(0)]), s + 4);
+	assert.equal(callCdecl(DLL, 'strrchr', [s, '.'.charCodeAt(0)]), s + 8);
+	assert.equal(callCdecl(DLL, 'strstr', [s, mem.allocStaticStringA('exe')]), s + 5);
+
+	const ws = mem.allocStaticStringW('calc.exe.bak');
+	assert.equal(callCdecl(DLL, 'wcschr', [ws, '.'.charCodeAt(0)]), ws + 8);
+	assert.equal(callCdecl(DLL, 'wcsrchr', [ws, '.'.charCodeAt(0)]), ws + 16);
+	assert.equal(callCdecl(DLL, 'wcsstr', [ws, mem.allocStaticStringW('exe')]), ws + 10);
+
+	// EH & RTTI
+	assert.equal(callCdecl(DLL, '__CxxFrameHandler3', []), 1);
+	assert.equal(callCdecl(DLL1, '__CxxFrameHandler4', []), 1);
+	callStdcall(DLL, '_CxxThrowException', [0x1234_5678, 0]);
+	const curExSlot = callCdecl(DLL, '__current_exception', []);
+	assert.equal(mem.readU32(curExSlot), 0x1234_5678);
+	assert.notEqual(callCdecl(DLL, '__current_exception_context', []), 0);
+
+	const exFrom = mem.heapAlloc(8, true);
+	const exTo = mem.heapAlloc(8, true);
+	mem.writeU32(exFrom, mem.allocStaticStringA('boom'));
+	mem.writeU8(exFrom + 4, 1);
+	callCdecl(DLL, '__std_exception_copy', [exFrom, exTo]);
+	assert.equal(mem.readCString(mem.readU32(exTo)), 'boom');
+	callCdecl(DLL, '__std_exception_destroy', [exTo]);
+	assert.equal(mem.readU32(exTo), 0);
+
+	const tiA = mem.heapAlloc(32, true);
+	const tiB = mem.heapAlloc(32, true);
+	mem.writeCString(tiA + 4, '.?AVCalculator@@');
+	mem.writeCString(tiB + 4, '.?AVCalculator@@');
+	assert.equal(callCdecl(DLL, '__std_type_info_compare', [tiA, tiB]), 0);
+	assert.equal(mem.readCString(callCdecl(DLL, '__std_type_info_name', [tiA])), '?AVCalculator@@');
+	assert.equal(callCdecl(DLL, '__std_type_info_hash', [tiA]), callCdecl(DLL, '__std_type_info_hash', [tiB]));
+
+	callCdecl(DLL, '_purecall', []);
+	const cs = mem.heapAlloc(24, true);
+	assert.equal(callStdcall(DLL, '__vcrt_InitializeCriticalSectionEx', [cs, 4000, 0]), 1);
+	assert.equal(callStdcall(DLL, '__vcrt_GetModuleHandleW', [0]), 0x0040_0000);
+	assert.notEqual(callStdcall(DLL, '__vcrt_LoadLibraryExW', [mem.allocStaticStringW('kernel32.dll'), 0, 0]), 0);
+});
+
+test('msvcp140_app.dll & concrt140_app.dll: mutex, condvar, perf, error maps, atomic wait, Concurrency', () => {
+	const { mem, cpu, host, callStdcall, callCdecl } = createHarness();
+	const MSVCP = 'msvcp140_app.dll';
+	const ATOMIC = 'msvcp140_atomic_wait.dll';
+	const CONCRT = 'concrt140_app.dll';
+
+	// _X* throwers (including mangled std::_Xout_of_range)
+	callCdecl(MSVCP, '?_Xout_of_range@std@@YAXPEBD@Z', [mem.allocStaticStringA('index out of bounds')]);
+	callCdecl(MSVCP, '_Xlength_error', [mem.allocStaticStringA('vector too long')]);
+	callCdecl(MSVCP, '_Xbad_alloc', []);
+	callCdecl(MSVCP, '_Xbad_function_call', []);
+	callCdecl(MSVCP, '_Xinvalid_argument', [mem.allocStaticStringA('bad arg')]);
+	callCdecl(MSVCP, '_Xoverflow_error', [mem.allocStaticStringA('overflow')]);
+	callCdecl(MSVCP, '_Xruntime_error', [mem.allocStaticStringA('runtime')]);
+	assert.equal(host.crt.exceptions.length, 7);
+	assert.equal(host.crt.exceptions[0].message, 'index out of bounds');
+
+	// _Mtx_* lifecycle
+	const mtx = mem.heapAlloc(48, true);
+	assert.equal(callCdecl(MSVCP, '_Mtx_init_in_situ', [mtx, 1]), 0);
+	assert.equal(callCdecl(MSVCP, '_Mtx_current_owns', [mtx]), 0);
+	assert.equal(callCdecl(MSVCP, '_Mtx_lock', [mtx]), 0);
+	assert.equal(callCdecl(MSVCP, '_Mtx_current_owns', [mtx]), 1);
+	assert.equal(callCdecl(MSVCP, '_Mtx_trylock', [mtx]), 3); // busy (non-recursive)
+	assert.equal(callCdecl(MSVCP, '_Mtx_unlock', [mtx]), 0);
+	assert.equal(callCdecl(MSVCP, '_Mtx_trylock', [mtx]), 0);
+	assert.equal(callCdecl(MSVCP, '_Mtx_unlock', [mtx]), 0);
+	assert.equal(callCdecl(MSVCP, '_Mtx_destroy_in_situ', [mtx]), 0);
+
+	// _Cnd_* & _Thrd_* & _Query_perf_*
+	const cnd = mem.heapAlloc(40, true);
+	assert.equal(callCdecl(MSVCP, '_Cnd_init_in_situ', [cnd]), 0);
+	assert.equal(callCdecl(MSVCP, '_Cnd_wait', [cnd, mtx]), 0);
+	assert.equal(callCdecl(MSVCP, '_Cnd_timedwait', [cnd, mtx, 0]), 0);
+	assert.equal(callCdecl(MSVCP, '_Cnd_signal', [cnd]), 0);
+	assert.equal(callCdecl(MSVCP, '_Cnd_broadcast', [cnd]), 0);
+	assert.equal(callCdecl(MSVCP, '_Cnd_destroy_in_situ', [cnd]), 0);
+
+	assert.equal(callCdecl(MSVCP, '_Thrd_id', []), 1204);
+	assert.equal(callCdecl(MSVCP, '_Thrd_hardware_concurrency', []), 4);
+	assert.equal(callCdecl(MSVCP, '_Thrd_yield', []), 0);
+	assert.equal(callCdecl(MSVCP, '_Thrd_sleep', [0]), 0);
+
+	const freqLo = callCdecl(MSVCP, '_Query_perf_frequency', []);
+	assert.equal(freqLo, 10_000_000);
+	const c1Lo = callCdecl(MSVCP, '_Query_perf_counter', []);
+	const c1 = (BigInt(cpu.edx >>> 0) << 32n) | BigInt(c1Lo >>> 0);
+	const c2Lo = callCdecl(MSVCP, '_Query_perf_counter', []);
+	const c2 = (BigInt(cpu.edx >>> 0) << 32n) | BigInt(c2Lo >>> 0);
+	assert.ok(c2 > c1);
+
+	// Error maps, locale, atomic wait
+	assert.equal(mem.readCString(callCdecl(MSVCP, '_Syserror_map', [22])), 'invalid argument');
+	assert.equal(callCdecl(MSVCP, '_Winerror_map', [5]), 13);
+	assert.notEqual(callCdecl(MSVCP, 'std::locale::_Getgloballocale', []), 0);
+	assert.equal(callStdcall(ATOMIC, '__std_atomic_wait_direct', [0, 0, 4, 0]), 1);
+	assert.equal(callStdcall(ATOMIC, '__std_atomic_notify_one_direct', [0]), 0);
+	assert.equal(callStdcall(ATOMIC, '__std_atomic_notify_all_direct', [0]), 0);
+
+	// concrt140_app.dll: CurrentScheduler, Context, event, reader_writer_lock, critical_section, Alloc/Free
+	assert.notEqual(callCdecl(CONCRT, 'Concurrency::details::CurrentScheduler::Get', []), 0);
+	assert.equal(callCdecl(CONCRT, 'Concurrency::details::CurrentScheduler::GetNumberOfVirtualProcessors', []), 4);
+	assert.equal(callCdecl(CONCRT, 'Concurrency::Context::Yield', []), 0);
+
+	const ev = mem.heapAlloc(16, true);
+	callCdecl(CONCRT, '??0event@Concurrency@@QEAA@XZ', [ev]);
+	assert.equal(callCdecl(CONCRT, 'Concurrency::event::_Wait', [ev, 0]), COOPERATIVE_WAIT_TIMEOUT);
+	callCdecl(CONCRT, '?_Set@event@Concurrency@@QAEXXZ', [ev]);
+	assert.equal(callCdecl(CONCRT, 'Concurrency::event::_Wait', [ev, 0]), 0);
+	callCdecl(CONCRT, 'Concurrency::event::_Reset', [ev]);
+	assert.equal(callCdecl(CONCRT, 'Concurrency::event::_Wait', [ev, 0]), COOPERATIVE_WAIT_TIMEOUT);
+	callCdecl(CONCRT, '??1event@Concurrency@@QEAA@XZ', [ev]);
+
+	const rw = mem.heapAlloc(16, true);
+	callCdecl(CONCRT, 'Concurrency::reader_writer_lock::ctor', [rw]);
+	callCdecl(CONCRT, 'Concurrency::reader_writer_lock::lock_read', [rw]);
+	assert.equal(callCdecl(CONCRT, 'Concurrency::reader_writer_lock::try_lock', [rw]), 0);
+	callCdecl(CONCRT, 'Concurrency::reader_writer_lock::unlock', [rw]);
+	assert.equal(callCdecl(CONCRT, 'Concurrency::reader_writer_lock::try_lock', [rw]), 1);
+	assert.equal(callCdecl(CONCRT, 'Concurrency::reader_writer_lock::try_lock_read', [rw]), 0);
+	callCdecl(CONCRT, 'Concurrency::reader_writer_lock::unlock', [rw]);
+
+	const csec = mem.heapAlloc(16, true);
+	callCdecl(CONCRT, 'Concurrency::critical_section::ctor', [csec]);
+	callCdecl(CONCRT, 'Concurrency::critical_section::lock', [csec]);
+	assert.equal(callCdecl(CONCRT, 'Concurrency::critical_section::try_lock', [csec]), 0);
+	callCdecl(CONCRT, 'Concurrency::critical_section::unlock', [csec]);
+	assert.equal(callCdecl(CONCRT, 'Concurrency::critical_section::try_lock', [csec]), 1);
+	callCdecl(CONCRT, 'Concurrency::critical_section::unlock', [csec]);
+
+	const cMem = callCdecl(CONCRT, '?Alloc@Concurrency@@YAPEAX_K@Z', [128]);
+	assert.notEqual(cMem, 0);
+	callCdecl(CONCRT, '?Free@Concurrency@@YAXPEAX@Z', [cMem]);
+});
+
+test('api-ms-win-crt-*-l1-1-0.dll: runtime, heap, string, stdio, math, convert, locale, time, env, fs, utility', () => {
+	const { mem, callCdecl, callCdeclF64 } = createHarness();
+
+	// Runtime
+	const RT = 'api-ms-win-crt-runtime-l1-1-0.dll';
+	assert.equal(callCdecl(RT, '_initterm', [0, 0]), 0);
+	assert.equal(callCdecl(RT, '_initterm_e', [0, 0]), 0);
+	assert.equal(callCdecl(RT, '_configure_wide_argv', [1]), 0);
+	assert.equal(callCdecl(RT, '_initialize_wide_environment', []), 0);
+	const wenv = callCdecl(RT, '_get_initial_wide_environment', []);
+	assert.notEqual(wenv, 0);
+	assert.ok(mem.readWString(mem.readU32(wenv)).includes('='));
+
+	const argcPtr = callCdecl(RT, '__p___argc', []);
+	assert.equal(mem.readU32(argcPtr), 1);
+	const wargvPtrPtr = callCdecl(RT, '__p___wargv', []);
+	const wargvArr = mem.readU32(wargvPtrPtr);
+	assert.ok(mem.readWString(mem.readU32(wargvArr)).endsWith('.exe'));
+
+	const onexitTbl = mem.heapAlloc(12, true);
+	assert.equal(callCdecl(RT, '_initialize_onexit_table', [onexitTbl]), 0);
+	assert.equal(callCdecl(RT, '_register_onexit_function', [onexitTbl, 0x0040_2200]), 0);
+	assert.equal(callCdecl(RT, '_execute_onexit_table', [onexitTbl]), 0);
+	assert.equal(callCdecl(RT, '_crt_atexit', [0x0040_3300]), 0);
+
+	// Heap (+ _o_ private wrappers)
+	const HEAP = 'api-ms-win-crt-heap-l1-1-0.dll';
+	const m1 = callCdecl(HEAP, 'malloc', [64]);
+	assert.notEqual(m1, 0);
+	const m2 = callCdecl(HEAP, 'realloc', [m1, 128]);
+	assert.notEqual(m2, 0);
+	callCdecl(HEAP, 'free', [m2]);
+	const c1 = callCdecl(HEAP, 'calloc', [4, 16]);
+	assert.equal(mem.readU32(c1), 0);
+	callCdecl(HEAP, '_o_free', [c1]);
+	const om = callCdecl('api-ms-win-crt-private-l1-1-0.dll', '_o_malloc', [32]);
+	assert.notEqual(om, 0);
+	callCdecl('api-ms-win-crt-private-l1-1-0.dll', '_o_free', [om]);
+
+	// String
+	const STR = 'api-ms-win-crt-string-l1-1-0.dll';
+	assert.equal(callCdecl(STR, 'strlen', [mem.allocStaticStringA('vibeOS')]), 6);
+	assert.equal(callCdecl(STR, 'wcslen', [mem.allocStaticStringW('Calculator')]), 10);
+	assert.equal(callCdecl(STR, '_wcsicmp', [mem.allocStaticStringW('WinUI'), mem.allocStaticStringW('winui')]), 0);
+
+	// Stdio
+	const STDIO = 'api-ms-win-crt-stdio-l1-1-0.dll';
+	assert.notEqual(callCdecl(STDIO, '__acrt_iob_func', [1]), 0);
+
+	// Math
+	const MATH = 'api-ms-win-crt-math-l1-1-0.dll';
+	assert.equal(callCdeclF64(MATH, 'sqrt', [81]), 9);
+	assert.equal(callCdeclF64(MATH, 'pow', [2, 10]), 1024);
+	assert.equal(callCdeclF64(MATH, '_o_fabs', [-42.5]), 42.5);
+
+	// Convert
+	const CVT = 'api-ms-win-crt-convert-l1-1-0.dll';
+	assert.equal(callCdecl(CVT, 'atoi', [mem.allocStaticStringA('1337')]), 1337);
+	assert.equal(callCdecl(CVT, '_wtoi', [mem.allocStaticStringW('-42')]) | 0, -42);
+	assert.equal(callCdecl(CVT, 'strtol', [mem.allocStaticStringA('0xFF'), 0, 0]), 255);
+
+	// Locale, Time, Environment, Filesystem, Utility
+	assert.equal(mem.readCString(callCdecl('api-ms-win-crt-locale-l1-1-0.dll', 'setlocale', [0, 0])), 'C');
+	const tBuf = mem.heapAlloc(8, true);
+	callCdecl('api-ms-win-crt-time-l1-1-0.dll', '_time64', [tBuf]);
+	assert.ok(mem.readU64(tBuf) > 1_700_000_000n);
+
+	const ENV = 'api-ms-win-crt-environment-l1-1-0.dll';
+	assert.equal(mem.readCString(callCdecl(ENV, 'getenv', [mem.allocStaticStringA('SystemRoot')])), 'C:\\Windows');
+	callCdecl(ENV, '_putenv_s', [mem.allocStaticStringA('VIBE_TEST'), mem.allocStaticStringA('ok')]);
+	assert.equal(mem.readWString(callCdecl(ENV, '_wgetenv', [mem.allocStaticStringW('VIBE_TEST')])), 'ok');
+
+	const FS = 'api-ms-win-crt-filesystem-l1-1-0.dll';
+	assert.equal(mem.readWString(callCdecl(FS, '_wgetcwd', [0, 64])), 'C:\\');
+	assert.equal(callCdecl(FS, '_waccess', [mem.allocStaticStringW('C:\\'), 0]), 0);
+
+	const UTIL = 'api-ms-win-crt-utility-l1-1-0.dll';
+	callCdecl(UTIL, 'srand', [12345]);
+	const r1 = callCdecl(UTIL, 'rand', []);
+	callCdecl(UTIL, 'srand', [12345]);
+	assert.equal(callCdecl(UTIL, 'rand', []), r1);
+	assert.equal(callCdecl(UTIL, 'abs', [-99 >>> 0]), 99);
+	assert.equal(callCdecl(UTIL, '_rotl', [0x8000_0001, 1]), 0x0000_0003);
 });

@@ -295,19 +295,19 @@ export class JavaVm implements LwjglNativeTarget {
 		this.stderr = options.stderr ?? ((t) => console.error(t));
 
 		const defaultProps: Record<string, string> = {
-			'java.version': '1.8.0_432-vibeDOS',
+			'java.version': '1.8.0_472-vibeDOS',
 			'java.vendor': 'vibeDOS Temurin 8',
-			'java.home': '/jre',
-			'os.name': 'Linux',
-			'os.arch': 'amd64',
-			'os.version': '6.1',
-			'file.separator': '/',
-			'path.separator': ':',
-			'line.separator': '\n',
+			'java.home': 'C:\\jre',
+			'os.name': 'Windows 10',
+			'os.arch': 'x86',
+			'os.version': '10.0',
+			'file.separator': '\\',
+			'path.separator': ';',
+			'line.separator': '\r\n',
 			'user.name': 'Player',
-			'user.home': '/home/user',
-			'user.dir': '/home/user/.minecraft',
-			'java.io.tmpdir': '/tmp',
+			'user.home': 'C:\\Users\\Player',
+			'user.dir': 'C:\\Users\\Player\\.minecraft',
+			'java.io.tmpdir': 'C:\\Temp',
 			...options.systemProperties,
 		};
 		for (const [k, v] of Object.entries(defaultProps)) {

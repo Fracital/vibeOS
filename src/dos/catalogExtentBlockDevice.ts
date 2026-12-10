@@ -408,6 +408,33 @@ export class CatalogExtentBlockDevice implements IdeBlockDevice {
 		return lo;
 	}
 
+	// Collect all unloaded packIds whose extents overlap [lba, lba + count).
+	collectMissingPackIdsForRange(lba: number, count: number): number[] {
+		if (count <= 0 || this.extentCount === 0) return [];
+		const endLba = lba + count;
+		const ext = this.extents;
+		let idx = this.findFirstExtentAtOrAfter(lba);
+		let missing: number[] | null = null;
+		let seen: Set<number> | null = null;
+		while (idx < this.extentCount) {
+			const base = idx << 2;
+			const extStart = ext[base];
+			if (extStart >= endLba) break;
+			const packId = ext[base + 2];
+			if (packId < this.packs.length && this.packs[packId] === null) {
+				if (missing === null) {
+					missing = [packId];
+					seen = new Set<number>([packId]);
+				} else if (!seen!.has(packId)) {
+					seen!.add(packId);
+					missing.push(packId);
+				}
+			}
+			idx++;
+		}
+		return missing ?? [];
+	}
+
 	private resolvePack(packId: number): Uint8Array | null {
 		let pack = this.packs[packId];
 		if (pack !== null) return pack;

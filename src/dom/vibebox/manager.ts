@@ -36,7 +36,7 @@ import {
 } from './model';
 import { connectedVmIds } from './network';
 import { powerOffVmRuntime, saveVmStateAndClose, sendVmAcpiShutdown } from './runtime';
-import { runningSessions } from './v86Bridge';
+import { runningSessions } from './session';
 import { openVmSettings } from './settings';
 import { openNewVmWizard, vbIconEl, vbIconHtml, vbIconUrl, vbOsIconFile, vbStateIconFile } from './wizard';
 import {
@@ -343,7 +343,6 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 			let selectedVmId: string | null = options?.selectVmId ?? null;
 			let vmSubMode: VmSubMode = 'details';
 			let searchQuery = '';
-			let engineFilter: 'all' | 'vibedos' | 'v86' | 'doswasmx' | 'unkernel' = 'all';
 			const collapsedGroups = new Set<string>();
 			const collapsedCards = new Set<string>();
 			let selectedSnapId: string | null = null;
@@ -1291,26 +1290,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 				searchQuery = text.trim().toLowerCase();
 				renderVmList();
 			});
-			const engineSelect = document.createElement('select');
-			engineSelect.className = 'vibebox-engine-filter';
-			engineSelect.title = 'Filter by emulation engine';
-			for (const [value, label] of [
-				['all', 'All'],
-				['vibedos', 'vibeDOS'],
-				['v86', 'v86'],
-				['doswasmx', 'DosWasmX'],
-				['unkernel', 'unkernel'],
-			] as const) {
-				const opt = document.createElement('option');
-				opt.value = value;
-				opt.textContent = label;
-				engineSelect.appendChild(opt);
-			}
-			engineSelect.addEventListener('change', () => {
-				engineFilter = engineSelect.value as typeof engineFilter;
-				renderVmList();
-			});
-			searchWrap.append(searchInput.element, engineSelect);
+			searchWrap.append(searchInput.element);
 
 			const vmListEl = document.createElement('div');
 			vmListEl.className = 'vibebox-vm-list';
@@ -1444,19 +1424,15 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 
 				vmListEl.replaceChildren();
 				const allVms = vibeBoxStore.getVms();
-				const byEngine =
-					engineFilter === 'all'
-						? allVms
-						: allVms.filter((vm) => (vm.engine ?? 'v86') === engineFilter);
 				const filtered = searchQuery
-					? byEngine.filter(
+					? allVms.filter(
 							(vm) =>
 								vm.name.toLowerCase().includes(searchQuery) ||
 								vm.osLabel.toLowerCase().includes(searchQuery) ||
 								vm.group.toLowerCase().includes(searchQuery) ||
-								(vm.engine ?? 'v86').toLowerCase().includes(searchQuery)
+								'vibedos'.includes(searchQuery)
 						)
-					: byEngine;
+					: allVms;
 
 				const groupOrder: string[] = [...VM_GROUPS, 'Systems', 'Games'];
 				for (const vm of filtered) {
@@ -1720,18 +1696,11 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 					cdrom: 'Optical',
 					hda: 'Hard Disk',
 				};
-				const engineLabel =
-					vm.engine === 'unkernel'
-						? `unkernel Linux SMP (${vm.cpuCount ?? 4} vCPUs, aarch64 JIT)`
-						: vm.engine === 'doswasmx'
-							? 'DosWasmX (DOSBox-X WASM)'
-							: vm.engine === 'vibedos'
-								? `vibeDOS (${vm.cpuCount ?? 2} cores, WASM32 Arena JIT + WebGPU)`
-								: 'v86 WASM JIT';
+				const engineLabel = `vibeDOS (${vm.cpuCount ?? 2} cores, WASM32 Arena JIT + WebGPU)`;
 				leftCol.appendChild(
 					makeDetailsCard(vm, 'system', 'System', 'chipset_24px.png', 'system', [
 						['Base Memory:', `${vm.memoryMb} MB`],
-						['Processors:', vm.engine === 'unkernel' ? `${vm.cpuCount ?? 4} (SMP Web Workers)` : vm.engine === 'vibedos' ? `${vm.cpuCount ?? 2} (Multithreaded Web Workers)` : '1'],
+						['Processors:', `${vm.cpuCount ?? 2} (Multithreaded Web Workers)`],
 						['Boot Order:', vm.bootOrder.map((b) => bootNames[b]).join(', ')],
 						['Acceleration:', `${engineLabel}${vm.acpi ? ', ACPI' : ''}${vm.fastBoot ? ', Fast Boot' : ''}`],
 					])

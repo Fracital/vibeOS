@@ -1,0 +1,454 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { test } from 'node:test';
+import { registerHooks } from 'node:module';
+import { fileURLToPath } from 'node:url';
+
+registerHooks({
+	resolve(specifier, context, next) {
+		if (specifier.startsWith('.') && !/\.[a-z]+$/.test(specifier)) {
+			const parentDir = context.parentURL ? path.dirname(fileURLToPath(context.parentURL)) : process.cwd();
+			const candidate = path.resolve(parentDir, specifier);
+			if (fs.existsSync(candidate + '.ts')) return next(specifier + '.ts', context);
+			if (fs.existsSync(path.join(candidate, 'index.ts'))) return next(specifier + '/index.ts', context);
+		}
+		return next(specifier, context);
+	},
+});
+
+const { GuestMemory, PEB_ADDR, TEB_ADDR } = await import('./memory.ts');
+const { HleImportRegistry, loadPe64, ModuleLoader } = await import('./peLoader.ts');
+const { X64HleCpu } = await import('./x64Hle.ts');
+const { X86HleKernel } = await import('./runner.ts');
+const { NtKernel } = await import('../ntoskrnl.ts');
+
+const enc = new TextEncoder();
+
+function createMemoryFs() {
+	const files = new Map();
+	const dirs = new Set(['/']);
+	return {
+		async exists(p) { return files.has(p) || dirs.has(p); },
+		async mkdir(p) { dirs.add(p); },
+		async stat(p) {
+			if (dirs.has(p)) return { isDirectory: true, size: 0, mtime: 0 };
+			const b = files.get(p);
+			return b ? { isDirectory: false, size: b.length, mtime: 0 } : null;
+		},
+		async readdir() { return []; },
+		async readFile(p) { return new TextDecoder().decode(files.get(p) ?? new Uint8Array()); },
+		async readFileBytes(p) { return files.get(p) ?? new Uint8Array(); },
+		async writeFile(p, d) {
+			files.set(p, typeof d === 'string' ? enc.encode(d) : new Uint8Array(d));
+		},
+		async unlink(p) { files.delete(p); },
+		async rmdir(p) { dirs.delete(p); },
+		async rename(a, b) {
+			const v = files.get(a);
+			if (v) {
+				files.set(b, v);
+				files.delete(a);
+			}
+		},
+	};
+}
+
+/**
+ * Minimal synthetic PE32+ (AMD64, Optional Header magic 0x020B) builder with
+ * .text (RVA 0x1000), .rdata (RVA 0x2000, including 64-bit IAT + import table),
+ * and .reloc (RVA 0x3000, IMAGE_REL_BASED_DIR64 entries).
+ */
+function buildPe64({
+	imageBase = 0x1_4000_0000n,
+	imports = [],
+	code = new Uint8Array([0x31, 0xc0, 0xc3]),
+	rdataPayload = new Uint8Array(0),
+	relocOffsetsInRdata = [],
+} = {}) {
+	const FILE_ALIGN = 0x200;
+	const TEXT_RVA = 0x1000;
+	const RDATA_RVA = 0x2000;
+	const RELOC_RVA = 0x3000;
+	const SIZE_OF_IMAGE = 0x4000;
+
+	const TEXT_RAW = 0x400;
+	const RDATA_RAW = 0x800;
+	const RELOC_RAW = 0xc00;
+	const TOTAL_SIZE = 0x1000;
+
+	const buf = new Uint8Array(TOTAL_SIZE);
+	const view = new DataView(buf.buffer);
+
+	// DOS header
+	view.setUint16(0x00, 0x5a4d, true); // 'MZ'
+	view.setUint32(0x3c, 0x80, true); // e_lfanew
+
+	// PE signature + COFF header at 0x80
+	const peOff = 0x80;
+	view.setUint32(peOff, 0x0000_4550, true); // 'PE\0\0'
+	const coffOff = peOff + 4;
+	view.setUint16(coffOff + 0, 0x8664, true); // Machine = AMD64
+	view.setUint16(coffOff + 2, 3, true); // NumberOfSections = 3 (.text, .rdata, .reloc)
+	view.setUint16(coffOff + 16, 0xf0, true); // SizeOfOptionalHeader = 240 (PE32+)
+	view.setUint16(coffOff + 18, 0x0022, true); // EXECUTABLE_IMAGE | LARGE_ADDRESS_AWARE
+
+	// Optional Header (PE32+) at coffOff + 20 = 0x98
+	const optOff = coffOff + 20;
+	view.setUint16(optOff + 0, 0x020b, true); // PE32+ magic
+	view.setUint32(optOff + 16, TEXT_RVA, true); // AddressOfEntryPoint
+	view.setBigUint64(optOff + 24, imageBase, true); // 64-bit ImageBase
+	view.setUint32(optOff + 32, 0x1000, true); // SectionAlignment
+	view.setUint32(optOff + 36, FILE_ALIGN, true); // FileAlignment
+	view.setUint16(optOff + 40, 10, true); // MajorOSVersion
+	view.setUint32(optOff + 56, SIZE_OF_IMAGE, true); // SizeOfImage
+	view.setUint32(optOff + 60, 0x400, true); // SizeOfHeaders
+	view.setUint16(optOff + 68, 3, true); // WINDOWS_CUI
+	view.setUint32(optOff + 108, 16, true); // NumberOfRvaAndSizes
+
+	const dataDirOff = optOff + 112;
+
+	// Build .rdata: [payload (aligned to 16)] [IAT (8-byte slots)] [Import Descriptors] [Hint/Names + DLL names]
+	let rdataCursor = 0;
+	buf.set(rdataPayload, RDATA_RAW + rdataCursor);
+	rdataCursor = (rdataPayload.length + 15) & ~15;
+
+	const iatSlots = new Map();
+	if (imports.length > 0) {
+		const iatStart = rdataCursor;
+		const iatByDll = [];
+		for (const group of imports) {
+			const groupIatRva = RDATA_RVA + rdataCursor;
+			iatByDll.push({ ...group, iatRva: groupIatRva, iatOff: rdataCursor });
+			for (let i = 0; i < group.funcs.length; i++) {
+				iatSlots.set(`${group.dll.toLowerCase()}!${group.funcs[i]}`, RDATA_RVA + rdataCursor);
+				rdataCursor += 8;
+			}
+			rdataCursor += 8; // null terminator
+		}
+
+		const idtRva = RDATA_RVA + rdataCursor;
+		const idtOff = rdataCursor;
+		const idtSize = (imports.length + 1) * 20;
+		rdataCursor += idtSize;
+
+		// Write DLL names and Hint/Name entries
+		for (let g = 0; g < iatByDll.length; g++) {
+			const group = iatByDll[g];
+			const dllNameRva = RDATA_RVA + rdataCursor;
+			const dllBytes = enc.encode(group.dll + '\0');
+			buf.set(dllBytes, RDATA_RAW + rdataCursor);
+			rdataCursor = (rdataCursor + dllBytes.length + 1) & ~1;
+
+			// Fill IAT with RVAs to Hint/Name entries (used as both ILT and IAT)
+			for (let i = 0; i < group.funcs.length; i++) {
+				const hnRva = RDATA_RVA + rdataCursor;
+				view.setUint16(RDATA_RAW + rdataCursor, 0, true); // Hint
+				const fnBytes = enc.encode(group.funcs[i] + '\0');
+				buf.set(fnBytes, RDATA_RAW + rdataCursor + 2);
+				rdataCursor = (rdataCursor + 2 + fnBytes.length + 1) & ~1;
+				view.setBigUint64(RDATA_RAW + group.iatOff + i * 8, BigInt(hnRva), true);
+			}
+
+			const descOff = RDATA_RAW + idtOff + g * 20;
+			view.setUint32(descOff + 0, group.iatRva, true); // OriginalFirstThunk
+			view.setUint32(descOff + 12, dllNameRva, true); // Name
+			view.setUint32(descOff + 16, group.iatRva, true); // FirstThunk
+		}
+
+		// Import Data Directory (index 1)
+		view.setUint32(dataDirOff + 1 * 8 + 0, idtRva, true);
+		view.setUint32(dataDirOff + 1 * 8 + 4, idtSize, true);
+		// Keep iatStart referenced so lint is happy
+		void iatStart;
+	}
+
+	// Build .reloc with IMAGE_REL_BASED_DIR64 (type 10) entries for RDATA_RVA
+	if (relocOffsetsInRdata.length > 0) {
+		const paddedCount = relocOffsetsInRdata.length + (relocOffsetsInRdata.length & 1);
+		const blockSize = 8 + paddedCount * 2;
+		view.setUint32(RELOC_RAW + 0, RDATA_RVA, true);
+		view.setUint32(RELOC_RAW + 4, blockSize, true);
+		for (let i = 0; i < relocOffsetsInRdata.length; i++) {
+			const entry = (10 << 12) | (relocOffsetsInRdata[i] & 0x0fff);
+			view.setUint16(RELOC_RAW + 8 + i * 2, entry, true);
+		}
+		view.setUint32(dataDirOff + 5 * 8 + 0, RELOC_RVA, true);
+		view.setUint32(dataDirOff + 5 * 8 + 4, blockSize, true);
+	}
+
+	// Copy .text
+	buf.set(code, TEXT_RAW);
+
+	// Section headers at optOff + 0xf0 = 0x188
+	const secOff = optOff + 0xf0;
+	const sections = [
+		{ name: '.text', vsize: 0x400, rva: TEXT_RVA, rsize: 0x400, raw: TEXT_RAW, chars: 0x6000_0020 },
+		{ name: '.rdata', vsize: 0x400, rva: RDATA_RVA, rsize: 0x400, raw: RDATA_RAW, chars: 0x4000_0040 },
+		{ name: '.reloc', vsize: 0x200, rva: RELOC_RVA, rsize: 0x200, raw: RELOC_RAW, chars: 0x4200_0040 },
+	];
+	for (let i = 0; i < sections.length; i++) {
+		const s = sections[i];
+		const o = secOff + i * 40;
+		buf.set(enc.encode(s.name), o);
+		view.setUint32(o + 8, s.vsize, true);
+		view.setUint32(o + 12, s.rva, true);
+		view.setUint32(o + 16, s.rsize, true);
+		view.setUint32(o + 20, s.raw, true);
+		view.setUint32(o + 36, s.chars, true);
+	}
+
+	return { bytes: buf, textRva: TEXT_RVA, rdataRva: RDATA_RVA, iatSlots };
+}
+
+test('PE32+ loader rebases 64-bit ImageBase via IMAGE_REL_BASED_DIR64, patches 64-bit IAT, and initializes TEB64/PEB64', () => {
+	const rdata = new Uint8Array(16);
+	const rdataView = new DataView(rdata.buffer);
+	// 64-bit pointer targeting ImageBase + 0x2008 (0x140002008)
+	rdataView.setBigUint64(0, 0x1_4000_2008n, true);
+	rdataView.setBigUint64(8, 0x1122_3344_5566_7788n, true);
+
+	const { bytes, rdataRva, iatSlots } = buildPe64({
+		imageBase: 0x1_4000_0000n,
+		imports: [{ dll: 'kernel32.dll', funcs: ['GetCurrentProcessId', 'ExitProcess'] }],
+		rdataPayload: rdata,
+		relocOffsetsInRdata: [0],
+	});
+
+	const mem = new GuestMemory();
+	const imports = new HleImportRegistry();
+	const loaded = loadPe64(bytes, mem, imports);
+
+	assert.equal(loaded.info.isPe32Plus, true);
+	assert.equal(loaded.loadBase, 0x0040_0000);
+	assert.equal(loaded.relocationsApplied, 1);
+
+	// Verify DIR64 relocation rebased 0x1_4000_2008 -> 0x0040_2008
+	const relocatedPtr = mem.readU64(loaded.loadBase + rdataRva);
+	assert.equal(relocatedPtr, 0x0000_0000_0040_2008n);
+
+	// Verify 64-bit IAT slot was patched with synthetic HLE thunk address
+	const exitIatRva = iatSlots.get('kernel32.dll!ExitProcess');
+	const patchedThunk = mem.readU64(loaded.loadBase + exitIatRva);
+	const entry = imports.resolve(Number(patchedThunk));
+	assert.equal(entry?.dllName, 'kernel32.dll');
+	assert.equal(entry?.funcName, 'ExitProcess');
+
+	// Verify TEB64 at GS:[0x30] (self) and GS:[0x60] (PEB64)
+	assert.equal(mem.readU64(TEB_ADDR + 0x30), BigInt(TEB_ADDR));
+	assert.equal(mem.readU64(TEB_ADDR + 0x60), BigInt(PEB_ADDR));
+	assert.equal(mem.readU64(PEB_ADDR + 0x10), BigInt(loaded.loadBase));
+});
+
+test('X64HleCpu executes REX, RIP-relative loads, GS: TEB64 reads, and Windows x64 fastcall ABI', () => {
+	const mem = new GuestMemory();
+	mem.initTebPeb64(0x0040_0000, 1234, 5678);
+	const cpu = new X64HleCpu(mem);
+
+	// Place a 64-bit constant at 0x0040_1100 and code at 0x0040_1000:
+	//   mov rax, gs:[0x30]              ; 65 48 8b 04 25 30 00 00 00
+	//   mov r8,  gs:[0x60]              ; 65 4c 8b 04 25 60 00 00 00
+	//   mov r9,  [rip + disp32]         ; 4c 8b 0d <disp32>  (loads from 0x401100)
+	//   add rax, r9                     ; 4c 01 c8
+	//   int3                            ; cc
+	const codeAddr = 0x0040_1000;
+	const dataAddr = 0x0040_1100;
+	mem.ensureCapacity(0x0041_0000);
+	mem.writeU64(dataAddr, 0x0000_0001_0000_0020n);
+
+	// Length of first two instructions: 9 + 9 = 18; third instruction is 7 bytes -> next RIP = 0x401000 + 25 = 0x401019
+	const disp = dataAddr - (codeAddr + 25);
+	const code = new Uint8Array([
+		0x65, 0x48, 0x8b, 0x04, 0x25, 0x30, 0x00, 0x00, 0x00,
+		0x65, 0x4c, 0x8b, 0x04, 0x25, 0x60, 0x00, 0x00, 0x00,
+		0x4c, 0x8b, 0x0d, disp & 0xff, (disp >> 8) & 0xff, (disp >> 16) & 0xff, (disp >> 24) & 0xff,
+		0x4c, 0x01, 0xc8,
+		0xcc,
+	]);
+	mem.writeBytes(codeAddr, code);
+	cpu.rip = BigInt(codeAddr);
+
+	let hitInt3 = false;
+	for (let i = 0; i < 10; i++) {
+		const res = cpu.step();
+		if (res.kind === 'int3') {
+			hitInt3 = true;
+			break;
+		}
+	}
+
+	assert.equal(hitInt3, true);
+	assert.equal(cpu.r8, BigInt(PEB_ADDR));
+	assert.equal(cpu.r9, 0x0000_0001_0000_0020n);
+	assert.equal(cpu.rax, BigInt(TEB_ADDR) + 0x0000_0001_0000_0020n);
+
+	// Verify Windows x64 fastcall ABI: RCX, RDX, R8, R9, [RSP+0x28], [RSP+0x30]
+	const sp = 0x001f_e000;
+	cpu.rsp = BigInt(sp);
+	cpu.rcx = 0x11n;
+	cpu.rdx = 0x22n;
+	cpu.r8 = 0x33n;
+	cpu.r9 = 0x44n;
+	mem.writeU64(sp + 0x00, 0x0040_9999n); // return RIP
+	mem.writeU64(sp + 0x28, 0x55n); // 5th arg (after 32-byte shadow space)
+	mem.writeU64(sp + 0x30, 0x66n); // 6th arg
+
+	assert.equal(cpu.readArg64(0), 0x11n);
+	assert.equal(cpu.readArg64(1), 0x22n);
+	assert.equal(cpu.readArg64(2), 0x33n);
+	assert.equal(cpu.readArg64(3), 0x44n);
+	assert.equal(cpu.readArg64(4), 0x55n);
+	assert.equal(cpu.readArg64(5), 0x66n);
+
+	// returnX64 sets RAX, pops 8-byte RIP, and leaves caller-owned shadow/arg stack untouched
+	cpu.returnX64(0x1234_5678_9abc_def0n);
+	assert.equal(cpu.rax, 0x1234_5678_9abc_def0n);
+	assert.equal(cpu.rip, 0x0040_9999n);
+	assert.equal(cpu.rsp, BigInt(sp + 8));
+});
+
+test('E2E: synthetic PE32+ (AMD64) binary calls GetStdHandle, WriteFile, and ExitProcess(42) in X86HleKernel', async () => {
+	const msg = 'Hello from AMD64 PE32+ HLE!\n';
+	const rdataPayload = enc.encode(msg);
+
+	// Assemble x64 code:
+	//   sub rsp, 0x38                       ; 48 83 ec 38 (32B shadow + 5th arg + 8B written + 16B align)
+	//   mov ecx, -11                        ; b9 f5 ff ff ff (STD_OUTPUT_HANDLE)
+	//   call qword ptr [rip + disp_GetStd]  ; ff 15 <disp32>
+	//   mov rcx, rax                        ; 48 89 c1 (hFile)
+	//   lea rdx, [rip + disp_msg]           ; 48 8d 15 <disp32> (lpBuffer)
+	//   mov r8d, msg.length                 ; 41 b8 <u32> (nNumberOfBytesToWrite)
+	//   lea r9, [rsp + 0x28]                ; 4c 8d 4c 24 28 (lpNumberOfBytesWritten)
+	//   mov qword ptr [rsp + 0x20], 0       ; 48 c7 44 24 20 00 00 00 00 (lpOverlapped = NULL)
+	//   call qword ptr [rip + disp_Write]   ; ff 15 <disp32>
+	//   mov ecx, 42                         ; b9 2a 00 00 00
+	//   call qword ptr [rip + disp_Exit]    ; ff 15 <disp32>
+	const probe = buildPe64({
+		imports: [{ dll: 'kernel32.dll', funcs: ['GetStdHandle', 'WriteFile', 'ExitProcess'] }],
+		rdataPayload,
+	});
+	const getStdRva = probe.iatSlots.get('kernel32.dll!GetStdHandle');
+	const writeRva = probe.iatSlots.get('kernel32.dll!WriteFile');
+	const exitRva = probe.iatSlots.get('kernel32.dll!ExitProcess');
+	const textRva = probe.textRva;
+	const msgRva = probe.rdataRva;
+
+	const codeBytes = [];
+	const pushBytes = (...arr) => codeBytes.push(...arr);
+	const pushI32 = (v) => pushBytes(v & 0xff, (v >> 8) & 0xff, (v >> 16) & 0xff, (v >> 24) & 0xff);
+	const curRva = () => textRva + codeBytes.length;
+
+	pushBytes(0x48, 0x83, 0xec, 0x38); // sub rsp, 0x38
+	pushBytes(0xb9, 0xf5, 0xff, 0xff, 0xff); // mov ecx, -11
+	pushBytes(0xff, 0x15);
+	pushI32(getStdRva - (curRva() + 4)); // call [rip + GetStdHandle]
+	pushBytes(0x48, 0x89, 0xc1); // mov rcx, rax
+	pushBytes(0x48, 0x8d, 0x15);
+	pushI32(msgRva - (curRva() + 4)); // lea rdx, [rip + msg]
+	pushBytes(0x41, 0xb8);
+	pushI32(rdataPayload.length); // mov r8d, msg.length
+	pushBytes(0x4c, 0x8d, 0x4c, 0x24, 0x28); // lea r9, [rsp + 0x28]
+	pushBytes(0x48, 0xc7, 0x44, 0x24, 0x20, 0x00, 0x00, 0x00, 0x00); // mov qword [rsp+0x20], 0
+	pushBytes(0xff, 0x15);
+	pushI32(writeRva - (curRva() + 4)); // call [rip + WriteFile]
+	pushBytes(0xb9, 42, 0x00, 0x00, 0x00); // mov ecx, 42
+	pushBytes(0xff, 0x15);
+	pushI32(exitRva - (curRva() + 4)); // call [rip + ExitProcess]
+
+	const { bytes } = buildPe64({
+		imports: [{ dll: 'kernel32.dll', funcs: ['GetStdHandle', 'WriteFile', 'ExitProcess'] }],
+		code: new Uint8Array(codeBytes),
+		rdataPayload,
+	});
+
+	const kernel = new NtKernel(createMemoryFs());
+	await kernel.init();
+	const runner = new X86HleKernel({ kernel, enableJit: false });
+	const loaded = runner.loadExe('hello64.exe', bytes);
+	assert.equal(runner.is64Bit, true);
+	assert.equal(loaded.info.isPe32Plus, true);
+
+	const res = await runner.runLoaded(10_000);
+	assert.equal(res.exited, true);
+	assert.equal(res.exitCode, 42);
+	assert.equal(res.stdout, msg);
+});
+
+async function tryFetchDwm(version) {
+	const url = `https://pages.eli.gift/vibedos/dwm/${version}/dwm.exe`;
+	try {
+		const ctrl = new AbortController();
+		const timer = setTimeout(() => ctrl.abort(), 5000);
+		const res = await fetch(url, { signal: ctrl.signal });
+		clearTimeout(timer);
+		if (!res.ok) return null;
+		return new Uint8Array(await res.arrayBuffer());
+	} catch {
+		return null;
+	}
+}
+
+test('Real Windows 11 x64 PE32+ dwm.exe and Windows 10/7 x86 dwm.exe execute cleanly in X86HleKernel', async (t) => {
+	const [win11Bytes, win10Bytes, win7Bytes] = await Promise.all([
+		tryFetchDwm('win11'),
+		tryFetchDwm('win10'),
+		tryFetchDwm('win7'),
+	]);
+	if (!win11Bytes || !win10Bytes || !win7Bytes) {
+		t.skip('Remote dwm.exe test binaries not reachable in this environment');
+		return;
+	}
+
+	// 1. Real Windows 11 dwm.exe (AMD64 PE32+)
+	{
+		const kernel = new NtKernel(createMemoryFs());
+		await kernel.init();
+		const runner = new X86HleKernel({
+			kernel,
+			commandLine: 'C:\\Windows\\System32\\dwm.exe',
+			enableJit: false,
+		});
+		const loaded = runner.loadExe('dwm.exe', win11Bytes);
+		assert.equal(runner.is64Bit, true);
+		assert.equal(loaded.info.isPe32Plus, true);
+		assert.ok(loaded.relocationsApplied > 0, 'Windows 11 dwm.exe should apply DIR64 relocations');
+		const res = await runner.runLoaded(50_000);
+		assert.equal(res.exited, true);
+		assert.equal(res.exitCode, 0);
+		assert.ok(res.instructions > 1000);
+	}
+
+	// 2. Real Windows 10 dwm.exe (i386 PE32)
+	{
+		const kernel = new NtKernel(createMemoryFs());
+		await kernel.init();
+		const runner = new X86HleKernel({
+			kernel,
+			commandLine: 'C:\\Windows\\System32\\dwm.exe',
+			enableJit: false,
+		});
+		const loaded = runner.loadExe('dwm.exe', win10Bytes);
+		assert.equal(runner.is64Bit, false);
+		assert.equal(loaded.info.isPe32Plus, false);
+		const res = await runner.runLoaded(50_000);
+		assert.equal(res.exited, true);
+		assert.equal(res.exitCode, 0);
+		assert.ok(res.instructions > 1000);
+	}
+
+	// 3. Real Windows 7 dwm.exe (i386 PE32)
+	{
+		const kernel = new NtKernel(createMemoryFs());
+		await kernel.init();
+		const runner = new X86HleKernel({
+			kernel,
+			commandLine: 'C:\\Windows\\System32\\dwm.exe',
+			enableJit: false,
+		});
+		runner.loadExe('dwm.exe', win7Bytes);
+		const res = await runner.runLoaded(50_000);
+		assert.equal(res.exited, true);
+		assert.ok(res.instructions > 2000);
+		assert.ok(res.windowTree.windows.length >= 1, 'Windows 7 dwm.exe should create its Dwm window');
+	}
+});

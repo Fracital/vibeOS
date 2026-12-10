@@ -16,7 +16,9 @@ import {
 	getDefaultPrefixManager,
 	getPrefixPath,
 	loadPrefixHivesIntoRegistry,
+	provisionWindowsPrefix,
 } from '../nt/prefixManager';
+import { resetExplorerDllState } from '../nt/x86hle/explorerDlls';
 import { X86HleKernel, type X86HleRunResult, type X86HleStepLoopHandle } from '../nt/x86hle/runner';
 import {
 	getWinXpMessageBoxIconUrl,
@@ -50,7 +52,6 @@ import {
 	VGA_PALETTE_16,
 	type ConhostSnapshot,
 } from '../nt/x86hle/conhost';
-import { extractWin2kBundle, extractWinXpBundle } from '../nt/x86hle/remoteDiskExtractor';
 import { extractPePrimaryIconDataUrl } from '../nt/x86hle/peIconExtractor';
 import { HLE_OVERRIDE_DLLS } from '../nt/x86hle/peLoader';
 import '../nt/x86hle/dwmCompositor.css';
@@ -143,6 +144,37 @@ async function initNtKernelForProfile(
 	return nk;
 }
 
+const CATALOG_COMPANIONS_BASE = 'https://pages.eli.gift/vibedos/catalogs/companions/';
+const KNOWN_CATALOG_COMPANIONS = new Set(['mfc42u.dll', 'getuname.dll', 'cards.dll']);
+const catalogCompanionCache = new Map<string, Uint8Array>();
+
+async function tryLoadCatalogCompanionDll(
+	dllName: string,
+	signal?: AbortSignal,
+): Promise<Uint8Array | null> {
+	const key = dllName.toLowerCase();
+	if (!KNOWN_CATALOG_COMPANIONS.has(key)) return null;
+	const cached = catalogCompanionCache.get(key);
+	if (cached) return cached;
+	try {
+		const res = await fetch(`${CATALOG_COMPANIONS_BASE}${encodeURIComponent(key)}.br`, {
+			mode: 'cors',
+			signal,
+		});
+		if (!res.ok) return null;
+		const compressed = new Uint8Array(await res.arrayBuffer());
+		const { brotliDecode } = await import('../dos/brotliDecode');
+		const raw = brotliDecode(compressed);
+		if (raw.byteLength >= 64) {
+			catalogCompanionCache.set(key, raw);
+			return raw;
+		}
+	} catch {
+		// Fall back if companion is unavailable.
+	}
+	return null;
+}
+
 async function tryLoadCatalogBinaryForProfile(
 	vibeFs: NtFsLike,
 	compatProfile: Win32CompatProfile | undefined,
@@ -150,20 +182,22 @@ async function tryLoadCatalogBinaryForProfile(
 	signal?: AbortSignal,
 ): Promise<Uint8Array | null> {
 	if (!compatProfile) return null;
-	const provisioned = getDefaultPrefixManager().getProvisioned(compatProfile);
-	if (!provisioned?.catalog) return null;
 	try {
 		const materialized = await ensureCatalogBinary(compatProfile, exeName, vibeFs, {
 			preferArch: 'x86',
 			signal,
 		});
-		if (materialized && materialized.resolved.entry.arch === 'x86' && materialized.bytes.byteLength >= 64) {
+		if (
+			materialized &&
+			materialized.resolved.entry.arch === 'x86' &&
+			materialized.bytes.byteLength >= 64
+		) {
 			return materialized.bytes;
 		}
 	} catch {
-		// Fall back cleanly to the default bundled or disk-extracted binary.
+		// Try companion DLL store before falling back.
 	}
-	return null;
+	return tryLoadCatalogCompanionDll(exeName, signal);
 }
 
 export interface Win2kAppSpec {
@@ -2527,10 +2561,20 @@ export function openEmulatedWin2kApp(
 				if (abortController.signal.aborted) {
 					throw new DOMException('Aborted', 'AbortError');
 				}
-				const response = await stompFetch(url, {
-					headers: { 'Accept-Encoding': 'identity' },
-					signal: abortController.signal,
-				});
+				// Try direct HTTP/2 fetch first, falling back to Stomp/Wisp only if CORS blocks it.
+				let response: Response;
+				try {
+					response = await fetch(url, { mode: 'cors', signal: abortController.signal });
+					if (!response.ok) {
+						throw new Error(`HTTP ${response.status}`);
+					}
+				} catch (directErr) {
+					if (abortController.signal.aborted) throw directErr;
+					response = await stompFetch(url, {
+						headers: { 'Accept-Encoding': 'identity' },
+						signal: abortController.signal,
+					});
+				}
 				if (!response.ok) {
 					throw new Error(`HTTP ${response.status} ${response.statusText || ''} fetching ${url}`.trim());
 				}
@@ -2542,32 +2586,70 @@ export function openEmulatedWin2kApp(
 			const boot = async (): Promise<void> => {
 				try {
 					const source = spec.source ?? 'winxp';
-					const extractBundle = source === 'win2k' ? extractWin2kBundle : extractWinXpBundle;
-					const [extracted, ntKernel] = await Promise.all([
-						extractBundle(
-							spec.exePath,
-							spec.companionPaths ? [...spec.companionPaths] : undefined,
-							{
-								...(spec.baseUrl ? { baseUrl: spec.baseUrl } : {}),
-								fetchChunk,
-							},
+					const targetProfile: Win32CompatProfile =
+						resolvedCompatProfile ?? (source === 'win2k' ? 'win2k' : 'winxp');
+					const exeBasename = basenameOf(spec.exePath);
+					const ntKernel = await getKernel().then((vibeKernel) =>
+						initNtKernelForProfile(vibeKernel.fs, targetProfile),
+					);
+					if (disposed || !renderer) return;
+
+					// Load directly from the solid Brotli catalog FIRST so we never touch xp.img/win2k.img.
+					const companionPaths = spec.companionPaths ? [...spec.companionPaths] : [];
+					const [catalogExeBytes, catalogCompanions] = await Promise.all([
+						tryLoadCatalogBinaryForProfile(
+							ntKernel.fs,
+							targetProfile,
+							exeBasename,
+							abortController.signal,
 						),
-						getKernel().then((vibeKernel) =>
-							initNtKernelForProfile(vibeKernel.fs, resolvedCompatProfile),
+						Promise.all(
+							companionPaths.map(async (cp) => {
+								const name = basenameOf(cp);
+								const data = await tryLoadCatalogBinaryForProfile(
+									ntKernel.fs,
+									targetProfile,
+									name,
+									abortController.signal,
+								);
+								return [name, data] as const;
+							}),
 						),
 					]);
 					if (disposed || !renderer) return;
 
-					// Prefer the active edition's cataloged x86 binary when available.
-					const catalogExeBytes = await tryLoadCatalogBinaryForProfile(
-						ntKernel.fs,
-						resolvedCompatProfile,
-						extracted.exeName,
-						abortController.signal,
-					);
-					if (catalogExeBytes) {
-						extracted.files[extracted.exeName] = catalogExeBytes;
+					const fallbackCatalogProfile: Win32CompatProfile =
+						source === 'win2k' ? 'win2k' : 'winxp';
+					let resolvedExeBytes = catalogExeBytes;
+					if (!resolvedExeBytes && targetProfile !== fallbackCatalogProfile) {
+						resolvedExeBytes = await tryLoadCatalogBinaryForProfile(
+							ntKernel.fs,
+							fallbackCatalogProfile,
+							exeBasename,
+							abortController.signal,
+						);
+						if (disposed || !renderer) return;
 					}
+					if (!resolvedExeBytes) {
+						throw new Error(
+							`Binary "${exeBasename}" was not found in the ${targetProfile} or ${fallbackCatalogProfile} Brotli software catalog.`,
+						);
+					}
+					const files: Record<string, Uint8Array> = { [exeBasename]: resolvedExeBytes };
+					for (const [name, data] of catalogCompanions) {
+						if (data) {
+							files[name] = data;
+						} else if (targetProfile !== fallbackCatalogProfile) {
+							const fb = await tryLoadCatalogBinaryForProfile(
+								ntKernel.fs,
+								fallbackCatalogProfile,
+								name,
+								abortController.signal,
+							);
+							if (fb) files[name] = fb;
+						}
+					}
+					const extracted = { exeName: exeBasename, files };
 
 					const launchArgs = args.filter((a) => a.length > 0);
 					const commandLine =
@@ -3336,9 +3418,13 @@ export function openSupermiumWin32App(
 					const versionPrefix = `${SUPERMIUM_VERSION}/`;
 					for (const [relPath, bytes] of fetchedEntries) {
 						files[relPath] = bytes;
-						// Chromium DIR_ASSETS looks beside chrome.exe (C:\Supermium\icudtl.dat, *.pak, Locales\)
+						// Chromium DIR_ASSETS looks beside chrome.exe (C:\Supermium\icudtl.dat, *.pak, locales\)
 						if (relPath.startsWith(versionPrefix)) {
-							files[relPath.slice(versionPrefix.length)] = bytes;
+							const stripped = relPath.slice(versionPrefix.length);
+							files[stripped] = bytes;
+							if (stripped.startsWith('Locales/')) {
+								files[`locales/${stripped.slice('Locales/'.length)}`] = bytes;
+							}
 						}
 					}
 
@@ -3930,6 +4016,431 @@ export function openWin32ExeFromVmDisk(
 				abortController.abort();
 				unbindTitlebar();
 				unsubState?.();
+				stopRuntime();
+			};
+		},
+	});
+}
+
+interface RealExplorerDesktopConfig {
+	title: string;
+	desktopColor: string;
+	wallpaperUrl: string | null;
+	windowsDir: string;
+}
+
+const REAL_EXPLORER_DESKTOP_CONFIGS: Readonly<Record<Win32CompatProfile, RealExplorerDesktopConfig>> = {
+	win95: {
+		title: 'Windows 95',
+		desktopColor: '#008080',
+		wallpaperUrl: null,
+		windowsDir: 'C:\\WINDOWS',
+	},
+	win98: {
+		title: 'Windows 98',
+		desktopColor: '#008080',
+		wallpaperUrl: null,
+		windowsDir: 'C:\\WINDOWS',
+	},
+	winme: {
+		title: 'Windows Millennium Edition',
+		desktopColor: '#008080',
+		wallpaperUrl: null,
+		windowsDir: 'C:\\WINDOWS',
+	},
+	winnt4: {
+		title: 'Windows NT 4.0 Workstation',
+		desktopColor: '#008080',
+		wallpaperUrl: null,
+		windowsDir: 'C:\\WINNT',
+	},
+	win2k: {
+		title: 'Windows 2000 Professional',
+		desktopColor: '#3A6EA5',
+		wallpaperUrl: null,
+		windowsDir: 'C:\\WINNT',
+	},
+	winxp: {
+		title: 'Windows XP Professional',
+		desktopColor: '#3B6EA5',
+		wallpaperUrl: '/icons/windows-real/wallpapers/winxp-bliss.jpg',
+		windowsDir: 'C:\\WINDOWS',
+	},
+	win7: {
+		title: 'Windows 7 Ultimate',
+		desktopColor: '#1B5E9E',
+		wallpaperUrl: '/icons/windows-real/wallpapers/win7-img0.jpg',
+		windowsDir: 'C:\\Windows',
+	},
+	win81: {
+		title: 'Windows 8.1',
+		desktopColor: '#180052',
+		wallpaperUrl: '/icons/windows-real/wallpapers/win81-img0.jpg',
+		windowsDir: 'C:\\Windows',
+	},
+	win10: {
+		title: 'Windows 10',
+		desktopColor: '#0067B8',
+		wallpaperUrl: '/icons/windows-real/wallpapers/win10-img0.jpg',
+		windowsDir: 'C:\\Windows',
+	},
+	win11: {
+		title: 'Windows 11',
+		desktopColor: '#0B4EA2',
+		wallpaperUrl: '/icons/windows-real/wallpapers/win11-img0.jpg',
+		windowsDir: 'C:\\Windows',
+	},
+};
+
+const REMOTE_EXPLORER_EDITIONS = new Set<Win32CompatProfile>(['win7', 'win81', 'win10', 'win11']);
+
+export function openRealExplorerDesktop(
+	api: DesktopAPI,
+	profile: Win32CompatProfile,
+	icon: string,
+): DesktopWindow {
+	const cfg = REAL_EXPLORER_DESKTOP_CONFIGS[profile] ?? REAL_EXPLORER_DESKTOP_CONFIGS.winxp;
+	return api.openWindow({
+		title: `${cfg.title} (explorer.exe)`,
+		appId: `${profile}-desktop`,
+		icon,
+		width: 1080,
+		height: 700,
+		minWidth: 720,
+		minHeight: 480,
+		render(win) {
+			win.content.style.padding = '0';
+			win.content.style.overflow = 'hidden';
+			win.content.style.position = 'relative';
+
+			const stage = document.createElement('div');
+			stage.style.position = 'relative';
+			stage.style.width = '100%';
+			stage.style.height = '100%';
+			stage.style.overflow = 'hidden';
+			stage.style.backgroundColor = cfg.desktopColor;
+			if (cfg.wallpaperUrl) {
+				stage.style.backgroundImage = `url("${cfg.wallpaperUrl}")`;
+				stage.style.backgroundSize = 'cover';
+				stage.style.backgroundPosition = 'center';
+				stage.style.backgroundRepeat = 'no-repeat';
+			}
+			win.content.appendChild(stage);
+
+			const statusBadge = document.createElement('div');
+			statusBadge.style.position = 'absolute';
+			statusBadge.style.left = '14px';
+			statusBadge.style.bottom = '14px';
+			statusBadge.style.padding = '6px 11px';
+			statusBadge.style.borderRadius = '6px';
+			statusBadge.style.background = 'rgba(15, 23, 42, 0.78)';
+			statusBadge.style.color = '#f8fafc';
+			statusBadge.style.fontFamily = '"Segoe UI", "Tahoma", sans-serif';
+			statusBadge.style.fontSize = '12px';
+			statusBadge.style.pointerEvents = 'none';
+			statusBadge.style.zIndex = '99990';
+			statusBadge.textContent = `Starting ${cfg.title} explorer.exe...`;
+			stage.appendChild(statusBadge);
+
+			const hideStatus = (): void => {
+				if (statusBadge.parentNode) {
+					statusBadge.remove();
+				}
+			};
+
+			const showError = (headline: string, err: unknown): void => {
+				const detail = err instanceof Error ? err.message : String(err);
+				statusBadge.style.pointerEvents = 'auto';
+				statusBadge.style.background = 'rgba(127, 29, 29, 0.92)';
+				statusBadge.textContent = `${headline}: ${detail}`;
+				if (!statusBadge.parentNode) {
+					stage.appendChild(statusBadge);
+				}
+			};
+
+			let disposed = false;
+			const abortController = new AbortController();
+			const fetchChunk = async (url: string): Promise<Uint8Array> => {
+				if (abortController.signal.aborted) {
+					throw new DOMException('Aborted', 'AbortError');
+				}
+				let response: Response;
+				try {
+					response = await fetch(url, { mode: 'cors', signal: abortController.signal });
+					if (!response.ok) {
+						throw new Error(`HTTP ${response.status}`);
+					}
+				} catch (directErr) {
+					if (abortController.signal.aborted) throw directErr;
+					response = await stompFetch(url, { signal: abortController.signal });
+					if (!response.ok) {
+						throw new Error(`HTTP ${response.status}`);
+					}
+				}
+				return new Uint8Array(await response.arrayBuffer());
+			};
+			let stepLoopHandle: X86HleStepLoopHandle | null = null;
+			let detachRenderer: (() => void) | null = null;
+			let resizeObserver: ResizeObserver | null = null;
+			let activeHleKernel: X86HleKernel | null = null;
+			let processHandle: LiveWin32ProcessHandle | null = null;
+
+			let renderer: Win32HtmlRenderer | null = new Win32HtmlRenderer(stage, {
+				theme: 'win2k',
+				osProfile: profile,
+				embedded: false,
+				desktopShell: true,
+			});
+
+			const stopRuntime = (): void => {
+				if (resizeObserver) {
+					resizeObserver.disconnect();
+					resizeObserver = null;
+				}
+				if (stepLoopHandle) {
+					stepLoopHandle.stop();
+					stepLoopHandle = null;
+				}
+				if (detachRenderer) {
+					detachRenderer();
+					detachRenderer = null;
+				}
+				if (renderer) {
+					renderer.destroy();
+					renderer = null;
+				}
+				if (processHandle) {
+					processHandle.unregister();
+					processHandle = null;
+				}
+				activeHleKernel = null;
+			};
+
+			processHandle = registerLiveWin32Process({
+				imageName: 'explorer.exe',
+				windowTitle: `${cfg.title} (explorer.exe)`,
+				workingSetBytes: 24 * 1024 * 1024,
+				terminate: () => {
+					if (!disposed) {
+						stopRuntime();
+						win.close();
+					}
+				},
+			});
+
+			const loadExplorerBinary = async (ntFs: NtFsLike): Promise<Uint8Array> => {
+				// 1. Live Brotli software catalog (real x86 explorer.exe for all 10 Windows editions)
+				const catalogBytes = await tryLoadCatalogBinaryForProfile(
+					ntFs,
+					profile,
+					'explorer.exe',
+					abortController.signal,
+				);
+				if (catalogBytes && catalogBytes.byteLength >= 64) {
+					return catalogBytes;
+				}
+
+				// 2. Direct remote explorer.exe mirror for Win7/8.1/10/11
+				if (REMOTE_EXPLORER_EDITIONS.has(profile)) {
+					const url = `https://pages.eli.gift/vibedos/explorers/${profile}/explorer.exe`;
+					try {
+						const bytes = await fetchChunk(url);
+						if (bytes.byteLength >= 64) return bytes;
+					} catch {
+						// Fall through to disk extraction fallback.
+					}
+				}
+
+				// 3. Fallback to Windows 2000 or XP Brotli software catalog explorer.exe (never raw .img).
+				const fallbackProfiles: Win32CompatProfile[] =
+					profile === 'win2k' || profile === 'winnt4' ? ['win2k', 'winxp'] : ['winxp', 'win2k'];
+				for (const fbProfile of fallbackProfiles) {
+					if (fbProfile === profile) continue;
+					const fbBytes = await tryLoadCatalogBinaryForProfile(
+						ntFs,
+						fbProfile,
+						'explorer.exe',
+						abortController.signal,
+					);
+					if (fbBytes && fbBytes.byteLength >= 64) return fbBytes;
+				}
+				throw new Error(`Could not locate real explorer.exe binary for ${profile} in software catalog.`);
+			};
+
+			const boot = async (): Promise<void> => {
+				try {
+					const vibeKernel = await getKernel();
+					if (disposed || !renderer) return;
+
+					statusBadge.textContent = `Provisioning ${cfg.title} registry & prefix...`;
+					await provisionWindowsPrefix(profile, vibeKernel.fs).catch(() => {});
+					if (disposed || !renderer) return;
+
+					const ntKernel = await initNtKernelForProfile(vibeKernel.fs, profile);
+					if (disposed || !renderer) return;
+
+					statusBadge.textContent = `Loading ${cfg.title} explorer.exe...`;
+					const exeBytes = await loadExplorerBinary(ntKernel.fs);
+					if (disposed || !renderer) return;
+
+					resetExplorerDllState();
+
+					const initialWidth = Math.max(320, Math.round(stage.clientWidth || 1080));
+					const initialHeight = Math.max(240, Math.round(stage.clientHeight || 670));
+					const exeFullPath = `${cfg.windowsDir}\\explorer.exe`;
+					let sawShellWindow = false;
+
+					const hleKernel = new X86HleKernel({
+						kernel: ntKernel,
+						commandLine: exeFullPath,
+						pid: processHandle?.pid,
+						compatProfile: profile,
+						screenWidth: initialWidth,
+						screenHeight: initialHeight,
+						systemProvider: win32SystemProvider,
+						netTransport: createFetchWinNetTransport((url, init) =>
+							stompFetch(url, init as Parameters<typeof stompFetch>[1]),
+						),
+						callbacks: {
+							onShutdown: () => {
+								if (!disposed) {
+									stopRuntime();
+									win.close();
+								}
+							},
+							onWindowTreeUpdate: (tree) => {
+								if (disposed || !renderer) return;
+								renderer.renderWindowTree(tree);
+								if (tree.windows.length > 0 && !sawShellWindow) {
+									sawShellWindow = true;
+									hideStatus();
+								}
+							},
+							onFramebufferUpdate: (hwnd, width, height, rgba) => {
+								if (disposed || !renderer) return;
+								renderer.updateFramebuffer(hwnd, width, height, rgba);
+							},
+							onMessageBox: (event) => {
+								if (!disposed) {
+									openWin32MessageBox(api, event, win);
+								}
+								return 1;
+							},
+							onOpenHelp: ({ helpFile, command }) => {
+								if (!disposed) {
+									openWin32HtmlHelp(api, helpFile, command);
+								}
+							},
+							onFileDialog: (req) => {
+								if (disposed) return Promise.resolve(null);
+								return handleWin32FileDialog(ntKernel, req);
+							},
+							onFontDialog: (req) => {
+								if (disposed) return Promise.resolve(null);
+								return openWin32FontDialog(api, req, win, profile);
+							},
+							onColorDialog: (req) => {
+								if (disposed) return Promise.resolve(null);
+								return openWin32ColorDialog(api, req, win, profile);
+							},
+							onShellExecute: (req) => {
+								if (disposed) return false;
+								return withWin32CompatProfile(profile, () =>
+									withWin32SessionShutdown(() => {
+										if (!disposed) {
+											stopRuntime();
+											win.close();
+										}
+									}, () => handleWin32ShellExecute(api, req)),
+								);
+							},
+							onRunFileDialog: (req) => {
+								if (disposed) return Promise.resolve(null);
+								return withWin32CompatProfile(profile, () =>
+									openWin32RunDialog(api, ntKernel, req, win),
+								);
+							},
+							onBrowseFolder: (req) => {
+								if (disposed) return Promise.resolve(null);
+								return handleWin32BrowseFolder(ntKernel, req);
+							},
+							onAudioPcm: (packet) => {
+								if (disposed || !renderer) return;
+								renderer.playAudioPcm(packet.sampleRate, packet.channels, packet.format, packet.pcm);
+							},
+							onExit: (exitCode, reason) => {
+								if (disposed) return;
+								if (exitCode === 0 && reason === 'post-quit') {
+									stopRuntime();
+									win.close();
+								}
+							},
+						},
+					});
+					activeHleKernel = hleKernel;
+
+					await hleKernel.loadBundle({
+						exeName: 'explorer.exe',
+						files: { 'explorer.exe': exeBytes },
+						cwd: cfg.windowsDir,
+					});
+					if (disposed || !renderer) return;
+
+					detachRenderer = renderer.attachToKernel(hleKernel);
+					const initialTree = hleKernel.getWindowTreeSnapshot();
+					renderer.renderWindowTree(initialTree);
+
+					if (typeof ResizeObserver !== 'undefined') {
+						resizeObserver = new ResizeObserver(() => {
+							if (disposed || !activeHleKernel) return;
+							const w = Math.round(stage.clientWidth);
+							const h = Math.round(stage.clientHeight);
+							if (w >= 320 && h >= 240) {
+								activeHleKernel.setScreenSize(w, h);
+							}
+						});
+						resizeObserver.observe(stage);
+					}
+
+					statusBadge.textContent = `Running ${cfg.title} explorer.exe...`;
+
+					stepLoopHandle = hleKernel.stepLoop({
+						maxInstructionsPerFrame: 500_000,
+						frameIntervalMs: 16,
+						onFrame: () => {
+							if (!disposed && sawShellWindow) {
+								hideStatus();
+							}
+						},
+						onExit: (result: X86HleRunResult) => {
+							if (disposed) return;
+							if (result.exitCode === 0 && sawShellWindow) {
+								stopRuntime();
+								win.close();
+								return;
+							}
+							const extra = result.stderr.trim() || result.stdout.trim();
+							const detail = extra
+								? `${cfg.title} explorer.exe exited (${result.exitCode}): ${extra}`
+								: `${cfg.title} explorer.exe exited with code ${result.exitCode} after ${result.instructions} instructions`;
+							showError('explorer.exe exited', new Error(detail));
+						},
+						onError: (err: unknown) => {
+							if (disposed || isAbortError(err)) return;
+							showError(`explorer.exe runtime error (${cfg.title})`, err);
+						},
+					});
+				} catch (err) {
+					if (disposed || isAbortError(err)) return;
+					showError(`Failed to boot ${cfg.title} explorer.exe`, err);
+				}
+			};
+
+			void boot();
+
+			return () => {
+				disposed = true;
+				abortController.abort();
 				stopRuntime();
 			};
 		},

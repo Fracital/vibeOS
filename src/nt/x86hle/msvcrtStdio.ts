@@ -455,10 +455,17 @@ export class MsvcrtStdio {
 	// =========================================================================
 
 	private readArg(cpu: X86Cpu, index: number): number {
+		const x64 = cpu as unknown as { isX64?: boolean; readArg?: (i: number) => number };
+		if (x64.isX64 && x64.readArg) return x64.readArg(index);
 		return this.mem.readU32((cpu.esp + 4 + index * 4) >>> 0);
 	}
 
 	private returnCdecl(cpu: X86Cpu, retVal: number): void {
+		const x64 = cpu as unknown as { isX64?: boolean; returnX64?: (v: number) => void };
+		if (x64.isX64 && x64.returnX64) {
+			x64.returnX64(retVal);
+			return;
+		}
 		const retAddr = this.mem.readU32(cpu.esp);
 		cpu.esp = (cpu.esp + 4) >>> 0;
 		cpu.eax = retVal >>> 0;
@@ -466,6 +473,11 @@ export class MsvcrtStdio {
 	}
 
 	private returnCdecl64(cpu: X86Cpu, retVal: bigint): void {
+		const x64 = cpu as unknown as { isX64?: boolean; returnX64?: (v: bigint) => void };
+		if (x64.isX64 && x64.returnX64) {
+			x64.returnX64(BigInt.asUintN(64, retVal));
+			return;
+		}
 		const low = Number(retVal & 0xffff_ffffn) >>> 0;
 		const high = Number((retVal >> 32n) & 0xffff_ffffn) >>> 0;
 		cpu.edx = high;
@@ -1272,6 +1284,31 @@ export class MsvcrtStdio {
 			case '_initterm': {
 				const startPtr = this.readArg(cpu, 0);
 				const endPtr = this.readArg(cpu, 1);
+				const x64 = cpu as unknown as {
+					isX64?: boolean;
+					pop64?: () => bigint;
+					rax?: bigint;
+					rip?: bigint;
+					callGuestX64Async?: (
+						addr: number,
+						args: readonly number[],
+						onHle?: (thunkAddr: number) => Promise<void> | void,
+					) => Promise<number>;
+				};
+				if (x64.isX64 && x64.pop64 && x64.callGuestX64Async) {
+					const retAddr64 = x64.pop64();
+					if (startPtr !== 0 && endPtr > startPtr && endPtr - startPtr < 0x10000) {
+						for (let p = startPtr; p < endPtr; p = (p + 8) >>> 0) {
+							const fnPtr = Number(this.mem.readU64(p) & 0xffff_ffffn) >>> 0;
+							if (fnPtr !== 0 && fnPtr < this.mem.byteLength) {
+								await x64.callGuestX64Async(fnPtr, [], this.onHleThunk);
+							}
+						}
+					}
+					x64.rax = 0n;
+					x64.rip = retAddr64;
+					return true;
+				}
 				// Pop return address before invoking guest callbacks
 				const retAddr = this.mem.readU32(cpu.esp);
 				cpu.esp = (cpu.esp + 4) >>> 0;

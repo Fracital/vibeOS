@@ -1381,9 +1381,31 @@ export class Win3dEngine {
 			case 'IDWriteFactory::QueryInterface':
 			case 'IDWriteFontCollection::QueryInterface': {
 				const self = readArg(cpu, 0);
+				const riid = readArg(cpu, 1) >>> 0;
 				const ppv = readArg(cpu, 2);
-				if (ppv !== 0) mem.writeU32(ppv, self);
-				returnStdcall(cpu, S_OK, 3);
+				// Only succeed for IUnknown or the base v1 interface; return E_NOINTERFACE
+				// for IDWriteFactory1/2/3/4/5 so callers (e.g. Skia) do not invoke vtable
+				// slots beyond the v1 vtable.
+				let matches = false;
+				if (riid !== 0) {
+					const d1 = mem.readU32(riid) >>> 0;
+					const d2 = mem.readU16(riid + 4);
+					const d3 = mem.readU16(riid + 6);
+					const isIUnknown = d1 === 0x00000000 && d2 === 0x0000 && d3 === 0x0000;
+					const isFactory1 = d1 === 0xb859ee5a && d2 === 0xd838 && d3 === 0x4b5b;
+					const isFontColl = d1 === 0xa84cee02 && d2 === 0x3eea && d3 === 0x4eee;
+					matches =
+						isIUnknown ||
+						(fn === 'IDWriteFactory::QueryInterface' && isFactory1) ||
+						(fn === 'IDWriteFontCollection::QueryInterface' && isFontColl);
+				}
+				if (matches) {
+					if (ppv !== 0) mem.writeU32(ppv, self);
+					returnStdcall(cpu, S_OK, 3);
+				} else {
+					if (ppv !== 0) mem.writeU32(ppv, 0);
+					returnStdcall(cpu, 0x80004002 /* E_NOINTERFACE */, 3);
+				}
 				return true;
 			}
 			case 'IDWriteFactory::AddRef':

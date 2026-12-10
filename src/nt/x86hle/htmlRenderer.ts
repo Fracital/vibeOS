@@ -38,6 +38,42 @@ const WS_MINIMIZEBOX = 0x0002_0000;
 const WS_GROUP = 0x0002_0000;
 const WS_MAXIMIZEBOX = 0x0001_0000;
 const WS_CHILD = 0x4000_0000;
+const WS_POPUP = 0x8000_0000;
+
+const SHELL_CHROMELESS_CLASSES = new Set([
+	'shell_traywnd',
+	'shell_secondarytraywnd',
+	'progman',
+	'workerw',
+	'dv2controlhost',
+	'basebar',
+	'start',
+	'button',
+	'traynotifywnd',
+	'rebarwindow32',
+	'mstaskswclass',
+	'mstasklistwclass',
+	'tooltips_class32',
+	'syspager',
+	'clockflyoutwindow',
+	'notifyiconoverflowwindow',
+	'tasklistthumbnailwnd',
+	'windows.ui.core.corewindow',
+	'immsplashwindow',
+	'launchertipwnd',
+	'immersivebackgroundwindow',
+	'desktopuserpicture',
+]);
+
+function isChromelessShellWindow(snap: Win32WindowSnapshot): boolean {
+	const cls = snap.className.toLowerCase();
+	if (SHELL_CHROMELESS_CLASSES.has(cls)) {
+		return true;
+	}
+	const hasCaption = (snap.style & WS_CAPTION) === WS_CAPTION;
+	const isPopupOrChild = (snap.style & (WS_POPUP | WS_CHILD)) !== 0;
+	return isPopupOrChild && !hasCaption;
+}
 
 // Win32 button styles (low 4 bits = BS_TYPEMASK)
 const BS_TYPEMASK = 0x000f;
@@ -112,6 +148,7 @@ export interface Win32HtmlRendererOptions {
 	winTheme?: Win32WindowsTheme;
 	osProfile?: Win32CompatProfile;
 	embedded?: boolean;
+	desktopShell?: boolean;
 	onHostMessage?: (msg: X86HleHostMessage) => void;
 	onTitleChange?: (title: string) => void;
 	createSecondaryWindowHost?: (
@@ -228,6 +265,26 @@ const RENDERER_CSS = `
 .w32-desktop.w32-embedded {
 	background: var(--w32-face);
 	overflow: hidden;
+}
+.w32-desktop.w32-desktop-shell {
+	background: transparent;
+	overflow: hidden;
+}
+.w32-window.w32-borderless {
+	border: none;
+	box-shadow: none;
+	padding: 0;
+	background: transparent;
+}
+.w32-window.w32-shell-progman,
+.w32-window.w32-shell-progman > .w32-client {
+	background: transparent;
+}
+.w32-window.w32-shell-taskbar {
+	z-index: 9000;
+}
+.w32-window.w32-shell-popup {
+	z-index: 9500;
 }
 .w32-window.w32-embedded-primary {
 	position: relative;
@@ -1959,16 +2016,25 @@ const RENDERER_CSS = `
 	border: 1px solid #979797;
 	box-shadow: 2px 2px 4px rgba(0, 0, 0, 0.28);
 	padding: 2px;
+	font-family: "Segoe UI", "Tahoma", sans-serif;
 }
 .w32-desktop[data-w32-os="win7"] .w32-menu-item,
 .w32-window[data-w32-os="win7"] .w32-menu-item {
+	font-family: "Segoe UI", "Tahoma", sans-serif;
 	font-size: 12px;
-	padding: 3px 16px 3px 6px;
+	line-height: 16px;
+	padding: 3px 18px 3px 6px;
 	border-radius: 2px;
+	color: #000000;
+}
+.w32-desktop[data-w32-os="win7"] .w32-menu-check,
+.w32-window[data-w32-os="win7"] .w32-menu-check {
+	width: 22px;
+	margin-right: 4px;
 }
 .w32-desktop[data-w32-os="win7"] .w32-menu-item:hover:not(.w32-disabled),
 .w32-window[data-w32-os="win7"] .w32-menu-item:hover:not(.w32-disabled) {
-	background: linear-gradient(180deg, rgba(235, 244, 254, 0.92) 0%, rgba(207, 228, 254, 0.92) 100%);
+	background: linear-gradient(180deg, #eef5fd 0%, #dcebfa 100%);
 	color: #000000;
 	box-shadow: inset 0 0 0 1px #aecff7;
 }
@@ -2171,23 +2237,28 @@ const RENDERER_CSS = `
 .w32-window[data-w32-os="win10"] .w32-menu-popup,
 .w32-desktop[data-w32-os="win10"] .w32-menu-subpopup,
 .w32-window[data-w32-os="win10"] .w32-menu-subpopup {
-	background: #ffffff;
+	background: #f2f2f2;
 	border: 1px solid #cccccc;
-	box-shadow: 0 2px 8px rgba(0, 0, 0, 0.16);
+	border-radius: 0;
+	box-shadow: 0 2px 6px rgba(0, 0, 0, 0.16);
 	padding: 2px 0;
+	font-family: "Segoe UI", "Tahoma", sans-serif;
 }
 .w32-desktop[data-w32-os="win81"] .w32-menu-item,
 .w32-window[data-w32-os="win81"] .w32-menu-item,
 .w32-desktop[data-w32-os="win10"] .w32-menu-item,
 .w32-window[data-w32-os="win10"] .w32-menu-item {
+	font-family: "Segoe UI", "Tahoma", sans-serif;
 	font-size: 12px;
+	line-height: 16px;
 	padding: 4px 18px 4px 8px;
+	color: #000000;
 }
 .w32-desktop[data-w32-os="win81"] .w32-menu-item:hover:not(.w32-disabled),
 .w32-window[data-w32-os="win81"] .w32-menu-item:hover:not(.w32-disabled),
 .w32-desktop[data-w32-os="win10"] .w32-menu-item:hover:not(.w32-disabled),
 .w32-window[data-w32-os="win10"] .w32-menu-item:hover:not(.w32-disabled) {
-	background: #e5e5e5;
+	background: #d9d9d9;
 	color: #000000;
 }
 .w32-desktop[data-w32-os="win81"] .w32-menu-sep,
@@ -2430,27 +2501,43 @@ const RENDERER_CSS = `
 .w32-window[data-w32-os="win11"] .w32-menu-popup,
 .w32-desktop[data-w32-os="win11"] .w32-menu-subpopup,
 .w32-window[data-w32-os="win11"] .w32-menu-subpopup {
-	background: rgba(249, 249, 249, 0.94);
-	backdrop-filter: blur(24px) saturate(1.5);
-	-webkit-backdrop-filter: blur(24px) saturate(1.5);
+	background: rgba(249, 249, 249, 0.96);
+	backdrop-filter: blur(16px) saturate(1.4);
+	-webkit-backdrop-filter: blur(16px) saturate(1.4);
 	border: 1px solid rgba(0, 0, 0, 0.08);
 	border-radius: 8px;
-	box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16);
+	box-shadow: 0 8px 16px rgba(0, 0, 0, 0.14);
 	padding: 4px;
 	margin-top: 2px;
+	min-width: 180px;
+	font-family: "Segoe UI Variable", "Segoe UI", "Tahoma", sans-serif;
 }
 .w32-desktop[data-w32-os="win11"] .w32-menu-item,
 .w32-window[data-w32-os="win11"] .w32-menu-item {
-	font-size: 12px;
-	line-height: 16px;
+	font-family: "Segoe UI Variable", "Segoe UI", "Tahoma", sans-serif;
+	font-size: 13px;
+	line-height: 18px;
 	color: #1a1a1a;
-	padding: 5px 12px 5px 8px;
+	padding: 5px 12px 5px 6px;
 	border-radius: 4px;
 	transition: background-color 60ms ease;
 }
+.w32-desktop[data-w32-os="win11"] .w32-menu-check,
+.w32-window[data-w32-os="win11"] .w32-menu-check {
+	width: 18px;
+	margin-right: 4px;
+	font-size: 12px;
+	font-weight: 600;
+	color: #1a1a1a;
+}
+.w32-desktop[data-w32-os="win11"] .w32-menu-arrow,
+.w32-window[data-w32-os="win11"] .w32-menu-arrow {
+	font-size: 10px;
+	color: rgba(0, 0, 0, 0.6);
+}
 .w32-desktop[data-w32-os="win11"] .w32-menu-item:hover:not(.w32-disabled),
 .w32-window[data-w32-os="win11"] .w32-menu-item:hover:not(.w32-disabled) {
-	background: rgba(0, 0, 0, 0.05);
+	background: rgba(0, 0, 0, 0.045);
 	color: #1a1a1a;
 }
 .w32-desktop[data-w32-os="win11"] .w32-menu-item.w32-disabled,
@@ -3034,6 +3121,7 @@ export class Win32HtmlRenderer {
 	private lastContextMenuId = 0;
 	private readonly enableAudio: boolean;
 	private readonly embedded: boolean;
+	private readonly desktopShell: boolean;
 	private onHostMessage: ((msg: X86HleHostMessage) => void) | null;
 	private readonly onTitleChange: ((title: string) => void) | null;
 	private readonly createSecondaryWindowHost:
@@ -3061,6 +3149,7 @@ export class Win32HtmlRenderer {
 		this.createSecondaryWindowHost = options.createSecondaryWindowHost ?? null;
 		this.enableAudio = options.enableAudio ?? true;
 		this.embedded = options.embedded ?? false;
+		this.desktopShell = options.desktopShell ?? false;
 		this.audio = new Win32WebAudioPlayer();
 
 		if (options.autoInjectStyles ?? true) {
@@ -3072,7 +3161,9 @@ export class Win32HtmlRenderer {
 		this.desktopEl = this.doc.createElement('div');
 		this.desktopEl.className = this.embedded
 			? `w32-desktop w32-theme-${theme} w32-embedded`
-			: `w32-desktop w32-theme-${theme}`;
+			: this.desktopShell
+				? `w32-desktop w32-theme-${theme} w32-desktop-shell`
+				: `w32-desktop w32-theme-${theme}`;
 		this.desktopEl.dataset.winTheme =
 			options.winTheme ?? (this.osProfile ? osProfileToWinTheme(this.osProfile) : 'luna-blue');
 		if (this.osProfile) {
@@ -3184,8 +3275,9 @@ export class Win32HtmlRenderer {
 			this.closeContextMenu();
 		});
 		const ownerRec = this.windows.get(cm.ownerHwnd) ?? this.windows.get(cm.hwnd) ?? this.windows.get(this.primaryEmbeddedHwnd);
-		const hostEl = ownerRec ? ownerRec.clientArea : this.desktopEl;
+		const hostEl = this.embedded && ownerRec ? ownerRec.clientArea : this.desktopEl;
 		hostEl.appendChild(popup);
+		popup.style.zIndex = '99999';
 		const hostW = hostEl.clientWidth || 320;
 		const hostH = hostEl.clientHeight || 240;
 		const popW = popup.offsetWidth || 150;
@@ -3605,13 +3697,34 @@ export class Win32HtmlRenderer {
 					? 'w32-window w32-embedded-secondary'
 					: 'w32-window';
 		root.dataset.hwnd = String(snap.hwnd);
+		root.dataset.w32Class = snap.className;
 		if (this.osProfile) {
 			root.dataset.w32Os = this.osProfile;
 		}
 		root.tabIndex = 0;
 
+		const clsLower = snap.className.toLowerCase();
+		const isShellChromeless = !this.embedded && isChromelessShellWindow(snap);
+		const isProgman = clsLower === 'progman' || clsLower === 'workerw';
+		const isTaskbar = clsLower === 'shell_traywnd' || clsLower === 'shell_secondarytraywnd';
+		const isShellPopup = clsLower === 'dv2controlhost' || clsLower === 'basebar' || clsLower === 'launchertipwnd';
+		if (isShellChromeless) {
+			root.classList.add('w32-borderless', 'w32-shell-window');
+		}
+		if (isProgman) {
+			root.classList.add('w32-shell-progman');
+		}
+		if (isTaskbar) {
+			root.classList.add('w32-shell-taskbar');
+		}
+		if (isShellPopup) {
+			root.classList.add('w32-shell-popup');
+		}
+
 		const hasCaption =
-			!isPrimaryEmbedded && (this.embedded || (snap.style & WS_CAPTION) === WS_CAPTION || snap.style === 0);
+			!isPrimaryEmbedded &&
+			!isShellChromeless &&
+			(this.embedded || (snap.style & WS_CAPTION) === WS_CAPTION || snap.style === 0);
 		let titleBar: HTMLDivElement | null = null;
 		let titleText: HTMLSpanElement | null = null;
 
@@ -4016,6 +4129,15 @@ export class Win32HtmlRenderer {
 			} else if (rec.isPrimaryEmbedded) {
 				rec.root.style.zIndex = '1';
 				rec.root.classList.toggle('w32-inactive', id !== hwnd);
+			} else if (rec.root.classList.contains('w32-shell-progman')) {
+				rec.root.style.zIndex = '1';
+				rec.root.classList.toggle('w32-inactive', id !== hwnd);
+			} else if (rec.root.classList.contains('w32-shell-taskbar')) {
+				rec.root.style.zIndex = '9000';
+				rec.root.classList.toggle('w32-inactive', id !== hwnd);
+			} else if (rec.root.classList.contains('w32-shell-popup')) {
+				rec.root.style.zIndex = '9500';
+				rec.root.classList.toggle('w32-inactive', id !== hwnd);
 			} else if (id === hwnd) {
 				rec.root.classList.remove('w32-inactive');
 				rec.root.style.zIndex = String(this.zCounter);
@@ -4070,8 +4192,16 @@ export class Win32HtmlRenderer {
 				rec.root.style.left = `${left}px`;
 				rec.root.style.top = `${top}px`;
 			} else {
-				const left = Math.max(0, Math.round(snap.rect.left));
-				const top = Math.max(0, Math.round(snap.rect.top));
+				let left = Math.round(snap.rect.left);
+				let top = Math.round(snap.rect.top);
+				if (this.desktopShell && rec.root.classList.contains('w32-shell-taskbar')) {
+					const deskW = this.desktopEl.clientWidth;
+					const deskH = this.desktopEl.clientHeight;
+					if (deskW > 0 && deskH > 0 && left === 0 && top === 0 && clientH > 0 && clientH <= deskH / 2) {
+						top = Math.max(0, deskH - clientH);
+						rec.clientArea.style.width = `${deskW}px`;
+					}
+				}
 				rec.root.style.left = `${left}px`;
 				rec.root.style.top = `${top}px`;
 			}

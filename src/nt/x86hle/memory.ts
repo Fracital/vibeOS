@@ -119,6 +119,7 @@ export class GuestMemory {
 	private heapCursor = 0;
 	private heapLimit = 0;
 	readonly defaultHeapHandle = 0x0001_0000;
+	private is64BitTeb = false;
 	private readonly codeInvalidationListeners = new Set<(addr: number, len: number) => void>();
 
 	addCodeInvalidationListener(listener: (addr: number, len: number) => void): () => void {
@@ -728,6 +729,7 @@ export class GuestMemory {
 	}
 
 	initTebPeb(imageBase: number, pid = 1200, tid = 1204): void {
+		this.is64BitTeb = false;
 		this.zero(TEB_ADDR, PAGE_SIZE);
 		this.zero(PEB_ADDR, PAGE_SIZE);
 
@@ -746,12 +748,37 @@ export class GuestMemory {
 		this.writeU32(PEB_ADDR + 0x18, this.defaultHeapHandle); // ProcessHeap
 	}
 
+	initTebPeb64(imageBase: number, pid = 1200, tid = 1204): void {
+		this.is64BitTeb = true;
+		this.zero(TEB_ADDR, PAGE_SIZE);
+		this.zero(PEB_ADDR, PAGE_SIZE);
+
+		// TEB64 fields (NT_TIB64 + TEB64 at GS:0)
+		this.writeU64(TEB_ADDR + 0x00, 0xffff_ffff_ffff_ffffn); // ExceptionList
+		this.writeU64(TEB_ADDR + 0x08, BigInt(STACK_TOP >>> 0)); // StackBase
+		this.writeU64(TEB_ADDR + 0x10, BigInt(STACK_LIMIT >>> 0)); // StackLimit
+		this.writeU64(TEB_ADDR + 0x30, BigInt(TEB_ADDR >>> 0)); // Self pointer (GS:[0x30])
+		this.writeU64(TEB_ADDR + 0x40, BigInt(pid >>> 0)); // ClientId.UniqueProcess
+		this.writeU64(TEB_ADDR + 0x48, BigInt(tid >>> 0)); // ClientId.UniqueThread
+		this.writeU64(TEB_ADDR + 0x58, 0n); // ThreadLocalStoragePointer (GS:[0x58])
+		this.writeU64(TEB_ADDR + 0x60, BigInt(PEB_ADDR >>> 0)); // ProcessEnvironmentBlock (GS:[0x60])
+		this.writeU32(TEB_ADDR + 0x68, 0); // LastErrorValue
+
+		// PEB64 fields
+		this.writeU8(PEB_ADDR + 0x02, 0); // BeingDebugged
+		this.writeU64(PEB_ADDR + 0x10, BigInt(imageBase >>> 0)); // ImageBaseAddress
+		this.writeU64(PEB_ADDR + 0x30, BigInt(this.defaultHeapHandle >>> 0)); // ProcessHeap
+		this.writeU32(PEB_ADDR + 0x118, 10); // OSMajorVersion
+		this.writeU32(PEB_ADDR + 0x11c, 0); // OSMinorVersion
+		this.writeU16(PEB_ADDR + 0x120, 22621); // OSBuildNumber (Windows 11)
+	}
+
 	setLastError(err: number): void {
-		this.writeU32(TEB_ADDR + 0x34, err >>> 0);
+		this.writeU32(TEB_ADDR + (this.is64BitTeb ? 0x68 : 0x34), err >>> 0);
 	}
 
 	getLastError(): number {
-		return this.readU32(TEB_ADDR + 0x34);
+		return this.readU32(TEB_ADDR + (this.is64BitTeb ? 0x68 : 0x34));
 	}
 
 	private findContainingVirtualBlock(addr: number, size: number): VirtualAllocBlock | null {

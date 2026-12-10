@@ -1844,6 +1844,43 @@ export class Win32NetEngine {
 		}
 	}
 
+	private static readonly WS2_ORDINALS: Record<string, string> = {
+		'Ordinal#1': 'accept',
+		'Ordinal#2': 'bind',
+		'Ordinal#3': 'closesocket',
+		'Ordinal#4': 'connect',
+		'Ordinal#5': 'getpeername',
+		'Ordinal#6': 'getsockname',
+		'Ordinal#7': 'getsockopt',
+		'Ordinal#8': 'htonl',
+		'Ordinal#9': 'htons',
+		'Ordinal#10': 'ioctlsocket',
+		'Ordinal#11': 'inet_addr',
+		'Ordinal#12': 'inet_ntoa',
+		'Ordinal#13': 'listen',
+		'Ordinal#14': 'ntohl',
+		'Ordinal#15': 'ntohs',
+		'Ordinal#16': 'recv',
+		'Ordinal#17': 'recvfrom',
+		'Ordinal#18': 'select',
+		'Ordinal#19': 'send',
+		'Ordinal#20': 'sendto',
+		'Ordinal#21': 'setsockopt',
+		'Ordinal#22': 'shutdown',
+		'Ordinal#23': 'socket',
+		'Ordinal#51': 'gethostbyaddr',
+		'Ordinal#52': 'gethostbyname',
+		'Ordinal#55': 'getservbyname',
+		'Ordinal#56': 'getservbyport',
+		'Ordinal#57': 'gethostname',
+		'Ordinal#101': 'WSAAsyncSelect',
+		'Ordinal#111': 'WSAGetLastError',
+		'Ordinal#112': 'WSASetLastError',
+		'Ordinal#115': 'WSAStartup',
+		'Ordinal#116': 'WSACleanup',
+		'Ordinal#151': '__WSAFDIsSet',
+	};
+
 	private async dispatchWinsock(
 		fn: string,
 		cpu: X86Cpu,
@@ -1851,7 +1888,8 @@ export class Win32NetEngine {
 		readArg: ReadArgFn,
 		returnStdcall: ReturnStdcallFn,
 	): Promise<boolean> {
-		switch (fn) {
+		const resolvedFn = Win32NetEngine.WS2_ORDINALS[fn] ?? fn;
+		switch (resolvedFn) {
 			case 'WSAStartup': {
 				const wVersionRequested = readArg(cpu, 0) & 0xffff;
 				const lpWSAData = readArg(cpu, 1);
@@ -2879,6 +2917,10 @@ export class Win32NetEngine {
 		returnStdcall: ReturnStdcallFn,
 	): Promise<boolean> {
 		switch (fn) {
+			case 'DnsIsZtEnabled': {
+				returnStdcall(cpu, 0, 0);
+				return true;
+			}
 			case 'DnsQuery_A':
 			case 'DnsQuery_W':
 			case 'DnsQuery_UTF8': {

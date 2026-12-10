@@ -1300,10 +1300,17 @@ export class WinSecurityDllPack {
 	}
 
 	private readArg(cpu: X86Cpu, index: number): number {
+		const x64 = cpu as unknown as { isX64?: boolean; readArg?: (i: number) => number };
+		if (x64.isX64 && x64.readArg) return x64.readArg(index);
 		return cpu.mem.readU32((cpu.esp + 4 + index * 4) >>> 0);
 	}
 
 	private returnStdcall(cpu: X86Cpu, retVal: number, argCount: number): void {
+		const x64 = cpu as unknown as { isX64?: boolean; returnX64?: (v: number) => void };
+		if (x64.isX64 && x64.returnX64) {
+			x64.returnX64(retVal);
+			return;
+		}
 		const retAddr = cpu.mem.readU32(cpu.esp);
 		cpu.esp = (cpu.esp + 4 + argCount * 4) >>> 0;
 		cpu.eax = retVal >>> 0;
@@ -3912,6 +3919,16 @@ export class WinSecurityDllPack {
 	private dispatchNetApi32(cpu: X86Cpu, fnName: string): boolean {
 		const mem = cpu.mem;
 		switch (fnName) {
+			case 'NetGetAadJoinInformation': {
+				const ppJoinInfo = this.readArg(cpu, 1);
+				if (ppJoinInfo !== 0) mem.writeU32(ppJoinInfo, 0);
+				this.returnStdcall(cpu, 0 /* S_OK */, 2);
+				return true;
+			}
+			case 'NetFreeAadJoinInformation': {
+				this.returnStdcall(cpu, 0, 1);
+				return true;
+			}
 			case 'NetApiBufferFree': {
 				const buf = this.readArg(cpu, 0);
 				if (buf !== 0) mem.heapFree(buf);

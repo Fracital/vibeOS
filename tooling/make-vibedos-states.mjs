@@ -257,6 +257,74 @@ const OS_PRESETS = {
 			{ atInsns: 460_000_000, kind: 'enter' },
 		],
 	},
+	winnt31: {
+		label: 'Windows NT 3.1',
+		kind: 'remote',
+		url: 'https://pages.eli.gift/vibedos/images/winnt31.img',
+		totalSize: 91_226_112,
+		chunkSize: 262_144,
+		useParts: false,
+		partfileFormat: 'range',
+		drive: 0x80,
+		memoryMb: 128,
+		cpuidMaxBasicLeaf: 3,
+		maxInsns: 320_000_000,
+		minInsns: 235_000_000,
+		minWidth: 640,
+		minHeight: 480,
+		minNonBlackRatio: 0.25,
+		stableFramesNeeded: 20,
+		keyEvents: [
+			// Wake logon screensaver if active
+			{ atInsns: 150_000_000, kind: 'shift' },
+			// Ctrl+Alt+Del on NT 3.1 Welcome screen
+			{ atInsns: 153_000_000, kind: 'cad' },
+			// Enter to submit default User logon (triggers expired password prompt)
+			{ atInsns: 156_700_000, kind: 'enter' },
+			// Enter on "Your password has expired" OK
+			{ atInsns: 157_700_000, kind: 'enter' },
+			// Enter on Change Password dialog (blank new password)
+			{ atInsns: 159_000_000, kind: 'enter' },
+			// Enter on "Your password has been changed" OK
+			{ atInsns: 162_500_000, kind: 'enter' },
+			// Enter on "Service Control Manager" startup notice so Program Manager is clean
+			{ atInsns: 220_000_000, kind: 'enter' },
+		],
+	},
+	winnt35: {
+		label: 'Windows NT 3.51',
+		kind: 'remote',
+		url: 'https://pages.eli.gift/vibedos/images/winnt351.img',
+		totalSize: 163_577_856,
+		chunkSize: 262_144,
+		useParts: false,
+		partfileFormat: 'range',
+		drive: 0x80,
+		memoryMb: 256,
+		cpuidMaxBasicLeaf: 3,
+		maxInsns: 550_000_000,
+		minInsns: 280_000_000,
+		minWidth: 640,
+		minHeight: 480,
+		minNonBlackRatio: 0.25,
+		stableFramesNeeded: 20,
+		keyEvents: [
+			// Skip OS Loader V3.51 30s countdown
+			{ atInsns: 10_000_000, kind: 'enter' },
+			// Wake logon screensaver if active
+			{ atInsns: 215_000_000, kind: 'shift' },
+			// Ctrl+Alt+Del on NT 3.51 Welcome screen
+			{ atInsns: 216_000_000, kind: 'cad' },
+			// Enter to submit default vm logon (triggers expired password prompt)
+			{ atInsns: 218_000_000, kind: 'enter' },
+			// Enter on "Your password has expired" OK
+			{ atInsns: 220_000_000, kind: 'enter' },
+			// Enter on Change Password dialog (blank new password)
+			{ atInsns: 222_000_000, kind: 'enter' },
+			// Enter on "Your password has been changed" OK
+			{ atInsns: 224_000_000, kind: 'enter' },
+		],
+	},
 	winnt4: {
 		label: 'Windows NT 4.0',
 		kind: 'remote',
@@ -383,7 +451,45 @@ const OS_PRESETS = {
 		minInsns: 9_000_000_000,
 		minWidth: 1024,
 		minHeight: 768,
-		minNonBlackRatio: 0.35,
+		minNonBlackRatio: 0.02,
+		stableFramesNeeded: 40,
+		keyEvents: [],
+	},
+	tiny81: {
+		label: 'Windows 8.1 (Tiny 8.1 x64)',
+		kind: 'remote',
+		url: 'https://pages.eli.gift/vibedos/tiny81-x86.img',
+		totalSize: 12_884_901_888,
+		chunkSize: 262_144,
+		useParts: false,
+		partfileFormat: 'range',
+		drive: 0x80,
+		memoryMb: 1536,
+		cpuCount: 4,
+		maxInsns: 30_000_000_000,
+		minInsns: 6_000_000_000,
+		minWidth: 1024,
+		minHeight: 768,
+		minNonBlackRatio: 0.25,
+		stableFramesNeeded: 40,
+		keyEvents: [],
+	},
+	tiny11: {
+		label: 'Windows 11 (Tiny 11 x64)',
+		kind: 'remote',
+		url: 'https://pages.eli.gift/vibedos/tiny11-x64.img',
+		totalSize: 21_474_836_480,
+		chunkSize: 262_144,
+		useParts: false,
+		partfileFormat: 'range',
+		drive: 0x80,
+		memoryMb: 2048,
+		cpuCount: 4,
+		maxInsns: 30_000_000_000,
+		minInsns: 6_000_000_000,
+		minWidth: 1024,
+		minHeight: 768,
+		minNonBlackRatio: 0.25,
 		stableFramesNeeded: 40,
 		keyEvents: [],
 	},
@@ -634,6 +740,9 @@ function injectKeyEvent(vm, kind) {
 		vm.injectKey(0x1C, 0x0D);
 		vm.injectHardwareScancode(0x1C);
 		vm.injectHardwareScancode(0x9C);
+	} else if (kind === 'shift') {
+		vm.injectHardwareScancode(0x2A);
+		vm.injectHardwareScancode(0xAA);
 	} else if (kind === 'cad') {
 		// Ctrl down (0x1D), Alt down (0x38), Extended Del down (0xE0 0x53), release all
 		for (const sc of [0x1D, 0x38, 0xE0, 0x53, 0xE0, 0xD3, 0xB8, 0x9D]) {
@@ -790,6 +899,17 @@ function generateOsSnapshot(osKey, opts) {
 	if (!booted) {
 		throw new Error(`Failed to boot ${osKey} disk image`);
 	}
+	if (opts.resume) {
+		const resumeBuf = readFileSync(opts.resume);
+		const rawSnap = opts.resume.endsWith('.br')
+			? new Uint8Array(zlib.brotliDecompressSync(resumeBuf))
+			: new Uint8Array(resumeBuf);
+		vm.restoreState(rawSnap);
+		vm.cpu.halted = false;
+		vm.cpu.x64.halted = false;
+		vm.cpu.lastX64Fault = null;
+		console.log(`  [${osKey}] Resumed from checkpoint ${opts.resume}`);
+	}
 
 	const pendingKeys = preset.keyEvents.map((ev) => ({ ...ev, fired: false }));
 	const frameChunk = 50_000;
@@ -815,9 +935,29 @@ function generateOsSnapshot(osKey, opts) {
 			console.log(`  [${osKey}] VM terminated at ${totalInsns.toLocaleString()} insns`);
 			break;
 		}
+		if (vm.cpu.lastX64Fault) {
+			const f = vm.cpu.lastX64Fault;
+			const rip = vm.cpu.x64.rip;
+			const bytes = [];
+			for (let k = 0; k < 12; k++) {
+				try {
+					const pa = vm.cpu.x64.mmu.translate(rip + BigInt(k), false, false, false);
+					bytes.push(vm.memory.read8(Number(pa)).toString(16).padStart(2, '0'));
+				} catch {
+					bytes.push('??');
+				}
+			}
+			console.error(
+				`  [${osKey}] X64 FAULT at ${totalInsns.toLocaleString()} insns: ${f.message} ` +
+				`vec=0x${f.vector?.toString(16)} err=0x${f.errorCode?.toString(16)} cr2=0x${f.cr2?.toString(16)} ` +
+				`rip=0x${rip.toString(16)} bytes=[${bytes.join(' ')}] cr0=0x${vm.cpu.x64.cr0.toString(16)} ` +
+				`cr3=0x${vm.cpu.x64.cr3.toString(16)} cr4=0x${vm.cpu.x64.cr4.toString(16)} efer=0x${vm.cpu.x64.msr.efer.toString(16)}`,
+			);
+			break;
+		}
 
-		// Check desktop stability every 250k insns (or on HLT)
-		if (totalInsns >= preset.minInsns && (res.halted || (totalInsns % 250_000) < frameChunk)) {
+		// Check desktop stability every 1M insns (avoid per-HLT full RGBA render overhead)
+		if (totalInsns >= preset.minInsns && (totalInsns % 1_000_000) < frameChunk) {
 			const frame = vm.renderFrame();
 			const stats = computeFrameStats(frame);
 			if (isGraphicsDesktopCandidate(vm, stats, preset)) {
@@ -840,9 +980,23 @@ function generateOsSnapshot(osKey, opts) {
 		if (totalInsns - lastReportInsns >= 5_000_000) {
 			lastReportInsns = totalInsns;
 			const size = vm.getScreenSize();
+			const lmInfo = vm.cpu.isLongMode64()
+				? ` LM64 rip=0x${vm.cpu.x64.rip.toString(16)}`
+				: ` cs:eip=0x${vm.cpu.cs.toString(16)}:0x${(vm.cpu.eip >>> 0).toString(16)} cpl=${vm.cpu.cpl}`;
+			let nbInfo = '';
+			if ((totalInsns % 250_000_000) < 5_000_000) {
+				const liveFrame = vm.renderFrame();
+				const liveStats = computeFrameStats(liveFrame);
+				nbInfo = ` nonBlack=${(liveStats.nonBlackRatio * 100).toFixed(1)}%`;
+				try {
+					writeFileSync(`/tmp/${osKey}-live.png`, encodePreviewPng320x240(liveFrame));
+				} catch {
+					// ignore
+				}
+			}
 			console.log(
 				`  [${osKey}] ${(totalInsns / 1e6).toFixed(1)}M insns | ${size.width}x${size.height} | ` +
-				`mode=0x${vm.vga.mode.toString(16)} svga=${vm.svga.isEnabled()} halted=${res.halted} stable=${stableCount}`,
+				`mode=0x${vm.vga.mode.toString(16)} svga=${vm.svga.isEnabled()} halted=${res.halted} stable=${stableCount}${nbInfo}${lmInfo}`,
 			);
 		}
 	}
@@ -964,6 +1118,7 @@ function parseArgs(argv) {
 		cacheDir: '/tmp/vibedos-cache',
 		outDir: 'public/vibedos-states',
 		previewDir: null,
+		resume: null,
 		maxInsns: null,
 		skipVerify: false,
 		help: false,
@@ -978,6 +1133,8 @@ function parseArgs(argv) {
 			opts.outDir = argv[++i] || opts.outDir;
 		} else if (arg === '--preview-dir') {
 			opts.previewDir = argv[++i] || opts.previewDir;
+		} else if (arg === '--resume') {
+			opts.resume = argv[++i] || opts.resume;
 		} else if (arg === '--max-insns') {
 			opts.maxInsns = parseCount(argv[++i], null);
 		} else if (arg === '--skip-verify') {

@@ -183,13 +183,8 @@ export function openNewVmWizard(
 			});
 			idForm.addRow('Version:', osLabelInput);
 
-			const engineCombo = new QComboBox();
-			engineCombo.addItem('v86 (x86-32 WASM JIT)', 'v86');
-			engineCombo.addItem('vibeDOS (Native x86 16/32-bit)', 'vibedos');
-			engineCombo.addItem('DosWasmX (DOSBox-X WASM)', 'doswasmx');
-			engineCombo.addItem('unkernel (Linux 7.x SMP)', 'unkernel');
-			engineCombo.setCurrentData('v86');
-			idForm.addRow('Engine:', engineCombo);
+			const engineLabel = new QLabel('vibeDOS (Native x86 16/32-bit)');
+			idForm.addRow('Engine:', engineLabel);
 
 			// Memory slider + spinbox
 			const memRow = document.createElement('div');
@@ -244,7 +239,6 @@ export function openNewVmWizard(
 					bannerIcon.src = vbIconUrl(vbOsIconFile(selectedPreset.osFamily));
 					osLabelInput.setText(cleanVmDisplayName(selectedPreset.osLabel));
 					osLabelEdited = false;
-					engineCombo.setCurrentData(selectedPreset.engine ?? 'v86');
 					setMemory(selectedPreset.memoryMb);
 				}
 			});
@@ -326,7 +320,7 @@ export function openNewVmWizard(
 				const id = uniqueVmId(vmName);
 				const osFamily = familyCombo.currentData() as VmOsFamily;
 				const osLabel = osLabelInput.text().trim() || osFamily;
-				const engine = engineCombo.currentData() as VmEngine;
+				const engine: VmEngine = 'vibedos';
 				const memoryMb = Math.max(16, Math.min(512, Math.round(memSpin.value())));
 				const netMode = netCombo.currentData() as NetworkAttachment;
 
@@ -377,8 +371,8 @@ export function openNewVmWizard(
 					memoryMb,
 					vgaMemoryMb: 8,
 					vramMb: 8,
-					graphicsController: engine === 'vibedos' ? 'VBoxSVGA' : engine === 'unkernel' ? 'VMSVGA' : 'VBoxVGA',
-					enable3d: engine === 'vibedos' || engine === 'unkernel',
+					graphicsController: 'VBoxSVGA',
+					enable3d: true,
 					bootOrder,
 					acpi: osFamily === 'win98' || osFamily === 'win2k' || osFamily === 'linux',
 					fastBoot: false,

@@ -314,6 +314,10 @@ export class GuestKernelMouseSync {
 		return this.hostDomCursorActive;
 	}
 
+	syncButtons(buttons: number): void {
+		this.lastButtons = buttons & 0x07;
+	}
+
 	reset(): void {
 		this.target = null;
 		this.lastScanMs = -Infinity;

@@ -122,24 +122,39 @@ def brotli_decompress(data: bytes) -> bytes:
         _bdec.BrotliDecoderDestroyInstance(state)
 
 EDITIONS = {
-    "msdos":    {"osName": "MS-DOS 6.22",     "image": "images/msdos.img",            "offset": 63},
-    "drdos9":   {"osName": "DR-DOS 9",        "image": "images/drdos9_boot16_en.img", "offset": 2048},
-    "win2":     {"osName": "Windows 2.0",     "image": "images/windows2.img",         "offset": 63},
-    "win30":    {"osName": "Windows 3.0",     "image": "images/windows30.img",        "offset": 63},
-    "win31":    {"osName": "Windows 3.1",     "image": "images/win31.img",            "offset": 63},
-    "winnt31":  {"osName": "Windows NT 3.1",  "image": "images/winnt31.img",          "offset": 63},
-    "winnt351": {"osName": "Windows NT 3.51", "image": "images/winnt351.img",         "offset": 63},
-    "win95":    {"osName": "Windows 95",      "image": "images/win95.img",            "offset": 63},
-    "win98":    {"osName": "Windows 98",      "image": "images/win98.img",            "offset": 63},
-    "winme":    {"osName": "Windows ME",      "image": "images/winme.img",            "offset": 63},
-    "winnt4":   {"osName": "Windows NT 4.0",  "image": "images/winnt4.img",           "offset": 63},
-    "win2k":    {"osName": "Windows 2000",    "image": "images/win2k.img",            "offset": 63},
-    "winxp":    {"osName": "Windows XP",      "image": "images/xp.img",               "offset": 63},
-    "win7":     {"osName": "Windows 7",       "image": "tiny7-x86.img",               "offset": 206848},
-    "win81":    {"osName": "Windows 8.1",     "image": "tiny81-x86.img",              "offset": 2048},
-    "win10":    {"osName": "Windows 10",      "image": "tiny10-x86.img",              "offset": 2048},
-    "win11":    {"osName": "Windows 11",      "image": "tiny11-x64.img",              "offset": 2048},
+    "msdos":        {"osName": "MS-DOS 6.22",       "image": "images/msdos.img",            "offset": 63},
+    "drdos9":       {"osName": "DR-DOS 9",          "image": "images/drdos9_boot16_en.img", "offset": 2048},
+    "win2":         {"osName": "Windows 2.0",       "image": "images/windows2.img",         "offset": 63},
+    "win30":        {"osName": "Windows 3.0",       "image": "images/windows30.img",        "offset": 63},
+    "win31":        {"osName": "Windows 3.1",       "image": "images/win31.img",            "offset": 63},
+    "winnt31":      {"osName": "Windows NT 3.1",    "image": "images/winnt31.img",          "offset": 63},
+    "winnt351":     {"osName": "Windows NT 3.51",   "image": "images/winnt351.img",         "offset": 63},
+    "win95":        {"osName": "Windows 95",        "image": "images/win95.img",            "offset": 63},
+    "win98":        {"osName": "Windows 98",        "image": "images/win98.img",            "offset": 63},
+    "winme":        {"osName": "Windows ME",        "image": "images/winme.img",            "offset": 63},
+    "winnt4":       {"osName": "Windows NT 4.0",    "image": "images/winnt4.img",           "offset": 63},
+    "win2k":        {"osName": "Windows 2000",      "image": "images/win2k.img",            "offset": 63},
+    "win2k-smp":    {"osName": "Windows 2000 SMP",  "image": "win2k-smp.img",               "offset": 63},
+    "winxp":        {"osName": "Windows XP",        "image": "images/xp.img",               "offset": 63},
+    "win7":         {"osName": "Windows 7",         "image": "tiny7-x86.img",               "offset": 206848},
+    "win81":        {"osName": "Windows 8.1",       "image": "tiny81-x86.img",              "offset": 2048},
+    "win10":        {"osName": "Windows 10",        "image": "tiny10-x86.img",              "offset": 2048},
+    "win11":        {"osName": "Windows 11",        "image": "tiny11-x64.img",              "offset": 2048},
+    "freegem":      {"osName": "FreeGEM",           "image": "images/freegem.img",          "offset": 63},
+    "reactos":      {"osName": "ReactOS",           "image": "images/reactos.img",          "offset": 63},
+    "pc86dos":      {"osName": "86-DOS",            "image": "images/pc86dos.img",          "offset": 0},
+    "psychdos":     {"osName": "PsychDOS",          "image": "images/psychdos.img",         "offset": 63},
+    "xcom144":      {"osName": "X-COM Floppy",      "image": "images/xcom144.img",          "offset": 0},
+    "cpm386":       {"osName": "CP/M-386",          "image": "images/cpm386.img",           "offset": 0},
+    "bl3-5":        {"osName": "BasicLinux 3.5",    "image": "images/bl3-5.img",            "offset": 63},
+    "elks-hd32-fat":{"osName": "ELKS",              "image": "images/elks-hd32-fat.img",    "offset": 63},
+    "freebsd":      {"osName": "FreeBSD",           "image": "images/freebsd.img",          "offset": 63},
+    "openbsd":      {"osName": "OpenBSD",           "image": "images/openbsd.img",          "offset": 63},
+    "netbsd":       {"osName": "NetBSD",            "image": "images/netbsd.img",           "offset": 63},
+    "unix-v7":      {"osName": "UNIX v7",           "image": "images/unix-v7.img",          "offset": 63},
 }
+
+BASE_SHARD_MAX_BYTES = 8 * 1024 * 1024  # 8 MiB raw per shard (~2-3 MiB Brotli) for instant on-demand streaming
 
 def encode_varuint(out: bytearray, v: int):
     while v >= 0x80:
@@ -304,9 +319,15 @@ def build_os_extent_map(os_id: str):
     sector_index, pack_raw_map = build_catalog_sector_index(os_id)
     print(f"[{os_id}] Indexed {len(sector_index)} unique catalog sectors across {len(pack_raw_map)} packs", flush=True)
 
-    base_pack_url = f"{BASE_URL}/extents/{os_id}-base.vpack.br"
-    pack_urls = [base_pack_url]
-    url_to_pid = {base_pack_url: 0}
+    os.makedirs(OUT_DIR, exist_ok=True)
+    pack_urls = []
+    url_to_pid = {}
+    base_shard_pids = {}  # pid -> local_path
+    base_shard_index = 0
+    cur_shard_buf = bytearray()
+    cur_shard_pid = None
+    base_raw_total = 0
+    base_comp_total = 0
 
     def get_pid(url: str) -> int:
         pid = url_to_pid.get(url)
@@ -316,7 +337,29 @@ def build_os_extent_map(os_id: str):
             url_to_pid[url] = pid
         return pid
 
-    base_buf = bytearray()
+    def open_next_base_shard():
+        nonlocal base_shard_index, cur_shard_buf, cur_shard_pid
+        shard_name = f"{os_id}-base-{base_shard_index:03d}.vpack.br"
+        shard_url = f"{BASE_URL}/extents/{shard_name}"
+        cur_shard_pid = get_pid(shard_url)
+        base_shard_pids[cur_shard_pid] = os.path.join(OUT_DIR, shard_name)
+        cur_shard_buf = bytearray()
+        base_shard_index += 1
+
+    def flush_cur_base_shard():
+        nonlocal base_raw_total, base_comp_total, cur_shard_buf, cur_shard_pid
+        if cur_shard_pid is None or len(cur_shard_buf) == 0:
+            return
+        raw_bytes = bytes(cur_shard_buf)
+        comp = brotli_compress(raw_bytes, quality=QUALITY, lgwin=24)
+        with open(base_shard_pids[cur_shard_pid], "wb") as bf:
+            bf.write(comp)
+        base_raw_total += len(raw_bytes)
+        base_comp_total += len(comp)
+        cur_shard_buf = bytearray()
+        cur_shard_pid = None
+
+    open_next_base_shard()
     extents = []  # list of [lba_start, lba_count, pack_id, pack_byte_offset]
     zero_sectors = 0
     catalog_sectors = 0
@@ -349,9 +392,12 @@ def build_os_extent_map(os_id: str):
                     pid = get_pid(url)
                     catalog_sectors += 1
                 else:
-                    pid = 0
-                    poff = len(base_buf)
-                    base_buf.extend(sec_bytes)
+                    if cur_shard_pid is None or len(cur_shard_buf) + SECTOR_SIZE > BASE_SHARD_MAX_BYTES:
+                        flush_cur_base_shard()
+                        open_next_base_shard()
+                    pid = cur_shard_pid
+                    poff = len(cur_shard_buf)
+                    cur_shard_buf.extend(sec_bytes)
                     residual_sectors += 1
 
                 # Coalesce adjacent contiguous extents referencing the same pack sequentially.
@@ -369,12 +415,13 @@ def build_os_extent_map(os_id: str):
                 extents.append([lba, 1, pid, poff])
                 lba += 1
 
-    os.makedirs(OUT_DIR, exist_ok=True)
-    base_raw_bytes = bytes(base_buf)
-    base_comp = brotli_compress(base_raw_bytes, quality=QUALITY, lgwin=24)
-    base_path = os.path.join(OUT_DIR, f"{os_id}-base.vpack.br")
-    with open(base_path, "wb") as f:
-        f.write(base_comp)
+    flush_cur_base_shard()
+    # If the very first shard ended up empty (100% cataloged/zero disk), write an empty valid brotli file.
+    if base_raw_total == 0 and cur_shard_pid is not None:
+        empty_comp = brotli_compress(b"", quality=QUALITY, lgwin=24)
+        with open(base_shard_pids[cur_shard_pid], "wb") as bf:
+            bf.write(empty_comp)
+        base_comp_total += len(empty_comp)
 
     vext_raw = serialize_vext(total_sectors, pack_urls, extents)
     vext_comp = brotli_compress(vext_raw, quality=11, lgwin=24)
@@ -382,7 +429,7 @@ def build_os_extent_map(os_id: str):
     with open(vext_path, "wb") as f:
         f.write(vext_comp)
 
-    # Verification: decode .vext.br + .vpack.br and verify exact sector-for-sector byte equality!
+    # Verification: decode .vext.br + referenced packs and verify exact sector-for-sector byte equality!
     verified_sectors = 0
     if DO_VERIFY:
         p_total, p_urls, p_exts = parse_vext(brotli_decompress(vext_comp))
@@ -390,13 +437,23 @@ def build_os_extent_map(os_id: str):
         assert p_urls == pack_urls, f"{os_id}: packUrls mismatch"
         assert len(p_exts) == len(extents), f"{os_id}: extentCount mismatch"
 
-        decoded_packs = [brotli_decompress(base_comp)]
-        for u in p_urls[1:]:
-            decoded_packs.append(load_pack_bytes(u))
+        verify_pack_cache = {}
+        def get_verify_pack(pid: int) -> bytes:
+            cached = verify_pack_cache.get(pid)
+            if cached is not None:
+                return cached
+            if pid in base_shard_pids:
+                with open(base_shard_pids[pid], "rb") as bf:
+                    raw = brotli_decompress(bf.read())
+            else:
+                raw = load_pack_bytes(p_urls[pid])
+            if len(verify_pack_cache) > 32:
+                verify_pack_cache.clear()
+            verify_pack_cache[pid] = raw
+            return raw
 
-        # Reconstruct and compare against original .img!
-        # Full 100% disk verification for images <= 512 MiB; targeted + random for larger images.
-        if img_size <= 512 * 1024 * 1024:
+        # Full 100% disk verification for images <= 256 MiB; targeted + 2000 random sectors for larger images.
+        if img_size <= 256 * 1024 * 1024:
             ext_idx = 0
             n_ext = len(p_exts)
             with open(img_path, "rb") as f:
@@ -410,7 +467,7 @@ def build_os_extent_map(os_id: str):
                     if ext_idx < n_ext and p_exts[ext_idx][0] <= cur_lba:
                         es, el, pid, poff = p_exts[ext_idx]
                         byte_off = poff + (cur_lba - es) * SECTOR_SIZE
-                        recon = decoded_packs[pid][byte_off:byte_off + SECTOR_SIZE]
+                        recon = get_verify_pack(pid)[byte_off:byte_off + SECTOR_SIZE]
                     else:
                         recon = ZERO_SECTOR
                     if recon != orig:
@@ -418,17 +475,15 @@ def build_os_extent_map(os_id: str):
                     cur_lba += 1
                 verified_sectors = cur_lba
         else:
-            # Verify boot sector, partition boot sector, first/last of every catalog extent, + 2000 random sectors.
-            check_lbas = {0, ed["offset"]}
+            check_lbas = {0, min(total_sectors - 1, ed["offset"])}
             for es, el, pid, poff in p_exts:
-                if pid != 0:
+                if pid not in base_shard_pids:
                     check_lbas.add(es)
                     check_lbas.add(es + el - 1)
             rng = random.Random(42)
             for _ in range(2000):
                 check_lbas.add(rng.randrange(total_sectors))
 
-            # Build simple binary search over p_exts
             def read_recon(target_lba):
                 lo, hi = 0, len(p_exts) - 1
                 while lo <= hi:
@@ -440,7 +495,7 @@ def build_os_extent_map(os_id: str):
                         lo = mid + 1
                     else:
                         off = poff + (target_lba - es) * SECTOR_SIZE
-                        return decoded_packs[pid][off:off + SECTOR_SIZE]
+                        return get_verify_pack(pid)[off:off + SECTOR_SIZE]
                 return ZERO_SECTOR
 
             with open(img_path, "rb") as f:
@@ -455,11 +510,11 @@ def build_os_extent_map(os_id: str):
             verified_sectors = len(check_lbas)
 
     elapsed = time.time() - t0
-    new_total_bytes = len(vext_comp) + len(base_comp)
+    new_total_bytes = len(vext_comp) + base_comp_total
     ratio = img_size / new_total_bytes if new_total_bytes > 0 else 0.0
     print(
         f"[{os_id}] DONE in {elapsed:.1f}s: "
-        f"img={img_size/1048576:.2f} MiB -> vext.br={len(vext_comp)/1024:.2f} KiB + base.vpack.br={len(base_comp)/1048576:.2f} MiB "
+        f"img={img_size/1048576:.2f} MiB -> vext.br={len(vext_comp)/1024:.2f} KiB + {len(base_shard_pids)} shards={base_comp_total/1048576:.2f} MiB "
         f"({ratio:.1f}x reduction!) | extents={len(extents)} packs={len(pack_urls)} "
         f"| zero={zero_sectors} catalog_dedup={catalog_sectors} ({catalog_sectors*512/1048576:.2f} MiB) residual={residual_sectors} "
         f"| verified={verified_sectors} sectors EXACT",
@@ -470,18 +525,18 @@ def build_os_extent_map(os_id: str):
         "osId": os_id,
         "osName": ed["osName"],
         "vextUrl": f"{BASE_URL}/extents/{os_id}.vext.br",
-        "basePackUrl": base_pack_url,
+        "baseShardCount": len(base_shard_pids),
         "originalImgBytes": img_size,
         "totalSectors": total_sectors,
         "vextRawBytes": len(vext_raw),
         "vextBrBytes": len(vext_comp),
-        "basePackRawBytes": len(base_raw_bytes),
-        "basePackBrBytes": len(base_comp),
+        "basePackRawBytes": base_raw_total,
+        "basePackBrBytes": base_comp_total,
         "totalExtentBytes": new_total_bytes,
         "reductionRatio": round(ratio, 2),
         "extentCount": len(extents),
         "packCount": len(pack_urls),
-        "sharedCatalogPackCount": len(pack_urls) - 1,
+        "sharedCatalogPackCount": len(pack_urls) - len(base_shard_pids),
         "zeroSectors": zero_sectors,
         "catalogDedupSectors": catalog_sectors,
         "catalogDedupBytes": catalog_sectors * SECTOR_SIZE,

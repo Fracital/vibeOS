@@ -109,6 +109,9 @@ interface TcpConn {
 	state: 'SYN_RCVD' | 'ESTABLISHED' | 'FIN_WAIT' | 'CLOSED';
 	wispCredit: number;
 	wispPending: Uint8Array[];
+	rxQueue: Uint8Array[];
+	rxOffset: number;
+	rxCloseFlags: number;
 	proxy?: HttpProxyState;
 }
 
@@ -408,6 +411,7 @@ export class WispNetworkStack {
 		this.httpFetcher = options?.httpFetcher ?? defaultProxyHttpFetcher;
 		this.guestMac.set(nic.mac);
 		nic.onTxFrame = (frame) => this.handleGuestFrame(frame);
+		nic.onRxRingFreed = () => this.drainAllTcpRx();
 	}
 
 	get dnsCacheSize(): number {
@@ -422,6 +426,9 @@ export class WispNetworkStack {
 		this.closed = true;
 		if (this.nic.onTxFrame) {
 			this.nic.onTxFrame = null;
+		}
+		if (this.nic.onRxRingFreed) {
+			this.nic.onRxRingFreed = null;
 		}
 		this.teardownStreams(false);
 		this.pendingWireFrames.length = 0;
@@ -632,28 +639,13 @@ export class WispNetworkStack {
 			if (!stream) return;
 			this.streamsById.delete(streamId);
 			if (stream.kind === 'tcp') {
-				this.tcpByKey.delete(stream.key);
 				if (stream.state !== 'CLOSED') {
 					const reason = pkt.length >= 6 ? pkt[5] : WISP_CLOSE_VOLUNTARY;
 					const flags = reason === WISP_CLOSE_VOLUNTARY ? (TCP_FLAG_FIN | TCP_FLAG_ACK) : (TCP_FLAG_RST | TCP_FLAG_ACK);
-					this.sendTcpSegment(
-						stream.remoteIp,
-						stream.remotePort,
-						stream.guestIp,
-						stream.guestPort,
-						stream.hostSeq,
-						stream.guestSeq,
-						flags,
-						null,
-						0,
-						0,
-						false,
-						false
-					);
-					if (flags & TCP_FLAG_FIN) {
-						stream.hostSeq = (stream.hostSeq + 1) >>> 0;
-					}
-					stream.state = 'CLOSED';
+					stream.rxCloseFlags = flags;
+					this.drainTcpRx(stream);
+				} else {
+					this.tcpByKey.delete(stream.key);
 				}
 			} else {
 				this.udpByKey.delete(stream.key);
@@ -662,13 +654,71 @@ export class WispNetworkStack {
 	}
 
 	private deliverTcpPayloadFromWisp(conn: TcpConn, buf: Uint8Array, offset: number, length: number): void {
+		if (conn.state === 'CLOSED' || length <= 0) return;
+		// Queue payload and pace delivery into the 16 KiB DP8390 RX ring so large web pages
+		// never overflow the NIC SRAM or advance hostSeq past dropped segments.
+		if (conn.rxQueue.length === 0) {
+			// Fast path: try to deliver directly into the ring without allocating when space allows.
+			let pos = 0;
+			let queuedAny = false;
+			while (pos < length) {
+				const segLen = Math.min(TCP_MSS, length - pos);
+				const isLast = pos + segLen >= length;
+				const flags = isLast ? (TCP_FLAG_PSH | TCP_FLAG_ACK) : TCP_FLAG_ACK;
+				const ok = this.sendTcpSegment(
+					conn.remoteIp,
+					conn.remotePort,
+					conn.guestIp,
+					conn.guestPort,
+					conn.hostSeq,
+					conn.guestSeq,
+					flags,
+					buf,
+					offset + pos,
+					segLen,
+					false,
+					true
+				);
+				if (!ok) {
+					conn.rxQueue.push(buf.slice(offset + pos, offset + length));
+					conn.rxOffset = 0;
+					break;
+				}
+				conn.hostSeq = (conn.hostSeq + segLen) >>> 0;
+				pos += segLen;
+				queuedAny = true;
+			}
+			if (queuedAny) {
+				this.nic.flushRxIrq();
+			}
+			return;
+		}
+		conn.rxQueue.push(buf.slice(offset, offset + length));
+		this.drainTcpRx(conn);
+	}
+
+	private drainAllTcpRx(): void {
+		if (this.closed) return;
+		for (const conn of this.tcpByKey.values()) {
+			if (conn.rxQueue.length > 0 || conn.rxCloseFlags !== 0) {
+				this.drainTcpRx(conn);
+			}
+		}
+	}
+
+	private drainTcpRx(conn: TcpConn): void {
 		if (conn.state === 'CLOSED') return;
-		let pos = 0;
 		let queuedAny = false;
-		// Coalesce RX interrupts: write all MSS-sized segments into the DP8390 ring before raising IRQ 11 once.
-		while (pos < length) {
-			const segLen = Math.min(TCP_MSS, length - pos);
-			const isLast = pos + segLen >= length;
+		while (conn.rxQueue.length > 0) {
+			const head = conn.rxQueue[0];
+			const remaining = head.length - conn.rxOffset;
+			if (remaining <= 0) {
+				conn.rxQueue.shift();
+				conn.rxOffset = 0;
+				continue;
+			}
+			const segLen = Math.min(TCP_MSS, remaining);
+			const isLast = conn.rxQueue.length === 1 && conn.rxOffset + segLen >= head.length;
 			const flags = isLast ? (TCP_FLAG_PSH | TCP_FLAG_ACK) : TCP_FLAG_ACK;
 			const ok = this.sendTcpSegment(
 				conn.remoteIp,
@@ -678,18 +728,51 @@ export class WispNetworkStack {
 				conn.hostSeq,
 				conn.guestSeq,
 				flags,
-				buf,
-				offset + pos,
+				head,
+				conn.rxOffset,
 				segLen,
 				false,
 				true
 			);
+			if (!ok) {
+				break;
+			}
 			conn.hostSeq = (conn.hostSeq + segLen) >>> 0;
-			pos += segLen;
-			if (ok) queuedAny = true;
+			conn.rxOffset += segLen;
+			if (conn.rxOffset >= head.length) {
+				conn.rxQueue.shift();
+				conn.rxOffset = 0;
+			}
+			queuedAny = true;
 		}
 		if (queuedAny) {
 			this.nic.flushRxIrq();
+		}
+		if (conn.rxQueue.length === 0 && conn.rxCloseFlags !== 0) {
+			const closeFlags = conn.rxCloseFlags;
+			const ok = this.sendTcpSegment(
+				conn.remoteIp,
+				conn.remotePort,
+				conn.guestIp,
+				conn.guestPort,
+				conn.hostSeq,
+				conn.guestSeq,
+				closeFlags,
+				null,
+				0,
+				0,
+				false,
+				false
+			);
+			if (!ok) {
+				return;
+			}
+			conn.rxCloseFlags = 0;
+			if (closeFlags & TCP_FLAG_FIN) {
+				conn.hostSeq = (conn.hostSeq + 1) >>> 0;
+			}
+			conn.state = 'CLOSED';
+			this.tcpByKey.delete(conn.key);
 		}
 	}
 
@@ -1155,6 +1238,9 @@ export class WispNetworkStack {
 				state: 'SYN_RCVD',
 				wispCredit: this.initialBufferSize,
 				wispPending: [],
+				rxQueue: [],
+				rxOffset: 0,
+				rxCloseFlags: 0,
 				...(isLocalProxy
 					? {
 							proxy: {
@@ -1218,6 +1304,10 @@ export class WispNetworkStack {
 
 		if (conn.state === 'SYN_RCVD' && (flags & TCP_FLAG_ACK) !== 0) {
 			conn.state = 'ESTABLISHED';
+		}
+
+		if ((flags & TCP_FLAG_ACK) !== 0 && (conn.rxQueue.length > 0 || conn.rxCloseFlags !== 0)) {
+			this.drainTcpRx(conn);
 		}
 
 		let needAck = false;
@@ -1467,23 +1557,8 @@ export class WispNetworkStack {
 			full.set(resp.body, headerBytes.length);
 		}
 		this.deliverTcpPayloadFromWisp(conn, full, 0, full.length);
-		this.sendTcpSegment(
-			conn.remoteIp,
-			conn.remotePort,
-			conn.guestIp,
-			conn.guestPort,
-			conn.hostSeq,
-			conn.guestSeq,
-			TCP_FLAG_FIN | TCP_FLAG_ACK,
-			null,
-			0,
-			0,
-			false,
-			false
-		);
-		conn.hostSeq = (conn.hostSeq + 1) >>> 0;
-		conn.state = 'CLOSED';
-		this.tcpByKey.delete(conn.key);
+		conn.rxCloseFlags = TCP_FLAG_FIN | TCP_FLAG_ACK;
+		this.drainTcpRx(conn);
 	}
 
 	private sendHttpProxyError(conn: TcpConn, status: number, statusText: string, detail: string): void {

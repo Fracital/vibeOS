@@ -57,6 +57,7 @@ export class Ne2000Nic implements IoPortHandler {
 
 	onTxFrame: ((frame: Uint8Array) => void) | null = null;
 	onRxIrq: (() => void) | null = null;
+	onRxRingFreed: (() => void) | null = null;
 
 	private memory: DosMemory | null = null;
 	private pciBase: number;
@@ -496,7 +497,12 @@ export class Ne2000Nic implements IoPortHandler {
 			switch (off) {
 				case 0x01: this.pstart = v; break;
 				case 0x02: this.pstop = v; break;
-				case 0x03: this.bnry = v; break;
+				case 0x03:
+					if (this.bnry !== v) {
+						this.bnry = v;
+						this.onRxRingFreed?.();
+					}
+					break;
 				case 0x04: this.tpsr = v; break;
 				case 0x05: this.tbcr = (this.tbcr & 0xFF00) | v; break;
 				case 0x06: this.tbcr = (this.tbcr & 0x00FF) | (v << 8); break;

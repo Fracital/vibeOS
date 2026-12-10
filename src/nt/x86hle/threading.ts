@@ -324,6 +324,7 @@ interface ManagedMutex {
 	ownerTid: number;
 	recursionCount: number;
 	futexSlot: number;
+	refCount: number;
 }
 
 type ManagedSyncObject = ManagedEvent | ManagedMutex;
@@ -336,7 +337,10 @@ export interface WorkerLike {
 
 export type WorkerFactory = (url: string) => WorkerLike;
 
-export type CooperativeThreadRunner = (thread: ManagedThread) => Promise<number> | number;
+export type CooperativeThreadRunner = (
+	thread: ManagedThread,
+	stopWhen?: () => boolean,
+) => Promise<number> | number;
 
 export interface Win32ThreadManagerOptions {
 	pid?: number;
@@ -693,7 +697,7 @@ export class Win32ThreadManager {
 		this.workerPool.length = 0;
 	}
 
-	async runThreadCooperative(thread: ManagedThread): Promise<number> {
+	async runThreadCooperative(thread: ManagedThread, stopWhen?: () => boolean): Promise<number> {
 		if (thread.terminated) return thread.exitCode;
 		if (thread.suspended) return STILL_ACTIVE;
 		if (!this.cooperativeRunner) {
@@ -704,7 +708,7 @@ export class Win32ThreadManager {
 		const prevTid = this.currentTid;
 		this.currentTid = thread.tid;
 		try {
-			const retCode = await this.cooperativeRunner(thread);
+			const retCode = await this.cooperativeRunner(thread, stopWhen);
 			if (!thread.terminated && retCode !== STILL_ACTIVE) {
 				this.exitThread(thread.tid, retCode >>> 0);
 			}
@@ -771,7 +775,12 @@ export class Win32ThreadManager {
 	createMutex(initialOwner: boolean, name?: string | null, ownerTid = this.currentTid): number {
 		const normName = name && name.length > 0 ? name.toLowerCase() : null;
 		if (normName && this.namedMutexes.has(normName)) {
-			return this.namedMutexes.get(normName)!;
+			const existingHandle = this.namedMutexes.get(normName)!;
+			const existing = this.syncObjects.get(existingHandle);
+			if (existing && existing.kind === 'mutex') {
+				existing.refCount++;
+			}
+			return existingHandle;
 		}
 		const handle = this.allocHandle();
 		const futexSlot = this.allocFutexSlot(initialOwner ? 1 : 0);
@@ -782,6 +791,7 @@ export class Win32ThreadManager {
 			ownerTid: initialOwner ? ownerTid : 0,
 			recursionCount: initialOwner ? 1 : 0,
 			futexSlot,
+			refCount: 1,
 		};
 		this.syncObjects.set(handle, mtx);
 		if (normName) {
@@ -852,6 +862,22 @@ export class Win32ThreadManager {
 
 			if (tryAcquireEvent()) return WAIT_OBJECT_0;
 			if (timeoutMs === 0) return WAIT_TIMEOUT;
+			// Run unstarted cooperative threads (e.g. Chromium base::Thread::StartWithOptions
+			// waiting on start_event_) so they can initialize and signal this event.
+			if (this.cooperativeRunner) {
+				const pendingThreads = [...this.threadsByHandle.values()].filter(
+					(t) =>
+						!t.workerBacked &&
+						!t.suspended &&
+						!t.started &&
+						!t.terminated &&
+						t.tid !== callerTid,
+				);
+				for (const t of pendingThreads) {
+					await this.runThreadCooperative(t, () => this.futexLoad(obj.futexSlot) === 1);
+					if (tryAcquireEvent()) return WAIT_OBJECT_0;
+				}
+			}
 			// Without a worker-backed peer thread nothing can signal this event while we block.
 			const hasWorker = [...this.threadsByHandle.values()].some((t) => t.workerBacked && !t.terminated);
 			if (!hasWorker) return WAIT_TIMEOUT;
@@ -907,6 +933,10 @@ export class Win32ThreadManager {
 		}
 		const obj = this.syncObjects.get(h);
 		if (obj) {
+			if (obj.kind === 'mutex' && obj.refCount > 1) {
+				obj.refCount--;
+				return true;
+			}
 			this.syncObjects.delete(h);
 			if (obj.kind === 'event' && obj.name) {
 				if (this.namedEvents.get(obj.name) === h) this.namedEvents.delete(obj.name);

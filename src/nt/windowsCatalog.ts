@@ -573,8 +573,18 @@ function normalizePackagesForCatalog(raw: Partial<OsCatalog>, osId: string): {
 		}
 	}
 
-	if (Array.isArray(raw.packages) && raw.packages.length > 0) {
-		const packages: CatalogPackage[] = raw.packages.map((pkg) => {
+	const rawPackageList: CatalogPackage[] = Array.isArray(raw.packages)
+		? raw.packages
+		: raw.packages && typeof raw.packages === 'object'
+			? Object.entries(raw.packages as Record<string, Partial<CatalogPackage>>).map(([key, pkg]) => ({
+					...(pkg as CatalogPackage),
+					id: pkg?.id || key,
+					category: pkg?.category || key,
+				}))
+			: [];
+
+	if (rawPackageList.length > 0) {
+		const packages: CatalogPackage[] = rawPackageList.map((pkg) => {
 			const normalizedFiles = (pkg.files ?? []).map((f) =>
 				pushBinary(
 					pkg.packUrl && typeof f.packOffset === 'number' && !f.packUrl

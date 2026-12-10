@@ -315,6 +315,13 @@
 	box-sizing: border-box;
 }
 
+.vqt-combobox {
+	padding: 0 6px;
+	height: 26px;
+	line-height: 24px;
+	vertical-align: middle;
+}
+
 .vqt-lineedit:focus,
 .vqt-spinbox:focus,
 .vqt-combobox:focus,

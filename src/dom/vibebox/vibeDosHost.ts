@@ -55,6 +55,388 @@ const HELLO_MAX_RETRIES = 15;
 
 const SHIFTED_CHARS = new Set('~!@#$%^&*()_+{}|:"<>?ABCDEFGHIJKLMNOPQRSTUVWXYZ');
 
+type ClassicCursorShape =
+	| 'arrow'
+	| 'ibeam'
+	| 'wait'
+	| 'appstarting'
+	| 'hand'
+	| 'cross'
+	| 'sizewe'
+	| 'sizens'
+	| 'sizenwse'
+	| 'sizenesw'
+	| 'sizeall'
+	| 'no';
+
+interface PixelCursorBitmap {
+	dataUrl: string;
+	width: number;
+	height: number;
+	hotX: number;
+	hotY: number;
+}
+
+interface ClassicCursorSpec {
+	hotX: number;
+	hotY: number;
+	rows: readonly string[];
+}
+
+// Authentic 1-bit pixel-art Windows 95/98/NT/2000/XP classic cursors.
+// Legend: '.' = transparent, '#' = #000000 (1px black outline), 'W' = #FFFFFF, 'G' = #808080.
+const CLASSIC_CURSOR_SPECS: Readonly<Record<ClassicCursorShape, ClassicCursorSpec>> = {
+	arrow: {
+		hotX: 0,
+		hotY: 0,
+		rows: [
+			'#...........',
+			'##..........',
+			'#W#.........',
+			'#WW#........',
+			'#WWW#.......',
+			'#WWWW#......',
+			'#WWWWW#.....',
+			'#WWWWWW#....',
+			'#WWWWWWW#...',
+			'#WWWWWWWW#..',
+			'#WWWWW#####.',
+			'#WW#WW#.....',
+			'#W#.#WW#....',
+			'##..#WW#....',
+			'#....#WW#...',
+			'.....#WW#...',
+			'......#WW#..',
+			'......#WW#..',
+			'.......##...',
+		],
+	},
+	ibeam: {
+		hotX: 4,
+		hotY: 8,
+		rows: [
+			'###...###',
+			'#W#...#W#',
+			'###W#W###',
+			'...#W#...',
+			'...#W#...',
+			'...#W#...',
+			'...#W#...',
+			'...#W#...',
+			'...#W#...',
+			'...#W#...',
+			'...#W#...',
+			'...#W#...',
+			'...#W#...',
+			'...#W#...',
+			'###W#W###',
+			'#W#...#W#',
+			'###...###',
+		],
+	},
+	wait: {
+		hotX: 6,
+		hotY: 10,
+		rows: [
+			'#############',
+			'#WWWWWWWWWWW#',
+			'#############',
+			'.#W#######W#.',
+			'.#W#WWWWW#W#.',
+			'.#W#WGGGW#W#.',
+			'.#W##GGG##W#.',
+			'.#W###G###W#.',
+			'..#W##G##W#..',
+			'...#W#G#W#...',
+			'....#WGW#....',
+			'...#W#W#W#...',
+			'..#W##G##W#..',
+			'.#W###W###W#.',
+			'.#W##WGW##W#.',
+			'.#W#WGGGW#W#.',
+			'.#W#GGGGG#W#.',
+			'.#W#######W#.',
+			'#############',
+			'#WWWWWWWWWWW#',
+			'#############',
+		],
+	},
+	appstarting: {
+		hotX: 0,
+		hotY: 0,
+		rows: [
+			'#.....................',
+			'##....................',
+			'#W#...................',
+			'#WW#..................',
+			'#WWW#.................',
+			'#WWWW#................',
+			'#WWWWW#...............',
+			'#WWWWWW#..............',
+			'#WWWWWWW#.............',
+			'#WWWWWWWW#............',
+			'#WWWWW#####...........',
+			'#WW#WW#....#########..',
+			'#W#.#WW#...#WWWWWWW#..',
+			'##..#WW#...#########..',
+			'#....#WW#...#W###W#...',
+			'.....#WW#...#W#G#W#...',
+			'......#WW#...#WGW#....',
+			'......#WW#...#W#W#....',
+			'.......##...#W#G#W#...',
+			'............#WGGGW#...',
+			'...........#########..',
+			'...........#WWWWWWW#..',
+			'...........#########..',
+		],
+	},
+	hand: {
+		hotX: 5,
+		hotY: 0,
+		rows: [
+			'.....##..........',
+			'....#WW#.........',
+			'....#WW#.........',
+			'....#WW#.........',
+			'....#WW#.........',
+			'....#WW###.......',
+			'....#WW#WW###....',
+			'....#WW#WW#WW##..',
+			'##..#WW#WW#WW#W#.',
+			'#W#.#WW#WW#WW#WW#',
+			'#WW##WWWWWWWWWWW#',
+			'.#WW#WWWWWWWWWWW#',
+			'..#WWWWWWWWWWWWW#',
+			'..#WWWWWWWWWWWWW#',
+			'...#WWWWWWWWWWWW#',
+			'...#WWWWWWWWWWWW#',
+			'....#WWWWWWWWWW#.',
+			'....#WWWWWWWWWW#.',
+			'.....#WWWWWWWW#..',
+			'.....#WWWWWWWW#..',
+			'.....##########..',
+		],
+	},
+	cross: {
+		hotX: 8,
+		hotY: 8,
+		rows: [
+			'.......###.......',
+			'.......#W#.......',
+			'.......#W#.......',
+			'.......#W#.......',
+			'.......#W#.......',
+			'.......#W#.......',
+			'.......#W#.......',
+			'########W########',
+			'#WWWWWWWWWWWWWWW#',
+			'########W########',
+			'.......#W#.......',
+			'.......#W#.......',
+			'.......#W#.......',
+			'.......#W#.......',
+			'.......#W#.......',
+			'.......#W#.......',
+			'.......###.......',
+		],
+	},
+	sizewe: {
+		hotX: 10,
+		hotY: 5,
+		rows: [
+			'....#...........#....',
+			'...##...........##...',
+			'..#W#...........#W#..',
+			'.#WW#############WW#.',
+			'#WWWWWWWWWWWWWWWWWWW#',
+			'#WWWWWWWWWWWWWWWWWWW#',
+			'.#WW#############WW#.',
+			'..#W#...........#W#..',
+			'...##...........##...',
+			'....#...........#....',
+		],
+	},
+	sizens: {
+		hotX: 5,
+		hotY: 10,
+		rows: [
+			'....###....',
+			'...#WWW#...',
+			'..#WWWWW#..',
+			'.#WWWWWWW#.',
+			'####WWW####',
+			'...#WWW#...',
+			'...#WWW#...',
+			'...#WWW#...',
+			'...#WWW#...',
+			'...#WWW#...',
+			'...#WWW#...',
+			'...#WWW#...',
+			'...#WWW#...',
+			'...#WWW#...',
+			'...#WWW#...',
+			'####WWW####',
+			'.#WWWWWWW#.',
+			'..#WWWWW#..',
+			'...#WWW#...',
+			'....###....',
+		],
+	},
+	sizenwse: {
+		hotX: 7,
+		hotY: 7,
+		rows: [
+			'#######........',
+			'#WWWWW#........',
+			'#WWWW#.........',
+			'#WWW#..........',
+			'#WW#W#.........',
+			'#W#.#W#........',
+			'##...#W#.......',
+			'......#W#......',
+			'.......#W#...##',
+			'........#W#.#W#',
+			'.........#W#WW#',
+			'..........#WWW#',
+			'.........#WWWW#',
+			'........#WWWWW#',
+			'........#######',
+		],
+	},
+	sizenesw: {
+		hotX: 7,
+		hotY: 7,
+		rows: [
+			'........#######',
+			'........#WWWWW#',
+			'.........#WWWW#',
+			'..........#WWW#',
+			'.........#W#WW#',
+			'........#W#.#W#',
+			'.......#W#...##',
+			'......#W#......',
+			'##...#W#.......',
+			'#W#.#W#........',
+			'#WW#W#.........',
+			'#WWW#..........',
+			'#WWWW#.........',
+			'#WWWWW#........',
+			'#######........',
+		],
+	},
+	sizeall: {
+		hotX: 10,
+		hotY: 10,
+		rows: [
+			'.........###.........',
+			'........#WWW#........',
+			'.......#WWWWW#.......',
+			'......#WWWWWWW#......',
+			'......###WWW###......',
+			'........#WWW#........',
+			'....#...#WWW#...#....',
+			'...##...#WWW#...##...',
+			'..#W#####WWW#####W#..',
+			'.#WWWWWWWWWWWWWWWWW#.',
+			'#WWWWWWWWWWWWWWWWWWW#',
+			'.#WWWWWWWWWWWWWWWWW#.',
+			'..#W#####WWW#####W#..',
+			'...##...#WWW#...##...',
+			'....#...#WWW#...#....',
+			'........#WWW#........',
+			'......###WWW###......',
+			'......#WWWWWWW#......',
+			'.......#WWWWW#.......',
+			'........#WWW#........',
+			'.........###.........',
+		],
+	},
+	no: {
+		hotX: 9,
+		hotY: 9,
+		rows: [
+			'......#######......',
+			'....##WWWWWWW##....',
+			'...#WW#######WW#...',
+			'..#WW##.....##WW#..',
+			'.#WW#W#.......#WW#.',
+			'.#W#.#W#.......#W#.',
+			'#WW#..#W#......#WW#',
+			'#W#....#W#......#W#',
+			'#W#.....#W#.....#W#',
+			'#W#......#W#....#W#',
+			'#W#.......#W#...#W#',
+			'#WW#.......#W#.#WW#',
+			'.#W#........#W##W#.',
+			'.#WW#........#WWW#.',
+			'..#WW##.....##WW#..',
+			'...#WW#######WW#...',
+			'....##WWWWWWW##....',
+			'......#######......',
+		],
+	},
+};
+
+const classicCursorCache = new Map<ClassicCursorShape, PixelCursorBitmap>();
+let cursorScratchCanvas: HTMLCanvasElement | null = null;
+
+function rgbaToPngDataUrl(width: number, height: number, rgba: Uint8Array | Uint8ClampedArray): string {
+	if (!cursorScratchCanvas) {
+		cursorScratchCanvas = document.createElement('canvas');
+	}
+	cursorScratchCanvas.width = width;
+	cursorScratchCanvas.height = height;
+	const ctx = cursorScratchCanvas.getContext('2d');
+	if (!ctx) return '';
+	ctx.imageSmoothingEnabled = false;
+	const img = ctx.createImageData(width, height);
+	const byteLen = Math.min(img.data.length, rgba.length);
+	img.data.set(rgba.subarray(0, byteLen));
+	ctx.putImageData(img, 0, 0);
+	return cursorScratchCanvas.toDataURL('image/png');
+}
+
+function getClassicCursorBitmap(shape: ClassicCursorShape): PixelCursorBitmap {
+	const cached = classicCursorCache.get(shape);
+	if (cached) return cached;
+	const spec = CLASSIC_CURSOR_SPECS[shape] ?? CLASSIC_CURSOR_SPECS.arrow;
+	const height = spec.rows.length;
+	const width = spec.rows.reduce((max, row) => Math.max(max, row.length), 0);
+	const rgba = new Uint8ClampedArray(width * height * 4);
+	for (let y = 0; y < height; y++) {
+		const row = spec.rows[y];
+		for (let x = 0; x < row.length; x++) {
+			const ch = row[x];
+			const off = (y * width + x) * 4;
+			if (ch === '#') {
+				rgba[off] = 0;
+				rgba[off + 1] = 0;
+				rgba[off + 2] = 0;
+				rgba[off + 3] = 255;
+			} else if (ch === 'W') {
+				rgba[off] = 255;
+				rgba[off + 1] = 255;
+				rgba[off + 2] = 255;
+				rgba[off + 3] = 255;
+			} else if (ch === 'G') {
+				rgba[off] = 128;
+				rgba[off + 1] = 128;
+				rgba[off + 2] = 128;
+				rgba[off + 3] = 255;
+			}
+		}
+	}
+	const bitmap: PixelCursorBitmap = {
+		dataUrl: rgbaToPngDataUrl(width, height, rgba),
+		width,
+		height,
+		hotX: spec.hotX,
+		hotY: spec.hotY,
+	};
+	classicCursorCache.set(shape, bitmap);
+	return bitmap;
+}
+
 // Map single ASCII character to PC AT Set-1 scancode for sendText()
 const CHAR_TO_SCANCODE: Readonly<Record<string, number>> = {
 	'\r': 0x1c,
@@ -214,9 +596,16 @@ class VibeDosHostApp {
 	private mouseIntegration = true;
 	private guestMouseActive = false;
 	private guestRawCapture = false;
+	private guestHasHardwareCursor = false;
+	private guestSoftwareCursor = false;
 	private hostDomCursorActive = true;
 	private pointerInsideVideo = false;
+	private activeCursorShape: ClassicCursorShape = 'arrow';
+	private guestCursorBitmap: PixelCursorBitmap | null = null;
+	private activeCursorHotX = 0;
+	private activeCursorHotY = 0;
 	private virtualCursorEl: HTMLDivElement | null = null;
+	private virtualCursorImg: HTMLImageElement | null = null;
 	private readonly virtualCursor = new HostVirtualCursor(720, 400);
 	private scaleMode: 'fit' | 'fill' | 'fixed' = 'fit';
 	private fixedScale = 1;
@@ -322,6 +711,7 @@ class VibeDosHostApp {
 		this.canvasTransferred = false;
 		this.ctx = null;
 		this.imageData = null;
+		this.pointerInsideVideo = false;
 		this.bindCanvasListeners(fresh);
 		this.updateCanvasCursor();
 		this.applyViewportFit();
@@ -708,6 +1098,9 @@ class VibeDosHostApp {
 				this.running = true;
 				this.guestMouseActive = false;
 				this.guestRawCapture = false;
+				this.guestHasHardwareCursor = false;
+				this.guestSoftwareCursor = false;
+				this.guestCursorBitmap = null;
 				this.resetMouseSync();
 				this.syncHostCursorState();
 				if (this.gpuActive) {
@@ -1014,6 +1407,9 @@ class VibeDosHostApp {
 				}
 				this.guestMouseActive = false;
 				this.guestRawCapture = false;
+				this.guestHasHardwareCursor = false;
+				this.guestSoftwareCursor = false;
+				this.guestCursorBitmap = null;
 				this.resetMouseSync();
 				this.syncHostCursorState();
 				this.postToWorker(
@@ -1061,6 +1457,9 @@ class VibeDosHostApp {
 		this.terminateWorker();
 		this.guestMouseActive = false;
 		this.guestRawCapture = false;
+		this.guestHasHardwareCursor = false;
+		this.guestSoftwareCursor = false;
+		this.guestCursorBitmap = null;
 		this.resetMouseSync();
 		this.syncHostCursorState();
 
@@ -1421,13 +1820,38 @@ class VibeDosHostApp {
 			case 'mouse-status': {
 				this.guestMouseActive = msg.active;
 				this.guestRawCapture = Boolean(msg.rawCapture);
+				this.guestHasHardwareCursor = Boolean(msg.hasHardwareCursor);
+				this.guestSoftwareCursor = Boolean(msg.softwareCursor);
 				this.syncHostCursorState();
 				this.postToParent({
 					type: 'mouse-status',
 					active: msg.active,
 					absolute: msg.absolute,
 					rawCapture: this.guestRawCapture,
+					hasHardwareCursor: this.guestHasHardwareCursor,
+					softwareCursor: this.guestSoftwareCursor,
 				});
+				return;
+			}
+
+			case 'mouse-cursor': {
+				if (msg.visible && msg.width > 0 && msg.height > 0 && msg.rgba) {
+					const dataUrl = rgbaToPngDataUrl(msg.width, msg.height, msg.rgba);
+					if (dataUrl) {
+						this.guestCursorBitmap = {
+							dataUrl,
+							width: msg.width,
+							height: msg.height,
+							hotX: Math.max(0, Math.min(msg.width - 1, Math.trunc(msg.hotX))),
+							hotY: Math.max(0, Math.min(msg.height - 1, Math.trunc(msg.hotY))),
+						};
+						this.guestHasHardwareCursor = true;
+					}
+				} else {
+					this.guestCursorBitmap = null;
+					this.guestHasHardwareCursor = false;
+				}
+				this.updateCanvasCursor();
 				return;
 			}
 
@@ -1658,19 +2082,29 @@ class VibeDosHostApp {
 		el.style.position = 'fixed';
 		el.style.left = '0';
 		el.style.top = '0';
-		el.style.width = '18px';
-		el.style.height = '24px';
 		el.style.pointerEvents = 'none';
 		el.style.zIndex = '9999';
 		el.style.display = 'none';
 		el.style.willChange = 'transform';
-		el.innerHTML =
-			'<svg xmlns="http://www.w3.org/2000/svg" width="18" height="24" viewBox="0 0 18 24">' +
-			'<path d="M1 1 L1 19 L5.5 14.8 L9 22 L11.8 20.6 L8.3 13.5 L14.5 13.5 Z" ' +
-			'fill="#ffffff" stroke="#000000" stroke-width="1.4" stroke-linejoin="round"/></svg>';
+		el.style.lineHeight = '0';
+		const img = document.createElement('img');
+		img.alt = '';
+		img.draggable = false;
+		img.style.display = 'block';
+		img.style.pointerEvents = 'none';
+		img.style.imageRendering = 'pixelated';
+		el.appendChild(img);
 		this.container.appendChild(el);
 		this.virtualCursorEl = el;
+		this.virtualCursorImg = img;
 		return el;
+	}
+
+	private getActiveCursorBitmap(): PixelCursorBitmap {
+		if (this.guestHasHardwareCursor && this.guestCursorBitmap) {
+			return this.guestCursorBitmap;
+		}
+		return getClassicCursorBitmap(this.activeCursorShape);
 	}
 
 	private renderVirtualCursorOverlay(): void {
@@ -1679,13 +2113,15 @@ class VibeDosHostApp {
 		if (rect.width <= 0 || rect.height <= 0) return;
 		const fitMode = !this.seamlessMode && this.scaleMode === 'fill' ? 'fill' : 'contain';
 		const coords = this.virtualCursor.mapToDisplayCoords(rect, fitMode);
-		this.virtualCursorEl.style.transform = `translate3d(${Math.round(coords.left)}px, ${Math.round(coords.top)}px, 0)`;
+		const left = Math.round(coords.left - this.activeCursorHotX);
+		const top = Math.round(coords.top - this.activeCursorHotY);
+		this.virtualCursorEl.style.transform = `translate3d(${left}px, ${top}px, 0)`;
 	}
 
 	private syncHostCursorState(): void {
 		const locked = this.isPointerLocked();
-		// Host DOM always owns the cursor unless the guest explicitly requested raw relative
-		// capture (such as a 3D game hiding/locking the cursor) while Pointer Lock is active.
+		// Host DOM owns cursor rendering whenever a hardware cursor or INT 33h cursor can be
+		// suppressed in the guest, unless the guest requested raw relative capture under Pointer Lock.
 		const hostOwnsCursor = !(locked && this.guestRawCapture);
 		this.hostDomCursorActive = hostOwnsCursor;
 		this.postToWorker({ type: 'set-host-cursor', active: hostOwnsCursor });
@@ -1694,18 +2130,55 @@ class VibeDosHostApp {
 
 	private updateCanvasCursor(): void {
 		const locked = this.isPointerLocked();
-		// Always show the native host DOM cursor when not pointer-locked so the slow emulated
-		// guest CPU never dictates cursor smoothness. Only hide the browser cursor under
-		// Pointer Lock, and in non-game desktop mode render our crisp 120Hz host DOM overlay.
-		const cursorValue = locked ? 'none' : 'default';
-		this.canvas.style.cursor = cursorValue;
-		this.container.style.cursor = cursorValue;
-		if (document.body) document.body.style.cursor = cursorValue;
+		const bitmap = this.getActiveCursorBitmap();
+		this.activeCursorHotX = bitmap.hotX;
+		this.activeCursorHotY = bitmap.hotY;
 
+		// Unmodified Windows 9x/NT/2k/XP guests paint their own pixelated software cursor
+		// directly into the framebuffer when no hardware-cursor driver is loaded. Hide the
+		// duplicate host DOM cursor inside the video rect so only the real OS cursor is shown.
+		const guestDrawsOwnCursor =
+			this.guestMouseActive && this.guestSoftwareCursor && !this.guestHasHardwareCursor;
+
+		let canvasCursor = 'default';
+		let outerCursor = 'default';
+		if (locked) {
+			canvasCursor = 'none';
+			outerCursor = 'none';
+		} else if (this.mouseIntegration && this.mouseEnabled && this.running && !this.paused) {
+			if (this.pointerInsideVideo && guestDrawsOwnCursor) {
+				canvasCursor = 'none';
+				outerCursor = 'none';
+			} else if (bitmap.dataUrl) {
+				canvasCursor = `url("${bitmap.dataUrl}") ${bitmap.hotX} ${bitmap.hotY}, default`;
+			}
+		}
+
+		this.canvas.style.cursor = canvasCursor;
+		this.container.style.cursor = outerCursor;
+		if (document.body) document.body.style.cursor = outerCursor;
+
+		// In Pointer Lock mode, only show the pixelated DOM cursor overlay when the guest
+		// is NOT already drawing its own software cursor into the framebuffer (i.e. hardware
+		// cursor mode or DOS INT 33h where bios.ts suppressed the guest cursor).
 		const showVirtualOverlay =
-			locked && !this.guestRawCapture && this.running && !this.paused && this.mouseEnabled;
-		if (showVirtualOverlay) {
+			locked &&
+			!this.guestRawCapture &&
+			this.running &&
+			!this.paused &&
+			this.mouseEnabled &&
+			!guestDrawsOwnCursor;
+		if (showVirtualOverlay && bitmap.dataUrl) {
 			const el = this.ensureVirtualCursorElement();
+			if (this.virtualCursorImg) {
+				if (this.virtualCursorImg.src !== bitmap.dataUrl) {
+					this.virtualCursorImg.src = bitmap.dataUrl;
+				}
+				this.virtualCursorImg.width = bitmap.width;
+				this.virtualCursorImg.height = bitmap.height;
+			}
+			el.style.width = `${bitmap.width}px`;
+			el.style.height = `${bitmap.height}px`;
 			el.style.display = 'block';
 			this.renderVirtualCursorOverlay();
 		} else if (this.virtualCursorEl) {
@@ -1824,7 +2297,9 @@ class VibeDosHostApp {
 			this.mouseSynced = true;
 			this.guestMouseX = tx;
 			this.guestMouseY = ty;
-			this.pushMouse(tx, ty, buttons, true);
+			// Never request corner-homing sync on a button edge (pointerdown/pointerup)
+			// so clicks are delivered immediately without being buried behind homing packets.
+			this.pushMouse(tx, ty, buttons, !isButtonEdge);
 			return;
 		}
 
@@ -2083,12 +2558,13 @@ class VibeDosHostApp {
 			if (!mapped.inside && edge === 'move' && buttons === 0) {
 				return;
 			}
-			const enteredVideo = mapped.inside && (edge === 'enter' || !wasInside);
+			const isButtonEdge = edge === 'down' || edge === 'up';
+			const enteredVideo = !isButtonEdge && mapped.inside && (edge === 'enter' || !wasInside);
 			this.syncGuestCursorTo(
 				mapped.x,
 				mapped.y,
 				buttons,
-				edge !== 'move',
+				isButtonEdge,
 				enteredVideo
 			);
 		};
@@ -2198,4 +2674,10 @@ class VibeDosHostApp {
 	}
 }
 
-new VibeDosHostApp();
+if (
+	typeof document !== 'undefined' &&
+	document.getElementById('screen_container') &&
+	document.getElementById('screen_canvas')
+) {
+	new VibeDosHostApp();
+}

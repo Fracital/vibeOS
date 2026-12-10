@@ -210,7 +210,23 @@ export type RunnerToHostMsg =
 	}
 	| { type: 'pointer-lock'; locked: boolean }
 	| { type: 'focus-request' }
-	| { type: 'mouse-status'; active: boolean; absolute: boolean; rawCapture?: boolean }
+	| {
+		type: 'mouse-status';
+		active: boolean;
+		absolute: boolean;
+		rawCapture?: boolean;
+		hasHardwareCursor?: boolean;
+		softwareCursor?: boolean;
+	}
+	| {
+		type: 'mouse-cursor';
+		visible: boolean;
+		width: number;
+		height: number;
+		hotX: number;
+		hotY: number;
+		rgba: Uint8Array | null;
+	}
 	| {
 		type: 'seamless-frame';
 		width: number;

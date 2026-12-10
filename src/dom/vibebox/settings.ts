@@ -21,7 +21,6 @@ import {
 import {
 	DEFAULT_WISP_RELAY,
 	GRAPHICS_CONTROLLERS,
-	V86_MAX_MEMORY_MB,
 	VIBEDOS_MAX_MEMORY_MB,
 	VM_GROUPS,
 	createDefaultVms,
@@ -35,13 +34,12 @@ import {
 	type NetworkAttachment,
 	type PortForwardRule,
 	type VmConfig,
-	type VmEngine,
 	type VmGroup,
 	type VmNetworkAdapter,
 	type VmOsFamily,
 	type VmStorageSlot,
 } from './model';
-import { runningSessions } from './v86Bridge';
+import { runningSessions } from './session';
 import { vbIconEl } from './wizard';
 
 interface CategoryDef {
@@ -415,7 +413,7 @@ function buildGeneralPage(draft: VmConfig, onNameChange: (name: string) => void)
 		pass2.setEnabled(checked);
 	});
 
-	const encNote = new QLabel('Disk encryption is not required for in-browser v86 disk images.');
+	const encNote = new QLabel('Disk encryption is not required for in-browser vibeDOS disk images.');
 	encNote.element.className = 'vibebox-note';
 	encNote.setWordWrap(true);
 
@@ -437,31 +435,20 @@ function buildSystemPage(draft: VmConfig): HTMLElement {
 	const form = new QFormLayout();
 	mbPane.setLayout(form);
 
-	const initialEngine: VmEngine = draft.engine ?? 'v86';
-	const backendOptions: Array<{ label: string; value: VmEngine }> = [
-		{ label: 'vibeDOS (Native TS/WASM)', value: 'vibedos' },
-		{ label: 'v86 (x86 WASM)', value: 'v86' },
-		{ label: 'DosWasmX (DOSBox-X)', value: 'doswasmx' },
-		{ label: 'unkernel (Linux SMP)', value: 'unkernel' },
-	];
+	draft.engine = 'vibedos';
+	const mbBackendLabel = new QLabel('vibeDOS (Native TS/WASM)');
+	form.addRow('Emulation Backend:', mbBackendLabel);
 
-	const mbBackendCombo = new QComboBox();
-	for (const opt of backendOptions) mbBackendCombo.addItem(opt.label, opt.value);
-	mbBackendCombo.setCurrentData(initialEngine);
-	mbBackendCombo.setToolTip('Selects the emulation backend used when starting this virtual machine.');
-	form.addRow('Emulation Backend:', mbBackendCombo);
-
-	const maxMem = draft.engine === 'vibedos' ? VIBEDOS_MAX_MEMORY_MB : V86_MAX_MEMORY_MB;
+	const maxMem = VIBEDOS_MAX_MEMORY_MB;
 	const recommendedMem = (() => {
 		if (draft.osFamily === 'dos') return 16;
 		if (draft.osFamily === 'win31') return draft.id === 'vibedos-win101' ? 16 : 64;
 		if (draft.osFamily === 'win95') return 128;
 		if (draft.osFamily === 'win98' || draft.osFamily === 'win2k') return 256;
-		if (draft.engine === 'unkernel') return 512;
 		return 256;
 	})();
 	const memOptimalMax = 1024;
-	const memWarningMax = draft.engine === 'vibedos' ? 2048 : 1536;
+	const memWarningMax = 2048;
 	const memNote = document.createElement('div');
 	memNote.className = 'vibebox-note';
 	const updateMemNote = (val: number): void => {
@@ -615,15 +602,11 @@ function buildSystemPage(draft: VmConfig): HTMLElement {
 
 	const hostCores = Math.max(1, typeof navigator !== 'undefined' && navigator.hardwareConcurrency ? navigator.hardwareConcurrency : 8);
 	const maxCpus = Math.max(32, hostCores);
-	const defaultCpuCountForEngine = (eng: VmEngine): number => {
-		if (eng === 'unkernel') return Math.min(maxCpus, 4);
-		if (eng === 'vibedos') return Math.min(maxCpus, 2);
-		return 1;
-	};
+	const defaultCpuCount = Math.min(maxCpus, 2);
 
 	const cpuOptimalEnd = Math.max(1, Math.min(maxCpus - 2, hostCores));
 	const cpuWarningEnd = Math.max(cpuOptimalEnd + 1, Math.min(maxCpus - 1, Math.max(hostCores * 2, 16)));
-	const initialCpus = Math.max(1, Math.min(maxCpus, draft.cpuCount ?? defaultCpuCountForEngine(initialEngine)));
+	const initialCpus = Math.max(1, Math.min(maxCpus, draft.cpuCount ?? defaultCpuCount));
 	const cpuSlider = createColorScaleSliderRow({
 		min: 1,
 		max: maxCpus,
@@ -669,7 +652,7 @@ function buildSystemPage(draft: VmConfig): HTMLElement {
 	cpuExtLayout.setSpacing(4);
 	cpuExtWrap.setLayout(cpuExtLayout);
 
-	const initialPaeNx = draft.paeNx ?? (initialEngine === 'vibedos' || initialEngine === 'unkernel');
+	const initialPaeNx = draft.paeNx ?? true;
 	const paeNxCheck = new QCheckBox('Enable PAE/NX', initialPaeNx);
 	paeNxCheck.setToolTip('Enables the Physical Address Extension (PAE) feature of the host CPU to be exposed to the virtual machine.');
 	paeNxCheck.toggled.connect((v) => {
@@ -693,97 +676,29 @@ function buildSystemPage(draft: VmConfig): HTMLElement {
 	const accelForm = new QFormLayout();
 	accelPane.setLayout(accelForm);
 
-	const engineCombo = new QComboBox();
-	for (const opt of backendOptions) engineCombo.addItem(opt.label, opt.value);
-	engineCombo.setCurrentData(initialEngine);
-	accelForm.addRow('Emulation Backend:', engineCombo);
-
-	const distroCombo = new QComboBox();
-	distroCombo.addItem('Alpine Linux 3.24 (local, sub-second boot)', 'alpine');
-	distroCombo.addItem('Debian 13 Trixie (streamed + WebGL2 GPU)', 'debian');
-	distroCombo.addItem('Ubuntu 26.10 (streamed)', 'ubuntu');
-	distroCombo.setCurrentData(draft.unkernelDistro ?? 'alpine');
-	distroCombo.setEnabled(initialEngine === 'unkernel');
-	distroCombo.currentDataChanged.connect((val) => {
-		draft.unkernelDistro = val as 'alpine' | 'debian' | 'ubuntu';
-	});
-	accelForm.addRow('unkernel Distro:', distroCombo);
-
-	const isAccelEnabled = (eng: VmEngine): boolean =>
-		eng === 'vibedos' || eng === 'v86' || eng === 'unkernel';
-
-	const accelStatusText = (eng: VmEngine): string => {
-		if (eng === 'vibedos') {
-			return 'Active: WASM32 Inline-Memory JIT (4096-block cache, branch hints, PAE AOT) + SharedArrayBuffer SMP AP Workers (up to 32 vCPUs) + Hyper-V TLFS + SIMD128 Bulk Ops';
-		}
-		if (eng === 'unkernel') {
-			return 'Active: Linux SMP WebAssembly Runtime + SharedArrayBuffer Multi-Worker Threads + WebGL2 GPU';
-		}
-		if (eng === 'v86') {
-			return 'Active: x86-to-WASM32 Dynamic Recompiler (single-core v86 Rust/WASM engine)';
-		}
-		return 'Active: DOSBox-X Emscripten WASM Interpreter (single-core real/protected mode)';
-	};
+	const accelBackendLabel = new QLabel('vibeDOS (Native TS/WASM)');
+	accelForm.addRow('Emulation Backend:', accelBackendLabel);
 
 	const paravirtCombo = new QComboBox();
 	paravirtCombo.addItem('Hyper-V (TLFS + APIC Assist + Ref TSC)', 'hyperv');
-	paravirtCombo.addItem('KVM / VirtIO (Linux SMP)', 'kvm');
-	paravirtCombo.addItem('Default (None)', 'none');
-	const paravirtForEngine = (eng: VmEngine): string => {
-		if (eng === 'vibedos') return 'hyperv';
-		if (eng === 'unkernel') return 'kvm';
-		return 'none';
-	};
-	paravirtCombo.setCurrentData(paravirtForEngine(initialEngine));
+	paravirtCombo.setCurrentData('hyperv');
 	paravirtCombo.setEnabled(false);
 	accelForm.addRow('Paravirtualization Interface:', paravirtCombo);
 
 	const jitCheck = new QCheckBox(
 		'Enable Hardware Virtualization / WASM32 JIT (Nested Paging)',
-		isAccelEnabled(initialEngine)
+		true
 	);
 	jitCheck.setEnabled(false);
 	accelForm.addRow('Hardware Virtualization:', jitCheck);
 
-	const accelStatusLabel = new QLabel(accelStatusText(initialEngine));
+	const accelStatusLabel = new QLabel(
+		'Active: WASM32 Inline-Memory JIT (4096-block cache, branch hints, PAE AOT) + SharedArrayBuffer SMP AP Workers (up to 32 vCPUs) + Hyper-V TLFS + SIMD128 Bulk Ops'
+	);
 	accelStatusLabel.element.className = 'vibebox-note';
 	accelStatusLabel.setWordWrap(true);
 	accelForm.addRow('Acceleration State:', accelStatusLabel);
 
-	let syncingEngine = false;
-	const applyBackendChange = (val: string): void => {
-		if (syncingEngine) return;
-		syncingEngine = true;
-		try {
-			const eng = val as VmEngine;
-			draft.engine = eng;
-			mbBackendCombo.setCurrentData(eng);
-			engineCombo.setCurrentData(eng);
-			const isUnkernel = eng === 'unkernel';
-			distroCombo.setEnabled(isUnkernel);
-			jitCheck.setChecked(isAccelEnabled(eng));
-			paravirtCombo.setCurrentData(paravirtForEngine(eng));
-			accelStatusLabel.setText(accelStatusText(eng));
-			if (eng === 'unkernel') {
-				if (!draft.cpuCount || draft.cpuCount <= 1) draft.cpuCount = Math.min(maxCpus, 4);
-				cpuSlider.setValue(draft.cpuCount);
-				if (!draft.unkernelDistro) draft.unkernelDistro = 'alpine';
-				if (draft.paeNx === undefined) paeNxCheck.setChecked(true);
-			} else if (eng === 'vibedos') {
-				if (!draft.cpuCount || draft.cpuCount <= 1) draft.cpuCount = Math.min(maxCpus, 2);
-				cpuSlider.setValue(draft.cpuCount);
-				if (draft.paeNx === undefined) paeNxCheck.setChecked(true);
-			} else {
-				draft.cpuCount = 1;
-				cpuSlider.setValue(1);
-			}
-		} finally {
-			syncingEngine = false;
-		}
-	};
-
-	mbBackendCombo.currentDataChanged.connect(applyBackendChange);
-	engineCombo.currentDataChanged.connect(applyBackendChange);
 	tabs.addTab(accelPane, 'Acceleration');
 
 	body.appendChild(tabs.element);
@@ -799,7 +714,7 @@ function buildDisplayPage(draft: VmConfig): HTMLElement {
 	const form = new QFormLayout();
 	screenPane.setLayout(form);
 
-	const maxVram = draft.engine === 'vibedos' || draft.engine === 'unkernel' ? 128 : 16;
+	const maxVram = 128;
 	const vramOptimalMax = Math.max(4, Math.round(maxVram * 0.75));
 	const vramWarningMax = Math.max(vramOptimalMax, Math.round(maxVram * 0.9));
 	const initialVram = Math.max(2, Math.min(maxVram, draft.vramMb ?? draft.vgaMemoryMb ?? 8));

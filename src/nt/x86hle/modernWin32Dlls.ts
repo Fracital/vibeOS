@@ -190,8 +190,23 @@ export function resolveApiSetDll(dllName: string): string {
 	) {
 		return 'user32.dll';
 	}
-	if (lower.startsWith('ext-ms-win-gdi-')) {
+	if (lower.startsWith('ext-ms-win-gdi-') || lower.startsWith('api-ms-win-dx-d3dkmt-')) {
 		return 'gdi32.dll';
+	}
+	if (lower.startsWith('ext-ms-win-imm-')) {
+		return 'imm32.dll';
+	}
+	if (
+		lower.startsWith('api-ms-win-composition-redirection-') ||
+		lower.startsWith('ext-ms-win-composition-')
+	) {
+		return 'dwmredir.dll';
+	}
+	if (lower.startsWith('api-ms-win-composition-windowmanager-')) {
+		return 'udwm.dll';
+	}
+	if (lower.startsWith('api-ms-win-eventlog-')) {
+		return 'advapi32.dll';
 	}
 	if (lower.startsWith('ext-ms-win-uxtheme-')) {
 		return 'uxtheme.dll';
@@ -632,10 +647,17 @@ export class ModernWin32DllPack {
 	}
 
 	private readArg(cpu: X86Cpu, index: number): number {
+		const x64 = cpu as unknown as { isX64?: boolean; readArg?: (i: number) => number };
+		if (x64.isX64 && x64.readArg) return x64.readArg(index);
 		return cpu.mem.readU32((cpu.esp + 4 + index * 4) >>> 0);
 	}
 
 	private returnStdcall(cpu: X86Cpu, retVal: number, argCount: number): void {
+		const x64 = cpu as unknown as { isX64?: boolean; returnX64?: (v: number) => void };
+		if (x64.isX64 && x64.returnX64) {
+			x64.returnX64(retVal);
+			return;
+		}
 		const retAddr = cpu.mem.readU32(cpu.esp);
 		cpu.esp = (cpu.esp + 4 + argCount * 4) >>> 0;
 		cpu.eax = retVal >>> 0;
@@ -643,6 +665,11 @@ export class ModernWin32DllPack {
 	}
 
 	private returnCdecl(cpu: X86Cpu, retVal: number): void {
+		const x64 = cpu as unknown as { isX64?: boolean; returnX64?: (v: number) => void };
+		if (x64.isX64 && x64.returnX64) {
+			x64.returnX64(retVal);
+			return;
+		}
 		const retAddr = cpu.mem.readU32(cpu.esp);
 		cpu.esp = (cpu.esp + 4) >>> 0;
 		cpu.eax = retVal >>> 0;
@@ -650,6 +677,11 @@ export class ModernWin32DllPack {
 	}
 
 	private returnCdecl64(cpu: X86Cpu, retVal: bigint): void {
+		const x64 = cpu as unknown as { isX64?: boolean; returnX64?: (v: bigint) => void };
+		if (x64.isX64 && x64.returnX64) {
+			x64.returnX64(BigInt.asUintN(64, retVal));
+			return;
+		}
 		const retAddr = cpu.mem.readU32(cpu.esp);
 		cpu.esp = (cpu.esp + 4) >>> 0;
 		const u = BigInt.asUintN(64, retVal);

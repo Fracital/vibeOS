@@ -1,6 +1,0 @@
-Package: unkernel
-Version: 0.3.0-261208-e33fa0c
-Repository: https://github.com/pithings/unkernel
-License: MIT AND GPL-2.0-only
-Distro asset: alpine.erofs (Alpine 3.24.4, SHA-256 dc82c43f120ba8e0ff9444dc80da489519c8e97fcd9c979b99630e12f297046a)
-Source: npm pack unkernel@0.3.0-261208-e33fa0c (browser dist/ files) and GitHub release v0.3.0-261208-e33fa0c

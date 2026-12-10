@@ -101,25 +101,22 @@ export function applyPointerAcceleration(
 	let accel = 1.0;
 	if (epp && mouseSpeed > 0) {
 		const rawMag = Math.hypot(dx, dy);
-		// Normalize velocity to a 125 Hz (8 ms) report interval when timestamps are available.
+		// Normalize velocity gently without inflating 1000Hz polling deltas into huge spikes.
 		const mag =
 			dtMs !== undefined && dtMs > 0
-				? rawMag * (8 / Math.max(1, Math.min(32, dtMs)))
+				? rawMag * (8 / Math.max(6, Math.min(32, dtMs)))
 				: rawMag;
-		const t1 = Math.max(1, settings.threshold1 ?? DEFAULT_POINTER_ACCELERATION.threshold1 ?? 6);
-		const t2 = Math.max(t1 + 1, settings.threshold2 ?? DEFAULT_POINTER_ACCELERATION.threshold2 ?? 10);
+		const t1 = Math.max(4, settings.threshold1 ?? DEFAULT_POINTER_ACCELERATION.threshold1 ?? 6);
+		const t2 = Math.max(t1 + 4, settings.threshold2 ?? DEFAULT_POINTER_ACCELERATION.threshold2 ?? 10);
 
 		if (mag < t1) {
-			// Subtle precision damping for fine pixel targeting below threshold1.
-			accel = 0.75 + 0.25 * (mag / t1);
+			accel = 0.9 + 0.1 * (mag / t1);
 		} else if (mouseSpeed >= 2 && mag >= t2) {
-			// Second ballistic tier (up to 4x) above threshold2.
-			const extra = Math.min(1, (mag - t2) / Math.max(4, t2));
-			accel = 2.0 + 2.0 * extra;
+			const extra = Math.min(1, (mag - t2) / Math.max(12, t2 * 2));
+			accel = 1.25 + 0.4 * extra;
 		} else {
-			// First ballistic tier (1x..2x) between threshold1 and threshold2.
 			const t = Math.min(1, (mag - t1) / Math.max(1, t2 - t1));
-			accel = 1.0 + t;
+			accel = 1.0 + 0.25 * t;
 		}
 	}
 

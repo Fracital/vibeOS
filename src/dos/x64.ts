@@ -947,6 +947,9 @@ export class X64Engine {
 	xmm: Uint8Array;
 	xmmView: DataView;
 	mxcsr: number;
+	fpuControlWord: number;
+	fpuStatusWord: number;
+	fpuTagWord: number;
 
 	tsc: bigint;
 	xcr0: bigint;
@@ -989,6 +992,9 @@ export class X64Engine {
 		this.xmm = new Uint8Array(256);
 		this.xmmView = new DataView(this.xmm.buffer, this.xmm.byteOffset, this.xmm.byteLength);
 		this.mxcsr = 0x1F80;
+		this.fpuControlWord = 0x037F;
+		this.fpuStatusWord = 0x0000;
+		this.fpuTagWord = 0xFFFF;
 
 		this.tsc = 0n;
 		this.xcr0 = 1n;
@@ -2137,6 +2143,71 @@ export class X64Engine {
 				this.rip = (this.rip + rel) & MASK64;
 				return;
 			}
+			case 0x9B: {
+				// FWAIT / WAIT
+				return;
+			}
+			case 0xD8:
+			case 0xD9:
+			case 0xDA:
+			case 0xDB:
+			case 0xDC:
+			case 0xDD:
+			case 0xDE:
+			case 0xDF: {
+				// x87 FPU escape opcodes (control/status words used by x64 ntoskrnl boot)
+				const m = this.decodeModRm(p);
+				const sub = m.reg & 7;
+				const rm = m.rm & 7;
+				if (op === 0xD9 && m.isMem) {
+					const addr = this.resolveAddr(m, p);
+					if (sub === 5) {
+						// FLDCW m16
+						this.fpuControlWord = this.readV16(addr, 'read', this.cpl, m.isStack);
+					} else if (sub === 7) {
+						// FNSTCW m16
+						this.writeV16(addr, this.fpuControlWord, this.cpl, m.isStack);
+					} else if (sub === 6) {
+						// FNSTENV
+						this.writeV32(addr, this.fpuControlWord, this.cpl, m.isStack);
+						this.writeV32(addr + 4n, this.fpuStatusWord, this.cpl, m.isStack);
+						this.writeV32(addr + 8n, this.fpuTagWord, this.cpl, m.isStack);
+					}
+				} else if (op === 0xDB && !m.isMem) {
+					if (sub === 4 && rm === 3) {
+						// FNINIT (DB E3)
+						this.fpuControlWord = 0x037F;
+						this.fpuStatusWord = 0x0000;
+						this.fpuTagWord = 0xFFFF;
+					} else if (sub === 4 && rm === 2) {
+						// FNCLEX (DB E2)
+						this.fpuStatusWord &= 0x7F00;
+					}
+				} else if (op === 0xDD && m.isMem) {
+					const addr = this.resolveAddr(m, p);
+					if (sub === 7) {
+						// FNSTSW m16
+						this.writeV16(addr, this.fpuStatusWord, this.cpl, m.isStack);
+					} else if (sub === 6) {
+						// FNSAVE
+						this.writeV32(addr, this.fpuControlWord, this.cpl, m.isStack);
+						this.writeV32(addr + 4n, this.fpuStatusWord, this.cpl, m.isStack);
+						this.writeV32(addr + 8n, this.fpuTagWord, this.cpl, m.isStack);
+						this.fpuControlWord = 0x037F;
+						this.fpuStatusWord = 0x0000;
+						this.fpuTagWord = 0xFFFF;
+					} else if (sub === 4) {
+						// FRSTOR
+						this.fpuControlWord = this.readV16(addr, 'read', this.cpl, m.isStack);
+						this.fpuStatusWord = this.readV16(addr + 4n, 'read', this.cpl, m.isStack);
+						this.fpuTagWord = this.readV16(addr + 8n, 'read', this.cpl, m.isStack);
+					}
+				} else if (op === 0xDF && !m.isMem && sub === 4 && rm === 0) {
+					// FNSTSW AX (DF E0)
+					this.setReg(REG_RAX, 2, BigInt(this.fpuStatusWord), false);
+				}
+				return;
+			}
 			case 0xF4: {
 				// HLT
 				if (this.cpl !== 0) throw new X64Fault(VEC_GP, 0);
@@ -2790,13 +2861,37 @@ export class X64Engine {
 				return;
 			}
 			case 0xAE: {
-				// Fences & MXCSR
+				// Fences, FXSAVE/FXRSTOR, LDMXCSR/STMXCSR, CLFLUSH
 				const m = this.decodeModRm(p);
 				if (!m.isMem) return; // LFENCE / MFENCE / SFENCE
 				const sub = m.reg & 7;
 				const addr = this.resolveAddr(m, p);
-				if (sub === 2) this.mxcsr = this.readV32(addr, 'read', this.cpl, m.isStack);
-				else if (sub === 3) this.writeV32(addr, this.mxcsr, this.cpl, m.isStack);
+				if (sub === 0) {
+					// FXSAVE m512byte
+					this.writeV16(addr, this.fpuControlWord, this.cpl, m.isStack);
+					this.writeV16(addr + 2n, this.fpuStatusWord, this.cpl, m.isStack);
+					this.writeV32(addr + 24n, this.mxcsr, this.cpl, m.isStack);
+					this.writeV32(addr + 28n, 0xFFFF, this.cpl, m.isStack);
+					for (let i = 0; i < 16; i++) {
+						const off = BigInt(160 + i * 16);
+						this.writeV64(addr + off, this.xmmView.getBigUint64(i * 16, true), this.cpl, m.isStack);
+						this.writeV64(addr + off + 8n, this.xmmView.getBigUint64(i * 16 + 8, true), this.cpl, m.isStack);
+					}
+				} else if (sub === 1) {
+					// FXRSTOR m512byte
+					this.fpuControlWord = this.readV16(addr, 'read', this.cpl, m.isStack);
+					this.fpuStatusWord = this.readV16(addr + 2n, 'read', this.cpl, m.isStack);
+					this.mxcsr = this.readV32(addr + 24n, 'read', this.cpl, m.isStack);
+					for (let i = 0; i < 16; i++) {
+						const off = BigInt(160 + i * 16);
+						this.xmmView.setBigUint64(i * 16, this.readV64(addr + off, 'read', this.cpl, m.isStack), true);
+						this.xmmView.setBigUint64(i * 16 + 8, this.readV64(addr + off + 8n, 'read', this.cpl, m.isStack), true);
+					}
+				} else if (sub === 2) {
+					this.mxcsr = this.readV32(addr, 'read', this.cpl, m.isStack);
+				} else if (sub === 3) {
+					this.writeV32(addr, this.mxcsr, this.cpl, m.isStack);
+				}
 				return;
 			}
 			case 0xAF: {

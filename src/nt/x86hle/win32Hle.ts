@@ -51,6 +51,7 @@ import { WinSecurityDllPack } from './winSecurityDlls';
 import { getWin32FallbackBehavior, Win32FallbackWarningTracker } from './win32ApiCatalog';
 import { Win32PipeManager, resolveWinDevicePath } from './winPipes';
 import { MsvcrtStdio } from './msvcrtStdio';
+import { UnifiedWindowsCrt, isCrtDll } from '../crt/index';
 import { parseDialogTemplate, type ParsedDialogTemplate } from './resources';
 import { WebView2Engine, type WebView2HostAdapter } from './webview2';
 
@@ -1234,6 +1235,8 @@ export interface Win32HleOptions {
 	pid?: number;
 	compatProfile?: Win32CompatProfile;
 	cpuCount?: number;
+	screenWidth?: number;
+	screenHeight?: number;
 	webView2HostAdapter?: WebView2HostAdapter;
 }
 
@@ -1360,6 +1363,11 @@ export class Win32HleSubsystem {
 	readonly mem: GuestMemory;
 	readonly imports: HleImportRegistry;
 	private uwpHost: UwpRuntimeHost | null = null;
+	private chromeElfInstallDetailsPtr = 0;
+	private threadDescriptions = new Map<number, string>();
+	private nextClassAtom = 0xc002;
+	private classAtoms = new Map<number, string>();
+	private classNameToAtom = new Map<string, number>();
 	readonly callbacks: Win32HleCallbacks;
 	readonly gdi: GdiEngine;
 	readonly audio: Win32AudioEngine;
@@ -1374,8 +1382,11 @@ export class Win32HleSubsystem {
 	readonly pipes: Win32PipeManager;
 	readonly conhost: Win32Conhost;
 	readonly msvcrt: MsvcrtStdio;
+	readonly crt: UnifiedWindowsCrt;
 	compatProfile: Win32CompatProfile;
 	cpuCount: number;
+	screenWidth: number;
+	screenHeight: number;
 
 	// Pre-bound helper callbacks allocated once instead of per-dispatch closures.
 	private readonly boundReadArg: (cpu: X86Cpu, index: number) => number;
@@ -1448,6 +1459,7 @@ export class Win32HleSubsystem {
 	// Windowing, input, timers, dialogs, clipboard
 	private readonly windowClasses = new Map<string, GuestWindowClass>();
 	private readonly windows = new Map<number, GuestWindow>();
+	private readonly windowProps = new Map<number, Map<string, number>>();
 	private readonly menus = new Map<number, GuestMenu>();
 	private readonly timers = new Map<string, GuestTimer>();
 	private readonly messageQueue: Win32QueuedMessage[] = [];
@@ -1526,7 +1538,11 @@ export class Win32HleSubsystem {
 		return hIcon;
 	}
 	private readonly systemMenus = new Map<number, number>();
-	private readonly fileMappings = new Map<number, { fileHandle: number; size: number }>();
+	private readonly fileMappings = new Map<
+		number,
+		{ fileHandle: number; size: number; sharedAddr?: number }
+	>();
+	private readonly mappedViewSizes = new Map<number, number>();
 	private nextFileMapping = 0x0007_0010;
 	private readonly iocpPorts = new Map<number, Array<{ bytes: number; key: number; overlapped: number }>>();
 	private nextIocpHandle = 0x0008_0010;
@@ -1579,6 +1595,44 @@ export class Win32HleSubsystem {
 		this.callbacks.onExit?.(code | 0, reason);
 	}
 
+	private getDefaultTaskbarHeight(): number {
+		switch (this.compatProfile) {
+			case 'win11':
+				return 48;
+			case 'win7':
+			case 'win81':
+			case 'win10':
+				return 40;
+			case 'winxp':
+				return 30;
+			default:
+				return 28;
+		}
+	}
+
+	setScreenSize(width: number, height: number): void {
+		const w = Math.max(320, Math.round(width));
+		const h = Math.max(240, Math.round(height));
+		if (w === this.screenWidth && h === this.screenHeight) return;
+		this.screenWidth = w;
+		this.screenHeight = h;
+		// Notify top-level shell windows via WM_DISPLAYCHANGE (0x007E).
+		const lParam = (((h & 0xffff) << 16) | (w & 0xffff)) >>> 0;
+		for (const win of this.windows.values()) {
+			if (win.parentHwnd === 0) {
+				this.postMessage({
+					hwnd: win.hwnd,
+					message: 0x007e,
+					wParam: 32,
+					lParam,
+					time: (Date.now() - this.startTimeMs) >>> 0,
+					ptX: this.cursorX,
+					ptY: this.cursorY,
+				});
+			}
+		}
+	}
+
 	constructor(
 		kernel: NtKernel,
 		mem: GuestMemory,
@@ -1592,6 +1646,8 @@ export class Win32HleSubsystem {
 		this.moduleLookup = options.moduleLookup;
 		this.mainModuleBase = (options.imageBase ?? 0x0040_0000) >>> 0;
 		this.compatProfile = options.compatProfile ?? 'winxp';
+		this.screenWidth = Math.max(320, Math.round(options.screenWidth ?? 1024));
+		this.screenHeight = Math.max(240, Math.round(options.screenHeight ?? 768));
 		this.cpuCount = Math.max(
 			1,
 			Math.min(
@@ -1741,6 +1797,17 @@ export class Win32HleSubsystem {
 			getMainModulePath: () => this.mainModulePath,
 			getCommandLine: () => this.env.get('VIBEOS_CMDLINE') ?? this.commandLineStr,
 			onStdout: (text) => this.writeStdout(text),
+			onStderr: (text) => this.writeStderr(text),
+			onExit: (code) => {
+				this.exitCode = code;
+				this.exited = true;
+				this.notifyProcessExit(code, 'exit-process');
+			},
+		});
+
+		this.crt = new UnifiedWindowsCrt({
+			mem,
+			env: this.env,
 			onStderr: (text) => this.writeStderr(text),
 			onExit: (code) => {
 				this.exitCode = code;
@@ -3191,10 +3258,19 @@ export class Win32HleSubsystem {
 	}
 
 	private readArg(cpu: X86Cpu, index: number): number {
+		const x64 = cpu as unknown as { isX64?: boolean; readArg?: (i: number) => number };
+		if (x64.isX64 && x64.readArg) {
+			return x64.readArg(index);
+		}
 		return this.mem.readU32((cpu.esp + 4 + index * 4) >>> 0);
 	}
 
 	private returnStdcall(cpu: X86Cpu, retVal: number, argCount: number): void {
+		const x64 = cpu as unknown as { isX64?: boolean; returnX64?: (v: number) => void };
+		if (x64.isX64 && x64.returnX64) {
+			x64.returnX64(retVal);
+			return;
+		}
 		const retAddr = this.mem.readU32(cpu.esp);
 		cpu.esp = (cpu.esp + 4 + argCount * 4) >>> 0;
 		cpu.eax = retVal >>> 0;
@@ -3202,6 +3278,11 @@ export class Win32HleSubsystem {
 	}
 
 	private returnCdecl(cpu: X86Cpu, retVal: number): void {
+		const x64 = cpu as unknown as { isX64?: boolean; returnX64?: (v: number) => void };
+		if (x64.isX64 && x64.returnX64) {
+			x64.returnX64(retVal);
+			return;
+		}
 		const retAddr = this.mem.readU32(cpu.esp);
 		cpu.esp = (cpu.esp + 4) >>> 0;
 		cpu.eax = retVal >>> 0;
@@ -3309,7 +3390,66 @@ export class Win32HleSubsystem {
 				this.returnCdecl(cpu, ptr);
 				return true;
 			}
-			case 'GetInstallDetailsPayload':
+			case 'GetInstallDetailsPayload': {
+				if (this.chromeElfInstallDetailsPtr === 0) {
+					const allocA = (str: string): number => {
+						const p = this.mem.heapAlloc(str.length + 1, true);
+						if (p !== 0) this.mem.writeCString(p, str, str.length + 1);
+						return p;
+					};
+					const allocW = (str: string): number => {
+						const p = this.mem.heapAlloc((str.length + 1) * 2, true);
+						if (p !== 0) this.mem.writeWString(p, str, str.length + 1);
+						return p;
+					};
+					const emptyA = allocA('');
+					const emptyW = allocW('');
+					const supermiumW = allocW('Supermium');
+					const progIdW = allocW('SupermiumHTM');
+					const progDescW = allocW('Supermium HTML Document');
+					const versionA = allocA('150.0.7871.289');
+					// install_static::InstallConstants (32-bit x86 layout)
+					const modePtr = this.mem.heapAlloc(0x90, true);
+					if (modePtr !== 0) {
+						this.mem.writeU32(modePtr + 0x00, 0x80); // size
+						this.mem.writeU32(modePtr + 0x04, 0); // index (STABLE_INDEX)
+						this.mem.writeU32(modePtr + 0x08, emptyA); // install_switch
+						this.mem.writeU32(modePtr + 0x0c, emptyW); // install_suffix
+						this.mem.writeU32(modePtr + 0x10, emptyW); // logo_suffix
+						this.mem.writeU32(modePtr + 0x14, emptyW); // app_guid
+						this.mem.writeU32(modePtr + 0x18, supermiumW); // base_app_name
+						this.mem.writeU32(modePtr + 0x1c, supermiumW); // base_app_id
+						this.mem.writeU32(modePtr + 0x20, progIdW); // prog_id_prefix
+						this.mem.writeU32(modePtr + 0x24, progDescW); // prog_id_description
+						this.mem.writeU32(modePtr + 0x28, emptyW); // active_setup_guid
+						this.mem.writeU32(modePtr + 0x2c, emptyW); // legacy_command_execute_clsid
+						// +0x30..+0x5f: toast_activator_clsid, elevator_clsid, elevator_iid (zeroed)
+						this.mem.writeU32(modePtr + 0x60, emptyW); // default_channel_name
+						this.mem.writeU32(modePtr + 0x64, 0); // channel_strategy
+						this.mem.writeU8(modePtr + 0x68, 1); // supports_system_level
+						this.mem.writeU8(modePtr + 0x69, 1); // supports_set_as_default_browser
+						this.mem.writeU8(modePtr + 0x6a, 0); // supports_retention_experiments
+						this.mem.writeU32(modePtr + 0x70, 101); // app_icon_resource_id
+						this.mem.writeU32(modePtr + 0x78, emptyW); // sandbox_sid_prefix
+					}
+					// install_static::InstallDetails::Payload (32-bit x86 layout)
+					const payloadPtr = this.mem.heapAlloc(0x28, true);
+					if (payloadPtr !== 0) {
+						this.mem.writeU32(payloadPtr + 0x00, 0x24); // size
+						this.mem.writeU32(payloadPtr + 0x04, versionA); // product_version
+						this.mem.writeU32(payloadPtr + 0x08, modePtr); // mode
+						this.mem.writeU32(payloadPtr + 0x0c, emptyW); // channel
+						this.mem.writeU32(payloadPtr + 0x10, 0); // channel_length
+						this.mem.writeU32(payloadPtr + 0x14, 0); // channel_origin
+						this.mem.writeU32(payloadPtr + 0x18, emptyW); // channel_override
+						this.mem.writeU32(payloadPtr + 0x1c, 0); // channel_override_length
+						this.mem.writeU8(payloadPtr + 0x20, 0); // system_level
+						this.chromeElfInstallDetailsPtr = payloadPtr;
+					}
+				}
+				this.returnCdecl(cpu, this.chromeElfInstallDetailsPtr);
+				return true;
+			}
 			case 'CrashForException_ExportThunk':
 			case 'GetHandleVerifier':
 			case 'IsExtensionPointDisableSet':
@@ -3442,7 +3582,7 @@ export class Win32HleSubsystem {
 		const entry = this.imports.resolve(thunkAddr);
 		if (!entry) return false;
 
-		const dll = resolveApiSetDll(entry.dllName).toLowerCase();
+		const dll = resolveApiSetDll(entry.dllName.replace(/^.*[/\\]/, '')).toLowerCase();
 		const fn = entry.funcName;
 
 		if (dll === 'kernel32.dll' || dll === 'kernelbase.dll') {
@@ -3991,7 +4131,7 @@ export class Win32HleSubsystem {
 			throw new Error(`Unknown HLE thunk address 0x${(thunkAddr >>> 0).toString(16).padStart(8, '0')}`);
 		}
 
-		const dll = resolveApiSetDll(entry.dllName).toLowerCase();
+		const dll = resolveApiSetDll(entry.dllName.replace(/^.*[/\\]/, '')).toLowerCase();
 		const fn = entry.funcName;
 
 		if (dll === 'kernel32.dll' || dll === 'kernelbase.dll') {
@@ -4057,12 +4197,22 @@ export class Win32HleSubsystem {
 			cpu.halted = true;
 			return;
 		}
-		if (dll === 'msvcrt.dll' || dll.startsWith('ucrtbase') || dll.startsWith('msvcr')) {
+		if (
+			dll === 'msvcrt.dll' ||
+			dll.startsWith('ucrtbase') ||
+			dll.startsWith('msvcr') ||
+			dll.startsWith('api-ms-win-crt-')
+		) {
 			const crtFn = fn.startsWith('_o_') ? fn.slice(3) : fn;
-			this.msvcrt.setHleThunkCallback(async (addr) => {
+			const thunkCb = async (addr: number) => {
 				await this.dispatch(cpu, addr);
-			});
+			};
+			this.msvcrt.setHleThunkCallback(thunkCb);
+			this.crt.setHleThunkCallback(thunkCb);
 			if (await this.msvcrt.dispatch(cpu, crtFn)) {
+				return;
+			}
+			if (await this.crt.dispatch(cpu, dll, fn)) {
 				return;
 			}
 			this.dispatchMsvcrt(cpu, crtFn);
@@ -4082,9 +4232,16 @@ export class Win32HleSubsystem {
 			dll === 'hid.dll' ||
 			dll === 'vcruntime140.dll' ||
 			dll === 'vcruntime140_1.dll' ||
-			dll === 'msvcp140.dll'
+			dll === 'msvcp140.dll' ||
+			isCrtDll(dll)
 		) {
 			if (this.modernDlls.dispatch(cpu, dll, fn)) return;
+			if (isCrtDll(dll)) {
+				this.crt.setHleThunkCallback(async (addr) => {
+					await this.dispatch(cpu, addr);
+				});
+				if (await this.crt.dispatch(cpu, dll, fn)) return;
+			}
 			if (
 				tryDispatchExplorerDll(
 					dll,
@@ -4339,6 +4496,32 @@ export class Win32HleSubsystem {
 				return;
 			}
 			if (this.tryCatalogFallback(cpu, targetDll, fn)) return;
+			throw new Error(`Unimplemented ${dll}!${fn}`);
+		}
+		if (dll === 'dxcore.dll') {
+			if (fn === 'DXCoreCreateAdapterFactory') {
+				const ppv = this.readArg(cpu, 1);
+				if (ppv !== 0) this.mem.writeU32(ppv, 0);
+				this.returnStdcall(cpu, 0x8000_4001 /* E_NOTIMPL */, 2);
+				return;
+			}
+			if (this.tryCatalogFallback(cpu, dll, fn)) return;
+			throw new Error(`Unimplemented ${dll}!${fn}`);
+		}
+		if (dll === 'mdmregistration.dll') {
+			if (fn === 'IsDeviceRegisteredWithManagement') {
+				const pfRegistered = this.readArg(cpu, 0);
+				if (pfRegistered !== 0) this.mem.writeU32(pfRegistered, 0);
+				this.returnStdcall(cpu, 0 /* S_OK */, 3);
+				return;
+			}
+			if (fn === 'GetDeviceRegistrationInfo') {
+				const ppInfo = this.readArg(cpu, 1);
+				if (ppInfo !== 0) this.mem.writeU32(ppInfo, 0);
+				this.returnStdcall(cpu, 0x8007_0490 /* ERROR_NOT_FOUND */, 2);
+				return;
+			}
+			if (this.tryCatalogFallback(cpu, dll, fn)) return;
 			throw new Error(`Unimplemented ${dll}!${fn}`);
 		}
 		if (
@@ -5348,6 +5531,114 @@ export class Win32HleSubsystem {
 				return;
 			}
 
+			case 'MoveFileA':
+			case 'MoveFileW':
+			case 'MoveFileExA':
+			case 'MoveFileExW': {
+				const isWide = fn === 'MoveFileW' || fn === 'MoveFileExW';
+				const argCount = fn.endsWith('ExA') || fn.endsWith('ExW') ? 3 : 2;
+				const srcPath = this.readStr(this.readArg(cpu, 0), isWide);
+				const dstPath = this.readStr(this.readArg(cpu, 1), isWide);
+				const srcPosix = this.kernel.objectManager.windowsToPosix(srcPath);
+				const dstPosix = this.kernel.objectManager.windowsToPosix(dstPath);
+				try {
+					if (await this.kernel.fs.exists(srcPosix)) {
+						const bytes = await this.kernel.fs.readFileBytes(srcPosix);
+						await this.kernel.fs.writeFileBytes(dstPosix, bytes);
+						if (srcPosix !== dstPosix) {
+							await this.kernel.fs.rm(srcPosix);
+						}
+						this.returnStdcall(cpu, 1, argCount);
+						return;
+					}
+				} catch {
+					// Fall through to error
+				}
+				this.mem.setLastError(2);
+				this.returnStdcall(cpu, 0, argCount);
+				return;
+			}
+
+			case 'ReplaceFileA':
+			case 'ReplaceFileW': {
+				const isWide = fn === 'ReplaceFileW';
+				const dstPath = this.readStr(this.readArg(cpu, 0), isWide);
+				const srcPath = this.readStr(this.readArg(cpu, 1), isWide);
+				const dstPosix = this.kernel.objectManager.windowsToPosix(dstPath);
+				const srcPosix = this.kernel.objectManager.windowsToPosix(srcPath);
+				try {
+					if (await this.kernel.fs.exists(srcPosix)) {
+						const bytes = await this.kernel.fs.readFileBytes(srcPosix);
+						await this.kernel.fs.writeFileBytes(dstPosix, bytes);
+						if (srcPosix !== dstPosix) {
+							await this.kernel.fs.rm(srcPosix);
+						}
+						this.returnStdcall(cpu, 1, 6);
+						return;
+					}
+				} catch {
+					// Fall through to error
+				}
+				this.mem.setLastError(2);
+				this.returnStdcall(cpu, 0, 6);
+				return;
+			}
+
+			case 'SetFileInformationByHandle': {
+				this.returnStdcall(cpu, 1, 4);
+				return;
+			}
+
+			case 'GetLongPathNameA':
+			case 'GetLongPathNameW': {
+				const isWide = fn === 'GetLongPathNameW';
+				const srcPtr = this.readArg(cpu, 0);
+				const dstPtr = this.readArg(cpu, 1);
+				const cchBuf = this.readArg(cpu, 2) >>> 0;
+				const src = srcPtr !== 0 ? this.readStr(srcPtr, isWide) : '';
+				if (!src) {
+					this.mem.setLastError(87);
+					this.returnStdcall(cpu, 0, 3);
+					return;
+				}
+				if (dstPtr === 0 || cchBuf < src.length + 1) {
+					this.returnStdcall(cpu, src.length + 1, 3);
+					return;
+				}
+				this.writeStr(dstPtr, src, isWide, cchBuf);
+				this.returnStdcall(cpu, src.length, 3);
+				return;
+			}
+
+			case 'GetThreadPreferredUILanguages':
+			case 'GetUserPreferredUILanguages':
+			case 'GetSystemPreferredUILanguages': {
+				const pNumLangs = this.readArg(cpu, 1);
+				const pBuf = this.readArg(cpu, 2);
+				const pBufLen = this.readArg(cpu, 3);
+				const lang = 'en-US';
+				const needed = lang.length + 2; // double-NUL terminated
+				if (pNumLangs !== 0) this.mem.writeU32(pNumLangs, 1);
+				const avail = pBufLen !== 0 ? this.mem.readU32(pBufLen) >>> 0 : 0;
+				if (pBufLen !== 0) this.mem.writeU32(pBufLen, needed);
+				if (pBuf === 0) {
+					this.returnStdcall(cpu, 1, 4);
+					return;
+				}
+				if (avail < needed) {
+					this.mem.setLastError(122); // ERROR_INSUFFICIENT_BUFFER
+					this.returnStdcall(cpu, 0, 4);
+					return;
+				}
+				for (let i = 0; i < lang.length; i++) {
+					this.mem.writeU16(pBuf + i * 2, lang.charCodeAt(i));
+				}
+				this.mem.writeU16(pBuf + lang.length * 2, 0);
+				this.mem.writeU16(pBuf + (lang.length + 1) * 2, 0);
+				this.returnStdcall(cpu, 1, 4);
+				return;
+			}
+
 			case 'DeleteFileA':
 			case 'DeleteFileW': {
 				const lpFileName = this.readArg(cpu, 0);
@@ -5725,10 +6016,21 @@ export class Win32HleSubsystem {
 
 			case 'DuplicateHandle': {
 				// BOOL DuplicateHandle(hSrcProc, hSrc, hDstProc, lpTargetHandle, dwDesiredAccess, bInherit, dwOptions)
-				const hSource = this.readArg(cpu, 1);
+				const hSource = this.readArg(cpu, 1) >>> 0;
 				const lpTarget = this.readArg(cpu, 3);
+				const dwOptions = this.readArg(cpu, 6) >>> 0;
+				let hDup = hSource;
+				const mapRec = this.fileMappings.get(hSource);
+				if (mapRec) {
+					hDup = this.nextFileMapping;
+					this.nextFileMapping += 4;
+					this.fileMappings.set(hDup, mapRec);
+					if ((dwOptions & 1) !== 0 /* DUPLICATE_CLOSE_SOURCE */) {
+						this.fileMappings.delete(hSource);
+					}
+				}
 				if (lpTarget !== 0) {
-					this.mem.writeU32(lpTarget, hSource);
+					this.mem.writeU32(lpTarget, hDup);
 				}
 				this.returnStdcall(cpu, 1, 7);
 				return;
@@ -5796,6 +6098,18 @@ export class Win32HleSubsystem {
 				}
 				const written = lpFilename !== 0 && nSize > 0 ? this.writeStr(lpFilename, path, isWide, nSize) : 0;
 				this.returnStdcall(cpu, written, 3);
+				return;
+			}
+
+			case 'Ordinal#99': {
+				// Win9x/ME kernel32 private ordinal (1 stdcall arg) -> 1
+				this.returnStdcall(cpu, 1, 1);
+				return;
+			}
+
+			case 'LoadStringA':
+			case 'LoadStringW': {
+				await this.dispatchUser32(cpu, fn, allowUnhandled);
 				return;
 			}
 
@@ -5912,15 +6226,29 @@ export class Win32HleSubsystem {
 			}
 
 			case 'VirtualQuery': {
-				const lpAddress = this.readArg(cpu, 0);
+				const lpAddress = this.readArg(cpu, 0) >>> 0;
 				const lpBuffer = this.readArg(cpu, 1);
 				const dwLength = this.readArg(cpu, 2);
 				if (lpBuffer !== 0 && dwLength >= 28) {
-					const base = (lpAddress >>> 0) & ~0xfff;
+					const base = lpAddress & ~0xfff;
+					let allocBase = base;
+					let regionSize = 0x10000;
+					const exactSize = this.mappedViewSizes.get(base);
+					if (exactSize !== undefined) {
+						regionSize = exactSize;
+					} else {
+						for (const [vBase, vSize] of this.mappedViewSizes) {
+							if (lpAddress >= vBase && lpAddress < vBase + vSize) {
+								allocBase = vBase;
+								regionSize = (vBase + vSize - base) >>> 0;
+								break;
+							}
+						}
+					}
 					this.mem.writeU32(lpBuffer + 0, base); // BaseAddress
-					this.mem.writeU32(lpBuffer + 4, base); // AllocationBase
+					this.mem.writeU32(lpBuffer + 4, allocBase); // AllocationBase
 					this.mem.writeU32(lpBuffer + 8, 0x04); // PAGE_READWRITE
-					this.mem.writeU32(lpBuffer + 12, 0x10000); // RegionSize
+					this.mem.writeU32(lpBuffer + 12, regionSize >>> 0); // RegionSize
 					this.mem.writeU32(lpBuffer + 16, 0x1000); // MEM_COMMIT
 					this.mem.writeU32(lpBuffer + 20, 0x04); // Protect
 					this.mem.writeU32(lpBuffer + 24, 0x20000); // MEM_PRIVATE
@@ -6103,7 +6431,8 @@ export class Win32HleSubsystem {
 				return;
 			}
 
-			case 'GetSystemTimeAsFileTime': {
+			case 'GetSystemTimeAsFileTime':
+			case 'GetSystemTimePreciseAsFileTime': {
 				const lpFt = this.readArg(cpu, 0);
 				if (lpFt !== 0) {
 					// 100-ns intervals since 1601-01-01
@@ -7233,6 +7562,32 @@ export class Win32HleSubsystem {
 				return;
 			}
 
+			case 'SetThreadDescription': {
+				const hThread = this.readArg(cpu, 0) >>> 0;
+				const descPtr = this.readArg(cpu, 1) >>> 0;
+				const key = hThread === 0xffff_fffe ? this.threads.getCurrentTid() : hThread;
+				const desc = descPtr !== 0 ? this.mem.readWString(descPtr) : '';
+				this.threadDescriptions.set(key, desc);
+				this.returnStdcall(cpu, 0, 2); // S_OK
+				return;
+			}
+
+			case 'GetThreadDescription': {
+				const hThread = this.readArg(cpu, 0) >>> 0;
+				const outPtr = this.readArg(cpu, 1) >>> 0;
+				const key = hThread === 0xffff_fffe ? this.threads.getCurrentTid() : hThread;
+				const desc = this.threadDescriptions.get(key) ?? '';
+				if (outPtr !== 0) {
+					const buf = this.mem.heapAlloc((desc.length + 1) * 2, true);
+					if (buf !== 0) {
+						this.mem.writeWString(buf, desc, desc.length + 1);
+					}
+					this.mem.writeU32(outPtr, buf);
+				}
+				this.returnStdcall(cpu, 0, 2); // S_OK
+				return;
+			}
+
 			case 'SetThreadPriority': {
 				this.returnStdcall(cpu, 1, 2);
 				return;
@@ -7286,6 +7641,20 @@ export class Win32HleSubsystem {
 				const name = lpName !== 0 ? this.readStr(lpName, fn === 'CreateMutexExW') : null;
 				const h = this.threads.createMutex(bInitialOwner, name, this.threads.getCurrentTid());
 				this.returnStdcall(cpu, h, 4);
+				return;
+			}
+
+			case 'QueueUserAPC': {
+				// DWORD QueueUserAPC(PAPCFUNC pfnAPC, HANDLE hThread, ULONG_PTR dwData)
+				this.returnStdcall(cpu, 1, 3);
+				return;
+			}
+
+			case 'OpenSemaphoreA':
+			case 'OpenSemaphoreW': {
+				// HANDLE OpenSemaphoreW(DWORD dwDesiredAccess, BOOL bInheritHandle, LPCWSTR lpName)
+				this.mem.setLastError(2); // ERROR_FILE_NOT_FOUND
+				this.returnStdcall(cpu, 0, 3);
 				return;
 			}
 
@@ -8647,9 +9016,9 @@ export class Win32HleSubsystem {
 			}
 
 			case 'MapViewOfFile': {
-				const hMap = this.readArg(cpu, 0);
-				const offsetLow = this.readArg(cpu, 3);
-				const nBytes = this.readArg(cpu, 4);
+				const hMap = this.readArg(cpu, 0) >>> 0;
+				const offsetLow = this.readArg(cpu, 3) >>> 0;
+				const nBytes = this.readArg(cpu, 4) >>> 0;
 				const rec = this.fileMappings.get(hMap);
 				if (!rec) {
 					this.returnStdcall(cpu, 0, 5);
@@ -8659,23 +9028,42 @@ export class Win32HleSubsystem {
 				if (fRec) {
 					try {
 						const data = await this.kernel.fs.readFileBytes(fRec.posixPath);
-						const len = nBytes > 0 ? Math.min(nBytes, Math.max(0, data.length - offsetLow)) : Math.max(0, data.length - offsetLow);
-						const ptr = this.mem.heapAlloc(Math.max(16, len), true);
-						if (len > 0) this.mem.writeBytes(ptr, data.subarray(offsetLow, offsetLow + len));
+						const len =
+							nBytes > 0
+								? Math.min(nBytes, Math.max(0, data.length - offsetLow))
+								: Math.max(0, data.length - offsetLow);
+						const allocSize = Math.max(4096, (len + 0xfff) & ~0xfff);
+						const ptr = this.mem.virtualAlloc(0, allocSize);
+						if (ptr !== 0) {
+							if (len > 0) this.mem.writeBytes(ptr, data.subarray(offsetLow, offsetLow + len));
+							this.mappedViewSizes.set(ptr, allocSize);
+						}
 						this.returnStdcall(cpu, ptr, 5);
 						return;
 					} catch {
 						// Fall through to zeroed view
 					}
 				}
-				const ptr = this.mem.heapAlloc(Math.max(4096, nBytes || rec.size || 4096), true);
+				const reqSize = Math.max(4096, nBytes || rec.size || 4096);
+				const allocSize = (reqSize + 0xfff) & ~0xfff;
+				if (rec.sharedAddr !== undefined && offsetLow === 0) {
+					this.returnStdcall(cpu, rec.sharedAddr, 5);
+					return;
+				}
+				const ptr = this.mem.virtualAlloc(0, allocSize);
+				if (ptr !== 0) {
+					this.mappedViewSizes.set(ptr, allocSize);
+					if (offsetLow === 0) rec.sharedAddr = ptr;
+				}
 				this.returnStdcall(cpu, ptr, 5);
 				return;
 			}
 
 			case 'UnmapViewOfFile': {
-				const base = this.readArg(cpu, 0);
-				if (base !== 0) this.mem.heapFree(base);
+				const base = this.readArg(cpu, 0) >>> 0;
+				if (base !== 0 && !this.mappedViewSizes.has(base)) {
+					this.mem.heapFree(base);
+				}
 				this.returnStdcall(cpu, 1, 1);
 				return;
 			}
@@ -9041,6 +9429,18 @@ export class Win32HleSubsystem {
 			}
 
 			default:
+				if (
+					tryDispatchExplorerDll(
+						'kernel32.dll',
+						fn,
+						cpu,
+						this.mem,
+						this.boundReadArg,
+						this.boundReturnStdcall,
+					)
+				) {
+					return;
+				}
 				if (allowUnhandled) {
 					this.lastDispatchHandled = false;
 					return;
@@ -9301,7 +9701,13 @@ export class Win32HleSubsystem {
 					cbWndExtra,
 					isStandardControl: STANDARD_WIN32_CONTROL_CLASSES.has(key),
 				});
-				this.returnStdcall(cpu, 0xc001, 1);
+				let atom = this.classNameToAtom.get(key);
+				if (atom === undefined) {
+					atom = this.nextClassAtom++;
+					this.classNameToAtom.set(key, atom);
+					this.classAtoms.set(atom, key);
+				}
+				this.returnStdcall(cpu, atom, 1);
 				return;
 			}
 
@@ -9332,15 +9738,31 @@ export class Win32HleSubsystem {
 					cbWndExtra,
 					isStandardControl: STANDARD_WIN32_CONTROL_CLASSES.has(key),
 				});
-				this.returnStdcall(cpu, 0xc002, 1);
+				let atom = this.classNameToAtom.get(key);
+				if (atom === undefined) {
+					atom = this.nextClassAtom++;
+					this.classNameToAtom.set(key, atom);
+					this.classAtoms.set(atom, key);
+				}
+				this.returnStdcall(cpu, atom, 1);
 				return;
 			}
 
 			case 'UnregisterClassA':
 			case 'UnregisterClassW': {
-				const lpClass = this.readArg(cpu, 0);
-				const name = this.readStr(lpClass, fn === 'UnregisterClassW').toLowerCase();
-				this.windowClasses.delete(name);
+				const lpClass = this.readArg(cpu, 0) >>> 0;
+				const name =
+					lpClass !== 0 && lpClass <= 0xffff
+						? (this.classAtoms.get(lpClass) ?? '')
+						: this.readStr(lpClass, fn === 'UnregisterClassW').toLowerCase();
+				if (name) {
+					this.windowClasses.delete(name);
+					const atom = this.classNameToAtom.get(name);
+					if (atom !== undefined) {
+						this.classAtoms.delete(atom);
+						this.classNameToAtom.delete(name);
+					}
+				}
 				this.returnStdcall(cpu, 1, 2);
 				return;
 			}
@@ -9352,7 +9774,7 @@ export class Win32HleSubsystem {
 				const isWide = fn !== 'CreateWindowExA';
 				const cwArgCount = fn === 'CreateWindowInBandEx' ? 14 : fn === 'CreateWindowInBand' ? 13 : 12;
 				const exStyle = this.readArg(cpu, 0);
-				const lpClassName = this.readArg(cpu, 1);
+				const lpClassName = this.readArg(cpu, 1) >>> 0;
 				const lpWindowName = this.readArg(cpu, 2);
 				const style = this.readArg(cpu, 3);
 				const rawX = this.readArg(cpu, 4) | 0;
@@ -9362,7 +9784,12 @@ export class Win32HleSubsystem {
 				const hWndParent = this.readArg(cpu, 8);
 				const hMenuOrId = this.readArg(cpu, 9);
 
-				const className = lpClassName !== 0 ? this.readStr(lpClassName, isWide) : 'Window';
+				const className =
+					lpClassName === 0
+						? 'Window'
+						: lpClassName <= 0xffff
+							? (this.classAtoms.get(lpClassName) ?? 'Window')
+							: this.readStr(lpClassName, isWide);
 				const text = lpWindowName !== 0 ? this.readStr(lpWindowName, isWide) : '';
 				const cls = this.windowClasses.get(className.toLowerCase());
 
@@ -9471,15 +9898,47 @@ export class Win32HleSubsystem {
 					}
 					let createRes = 0;
 					if (win.wndProc !== 0 && this.callbacks.onInvokeWndProc) {
-						createRes = await this.callbacks.onInvokeWndProc(win.wndProc, hwnd, WM_CREATE, 0, csAddr);
+						const ncRes = await this.callbacks.onInvokeWndProc(
+							win.wndProc,
+							hwnd,
+							0x0081 /* WM_NCCREATE */,
+							0,
+							csAddr,
+						);
+						if (ncRes === 0) {
+							createRes = -1;
+						} else {
+							createRes = await this.callbacks.onInvokeWndProc(
+								win.wndProc,
+								hwnd,
+								WM_CREATE,
+								0,
+								csAddr,
+							);
+						}
 					}
 					this.mem.heapFree(csAddr);
 					if ((createRes | 0) === -1) {
-						this.windows.delete(hwnd);
+						const toDelete = new Set<number>([hwnd]);
+						let grew = true;
+						while (grew) {
+							grew = false;
+							for (const [childHwnd, childWin] of this.windows) {
+								if (!toDelete.has(childHwnd) && toDelete.has(childWin.parentHwnd)) {
+									toDelete.add(childHwnd);
+									grew = true;
+								}
+							}
+						}
+						for (const id of toDelete) {
+							this.windows.delete(id);
+							this.windowProps.delete(id);
+						}
 						this.returnStdcall(cpu, 0, cwArgCount);
 						return;
 					}
 				}
+				this.mem.setLastError(0);
 				this.emitWindowTree();
 				this.returnStdcall(cpu, hwnd, cwArgCount);
 				return;
@@ -10211,8 +10670,8 @@ export class Win32HleSubsystem {
 					}
 				}
 				if (this.messageQueue.length === 0 && this.interactiveMode && this.callbackDepth === 0) {
-					const hasVisible = [...this.windows.values()].some((w) => w.parentHwnd === 0 && w.visible);
-					if (hasVisible) {
+					const hasTopLevel = [...this.windows.values()].some((w) => w.parentHwnd === 0);
+					if (hasTopLevel) {
 						// Yield this frame and re-enter GetMessage on the next message/timer.
 						this.waitingForMessage = true;
 						return;
@@ -10733,8 +11192,8 @@ export class Win32HleSubsystem {
 				if (hwnd === 0x0001_0000 && lpRect !== 0) {
 					this.mem.writeU32(lpRect + 0, 0);
 					this.mem.writeU32(lpRect + 4, 0);
-					this.mem.writeU32(lpRect + 8, 1024);
-					this.mem.writeU32(lpRect + 12, 768);
+					this.mem.writeU32(lpRect + 8, this.screenWidth >>> 0);
+					this.mem.writeU32(lpRect + 12, this.screenHeight >>> 0);
 					this.returnStdcall(cpu, 1, 2);
 					return;
 				}
@@ -10987,6 +11446,12 @@ export class Win32HleSubsystem {
 			}
 
 			// Resources: LoadString, LoadBitmap, LoadIcon, LoadCursor, LoadImage, Accelerators
+			case 'Ordinal#99': {
+				// Win9x/ME kernel32 private ordinal (1 stdcall arg) -> 1
+				this.returnStdcall(cpu, 1, 1);
+				return;
+			}
+
 			case 'LoadStringA':
 			case 'LoadStringW': {
 				const isWide = fn === 'LoadStringW';
@@ -11560,11 +12025,14 @@ export class Win32HleSubsystem {
 				return;
 			}
 
-			case 'GetSystemMetrics': {
+			case 'GetSystemMetrics':
+			case 'GetSystemMetricsForDpi': {
 				const idx = this.readArg(cpu, 0);
+				const argCount = fn === 'GetSystemMetricsForDpi' ? 2 : 1;
+				const taskbarH = this.getDefaultTaskbarHeight();
 				let val = 0;
-				if (idx === 0) val = 1024; // SM_CXSCREEN
-				else if (idx === 1) val = 768; // SM_CYSCREEN
+				if (idx === 0 || idx === 78) val = this.screenWidth; // SM_CXSCREEN / SM_CXVIRTUALSCREEN
+				else if (idx === 1 || idx === 79) val = this.screenHeight; // SM_CYSCREEN / SM_CYVIRTUALSCREEN
 				else if (idx === 2) val = 16; // SM_CXVSCROLL
 				else if (idx === 3) val = 16; // SM_CYHSCROLL
 				else if (idx === 4) val = 22; // SM_CYCAPTION
@@ -11573,10 +12041,13 @@ export class Win32HleSubsystem {
 				else if (idx === 11 || idx === 12) val = 32; // SM_CXICON / SM_CYICON
 				else if (idx === 13 || idx === 14) val = 32; // SM_CXCURSOR / SM_CYCURSOR
 				else if (idx === 15) val = 19; // SM_CYMENU
+				else if (idx === 16) val = this.screenWidth; // SM_CXFULLSCREEN
+				else if (idx === 17) val = Math.max(200, this.screenHeight - taskbarH); // SM_CYFULLSCREEN
 				else if (idx === 32 || idx === 33) val = 4; // SM_CXFRAME / SM_CYFRAME
 				else if (idx === 45 || idx === 46) val = 2; // SM_CXEDGE / SM_CYEDGE
 				else if (idx === 49 || idx === 50) val = 16; // SM_CXSMICON / SM_CYSMICON
-				this.returnStdcall(cpu, val, 1);
+				else if (idx === 80) val = 1; // SM_CMONITORS
+				this.returnStdcall(cpu, val, argCount);
 				return;
 			}
 
@@ -11585,10 +12056,11 @@ export class Win32HleSubsystem {
 				const uiAction = this.readArg(cpu, 0);
 				const pvParam = this.readArg(cpu, 2);
 				if (uiAction === 0x0030 && pvParam !== 0) { // SPI_GETWORKAREA
+					const workH = Math.max(200, this.screenHeight - this.getDefaultTaskbarHeight());
 					this.mem.writeU32(pvParam + 0, 0);
 					this.mem.writeU32(pvParam + 4, 0);
-					this.mem.writeU32(pvParam + 8, 1024);
-					this.mem.writeU32(pvParam + 12, 740);
+					this.mem.writeU32(pvParam + 8, this.screenWidth >>> 0);
+					this.mem.writeU32(pvParam + 12, workH >>> 0);
 				}
 				this.returnStdcall(cpu, 1, 4);
 				return;
@@ -12776,8 +13248,130 @@ export class Win32HleSubsystem {
 				return;
 			}
 
-			case 'MonitorFromRect': {
+			case 'MonitorFromRect':
+			case 'MonitorFromWindow': {
 				this.returnStdcall(cpu, 0x0001_0001, 2);
+				return;
+			}
+
+			case 'MonitorFromPoint': {
+				// POINT passed by value on x86 (x, y) + dwFlags = 3 dwords
+				this.returnStdcall(cpu, 0x0001_0001, 3);
+				return;
+			}
+
+			case 'GetMonitorInfoA':
+			case 'GetMonitorInfoW': {
+				const lpmi = this.readArg(cpu, 1);
+				if (lpmi !== 0) {
+					const cbSize = this.mem.readU32(lpmi);
+					const workH = Math.max(200, this.screenHeight - this.getDefaultTaskbarHeight());
+					// rcMonitor (offset 4..19)
+					this.mem.writeU32(lpmi + 4, 0);
+					this.mem.writeU32(lpmi + 8, 0);
+					this.mem.writeU32(lpmi + 12, this.screenWidth >>> 0);
+					this.mem.writeU32(lpmi + 16, this.screenHeight >>> 0);
+					// rcWork (offset 20..35)
+					this.mem.writeU32(lpmi + 20, 0);
+					this.mem.writeU32(lpmi + 24, 0);
+					this.mem.writeU32(lpmi + 28, this.screenWidth >>> 0);
+					this.mem.writeU32(lpmi + 32, workH >>> 0);
+					// dwFlags = MONITORINFOF_PRIMARY (offset 36)
+					this.mem.writeU32(lpmi + 36, 1);
+					// szDevice in MONITORINFOEX (offset 40)
+					if (cbSize >= 72) {
+						this.writeStr(lpmi + 40, '\\\\.\\DISPLAY1', fn === 'GetMonitorInfoW', 32);
+					}
+					this.returnStdcall(cpu, 1, 2);
+				} else {
+					this.returnStdcall(cpu, 0, 2);
+				}
+				return;
+			}
+
+			case 'EnumDisplaySettingsA':
+			case 'EnumDisplaySettingsW': {
+				const isWide = fn === 'EnumDisplaySettingsW';
+				const iModeNum = this.readArg(cpu, 1) >>> 0;
+				const lpDevMode = this.readArg(cpu, 2);
+				if (lpDevMode !== 0 && (iModeNum === 0xffff_ffff || iModeNum === 0xffff_fffe || iModeNum === 0)) {
+					// DEVMODEW: dmSize at +68, dmFields at +72, dmBitsPerPel at +168,
+					// dmPelsWidth at +172, dmPelsHeight at +176, dmDisplayFrequency at +184
+					// DEVMODEA: dmSize at +36, dmFields at +40, dmBitsPerPel at +104,
+					// dmPelsWidth at +108, dmPelsHeight at +112, dmDisplayFrequency at +120
+					if (isWide) {
+						this.writeStr(lpDevMode, 'DISPLAY', true, 32);
+						this.mem.writeU16(lpDevMode + 68, 220);
+						this.mem.writeU32(lpDevMode + 72, 0x005c_0000); // DM_BITSPERPEL|DM_PELSWIDTH|DM_PELSHEIGHT|DM_DISPLAYFREQUENCY
+						this.mem.writeU32(lpDevMode + 168, 32);
+						this.mem.writeU32(lpDevMode + 172, this.screenWidth >>> 0);
+						this.mem.writeU32(lpDevMode + 176, this.screenHeight >>> 0);
+						this.mem.writeU32(lpDevMode + 184, 60);
+					} else {
+						this.writeStr(lpDevMode, 'DISPLAY', false, 32);
+						this.mem.writeU16(lpDevMode + 36, 156);
+						this.mem.writeU32(lpDevMode + 40, 0x005c_0000);
+						this.mem.writeU32(lpDevMode + 104, 32);
+						this.mem.writeU32(lpDevMode + 108, this.screenWidth >>> 0);
+						this.mem.writeU32(lpDevMode + 112, this.screenHeight >>> 0);
+						this.mem.writeU32(lpDevMode + 120, 60);
+					}
+					this.returnStdcall(cpu, 1, 3);
+					return;
+				}
+				this.returnStdcall(cpu, 0, 3);
+				return;
+			}
+
+			case 'EnumDisplayDevicesA':
+			case 'EnumDisplayDevicesW': {
+				const isWide = fn === 'EnumDisplayDevicesW';
+				const iDevNum = this.readArg(cpu, 1) >>> 0;
+				const lpDisplayDevice = this.readArg(cpu, 2);
+				if (iDevNum === 0 && lpDisplayDevice !== 0) {
+					if (isWide) {
+						// DISPLAY_DEVICEW: cb (4), DeviceName[32] (+4), DeviceString[128] (+68), StateFlags (+324)
+						this.writeStr(lpDisplayDevice + 4, '\\\\.\\DISPLAY1', true, 32);
+						this.writeStr(lpDisplayDevice + 68, 'vibeOS Display Adapter', true, 128);
+						this.mem.writeU32(lpDisplayDevice + 324, 0x0000_0005); // ATTACHED_TO_DESKTOP | PRIMARY_DEVICE
+					} else {
+						// DISPLAY_DEVICEA: cb (4), DeviceName[32] (+4), DeviceString[128] (+36), StateFlags (+164)
+						this.writeStr(lpDisplayDevice + 4, '\\\\.\\DISPLAY1', false, 32);
+						this.writeStr(lpDisplayDevice + 36, 'vibeOS Display Adapter', false, 128);
+						this.mem.writeU32(lpDisplayDevice + 164, 0x0000_0005);
+					}
+					this.returnStdcall(cpu, 1, 4);
+					return;
+				}
+				this.returnStdcall(cpu, 0, 4);
+				return;
+			}
+
+			case 'EnumDisplayMonitors': {
+				const hdc = this.readArg(cpu, 0);
+				const lpfnEnum = this.readArg(cpu, 2);
+				const dwData = this.readArg(cpu, 3);
+				if (lpfnEnum !== 0) {
+					const rectAddr = this.mem.heapAlloc(16, true);
+					if (rectAddr !== 0) {
+						this.mem.writeU32(rectAddr + 0, 0);
+						this.mem.writeU32(rectAddr + 4, 0);
+						this.mem.writeU32(rectAddr + 8, this.screenWidth >>> 0);
+						this.mem.writeU32(rectAddr + 12, this.screenHeight >>> 0);
+					}
+					await cpu.callGuestStdcallAsync(
+						lpfnEnum,
+						[0x0001_0001, hdc, rectAddr, dwData],
+						async (addr) => {
+							if (!this.tryDispatchSync(cpu, addr)) {
+								await this.dispatch(cpu, addr);
+							}
+						},
+						200_000,
+					);
+					if (rectAddr !== 0) this.mem.heapFree(rectAddr);
+				}
+				this.returnStdcall(cpu, 1, 4);
 				return;
 			}
 
@@ -13171,9 +13765,86 @@ export class Win32HleSubsystem {
 				return;
 			}
 
+			case 'SetPropA':
+			case 'SetPropW': {
+				const isWide = fn === 'SetPropW';
+				const hwnd = this.readArg(cpu, 0) >>> 0;
+				const keyArg = this.readArg(cpu, 1) >>> 0;
+				const data = this.readArg(cpu, 2) >>> 0;
+				const propKey = keyArg < 0x10000 ? `#${keyArg}` : this.readStr(keyArg, isWide).toLowerCase();
+				let map = this.windowProps.get(hwnd);
+				if (!map) {
+					map = new Map<string, number>();
+					this.windowProps.set(hwnd, map);
+				}
+				map.set(propKey, data);
+				this.returnStdcall(cpu, 1, 3);
+				return;
+			}
+
+			case 'GetPropA':
+			case 'GetPropW': {
+				const isWide = fn === 'GetPropW';
+				const hwnd = this.readArg(cpu, 0) >>> 0;
+				const keyArg = this.readArg(cpu, 1) >>> 0;
+				const propKey = keyArg < 0x10000 ? `#${keyArg}` : this.readStr(keyArg, isWide).toLowerCase();
+				const val = this.windowProps.get(hwnd)?.get(propKey) ?? 0;
+				this.returnStdcall(cpu, val >>> 0, 2);
+				return;
+			}
+
+			case 'RemovePropA':
+			case 'RemovePropW': {
+				const isWide = fn === 'RemovePropW';
+				const hwnd = this.readArg(cpu, 0) >>> 0;
+				const keyArg = this.readArg(cpu, 1) >>> 0;
+				const propKey = keyArg < 0x10000 ? `#${keyArg}` : this.readStr(keyArg, isWide).toLowerCase();
+				const map = this.windowProps.get(hwnd);
+				const prev = map?.get(propKey) ?? 0;
+				map?.delete(propKey);
+				this.returnStdcall(cpu, prev >>> 0, 2);
+				return;
+			}
+
+			case 'GetAncestor': {
+				const hwnd = this.readArg(cpu, 0) >>> 0;
+				const gaFlags = this.readArg(cpu, 1) >>> 0;
+				const win = this.windows.get(hwnd);
+				if (!win) {
+					this.returnStdcall(cpu, 0, 2);
+					return;
+				}
+				if (gaFlags === 1 /* GA_PARENT */) {
+					this.returnStdcall(cpu, win.parentHwnd >>> 0, 2);
+					return;
+				}
+				// GA_ROOT (2) or GA_ROOTOWNER (3)
+				let cur = win;
+				let guard = 0;
+				while (cur.parentHwnd !== 0 && guard++ < 64) {
+					const parent = this.windows.get(cur.parentHwnd);
+					if (!parent) break;
+					cur = parent;
+				}
+				this.returnStdcall(cpu, cur.hwnd >>> 0, 2);
+				return;
+			}
+
+			case 'Ordinal#2005': {
+				// Windows 10 user32 private shell window hook registration (1 stdcall arg: HWND) -> TRUE
+				this.returnStdcall(cpu, 1, 1);
+				return;
+			}
+
 			case 'Ordinal#2522': {
 				// Windows 10/11 user32 private shell window registration (1 stdcall arg: HWND) -> TRUE
 				this.returnStdcall(cpu, 1, 1);
+				return;
+			}
+
+			case 'Ordinal#2611': {
+				// Windows 10 user32 private shell registration (4 stdcall args) -> TRUE
+				this.returnStdcall(cpu, 1, 4);
 				return;
 			}
 
@@ -17166,8 +17837,8 @@ export class Win32HleSubsystem {
 				if (idx === 2) val = 1; // TECHNOLOGY (DT_RASDISPLAY)
 				else if (idx === 4) val = 320; // HORZSIZE (mm)
 				else if (idx === 6) val = 240; // VERTSIZE (mm)
-				else if (idx === 8) val = 1024; // HORZRES
-				else if (idx === 10) val = 768; // VERTRES
+				else if (idx === 8) val = this.screenWidth; // HORZRES
+				else if (idx === 10) val = this.screenHeight; // VERTRES
 				else if (idx === 12) val = 32; // BITSPIXEL
 				else if (idx === 14) val = 1; // PLANES
 				else if (idx === 24) val = 0; // NUMCOLORS (truecolor)
@@ -18575,6 +19246,7 @@ export class Win32HleSubsystem {
 			case '_configthreadlocale':
 			case '_set_fmode':
 			case '_controlfp':
+			case '_controlfp_s':
 			case '_cexit':
 			case '_c_exit':
 			case '_XcptFilter': {
@@ -18808,6 +19480,11 @@ export class Win32HleSubsystem {
 					return;
 				}
 				this.returnCdecl(cpu, 1);
+				return;
+			}
+
+			case '_ismbblead': {
+				this.returnCdecl(cpu, 0);
 				return;
 			}
 
@@ -19463,7 +20140,9 @@ export class Win32HleSubsystem {
 			}
 
 			case 'GetLengthSid': {
-				this.returnStdcall(cpu, 16, 1);
+				const pSid = this.readArg(cpu, 0) >>> 0;
+				const subAuthCount = pSid !== 0 ? this.mem.readU8(pSid + 1) : 2;
+				this.returnStdcall(cpu, 8 + Math.min(subAuthCount, 15) * 4, 1);
 				return;
 			}
 
@@ -19543,9 +20222,20 @@ export class Win32HleSubsystem {
 				return;
 			}
 
+			case 'IsValidSid': {
+				const pSid = this.readArg(cpu, 0) >>> 0;
+				let valid = 0;
+				if (pSid !== 0) {
+					const rev = this.mem.readU8(pSid);
+					const subAuthCount = this.mem.readU8(pSid + 1);
+					if (rev === 1 && subAuthCount <= 15) valid = 1;
+				}
+				this.returnStdcall(cpu, valid, 1);
+				return;
+			}
+
 			case 'GetSiteSidFromToken':
 			case 'IsTokenRestricted':
-			case 'IsValidSid':
 			case 'FreeSid': {
 				this.returnStdcall(cpu, 0, 1);
 				return;
@@ -19917,6 +20607,16 @@ export class Win32HleSubsystem {
 			case 'RegSetKeyValueA':
 			case 'RegSetKeyValueW': {
 				this.returnStdcall(cpu, 0, 6);
+				return;
+			}
+
+			case 'IsProcessInIsolatedContainer': {
+				// HRESULT IsProcessInIsolatedContainer(BOOL *isProcessInIsolatedContainer)
+				const pBool = this.readArg(cpu, 0);
+				if (pBool !== 0) {
+					this.mem.writeU32(pBool, 0);
+				}
+				this.returnStdcall(cpu, 0, 1); // S_OK
 				return;
 			}
 
@@ -22756,10 +23456,15 @@ export class Win32HleSubsystem {
 			case 'qsort':
 			case 'bsearch':
 			case '_ftol': {
-				this.msvcrt.setHleThunkCallback(async (addr) => {
+				const thunkCb = async (addr: number) => {
 					await this.dispatch(cpu, addr);
-				});
+				};
+				this.msvcrt.setHleThunkCallback(thunkCb);
+				this.crt.setHleThunkCallback(thunkCb);
 				if (await this.msvcrt.dispatch(cpu, fn)) {
+					return;
+				}
+				if (await this.crt.dispatch(cpu, 'msvcrt.dll', fn)) {
 					return;
 				}
 				this.dispatchMsvcrt(cpu, fn);

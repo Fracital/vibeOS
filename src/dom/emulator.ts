@@ -1,14 +1,21 @@
-import type { DesktopAPI, DesktopWindow } from './types';
+import type { BrowserHost, DesktopAPI, DesktopWindow } from './types';
 import './vibebox/vibebox.css';
 import { openVibeBoxManager } from './vibebox/manager';
 import { vibeBoxStore } from './vibebox/model';
 import { focusVmRuntime, launchVmRuntime } from './vibebox/runtime';
 import { openVmSettings } from './vibebox/settings';
-import { setEmulatorHost } from './vibebox/v86Bridge';
-import { launchStandaloneVibeDos, openQemuWindow } from './vibebox/qemuWindow';
+import { launchStandaloneVibeDos } from './vibebox/qemuWindow';
 import type { StandaloneEngine } from './vibebox/qemuWindow';
 
-export { setEmulatorHost };
+let emulatorHost: BrowserHost | null = null;
+
+export function setEmulatorHost(host: BrowserHost): void {
+	emulatorHost = host;
+}
+
+export function getEmulatorHost(): BrowserHost | null {
+	return emulatorHost;
+}
 
 const startVm = (
 	api: DesktopAPI,
@@ -25,19 +32,10 @@ const startVm = (
 
 export function launchStandaloneEmulator(
 	api: DesktopAPI,
-	engine: StandaloneEngine,
+	_engine: StandaloneEngine = 'vibedos',
 	profile?: string
 ): void {
-	if (engine === 'vibedos') {
-		launchStandaloneVibeDos(api, profile);
-		return;
-	}
-	const requested = profile?.trim();
-	const matched = requested ? vibeBoxStore.resolveVm(requested) : undefined;
-	openQemuWindow(api, {
-		engine,
-		...(matched ? { config: matched, autoStart: true } : {}),
-	});
+	launchStandaloneVibeDos(api, profile);
 }
 
 export function launchEmulator(api: DesktopAPI, profile?: string): void {

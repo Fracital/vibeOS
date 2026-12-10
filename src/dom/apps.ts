@@ -22,15 +22,13 @@ import { openMouseSettings } from './mouse';
 import { openGnomeDisks } from './gnomeDisks';
 import { openRistrettoWindow } from './ristretto';
 import { openRemminaWindow } from './remmina';
-import { launchStandaloneEmulator } from './emulator';
 import {
 	launchWin32Command,
 	openBundledWin32App,
 	openEmulatedWinXpApp,
+	openRealExplorerDesktop,
 	openSupermiumWin32App,
 	openWin32ExeFromVmDisk,
-	withWin32CompatProfile,
-	withWin32SessionShutdown,
 } from './win32Runner';
 import {
 	getMountedVmDisk,
@@ -51,15 +49,7 @@ import {
 	openMinecraft1122,
 	runJavaJar,
 } from './javaRunner';
-import {
-	createKernelDesktop,
-	getKernelOsTheme,
-	type KernelDesktopSession,
-	type KernelOsProfileId,
-} from '../nt/x86hle/kernelDesktop';
-import { getKernel } from './kernel';
-import { provisionWindowsPrefix } from '../nt/prefixManager';
-import '../nt/x86hle/kernelDesktop.css';
+import type { KernelOsProfileId } from '../nt/x86hle/kernelDesktop';
 import '../nt/x86hle/dwmCompositor.css';
 import { assetUrl, iconUrl } from './types';
 import {
@@ -107,295 +97,12 @@ function winModernIcon(relPath: string): string {
 	return path;
 }
 
-const KERNEL_DESKTOP_APP_ALIASES: Record<string, string> = {
-	notepad: 'win2k-notepad',
-	'notepad.exe': 'win2k-notepad',
-	calc: 'win2k-calc',
-	'calc.exe': 'win2k-calc',
-	mspaint: 'winxp-mspaint',
-	'mspaint.exe': 'winxp-mspaint',
-	paint: 'winxp-mspaint',
-	wordpad: 'winxp-wordpad',
-	'wordpad.exe': 'winxp-wordpad',
-	explorer: 'winxp-explorer',
-	'explorer.exe': 'winxp-explorer',
-	taskmgr: 'win2k-taskmgr',
-	'taskmgr.exe': 'win2k-taskmgr',
-	regedit: 'win2k-regedit',
-	'regedit.exe': 'win2k-regedit',
-	charmap: 'winxp-charmap',
-	'charmap.exe': 'winxp-charmap',
-	sndvol32: 'winxp-sndvol32',
-	'sndvol32.exe': 'winxp-sndvol32',
-	winver: 'winxp-winver',
-	'winver.exe': 'winxp-winver',
-	mplay32: 'winxp-mplay32',
-	'mplay32.exe': 'winxp-mplay32',
-	osk: 'winxp-osk',
-	'osk.exe': 'winxp-osk',
-	clipbrd: 'winxp-clipbrd',
-	'clipbrd.exe': 'winxp-clipbrd',
-	dxdiag: 'winxp-dxdiag',
-	'dxdiag.exe': 'winxp-dxdiag',
-	winmine: 'win2k-winmine',
-	'winmine.exe': 'win2k-winmine',
-	sol: 'win2k-sol',
-	'sol.exe': 'win2k-sol',
-	freecell: 'win2k-freecell',
-	'freecell.exe': 'win2k-freecell',
-	spider: 'winxp-spider',
-	'spider.exe': 'winxp-spider',
-	mshearts: 'winxp-mshearts',
-	'mshearts.exe': 'winxp-mshearts',
-	pinball: 'winxp-pinball',
-	'pinball.exe': 'winxp-pinball',
-	cmd: 'winxp-cmd',
-	'cmd.exe': 'winxp-cmd',
-	terminal: 'winxp-cmd',
-	iexplore: 'winxp-supermium',
-	'iexplore.exe': 'winxp-supermium',
-	edge: 'winxp-supermium',
-	supermium: 'winxp-supermium',
-	java: 'vibedos-java',
-	'java.exe': 'vibedos-java',
-	javaw: 'vibedos-java',
-	'javaw.exe': 'vibedos-java',
-	minecraft: 'game-minecraft-1122',
-	'minecraft.exe': 'game-minecraft-1122',
-};
-
-function createDwmDesktopApiProxy(api: DesktopAPI, session: KernelDesktopSession): DesktopAPI {
-	return {
-		...api,
-		openWindow(spec) {
-			const contentEl = document.createElement('div');
-			contentEl.style.width = '100%';
-			contentEl.style.height = '100%';
-			contentEl.style.display = 'flex';
-			contentEl.style.flexDirection = 'column';
-			contentEl.style.overflow = 'auto';
-			contentEl.style.position = 'relative';
-
-			let cleanup: void | (() => void);
-			let closed = false;
-			let keepAbove = false;
-
-			const surface = session.openFramedWindow({
-				title: spec.title,
-				iconUrl: spec.icon,
-				width: spec.width ?? 640,
-				height: spec.height ?? 440,
-				x: spec.x,
-				y: spec.y,
-				content: contentEl,
-				onClose: () => {
-					if (closed) return;
-					closed = true;
-					if (typeof cleanup === 'function') cleanup();
-				},
-			});
-
-			const controlsEl =
-				(surface.frameElement?.querySelector('.w32-dwm-controls') as HTMLElement | null) ??
-				document.createElement('div');
-			const frameEl = surface.frameElement ?? contentEl;
-
-			const handle: DesktopWindow = {
-				element: frameEl,
-				content: contentEl,
-				controls: controlsEl,
-				setTitle(title: string) {
-					session.dwm.updateWindow(surface.hwnd, { title });
-					session.syncTasks();
-				},
-				setIcon(icon: string) {
-					session.dwm.updateWindow(surface.hwnd, { iconUrl: icon });
-					session.syncTasks();
-				},
-				setAppId() {
-					// DWM frame tracks identity by HWND
-				},
-				setSize(width: number, height: number) {
-					session.dwm.updateWindow(surface.hwnd, { width, height });
-				},
-				setGeometryHints() {
-					// Geometry hints are managed by the DWM frame bounds
-				},
-				attachClientPaint() {
-					return {
-						invalidate() {},
-						dispose() {},
-					} as ReturnType<DesktopWindow['attachClientPaint']>;
-				},
-				focus() {
-					session.dwm.updateWindow(surface.hwnd, { minimized: false, active: true });
-					session.dwm.focusWindow(surface.hwnd);
-					session.syncTasks();
-				},
-				minimize() {
-					session.dwm.updateWindow(surface.hwnd, { minimized: true, active: false });
-					session.syncTasks();
-				},
-				toggleMaximize() {
-					session.dwm.updateWindow(surface.hwnd, { maximized: !surface.maximized });
-				},
-				isMaximized() {
-					return surface.maximized;
-				},
-				isFocused() {
-					return surface.active;
-				},
-				bindDrag() {
-					return () => {};
-				},
-				beginMoveResize() {},
-				setKeepAbove(above: boolean) {
-					keepAbove = above;
-				},
-				isKeepAbove() {
-					return keepAbove;
-				},
-				bindTitlebar() {
-					return () => {};
-				},
-				close() {
-					if (closed) return;
-					if (spec.beforeClose && spec.beforeClose() === false) return;
-					session.closeFramedWindow(surface.hwnd);
-				},
-				setBounds(left: number, top: number, width: number, height: number) {
-					session.dwm.updateWindow(surface.hwnd, { x: left, y: top, width, height });
-				},
-				moveBy(dx: number, dy: number) {
-					session.dwm.updateWindow(surface.hwnd, { x: surface.x + dx, y: surface.y + dy });
-				},
-				setTransientFor() {},
-				setModal() {},
-			};
-
-			cleanup = spec.render(handle);
-			return handle;
-		},
-	};
-}
-
 export function openKernelWindowsDesktop(
 	api: DesktopAPI,
 	profile: KernelOsProfileId,
 	icon: string,
 ): DesktopWindow {
-	const theme = getKernelOsTheme(profile);
-	// Provision this edition's Wine/vibeDOS prefix (fs-tree, real binary registry hives,
-	// and modular software catalog packages) in the background without blocking desktop boot.
-	void getKernel()
-		.then((vibeKernel) => provisionWindowsPrefix(profile, vibeKernel.fs))
-		.catch(() => {});
-	return api.openWindow({
-		title: `${theme.title} (Kernel-Less Desktop)`,
-		appId: `${profile}-desktop`,
-		icon,
-		width: 1080,
-		height: 700,
-		minWidth: 720,
-		minHeight: 480,
-		render(win) {
-			win.content.style.padding = '0';
-			win.content.style.overflow = 'hidden';
-			win.content.style.position = 'relative';
-
-			const host = document.createElement('div');
-			host.style.width = '100%';
-			host.style.height = '100%';
-			win.content.appendChild(host);
-
-			let session: KernelDesktopSession | null = null;
-			session = createKernelDesktop({
-				container: host,
-				profile,
-				onShutdown: () => win.close(),
-				onLaunchApp: (rawAppId, compatProfile, args) => {
-					const trimmed = rawAppId.trim();
-					if (!trimmed) return;
-					const lower = trimmed.toLowerCase();
-					const dwmApi = session ? createDwmDesktopApiProxy(api, session) : api;
-					withWin32SessionShutdown(() => win.close(), () => {
-						withWin32CompatProfile(compatProfile, () => {
-							if (lower.startsWith('explorer:')) {
-								const edition = lower.slice('explorer:'.length) || profile;
-								const editionTitle =
-									edition === 'win11' || edition === 'win10' || edition === 'win81'
-										? 'File Explorer'
-										: 'Windows Explorer';
-								const remoteExplorerEditions = new Set(['win7', 'win81', 'win10', 'win11']);
-								if (remoteExplorerEditions.has(edition)) {
-									openBundledWin32App(dwmApi, {
-										id: `explorer-${edition}`,
-										title: editionTitle,
-										exeUrl: `https://pages.eli.gift/vibedos/explorers/${edition}/explorer.exe`,
-										exeName: 'explorer.exe',
-										args: args ? [args] : [],
-										cwd: 'C:\\Windows',
-										icon: winxpIcon('system-file-manager.png'),
-										width: 780,
-										height: 540,
-										compatProfile,
-									});
-									return;
-								}
-								openEmulatedWinXpApp(
-									dwmApi,
-									{
-										id: `explorer-${edition}`,
-										title: editionTitle,
-										exePath: 'WINDOWS/explorer.exe',
-										icon: winxpIcon('system-file-manager.png'),
-										width: 780,
-										height: 540,
-										compatProfile,
-									},
-									args ? [args] : []
-								);
-								return;
-							}
-							const resolvedId = KERNEL_DESKTOP_APP_ALIASES[lower] ?? trimmed;
-							if (resolvedId === 'winxp-cmd' || resolvedId === 'terminal') {
-								const isWin11 = profile === 'win11';
-								openEmulatedWinXpApp(
-									dwmApi,
-									{
-										id: 'winxp-cmd',
-										title: isWin11 ? 'Windows Terminal' : 'Command Prompt',
-										exePath: 'WINDOWS/system32/cmd.exe',
-										icon: winxpIcon('utilities-terminal.png'),
-										cwd: 'C:\\',
-										width: 690,
-										height: 450,
-										consoleStyle: isWin11 ? 'win11-terminal' : 'classic',
-										compatProfile,
-									},
-									args ? [args] : []
-								);
-								return;
-							}
-							if (resolvedId === 'browser') {
-								api.openBrowser(args);
-								return;
-							}
-							const app = vibeosApplications(dwmApi).find((item) => item.id === resolvedId);
-							if (app) {
-								app.launch(args ? [args] : []);
-							}
-						});
-					});
-				},
-			});
-
-			return () => {
-				session?.dispose();
-				session = null;
-			};
-		},
-	});
+	return openRealExplorerDesktop(api, profile, icon);
 }
 
 function wallpaperValue(value: string): string {
@@ -2105,24 +1812,6 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			launch: (args) => api.openEmulator(args[0]),
 		},
 		{
-			id: 'v86-emulator',
-			name: 'v86 Emulator',
-			genericName: 'x86 PC Emulator',
-			comment: 'Standalone v86 x86 emulator with QEMU GTK interface',
-			icon: emulatorIcon,
-			categories: ['System', 'Emulator'],
-			launch: () => launchStandaloneEmulator(api, 'v86'),
-		},
-		{
-			id: 'doswasmx-emulator',
-			name: 'DosWasmX Emulator',
-			genericName: 'DOSBox-X Emulator',
-			comment: 'Standalone DosWasmX (DOSBox-X) emulator with QEMU GTK interface',
-			icon: emulatorIcon,
-			categories: ['System', 'Emulator'],
-			launch: () => launchStandaloneEmulator(api, 'doswasmx'),
-		},
-		{
 			id: 'emulator-windows95',
 			name: 'Windows 95',
 			comment: 'Windows 95 in vibeBox',
@@ -3219,8 +2908,6 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 		'opencode',
 		'cursor',
 		'emulator',
-		'v86-emulator',
-		'doswasmx-emulator',
 		'gnome-disks',
 		'ristretto',
 		'remmina',

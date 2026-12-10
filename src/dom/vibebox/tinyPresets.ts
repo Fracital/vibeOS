@@ -24,6 +24,7 @@ export interface TinyPresetSeed {
 }
 
 const EDGE_VIBEDOS_BASE = 'https://pages.eli.gift/vibedos';
+const EDGE_EXTENTS_BASE = `${EDGE_VIBEDOS_BASE}/catalogs/extents`;
 
 export const TINY_WINDOWS_PRESETS: readonly TinyPresetSeed[] = [
 	{
@@ -48,8 +49,8 @@ export const TINY_WINDOWS_PRESETS: readonly TinyPresetSeed[] = [
 			hda: {
 				kind: 'hda',
 				source: 'remote',
-				label: 'win2k-smp.img',
-				url: `${EDGE_VIBEDOS_BASE}/win2k-smp.img`,
+				label: 'win2k-smp.vext.br',
+				url: `${EDGE_EXTENTS_BASE}/win2k-smp.vext.br`,
 				size: 2_147_483_648,
 				async: true,
 				fixedChunkSize: 262_144,
@@ -78,8 +79,8 @@ export const TINY_WINDOWS_PRESETS: readonly TinyPresetSeed[] = [
 			hda: {
 				kind: 'hda',
 				source: 'remote',
-				label: 'tiny7-x86.img',
-				url: `${EDGE_VIBEDOS_BASE}/tiny7-x86.img`,
+				label: 'win7.vext.br',
+				url: `${EDGE_EXTENTS_BASE}/win7.vext.br`,
 				size: 34_359_738_368,
 				async: true,
 				fixedChunkSize: 262_144,
@@ -108,8 +109,8 @@ export const TINY_WINDOWS_PRESETS: readonly TinyPresetSeed[] = [
 			hda: {
 				kind: 'hda',
 				source: 'remote',
-				label: 'tiny10-x86.img',
-				url: `${EDGE_VIBEDOS_BASE}/tiny10-x86.img`,
+				label: 'win10.vext.br',
+				url: `${EDGE_EXTENTS_BASE}/win10.vext.br`,
 				size: 4_294_967_296,
 				async: true,
 				fixedChunkSize: 262_144,
@@ -137,8 +138,8 @@ export const TINY_WINDOWS_PRESETS: readonly TinyPresetSeed[] = [
 			hda: {
 				kind: 'hda',
 				source: 'remote',
-				label: 'tiny81-x86.img',
-				url: `${EDGE_VIBEDOS_BASE}/tiny81-x86.img`,
+				label: 'win81.vext.br',
+				url: `${EDGE_EXTENTS_BASE}/win81.vext.br`,
 				size: 12_884_901_888,
 				async: true,
 				fixedChunkSize: 262_144,
@@ -166,8 +167,8 @@ export const TINY_WINDOWS_PRESETS: readonly TinyPresetSeed[] = [
 			hda: {
 				kind: 'hda',
 				source: 'remote',
-				label: 'tiny11-x64.img',
-				url: `${EDGE_VIBEDOS_BASE}/tiny11-x64.img`,
+				label: 'win11.vext.br',
+				url: `${EDGE_EXTENTS_BASE}/win11.vext.br`,
 				size: 21_474_836_480,
 				async: true,
 				fixedChunkSize: 262_144,

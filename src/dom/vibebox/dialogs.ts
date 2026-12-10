@@ -152,7 +152,7 @@ export function buildAboutDialogContent(): HTMLElement {
 
 	const versionEl = document.createElement('div');
 	versionEl.className = 'vibebox-about-version';
-	versionEl.textContent = 'Version 7.0.20 (v86 x86)';
+	versionEl.textContent = 'Version 7.0.20 (vibeDOS)';
 
 	titleBlock.append(titleEl, versionEl);
 	bannerContent.append(logo, titleBlock);
@@ -163,12 +163,12 @@ export function buildAboutDialogContent(): HTMLElement {
 
 	const copyLine = document.createElement('p');
 	copyLine.className = 'vibebox-about-copy-line';
-	copyLine.textContent = 'Copyright (C) vibeOS Project. Powered by the v86 x86 emulator.';
+	copyLine.textContent = 'Copyright (C) vibeOS Project. Powered by the vibeDOS x86 engine.';
 
 	const licenseLine = document.createElement('p');
 	licenseLine.className = 'vibebox-about-license';
 	licenseLine.textContent =
-		'v86 is licensed under the BSD 2-Clause License. VirtualBox UI artwork is licensed under GPL-3.0.';
+		'VirtualBox UI artwork is licensed under GPL-3.0.';
 
 	copyWrap.append(copyLine, licenseLine);
 	wrap.append(banner, copyWrap);

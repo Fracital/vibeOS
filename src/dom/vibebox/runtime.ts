@@ -16,18 +16,12 @@ import {
 	vboxIcon,
 } from './model';
 import type { VmConfig, VmState } from './model';
-import { V86Session } from './v86Bridge';
-import { UnkernelSession } from './unkernelBridge';
-import { DosWasmXSession } from './dosWasmXBridge';
 import { VibeDosSession } from './vibeDosBridge';
 import { activeVmSessions, type VmSession } from './session';
 import { notifyVmDiskWrite, registerRunningVmDisk, unregisterRunningVmDisk } from '../vmDiskMount';
 
 function createVmSession(vm: VmConfig): VmSession {
-	if (vm.engine === 'unkernel') return new UnkernelSession(vm);
-	if (vm.engine === 'doswasmx') return new DosWasmXSession(vm);
-	if (vm.engine === 'vibedos') return new VibeDosSession(vm);
-	return new V86Session(vm);
+	return new VibeDosSession(vm);
 }
 import {
 	VBOX_WINDOW_ICON,
@@ -586,15 +580,48 @@ function createVBoxMenubar(
 		return { popup, items };
 	};
 
+	let pendingHeadSwitchTimer: ReturnType<typeof setTimeout> | null = null;
+	let pendingHeadSwitchIndex = -1;
+	const cancelPendingHeadSwitch = (): void => {
+		if (pendingHeadSwitchTimer !== null) {
+			clearTimeout(pendingHeadSwitchTimer);
+			pendingHeadSwitchTimer = null;
+		}
+		pendingHeadSwitchIndex = -1;
+	};
+
 	const makeShield = (): HTMLElement => {
 		const shield = document.createElement('div');
 		shield.className = 'vo-window-popup vo-gtk-menubar-grab';
 		shield.addEventListener('pointermove', (event) => {
 			if (!open) return;
+			const target = event.target as Node | null;
+			if (
+				target &&
+				(open.popup.contains(target) || open.submenu?.popup.contains(target))
+			) {
+				cancelPendingHeadSwitch();
+				return;
+			}
 			const index = headAt(event.clientX, event.clientY);
-			if (index >= 0 && index !== open.index) show(index, null, false);
+			if (index < 0 || index === open.index) {
+				cancelPendingHeadSwitch();
+				return;
+			}
+			if (pendingHeadSwitchIndex === index) return;
+			cancelPendingHeadSwitch();
+			pendingHeadSwitchIndex = index;
+			pendingHeadSwitchTimer = setTimeout(() => {
+				pendingHeadSwitchTimer = null;
+				const nextIdx = pendingHeadSwitchIndex;
+				pendingHeadSwitchIndex = -1;
+				if (open && nextIdx >= 0 && nextIdx !== open.index) {
+					show(nextIdx, null, false);
+				}
+			}, 90);
 		});
 		shield.addEventListener('pointerdown', (event) => {
+			cancelPendingHeadSwitch();
 			event.preventDefault();
 			event.stopPropagation();
 			if (!open) return;
@@ -2110,7 +2137,7 @@ export function launchVmRuntime(
 					return;
 				}
 
-				// Path 2: In-process canvas sessions (v86, DosWasmX, unkernel)
+				// Path 2: Fallback in-process canvas session
 				const srcCanvas = findActiveGuestCanvas();
 				if (!srcCanvas) {
 					seamlessCanvas.hidden = true;
@@ -3850,7 +3877,7 @@ export function launchVmRuntime(
 							{
 								label: 'Insert _Guest Additions CD image...',
 								icon: 'cd_16px.png',
-								activate: () => showStatus('Guest Additions are integrated via v86 drivers'),
+								activate: () => showStatus('Guest Additions are integrated via vibeDOS drivers'),
 							},
 						],
 					},

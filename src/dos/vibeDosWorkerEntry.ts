@@ -523,7 +523,23 @@ export type VibeDosWorkerOutMessage =
 		error?: string;
 	}
 	| { type: 'terminated'; exitCode: number; instructionCount: number }
-	| { type: 'mouse-status'; active: boolean; absolute: boolean; rawCapture?: boolean }
+	| {
+		type: 'mouse-status';
+		active: boolean;
+		absolute: boolean;
+		rawCapture?: boolean;
+		hasHardwareCursor?: boolean;
+		softwareCursor?: boolean;
+	}
+	| {
+		type: 'mouse-cursor';
+		visible: boolean;
+		width: number;
+		height: number;
+		hotX: number;
+		hotY: number;
+		rgba: Uint8Array | null;
+	}
 	| { type: 'state'; state: 'running' | 'paused' | 'stopped' | 'terminated'; exitCode?: number }
 	| { type: 'error'; message: string }
 	| VibeDosWorkerEvent;
@@ -591,6 +607,9 @@ export class VibeDosDedicatedWorker {
 	private lastGuestMouseActive = false;
 	private lastGuestMouseAbsolute = false;
 	private lastGuestRawCapture = false;
+	private lastGuestHasHardwareCursor = false;
+	private lastGuestSoftwareCursor = false;
+	private lastHwCursorRevision = -1;
 	private instructionCount = 0;
 	private cpuUserMicros = 0;
 	private cpuSysMicros = 0;
@@ -954,6 +973,9 @@ export class VibeDosDedicatedWorker {
 					this.lastGuestMouseActive = false;
 					this.lastGuestMouseAbsolute = false;
 					this.lastGuestRawCapture = false;
+					this.lastGuestHasHardwareCursor = false;
+					this.lastGuestSoftwareCursor = false;
+					this.lastHwCursorRevision = -1;
 					this.maybeReportMouseStatus();
 					this.lastAotIdleKey = '';
 					this.aotIdleWarmups = 0;
@@ -1032,11 +1054,16 @@ export class VibeDosDedicatedWorker {
 		this.lastHdaRemote = msg.hdaRemote ?? null;
 		this.lastWispUrl = msg.wispUrl || DEFAULT_WISP_URL;
 		// Windows 95's pre-installed ISA NE2000 driver uses I/O 0x300 on IRQ 10.
-		const nicIrq = msg.nicIrq ?? (this.lastHdaRemote?.url?.includes('windows95') ? 10 : undefined);
+		const nicIrq =
+			msg.nicIrq ??
+			(this.lastHdaRemote?.url?.includes('windows95') || this.lastHdaRemote?.url?.includes('win95')
+				? 10
+				: undefined);
 		this.lastNicIrq = nicIrq;
-		// Windows NT 4.0 ntoskrnl KiSetProcessorType overflows its stack buffer when CPUID(0).EAX > 3.
+		// Windows NT 3.1, 3.51, and 4.0 ntoskrnl KiSetProcessorType overflows its stack buffer when CPUID(0).EAX > 3.
 		const cpuidMaxBasicLeaf =
-			msg.cpuidMaxBasicLeaf ?? (this.lastHdaRemote?.url?.includes('winnt4') ? 3 : undefined);
+			msg.cpuidMaxBasicLeaf ??
+			(/winnt(?:31|35|4)/.test(this.lastHdaRemote?.url ?? '') ? 3 : undefined);
 		this.lastCpuidMaxBasicLeaf = cpuidMaxBasicLeaf;
 		this.cyclesPerSlice = Math.max(
 			10_000,
@@ -1191,6 +1218,9 @@ export class VibeDosDedicatedWorker {
 			this.lastGuestMouseActive = false;
 			this.lastGuestMouseAbsolute = false;
 			this.lastGuestRawCapture = false;
+			this.lastGuestHasHardwareCursor = false;
+			this.lastGuestSoftwareCursor = false;
+			this.lastHwCursorRevision = -1;
 			this.instructionCount = 0;
 			this.cpuUserMicros = 0;
 			this.cpuSysMicros = 0;
@@ -1299,11 +1329,27 @@ export class VibeDosDedicatedWorker {
 
 		const isFirstSync = this.lastMouseX === null || this.lastMouseY === null;
 		const notDragging = this.lastMouseButtons === 0;
+		const isButtonPress = mask !== 0 && mask !== this.lastMouseButtons;
 		if ((isFirstSync || forceSync || driverReinitialized || screenResized) && notDragging) {
-			machine.homeAndSyncMouse(tx, ty, mask);
+			if (isButtonPress) {
+				if (isFirstSync) {
+					// First input is a click: home cleanly with buttons=0, then deliver button-down edge.
+					machine.homeAndSyncMouse(tx, ty, 0);
+					machine.setMouseState(tx, ty, mask);
+				} else {
+					// Never flood the PS/2 or Serial queue with corner-homing packets on a click;
+					// move directly and deliver the button-down edge immediately.
+					machine.setMouseState(tx, ty, mask);
+				}
+			} else if (mask === 0) {
+				machine.homeAndSyncMouse(tx, ty, 0);
+			} else {
+				machine.setMouseState(tx, ty, mask);
+			}
 			this.lastMouseX = tx;
 			this.lastMouseY = ty;
 			this.lastMouseButtons = mask;
+			this.maybeReportMouseStatus();
 			return;
 		}
 
@@ -1350,6 +1396,7 @@ export class VibeDosDedicatedWorker {
 		}
 
 		machine.moveMouseDelta(dx, dy, mask);
+		this.guestMouseSync.syncButtons(mask);
 		this.lastMouseX = machine.bios.mouse.x;
 		this.lastMouseY = machine.bios.mouse.y;
 		this.lastMouseButtons = mask;
@@ -1369,15 +1416,66 @@ export class VibeDosDedicatedWorker {
 		const active = this.sandboXpMouseActive || kernelMouseActive || machine.isGuestMouseActive();
 		const absolute = this.sandboXpMouseActive || kernelMouseActive || machine.isAbsoluteMouseActive();
 		const rawCapture = !this.sandboXpMouseActive && !kernelMouseActive && machine.isGuestRawCaptureActive();
+
+		const hwCursor = machine.svga.getHardwareCursorBitmap();
+		const hasHardwareCursor =
+			hwCursor.visible &&
+			hwCursor.width > 0 &&
+			hwCursor.height > 0 &&
+			hwCursor.rgba !== null;
+		const isGraphical = machine.svga.isEnabled() || !machine.vga.isTextMode();
+		const softwareCursor = isGraphical && active && !hasHardwareCursor;
+
+		if (hwCursor.revision !== this.lastHwCursorRevision) {
+			this.lastHwCursorRevision = hwCursor.revision;
+			if (hasHardwareCursor && hwCursor.rgba) {
+				const copy = new Uint8Array(hwCursor.rgba.length);
+				copy.set(hwCursor.rgba);
+				this.post(
+					{
+						type: 'mouse-cursor',
+						visible: true,
+						width: hwCursor.width,
+						height: hwCursor.height,
+						hotX: hwCursor.hotX,
+						hotY: hwCursor.hotY,
+						rgba: copy,
+					},
+					[copy.buffer]
+				);
+			} else if (this.lastGuestHasHardwareCursor) {
+				this.post({
+					type: 'mouse-cursor',
+					visible: false,
+					width: 0,
+					height: 0,
+					hotX: 0,
+					hotY: 0,
+					rgba: null,
+				});
+			}
+		}
+
 		if (
 			active !== this.lastGuestMouseActive ||
 			absolute !== this.lastGuestMouseAbsolute ||
-			rawCapture !== this.lastGuestRawCapture
+			rawCapture !== this.lastGuestRawCapture ||
+			hasHardwareCursor !== this.lastGuestHasHardwareCursor ||
+			softwareCursor !== this.lastGuestSoftwareCursor
 		) {
 			this.lastGuestMouseActive = active;
 			this.lastGuestMouseAbsolute = absolute;
 			this.lastGuestRawCapture = rawCapture;
-			this.post({ type: 'mouse-status', active, absolute, rawCapture });
+			this.lastGuestHasHardwareCursor = hasHardwareCursor;
+			this.lastGuestSoftwareCursor = softwareCursor;
+			this.post({
+				type: 'mouse-status',
+				active,
+				absolute,
+				rawCapture,
+				hasHardwareCursor,
+				softwareCursor,
+			});
 		}
 	}
 

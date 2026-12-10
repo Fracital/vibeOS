@@ -356,6 +356,13 @@ function dispatchShlwapiExplorer(
 			returnStdcall(cpu, hData, 2);
 			return true;
 		}
+		case 'Ordinal#509':
+		case 'Ordinal#511':
+			returnStdcall(cpu, 0, 4);
+			return true;
+		case 'FixupOptionalComponents':
+			returnStdcall(cpu, 0, 1);
+			return true;
 		case 'Ordinal#510':
 		case 'SHLockSharedEx': {
 			const hData = readArg(cpu, 0);
@@ -1585,7 +1592,11 @@ function dispatchShell32Ordinals(
 			returnStdcall(cpu, 0, 1);
 			return true;
 		case 'Ordinal#102':
-		case 'SHCoCreateInstance': {
+		case 'SHCoCreateInstance':
+		case 'SHCreateItemInKnownFolder':
+		case 'SHCreateItemFromRelativeName':
+		case 'SHCreateItemWithParent':
+		case 'SHGetKnownFolderItem': {
 			const ppv = readArg(cpu, 4);
 			if (ppv !== 0) mem.writeU32(ppv, 0);
 			returnStdcall(cpu, E_NOINTERFACE, 5);
@@ -1776,11 +1787,33 @@ function dispatchShell32Ordinals(
 function dispatchUxthemeExplorer(
 	fn: string,
 	cpu: X86Cpu,
-	_mem: GuestMemory,
-	_readArg: ExplorerReadArgFn,
+	mem: GuestMemory,
+	readArg: ExplorerReadArgFn,
 	returnStdcall: ExplorerReturnStdcallFn,
 ): boolean {
 	switch (fn) {
+		case 'BufferedPaintInit':
+		case 'BufferedPaintUnInit':
+			returnStdcall(cpu, S_OK, 0);
+			return true;
+		case 'BeginBufferedPaint': {
+			// Returns HPAINTBUFFER (HANDLE), NULL (0) means fall back to direct HDC painting.
+			const phdc = readArg(cpu, 4) >>> 0;
+			if (phdc !== 0) mem.writeU32(phdc, 0);
+			returnStdcall(cpu, 0, 5);
+			return true;
+		}
+		case 'GetBufferedPaintBits': {
+			const ppb = readArg(cpu, 1) >>> 0;
+			const pcx = readArg(cpu, 2) >>> 0;
+			if (ppb !== 0) mem.writeU32(ppb, 0);
+			if (pcx !== 0) mem.writeU32(pcx, 0);
+			returnStdcall(cpu, E_NOTIMPL, 3);
+			return true;
+		}
+		case 'EndBufferedPaint':
+			returnStdcall(cpu, S_OK, 2);
+			return true;
 		case 'Ordinal#86':
 		case 'Ordinal#98':
 		case 'GetImmersiveUserColorSetPreference':
@@ -2062,6 +2095,30 @@ export function tryDispatchExplorerDll(
 		}
 	}
 
+	// 7b. DWM compositor runtime DLLs (dwmcore, dwmredir, dwminit, udwm, milcore,
+	//     coremessaging, win32u, dcomp, dxgi, imm32, msvcp_win, and Win10/11 composition/d3dkmt API-sets)
+	if (
+		d === 'dwmcore.dll' ||
+		d === 'milcore.dll' ||
+		d === 'dwmredir.dll' ||
+		d === 'dwminit.dll' ||
+		d === 'udwm.dll' ||
+		d === 'coremessaging.dll' ||
+		d === 'win32u.dll' ||
+		d === 'dcomp.dll' ||
+		d === 'dxgi.dll' ||
+		d === 'imm32.dll' ||
+		d === 'msvcp_win.dll' ||
+		d.startsWith('api-ms-win-composition-') ||
+		d.startsWith('api-ms-win-dx-d3dkmt-') ||
+		d.startsWith('api-ms-win-rtcore-ntuser-private-') ||
+		d === 'kernel32.dll' ||
+		d === 'user32.dll' ||
+		d === 'gdi32.dll'
+	) {
+		if (dispatchDwmRuntimeDll(d, fn, cpu, mem, readArg, returnStdcall)) return true;
+	}
+
 	// 8. explorerframe.dll
 	if (d === 'explorerframe.dll') {
 		if (fn === 'Ordinal#110' || fn === 'Ordinal#111') {
@@ -2174,6 +2231,82 @@ export function tryDispatchExplorerDll(
 				const ppToken = readArg(cpu, 5);
 				if (ppToken !== 0) mem.writeU32(ppToken, 0);
 				returnStdcall(cpu, S_OK, 6);
+				return true;
+			}
+			case 'SHGetValueW':
+			case 'SHGetValueA': {
+				// LSTATUS SHGetValueW(HKEY hkey, LPCWSTR pszSubKey, LPCWSTR pszValue,
+				//   LPDWORD pdwType, void* pvData, LPDWORD pcbData)
+				const isWide = fn === 'SHGetValueW';
+				const subKeyPtr = readArg(cpu, 1);
+				const valPtr = readArg(cpu, 2);
+				const pdwType = readArg(cpu, 3);
+				const pvData = readArg(cpu, 4);
+				const pcbData = readArg(cpu, 5);
+				const subKey = subKeyPtr !== 0 ? (isWide ? mem.readWString(subKeyPtr) : mem.readCString(subKeyPtr)) : '';
+				const valName = valPtr !== 0 ? (isWide ? mem.readWString(valPtr) : mem.readCString(valPtr)) : '';
+				if (subKey.toLowerCase().endsWith('windows nt\\currentversion\\winlogon') && valName.toLowerCase() === 'shell') {
+					const shellVal = 'explorer.exe';
+					const neededBytes = isWide ? (shellVal.length + 1) * 2 : shellVal.length + 1;
+					if (pdwType !== 0) mem.writeU32(pdwType, 1); // REG_SZ
+					if (pcbData !== 0) {
+						const avail = mem.readU32(pcbData);
+						mem.writeU32(pcbData, neededBytes);
+						if (pvData !== 0) {
+							if (avail < neededBytes) {
+								returnStdcall(cpu, 234, 6); // ERROR_MORE_DATA
+								return true;
+							}
+							if (isWide) mem.writeWString(pvData, shellVal, Math.floor(avail / 2));
+							else mem.writeCString(pvData, shellVal, avail);
+						}
+					} else if (pvData !== 0) {
+						if (isWide) mem.writeWString(pvData, shellVal);
+						else mem.writeCString(pvData, shellVal);
+					}
+					returnStdcall(cpu, ERROR_SUCCESS, 6);
+					return true;
+				}
+				returnStdcall(cpu, ERROR_FILE_NOT_FOUND, 6);
+				return true;
+			}
+			case 'SHRegGetValueW':
+			case 'SHRegGetValueA': {
+				// LSTATUS SHRegGetValueW(HKEY hkey, LPCWSTR pszSubKey, LPCWSTR pszValue,
+				//   SRRF srrfFlags, LPDWORD pdwType, void* pvData, LPDWORD pcbData)
+				const isWide = fn === 'SHRegGetValueW';
+				const subKeyPtr = readArg(cpu, 1);
+				const valPtr = readArg(cpu, 2);
+				const pdwType = readArg(cpu, 4);
+				const pvData = readArg(cpu, 5);
+				const pcbData = readArg(cpu, 6);
+				const subKey = subKeyPtr !== 0 ? (isWide ? mem.readWString(subKeyPtr) : mem.readCString(subKeyPtr)) : '';
+				const valName = valPtr !== 0 ? (isWide ? mem.readWString(valPtr) : mem.readCString(valPtr)) : '';
+				const normSub = subKey.toLowerCase();
+				const normVal = valName.toLowerCase();
+				if (normSub.endsWith('windows nt\\currentversion\\winlogon') && normVal === 'shell') {
+					const shellVal = 'explorer.exe';
+					const neededBytes = isWide ? (shellVal.length + 1) * 2 : shellVal.length + 1;
+					if (pdwType !== 0) mem.writeU32(pdwType, 1); // REG_SZ
+					if (pcbData !== 0) {
+						const avail = mem.readU32(pcbData);
+						mem.writeU32(pcbData, neededBytes);
+						if (pvData !== 0) {
+							if (avail < neededBytes) {
+								returnStdcall(cpu, 234, 7); // ERROR_MORE_DATA
+								return true;
+							}
+							if (isWide) mem.writeWString(pvData, shellVal, Math.floor(avail / 2));
+							else mem.writeCString(pvData, shellVal, avail);
+						}
+					} else if (pvData !== 0) {
+						if (isWide) mem.writeWString(pvData, shellVal);
+						else mem.writeCString(pvData, shellVal);
+					}
+					returnStdcall(cpu, ERROR_SUCCESS, 7);
+					return true;
+				}
+				returnStdcall(cpu, ERROR_FILE_NOT_FOUND, 7);
 				return true;
 			}
 			case 'SHUnicodeToAnsi':
@@ -2918,4 +3051,213 @@ function dispatchComctl32Explorer(
 		default:
 			return false;
 	}
+}
+
+let nextDwmSyntheticHandle = 0x0007_1000;
+
+function writePtrValue(cpu: X86Cpu, mem: GuestMemory, addr: number, val: number): void {
+	if (addr === 0) return;
+	if ((cpu as unknown as { isX64?: boolean }).isX64) {
+		mem.writeU64(addr, BigInt(val >>> 0));
+	} else {
+		mem.writeU32(addr, val >>> 0);
+	}
+}
+
+function dispatchDwmRuntimeDll(
+	d: string,
+	fn: string,
+	cpu: X86Cpu,
+	mem: GuestMemory,
+	readArg: ExplorerReadArgFn,
+	returnStdcall: ExplorerReturnStdcallFn,
+): boolean {
+	// dwmcore.dll / milcore.dll
+	if (d === 'dwmcore.dll' || d === 'milcore.dll') {
+		switch (fn) {
+			case 'MilCompositionEngine_Initialize':
+			case 'MilCompositionEngine_UpdateSchedulerSettings':
+			case 'MilChannel_CommitChannel':
+			case 'MilChannel_GetMarshalType':
+			case 'MilResource_SendCommand':
+			case 'MilConnection_DestroyChannel':
+			case 'MilConnection_HandleSfmEventOnPartition':
+			case 'MilConnection_ClearSfmEventOnPartition':
+			case 'MilComposition_WaitForNextMessage':
+				returnStdcall(cpu, S_OK, 2);
+				return true;
+			case 'MilConnection_CreateChannel': {
+				const phChannel = readArg(cpu, 1);
+				const handle = nextDwmSyntheticHandle;
+				nextDwmSyntheticHandle = (nextDwmSyntheticHandle + 4) >>> 0;
+				writePtrValue(cpu, mem, phChannel, handle);
+				returnStdcall(cpu, S_OK, 2);
+				return true;
+			}
+			case 'MilComposition_PeekNextMessage':
+				returnStdcall(cpu, S_FALSE, 3);
+				return true;
+			default:
+				return false;
+		}
+	}
+
+	// dwmredir.dll / dwminit.dll / api-ms-win-composition-redirection-*
+	if (d === 'dwmredir.dll' || d === 'dwminit.dll' || d.startsWith('api-ms-win-composition-redirection-')) {
+		switch (fn) {
+			case 'DwmInitializePort':
+			case 'DwmInitializeEngine':
+			case 'DwmInitializeTransport': {
+				const pOut = readArg(cpu, 0);
+				if (pOut !== 0 && mem.isMapped(pOut, 8)) {
+					const handle = nextDwmSyntheticHandle;
+					nextDwmSyntheticHandle = (nextDwmSyntheticHandle + 4) >>> 0;
+					writePtrValue(cpu, mem, pOut, handle);
+				}
+				returnStdcall(cpu, S_OK, 2);
+				return true;
+			}
+			case 'DWMGhostInitialize':
+			case 'DWMGhostShutdown':
+			case 'DWMGhostSetInShutdown':
+			case 'DWMGhostCleanup':
+				returnStdcall(cpu, S_OK, 0);
+				return true;
+			case 'DwmShutdownTransport':
+			case 'DwmVersionCheck':
+			case 'DwmRedirectionManagerLockMemoryAllocations':
+			case 'DwmRedirectionManagerEnableMMCSS':
+			case 'DwmRedirectionManagerPlayingVideo':
+			case 'DwmRedirectionManagerShutdown':
+			case 'DwmRedirectionManagerShouldRemainOnHibernate':
+			case 'DwmRedirectionManagerDispatchMessage':
+			case 'DwmRedirectionManagerFailMessage':
+			case 'DwmRedirectionManagerWaitForMultipleObjects':
+				returnStdcall(cpu, S_OK, 2);
+				return true;
+			default:
+				return false;
+		}
+	}
+
+	// udwm.dll / api-ms-win-composition-windowmanager-*
+	if (d === 'udwm.dll' || d.startsWith('api-ms-win-composition-windowmanager-')) {
+		if (fn === 'Ordinal#101' || fn === 'DwmClientStartup') {
+			returnStdcall(cpu, S_OK, 1);
+			return true;
+		}
+		return false;
+	}
+
+	// coremessaging.dll
+	if (d === 'coremessaging.dll') {
+		if (fn === 'CoreUICreate' || fn === 'CoreUICreateEx') {
+			const ppOut = readArg(cpu, 0);
+			if (ppOut !== 0 && mem.isMapped(ppOut, 8)) {
+				const obj = mem.heapAlloc(32, true);
+				writePtrValue(cpu, mem, ppOut, obj);
+			}
+			returnStdcall(cpu, S_OK, 1);
+			return true;
+		}
+		return false;
+	}
+
+	// win32u.dll
+	if (d === 'win32u.dll') {
+		if (fn === 'NtDesktopCaptureBits') {
+			returnStdcall(cpu, 0, 8);
+			return true;
+		}
+		return false;
+	}
+
+	// dxgi.dll
+	if (d === 'dxgi.dll') {
+		if (fn === 'DXGIDeclareAdapterRemovalSupport') {
+			returnStdcall(cpu, S_OK, 0);
+			return true;
+		}
+		return false;
+	}
+
+	// imm32.dll
+	if (d === 'imm32.dll') {
+		if (fn === 'ImmDisableIME') {
+			returnStdcall(cpu, 1, 1);
+			return true;
+		}
+		return false;
+	}
+
+	// msvcp_win.dll
+	if (d === 'msvcp_win.dll') {
+		if (fn === '_Query_perf_counter') {
+			returnStdcall(cpu, (Date.now() * 10000) >>> 0, 0);
+			return true;
+		}
+		if (fn === '_Query_perf_frequency') {
+			returnStdcall(cpu, 10_000_000, 0);
+			return true;
+		}
+		return false;
+	}
+
+	// D3DKMT (gdi32.dll or api-ms-win-dx-d3dkmt-*)
+	if (d === 'gdi32.dll' || d.startsWith('api-ms-win-dx-d3dkmt-')) {
+		switch (fn) {
+			case 'D3DKMTSetProcessSchedulingPriorityClass':
+				returnStdcall(cpu, 0, 2);
+				return true;
+			case 'D3DKMTCheckVidPnExclusiveOwnership':
+			case 'D3DKMTEscape':
+			case 'D3DKMTOpenAdapterFromLuid':
+				returnStdcall(cpu, 0, 1);
+				return true;
+			default:
+				return false;
+		}
+	}
+
+	// user32.dll / api-ms-win-rtcore-ntuser-private-*
+	if (d === 'user32.dll' || d.startsWith('api-ms-win-rtcore-ntuser-private-')) {
+		switch (fn) {
+			case 'DwmKernelStartup':
+			case 'DwmStartRedirection':
+			case 'DwmStopRedirection':
+			case 'RegisterSessionPort':
+			case 'UnregisterSessionPort':
+				returnStdcall(cpu, 1, 2);
+				return true;
+			default:
+				return false;
+		}
+	}
+
+	// kernel32.dll WER & ApiSet helpers imported by Win10/11 dwm.exe
+	if (d === 'kernel32.dll') {
+		switch (fn) {
+			case 'WerSetFlags':
+			case 'WerSetMaxProcessHoldMilliseconds':
+			case 'WerUnregisterCustomMetadata':
+				returnStdcall(cpu, S_OK, 1);
+				return true;
+			case 'WerRegisterCustomMetadata':
+			case 'WerRegisterMemoryBlock':
+				returnStdcall(cpu, S_OK, 2);
+				return true;
+			case 'ApiSetQueryApiSetPresence': {
+				const pPresent = readArg(cpu, 1);
+				if (pPresent !== 0 && mem.isMapped(pPresent, 1)) {
+					mem.writeU8(pPresent, 1);
+				}
+				returnStdcall(cpu, 1, 2);
+				return true;
+			}
+			default:
+				return false;
+		}
+	}
+
+	return false;
 }

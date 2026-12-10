@@ -43,6 +43,10 @@ import {
 	registerXamlClasses,
 	XamlHost,
 } from './xamlHost';
+import {
+	tryDispatchUwpCrtDll,
+	UwpCrtRuntime,
+} from './uwpCrtDlls';
 
 const ERROR_SUCCESS = 0;
 const ERROR_INVALID_PARAMETER = 87;
@@ -76,6 +80,7 @@ export class UwpRuntimeHost {
 	readonly winrt: WinRtRuntime;
 	readonly appModel: UwpAppModel;
 	readonly xaml: XamlHost;
+	readonly crt: UwpCrtRuntime;
 	private nextSurfaceHandle = 0x6200_0001;
 	private nextPsmHandle = 0x6300_0001;
 	private guidCounter = 1;
@@ -87,6 +92,7 @@ export class UwpRuntimeHost {
 			kernel: options.kernel,
 		});
 		this.xaml = new XamlHost(options.theme ?? 'dark');
+		this.crt = new UwpCrtRuntime();
 		registerUwpAppModelClasses(this.winrt, this.appModel);
 		registerXamlClasses(this.winrt, this.xaml);
 		// Windows 11 Explorer queries WindowsUdk.ApplicationModel.AppExtensions.XamlExtensions
@@ -667,11 +673,19 @@ function dispatchXamlAndShellUwpDlls(
 		if (
 			fn === 'DCompositionCreateDevice' ||
 			fn === 'DCompositionCreateDevice2' ||
-			fn === 'DCompositionCreateDevice3'
+			fn === 'DCompositionCreateDevice3' ||
+			fn === 'Ordinal#1017'
 		) {
 			const outDevicePtr = readArg(cpu, 2);
 			if (!outDevicePtr) {
 				returnStdcall(cpu, E_POINTER, 3);
+				return true;
+			}
+			if (fn === 'Ordinal#1017') {
+				// Win8.1 private DCompositionCreateDevice2 ordinal: return E_NOINTERFACE so explorer.exe
+				// cleanly falls back to standard GDI/UxTheme rendering without crashing on unimplemented DComp vtable slots.
+				mem.writeU32(outDevicePtr, 0);
+				returnStdcall(cpu, 0x80004002, 3);
 				return true;
 			}
 			const dev = host.winrt.com.createInspectable(mem, {
@@ -757,6 +771,10 @@ export function tryDispatchUwpDll(
 		d === 'twinapi.appcore.dll'
 	) {
 		return dispatchXamlAndShellUwpDlls(d, fn, cpu, mem, readArg, returnStdcall, host);
+	}
+
+	if (tryDispatchUwpCrtDll(d, fn, cpu, mem, readArg, returnStdcall, host)) {
+		return true;
 	}
 
 	return false;

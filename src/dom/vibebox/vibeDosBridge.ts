@@ -2,6 +2,7 @@
 // Runs VibeDosMachine inside an isolated cross-origin /vibedos-host iframe
 // (with SharedArrayBuffer + Web Worker inside that origin) and bridges control,
 // telemetry, and streamed remote disk chunks over a MessagePort.
+import { CatalogExtentBlockDevice } from '../../dos/catalogExtentBlockDevice';
 import { assetUrl } from '../types';
 import { stompFetch } from '../browser';
 import {
@@ -138,16 +139,56 @@ export function selectVibeDosOrigin(): VibeDosOriginTarget {
 	};
 }
 
+const relayFallbackOrigins = new Set<string>();
+
+function originOfUrl(url: string): string | null {
+	try {
+		return new URL(url, location.href).origin;
+	} catch {
+		return null;
+	}
+}
+
+async function directFetchWithWispFallback(
+	url: string,
+	init: { headers?: Record<string, string>; signal?: AbortSignal } = {},
+	preferRelay = false
+): Promise<Response> {
+	const origin = originOfUrl(url);
+	const knownRelay = preferRelay || (origin !== null && relayFallbackOrigins.has(origin));
+	if (!knownRelay) {
+		try {
+			const res = await fetch(url, {
+				headers: init.headers,
+				signal: init.signal,
+				mode: 'cors',
+			});
+			if (res.ok || (res.status >= 400 && res.status < 500 && res.status !== 403)) {
+				return res;
+			}
+			// Fall through to Wisp relay on 403/5xx/opaque error.
+		} catch (err) {
+			if (init.signal?.aborted) throw err;
+			if (origin && origin !== location.origin) {
+				relayFallbackOrigins.add(origin);
+			}
+		}
+	}
+	const relayHeaders: Record<string, string> = {
+		'Accept-Encoding': 'identity',
+		...(init.headers ?? {}),
+	};
+	return stompFetch(url, { headers: relayHeaders, signal: init.signal });
+}
+
 async function fetchBytesWithProgress(
 	url: string,
 	label: string,
-	useRelay: boolean,
+	_useRelay: boolean,
 	signal: AbortSignal,
 	onProgress?: (label: string, fraction: number) => void
 ): Promise<Uint8Array> {
-	const response = useRelay
-		? await stompFetch(url, { headers: { 'Accept-Encoding': 'identity' }, signal })
-		: await fetch(url, { signal });
+	const response = await directFetchWithWispFallback(url, { signal });
 	if (!response.ok) {
 		throw new Error(
 			`Failed to fetch ${label}: HTTP ${response.status} ${response.statusText}`.trim()
@@ -187,19 +228,8 @@ async function fetchBytesWithProgress(
 }
 
 function needsStompRelay(url: string): boolean {
-	try {
-		const parsed = new URL(url, location.href);
-		if (parsed.origin === location.origin) return false;
-		// pages.eli.gift/vibedos/ serves ACAO: *, CORP: cross-origin, and Range headers directly over HTTP/2.
-		if (parsed.origin === 'https://pages.eli.gift' && parsed.pathname.startsWith('/vibedos/')) {
-			return false;
-		}
-		// Route other cross-origin disk images (including copy.sh and github.io) through Wisp/stompFetch
-		// so they work reliably under COEP and behind network filters.
-		return true;
-	} catch {
-		return true;
-	}
+	const origin = originOfUrl(url);
+	return origin !== null && relayFallbackOrigins.has(origin);
 }
 
 function inferPartfileFormat(slot: VmStorageSlot): 'range' | 'start' {
@@ -210,8 +240,19 @@ function inferPartfileFormat(slot: VmStorageSlot): 'range' | 'start' {
 	return 'range';
 }
 
+function isVextUrl(url: string | undefined): boolean {
+	if (!url) return false;
+	const lower = url.toLowerCase();
+	return lower.endsWith('.vext.br') || lower.endsWith('.vext');
+}
+
 function isStreamedRemoteSlot(slot: VmStorageSlot | undefined): boolean {
-	return Boolean(slot && slot.source === 'remote' && slot.url && (slot.useParts || slot.async));
+	return Boolean(
+		slot &&
+			slot.source === 'remote' &&
+			slot.url &&
+			(slot.useParts || slot.async || isVextUrl(slot.url))
+	);
 }
 
 class RemoteDiskChunkStream {
@@ -219,12 +260,16 @@ class RemoteDiskChunkStream {
 	readonly label: string;
 	readonly chunkSize: number;
 	readonly useParts: boolean;
+	readonly isVext: boolean;
 	readonly partfileFormat: 'range' | 'start';
 	readonly useRelay: boolean;
 	totalSize: number;
 
 	private readonly cache = new Map<number, Uint8Array>();
 	private readonly inFlight = new Map<number, Promise<Uint8Array>>();
+	private vextDevice: CatalogExtentBlockDevice | null = null;
+	private vextInitPromise: Promise<CatalogExtentBlockDevice> | null = null;
+	private readonly vextPackInFlight = new Map<number, Promise<void>>();
 
 	constructor(slot: VmStorageSlot) {
 		if (!slot.url) {
@@ -232,19 +277,67 @@ class RemoteDiskChunkStream {
 		}
 		if (slot.url.toLowerCase().endsWith('.zst')) {
 			throw new Error(
-				`vibeDOS does not yet support zstd-compressed disk images ("${slot.label}"). Use an uncompressed .img or chunked .img directory.`
+				`vibeDOS does not yet support zstd-compressed disk images ("${slot.label}"). Use an extent map (.vext.br) or uncompressed image.`
 			);
 		}
 		this.url = slot.url;
 		this.label = slot.label || slot.url;
+		this.isVext = isVextUrl(slot.url);
 		this.chunkSize =
 			slot.fixedChunkSize && slot.fixedChunkSize >= 512
 				? slot.fixedChunkSize
 				: DEFAULT_REMOTE_CHUNK_SIZE;
-		this.useParts = Boolean(slot.useParts);
+		this.useParts = !this.isVext && Boolean(slot.useParts);
 		this.partfileFormat = inferPartfileFormat(slot);
 		this.useRelay = needsStompRelay(this.url);
 		this.totalSize = slot.size && slot.size > 0 ? slot.size : 0;
+	}
+
+	private async ensureVextDevice(signal?: AbortSignal): Promise<CatalogExtentBlockDevice> {
+		if (this.vextDevice) return this.vextDevice;
+		if (this.vextInitPromise) return this.vextInitPromise;
+		this.vextInitPromise = (async () => {
+			const response = await directFetchWithWispFallback(this.url, { signal });
+			if (!response.ok) {
+				throw new Error(
+					`Failed to fetch extent map ${this.label}: HTTP ${response.status} ${response.statusText}`.trim()
+				);
+			}
+			const raw = new Uint8Array(await response.arrayBuffer());
+			const dev = CatalogExtentBlockDevice.fromExtentMapBytes(raw, { readOnly: true });
+			this.vextDevice = dev;
+			this.totalSize = dev.sizeBytes;
+			return dev;
+		})().catch((err) => {
+			this.vextInitPromise = null;
+			throw err;
+		});
+		return this.vextInitPromise;
+	}
+
+	private async loadVextPack(
+		dev: CatalogExtentBlockDevice,
+		packId: number,
+		signal?: AbortSignal
+	): Promise<void> {
+		if (dev.isPackLoaded(packId)) return;
+		const existing = this.vextPackInFlight.get(packId);
+		if (existing) return existing;
+		const url = dev.packUrls[packId];
+		const task = (async () => {
+			const response = await directFetchWithWispFallback(url, { signal });
+			if (!response.ok) {
+				throw new Error(
+					`Failed to fetch catalog pack ${url}: HTTP ${response.status} ${response.statusText}`.trim()
+				);
+			}
+			const bytes = new Uint8Array(await response.arrayBuffer());
+			dev.setPackData(packId, bytes, url.toLowerCase().endsWith('.br'));
+		})().finally(() => {
+			this.vextPackInFlight.delete(packId);
+		});
+		this.vextPackInFlight.set(packId, task);
+		return task;
 	}
 
 	get totalChunks(): number {
@@ -287,19 +380,33 @@ class RemoteDiskChunkStream {
 	}
 
 	private async fetchChunkInternal(chunkIndex: number, signal?: AbortSignal): Promise<Uint8Array> {
+		if (this.isVext) {
+			const dev = await this.ensureVextDevice(signal);
+			const startByte = chunkIndex * this.chunkSize;
+			if (startByte >= dev.sizeBytes) {
+				return new Uint8Array(0);
+			}
+			const byteLen = Math.min(this.chunkSize, dev.sizeBytes - startByte);
+			const sectorSize = dev.sectorSize;
+			const startLba = Math.floor(startByte / sectorSize);
+			const sectorCount = Math.ceil(byteLen / sectorSize);
+			const missingPacks = dev.collectMissingPackIdsForRange(startLba, sectorCount);
+			if (missingPacks.length > 0) {
+				await Promise.all(missingPacks.map((packId) => this.loadVextPack(dev, packId, signal)));
+			}
+			const out = new Uint8Array(sectorCount * sectorSize);
+			dev.readSectorsInto(startLba, sectorCount, out, 0);
+			const chunk = byteLen === out.byteLength ? out : out.subarray(0, byteLen);
+			this.putCache(chunkIndex, chunk);
+			return chunk;
+		}
 		const headers: Record<string, string> = {};
 		let requestUrl = this.url;
 		const start = chunkIndex * this.chunkSize;
 
 		if (this.useParts) {
 			requestUrl = buildRemoteChunkUrl(this.url, chunkIndex, this.chunkSize, this.partfileFormat);
-			if (this.useRelay) {
-				headers['Accept-Encoding'] = 'identity';
-			}
 		} else {
-			if (this.useRelay) {
-				headers['Accept-Encoding'] = 'identity';
-			}
 			const end =
 				this.totalSize > 0
 					? Math.min(this.totalSize - 1, start + this.chunkSize - 1)
@@ -307,9 +414,7 @@ class RemoteDiskChunkStream {
 			headers.Range = `bytes=${start}-${end}`;
 		}
 
-		const response = this.useRelay
-			? await stompFetch(requestUrl, { headers, signal })
-			: await fetch(requestUrl, { headers, signal });
+		const response = await directFetchWithWispFallback(requestUrl, { headers, signal });
 
 		if (!response.ok) {
 			throw new Error(
@@ -374,6 +479,29 @@ async function loadDiskSlotBytes(
 			throw new Error(
 				`vibeDOS does not yet support zstd-compressed disk images ("${slot.label}").`
 			);
+		}
+		if (isVextUrl(slot.url)) {
+			onProgress?.(`Loading ${slot.label || slot.url} extent map...`, 0.15);
+			const vextResp = await directFetchWithWispFallback(slot.url, { signal });
+			if (!vextResp.ok) {
+				throw new Error(
+					`Failed to fetch extent map ${slot.label || slot.url}: HTTP ${vextResp.status} ${vextResp.statusText}`.trim()
+				);
+			}
+			const vextBytes = new Uint8Array(await vextResp.arrayBuffer());
+			const dev = CatalogExtentBlockDevice.fromExtentMapBytes(vextBytes, { readOnly: true });
+			onProgress?.(`Loading ${slot.label || slot.url} catalog packs...`, 0.45);
+			await dev.preloadPacks(async (packUrl) => {
+				const resp = await directFetchWithWispFallback(packUrl, { signal });
+				if (!resp.ok) {
+					throw new Error(`Failed to fetch catalog pack ${packUrl}: HTTP ${resp.status}`);
+				}
+				return new Uint8Array(await resp.arrayBuffer());
+			});
+			onProgress?.(`Assembling ${slot.label || slot.url}...`, 0.9);
+			const out = dev.readSectors(0, dev.totalSectors);
+			onProgress?.(`Loaded ${slot.label || slot.url}`, 1);
+			return out;
 		}
 		return await fetchBytesWithProgress(
 			slot.url,
@@ -1220,13 +1348,13 @@ export class VibeDosSession implements VmSession {
 			this.releaseParentModifiers();
 		};
 
-		window.addEventListener('keydown', onKeyDown);
-		window.addEventListener('keyup', onKeyUp);
+		window.addEventListener('keydown', onKeyDown, true);
+		window.addEventListener('keyup', onKeyUp, true);
 		window.addEventListener('blur', onWindowBlur);
 
 		this.parentKeyCleanup = () => {
-			window.removeEventListener('keydown', onKeyDown);
-			window.removeEventListener('keyup', onKeyUp);
+			window.removeEventListener('keydown', onKeyDown, true);
+			window.removeEventListener('keyup', onKeyUp, true);
 			window.removeEventListener('blur', onWindowBlur);
 		};
 	}
