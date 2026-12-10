@@ -170,6 +170,8 @@ export type RunnerToHostMsg =
 		type: 'restore-state-result';
 		requestId: number;
 		ok: boolean;
+		width?: number;
+		height?: number;
 		error?: string;
 	}
 	| { type: 'pointer-lock'; locked: boolean }

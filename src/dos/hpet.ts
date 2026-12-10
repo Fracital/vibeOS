@@ -81,10 +81,12 @@ export interface HpetTimerState {
 
 export interface HpetOptions {
 	onIrq?: HpetIrqHandler;
+	onReadMainCounter?: () => void;
 }
 
 export class HpetDevice implements MmioHandler {
 	onIrq?: HpetIrqHandler;
+	onReadMainCounter?: () => void;
 
 	private genConf = 0;
 	private intStatus = 0;
@@ -94,6 +96,7 @@ export class HpetDevice implements MmioHandler {
 
 	constructor(options: HpetOptions = {}) {
 		this.onIrq = options.onIrq;
+		this.onReadMainCounter = options.onReadMainCounter;
 		for (let i = 0; i < HPET_NUM_TIMERS; i++) {
 			this.timers.push(this.createTimerState());
 		}
@@ -297,6 +300,7 @@ export class HpetDevice implements MmioHandler {
 			case HPET_REG_GINTR_STA + 4:
 				return 0;
 			case HPET_REG_MAIN_CNT:
+				this.onReadMainCounter?.();
 				return Number(this.mainCounter & MASK32) >>> 0;
 			case HPET_REG_MAIN_CNT + 4:
 				return Number((this.mainCounter >> 32n) & MASK32) >>> 0;

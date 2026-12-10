@@ -490,6 +490,8 @@ export type VibeDosWorkerOutMessage =
 		type: 'restore-state-result';
 		requestId: number;
 		ok: boolean;
+		width?: number;
+		height?: number;
 		error?: string;
 	}
 	| { type: 'terminated'; exitCode: number; instructionCount: number }
@@ -809,6 +811,10 @@ export class VibeDosDedicatedWorker {
 					this.maybeReportMouseStatus();
 					this.lastAotIdleKey = '';
 					this.aotIdleWarmups = 0;
+					this.lastPublishedWidth = 0;
+					this.lastPublishedHeight = 0;
+					this.lastPublishedMode = -1;
+					const restoredScreen = this.machine.getScreenSize();
 					if (this.bridge) {
 						this.maybePublishVideoFrame(
 							performance.now(),
@@ -827,6 +833,8 @@ export class VibeDosDedicatedWorker {
 						type: 'restore-state-result',
 						requestId: msg.requestId,
 						ok: true,
+						width: restoredScreen.width,
+						height: restoredScreen.height,
 					});
 				} catch (error) {
 					this.running = true;

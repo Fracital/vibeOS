@@ -1238,6 +1238,32 @@ export class DosMemory {
 		return this.auxReportingEpoch;
 	}
 
+	// Programmatically configure the 8042 PS/2 auxiliary mouse port (used by INT 15h AH=C2h
+	// and legacy Win9x snapshot restore when BIOS C2h previously stubbed aux enablement).
+	setPs2AuxState(enabled: boolean, reporting: boolean, irq12Enabled?: boolean): void {
+		const prevReporting = this.auxReporting;
+		this.auxEnabled = enabled;
+		this.auxReporting = reporting;
+		if (enabled) {
+			this.kbdCommandByte &= ~0x20;
+		} else {
+			this.kbdCommandByte |= 0x20;
+		}
+		if (irq12Enabled === true) {
+			this.kbdCommandByte |= 0x02;
+		} else if (irq12Enabled === false) {
+			this.kbdCommandByte &= ~0x02;
+		}
+		if (reporting && !prevReporting) {
+			this.auxReportingEpoch++;
+		}
+		this.auxFrac.reset();
+	}
+
+	enablePs2AuxMouse(): void {
+		this.setPs2AuxState(true, true, true);
+	}
+
 	private handlePs2AuxByte(val: number): void {
 		if (this.auxExpectParam !== 0) {
 			const cmd = this.auxExpectParam;

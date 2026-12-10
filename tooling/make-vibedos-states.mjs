@@ -114,6 +114,14 @@ const OS_PRESETS = {
 		minNonBlackRatio: 0.3,
 		stableFramesNeeded: 10,
 		keyEvents: [],
+		// Stock windows30.img sets PATH=C:\WINDOWS; without C:\, so launching DOS Prompt
+		// (COMMAND.COM) fails to find C:\COMMAND.COM and asks to insert drive A:.
+		fatRootPatches: [
+			{
+				filename83: 'AUTOEXECBAT',
+				content: 'PATH C:\\WINDOWS;C:\\\r\nset TEMP=C:\\WINDOWS\\TEMP\r\nset COMSPEC=C:\\COMMAND.COM\r\nwin /r\r\n',
+			},
+		],
 	},
 	msdos622: {
 		label: 'MS-DOS 6.22',
@@ -182,9 +190,9 @@ const OS_PRESETS = {
 		drive: 0x80,
 		memoryMb: 64,
 		maxInsns: 120_000_000,
-		minInsns: 8_000_000,
-		minWidth: 640,
-		minHeight: 480,
+		minInsns: 35_000_000,
+		minWidth: 1024,
+		minHeight: 768,
 		minNonBlackRatio: 0.2,
 		stableFramesNeeded: 10,
 		keyEvents: [],
@@ -192,23 +200,22 @@ const OS_PRESETS = {
 	win95: {
 		label: 'Windows 95',
 		kind: 'remote',
-		url: 'https://i.copy.sh/windows95-v3/.img',
+		url: 'https://pages.eli.gift/vibedos/images/win95.img',
 		totalSize: 471_859_200,
 		chunkSize: 262_144,
-		useParts: true,
+		useParts: false,
 		partfileFormat: 'range',
 		drive: 0x80,
 		memoryMb: 128,
 		nicIrq: 10,
 		maxInsns: 1_100_000_000,
-		minInsns: 780_000_000,
+		minInsns: 720_000_000,
 		minWidth: 800,
 		minHeight: 600,
 		minNonBlackRatio: 0.25,
 		stableFramesNeeded: 15,
 		keyEvents: [
 			{ atInsns: 700_000_000, kind: 'enter' },
-			{ atInsns: 740_000_000, kind: 'enter' },
 		],
 	},
 	win98: {
@@ -252,15 +259,15 @@ const OS_PRESETS = {
 	winnt4: {
 		label: 'Windows NT 4.0',
 		kind: 'remote',
-		url: 'https://i.copy.sh/winnt4_noacpi/.img',
+		url: 'https://pages.eli.gift/vibedos/images/winnt4.img',
 		totalSize: 523_837_440,
 		chunkSize: 262_144,
-		useParts: true,
+		useParts: false,
 		partfileFormat: 'range',
 		drive: 0x80,
 		memoryMb: 256,
 		maxInsns: 800_000_000,
-		minInsns: 80_000_000,
+		minInsns: 280_000_000,
 		minWidth: 640,
 		minHeight: 480,
 		minNonBlackRatio: 0.25,
@@ -300,11 +307,11 @@ const OS_PRESETS = {
 	winxp: {
 		label: 'Windows XP (SandboXP)',
 		kind: 'remote',
-		url: 'https://pixelsuft.github.io/SandboXP/xp_out/xp.img',
+		url: 'https://pages.eli.gift/vibedos/images/xp.img',
 		totalSize: 2_684_215_296,
-		chunkSize: 134_211,
-		useParts: true,
-		partfileFormat: 'start',
+		chunkSize: 262_144,
+		useParts: false,
+		partfileFormat: 'range',
 		drive: 0x80,
 		memoryMb: 256,
 		maxInsns: 2_200_000_000,
@@ -489,15 +496,71 @@ class CachedRemoteBlockDevice {
 	}
 }
 
+function applyFatRootPatches(disk, patches) {
+	if (!patches || patches.length === 0) return;
+	const mbr = disk.readSectors(0, 1);
+	const partLba = (mbr[446 + 8] | (mbr[446 + 9] << 8) | (mbr[446 + 10] << 16) | (mbr[446 + 11] << 24)) >>> 0;
+	const bpb = disk.readSectors(partLba, 1);
+	const spc = bpb[13];
+	const rsvd = bpb[14] | (bpb[15] << 8);
+	const fats = bpb[16];
+	const rootEnts = bpb[17] | (bpb[18] << 8);
+	const spf = bpb[22] | (bpb[23] << 8);
+	const rootLba = partLba + rsvd + fats * spf;
+	const rootSecCount = Math.floor((rootEnts * 32) / IDE_SECTOR_SIZE);
+	const dataLba = rootLba + rootSecCount;
+	const rootSectors = disk.readSectors(rootLba, rootSecCount);
+
+	for (const patch of patches) {
+		const payload = Buffer.from(patch.content, 'ascii');
+		if (payload.length > spc * IDE_SECTOR_SIZE) {
+			throw new Error(`FAT root patch for ${patch.filename83} exceeds 1 cluster`);
+		}
+		let found = false;
+		for (let i = 0; i < rootSectors.length; i += 32) {
+			const name = Buffer.from(rootSectors.subarray(i, i + 11)).toString('ascii');
+			if (name !== patch.filename83) continue;
+			const cl = rootSectors[i + 26] | (rootSectors[i + 27] << 8);
+			const fileLba = dataLba + (cl - 2) * spc;
+			const clusterBuf = new Uint8Array(spc * IDE_SECTOR_SIZE);
+			clusterBuf.set(payload, 0);
+			disk.writeSectors(fileLba, clusterBuf);
+
+			const secIdx = Math.floor(i / IDE_SECTOR_SIZE);
+			const offInSec = i % IDE_SECTOR_SIZE;
+			const dirSec = new Uint8Array(
+				rootSectors.subarray(secIdx * IDE_SECTOR_SIZE, (secIdx + 1) * IDE_SECTOR_SIZE),
+			);
+			const len = payload.length;
+			dirSec[offInSec + 28] = len & 0xff;
+			dirSec[offInSec + 29] = (len >>> 8) & 0xff;
+			dirSec[offInSec + 30] = (len >>> 16) & 0xff;
+			dirSec[offInSec + 31] = (len >>> 24) & 0xff;
+			disk.writeSectors(rootLba + secIdx, dirSec);
+			found = true;
+			break;
+		}
+		if (!found) {
+			throw new Error(`FAT root patch target not found: ${patch.filename83}`);
+		}
+	}
+}
+
 function createDiskSource(osKey, preset, cacheDir) {
+	let disk;
 	if (preset.kind === 'local') {
 		const fullPath = resolve(REPO_ROOT, preset.localPath);
 		if (!existsSync(fullPath)) {
 			throw new Error(`Missing local disk image: ${fullPath}`);
 		}
-		return new MemoryIdeBlockDevice(new Uint8Array(readFileSync(fullPath)), false);
+		disk = new MemoryIdeBlockDevice(new Uint8Array(readFileSync(fullPath)), false);
+	} else {
+		disk = new CachedRemoteBlockDevice(osKey, preset, cacheDir);
 	}
-	return new CachedRemoteBlockDevice(osKey, preset, cacheDir);
+	if (preset.fatRootPatches) {
+		applyFatRootPatches(disk, preset.fatRootPatches);
+	}
+	return disk;
 }
 
 function injectKeyEvent(vm, kind) {

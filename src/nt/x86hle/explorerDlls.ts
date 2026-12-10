@@ -811,13 +811,58 @@ function dispatchShlwapiExplorer(
 		case 'SHAreIconsEqual':
 			returnStdcall(cpu, 0, 2);
 			return true;
-		// Win7 / Win10 internal shlwapi ordinals (#559, #560, #571, #618, #629..#635)
+		// XP / Win7 / Win10 internal shlwapi ordinals (#551..#571, #618, #629..#635)
+		case 'Ordinal#551': // IShellFolder_CompareIDs(psf, lParam, pidl1, pidl2)
+			returnStdcall(cpu, 0, 4);
+			return true;
+		case 'Ordinal#552': // SHEvaluateSystemCommandTemplate(pszCmdTemplate, ppszApplication, ppszCommandLine, ppszParameters)
+			returnStdcall(cpu, E_FAIL, 4);
+			return true;
+		case 'Ordinal#553': // IsInternetESCEnabled()
+		case 'IsInternetESCEnabled':
+		case 'Ordinal#554': // SHGetAllAccessSA()
+			returnStdcall(cpu, 0, 0);
+			return true;
 		case 'Ordinal#559':
-		case 'Ordinal#560':
+		case 'Ordinal#560': // SHWindowsPolicyGetValue(rguid, pvData, pcbData)
 			returnStdcall(cpu, E_FAIL, 3);
 			return true;
-		case 'Ordinal#571':
-			returnStdcall(cpu, 0, 2);
+		case 'Ordinal#562': // SHGetPrivateProfileInt(app, key, def, file)
+			returnStdcall(cpu, readArg(cpu, 2), 4);
+			return true;
+		case 'Ordinal#563': { // SHGetPrivateProfileSection(lpAppName, lpReturnedString, nSize, lpFileName)
+			const buf = readArg(cpu, 1);
+			const nSize = readArg(cpu, 2) >>> 0;
+			if (buf !== 0 && nSize >= 2) {
+				mem.writeU16(buf, 0);
+				mem.writeU16(buf + 2, 0);
+			}
+			returnStdcall(cpu, 0, 4);
+			return true;
+		}
+		case 'Ordinal#564': { // SHGetPrivateProfileSectionNames(lpszReturnBuffer, nSize, lpFileName)
+			const buf = readArg(cpu, 0);
+			const nSize = readArg(cpu, 1) >>> 0;
+			if (buf !== 0 && nSize >= 2) {
+				mem.writeU16(buf, 0);
+			}
+			returnStdcall(cpu, 0, 3);
+			return true;
+		}
+		case 'Ordinal#565': { // SHGetPrivateProfileString(app, key, def, ret, size, file)
+			const defPtr = readArg(cpu, 2);
+			const retPtr = readArg(cpu, 3);
+			const size = readArg(cpu, 4) >>> 0;
+			const defStr = defPtr !== 0 ? mem.readWString(defPtr) : '';
+			const written = retPtr !== 0 && size > 0 ? mem.writeWString(retPtr, defStr, size) : 0;
+			returnStdcall(cpu, written, 6);
+			return true;
+		}
+		case 'Ordinal#566': // SHGetPrivateProfileStruct(section, key, struct, size, file)
+			returnStdcall(cpu, 0, 5);
+			return true;
+		case 'Ordinal#571': // SHInvokeCommandWithFlagsAndSite(hwnd, punkSite, psf, pidl, fFlags, lpVerb)
+			returnStdcall(cpu, E_FAIL, 6);
 			return true;
 		case 'Ordinal#618':
 			returnStdcall(cpu, 0, 1);

@@ -60,9 +60,6 @@ export const KERNEL_OS_PROFILES: readonly KernelOsProfileId[] = [
 ];
 
 export function resolveWin32CompatProfile(profile: KernelOsProfileId): Win32CompatProfileId {
-	if (profile === 'win7' || profile === 'win81' || profile === 'win10' || profile === 'win11') {
-		return 'winxp';
-	}
 	return profile;
 }
 
@@ -2546,10 +2543,6 @@ export class KernelDesktopSession {
 			this.iconElements.set(spec.id, btn);
 		}
 
-		const watermark = document.createElement('div');
-		watermark.className = 'w32-kdesk-watermark';
-		watermark.textContent = `${theme.title} (${theme.versionLabel}) | JS/TS NT Kernel`;
-
 		const marquee = document.createElement('div');
 		marquee.className = 'w32-kdesk-marquee';
 		marquee.hidden = true;
@@ -2557,7 +2550,7 @@ export class KernelDesktopSession {
 		const dialogHost = document.createElement('div');
 		dialogHost.className = 'w32-kdesk-dialog-host';
 
-		surface.append(iconsGrid, watermark, marquee, dialogHost);
+		surface.append(iconsGrid, marquee, dialogHost);
 
 		// Start menu popup (or full-screen Metro Start Screen for Win 8.1).
 		const startMenu = this.buildStartMenuElement(theme);
@@ -2788,54 +2781,9 @@ export class KernelDesktopSession {
 			taskbar.appendChild(tasks);
 		}
 
-		// System tray.
+		// System tray: clean clock only (no invented hardware badge or seamless button).
 		const tray = document.createElement('div');
 		tray.className = 'w32-kdesk-tray';
-
-		const hwBadge = document.createElement('span');
-		hwBadge.className = 'w32-kdesk-hwbadge';
-		tray.appendChild(hwBadge);
-
-		const seamlessBtn = document.createElement('button');
-		seamlessBtn.type = 'button';
-		seamlessBtn.className = 'w32-kdesk-tray-btn w32-kdesk-seamless-btn';
-		seamlessBtn.dataset.role = 'seamless-toggle';
-		seamlessBtn.title = 'Toggle Seamless / Immersive Mode (Host+L or Alt+Shift+L)';
-		seamlessBtn.textContent = this.seamlessMode ? 'Exit Seamless' : 'Seamless';
-		seamlessBtn.setAttribute('aria-pressed', String(this.seamlessMode));
-		seamlessBtn.addEventListener('click', (ev) => {
-			ev.stopPropagation();
-			this.toggleSeamlessMode();
-		});
-		tray.appendChild(seamlessBtn);
-		this.seamlessBtnEl = seamlessBtn;
-
-		if (theme.chromeStyle === 'mica11') {
-			const chevron = document.createElement('button');
-			chevron.type = 'button';
-			chevron.className = 'w32-kdesk-tray-btn';
-			chevron.title = 'Show hidden icons';
-			chevron.appendChild(
-				createIconImg(realCommonIcon('tray-chevron-light'), 'w32-kdesk-tray-chevron', 'Show hidden icons'),
-			);
-			tray.appendChild(chevron);
-
-			const qsBtn = document.createElement('button');
-			qsBtn.type = 'button';
-			qsBtn.className = 'w32-kdesk-qs-pill';
-			qsBtn.dataset.role = 'quick-settings-trigger';
-			qsBtn.title = 'Quick Settings';
-			qsBtn.append(
-				createIconImg(realIcon('win11', 'wifi-tray'), 'w32-kdesk-tray-icon', 'Wi-Fi'),
-				createIconImg(realIcon('win11', 'volume-tray'), 'w32-kdesk-tray-icon', 'Volume'),
-				createIconImg(modernFluentIcon('battery'), 'w32-kdesk-tray-icon', 'Battery'),
-			);
-			qsBtn.addEventListener('click', (ev) => {
-				ev.stopPropagation();
-				this.toggleQuickSettings();
-			});
-			tray.appendChild(qsBtn);
-		}
 
 		const clockWrap = document.createElement('div');
 		clockWrap.className = isModernChrome(theme.chromeStyle)
@@ -2853,34 +2801,6 @@ export class KernelDesktopSession {
 			this.clockDateEl = clockDate;
 		}
 		tray.appendChild(clockWrap);
-
-		if (theme.chromeStyle === 'metro81') {
-			const charmsBtn = document.createElement('button');
-			charmsBtn.type = 'button';
-			charmsBtn.className = 'w32-kdesk-tray-btn';
-			charmsBtn.dataset.role = 'charms-trigger';
-			charmsBtn.title = 'Open Charms Bar';
-			charmsBtn.textContent = 'Charms';
-			charmsBtn.addEventListener('click', (ev) => {
-				ev.stopPropagation();
-				this.toggleCharmsBar();
-			});
-			tray.appendChild(charmsBtn);
-		}
-
-		if (theme.chromeStyle === 'fluent10') {
-			const acBtn = document.createElement('button');
-			acBtn.type = 'button';
-			acBtn.className = 'w32-kdesk-tray-btn';
-			acBtn.dataset.role = 'action-center-trigger';
-			acBtn.title = 'Action Center';
-			acBtn.appendChild(createIconImg(modernFluentIcon('bell'), 'w32-kdesk-tray-icon', 'Action Center'));
-			acBtn.addEventListener('click', (ev) => {
-				ev.stopPropagation();
-				this.toggleActionCenter();
-			});
-			tray.appendChild(acBtn);
-		}
 
 		taskbar.appendChild(tray);
 
@@ -2968,7 +2888,7 @@ export class KernelDesktopSession {
 		this.startMenuEl = startMenu;
 		this.startButtonEl = startBtn;
 		this.tasksEl = tasks;
-		this.hwBadgeEl = hwBadge;
+		this.hwBadgeEl = null;
 		this.clockEl = clock;
 
 		if (this.activeThemeParsed) {
@@ -4641,7 +4561,7 @@ html, body {
 				{
 					label: 'Personalize',
 					iconUrl: modernColorIcon('paint'),
-					onClick: () => this.openThemeFilePicker(),
+					onClick: () => this.launchApp('winxp-dxdiag'),
 				},
 			]);
 			return;
@@ -4658,7 +4578,7 @@ html, body {
 			{ separator: true },
 			{
 				label: 'Properties',
-				onClick: () => this.openThemeFilePicker(),
+				onClick: () => this.launchApp('winxp-dxdiag'),
 			},
 		]);
 	}

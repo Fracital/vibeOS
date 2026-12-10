@@ -1120,6 +1120,11 @@ export class VibeDosSession implements VmSession {
 			}
 
 			case 'restore-state-result': {
+				if (msg.ok && msg.width && msg.height && msg.width > 0 && msg.height > 0) {
+					this.nativeWidth = msg.width;
+					this.nativeHeight = msg.height;
+					this.callbacks.onScreenSize?.(msg.width, msg.height, true);
+				}
 				const pending = this.pendingRestoreStateRequests.get(msg.requestId);
 				if (pending) {
 					this.pendingRestoreStateRequests.delete(msg.requestId);

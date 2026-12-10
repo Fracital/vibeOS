@@ -22,6 +22,7 @@ import {easyResizeEdge, startMoveResize, type ResizeEdge} from './windowMoveResi
 import {installEasyClickModifier, pagePoint, setXfwmFrameKeys, watchXfwmFrameInput, type PointerPoint} from './xfwmFrameInput';
 import {mountDesktopIcons} from './desktopIcons';
 import {openLauncherEditorDialog} from './xfceLauncherDialog';
+import {openXfceIconChooser} from './xfceIconChooser';
 import {mountDesktopSpotlight} from './desktopSpotlight';
 import {openFileManager} from './fileManager';
 import {openShellTerminal} from './terminal';
@@ -199,6 +200,12 @@ interface XfwmWindowOps {
 const xfwmWindowOps = new WeakMap<HTMLElement, XfwmWindowOps>();
 
 // host: the page that embeds the desktop (src/dom/embed.ts), whose tabs the browser shows
+let activeDesktopApi: DesktopAPI | null = null;
+
+export function getActiveDesktopApi(): DesktopAPI | null {
+	return activeDesktopApi;
+}
+
 export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	if (typeof location !== 'undefined' && location.pathname.startsWith('/electron-apps/vscode/app/')) return null;
 	if (typeof location !== 'undefined' && new URLSearchParams(location.search).get('vibeos_ide_runner') === '1') {
@@ -1820,6 +1827,9 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			},
 		},
 	};
+	activeDesktopApi = api;
+	(globalThis as Record<string, unknown>).__vibeosOpenIconChooser = (initialIcon?: string) =>
+		openXfceIconChooser({ api, initialIcon });
 	registerPortalGuestFs(portalGuestFs);
 	registerPortalDesktopApi(api);
 	setPythonGuiHost(api);

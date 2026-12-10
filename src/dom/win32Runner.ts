@@ -26,6 +26,7 @@ import {
 	WINXP_ICON_BASE_URL,
 	WS_THICKFRAME,
 	type Win32BrowseFolderRequest,
+	type Win32CompatProfile,
 	type Win32FileDialogRequest,
 	type Win32MessageBoxEvent,
 	type Win32RunFileDialogRequest,
@@ -79,6 +80,19 @@ export interface BundledWin32AppSpec {
 	memoryMb?: number;
 	maxMemoryMb?: number;
 	consoleStyle?: 'classic' | 'win11-terminal';
+	compatProfile?: Win32CompatProfile;
+}
+
+let activeWin32CompatOverride: Win32CompatProfile | undefined;
+
+export function withWin32CompatProfile<T>(profile: Win32CompatProfile, fn: () => T): T {
+	const prev = activeWin32CompatOverride;
+	activeWin32CompatOverride = profile;
+	try {
+		return fn();
+	} finally {
+		activeWin32CompatOverride = prev;
+	}
 }
 
 export interface Win2kAppSpec {
@@ -95,6 +109,7 @@ export interface Win2kAppSpec {
 	cwd?: string;
 	baseUrl?: string;
 	consoleStyle?: 'classic' | 'win11-terminal';
+	compatProfile?: Win32CompatProfile;
 }
 
 export type WinXpAppSpec = Win2kAppSpec;
@@ -1564,6 +1579,7 @@ export function openEmulatedWin2kApp(
 						kernel: ntKernel,
 						commandLine,
 						pid: processHandle.pid,
+						compatProfile: activeWin32CompatOverride,
 						systemProvider: win32SystemProvider,
 						netTransport: createFetchWinNetTransport((url, init) =>
 							stompFetch(url, init as Parameters<typeof stompFetch>[1]),
@@ -1907,6 +1923,7 @@ export function openBundledWin32App(
 						kernel: ntKernel,
 						commandLine,
 						pid: processHandle.pid,
+						compatProfile: activeWin32CompatOverride,
 						systemProvider: win32SystemProvider,
 						memoryMb: spec.memoryMb ?? 48,
 						maxMemoryMb: spec.maxMemoryMb ?? 128,
@@ -2194,13 +2211,29 @@ export function openSupermiumWin32App(
 					}
 
 					const { args, commandLine } = buildSupermiumCommandLine(extraArgs);
+					const supermiumDllCache = new Map<string, Uint8Array>();
 					const hleKernel = new X86HleKernel({
 						kernel: ntKernel,
 						commandLine,
 						pid: processHandle.pid,
+						compatProfile: activeWin32CompatOverride,
 						systemProvider: win32SystemProvider,
 						memoryMb: spec.memoryMb ?? 64,
 						maxMemoryMb: spec.maxMemoryMb ?? 512,
+						resolveDllBytes: async (dllName: string) => {
+							const base = dllName.replace(/.*[/\\]/, '').toLowerCase();
+							const cached = supermiumDllCache.get(base);
+							if (cached) return cached;
+							const match = SUPERMIUM_ASSETS.find(
+								(a) => a.relPath.replace(/.*[/\\]/, '').toLowerCase() === base,
+							);
+							if (!match) return null;
+							statusEl.style.display = 'flex';
+							statusEl.textContent = `Loading ${base} (${Math.round(match.approxBytes / (1024 * 1024))} MB)...`;
+							const bytes = await fetchAssetBytes(match.url);
+							supermiumDllCache.set(base, bytes);
+							return bytes;
+						},
 						netTransport: createFetchWinNetTransport((url, init) =>
 							stompFetch(url, init as Parameters<typeof stompFetch>[1]),
 						),
@@ -2610,6 +2643,7 @@ export function openWin32ExeFromVmDisk(
 						kernel: ntKernel,
 						commandLine,
 						pid: processHandle.pid,
+						compatProfile: activeWin32CompatOverride,
 						systemProvider: win32SystemProvider,
 						netTransport: createFetchWinNetTransport((url, init) =>
 							stompFetch(url, init as Parameters<typeof stompFetch>[1]),

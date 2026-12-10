@@ -18,7 +18,10 @@ import {
 	APIC_SHORTHAND_ALL_EXCL,
 	APIC_SHORTHAND_ALL_INCL,
 	APIC_SHORTHAND_NONE,
+	APIC_SHORTHAND_SELF,
 	IoApic,
+	LOCAL_APIC_BASE,
+	LOCAL_APIC_SIZE,
 	LocalApic,
 } from './apic';
 import { AudioHardware } from './audioHardware';
@@ -45,6 +48,7 @@ import {
 	mapClientToGuestCoords,
 	splitMouseDelta,
 } from './mouseSync';
+import { detectGuestKernelMouse } from './guestMouseSync';
 import { Ne2000Nic } from './ne2000';
 import { PciBus } from './pci';
 import { InPortMouse, SerialMouse } from './serialMouse';
@@ -134,6 +138,8 @@ export class VibeDosMachine {
 	readonly dma: DualDmaController;
 	readonly audio: AudioHardware;
 	readonly apic: LocalApic;
+	readonly apApics: LocalApic[];
+	private activeApic: LocalApic;
 	readonly ioApic: IoApic;
 	readonly hpet: HpetDevice;
 	readonly acpiPm: AcpiPmDevice;
@@ -227,10 +233,18 @@ export class VibeDosMachine {
 		this.apic = new LocalApic(
 			0,
 			(destApicId, deliveryMode, vector, shorthand) =>
-				this.handleIpi(destApicId, deliveryMode, vector, shorthand),
+				this.handleIpi(this.apic, destApicId, deliveryMode, vector, shorthand),
 			(vector) => this.ioApic.handleEoi(vector),
 		);
-		this.apic.attachToMemory(this.memory);
+		this.activeApic = this.apic;
+		this.memory.registerMmio(LOCAL_APIC_BASE, LOCAL_APIC_SIZE, {
+			read8: (offset: number) => this.activeApic.read8(offset),
+			read16: (offset: number) => this.activeApic.read16(offset),
+			read32: (offset: number) => this.activeApic.read32(offset),
+			write8: (offset: number, value: number) => this.activeApic.write8(offset, value),
+			write16: (offset: number, value: number) => this.activeApic.write16(offset, value),
+			write32: (offset: number, value: number) => this.activeApic.write32(offset, value),
+		});
 		this.ioApic = new IoApic(this.cpuCount, (vector, _dest, _destMode, _deliveryMode, level) => {
 			this.apic.raiseVector(vector, level);
 			this.cpu.halted = false;
@@ -247,11 +261,17 @@ export class VibeDosMachine {
 					this.memory.raiseIrq(0);
 				} else if (gsi < 16) {
 					this.memory.raiseIrq(gsi);
-				} else {
-					this.ioApic.raiseIrq(gsi);
-					this.ioApic.lowerIrq(gsi);
 				}
+				// Always assert the GSI on the I/O APIC: APIC-mode OSes (Windows 7/10, Linux)
+				// mask the 8259 PIC and program I/O APIC GSI 2 for HPET legacy Timer 0.
+				this.ioApic.raiseIrq(gsi);
+				this.ioApic.lowerIrq(gsi);
 				this.cpu.halted = false;
+			},
+			onReadMainCounter: () => {
+				if (this.hpet.isEnabled()) {
+					this.hpet.tick(100);
+				}
 			},
 		});
 		this.memory.registerMmio(HPET_BASE, HPET_SIZE, this.hpet);
@@ -300,13 +320,22 @@ export class VibeDosMachine {
 		this.cpu.hvApicAssistPage = this.hvApicAssistPage;
 		this.cpu.localApic = this.apic;
 		this.apCpus = [];
+		this.apApics = [];
 		for (let id = 1; id < this.cpuCount; id++) {
+			const apApic = new LocalApic(
+				id,
+				(destApicId, deliveryMode, vector, shorthand) =>
+					this.handleIpi(apApic, destApicId, deliveryMode, vector, shorthand),
+				(vector) => this.ioApic.handleEoi(vector),
+			);
+			this.apApics.push(apApic);
 			const ap = new Cpu16(this.memory);
 			ap.apicId = id;
 			ap.cpuCount = this.cpuCount;
 			ap.hyperv = this.hyperv;
 			ap.hvRefTscPage = this.hvRefTscPage;
 			ap.hvApicAssistPage = this.hvApicAssistPage;
+			ap.localApic = apApic;
 			ap.halted = true;
 			this.apCpus.push(ap);
 		}
@@ -434,6 +463,7 @@ export class VibeDosMachine {
 	}
 
 	private handleIpi(
+		senderApic: LocalApic,
 		destApicId: number,
 		deliveryMode: number,
 		vector: number,
@@ -445,43 +475,76 @@ export class VibeDosMachine {
 		const externalCount = this.externalApWorkers
 			? (this.externalApWorkerCount > 0 ? this.externalApWorkerCount : this.apCpus.length)
 			: 0;
-		if (externalCount >= this.apCpus.length || this.apCpus.length === 0) return;
-		const targets: Cpu16[] = [];
-		if (shorthand === APIC_SHORTHAND_NONE) {
-			for (const ap of this.apCpus) {
-				if (ap.apicId > externalCount && ap.apicId === destApicId) {
-					targets.push(ap);
-				}
+		const isLogical = (senderApic.icrLo & (1 << 11)) !== 0;
+
+		const allEntries: Array<{ cpu: Cpu16; apic: LocalApic; isAp: boolean }> = [
+			{ cpu: this.cpu, apic: this.apic, isAp: false },
+		];
+		for (let i = 0; i < this.apCpus.length; i++) {
+			if (this.apCpus[i].apicId > externalCount) {
+				allEntries.push({ cpu: this.apCpus[i], apic: this.apApics[i], isAp: true });
 			}
-		} else if (shorthand === APIC_SHORTHAND_ALL_INCL || shorthand === APIC_SHORTHAND_ALL_EXCL) {
-			for (const ap of this.apCpus) {
-				if (ap.apicId > externalCount) {
-					targets.push(ap);
+		}
+
+		const targets: Array<{ cpu: Cpu16; apic: LocalApic; isAp: boolean }> = [];
+		if (shorthand === APIC_SHORTHAND_SELF) {
+			for (const entry of allEntries) {
+				if (entry.apic === senderApic) targets.push(entry);
+			}
+		} else if (shorthand === APIC_SHORTHAND_ALL_INCL) {
+			targets.push(...allEntries);
+		} else if (shorthand === APIC_SHORTHAND_ALL_EXCL) {
+			for (const entry of allEntries) {
+				if (entry.apic !== senderApic) targets.push(entry);
+			}
+		} else if (shorthand === APIC_SHORTHAND_NONE) {
+			for (const entry of allEntries) {
+				if (isLogical) {
+					if ((((entry.apic.ldr >>> 24) & destApicId) & 0xFF) !== 0) {
+						targets.push(entry);
+					}
+				} else if (entry.apic.apicId === destApicId) {
+					targets.push(entry);
 				}
 			}
 		}
 
-		for (const ap of targets) {
+		for (const target of targets) {
+			const { cpu: ap, apic: targetApic, isAp } = target;
 			const id = ap.apicId;
-			if (deliveryMode === APIC_DELIVERY_INIT) {
+			if (deliveryMode === APIC_DELIVERY_INIT && isAp) {
 				ap.reset();
+				targetApic.reset();
 				ap.apicId = id;
 				ap.cpuCount = this.cpuCount;
 				ap.halted = true;
-			} else if (deliveryMode === APIC_DELIVERY_SIPI) {
+			} else if (deliveryMode === APIC_DELIVERY_SIPI && isAp) {
+				// Per Intel SDM Vol 3A, ignore a second SIPI if the AP has already left wait-for-SIPI state.
+				if (!ap.halted) continue;
 				ap.reset();
 				ap.apicId = id;
 				ap.cpuCount = this.cpuCount;
 				ap.cs = ((vector & 0xFF) << 8) & 0xFFFF;
 				ap.ip = 0;
 				ap.halted = false;
-			} else if (deliveryMode === APIC_DELIVERY_FIXED) {
+				if (!this.externalApWorkers) {
+					const prevApic = this.activeApic;
+					this.activeApic = targetApic;
+					try {
+						ap.run(4096);
+					} finally {
+						this.activeApic = prevApic;
+					}
+				}
+			} else if (deliveryMode === APIC_DELIVERY_FIXED || deliveryMode === 1) {
+				targetApic.raiseVector(vector & 0xFF, false);
 				ap.halted = false;
 			}
 		}
 	}
 
 	stepFrame(cycles = 50000): StepFrameResult {
+		this.activeApic = this.apic;
 		const executed = this.cpu.run(cycles);
 		const externalCount = this.externalApWorkers
 			? (this.externalApWorkerCount > 0 ? this.externalApWorkerCount : this.apCpus.length)
@@ -490,10 +553,17 @@ export class VibeDosMachine {
 			const apCycles = Math.min(cycles, 20_000);
 			for (let i = externalCount; i < this.apCpus.length; i++) {
 				const ap = this.apCpus[i];
+				const apApic = this.apApics[i];
 				if (!ap.halted && !ap.terminated) {
+					this.activeApic = apApic;
 					ap.run(apCycles);
 				}
+				apApic.tick(apCycles);
+				if (apApic.hasPendingInterrupt()) {
+					ap.halted = false;
+				}
 			}
+			this.activeApic = this.apic;
 		}
 		this.inPortMouse.tick();
 		if (this.cpu.halted) {
@@ -892,6 +962,22 @@ export class VibeDosMachine {
 
 	restoreState(buf: Uint8Array): void {
 		restoreVibeDosSnapshot(this, buf);
+		// Older Win98/WinME snapshots were saved before INT 15h AH=C2h enabled 8042 aux/IRQ12,
+		// leaving VMOUSE.VXD hooked on IRQ12 while auxEnabled/auxReporting remained false.
+		if (
+			!this.memory.isAuxEnabled() &&
+			!this.memory.isAuxReporting() &&
+			!this.serialMouse.isListening() &&
+			!this.inPortMouse.isListening() &&
+			!this.vmmouse.isAbsoluteActive() &&
+			!this.usbTablet.isActive()
+		) {
+			const scr = this.getScreenSize();
+			const target = detectGuestKernelMouse(this.memory.ram, scr.width, scr.height);
+			if (target && target.kind === 'win16-user' && target.addr >= 0x100000) {
+				this.memory.enablePs2AuxMouse();
+			}
+		}
 		this.cpu.jit.aotCompileReachable(this.cpu);
 		for (let i = 0; i < this.apCpus.length; i++) {
 			const ap = this.apCpus[i];

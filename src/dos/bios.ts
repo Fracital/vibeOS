@@ -87,6 +87,7 @@ export const CB_INT1A = 0x1A;
 export const CB_INT1C = 0x1C;
 export const CB_INT2F_BIOS = 0x2F;
 export const CB_INT33 = 0x33;
+export const CB_INT74 = 0x34;
 export const CB_DEFAULT_IRET = 0x3F;
 
 // Standard XT Set 1 scancode -> ASCII (unshifted)
@@ -160,6 +161,8 @@ const INT09_ROM_OFF = 0xE987;
 const INT10_ROM_OFF = 0xF065;
 const INT10_PORT_TABLE_OFF = 0xF100;
 const INT13_ROM_OFF = 0xEC59;
+const INT74_ROM_OFF = 0xEF40;
+const INT74_CB_PTR_OFF = 0xEF80;
 
 // ACPI 1.0 RSDP/RSDT/MADT/FADT/FACS/DSDT tables in BIOS ROM.
 // MADT sits at 0xFD000 (1 KiB window) so up to 32 Local APIC entries fit without overlapping FADT/FACS/DSDT.
@@ -250,6 +253,10 @@ export class PcBios {
 
 	// BIOS system config table in ROM at F000:E6F5
 	private readonly sysConfigOff = 0xE6F5;
+	private ps2HandlerSeg = 0;
+	private ps2HandlerOff = 0;
+	private ps2PacketSize = 3;
+	private ps2PacketBuf: number[] = [];
 
 	constructor(memory: DosMemory, vga: VgaController) {
 		this.memory = memory;
@@ -849,6 +856,35 @@ export class PcBios {
 		this.memory.installInterruptCallback<Cpu16>(0x1A, CB_INT1A, (cpu) => this.handleInt1A(cpu));
 		this.memory.installInterruptCallback<Cpu16>(0x1C, CB_INT1C, () => {});
 		this.memory.installInterruptCallback<Cpu16>(0x33, CB_INT33, (cpu) => this.handleInt33(cpu));
+
+		// INT 74h (IRQ 12): IBM PS/2 Pointing Device BIOS handler.
+		// Executes real x86 IN AL, 0x64 / IN AL, 0x60 instructions so Win9x VMOUSE.VXD V86 I/O
+		// traps can virtualize the 8042 mouse stream, then assembles the packet and invokes
+		// the far callback registered via INT 15h AH=C2h AL=07h.
+		this.memory.registerCallback<Cpu16>(CB_INT74, (cpu) => this.handleInt74(cpu));
+		this.installRomStub(INT74_ROM_OFF, [
+			0x50, 0x53, 0x51, 0x52, // push ax, bx, cx, dx
+			0x56, 0x57, 0x55,       // push si, di, bp
+			0x1E, 0x06,             // push ds, es
+			0xB0, 0x20,             // mov al, 0x20
+			0xE6, 0xA0,             // out 0xA0, al (slave PIC EOI before callback, per IBM PS/2 BIOS)
+			0xE6, 0x20,             // out 0x20, al (master PIC EOI)
+			0xE4, 0x64,             // in al, 0x64
+			0x24, 0x21,             // and al, 0x21 (OBF + AUX)
+			0x3C, 0x21,             // cmp al, 0x21
+			0x75, 0x13,             // jne +19 (skip callback)
+			0xE4, 0x60,             // in al, 0x60 (byte in AL)
+			0xFE, 0x38, CB_INT74,   // HLE callback: consumes AL; CF=1 if full packet + handler ready
+			0x73, 0x0C,             // jnc +12 (skip far call)
+			0x50, 0x53, 0x51, 0x52, // push status, dx, dy, z (IBM PS/2 BIOS convention)
+			0x2E, 0xFF, 0x1E, INT74_CB_PTR_OFF & 0xFF, (INT74_CB_PTR_OFF >> 8) & 0xFF, // call far cs:[0xEF80]
+			0x83, 0xC4, 0x08,       // add sp, 8 (caller cleans args; handler returns with RETF)
+			0x07, 0x1F,             // pop es, ds
+			0x5D, 0x5F, 0x5E,       // pop bp, di, si
+			0x5A, 0x59, 0x5B, 0x58, // pop dx, cx, bx, ax
+			0xCF,                   // iret
+		]);
+		this.memory.setInterruptVector(0x74, BIOS_ROM_SEG, INT74_ROM_OFF);
 	}
 
 	attachDosExtenders(extenders: DosExtenders): void {
@@ -1972,13 +2008,35 @@ export class PcBios {
 			cpu.setInterruptCarry(false);
 			return;
 		}
-		if (ah === 0xC2) { // PS/2 Pointing Device BIOS (needed by Win95 VBMOUSE.EXE / VBMOUSE.DRV)
+		if (ah === 0xC2) { // PS/2 Pointing Device BIOS (used by Win3.1 MOUSE.DRV, Win95/98/ME VMOUSE.VXD, DOS drivers)
 			const al = cpu.al;
-			if (al === 0x01) { // Reset pointing device
+			if (al === 0x00) { // Enable/Disable pointing device (BH=00 disable, BH=01 enable)
+				if (cpu.bh === 0x01) {
+					this.ps2PacketBuf.length = 0;
+					this.memory.enablePs2AuxMouse();
+				} else if (cpu.bh === 0x00) {
+					this.ps2PacketBuf.length = 0;
+					this.memory.setPs2AuxState(this.memory.isAuxEnabled(), false);
+				}
+			} else if (al === 0x01) { // Reset pointing device
+				this.ps2PacketBuf.length = 0;
+				this.ps2HandlerSeg = 0;
+				this.ps2HandlerOff = 0;
+				this.ps2PacketSize = 3;
+				this.memory.setPs2AuxState(true, false);
 				cpu.bh = 0xAA;
 				cpu.bl = 0x00;
 			} else if (al === 0x04) { // Get device type
 				cpu.bh = 0x00; // Standard PS/2 mouse
+			} else if (al === 0x05) { // Initialize pointing device (BH = packet size, 1..8)
+				this.ps2PacketSize = Math.max(1, Math.min(8, cpu.bh || 3));
+				this.ps2PacketBuf.length = 0;
+				this.memory.setPs2AuxState(true, this.memory.isAuxReporting(), true);
+			} else if (al === 0x07) { // Set pointing device handler address (ES:BX)
+				this.ps2HandlerSeg = cpu.es & 0xFFFF;
+				this.ps2HandlerOff = cpu.bx & 0xFFFF;
+				this.ps2PacketBuf.length = 0;
+				this.memory.setPs2AuxState(true, this.memory.isAuxReporting(), true);
 			}
 			cpu.ah = 0;
 			cpu.setInterruptCarry(false);
@@ -1991,6 +2049,44 @@ export class PcBios {
 		}
 		cpu.ah = 0x86;
 		cpu.setInterruptCarry(true);
+	}
+
+	// INT 74h (IRQ 12): Consume the PS/2 auxiliary byte already read into AL by the ROM stub
+	// (so V86 I/O port traps on 0x64/0x60 fire normally) and prepare BIOS callback invocation.
+	private handleInt74(cpu: Cpu16): void {
+		const byte = cpu.al & 0xFF;
+		// Standard PS/2 packet byte 0 always has bit 3 set; drop out-of-sync leading bytes.
+		if (this.ps2PacketBuf.length === 0 && (byte & 0x08) === 0) {
+			cpu.setFlag(1, false);
+			return;
+		}
+		this.ps2PacketBuf.push(byte);
+		if (this.ps2PacketBuf.length < this.ps2PacketSize) {
+			cpu.setFlag(1, false);
+			return;
+		}
+		const b0 = this.ps2PacketBuf[0] ?? 0;
+		const b1 = this.ps2PacketBuf[1] ?? 0;
+		const b2 = this.ps2PacketBuf[2] ?? 0;
+		const b3 = this.ps2PacketBuf[3] ?? 0;
+		this.ps2PacketBuf.length = 0;
+
+		if (this.ps2HandlerSeg === 0 && this.ps2HandlerOff === 0) {
+			cpu.setFlag(1, false);
+			return;
+		}
+
+		const ptrPhys = (BIOS_ROM_SEG << 4) + INT74_CB_PTR_OFF;
+		this.memory.writeRom8(ptrPhys, this.ps2HandlerOff & 0xFF);
+		this.memory.writeRom8(ptrPhys + 1, (this.ps2HandlerOff >> 8) & 0xFF);
+		this.memory.writeRom8(ptrPhys + 2, this.ps2HandlerSeg & 0xFF);
+		this.memory.writeRom8(ptrPhys + 3, (this.ps2HandlerSeg >> 8) & 0xFF);
+
+		cpu.ax = b0 & 0xFF;
+		cpu.bx = b1 & 0xFF;
+		cpu.cx = b2 & 0xFF;
+		cpu.dx = b3 & 0xFF;
+		cpu.setFlag(1, true);
 	}
 
 	// INT 16h: Keyboard BIOS
@@ -2312,6 +2408,10 @@ export class PcBios {
 		currentVbeMode: number;
 		consoleOutput: string;
 		mouse: MouseState;
+		ps2HandlerSeg?: number;
+		ps2HandlerOff?: number;
+		ps2PacketSize?: number;
+		ps2PacketBuf?: number[];
 		extraDiskDirtySectors: Array<{ drive: number; sectors: DirtySectorEntry[] }>;
 	} {
 		const extraDiskDirtySectors: Array<{ drive: number; sectors: DirtySectorEntry[] }> = [];
@@ -2342,6 +2442,10 @@ export class PcBios {
 				lastReleaseX: [...this.mouse.lastReleaseX] as [number, number, number],
 				lastReleaseY: [...this.mouse.lastReleaseY] as [number, number, number],
 			},
+			ps2HandlerSeg: this.ps2HandlerSeg & 0xFFFF,
+			ps2HandlerOff: this.ps2HandlerOff & 0xFFFF,
+			ps2PacketSize: this.ps2PacketSize,
+			ps2PacketBuf: [...this.ps2PacketBuf],
 			extraDiskDirtySectors,
 		};
 	}
@@ -2350,6 +2454,10 @@ export class PcBios {
 		this.lastDiskStatus = state.lastDiskStatus & 0xFF;
 		this.currentVbeMode = state.currentVbeMode & 0xFFFF;
 		this.consoleOutput = state.consoleOutput ?? '';
+		this.ps2HandlerSeg = (state.ps2HandlerSeg ?? 0) & 0xFFFF;
+		this.ps2HandlerOff = (state.ps2HandlerOff ?? 0) & 0xFFFF;
+		this.ps2PacketSize = Math.max(1, Math.min(8, state.ps2PacketSize ?? 3));
+		this.ps2PacketBuf = Array.isArray(state.ps2PacketBuf) ? [...state.ps2PacketBuf] : [];
 		if (state.mouse) {
 			const m = this.mouse;
 			const s = state.mouse;

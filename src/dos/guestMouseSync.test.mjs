@@ -208,7 +208,8 @@ test('4. Snapshot detection finds exact kernel cursor addresses across Windows s
 		{ name: 'win101', kind: 'win16-user', addr: 0x00026995 },
 		{ name: 'win203', kind: 'win16-user', addr: 0x0002cb8d },
 		{ name: 'win30', kind: 'win16-user', addr: 0x0003437d },
-		{ name: 'win95', kind: 'win16-user', addr: 0x011d40d4 },
+		{ name: 'win31', kind: 'win16-user', addr: 0x00045737 },
+		{ name: 'win95', kind: 'win16-user', addr: 0x011d90d4 },
 		{ name: 'win98', kind: 'win16-user', addr: 0x0044f596 },
 		{ name: 'winme', kind: 'win16-user', addr: 0x01e1a596 },
 		{ name: 'win2k', kind: 'winnt-win32k', addr: 0x039c39e8 },
@@ -236,11 +237,13 @@ test('4. Snapshot detection finds exact kernel cursor addresses across Windows s
 	}
 });
 
-test('5. Live snapshot verification: exact pixel cursor sync on win101, win203, win30, and win2k', () => {
+test('5. Live snapshot verification: exact pixel cursor sync on win101, win203, win30, win31, win98, and win2k', () => {
 	const liveTargets = [
 		{ name: 'win101', points: [[123, 234], [456, 300], [0, 0], [639, 349]] },
 		{ name: 'win203', points: [[123, 234], [456, 321], [0, 0], [639, 479]] },
 		{ name: 'win30', points: [[123, 234], [456, 321], [0, 0], [639, 479]] },
+		{ name: 'win31', points: [[123, 234], [456, 321], [0, 0], [1023, 767]] },
+		{ name: 'win98', points: [[123, 234], [456, 321], [25, 450], [639, 479]], stepCycles: 250_000, stepFrames: 40 },
 		{ name: 'win2k', points: [[123, 234], [456, 321], [0, 0], [639, 479]] },
 	];
 
@@ -249,15 +252,28 @@ test('5. Live snapshot verification: exact pixel cursor sync on win101, win203, 
 		const vm = loadSnapshotMachine(spec.name);
 		if (!vm) continue;
 
+		const cycles = spec.stepCycles ?? 50_000;
+		const frames = spec.stepFrames ?? 25;
 		const step = (n) => {
 			for (let i = 0; i < n; i++) {
 				vm.inPortMouse.tick();
-				vm.stepFrame(50_000);
+				vm.stepFrame(cycles);
 			}
 		};
 
 		step(10);
 		const sync = new GuestKernelMouseSync({ scanIntervalMs: 0 });
+		sync.detect(vm.memory.ram, vm.getScreenSize().width, vm.getScreenSize().height, true);
+
+		// Verify relative mouse movement also moves the guest cursor
+		const relBefore = sync.readCursor(vm.memory.ram);
+		vm.moveMouseDelta(4, 4, 0);
+		step(frames);
+		const relAfter = sync.readCursor(vm.memory.ram);
+		assert.ok(
+			relBefore && relAfter && (relAfter.x !== relBefore.x || relAfter.y !== relBefore.y),
+			`${spec.name}: relative moveMouseDelta must move guest cursor (${JSON.stringify(relBefore)} -> ${JSON.stringify(relAfter)})`,
+		);
 
 		for (const [tx, ty] of spec.points) {
 			const beforeFrame = {
@@ -267,7 +283,7 @@ test('5. Live snapshot verification: exact pixel cursor sync on win101, win203, 
 			};
 
 			assert.equal(sync.apply(vm, tx, ty, 0), true, `${spec.name}: apply(${tx}, ${ty}) must succeed`);
-			step(25);
+			step(frames);
 
 			const pos = sync.readCursor(vm.memory.ram);
 			assert.deepEqual(
@@ -285,5 +301,5 @@ test('5. Live snapshot verification: exact pixel cursor sync on win101, win203, 
 		verified++;
 	}
 
-	assert.ok(verified >= 3, `expected at least 3 live snapshots verified, got ${verified}`);
+	assert.ok(verified >= 4, `expected at least 4 live snapshots verified, got ${verified}`);
 });

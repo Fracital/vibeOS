@@ -286,8 +286,21 @@ export function createView(context: ViewContext): ViewProgram {
 	}
 
 	iconPreviewButton.connect('clicked', () => {
-		iconEntry.input.focus();
-		iconEntry.input.select();
+		const openChooser = (globalThis as Record<string, unknown>).__vibeosOpenIconChooser as
+			| ((initialIcon?: string) => Promise<string | null>)
+			| undefined;
+		if (!openChooser) {
+			iconEntry.input.focus();
+			iconEntry.input.select();
+			return;
+		}
+		void openChooser(iconEntry.getText().trim()).then(chosen => {
+			if (chosen !== null) {
+				iconEntry.setText(chosen);
+				scheduleIconLookup(chosen);
+				updateComplete();
+			}
+		});
 	});
 
 	cancelBtn.connect('clicked', () => cancel());

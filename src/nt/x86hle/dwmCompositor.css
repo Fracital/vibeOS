@@ -507,122 +507,175 @@
 /* ========================================================================== */
 
 .w32-dwm-win[data-dwm-style='aero-glass'] {
-	padding: 0 8px 8px 8px;
-	border-radius: 6px;
-	border: 1px solid rgba(255, 255, 255, 0.65);
-	backdrop-filter: blur(12px) saturate(1.45);
-	-webkit-backdrop-filter: blur(12px) saturate(1.45);
-	background:
+	padding: 0 7px 7px 7px;
+	border-radius: 6px 6px 5px 5px;
+	border: 1px solid rgba(20, 38, 56, 0.72);
+	backdrop-filter: blur(14px) saturate(1.8);
+	-webkit-backdrop-filter: blur(14px) saturate(1.8);
+	background-color: rgba(185, 209, 234, 0.58);
+	background-image:
 		linear-gradient(
-			125deg,
-			rgba(255, 255, 255, 0.44) 0%,
-			rgba(255, 255, 255, 0.14) 24%,
-			rgba(255, 255, 255, 0.04) 48%,
-			rgba(255, 255, 255, 0.24) 64%,
-			rgba(255, 255, 255, 0.06) 100%
+			180deg,
+			rgba(255, 255, 255, 0.42) 0%,
+			rgba(255, 255, 255, 0.14) 18px,
+			rgba(255, 255, 255, 0.04) 28px,
+			rgba(255, 255, 255, 0.1) 100%
 		),
-		var(--dwm-colorization, rgba(116, 184, 252, 0.56));
+		url('/icons/windows-real/win7-aero/aero-reflection.png');
+	background-size:
+		100% 100%,
+		480px 360px;
+	background-repeat: no-repeat, repeat;
+	background-position:
+		0 0,
+		top right;
 	box-shadow:
-		inset 0 0 0 1px rgba(0, 0, 0, 0.45),
-		0 0 0 1px rgba(0, 0, 0, 0.45),
-		0 10px 28px rgba(0, 0, 0, 0.42);
-	font-family: 'Segoe UI', 'Open Sans', Tahoma, sans-serif;
+		inset 0 0 0 1px rgba(255, 255, 255, 0.65),
+		inset 0 1px 0 rgba(255, 255, 255, 0.85),
+		0 12px 32px rgba(0, 0, 0, 0.48),
+		0 2px 8px rgba(0, 0, 0, 0.28);
+	font-family: 'Segoe UI', Tahoma, sans-serif;
 	font-size: 12px;
 }
 
 .w32-dwm-win[data-dwm-style='aero-glass'][data-active='false'] {
-	background:
-		linear-gradient(125deg, rgba(255, 255, 255, 0.36) 0%, rgba(255, 255, 255, 0.12) 100%),
-		rgba(195, 214, 232, 0.45);
+	border-color: rgba(34, 52, 70, 0.46);
+	backdrop-filter: blur(12px) saturate(1.35);
+	-webkit-backdrop-filter: blur(12px) saturate(1.35);
+	background-color: rgba(215, 228, 242, 0.48);
+	background-image:
+		linear-gradient(
+			180deg,
+			rgba(255, 255, 255, 0.34) 0%,
+			rgba(255, 255, 255, 0.12) 24px,
+			rgba(255, 255, 255, 0.06) 100%
+		),
+		url('/icons/windows-real/win7-aero/aero-reflection.png');
 	box-shadow:
-		inset 0 0 0 1px rgba(0, 0, 0, 0.3),
-		0 0 0 1px rgba(0, 0, 0, 0.32),
-		0 6px 16px rgba(0, 0, 0, 0.24);
+		inset 0 0 0 1px rgba(255, 255, 255, 0.55),
+		0 6px 18px rgba(0, 0, 0, 0.25);
 }
 
 .w32-dwm-win[data-dwm-style='aero-glass'] .w32-dwm-titlebar {
 	height: 28px;
-	padding: 0 0 0 2px;
+	padding: 0 112px 0 2px;
 	color: #000000;
+	font-weight: 400;
 	text-shadow:
 		0 0 8px rgba(255, 255, 255, 0.95),
-		0 0 12px rgba(255, 255, 255, 0.85);
+		0 0 4px rgba(255, 255, 255, 0.95);
+}
+
+.w32-dwm-win[data-dwm-style='aero-glass'][data-active='false'] .w32-dwm-titlebar {
+	color: rgba(0, 0, 0, 0.72);
 }
 
 .w32-dwm-win[data-dwm-style='aero-glass'] .w32-dwm-controls {
 	position: absolute;
 	top: 0;
-	right: -2px;
+	right: 0;
 	align-self: flex-start;
 	gap: 0;
-	border: 1px solid rgba(36, 56, 76, 0.62);
-	border-top: 0;
-	border-radius: 0 0 5px 5px;
-	overflow: hidden;
-	box-shadow: 0 1px 0 rgba(255, 255, 255, 0.55);
+	border: 0;
+	border-radius: 0;
+	overflow: visible;
+	box-shadow: none;
 }
 
 .w32-dwm-win[data-dwm-style='aero-glass'] .w32-dwm-btn {
-	height: 18px;
-	color: #ffffff;
-	font-size: 11px;
-	font-weight: 700;
-	text-shadow: 0 1px 2px rgba(0, 0, 0, 0.65);
-	border-right: 1px solid rgba(36, 56, 76, 0.45);
-	background: linear-gradient(
-		180deg,
-		rgba(255, 255, 255, 0.48) 0%,
-		rgba(255, 255, 255, 0.16) 49%,
-		rgba(16, 42, 72, 0.24) 50%,
-		rgba(180, 224, 255, 0.28) 100%
-	);
+	height: 20px;
+	border: 0;
+	background-color: transparent;
+	background-repeat: no-repeat;
+	background-position: center;
+	background-size: 100% 100%;
+	box-shadow: none;
+	font-size: 0;
+	color: transparent;
+}
+
+.w32-dwm-win[data-dwm-style='aero-glass'] .w32-dwm-btn .w32-dwm-btn-glyph {
+	display: none;
 }
 
 .w32-dwm-win[data-dwm-style='aero-glass'] .w32-dwm-btn-min {
 	width: 29px;
+	background-image: url('/icons/windows-real/win7-aero/caption-min-normal.png');
+}
+
+.w32-dwm-win[data-dwm-style='aero-glass'][data-active='false'] .w32-dwm-btn-min {
+	background-image: url('/icons/windows-real/win7-aero/caption-min-inactive.png');
+}
+
+.w32-dwm-win[data-dwm-style='aero-glass'] .w32-dwm-btn-min:hover {
+	background-image: url('/icons/windows-real/win7-aero/caption-min-hover.png');
+	filter: drop-shadow(0 0 5px rgba(72, 186, 255, 0.7));
+}
+
+.w32-dwm-win[data-dwm-style='aero-glass'] .w32-dwm-btn-min:active {
+	background-image: url('/icons/windows-real/win7-aero/caption-min-pressed.png');
+	filter: none;
 }
 
 .w32-dwm-win[data-dwm-style='aero-glass'] .w32-dwm-btn-max {
-	width: 27px;
+	width: 29px;
+	background-image: url('/icons/windows-real/win7-aero/caption-max-normal.png');
 }
 
-.w32-dwm-win[data-dwm-style='aero-glass'] .w32-dwm-btn:hover {
-	background: linear-gradient(
-		180deg,
-		rgba(218, 242, 255, 0.9) 0%,
-		rgba(116, 200, 252, 0.72) 49%,
-		rgba(36, 134, 214, 0.8) 50%,
-		rgba(128, 224, 255, 0.85) 100%
-	);
-	box-shadow: 0 0 10px rgba(94, 200, 255, 0.85);
+.w32-dwm-win[data-dwm-style='aero-glass'][data-active='false'] .w32-dwm-btn-max {
+	background-image: url('/icons/windows-real/win7-aero/caption-max-inactive.png');
+}
+
+.w32-dwm-win[data-dwm-style='aero-glass'] .w32-dwm-btn-max:hover {
+	background-image: url('/icons/windows-real/win7-aero/caption-max-hover.png');
+	filter: drop-shadow(0 0 5px rgba(72, 186, 255, 0.7));
+}
+
+.w32-dwm-win[data-dwm-style='aero-glass'] .w32-dwm-btn-max:active {
+	background-image: url('/icons/windows-real/win7-aero/caption-max-pressed.png');
+	filter: none;
+}
+
+.w32-dwm-win[data-dwm-style='aero-glass'][data-maximized='true'] .w32-dwm-btn-max {
+	background-image: url('/icons/windows-real/win7-aero/caption-restore-normal.png');
+}
+
+.w32-dwm-win[data-dwm-style='aero-glass'][data-maximized='true'][data-active='false'] .w32-dwm-btn-max {
+	background-image: url('/icons/windows-real/win7-aero/caption-restore-inactive.png');
+}
+
+.w32-dwm-win[data-dwm-style='aero-glass'][data-maximized='true'] .w32-dwm-btn-max:hover {
+	background-image: url('/icons/windows-real/win7-aero/caption-restore-hover.png');
+	filter: drop-shadow(0 0 5px rgba(72, 186, 255, 0.7));
+}
+
+.w32-dwm-win[data-dwm-style='aero-glass'][data-maximized='true'] .w32-dwm-btn-max:active {
+	background-image: url('/icons/windows-real/win7-aero/caption-restore-pressed.png');
+	filter: none;
 }
 
 .w32-dwm-win[data-dwm-style='aero-glass'] .w32-dwm-btn-close {
-	width: 47px;
-	border-right: 0;
-	background: linear-gradient(
-		180deg,
-		#ee998e 0%,
-		#d6584b 49%,
-		#c73832 50%,
-		#b7271c 100%
-	);
+	width: 49px;
+	background-image: url('/icons/windows-real/win7-aero/caption-close-normal.png');
+}
+
+.w32-dwm-win[data-dwm-style='aero-glass'][data-active='false'] .w32-dwm-btn-close {
+	background-image: url('/icons/windows-real/win7-aero/caption-close-inactive.png');
 }
 
 .w32-dwm-win[data-dwm-style='aero-glass'] .w32-dwm-btn-close:hover {
-	background: linear-gradient(
-		180deg,
-		#ffb7ad 0%,
-		#f35c47 49%,
-		#e04343 50%,
-		#cf1f0e 100%
-	);
-	box-shadow: 0 0 12px rgba(224, 67, 67, 0.92);
+	background-image: url('/icons/windows-real/win7-aero/caption-close-hover.png');
+	filter: drop-shadow(0 0 6px rgba(232, 56, 36, 0.85));
+}
+
+.w32-dwm-win[data-dwm-style='aero-glass'] .w32-dwm-btn-close:active {
+	background-image: url('/icons/windows-real/win7-aero/caption-close-pressed.png');
+	filter: none;
 }
 
 .w32-dwm-win[data-dwm-style='aero-glass'] .w32-dwm-client {
-	border: 1px solid rgba(0, 0, 0, 0.45);
-	box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.65);
+	border: 1px solid rgba(20, 38, 56, 0.55);
+	box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.55);
 }
 
 /* ========================================================================== */

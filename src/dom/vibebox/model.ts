@@ -503,7 +503,6 @@ const PRESET_SEEDS: PresetSeed[] = [
 		memoryMb: 256,
 		vgaMemoryMb: 16,
 		bootOrder: ['hda', 'fda', 'cdrom'],
-		stateImageUrl: '/vibedos-states/winnt4.vds.br',
 		storage: {
 			hda: {
 				kind: 'hda',
@@ -556,7 +555,6 @@ const PRESET_SEEDS: PresetSeed[] = [
 		vgaMemoryMb: 16,
 		acpi: false,
 		bootOrder: ['hda', 'cdrom', 'fda'],
-		stateImageUrl: '/vibedos-states/winxp.vds.br',
 		storage: {
 			hda: {
 				kind: 'hda',

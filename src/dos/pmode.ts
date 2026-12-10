@@ -38,6 +38,7 @@ export interface SegmentReg {
 	limit: number;
 	access: number;
 	granularity: number;
+	avl?: boolean;
 	is32: boolean;
 	isLong?: boolean;
 	dpl: number;
@@ -230,6 +231,7 @@ export function loadSegmentDescriptor(
 	const type = access & 0x0F;
 	const dpl = (access >>> 5) & 3;
 	const present = (access & 0x80) !== 0;
+	const avl = ((hi >>> 20) & 1) !== 0;
 	const isLong = ((hi >>> 21) & 1) !== 0;
 	const is32 = ((hi >>> 22) & 1) !== 0;
 
@@ -239,6 +241,7 @@ export function loadSegmentDescriptor(
 		limit,
 		access,
 		granularity,
+		avl,
 		is32,
 		isLong,
 		dpl,

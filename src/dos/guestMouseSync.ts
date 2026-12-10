@@ -14,8 +14,10 @@ const KNOWN_WIN16_USER_OFFSETS: readonly number[] = [
 	0x00026995, // Windows 1.01
 	0x0002cb8d, // Windows 2.03
 	0x0003437d, // Windows 3.0
+	0x00045737, // Windows 3.1
 	0x0044f596, // Windows 98 SE
 	0x011d40d4, // Windows 95
+	0x011d90d4, // Windows 95 (regenerated snapshot)
 	0x01e1a596, // Windows ME
 ];
 

@@ -1710,7 +1710,7 @@ export function launchVmRuntime(
 				const fitToWindow = seamlessMode || scaledMode || (autoResizeGuest && scalePercent === 100);
 				viewport.classList.toggle('vibebox-scaled', fitToWindow);
 
-				if (session.isRemote()) {
+				if (session.isRemote() || session instanceof VibeDosSession) {
 					viewport.style.overflow = 'hidden';
 					screenEl.style.width = '100%';
 					screenEl.style.height = '100%';
@@ -3956,6 +3956,8 @@ export function launchVmRuntime(
 											showStatus('Running');
 											syncPauseOverlay();
 											updateWindowTitle();
+											userResizedWindow = false;
+											if (!scaledMode && autoResizeGuest) adjustWindowSize(true);
 											applyDisplayScale();
 											focusVmDisplay();
 										}

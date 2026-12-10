@@ -23,7 +23,7 @@ import { openGnomeDisks } from './gnomeDisks';
 import { openRistrettoWindow } from './ristretto';
 import { openRemminaWindow } from './remmina';
 import { launchStandaloneEmulator } from './emulator';
-import { openBundledWin32App, openEmulatedWinXpApp, openSupermiumWin32App } from './win32Runner';
+import { openBundledWin32App, openEmulatedWinXpApp, openSupermiumWin32App, withWin32CompatProfile } from './win32Runner';
 import {
 	createKernelDesktop,
 	getKernelOsTheme,
@@ -273,58 +273,78 @@ export function openKernelWindowsDesktop(
 				container: host,
 				profile,
 				onShutdown: () => win.close(),
-				onLaunchApp: (rawAppId, _compatProfile, args) => {
+				onLaunchApp: (rawAppId, compatProfile, args) => {
 					const trimmed = rawAppId.trim();
 					if (!trimmed) return;
 					const lower = trimmed.toLowerCase();
 					const dwmApi = session ? createDwmDesktopApiProxy(api, session) : api;
-					if (lower.startsWith('explorer:')) {
-						const edition = lower.slice('explorer:'.length) || profile;
-						const editionTitle =
-							edition === 'win11' || edition === 'win10' || edition === 'win81'
-								? 'File Explorer'
-								: 'Windows Explorer';
-						openEmulatedWinXpApp(
-							dwmApi,
-							{
-								id: `explorer-${edition}`,
-								title: editionTitle,
-								exePath: 'WINDOWS/explorer.exe',
-								icon: winxpIcon('system-file-manager.png'),
-								width: 780,
-								height: 540,
-							},
-							args ? [args] : []
-						);
-						return;
-					}
-					const resolvedId = KERNEL_DESKTOP_APP_ALIASES[lower] ?? trimmed;
-					if (resolvedId === 'winxp-cmd' || resolvedId === 'terminal') {
-						const isWin11 = profile === 'win11';
-						openEmulatedWinXpApp(
-							dwmApi,
-							{
-								id: 'winxp-cmd',
-								title: isWin11 ? 'Windows Terminal' : 'Command Prompt',
-								exePath: 'WINDOWS/system32/cmd.exe',
-								icon: winxpIcon('utilities-terminal.png'),
-								cwd: 'C:\\',
-								width: 690,
-								height: 450,
-								consoleStyle: isWin11 ? 'win11-terminal' : 'classic',
-							},
-							args ? [args] : []
-						);
-						return;
-					}
-					if (resolvedId === 'browser') {
-						api.openBrowser(args);
-						return;
-					}
-					const app = vibeosApplications(dwmApi).find((item) => item.id === resolvedId);
-					if (app) {
-						app.launch(args ? [args] : []);
-					}
+					withWin32CompatProfile(compatProfile, () => {
+						if (lower.startsWith('explorer:')) {
+							const edition = lower.slice('explorer:'.length) || profile;
+							const editionTitle =
+								edition === 'win11' || edition === 'win10' || edition === 'win81'
+									? 'File Explorer'
+									: 'Windows Explorer';
+							const remoteExplorerEditions = new Set(['win7', 'win81', 'win10', 'win11']);
+							if (remoteExplorerEditions.has(edition)) {
+								openBundledWin32App(dwmApi, {
+									id: `explorer-${edition}`,
+									title: editionTitle,
+									exeUrl: `https://pages.eli.gift/vibedos/explorers/${edition}/explorer.exe`,
+									exeName: 'explorer.exe',
+									args: args ? [args] : [],
+									cwd: 'C:\\Windows',
+									icon: winxpIcon('system-file-manager.png'),
+									width: 780,
+									height: 540,
+									compatProfile,
+								});
+								return;
+							}
+							openEmulatedWinXpApp(
+								dwmApi,
+								{
+									id: `explorer-${edition}`,
+									title: editionTitle,
+									exePath: 'WINDOWS/explorer.exe',
+									icon: winxpIcon('system-file-manager.png'),
+									width: 780,
+									height: 540,
+									compatProfile,
+								},
+								args ? [args] : []
+							);
+							return;
+						}
+						const resolvedId = KERNEL_DESKTOP_APP_ALIASES[lower] ?? trimmed;
+						if (resolvedId === 'winxp-cmd' || resolvedId === 'terminal') {
+							const isWin11 = profile === 'win11';
+							openEmulatedWinXpApp(
+								dwmApi,
+								{
+									id: 'winxp-cmd',
+									title: isWin11 ? 'Windows Terminal' : 'Command Prompt',
+									exePath: 'WINDOWS/system32/cmd.exe',
+									icon: winxpIcon('utilities-terminal.png'),
+									cwd: 'C:\\',
+									width: 690,
+									height: 450,
+									consoleStyle: isWin11 ? 'win11-terminal' : 'classic',
+									compatProfile,
+								},
+								args ? [args] : []
+							);
+							return;
+						}
+						if (resolvedId === 'browser') {
+							api.openBrowser(args);
+							return;
+						}
+						const app = vibeosApplications(dwmApi).find((item) => item.id === resolvedId);
+						if (app) {
+							app.launch(args ? [args] : []);
+						}
+					});
 				},
 			});
 
@@ -2486,8 +2506,8 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 						title: 'Task Manager',
 						exePath: 'WINDOWS/system32/taskmgr.exe',
 						icon: winxpIcon('utilities-system-monitor.png'),
-						width: 520,
-						height: 460,
+						width: 540,
+						height: 530,
 					},
 					args
 				),

@@ -404,8 +404,8 @@ const RENDERER_CSS = `
 	box-shadow: inset 0 -1px 0 var(--w32-light);
 	display: flex;
 	align-items: center;
-	padding: 0 2px;
-	gap: 1px;
+	padding: 0 2px 1px 2px;
+	gap: 0;
 	z-index: 50;
 	overflow: visible;
 }
@@ -413,10 +413,10 @@ const RENDERER_CSS = `
 	position: relative;
 	display: inline-flex;
 	align-items: center;
-	height: 100%;
-	padding: 0 6px;
+	height: 17px;
+	padding: 0 5px 1px 5px;
 	font-size: 11px;
-	line-height: 1;
+	line-height: 16px;
 	color: #000000;
 	cursor: default;
 	white-space: nowrap;
@@ -596,9 +596,14 @@ const RENDERER_CSS = `
 	pointer-events: none;
 }
 .w32-groupbox > legend {
-	padding: 0 3px;
+	padding: 0 4px;
+	margin-left: 4px;
 	font-size: 11px;
+	line-height: 13px;
 	color: #000000;
+	background: var(--w32-face);
+	position: relative;
+	z-index: 1;
 }
 .w32-edit {
 	background: #ffffff;

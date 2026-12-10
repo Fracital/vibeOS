@@ -831,7 +831,17 @@ export interface Win32HleCallbacks {
 	onConsoleTitleChange?: (title: string) => void;
 }
 
-export type Win32CompatProfile = 'win95' | 'win98' | 'winme' | 'winnt4' | 'win2k' | 'winxp';
+export type Win32CompatProfile =
+	| 'win95'
+	| 'win98'
+	| 'winme'
+	| 'winnt4'
+	| 'win2k'
+	| 'winxp'
+	| 'win7'
+	| 'win81'
+	| 'win10'
+	| 'win11';
 
 export interface Win32CompatVersionInfo {
 	profile: Win32CompatProfile;
@@ -925,6 +935,58 @@ export const WIN32_COMPAT_PROFILES: Readonly<Record<Win32CompatProfile, Win32Com
 		suiteMask: 0x0100,
 		productType: 1,
 		totalPhysMb: 1024,
+	},
+	win7: {
+		profile: 'win7',
+		majorVersion: 6,
+		minorVersion: 1,
+		buildNumber: 7601,
+		platformId: 2,
+		csdVersion: 'Service Pack 1',
+		servicePackMajor: 1,
+		servicePackMinor: 0,
+		suiteMask: 0x0100,
+		productType: 1,
+		totalPhysMb: 4096,
+	},
+	win81: {
+		profile: 'win81',
+		majorVersion: 6,
+		minorVersion: 3,
+		buildNumber: 9600,
+		platformId: 2,
+		csdVersion: '',
+		servicePackMajor: 0,
+		servicePackMinor: 0,
+		suiteMask: 0x0100,
+		productType: 1,
+		totalPhysMb: 4096,
+	},
+	win10: {
+		profile: 'win10',
+		majorVersion: 10,
+		minorVersion: 0,
+		buildNumber: 19045,
+		platformId: 2,
+		csdVersion: '',
+		servicePackMajor: 0,
+		servicePackMinor: 0,
+		suiteMask: 0x0100,
+		productType: 1,
+		totalPhysMb: 8192,
+	},
+	win11: {
+		profile: 'win11',
+		majorVersion: 10,
+		minorVersion: 0,
+		buildNumber: 22621,
+		platformId: 2,
+		csdVersion: '',
+		servicePackMajor: 0,
+		servicePackMinor: 0,
+		suiteMask: 0x0100,
+		productType: 1,
+		totalPhysMb: 16384,
 	},
 };
 
@@ -1159,6 +1221,7 @@ export class Win32HleSubsystem {
 	]);
 	private nextOsfFd = 3;
 	inCooperativeThread = false;
+	hasSuspendedGuiThread = false;
 	callbackDepth = 0;
 	activeModalDialog: { hwnd: number; dlgProc: number; argCount: number } | null = null;
 	private readonly registeredMessages = new Map<string, number>();
@@ -6439,7 +6502,29 @@ export class Win32HleSubsystem {
 
 			case 'WaitForSingleObject': {
 				const hHandle = this.readArg(cpu, 0);
-				const dwMilliseconds = this.readArg(cpu, 1);
+				const dwMilliseconds = this.readArg(cpu, 1) >>> 0;
+				if (
+					dwMilliseconds > 0 &&
+					this.interactiveMode &&
+					this.callbackDepth === 0 &&
+					!this.inCooperativeThread &&
+					this.hasSuspendedGuiThread
+				) {
+					// Poll non-blockingly first; if still unsignaled (e.g. waiting for a live
+					// cooperative GUI thread to exit or signal an event), yield this frame with
+					// EIP still at WaitForSingleObject so the GUI thread can keep pumping.
+					const pollRes = await this.threads.waitForSingleObject(
+						hHandle,
+						0,
+						this.threads.getCurrentTid(),
+					);
+					if (pollRes === 0x0000_0102 /* WAIT_TIMEOUT */) {
+						this.waitingForMessage = true;
+						return;
+					}
+					this.returnStdcall(cpu, pollRes, 2);
+					return;
+				}
 				const waitRes = await this.threads.waitForSingleObject(
 					hHandle,
 					dwMilliseconds,
@@ -8200,8 +8285,10 @@ export class Win32HleSubsystem {
 						? hMenuOrId
 						: (cls && cls.menuName !== 0 ? this.loadMenuFromResource(this.mainModuleBase, cls.menuName) : 0));
 
-				const outerW = Math.max(1, rawW === CW_USEDEFAULT || rawW <= 0 || rawW > 4096 ? 320 : rawW);
-				const outerH = Math.max(1, rawH === CW_USEDEFAULT || rawH <= 0 || rawH > 4096 ? 240 : rawH);
+				const defaultW = !isChild && hWndParent === 0 ? 540 : 320;
+				const defaultH = !isChild && hWndParent === 0 ? 380 : 240;
+				const outerW = Math.max(1, rawW === CW_USEDEFAULT || rawW <= 0 || rawW > 4096 ? defaultW : rawW);
+				const outerH = Math.max(1, rawH === CW_USEDEFAULT || rawH <= 0 || rawH > 4096 ? defaultH : rawH);
 				const nc = this.computeNonClientInsets(style, hMenu !== 0, isChild || hWndParent !== 0);
 				const ncW = nc.left + nc.right;
 				const ncH = nc.top + nc.bottom;
@@ -9051,9 +9138,37 @@ export class Win32HleSubsystem {
 			case 'PeekMessageA':
 			case 'PeekMessageW': {
 				const lpMsg = this.readArg(cpu, 0);
-				const wRemoveMsg = this.readArg(cpu, 4);
+				const hWndFilter = this.readArg(cpu, 1) >>> 0;
+				const wMsgFilterMin = this.readArg(cpu, 2) >>> 0;
+				const wMsgFilterMax = this.readArg(cpu, 3) >>> 0;
+				const wRemoveMsg = this.readArg(cpu, 4) >>> 0;
 				this.pumpExpiredTimers();
 				if (this.messageQueue.length === 0) {
+					const allowPaint =
+						(wMsgFilterMin === 0 && wMsgFilterMax === 0) ||
+						(WM_PAINT >= wMsgFilterMin && WM_PAINT <= wMsgFilterMax);
+					if (allowPaint) {
+						for (const w of this.windows.values()) {
+							if (hWndFilter !== 0 && w.hwnd !== hWndFilter) continue;
+							if (w.visible && w.needsPaint && w.wndProc !== 0) {
+								if ((wRemoveMsg & 1) !== 0) {
+									w.needsPaint = false;
+								}
+								const paintMsg = {
+									hwnd: w.hwnd,
+									message: WM_PAINT,
+									wParam: 0,
+									lParam: 0,
+									time: (Date.now() - this.startTimeMs + this.virtualTimeOffsetMs) >>> 0,
+									ptX: this.cursorX,
+									ptY: this.cursorY,
+								};
+								this.writeMsgStruct(lpMsg, paintMsg);
+								this.returnStdcall(cpu, 1, 5);
+								return;
+							}
+						}
+					}
 					this.returnStdcall(cpu, 0, 5);
 					return;
 				}
@@ -11001,25 +11116,28 @@ export class Win32HleSubsystem {
 				const nCount = this.readArg(cpu, 0) >>> 0;
 				const pHandles = this.readArg(cpu, 1);
 				const dwMilliseconds = this.readArg(cpu, 3) >>> 0;
+				const dwWakeMask = this.readArg(cpu, 4) >>> 0;
 				this.pumpExpiredTimers();
 				if (this.messageQueue.length > 0) {
 					this.returnStdcall(cpu, nCount, 5);
 					return;
 				}
-				// Wake immediately if any visible window has a pending WM_PAINT.
-				for (const w of this.windows.values()) {
-					if (w.visible && w.needsPaint && w.wndProc !== 0) {
-						this.returnStdcall(cpu, nCount, 5);
-						return;
-					}
-				}
-				// Check if any waited handle is already signaled (0ms poll)
+				// Check if any waited handle is already signaled (0ms poll) before low-priority WM_PAINT.
 				if (pHandles !== 0 && nCount > 0 && nCount <= 64) {
 					for (let i = 0; i < nCount; i++) {
 						const h = this.mem.readU32(pHandles + i * 4);
 						const w = await this.threads.waitForSingleObject(h, 0, this.threads.getCurrentTid());
 						if (w === 0 /* WAIT_OBJECT_0 */) {
 							this.returnStdcall(cpu, i, 5);
+							return;
+						}
+					}
+				}
+				// Wake immediately if any visible window has a pending WM_PAINT and QS_PAINT is requested.
+				if (dwWakeMask === 0 || (dwWakeMask & 0x0020 /* QS_PAINT */) !== 0) {
+					for (const w of this.windows.values()) {
+						if (w.visible && w.needsPaint && w.wndProc !== 0) {
+							this.returnStdcall(cpu, nCount, 5);
 							return;
 						}
 					}
@@ -12870,6 +12988,21 @@ export class Win32HleSubsystem {
 				}
 				case 0x132c: // TCM_GETROWCOUNT
 					return win.tabs.items.length > 0 ? 1 : 0;
+				case 0x132f: // TCM_GETCURFOCUS
+					return win.tabs.selectedIndex;
+				case 0x1330: { // TCM_SETCURFOCUS
+					const next = wParam | 0;
+					if (next >= 0 && next < win.tabs.items.length) {
+						if ((win.style & 0x0100 /* TCS_BUTTONS */) === 0) {
+							// Standard tabs update selection and fire TCN_SELCHANGING / TCN_SELCHANGE.
+							await this.selectTabControlItem(win.hwnd, next);
+						} else {
+							win.tabs.selectedIndex = next;
+							this.emitWindowTree();
+						}
+					}
+					return 0;
+				}
 				default:
 					return 0;
 			}
@@ -20649,6 +20782,49 @@ export class Win32HleSubsystem {
 					this.mem.writeU8(pInfo + 283, 0);
 				}
 				this.returnStdcall(cpu, 0, 1); // STATUS_SUCCESS
+				return;
+			}
+
+			case 'mbstowcs': {
+				// size_t __cdecl mbstowcs(wchar_t *wcstr, const char *mbstr, size_t count)
+				const dst = this.readArg(cpu, 0);
+				const src = this.readArg(cpu, 1);
+				const count = this.readArg(cpu, 2) >>> 0;
+				const text = src !== 0 ? this.readStr(src, false, 65536) : '';
+				if (dst === 0) {
+					this.returnCdecl(cpu, text.length >>> 0);
+					return;
+				}
+				const n = Math.min(text.length, count);
+				for (let i = 0; i < n; i++) {
+					this.mem.writeU16(dst + i * 2, text.charCodeAt(i) & 0xffff);
+				}
+				if (n < count) {
+					this.mem.writeU16(dst + n * 2, 0);
+				}
+				this.returnCdecl(cpu, n >>> 0);
+				return;
+			}
+
+			case 'wcstombs': {
+				// size_t __cdecl wcstombs(char *mbstr, const wchar_t *wcstr, size_t count)
+				const dst = this.readArg(cpu, 0);
+				const src = this.readArg(cpu, 1);
+				const count = this.readArg(cpu, 2) >>> 0;
+				const text = src !== 0 ? this.readStr(src, true, 65536) : '';
+				if (dst === 0) {
+					this.returnCdecl(cpu, text.length >>> 0);
+					return;
+				}
+				const n = Math.min(text.length, count);
+				for (let i = 0; i < n; i++) {
+					const ch = text.charCodeAt(i);
+					this.mem.writeU8(dst + i, ch < 0x100 ? ch : 0x3f);
+				}
+				if (n < count) {
+					this.mem.writeU8(dst + n, 0);
+				}
+				this.returnCdecl(cpu, n >>> 0);
 				return;
 			}
 

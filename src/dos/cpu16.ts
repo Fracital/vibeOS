@@ -39,8 +39,11 @@ import {
 	createXsaveState,
 	xgetbv,
 	xrstor,
+	xrstors,
 	xsave,
+	xsavec,
 	xsaveopt,
+	xsaves,
 	xsetbv,
 	type XsaveMemory,
 	type XsaveState,
@@ -3924,11 +3927,21 @@ export class Cpu16 {
 				try {
 					const desc = loadSegmentDescriptor(this.descMem, sel, this.gdtr, this.ldtr);
 					const rpl = sel & 3;
+					const sysValid = !isSystemSegment(desc) || ((1 << desc.type) & 0xDAFE) !== 0;
 					const ok =
 						(sel & 0xFFFC) !== 0 &&
+						sysValid &&
 						(isConformingCode(desc) || (this.cpl <= desc.dpl && rpl <= desc.dpl));
 					if (ok) {
-						const ar = ((desc.access << 8) | ((desc.granularity << 23) | (desc.is32 ? 0x00400000 : 0))) >>> 0;
+						// Preserve descriptor bits 8..15 (access) and 20..23 (AVL, L, D/B, G).
+						// Win16 KRNL286/KRNL386 stores GMEM_DISCARDABLE in the AVL bit (bit 20).
+						const ar = (
+							(desc.access << 8) |
+							(desc.avl ? 0x00100000 : 0) |
+							(desc.isLong ? 0x00200000 : 0) |
+							(desc.is32 ? 0x00400000 : 0) |
+							(desc.granularity << 23)
+						) >>> 0;
 						this.setRegOp(m.reg, ar);
 						this.setFlag(FLAG_ZF, true);
 					} else {
@@ -4173,12 +4186,28 @@ export class Cpu16 {
 					};
 					try {
 						if (m.reg === 0) {
-							// FXSAVE: save x87 + SSE legacy area (RFBM = 3)
-							xsave(this.xsaveState, xmem, addr, 3, 0, { ...opts, cr4Osxsave: true });
+							// FXSAVE m512byte: requires 16-byte alignment (NOT XSAVE's 64-byte alignment) and does not touch bytes 512..575.
+							if (opts.cr0Ts) throw new CpuException(7);
+							if ((m.off & 0x0F) !== 0) throw new CpuException(EXC_GP, 0);
+							this.simd.fxsave(
+								(a, v) => this.writeMem8(m.segIdx, a >>> 0, v),
+								(a, v) => this.writeMem16(m.segIdx, a >>> 0, v),
+								(a, v) => this.writeMem32(m.segIdx, a >>> 0, v),
+								m.off >>> 0,
+								false,
+							);
 						} else if (m.reg === 1) {
-							// FXRSTOR: restore x87 + SSE legacy area (RFBM = 3)
-							xrstor(this.xsaveState, xmem, addr, 3, 0, { ...opts, cr4Osxsave: true });
-							this.simd.mxcsr = this.xsaveState.mxcsr >>> 0;
+							// FXRSTOR m512byte: requires 16-byte alignment and restores XMM0..XMM7 + x87 + MXCSR directly into SimdUnit.
+							if (opts.cr0Ts) throw new CpuException(7);
+							if ((m.off & 0x0F) !== 0) throw new CpuException(EXC_GP, 0);
+							this.simd.fxrstor(
+								(a) => this.readMem8(m.segIdx, a >>> 0),
+								(a) => this.readMem16(m.segIdx, a >>> 0),
+								(a) => this.readMem32(m.segIdx, a >>> 0),
+								m.off >>> 0,
+								false,
+							);
+							this.xsaveState.mxcsr = this.simd.mxcsr >>> 0;
 						} else if (m.reg === 4) {
 							xsave(this.xsaveState, xmem, addr, this.eax, this.edx, opts);
 						} else if (m.reg === 5) {
@@ -4412,10 +4441,37 @@ export class Cpu16 {
 				return;
 			}
 
-			// CMPXCHG8B m64 (0F C7 /1)
+			// CMPXCHG8B (0F C7 /1), XRSTORS (/3), XSAVEC (/4), XSAVES (/5)
 			case 0xC7: {
 				const m = this.decodeModRm();
-				if (m.mod === 3 || m.reg !== 1) throw new CpuException(EXC_UD);
+				if (m.mod === 3) throw new CpuException(EXC_UD);
+				if (m.reg === 3 || m.reg === 4 || m.reg === 5) {
+					const xmem = this.createXsaveMemory(m.segIdx);
+					const addr = BigInt(m.off >>> 0);
+					const opts = {
+						cr4Osxsave: (this.mmu.cr4 & (1 << 18)) !== 0,
+						cr0Ts: (this.mmu.cr0 & CR0_TS) !== 0,
+						cpl: this.cpl,
+						ia32Xss: this.msrBank.xss,
+					};
+					try {
+						if (m.reg === 3) {
+							xrstors(this.xsaveState, xmem, addr, this.eax, this.edx, opts);
+							this.simd.mxcsr = this.xsaveState.mxcsr >>> 0;
+						} else if (m.reg === 4) {
+							xsavec(this.xsaveState, xmem, addr, this.eax, this.edx, opts);
+						} else {
+							xsaves(this.xsaveState, xmem, addr, this.eax, this.edx, opts);
+						}
+					} catch (err) {
+						if (err instanceof CpuFaultError) {
+							throw new CpuException(err.vector, err.errorCode);
+						}
+						throw err;
+					}
+					return;
+				}
+				if (m.reg !== 1) throw new CpuException(EXC_UD);
 				const lo = this.readMem32(m.segIdx, m.off);
 				const hi = this.readMem32(m.segIdx, (m.off + 4) >>> 0);
 				if (lo === (this.eax >>> 0) && hi === (this.edx >>> 0)) {

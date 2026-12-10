@@ -343,11 +343,12 @@ export function showGoogleDriveDialog(
 	const syncNowBtn=new GtkButton({label:'Sync Now',visible:initial.connected,'no-show-all':true});
 	const disconnectBtn=new GtkButton({label:'Sign Out',visible:initial.connected,'no-show-all':true});
 	disconnectBtn.addCssClass('destructive-action');
-	actionRow.packStart(signInBtn);
+	dialog.getActionArea().packEnd(signInBtn);
 	actionRow.packStart(openDriveBtn);
 	actionRow.packStart(mountToggleBtn);
 	actionRow.packStart(syncNowBtn);
 	actionRow.packStart(disconnectBtn);
+	actionRow.setProperty('visible',initial.connected);
 	body.packStart(actionRow);
 
 	// Error-only feedback line (hidden unless an error occurs).

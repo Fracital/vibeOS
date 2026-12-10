@@ -306,6 +306,7 @@ class VibeDosHostApp {
 		rgba?: Uint8ClampedArray;
 	} | null = null;
 	private pendingMouseMove: { x: number; y: number; buttons: number } | null = null;
+	private mouseMoveRafId = 0;
 	private lastFrameSeq = 0;
 	private rafId = 0;
 	private telemetryTimer: ReturnType<typeof setInterval> | null = null;
@@ -1193,7 +1194,7 @@ class VibeDosHostApp {
 			case 'booted': {
 				if (this.gpuActive) {
 					if (msg.width > 0 && msg.height > 0) {
-						this.handleNativeResize(msg.width, msg.height);
+						this.handleNativeResize(msg.width, msg.height, true);
 					}
 					this.syncGpuActiveState();
 				} else if (this.sharedBridge?.isShared) {
@@ -1201,9 +1202,11 @@ class VibeDosHostApp {
 					if (meta.width > 0 && meta.height > 0) {
 						this.blitSharedFrame(meta.width, meta.height);
 						this.lastFrameSeq = meta.seq;
+						this.applyViewportFit();
 					}
 				} else if (msg.width > 0 && msg.height > 0) {
 					this.ensureCanvasSize(msg.width, msg.height);
+					this.applyViewportFit();
 				}
 				if (!this.gpuActive && !this.gpuInfo) {
 					this.gpuInfo = {
@@ -1300,10 +1303,22 @@ class VibeDosHostApp {
 			}
 
 			case 'restore-state-result': {
+				if (msg.ok && msg.width && msg.height && msg.width > 0 && msg.height > 0) {
+					this.handleNativeResize(msg.width, msg.height, true);
+					if (!this.gpuActive && this.sharedBridge?.isShared) {
+						const meta = this.sharedBridge.readFrameMeta();
+						if (meta.width > 0 && meta.height > 0) {
+							this.blitSharedFrame(meta.width, meta.height);
+							this.lastFrameSeq = meta.seq;
+						}
+					}
+				}
 				this.postToParent({
 					type: 'restore-state-result',
 					requestId: msg.requestId,
 					ok: msg.ok,
+					width: msg.width,
+					height: msg.height,
 					error: msg.error,
 				});
 				return;
@@ -1421,15 +1436,16 @@ class VibeDosHostApp {
 			cancelAnimationFrame(this.rafId);
 			this.rafId = 0;
 		}
+		this.cancelPendingMouseMoveFlush();
 		if (this.telemetryTimer !== null) {
 			clearInterval(this.telemetryTimer);
 			this.telemetryTimer = null;
 		}
 	}
 
-	private handleNativeResize(width: number, height: number): void {
+	private handleNativeResize(width: number, height: number, forceEmit = false): void {
 		if (width <= 0 || height <= 0) return;
-		if (width === this.nativeWidth && height === this.nativeHeight) return;
+		if (!forceEmit && width === this.nativeWidth && height === this.nativeHeight) return;
 		this.nativeWidth = width;
 		this.nativeHeight = height;
 		this.resetMouseSync();
@@ -1552,6 +1568,7 @@ class VibeDosHostApp {
 	}
 
 	private resetMouseSync(): void {
+		this.cancelPendingMouseMoveFlush();
 		this.mouseSynced = false;
 		this.guestMouseX = Math.floor(this.nativeWidth / 2);
 		this.guestMouseY = Math.floor(this.nativeHeight / 2);
@@ -1606,10 +1623,32 @@ class VibeDosHostApp {
 	}
 
 	private flushPendingMouseMove(): void {
+		if (this.mouseMoveRafId) {
+			cancelAnimationFrame(this.mouseMoveRafId);
+			this.mouseMoveRafId = 0;
+		}
 		const pending = this.pendingMouseMove;
 		if (!pending) return;
 		this.pendingMouseMove = null;
 		this.pushMouse(pending.x, pending.y, pending.buttons, false);
+	}
+
+	private cancelPendingMouseMoveFlush(): void {
+		if (this.mouseMoveRafId) {
+			cancelAnimationFrame(this.mouseMoveRafId);
+			this.mouseMoveRafId = 0;
+		}
+		this.pendingMouseMove = null;
+	}
+
+	private schedulePendingMouseMoveFlush(): void {
+		if (this.mouseMoveRafId !== 0) return;
+		// Schedule an on-demand animation frame so coalesced pointer moves always flush
+		// even when gpuActive=true and startLoop() has no main-thread rAF tick loop.
+		this.mouseMoveRafId = requestAnimationFrame(() => {
+			this.mouseMoveRafId = 0;
+			this.flushPendingMouseMove();
+		});
 	}
 
 	private syncGuestCursorTo(
@@ -1625,7 +1664,7 @@ class VibeDosHostApp {
 		const ty = Math.max(0, Math.min(maxY, Math.round(targetY)));
 
 		if (!this.mouseSynced || forceSync) {
-			this.pendingMouseMove = null;
+			this.cancelPendingMouseMoveFlush();
 			this.mouseSynced = true;
 			this.guestMouseX = tx;
 			this.guestMouseY = ty;
@@ -1646,12 +1685,13 @@ class VibeDosHostApp {
 		this.guestMouseY = ty;
 		if (isButtonEdge) {
 			// Button presses/releases flush immediately at the exact cursor coordinate.
-			this.pendingMouseMove = null;
+			this.cancelPendingMouseMoveFlush();
 			this.pushMouse(tx, ty, buttons, false);
 		} else {
 			// Coalesce high-frequency pointer moves to once per animation frame so
 			// 16-bit serial mouse guests (Windows 1.0/2.0/3.x) never build an IRQ4 backlog.
 			this.pendingMouseMove = { x: tx, y: ty, buttons };
+			this.schedulePendingMouseMoveFlush();
 		}
 	}
 

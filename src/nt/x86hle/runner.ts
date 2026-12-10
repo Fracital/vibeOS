@@ -22,6 +22,7 @@ import type { LiberNtSystemProvider } from './liberntDlls';
 import {
 	selectPrimaryWin32Window,
 	Win32HleSubsystem,
+	type Win32CompatProfile,
 	WM_CHAR,
 	WM_CLOSE,
 	WM_COMMAND,
@@ -257,6 +258,8 @@ export interface X86HleRunOptions {
 	netTransport?: WinNetTransport;
 	systemProvider?: LiberNtSystemProvider;
 	pid?: number;
+	compatProfile?: Win32CompatProfile;
+	resolveDllBytes?: (dllName: string) => Promise<Uint8Array | null>;
 }
 
 export interface X86HleRunResult {
@@ -345,6 +348,7 @@ export class X86HleKernel {
 	private mountedCwdWin: string | null = null;
 	private readonly maxSteps: number;
 	private readonly callbacks: X86HleKernelCallbacks;
+	private readonly customDllResolver?: (dllName: string) => Promise<Uint8Array | null>;
 	private readonly timers = new Map<string, RegisteredTimer>();
 	private lastRenderedTreeVersion = -1;
 	private suspendedGuiThread: {
@@ -395,6 +399,7 @@ export class X86HleKernel {
 		this.jit = (options.enableJit ?? true) ? new WasmJitCache(options.jitThreshold ?? 2) : null;
 		this.maxSteps = options.maxSteps ?? 10_000_000;
 		this.callbacks = options.callbacks ?? {};
+		this.customDllResolver = options.resolveDllBytes;
 
 		const userOnAudioPlay = options.callbacks?.onAudioPlay;
 		const userOnAudioPcm = options.callbacks?.onAudioPcm;
@@ -424,6 +429,7 @@ export class X86HleKernel {
 			netTransport: options.netTransport,
 			systemProvider: options.systemProvider,
 			pid: options.pid,
+			compatProfile: options.compatProfile,
 			callbacks: {
 				...options.callbacks,
 				onAudioPlay: bridgedAudioPlay,
@@ -484,6 +490,17 @@ export class X86HleKernel {
 				} catch {
 					// Ignore unreadable VFS paths during DLL search.
 				}
+			}
+		}
+		if (this.customDllResolver) {
+			try {
+				const resolved = await this.customDllResolver(dllName);
+				if (resolved && resolved.length > 0) {
+					this.mountedBundleFiles.set(base.toLowerCase(), resolved);
+					return resolved;
+				}
+			} catch {
+				// Fall through to null if custom DLL resolver fails.
 			}
 		}
 		return null;
@@ -1179,6 +1196,9 @@ export class X86HleKernel {
 					eflags: this.cpu.eflags,
 					fsBase: this.cpu.fsBase,
 				};
+				this.win32.hasSuspendedGuiThread = true;
+				// Only the child GUI thread yielded; let the main thread continue running.
+				this.win32.waitingForMessage = false;
 			}
 		} finally {
 			this.win32.inCooperativeThread = prevInThread;
@@ -1267,12 +1287,15 @@ export class X86HleKernel {
 					this.threads.exitThread(state.thread.tid, this.cpu.eax >>> 0);
 				}
 				this.suspendedGuiThread = null;
+				this.win32.hasSuspendedGuiThread = false;
 			} else {
 				state.regs.set(this.cpu.regs);
 				state.eip = this.cpu.eip;
 				state.eflags = this.cpu.eflags;
 				state.fsBase = this.cpu.fsBase;
-				this.win32.waitingForMessage = true;
+				// The GUI thread yielded to wait for messages, but the main thread may still
+				// have background work (e.g. dxdiag.exe gathering system/DirectX data).
+				this.win32.waitingForMessage = false;
 			}
 		} finally {
 			this.win32.inCooperativeThread = prevInThread;
