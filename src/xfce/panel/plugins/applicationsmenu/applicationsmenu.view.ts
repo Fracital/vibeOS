@@ -56,6 +56,7 @@ export class ApplicationsMenuView extends GtkToggleButton {
 	private readonly label: GtkLabel;
 	private readonly activateMenu: (id: string) => void;
 	private menuPopulated = false;
+	private populatedNodesJson = '';
 	private shown = false;
 
 	constructor(private readonly options: ApplicationsMenuViewOptions, activate: (id: string) => void, private readonly blockAutohide: (block: boolean) => void) {
@@ -135,8 +136,10 @@ export class ApplicationsMenuView extends GtkToggleButton {
 			}
 			if (nodes.length) {
 				this.populate(this.menu, nodes, this.activateMenu);
+				this.populatedNodesJson = JSON.stringify(nodes);
 			} else {
 				this.menu.append(new GtkMenuItem({ visible: true, label: 'Loading applications...', sensitive: false }));
+				this.populatedNodesJson = '';
 			}
 		}
 		this.shown = !atPointer;
@@ -168,16 +171,28 @@ export class ApplicationsMenuView extends GtkToggleButton {
 		this.image.setProperty('pixel-size', state.iconSize);
 		this.label.setProperty('label', state.title);
 		this.label.setProperty('visible', state.showButtonTitle);
+		this.box.setChildPacking(this.image, !state.showButtonTitle, !state.showButtonTitle);
+		this.sizeChanged();
 		this.setProperty('tooltip-text', state.tooltip);
 		if (this.menuPopulated) {
+			const nextNodesJson = state.nodes.length ? JSON.stringify(state.nodes) : '';
+			if (nextNodesJson === this.populatedNodesJson) return;
 			for (const child of this.menu.getChildren()) {
 				this.menu.remove(child);
 				child.destroy();
 			}
 			if (this.menu.getProperty<boolean>('visible')) {
-				this.populate(this.menu, state.nodes, this.activateMenu);
+				if (state.nodes.length) {
+					this.populate(this.menu, state.nodes, this.activateMenu);
+					this.populatedNodesJson = nextNodesJson;
+				} else {
+					this.menu.append(new GtkMenuItem({ visible: true, label: 'Loading applications...', sensitive: false }));
+					this.populatedNodesJson = '';
+				}
+				this.menu.reposition();
 			} else {
 				this.menuPopulated = false;
+				this.populatedNodesJson = '';
 			}
 		}
 	}

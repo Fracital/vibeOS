@@ -219,6 +219,9 @@ class DockMenuItemView extends GtkBox {
 		this.element.style.backgroundColor = hover && this.group.dock.defaultTheme() ? 'color-mix(in srgb, currentColor 20%, transparent)' : '';
 	}
 
+	private lastShowPreviews?: boolean;
+	private lastDefaultTheme?: boolean;
+
 	update(state: DockMenuItemState): void {
 		const prev = this.state;
 		this.state = state;
@@ -235,11 +238,18 @@ class DockMenuItemView extends GtkBox {
 			if (state.activeMenuItem) this.addCssClass('active_menu_item');
 			else this.removeCssClass('active_menu_item');
 		}
-		this.preview.setVisible(this.group.dock.state.settings.showPreviews);
+		const showPreviews = this.group.dock.state.settings.showPreviews;
+		if (this.lastShowPreviews !== showPreviews) {
+			this.lastShowPreviews = showPreviews;
+			this.preview.setVisible(showPreviews);
+		}
 		const theme = this.group.dock.defaultTheme();
-		this.grid.element.style.margin = theme ? '0px' : '';
-		this.grid.element.style.padding = theme ? '4px' : '';
-		this.preview.element.style.margin = theme ? '2px 0px' : '';
+		if (this.lastDefaultTheme !== theme) {
+			this.lastDefaultTheme = theme;
+			this.grid.element.style.margin = theme ? '0px' : '';
+			this.grid.element.style.padding = theme ? '4px' : '';
+			this.preview.element.style.margin = theme ? '2px 0px' : '';
+		}
 	}
 }
 
@@ -293,6 +303,8 @@ class DockGroupMenuView {
 		}, { passive: false });
 	}
 
+	private lastDefaultTheme?: boolean;
+
 	// add () and remove (): the box children follow the worker's list; a
 	// shown window is repositioned, and hidden below the threshold
 	update(state: DockGroupState): void {
@@ -315,7 +327,10 @@ class DockGroupMenuView {
 		const changed = before !== after;
 		if (changed) state.items.forEach((item, i) => this.box.reorderChild(this.items.get(item.windowId)!, i));
 		const theme = this.group.dock.defaultTheme();
-		Object.assign(this.box.element.style, theme ? { margin: '0px', padding: '3px' } : { margin: '', padding: '' });
+		if (this.lastDefaultTheme !== theme) {
+			this.lastDefaultTheme = theme;
+			Object.assign(this.box.element.style, theme ? { margin: '0px', padding: '3px' } : { margin: '', padding: '' });
+		}
 		if (changed && state.windowsCount < menuThreshold(this.group.dock.state.settings.noWindowsListIfSingle))
 			this.window.hide();
 		if (changed && this.mVisible)
@@ -426,7 +441,13 @@ class DockGroupView {
 		this.canvas = document.createElement('canvas');
 		Object.assign(this.canvas.style, { position: 'absolute', left: '0', top: '0', width: '100%', height: '100%', pointerEvents: 'none' });
 		this.button.element.append(this.canvas);
-		this.resizeObserver = new ResizeObserver(() => this.dock.queueDraw(this));
+		this.resizeObserver = new ResizeObserver(entries => {
+			const rect = entries[0]?.contentRect;
+			const nextSize = rect ? `${Math.round(rect.width)}x${Math.round(rect.height)}` : '';
+			if (nextSize && nextSize === this.lastObservedSize) return;
+			this.lastObservedSize = nextSize;
+			this.dock.queueDraw(this);
+		});
 		this.resizeObserver.observe(this.button.element);
 		this.menu = new DockGroupMenuView(this);
 
@@ -521,18 +542,30 @@ class DockGroupView {
 
 	private initialized = false;
 	private lastIconSize = 0;
+	private lastObservedSize = '';
+	private lastDrawKey = '';
 
-	update(state: DockGroupState): void {
+	invalidateDraw(): void {
+		this.lastDrawKey = '';
+		this.dock.queueDraw(this);
+	}
+
+	update(state: DockGroupState, forceDraw = false): boolean {
 		const prev = this.initialized ? this.state : undefined;
 		this.initialized = true;
 		this.state = state;
-		if (!prev || prev.visible !== state.visible) this.button.setVisible(state.visible);
+		let layoutChanged = false;
+		if (!prev || prev.visible !== state.visible) {
+			this.button.setVisible(state.visible);
+			layoutChanged = true;
+		}
 		if (!prev || prev.tooltip !== state.tooltip) this.button.setProperty('tooltip-text', state.tooltip ?? '');
 		if (!prev || prev.iconUrl !== state.iconUrl) this.image.setProperty('src', state.iconUrl);
 		const iconSize = this.dock.state.iconSize;
 		if (iconSize && iconSize !== this.lastIconSize) {
 			this.lastIconSize = iconSize;
 			this.image.setProperty('pixel-size', iconSize);
+			layoutChanged = true;
 		}
 		if (!prev || prev.countMarkup !== state.countMarkup) {
 			if (state.countMarkup) this.label.setMarkup(state.countMarkup);
@@ -547,7 +580,10 @@ class DockGroupView {
 			else this.button.removeCssClass('active_group');
 		}
 		this.menu.update(state);
-		this.dock.queueDraw(this);
+		if (!prev || forceDraw || prev.active !== state.active || prev.windowsCount !== state.windowsCount) {
+			this.dock.queueDraw(this);
+		}
+		return layoutChanged;
 	}
 
 	// g_signal_connect_after (mButton, "draw"): the indicator over the button
@@ -563,6 +599,14 @@ class DockGroupView {
 		}
 		if (!width || !height) return;
 		const scale = window.devicePixelRatio || 1;
+		const settings = this.dock.state.settings;
+		const resolvedThemeColor = settings.indicatorColorFromTheme ? (themeColor ?? this.dock.themeColor()) : null;
+		const colorKey = resolvedThemeColor
+			? rgbaToCss(resolvedThemeColor)
+			: rgbaToCss(this.state.active ? settings.indicatorColor : settings.inactiveColor);
+		const drawKey = `${width}x${height}@${scale}|${this.state.active ? 1 : 0}|${this.state.windowsCount}|${settings.indicatorStyle}|${settings.inactiveIndicatorStyle}|${settings.indicatorOrientation}|${colorKey}|${this.dock.state.mode}|${this.dock.state.screenPosition}`;
+		if (drawKey === this.lastDrawKey) return;
+		this.lastDrawKey = drawKey;
 		const targetW = Math.max(1, Math.round(width * scale));
 		const targetH = Math.max(1, Math.round(height * scale));
 		if (this.canvas.width !== targetW) this.canvas.width = targetW;
@@ -571,12 +615,11 @@ class DockGroupView {
 		if (!ctx) return;
 		ctx.setTransform(scale, 0, 0, scale, 0, 0);
 		ctx.clearRect(0, 0, width, height);
-		const settings = this.dock.state.settings;
 		paintIndicator(ctx, groupIndicator({
 			width, height, active: this.state.active, windowsCount: this.state.windowsCount,
 			indicatorStyle: settings.indicatorStyle, inactiveIndicatorStyle: settings.inactiveIndicatorStyle,
 			indicatorOrientation: settings.indicatorOrientation,
-			colorFromTheme: settings.indicatorColorFromTheme ? (themeColor ?? this.dock.themeColor()) : null,
+			colorFromTheme: resolvedThemeColor,
 			indicatorColor: settings.indicatorColor, inactiveColor: settings.inactiveColor,
 			mode: this.dock.state.mode, screenPosition: this.dock.state.screenPosition,
 		}));
@@ -673,6 +716,13 @@ export class DocklikeView extends GtkBox {
 	private readonly dirtyDraw = new Set<DockGroupView>();
 	private drawFrame?: number;
 	private lastOrder = '';
+	private lastOrientation?: 'horizontal' | 'vertical';
+	private lastSpacing?: number;
+	private lastSizeRequest = '';
+	private lastIndicatorConfig = '';
+	private readonly onThemeChanged = () => {
+		for (const view of this.groups.values()) view.invalidateDraw();
+	};
 	private readonly trackPointer = (event: PointerEvent) => {
 		this.pointer.x = event.clientX;
 		this.pointer.y = event.clientY;
@@ -704,6 +754,7 @@ export class DocklikeView extends GtkBox {
 		ensureDocklikeStyle(this.element.ownerDocument);
 		this.state = state;
 		document.addEventListener('pointermove', this.trackPointer, true);
+		this.element.ownerDocument.addEventListener('vgtk:theme-changed', this.onThemeChanged);
 		this.update(state);
 	}
 
@@ -718,30 +769,54 @@ export class DocklikeView extends GtkBox {
 		return rgbaParse(getComputedStyle(this.element).color.replace(/\s+/g, '')) ?? { red: 0, green: 0, blue: 0, alpha: 1 };
 	}
 
-	update(state: DockState): void {
+	update(state: DockState): boolean {
 		this.state = state;
-		this.setProperty('orientation', state.orientation);
-		this.setProperty('spacing', state.spacing);
-		this.setSizeRequest(state.sizeRequest[0], state.sizeRequest[1]);
+		let layoutChanged = false;
+		if (this.lastOrientation !== state.orientation) {
+			this.lastOrientation = state.orientation;
+			this.setProperty('orientation', state.orientation);
+			layoutChanged = true;
+		}
+		if (this.lastSpacing !== state.spacing) {
+			this.lastSpacing = state.spacing;
+			this.setProperty('spacing', state.spacing);
+			layoutChanged = true;
+		}
+		const sizeReqKey = `${state.sizeRequest[0]},${state.sizeRequest[1]}`;
+		if (this.lastSizeRequest !== sizeReqKey) {
+			this.lastSizeRequest = sizeReqKey;
+			this.setSizeRequest(state.sizeRequest[0], state.sizeRequest[1]);
+			layoutChanged = true;
+		}
+		const s = state.settings;
+		const indicatorConfig = `${state.mode}|${state.screenPosition}|${state.themeFile ?? ''}|${s.indicatorStyle}|${s.inactiveIndicatorStyle}|${s.indicatorOrientation}|${s.indicatorColorFromTheme ? 1 : 0}|${rgbaToCss(s.indicatorColor)}|${rgbaToCss(s.inactiveColor)}`;
+		const indicatorConfigChanged = indicatorConfig !== this.lastIndicatorConfig;
+		this.lastIndicatorConfig = indicatorConfig;
+
 		const live = new Set(state.groups.map(group => group.key));
 		for (const [key, view] of this.groups) if (!live.has(key)) {
 			view.destroy();
 			this.groups.delete(key);
+			layoutChanged = true;
 		}
 		const nextOrder = state.groups.map(group => group.key).join(',');
 		const orderChanged = nextOrder !== this.lastOrder;
 		this.lastOrder = nextOrder;
+		if (orderChanged) layoutChanged = true;
 		state.groups.forEach((group, i) => {
 			let view = this.groups.get(group.key);
-			if (view) view.update(group);
-			else {
+			if (view) {
+				if (view.update(group, indicatorConfigChanged)) layoutChanged = true;
+			} else {
 				view = new DockGroupView(this, group);
 				this.groups.set(group.key, view);
 				this.packStart(view.button, false, false);
+				layoutChanged = true;
 			}
 			if (orderChanged) this.reorderChild(view.button, i);
 		});
 		this.settingsDialog?.updateSettings(state.settings);
+		return layoutChanged;
 	}
 
 	// gtk_drag_begin_with_coordinates of a Ctrl+press: the drag follows the
@@ -863,6 +938,7 @@ export class DocklikeView extends GtkBox {
 		}
 		this.dirtyDraw.clear();
 		document.removeEventListener('pointermove', this.trackPointer, true);
+		this.element.ownerDocument.removeEventListener('vgtk:theme-changed', this.onThemeChanged);
 		this.endDrag();
 		this.settingsDialog?.destroy();
 		this.chooser?.destroy();

@@ -51,6 +51,7 @@ export class GtkMenu extends GtkContainer {
 	private selected?:GtkMenuItem;
 	// the position gtk_menu_position recomputes for gtk_menu_reposition
 	private placement?:{point:()=>[number,number];menuAnchor:MenuAnchor};
+	private repositionPending=false;
 	constructor(properties: WidgetProperties = {}) {
 		super({'reserve-toggle-size':true,...properties}, 'menu');
 		this.element.style.display = 'flex';
@@ -62,6 +63,14 @@ export class GtkMenu extends GtkContainer {
 		// GtkMenu draws its background/frame, not a widget focus outline.
 		this.element.style.outline='none';
 		this.listen('keydown', event => this.key(event as KeyboardEvent));
+	}
+	override add(child: GtkWidget): void {
+		super.add(child);
+		this.scheduleReposition();
+	}
+	override remove(child: GtkWidget): void {
+		super.remove(child);
+		this.scheduleReposition();
 	}
 	append(child: GtkWidget): void { this.add(child); }
 	// gtk_menu_shell_prepend / gtk_menu_shell_insert: g_list_insert order, a
@@ -281,9 +290,21 @@ export class GtkMenu extends GtkContainer {
 		surface.style.left = Math.round(finalX - (rect.left - bounds.left)) + 'px';
 		surface.style.top = Math.round(finalY - (rect.top - bounds.top)) + 'px';
 	}
+	// Schedule a microtask reposition when items or icons change while the
+	// menu is open, so column widths (toggle/icon spacing) never collapse.
+	scheduleReposition():void{
+		if(this.repositionPending||!this.getProperty('visible')||!this.element.isConnected||!this.placement)return;
+		this.repositionPending=true;
+		queueMicrotask(()=>{
+			if(!this.repositionPending)return;
+			this.repositionPending=false;
+			this.reposition();
+		});
+	}
 	// gtk_menu_reposition: an open (drawable) menu whose contents changed is
 	// measured and placed again against the anchor it was popped up at
 	reposition():void{
+		this.repositionPending=false;
 		if(!this.getProperty('visible')||!this.element.isConnected||!this.placement)return;
 		const [x,y]=this.placement.point();
 		if(this.surface)clearGtkPopupPaint(this.surface);
@@ -342,6 +363,7 @@ export class GtkMenu extends GtkContainer {
 		if(keyboard)menu.selectItem(menu.items()[0]);
 	}
 	popdown(): void {
+		this.repositionPending=false;
 		openMenus.delete(this);
 		syncMenuOpenState(this.element.ownerDocument);
 		if (!this.getProperty('visible')) return;
@@ -371,7 +393,7 @@ export class GtkMenu extends GtkContainer {
 		this.popdownChain();
 		if (bar && !(bar instanceof GtkMenu) && typeof bar.deactivate === 'function') bar.deactivate();
 	}
-	override dispose(): void { openMenus.delete(this); syncMenuOpenState(this.element.ownerDocument); this.popupListeners?.abort(); this.submenu?.popdown();this.surface?.remove(); super.dispose(); }
+	override dispose(): void { this.repositionPending=false; openMenus.delete(this); syncMenuOpenState(this.element.ownerDocument); this.popupListeners?.abort(); this.submenu?.popdown();this.surface?.remove(); super.dispose(); }
 }
 
 export class GtkMenuItem extends GtkBin {
@@ -561,6 +583,7 @@ export class GtkImageMenuItem extends GtkMenuItem {
 			this.alignImage();
 		}
 		this.queueResize();
+		if(this.parent instanceof GtkMenu)this.parent.scheduleReposition();
 	}
 	private alignImage():void{
 		const image=this.image;if(!image)return;

@@ -1,4 +1,5 @@
 // Guest-side enumeration only. Views receive plain data over the shell channel.
+import { lookupBuiltinMimeType } from './mimeRegistry';
 import type { FileInfo, FileSystem, FileUrl } from './types';
 
 // spacing is the face's FC_SPACING (FC_PROPORTIONAL 0, FC_DUAL 90, FC_MONO
@@ -140,59 +141,7 @@ function matchMimeType(mime: string, rule: string): boolean {
 }
 
 export function guessMimeTypeFromName(name: string): string {
-	const lower = name.toLowerCase();
-	const dot = lower.lastIndexOf('.');
-	const ext = dot >= 0 ? lower.slice(dot + 1) : '';
-	const map: Record<string, string> = {
-		txt: 'text/plain',
-		md: 'text/markdown',
-		html: 'text/html',
-		htm: 'text/html',
-		css: 'text/css',
-		js: 'application/javascript',
-		mjs: 'application/javascript',
-		cjs: 'application/javascript',
-		ts: 'text/typescript',
-		tsx: 'text/typescript',
-		jsx: 'text/javascript',
-		json: 'application/json',
-		xml: 'application/xml',
-		yaml: 'application/x-yaml',
-		yml: 'application/x-yaml',
-		csv: 'text/csv',
-		svg: 'image/svg+xml',
-		png: 'image/png',
-		jpg: 'image/jpeg',
-		jpeg: 'image/jpeg',
-		gif: 'image/gif',
-		webp: 'image/webp',
-		ico: 'image/x-icon',
-		bmp: 'image/bmp',
-		mp3: 'audio/mpeg',
-		wav: 'audio/wav',
-		ogg: 'audio/ogg',
-		flac: 'audio/flac',
-		mp4: 'video/mp4',
-		webm: 'video/webm',
-		mkv: 'video/x-matroska',
-		pdf: 'application/pdf',
-		zip: 'application/zip',
-		gz: 'application/gzip',
-		tar: 'application/x-tar',
-		wasm: 'application/wasm',
-		ttf: 'font/ttf',
-		otf: 'font/otf',
-		woff: 'font/woff',
-		woff2: 'font/woff2',
-		sh: 'application/x-sh',
-		py: 'text/x-python',
-		c: 'text/x-c',
-		h: 'text/x-c',
-		cpp: 'text/x-c++',
-		rs: 'text/x-rust',
-		go: 'text/x-go',
-	};
-	return map[ext] ?? 'application/octet-stream';
+	return lookupBuiltinMimeType(name) ?? 'application/octet-stream';
 }
 
 export function matchFileChooserFilter(

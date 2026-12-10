@@ -280,120 +280,150 @@ export const createDocklikeTaskbar = (host: HTMLElement, initialLaunchers: DockL
 		saveOrder(pinnedStorage, pinned);
 		notify();
 	};
+	let lastRenderedOrder = '';
+	const createButton = (id: string): HTMLButtonElement => {
+		const button = create('button', 'vo-docklike-item');
+		button.type = 'button';
+		button.draggable = true;
+		button.dataset.appId = id;
+		button.setAttribute('aria-haspopup', 'menu');
+		const img = create('img');
+		img.alt = '';
+		img.draggable = false;
+		button.append(img);
+		button.addEventListener('click', (event) => {
+			if (suppressNextClick) {
+				suppressNextClick = false;
+				return;
+			}
+			if (event.shiftKey) {
+				const launcher = launchers.get(id);
+				if (launcher) launcher.launch();
+				else cycle(id);
+				return;
+			}
+			hidePopup();
+			cycle(id, 0);
+		});
+		button.addEventListener('auxclick', (event) => {
+			if (event.button !== 1) return;
+			event.preventDefault();
+			for (const item of groupWindows(id)) item.close();
+			notify();
+		});
+		button.addEventListener('contextmenu', (event) => {
+			event.preventDefault();
+			event.stopPropagation();
+			showPopup(id, 'context');
+		});
+		button.addEventListener('pointerenter', () => {
+			if (dragId) return;
+			clearTimer();
+			popupTimer = setTimeout(() => showPopup(id, 'preview'), 300);
+		});
+		button.addEventListener('pointerleave', scheduleHide);
+		button.addEventListener(
+			'wheel',
+			(event) => {
+				if (!groupWindows(id).length) return;
+				event.preventDefault();
+				cycle(id, event.deltaY >= 0 ? 1 : -1);
+			},
+			{ passive: false }
+		);
+		button.addEventListener('keydown', (event) => {
+			if (event.key !== 'ArrowDown') return;
+			event.preventDefault();
+			showPopup(id, 'preview');
+			overlay.querySelector<HTMLButtonElement>('button')?.focus();
+		});
+		button.addEventListener('dragstart', (event) => {
+			dragId = id;
+			suppressNextClick = true;
+			hidePopup();
+			event.dataTransfer?.setData('text/x-vibeos-dock-id', id);
+			if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move';
+			button.classList.add('vo-docklike-dragging');
+		});
+		button.addEventListener('dragover', (event) => {
+			if (!dragId || dragId === id) return;
+			event.preventDefault();
+			button.classList.add('vo-docklike-drop-target');
+		});
+		button.addEventListener('dragleave', () => button.classList.remove('vo-docklike-drop-target'));
+		button.addEventListener('drop', (event) => {
+			event.preventDefault();
+			const source = dragId;
+			dragId = null;
+			if (source) moveGroup(source, id);
+			setTimeout(() => {
+				suppressNextClick = false;
+			}, 100);
+		});
+		button.addEventListener('dragend', () => {
+			dragId = null;
+			suppressNextClick = false;
+			for (const node of host.querySelectorAll<HTMLElement>(
+				'.vo-docklike-drop-target, .vo-docklike-dragging'
+			))
+				node.classList.remove('vo-docklike-drop-target', 'vo-docklike-dragging');
+		});
+		return button;
+	};
 	const render = (): void => {
 		const ids = activeGroups();
-		const nodes: HTMLElement[] = [];
-		buttons.clear();
+		const live = new Set(ids);
+		for (const [id, button] of buttons) {
+			if (live.has(id)) continue;
+			button.remove();
+			buttons.delete(id);
+		}
+		const nextOrder = ids.join('\0');
+		const orderChanged = nextOrder !== lastRenderedOrder;
+		lastRenderedOrder = nextOrder;
 		for (const id of ids) {
 			const instances = groupWindows(id);
 			const launcher = launchers.get(id);
 			const representative = instances[0];
 			const name = launcher?.title ?? representative?.title ?? id;
 			const icon = representative?.icon ?? launcher?.icon ?? assetUrl('/tango/categories/24/applications-system.png');
-			const button = create('button', 'vo-docklike-item');
-			button.type = 'button';
-			button.draggable = true;
-			button.dataset.appId = id;
-			button.title = name + (instances.length ? ' (' + instances.length + ' open)' : ' (pinned)');
-			button.setAttribute('aria-label', button.title);
-			button.setAttribute('aria-haspopup', 'menu');
-			button.setAttribute('aria-expanded', String(popupGroup === id && !overlay.hidden));
-			if (pinned.includes(id)) button.classList.add('vo-pinned');
-			if (instances.length) button.classList.add('vo-running');
-			if (instances.some((item) => item.isActive())) button.classList.add('vo-active');
-			if (instances.length && instances.every((item) => item.isMinimized())) button.classList.add('vo-minimized');
-			button.dataset.count = String(Math.min(3, instances.length));
-			const img = create('img');
-			img.src = icon;
-			img.alt = '';
-			img.draggable = false;
-			button.append(img);
-			if (instances.length > 1) {
-				const count = create('span', 'vo-docklike-count', String(instances.length));
-				count.setAttribute('aria-hidden', 'true');
-				button.append(count);
+			let button = buttons.get(id);
+			let created = false;
+			if (!button) {
+				button = createButton(id);
+				buttons.set(id, button);
+				created = true;
 			}
-			button.addEventListener('click', (event) => {
-				if (suppressNextClick) {
-					suppressNextClick = false;
-					return;
+			const title = name + (instances.length ? ' (' + instances.length + ' open)' : ' (pinned)');
+			if (button.title !== title) {
+				button.title = title;
+				button.setAttribute('aria-label', title);
+			}
+			const expanded = String(popupGroup === id && !overlay.hidden);
+			if (button.getAttribute('aria-expanded') !== expanded) button.setAttribute('aria-expanded', expanded);
+			button.classList.toggle('vo-pinned', pinned.includes(id));
+			button.classList.toggle('vo-running', instances.length > 0);
+			button.classList.toggle('vo-active', instances.some((item) => item.isActive()));
+			button.classList.toggle('vo-minimized', instances.length > 0 && instances.every((item) => item.isMinimized()));
+			const countStr = String(Math.min(3, instances.length));
+			if (button.dataset.count !== countStr) button.dataset.count = countStr;
+			const img = button.querySelector('img');
+			if (img && img.getAttribute('src') !== icon) img.src = icon;
+			let countEl = button.querySelector<HTMLSpanElement>('.vo-docklike-count');
+			if (instances.length > 1) {
+				const text = String(instances.length);
+				if (!countEl) {
+					countEl = create('span', 'vo-docklike-count', text);
+					countEl.setAttribute('aria-hidden', 'true');
+					button.append(countEl);
+				} else if (countEl.textContent !== text) {
+					countEl.textContent = text;
 				}
-				if (event.shiftKey) {
-					if (launcher) launcher.launch();
-					else cycle(id);
-					return;
-				}
-				hidePopup();
-				cycle(id, 0);
-			});
-			button.addEventListener('auxclick', (event) => {
-				if (event.button !== 1) return;
-				event.preventDefault();
-				for (const item of groupWindows(id)) item.close();
-				notify();
-			});
-			button.addEventListener('contextmenu', (event) => {
-				event.preventDefault();
-				event.stopPropagation();
-				showPopup(id, 'context');
-			});
-			button.addEventListener('pointerenter', () => {
-				if (dragId) return;
-				clearTimer();
-				popupTimer = setTimeout(() => showPopup(id, 'preview'), 300);
-			});
-			button.addEventListener('pointerleave', scheduleHide);
-			button.addEventListener(
-				'wheel',
-				(event) => {
-					if (!instances.length) return;
-					event.preventDefault();
-					cycle(id, event.deltaY >= 0 ? 1 : -1);
-				},
-				{ passive: false }
-			);
-			button.addEventListener('keydown', (event) => {
-				if (event.key !== 'ArrowDown') return;
-				event.preventDefault();
-				showPopup(id, 'preview');
-				overlay.querySelector<HTMLButtonElement>('button')?.focus();
-			});
-			button.addEventListener('dragstart', (event) => {
-				dragId = id;
-				suppressNextClick = true;
-				hidePopup();
-				event.dataTransfer?.setData('text/x-vibeos-dock-id', id);
-				if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move';
-				button.classList.add('vo-docklike-dragging');
-			});
-			button.addEventListener('dragover', (event) => {
-				if (!dragId || dragId === id) return;
-				event.preventDefault();
-				button.classList.add('vo-docklike-drop-target');
-			});
-			button.addEventListener('dragleave', () => button.classList.remove('vo-docklike-drop-target'));
-			button.addEventListener('drop', (event) => {
-				event.preventDefault();
-				const source = dragId;
-				dragId = null;
-				if (source) moveGroup(source, id);
-				// The source node may be replaced during rendering before dragend fires.
-				setTimeout(() => {
-					suppressNextClick = false;
-				}, 100);
-			});
-			button.addEventListener('dragend', () => {
-				dragId = null;
-				suppressNextClick = false;
-				for (const node of host.querySelectorAll<HTMLElement>(
-					'.vo-docklike-drop-target, .vo-docklike-dragging'
-				))
-					node.classList.remove('vo-docklike-drop-target', 'vo-docklike-dragging');
-			});
-			buttons.set(id, button);
-			nodes.push(button);
+			} else if (countEl) {
+				countEl.remove();
+			}
+			if (created || orderChanged) host.append(button);
 		}
-		host.replaceChildren(...nodes);
 		if (popupGroup && !ids.includes(popupGroup)) hidePopup();
 		else updatePopup();
 	};

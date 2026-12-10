@@ -1,0 +1,808 @@
+/* Wine 10.0 Light Theme / Win32 UI chrome for vibeOS LiberNT apps. */
+
+.w32-root {
+	display: flex;
+	flex-direction: column;
+	width: 100%;
+	height: 100%;
+	background: #f0f0f0;
+	color: #000000;
+	font-family: Tahoma, 'Segoe UI', 'Noto Sans', Arial, sans-serif;
+	font-size: 11px;
+	line-height: 1.35;
+	box-sizing: border-box;
+	position: relative;
+	overflow: hidden;
+	user-select: none;
+}
+
+.w32-root *,
+.w32-root *::before,
+.w32-root *::after {
+	box-sizing: border-box;
+}
+
+/* Wine 10.0 light theme & classic 3D beveled helpers */
+.w32-raised {
+	border: 1px solid #b8b8b8;
+	background: #f5f5f5;
+}
+
+.w32-sunken {
+	border: 1px solid #a0a0a0;
+	background: #ffffff;
+}
+
+.w32-sunken-thin {
+	border: 1px solid #c0c0c0;
+}
+
+/* Menubar (matches Wine 10.0 white menubar with underlined mnemonics) */
+.w32-menubar {
+	display: flex;
+	align-items: center;
+	background: #ffffff;
+	border-bottom: 1px solid #d0d0d0;
+	padding: 1px 4px;
+	gap: 2px;
+	flex-shrink: 0;
+	position: relative;
+	z-index: 20;
+}
+
+.w32-menu-trigger {
+	background: transparent;
+	border: 1px solid transparent;
+	color: #000000;
+	font: inherit;
+	padding: 2px 6px;
+	cursor: default;
+	outline: none;
+}
+
+.w32-menu-trigger:hover {
+	background: #e5f3ff;
+	border-color: #99d1ff;
+}
+
+.w32-menu-trigger.open {
+	background: #3399ff;
+	color: #ffffff;
+	border-color: #3399ff;
+}
+
+.w32-menu-popup {
+	position: absolute;
+	top: 100%;
+	left: 0;
+	min-width: 175px;
+	background: #f8f8f8;
+	border: 1px solid #a0a0a0;
+	box-shadow: 2px 2px 6px rgba(0, 0, 0, 0.2);
+	padding: 2px;
+	z-index: 100;
+	display: flex;
+	flex-direction: column;
+}
+
+.w32-menu-item {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 16px;
+	padding: 3px 10px 3px 22px;
+	background: transparent;
+	border: none;
+	color: #000000;
+	font: inherit;
+	text-align: left;
+	cursor: default;
+	position: relative;
+	white-space: nowrap;
+}
+
+.w32-menu-item:hover:not(:disabled) {
+	background: #3399ff;
+	color: #ffffff;
+}
+
+.w32-menu-item:disabled {
+	color: #8c8c8c;
+}
+
+.w32-menu-check {
+	position: absolute;
+	left: 6px;
+	width: 10px;
+	text-align: center;
+	font-weight: bold;
+}
+
+.w32-menu-accel {
+	opacity: 0.85;
+	font-size: 10px;
+}
+
+.w32-menu-sep {
+	height: 1px;
+	margin: 3px 4px;
+	background: #d0d0d0;
+}
+
+/* Status bar (Wine 10.0 light #f0f0f0) */
+.w32-statusbar {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	background: #f0f0f0;
+	border-top: 1px solid #c8c8c8;
+	padding: 2px 5px;
+	flex-shrink: 0;
+	min-height: 21px;
+}
+
+.w32-status-pane {
+	padding: 1px 6px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	min-height: 16px;
+	border-right: 1px solid #d0d0d0;
+}
+
+.w32-status-pane:last-child {
+	border-right: none;
+}
+
+.w32-status-pane.grow {
+	flex: 1 1 auto;
+}
+
+/* Wine 10.0 light controls */
+.w32-btn {
+	background: linear-gradient(180deg, #ffffff 0%, #f0f0f0 100%);
+	color: #000000;
+	font: inherit;
+	padding: 3px 12px;
+	min-width: 74px;
+	min-height: 23px;
+	border: 1px solid #a0a0a0;
+	border-radius: 1px;
+	cursor: default;
+	outline: none;
+}
+
+.w32-btn:hover:not(:disabled) {
+	background: linear-gradient(180deg, #f2f8ff 0%, #e1f0ff 100%);
+	border-color: #3399ff;
+}
+
+.w32-btn:active:not(:disabled) {
+	background: #d8ecff;
+	border-color: #0066cc;
+}
+
+.w32-btn:focus-visible {
+	outline: 1px dotted #000000;
+	outline-offset: -3px;
+}
+
+.w32-btn:disabled {
+	color: #8c8c8c;
+	background: #f4f4f4;
+	border-color: #cccccc;
+}
+
+.w32-btn.default {
+	border-color: #3399ff;
+	box-shadow: inset 0 0 0 1px #80bfff;
+}
+
+.w32-input,
+.w32-select,
+.w32-textarea {
+	background: #ffffff;
+	color: #000000;
+	font: inherit;
+	border: 1px solid #a0a0a0;
+	padding: 3px 5px;
+	outline: none;
+	user-select: text;
+}
+
+.w32-input:focus,
+.w32-select:focus,
+.w32-textarea:focus {
+	border-color: #3399ff;
+}
+
+.w32-select {
+	padding: 2px 4px;
+}
+
+.w32-groupbox {
+	border: 1px solid #d0d0d0;
+	border-radius: 2px;
+	padding: 10px 10px 8px;
+	margin: 4px 0;
+}
+
+.w32-groupbox > legend {
+	padding: 0 5px;
+	color: #000000;
+}
+
+/* Tabs (matches Wine 10.0 winecfg light tabs + white panel) */
+.w32-tabs {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: flex-end;
+	gap: 0;
+	padding: 6px 8px 0;
+	position: relative;
+	z-index: 2;
+}
+
+.w32-tab {
+	background: linear-gradient(180deg, #f8f8f8 0%, #ebebeb 100%);
+	color: #000000;
+	font: inherit;
+	padding: 4px 12px;
+	border: 1px solid #b8b8b8;
+	border-bottom: none;
+	border-radius: 2px 2px 0 0;
+	cursor: default;
+	margin-right: -1px;
+	margin-bottom: -1px;
+}
+
+.w32-tab:hover:not(.active) {
+	background: #eef6ff;
+}
+
+.w32-tab.active {
+	background: #ffffff;
+	padding-top: 5px;
+	padding-bottom: 5px;
+	position: relative;
+	z-index: 3;
+	border-bottom: 1px solid #ffffff;
+}
+
+.w32-tab-panel {
+	flex: 1 1 auto;
+	margin: 0 8px 8px;
+	padding: 10px;
+	background: #ffffff;
+	border: 1px solid #b8b8b8;
+	overflow: auto;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+/* Inline Win32 modal dialog */
+.w32-modal-backdrop {
+	position: absolute;
+	inset: 0;
+	background: rgba(0, 0, 0, 0.2);
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	z-index: 200;
+	padding: 12px;
+}
+
+.w32-dialog {
+	background: #f0f0f0;
+	color: #000000;
+	min-width: 260px;
+	max-width: calc(100% - 16px);
+	max-height: calc(100% - 16px);
+	display: flex;
+	flex-direction: column;
+	border: 1px solid #808080;
+	box-shadow: 0 4px 14px rgba(0, 0, 0, 0.3);
+}
+
+.w32-dialog-titlebar {
+	background: linear-gradient(90deg, #2b73c7 0%, #4b94e6 100%);
+	color: #ffffff;
+	font-weight: 600;
+	padding: 4px 8px;
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+}
+
+.w32-dialog-close {
+	width: 18px;
+	height: 16px;
+	padding: 0;
+	min-width: 0;
+	min-height: 0;
+	font-size: 10px;
+	line-height: 10px;
+	font-weight: bold;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+}
+
+.w32-dialog-body {
+	padding: 10px 12px;
+	overflow: auto;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.w32-dialog-actions {
+	padding: 6px 12px 10px;
+	display: flex;
+	justify-content: flex-end;
+	gap: 6px;
+}
+
+.w32-row {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+
+.w32-field-label {
+	min-width: 72px;
+}
+
+/* Notepad */
+.w32-notepad-editor {
+	flex: 1 1 auto;
+	width: 100%;
+	height: 100%;
+	border: none;
+	outline: none;
+	resize: none;
+	background: #ffffff;
+	color: #000000;
+	padding: 4px 6px;
+	font-family: 'Lucida Console', 'DejaVu Sans Mono', 'Courier New', monospace;
+	font-size: 13px;
+	line-height: 1.4;
+	user-select: text;
+	tab-size: 8;
+}
+
+.w32-notepad-editor.nowrap {
+	white-space: pre;
+	overflow-x: auto;
+}
+
+.w32-notepad-editor.wrap {
+	white-space: pre-wrap;
+	overflow-wrap: break-word;
+	overflow-x: hidden;
+}
+
+.w32-file-list {
+	background: #ffffff;
+	height: 150px;
+	overflow-y: auto;
+	padding: 2px;
+}
+
+.w32-file-row {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	padding: 2px 5px;
+	cursor: default;
+}
+
+.w32-file-row:hover {
+	background: #e5f3ff;
+}
+
+.w32-file-row.selected {
+	background: #3399ff;
+	color: #ffffff;
+}
+
+/* Minesweeper (authentic classic 3D beveled gray board) */
+.w32-winmine-body {
+	padding: 6px;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	background: #c0c0c0;
+	flex: 1 1 auto;
+	align-items: center;
+	justify-content: flex-start;
+	overflow: auto;
+}
+
+.w32-winmine-frame {
+	background: #c0c0c0;
+	padding: 6px;
+	border-top: 2px solid #ffffff;
+	border-left: 2px solid #ffffff;
+	border-right: 2px solid #808080;
+	border-bottom: 2px solid #808080;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+
+.w32-winmine-header {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	padding: 4px 6px;
+	background: #c0c0c0;
+	border-top: 2px solid #808080;
+	border-left: 2px solid #808080;
+	border-right: 2px solid #ffffff;
+	border-bottom: 2px solid #ffffff;
+}
+
+.w32-led {
+	background: #000000;
+	padding: 2px 3px;
+	border-top: 1px solid #808080;
+	border-left: 1px solid #808080;
+	border-right: 1px solid #ffffff;
+	border-bottom: 1px solid #ffffff;
+	display: inline-flex;
+	gap: 2px;
+}
+
+.w32-smiley {
+	width: 26px;
+	height: 26px;
+	padding: 0;
+	min-width: 0;
+	min-height: 0;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	background: #c0c0c0;
+	border-top: 2px solid #ffffff;
+	border-left: 2px solid #ffffff;
+	border-right: 2px solid #808080;
+	border-bottom: 2px solid #808080;
+}
+
+.w32-smiley:active {
+	border-top-color: #808080;
+	border-left-color: #808080;
+	border-right-color: #ffffff;
+	border-bottom-color: #ffffff;
+}
+
+.w32-mine-grid {
+	display: grid;
+	border-top: 3px solid #808080;
+	border-left: 3px solid #808080;
+	border-right: 3px solid #ffffff;
+	border-bottom: 3px solid #ffffff;
+	background: #808080;
+}
+
+.w32-mine-cell {
+	width: 20px;
+	height: 20px;
+	background: #c0c0c0;
+	border-top: 2px solid #ffffff;
+	border-left: 2px solid #ffffff;
+	border-right: 2px solid #808080;
+	border-bottom: 2px solid #808080;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	font-family: 'Arial Black', Arial, sans-serif;
+	font-weight: 900;
+	font-size: 13px;
+	line-height: 1;
+	cursor: default;
+	padding: 0;
+}
+
+.w32-mine-cell.pressed {
+	border: 1px solid #808080;
+	border-right: none;
+	border-bottom: none;
+}
+
+.w32-mine-cell.revealed {
+	border: 1px solid #808080;
+	border-right-color: transparent;
+	border-bottom-color: transparent;
+	background: #c0c0c0;
+}
+
+.w32-mine-cell.mine-hit {
+	background: #ff0000;
+}
+
+.w32-mine-n1 { color: #0000ff; }
+.w32-mine-n2 { color: #008000; }
+.w32-mine-n3 { color: #ff0000; }
+.w32-mine-n4 { color: #000080; }
+.w32-mine-n5 { color: #800000; }
+.w32-mine-n6 { color: #008080; }
+.w32-mine-n7 { color: #000000; }
+.w32-mine-n8 { color: #808080; }
+
+/* Calculator */
+.w32-calc-body {
+	padding: 8px;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	flex: 1 1 auto;
+}
+
+.w32-calc-display {
+	width: 100%;
+	height: 28px;
+	background: #ffffff;
+	color: #000000;
+	font-family: 'Segoe UI', Tahoma, monospace;
+	font-size: 15px;
+	text-align: right;
+	padding: 3px 6px;
+	user-select: text;
+}
+
+.w32-calc-top-row {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+}
+
+.w32-calc-ind {
+	width: 26px;
+	height: 24px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	font-weight: bold;
+	background: #f0f0f0;
+	flex-shrink: 0;
+}
+
+.w32-calc-btn {
+	min-width: 0;
+	min-height: 26px;
+	padding: 2px 4px;
+	font-size: 11px;
+	font-weight: 500;
+}
+
+.w32-calc-btn.blue { color: #0000ff; }
+.w32-calc-btn.red { color: #cc0000; }
+.w32-calc-btn.purple { color: #800080; }
+.w32-calc-btn.maroon { color: #800000; }
+
+.w32-calc-main {
+	display: flex;
+	gap: 8px;
+	flex: 1 1 auto;
+}
+
+.w32-calc-grid-std {
+	display: grid;
+	grid-template-columns: repeat(5, 1fr);
+	gap: 4px;
+	flex: 1 1 auto;
+}
+
+.w32-calc-grid-sci {
+	display: grid;
+	grid-template-columns: repeat(5, 1fr);
+	gap: 4px;
+	width: 215px;
+	flex-shrink: 0;
+}
+
+.w32-calc-mem-col {
+	display: grid;
+	grid-template-rows: repeat(4, 1fr);
+	gap: 4px;
+	width: 38px;
+	flex-shrink: 0;
+}
+
+.w32-calc-sci-bar {
+	display: flex;
+	gap: 6px;
+	align-items: center;
+	flex-wrap: wrap;
+}
+
+.w32-calc-radio-box {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 3px 6px;
+	border: 1px solid #c8c8c8;
+	background: #f8f8f8;
+}
+
+/* Regedit (matches Wine 10.0 regedit light panes & column headers) */
+.w32-regedit-split {
+	flex: 1 1 auto;
+	display: flex;
+	min-height: 0;
+	overflow: hidden;
+	padding: 2px;
+	gap: 0;
+	background: #f0f0f0;
+}
+
+.w32-regedit-tree {
+	width: 245px;
+	min-width: 145px;
+	max-width: 65%;
+	background: #ffffff;
+	overflow: auto;
+	padding: 4px;
+	flex-shrink: 0;
+}
+
+.w32-regedit-splitter {
+	width: 4px;
+	cursor: col-resize;
+	background: #f0f0f0;
+	flex-shrink: 0;
+}
+
+.w32-regedit-values {
+	flex: 1 1 auto;
+	background: #ffffff;
+	overflow: auto;
+	min-width: 160px;
+}
+
+.w32-tree-row {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	padding: 1px 3px;
+	white-space: nowrap;
+	cursor: default;
+}
+
+.w32-tree-toggle {
+	width: 11px;
+	height: 11px;
+	border: 1px solid #8c8c8c;
+	background: #ffffff;
+	color: #000000;
+	font-family: monospace;
+	font-size: 9px;
+	line-height: 9px;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	flex-shrink: 0;
+}
+
+.w32-tree-toggle.empty {
+	visibility: hidden;
+}
+
+.w32-tree-label {
+	padding: 1px 4px;
+}
+
+.w32-tree-row.selected .w32-tree-label {
+	background: #3399ff;
+	color: #ffffff;
+	outline: 1px dotted #ffff00;
+	outline-offset: -1px;
+}
+
+.w32-reg-table {
+	width: 100%;
+	border-collapse: collapse;
+	table-layout: fixed;
+	font-size: 11px;
+}
+
+.w32-reg-table th {
+	background: #ffffff;
+	text-align: left;
+	font-weight: normal;
+	padding: 4px 6px;
+	border-right: 1px solid #d0d0d0;
+	border-bottom: 1px solid #e0e0e0;
+	position: sticky;
+	top: 0;
+}
+
+.w32-reg-table th:last-child {
+	border-right: none;
+}
+
+.w32-reg-table td {
+	padding: 2px 6px;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	cursor: default;
+}
+
+.w32-reg-table tr.selected td {
+	background: #3399ff;
+	color: #ffffff;
+}
+
+/* Winecfg */
+.w32-winecfg-footer {
+	display: flex;
+	justify-content: flex-end;
+	gap: 6px;
+	padding: 0 8px 8px;
+}
+
+.w32-listbox {
+	background: #ffffff;
+	overflow-y: auto;
+	padding: 2px;
+	min-height: 110px;
+}
+
+.w32-list-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	padding: 2px 6px;
+	cursor: default;
+}
+
+.w32-list-row.selected {
+	background: #3399ff;
+	color: #ffffff;
+	outline: 1px dotted #ffff00;
+	outline-offset: -1px;
+}
+
+/* Winver */
+.w32-winver-banner {
+	background: linear-gradient(135deg, #1b5ea8 0%, #3a8ee6 55%, #6cb8f7 100%);
+	color: #ffffff;
+	padding: 16px 18px;
+	display: flex;
+	align-items: center;
+	gap: 14px;
+	border-bottom: 2px solid #0a246a;
+}
+
+.w32-winver-title {
+	font-size: 22px;
+	font-weight: 700;
+	letter-spacing: -0.3px;
+}
+
+.w32-winver-sub {
+	font-size: 11px;
+	opacity: 0.92;
+}
+
+.w32-winver-body {
+	padding: 14px 18px;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	flex: 1 1 auto;
+	user-select: text;
+}
+
+.w32-winver-rule {
+	height: 1px;
+	background: #c8c8c8;
+	margin: 4px 0;
+}
+

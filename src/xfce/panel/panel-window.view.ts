@@ -453,21 +453,31 @@ export class PanelWindowView extends GtkContainer implements PanelWindowHost {
 		const borders = this.model.getBorders();
 		this.itembar.sizeAllocate({ ...rect, x: rect.x - (borders & PanelBorders.Left ? 1 : 0), y: rect.y - (borders & PanelBorders.Top ? 1 : 0) });
 	}
+	private lastGeometryKey = '';
+
 	setAllocation(width: number, height: number): void {
+		if (this.size.width === width && this.size.height === height && this.lastGeometryKey !== '') return;
 		this.size = { width, height };
 		this.applyGeometry();
 	}
 	move(x: number, y: number): void {
+		if (this.position.x === x && this.position.y === y && this.lastGeometryKey !== '') return;
 		this.position = { x, y };
 		this.applyGeometry();
 	}
 	private applyGeometry(): void {
+		const borders = this.model?.getBorders() ?? PanelBorders.None;
+		const key = `${this.position.x},${this.position.y},${this.size.width},${this.size.height},${borders}`;
+		if (key === this.lastGeometryKey) return;
+		this.lastGeometryKey = key;
 		super.sizeAllocate({ ...this.position, ...this.size });
 		// the border widths come from the provider; the getBorders () set is what
 		// the size request reserved
-		const borders = this.model?.getBorders() ?? PanelBorders.None;
-		for (const [name, bit] of [['left', PanelBorders.Left], ['right', PanelBorders.Right], ['top', PanelBorders.Top], ['bottom', PanelBorders.Bottom]] as const)
-			this.element.style.setProperty('border-' + name + '-width', borders & bit ? '1px' : '0px');
+		for (const [name, bit] of [['left', PanelBorders.Left], ['right', PanelBorders.Right], ['top', PanelBorders.Top], ['bottom', PanelBorders.Bottom]] as const) {
+			const val = borders & bit ? '1px' : '0px';
+			if (this.element.style.getPropertyValue('border-' + name + '-width') !== val)
+				this.element.style.setProperty('border-' + name + '-width', val);
+		}
 		this.queueDraw();
 	}
 	getPosition(): { x: number; y: number } { return { ...this.position }; }

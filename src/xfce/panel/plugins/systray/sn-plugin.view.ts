@@ -117,16 +117,25 @@ export class SnPluginView extends GtkContainer {
 
 	// sn_plugin_item_added / sn_plugin_item_removed as seen from the view:
 	// the worker state lists the buttons of its box
-	update(state: SnState): void {
+	update(state: SnState): boolean {
+		const prev = this.state;
 		this.state = state;
-		this.config.setProperty('known-items', state.known);
-		this.config.setProperty('hidden-items', state.hidden);
+		let layoutChanged = !prev;
+		if (!prev || prev.known.join('\n') !== state.known.join('\n')) {
+			this.config.setProperty('known-items', state.known);
+			layoutChanged = true;
+		}
+		if (!prev || prev.hidden.join('\n') !== state.hidden.join('\n')) {
+			this.config.setProperty('hidden-items', state.hidden);
+			layoutChanged = true;
+		}
 		const ids = new Set(state.buttons.map(button => button.id));
 		for (const [id, button] of [...this.buttons]) {
 			if (ids.has(id)) continue;
 			this.snBox.removeButton(button);
 			button.destroy();
 			this.buttons.delete(id);
+			layoutChanged = true;
 		}
 		// sn_box_add prepends; adding the newest last keeps the worker order
 		for (const buttonState of [...state.buttons].reverse()) {
@@ -136,9 +145,11 @@ export class SnPluginView extends GtkContainer {
 				const button = new SnButtonView(buttonState, this.config, this.host);
 				this.buttons.set(buttonState.id, button);
 				this.snBox.addButton(button);
+				layoutChanged = true;
 			}
 		}
-		this.snBox.listChanged();
+		if (layoutChanged) this.snBox.listChanged();
+		return layoutChanged;
 	}
 
 	private arrowLength(): number {

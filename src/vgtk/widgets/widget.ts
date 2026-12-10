@@ -590,10 +590,17 @@ export class GtkWidget extends GObject {
 	getPreferredHeight(): RequestedSize { return this.measure('height'); }
 
 	sizeAllocate(allocation: Allocation): void {
-		Object.assign(this.element.style, {
-			position: 'absolute', boxSizing: 'border-box', left: allocation.x + 'px', top: allocation.y + 'px',
-			width: Math.max(0, allocation.width) + 'px', height: Math.max(0, allocation.height) + 'px',
-		});
+		const style = this.element.style;
+		const left = allocation.x + 'px';
+		const top = allocation.y + 'px';
+		const width = Math.max(0, allocation.width) + 'px';
+		const height = Math.max(0, allocation.height) + 'px';
+		if (style.position !== 'absolute') style.position = 'absolute';
+		if (style.boxSizing !== 'border-box') style.boxSizing = 'border-box';
+		if (style.left !== left) style.left = left;
+		if (style.top !== top) style.top = top;
+		if (style.width !== width) style.width = width;
+		if (style.height !== height) style.height = height;
 		this.emit('size-allocate', allocation);
 	}
 

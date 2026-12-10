@@ -144,15 +144,15 @@ export class PagerView extends GtkGrid {
 		}, { passive: false });
 	}
 
-	update(state: PagerState): void {
+	update(state: PagerState): boolean {
 		if (state.miniatureView !== false) {
-			this.updateMiniature(state);
-			return;
+			return this.updateMiniature(state);
 		}
-		this.updateButtons(state);
+		return this.updateButtons(state);
 	}
 
-	private updateButtons(state: PagerState): void {
+	private updateButtons(state: PagerState): boolean {
+		let layoutChanged = false;
 		if (this.miniatureActive) {
 			this.activeDragCleanup?.();
 			this.miniGrid?.remove();
@@ -163,13 +163,14 @@ export class PagerView extends GtkGrid {
 			this.miniatureActive = false;
 			this.element.classList.remove('vgtk-pager-miniature');
 			this.shape = '';
+			layoutChanged = true;
 		}
 		const vertical = this.mode === 1;
 		const layout = rebuildIdle(state, vertical);
 		const shape = JSON.stringify(layout.map(({ active: _, ...b }) => b));
 		if (shape === this.shape) {
 			activeButtons(state).forEach((active, n) => this.buttons[n]?.updateActiveState(active));
-			return;
+			return layoutChanged;
 		}
 		this.shape = shape;
 		for (const widget of this.getChildren()) widget.destroy();
@@ -180,16 +181,19 @@ export class PagerView extends GtkGrid {
 			this.attach(button, item.left, item.top);
 			this.buttons.push(button);
 		}
+		return true;
 	}
 
-	private updateMiniature(state: PagerState): void {
+	private updateMiniature(state: PagerState): boolean {
 		ensureMiniatureStyles();
+		let layoutChanged = false;
 		if (!this.miniatureActive) {
 			for (const widget of this.getChildren()) widget.destroy();
 			this.buttons = [];
 			this.shape = '';
 			this.miniatureActive = true;
 			this.element.classList.add('vgtk-pager-miniature');
+			layoutChanged = true;
 		}
 		const vertical = this.mode === 1;
 		const layout = rebuildIdle(state, vertical);
@@ -208,17 +212,24 @@ export class PagerView extends GtkGrid {
 			cellW = Math.max(24, Math.min(40, Math.floor((this.size - 4 - (maxCol - 1) * gap) / maxCol)));
 			cellH = Math.max(14, Math.min(24, Math.round(cellW / aspect)));
 		}
-		this.preferredWidth = maxCol * cellW + Math.max(0, maxCol - 1) * gap + 6;
-		this.preferredHeight = maxRow * cellH + Math.max(0, maxRow - 1) * gap + 4;
+		const nextW = maxCol * cellW + Math.max(0, maxCol - 1) * gap + 6;
+		const nextH = maxRow * cellH + Math.max(0, maxRow - 1) * gap + 4;
+		if (nextW !== this.preferredWidth || nextH !== this.preferredHeight) {
+			this.preferredWidth = nextW;
+			this.preferredHeight = nextH;
+			layoutChanged = true;
+		}
 
 		if (!this.miniGrid) {
 			this.miniGrid = document.createElement('div');
 			this.miniGrid.className = 'vgtk-pager-mini-grid';
 			this.element.append(this.miniGrid);
+			layoutChanged = true;
 		}
 		const layoutKey = `${maxCol}x${maxRow}:${cellW}x${cellH}:` + layout.map(item => `${item.id}@${item.left},${item.top}:${item.label}`).join('|');
 		if (layoutKey !== this.miniLayoutKey) {
 			this.miniLayoutKey = layoutKey;
+			layoutChanged = true;
 			this.miniGrid.style.gridTemplateColumns = `repeat(${maxCol}, ${cellW}px)`;
 			this.miniGrid.style.gridTemplateRows = `repeat(${maxRow}, ${cellH}px)`;
 			this.miniGrid.innerHTML = '';
@@ -292,6 +303,7 @@ export class PagerView extends GtkGrid {
 				winMap.delete(id);
 			}
 		}
+		return layoutChanged;
 	}
 
 	private startWindowDrag(

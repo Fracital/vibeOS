@@ -714,8 +714,7 @@ export function createView(context: ViewContext): ViewProgram {
 				}
 				if (payload.data.name === 'pager') {
 					const pager = pagers.get(payload.id);
-					pager?.widget.update(payload.data.state);
-					pager?.panel.queueResize();
+					if (pager?.widget.update(payload.data.state)) pager.panel.queueResize();
 				}
 				if(payload.data.name==='actions'){
 					const action=actionViews.get(payload.id);
@@ -723,10 +722,10 @@ export function createView(context: ViewContext): ViewProgram {
 					action?.panel.queueResize();
 				}
 				if(payload.data.name==='whiskermenu'){whiskers.update(payload.id,payload.data.state);}
-				if(payload.data.name==='windowmenu'){const menu=windowMenus.get(payload.id);menu?.widget.update(payload.data.state);menu?.panel.queueResize();}
-				if(payload.data.name==='docklike'&&payload.data.state){const dock=docklikes.get(payload.id);dock?.widget.update(payload.data.state);dock?.panel.queueResize();}
+				if(payload.data.name==='windowmenu'){const menu=windowMenus.get(payload.id);if(menu?.widget.update(payload.data.state))menu.panel.queueResize();}
+				if(payload.data.name==='docklike'&&payload.data.state){const dock=docklikes.get(payload.id);if(dock?.widget.update(payload.data.state))dock.panel.queueResize();}
 				if(payload.data.name==='systray'){
-					const tray=trays.get(payload.id);tray?.widget.update(payload.data.state);tray?.panel.queueResize();
+					const tray=trays.get(payload.id);if(tray?.widget.update(payload.data.state))tray.panel.queueResize();
 					const dialog=propertyDialogs.get(payload.id)?.widget;if(dialog instanceof SnDialogView)dialog.updateState(payload.data.state);
 				}
 				if (payload.data.name === 'clock') clocks.get(payload.id)?.update(payload.data.state);

@@ -128,6 +128,7 @@ export class DocklikePlugin implements DocklikeContext {
 	private queued = false;
 	private initialized = false;
 	private disposed = false;
+	private lastSnapshotJson = '';
 	private displaySubscription: (() => void) | null = null;
 
 	constructor(private readonly services: DocklikeServices, readonly uniqueId: number, private readonly scale: number,
@@ -240,7 +241,12 @@ export class DocklikePlugin implements DocklikeContext {
 		this.queued = true;
 		queueMicrotask(() => {
 			this.queued = false;
-			if (!this.disposed) this.emit(this.snapshot());
+			if (this.disposed) return;
+			const snap = this.snapshot();
+			const json = JSON.stringify(snap);
+			if (json === this.lastSnapshotJson) return;
+			this.lastSnapshotJson = json;
+			this.emit(snap);
 		});
 	}
 

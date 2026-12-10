@@ -639,28 +639,38 @@ export class GtkDrawingArea extends GtkWidget {
 	readonly canvas: HTMLCanvasElement;
 	private readonly observer: ResizeObserver;
 	private frame?: number;
+	private drawing = false;
 	constructor(properties: WidgetProperties = {}) {
 		super(properties,'drawingarea','canvas');
 		this.canvas = this.element as HTMLCanvasElement;
 		this.canvas.classList.add('g-widget');
 		this.canvas.style.display = 'block';
 		this.canvas.style.width = '100%'; this.canvas.style.height = '100%';
-		this.observer = new ResizeObserver(() => this.queueDraw());
+		// Redraw synchronously inside ResizeObserver (before browser paint) so
+		// the backing surface matches the resized CSS box without 1-frame stretching.
+		this.observer = new ResizeObserver(() => this.drawNow());
 		this.observer.observe(this.canvas);
+	}
+	private drawNow(): void {
+		if (this.drawing) return;
+		if (this.frame !== undefined) { cancelAnimationFrame(this.frame); this.frame = undefined; }
+		const width = this.canvas.clientWidth, height = this.canvas.clientHeight;
+		if (!width || !height) return;
+		const scale = this.canvas.ownerDocument.defaultView?.devicePixelRatio ?? 1;
+		if (this.canvas.width !== Math.round(width*scale)) this.canvas.width = Math.round(width*scale);
+		if (this.canvas.height !== Math.round(height*scale)) this.canvas.height = Math.round(height*scale);
+		const context = this.canvas.getContext('2d');
+		if (!context) return;
+		context.setTransform(scale,0,0,scale,0,0);
+		this.drawing = true;
+		try { this.emit('draw',context,width,height); }
+		finally { this.drawing = false; }
 	}
 	queueDraw(): void {
 		if (this.frame !== undefined) return;
 		this.frame = requestAnimationFrame(() => {
 			this.frame = undefined;
-			const width = this.canvas.clientWidth, height = this.canvas.clientHeight;
-			if (!width || !height) return;
-			const scale = this.canvas.ownerDocument.defaultView?.devicePixelRatio ?? 1;
-			if (this.canvas.width !== Math.round(width*scale)) this.canvas.width = Math.round(width*scale);
-			if (this.canvas.height !== Math.round(height*scale)) this.canvas.height = Math.round(height*scale);
-			const context = this.canvas.getContext('2d');
-			if (!context) return;
-			context.setTransform(scale,0,0,scale,0,0);
-			this.emit('draw',context,width,height);
+			this.drawNow();
 		});
 	}
 	override dispose(): void { this.observer.disconnect(); if (this.frame !== undefined) cancelAnimationFrame(this.frame); super.dispose(); }

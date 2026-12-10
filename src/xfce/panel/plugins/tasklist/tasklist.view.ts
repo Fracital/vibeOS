@@ -495,7 +495,7 @@ export class TasklistView extends GtkContainer {
 		if (!url || !event.dataTransfer) return;
 		const image = new Image(DND_ICON_SIZE, DND_ICON_SIZE);
 		image.src = url;
-		if (image.complete) event.dataTransfer.setDragImage(image, DND_ICON_SIZE / 2, DND_ICON_SIZE / 2);
+		if (image.complete && image.naturalWidth > 0) event.dataTransfer.setDragImage(image, DND_ICON_SIZE / 2, DND_ICON_SIZE / 2);
 	}
 
 	// xfce_tasklist_button_drag_data_received: past the middle of the

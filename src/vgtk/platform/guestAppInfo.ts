@@ -17,6 +17,12 @@ import {
 	type DesktopEntry as DomDesktopEntry,
 } from '../../dom/desktopEntry';
 import { GuestMimeGlobs, parseMimeAliases } from './guestMime';
+import {
+	BUILTIN_MIME_ALIASES,
+	getBuiltinMimeParents,
+	lookupBuiltinMimeType,
+	shouldPreferBuiltinOverGlobs2,
+} from './mimeRegistry';
 import type { AppInfoService, DesktopEntry, FileSystem, Launcher } from './types';
 
 const textDecoder = new TextDecoder();
@@ -252,6 +258,9 @@ export class GuestAppInfoService implements AppInfoService {
 			this.readText('/usr/share/mime/globs2'),
 		]);
 		const aliases = parseMimeAliases(aliasesText ?? '');
+		for (const [from, to] of Object.entries(BUILTIN_MIME_ALIASES)) {
+			if (!aliases.has(from)) aliases.set(from, to);
+		}
 		const subclasses = parseMimeSubclasses(subclassesText ?? '');
 		const globs = globsText ? new GuestMimeGlobs(globsText, aliases) : null;
 
@@ -282,10 +291,16 @@ export class GuestAppInfoService implements AppInfoService {
 
 		const canonicalType = (mime: string): string => aliases.get(mime) ?? mime;
 		const parentTypes = (mime: string): readonly string[] => {
+			const out: string[] = [];
+			const push = (parent: string): void => {
+				if (parent !== mime && !out.includes(parent)) out.push(parent);
+			};
 			const direct = subclasses.get(mime);
-			if (direct?.length) return direct;
-			if (mime.startsWith('text/') && mime !== 'text/plain') return ['text/plain'];
-			return [];
+			if (direct) {
+				for (const parent of direct) push(parent);
+			}
+			for (const parent of getBuiltinMimeParents(mime)) push(parent);
+			return out;
 		};
 
 		const model = new AppInfoModel({
@@ -396,16 +411,24 @@ export class GuestAppInfoService implements AppInfoService {
 		const index = await this.getIndex();
 		const localPath = uriToLocalPath(uri);
 		if (localPath !== null) {
+			const base = localPath.slice(localPath.lastIndexOf('/') + 1);
 			let mime: string | undefined;
-			try {
-				const st = await this.fs.stat(localPath);
-				mime = st.mimeType;
-			} catch {
-				// Fall through to glob matching on basename.
+			if (shouldPreferBuiltinOverGlobs2(base)) {
+				mime = lookupBuiltinMimeType(base);
 			}
-			if (!mime && index.globs) {
-				const base = localPath.slice(localPath.lastIndexOf('/') + 1);
+			if (!mime) {
+				try {
+					const st = await this.fs.stat(localPath);
+					mime = st.mimeType;
+				} catch {
+					// Fall through to glob matching on basename.
+				}
+			}
+			if ((!mime || mime === 'application/octet-stream') && index.globs) {
 				mime = index.globs.match(base);
+			}
+			if (!mime || mime === 'application/octet-stream') {
+				mime = lookupBuiltinMimeType(base);
 			}
 			if (!mime) return null;
 			return index.model.defaultForType(mime, false);

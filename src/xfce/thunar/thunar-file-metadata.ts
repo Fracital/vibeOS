@@ -2,6 +2,12 @@
 // thunar-user.c and thunar-icon-factory.c worker adapter. Guest shared-mime-info and passwd/group
 // are authoritative. Magic sniffing, thumbnails and emblem composition pending.
 import {parseMimeAliases} from '../../vgtk/platform/guestMime';
+import {
+	BUILTIN_MIME_ALIASES,
+	BUILTIN_MIME_DESCRIPTIONS,
+	lookupBuiltinMimeType,
+	shouldPreferBuiltinOverGlobs2,
+} from '../../vgtk/platform/mimeRegistry';
 import type { FileSystem, IconLookup } from '../../vgtk/platform/types';
 import { localLocation, type ThunarFile } from './thunar-file';
 import type { FileRowMetadata } from './thunar-tree-view-model';
@@ -63,16 +69,7 @@ const decodeXml = (value:string) => value.replace(/&(amp|lt|gt|quot|apos|#\d+|#x
 });
 const SYSTEM_BIN_DIRS = ['/bin/', '/usr/bin/', '/sbin/', '/usr/sbin/', '/usr/local/bin/', '/usr/local/sbin/'] as const;
 const MAX_SNIFF_BYTES = 2 * 1024 * 1024;
-const fallbackDescriptions: Readonly<Record<string, string>> = {
-	'inode/directory': 'folder',
-	'application/octet-stream': 'unknown',
-	'application/x-executable': 'Executable',
-	'application/x-shellscript': 'shell script',
-	'text/x-python3': 'Python 3 script',
-	'text/x-python': 'Python script',
-	'application/javascript': 'JavaScript program',
-	'application/x-desktop': 'desktop configuration file',
-};
+const fallbackDescriptions: Readonly<Record<string, string>> = BUILTIN_MIME_DESCRIPTIONS;
 export function isInSystemBinDir(path: string | null): boolean {
 	return path !== null && SYSTEM_BIN_DIRS.some(dir => path.startsWith(dir));
 }
@@ -160,6 +157,9 @@ export class ThunarFileMetadata {
 					}
 				}
 			}
+			for (const [from, to] of Object.entries(BUILTIN_MIME_ALIASES)) {
+				if (!this.aliases.has(from)) this.aliases.set(from, to);
+			}
 			this.globs.sort((a,b)=>b.weight-a.weight||b.glob.length-a.glob.length);
 			for (const line of (await this.text('/etc/passwd')).split('\n')) {
 				const [name,,uid,,gecos]=line.split(':');
@@ -178,8 +178,15 @@ export class ThunarFileMetadata {
 	async contentType(file:ThunarFile):Promise<string> {
 		await this.load();
 		const type=file.getContentType();if(type)return type;
-		const globMime=this.globs.find(g=>g.pattern.test(file.getBasename()))?.mime;
+		const basename=file.getBasename();
+		if(shouldPreferBuiltinOverGlobs2(basename)){
+			const preferred=lookupBuiltinMimeType(basename);
+			if(preferred){file.setContentType(preferred);return preferred;}
+		}
+		const globMime=this.globs.find(g=>g.pattern.test(basename))?.mime;
 		if(globMime){file.setContentType(globMime);return globMime;}
+		const builtinMime=lookupBuiltinMimeType(basename);
+		if(builtinMime){file.setContentType(builtinMime);return builtinMime;}
 		if(file.path!==null&&file.isRegular()){
 			const inBin=isInSystemBinDir(file.path);
 			const execBit=file.hasExecuteBit();
@@ -194,6 +201,10 @@ export class ThunarFileMetadata {
 			if(inBin){file.setContentType('application/x-executable');return 'application/x-executable';}
 			if(execBit&&(file.getSize()>MAX_SNIFF_BYTES||(bytes!==null&&bytes.length>0&&looksBinary(bytes)))){
 				file.setContentType('application/x-executable');return 'application/x-executable';
+			}
+			if(!execBit&&bytes!==null&&!looksBinary(bytes)){
+				const textMime=bytes.length===0?'application/x-zerosize':'text/plain';
+				file.setContentType(textMime);return textMime;
 			}
 		}
 		file.setContentType('application/octet-stream');return 'application/octet-stream';

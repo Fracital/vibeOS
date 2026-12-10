@@ -20,7 +20,9 @@ function compile(pattern:string,cs:boolean):RegExp {
 }
 export class GuestMimeGlobs {
 	private readonly globs:Glob[]=[];
-	constructor(text:string,private readonly aliases:ReadonlyMap<string,string>=new Map()){
+	private readonly aliases:ReadonlyMap<string,string>;
+	constructor(text:string,aliases:ReadonlyMap<string,string>=new Map()){
+		this.aliases=aliases;
 		for(const line of text.split(/\r?\n/)){
 			if(!line||line.startsWith('#'))continue;
 			const [weight,type,pattern,flags]=line.split(':');

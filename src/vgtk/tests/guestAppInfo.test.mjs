@@ -25,7 +25,10 @@ registerHooks({
 });
 
 const { GuestAppInfoService } = await import('../platform/guestAppInfo.ts');
-const { appInfoCreateFromCommandline } = await import('../../xfce/thunar/thunar-chooser-model.ts');
+const { lookupBuiltinMimeType, getBuiltinMimeParents } = await import('../platform/mimeRegistry.ts');
+const { ThunarChooserModel, appInfoCreateFromCommandline } = await import('../../xfce/thunar/thunar-chooser-model.ts');
+const { ThunarFileCache } = await import('../../xfce/thunar/thunar-file.ts');
+const { ThunarFileMetadata } = await import('../../xfce/thunar/thunar-file-metadata.ts');
 
 function makeMemoryFs(initial = {}) {
 	const files = new Map();
@@ -216,4 +219,180 @@ test('custom command launcher saves .desktop under ~/.local/share/applications a
 	assert.equal(service.canDelete(custom), true);
 	assert.equal(await service.delete(custom), true);
 	assert.equal(fs.text('/home/user/.local/share/applications/' + custom.id), null);
+});
+
+test('massive MIME registry resolves .ini, config, code, and extensionless files and recommends Mousepad, Notepad, IDEs, Neovim, and Nano', async () => {
+	const desktopFiles = {
+		'/usr/share/applications/org.xfce.mousepad.desktop': mousepadDesktop,
+		'/usr/share/applications/wine-notepad.desktop': `[Desktop Entry]
+Type=Application
+Name=Notepad
+Exec=notepad %f
+Icon=accessories-text-editor
+Categories=Wine;Utility;TextEditor;
+MimeType=text/plain;application/x-zerosize;
+`,
+		'/usr/share/applications/vibeos-vscode.desktop': `[Desktop Entry]
+Type=Application
+Name=Visual Studio Code
+Exec=vibeos-open vscode %F
+Icon=vscode
+Categories=Development;IDE;TextEditor;
+MimeType=text/plain;application/x-zerosize;
+`,
+		'/usr/share/applications/vibeos-cursor.desktop': `[Desktop Entry]
+Type=Application
+Name=Cursor
+Exec=vibeos-open cursor %F
+Icon=cursor
+Categories=Development;IDE;TextEditor;
+MimeType=text/plain;application/x-zerosize;
+`,
+		'/usr/share/applications/vibeos-antigravity.desktop': `[Desktop Entry]
+Type=Application
+Name=Antigravity 2.0
+Exec=vibeos-open antigravity %F
+Icon=antigravity
+Categories=Development;IDE;
+MimeType=text/plain;
+`,
+		'/usr/share/applications/vibeos-opencode.desktop': `[Desktop Entry]
+Type=Application
+Name=OpenCode
+Exec=vibeos-open opencode %F
+Icon=opencode
+Categories=Development;IDE;
+MimeType=text/plain;
+`,
+		'/usr/share/applications/vibeos-claude.desktop': `[Desktop Entry]
+Type=Application
+Name=Claude
+Exec=vibeos-open claude %F
+Icon=claude
+Categories=Development;IDE;
+MimeType=text/plain;
+`,
+		'/usr/share/applications/term-nvim.desktop': `[Desktop Entry]
+Type=Application
+Name=Neovim
+Exec=nvim %F
+Icon=utilities-terminal
+Terminal=true
+Categories=Utility;TextEditor;Development;
+MimeType=text/plain;
+`,
+		'/usr/share/applications/term-nano.desktop': `[Desktop Entry]
+Type=Application
+Name=GNU Nano
+Exec=nano %F
+Icon=utilities-terminal
+Terminal=true
+Categories=Utility;TextEditor;
+MimeType=text/plain;
+`,
+		// Simulate real rootfs globs2 with missing .ini/.cfg/.conf/.env/Dockerfile/Makefile
+		// and colliding *.ts, *.tsx, *.json entries.
+		'/usr/share/mime/globs2': [
+			'50:text/plain:*.txt',
+			'50:text/vnd.trolltech.linguist:*.ts',
+			'50:video/mp2t:*.ts',
+			'50:application/x-tiled-tsx:*.tsx',
+			'50:application/json:*.json',
+			'50:application/schema+json:*.json',
+		].join('\n') + '\n',
+		'/usr/share/mime/subclasses': '',
+		'/usr/share/mime/aliases': '',
+	};
+
+	const testFiles = [
+		['config.ini', 'application/x-wine-extension-ini'],
+		['settings.cfg', 'application/x-wine-extension-ini'],
+		['nginx.conf', 'text/plain'],
+		['setup.inf', 'application/x-wine-extension-ini'],
+		['keys.reg', 'text/x-ms-regedit'],
+		['run.bat', 'application/x-bat'],
+		['build.cmd', 'application/x-cmd'],
+		['.env', 'text/plain'],
+		['.env.local', 'text/plain'],
+		['Cargo.toml', 'application/toml'],
+		['compose.yaml', 'application/yaml'],
+		['package.json', 'application/json'],
+		['tsconfig.jsonc', 'application/jsonc'],
+		['app.ts', 'text/typescript'],
+		['App.tsx', 'text/tsx'],
+		['types.d.ts', 'text/typescript'],
+		['main.rs', 'text/rust'],
+		['script.py', 'text/x-python'],
+		['deploy.sh', 'application/x-shellscript'],
+		['Dockerfile', 'text/x-dockerfile'],
+		['Makefile', 'text/x-makefile'],
+		['CMakeLists.txt', 'text/x-cmake'],
+		['README.md', 'text/markdown'],
+		['server.log', 'text/x-log'],
+		['notes.txt', 'text/plain'],
+		['.gitignore', 'text/plain'],
+		['.editorconfig', 'application/x-wine-extension-ini'],
+	];
+
+	const initialFs = { ...desktopFiles };
+	for (const [name] of testFiles) {
+		initialFs['/home/user/' + name] = 'sample content\n';
+	}
+	const fs = makeMemoryFs(initialFs);
+	const env = { HOME: '/home/user', XDG_CURRENT_DESKTOP: 'XFCE' };
+	const service = new GuestAppInfoService(fs, env, {
+		async launch() {},
+		async spawn() { return 1; },
+		async openUri() {},
+	});
+	const icons = {
+		async lookup(name) { return { url: 'icon:' + name, path: '/' + name, size: 24, scale: 1, symbolic: false }; },
+		setTheme() {},
+		subscribe() { return () => {}; },
+	};
+	const files = new ThunarFileCache(fs);
+	const metadata = new ThunarFileMetadata(fs, icons, env);
+
+	const expectedIds = [
+		'org.xfce.mousepad.desktop',
+		'wine-notepad.desktop',
+		'vibeos-vscode.desktop',
+		'vibeos-cursor.desktop',
+		'vibeos-antigravity.desktop',
+		'vibeos-opencode.desktop',
+		'vibeos-claude.desktop',
+		'term-nvim.desktop',
+		'term-nano.desktop',
+	];
+
+	for (const [name, expectedMime] of testFiles) {
+		assert.equal(lookupBuiltinMimeType(name), expectedMime, 'lookupBuiltinMimeType(' + name + ')');
+		const tf = await files.getForUri('/home/user/' + name);
+		const resolvedMime = await metadata.contentType(tf);
+		assert.equal(resolvedMime, expectedMime, 'ThunarFileMetadata.contentType(' + name + ')');
+
+		const recommended = await service.allForType(resolvedMime);
+		const ids = recommended.map(a => a.id);
+		for (const id of expectedIds) {
+			assert.ok(ids.includes(id), `${name} (${resolvedMime}) missing recommended app ${id}; got [${ids.join(', ')}]`);
+		}
+
+		const def = await service.queryDefaultHandler('file:///home/user/' + name);
+		assert.equal(def?.id, 'org.xfce.mousepad.desktop', 'default handler for ' + name);
+	}
+
+	// Verify ThunarChooserModel lists Default + all Recommended Applications for .ini
+	const model = new ThunarChooserModel('application/x-wine-extension-ini', service);
+	await model.reload();
+	assert.equal(model.rows[0].name, 'Default Application');
+	assert.deepEqual(model.rows[0].children.map(c => c.name), ['Mousepad']);
+	assert.equal(model.rows[1].name, 'Recommended Applications');
+	const recNames = model.rows[1].children.map(c => c.name);
+	for (const expectedName of ['Mousepad', 'Notepad', 'Visual Studio Code', 'Cursor', 'Antigravity 2.0', 'OpenCode', 'Claude', 'Neovim', 'GNU Nano']) {
+		assert.ok(recNames.includes(expectedName), 'Chooser missing ' + expectedName + '; got ' + JSON.stringify(recNames));
+	}
+
+	// Verify +json / +xml suffix inheritance automatically includes text/plain
+	assert.ok(getBuiltinMimeParents('application/vnd.api+json').includes('text/plain'));
+	assert.ok(getBuiltinMimeParents('application/atom+xml').includes('text/plain'));
 });

@@ -118,7 +118,8 @@ export interface PanelPluginProvider {
 	setIconSize(size: number): void;
 	setDarkMode(dark: boolean): void;
 	setNrows(rows: number): void;
-	emitHiddenEvent(hidden: boolean): void;
+	emitHiddenEvent?(hidden: boolean): void;
+	hiddenEvent?(hidden: boolean): void;
 	// set for a PanelPluginExternal only
 	external?: PanelPluginExternal & { getOpacity?(): number };
 }
@@ -1732,7 +1733,9 @@ export class PanelWindow extends PanelBaseWindow {
 
 	// panel_window_plugin_emit_hidden_event
 	private pluginEmitHiddenEvent(provider: PanelPluginProvider): void {
-		provider.emitHiddenEvent(this.autohideState === AutohideState.Hidden);
+		const hidden = this.autohideState === AutohideState.Hidden;
+		if (typeof provider?.emitHiddenEvent === 'function') provider.emitHiddenEvent(hidden);
+		else if (typeof provider?.hiddenEvent === 'function') provider.hiddenEvent(hidden);
 	}
 
 	// panel_window_plugin_set_mode

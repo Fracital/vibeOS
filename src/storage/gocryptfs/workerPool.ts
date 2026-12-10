@@ -39,6 +39,7 @@ export class CryptoWorkerPool {
 	private slots: WorkerSlot[] = [];
 	private nextId = 1;
 	private useWorkers = false;
+	private readonly workersEnabled: boolean;
 	private localContentKey: CryptoKey | null = null;
 	private localEmeKey: CryptoKey | null = null;
 
@@ -48,17 +49,15 @@ export class CryptoWorkerPool {
 				? navigator.hardwareConcurrency
 				: 4;
 		this.concurrency = Math.max(1, Math.min(options.maxWorkers ?? hw, 8));
-		if (!options.disableWorkers && typeof Worker !== 'undefined') {
-			this.trySpawnWorkers();
-		}
+		this.workersEnabled = !options.disableWorkers && typeof Worker !== 'undefined';
 	}
 
 	private trySpawnWorkers(): void {
 		const created: WorkerSlot[] = [];
 		try {
-			const workerUrl = new URL('./cryptoWorker.ts', import.meta.url);
 			for (let i = 0; i < this.concurrency; i++) {
-				const worker = new Worker(workerUrl, { type: 'module' });
+				// Keep new URL(...) inline inside new Worker(...) so Vite bundles cryptoWorker.ts as JS instead of emitting a raw .ts asset.
+				const worker = new Worker(new URL('./cryptoWorker.ts', import.meta.url), { type: 'module' });
 				const slot: WorkerSlot = { worker, pending: new Map(), inFlight: 0 };
 				worker.addEventListener('message', (event: MessageEvent<WorkerResponse>) => {
 					const res = event.data;
@@ -109,6 +108,9 @@ export class CryptoWorkerPool {
 	async setKeys(contentKeyBytes: Uint8Array, emeKeyBytes: Uint8Array): Promise<void> {
 		this.localContentKey = await importContentKey(contentKeyBytes);
 		this.localEmeKey = await importEmeKey(emeKeyBytes);
+		if (this.workersEnabled && !this.useWorkers && this.slots.length === 0) {
+			this.trySpawnWorkers();
+		}
 		if (!this.useWorkers) return;
 		await Promise.all(
 			this.slots.map((slot) => {

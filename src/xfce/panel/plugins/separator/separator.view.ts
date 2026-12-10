@@ -27,8 +27,13 @@ export class SeparatorView extends GtkDrawingArea {
 	// GtkDrawingArea backing pixels must not become the widget requisition.
 	override getPreferredWidth() { const width = this.model.sizeChanged(this.size, this.horizontal).width; return { minimum: width, natural: width }; }
 	override getPreferredHeight() { const height = this.model.sizeChanged(this.size, this.horizontal).height; return { minimum: height, natural: height }; }
+	private lastAllocatedW = -1;
+	private lastAllocatedH = -1;
 	override sizeAllocate(rect: Allocation): void {
 		super.sizeAllocate(rect);
+		if (rect.width === this.lastAllocatedW && rect.height === this.lastAllocatedH) return;
+		this.lastAllocatedW = rect.width;
+		this.lastAllocatedH = rect.height;
 		this.queueDraw();
 	}
 	override dispose(): void {

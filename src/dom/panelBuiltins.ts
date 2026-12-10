@@ -440,6 +440,9 @@ export const createPagerPlugin = (context: PanelPluginContext): PanelPluginInsta
 	element.setAttribute('aria-label', 'Workspace Switcher');
 	const flag = (name: string): boolean => pluginProperty<boolean>(context.id, name);
 	const pixels = (value: string): number => Number.parseFloat(value) || 0;
+	let wsButtons: HTMLButtonElement[] = [];
+	let wsWinMaps: Map<HTMLElement, HTMLSpanElement>[] = [];
+	let lastMiniature: boolean | null = null;
 	const update = (): void => {
 		const workspaces = context.workspaces;
 		const count = workspaces.count();
@@ -449,42 +452,74 @@ export const createPagerPlugin = (context: PanelPluginContext): PanelPluginInsta
 		const miniature = flag('miniature-view');
 		element.classList.toggle('vo-pager-miniature', miniature);
 		// Rows stack along the panel thickness, as in pager.c.
-		element.style.gridTemplateColumns = horizontal ? 'repeat(' + columns + ', auto)' : 'repeat(' + rows + ', auto)';
-		const children: HTMLElement[] = [];
+		const colsCss = horizontal ? 'repeat(' + columns + ', auto)' : 'repeat(' + rows + ', auto)';
+		if (element.style.gridTemplateColumns !== colsCss) element.style.gridTemplateColumns = colsCss;
+		const rebuildButtons = wsButtons.length !== count || lastMiniature !== miniature;
+		lastMiniature = miniature;
+		if (rebuildButtons) {
+			wsButtons = [];
+			wsWinMaps = [];
+			const children: HTMLElement[] = [];
+			for (let index = 0; index < count; index++) {
+				const button = create('button', 'vo-pager-workspace');
+				button.type = 'button';
+				button.setAttribute('role', 'radio');
+				button.dataset.workspace = String(index);
+				button.addEventListener('click', (event) => {
+					event.stopPropagation();
+					workspaces.activate(index);
+				});
+				wsButtons.push(button);
+				wsWinMaps.push(new Map());
+				children.push(button);
+			}
+			element.replaceChildren(...children);
+		}
+		const activeWs = workspaces.active();
+		const ratio = miniature ? String(innerWidth / Math.max(1, innerHeight)) : '';
+		const numbering = !miniature && flag('numbering');
+		const allWindows = miniature ? workspaces.windows() : [];
 		for (let index = 0; index < count; index++) {
-			const button = create('button', 'vo-pager-workspace');
-			button.type = 'button';
-			button.setAttribute('role', 'radio');
-			button.setAttribute('aria-checked', String(index === workspaces.active()));
-			button.dataset.workspace = String(index);
-			button.title = workspaces.name(index);
-			button.classList.toggle('vo-active', index === workspaces.active());
+			const button = wsButtons[index];
+			const isActive = index === activeWs;
+			const checkedStr = String(isActive);
+			if (button.getAttribute('aria-checked') !== checkedStr) button.setAttribute('aria-checked', checkedStr);
+			const wsName = workspaces.name(index);
+			if (button.title !== wsName) button.title = wsName;
+			button.classList.toggle('vo-active', isActive);
 			if (miniature) {
-				const ratio = innerWidth / Math.max(1, innerHeight);
-				button.style.aspectRatio = String(ratio);
-				for (const win of workspaces.windows()) {
+				if (button.style.aspectRatio !== ratio) button.style.aspectRatio = ratio;
+				const winMap = wsWinMaps[index];
+				const live = new Set<HTMLElement>();
+				for (const win of allWindows) {
 					if (win.hidden || workspaces.workspaceOf(win) !== index) continue;
-					const mini = create('span', 'vo-pager-window');
+					live.add(win);
+					let mini = winMap.get(win);
+					if (!mini) {
+						mini = create('span', 'vo-pager-window');
+						winMap.set(win, mini);
+						button.append(mini);
+					}
 					mini.classList.toggle('vo-active', win.classList.contains('vo-active'));
-					Object.assign(mini.style, {
-						left: (pixels(win.style.left) / innerWidth) * 100 + '%',
-						top: (pixels(win.style.top) / innerHeight) * 100 + '%',
-						width: (pixels(win.style.width) / innerWidth) * 100 + '%',
-						height: (pixels(win.style.height) / innerHeight) * 100 + '%',
-					});
-					button.append(mini);
+					const left = (pixels(win.style.left) / innerWidth) * 100 + '%';
+					const top = (pixels(win.style.top) / innerHeight) * 100 + '%';
+					const width = (pixels(win.style.width) / innerWidth) * 100 + '%';
+					const height = (pixels(win.style.height) / innerHeight) * 100 + '%';
+					if (mini.style.left !== left) mini.style.left = left;
+					if (mini.style.top !== top) mini.style.top = top;
+					if (mini.style.width !== width) mini.style.width = width;
+					if (mini.style.height !== height) mini.style.height = height;
+				}
+				for (const [win, mini] of winMap) {
+					if (live.has(win)) continue;
+					mini.remove();
+					winMap.delete(win);
 				}
 			} else {
-				const name = workspaces.name(index);
-				button.textContent = flag('numbering') ? index + 1 + ' - ' + name : name;
+				const text = numbering ? index + 1 + ' - ' + wsName : wsName;
+				if (button.textContent !== text) button.textContent = text;
 			}
-			button.addEventListener('click', (event) => {
-				event.stopPropagation();
-				workspaces.activate(index);
-			});
-			children.push(button);
 		}
-		element.replaceChildren(...children);
 	};
 	element.addEventListener('wheel', (event) => {
 		if (!flag('workspace-scrolling')) return;

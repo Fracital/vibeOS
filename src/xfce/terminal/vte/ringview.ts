@@ -7,6 +7,7 @@ import type { Ring } from './ring.ts';
 const EMPTY_ROW=new RowData();
 export class RingView {
 	private rows:RowData[]=[];
+	private rowPool:RowData[]=[];
 	private bidirows:BidiRow[]=[];
 	private top=0;
 	private start=0;
@@ -18,7 +19,7 @@ export class RingView {
 	private enableShaping=true;
 	completeBidi=true;
 	constructor(readonly engine?:BidiEngine){}
-	pause():void {this.rows=[];this.bidirows=[];this.invalid=true;}
+	pause():void {this.rows=[];this.rowPool=[];this.bidirows=[];this.invalid=true;}
 	setRing(ring:Ring):void {if(this.ring!==ring){this.ring=ring;this.invalidate();}}
 	setWidth(width:number):void {if(this.width!==width){this.width=width;this.invalidate();}}
 	setRows(start:number,len:number):void {if(this.start!==start||this.len!==len){this.start=start;this.len=len;this.invalidate();}}
@@ -39,12 +40,16 @@ export class RingView {
 			let entry:RowData;
 			if(!data){
 				entry=EMPTY_ROW;
-			}else if(data.len<=this.width){
-				entry=data;
 			}else{
-				const copy=new RowData();
+				// Ring.index() returns a single reusable cachedRow for frozen rows
+				// (such as scrollback and all rows after ring.rewrap on resize), so
+				// each RingView slot must hold its own copy.
+				let copy=this.rowPool[count];
+				if(!copy){copy=new RowData();this.rowPool[count]=copy;}
 				data.copy(copy);
-				let j=this.width;while(j>0&&copy.get(j)?.attr.fragment())j--;copy.shrink(j);
+				if(copy.len>this.width){
+					let j=this.width;while(j>0&&copy.get(j)?.attr.fragment())j--;copy.shrink(j);
+				}
 				entry=copy;
 			}
 			this.rows.push(entry);

@@ -71,6 +71,7 @@
 	],
 	"verbatim": [
 		{ "file": "scripts/stomp/rewriterLib.js", "source": "scripts/stomp/rewriterLib.js", "reason": "read back as text and evaluated in pieces by Stomp, so served unmodified (owner decision 2026-11-25, docs/BUILD_VARIANTS.md)" },
+		{ "file": "scripts/v86/libv86.js", "source": "scripts/v86/libv86.js", "reason": "vendored BSD 2-Clause v86 emulator; stringifies an inline AudioWorklet processor (dac-processor) via Function.prototype.toString() into a Blob, which breaks when estrogen mangles outer helper names" },
 		{ "file": "electron-apps/vscode/app/sw.js", "source": "public/electron-apps/vscode/app/sw.js", "reason": "VS Code Service Worker registers synchronous top-level fetch handlers in ServiceWorkerGlobalScope" },
 		{ "file": "electron-apps/cursor/app/sw.js", "source": "public/electron-apps/cursor/app/sw.js", "reason": "Cursor Service Worker registers synchronous top-level fetch handlers in ServiceWorkerGlobalScope" },
 		{ "file": "electron-apps/opencode/app/sw.js", "source": "public/electron-apps/opencode/app/sw.js", "reason": "OpenCode Service Worker registers synchronous top-level fetch handlers in ServiceWorkerGlobalScope" },

@@ -93,12 +93,190 @@ Categories=GTK;Utility;
 Keywords=screenshot;capture;image;screen;window;region;
 `;
 
+const wineNotepadDesktop = `[Desktop Entry]
+Version=1.0
+Name=Notepad
+GenericName=Windows Text Editor
+Comment=Edit plain text and configuration files with Windows Notepad
+Exec=notepad %f
+Icon=accessories-text-editor
+Terminal=false
+StartupNotify=true
+Type=Application
+Categories=Wine;Utility;TextEditor;
+MimeType=text/plain;application/x-zerosize;
+Keywords=notepad;wine;windows;text;editor;ini;cfg;conf;log;bat;cmd;reg;inf;
+`;
+
+const wineCmdDesktop = `[Desktop Entry]
+Version=1.0
+Name=Command Prompt
+GenericName=Windows Command Processor
+Comment=Windows NT command-line interpreter (cmd.exe)
+Exec=cmd
+Icon=utilities-terminal
+Terminal=true
+StartupNotify=true
+Type=Application
+Categories=Wine;System;TerminalEmulator;
+MimeType=application/x-bat;application/x-cmd;
+Keywords=cmd;command;prompt;wine;windows;dos;batch;shell;terminal;
+`;
+
+const wineRegeditDesktop = `[Desktop Entry]
+Version=1.0
+Name=Registry Editor
+GenericName=Windows Registry Editor
+Comment=View and edit the Windows registry
+Exec=regedit
+Icon=preferences-system
+Terminal=false
+StartupNotify=true
+Type=Application
+Categories=Wine;System;
+MimeType=text/x-ms-regedit;
+Keywords=regedit;registry;wine;windows;reg;settings;
+`;
+
+const wineCfgDesktop = `[Desktop Entry]
+Version=1.0
+Name=Wine Configuration
+GenericName=Wine Settings
+Comment=Configure Wine and Windows compatibility settings
+Exec=winecfg
+Icon=preferences-desktop
+Terminal=false
+StartupNotify=true
+Type=Application
+Categories=Wine;System;Settings;
+Keywords=wine;winecfg;windows;compatibility;settings;config;
+`;
+
+const wineWinverDesktop = `[Desktop Entry]
+Version=1.0
+Name=About Windows (winver)
+GenericName=Windows Version Info
+Comment=Display Windows NT version information
+Exec=winver
+Icon=help-about
+Terminal=false
+StartupNotify=true
+Type=Application
+Categories=Wine;System;
+Keywords=winver;wine;windows;version;about;
+`;
+
+const wineCalcDesktop = `[Desktop Entry]
+Version=1.0
+Name=Calculator (Wine)
+GenericName=Calculator
+Comment=Windows Calculator
+Exec=calc
+Icon=accessories-calculator
+Terminal=false
+StartupNotify=true
+Type=Application
+Categories=Wine;Utility;Calculator;
+Keywords=calc;calculator;wine;windows;math;
+`;
+
+const wineTaskmgrDesktop = `[Desktop Entry]
+Version=1.0
+Name=Task Manager (Wine)
+GenericName=Windows Task Manager
+Comment=View and manage Windows tasks and processes
+Exec=taskmgr
+Icon=utilities-system-monitor
+Terminal=false
+StartupNotify=true
+Type=Application
+Categories=Wine;System;Monitor;
+Keywords=taskmgr;task;manager;processes;wine;windows;
+`;
+
+const wineExplorerDesktop = `[Desktop Entry]
+Version=1.0
+Name=Wine Explorer
+GenericName=Windows File Explorer
+Comment=Browse Windows drives and files
+Exec=explorer %f
+Icon=system-file-manager
+Terminal=false
+StartupNotify=true
+Type=Application
+Categories=Wine;System;FileManager;
+Keywords=explorer;wine;windows;files;drives;
+`;
+
+const nvimDesktop = `[Desktop Entry]
+Version=1.0
+Name=Neovim
+GenericName=Text Editor
+Comment=Edit text and source code files in Neovim
+Exec=nvim %F
+Icon=utilities-terminal
+Terminal=true
+StartupNotify=false
+Type=Application
+Categories=Utility;TextEditor;Development;
+MimeType=text/plain;application/x-zerosize;
+Keywords=nvim;neovim;vim;vi;text;editor;code;terminal;
+`;
+
+const nanoDesktop = `[Desktop Entry]
+Version=1.0
+Name=GNU Nano
+GenericName=Text Editor
+Comment=Simple terminal text editor
+Exec=nano %F
+Icon=utilities-terminal
+Terminal=true
+StartupNotify=false
+Type=Application
+Categories=Utility;TextEditor;
+MimeType=text/plain;application/x-zerosize;
+Keywords=nano;text;editor;terminal;
+`;
+
+const wineWinmineDesktop = `[Desktop Entry]
+Version=1.0
+Name=Minesweeper
+GenericName=Wine Minesweeper
+Comment=Classic Minesweeper (LiberNT / Wine)
+Exec=winmine
+Icon=applications-games
+Terminal=false
+StartupNotify=false
+Type=Application
+Categories=Wine;Game;LogicGame;
+Keywords=minesweeper;winmine;wine;game;mines;
+`;
+
 const fallbackDesktopFiles: ReadonlyArray<readonly [leaf: string, text: string]> = [
 	['org.xfce.mousepad.desktop', mousepadDesktop],
 	['xfce-keyboard-settings.desktop', keyboardSettingsDesktop],
 	['xfce-mouse-settings.desktop', mouseSettingsDesktop],
 	['xfce4-screenshooter.desktop', screenshooterDesktop],
+	['wine-cmd.desktop', wineCmdDesktop],
+	['wine-taskmgr.desktop', wineTaskmgrDesktop],
+	['wine-explorer.desktop', wineExplorerDesktop],
+	['term-nvim.desktop', nvimDesktop],
+	['term-nano.desktop', nanoDesktop],
 ];
+
+const builtinGuestPrograms = [
+	'notepad',
+	'winmine',
+	'cmd',
+	'regedit',
+	'winecfg',
+	'winver',
+	'calc',
+	'taskmgr',
+	'explorer',
+	'nvim',
+	'nano',
+] as const;
 
 // rootfs.data is staged a second time as rootfs.data.gz (tooling/stage-native.mjs):
 // the CDN sends a file without a compressible Content-Type as it is, 13.0 MB
@@ -330,6 +508,9 @@ const finishInstall = async (
 			files.push({ path: systemApplicationsDir + '/' + leaf, text });
 	}
 	for (const name of jsOnlyProgramsSelected(new URLSearchParams(location.search))) {
+		if (!programs.includes(name)) programs.push(name);
+	}
+	for (const name of builtinGuestPrograms) {
 		if (!programs.includes(name)) programs.push(name);
 	}
 	// gtk-client is the demo window. It is not a menu program.

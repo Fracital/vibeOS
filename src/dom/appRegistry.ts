@@ -60,6 +60,7 @@ export interface VibeosApp {
 	keywords?: readonly string[];
 	// the field code its Exec ends with: files (%F), URLs (%U) or none
 	accepts?: 'files' | 'urls';
+	mimeTypes?: readonly string[];
 	noDisplay?: boolean;
 	onlyShowIn?: readonly string[];
 	launch(args: readonly string[]): void;
@@ -215,9 +216,77 @@ export const setIconImage = (image: HTMLImageElement, icon: string): void => {
 	image.src = iconUrl(candidates[0]);
 };
 
+// All text/* and text-based application/* types inherit text/plain via
+// shared-mime-info / mimeRegistry.ts, so declaring text/plain;application/x-zerosize;
+// puts every IDE in Recommended Applications for 250+ text, config, and code types
+// while letting org.xfce.mousepad.desktop stay the default unless changed by the user.
+const ideMimeTypes: readonly string[] = [
+	'text/plain',
+	'application/x-zerosize',
+];
+
+const browserMimeTypes: readonly string[] = [
+	'text/html',
+	'application/xhtml+xml',
+	'application/xml',
+	'application/pdf',
+	'image/png',
+	'image/jpeg',
+	'image/gif',
+	'image/webp',
+	'image/svg+xml',
+	'image/bmp',
+	'image/x-icon',
+	'image/avif',
+	'audio/mpeg',
+	'audio/wav',
+	'audio/ogg',
+	'audio/flac',
+	'audio/webm',
+	'audio/mp4',
+	'video/mp4',
+	'video/webm',
+	'video/ogg',
+	'x-scheme-handler/http',
+	'x-scheme-handler/https',
+];
+
+const vibeosAppMimeTypes: Readonly<Record<string, readonly string[]>> = {
+	vscode: ideMimeTypes,
+	cursor: ideMimeTypes,
+	antigravity: ideMimeTypes,
+	opencode: ideMimeTypes,
+	claude: ideMimeTypes,
+	browser: browserMimeTypes,
+	'text-editor': [
+		'text/plain',
+		'application/x-zerosize',
+		'application/x-wine-extension-ini',
+		'text/markdown',
+		'application/json',
+		'application/toml',
+		'application/yaml',
+		'text/x-log',
+	],
+	markdown: ['text/markdown', 'text/x-markdown'],
+};
+
+const vibeosAppAccepts: Readonly<Record<string, 'files' | 'urls'>> = {
+	vscode: 'files',
+	cursor: 'files',
+	antigravity: 'files',
+	opencode: 'files',
+	claude: 'files',
+	'text-editor': 'files',
+	markdown: 'files',
+	browser: 'urls',
+};
+
 // the .desktop text of a vibeOS application
 export const vibeosDesktopText = (app: Omit<VibeosApp, 'launch'>): string => {
-	const exec = ['vibeos-open', app.id, ...(app.accepts === 'files' ? ['%F'] : app.accepts === 'urls' ? ['%U'] : [])];
+	const accepts = app.accepts ?? vibeosAppAccepts[app.id];
+	const mimeTypes = app.mimeTypes ?? vibeosAppMimeTypes[app.id];
+	const exec = ['vibeos-open', app.id, ...(accepts === 'files' ? ['%F'] : accepts === 'urls' ? ['%U'] : [])];
 	const values: Array<readonly [string, DesktopValue | undefined]> = [
 		['Version', '1.5'],
 		['Type', 'Application'],
@@ -230,6 +299,7 @@ export const vibeosDesktopText = (app: Omit<VibeosApp, 'launch'>): string => {
 		['Terminal', false],
 		['StartupNotify', false],
 		['Categories', app.categories],
+		['MimeType', mimeTypes?.length ? mimeTypes : undefined],
 		['Keywords', app.keywords],
 		['OnlyShowIn', app.onlyShowIn],
 		['NoDisplay', app.noDisplay ? true : undefined],

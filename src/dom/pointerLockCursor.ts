@@ -58,20 +58,29 @@ export const togglePointerLock = (): void => {
 		}
 		return;
 	}
+	const requestLock = (): void => {
+		try {
+			const result = el.requestPointerLock() as unknown;
+			if (result && typeof (result as Promise<void>).catch === 'function') {
+				void (result as Promise<void>).catch(() => { /* user or browser declined lock */ });
+			}
+		} catch { /* pointer lock unsupported or blocked */ }
+	};
+	// Request pointer lock synchronously before fullscreen so Firefox does not
+	// consume transient user activation on requestFullscreen() first.
+	requestLock();
 	if (document.fullscreenElement == null && typeof el.requestFullscreen === 'function') {
 		try {
 			const fsRes = el.requestFullscreen() as unknown;
-			if (fsRes && typeof (fsRes as Promise<void>).catch === 'function') {
-				void (fsRes as Promise<void>).catch(() => { /* fullscreen declined or unsupported */ });
+			if (fsRes && typeof (fsRes as Promise<void>).then === 'function') {
+				void (fsRes as Promise<void>).then(() => {
+					if (document.fullscreenElement != null && document.pointerLockElement == null) {
+						requestLock();
+					}
+				}, () => { /* fullscreen declined or unsupported */ });
 			}
 		} catch { /* ignore */ }
 	}
-	try {
-		const result = el.requestPointerLock() as unknown;
-		if (result && typeof (result as Promise<void>).catch === 'function') {
-			void (result as Promise<void>).catch(() => { /* user or browser declined lock */ });
-		}
-	} catch { /* pointer lock unsupported or blocked */ }
 };
 
 export const onPointerLockChange = (listener: (locked: boolean) => void): (() => void) => {

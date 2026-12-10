@@ -96,7 +96,9 @@ class Resizer {
 			if(event.button!==0)return;
 			this.pressed=true;
 			this.x=event.clientX;this.y=event.clientY;
-			element.setPointerCapture(event.pointerId);
+			try {
+				element.setPointerCapture(event.pointerId);
+			} catch { /* synthetic or ended pointer */ }
 			window.resizeStart();
 		});
 		element.addEventListener('pointerup',event=>{

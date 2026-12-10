@@ -68,13 +68,17 @@ export class WindowMenuView extends GtkToggleButton {
 		this.send('style-updated', style);
 	};
 
+	private iconImage?: GtkImage;
+
 	// window_menu_plugin_set_property PROP_STYLE and
 	// window_menu_plugin_screen_position_changed (arrow only for ARROW)
 	private buildChild(): void {
 		for (const child of this.getChildren()) child.destroy();
+		this.iconImage = undefined;
 		const style = this.state.style;
 		if (style === WindowMenuButtonStyle.Icon) {
-			this.add(new GtkImage({ visible: true, src: this.state.icon, 'icon-name': this.state.iconName, 'pixel-size': this.options.iconSize, 'tooltip-text': this.state.tooltip }));
+			this.iconImage = new GtkImage({ visible: true, src: this.state.icon, 'icon-name': this.state.iconName, 'pixel-size': this.options.iconSize, 'tooltip-text': this.state.tooltip });
+			this.add(this.iconImage);
 		} else if (style === WindowMenuButtonStyle.Text) {
 			// window_menu_plugin_mode_changed: rotated in vertical mode,
 			// ellipsized at the end in deskbar mode
@@ -91,11 +95,19 @@ export class WindowMenuView extends GtkToggleButton {
 		} else this.setSizeRequest(-1, -1);
 	}
 
-	update(state: WindowMenuState): void {
-		const rebuild = state.style !== this.state.style || state.icon !== this.state.icon || state.iconName !== this.state.iconName || state.tooltip !== this.state.tooltip;
+	update(state: WindowMenuState): boolean {
+		const prev = this.state;
+		const styleChanged = state.style !== prev.style;
 		this.state = state;
-		if (rebuild) this.buildChild();
+		if (styleChanged) {
+			this.buildChild();
+		} else if (state.style === WindowMenuButtonStyle.Icon && this.iconImage) {
+			if (state.icon !== prev.icon) this.iconImage.setProperty('src', state.icon);
+			if (state.iconName !== prev.iconName) this.iconImage.setProperty('icon-name', state.iconName);
+			if (state.tooltip !== prev.tooltip) this.iconImage.setProperty('tooltip-text', state.tooltip);
+		}
 		this.setBlinking(state.blinking);
+		return styleChanged;
 	}
 
 	// xfce_arrow_button_set_blinking: the counter starts it, ending at 0
