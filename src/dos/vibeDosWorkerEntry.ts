@@ -807,7 +807,9 @@ export class VibeDosDedicatedWorker {
 							this.machine.cpu.exitCode
 						);
 					}
-					if (this.running && !this.paused && !this.machine.cpu.terminated) {
+					this.running = true;
+					this.paused = false;
+					if (!this.machine.cpu.terminated) {
 						this.scheduleNextSlice(0);
 					}
 					this.post({
@@ -816,7 +818,9 @@ export class VibeDosDedicatedWorker {
 						ok: true,
 					});
 				} catch (error) {
-					if (this.running && !this.paused && !this.machine.cpu.terminated) {
+					this.running = true;
+					this.paused = false;
+					if (!this.machine.cpu.terminated) {
 						this.scheduleNextSlice(0);
 					}
 					this.post({

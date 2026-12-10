@@ -14,6 +14,7 @@ registerHooks({
 const { WIN32_COMPAT_PROFILES } = await import('./win32Hle.ts');
 const {
 	KERNEL_OS_PROFILES,
+	createKernelDesktop,
 	getKernelOsTheme,
 	resolveWin32CompatProfile,
 	searchKernelStartApps,
@@ -397,4 +398,239 @@ test('Windows 11 Pro configures 48px centered Mica taskbar, floating rounded Sta
 		'Airplane mode',
 		'Night light',
 	]);
+});
+
+test('clicking the close button on a framed window invokes onClose, removes the frame, and clears the taskbar button', () => {
+	class MockElement {
+		constructor(tagName) {
+			this.tagName = tagName.toUpperCase();
+			this.className = '';
+			this.dataset = {};
+			this.attributes = new Map();
+			this.children = [];
+			this.parentNode = null;
+			this.textContent = '';
+			this.hidden = false;
+			this.type = '';
+			this.title = '';
+			this.src = '';
+			this.alt = '';
+			this.srcdoc = '';
+			this.draggable = false;
+			this.disabled = false;
+			this.offsetWidth = 220;
+			this.offsetHeight = 200;
+			this.listeners = new Map();
+			const props = new Map();
+			const self = this;
+			this.style = {
+				setProperty(k, v) {
+					props.set(k, String(v));
+				},
+				removeProperty(k) {
+					props.delete(k);
+				},
+				getPropertyValue(k) {
+					return props.get(k) ?? '';
+				},
+			};
+			this.classList = {
+				add(...cls) {
+					const set = new Set(self.className.split(/\s+/).filter(Boolean));
+					for (const c of cls) set.add(c);
+					self.className = Array.from(set).join(' ');
+				},
+				remove(...cls) {
+					const set = new Set(self.className.split(/\s+/).filter(Boolean));
+					for (const c of cls) set.delete(c);
+					self.className = Array.from(set).join(' ');
+				},
+				toggle(c, force) {
+					const set = new Set(self.className.split(/\s+/).filter(Boolean));
+					const has = force === undefined ? !set.has(c) : Boolean(force);
+					if (has) set.add(c);
+					else set.delete(c);
+					self.className = Array.from(set).join(' ');
+					return has;
+				},
+				contains(c) {
+					return self.className.split(/\s+/).filter(Boolean).includes(c);
+				},
+			};
+		}
+		get innerHTML() {
+			return '';
+		}
+		set innerHTML(_v) {
+			for (const c of this.children) c.parentNode = null;
+			this.children = [];
+		}
+		get childElementCount() {
+			return this.children.length;
+		}
+		appendChild(child) {
+			if (child.parentNode) child.parentNode.removeChild(child);
+			child.parentNode = this;
+			this.children.push(child);
+			return child;
+		}
+		append(...nodes) {
+			for (const n of nodes) this.appendChild(n);
+		}
+		removeChild(child) {
+			const idx = this.children.indexOf(child);
+			if (idx >= 0) {
+				this.children.splice(idx, 1);
+				child.parentNode = null;
+			}
+			return child;
+		}
+		remove() {
+			if (this.parentNode) this.parentNode.removeChild(this);
+		}
+		setAttribute(k, v) {
+			this.attributes.set(k, String(v));
+		}
+		getAttribute(k) {
+			return this.attributes.get(k) ?? null;
+		}
+		removeAttribute(k) {
+			this.attributes.delete(k);
+		}
+		addEventListener(type, fn) {
+			if (!this.listeners.has(type)) this.listeners.set(type, []);
+			this.listeners.get(type).push(fn);
+		}
+		removeEventListener(type, fn) {
+			const list = this.listeners.get(type);
+			if (!list) return;
+			const idx = list.indexOf(fn);
+			if (idx >= 0) list.splice(idx, 1);
+		}
+		dispatchEvent(type, ev = {}) {
+			const event = {
+				type,
+				target: this,
+				stopPropagation() {},
+				preventDefault() {},
+				...ev,
+			};
+			for (const fn of this.listeners.get(type) ?? []) {
+				fn(event);
+			}
+		}
+		contains(node) {
+			if (node === this) return true;
+			for (const c of this.children) {
+				if (c.contains(node)) return true;
+			}
+			return false;
+		}
+		closest() {
+			return null;
+		}
+		getBoundingClientRect() {
+			return { left: 0, top: 0, right: 1024, bottom: 768, width: 1024, height: 768 };
+		}
+		querySelector(selector) {
+			const stack = [...this.children];
+			while (stack.length > 0) {
+				const node = stack.shift();
+				if (selector.startsWith('.')) {
+					const cls = selector.slice(1);
+					if (node.className.split(/\s+/).filter(Boolean).includes(cls)) return node;
+				} else if (selector === 'iframe') {
+					if (node.tagName === 'IFRAME') return node;
+				} else if (selector.startsWith('[data-action="')) {
+					const val = selector.slice('[data-action="'.length, -2);
+					if (node.dataset.action === val) return node;
+				}
+				stack.unshift(...node.children);
+			}
+			return null;
+		}
+		querySelectorAll(selector) {
+			const out = [];
+			const stack = [...this.children];
+			while (stack.length > 0) {
+				const node = stack.shift();
+				if (selector.startsWith('.')) {
+					const cls = selector.slice(1);
+					if (node.className.split(/\s+/).filter(Boolean).includes(cls)) out.push(node);
+				}
+				stack.unshift(...node.children);
+			}
+			return out;
+		}
+	}
+
+	const prevDoc = globalThis.document;
+	const prevWin = globalThis.window;
+	globalThis.document = {
+		createElement(tag) {
+			return new MockElement(tag);
+		},
+		addEventListener() {},
+		removeEventListener() {},
+		body: new MockElement('body'),
+	};
+	globalThis.window = {
+		addEventListener() {},
+		removeEventListener() {},
+	};
+
+	try {
+		const host = new MockElement('div');
+		const launched = [];
+		const session = createKernelDesktop({
+			container: host,
+			profile: 'win11',
+			onLaunchApp(appId, compatProfile) {
+				launched.push({ appId, compatProfile });
+			},
+		});
+
+		let closedCount = 0;
+		const surface = session.openFramedWindow({
+			title: 'Notepad',
+			width: 480,
+			height: 320,
+			onClose() {
+				closedCount++;
+			},
+		});
+
+		assert.ok(surface.frameElement, 'framed window element created');
+		assert.equal(
+			host.querySelectorAll('.w32-kdesk-taskbtn').length,
+			1,
+			'taskbar shows one button for open framed window',
+		);
+
+		const closeBtn = surface.frameElement.querySelector('.w32-dwm-btn-close');
+		assert.ok(closeBtn, 'close button exists on DWM window frame');
+		assert.equal(closeBtn.dataset.action, 'close', 'close button carries data-action="close"');
+
+		closeBtn.dispatchEvent('click');
+
+		assert.equal(closedCount, 1, 'clicking close button immediately invokes onClose');
+		assert.equal(session.dwm.getWindow(surface.hwnd), undefined, 'DWM window removed from compositor');
+		assert.equal(
+			host.querySelectorAll('.w32-kdesk-taskbtn').length,
+			0,
+			'taskbar button removed after closing framed window',
+		);
+
+		session.launchApp('winxp-explorer');
+		assert.deepEqual(
+			launched,
+			[{ appId: 'explorer:win11', compatProfile: 'winxp' }],
+			'File Explorer launches edition-specific explorer:win11',
+		);
+
+		session.dispose();
+	} finally {
+		globalThis.document = prevDoc;
+		globalThis.window = prevWin;
+	}
 });

@@ -1356,7 +1356,16 @@ export function launchVmRuntime(
 			};
 
 			const maybeDismissSplash = (): void => {
-				if (closed || splashPhase !== 'splash') return;
+				if (closed) return;
+				if (restoreOverlayActive && emulatorReady) {
+					hideRestoreOverlay();
+					splashPhase = 'hidden';
+					biosOverlay.hidden = true;
+					applyDisplayScale();
+					focusVmDisplay();
+					return;
+				}
+				if (splashPhase !== 'splash') return;
 				if (splashMinElapsed && emulatorReady) {
 					finishSplashWithBlink();
 				}
@@ -3940,8 +3949,15 @@ export function launchVmRuntime(
 									.restoreState(bytesToRestore)
 									.then(() => {
 										if (!closed) {
+											if (session.isPaused()) session.resume();
+											hideRestoreOverlay();
+											splashPhase = 'hidden';
+											biosOverlay.hidden = true;
 											showStatus('Running');
-											maybeDismissSplash();
+											syncPauseOverlay();
+											updateWindowTitle();
+											applyDisplayScale();
+											focusVmDisplay();
 										}
 									})
 									.catch((err) => {

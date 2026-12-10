@@ -37,6 +37,8 @@ const {
 	COMPLEXREGION,
 	PS_SOLID,
 	SRCCOPY,
+	SRCAND,
+	SRCPAINT,
 	WHITENESS,
 	FONT_CELL_W,
 	FONT_CELL_H,
@@ -823,4 +825,69 @@ test('flushDibSectionToMem preserves GDI PatBlt(WHITENESS) and FillRect(COLOR_WI
 	// Also verify FillRect accepts (HBRUSH)(COLOR_WINDOW + 1) = 6
 	assert.equal(gdi.fillRect(hdc, 8, 0, 16, 8, 6), true);
 	assert.equal(gdi.getPixel(hdc, 10, 4), rgbToColorRef(255, 255, 255));
+});
+
+test('bitBlt and stretchBlt implement Win32 color <-> 1-bpp monochrome conversion for transparent toolbar icons', () => {
+	const grayBg = rgbToColorRef(0xc0, 0xc0, 0xc0);
+	const redKey = rgbToColorRef(255, 0, 0);
+	const iconBlue = rgbToColorRef(0, 0, 128);
+	const white = rgbToColorRef(255, 255, 255);
+	const black = rgbToColorRef(0, 0, 0);
+
+	const { gdi, hdc: hdcDst } = createTestDc(16, 16, grayBg);
+
+	// Source color icon (4x4): red (#FF0000) background with a 2x2 blue icon in the center
+	const hdcSrc = gdi.createCompatibleDc(hdcDst);
+	const hbmSrc = gdi.createCompatibleBitmap(hdcDst, 4, 4);
+	assert.equal(gdi.getObject(hbmSrc).bpp, 32);
+	gdi.selectObject(hdcSrc, hbmSrc);
+	gdi.fillRect(hdcSrc, 0, 0, 4, 4, gdi.createSolidBrush(redKey));
+	gdi.fillRect(hdcSrc, 1, 1, 3, 3, gdi.createSolidBrush(iconBlue));
+
+	// 1-bpp monochrome mask via CreateBitmap(4, 4, 1, 1) and CreateCompatibleBitmap(monoDc)
+	const hdcMask = gdi.createCompatibleDc(hdcDst);
+	const hbmCompatMono = gdi.createCompatibleBitmap(hdcMask, 4, 4);
+	assert.equal(gdi.getObject(hbmCompatMono).bpp, 1);
+	const hbmMask = gdi.createBitmap(4, 4, 1, 1);
+	assert.equal(gdi.getObject(hbmMask).bpp, 1);
+	gdi.selectObject(hdcMask, hbmMask);
+
+	// Step 1: Color -> 1-bpp mono: pixels equal to srcDc.bkColor (#FF0000) become white, others black
+	gdi.getDc(hdcSrc).bkColor = redKey;
+	assert.equal(gdi.bitBlt(hdcMask, 0, 0, 4, 4, hdcSrc, 0, 0, SRCCOPY), true);
+	assert.equal(gdi.getPixel(hdcMask, 0, 0), white);
+	assert.equal(gdi.getPixel(hdcMask, 1, 1), black);
+
+	// Step 2: Mask out transparent pixels in source (mono -> color with textColor=white, bkColor=black + SRCAND)
+	const srcDcObj = gdi.getDc(hdcSrc);
+	srcDcObj.textColor = white;
+	srcDcObj.bkColor = black;
+	assert.equal(gdi.bitBlt(hdcSrc, 0, 0, 4, 4, hdcMask, 0, 0, SRCAND), true);
+	assert.equal(gdi.getPixel(hdcSrc, 0, 0), black);
+	assert.equal(gdi.getPixel(hdcSrc, 1, 1), iconBlue);
+
+	// Step 3: Punch hole in destination toolbar (mono -> color with textColor=black, bkColor=white + SRCAND)
+	const dstDcObj = gdi.getDc(hdcDst);
+	dstDcObj.textColor = black;
+	dstDcObj.bkColor = white;
+	assert.equal(gdi.bitBlt(hdcDst, 2, 2, 4, 4, hdcMask, 0, 0, SRCAND), true);
+	assert.equal(gdi.getPixel(hdcDst, 2, 2), grayBg);
+	assert.equal(gdi.getPixel(hdcDst, 3, 3), black);
+
+	// Step 4: Composite masked icon onto destination with SRCPAINT
+	assert.equal(gdi.bitBlt(hdcDst, 2, 2, 4, 4, hdcSrc, 0, 0, SRCPAINT), true);
+	// Background corners stay transparent gray; center icon pixels are crisp blue
+	assert.equal(gdi.getPixel(hdcDst, 2, 2), grayBg);
+	assert.equal(gdi.getPixel(hdcDst, 5, 5), grayBg);
+	assert.equal(gdi.getPixel(hdcDst, 3, 3), iconBlue);
+	assert.equal(gdi.getPixel(hdcDst, 4, 4), iconBlue);
+
+	// Step 5: Verify stretchBlt (2x) also maps 1-bpp mono 0 -> textColor and 1 -> bkColor
+	const darkGray = rgbToColorRef(0x80, 0x80, 0x80);
+	const lightYellow = rgbToColorRef(0xff, 0xff, 0xe0);
+	dstDcObj.textColor = darkGray;
+	dstDcObj.bkColor = lightYellow;
+	assert.equal(gdi.stretchBlt(hdcDst, 8, 8, 8, 8, hdcMask, 0, 0, 4, 4, SRCCOPY), true);
+	assert.equal(gdi.getPixel(hdcDst, 8, 8), lightYellow);
+	assert.equal(gdi.getPixel(hdcDst, 11, 11), darkGray);
 });

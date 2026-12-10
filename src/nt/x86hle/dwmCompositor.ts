@@ -2558,11 +2558,11 @@ export class DwmCompositor {
 			}
 		}
 
-		// Sync maximize/restore button label
-		const maxBtn = frame.querySelector('.w32-dwm-btn-max');
+		// Sync maximize/restore button label and glyph
+		const maxBtn = frame.querySelector('.w32-dwm-btn-max') as HTMLElement | null;
 		if (maxBtn) {
 			maxBtn.setAttribute('aria-label', surface.maximized ? 'Restore' : 'Maximize');
-			maxBtn.textContent = surface.maximized ? '\u2750' : '\u25A1';
+			this.setCaptionButtonGlyph(doc, maxBtn, surface.maximized ? 'restore' : 'maximize');
 		}
 
 		// Mount client canvas if provided and not yet attached
@@ -2572,6 +2572,58 @@ export class DwmCompositor {
 		}
 
 		return frame;
+	}
+
+	private setCaptionButtonGlyph(
+		doc: Document,
+		btn: HTMLElement,
+		kind: 'minimize' | 'maximize' | 'restore' | 'close',
+	): void {
+		if (typeof doc.createElementNS !== 'function') {
+			btn.textContent =
+				kind === 'minimize'
+					? '\u2015'
+					: kind === 'maximize'
+						? '\u25A1'
+						: kind === 'restore'
+							? '\u2750'
+							: '\u00D7';
+			return;
+		}
+		const svgNs = 'http://www.w3.org/2000/svg';
+		const svg = doc.createElementNS(svgNs, 'svg');
+		svg.setAttribute('class', 'w32-dwm-btn-glyph');
+		svg.setAttribute('viewBox', '0 0 11 11');
+		svg.setAttribute('width', '11');
+		svg.setAttribute('height', '11');
+		svg.setAttribute('fill', 'none');
+		svg.setAttribute('stroke', 'currentColor');
+		svg.setAttribute('stroke-width', '1.2');
+		svg.setAttribute('stroke-linecap', 'square');
+		svg.setAttribute('aria-hidden', 'true');
+
+		const addEl = (tag: string, attrs: Record<string, string>): void => {
+			const el = doc.createElementNS(svgNs, tag);
+			for (const [k, v] of Object.entries(attrs)) {
+				el.setAttribute(k, v);
+			}
+			svg.appendChild(el);
+		};
+
+		if (kind === 'minimize') {
+			addEl('line', { x1: '0.5', y1: '5.5', x2: '10.5', y2: '5.5' });
+		} else if (kind === 'maximize') {
+			addEl('rect', { x: '1', y: '1', width: '9', height: '9' });
+		} else if (kind === 'restore') {
+			addEl('rect', { x: '1', y: '3', width: '7', height: '7' });
+			addEl('path', { d: 'M3 3V1H10V8H8' });
+		} else {
+			addEl('line', { x1: '1', y1: '1', x2: '10', y2: '10' });
+			addEl('line', { x1: '10', y1: '1', x2: '1', y2: '10' });
+		}
+
+		btn.textContent = '';
+		btn.appendChild(svg);
 	}
 
 	private createWindowFrameElement(doc: Document, surface: DwmWindowSurface): HTMLElement {
@@ -2604,22 +2656,25 @@ export class DwmCompositor {
 		const minBtn = doc.createElement('button');
 		minBtn.type = 'button';
 		minBtn.className = 'w32-dwm-btn w32-dwm-btn-min';
+		minBtn.dataset.action = 'minimize';
 		minBtn.setAttribute('aria-label', 'Minimize');
-		minBtn.textContent = '\u2015';
+		this.setCaptionButtonGlyph(doc, minBtn, 'minimize');
 		controls.appendChild(minBtn);
 
 		const maxBtn = doc.createElement('button');
 		maxBtn.type = 'button';
 		maxBtn.className = 'w32-dwm-btn w32-dwm-btn-max';
+		maxBtn.dataset.action = 'maximize';
 		maxBtn.setAttribute('aria-label', 'Maximize');
-		maxBtn.textContent = '\u25A1';
+		this.setCaptionButtonGlyph(doc, maxBtn, 'maximize');
 		controls.appendChild(maxBtn);
 
 		const closeBtn = doc.createElement('button');
 		closeBtn.type = 'button';
 		closeBtn.className = 'w32-dwm-btn w32-dwm-btn-close';
+		closeBtn.dataset.action = 'close';
 		closeBtn.setAttribute('aria-label', 'Close');
-		closeBtn.textContent = '\u00D7';
+		this.setCaptionButtonGlyph(doc, closeBtn, 'close');
 		controls.appendChild(closeBtn);
 
 		titlebar.appendChild(controls);
@@ -2656,6 +2711,14 @@ export class DwmCompositor {
 		frame.addEventListener('pointerdown', () => {
 			this.focusWindow(hwnd);
 		});
+
+		const stopCaptionDrag = (ev: Event): void => {
+			ev.stopPropagation();
+		};
+		for (const btn of [minBtn, maxBtn, closeBtn]) {
+			btn.addEventListener('pointerdown', stopCaptionDrag);
+			btn.addEventListener('mousedown', stopCaptionDrag);
+		}
 
 		minBtn.addEventListener('click', (ev) => {
 			ev.stopPropagation();

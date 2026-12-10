@@ -111,6 +111,18 @@
 	outline: none;
 }
 
+.w32-dwm-btn-glyph {
+	display: block;
+	width: 10px;
+	height: 10px;
+	pointer-events: none;
+	flex-shrink: 0;
+}
+
+.w32-dwm-btn-glyph * {
+	vector-effect: non-scaling-stroke;
+}
+
 .w32-dwm-client {
 	position: relative;
 	z-index: 1;
@@ -302,6 +314,14 @@
 	border-right: 1px solid #000000;
 	border-bottom: 1px solid #000000;
 	box-shadow: inset -1px -1px 0 #808080;
+}
+
+.w32-dwm-win[data-dwm-style='classic95'] .w32-dwm-btn .w32-dwm-btn-glyph,
+.w32-dwm-win[data-dwm-style='classic98'] .w32-dwm-btn .w32-dwm-btn-glyph,
+.w32-dwm-win[data-dwm-style='classic2k'] .w32-dwm-btn .w32-dwm-btn-glyph {
+	width: 9px;
+	height: 9px;
+	stroke-width: 1.5;
 }
 
 .w32-dwm-win[data-dwm-style='classic2k'] .w32-dwm-btn {
@@ -696,7 +716,14 @@
 	width: 46px;
 	height: 31px;
 	color: #000000;
-	font-size: 12px;
+	font-size: 16px;
+	transition: background-color 110ms ease, color 110ms ease;
+}
+
+.w32-dwm-win[data-dwm-style='fluent-10'] .w32-dwm-btn-glyph {
+	width: 11px;
+	height: 11px;
+	stroke-width: 1.2;
 }
 
 .w32-dwm-win[data-dwm-style='fluent-10'] .w32-dwm-btn:hover {
@@ -704,7 +731,12 @@
 }
 
 .w32-dwm-win[data-dwm-style='fluent-10'] .w32-dwm-btn-close:hover {
-	background: #e81123;
+	background: #c42b1c;
+	color: #ffffff;
+}
+
+.w32-dwm-win[data-dwm-style='fluent-10'] .w32-dwm-btn-close:active {
+	background: #b32619;
 	color: #ffffff;
 }
 
@@ -779,8 +811,14 @@
 	width: 46px;
 	height: 32px;
 	color: inherit;
-	font-size: 12px;
+	font-size: 16px;
 	transition: background-color 110ms ease, color 110ms ease;
+}
+
+.w32-dwm-win[data-dwm-style='mica-11'] .w32-dwm-btn-glyph {
+	width: 11px;
+	height: 11px;
+	stroke-width: 1.2;
 }
 
 .w32-dwm-win[data-dwm-style='mica-11'] .w32-dwm-btn:hover {
@@ -789,6 +827,11 @@
 
 .w32-dwm-win[data-dwm-style='mica-11'] .w32-dwm-btn-close:hover {
 	background: #c42b1c;
+	color: #ffffff;
+}
+
+.w32-dwm-win[data-dwm-style='mica-11'] .w32-dwm-btn-close:active {
+	background: #b32619;
 	color: #ffffff;
 }
 

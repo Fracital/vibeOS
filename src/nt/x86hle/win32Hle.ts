@@ -15880,6 +15880,82 @@ export class Win32HleSubsystem {
 				return;
 			}
 
+			case 'Ordinal#259':
+			case 'LinkWindow_UnregisterClass': {
+				this.returnStdcall(cpu, 1, 0);
+				return;
+			}
+
+			case 'Ordinal#245':
+			case 'SHTestTokenMembership': {
+				// BOOL SHTestTokenMembership(HANDLE hToken, ULONG ulRID)
+				this.returnStdcall(cpu, 1, 2);
+				return;
+			}
+
+			case 'Ordinal#680':
+			case 'IsUserAnAdmin': {
+				this.returnStdcall(cpu, 1, 0);
+				return;
+			}
+
+			case 'Ordinal#64':
+			case 'DriveType': {
+				// int DriveType(int iDrive) -> DRIVE_FIXED (3)
+				this.returnStdcall(cpu, 3, 1);
+				return;
+			}
+
+			case 'Ordinal#68':
+			case 'SHGetSetSettings': {
+				// void SHGetSetSettings(LPSHELLSTATEA lpss, DWORD dwMask, BOOL bSet)
+				const lpss = this.readArg(cpu, 0);
+				const bSet = this.readArg(cpu, 2);
+				if (lpss !== 0 && bSet === 0) {
+					this.mem.writeU32(lpss, 0x00000001);
+				}
+				this.returnStdcall(cpu, 0, 3);
+				return;
+			}
+
+			case 'Ordinal#155':
+			case 'Ordinal#195':
+			case 'ILFree':
+			case 'SHFree': {
+				this.returnStdcall(cpu, 0, 1);
+				return;
+			}
+
+			case 'Ordinal#152':
+			case 'ILGetSize': {
+				const pidl = this.readArg(cpu, 0);
+				this.returnStdcall(cpu, pidl ? 2 : 0, 1);
+				return;
+			}
+
+			case 'Ordinal#157':
+			case 'Ordinal#162':
+			case 'ILCreateFromPath':
+			case 'ILCreateFromPathW':
+			case 'SHSimpleIDListFromPath': {
+				const pidl = this.mem.heapAlloc(4, true);
+				this.returnStdcall(cpu, pidl, 1);
+				return;
+			}
+
+			case 'Ordinal#654':
+			case 'ReadCabinetState': {
+				// BOOL ReadCabinetState(CABINETSTATE *pcs, int cLength)
+				const pcs = this.readArg(cpu, 0);
+				const cLen = this.readArg(cpu, 1);
+				if (pcs !== 0 && cLen >= 4) {
+					this.mem.writeU16(pcs, cLen & 0xffff);
+					this.mem.writeU16(pcs + 2, 2);
+				}
+				this.returnStdcall(cpu, 1, 2);
+				return;
+			}
+
 			case 'CommandLineToArgvW': {
 				const lpCmdLine = this.readArg(cpu, 0);
 				const pNumArgs = this.readArg(cpu, 1);
@@ -15959,61 +16035,15 @@ export class Win32HleSubsystem {
 				];
 				const memoryLine = `Physical memory available to Windows:   ${memKb.toLocaleString()} KB`;
 
-				// Create a native Windows XP About dialog window with painted Luna banner + controls.
-				const dlgW = 414;
+				// Create a classic Win32 / Wine About Windows dialog; the HTML renderer displays the
+				// authentic Windows XP shell32.dll banner (413x77, RT_BITMAP #131 + #138) at the top.
+				const dlgW = 413;
 				const dlgH = 336;
 				const dlgHwnd = this.nextHwnd;
 				this.nextHwnd += 4;
-				const surface = createSurface(dlgW, dlgH, this.gdi.getSysColor(15));
+				// Classic 3D gray dialog face (#d4d0c8 as COLORREF 0x00c8d0d4).
+				const surface = createSurface(dlgW, dlgH, 0x00c8d0d4);
 				const rgba = surface.rgba;
-				// Paint classic Windows XP Luna blue banner gradient (top 68px) + gold accent stripe.
-				for (let y = 0; y < 72; y++) {
-					for (let x = 0; x < dlgW; x++) {
-						const off = (y * dlgW + x) * 4;
-						if (y < 68) {
-							const t = x / dlgW;
-							const v = y / 68;
-							rgba[off] = Math.round(10 + 92 * t + 18 * (1 - v));
-							rgba[off + 1] = Math.round(36 + 114 * t + 28 * (1 - v));
-							rgba[off + 2] = Math.round(106 + 118 * t + 16 * (1 - v));
-							rgba[off + 3] = 255;
-						} else if (y < 71) {
-							rgba[off] = 244;
-							rgba[off + 1] = 160;
-							rgba[off + 2] = 32;
-							rgba[off + 3] = 255;
-						} else {
-							rgba[off] = 128;
-							rgba[off + 1] = 128;
-							rgba[off + 2] = 128;
-							rgba[off + 3] = 255;
-						}
-					}
-				}
-				// Paint stylized four-pane Windows flag in the upper-right banner corner.
-				const flagX = dlgW - 56;
-				const flagY = 16;
-				const panes: Array<[number, number, number, number, number]> = [
-					[0, 0, 229, 80, 42], // red-orange
-					[18, 2, 124, 187, 0], // green
-					[0, 18, 0, 161, 241], // blue
-					[18, 20, 255, 187, 0], // yellow
-				];
-				for (const [px, py, r, g, b] of panes) {
-					for (let dy = 0; dy < 14; dy++) {
-						for (let dx = 0; dx < 14; dx++) {
-							const x = flagX + px + dx;
-							const y = flagY + py + dy;
-							if (x >= 0 && x < dlgW && y >= 0 && y < 68) {
-								const off = (y * dlgW + x) * 4;
-								rgba[off] = r;
-								rgba[off + 1] = g;
-								rgba[off + 2] = b;
-								rgba[off + 3] = 255;
-							}
-						}
-					}
-				}
 
 				const dlgWin: GuestWindow = {
 					hwnd: dlgHwnd,
@@ -16082,7 +16112,7 @@ export class Win32HleSubsystem {
 					});
 				};
 
-				let lineY = 86;
+				let lineY = 90;
 				const eulaLine = 'This product is licensed under the terms of the End-User License Agreement to:';
 				for (let i = 0; i < upperLines.length; i++) {
 					const line = upperLines[i];
@@ -16099,14 +16129,14 @@ export class Win32HleSubsystem {
 						lineY += lineH + 4;
 					}
 				}
-				// Paint classic etched horizontal separator above physical memory line.
-				const sepY = Math.min(lineY + 8, dlgH - 96);
+				// Paint classic 3D sunken horizontal divider (#808080 / #ffffff) above physical memory line.
+				const sepY = Math.min(lineY + 8, dlgH - 92);
 				for (let x = 20; x < dlgW - 20; x++) {
 					if (sepY < dlgH) {
 						const offTop = (sepY * dlgW + x) * 4;
-						rgba[offTop] = 172;
-						rgba[offTop + 1] = 168;
-						rgba[offTop + 2] = 153;
+						rgba[offTop] = 128;
+						rgba[offTop + 1] = 128;
+						rgba[offTop + 2] = 128;
 						rgba[offTop + 3] = 255;
 					}
 					if (sepY + 1 < dlgH) {
@@ -16119,7 +16149,7 @@ export class Win32HleSubsystem {
 				}
 				addChild('STATIC', '', 20, sepY, dlgW - 40, 2, 109, 0x0010); // SS_ETCHEDHORZ
 				addChild('STATIC', memoryLine, 20, sepY + 12, dlgW - 40, 20, 110);
-				addChild('BUTTON', 'OK', dlgW - 96, dlgH - 36, 76, 24, 1, 0x0001); // BS_DEFPUSHBUTTON
+				addChild('BUTTON', 'OK', dlgW - 95, dlgH - 35, 75, 23, 1, 0x0001); // BS_DEFPUSHBUTTON
 
 				this.activeHwnd = dlgHwnd;
 				this.emitWindowTree();

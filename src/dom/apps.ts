@@ -276,8 +276,29 @@ export function openKernelWindowsDesktop(
 				onLaunchApp: (rawAppId, _compatProfile, args) => {
 					const trimmed = rawAppId.trim();
 					if (!trimmed) return;
-					const resolvedId = KERNEL_DESKTOP_APP_ALIASES[trimmed.toLowerCase()] ?? trimmed;
+					const lower = trimmed.toLowerCase();
 					const dwmApi = session ? createDwmDesktopApiProxy(api, session) : api;
+					if (lower.startsWith('explorer:')) {
+						const edition = lower.slice('explorer:'.length) || profile;
+						const editionTitle =
+							edition === 'win11' || edition === 'win10' || edition === 'win81'
+								? 'File Explorer'
+								: 'Windows Explorer';
+						openEmulatedWinXpApp(
+							dwmApi,
+							{
+								id: `explorer-${edition}`,
+								title: editionTitle,
+								exePath: 'WINDOWS/explorer.exe',
+								icon: winxpIcon('system-file-manager.png'),
+								width: 780,
+								height: 540,
+							},
+							args ? [args] : []
+						);
+						return;
+					}
+					const resolvedId = KERNEL_DESKTOP_APP_ALIASES[lower] ?? trimmed;
 					if (resolvedId === 'terminal') {
 						openShellTerminal(dwmApi);
 						return;
@@ -2415,16 +2436,24 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			id: 'winxp-explorer',
 			name: 'Windows Explorer',
 			genericName: 'File Manager',
-			comment: 'Windows Explorer in vibeDOS Suite',
+			comment: 'Windows Explorer (explorer.exe) in vibeDOS Suite',
 			icon: winxpIcon('system-file-manager.png'),
 			categories: ['Wine', 'System'],
 			keywords: ['windows', 'wine', 'win32', 'explorer', 'files', 'folder', 'manager'],
 			accepts: 'files',
-			launch: (args) => {
-				const win = openFileManager(api, firstPath(args) ?? '/home/user');
-				win.setTitle('Windows Explorer');
-				win.setIcon(winxpIcon('system-file-manager.png'));
-			},
+			launch: (args) =>
+				openEmulatedWinXpApp(
+					api,
+					{
+						id: 'winxp-explorer',
+						title: 'Windows Explorer',
+						exePath: 'WINDOWS/explorer.exe',
+						icon: winxpIcon('system-file-manager.png'),
+						width: 780,
+						height: 540,
+					},
+					args
+				),
 		},
 		{
 			id: 'winxp-supermium',
@@ -2852,6 +2881,26 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			launch: () => openKernelWindowsDesktop(api, 'win98', winxpIcon('computer.png')),
 		},
 		{
+			id: 'winme-desktop',
+			name: 'Windows ME Desktop',
+			genericName: 'Kernel-Less Windows ME',
+			comment: 'Instant-boot kernel-less Windows Millennium Edition shell with Win32 compositor',
+			icon: winxpIcon('computer.png'),
+			categories: ['Wine', 'System'],
+			keywords: ['windows', 'winme', 'windows me', 'millennium', 'classic', 'shell', 'desktop'],
+			launch: () => openKernelWindowsDesktop(api, 'winme', winxpIcon('computer.png')),
+		},
+		{
+			id: 'winnt4-desktop',
+			name: 'Windows NT 4.0 Desktop',
+			genericName: 'Kernel-Less Windows NT 4.0',
+			comment: 'Instant-boot kernel-less Windows NT 4.0 Workstation shell with Win32 compositor',
+			icon: winxpIcon('computer.png'),
+			categories: ['Wine', 'System'],
+			keywords: ['windows', 'winnt4', 'windows nt', 'nt4', 'classic', 'shell', 'desktop'],
+			launch: () => openKernelWindowsDesktop(api, 'winnt4', winxpIcon('computer.png')),
+		},
+		{
 			id: 'win95-desktop',
 			name: 'Windows 95 Desktop',
 			genericName: 'Kernel-Less Windows 95',
@@ -2936,7 +2985,9 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 		'win7-desktop',
 		'winxp-desktop',
 		'win2k-desktop',
+		'winme-desktop',
 		'win98-desktop',
+		'winnt4-desktop',
 		'win95-desktop',
 	]);
 	if (nativeEnabled) for (const app of apps) if (!menuApps.has(app.id)) app.noDisplay = true;

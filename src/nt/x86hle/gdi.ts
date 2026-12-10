@@ -836,6 +836,12 @@ export class GdiEngine {
 		return dc.windowSurface;
 	}
 
+	private isMonoDc(dc: GdiDc | undefined): boolean {
+		if (!dc || !dc.isMemoryDc) return false;
+		const bmp = this.objects.get(dc.selectedBitmap);
+		return bmp !== undefined && bmp.kind === 'bitmap' && bmp.bpp === 1;
+	}
+
 	rebindWindowSurface(hwnd: number, surface: GdiSurface): void {
 		for (const dc of this.dcs.values()) {
 			if (!dc.isMemoryDc && dc.hwnd === hwnd) {
@@ -1059,24 +1065,30 @@ export class GdiEngine {
 		return handle;
 	}
 
-	createCompatibleBitmap(_hdc: number, width: number, height: number): number {
+	createCompatibleBitmap(hdc: number, width: number, height: number): number {
+		const refDc = hdc !== 0 ? this.dcs.get(hdc >>> 0) : undefined;
+		const bpp = this.isMonoDc(refDc) ? 1 : 32;
 		const handle = this.allocHandle();
 		this.objects.set(handle, {
 			handle,
 			kind: 'bitmap',
 			surface: createSurface(Math.max(1, width | 0), Math.max(1, height | 0), 0x0000_0000),
-			bpp: 32,
+			bpp,
 			stock: false,
 		});
 		return handle;
 	}
 
-	createBitmap(width: number, height: number, _planes: number, bpp: number, bits?: Uint8Array): number {
+	createBitmap(width: number, height: number, planes: number, bpp: number, bits?: Uint8Array): number {
 		const w = Math.max(1, width | 0);
 		const h = Math.max(1, height | 0);
+		const cPlanes = planes | 0;
+		const cBits = bpp | 0;
+		const isMono = cBits === 1 && (cPlanes === 1 || cPlanes === 0);
+		const effectiveBpp = isMono ? 1 : (cBits * Math.max(1, cPlanes)) || 32;
 		const surface = createSurface(w, h, 0x0000_0000);
 		if (bits && bits.length > 0) {
-			if (bpp === 1) {
+			if (isMono) {
 				const stride = ((w + 15) >>> 4) * 2;
 				for (let y = 0; y < h; y++) {
 					for (let x = 0; x < w; x++) {
@@ -1090,8 +1102,8 @@ export class GdiEngine {
 						surface.rgba[off + 3] = 255;
 					}
 				}
-			} else if (bpp === 24 || bpp === 32) {
-				const bytesPerPx = bpp >>> 3;
+			} else if (cBits === 24 || cBits === 32) {
+				const bytesPerPx = cBits >>> 3;
 				const stride = ((w * bytesPerPx + 1) & ~1);
 				for (let y = 0; y < h; y++) {
 					for (let x = 0; x < w; x++) {
@@ -1111,7 +1123,7 @@ export class GdiEngine {
 			handle,
 			kind: 'bitmap',
 			surface,
-			bpp: bpp || 32,
+			bpp: effectiveBpp,
 			stock: false,
 		});
 		return handle;
@@ -3057,6 +3069,9 @@ export class GdiEngine {
 
 		const srcDc = hdcSrc !== 0 ? this.dcs.get(hdcSrc >>> 0) : undefined;
 		const srcSurface = srcDc ? this.getActiveSurface(srcDc) : null;
+		const srcMono = this.isMonoDc(srcDc);
+		const dstMono = this.isMonoDc(dstDc);
+		const needsMonoConv = srcDc !== undefined && srcMono !== dstMono;
 		const srcOx = srcDc ? this.tx(srcDc, sx) : sx | 0;
 		const srcOy = srcDc ? this.ty(srcDc, sy) : sy | 0;
 		const brush = this.getBrushObj(dstDc);
@@ -3088,7 +3103,7 @@ export class GdiEngine {
 			return true;
 		}
 
-		if (ropU === SRCCOPY && srcSurface) {
+		if (ropU === SRCCOPY && srcSurface && !needsMonoConv) {
 			const sRowStart = Math.max(rowStart, -srcOy);
 			const sRowEnd = Math.min(rowEnd, srcSurface.height - srcOy);
 			const sColStart = Math.max(colStart, -srcOx);
@@ -3128,6 +3143,7 @@ export class GdiEngine {
 		// Fast 32-bit paths for common binary source ROPs when clipped region lies inside srcSurface
 		if (
 			srcSurface &&
+			!needsMonoConv &&
 			srcOy + rowStart >= 0 &&
 			srcOy + rowEnd <= srcSurface.height &&
 			srcOx + colStart >= 0 &&
@@ -3192,6 +3208,15 @@ export class GdiEngine {
 		const solidPr = solidPatRgb & 0xff;
 		const solidPg = (solidPatRgb >>> 8) & 0xff;
 		const solidPb = (solidPatRgb >>> 16) & 0xff;
+		const srcBkR = srcDc ? srcDc.bkColor & 0xff : 0;
+		const srcBkG = srcDc ? (srcDc.bkColor >>> 8) & 0xff : 0;
+		const srcBkB = srcDc ? (srcDc.bkColor >>> 16) & 0xff : 0;
+		const dstTextR = dstDc.textColor & 0xff;
+		const dstTextG = (dstDc.textColor >>> 8) & 0xff;
+		const dstTextB = (dstDc.textColor >>> 16) & 0xff;
+		const dstBkR = dstDc.bkColor & 0xff;
+		const dstBkG = (dstDc.bkColor >>> 8) & 0xff;
+		const dstBkB = (dstDc.bkColor >>> 16) & 0xff;
 
 		// General ternary ROP evaluator for all remaining ROPs
 		for (let row = rowStart; row < rowEnd; row++) {
@@ -3214,6 +3239,25 @@ export class GdiEngine {
 					sr = srcData[sOff];
 					sg = srcData[sOff + 1];
 					sb = srcData[sOff + 2];
+				}
+				if (needsMonoConv) {
+					if (dstMono) {
+						// Win32 GDI color -> 1-bpp mono: src === srcDc.bkColor maps to white (1), all other pixels to black (0)
+						const v = sr === srcBkR && sg === srcBkG && sb === srcBkB ? 255 : 0;
+						sr = v;
+						sg = v;
+						sb = v;
+					} else if (sr === 0 && sg === 0 && sb === 0) {
+						// Win32 GDI 1-bpp mono -> color: 0 (black) maps to dstDc.textColor
+						sr = dstTextR;
+						sg = dstTextG;
+						sb = dstTextB;
+					} else {
+						// Win32 GDI 1-bpp mono -> color: 1 (white) maps to dstDc.bkColor
+						sr = dstBkR;
+						sg = dstBkG;
+						sb = dstBkB;
+					}
 				}
 				let pr = solidPr;
 				let pg = solidPg;
@@ -3275,6 +3319,9 @@ export class GdiEngine {
 
 		const srcDc = hdcSrc !== 0 ? this.dcs.get(hdcSrc >>> 0) : undefined;
 		const srcSurface = srcDc ? this.getActiveSurface(srcDc) : null;
+		const srcMono = this.isMonoDc(srcDc);
+		const dstMono = this.isMonoDc(dstDc);
+		const needsMonoConv = srcDc !== undefined && srcMono !== dstMono;
 		const srcX0 = srcDc ? this.tx(srcDc, sw < 0 ? sx + sw : sx) : sx | 0;
 		const srcY0 = srcDc ? this.ty(srcDc, sh < 0 ? sy + sh : sy) : sy | 0;
 		const absSw = Math.max(1, Math.abs(sw | 0));
@@ -3298,7 +3345,7 @@ export class GdiEngine {
 			if (sCol < 0 || sCol >= srcW) allColsInBounds = false;
 		}
 
-		if (ropU === SRCCOPY) {
+		if (ropU === SRCCOPY && !needsMonoConv) {
 			const dstU32 = getSurfaceU32(dstSurface);
 			const srcU32 = srcSurface
 				? srcSurface === dstSurface
@@ -3337,6 +3384,15 @@ export class GdiEngine {
 		const solidPr = solidPatRgb & 0xff;
 		const solidPg = (solidPatRgb >>> 8) & 0xff;
 		const solidPb = (solidPatRgb >>> 16) & 0xff;
+		const srcBkR = srcDc ? srcDc.bkColor & 0xff : 0;
+		const srcBkG = srcDc ? (srcDc.bkColor >>> 8) & 0xff : 0;
+		const srcBkB = srcDc ? (srcDc.bkColor >>> 16) & 0xff : 0;
+		const dstTextR = dstDc.textColor & 0xff;
+		const dstTextG = (dstDc.textColor >>> 8) & 0xff;
+		const dstTextB = (dstDc.textColor >>> 16) & 0xff;
+		const dstBkR = dstDc.bkColor & 0xff;
+		const dstBkG = (dstDc.bkColor >>> 8) & 0xff;
+		const dstBkB = (dstDc.bkColor >>> 16) & 0xff;
 
 		for (let row = rowStart; row < rowEnd; row++) {
 			const dRow = dstY0 + row;
@@ -3356,6 +3412,22 @@ export class GdiEngine {
 					sr = srcData[sOff];
 					sg = srcData[sOff + 1];
 					sb = srcData[sOff + 2];
+				}
+				if (needsMonoConv) {
+					if (dstMono) {
+						const v = sr === srcBkR && sg === srcBkG && sb === srcBkB ? 255 : 0;
+						sr = v;
+						sg = v;
+						sb = v;
+					} else if (sr === 0 && sg === 0 && sb === 0) {
+						sr = dstTextR;
+						sg = dstTextG;
+						sb = dstTextB;
+					} else {
+						sr = dstBkR;
+						sg = dstBkG;
+						sb = dstBkB;
+					}
 				}
 
 				const dOff = (dRow * dstW + dCol) * 4;

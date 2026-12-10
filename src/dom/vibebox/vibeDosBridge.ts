@@ -11,6 +11,7 @@ import {
 	is3dCapableController,
 	vibeBoxStore,
 } from './model';
+import { checkSnapshotCompatibility, inspectVdsSnapshotHeader } from './snapshotGuard';
 import type { VmConfig, VmStorageSlot } from './model';
 import { activeVmSessions } from './session';
 import type { VmProcessMeta, VmSession, VmSessionCallbacks, VmSessionStats } from './session';
@@ -750,29 +751,21 @@ export class VibeDosSession implements VmSession {
 					if (res.ok) {
 						const buf = await res.arrayBuffer();
 						const raw = await decompressVdsSnapshot(buf);
-						if (raw.byteLength >= 24) {
-							// If the user explicitly changed RAM in VM Settings away from what the
-							// pre-baked snapshot was captured with, skip the snapshot and cold-boot
-							// so the guest OS actually sees the newly configured memory size.
-							let ramMismatch = false;
-							try {
-								const dv = new DataView(raw);
-								const metaLen = dv.getUint32(8, true);
-								if (metaLen > 0 && 12 + metaLen <= raw.byteLength) {
-									const metaText = new TextDecoder().decode(new Uint8Array(raw, 12, metaLen));
-									const meta = JSON.parse(metaText) as { memory?: { ramSize?: number } };
-									const snapRamMb = Math.round((meta.memory?.ramSize ?? 0) / (1024 * 1024));
-									if (snapRamMb > 0 && Math.abs(snapRamMb - memoryMb) > 4) {
-										ramMismatch = true;
-									}
-								}
-							} catch {
-								// Ignore metadata peek errors and fall through to normal restore.
-							}
-							if (!ramMismatch) {
-								stateBytes = raw;
-								transfer.push(raw);
-							}
+						const meta = inspectVdsSnapshotHeader(raw);
+						const compat = checkSnapshotCompatibility(meta, memoryMb, cpuCount);
+						if (!compat.supported) {
+							this.callbacks.onProgress?.(
+								compat.reason ?? 'Unsupported snapshot format; cold booting.',
+								1,
+							);
+						} else if (!compat.compatible) {
+							this.callbacks.onProgress?.(
+								`${compat.reason} Cold booting with current settings.`,
+								1,
+							);
+						} else {
+							stateBytes = raw;
+							transfer.push(raw);
 						}
 					}
 				} catch {
@@ -1362,6 +1355,13 @@ export class VibeDosSession implements VmSession {
 			throw new Error('vibeDOS session is not running.');
 		}
 		const raw = await decompressVdsSnapshot(buf);
+		const meta = inspectVdsSnapshotHeader(raw);
+		const vmRamMb = Math.max(16, Math.min(VIBEDOS_MAX_MEMORY_MB, this.config.memoryMb || 64));
+		const vmCpuCount = Math.max(1, Math.min(8, Math.floor(this.config.cpuCount ?? 2)));
+		const compat = checkSnapshotCompatibility(meta, vmRamMb, vmCpuCount);
+		if (!compat.supported || !compat.compatible) {
+			throw new Error(compat.reason ?? 'Snapshot is incompatible with current VM settings.');
+		}
 		if (!this.port || this.destroyed) {
 			throw new Error('vibeDOS session is not running.');
 		}
