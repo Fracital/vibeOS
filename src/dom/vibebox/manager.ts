@@ -1346,7 +1346,9 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 						? `unkernel Linux SMP (${vm.cpuCount ?? 4} vCPUs, aarch64 JIT)`
 						: vm.engine === 'doswasmx'
 							? 'DosWasmX (DOSBox-X WASM)'
-							: 'v86 WASM JIT';
+							: vm.engine === 'vibedos'
+								? 'vibeDOS (16-bit x86 Real-Mode)'
+								: 'v86 WASM JIT';
 				leftCol.appendChild(
 					makeDetailsCard(vm, 'system', 'System', 'chipset_24px.png', 'system', [
 						['Base Memory:', `${vm.memoryMb} MB`],

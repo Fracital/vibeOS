@@ -1,16 +1,18 @@
-// Standalone QEMU GTK3 UI window (replicated from upstream QEMU ui/gtk.c) for v86 and DosWasmX.
+// Standalone QEMU GTK3 UI window (replicated from upstream QEMU ui/gtk.c) for v86, DosWasmX, and vibeDOS.
 import './qemuWindow.css';
 import { createGtkMenubar } from '../gtkMenubar';
 import type { DesktopAPI, DesktopWindow } from '../types';
 import { iconUrl } from '../types';
 import { getHostProcess } from '../hostProcessRegistry';
+import type { VibeDosMachine } from '../../dos/vibeDos';
 import { vibeBoxStore } from './model';
 import type { VmConfig } from './model';
 import { V86Session } from './v86Bridge';
 import { DosWasmXSession } from './dosWasmXBridge';
+import { VibeDosSession } from './vibeDosBridge';
 import type { VmProcessMeta, VmSession } from './session';
 
-export type StandaloneEngine = 'v86' | 'doswasmx';
+export type StandaloneEngine = 'v86' | 'doswasmx' | 'vibedos';
 
 export interface QemuWindowOptions {
 	engine: StandaloneEngine;
@@ -157,8 +159,14 @@ function hex32(val: number): string {
 	return (val >>> 0).toString(16).padStart(8, '0');
 }
 
+function hex16(val: number): string {
+	return (val & 0xffff).toString(16).padStart(4, '0');
+}
+
 function engineDisplayName(engine: StandaloneEngine): string {
-	return engine === 'doswasmx' ? 'DosWasmX' : 'v86';
+	if (engine === 'doswasmx') return 'DosWasmX';
+	if (engine === 'vibedos') return 'vibeDOS';
+	return 'v86';
 }
 
 function cloneConfigForStandalone(base: VmConfig, engine: StandaloneEngine): VmConfig {
@@ -185,6 +193,9 @@ function getQuickBootPresets(engine: StandaloneEngine): VmConfig[] {
 	const all = vibeBoxStore.getVms();
 	if (engine === 'doswasmx') {
 		return all.filter((vm) => vm.engine === 'doswasmx');
+	}
+	if (engine === 'vibedos') {
+		return all.filter((vm) => vm.engine === 'vibedos');
 	}
 	return all.filter((vm) => !vm.engine || vm.engine === 'v86');
 }
@@ -228,7 +239,8 @@ export function openQemuWindow(api: DesktopAPI, options: QemuWindowOptions): Qem
 		return title;
 	};
 
-	const appId = engine === 'doswasmx' ? 'doswasmx-emulator' : 'v86-emulator';
+	const appId =
+		engine === 'doswasmx' ? 'doswasmx-emulator' : engine === 'vibedos' ? 'vibedos-emulator' : 'v86-emulator';
 
 	const win = api.openWindow({
 		title: `${engineLabel} - QEMU (${initialVmName})`,
@@ -692,6 +704,20 @@ export function openQemuWindow(api: DesktopAPI, options: QemuWindowOptions): Qem
 							appendMonitor(`v86 CPU active (instructions=${insns}, remote=${session.isRemote()})`);
 							return;
 						}
+						if (engine === 'vibedos') {
+							const machine = session.getInstance() as VibeDosMachine | null;
+							const insns = session.getInstructionCounter?.() ?? 0;
+							if (machine?.cpu) {
+								const c = machine.cpu;
+								appendMonitor(`AX=${hex16(c.ax)} BX=${hex16(c.bx)} CX=${hex16(c.cx)} DX=${hex16(c.dx)}`);
+								appendMonitor(`SI=${hex16(c.si)} DI=${hex16(c.di)} BP=${hex16(c.bp)} SP=${hex16(c.sp)}`);
+								appendMonitor(`CS=${hex16(c.cs)} DS=${hex16(c.ds)} ES=${hex16(c.es)} SS=${hex16(c.ss)}`);
+								appendMonitor(`IP=${hex16(c.ip)} FL=${hex16(c.flags)} INSNS=${insns}`);
+								return;
+							}
+							appendMonitor(`vibeDOS CPU active (instructions=${insns})`);
+							return;
+						}
 						const stats = session.getStats();
 						appendMonitor(`DosWasmX CPU active (uptime=${Math.round(stats.uptimeMs / 1000)}s, ram=${stats.memoryMb} MiB)`);
 						return;
@@ -800,7 +826,7 @@ export function openQemuWindow(api: DesktopAPI, options: QemuWindowOptions): Qem
 			const powerDownVm = (): void => {
 				if (!session) return;
 				session.acpiShutdown();
-				if (engine === 'doswasmx') {
+				if (engine === 'doswasmx' || engine === 'vibedos') {
 					void session.stop();
 					running = false;
 					paused = false;
@@ -828,7 +854,7 @@ export function openQemuWindow(api: DesktopAPI, options: QemuWindowOptions): Qem
 				progressFill.style.width = '5%';
 				serialBuffer = '';
 				serialOut.textContent =
-					engine === 'doswasmx'
+					engine === 'doswasmx' || engine === 'vibedos'
 						? '(serial0 is only available on the v86 backend)\n'
 						: '';
 				paused = false;
@@ -839,7 +865,9 @@ export function openQemuWindow(api: DesktopAPI, options: QemuWindowOptions): Qem
 				const nextSession: VmSession =
 					engine === 'doswasmx'
 						? new DosWasmXSession(cfg, options.processMeta)
-						: new V86Session(cfg, options.processMeta);
+						: engine === 'vibedos'
+							? new VibeDosSession(cfg, options.processMeta)
+							: new V86Session(cfg, options.processMeta);
 				session = nextSession;
 
 				try {
@@ -918,7 +946,9 @@ export function openQemuWindow(api: DesktopAPI, options: QemuWindowOptions): Qem
 				sub.textContent =
 					engine === 'doswasmx'
 						? 'Choose a DOS or Windows image to boot in DosWasmX.'
-						: 'Choose an x86 virtual machine or built-in image to boot in v86.';
+						: engine === 'vibedos'
+							? 'Choose a DOS or Windows 1.0 image to boot natively in vibeDOS.'
+							: 'Choose an x86 virtual machine or built-in image to boot in v86.';
 				titleWrap.append(h, sub);
 				header.append(titleWrap);
 
@@ -931,7 +961,9 @@ export function openQemuWindow(api: DesktopAPI, options: QemuWindowOptions): Qem
 				ramInput.min = '4';
 				ramInput.max = '1024';
 				ramInput.step = '4';
-				ramInput.value = String(selected?.memoryMb ?? (engine === 'doswasmx' ? 32 : 128));
+				ramInput.value = String(
+					selected?.memoryMb ?? (engine === 'doswasmx' ? 32 : engine === 'vibedos' ? 16 : 128)
+				);
 
 				const rows: HTMLElement[] = [];
 				const selectPreset = (vm: VmConfig, rowEl: HTMLElement): void => {
@@ -1242,7 +1274,7 @@ export function openQemuWindow(api: DesktopAPI, options: QemuWindowOptions): Qem
 					statusPerf.textContent = '0 FPS';
 					return;
 				}
-				if (engine === 'v86' && session?.getInstructionCounter) {
+				if ((engine === 'v86' || engine === 'vibedos') && session?.getInstructionCounter) {
 					const curInsns = session.getInstructionCounter();
 					const delta = Math.max(0, curInsns - lastInsns);
 					lastInsns = curInsns;
@@ -1297,4 +1329,8 @@ export function openQemuWindow(api: DesktopAPI, options: QemuWindowOptions): Qem
 			desktopWin?.close();
 		},
 	};
+}
+
+export function launchStandaloneVibeDos(api: DesktopAPI): QemuWindowHandle {
+	return openQemuWindow(api, { engine: 'vibedos' });
 }

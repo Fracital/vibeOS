@@ -16,6 +16,7 @@ import {
 import { X86Cpu } from './cpu';
 import { WasmJitCache, type WasmJitStats } from './wasmJit';
 import { SharedGuestMemory, Win32ThreadManager, type ManagedThread } from './threading';
+import type { WinNetTransport } from './winNet';
 import {
 	Win32HleSubsystem,
 	WM_CHAR,
@@ -247,6 +248,7 @@ export interface X86HleRunOptions {
 	maxSteps?: number;
 	loadOptions?: LoadPeOptions;
 	callbacks?: X86HleKernelCallbacks;
+	netTransport?: WinNetTransport;
 }
 
 export interface X86HleRunResult {
@@ -338,7 +340,7 @@ export class X86HleKernel {
 			cooperativeRunner: (thread) => this.runGuestThreadCooperative(thread),
 		});
 		this.cpu = new X86Cpu(this.mem);
-		this.jit = (options.enableJit ?? true) ? new WasmJitCache(options.jitThreshold ?? 2) : null;
+		this.jit = (options.enableJit ?? false) ? new WasmJitCache(options.jitThreshold ?? 2) : null;
 		this.maxSteps = options.maxSteps ?? 10_000_000;
 		this.callbacks = options.callbacks ?? {};
 
@@ -367,6 +369,7 @@ export class X86HleKernel {
 			env: options.env,
 			stdin: options.stdin,
 			threadManager: this.threads,
+			netTransport: options.netTransport,
 			callbacks: {
 				...options.callbacks,
 				onAudioPlay: bridgedAudioPlay,
@@ -589,6 +592,7 @@ export class X86HleKernel {
 			loadOptions,
 		);
 		const loaded = res.loadedImage;
+		this.win32.msvcrt.patchDataImports(loaded.resolvedImports);
 		this.loadedImage = loaded;
 		this.win32.setImageBase(loaded.loadBase);
 		this.cpu.eip = loaded.entryPoint;

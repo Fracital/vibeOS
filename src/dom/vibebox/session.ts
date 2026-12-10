@@ -1,8 +1,8 @@
-// Shared multi-engine VM session interface for vibeBox (v86, unkernel SMP Linux, DosWasmX DOSBox-X).
+// Shared multi-engine VM session interface for vibeBox (v86, unkernel SMP Linux, DosWasmX DOSBox-X, vibeDOS).
 import type { VmConfig } from './model';
 import type { NetworkTelemetry } from './network';
 
-export type VmEngine = 'v86' | 'unkernel' | 'doswasmx';
+export type VmEngine = 'v86' | 'unkernel' | 'doswasmx' | 'vibedos';
 
 export interface VmProcessMeta {
 	cmdline?: string[];

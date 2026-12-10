@@ -1,0 +1,3359 @@
+// LiberNT / Wine / Proton extended Win32 & NT system DLL HLE pack.
+// Implements ntdll.dll, ole32.dll, oleaut32.dll, shlwapi.dll, version.dll,
+// uxtheme.dll, imm32.dll, crypt32.dll, bcrypt.dll, psapi.dll, dbghelp.dll,
+// iphlpapi.dll, powrprof.dll, setupapi.dll, and wtsapi32.dll.
+
+import type { NtKernel } from '../ntoskrnl';
+import {
+	FileAttributes,
+	NtAccessMask,
+	NtFileDisposition,
+	NtStatus,
+	RegValueType,
+	WINDOWS_VERSION_PROFILES,
+	ntSuccess,
+	type NtFileDispositionValue,
+	type RegValue,
+} from '../types';
+import type { X86Cpu } from './cpu';
+import { GuestMemory, PAGE_READWRITE, PEB_ADDR } from './memory';
+
+export type ReadArgFn = (cpu: X86Cpu, index: number) => number;
+export type ReturnStdcallFn = (cpu: X86Cpu, retVal: number, argCount: number) => void;
+export type ReturnCdeclFn = (cpu: X86Cpu, retVal: number) => void;
+
+const STATUS_SUCCESS = NtStatus.STATUS_SUCCESS;
+const STATUS_BUFFER_OVERFLOW = NtStatus.STATUS_BUFFER_OVERFLOW;
+const STATUS_NO_MORE_ENTRIES = 0x8000_001a;
+const STATUS_UNSUCCESSFUL = NtStatus.STATUS_UNSUCCESSFUL;
+const STATUS_NOT_IMPLEMENTED = NtStatus.STATUS_NOT_IMPLEMENTED;
+const STATUS_INVALID_HANDLE = NtStatus.STATUS_INVALID_HANDLE;
+const STATUS_INVALID_PARAMETER = NtStatus.STATUS_INVALID_PARAMETER;
+const STATUS_NO_MEMORY = 0xc000_0017;
+const STATUS_BUFFER_TOO_SMALL = 0xc000_0023;
+const STATUS_OBJECT_NAME_NOT_FOUND = NtStatus.STATUS_OBJECT_NAME_NOT_FOUND;
+
+const S_OK = 0x0000_0000;
+const E_INVALIDARG = 0x8007_0057;
+const E_OUTOFMEMORY = 0x8007_000e;
+const CLASS_E_CLASSNOTAVAILABLE = 0x8004_0111;
+const REGDB_E_CLASSNOTREG = 0x8004_0154;
+
+const ERROR_SUCCESS = 0;
+const ERROR_FILE_NOT_FOUND = 2;
+const ERROR_BUFFER_OVERFLOW = 111;
+const ERROR_MORE_DATA = 234;
+const ERROR_NO_DATA = 232;
+
+const HKEY_CLASSES_ROOT = 0x8000_0000;
+const HKEY_CURRENT_USER = 0x8000_0001;
+const HKEY_LOCAL_MACHINE = 0x8000_0002;
+const HKEY_USERS = 0x8000_0003;
+
+// FILETIME epoch offset: 100ns ticks between 1601-01-01 and 1970-01-01.
+const FILETIME_EPOCH_DIFF = 116444736000000000n;
+
+interface BCryptAlgEntry {
+	algId: string;
+}
+
+interface BCryptHashEntry {
+	algId: string;
+	chunks: Uint8Array[];
+}
+
+interface ImmContextState {
+	open: boolean;
+}
+
+interface NtFileObjectLike {
+	posixPath: string;
+	winPath: string;
+	isDirectory: boolean;
+	position: number;
+}
+
+interface NtKeyObjectLike {
+	keyPath: string;
+}
+
+function normalizeDllName(dll: string): string {
+	const lower = dll.trim().toLowerCase();
+	return lower.endsWith('.dll') ? lower.slice(0, -4) : lower;
+}
+
+function fillCryptoRandom(buf: Uint8Array): void {
+	const g = globalThis as unknown as { crypto?: { getRandomValues?: (arr: Uint8Array) => Uint8Array } };
+	if (g.crypto?.getRandomValues) {
+		const chunkMax = 65536;
+		for (let offset = 0; offset < buf.length; offset += chunkMax) {
+			const slice = buf.subarray(offset, Math.min(buf.length, offset + chunkMax));
+			g.crypto.getRandomValues(slice);
+		}
+		return;
+	}
+	for (let i = 0; i < buf.length; i++) {
+		buf[i] = (Math.random() * 256) | 0;
+	}
+}
+
+function readUnicodeStringStruct(mem: GuestMemory, ptr: number): string {
+	if (ptr === 0) return '';
+	const byteLen = mem.readU16(ptr);
+	const bufPtr = mem.readU32(ptr + 4);
+	if (bufPtr === 0 || byteLen === 0) return '';
+	const charCount = byteLen >>> 1;
+	let out = '';
+	for (let i = 0; i < charCount; i++) {
+		out += String.fromCharCode(mem.readU16(bufPtr + i * 2));
+	}
+	return out;
+}
+
+function readAnsiStringStruct(mem: GuestMemory, ptr: number): string {
+	if (ptr === 0) return '';
+	const byteLen = mem.readU16(ptr);
+	const bufPtr = mem.readU32(ptr + 4);
+	if (bufPtr === 0 || byteLen === 0) return '';
+	const bytes = mem.readBytes(bufPtr, byteLen);
+	let out = '';
+	for (let i = 0; i < bytes.length; i++) {
+		out += String.fromCharCode(bytes[i]);
+	}
+	return out;
+}
+
+function encodeUtf16Le(str: string, includeNull = false): Uint8Array {
+	const totalChars = str.length + (includeNull ? 1 : 0);
+	const out = new Uint8Array(totalChars * 2);
+	const view = new DataView(out.buffer);
+	for (let i = 0; i < str.length; i++) {
+		view.setUint16(i * 2, str.charCodeAt(i) & 0xffff, true);
+	}
+	if (includeNull) {
+		view.setUint16(str.length * 2, 0, true);
+	}
+	return out;
+}
+
+function encodeAscii(str: string, includeNull = false): Uint8Array {
+	const out = new Uint8Array(str.length + (includeNull ? 1 : 0));
+	for (let i = 0; i < str.length; i++) {
+		out[i] = str.charCodeAt(i) & 0xff;
+	}
+	if (includeNull) out[str.length] = 0;
+	return out;
+}
+
+function stripNtPathPrefix(raw: string): string {
+	let s = raw;
+	if (s.startsWith('\\??\\')) s = s.slice(4);
+	else if (s.toLowerCase().startsWith('\\dosdevices\\')) s = s.slice(12);
+	return s;
+}
+
+function normalizeNtRegistryPath(raw: string, rootKeyPath?: string): string {
+	let p = raw.trim();
+	const lower = p.toLowerCase();
+	if (lower.startsWith('\\registry\\machine\\')) {
+		return 'HKLM\\' + p.slice('\\registry\\machine\\'.length);
+	}
+	if (lower === '\\registry\\machine') return 'HKLM';
+	if (lower.startsWith('\\registry\\user\\')) {
+		return 'HKU\\' + p.slice('\\registry\\user\\'.length);
+	}
+	if (lower === '\\registry\\user') return 'HKU';
+	if (rootKeyPath) {
+		if (!p) return rootKeyPath;
+		return `${rootKeyPath}\\${p.replace(/^\\+/, '')}`;
+	}
+	return p;
+}
+
+function hkeyToRootPath(hkey: number, kernel: NtKernel): string | null {
+	const u = hkey >>> 0;
+	if (u === HKEY_CLASSES_ROOT) return 'HKCR';
+	if (u === HKEY_CURRENT_USER) return 'HKCU';
+	if (u === HKEY_LOCAL_MACHINE) return 'HKLM';
+	if (u === HKEY_USERS) return 'HKU';
+	const entry = kernel.objectManager.handles.get<NtKeyObjectLike>(hkey, 'Key');
+	return entry ? entry.object.keyPath : null;
+}
+
+function encodeRegValueBytes(value: RegValue, isWide: boolean): Uint8Array {
+	switch (value.type) {
+		case RegValueType.REG_SZ:
+		case RegValueType.REG_EXPAND_SZ:
+			return isWide ? encodeUtf16Le(value.data, true) : encodeAscii(value.data, true);
+		case RegValueType.REG_DWORD: {
+			const out = new Uint8Array(4);
+			new DataView(out.buffer).setUint32(0, value.data >>> 0, true);
+			return out;
+		}
+		case RegValueType.REG_QWORD: {
+			const out = new Uint8Array(8);
+			new DataView(out.buffer).setBigUint64(0, BigInt.asUintN(64, value.data), true);
+			return out;
+		}
+		case RegValueType.REG_MULTI_SZ: {
+			const joined = value.data.join('\0') + '\0';
+			return isWide ? encodeUtf16Le(joined, true) : encodeAscii(joined, true);
+		}
+		case RegValueType.REG_BINARY:
+		case RegValueType.REG_NONE:
+		default:
+			return value.data;
+	}
+}
+
+function decodeRegValueBytes(type: number, bytes: Uint8Array, isWide: boolean): RegValue {
+	switch (type) {
+		case RegValueType.REG_SZ:
+		case RegValueType.REG_EXPAND_SZ: {
+			let text = '';
+			if (isWide) {
+				const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+				for (let i = 0; i + 1 < bytes.length; i += 2) {
+					const ch = dv.getUint16(i, true);
+					if (ch === 0) break;
+					text += String.fromCharCode(ch);
+				}
+			} else {
+				for (let i = 0; i < bytes.length; i++) {
+					if (bytes[i] === 0) break;
+					text += String.fromCharCode(bytes[i]);
+				}
+			}
+			return { type: type as typeof RegValueType.REG_SZ | typeof RegValueType.REG_EXPAND_SZ, data: text };
+		}
+		case RegValueType.REG_DWORD: {
+			const val = bytes.length >= 4 ? new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(0, true) : 0;
+			return { type: RegValueType.REG_DWORD, data: val };
+		}
+		case RegValueType.REG_QWORD: {
+			const val = bytes.length >= 8 ? new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getBigUint64(0, true) : 0n;
+			return { type: RegValueType.REG_QWORD, data: val };
+		}
+		case RegValueType.REG_MULTI_SZ: {
+			const raw = decodeRegValueBytes(RegValueType.REG_SZ, bytes, isWide);
+			const str = typeof raw.data === 'string' ? raw.data : '';
+			return { type: RegValueType.REG_MULTI_SZ, data: str ? str.split('\0').filter(Boolean) : [] };
+		}
+		case RegValueType.REG_NONE:
+			return { type: RegValueType.REG_NONE, data: bytes.slice() };
+		case RegValueType.REG_BINARY:
+		default:
+			return { type: RegValueType.REG_BINARY, data: bytes.slice() };
+	}
+}
+
+function mapNtStatusToDosError(status: number): number {
+	const s = status >>> 0;
+	switch (s) {
+		case 0x0000_0000: return 0; // STATUS_SUCCESS
+		case 0x8000_0005: return 234; // STATUS_BUFFER_OVERFLOW -> ERROR_MORE_DATA
+		case 0x8000_0006: return 18; // STATUS_NO_MORE_FILES -> ERROR_NO_MORE_FILES
+		case 0x8000_001a: return 259; // STATUS_NO_MORE_ENTRIES -> ERROR_NO_MORE_ITEMS
+		case 0xc000_0002: return 1; // STATUS_NOT_IMPLEMENTED -> ERROR_INVALID_FUNCTION
+		case 0xc000_0008: return 6; // STATUS_INVALID_HANDLE -> ERROR_INVALID_HANDLE
+		case 0xc000_000d: return 87; // STATUS_INVALID_PARAMETER -> ERROR_INVALID_PARAMETER
+		case 0xc000_000f: return 2; // STATUS_NO_SUCH_FILE -> ERROR_FILE_NOT_FOUND
+		case 0xc000_0011: return 38; // STATUS_END_OF_FILE -> ERROR_HANDLE_EOF
+		case 0xc000_0017: return 14; // STATUS_NO_MEMORY -> ERROR_OUTOFMEMORY
+		case 0xc000_0022: return 5; // STATUS_ACCESS_DENIED -> ERROR_ACCESS_DENIED
+		case 0xc000_0023: return 122; // STATUS_BUFFER_TOO_SMALL -> ERROR_INSUFFICIENT_BUFFER
+		case 0xc000_0033: return 123; // STATUS_OBJECT_NAME_INVALID -> ERROR_INVALID_NAME
+		case 0xc000_0034: return 2; // STATUS_OBJECT_NAME_NOT_FOUND -> ERROR_FILE_NOT_FOUND
+		case 0xc000_0035: return 183; // STATUS_OBJECT_NAME_COLLISION -> ERROR_ALREADY_EXISTS
+		case 0xc000_003a: return 3; // STATUS_OBJECT_PATH_NOT_FOUND -> ERROR_PATH_NOT_FOUND
+		case 0xc000_0043: return 32; // STATUS_SHARING_VIOLATION -> ERROR_SHARING_VIOLATION
+		case 0xc000_007b: return 193; // STATUS_INVALID_IMAGE_FORMAT -> ERROR_BAD_EXE_FORMAT
+		case 0xc000_00ba: return 5; // STATUS_FILE_IS_A_DIRECTORY -> ERROR_ACCESS_DENIED
+		case 0xc000_0101: return 145; // STATUS_DIRECTORY_NOT_EMPTY -> ERROR_DIR_NOT_EMPTY
+		case 0xc000_0103: return 267; // STATUS_NOT_A_DIRECTORY -> ERROR_DIRECTORY
+		default: return 317; // ERROR_MR_MID_NOT_FOUND
+	}
+}
+
+function combineWinPath(dir: string, file: string): string {
+	const f = file.replace(/\//g, '\\');
+	const d = dir.replace(/\//g, '\\');
+	let combined: string;
+	if (!d || /^[a-zA-Z]:/.test(f) || f.startsWith('\\\\')) {
+		combined = f;
+	} else if (f.startsWith('\\')) {
+		const drive = /^[a-zA-Z]:/.exec(d);
+		combined = drive ? `${drive[0]}${f}` : f;
+	} else {
+		const sep = d.endsWith('\\') ? '' : '\\';
+		combined = f ? `${d}${sep}${f}` : d;
+	}
+
+	const drivePrefix = /^[a-zA-Z]:/.exec(combined)?.[0] ?? '';
+	const isUnc = !drivePrefix && combined.startsWith('\\\\');
+	const rest = drivePrefix ? combined.slice(2) : isUnc ? combined.slice(2) : combined;
+	const leadingSlash = !isUnc && rest.startsWith('\\');
+	const parts = rest.split('\\');
+	const stack: string[] = [];
+	for (const part of parts) {
+		if (!part || part === '.') continue;
+		if (part === '..') {
+			if (stack.length > 0 && stack[stack.length - 1] !== '..') {
+				stack.pop();
+			} else if (!drivePrefix && !leadingSlash && !isUnc) {
+				stack.push('..');
+			}
+		} else {
+			stack.push(part);
+		}
+	}
+	if (isUnc) return `\\\\${stack.join('\\')}`;
+	if (drivePrefix) return `${drivePrefix}\\${stack.join('\\')}`;
+	return (leadingSlash ? '\\' : '') + stack.join('\\');
+}
+
+function getHashDigestLength(algId: string): number {
+	const u = algId.toUpperCase();
+	if (u === 'MD5') return 16;
+	if (u === 'SHA1' || u === 'SHA-1') return 20;
+	if (u === 'SHA384' || u === 'SHA-384') return 48;
+	if (u === 'SHA512' || u === 'SHA-512') return 64;
+	return 32; // SHA256 default
+}
+
+function concatBytes(chunks: Uint8Array[]): Uint8Array {
+	let total = 0;
+	for (const c of chunks) total += c.length;
+	const out = new Uint8Array(total);
+	let off = 0;
+	for (const c of chunks) {
+		out.set(c, off);
+		off += c.length;
+	}
+	return out;
+}
+
+// Pure-TS MD5 fallback for BCryptFinishHash when MD5 is requested (WebCrypto omits MD5).
+function computeMd5(input: Uint8Array): Uint8Array {
+	const s = [
+		7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
+		5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
+		4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
+		6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
+	];
+	const K = new Uint32Array(64);
+	for (let i = 0; i < 64; i++) {
+		K[i] = Math.floor(Math.abs(Math.sin(i + 1)) * 0x1_0000_0000) >>> 0;
+	}
+	const origLen = input.length;
+	const padLen = ((56 - ((origLen + 1) % 64)) + 64) % 64;
+	const msg = new Uint8Array(origLen + 1 + padLen + 8);
+	msg.set(input, 0);
+	msg[origLen] = 0x80;
+	const dv = new DataView(msg.buffer);
+	const bitLen = BigInt(origLen) * 8n;
+	dv.setBigUint64(msg.length - 8, bitLen, true);
+
+	let a0 = 0x67452301;
+	let b0 = 0xefcdab89;
+	let c0 = 0x98badcfe;
+	let d0 = 0x10325476;
+	const M = new Uint32Array(16);
+
+	for (let off = 0; off < msg.length; off += 64) {
+		for (let j = 0; j < 16; j++) M[j] = dv.getUint32(off + j * 4, true);
+		let A = a0;
+		let B = b0;
+		let C = c0;
+		let D = d0;
+		for (let i = 0; i < 64; i++) {
+			let F: number;
+			let g: number;
+			if (i < 16) {
+				F = (B & C) | (~B & D);
+				g = i;
+			} else if (i < 32) {
+				F = (D & B) | (~D & C);
+				g = (5 * i + 1) % 16;
+			} else if (i < 48) {
+				F = B ^ C ^ D;
+				g = (3 * i + 5) % 16;
+			} else {
+				F = C ^ (B | ~D);
+				g = (7 * i) % 16;
+			}
+			F = (F + A + K[i] + M[g]) >>> 0;
+			A = D;
+			D = C;
+			C = B;
+			const rot = s[i];
+			B = (B + (((F << rot) | (F >>> (32 - rot))) >>> 0)) >>> 0;
+		}
+		a0 = (a0 + A) >>> 0;
+		b0 = (b0 + B) >>> 0;
+		c0 = (c0 + C) >>> 0;
+		d0 = (d0 + D) >>> 0;
+	}
+	const out = new Uint8Array(16);
+	const outDv = new DataView(out.buffer);
+	outDv.setUint32(0, a0, true);
+	outDv.setUint32(4, b0, true);
+	outDv.setUint32(8, c0, true);
+	outDv.setUint32(12, d0, true);
+	return out;
+}
+
+async function computeDigest(algId: string, data: Uint8Array): Promise<Uint8Array> {
+	const u = algId.toUpperCase();
+	if (u === 'MD5') return computeMd5(data);
+	const webName =
+		u === 'SHA1' || u === 'SHA-1'
+			? 'SHA-1'
+			: u === 'SHA384' || u === 'SHA-384'
+				? 'SHA-384'
+				: u === 'SHA512' || u === 'SHA-512'
+					? 'SHA-512'
+					: 'SHA-256';
+	const g = globalThis as unknown as {
+		crypto?: { subtle?: { digest: (alg: string, buf: BufferSource) => Promise<ArrayBuffer> } };
+	};
+	if (g.crypto?.subtle) {
+		const copy = new Uint8Array(data.byteLength);
+		copy.set(data);
+		const res = await g.crypto.subtle.digest(webName, copy);
+		return new Uint8Array(res);
+	}
+	return new Uint8Array(getHashDigestLength(algId));
+}
+
+function getSysColorValue(colorId: number): number {
+	switch (colorId) {
+		case 0: return 0x00c8c8c8; // COLOR_SCROLLBAR
+		case 1: return 0x00804000; // COLOR_BACKGROUND
+		case 2: return 0x00d1b499; // COLOR_ACTIVECAPTION
+		case 3: return 0x00dbcdbf; // COLOR_INACTIVECAPTION
+		case 4: return 0x00f0f0f0; // COLOR_MENU
+		case 5: return 0x00ffffff; // COLOR_WINDOW
+		case 6: return 0x00646464; // COLOR_WINDOWFRAME
+		case 7: return 0x00000000; // COLOR_MENUTEXT
+		case 8: return 0x00000000; // COLOR_WINDOWTEXT
+		case 9: return 0x00000000; // COLOR_CAPTIONTEXT
+		case 13: return 0x00d77800; // COLOR_HIGHLIGHT
+		case 14: return 0x00ffffff; // COLOR_HIGHLIGHTTEXT
+		case 15: return 0x00f0f0f0; // COLOR_BTNFACE
+		case 16: return 0x00a0a0a0; // COLOR_BTNSHADOW
+		case 17: return 0x006d6d6d; // COLOR_GRAYTEXT
+		case 18: return 0x00000000; // COLOR_BTNTEXT
+		case 20: return 0x00ffffff; // COLOR_BTNHIGHLIGHT
+		case 24: return 0x00e1ffff; // COLOR_INFOBK
+		default: return 0x00f0f0f0;
+	}
+}
+
+function getSafeArrayElemSize(vt: number): number {
+	switch (vt & 0x0fff) {
+		case 16: // VT_I1
+		case 17: // VT_UI1
+			return 1;
+		case 2: // VT_I2
+		case 11: // VT_BOOL
+		case 18: // VT_UI2
+			return 2;
+		case 3: // VT_I4
+		case 4: // VT_R4
+		case 8: // VT_BSTR
+		case 9: // VT_DISPATCH
+		case 10: // VT_ERROR
+		case 13: // VT_UNKNOWN
+		case 19: // VT_UI4
+		case 22: // VT_INT
+		case 23: // VT_UINT
+			return 4;
+		case 5: // VT_R8
+		case 6: // VT_CY
+		case 7: // VT_DATE
+		case 20: // VT_I8
+		case 21: // VT_UI8
+			return 8;
+		case 12: // VT_VARIANT
+			return 16;
+		default:
+			return 4;
+	}
+}
+
+export class LiberNtDllPack {
+	private nextSynthHandle = 0x7000_0100;
+	private readonly tokenHandles = new Set<number>();
+	private readonly threadHandles = new Set<number>();
+	private readonly themeHandles = new Map<number, string>();
+	private readonly immContexts = new Map<number, ImmContextState>();
+	private readonly hwndImmMap = new Map<number, number>();
+	private readonly bcryptAlgs = new Map<number, BCryptAlgEntry>();
+	private readonly bcryptHashes = new Map<number, BCryptHashEntry>();
+	private readonly cryptProvs = new Set<number>();
+	private readonly devInfoSets = new Set<number>();
+	private readonly bootTimeMs = Date.now();
+	private comInitCount = 0;
+
+	private allocHandle(): number {
+		const h = this.nextSynthHandle >>> 0;
+		this.nextSynthHandle = (this.nextSynthHandle + 4) >>> 0;
+		return h;
+	}
+
+	async dispatch(
+		dll: string,
+		fn: string,
+		cpu: X86Cpu,
+		mem: GuestMemory,
+		kernel: NtKernel,
+		readArg: ReadArgFn,
+		returnStdcall: ReturnStdcallFn,
+		returnCdecl: ReturnCdeclFn,
+	): Promise<boolean> {
+		const d = normalizeDllName(dll);
+		switch (d) {
+			case 'ntdll':
+				return this.dispatchNtdll(fn, cpu, mem, kernel, readArg, returnStdcall, returnCdecl);
+			case 'ole32':
+				return this.dispatchOle32(fn, cpu, mem, readArg, returnStdcall);
+			case 'oleaut32':
+				return this.dispatchOleaut32(fn, cpu, mem, readArg, returnStdcall);
+			case 'shlwapi':
+				return this.dispatchShlwapi(fn, cpu, mem, kernel, readArg, returnStdcall);
+			case 'version':
+				return this.dispatchVersion(fn, cpu, mem, kernel, readArg, returnStdcall);
+			case 'uxtheme':
+				return this.dispatchUxtheme(fn, cpu, mem, readArg, returnStdcall);
+			case 'imm32':
+				return this.dispatchImm32(fn, cpu, mem, readArg, returnStdcall);
+			case 'bcrypt':
+				return this.dispatchBcrypt(fn, cpu, mem, readArg, returnStdcall);
+			case 'crypt32':
+				return this.dispatchCrypt32(fn, cpu, mem, readArg, returnStdcall);
+			case 'psapi':
+				return this.dispatchPsapi(fn, cpu, mem, kernel, readArg, returnStdcall);
+			case 'dbghelp':
+				return this.dispatchDbghelp(fn, cpu, mem, readArg, returnStdcall);
+			case 'iphlpapi':
+				return this.dispatchIphlpapi(fn, cpu, mem, readArg, returnStdcall);
+			case 'powrprof':
+				return this.dispatchPowrprof(fn, cpu, mem, kernel, readArg, returnStdcall);
+			case 'setupapi':
+				return this.dispatchSetupapi(fn, cpu, mem, readArg, returnStdcall);
+			case 'wtsapi32':
+				return this.dispatchWtsapi32(fn, cpu, mem, readArg, returnStdcall);
+			default:
+				return false;
+		}
+	}
+
+	// =========================================================================
+	// 1. ntdll.dll (NT Native Executive, RTL helpers, 64-bit math & CRT)
+	// =========================================================================
+	private async dispatchNtdll(
+		fn: string,
+		cpu: X86Cpu,
+		mem: GuestMemory,
+		kernel: NtKernel,
+		readArg: ReadArgFn,
+		returnStdcall: ReturnStdcallFn,
+		returnCdecl: ReturnCdeclFn,
+	): Promise<boolean> {
+		const normFn = fn.startsWith('Zw') ? 'Nt' + fn.slice(2) : fn;
+
+		switch (normFn) {
+			case 'NtCreateFile': {
+				const pHandle = readArg(cpu, 0);
+				const desiredAccess = readArg(cpu, 1);
+				const pObjAttr = readArg(cpu, 2);
+				const pIoStatus = readArg(cpu, 3);
+				const createDisp = readArg(cpu, 7) as NtFileDispositionValue;
+				const createOptions = readArg(cpu, 8);
+				const isDir = (createOptions & 0x0000_0001) !== 0;
+
+				let objName = '';
+				if (pObjAttr !== 0) {
+					const pUni = mem.readU32(pObjAttr + 8);
+					objName = stripNtPathPrefix(readUnicodeStringStruct(mem, pUni));
+				}
+				const res = await kernel.NtCreateFile(objName, desiredAccess, createDisp, isDir);
+				if (pHandle !== 0 && ntSuccess(res.status)) {
+					mem.writeU32(pHandle, res.handle >>> 0);
+				}
+				if (pIoStatus !== 0) {
+					mem.writeU32(pIoStatus, res.status >>> 0);
+					mem.writeU32(pIoStatus + 4, ntSuccess(res.status) ? 1 : 0);
+				}
+				returnStdcall(cpu, res.status, 11);
+				return true;
+			}
+
+			case 'NtOpenFile': {
+				const pHandle = readArg(cpu, 0);
+				const desiredAccess = readArg(cpu, 1);
+				const pObjAttr = readArg(cpu, 2);
+				const pIoStatus = readArg(cpu, 3);
+				const openOptions = readArg(cpu, 5);
+				const isDir = (openOptions & 0x0000_0001) !== 0;
+
+				let objName = '';
+				if (pObjAttr !== 0) {
+					const pUni = mem.readU32(pObjAttr + 8);
+					objName = stripNtPathPrefix(readUnicodeStringStruct(mem, pUni));
+				}
+				const res = await kernel.NtCreateFile(objName, desiredAccess, NtFileDisposition.FILE_OPEN, isDir);
+				if (pHandle !== 0 && ntSuccess(res.status)) {
+					mem.writeU32(pHandle, res.handle >>> 0);
+				}
+				if (pIoStatus !== 0) {
+					mem.writeU32(pIoStatus, res.status >>> 0);
+					mem.writeU32(pIoStatus + 4, ntSuccess(res.status) ? 1 : 0);
+				}
+				returnStdcall(cpu, res.status, 6);
+				return true;
+			}
+
+			case 'NtReadFile': {
+				const hFile = readArg(cpu, 0);
+				const pIoStatus = readArg(cpu, 4);
+				const pBuffer = readArg(cpu, 5);
+				const length = readArg(cpu, 6);
+				const pByteOffset = readArg(cpu, 7);
+				let offset: number | undefined;
+				if (pByteOffset !== 0) {
+					const rawOff = mem.readI64(pByteOffset);
+					if (rawOff >= 0n) offset = Number(rawOff);
+				}
+				const res = await kernel.NtReadFile(hFile, length, offset);
+				if (ntSuccess(res.status) && pBuffer !== 0 && res.bytesRead > 0) {
+					mem.writeBytes(pBuffer, res.data);
+				}
+				if (pIoStatus !== 0) {
+					mem.writeU32(pIoStatus, res.status >>> 0);
+					mem.writeU32(pIoStatus + 4, res.bytesRead >>> 0);
+				}
+				returnStdcall(cpu, res.status, 9);
+				return true;
+			}
+
+			case 'NtWriteFile': {
+				const hFile = readArg(cpu, 0);
+				const pIoStatus = readArg(cpu, 4);
+				const pBuffer = readArg(cpu, 5);
+				const length = readArg(cpu, 6);
+				const pByteOffset = readArg(cpu, 7);
+				let offset: number | undefined;
+				if (pByteOffset !== 0) {
+					const rawOff = mem.readI64(pByteOffset);
+					if (rawOff >= 0n) offset = Number(rawOff);
+				}
+				const data = pBuffer !== 0 && length > 0 ? mem.readBytes(pBuffer, length) : new Uint8Array(0);
+				const res = await kernel.NtWriteFile(hFile, data, offset);
+				if (pIoStatus !== 0) {
+					mem.writeU32(pIoStatus, res.status >>> 0);
+					mem.writeU32(pIoStatus + 4, res.bytesWritten >>> 0);
+				}
+				returnStdcall(cpu, res.status, 9);
+				return true;
+			}
+
+			case 'NtClose': {
+				const h = readArg(cpu, 0) >>> 0;
+				if (this.tokenHandles.delete(h) || this.threadHandles.delete(h)) {
+					returnStdcall(cpu, STATUS_SUCCESS, 1);
+					return true;
+				}
+				const status = kernel.NtClose(h);
+				returnStdcall(cpu, status, 1);
+				return true;
+			}
+
+			case 'NtQueryInformationFile': {
+				const hFile = readArg(cpu, 0);
+				const pIoStatus = readArg(cpu, 1);
+				const pInfo = readArg(cpu, 2);
+				const length = readArg(cpu, 3);
+				const infoClass = readArg(cpu, 4);
+
+				const entry =
+					kernel.objectManager.handles.get<NtFileObjectLike>(hFile, 'File') ??
+					kernel.objectManager.handles.get<NtFileObjectLike>(hFile, 'Directory');
+				if (!entry) {
+					if (pIoStatus !== 0) {
+						mem.writeU32(pIoStatus, STATUS_INVALID_HANDLE);
+						mem.writeU32(pIoStatus + 4, 0);
+					}
+					returnStdcall(cpu, STATUS_INVALID_HANDLE, 5);
+					return true;
+				}
+				let fileSize = 0;
+				let mtimeMs = Date.now();
+				try {
+					const st = await kernel.fs.stat(entry.object.posixPath);
+					fileSize = st.size;
+					mtimeMs = st.mtimeMs;
+				} catch {
+					// Keep defaults if stat fails
+				}
+				const fileTime = BigInt(Math.floor(mtimeMs)) * 10000n + FILETIME_EPOCH_DIFF;
+				const attrs = entry.object.isDirectory
+					? FileAttributes.FILE_ATTRIBUTE_DIRECTORY
+					: FileAttributes.FILE_ATTRIBUTE_ARCHIVE;
+
+				let written = 0;
+				let status: number = STATUS_SUCCESS;
+				if (infoClass === 4) {
+					// FileBasicInformation (40 bytes)
+					if (length < 40) {
+						status = STATUS_BUFFER_TOO_SMALL;
+					} else {
+						mem.writeU64(pInfo + 0, fileTime);
+						mem.writeU64(pInfo + 8, fileTime);
+						mem.writeU64(pInfo + 16, fileTime);
+						mem.writeU64(pInfo + 24, fileTime);
+						mem.writeU32(pInfo + 32, attrs);
+						mem.writeU32(pInfo + 36, 0);
+						written = 40;
+					}
+				} else if (infoClass === 5) {
+					// FileStandardInformation (24 bytes)
+					if (length < 24) {
+						status = STATUS_BUFFER_TOO_SMALL;
+					} else {
+						mem.writeU64(pInfo + 0, BigInt(fileSize));
+						mem.writeU64(pInfo + 8, BigInt(fileSize));
+						mem.writeU32(pInfo + 16, 1);
+						mem.writeU8(pInfo + 20, 0);
+						mem.writeU8(pInfo + 21, entry.object.isDirectory ? 1 : 0);
+						mem.writeU16(pInfo + 22, 0);
+						written = 24;
+					}
+				} else if (infoClass === 14) {
+					// FilePositionInformation (8 bytes)
+					if (length < 8) {
+						status = STATUS_BUFFER_TOO_SMALL;
+					} else {
+						mem.writeU64(pInfo, BigInt(entry.object.position));
+						written = 8;
+					}
+				} else if (infoClass === 9) {
+					// FileNameInformation
+					const nameBytes = encodeUtf16Le(entry.object.winPath, false);
+					const needed = 4 + nameBytes.length;
+					if (length < 4) {
+						status = STATUS_BUFFER_TOO_SMALL;
+					} else {
+						mem.writeU32(pInfo, nameBytes.length);
+						const copyLen = Math.min(nameBytes.length, length - 4);
+						if (copyLen > 0) mem.writeBytes(pInfo + 4, nameBytes.subarray(0, copyLen));
+						written = 4 + copyLen;
+						if (length < needed) status = STATUS_BUFFER_OVERFLOW;
+					}
+				} else {
+					if (pInfo !== 0 && length > 0) mem.zero(pInfo, length);
+					written = length;
+				}
+
+				if (pIoStatus !== 0) {
+					mem.writeU32(pIoStatus, status >>> 0);
+					mem.writeU32(pIoStatus + 4, written >>> 0);
+				}
+				returnStdcall(cpu, status, 5);
+				return true;
+			}
+
+			case 'NtQuerySystemInformation': {
+				const infoClass = readArg(cpu, 0);
+				const pInfo = readArg(cpu, 1);
+				const length = readArg(cpu, 2);
+				const pRetLen = readArg(cpu, 3);
+				const sysInfo = kernel.NtQuerySystemInformation().info;
+				const cpuCount = Math.max(1, Math.min(32, sysInfo.processorCount));
+
+				if (infoClass === 0) {
+					// SystemBasicInformation (44 bytes)
+					const needed = 44;
+					if (pRetLen !== 0) mem.writeU32(pRetLen, needed);
+					if (pInfo === 0 || length < needed) {
+						returnStdcall(cpu, STATUS_BUFFER_TOO_SMALL, 4);
+						return true;
+					}
+					mem.zero(pInfo, needed);
+					mem.writeU32(pInfo + 0, 0); // Reserved
+					mem.writeU32(pInfo + 4, 156250); // TimerResolution (15.625ms)
+					mem.writeU32(pInfo + 8, 4096); // PageSize
+					mem.writeU32(pInfo + 12, 65536); // NumberOfPhysicalPages (256 MiB)
+					mem.writeU32(pInfo + 16, 1); // LowestPhysicalPageNumber
+					mem.writeU32(pInfo + 20, 65536); // HighestPhysicalPageNumber
+					mem.writeU32(pInfo + 24, 65536); // AllocationGranularity
+					mem.writeU32(pInfo + 28, 0x0001_0000); // MinimumUserModeAddress
+					mem.writeU32(pInfo + 32, 0x7ffe_ffff); // MaximumUserModeAddress
+					mem.writeU32(pInfo + 36, ((1 << cpuCount) - 1) >>> 0); // ActiveProcessorsAffinityMask
+					mem.writeU8(pInfo + 40, cpuCount & 0xff); // NumberOfProcessors
+					returnStdcall(cpu, STATUS_SUCCESS, 4);
+					return true;
+				}
+
+				if (infoClass === 1) {
+					// SystemProcessorInformation (12 bytes)
+					const needed = 12;
+					if (pRetLen !== 0) mem.writeU32(pRetLen, needed);
+					if (pInfo === 0 || length < needed) {
+						returnStdcall(cpu, STATUS_BUFFER_TOO_SMALL, 4);
+						return true;
+					}
+					mem.writeU16(pInfo + 0, 0); // PROCESSOR_ARCHITECTURE_INTEL
+					mem.writeU16(pInfo + 2, 6); // ProcessorLevel
+					mem.writeU16(pInfo + 4, 0x0f00); // ProcessorRevision
+					mem.writeU16(pInfo + 6, cpuCount); // MaximumProcessors
+					mem.writeU32(pInfo + 8, 0); // ProcessorFeatureBits
+					returnStdcall(cpu, STATUS_SUCCESS, 4);
+					return true;
+				}
+
+				if (infoClass === 3) {
+					// SystemTimeOfDayInformation (48 bytes)
+					const needed = 48;
+					if (pRetLen !== 0) mem.writeU32(pRetLen, needed);
+					if (pInfo === 0 || length < needed) {
+						returnStdcall(cpu, STATUS_BUFFER_TOO_SMALL, 4);
+						return true;
+					}
+					const bootFt = BigInt(this.bootTimeMs) * 10000n + FILETIME_EPOCH_DIFF;
+					const nowFt = BigInt(Date.now()) * 10000n + FILETIME_EPOCH_DIFF;
+					mem.zero(pInfo, needed);
+					mem.writeU64(pInfo + 0, bootFt);
+					mem.writeU64(pInfo + 8, nowFt);
+					mem.writeU64(pInfo + 16, 0n);
+					returnStdcall(cpu, STATUS_SUCCESS, 4);
+					return true;
+				}
+
+				if (infoClass === 5) {
+					// SystemProcessInformation
+					const procs = kernel.listProcesses();
+					const entryBaseSize = 184;
+					let totalNeeded = 0;
+					const encodedNames = procs.map((p) => encodeUtf16Le(p.imageName, true));
+					const entrySizes = encodedNames.map((b) => ((entryBaseSize + b.length + 7) & ~7));
+					for (const sz of entrySizes) totalNeeded += sz;
+					if (pRetLen !== 0) mem.writeU32(pRetLen, totalNeeded);
+					if (pInfo === 0 || length < totalNeeded) {
+						returnStdcall(cpu, STATUS_BUFFER_TOO_SMALL, 4);
+						return true;
+					}
+					let cursor = pInfo;
+					for (let i = 0; i < procs.length; i++) {
+						const p = procs[i];
+						const nameBuf = encodedNames[i];
+						const entrySize = entrySizes[i];
+						mem.zero(cursor, entrySize);
+						mem.writeU32(cursor + 0, i + 1 < procs.length ? entrySize : 0); // NextEntryOffset
+						mem.writeU32(cursor + 4, 1); // NumberOfThreads
+						const nameAddr = cursor + entryBaseSize;
+						mem.writeBytes(nameAddr, nameBuf);
+						mem.writeU16(cursor + 56, nameBuf.length - 2); // ImageName.Length
+						mem.writeU16(cursor + 58, nameBuf.length); // ImageName.MaximumLength
+						mem.writeU32(cursor + 60, nameAddr); // ImageName.Buffer
+						mem.writeU32(cursor + 64, 8); // BasePriority
+						mem.writeU32(cursor + 68, p.pid >>> 0); // UniqueProcessId
+						mem.writeU32(cursor + 72, p.parentPid >>> 0); // InheritedFromUniqueProcessId
+						mem.writeU32(cursor + 76, 32); // HandleCount
+						mem.writeU32(cursor + 80, p.sessionId >>> 0); // SessionId
+						cursor += entrySize;
+					}
+					returnStdcall(cpu, STATUS_SUCCESS, 4);
+					return true;
+				}
+
+				if (infoClass === 8) {
+					// SystemProcessorPerformanceInformation (48 bytes per CPU)
+					const needed = 48 * cpuCount;
+					if (pRetLen !== 0) mem.writeU32(pRetLen, needed);
+					if (pInfo === 0 || length < needed) {
+						returnStdcall(cpu, STATUS_BUFFER_TOO_SMALL, 4);
+						return true;
+					}
+					mem.zero(pInfo, needed);
+					returnStdcall(cpu, STATUS_SUCCESS, 4);
+					return true;
+				}
+
+				// Fallback for other classes (e.g. SystemPerformanceInformation = 2)
+				if (pInfo !== 0 && length > 0) mem.zero(pInfo, length);
+				if (pRetLen !== 0) mem.writeU32(pRetLen, length);
+				returnStdcall(cpu, STATUS_SUCCESS, 4);
+				return true;
+			}
+
+			case 'NtQueryPerformanceCounter': {
+				const pCounter = readArg(cpu, 0);
+				const pFreq = readArg(cpu, 1);
+				const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+				const ticks = BigInt(Math.floor(nowMs * 10000));
+				if (pCounter !== 0) mem.writeU64(pCounter, ticks);
+				if (pFreq !== 0) mem.writeU64(pFreq, 10_000_000n);
+				returnStdcall(cpu, STATUS_SUCCESS, 2);
+				return true;
+			}
+
+			case 'NtDelayExecution': {
+				// Alertable, DelayInterval*: complete immediately in HLE
+				returnStdcall(cpu, STATUS_SUCCESS, 2);
+				return true;
+			}
+
+			case 'NtAllocateVirtualMemory': {
+				const pBase = readArg(cpu, 1);
+				const pSize = readArg(cpu, 3);
+				const allocType = readArg(cpu, 4);
+				const protect = readArg(cpu, 5);
+				if (pBase === 0 || pSize === 0) {
+					returnStdcall(cpu, STATUS_INVALID_PARAMETER, 6);
+					return true;
+				}
+				const reqBase = mem.readU32(pBase);
+				const reqSize = mem.readU32(pSize);
+				const base = mem.virtualAlloc(reqBase, Math.max(1, reqSize), allocType, protect);
+				if (base === 0) {
+					returnStdcall(cpu, STATUS_NO_MEMORY, 6);
+					return true;
+				}
+				mem.writeU32(pBase, base);
+				mem.writeU32(pSize, (Math.max(1, reqSize) + 0xfff) & ~0xfff);
+				returnStdcall(cpu, STATUS_SUCCESS, 6);
+				return true;
+			}
+
+			case 'NtFreeVirtualMemory': {
+				const pBase = readArg(cpu, 1);
+				const pSize = readArg(cpu, 2);
+				const freeType = readArg(cpu, 3);
+				if (pBase === 0) {
+					returnStdcall(cpu, STATUS_INVALID_PARAMETER, 4);
+					return true;
+				}
+				const base = mem.readU32(pBase);
+				const size = pSize !== 0 ? mem.readU32(pSize) : 0;
+				mem.virtualFree(base, size, freeType);
+				returnStdcall(cpu, STATUS_SUCCESS, 4);
+				return true;
+			}
+
+			case 'NtProtectVirtualMemory': {
+				const pOldProtect = readArg(cpu, 4);
+				if (pOldProtect !== 0) mem.writeU32(pOldProtect, PAGE_READWRITE);
+				returnStdcall(cpu, STATUS_SUCCESS, 5);
+				return true;
+			}
+
+			case 'NtOpenKey': {
+				const pHandle = readArg(cpu, 0);
+				const pObjAttr = readArg(cpu, 2);
+				if (pHandle === 0 || pObjAttr === 0) {
+					returnStdcall(cpu, STATUS_INVALID_PARAMETER, 3);
+					return true;
+				}
+				const rootDir = mem.readU32(pObjAttr + 4);
+				const pUni = mem.readU32(pObjAttr + 8);
+				const rootPath = rootDir !== 0 ? (hkeyToRootPath(rootDir, kernel) ?? undefined) : undefined;
+				const keyPath = normalizeNtRegistryPath(readUnicodeStringStruct(mem, pUni), rootPath);
+				const res = kernel.NtOpenKey(keyPath);
+				if (ntSuccess(res.status)) mem.writeU32(pHandle, res.handle >>> 0);
+				returnStdcall(cpu, res.status, 3);
+				return true;
+			}
+
+			case 'NtCreateKey': {
+				const pHandle = readArg(cpu, 0);
+				const pObjAttr = readArg(cpu, 2);
+				const pDisposition = readArg(cpu, 6);
+				if (pHandle === 0 || pObjAttr === 0) {
+					returnStdcall(cpu, STATUS_INVALID_PARAMETER, 7);
+					return true;
+				}
+				const rootDir = mem.readU32(pObjAttr + 4);
+				const pUni = mem.readU32(pObjAttr + 8);
+				const rootPath = rootDir !== 0 ? (hkeyToRootPath(rootDir, kernel) ?? undefined) : undefined;
+				const keyPath = normalizeNtRegistryPath(readUnicodeStringStruct(mem, pUni), rootPath);
+				const res = kernel.NtCreateKey(keyPath);
+				if (ntSuccess(res.status)) {
+					mem.writeU32(pHandle, res.handle >>> 0);
+					if (pDisposition !== 0) mem.writeU32(pDisposition, res.created ? 1 : 2);
+				}
+				returnStdcall(cpu, res.status, 7);
+				return true;
+			}
+
+			case 'NtQueryValueKey': {
+				const hKey = readArg(cpu, 0);
+				const pValueName = readArg(cpu, 1);
+				const infoClass = readArg(cpu, 2);
+				const pInfo = readArg(cpu, 3);
+				const length = readArg(cpu, 4);
+				const pResultLen = readArg(cpu, 5);
+				const valueName = readUnicodeStringStruct(mem, pValueName);
+				const res = kernel.NtQueryValueKey(hKey, valueName);
+				if (!ntSuccess(res.status) || !res.value) {
+					returnStdcall(cpu, res.status, 6);
+					return true;
+				}
+				const dataBytes = encodeRegValueBytes(res.value, true);
+				const nameBytes = encodeUtf16Le(valueName, false);
+
+				if (infoClass === 0) {
+					// KeyValueBasicInformation: TitleIndex(4), Type(4), NameLength(4), Name[]
+					const needed = 12 + nameBytes.length;
+					if (pResultLen !== 0) mem.writeU32(pResultLen, needed);
+					if (pInfo === 0 || length < needed) {
+						returnStdcall(cpu, STATUS_BUFFER_TOO_SMALL, 6);
+						return true;
+					}
+					mem.writeU32(pInfo + 0, 0);
+					mem.writeU32(pInfo + 4, res.value.type);
+					mem.writeU32(pInfo + 8, nameBytes.length);
+					mem.writeBytes(pInfo + 12, nameBytes);
+					returnStdcall(cpu, STATUS_SUCCESS, 6);
+					return true;
+				}
+
+				if (infoClass === 1) {
+					// KeyValueFullInformation: TitleIndex(4), Type(4), DataOffset(4), DataLength(4), NameLength(4), Name[], Data[]
+					const dataOffset = (20 + nameBytes.length + 3) & ~3;
+					const needed = dataOffset + dataBytes.length;
+					if (pResultLen !== 0) mem.writeU32(pResultLen, needed);
+					if (pInfo === 0 || length < needed) {
+						returnStdcall(cpu, STATUS_BUFFER_TOO_SMALL, 6);
+						return true;
+					}
+					mem.zero(pInfo, needed);
+					mem.writeU32(pInfo + 0, 0);
+					mem.writeU32(pInfo + 4, res.value.type);
+					mem.writeU32(pInfo + 8, dataOffset);
+					mem.writeU32(pInfo + 12, dataBytes.length);
+					mem.writeU32(pInfo + 16, nameBytes.length);
+					mem.writeBytes(pInfo + 20, nameBytes);
+					mem.writeBytes(pInfo + dataOffset, dataBytes);
+					returnStdcall(cpu, STATUS_SUCCESS, 6);
+					return true;
+				}
+
+				// KeyValuePartialInformation (2): TitleIndex(4), Type(4), DataLength(4), Data[]
+				const needed = 12 + dataBytes.length;
+				if (pResultLen !== 0) mem.writeU32(pResultLen, needed);
+				if (pInfo === 0 || length < needed) {
+					returnStdcall(cpu, STATUS_BUFFER_TOO_SMALL, 6);
+					return true;
+				}
+				mem.writeU32(pInfo + 0, 0);
+				mem.writeU32(pInfo + 4, res.value.type);
+				mem.writeU32(pInfo + 8, dataBytes.length);
+				mem.writeBytes(pInfo + 12, dataBytes);
+				returnStdcall(cpu, STATUS_SUCCESS, 6);
+				return true;
+			}
+
+			case 'NtSetValueKey': {
+				const hKey = readArg(cpu, 0);
+				const pValueName = readArg(cpu, 1);
+				const type = readArg(cpu, 3);
+				const pData = readArg(cpu, 4);
+				const dataSize = readArg(cpu, 5);
+				const valueName = readUnicodeStringStruct(mem, pValueName);
+				const raw = pData !== 0 && dataSize > 0 ? mem.readBytes(pData, dataSize) : new Uint8Array(0);
+				const regVal = decodeRegValueBytes(type, raw, true);
+				const status = await kernel.NtSetValueKey(hKey, valueName, regVal);
+				returnStdcall(cpu, status, 6);
+				return true;
+			}
+
+			case 'NtEnumerateKey': {
+				const hKey = readArg(cpu, 0);
+				const index = readArg(cpu, 1);
+				const infoClass = readArg(cpu, 2);
+				const pInfo = readArg(cpu, 3);
+				const length = readArg(cpu, 4);
+				const pResultLen = readArg(cpu, 5);
+				const keyPath = hkeyToRootPath(hKey, kernel);
+				if (!keyPath) {
+					returnStdcall(cpu, STATUS_INVALID_HANDLE, 6);
+					return true;
+				}
+				const subKeys = kernel.registry.enumSubKeys(keyPath);
+				if (!subKeys || index >= subKeys.length) {
+					returnStdcall(cpu, STATUS_NO_MORE_ENTRIES, 6);
+					return true;
+				}
+				const nameBytes = encodeUtf16Le(subKeys[index], false);
+				if (infoClass === 3) {
+					// KeyNameInformation: NameLength(4), Name[]
+					const needed = 4 + nameBytes.length;
+					if (pResultLen !== 0) mem.writeU32(pResultLen, needed);
+					if (pInfo === 0 || length < needed) {
+						returnStdcall(cpu, STATUS_BUFFER_TOO_SMALL, 6);
+						return true;
+					}
+					mem.writeU32(pInfo, nameBytes.length);
+					mem.writeBytes(pInfo + 4, nameBytes);
+					returnStdcall(cpu, STATUS_SUCCESS, 6);
+					return true;
+				}
+				// KeyBasicInformation (0): LastWriteTime(8), TitleIndex(4), NameLength(4), Name[]
+				const needed = 16 + nameBytes.length;
+				if (pResultLen !== 0) mem.writeU32(pResultLen, needed);
+				if (pInfo === 0 || length < needed) {
+					returnStdcall(cpu, STATUS_BUFFER_TOO_SMALL, 6);
+					return true;
+				}
+				mem.writeU64(pInfo + 0, BigInt(Date.now()) * 10000n + FILETIME_EPOCH_DIFF);
+				mem.writeU32(pInfo + 8, 0);
+				mem.writeU32(pInfo + 12, nameBytes.length);
+				mem.writeBytes(pInfo + 16, nameBytes);
+				returnStdcall(cpu, STATUS_SUCCESS, 6);
+				return true;
+			}
+
+			case 'NtEnumerateValueKey': {
+				const hKey = readArg(cpu, 0);
+				const index = readArg(cpu, 1);
+				const infoClass = readArg(cpu, 2);
+				const pInfo = readArg(cpu, 3);
+				const length = readArg(cpu, 4);
+				const pResultLen = readArg(cpu, 5);
+				const keyPath = hkeyToRootPath(hKey, kernel);
+				if (!keyPath) {
+					returnStdcall(cpu, STATUS_INVALID_HANDLE, 6);
+					return true;
+				}
+				const values = kernel.registry.enumValues(keyPath);
+				if (!values || index >= values.length) {
+					returnStdcall(cpu, STATUS_NO_MORE_ENTRIES, 6);
+					return true;
+				}
+				const item = values[index];
+				const nameBytes = encodeUtf16Le(item.name, false);
+				const dataBytes = encodeRegValueBytes(item.value, true);
+				if (infoClass === 0) {
+					const needed = 12 + nameBytes.length;
+					if (pResultLen !== 0) mem.writeU32(pResultLen, needed);
+					if (pInfo === 0 || length < needed) {
+						returnStdcall(cpu, STATUS_BUFFER_TOO_SMALL, 6);
+						return true;
+					}
+					mem.writeU32(pInfo + 0, 0);
+					mem.writeU32(pInfo + 4, item.value.type);
+					mem.writeU32(pInfo + 8, nameBytes.length);
+					mem.writeBytes(pInfo + 12, nameBytes);
+					returnStdcall(cpu, STATUS_SUCCESS, 6);
+					return true;
+				}
+				if (infoClass === 1) {
+					const dataOffset = (20 + nameBytes.length + 3) & ~3;
+					const needed = dataOffset + dataBytes.length;
+					if (pResultLen !== 0) mem.writeU32(pResultLen, needed);
+					if (pInfo === 0 || length < needed) {
+						returnStdcall(cpu, STATUS_BUFFER_TOO_SMALL, 6);
+						return true;
+					}
+					mem.zero(pInfo, needed);
+					mem.writeU32(pInfo + 0, 0);
+					mem.writeU32(pInfo + 4, item.value.type);
+					mem.writeU32(pInfo + 8, dataOffset);
+					mem.writeU32(pInfo + 12, dataBytes.length);
+					mem.writeU32(pInfo + 16, nameBytes.length);
+					mem.writeBytes(pInfo + 20, nameBytes);
+					mem.writeBytes(pInfo + dataOffset, dataBytes);
+					returnStdcall(cpu, STATUS_SUCCESS, 6);
+					return true;
+				}
+				const needed = 12 + dataBytes.length;
+				if (pResultLen !== 0) mem.writeU32(pResultLen, needed);
+				if (pInfo === 0 || length < needed) {
+					returnStdcall(cpu, STATUS_BUFFER_TOO_SMALL, 6);
+					return true;
+				}
+				mem.writeU32(pInfo + 0, 0);
+				mem.writeU32(pInfo + 4, item.value.type);
+				mem.writeU32(pInfo + 8, dataBytes.length);
+				mem.writeBytes(pInfo + 12, dataBytes);
+				returnStdcall(cpu, STATUS_SUCCESS, 6);
+				return true;
+			}
+
+			case 'NtOpenProcessToken': {
+				const pToken = readArg(cpu, 2);
+				if (pToken === 0) {
+					returnStdcall(cpu, STATUS_INVALID_PARAMETER, 3);
+					return true;
+				}
+				const h = this.allocHandle();
+				this.tokenHandles.add(h);
+				mem.writeU32(pToken, h);
+				returnStdcall(cpu, STATUS_SUCCESS, 3);
+				return true;
+			}
+
+			case 'NtQueryInformationToken': {
+				const infoClass = readArg(cpu, 1);
+				const pInfo = readArg(cpu, 2);
+				const length = readArg(cpu, 3);
+				const pRetLen = readArg(cpu, 4);
+				if (infoClass === 12 || infoClass === 18 || infoClass === 20) {
+					// TokenSessionId (12), TokenElevationType (18), TokenElevation (20)
+					if (pRetLen !== 0) mem.writeU32(pRetLen, 4);
+					if (pInfo === 0 || length < 4) {
+						returnStdcall(cpu, STATUS_BUFFER_TOO_SMALL, 5);
+						return true;
+					}
+					mem.writeU32(pInfo, infoClass === 18 ? 2 : 1);
+					returnStdcall(cpu, STATUS_SUCCESS, 5);
+					return true;
+				}
+				if (infoClass === 1) {
+					// TokenUser: SID_AND_ATTRIBUTES (8 bytes) + SID (12 bytes: S-1-5-18)
+					const needed = 20;
+					if (pRetLen !== 0) mem.writeU32(pRetLen, needed);
+					if (pInfo === 0 || length < needed) {
+						returnStdcall(cpu, STATUS_BUFFER_TOO_SMALL, 5);
+						return true;
+					}
+					const sidPtr = pInfo + 8;
+					mem.writeU32(pInfo + 0, sidPtr);
+					mem.writeU32(pInfo + 4, 0);
+					mem.writeU8(sidPtr + 0, 1); // Revision
+					mem.writeU8(sidPtr + 1, 1); // SubAuthorityCount
+					mem.zero(sidPtr + 2, 6);
+					mem.writeU8(sidPtr + 7, 5); // SECURITY_NT_AUTHORITY
+					mem.writeU32(sidPtr + 8, 18); // LocalSystem
+					returnStdcall(cpu, STATUS_SUCCESS, 5);
+					return true;
+				}
+				if (pRetLen !== 0) mem.writeU32(pRetLen, Math.min(length, 4));
+				if (pInfo !== 0 && length > 0) mem.zero(pInfo, length);
+				returnStdcall(cpu, STATUS_SUCCESS, 5);
+				return true;
+			}
+
+			case 'NtOpenThread': {
+				const pHandle = readArg(cpu, 0);
+				if (pHandle === 0) {
+					returnStdcall(cpu, STATUS_INVALID_PARAMETER, 4);
+					return true;
+				}
+				const h = this.allocHandle();
+				this.threadHandles.add(h);
+				mem.writeU32(pHandle, h);
+				returnStdcall(cpu, STATUS_SUCCESS, 4);
+				return true;
+			}
+
+			case 'NtTerminateProcess': {
+				const hProc = readArg(cpu, 0) >>> 0;
+				const exitStatus = readArg(cpu, 1) | 0;
+				if (hProc === 0 || hProc === 0xffff_ffff) {
+					cpu.halted = true;
+					returnStdcall(cpu, STATUS_SUCCESS, 2);
+					return true;
+				}
+				const status = kernel.NtTerminateProcess(hProc, exitStatus);
+				returnStdcall(cpu, status, 2);
+				return true;
+			}
+
+			// --- RTL Helpers ---
+			case 'RtlInitUnicodeString': {
+				const pDest = readArg(cpu, 0);
+				const pSrc = readArg(cpu, 1);
+				if (pDest !== 0) {
+					if (pSrc === 0) {
+						mem.writeU16(pDest + 0, 0);
+						mem.writeU16(pDest + 2, 0);
+						mem.writeU32(pDest + 4, 0);
+					} else {
+						const str = mem.readWString(pSrc);
+						const byteLen = Math.min(0xfffe, str.length * 2);
+						mem.writeU16(pDest + 0, byteLen);
+						mem.writeU16(pDest + 2, Math.min(0xffff, byteLen + 2));
+						mem.writeU32(pDest + 4, pSrc);
+					}
+				}
+				returnStdcall(cpu, 0, 2);
+				return true;
+			}
+
+			case 'RtlInitAnsiString': {
+				const pDest = readArg(cpu, 0);
+				const pSrc = readArg(cpu, 1);
+				if (pDest !== 0) {
+					if (pSrc === 0) {
+						mem.writeU16(pDest + 0, 0);
+						mem.writeU16(pDest + 2, 0);
+						mem.writeU32(pDest + 4, 0);
+					} else {
+						const str = mem.readCString(pSrc);
+						const byteLen = Math.min(0xfffe, str.length);
+						mem.writeU16(pDest + 0, byteLen);
+						mem.writeU16(pDest + 2, Math.min(0xffff, byteLen + 1));
+						mem.writeU32(pDest + 4, pSrc);
+					}
+				}
+				returnStdcall(cpu, 0, 2);
+				return true;
+			}
+
+			case 'RtlAnsiStringToUnicodeString': {
+				const pDest = readArg(cpu, 0);
+				const pSrc = readArg(cpu, 1);
+				const allocDest = readArg(cpu, 2) !== 0;
+				if (pDest === 0 || pSrc === 0) {
+					returnStdcall(cpu, STATUS_INVALID_PARAMETER, 3);
+					return true;
+				}
+				const text = readAnsiStringStruct(mem, pSrc);
+				const byteLen = text.length * 2;
+				const maxLen = byteLen + 2;
+				let buf = mem.readU32(pDest + 4);
+				if (allocDest) {
+					buf = mem.heapAlloc(maxLen, true);
+					if (buf === 0) {
+						returnStdcall(cpu, STATUS_NO_MEMORY, 3);
+						return true;
+					}
+					mem.writeU16(pDest + 2, maxLen);
+					mem.writeU32(pDest + 4, buf);
+				} else {
+					const avail = mem.readU16(pDest + 2);
+					if (buf === 0 || avail < maxLen) {
+						returnStdcall(cpu, STATUS_BUFFER_OVERFLOW, 3);
+						return true;
+					}
+				}
+				mem.writeWString(buf, text);
+				mem.writeU16(pDest + 0, byteLen);
+				returnStdcall(cpu, STATUS_SUCCESS, 3);
+				return true;
+			}
+
+			case 'RtlUnicodeStringToAnsiString': {
+				const pDest = readArg(cpu, 0);
+				const pSrc = readArg(cpu, 1);
+				const allocDest = readArg(cpu, 2) !== 0;
+				if (pDest === 0 || pSrc === 0) {
+					returnStdcall(cpu, STATUS_INVALID_PARAMETER, 3);
+					return true;
+				}
+				const text = readUnicodeStringStruct(mem, pSrc);
+				const byteLen = text.length;
+				const maxLen = byteLen + 1;
+				let buf = mem.readU32(pDest + 4);
+				if (allocDest) {
+					buf = mem.heapAlloc(maxLen, true);
+					if (buf === 0) {
+						returnStdcall(cpu, STATUS_NO_MEMORY, 3);
+						return true;
+					}
+					mem.writeU16(pDest + 2, maxLen);
+					mem.writeU32(pDest + 4, buf);
+				} else {
+					const avail = mem.readU16(pDest + 2);
+					if (buf === 0 || avail < maxLen) {
+						returnStdcall(cpu, STATUS_BUFFER_OVERFLOW, 3);
+						return true;
+					}
+				}
+				mem.writeCString(buf, text);
+				mem.writeU16(pDest + 0, byteLen);
+				returnStdcall(cpu, STATUS_SUCCESS, 3);
+				return true;
+			}
+
+			case 'RtlFreeUnicodeString': {
+				const pUni = readArg(cpu, 0);
+				if (pUni !== 0) {
+					const buf = mem.readU32(pUni + 4);
+					if (buf !== 0) mem.heapFree(buf);
+					mem.writeU16(pUni + 0, 0);
+					mem.writeU16(pUni + 2, 0);
+					mem.writeU32(pUni + 4, 0);
+				}
+				returnStdcall(cpu, 0, 1);
+				return true;
+			}
+
+			case 'RtlEqualUnicodeString': {
+				const s1 = readUnicodeStringStruct(mem, readArg(cpu, 0));
+				const s2 = readUnicodeStringStruct(mem, readArg(cpu, 1));
+				const ci = readArg(cpu, 2) !== 0;
+				const eq = ci ? s1.toLowerCase() === s2.toLowerCase() : s1 === s2;
+				returnStdcall(cpu, eq ? 1 : 0, 3);
+				return true;
+			}
+
+			case 'RtlAllocateHeap': {
+				const flags = readArg(cpu, 1);
+				const size = readArg(cpu, 2);
+				const ptr = mem.heapAlloc(size, (flags & 0x0000_0008) !== 0);
+				returnStdcall(cpu, ptr, 3);
+				return true;
+			}
+
+			case 'RtlReAllocateHeap': {
+				const flags = readArg(cpu, 1);
+				const oldPtr = readArg(cpu, 2);
+				const newSize = readArg(cpu, 3);
+				const zeroInit = (flags & 0x0000_0008) !== 0;
+				const newPtr = mem.heapAlloc(newSize, zeroInit);
+				if (newPtr !== 0 && oldPtr !== 0) {
+					const oldSize = mem.heapSize(oldPtr);
+					const copyLen = Math.min(oldSize, newSize);
+					if (copyLen > 0) mem.writeBytes(newPtr, mem.readBytes(oldPtr, copyLen));
+					mem.heapFree(oldPtr);
+				}
+				returnStdcall(cpu, newPtr, 4);
+				return true;
+			}
+
+			case 'RtlFreeHeap': {
+				const ptr = readArg(cpu, 2);
+				const ok = ptr === 0 ? true : mem.heapFree(ptr);
+				returnStdcall(cpu, ok ? 1 : 0, 3);
+				return true;
+			}
+
+			case 'RtlSizeHeap': {
+				const ptr = readArg(cpu, 2);
+				returnStdcall(cpu, mem.heapSize(ptr), 3);
+				return true;
+			}
+
+			case 'RtlZeroMemory': {
+				const dst = readArg(cpu, 0);
+				const len = readArg(cpu, 1);
+				if (dst !== 0 && len > 0) mem.zero(dst, len);
+				returnStdcall(cpu, 0, 2);
+				return true;
+			}
+
+			case 'RtlMoveMemory':
+			case 'RtlCopyMemory': {
+				const dst = readArg(cpu, 0);
+				const src = readArg(cpu, 1);
+				const len = readArg(cpu, 2);
+				if (dst !== 0 && src !== 0 && len > 0) {
+					const bytes = mem.readBytes(src, len);
+					mem.writeBytes(dst, bytes);
+				}
+				returnStdcall(cpu, 0, 3);
+				return true;
+			}
+
+			case 'RtlFillMemory': {
+				const dst = readArg(cpu, 0);
+				const len = readArg(cpu, 1);
+				const fill = readArg(cpu, 2) & 0xff;
+				if (dst !== 0 && len > 0) {
+					const buf = new Uint8Array(len);
+					buf.fill(fill);
+					mem.writeBytes(dst, buf);
+				}
+				returnStdcall(cpu, 0, 3);
+				return true;
+			}
+
+			case 'RtlCompareMemory': {
+				const s1 = readArg(cpu, 0);
+				const s2 = readArg(cpu, 1);
+				const len = readArg(cpu, 2);
+				let matched = 0;
+				if (s1 !== 0 && s2 !== 0 && len > 0) {
+					const b1 = mem.readBytes(s1, len);
+					const b2 = mem.readBytes(s2, len);
+					while (matched < len && b1[matched] === b2[matched]) matched++;
+				}
+				returnStdcall(cpu, matched, 3);
+				return true;
+			}
+
+			case 'RtlGetVersion': {
+				const pInfo = readArg(cpu, 0);
+				if (pInfo === 0) {
+					returnStdcall(cpu, STATUS_INVALID_PARAMETER, 1);
+					return true;
+				}
+				const structSize = mem.readU32(pInfo);
+				const profile = WINDOWS_VERSION_PROFILES[kernel.registry.getWindowsVersionKey()];
+				const buildNum = Number.parseInt(profile.buildNumber, 10) || 26100;
+				mem.writeU32(pInfo + 4, profile.majorVersion);
+				mem.writeU32(pInfo + 8, profile.minorVersion);
+				mem.writeU32(pInfo + 12, buildNum);
+				mem.writeU32(pInfo + 16, 2); // VER_PLATFORM_WIN32_NT
+				mem.zero(pInfo + 20, 256);
+				if (profile.csdVersion) mem.writeWString(pInfo + 20, profile.csdVersion, 128);
+				if (structSize >= 284) {
+					const spMatch = /Service Pack (\d+)/i.exec(profile.csdVersion);
+					const spMajor = spMatch ? Number.parseInt(spMatch[1], 10) : 0;
+					mem.writeU16(pInfo + 276, spMajor);
+					mem.writeU16(pInfo + 278, 0);
+					mem.writeU16(pInfo + 280, 0x0100); // VER_SUITE_SINGLEUSERTS
+					mem.writeU8(pInfo + 282, 1); // VER_NT_WORKSTATION
+					mem.writeU8(pInfo + 283, 0);
+				}
+				returnStdcall(cpu, STATUS_SUCCESS, 1);
+				return true;
+			}
+
+			case 'RtlNtStatusToDosError': {
+				const status = readArg(cpu, 0);
+				returnStdcall(cpu, mapNtStatusToDosError(status), 1);
+				return true;
+			}
+
+			case 'RtlGenRandom':
+			case 'SystemFunction036': {
+				const pBuf = readArg(cpu, 0);
+				const len = readArg(cpu, 1);
+				if (pBuf !== 0 && len > 0) {
+					const buf = new Uint8Array(len);
+					fillCryptoRandom(buf);
+					mem.writeBytes(pBuf, buf);
+				}
+				returnStdcall(cpu, 1, 2);
+				return true;
+			}
+
+			case 'RtlUnwind': {
+				const retVal = readArg(cpu, 3);
+				returnStdcall(cpu, retVal, 4);
+				return true;
+			}
+
+			case 'RtlTimeToTimeFields': {
+				const pTime = readArg(cpu, 0);
+				const pFields = readArg(cpu, 1);
+				if (pTime !== 0 && pFields !== 0) {
+					const ft = mem.readU64(pTime);
+					const ms = Number((ft - FILETIME_EPOCH_DIFF) / 10000n);
+					const dt = new Date(ms);
+					mem.writeU16(pFields + 0, dt.getUTCFullYear());
+					mem.writeU16(pFields + 2, dt.getUTCMonth() + 1);
+					mem.writeU16(pFields + 4, dt.getUTCDate());
+					mem.writeU16(pFields + 6, dt.getUTCHours());
+					mem.writeU16(pFields + 8, dt.getUTCMinutes());
+					mem.writeU16(pFields + 10, dt.getUTCSeconds());
+					mem.writeU16(pFields + 12, dt.getUTCMilliseconds());
+					mem.writeU16(pFields + 14, dt.getUTCDay());
+				}
+				returnStdcall(cpu, 0, 2);
+				return true;
+			}
+
+			case 'RtlTimeToElapsedTimeFields': {
+				const pTime = readArg(cpu, 0);
+				const pFields = readArg(cpu, 1);
+				if (pTime !== 0 && pFields !== 0) {
+					const raw = mem.readI64(pTime);
+					const totalMs = Number((raw < 0n ? -raw : raw) / 10000n);
+					const ms = totalMs % 1000;
+					const totalSec = Math.floor(totalMs / 1000);
+					const sec = totalSec % 60;
+					const totalMin = Math.floor(totalSec / 60);
+					const min = totalMin % 60;
+					const totalHr = Math.floor(totalMin / 60);
+					const hr = totalHr % 24;
+					const days = Math.floor(totalHr / 24);
+					mem.writeU16(pFields + 0, 0);
+					mem.writeU16(pFields + 2, 0);
+					mem.writeU16(pFields + 4, days & 0xffff);
+					mem.writeU16(pFields + 6, hr);
+					mem.writeU16(pFields + 8, min);
+					mem.writeU16(pFields + 10, sec);
+					mem.writeU16(pFields + 12, ms);
+					mem.writeU16(pFields + 14, 0);
+				}
+				returnStdcall(cpu, 0, 2);
+				return true;
+			}
+
+			case 'RtlLargeIntegerToChar': {
+				const pVal = readArg(cpu, 0);
+				const baseArg = readArg(cpu, 1);
+				const outLen = readArg(cpu, 2);
+				const pStr = readArg(cpu, 3);
+				if (pVal === 0 || pStr === 0) {
+					returnStdcall(cpu, STATUS_INVALID_PARAMETER, 4);
+					return true;
+				}
+				const base = baseArg === 0 ? 10 : baseArg;
+				if (base !== 2 && base !== 8 && base !== 10 && base !== 16) {
+					returnStdcall(cpu, STATUS_INVALID_PARAMETER, 4);
+					return true;
+				}
+				const val = mem.readU64(pVal);
+				const text = val.toString(base).toUpperCase();
+				if (outLen < text.length + 1) {
+					returnStdcall(cpu, STATUS_BUFFER_OVERFLOW, 4);
+					return true;
+				}
+				mem.writeCString(pStr, text, outLen);
+				returnStdcall(cpu, STATUS_SUCCESS, 4);
+				return true;
+			}
+
+			case 'RtlUnicodeStringToInteger': {
+				const pUni = readArg(cpu, 0);
+				const baseArg = readArg(cpu, 1);
+				const pOut = readArg(cpu, 2);
+				if (pUni === 0 || pOut === 0) {
+					returnStdcall(cpu, STATUS_INVALID_PARAMETER, 3);
+					return true;
+				}
+				let s = readUnicodeStringStruct(mem, pUni).trim();
+				let neg = false;
+				if (s.startsWith('-')) {
+					neg = true;
+					s = s.slice(1);
+				} else if (s.startsWith('+')) {
+					s = s.slice(1);
+				}
+				let radix = baseArg;
+				if (radix === 0) {
+					if (s.startsWith('0x') || s.startsWith('0X')) {
+						radix = 16;
+						s = s.slice(2);
+					} else if (s.startsWith('0b') || s.startsWith('0B')) {
+						radix = 2;
+						s = s.slice(2);
+					} else if (s.startsWith('0o') || s.startsWith('0O')) {
+						radix = 8;
+						s = s.slice(2);
+					} else {
+						radix = 10;
+					}
+				}
+				const parsed = Number.parseInt(s, radix);
+				const val = Number.isNaN(parsed) ? 0 : neg ? -parsed : parsed;
+				mem.writeU32(pOut, val >>> 0);
+				returnStdcall(cpu, STATUS_SUCCESS, 3);
+				return true;
+			}
+
+			case 'RtlAllocateAndInitializeSid': {
+				const pAuth = readArg(cpu, 0);
+				const subCount = readArg(cpu, 1) & 0xff;
+				const pSidOut = readArg(cpu, 10);
+				if (pAuth === 0 || pSidOut === 0 || subCount > 8) {
+					returnStdcall(cpu, STATUS_INVALID_PARAMETER, 11);
+					return true;
+				}
+				const sidSize = 8 + subCount * 4;
+				const sidPtr = mem.heapAlloc(sidSize, true);
+				if (sidPtr === 0) {
+					returnStdcall(cpu, STATUS_NO_MEMORY, 11);
+					return true;
+				}
+				mem.writeU8(sidPtr + 0, 1); // Revision
+				mem.writeU8(sidPtr + 1, subCount);
+				mem.writeBytes(sidPtr + 2, mem.readBytes(pAuth, 6));
+				for (let i = 0; i < subCount; i++) {
+					mem.writeU32(sidPtr + 8 + i * 4, readArg(cpu, 2 + i));
+				}
+				mem.writeU32(pSidOut, sidPtr);
+				returnStdcall(cpu, STATUS_SUCCESS, 11);
+				return true;
+			}
+
+			case 'RtlEqualSid': {
+				const s1 = readArg(cpu, 0);
+				const s2 = readArg(cpu, 1);
+				if (s1 === 0 || s2 === 0) {
+					returnStdcall(cpu, 0, 2);
+					return true;
+				}
+				const rev1 = mem.readU8(s1);
+				const rev2 = mem.readU8(s2);
+				const cnt1 = mem.readU8(s1 + 1);
+				const cnt2 = mem.readU8(s2 + 1);
+				if (rev1 !== rev2 || cnt1 !== cnt2) {
+					returnStdcall(cpu, 0, 2);
+					return true;
+				}
+				const len = 8 + cnt1 * 4;
+				const b1 = mem.readBytes(s1, len);
+				const b2 = mem.readBytes(s2, len);
+				let equal = 1;
+				for (let i = 0; i < len; i++) {
+					if (b1[i] !== b2[i]) {
+						equal = 0;
+						break;
+					}
+				}
+				returnStdcall(cpu, equal, 2);
+				return true;
+			}
+
+			case 'RtlFreeSid': {
+				const sid = readArg(cpu, 0);
+				if (sid !== 0) mem.heapFree(sid);
+				returnStdcall(cpu, 0, 1);
+				return true;
+			}
+
+			case 'VerSetConditionMask': {
+				const lo = BigInt(readArg(cpu, 0) >>> 0);
+				const hi = BigInt(readArg(cpu, 1) >>> 0);
+				const typeMask = readArg(cpu, 2) >>> 0;
+				const cond = BigInt(readArg(cpu, 3) & 0x07);
+				let mask = (hi << 32n) | lo;
+				if (typeMask !== 0 && cond !== 0n) {
+					for (let bit = 0; bit < 8; bit++) {
+						if ((typeMask & (1 << bit)) !== 0) {
+							const shift = BigInt(bit * 3);
+							mask = (mask & ~(7n << shift)) | (cond << shift);
+						}
+					}
+				}
+				cpu.edx = Number((mask >> 32n) & 0xffff_ffffn) >>> 0;
+				returnStdcall(cpu, Number(mask & 0xffff_ffffn) >>> 0, 4);
+				return true;
+			}
+
+			// --- 64-bit Math Helpers ---
+			case '_allmul': {
+				const a = BigInt.asIntN(64, (BigInt(readArg(cpu, 1) >>> 0) << 32n) | BigInt(readArg(cpu, 0) >>> 0));
+				const b = BigInt.asIntN(64, (BigInt(readArg(cpu, 3) >>> 0) << 32n) | BigInt(readArg(cpu, 2) >>> 0));
+				const res = BigInt.asUintN(64, a * b);
+				cpu.edx = Number((res >> 32n) & 0xffff_ffffn) >>> 0;
+				returnStdcall(cpu, Number(res & 0xffff_ffffn) >>> 0, 4);
+				return true;
+			}
+
+			case '_alldiv': {
+				const a = BigInt.asIntN(64, (BigInt(readArg(cpu, 1) >>> 0) << 32n) | BigInt(readArg(cpu, 0) >>> 0));
+				const b = BigInt.asIntN(64, (BigInt(readArg(cpu, 3) >>> 0) << 32n) | BigInt(readArg(cpu, 2) >>> 0));
+				const res = b === 0n ? 0n : BigInt.asUintN(64, a / b);
+				cpu.edx = Number((res >> 32n) & 0xffff_ffffn) >>> 0;
+				returnStdcall(cpu, Number(res & 0xffff_ffffn) >>> 0, 4);
+				return true;
+			}
+
+			case '_allrem': {
+				const a = BigInt.asIntN(64, (BigInt(readArg(cpu, 1) >>> 0) << 32n) | BigInt(readArg(cpu, 0) >>> 0));
+				const b = BigInt.asIntN(64, (BigInt(readArg(cpu, 3) >>> 0) << 32n) | BigInt(readArg(cpu, 2) >>> 0));
+				const res = b === 0n ? 0n : BigInt.asUintN(64, a % b);
+				cpu.edx = Number((res >> 32n) & 0xffff_ffffn) >>> 0;
+				returnStdcall(cpu, Number(res & 0xffff_ffffn) >>> 0, 4);
+				return true;
+			}
+
+			case '_aulldiv': {
+				const a = (BigInt(readArg(cpu, 1) >>> 0) << 32n) | BigInt(readArg(cpu, 0) >>> 0);
+				const b = (BigInt(readArg(cpu, 3) >>> 0) << 32n) | BigInt(readArg(cpu, 2) >>> 0);
+				const res = b === 0n ? 0n : BigInt.asUintN(64, a / b);
+				cpu.edx = Number((res >> 32n) & 0xffff_ffffn) >>> 0;
+				returnStdcall(cpu, Number(res & 0xffff_ffffn) >>> 0, 4);
+				return true;
+			}
+
+			case '_aullrem': {
+				const a = (BigInt(readArg(cpu, 1) >>> 0) << 32n) | BigInt(readArg(cpu, 0) >>> 0);
+				const b = (BigInt(readArg(cpu, 3) >>> 0) << 32n) | BigInt(readArg(cpu, 2) >>> 0);
+				const res = b === 0n ? 0n : BigInt.asUintN(64, a % b);
+				cpu.edx = Number((res >> 32n) & 0xffff_ffffn) >>> 0;
+				returnStdcall(cpu, Number(res & 0xffff_ffffn) >>> 0, 4);
+				return true;
+			}
+
+			case '_allshl': {
+				const shift = cpu.ecx & 0xff;
+				const val = (BigInt(cpu.edx >>> 0) << 32n) | BigInt(cpu.eax >>> 0);
+				const res = shift >= 64 ? 0n : BigInt.asUintN(64, val << BigInt(shift));
+				cpu.edx = Number((res >> 32n) & 0xffff_ffffn) >>> 0;
+				returnCdecl(cpu, Number(res & 0xffff_ffffn) >>> 0);
+				return true;
+			}
+
+			case '_allshr': {
+				const shift = cpu.ecx & 0xff;
+				const val = BigInt.asIntN(64, (BigInt(cpu.edx >>> 0) << 32n) | BigInt(cpu.eax >>> 0));
+				const res = shift >= 64 ? (val < 0n ? 0xffff_ffff_ffff_ffffn : 0n) : BigInt.asUintN(64, val >> BigInt(shift));
+				cpu.edx = Number((res >> 32n) & 0xffff_ffffn) >>> 0;
+				returnCdecl(cpu, Number(res & 0xffff_ffffn) >>> 0);
+				return true;
+			}
+
+			case '_aullshr': {
+				const shift = cpu.ecx & 0xff;
+				const val = (BigInt(cpu.edx >>> 0) << 32n) | BigInt(cpu.eax >>> 0);
+				const res = shift >= 64 ? 0n : BigInt.asUintN(64, val >> BigInt(shift));
+				cpu.edx = Number((res >> 32n) & 0xffff_ffffn) >>> 0;
+				returnCdecl(cpu, Number(res & 0xffff_ffffn) >>> 0);
+				return true;
+			}
+
+			case '_chkstk': {
+				const bytes = cpu.eax >>> 0;
+				const retAddr = mem.readU32(cpu.esp);
+				cpu.esp = (cpu.esp + 4 - bytes) >>> 0;
+				cpu.eip = retAddr;
+				return true;
+			}
+
+			// --- CRT Exports (cdecl) ---
+			case '_wcsicmp': {
+				const s1 = mem.readWString(readArg(cpu, 0)).toLowerCase();
+				const s2 = mem.readWString(readArg(cpu, 1)).toLowerCase();
+				returnCdecl(cpu, s1 < s2 ? -1 : s1 > s2 ? 1 : 0);
+				return true;
+			}
+
+			case '_stricmp': {
+				const s1 = mem.readCString(readArg(cpu, 0)).toLowerCase();
+				const s2 = mem.readCString(readArg(cpu, 1)).toLowerCase();
+				returnCdecl(cpu, s1 < s2 ? -1 : s1 > s2 ? 1 : 0);
+				return true;
+			}
+
+			case 'memmove':
+			case 'memcpy': {
+				const dst = readArg(cpu, 0);
+				const src = readArg(cpu, 1);
+				const n = readArg(cpu, 2);
+				if (dst !== 0 && src !== 0 && n > 0) {
+					mem.writeBytes(dst, mem.readBytes(src, n));
+				}
+				returnCdecl(cpu, dst);
+				return true;
+			}
+
+			case 'memset': {
+				const dst = readArg(cpu, 0);
+				const ch = readArg(cpu, 1) & 0xff;
+				const n = readArg(cpu, 2);
+				if (dst !== 0 && n > 0) {
+					const buf = new Uint8Array(n);
+					buf.fill(ch);
+					mem.writeBytes(dst, buf);
+				}
+				returnCdecl(cpu, dst);
+				return true;
+			}
+
+			case 'strchr': {
+				const ptr = readArg(cpu, 0);
+				const ch = readArg(cpu, 1) & 0xff;
+				if (ptr === 0) {
+					returnCdecl(cpu, 0);
+					return true;
+				}
+				const s = mem.readCString(ptr);
+				if (ch === 0) {
+					returnCdecl(cpu, (ptr + s.length) >>> 0);
+					return true;
+				}
+				const idx = s.indexOf(String.fromCharCode(ch));
+				returnCdecl(cpu, idx >= 0 ? (ptr + idx) >>> 0 : 0);
+				return true;
+			}
+
+			case 'strrchr': {
+				const ptr = readArg(cpu, 0);
+				const ch = readArg(cpu, 1) & 0xff;
+				if (ptr === 0) {
+					returnCdecl(cpu, 0);
+					return true;
+				}
+				const s = mem.readCString(ptr);
+				if (ch === 0) {
+					returnCdecl(cpu, (ptr + s.length) >>> 0);
+					return true;
+				}
+				const idx = s.lastIndexOf(String.fromCharCode(ch));
+				returnCdecl(cpu, idx >= 0 ? (ptr + idx) >>> 0 : 0);
+				return true;
+			}
+
+			case 'strlen': {
+				const ptr = readArg(cpu, 0);
+				returnCdecl(cpu, ptr === 0 ? 0 : mem.readCString(ptr).length);
+				return true;
+			}
+
+			case 'wcslen': {
+				const ptr = readArg(cpu, 0);
+				returnCdecl(cpu, ptr === 0 ? 0 : mem.readWString(ptr).length);
+				return true;
+			}
+
+			case 'wcscpy': {
+				const dst = readArg(cpu, 0);
+				const src = readArg(cpu, 1);
+				if (dst !== 0 && src !== 0) {
+					mem.writeWString(dst, mem.readWString(src));
+				}
+				returnCdecl(cpu, dst);
+				return true;
+			}
+
+			case 'wcscat': {
+				const dst = readArg(cpu, 0);
+				const src = readArg(cpu, 1);
+				if (dst !== 0 && src !== 0) {
+					const cur = mem.readWString(dst);
+					const add = mem.readWString(src);
+					mem.writeWString(dst + cur.length * 2, add);
+				}
+				returnCdecl(cpu, dst);
+				return true;
+			}
+
+			case 'wcsncpy': {
+				const dst = readArg(cpu, 0);
+				const src = readArg(cpu, 1);
+				const n = readArg(cpu, 2);
+				if (dst !== 0 && n > 0) {
+					const s = src !== 0 ? mem.readWString(src, n) : '';
+					for (let i = 0; i < n; i++) {
+						mem.writeU16(dst + i * 2, i < s.length ? s.charCodeAt(i) : 0);
+					}
+				}
+				returnCdecl(cpu, dst);
+				return true;
+			}
+
+			default:
+				return false;
+		}
+	}
+
+	// =========================================================================
+	// 2a. ole32.dll
+	// =========================================================================
+	private dispatchOle32(
+		fn: string,
+		cpu: X86Cpu,
+		mem: GuestMemory,
+		readArg: ReadArgFn,
+		returnStdcall: ReturnStdcallFn,
+	): boolean {
+		switch (fn) {
+			case 'CoInitialize':
+			case 'OleInitialize':
+				this.comInitCount++;
+				returnStdcall(cpu, S_OK, 1);
+				return true;
+
+			case 'CoInitializeEx':
+				this.comInitCount++;
+				returnStdcall(cpu, S_OK, 2);
+				return true;
+
+			case 'CoUninitialize':
+			case 'OleUninitialize':
+				if (this.comInitCount > 0) this.comInitCount--;
+				returnStdcall(cpu, 0, 0);
+				return true;
+
+			case 'CoCreateInstance': {
+				const ppv = readArg(cpu, 4);
+				if (ppv !== 0) mem.writeU32(ppv, 0);
+				returnStdcall(cpu, REGDB_E_CLASSNOTREG, 5);
+				return true;
+			}
+
+			case 'CoGetClassObject': {
+				const ppv = readArg(cpu, 4);
+				if (ppv !== 0) mem.writeU32(ppv, 0);
+				returnStdcall(cpu, CLASS_E_CLASSNOTAVAILABLE, 5);
+				return true;
+			}
+
+			case 'CoTaskMemAlloc': {
+				const cb = readArg(cpu, 0);
+				returnStdcall(cpu, mem.heapAlloc(cb, false), 1);
+				return true;
+			}
+
+			case 'CoTaskMemRealloc': {
+				const pv = readArg(cpu, 0);
+				const cb = readArg(cpu, 1);
+				if (cb === 0) {
+					if (pv !== 0) mem.heapFree(pv);
+					returnStdcall(cpu, 0, 2);
+					return true;
+				}
+				const next = mem.heapAlloc(cb, false);
+				if (next !== 0 && pv !== 0) {
+					const oldSz = mem.heapSize(pv);
+					const copyLen = Math.min(oldSz, cb);
+					if (copyLen > 0) mem.writeBytes(next, mem.readBytes(pv, copyLen));
+					mem.heapFree(pv);
+				}
+				returnStdcall(cpu, next, 2);
+				return true;
+			}
+
+			case 'CoTaskMemFree': {
+				const pv = readArg(cpu, 0);
+				if (pv !== 0) mem.heapFree(pv);
+				returnStdcall(cpu, 0, 1);
+				return true;
+			}
+
+			case 'CoCreateGuid': {
+				const pGuid = readArg(cpu, 0);
+				if (pGuid === 0) {
+					returnStdcall(cpu, E_INVALIDARG, 1);
+					return true;
+				}
+				const raw = new Uint8Array(16);
+				fillCryptoRandom(raw);
+				// RFC 4122 v4 in Windows GUID binary layout (Data3 high byte at offset 7, Data4[0] at offset 8)
+				raw[7] = (raw[7] & 0x0f) | 0x40;
+				raw[8] = (raw[8] & 0x3f) | 0x80;
+				mem.writeBytes(pGuid, raw);
+				returnStdcall(cpu, S_OK, 1);
+				return true;
+			}
+
+			case 'StringFromGUID2': {
+				const pGuid = readArg(cpu, 0);
+				const lpsz = readArg(cpu, 1);
+				const cchMax = readArg(cpu, 2);
+				if (pGuid === 0 || lpsz === 0 || cchMax < 39) {
+					returnStdcall(cpu, 0, 3);
+					return true;
+				}
+				const d1 = mem.readU32(pGuid + 0).toString(16).padStart(8, '0').toUpperCase();
+				const d2 = mem.readU16(pGuid + 4).toString(16).padStart(4, '0').toUpperCase();
+				const d3 = mem.readU16(pGuid + 6).toString(16).padStart(4, '0').toUpperCase();
+				const d4 = mem.readBytes(pGuid + 8, 8);
+				const hex = (b: number) => b.toString(16).padStart(2, '0').toUpperCase();
+				const text = `{${d1}-${d2}-${d3}-${hex(d4[0])}${hex(d4[1])}-${hex(d4[2])}${hex(d4[3])}${hex(d4[4])}${hex(d4[5])}${hex(d4[6])}${hex(d4[7])}}`;
+				mem.writeWString(lpsz, text, cchMax);
+				returnStdcall(cpu, 39, 3);
+				return true;
+			}
+
+			default:
+				return false;
+		}
+	}
+
+	// =========================================================================
+	// 2b. oleaut32.dll
+	// =========================================================================
+	private allocBstrLen(mem: GuestMemory, strPtr: number, charCount: number): number {
+		const byteLen = (charCount >>> 0) * 2;
+		const base = mem.heapAlloc(4 + byteLen + 2, true);
+		if (base === 0) return 0;
+		mem.writeU32(base, byteLen);
+		if (strPtr !== 0 && byteLen > 0) {
+			mem.writeBytes(base + 4, mem.readBytes(strPtr, byteLen));
+		}
+		mem.writeU16(base + 4 + byteLen, 0);
+		return (base + 4) >>> 0;
+	}
+
+	private freeBstr(mem: GuestMemory, bstr: number): void {
+		if (bstr !== 0 && bstr >= 4) {
+			mem.heapFree((bstr - 4) >>> 0);
+		}
+	}
+
+	private dispatchOleaut32(
+		fn: string,
+		cpu: X86Cpu,
+		mem: GuestMemory,
+		readArg: ReadArgFn,
+		returnStdcall: ReturnStdcallFn,
+	): boolean {
+		switch (fn) {
+			case 'SysAllocString': {
+				const psz = readArg(cpu, 0);
+				if (psz === 0) {
+					returnStdcall(cpu, 0, 1);
+					return true;
+				}
+				const len = mem.readWString(psz).length;
+				returnStdcall(cpu, this.allocBstrLen(mem, psz, len), 1);
+				return true;
+			}
+
+			case 'SysAllocStringLen': {
+				const psz = readArg(cpu, 0);
+				const cch = readArg(cpu, 1);
+				returnStdcall(cpu, this.allocBstrLen(mem, psz, cch), 2);
+				return true;
+			}
+
+			case 'SysAllocStringByteLen': {
+				const psz = readArg(cpu, 0);
+				const len = readArg(cpu, 1) >>> 0;
+				const base = mem.heapAlloc(4 + len + 2, true);
+				if (base === 0) {
+					returnStdcall(cpu, 0, 2);
+					return true;
+				}
+				mem.writeU32(base, len);
+				if (psz !== 0 && len > 0) {
+					mem.writeBytes(base + 4, mem.readBytes(psz, len));
+				}
+				returnStdcall(cpu, (base + 4) >>> 0, 2);
+				return true;
+			}
+
+			case 'SysFreeString': {
+				this.freeBstr(mem, readArg(cpu, 0));
+				returnStdcall(cpu, 0, 1);
+				return true;
+			}
+
+			case 'SysStringLen': {
+				const bstr = readArg(cpu, 0);
+				const len = bstr !== 0 && bstr >= 4 ? (mem.readU32((bstr - 4) >>> 0) >>> 1) : 0;
+				returnStdcall(cpu, len, 1);
+				return true;
+			}
+
+			case 'SysStringByteLen': {
+				const bstr = readArg(cpu, 0);
+				const len = bstr !== 0 && bstr >= 4 ? mem.readU32((bstr - 4) >>> 0) : 0;
+				returnStdcall(cpu, len, 1);
+				return true;
+			}
+
+			case 'VariantInit': {
+				const pvarg = readArg(cpu, 0);
+				if (pvarg !== 0) mem.zero(pvarg, 16);
+				returnStdcall(cpu, 0, 1);
+				return true;
+			}
+
+			case 'VariantClear': {
+				const pvarg = readArg(cpu, 0);
+				if (pvarg === 0) {
+					returnStdcall(cpu, E_INVALIDARG, 1);
+					return true;
+				}
+				const vt = mem.readU16(pvarg);
+				if (vt === 8) {
+					// VT_BSTR
+					const bstr = mem.readU32(pvarg + 8);
+					this.freeBstr(mem, bstr);
+				}
+				mem.zero(pvarg, 16);
+				returnStdcall(cpu, S_OK, 1);
+				return true;
+			}
+
+			case 'VariantCopy': {
+				const dst = readArg(cpu, 0);
+				const src = readArg(cpu, 1);
+				if (dst === 0 || src === 0) {
+					returnStdcall(cpu, E_INVALIDARG, 2);
+					return true;
+				}
+				if (dst !== src) {
+					const dstVt = mem.readU16(dst);
+					if (dstVt === 8) this.freeBstr(mem, mem.readU32(dst + 8));
+					mem.writeBytes(dst, mem.readBytes(src, 16));
+					const srcVt = mem.readU16(src);
+					if (srcVt === 8) {
+						const srcBstr = mem.readU32(src + 8);
+						if (srcBstr !== 0) {
+							const byteLen = mem.readU32((srcBstr - 4) >>> 0);
+							const dup = this.allocBstrLen(mem, srcBstr, byteLen >>> 1);
+							if (dup === 0) {
+								returnStdcall(cpu, E_OUTOFMEMORY, 2);
+								return true;
+							}
+							mem.writeU32(dst + 8, dup);
+						}
+					}
+				}
+				returnStdcall(cpu, S_OK, 2);
+				return true;
+			}
+
+			case 'SafeArrayCreate': {
+				const vt = readArg(cpu, 0) & 0xffff;
+				const cDims = readArg(cpu, 1) & 0xffff;
+				const pBounds = readArg(cpu, 2);
+				if (cDims === 0 || pBounds === 0) {
+					returnStdcall(cpu, 0, 3);
+					return true;
+				}
+				const cbElem = getSafeArrayElemSize(vt);
+				let totalElems = 1;
+				for (let i = 0; i < cDims; i++) {
+					const cElements = mem.readU32(pBounds + i * 8);
+					totalElems *= cElements;
+				}
+				const headerSize = 16 + cDims * 8;
+				const psa = mem.heapAlloc(headerSize, true);
+				if (psa === 0) {
+					returnStdcall(cpu, 0, 3);
+					return true;
+				}
+				const pvData = totalElems > 0 ? mem.heapAlloc(totalElems * cbElem, true) : 0;
+				mem.writeU16(psa + 0, cDims);
+				mem.writeU16(psa + 2, 0); // fFeatures
+				mem.writeU32(psa + 4, cbElem);
+				mem.writeU32(psa + 8, 0); // cLocks
+				mem.writeU32(psa + 12, pvData);
+				// rgsabound is stored in reverse dimension order per Win32 spec
+				for (let i = 0; i < cDims; i++) {
+					const srcOff = pBounds + (cDims - 1 - i) * 8;
+					const dstOff = psa + 16 + i * 8;
+					mem.writeU32(dstOff, mem.readU32(srcOff));
+					mem.writeU32(dstOff + 4, mem.readU32(srcOff + 4));
+				}
+				returnStdcall(cpu, psa, 3);
+				return true;
+			}
+
+			case 'SafeArrayDestroy': {
+				const psa = readArg(cpu, 0);
+				if (psa !== 0) {
+					const pvData = mem.readU32(psa + 12);
+					if (pvData !== 0) mem.heapFree(pvData);
+					mem.heapFree(psa);
+				}
+				returnStdcall(cpu, S_OK, 1);
+				return true;
+			}
+
+			default:
+				return false;
+		}
+	}
+
+	// =========================================================================
+	// 3. shlwapi.dll
+	// =========================================================================
+	private async dispatchShlwapi(
+		fn: string,
+		cpu: X86Cpu,
+		mem: GuestMemory,
+		kernel: NtKernel,
+		readArg: ReadArgFn,
+		returnStdcall: ReturnStdcallFn,
+	): Promise<boolean> {
+		const isWide = fn.endsWith('W');
+		const charSize = isWide ? 2 : 1;
+		const readS = (addr: number) => (addr === 0 ? '' : isWide ? mem.readWString(addr) : mem.readCString(addr));
+		const writeS = (addr: number, text: string, maxChars?: number) =>
+			isWide ? mem.writeWString(addr, text, maxChars) : mem.writeCString(addr, text, maxChars);
+
+		switch (fn) {
+			case 'PathFileExistsA':
+			case 'PathFileExistsW': {
+				const p = readS(readArg(cpu, 0));
+				if (!p) {
+					returnStdcall(cpu, 0, 1);
+					return true;
+				}
+				const posix = kernel.objectManager.windowsToPosix(p);
+				const exists = await kernel.fs.exists(posix);
+				returnStdcall(cpu, exists ? 1 : 0, 1);
+				return true;
+			}
+
+			case 'PathIsDirectoryA':
+			case 'PathIsDirectoryW': {
+				const p = readS(readArg(cpu, 0));
+				if (!p) {
+					returnStdcall(cpu, 0, 1);
+					return true;
+				}
+				const posix = kernel.objectManager.windowsToPosix(p);
+				let isDir = false;
+				if (await kernel.fs.exists(posix)) {
+					try {
+						isDir = (await kernel.fs.stat(posix)).isDirectory;
+					} catch {
+						isDir = false;
+					}
+				}
+				returnStdcall(cpu, isDir ? FileAttributes.FILE_ATTRIBUTE_DIRECTORY : 0, 1);
+				return true;
+			}
+
+			case 'PathFindFileNameA':
+			case 'PathFindFileNameW': {
+				const ptr = readArg(cpu, 0);
+				if (ptr === 0) {
+					returnStdcall(cpu, 0, 1);
+					return true;
+				}
+				const s = readS(ptr);
+				const idx = Math.max(s.lastIndexOf('\\'), s.lastIndexOf('/'));
+				const offset = idx >= 0 && idx + 1 < s.length ? idx + 1 : 0;
+				returnStdcall(cpu, (ptr + offset * charSize) >>> 0, 1);
+				return true;
+			}
+
+			case 'PathFindExtensionA':
+			case 'PathFindExtensionW': {
+				const ptr = readArg(cpu, 0);
+				if (ptr === 0) {
+					returnStdcall(cpu, 0, 1);
+					return true;
+				}
+				const s = readS(ptr);
+				const sepIdx = Math.max(s.lastIndexOf('\\'), s.lastIndexOf('/'));
+				const dotIdx = s.lastIndexOf('.');
+				const offset = dotIdx > sepIdx ? dotIdx : s.length;
+				returnStdcall(cpu, (ptr + offset * charSize) >>> 0, 1);
+				return true;
+			}
+
+			case 'PathRemoveFileSpecA':
+			case 'PathRemoveFileSpecW': {
+				const ptr = readArg(cpu, 0);
+				if (ptr === 0) {
+					returnStdcall(cpu, 0, 1);
+					return true;
+				}
+				const s = readS(ptr);
+				const sepIdx = Math.max(s.lastIndexOf('\\'), s.lastIndexOf('/'));
+				if (sepIdx < 0) {
+					writeS(ptr, '');
+					returnStdcall(cpu, s.length > 0 ? 1 : 0, 1);
+					return true;
+				}
+				const keepLen = sepIdx === 0 || (sepIdx === 2 && s[1] === ':') ? sepIdx + 1 : sepIdx;
+				const next = s.slice(0, keepLen);
+				writeS(ptr, next);
+				returnStdcall(cpu, next.length !== s.length ? 1 : 0, 1);
+				return true;
+			}
+
+			case 'PathCombineA':
+			case 'PathCombineW': {
+				const pDst = readArg(cpu, 0);
+				const pDir = readArg(cpu, 1);
+				const pFile = readArg(cpu, 2);
+				if (pDst === 0) {
+					returnStdcall(cpu, 0, 3);
+					return true;
+				}
+				const res = combineWinPath(readS(pDir), readS(pFile));
+				writeS(pDst, res, 260);
+				returnStdcall(cpu, pDst, 3);
+				return true;
+			}
+
+			case 'PathAppendA':
+			case 'PathAppendW': {
+				const pPath = readArg(cpu, 0);
+				const pMore = readArg(cpu, 1);
+				if (pPath === 0) {
+					returnStdcall(cpu, 0, 2);
+					return true;
+				}
+				const res = combineWinPath(readS(pPath), readS(pMore));
+				writeS(pPath, res, 260);
+				returnStdcall(cpu, 1, 2);
+				return true;
+			}
+
+			case 'PathIsRelativeA':
+			case 'PathIsRelativeW': {
+				const s = readS(readArg(cpu, 0));
+				const isAbs = s.startsWith('\\') || s.startsWith('/') || /^[a-zA-Z]:[\\/]/.test(s);
+				returnStdcall(cpu, isAbs ? 0 : 1, 1);
+				return true;
+			}
+
+			case 'PathStripPathA':
+			case 'PathStripPathW': {
+				const ptr = readArg(cpu, 0);
+				if (ptr !== 0) {
+					const s = readS(ptr);
+					const idx = Math.max(s.lastIndexOf('\\'), s.lastIndexOf('/'));
+					if (idx >= 0) writeS(ptr, s.slice(idx + 1));
+				}
+				returnStdcall(cpu, 0, 1);
+				return true;
+			}
+
+			case 'PathAddBackslashA':
+			case 'PathAddBackslashW': {
+				const ptr = readArg(cpu, 0);
+				if (ptr === 0) {
+					returnStdcall(cpu, 0, 1);
+					return true;
+				}
+				let s = readS(ptr);
+				if (s.length > 0 && !s.endsWith('\\')) {
+					s += '\\';
+					writeS(ptr, s);
+				}
+				returnStdcall(cpu, (ptr + s.length * charSize) >>> 0, 1);
+				return true;
+			}
+
+			case 'PathRemoveBackslashA':
+			case 'PathRemoveBackslashW': {
+				const ptr = readArg(cpu, 0);
+				if (ptr === 0) {
+					returnStdcall(cpu, 0, 1);
+					return true;
+				}
+				let s = readS(ptr);
+				if (s.length > 1 && s.endsWith('\\') && !(s.length === 3 && s[1] === ':')) {
+					s = s.slice(0, -1);
+					writeS(ptr, s);
+				}
+				returnStdcall(cpu, (ptr + s.length * charSize) >>> 0, 1);
+				return true;
+			}
+
+			case 'StrStrA':
+			case 'StrStrW': {
+				const pFirst = readArg(cpu, 0);
+				const pSrch = readArg(cpu, 1);
+				if (pFirst === 0 || pSrch === 0) {
+					returnStdcall(cpu, 0, 2);
+					return true;
+				}
+				const idx = readS(pFirst).indexOf(readS(pSrch));
+				returnStdcall(cpu, idx >= 0 ? (pFirst + idx * charSize) >>> 0 : 0, 2);
+				return true;
+			}
+
+			case 'StrStrIA':
+			case 'StrStrIW': {
+				const pFirst = readArg(cpu, 0);
+				const pSrch = readArg(cpu, 1);
+				if (pFirst === 0 || pSrch === 0) {
+					returnStdcall(cpu, 0, 2);
+					return true;
+				}
+				const idx = readS(pFirst).toLowerCase().indexOf(readS(pSrch).toLowerCase());
+				returnStdcall(cpu, idx >= 0 ? (pFirst + idx * charSize) >>> 0 : 0, 2);
+				return true;
+			}
+
+			case 'StrCmpIA':
+			case 'StrCmpIW': {
+				const s1 = readS(readArg(cpu, 0)).toLowerCase();
+				const s2 = readS(readArg(cpu, 1)).toLowerCase();
+				returnStdcall(cpu, s1 < s2 ? -1 : s1 > s2 ? 1 : 0, 2);
+				return true;
+			}
+
+			case 'StrCmpNIA':
+			case 'StrCmpNIW': {
+				const n = readArg(cpu, 2);
+				const s1 = readS(readArg(cpu, 0)).slice(0, n).toLowerCase();
+				const s2 = readS(readArg(cpu, 1)).slice(0, n).toLowerCase();
+				returnStdcall(cpu, s1 < s2 ? -1 : s1 > s2 ? 1 : 0, 3);
+				return true;
+			}
+
+			case 'StrCpyNW': {
+				const dst = readArg(cpu, 0);
+				const src = readArg(cpu, 1);
+				const cchMax = readArg(cpu, 2);
+				if (dst !== 0 && cchMax > 0) {
+					mem.writeWString(dst, src !== 0 ? mem.readWString(src) : '', cchMax);
+				}
+				returnStdcall(cpu, dst, 3);
+				return true;
+			}
+
+			case 'StrCatBuffA':
+			case 'StrCatBuffW': {
+				const dst = readArg(cpu, 0);
+				const src = readArg(cpu, 1);
+				const cchMax = readArg(cpu, 2);
+				if (dst !== 0 && cchMax > 0) {
+					const combined = readS(dst) + readS(src);
+					writeS(dst, combined, cchMax);
+				}
+				returnStdcall(cpu, dst, 3);
+				return true;
+			}
+
+			case 'SHGetValueA':
+			case 'SHGetValueW': {
+				const hkey = readArg(cpu, 0);
+				const subKey = readS(readArg(cpu, 1));
+				const valName = readS(readArg(cpu, 2));
+				const pdwType = readArg(cpu, 3);
+				const pvData = readArg(cpu, 4);
+				const pcbData = readArg(cpu, 5);
+				const res = this.shRegQuery(kernel, mem, hkey, subKey, valName, pdwType, pvData, pcbData, isWide);
+				returnStdcall(cpu, res, 6);
+				return true;
+			}
+
+			case 'SHRegGetValueA':
+			case 'SHRegGetValueW': {
+				const hkey = readArg(cpu, 0);
+				const subKey = readS(readArg(cpu, 1));
+				const valName = readS(readArg(cpu, 2));
+				const pdwType = readArg(cpu, 4);
+				const pvData = readArg(cpu, 5);
+				const pcbData = readArg(cpu, 6);
+				const res = this.shRegQuery(kernel, mem, hkey, subKey, valName, pdwType, pvData, pcbData, isWide);
+				returnStdcall(cpu, res, 7);
+				return true;
+			}
+
+			case 'SHSetValueA':
+			case 'SHSetValueW': {
+				const hkey = readArg(cpu, 0);
+				const subKey = readS(readArg(cpu, 1));
+				const valName = readS(readArg(cpu, 2));
+				const dwType = readArg(cpu, 3);
+				const pvData = readArg(cpu, 4);
+				const cbData = readArg(cpu, 5);
+				const root = hkeyToRootPath(hkey, kernel);
+				if (!root) {
+					returnStdcall(cpu, ERROR_FILE_NOT_FOUND, 6);
+					return true;
+				}
+				const fullPath = subKey ? `${root}\\${subKey}` : root;
+				kernel.registry.createKey(fullPath);
+				const raw = pvData !== 0 && cbData > 0 ? mem.readBytes(pvData, cbData) : new Uint8Array(0);
+				kernel.registry.setValue(fullPath, valName, decodeRegValueBytes(dwType, raw, isWide));
+				await kernel.registry.save(kernel.fs);
+				returnStdcall(cpu, ERROR_SUCCESS, 6);
+				return true;
+			}
+
+			case 'SHDeleteKeyA':
+			case 'SHDeleteKeyW': {
+				const hkey = readArg(cpu, 0);
+				const subKey = readS(readArg(cpu, 1));
+				const root = hkeyToRootPath(hkey, kernel);
+				if (!root) {
+					returnStdcall(cpu, ERROR_FILE_NOT_FOUND, 2);
+					return true;
+				}
+				const fullPath = subKey ? `${root}\\${subKey}` : root;
+				const ok = kernel.registry.deleteKey(fullPath);
+				if (ok) await kernel.registry.save(kernel.fs);
+				returnStdcall(cpu, ok ? ERROR_SUCCESS : ERROR_FILE_NOT_FOUND, 2);
+				return true;
+			}
+
+			default:
+				return false;
+		}
+	}
+
+	private shRegQuery(
+		kernel: NtKernel,
+		mem: GuestMemory,
+		hkey: number,
+		subKey: string,
+		valName: string,
+		pdwType: number,
+		pvData: number,
+		pcbData: number,
+		isWide: boolean,
+	): number {
+		const root = hkeyToRootPath(hkey, kernel);
+		if (!root) return ERROR_FILE_NOT_FOUND;
+		const fullPath = subKey ? `${root}\\${subKey}` : root;
+		const val = kernel.registry.queryValue(fullPath, valName);
+		if (!val) return ERROR_FILE_NOT_FOUND;
+		const bytes = encodeRegValueBytes(val, isWide);
+		if (pdwType !== 0) mem.writeU32(pdwType, val.type);
+		const avail = pcbData !== 0 ? mem.readU32(pcbData) : 0;
+		if (pcbData !== 0) mem.writeU32(pcbData, bytes.length);
+		if (pvData !== 0) {
+			if (avail < bytes.length) return ERROR_MORE_DATA;
+			mem.writeBytes(pvData, bytes);
+		}
+		return ERROR_SUCCESS;
+	}
+
+	// =========================================================================
+	// 4. version.dll
+	// =========================================================================
+	private dispatchVersion(
+		fn: string,
+		cpu: X86Cpu,
+		mem: GuestMemory,
+		kernel: NtKernel,
+		readArg: ReadArgFn,
+		returnStdcall: ReturnStdcallFn,
+	): boolean {
+		const isWide = fn.endsWith('W');
+		const VERSION_BLOCK_SIZE = 256;
+
+		switch (fn) {
+			case 'GetFileVersionInfoSizeA':
+			case 'GetFileVersionInfoSizeW': {
+				const pHandle = readArg(cpu, 1);
+				if (pHandle !== 0) mem.writeU32(pHandle, 0);
+				returnStdcall(cpu, VERSION_BLOCK_SIZE, 2);
+				return true;
+			}
+
+			case 'GetFileVersionInfoA':
+			case 'GetFileVersionInfoW': {
+				const dwLen = readArg(cpu, 2);
+				const lpData = readArg(cpu, 3);
+				if (lpData === 0 || dwLen < 52) {
+					returnStdcall(cpu, 0, 4);
+					return true;
+				}
+				const profile = WINDOWS_VERSION_PROFILES[kernel.registry.getWindowsVersionKey()];
+				const build = Number.parseInt(profile.buildNumber, 10) || 26100;
+				const verMS = ((profile.majorVersion & 0xffff) << 16) | (profile.minorVersion & 0xffff);
+				const verLS = ((build & 0xffff) << 16) | 0;
+
+				mem.zero(lpData, Math.min(dwLen, VERSION_BLOCK_SIZE));
+				// VS_FIXEDFILEINFO at offset 0 (52 bytes)
+				mem.writeU32(lpData + 0, 0xfeef_04bd); // dwSignature
+				mem.writeU32(lpData + 4, 0x0001_0000); // dwStrucVersion
+				mem.writeU32(lpData + 8, verMS); // dwFileVersionMS
+				mem.writeU32(lpData + 12, verLS); // dwFileVersionLS
+				mem.writeU32(lpData + 16, verMS); // dwProductVersionMS
+				mem.writeU32(lpData + 20, verLS); // dwProductVersionLS
+				mem.writeU32(lpData + 24, 0x3f); // dwFileFlagsMask
+				mem.writeU32(lpData + 28, 0); // dwFileFlags
+				mem.writeU32(lpData + 32, 0x0004_0004); // VOS_NT_WINDOWS32
+				mem.writeU32(lpData + 36, 1); // VFT_APP
+				mem.writeU32(lpData + 40, 0); // dwFileSubtype
+				mem.writeU32(lpData + 44, 0); // dwFileDateMS
+				mem.writeU32(lpData + 48, 0); // dwFileDateLS
+				// Translation table at offset 64 (4 bytes: US English Unicode)
+				if (dwLen >= 68) {
+					mem.writeU16(lpData + 64, 0x0409);
+					mem.writeU16(lpData + 66, 0x04b0);
+				}
+				returnStdcall(cpu, 1, 4);
+				return true;
+			}
+
+			case 'VerQueryValueA':
+			case 'VerQueryValueW': {
+				const pBlock = readArg(cpu, 0);
+				const pSub = readArg(cpu, 1);
+				const ppBuf = readArg(cpu, 2);
+				const pLen = readArg(cpu, 3);
+				if (pBlock === 0 || pSub === 0 || ppBuf === 0) {
+					returnStdcall(cpu, 0, 4);
+					return true;
+				}
+				const sub = (isWide ? mem.readWString(pSub) : mem.readCString(pSub)).toLowerCase();
+				if (sub === '\\' || sub === '') {
+					mem.writeU32(ppBuf, pBlock);
+					if (pLen !== 0) mem.writeU32(pLen, 52);
+					returnStdcall(cpu, 1, 4);
+					return true;
+				}
+				if (sub.includes('translation')) {
+					mem.writeU32(ppBuf, pBlock + 64);
+					if (pLen !== 0) mem.writeU32(pLen, 4);
+					returnStdcall(cpu, 1, 4);
+					return true;
+				}
+				if (sub.includes('stringfileinfo')) {
+					const profile = WINDOWS_VERSION_PROFILES[kernel.registry.getWindowsVersionKey()];
+					const text = sub.includes('companyname')
+						? 'LiberNT'
+						: sub.includes('productname')
+							? profile.productName
+							: `${profile.majorVersion}.${profile.minorVersion}.${profile.buildNumber}.0`;
+					const addr = isWide ? mem.allocStaticStringW(text) : mem.allocStaticStringA(text);
+					mem.writeU32(ppBuf, addr);
+					if (pLen !== 0) mem.writeU32(pLen, text.length + 1);
+					returnStdcall(cpu, 1, 4);
+					return true;
+				}
+				returnStdcall(cpu, 0, 4);
+				return true;
+			}
+
+			default:
+				return false;
+		}
+	}
+
+	// =========================================================================
+	// 5. uxtheme.dll
+	// =========================================================================
+	private dispatchUxtheme(
+		fn: string,
+		cpu: X86Cpu,
+		mem: GuestMemory,
+		readArg: ReadArgFn,
+		returnStdcall: ReturnStdcallFn,
+	): boolean {
+		switch (fn) {
+			case 'IsThemeActive':
+			case 'IsAppThemed':
+				returnStdcall(cpu, 1, 0);
+				return true;
+
+			case 'OpenThemeData': {
+				const classList = mem.readWString(readArg(cpu, 1));
+				const hTheme = this.allocHandle();
+				this.themeHandles.set(hTheme, classList);
+				returnStdcall(cpu, hTheme, 2);
+				return true;
+			}
+
+			case 'CloseThemeData': {
+				this.themeHandles.delete(readArg(cpu, 0) >>> 0);
+				returnStdcall(cpu, S_OK, 1);
+				return true;
+			}
+
+			case 'DrawThemeBackground':
+				returnStdcall(cpu, S_OK, 6);
+				return true;
+
+			case 'DrawThemeText':
+				returnStdcall(cpu, S_OK, 9);
+				return true;
+
+			case 'GetThemeColor': {
+				const propId = readArg(cpu, 3);
+				const pColor = readArg(cpu, 4);
+				if (pColor !== 0) {
+					// TMT_TEXTCOLOR = 3803 -> black, TMT_FILLCOLOR = 3802 -> light gray
+					mem.writeU32(pColor, propId === 3803 ? 0x0000_0000 : 0x00f0_f0f0);
+				}
+				returnStdcall(cpu, S_OK, 5);
+				return true;
+			}
+
+			case 'GetThemeSysColor': {
+				const colorId = readArg(cpu, 1);
+				returnStdcall(cpu, getSysColorValue(colorId), 2);
+				return true;
+			}
+
+			case 'GetThemePartSize': {
+				const pSize = readArg(cpu, 6);
+				if (pSize !== 0) {
+					mem.writeU32(pSize + 0, 16);
+					mem.writeU32(pSize + 4, 16);
+				}
+				returnStdcall(cpu, S_OK, 7);
+				return true;
+			}
+
+			case 'SetWindowTheme':
+				returnStdcall(cpu, S_OK, 3);
+				return true;
+
+			case 'EnableThemeDialogTexture':
+				returnStdcall(cpu, S_OK, 2);
+				return true;
+
+			default:
+				return false;
+		}
+	}
+
+	// =========================================================================
+	// 6. imm32.dll
+	// =========================================================================
+	private dispatchImm32(
+		fn: string,
+		cpu: X86Cpu,
+		_mem: GuestMemory,
+		readArg: ReadArgFn,
+		returnStdcall: ReturnStdcallFn,
+	): boolean {
+		switch (fn) {
+			case 'ImmGetContext': {
+				const hwnd = readArg(cpu, 0) >>> 0;
+				let himc = this.hwndImmMap.get(hwnd);
+				if (himc === undefined) {
+					himc = this.allocHandle();
+					this.hwndImmMap.set(hwnd, himc);
+					this.immContexts.set(himc, { open: false });
+				}
+				returnStdcall(cpu, himc, 1);
+				return true;
+			}
+
+			case 'ImmReleaseContext':
+				returnStdcall(cpu, 1, 2);
+				return true;
+
+			case 'ImmAssociateContext': {
+				const hwnd = readArg(cpu, 0) >>> 0;
+				const nextHimc = readArg(cpu, 1) >>> 0;
+				const prev = this.hwndImmMap.get(hwnd) ?? 0;
+				if (nextHimc === 0) {
+					this.hwndImmMap.delete(hwnd);
+				} else {
+					this.hwndImmMap.set(hwnd, nextHimc);
+					if (!this.immContexts.has(nextHimc)) this.immContexts.set(nextHimc, { open: false });
+				}
+				returnStdcall(cpu, prev, 2);
+				return true;
+			}
+
+			case 'ImmGetCompositionStringA':
+			case 'ImmGetCompositionStringW':
+				returnStdcall(cpu, 0, 4);
+				return true;
+
+			case 'ImmSetOpenStatus': {
+				const himc = readArg(cpu, 0) >>> 0;
+				const open = readArg(cpu, 1) !== 0;
+				const st = this.immContexts.get(himc);
+				if (st) st.open = open;
+				else this.immContexts.set(himc, { open });
+				returnStdcall(cpu, 1, 2);
+				return true;
+			}
+
+			case 'ImmGetOpenStatus': {
+				const himc = readArg(cpu, 0) >>> 0;
+				const st = this.immContexts.get(himc);
+				returnStdcall(cpu, st?.open ? 1 : 0, 1);
+				return true;
+			}
+
+			case 'ImmNotifyIME':
+				returnStdcall(cpu, 1, 4);
+				return true;
+
+			case 'ImmSetCompositionWindow':
+				returnStdcall(cpu, 1, 2);
+				return true;
+
+			default:
+				return false;
+		}
+	}
+
+	// =========================================================================
+	// 7a. bcrypt.dll
+	// =========================================================================
+	private async dispatchBcrypt(
+		fn: string,
+		cpu: X86Cpu,
+		mem: GuestMemory,
+		readArg: ReadArgFn,
+		returnStdcall: ReturnStdcallFn,
+	): Promise<boolean> {
+		switch (fn) {
+			case 'BCryptGenRandom': {
+				const pBuf = readArg(cpu, 1);
+				const cbBuf = readArg(cpu, 2);
+				if (pBuf === 0 && cbBuf > 0) {
+					returnStdcall(cpu, STATUS_INVALID_PARAMETER, 4);
+					return true;
+				}
+				if (cbBuf > 0) {
+					const tmp = new Uint8Array(cbBuf);
+					fillCryptoRandom(tmp);
+					mem.writeBytes(pBuf, tmp);
+				}
+				returnStdcall(cpu, STATUS_SUCCESS, 4);
+				return true;
+			}
+
+			case 'BCryptOpenAlgorithmProvider': {
+				const phAlg = readArg(cpu, 0);
+				const algId = mem.readWString(readArg(cpu, 1)) || 'SHA256';
+				if (phAlg === 0) {
+					returnStdcall(cpu, STATUS_INVALID_PARAMETER, 4);
+					return true;
+				}
+				const h = this.allocHandle();
+				this.bcryptAlgs.set(h, { algId });
+				mem.writeU32(phAlg, h);
+				returnStdcall(cpu, STATUS_SUCCESS, 4);
+				return true;
+			}
+
+			case 'BCryptCloseAlgorithmProvider': {
+				this.bcryptAlgs.delete(readArg(cpu, 0) >>> 0);
+				returnStdcall(cpu, STATUS_SUCCESS, 2);
+				return true;
+			}
+
+			case 'BCryptGetProperty': {
+				const hObj = readArg(cpu, 0) >>> 0;
+				const propName = mem.readWString(readArg(cpu, 1));
+				const pbOut = readArg(cpu, 2);
+				const cbOut = readArg(cpu, 3);
+				const pcbResult = readArg(cpu, 4);
+				const alg = this.bcryptAlgs.get(hObj)?.algId ?? this.bcryptHashes.get(hObj)?.algId ?? 'SHA256';
+				let val = 0;
+				if (propName === 'HashDigestLength') {
+					val = getHashDigestLength(alg);
+				} else if (propName === 'ObjectLength') {
+					val = 256;
+				} else {
+					returnStdcall(cpu, STATUS_NOT_IMPLEMENTED, 6);
+					return true;
+				}
+				if (pcbResult !== 0) mem.writeU32(pcbResult, 4);
+				if (pbOut !== 0) {
+					if (cbOut < 4) {
+						returnStdcall(cpu, STATUS_BUFFER_TOO_SMALL, 6);
+						return true;
+					}
+					mem.writeU32(pbOut, val);
+				}
+				returnStdcall(cpu, STATUS_SUCCESS, 6);
+				return true;
+			}
+
+			case 'BCryptCreateHash': {
+				const hAlg = readArg(cpu, 0) >>> 0;
+				const phHash = readArg(cpu, 1);
+				if (phHash === 0) {
+					returnStdcall(cpu, STATUS_INVALID_PARAMETER, 7);
+					return true;
+				}
+				const alg = this.bcryptAlgs.get(hAlg)?.algId ?? 'SHA256';
+				const h = this.allocHandle();
+				this.bcryptHashes.set(h, { algId: alg, chunks: [] });
+				mem.writeU32(phHash, h);
+				returnStdcall(cpu, STATUS_SUCCESS, 7);
+				return true;
+			}
+
+			case 'BCryptHashData': {
+				const hHash = readArg(cpu, 0) >>> 0;
+				const pbIn = readArg(cpu, 1);
+				const cbIn = readArg(cpu, 2);
+				const entry = this.bcryptHashes.get(hHash);
+				if (!entry) {
+					returnStdcall(cpu, STATUS_INVALID_HANDLE, 4);
+					return true;
+				}
+				if (pbIn !== 0 && cbIn > 0) {
+					entry.chunks.push(mem.readBytes(pbIn, cbIn));
+				}
+				returnStdcall(cpu, STATUS_SUCCESS, 4);
+				return true;
+			}
+
+			case 'BCryptFinishHash': {
+				const hHash = readArg(cpu, 0) >>> 0;
+				const pbOut = readArg(cpu, 1);
+				const cbOut = readArg(cpu, 2);
+				const entry = this.bcryptHashes.get(hHash);
+				if (!entry) {
+					returnStdcall(cpu, STATUS_INVALID_HANDLE, 4);
+					return true;
+				}
+				const digest = await computeDigest(entry.algId, concatBytes(entry.chunks));
+				if (pbOut === 0 || cbOut < digest.length) {
+					returnStdcall(cpu, STATUS_BUFFER_TOO_SMALL, 4);
+					return true;
+				}
+				mem.writeBytes(pbOut, digest);
+				returnStdcall(cpu, STATUS_SUCCESS, 4);
+				return true;
+			}
+
+			case 'BCryptDestroyHash': {
+				this.bcryptHashes.delete(readArg(cpu, 0) >>> 0);
+				returnStdcall(cpu, STATUS_SUCCESS, 1);
+				return true;
+			}
+
+			default:
+				return false;
+		}
+	}
+
+	// =========================================================================
+	// 7b. crypt32.dll (CryptoAPI provider & random)
+	// =========================================================================
+	private dispatchCrypt32(
+		fn: string,
+		cpu: X86Cpu,
+		mem: GuestMemory,
+		readArg: ReadArgFn,
+		returnStdcall: ReturnStdcallFn,
+	): boolean {
+		switch (fn) {
+			case 'CryptAcquireContextA':
+			case 'CryptAcquireContextW': {
+				const phProv = readArg(cpu, 0);
+				if (phProv === 0) {
+					returnStdcall(cpu, 0, 5);
+					return true;
+				}
+				const h = this.allocHandle();
+				this.cryptProvs.add(h);
+				mem.writeU32(phProv, h);
+				returnStdcall(cpu, 1, 5);
+				return true;
+			}
+
+			case 'CryptGenRandom': {
+				const dwLen = readArg(cpu, 1);
+				const pBuf = readArg(cpu, 2);
+				if (pBuf !== 0 && dwLen > 0) {
+					const tmp = new Uint8Array(dwLen);
+					fillCryptoRandom(tmp);
+					mem.writeBytes(pBuf, tmp);
+				}
+				returnStdcall(cpu, 1, 3);
+				return true;
+			}
+
+			case 'CryptReleaseContext': {
+				this.cryptProvs.delete(readArg(cpu, 0) >>> 0);
+				returnStdcall(cpu, 1, 2);
+				return true;
+			}
+
+			default:
+				return false;
+		}
+	}
+
+	// =========================================================================
+	// 8a. psapi.dll
+	// =========================================================================
+	private dispatchPsapi(
+		fn: string,
+		cpu: X86Cpu,
+		mem: GuestMemory,
+		kernel: NtKernel,
+		readArg: ReadArgFn,
+		returnStdcall: ReturnStdcallFn,
+	): boolean {
+		const isWide = fn.endsWith('W');
+		switch (fn) {
+			case 'EnumProcesses': {
+				const pIds = readArg(cpu, 0);
+				const cb = readArg(cpu, 1);
+				const pNeeded = readArg(cpu, 2);
+				const procs = kernel.listProcesses();
+				const maxCount = cb >>> 2;
+				const count = Math.min(procs.length, maxCount);
+				if (pIds !== 0) {
+					for (let i = 0; i < count; i++) {
+						mem.writeU32(pIds + i * 4, procs[i].pid >>> 0);
+					}
+				}
+				if (pNeeded !== 0) mem.writeU32(pNeeded, count * 4);
+				returnStdcall(cpu, 1, 3);
+				return true;
+			}
+
+			case 'EnumProcessModules': {
+				const pMods = readArg(cpu, 1);
+				const cb = readArg(cpu, 2);
+				const pNeeded = readArg(cpu, 3);
+				const imgBase = mem.readU32(PEB_ADDR + 0x08) || 0x0040_0000;
+				if (pMods !== 0 && cb >= 4) mem.writeU32(pMods, imgBase);
+				if (pNeeded !== 0) mem.writeU32(pNeeded, 4);
+				returnStdcall(cpu, 1, 4);
+				return true;
+			}
+
+			case 'GetModuleBaseNameA':
+			case 'GetModuleBaseNameW': {
+				const pBuf = readArg(cpu, 2);
+				const nSize = readArg(cpu, 3);
+				if (pBuf === 0 || nSize === 0) {
+					returnStdcall(cpu, 0, 4);
+					return true;
+				}
+				const name = 'app.exe';
+				const written = isWide ? mem.writeWString(pBuf, name, nSize) : mem.writeCString(pBuf, name, nSize);
+				returnStdcall(cpu, written, 4);
+				return true;
+			}
+
+			case 'GetModuleFileNameExA':
+			case 'GetModuleFileNameExW': {
+				const pBuf = readArg(cpu, 2);
+				const nSize = readArg(cpu, 3);
+				if (pBuf === 0 || nSize === 0) {
+					returnStdcall(cpu, 0, 4);
+					return true;
+				}
+				const path = 'C:\\app.exe';
+				const written = isWide ? mem.writeWString(pBuf, path, nSize) : mem.writeCString(pBuf, path, nSize);
+				returnStdcall(cpu, written, 4);
+				return true;
+			}
+
+			case 'GetProcessMemoryInfo': {
+				const pCounters = readArg(cpu, 1);
+				const cb = readArg(cpu, 2);
+				if (pCounters === 0 || cb < 40) {
+					returnStdcall(cpu, 0, 3);
+					return true;
+				}
+				const ws = mem.byteLength >>> 0;
+				mem.zero(pCounters, Math.min(cb, 40));
+				mem.writeU32(pCounters + 0, Math.min(cb, 40));
+				mem.writeU32(pCounters + 4, 64); // PageFaultCount
+				mem.writeU32(pCounters + 8, ws); // PeakWorkingSetSize
+				mem.writeU32(pCounters + 12, ws); // WorkingSetSize
+				mem.writeU32(pCounters + 32, ws); // PagefileUsage
+				mem.writeU32(pCounters + 36, ws); // PeakPagefileUsage
+				returnStdcall(cpu, 1, 3);
+				return true;
+			}
+
+			case 'GetModuleInformation': {
+				const hMod = readArg(cpu, 1);
+				const pModInfo = readArg(cpu, 2);
+				const cb = readArg(cpu, 3);
+				if (pModInfo === 0 || cb < 12) {
+					returnStdcall(cpu, 0, 4);
+					return true;
+				}
+				const base = hMod || mem.readU32(PEB_ADDR + 0x08) || 0x0040_0000;
+				mem.writeU32(pModInfo + 0, base);
+				mem.writeU32(pModInfo + 4, 0x0001_0000);
+				mem.writeU32(pModInfo + 8, base + 0x1000);
+				returnStdcall(cpu, 1, 4);
+				return true;
+			}
+
+			default:
+				return false;
+		}
+	}
+
+	// =========================================================================
+	// 8b. dbghelp.dll
+	// =========================================================================
+	private dispatchDbghelp(
+		fn: string,
+		cpu: X86Cpu,
+		mem: GuestMemory,
+		readArg: ReadArgFn,
+		returnStdcall: ReturnStdcallFn,
+	): boolean {
+		switch (fn) {
+			case 'SymInitialize':
+				returnStdcall(cpu, 1, 3);
+				return true;
+
+			case 'SymCleanup':
+				returnStdcall(cpu, 1, 1);
+				return true;
+
+			case 'SymFromAddr': {
+				// (hProcess, AddrLo, AddrHi, pdwDisplacement, pSymbol) -> 5 stack dwords
+				const pDisp = readArg(cpu, 3);
+				if (pDisp !== 0) mem.writeU64(pDisp, 0n);
+				returnStdcall(cpu, 0, 5);
+				return true;
+			}
+
+			default:
+				return false;
+		}
+	}
+
+	// =========================================================================
+	// 8c. iphlpapi.dll
+	// =========================================================================
+	private dispatchIphlpapi(
+		fn: string,
+		cpu: X86Cpu,
+		mem: GuestMemory,
+		readArg: ReadArgFn,
+		returnStdcall: ReturnStdcallFn,
+	): boolean {
+		switch (fn) {
+			case 'GetAdaptersInfo': {
+				const pInfo = readArg(cpu, 0);
+				const pSize = readArg(cpu, 1);
+				const STRUCT_SIZE = 640;
+				if (pSize === 0) {
+					returnStdcall(cpu, 87, 2);
+					return true;
+				}
+				const avail = mem.readU32(pSize);
+				mem.writeU32(pSize, STRUCT_SIZE);
+				if (pInfo === 0 || avail < STRUCT_SIZE) {
+					returnStdcall(cpu, ERROR_BUFFER_OVERFLOW, 2);
+					return true;
+				}
+				mem.zero(pInfo, STRUCT_SIZE);
+				mem.writeU32(pInfo + 0, 0); // Next
+				mem.writeU32(pInfo + 4, 1); // ComboIndex
+				mem.writeCString(pInfo + 8, '{LIBERNT-VIRTUAL-ETH0}', 260);
+				mem.writeCString(pInfo + 268, 'LiberNT Virtual Ethernet Adapter', 132);
+				mem.writeU32(pInfo + 400, 6); // AddressLength
+				mem.writeBytes(pInfo + 404, new Uint8Array([0x02, 0x00, 0x56, 0x49, 0x42, 0x45]));
+				mem.writeU32(pInfo + 412, 1); // Index
+				mem.writeU32(pInfo + 416, 6); // MIB_IF_TYPE_ETHERNET
+				mem.writeU32(pInfo + 420, 1); // DhcpEnabled
+				// IpAddressList at +428: Next(4), IpAddress(16), IpMask(16), Context(4)
+				mem.writeCString(pInfo + 432, '10.0.2.15', 16);
+				mem.writeCString(pInfo + 448, '255.255.255.0', 16);
+				// GatewayList at +468
+				mem.writeCString(pInfo + 472, '10.0.2.2', 16);
+				mem.writeCString(pInfo + 488, '255.255.255.0', 16);
+				returnStdcall(cpu, ERROR_SUCCESS, 2);
+				return true;
+			}
+
+			case 'GetAdaptersAddresses': {
+				const pSize = readArg(cpu, 4);
+				if (pSize !== 0) mem.writeU32(pSize, 0);
+				returnStdcall(cpu, ERROR_NO_DATA, 5);
+				return true;
+			}
+
+			case 'GetBestInterface': {
+				const pIfIdx = readArg(cpu, 1);
+				if (pIfIdx !== 0) mem.writeU32(pIfIdx, 1);
+				returnStdcall(cpu, ERROR_SUCCESS, 2);
+				return true;
+			}
+
+			default:
+				return false;
+		}
+	}
+
+	// =========================================================================
+	// 8d. powrprof.dll
+	// =========================================================================
+	private dispatchPowrprof(
+		fn: string,
+		cpu: X86Cpu,
+		mem: GuestMemory,
+		kernel: NtKernel,
+		readArg: ReadArgFn,
+		returnStdcall: ReturnStdcallFn,
+	): boolean {
+		switch (fn) {
+			case 'CallNtPowerInformation': {
+				const level = readArg(cpu, 0);
+				const pOut = readArg(cpu, 3);
+				const outLen = readArg(cpu, 4);
+				if (level === 11 && pOut !== 0) {
+					// ProcessorInformation: 24 bytes per processor
+					const cpuCount = Math.max(1, kernel.NtQuerySystemInformation().info.processorCount);
+					const count = Math.min(cpuCount, Math.floor(outLen / 24));
+					for (let i = 0; i < count; i++) {
+						const off = pOut + i * 24;
+						mem.writeU32(off + 0, i); // Number
+						mem.writeU32(off + 4, 3200); // MaxMhz
+						mem.writeU32(off + 8, 3200); // CurrentMhz
+						mem.writeU32(off + 12, 3200); // MhzLimit
+						mem.writeU32(off + 16, 1); // MaxIdleState
+						mem.writeU32(off + 20, 0); // CurrentIdleState
+					}
+					returnStdcall(cpu, STATUS_SUCCESS, 5);
+					return true;
+				}
+				if (pOut !== 0 && outLen > 0) mem.zero(pOut, outLen);
+				returnStdcall(cpu, STATUS_SUCCESS, 5);
+				return true;
+			}
+
+			default:
+				return false;
+		}
+	}
+
+	// =========================================================================
+	// 8e. setupapi.dll
+	// =========================================================================
+	private dispatchSetupapi(
+		fn: string,
+		cpu: X86Cpu,
+		_mem: GuestMemory,
+		readArg: ReadArgFn,
+		returnStdcall: ReturnStdcallFn,
+	): boolean {
+		switch (fn) {
+			case 'SetupDiGetClassDevsA':
+			case 'SetupDiGetClassDevsW': {
+				const h = this.allocHandle();
+				this.devInfoSets.add(h);
+				returnStdcall(cpu, h, 4);
+				return true;
+			}
+
+			case 'SetupDiDestroyDeviceInfoList': {
+				this.devInfoSets.delete(readArg(cpu, 0) >>> 0);
+				returnStdcall(cpu, 1, 1);
+				return true;
+			}
+
+			default:
+				return false;
+		}
+	}
+
+	// =========================================================================
+	// 8f. wtsapi32.dll
+	// =========================================================================
+	private dispatchWtsapi32(
+		fn: string,
+		cpu: X86Cpu,
+		mem: GuestMemory,
+		readArg: ReadArgFn,
+		returnStdcall: ReturnStdcallFn,
+	): boolean {
+		const isWide = fn.endsWith('W');
+		switch (fn) {
+			case 'WTSQuerySessionInformationA':
+			case 'WTSQuerySessionInformationW': {
+				const infoClass = readArg(cpu, 2);
+				const ppBuf = readArg(cpu, 3);
+				const pBytes = readArg(cpu, 4);
+				if (ppBuf === 0 || pBytes === 0) {
+					returnStdcall(cpu, 0, 5);
+					return true;
+				}
+				let data: Uint8Array;
+				if (infoClass === 4) {
+					// WTSSessionId
+					data = new Uint8Array(4);
+					new DataView(data.buffer).setUint32(0, 1, true);
+				} else if (infoClass === 8) {
+					// WTSConnectState (WTSActive = 0)
+					data = new Uint8Array(4);
+				} else {
+					const text =
+						infoClass === 5
+							? 'user'
+							: infoClass === 6
+								? 'Console'
+								: infoClass === 7
+									? 'LIBERNT'
+									: infoClass === 10
+										? 'VIBEOS'
+										: '';
+					data = isWide ? encodeUtf16Le(text, true) : encodeAscii(text, true);
+				}
+				const buf = mem.heapAlloc(Math.max(4, data.length), true);
+				mem.writeBytes(buf, data);
+				mem.writeU32(ppBuf, buf);
+				mem.writeU32(pBytes, data.length);
+				returnStdcall(cpu, 1, 5);
+				return true;
+			}
+
+			case 'WTSFreeMemory': {
+				const ptr = readArg(cpu, 0);
+				if (ptr !== 0) mem.heapFree(ptr);
+				returnStdcall(cpu, 0, 1);
+				return true;
+			}
+
+			default:
+				return false;
+		}
+	}
+}

@@ -11,11 +11,13 @@ import type { VmConfig, VmState } from './model';
 import { V86Session } from './v86Bridge';
 import { UnkernelSession } from './unkernelBridge';
 import { DosWasmXSession } from './dosWasmXBridge';
+import { VibeDosSession } from './vibeDosBridge';
 import type { VmSession } from './session';
 
 function createVmSession(vm: VmConfig): VmSession {
 	if (vm.engine === 'unkernel') return new UnkernelSession(vm);
 	if (vm.engine === 'doswasmx') return new DosWasmXSession(vm);
+	if (vm.engine === 'vibedos') return new VibeDosSession(vm);
 	return new V86Session(vm);
 }
 import {
@@ -918,7 +920,13 @@ export function launchVmRuntime(
 				// Clean authentic BIOS splash: pure black screen, crisp white "vibeOS" centered,
 				// minimal white VGA monospace info in top-left and F12 prompt in bottom-left.
 				const engineTag =
-					vm.engine === 'unkernel' ? 'unkernel SMP' : vm.engine === 'doswasmx' ? 'DosWasmX' : 'v86';
+					vm.engine === 'unkernel'
+						? 'unkernel SMP'
+						: vm.engine === 'doswasmx'
+							? 'DosWasmX'
+							: vm.engine === 'vibedos'
+								? 'vibeDOS'
+								: 'v86';
 				biosCtx.font = '13px "DejaVu Sans Mono", "Liberation Mono", monospace';
 				biosCtx.textAlign = 'left';
 				biosCtx.fillStyle = '#cccccc';

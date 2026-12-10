@@ -19,6 +19,7 @@ import {
 	vibeBoxStore,
 	type NetworkAttachment,
 	type VmConfig,
+	type VmEngine,
 	type VmOsFamily,
 	type VmState,
 	type VmStorageSlot,
@@ -182,6 +183,14 @@ export function openNewVmWizard(
 			});
 			idForm.addRow('Version:', osLabelInput);
 
+			const engineCombo = new QComboBox();
+			engineCombo.addItem('v86 (x86-32 WASM JIT)', 'v86');
+			engineCombo.addItem('vibeDOS (16-bit x86 Real-Mode)', 'vibedos');
+			engineCombo.addItem('DosWasmX (DOSBox-X WASM)', 'doswasmx');
+			engineCombo.addItem('unkernel (Linux 7.x SMP)', 'unkernel');
+			engineCombo.setCurrentData('v86');
+			idForm.addRow('Engine:', engineCombo);
+
 			// Memory slider + spinbox
 			const memRow = document.createElement('div');
 			memRow.className = 'vibebox-wizard-row';
@@ -230,6 +239,7 @@ export function openNewVmWizard(
 					bannerIcon.src = vbIconUrl(vbOsIconFile(selectedPreset.osFamily));
 					osLabelInput.setText(selectedPreset.osLabel);
 					osLabelEdited = false;
+					engineCombo.setCurrentData(selectedPreset.engine ?? 'v86');
 					setMemory(selectedPreset.memoryMb);
 				}
 			});
@@ -311,6 +321,7 @@ export function openNewVmWizard(
 				const id = uniqueVmId(vmName);
 				const osFamily = familyCombo.currentData() as VmOsFamily;
 				const osLabel = osLabelInput.text().trim() || osFamily;
+				const engine = engineCombo.currentData() as VmEngine;
 				const memoryMb = Math.max(16, Math.min(512, Math.round(memSpin.value())));
 				const netMode = netCombo.currentData() as NetworkAttachment;
 
@@ -354,6 +365,7 @@ export function openNewVmWizard(
 					group: selectedPreset?.group ?? 'Linux',
 					osFamily,
 					osLabel,
+					engine,
 					description: selectedPreset
 						? `Created from ${selectedPreset.name} template.`
 						: `Custom ${osLabel} virtual machine.`,

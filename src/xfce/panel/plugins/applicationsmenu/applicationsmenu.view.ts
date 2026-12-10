@@ -57,6 +57,7 @@ export class ApplicationsMenuView extends GtkToggleButton {
 	private readonly activateMenu: (id: string) => void;
 	private menuPopulated = false;
 	private populatedNodesJson = '';
+	private needsRepopulate = false;
 	private shown = false;
 
 	constructor(private readonly options: ApplicationsMenuViewOptions, activate: (id: string) => void, private readonly blockAutohide: (block: boolean) => void) {
@@ -157,6 +158,19 @@ export class ApplicationsMenuView extends GtkToggleButton {
 		this.setActiveInternal(false);
 		if (this.shown) this.blockAutohide(false);
 		this.shown = false;
+		if (this.needsRepopulate) {
+			this.clearMenuChildren();
+			this.menuPopulated = false;
+			this.populatedNodesJson = '';
+			this.needsRepopulate = false;
+		}
+	}
+
+	private clearMenuChildren(): void {
+		for (const child of this.menu.getChildren()) {
+			this.menu.remove(child);
+			child.destroy();
+		}
 	}
 
 	// Update menu state when background garcon population completes or settings change.
@@ -177,11 +191,14 @@ export class ApplicationsMenuView extends GtkToggleButton {
 		if (this.menuPopulated) {
 			const nextNodesJson = state.nodes.length ? JSON.stringify(state.nodes) : '';
 			if (nextNodesJson === this.populatedNodesJson) return;
-			for (const child of this.menu.getChildren()) {
-				this.menu.remove(child);
-				child.destroy();
-			}
 			if (this.menu.getProperty<boolean>('visible')) {
+				// Avoid tearing down an actively open menu and its submenus mid-hover.
+				// Only replace immediately when showing the initial loading placeholder.
+				if (this.populatedNodesJson !== '') {
+					this.needsRepopulate = true;
+					return;
+				}
+				this.clearMenuChildren();
 				if (state.nodes.length) {
 					this.populate(this.menu, state.nodes, this.activateMenu);
 					this.populatedNodesJson = nextNodesJson;
@@ -191,8 +208,10 @@ export class ApplicationsMenuView extends GtkToggleButton {
 				}
 				this.menu.reposition();
 			} else {
+				this.clearMenuChildren();
 				this.menuPopulated = false;
 				this.populatedNodesJson = '';
+				this.needsRepopulate = false;
 			}
 		}
 	}

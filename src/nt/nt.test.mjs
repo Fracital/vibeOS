@@ -495,15 +495,15 @@ test('wine, winepath, winecfg, calc, winver, regedit, notepad, and explorer comm
 
 	const winverRes = await run('winver.exe', []);
 	assert.equal(winverRes.status, 0);
-	assert.deepEqual(launched[0], { name: 'wine-winver', args: [] });
+	assert.match(winverRes.stdout, /About LiberNT \/ Windows/);
 
 	const notepadRes = await run('notepad', ['C:\\Temp\\notes.txt']);
 	assert.equal(notepadRes.status, 0);
-	assert.deepEqual(launched[1], { name: 'wine-notepad', args: ['/home/user/.wine/drive_c/Temp/notes.txt'] });
+	assert.deepEqual(launched[0], { name: 'win2k-notepad', args: ['/home/user/.wine/drive_c/Temp/notes.txt'] });
 
 	const explorerRes = await run('explorer.exe', ['C:\\Windows']);
 	assert.equal(explorerRes.status, 0);
-	assert.deepEqual(launched[2], { name: 'thunar', args: ['/home/user/.wine/drive_c/Windows'] });
+	assert.deepEqual(launched[1], { name: 'thunar', args: ['/home/user/.wine/drive_c/Windows'] });
 
 	const cfgSet = await run('winecfg', ['-v', 'win7']);
 	assert.equal(cfgSet.status, 0);

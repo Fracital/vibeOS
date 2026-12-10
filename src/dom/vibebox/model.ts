@@ -2,7 +2,7 @@
 
 export type VmState = 'powered-off' | 'running' | 'paused' | 'saved' | 'aborted';
 
-export type VmEngine = 'v86' | 'unkernel' | 'doswasmx';
+export type VmEngine = 'v86' | 'unkernel' | 'doswasmx' | 'vibedos';
 
 export type UnkernelDistro = 'alpine' | 'debian' | 'ubuntu';
 
@@ -272,6 +272,51 @@ const PRESET_SEEDS: PresetSeed[] = [
 		acpi: true,
 		bootOrder: ['hda', 'cdrom', 'fda'],
 		storage: {},
+	},
+	{
+		key: 'vibedos-win101',
+		name: 'Windows 1.01 (vibeDOS)',
+		group: 'Windows',
+		osFamily: 'win31',
+		osLabel: 'Windows 1.01 (vibeDOS)',
+		description: 'Original 1985 Microsoft Windows 1.01 floppy booted natively on the vibeDOS 16-bit x86 real-mode emulator.',
+		engine: 'vibedos',
+		memoryMb: 16,
+		vgaMemoryMb: 2,
+		bootOrder: ['fda', 'hda', 'cdrom'],
+		storage: {
+			fda: { kind: 'fda', source: 'preset', label: 'windows101.img', image: 'windows101.img', size: 1474560 },
+		},
+	},
+	{
+		key: 'vibedos-msdos',
+		name: 'MS-DOS 4.01 (vibeDOS)',
+		group: 'DOS',
+		osFamily: 'dos',
+		osLabel: 'MS-DOS 4.01 (vibeDOS)',
+		description: 'MS-DOS 4.01 boot floppy running natively on the vibeDOS 16-bit x86 real-mode emulator.',
+		engine: 'vibedos',
+		memoryMb: 16,
+		vgaMemoryMb: 2,
+		bootOrder: ['fda', 'hda', 'cdrom'],
+		storage: {
+			fda: { kind: 'fda', source: 'preset', label: 'msdos4.img', image: 'msdos4.img', size: 1474560 },
+		},
+	},
+	{
+		key: 'vibedos-freedos',
+		name: 'FreeDOS 7.22 (vibeDOS)',
+		group: 'DOS',
+		osFamily: 'dos',
+		osLabel: 'FreeDOS 7.22 (vibeDOS)',
+		description: 'FreeDOS 720 KB floppy image running natively on the vibeDOS 16-bit x86 real-mode emulator.',
+		engine: 'vibedos',
+		memoryMb: 16,
+		vgaMemoryMb: 2,
+		bootOrder: ['fda', 'hda', 'cdrom'],
+		storage: {
+			fda: { kind: 'fda', source: 'preset', label: 'freedos722.img', image: 'freedos722.img', size: 737280 },
+		},
 	},
 	{
 		key: 'doswasmx-win95',

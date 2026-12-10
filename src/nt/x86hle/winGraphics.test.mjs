@@ -1,0 +1,431 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { registerHooks } from 'node:module';
+
+registerHooks({
+	resolve(specifier, context, next) {
+		if (specifier.startsWith('.') && !/\.[a-z]+$/.test(specifier)) {
+			return next(specifier + '.ts', context);
+		}
+		return next(specifier, context);
+	},
+});
+
+const { GuestMemory } = await import('./memory.ts');
+const { X86Cpu } = await import('./cpu.ts');
+const { HleImportRegistry } = await import('./peLoader.ts');
+const {
+	Win32GraphicsEngine,
+	GL_COLOR_BUFFER_BIT,
+	GL_DEPTH_BUFFER_BIT,
+	GL_DEPTH_TEST,
+	GL_TEXTURE_2D,
+	GL_RGBA,
+	GL_UNSIGNED_BYTE,
+	GL_TRIANGLES,
+	GL_QUADS,
+	GL_VENDOR,
+	D3DCLEAR_TARGET,
+	D3DPT_TRIANGLELIST,
+	D3DFVF_XYZRHW,
+	D3DFVF_DIFFUSE,
+} = await import('./winGraphics.ts');
+
+const f32Buf = new ArrayBuffer(4);
+const f32View = new Float32Array(f32Buf);
+const u32View = new Uint32Array(f32Buf);
+function f32Bits(v) {
+	f32View[0] = v;
+	return u32View[0] >>> 0;
+}
+
+const f64Buf = new ArrayBuffer(8);
+const f64View = new Float64Array(f64Buf);
+const f64U32 = new Uint32Array(f64Buf);
+function f64Pair(v) {
+	f64View[0] = v;
+	return [f64U32[0] >>> 0, f64U32[1] >>> 0];
+}
+
+function createHarness(options = {}) {
+	const mem = new GuestMemory(16, 64);
+	const cpu = new X86Cpu(mem);
+	const imports = new HleImportRegistry();
+	const presented = [];
+	const gfx = new Win32GraphicsEngine(imports, {
+		defaultWidth: 64,
+		defaultHeight: 64,
+		onPresent: (frame) => {
+			presented.push({
+				api: frame.api,
+				width: frame.width,
+				height: frame.height,
+				hwnd: frame.hwnd,
+				rgba: new Uint8Array(frame.rgba),
+			});
+		},
+		...options,
+	});
+
+	const readArg = (c, idx) => mem.readU32((c.esp + 4 + idx * 4) >>> 0);
+	const returnStdcall = (c, retVal, argCount) => {
+		const retAddr = mem.readU32(c.esp);
+		c.esp = (c.esp + 4 + argCount * 4) >>> 0;
+		c.eax = retVal >>> 0;
+		c.eip = retAddr;
+	};
+	const returnCdecl = (c, retVal) => {
+		const retAddr = mem.readU32(c.esp);
+		c.esp = (c.esp + 4) >>> 0;
+		c.eax = retVal >>> 0;
+		c.eip = retAddr;
+	};
+
+	function callStdcall(dll, fn, args = []) {
+		const espBefore = cpu.esp;
+		for (let i = args.length - 1; i >= 0; i--) {
+			cpu.esp = (cpu.esp - 4) >>> 0;
+			mem.writeU32(cpu.esp, args[i] >>> 0);
+		}
+		cpu.esp = (cpu.esp - 4) >>> 0;
+		mem.writeU32(cpu.esp, 0x0040_1000);
+		const handled = gfx.dispatch(dll, fn, cpu, mem, readArg, returnStdcall, returnCdecl);
+		assert.equal(handled, true, `Expected ${dll}!${fn} to be dispatched`);
+		assert.equal(cpu.eip, 0x0040_1000, `${dll}!${fn} should return to caller`);
+		assert.equal(cpu.esp, espBefore, `${dll}!${fn} stdcall stack balance mismatch`);
+		return cpu.eax >>> 0;
+	}
+
+	function callCom(objAddr, slotIndex, extraArgs = []) {
+		const vtableAddr = mem.readU32(objAddr);
+		const thunkAddr = mem.readU32(vtableAddr + slotIndex * 4);
+		const entry = imports.resolve(thunkAddr);
+		assert.ok(entry, `COM vtable slot ${slotIndex} did not resolve to a registered thunk`);
+		return callStdcall(entry.dllName, entry.funcName, [objAddr, ...extraArgs]);
+	}
+
+	return { mem, cpu, imports, gfx, presented, callStdcall, callCom };
+}
+
+test('OpenGL glClear + glBegin(GL_TRIANGLES) + glVertex2f + glEnd renders exact colored RGBA pixels', () => {
+	const { callStdcall, presented, mem } = createHarness();
+
+	const hglrc = callStdcall('opengl32.dll', 'wglCreateContext', [0x1234]);
+	assert.notEqual(hglrc, 0);
+	assert.equal(callStdcall('opengl32.dll', 'wglMakeCurrent', [0x1234, hglrc]), 1);
+	assert.equal(callStdcall('opengl32.dll', 'wglGetCurrentContext', []), hglrc);
+
+	callStdcall('opengl32.dll', 'glViewport', [0, 0, 64, 64]);
+	// Clear to dark blue (16, 32, 64, 255)
+	callStdcall('opengl32.dll', 'glClearColor', [
+		f32Bits(16 / 255),
+		f32Bits(32 / 255),
+		f32Bits(64 / 255),
+		f32Bits(1.0),
+	]);
+	callStdcall('opengl32.dll', 'glClear', [GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT]);
+
+	// Draw a solid red triangle covering the center (0, 0) in NDC
+	callStdcall('opengl32.dll', 'glBegin', [GL_TRIANGLES]);
+	callStdcall('opengl32.dll', 'glColor3ub', [255, 0, 0]);
+	callStdcall('opengl32.dll', 'glVertex2f', [f32Bits(-0.5), f32Bits(-0.5)]);
+	callStdcall('opengl32.dll', 'glVertex2f', [f32Bits(0.5), f32Bits(-0.5)]);
+	callStdcall('opengl32.dll', 'glVertex2f', [f32Bits(0.0), f32Bits(0.5)]);
+	callStdcall('opengl32.dll', 'glEnd', []);
+	callStdcall('opengl32.dll', 'wglSwapBuffers', [0x1234]);
+
+	assert.equal(presented.length, 1);
+	const fb = presented[0];
+	assert.equal(fb.api, 'opengl');
+	assert.equal(fb.width, 64);
+	assert.equal(fb.height, 64);
+
+	// Corner pixel (2, 2) must be the clear color (16, 32, 64, 255)
+	const cornerIdx = (2 * 64 + 2) * 4;
+	assert.deepEqual(
+		[fb.rgba[cornerIdx], fb.rgba[cornerIdx + 1], fb.rgba[cornerIdx + 2], fb.rgba[cornerIdx + 3]],
+		[16, 32, 64, 255],
+	);
+
+	// Center pixel (32, 32) is inside the red triangle -> (255, 0, 0, 255)
+	const centerIdx = (32 * 64 + 32) * 4;
+	assert.deepEqual(
+		[fb.rgba[centerIdx], fb.rgba[centerIdx + 1], fb.rgba[centerIdx + 2], fb.rgba[centerIdx + 3]],
+		[255, 0, 0, 255],
+	);
+
+	// glGetString returns vendor string in guest memory
+	const vendorPtr = callStdcall('opengl32.dll', 'glGetString', [GL_VENDOR]);
+	assert.ok(mem.readCString(vendorPtr).includes('vibeOS'));
+});
+
+test('OpenGL 2D texture mapping, depth test, and GLU transforms render correctly', () => {
+	const { callStdcall, mem, gfx } = createHarness();
+
+	const hglrc = callStdcall('opengl32.dll', 'wglCreateContext', [0x2000]);
+	callStdcall('opengl32.dll', 'wglMakeCurrent', [0x2000, hglrc]);
+	callStdcall('opengl32.dll', 'glViewport', [0, 0, 32, 32]);
+	callStdcall('opengl32.dll', 'glEnable', [GL_DEPTH_TEST]);
+	callStdcall('opengl32.dll', 'glEnable', [GL_TEXTURE_2D]);
+	callStdcall('opengl32.dll', 'glClearColor', [f32Bits(0), f32Bits(0), f32Bits(0), f32Bits(1)]);
+	callStdcall('opengl32.dll', 'glClearDepth', f64Pair(1.0));
+	callStdcall('opengl32.dll', 'glClear', [GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT]);
+
+	// Upload a 1x1 green texture (0, 200, 50, 255)
+	const texIdPtr = mem.heapAlloc(4, true);
+	callStdcall('opengl32.dll', 'glGenTextures', [1, texIdPtr]);
+	const texId = mem.readU32(texIdPtr);
+	callStdcall('opengl32.dll', 'glBindTexture', [GL_TEXTURE_2D, texId]);
+	const texPixels = mem.heapAlloc(4, true);
+	mem.writeBytes(texPixels, new Uint8Array([0, 200, 50, 255]));
+	callStdcall('opengl32.dll', 'glTexImage2D', [
+		GL_TEXTURE_2D,
+		0,
+		GL_RGBA,
+		1,
+		1,
+		0,
+		GL_RGBA,
+		GL_UNSIGNED_BYTE,
+		texPixels,
+	]);
+
+	// Draw near textured quad at z = -0.5, then far red quad at z = 0.5 (should be occluded by depth test)
+	callStdcall('opengl32.dll', 'glColor4f', [f32Bits(1), f32Bits(1), f32Bits(1), f32Bits(1)]);
+	callStdcall('opengl32.dll', 'glBegin', [GL_QUADS]);
+	callStdcall('opengl32.dll', 'glTexCoord2f', [f32Bits(0), f32Bits(0)]);
+	callStdcall('opengl32.dll', 'glVertex3f', [f32Bits(-1), f32Bits(-1), f32Bits(-0.5)]);
+	callStdcall('opengl32.dll', 'glTexCoord2f', [f32Bits(1), f32Bits(0)]);
+	callStdcall('opengl32.dll', 'glVertex3f', [f32Bits(1), f32Bits(-1), f32Bits(-0.5)]);
+	callStdcall('opengl32.dll', 'glTexCoord2f', [f32Bits(1), f32Bits(1)]);
+	callStdcall('opengl32.dll', 'glVertex3f', [f32Bits(1), f32Bits(1), f32Bits(-0.5)]);
+	callStdcall('opengl32.dll', 'glTexCoord2f', [f32Bits(0), f32Bits(1)]);
+	callStdcall('opengl32.dll', 'glVertex3f', [f32Bits(-1), f32Bits(1), f32Bits(-0.5)]);
+	callStdcall('opengl32.dll', 'glEnd', []);
+
+	callStdcall('opengl32.dll', 'glDisable', [GL_TEXTURE_2D]);
+	callStdcall('opengl32.dll', 'glColor3ub', [255, 0, 0]);
+	callStdcall('opengl32.dll', 'glBegin', [GL_QUADS]);
+	callStdcall('opengl32.dll', 'glVertex3f', [f32Bits(-1), f32Bits(-1), f32Bits(0.5)]);
+	callStdcall('opengl32.dll', 'glVertex3f', [f32Bits(1), f32Bits(-1), f32Bits(0.5)]);
+	callStdcall('opengl32.dll', 'glVertex3f', [f32Bits(1), f32Bits(1), f32Bits(0.5)]);
+	callStdcall('opengl32.dll', 'glVertex3f', [f32Bits(-1), f32Bits(1), f32Bits(0.5)]);
+	callStdcall('opengl32.dll', 'glEnd', []);
+
+	assert.deepEqual(gfx.getPixel(16, 16), [0, 200, 50, 255]);
+
+	// Verify gluPerspective and gluLookAt execute cleanly with exact double stack pops
+	callStdcall('glu32.dll', 'gluPerspective', [
+		...f64Pair(60.0),
+		...f64Pair(1.0),
+		...f64Pair(0.1),
+		...f64Pair(100.0),
+	]);
+	callStdcall('glu32.dll', 'gluLookAt', [
+		...f64Pair(0), ...f64Pair(0), ...f64Pair(5),
+		...f64Pair(0), ...f64Pair(0), ...f64Pair(0),
+		...f64Pair(0), ...f64Pair(1), ...f64Pair(0),
+	]);
+});
+
+test('D3D9 Direct3DCreate9 -> CreateDevice -> Clear(0xFF112233) -> Present fills exact RGBA pixels', () => {
+	const { callStdcall, callCom, mem, presented } = createHarness();
+
+	const d3d9 = callStdcall('d3d9.dll', 'Direct3DCreate9', [32]);
+	assert.notEqual(d3d9, 0);
+
+	// IDirect3D9::GetAdapterCount (slot 4)
+	assert.equal(callCom(d3d9, 4), 1);
+
+	// D3DPRESENT_PARAMETERS (width=32, height=32, format=21)
+	const ppAddr = mem.heapAlloc(64, true);
+	mem.writeU32(ppAddr, 32);
+	mem.writeU32(ppAddr + 4, 32);
+	mem.writeU32(ppAddr + 8, 21);
+
+	const devOutPtr = mem.heapAlloc(4, true);
+	// IDirect3D9::CreateDevice (slot 16)
+	const hrCreate = callCom(d3d9, 16, [0, 1, 0x3000, 0x40, ppAddr, devOutPtr]);
+	assert.equal(hrCreate, 0);
+	const dev = mem.readU32(devOutPtr);
+	assert.notEqual(dev, 0);
+
+	// IDirect3DDevice9::Clear (slot 43): (Count=0, pRects=0, Flags=D3DCLEAR_TARGET, Color=0xFF112233, Z=1.0, Stencil=0)
+	assert.equal(callCom(dev, 43, [0, 0, D3DCLEAR_TARGET, 0xff112233, f32Bits(1.0), 0]), 0);
+
+	// IDirect3DDevice9::BeginScene (slot 41) & EndScene (slot 42)
+	assert.equal(callCom(dev, 41), 0);
+	assert.equal(callCom(dev, 42), 0);
+
+	// IDirect3DDevice9::Present (slot 17)
+	assert.equal(callCom(dev, 17, [0, 0, 0, 0]), 0);
+
+	assert.equal(presented.length, 1);
+	const fb = presented[0];
+	assert.equal(fb.api, 'd3d9');
+	assert.equal(fb.width, 32);
+	assert.equal(fb.height, 32);
+	for (let i = 0; i < fb.rgba.length; i += 4) {
+		assert.equal(fb.rgba[i], 0x11);
+		assert.equal(fb.rgba[i + 1], 0x22);
+		assert.equal(fb.rgba[i + 2], 0x33);
+		assert.equal(fb.rgba[i + 3], 0xff);
+	}
+
+	// Also verify DrawPrimitiveUP (slot 83) with D3DFVF_XYZRHW | D3DFVF_DIFFUSE
+	callCom(dev, 89, [D3DFVF_XYZRHW | D3DFVF_DIFFUSE]); // SetFVF
+	const vertsAddr = mem.heapAlloc(3 * 20, true);
+	const verts = [
+		[4, 4, 0.5, 1.0, 0xff00ff00],
+		[28, 4, 0.5, 1.0, 0xff00ff00],
+		[16, 28, 0.5, 1.0, 0xff00ff00],
+	];
+	for (let i = 0; i < 3; i++) {
+		const base = vertsAddr + i * 20;
+		mem.writeF32(base, verts[i][0]);
+		mem.writeF32(base + 4, verts[i][1]);
+		mem.writeF32(base + 8, verts[i][2]);
+		mem.writeF32(base + 12, verts[i][3]);
+		mem.writeU32(base + 16, verts[i][4]);
+	}
+	assert.equal(callCom(dev, 83, [D3DPT_TRIANGLELIST, 1, vertsAddr, 20]), 0);
+	assert.equal(callCom(dev, 17, [0, 0, 0, 0]), 0);
+
+	const fb2 = presented[1];
+	const mid = (12 * 32 + 16) * 4;
+	assert.deepEqual(
+		[fb2.rgba[mid], fb2.rgba[mid + 1], fb2.rgba[mid + 2], fb2.rgba[mid + 3]],
+		[0, 255, 0, 255],
+	);
+});
+
+test('D3D11 D3D11CreateDeviceAndSwapChain -> ClearRenderTargetView -> Present fills exact RGBA pixels', () => {
+	const { callStdcall, callCom, mem, presented } = createHarness();
+
+	// DXGI_SWAP_CHAIN_DESC (width=16, height=16, format=28, hwnd=0x4000)
+	const descAddr = mem.heapAlloc(60, true);
+	mem.writeU32(descAddr, 16);
+	mem.writeU32(descAddr + 4, 16);
+	mem.writeU32(descAddr + 16, 28);
+	mem.writeU32(descAddr + 44, 0x4000);
+
+	const ppSc = mem.heapAlloc(4, true);
+	const ppDev = mem.heapAlloc(4, true);
+	const pFl = mem.heapAlloc(4, true);
+	const ppCtx = mem.heapAlloc(4, true);
+
+	const hr = callStdcall('d3d11.dll', 'D3D11CreateDeviceAndSwapChain', [
+		0, 1, 0, 0, 0, 0, 7, descAddr, ppSc, ppDev, pFl, ppCtx,
+	]);
+	assert.equal(hr, 0);
+
+	const sc = mem.readU32(ppSc);
+	const dev = mem.readU32(ppDev);
+	const ctx = mem.readU32(ppCtx);
+	assert.notEqual(sc, 0);
+	assert.notEqual(dev, 0);
+	assert.notEqual(ctx, 0);
+
+	// IDXGISwapChain::GetBuffer (slot 9)
+	const ppBackBuf = mem.heapAlloc(4, true);
+	assert.equal(callCom(sc, 9, [0, 0, ppBackBuf]), 0);
+	const backBuf = mem.readU32(ppBackBuf);
+	assert.notEqual(backBuf, 0);
+
+	// ID3D11Device::CreateRenderTargetView (slot 9)
+	const ppRtv = mem.heapAlloc(4, true);
+	assert.equal(callCom(dev, 9, [backBuf, 0, ppRtv]), 0);
+	const rtv = mem.readU32(ppRtv);
+	assert.notEqual(rtv, 0);
+
+	// ID3D11DeviceContext::OMSetRenderTargets (slot 33)
+	callCom(ctx, 33, [1, ppRtv, 0]);
+
+	// ID3D11DeviceContext::ClearRenderTargetView (slot 50) with (0x44, 0x88, 0xCC, 0xFF)
+	const colorAddr = mem.heapAlloc(16, true);
+	mem.writeF32(colorAddr, 0x44 / 255);
+	mem.writeF32(colorAddr + 4, 0x88 / 255);
+	mem.writeF32(colorAddr + 8, 0xcc / 255);
+	mem.writeF32(colorAddr + 12, 1.0);
+	callCom(ctx, 50, [rtv, colorAddr]);
+
+	// IDXGISwapChain::Present (slot 8)
+	assert.equal(callCom(sc, 8, [0, 0]), 0);
+
+	assert.equal(presented.length, 1);
+	const fb = presented[0];
+	assert.equal(fb.api, 'd3d11');
+	assert.equal(fb.width, 16);
+	assert.equal(fb.height, 16);
+	for (let i = 0; i < fb.rgba.length; i += 4) {
+		assert.equal(fb.rgba[i], 0x44);
+		assert.equal(fb.rgba[i + 1], 0x88);
+		assert.equal(fb.rgba[i + 2], 0xcc);
+		assert.equal(fb.rgba[i + 3], 0xff);
+	}
+});
+
+test('DirectInput8Create keyboard/mouse state and XInputGetState report live game input', () => {
+	const { callStdcall, callCom, mem, gfx } = createHarness();
+
+	// DirectInput8Create
+	const ppDi = mem.heapAlloc(4, true);
+	assert.equal(callStdcall('dinput8.dll', 'DirectInput8Create', [0x400000, 0x0800, 0, ppDi, 0]), 0);
+	const di = mem.readU32(ppDi);
+	assert.notEqual(di, 0);
+
+	// GUID_SysKeyboard
+	const kbGuid = mem.heapAlloc(16, true);
+	mem.writeU32(kbGuid, 0x6f1d2b61);
+	const ppKb = mem.heapAlloc(4, true);
+	// IDirectInput8::CreateDevice (slot 3)
+	assert.equal(callCom(di, 3, [kbGuid, ppKb, 0]), 0);
+	const kbDev = mem.readU32(ppKb);
+
+	// Acquire (slot 7), Poll (slot 25), GetDeviceState (slot 9)
+	assert.equal(callCom(kbDev, 7), 0);
+	assert.equal(callCom(kbDev, 25), 0);
+	gfx.setKeyState(0x11, true); // DIK_W
+	gfx.setKeyState(0x39, true); // DIK_SPACE
+
+	const kbBuf = mem.heapAlloc(256, true);
+	assert.equal(callCom(kbDev, 9, [256, kbBuf]), 0);
+	assert.equal(mem.readU8(kbBuf + 0x11), 0x80);
+	assert.equal(mem.readU8(kbBuf + 0x39), 0x80);
+	assert.equal(mem.readU8(kbBuf + 0x1e), 0x00);
+
+	// GUID_SysMouse
+	const mouseGuid = mem.heapAlloc(16, true);
+	mem.writeU32(mouseGuid, 0x6f1d2b60);
+	const ppMouse = mem.heapAlloc(4, true);
+	assert.equal(callCom(di, 3, [mouseGuid, ppMouse, 0]), 0);
+	const mouseDev = mem.readU32(ppMouse);
+	gfx.setMouseDelta(15, -7, 0x01, 120);
+
+	const mouseBuf = mem.heapAlloc(16, true);
+	assert.equal(callCom(mouseDev, 9, [16, mouseBuf]), 0);
+	assert.equal(mem.readI32(mouseBuf), 15);
+	assert.equal(mem.readI32(mouseBuf + 4), -7);
+	assert.equal(mem.readI32(mouseBuf + 8), 120);
+	assert.equal(mem.readU8(mouseBuf + 12), 0x80);
+	assert.equal(mem.readU8(mouseBuf + 13), 0x00);
+
+	// XInputGetState on xinput1_3.dll and xinput9_1_0.dll
+	gfx.setGamepadState(0, {
+		buttons: 0x1000, // XINPUT_GAMEPAD_A
+		leftTrigger: 180,
+		rightTrigger: 255,
+		thumbLX: 12345,
+		thumbLY: -5432,
+	});
+	const xStateBuf = mem.heapAlloc(16, true);
+	assert.equal(callStdcall('xinput1_3.dll', 'XInputGetState', [0, xStateBuf]), 0);
+	assert.equal(mem.readU16(xStateBuf + 4), 0x1000);
+	assert.equal(mem.readU8(xStateBuf + 6), 180);
+	assert.equal(mem.readU8(xStateBuf + 7), 255);
+	assert.equal(mem.readI16(xStateBuf + 8), 12345);
+	assert.equal(mem.readI16(xStateBuf + 10), -5432);
+
+	// Unconnected controller slot 1 returns ERROR_DEVICE_NOT_CONNECTED (1167)
+	assert.equal(callStdcall('xinput9_1_0.dll', 'XInputGetState', [1, xStateBuf]), 1167);
+});

@@ -1,4 +1,4 @@
-// Real /bin/v86 and /bin/doswasmx CLI host commands launching standalone QEMU GTK windows.
+// Real /bin/v86, /bin/doswasmx, and /bin/vibedos CLI host commands launching standalone QEMU GTK windows.
 import type { BootReplResult, FSBackend } from '@nightnetwork/dusk';
 import type { DesktopAPI } from '../types';
 import { v86Images } from '../v86files';
@@ -74,11 +74,13 @@ interface ParsedCliArgs {
 }
 
 function formatUsage(engine: StandaloneEngine): string {
-	const cmd = engine === 'doswasmx' ? 'doswasmx' : 'v86';
+	const cmd = engine;
 	const desc =
 		engine === 'doswasmx'
 			? 'Launch a standalone DosWasmX (DOSBox-X) emulator in a QEMU GTK window.'
-			: 'Launch a standalone v86 x86 emulator in a QEMU GTK window.';
+			: engine === 'vibedos'
+				? 'Launch a standalone vibeDOS 16-bit x86 real-mode emulator in a QEMU GTK window.'
+				: 'Launch a standalone v86 x86 emulator in a QEMU GTK window.';
 	const vramLine =
 		engine === 'v86' ? '  --vram <MB|16M>     VGA video memory in MiB (default: 8-16M)\n' : '';
 	const examples =
@@ -89,12 +91,19 @@ function formatUsage(engine: StandaloneEngine): string {
 				'  doswasmx --ram 64M --hda /home/user/dos.img',
 				'  doswasmx --fda freedos722.img --boot a',
 			]
-			: [
-				'  v86',
-				'  v86 --vm "Windows 98"',
-				'  v86 -m 256M --vram 16M --cdrom linux3.iso --boot d',
-				'  v86 --hda /home/user/disk.img --net',
-			];
+			: engine === 'vibedos'
+				? [
+					'  vibedos',
+					'  vibedos --vm "Windows 1.01 (vibeDOS)"',
+					'  vibedos --fda windows101.img',
+					'  vibedos --fda msdos4.img',
+				]
+				: [
+					'  v86',
+					'  v86 --vm "Windows 98"',
+					'  v86 -m 256M --vram 16M --cdrom linux3.iso --boot d',
+					'  v86 --hda /home/user/disk.img --net',
+				];
 	return [
 		`Usage: ${cmd} [options]`,
 		'',
@@ -226,7 +235,11 @@ function findSavedVm(name: string, engine: StandaloneEngine): VmConfig | undefin
 	if (!needle) return undefined;
 	const all = vibeBoxStore.getVms();
 	const engineMatches = all.filter((vm) =>
-		engine === 'doswasmx' ? vm.engine === 'doswasmx' : !vm.engine || vm.engine === 'v86'
+		engine === 'doswasmx'
+			? vm.engine === 'doswasmx'
+			: engine === 'vibedos'
+				? vm.engine === 'vibedos'
+				: !vm.engine || vm.engine === 'v86'
 	);
 	const search = (list: VmConfig[]): VmConfig | undefined =>
 		list.find((vm) => vm.id.toLowerCase() === needle || vm.presetKey?.toLowerCase() === needle) ??
@@ -285,14 +298,15 @@ function buildBaseConfig(engine: StandaloneEngine, name: string): VmConfig {
 	return {
 		id: `cli-${engine}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
 		name,
-		group: engine === 'doswasmx' ? 'DOS' : 'Systems',
-		osFamily: engine === 'doswasmx' ? 'dos' : 'other',
-		osLabel: engine === 'doswasmx' ? 'DOSBox-X Custom' : 'x86 Custom',
+		group: engine === 'doswasmx' || engine === 'vibedos' ? 'DOS' : 'Systems',
+		osFamily: engine === 'doswasmx' || engine === 'vibedos' ? 'dos' : 'other',
+		osLabel:
+			engine === 'doswasmx' ? 'DOSBox-X Custom' : engine === 'vibedos' ? 'vibeDOS Custom' : 'x86 Custom',
 		description: `Launched from /bin/${engine}`,
 		engine,
-		memoryMb: engine === 'doswasmx' ? 32 : 128,
-		vgaMemoryMb: engine === 'doswasmx' ? 4 : 16,
-		bootOrder: ['hda', 'cdrom', 'fda'],
+		memoryMb: engine === 'doswasmx' ? 32 : engine === 'vibedos' ? 16 : 128,
+		vgaMemoryMb: engine === 'doswasmx' ? 4 : engine === 'vibedos' ? 2 : 16,
+		bootOrder: engine === 'vibedos' ? ['fda', 'hda', 'cdrom'] : ['hda', 'cdrom', 'fda'],
 		acpi: true,
 		fastBoot: false,
 		bootMenu: false,
@@ -357,7 +371,7 @@ async function buildVmConfigFromCli(
 			parsed.hda?.split('/').pop() ||
 			parsed.cdrom?.split('/').pop() ||
 			parsed.fda?.split('/').pop() ||
-			(engine === 'doswasmx' ? 'DOSBox-X Prompt' : 'v86 Custom');
+			(engine === 'doswasmx' ? 'DOSBox-X Prompt' : engine === 'vibedos' ? 'vibeDOS Custom' : 'v86 Custom');
 		config = buildBaseConfig(engine, fallbackName);
 	}
 
@@ -425,7 +439,13 @@ export function registerEmulatorCommands(manager: ProcessManager, fs: FSBackend)
 				if (parsed.list) {
 					const list = vibeBoxStore
 						.getVms()
-						.filter((vm) => (engine === 'doswasmx' ? vm.engine === 'doswasmx' : !vm.engine || vm.engine === 'v86'));
+						.filter((vm) =>
+							engine === 'doswasmx'
+								? vm.engine === 'doswasmx'
+								: engine === 'vibedos'
+									? vm.engine === 'vibedos'
+									: !vm.engine || vm.engine === 'v86'
+						);
 					const lines = list.map((vm) => `${vm.name} (${vm.memoryMb}M, key=${vm.presetKey ?? vm.id})`);
 					await stdout(encoder.encode((lines.length ? lines.join('\n') : '(no VMs found)') + '\n')).catch(
 						() => undefined
@@ -487,4 +507,5 @@ export function registerEmulatorCommands(manager: ProcessManager, fs: FSBackend)
 
 	registerOne('v86');
 	registerOne('doswasmx');
+	registerOne('vibedos');
 }

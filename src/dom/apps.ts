@@ -21,6 +21,8 @@ import { openWelcome, readWelcomeOnBoot, saveWelcomeOnBoot } from './welcome';
 import { openMouseSettings } from './mouse';
 import { openGnomeDisks } from './gnomeDisks';
 import { launchStandaloneEmulator } from './emulator';
+import { launchStandaloneVibeDos } from './vibebox/qemuWindow';
+import { openBundledWin32App, openEmulatedWin2kApp } from './win32Runner';
 import { assetUrl, iconUrl } from './types';
 import {
 	cachedSiteInfo,
@@ -1652,6 +1654,16 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			launch: () => launchStandaloneEmulator(api, 'doswasmx'),
 		},
 		{
+			id: 'vibedos-emulator',
+			name: 'vibeDOS',
+			genericName: 'MS-DOS Emulator',
+			comment: 'Standalone vibeDOS MS-DOS emulator with QEMU GTK interface',
+			icon: emulatorIcon,
+			categories: ['System', 'Emulator'],
+			keywords: ['dos', 'msdos', 'vibedos', 'emulator', 'retro'],
+			launch: () => launchStandaloneVibeDos(api),
+		},
+		{
 			id: 'emulator-windows95',
 			name: 'Windows 95',
 			comment: 'Windows 95 in vibeBox',
@@ -1993,6 +2005,207 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 		vmGame('BootChess', 'bootchess'),
 		vmGame('DOOF', 'doof'),
 		{
+			id: 'game-doom-win32',
+			name: 'DOOM (Win32)',
+			genericName: 'First-Person Shooter',
+			comment: 'DOOM (Freedoom Phase 1) running natively on the x86 Win32 HLE runtime',
+			icon: 'categories/24/applications-games.png',
+			categories: ['Game', 'ActionGame'],
+			keywords: ['doom', 'freedoom', 'fps', 'win32', 'game', 'shooter'],
+			launch: (args) =>
+				openBundledWin32App(
+					api,
+					{
+						id: 'game-doom-win32',
+						title: 'DOOM (Freedoom Phase 1)',
+						exeUrl: '/win32-games/doom/doom.exe',
+						exeName: 'doom.exe',
+						extraFiles: [{ url: '/win32-games/doom/freedoom1.wad.gz', name: 'freedoom1.wad' }],
+						args: ['-iwad', 'C:\\doom\\freedoom1.wad'],
+						icon: 'categories/24/applications-games.png',
+						width: 660,
+						height: 470,
+						minWidth: 340,
+						minHeight: 260,
+					},
+					args
+				),
+		},
+		{
+			id: 'win2k-winmine',
+			name: 'Minesweeper (Win2k)',
+			genericName: 'Minesweeper',
+			comment: 'Windows 2000 Minesweeper running on the x86 Win32 HLE runtime',
+			icon: gamesIcon,
+			categories: ['Wine', 'Game', 'LogicGame'],
+			keywords: ['windows', 'win2k', 'win32', 'minesweeper', 'winmine', 'game'],
+			launch: (args) =>
+				openEmulatedWin2kApp(
+					api,
+					{
+						id: 'win2k-winmine',
+						title: 'Minesweeper (Win2k)',
+						exePath: 'WINNT/system32/winmine.exe',
+						companionPaths: ['WINNT/system32/msvcrt.dll'],
+						icon: gamesIcon,
+						width: 240,
+						height: 310,
+						minWidth: 190,
+						minHeight: 250,
+					},
+					args
+				),
+		},
+		{
+			id: 'win2k-sol',
+			name: 'Solitaire (Win2k)',
+			genericName: 'Solitaire',
+			comment: 'Windows 2000 Solitaire running on the x86 Win32 HLE runtime',
+			icon: gamesIcon,
+			categories: ['Wine', 'Game', 'CardGame'],
+			keywords: ['windows', 'win2k', 'win32', 'solitaire', 'cards', 'game'],
+			launch: (args) =>
+				openEmulatedWin2kApp(
+					api,
+					{
+						id: 'win2k-sol',
+						title: 'Solitaire (Win2k)',
+						exePath: 'WINNT/system32/sol.exe',
+						companionPaths: ['WINNT/system32/cards.dll', 'WINNT/system32/msvcrt.dll'],
+						icon: gamesIcon,
+						width: 680,
+						height: 520,
+						minWidth: 480,
+						minHeight: 360,
+					},
+					args
+				),
+		},
+		{
+			id: 'win2k-freecell',
+			name: 'FreeCell (Win2k)',
+			genericName: 'FreeCell',
+			comment: 'Windows 2000 FreeCell running on the x86 Win32 HLE runtime',
+			icon: gamesIcon,
+			categories: ['Wine', 'Game', 'CardGame'],
+			keywords: ['windows', 'win2k', 'win32', 'freecell', 'cards', 'game'],
+			launch: (args) =>
+				openEmulatedWin2kApp(
+					api,
+					{
+						id: 'win2k-freecell',
+						title: 'FreeCell (Win2k)',
+						exePath: 'WINNT/system32/freecell.exe',
+						companionPaths: ['WINNT/system32/cards.dll', 'WINNT/system32/msvcrt.dll'],
+						icon: gamesIcon,
+						width: 680,
+						height: 520,
+						minWidth: 480,
+						minHeight: 360,
+					},
+					args
+				),
+		},
+		{
+			id: 'win2k-notepad',
+			name: 'Notepad (Win2k)',
+			genericName: 'Text Editor',
+			comment: 'Windows 2000 Notepad running on the x86 Win32 HLE runtime',
+			icon: 'apps/16/accessories-text-editor.png',
+			categories: ['Wine', 'Utility', 'TextEditor'],
+			keywords: ['windows', 'win2k', 'win32', 'notepad', 'text', 'editor'],
+			accepts: 'files',
+			mimeTypes: ['text/plain', 'application/x-zerosize'],
+			launch: (args) => {
+				const path = firstPath(args);
+				openEmulatedWin2kApp(
+					api,
+					{
+						id: 'win2k-notepad',
+						title: 'Notepad (Win2k)',
+						exePath: 'WINNT/system32/notepad.exe',
+						companionPaths: ['WINNT/system32/msvcrt.dll'],
+						icon: 'apps/16/accessories-text-editor.png',
+						width: 560,
+						height: 420,
+					},
+					path !== undefined ? [path] : []
+				);
+			},
+		},
+		{
+			id: 'win2k-calc',
+			name: 'Calculator (Win2k)',
+			genericName: 'Calculator',
+			comment: 'Windows 2000 Calculator running on the x86 Win32 HLE runtime',
+			icon: 'apps/16/accessories-calculator.png',
+			categories: ['Wine', 'Utility', 'Calculator'],
+			keywords: ['windows', 'win2k', 'win32', 'calculator', 'calc', 'math'],
+			launch: (args) =>
+				openEmulatedWin2kApp(
+					api,
+					{
+						id: 'win2k-calc',
+						title: 'Calculator (Win2k)',
+						exePath: 'WINNT/system32/calc.exe',
+						companionPaths: ['WINNT/system32/msvcrt.dll'],
+						icon: 'apps/16/accessories-calculator.png',
+						width: 310,
+						height: 310,
+						minWidth: 260,
+						minHeight: 260,
+					},
+					args
+				),
+		},
+		{
+			id: 'win2k-taskmgr',
+			name: 'Task Manager (Win2k)',
+			genericName: 'System Monitor',
+			comment: 'Windows 2000 Task Manager running on the x86 Win32 HLE runtime',
+			icon: 'apps/16/gnome-system-monitor.png',
+			categories: ['Wine', 'System', 'Monitor'],
+			keywords: ['windows', 'win2k', 'win32', 'task', 'manager', 'taskmgr', 'processes'],
+			launch: (args) =>
+				openEmulatedWin2kApp(
+					api,
+					{
+						id: 'win2k-taskmgr',
+						title: 'Task Manager (Win2k)',
+						exePath: 'WINNT/system32/taskmgr.exe',
+						companionPaths: ['WINNT/system32/msvcrt.dll'],
+						icon: 'apps/16/gnome-system-monitor.png',
+						width: 520,
+						height: 460,
+					},
+					args
+				),
+		},
+		{
+			id: 'win2k-regedit',
+			name: 'Registry Editor (Win2k)',
+			genericName: 'Registry Editor',
+			comment: 'Windows 2000 Registry Editor running on the x86 Win32 HLE runtime',
+			icon: 'categories/16/applications-system.png',
+			categories: ['Wine', 'System'],
+			keywords: ['windows', 'win2k', 'win32', 'registry', 'regedit'],
+			launch: (args) =>
+				openEmulatedWin2kApp(
+					api,
+					{
+						id: 'win2k-regedit',
+						title: 'Registry Editor (Win2k)',
+						exePath: 'WINNT/regedit.exe',
+						companionPaths: ['WINNT/system32/msvcrt.dll'],
+						icon: 'categories/16/applications-system.png',
+						width: 680,
+						height: 500,
+						cwd: 'C:\\WINNT',
+					},
+					args
+				),
+		},
+		{
 			id: 'doc-licence',
 			name: 'vibeOS Licence',
 			comment: 'The vibeOS licence',
@@ -2024,10 +2237,12 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 		'emulator',
 		'v86-emulator',
 		'doswasmx-emulator',
+		'vibedos-emulator',
 		'gnome-disks',
 		'game-2048',
 		'game-tetris',
 		'game-breakout',
+		'game-doom-win32',
 		'vm-floppybird',
 		'vm-tetros',
 		'vm-invaders',
@@ -2036,6 +2251,13 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 		'vm-dino',
 		'vm-bootchess',
 		'vm-doof',
+		'win2k-winmine',
+		'win2k-sol',
+		'win2k-freecell',
+		'win2k-notepad',
+		'win2k-calc',
+		'win2k-taskmgr',
+		'win2k-regedit',
 	]);
 	if (nativeEnabled) for (const app of apps) if (!menuApps.has(app.id)) app.noDisplay = true;
 	return apps;

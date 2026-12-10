@@ -97,6 +97,7 @@
 		{ "files": ["unkernel/**"], "values": ["wisp", "Wisp", "epoxy", "Epoxy"], "reason": "vendored unkernel Linux 7.x WASM runtime (upstream Wisp network backend API and kernel/virgl binary strings)" },
 		{ "files": ["native/**"], "values": ["stomp"], "context": "foot\\W+ankle\\W+feet\\W+kick\\W+stomp|gtkcustompaper", "reason": "GTK inside the native runtimes (full build only): the emoji keyword list (foot, ankle, kick, stomp) and the source file name gtkcustompaperunixdialog.c, not the proxy" },
 		{ "files": ["native/session/btop.wasm", "native/v/*/btop.wasm"], "values": ["\u0000/sys/class/net/wisp0\u0000"], "context": "\u0000/sys/class/net/wisp0\u0000", "reason": "guest virtual interface name only; no relay transport or credential exposure (coordinator approval 2026-11-27)" },
-		{ "files": ["native/**"], "values": ["epoxy", "Epoxy"], "reason": "libepoxy, the OpenGL dispatch library compiled into the native GTK runtimes (full build only), not the proxy transport" }
+		{ "files": ["native/**"], "values": ["epoxy", "Epoxy"], "reason": "libepoxy, the OpenGL dispatch library compiled into the native GTK runtimes (full build only), not the proxy transport" },
+		{ "files": ["win32-games/doom/doom.exe"], "values": ["stomp", "Stomp"], "reason": "GPL-2.0 doomgeneric Win32 game engine strings (telefrag stomp), not the proxy" }
 	]
 }

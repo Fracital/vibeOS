@@ -679,7 +679,7 @@ export class Cpu16 {
 
 	private execOpcode(op: number): void {
 		// Standard ALU block: 0x00..0x3D (ADD, OR, ADC, SBB, AND, SUB, XOR, CMP)
-		if ((op & 0xC4) === 0x00 && (op & 0x07) < 6) {
+		if ((op & 0xC0) === 0x00 && (op & 0x07) < 6) {
 			const aluOp = (op >> 3) & 7;
 			const sub = op & 7;
 			if (sub === 0) { // rm8, r8

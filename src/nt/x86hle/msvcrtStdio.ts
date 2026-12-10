@@ -1,0 +1,2348 @@
+// Standalone msvcrt.dll C stdio, stdlib, string, ctype, and MinGW CRT runtime
+// backed by NtKernel VFS and GuestMemory for the x86-32 Win32 HLE runner.
+
+import type { NtKernel } from '../ntoskrnl';
+import type { GuestMemory } from './memory';
+import type { ResolvedImportRecord } from './peLoader';
+import type { X86Cpu } from './cpu';
+
+const FILE_STRUCT_SIZE = 32;
+const SEEK_SET = 0;
+const SEEK_CUR = 1;
+const SEEK_END = 2;
+const EOF = -1;
+
+// Standard errno constants
+const ENOENT = 2;
+const EBADF = 9;
+const EACCES = 13;
+const EEXIST = 17;
+const EINVAL = 22;
+
+// Standard _stat st_mode flags
+const S_IFDIR = 0x4000;
+const S_IFREG = 0x8000;
+
+interface MsvcrtFileStream {
+	filePtr: number;
+	fd: number;
+	kind: 'stdin' | 'stdout' | 'stderr' | 'file';
+	posixPath: string;
+	readable: boolean;
+	writable: boolean;
+	append: boolean;
+	data: Uint8Array;
+	size: number;
+	pos: number;
+	eof: boolean;
+	error: boolean;
+	dirty: boolean;
+	ungetByte: number; // -1 if none
+	mode: number;
+}
+
+export interface MsvcrtStdioOptions {
+	kernel: NtKernel;
+	mem: GuestMemory;
+	env?: Map<string, string>;
+	getCwdPosix?: () => string;
+	getMainModulePath?: () => string;
+	getCommandLine?: () => string;
+	onStdout?: (text: string) => void;
+	onStderr?: (text: string) => void;
+	onExit?: (code: number) => void;
+	onHleThunk?: (thunkAddr: number) => void;
+}
+
+const textEncoder = new TextEncoder();
+const textDecoder = new TextDecoder();
+
+function splitCommandLine(cmdLine: string): string[] {
+	const args: string[] = [];
+	let i = 0;
+	const n = cmdLine.length;
+	while (i < n) {
+		while (i < n && (cmdLine[i] === ' ' || cmdLine[i] === '\t')) i++;
+		if (i >= n) break;
+		let arg = '';
+		let inQuotes = false;
+		while (i < n) {
+			const ch = cmdLine[i];
+			if (ch === '"') {
+				inQuotes = !inQuotes;
+				i++;
+			} else if (!inQuotes && (ch === ' ' || ch === '\t')) {
+				break;
+			} else {
+				arg += ch;
+				i++;
+			}
+		}
+		args.push(arg);
+	}
+	return args;
+}
+
+function isSpaceCode(c: number): boolean {
+	return c === 0x20 || c === 0x09 || c === 0x0a || c === 0x0b || c === 0x0c || c === 0x0d;
+}
+
+function isDigitCode(c: number): boolean {
+	return c >= 0x30 && c <= 0x39;
+}
+
+function isUpperCode(c: number): boolean {
+	return c >= 0x41 && c <= 0x5a;
+}
+
+function isLowerCode(c: number): boolean {
+	return c >= 0x61 && c <= 0x7a;
+}
+
+function isAlphaCode(c: number): boolean {
+	return isUpperCode(c) || isLowerCode(c);
+}
+
+function isAlnumCode(c: number): boolean {
+	return isAlphaCode(c) || isDigitCode(c);
+}
+
+function isXdigitCode(c: number): boolean {
+	return isDigitCode(c) || (c >= 0x41 && c <= 0x46) || (c >= 0x61 && c <= 0x66);
+}
+
+function isPrintCode(c: number): boolean {
+	return c >= 0x20 && c <= 0x7e;
+}
+
+function isCntrlCode(c: number): boolean {
+	return (c >= 0x00 && c <= 0x1f) || c === 0x7f;
+}
+
+function isGraphCode(c: number): boolean {
+	return c >= 0x21 && c <= 0x7e;
+}
+
+function isPunctCode(c: number): boolean {
+	return isGraphCode(c) && !isAlnumCode(c);
+}
+
+const ERRNO_MESSAGES: Record<number, string> = {
+	0: 'No error',
+	1: 'Operation not permitted',
+	2: 'No such file or directory',
+	5: 'Input/output error',
+	9: 'Bad file descriptor',
+	12: 'Not enough space',
+	13: 'Permission denied',
+	17: 'File exists',
+	20: 'Not a directory',
+	21: 'Is a directory',
+	22: 'Invalid argument',
+	24: 'Too many open files',
+	28: 'No space left on device',
+	34: 'Result too large',
+};
+
+export class MsvcrtStdio {
+	readonly kernel: NtKernel;
+	readonly mem: GuestMemory;
+	readonly env: Map<string, string>;
+	private readonly getCwdPosix: () => string;
+	private readonly getMainModulePath: () => string;
+	private readonly getCommandLine: () => string;
+	private readonly onStdout: (text: string) => void;
+	private readonly onStderr: (text: string) => void;
+	private readonly onExit: (code: number) => void;
+	private onHleThunk?: (thunkAddr: number) => void;
+
+	private readonly streamsByPtr = new Map<number, MsvcrtFileStream>();
+	private readonly streamsByFd = new Map<number, MsvcrtFileStream>();
+	private nextFd = 3;
+
+	// Guest addresses for CRT global data objects
+	private iobBaseAddr = 0;
+	private errnoAddr = 0;
+	private fmodeAddr = 0;
+	private commodeAddr = 0;
+	private mbCurMaxAddr = 0;
+	private initenvAddr = 0;
+	private environAddr = 0;
+	private acmdlnAddr = 0;
+	private argcAddr = 0;
+	private argvAddr = 0;
+	private lconvAddr = 0;
+	private localeCStrAddr = 0;
+	private pctypePtrAddr = 0;
+	private pctypeTableAddr = 0;
+	private sysNerrAddr = 0;
+
+	private readonly envStringCache = new Map<string, number>();
+	private readonly strerrorCache = new Map<number, number>();
+	private readonly signalHandlers = new Map<number, number>();
+	private readonly atexitHandlers: number[] = [];
+
+	private randSeed = 1;
+	private readonly startTimeMs = Date.now();
+	private exitCode = 0;
+	private exited = false;
+
+	constructor(options: MsvcrtStdioOptions) {
+		this.kernel = options.kernel;
+		this.mem = options.mem;
+		this.env = options.env ?? new Map<string, string>();
+		this.getCwdPosix = options.getCwdPosix ?? (() => this.kernel.objectManager.windowsToPosix('C:\\'));
+		this.getMainModulePath = options.getMainModulePath ?? (() => 'C:\\app.exe');
+		this.getCommandLine = options.getCommandLine ?? (() => this.env.get('VIBEOS_CMDLINE') ?? this.getMainModulePath());
+		this.onStdout = options.onStdout ?? (() => {});
+		this.onStderr = options.onStderr ?? (() => {});
+		this.onExit = options.onExit ?? (() => {});
+		this.onHleThunk = options.onHleThunk;
+	}
+
+	setHleThunkCallback(cb: (thunkAddr: number) => void): void {
+		this.onHleThunk = cb;
+	}
+
+	getExitState(): { exited: boolean; exitCode: number } {
+		return { exited: this.exited, exitCode: this.exitCode };
+	}
+
+	// =========================================================================
+	// CRT Global Data Allocation & PE IAT Data-Import Patching
+	// =========================================================================
+
+	ensureIob(): number {
+		if (this.iobBaseAddr !== 0) return this.iobBaseAddr;
+		this.iobBaseAddr = this.mem.heapAlloc(FILE_STRUCT_SIZE * 3, true);
+		const kinds: Array<'stdin' | 'stdout' | 'stderr'> = ['stdin', 'stdout', 'stderr'];
+		for (let i = 0; i < 3; i++) {
+			const ptr = (this.iobBaseAddr + i * FILE_STRUCT_SIZE) >>> 0;
+			this.mem.writeU32(ptr + 16, i); // _file = fd
+			const stream: MsvcrtFileStream = {
+				filePtr: ptr,
+				fd: i,
+				kind: kinds[i],
+				posixPath: '',
+				readable: i === 0,
+				writable: i !== 0,
+				append: false,
+				data: new Uint8Array(0),
+				size: 0,
+				pos: 0,
+				eof: false,
+				error: false,
+				dirty: false,
+				ungetByte: -1,
+				mode: 0x4000, // _O_TEXT
+			};
+			this.streamsByPtr.set(ptr, stream);
+			this.streamsByFd.set(i, stream);
+		}
+		return this.iobBaseAddr;
+	}
+
+	private ensureErrno(): number {
+		if (this.errnoAddr === 0) {
+			this.errnoAddr = this.mem.heapAlloc(4, true);
+		}
+		return this.errnoAddr;
+	}
+
+	private setErrno(code: number): void {
+		this.mem.writeU32(this.ensureErrno(), code >>> 0);
+	}
+
+	private ensureFmode(): number {
+		if (this.fmodeAddr === 0) {
+			this.fmodeAddr = this.mem.heapAlloc(4, true);
+		}
+		return this.fmodeAddr;
+	}
+
+	private ensureCommode(): number {
+		if (this.commodeAddr === 0) {
+			this.commodeAddr = this.mem.heapAlloc(4, true);
+		}
+		return this.commodeAddr;
+	}
+
+	private ensureMbCurMax(): number {
+		if (this.mbCurMaxAddr === 0) {
+			this.mbCurMaxAddr = this.mem.heapAlloc(4, true);
+			this.mem.writeU32(this.mbCurMaxAddr, 1);
+		}
+		return this.mbCurMaxAddr;
+	}
+
+	private buildEnvpArray(): number {
+		const entries: string[] = [];
+		for (const [k, v] of this.env.entries()) {
+			entries.push(`${k}=${v}`);
+		}
+		const arr = this.mem.heapAlloc((entries.length + 1) * 4, true);
+		for (let i = 0; i < entries.length; i++) {
+			const sPtr = this.mem.allocStaticStringA(entries[i]);
+			this.mem.writeU32(arr + i * 4, sPtr);
+		}
+		this.mem.writeU32(arr + entries.length * 4, 0);
+		return arr;
+	}
+
+	private ensureInitenv(): number {
+		if (this.initenvAddr === 0) {
+			this.initenvAddr = this.mem.heapAlloc(4, true);
+			this.mem.writeU32(this.initenvAddr, this.buildEnvpArray());
+		}
+		return this.initenvAddr;
+	}
+
+	private ensureEnviron(): number {
+		if (this.environAddr === 0) {
+			this.environAddr = this.mem.heapAlloc(4, true);
+			this.mem.writeU32(this.environAddr, this.buildEnvpArray());
+		}
+		return this.environAddr;
+	}
+
+	private ensureAcmdln(): number {
+		if (this.acmdlnAddr === 0) {
+			this.acmdlnAddr = this.mem.heapAlloc(4, true);
+			const strPtr = this.mem.allocStaticStringA(this.getCommandLine());
+			this.mem.writeU32(this.acmdlnAddr, strPtr);
+		}
+		return this.acmdlnAddr;
+	}
+
+	private ensurePctype(): number {
+		if (this.pctypePtrAddr === 0) {
+			this.pctypeTableAddr = this.mem.heapAlloc(257 * 2, true);
+			// Fill standard MSVC _pctype flags for ASCII 0..255
+			// _UPPER=0x01, _LOWER=0x02, _DIGIT=0x04, _SPACE=0x08,
+			// _PUNCT=0x10, _CONTROL=0x20, _BLANK=0x40, _HEX=0x80, _ALPHA=0x0103
+			for (let c = 0; c < 256; c++) {
+				let mask = 0;
+				if (isUpperCode(c)) mask |= 0x01 | 0x0100;
+				if (isLowerCode(c)) mask |= 0x02 | 0x0100;
+				if (isDigitCode(c)) mask |= 0x04;
+				if (isSpaceCode(c)) mask |= 0x08;
+				if (isPunctCode(c)) mask |= 0x10;
+				if (isCntrlCode(c)) mask |= 0x20;
+				if (c === 0x20 || c === 0x09) mask |= 0x40;
+				if (isXdigitCode(c)) mask |= 0x80;
+				this.mem.writeU16(this.pctypeTableAddr + (c + 1) * 2, mask);
+			}
+			this.pctypePtrAddr = this.mem.heapAlloc(4, true);
+			this.mem.writeU32(this.pctypePtrAddr, (this.pctypeTableAddr + 2) >>> 0);
+		}
+		return this.pctypePtrAddr;
+	}
+
+	private ensureLconv(): number {
+		if (this.lconvAddr !== 0) return this.lconvAddr;
+		// struct lconv on Win32 x86 (10 char* fields + 8 char fields = 48 bytes)
+		this.lconvAddr = this.mem.heapAlloc(64, true);
+		const dot = this.mem.allocStaticStringA('.');
+		const empty = this.mem.allocStaticStringA('');
+		this.mem.writeU32(this.lconvAddr + 0, dot); // decimal_point
+		this.mem.writeU32(this.lconvAddr + 4, empty); // thousands_sep
+		this.mem.writeU32(this.lconvAddr + 8, empty); // grouping
+		this.mem.writeU32(this.lconvAddr + 12, empty); // int_curr_symbol
+		this.mem.writeU32(this.lconvAddr + 16, empty); // currency_symbol
+		this.mem.writeU32(this.lconvAddr + 20, empty); // mon_decimal_point
+		this.mem.writeU32(this.lconvAddr + 24, empty); // mon_thousands_sep
+		this.mem.writeU32(this.lconvAddr + 28, empty); // mon_grouping
+		this.mem.writeU32(this.lconvAddr + 32, empty); // positive_sign
+		this.mem.writeU32(this.lconvAddr + 36, empty); // negative_sign
+		for (let i = 40; i < 48; i++) {
+			this.mem.writeU8(this.lconvAddr + i, 0x7f); // CHAR_MAX
+		}
+		return this.lconvAddr;
+	}
+
+	private ensureLocaleCStr(): number {
+		if (this.localeCStrAddr === 0) {
+			this.localeCStrAddr = this.mem.allocStaticStringA('C');
+		}
+		return this.localeCStrAddr;
+	}
+
+	getDataExportAddress(funcName: string): number | null {
+		switch (funcName) {
+			case '_iob':
+				return this.ensureIob();
+			case '__mb_cur_max':
+				return this.ensureMbCurMax();
+			case '_commode':
+				return this.ensureCommode();
+			case '_fmode':
+				return this.ensureFmode();
+			case '_adjust_fdiv':
+				return this.ensureCommode();
+			case '__initenv':
+				return this.ensureInitenv();
+			case '_environ':
+				return this.ensureEnviron();
+			case '_acmdln':
+				return this.ensureAcmdln();
+			case '_pctype':
+				return this.ensurePctype();
+			case '__argc':
+				if (this.argcAddr === 0) this.argcAddr = this.mem.heapAlloc(4, true);
+				return this.argcAddr;
+			case '__argv':
+				if (this.argvAddr === 0) this.argvAddr = this.mem.heapAlloc(4, true);
+				return this.argvAddr;
+			case '_sys_nerr':
+				if (this.sysNerrAddr === 0) {
+					this.sysNerrAddr = this.mem.heapAlloc(4, true);
+					this.mem.writeU32(this.sysNerrAddr, 43);
+				}
+				return this.sysNerrAddr;
+			default:
+				return null;
+		}
+	}
+
+	// Patch PE32 IAT slots for msvcrt.dll data imports so guest code dereferencing
+	// __imp___iob, __imp____mb_cur_max, __imp___fmode, etc. gets real guest RAM pointers.
+	patchDataImports(resolvedImports: ResolvedImportRecord[]): number {
+		let patched = 0;
+		for (const imp of resolvedImports) {
+			const dll = imp.dllName.toLowerCase();
+			if (dll !== 'msvcrt.dll' && !dll.startsWith('msvcr') && !dll.startsWith('ucrtbase')) {
+				continue;
+			}
+			const dataAddr = this.getDataExportAddress(imp.funcName);
+			if (dataAddr !== null) {
+				this.mem.writeU32(imp.iatAddr, dataAddr);
+				patched++;
+			}
+		}
+		return patched;
+	}
+
+	// =========================================================================
+	// Calling Convention Helpers (cdecl)
+	// =========================================================================
+
+	private readArg(cpu: X86Cpu, index: number): number {
+		return this.mem.readU32((cpu.esp + 4 + index * 4) >>> 0);
+	}
+
+	private returnCdecl(cpu: X86Cpu, retVal: number): void {
+		const retAddr = this.mem.readU32(cpu.esp);
+		cpu.esp = (cpu.esp + 4) >>> 0;
+		cpu.eax = retVal >>> 0;
+		cpu.eip = retAddr >>> 0;
+	}
+
+	// =========================================================================
+	// VFS Path Resolution (Windows + relative + case-insensitive fallback)
+	// =========================================================================
+
+	private async resolvePosixPath(rawPath: string): Promise<string> {
+		const trimmed = rawPath.trim();
+		const cwd = this.getCwdPosix();
+		let posixPath: string;
+		if (trimmed === '' || trimmed === '.') {
+			posixPath = cwd;
+		} else if (/^[a-zA-Z]:/.test(trimmed) || trimmed.startsWith('\\') || trimmed.startsWith('/')) {
+			posixPath = this.kernel.objectManager.windowsToPosix(trimmed, cwd);
+		} else {
+			const normalizedRel = trimmed.replace(/\\/g, '/').replace(/^\.\//, '');
+			posixPath = this.kernel.objectManager.windowsToPosix(normalizedRel, cwd);
+		}
+
+		if (await this.kernel.fs.exists(posixPath)) {
+			return posixPath;
+		}
+
+		// Case-insensitive lookup in parent directory (Windows filesystems are case-insensitive)
+		const slashIdx = posixPath.lastIndexOf('/');
+		if (slashIdx >= 0) {
+			const parentDir = slashIdx === 0 ? '/' : posixPath.slice(0, slashIdx);
+			const targetLower = posixPath.slice(slashIdx + 1).toLowerCase();
+			try {
+				if (await this.kernel.fs.exists(parentDir)) {
+					const entries = await this.kernel.fs.readdir(parentDir);
+					for (const entry of entries) {
+						if (entry.toLowerCase() === targetLower) {
+							return parentDir === '/' ? `/${entry}` : `${parentDir}/${entry}`;
+						}
+					}
+				}
+			} catch {
+				// Ignore unreadable parent directory
+			}
+		}
+
+		return posixPath;
+	}
+
+	private async flushStream(stream: MsvcrtFileStream): Promise<void> {
+		if (stream.kind !== 'file' || !stream.dirty) return;
+		const slashIdx = stream.posixPath.lastIndexOf('/');
+		if (slashIdx > 0) {
+			const parent = stream.posixPath.slice(0, slashIdx);
+			try {
+				await this.kernel.fs.mkdir(parent, { recursive: true });
+			} catch {
+				// Ignore if already exists
+			}
+		}
+		const payload = stream.size === stream.data.byteLength
+			? stream.data
+			: stream.data.subarray(0, stream.size);
+		await this.kernel.fs.writeFileBytes(stream.posixPath, new Uint8Array(payload));
+		stream.dirty = false;
+	}
+
+	private ensureStreamCapacity(stream: MsvcrtFileStream, needed: number): void {
+		if (needed <= stream.data.byteLength) return;
+		let nextCap = Math.max(4096, stream.data.byteLength);
+		while (nextCap < needed) nextCap *= 2;
+		const grown = new Uint8Array(nextCap);
+		if (stream.size > 0) {
+			grown.set(stream.data.subarray(0, stream.size));
+		}
+		stream.data = grown;
+	}
+
+	// =========================================================================
+	// C Printf & Scanf Formatters
+	// =========================================================================
+
+	private formatPrintfFromSlots(
+		fmt: string,
+		readU32AtOffset: (byteOffset: number) => number,
+		readF64AtOffset: (byteOffset: number) => number,
+	): string {
+		let out = '';
+		let offset = 0;
+		let i = 0;
+		while (i < fmt.length) {
+			if (fmt[i] !== '%') {
+				out += fmt[i++];
+				continue;
+			}
+			i++;
+			if (i >= fmt.length) break;
+			if (fmt[i] === '%') {
+				out += '%';
+				i++;
+				continue;
+			}
+
+			// Flags
+			let leftAlign = false;
+			let plusSign = false;
+			let spaceSign = false;
+			let altForm = false;
+			let zeroPad = false;
+			while (i < fmt.length) {
+				const ch = fmt[i];
+				if (ch === '-') leftAlign = true;
+				else if (ch === '+') plusSign = true;
+				else if (ch === ' ') spaceSign = true;
+				else if (ch === '#') altForm = true;
+				else if (ch === '0') zeroPad = true;
+				else break;
+				i++;
+			}
+
+			// Width
+			let width = 0;
+			if (fmt[i] === '*') {
+				width = readU32AtOffset(offset) | 0;
+				offset += 4;
+				if (width < 0) {
+					leftAlign = true;
+					width = -width;
+				}
+				i++;
+			} else {
+				while (i < fmt.length && fmt[i] >= '0' && fmt[i] <= '9') {
+					width = width * 10 + (fmt.charCodeAt(i) - 48);
+					i++;
+				}
+			}
+
+			// Precision
+			let precision = -1;
+			if (fmt[i] === '.') {
+				i++;
+				if (fmt[i] === '*') {
+					precision = readU32AtOffset(offset) | 0;
+					offset += 4;
+					i++;
+				} else {
+					precision = 0;
+					while (i < fmt.length && fmt[i] >= '0' && fmt[i] <= '9') {
+						precision = precision * 10 + (fmt.charCodeAt(i) - 48);
+						i++;
+					}
+				}
+			}
+
+			// Length modifiers
+			let isLongLong = false;
+			if (fmt.startsWith('I64', i)) {
+				isLongLong = true;
+				i += 3;
+			} else if (fmt.startsWith('ll', i)) {
+				isLongLong = true;
+				i += 2;
+			} else if (fmt.startsWith('hh', i)) {
+				i += 2;
+			} else if (fmt[i] === 'l' || fmt[i] === 'h' || fmt[i] === 'z' || fmt[i] === 't' || fmt[i] === 'j') {
+				i++;
+			}
+
+			const spec = fmt[i++] ?? '';
+			let piece = '';
+
+			switch (spec) {
+				case 'd':
+				case 'i': {
+					let numStr: string;
+					let neg = false;
+					if (isLongLong) {
+						const lo = BigInt(readU32AtOffset(offset) >>> 0);
+						const hi = BigInt(readU32AtOffset(offset + 4) | 0);
+						offset += 8;
+						let val = (hi << 32n) | lo;
+						if (val < 0n) {
+							neg = true;
+							val = -val;
+						}
+						numStr = val.toString(10);
+					} else {
+						const v = readU32AtOffset(offset) | 0;
+						offset += 4;
+						neg = v < 0;
+						numStr = Math.abs(v).toString(10);
+					}
+					if (precision === 0 && numStr === '0') numStr = '';
+					if (precision > numStr.length) numStr = numStr.padStart(precision, '0');
+					const sign = neg ? '-' : plusSign ? '+' : spaceSign ? ' ' : '';
+					if (zeroPad && !leftAlign && precision < 0 && width > sign.length + numStr.length) {
+						piece = sign + numStr.padStart(width - sign.length, '0');
+					} else {
+						piece = sign + numStr;
+					}
+					break;
+				}
+				case 'u': {
+					let numStr: string;
+					if (isLongLong) {
+						const lo = BigInt(readU32AtOffset(offset) >>> 0);
+						const hi = BigInt(readU32AtOffset(offset + 4) >>> 0);
+						offset += 8;
+						numStr = ((hi << 32n) | lo).toString(10);
+					} else {
+						numStr = (readU32AtOffset(offset) >>> 0).toString(10);
+						offset += 4;
+					}
+					if (precision === 0 && numStr === '0') numStr = '';
+					if (precision > numStr.length) numStr = numStr.padStart(precision, '0');
+					piece = numStr;
+					break;
+				}
+				case 'x':
+				case 'X': {
+					let numStr: string;
+					let isZero = false;
+					if (isLongLong) {
+						const lo = BigInt(readU32AtOffset(offset) >>> 0);
+						const hi = BigInt(readU32AtOffset(offset + 4) >>> 0);
+						offset += 8;
+						const val = (hi << 32n) | lo;
+						isZero = val === 0n;
+						numStr = val.toString(16);
+					} else {
+						const v = readU32AtOffset(offset) >>> 0;
+						offset += 4;
+						isZero = v === 0;
+						numStr = v.toString(16);
+					}
+					if (spec === 'X') numStr = numStr.toUpperCase();
+					if (precision === 0 && isZero) numStr = '';
+					if (precision > numStr.length) numStr = numStr.padStart(precision, '0');
+					const prefix = altForm && !isZero ? (spec === 'X' ? '0X' : '0x') : '';
+					if (zeroPad && !leftAlign && precision < 0 && width > prefix.length + numStr.length) {
+						piece = prefix + numStr.padStart(width - prefix.length, '0');
+					} else {
+						piece = prefix + numStr;
+					}
+					break;
+				}
+				case 'o': {
+					const v = readU32AtOffset(offset) >>> 0;
+					offset += 4;
+					let numStr = v.toString(8);
+					if (altForm && v !== 0 && !numStr.startsWith('0')) numStr = '0' + numStr;
+					if (precision > numStr.length) numStr = numStr.padStart(precision, '0');
+					piece = numStr;
+					break;
+				}
+				case 'p': {
+					const v = readU32AtOffset(offset) >>> 0;
+					offset += 4;
+					piece = '0x' + v.toString(16).padStart(8, '0');
+					break;
+				}
+				case 's': {
+					const ptr = readU32AtOffset(offset) >>> 0;
+					offset += 4;
+					let s = ptr === 0 ? '(null)' : this.mem.readCString(ptr);
+					if (precision >= 0 && s.length > precision) s = s.slice(0, precision);
+					piece = s;
+					break;
+				}
+				case 'S': {
+					const ptr = readU32AtOffset(offset) >>> 0;
+					offset += 4;
+					let s = ptr === 0 ? '(null)' : this.mem.readWString(ptr);
+					if (precision >= 0 && s.length > precision) s = s.slice(0, precision);
+					piece = s;
+					break;
+				}
+				case 'c':
+				case 'C': {
+					const ch = readU32AtOffset(offset) & 0xff;
+					offset += 4;
+					piece = String.fromCharCode(ch);
+					break;
+				}
+				case 'f':
+				case 'F':
+				case 'e':
+				case 'E':
+				case 'g':
+				case 'G': {
+					const val = readF64AtOffset(offset);
+					offset += 8;
+					const prec = precision >= 0 ? precision : 6;
+					if (!Number.isFinite(val)) {
+						piece = String(val);
+					} else if (spec === 'f' || spec === 'F') {
+						piece = val.toFixed(prec);
+					} else if (spec === 'e' || spec === 'E') {
+						piece = val.toExponential(prec);
+						if (spec === 'E') piece = piece.toUpperCase();
+					} else {
+						const p = Math.max(1, prec);
+						piece = Number(val.toPrecision(p)).toString();
+						if (spec === 'G') piece = piece.toUpperCase();
+					}
+					if (!piece.startsWith('-')) {
+						if (plusSign) piece = '+' + piece;
+						else if (spaceSign) piece = ' ' + piece;
+					}
+					break;
+				}
+				case 'n': {
+					const ptr = readU32AtOffset(offset) >>> 0;
+					offset += 4;
+					if (ptr !== 0) this.mem.writeU32(ptr, out.length >>> 0);
+					piece = '';
+					break;
+				}
+				default:
+					piece = '%' + spec;
+					break;
+			}
+
+			if (width > piece.length) {
+				if (leftAlign) {
+					piece = piece.padEnd(width, ' ');
+				} else {
+					const padChar = zeroPad && precision < 0 && 'duxXofFeEgG'.includes(spec) ? '0' : ' ';
+					piece = piece.padStart(width, padChar);
+				}
+			}
+			out += piece;
+		}
+		return out;
+	}
+
+	private formatPrintfArgs(cpu: X86Cpu, fmt: string, firstArgIdx: number): string {
+		const baseEsp = (cpu.esp + 4 + firstArgIdx * 4) >>> 0;
+		return this.formatPrintfFromSlots(
+			fmt,
+			(off) => this.mem.readU32((baseEsp + off) >>> 0),
+			(off) => this.mem.readF64((baseEsp + off) >>> 0),
+		);
+	}
+
+	private formatPrintfVaList(fmt: string, vaListPtr: number): string {
+		return this.formatPrintfFromSlots(
+			fmt,
+			(off) => this.mem.readU32((vaListPtr + off) >>> 0),
+			(off) => this.mem.readF64((vaListPtr + off) >>> 0),
+		);
+	}
+
+	private executeSscanf(input: string, fmt: string, getOutPtr: (idx: number) => number): number {
+		let si = 0;
+		let fi = 0;
+		let outIdx = 0;
+		let assigned = 0;
+
+		while (fi < fmt.length) {
+			const fc = fmt[fi];
+			if (isSpaceCode(fc.charCodeAt(0))) {
+				while (fi < fmt.length && isSpaceCode(fmt.charCodeAt(fi))) fi++;
+				while (si < input.length && isSpaceCode(input.charCodeAt(si))) si++;
+				continue;
+			}
+			if (fc !== '%') {
+				if (si >= input.length || input[si] !== fc) break;
+				si++;
+				fi++;
+				continue;
+			}
+
+			fi++;
+			if (fi >= fmt.length) break;
+			if (fmt[fi] === '%') {
+				if (si >= input.length || input[si] !== '%') break;
+				si++;
+				fi++;
+				continue;
+			}
+
+			let suppress = false;
+			if (fmt[fi] === '*') {
+				suppress = true;
+				fi++;
+			}
+
+			let maxWidth = 0;
+			while (fi < fmt.length && fmt[fi] >= '0' && fmt[fi] <= '9') {
+				maxWidth = maxWidth * 10 + (fmt.charCodeAt(fi) - 48);
+				fi++;
+			}
+
+			let isLong = false;
+			let isShort = false;
+			if (fmt[fi] === 'l') {
+				isLong = true;
+				fi++;
+				if (fmt[fi] === 'l') fi++;
+			} else if (fmt[fi] === 'h') {
+				isShort = true;
+				fi++;
+				if (fmt[fi] === 'h') fi++;
+			}
+
+			const spec = fmt[fi++] ?? '';
+			if (spec === 'n') {
+				if (!suppress) {
+					const ptr = getOutPtr(outIdx++);
+					if (ptr !== 0) this.mem.writeU32(ptr, si >>> 0);
+				}
+				continue;
+			}
+
+			if (spec !== 'c' && spec !== '[') {
+				while (si < input.length && isSpaceCode(input.charCodeAt(si))) si++;
+			}
+			if (si >= input.length) {
+				return assigned === 0 ? EOF : assigned;
+			}
+
+			const sliceEnd = maxWidth > 0 ? Math.min(input.length, si + maxWidth) : input.length;
+
+			if (spec === 'd' || spec === 'i' || spec === 'u' || spec === 'x' || spec === 'X' || spec === 'o') {
+				const sub = input.slice(si, sliceEnd);
+				let re: RegExp;
+				let radix = 10;
+				if (spec === 'x' || spec === 'X') {
+					re = /^[+-]?(?:0[xX])?[0-9a-fA-F]+/;
+					radix = 16;
+				} else if (spec === 'o') {
+					re = /^[+-]?[0-7]+/;
+					radix = 8;
+				} else if (spec === 'i') {
+					re = /^[+-]?(?:0[xX][0-9a-fA-F]+|0[0-7]*|[1-9][0-9]*)/;
+					radix = 0;
+				} else {
+					re = /^[+-]?[0-9]+/;
+					radix = 10;
+				}
+				const m = re.exec(sub);
+				if (!m) break;
+				const token = m[0];
+				si += token.length;
+				let val: number;
+				if (radix === 0) {
+					if (/^[+-]?0[xX]/.test(token)) val = parseInt(token, 16);
+					else if (/^[+-]?0[0-7]+/.test(token)) val = parseInt(token, 8);
+					else val = parseInt(token, 10);
+				} else {
+					val = parseInt(token, radix);
+				}
+				if (!suppress) {
+					const ptr = getOutPtr(outIdx++);
+					if (ptr !== 0) {
+						if (isShort) this.mem.writeU16(ptr, val & 0xffff);
+						else this.mem.writeU32(ptr, val >>> 0);
+					}
+					assigned++;
+				}
+			} else if (spec === 'f' || spec === 'e' || spec === 'g' || spec === 'F' || spec === 'E' || spec === 'G') {
+				const sub = input.slice(si, sliceEnd);
+				const m = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?/.exec(sub);
+				if (!m) break;
+				si += m[0].length;
+				const val = parseFloat(m[0]);
+				if (!suppress) {
+					const ptr = getOutPtr(outIdx++);
+					if (ptr !== 0) {
+						if (isLong) this.mem.writeF64(ptr, val);
+						else this.mem.writeF32(ptr, val);
+					}
+					assigned++;
+				}
+			} else if (spec === 's') {
+				let end = si;
+				while (end < sliceEnd && !isSpaceCode(input.charCodeAt(end))) end++;
+				if (end === si) break;
+				const token = input.slice(si, end);
+				si = end;
+				if (!suppress) {
+					const ptr = getOutPtr(outIdx++);
+					if (ptr !== 0) this.mem.writeCString(ptr, token);
+					assigned++;
+				}
+			} else if (spec === 'c') {
+				const count = maxWidth > 0 ? maxWidth : 1;
+				if (si + count > input.length) break;
+				const token = input.slice(si, si + count);
+				si += count;
+				if (!suppress) {
+					const ptr = getOutPtr(outIdx++);
+					if (ptr !== 0) {
+						for (let k = 0; k < token.length; k++) {
+							this.mem.writeU8(ptr + k, token.charCodeAt(k) & 0xff);
+						}
+					}
+					assigned++;
+				}
+			} else if (spec === '[') {
+				let invert = false;
+				if (fmt[fi] === '^') {
+					invert = true;
+					fi++;
+				}
+				const set = new Set<string>();
+				if (fmt[fi] === ']') {
+					set.add(']');
+					fi++;
+				}
+				while (fi < fmt.length && fmt[fi] !== ']') {
+					if (fi + 2 < fmt.length && fmt[fi + 1] === '-' && fmt[fi + 2] !== ']') {
+						const startC = fmt.charCodeAt(fi);
+						const endC = fmt.charCodeAt(fi + 2);
+						for (let c = startC; c <= endC; c++) set.add(String.fromCharCode(c));
+						fi += 3;
+					} else {
+						set.add(fmt[fi++]);
+					}
+				}
+				if (fmt[fi] === ']') fi++;
+				let end = si;
+				while (end < sliceEnd) {
+					const inSet = set.has(input[end]);
+					if (invert ? inSet : !inSet) break;
+					end++;
+				}
+				if (end === si) break;
+				const token = input.slice(si, end);
+				si = end;
+				if (!suppress) {
+					const ptr = getOutPtr(outIdx++);
+					if (ptr !== 0) this.mem.writeCString(ptr, token);
+					assigned++;
+				}
+			} else {
+				break;
+			}
+		}
+		return assigned;
+	}
+
+	// =========================================================================
+	// strtol / strtoul
+	// =========================================================================
+
+	private parseCInteger(strPtr: number, endPtrOut: number, base: number, unsigned: boolean): number {
+		if (strPtr === 0) {
+			if (endPtrOut !== 0) this.mem.writeU32(endPtrOut, 0);
+			return 0;
+		}
+		const raw = this.mem.readCString(strPtr);
+		let i = 0;
+		while (i < raw.length && isSpaceCode(raw.charCodeAt(i))) i++;
+
+		let neg = false;
+		if (raw[i] === '-') {
+			neg = true;
+			i++;
+		} else if (raw[i] === '+') {
+			i++;
+		}
+
+		let radix = base;
+		if (radix === 0) {
+			if (raw[i] === '0' && (raw[i + 1] === 'x' || raw[i + 1] === 'X')) {
+				radix = 16;
+				i += 2;
+			} else if (raw[i] === '0') {
+				radix = 8;
+			} else {
+				radix = 10;
+			}
+		} else if (radix === 16 && raw[i] === '0' && (raw[i + 1] === 'x' || raw[i + 1] === 'X')) {
+			i += 2;
+		}
+
+		if (radix < 2 || radix > 36) {
+			if (endPtrOut !== 0) this.mem.writeU32(endPtrOut, strPtr >>> 0);
+			return 0;
+		}
+
+		let acc = 0n;
+		const startDigits = i;
+		while (i < raw.length) {
+			const c = raw.charCodeAt(i);
+			let digit = -1;
+			if (c >= 48 && c <= 57) digit = c - 48;
+			else if (c >= 65 && c <= 90) digit = c - 55;
+			else if (c >= 97 && c <= 122) digit = c - 87;
+			if (digit < 0 || digit >= radix) break;
+			acc = acc * BigInt(radix) + BigInt(digit);
+			i++;
+		}
+
+		const endOffset = i === startDigits ? 0 : i;
+		if (endPtrOut !== 0) {
+			this.mem.writeU32(endPtrOut, (strPtr + endOffset) >>> 0);
+		}
+		if (endOffset === 0) return 0;
+
+		if (neg) acc = -acc;
+		if (unsigned) {
+			return Number(BigInt.asUintN(32, acc)) >>> 0;
+		}
+		if (acc > 0x7fff_ffffn) return 0x7fff_ffff;
+		if (acc < -0x8000_0000n) return 0x8000_0000;
+		return Number(acc) >>> 0;
+	}
+
+	// =========================================================================
+	// Main msvcrt.dll Dispatcher (async for VFS-backed stdio)
+	// Returns true if the function was handled, false otherwise.
+	// =========================================================================
+
+	async dispatch(cpu: X86Cpu, fn: string): Promise<boolean> {
+		switch (fn) {
+			// ---- CRT Data / Startup ----
+			case '__p__iob':
+			case '__iob_func': {
+				this.returnCdecl(cpu, this.ensureIob());
+				return true;
+			}
+
+			case '_errno': {
+				this.returnCdecl(cpu, this.ensureErrno());
+				return true;
+			}
+
+			case '__p__fmode': {
+				this.returnCdecl(cpu, this.ensureFmode());
+				return true;
+			}
+
+			case '__p__commode': {
+				this.returnCdecl(cpu, this.ensureCommode());
+				return true;
+			}
+
+			case '__p___mb_cur_max':
+			case '___mb_cur_max_func': {
+				this.returnCdecl(cpu, fn === '___mb_cur_max_func' ? 1 : this.ensureMbCurMax());
+				return true;
+			}
+
+			case '___lc_codepage_func': {
+				this.returnCdecl(cpu, 1252);
+				return true;
+			}
+
+			case '__set_app_type':
+			case '_controlfp':
+			case '_fpreset':
+			case '__setusermatherr':
+			case '_lock':
+			case '_unlock':
+			case '_cexit':
+			case '_c_exit':
+			case '_XcptFilter': {
+				if (fn === '_fpreset') cpu.fpuInit();
+				this.returnCdecl(cpu, 0);
+				return true;
+			}
+
+			case '_initterm': {
+				const startPtr = this.readArg(cpu, 0);
+				const endPtr = this.readArg(cpu, 1);
+				// Pop return address before invoking guest callbacks
+				const retAddr = this.mem.readU32(cpu.esp);
+				cpu.esp = (cpu.esp + 4) >>> 0;
+				if (startPtr !== 0 && endPtr > startPtr && endPtr - startPtr < 0x10000) {
+					for (let p = startPtr; p < endPtr; p = (p + 4) >>> 0) {
+						const fnPtr = this.mem.readU32(p);
+						if (fnPtr !== 0 && fnPtr < this.mem.byteLength) {
+							cpu.callGuestCdecl(fnPtr, [], this.onHleThunk);
+						}
+					}
+				}
+				cpu.eax = 0;
+				cpu.eip = retAddr >>> 0;
+				return true;
+			}
+
+			case '__getmainargs':
+			case '__wgetmainargs': {
+				const pArgc = this.readArg(cpu, 0);
+				const pArgv = this.readArg(cpu, 1);
+				const pEnv = this.readArg(cpu, 2);
+				const isWide = fn === '__wgetmainargs';
+				const rawCmd = this.getCommandLine();
+				const parsed = splitCommandLine(rawCmd);
+				const argList = parsed.length > 0 ? parsed : [this.getMainModulePath()];
+				const argv = this.mem.heapAlloc((argList.length + 1) * 4, true);
+				for (let i = 0; i < argList.length; i++) {
+					const sPtr = isWide
+						? this.mem.allocStaticStringW(argList[i])
+						: this.mem.allocStaticStringA(argList[i]);
+					this.mem.writeU32(argv + i * 4, sPtr);
+				}
+				this.mem.writeU32(argv + argList.length * 4, 0);
+				const envp = this.buildEnvpArray();
+				if (pArgc !== 0) this.mem.writeU32(pArgc, argList.length >>> 0);
+				if (pArgv !== 0) this.mem.writeU32(pArgv, argv >>> 0);
+				if (pEnv !== 0) this.mem.writeU32(pEnv, envp >>> 0);
+				if (this.argcAddr !== 0) this.mem.writeU32(this.argcAddr, argList.length >>> 0);
+				if (this.argvAddr !== 0) this.mem.writeU32(this.argvAddr, argv >>> 0);
+				this.returnCdecl(cpu, 0);
+				return true;
+			}
+
+			case 'atexit':
+			case '_onexit': {
+				const fnPtr = this.readArg(cpu, 0);
+				if (fnPtr !== 0) this.atexitHandlers.push(fnPtr);
+				this.returnCdecl(cpu, fn === '_onexit' ? fnPtr : 0);
+				return true;
+			}
+
+			case 'exit':
+			case '_exit':
+			case '_amsg_exit': {
+				const code = this.readArg(cpu, 0) | 0;
+				for (const s of this.streamsByPtr.values()) {
+					if (s.dirty) await this.flushStream(s);
+				}
+				this.exitCode = code;
+				this.exited = true;
+				cpu.halted = true;
+				this.onExit(code);
+				return true;
+			}
+
+			case 'abort': {
+				this.exitCode = 3;
+				this.exited = true;
+				cpu.halted = true;
+				this.onExit(3);
+				return true;
+			}
+
+			// ---- Heap & Memory ----
+			case 'malloc': {
+				const size = this.readArg(cpu, 0);
+				this.returnCdecl(cpu, this.mem.heapAlloc(Math.max(1, size), false));
+				return true;
+			}
+
+			case 'calloc': {
+				const nmemb = this.readArg(cpu, 0);
+				const size = this.readArg(cpu, 1);
+				const total = Math.max(1, (nmemb * size) >>> 0);
+				this.returnCdecl(cpu, this.mem.heapAlloc(total, true));
+				return true;
+			}
+
+			case 'realloc': {
+				const ptr = this.readArg(cpu, 0);
+				const newSize = this.readArg(cpu, 1);
+				if (ptr === 0) {
+					this.returnCdecl(cpu, this.mem.heapAlloc(Math.max(1, newSize), false));
+					return true;
+				}
+				if (newSize === 0) {
+					this.mem.heapFree(ptr);
+					this.returnCdecl(cpu, 0);
+					return true;
+				}
+				const oldSize = this.mem.heapSize(ptr);
+				const next = this.mem.heapAlloc(newSize, false);
+				if (next !== 0 && oldSize > 0) {
+					this.mem.writeBytes(next, this.mem.readBytes(ptr, Math.min(oldSize, newSize)));
+					this.mem.heapFree(ptr);
+				}
+				this.returnCdecl(cpu, next);
+				return true;
+			}
+
+			case 'free': {
+				const ptr = this.readArg(cpu, 0);
+				if (ptr !== 0) this.mem.heapFree(ptr);
+				this.returnCdecl(cpu, 0);
+				return true;
+			}
+
+			case 'memcpy':
+			case 'memmove': {
+				const dst = this.readArg(cpu, 0);
+				const src = this.readArg(cpu, 1);
+				const len = this.readArg(cpu, 2);
+				if (len > 0 && dst !== src) {
+					const copy = new Uint8Array(this.mem.readBytes(src, len));
+					this.mem.writeBytes(dst, copy);
+				}
+				this.returnCdecl(cpu, dst);
+				return true;
+			}
+
+			case 'memset': {
+				const dst = this.readArg(cpu, 0);
+				const val = this.readArg(cpu, 1) & 0xff;
+				const len = this.readArg(cpu, 2);
+				if (len > 0) {
+					this.mem.ensureCapacity(dst + len);
+					this.mem.u8.fill(val, dst >>> 0, (dst + len) >>> 0);
+				}
+				this.returnCdecl(cpu, dst);
+				return true;
+			}
+
+			case 'memcmp': {
+				const aPtr = this.readArg(cpu, 0);
+				const bPtr = this.readArg(cpu, 1);
+				const len = this.readArg(cpu, 2);
+				let diff = 0;
+				for (let i = 0; i < len; i++) {
+					const a = this.mem.readU8(aPtr + i);
+					const b = this.mem.readU8(bPtr + i);
+					if (a !== b) {
+						diff = a - b;
+						break;
+					}
+				}
+				this.returnCdecl(cpu, diff >>> 0);
+				return true;
+			}
+
+			case 'memchr': {
+				const ptr = this.readArg(cpu, 0);
+				const ch = this.readArg(cpu, 1) & 0xff;
+				const len = this.readArg(cpu, 2);
+				let found = 0;
+				for (let i = 0; i < len; i++) {
+					if (this.mem.readU8(ptr + i) === ch) {
+						found = (ptr + i) >>> 0;
+						break;
+					}
+				}
+				this.returnCdecl(cpu, found);
+				return true;
+			}
+
+			// ---- File I/O (stdio) ----
+			case 'fopen': {
+				const pathPtr = this.readArg(cpu, 0);
+				const modePtr = this.readArg(cpu, 1);
+				if (pathPtr === 0 || modePtr === 0) {
+					this.setErrno(EINVAL);
+					this.returnCdecl(cpu, 0);
+					return true;
+				}
+				const rawPath = this.mem.readCString(pathPtr);
+				const modeStr = this.mem.readCString(modePtr);
+				const posixPath = await this.resolvePosixPath(rawPath);
+
+				const baseMode = modeStr.replace(/[bt]/g, '');
+				const isRead = baseMode.startsWith('r');
+				const isWrite = baseMode.startsWith('w');
+				const isAppend = baseMode.startsWith('a');
+				const hasPlus = baseMode.includes('+');
+
+				let data = new Uint8Array(0);
+				let size = 0;
+				let pos = 0;
+				let dirty = false;
+
+				const exists = await this.kernel.fs.exists(posixPath);
+				if (isRead) {
+					if (!exists) {
+						this.setErrno(ENOENT);
+						this.returnCdecl(cpu, 0);
+						return true;
+					}
+					const st = await this.kernel.fs.stat(posixPath);
+					if (st.isDirectory) {
+						this.setErrno(EACCES);
+						this.returnCdecl(cpu, 0);
+						return true;
+					}
+					const bytes = await this.kernel.fs.readFileBytes(posixPath);
+					data = new Uint8Array(bytes);
+					size = bytes.byteLength;
+					pos = 0;
+				} else if (isWrite) {
+					data = new Uint8Array(4096);
+					size = 0;
+					pos = 0;
+					dirty = true;
+				} else if (isAppend) {
+					if (exists) {
+						const bytes = await this.kernel.fs.readFileBytes(posixPath);
+						data = new Uint8Array(Math.max(4096, bytes.byteLength));
+						data.set(bytes);
+						size = bytes.byteLength;
+						pos = size;
+					} else {
+						data = new Uint8Array(4096);
+						size = 0;
+						pos = 0;
+						dirty = true;
+					}
+				} else {
+					this.setErrno(EINVAL);
+					this.returnCdecl(cpu, 0);
+					return true;
+				}
+
+				this.ensureIob();
+				const filePtr = this.mem.heapAlloc(FILE_STRUCT_SIZE, true);
+				const fd = this.nextFd++;
+				this.mem.writeU32(filePtr + 16, fd);
+
+				const stream: MsvcrtFileStream = {
+					filePtr,
+					fd,
+					kind: 'file',
+					posixPath,
+					readable: isRead || hasPlus,
+					writable: isWrite || isAppend || hasPlus,
+					append: isAppend,
+					data,
+					size,
+					pos,
+					eof: false,
+					error: false,
+					dirty,
+					ungetByte: -1,
+					mode: modeStr.includes('b') ? 0x8000 : 0x4000,
+				};
+				this.streamsByPtr.set(filePtr, stream);
+				this.streamsByFd.set(fd, stream);
+				this.returnCdecl(cpu, filePtr);
+				return true;
+			}
+
+			case 'fclose': {
+				const filePtr = this.readArg(cpu, 0);
+				const stream = this.streamsByPtr.get(filePtr);
+				if (!stream) {
+					this.setErrno(EBADF);
+					this.returnCdecl(cpu, EOF >>> 0);
+					return true;
+				}
+				if (stream.dirty) {
+					await this.flushStream(stream);
+				}
+				if (stream.kind === 'file') {
+					this.streamsByPtr.delete(filePtr);
+					this.streamsByFd.delete(stream.fd);
+					this.mem.heapFree(filePtr);
+				}
+				this.returnCdecl(cpu, 0);
+				return true;
+			}
+
+			case 'fflush': {
+				const filePtr = this.readArg(cpu, 0);
+				if (filePtr === 0) {
+					for (const s of this.streamsByPtr.values()) {
+						if (s.dirty) await this.flushStream(s);
+					}
+					this.returnCdecl(cpu, 0);
+					return true;
+				}
+				const stream = this.streamsByPtr.get(filePtr);
+				if (!stream) {
+					this.setErrno(EBADF);
+					this.returnCdecl(cpu, EOF >>> 0);
+					return true;
+				}
+				if (stream.dirty) await this.flushStream(stream);
+				this.returnCdecl(cpu, 0);
+				return true;
+			}
+
+			case 'fread': {
+				const dstPtr = this.readArg(cpu, 0);
+				const itemSize = this.readArg(cpu, 1);
+				const itemCount = this.readArg(cpu, 2);
+				const filePtr = this.readArg(cpu, 3);
+				const stream = this.streamsByPtr.get(filePtr);
+				if (!stream || !stream.readable || itemSize === 0 || itemCount === 0) {
+					this.returnCdecl(cpu, 0);
+					return true;
+				}
+				const totalWanted = itemSize * itemCount;
+				let bytesRead = 0;
+
+				if (stream.ungetByte >= 0 && totalWanted > 0) {
+					this.mem.writeU8(dstPtr, stream.ungetByte);
+					stream.ungetByte = -1;
+					bytesRead = 1;
+				}
+
+				const remainingWanted = totalWanted - bytesRead;
+				const available = Math.max(0, stream.size - stream.pos);
+				const toCopy = Math.min(remainingWanted, available);
+				if (toCopy > 0) {
+					this.mem.writeBytes(
+						(dstPtr + bytesRead) >>> 0,
+						stream.data.subarray(stream.pos, stream.pos + toCopy),
+					);
+					stream.pos += toCopy;
+					bytesRead += toCopy;
+				}
+				if (bytesRead < totalWanted) {
+					stream.eof = true;
+				}
+				this.returnCdecl(cpu, Math.floor(bytesRead / itemSize) >>> 0);
+				return true;
+			}
+
+			case 'fwrite': {
+				const srcPtr = this.readArg(cpu, 0);
+				const itemSize = this.readArg(cpu, 1);
+				const itemCount = this.readArg(cpu, 2);
+				const filePtr = this.readArg(cpu, 3);
+				const stream = this.streamsByPtr.get(filePtr);
+				if (!stream || !stream.writable || itemSize === 0 || itemCount === 0) {
+					this.returnCdecl(cpu, 0);
+					return true;
+				}
+				const totalBytes = itemSize * itemCount;
+				const bytes = this.mem.readBytes(srcPtr, totalBytes);
+				if (stream.kind === 'stdout') {
+					this.onStdout(textDecoder.decode(bytes));
+					this.returnCdecl(cpu, itemCount >>> 0);
+					return true;
+				}
+				if (stream.kind === 'stderr') {
+					this.onStderr(textDecoder.decode(bytes));
+					this.returnCdecl(cpu, itemCount >>> 0);
+					return true;
+				}
+				if (stream.append) {
+					stream.pos = stream.size;
+				}
+				this.ensureStreamCapacity(stream, stream.pos + totalBytes);
+				stream.data.set(bytes, stream.pos);
+				stream.pos += totalBytes;
+				if (stream.pos > stream.size) stream.size = stream.pos;
+				stream.dirty = true;
+				stream.ungetByte = -1;
+				this.returnCdecl(cpu, itemCount >>> 0);
+				return true;
+			}
+
+			case 'fseek': {
+				const filePtr = this.readArg(cpu, 0);
+				const offset = this.readArg(cpu, 1) | 0;
+				const origin = this.readArg(cpu, 2) | 0;
+				const stream = this.streamsByPtr.get(filePtr);
+				if (!stream || stream.kind !== 'file') {
+					this.setErrno(EBADF);
+					this.returnCdecl(cpu, -1 >>> 0);
+					return true;
+				}
+				let nextPos = stream.pos;
+				if (origin === SEEK_SET) nextPos = offset;
+				else if (origin === SEEK_CUR) nextPos = stream.pos + offset;
+				else if (origin === SEEK_END) nextPos = stream.size + offset;
+				else {
+					this.setErrno(EINVAL);
+					this.returnCdecl(cpu, -1 >>> 0);
+					return true;
+				}
+				if (nextPos < 0) {
+					this.setErrno(EINVAL);
+					this.returnCdecl(cpu, -1 >>> 0);
+					return true;
+				}
+				stream.pos = nextPos;
+				stream.eof = false;
+				stream.ungetByte = -1;
+				this.returnCdecl(cpu, 0);
+				return true;
+			}
+
+			case 'ftell': {
+				const filePtr = this.readArg(cpu, 0);
+				const stream = this.streamsByPtr.get(filePtr);
+				if (!stream || stream.kind !== 'file') {
+					this.setErrno(EBADF);
+					this.returnCdecl(cpu, -1 >>> 0);
+					return true;
+				}
+				const pos = stream.ungetByte >= 0 ? Math.max(0, stream.pos - 1) : stream.pos;
+				this.returnCdecl(cpu, pos >>> 0);
+				return true;
+			}
+
+			case 'rewind': {
+				const filePtr = this.readArg(cpu, 0);
+				const stream = this.streamsByPtr.get(filePtr);
+				if (stream && stream.kind === 'file') {
+					stream.pos = 0;
+					stream.eof = false;
+					stream.error = false;
+					stream.ungetByte = -1;
+				}
+				this.returnCdecl(cpu, 0);
+				return true;
+			}
+
+			case 'feof': {
+				const stream = this.streamsByPtr.get(this.readArg(cpu, 0));
+				this.returnCdecl(cpu, stream && stream.eof ? 1 : 0);
+				return true;
+			}
+
+			case 'ferror': {
+				const stream = this.streamsByPtr.get(this.readArg(cpu, 0));
+				this.returnCdecl(cpu, stream && stream.error ? 1 : 0);
+				return true;
+			}
+
+			case 'clearerr': {
+				const stream = this.streamsByPtr.get(this.readArg(cpu, 0));
+				if (stream) {
+					stream.eof = false;
+					stream.error = false;
+				}
+				this.returnCdecl(cpu, 0);
+				return true;
+			}
+
+			case 'fgetc':
+			case 'getc': {
+				const stream = this.streamsByPtr.get(this.readArg(cpu, 0));
+				if (!stream || !stream.readable) {
+					this.returnCdecl(cpu, EOF >>> 0);
+					return true;
+				}
+				if (stream.ungetByte >= 0) {
+					const b = stream.ungetByte;
+					stream.ungetByte = -1;
+					this.returnCdecl(cpu, b);
+					return true;
+				}
+				if (stream.pos >= stream.size) {
+					stream.eof = true;
+					this.returnCdecl(cpu, EOF >>> 0);
+					return true;
+				}
+				const b = stream.data[stream.pos++];
+				this.returnCdecl(cpu, b);
+				return true;
+			}
+
+			case 'ungetc': {
+				const ch = this.readArg(cpu, 0) | 0;
+				const stream = this.streamsByPtr.get(this.readArg(cpu, 1));
+				if (!stream || ch === EOF) {
+					this.returnCdecl(cpu, EOF >>> 0);
+					return true;
+				}
+				stream.ungetByte = ch & 0xff;
+				stream.eof = false;
+				this.returnCdecl(cpu, ch & 0xff);
+				return true;
+			}
+
+			case 'fputc':
+			case 'putc': {
+				const ch = this.readArg(cpu, 0) & 0xff;
+				const stream = this.streamsByPtr.get(this.readArg(cpu, 1));
+				if (!stream || !stream.writable) {
+					this.returnCdecl(cpu, EOF >>> 0);
+					return true;
+				}
+				if (stream.kind === 'stdout') {
+					this.onStdout(String.fromCharCode(ch));
+				} else if (stream.kind === 'stderr') {
+					this.onStderr(String.fromCharCode(ch));
+				} else {
+					if (stream.append) stream.pos = stream.size;
+					this.ensureStreamCapacity(stream, stream.pos + 1);
+					stream.data[stream.pos++] = ch;
+					if (stream.pos > stream.size) stream.size = stream.pos;
+					stream.dirty = true;
+				}
+				this.returnCdecl(cpu, ch);
+				return true;
+			}
+
+			case 'fputs': {
+				const strPtr = this.readArg(cpu, 0);
+				const stream = this.streamsByPtr.get(this.readArg(cpu, 1));
+				if (!stream || !stream.writable || strPtr === 0) {
+					this.returnCdecl(cpu, EOF >>> 0);
+					return true;
+				}
+				const text = this.mem.readCString(strPtr);
+				if (stream.kind === 'stdout') {
+					this.onStdout(text);
+				} else if (stream.kind === 'stderr') {
+					this.onStderr(text);
+				} else {
+					const bytes = textEncoder.encode(text);
+					if (stream.append) stream.pos = stream.size;
+					this.ensureStreamCapacity(stream, stream.pos + bytes.byteLength);
+					stream.data.set(bytes, stream.pos);
+					stream.pos += bytes.byteLength;
+					if (stream.pos > stream.size) stream.size = stream.pos;
+					stream.dirty = true;
+				}
+				this.returnCdecl(cpu, 0);
+				return true;
+			}
+
+			case 'fgets': {
+				const dstPtr = this.readArg(cpu, 0);
+				const maxLen = this.readArg(cpu, 1) | 0;
+				const stream = this.streamsByPtr.get(this.readArg(cpu, 2));
+				if (!stream || !stream.readable || dstPtr === 0 || maxLen <= 0) {
+					this.returnCdecl(cpu, 0);
+					return true;
+				}
+				let written = 0;
+				while (written < maxLen - 1) {
+					let b: number;
+					if (stream.ungetByte >= 0) {
+						b = stream.ungetByte;
+						stream.ungetByte = -1;
+					} else if (stream.pos < stream.size) {
+						b = stream.data[stream.pos++];
+					} else {
+						stream.eof = true;
+						break;
+					}
+					this.mem.writeU8(dstPtr + written, b);
+					written++;
+					if (b === 0x0a) break;
+				}
+				if (written === 0) {
+					this.returnCdecl(cpu, 0);
+					return true;
+				}
+				this.mem.writeU8(dstPtr + written, 0);
+				this.returnCdecl(cpu, dstPtr);
+				return true;
+			}
+
+			case 'puts': {
+				const ptr = this.readArg(cpu, 0);
+				const s = ptr === 0 ? '' : this.mem.readCString(ptr);
+				this.onStdout(`${s}\n`);
+				this.returnCdecl(cpu, s.length + 1);
+				return true;
+			}
+
+			case 'putchar': {
+				const c = this.readArg(cpu, 0) & 0xff;
+				this.onStdout(String.fromCharCode(c));
+				this.returnCdecl(cpu, c);
+				return true;
+			}
+
+			case 'printf': {
+				const fmtPtr = this.readArg(cpu, 0);
+				const fmt = fmtPtr === 0 ? '' : this.mem.readCString(fmtPtr);
+				const out = this.formatPrintfArgs(cpu, fmt, 1);
+				this.onStdout(out);
+				this.returnCdecl(cpu, out.length >>> 0);
+				return true;
+			}
+
+			case 'vprintf': {
+				const fmtPtr = this.readArg(cpu, 0);
+				const vaPtr = this.readArg(cpu, 1);
+				const fmt = fmtPtr === 0 ? '' : this.mem.readCString(fmtPtr);
+				const out = this.formatPrintfVaList(fmt, vaPtr);
+				this.onStdout(out);
+				this.returnCdecl(cpu, out.length >>> 0);
+				return true;
+			}
+
+			case 'fprintf':
+			case 'vfprintf': {
+				const filePtr = this.readArg(cpu, 0);
+				const fmtPtr = this.readArg(cpu, 1);
+				const fmt = fmtPtr === 0 ? '' : this.mem.readCString(fmtPtr);
+				const out = fn === 'vfprintf'
+					? this.formatPrintfVaList(fmt, this.readArg(cpu, 2))
+					: this.formatPrintfArgs(cpu, fmt, 2);
+				const stream = this.streamsByPtr.get(filePtr);
+				if (!stream || stream.kind === 'stdout') {
+					this.onStdout(out);
+				} else if (stream.kind === 'stderr') {
+					this.onStderr(out);
+				} else if (stream.writable) {
+					const bytes = textEncoder.encode(out);
+					if (stream.append) stream.pos = stream.size;
+					this.ensureStreamCapacity(stream, stream.pos + bytes.byteLength);
+					stream.data.set(bytes, stream.pos);
+					stream.pos += bytes.byteLength;
+					if (stream.pos > stream.size) stream.size = stream.pos;
+					stream.dirty = true;
+				}
+				this.returnCdecl(cpu, out.length >>> 0);
+				return true;
+			}
+
+			case 'sprintf':
+			case 'vsprintf': {
+				const dstPtr = this.readArg(cpu, 0);
+				const fmtPtr = this.readArg(cpu, 1);
+				const fmt = fmtPtr === 0 ? '' : this.mem.readCString(fmtPtr);
+				const out = fn === 'vsprintf'
+					? this.formatPrintfVaList(fmt, this.readArg(cpu, 2))
+					: this.formatPrintfArgs(cpu, fmt, 2);
+				this.mem.writeCString(dstPtr, out);
+				this.returnCdecl(cpu, out.length >>> 0);
+				return true;
+			}
+
+			case 'snprintf':
+			case '_snprintf':
+			case 'vsnprintf':
+			case '_vsnprintf': {
+				const dstPtr = this.readArg(cpu, 0);
+				const count = this.readArg(cpu, 1);
+				const fmtPtr = this.readArg(cpu, 2);
+				const fmt = fmtPtr === 0 ? '' : this.mem.readCString(fmtPtr);
+				const isV = fn === 'vsnprintf' || fn === '_vsnprintf';
+				const out = isV
+					? this.formatPrintfVaList(fmt, this.readArg(cpu, 3))
+					: this.formatPrintfArgs(cpu, fmt, 3);
+				if (dstPtr !== 0 && count > 0) {
+					this.mem.writeCString(dstPtr, out, count);
+				}
+				const isUnderscore = fn.startsWith('_');
+				if (isUnderscore && count > 0 && out.length >= count) {
+					this.returnCdecl(cpu, -1 >>> 0);
+				} else {
+					this.returnCdecl(cpu, out.length >>> 0);
+				}
+				return true;
+			}
+
+			case 'sscanf': {
+				const strPtr = this.readArg(cpu, 0);
+				const fmtPtr = this.readArg(cpu, 1);
+				if (strPtr === 0 || fmtPtr === 0) {
+					this.returnCdecl(cpu, EOF >>> 0);
+					return true;
+				}
+				const input = this.mem.readCString(strPtr);
+				const fmt = this.mem.readCString(fmtPtr);
+				const n = this.executeSscanf(input, fmt, (idx) => this.readArg(cpu, 2 + idx));
+				this.returnCdecl(cpu, n >>> 0);
+				return true;
+			}
+
+			case 'vsscanf': {
+				const strPtr = this.readArg(cpu, 0);
+				const fmtPtr = this.readArg(cpu, 1);
+				const vaPtr = this.readArg(cpu, 2);
+				if (strPtr === 0 || fmtPtr === 0) {
+					this.returnCdecl(cpu, EOF >>> 0);
+					return true;
+				}
+				const input = this.mem.readCString(strPtr);
+				const fmt = this.mem.readCString(fmtPtr);
+				const n = this.executeSscanf(input, fmt, (idx) => this.mem.readU32((vaPtr + idx * 4) >>> 0));
+				this.returnCdecl(cpu, n >>> 0);
+				return true;
+			}
+
+			// ---- Filesystem Operations ----
+			case 'remove':
+			case 'unlink':
+			case '_unlink': {
+				const pathPtr = this.readArg(cpu, 0);
+				if (pathPtr === 0) {
+					this.setErrno(EINVAL);
+					this.returnCdecl(cpu, -1 >>> 0);
+					return true;
+				}
+				const posixPath = await this.resolvePosixPath(this.mem.readCString(pathPtr));
+				if (!(await this.kernel.fs.exists(posixPath))) {
+					this.setErrno(ENOENT);
+					this.returnCdecl(cpu, -1 >>> 0);
+					return true;
+				}
+				await this.kernel.fs.rm(posixPath);
+				this.returnCdecl(cpu, 0);
+				return true;
+			}
+
+			case 'rename': {
+				const oldPtr = this.readArg(cpu, 0);
+				const newPtr = this.readArg(cpu, 1);
+				if (oldPtr === 0 || newPtr === 0) {
+					this.setErrno(EINVAL);
+					this.returnCdecl(cpu, -1 >>> 0);
+					return true;
+				}
+				const oldPosix = await this.resolvePosixPath(this.mem.readCString(oldPtr));
+				const newPosix = await this.resolvePosixPath(this.mem.readCString(newPtr));
+				if (!(await this.kernel.fs.exists(oldPosix))) {
+					this.setErrno(ENOENT);
+					this.returnCdecl(cpu, -1 >>> 0);
+					return true;
+				}
+				await this.kernel.fs.rename(oldPosix, newPosix);
+				this.returnCdecl(cpu, 0);
+				return true;
+			}
+
+			case 'mkdir':
+			case '_mkdir': {
+				const pathPtr = this.readArg(cpu, 0);
+				if (pathPtr === 0) {
+					this.setErrno(EINVAL);
+					this.returnCdecl(cpu, -1 >>> 0);
+					return true;
+				}
+				const posixPath = await this.resolvePosixPath(this.mem.readCString(pathPtr));
+				if (await this.kernel.fs.exists(posixPath)) {
+					this.setErrno(EEXIST);
+					this.returnCdecl(cpu, -1 >>> 0);
+					return true;
+				}
+				await this.kernel.fs.mkdir(posixPath, { recursive: true });
+				this.returnCdecl(cpu, 0);
+				return true;
+			}
+
+			case 'stat':
+			case '_stat':
+			case '_stat32':
+			case '_stat64i32': {
+				const pathPtr = this.readArg(cpu, 0);
+				const bufPtr = this.readArg(cpu, 1);
+				if (pathPtr === 0 || bufPtr === 0) {
+					this.setErrno(EINVAL);
+					this.returnCdecl(cpu, -1 >>> 0);
+					return true;
+				}
+				const posixPath = await this.resolvePosixPath(this.mem.readCString(pathPtr));
+				if (!(await this.kernel.fs.exists(posixPath))) {
+					this.setErrno(ENOENT);
+					this.returnCdecl(cpu, -1 >>> 0);
+					return true;
+				}
+				const st = await this.kernel.fs.stat(posixPath);
+				// MSVC struct _stat (36 bytes):
+				// 0: st_dev(4), 4: st_ino(2), 6: st_mode(2), 8: st_nlink(2),
+				// 10: st_uid(2), 12: st_gid(2), 14: pad(2), 16: st_rdev(4),
+				// 20: st_size(4), 24: st_atime(4), 28: st_mtime(4), 32: st_ctime(4)
+				for (let k = 0; k < 36; k++) this.mem.writeU8(bufPtr + k, 0);
+				const mode = (st.isDirectory ? S_IFDIR : S_IFREG) | 0o666;
+				const mtimeSec = Math.floor(st.mtimeMs / 1000) >>> 0;
+				this.mem.writeU16(bufPtr + 6, mode);
+				this.mem.writeU16(bufPtr + 8, 1);
+				this.mem.writeU32(bufPtr + 20, st.size >>> 0);
+				this.mem.writeU32(bufPtr + 24, mtimeSec);
+				this.mem.writeU32(bufPtr + 28, mtimeSec);
+				this.mem.writeU32(bufPtr + 32, mtimeSec);
+				this.returnCdecl(cpu, 0);
+				return true;
+			}
+
+			case '_access':
+			case 'access': {
+				const pathPtr = this.readArg(cpu, 0);
+				if (pathPtr === 0) {
+					this.setErrno(EINVAL);
+					this.returnCdecl(cpu, -1 >>> 0);
+					return true;
+				}
+				const posixPath = await this.resolvePosixPath(this.mem.readCString(pathPtr));
+				const exists = await this.kernel.fs.exists(posixPath);
+				if (!exists) this.setErrno(ENOENT);
+				this.returnCdecl(cpu, exists ? 0 : (-1 >>> 0));
+				return true;
+			}
+
+			case '_fileno':
+			case 'fileno': {
+				const stream = this.streamsByPtr.get(this.readArg(cpu, 0));
+				this.returnCdecl(cpu, stream ? (stream.fd >>> 0) : (-1 >>> 0));
+				return true;
+			}
+
+			case '_isatty':
+			case 'isatty': {
+				const fd = this.readArg(cpu, 0) | 0;
+				this.returnCdecl(cpu, fd >= 0 && fd <= 2 ? 1 : 0);
+				return true;
+			}
+
+			case '_setmode': {
+				const fd = this.readArg(cpu, 0) | 0;
+				const newMode = this.readArg(cpu, 1) | 0;
+				const stream = this.streamsByFd.get(fd);
+				if (!stream) {
+					this.setErrno(EBADF);
+					this.returnCdecl(cpu, -1 >>> 0);
+					return true;
+				}
+				const prev = stream.mode;
+				stream.mode = newMode;
+				this.returnCdecl(cpu, prev >>> 0);
+				return true;
+			}
+
+			// ---- Environment, Locale, Signal, Time ----
+			case 'getenv': {
+				const namePtr = this.readArg(cpu, 0);
+				if (namePtr === 0) {
+					this.returnCdecl(cpu, 0);
+					return true;
+				}
+				const name = this.mem.readCString(namePtr);
+				let value = this.env.get(name);
+				if (value === undefined) {
+					const upper = name.toUpperCase();
+					for (const [k, v] of this.env.entries()) {
+						if (k.toUpperCase() === upper) {
+							value = v;
+							break;
+						}
+					}
+				}
+				if (value === undefined) {
+					this.returnCdecl(cpu, 0);
+					return true;
+				}
+				const cacheKey = `${name.toUpperCase()}=${value}`;
+				let ptr = this.envStringCache.get(cacheKey);
+				if (ptr === undefined) {
+					ptr = this.mem.allocStaticStringA(value);
+					this.envStringCache.set(cacheKey, ptr);
+				}
+				this.returnCdecl(cpu, ptr);
+				return true;
+			}
+
+			case 'localeconv': {
+				this.returnCdecl(cpu, this.ensureLconv());
+				return true;
+			}
+
+			case 'setlocale': {
+				this.returnCdecl(cpu, this.ensureLocaleCStr());
+				return true;
+			}
+
+			case 'signal': {
+				const sig = this.readArg(cpu, 0) | 0;
+				const handler = this.readArg(cpu, 1);
+				const prev = this.signalHandlers.get(sig) ?? 0;
+				this.signalHandlers.set(sig, handler);
+				this.returnCdecl(cpu, prev);
+				return true;
+			}
+
+			case 'strerror': {
+				const errNum = this.readArg(cpu, 0) | 0;
+				let ptr = this.strerrorCache.get(errNum);
+				if (ptr === undefined) {
+					const msg = ERRNO_MESSAGES[errNum] ?? `Unknown error (${errNum})`;
+					ptr = this.mem.allocStaticStringA(msg);
+					this.strerrorCache.set(errNum, ptr);
+				}
+				this.returnCdecl(cpu, ptr);
+				return true;
+			}
+
+			case 'time': {
+				const pTime = this.readArg(cpu, 0);
+				const sec = Math.floor(Date.now() / 1000) >>> 0;
+				if (pTime !== 0) this.mem.writeU32(pTime, sec);
+				this.returnCdecl(cpu, sec);
+				return true;
+			}
+
+			case 'clock': {
+				this.returnCdecl(cpu, (Date.now() - this.startTimeMs) >>> 0);
+				return true;
+			}
+
+			// ---- Numeric Conversion, Math, Random, Sort/Search ----
+			case 'atoi':
+			case 'atol': {
+				const ptr = this.readArg(cpu, 0);
+				const s = ptr === 0 ? '' : this.mem.readCString(ptr).trim();
+				const v = parseInt(s, 10);
+				this.returnCdecl(cpu, (Number.isNaN(v) ? 0 : v) >>> 0);
+				return true;
+			}
+
+			case 'atof': {
+				const ptr = this.readArg(cpu, 0);
+				const s = ptr === 0 ? '' : this.mem.readCString(ptr).trim();
+				const v = parseFloat(s);
+				cpu.fpuPush(Number.isNaN(v) ? 0 : v);
+				this.returnCdecl(cpu, 0);
+				return true;
+			}
+
+			case 'strtod': {
+				const ptr = this.readArg(cpu, 0);
+				const endPtr = this.readArg(cpu, 1);
+				const s = ptr === 0 ? '' : this.mem.readCString(ptr);
+				const m = /^\s*[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?/.exec(s);
+				const val = m ? parseFloat(m[0]) : 0;
+				if (endPtr !== 0) {
+					this.mem.writeU32(endPtr, (ptr + (m ? m[0].length : 0)) >>> 0);
+				}
+				cpu.fpuPush(Number.isNaN(val) ? 0 : val);
+				this.returnCdecl(cpu, 0);
+				return true;
+			}
+
+			case 'strtol': {
+				const val = this.parseCInteger(
+					this.readArg(cpu, 0),
+					this.readArg(cpu, 1),
+					this.readArg(cpu, 2) | 0,
+					false,
+				);
+				this.returnCdecl(cpu, val);
+				return true;
+			}
+
+			case 'strtoul': {
+				const val = this.parseCInteger(
+					this.readArg(cpu, 0),
+					this.readArg(cpu, 1),
+					this.readArg(cpu, 2) | 0,
+					true,
+				);
+				this.returnCdecl(cpu, val);
+				return true;
+			}
+
+			case 'abs':
+			case 'labs': {
+				this.returnCdecl(cpu, Math.abs(this.readArg(cpu, 0) | 0) >>> 0);
+				return true;
+			}
+
+			case 'srand': {
+				this.randSeed = this.readArg(cpu, 0) >>> 0;
+				this.returnCdecl(cpu, 0);
+				return true;
+			}
+
+			case 'rand': {
+				this.randSeed = (Math.imul(this.randSeed, 214013) + 2531011) >>> 0;
+				this.returnCdecl(cpu, (this.randSeed >>> 16) & 0x7fff);
+				return true;
+			}
+
+			case 'qsort': {
+				const base = this.readArg(cpu, 0);
+				const nmemb = this.readArg(cpu, 1);
+				const size = this.readArg(cpu, 2);
+				const compar = this.readArg(cpu, 3);
+				const retAddr = this.mem.readU32(cpu.esp);
+				cpu.esp = (cpu.esp + 4) >>> 0;
+
+				if (base !== 0 && nmemb > 1 && size > 0 && compar !== 0) {
+					const items: Uint8Array[] = [];
+					for (let i = 0; i < nmemb; i++) {
+						items.push(new Uint8Array(this.mem.readBytes((base + i * size) >>> 0, size)));
+					}
+					const tmpA = this.mem.heapAlloc(size, false);
+					const tmpB = this.mem.heapAlloc(size, false);
+					items.sort((a, b) => {
+						this.mem.writeBytes(tmpA, a);
+						this.mem.writeBytes(tmpB, b);
+						return cpu.callGuestCdecl(compar, [tmpA, tmpB], this.onHleThunk) | 0;
+					});
+					for (let i = 0; i < nmemb; i++) {
+						this.mem.writeBytes((base + i * size) >>> 0, items[i]);
+					}
+					this.mem.heapFree(tmpA);
+					this.mem.heapFree(tmpB);
+				}
+				cpu.eax = 0;
+				cpu.eip = retAddr >>> 0;
+				return true;
+			}
+
+			case 'bsearch': {
+				const key = this.readArg(cpu, 0);
+				const base = this.readArg(cpu, 1);
+				const nmemb = this.readArg(cpu, 2);
+				const size = this.readArg(cpu, 3);
+				const compar = this.readArg(cpu, 4);
+				const retAddr = this.mem.readU32(cpu.esp);
+				cpu.esp = (cpu.esp + 4) >>> 0;
+
+				let found = 0;
+				if (base !== 0 && nmemb > 0 && size > 0 && compar !== 0) {
+					let lo = 0;
+					let hi = nmemb - 1;
+					while (lo <= hi) {
+						const mid = (lo + hi) >>> 1;
+						const elemPtr = (base + mid * size) >>> 0;
+						const cmp = cpu.callGuestCdecl(compar, [key, elemPtr], this.onHleThunk) | 0;
+						if (cmp === 0) {
+							found = elemPtr;
+							break;
+						}
+						if (cmp < 0) hi = mid - 1;
+						else lo = mid + 1;
+					}
+				}
+				cpu.eax = found >>> 0;
+				cpu.eip = retAddr >>> 0;
+				return true;
+			}
+
+			// ---- Character Classification (ctype) ----
+			case 'tolower': {
+				const c = this.readArg(cpu, 0) & 0xff;
+				this.returnCdecl(cpu, isUpperCode(c) ? c + 32 : c);
+				return true;
+			}
+
+			case 'toupper': {
+				const c = this.readArg(cpu, 0) & 0xff;
+				this.returnCdecl(cpu, isLowerCode(c) ? c - 32 : c);
+				return true;
+			}
+
+			case 'isspace': {
+				this.returnCdecl(cpu, isSpaceCode(this.readArg(cpu, 0) & 0xff) ? 1 : 0);
+				return true;
+			}
+
+			case 'isdigit': {
+				this.returnCdecl(cpu, isDigitCode(this.readArg(cpu, 0) & 0xff) ? 1 : 0);
+				return true;
+			}
+
+			case 'isalpha': {
+				this.returnCdecl(cpu, isAlphaCode(this.readArg(cpu, 0) & 0xff) ? 1 : 0);
+				return true;
+			}
+
+			case 'isalnum': {
+				this.returnCdecl(cpu, isAlnumCode(this.readArg(cpu, 0) & 0xff) ? 1 : 0);
+				return true;
+			}
+
+			case 'islower': {
+				this.returnCdecl(cpu, isLowerCode(this.readArg(cpu, 0) & 0xff) ? 1 : 0);
+				return true;
+			}
+
+			case 'isupper': {
+				this.returnCdecl(cpu, isUpperCode(this.readArg(cpu, 0) & 0xff) ? 1 : 0);
+				return true;
+			}
+
+			case 'isxdigit': {
+				this.returnCdecl(cpu, isXdigitCode(this.readArg(cpu, 0) & 0xff) ? 1 : 0);
+				return true;
+			}
+
+			case 'isprint': {
+				this.returnCdecl(cpu, isPrintCode(this.readArg(cpu, 0) & 0xff) ? 1 : 0);
+				return true;
+			}
+
+			case 'iscntrl': {
+				this.returnCdecl(cpu, isCntrlCode(this.readArg(cpu, 0) & 0xff) ? 1 : 0);
+				return true;
+			}
+
+			case 'ispunct': {
+				this.returnCdecl(cpu, isPunctCode(this.readArg(cpu, 0) & 0xff) ? 1 : 0);
+				return true;
+			}
+
+			case 'isgraph': {
+				this.returnCdecl(cpu, isGraphCode(this.readArg(cpu, 0) & 0xff) ? 1 : 0);
+				return true;
+			}
+
+			// ---- Strings ----
+			case 'strlen': {
+				const ptr = this.readArg(cpu, 0);
+				this.returnCdecl(cpu, ptr === 0 ? 0 : this.mem.readCString(ptr).length);
+				return true;
+			}
+
+			case 'wcslen': {
+				const ptr = this.readArg(cpu, 0);
+				this.returnCdecl(cpu, ptr === 0 ? 0 : this.mem.readWString(ptr).length);
+				return true;
+			}
+
+			case 'strcpy': {
+				const dst = this.readArg(cpu, 0);
+				const src = this.readArg(cpu, 1);
+				this.mem.writeCString(dst, this.mem.readCString(src));
+				this.returnCdecl(cpu, dst);
+				return true;
+			}
+
+			case 'strncpy': {
+				const dst = this.readArg(cpu, 0);
+				const src = this.readArg(cpu, 1);
+				const n = this.readArg(cpu, 2);
+				const s = this.mem.readCString(src, n);
+				for (let i = 0; i < n; i++) {
+					this.mem.writeU8(dst + i, i < s.length ? s.charCodeAt(i) & 0xff : 0);
+				}
+				this.returnCdecl(cpu, dst);
+				return true;
+			}
+
+			case 'strcat': {
+				const dst = this.readArg(cpu, 0);
+				const src = this.readArg(cpu, 1);
+				this.mem.writeCString(dst, this.mem.readCString(dst) + this.mem.readCString(src));
+				this.returnCdecl(cpu, dst);
+				return true;
+			}
+
+			case 'strncat': {
+				const dst = this.readArg(cpu, 0);
+				const src = this.readArg(cpu, 1);
+				const n = this.readArg(cpu, 2);
+				const base = this.mem.readCString(dst);
+				const add = this.mem.readCString(src, n).slice(0, n);
+				this.mem.writeCString(dst, base + add);
+				this.returnCdecl(cpu, dst);
+				return true;
+			}
+
+			case 'strcmp':
+			case 'strcasecmp':
+			case 'stricmp':
+			case '_stricmp': {
+				const ci = fn !== 'strcmp';
+				let a = this.mem.readCString(this.readArg(cpu, 0));
+				let b = this.mem.readCString(this.readArg(cpu, 1));
+				if (ci) {
+					a = a.toLowerCase();
+					b = b.toLowerCase();
+				}
+				const diff = a < b ? -1 : a > b ? 1 : 0;
+				this.returnCdecl(cpu, diff >>> 0);
+				return true;
+			}
+
+			case 'strncmp':
+			case 'strncasecmp':
+			case 'strnicmp':
+			case '_strnicmp': {
+				const ci = fn !== 'strncmp';
+				const n = this.readArg(cpu, 2);
+				let a = this.mem.readCString(this.readArg(cpu, 0), n).slice(0, n);
+				let b = this.mem.readCString(this.readArg(cpu, 1), n).slice(0, n);
+				if (ci) {
+					a = a.toLowerCase();
+					b = b.toLowerCase();
+				}
+				const diff = a < b ? -1 : a > b ? 1 : 0;
+				this.returnCdecl(cpu, diff >>> 0);
+				return true;
+			}
+
+			case 'strchr':
+			case 'strrchr': {
+				const strPtr = this.readArg(cpu, 0);
+				const chCode = this.readArg(cpu, 1) & 0xff;
+				const s = this.mem.readCString(strPtr);
+				if (chCode === 0) {
+					this.returnCdecl(cpu, (strPtr + s.length) >>> 0);
+					return true;
+				}
+				const ch = String.fromCharCode(chCode);
+				const idx = fn === 'strrchr' ? s.lastIndexOf(ch) : s.indexOf(ch);
+				this.returnCdecl(cpu, idx >= 0 ? (strPtr + idx) >>> 0 : 0);
+				return true;
+			}
+
+			case 'strstr': {
+				const hPtr = this.readArg(cpu, 0);
+				const nPtr = this.readArg(cpu, 1);
+				const hay = this.mem.readCString(hPtr);
+				const needle = this.mem.readCString(nPtr);
+				const idx = hay.indexOf(needle);
+				this.returnCdecl(cpu, idx >= 0 ? (hPtr + idx) >>> 0 : 0);
+				return true;
+			}
+
+			case 'strdup':
+			case '_strdup': {
+				const srcPtr = this.readArg(cpu, 0);
+				if (srcPtr === 0) {
+					this.returnCdecl(cpu, 0);
+					return true;
+				}
+				const s = this.mem.readCString(srcPtr);
+				const copy = this.mem.heapAlloc(s.length + 1, false);
+				if (copy !== 0) this.mem.writeCString(copy, s);
+				this.returnCdecl(cpu, copy);
+				return true;
+			}
+
+			default:
+				return false;
+		}
+	}
+}

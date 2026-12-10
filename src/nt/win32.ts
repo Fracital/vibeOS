@@ -268,13 +268,10 @@ export class Win32Subsystem {
 					}
 				}
 				if (io.launchDesktopApp) {
-					const launched =
-						(await io.launchDesktopApp('wine-notepad', posixPath ? [posixPath] : [])) ||
-						(await io.launchDesktopApp('mousepad', posixPath ? [posixPath] : [])) ||
-						(await io.launchDesktopApp('text-editor', posixPath ? [posixPath] : []));
+					const launched = await io.launchDesktopApp('win2k-notepad', posixPath ? [posixPath] : []);
 					if (launched) {
 						const winTarget = posixPath ? this.kernel.objectManager.posixToWindows(posixPath) : '(new document)';
-						await io.write(`notepad.exe: opened ${winTarget} in Notepad\n`);
+						await io.write(`notepad.exe: launched Windows 2000 notepad.exe for ${winTarget}\n`);
 						return 0;
 					}
 				}
@@ -314,9 +311,9 @@ export class Win32Subsystem {
 
 			case 'taskmgr': {
 				if (io.launchDesktopApp) {
-					const launched = await io.launchDesktopApp('xfce4-taskmanager', []);
+					const launched = await io.launchDesktopApp('win2k-taskmgr', []);
 					if (launched) {
-						await io.write('taskmgr.exe: launched xfce4-taskmanager\n');
+						await io.write('taskmgr.exe: launched Windows 2000 taskmgr.exe\n');
 						return 0;
 					}
 				}
@@ -326,13 +323,50 @@ export class Win32Subsystem {
 			case 'winmine':
 			case 'minesweeper': {
 				if (io.launchDesktopApp) {
-					const launched = await io.launchDesktopApp('wine-winmine', []);
+					const launched = await io.launchDesktopApp('win2k-winmine', []);
 					if (launched) {
-						await io.write('winmine.exe: launched Minesweeper\n');
+						await io.write('winmine.exe: launched Windows 2000 winmine.exe\n');
 						return 0;
 					}
 				}
 				await io.write('winmine.exe: Minesweeper requires the vibeOS desktop GUI\n');
+				return 0;
+			}
+
+			case 'sol':
+			case 'solitaire': {
+				if (io.launchDesktopApp) {
+					const launched = await io.launchDesktopApp('win2k-sol', []);
+					if (launched) {
+						await io.write('sol.exe: launched Windows 2000 sol.exe\n');
+						return 0;
+					}
+				}
+				await io.write('sol.exe: Solitaire requires the vibeOS desktop GUI\n');
+				return 0;
+			}
+
+			case 'freecell': {
+				if (io.launchDesktopApp) {
+					const launched = await io.launchDesktopApp('win2k-freecell', []);
+					if (launched) {
+						await io.write('freecell.exe: launched Windows 2000 freecell.exe\n');
+						return 0;
+					}
+				}
+				await io.write('freecell.exe: FreeCell requires the vibeOS desktop GUI\n');
+				return 0;
+			}
+
+			case 'doom': {
+				if (io.launchDesktopApp) {
+					const launched = await io.launchDesktopApp('game-doom-win32', []);
+					if (launched) {
+						await io.write('doom.exe: launched Win32 DOOM (Freedoom Phase 1)\n');
+						return 0;
+					}
+				}
+				await io.write('doom.exe: DOOM requires the vibeOS desktop GUI\n');
 				return 0;
 			}
 
@@ -349,12 +383,9 @@ export class Win32Subsystem {
 					}
 				}
 				if (io.launchDesktopApp) {
-					const launched =
-						(await io.launchDesktopApp('wine-calc', [])) ||
-						(await io.launchDesktopApp('calculator', [])) ||
-						(await io.launchDesktopApp('galculator', []));
+					const launched = await io.launchDesktopApp('win2k-calc', []);
 					if (launched) {
-						await io.write('calc.exe: launched desktop calculator\n');
+						await io.write('calc.exe: launched Windows 2000 calc.exe\n');
 						return 0;
 					}
 				}
@@ -363,17 +394,12 @@ export class Win32Subsystem {
 			}
 
 			case 'winver': {
-				if (args.length === 0 && io.launchDesktopApp) {
-					const launched = await io.launchDesktopApp('wine-winver', []);
-					if (launched) return 0;
-				}
 				const sys = this.kernel.NtQuerySystemInformation().info;
 				const body = [
 					`${sys.productName}`,
 					`Version ${sys.version} (OS Build ${sys.buildNumber})`,
 					`Architecture: ${sys.architecture}`,
-					`Runtime: ${sys.unkernel.mode} (unkernel ${sys.unkernel.unkernelVersion})`,
-					`NTOSKRNL WASM: ${sys.unkernel.ntKernelWasmBuilt ? 'built' : 'not yet built'}`,
+					`Runtime: ${sys.unkernel.mode}`,
 					`Prefix: ${sys.winePrefix}`,
 				].join('\n');
 				await this.MessageBoxW('About LiberNT / Windows', body, io);
@@ -382,17 +408,13 @@ export class Win32Subsystem {
 
 			case 'regedit': {
 				if (args.length === 0 && io.launchDesktopApp) {
-					const launched = await io.launchDesktopApp('wine-regedit', []);
+					const launched = await io.launchDesktopApp('win2k-regedit', []);
 					if (launched) return 0;
 				}
 				return this.runRegedit(args, io);
 			}
 
 			case 'winecfg': {
-				if (args.length === 0 && io.launchDesktopApp) {
-					const launched = await io.launchDesktopApp('wine-winecfg', []);
-					if (launched) return 0;
-				}
 				return this.runWinecfg(args, io);
 			}
 
