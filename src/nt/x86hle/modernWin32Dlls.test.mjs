@@ -1,0 +1,483 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { registerHooks } from 'node:module';
+
+registerHooks({
+	resolve(specifier, context, next) {
+		if (specifier.startsWith('.') && !/\.[a-z]+$/.test(specifier)) {
+			return next(specifier + '.ts', context);
+		}
+		return next(specifier, context);
+	},
+});
+
+const { GuestMemory } = await import('./memory.ts');
+const { X86Cpu } = await import('./cpu.ts');
+const { HleImportRegistry } = await import('./peLoader.ts');
+const {
+	ModernWin32DllPack,
+	resolveApiSetDll,
+	S_OK,
+	S_FALSE,
+	E_OUTOFMEMORY,
+	RPC_S_OK,
+	RPC_S_INVALID_STRING_UUID,
+	SEC_E_OK,
+	CRYPT_STRING_BASE64,
+	CRYPT_STRING_NOCRLF,
+	CRYPT_STRING_HEXRAW,
+	CR_SUCCESS,
+	HIDP_STATUS_SUCCESS,
+	ERROR_SUCCESS,
+} = await import('./modernWin32Dlls.ts');
+
+function createHarness(options = {}) {
+	const mem = new GuestMemory(16, 64);
+	const cpu = new X86Cpu(mem);
+	const imports = new HleImportRegistry();
+	const pack = new ModernWin32DllPack({ imports, ...options });
+
+	function callStdcall(dll, fn, args = []) {
+		const espBefore = cpu.esp;
+		for (let i = args.length - 1; i >= 0; i--) {
+			cpu.esp = (cpu.esp - 4) >>> 0;
+			mem.writeU32(cpu.esp, args[i] >>> 0);
+		}
+		cpu.esp = (cpu.esp - 4) >>> 0;
+		mem.writeU32(cpu.esp, 0x0040_1000);
+		const handled = pack.dispatch(cpu, dll, fn);
+		assert.equal(handled, true, `Expected ${dll}!${fn} to be dispatched`);
+		assert.equal(cpu.eip, 0x0040_1000, `${dll}!${fn} should return to caller`);
+		assert.equal(cpu.esp, espBefore, `${dll}!${fn} stdcall stack balance mismatch`);
+		return cpu.eax >>> 0;
+	}
+
+	function callCdecl(dll, fn, args = []) {
+		const espBefore = cpu.esp;
+		for (let i = args.length - 1; i >= 0; i--) {
+			cpu.esp = (cpu.esp - 4) >>> 0;
+			mem.writeU32(cpu.esp, args[i] >>> 0);
+		}
+		cpu.esp = (cpu.esp - 4) >>> 0;
+		mem.writeU32(cpu.esp, 0x0040_2000);
+		const handled = pack.dispatch(cpu, dll, fn);
+		assert.equal(handled, true, `Expected ${dll}!${fn} to be dispatched`);
+		assert.equal(cpu.eip, 0x0040_2000, `${dll}!${fn} should return to caller`);
+		const expectedEsp = (espBefore - args.length * 4) >>> 0;
+		assert.equal(cpu.esp, expectedEsp, `${dll}!${fn} cdecl stack balance mismatch`);
+		cpu.esp = espBefore;
+		return cpu.eax >>> 0;
+	}
+
+	function callCdecl64(dll, fn, args = []) {
+		const low = callCdecl(dll, fn, args);
+		const high = cpu.edx >>> 0;
+		return (BigInt(high) << 32n) | BigInt(low);
+	}
+
+	function callCom(objAddr, slotIndex, extraArgs = []) {
+		const vtableAddr = mem.readU32(objAddr);
+		const thunkAddr = mem.readU32(vtableAddr + slotIndex * 4);
+		const entry = imports.resolve(thunkAddr);
+		assert.ok(entry, `COM vtable slot ${slotIndex} did not resolve to a registered thunk`);
+		return callStdcall(entry.dllName, entry.funcName, [objAddr, ...extraArgs]);
+	}
+
+	return { mem, cpu, imports, pack, callStdcall, callCdecl, callCdecl64, callCom };
+}
+
+test('resolveApiSetDll maps Windows API-Set forwarders to canonical HLE DLLs', () => {
+	assert.equal(resolveApiSetDll('api-ms-win-crt-runtime-l1-1-0.dll'), 'msvcrt.dll');
+	assert.equal(resolveApiSetDll('API-MS-WIN-CRT-HEAP-L1-1-0.DLL'), 'msvcrt.dll');
+	assert.equal(resolveApiSetDll('api-ms-win-core-shlwapi-legacy-l1-1-0.dll'), 'shlwapi.dll');
+	assert.equal(resolveApiSetDll('api-ms-win-downlevel-shlwapi-l1-1-0.dll'), 'shlwapi.dll');
+	assert.equal(resolveApiSetDll('api-ms-win-core-registry-l1-1-0.dll'), 'advapi32.dll');
+	assert.equal(resolveApiSetDll('api-ms-win-security-base-l1-1-0.dll'), 'advapi32.dll');
+	assert.equal(resolveApiSetDll('api-ms-win-eventing-provider-l1-1-0.dll'), 'advapi32.dll');
+	assert.equal(resolveApiSetDll('api-ms-win-service-management-l1-1-0.dll'), 'advapi32.dll');
+	assert.equal(resolveApiSetDll('api-ms-win-core-com-l1-1-0.dll'), 'ole32.dll');
+	assert.equal(resolveApiSetDll('api-ms-win-downlevel-ole32-l1-1-0.dll'), 'ole32.dll');
+	assert.equal(resolveApiSetDll('api-ms-win-core-version-l1-1-0.dll'), 'version.dll');
+	assert.equal(resolveApiSetDll('api-ms-win-core-psapi-l1-1-0.dll'), 'psapi.dll');
+	assert.equal(resolveApiSetDll('api-ms-win-core-synch-l1-2-0.dll'), 'kernel32.dll');
+	assert.equal(resolveApiSetDll('api-ms-win-downlevel-kernel32-l2-1-0.dll'), 'kernel32.dll');
+	assert.equal(resolveApiSetDll('ext-ms-win-ntuser-window-l1-1-0.dll'), 'kernel32.dll');
+	// Non-API-set names remain unchanged
+	assert.equal(resolveApiSetDll('user32.dll'), 'user32.dll');
+	assert.equal(resolveApiSetDll('Kernel32.DLL'), 'Kernel32.DLL');
+	assert.equal(resolveApiSetDll('my_custom.dll'), 'my_custom.dll');
+});
+
+test('rpcrt4.dll UuidCreate, UuidToStringW, UuidFromStringW, UuidEqual, UuidIsNil, RpcStringFreeW', () => {
+	const { mem, callStdcall } = createHarness();
+	const uuid1 = mem.heapAlloc(16, true);
+	const uuid2 = mem.heapAlloc(16, true);
+	const strPtrOut = mem.heapAlloc(4, true);
+	const statusOut = mem.heapAlloc(4, true);
+
+	// Nil check before creation
+	assert.equal(callStdcall('rpcrt4.dll', 'UuidIsNil', [uuid1, statusOut]), 1);
+	assert.equal(mem.readU32(statusOut), RPC_S_OK);
+
+	// Generate UUID v4
+	assert.equal(callStdcall('rpcrt4.dll', 'UuidCreate', [uuid1]), RPC_S_OK);
+	assert.equal(callStdcall('rpcrt4.dll', 'UuidIsNil', [uuid1, statusOut]), 0);
+
+	// Format to UTF-16LE string
+	assert.equal(callStdcall('rpcrt4.dll', 'UuidToStringW', [uuid1, strPtrOut]), RPC_S_OK);
+	const wstrAddr = mem.readU32(strPtrOut);
+	assert.ok(wstrAddr !== 0);
+	const uuidStr = mem.readWString(wstrAddr, 64);
+	assert.match(uuidStr, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+
+	// Parse back and verify equality
+	assert.equal(callStdcall('rpcrt4.dll', 'UuidFromStringW', [wstrAddr, uuid2]), RPC_S_OK);
+	assert.equal(callStdcall('rpcrt4.dll', 'UuidEqual', [uuid1, uuid2, statusOut]), 1);
+	assert.equal(callStdcall('rpcrt4.dll', 'UuidCompare', [uuid1, uuid2, statusOut]), 0);
+
+	// Invalid UUID string returns RPC_S_INVALID_STRING_UUID
+	const badStr = mem.allocStaticStringA('not-a-uuid');
+	assert.equal(callStdcall('rpcrt4.dll', 'UuidFromStringA', [badStr, uuid2]), RPC_S_INVALID_STRING_UUID);
+
+	// Free RPC string
+	assert.equal(callStdcall('rpcrt4.dll', 'RpcStringFreeW', [strPtrOut]), RPC_S_OK);
+	assert.equal(mem.readU32(strPtrOut), 0);
+});
+
+test('crypt32.dll CryptProtectData and CryptUnprotectData DPAPI round-trip with entropy and description', () => {
+	const { mem, callStdcall } = createHarness();
+	const secret = new TextEncoder().encode('Supermium-DPAPI-Secret-Key-12345!');
+	const entropyBytes = new TextEncoder().encode('extra-salt');
+	const wrongEntropyBytes = new TextEncoder().encode('wrong-salt');
+
+	const secretBuf = mem.heapAlloc(secret.length, false);
+	mem.writeBytes(secretBuf, secret);
+	const inBlob = mem.heapAlloc(8, true);
+	mem.writeU32(inBlob, secret.length);
+	mem.writeU32(inBlob + 4, secretBuf);
+
+	const entBuf = mem.heapAlloc(entropyBytes.length, false);
+	mem.writeBytes(entBuf, entropyBytes);
+	const entBlob = mem.heapAlloc(8, true);
+	mem.writeU32(entBlob, entropyBytes.length);
+	mem.writeU32(entBlob + 4, entBuf);
+
+	const wrongEntBuf = mem.heapAlloc(wrongEntropyBytes.length, false);
+	mem.writeBytes(wrongEntBuf, wrongEntropyBytes);
+	const wrongEntBlob = mem.heapAlloc(8, true);
+	mem.writeU32(wrongEntBlob, wrongEntropyBytes.length);
+	mem.writeU32(wrongEntBlob + 4, wrongEntBuf);
+
+	const descrIn = mem.allocStaticStringW('Browser Cookie Key');
+	const protectedBlob = mem.heapAlloc(8, true);
+	const unprotectedBlob = mem.heapAlloc(8, true);
+	const descrOutPtr = mem.heapAlloc(4, true);
+
+	assert.equal(
+		callStdcall('crypt32.dll', 'CryptProtectData', [inBlob, descrIn, entBlob, 0, 0, 0, protectedBlob]),
+		1,
+	);
+	const encLen = mem.readU32(protectedBlob);
+	const encPtr = mem.readU32(protectedBlob + 4);
+	assert.ok(encLen > secret.length);
+	assert.ok(encPtr !== 0);
+
+	// Wrong entropy must fail integrity check
+	assert.equal(
+		callStdcall('crypt32.dll', 'CryptUnprotectData', [protectedBlob, 0, wrongEntBlob, 0, 0, 0, unprotectedBlob]),
+		0,
+	);
+
+	// Matching entropy succeeds and recovers plaintext + description
+	assert.equal(
+		callStdcall('crypt32.dll', 'CryptUnprotectData', [protectedBlob, descrOutPtr, entBlob, 0, 0, 0, unprotectedBlob]),
+		1,
+	);
+	const decLen = mem.readU32(unprotectedBlob);
+	const decPtr = mem.readU32(unprotectedBlob + 4);
+	assert.equal(decLen, secret.length);
+	assert.deepEqual(mem.readBytes(decPtr, decLen), secret);
+	assert.equal(mem.readWString(mem.readU32(descrOutPtr), 128), 'Browser Cookie Key');
+});
+
+test('crypt32.dll CryptBinaryToStringA and CryptStringToBinaryA base64 & hex round-trip', () => {
+	const { mem, callStdcall } = createHarness();
+	const payload = new Uint8Array([0x00, 0x01, 0x02, 0xfe, 0xff, 0x48, 0x65, 0x6c, 0x6c, 0x6f]);
+	const binIn = mem.heapAlloc(payload.length, false);
+	mem.writeBytes(binIn, payload);
+	const cchPtr = mem.heapAlloc(4, true);
+
+	// Query required base64 string length
+	const flags = CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF;
+	assert.equal(callStdcall('crypt32.dll', 'CryptBinaryToStringA', [binIn, payload.length, flags, 0, cchPtr]), 1);
+	const neededChars = mem.readU32(cchPtr);
+	assert.ok(neededChars > payload.length);
+
+	// Encode to base64
+	const strBuf = mem.heapAlloc(neededChars, true);
+	assert.equal(callStdcall('crypt32.dll', 'CryptBinaryToStringA', [binIn, payload.length, flags, strBuf, cchPtr]), 1);
+	const b64 = mem.readCString(strBuf, neededChars);
+	assert.equal(b64, Buffer.from(payload).toString('base64'));
+	assert.equal(mem.readU32(cchPtr), b64.length);
+
+	// Decode base64 back to binary
+	const cbBinPtr = mem.heapAlloc(4, true);
+	assert.equal(callStdcall('crypt32.dll', 'CryptStringToBinaryA', [strBuf, 0, CRYPT_STRING_BASE64, 0, cbBinPtr, 0, 0]), 1);
+	assert.equal(mem.readU32(cbBinPtr), payload.length);
+
+	const binOut = mem.heapAlloc(payload.length, true);
+	assert.equal(callStdcall('crypt32.dll', 'CryptStringToBinaryA', [strBuf, 0, CRYPT_STRING_BASE64, binOut, cbBinPtr, 0, 0]), 1);
+	assert.deepEqual(mem.readBytes(binOut, payload.length), payload);
+
+	// Hex round-trip
+	assert.equal(callStdcall('crypt32.dll', 'CryptBinaryToStringA', [binIn, payload.length, CRYPT_STRING_HEXRAW, 0, cchPtr]), 1);
+	const hexBuf = mem.heapAlloc(mem.readU32(cchPtr), true);
+	assert.equal(callStdcall('crypt32.dll', 'CryptBinaryToStringA', [binIn, payload.length, CRYPT_STRING_HEXRAW, hexBuf, cchPtr]), 1);
+	assert.equal(mem.readCString(hexBuf, 64), '000102feff48656c6c6f');
+});
+
+test('crypt32.dll certificate store enumeration and chain verification', () => {
+	const { mem, callStdcall } = createHarness();
+	const rootName = mem.allocStaticStringW('ROOT');
+	const store = callStdcall('crypt32.dll', 'CertOpenSystemStoreW', [0, rootName]);
+	assert.ok(store !== 0);
+
+	const cert = callStdcall('crypt32.dll', 'CertEnumCertificatesInStore', [store, 0]);
+	assert.ok(cert !== 0);
+
+	const nameBuf = mem.heapAlloc(128, true);
+	const chars = callStdcall('crypt32.dll', 'CertGetNameStringW', [cert, 4, 0, 0, nameBuf, 64]);
+	assert.ok(chars > 1);
+	assert.ok(mem.readWString(nameBuf, 64).includes('vibeOS'));
+
+	const chainPtrOut = mem.heapAlloc(4, true);
+	assert.equal(callStdcall('crypt32.dll', 'CertGetCertificateChain', [0, cert, 0, store, 0, 0, 0, chainPtrOut]), 1);
+	const chainAddr = mem.readU32(chainPtrOut);
+	assert.ok(chainAddr !== 0);
+
+	const policyStatus = mem.heapAlloc(16, true);
+	mem.writeU32(policyStatus, 16);
+	mem.writeU32(policyStatus + 4, 0x1234);
+	assert.equal(callStdcall('crypt32.dll', 'CertVerifyCertificateChainPolicy', [1, chainAddr, 0, policyStatus]), 1);
+	assert.equal(mem.readU32(policyStatus + 4), 0);
+
+	callStdcall('crypt32.dll', 'CertFreeCertificateChain', [chainAddr]);
+	assert.equal(callStdcall('crypt32.dll', 'CertFreeCertificateContext', [cert]), 1);
+	assert.equal(callStdcall('crypt32.dll', 'CertCloseStore', [store, 0]), 1);
+});
+
+test('userenv.dll GetUserProfileDirectoryW and CreateEnvironmentBlock', () => {
+	const { mem, callStdcall } = createHarness();
+	const sizePtr = mem.heapAlloc(4, true);
+	mem.writeU32(sizePtr, 0);
+
+	// Size query fails with required length written
+	assert.equal(callStdcall('userenv.dll', 'GetUserProfileDirectoryW', [0, 0, sizePtr]), 0);
+	const needed = mem.readU32(sizePtr);
+	assert.equal(needed, 'C:\\Users\\User'.length + 1);
+
+	const dirBuf = mem.heapAlloc(needed * 2, true);
+	assert.equal(callStdcall('userenv.dll', 'GetUserProfileDirectoryW', [0, dirBuf, sizePtr]), 1);
+	assert.equal(mem.readWString(dirBuf, needed), 'C:\\Users\\User');
+
+	// Environment block
+	const envPtrOut = mem.heapAlloc(4, true);
+	assert.equal(callStdcall('userenv.dll', 'CreateEnvironmentBlock', [envPtrOut, 0, 0]), 1);
+	const envBlock = mem.readU32(envPtrOut);
+	assert.ok(envBlock !== 0);
+	const firstEntry = mem.readWString(envBlock, 256);
+	assert.ok(firstEntry.includes('='), `Expected KEY=VALUE env entry, got ${firstEntry}`);
+	assert.equal(callStdcall('userenv.dll', 'DestroyEnvironmentBlock', [envBlock]), 1);
+});
+
+test('hid.dll HidD_GetHidGuid, HidD_GetAttributes, HidP_GetCaps', () => {
+	const { mem, callStdcall } = createHarness();
+	const guidBuf = mem.heapAlloc(16, true);
+	callStdcall('hid.dll', 'HidD_GetHidGuid', [guidBuf]);
+
+	// {4D1E55B2-F16F-11CF-88CB-001111000030}
+	assert.equal(mem.readU32(guidBuf + 0), 0x4d1e_55b2);
+	assert.equal(mem.readU16(guidBuf + 4), 0xf16f);
+	assert.equal(mem.readU16(guidBuf + 6), 0x11cf);
+	assert.deepEqual(mem.readBytes(guidBuf + 8, 8), new Uint8Array([0x88, 0xcb, 0x00, 0x11, 0x11, 0x00, 0x00, 0x30]));
+
+	const attrBuf = mem.heapAlloc(12, true);
+	assert.equal(callStdcall('hid.dll', 'HidD_GetAttributes', [1, attrBuf]), 1);
+	assert.equal(mem.readU32(attrBuf), 12);
+
+	const ppData = mem.heapAlloc(4, true);
+	assert.equal(callStdcall('hid.dll', 'HidD_GetPreparsedData', [1, ppData]), 1);
+	const preparsed = mem.readU32(ppData);
+	assert.ok(preparsed !== 0);
+
+	const capsBuf = mem.heapAlloc(64, true);
+	assert.equal(callStdcall('hid.dll', 'HidP_GetCaps', [preparsed, capsBuf]), HIDP_STATUS_SUCCESS);
+	assert.equal(mem.readU16(capsBuf + 2), 1); // Generic Desktop usage page
+	assert.equal(callStdcall('hid.dll', 'HidD_FreePreparsedData', [preparsed]), 1);
+});
+
+test('urlmon.dll ObtainUserAgentString, IsValidURL, FindMimeFromData, CoInternetCreateSecurityManager', () => {
+	const { mem, callStdcall, callCom } = createHarness();
+	const cbSizePtr = mem.heapAlloc(4, true);
+	mem.writeU32(cbSizePtr, 4);
+
+	// Buffer too small returns E_OUTOFMEMORY and writes required length
+	assert.equal(callStdcall('urlmon.dll', 'ObtainUserAgentString', [0, 0, cbSizePtr]), E_OUTOFMEMORY);
+	const needed = mem.readU32(cbSizePtr);
+	assert.ok(needed > 20);
+
+	const uaBuf = mem.heapAlloc(needed, true);
+	assert.equal(callStdcall('urlmon.dll', 'ObtainUserAgentString', [0, uaBuf, cbSizePtr]), S_OK);
+	const ua = mem.readCString(uaBuf, needed);
+	assert.ok(ua.startsWith('Mozilla/5.0'), `Unexpected User-Agent: ${ua}`);
+
+	// IsValidURL
+	const validUrl = mem.allocStaticStringW('https://example.com/index.html');
+	const invalidUrl = mem.allocStaticStringW('not a url');
+	assert.equal(callStdcall('urlmon.dll', 'IsValidURL', [0, validUrl, 0]), S_OK);
+	assert.equal(callStdcall('urlmon.dll', 'IsValidURL', [0, invalidUrl, 0]), S_FALSE);
+
+	// FindMimeFromData
+	const htmlBytes = new TextEncoder().encode('<!DOCTYPE html><html></html>');
+	const htmlBuf = mem.heapAlloc(htmlBytes.length, false);
+	mem.writeBytes(htmlBuf, htmlBytes);
+	const mimeOutPtr = mem.heapAlloc(4, true);
+	assert.equal(
+		callStdcall('urlmon.dll', 'FindMimeFromData', [0, 0, htmlBuf, htmlBytes.length, 0, 0, mimeOutPtr, 0]),
+		S_OK,
+	);
+	assert.equal(mem.readWString(mem.readU32(mimeOutPtr), 64), 'text/html');
+
+	// CoInternetCreateSecurityManager COM MapUrlToZone (slot 5)
+	const ppSM = mem.heapAlloc(4, true);
+	assert.equal(callStdcall('urlmon.dll', 'CoInternetCreateSecurityManager', [0, ppSM, 0]), S_OK);
+	const smObj = mem.readU32(ppSM);
+	const zoneOut = mem.heapAlloc(4, true);
+	assert.equal(callCom(smObj, 5, [validUrl, zoneOut, 0]), S_OK);
+	assert.equal(mem.readU32(zoneOut), 3); // URLZONE_INTERNET
+	callCom(smObj, 2); // Release
+});
+
+test('uiautomationcore.dll UiaClientsAreListening, UiaHostProviderFromHwnd, UiaLookupId', () => {
+	const { mem, callStdcall } = createHarness();
+	assert.equal(callStdcall('uiautomationcore.dll', 'UiaClientsAreListening', []), 0);
+
+	const ppProv = mem.heapAlloc(4, true);
+	assert.equal(callStdcall('uiautomationcore.dll', 'UiaHostProviderFromHwnd', [0x1234, ppProv]), S_OK);
+	assert.ok(mem.readU32(ppProv) !== 0);
+
+	const guid = mem.heapAlloc(16, true);
+	mem.writeU32(guid, 0x1122_3344);
+	const id1 = callStdcall('uiautomationcore.dll', 'UiaLookupId', [1, guid]);
+	const id2 = callStdcall('uiautomationcore.dll', 'UiaLookupId', [1, guid]);
+	assert.ok(id1 > 0);
+	assert.equal(id1, id2);
+});
+
+test('secur32.dll, ncrypt.dll, cfgmgr32.dll, propsys.dll, oleacc.dll basic workflows', () => {
+	const { mem, callStdcall, callCom } = createHarness();
+
+	// secur32 / sspicli
+	const pkgCount = mem.heapAlloc(4, true);
+	const pkgInfoPtr = mem.heapAlloc(4, true);
+	assert.equal(callStdcall('sspicli.dll', 'EnumerateSecurityPackagesW', [pkgCount, pkgInfoPtr]), SEC_E_OK);
+	assert.ok(mem.readU32(pkgCount) >= 3);
+	assert.equal(callStdcall('secur32.dll', 'FreeContextBuffer', [mem.readU32(pkgInfoPtr)]), SEC_E_OK);
+
+	// ncrypt
+	const hProvOut = mem.heapAlloc(4, true);
+	const hKeyOut = mem.heapAlloc(4, true);
+	assert.equal(callStdcall('ncrypt.dll', 'NCryptOpenStorageProvider', [hProvOut, 0, 0]), ERROR_SUCCESS);
+	const hProv = mem.readU32(hProvOut);
+	const alg = mem.allocStaticStringW('RSA');
+	const keyName = mem.allocStaticStringW('test-key');
+	assert.equal(callStdcall('ncrypt.dll', 'NCryptCreatePersistedKey', [hProv, hKeyOut, alg, keyName, 0, 0]), ERROR_SUCCESS);
+	const hKey = mem.readU32(hKeyOut);
+	assert.equal(callStdcall('ncrypt.dll', 'NCryptFinalizeKey', [hKey, 0]), ERROR_SUCCESS);
+	const sigLenOut = mem.heapAlloc(4, true);
+	assert.equal(callStdcall('ncrypt.dll', 'NCryptSignHash', [hKey, 0, 0, 0, 0, 0, sigLenOut, 0]), ERROR_SUCCESS);
+	assert.equal(mem.readU32(sigLenOut), 256);
+	assert.equal(callStdcall('ncrypt.dll', 'NCryptFreeObject', [hKey]), ERROR_SUCCESS);
+
+	// cfgmgr32
+	const listSizeOut = mem.heapAlloc(4, true);
+	assert.equal(callStdcall('cfgmgr32.dll', 'CM_Get_Device_Interface_List_SizeW', [listSizeOut, 0, 0, 0]), CR_SUCCESS);
+	assert.equal(mem.readU32(listSizeOut), 1);
+
+	// propsys + IPropertyStore COM
+	const pkey = mem.heapAlloc(20, true);
+	const propName = mem.allocStaticStringW('System.AppUserModel.ID');
+	assert.equal(callStdcall('propsys.dll', 'PSGetPropertyKeyFromName', [propName, pkey]), S_OK);
+	const pvIn = mem.heapAlloc(16, true);
+	const pvVal = mem.allocStaticStringW('Supermium.Browser');
+	assert.equal(callStdcall('propsys.dll', 'InitPropVariantFromString', [pvVal, pvIn]), S_OK);
+	const ppStore = mem.heapAlloc(4, true);
+	assert.equal(callStdcall('propsys.dll', 'PSCreateMemoryPropertyStore', [0, ppStore]), S_OK);
+	const storeObj = mem.readU32(ppStore);
+	assert.equal(callCom(storeObj, 6, [pkey, pvIn]), S_OK); // SetValue
+	const pvOut = mem.heapAlloc(16, true);
+	assert.equal(callCom(storeObj, 5, [pkey, pvOut]), S_OK); // GetValue
+	const strAllocOut = mem.heapAlloc(4, true);
+	assert.equal(callStdcall('propsys.dll', 'PropVariantToStringAlloc', [pvOut, strAllocOut]), S_OK);
+	assert.equal(mem.readWString(mem.readU32(strAllocOut), 128), 'Supermium.Browser');
+	callCom(storeObj, 2); // Release
+
+	// oleacc
+	const ppAcc = mem.heapAlloc(4, true);
+	assert.equal(callStdcall('oleacc.dll', 'AccessibleObjectFromWindow', [0x100, 0, 0, ppAcc]), S_OK);
+	assert.ok(mem.readU32(ppAcc) !== 0);
+	assert.equal(callStdcall('oleacc.dll', 'GetProcessHandleFromHwnd', [0x100]), 0xffff_ffff);
+});
+
+test('msvcp140.dll and vcruntime140.dll concurrency, perf counter, mutex, and exception helpers', () => {
+	const { mem, callCdecl, callCdecl64, callStdcall } = createHarness({ hardwareConcurrency: 8 });
+
+	assert.equal(callCdecl('msvcp140.dll', '_Thrd_hardware_concurrency'), 8);
+	assert.ok(callCdecl('msvcp140.dll', '_Thrd_id') > 0);
+
+	const freq = callCdecl64('msvcp140.dll', '_Query_perf_frequency');
+	assert.equal(freq, 10_000_000n);
+
+	const t1 = callCdecl64('msvcp140.dll', '_Query_perf_counter');
+	const t2 = callCdecl64('msvcp140.dll', '_Query_perf_counter');
+	assert.ok(t1 > 0n);
+	assert.ok(t2 >= t1);
+
+	const xticks = callCdecl64('msvcp140.dll', '_Xtime_get_ticks');
+	assert.ok(xticks > 1_700_000_000_0000000n);
+
+	// Mutex & condvar lifecycle
+	const mtx = mem.heapAlloc(48, true);
+	assert.equal(callCdecl('msvcp140.dll', '_Mtx_init_in_situ', [mtx, 1]), 0);
+	assert.equal(callCdecl('msvcp140.dll', '_Mtx_lock', [mtx]), 0);
+	assert.equal(callCdecl('msvcp140.dll', '_Mtx_unlock', [mtx]), 0);
+	assert.equal(callCdecl('msvcp140.dll', '_Mtx_destroy_in_situ', [mtx]), 0);
+
+	const cnd = mem.heapAlloc(48, true);
+	assert.equal(callCdecl('msvcp140.dll', '_Cnd_init_in_situ', [cnd]), 0);
+	assert.equal(callCdecl('msvcp140.dll', '_Cnd_signal', [cnd]), 0);
+	assert.equal(callCdecl('msvcp140.dll', '_Cnd_broadcast', [cnd]), 0);
+	assert.equal(callCdecl('msvcp140.dll', '_Cnd_destroy_in_situ', [cnd]), 0);
+
+	// vcruntime140 exception & RTTI helpers
+	assert.equal(callCdecl('vcruntime140.dll', '__CxxFrameHandler3', [0, 0, 0, 0]), 1);
+	assert.equal(callCdecl('vcruntime140_1.dll', '__CxxFrameHandler4', [0, 0, 0, 0]), 1);
+	assert.equal(callCdecl('vcruntime140.dll', '__uncaught_exceptions'), 0);
+
+	const excFrom = mem.heapAlloc(8, true);
+	const excTo = mem.heapAlloc(8, true);
+	const msgAddr = mem.allocStaticStringA('std::runtime_error');
+	mem.writeU32(excFrom, msgAddr);
+	mem.writeU8(excFrom + 4, 1);
+	callCdecl('vcruntime140.dll', '__std_exception_copy', [excFrom, excTo]);
+	const copiedPtr = mem.readU32(excTo);
+	assert.ok(copiedPtr !== 0 && copiedPtr !== msgAddr);
+	assert.equal(mem.readCString(copiedPtr, 64), 'std::runtime_error');
+	callCdecl('vcruntime140.dll', '__std_exception_destroy', [excTo]);
+	assert.equal(mem.readU32(excTo), 0);
+
+	// _CxxThrowException is stdcall (2 args)
+	assert.equal(callStdcall('vcruntime140.dll', '_CxxThrowException', [0x1234, 0]), 0);
+	const curExcSlot = callCdecl('vcruntime140.dll', '__current_exception');
+	assert.equal(mem.readU32(curExcSlot), 0x1234);
+});

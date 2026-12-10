@@ -38,6 +38,28 @@ const RUNNER_HANDSHAKE_TIMEOUT_MS = 12000;
 const DEFAULT_REMOTE_CHUNK_SIZE = 262_144;
 const REMOTE_MAIN_CACHE_MAX_CHUNKS = 128;
 
+function hasVds1Magic(buf: ArrayBuffer): boolean {
+	if (buf.byteLength < 4) return false;
+	const hdr = new Uint8Array(buf, 0, 4);
+	return hdr[0] === 0x56 && hdr[1] === 0x44 && hdr[2] === 0x53 && hdr[3] === 0x31;
+}
+
+export async function decompressVdsSnapshot(buf: ArrayBuffer): Promise<ArrayBuffer> {
+	if (hasVds1Magic(buf)) {
+		return buf;
+	}
+	const { brotliDecode } = await import('../../dos/brotliDecode');
+	const decoded = brotliDecode(new Uint8Array(buf));
+	const out =
+		decoded.byteOffset === 0 && decoded.byteLength === decoded.buffer.byteLength
+			? (decoded.buffer as ArrayBuffer)
+			: decoded.slice().buffer;
+	if (!hasVds1Magic(out)) {
+		throw new Error('Decompressed vibeDOS snapshot does not start with VDS1 magic.');
+	}
+	return out;
+}
+
 interface VibeDosOriginTarget {
 	origin: string;
 	url: string;
@@ -487,7 +509,7 @@ export class VibeDosSession implements VmSession {
 	async start(
 		screenContainer: HTMLElement,
 		callbacks: VmSessionCallbacks = {},
-		_options?: { cold?: boolean }
+		options?: { cold?: boolean }
 	): Promise<void> {
 		this.callbacks = callbacks;
 		this.screenContainer = screenContainer;
@@ -503,7 +525,8 @@ export class VibeDosSession implements VmSession {
 		activeVmSessions.set(this.vmId, this);
 		vibeBoxStore.setState(this.vmId, 'running');
 		this.registerProcess();
-		this.callbacks.onProgress?.(`Loading ${this.config.name} (vibeDOS)...`, 0.05);
+		const displayName = this.config.name.replace(/\s*\(vibeDOS\)\s*$/i, '').trim() || this.config.name;
+		this.callbacks.onProgress?.(`Loading ${displayName}...`, 0.05);
 
 		try {
 			const hdaIsStreamed = isStreamedRemoteSlot(this.config.storage.hda);
@@ -720,22 +743,20 @@ export class VibeDosSession implements VmSession {
 					: defaultEnable3d(this.config));
 
 			let stateBytes: ArrayBuffer | null = null;
-			if (this.config.stateImageUrl && !this.config.bootMenu) {
+			if (!options?.cold && this.config.stateImageUrl && !this.config.bootMenu) {
 				try {
 					const stateUrl = assetUrl(this.config.stateImageUrl);
 					const res = await fetch(stateUrl, { signal: abort.signal });
 					if (res.ok) {
 						const buf = await res.arrayBuffer();
-						if (buf.byteLength >= 24) {
-							const hdr = new Uint8Array(buf, 0, 4);
-							if (hdr[0] === 0x56 && hdr[1] === 0x44 && hdr[2] === 0x53 && hdr[3] === 0x31) {
-								stateBytes = buf;
-								transfer.push(buf);
-							}
+						const raw = await decompressVdsSnapshot(buf);
+						if (raw.byteLength >= 24) {
+							stateBytes = raw;
+							transfer.push(raw);
 						}
 					}
 				} catch {
-					// Fall back silently to cold boot if snapshot fetch fails or is unavailable.
+					// Fall back silently to cold boot if snapshot fetch or decode fails.
 				}
 			}
 
@@ -1289,31 +1310,6 @@ export class VibeDosSession implements VmSession {
 		return this.lastScreenshotDataUrl ?? this.lastPreviewDataUrl;
 	}
 
-	private async ensureRawSnapshotBytes(buf: ArrayBuffer): Promise<ArrayBuffer> {
-		if (buf.byteLength >= 4) {
-			const hdr = new Uint8Array(buf, 0, 4);
-			if (hdr[0] === 0x56 && hdr[1] === 0x44 && hdr[2] === 0x53 && hdr[3] === 0x31) {
-				return buf;
-			}
-		}
-		if (typeof DecompressionStream === 'function') {
-			try {
-				const ds = new DecompressionStream('brotli' as CompressionFormat);
-				const stream = new Blob([buf]).stream().pipeThrough(ds);
-				const decompressed = await new Response(stream).arrayBuffer();
-				if (decompressed.byteLength >= 4) {
-					const hdr = new Uint8Array(decompressed, 0, 4);
-					if (hdr[0] === 0x56 && hdr[1] === 0x44 && hdr[2] === 0x53 && hdr[3] === 0x31) {
-						return decompressed;
-					}
-				}
-			} catch {
-				// Fall through and let restoreVibeDosSnapshot report the format error.
-			}
-		}
-		return buf;
-	}
-
 	saveState(): Promise<ArrayBuffer> {
 		if (!this.port || this.destroyed) {
 			return Promise.reject(new Error('vibeDOS session is not running.'));
@@ -1343,7 +1339,7 @@ export class VibeDosSession implements VmSession {
 		if (!this.port || this.destroyed) {
 			throw new Error('vibeDOS session is not running.');
 		}
-		const raw = await this.ensureRawSnapshotBytes(buf);
+		const raw = await decompressVdsSnapshot(buf);
 		if (!this.port || this.destroyed) {
 			throw new Error('vibeDOS session is not running.');
 		}

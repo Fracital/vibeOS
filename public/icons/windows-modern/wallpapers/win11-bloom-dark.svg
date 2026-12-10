@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <radialGradient id="bloomDarkBg" cx="50%" cy="50%" r="65%">
+      <stop offset="0%" stop-color="#0B1D3A"/>
+      <stop offset="55%" stop-color="#061024"/>
+      <stop offset="100%" stop-color="#02060F"/>
+    </radialGradient>
+    <linearGradient id="dp1" x1="10%" y1="0%" x2="90%" y2="100%">
+      <stop offset="0%" stop-color="#2DA8FF"/>
+      <stop offset="50%" stop-color="#1452C9"/>
+      <stop offset="100%" stop-color="#081C59"/>
+    </linearGradient>
+    <linearGradient id="dp2" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#091D54"/>
+      <stop offset="52%" stop-color="#1E6BF2"/>
+      <stop offset="100%" stop-color="#5AC8FF"/>
+    </linearGradient>
+    <linearGradient id="dp3" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#48BFFF"/>
+      <stop offset="55%" stop-color="#1A61E0"/>
+      <stop offset="100%" stop-color="#0B2770"/>
+    </linearGradient>
+    <linearGradient id="dp4" x1="100%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#76DAFF"/>
+      <stop offset="48%" stop-color="#227CF2"/>
+      <stop offset="100%" stop-color="#0C2975"/>
+    </linearGradient>
+    <filter id="darkGlow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="14" stdDeviation="28" flood-color="#000614" flood-opacity="0.62"/>
+    </filter>
+  </defs>
+  <rect width="1920" height="1080" fill="url(#bloomDarkBg)"/>
+  <g filter="url(#darkGlow)">
+    <path d="M520 620 C440 380 650 170 940 240 C1180 300 1240 530 1060 720 C880 900 580 810 520 620 Z" fill="url(#dp1)" opacity="0.94"/>
+    <path d="M740 820 C590 610 680 320 980 250 C1250 185 1470 360 1390 630 C1310 885 920 960 740 820 Z" fill="url(#dp2)" opacity="0.9"/>
+    <path d="M620 430 C760 220 1120 190 1320 390 C1480 550 1400 810 1130 850 C880 885 520 610 620 430 Z" fill="url(#dp3)" opacity="0.88"/>
+    <path d="M790 660 C720 470 860 320 1070 360 C1250 395 1300 580 1170 710 C1040 840 850 810 790 660 Z" fill="url(#dp4)" opacity="0.92"/>
+  </g>
+</svg>

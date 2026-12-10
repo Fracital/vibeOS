@@ -1,5 +1,11 @@
 // vibeDOS PCI configuration space bus (ports 0xCF8 CONFIG_ADDRESS and 0xCFC CONFIG_DATA).
 
+import {
+	AHCI_DEFAULT_IRQ,
+	AHCI_DEVICE_ID,
+	AHCI_MMIO_SIZE,
+	AHCI_VENDOR_ID,
+} from './ahci';
 import type { DosMemory, IoPortHandler } from './memory';
 import { NE2000_DEFAULT_IRQ, NE2000_IO_SIZE, NE2000_PCI_IO_BASE } from './ne2000';
 import { SVGA_LFB_BASE, SVGA_VRAM_SIZE } from './svga';
@@ -238,9 +244,13 @@ export interface PciBusOptions {
 	vgaLfbSize?: number;
 	onVgaBar0Relocate?: (newBase: number) => void;
 	nicIoBase?: number;
+	nicIrq?: number;
 	onNicBar0Relocate?: (newBase: number) => void;
 	usbIoBase?: number;
 	onUsbBar4Relocate?: (newBase: number) => void;
+	ahciMmioBase?: number;
+	ahciIrq?: number;
+	onAhciBar5Relocate?: (newBase: number) => void;
 }
 
 function bdfKey(bus: number, slot: number, func: number): number {
@@ -384,7 +394,7 @@ export class PciBus implements IoPortHandler {
 			headerType: 0x00,
 			command: 0x0001,
 			status: 0x0200,
-			interruptLine: NE2000_DEFAULT_IRQ,
+			interruptLine: options?.nicIrq ?? NE2000_DEFAULT_IRQ,
 			interruptPin: 1,
 			bars: [
 				{
@@ -396,6 +406,36 @@ export class PciBus implements IoPortHandler {
 				},
 			],
 		}));
+
+		// 00:04.0: Intel ICH9 AHCI 1.2 SATA Controller (optional, enabled for Vista/Win7+ guests)
+		if (options?.ahciMmioBase !== undefined) {
+			this.addDevice(new PciDevice({
+				bus: 0,
+				slot: 4,
+				func: 0,
+				vendorId: AHCI_VENDOR_ID,
+				deviceId: AHCI_DEVICE_ID,
+				revisionId: 0x02,
+				classCode: 0x01,
+				subclass: 0x06,
+				progIf: 0x01,
+				headerType: 0x00,
+				command: 0x0007, // IO + Memory + Bus Master
+				status: 0x0200,
+				interruptLine: options.ahciIrq ?? AHCI_DEFAULT_IRQ,
+				interruptPin: 1,
+				bars: [
+					{
+						index: 5,
+						base: options.ahciMmioBase >>> 0,
+						size: AHCI_MMIO_SIZE,
+						isIo: false,
+						prefetchable: false,
+						onRelocate: options.onAhciBar5Relocate,
+					},
+				],
+			}));
+		}
 	}
 
 	attachToMemory(memory: DosMemory): void {

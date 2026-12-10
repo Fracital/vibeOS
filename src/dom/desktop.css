@@ -309,6 +309,7 @@
 	color: #000;
 	pointer-events: auto;
 	overflow: visible;
+	overscroll-behavior: contain;
 	contain: style;
 }
 
@@ -528,6 +529,7 @@ body.vo-desktop-menu-open iframe,
 	background: #ccc;
 	border-radius: 0 0 9px 9px;
 	overflow: auto;
+	overscroll-behavior: contain;
 	user-select: text;
 	-webkit-user-select: text;
 	contain: style;

@@ -8,6 +8,7 @@ import {
 	type RegValue,
 	type WindowsVersionKey,
 } from './types';
+import { getWebView2RegistryEntries } from './x86hle/webview2';
 
 interface RegKeyNode {
 	name: string;
@@ -299,6 +300,13 @@ export class NtRegistry {
 		this.setValue('HKCR\\.exe', '', { type: RegValueType.REG_SZ, data: 'exefile' });
 		this.setValue('HKCR\\.bat', '', { type: RegValueType.REG_SZ, data: 'batfile' });
 		this.setValue('HKCR\\.cmd', '', { type: RegValueType.REG_SZ, data: 'cmdfile' });
+
+		for (const entry of getWebView2RegistryEntries()) {
+			const fullKey = `${entry.root}\\${entry.subKey}`;
+			this.setValue(fullKey, 'pv', { type: RegValueType.REG_SZ, data: entry.values.pv });
+			this.setValue(fullKey, 'name', { type: RegValueType.REG_SZ, data: entry.values.name });
+			this.setValue(fullKey, 'location', { type: RegValueType.REG_SZ, data: entry.values.location });
+		}
 		this.dirty = false;
 	}
 

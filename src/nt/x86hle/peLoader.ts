@@ -22,6 +22,7 @@ import { ResourceTable } from './resources';
 const IMAGE_DIRECTORY_ENTRY_EXPORT = 0;
 const IMAGE_DIRECTORY_ENTRY_IMPORT = 1;
 const IMAGE_DIRECTORY_ENTRY_BASERELOC = 5;
+const IMAGE_DIRECTORY_ENTRY_TLS = 9;
 
 const IMAGE_REL_BASED_ABSOLUTE = 0;
 const IMAGE_REL_BASED_HIGH = 1;
@@ -29,6 +30,36 @@ const IMAGE_REL_BASED_LOW = 2;
 const IMAGE_REL_BASED_HIGHLOW = 3;
 
 const MIN_MODULE_BASE = 0x0020_0000;
+
+// DLLs that always route to HLE thunks instead of loading guest x86 binaries
+// (for example ANGLE/SwiftShader/D3DCompiler/Supermium runtime shims).
+export const HLE_OVERRIDE_DLLS = new Set<string>([
+	'libegl.dll',
+	'libglesv2.dll',
+	'vk_swiftshader.dll',
+	'd3dcompiler_47.dll',
+	'chrome_elf.dll',
+	'progwrp.dll',
+	'ffmpeg.dll',
+]);
+
+// Stateless pure leaf CRT functions that can be HLE-interposed even when a guest
+// msvcrt.dll is loaded, avoiding slow byte-by-byte guest x86 string/memory loops.
+const HLE_INTERPOSED_CRT_FUNCS = new Set<string>([
+	'memcpy',
+	'memmove',
+	'memset',
+	'memcmp',
+	'memchr',
+	'strlen',
+	'wcslen',
+	'strcpy',
+	'wcscpy',
+	'strcmp',
+	'wcscmp',
+	'strchr',
+	'wcschr',
+]);
 
 export interface HleThunkEntry {
 	id: number;
@@ -41,7 +72,7 @@ export interface HleThunkEntry {
 export class HleImportRegistry {
 	private nextId = 0;
 	private readonly byKey = new Map<string, HleThunkEntry>();
-	private readonly byAddr = new Map<number, HleThunkEntry>();
+	private readonly entries: HleThunkEntry[] = [];
 
 	private makeKey(dllName: string, funcName: string, ordinal: number | null): string {
 		const normDll = dllName.toLowerCase();
@@ -69,16 +100,34 @@ export class HleImportRegistry {
 			ordinal,
 		};
 		this.byKey.set(key, entry);
-		this.byAddr.set(thunkAddr, entry);
+		this.entries[id] = entry;
 		return entry;
 	}
 
+	getThunkIndex(thunkAddr: number): number {
+		const addr = thunkAddr >>> 0;
+		if (addr < HLE_THUNK_BASE || addr >= HLE_THUNK_LIMIT) return -1;
+		const offset = (addr - HLE_THUNK_BASE) >>> 0;
+		if ((offset & (HLE_THUNK_STRIDE - 1)) !== 0) return -1;
+		const idx = offset >>> 2;
+		return idx < this.entries.length ? idx : -1;
+	}
+
+	getThunkCount(): number {
+		return this.entries.length;
+	}
+
 	resolve(thunkAddr: number): HleThunkEntry | null {
-		return this.byAddr.get(thunkAddr >>> 0) ?? null;
+		const idx = this.getThunkIndex(thunkAddr);
+		return idx >= 0 ? (this.entries[idx] ?? null) : null;
+	}
+
+	resolveByName(dllName: string, funcName: string, ordinal: number | null = null): HleThunkEntry | null {
+		return this.byKey.get(this.makeKey(dllName, funcName, ordinal)) ?? null;
 	}
 
 	list(): HleThunkEntry[] {
-		return [...this.byAddr.values()];
+		return this.entries.slice();
 	}
 }
 
@@ -99,6 +148,15 @@ export interface ResolvedImportRecord {
 	thunkAddr: number;
 }
 
+export interface ParsedTlsDirectory {
+	tlsDataStart: number;
+	tlsDataEnd: number;
+	tlsIndexAddr: number;
+	tlsCallbacksAddr: number;
+	tlsZeroFillSize: number;
+	characteristics: number;
+}
+
 export interface LoadedPeImage {
 	info: PeImageInfo;
 	loadBase: number;
@@ -110,6 +168,7 @@ export interface LoadedPeImage {
 	resolvedImports: ResolvedImportRecord[];
 	exports?: ParsedExports;
 	resources?: ResourceTable | null;
+	tls?: ParsedTlsDirectory | null;
 }
 
 export interface LoadedModule {
@@ -120,6 +179,7 @@ export interface LoadedModule {
 	info: PeImageInfo;
 	exports: ParsedExports;
 	resources: ResourceTable | null;
+	tls?: ParsedTlsDirectory | null;
 	dllMainRva?: number;
 	isDll: boolean;
 	relocationsApplied: number;
@@ -243,6 +303,29 @@ export function parseExportTable(
 	}
 
 	return result;
+}
+
+export function parseTlsDirectory(
+	mem: GuestMemory,
+	imageBase: number,
+	pe: PeImageInfo,
+): ParsedTlsDirectory | null {
+	const tlsDir = pe.dataDirectories[IMAGE_DIRECTORY_ENTRY_TLS];
+	if (!tlsDir || tlsDir.virtualAddress === 0 || tlsDir.size < 24) {
+		return null;
+	}
+	const dirAddr = ((imageBase >>> 0) + (tlsDir.virtualAddress >>> 0)) >>> 0;
+	if (dirAddr + 24 > mem.byteLength) {
+		return null;
+	}
+	return {
+		tlsDataStart: mem.readU32(dirAddr + 0),
+		tlsDataEnd: mem.readU32(dirAddr + 4),
+		tlsIndexAddr: mem.readU32(dirAddr + 8),
+		tlsCallbacksAddr: mem.readU32(dirAddr + 12),
+		tlsZeroFillSize: mem.readU32(dirAddr + 16),
+		characteristics: mem.readU32(dirAddr + 20),
+	};
 }
 
 function mapPeSections(
@@ -410,6 +493,10 @@ export class ModuleLoader {
 			loaded.resources !== undefined
 				? loaded.resources
 				: ResourceTable.fromPeImage(this.mem, loaded.loadBase, loaded.info);
+		const tls =
+			loaded.tls !== undefined
+				? loaded.tls
+				: parseTlsDirectory(this.mem, loaded.loadBase, loaded.info);
 
 		const mod: LoadedModule = {
 			name: normName,
@@ -419,6 +506,7 @@ export class ModuleLoader {
 			info: loaded.info,
 			exports,
 			resources,
+			tls,
 			dllMainRva: loaded.info.isDll && loaded.info.entryPointRva !== 0 ? loaded.info.entryPointRva : undefined,
 			isDll: loaded.info.isDll,
 			relocationsApplied: loaded.relocationsApplied,
@@ -450,6 +538,7 @@ export class ModuleLoader {
 			resolvedImports: mod.resolvedImports,
 			exports: mod.exports,
 			resources: mod.resources,
+			tls: mod.tls,
 		};
 
 		return { module: mod, loadedImage, dllMains };
@@ -499,6 +588,7 @@ export class ModuleLoader {
 		const relocationsApplied = applyRelocations(this.mem, loadBase, preferredBase, info);
 		const exports = parseExportTable(this.mem, loadBase, info);
 		const resources = ResourceTable.fromPeImage(this.mem, loadBase, info);
+		const tls = parseTlsDirectory(this.mem, loadBase, info);
 
 		const isDll = info.isDll || treatAsDll;
 		const dllMainRva = isDll && info.entryPointRva !== 0 ? info.entryPointRva : undefined;
@@ -513,6 +603,7 @@ export class ModuleLoader {
 			info,
 			exports,
 			resources,
+			tls,
 			dllMainRva,
 			isDll,
 			relocationsApplied,
@@ -570,12 +661,16 @@ export class ModuleLoader {
 			}
 
 			const dllName = this.mem.readCString((mod.loadBase + nameRva) >>> 0);
+			const normImportDll = normalizeModuleName(dllName);
+			const isMsvcrtImport = normImportDll === 'msvcrt.dll';
 			const lookupRva = originalFirstThunk !== 0 ? originalFirstThunk : firstThunk;
 			if (lookupRva === 0 || firstThunk === 0) continue;
 
-			// Attempt to load secondary guest DLL before falling back to HLE thunks.
-			let guestTarget = this.getModule(dllName);
-			if (!guestTarget && fileResolver) {
+			// Attempt to load secondary guest DLL before falling back to HLE thunks,
+			// unless the DLL is in the HLE-override list.
+			const forceHle = HLE_OVERRIDE_DLLS.has(normImportDll);
+			let guestTarget = forceHle ? null : this.getModule(dllName);
+			if (!guestTarget && !forceHle && fileResolver) {
 				const dllBytes = fileResolver(dllName);
 				if (dllBytes && dllBytes.byteLength >= 0x40) {
 					guestTarget = this.loadModuleInternal(dllName, dllBytes, fileResolver, {}, dllMains, true);
@@ -585,7 +680,7 @@ export class ModuleLoader {
 			let lookupAddr = (mod.loadBase + lookupRva) >>> 0;
 			let iatAddr = (mod.loadBase + firstThunk) >>> 0;
 
-			for (let t = 0; t < 2048; t++, lookupAddr += 4, iatAddr += 4) {
+			for (let t = 0; t < 65536; t++, lookupAddr += 4, iatAddr += 4) {
 				const thunkVal = this.mem.readU32(lookupAddr);
 				if (thunkVal === 0) break;
 
@@ -598,8 +693,11 @@ export class ModuleLoader {
 					funcName = this.mem.readCString((mod.loadBase + thunkVal + 2) >>> 0);
 				}
 
+				const interposeCrtLeaf =
+					isMsvcrtImport && ordinal === null && HLE_INTERPOSED_CRT_FUNCS.has(funcName);
+
 				let resolvedAddr: number | null = null;
-				if (guestTarget) {
+				if (guestTarget && !interposeCrtLeaf) {
 					resolvedAddr = this.resolveExportInternal(
 						guestTarget,
 						ordinal !== null ? ordinal : funcName,
@@ -698,8 +796,10 @@ export class ModuleLoader {
 			}
 		}
 
-		let targetMod = this.getModule(targetDll);
-		if (!targetMod && fileResolver) {
+		const normTargetDll = normalizeModuleName(targetDll);
+		const forceTargetHle = HLE_OVERRIDE_DLLS.has(normTargetDll);
+		let targetMod = forceTargetHle ? null : this.getModule(targetDll);
+		if (!targetMod && !forceTargetHle && fileResolver) {
 			const dllBytes = fileResolver(targetDll);
 			if (dllBytes && dllBytes.byteLength >= 0x40) {
 				const collector = dllMains ?? [];
@@ -774,7 +874,7 @@ export function loadPe32(
 			let lookupAddr = (loadBase + lookupRva) >>> 0;
 			let iatAddr = (loadBase + firstThunk) >>> 0;
 
-			for (let t = 0; t < 2048; t++, lookupAddr += 4, iatAddr += 4) {
+			for (let t = 0; t < 65536; t++, lookupAddr += 4, iatAddr += 4) {
 				const thunkVal = mem.readU32(lookupAddr);
 				if (thunkVal === 0) break;
 
@@ -803,6 +903,7 @@ export function loadPe32(
 
 	const exports = parseExportTable(mem, loadBase, info);
 	const resources = ResourceTable.fromPeImage(mem, loadBase, info);
+	const tls = parseTlsDirectory(mem, loadBase, info);
 
 	// Initialize TEB and PEB
 	mem.initTebPeb(loadBase, options.pid ?? 1200, options.tid ?? 1204);
@@ -818,5 +919,6 @@ export function loadPe32(
 		resolvedImports,
 		exports,
 		resources,
+		tls,
 	};
 }

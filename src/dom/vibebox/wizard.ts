@@ -227,17 +227,22 @@ export function openNewVmWizard(
 			const mediaForm = new QFormLayout();
 			mediaGroup.setLayout(mediaForm);
 
+			const cleanVmDisplayName = (name: string): string =>
+				name.replace(/\s*\(vibeDOS\)\s*$/i, '').trim() || name;
+
 			const presetCombo = new QComboBox();
 			presetCombo.addItem('None (Empty VM)', '');
 			for (const p of presets) {
-				presetCombo.addItem(`${p.name} (${p.osLabel})`, p.id);
+				const cleanName = cleanVmDisplayName(p.name);
+				const cleanOs = cleanVmDisplayName(p.osLabel);
+				presetCombo.addItem(cleanName === cleanOs ? cleanName : `${cleanName} (${cleanOs})`, p.id);
 			}
 			presetCombo.currentDataChanged.connect((val) => {
 				selectedPreset = presets.find((p) => p.id === val) ?? null;
 				if (selectedPreset) {
 					familyCombo.setCurrentData(selectedPreset.osFamily);
 					bannerIcon.src = vbIconUrl(vbOsIconFile(selectedPreset.osFamily));
-					osLabelInput.setText(selectedPreset.osLabel);
+					osLabelInput.setText(cleanVmDisplayName(selectedPreset.osLabel));
 					osLabelEdited = false;
 					engineCombo.setCurrentData(selectedPreset.engine ?? 'v86');
 					setMemory(selectedPreset.memoryMb);

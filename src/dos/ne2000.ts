@@ -53,7 +53,7 @@ export class Ne2000Nic implements IoPortHandler {
 	readonly mac = new Uint8Array(6);
 	readonly prom = new Uint8Array(32);
 	readonly sram = new Uint8Array(NE2000_SRAM_SIZE);
-	readonly irq: number;
+	irq: number;
 
 	onTxFrame: ((frame: Uint8Array) => void) | null = null;
 	onRxIrq: (() => void) | null = null;
@@ -584,6 +584,7 @@ export class Ne2000Nic implements IoPortHandler {
 
 	exportState(): {
 		pciBase: number;
+		irq?: number;
 		mac: number[];
 		cr: number;
 		pstart: number;
@@ -612,6 +613,7 @@ export class Ne2000Nic implements IoPortHandler {
 	} {
 		return {
 			pciBase: this.pciBase & 0xFFFF,
+			irq: this.irq & 0x0F,
 			mac: Array.from(this.mac),
 			cr: this.cr & 0xFF,
 			pstart: this.pstart & 0xFF,
@@ -646,6 +648,9 @@ export class Ne2000Nic implements IoPortHandler {
 			this.relocatePciBase(memory, targetBase);
 		} else {
 			this.pciBase = targetBase;
+		}
+		if (typeof state.irq === 'number') {
+			this.irq = state.irq & 0x0F;
 		}
 		for (let i = 0; i < 6; i++) this.mac[i] = (state.mac[i] ?? this.mac[i]) & 0xFF;
 		this.buildProm();

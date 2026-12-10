@@ -55,6 +55,35 @@ export const BS_NULL = 1;
 export const BS_HATCHED = 2;
 export const BS_PATTERN = 3;
 
+// Hatch brush styles
+export const HS_HORIZONTAL = 0;
+export const HS_VERTICAL = 1;
+export const HS_FDIAGONAL = 2;
+export const HS_BDIAGONAL = 3;
+export const HS_CROSS = 4;
+export const HS_DIAGCROSS = 5;
+
+// Flood fill modes
+export const FLOODFILLBORDER = 0;
+export const FLOODFILLSURFACE = 1;
+
+// Gradient fill modes
+export const GRADIENT_FILL_RECT_H = 0;
+export const GRADIENT_FILL_RECT_V = 1;
+export const GRADIENT_FILL_TRIANGLE = 2;
+
+// Region combine modes & complexity constants
+export const RGN_AND = 1;
+export const RGN_OR = 2;
+export const RGN_XOR = 3;
+export const RGN_DIFF = 4;
+export const RGN_COPY = 5;
+
+export const RGN_ERROR = 0;
+export const NULLREGION = 1;
+export const SIMPLEREGION = 2;
+export const COMPLEXREGION = 3;
+
 export const PS_SOLID = 0;
 export const PS_DASH = 1;
 export const PS_DOT = 2;
@@ -134,33 +163,33 @@ export const WIN2K_SYS_COLORS: readonly number[] = [
 	0x0080_8000, // 1: COLOR_BACKGROUND (teal desktop)
 	0x0080_0000, // 2: COLOR_ACTIVECAPTION (navy blue)
 	0x0080_8080, // 3: COLOR_INACTIVECAPTION
-	0x00c0_c0c0, // 4: COLOR_MENU
+	0x00c8_d0d4, // 4: COLOR_MENU
 	0x00ff_ffff, // 5: COLOR_WINDOW
 	0x0000_0000, // 6: COLOR_WINDOWFRAME
 	0x0000_0000, // 7: COLOR_MENUTEXT
 	0x0000_0000, // 8: COLOR_WINDOWTEXT
 	0x00ff_ffff, // 9: COLOR_CAPTIONTEXT
-	0x00c0_c0c0, // 10: COLOR_ACTIVEBORDER
-	0x00c0_c0c0, // 11: COLOR_INACTIVEBORDER
+	0x00c8_d0d4, // 10: COLOR_ACTIVEBORDER
+	0x00c8_d0d4, // 11: COLOR_INACTIVEBORDER
 	0x0080_8080, // 12: COLOR_APPWORKSPACE
 	0x0080_0000, // 13: COLOR_HIGHLIGHT
 	0x00ff_ffff, // 14: COLOR_HIGHLIGHTTEXT
-	0x00c0_c0c0, // 15: COLOR_BTNFACE / COLOR_3DFACE
+	0x00c8_d0d4, // 15: COLOR_BTNFACE / COLOR_3DFACE
 	0x0080_8080, // 16: COLOR_BTNSHADOW / COLOR_3DSHADOW
 	0x0080_8080, // 17: COLOR_GRAYTEXT
 	0x0000_0000, // 18: COLOR_BTNTEXT
-	0x00c0_c0c0, // 19: COLOR_INACTIVECAPTIONTEXT
+	0x00c8_d0d4, // 19: COLOR_INACTIVECAPTIONTEXT
 	0x00ff_ffff, // 20: COLOR_BTNHIGHLIGHT / COLOR_3DHILIGHT
 	0x0000_0000, // 21: COLOR_3DDKSHADOW
 	0x00df_dfdf, // 22: COLOR_3DLIGHT
 	0x0000_0000, // 23: COLOR_INFOTEXT
 	0x00e1_ffff, // 24: COLOR_INFOBK
-	0x00c0_c0c0, // 25: unused
+	0x00c8_d0d4, // 25: unused
 	0x00ff_0000, // 26: COLOR_HOTLIGHT
 	0x00d0_8410, // 27: COLOR_GRADIENTACTIVECAPTION
 	0x00c0_b4a6, // 28: COLOR_GRADIENTINACTIVECAPTION
 	0x0080_0000, // 29: COLOR_MENUHILIGHT
-	0x00c0_c0c0, // 30: COLOR_MENUBAR
+	0x00c8_d0d4, // 30: COLOR_MENUBAR
 ];
 
 export interface GdiRect {
@@ -170,10 +199,37 @@ export interface GdiRect {
 	bottom: number;
 }
 
+export interface GdiPoint {
+	x: number;
+	y: number;
+}
+
+export interface GdiTriVertex {
+	x: number;
+	y: number;
+	red: number;
+	green: number;
+	blue: number;
+	alpha?: number;
+}
+
+export interface GdiGradientRect {
+	upperLeft: number;
+	lowerRight: number;
+}
+
+export interface GdiTextExtentEx {
+	fitCount: number;
+	dx: number[];
+	width: number;
+	height: number;
+}
+
 export interface GdiSurface {
 	width: number;
 	height: number;
 	rgba: Uint8ClampedArray;
+	u32?: Uint32Array;
 	dirty: boolean;
 }
 
@@ -184,6 +240,8 @@ export interface GdiBitmap {
 	bpp: number;
 	stock: boolean;
 	dibBitsAddr?: number;
+	dibPalette?: Uint32Array;
+	dibTopDown?: boolean;
 }
 
 export interface GdiBrush {
@@ -254,6 +312,7 @@ export interface GdiDcSavedState {
 	selectedFont: number;
 	selectedPalette: number;
 	clipRect: GdiRect | null;
+	clipRects: GdiRect[] | null;
 	viewportOrgX: number;
 	viewportOrgY: number;
 	windowOrgX: number;
@@ -279,6 +338,7 @@ export interface GdiDc {
 	selectedFont: number;
 	selectedPalette: number;
 	clipRect: GdiRect | null;
+	clipRects: GdiRect[] | null;
 	viewportOrgX: number;
 	viewportOrgY: number;
 	windowOrgX: number;
@@ -286,20 +346,218 @@ export interface GdiDc {
 	stateStack: GdiDcSavedState[];
 }
 
+function getSurfaceU32(surface: GdiSurface): Uint32Array {
+	const existing = surface.u32;
+	if (existing && existing.buffer === surface.rgba.buffer && existing.byteOffset === surface.rgba.byteOffset) {
+		return existing;
+	}
+	const u32 = new Uint32Array(surface.rgba.buffer, surface.rgba.byteOffset, surface.width * surface.height);
+	surface.u32 = u32;
+	return u32;
+}
+
+function packRgba(r: number, g: number, b: number): number {
+	return ((r & 0xff) | ((g & 0xff) << 8) | ((b & 0xff) << 16) | 0xff00_0000) >>> 0;
+}
+
+function isHatchForeground(hatch: number, x: number, y: number): boolean {
+	const mx = x & 7;
+	const my = y & 7;
+	switch (hatch) {
+		case HS_HORIZONTAL:
+			return my === 0;
+		case HS_VERTICAL:
+			return mx === 0;
+		case HS_FDIAGONAL:
+			return mx === my;
+		case HS_BDIAGONAL:
+			return ((mx + my) & 7) === 7;
+		case HS_CROSS:
+			return mx === 0 || my === 0;
+		case HS_DIAGCROSS:
+			return mx === my || ((mx + my) & 7) === 7;
+		default:
+			return true;
+	}
+}
+
+function mergeXIntervals(intervals: Array<[number, number]>): Array<[number, number]> {
+	if (intervals.length <= 1) return intervals;
+	intervals.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+	const out: Array<[number, number]> = [intervals[0]];
+	for (let i = 1; i < intervals.length; i++) {
+		const prev = out[out.length - 1];
+		const cur = intervals[i];
+		if (cur[0] <= prev[1]) {
+			if (cur[1] > prev[1]) prev[1] = cur[1];
+		} else {
+			out.push([cur[0], cur[1]]);
+		}
+	}
+	return out;
+}
+
+function combineIntervalSets(
+	a: ReadonlyArray<[number, number]>,
+	b: ReadonlyArray<[number, number]>,
+	mode: number,
+): Array<[number, number]> {
+	const xs: number[] = [];
+	for (let i = 0; i < a.length; i++) {
+		xs.push(a[i][0], a[i][1]);
+	}
+	for (let i = 0; i < b.length; i++) {
+		xs.push(b[i][0], b[i][1]);
+	}
+	if (xs.length < 2) return [];
+	xs.sort((u, v) => u - v);
+
+	const inSet = (set: ReadonlyArray<[number, number]>, mid: number): boolean => {
+		for (let i = 0; i < set.length; i++) {
+			if (mid >= set[i][0] && mid < set[i][1]) return true;
+		}
+		return false;
+	};
+
+	const out: Array<[number, number]> = [];
+	for (let i = 0; i + 1 < xs.length; i++) {
+		const x0 = xs[i];
+		const x1 = xs[i + 1];
+		if (x0 >= x1) continue;
+		const mid = (x0 + x1) * 0.5;
+		const inA = inSet(a, mid);
+		const inB = inSet(b, mid);
+		let keep = false;
+		if (mode === RGN_AND) keep = inA && inB;
+		else if (mode === RGN_OR) keep = inA || inB;
+		else if (mode === RGN_XOR) keep = inA !== inB;
+		else if (mode === RGN_DIFF) keep = inA && !inB;
+		if (keep) {
+			if (out.length > 0 && out[out.length - 1][1] === x0) {
+				out[out.length - 1][1] = x1;
+			} else {
+				out.push([x0, x1]);
+			}
+		}
+	}
+	return out;
+}
+
+function combineRectSets(
+	src1: ReadonlyArray<GdiRect>,
+	src2: ReadonlyArray<GdiRect>,
+	mode: number,
+): GdiRect[] {
+	if (mode === RGN_COPY) {
+		return src1.filter((r) => r.left < r.right && r.top < r.bottom).map((r) => ({ ...r }));
+	}
+	const ys: number[] = [];
+	for (let i = 0; i < src1.length; i++) {
+		if (src1[i].left < src1[i].right && src1[i].top < src1[i].bottom) {
+			ys.push(src1[i].top, src1[i].bottom);
+		}
+	}
+	for (let i = 0; i < src2.length; i++) {
+		if (src2[i].left < src2[i].right && src2[i].top < src2[i].bottom) {
+			ys.push(src2[i].top, src2[i].bottom);
+		}
+	}
+	if (ys.length < 2) return [];
+	ys.sort((u, v) => u - v);
+
+	const uniqueYs: number[] = [ys[0]];
+	for (let i = 1; i < ys.length; i++) {
+		if (ys[i] !== uniqueYs[uniqueYs.length - 1]) uniqueYs.push(ys[i]);
+	}
+
+	interface YBand {
+		top: number;
+		bottom: number;
+		spans: Array<[number, number]>;
+	}
+	const bands: YBand[] = [];
+	for (let i = 0; i + 1 < uniqueYs.length; i++) {
+		const y0 = uniqueYs[i];
+		const y1 = uniqueYs[i + 1];
+		if (y0 >= y1) continue;
+		const aIntervals: Array<[number, number]> = [];
+		for (let j = 0; j < src1.length; j++) {
+			const r = src1[j];
+			if (r.left < r.right && r.top <= y0 && r.bottom >= y1) {
+				aIntervals.push([r.left, r.right]);
+			}
+		}
+		const bIntervals: Array<[number, number]> = [];
+		for (let j = 0; j < src2.length; j++) {
+			const r = src2[j];
+			if (r.left < r.right && r.top <= y0 && r.bottom >= y1) {
+				bIntervals.push([r.left, r.right]);
+			}
+		}
+		const spans = combineIntervalSets(mergeXIntervals(aIntervals), mergeXIntervals(bIntervals), mode);
+		if (spans.length === 0) continue;
+
+		// Coalesce vertically adjacent bands that share identical X spans
+		const prev = bands.length > 0 ? bands[bands.length - 1] : null;
+		if (prev && prev.bottom === y0 && prev.spans.length === spans.length) {
+			let same = true;
+			for (let k = 0; k < spans.length; k++) {
+				if (prev.spans[k][0] !== spans[k][0] || prev.spans[k][1] !== spans[k][1]) {
+					same = false;
+					break;
+				}
+			}
+			if (same) {
+				prev.bottom = y1;
+				continue;
+			}
+		}
+		bands.push({ top: y0, bottom: y1, spans });
+	}
+
+	const result: GdiRect[] = [];
+	for (let i = 0; i < bands.length; i++) {
+		const band = bands[i];
+		for (let j = 0; j < band.spans.length; j++) {
+			result.push({
+				left: band.spans[j][0],
+				top: band.top,
+				right: band.spans[j][1],
+				bottom: band.bottom,
+			});
+		}
+	}
+	return result;
+}
+
+function getRegionComplexity(rects: ReadonlyArray<GdiRect>): number {
+	if (rects.length === 0) return NULLREGION;
+	if (rects.length === 1) return SIMPLEREGION;
+	return COMPLEXREGION;
+}
+
+function getRectsBoundingBox(rects: ReadonlyArray<GdiRect>): GdiRect {
+	if (rects.length === 0) return { left: 0, top: 0, right: 0, bottom: 0 };
+	let left = rects[0].left;
+	let top = rects[0].top;
+	let right = rects[0].right;
+	let bottom = rects[0].bottom;
+	for (let i = 1; i < rects.length; i++) {
+		if (rects[i].left < left) left = rects[i].left;
+		if (rects[i].top < top) top = rects[i].top;
+		if (rects[i].right > right) right = rects[i].right;
+		if (rects[i].bottom > bottom) bottom = rects[i].bottom;
+	}
+	return { left, top, right, bottom };
+}
+
 export function createSurface(width: number, height: number, fillColorRef = 0x00ff_ffff): GdiSurface {
 	const w = Math.min(4096, Math.max(1, width | 0));
 	const h = Math.min(4096, Math.max(1, height | 0));
 	const rgba = new Uint8ClampedArray(w * h * 4);
-	const r = fillColorRef & 0xff;
-	const g = (fillColorRef >>> 8) & 0xff;
-	const b = (fillColorRef >>> 16) & 0xff;
-	for (let i = 0; i < rgba.length; i += 4) {
-		rgba[i] = r;
-		rgba[i + 1] = g;
-		rgba[i + 2] = b;
-		rgba[i + 3] = 255;
-	}
-	return { width: w, height: h, rgba, dirty: true };
+	const u32 = new Uint32Array(rgba.buffer, rgba.byteOffset, w * h);
+	u32.fill(((fillColorRef & 0x00ff_ffff) | 0xff00_0000) >>> 0);
+	return { width: w, height: h, rgba, u32, dirty: true };
 }
 
 export function colorRefToRgb(colorRef: number): [number, number, number] {
@@ -607,6 +865,7 @@ export class GdiEngine {
 			selectedFont: (0x8000_0000 | SYSTEM_FONT) >>> 0,
 			selectedPalette: (0x8000_0000 | DEFAULT_PALETTE) >>> 0,
 			clipRect: null,
+			clipRects: null,
 			viewportOrgX: 0,
 			viewportOrgY: 0,
 			windowOrgX: 0,
@@ -637,6 +896,7 @@ export class GdiEngine {
 			selectedFont: (0x8000_0000 | SYSTEM_FONT) >>> 0,
 			selectedPalette: (0x8000_0000 | DEFAULT_PALETTE) >>> 0,
 			clipRect: null,
+			clipRects: null,
 			viewportOrgX: 0,
 			viewportOrgY: 0,
 			windowOrgX: 0,
@@ -668,6 +928,7 @@ export class GdiEngine {
 			selectedFont: dc.selectedFont,
 			selectedPalette: dc.selectedPalette,
 			clipRect: dc.clipRect ? { ...dc.clipRect } : null,
+			clipRects: dc.clipRects ? dc.clipRects.map((r) => ({ ...r })) : null,
 			viewportOrgX: dc.viewportOrgX,
 			viewportOrgY: dc.viewportOrgY,
 			windowOrgX: dc.windowOrgX,
@@ -704,6 +965,7 @@ export class GdiEngine {
 		dc.selectedFont = snap.selectedFont;
 		dc.selectedPalette = snap.selectedPalette;
 		dc.clipRect = snap.clipRect ? { ...snap.clipRect } : null;
+		dc.clipRects = snap.clipRects ? snap.clipRects.map((r) => ({ ...r })) : null;
 		dc.viewportOrgX = snap.viewportOrgX;
 		dc.viewportOrgY = snap.viewportOrgY;
 		dc.windowOrgX = snap.windowOrgX;
@@ -855,7 +1117,13 @@ export class GdiEngine {
 		return handle;
 	}
 
-	createBitmapFromSurface(surface: GdiSurface, bpp = 32, dibBitsAddr?: number): number {
+	createBitmapFromSurface(
+		surface: GdiSurface,
+		bpp = 32,
+		dibBitsAddr?: number,
+		dibPalette?: Uint32Array,
+		dibTopDown?: boolean,
+	): number {
 		const handle = this.allocHandle();
 		this.objects.set(handle, {
 			handle,
@@ -864,6 +1132,8 @@ export class GdiEngine {
 			bpp,
 			stock: false,
 			dibBitsAddr,
+			dibPalette,
+			dibTopDown,
 		});
 		return handle;
 	}
@@ -873,21 +1143,309 @@ export class GdiEngine {
 		this.objects.set(handle, {
 			handle,
 			kind: 'palette',
-			entries,
+			entries: new Uint32Array(entries),
 			stock: false,
 		});
 		return handle;
 	}
 
+	setPaletteEntries(hpal: number, iStart: number, entries: Uint32Array): number {
+		const obj = this.getObject(hpal);
+		if (!obj || obj.kind !== 'palette') return 0;
+		const start = Math.max(0, iStart >>> 0);
+		const count = Math.min(entries.length, Math.max(0, obj.entries.length - start));
+		for (let i = 0; i < count; i++) {
+			obj.entries[start + i] = entries[i];
+		}
+		return count;
+	}
+
+	animatePalette(hpal: number, iStart: number, entries: Uint32Array): boolean {
+		const obj = this.getObject(hpal);
+		if (!obj || obj.kind !== 'palette') return false;
+		const start = Math.max(0, iStart >>> 0);
+		const count = Math.min(entries.length, Math.max(0, obj.entries.length - start));
+		for (let i = 0; i < count; i++) {
+			obj.entries[start + i] = entries[i];
+		}
+		return true;
+	}
+
+	getPaletteEntries(hpal: number, iStart: number, cEntries: number): Uint32Array | null {
+		const obj = this.getObject(hpal);
+		if (!obj || obj.kind !== 'palette') return null;
+		const start = Math.max(0, iStart >>> 0);
+		const count = Math.min(cEntries >>> 0, Math.max(0, obj.entries.length - start));
+		return obj.entries.slice(start, start + count);
+	}
+
+	resizePalette(hpal: number, cEntries: number): boolean {
+		const obj = this.getObject(hpal);
+		if (!obj || obj.kind !== 'palette') return false;
+		const nextLen = Math.min(256, Math.max(0, cEntries >>> 0));
+		const next = new Uint32Array(nextLen);
+		next.set(obj.entries.subarray(0, Math.min(obj.entries.length, nextLen)));
+		obj.entries = next;
+		return true;
+	}
+
+	// SetDIBColorTable: rgbQuads contains raw Win32 RGBQUAD uint32 values (B, G, R, 0).
+	// Stores packed ABGR (0xFF000000 | (b<<16) | (g<<8) | r) in bmp.dibPalette.
+	setDibColorTable(hdc: number, iStart: number, rgbQuads: Uint32Array): number {
+		const dc = this.dcs.get(hdc >>> 0);
+		if (!dc) return 0;
+		const obj = this.getObject(dc.selectedBitmap);
+		if (!obj || obj.kind !== 'bitmap') return 0;
+		if (!obj.dibPalette) {
+			obj.dibPalette = new Uint32Array(256);
+		}
+		const start = Math.max(0, iStart >>> 0);
+		const count = Math.min(rgbQuads.length, Math.max(0, obj.dibPalette.length - start));
+		for (let i = 0; i < count; i++) {
+			const quad = rgbQuads[i];
+			const b = quad & 0xff;
+			const g = (quad >>> 8) & 0xff;
+			const r = (quad >>> 16) & 0xff;
+			obj.dibPalette[start + i] = (r | (g << 8) | (b << 16) | 0xff00_0000) >>> 0;
+		}
+		return count;
+	}
+
+	// GetDIBColorTable: returns raw Win32 RGBQUAD uint32 values (B, G, R, 0).
+	getDibColorTable(hdc: number, iStart: number, cEntries: number): Uint32Array | null {
+		const dc = this.dcs.get(hdc >>> 0);
+		if (!dc) return null;
+		const obj = this.getObject(dc.selectedBitmap);
+		if (!obj || obj.kind !== 'bitmap' || !obj.dibPalette) return null;
+		const start = Math.max(0, iStart >>> 0);
+		const count = Math.min(cEntries >>> 0, Math.max(0, obj.dibPalette.length - start));
+		const out = new Uint32Array(count);
+		for (let i = 0; i < count; i++) {
+			const abgr = obj.dibPalette[start + i];
+			const r = abgr & 0xff;
+			const g = (abgr >>> 8) & 0xff;
+			const b = (abgr >>> 16) & 0xff;
+			out[i] = (b | (g << 8) | (r << 16)) >>> 0;
+		}
+		return out;
+	}
+
+	// Copy guest DIB section pixel memory (dibBitsAddr) into the selected bitmap's RGBA surface.
+	syncDibSection(hdc: number, mem: GuestMemory): boolean {
+		const dc = this.dcs.get(hdc >>> 0);
+		if (!dc) return false;
+		const obj = this.getObject(dc.selectedBitmap);
+		if (!obj || obj.kind !== 'bitmap' || !obj.dibBitsAddr) return false;
+
+		const surface = obj.surface;
+		const width = surface.width;
+		const height = surface.height;
+		const bpp = obj.bpp || 32;
+		const topDown = obj.dibTopDown === true;
+		const stride = (((width * bpp + 31) >>> 5) << 2);
+		const baseBits = obj.dibBitsAddr >>> 0;
+		const memU8 = mem.u8;
+		const memLen = memU8.length;
+		const dstU32 = getSurfaceU32(surface);
+
+		if (bpp === 32) {
+			for (let row = 0; row < height; row++) {
+				const memRow = topDown ? row : height - 1 - row;
+				const rowAddr = (baseBits + memRow * stride) >>> 0;
+				let dIdx = row * width;
+				for (let col = 0; col < width; col++, dIdx++) {
+					const off = rowAddr + (col << 2);
+					if (off + 2 < memLen) {
+						dstU32[dIdx] = (memU8[off + 2] | (memU8[off + 1] << 8) | (memU8[off] << 16) | 0xff00_0000) >>> 0;
+					} else {
+						dstU32[dIdx] = 0xff00_0000;
+					}
+				}
+			}
+			surface.dirty = true;
+			return true;
+		}
+
+		if (bpp === 24) {
+			for (let row = 0; row < height; row++) {
+				const memRow = topDown ? row : height - 1 - row;
+				const rowAddr = (baseBits + memRow * stride) >>> 0;
+				let dIdx = row * width;
+				for (let col = 0; col < width; col++, dIdx++) {
+					const off = rowAddr + col * 3;
+					if (off + 2 < memLen) {
+						dstU32[dIdx] = (memU8[off + 2] | (memU8[off + 1] << 8) | (memU8[off] << 16) | 0xff00_0000) >>> 0;
+					} else {
+						dstU32[dIdx] = 0xff00_0000;
+					}
+				}
+			}
+			surface.dirty = true;
+			return true;
+		}
+
+		if (bpp === 16) {
+			for (let row = 0; row < height; row++) {
+				const memRow = topDown ? row : height - 1 - row;
+				const rowAddr = (baseBits + memRow * stride) >>> 0;
+				let dIdx = row * width;
+				for (let col = 0; col < width; col++, dIdx++) {
+					const off = rowAddr + (col << 1);
+					if (off + 1 < memLen) {
+						const px = memU8[off] | (memU8[off + 1] << 8);
+						const r5 = (px >>> 10) & 0x1f;
+						const g5 = (px >>> 5) & 0x1f;
+						const b5 = px & 0x1f;
+						const r = (r5 << 3) | (r5 >>> 2);
+						const g = (g5 << 3) | (g5 >>> 2);
+						const b = (b5 << 3) | (b5 >>> 2);
+						dstU32[dIdx] = (r | (g << 8) | (b << 16) | 0xff00_0000) >>> 0;
+					} else {
+						dstU32[dIdx] = 0xff00_0000;
+					}
+				}
+			}
+			surface.dirty = true;
+			return true;
+		}
+
+		// Paletted (8bpp / 4bpp / 1bpp): prefer bmp.dibPalette, fall back to dc.selectedPalette, else grayscale.
+		let pal32: Uint32Array;
+		if (obj.dibPalette) {
+			pal32 = obj.dibPalette;
+		} else {
+			pal32 = new Uint32Array(256);
+			const palObj = this.getObject(dc.selectedPalette);
+			if (palObj && palObj.kind === 'palette' && palObj.entries.length > 0) {
+				for (let i = 0; i < 256; i++) {
+					if (i < palObj.entries.length) {
+						pal32[i] = ((palObj.entries[i] & 0x00ff_ffff) | 0xff00_0000) >>> 0;
+					} else {
+						pal32[i] = (i | (i << 8) | (i << 16) | 0xff00_0000) >>> 0;
+					}
+				}
+			} else {
+				for (let i = 0; i < 256; i++) {
+					pal32[i] = (i | (i << 8) | (i << 16) | 0xff00_0000) >>> 0;
+				}
+			}
+		}
+
+		if (bpp === 8) {
+			for (let row = 0; row < height; row++) {
+				const memRow = topDown ? row : height - 1 - row;
+				const rowAddr = (baseBits + memRow * stride) >>> 0;
+				let dIdx = row * width;
+				for (let col = 0; col < width; col++, dIdx++) {
+					const off = rowAddr + col;
+					dstU32[dIdx] = off < memLen ? pal32[memU8[off]] : 0xff00_0000;
+				}
+			}
+		} else if (bpp === 4) {
+			for (let row = 0; row < height; row++) {
+				const memRow = topDown ? row : height - 1 - row;
+				const rowAddr = (baseBits + memRow * stride) >>> 0;
+				let dIdx = row * width;
+				for (let col = 0; col < width; col++, dIdx++) {
+					const off = rowAddr + (col >>> 1);
+					const byte = off < memLen ? memU8[off] : 0;
+					const idx = (col & 1) === 0 ? (byte >>> 4) & 0x0f : byte & 0x0f;
+					dstU32[dIdx] = pal32[idx];
+				}
+			}
+		} else if (bpp === 1) {
+			for (let row = 0; row < height; row++) {
+				const memRow = topDown ? row : height - 1 - row;
+				const rowAddr = (baseBits + memRow * stride) >>> 0;
+				let dIdx = row * width;
+				for (let col = 0; col < width; col++, dIdx++) {
+					const off = rowAddr + (col >>> 3);
+					const byte = off < memLen ? memU8[off] : 0;
+					const idx = (byte >>> (7 - (col & 7))) & 1;
+					dstU32[dIdx] = pal32[idx];
+				}
+			}
+		}
+		surface.dirty = true;
+		return true;
+	}
+
+	// Build a 256-entry packed ABGR palette from a BITMAPINFO header (used by CreateDIBSection).
+	buildDibPaletteFromBmi(mem: GuestMemory, bmiAddr: number, usage = 0, hdc = 0): Uint32Array | undefined {
+		if (bmiAddr === 0) return undefined;
+		const biSize = mem.readU32(bmiAddr);
+		if (biSize < 12) return undefined;
+		const bpp = biSize === 12 ? mem.readU16(bmiAddr + 10) : mem.readU16(bmiAddr + 14);
+		if (bpp > 8) return undefined;
+		const clrUsed = biSize >= 40 ? mem.readU32(bmiAddr + 32) : 0;
+		const maxEntries = 1 << bpp;
+		const paletteCount = clrUsed > 0 ? Math.min(maxEntries, clrUsed) : maxEntries;
+		const paletteOffset = (bmiAddr + biSize) >>> 0;
+		const entrySize = biSize === 12 ? 3 : 4;
+		const dc = hdc !== 0 ? this.dcs.get(hdc >>> 0) : undefined;
+		const pal = this.resolveDibPalette32(mem, paletteOffset, paletteCount, entrySize, 256, bpp, usage, dc);
+		return pal;
+	}
+
 	createRectRgn(left: number, top: number, right: number, bottom: number): number {
 		const handle = this.allocHandle();
+		const l = Math.min(left | 0, right | 0);
+		const t = Math.min(top | 0, bottom | 0);
+		const r = Math.max(left | 0, right | 0);
+		const b = Math.max(top | 0, bottom | 0);
 		this.objects.set(handle, {
 			handle,
 			kind: 'region',
-			rects: [{ left: left | 0, top: top | 0, right: right | 0, bottom: bottom | 0 }],
+			rects: l < r && t < b ? [{ left: l, top: t, right: r, bottom: b }] : [],
 			stock: false,
 		});
 		return handle;
+	}
+
+	setRectRgn(hrgn: number, left: number, top: number, right: number, bottom: number): boolean {
+		const obj = this.objects.get(hrgn >>> 0);
+		if (!obj || obj.kind !== 'region') return false;
+		const l = Math.min(left | 0, right | 0);
+		const t = Math.min(top | 0, bottom | 0);
+		const r = Math.max(left | 0, right | 0);
+		const b = Math.max(top | 0, bottom | 0);
+		obj.rects = l < r && t < b ? [{ left: l, top: t, right: r, bottom: b }] : [];
+		return true;
+	}
+
+	combineRgn(dest: number, src1: number, src2: number, mode: number): number {
+		const destObj = this.objects.get(dest >>> 0);
+		const src1Obj = this.objects.get(src1 >>> 0);
+		if (!destObj || destObj.kind !== 'region' || !src1Obj || src1Obj.kind !== 'region') {
+			return RGN_ERROR;
+		}
+		if (mode === RGN_COPY) {
+			destObj.rects = combineRectSets(src1Obj.rects, [], RGN_COPY);
+			return getRegionComplexity(destObj.rects);
+		}
+		if (mode !== RGN_AND && mode !== RGN_OR && mode !== RGN_XOR && mode !== RGN_DIFF) {
+			return RGN_ERROR;
+		}
+		const src2Obj = this.objects.get(src2 >>> 0);
+		if (!src2Obj || src2Obj.kind !== 'region') {
+			return RGN_ERROR;
+		}
+		destObj.rects = combineRectSets(src1Obj.rects, src2Obj.rects, mode);
+		return getRegionComplexity(destObj.rects);
+	}
+
+	fillRgn(hdc: number, hrgn: number, hbrush: number): boolean {
+		const dc = this.dcs.get(hdc >>> 0);
+		if (!dc) return false;
+		const surface = this.getActiveSurface(dc);
+		if (!surface) return false;
+		const rgnObj = this.objects.get(hrgn >>> 0);
+		if (!rgnObj || rgnObj.kind !== 'region') return false;
+		for (let i = 0; i < rgnObj.rects.length; i++) {
+			const r = rgnObj.rects[i];
+			this.fillRect(hdc, r.left, r.top, r.right, r.bottom, hbrush);
+		}
+		return true;
 	}
 
 	deleteObject(handle: number): boolean {
@@ -931,29 +1489,48 @@ export class GdiEngine {
 				return prev;
 			}
 			case 'region': {
-				dc.clipRect = obj.rects.length > 0 ? { ...obj.rects[0] } : null;
-				return 2; // SIMPLEREGION
+				return this.applyRegionToDcClip(dc, obj.rects);
 			}
 		}
 	}
 
+	private applyRegionToDcClip(dc: GdiDc, rects: ReadonlyArray<GdiRect>): number {
+		if (rects.length === 0) {
+			dc.clipRect = { left: 0, top: 0, right: 0, bottom: 0 };
+			dc.clipRects = [];
+			return NULLREGION;
+		}
+		if (rects.length === 1) {
+			dc.clipRect = { ...rects[0] };
+			dc.clipRects = null;
+			return SIMPLEREGION;
+		}
+		dc.clipRect = getRectsBoundingBox(rects);
+		dc.clipRects = rects.map((r) => ({ ...r }));
+		return COMPLEXREGION;
+	}
+
 	selectClipRgn(hdc: number, hrgn: number): number {
 		const dc = this.dcs.get(hdc >>> 0);
-		if (!dc) return 0;
+		if (!dc) return RGN_ERROR;
 		if (hrgn === 0) {
 			dc.clipRect = null;
-			return 2; // SIMPLEREGION
+			dc.clipRects = null;
+			return SIMPLEREGION;
 		}
 		const obj = this.objects.get(hrgn >>> 0);
-		if (!obj || obj.kind !== 'region') return 0;
-		dc.clipRect = obj.rects.length > 0 ? { ...obj.rects[0] } : null;
-		return 2;
+		if (!obj || obj.kind !== 'region') return RGN_ERROR;
+		return this.applyRegionToDcClip(dc, obj.rects);
 	}
 
 	intersectClipRect(hdc: number, left: number, top: number, right: number, bottom: number): number {
 		const dc = this.dcs.get(hdc >>> 0);
-		if (!dc) return 0;
+		if (!dc) return RGN_ERROR;
 		const r: GdiRect = { left: left | 0, top: top | 0, right: right | 0, bottom: bottom | 0 };
+		if (dc.clipRects) {
+			const next = combineRectSets(dc.clipRects, [r], RGN_AND);
+			return this.applyRegionToDcClip(dc, next);
+		}
 		if (!dc.clipRect) {
 			dc.clipRect = r;
 		} else {
@@ -964,7 +1541,68 @@ export class GdiEngine {
 				bottom: Math.min(dc.clipRect.bottom, r.bottom),
 			};
 		}
-		return dc.clipRect.left < dc.clipRect.right && dc.clipRect.top < dc.clipRect.bottom ? 2 : 1; // SIMPLEREGION : NULLREGION
+		return dc.clipRect.left < dc.clipRect.right && dc.clipRect.top < dc.clipRect.bottom ? SIMPLEREGION : NULLREGION;
+	}
+
+	excludeClipRect(hdc: number, left: number, top: number, right: number, bottom: number): number {
+		const dc = this.dcs.get(hdc >>> 0);
+		if (!dc) return RGN_ERROR;
+		const surface = this.getActiveSurface(dc);
+		if (!surface) return RGN_ERROR;
+		const exL = Math.min(this.tx(dc, left), this.tx(dc, right));
+		const exT = Math.min(this.ty(dc, top), this.ty(dc, bottom));
+		const exR = Math.max(this.tx(dc, left), this.tx(dc, right));
+		const exB = Math.max(this.ty(dc, top), this.ty(dc, bottom));
+		const currentRects: GdiRect[] = dc.clipRects
+			? dc.clipRects
+			: dc.clipRect
+				? [dc.clipRect]
+				: [{ left: 0, top: 0, right: surface.width, bottom: surface.height }];
+		if (exL >= exR || exT >= exB) {
+			return getRegionComplexity(currentRects);
+		}
+		const next = combineRectSets(currentRects, [{ left: exL, top: exT, right: exR, bottom: exB }], RGN_DIFF);
+		return this.applyRegionToDcClip(dc, next);
+	}
+
+	lpToDp(hdc: number, points: GdiPoint[]): boolean {
+		const dc = this.dcs.get(hdc >>> 0);
+		if (!dc) return false;
+		for (let i = 0; i < points.length; i++) {
+			points[i].x = this.tx(dc, points[i].x);
+			points[i].y = this.ty(dc, points[i].y);
+		}
+		return true;
+	}
+
+	dpToLp(hdc: number, points: GdiPoint[]): boolean {
+		const dc = this.dcs.get(hdc >>> 0);
+		if (!dc) return false;
+		for (let i = 0; i < points.length; i++) {
+			points[i].x = (points[i].x | 0) - dc.viewportOrgX + dc.windowOrgX;
+			points[i].y = (points[i].y | 0) - dc.viewportOrgY + dc.windowOrgY;
+		}
+		return true;
+	}
+
+	offsetViewportOrgEx(hdc: number, dx: number, dy: number): { prevX: number; prevY: number } | null {
+		const dc = this.dcs.get(hdc >>> 0);
+		if (!dc) return null;
+		const prevX = dc.viewportOrgX;
+		const prevY = dc.viewportOrgY;
+		dc.viewportOrgX = (dc.viewportOrgX + (dx | 0)) | 0;
+		dc.viewportOrgY = (dc.viewportOrgY + (dy | 0)) | 0;
+		return { prevX, prevY };
+	}
+
+	offsetWindowOrgEx(hdc: number, dx: number, dy: number): { prevX: number; prevY: number } | null {
+		const dc = this.dcs.get(hdc >>> 0);
+		if (!dc) return null;
+		const prevX = dc.windowOrgX;
+		const prevY = dc.windowOrgY;
+		dc.windowOrgX = (dc.windowOrgX + (dx | 0)) | 0;
+		dc.windowOrgY = (dc.windowOrgY + (dy | 0)) | 0;
+		return { prevX, prevY };
 	}
 
 	// -------------------------------------------------------------------------
@@ -1018,7 +1656,17 @@ export class GdiEngine {
 		return obj;
 	}
 
-	private sampleBrushPixel(brush: GdiBrush | null, x: number, y: number): [number, number, number] {
+	private isClippedOut(dc: GdiDc, x: number, y: number): boolean {
+		const rects = dc.clipRects;
+		if (!rects) return false;
+		for (let i = 0; i < rects.length; i++) {
+			const r = rects[i];
+			if (x >= r.left && x < r.right && y >= r.top && y < r.bottom) return false;
+		}
+		return true;
+	}
+
+	private sampleBrushPixel(brush: GdiBrush | null, x: number, y: number, dc?: GdiDc): [number, number, number] {
 		if (!brush || brush.colorRef < 0) return [0, 0, 0];
 		if (brush.style === BS_PATTERN && brush.pattern) {
 			const pw = brush.pattern.width;
@@ -1028,7 +1676,112 @@ export class GdiEngine {
 			const off = (py * pw + px) * 4;
 			return [brush.pattern.rgba[off], brush.pattern.rgba[off + 1], brush.pattern.rgba[off + 2]];
 		}
+		if (brush.style === BS_HATCHED) {
+			if (isHatchForeground(brush.hatch, x, y)) {
+				return colorRefToRgb(brush.colorRef);
+			}
+			return colorRefToRgb(dc ? dc.bkColor : 0x00ff_ffff);
+		}
 		return colorRefToRgb(brush.colorRef);
+	}
+
+	private fillSpanWithBrush(
+		dc: GdiDc,
+		surface: GdiSurface,
+		dstU32: Uint32Array,
+		brush: GdiBrush,
+		y: number,
+		x0: number,
+		x1: number,
+	): void {
+		if (x0 >= x1 || brush.colorRef < 0 || brush.style === BS_NULL) return;
+		const rowOff = y * surface.width;
+		const hasComplexClip = dc.clipRects !== null;
+
+		if (brush.style === BS_PATTERN && brush.pattern) {
+			const pat = brush.pattern;
+			const pw = pat.width;
+			const ph = pat.height;
+			const patU32 = getSurfaceU32(pat);
+			const py = ((y % ph) + ph) % ph;
+			const patRowOff = py * pw;
+			for (let x = x0; x < x1; x++) {
+				if (hasComplexClip && this.isClippedOut(dc, x, y)) continue;
+				const px = ((x % pw) + pw) % pw;
+				dstU32[rowOff + x] = (patU32[patRowOff + px] | 0xff00_0000) >>> 0;
+			}
+			return;
+		}
+
+		if (brush.style === BS_HATCHED) {
+			const fgPacked = ((brush.colorRef & 0x00ff_ffff) | 0xff00_0000) >>> 0;
+			const opaque = dc.bkMode !== TRANSPARENT;
+			const bgPacked = ((dc.bkColor & 0x00ff_ffff) | 0xff00_0000) >>> 0;
+			for (let x = x0; x < x1; x++) {
+				if (hasComplexClip && this.isClippedOut(dc, x, y)) continue;
+				if (isHatchForeground(brush.hatch, x, y)) {
+					dstU32[rowOff + x] = fgPacked;
+				} else if (opaque) {
+					dstU32[rowOff + x] = bgPacked;
+				}
+			}
+			return;
+		}
+
+		const solidPacked = ((brush.colorRef & 0x00ff_ffff) | 0xff00_0000) >>> 0;
+		if (!hasComplexClip) {
+			dstU32.fill(solidPacked, rowOff + x0, rowOff + x1);
+		} else {
+			for (let x = x0; x < x1; x++) {
+				if (!this.isClippedOut(dc, x, y)) {
+					dstU32[rowOff + x] = solidPacked;
+				}
+			}
+		}
+	}
+
+	private fillPolygonDevice(
+		dc: GdiDc,
+		surface: GdiSurface,
+		clip: GdiRect,
+		pts: ReadonlyArray<GdiPoint>,
+	): void {
+		const brush = this.getBrushObj(dc);
+		if (!brush || brush.colorRef < 0 || brush.style === BS_NULL || pts.length < 3) return;
+		let minY = pts[0].y;
+		let maxY = pts[0].y;
+		for (let i = 1; i < pts.length; i++) {
+			if (pts[i].y < minY) minY = pts[i].y;
+			if (pts[i].y > maxY) maxY = pts[i].y;
+		}
+		const yStart = Math.max(clip.top, minY);
+		const yEnd = Math.min(clip.bottom - 1, maxY);
+		if (yStart > yEnd) return;
+
+		const intersections: number[] = [];
+		const dstU32 = getSurfaceU32(surface);
+
+		for (let y = yStart; y <= yEnd; y++) {
+			intersections.length = 0;
+			const fy = y + 0.5;
+			for (let i = 0; i < pts.length; i++) {
+				const p1 = pts[i];
+				const p2 = pts[(i + 1) % pts.length];
+				if ((p1.y <= fy && p2.y > fy) || (p2.y <= fy && p1.y > fy)) {
+					const t = (fy - p1.y) / (p2.y - p1.y);
+					intersections.push(p1.x + t * (p2.x - p1.x));
+				}
+			}
+			intersections.sort((a, b) => a - b);
+			for (let i = 0; i + 1 < intersections.length; i += 2) {
+				const x0 = Math.max(clip.left, Math.ceil(intersections[i]));
+				const x1 = Math.min(clip.right, Math.floor(intersections[i + 1]) + 1);
+				if (x0 < x1) {
+					this.fillSpanWithBrush(dc, surface, dstU32, brush, y, x0, x1);
+				}
+			}
+		}
+		surface.dirty = true;
 	}
 
 	// -------------------------------------------------------------------------
@@ -1042,7 +1795,7 @@ export class GdiEngine {
 		const px = this.tx(dc, x);
 		const py = this.ty(dc, y);
 		const clip = this.getClipBounds(dc, surface);
-		if (px < clip.left || px >= clip.right || py < clip.top || py >= clip.bottom) {
+		if (px < clip.left || px >= clip.right || py < clip.top || py >= clip.bottom || this.isClippedOut(dc, px, py)) {
 			return 0xffff_ffff;
 		}
 		const c = colorRef & 0x00ff_ffff;
@@ -1187,45 +1940,7 @@ export class GdiEngine {
 		const pts = points.map((p) => ({ x: this.tx(dc, p.x), y: this.ty(dc, p.y) }));
 
 		// Scanline fill with current brush
-		const brush = this.getBrushObj(dc);
-		if (brush && brush.colorRef >= 0 && brush.style !== BS_NULL && pts.length >= 3) {
-			let minY = pts[0].y;
-			let maxY = pts[0].y;
-			for (let i = 1; i < pts.length; i++) {
-				if (pts[i].y < minY) minY = pts[i].y;
-				if (pts[i].y > maxY) maxY = pts[i].y;
-			}
-			const yStart = Math.max(clip.top, minY);
-			const yEnd = Math.min(clip.bottom - 1, maxY);
-			const intersections: number[] = [];
-
-			for (let y = yStart; y <= yEnd; y++) {
-				intersections.length = 0;
-				const fy = y + 0.5;
-				for (let i = 0; i < pts.length; i++) {
-					const p1 = pts[i];
-					const p2 = pts[(i + 1) % pts.length];
-					if ((p1.y <= fy && p2.y > fy) || (p2.y <= fy && p1.y > fy)) {
-						const t = (fy - p1.y) / (p2.y - p1.y);
-						intersections.push(p1.x + t * (p2.x - p1.x));
-					}
-				}
-				intersections.sort((a, b) => a - b);
-				for (let i = 0; i + 1 < intersections.length; i += 2) {
-					const x0 = Math.max(clip.left, Math.ceil(intersections[i]));
-					const x1 = Math.min(clip.right, Math.floor(intersections[i + 1]) + 1);
-					for (let x = x0; x < x1; x++) {
-						const [r, g, b] = this.sampleBrushPixel(brush, x, y);
-						const off = (y * surface.width + x) * 4;
-						surface.rgba[off] = r;
-						surface.rgba[off + 1] = g;
-						surface.rgba[off + 2] = b;
-						surface.rgba[off + 3] = 255;
-					}
-				}
-			}
-			surface.dirty = true;
-		}
+		this.fillPolygonDevice(dc, surface, clip, pts);
 
 		// Outline with current pen
 		const pen = this.getPenObj(dc);
@@ -1259,14 +1974,15 @@ export class GdiEngine {
 		const x1 = Math.min(clip.right, Math.max(left, right));
 		const y1 = Math.min(clip.bottom, Math.max(top, bottom));
 		if (x0 >= x1 || y0 >= y1) return;
-		for (let y = y0; y < y1; y++) {
-			let off = (y * surface.width + x0) * 4;
-			for (let x = x0; x < x1; x++) {
-				surface.rgba[off] = r;
-				surface.rgba[off + 1] = g;
-				surface.rgba[off + 2] = b;
-				surface.rgba[off + 3] = 255;
-				off += 4;
+		const dstU32 = getSurfaceU32(surface);
+		const packed = packRgba(r, g, b);
+		const w = surface.width;
+		if (x0 === 0 && x1 === w) {
+			dstU32.fill(packed, y0 * w, y1 * w);
+		} else {
+			for (let y = y0; y < y1; y++) {
+				const rowOff = y * w;
+				dstU32.fill(packed, rowOff + x0, rowOff + x1);
 			}
 		}
 		surface.dirty = true;
@@ -1280,30 +1996,66 @@ export class GdiEngine {
 		const brush = this.getBrushObj(dc, hBrush);
 		if (!brush || brush.colorRef < 0 || brush.style === BS_NULL) return true;
 		const clip = this.getClipBounds(dc, surface);
+		const l = Math.min(this.tx(dc, left), this.tx(dc, right));
+		const t = Math.min(this.ty(dc, top), this.ty(dc, bottom));
+		const r = Math.max(this.tx(dc, left), this.tx(dc, right));
+		const b = Math.max(this.ty(dc, top), this.ty(dc, bottom));
+		const x0 = Math.max(clip.left, l);
+		const y0 = Math.max(clip.top, t);
+		const x1 = Math.min(clip.right, r);
+		const y1 = Math.min(clip.bottom, b);
+		if (x0 >= x1 || y0 >= y1) return true;
+
+		if (brush.style === BS_SOLID && !dc.clipRects) {
+			const [cr, cg, cb] = colorRefToRgb(brush.colorRef);
+			this.fillSurfaceRect(surface, clip, l, t, r, b, cr, cg, cb);
+		} else {
+			const dstU32 = getSurfaceU32(surface);
+			for (let y = y0; y < y1; y++) {
+				this.fillSpanWithBrush(dc, surface, dstU32, brush, y, x0, x1);
+			}
+			surface.dirty = true;
+		}
+		return true;
+	}
+
+	drawFocusRect(hdc: number, left: number, top: number, right: number, bottom: number): boolean {
+		const dc = this.dcs.get(hdc >>> 0);
+		if (!dc) return false;
+		const surface = this.getActiveSurface(dc);
+		if (!surface) return false;
+		const clip = this.getClipBounds(dc, surface);
 		const l = this.tx(dc, left);
 		const t = this.ty(dc, top);
 		const r = this.tx(dc, right);
 		const b = this.ty(dc, bottom);
-		if (brush.style === BS_PATTERN && brush.pattern) {
-			const x0 = Math.max(clip.left, l);
-			const y0 = Math.max(clip.top, t);
-			const x1 = Math.min(clip.right, r);
-			const y1 = Math.min(clip.bottom, b);
-			for (let y = y0; y < y1; y++) {
-				for (let x = x0; x < x1; x++) {
-					const [cr, cg, cb] = this.sampleBrushPixel(brush, x, y);
-					const off = (y * surface.width + x) * 4;
-					surface.rgba[off] = cr;
-					surface.rgba[off + 1] = cg;
-					surface.rgba[off + 2] = cb;
-					surface.rgba[off + 3] = 255;
-				}
-			}
-			surface.dirty = true;
-		} else {
-			const [cr, cg, cb] = colorRefToRgb(brush.colorRef);
-			this.fillSurfaceRect(surface, clip, l, t, r, b, cr, cg, cb);
+		const x0 = Math.min(l, r);
+		const y0 = Math.min(t, b);
+		const x1 = Math.max(l, r);
+		const y1 = Math.max(t, b);
+		if (x0 >= x1 || y0 >= y1) return true;
+
+		const dstU32 = getSurfaceU32(surface);
+		const w = surface.width;
+		const xorPx = (x: number, y: number): void => {
+			if (x < clip.left || x >= clip.right || y < clip.top || y >= clip.bottom) return;
+			if (((x + y) & 1) !== 0) return;
+			if (this.isClippedOut(dc, x, y)) return;
+			const idx = y * w + x;
+			dstU32[idx] = ((dstU32[idx] ^ 0x00ff_ffff) | 0xff00_0000) >>> 0;
+		};
+
+		// Top and bottom edges
+		for (let x = x0; x < x1; x++) {
+			xorPx(x, y0);
+			if (y1 - 1 > y0) xorPx(x, y1 - 1);
 		}
+		// Left and right edges excluding corners so no corner is XORed twice
+		for (let y = y0 + 1; y < y1 - 1; y++) {
+			xorPx(x0, y);
+			if (x1 - 1 > x0) xorPx(x1 - 1, y);
+		}
+		surface.dirty = true;
 		return true;
 	}
 
@@ -1339,14 +2091,14 @@ export class GdiEngine {
 		const x1 = Math.min(clip.right, this.tx(dc, right));
 		const y1 = Math.min(clip.bottom, this.ty(dc, bottom));
 		if (x0 >= x1 || y0 >= y1) return true;
+		const dstU32 = getSurfaceU32(surface);
+		const w = surface.width;
+		const span = x1 - x0;
 		for (let y = y0; y < y1; y++) {
-			let off = (y * surface.width + x0) * 4;
-			for (let x = x0; x < x1; x++) {
-				surface.rgba[off] = 255 - surface.rgba[off];
-				surface.rgba[off + 1] = 255 - surface.rgba[off + 1];
-				surface.rgba[off + 2] = 255 - surface.rgba[off + 2];
-				surface.rgba[off + 3] = 255;
-				off += 4;
+			let idx = y * w + x0;
+			const end = idx + span;
+			for (; idx < end; idx++) {
+				dstU32[idx] = ((dstU32[idx] ^ 0x00ff_ffff) | 0xff00_0000) >>> 0;
 			}
 		}
 		surface.dirty = true;
@@ -1366,8 +2118,7 @@ export class GdiEngine {
 
 		const brush = this.getBrushObj(dc);
 		if (brush && brush.colorRef >= 0 && brush.style !== BS_NULL) {
-			const [cr, cg, cb] = colorRefToRgb(brush.colorRef);
-			this.fillSurfaceRect(surface, clip, l, t, r, b, cr, cg, cb);
+			this.fillRect(hdc, left, top, right, bottom, dc.selectedBrush);
 		}
 		const pen = this.getPenObj(dc);
 		if (pen && r > l && b > t) {
@@ -1485,6 +2236,489 @@ export class GdiEngine {
 				}
 			}
 		}
+		return true;
+	}
+
+	private computeArcPoints(
+		dc: GdiDc,
+		left: number,
+		top: number,
+		right: number,
+		bottom: number,
+		xStart: number,
+		yStart: number,
+		xEnd: number,
+		yEnd: number,
+	): { cx: number; cy: number; arcPts: GdiPoint[] } | null {
+		const l = this.tx(dc, left);
+		const t = this.ty(dc, top);
+		const r = this.tx(dc, right);
+		const b = this.ty(dc, bottom);
+		const x0 = Math.min(l, r);
+		const y0 = Math.min(t, b);
+		const x1 = Math.max(l, r);
+		const y1 = Math.max(t, b);
+		if (x1 <= x0 || y1 <= y0) return null;
+
+		const cx = (x0 + x1 - 1) * 0.5;
+		const cy = (y0 + y1 - 1) * 0.5;
+		const rx = Math.max(0.5, (x1 - x0 - 1) * 0.5);
+		const ry = Math.max(0.5, (y1 - y0 - 1) * 0.5);
+
+		const sx = this.tx(dc, xStart);
+		const sy = this.ty(dc, yStart);
+		const ex = this.tx(dc, xEnd);
+		const ey = this.ty(dc, yEnd);
+
+		const twoPi = Math.PI * 2;
+		let startAngle = Math.atan2(-(sy - cy) / ry, (sx - cx) / rx);
+		if (startAngle < 0) startAngle += twoPi;
+		let endAngle = Math.atan2(-(ey - cy) / ry, (ex - cx) / rx);
+		if (endAngle < 0) endAngle += twoPi;
+
+		let sweep = endAngle - startAngle;
+		if (Math.abs(sweep) < 1e-6) {
+			sweep = twoPi;
+		} else if (sweep < 0) {
+			sweep += twoPi;
+		}
+
+		const steps = Math.min(4096, Math.max(16, Math.ceil(sweep * Math.max(rx, ry) * 1.5)));
+		const arcPts: GdiPoint[] = new Array(steps + 1);
+		for (let i = 0; i <= steps; i++) {
+			const angle = startAngle + (sweep * i) / steps;
+			arcPts[i] = {
+				x: Math.round(cx + rx * Math.cos(angle)),
+				y: Math.round(cy - ry * Math.sin(angle)),
+			};
+		}
+		return { cx: Math.round(cx), cy: Math.round(cy), arcPts };
+	}
+
+	arc(
+		hdc: number,
+		left: number,
+		top: number,
+		right: number,
+		bottom: number,
+		xStart: number,
+		yStart: number,
+		xEnd: number,
+		yEnd: number,
+	): boolean {
+		const dc = this.dcs.get(hdc >>> 0);
+		if (!dc) return false;
+		const surface = this.getActiveSurface(dc);
+		if (!surface) return false;
+		const geom = this.computeArcPoints(dc, left, top, right, bottom, xStart, yStart, xEnd, yEnd);
+		if (!geom) return true;
+		const pen = this.getPenObj(dc);
+		if (!pen) return true;
+		const [r, g, b] = colorRefToRgb(pen.colorRef);
+		const clip = this.getClipBounds(dc, surface);
+		const { arcPts } = geom;
+		for (let i = 0; i < arcPts.length - 1; i++) {
+			this.drawBresenhamLine(
+				surface,
+				clip,
+				arcPts[i].x,
+				arcPts[i].y,
+				arcPts[i + 1].x,
+				arcPts[i + 1].y,
+				r,
+				g,
+				b,
+				pen.width,
+				i < arcPts.length - 2,
+			);
+		}
+		return true;
+	}
+
+	chord(
+		hdc: number,
+		left: number,
+		top: number,
+		right: number,
+		bottom: number,
+		xStart: number,
+		yStart: number,
+		xEnd: number,
+		yEnd: number,
+	): boolean {
+		const dc = this.dcs.get(hdc >>> 0);
+		if (!dc) return false;
+		const surface = this.getActiveSurface(dc);
+		if (!surface) return false;
+		const geom = this.computeArcPoints(dc, left, top, right, bottom, xStart, yStart, xEnd, yEnd);
+		if (!geom) return true;
+		const clip = this.getClipBounds(dc, surface);
+		const { arcPts } = geom;
+
+		this.fillPolygonDevice(dc, surface, clip, arcPts);
+
+		const pen = this.getPenObj(dc);
+		if (pen) {
+			const [r, g, b] = colorRefToRgb(pen.colorRef);
+			for (let i = 0; i < arcPts.length - 1; i++) {
+				this.drawBresenhamLine(
+					surface,
+					clip,
+					arcPts[i].x,
+					arcPts[i].y,
+					arcPts[i + 1].x,
+					arcPts[i + 1].y,
+					r,
+					g,
+					b,
+					pen.width,
+					false,
+				);
+			}
+			const first = arcPts[0];
+			const last = arcPts[arcPts.length - 1];
+			this.drawBresenhamLine(surface, clip, last.x, last.y, first.x, first.y, r, g, b, pen.width, false);
+		}
+		return true;
+	}
+
+	pie(
+		hdc: number,
+		left: number,
+		top: number,
+		right: number,
+		bottom: number,
+		xStart: number,
+		yStart: number,
+		xEnd: number,
+		yEnd: number,
+	): boolean {
+		const dc = this.dcs.get(hdc >>> 0);
+		if (!dc) return false;
+		const surface = this.getActiveSurface(dc);
+		if (!surface) return false;
+		const geom = this.computeArcPoints(dc, left, top, right, bottom, xStart, yStart, xEnd, yEnd);
+		if (!geom) return true;
+		const clip = this.getClipBounds(dc, surface);
+		const { cx, cy, arcPts } = geom;
+
+		const wedgePts: GdiPoint[] = [{ x: cx, y: cy }, ...arcPts];
+		this.fillPolygonDevice(dc, surface, clip, wedgePts);
+
+		const pen = this.getPenObj(dc);
+		if (pen) {
+			const [r, g, b] = colorRefToRgb(pen.colorRef);
+			for (let i = 0; i < arcPts.length - 1; i++) {
+				this.drawBresenhamLine(
+					surface,
+					clip,
+					arcPts[i].x,
+					arcPts[i].y,
+					arcPts[i + 1].x,
+					arcPts[i + 1].y,
+					r,
+					g,
+					b,
+					pen.width,
+					false,
+				);
+			}
+			const first = arcPts[0];
+			const last = arcPts[arcPts.length - 1];
+			this.drawBresenhamLine(surface, clip, cx, cy, first.x, first.y, r, g, b, pen.width, false);
+			this.drawBresenhamLine(surface, clip, cx, cy, last.x, last.y, r, g, b, pen.width, false);
+		}
+		return true;
+	}
+
+	private flattenCubicBezier(
+		x0: number,
+		y0: number,
+		x1: number,
+		y1: number,
+		x2: number,
+		y2: number,
+		x3: number,
+		y3: number,
+		out: GdiPoint[],
+		depth = 0,
+	): void {
+		const ux = 3 * x1 - 2 * x0 - x3;
+		const uy = 3 * y1 - 2 * y0 - y3;
+		const vx = 3 * x2 - 2 * x3 - x0;
+		const vy = 3 * y2 - 2 * y3 - y0;
+		const d2 = Math.max(ux * ux, vx * vx) + Math.max(uy * uy, vy * vy);
+		if (d2 <= 4.0 || depth >= 10) {
+			out.push({ x: Math.round(x3), y: Math.round(y3) });
+			return;
+		}
+		const x01 = (x0 + x1) * 0.5;
+		const y01 = (y0 + y1) * 0.5;
+		const x12 = (x1 + x2) * 0.5;
+		const y12 = (y1 + y2) * 0.5;
+		const x23 = (x2 + x3) * 0.5;
+		const y23 = (y2 + y3) * 0.5;
+		const x012 = (x01 + x12) * 0.5;
+		const y012 = (y01 + y12) * 0.5;
+		const x123 = (x12 + x23) * 0.5;
+		const y123 = (y12 + y23) * 0.5;
+		const x0123 = (x012 + x123) * 0.5;
+		const y0123 = (y012 + y123) * 0.5;
+		this.flattenCubicBezier(x0, y0, x01, y01, x012, y012, x0123, y0123, out, depth + 1);
+		this.flattenCubicBezier(x0123, y0123, x123, y123, x23, y23, x3, y3, out, depth + 1);
+	}
+
+	private drawCubicBezierChain(dc: GdiDc, surface: GdiSurface, points: ReadonlyArray<GdiPoint>): void {
+		const pen = this.getPenObj(dc);
+		if (!pen) return;
+		const [r, g, b] = colorRefToRgb(pen.colorRef);
+		const clip = this.getClipBounds(dc, surface);
+		const poly: GdiPoint[] = [{ x: this.tx(dc, points[0].x), y: this.ty(dc, points[0].y) }];
+		for (let i = 0; i + 3 < points.length; i += 3) {
+			const x0 = this.tx(dc, points[i].x);
+			const y0 = this.ty(dc, points[i].y);
+			const x1 = this.tx(dc, points[i + 1].x);
+			const y1 = this.ty(dc, points[i + 1].y);
+			const x2 = this.tx(dc, points[i + 2].x);
+			const y2 = this.ty(dc, points[i + 2].y);
+			const x3 = this.tx(dc, points[i + 3].x);
+			const y3 = this.ty(dc, points[i + 3].y);
+			this.flattenCubicBezier(x0, y0, x1, y1, x2, y2, x3, y3, poly, 0);
+		}
+		for (let i = 0; i < poly.length - 1; i++) {
+			this.drawBresenhamLine(
+				surface,
+				clip,
+				poly[i].x,
+				poly[i].y,
+				poly[i + 1].x,
+				poly[i + 1].y,
+				r,
+				g,
+				b,
+				pen.width,
+				i < poly.length - 2,
+			);
+		}
+	}
+
+	polyBezier(hdc: number, points: ReadonlyArray<GdiPoint>): boolean {
+		const dc = this.dcs.get(hdc >>> 0);
+		if (!dc || points.length < 4 || (points.length - 1) % 3 !== 0) return false;
+		const surface = this.getActiveSurface(dc);
+		if (!surface) return false;
+		this.drawCubicBezierChain(dc, surface, points);
+		return true;
+	}
+
+	polyBezierTo(hdc: number, points: ReadonlyArray<GdiPoint>): boolean {
+		const dc = this.dcs.get(hdc >>> 0);
+		if (!dc || points.length < 3 || points.length % 3 !== 0) return false;
+		const surface = this.getActiveSurface(dc);
+		if (!surface) return false;
+		const chain: GdiPoint[] = [{ x: dc.curX, y: dc.curY }, ...points];
+		this.drawCubicBezierChain(dc, surface, chain);
+		const last = points[points.length - 1];
+		dc.curX = last.x | 0;
+		dc.curY = last.y | 0;
+		return true;
+	}
+
+	floodFill(hdc: number, x: number, y: number, crColor: number): boolean {
+		return this.extFloodFill(hdc, x, y, crColor, FLOODFILLBORDER);
+	}
+
+	extFloodFill(hdc: number, x: number, y: number, crColor: number, fillType: number): boolean {
+		const dc = this.dcs.get(hdc >>> 0);
+		if (!dc) return false;
+		const surface = this.getActiveSurface(dc);
+		if (!surface) return false;
+		const clip = this.getClipBounds(dc, surface);
+		const sx = this.tx(dc, x);
+		const sy = this.ty(dc, y);
+		if (sx < clip.left || sx >= clip.right || sy < clip.top || sy >= clip.bottom || this.isClippedOut(dc, sx, sy)) {
+			return false;
+		}
+
+		const brush = this.getBrushObj(dc);
+		if (!brush || brush.colorRef < 0 || brush.style === BS_NULL) return true;
+
+		const dstU32 = getSurfaceU32(surface);
+		const w = surface.width;
+		const targetRgb = crColor & 0x00ff_ffff;
+		const seedRgb = dstU32[sy * w + sx] & 0x00ff_ffff;
+		const isSurface = fillType === FLOODFILLSURFACE;
+		if (isSurface ? seedRgb !== targetRgb : seedRgb === targetRgb) {
+			return false;
+		}
+
+		const clipW = clip.right - clip.left;
+		const clipH = clip.bottom - clip.top;
+		if (clipW <= 0 || clipH <= 0) return false;
+
+		const visited = new Uint8Array(clipW * clipH);
+		const hasComplexClip = dc.clipRects !== null;
+		const matches = (px: number, py: number): boolean => {
+			const vIdx = (py - clip.top) * clipW + (px - clip.left);
+			if (visited[vIdx]) return false;
+			if (hasComplexClip && this.isClippedOut(dc, px, py)) return false;
+			const rgb = dstU32[py * w + px] & 0x00ff_ffff;
+			return isSurface ? rgb === targetRgb : rgb !== targetRgb;
+		};
+
+		const stack: number[] = [sx, sy];
+		while (stack.length >= 2) {
+			const cy = stack.pop()!;
+			const cx = stack.pop()!;
+			if (!matches(cx, cy)) continue;
+
+			let lx = cx;
+			while (lx > clip.left && matches(lx - 1, cy)) lx--;
+			let rx = cx;
+			while (rx + 1 < clip.right && matches(rx + 1, cy)) rx++;
+
+			const vRowOff = (cy - clip.top) * clipW - clip.left;
+			for (let px = lx; px <= rx; px++) {
+				visited[vRowOff + px] = 1;
+			}
+			this.fillSpanWithBrush(dc, surface, dstU32, brush, cy, lx, rx + 1);
+
+			if (cy > clip.top) {
+				let inRun = false;
+				for (let px = lx; px <= rx; px++) {
+					if (matches(px, cy - 1)) {
+						if (!inRun) {
+							stack.push(px, cy - 1);
+							inRun = true;
+						}
+					} else {
+						inRun = false;
+					}
+				}
+			}
+			if (cy + 1 < clip.bottom) {
+				let inRun = false;
+				for (let px = lx; px <= rx; px++) {
+					if (matches(px, cy + 1)) {
+						if (!inRun) {
+							stack.push(px, cy + 1);
+							inRun = true;
+						}
+					} else {
+						inRun = false;
+					}
+				}
+			}
+		}
+
+		surface.dirty = true;
+		return true;
+	}
+
+	gradientFill(
+		hdc: number,
+		vertices: ReadonlyArray<GdiTriVertex>,
+		rects: ReadonlyArray<GdiGradientRect>,
+		mode: number,
+	): boolean {
+		const dc = this.dcs.get(hdc >>> 0);
+		if (!dc) return false;
+		const surface = this.getActiveSurface(dc);
+		if (!surface) return false;
+		if (mode !== GRADIENT_FILL_RECT_H && mode !== GRADIENT_FILL_RECT_V) return false;
+
+		const clip = this.getClipBounds(dc, surface);
+		const dstU32 = getSurfaceU32(surface);
+		const w = surface.width;
+		const hasComplexClip = dc.clipRects !== null;
+
+		for (let i = 0; i < rects.length; i++) {
+			const gr = rects[i];
+			if (
+				gr.upperLeft < 0 ||
+				gr.upperLeft >= vertices.length ||
+				gr.lowerRight < 0 ||
+				gr.lowerRight >= vertices.length
+			) {
+				continue;
+			}
+			const v0 = vertices[gr.upperLeft];
+			const v1 = vertices[gr.lowerRight];
+			const x0 = this.tx(dc, v0.x);
+			const y0 = this.ty(dc, v0.y);
+			const x1 = this.tx(dc, v1.x);
+			const y1 = this.ty(dc, v1.y);
+
+			const left = Math.min(x0, x1);
+			const right = Math.max(x0, x1);
+			const top = Math.min(y0, y1);
+			const bottom = Math.max(y0, y1);
+			const cx0 = Math.max(clip.left, left);
+			const cx1 = Math.min(clip.right, right);
+			const cy0 = Math.max(clip.top, top);
+			const cy1 = Math.min(clip.bottom, bottom);
+			if (cx0 >= cx1 || cy0 >= cy1) continue;
+
+			const r0 = (v0.red >>> 8) & 0xff;
+			const g0 = (v0.green >>> 8) & 0xff;
+			const b0 = (v0.blue >>> 8) & 0xff;
+			const r1 = (v1.red >>> 8) & 0xff;
+			const g1 = (v1.green >>> 8) & 0xff;
+			const b1 = (v1.blue >>> 8) & 0xff;
+
+			if (mode === GRADIENT_FILL_RECT_H) {
+				const dx = x1 - x0;
+				const denom = Math.abs(dx) > 1 ? (dx > 0 ? dx - 1 : dx + 1) : 1;
+				const span = cx1 - cx0;
+				const rowBuf = new Uint32Array(span);
+				for (let j = 0; j < span; j++) {
+					const x = cx0 + j;
+					const rawT = dx === 0 ? 0 : (x - x0) / denom;
+					const t = rawT < 0 ? 0 : rawT > 1 ? 1 : rawT;
+					const cr = Math.round(r0 + (r1 - r0) * t);
+					const cg = Math.round(g0 + (g1 - g0) * t);
+					const cb = Math.round(b0 + (b1 - b0) * t);
+					rowBuf[j] = packRgba(cr, cg, cb);
+				}
+				if (!hasComplexClip) {
+					for (let y = cy0; y < cy1; y++) {
+						dstU32.set(rowBuf, y * w + cx0);
+					}
+				} else {
+					for (let y = cy0; y < cy1; y++) {
+						const rowOff = y * w;
+						for (let j = 0; j < span; j++) {
+							const x = cx0 + j;
+							if (!this.isClippedOut(dc, x, y)) {
+								dstU32[rowOff + x] = rowBuf[j];
+							}
+						}
+					}
+				}
+			} else {
+				const dy = y1 - y0;
+				const denom = Math.abs(dy) > 1 ? (dy > 0 ? dy - 1 : dy + 1) : 1;
+				for (let y = cy0; y < cy1; y++) {
+					const rawT = dy === 0 ? 0 : (y - y0) / denom;
+					const t = rawT < 0 ? 0 : rawT > 1 ? 1 : rawT;
+					const cr = Math.round(r0 + (r1 - r0) * t);
+					const cg = Math.round(g0 + (g1 - g0) * t);
+					const cb = Math.round(b0 + (b1 - b0) * t);
+					const packed = packRgba(cr, cg, cb);
+					const rowOff = y * w;
+					if (!hasComplexClip) {
+						dstU32.fill(packed, rowOff + cx0, rowOff + cx1);
+					} else {
+						for (let x = cx0; x < cx1; x++) {
+							if (!this.isClippedOut(dc, x, y)) {
+								dstU32[rowOff + x] = packed;
+							}
+						}
+					}
+				}
+			}
+		}
+		surface.dirty = true;
 		return true;
 	}
 
@@ -1662,43 +2896,149 @@ export class GdiEngine {
 		const srcSurface = srcDc ? this.getActiveSurface(srcDc) : null;
 		const srcOx = srcDc ? this.tx(srcDc, sx) : sx | 0;
 		const srcOy = srcDc ? this.ty(srcDc, sy) : sy | 0;
-
-		// Handle overlapping self-blits safely by snapshotting source rows when srcSurface === dstSurface
-		const srcData = srcSurface === dstSurface && srcSurface ? new Uint8ClampedArray(srcSurface.rgba) : srcSurface?.rgba ?? null;
 		const brush = this.getBrushObj(dstDc);
+		const isPatternBrush =
+			brush !== null && ((brush.style === BS_PATTERN && brush.pattern !== undefined) || brush.style === BS_HATCHED);
+		const solidPatRgb = brush && brush.colorRef >= 0 ? brush.colorRef & 0x00ff_ffff : 0;
 
-		if (ropU === SRCCOPY && srcSurface && srcData) {
-			for (let row = 0; row < h; row++) {
-				const dRow = y + row;
-				const sRow = srcOy + row;
-				if (dRow < clip.top || dRow >= clip.bottom || sRow < 0 || sRow >= srcSurface.height) continue;
-				for (let col = 0; col < w; col++) {
-					const dCol = x + col;
-					const sCol = srcOx + col;
-					if (dCol < clip.left || dCol >= clip.right || sCol < 0 || sCol >= srcSurface.width) continue;
-					const sOff = (sRow * srcSurface.width + sCol) * 4;
-					const dOff = (dRow * dstSurface.width + dCol) * 4;
-					dstSurface.rgba[dOff] = srcData[sOff];
-					dstSurface.rgba[dOff + 1] = srcData[sOff + 1];
-					dstSurface.rgba[dOff + 2] = srcData[sOff + 2];
-					dstSurface.rgba[dOff + 3] = 255;
+		// Pre-clamp destination rect against clip bounds outside all loops
+		const rowStart = Math.max(0, clip.top - y);
+		const rowEnd = Math.min(h, clip.bottom - y);
+		const colStart = Math.max(0, clip.left - x);
+		const colEnd = Math.min(w, clip.right - x);
+		if (rowStart >= rowEnd || colStart >= colEnd) return true;
+
+		const dstU32 = getSurfaceU32(dstSurface);
+		const dstW = dstSurface.width;
+
+		// Fast path: PATINVERT (D ^ P) with solid brush
+		if (ropU === PATINVERT && !isPatternBrush) {
+			const span = colEnd - colStart;
+			for (let row = rowStart; row < rowEnd; row++) {
+				let dIdx = (y + row) * dstW + (x + colStart);
+				const dEnd = dIdx + span;
+				for (; dIdx < dEnd; dIdx++) {
+					dstU32[dIdx] = ((dstU32[dIdx] ^ solidPatRgb) | 0xff00_0000) >>> 0;
 				}
 			}
 			dstSurface.dirty = true;
 			return true;
 		}
 
+		if (ropU === SRCCOPY && srcSurface) {
+			const sRowStart = Math.max(rowStart, -srcOy);
+			const sRowEnd = Math.min(rowEnd, srcSurface.height - srcOy);
+			const sColStart = Math.max(colStart, -srcOx);
+			const sColEnd = Math.min(colEnd, srcSurface.width - srcOx);
+			if (sRowStart < sRowEnd && sColStart < sColEnd) {
+				const span = sColEnd - sColStart;
+				const srcW = srcSurface.width;
+				if (srcSurface === dstSurface) {
+					// Zero-allocation overlapping self-blit using copyWithin in safe row order
+					const dy = y - srcOy;
+					if (dy > 0) {
+						for (let row = sRowEnd - 1; row >= sRowStart; row--) {
+							const dOff = (y + row) * dstW + (x + sColStart);
+							const sOff = (srcOy + row) * srcW + (srcOx + sColStart);
+							dstU32.copyWithin(dOff, sOff, sOff + span);
+						}
+					} else {
+						for (let row = sRowStart; row < sRowEnd; row++) {
+							const dOff = (y + row) * dstW + (x + sColStart);
+							const sOff = (srcOy + row) * srcW + (srcOx + sColStart);
+							dstU32.copyWithin(dOff, sOff, sOff + span);
+						}
+					}
+				} else {
+					const srcU32 = getSurfaceU32(srcSurface);
+					for (let row = sRowStart; row < sRowEnd; row++) {
+						const dOff = (y + row) * dstW + (x + sColStart);
+						const sOff = (srcOy + row) * srcW + (srcOx + sColStart);
+						dstU32.set(srcU32.subarray(sOff, sOff + span), dOff);
+					}
+				}
+			}
+			dstSurface.dirty = true;
+			return true;
+		}
+
+		// Fast 32-bit paths for common binary source ROPs when clipped region lies inside srcSurface
+		if (
+			srcSurface &&
+			srcOy + rowStart >= 0 &&
+			srcOy + rowEnd <= srcSurface.height &&
+			srcOx + colStart >= 0 &&
+			srcOx + colEnd <= srcSurface.width &&
+			(ropU === SRCPAINT ||
+				ropU === SRCAND ||
+				ropU === SRCINVERT ||
+				ropU === NOTSRCCOPY ||
+				ropU === SRCERASE ||
+				ropU === NOTSRCERASE ||
+				ropU === MERGEPAINT ||
+				(ropU === MERGECOPY && !isPatternBrush))
+		) {
+			const srcW = srcSurface.width;
+			const srcU32 = srcSurface === dstSurface ? new Uint32Array(dstU32) : getSurfaceU32(srcSurface);
+			const span = colEnd - colStart;
+			for (let row = rowStart; row < rowEnd; row++) {
+				let dIdx = (y + row) * dstW + (x + colStart);
+				let sIdx = (srcOy + row) * srcW + (srcOx + colStart);
+				const dEnd = dIdx + span;
+				if (ropU === SRCINVERT) {
+					for (; dIdx < dEnd; dIdx++, sIdx++) {
+						dstU32[dIdx] = ((dstU32[dIdx] ^ srcU32[sIdx]) | 0xff00_0000) >>> 0;
+					}
+				} else if (ropU === SRCAND) {
+					for (; dIdx < dEnd; dIdx++, sIdx++) {
+						dstU32[dIdx] = ((dstU32[dIdx] & srcU32[sIdx]) | 0xff00_0000) >>> 0;
+					}
+				} else if (ropU === SRCPAINT) {
+					for (; dIdx < dEnd; dIdx++, sIdx++) {
+						dstU32[dIdx] = ((dstU32[dIdx] | srcU32[sIdx]) | 0xff00_0000) >>> 0;
+					}
+				} else if (ropU === NOTSRCCOPY) {
+					for (; dIdx < dEnd; dIdx++, sIdx++) {
+						dstU32[dIdx] = ((~srcU32[sIdx]) | 0xff00_0000) >>> 0;
+					}
+				} else if (ropU === SRCERASE) {
+					for (; dIdx < dEnd; dIdx++, sIdx++) {
+						dstU32[dIdx] = ((srcU32[sIdx] & ~dstU32[dIdx]) | 0xff00_0000) >>> 0;
+					}
+				} else if (ropU === NOTSRCERASE) {
+					for (; dIdx < dEnd; dIdx++, sIdx++) {
+						dstU32[dIdx] = ((~(dstU32[dIdx] | srcU32[sIdx])) | 0xff00_0000) >>> 0;
+					}
+				} else if (ropU === MERGEPAINT) {
+					for (; dIdx < dEnd; dIdx++, sIdx++) {
+						dstU32[dIdx] = ((dstU32[dIdx] | ~srcU32[sIdx]) | 0xff00_0000) >>> 0;
+					}
+				} else {
+					// MERGECOPY (S & P)
+					for (; dIdx < dEnd; dIdx++, sIdx++) {
+						dstU32[dIdx] = ((srcU32[sIdx] & solidPatRgb) | 0xff00_0000) >>> 0;
+					}
+				}
+			}
+			dstSurface.dirty = true;
+			return true;
+		}
+
+		// Handle overlapping self-blits safely for general ternary ROP fallback
+		const srcData = srcSurface === dstSurface && srcSurface ? new Uint8ClampedArray(srcSurface.rgba) : srcSurface?.rgba ?? null;
+		const solidPr = solidPatRgb & 0xff;
+		const solidPg = (solidPatRgb >>> 8) & 0xff;
+		const solidPb = (solidPatRgb >>> 16) & 0xff;
+
 		// General ternary ROP evaluator for all remaining ROPs
-		for (let row = 0; row < h; row++) {
+		for (let row = rowStart; row < rowEnd; row++) {
 			const dRow = y + row;
-			if (dRow < clip.top || dRow >= clip.bottom) continue;
 			const sRow = srcOy + row;
 			const srcRowValid = srcSurface !== null && sRow >= 0 && sRow < srcSurface.height;
-			for (let col = 0; col < w; col++) {
+			for (let col = colStart; col < colEnd; col++) {
 				const dCol = x + col;
-				if (dCol < clip.left || dCol >= clip.right) continue;
 				const sCol = srcOx + col;
-				const dOff = (dRow * dstSurface.width + dCol) * 4;
+				const dOff = (dRow * dstW + dCol) * 4;
 				const dr = dstSurface.rgba[dOff];
 				const dg = dstSurface.rgba[dOff + 1];
 				const db = dstSurface.rgba[dOff + 2];
@@ -1712,7 +3052,12 @@ export class GdiEngine {
 					sg = srcData[sOff + 1];
 					sb = srcData[sOff + 2];
 				}
-				const [pr, pg, pb] = this.sampleBrushPixel(brush, dCol, dRow);
+				let pr = solidPr;
+				let pg = solidPg;
+				let pb = solidPb;
+				if (isPatternBrush) {
+					[pr, pg, pb] = this.sampleBrushPixel(brush, dCol, dRow, dstDc);
+				}
 
 				dstSurface.rgba[dOff] = evalTernaryRopByte(ropIdx, dr, sr, pr);
 				dstSurface.rgba[dOff + 1] = evalTernaryRopByte(ropIdx, dg, sg, pg);
@@ -1759,9 +3104,14 @@ export class GdiEngine {
 		const flipX = (dw < 0) !== (sw < 0);
 		const flipY = (dh < 0) !== (sh < 0);
 
+		const rowStart = Math.max(0, clip.top - dstY0);
+		const rowEnd = Math.min(absDh, clip.bottom - dstY0);
+		const colStart = Math.max(0, clip.left - dstX0);
+		const colEnd = Math.min(absDw, clip.right - dstX0);
+		if (rowStart >= rowEnd || colStart >= colEnd) return true;
+
 		const srcDc = hdcSrc !== 0 ? this.dcs.get(hdcSrc >>> 0) : undefined;
 		const srcSurface = srcDc ? this.getActiveSurface(srcDc) : null;
-		const srcData = srcSurface === dstSurface && srcSurface ? new Uint8ClampedArray(srcSurface.rgba) : srcSurface?.rgba ?? null;
 		const srcX0 = srcDc ? this.tx(srcDc, sw < 0 ? sx + sw : sx) : sx | 0;
 		const srcY0 = srcDc ? this.ty(srcDc, sh < 0 ? sy + sh : sy) : sy | 0;
 		const absSw = Math.max(1, Math.abs(sw | 0));
@@ -1770,43 +3120,92 @@ export class GdiEngine {
 		const ropU = rop >>> 0;
 		const ropIdx = (ropU >>> 16) & 0xff;
 		const brush = this.getBrushObj(dstDc);
+		const span = colEnd - colStart;
+		const dstW = dstSurface.width;
 
-		for (let row = 0; row < absDh; row++) {
+		// Precompute horizontal source column mapping once per StretchBlt call
+		const srcColMap = new Int32Array(span);
+		const srcW = srcSurface ? srcSurface.width : 0;
+		let allColsInBounds = srcSurface !== null;
+		for (let i = 0; i < span; i++) {
+			const col = colStart + i;
+			const mappedCol = Math.floor((col * absSw) / absDw);
+			const sCol = srcX0 + (flipX ? absSw - 1 - mappedCol : mappedCol);
+			srcColMap[i] = sCol;
+			if (sCol < 0 || sCol >= srcW) allColsInBounds = false;
+		}
+
+		if (ropU === SRCCOPY) {
+			const dstU32 = getSurfaceU32(dstSurface);
+			const srcU32 = srcSurface
+				? srcSurface === dstSurface
+					? new Uint32Array(dstU32)
+					: getSurfaceU32(srcSurface)
+				: null;
+			for (let row = rowStart; row < rowEnd; row++) {
+				const dRowOff = (dstY0 + row) * dstW + (dstX0 + colStart);
+				const mappedRow = Math.floor((row * absSh) / absDh);
+				const sRow = srcY0 + (flipY ? absSh - 1 - mappedRow : mappedRow);
+				if (!srcSurface || !srcU32 || sRow < 0 || sRow >= srcSurface.height) {
+					dstU32.fill(0xff00_0000, dRowOff, dRowOff + span);
+					continue;
+				}
+				const sRowOff = sRow * srcW;
+				if (allColsInBounds) {
+					for (let i = 0; i < span; i++) {
+						dstU32[dRowOff + i] = (srcU32[sRowOff + srcColMap[i]] | 0xff00_0000) >>> 0;
+					}
+				} else {
+					for (let i = 0; i < span; i++) {
+						const sCol = srcColMap[i];
+						dstU32[dRowOff + i] =
+							sCol >= 0 && sCol < srcW ? ((srcU32[sRowOff + sCol] | 0xff00_0000) >>> 0) : 0xff00_0000;
+					}
+				}
+			}
+			dstSurface.dirty = true;
+			return true;
+		}
+
+		const srcData = srcSurface === dstSurface && srcSurface ? new Uint8ClampedArray(srcSurface.rgba) : srcSurface?.rgba ?? null;
+		const isPatternBrush =
+			brush !== null && ((brush.style === BS_PATTERN && brush.pattern !== undefined) || brush.style === BS_HATCHED);
+		const solidPatRgb = brush && brush.colorRef >= 0 ? brush.colorRef & 0x00ff_ffff : 0;
+		const solidPr = solidPatRgb & 0xff;
+		const solidPg = (solidPatRgb >>> 8) & 0xff;
+		const solidPb = (solidPatRgb >>> 16) & 0xff;
+
+		for (let row = rowStart; row < rowEnd; row++) {
 			const dRow = dstY0 + row;
-			if (dRow < clip.top || dRow >= clip.bottom) continue;
 			const mappedRow = Math.floor((row * absSh) / absDh);
 			const sRow = srcY0 + (flipY ? absSh - 1 - mappedRow : mappedRow);
 			const sRowValid = srcSurface !== null && sRow >= 0 && sRow < srcSurface.height;
 
-			for (let col = 0; col < absDw; col++) {
-				const dCol = dstX0 + col;
-				if (dCol < clip.left || dCol >= clip.right) continue;
-				const mappedCol = Math.floor((col * absSw) / absDw);
-				const sCol = srcX0 + (flipX ? absSw - 1 - mappedCol : mappedCol);
+			for (let i = 0; i < span; i++) {
+				const dCol = dstX0 + colStart + i;
+				const sCol = srcColMap[i];
 
 				let sr = 0;
 				let sg = 0;
 				let sb = 0;
-				if (sRowValid && srcSurface && srcData && sCol >= 0 && sCol < srcSurface.width) {
-					const sOff = (sRow * srcSurface.width + sCol) * 4;
+				if (sRowValid && srcSurface && srcData && sCol >= 0 && sCol < srcW) {
+					const sOff = (sRow * srcW + sCol) * 4;
 					sr = srcData[sOff];
 					sg = srcData[sOff + 1];
 					sb = srcData[sOff + 2];
 				}
 
-				const dOff = (dRow * dstSurface.width + dCol) * 4;
-				if (ropU === SRCCOPY) {
-					dstSurface.rgba[dOff] = sr;
-					dstSurface.rgba[dOff + 1] = sg;
-					dstSurface.rgba[dOff + 2] = sb;
-					dstSurface.rgba[dOff + 3] = 255;
-				} else {
-					const [pr, pg, pb] = this.sampleBrushPixel(brush, dCol, dRow);
-					dstSurface.rgba[dOff] = evalTernaryRopByte(ropIdx, dstSurface.rgba[dOff], sr, pr);
-					dstSurface.rgba[dOff + 1] = evalTernaryRopByte(ropIdx, dstSurface.rgba[dOff + 1], sg, pg);
-					dstSurface.rgba[dOff + 2] = evalTernaryRopByte(ropIdx, dstSurface.rgba[dOff + 2], sb, pb);
-					dstSurface.rgba[dOff + 3] = 255;
+				const dOff = (dRow * dstW + dCol) * 4;
+				let pr = solidPr;
+				let pg = solidPg;
+				let pb = solidPb;
+				if (isPatternBrush) {
+					[pr, pg, pb] = this.sampleBrushPixel(brush, dCol, dRow, dstDc);
 				}
+				dstSurface.rgba[dOff] = evalTernaryRopByte(ropIdx, dstSurface.rgba[dOff], sr, pr);
+				dstSurface.rgba[dOff + 1] = evalTernaryRopByte(ropIdx, dstSurface.rgba[dOff + 1], sg, pg);
+				dstSurface.rgba[dOff + 2] = evalTernaryRopByte(ropIdx, dstSurface.rgba[dOff + 2], sb, pb);
+				dstSurface.rgba[dOff + 3] = 255;
 			}
 		}
 		dstSurface.dirty = true;
@@ -1835,36 +3234,200 @@ export class GdiEngine {
 		if (dw <= 0 || dh <= 0 || sw <= 0 || sh <= 0) return true;
 
 		const clip = this.getClipBounds(dstDc, dstSurface);
-		const [tr, tg, tb] = colorRefToRgb(crTransparent & 0x00ff_ffff);
+		const keyRgb24 = crTransparent & 0x00ff_ffff;
 		const dstX0 = this.tx(dstDc, dx);
 		const dstY0 = this.ty(dstDc, dy);
 		const srcX0 = this.tx(srcDc, sx);
 		const srcY0 = this.ty(srcDc, sy);
 
-		for (let row = 0; row < dh; row++) {
-			const dRow = dstY0 + row;
-			if (dRow < clip.top || dRow >= clip.bottom) continue;
+		const dstU32 = getSurfaceU32(dstSurface);
+		const srcU32 = srcSurface === dstSurface ? new Uint32Array(dstU32) : getSurfaceU32(srcSurface);
+		const dstW = dstSurface.width;
+		const srcW = srcSurface.width;
+
+		// Fast 1:1 unstretched path with pre-clamped source and destination bounds
+		if (dw === sw && dh === sh) {
+			const rowStart = Math.max(0, clip.top - dstY0, -srcY0);
+			const rowEnd = Math.min(dh, clip.bottom - dstY0, srcSurface.height - srcY0);
+			const colStart = Math.max(0, clip.left - dstX0, -srcX0);
+			const colEnd = Math.min(dw, clip.right - dstX0, srcW - srcX0);
+			if (rowStart < rowEnd && colStart < colEnd) {
+				const span = colEnd - colStart;
+				for (let row = rowStart; row < rowEnd; row++) {
+					let dIdx = (dstY0 + row) * dstW + (dstX0 + colStart);
+					let sIdx = (srcY0 + row) * srcW + (srcX0 + colStart);
+					const dEnd = dIdx + span;
+					for (; dIdx < dEnd; dIdx++, sIdx++) {
+						const px = srcU32[sIdx];
+						if ((px & 0x00ff_ffff) !== keyRgb24) {
+							dstU32[dIdx] = (px | 0xff00_0000) >>> 0;
+						}
+					}
+				}
+				dstSurface.dirty = true;
+			}
+			return true;
+		}
+
+		const rowStart = Math.max(0, clip.top - dstY0);
+		const rowEnd = Math.min(dh, clip.bottom - dstY0);
+		const colStart = Math.max(0, clip.left - dstX0);
+		const colEnd = Math.min(dw, clip.right - dstX0);
+		if (rowStart >= rowEnd || colStart >= colEnd) return true;
+
+		const span = colEnd - colStart;
+		const srcColMap = new Int32Array(span);
+		for (let i = 0; i < span; i++) {
+			srcColMap[i] = srcX0 + Math.floor(((colStart + i) * sw) / dw);
+		}
+
+		for (let row = rowStart; row < rowEnd; row++) {
 			const sRow = srcY0 + Math.floor((row * sh) / dh);
 			if (sRow < 0 || sRow >= srcSurface.height) continue;
-			for (let col = 0; col < dw; col++) {
-				const dCol = dstX0 + col;
-				if (dCol < clip.left || dCol >= clip.right) continue;
-				const sCol = srcX0 + Math.floor((col * sw) / dw);
-				if (sCol < 0 || sCol >= srcSurface.width) continue;
-				const sOff = (sRow * srcSurface.width + sCol) * 4;
-				const sr = srcSurface.rgba[sOff];
-				const sg = srcSurface.rgba[sOff + 1];
-				const sb = srcSurface.rgba[sOff + 2];
-				if (sr === tr && sg === tg && sb === tb) continue;
-				const dOff = (dRow * dstSurface.width + dCol) * 4;
-				dstSurface.rgba[dOff] = sr;
-				dstSurface.rgba[dOff + 1] = sg;
-				dstSurface.rgba[dOff + 2] = sb;
-				dstSurface.rgba[dOff + 3] = 255;
+			const dRowOff = (dstY0 + row) * dstW + (dstX0 + colStart);
+			const sRowOff = sRow * srcW;
+			for (let i = 0; i < span; i++) {
+				const sCol = srcColMap[i];
+				if (sCol < 0 || sCol >= srcW) continue;
+				const px = srcU32[sRowOff + sCol];
+				if ((px & 0x00ff_ffff) !== keyRgb24) {
+					dstU32[dRowOff + i] = (px | 0xff00_0000) >>> 0;
+				}
 			}
 		}
 		dstSurface.dirty = true;
 		return true;
+	}
+
+	alphaBlend(
+		hdcDst: number,
+		dx: number,
+		dy: number,
+		dw: number,
+		dh: number,
+		hdcSrc: number,
+		sx: number,
+		sy: number,
+		sw: number,
+		sh: number,
+		sourceConstantAlpha = 255,
+		alphaFormat = 0,
+	): boolean {
+		const sca = sourceConstantAlpha & 0xff;
+		if (sca === 0) return true;
+		if (sca === 255 && alphaFormat === 0) {
+			return this.stretchBlt(hdcDst, dx, dy, dw, dh, hdcSrc, sx, sy, sw, sh, SRCCOPY);
+		}
+		const dstDc = this.dcs.get(hdcDst >>> 0);
+		const srcDc = this.dcs.get(hdcSrc >>> 0);
+		if (!dstDc || !srcDc) return false;
+		const dstSurface = this.getActiveSurface(dstDc);
+		const srcSurface = this.getActiveSurface(srcDc);
+		if (!dstSurface || !srcSurface) return false;
+		if (dw <= 0 || dh <= 0 || sw <= 0 || sh <= 0) return true;
+
+		const clip = this.getClipBounds(dstDc, dstSurface);
+		const dstX0 = this.tx(dstDc, dx);
+		const dstY0 = this.ty(dstDc, dy);
+		const srcX0 = this.tx(srcDc, sx);
+		const srcY0 = this.ty(srcDc, sy);
+
+		const rowStart = Math.max(0, clip.top - dstY0);
+		const rowEnd = Math.min(dh, clip.bottom - dstY0);
+		const colStart = Math.max(0, clip.left - dstX0);
+		const colEnd = Math.min(dw, clip.right - dstX0);
+		if (rowStart >= rowEnd || colStart >= colEnd) return true;
+
+		const span = colEnd - colStart;
+		const srcColMap = new Int32Array(span);
+		for (let i = 0; i < span; i++) {
+			srcColMap[i] = srcX0 + Math.floor(((colStart + i) * sw) / dw);
+		}
+
+		const dstU32 = getSurfaceU32(dstSurface);
+		const srcU32 = srcSurface === dstSurface ? new Uint32Array(dstU32) : getSurfaceU32(srcSurface);
+		const dstW = dstSurface.width;
+		const srcW = srcSurface.width;
+		const invAlpha = 255 - sca;
+
+		for (let row = rowStart; row < rowEnd; row++) {
+			const sRow = srcY0 + Math.floor((row * sh) / dh);
+			if (sRow < 0 || sRow >= srcSurface.height) continue;
+			const dRowOff = (dstY0 + row) * dstW + (dstX0 + colStart);
+			const sRowOff = sRow * srcW;
+			for (let i = 0; i < span; i++) {
+				const sCol = srcColMap[i];
+				if (sCol < 0 || sCol >= srcW) continue;
+				const sp = srcU32[sRowOff + sCol];
+				const dp = dstU32[dRowOff + i];
+				const sr = sp & 0xff;
+				const sg = (sp >>> 8) & 0xff;
+				const sb = (sp >>> 16) & 0xff;
+				const dr = dp & 0xff;
+				const dg = (dp >>> 8) & 0xff;
+				const db = (dp >>> 16) & 0xff;
+				const r = (sr * sca + dr * invAlpha + 127) / 255;
+				const g = (sg * sca + dg * invAlpha + 127) / 255;
+				const b = (sb * sca + db * invAlpha + 127) / 255;
+				dstU32[dRowOff + i] = ((r & 0xff) | ((g & 0xff) << 8) | ((b & 0xff) << 16) | 0xff00_0000) >>> 0;
+			}
+		}
+		dstSurface.dirty = true;
+		return true;
+	}
+
+	// Resolve DIB color table into packed ABGR (0xFF000000 | (b<<16) | (g<<8) | r).
+	// Supports DIB_RGB_COLORS (0: RGBQUAD/RGBTRIPLE) and DIB_PAL_COLORS (1: uint16 indices into dc.selectedPalette).
+	private resolveDibPalette32(
+		mem: GuestMemory,
+		paletteOffset: number,
+		paletteCount: number,
+		entrySize: number,
+		tableSize: number,
+		bpp: number,
+		usage: number,
+		dc?: GdiDc,
+	): Uint32Array {
+		const memU8 = mem.u8;
+		const memLen = memU8.length;
+		const pal32 = new Uint32Array(tableSize);
+
+		if (usage === 1) {
+			// DIB_PAL_COLORS: bmiColors is an array of uint16 indices into dc.selectedPalette
+			const palObj = dc ? this.getObject(dc.selectedPalette) : undefined;
+			const palEntries = palObj && palObj.kind === 'palette' ? palObj.entries : null;
+			for (let i = 0; i < tableSize; i++) {
+				if (i < paletteCount && paletteOffset + i * 2 + 1 < memLen) {
+					const pOff = paletteOffset + i * 2;
+					const palIdx = memU8[pOff] | (memU8[pOff + 1] << 8);
+					if (palEntries && palIdx < palEntries.length) {
+						pal32[i] = ((palEntries[palIdx] & 0x00ff_ffff) | 0xff00_0000) >>> 0;
+					} else {
+						pal32[i] = 0xff00_0000;
+					}
+				} else if (bpp === 1) {
+					pal32[i] = i ? 0xffff_ffff : 0xff00_0000;
+				} else {
+					pal32[i] = 0xff00_0000;
+				}
+			}
+			return pal32;
+		}
+
+		// DIB_RGB_COLORS (0): bmiColors is RGBQUAD (4B: B,G,R,0) or RGBTRIPLE (3B: B,G,R)
+		for (let i = 0; i < tableSize; i++) {
+			if (i < paletteCount && paletteOffset + i * entrySize + 2 < memLen) {
+				const pOff = paletteOffset + i * entrySize;
+				pal32[i] = (memU8[pOff + 2] | (memU8[pOff + 1] << 8) | (memU8[pOff] << 16) | 0xff00_0000) >>> 0;
+			} else if (bpp === 8) {
+				pal32[i] = (i | (i << 8) | (i << 16) | 0xff00_0000) >>> 0;
+			} else if (bpp === 1) {
+				pal32[i] = i ? 0xffff_ffff : 0xff00_0000;
+			} else {
+				pal32[i] = 0xff00_0000;
+			}
+		}
+		return pal32;
 	}
 
 	// Decode a Windows DIB (BITMAPINFOHEADER + optional palette + pixel bits) into a GdiSurface.
@@ -1872,6 +3435,8 @@ export class GdiEngine {
 		mem: GuestMemory,
 		bmiAddr: number,
 		bitsAddr: number,
+		usage = 0,
+		hdc = 0,
 	): GdiSurface | null {
 		if (bmiAddr === 0 || bitsAddr === 0) return null;
 		const biSize = mem.readU32(bmiAddr);
@@ -1901,14 +3466,20 @@ export class GdiEngine {
 		const topDown = rawHeight < 0;
 		if (width <= 0 || height <= 0 || width > 4096 || height > 4096) return null;
 
-		const paletteCount = bpp <= 8 ? (clrUsed > 0 ? clrUsed : 1 << bpp) : 0;
-		const palette = new Uint8Array(paletteCount * 3);
+		const paletteCount = bpp <= 8 ? (clrUsed > 0 ? Math.min(256, clrUsed) : 1 << bpp) : 0;
 		const entrySize = biSize === 12 ? 3 : 4;
-		for (let i = 0; i < paletteCount; i++) {
-			const pAddr = paletteOffset + i * entrySize;
-			palette[i * 3] = mem.readU8(pAddr + 2); // R
-			palette[i * 3 + 1] = mem.readU8(pAddr + 1); // G
-			palette[i * 3 + 2] = mem.readU8(pAddr); // B
+		const dc = hdc !== 0 ? this.dcs.get(hdc >>> 0) : undefined;
+		const pal32 = bpp <= 8
+			? this.resolveDibPalette32(mem, paletteOffset >>> 0, paletteCount, entrySize, Math.max(256, 1 << bpp), bpp, usage, dc)
+			: null;
+		const palette = new Uint8Array(paletteCount * 3);
+		if (pal32) {
+			for (let i = 0; i < paletteCount; i++) {
+				const abgr = pal32[i];
+				palette[i * 3] = abgr & 0xff;
+				palette[i * 3 + 1] = (abgr >>> 8) & 0xff;
+				palette[i * 3 + 2] = (abgr >>> 16) & 0xff;
+			}
 		}
 
 		const stride = (((width * bpp + 31) >>> 5) << 2);
@@ -1955,6 +3526,20 @@ export class GdiEngine {
 		}
 
 		if (bpp === 24) {
+			const dstU32 = getSurfaceU32(surface);
+			const inBounds = baseBits + height * stride <= memLen;
+			if (inBounds) {
+				for (let row = 0; row < height; row++) {
+					const srcRow = topDown ? row : height - 1 - row;
+					let off = (baseBits + srcRow * stride) >>> 0;
+					let dIdx = row * width;
+					const end = dIdx + width;
+					for (; dIdx < end; dIdx++, off += 3) {
+						dstU32[dIdx] = (memU8[off + 2] | (memU8[off + 1] << 8) | (memU8[off] << 16) | 0xff00_0000) >>> 0;
+					}
+				}
+				return surface;
+			}
 			for (let row = 0; row < height; row++) {
 				const srcRow = topDown ? row : height - 1 - row;
 				const rowAddr = (baseBits + srcRow * stride) >>> 0;
@@ -2064,7 +3649,7 @@ export class GdiEngine {
 		const topDown = rawHeight < 0;
 		if (width <= 0 || height <= 0 || width > 4096 || height > 4096) return null;
 
-		const paletteCount = bpp <= 8 ? (clrUsed > 0 ? clrUsed : 1 << bpp) : 0;
+		const paletteCount = bpp <= 8 ? (clrUsed > 0 ? Math.min(256, clrUsed) : 1 << bpp) : 0;
 		const entrySize = biSize === 12 ? 3 : 4;
 		const palette = new Uint8Array(paletteCount * 3);
 		for (let i = 0; i < paletteCount; i++) {
@@ -2149,7 +3734,9 @@ export class GdiEngine {
 		return surface;
 	}
 
-	// Fast zero-allocation direct DIB -> surface SRCCOPY path for 1:1 32bpp/24bpp/8bpp blits.
+	// Fast zero-allocation direct DIB -> surface SRCCOPY path for 1:1 uncompressed blits (1/4/8/16/24/32bpp).
+	// Honors Windows GDI bottom-up YSrc (measured from bottom of DIB when biHeight > 0) and
+	// SetDIBitsToDevice banding parameters (startScan, cScanLines).
 	private tryFastDirectDibBlit(
 		hdc: number,
 		dx: number,
@@ -2164,6 +3751,9 @@ export class GdiEngine {
 		bitsAddr: number,
 		bmiAddr: number,
 		rop: number,
+		startScan = 0,
+		cScanLines?: number,
+		usage = 0,
 	): number {
 		if ((rop >>> 0) !== SRCCOPY || dw <= 0 || dh <= 0 || dw !== sw || dh !== sh) return -1;
 		if (bmiAddr === 0 || bitsAddr === 0) return -1;
@@ -2173,28 +3763,67 @@ export class GdiEngine {
 		if (!dstSurface) return -1;
 
 		const biSize = mem.readU32(bmiAddr);
-		if (biSize < 40) return -1;
-		const dibW = mem.readI32(bmiAddr + 4);
-		const rawH = mem.readI32(bmiAddr + 8);
-		const bpp = mem.readU16(bmiAddr + 14);
-		const comp = mem.readU32(bmiAddr + 16);
-		if (comp !== 0 || (bpp !== 32 && bpp !== 24 && bpp !== 8)) return -1;
+		if (biSize < 12) return -1;
+
+		let dibW: number;
+		let rawH: number;
+		let bpp: number;
+		let comp = 0;
+		let clrUsed = 0;
+		let paletteOffset: number;
+		let entrySize: number;
+
+		if (biSize === 12) {
+			// BITMAPCOREHEADER
+			dibW = mem.readU16(bmiAddr + 4);
+			rawH = mem.readU16(bmiAddr + 6);
+			bpp = mem.readU16(bmiAddr + 10);
+			paletteOffset = (bmiAddr + 12) >>> 0;
+			entrySize = 3;
+		} else {
+			if (biSize < 40) return -1;
+			dibW = mem.readI32(bmiAddr + 4);
+			rawH = mem.readI32(bmiAddr + 8);
+			bpp = mem.readU16(bmiAddr + 14);
+			comp = mem.readU32(bmiAddr + 16);
+			clrUsed = mem.readU32(bmiAddr + 32);
+			paletteOffset = (bmiAddr + biSize) >>> 0;
+			entrySize = 4;
+		}
+
+		if (comp !== 0 || (bpp !== 32 && bpp !== 24 && bpp !== 16 && bpp !== 8 && bpp !== 4 && bpp !== 1)) return -1;
 		const dibH = Math.abs(rawH);
 		const topDown = rawH < 0;
 		if (dibW <= 0 || dibH <= 0 || dibW > 4096 || dibH > 4096) return -1;
+
+		const scanStart = startScan >>> 0;
+		const scanCount = cScanLines !== undefined ? (cScanLines >>> 0) : dibH;
+		if (scanCount === 0) return 0;
+
+		const minScan = scanStart;
+		const maxScan = Math.min(dibH, scanStart + scanCount);
+		if (minScan >= maxScan) return 0;
 
 		const clip = this.getClipBounds(dstDc, dstSurface);
 		const dstX0 = this.tx(dstDc, dx);
 		const dstY0 = this.ty(dstDc, dy);
 
-		// Compute clipped iteration range [colStart..colEnd) x [rowStart..rowEnd)
+		// Compute clipped iteration range [colStart..colEnd) x [rowStart..rowEnd).
+		// For top-down DIBs (rawH < 0): scanLine = sy + row (0 = top of DIB).
+		// For bottom-up DIBs (rawH > 0): scanLine = sy + (dh - 1 - row) (0 = bottom of DIB).
+		// Buffer row in lpvBits is scanLine - scanStart, valid when minScan <= scanLine < maxScan.
 		const colStart = Math.max(0, clip.left - dstX0, -sx);
 		const colEnd = Math.min(dw, clip.right - dstX0, dibW - sx);
-		const rowStart = Math.max(0, clip.top - dstY0, -sy);
-		const rowEnd = Math.min(dh, clip.bottom - dstY0, dibH - sy);
+		const rowStart = topDown
+			? Math.max(0, clip.top - dstY0, minScan - sy)
+			: Math.max(0, clip.top - dstY0, sy + dh - maxScan);
+		const rowEnd = topDown
+			? Math.min(dh, clip.bottom - dstY0, maxScan - sy)
+			: Math.min(dh, clip.bottom - dstY0, sy + dh - minScan);
+		const overlapLines = Math.max(0, Math.min(sy + dh, maxScan) - Math.max(sy, minScan));
 		if (colStart >= colEnd || rowStart >= rowEnd) {
 			dstSurface.dirty = true;
-			return dibH;
+			return overlapLines;
 		}
 
 		const stride = (((dibW * bpp + 31) >>> 5) << 2);
@@ -2203,18 +3832,19 @@ export class GdiEngine {
 		const memLen = memU8.length;
 		const dstW = dstSurface.width;
 		const dstRgba = dstSurface.rgba;
+		const bandRows = maxScan - scanStart;
 
 		if (bpp === 32) {
-			const aligned = (baseBits & 3) === 0 && (stride & 3) === 0 && baseBits + dibH * stride <= memLen;
+			const aligned = (baseBits & 3) === 0 && (stride & 3) === 0 && baseBits + bandRows * stride <= memLen;
 			if (aligned) {
 				const memU32 = mem.u32;
-				const dstU32 = new Uint32Array(dstRgba.buffer, dstRgba.byteOffset, dstW * dstSurface.height);
+				const dstU32 = getSurfaceU32(dstSurface);
 				const baseU32 = baseBits >>> 2;
 				const strideU32 = stride >>> 2;
 				const span = colEnd - colStart;
 				for (let row = rowStart; row < rowEnd; row++) {
-					const sRow = sy + row;
-					const memRow = topDown ? sRow : dibH - 1 - sRow;
+					const scanLine = topDown ? sy + row : sy + (dh - 1 - row);
+					const memRow = scanLine - scanStart;
 					let sIdx = baseU32 + memRow * strideU32 + (sx + colStart);
 					let dIdx = (dstY0 + row) * dstW + (dstX0 + colStart);
 					const dEnd = dIdx + span;
@@ -2224,11 +3854,11 @@ export class GdiEngine {
 					}
 				}
 				dstSurface.dirty = true;
-				return dibH;
+				return overlapLines;
 			}
 			for (let row = rowStart; row < rowEnd; row++) {
-				const sRow = sy + row;
-				const memRow = topDown ? sRow : dibH - 1 - sRow;
+				const scanLine = topDown ? sy + row : sy + (dh - 1 - row);
+				const memRow = scanLine - scanStart;
 				const rowAddr = (baseBits + memRow * stride) >>> 0;
 				let dOff = ((dstY0 + row) * dstW + (dstX0 + colStart)) * 4;
 				for (let col = colStart; col < colEnd; col++, dOff += 4) {
@@ -2242,13 +3872,30 @@ export class GdiEngine {
 				}
 			}
 			dstSurface.dirty = true;
-			return dibH;
+			return overlapLines;
 		}
 
 		if (bpp === 24) {
+			const dstU32 = getSurfaceU32(dstSurface);
+			const inBounds = baseBits + bandRows * stride <= memLen;
+			if (inBounds) {
+				const span = colEnd - colStart;
+				for (let row = rowStart; row < rowEnd; row++) {
+					const scanLine = topDown ? sy + row : sy + (dh - 1 - row);
+					const memRow = scanLine - scanStart;
+					let off = (baseBits + memRow * stride + (sx + colStart) * 3) >>> 0;
+					let dIdx = (dstY0 + row) * dstW + (dstX0 + colStart);
+					const dEnd = dIdx + span;
+					for (; dIdx < dEnd; dIdx++, off += 3) {
+						dstU32[dIdx] = (memU8[off + 2] | (memU8[off + 1] << 8) | (memU8[off] << 16) | 0xff00_0000) >>> 0;
+					}
+				}
+				dstSurface.dirty = true;
+				return overlapLines;
+			}
 			for (let row = rowStart; row < rowEnd; row++) {
-				const sRow = sy + row;
-				const memRow = topDown ? sRow : dibH - 1 - sRow;
+				const scanLine = topDown ? sy + row : sy + (dh - 1 - row);
+				const memRow = scanLine - scanStart;
 				const rowAddr = (baseBits + memRow * stride) >>> 0;
 				let dOff = ((dstY0 + row) * dstW + (dstX0 + colStart)) * 4;
 				for (let col = colStart; col < colEnd; col++, dOff += 4) {
@@ -2262,35 +3909,90 @@ export class GdiEngine {
 				}
 			}
 			dstSurface.dirty = true;
-			return dibH;
+			return overlapLines;
 		}
 
-		// 8bpp paletted
-		const clrUsed = mem.readU32(bmiAddr + 32);
-		const paletteCount = clrUsed > 0 ? Math.min(256, clrUsed) : 256;
-		const paletteOffset = (bmiAddr + biSize) >>> 0;
-		const pal32 = new Uint32Array(256);
-		for (let i = 0; i < 256; i++) {
-			if (i < paletteCount && paletteOffset + i * 4 + 2 < memLen) {
-				const pOff = paletteOffset + i * 4;
-				pal32[i] = (memU8[pOff + 2] | (memU8[pOff + 1] << 8) | (memU8[pOff] << 16) | 0xff00_0000) >>> 0;
-			} else {
-				pal32[i] = (i | (i << 8) | (i << 16) | 0xff00_0000) >>> 0;
+		if (bpp === 16) {
+			const dstU32 = getSurfaceU32(dstSurface);
+			for (let row = rowStart; row < rowEnd; row++) {
+				const scanLine = topDown ? sy + row : sy + (dh - 1 - row);
+				const memRow = scanLine - scanStart;
+				const rowAddr = (baseBits + memRow * stride) >>> 0;
+				let dIdx = (dstY0 + row) * dstW + (dstX0 + colStart);
+				for (let col = colStart; col < colEnd; col++, dIdx++) {
+					const off = rowAddr + ((sx + col) << 1);
+					if (off + 1 < memLen) {
+						const px = memU8[off] | (memU8[off + 1] << 8);
+						const r5 = (px >>> 10) & 0x1f;
+						const g5 = (px >>> 5) & 0x1f;
+						const b5 = px & 0x1f;
+						const r = (r5 << 3) | (r5 >>> 2);
+						const g = (g5 << 3) | (g5 >>> 2);
+						const b = (b5 << 3) | (b5 >>> 2);
+						dstU32[dIdx] = (r | (g << 8) | (b << 16) | 0xff00_0000) >>> 0;
+					} else {
+						dstU32[dIdx] = 0xff00_0000;
+					}
+				}
 			}
+			dstSurface.dirty = true;
+			return overlapLines;
 		}
-		const dstU32 = new Uint32Array(dstRgba.buffer, dstRgba.byteOffset, dstW * dstSurface.height);
-		for (let row = rowStart; row < rowEnd; row++) {
-			const sRow = sy + row;
-			const memRow = topDown ? sRow : dibH - 1 - sRow;
-			const rowAddr = (baseBits + memRow * stride) >>> 0;
-			let dIdx = (dstY0 + row) * dstW + (dstX0 + colStart);
-			for (let col = colStart; col < colEnd; col++, dIdx++) {
-				const off = rowAddr + (sx + col);
-				dstU32[dIdx] = off < memLen ? pal32[memU8[off]] : 0xff00_0000;
+
+		if (bpp === 8) {
+			const paletteCount = clrUsed > 0 ? Math.min(256, clrUsed) : 256;
+			const pal32 = this.resolveDibPalette32(mem, paletteOffset, paletteCount, entrySize, 256, 8, usage, dstDc);
+			const dstU32 = getSurfaceU32(dstSurface);
+			for (let row = rowStart; row < rowEnd; row++) {
+				const scanLine = topDown ? sy + row : sy + (dh - 1 - row);
+				const memRow = scanLine - scanStart;
+				const rowAddr = (baseBits + memRow * stride) >>> 0;
+				let dIdx = (dstY0 + row) * dstW + (dstX0 + colStart);
+				for (let col = colStart; col < colEnd; col++, dIdx++) {
+					const off = rowAddr + (sx + col);
+					dstU32[dIdx] = off < memLen ? pal32[memU8[off]] : 0xff00_0000;
+				}
+			}
+			dstSurface.dirty = true;
+			return overlapLines;
+		}
+
+		// 4bpp or 1bpp paletted
+		const maxEntries = 1 << bpp;
+		const paletteCount = clrUsed > 0 ? Math.min(maxEntries, clrUsed) : maxEntries;
+		const pal32 = this.resolveDibPalette32(mem, paletteOffset, paletteCount, entrySize, maxEntries, bpp, usage, dstDc);
+		const dstU32 = getSurfaceU32(dstSurface);
+		if (bpp === 4) {
+			for (let row = rowStart; row < rowEnd; row++) {
+				const scanLine = topDown ? sy + row : sy + (dh - 1 - row);
+				const memRow = scanLine - scanStart;
+				const rowAddr = (baseBits + memRow * stride) >>> 0;
+				let dIdx = (dstY0 + row) * dstW + (dstX0 + colStart);
+				for (let col = colStart; col < colEnd; col++, dIdx++) {
+					const sCol = sx + col;
+					const off = rowAddr + (sCol >>> 1);
+					const byte = off < memLen ? memU8[off] : 0;
+					const idx = (sCol & 1) === 0 ? (byte >>> 4) & 0x0f : byte & 0x0f;
+					dstU32[dIdx] = pal32[idx];
+				}
+			}
+		} else {
+			for (let row = rowStart; row < rowEnd; row++) {
+				const scanLine = topDown ? sy + row : sy + (dh - 1 - row);
+				const memRow = scanLine - scanStart;
+				const rowAddr = (baseBits + memRow * stride) >>> 0;
+				let dIdx = (dstY0 + row) * dstW + (dstX0 + colStart);
+				for (let col = colStart; col < colEnd; col++, dIdx++) {
+					const sCol = sx + col;
+					const off = rowAddr + (sCol >>> 3);
+					const byte = off < memLen ? memU8[off] : 0;
+					const idx = (byte >>> (7 - (sCol & 7))) & 1;
+					dstU32[dIdx] = pal32[idx];
+				}
 			}
 		}
 		dstSurface.dirty = true;
-		return dibH;
+		return overlapLines;
 	}
 
 	stretchDiBits(
@@ -2307,18 +4009,41 @@ export class GdiEngine {
 		bitsAddr: number,
 		bmiAddr: number,
 		rop: number,
+		usage = 0,
 	): number {
-		const fastLines = this.tryFastDirectDibBlit(hdc, dx, dy, dw, dh, sx, sy, sw, sh, mem, bitsAddr, bmiAddr, rop);
+		const fastLines = this.tryFastDirectDibBlit(
+			hdc,
+			dx,
+			dy,
+			dw,
+			dh,
+			sx,
+			sy,
+			sw,
+			sh,
+			mem,
+			bitsAddr,
+			bmiAddr,
+			rop,
+			0,
+			undefined,
+			usage,
+		);
 		if (fastLines >= 0) return fastLines;
-		const dibSurface = this.decodeDib(mem, bmiAddr, bitsAddr);
+		const dibSurface = this.decodeDib(mem, bmiAddr, bitsAddr, usage, hdc);
 		if (!dibSurface) return 0;
+		const biSize = mem.readU32(bmiAddr);
+		const rawH = biSize === 12 ? mem.readU16(bmiAddr + 6) : mem.readI32(bmiAddr + 8);
+		const topDown = rawH < 0;
+		// decodeDib produces a top-down surface; bottom-up DIBs measure sy from the bottom edge.
+		const srcY = topDown ? sy : dibSurface.height - (sy + sh);
 		const tmpDc = this.createCompatibleDc(hdc);
 		const tmpBmp = this.createBitmapFromSurface(dibSurface, 32);
 		this.selectObject(tmpDc, tmpBmp);
-		this.stretchBlt(hdc, dx, dy, dw, dh, tmpDc, sx, sy, sw, sh, rop);
+		this.stretchBlt(hdc, dx, dy, dw, dh, tmpDc, sx, srcY, sw, sh, rop);
 		this.deleteDc(tmpDc);
 		this.deleteObject(tmpBmp);
-		return dibSurface.height;
+		return Math.min(Math.abs(sh), dibSurface.height);
 	}
 
 	setDiBitsToDevice(
@@ -2332,15 +4057,39 @@ export class GdiEngine {
 		mem: GuestMemory,
 		bitsAddr: number,
 		bmiAddr: number,
+		startScan?: number,
+		cScanLines?: number,
+		usage = 0,
 	): number {
-		const fastLines = this.tryFastDirectDibBlit(hdc, dx, dy, w, h, sx, sy, w, h, mem, bitsAddr, bmiAddr, SRCCOPY);
-		if (fastLines >= 0) return Math.min(h, fastLines);
-		const dibSurface = this.decodeDib(mem, bmiAddr, bitsAddr);
+		const fastLines = this.tryFastDirectDibBlit(
+			hdc,
+			dx,
+			dy,
+			w,
+			h,
+			sx,
+			sy,
+			w,
+			h,
+			mem,
+			bitsAddr,
+			bmiAddr,
+			SRCCOPY,
+			startScan ?? 0,
+			cScanLines,
+			usage,
+		);
+		if (fastLines >= 0) return fastLines;
+		const dibSurface = this.decodeDib(mem, bmiAddr, bitsAddr, usage, hdc);
 		if (!dibSurface) return 0;
+		const biSize = mem.readU32(bmiAddr);
+		const rawH = biSize === 12 ? mem.readU16(bmiAddr + 6) : mem.readI32(bmiAddr + 8);
+		const topDown = rawH < 0;
+		const srcY = topDown ? sy : dibSurface.height - (sy + h);
 		const tmpDc = this.createCompatibleDc(hdc);
 		const tmpBmp = this.createBitmapFromSurface(dibSurface, 32);
 		this.selectObject(tmpDc, tmpBmp);
-		this.bitBlt(hdc, dx, dy, w, h, tmpDc, sx, sy, SRCCOPY);
+		this.bitBlt(hdc, dx, dy, w, h, tmpDc, sx, srcY, SRCCOPY);
 		this.deleteDc(tmpDc);
 		this.deleteObject(tmpBmp);
 		return Math.min(h, dibSurface.height);
@@ -2367,6 +4116,26 @@ export class GdiEngine {
 		const dc = this.dcs.get(hdc >>> 0);
 		const m = dc ? this.getFontCellMetrics(dc) : { charW: FONT_CELL_W, charH: FONT_CELL_H };
 		return { cx: text.length * m.charW, cy: m.charH };
+	}
+
+	getTextExtentExPoint(hdc: number, text: string, maxExtent: number): GdiTextExtentEx {
+		const dc = this.dcs.get(hdc >>> 0);
+		const m = dc ? this.getFontCellMetrics(dc) : { charW: FONT_CELL_W, charH: FONT_CELL_H };
+		const dx: number[] = new Array(text.length);
+		let fitCount = 0;
+		for (let i = 0; i < text.length; i++) {
+			const cumW = (i + 1) * m.charW;
+			dx[i] = cumW;
+			if (maxExtent < 0 || cumW <= maxExtent) {
+				fitCount = i + 1;
+			}
+		}
+		return {
+			fitCount,
+			dx,
+			width: text.length * m.charW,
+			height: m.charH,
+		};
 	}
 
 	getTextMetrics(hdc: number): {

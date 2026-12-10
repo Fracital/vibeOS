@@ -1,7 +1,9 @@
 // LiberNT / Wine / Proton extended Win32 & NT system DLL HLE pack.
 // Implements ntdll.dll, ole32.dll, oleaut32.dll, shlwapi.dll, version.dll,
 // uxtheme.dll, imm32.dll, crypt32.dll, bcrypt.dll, psapi.dll, dbghelp.dll,
-// iphlpapi.dll, powrprof.dll, setupapi.dll, and wtsapi32.dll.
+// iphlpapi.dll, powrprof.dll, setupapi.dll, wtsapi32.dll, and the Supermium /
+// ANGLE / Chromium 3D & composition DLLs via win3d.ts (dxgi, libEGL, libGLESv2,
+// d2d1, dwrite, dwmapi, shcore, vulkan-1).
 
 import type { NtKernel } from '../ntoskrnl';
 import {
@@ -18,13 +20,49 @@ import {
 import type { X86Cpu } from './cpu';
 import { GuestMemory, PAGE_READWRITE, PEB_ADDR } from './memory';
 import type { HleImportRegistry } from './peLoader';
+import { Win3dEngine, type Win3dEngineOptions } from './win3d';
 
 export type ReadArgFn = (cpu: X86Cpu, index: number) => number;
 export type ReturnStdcallFn = (cpu: X86Cpu, retVal: number, argCount: number) => void;
 export type ReturnCdeclFn = (cpu: X86Cpu, retVal: number) => void;
 
+export interface LiveWin32ProcessInfo {
+	pid: number;
+	parentPid: number;
+	sessionId: number;
+	imageName: string;
+	windowTitle: string;
+	workingSetBytes: number;
+	cpuMs: number;
+	startedAt: number;
+	handleCount?: number;
+	threadCount?: number;
+	basePriority?: number;
+}
+
+export interface LiveWin32NetworkStats {
+	inOctets: number;
+	outOctets: number;
+	inUcastPkts: number;
+	outUcastPkts: number;
+	speedBps?: number;
+}
+
+export interface LiveWin32StorageStats {
+	quotaBytes: number;
+	usageBytes: number;
+}
+
+export interface LiberNtSystemProvider {
+	listProcesses(): LiveWin32ProcessInfo[];
+	terminateProcess?(pid: number): boolean;
+	getNetworkStats?(): LiveWin32NetworkStats;
+	getStorageStats?(): LiveWin32StorageStats;
+}
+
 const STATUS_SUCCESS = NtStatus.STATUS_SUCCESS;
 const STATUS_BUFFER_OVERFLOW = NtStatus.STATUS_BUFFER_OVERFLOW;
+const STATUS_INFO_LENGTH_MISMATCH = 0xc000_0004;
 const STATUS_NO_MORE_ENTRIES = 0x8000_001a;
 const STATUS_UNSUCCESSFUL = NtStatus.STATUS_UNSUCCESSFUL;
 const STATUS_NOT_IMPLEMENTED = NtStatus.STATUS_NOT_IMPLEMENTED;
@@ -699,12 +737,77 @@ export class LiberNtDllPack {
 	private readonly bootTimeMs = Date.now();
 	private comInitCount = 0;
 	private readonly imports: HleImportRegistry | null;
+	private systemProvider: LiberNtSystemProvider | null;
 	private readonly comVtables = new Map<string, number>();
 	private readonly dxDiagContainers = new Map<number, DxDiagNode>();
 	private dxDiagRoot: DxDiagNode | null = null;
+	readonly win3d: Win3dEngine;
 
-	constructor(imports?: HleImportRegistry) {
+	constructor(
+		imports?: HleImportRegistry,
+		systemProvider?: LiberNtSystemProvider,
+		win3dOptions?: Win3dEngineOptions,
+	) {
 		this.imports = imports ?? null;
+		this.systemProvider = systemProvider ?? null;
+		this.win3d = new Win3dEngine(this.imports, win3dOptions);
+	}
+
+	setSystemProvider(provider: LiberNtSystemProvider | null): void {
+		this.systemProvider = provider;
+	}
+
+	getSystemProvider(): LiberNtSystemProvider | null {
+		return this.systemProvider;
+	}
+
+	private listLiveProcesses(kernel: NtKernel): LiveWin32ProcessInfo[] {
+		if (this.systemProvider) {
+			const live = this.systemProvider.listProcesses();
+			if (live.length > 0) return live;
+		}
+		return kernel.listProcesses().map((p) => ({
+			pid: p.pid,
+			parentPid: p.parentPid,
+			sessionId: p.sessionId,
+			imageName: p.imageName,
+			windowTitle: p.imageName,
+			workingSetBytes: 4 * 1024 * 1024,
+			cpuMs: 100,
+			startedAt: this.bootTimeMs,
+			handleCount: 32,
+			threadCount: 1,
+			basePriority: 8,
+		}));
+	}
+
+	private writeMibIfRow(mem: GuestMemory, pIfRow: number, ifIndex: number): void {
+		const stats = this.systemProvider?.getNetworkStats?.() ?? {
+			inOctets: 0,
+			outOctets: 0,
+			inUcastPkts: 0,
+			outUcastPkts: 0,
+			speedBps: 100_000_000,
+		};
+		const ifaceName = '\\DEVICE\\TCPIP_{LIBERNT-VIRTUAL-ETH0}';
+		const descr = 'vibeOS Virtual Ethernet Adapter';
+		mem.zero(pIfRow, 860);
+		mem.writeWString(pIfRow + 0, ifaceName, 256);
+		mem.writeU32(pIfRow + 512, ifIndex >>> 0); // dwIndex
+		mem.writeU32(pIfRow + 516, 6); // MIB_IF_TYPE_ETHERNET
+		mem.writeU32(pIfRow + 520, 1500); // dwMtu
+		mem.writeU32(pIfRow + 524, (stats.speedBps ?? 100_000_000) >>> 0); // dwSpeed
+		mem.writeU32(pIfRow + 528, 6); // dwPhysAddrLen
+		mem.writeBytes(pIfRow + 532, new Uint8Array([0x02, 0x00, 0x56, 0x49, 0x42, 0x45]));
+		mem.writeU32(pIfRow + 540, 1); // dwAdminStatus (UP)
+		mem.writeU32(pIfRow + 544, 5); // IF_OPER_STATUS_OPERATIONAL
+		mem.writeU32(pIfRow + 548, 0); // dwLastChange
+		mem.writeU32(pIfRow + 552, stats.inOctets >>> 0); // dwInOctets
+		mem.writeU32(pIfRow + 556, stats.inUcastPkts >>> 0); // dwInUcastPkts
+		mem.writeU32(pIfRow + 576, stats.outOctets >>> 0); // dwOutOctets
+		mem.writeU32(pIfRow + 580, stats.outUcastPkts >>> 0); // dwOutUcastPkts
+		mem.writeU32(pIfRow + 600, descr.length + 1); // dwDescrLen
+		mem.writeCString(pIfRow + 604, descr, 256); // bDescr
 	}
 
 	private getOrCreateComVtable(mem: GuestMemory, ifaceName: string, methods: readonly string[]): number {
@@ -799,6 +902,15 @@ export class LiberNtDllPack {
 				return this.dispatchSetupapi(fn, cpu, mem, readArg, returnStdcall);
 			case 'wtsapi32':
 				return this.dispatchWtsapi32(fn, cpu, mem, readArg, returnStdcall);
+			case 'dxgi':
+			case 'libegl':
+			case 'libglesv2':
+			case 'd2d1':
+			case 'dwrite':
+			case 'dwmapi':
+			case 'shcore':
+			case 'vulkan-1':
+				return this.win3d.dispatch(dll, fn, cpu, mem, readArg, returnStdcall, returnCdecl);
 			default:
 				return false;
 		}
@@ -1121,6 +1233,29 @@ export class LiberNtDllPack {
 					return true;
 				}
 
+				if (infoClass === 2) {
+					// SystemPerformanceInformation (312 bytes on WinXP x86)
+					const needed = 312;
+					if (pRetLen !== 0) mem.writeU32(pRetLen, Math.min(length, needed));
+					if (pInfo !== 0 && length >= 64) {
+						mem.zero(pInfo, Math.min(length, needed));
+						const procs = this.listLiveProcesses(kernel);
+						let totalWsBytes = 0;
+						for (const p of procs) totalWsBytes += p.workingSetBytes;
+						const totalPages = 65536; // 256 MiB matching SystemBasicInformation
+						const committedPages = Math.min(totalPages - 4096, Math.max(4096, Math.ceil(totalWsBytes / 4096)));
+						const availablePages = Math.max(1024, totalPages - committedPages);
+						const idleTicks = BigInt(Math.max(1, Date.now() - this.bootTimeMs)) * 8_000n;
+						mem.writeU64(pInfo + 0, idleTicks); // IdleProcessTime
+						mem.writeU32(pInfo + 44, availablePages >>> 0); // AvailablePages
+						mem.writeU32(pInfo + 48, committedPages >>> 0); // CommittedPages
+						mem.writeU32(pInfo + 52, totalPages >>> 0); // CommitLimit
+						mem.writeU32(pInfo + 56, Math.min(totalPages, committedPages + 1024) >>> 0); // PeakCommitment
+					}
+					returnStdcall(cpu, STATUS_SUCCESS, 4);
+					return true;
+				}
+
 				if (infoClass === 3) {
 					// SystemTimeOfDayInformation (48 bytes)
 					const needed = 48;
@@ -1141,15 +1276,16 @@ export class LiberNtDllPack {
 
 				if (infoClass === 5) {
 					// SystemProcessInformation
-					const procs = kernel.listProcesses();
-					const entryBaseSize = 184;
+					const procs = this.listLiveProcesses(kernel);
+					// 184-byte SYSTEM_PROCESS_INFORMATION + 64-byte SYSTEM_THREAD_INFORMATION
+					const entryBaseSize = 184 + 64;
 					let totalNeeded = 0;
 					const encodedNames = procs.map((p) => encodeUtf16Le(p.imageName, true));
-					const entrySizes = encodedNames.map((b) => ((entryBaseSize + b.length + 7) & ~7));
+					const entrySizes = encodedNames.map((b) => (entryBaseSize + b.length + 7) & ~7);
 					for (const sz of entrySizes) totalNeeded += sz;
 					if (pRetLen !== 0) mem.writeU32(pRetLen, totalNeeded);
 					if (pInfo === 0 || length < totalNeeded) {
-						returnStdcall(cpu, STATUS_BUFFER_TOO_SMALL, 4);
+						returnStdcall(cpu, STATUS_INFO_LENGTH_MISMATCH, 4);
 						return true;
 					}
 					let cursor = pInfo;
@@ -1157,19 +1293,46 @@ export class LiberNtDllPack {
 						const p = procs[i];
 						const nameBuf = encodedNames[i];
 						const entrySize = entrySizes[i];
+						const wsBytes = Math.max(4096, p.workingSetBytes | 0) >>> 0;
+						const cpuTicks = BigInt(Math.max(0, Math.floor(p.cpuMs))) * 10_000n;
+						const kernelTicks = p.pid === 0 ? cpuTicks : cpuTicks / 3n;
+						const userTicks = p.pid === 0 ? 0n : cpuTicks - kernelTicks;
+						const createFt = BigInt(Math.max(0, Math.floor(p.startedAt))) * 10_000n + FILETIME_EPOCH_DIFF;
+
 						mem.zero(cursor, entrySize);
 						mem.writeU32(cursor + 0, i + 1 < procs.length ? entrySize : 0); // NextEntryOffset
-						mem.writeU32(cursor + 4, 1); // NumberOfThreads
-						const nameAddr = cursor + entryBaseSize;
+						mem.writeU32(cursor + 4, 1); // NumberOfThreads (1 thread block follows at +184)
+						mem.writeU64(cursor + 32, createFt); // CreateTime
+						mem.writeU64(cursor + 40, userTicks); // UserTime
+						mem.writeU64(cursor + 48, kernelTicks); // KernelTime
+						const nameAddr = (cursor + entryBaseSize) >>> 0;
 						mem.writeBytes(nameAddr, nameBuf);
 						mem.writeU16(cursor + 56, nameBuf.length - 2); // ImageName.Length
 						mem.writeU16(cursor + 58, nameBuf.length); // ImageName.MaximumLength
 						mem.writeU32(cursor + 60, nameAddr); // ImageName.Buffer
-						mem.writeU32(cursor + 64, 8); // BasePriority
+						mem.writeU32(cursor + 64, (p.basePriority ?? 8) >>> 0); // BasePriority
 						mem.writeU32(cursor + 68, p.pid >>> 0); // UniqueProcessId
 						mem.writeU32(cursor + 72, p.parentPid >>> 0); // InheritedFromUniqueProcessId
-						mem.writeU32(cursor + 76, 32); // HandleCount
+						mem.writeU32(cursor + 76, (p.handleCount ?? 32) >>> 0); // HandleCount
 						mem.writeU32(cursor + 80, p.sessionId >>> 0); // SessionId
+						mem.writeU32(cursor + 88, (wsBytes * 2) >>> 0); // PeakVirtualSize
+						mem.writeU32(cursor + 92, (wsBytes * 2) >>> 0); // VirtualSize
+						mem.writeU32(cursor + 100, wsBytes); // PeakWorkingSetSize
+						mem.writeU32(cursor + 104, wsBytes); // WorkingSetSize
+						mem.writeU32(cursor + 124, wsBytes); // PagefileUsage
+						mem.writeU32(cursor + 128, wsBytes); // PeakPagefileUsage
+						mem.writeU32(cursor + 132, Math.ceil(wsBytes / 4096) >>> 0); // PrivatePageCount
+
+						// SYSTEM_THREAD_INFORMATION at +184 (64 bytes)
+						mem.writeU64(cursor + 184 + 0, kernelTicks); // KernelTime
+						mem.writeU64(cursor + 184 + 8, userTicks); // UserTime
+						mem.writeU64(cursor + 184 + 16, createFt); // CreateTime
+						mem.writeU32(cursor + 184 + 32, p.pid >>> 0); // ClientId.UniqueProcess
+						mem.writeU32(cursor + 184 + 36, (p.pid + 1) >>> 0); // ClientId.UniqueThread
+						mem.writeU32(cursor + 184 + 40, (p.basePriority ?? 8) >>> 0); // Priority
+						mem.writeU32(cursor + 184 + 44, (p.basePriority ?? 8) >>> 0); // BasePriority
+						mem.writeU32(cursor + 184 + 52, 5); // ThreadState = Waiting
+
 						cursor += entrySize;
 					}
 					returnStdcall(cpu, STATUS_SUCCESS, 4);
@@ -1185,6 +1348,18 @@ export class LiberNtDllPack {
 						return true;
 					}
 					mem.zero(pInfo, needed);
+					const ticks = BigInt(Math.max(1000, Date.now() - this.bootTimeMs + 1000)) * 10_000n;
+					const activeProcs = Math.max(1, this.listLiveProcesses(kernel).length - 10);
+					const busyPct = BigInt(Math.min(60, 6 + activeProcs * 4));
+					const userTicks = (ticks * busyPct) / 100n;
+					const idleTicks = ticks - userTicks;
+					const kernelTicks = idleTicks + (userTicks / 4n); // KernelTime includes IdleTime on NT
+					for (let i = 0; i < cpuCount; i++) {
+						const off = pInfo + i * 48;
+						mem.writeU64(off + 0, idleTicks);
+						mem.writeU64(off + 8, kernelTicks);
+						mem.writeU64(off + 16, userTicks);
+					}
 					returnStdcall(cpu, STATUS_SUCCESS, 4);
 					return true;
 				}
@@ -3739,7 +3914,7 @@ export class LiberNtDllPack {
 				const pIds = readArg(cpu, 0);
 				const cb = readArg(cpu, 1);
 				const pNeeded = readArg(cpu, 2);
-				const procs = kernel.listProcesses();
+				const procs = this.listLiveProcesses(kernel);
 				const maxCount = cb >>> 2;
 				const count = Math.min(procs.length, maxCount);
 				if (pIds !== 0) {
@@ -3936,13 +4111,17 @@ export class LiberNtDllPack {
 					returnStdcall(cpu, 87, 2); // ERROR_INVALID_PARAMETER
 					return true;
 				}
+				const needed = 4 + 260; // NumAdapters + 1 IP_ADAPTER_INDEX_MAP
 				const avail = mem.readU32(dwOutBufLen);
-				mem.writeU32(dwOutBufLen, 4);
-				if (pIfTable === 0 || avail < 4) {
+				mem.writeU32(dwOutBufLen, needed);
+				if (pIfTable === 0 || avail < needed) {
 					returnStdcall(cpu, ERROR_INSUFFICIENT_BUFFER, 2);
 					return true;
 				}
-				mem.writeU32(pIfTable, 0); // NumAdapters = 0
+				mem.zero(pIfTable, needed);
+				mem.writeU32(pIfTable + 0, 1); // NumAdapters = 1
+				mem.writeU32(pIfTable + 4, 1); // Adapter[0].Index = 1
+				mem.writeWString(pIfTable + 8, '\\DEVICE\\TCPIP_{LIBERNT-VIRTUAL-ETH0}', 128);
 				returnStdcall(cpu, ERROR_SUCCESS, 2);
 				return true;
 			}
@@ -3950,14 +4129,30 @@ export class LiberNtDllPack {
 			case 'GetIfEntry': {
 				const pIfRow = readArg(cpu, 0);
 				if (pIfRow !== 0) {
-					// MIB_IFROW: wszName[256] (512 bytes), dwIndex(+512), dwType(+516), dwMtu(+520), dwSpeed(+524)
-					mem.writeU32(pIfRow + 516, 6); // MIB_IF_TYPE_ETHERNET
-					mem.writeU32(pIfRow + 520, 1500);
-					mem.writeU32(pIfRow + 524, 100_000_000);
-					mem.writeU32(pIfRow + 540, 1); // dwAdminStatus
-					mem.writeU32(pIfRow + 544, 5); // IF_OPER_STATUS_OPERATIONAL
+					const idx = mem.readU32(pIfRow + 512) || 1;
+					this.writeMibIfRow(mem, pIfRow, idx);
 				}
 				returnStdcall(cpu, ERROR_SUCCESS, 1);
+				return true;
+			}
+
+			case 'GetIfTable': {
+				const pIfTable = readArg(cpu, 0);
+				const pdwSize = readArg(cpu, 1);
+				if (pdwSize === 0) {
+					returnStdcall(cpu, 87, 3); // ERROR_INVALID_PARAMETER
+					return true;
+				}
+				const needed = 4 + 860; // dwNumEntries + 1 MIB_IFROW
+				const avail = mem.readU32(pdwSize);
+				mem.writeU32(pdwSize, needed);
+				if (pIfTable === 0 || avail < needed) {
+					returnStdcall(cpu, ERROR_INSUFFICIENT_BUFFER, 3);
+					return true;
+				}
+				mem.writeU32(pIfTable + 0, 1); // dwNumEntries
+				this.writeMibIfRow(mem, pIfTable + 4, 1);
+				returnStdcall(cpu, ERROR_SUCCESS, 3);
 				return true;
 			}
 

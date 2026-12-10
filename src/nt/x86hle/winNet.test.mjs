@@ -13,6 +13,11 @@ registerHooks({
 
 const { GuestMemory } = await import('./memory.ts');
 const { X86Cpu } = await import('./cpu.ts');
+const { HleImportRegistry } = await import('./peLoader.ts');
+const {
+	Win32AudioEngine,
+	CLSID_MMDeviceEnumerator,
+} = await import('./audio.ts');
 const {
 	Win32NetEngine,
 	WINHTTP_QUERY_STATUS_CODE,
@@ -413,4 +418,343 @@ test('libcurl.dll curl_easy_init -> curl_easy_setopt -> curl_easy_perform (with 
 	await callCdecl('libcurl.dll', 'curl_slist_free_all', [slist]);
 	await callCdecl('libcurl.dll', 'curl_easy_cleanup', [easy]);
 	await callCdecl('libcurl.dll', 'curl_global_cleanup', []);
+});
+
+test('WinHTTP options, proxy config, and WinHttpCreateUrl', async () => {
+	const { mem, callStdcall } = createHarness();
+	const agentPtr = mem.allocStaticStringW('vibeOS/1.0');
+	const hSession = await callStdcall('winhttp.dll', 'WinHttpOpen', [agentPtr, 0, 0, 0, 0]);
+	assert.notEqual(hSession, 0);
+
+	// Set and query option
+	const optIn = mem.heapAlloc(4, true);
+	mem.writeU32(optIn, 0x0000_0800);
+	assert.equal(await callStdcall('winhttp.dll', 'WinHttpSetOption', [hSession, 84, optIn, 4]), 1);
+	const optOut = mem.heapAlloc(4, true);
+	const optLen = mem.heapAlloc(4, true);
+	mem.writeU32(optLen, 4);
+	assert.equal(await callStdcall('winhttp.dll', 'WinHttpQueryOption', [hSession, 84, optOut, optLen]), 1);
+	assert.equal(mem.readU32(optOut), 0x0000_0800);
+
+	// Proxy config helpers
+	const ieCfg = mem.heapAlloc(16, true);
+	mem.writeU32(ieCfg, 1);
+	assert.equal(await callStdcall('winhttp.dll', 'WinHttpGetIEProxyConfigForCurrentUser', [ieCfg]), 1);
+	assert.equal(mem.readU32(ieCfg), 0);
+
+	const proxyInfo = mem.heapAlloc(12, true);
+	const urlW = mem.allocStaticStringW('https://example.com/');
+	assert.equal(await callStdcall('winhttp.dll', 'WinHttpGetProxyForUrl', [hSession, urlW, 0, proxyInfo]), 1);
+	assert.equal(mem.readU32(proxyInfo), 1); // WINHTTP_ACCESS_TYPE_NO_PROXY
+
+	// WinHttpCreateUrl
+	const comp = mem.heapAlloc(60, true);
+	const hostW = mem.allocStaticStringW('wisp.baby');
+	const pathW = mem.allocStaticStringW('/api/v2');
+	const extraW = mem.allocStaticStringW('?ok=1');
+	mem.writeU32(comp + 0x00, 60);
+	mem.writeU32(comp + 0x0c, 2); // HTTPS
+	mem.writeU32(comp + 0x10, hostW);
+	mem.writeU32(comp + 0x14, 9);
+	mem.writeU32(comp + 0x18, 8443);
+	mem.writeU32(comp + 0x2c, pathW);
+	mem.writeU32(comp + 0x30, 7);
+	mem.writeU32(comp + 0x34, extraW);
+	mem.writeU32(comp + 0x38, 5);
+
+	const outUrl = mem.heapAlloc(256, true);
+	const outLen = mem.heapAlloc(4, true);
+	mem.writeU32(outLen, 128);
+	assert.equal(await callStdcall('winhttp.dll', 'WinHttpCreateUrl', [comp, 0, outUrl, outLen]), 1);
+	assert.equal(mem.readWString(outUrl), 'https://wisp.baby:8443/api/v2?ok=1');
+});
+
+test('WinINet options and InternetAttemptConnect', async () => {
+	const { mem, callStdcall } = createHarness();
+	assert.equal(await callStdcall('wininet.dll', 'InternetAttemptConnect', [0]), 0);
+
+	const agentPtr = mem.allocStaticStringW('vibeOS-INet/1.0');
+	const hInet = await callStdcall('wininet.dll', 'InternetOpenW', [agentPtr, 0, 0, 0, 0]);
+	assert.notEqual(hInet, 0);
+
+	const inBuf = mem.heapAlloc(4, true);
+	mem.writeU32(inBuf, 15000);
+	assert.equal(await callStdcall('wininet.dll', 'InternetSetOptionW', [hInet, 2, inBuf, 4]), 1);
+
+	const outBuf = mem.heapAlloc(4, true);
+	const outLen = mem.heapAlloc(4, true);
+	mem.writeU32(outLen, 4);
+	assert.equal(await callStdcall('wininet.dll', 'InternetQueryOptionW', [hInet, 2, outBuf, outLen]), 1);
+	assert.equal(mem.readU32(outBuf), 15000);
+	assert.equal(await callStdcall('wininet.dll', 'InternetCloseHandle', [hInet]), 1);
+});
+
+test('Winsock extended APIs: inet_pton/ntop, GetAddrInfoW, WSAPoll, WSA events, WSAIoctl, peer/sockname, string/addr, overlapped', async () => {
+	const { mem, callStdcall } = createHarness();
+	const wsaData = mem.heapAlloc(400, true);
+	assert.equal(await callStdcall('ws2_32.dll', 'WSAStartup', [0x0202, wsaData]), 0);
+
+	// inet_pton / inet_ntop IPv4 & IPv6
+	const v4Bin = mem.heapAlloc(4, true);
+	const v4Str = mem.allocStaticStringA('10.20.30.40');
+	assert.equal(await callStdcall('ws2_32.dll', 'inet_pton', [2, v4Str, v4Bin]), 1);
+	const v4Out = mem.heapAlloc(32, true);
+	assert.equal(await callStdcall('ws2_32.dll', 'inet_ntop', [2, v4Bin, v4Out, 32]), v4Out);
+	assert.equal(mem.readCString(v4Out), '10.20.30.40');
+
+	const v6Bin = mem.heapAlloc(16, true);
+	const v6StrW = mem.allocStaticStringW('2001:db8::1');
+	assert.equal(await callStdcall('ws2_32.dll', 'InetPtonW', [23, v6StrW, v6Bin]), 1);
+	const v6OutW = mem.heapAlloc(128, true);
+	assert.equal(await callStdcall('ws2_32.dll', 'InetNtopW', [23, v6Bin, v6OutW, 64]), v6OutW);
+	assert.equal(mem.readWString(v6OutW), '2001:db8::1');
+
+	// WSAStringToAddressW & WSAAddressToStringW
+	const saBuf = mem.heapAlloc(32, true);
+	const saLen = mem.heapAlloc(4, true);
+	mem.writeU32(saLen, 32);
+	const addrInW = mem.allocStaticStringW('192.168.10.5:8080');
+	assert.equal(await callStdcall('ws2_32.dll', 'WSAStringToAddressW', [addrInW, 2, 0, saBuf, saLen]), 0);
+	assert.equal(mem.readU32(saLen), 16);
+
+	const addrOutW = mem.heapAlloc(128, true);
+	const addrOutLen = mem.heapAlloc(4, true);
+	mem.writeU32(addrOutLen, 64);
+	assert.equal(await callStdcall('ws2_32.dll', 'WSAAddressToStringW', [saBuf, 16, 0, addrOutW, addrOutLen]), 0);
+	assert.equal(mem.readWString(addrOutW), '192.168.10.5:8080');
+
+	// GetAddrInfoW / FreeAddrInfoW
+	const hostW = mem.allocStaticStringW('api.vibeos.test');
+	const svcW = mem.allocStaticStringW('https');
+	const resPtr = mem.heapAlloc(4, true);
+	assert.equal(await callStdcall('ws2_32.dll', 'GetAddrInfoW', [hostW, svcW, 0, resPtr]), 0);
+	const aiAddr = mem.readU32(resPtr);
+	assert.notEqual(aiAddr, 0);
+	assert.equal(mem.readU32(aiAddr + 4), 2); // AF_INET
+	assert.equal(mem.readWString(mem.readU32(aiAddr + 0x14)), 'api.vibeos.test');
+	assert.equal(await callStdcall('ws2_32.dll', 'FreeAddrInfoW', [aiAddr]), 0);
+
+	// Socket + connect + getpeername + getsockname + WSAPoll + WSA events + WSAIoctl + WSAGetOverlappedResult + shutdown
+	const sock = await callStdcall('ws2_32.dll', 'socket', [2, 1, 6]);
+	assert.equal(await callStdcall('ws2_32.dll', 'connect', [sock, saBuf, 16]), 0);
+
+	const peerBuf = mem.heapAlloc(16, true);
+	const peerLen = mem.heapAlloc(4, true);
+	mem.writeU32(peerLen, 16);
+	assert.equal(await callStdcall('ws2_32.dll', 'getpeername', [sock, peerBuf, peerLen]), 0);
+	assert.equal(mem.readU16(peerBuf), 2);
+	assert.equal(mem.readU16(peerBuf + 2), mem.readU16(saBuf + 2));
+
+	const localBuf = mem.heapAlloc(16, true);
+	const localLen = mem.heapAlloc(4, true);
+	mem.writeU32(localLen, 16);
+	assert.equal(await callStdcall('ws2_32.dll', 'getsockname', [sock, localBuf, localLen]), 0);
+	assert.equal(mem.readU16(localBuf), 2);
+
+	// WSAPoll
+	const pollFd = mem.heapAlloc(8, true);
+	mem.writeU32(pollFd + 0, sock);
+	mem.writeU16(pollFd + 4, 0x0010); // POLLWRNORM
+	assert.equal(await callStdcall('ws2_32.dll', 'WSAPoll', [pollFd, 1, 0]), 1);
+	assert.equal(mem.readU16(pollFd + 6) & 0x0010, 0x0010);
+
+	// WSAEvent lifecycle
+	const hEv = await callStdcall('ws2_32.dll', 'WSACreateEvent', []);
+	assert.notEqual(hEv, 0);
+	assert.equal(await callStdcall('ws2_32.dll', 'WSAEventSelect', [sock, hEv, 0x13]), 0);
+	const evArr = mem.heapAlloc(4, true);
+	mem.writeU32(evArr, hEv);
+	assert.equal(await callStdcall('ws2_32.dll', 'WSAWaitForMultipleEvents', [1, evArr, 0, 0, 0]), 0);
+	const netEvs = mem.heapAlloc(44, true);
+	assert.equal(await callStdcall('ws2_32.dll', 'WSAEnumNetworkEvents', [sock, hEv, netEvs]), 0);
+	assert.notEqual(mem.readU32(netEvs) & 0x0002, 0); // FD_WRITE
+	assert.equal(await callStdcall('ws2_32.dll', 'WSACloseEvent', [hEv]), 1);
+
+	// WSAIoctl FIONREAD & WSAGetOverlappedResult & shutdown
+	const outRead = mem.heapAlloc(4, true);
+	const bytesRet = mem.heapAlloc(4, true);
+	assert.equal(await callStdcall('ws2_32.dll', 'WSAIoctl', [sock, 0x4004_667f, 0, 0, outRead, 4, bytesRet, 0, 0]), 0);
+	assert.equal(mem.readU32(bytesRet), 4);
+
+	const ov = mem.heapAlloc(20, true);
+	mem.writeU32(ov + 4, 42);
+	const xfer = mem.heapAlloc(4, true);
+	const ovFlags = mem.heapAlloc(4, true);
+	assert.equal(await callStdcall('ws2_32.dll', 'WSAGetOverlappedResult', [sock, ov, xfer, 0, ovFlags]), 1);
+	assert.equal(mem.readU32(xfer), 42);
+
+	assert.equal(await callStdcall('ws2_32.dll', 'shutdown', [sock, 2]), 0);
+	assert.equal(await callStdcall('ws2_32.dll', 'closesocket', [sock]), 0);
+	assert.equal(await callStdcall('ws2_32.dll', 'WSACleanup', []), 0);
+});
+
+test('dnsapi.dll DnsQuery_A/W/UTF8, DnsRecordListFree, DnsFree, and DnsValidateName_W', async () => {
+	const { mem, callStdcall } = createHarness();
+	const goodW = mem.allocStaticStringW('sub.example.com');
+	const badW = mem.allocStaticStringW('bad host name!');
+	assert.equal(await callStdcall('dnsapi.dll', 'DnsValidateName_W', [goodW, 0]), 0);
+	assert.notEqual(await callStdcall('dnsapi.dll', 'DnsValidateName_W', [badW, 0]), 0);
+
+	// DnsQuery_A for DNS_TYPE_A (1)
+	const hostA = mem.allocStaticStringA('dns.vibeos.test');
+	const resPtr = mem.heapAlloc(4, true);
+	assert.equal(await callStdcall('dnsapi.dll', 'DnsQuery_A', [hostA, 1, 0, 0, resPtr, 0]), 0);
+	const recA = mem.readU32(resPtr);
+	assert.notEqual(recA, 0);
+	assert.equal(mem.readU16(recA + 8), 1);
+	assert.equal(mem.readCString(mem.readU32(recA + 4)), 'dns.vibeos.test');
+	assert.equal(await callStdcall('dnsapi.dll', 'DnsRecordListFree', [recA, 1]), 0);
+
+	// DnsQuery_W for DNS_TYPE_AAAA (28)
+	const hostW = mem.allocStaticStringW('localhost');
+	assert.equal(await callStdcall('dnsapi.dll', 'DnsQuery_W', [hostW, 28, 0, 0, resPtr, 0]), 0);
+	const recW = mem.readU32(resPtr);
+	assert.notEqual(recW, 0);
+	assert.equal(mem.readU16(recW + 8), 28);
+	assert.equal(mem.readU8(recW + 0x18 + 15), 1); // ::1
+	assert.equal(await callStdcall('dnsapi.dll', 'DnsFree', [recW, 1]), 0);
+
+	// DnsQuery_UTF8
+	const hostU8 = mem.allocStaticStringA('utf8.vibeos.test');
+	assert.equal(await callStdcall('dnsapi.dll', 'DnsQuery_UTF8', [hostU8, 1, 0, 0, resPtr, 0]), 0);
+	const recU8 = mem.readU32(resPtr);
+	assert.notEqual(recU8, 0);
+	assert.equal(await callStdcall('dnsapi.dll', 'DnsRecordListFree', [recU8, 1]), 0);
+});
+
+test('iphlpapi.dll adapter, routing, TCP/UDP table, notify, and LUID conversion APIs', async () => {
+	const { mem, callStdcall } = createHarness();
+
+	// GetAdaptersAddresses two-step sizing
+	const sizePtr = mem.heapAlloc(4, true);
+	mem.writeU32(sizePtr, 0);
+	assert.equal(await callStdcall('iphlpapi.dll', 'GetAdaptersAddresses', [0, 0, 0, 0, sizePtr]), 111); // ERROR_BUFFER_OVERFLOW
+	const reqSize = mem.readU32(sizePtr);
+	assert.ok(reqSize >= 376);
+	const aaBuf = mem.heapAlloc(reqSize, true);
+	assert.equal(await callStdcall('iphlpapi.dll', 'GetAdaptersAddresses', [0, 0, 0, aaBuf, sizePtr]), 0);
+	assert.equal(mem.readU32(aaBuf + 4), 1); // IfIndex
+	assert.equal(mem.readWString(mem.readU32(aaBuf + 0x28)), 'vibeOS Ethernet');
+
+	// GetAdaptersInfo
+	const aiSize = mem.heapAlloc(4, true);
+	mem.writeU32(aiSize, 640);
+	const aiBuf = mem.heapAlloc(640, true);
+	assert.equal(await callStdcall('iphlpapi.dll', 'GetAdaptersInfo', [aiBuf, aiSize]), 0);
+	assert.equal(mem.readCString(aiBuf + 0x1b0), '10.0.2.15');
+
+	// GetBestRoute / GetBestInterface / GetBestInterfaceEx / GetIpForwardTable
+	const routeRow = mem.heapAlloc(56, true);
+	assert.equal(await callStdcall('iphlpapi.dll', 'GetBestRoute', [0x01010101, 0, routeRow]), 0);
+	assert.equal(mem.readU32(routeRow + 0x10), 1);
+
+	const bestIf = mem.heapAlloc(4, true);
+	assert.equal(await callStdcall('iphlpapi.dll', 'GetBestInterface', [0x01010101, bestIf]), 0);
+	assert.equal(mem.readU32(bestIf), 1);
+	assert.equal(await callStdcall('iphlpapi.dll', 'GetBestInterfaceEx', [0, bestIf]), 0);
+	assert.equal(mem.readU32(bestIf), 1);
+
+	const fwdSize = mem.heapAlloc(4, true);
+	mem.writeU32(fwdSize, 128);
+	const fwdBuf = mem.heapAlloc(128, true);
+	assert.equal(await callStdcall('iphlpapi.dll', 'GetIpForwardTable', [fwdBuf, fwdSize, 1]), 0);
+	assert.equal(mem.readU32(fwdBuf), 1);
+
+	// GetTcpTable & GetUdpTable
+	const tblSize = mem.heapAlloc(4, true);
+	mem.writeU32(tblSize, 256);
+	const tblBuf = mem.heapAlloc(256, true);
+	assert.equal(await callStdcall('iphlpapi.dll', 'GetTcpTable', [tblBuf, tblSize, 1]), 0);
+	assert.equal(await callStdcall('iphlpapi.dll', 'GetUdpTable', [tblBuf, tblSize, 1]), 0);
+
+	// NotifyAddrChange & CancelIPChangeNotify
+	const hNotify = mem.heapAlloc(4, true);
+	const ov = mem.heapAlloc(20, true);
+	assert.equal(await callStdcall('iphlpapi.dll', 'NotifyAddrChange', [hNotify, ov]), 997); // ERROR_IO_PENDING
+	assert.notEqual(mem.readU32(hNotify), 0);
+	assert.equal(await callStdcall('iphlpapi.dll', 'CancelIPChangeNotify', [ov]), 1);
+
+	// ConvertInterfaceNameToLuidW & ConvertInterfaceLuidToNameW
+	const luidBuf = mem.heapAlloc(8, true);
+	const nameInW = mem.allocStaticStringW('ethernet_3');
+	assert.equal(await callStdcall('iphlpapi.dll', 'ConvertInterfaceNameToLuidW', [nameInW, luidBuf]), 0);
+	const nameOutW = mem.heapAlloc(64, true);
+	assert.equal(await callStdcall('iphlpapi.dll', 'ConvertInterfaceLuidToNameW', [luidBuf, nameOutW, 32]), 0);
+	assert.equal(mem.readWString(nameOutW), 'ethernet_3');
+});
+
+test('Audio engine: avrt.dll, dsound.dll GetDeviceID/DS8, and WASAPI mmdevapi.dll COM chain', async () => {
+	const mem = new GuestMemory(16, 64);
+	mem.initTebPeb(0x0040_0000);
+	const cpu = new X86Cpu(mem);
+	const imports = new HleImportRegistry();
+	const played = [];
+	const audio = new Win32AudioEngine(mem, imports, {
+		onAudioPlay(pcm, sampleRate, channels) {
+			played.push({ len: pcm.length, sampleRate, channels });
+		},
+	});
+
+	const callAudio = (dll, fn, args = []) => {
+		const savedEsp = cpu.esp;
+		for (let i = args.length - 1; i >= 0; i--) cpu.push32(args[i] >>> 0);
+		const fakeRet = 0x0040_9999;
+		cpu.push32(fakeRet);
+		let handled = false;
+		if (dll === 'avrt.dll') handled = audio.dispatchAvrt(cpu, fn);
+		else if (dll === 'dsound.dll') handled = audio.dispatchDsound(cpu, fn);
+		else if (dll === 'mmdevapi.dll') handled = audio.dispatchMmdevapi(cpu, fn);
+		assert.equal(handled, true, `expected ${dll}!${fn} handled`);
+		assert.equal(cpu.eip, fakeRet);
+		assert.equal(cpu.esp, savedEsp);
+		return cpu.eax;
+	};
+
+	// avrt.dll
+	const taskW = mem.allocStaticStringW('Pro Audio');
+	const taskIdx = mem.heapAlloc(4, true);
+	const hAvrt = callAudio('avrt.dll', 'AvSetMmThreadCharacteristicsW', [taskW, taskIdx]);
+	assert.notEqual(hAvrt, 0);
+	assert.equal(callAudio('avrt.dll', 'AvSetMmThreadPriority', [hAvrt, 2]), 1);
+	assert.equal(callAudio('avrt.dll', 'AvRevertMmThreadCharacteristics', [hAvrt]), 1);
+
+	// dsound.dll GetDeviceID
+	const guidOut = mem.heapAlloc(16, true);
+	assert.equal(callAudio('dsound.dll', 'GetDeviceID', [0, guidOut]), 0);
+	assert.notEqual(mem.readU32(guidOut), 0);
+
+	// WASAPI mmdevapi.dll COM pipeline
+	assert.equal(CLSID_MMDeviceEnumerator, 'bcde0395-e52f-467c-8e3d-c4579291692e');
+	const pEnum = audio.createMMDeviceEnumerator();
+	const ppDev = mem.heapAlloc(4, true);
+	assert.equal(callAudio('mmdevapi.dll', 'IMMDeviceEnumerator::GetDefaultAudioEndpoint', [pEnum, 0, 0, ppDev]), 0);
+	const pDev = mem.readU32(ppDev);
+	assert.notEqual(pDev, 0);
+
+	const ppClient = mem.heapAlloc(4, true);
+	assert.equal(callAudio('mmdevapi.dll', 'IMMDevice::Activate', [pDev, 0, 1, 0, ppClient]), 0);
+	const pClient = mem.readU32(ppClient);
+	assert.notEqual(pClient, 0);
+
+	const ppMixFmt = mem.heapAlloc(4, true);
+	assert.equal(callAudio('mmdevapi.dll', 'IAudioClient::GetMixFormat', [pClient, ppMixFmt]), 0);
+	const pMixFmt = mem.readU32(ppMixFmt);
+	assert.equal(mem.readU32(pMixFmt + 4), 48000);
+
+	assert.equal(callAudio('mmdevapi.dll', 'IAudioClient::Initialize', [pClient, 0, 0, 100000, 0, 0, 0, pMixFmt, 0]), 0);
+	assert.equal(callAudio('mmdevapi.dll', 'IAudioClient::Start', [pClient]), 0);
+
+	const ppRender = mem.heapAlloc(4, true);
+	assert.equal(callAudio('mmdevapi.dll', 'IAudioClient::GetService', [pClient, 0, ppRender]), 0);
+	const pRender = mem.readU32(ppRender);
+	assert.notEqual(pRender, 0);
+
+	const ppData = mem.heapAlloc(4, true);
+	assert.equal(callAudio('mmdevapi.dll', 'IAudioRenderClient::GetBuffer', [pRender, 4, ppData]), 0);
+	assert.notEqual(mem.readU32(ppData), 0);
+	assert.equal(callAudio('mmdevapi.dll', 'IAudioRenderClient::ReleaseBuffer', [pRender, 4, 0]), 0);
+	assert.equal(played.length, 1);
+	assert.equal(played[0].sampleRate, 48000);
+	assert.equal(played[0].channels, 2);
+	assert.equal(played[0].len, 8);
 });

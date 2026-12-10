@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="sky" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#1E6AD6"/>
+      <stop offset="48%" stop-color="#53A3F5"/>
+      <stop offset="82%" stop-color="#A8D8FF"/>
+      <stop offset="100%" stop-color="#DCEFFF"/>
+    </linearGradient>
+    <linearGradient id="hillBack" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#6CB82D"/>
+      <stop offset="55%" stop-color="#4A991D"/>
+      <stop offset="100%" stop-color="#2D6E10"/>
+    </linearGradient>
+    <linearGradient id="hillFront" x1="15%" y1="0%" x2="75%" y2="100%">
+      <stop offset="0%" stop-color="#8FD439"/>
+      <stop offset="45%" stop-color="#64B522"/>
+      <stop offset="100%" stop-color="#357A11"/>
+    </linearGradient>
+    <radialGradient id="cloudSoft" cx="50%" cy="45%" r="55%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.95"/>
+      <stop offset="65%" stop-color="#F2F8FF" stop-opacity="0.72"/>
+      <stop offset="100%" stop-color="#D6ECFF" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="cloudBlur" x="-15%" y="-15%" width="130%" height="130%">
+      <feGaussianBlur stdDeviation="14"/>
+    </filter>
+  </defs>
+  <rect width="1920" height="1080" fill="url(#sky)"/>
+  <g filter="url(#cloudBlur)" opacity="0.88">
+    <ellipse cx="380" cy="240" rx="260" ry="74" fill="url(#cloudSoft)"/>
+    <ellipse cx="520" cy="210" rx="190" ry="68" fill="url(#cloudSoft)"/>
+    <ellipse cx="240" cy="260" rx="170" ry="52" fill="url(#cloudSoft)"/>
+    <ellipse cx="1160" cy="290" rx="340" ry="86" fill="url(#cloudSoft)"/>
+    <ellipse cx="1340" cy="255" rx="250" ry="74" fill="url(#cloudSoft)"/>
+    <ellipse cx="970" cy="315" rx="220" ry="58" fill="url(#cloudSoft)"/>
+    <ellipse cx="1640" cy="210" rx="240" ry="62" fill="url(#cloudSoft)"/>
+  </g>
+  <path d="M-40 720 Q420 560 940 650 T1960 610 L1960 1120 L-40 1120 Z" fill="url(#hillBack)"/>
+  <path d="M-40 830 Q360 655 820 715 T1520 755 Q1760 725 1960 765 L1960 1120 L-40 1120 Z" fill="url(#hillFront)"/>
+  <path d="M-40 930 Q520 820 1120 915 T1960 885 L1960 1120 L-40 1120 Z" fill="#2A690E" opacity="0.32"/>
+</svg>

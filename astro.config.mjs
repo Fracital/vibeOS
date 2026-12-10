@@ -46,8 +46,10 @@ const electronModule = /\/src\/electron\//;
 const gitModule = /\/node_modules\/isomorphic-git\//;
 const entryOnlyModule = /(?:\/src\/pages\/index\.astro|\/src\/dom\/(?:desktop|apps)\.ts$)/;
 // Separate-origin vibeDOS host page and emulator runtime stay out of the main
-// desktop chunk; vibeDosProtocol.ts is a tiny zero-dep leaf shared by both.
-const vibeDosHostModule = /(?:\/src\/pages\/vibedos-host\.astro|\/src\/dom\/vibebox\/vibeDos(?:Host|GpuWorker)\.ts$|\/src\/dos\/)/;
+// desktop chunk; vibeDosProtocol.ts is a tiny zero-dep leaf shared by both, and
+// brotliDecode lives in its own lazy chunk so desktop does not pull in vibedos-host.
+const vibeDosBrotliModule = /\/src\/dos\/brotliDecode(?:\.ts|Vendor\.js)$/;
+const vibeDosHostModule = /(?:\/src\/pages\/vibedos-host\.astro|\/src\/dom\/vibebox\/vibeDos(?:Host|GpuWorker)\.ts$|\/src\/dos\/(?!brotliDecode(?:\.ts|Vendor\.js)$))/;
 const vibeDosProtocolModule = /\/src\/dom\/vibebox\/vibeDosProtocol\.ts$/;
 
 // only the two self-contained pixbuf modules may take the literal-pool path.
@@ -200,6 +202,7 @@ export default defineConfig({
 										priority: 3,
 									},
 									{name: 'git', test: gitModule, priority: 3},
+									{name: 'vibedos-brotli', test: vibeDosBrotliModule, priority: 4},
 									{name: 'vibedos-protocol', test: vibeDosProtocolModule, priority: 3},
 									{name: 'vibedos-host', test: vibeDosHostModule, priority: 3},
 									{
@@ -210,6 +213,7 @@ export default defineConfig({
 											!portModule.test(id) &&
 											!electronModule.test(id) &&
 											!gitModule.test(id) &&
+											!vibeDosBrotliModule.test(id) &&
 											!vibeDosHostModule.test(id) &&
 											!vibeDosProtocolModule.test(id) &&
 											!entryOnlyModule.test(id),
@@ -257,7 +261,6 @@ export default defineConfig({
 					response.setHeader('Origin-Agent-Cluster', '?1');
 					const pathname = (request.url ?? '').split('?', 1)[0];
 					if (/^\/vibedos-states\/[^/]+\.vds\.br$/.test(pathname)) {
-						response.setHeader('Content-Encoding', 'br');
 						response.setHeader('Content-Type', 'application/octet-stream');
 					}
 					next();
@@ -271,7 +274,6 @@ export default defineConfig({
 					response.setHeader('Origin-Agent-Cluster', '?1');
 					const pathname = (request.url ?? '').split('?', 1)[0];
 					if (/^\/vibedos-states\/[^/]+\.vds\.br$/.test(pathname)) {
-						response.setHeader('Content-Encoding', 'br');
 						response.setHeader('Content-Type', 'application/octet-stream');
 					}
 					next();

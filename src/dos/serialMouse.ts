@@ -97,10 +97,13 @@ export class SerialMouse implements IoPortHandler {
 
 	private updateIrq(): void {
 		if (!this.memory) return;
+		// On PC 8250/16550A UART hardware, MCR bit 3 (OUT2) gates the IRQ output to the PIC.
 		const rdaPending = (this.ier & 0x01) !== 0 && this.rxQueue.length > 0;
 		const threPending = (this.ier & 0x02) !== 0 && this.threIntPending;
-		if (rdaPending || threPending) {
+		if ((this.mcr & 0x08) !== 0 && (rdaPending || threPending)) {
 			this.memory.raiseIrq(this.irq);
+		} else {
+			this.memory.lowerIrq(this.irq);
 		}
 	}
 
@@ -157,10 +160,8 @@ export class SerialMouse implements IoPortHandler {
 			case 0: {
 				if (dlab) return this.dll;
 				const byte = this.rxQueue.length > 0 ? (this.rxQueue.shift() as number) : 0x00;
-				// Re-raise IRQ4 if additional packet bytes remain queued
-				if (this.rxQueue.length > 0) {
-					this.updateIrq();
-				}
+				// Update IRQ4 line (re-raise if bytes remain, lower if RX queue drained)
+				this.updateIrq();
 				return byte;
 			}
 			case 1:
@@ -172,6 +173,7 @@ export class SerialMouse implements IoPortHandler {
 				}
 				if ((this.ier & 0x02) !== 0 && this.threIntPending) {
 					this.threIntPending = false;
+					this.updateIrq();
 					return 0x02; // Transmitter Holding Register Empty
 				}
 				return 0x01; // No interrupt pending

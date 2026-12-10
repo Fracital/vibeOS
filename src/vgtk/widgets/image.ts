@@ -19,6 +19,12 @@ function getCachedScaledIcon(key:string):CachedScaledIcon|undefined{
 	scaledIconCache.set(key,entry);
 	return entry;
 }
+function revokeScaledEntry(entry:CachedScaledIcon):void{
+	if(entry.evicted&&entry.refs===0&&entry.url){
+		URL.revokeObjectURL(entry.url);
+		entry.url=undefined;
+	}
+}
 function setCachedScaledIcon(key:string,entry:CachedScaledIcon):void{
 	if(scaledIconCache.has(key))scaledIconCache.delete(key);
 	while(scaledIconCache.size>=MAX_SCALED_ICON_CACHE){
@@ -27,7 +33,9 @@ function setCachedScaledIcon(key:string,entry:CachedScaledIcon):void{
 		const oldest=scaledIconCache.get(oldestKey)!;
 		scaledIconCache.delete(oldestKey);
 		oldest.evicted=true;
-		if(oldest.refs===0&&oldest.url)URL.revokeObjectURL(oldest.url);
+		// Defer revocation one microtask so an entry evicted during a burst
+		// still lets pending .then(applyScaledEntry) waiters take a ref first.
+		if(oldest.refs===0&&oldest.url)queueMicrotask(()=>revokeScaledEntry(oldest));
 	}
 	scaledIconCache.set(key,entry);
 }
@@ -118,7 +126,7 @@ export class GtkImage extends GtkWidget {
 		if(!entry)return;
 		this.scaledEntry=undefined;
 		entry.refs=Math.max(0,entry.refs-1);
-		if(entry.evicted&&entry.refs===0&&entry.url)URL.revokeObjectURL(entry.url);
+		revokeScaledEntry(entry);
 	}
 	private resetScaled():void{
 		this.generation++;this.scaleKey='';this.pendingPixbuf=undefined;clearPixbuf(this.image);
@@ -181,7 +189,7 @@ export class GtkImage extends GtkWidget {
 		this.updateDensity();
 		if(prev&&prev!==entry){
 			prev.refs=Math.max(0,prev.refs-1);
-			if(prev.evicted&&prev.refs===0&&prev.url)URL.revokeObjectURL(prev.url);
+			revokeScaledEntry(prev);
 		}
 		// Submenu items may be built before their popup connects to the DOM.
 		// Defer painting until ResizeObserver/load fires on connection.
@@ -224,6 +232,11 @@ export class GtkImage extends GtkWidget {
 		}
 		const onError=()=>{
 			if(generation!==this.generation)return;
+			if(this.scaledUrl){
+				this.releaseScaledEntry();
+				this.scaledUrl=undefined;
+				this.image.src=url;
+			}
 			this.image.dataset.vgtkForceSize='fallback';
 			this.image.removeAttribute('srcset');
 			this.image.removeAttribute('sizes');
@@ -260,7 +273,10 @@ export class GtkImage extends GtkWidget {
 				return entry;
 			})();
 			scaledIconInflight.set(key,pending);
-			void pending.finally(()=>{if(scaledIconInflight.get(key)===pending)scaledIconInflight.delete(key);});
+			// Use two-arg .then() instead of .finally() so a rejected fetch
+			// does not create a second unhandled promise rejection branch.
+			const clearInflight=()=>{if(scaledIconInflight.get(key)===pending)scaledIconInflight.delete(key);};
+			void pending.then(clearInflight,clearInflight);
 		}
 		void pending.then(entry=>this.applyScaledEntry(entry,generation,url,symbolic)).catch(onError);
 	}

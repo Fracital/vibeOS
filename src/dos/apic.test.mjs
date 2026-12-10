@@ -12,7 +12,7 @@ registerHooks({
 });
 
 const { VibeDosMachine } = await import('./vibeDos.ts');
-const { LOCAL_APIC_BASE, IO_APIC_BASE } = await import('./apic.ts');
+const { LOCAL_APIC_BASE, IO_APIC_BASE, LocalApic, IoApic } = await import('./apic.ts');
 const {
 	ACPI_MADT_ROM_PHYS,
 	ACPI_RSDP_ROM_PHYS,
@@ -336,14 +336,23 @@ test('ACPI 1.0 RSDP, RSDT, and MADT (APIC) tables have valid checksums and CPU/I
 	assert.equal(rsdtAddr, ACPI_RSDT_ROM_PHYS);
 	assert.equal(readRomAscii(mem, rsdtAddr, 4), 'RSDT');
 	const rsdtLen = mem.read32(rsdtAddr + 4);
-	assert.equal(rsdtLen, 40);
+	assert.equal(rsdtLen, 44);
 	let rsdtSum = 0;
 	for (let i = 0; i < rsdtLen; i++) {
 		rsdtSum = (rsdtSum + mem.read8(rsdtAddr + i)) & 0xFF;
 	}
 	assert.equal(rsdtSum, 0, 'RSDT checksum must sum to 0 mod 256');
 
-	const madtAddr = mem.read32(rsdtAddr + 36);
+	const fadtAddr = mem.read32(rsdtAddr + 36);
+	assert.equal(readRomAscii(mem, fadtAddr, 4), 'FACP');
+	const fadtLen = mem.read32(fadtAddr + 4);
+	let fadtSum = 0;
+	for (let i = 0; i < fadtLen; i++) {
+		fadtSum = (fadtSum + mem.read8(fadtAddr + i)) & 0xFF;
+	}
+	assert.equal(fadtSum, 0, 'FADT checksum must sum to 0 mod 256');
+
+	const madtAddr = mem.read32(rsdtAddr + 40);
 	assert.equal(madtAddr, ACPI_MADT_ROM_PHYS);
 	assert.equal(readRomAscii(mem, madtAddr, 4), 'APIC');
 	const madtLen = mem.read32(madtAddr + 4);
@@ -382,4 +391,286 @@ test('ACPI 1.0 RSDP, RSDT, and MADT (APIC) tables have valid checksums and CPU/I
 	assert.equal(pos, madtAddr + madtLen);
 	assert.equal(lapicCount, 4);
 	assert.equal(ioApicCount, 1);
+});
+
+test('Local APIC timer decodes all divide configurations and handles one-shot countdown', () => {
+	const lapic = new LocalApic(0);
+	const expectedDivisors = [
+		[0x00, 2],
+		[0x01, 4],
+		[0x02, 8],
+		[0x03, 16],
+		[0x08, 32],
+		[0x09, 64],
+		[0x0A, 128],
+		[0x0B, 1],
+	];
+	for (const [dcr, expected] of expectedDivisors) {
+		lapic.write32(0x3E0, dcr);
+		assert.equal(lapic.getTimerDivisor(), expected, `DCR 0x${dcr.toString(16)} should divide by ${expected}`);
+	}
+
+	// Enable APIC (SVR bit 8), one-shot mode (bits 18:17 = 00), unmasked, vector 0x40, divide by 4.
+	lapic.write32(0x0F0, 0x1FF);
+	lapic.write32(0x320, 0x00000040);
+	lapic.write32(0x3E0, 0x01); // divide by 4
+	lapic.write32(0x380, 10); // initial count = 10 -> 40 cycles to expire
+
+	// Fractional cycles accumulate across calls.
+	lapic.tick(3);
+	assert.equal(lapic.read32(0x390), 10);
+	lapic.tick(5); // total 8 cycles -> 2 ticks
+	assert.equal(lapic.read32(0x390), 8);
+	assert.equal(lapic.hasPendingInterrupt(), false);
+
+	// Advance 31 cycles (total 39 -> 9 ticks, 3 remainder): still 1 tick left.
+	lapic.tick(31);
+	assert.equal(lapic.read32(0x390), 1);
+	assert.equal(lapic.getPendingVector(), -1);
+
+	// 1 more cycle finishes the 10th tick and raises vector 0x40.
+	lapic.tick(1);
+	assert.equal(lapic.read32(0x390), 0);
+	assert.equal(lapic.hasPendingInterrupt(), true);
+	assert.equal(lapic.takePendingVector(), 0x40);
+	lapic.write32(0x0B0, 0); // EOI
+
+	// One-shot stays stopped at 0 on subsequent ticks.
+	lapic.tick(100);
+	assert.equal(lapic.read32(0x390), 0);
+	assert.equal(lapic.getPendingVector(), -1);
+
+	// Masked LVT timer still counts down to 0 but does not raise an interrupt.
+	lapic.write32(0x320, 0x00010040); // masked
+	lapic.write32(0x3E0, 0x0B); // divide by 1
+	lapic.write32(0x380, 5);
+	lapic.tick(5);
+	assert.equal(lapic.read32(0x390), 0);
+	assert.equal(lapic.getPendingVector(), -1);
+});
+
+test('Local APIC periodic timer reloads and fires repeatedly until stopped', () => {
+	const lapic = new LocalApic(0);
+	lapic.write32(0x0F0, 0x1FF); // enable APIC
+	lapic.write32(0x320, 0x00020050); // periodic (bit 17), unmasked, vector 0x50
+	lapic.write32(0x3E0, 0x00); // divide by 2
+	lapic.write32(0x380, 10); // 20 cycles per period
+
+	// First expiration with 6 extra cycles (3 ticks into next period).
+	lapic.tick(26);
+	assert.equal(lapic.read32(0x390), 7);
+	assert.equal(lapic.takePendingVector(), 0x50);
+	lapic.write32(0x0B0, 0);
+
+	// Second expiration: 14 more cycles = 7 ticks -> exact reload to 10.
+	lapic.tick(14);
+	assert.equal(lapic.read32(0x390), 10);
+	assert.equal(lapic.takePendingVector(), 0x50);
+	lapic.write32(0x0B0, 0);
+
+	// Writing 0 to initial count stops the periodic timer.
+	lapic.write32(0x380, 0);
+	lapic.tick(100);
+	assert.equal(lapic.read32(0x390), 0);
+	assert.equal(lapic.getPendingVector(), -1);
+});
+
+test('Local APIC SVR enable/disable and TPR/ISR/EOI priority arbitration', () => {
+	const eoiVectors = [];
+	const lapic = new LocalApic(0, undefined, (vec) => eoiVectors.push(vec));
+
+	// APIC starts software-disabled (SVR = 0x0FF).
+	assert.equal(lapic.isEnabled(), false);
+	lapic.raiseVector(0x41);
+	assert.equal(lapic.hasPendingInterrupt(), false);
+	assert.equal(lapic.getPendingVector(), -1);
+
+	// Vectors below 16 are ignored.
+	lapic.raiseVector(0x08);
+	assert.equal(lapic.irr[0] & (1 << 8), 0);
+
+	// Enable APIC via SVR bit 8.
+	lapic.write32(0x0F0, 0x1FF);
+	assert.equal(lapic.isEnabled(), true);
+	assert.equal(lapic.getPendingVector(), 0x41);
+
+	// TPR class 4 (0x40) masks vectors in class <= 4 (0x41), allows class 5 (0x52).
+	lapic.write32(0x080, 0x40);
+	assert.equal(lapic.getPendingVector(), -1);
+	assert.equal(lapic.read32(0x0A0), 0x40); // PPR reflects TPR
+
+	lapic.raiseVector(0x52);
+	assert.equal(lapic.getPendingVector(), 0x52);
+	assert.equal(lapic.takePendingVector(), 0x52);
+	assert.equal(lapic.read32(0x0A0), 0x50); // PPR reflects ISR class 5
+
+	// Lower TPR to 0; 0x41 is still masked by 0x52 in ISR.
+	lapic.write32(0x080, 0x00);
+	assert.equal(lapic.getPendingVector(), -1);
+
+	// Same-class vector 0x5F is also masked by 0x52 in ISR.
+	lapic.raiseVector(0x5F);
+	assert.equal(lapic.getPendingVector(), -1);
+
+	// Higher-class vector 0x60 preempts 0x52 in ISR.
+	lapic.raiseVector(0x60);
+	assert.equal(lapic.getPendingVector(), 0x60);
+	assert.equal(lapic.takePendingVector(), 0x60);
+	assert.equal(lapic.read32(0x0A0), 0x60);
+
+	// First EOI clears 0x60; 0x52 remains in ISR so 0x5F and 0x41 are still blocked.
+	lapic.write32(0x0B0, 0);
+	assert.deepEqual(eoiVectors, [0x60]);
+	assert.equal(lapic.getPendingVector(), -1);
+	assert.equal(lapic.read32(0x0A0), 0x50);
+
+	// Second EOI clears 0x52; now 0x5F (higher than 0x41) becomes deliverable.
+	lapic.write32(0x0B0, 0);
+	assert.deepEqual(eoiVectors, [0x60, 0x52]);
+	assert.equal(lapic.takePendingVector(), 0x5F);
+
+	// Third EOI clears 0x5F; now 0x41 becomes deliverable.
+	lapic.write32(0x0B0, 0);
+	assert.deepEqual(eoiVectors, [0x60, 0x52, 0x5F]);
+	assert.equal(lapic.takePendingVector(), 0x41);
+	lapic.write32(0x0B0, 0);
+	assert.deepEqual(eoiVectors, [0x60, 0x52, 0x5F, 0x41]);
+	assert.equal(lapic.hasPendingInterrupt(), false);
+
+	// Software-disabling SVR suppresses pending interrupts again.
+	lapic.raiseVector(0x70);
+	assert.equal(lapic.hasPendingInterrupt(), true);
+	lapic.write32(0x0F0, 0x0FF);
+	assert.equal(lapic.hasPendingInterrupt(), false);
+});
+
+test('Local APIC state save/restore preserves timer accumulator and remains backwards compatible', () => {
+	const lapic1 = new LocalApic(0);
+	lapic1.write32(0x0F0, 0x1FF);
+	lapic1.write32(0x320, 0x00000044);
+	lapic1.write32(0x3E0, 0x02); // divide by 8
+	lapic1.write32(0x380, 2);
+	lapic1.tick(7); // 7 cycles accumulated, count still 2
+
+	const saved = lapic1.saveState();
+	assert.equal(saved.timerCycleAccumulator, 7);
+
+	const lapic2 = new LocalApic(0);
+	lapic2.restoreState(saved);
+	// 1 more cycle finishes the first tick (count -> 1), 8 more finishes the second tick and fires 0x44.
+	lapic2.tick(1);
+	assert.equal(lapic2.read32(0x390), 1);
+	lapic2.tick(8);
+	assert.equal(lapic2.read32(0x390), 0);
+	assert.equal(lapic2.takePendingVector(), 0x44);
+
+	// Backwards compatibility: restoring a snapshot without timerCycleAccumulator defaults cleanly to 0.
+	const legacy = { ...saved };
+	delete legacy.timerCycleAccumulator;
+	const lapic3 = new LocalApic(0);
+	lapic3.restoreState(legacy);
+	assert.equal(lapic3.timerCycleAccumulator, 0);
+});
+
+test('I/O APIC edge-triggered and level-triggered GSI routing to Local APIC with EOI re-assertion', () => {
+	const deliveries = [];
+	const lapic = new LocalApic(0);
+	const ioApic = new IoApic(1, (vector, dest, destMode, deliveryMode, levelTriggered) => {
+		deliveries.push({ vector, dest, destMode, deliveryMode, levelTriggered });
+		lapic.raiseVector(vector, levelTriggered);
+	});
+	lapic.onEoi = (vector) => ioApic.handleEoi(vector);
+	lapic.write32(0x0F0, 0x1FF); // enable Local APIC
+
+	// Helper to program a redirection entry via MMIO.
+	const writeRedir = (gsi, lo, hi) => {
+		ioApic.write32(0x00, 0x10 + gsi * 2);
+		ioApic.write32(0x10, lo);
+		ioApic.write32(0x00, 0x10 + gsi * 2 + 1);
+		ioApic.write32(0x10, hi);
+	};
+
+	// GSI 1 starts masked: raising IRQ does not deliver.
+	ioApic.raiseIrq(1);
+	assert.equal(deliveries.length, 0);
+	ioApic.lowerIrq(1);
+
+	// Configure GSI 1 as edge-triggered (bit 15 = 0), unmasked, fixed mode, physical dest 0x02, vector 0x31.
+	writeRedir(1, 0x00000031, 0x02000000);
+	ioApic.raiseIrq(1);
+	assert.equal(deliveries.length, 1);
+	assert.deepEqual(deliveries[0], {
+		vector: 0x31,
+		dest: 0x02,
+		destMode: 0,
+		deliveryMode: 0,
+		levelTriggered: false,
+	});
+	assert.equal(lapic.takePendingVector(), 0x31);
+	lapic.write32(0x0B0, 0);
+
+	// Re-raising while already high does not re-trigger an edge-triggered IRQ.
+	ioApic.raiseIrq(1);
+	assert.equal(deliveries.length, 1);
+
+	// Lowering then raising creates a new rising edge and delivers again.
+	ioApic.lowerIrq(1);
+	ioApic.raiseIrq(1);
+	assert.equal(deliveries.length, 2);
+	assert.equal(lapic.takePendingVector(), 0x31);
+	lapic.write32(0x0B0, 0);
+	ioApic.lowerIrq(1);
+
+	// Configure GSI 11 as level-triggered (bit 15 = 1), logical dest (bit 11 = 1), lowest-priority (mode 1), dest 0xFF, vector 0x62.
+	writeRedir(11, 0x00008962, 0xFF000000);
+	ioApic.setIrqLevel(11, true);
+	assert.equal(deliveries.length, 3);
+	assert.deepEqual(deliveries[2], {
+		vector: 0x62,
+		dest: 0xFF,
+		destMode: 1,
+		deliveryMode: 1,
+		levelTriggered: true,
+	});
+
+	// Remote IRR bit (bit 14) must be set while in flight.
+	ioApic.write32(0x00, 0x10 + 11 * 2);
+	assert.notEqual(ioApic.read32(0x10) & (1 << 14), 0, 'Remote IRR must be set for active level IRQ');
+
+	// Repeated assertion while Remote IRR is set must not re-deliver.
+	ioApic.raiseIrq(11);
+	assert.equal(deliveries.length, 3);
+
+	// Take vector and send EOI while line 11 is STILL asserted -> must re-deliver immediately.
+	assert.equal(lapic.takePendingVector(), 0x62);
+	lapic.write32(0x0B0, 0);
+	assert.equal(deliveries.length, 4);
+	assert.equal(lapic.getPendingVector(), 0x62);
+
+	// Now deassert line 11 before EOI -> Remote IRR clears and no further delivery occurs.
+	assert.equal(lapic.takePendingVector(), 0x62);
+	ioApic.setIrqLevel(11, false);
+	lapic.write32(0x0B0, 0);
+	assert.equal(deliveries.length, 4);
+	assert.equal(lapic.getPendingVector(), -1);
+	ioApic.write32(0x00, 0x10 + 11 * 2);
+	assert.equal(ioApic.read32(0x10) & (1 << 14), 0, 'Remote IRR must clear after EOI when line is low');
+
+	// Verify state round-trip preserves irqLineState and remoteIrr, and tolerates legacy snapshots.
+	ioApic.raiseIrq(11);
+	const savedIo = ioApic.saveState();
+	assert.notEqual(savedIo.irqLineState & (1 << 11), 0);
+	assert.notEqual(savedIo.remoteIrr & (1 << 11), 0);
+	const restoredIo = new IoApic(1);
+	restoredIo.restoreState(savedIo);
+	assert.equal(restoredIo.irqLineState, savedIo.irqLineState);
+	assert.equal(restoredIo.remoteIrr, savedIo.remoteIrr);
+
+	const legacyIo = { ...savedIo };
+	delete legacyIo.irqLineState;
+	delete legacyIo.remoteIrr;
+	const restoredLegacy = new IoApic(1);
+	restoredLegacy.restoreState(legacyIo);
+	assert.equal(restoredLegacy.irqLineState, 0);
+	assert.equal(restoredLegacy.remoteIrr, 0);
 });

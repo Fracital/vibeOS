@@ -1,6 +1,7 @@
 // vibeDOS machine orchestrator: wires DosMemory, VgaController, BochsSvga, IdeController,
 // PciBus, SerialMouse, InPortMouse, DualDmaController, AudioHardware, DosExtenders, Cpu16, PcBios, and DosKernel.
 
+import { AhciController } from './ahci';
 import {
 	APIC_DELIVERY_FIXED,
 	APIC_DELIVERY_INIT,
@@ -44,6 +45,7 @@ import { VgaController, type VideoFrame } from './vga';
 import { VmMouse } from './vmmouse';
 
 export {
+	AhciController,
 	AudioHardware,
 	BochsSvga,
 	Cpu16,
@@ -83,6 +85,8 @@ export interface VibeDosOptions {
 	memoryBuffer?: ArrayBuffer | SharedArrayBuffer;
 	memoryMb?: number;
 	cpuCount?: number;
+	nicIrq?: number;
+	enableAhci?: boolean;
 	hdaBytes?: Uint8Array | IdeBlockDevice;
 }
 
@@ -100,6 +104,7 @@ export class VibeDosMachine {
 	readonly vga: VgaController;
 	readonly svga: BochsSvga;
 	readonly ide: IdeController;
+	readonly ahci: AhciController | null;
 	readonly nic: Ne2000Nic;
 	readonly pci: PciBus;
 	readonly serialMouse: SerialMouse;
@@ -140,7 +145,12 @@ export class VibeDosMachine {
 		this.ide = new IdeController();
 		this.ide.attachToMemory(this.memory);
 
-		this.nic = new Ne2000Nic();
+		this.ahci = options?.enableAhci ? new AhciController() : null;
+		this.ahci?.attachToMemory(this.memory);
+
+		this.nic = new Ne2000Nic(
+			options?.nicIrq !== undefined ? { irq: options.nicIrq } : undefined,
+		);
 		this.nic.attachToMemory(this.memory);
 
 		this.vmmouse = new VmMouse();
@@ -154,9 +164,15 @@ export class VibeDosMachine {
 			vgaLfbSize: this.svga.vramSize,
 			onVgaBar0Relocate: (newBase) => this.svga.relocateLfb(this.memory, newBase),
 			nicIoBase: this.nic.pciIoBase,
+			nicIrq: this.nic.irq,
 			onNicBar0Relocate: (newBase) => this.nic.relocatePciBase(this.memory, newBase),
 			usbIoBase: this.usbTablet.ioBase,
 			onUsbBar4Relocate: (newBase) => this.usbTablet.relocateIoBase(this.memory, newBase),
+			ahciMmioBase: this.ahci?.mmioBase,
+			ahciIrq: this.ahci?.irq,
+			onAhciBar5Relocate: this.ahci
+				? (newBase) => this.ahci!.relocateMmio(this.memory, newBase)
+				: undefined,
 		});
 		this.pci.attachToMemory(this.memory);
 		// Enable PIIX3 (00:01.1) Primary & Secondary IDE decode bits (reg 0x40/0x42 bit 15)
@@ -177,12 +193,22 @@ export class VibeDosMachine {
 		this.audio.attachToMemory(this.memory, this.dma);
 
 		this.cpuCount = Math.max(1, Math.min(8, Math.floor(options?.cpuCount ?? 1)));
-		this.apic = new LocalApic(0, (destApicId, deliveryMode, vector, shorthand) =>
-			this.handleIpi(destApicId, deliveryMode, vector, shorthand),
+		this.apic = new LocalApic(
+			0,
+			(destApicId, deliveryMode, vector, shorthand) =>
+				this.handleIpi(destApicId, deliveryMode, vector, shorthand),
+			(vector) => this.ioApic.handleEoi(vector),
 		);
 		this.apic.attachToMemory(this.memory);
-		this.ioApic = new IoApic(this.cpuCount);
+		this.ioApic = new IoApic(this.cpuCount, (vector, _dest, _destMode, _deliveryMode, level) => {
+			this.apic.raiseVector(vector, level);
+			this.cpu.halted = false;
+		});
 		this.ioApic.attachToMemory(this.memory);
+		this.memory.onIrq = (irq: number) => {
+			this.ioApic.raiseIrq(irq);
+			this.ioApic.lowerIrq(irq);
+		};
 
 		this.hyperv = new HyperVEnlightenments({
 			maxVcpus: this.cpuCount,
@@ -203,6 +229,7 @@ export class VibeDosMachine {
 		this.cpu.apicId = 0;
 		this.cpu.cpuCount = this.cpuCount;
 		this.cpu.hyperv = this.hyperv;
+		this.cpu.localApic = this.apic;
 		this.apCpus = [];
 		for (let id = 1; id < this.cpuCount; id++) {
 			const ap = new Cpu16(this.memory);
@@ -245,6 +272,7 @@ export class VibeDosMachine {
 			disk = this.bios.attachBlockDevice(0x80, source, readOnly);
 		}
 		this.ide.attachDrive(0, disk.blockDevice, { readOnly: disk.readOnly });
+		this.ahci?.attachDrive(disk.blockDevice);
 		return disk;
 	}
 
@@ -266,11 +294,13 @@ export class VibeDosMachine {
 			const disk = this.bios.attachDisk(d, imageBytes, false);
 			if (d === 0x80 || d === 0x81) {
 				this.ide.attachDrive((d - 0x80) as 0 | 1, disk.blockDevice, { readOnly: false });
+				if (d === 0x80) this.ahci?.attachDrive(disk.blockDevice);
 			}
 		} else {
 			const disk = this.bios.attachBlockDevice(d, imageBytes, imageBytes.readOnly ?? false);
 			if (d === 0x80 || d === 0x81) {
 				this.ide.attachDrive((d - 0x80) as 0 | 1, disk.blockDevice, { readOnly: disk.readOnly });
+				if (d === 0x80) this.ahci?.attachDrive(disk.blockDevice);
 			}
 		}
 
@@ -375,9 +405,10 @@ export class VibeDosMachine {
 			const ticksToFire = ch0.count > 0 ? ch0.count : (ch0.reload > 0 ? ch0.reload : 0x10000);
 			this.pitInsnAccum = 0;
 			if (this.memory.pit.tick(ticksToFire)) {
-				this.memory.picMaster.raiseIrq(0);
+				this.memory.raiseIrq(0);
 			}
 			this.memory.tickRtc();
+			this.apic.tick(Math.max(10000, cycles));
 			if (this.usbTablet.isRunning()) {
 				this.usbTablet.processFrame();
 			}
@@ -392,13 +423,14 @@ export class VibeDosMachine {
 			if (ticks > 0) {
 				this.pitInsnAccum -= ticks * insnsPerTick;
 				if (this.memory.pit.tick(ticks)) {
-					this.memory.picMaster.raiseIrq(0);
+					this.memory.raiseIrq(0);
 					this.memory.tickRtc();
 					if (this.usbTablet.isRunning()) {
 						this.usbTablet.processFrame();
 					}
 				}
 			}
+			this.apic.tick(executed);
 		}
 		return {
 			executed,

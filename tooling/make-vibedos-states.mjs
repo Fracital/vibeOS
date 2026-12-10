@@ -23,6 +23,7 @@ registerHooks({
 });
 
 const { VibeDosMachine, MemoryIdeBlockDevice, inspectVibeDosSnapshot } = await import('../src/dos/vibeDos.ts');
+const { WispNetworkStack } = await import('../src/dos/wispNet.ts');
 const { IDE_SECTOR_SIZE } = await import('../src/dos/ide.ts');
 
 const __filename = fileURLToPath(import.meta.url);
@@ -198,13 +199,17 @@ const OS_PRESETS = {
 		partfileFormat: 'range',
 		drive: 0x80,
 		memoryMb: 128,
-		maxInsns: 750_000_000,
-		minInsns: 520_000_000,
+		nicIrq: 10,
+		maxInsns: 1_100_000_000,
+		minInsns: 780_000_000,
 		minWidth: 800,
 		minHeight: 600,
 		minNonBlackRatio: 0.25,
 		stableFramesNeeded: 15,
-		keyEvents: [],
+		keyEvents: [
+			{ atInsns: 700_000_000, kind: 'enter' },
+			{ atInsns: 740_000_000, kind: 'enter' },
+		],
 	},
 	win98: {
 		label: 'Windows 98 SE',
@@ -624,7 +629,25 @@ function generateOsSnapshot(osKey, opts) {
 	const tStart = performance.now();
 
 	const disk = createDiskSource(osKey, preset, opts.cacheDir);
-	const vm = new VibeDosMachine({ memoryMb: preset.memoryMb, cpuCount: 2 });
+	const vm = new VibeDosMachine({
+		memoryMb: preset.memoryMb,
+		cpuCount: 2,
+		nicIrq: preset.nicIrq,
+	});
+	// Attach an offline local network stack so guest DHCP/ARP/ICMP during boot complete immediately
+	// without making any external WebSocket connections.
+	const localNet = new WispNetworkStack(vm.nic, {
+		webSocketFactory: () => ({
+			binaryType: 'arraybuffer',
+			readyState: 3,
+			onopen: null,
+			onmessage: null,
+			onerror: null,
+			onclose: null,
+			send() {},
+			close() {},
+		}),
+	});
 	if (preset.extraHdaLocalPath && preset.drive < 0x80) {
 		const extraPath = resolve(REPO_ROOT, preset.extraHdaLocalPath);
 		if (!existsSync(extraPath)) {
@@ -693,6 +716,7 @@ function generateOsSnapshot(osKey, opts) {
 		}
 	}
 
+	localNet.close();
 	const bootMs = performance.now() - tStart;
 	const finalFrame = vm.renderFrame();
 	const finalStats = computeFrameStats(finalFrame);
@@ -745,7 +769,11 @@ function generateOsSnapshot(osKey, opts) {
 	if (!opts.skipVerify) {
 		const tRestore = performance.now();
 		const disk2 = createDiskSource(osKey, preset, opts.cacheDir);
-		const vm2 = new VibeDosMachine({ memoryMb: preset.memoryMb, cpuCount: 2 });
+		const vm2 = new VibeDosMachine({
+			memoryMb: preset.memoryMb,
+			cpuCount: 2,
+			nicIrq: preset.nicIrq,
+		});
 		if (preset.drive >= 0x80) {
 			vm2.attachHda(disk2, false);
 		} else {

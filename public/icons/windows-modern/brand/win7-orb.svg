@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48">
+  <defs>
+    <radialGradient id="orbBase" cx="50%" cy="55%" r="52%">
+      <stop offset="0%" stop-color="#19668A"/>
+      <stop offset="55%" stop-color="#0E3D59"/>
+      <stop offset="86%" stop-color="#082438"/>
+      <stop offset="100%" stop-color="#041522"/>
+    </radialGradient>
+    <radialGradient id="bottomGlow" cx="50%" cy="92%" r="46%">
+      <stop offset="0%" stop-color="#6BF0FF" stop-opacity="0.92"/>
+      <stop offset="45%" stop-color="#1AB8E8" stop-opacity="0.48"/>
+      <stop offset="100%" stop-color="#1AB8E8" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="topGloss" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.88"/>
+      <stop offset="52%" stop-color="#D7F4FF" stop-opacity="0.32"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.04"/>
+    </linearGradient>
+    <linearGradient id="rimGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#C8F0FF" stop-opacity="0.9"/>
+      <stop offset="50%" stop-color="#3E8DB5" stop-opacity="0.65"/>
+      <stop offset="100%" stop-color="#0A2B40" stop-opacity="0.95"/>
+    </linearGradient>
+    <linearGradient id="paneRed" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FF784E"/>
+      <stop offset="100%" stop-color="#D92E12"/>
+    </linearGradient>
+    <linearGradient id="paneGreen" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#9BE838"/>
+      <stop offset="100%" stop-color="#4FA811"/>
+    </linearGradient>
+    <linearGradient id="paneBlue" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#4AC8FF"/>
+      <stop offset="100%" stop-color="#0F6FD1"/>
+    </linearGradient>
+    <linearGradient id="paneYellow" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFE652"/>
+      <stop offset="100%" stop-color="#E8A20C"/>
+    </linearGradient>
+  </defs>
+  <circle cx="24" cy="24" r="22.5" fill="url(#orbBase)" stroke="url(#rimGrad)" stroke-width="1.5"/>
+  <circle cx="24" cy="24" r="21" fill="url(#bottomGlow)"/>
+  <g transform="translate(0, 0.5)">
+    <path d="M13.2 16.4 C16.6 14.3 20.1 14.4 23.1 16.0 L21.0 23.2 C18.1 21.8 14.8 21.7 11.4 23.6 Z" fill="url(#paneRed)"/>
+    <path d="M25.0 16.7 C28.2 18.2 31.6 18.2 35.1 16.2 L33.1 23.4 C29.8 25.3 26.4 25.3 23.0 23.8 Z" fill="url(#paneGreen)"/>
+    <path d="M10.9 25.4 C14.3 23.5 17.7 23.6 20.6 25.1 L18.5 32.3 C15.6 30.8 12.2 30.8 8.9 32.6 Z" fill="url(#paneBlue)"/>
+    <path d="M22.5 25.7 C25.8 27.2 29.2 27.2 32.6 25.3 L30.5 32.5 C27.2 34.4 23.8 34.4 20.5 32.9 Z" fill="url(#paneYellow)"/>
+  </g>
+  <path d="M5.5 21.5 C6.5 10.8 14.4 4.2 24 4.2 C33.6 4.2 41.5 10.8 42.5 21.5 C37.2 24.4 30.8 25.6 24 25.6 C17.2 25.6 10.8 24.4 5.5 21.5 Z" fill="url(#topGloss)"/>
+  <circle cx="24" cy="24" r="21.5" fill="none" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="0.75"/>
+</svg>

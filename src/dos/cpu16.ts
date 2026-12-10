@@ -154,6 +154,7 @@ export class Cpu16 {
 	apicId = 0;
 	cpuCount = 1;
 	hyperv: HyperVEnlightenments | null = null;
+	localApic: { hasPendingInterrupt(): boolean; takePendingVector(): number } | null = null;
 
 	private irqInhibit = false;
 	private segOverride = -1;
@@ -163,6 +164,9 @@ export class Cpu16 {
 	private inException = false;
 	private inDoubleFault = false;
 	private readonly msrs = new Map<number, { lo: number; hi: number }>();
+	private fpuControlWord = 0x037F;
+	private fpuStatusWord = 0x0000;
+	private fpuTagWord = 0xFFFF;
 	private readonly descMem: DescriptorMemory;
 	private readonly modrm: ModRmResult = { mod: 0, reg: 0, rm: 0, segIdx: SREG_DS, off: 0 };
 
@@ -1684,6 +1688,14 @@ export class Cpu16 {
 
 	deliverPendingIrq(): boolean {
 		if (!this.getFlag(FLAG_IF) || this.irqInhibit) return false;
+		if (this.localApic !== null) {
+			const apicVec = this.localApic.takePendingVector();
+			if (apicVec >= 16) {
+				this.halted = false;
+				this.softwareInterrupt(apicVec, false);
+				return true;
+			}
+		}
 		const master = this.memory.picMaster;
 		const slave = this.memory.picSlave;
 		// Keep cascade IRQ 2 asserted on master whenever slave has an unmasked pending IRQ.
@@ -1712,7 +1724,10 @@ export class Cpu16 {
 
 		if (this.irqInhibit) {
 			this.irqInhibit = false;
-		} else if ((this.eflags & FLAG_IF) !== 0 && this.memory.hasPendingIrq()) {
+		} else if (
+			(this.eflags & FLAG_IF) !== 0 &&
+			(this.memory.hasPendingIrq() || (this.localApic !== null && this.localApic.hasPendingInterrupt()))
+		) {
 			try {
 				this.deliverPendingIrq();
 			} catch (err) {
@@ -1784,7 +1799,7 @@ export class Cpu16 {
 				!this.halted &&
 				jit.enabled &&
 				!this.irqInhibit &&
-				((this.eflags & FLAG_IF) === 0 || !mem.hasPendingIrq())
+				((this.eflags & FLAG_IF) === 0 || (!mem.hasPendingIrq() && (this.localApic === null || !this.localApic.hasPendingInterrupt())))
 			) {
 				const ran = jit.tryExecuteBurst(maxInstructions - count);
 				if (ran > 0) {
@@ -2730,10 +2745,64 @@ export class Cpu16 {
 				return;
 			}
 
-			// x87 FPU escape opcodes (0xD8..0xDF): consume ModRM cleanly
+			// x87 FPU escape opcodes (0xD8..0xDF)
 			case 0xD8: case 0xD9: case 0xDA: case 0xDB:
 			case 0xDC: case 0xDD: case 0xDE: case 0xDF: {
-				this.decodeModRm();
+				const m = this.decodeModRm();
+				if (op === 0xD9 && m.mod !== 3) {
+					if (m.reg === 5) { // FLDCW m16
+						this.fpuControlWord = this.readMem16(m.segIdx, m.off);
+					} else if (m.reg === 7) { // FNSTCW m16
+						this.writeMem16(m.segIdx, m.off, this.fpuControlWord);
+					} else if (m.reg === 6) { // FNSTENV
+						if (this.op32) {
+							this.writeMem32(m.segIdx, m.off, this.fpuControlWord);
+							this.writeMem32(m.segIdx, (m.off + 4) >>> 0, this.fpuStatusWord);
+							this.writeMem32(m.segIdx, (m.off + 8) >>> 0, this.fpuTagWord);
+						} else {
+							this.writeMem16(m.segIdx, m.off, this.fpuControlWord);
+							this.writeMem16(m.segIdx, (m.off + 2) >>> 0, this.fpuStatusWord);
+							this.writeMem16(m.segIdx, (m.off + 4) >>> 0, this.fpuTagWord);
+						}
+					}
+				} else if (op === 0xDB && m.mod === 3) {
+					if (m.reg === 4 && m.rm === 3) { // FNINIT (DB E3)
+						this.fpuControlWord = 0x037F;
+						this.fpuStatusWord = 0x0000;
+						this.fpuTagWord = 0xFFFF;
+					} else if (m.reg === 4 && m.rm === 2) { // FNCLEX (DB E2)
+						this.fpuStatusWord &= 0x7F00;
+					}
+				} else if (op === 0xDD && m.mod !== 3) {
+					if (m.reg === 7) { // FNSTSW m16
+						this.writeMem16(m.segIdx, m.off, this.fpuStatusWord);
+					} else if (m.reg === 6) { // FNSAVE
+						if (this.op32) {
+							this.writeMem32(m.segIdx, m.off, this.fpuControlWord);
+							this.writeMem32(m.segIdx, (m.off + 4) >>> 0, this.fpuStatusWord);
+							this.writeMem32(m.segIdx, (m.off + 8) >>> 0, this.fpuTagWord);
+						} else {
+							this.writeMem16(m.segIdx, m.off, this.fpuControlWord);
+							this.writeMem16(m.segIdx, (m.off + 2) >>> 0, this.fpuStatusWord);
+							this.writeMem16(m.segIdx, (m.off + 4) >>> 0, this.fpuTagWord);
+						}
+						this.fpuControlWord = 0x037F;
+						this.fpuStatusWord = 0x0000;
+						this.fpuTagWord = 0xFFFF;
+					} else if (m.reg === 4) { // FRSTOR
+						if (this.op32) {
+							this.fpuControlWord = this.readMem32(m.segIdx, m.off) & 0xFFFF;
+							this.fpuStatusWord = this.readMem32(m.segIdx, (m.off + 4) >>> 0) & 0xFFFF;
+							this.fpuTagWord = this.readMem32(m.segIdx, (m.off + 8) >>> 0) & 0xFFFF;
+						} else {
+							this.fpuControlWord = this.readMem16(m.segIdx, m.off);
+							this.fpuStatusWord = this.readMem16(m.segIdx, (m.off + 2) >>> 0);
+							this.fpuTagWord = this.readMem16(m.segIdx, (m.off + 4) >>> 0);
+						}
+					}
+				} else if (op === 0xDF && m.mod === 3 && m.reg === 4 && m.rm === 0) { // FNSTSW AX (DF E0)
+					this.ax = this.fpuStatusWord & 0xFFFF;
+				}
 				return;
 			}
 
@@ -3141,6 +3210,16 @@ export class Cpu16 {
 	private execOpcode0F(): void {
 		const op2 = this.fetch8();
 
+		// 0F 40..4F: CMOVcc r16/32, rm16/32
+		if (op2 >= 0x40 && op2 <= 0x4F) {
+			const m = this.decodeModRm();
+			const src = this.readRmOp(m);
+			if (this.testCond(op2 & 0x0F)) {
+				this.setRegOp(m.reg, src);
+			}
+			return;
+		}
+
 		// 0F 80..8F: Jcc rel16/rel32
 		if (op2 >= 0x80 && op2 <= 0x8F) {
 			const disp = this.op32 ? sign32(this.fetch32()) : sign16(this.fetch16());
@@ -3420,6 +3499,78 @@ export class Cpu16 {
 				return;
 			}
 
+			// SYSENTER (0F 34)
+			case 0x34: {
+				if (!this.pmode) throw new CpuException(EXC_GP, 0);
+				const csMsr = (this.msrs.get(0x174)?.lo ?? 0) & 0xFFFC;
+				if (csMsr === 0) throw new CpuException(EXC_GP, 0);
+				const espMsr = (this.msrs.get(0x175)?.lo ?? 0) >>> 0;
+				const eipMsr = (this.msrs.get(0x176)?.lo ?? 0) >>> 0;
+				this.eflags = (this.eflags & ~(FLAG_VM | FLAG_IF | FLAG_RF)) >>> 0;
+				this.cpl = 0;
+				this.setSegmentCache(SREG_CS, {
+					selector: csMsr & 0xFFFF,
+					base: 0,
+					limit: 0xFFFFFFFF,
+					access: 0x9B,
+					granularity: 0xCF,
+					is32: true,
+					present: true,
+					dpl: 0,
+					type: 0x1B,
+				});
+				const ssSel = (csMsr + 8) & 0xFFFF;
+				this.setSegmentCache(SREG_SS, {
+					selector: ssSel,
+					base: 0,
+					limit: 0xFFFFFFFF,
+					access: 0x93,
+					granularity: 0xCF,
+					is32: true,
+					present: true,
+					dpl: 0,
+					type: 0x13,
+				});
+				this.esp = espMsr;
+				this.eip = eipMsr;
+				return;
+			}
+
+			// SYSEXIT (0F 35)
+			case 0x35: {
+				if (!this.pmode || this.v86 || this.cpl !== 0) throw new CpuException(EXC_GP, 0);
+				const csMsr = (this.msrs.get(0x174)?.lo ?? 0) & 0xFFFC;
+				if (csMsr === 0) throw new CpuException(EXC_GP, 0);
+				this.cpl = 3;
+				const csSel = ((csMsr + 16) | 3) & 0xFFFF;
+				this.setSegmentCache(SREG_CS, {
+					selector: csSel,
+					base: 0,
+					limit: 0xFFFFFFFF,
+					access: 0xFB,
+					granularity: 0xCF,
+					is32: true,
+					present: true,
+					dpl: 3,
+					type: 0x1B,
+				});
+				const ssSel = ((csMsr + 24) | 3) & 0xFFFF;
+				this.setSegmentCache(SREG_SS, {
+					selector: ssSel,
+					base: 0,
+					limit: 0xFFFFFFFF,
+					access: 0xF3,
+					granularity: 0xCF,
+					is32: true,
+					present: true,
+					dpl: 3,
+					type: 0x13,
+				});
+				this.eip = this.edx >>> 0;
+				this.esp = this.ecx >>> 0;
+				return;
+			}
+
 			// PUSH/POP FS, GS
 			case 0xA0: this.pushOp(this.sregs[SREG_FS]); return;
 			case 0xA1: this.loadSegReg(SREG_FS, this.popOp() & 0xFFFF); return;
@@ -3436,13 +3587,13 @@ export class Cpu16 {
 					this.edx = 0x49656E69;
 					this.ecx = 0x6C65746E;
 				} else if (leaf === 1) {
-					this.eax = 0x00000543; // Family 5, Model 4, Stepping 3
+					this.eax = 0x0000068A; // Family 6, Model 8, Stepping 10 (Pentium III)
 					const logicalCount = Math.max(1, this.cpuCount) & 0xFF;
 					this.ebx = (((this.apicId & 0xFF) << 24) | (logicalCount << 16) | 0x00000800) >>> 0;
 					// Keep ECX bit 31 clear (stealth) so standard hardware probes see a real Intel PC.
 					this.ecx = 0;
-					// FPU | VME | DE | PSE | TSC | MSR | CX8 | APIC | PGE (+ HTT when cpuCount > 1)
-					let edx = 0x0000213F | (1 << 9);
+					// FPU | VME | DE | PSE | TSC | MSR | PAE | CX8 | APIC | SEP | PGE | CMOV | PAT | PSE36 (+ HTT when cpuCount > 1)
+					let edx = 0x0003A97F | (1 << 9);
 					if (this.cpuCount > 1) {
 						edx |= 1 << 28;
 					}
@@ -3465,6 +3616,11 @@ export class Cpu16 {
 					this.ebx = 0;
 					this.ecx = 0;
 					this.edx = 0;
+				} else if (leaf === 0x80000001) {
+					this.eax = 0;
+					this.ebx = 0;
+					this.ecx = 0;
+					this.edx = (1 << 20) >>> 0; // NX (Execute Disable)
 				} else if (leaf >= 0x80000002 && leaf <= 0x80000004) {
 					const base = (leaf - 0x80000002) * 4;
 					this.eax = CPUID_BRAND_WORDS[base];

@@ -1,7 +1,14 @@
 import type { DesktopAPI, DesktopWindow } from './types';
 import { iconUrl } from './types';
+import { openVibeosApp } from './appRegistry';
 import { stompFetch } from './browser';
 import { getKernel } from './kernel';
+import {
+	recordWin32NetworkTransfer,
+	registerLiveWin32Process,
+	win32SystemProvider,
+	type LiveWin32ProcessHandle,
+} from './win32ProcessRegistry';
 import { NtKernel } from '../nt/ntoskrnl';
 import { X86HleKernel, type X86HleRunResult, type X86HleStepLoopHandle } from '../nt/x86hle/runner';
 import {
@@ -14,9 +21,13 @@ import {
 	isCleanWin32Title,
 	isHelperWin32Window,
 	selectPrimaryWin32Window,
+	WINXP_ICON_BASE_URL,
 	WS_THICKFRAME,
+	type Win32BrowseFolderRequest,
 	type Win32FileDialogRequest,
 	type Win32MessageBoxEvent,
+	type Win32RunFileDialogRequest,
+	type Win32ShellExecuteRequest,
 	type Win32WindowSnapshot,
 	type Win32WindowTreeSnapshot,
 } from '../nt/x86hle/win32Hle';
@@ -121,6 +132,359 @@ async function handleWin32FileDialog(
 		}
 	}
 	return ntKernel.objectManager.posixToWindows(chosenPosix);
+}
+
+async function handleWin32BrowseFolder(
+	ntKernel: NtKernel,
+	req: Win32BrowseFolderRequest,
+): Promise<string | null> {
+	const { showPortalFileChooser } = await import('../vgtk/platform/xdgPortal');
+	let currentFolder = '/home/user';
+	if (req.initialDir) {
+		try {
+			const candidate = ntKernel.objectManager.windowsToPosix(req.initialDir);
+			if (await ntKernel.fs.exists(candidate)) {
+				const st = await ntKernel.fs.stat(candidate);
+				if (st.isDirectory) currentFolder = candidate;
+			}
+		} catch {
+			// fall back to /home/user if initialDir cannot be resolved
+		}
+	}
+	const res = await showPortalFileChooser({
+		mode: 'select-folder',
+		title: req.title || 'Browse For Folder',
+		currentFolder,
+	});
+	if (res.canceled || res.filePaths.length === 0) {
+		return null;
+	}
+	return ntKernel.objectManager.posixToWindows(res.filePaths[0]);
+}
+
+const WIN32_COMMAND_ALIASES: Readonly<Record<string, string>> = {
+	notepad: 'win2k-notepad',
+	calc: 'win2k-calc',
+	calculator: 'win2k-calc',
+	mspaint: 'winxp-mspaint',
+	paint: 'winxp-mspaint',
+	wordpad: 'winxp-wordpad',
+	write: 'winxp-wordpad',
+	taskmgr: 'win2k-taskmgr',
+	regedit: 'win2k-regedit',
+	charmap: 'winxp-charmap',
+	sndvol32: 'winxp-sndvol32',
+	sndvol: 'winxp-sndvol32',
+	winver: 'winxp-winver',
+	mplay32: 'winxp-mplay32',
+	wmplayer: 'winxp-mplay32',
+	osk: 'winxp-osk',
+	clipbrd: 'winxp-clipbrd',
+	dxdiag: 'winxp-dxdiag',
+	winmine: 'win2k-winmine',
+	minesweeper: 'win2k-winmine',
+	sol: 'win2k-sol',
+	solitaire: 'win2k-sol',
+	freecell: 'win2k-freecell',
+	spider: 'winxp-spider',
+	mshearts: 'winxp-mshearts',
+	hearts: 'winxp-mshearts',
+	pinball: 'winxp-pinball',
+	doom: 'game-doom-win32',
+	explorer: 'winxp-explorer',
+	supermium: 'winxp-supermium',
+	chrome: 'winxp-supermium',
+	chromium: 'winxp-supermium',
+	iexplore: 'winxp-supermium',
+	cmd: 'terminal',
+	command: 'terminal',
+	terminal: 'terminal',
+	bash: 'terminal',
+	sh: 'terminal',
+	browser: 'browser',
+	vibebrowser: 'browser',
+	files: 'file-manager',
+	thunar: 'file-manager',
+	settings: 'settings',
+	vscode: 'vscode',
+	code: 'vscode',
+	vibedos: 'vibedos-emulator',
+};
+
+const RUN_DIALOG_SUGGESTIONS: readonly string[] = [
+	'notepad',
+	'calc',
+	'mspaint',
+	'wordpad',
+	'doom',
+	'cmd',
+	'regedit',
+	'dxdiag',
+	'explorer',
+	'supermium',
+	'winmine',
+	'sol',
+	'pinball',
+	'taskmgr',
+];
+
+function splitCommandLine(raw: string): { target: string; args: string[] } {
+	const trimmed = raw.trim();
+	if (!trimmed) return { target: '', args: [] };
+	const tokens: string[] = [];
+	let cur = '';
+	let inQuote = false;
+	for (let i = 0; i < trimmed.length; i++) {
+		const ch = trimmed[i];
+		if (ch === '"') {
+			inQuote = !inQuote;
+		} else if (!inQuote && /\s/.test(ch)) {
+			if (cur.length > 0) {
+				tokens.push(cur);
+				cur = '';
+			}
+		} else {
+			cur += ch;
+		}
+	}
+	if (cur.length > 0) tokens.push(cur);
+	return { target: tokens[0] ?? '', args: tokens.slice(1) };
+}
+
+export function launchWin32Command(api: DesktopAPI, rawCommand: string, rawParameters = ''): boolean {
+	const trimmed = rawCommand.trim();
+	if (!trimmed) return false;
+	if (/^https?:\/\//i.test(trimmed)) {
+		api.openBrowser(trimmed);
+		return true;
+	}
+	if (/^www\./i.test(trimmed) || (!/\s/.test(trimmed) && /\.(com|org|net|io|dev|edu|gov)(\/|$)/i.test(trimmed))) {
+		api.openBrowser(`https://${trimmed}`);
+		return true;
+	}
+
+	const parsed = splitCommandLine(trimmed);
+	const extraArgs = rawParameters.trim() ? splitCommandLine(rawParameters) : null;
+	const args = extraArgs ? [extraArgs.target, ...extraArgs.args].filter(Boolean) : parsed.args;
+	const target = parsed.target;
+	if (!target) return false;
+
+	const base = basenameOf(target).toLowerCase().replace(/\.exe$/i, '');
+	const mappedId = WIN32_COMMAND_ALIASES[base];
+	if (mappedId && openVibeosApp(mappedId, args)) {
+		return true;
+	}
+	if (openVibeosApp(base, args)) {
+		return true;
+	}
+	return false;
+}
+
+function handleWin32ShellExecute(api: DesktopAPI, req: Win32ShellExecuteRequest): boolean {
+	if (!req.file.trim()) return false;
+	return launchWin32Command(api, req.file, req.parameters);
+}
+
+function openWin32RunDialog(
+	api: DesktopAPI,
+	ntKernel: NtKernel,
+	req: Win32RunFileDialogRequest,
+	parentWin?: DesktopWindow,
+): Promise<string | null> {
+	return new Promise<string | null>((resolve) => {
+		let settled = false;
+		const finish = (value: string | null): void => {
+			if (settled) return;
+			settled = true;
+			resolve(value);
+		};
+
+		const dlgWin = api.openWindow({
+			title: req.title || 'Create New Task',
+			appId: 'win32-run-dialog',
+			icon: `${WINXP_ICON_BASE_URL}/system-run.png`,
+			width: 386,
+			height: 176,
+			minWidth: 340,
+			minHeight: 164,
+			position: 'center',
+			resizable: false,
+			render: (win: DesktopWindow) => {
+				const root = document.createElement('div');
+				root.className = 'vo-app-root vo-win32-run-dialog';
+				root.style.width = '100%';
+				root.style.height = '100%';
+				root.style.display = 'flex';
+				root.style.flexDirection = 'column';
+				root.style.background = '#ece9d8';
+				root.style.color = '#000000';
+				root.style.fontFamily = '"Tahoma", "Noto Sans", sans-serif';
+				root.style.fontSize = '11px';
+				root.style.boxSizing = 'border-box';
+				root.style.padding = '12px 14px 10px 14px';
+				root.style.gap = '10px';
+
+				const header = document.createElement('div');
+				header.style.display = 'flex';
+				header.style.alignItems = 'flex-start';
+				header.style.gap = '12px';
+
+				const iconImg = document.createElement('img');
+				iconImg.src = `${WINXP_ICON_BASE_URL}/system-run.png`;
+				iconImg.alt = '';
+				iconImg.width = 32;
+				iconImg.height = 32;
+				iconImg.style.flexShrink = '0';
+
+				const promptEl = document.createElement('div');
+				promptEl.style.lineHeight = '1.35';
+				promptEl.textContent =
+					req.prompt ||
+					'Type the name of a program, folder, document, or Internet resource, and Windows will open it for you.';
+				header.append(iconImg, promptEl);
+
+				const inputRow = document.createElement('div');
+				inputRow.style.display = 'flex';
+				inputRow.style.alignItems = 'center';
+				inputRow.style.gap = '8px';
+
+				const label = document.createElement('label');
+				label.textContent = 'Open:';
+				label.style.minWidth = '38px';
+
+				const listId = `vo-win32-run-list-${Date.now()}`;
+				const datalist = document.createElement('datalist');
+				datalist.id = listId;
+				for (const item of RUN_DIALOG_SUGGESTIONS) {
+					const opt = document.createElement('option');
+					opt.value = item;
+					datalist.appendChild(opt);
+				}
+
+				const input = document.createElement('input');
+				input.type = 'text';
+				input.setAttribute('list', listId);
+				input.placeholder = 'notepad, calc, doom, cmd, explorer, supermium...';
+				input.style.flex = '1';
+				input.style.height = '22px';
+				input.style.padding = '0 5px';
+				input.style.border = '1px solid #7f9db9';
+				input.style.background = '#ffffff';
+				input.style.color = '#000000';
+				input.style.fontFamily = '"Tahoma", "Noto Sans", sans-serif';
+				input.style.fontSize = '11px';
+				input.style.boxSizing = 'border-box';
+				inputRow.append(label, input, datalist);
+
+				const errorEl = document.createElement('div');
+				errorEl.style.color = '#a40000';
+				errorEl.style.minHeight = '14px';
+				errorEl.style.fontSize = '11px';
+
+				const footer = document.createElement('div');
+				footer.style.display = 'flex';
+				footer.style.justifyContent = 'flex-end';
+				footer.style.alignItems = 'center';
+				footer.style.gap = '8px';
+				footer.style.marginTop = 'auto';
+
+				const makeXpButton = (text: string, primary = false): HTMLButtonElement => {
+					const btn = document.createElement('button');
+					btn.type = 'button';
+					btn.textContent = text;
+					btn.style.minWidth = '74px';
+					btn.style.height = '23px';
+					btn.style.padding = '0 10px';
+					btn.style.fontFamily = '"Tahoma", "Noto Sans", sans-serif';
+					btn.style.fontSize = '11px';
+					btn.style.color = '#000000';
+					btn.style.background = 'linear-gradient(180deg, #ffffff 0%, #ece9d8 85%, #dcd6c2 100%)';
+					btn.style.border = primary ? '1px solid #003c74' : '1px solid #7f9db9';
+					btn.style.borderRadius = '3px';
+					btn.style.cursor = 'pointer';
+					return btn;
+				};
+
+				const submit = (): void => {
+					const value = input.value.trim();
+					if (!value) {
+						errorEl.textContent = 'Enter the name of a program or URL to open.';
+						input.focus();
+						return;
+					}
+					if (launchWin32Command(api, value)) {
+						finish(value);
+						win.close();
+					} else {
+						errorEl.textContent = `Windows cannot find '${value}'. Make sure you typed the name correctly.`;
+						input.focus();
+						input.select();
+					}
+				};
+
+				const okBtn = makeXpButton('OK', true);
+				okBtn.addEventListener('click', submit);
+
+				const cancelBtn = makeXpButton('Cancel');
+				cancelBtn.addEventListener('click', () => {
+					finish(null);
+					win.close();
+				});
+
+				const browseBtn = makeXpButton('Browse...');
+				browseBtn.addEventListener('click', () => {
+					void (async () => {
+						const chosen = await handleWin32FileDialog(ntKernel, {
+							mode: 'open',
+							title: 'Browse',
+							filters: [
+								{ name: 'Programs', patterns: ['*.exe', '*.com', '*.bat'] },
+								{ name: 'All Files', patterns: ['*'] },
+							],
+							defaultFile: '',
+							defaultExt: '',
+							initialDir: req.workingDir || '',
+						});
+						if (chosen) {
+							input.value = chosen;
+							errorEl.textContent = '';
+							input.focus();
+						}
+					})();
+				});
+
+				const onKeyDown = (ev: KeyboardEvent): void => {
+					if (ev.key === 'Enter') {
+						ev.preventDefault();
+						ev.stopPropagation();
+						submit();
+					} else if (ev.key === 'Escape') {
+						ev.preventDefault();
+						ev.stopPropagation();
+						finish(null);
+						win.close();
+					}
+				};
+				root.addEventListener('keydown', onKeyDown);
+
+				footer.append(okBtn, cancelBtn, browseBtn);
+				root.append(header, inputRow, errorEl, footer);
+				win.content.replaceChildren(root);
+
+				queueMicrotask(() => {
+					input.focus();
+				});
+
+				return () => {
+					root.removeEventListener('keydown', onKeyDown);
+					finish(null);
+				};
+			},
+		});
+		if (parentWin) {
+			dlgWin.setTransientFor(parentWin);
+		}
+	});
 }
 
 function quoteWinArg(arg: string): string {
@@ -576,6 +940,12 @@ export function openEmulatedWin2kApp(
 
 			const abortController = new AbortController();
 			let disposed = false;
+			const processHandle: LiveWin32ProcessHandle = registerLiveWin32Process({
+				imageName: basenameOf(spec.exePath),
+				windowTitle: spec.title,
+				workingSetBytes: 6 * 1024 * 1024,
+				terminate: () => win.close(),
+			});
 			let renderer: Win32HtmlRenderer | null = new Win32HtmlRenderer(stage, {
 				theme: 'win2k',
 				embedded: true,
@@ -583,7 +953,9 @@ export function openEmulatedWin2kApp(
 				enableAudio: true,
 				onTitleChange: (title) => {
 					if (!disposed && isCleanWin32Title(title)) {
-						win.setTitle(title.trim());
+						const clean = title.trim();
+						win.setTitle(clean);
+						processHandle.updateTitle(clean);
 					}
 				},
 				createSecondaryWindowHost: (snap, onUserClose) => {
@@ -604,6 +976,7 @@ export function openEmulatedWin2kApp(
 			const stderrChunks: string[] = [];
 
 			const stopRuntime = (): void => {
+				processHandle.unregister();
 				hostSync.dispose();
 				if (stepLoopHandle) {
 					stepLoopHandle.stop();
@@ -681,7 +1054,9 @@ export function openEmulatedWin2kApp(
 				if (!response.ok) {
 					throw new Error(`HTTP ${response.status} ${response.statusText || ''} fetching ${url}`.trim());
 				}
-				return new Uint8Array(await response.arrayBuffer());
+				const bytes = new Uint8Array(await response.arrayBuffer());
+				recordWin32NetworkTransfer(bytes.byteLength, 384);
+				return bytes;
 			};
 
 			const boot = async (): Promise<void> => {
@@ -714,6 +1089,8 @@ export function openEmulatedWin2kApp(
 					const hleKernel = new X86HleKernel({
 						kernel: ntKernel,
 						commandLine,
+						pid: processHandle.pid,
+						systemProvider: win32SystemProvider,
 						netTransport: createFetchWinNetTransport((url, init) =>
 							stompFetch(url, init as Parameters<typeof stompFetch>[1]),
 						),
@@ -744,6 +1121,18 @@ export function openEmulatedWin2kApp(
 							onFileDialog: (req) => {
 								if (disposed) return Promise.resolve(null);
 								return handleWin32FileDialog(ntKernel, req);
+							},
+							onShellExecute: (req) => {
+								if (disposed) return false;
+								return handleWin32ShellExecute(api, req);
+							},
+							onRunFileDialog: (req) => {
+								if (disposed) return Promise.resolve(null);
+								return openWin32RunDialog(api, ntKernel, req, win);
+							},
+							onBrowseFolder: (req) => {
+								if (disposed) return Promise.resolve(null);
+								return handleWin32BrowseFolder(ntKernel, req);
 							},
 							onAudioPcm: (packet) => {
 								if (disposed || !renderer) return;
@@ -873,6 +1262,12 @@ export function openBundledWin32App(
 
 			const abortController = new AbortController();
 			let disposed = false;
+			const processHandle: LiveWin32ProcessHandle = registerLiveWin32Process({
+				imageName: exeBasename,
+				windowTitle: spec.title,
+				workingSetBytes: (spec.memoryMb ?? 48) * 512 * 1024,
+				terminate: () => win.close(),
+			});
 			let renderer: Win32HtmlRenderer | null = new Win32HtmlRenderer(stage, {
 				theme: 'win2k',
 				embedded: true,
@@ -880,7 +1275,9 @@ export function openBundledWin32App(
 				enableAudio: true,
 				onTitleChange: (title) => {
 					if (!disposed && isCleanWin32Title(title)) {
-						win.setTitle(title.trim());
+						const clean = title.trim();
+						win.setTitle(clean);
+						processHandle.updateTitle(clean);
 					}
 				},
 				createSecondaryWindowHost: (snap, onUserClose) => {
@@ -901,6 +1298,7 @@ export function openBundledWin32App(
 			const stderrChunks: string[] = [];
 
 			const stopRuntime = (): void => {
+				processHandle.unregister();
 				hostSync.dispose();
 				if (stepLoopHandle) {
 					stepLoopHandle.stop();
@@ -1016,6 +1414,8 @@ export function openBundledWin32App(
 					const hleKernel = new X86HleKernel({
 						kernel: ntKernel,
 						commandLine,
+						pid: processHandle.pid,
+						systemProvider: win32SystemProvider,
 						memoryMb: spec.memoryMb ?? 48,
 						maxMemoryMb: spec.maxMemoryMb ?? 128,
 						netTransport: createFetchWinNetTransport((url, init) =>
@@ -1048,6 +1448,18 @@ export function openBundledWin32App(
 							onFileDialog: (req) => {
 								if (disposed) return Promise.resolve(null);
 								return handleWin32FileDialog(ntKernel, req);
+							},
+							onShellExecute: (req) => {
+								if (disposed) return false;
+								return handleWin32ShellExecute(api, req);
+							},
+							onRunFileDialog: (req) => {
+								if (disposed) return Promise.resolve(null);
+								return openWin32RunDialog(api, ntKernel, req, win);
+							},
+							onBrowseFolder: (req) => {
+								if (disposed) return Promise.resolve(null);
+								return handleWin32BrowseFolder(ntKernel, req);
 							},
 							onAudioPcm: (packet) => {
 								if (disposed || !renderer) return;

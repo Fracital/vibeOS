@@ -1,0 +1,420 @@
+// Extracts the primary application icon from a PE32/PE32+ binary (.exe or .dll)
+// via the .rsrc directory table (RT_GROUP_ICON = 14, RT_ICON = 3) and renders it
+// as an RGBA buffer or PNG data URL with an optional subtle DOS corner badge.
+
+import { isPeBinary, parsePeImage, rvaToFileOffset } from '../pe';
+import type { PeImageInfo, PeSection } from '../types';
+import type { GuestMemory } from './memory';
+import {
+	IMAGE_DIRECTORY_ENTRY_RESOURCE,
+	RT_GROUP_ICON,
+	RT_ICON,
+	ResourceTable,
+	decodeDibToRgba,
+	type DecodedBitmap,
+} from './resources';
+
+export interface PeIconExtractOptions {
+	// Draws a subtle bottom-right DOS pill badge over the extracted icon.
+	dosBadge?: boolean;
+	// Target square output size in pixels for the rendered data URL (default: native icon size, clamped to 32..64 when badged).
+	size?: number;
+}
+
+export interface ExtractedPeIcon {
+	kind: 'rgba' | 'png';
+	width: number;
+	height: number;
+	bitCount: number;
+	rgba?: Uint8ClampedArray;
+	pngBytes?: Uint8Array;
+}
+
+interface GroupIconCandidate {
+	width: number;
+	height: number;
+	bitCount: number;
+	id: number;
+}
+
+const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+
+function isPngBytes(data: Uint8Array): boolean {
+	if (data.byteLength < 24) return false;
+	for (let i = 0; i < PNG_MAGIC.length; i++) {
+		if (data[i] !== PNG_MAGIC[i]) return false;
+	}
+	return true;
+}
+
+function readPngDimensions(data: Uint8Array): { width: number; height: number } | null {
+	if (!isPngBytes(data)) return null;
+	const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+	const width = view.getUint32(16, false);
+	const height = view.getUint32(20, false);
+	if (width === 0 || height === 0 || width > 1024 || height > 1024) return null;
+	return { width, height };
+}
+
+// Lightweight read-only adapter so ResourceTable can traverse .rsrc directly
+// on raw PE bytes without allocating a 16 MiB GuestMemory WebAssembly arena.
+class PeBufferMemory {
+	readonly byteLength: number;
+	private readonly bytes: Uint8Array;
+	private readonly view: DataView;
+	private readonly sections: readonly PeSection[];
+
+	constructor(bytes: Uint8Array, info: PeImageInfo) {
+		this.bytes = bytes;
+		this.view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+		this.sections = info.sections;
+		const rsrcDir = info.dataDirectories[IMAGE_DIRECTORY_ENTRY_RESOURCE];
+		const rsrcEnd = rsrcDir ? (rsrcDir.virtualAddress + rsrcDir.size) >>> 0 : 0;
+		this.byteLength = Math.max(info.sizeOfImage, rsrcEnd, bytes.byteLength);
+	}
+
+	readU16(rva: number): number {
+		const off = rvaToFileOffset(rva >>> 0, this.sections);
+		if (off === null || off + 2 > this.bytes.byteLength) return 0;
+		return this.view.getUint16(off, true);
+	}
+
+	readU32(rva: number): number {
+		const off = rvaToFileOffset(rva >>> 0, this.sections);
+		if (off === null || off + 4 > this.bytes.byteLength) return 0;
+		return this.view.getUint32(off, true);
+	}
+
+	readBytes(rva: number, length: number): Uint8Array {
+		const off = rvaToFileOffset(rva >>> 0, this.sections);
+		if (off === null || length <= 0 || off >= this.bytes.byteLength) {
+			return new Uint8Array(0);
+		}
+		const end = Math.min(this.bytes.byteLength, off + length);
+		return this.bytes.slice(off, end);
+	}
+}
+
+function parsePeResourceTable(peBytes: Uint8Array): ResourceTable | null {
+	if (!isPeBinary(peBytes)) return null;
+	try {
+		const info = parsePeImage(peBytes);
+		const mem = new PeBufferMemory(peBytes, info) as unknown as GuestMemory;
+		return ResourceTable.fromPeImage(mem, 0, info);
+	} catch {
+		return null;
+	}
+}
+
+function decodeIconDibWithMask(data: Uint8Array): { bitmap: DecodedBitmap; bitCount: number } | null {
+	if (data.byteLength < 12) return null;
+	const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+	const biSize = view.getUint32(0, true);
+	if (biSize < 12 || biSize > data.byteLength) return null;
+
+	const isCore = biSize === 12;
+	const rawWidth = isCore ? view.getUint16(4, true) : view.getInt32(4, true);
+	const rawHeight = isCore ? view.getUint16(6, true) : view.getInt32(8, true);
+	const bitCount = isCore ? view.getUint16(10, true) : view.getUint16(14, true);
+	const compression = isCore ? 0 : view.getUint32(16, true);
+	const clrUsed = isCore || biSize < 36 ? 0 : view.getUint32(32, true);
+
+	const bitmap = decodeDibToRgba(data, true);
+	if (!bitmap) return null;
+
+	const { width, height, rgba } = bitmap;
+	const topDown = rawHeight < 0;
+	const absWidth = Math.abs(rawWidth);
+	if (absWidth !== width) return { bitmap, bitCount };
+
+	// Check whether the 32bpp XOR bitmap already carries real alpha values.
+	let hasExplicitAlpha = false;
+	if (bitCount === 32) {
+		for (let i = 3; i < rgba.length; i += 4) {
+			if (rgba[i] !== 255) {
+				hasExplicitAlpha = true;
+				break;
+			}
+		}
+	}
+
+	if (!hasExplicitAlpha) {
+		const paletteEntrySize = isCore ? 3 : 4;
+		let paletteEntries = 0;
+		if (bitCount <= 8) {
+			paletteEntries = clrUsed > 0 ? clrUsed : 1 << bitCount;
+		} else if (clrUsed > 0) {
+			paletteEntries = clrUsed;
+		}
+		const extraMasks = !isCore && biSize === 40 && compression === 3 ? 12 : 0;
+		const pixelOffset = biSize + extraMasks + paletteEntries * paletteEntrySize;
+		const xorStride = Math.floor((width * bitCount + 31) / 32) * 4;
+		const andBase = pixelOffset + xorStride * height;
+		const andStride = Math.floor((width + 31) / 32) * 4;
+
+		if (andBase + andStride * height <= data.byteLength) {
+			for (let y = 0; y < height; y++) {
+				const rowOff = andBase + y * andStride;
+				const outY = topDown ? y : height - 1 - y;
+				for (let x = 0; x < width; x++) {
+					const maskBit = (data[rowOff + (x >>> 3)] >>> (7 - (x & 7))) & 1;
+					if (maskBit === 1) {
+						rgba[(outY * width + x) * 4 + 3] = 0;
+					}
+				}
+			}
+		}
+	}
+
+	return { bitmap, bitCount };
+}
+
+function collectPrimaryIconCandidates(table: ResourceTable): {
+	candidates: GroupIconCandidate[];
+	lang: number | undefined;
+} | null {
+	const groups = table.listResources().filter((entry) => entry.type === RT_GROUP_ICON);
+	if (groups.length === 0) return null;
+
+	// Windows uses the first group icon (lowest numeric ID, or first named entry) as the executable icon.
+	groups.sort((a, b) => {
+		const aNum = typeof a.name === 'number';
+		const bNum = typeof b.name === 'number';
+		if (aNum && bNum) return (a.name as number) - (b.name as number);
+		if (aNum !== bNum) return aNum ? -1 : 1;
+		return String(a.name).localeCompare(String(b.name));
+	});
+
+	const primaryGroup = groups[0];
+	const groupRes = table.findResource(RT_GROUP_ICON, primaryGroup.name, primaryGroup.lang);
+	if (!groupRes || groupRes.data.byteLength < 6) return null;
+
+	const view = new DataView(groupRes.data.buffer, groupRes.data.byteOffset, groupRes.data.byteLength);
+	const count = view.getUint16(4, true);
+	if (count === 0) return null;
+
+	const candidates: GroupIconCandidate[] = [];
+	for (let i = 0; i < count; i++) {
+		const off = 6 + i * 14;
+		if (off + 14 > view.byteLength) break;
+		const width = view.getUint8(off) || 256;
+		const height = view.getUint8(off + 1) || 256;
+		const bitCount = view.getUint16(off + 6, true);
+		const id = view.getUint16(off + 12, true);
+		candidates.push({ width, height, bitCount, id });
+	}
+
+	// Prefer highest color depth (32bpp > 24bpp > 8bpp > 4bpp > 1bpp), then highest resolution.
+	candidates.sort((a, b) => {
+		if (a.bitCount !== b.bitCount) return b.bitCount - a.bitCount;
+		const areaDiff = b.width * b.height - a.width * a.height;
+		if (areaDiff !== 0) return areaDiff;
+		return a.id - b.id;
+	});
+
+	return { candidates, lang: primaryGroup.lang || undefined };
+}
+
+function extractIconFromTable(
+	table: ResourceTable,
+	preferRgbaOverPng = false
+): ExtractedPeIcon | null {
+	const group = collectPrimaryIconCandidates(table);
+	if (!group) return null;
+
+	let firstPng: ExtractedPeIcon | null = null;
+
+	for (const cand of group.candidates) {
+		const iconRes = table.findResource(RT_ICON, cand.id, group.lang);
+		if (!iconRes || iconRes.data.byteLength < 12) continue;
+
+		if (isPngBytes(iconRes.data)) {
+			const dims = readPngDimensions(iconRes.data);
+			const pngIcon: ExtractedPeIcon = {
+				kind: 'png',
+				width: dims?.width ?? cand.width,
+				height: dims?.height ?? cand.height,
+				bitCount: cand.bitCount || 32,
+				pngBytes: iconRes.data,
+			};
+			if (!preferRgbaOverPng) return pngIcon;
+			if (!firstPng) firstPng = pngIcon;
+			continue;
+		}
+
+		const decoded = decodeIconDibWithMask(iconRes.data);
+		if (!decoded) continue;
+
+		return {
+			kind: 'rgba',
+			width: decoded.bitmap.width,
+			height: decoded.bitmap.height,
+			bitCount: decoded.bitCount || cand.bitCount,
+			rgba: decoded.bitmap.rgba,
+		};
+	}
+
+	return firstPng;
+}
+
+export function extractPePrimaryIcon(peBytes: Uint8Array): ExtractedPeIcon | null {
+	const table = parsePeResourceTable(peBytes);
+	if (!table) return null;
+	return extractIconFromTable(table, false);
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+	let binary = '';
+	const chunk = 0x8000;
+	for (let i = 0; i < bytes.length; i += chunk) {
+		binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+	}
+	return btoa(binary);
+}
+
+function drawDosBadgeOverlay(ctx: CanvasRenderingContext2D, size: number): void {
+	const badgeH = Math.max(9, Math.round(size * 0.3));
+	const badgeW = Math.max(20, Math.round(size * 0.62));
+	const pad = Math.max(1, Math.round(size * 0.04));
+	const x = size - badgeW - pad;
+	const y = size - badgeH - pad;
+	const radius = Math.max(2, Math.round(badgeH * 0.35));
+
+	ctx.save();
+	ctx.beginPath();
+	ctx.moveTo(x + radius, y);
+	ctx.lineTo(x + badgeW - radius, y);
+	ctx.quadraticCurveTo(x + badgeW, y, x + badgeW, y + radius);
+	ctx.lineTo(x + badgeW, y + badgeH - radius);
+	ctx.quadraticCurveTo(x + badgeW, y + badgeH, x + badgeW - radius, y + badgeH);
+	ctx.lineTo(x + radius, y + badgeH);
+	ctx.quadraticCurveTo(x, y + badgeH, x, y + badgeH - radius);
+	ctx.lineTo(x, y + radius);
+	ctx.quadraticCurveTo(x, y, x + radius, y);
+	ctx.closePath();
+
+	ctx.fillStyle = 'rgba(18, 34, 64, 0.88)';
+	ctx.fill();
+	ctx.lineWidth = Math.max(0.75, size * 0.025);
+	ctx.strokeStyle = 'rgba(154, 198, 255, 0.85)';
+	ctx.stroke();
+
+	const fontSize = Math.max(7, Math.round(badgeH * 0.72));
+	ctx.font = `700 ${fontSize}px "Open Sans", "Segoe UI", sans-serif`;
+	ctx.fillStyle = '#f2f7ff';
+	ctx.textAlign = 'center';
+	ctx.textBaseline = 'middle';
+	ctx.fillText('DOS', x + badgeW / 2, y + badgeH / 2 + 0.5);
+	ctx.restore();
+}
+
+function renderRgbaToPngDataUrl(
+	width: number,
+	height: number,
+	rgba: Uint8ClampedArray,
+	options?: PeIconExtractOptions
+): string | null {
+	if (typeof document === 'undefined') return null;
+
+	const srcCanvas = document.createElement('canvas');
+	srcCanvas.width = width;
+	srcCanvas.height = height;
+	const srcCtx = srcCanvas.getContext('2d');
+	if (!srcCtx) return null;
+
+	const imgData = srcCtx.createImageData(width, height);
+	imgData.data.set(rgba);
+	srcCtx.putImageData(imgData, 0, 0);
+
+	const outSize =
+		options?.size && options.size > 0
+			? Math.round(options.size)
+			: options?.dosBadge
+				? Math.max(32, Math.min(64, Math.max(width, height)))
+				: Math.max(width, height);
+
+	if (outSize === width && outSize === height && !options?.dosBadge) {
+		return srcCanvas.toDataURL('image/png');
+	}
+
+	const dstCanvas = document.createElement('canvas');
+	dstCanvas.width = outSize;
+	dstCanvas.height = outSize;
+	const dstCtx = dstCanvas.getContext('2d');
+	if (!dstCtx) return srcCanvas.toDataURL('image/png');
+
+	dstCtx.imageSmoothingEnabled = outSize < width || outSize > width * 2;
+	dstCtx.drawImage(srcCanvas, 0, 0, outSize, outSize);
+
+	if (options?.dosBadge) {
+		drawDosBadgeOverlay(dstCtx, outSize);
+	}
+
+	return dstCanvas.toDataURL('image/png');
+}
+
+export function extractPePrimaryIconDataUrl(
+	peBytes: Uint8Array,
+	options?: PeIconExtractOptions
+): string | null {
+	const table = parsePeResourceTable(peBytes);
+	if (!table) return null;
+
+	// When a DOS badge is requested synchronously, prefer a DIB candidate so we can
+	// composite the badge onto a canvas immediately without async image decoding.
+	const extracted = extractIconFromTable(table, Boolean(options?.dosBadge));
+	if (!extracted) return null;
+
+	if (extracted.kind === 'rgba' && extracted.rgba) {
+		return renderRgbaToPngDataUrl(extracted.width, extracted.height, extracted.rgba, options);
+	}
+
+	if (extracted.kind === 'png' && extracted.pngBytes) {
+		return `data:image/png;base64,${bytesToBase64(extracted.pngBytes)}`;
+	}
+
+	return null;
+}
+
+export async function extractPePrimaryIconDataUrlAsync(
+	peBytes: Uint8Array,
+	options?: PeIconExtractOptions
+): Promise<string | null> {
+	const extracted = extractPePrimaryIcon(peBytes);
+	if (!extracted) return null;
+
+	if (extracted.kind === 'rgba' && extracted.rgba) {
+		return renderRgbaToPngDataUrl(extracted.width, extracted.height, extracted.rgba, options);
+	}
+
+	if (extracted.kind === 'png' && extracted.pngBytes) {
+		const rawDataUrl = `data:image/png;base64,${bytesToBase64(extracted.pngBytes)}`;
+		if (!options?.dosBadge || typeof document === 'undefined' || typeof createImageBitmap === 'undefined') {
+			return rawDataUrl;
+		}
+		try {
+			const blob = new Blob([extracted.pngBytes as BlobPart], { type: 'image/png' });
+			const bitmap = await createImageBitmap(blob);
+			const outSize =
+				options.size && options.size > 0
+					? Math.round(options.size)
+					: Math.max(32, Math.min(64, Math.max(bitmap.width, bitmap.height)));
+			const canvas = document.createElement('canvas');
+			canvas.width = outSize;
+			canvas.height = outSize;
+			const ctx = canvas.getContext('2d');
+			if (!ctx) {
+				bitmap.close();
+				return rawDataUrl;
+			}
+			ctx.drawImage(bitmap, 0, 0, outSize, outSize);
+			bitmap.close();
+			drawDosBadgeOverlay(ctx, outSize);
+			return canvas.toDataURL('image/png');
+		} catch {
+			return rawDataUrl;
+		}
+	}
+
+	return null;
+}

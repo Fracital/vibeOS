@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="mBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#003E6B"/>
+      <stop offset="48%" stop-color="#00789C"/>
+      <stop offset="100%" stop-color="#00A4A6"/>
+    </linearGradient>
+    <linearGradient id="mRibbon1" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFD400"/>
+      <stop offset="100%" stop-color="#F28C00"/>
+    </linearGradient>
+    <linearGradient id="mRibbon2" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#E8117F"/>
+      <stop offset="100%" stop-color="#9B0064"/>
+    </linearGradient>
+    <linearGradient id="mRibbon3" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#00B7C3"/>
+      <stop offset="100%" stop-color="#4CE8D6"/>
+    </linearGradient>
+  </defs>
+  <rect width="1920" height="1080" fill="url(#mBg)"/>
+  <polygon points="0,1080 760,0 1180,0 420,1080" fill="#005F82" opacity="0.52"/>
+  <polygon points="940,1080 1560,0 1920,0 1920,420 1440,1080" fill="url(#mRibbon3)" opacity="0.46"/>
+  <path d="M520 1080 C680 720 960 440 1440 160 L1660 280 C1220 530 960 770 810 1080 Z" fill="url(#mRibbon1)" opacity="0.88"/>
+  <path d="M840 1080 C1020 790 1290 560 1760 360 L1920 520 C1480 690 1240 870 1120 1080 Z" fill="url(#mRibbon2)" opacity="0.86"/>
+  <polygon points="0,0 560,0 240,560 0,340" fill="#00294A" opacity="0.45"/>
+</svg>

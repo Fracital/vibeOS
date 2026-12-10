@@ -21,8 +21,8 @@
 /_astro/*
   Cache-Control: public, max-age=31536000, immutable
 
-# Pre-compressed Brotli-11 vibeDOS VM snapshots: browsers decompress natively on fetch()
+# Pre-compressed Brotli-11 vibeDOS VM snapshots: served raw and decompressed in JS
+# via src/dos/brotliDecode.ts (Cloudflare Workers Static Assets ignores Content-Encoding: br)
 /vibedos-states/*.vds.br
-  Content-Encoding: br
   Content-Type: application/octet-stream
   Cache-Control: public, max-age=31536000, immutable

@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <radialGradient id="heroBg" cx="66%" cy="50%" r="68%">
+      <stop offset="0%" stop-color="#0C4A8A"/>
+      <stop offset="45%" stop-color="#062244"/>
+      <stop offset="100%" stop-color="#020B18"/>
+    </radialGradient>
+    <linearGradient id="beamTop" x1="100%" y1="30%" x2="0%" y2="0%">
+      <stop offset="0%" stop-color="#6EE4FF" stop-opacity="0.72"/>
+      <stop offset="45%" stop-color="#1E88E5" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#04152B" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="beamBot" x1="100%" y1="60%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#58D8FF" stop-opacity="0.65"/>
+      <stop offset="48%" stop-color="#1565C0" stop-opacity="0.25"/>
+      <stop offset="100%" stop-color="#04152B" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="paneGlow" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#B8F6FF"/>
+      <stop offset="45%" stop-color="#35B8FF"/>
+      <stop offset="100%" stop-color="#0B63C7"/>
+    </linearGradient>
+    <filter id="beamBlur" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="28"/>
+    </filter>
+    <filter id="winGlow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="12"/>
+    </filter>
+  </defs>
+  <rect width="1920" height="1080" fill="url(#heroBg)"/>
+  <g filter="url(#beamBlur)">
+    <polygon points="1030,300 0,40 0,460 1030,520" fill="url(#beamTop)"/>
+    <polygon points="1030,555 0,600 0,1040 1030,775" fill="url(#beamBot)"/>
+    <polygon points="1270,255 340,0 920,0 1560,210" fill="url(#beamTop)" opacity="0.65"/>
+    <polygon points="1270,820 420,1080 1020,1080 1560,870" fill="url(#beamBot)" opacity="0.58"/>
+  </g>
+  <g filter="url(#winGlow)" opacity="0.65">
+    <polygon points="1040,305 1255,268 1255,522 1040,522" fill="#63E2FF"/>
+    <polygon points="1280,264 1560,216 1560,522 1280,522" fill="#8BF0FF"/>
+    <polygon points="1040,552 1255,552 1255,806 1040,769" fill="#46C9FF"/>
+    <polygon points="1280,552 1560,552 1560,858 1280,810" fill="#70E5FF"/>
+  </g>
+  <g>
+    <polygon points="1040,305 1255,268 1255,522 1040,522" fill="url(#paneGlow)"/>
+    <polygon points="1280,264 1560,216 1560,522 1280,522" fill="url(#paneGlow)"/>
+    <polygon points="1040,552 1255,552 1255,806 1040,769" fill="url(#paneGlow)"/>
+    <polygon points="1280,552 1560,552 1560,858 1280,810" fill="url(#paneGlow)"/>
+  </g>
+</svg>

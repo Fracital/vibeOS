@@ -1,6 +1,8 @@
 // vibeBox Manager: 1:1 VirtualBox Manager built on vqt (QMainWindow, QToolBar, QSplitter, QStatusBar) with real VirtualBox icons.
 import { assetUrl, type DesktopAPI, type DesktopWindow } from '../types';
 import { createGtkMenubar } from '../gtkMenubar';
+import { openFileManager } from '../fileManager';
+import * as fs from '../fsPromises';
 import {
 	QAction,
 	QCheckBox,
@@ -33,6 +35,7 @@ import {
 	type VmState,
 } from './model';
 import { connectedVmIds } from './network';
+import { powerOffVmRuntime, saveVmStateAndClose, sendVmAcpiShutdown } from './runtime';
 import { runningSessions } from './v86Bridge';
 import { openVmSettings } from './settings';
 import { openNewVmWizard, vbIconEl, vbIconHtml, vbIconUrl, vbOsIconFile, vbStateIconFile } from './wizard';
@@ -46,10 +49,16 @@ import {
 	resetAllWarnings,
 } from './dialogs';
 
+export interface StartVmOptions {
+	cold?: boolean;
+	headless?: boolean;
+	restoreSnapshotBytes?: ArrayBuffer;
+}
+
 export interface VibeBoxManagerOptions {
 	selectVmId?: string;
 	autoStartVmId?: string;
-	startVm: (api: DesktopAPI, vmId: string) => void;
+	startVm: (api: DesktopAPI, vmId: string, opts?: StartVmOptions) => void;
 	showVm: (vmId: string) => boolean;
 }
 
@@ -69,6 +78,10 @@ function stateLabel(state: VmState): string {
 		default:
 			return 'Powered Off';
 	}
+}
+
+function cleanVmDisplayName(name: string): string {
+	return name.replace(/\s*\(vibeDOS\)\s*$/i, '').trim() || name;
 }
 
 function formatBytes(bytes?: number): string {
@@ -163,8 +176,10 @@ function openShowLogDialog(
 	vm: VmConfig,
 	tracker?: ChildDialogTracker
 ): void {
+	const displayName = cleanVmDisplayName(vm.name);
+	const displayOs = cleanVmDisplayName(vm.osLabel);
 	const win = api.openWindow({
-		title: `${vm.name} - Log Viewer`,
+		title: `${displayName} - Log Viewer`,
 		icon: VBOX_WINDOW_ICON,
 		width: 560,
 		height: 380,
@@ -186,7 +201,7 @@ function openShowLogDialog(
 				is3dCapableController(logGfxController) &&
 				(typeof vm.enable3d === 'boolean' ? vm.enable3d : defaultEnable3d(vm));
 			const lines: string[] = [
-				`00:00:00.000 vibeBox VM Log: ${vm.name} (${vm.osLabel})`,
+				`00:00:00.000 vibeBox VM Log: ${displayName} (${displayOs})`,
 				`00:00:00.001 State: ${stateLabel(state)}`,
 				`00:00:00.002 Base Memory: ${vm.memoryMb} MB | Video Memory: ${vm.vgaMemoryMb} MB | Graphics: ${logGfxController} | 3D Acceleration: ${logEnable3d ? 'Enabled' : 'Disabled'}`,
 				`00:00:00.003 Boot Order: ${vm.bootOrder.join(', ')} | ACPI: ${vm.acpi ? 'On' : 'Off'}`,
@@ -309,9 +324,9 @@ function openHelpContentsDialog(
 }
 
 export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOptions): DesktopWindow {
-	const startVm = (vmId: string): void => {
+	const startVm = (vmId: string, opts?: StartVmOptions): void => {
 		if (options?.showVm(vmId)) return;
-		options?.startVm(api, vmId);
+		options?.startVm(api, vmId, opts);
 	};
 
 	const win = api.openWindow({
@@ -576,18 +591,212 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 				renderAll();
 			};
 
-			const handleDiscardVm = (vmId: string): void => {
+			const handlePauseResumeVm = (vmId: string): void => {
+				const vm = vibeBoxStore.getVm(vmId);
 				const session = runningSessions.get(vmId);
-				if (session) {
-					void session.destroy();
-					statusBar.showMessage('Powered off virtual machine.');
+				if (!vm || !session) return;
+				if (session.isPaused() || vibeBoxStore.getState(vmId) === 'paused') {
+					session.resume();
+					statusBar.showMessage(`Resumed "${vm.name}".`);
+					renderAll();
+				} else {
+					void session
+						.pause()
+						.then(() => {
+							statusBar.showMessage(`Paused "${vm.name}".`);
+							renderAll();
+						})
+						.catch((error) => {
+							statusBar.showMessage(`Pause failed: ${error instanceof Error ? error.message : String(error)}`);
+						});
+				}
+			};
+
+			const handleSaveStateVm = (vmId: string): void => {
+				const vm = vibeBoxStore.getVm(vmId);
+				if (!vm || !runningSessions.has(vmId)) return;
+				statusBar.showMessage(`Saving state of "${vm.name}"...`);
+				void saveVmStateAndClose(vmId)
+					.then((ok) => {
+						statusBar.showMessage(
+							ok ? `Saved state of "${vm.name}".` : `Failed to save state of "${vm.name}".`
+						);
+						renderAll();
+					})
+					.catch((error) => {
+						statusBar.showMessage(`Save state failed: ${error instanceof Error ? error.message : String(error)}`);
+					});
+			};
+
+			const handleAcpiShutdownVm = (vmId: string): void => {
+				const vm = vibeBoxStore.getVm(vmId);
+				if (!vm || !runningSessions.has(vmId)) return;
+				sendVmAcpiShutdown(vmId, false);
+				statusBar.showMessage(`Sent ACPI shutdown signal to "${vm.name}".`);
+			};
+
+			const handlePowerOffVm = (vmId: string): void => {
+				const vm = vibeBoxStore.getVm(vmId);
+				if (!vm || !runningSessions.has(vmId)) return;
+				powerOffVmRuntime(vmId);
+				statusBar.showMessage(`Powered off "${vm.name}".`);
+				renderAll();
+			};
+
+			const handleDiscardVm = (vmId: string): void => {
+				const vm = vibeBoxStore.getVm(vmId);
+				if (!vm) return;
+				if (runningSessions.has(vmId)) return;
+				if (vibeBoxStore.getState(vmId) !== 'saved') return;
+				if (isWarningSuppressed('confirmDiscard')) {
+					vibeBoxStore.discardSavedState(vmId);
+					statusBar.showMessage(`Discarded saved state of "${vm.name}".`);
 					return;
 				}
-				const state = vibeBoxStore.getState(vmId);
-				if (state !== 'powered-off') {
-					vibeBoxStore.setState(vmId, 'powered-off');
-					statusBar.showMessage('Discarded saved machine state.');
-				}
+				openManagerConfirmDialog(api, w, {
+					title: 'vibeBox - Question',
+					iconFile: 'vm_discard_32px.png',
+					message: `Are you sure you want to discard the saved state of the virtual machine '${vm.name}'?`,
+					detail:
+						'This operation is equivalent to resetting or powering off the machine without doing a proper shutdown of the guest OS.',
+					warningKey: 'confirmDiscard',
+					width: 450,
+					height: 195,
+					tracker: childDialogs,
+					buttons: [
+						{ id: 'discard', label: 'Discard', isDefault: true, suppressesWarning: true },
+						{ id: 'cancel', label: 'Cancel' },
+					],
+					onResult: (choice) => {
+						if (choice === 'discard') {
+							vibeBoxStore.discardSavedState(vmId);
+							statusBar.showMessage(`Discarded saved state of "${vm.name}".`);
+						}
+					},
+				});
+			};
+
+			const handleGroupVm = (vmId: string): void => {
+				const vm = vibeBoxStore.getVm(vmId);
+				if (!vm) return;
+				const dialog = api.openWindow({
+					title: `Move "${vm.name}" to Group`,
+					icon: VBOX_WINDOW_ICON,
+					width: 360,
+					height: 175,
+					resizable: false,
+					position: 'center',
+					render: (dw) => {
+						childDialogs.add(dw);
+						const root = new QWidget();
+						root.element.classList.add('vibebox-settings');
+						const layout = new QVBoxLayout();
+						layout.setSpacing(10);
+						layout.setContentsMargins(12, 12, 12, 10);
+						root.setLayout(layout);
+
+						const form = new QFormLayout();
+						const sel = document.createElement('select');
+						sel.className = 'vibebox-pf-input';
+						sel.style.width = '100%';
+						const groups = [...VM_GROUPS];
+						for (const g of groups) {
+							const opt = document.createElement('option');
+							opt.value = g;
+							opt.textContent = g;
+							sel.appendChild(opt);
+						}
+						if (groups.includes(vm.group as (typeof VM_GROUPS)[number])) {
+							sel.value = vm.group;
+						}
+						form.addRow('Group:', sel);
+						layout.addLayout(form);
+						layout.addStretch();
+
+						const footer = document.createElement('div');
+						footer.className = 'vqt-dialog-footer';
+						const okBtn = new QPushButton('OK');
+						okBtn.setDefault(true);
+						okBtn.clicked.connect(() => {
+							const nextGroup = sel.value as VmConfig['group'];
+							vibeBoxStore.upsertVm({ ...vm, group: nextGroup });
+							statusBar.showMessage(`Moved "${vm.name}" to group "${nextGroup}".`);
+							dw.close();
+						});
+						const cancelBtn = new QPushButton('Cancel');
+						cancelBtn.clicked.connect(() => dw.close());
+						footer.append(okBtn.element, cancelBtn.element);
+						layout.addElement(footer);
+
+						dw.content.replaceChildren(root.element);
+						const unbindEscape = bindDialogEscape(dw);
+						return () => {
+							unbindEscape();
+							childDialogs.remove(dw);
+						};
+					},
+				});
+				dialog.setTransientFor(w);
+				dialog.setModal(true);
+			};
+
+			const handleShowInFileManager = (vmId: string): void => {
+				const vm = vibeBoxStore.getVm(vmId);
+				if (!vm) return;
+				const safeDir = vm.name.replace(/[/\\:*?"<>|]/g, '_').trim() || vm.id;
+				const baseDir = '/home/user/vibeBox VMs';
+				const vmDir = `${baseDir}/${safeDir}`;
+				const configPath = `${vmDir}/${vm.id}.vibebox.json`;
+				void (async () => {
+					try {
+						await fs.mkdir(baseDir, { recursive: true });
+						await fs.mkdir(vmDir, { recursive: true });
+						await fs.writeFile(configPath, JSON.stringify(vm, null, 2));
+						openFileManager(api, vmDir);
+						statusBar.showMessage(`Opened ${vmDir} in File Manager.`);
+					} catch (error) {
+						statusBar.showMessage(
+							`Could not open File Manager: ${error instanceof Error ? error.message : String(error)}`
+						);
+					}
+				})();
+			};
+
+			const handleCreateDesktopShortcut = (vmId: string): void => {
+				const vm = vibeBoxStore.getVm(vmId);
+				if (!vm) return;
+				const safeFile = vm.name.replace(/[/\\:*?"<>|]/g, '_').trim() || vm.id;
+				const desktopDir = '/home/user/Desktop';
+				const shortcutPath = `${desktopDir}/${safeFile}.desktop`;
+				const content =
+					[
+						'[Desktop Entry]',
+						'Version=1.0',
+						'Type=Application',
+						`Name=${cleanVmDisplayName(vm.name)}`,
+						`Comment=Start ${cleanVmDisplayName(vm.name)} in vibeBox`,
+						`Exec=vibeos-open emulator ${vm.id}`,
+						'Icon=bash',
+						'Terminal=false',
+						'Categories=System;Emulator;',
+					].join('\n') + '\n';
+				void (async () => {
+					try {
+						await fs.mkdir(desktopDir, { recursive: true });
+						await fs.writeFile(shortcutPath, content);
+						statusBar.showMessage(`Created desktop shortcut "${safeFile}.desktop".`);
+					} catch (error) {
+						statusBar.showMessage(
+							`Could not create desktop shortcut: ${error instanceof Error ? error.message : String(error)}`
+						);
+					}
+				})();
+			};
+
+			const handleSortVms = (): void => {
+				const mode = vibeBoxStore.toggleSort();
+				const label = mode === 'asc' ? 'A-Z' : mode === 'desc' ? 'Z-A' : 'Default';
+				statusBar.showMessage(`Sorted virtual machines (${label}).`);
 			};
 
 			const showPopupMenu = (
@@ -734,8 +943,10 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 						rows: () => {
 							const vm = selectedVm();
 							const session = vm ? runningSessions.get(vm.id) : undefined;
+							const state = vm ? vibeBoxStore.getState(vm.id) : 'powered-off';
 							const isRunning = Boolean(session);
-							const isPaused = Boolean(session?.isPaused());
+							const isPaused = Boolean(session && (session.isPaused() || state === 'paused'));
+							const canDiscard = Boolean(vm && !isRunning && state === 'saved');
 							return [
 								{
 									label: '_New...',
@@ -754,7 +965,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 								},
 								{
 									label: '_Clone...',
-									sensitive: Boolean(vm),
+									sensitive: Boolean(vm && !isRunning),
 									activate: () => {
 										if (vm) handleCloneVm(vm.id);
 									},
@@ -766,6 +977,13 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 										if (vm) handleRemoveVm(vm.id);
 									},
 								},
+								{
+									label: '_Group...',
+									sensitive: Boolean(vm),
+									activate: () => {
+										if (vm) handleGroupVm(vm.id);
+									},
+								},
 								'separator',
 								{
 									label: isRunning ? '_Show' : '_Start',
@@ -775,12 +993,24 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 									},
 								},
 								{
+									label: 'Start: _Headless Start',
+									sensitive: Boolean(vm && !isRunning),
+									activate: () => {
+										if (vm) startVm(vm.id, { headless: true });
+									},
+								},
+								{
+									label: 'Start: _Cold Boot (Skip Snapshot)',
+									sensitive: Boolean(vm && !isRunning),
+									activate: () => {
+										if (vm) startVm(vm.id, { cold: true });
+									},
+								},
+								{
 									label: isPaused ? 'Resu_me' : '_Pause',
 									sensitive: isRunning,
 									activate: () => {
-										if (!session) return;
-										if (session.isPaused()) session.resume();
-										else void session.pause();
+										if (vm) handlePauseResumeVm(vm.id);
 									},
 								},
 								{
@@ -791,19 +1021,58 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 									},
 								},
 								{
-									label: 'St_op (Power Off)',
+									label: 'Close: Sa_ve State',
 									sensitive: isRunning,
 									activate: () => {
-										if (session) void session.destroy();
+										if (vm) handleSaveStateVm(vm.id);
+									},
+								},
+								{
+									label: 'Close: A_CPI Shutdown',
+									sensitive: isRunning,
+									activate: () => {
+										if (vm) handleAcpiShutdownVm(vm.id);
+									},
+								},
+								{
+									label: 'Close: _Power Off',
+									sensitive: isRunning,
+									activate: () => {
+										if (vm) handlePowerOffVm(vm.id);
 									},
 								},
 								'separator',
+								{
+									label: '_Discard Saved State...',
+									sensitive: canDiscard,
+									activate: () => {
+										if (vm) handleDiscardVm(vm.id);
+									},
+								},
 								{
 									label: 'Show _Log...',
 									sensitive: Boolean(vm),
 									activate: () => {
 										if (vm) openShowLogDialog(api, w, vm, childDialogs);
 									},
+								},
+								{
+									label: 'Show in _File Manager',
+									sensitive: Boolean(vm),
+									activate: () => {
+										if (vm) handleShowInFileManager(vm.id);
+									},
+								},
+								{
+									label: 'Create Shor_tcut on Desktop',
+									sensitive: Boolean(vm),
+									activate: () => {
+										if (vm) handleCreateDesktopShortcut(vm.id);
+									},
+								},
+								{
+									label: 'Sor_t',
+									activate: () => handleSortVms(),
 								},
 							];
 						},
@@ -814,12 +1083,6 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 							{
 								label: '_Contents...',
 								activate: () => openHelpContentsDialog(api, w, childDialogs),
-							},
-							{
-								label: 'VirtualBox _Web Site...',
-								activate: () => {
-									window.open('https://www.virtualbox.org/', '_blank', 'noopener,noreferrer');
-								},
 							},
 							'separator',
 							{
@@ -876,9 +1139,10 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 
 				const vm = selectedVm();
 				const session = vm ? runningSessions.get(vm.id) : undefined;
-				const isRunning = Boolean(session);
-				const isPaused = Boolean(session?.isPaused());
 				const state = vm ? vibeBoxStore.getState(vm.id) : 'powered-off';
+				const isRunning = Boolean(session);
+				const isPaused = Boolean(session && (session.isPaused() || state === 'paused'));
+				const canDiscard = Boolean(vm && !isRunning && state === 'saved');
 
 				const settingsAction = new QAction('Settings', vbIconHtml('vm_settings_32px.png', 32));
 				settingsAction.setToolTip('Open settings for selected virtual machine');
@@ -888,8 +1152,8 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 				});
 
 				const discardAction = new QAction('Discard', vbIconHtml('vm_discard_32px.png', 32));
-				discardAction.setToolTip(isRunning ? 'Power off running machine' : 'Discard saved state');
-				discardAction.setEnabled(Boolean(vm && (isRunning || state !== 'powered-off')));
+				discardAction.setToolTip('Discard the saved state of the selected virtual machine');
+				discardAction.setEnabled(canDiscard);
 				discardAction.triggered.connect(() => {
 					if (vm) handleDiscardVm(vm.id);
 				});
@@ -912,48 +1176,64 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 				startArrow.type = 'button';
 				startArrow.className = 'vibebox-split-arrow';
 				startArrow.disabled = !vm;
-				startArrow.title = 'Start / machine actions';
+				startArrow.title = isRunning ? 'Show / machine actions' : 'Start mode';
 				startArrow.textContent = '\u25BE';
 				startArrow.addEventListener('click', () => {
 					if (!vm) return;
 					const rect = splitWrap.getBoundingClientRect();
-					showPopupMenu(rect.left, rect.bottom + 2, [
-						{
-							label: isRunning ? 'Show Window' : 'Normal Start',
-							iconFile: 'vm_start_32px.png',
-							onClick: () => startVm(vm.id),
-						},
-						{
-							label: isPaused ? 'Resume' : 'Pause',
-							iconFile: 'vm_pause_16px.png',
-							enabled: isRunning,
-							onClick: () => {
-								if (!session) return;
-								if (session.isPaused()) session.resume();
-								else void session.pause();
+					if (!isRunning) {
+						showPopupMenu(rect.left, rect.bottom + 2, [
+							{
+								label: 'Normal Start',
+								iconFile: 'vm_start_32px.png',
+								onClick: () => startVm(vm.id),
 							},
-						},
-						{
-							label: 'Reset',
-							iconFile: 'vm_reset_16px.png',
-							enabled: isRunning,
-							onClick: () => handleResetVm(vm.id),
-						},
-						{
-							label: 'Power Off',
-							iconFile: 'vm_poweroff_16px.png',
-							enabled: isRunning,
-							onClick: () => {
-								if (session) void session.destroy();
+							{
+								label: 'Headless Start',
+								iconFile: 'vm_start_32px.png',
+								onClick: () => startVm(vm.id, { headless: true }),
 							},
-						},
-						'separator',
-						{
-							label: 'Show Log...',
-							iconFile: 'vm_show_logs_32px.png',
-							onClick: () => openShowLogDialog(api, w, vm),
-						},
-					]);
+							{
+								label: 'Cold Boot (Skip Snapshot)',
+								iconFile: 'vm_reset_16px.png',
+								onClick: () => startVm(vm.id, { cold: true }),
+							},
+						]);
+					} else {
+						showPopupMenu(rect.left, rect.bottom + 2, [
+							{
+								label: 'Show',
+								iconFile: 'vm_start_32px.png',
+								onClick: () => startVm(vm.id),
+							},
+							{
+								label: isPaused ? 'Resume' : 'Pause',
+								iconFile: 'vm_pause_16px.png',
+								onClick: () => handlePauseResumeVm(vm.id),
+							},
+							{
+								label: 'Reset',
+								iconFile: 'vm_reset_16px.png',
+								onClick: () => handleResetVm(vm.id),
+							},
+							'separator',
+							{
+								label: 'Save State',
+								iconFile: 'state_saved_16px.png',
+								onClick: () => handleSaveStateVm(vm.id),
+							},
+							{
+								label: 'ACPI Shutdown',
+								iconFile: 'vm_poweroff_16px.png',
+								onClick: () => handleAcpiShutdownVm(vm.id),
+							},
+							{
+								label: 'Power Off',
+								iconFile: 'state_powered_off_16px.png',
+								onClick: () => handlePowerOffVm(vm.id),
+							},
+						]);
+					}
 				});
 
 				splitWrap.append(startMain, startArrow);
@@ -1039,39 +1319,11 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 
 			const showVmContextMenu = (vm: VmConfig, clientX: number, clientY: number): void => {
 				const session = runningSessions.get(vm.id);
+				const state = vibeBoxStore.getState(vm.id);
 				const isRunning = Boolean(session);
-				const isPaused = Boolean(session?.isPaused());
+				const isPaused = Boolean(session && (session.isPaused() || state === 'paused'));
+				const canDiscard = !isRunning && state === 'saved';
 				showPopupMenu(clientX, clientY, [
-					{
-						label: isRunning ? 'Show' : 'Start',
-						iconFile: 'vm_start_32px.png',
-						onClick: () => startVm(vm.id),
-					},
-					{
-						label: isPaused ? 'Resume' : 'Pause',
-						iconFile: 'vm_pause_16px.png',
-						enabled: isRunning,
-						onClick: () => {
-							if (!session) return;
-							if (session.isPaused()) session.resume();
-							else void session.pause();
-						},
-					},
-					{
-						label: 'Reset',
-						iconFile: 'vm_reset_16px.png',
-						enabled: isRunning,
-						onClick: () => handleResetVm(vm.id),
-					},
-					{
-						label: 'Power Off',
-						iconFile: 'vm_poweroff_16px.png',
-						enabled: isRunning,
-						onClick: () => {
-							if (session) void session.destroy();
-						},
-					},
-					'separator',
 					{
 						label: 'Settings...',
 						iconFile: 'vm_settings_32px.png',
@@ -1080,18 +1332,102 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 					{
 						label: 'Clone...',
 						iconFile: 'vm_clone_32px.png',
+						enabled: !isRunning,
 						onClick: () => handleCloneVm(vm.id),
-					},
-					{
-						label: 'Show Log...',
-						iconFile: 'vm_show_logs_32px.png',
-						onClick: () => openShowLogDialog(api, w, vm),
 					},
 					{
 						label: 'Remove...',
 						iconFile: 'vm_delete_32px.png',
 						enabled: !isRunning,
 						onClick: () => handleRemoveVm(vm.id),
+					},
+					{
+						label: 'Group...',
+						iconFile: 'machine_24px.png',
+						onClick: () => handleGroupVm(vm.id),
+					},
+					'separator',
+					...(isRunning
+						? [
+								{
+									label: 'Show',
+									iconFile: 'vm_start_32px.png',
+									onClick: () => startVm(vm.id),
+								},
+							]
+						: [
+								{
+									label: 'Normal Start',
+									iconFile: 'vm_start_32px.png',
+									onClick: () => startVm(vm.id),
+								},
+								{
+									label: 'Headless Start',
+									iconFile: 'vm_start_32px.png',
+									onClick: () => startVm(vm.id, { headless: true }),
+								},
+								{
+									label: 'Cold Boot (Skip Snapshot)',
+									iconFile: 'vm_reset_16px.png',
+									onClick: () => startVm(vm.id, { cold: true }),
+								},
+							]),
+					{
+						label: isPaused ? 'Resume' : 'Pause',
+						iconFile: 'vm_pause_16px.png',
+						enabled: isRunning,
+						onClick: () => handlePauseResumeVm(vm.id),
+					},
+					{
+						label: 'Reset',
+						iconFile: 'vm_reset_16px.png',
+						enabled: isRunning,
+						onClick: () => handleResetVm(vm.id),
+					},
+					{
+						label: 'Close: Save State',
+						iconFile: 'state_saved_16px.png',
+						enabled: isRunning,
+						onClick: () => handleSaveStateVm(vm.id),
+					},
+					{
+						label: 'Close: ACPI Shutdown',
+						iconFile: 'vm_poweroff_16px.png',
+						enabled: isRunning,
+						onClick: () => handleAcpiShutdownVm(vm.id),
+					},
+					{
+						label: 'Close: Power Off',
+						iconFile: 'state_powered_off_16px.png',
+						enabled: isRunning,
+						onClick: () => handlePowerOffVm(vm.id),
+					},
+					'separator',
+					{
+						label: 'Discard Saved State...',
+						iconFile: 'vm_discard_32px.png',
+						enabled: canDiscard,
+						onClick: () => handleDiscardVm(vm.id),
+					},
+					{
+						label: 'Show Log...',
+						iconFile: 'vm_show_logs_32px.png',
+						onClick: () => openShowLogDialog(api, w, vm, childDialogs),
+					},
+					{
+						label: 'Show in File Manager',
+						iconFile: 'sf_16px.png',
+						onClick: () => handleShowInFileManager(vm.id),
+					},
+					{
+						label: 'Create Shortcut on Desktop',
+						iconFile: 'VirtualBox_16px.png',
+						onClick: () => handleCreateDesktopShortcut(vm.id),
+					},
+					{
+						label: 'Sort',
+						iconFile: 'tools_global_32px.png',
+						onClick: () => handleSortVms(),
 					},
 				]);
 			};
@@ -1164,7 +1500,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 
 						const nameEl = document.createElement('div');
 						nameEl.className = 'vibebox-vm-name';
-						nameEl.textContent = vm.name;
+						nameEl.textContent = cleanVmDisplayName(vm.name);
 
 						const stateEl = document.createElement('div');
 						stateEl.className = 'vibebox-vm-state';
@@ -1196,7 +1532,8 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 						row.addEventListener('click', () => {
 							selectRowInPlace();
 						});
-						row.addEventListener('dblclick', () => {
+						row.addEventListener('dblclick', (ev) => {
+							ev.stopPropagation();
 							selectRowInPlace();
 							startVm(vm.id);
 						});
@@ -1361,12 +1698,17 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 
 				// General
 				const generalRows: Array<[string, string]> = [
-					['Name:', vm.name],
-					['Operating System:', vm.osLabel],
+					['Name:', cleanVmDisplayName(vm.name)],
+					['Operating System:', cleanVmDisplayName(vm.osLabel)],
 					['Group:', vm.group],
 				];
-				if (vm.stateImageUrl) {
-					generalRows.push(['Saved Snapshot:', 'Ready (Built-in)']);
+				if (vibeBoxStore.getSuspendedState(vm.id)) {
+					generalRows.push(['Saved Snapshot:', 'Suspended State (Ready)']);
+				} else if (vm.stateImageUrl) {
+					generalRows.push([
+						'Saved Snapshot:',
+						vibeBoxStore.isSavedStateDiscarded(vm.id) ? 'Discarded (Next boot: Cold)' : 'Ready (Built-in)',
+					]);
 				}
 				leftCol.appendChild(
 					makeDetailsCard(vm, 'general', 'General', 'machine_24px.png', 'general', generalRows)
@@ -1494,12 +1836,16 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 
 				const previewBox = document.createElement('div');
 				previewBox.className = 'vibebox-preview-box';
-				previewBox.title = session ? `Click to show ${vm.name}` : `Double-click to start ${vm.name}`;
+				const previewDisplayName = cleanVmDisplayName(vm.name);
+				previewBox.title = session
+					? `Click to show ${previewDisplayName}`
+					: `Double-click to start ${previewDisplayName}`;
 				previewBox.style.cursor = session ? 'pointer' : 'default';
 				previewBox.addEventListener('click', () => {
 					if (runningSessions.has(vm.id)) startVm(vm.id);
 				});
-				previewBox.addEventListener('dblclick', () => {
+				previewBox.addEventListener('dblclick', (ev) => {
+					ev.stopPropagation();
 					startVm(vm.id);
 				});
 				const previewUrl =
@@ -1509,7 +1855,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 					const img = document.createElement('img');
 					img.className = 'vibebox-preview-img';
 					img.src = previewUrl;
-					img.alt = `${vm.name} preview`;
+					img.alt = `${previewDisplayName} preview`;
 					previewBox.appendChild(img);
 				} else {
 					const emptyMsg = document.createElement('span');
@@ -1572,15 +1918,18 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 
 				const restoreBtn = new QPushButton('Restore');
 				restoreBtn.element.prepend(vbIconEl('snapshot_restore_32px.png', 16));
-				const canRestore = Boolean(
-					selectedSnap && ((session && selectedSnap.stateBytes) || selectedSnap.stateUrl)
-				);
+				const canRestore = Boolean(selectedSnap && (selectedSnap.stateBytes || selectedSnap.stateUrl));
 				restoreBtn.setEnabled(canRestore);
 				restoreBtn.clicked.connect(() => {
 					if (!selectedSnap) return;
+					vibeBoxStore.clearDiscardedSavedState(vm.id);
 					if (selectedSnap.stateBytes) {
-						if (!session) return;
 						const bytes = selectedSnap.stateBytes;
+						if (!session) {
+							statusBar.showMessage(`Starting "${vm.name}" from "${selectedSnap.name}"...`);
+							startVm(vm.id, { restoreSnapshotBytes: bytes.slice(0) });
+							return;
+						}
 						restoreBtn.setEnabled(false);
 						void (async () => {
 							try {
@@ -1595,9 +1944,10 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 						return;
 					}
 					if (selectedSnap.stateUrl) {
+						vibeBoxStore.clearSuspendedState(vm.id);
 						if (!session) {
 							statusBar.showMessage(`Starting "${vm.name}" from "${selectedSnap.name}"...`);
-							startVm(vm.id);
+							startVm(vm.id, { cold: false });
 							return;
 						}
 						const url = selectedSnap.stateUrl;
@@ -1709,7 +2059,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 
 				if (!session) {
 					const note = new QLabel(
-						`"${vm.name}" is currently ${stateLabel(vibeBoxStore.getState(vm.id))}. Start it to view live telemetry.`
+						`"${cleanVmDisplayName(vm.name)}" is currently ${stateLabel(vibeBoxStore.getState(vm.id))}. Start it to view live telemetry.`
 					);
 					pane.appendChild(note.element);
 					host.appendChild(pane);
@@ -1759,7 +2109,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 				const osIc = vbIconEl(vbOsIconFile(vm.osFamily), 28);
 				const title = document.createElement('div');
 				title.className = 'vibebox-vm-header-title';
-				title.textContent = vm.name;
+				title.textContent = cleanVmDisplayName(vm.name);
 				const stateRow = document.createElement('span');
 				stateRow.className = 'vibebox-vm-header-state';
 				stateRow.append(vbIconEl(vbStateIconFile(state), 16), document.createTextNode(stateLabel(state)));
@@ -2219,7 +2569,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 				} else {
 					for (const [vmId, session] of runningSessions) {
 						const stats = session.getStats();
-						const vmName = vibeBoxStore.getVm(vmId)?.name ?? session.config.name;
+						const vmName = cleanVmDisplayName(vibeBoxStore.getVm(vmId)?.name ?? session.config.name);
 						const tr = document.createElement('tr');
 						const cols = [
 							vmName,
@@ -2281,7 +2631,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 					statusBar.showMessage(`VM Activity Overview | ${runningCount} running / ${totalVms} total VMs`);
 				} else if (vm) {
 					statusBar.showMessage(
-						`${vm.name} (${stateLabel(vibeBoxStore.getState(vm.id))}) | ${runningCount} running / ${totalVms} total VMs`
+						`${cleanVmDisplayName(vm.name)} (${stateLabel(vibeBoxStore.getState(vm.id))}) | ${runningCount} running / ${totalVms} total VMs`
 					);
 				} else {
 					statusBar.showMessage(`vibeBox Ready | ${runningCount} running / ${totalVms} total VMs`);

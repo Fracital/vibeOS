@@ -146,7 +146,9 @@ const LOC = {
 	MEM_PHYS: 21,
 	MEM_VPN: 22,
 	SAVED_EFLAGS: 23,
-	EXTRA_LOCALS: 23,
+	CACHE_R_VPN: 24,
+	CACHE_R_PHYS: 25,
+	EXTRA_LOCALS: 25,
 } as const;
 
 const REG_BASE = LOC.EAX;
@@ -213,13 +215,47 @@ interface DecodedModRm16 {
 	dispOnly: boolean;
 }
 
+interface BranchHint {
+	offset: number;
+	likely: 0 | 1;
+}
+
 class WasmEmitter {
 	readonly code: number[] = [];
+	readonly branchHints: BranchHint[] = [];
 	readonly stateBase: number;
 	hasCall = false;
 
 	constructor(stateBase = 0) {
 		this.stateBase = stateBase >>> 0;
+	}
+
+	ifHint(blockType: number, likely: 0 | 1): void {
+		this.branchHints.push({ offset: this.code.length, likely });
+		this.code.push(WASM.IF, blockType);
+	}
+
+	brIfHint(depth: number, likely: 0 | 1): void {
+		this.branchHints.push({ offset: this.code.length, likely });
+		this.code.push(WASM.BR_IF);
+		pushU32Leb(this.code, depth);
+	}
+
+	truncate(codeLen: number): void {
+		this.code.length = codeLen;
+		while (this.branchHints.length > 0 && this.branchHints[this.branchHints.length - 1].offset >= codeLen) {
+			this.branchHints.pop();
+		}
+	}
+
+	appendEmitter(other: WasmEmitter): void {
+		const baseOffset = this.code.length;
+		const src = other.code;
+		for (let i = 0; i < src.length; i++) this.code.push(src[i]);
+		const hints = other.branchHints;
+		for (let i = 0; i < hints.length; i++) {
+			this.branchHints.push({ offset: baseOffset + hints[i].offset, likely: hints[i].likely });
+		}
 	}
 
 	localGet(idx: number): void {
@@ -314,8 +350,7 @@ class WasmEmitter {
 			this.i32Const(ramSize - width + 1 - 0x100000);
 			this.op(WASM.I32_LT_U);
 			this.op(WASM.I32_OR);
-			this.op(WASM.IF);
-			this.code.push(WASM.TYPE_I32);
+			this.ifHint(WASM.TYPE_I32, 1);
 			this.localGet(LOC.MEM_ADDR);
 			this.i32LoadMem(loadOp, 0, 0);
 			this.op(WASM.ELSE);
@@ -325,7 +360,7 @@ class WasmEmitter {
 			return;
 		}
 
-		// Paged inline TLB fast path.
+		// Paged inline TLB fast path with single-entry local data TLB cache.
 		const reqMask = TLB_FLAG_DIRECT_RAM | (isUser ? TLB_FLAG_USER : 0);
 		this.op(WASM.BLOCK);
 		this.code.push(WASM.TYPE_I32); // $done (result i32)
@@ -338,15 +373,29 @@ class WasmEmitter {
 			this.op(WASM.I32_AND);
 			this.i32Const(0x1000 - width);
 			this.op(WASM.I32_GT_U);
-			this.op(WASM.BR_IF);
-			pushU32Leb(this.code, 0); // br_if $slow
+			this.brIfHint(0, 0); // br_if $slow (unlikely)
 		}
 
-		// vpn = lin >>> 12; slot = vpn & 0xFFF; check tlbTag[slot] === vpn
+		// vpn = lin >>> 12; check 1-entry local TLB cache first
 		this.localGet(LOC.MEM_ADDR);
 		this.i32Const(12);
 		this.op(WASM.I32_SHR_U);
 		this.localTee(LOC.MEM_VPN);
+		this.localGet(LOC.CACHE_R_VPN);
+		this.op(WASM.I32_EQ);
+		this.ifHint(WASM.BLOCK_VOID, 1);
+		this.localGet(LOC.CACHE_R_PHYS);
+		this.localGet(LOC.MEM_ADDR);
+		this.i32Const(0xFFF);
+		this.op(WASM.I32_AND);
+		this.op(WASM.I32_OR);
+		this.i32LoadMem(loadOp, 0, 0);
+		this.op(WASM.BR);
+		pushU32Leb(this.code, 2); // br $done with loaded i32
+		this.op(WASM.END);
+
+		// Local cache miss: slot = vpn & 0xFFF; check tlbTag[slot] === vpn
+		this.localGet(LOC.MEM_VPN);
 		this.i32Const(0xFFF);
 		this.op(WASM.I32_AND);
 		this.localTee(LOC.MEM_PHYS); // MEM_PHYS = slot
@@ -355,8 +404,7 @@ class WasmEmitter {
 		this.i32LoadMem(WASM.I32_LOAD, 0x02, metaBase + WASM_META_TLB_TAG_OFF);
 		this.localGet(LOC.MEM_VPN);
 		this.op(WASM.I32_NE);
-		this.op(WASM.BR_IF);
-		pushU32Leb(this.code, 0);
+		this.brIfHint(0, 0);
 
 		// check (tlbFlags[slot] & reqMask) === reqMask
 		this.localGet(LOC.MEM_PHYS);
@@ -365,14 +413,16 @@ class WasmEmitter {
 		this.op(WASM.I32_AND);
 		this.i32Const(reqMask);
 		this.op(WASM.I32_NE);
-		this.op(WASM.BR_IF);
-		pushU32Leb(this.code, 0);
+		this.brIfHint(0, 0);
 
-		// HIT: phys = tlbPhys[slot] | (lin & 0xFFF); direct WASM load
+		// HIT: update local TLB cache and direct WASM load
+		this.localGet(LOC.MEM_VPN);
+		this.localSet(LOC.CACHE_R_VPN);
 		this.localGet(LOC.MEM_PHYS);
 		this.i32Const(2);
 		this.op(WASM.I32_SHL);
 		this.i32LoadMem(WASM.I32_LOAD, 0x02, metaBase + WASM_META_TLB_PHYS_OFF);
+		this.localTee(LOC.CACHE_R_PHYS);
 		this.localGet(LOC.MEM_ADDR);
 		this.i32Const(0xFFF);
 		this.op(WASM.I32_AND);
@@ -385,6 +435,8 @@ class WasmEmitter {
 		this.emitSpillState(LOC.EFLAGS, instrEip);
 		this.localGet(LOC.MEM_ADDR);
 		this.call(impFn);
+		this.i32Const(-1);
+		this.localSet(LOC.CACHE_R_VPN);
 		this.op(WASM.END); // end $done
 	}
 
@@ -425,8 +477,7 @@ class WasmEmitter {
 			this.i32Const(ramSize - width + 1 - 0x100000);
 			this.op(WASM.I32_LT_U);
 			this.op(WASM.I32_OR);
-			this.op(WASM.IF);
-			this.code.push(WASM.BLOCK_VOID);
+			this.ifHint(WASM.BLOCK_VOID, 1);
 
 			// In direct RAM range: check jitCodePages[addr >>> 12] === 0 (and same-page if width > 1)
 			this.localGet(LOC.MEM_ADDR);
@@ -442,8 +493,7 @@ class WasmEmitter {
 				this.op(WASM.I32_LE_U);
 				this.op(WASM.I32_AND);
 			}
-			this.op(WASM.IF);
-			this.code.push(WASM.BLOCK_VOID);
+			this.ifHint(WASM.BLOCK_VOID, 1);
 			this.localGet(LOC.MEM_ADDR);
 			this.localGet(LOC.MEM_VAL);
 			this.i32StoreMem(storeOp, 0, 0);
@@ -477,8 +527,7 @@ class WasmEmitter {
 			this.op(WASM.I32_AND);
 			this.i32Const(0x1000 - width);
 			this.op(WASM.I32_GT_U);
-			this.op(WASM.BR_IF);
-			pushU32Leb(this.code, 0);
+			this.brIfHint(0, 0);
 		}
 
 		// vpn = lin >>> 12; slot = vpn & 0xFFF; check tlbTag[slot] === vpn
@@ -494,8 +543,7 @@ class WasmEmitter {
 		this.i32LoadMem(WASM.I32_LOAD, 0x02, metaBase + WASM_META_TLB_TAG_OFF);
 		this.localGet(LOC.MEM_VPN);
 		this.op(WASM.I32_NE);
-		this.op(WASM.BR_IF);
-		pushU32Leb(this.code, 0);
+		this.brIfHint(0, 0);
 
 		// check (tlbFlags[slot] & reqMask) === reqMask
 		this.localGet(LOC.MEM_PHYS);
@@ -504,8 +552,7 @@ class WasmEmitter {
 		this.op(WASM.I32_AND);
 		this.i32Const(reqMask);
 		this.op(WASM.I32_NE);
-		this.op(WASM.BR_IF);
-		pushU32Leb(this.code, 0);
+		this.brIfHint(0, 0);
 
 		// physPage = tlbPhys[slot]; check jitCodePages[physPage >>> 12] === 0
 		this.localGet(LOC.MEM_PHYS);
@@ -516,8 +563,7 @@ class WasmEmitter {
 		this.i32Const(12);
 		this.op(WASM.I32_SHR_U);
 		this.i32LoadMem(WASM.I32_LOAD8_U, 0, metaBase + WASM_META_JIT_PAGES_OFF);
-		this.op(WASM.BR_IF);
-		pushU32Leb(this.code, 0);
+		this.brIfHint(0, 0);
 
 		// HIT: direct WASM store to physPage | (lin & 0xFFF)
 		this.localGet(LOC.MEM_PHYS);
@@ -535,6 +581,8 @@ class WasmEmitter {
 		this.localGet(LOC.MEM_ADDR);
 		this.localGet(LOC.MEM_VAL);
 		this.call(impFn);
+		this.i32Const(-1);
+		this.localSet(LOC.CACHE_R_VPN);
 		this.op(WASM.END); // end $done
 	}
 
@@ -1004,8 +1052,7 @@ class WasmEmitter {
 		this.i32Const(0x1F);
 		this.op(WASM.I32_AND);
 		this.localTee(LOC.TMP_B);
-		this.op(WASM.IF);
-		this.code.push(WASM.BLOCK_VOID);
+		this.ifHint(WASM.BLOCK_VOID, 1);
 
 		if (shiftOp === 4 || shiftOp === 6) {
 			// SHL
@@ -1228,7 +1275,12 @@ class WasmEmitter {
 	}
 }
 
-function buildWasmModuleBytes(bodyCode: number[], memPages: number, memShared: boolean): Uint8Array {
+function buildWasmModuleBytes(
+	bodyCode: number[],
+	memPages: number,
+	memShared: boolean,
+	branchHints?: readonly BranchHint[],
+): Uint8Array {
 	const out: number[] = [
 		0x00, 0x61, 0x73, 0x6D, // \0asm
 		0x01, 0x00, 0x00, 0x00, // version 1
@@ -1277,12 +1329,28 @@ function buildWasmModuleBytes(bodyCode: number[], memPages: number, memShared: b
 	expSec.push(0x00, 6);
 	pushSection(out, 7, expSec);
 
+	// Locals header: 1 local declaration group: EXTRA_LOCALS of type i32
+	const localsHeader: number[] = [];
+	pushU32Leb(localsHeader, 1);
+	pushU32Leb(localsHeader, LOC.EXTRA_LOCALS);
+	localsHeader.push(WASM.TYPE_I32);
+
+	// Custom section (id=0): metadata.code.branch_hint (must precede Code section)
+	if (branchHints && branchHints.length > 0) {
+		const hintSec: number[] = [];
+		pushAscii(hintSec, 'metadata.code.branch_hint');
+		pushU32Leb(hintSec, 1); // 1 function
+		pushU32Leb(hintSec, 6); // func_idx = 6 (after 6 imported fns r8..w32)
+		pushU32Leb(hintSec, branchHints.length);
+		for (let i = 0; i < branchHints.length; i++) {
+			pushU32Leb(hintSec, localsHeader.length + branchHints[i].offset);
+			hintSec.push(1, branchHints[i].likely);
+		}
+		pushSection(out, 0, hintSec);
+	}
+
 	// Code section (id=10)
-	const funcBody: number[] = [];
-	// 1 local declaration group: EXTRA_LOCALS of type i32
-	pushU32Leb(funcBody, 1);
-	pushU32Leb(funcBody, LOC.EXTRA_LOCALS);
-	funcBody.push(WASM.TYPE_I32);
+	const funcBody: number[] = [...localsHeader];
 	for (let i = 0; i < bodyCode.length; i++) funcBody.push(bodyCode[i]);
 	funcBody.push(WASM.END);
 
@@ -1300,6 +1368,7 @@ export interface CompiledDosBlock {
 	startEip: number;
 	endEip: number;
 	physPage: number;
+	fastSlot: number;
 	instrCount: number;
 	isSelfLoop: boolean;
 	is32: boolean;
@@ -1364,11 +1433,13 @@ export class DosWasmJit {
 	private readonly pagedUserImports: WebAssembly.Imports;
 
 	private readonly blocks = new Map<number, CompiledDosBlock>();
+	private readonly blocksByPage = new Map<number, Set<CompiledDosBlock>>();
 	private readonly fastBlocks: (CompiledDosBlock | null)[] = new Array<CompiledDosBlock | null>(FAST_TABLE_SIZE).fill(null);
 	private readonly hitCounts = new Uint16Array(FAST_TABLE_SIZE);
 	private readonly uncompilable = new Set<number>();
 
 	private lastSmcVersion = 0;
+	private smcInvalidatedInRun = false;
 
 	enabled = true;
 	hotThreshold = HOT_THRESHOLD;
@@ -1412,15 +1483,60 @@ export class DosWasmJit {
 
 		const mem = this.memory;
 		const mmu = this.mmu;
+		const handlePhysSmc = (addr: number, width: number, prevVer: number): void => {
+			if (mem.smcVersion === prevVer) return;
+			const pa = mem.a20Enabled ? (addr >>> 0) : ((addr & 0xFFEFFFFF) >>> 0);
+			const p0 = (pa & 0xFFFFF000) >>> 0;
+			const p1 = ((pa + width - 1) & 0xFFFFF000) >>> 0;
+			this.invalidatePage(p0);
+			if (p1 !== p0) this.invalidatePage(p1);
+			this.lastSmcVersion = mem.smcVersion;
+			this.smcInvalidatedInRun = true;
+		};
+		const handlePagedSmc = (lin: number, width: number, prevVer: number): void => {
+			if (mem.smcVersion === prevVer) return;
+			const a0 = lin >>> 0;
+			const a1 = (a0 + width - 1) >>> 0;
+			const vpn0 = a0 >>> 12;
+			const vpn1 = a1 >>> 12;
+			const slot0 = vpn0 & 0xFFF;
+			if (mmu.tlbTag[slot0] === vpn0) {
+				const p0 = (mmu.tlbPhys[slot0] & 0xFFFFF000) >>> 0;
+				this.invalidatePage(p0);
+				if (vpn1 !== vpn0) {
+					const slot1 = vpn1 & 0xFFF;
+					if (mmu.tlbTag[slot1] === vpn1) {
+						const p1 = (mmu.tlbPhys[slot1] & 0xFFFFF000) >>> 0;
+						if (p1 !== p0) this.invalidatePage(p1);
+					} else {
+						return; // leave lastSmcVersion stale for full flush fallback
+					}
+				}
+				this.lastSmcVersion = mem.smcVersion;
+				this.smcInvalidatedInRun = true;
+			}
+		};
 		this.physImports = {
 			env: {
 				memory: this.wasmMem,
 				r8: (a: number) => mem.readPhysFast8(a >>> 0),
 				r16: (a: number) => mem.readPhysFast16(a >>> 0),
 				r32: (a: number) => mem.readPhysFast32(a >>> 0) | 0,
-				w8: (a: number, v: number) => mem.writePhysFast8(a >>> 0, v),
-				w16: (a: number, v: number) => mem.writePhysFast16(a >>> 0, v),
-				w32: (a: number, v: number) => mem.writePhysFast32(a >>> 0, v >>> 0),
+				w8: (a: number, v: number) => {
+					const prev = mem.smcVersion;
+					mem.writePhysFast8(a >>> 0, v);
+					handlePhysSmc(a, 1, prev);
+				},
+				w16: (a: number, v: number) => {
+					const prev = mem.smcVersion;
+					mem.writePhysFast16(a >>> 0, v);
+					handlePhysSmc(a, 2, prev);
+				},
+				w32: (a: number, v: number) => {
+					const prev = mem.smcVersion;
+					mem.writePhysFast32(a >>> 0, v >>> 0);
+					handlePhysSmc(a, 4, prev);
+				},
 			},
 		};
 		this.pagedImports = {
@@ -1429,9 +1545,21 @@ export class DosWasmJit {
 				r8: (a: number) => mmu.readLinear8(a >>> 0, false),
 				r16: (a: number) => mmu.readLinear16(a >>> 0, false),
 				r32: (a: number) => mmu.readLinear32(a >>> 0, false) | 0,
-				w8: (a: number, v: number) => mmu.writeLinear8(a >>> 0, v, false),
-				w16: (a: number, v: number) => mmu.writeLinear16(a >>> 0, v, false),
-				w32: (a: number, v: number) => mmu.writeLinear32(a >>> 0, v >>> 0, false),
+				w8: (a: number, v: number) => {
+					const prev = mem.smcVersion;
+					mmu.writeLinear8(a >>> 0, v, false);
+					handlePagedSmc(a, 1, prev);
+				},
+				w16: (a: number, v: number) => {
+					const prev = mem.smcVersion;
+					mmu.writeLinear16(a >>> 0, v, false);
+					handlePagedSmc(a, 2, prev);
+				},
+				w32: (a: number, v: number) => {
+					const prev = mem.smcVersion;
+					mmu.writeLinear32(a >>> 0, v >>> 0, false);
+					handlePagedSmc(a, 4, prev);
+				},
 			},
 		};
 		this.pagedUserImports = {
@@ -1440,16 +1568,58 @@ export class DosWasmJit {
 				r8: (a: number) => mmu.readLinear8(a >>> 0, true),
 				r16: (a: number) => mmu.readLinear16(a >>> 0, true),
 				r32: (a: number) => mmu.readLinear32(a >>> 0, true) | 0,
-				w8: (a: number, v: number) => mmu.writeLinear8(a >>> 0, v, true),
-				w16: (a: number, v: number) => mmu.writeLinear16(a >>> 0, v, true),
-				w32: (a: number, v: number) => mmu.writeLinear32(a >>> 0, v >>> 0, true),
+				w8: (a: number, v: number) => {
+					const prev = mem.smcVersion;
+					mmu.writeLinear8(a >>> 0, v, true);
+					handlePagedSmc(a, 1, prev);
+				},
+				w16: (a: number, v: number) => {
+					const prev = mem.smcVersion;
+					mmu.writeLinear16(a >>> 0, v, true);
+					handlePagedSmc(a, 2, prev);
+				},
+				w32: (a: number, v: number) => {
+					const prev = mem.smcVersion;
+					mmu.writeLinear32(a >>> 0, v >>> 0, true);
+					handlePagedSmc(a, 4, prev);
+				},
 			},
 		};
+	}
+
+	private trackBlockPage(block: CompiledDosBlock): void {
+		let set = this.blocksByPage.get(block.physPage);
+		if (!set) {
+			set = new Set<CompiledDosBlock>();
+			this.blocksByPage.set(block.physPage, set);
+		}
+		set.add(block);
+	}
+
+	invalidatePage(physPage: number): void {
+		const page = (physPage & 0xFFFFF000) >>> 0;
+		const set = this.blocksByPage.get(page);
+		if (set) {
+			for (const block of set) {
+				this.blocks.delete(block.key);
+				if (this.fastBlocks[block.fastSlot] === block) {
+					this.fastBlocks[block.fastSlot] = null;
+				}
+			}
+			this.blocksByPage.delete(page);
+			this.stats.cacheFlushes++;
+		}
+		this.uncompilable.clear();
+		const pageIdx = page >>> 12;
+		if (pageIdx < this.memory.jitCodePages.length) {
+			this.memory.jitCodePages[pageIdx] = 0;
+		}
 	}
 
 	clearCache(): void {
 		if (this.blocks.size > 0 || this.uncompilable.size > 0) {
 			this.blocks.clear();
+			this.blocksByPage.clear();
 			this.fastBlocks.fill(null);
 			this.hitCounts.fill(0);
 			this.uncompilable.clear();
@@ -1517,6 +1687,7 @@ export class DosWasmJit {
 			this.clearCache();
 		}
 		this.blocks.set(key, block);
+		this.trackBlockPage(block);
 		this.fastBlocks[slot] = block;
 		this.memory.markJitCodePage(
 			block.physPage + ((csBase + startEip) & 0xFFF),
@@ -1615,6 +1786,7 @@ export class DosWasmJit {
 			if (maxIters <= 0) break;
 
 			let executed: number;
+			this.smcInvalidatedInRun = false;
 			try {
 				executed = block.fn(maxIters) >>> 0;
 			} catch (err) {
@@ -1644,6 +1816,9 @@ export class DosWasmJit {
 
 			if (this.memory.smcVersion !== this.lastSmcVersion) {
 				this.clearCache();
+				break;
+			}
+			if (this.smcInvalidatedInRun) {
 				break;
 			}
 			if (remaining <= 0 || cpu.halted || cpu.terminated) break;
@@ -1885,6 +2060,7 @@ export class DosWasmJit {
 			if (block) {
 				const slot = ((item.eip ^ (item.eip >>> 12) ^ (item.csBase >>> 4)) & FAST_TABLE_MASK);
 				this.blocks.set(key, block);
+				this.trackBlockPage(block);
 				this.fastBlocks[slot] = block;
 				this.memory.markJitCodePage(
 					block.physPage + ((item.csBase + item.eip) & 0xFFF),
@@ -2747,12 +2923,12 @@ export class DosWasmJit {
 					const m = decodeModRm32();
 					if (!m || (m.reg !== 4 && m.reg !== 5 && m.reg !== 6 && m.reg !== 7)) {
 						cursor = instrStartCursor;
-						body.code.length = codeMark;
+						body.truncate(codeMark);
 						break;
 					}
 					let imm = 1;
 					if (op === 0xC1) {
-						if (cursor + 1 > maxBytes) { cursor = instrStartCursor; body.code.length = codeMark; break; }
+						if (cursor + 1 > maxBytes) { cursor = instrStartCursor; body.truncate(codeMark); break; }
 						imm = readU8();
 					}
 					emitLoadRm32(m);
@@ -2778,7 +2954,7 @@ export class DosWasmJit {
 					const m = decodeModRm32();
 					if (!m || (m.reg !== 2 && m.reg !== 3)) {
 						cursor = instrStartCursor;
-						body.code.length = codeMark;
+						body.truncate(codeMark);
 						break;
 					}
 					if (m.reg === 2) {
@@ -2865,7 +3041,7 @@ export class DosWasmJit {
 					}
 
 					cursor = instrStartCursor;
-					body.code.length = codeMark;
+					body.truncate(codeMark);
 					break;
 				}
 
@@ -2979,7 +3155,7 @@ export class DosWasmJit {
 
 				// Unsupported 32-bit opcode: end block before this instruction.
 				cursor = instrStartCursor;
-				body.code.length = codeMark;
+				body.truncate(codeMark);
 				break;
 			} else {
 				// ---- 16-bit Real Mode ----
@@ -3271,7 +3447,7 @@ export class DosWasmJit {
 
 				// Unsupported 16-bit opcode
 				cursor = instrStartCursor;
-				body.code.length = codeMark;
+				body.truncate(codeMark);
 				break;
 			}
 		}
@@ -3288,7 +3464,6 @@ export class DosWasmJit {
 		if (!isSelfLoop && (!is32 || instrCount < 4)) return null;
 
 		const endEip = is32 ? ((startEip + cursor) >>> 0) : ((startEip + cursor) & 0xFFFF);
-		const bodyCode = body.code;
 
 		// Assemble full function: prologue (load state) + body (or self-loop) + epilogue (store state)
 		const full = new WasmEmitter(stateBase);
@@ -3303,6 +3478,10 @@ export class DosWasmJit {
 			full.localSet(LOC.DS_BASE);
 			full.i32LoadState(STATE_OFF.SS_BASE);
 			full.localSet(LOC.SS_BASE);
+		}
+		if (isPaged && inlineMem) {
+			full.i32Const(-1);
+			full.localSet(LOC.CACHE_R_VPN);
 		}
 
 		if (isSelfLoop) {
@@ -3322,7 +3501,7 @@ export class DosWasmJit {
 
 			full.op(WASM.LOOP);
 			full.code.push(WASM.BLOCK_VOID);
-			for (let i = 0; i < bodyCode.length; i++) full.code.push(bodyCode[i]);
+			full.appendEmitter(body);
 			full.localSet(LOC.TMP_SCRATCH); // branch condition (0 or 1)
 
 			full.localGet(LOC.ITERS);
@@ -3331,14 +3510,12 @@ export class DosWasmJit {
 			full.localSet(LOC.ITERS);
 
 			full.localGet(LOC.TMP_SCRATCH);
-			full.op(WASM.IF);
-			full.code.push(WASM.BLOCK_VOID);
+			full.ifHint(WASM.BLOCK_VOID, 1);
 			// Branch taken: if ITERS < MAX_ITERS, continue loop (br 1 jumps to LOOP)
 			full.localGet(LOC.ITERS);
 			full.localGet(LOC.MAX_ITERS);
 			full.op(WASM.I32_LT_S);
-			full.op(WASM.BR_IF);
-			pushU32Leb(full.code, 1);
+			full.brIfHint(1, 1);
 			// Budget exhausted while branch taken -> resume at startEip
 			full.i32Const(startEip | 0);
 			full.localSet(LOC.NEXT_EIP);
@@ -3357,7 +3534,7 @@ export class DosWasmJit {
 			full.i32Const(instrCount);
 			full.op(WASM.I32_MUL);
 		} else {
-			for (let i = 0; i < bodyCode.length; i++) full.code.push(bodyCode[i]);
+			full.appendEmitter(body);
 			if (!terminated) {
 				full.i32Const(endEip | 0);
 				full.localSet(LOC.NEXT_EIP);
@@ -3372,7 +3549,7 @@ export class DosWasmJit {
 		}
 
 		try {
-			const bytes = buildWasmModuleBytes(full.code, this.memPages, this.memShared);
+			const bytes = buildWasmModuleBytes(full.code, this.memPages, this.memShared, full.branchHints);
 			const mod = new WebAssembly.Module(bytes as unknown as BufferSource);
 			const imports = isPaged
 				? (isUser ? this.pagedUserImports : this.pagedImports)
@@ -3384,6 +3561,7 @@ export class DosWasmJit {
 				startEip,
 				endEip,
 				physPage,
+				fastSlot: ((startEip ^ (startEip >>> 12) ^ (csBase >>> 4)) & FAST_TABLE_MASK),
 				instrCount,
 				isSelfLoop,
 				is32,

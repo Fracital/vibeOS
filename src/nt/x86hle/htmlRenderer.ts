@@ -8,6 +8,7 @@ import {
 	isHelperWin32Window,
 	isSecondaryTopLevelWin32Window,
 	selectPrimaryWin32Window,
+	type Win32ContextMenuSnapshot,
 	type Win32MenuItemSnapshot,
 	type Win32MenuSnapshot,
 	type Win32MessageBoxEvent,
@@ -85,6 +86,7 @@ const MB_RETRYCANCEL = 0x0005;
 const STYLE_ELEMENT_ID = 'vibeos-win32-html-renderer-styles';
 
 export type Win32HtmlTheme = 'win2k' | 'wine';
+export type Win32WindowsTheme = 'luna-blue' | 'classic' | 'aero' | 'fluent10' | 'mica11';
 
 export interface Win32MenuItemExtended extends Win32MenuItemSnapshot {
 	subItems?: Win32MenuItemExtended[];
@@ -101,6 +103,7 @@ export interface Win32SecondaryWindowHost {
 
 export interface Win32HtmlRendererOptions {
 	theme?: Win32HtmlTheme;
+	winTheme?: Win32WindowsTheme;
 	embedded?: boolean;
 	onHostMessage?: (msg: X86HleHostMessage) => void;
 	onTitleChange?: (title: string) => void;
@@ -125,6 +128,12 @@ interface CachedFramebuffer {
 	width: number;
 	height: number;
 	rgba: Uint8ClampedArray;
+}
+
+interface ChildCanvasRecord {
+	canvas: HTMLCanvasElement;
+	ctx: CanvasRenderingContext2D | null;
+	imageData: ImageData | null;
 }
 
 interface WindowDomRecord {
@@ -394,9 +403,12 @@ const RENDERER_CSS = `
 }
 .w32-menu-top {
 	position: relative;
-	padding: 2px 6px;
+	display: inline-flex;
+	align-items: center;
+	height: 100%;
+	padding: 0 6px;
 	font-size: 11px;
-	line-height: 13px;
+	line-height: 1;
 	color: #000000;
 	cursor: default;
 	white-space: nowrap;
@@ -773,9 +785,582 @@ const RENDERER_CSS = `
 		var(--w32-light) 4px
 	);
 }
+.w32-progress {
+	background: #ffffff;
+	border-top: 1px solid var(--w32-shadow);
+	border-left: 1px solid var(--w32-shadow);
+	border-right: 1px solid var(--w32-light);
+	border-bottom: 1px solid var(--w32-light);
+	padding: 1px;
+	overflow: hidden;
+	box-sizing: border-box;
+}
+.w32-progress-fill {
+	height: 100%;
+	width: 0%;
+	background: linear-gradient(180deg, #5be468 0%, #28c139 45%, #1ea62e 55%, #37d247 100%);
+	transition: width 40ms linear;
+}
+.w32-desktop[data-win-theme="classic"] .w32-progress-fill {
+	background: repeating-linear-gradient(90deg, #000080 0px, #000080 8px, transparent 8px, transparent 10px);
+}
+.w32-updown {
+	display: flex;
+	flex-direction: column;
+	background: var(--w32-face);
+	box-sizing: border-box;
+}
+.w32-updown-btn {
+	flex: 1;
+	padding: 0;
+	margin: 0;
+	border-top: 1px solid var(--w32-light);
+	border-left: 1px solid var(--w32-light);
+	border-right: 1px solid var(--w32-dkshadow);
+	border-bottom: 1px solid var(--w32-dkshadow);
+	background: var(--w32-face);
+	color: #000000;
+	font-size: 7px;
+	line-height: 1;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	cursor: default;
+	user-select: none;
+}
+.w32-updown-btn:active {
+	border-top-color: var(--w32-dkshadow);
+	border-left-color: var(--w32-dkshadow);
+	border-right-color: var(--w32-light);
+	border-bottom-color: var(--w32-light);
+}
+.w32-header {
+	display: flex;
+	align-items: stretch;
+	background: var(--w32-face);
+	border-bottom: 1px solid var(--w32-shadow);
+	overflow: hidden;
+	box-sizing: border-box;
+}
+.w32-header-item {
+	padding: 2px 6px;
+	font-size: 11px;
+	color: #000000;
+	border-right: 1px solid var(--w32-shadow);
+	box-shadow: inset 1px 1px 0 var(--w32-light), inset -1px 0 0 var(--w32-light);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	flex-shrink: 0;
+}
+
+/* =========================================================================
+   Pixel-perfect Windows scrollbars (Luna Blue, Classic, Aero, Fluent 10, Mica 11)
+   Applies to both .w32-scrollbar controls and native scrollable Win32 elements
+   ========================================================================= */
 .w32-scrollbar {
-	background: var(--w32-hilight);
-	border: 1px solid var(--w32-shadow);
+	display: flex;
+	flex-direction: row;
+	align-items: stretch;
+	box-sizing: border-box;
+	user-select: none;
+	touch-action: none;
+	background: linear-gradient(180deg, #f3f1ec 0%, #fdfdfb 100%);
+}
+.w32-scrollbar.w32-sb-vert {
+	flex-direction: column;
+	background: linear-gradient(90deg, #f3f1ec 0%, #fdfdfb 100%);
+}
+.w32-sb-btn {
+	width: 17px;
+	height: 17px;
+	flex-shrink: 0;
+	padding: 0;
+	margin: 0;
+	border: 1px solid #88ace8;
+	border-radius: 2px;
+	background: linear-gradient(180deg, #dae7fd 0%, #c1d5f8 48%, #a0c2f7 100%);
+	box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.85);
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	cursor: default;
+	position: relative;
+}
+.w32-sb-btn:hover {
+	background: linear-gradient(180deg, #edf4ff 0%, #d5e6fe 50%, #b8d3fb 100%);
+}
+.w32-sb-btn:active {
+	background: linear-gradient(180deg, #88b0f0 0%, #a2c3f6 100%);
+}
+.w32-sb-btn::after {
+	content: '';
+	width: 0;
+	height: 0;
+	display: block;
+}
+.w32-sb-vert .w32-sb-dec::after {
+	border-left: 4px solid transparent;
+	border-right: 4px solid transparent;
+	border-bottom: 5px solid #4d6185;
+}
+.w32-sb-vert .w32-sb-inc::after {
+	border-left: 4px solid transparent;
+	border-right: 4px solid transparent;
+	border-top: 5px solid #4d6185;
+}
+.w32-sb-horz .w32-sb-dec::after {
+	border-top: 4px solid transparent;
+	border-bottom: 4px solid transparent;
+	border-right: 5px solid #4d6185;
+}
+.w32-sb-horz .w32-sb-inc::after {
+	border-top: 4px solid transparent;
+	border-bottom: 4px solid transparent;
+	border-left: 5px solid #4d6185;
+}
+.w32-sb-track {
+	flex: 1;
+	position: relative;
+	min-width: 0;
+	min-height: 0;
+}
+.w32-sb-thumb {
+	position: absolute;
+	box-sizing: border-box;
+	border: 1px solid #88ace8;
+	border-radius: 2px;
+	background-color: #b4cdf8;
+	background-image:
+		url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='9' height='9'%3E%3Cpath d='M1 2h7M1 5h7M1 8h7' stroke='%236c8ec9' stroke-width='1'/%3E%3Cpath d='M1 1h7M1 4h7M1 7h7' stroke='%23eef5ff' stroke-width='1'/%3E%3C/svg%3E"),
+		linear-gradient(90deg, #d7e5fd 0%, #c1d5f8 45%, #a0c2f7 100%);
+	background-repeat: no-repeat, no-repeat;
+	background-position: center, center;
+	box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.8);
+}
+.w32-sb-horz .w32-sb-thumb {
+	top: 0;
+	bottom: 0;
+	background-image:
+		url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='9' height='9'%3E%3Cpath d='M2 1v7M5 1v7M8 1v7' stroke='%236c8ec9' stroke-width='1'/%3E%3Cpath d='M1 1v7M4 1v7M7 1v7' stroke='%23eef5ff' stroke-width='1'/%3E%3C/svg%3E"),
+		linear-gradient(180deg, #d7e5fd 0%, #c1d5f8 45%, #a0c2f7 100%);
+}
+.w32-sb-vert .w32-sb-thumb {
+	left: 0;
+	right: 0;
+}
+.w32-sb-thumb:hover {
+	background-image:
+		url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='9' height='9'%3E%3Cpath d='M1 2h7M1 5h7M1 8h7' stroke='%235b7db8' stroke-width='1'/%3E%3Cpath d='M1 1h7M1 4h7M1 7h7' stroke='%23ffffff' stroke-width='1'/%3E%3C/svg%3E"),
+		linear-gradient(90deg, #e7f0ff 0%, #d5e6fe 45%, #b5d2fc 100%);
+}
+.w32-sb-thumb:active {
+	background-image:
+		url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='9' height='9'%3E%3Cpath d='M1 2h7M1 5h7M1 8h7' stroke='%234d6185' stroke-width='1'/%3E%3Cpath d='M1 1h7M1 4h7M1 7h7' stroke='%23d5e6fe' stroke-width='1'/%3E%3C/svg%3E"),
+		linear-gradient(90deg, #88b0f0 0%, #a0c2f7 100%);
+}
+.w32-scrollbar.w32-sb-disabled {
+	opacity: 0.55;
+	pointer-events: none;
+}
+
+/* Classic 95/98/2000 scrollbar controls */
+.w32-desktop[data-win-theme="classic"] .w32-scrollbar {
+	background:
+		repeating-conic-gradient(#d4d0c8 0% 25%, #ffffff 0% 50%) 0 0 / 2px 2px;
+}
+.w32-desktop[data-win-theme="classic"] .w32-sb-btn {
+	width: 16px;
+	height: 16px;
+	border-radius: 0;
+	border-top: 1px solid #ffffff;
+	border-left: 1px solid #ffffff;
+	border-right: 1px solid #404040;
+	border-bottom: 1px solid #404040;
+	background: #d4d0c8;
+	box-shadow: inset -1px -1px 0 #808080, inset 1px 1px 0 #dfdfdf;
+}
+.w32-desktop[data-win-theme="classic"] .w32-sb-btn:active {
+	border: 1px solid #808080;
+	box-shadow: none;
+}
+.w32-desktop[data-win-theme="classic"] .w32-sb-vert .w32-sb-dec::after { border-bottom-color: #000000; }
+.w32-desktop[data-win-theme="classic"] .w32-sb-vert .w32-sb-inc::after { border-top-color: #000000; }
+.w32-desktop[data-win-theme="classic"] .w32-sb-horz .w32-sb-dec::after { border-right-color: #000000; }
+.w32-desktop[data-win-theme="classic"] .w32-sb-horz .w32-sb-inc::after { border-left-color: #000000; }
+.w32-desktop[data-win-theme="classic"] .w32-sb-thumb {
+	border-radius: 0;
+	border-top: 1px solid #ffffff;
+	border-left: 1px solid #ffffff;
+	border-right: 1px solid #404040;
+	border-bottom: 1px solid #404040;
+	background: #d4d0c8;
+	box-shadow: inset -1px -1px 0 #808080, inset 1px 1px 0 #dfdfdf;
+}
+
+/* Windows 7 Aero scrollbar controls */
+.w32-desktop[data-win-theme="aero"] .w32-scrollbar {
+	background: linear-gradient(90deg, #e7e7e7 0%, #f5f5f5 100%);
+}
+.w32-desktop[data-win-theme="aero"] .w32-sb-btn {
+	border: 1px solid #a7a7a7;
+	border-radius: 2px;
+	background: linear-gradient(180deg, #f7f7f7 0%, #e5e5e5 50%, #d3d3d3 51%, #e2e2e2 100%);
+}
+.w32-desktop[data-win-theme="aero"] .w32-sb-btn:hover {
+	border-color: #3c7fb1;
+	background: linear-gradient(180deg, #eaf6fd 0%, #d9f0fc 50%, #bee6fd 51%, #a7d9f5 100%);
+}
+.w32-desktop[data-win-theme="aero"] .w32-sb-thumb {
+	border: 1px solid #9b9b9b;
+	border-radius: 2px;
+	background-image:
+		url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='9' height='9'%3E%3Cpath d='M1 2h7M1 5h7M1 8h7' stroke='%23787878' stroke-width='1'/%3E%3Cpath d='M1 1h7M1 4h7M1 7h7' stroke='%23ffffff' stroke-width='1'/%3E%3C/svg%3E"),
+		linear-gradient(90deg, #f3f3f3 0%, #e2e2e2 49%, #d1d1d1 50%, #dfdfdf 100%);
+}
+.w32-desktop[data-win-theme="aero"] .w32-sb-thumb:hover {
+	border-color: #3c7fb1;
+	background-image:
+		url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='9' height='9'%3E%3Cpath d='M1 2h7M1 5h7M1 8h7' stroke='%233c7fb1' stroke-width='1'/%3E%3Cpath d='M1 1h7M1 4h7M1 7h7' stroke='%23ffffff' stroke-width='1'/%3E%3C/svg%3E"),
+		linear-gradient(90deg, #e1f2fb 0%, #c8e9fa 49%, #a7d9f5 50%, #bee6fd 100%);
+}
+
+/* Windows 8.1/10 Fluent scrollbar controls */
+.w32-desktop[data-win-theme="fluent10"] .w32-scrollbar {
+	background: #f0f0f0;
+}
+.w32-desktop[data-win-theme="fluent10"] .w32-sb-btn {
+	border: none;
+	border-radius: 0;
+	box-shadow: none;
+	background: #f0f0f0;
+}
+.w32-desktop[data-win-theme="fluent10"] .w32-sb-btn:hover { background: #dadada; }
+.w32-desktop[data-win-theme="fluent10"] .w32-sb-btn:active { background: #606060; }
+.w32-desktop[data-win-theme="fluent10"] .w32-sb-thumb {
+	border: none;
+	border-radius: 0;
+	box-shadow: none;
+	background: #cdcdcd;
+}
+.w32-desktop[data-win-theme="fluent10"] .w32-sb-thumb:hover { background: #a6a6a6; }
+.w32-desktop[data-win-theme="fluent10"] .w32-sb-thumb:active { background: #606060; }
+
+/* Windows 11 Mica scrollbar controls */
+.w32-desktop[data-win-theme="mica11"] .w32-scrollbar {
+	background: transparent;
+	padding: 2px;
+}
+.w32-desktop[data-win-theme="mica11"] .w32-sb-btn {
+	width: 12px;
+	height: 12px;
+	border: none;
+	box-shadow: none;
+	background: transparent;
+	opacity: 0;
+	transition: opacity 120ms ease;
+}
+.w32-desktop[data-win-theme="mica11"] .w32-scrollbar:hover .w32-sb-btn {
+	opacity: 0.75;
+}
+.w32-desktop[data-win-theme="mica11"] .w32-sb-thumb {
+	border: none;
+	border-radius: 6px;
+	box-shadow: none;
+	background: rgba(96, 96, 96, 0.55);
+}
+.w32-desktop[data-win-theme="mica11"] .w32-sb-thumb:hover {
+	background: rgba(96, 96, 96, 0.8);
+}
+
+/* Native scrollable elements: XP Luna Blue (default) */
+.w32-desktop .w32-textarea::-webkit-scrollbar,
+.w32-desktop .w32-listbox::-webkit-scrollbar,
+.w32-desktop .w32-treeview::-webkit-scrollbar,
+.w32-desktop .w32-listview::-webkit-scrollbar,
+.w32-desktop .w32-window::-webkit-scrollbar,
+.w32-desktop .w32-client::-webkit-scrollbar {
+	width: 17px;
+	height: 17px;
+	background: linear-gradient(90deg, #f3f1ec 0%, #fdfdfb 100%);
+}
+.w32-desktop .w32-textarea::-webkit-scrollbar-track,
+.w32-desktop .w32-listbox::-webkit-scrollbar-track,
+.w32-desktop .w32-treeview::-webkit-scrollbar-track,
+.w32-desktop .w32-listview::-webkit-scrollbar-track,
+.w32-desktop .w32-window::-webkit-scrollbar-track,
+.w32-desktop .w32-client::-webkit-scrollbar-track {
+	background: linear-gradient(90deg, #f3f1ec 0%, #fdfdfb 100%);
+}
+.w32-desktop .w32-textarea::-webkit-scrollbar-thumb,
+.w32-desktop .w32-listbox::-webkit-scrollbar-thumb,
+.w32-desktop .w32-treeview::-webkit-scrollbar-thumb,
+.w32-desktop .w32-listview::-webkit-scrollbar-thumb,
+.w32-desktop .w32-window::-webkit-scrollbar-thumb,
+.w32-desktop .w32-client::-webkit-scrollbar-thumb {
+	border: 1px solid #88ace8;
+	border-radius: 2px;
+	background-color: #b4cdf8;
+	background-image:
+		url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='9' height='9'%3E%3Cpath d='M1 2h7M1 5h7M1 8h7' stroke='%236c8ec9' stroke-width='1'/%3E%3Cpath d='M1 1h7M1 4h7M1 7h7' stroke='%23eef5ff' stroke-width='1'/%3E%3C/svg%3E"),
+		linear-gradient(90deg, #d7e5fd 0%, #c1d5f8 45%, #a0c2f7 100%);
+	background-repeat: no-repeat, no-repeat;
+	background-position: center, center;
+	box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.8);
+}
+.w32-desktop .w32-textarea::-webkit-scrollbar-thumb:hover,
+.w32-desktop .w32-listbox::-webkit-scrollbar-thumb:hover,
+.w32-desktop .w32-treeview::-webkit-scrollbar-thumb:hover,
+.w32-desktop .w32-listview::-webkit-scrollbar-thumb:hover,
+.w32-desktop .w32-window::-webkit-scrollbar-thumb:hover,
+.w32-desktop .w32-client::-webkit-scrollbar-thumb:hover {
+	background-image:
+		url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='9' height='9'%3E%3Cpath d='M1 2h7M1 5h7M1 8h7' stroke='%235b7db8' stroke-width='1'/%3E%3Cpath d='M1 1h7M1 4h7M1 7h7' stroke='%23ffffff' stroke-width='1'/%3E%3C/svg%3E"),
+		linear-gradient(90deg, #e7f0ff 0%, #d5e6fe 45%, #b5d2fc 100%);
+}
+.w32-desktop .w32-textarea::-webkit-scrollbar-thumb:active,
+.w32-desktop .w32-listbox::-webkit-scrollbar-thumb:active,
+.w32-desktop .w32-treeview::-webkit-scrollbar-thumb:active,
+.w32-desktop .w32-listview::-webkit-scrollbar-thumb:active,
+.w32-desktop .w32-window::-webkit-scrollbar-thumb:active,
+.w32-desktop .w32-client::-webkit-scrollbar-thumb:active {
+	background-image:
+		url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='9' height='9'%3E%3Cpath d='M1 2h7M1 5h7M1 8h7' stroke='%234d6185' stroke-width='1'/%3E%3Cpath d='M1 1h7M1 4h7M1 7h7' stroke='%23d5e6fe' stroke-width='1'/%3E%3C/svg%3E"),
+		linear-gradient(90deg, #88b0f0 0%, #a0c2f7 100%);
+}
+.w32-desktop .w32-textarea::-webkit-scrollbar-button,
+.w32-desktop .w32-listbox::-webkit-scrollbar-button,
+.w32-desktop .w32-treeview::-webkit-scrollbar-button,
+.w32-desktop .w32-listview::-webkit-scrollbar-button,
+.w32-desktop .w32-window::-webkit-scrollbar-button,
+.w32-desktop .w32-client::-webkit-scrollbar-button {
+	width: 17px;
+	height: 17px;
+	border: 1px solid #88ace8;
+	border-radius: 2px;
+	background-color: #c1d5f8;
+	background-repeat: no-repeat;
+	background-position: center;
+}
+.w32-desktop .w32-textarea::-webkit-scrollbar-button:vertical:decrement,
+.w32-desktop .w32-listbox::-webkit-scrollbar-button:vertical:decrement,
+.w32-desktop .w32-treeview::-webkit-scrollbar-button:vertical:decrement,
+.w32-desktop .w32-listview::-webkit-scrollbar-button:vertical:decrement,
+.w32-desktop .w32-window::-webkit-scrollbar-button:vertical:decrement,
+.w32-desktop .w32-client::-webkit-scrollbar-button:vertical:decrement {
+	background-image:
+		url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='9' height='6'%3E%3Cpath d='M4.5 1L8.5 5H0.5z' fill='%234d6185'/%3E%3C/svg%3E"),
+		linear-gradient(180deg, #dae7fd 0%, #c1d5f8 50%, #a0c2f7 100%);
+}
+.w32-desktop .w32-textarea::-webkit-scrollbar-button:vertical:increment,
+.w32-desktop .w32-listbox::-webkit-scrollbar-button:vertical:increment,
+.w32-desktop .w32-treeview::-webkit-scrollbar-button:vertical:increment,
+.w32-desktop .w32-listview::-webkit-scrollbar-button:vertical:increment,
+.w32-desktop .w32-window::-webkit-scrollbar-button:vertical:increment,
+.w32-desktop .w32-client::-webkit-scrollbar-button:vertical:increment {
+	background-image:
+		url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='9' height='6'%3E%3Cpath d='M0.5 1h8L4.5 5z' fill='%234d6185'/%3E%3C/svg%3E"),
+		linear-gradient(180deg, #dae7fd 0%, #c1d5f8 50%, #a0c2f7 100%);
+}
+.w32-desktop .w32-textarea::-webkit-scrollbar-button:horizontal:decrement,
+.w32-desktop .w32-listbox::-webkit-scrollbar-button:horizontal:decrement,
+.w32-desktop .w32-treeview::-webkit-scrollbar-button:horizontal:decrement,
+.w32-desktop .w32-listview::-webkit-scrollbar-button:horizontal:decrement,
+.w32-desktop .w32-window::-webkit-scrollbar-button:horizontal:decrement,
+.w32-desktop .w32-client::-webkit-scrollbar-button:horizontal:decrement {
+	background-image:
+		url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='6' height='9'%3E%3Cpath d='M1 4.5L5 0.5v8z' fill='%234d6185'/%3E%3C/svg%3E"),
+		linear-gradient(180deg, #dae7fd 0%, #c1d5f8 50%, #a0c2f7 100%);
+}
+.w32-desktop .w32-textarea::-webkit-scrollbar-button:horizontal:increment,
+.w32-desktop .w32-listbox::-webkit-scrollbar-button:horizontal:increment,
+.w32-desktop .w32-treeview::-webkit-scrollbar-button:horizontal:increment,
+.w32-desktop .w32-listview::-webkit-scrollbar-button:horizontal:increment,
+.w32-desktop .w32-window::-webkit-scrollbar-button:horizontal:increment,
+.w32-desktop .w32-client::-webkit-scrollbar-button:horizontal:increment {
+	background-image:
+		url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='6' height='9'%3E%3Cpath d='M1 0.5l4 4-4 4z' fill='%234d6185'/%3E%3C/svg%3E"),
+		linear-gradient(180deg, #dae7fd 0%, #c1d5f8 50%, #a0c2f7 100%);
+}
+.w32-desktop .w32-textarea::-webkit-scrollbar-corner,
+.w32-desktop .w32-listbox::-webkit-scrollbar-corner,
+.w32-desktop .w32-treeview::-webkit-scrollbar-corner,
+.w32-desktop .w32-listview::-webkit-scrollbar-corner,
+.w32-desktop .w32-window::-webkit-scrollbar-corner,
+.w32-desktop .w32-client::-webkit-scrollbar-corner {
+	background: #f3f1ec;
+}
+
+/* Native scrollable elements: Classic 95/98/2000 */
+.w32-desktop[data-win-theme="classic"] .w32-textarea::-webkit-scrollbar,
+.w32-desktop[data-win-theme="classic"] .w32-listbox::-webkit-scrollbar,
+.w32-desktop[data-win-theme="classic"] .w32-treeview::-webkit-scrollbar,
+.w32-desktop[data-win-theme="classic"] .w32-listview::-webkit-scrollbar,
+.w32-desktop[data-win-theme="classic"] .w32-window::-webkit-scrollbar,
+.w32-desktop[data-win-theme="classic"] .w32-client::-webkit-scrollbar {
+	width: 16px;
+	height: 16px;
+	background: repeating-conic-gradient(#d4d0c8 0% 25%, #ffffff 0% 50%) 0 0 / 2px 2px;
+}
+.w32-desktop[data-win-theme="classic"] .w32-textarea::-webkit-scrollbar-track,
+.w32-desktop[data-win-theme="classic"] .w32-listbox::-webkit-scrollbar-track,
+.w32-desktop[data-win-theme="classic"] .w32-treeview::-webkit-scrollbar-track,
+.w32-desktop[data-win-theme="classic"] .w32-listview::-webkit-scrollbar-track,
+.w32-desktop[data-win-theme="classic"] .w32-window::-webkit-scrollbar-track,
+.w32-desktop[data-win-theme="classic"] .w32-client::-webkit-scrollbar-track {
+	background: repeating-conic-gradient(#d4d0c8 0% 25%, #ffffff 0% 50%) 0 0 / 2px 2px;
+}
+.w32-desktop[data-win-theme="classic"] .w32-textarea::-webkit-scrollbar-thumb,
+.w32-desktop[data-win-theme="classic"] .w32-listbox::-webkit-scrollbar-thumb,
+.w32-desktop[data-win-theme="classic"] .w32-treeview::-webkit-scrollbar-thumb,
+.w32-desktop[data-win-theme="classic"] .w32-listview::-webkit-scrollbar-thumb,
+.w32-desktop[data-win-theme="classic"] .w32-window::-webkit-scrollbar-thumb,
+.w32-desktop[data-win-theme="classic"] .w32-client::-webkit-scrollbar-thumb {
+	border-radius: 0;
+	border-top: 1px solid #ffffff;
+	border-left: 1px solid #ffffff;
+	border-right: 1px solid #404040;
+	border-bottom: 1px solid #404040;
+	background: #d4d0c8;
+	box-shadow: inset -1px -1px 0 #808080, inset 1px 1px 0 #dfdfdf;
+}
+.w32-desktop[data-win-theme="classic"] .w32-textarea::-webkit-scrollbar-button,
+.w32-desktop[data-win-theme="classic"] .w32-listbox::-webkit-scrollbar-button,
+.w32-desktop[data-win-theme="classic"] .w32-treeview::-webkit-scrollbar-button,
+.w32-desktop[data-win-theme="classic"] .w32-listview::-webkit-scrollbar-button,
+.w32-desktop[data-win-theme="classic"] .w32-window::-webkit-scrollbar-button,
+.w32-desktop[data-win-theme="classic"] .w32-client::-webkit-scrollbar-button {
+	width: 16px;
+	height: 16px;
+	border-radius: 0;
+	border-top: 1px solid #ffffff;
+	border-left: 1px solid #ffffff;
+	border-right: 1px solid #404040;
+	border-bottom: 1px solid #404040;
+	background-color: #d4d0c8;
+	box-shadow: inset -1px -1px 0 #808080;
+}
+
+/* Native scrollable elements: Windows 7 Aero */
+.w32-desktop[data-win-theme="aero"] .w32-textarea::-webkit-scrollbar-thumb,
+.w32-desktop[data-win-theme="aero"] .w32-listbox::-webkit-scrollbar-thumb,
+.w32-desktop[data-win-theme="aero"] .w32-treeview::-webkit-scrollbar-thumb,
+.w32-desktop[data-win-theme="aero"] .w32-listview::-webkit-scrollbar-thumb,
+.w32-desktop[data-win-theme="aero"] .w32-window::-webkit-scrollbar-thumb,
+.w32-desktop[data-win-theme="aero"] .w32-client::-webkit-scrollbar-thumb {
+	border: 1px solid #9b9b9b;
+	background-image:
+		url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='9' height='9'%3E%3Cpath d='M1 2h7M1 5h7M1 8h7' stroke='%23787878' stroke-width='1'/%3E%3Cpath d='M1 1h7M1 4h7M1 7h7' stroke='%23ffffff' stroke-width='1'/%3E%3C/svg%3E"),
+		linear-gradient(90deg, #f3f3f3 0%, #e2e2e2 49%, #d1d1d1 50%, #dfdfdf 100%);
+}
+.w32-desktop[data-win-theme="aero"] .w32-textarea::-webkit-scrollbar-thumb:hover,
+.w32-desktop[data-win-theme="aero"] .w32-listbox::-webkit-scrollbar-thumb:hover,
+.w32-desktop[data-win-theme="aero"] .w32-treeview::-webkit-scrollbar-thumb:hover,
+.w32-desktop[data-win-theme="aero"] .w32-listview::-webkit-scrollbar-thumb:hover,
+.w32-desktop[data-win-theme="aero"] .w32-window::-webkit-scrollbar-thumb:hover,
+.w32-desktop[data-win-theme="aero"] .w32-client::-webkit-scrollbar-thumb:hover {
+	border-color: #3c7fb1;
+	background-image:
+		url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='9' height='9'%3E%3Cpath d='M1 2h7M1 5h7M1 8h7' stroke='%233c7fb1' stroke-width='1'/%3E%3Cpath d='M1 1h7M1 4h7M1 7h7' stroke='%23ffffff' stroke-width='1'/%3E%3C/svg%3E"),
+		linear-gradient(90deg, #e1f2fb 0%, #c8e9fa 49%, #a7d9f5 50%, #bee6fd 100%);
+}
+
+/* Native scrollable elements: Windows 8.1/10 Fluent */
+.w32-desktop[data-win-theme="fluent10"] .w32-textarea::-webkit-scrollbar,
+.w32-desktop[data-win-theme="fluent10"] .w32-listbox::-webkit-scrollbar,
+.w32-desktop[data-win-theme="fluent10"] .w32-treeview::-webkit-scrollbar,
+.w32-desktop[data-win-theme="fluent10"] .w32-listview::-webkit-scrollbar,
+.w32-desktop[data-win-theme="fluent10"] .w32-window::-webkit-scrollbar,
+.w32-desktop[data-win-theme="fluent10"] .w32-client::-webkit-scrollbar {
+	width: 17px;
+	height: 17px;
+	background: #f0f0f0;
+}
+.w32-desktop[data-win-theme="fluent10"] .w32-textarea::-webkit-scrollbar-track,
+.w32-desktop[data-win-theme="fluent10"] .w32-listbox::-webkit-scrollbar-track,
+.w32-desktop[data-win-theme="fluent10"] .w32-treeview::-webkit-scrollbar-track,
+.w32-desktop[data-win-theme="fluent10"] .w32-listview::-webkit-scrollbar-track,
+.w32-desktop[data-win-theme="fluent10"] .w32-window::-webkit-scrollbar-track,
+.w32-desktop[data-win-theme="fluent10"] .w32-client::-webkit-scrollbar-track {
+	background: #f0f0f0;
+}
+.w32-desktop[data-win-theme="fluent10"] .w32-textarea::-webkit-scrollbar-thumb,
+.w32-desktop[data-win-theme="fluent10"] .w32-listbox::-webkit-scrollbar-thumb,
+.w32-desktop[data-win-theme="fluent10"] .w32-treeview::-webkit-scrollbar-thumb,
+.w32-desktop[data-win-theme="fluent10"] .w32-listview::-webkit-scrollbar-thumb,
+.w32-desktop[data-win-theme="fluent10"] .w32-window::-webkit-scrollbar-thumb,
+.w32-desktop[data-win-theme="fluent10"] .w32-client::-webkit-scrollbar-thumb {
+	border: none;
+	border-radius: 0;
+	box-shadow: none;
+	background: #cdcdcd;
+}
+.w32-desktop[data-win-theme="fluent10"] .w32-textarea::-webkit-scrollbar-thumb:hover,
+.w32-desktop[data-win-theme="fluent10"] .w32-listbox::-webkit-scrollbar-thumb:hover,
+.w32-desktop[data-win-theme="fluent10"] .w32-treeview::-webkit-scrollbar-thumb:hover,
+.w32-desktop[data-win-theme="fluent10"] .w32-listview::-webkit-scrollbar-thumb:hover,
+.w32-desktop[data-win-theme="fluent10"] .w32-window::-webkit-scrollbar-thumb:hover,
+.w32-desktop[data-win-theme="fluent10"] .w32-client::-webkit-scrollbar-thumb:hover {
+	background: #a6a6a6;
+}
+.w32-desktop[data-win-theme="fluent10"] .w32-textarea::-webkit-scrollbar-thumb:active,
+.w32-desktop[data-win-theme="fluent10"] .w32-listbox::-webkit-scrollbar-thumb:active,
+.w32-desktop[data-win-theme="fluent10"] .w32-treeview::-webkit-scrollbar-thumb:active,
+.w32-desktop[data-win-theme="fluent10"] .w32-listview::-webkit-scrollbar-thumb:active,
+.w32-desktop[data-win-theme="fluent10"] .w32-window::-webkit-scrollbar-thumb:active,
+.w32-desktop[data-win-theme="fluent10"] .w32-client::-webkit-scrollbar-thumb:active {
+	background: #606060;
+}
+.w32-desktop[data-win-theme="fluent10"] .w32-textarea::-webkit-scrollbar-button,
+.w32-desktop[data-win-theme="fluent10"] .w32-listbox::-webkit-scrollbar-button,
+.w32-desktop[data-win-theme="fluent10"] .w32-treeview::-webkit-scrollbar-button,
+.w32-desktop[data-win-theme="fluent10"] .w32-listview::-webkit-scrollbar-button,
+.w32-desktop[data-win-theme="fluent10"] .w32-window::-webkit-scrollbar-button,
+.w32-desktop[data-win-theme="fluent10"] .w32-client::-webkit-scrollbar-button {
+	border: none;
+	border-radius: 0;
+	background-color: #f0f0f0;
+}
+
+/* Native scrollable elements: Windows 11 Mica */
+.w32-desktop[data-win-theme="mica11"] .w32-textarea::-webkit-scrollbar,
+.w32-desktop[data-win-theme="mica11"] .w32-listbox::-webkit-scrollbar,
+.w32-desktop[data-win-theme="mica11"] .w32-treeview::-webkit-scrollbar,
+.w32-desktop[data-win-theme="mica11"] .w32-listview::-webkit-scrollbar,
+.w32-desktop[data-win-theme="mica11"] .w32-window::-webkit-scrollbar,
+.w32-desktop[data-win-theme="mica11"] .w32-client::-webkit-scrollbar {
+	width: 12px;
+	height: 12px;
+	background: transparent;
+}
+.w32-desktop[data-win-theme="mica11"] .w32-textarea::-webkit-scrollbar-track,
+.w32-desktop[data-win-theme="mica11"] .w32-listbox::-webkit-scrollbar-track,
+.w32-desktop[data-win-theme="mica11"] .w32-treeview::-webkit-scrollbar-track,
+.w32-desktop[data-win-theme="mica11"] .w32-listview::-webkit-scrollbar-track,
+.w32-desktop[data-win-theme="mica11"] .w32-window::-webkit-scrollbar-track,
+.w32-desktop[data-win-theme="mica11"] .w32-client::-webkit-scrollbar-track {
+	background: transparent;
+}
+.w32-desktop[data-win-theme="mica11"] .w32-textarea::-webkit-scrollbar-thumb,
+.w32-desktop[data-win-theme="mica11"] .w32-listbox::-webkit-scrollbar-thumb,
+.w32-desktop[data-win-theme="mica11"] .w32-treeview::-webkit-scrollbar-thumb,
+.w32-desktop[data-win-theme="mica11"] .w32-listview::-webkit-scrollbar-thumb,
+.w32-desktop[data-win-theme="mica11"] .w32-window::-webkit-scrollbar-thumb,
+.w32-desktop[data-win-theme="mica11"] .w32-client::-webkit-scrollbar-thumb {
+	border: 3px solid transparent;
+	border-radius: 6px;
+	background-clip: padding-box;
+	background-color: rgba(96, 96, 96, 0.55);
+	background-image: none;
+	box-shadow: none;
+}
+.w32-desktop[data-win-theme="mica11"] .w32-textarea::-webkit-scrollbar-button,
+.w32-desktop[data-win-theme="mica11"] .w32-listbox::-webkit-scrollbar-button,
+.w32-desktop[data-win-theme="mica11"] .w32-treeview::-webkit-scrollbar-button,
+.w32-desktop[data-win-theme="mica11"] .w32-listview::-webkit-scrollbar-button,
+.w32-desktop[data-win-theme="mica11"] .w32-window::-webkit-scrollbar-button,
+.w32-desktop[data-win-theme="mica11"] .w32-client::-webkit-scrollbar-button {
+	display: none;
 }
 .w32-tabcontrol {
 	display: flex;
@@ -884,12 +1469,159 @@ const RENDERER_CSS = `
 	white-space: nowrap;
 	flex-shrink: 0;
 }
+.w32-treeview {
+	background: #ffffff;
+	color: #000000;
+	border-top: 1px solid var(--w32-shadow);
+	border-left: 1px solid var(--w32-shadow);
+	border-right: 1px solid var(--w32-light);
+	border-bottom: 1px solid var(--w32-light);
+	box-shadow: inset 1px 1px 0 var(--w32-dkshadow), inset -1px -1px 0 var(--w32-face);
+	overflow: auto;
+	padding: 2px 0;
+}
+.w32-tv-row {
+	display: flex;
+	align-items: center;
+	gap: 3px;
+	height: 17px;
+	padding-right: 6px;
+	font-size: 11px;
+	line-height: 15px;
+	white-space: nowrap;
+	cursor: default;
+}
+.w32-tv-toggle {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 11px;
+	height: 11px;
+	border: 1px solid var(--w32-shadow);
+	background: #ffffff;
+	color: #000000;
+	font-size: 9px;
+	line-height: 9px;
+	flex-shrink: 0;
+}
+.w32-tv-toggle.w32-tv-leaf {
+	border-color: transparent;
+	background: transparent;
+}
+.w32-tv-label {
+	padding: 0 3px;
+}
+.w32-tv-row.w32-tv-selected > .w32-tv-label {
+	background: var(--w32-sel-bg);
+	color: var(--w32-sel-fg);
+}
 .w32-progress {
 	background: var(--w32-face);
 	border-top: 1px solid var(--w32-shadow);
 	border-left: 1px solid var(--w32-shadow);
 	border-right: 1px solid var(--w32-light);
 	border-bottom: 1px solid var(--w32-light);
+}
+.w32-custom-child {
+	overflow: hidden;
+	background: var(--w32-face);
+	pointer-events: auto;
+}
+.w32-child-canvas {
+	position: absolute;
+	left: 0;
+	top: 0;
+	width: 100%;
+	height: 100%;
+	display: block;
+	image-rendering: pixelated;
+	image-rendering: crisp-edges;
+}
+.w32-trackbar {
+	display: flex;
+	align-items: center;
+	padding: 0 6px;
+	background: var(--w32-face);
+	cursor: default;
+	overflow: hidden;
+}
+.w32-trackbar-groove {
+	position: relative;
+	width: 100%;
+	height: 4px;
+	background: #ffffff;
+	border-top: 1px solid var(--w32-shadow);
+	border-left: 1px solid var(--w32-shadow);
+	border-right: 1px solid var(--w32-light);
+	border-bottom: 1px solid var(--w32-light);
+	box-shadow: inset 1px 1px 0 var(--w32-dkshadow);
+}
+.w32-trackbar-thumb {
+	position: absolute;
+	top: 50%;
+	width: 11px;
+	height: 18px;
+	margin-top: -9px;
+	margin-left: -5px;
+	background: var(--w32-face);
+	border-top: 1px solid var(--w32-light);
+	border-left: 1px solid var(--w32-light);
+	border-right: 1px solid var(--w32-dkshadow);
+	border-bottom: 1px solid var(--w32-dkshadow);
+	box-shadow: inset -1px -1px 0 var(--w32-shadow);
+	pointer-events: none;
+}
+.w32-toolbar {
+	display: flex;
+	align-items: center;
+	gap: 2px;
+	padding: 2px 3px;
+	background: var(--w32-face);
+	border-bottom: 1px solid var(--w32-shadow);
+	box-shadow: inset 0 -1px 0 var(--w32-light);
+	overflow: hidden;
+}
+.w32-tb-btn {
+	min-width: 22px;
+	height: 22px;
+	padding: 0 4px;
+	background: var(--w32-face);
+	color: #000000;
+	font-size: 11px;
+	line-height: 18px;
+	border-top: 1px solid var(--w32-light);
+	border-left: 1px solid var(--w32-light);
+	border-right: 1px solid var(--w32-dkshadow);
+	border-bottom: 1px solid var(--w32-dkshadow);
+	box-shadow: inset -1px -1px 0 var(--w32-shadow);
+	cursor: default;
+	white-space: nowrap;
+	flex-shrink: 0;
+}
+.w32-tb-btn:active:not(:disabled),
+.w32-tb-btn.w32-tb-checked {
+	border-top: 1px solid var(--w32-dkshadow);
+	border-left: 1px solid var(--w32-dkshadow);
+	border-right: 1px solid var(--w32-light);
+	border-bottom: 1px solid var(--w32-light);
+	box-shadow: inset 1px 1px 0 var(--w32-shadow);
+}
+.w32-tb-btn:disabled {
+	color: var(--w32-shadow);
+	text-shadow: 1px 1px 0 var(--w32-light);
+}
+.w32-tb-sep {
+	width: 2px;
+	height: 18px;
+	margin: 0 2px;
+	border-left: 1px solid var(--w32-shadow);
+	border-right: 1px solid var(--w32-light);
+	flex-shrink: 0;
+}
+.w32-context-menu {
+	position: absolute;
+	display: block !important;
+	z-index: 220;
 }
 .w32-msgbox-backdrop {
 	position: absolute;
@@ -1073,6 +1805,19 @@ function shouldPreventGameKeyDefault(ev: KeyboardEvent): boolean {
 	}
 }
 
+function isWin32AppShortcut(ev: KeyboardEvent): boolean {
+	if (ev.key === 'F1' || ev.key === 'F3' || ev.key === 'F5') {
+		return true;
+	}
+	if (ev.ctrlKey && !ev.altKey && !ev.metaKey) {
+		const k = ev.key.toLowerCase();
+		if (k === 's' || k === 'o' || k === 'f' || k === 'h' || k === 'g' || k === 'n' || k === 'p') {
+			return true;
+		}
+	}
+	return false;
+}
+
 // WebAudio PCM player for winmm.dll / dsound.dll audio packets.
 export class Win32WebAudioPlayer {
 	private ctx: AudioContext | null = null;
@@ -1172,7 +1917,10 @@ export class Win32HtmlRenderer {
 	readonly audio: Win32WebAudioPlayer;
 	private readonly doc: Document;
 	private readonly windows = new Map<number, WindowDomRecord>();
+	private readonly childCanvases = new Map<number, ChildCanvasRecord>();
 	private readonly fbCache = new Map<number, CachedFramebuffer>();
+	private activeContextMenuEl: HTMLElement | null = null;
+	private lastContextMenuId = 0;
 	private readonly enableAudio: boolean;
 	private readonly embedded: boolean;
 	private onHostMessage: ((msg: X86HleHostMessage) => void) | null;
@@ -1187,6 +1935,8 @@ export class Win32HtmlRenderer {
 	private zCounter = 100;
 	private openMenuEl: HTMLElement | null = null;
 	private openMenuViaHover = false;
+	private openMenuHwnd = 0;
+	private openMenuIndex = -1;
 	private attachedKernel: X86HleKernel | null = null;
 	private activeDragCleanup: (() => void) | null = null;
 	private readonly docClickHandler: (ev: MouseEvent) => void;
@@ -1211,16 +1961,21 @@ export class Win32HtmlRenderer {
 		this.desktopEl.className = this.embedded
 			? `w32-desktop w32-theme-${theme} w32-embedded`
 			: `w32-desktop w32-theme-${theme}`;
+		this.desktopEl.dataset.winTheme = options.winTheme ?? 'luna-blue';
 		this.container.appendChild(this.desktopEl);
 
 		this.docClickHandler = (ev: MouseEvent) => {
 			if (this.openMenuEl && !this.openMenuEl.contains(ev.target as Node | null)) {
 				this.closeOpenMenu();
 			}
+			if (this.activeContextMenuEl && !this.activeContextMenuEl.contains(ev.target as Node | null)) {
+				this.closeContextMenu();
+			}
 		};
 		this.docKeyHandler = (ev: KeyboardEvent) => {
-			if (ev.key === 'Escape' && this.openMenuEl) {
-				this.closeOpenMenu();
+			if (ev.key === 'Escape') {
+				if (this.openMenuEl) this.closeOpenMenu();
+				if (this.activeContextMenuEl) this.closeContextMenu();
 			}
 		};
 		this.doc.addEventListener('mousedown', this.docClickHandler);
@@ -1233,6 +1988,52 @@ export class Win32HtmlRenderer {
 			this.openMenuEl = null;
 		}
 		this.openMenuViaHover = false;
+		this.openMenuHwnd = 0;
+		this.openMenuIndex = -1;
+	}
+
+	private isEditControlClass(cls: string): boolean {
+		return (
+			cls === 'edit' ||
+			cls === 'richedit' ||
+			cls === 'richedit20a' ||
+			cls === 'richedit20w' ||
+			cls === 'richedit50w'
+		);
+	}
+
+	private emitMenuOpen(hwnd: number, hmenu: number, subMenu: number, index: number): void {
+		const msg = { type: 'menu-open', hwnd, hmenu, subMenu, index } as unknown as X86HleHostMessage;
+		this.emitHostMessage(msg);
+	}
+
+	private closeContextMenu(): void {
+		if (this.activeContextMenuEl) {
+			this.activeContextMenuEl.remove();
+			this.activeContextMenuEl = null;
+		}
+	}
+
+	private showContextMenu(cm: Win32ContextMenuSnapshot): void {
+		this.closeContextMenu();
+		this.closeOpenMenu();
+		const popup = this.buildMenuPopup(cm.hwnd, cm.menu.items as Win32MenuItemExtended[], false);
+		popup.classList.add('w32-context-menu');
+		popup.addEventListener('click', () => {
+			this.closeContextMenu();
+		});
+		const ownerRec = this.windows.get(cm.ownerHwnd) ?? this.windows.get(cm.hwnd) ?? this.windows.get(this.primaryEmbeddedHwnd);
+		const hostEl = ownerRec ? ownerRec.clientArea : this.desktopEl;
+		hostEl.appendChild(popup);
+		const hostW = hostEl.clientWidth || 320;
+		const hostH = hostEl.clientHeight || 240;
+		const popW = popup.offsetWidth || 150;
+		const popH = popup.offsetHeight || 100;
+		const left = Math.max(0, Math.min(cm.x, Math.max(0, hostW - popW)));
+		const top = Math.max(0, Math.min(cm.y, Math.max(0, hostH - popH)));
+		popup.style.left = `${left}px`;
+		popup.style.top = `${top}px`;
+		this.activeContextMenuEl = popup;
 	}
 
 	private positionMenuPopup(topEl: HTMLElement): void {
@@ -1411,6 +2212,11 @@ export class Win32HtmlRenderer {
 			}
 		}
 
+		if (tree.contextMenu && tree.contextMenu.id !== this.lastContextMenuId) {
+			this.lastContextMenuId = tree.contextMenu.id;
+			this.showContextMenu(tree.contextMenu);
+		}
+
 		if (this.onTitleChange) {
 			const titleWin =
 				tree.windows.find((w) => w.hwnd === this.primaryEmbeddedHwnd && !isHelperWin32Window(w)) ?? primary;
@@ -1455,8 +2261,107 @@ export class Win32HtmlRenderer {
 		this.fbCache.set(hwnd, { width: w, height: h, rgba: pixels });
 
 		const rec = this.windows.get(hwnd);
-		if (!rec) return;
-		this.blitToCanvas(rec, w, h, pixels);
+		if (rec) {
+			this.blitToCanvas(rec, w, h, pixels);
+			return;
+		}
+		const childRec = this.childCanvases.get(hwnd);
+		if (childRec) {
+			this.blitToChildCanvas(childRec, w, h, pixels);
+		}
+	}
+
+	private blitToChildCanvas(rec: ChildCanvasRecord, width: number, height: number, pixels: Uint8ClampedArray): void {
+		if (rec.canvas.width !== width || rec.canvas.height !== height) {
+			rec.canvas.width = width;
+			rec.canvas.height = height;
+		}
+		if (!rec.ctx) {
+			rec.ctx = rec.canvas.getContext('2d', { alpha: false });
+		}
+		if (!rec.ctx) return;
+		const expectedLen = width * height * 4;
+		if (pixels.length < expectedLen) return;
+		const view = pixels.length === expectedLen ? pixels : pixels.subarray(0, expectedLen);
+		if (!rec.imageData || rec.imageData.width !== width || rec.imageData.height !== height) {
+			rec.imageData = rec.ctx.createImageData(width, height);
+		}
+		rec.imageData.data.set(view);
+		rec.ctx.putImageData(rec.imageData, 0, 0);
+	}
+
+	private bindChildCanvasMouseEvents(canvas: HTMLCanvasElement, hwnd: number): void {
+		const getCoords = (ev: MouseEvent): { x: number; y: number } => {
+			const rect = canvas.getBoundingClientRect();
+			const maxW = Math.max(1, canvas.width || Math.round(rect.width));
+			const maxH = Math.max(1, canvas.height || Math.round(rect.height));
+			const scaleX = rect.width > 0 ? maxW / rect.width : 1;
+			const scaleY = rect.height > 0 ? maxH / rect.height : 1;
+			const rawX = Math.floor((ev.clientX - rect.left) * scaleX);
+			const rawY = Math.floor((ev.clientY - rect.top) * scaleY);
+			const captured = ev instanceof PointerEvent && typeof canvas.hasPointerCapture === 'function' && canvas.hasPointerCapture(ev.pointerId);
+			const x = captured ? rawX : Math.max(0, Math.min(maxW - 1, rawX));
+			const y = captured ? rawY : Math.max(0, Math.min(maxH - 1, rawY));
+			return { x, y };
+		};
+		canvas.addEventListener('contextmenu', (ev) => {
+			ev.preventDefault();
+		});
+		canvas.addEventListener('pointerdown', (ev: PointerEvent) => {
+			ev.preventDefault();
+			ev.stopPropagation();
+			try {
+				canvas.setPointerCapture(ev.pointerId);
+			} catch {
+				// Ignore synthetic events without active pointerId
+			}
+			const { x, y } = getCoords(ev);
+			let kind: X86HleMouseKind = 'ldown';
+			if (ev.button === 1) kind = 'mdown';
+			else if (ev.button === 2) kind = 'rdown';
+			this.emitHostMessage({
+				type: 'mouse-event',
+				hwnd,
+				kind,
+				x,
+				y,
+				buttons: mouseButtonsToWin32Mk(ev),
+			});
+		});
+		const onChildPointerUp = (ev: PointerEvent) => {
+			ev.preventDefault();
+			ev.stopPropagation();
+			const { x, y } = getCoords(ev);
+			try {
+				if (canvas.hasPointerCapture(ev.pointerId)) canvas.releasePointerCapture(ev.pointerId);
+			} catch {
+				// Ignore
+			}
+			let kind: X86HleMouseKind = 'lup';
+			if (ev.button === 1) kind = 'mup';
+			else if (ev.button === 2) kind = 'rup';
+			this.emitHostMessage({
+				type: 'mouse-event',
+				hwnd,
+				kind,
+				x,
+				y,
+				buttons: mouseButtonsToWin32Mk(ev),
+			});
+		};
+		canvas.addEventListener('pointerup', onChildPointerUp);
+		canvas.addEventListener('pointercancel', onChildPointerUp);
+		canvas.addEventListener('pointermove', (ev: PointerEvent) => {
+			const { x, y } = getCoords(ev);
+			this.emitHostMessage({
+				type: 'mouse-event',
+				hwnd,
+				kind: 'move',
+				x,
+				y,
+				buttons: mouseButtonsToWin32Mk(ev),
+			});
+		});
 	}
 
 	private blitToCanvas(rec: WindowDomRecord, width: number, height: number, pixels: Uint8ClampedArray): void {
@@ -1736,15 +2641,51 @@ export class Win32HtmlRenderer {
 			return { x, y };
 		};
 
+		rec.root.addEventListener('contextmenu', (ev: MouseEvent) => {
+			ev.preventDefault();
+			ev.stopPropagation();
+			const target = ev.target as HTMLElement | null;
+			if (target === rec.canvas || target?.classList.contains('w32-child-canvas')) {
+				return;
+			}
+			const ctrlEl = target?.closest<HTMLElement>('.w32-ctrl[data-hwnd]');
+			const targetHwnd = ctrlEl ? (Number(ctrlEl.dataset.hwnd) || rec.hwnd) : rec.hwnd;
+			const rect = (ctrlEl ?? rec.clientArea).getBoundingClientRect();
+			const x = Math.max(0, Math.floor(ev.clientX - rect.left));
+			const y = Math.max(0, Math.floor(ev.clientY - rect.top));
+			this.emitHostMessage({ type: 'mouse-event', hwnd: targetHwnd, kind: 'rdown', x, y, buttons: MK_RBUTTON });
+			this.emitHostMessage({ type: 'mouse-event', hwnd: targetHwnd, kind: 'rup', x, y, buttons: 0 });
+		});
+
 		rec.canvas.addEventListener('contextmenu', (ev) => {
 			ev.preventDefault();
 		});
 
-		rec.canvas.addEventListener('mousedown', (ev: MouseEvent) => {
+		const getCanvasClientCoords = (ev: PointerEvent | MouseEvent): { x: number; y: number } => {
+			const captured =
+				ev instanceof PointerEvent &&
+				typeof rec.canvas.hasPointerCapture === 'function' &&
+				rec.canvas.hasPointerCapture(ev.pointerId);
+			if (!captured) return getClientCoords(ev);
+			const rect = rec.canvas.getBoundingClientRect();
+			const scaleX = rect.width > 0 ? Math.max(1, rec.canvas.width) / rect.width : 1;
+			const scaleY = rect.height > 0 ? Math.max(1, rec.canvas.height) / rect.height : 1;
+			return {
+				x: Math.floor((ev.clientX - rect.left) * scaleX),
+				y: Math.floor((ev.clientY - rect.top) * scaleY),
+			};
+		};
+
+		rec.canvas.addEventListener('pointerdown', (ev: PointerEvent) => {
 			ev.preventDefault();
 			this.focusWindow(rec.hwnd);
 			rec.root.focus();
-			const { x, y } = getClientCoords(ev);
+			try {
+				rec.canvas.setPointerCapture(ev.pointerId);
+			} catch {
+				// Ignore synthetic events without active pointerId
+			}
+			const { x, y } = getCanvasClientCoords(ev);
 			let kind: X86HleMouseKind = 'ldown';
 			if (ev.button === 1) kind = 'mdown';
 			else if (ev.button === 2) kind = 'rdown';
@@ -1758,9 +2699,14 @@ export class Win32HtmlRenderer {
 			});
 		});
 
-		rec.canvas.addEventListener('mouseup', (ev: MouseEvent) => {
+		const onRootPointerUp = (ev: PointerEvent) => {
 			ev.preventDefault();
-			const { x, y } = getClientCoords(ev);
+			const { x, y } = getCanvasClientCoords(ev);
+			try {
+				if (rec.canvas.hasPointerCapture(ev.pointerId)) rec.canvas.releasePointerCapture(ev.pointerId);
+			} catch {
+				// Ignore
+			}
 			let kind: X86HleMouseKind = 'lup';
 			if (ev.button === 1) kind = 'mup';
 			else if (ev.button === 2) kind = 'rup';
@@ -1772,10 +2718,12 @@ export class Win32HtmlRenderer {
 				y,
 				buttons: mouseButtonsToWin32Mk(ev),
 			});
-		});
+		};
+		rec.canvas.addEventListener('pointerup', onRootPointerUp);
+		rec.canvas.addEventListener('pointercancel', onRootPointerUp);
 
-		rec.canvas.addEventListener('mousemove', (ev: MouseEvent) => {
-			const { x, y } = getClientCoords(ev);
+		rec.canvas.addEventListener('pointermove', (ev: PointerEvent) => {
+			const { x, y } = getCanvasClientCoords(ev);
 			this.emitHostMessage({
 				type: 'mouse-event',
 				hwnd: rec.hwnd,
@@ -1786,14 +2734,31 @@ export class Win32HtmlRenderer {
 			});
 		});
 
-		// Keyboard forwarding when window has focus (skip when typing inside an HTML control)
+		// Keyboard forwarding when window has focus (skip normal typing inside HTML inputs,
+		// but always forward Win32 app shortcuts and modifier state).
 		rec.root.addEventListener('keydown', (ev: KeyboardEvent) => {
 			const target = ev.target as HTMLElement | null;
-			if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) {
+			const inInput = !!target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT');
+			const appShortcut = isWin32AppShortcut(ev);
+			const isModifier = ev.key === 'Control' || ev.key === 'Shift' || ev.key === 'Alt';
+
+			if (inInput && !appShortcut && !isModifier) {
 				return;
 			}
-			if (shouldPreventGameKeyDefault(ev)) {
+			if (appShortcut || (!inInput && shouldPreventGameKeyDefault(ev))) {
 				ev.preventDefault();
+			}
+			// Ensure guest keyState has active modifiers before delivering an accelerator keydown.
+			if (appShortcut) {
+				if (ev.ctrlKey) {
+					this.emitHostMessage({ type: 'key-event', hwnd: rec.hwnd, kind: 'down', keyCode: 0x11, lParam: makeWin32KeyLParam(0x11, false) });
+				}
+				if (ev.shiftKey) {
+					this.emitHostMessage({ type: 'key-event', hwnd: rec.hwnd, kind: 'down', keyCode: 0x10, lParam: makeWin32KeyLParam(0x10, false) });
+				}
+				if (ev.altKey) {
+					this.emitHostMessage({ type: 'key-event', hwnd: rec.hwnd, kind: 'down', keyCode: 0x12, lParam: makeWin32KeyLParam(0x12, false) });
+				}
 			}
 			const vk = domKeyToWin32Vk(ev);
 			this.emitHostMessage({
@@ -1803,7 +2768,7 @@ export class Win32HtmlRenderer {
 				keyCode: vk,
 				lParam: makeWin32KeyLParam(vk, false),
 			});
-			if (ev.key.length === 1 && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+			if (!inInput && !appShortcut && ev.key.length === 1 && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
 				this.emitHostMessage({
 					type: 'key-event',
 					hwnd: rec.hwnd,
@@ -1816,10 +2781,13 @@ export class Win32HtmlRenderer {
 
 		rec.root.addEventListener('keyup', (ev: KeyboardEvent) => {
 			const target = ev.target as HTMLElement | null;
-			if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) {
+			const inInput = !!target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT');
+			const appShortcut = isWin32AppShortcut(ev);
+			const isModifier = ev.key === 'Control' || ev.key === 'Shift' || ev.key === 'Alt';
+			if (inInput && !appShortcut && !isModifier) {
 				return;
 			}
-			if (shouldPreventGameKeyDefault(ev)) {
+			if (appShortcut || (!inInput && shouldPreventGameKeyDefault(ev))) {
 				ev.preventDefault();
 			}
 			const vk = domKeyToWin32Vk(ev);
@@ -2016,13 +2984,19 @@ export class Win32HtmlRenderer {
 			rec.menuBar.className = 'w32-menubar';
 			rec.root.insertBefore(rec.menuBar, rec.clientArea);
 		}
-		if (this.openMenuEl && rec.menuBar.contains(this.openMenuEl)) {
-			this.closeOpenMenu();
+		const reopenIndex =
+			this.openMenuEl && rec.menuBar.contains(this.openMenuEl) && this.openMenuHwnd === hwnd
+				? this.openMenuIndex
+				: -1;
+		const reopenViaHover = this.openMenuViaHover;
+		if (reopenIndex >= 0) {
+			this.openMenuEl = null;
 		}
 		rec.menuBar.textContent = '';
 
 		const items = menu.items as Win32MenuItemExtended[];
-		for (const item of items) {
+		for (let topIdx = 0; topIdx < items.length; topIdx++) {
+			const item = items[topIdx];
 			if ((item.flags & MF_SEPARATOR) !== 0) continue;
 
 			const disabled = (item.flags & (MF_GRAYED | MF_DISABLED)) !== 0;
@@ -2038,6 +3012,8 @@ export class Win32HtmlRenderer {
 				const popup = this.buildMenuPopup(hwnd, subItems, false);
 				topEl.appendChild(popup);
 				if (!disabled) {
+					const idx = topIdx;
+					const subMenuHandle = item.subMenu ?? 0;
 					topEl.addEventListener('mousedown', (ev) => {
 						if ((ev.target as HTMLElement | null)?.closest('.w32-menu-popup')) {
 							return;
@@ -2053,8 +3029,11 @@ export class Win32HtmlRenderer {
 							}
 							topEl.classList.add('w32-open');
 							this.openMenuEl = topEl;
+							this.openMenuHwnd = hwnd;
+							this.openMenuIndex = idx;
 							this.openMenuViaHover = false;
 							this.positionMenuPopup(topEl);
+							this.emitMenuOpen(hwnd, menu.hmenu, subMenuHandle, idx);
 						}
 					});
 					topEl.addEventListener('mouseenter', () => {
@@ -2062,10 +3041,20 @@ export class Win32HtmlRenderer {
 							this.openMenuEl.classList.remove('w32-open');
 							topEl.classList.add('w32-open');
 							this.openMenuEl = topEl;
+							this.openMenuHwnd = hwnd;
+							this.openMenuIndex = idx;
 							this.openMenuViaHover = true;
 							this.positionMenuPopup(topEl);
+							this.emitMenuOpen(hwnd, menu.hmenu, subMenuHandle, idx);
 						}
 					});
+					if (reopenIndex === idx) {
+						topEl.classList.add('w32-open');
+						this.openMenuEl = topEl;
+						this.openMenuHwnd = hwnd;
+						this.openMenuIndex = idx;
+						this.openMenuViaHover = reopenViaHover;
+					}
 				}
 			} else if (!disabled) {
 				topEl.addEventListener('click', (ev) => {
@@ -2076,6 +3065,9 @@ export class Win32HtmlRenderer {
 			}
 
 			rec.menuBar.appendChild(topEl);
+		}
+		if (reopenIndex >= 0 && this.openMenuEl) {
+			this.positionMenuPopup(this.openMenuEl);
 		}
 	}
 
@@ -2127,6 +3119,7 @@ export class Win32HtmlRenderer {
 			if (!seen.has(hwnd)) {
 				el.remove();
 				rec.controls.delete(hwnd);
+				this.childCanvases.delete(hwnd);
 			}
 		}
 	}
@@ -2161,6 +3154,27 @@ export class Win32HtmlRenderer {
 					input.name = `w32-radio-${parentHwnd}-${radioGroupIdx}`;
 				}
 				input.addEventListener('change', () => {
+					if (this.attachedKernel) {
+						const gw = this.attachedKernel.win32.getWindow(snap.hwnd);
+						if (gw) {
+							gw.checkedState = input.checked ? 1 : 0;
+						}
+						if (isRadio && input.checked && input.name) {
+							const parentEl = label.parentElement;
+							if (parentEl) {
+								const siblings = parentEl.querySelectorAll<HTMLInputElement>(`input[type="radio"][name="${input.name}"]`);
+								for (const sib of siblings) {
+									if (sib === input) continue;
+									const sibLabel = sib.closest<HTMLElement>('.w32-check-label');
+									const sibHwnd = Number(sibLabel?.dataset.hwnd || '0');
+									if (sibHwnd) {
+										const sibGw = this.attachedKernel.win32.getWindow(sibHwnd);
+										if (sibGw) sibGw.checkedState = 0;
+									}
+								}
+							}
+						}
+					}
 					const ctrlId = Number(label.dataset.controlId) || snap.controlId;
 					this.emitHostMessage({
 						type: 'command',
@@ -2192,7 +3206,7 @@ export class Win32HtmlRenderer {
 			return btn;
 		}
 
-		if (cls === 'edit' || cls === 'richedit20w' || cls === 'richedit20a') {
+		if (this.isEditControlClass(cls)) {
 			const isMultiline = (snap.style & ES_MULTILINE) !== 0;
 			const el = isMultiline ? this.doc.createElement('textarea') : this.doc.createElement('input');
 			if (!isMultiline) {
@@ -2206,12 +3220,21 @@ export class Win32HtmlRenderer {
 				el.style.overflowX = wordWrap ? 'hidden' : 'auto';
 				(el as HTMLTextAreaElement).wrap = wordWrap ? 'soft' : 'off';
 			}
+			const syncSelection = () => {
+				if (!this.attachedKernel) return;
+				const gw = this.attachedKernel.win32.getWindow(snap.hwnd);
+				if (!gw) return;
+				gw.selStart = el.selectionStart ?? 0;
+				gw.selEnd = el.selectionEnd ?? gw.selStart;
+			};
 			el.addEventListener('input', () => {
 				if (this.attachedKernel) {
 					const gw = this.attachedKernel.win32.getWindow(snap.hwnd);
 					if (gw) {
 						gw.text = el.value;
 						gw.editModified = true;
+						gw.selStart = el.selectionStart ?? el.value.length;
+						gw.selEnd = el.selectionEnd ?? gw.selStart;
 					}
 				}
 				this.emitHostMessage({
@@ -2222,6 +3245,9 @@ export class Win32HtmlRenderer {
 					controlHwnd: snap.hwnd,
 				});
 			});
+			el.addEventListener('keyup', syncSelection);
+			el.addEventListener('mouseup', syncSelection);
+			el.addEventListener('select', syncSelection);
 			return el;
 		}
 
@@ -2230,6 +3256,12 @@ export class Win32HtmlRenderer {
 			sel.multiple = true;
 			sel.className = 'w32-ctrl w32-listbox';
 			sel.addEventListener('change', () => {
+				if (this.attachedKernel) {
+					const gw = this.attachedKernel.win32.getWindow(snap.hwnd);
+					if (gw) {
+						gw.selectedIndex = sel.selectedIndex;
+					}
+				}
 				this.emitHostMessage({
 					type: 'command',
 					hwnd: parentHwnd,
@@ -2254,10 +3286,17 @@ export class Win32HtmlRenderer {
 			const sel = this.doc.createElement('select');
 			sel.className = 'w32-ctrl w32-combobox';
 			sel.addEventListener('change', () => {
+				if (this.attachedKernel) {
+					const gw = this.attachedKernel.win32.getWindow(snap.hwnd);
+					if (gw) {
+						gw.selectedIndex = sel.selectedIndex;
+						gw.text = sel.options[sel.selectedIndex]?.textContent ?? '';
+					}
+				}
 				this.emitHostMessage({
 					type: 'command',
 					hwnd: parentHwnd,
-					id: snap.controlId,
+					id: Number(sel.dataset.controlId) || snap.controlId,
 					notifyCode: CBN_SELCHANGE,
 					controlHwnd: snap.hwnd,
 				});
@@ -2289,10 +3328,49 @@ export class Win32HtmlRenderer {
 			return lv;
 		}
 
+		if (cls === 'systreeview32') {
+			const tv = this.doc.createElement('div');
+			tv.className = 'w32-ctrl w32-treeview';
+			return tv;
+		}
+
 		if (cls === 'msctls_progress32') {
 			const pb = this.doc.createElement('div');
 			pb.className = 'w32-ctrl w32-progress';
+			const fill = this.doc.createElement('div');
+			fill.className = 'w32-progress-fill';
+			pb.appendChild(fill);
 			return pb;
+		}
+
+		if (cls === 'msctls_updown32') {
+			const ud = this.doc.createElement('div');
+			ud.className = 'w32-ctrl w32-updown';
+			const upBtn = this.doc.createElement('button');
+			upBtn.type = 'button';
+			upBtn.className = 'w32-updown-btn w32-updown-up';
+			upBtn.textContent = '\u25B2';
+			upBtn.addEventListener('click', (ev) => {
+				ev.stopPropagation();
+				this.attachedKernel?.win32.handleUpDownStep(snap.hwnd, 1);
+			});
+			const downBtn = this.doc.createElement('button');
+			downBtn.type = 'button';
+			downBtn.className = 'w32-updown-btn w32-updown-down';
+			downBtn.textContent = '\u25BC';
+			downBtn.addEventListener('click', (ev) => {
+				ev.stopPropagation();
+				this.attachedKernel?.win32.handleUpDownStep(snap.hwnd, -1);
+			});
+			ud.appendChild(upBtn);
+			ud.appendChild(downBtn);
+			return ud;
+		}
+
+		if (cls === 'sysheader32') {
+			const hdr = this.doc.createElement('div');
+			hdr.className = 'w32-ctrl w32-header';
+			return hdr;
 		}
 
 		if (cls === 'davesframeclass') {
@@ -2316,9 +3394,169 @@ export class Win32HtmlRenderer {
 		}
 
 		if (cls === 'scrollbar') {
+			const isVert =
+				(snap.style & 0x0001 /* SBS_VERT */) !== 0 ||
+				snap.rect.bottom - snap.rect.top > snap.rect.right - snap.rect.left;
 			const sb = this.doc.createElement('div');
-			sb.className = 'w32-ctrl w32-scrollbar';
+			sb.className = `w32-ctrl w32-scrollbar ${isVert ? 'w32-sb-vert' : 'w32-sb-horz'}`;
+			sb.dataset.sbVert = isVert ? '1' : '0';
+			const decBtn = this.doc.createElement('button');
+			decBtn.type = 'button';
+			decBtn.className = 'w32-sb-btn w32-sb-dec';
+			const track = this.doc.createElement('div');
+			track.className = 'w32-sb-track';
+			const thumb = this.doc.createElement('div');
+			thumb.className = 'w32-sb-thumb';
+			track.appendChild(thumb);
+			const incBtn = this.doc.createElement('button');
+			incBtn.type = 'button';
+			incBtn.className = 'w32-sb-btn w32-sb-inc';
+			sb.appendChild(decBtn);
+			sb.appendChild(track);
+			sb.appendChild(incBtn);
+
+			const readState = () => ({
+				isVert: sb.dataset.sbVert === '1',
+				min: Number(sb.dataset.sbMin ?? '0'),
+				max: Number(sb.dataset.sbMax ?? '100'),
+				page: Number(sb.dataset.sbPage ?? '10'),
+				pos: Number(sb.dataset.sbPos ?? '0'),
+			});
+			decBtn.addEventListener('pointerdown', (ev) => {
+				ev.preventDefault();
+				ev.stopPropagation();
+				const st = readState();
+				this.attachedKernel?.win32.handleScrollBarAction(snap.hwnd, st.isVert, 0 /* SB_LINEUP */, Math.max(st.min, st.pos - 1), true);
+			});
+			incBtn.addEventListener('pointerdown', (ev) => {
+				ev.preventDefault();
+				ev.stopPropagation();
+				const st = readState();
+				this.attachedKernel?.win32.handleScrollBarAction(snap.hwnd, st.isVert, 1 /* SB_LINEDOWN */, Math.min(st.max, st.pos + 1), true);
+			});
+			track.addEventListener('pointerdown', (ev) => {
+				if (ev.target === thumb) return;
+				ev.preventDefault();
+				ev.stopPropagation();
+				const st = readState();
+				const tr = track.getBoundingClientRect();
+				const th = thumb.getBoundingClientRect();
+				const before = st.isVert ? ev.clientY < th.top : ev.clientX < th.left;
+				const step = Math.max(1, st.page || 10);
+				const nextPos = before ? Math.max(st.min, st.pos - step) : Math.min(st.max, st.pos + step);
+				this.attachedKernel?.win32.handleScrollBarAction(snap.hwnd, st.isVert, before ? 2 /* SB_PAGEUP */ : 3 /* SB_PAGEDOWN */, nextPos, true);
+				void tr;
+			});
+			thumb.addEventListener('pointerdown', (ev: PointerEvent) => {
+				if (ev.button !== 0) return;
+				ev.preventDefault();
+				ev.stopPropagation();
+				try {
+					thumb.setPointerCapture(ev.pointerId);
+				} catch {
+					// Ignore
+				}
+				const st = readState();
+				const tr = track.getBoundingClientRect();
+				const th = thumb.getBoundingClientRect();
+				const startCoord = st.isVert ? ev.clientY : ev.clientX;
+				const startPos = st.pos;
+				const trackLen = Math.max(1, (st.isVert ? tr.height - th.height : tr.width - th.width));
+				const maxThumbPos = st.page > 0 ? Math.max(st.min, st.max - st.page + 1) : st.max;
+				const span = Math.max(1, maxThumbPos - st.min);
+				let lastPos = startPos;
+				const computePos = (curCoord: number) => {
+					const delta = curCoord - startCoord;
+					return Math.max(st.min, Math.min(maxThumbPos, Math.round(startPos + (delta / trackLen) * span)));
+				};
+				const onMove = (mEv: PointerEvent) => {
+					lastPos = computePos(st.isVert ? mEv.clientY : mEv.clientX);
+					this.attachedKernel?.win32.handleScrollBarAction(snap.hwnd, st.isVert, 5 /* SB_THUMBTRACK */, lastPos, true);
+				};
+				const onUp = (uEv: PointerEvent) => {
+					try {
+						if (thumb.hasPointerCapture(uEv.pointerId)) thumb.releasePointerCapture(uEv.pointerId);
+					} catch {
+						// Ignore
+					}
+					thumb.removeEventListener('pointermove', onMove);
+					thumb.removeEventListener('pointerup', onUp);
+					thumb.removeEventListener('pointercancel', onUp);
+					this.attachedKernel?.win32.handleScrollBarAction(snap.hwnd, st.isVert, 4 /* SB_THUMBPOSITION */, lastPos, true);
+					this.attachedKernel?.win32.handleScrollBarAction(snap.hwnd, st.isVert, 8 /* SB_ENDSCROLL */, lastPos, true);
+				};
+				thumb.addEventListener('pointermove', onMove);
+				thumb.addEventListener('pointerup', onUp);
+				thumb.addEventListener('pointercancel', onUp);
+			});
 			return sb;
+		}
+
+		if (cls === 'msctls_trackbar32') {
+			const tb = this.doc.createElement('div');
+			tb.className = 'w32-ctrl w32-trackbar';
+			const groove = this.doc.createElement('div');
+			groove.className = 'w32-trackbar-groove';
+			const thumb = this.doc.createElement('div');
+			thumb.className = 'w32-trackbar-thumb';
+			groove.appendChild(thumb);
+			tb.appendChild(groove);
+
+			const updatePosFromClientX = (clientX: number, endTrack = false): number => {
+				const rect = groove.getBoundingClientRect();
+				const ratio = rect.width > 0 ? Math.max(0, Math.min(1, (clientX - rect.left) / rect.width)) : 0;
+				const min = Number(tb.dataset.tbMin ?? '0');
+				const max = Number(tb.dataset.tbMax ?? '100');
+				const nextPos = Math.round(min + ratio * Math.max(0, max - min));
+				tb.dataset.tbPos = String(nextPos);
+				thumb.style.left = `${ratio * 100}%`;
+				if (this.attachedKernel) {
+					void this.attachedKernel.win32.handleTrackbarScroll(snap.hwnd, nextPos, endTrack);
+				}
+				return nextPos;
+			};
+			tb.addEventListener('pointerdown', (ev: PointerEvent) => {
+				if (ev.button !== 0) return;
+				ev.preventDefault();
+				ev.stopPropagation();
+				let lastPos = updatePosFromClientX(ev.clientX, false);
+				const onMove = (mEv: PointerEvent) => {
+					lastPos = updatePosFromClientX(mEv.clientX, false);
+				};
+				const onUp = () => {
+					this.doc.removeEventListener('pointermove', onMove);
+					this.doc.removeEventListener('pointerup', onUp);
+					if (this.attachedKernel) {
+						void this.attachedKernel.win32.handleTrackbarScroll(snap.hwnd, lastPos, true);
+					}
+				};
+				this.doc.addEventListener('pointermove', onMove);
+				this.doc.addEventListener('pointerup', onUp);
+			});
+			return tb;
+		}
+
+		if (cls === 'toolbarwindow32') {
+			const tb = this.doc.createElement('div');
+			tb.className = 'w32-ctrl w32-toolbar';
+			tb.dataset.parentHwnd = String(parentHwnd);
+			return tb;
+		}
+
+		if (!snap.isStandardControl && cls !== '#32770') {
+			const wrap = this.doc.createElement('div');
+			wrap.className = 'w32-ctrl w32-custom-child';
+			const childCanvas = this.doc.createElement('canvas');
+			childCanvas.className = 'w32-child-canvas';
+			wrap.appendChild(childCanvas);
+			const childRec: ChildCanvasRecord = { canvas: childCanvas, ctx: null, imageData: null };
+			this.childCanvases.set(snap.hwnd, childRec);
+			this.bindChildCanvasMouseEvents(childCanvas, snap.hwnd);
+			const cached = this.fbCache.get(snap.hwnd);
+			if (cached) {
+				this.blitToChildCanvas(childRec, cached.width, cached.height, cached.rgba);
+			}
+			return wrap;
 		}
 
 		// STATIC or generic child window fallback
@@ -2353,15 +3591,19 @@ export class Win32HtmlRenderer {
 		const width = Math.max(0, Math.round(snap.rect.right - snap.rect.left));
 		const height = Math.max(0, Math.round(snap.rect.bottom - snap.rect.top));
 
+		const cls = snap.className.toLowerCase();
+		// In Win32 dialog templates, CBS_DROPDOWN (2) and CBS_DROPDOWNLIST (3) encode the
+		// dropped-down listbox height (120px+), not the collapsed combobox height.
+		const effectiveHeight =
+			cls === 'combobox' && (snap.style & 0x3) !== 1 ? (height > 0 ? 21 : 0) : height;
+
 		el.dataset.hwnd = String(snap.hwnd);
 		el.dataset.controlId = String(snap.controlId);
 		el.style.left = `${left}px`;
 		el.style.top = `${top}px`;
 		el.style.width = `${width}px`;
-		el.style.height = `${height}px`;
+		el.style.height = `${effectiveHeight}px`;
 		el.style.display = effectiveVisible ? '' : 'none';
-
-		const cls = snap.className.toLowerCase();
 		if (cls === 'button') {
 			const btnType = snap.style & BS_TYPEMASK;
 			if (btnType === BS_GROUPBOX) {
@@ -2413,16 +3655,31 @@ export class Win32HtmlRenderer {
 			return;
 		}
 
-		if (cls === 'edit' || cls === 'richedit20w' || cls === 'richedit20a') {
+		if (this.isEditControlClass(cls)) {
 			const editEl = el as HTMLInputElement | HTMLTextAreaElement;
 			editEl.disabled = !snap.enabled;
+			editEl.readOnly = (snap.style & ES_READONLY) !== 0;
 			if (editEl.tagName === 'TEXTAREA') {
 				const wordWrap = (snap.style & (WS_HSCROLL | ES_AUTOHSCROLL)) === 0;
 				editEl.style.whiteSpace = wordWrap ? 'pre-wrap' : 'pre';
 				editEl.style.overflowX = wordWrap ? 'hidden' : 'auto';
 				(editEl as HTMLTextAreaElement).wrap = wordWrap ? 'soft' : 'off';
 			}
-			if ((editEl.readOnly || this.doc.activeElement !== editEl) && editEl.value !== snap.text) {
+			const hasVersionUpdate =
+				snap.editTextVersion !== undefined && snap.editTextVersion !== Number(editEl.dataset.textVersion);
+			if (hasVersionUpdate) {
+				editEl.dataset.textVersion = String(snap.editTextVersion);
+				if (editEl.value !== snap.text) {
+					editEl.value = snap.text;
+				}
+				if (snap.selStart !== undefined && snap.selEnd !== undefined) {
+					try {
+						editEl.setSelectionRange(snap.selStart, snap.selEnd);
+					} catch {
+						// Some input types do not support setSelectionRange
+					}
+				}
+			} else if ((editEl.readOnly || this.doc.activeElement !== editEl) && editEl.value !== snap.text) {
 				editEl.value = snap.text;
 			}
 			return;
@@ -2495,6 +3752,7 @@ export class Win32HtmlRenderer {
 					body.textContent = '';
 					for (let r = 0; r < snap.listView.rows.length; r++) {
 						const row = snap.listView.rows[r];
+						const rowIdx = r;
 						const rEl = this.doc.createElement('div');
 						rEl.className = r === snap.listView.selectedIndex ? 'w32-lv-row w32-lv-selected' : 'w32-lv-row';
 						const cellCount = Math.max(cols.length, row.length);
@@ -2505,8 +3763,81 @@ export class Win32HtmlRenderer {
 							cell.textContent = row[c] ?? '';
 							rEl.appendChild(cell);
 						}
+						rEl.addEventListener('click', (ev) => {
+							ev.stopPropagation();
+							void this.attachedKernel?.win32.handleListViewAction(snap.hwnd, 'click', rowIdx);
+						});
+						rEl.addEventListener('dblclick', (ev) => {
+							ev.stopPropagation();
+							void this.attachedKernel?.win32.handleListViewAction(snap.hwnd, 'dblclick', rowIdx);
+						});
+						rEl.addEventListener('contextmenu', (ev) => {
+							ev.preventDefault();
+							ev.stopPropagation();
+							void this.attachedKernel?.win32.handleListViewAction(snap.hwnd, 'rclick', rowIdx);
+						});
 						body.appendChild(rEl);
 					}
+				}
+			}
+			return;
+		}
+
+		if (cls === 'systreeview32') {
+			if (snap.treeView) {
+				const sig = JSON.stringify(snap.treeView);
+				if (el.dataset.tvSig !== sig) {
+					el.dataset.tvSig = sig;
+					el.textContent = '';
+					const nodes = snap.treeView.nodes;
+					const byParent = new Map<number, typeof nodes>();
+					for (const n of nodes) {
+						const list = byParent.get(n.parentHItem) ?? [];
+						list.push(n);
+						byParent.set(n.parentHItem, list);
+					}
+					const renderLevel = (parentH: number, depth: number) => {
+						const children = byParent.get(parentH);
+						if (!children) return;
+						for (const node of children) {
+							const row = this.doc.createElement('div');
+							row.className =
+								node.hItem === snap.treeView!.selectedHItem ? 'w32-tv-row w32-tv-selected' : 'w32-tv-row';
+							row.style.paddingLeft = `${4 + depth * 16}px`;
+							const hasKids = node.hasChildren || (byParent.get(node.hItem)?.length ?? 0) > 0;
+							const toggle = this.doc.createElement('span');
+							toggle.className = hasKids ? 'w32-tv-toggle' : 'w32-tv-toggle w32-tv-leaf';
+							toggle.textContent = hasKids ? (node.expanded ? '-' : '+') : '';
+							if (hasKids) {
+								toggle.addEventListener('click', (ev) => {
+									ev.stopPropagation();
+									void this.attachedKernel?.win32.handleTreeViewAction(snap.hwnd, 'toggle', node.hItem);
+								});
+							}
+							const label = this.doc.createElement('span');
+							label.className = 'w32-tv-label';
+							label.textContent = node.text;
+							row.addEventListener('click', (ev) => {
+								ev.stopPropagation();
+								void this.attachedKernel?.win32.handleTreeViewAction(snap.hwnd, 'select', node.hItem);
+							});
+							row.addEventListener('dblclick', (ev) => {
+								ev.stopPropagation();
+								void this.attachedKernel?.win32.handleTreeViewAction(snap.hwnd, 'dblclick', node.hItem);
+							});
+							row.addEventListener('contextmenu', (ev) => {
+								ev.preventDefault();
+								ev.stopPropagation();
+								void this.attachedKernel?.win32.handleTreeViewAction(snap.hwnd, 'rclick', node.hItem);
+							});
+							row.append(toggle, label);
+							el.appendChild(row);
+							if (node.expanded) {
+								renderLevel(node.hItem, depth + 1);
+							}
+						}
+					};
+					renderLevel(0, 0);
 				}
 			}
 			return;
@@ -2532,7 +3863,141 @@ export class Win32HtmlRenderer {
 			return;
 		}
 
-		if (cls === 'msctls_progress32' || cls === '#32770') {
+		if (cls === 'msctls_trackbar32') {
+			const tb = snap.trackbar ?? { min: 0, max: 100, pos: 0 };
+			el.dataset.tbMin = String(tb.min);
+			el.dataset.tbMax = String(tb.max);
+			el.dataset.tbPos = String(tb.pos);
+			const thumb = el.querySelector<HTMLElement>('.w32-trackbar-thumb');
+			if (thumb) {
+				const span = Math.max(1, tb.max - tb.min);
+				const ratio = Math.max(0, Math.min(1, (tb.pos - tb.min) / span));
+				thumb.style.left = `${ratio * 100}%`;
+			}
+			return;
+		}
+
+		if (cls === 'toolbarwindow32') {
+			const buttons = snap.toolbarButtons ?? [];
+			const sig = JSON.stringify(buttons);
+			if (el.dataset.tbSig !== sig) {
+				el.dataset.tbSig = sig;
+				el.textContent = '';
+				const ownerHwnd = Number(el.dataset.parentHwnd) || snap.parentHwnd;
+				for (const btn of buttons) {
+					if ((btn.style & 0x01) !== 0 /* TBSTYLE_SEP */) {
+						const sep = this.doc.createElement('div');
+						sep.className = 'w32-tb-sep';
+						el.appendChild(sep);
+						continue;
+					}
+					const bEl = this.doc.createElement('button');
+					bEl.type = 'button';
+					bEl.className = (btn.state & 0x01) !== 0 ? 'w32-tb-btn w32-tb-checked' : 'w32-tb-btn';
+					bEl.disabled = (btn.state & 0x04) === 0 && btn.state !== 0;
+					bEl.textContent = btn.text || (btn.id > 0 ? `#${btn.id}` : '');
+					bEl.addEventListener('click', (ev) => {
+						ev.stopPropagation();
+						this.emitHostMessage({
+							type: 'command',
+							hwnd: ownerHwnd,
+							id: btn.id,
+							notifyCode: 0,
+							controlHwnd: snap.hwnd,
+						});
+					});
+					el.appendChild(bEl);
+				}
+			}
+			return;
+		}
+
+		if (el.classList.contains('w32-custom-child')) {
+			const childRec = this.childCanvases.get(snap.hwnd);
+			const cached = this.fbCache.get(snap.hwnd);
+			if (childRec && cached) {
+				this.blitToChildCanvas(childRec, cached.width, cached.height, cached.rgba);
+			}
+			return;
+		}
+
+		if (cls === 'scrollbar') {
+			const sbState = snap.scrollInfo?.ctl ?? {
+				min: 0,
+				max: 100,
+				page: 10,
+				pos: 0,
+				trackPos: 0,
+				visible: true,
+				enabled: true,
+			};
+			const isVert =
+				(snap.style & 0x0001 /* SBS_VERT */) !== 0 ||
+				snap.rect.bottom - snap.rect.top > snap.rect.right - snap.rect.left;
+			el.dataset.sbVert = isVert ? '1' : '0';
+			el.dataset.sbMin = String(sbState.min);
+			el.dataset.sbMax = String(sbState.max);
+			el.dataset.sbPage = String(sbState.page);
+			el.dataset.sbPos = String(sbState.pos);
+			el.classList.toggle('w32-sb-vert', isVert);
+			el.classList.toggle('w32-sb-horz', !isVert);
+			el.classList.toggle('w32-sb-disabled', !sbState.enabled);
+			const thumb = el.querySelector<HTMLElement>('.w32-sb-thumb');
+			if (thumb) {
+				const range = Math.max(1, sbState.max - sbState.min + 1);
+				const page = sbState.page > 0 ? Math.min(range, sbState.page) : Math.max(1, Math.round(range * 0.2));
+				const sizePct = Math.max(12, Math.min(100, (page / range) * 100));
+				const maxPos = sbState.page > 0 ? Math.max(sbState.min, sbState.max - sbState.page + 1) : sbState.max;
+				const posRatio = maxPos > sbState.min ? Math.max(0, Math.min(1, (sbState.pos - sbState.min) / (maxPos - sbState.min))) : 0;
+				const offsetPct = posRatio * (100 - sizePct);
+				if (isVert) {
+					thumb.style.height = `${sizePct}%`;
+					thumb.style.top = `${offsetPct}%`;
+					thumb.style.width = '';
+					thumb.style.left = '';
+				} else {
+					thumb.style.width = `${sizePct}%`;
+					thumb.style.left = `${offsetPct}%`;
+					thumb.style.height = '';
+					thumb.style.top = '';
+				}
+			}
+			return;
+		}
+
+		if (cls === 'msctls_progress32') {
+			const prog = snap.progress ?? { min: 0, max: 100, pos: 0, step: 10 };
+			const span = Math.max(1, prog.max - prog.min);
+			const pct = Math.max(0, Math.min(100, ((prog.pos - prog.min) / span) * 100));
+			const fill = el.querySelector<HTMLElement>('.w32-progress-fill');
+			if (fill) {
+				fill.style.width = `${pct}%`;
+			}
+			return;
+		}
+
+		if (cls === 'msctls_updown32') {
+			return;
+		}
+
+		if (cls === 'sysheader32') {
+			const items = snap.headerItems ?? [];
+			const sig = JSON.stringify(items);
+			if (el.dataset.hdrSig !== sig) {
+				el.dataset.hdrSig = sig;
+				el.textContent = '';
+				for (const item of items) {
+					const cell = this.doc.createElement('div');
+					cell.className = 'w32-header-item';
+					cell.style.width = `${Math.max(16, item.width)}px`;
+					cell.textContent = item.text;
+					el.appendChild(cell);
+				}
+			}
+			return;
+		}
+
+		if (cls === '#32770') {
 			return;
 		}
 
@@ -2542,64 +4007,94 @@ export class Win32HtmlRenderer {
 		}
 	}
 
-	showMessageBox(event: Win32MessageBoxEvent): void {
-		const backdrop = this.doc.createElement('div');
-		backdrop.className = 'w32-msgbox-backdrop';
+	showMessageBox(event: Win32MessageBoxEvent): Promise<number> {
+		return new Promise<number>((resolve) => {
+			let settled = false;
+			const finish = (id: number) => {
+				if (settled) return;
+				settled = true;
+				backdrop.remove();
+				resolve(id);
+			};
 
-		const box = this.doc.createElement('div');
-		box.className = 'w32-msgbox';
+			const backdrop = this.doc.createElement('div');
+			backdrop.className = 'w32-msgbox-backdrop';
 
-		const titleBar = this.doc.createElement('div');
-		titleBar.className = 'w32-titlebar';
-		const titleSpan = this.doc.createElement('span');
-		titleSpan.className = 'w32-title-text';
-		titleSpan.textContent = event.caption || 'Message';
-		titleBar.appendChild(titleSpan);
+			const box = this.doc.createElement('div');
+			box.className = 'w32-msgbox';
 
-		const closeBtn = this.doc.createElement('button');
-		closeBtn.type = 'button';
-		closeBtn.className = 'w32-caption-btn';
-		closeBtn.textContent = '\u00d7';
-		closeBtn.addEventListener('click', () => backdrop.remove());
-		titleBar.appendChild(closeBtn);
-		box.appendChild(titleBar);
+			const titleBar = this.doc.createElement('div');
+			titleBar.className = 'w32-titlebar';
+			const titleSpan = this.doc.createElement('span');
+			titleSpan.className = 'w32-title-text';
+			titleSpan.textContent = event.caption || 'Message';
+			titleBar.appendChild(titleSpan);
 
-		const body = this.doc.createElement('div');
-		body.className = 'w32-msgbox-body';
-		body.textContent = event.text;
-		box.appendChild(body);
+			const btns = this.getMessageBoxButtons(event.type);
+			const closeId = btns.some((b) => b.id === 2) ? 2 : btns[0]?.id ?? 1;
 
-		const actions = this.doc.createElement('div');
-		actions.className = 'w32-msgbox-actions';
-		const btnLabels = this.getMessageBoxButtons(event.type);
-		for (let i = 0; i < btnLabels.length; i++) {
-			const btn = this.doc.createElement('button');
-			btn.type = 'button';
-			btn.className = i === 0 ? 'w32-btn w32-btn-default' : 'w32-btn';
-			btn.textContent = btnLabels[i];
-			btn.addEventListener('click', () => backdrop.remove());
-			actions.appendChild(btn);
-		}
-		box.appendChild(actions);
+			const closeBtn = this.doc.createElement('button');
+			closeBtn.type = 'button';
+			closeBtn.className = 'w32-caption-btn';
+			closeBtn.textContent = '\u00d7';
+			closeBtn.addEventListener('click', () => finish(closeId));
+			titleBar.appendChild(closeBtn);
+			box.appendChild(titleBar);
 
-		backdrop.appendChild(box);
-		this.desktopEl.appendChild(backdrop);
+			const body = this.doc.createElement('div');
+			body.className = 'w32-msgbox-body';
+			body.textContent = event.text;
+			box.appendChild(body);
+
+			const actions = this.doc.createElement('div');
+			actions.className = 'w32-msgbox-actions';
+			for (let i = 0; i < btns.length; i++) {
+				const spec = btns[i];
+				const btn = this.doc.createElement('button');
+				btn.type = 'button';
+				btn.className = i === 0 ? 'w32-btn w32-btn-default' : 'w32-btn';
+				btn.textContent = spec.label;
+				btn.addEventListener('click', () => finish(spec.id));
+				actions.appendChild(btn);
+			}
+			box.appendChild(actions);
+
+			backdrop.appendChild(box);
+			this.desktopEl.appendChild(backdrop);
+		});
 	}
 
-	private getMessageBoxButtons(mbType: number): string[] {
+	private getMessageBoxButtons(mbType: number): Array<{ label: string; id: number }> {
 		switch (mbType & MB_TYPEMASK) {
 			case MB_OKCANCEL:
-				return ['OK', 'Cancel'];
+				return [
+					{ label: 'OK', id: 1 },
+					{ label: 'Cancel', id: 2 },
+				];
 			case MB_ABORTRETRYIGNORE:
-				return ['Abort', 'Retry', 'Ignore'];
+				return [
+					{ label: 'Abort', id: 3 },
+					{ label: 'Retry', id: 4 },
+					{ label: 'Ignore', id: 5 },
+				];
 			case MB_YESNOCANCEL:
-				return ['Yes', 'No', 'Cancel'];
+				return [
+					{ label: 'Yes', id: 6 },
+					{ label: 'No', id: 7 },
+					{ label: 'Cancel', id: 2 },
+				];
 			case MB_YESNO:
-				return ['Yes', 'No'];
+				return [
+					{ label: 'Yes', id: 6 },
+					{ label: 'No', id: 7 },
+				];
 			case MB_RETRYCANCEL:
-				return ['Retry', 'Cancel'];
+				return [
+					{ label: 'Retry', id: 4 },
+					{ label: 'Cancel', id: 2 },
+				];
 			default:
-				return ['OK'];
+				return [{ label: 'OK', id: 1 }];
 		}
 	}
 
@@ -2626,6 +4121,9 @@ export class Win32HtmlRenderer {
 				} else {
 					kernel.tickTimers(msg.nowMs ?? Date.now());
 				}
+			} else if ((msg as { type: string }).type === 'menu-open') {
+				const m = msg as unknown as { hwnd: number; hmenu: number; subMenu: number; index: number };
+				void kernel.win32.handleMenuOpen(m.hwnd, m.hmenu, m.subMenu, m.index);
 			}
 			if (prevHandler) prevHandler(msg);
 		};
@@ -2683,7 +4181,9 @@ export class Win32HtmlRenderer {
 		for (const rec of this.windows.values()) {
 			rec.externalHost?.close();
 		}
+		this.closeContextMenu();
 		this.windows.clear();
+		this.childCanvases.clear();
 		this.closedByUserHwnds.clear();
 		this.fbCache.clear();
 		this.desktopEl.remove();

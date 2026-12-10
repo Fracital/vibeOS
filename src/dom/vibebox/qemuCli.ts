@@ -73,6 +73,10 @@ interface ParsedCliArgs {
 	net?: boolean;
 }
 
+function cleanVmDisplayName(name: string): string {
+	return name.replace(/\s*\(vibeDOS\)\s*$/i, '').trim() || name;
+}
+
 function formatUsage(engine: StandaloneEngine): string {
 	const cmd = engine;
 	const desc =
@@ -94,7 +98,7 @@ function formatUsage(engine: StandaloneEngine): string {
 			: engine === 'vibedos'
 				? [
 					'  vibedos',
-					'  vibedos --vm "Windows 1.01 (vibeDOS)"',
+					'  vibedos --vm "Windows 1.01"',
 					'  vibedos --fda windows101.img',
 					'  vibedos --fda msdos4.img',
 				]
@@ -243,8 +247,13 @@ function findSavedVm(name: string, engine: StandaloneEngine): VmConfig | undefin
 	);
 	const search = (list: VmConfig[]): VmConfig | undefined =>
 		list.find((vm) => vm.id.toLowerCase() === needle || vm.presetKey?.toLowerCase() === needle) ??
-		list.find((vm) => vm.name.toLowerCase() === needle) ??
-		list.find((vm) => vm.name.toLowerCase().includes(needle) || (vm.presetKey?.toLowerCase().includes(needle) ?? false));
+		list.find((vm) => vm.name.toLowerCase() === needle || cleanVmDisplayName(vm.name).toLowerCase() === needle) ??
+		list.find(
+			(vm) =>
+				vm.name.toLowerCase().includes(needle) ||
+				cleanVmDisplayName(vm.name).toLowerCase().includes(needle) ||
+				(vm.presetKey?.toLowerCase().includes(needle) ?? false)
+		);
 
 	return search(engineMatches) ?? search(all);
 }
@@ -447,7 +456,7 @@ export function registerEmulatorCommands(manager: ProcessManager, fs: FSBackend)
 									? vm.engine === 'vibedos'
 									: !vm.engine || vm.engine === 'v86'
 						);
-					const lines = list.map((vm) => `${vm.name} (${vm.memoryMb}M, key=${vm.presetKey ?? vm.id})`);
+					const lines = list.map((vm) => `${cleanVmDisplayName(vm.name)} (${vm.memoryMb}M, key=${vm.presetKey ?? vm.id})`);
 					await stdout(encoder.encode((lines.length ? lines.join('\n') : '(no VMs found)') + '\n')).catch(
 						() => undefined
 					);

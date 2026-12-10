@@ -5,8 +5,9 @@
 // input, WM_COMMAND, WM_TIMER, and VFS RPC).
 
 import type { NtKernel } from '../ntoskrnl';
-import { GuestMemory } from './memory';
+import { GuestMemory, TEB_ADDR } from './memory';
 import {
+	HLE_OVERRIDE_DLLS,
 	HleImportRegistry,
 	ModuleLoader,
 	type DllMainEntry,
@@ -17,6 +18,7 @@ import { X86Cpu } from './cpu';
 import { WasmJitCache, type WasmJitStats } from './wasmJit';
 import { SharedGuestMemory, Win32ThreadManager, type ManagedThread } from './threading';
 import type { WinNetTransport } from './winNet';
+import type { LiberNtSystemProvider } from './liberntDlls';
 import {
 	selectPrimaryWin32Window,
 	Win32HleSubsystem,
@@ -253,6 +255,8 @@ export interface X86HleRunOptions {
 	loadOptions?: LoadPeOptions;
 	callbacks?: X86HleKernelCallbacks;
 	netTransport?: WinNetTransport;
+	systemProvider?: LiberNtSystemProvider;
+	pid?: number;
 }
 
 export interface X86HleRunResult {
@@ -298,6 +302,10 @@ interface RegisteredTimer {
 	lastFiredMs: number;
 }
 
+interface SyncDispatchCapable {
+	tryDispatchSync?: (cpu: X86Cpu, thunkAddr: number) => boolean;
+}
+
 function sanitizeRelativeBundlePath(name: string): string {
 	const parts = name
 		.replace(/\\/g, '/')
@@ -328,6 +336,11 @@ export class X86HleKernel {
 	private readonly modulePaths = new Map<number, string>();
 	private readonly initializedDlls = new Set<number>();
 	private readonly pendingDllMains: DllMainEntry[] = [];
+	private readonly initializedTlsModules = new Set<number>();
+	private readonly pendingTlsCallbacks: Array<{ hModule: number; callbackAddr: number; name: string }> = [];
+	private tlsArrayAddr = 0;
+	private tlsArrayCapacity = 0;
+	private nextStaticTlsIndex = 0;
 	private mountedCwdPosix: string | null = null;
 	private mountedCwdWin: string | null = null;
 	private readonly maxSteps: number;
@@ -355,11 +368,24 @@ export class X86HleKernel {
 		return run;
 	}
 
+	private getSyncHleHook(
+		stopCheck?: () => boolean,
+	): ((cpu: X86Cpu, thunkAddr: number) => boolean) | undefined {
+		const trySync = (this.win32 as unknown as SyncDispatchCapable).tryDispatchSync;
+		if (typeof trySync !== 'function') return undefined;
+		return (cpu: X86Cpu, thunkAddr: number): boolean => {
+			if (!trySync.call(this.win32, cpu, thunkAddr)) return false;
+			if (this.win32.exited || this.win32.waitingForMessage || cpu.halted) return false;
+			if (stopCheck && stopCheck()) return false;
+			return true;
+		};
+	}
+
 	constructor(options: X86HleRunOptions) {
 		this.kernel = options.kernel;
 		this.mem = options.sharedMemory
-			? new SharedGuestMemory(options.memoryMb ?? 16, options.maxMemoryMb ?? 64)
-			: new GuestMemory(options.memoryMb ?? 16, options.maxMemoryMb ?? 64);
+			? new SharedGuestMemory(options.memoryMb ?? 16, options.maxMemoryMb ?? 1024)
+			: new GuestMemory(options.memoryMb ?? 16, options.maxMemoryMb ?? 1024);
 		this.imports = new HleImportRegistry();
 		this.moduleLoader = new ModuleLoader(this.mem, this.imports);
 		this.threads = new Win32ThreadManager(this.mem, {
@@ -396,6 +422,8 @@ export class X86HleKernel {
 			stdin: options.stdin,
 			threadManager: this.threads,
 			netTransport: options.netTransport,
+			systemProvider: options.systemProvider,
+			pid: options.pid,
 			callbacks: {
 				...options.callbacks,
 				onAudioPlay: bridgedAudioPlay,
@@ -470,7 +498,97 @@ export class X86HleKernel {
 		}
 	}
 
+	private ensureStaticTlsArray(minSlots: number): number {
+		if (this.tlsArrayAddr !== 0 && this.tlsArrayCapacity >= minSlots) {
+			return this.tlsArrayAddr;
+		}
+		const newCap = Math.max(64, this.tlsArrayCapacity * 2, minSlots);
+		const newAddr = this.mem.heapAlloc(newCap * 4, true);
+		if (newAddr === 0) return 0;
+		if (this.tlsArrayAddr !== 0 && this.tlsArrayCapacity > 0) {
+			const prevBytes = this.mem.readBytes(this.tlsArrayAddr, this.tlsArrayCapacity * 4);
+			this.mem.writeBytes(newAddr, prevBytes);
+		}
+		this.tlsArrayAddr = newAddr;
+		this.tlsArrayCapacity = newCap;
+		this.mem.writeU32(TEB_ADDR + 0x2c, newAddr);
+		return newAddr;
+	}
+
+	private setupStaticTlsForLoadedModules(): void {
+		for (const mod of this.moduleLoader.listModules()) {
+			const tls = mod.tls;
+			if (!tls || this.initializedTlsModules.has(mod.loadBase)) {
+				continue;
+			}
+			this.initializedTlsModules.add(mod.loadBase);
+
+			const tlsIndex = this.nextStaticTlsIndex++;
+			const arrayAddr = this.ensureStaticTlsArray(tlsIndex + 1);
+			if (arrayAddr === 0) continue;
+
+			if (tls.tlsIndexAddr !== 0 && tls.tlsIndexAddr + 4 <= this.mem.byteLength) {
+				this.mem.writeU32(tls.tlsIndexAddr, tlsIndex >>> 0);
+			}
+
+			const rawSize =
+				tls.tlsDataEnd > tls.tlsDataStart ? (tls.tlsDataEnd - tls.tlsDataStart) >>> 0 : 0;
+			const totalSize = Math.max(16, rawSize + (tls.tlsZeroFillSize >>> 0));
+			const blockAddr = this.mem.heapAlloc(totalSize, true);
+			if (
+				blockAddr !== 0 &&
+				rawSize > 0 &&
+				tls.tlsDataStart !== 0 &&
+				tls.tlsDataStart + rawSize <= this.mem.byteLength
+			) {
+				const rawBytes = this.mem.readBytes(tls.tlsDataStart, rawSize);
+				this.mem.writeBytes(blockAddr, rawBytes);
+			}
+			this.mem.writeU32((arrayAddr + tlsIndex * 4) >>> 0, blockAddr);
+			this.mem.writeU32(TEB_ADDR + 0x2c, arrayAddr);
+
+			if (tls.tlsCallbacksAddr !== 0) {
+				for (let i = 0; i < 64; i++) {
+					const ptrAddr = (tls.tlsCallbacksAddr + i * 4) >>> 0;
+					if (ptrAddr + 4 > this.mem.byteLength) break;
+					const cbAddr = this.mem.readU32(ptrAddr);
+					if (cbAddr === 0) break;
+					this.pendingTlsCallbacks.push({
+						hModule: mod.loadBase,
+						callbackAddr: cbAddr,
+						name: mod.name,
+					});
+				}
+			}
+		}
+		if (this.tlsArrayAddr !== 0) {
+			this.mem.writeU32(TEB_ADDR + 0x2c, this.tlsArrayAddr);
+		}
+	}
+
 	private async flushPendingDllMains(): Promise<void> {
+		while (this.pendingTlsCallbacks.length > 0) {
+			const entry = this.pendingTlsCallbacks.shift()!;
+			if (entry.callbackAddr === 0) continue;
+			const savedEip = this.cpu.eip;
+			const savedEsp = this.cpu.regs[4];
+			try {
+				await this.cpu.callGuestStdcallAsync(
+					entry.callbackAddr,
+					[entry.hModule, DLL_PROCESS_ATTACH, 0],
+					async (thunkAddr) => {
+						if (this.win32.tryDispatchSync(this.cpu, thunkAddr)) return;
+						const pending: Promise<void> | void = this.win32.dispatch(this.cpu, thunkAddr);
+						if (pending !== undefined) await pending;
+					},
+					2_000_000,
+				);
+			} catch {
+				this.cpu.eip = savedEip;
+				this.cpu.regs[4] = savedEsp;
+			}
+		}
+
 		while (this.pendingDllMains.length > 0) {
 			const entry = this.pendingDllMains.shift()!;
 			if (entry.entryPoint === 0 || this.initializedDlls.has(entry.hModule)) {
@@ -484,7 +602,9 @@ export class X86HleKernel {
 					entry.entryPoint,
 					[entry.hModule, DLL_PROCESS_ATTACH, 0],
 					async (thunkAddr) => {
-						await this.win32.dispatch(this.cpu, thunkAddr);
+						if (this.win32.tryDispatchSync(this.cpu, thunkAddr)) return;
+						const pending: Promise<void> | void = this.win32.dispatch(this.cpu, thunkAddr);
+						if (pending !== undefined) await pending;
 					},
 					2_000_000,
 				);
@@ -504,11 +624,18 @@ export class X86HleKernel {
 				return mod ? mod.loadBase : null;
 			},
 			loadModule: async (name: string) => {
+				const slashIdx = Math.max(name.lastIndexOf('/'), name.lastIndexOf('\\'));
+				const norm = (slashIdx >= 0 ? name.slice(slashIdx + 1) : name).trim().toLowerCase();
+				const normWithExt = norm.includes('.') ? norm : `${norm}.dll`;
+				if (HLE_OVERRIDE_DLLS.has(norm) || HLE_OVERRIDE_DLLS.has(normWithExt)) {
+					return null;
+				}
 				const existing = this.moduleLoader.getModule(name);
 				if (existing) return existing.loadBase;
 				const bytes = await this.resolveDllBytesAsync(name);
 				if (!bytes || bytes.byteLength < 0x40) return null;
 				const res = this.moduleLoader.loadDll(name, bytes, (dep) => this.resolveDllBytesSync(dep));
+				this.setupStaticTlsForLoadedModules();
 				this.recordLoadedModules(this.mountedCwdWin);
 				this.enqueueDllMains(res.dllMains);
 				await this.flushPendingDllMains();
@@ -652,6 +779,7 @@ export class X86HleKernel {
 		this.cpu.halted = false;
 		if (this.jit) this.jit.invalidateAll();
 
+		this.setupStaticTlsForLoadedModules();
 		this.recordLoadedModules(this.mountedCwdWin);
 		this.enqueueDllMains(res.dllMains);
 		return loaded;
@@ -669,18 +797,22 @@ export class X86HleKernel {
 		if (!this.loadedImage) {
 			throw new Error('No PE32 image loaded into X86HleKernel');
 		}
-		if (this.pendingDllMains.length > 0) {
+		if (this.pendingTlsCallbacks.length > 0 || this.pendingDllMains.length > 0) {
 			await this.flushPendingDllMains();
 		}
+		const onSyncHle = this.getSyncHleHook();
 		let steps = 0;
 		while (!this.cpu.halted && !this.win32.exited && steps < maxSteps) {
 			if (this.mem.isHleThunk(this.cpu.eip)) {
 				steps++;
-				await this.win32.dispatch(this.cpu, this.cpu.eip);
+				if (!this.win32.tryDispatchSync(this.cpu, this.cpu.eip)) {
+					const pending: Promise<void> | void = this.win32.dispatch(this.cpu, this.cpu.eip);
+					if (pending !== undefined) await pending;
+				}
 				continue;
 			}
 			if (this.jit) {
-				const burst = this.jit.tryExecuteBurst(this.cpu, maxSteps - steps);
+				const burst = this.jit.tryExecuteBurst(this.cpu, maxSteps - steps, undefined, onSyncHle);
 				if (burst > 0) {
 					steps += burst;
 					continue;
@@ -689,7 +821,10 @@ export class X86HleKernel {
 			steps++;
 			const res = this.cpu.step();
 			if (res.kind === 'hle') {
-				await this.win32.dispatch(this.cpu, res.thunkAddr);
+				if (!this.win32.tryDispatchSync(this.cpu, res.thunkAddr)) {
+					const pending: Promise<void> | void = this.win32.dispatch(this.cpu, res.thunkAddr);
+					if (pending !== undefined) await pending;
+				}
 			} else if (res.kind === 'int3' || res.kind === 'halted') {
 				break;
 			}
@@ -713,7 +848,7 @@ export class X86HleKernel {
 		if (!this.loadedImage) {
 			throw new Error('No PE32 image loaded into X86HleKernel');
 		}
-		if (this.pendingDllMains.length > 0) {
+		if (this.pendingTlsCallbacks.length > 0 || this.pendingDllMains.length > 0) {
 			await this.flushPendingDllMains();
 		}
 
@@ -736,6 +871,7 @@ export class X86HleKernel {
 			await this.pumpSuspendedGuiThread(maxInstructions, deadline);
 		}
 
+		const onSyncHle = this.getSyncHleHook();
 		while (
 			!this.cpu.halted &&
 			!this.win32.exited &&
@@ -748,12 +884,15 @@ export class X86HleKernel {
 			}
 			if (this.mem.isHleThunk(this.cpu.eip)) {
 				steps++;
-				await this.win32.dispatch(this.cpu, this.cpu.eip);
+				if (!this.win32.tryDispatchSync(this.cpu, this.cpu.eip)) {
+					const pending: Promise<void> | void = this.win32.dispatch(this.cpu, this.cpu.eip);
+					if (pending !== undefined) await pending;
+				}
 				continue;
 			}
 			if (this.jit) {
 				const remaining = Math.min(maxInstructions - steps, maxInstructions - (this.cpu.instructionCount - startInsns));
-				const burst = this.jit.tryExecuteBurst(this.cpu, Math.min(remaining, 100_000));
+				const burst = this.jit.tryExecuteBurst(this.cpu, Math.min(remaining, 100_000), undefined, onSyncHle);
 				if (burst > 0) {
 					steps += burst;
 					if (performance.now() >= deadline) {
@@ -765,7 +904,10 @@ export class X86HleKernel {
 			steps++;
 			const res = this.cpu.step();
 			if (res.kind === 'hle') {
-				await this.win32.dispatch(this.cpu, res.thunkAddr);
+				if (!this.win32.tryDispatchSync(this.cpu, res.thunkAddr)) {
+					const pending: Promise<void> | void = this.win32.dispatch(this.cpu, res.thunkAddr);
+					if (pending !== undefined) await pending;
+				}
 			} else if (res.kind === 'int3' || res.kind === 'halted') {
 				break;
 			}
@@ -902,21 +1044,35 @@ export class X86HleKernel {
 		this.cpu.push32(WNDPROC_RETURN_SENTINEL);
 		this.cpu.eip = entryAddr >>> 0;
 
+		const maxGuard = 10_000_000;
+		const onSyncHle = this.getSyncHleHook();
 		let guard = 0;
 		let retVal = 0;
 		try {
-			while (!this.cpu.halted && !this.win32.exited && this.cpu.eip !== WNDPROC_RETURN_SENTINEL && guard < 10_000_000) {
-				guard++;
+			while (!this.cpu.halted && !this.win32.exited && this.cpu.eip !== WNDPROC_RETURN_SENTINEL && guard < maxGuard) {
 				if (this.mem.isHleThunk(this.cpu.eip)) {
-					await this.win32.dispatch(this.cpu, this.cpu.eip);
+					guard++;
+					const pending: Promise<void> | void = this.win32.dispatch(this.cpu, this.cpu.eip);
+					if (pending !== undefined) await pending;
 					continue;
 				}
-				if (this.jit && this.jit.tryExecute(this.cpu)) {
-					continue;
+				if (this.jit) {
+					const burst = this.jit.tryExecuteBurst(
+						this.cpu,
+						Math.min(maxGuard - guard, 100_000),
+						WNDPROC_RETURN_SENTINEL,
+						onSyncHle,
+					);
+					if (burst > 0) {
+						guard += burst;
+						continue;
+					}
 				}
+				guard++;
 				const res = this.cpu.step();
 				if (res.kind === 'hle') {
-					await this.win32.dispatch(this.cpu, res.thunkAddr);
+					const pending: Promise<void> | void = this.win32.dispatch(this.cpu, res.thunkAddr);
+					if (pending !== undefined) await pending;
 				} else if (res.kind === 'int3' || res.kind === 'halted') {
 					break;
 				}
@@ -954,6 +1110,8 @@ export class X86HleKernel {
 		this.win32.callbackDepth++;
 		const prevInThread = this.win32.inCooperativeThread;
 		this.win32.inCooperativeThread = true;
+		const maxGuard = 1_000_000;
+		const onSyncHle = this.getSyncHleHook(() => thread.terminated);
 		let guard = 0;
 		try {
 			while (
@@ -962,19 +1120,31 @@ export class X86HleKernel {
 				!this.win32.exited &&
 				!this.win32.waitingForMessage &&
 				this.cpu.eip !== WNDPROC_RETURN_SENTINEL &&
-				guard < 1_000_000
+				guard < maxGuard
 			) {
-				guard++;
 				if (this.mem.isHleThunk(this.cpu.eip)) {
-					await this.win32.dispatch(this.cpu, this.cpu.eip);
+					guard++;
+					const pending: Promise<void> | void = this.win32.dispatch(this.cpu, this.cpu.eip);
+					if (pending !== undefined) await pending;
 					continue;
 				}
-				if (this.jit && this.jit.tryExecute(this.cpu)) {
-					continue;
+				if (this.jit) {
+					const burst = this.jit.tryExecuteBurst(
+						this.cpu,
+						Math.min(maxGuard - guard, 100_000),
+						WNDPROC_RETURN_SENTINEL,
+						onSyncHle,
+					);
+					if (burst > 0) {
+						guard += burst;
+						continue;
+					}
 				}
+				guard++;
 				const res = this.cpu.step();
 				if (res.kind === 'hle') {
-					await this.win32.dispatch(this.cpu, res.thunkAddr);
+					const pending: Promise<void> | void = this.win32.dispatch(this.cpu, res.thunkAddr);
+					if (pending !== undefined) await pending;
 				} else if (res.kind === 'int3' || res.kind === 'halted') {
 					break;
 				}
@@ -1025,6 +1195,7 @@ export class X86HleKernel {
 		this.win32.callbackDepth++;
 		const prevInThread = this.win32.inCooperativeThread;
 		this.win32.inCooperativeThread = true;
+		const onSyncHle = this.getSyncHleHook(() => state.thread.terminated);
 		let steps = 0;
 		try {
 			while (
@@ -1038,17 +1209,32 @@ export class X86HleKernel {
 				if ((steps & 0x1fff) === 0 && steps > 0 && performance.now() >= deadline) {
 					break;
 				}
-				steps++;
 				if (this.mem.isHleThunk(this.cpu.eip)) {
-					await this.win32.dispatch(this.cpu, this.cpu.eip);
+					steps++;
+					const pending: Promise<void> | void = this.win32.dispatch(this.cpu, this.cpu.eip);
+					if (pending !== undefined) await pending;
 					continue;
 				}
-				if (this.jit && this.jit.tryExecute(this.cpu)) {
-					continue;
+				if (this.jit) {
+					const burst = this.jit.tryExecuteBurst(
+						this.cpu,
+						Math.min(maxInstructions - steps, 100_000),
+						WNDPROC_RETURN_SENTINEL,
+						onSyncHle,
+					);
+					if (burst > 0) {
+						steps += burst;
+						if (performance.now() >= deadline) {
+							break;
+						}
+						continue;
+					}
 				}
+				steps++;
 				const res = this.cpu.step();
 				if (res.kind === 'hle') {
-					await this.win32.dispatch(this.cpu, res.thunkAddr);
+					const pending: Promise<void> | void = this.win32.dispatch(this.cpu, res.thunkAddr);
+					if (pending !== undefined) await pending;
 				} else if (res.kind === 'int3' || res.kind === 'halted') {
 					break;
 				}
@@ -1390,6 +1576,18 @@ export function attachX86HleWorkerPort(
 		}
 		if (msg.type === 'close-window') {
 			activeRunner?.injectClose(msg.hwnd);
+			return;
+		}
+		if (msg.type === 'tab-select') {
+			if (activeRunner) {
+				await activeRunner.injectTabSelect(msg.hwnd, msg.index);
+			}
+			return;
+		}
+		if (msg.type === 'resize-window') {
+			if (activeRunner) {
+				await activeRunner.resizeWindow(msg.hwnd, msg.width, msg.height);
+			}
 			return;
 		}
 		if (msg.type === 'stop') {

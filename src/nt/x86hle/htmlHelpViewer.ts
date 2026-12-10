@@ -1752,55 +1752,62 @@ export function searchHelpBook(book: HelpBook, query: string): HelpSearchResult[
 }
 
 // ---------------------------------------------------------------------------
-// Scoped CSS & Classic XP SVG Icons for hh.exe
+// Scoped CSS & Classic XP Icons for hh.exe
 // ---------------------------------------------------------------------------
 
-const SVG_HIDE = `<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
-	<rect x="1" y="2" width="14" height="12" fill="#FFFFFF" stroke="#5A6C82" stroke-width="1"/>
-	<rect x="1" y="2" width="5" height="12" fill="#D6E4F5" stroke="#5A6C82" stroke-width="1"/>
-	<path d="M11 5 L8 8 L11 11" fill="none" stroke="#1E4E8C" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+const ICON_HIDE = `<svg width="20" height="20" viewBox="0 0 20 20" shape-rendering="crispEdges" aria-hidden="true">
+	<rect x="2" y="3" width="16" height="14" fill="#FFFFFF" stroke="#4B627D" stroke-width="1"/>
+	<rect x="2" y="3" width="16" height="3" fill="#2A65C2" stroke="#1E4A93" stroke-width="1"/>
+	<rect x="2" y="6" width="6" height="11" fill="#E3ECF8" stroke="#4B627D" stroke-width="1"/>
+	<rect x="3" y="8" width="4" height="1" fill="#7D96B5"/>
+	<rect x="3" y="10" width="3" height="1" fill="#7D96B5"/>
+	<rect x="3" y="12" width="4" height="1" fill="#7D96B5"/>
+	<path d="M15 11.5 L10 11.5 M12.5 9 L10 11.5 L12.5 14" fill="none" stroke="#1C6B28" stroke-width="1.6" stroke-linecap="square" stroke-linejoin="miter"/>
 </svg>`;
 
-const SVG_SHOW = `<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
-	<rect x="1" y="2" width="14" height="12" fill="#FFFFFF" stroke="#5A6C82" stroke-width="1"/>
-	<rect x="1" y="2" width="5" height="12" fill="#D6E4F5" stroke="#5A6C82" stroke-width="1"/>
-	<path d="M8 5 L11 8 L8 11" fill="none" stroke="#1E4E8C" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+const ICON_SHOW = `<svg width="20" height="20" viewBox="0 0 20 20" shape-rendering="crispEdges" aria-hidden="true">
+	<rect x="2" y="3" width="16" height="14" fill="#FFFFFF" stroke="#4B627D" stroke-width="1"/>
+	<rect x="2" y="3" width="16" height="3" fill="#2A65C2" stroke="#1E4A93" stroke-width="1"/>
+	<rect x="2" y="6" width="6" height="11" fill="#E3ECF8" stroke="#4B627D" stroke-width="1"/>
+	<rect x="3" y="8" width="4" height="1" fill="#7D96B5"/>
+	<rect x="3" y="10" width="3" height="1" fill="#7D96B5"/>
+	<rect x="3" y="12" width="4" height="1" fill="#7D96B5"/>
+	<path d="M10 11.5 L15 11.5 M12.5 9 L15 11.5 L12.5 14" fill="none" stroke="#1C6B28" stroke-width="1.6" stroke-linecap="square" stroke-linejoin="miter"/>
 </svg>`;
 
-const SVG_BACK = `<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
-	<circle cx="8" cy="8" r="6.5" fill="#4BA347" stroke="#266323" stroke-width="1"/>
-	<path d="M9.5 4.8 L5.5 8 L9.5 11.2 M6 8 L11.5 8" fill="none" stroke="#FFFFFF" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+const ICON_BACK = `<img class="vo-hh-tb-img" src="/icons/windows-xp/go-previous.png" alt="" draggable="false">`;
+const ICON_FORWARD = `<img class="vo-hh-tb-img" src="/icons/windows-xp/go-next.png" alt="" draggable="false">`;
+const ICON_PRINT = `<img class="vo-hh-tb-img" src="/icons/windows-xp/document-print.png" alt="" draggable="false">`;
+const ICON_OPTIONS = `<img class="vo-hh-tb-img" src="/icons/windows-xp/preferences-system.png" alt="" draggable="false">`;
+
+const SVG_CHEVRON_DOWN = `<svg class="vo-hh-tb-caret" width="5" height="3" viewBox="0 0 5 3" shape-rendering="crispEdges" aria-hidden="true"><path d="M0 0 L5 0 L2.5 3 Z" fill="#000000"/></svg>`;
+
+const SVG_BOOK_CLOSED = `<svg width="16" height="16" viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true">
+	<rect x="2" y="2" width="12" height="11" fill="#F4CE52" stroke="#6E4E12" stroke-width="1"/>
+	<rect x="2" y="2" width="3" height="11" fill="#7C4D96" stroke="#4D2A63" stroke-width="1"/>
+	<rect x="3" y="3" width="1" height="9" fill="#A676C2"/>
+	<rect x="6" y="4" width="6" height="1" fill="#FFF3B8"/>
+	<rect x="6" y="6" width="6" height="2" fill="#D9A826"/>
+	<rect x="3" y="12" width="11" height="2" fill="#FFFFFF" stroke="#6E4E12" stroke-width="1"/>
 </svg>`;
 
-const SVG_FORWARD = `<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
-	<circle cx="8" cy="8" r="6.5" fill="#4BA347" stroke="#266323" stroke-width="1"/>
-	<path d="M6.5 4.8 L10.5 8 L6.5 11.2 M10 8 L4.5 8" fill="none" stroke="#FFFFFF" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
-</svg>`;
-
-const SVG_PRINT = `<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
-	<rect x="4" y="1.5" width="8" height="4.5" fill="#FFFFFF" stroke="#555555" stroke-width="1"/>
-	<rect x="1.5" y="5.5" width="13" height="5.5" rx="1" fill="#D8D4C8" stroke="#444444" stroke-width="1"/>
-	<rect x="4" y="9" width="8" height="5.5" fill="#FFFFFF" stroke="#555555" stroke-width="1"/>
-	<line x1="5.5" y1="11" x2="10.5" y2="11" stroke="#666666" stroke-width="1"/>
-	<line x1="5.5" y1="12.8" x2="9.5" y2="12.8" stroke="#666666" stroke-width="1"/>
-</svg>`;
-
-const SVG_BOOK_CLOSED = `<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
-	<path d="M3 2.5 L12.5 2.5 L13.5 3.5 L13.5 13.5 L3.5 13.5 L2.5 12.5 L2.5 3.5 Z" fill="#E8C65B" stroke="#7A5A16" stroke-width="1"/>
-	<line x1="4.5" y1="3" x2="4.5" y2="13" stroke="#9E7622" stroke-width="1"/>
-	<line x1="6.5" y1="5.5" x2="11.5" y2="5.5" stroke="#7A5A16" stroke-width="1"/>
-</svg>`;
-
-const SVG_BOOK_OPEN = `<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
-	<path d="M1.5 4.5 C4 3.5 6.5 4 8 5.2 C9.5 4 12 3.5 14.5 4.5 L14.5 12.5 C12 11.5 9.5 12 8 13.2 C6.5 12 4 11.5 1.5 12.5 Z" fill="#FFF8DC" stroke="#7A5A16" stroke-width="1"/>
-	<line x1="8" y1="5.2" x2="8" y2="13.2" stroke="#7A5A16" stroke-width="1"/>
-	<path d="M1.5 12.5 L8 13.8 L14.5 12.5" fill="none" stroke="#C99A2E" stroke-width="1.2"/>
+const SVG_BOOK_OPEN = `<svg width="16" height="16" viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true">
+	<path d="M1 4 L8 5 L15 4 L15 13 L8 14 L1 13 Z" fill="#7C4D96" stroke="#4D2A63" stroke-width="1"/>
+	<path d="M2 3 L8 4.5 L8 12.5 L2 11.5 Z" fill="#FFFFFF" stroke="#6E7D90" stroke-width="1"/>
+	<path d="M14 3 L8 4.5 L8 12.5 L14 11.5 Z" fill="#F7FAFD" stroke="#6E7D90" stroke-width="1"/>
+	<rect x="3" y="5" width="4" height="1" fill="#9BB0C7"/>
+	<rect x="3" y="7" width="4" height="1" fill="#9BB0C7"/>
+	<rect x="3" y="9" width="3" height="1" fill="#9BB0C7"/>
+	<rect x="9" y="5" width="4" height="1" fill="#9BB0C7"/>
+	<rect x="9" y="7" width="4" height="1" fill="#9BB0C7"/>
+	<rect x="9" y="9" width="3" height="1" fill="#9BB0C7"/>
 </svg>`;
 
 const SVG_TOPIC_PAGE = `<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
-	<path d="M3 1.5 L10 1.5 L13 4.5 L13 14.5 L3 14.5 Z" fill="#FFFFFF" stroke="#6B7D92" stroke-width="1"/>
-	<path d="M10 1.5 L10 4.5 L13 4.5" fill="#DCE6F2" stroke="#6B7D92" stroke-width="1"/>
-	<text x="8" y="12.2" text-anchor="middle" font-family="Tahoma, sans-serif" font-size="9" font-weight="bold" fill="#0046AD">?</text>
+	<path d="M2.5 1.5 L9.5 1.5 L13.5 5.5 L13.5 14.5 L2.5 14.5 Z" fill="#FFFFFF" stroke="#6B7F97" stroke-width="1" shape-rendering="crispEdges"/>
+	<path d="M9.5 1.5 L9.5 5.5 L13.5 5.5 Z" fill="#D6E4F5" stroke="#6B7F97" stroke-width="1" shape-rendering="crispEdges"/>
+	<path d="M5.7 7.2 C5.7 6.0 6.5 5.2 7.8 5.2 C9.0 5.2 9.8 5.9 9.8 7.0 C9.8 7.8 9.3 8.3 8.5 8.8 C7.9 9.2 7.7 9.5 7.7 10.3" fill="none" stroke="#003399" stroke-width="1.6" stroke-linecap="square"/>
+	<rect x="6.9" y="11.3" width="1.6" height="1.6" fill="#003399" shape-rendering="crispEdges"/>
 </svg>`;
 
 function ensureHelpViewerStyles(): void {
@@ -1817,10 +1824,13 @@ function ensureHelpViewerStyles(): void {
 	height: 100%;
 	background: #ECE9D8;
 	color: #000000;
-	font-family: Tahoma, 'MS Sans Serif', sans-serif;
+	font-family: Tahoma, "MS Sans Serif", sans-serif;
 	font-size: 11px;
+	-webkit-font-smoothing: none;
+	font-smooth: never;
 	user-select: none;
 	box-sizing: border-box;
+	position: relative;
 }
 .vo-hh-root * {
 	box-sizing: border-box;
@@ -1828,68 +1838,159 @@ function ensureHelpViewerStyles(): void {
 .vo-hh-toolbar {
 	display: flex;
 	align-items: center;
-	gap: 2px;
-	padding: 3px 6px;
-	background: linear-gradient(180deg, #F5F3EA 0%, #ECE9D8 65%, #E0DCC8 100%);
+	gap: 1px;
+	padding: 2px 4px 3px 4px;
+	background: #ECE9D8;
 	border-bottom: 1px solid #ACA899;
-	box-shadow: inset 0 -1px 0 #FFFFFF;
+	box-shadow: 0 1px 0 #FFFFFF;
+	margin-bottom: 1px;
 	flex-shrink: 0;
+	position: relative;
+	z-index: 4;
 }
 .vo-hh-tb-btn {
-	display: flex;
+	display: inline-flex;
 	flex-direction: column;
 	align-items: center;
 	justify-content: center;
 	min-width: 48px;
-	height: 38px;
+	height: 40px;
 	padding: 2px 6px;
 	border: 1px solid transparent;
 	border-radius: 2px;
 	background: transparent;
 	color: #000000;
-	font-family: Tahoma, sans-serif;
+	font-family: Tahoma, "MS Sans Serif", sans-serif;
 	font-size: 11px;
+	-webkit-font-smoothing: none;
+	font-smooth: never;
 	line-height: 1.1;
-	cursor: pointer;
+	cursor: default;
 	gap: 2px;
+	position: relative;
 }
-.vo-hh-tb-btn:hover:not(:disabled) {
-	background: #F6F4EC;
+.vo-hh-tb-btn:hover:not(:disabled),
+.vo-hh-tb-btn.is-open {
+	background: linear-gradient(180deg, #FBFBF8 0%, #ECE9D8 65%, #E3DFCE 100%);
 	border-color: #B4B0A0;
 	box-shadow: inset 1px 1px 0 #FFFFFF, inset -1px -1px 0 #D4D0C0;
 }
-.vo-hh-tb-btn:active:not(:disabled) {
-	background: #E2DEC9;
-	border-color: #9A9684;
-	box-shadow: inset 1px 1px 0 #ACA899;
+.vo-hh-tb-btn:active:not(:disabled),
+.vo-hh-tb-btn.is-open {
+	background: #E0DCC8;
+	border-color: #8F8B7C;
+	box-shadow: inset 1px 1px 0 #ACA899, inset -1px -1px 0 #FFFFFF;
 	padding-top: 3px;
+	padding-bottom: 1px;
 }
 .vo-hh-tb-btn:disabled {
-	opacity: 0.45;
-	filter: grayscale(1);
+	color: #8D8B83;
 	cursor: default;
+}
+.vo-hh-tb-btn:disabled .vo-hh-tb-icon {
+	opacity: 0.42;
+	filter: grayscale(1);
+}
+.vo-hh-tb-icon {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 20px;
+	height: 20px;
+	flex-shrink: 0;
+}
+.vo-hh-tb-img {
+	width: 20px;
+	height: 20px;
+	display: block;
+	image-rendering: auto;
+	pointer-events: none;
+}
+.vo-hh-tb-label {
+	display: inline-flex;
+	align-items: center;
+	gap: 3px;
+	white-space: nowrap;
+}
+.vo-hh-tb-caret {
+	display: inline-block;
+	vertical-align: middle;
 }
 .vo-hh-tb-sep {
 	width: 2px;
-	height: 28px;
+	height: 30px;
 	margin: 0 3px;
 	border-left: 1px solid #ACA899;
 	border-right: 1px solid #FFFFFF;
+	flex-shrink: 0;
+}
+.vo-hh-options-wrap {
+	position: relative;
+	display: inline-flex;
+}
+.vo-hh-options-menu {
+	display: none;
+	position: absolute;
+	top: 100%;
+	left: 0;
+	min-width: 148px;
+	padding: 2px;
+	background: #FFFFFF;
+	border: 1px solid #ACA899;
+	box-shadow: 2px 2px 3px rgba(0, 0, 0, 0.25);
+	z-index: 20;
+	font-family: Tahoma, "MS Sans Serif", sans-serif;
+	font-size: 11px;
+	-webkit-font-smoothing: none;
+	font-smooth: never;
+}
+.vo-hh-options-menu.is-open {
+	display: block;
+}
+.vo-hh-menu-item {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	width: 100%;
+	padding: 3px 16px 3px 20px;
+	border: 0;
+	background: transparent;
+	color: #000000;
+	font-family: Tahoma, "MS Sans Serif", sans-serif;
+	font-size: 11px;
+	-webkit-font-smoothing: none;
+	font-smooth: never;
+	text-align: left;
+	cursor: default;
+	white-space: nowrap;
+}
+.vo-hh-menu-item:hover:not(:disabled) {
+	background: #316AC5;
+	color: #FFFFFF;
+}
+.vo-hh-menu-item:disabled {
+	color: #ACA899;
+}
+.vo-hh-menu-sep {
+	height: 1px;
+	margin: 2px 2px;
+	background: #ACA899;
 }
 .vo-hh-body {
 	display: flex;
 	flex: 1 1 auto;
 	min-height: 0;
 	overflow: hidden;
+	background: #ECE9D8;
 }
 .vo-hh-nav {
 	display: flex;
 	flex-direction: column;
-	width: 220px;
+	width: 224px;
 	min-width: 150px;
 	max-width: 450px;
 	flex-shrink: 0;
-	padding: 5px 4px 5px 5px;
+	padding: 4px 3px 4px 4px;
 	background: #ECE9D8;
 }
 .vo-hh-nav.is-hidden {
@@ -1904,28 +2005,32 @@ function ensureHelpViewerStyles(): void {
 	z-index: 2;
 }
 .vo-hh-tab {
-	padding: 3px 9px 3px 9px;
+	padding: 3px 9px 2px 9px;
 	margin-bottom: -1px;
-	background: linear-gradient(180deg, #F6F5EE 0%, #E5E2D3 100%);
+	background: linear-gradient(180deg, #FFFFFF 0%, #F4F2EA 40%, #E3DFCE 100%);
 	border: 1px solid #919B9C;
 	border-bottom: 1px solid #919B9C;
 	border-top-left-radius: 3px;
 	border-top-right-radius: 3px;
-	font-family: Tahoma, sans-serif;
+	font-family: Tahoma, "MS Sans Serif", sans-serif;
 	font-size: 11px;
+	-webkit-font-smoothing: none;
+	font-smooth: never;
 	color: #000000;
-	cursor: pointer;
+	cursor: default;
 }
 .vo-hh-tab:hover:not(.is-active) {
-	background: linear-gradient(180deg, #FFFDF5 0%, #EFECE0 100%);
+	background: linear-gradient(180deg, #FFFDF5 0%, #F4F0E0 100%);
 	border-top-color: #E68B2C;
+	box-shadow: inset 0 2px 0 #FFC73C;
 }
 .vo-hh-tab.is-active {
 	padding-top: 4px;
 	padding-bottom: 4px;
-	background: #FBFBF8;
-	border-bottom-color: #FBFBF8;
-	box-shadow: inset 0 2px 0 #E68B2C;
+	background: #FCFCFE;
+	border-top-color: #E68B2C;
+	border-bottom-color: #FCFCFE;
+	box-shadow: inset 0 2px 0 #E68B2C, inset 0 3px 0 #FFC73C;
 	font-weight: normal;
 }
 .vo-hh-tabpanel {
@@ -1933,10 +2038,15 @@ function ensureHelpViewerStyles(): void {
 	flex-direction: column;
 	flex: 1 1 auto;
 	min-height: 0;
-	padding: 7px;
-	background: #FBFBF8;
+	padding: 6px;
+	background: #FCFCFE;
 	border: 1px solid #919B9C;
-	gap: 6px;
+	box-shadow: inset -1px -1px 0 #E3E1D6;
+	gap: 5px;
+	font-family: Tahoma, "MS Sans Serif", sans-serif;
+	font-size: 11px;
+	-webkit-font-smoothing: none;
+	font-smooth: never;
 }
 .vo-hh-tabpanel.is-active {
 	display: flex;
@@ -1947,7 +2057,11 @@ function ensureHelpViewerStyles(): void {
 	overflow: auto;
 	background: #FFFFFF;
 	border: 1px solid #7F9DB9;
-	padding: 3px;
+	padding: 2px;
+	font-family: Tahoma, "MS Sans Serif", sans-serif;
+	font-size: 11px;
+	-webkit-font-smoothing: none;
+	font-smooth: never;
 }
 .vo-hh-tree-list {
 	list-style: none;
@@ -1956,18 +2070,34 @@ function ensureHelpViewerStyles(): void {
 }
 .vo-hh-tree-children {
 	list-style: none;
-	margin: 0;
-	padding: 0 0 0 16px;
+	margin: 0 0 0 7px;
+	padding: 0 0 0 11px;
+	border-left: 1px dotted #9E9E9E;
+}
+.vo-hh-tree-children > li {
+	position: relative;
+}
+.vo-hh-tree-children > li::before {
+	content: '';
+	position: absolute;
+	left: -11px;
+	top: 9px;
+	width: 10px;
+	height: 0;
+	border-top: 1px dotted #9E9E9E;
 }
 .vo-hh-tree-row {
 	display: flex;
 	align-items: center;
-	gap: 4px;
-	padding: 2px 4px;
-	cursor: pointer;
+	gap: 3px;
+	padding: 1px 3px;
+	cursor: default;
 	white-space: nowrap;
 	line-height: 16px;
-	border-radius: 1px;
+	font-family: Tahoma, "MS Sans Serif", sans-serif;
+	font-size: 11px;
+	-webkit-font-smoothing: none;
+	font-smooth: never;
 }
 .vo-hh-tree-row:hover {
 	text-decoration: underline;
@@ -1975,6 +2105,8 @@ function ensureHelpViewerStyles(): void {
 .vo-hh-tree-row.is-selected {
 	background: #316AC5;
 	color: #FFFFFF;
+	outline: 1px dotted #FFFF99;
+	outline-offset: -1px;
 }
 .vo-hh-tree-row.is-selected:hover {
 	text-decoration: none;
@@ -1983,10 +2115,11 @@ function ensureHelpViewerStyles(): void {
 	display: inline-flex;
 	align-items: center;
 	justify-content: center;
-	width: 11px;
-	height: 11px;
+	width: 9px;
+	height: 9px;
+	font-family: Tahoma, "MS Sans Serif", sans-serif;
 	font-size: 9px;
-	line-height: 9px;
+	line-height: 7px;
 	border: 1px solid #808080;
 	background: #FFFFFF;
 	color: #000000;
@@ -2001,18 +2134,23 @@ function ensureHelpViewerStyles(): void {
 	flex-shrink: 0;
 }
 .vo-hh-label {
+	font-family: Tahoma, "MS Sans Serif", sans-serif;
 	font-size: 11px;
+	-webkit-font-smoothing: none;
+	font-smooth: never;
 	color: #000000;
 }
 .vo-hh-input {
 	width: 100%;
-	height: 21px;
-	padding: 2px 4px;
+	height: 20px;
+	padding: 1px 4px;
 	border: 1px solid #7F9DB9;
 	background: #FFFFFF;
 	color: #000000;
-	font-family: Tahoma, sans-serif;
+	font-family: Tahoma, "MS Sans Serif", sans-serif;
 	font-size: 11px;
+	-webkit-font-smoothing: none;
+	font-smooth: never;
 	outline: none;
 }
 .vo-hh-input:focus {
@@ -2026,23 +2164,28 @@ function ensureHelpViewerStyles(): void {
 .vo-hh-btn {
 	padding: 2px 10px;
 	height: 22px;
-	background: linear-gradient(180deg, #FFFFFF 0%, #E7E5DB 100%);
+	background: linear-gradient(180deg, #FFFFFF 0%, #F3F2EC 55%, #E4E1D6 100%);
 	border: 1px solid #003C74;
 	border-radius: 3px;
 	color: #000000;
-	font-family: Tahoma, sans-serif;
+	font-family: Tahoma, "MS Sans Serif", sans-serif;
 	font-size: 11px;
-	cursor: pointer;
+	-webkit-font-smoothing: none;
+	font-smooth: never;
+	cursor: default;
 	white-space: nowrap;
 }
 .vo-hh-btn:hover:not(:disabled) {
 	box-shadow: inset 0 0 0 1px #F2B55A;
 }
 .vo-hh-btn:active:not(:disabled) {
-	background: #DEDAD0;
+	background: #DDD9CC;
+	box-shadow: inset 1px 1px 1px rgba(0, 0, 0, 0.16);
 }
 .vo-hh-btn:disabled {
-	opacity: 0.5;
+	color: #8D8B83;
+	border-color: #C9C7BA;
+	background: #F5F4EA;
 	cursor: default;
 }
 .vo-hh-btn-row {
@@ -2051,11 +2194,16 @@ function ensureHelpViewerStyles(): void {
 	gap: 4px;
 }
 .vo-hh-list-item {
-	padding: 2px 5px;
-	cursor: pointer;
+	padding: 1px 4px;
+	cursor: default;
 	white-space: nowrap;
 	overflow: hidden;
 	text-overflow: ellipsis;
+	font-family: Tahoma, "MS Sans Serif", sans-serif;
+	font-size: 11px;
+	-webkit-font-smoothing: none;
+	font-smooth: never;
+	line-height: 15px;
 }
 .vo-hh-list-item:hover {
 	background: #EAF2FC;
@@ -2070,7 +2218,7 @@ function ensureHelpViewerStyles(): void {
 	font-style: italic;
 }
 .vo-hh-splitter {
-	width: 5px;
+	width: 4px;
 	flex-shrink: 0;
 	background: #ECE9D8;
 	border-left: 1px solid #FFFFFF;
@@ -2084,7 +2232,7 @@ function ensureHelpViewerStyles(): void {
 	flex: 1 1 auto;
 	min-width: 0;
 	display: flex;
-	padding: 5px 5px 5px 3px;
+	padding: 4px 4px 4px 2px;
 	background: #ECE9D8;
 }
 .vo-hh-viewer {
@@ -2094,26 +2242,27 @@ function ensureHelpViewerStyles(): void {
 	overflow-y: auto;
 	background: #FFFFFF;
 	border: 1px solid #7F9DB9;
-	padding: 14px 18px 20px 18px;
-	font-family: Verdana, Tahoma, Arial, sans-serif;
+	box-shadow: inset 1px 1px 0 #ACA899;
+	padding: 12px 16px 18px 16px;
+	font-family: Verdana, Tahoma, sans-serif;
 	font-size: 11px;
-	line-height: 1.55;
+	line-height: 1.5;
 	color: #000000;
 	user-select: text;
 }
 .vo-hh-viewer h1 {
-	margin: 0 0 10px 0;
-	font-family: Verdana, Tahoma, Arial, sans-serif;
-	font-size: 15px;
+	margin: 0 0 9px 0;
+	font-family: Verdana, Tahoma, sans-serif;
+	font-size: 14px;
 	font-weight: bold;
 	color: #003399;
-	border-bottom: 1px solid #DCE4F0;
+	border-bottom: 1px solid #D4DFEE;
 	padding-bottom: 4px;
 }
 .vo-hh-viewer h2 {
-	margin: 14px 0 6px 0;
-	font-family: Verdana, Tahoma, Arial, sans-serif;
-	font-size: 12px;
+	margin: 13px 0 5px 0;
+	font-family: Verdana, Tahoma, sans-serif;
+	font-size: 11px;
 	font-weight: bold;
 	color: #003399;
 }
@@ -2122,25 +2271,28 @@ function ensureHelpViewerStyles(): void {
 }
 .vo-hh-viewer ul,
 .vo-hh-viewer ol {
-	margin: 4px 0 10px 0;
-	padding-left: 22px;
+	margin: 4px 0 9px 0;
+	padding-left: 20px;
 }
 .vo-hh-viewer li {
-	margin: 3px 0;
+	margin: 2px 0;
 }
 .vo-hh-viewer a {
 	color: #0000FF;
 	text-decoration: underline;
 	cursor: pointer;
 }
+.vo-hh-viewer a:visited {
+	color: #800080;
+}
 .vo-hh-viewer a:hover {
-	color: #CC0000;
+	color: #0000FF;
 }
 .vo-hh-viewer .hh-note {
 	margin: 10px 0;
 	padding: 7px 10px;
-	background: #F5F5F5;
-	border: 1px solid #DDDDDD;
+	background: #F5F5E5;
+	border: 1px solid #D6D2B8;
 	border-left: 3px solid #003399;
 }
 .vo-hh-viewer .hh-table {
@@ -2164,7 +2316,7 @@ function ensureHelpViewerStyles(): void {
 .vo-hh-viewer kbd {
 	display: inline-block;
 	padding: 0 4px;
-	font-family: Tahoma, sans-serif;
+	font-family: Tahoma, "MS Sans Serif", sans-serif;
 	font-size: 10px;
 	background: #F4F3EE;
 	border: 1px solid #A8A699;
@@ -2172,10 +2324,44 @@ function ensureHelpViewerStyles(): void {
 	box-shadow: inset 0 -1px 0 #CCCCCC;
 }
 .vo-hh-viewer code {
-	font-family: 'Courier New', monospace;
+	font-family: "Courier New", monospace;
 	font-size: 11px;
 	background: #F4F4F4;
 	padding: 0 2px;
+}
+.vo-hh-statusbar {
+	display: flex;
+	align-items: center;
+	gap: 2px;
+	height: 20px;
+	padding: 2px 4px;
+	background: #ECE9D8;
+	border-top: 1px solid #ACA899;
+	box-shadow: inset 0 1px 0 #FFFFFF;
+	font-family: Tahoma, "MS Sans Serif", sans-serif;
+	font-size: 11px;
+	-webkit-font-smoothing: none;
+	font-smooth: never;
+	color: #000000;
+	flex-shrink: 0;
+}
+.vo-hh-status-pane {
+	flex: 1 1 auto;
+	min-width: 0;
+	height: 16px;
+	line-height: 14px;
+	padding: 0 5px;
+	border-top: 1px solid #ACA899;
+	border-left: 1px solid #ACA899;
+	border-right: 1px solid #FFFFFF;
+	border-bottom: 1px solid #FFFFFF;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.vo-hh-status-pane.is-right {
+	flex: 0 0 auto;
+	min-width: 110px;
 }
 `;
 	document.head.appendChild(style);
@@ -2205,10 +2391,10 @@ function printTopicHtml(bookTitle: string, topic: HelpTopic): void {
 	}
 	doc.open();
 	doc.write(`<!doctype html><html><head><title>${escapeHtml(bookTitle)} - ${escapeHtml(topic.title)}</title><style>
-		body { font-family: Verdana, Tahoma, Arial, sans-serif; font-size: 11px; line-height: 1.55; color: #000; margin: 20px; }
-		h1 { font-size: 15px; color: #003399; border-bottom: 1px solid #ccc; padding-bottom: 4px; }
-		h2 { font-size: 12px; color: #003399; }
-		.hh-note { background: #F5F5F5; border: 1px solid #DDD; border-left: 3px solid #003399; padding: 7px 10px; margin: 10px 0; }
+		body { font-family: Verdana, Tahoma, sans-serif; font-size: 11px; line-height: 1.5; color: #000; margin: 20px; }
+		h1 { font-size: 14px; font-weight: bold; color: #003399; border-bottom: 1px solid #D4DFEE; padding-bottom: 4px; }
+		h2 { font-size: 11px; font-weight: bold; color: #003399; }
+		.hh-note { background: #F5F5E5; border: 1px solid #D6D2B8; border-left: 3px solid #003399; padding: 7px 10px; margin: 10px 0; }
 		.hh-table { width: 100%; border-collapse: collapse; margin: 8px 0; font-size: 11px; }
 		.hh-table th, .hh-table td { border: 1px solid #CCC; padding: 4px 7px; text-align: left; }
 		.hh-table th { background: #ECE9D8; }
@@ -2248,7 +2434,7 @@ export function openWin32HtmlHelp(
 	const helpWin = api.openWindow({
 		title: book.windowTitle,
 		appId: `win32-hh-${book.id}`,
-		icon: '/tango/apps/16/help-browser.png',
+		icon: '/icons/windows-xp/help-browser.png',
 		width: 720,
 		height: 500,
 		minWidth: 420,
@@ -2264,6 +2450,7 @@ export function openWin32HtmlHelp(
 			let historyIndex = -1;
 			let currentTopicId = book.defaultTopicId;
 			let navHidden = false;
+			let optionsMenuOpen = false;
 			let activeTab: 'contents' | 'index' | 'search' = 'contents';
 			const expandedBooks = new Set<string>(book.toc.map((n) => n.title));
 			let selectedIndexTopicId: string | null = book.index[0]?.topicId ?? null;
@@ -2274,50 +2461,134 @@ export function openWin32HtmlHelp(
 			const toolbar = document.createElement('div');
 			toolbar.className = 'vo-hh-toolbar';
 
-			const makeToolbarButton = (iconSvg: string, label: string, onClick: () => void) => {
+			const makeToolbarButton = (
+				iconHtml: string,
+				label: string,
+				onClick: () => void,
+				hasDropdown = false,
+			) => {
 				const btn = document.createElement('button');
 				btn.type = 'button';
 				btn.className = 'vo-hh-tb-btn';
 				const iconSpan = document.createElement('span');
-				iconSpan.innerHTML = iconSvg;
+				iconSpan.className = 'vo-hh-tb-icon';
+				iconSpan.innerHTML = iconHtml;
 				const textSpan = document.createElement('span');
-				textSpan.textContent = label;
+				textSpan.className = 'vo-hh-tb-label';
+				if (hasDropdown) {
+					textSpan.innerHTML = `${escapeHtml(label)}${SVG_CHEVRON_DOWN}`;
+				} else {
+					textSpan.textContent = label;
+				}
 				btn.append(iconSpan, textSpan);
 				btn.addEventListener('click', onClick);
 				return { btn, iconSpan, textSpan };
 			};
 
-			const hideBtn = makeToolbarButton(SVG_HIDE, 'Hide', () => {
+			const toggleNavPane = () => {
 				navHidden = !navHidden;
 				navPane.classList.toggle('is-hidden', navHidden);
 				splitter.classList.toggle('is-hidden', navHidden);
-				hideBtn.iconSpan.innerHTML = navHidden ? SVG_SHOW : SVG_HIDE;
+				hideBtn.iconSpan.innerHTML = navHidden ? ICON_SHOW : ICON_HIDE;
 				hideBtn.textSpan.textContent = navHidden ? 'Show' : 'Hide';
-			});
+				optToggleTabs.textContent = navHidden ? 'Show Tabs' : 'Hide Tabs';
+			};
 
-			const backBtn = makeToolbarButton(SVG_BACK, 'Back', () => {
+			const hideBtn = makeToolbarButton(ICON_HIDE, 'Hide', toggleNavPane);
+
+			const goBack = () => {
 				if (historyIndex > 0) {
 					historyIndex -= 1;
 					renderTopic(history[historyIndex], false);
 				}
-			});
-
-			const forwardBtn = makeToolbarButton(SVG_FORWARD, 'Forward', () => {
+			};
+			const goForward = () => {
 				if (historyIndex < history.length - 1) {
 					historyIndex += 1;
 					renderTopic(history[historyIndex], false);
 				}
-			});
+			};
+			const printCurrentTopic = () => {
+				const topic = book.topics[currentTopicId] ?? book.topics[book.defaultTopicId];
+				if (topic) printTopicHtml(book.windowTitle, topic);
+			};
+
+			const backBtn = makeToolbarButton(ICON_BACK, 'Back', goBack);
+			const forwardBtn = makeToolbarButton(ICON_FORWARD, 'Forward', goForward);
 
 			const sep = document.createElement('div');
 			sep.className = 'vo-hh-tb-sep';
 
-			const printBtn = makeToolbarButton(SVG_PRINT, 'Print', () => {
-				const topic = book.topics[currentTopicId] ?? book.topics[book.defaultTopicId];
-				if (topic) printTopicHtml(book.windowTitle, topic);
-			});
+			const printBtn = makeToolbarButton(ICON_PRINT, 'Print', printCurrentTopic);
 
-			toolbar.append(hideBtn.btn, backBtn.btn, forwardBtn.btn, sep, printBtn.btn);
+			// Options button + classic XP popup menu
+			const optionsWrap = document.createElement('div');
+			optionsWrap.className = 'vo-hh-options-wrap';
+
+			const optionsMenu = document.createElement('div');
+			optionsMenu.className = 'vo-hh-options-menu';
+
+			const setOptionsOpen = (open: boolean) => {
+				optionsMenuOpen = open;
+				optionsMenu.classList.toggle('is-open', open);
+				optionsBtn.btn.classList.toggle('is-open', open);
+			};
+
+			const optionsBtn = makeToolbarButton(
+				ICON_OPTIONS,
+				'Options',
+				() => setOptionsOpen(!optionsMenuOpen),
+				true,
+			);
+
+			const makeMenuItem = (label: string, onClick: () => void) => {
+				const item = document.createElement('button');
+				item.type = 'button';
+				item.className = 'vo-hh-menu-item';
+				item.textContent = label;
+				item.addEventListener('click', () => {
+					setOptionsOpen(false);
+					onClick();
+				});
+				return item;
+			};
+
+			const makeMenuSep = () => {
+				const el = document.createElement('div');
+				el.className = 'vo-hh-menu-sep';
+				return el;
+			};
+
+			const optToggleTabs = makeMenuItem('Hide Tabs', toggleNavPane);
+			const optBack = makeMenuItem('Back', goBack);
+			const optForward = makeMenuItem('Forward', goForward);
+			const optHome = makeMenuItem('Home', () => renderTopic(book.defaultTopicId, true));
+			const optRefresh = makeMenuItem('Refresh', () => renderTopic(currentTopicId, false));
+			const optPrint = makeMenuItem('Print...', printCurrentTopic);
+
+			optionsMenu.append(
+				optToggleTabs,
+				makeMenuSep(),
+				optBack,
+				optForward,
+				optHome,
+				makeMenuSep(),
+				optRefresh,
+				optPrint,
+			);
+			optionsWrap.append(optionsBtn.btn, optionsMenu);
+
+			const onWindowMouseDown = (ev: MouseEvent) => {
+				if (!optionsMenuOpen) return;
+				const target = ev.target as Node | null;
+				if (target && typeof optionsWrap.contains === 'function' && optionsWrap.contains(target)) {
+					return;
+				}
+				setOptionsOpen(false);
+			};
+			window.addEventListener('mousedown', onWindowMouseDown);
+
+			toolbar.append(hideBtn.btn, backBtn.btn, forwardBtn.btn, sep, printBtn.btn, optionsWrap);
 
 			// Split body
 			const body = document.createElement('div');
@@ -2443,7 +2714,19 @@ export function openWin32HtmlHelp(
 			viewerWrap.appendChild(viewer);
 
 			body.append(navPane, splitter, viewerWrap);
-			root.append(toolbar, body);
+
+			// Classic XP sunken status bar
+			const statusBar = document.createElement('div');
+			statusBar.className = 'vo-hh-statusbar';
+			const statusLeft = document.createElement('div');
+			statusLeft.className = 'vo-hh-status-pane';
+			statusLeft.textContent = 'Done';
+			const statusRight = document.createElement('div');
+			statusRight.className = 'vo-hh-status-pane is-right';
+			statusRight.textContent = `${book.id}.chm`;
+			statusBar.append(statusLeft, statusRight);
+
+			root.append(toolbar, body, statusBar);
 
 			// Tab switching
 			const switchTab = (tab: 'contents' | 'index' | 'search') => {
@@ -2650,8 +2933,12 @@ export function openWin32HtmlHelp(
 
 			// Topic rendering + history management
 			const updateNavButtons = () => {
-				backBtn.btn.disabled = historyIndex <= 0;
-				forwardBtn.btn.disabled = historyIndex < 0 || historyIndex >= history.length - 1;
+				const disableBack = historyIndex <= 0;
+				const disableForward = historyIndex < 0 || historyIndex >= history.length - 1;
+				backBtn.btn.disabled = disableBack;
+				forwardBtn.btn.disabled = disableForward;
+				optBack.disabled = disableBack;
+				optForward.disabled = disableForward;
 			};
 
 			const renderTopic = (topicId: string, pushHistory: boolean) => {
@@ -2665,6 +2952,7 @@ export function openWin32HtmlHelp(
 				currentTopicId = topic.id;
 				viewer.innerHTML = topic.html;
 				viewer.scrollTop = 0;
+				statusLeft.textContent = topic.title;
 				expandParentsForTopic(book.toc, topic.id);
 				renderToc();
 				updateNavButtons();
@@ -2709,6 +2997,7 @@ export function openWin32HtmlHelp(
 
 			return () => {
 				onSplitterUp();
+				window.removeEventListener('mousedown', onWindowMouseDown);
 				if (openHelpWindows.get(book.id) === win) {
 					openHelpWindows.delete(book.id);
 				}

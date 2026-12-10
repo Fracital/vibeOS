@@ -1,0 +1,395 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { registerHooks } from 'node:module';
+
+registerHooks({
+	resolve(specifier, context, next) {
+		if (specifier.startsWith('.') && !/\.[a-z]+$/.test(specifier)) {
+			return next(specifier + '.ts', context);
+		}
+		return next(specifier, context);
+	},
+});
+
+const { GuestMemory } = await import('./memory.ts');
+const { X86Cpu } = await import('./cpu.ts');
+const { HleImportRegistry } = await import('./peLoader.ts');
+const { LiberNtDllPack } = await import('./liberntDlls.ts');
+const {
+	Win3dEngine,
+	S_OK,
+	DXGI_ERROR_NOT_FOUND,
+	EGL_TRUE,
+	EGL_SUCCESS,
+	EGL_RED_SIZE,
+	EGL_BUFFER_SIZE,
+	EGL_WIDTH,
+	EGL_HEIGHT,
+	EGL_NONE,
+	EGL_VENDOR,
+	EGL_VERSION,
+	GL_COLOR_BUFFER_BIT,
+	GL_VENDOR,
+	GL_RENDERER,
+	GL_VIEWPORT,
+	GL_MAX_TEXTURE_SIZE,
+	GL_NO_ERROR,
+	VK_SUCCESS,
+	VK_API_VERSION_1_3,
+} = await import('./win3d.ts');
+
+const f32Buf = new ArrayBuffer(4);
+const f32View = new Float32Array(f32Buf);
+const u32View = new Uint32Array(f32Buf);
+function f32Bits(v) {
+	f32View[0] = v;
+	return u32View[0] >>> 0;
+}
+
+function createHarness(options = {}) {
+	const mem = new GuestMemory(16, 64);
+	const cpu = new X86Cpu(mem);
+	const imports = new HleImportRegistry();
+	const presented = [];
+	const pack = new LiberNtDllPack(imports, undefined, {
+		defaultWidth: 32,
+		defaultHeight: 24,
+		onPresent: (frame) => {
+			presented.push({
+				api: frame.api,
+				hwnd: frame.hwnd,
+				surface: frame.surface,
+				width: frame.width,
+				height: frame.height,
+				rgba: new Uint8Array(frame.rgba),
+			});
+		},
+		...options,
+	});
+	const win3d = pack.win3d;
+
+	const readArg = (c, idx) => mem.readU32((c.esp + 4 + idx * 4) >>> 0);
+	const returnStdcall = (c, retVal, argCount) => {
+		const retAddr = mem.readU32(c.esp);
+		c.esp = (c.esp + 4 + argCount * 4) >>> 0;
+		c.eax = retVal >>> 0;
+		c.eip = retAddr;
+	};
+	const returnCdecl = (c, retVal) => {
+		const retAddr = mem.readU32(c.esp);
+		c.esp = (c.esp + 4) >>> 0;
+		c.eax = retVal >>> 0;
+		c.eip = retAddr;
+	};
+
+	function callStdcall(dll, fn, args = []) {
+		const espBefore = cpu.esp;
+		for (let i = args.length - 1; i >= 0; i--) {
+			cpu.esp = (cpu.esp - 4) >>> 0;
+			mem.writeU32(cpu.esp, args[i] >>> 0);
+		}
+		cpu.esp = (cpu.esp - 4) >>> 0;
+		mem.writeU32(cpu.esp, 0x0040_1000);
+		const handled = win3d.dispatch(dll, fn, cpu, mem, readArg, returnStdcall, returnCdecl);
+		assert.equal(handled, true, `Expected ${dll}!${fn} to be dispatched`);
+		assert.equal(cpu.eip, 0x0040_1000, `${dll}!${fn} should return to caller`);
+		assert.equal(cpu.esp, espBefore, `${dll}!${fn} stdcall stack balance mismatch`);
+		return cpu.eax >>> 0;
+	}
+
+	async function callPack(dll, fn, args = []) {
+		const espBefore = cpu.esp;
+		for (let i = args.length - 1; i >= 0; i--) {
+			cpu.esp = (cpu.esp - 4) >>> 0;
+			mem.writeU32(cpu.esp, args[i] >>> 0);
+		}
+		cpu.esp = (cpu.esp - 4) >>> 0;
+		mem.writeU32(cpu.esp, 0x0040_1000);
+		const handled = await pack.dispatch(dll, fn, cpu, mem, null, readArg, returnStdcall, returnCdecl);
+		assert.equal(handled, true, `Expected LiberNtDllPack to dispatch ${dll}!${fn}`);
+		assert.equal(cpu.eip, 0x0040_1000);
+		assert.equal(cpu.esp, espBefore);
+		return cpu.eax >>> 0;
+	}
+
+	function callCom(objAddr, slotIndex, extraArgs = []) {
+		const vtableAddr = mem.readU32(objAddr);
+		const thunkAddr = mem.readU32(vtableAddr + slotIndex * 4);
+		const entry = imports.resolve(thunkAddr);
+		assert.ok(entry, `COM vtable slot ${slotIndex} did not resolve to a registered thunk`);
+		return callStdcall(entry.dllName, entry.funcName, [objAddr, ...extraArgs]);
+	}
+
+	return { mem, cpu, imports, pack, win3d, presented, callStdcall, callPack, callCom };
+}
+
+test('dxgi.dll: CreateDXGIFactory1, EnumAdapters1, GetDesc (1024 MiB), CreateSwapChain', async () => {
+	const { mem, presented, callStdcall, callPack, callCom } = createHarness();
+
+	const ppFactory = mem.heapAlloc(4, true);
+	const hr = await callPack('dxgi.dll', 'CreateDXGIFactory1', [0, ppFactory]);
+	assert.equal(hr, S_OK);
+	const factory = mem.readU32(ppFactory);
+	assert.notEqual(factory, 0);
+
+	// Also verify CreateDXGIFactory2 (3 args)
+	const ppFactory2 = mem.heapAlloc(4, true);
+	assert.equal(callStdcall('dxgi.dll', 'CreateDXGIFactory2', [0, 0, ppFactory2]), S_OK);
+	assert.notEqual(mem.readU32(ppFactory2), 0);
+
+	// IDXGIFactory::EnumAdapters1 (slot 12) for adapter 0
+	const ppAdapter = mem.heapAlloc(4, true);
+	assert.equal(callCom(factory, 12, [0, ppAdapter]), S_OK);
+	const adapter = mem.readU32(ppAdapter);
+	assert.notEqual(adapter, 0);
+
+	// Adapter index 1 returns DXGI_ERROR_NOT_FOUND
+	assert.equal(callCom(factory, 12, [1, ppAdapter]), DXGI_ERROR_NOT_FOUND);
+
+	// IDXGIAdapter::GetDesc (slot 8)
+	const pDesc = mem.heapAlloc(296, true);
+	assert.equal(callCom(adapter, 8, [pDesc]), S_OK);
+	assert.equal(mem.readWString(pDesc, 128), 'vibeOS WebGPU/ANGLE 3D Adapter');
+	assert.equal(mem.readU32(pDesc + 272), 1024 * 1024 * 1024);
+
+	// IDXGIFactory::CreateSwapChain (slot 10)
+	const scDesc = mem.heapAlloc(60, true);
+	mem.writeU32(scDesc + 0, 16);
+	mem.writeU32(scDesc + 4, 12);
+	mem.writeU32(scDesc + 44, 0x1001);
+	const ppSwapChain = mem.heapAlloc(4, true);
+	assert.equal(callCom(factory, 10, [0, scDesc, ppSwapChain]), S_OK);
+	const swapChain = mem.readU32(ppSwapChain);
+	assert.notEqual(swapChain, 0);
+
+	// IDXGISwapChain::Present (slot 8)
+	assert.equal(callCom(swapChain, 8, [0, 0]), S_OK);
+	assert.equal(presented.length, 1);
+	assert.equal(presented[0].api, 'dxgi');
+	assert.equal(presented[0].hwnd, 0x1001);
+	assert.equal(presented[0].width, 16);
+	assert.equal(presented[0].height, 12);
+});
+
+test('libEGL.dll + libGLESv2.dll: full ANGLE lifecycle renders exact RGBA pixels on eglSwapBuffers', () => {
+	const { mem, imports, win3d, presented, callStdcall } = createHarness();
+	const hwnd = 0x2002;
+
+	const dpy = callStdcall('libEGL.dll', 'eglGetDisplay', [0]);
+	assert.notEqual(dpy, 0);
+
+	const pMajor = mem.heapAlloc(4, true);
+	const pMinor = mem.heapAlloc(4, true);
+	assert.equal(callStdcall('libEGL.dll', 'eglInitialize', [dpy, pMajor, pMinor]), EGL_TRUE);
+	assert.equal(mem.readU32(pMajor), 1);
+	assert.equal(mem.readU32(pMinor), 5);
+
+	const pConfig = mem.heapAlloc(4, true);
+	const pNumConfig = mem.heapAlloc(4, true);
+	assert.equal(callStdcall('libEGL.dll', 'eglChooseConfig', [dpy, 0, pConfig, 1, pNumConfig]), EGL_TRUE);
+	const config = mem.readU32(pConfig);
+	assert.notEqual(config, 0);
+	assert.equal(mem.readU32(pNumConfig), 1);
+
+	const pAttrVal = mem.heapAlloc(4, true);
+	assert.equal(callStdcall('libEGL.dll', 'eglGetConfigAttrib', [dpy, config, EGL_BUFFER_SIZE, pAttrVal]), EGL_TRUE);
+	assert.equal(mem.readU32(pAttrVal), 32);
+	assert.equal(callStdcall('libEGL.dll', 'eglGetConfigAttrib', [dpy, config, EGL_RED_SIZE, pAttrVal]), EGL_TRUE);
+	assert.equal(mem.readU32(pAttrVal), 8);
+
+	const surface = callStdcall('libEGL.dll', 'eglCreateWindowSurface', [dpy, config, hwnd, 0]);
+	assert.notEqual(surface, 0);
+
+	const ctx = callStdcall('libEGL.dll', 'eglCreateContext', [dpy, config, 0, 0]);
+	assert.notEqual(ctx, 0);
+
+	assert.equal(callStdcall('libEGL.dll', 'eglMakeCurrent', [dpy, surface, surface, ctx]), EGL_TRUE);
+
+	// Verify EGL and GLESv2 string & integer queries
+	const eglVendorPtr = callStdcall('libEGL.dll', 'eglQueryString', [dpy, EGL_VENDOR]);
+	assert.ok(mem.readCString(eglVendorPtr).includes('ANGLE'));
+	const eglVersionPtr = callStdcall('libEGL.dll', 'eglQueryString', [dpy, EGL_VERSION]);
+	assert.ok(mem.readCString(eglVersionPtr).includes('1.5'));
+
+	const glVendorPtr = callStdcall('libGLESv2.dll', 'glGetString', [GL_VENDOR]);
+	assert.ok(mem.readCString(glVendorPtr).includes('vibeOS'));
+	const glRendererPtr = callStdcall('libGLESv2.dll', 'glGetString', [GL_RENDERER]);
+	assert.ok(mem.readCString(glRendererPtr).includes('ANGLE'));
+
+	callStdcall('libGLESv2.dll', 'glViewport', [0, 0, 32, 24]);
+	const vpOut = mem.heapAlloc(16, true);
+	callStdcall('libGLESv2.dll', 'glGetIntegerv', [GL_VIEWPORT, vpOut]);
+	assert.deepEqual(
+		[mem.readU32(vpOut), mem.readU32(vpOut + 4), mem.readU32(vpOut + 8), mem.readU32(vpOut + 12)],
+		[0, 0, 32, 24],
+	);
+	const maxTexOut = mem.heapAlloc(4, true);
+	callStdcall('libGLESv2.dll', 'glGetIntegerv', [GL_MAX_TEXTURE_SIZE, maxTexOut]);
+	assert.equal(mem.readU32(maxTexOut), 8192);
+
+	// Clear to exact RGBA (34, 136, 204, 255) and swap
+	callStdcall('libGLESv2.dll', 'glClearColor', [
+		f32Bits(34 / 255),
+		f32Bits(136 / 255),
+		f32Bits(204 / 255),
+		f32Bits(1.0),
+	]);
+	callStdcall('libGLESv2.dll', 'glClear', [GL_COLOR_BUFFER_BIT]);
+	callStdcall('libGLESv2.dll', 'glFlush', []);
+	callStdcall('libGLESv2.dll', 'glFinish', []);
+	assert.equal(callStdcall('libGLESv2.dll', 'glGetError', []), GL_NO_ERROR);
+
+	assert.equal(callStdcall('libEGL.dll', 'eglSwapBuffers', [dpy, surface]), EGL_TRUE);
+	assert.equal(callStdcall('libEGL.dll', 'eglGetError', []), EGL_SUCCESS);
+
+	assert.equal(presented.length, 1);
+	const fb = presented[0];
+	assert.equal(fb.api, 'egl');
+	assert.equal(fb.hwnd, hwnd);
+	assert.equal(fb.width, 32);
+	assert.equal(fb.height, 24);
+	assert.deepEqual([fb.rgba[0], fb.rgba[1], fb.rgba[2], fb.rgba[3]], [34, 136, 204, 255]);
+	const lastPixel = (32 * 24 - 1) * 4;
+	assert.deepEqual(
+		[fb.rgba[lastPixel], fb.rgba[lastPixel + 1], fb.rgba[lastPixel + 2], fb.rgba[lastPixel + 3]],
+		[34, 136, 204, 255],
+	);
+
+	// Verify window framebuffer lookup matches
+	const stored = win3d.getWindowFramebuffer(hwnd);
+	assert.ok(stored);
+	assert.deepEqual([stored.rgba[0], stored.rgba[1], stored.rgba[2], stored.rgba[3]], [34, 136, 204, 255]);
+
+	// Verify pbuffer creation and eglGetProcAddress
+	const pbufAttribs = mem.heapAlloc(20, true);
+	mem.writeU32(pbufAttribs + 0, EGL_WIDTH);
+	mem.writeU32(pbufAttribs + 4, 8);
+	mem.writeU32(pbufAttribs + 8, EGL_HEIGHT);
+	mem.writeU32(pbufAttribs + 12, 8);
+	mem.writeU32(pbufAttribs + 16, EGL_NONE);
+	const pbuf = callStdcall('libEGL.dll', 'eglCreatePbufferSurface', [dpy, config, pbufAttribs]);
+	assert.notEqual(pbuf, 0);
+
+	const procNamePtr = mem.allocStaticStringA('glClear');
+	const procThunk = callStdcall('libEGL.dll', 'eglGetProcAddress', [procNamePtr]);
+	const resolved = imports.resolve(procThunk);
+	assert.ok(resolved);
+	assert.equal(resolved.dllName, 'libglesv2.dll');
+	assert.equal(resolved.funcName, 'glClear');
+
+	// Cleanup
+	assert.equal(callStdcall('libEGL.dll', 'eglDestroySurface', [dpy, pbuf]), EGL_TRUE);
+	assert.equal(callStdcall('libEGL.dll', 'eglDestroySurface', [dpy, surface]), EGL_TRUE);
+	assert.equal(callStdcall('libEGL.dll', 'eglDestroyContext', [dpy, ctx]), EGL_TRUE);
+	assert.equal(callStdcall('libEGL.dll', 'eglTerminate', [dpy]), EGL_TRUE);
+});
+
+test('d2d1.dll + dwrite.dll: COM factories return valid vtables', () => {
+	const { mem, callStdcall, callCom } = createHarness();
+
+	// D2D1CreateFactory -> ID2D1Factory::GetDesktopDpi (slot 4)
+	const ppD2d = mem.heapAlloc(4, true);
+	assert.equal(callStdcall('d2d1.dll', 'D2D1CreateFactory', [0, 0, 0, ppD2d]), S_OK);
+	const d2dFactory = mem.readU32(ppD2d);
+	assert.notEqual(d2dFactory, 0);
+
+	const pDpiX = mem.heapAlloc(4, true);
+	const pDpiY = mem.heapAlloc(4, true);
+	assert.equal(callCom(d2dFactory, 4, [pDpiX, pDpiY]), S_OK);
+	assert.equal(mem.readF32(pDpiX), 96.0);
+	assert.equal(mem.readF32(pDpiY), 96.0);
+	assert.equal(callCom(d2dFactory, 1, []), 2); // AddRef
+	assert.equal(callCom(d2dFactory, 2, []), 1); // Release
+
+	// DWriteCreateFactory -> IDWriteFactory::GetSystemFontCollection (slot 3)
+	const ppDwrite = mem.heapAlloc(4, true);
+	assert.equal(callStdcall('dwrite.dll', 'DWriteCreateFactory', [0, 0, ppDwrite]), S_OK);
+	const dwFactory = mem.readU32(ppDwrite);
+	assert.notEqual(dwFactory, 0);
+
+	const ppCollection = mem.heapAlloc(4, true);
+	assert.equal(callCom(dwFactory, 3, [ppCollection, 0]), S_OK);
+	const collection = mem.readU32(ppCollection);
+	assert.notEqual(collection, 0);
+	assert.equal(callCom(collection, 3, []), 1); // GetFontFamilyCount
+});
+
+test('dwmapi.dll + shcore.dll: DwmIsCompositionEnabled, timing, and GetDpiForMonitor', async () => {
+	const { mem, callStdcall, callPack } = createHarness();
+
+	const pfEnabled = mem.heapAlloc(4, true);
+	assert.equal(await callPack('dwmapi.dll', 'DwmIsCompositionEnabled', [pfEnabled]), S_OK);
+	assert.equal(mem.readU32(pfEnabled), 1);
+
+	assert.equal(callStdcall('dwmapi.dll', 'DwmExtendFrameIntoClientArea', [0x100, 0]), S_OK);
+	assert.equal(callStdcall('dwmapi.dll', 'DwmFlush', []), S_OK);
+	assert.equal(callStdcall('dwmapi.dll', 'DwmSetWindowAttribute', [0x100, 2, 0, 4]), S_OK);
+
+	const attrBuf = mem.heapAlloc(4, true);
+	mem.writeU32(attrBuf, 0xdeadbeef);
+	assert.equal(callStdcall('dwmapi.dll', 'DwmGetWindowAttribute', [0x100, 2, attrBuf, 4]), S_OK);
+	assert.equal(mem.readU32(attrBuf), 0);
+
+	const timing = mem.heapAlloc(292, true);
+	mem.writeU32(timing, 292);
+	assert.equal(callStdcall('dwmapi.dll', 'DwmGetCompositionTimingInfo', [0, timing]), S_OK);
+	assert.equal(mem.readU32(timing + 4), 60);
+	assert.equal(mem.readU32(timing + 8), 1);
+
+	// shcore.dll
+	assert.equal(await callPack('shcore.dll', 'SetProcessDpiAwareness', [2]), S_OK);
+	const pAware = mem.heapAlloc(4, true);
+	assert.equal(callStdcall('shcore.dll', 'GetProcessDpiAwareness', [0, pAware]), S_OK);
+	assert.equal(mem.readU32(pAware), 2);
+
+	const pDpiX = mem.heapAlloc(4, true);
+	const pDpiY = mem.heapAlloc(4, true);
+	assert.equal(callStdcall('shcore.dll', 'GetDpiForMonitor', [0x1, 0, pDpiX, pDpiY]), S_OK);
+	assert.equal(mem.readU32(pDpiX), 96);
+	assert.equal(mem.readU32(pDpiY), 96);
+
+	const pScale = mem.heapAlloc(4, true);
+	assert.equal(callStdcall('shcore.dll', 'GetScaleFactorForMonitor', [0x1, pScale]), S_OK);
+	assert.equal(mem.readU32(pScale), 100);
+});
+
+test('vulkan-1.dll: vkCreateInstance, vkEnumeratePhysicalDevices, vkGetPhysicalDeviceProperties', async () => {
+	const { mem, imports, callStdcall, callPack } = createHarness();
+
+	const pName = mem.allocStaticStringA('vkEnumeratePhysicalDevices');
+	const procThunk = await callPack('vulkan-1.dll', 'vkGetInstanceProcAddr', [0, pName]);
+	const entry = imports.resolve(procThunk);
+	assert.ok(entry);
+	assert.equal(entry.dllName, 'vulkan-1.dll');
+	assert.equal(entry.funcName, 'vkEnumeratePhysicalDevices');
+
+	const pInstance = mem.heapAlloc(4, true);
+	assert.equal(callStdcall('vulkan-1.dll', 'vkCreateInstance', [0, 0, pInstance]), VK_SUCCESS);
+	const instance = mem.readU32(pInstance);
+	assert.notEqual(instance, 0);
+
+	const pCount = mem.heapAlloc(4, true);
+	assert.equal(callStdcall('vulkan-1.dll', 'vkEnumeratePhysicalDevices', [instance, pCount, 0]), VK_SUCCESS);
+	assert.equal(mem.readU32(pCount), 1);
+
+	const pDevices = mem.heapAlloc(4, true);
+	assert.equal(
+		callStdcall('vulkan-1.dll', 'vkEnumeratePhysicalDevices', [instance, pCount, pDevices]),
+		VK_SUCCESS,
+	);
+	const physDev = mem.readU32(pDevices);
+	assert.notEqual(physDev, 0);
+
+	const pProps = mem.heapAlloc(824, true);
+	callStdcall('vulkan-1.dll', 'vkGetPhysicalDeviceProperties', [physDev, pProps]);
+	assert.equal(mem.readU32(pProps + 0), VK_API_VERSION_1_3);
+	assert.equal(mem.readCString(pProps + 20, 256), 'vibeOS WebGPU Vulkan 1.3 Bridge');
+
+	const pDevice = mem.heapAlloc(4, true);
+	assert.equal(callStdcall('vulkan-1.dll', 'vkCreateDevice', [physDev, 0, 0, pDevice]), VK_SUCCESS);
+	const device = mem.readU32(pDevice);
+	assert.notEqual(device, 0);
+
+	callStdcall('vulkan-1.dll', 'vkDestroyDevice', [device, 0]);
+	callStdcall('vulkan-1.dll', 'vkDestroyInstance', [instance, 0]);
+});

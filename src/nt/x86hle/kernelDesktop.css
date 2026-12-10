@@ -1,0 +1,2068 @@
+/* Scoped Windows 95/98/ME/NT4/2000/XP/7/8.1/10/11 kernel-less desktop chrome */
+
+.w32-kdesk {
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	width: 100%;
+	height: 100%;
+	min-height: 240px;
+	overflow: hidden;
+	user-select: none;
+	font-family: 'Open Sans', Tahoma, 'MS Sans Serif', sans-serif;
+	font-size: 11px;
+	line-height: 1.25;
+	color: #000000;
+	background-color: var(--kdesk-bg-color, #008080);
+	background-image: var(--kdesk-bg, none);
+	background-size: cover;
+	background-position: center;
+}
+
+.w32-kdesk * {
+	box-sizing: border-box;
+}
+
+/* Desktop surface */
+
+.w32-kdesk-surface {
+	position: relative;
+	flex: 1 1 auto;
+	min-height: 0;
+	overflow: hidden;
+	padding: 8px;
+}
+
+.w32-kdesk-icons {
+	display: flex;
+	flex-direction: column;
+	flex-wrap: wrap;
+	align-content: flex-start;
+	gap: 8px 6px;
+	height: 100%;
+}
+
+.w32-kdesk-icon {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	width: 76px;
+	padding: 4px 3px;
+	border: 1px solid transparent;
+	background: transparent;
+	color: #ffffff;
+	cursor: default;
+	text-align: center;
+	font: inherit;
+	outline: none;
+}
+
+.w32-kdesk-icon-img {
+	width: 32px;
+	height: 32px;
+	margin-bottom: 4px;
+	image-rendering: pixelated;
+	pointer-events: none;
+}
+
+.w32-kdesk-icon-label {
+	display: inline-block;
+	max-width: 72px;
+	padding: 1px 3px;
+	word-wrap: break-word;
+	text-shadow: 1px 1px 1px rgba(0, 0, 0, 0.85);
+}
+
+.w32-kdesk-icon.is-selected {
+	border: 1px dotted #ffffff;
+}
+
+.w32-kdesk-icon.is-selected .w32-kdesk-icon-label {
+	background-color: #000080;
+	color: #ffffff;
+	text-shadow: none;
+}
+
+.w32-kdesk--lunaXp .w32-kdesk-icon.is-selected {
+	background-color: rgba(49, 106, 197, 0.35);
+	border: 1px solid rgba(49, 106, 197, 0.8);
+	border-radius: 2px;
+}
+
+.w32-kdesk--lunaXp .w32-kdesk-icon.is-selected .w32-kdesk-icon-label {
+	background-color: #316ac5;
+}
+
+.w32-kdesk-watermark {
+	position: absolute;
+	right: 10px;
+	bottom: 8px;
+	font-size: 11px;
+	color: rgba(255, 255, 255, 0.78);
+	text-shadow: 1px 1px 1px rgba(0, 0, 0, 0.75);
+	pointer-events: none;
+}
+
+.w32-kdesk-marquee {
+	position: absolute;
+	border: 1px dotted #ffffff;
+	background-color: rgba(0, 0, 128, 0.22);
+	pointer-events: none;
+	z-index: 4;
+}
+
+.w32-kdesk--lunaXp .w32-kdesk-marquee {
+	border: 1px solid #316ac5;
+	background-color: rgba(49, 106, 197, 0.25);
+}
+
+/* Taskbar */
+
+.w32-kdesk-taskbar {
+	position: relative;
+	z-index: 10;
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	height: var(--kdesk-taskbar-h, 28px);
+	padding: 2px 4px;
+	background: var(--kdesk-taskbar-bg, #c0c0c0);
+	border-top: 1px solid var(--kdesk-taskbar-border, #ffffff);
+	box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65);
+	flex-shrink: 0;
+}
+
+.w32-kdesk--lunaXp .w32-kdesk-taskbar {
+	padding: 0 0 0 0;
+	gap: 4px;
+	border-top: 1px solid #4e9bff;
+	box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.4);
+	color: #ffffff;
+}
+
+/* Classic Start Button */
+
+.w32-kdesk-startbtn {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	height: 22px;
+	padding: 0 7px 0 5px;
+	background: var(--kdesk-start-bg, #c0c0c0);
+	color: #000000;
+	font-family: inherit;
+	font-size: 11px;
+	font-weight: 700;
+	cursor: pointer;
+	border-top: 2px solid #ffffff;
+	border-left: 2px solid #ffffff;
+	border-right: 2px solid #404040;
+	border-bottom: 2px solid #404040;
+	box-shadow: inset -1px -1px 0 #808080;
+	flex-shrink: 0;
+}
+
+.w32-kdesk-startbtn:active,
+.w32-kdesk-startbtn.is-open {
+	border-top: 2px solid #404040;
+	border-left: 2px solid #404040;
+	border-right: 2px solid #ffffff;
+	border-bottom: 2px solid #ffffff;
+	box-shadow: inset 1px 1px 0 #808080;
+	padding-top: 1px;
+}
+
+.w32-kdesk-startbtn-icon {
+	width: 16px;
+	height: 16px;
+	image-rendering: pixelated;
+}
+
+/* Luna XP Start Button */
+
+.w32-kdesk--lunaXp .w32-kdesk-startbtn {
+	height: 100%;
+	padding: 0 16px 0 10px;
+	border: none;
+	border-right: 1px solid #1c5a1c;
+	border-radius: 0 10px 10px 0;
+	background: var(--kdesk-start-bg, linear-gradient(to bottom, #3c9b3c 0%, #379437 50%, #297a29 100%));
+	color: #ffffff;
+	font-size: 13px;
+	font-style: italic;
+	text-shadow: 1px 1px 1px rgba(0, 0, 0, 0.55);
+	box-shadow:
+		inset 0 1px 1px rgba(255, 255, 255, 0.55),
+		1px 0 3px rgba(0, 0, 0, 0.35);
+}
+
+.w32-kdesk--lunaXp .w32-kdesk-startbtn:hover {
+	filter: brightness(1.08);
+}
+
+.w32-kdesk--lunaXp .w32-kdesk-startbtn.is-open,
+.w32-kdesk--lunaXp .w32-kdesk-startbtn:active {
+	padding: 1px 16px 0 10px;
+	filter: brightness(0.92);
+	box-shadow: inset 1px 2px 3px rgba(0, 0, 0, 0.4);
+}
+
+/* Quick Launch bar */
+
+.w32-kdesk-quicklaunch {
+	display: inline-flex;
+	align-items: center;
+	gap: 2px;
+	padding: 0 4px;
+	border-left: 1px solid #808080;
+	border-right: 1px solid #ffffff;
+	flex-shrink: 0;
+}
+
+.w32-kdesk--lunaXp .w32-kdesk-quicklaunch {
+	border-left: 1px solid rgba(255, 255, 255, 0.28);
+	border-right: 1px solid rgba(0, 0, 0, 0.25);
+}
+
+.w32-kdesk-qlbtn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 22px;
+	height: 22px;
+	padding: 2px;
+	border: 1px solid transparent;
+	background: transparent;
+	cursor: pointer;
+}
+
+.w32-kdesk-qlbtn:hover {
+	border-top: 1px solid #ffffff;
+	border-left: 1px solid #ffffff;
+	border-right: 1px solid #808080;
+	border-bottom: 1px solid #808080;
+}
+
+.w32-kdesk--lunaXp .w32-kdesk-qlbtn:hover {
+	border: 1px solid rgba(255, 255, 255, 0.45);
+	background: rgba(255, 255, 255, 0.16);
+	border-radius: 2px;
+}
+
+.w32-kdesk-qlbtn img {
+	width: 16px;
+	height: 16px;
+	image-rendering: pixelated;
+}
+
+/* Taskbar running apps strip */
+
+.w32-kdesk-tasks {
+	display: flex;
+	align-items: center;
+	gap: 3px;
+	flex: 1 1 auto;
+	min-width: 0;
+	overflow: hidden;
+}
+
+.w32-kdesk-taskbtn {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	max-width: 160px;
+	min-width: 60px;
+	height: 22px;
+	padding: 0 6px;
+	background: var(--kdesk-start-bg, #c0c0c0);
+	color: #000000;
+	font: inherit;
+	text-align: left;
+	cursor: pointer;
+	border-top: 2px solid #ffffff;
+	border-left: 2px solid #ffffff;
+	border-right: 2px solid #404040;
+	border-bottom: 2px solid #404040;
+	overflow: hidden;
+}
+
+.w32-kdesk-taskbtn.is-active {
+	font-weight: 700;
+	border-top: 2px solid #404040;
+	border-left: 2px solid #404040;
+	border-right: 2px solid #ffffff;
+	border-bottom: 2px solid #ffffff;
+	background: #e0e0e0;
+}
+
+.w32-kdesk--lunaXp .w32-kdesk-taskbtn {
+	height: 24px;
+	border: 1px solid #1b4aa8;
+	border-radius: 3px;
+	background: linear-gradient(to bottom, #4b89f5 0%, #306ee0 100%);
+	color: #ffffff;
+	box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35);
+}
+
+.w32-kdesk--lunaXp .w32-kdesk-taskbtn.is-active {
+	background: linear-gradient(to bottom, #1a47a8 0%, #2457c2 100%);
+	border-color: #10327a;
+	box-shadow: inset 1px 1px 2px rgba(0, 0, 0, 0.45);
+}
+
+.w32-kdesk-taskbtn-icon {
+	width: 14px;
+	height: 14px;
+	flex-shrink: 0;
+}
+
+.w32-kdesk-taskbtn-label {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+/* System tray */
+
+.w32-kdesk-tray {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	height: 22px;
+	padding: 0 7px;
+	border-top: 1px solid #808080;
+	border-left: 1px solid #808080;
+	border-right: 1px solid #ffffff;
+	border-bottom: 1px solid #ffffff;
+	font-size: 11px;
+	flex-shrink: 0;
+}
+
+.w32-kdesk--lunaXp .w32-kdesk-tray {
+	height: 100%;
+	padding: 0 10px;
+	border: none;
+	border-left: 1px solid #0e59a8;
+	background: linear-gradient(to bottom, #1698e6 0%, #1084d0 50%, #0d6cb8 100%);
+	color: #ffffff;
+	box-shadow: inset 1px 0 0 rgba(255, 255, 255, 0.3);
+}
+
+.w32-kdesk-hwbadge {
+	font-size: 10px;
+	opacity: 0.92;
+	white-space: nowrap;
+}
+
+.w32-kdesk-clock {
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+
+/* Start Menu base */
+
+.w32-kdesk-startmenu {
+	position: absolute;
+	left: 2px;
+	bottom: var(--kdesk-taskbar-h, 28px);
+	z-index: 20;
+	box-shadow: 2px 2px 6px rgba(0, 0, 0, 0.45);
+}
+
+.w32-kdesk-startmenu[hidden] {
+	display: none;
+}
+
+/* Classic Start Menu (95 / 98 / ME / NT4 / 2000) */
+
+.w32-kdesk-startmenu--classic {
+	display: flex;
+	min-width: 210px;
+	background: var(--kdesk-taskbar-bg, #c0c0c0);
+	border-top: 2px solid #ffffff;
+	border-left: 2px solid #ffffff;
+	border-right: 2px solid #404040;
+	border-bottom: 2px solid #404040;
+	padding: 2px;
+}
+
+.w32-kdesk-classic-banner {
+	width: 24px;
+	display: flex;
+	align-items: flex-end;
+	justify-content: center;
+	padding: 6px 2px;
+	background: var(--kdesk-banner-bg, #808080);
+	color: #ffffff;
+	flex-shrink: 0;
+}
+
+.w32-kdesk-classic-banner-text {
+	writing-mode: vertical-rl;
+	transform: rotate(180deg);
+	font-size: 13px;
+	font-weight: 700;
+	letter-spacing: 0.4px;
+	white-space: nowrap;
+}
+
+.w32-kdesk-classic-list {
+	flex: 1 1 auto;
+	padding: 2px 0;
+}
+
+/* XP Luna Two-Column Start Menu */
+
+.w32-kdesk-startmenu--xp {
+	display: flex;
+	flex-direction: column;
+	width: 340px;
+	border: 2px solid #1655c6;
+	border-radius: 6px 6px 0 0;
+	overflow: visible;
+	background: #ffffff;
+}
+
+.w32-kdesk-xp-header {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	padding: 8px 10px;
+	background: var(--kdesk-banner-bg, linear-gradient(to right, #1d5bd6, #5695f5));
+	color: #ffffff;
+	border-radius: 4px 4px 0 0;
+	border-bottom: 1px solid #e58325;
+}
+
+.w32-kdesk-xp-avatar {
+	width: 34px;
+	height: 34px;
+	padding: 2px;
+	background: #d8e7fb;
+	border: 2px solid #ffffff;
+	border-radius: 4px;
+}
+
+.w32-kdesk-xp-user {
+	font-size: 14px;
+	font-weight: 700;
+	text-shadow: 1px 1px 1px rgba(0, 0, 0, 0.5);
+}
+
+.w32-kdesk-xp-body {
+	display: flex;
+	min-height: 210px;
+}
+
+.w32-kdesk-xp-left {
+	flex: 1 1 54%;
+	padding: 6px 4px;
+	background: #ffffff;
+	border-right: 1px solid #95bdee;
+}
+
+.w32-kdesk-xp-right {
+	flex: 1 1 46%;
+	padding: 6px 4px;
+	background: #d3e5fa;
+	color: #0b2c66;
+}
+
+.w32-kdesk-xp-footer {
+	display: flex;
+	justify-content: flex-end;
+	gap: 8px;
+	padding: 6px 10px;
+	background: linear-gradient(to right, #1d5bd6, #4384ec);
+	border-top: 1px solid #6ba0f5;
+}
+
+.w32-kdesk-xp-footerbtn {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	padding: 3px 7px;
+	border: 1px solid transparent;
+	border-radius: 3px;
+	background: transparent;
+	color: #ffffff;
+	font: inherit;
+	cursor: pointer;
+}
+
+.w32-kdesk-xp-footerbtn:hover {
+	background: rgba(255, 255, 255, 0.18);
+	border-color: rgba(255, 255, 255, 0.45);
+}
+
+.w32-kdesk-xp-footerbtn img {
+	width: 16px;
+	height: 16px;
+}
+
+/* Menu items & cascading submenus */
+
+.w32-kdesk-menu-sep {
+	height: 1px;
+	margin: 3px 6px;
+	background: #808080;
+	border-bottom: 1px solid #ffffff;
+}
+
+.w32-kdesk--lunaXp .w32-kdesk-menu-sep {
+	background: #c7d8ed;
+	border-bottom: none;
+}
+
+.w32-kdesk-menuitem-wrap {
+	position: relative;
+}
+
+.w32-kdesk-menuitem {
+	display: flex;
+	align-items: center;
+	gap: 7px;
+	width: 100%;
+	padding: 4px 10px 4px 8px;
+	border: none;
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	text-align: left;
+	cursor: pointer;
+	white-space: nowrap;
+}
+
+.w32-kdesk-menuitem:hover,
+.w32-kdesk-menuitem-wrap:hover > .w32-kdesk-menuitem,
+.w32-kdesk-menuitem-wrap.is-subopen > .w32-kdesk-menuitem {
+	background: #000080;
+	color: #ffffff;
+}
+
+.w32-kdesk--lunaXp .w32-kdesk-menuitem:hover,
+.w32-kdesk--lunaXp .w32-kdesk-menuitem-wrap:hover > .w32-kdesk-menuitem,
+.w32-kdesk--lunaXp .w32-kdesk-menuitem-wrap.is-subopen > .w32-kdesk-menuitem {
+	background: #316ac5;
+	color: #ffffff;
+}
+
+.w32-kdesk-menuitem-icon {
+	width: 16px;
+	height: 16px;
+	flex-shrink: 0;
+	image-rendering: pixelated;
+}
+
+.w32-kdesk-menuitem-label {
+	flex: 1 1 auto;
+}
+
+.w32-kdesk-menuitem-arrow {
+	font-size: 10px;
+	margin-left: 8px;
+}
+
+.w32-kdesk-submenu {
+	display: none;
+	position: absolute;
+	left: 100%;
+	top: -2px;
+	min-width: 175px;
+	padding: 2px;
+	background: var(--kdesk-taskbar-bg, #c0c0c0);
+	color: #000000;
+	border-top: 2px solid #ffffff;
+	border-left: 2px solid #ffffff;
+	border-right: 2px solid #404040;
+	border-bottom: 2px solid #404040;
+	box-shadow: 2px 2px 5px rgba(0, 0, 0, 0.4);
+	z-index: 30;
+}
+
+.w32-kdesk--lunaXp .w32-kdesk-submenu {
+	background: #ffffff;
+	border: 1px solid #316ac5;
+	border-left: 3px solid #316ac5;
+	box-shadow: 2px 2px 6px rgba(0, 0, 0, 0.3);
+}
+
+.w32-kdesk-menuitem-wrap.has-children:hover > .w32-kdesk-submenu,
+.w32-kdesk-menuitem-wrap.has-children.is-subopen > .w32-kdesk-submenu {
+	display: block;
+}
+
+/* Inline Classic/XP Dialogs (Run, Help, Shut Down) */
+
+.w32-kdesk-dialog-host {
+	position: absolute;
+	inset: 0;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	pointer-events: none;
+	z-index: 25;
+}
+
+.w32-kdesk-dialog {
+	pointer-events: auto;
+	width: min(360px, calc(100% - 24px));
+	background: #d4d0c8;
+	color: #000000;
+	border-top: 2px solid #ffffff;
+	border-left: 2px solid #ffffff;
+	border-right: 2px solid #404040;
+	border-bottom: 2px solid #404040;
+	box-shadow: 3px 3px 10px rgba(0, 0, 0, 0.45);
+}
+
+.w32-kdesk--lunaXp .w32-kdesk-dialog {
+	background: #ece9d8;
+	border: 2px solid #0054e3;
+	border-radius: 6px 6px 0 0;
+}
+
+.w32-kdesk-dialog-title {
+	padding: 4px 8px;
+	background: linear-gradient(to right, #000080, #1084d0);
+	color: #ffffff;
+	font-weight: 700;
+}
+
+.w32-kdesk--lunaXp .w32-kdesk-dialog-title {
+	background: linear-gradient(to bottom, #3b89f5 0%, #0054e3 100%);
+	border-radius: 4px 4px 0 0;
+}
+
+.w32-kdesk-dialog-body {
+	padding: 12px;
+}
+
+.w32-kdesk-dialog-body p {
+	margin: 0 0 10px 0;
+}
+
+.w32-kdesk-run-row {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	margin-bottom: 12px;
+}
+
+.w32-kdesk-run-input {
+	flex: 1 1 auto;
+	padding: 3px 5px;
+	font: inherit;
+	background: #ffffff;
+	color: #000000;
+	border-top: 2px solid #808080;
+	border-left: 2px solid #808080;
+	border-right: 2px solid #ffffff;
+	border-bottom: 2px solid #ffffff;
+}
+
+.w32-kdesk-dialog-actions {
+	display: flex;
+	justify-content: flex-end;
+	gap: 6px;
+}
+
+.w32-kdesk-btn {
+	min-width: 68px;
+	padding: 4px 10px;
+	background: #d4d0c8;
+	color: #000000;
+	font: inherit;
+	cursor: pointer;
+	border-top: 2px solid #ffffff;
+	border-left: 2px solid #ffffff;
+	border-right: 2px solid #404040;
+	border-bottom: 2px solid #404040;
+}
+
+.w32-kdesk-btn:active {
+	border-top: 2px solid #404040;
+	border-left: 2px solid #404040;
+	border-right: 2px solid #ffffff;
+	border-bottom: 2px solid #ffffff;
+}
+
+/* ==========================================================================
+   Modern Shells: Windows 7 (Aero), 8.1 (Metro), 10 (Fluent), 11 (Mica)
+   ========================================================================== */
+
+.w32-kdesk--aero7,
+.w32-kdesk--metro81,
+.w32-kdesk--fluent10,
+.w32-kdesk--mica11 {
+	font-family: 'Segoe UI', 'Open Sans', sans-serif;
+	font-size: 12px;
+	color: #ffffff;
+}
+
+.w32-kdesk--aero7 .w32-kdesk-icon-img,
+.w32-kdesk--metro81 .w32-kdesk-icon-img,
+.w32-kdesk--fluent10 .w32-kdesk-icon-img,
+.w32-kdesk--mica11 .w32-kdesk-icon-img {
+	width: 34px;
+	height: 34px;
+	image-rendering: auto;
+}
+
+.w32-kdesk--aero7 .w32-kdesk-icon.is-selected,
+.w32-kdesk--metro81 .w32-kdesk-icon.is-selected,
+.w32-kdesk--fluent10 .w32-kdesk-icon.is-selected,
+.w32-kdesk--mica11 .w32-kdesk-icon.is-selected {
+	background: rgba(255, 255, 255, 0.18);
+	border: 1px solid rgba(255, 255, 255, 0.45);
+	border-radius: 4px;
+}
+
+.w32-kdesk--aero7 .w32-kdesk-icon.is-selected .w32-kdesk-icon-label,
+.w32-kdesk--metro81 .w32-kdesk-icon.is-selected .w32-kdesk-icon-label,
+.w32-kdesk--fluent10 .w32-kdesk-icon.is-selected .w32-kdesk-icon-label,
+.w32-kdesk--mica11 .w32-kdesk-icon.is-selected .w32-kdesk-icon-label {
+	background-color: transparent;
+	color: #ffffff;
+	text-shadow: 0 1px 2px rgba(0, 0, 0, 0.85);
+}
+
+/* Shared modern taskbar helpers */
+
+.w32-kdesk-superbar {
+	display: inline-flex;
+	align-items: center;
+	gap: 3px;
+	height: 100%;
+	flex-shrink: 0;
+}
+
+.w32-kdesk-superbar-btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 38px;
+	height: 36px;
+	padding: 0;
+	border: 1px solid transparent;
+	border-radius: 3px;
+	background: transparent;
+	color: #ffffff;
+	cursor: pointer;
+	transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.w32-kdesk-superbar-icon {
+	width: 22px;
+	height: 22px;
+	pointer-events: none;
+}
+
+.w32-kdesk-brand-img {
+	width: 18px;
+	height: 18px;
+	pointer-events: none;
+}
+
+.w32-kdesk-fluent-icon {
+	width: 16px;
+	height: 16px;
+	filter: brightness(0) invert(1);
+	pointer-events: none;
+}
+
+.w32-kdesk-tray-icon {
+	width: 14px;
+	height: 14px;
+	filter: brightness(0) invert(1);
+	pointer-events: none;
+}
+
+.w32-kdesk-tray-btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	height: 100%;
+	padding: 0 8px;
+	border: none;
+	background: transparent;
+	color: #ffffff;
+	font: inherit;
+	font-size: 11px;
+	cursor: pointer;
+}
+
+.w32-kdesk-tray-btn:hover {
+	background: rgba(255, 255, 255, 0.14);
+}
+
+.w32-kdesk-clock-stack {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	line-height: 1.15;
+	padding: 0 6px;
+	font-size: 11px;
+	font-variant-numeric: tabular-nums;
+}
+
+.w32-kdesk-clock-date {
+	font-size: 10px;
+	opacity: 0.92;
+}
+
+.w32-kdesk-peek {
+	height: 100%;
+	padding: 0;
+	border: none;
+	cursor: pointer;
+	flex-shrink: 0;
+}
+
+.w32-kdesk-peek--sliver {
+	width: 6px;
+	background: transparent;
+	border-left: 1px solid rgba(255, 255, 255, 0.22);
+}
+
+.w32-kdesk-peek--sliver:hover {
+	background: rgba(255, 255, 255, 0.2);
+}
+
+.w32-kdesk.is-aero-peek .w32-kdesk-dialog-host {
+	opacity: 0.15;
+	transition: opacity 0.15s ease;
+}
+
+.w32-kdesk-search-empty {
+	padding: 10px 12px;
+	color: #666666;
+	font-size: 11px;
+}
+
+/* ==========================================================================
+   Windows 7 Ultimate (Aero Glass)
+   ========================================================================== */
+
+.w32-kdesk--aero7 .w32-kdesk-taskbar {
+	height: 40px;
+	padding: 0 0 0 6px;
+	gap: 6px;
+	background: var(--kdesk-taskbar-bg);
+	backdrop-filter: blur(12px);
+	-webkit-backdrop-filter: blur(12px);
+	border-top: 1px solid rgba(255, 255, 255, 0.45);
+	box-shadow:
+		inset 0 1px 0 rgba(255, 255, 255, 0.55),
+		0 -1px 6px rgba(0, 0, 0, 0.35);
+	color: #ffffff;
+}
+
+.w32-kdesk-startbtn--orb {
+	position: relative;
+	width: 44px;
+	height: 44px;
+	margin-top: -5px;
+	padding: 0;
+	border: 1px solid rgba(255, 255, 255, 0.55);
+	border-radius: 50%;
+	justify-content: center;
+	background: var(--kdesk-start-bg);
+	box-shadow:
+		inset 0 2px 4px rgba(255, 255, 255, 0.65),
+		0 0 10px rgba(72, 184, 255, 0.65),
+		0 2px 6px rgba(0, 0, 0, 0.6);
+}
+
+.w32-kdesk-startbtn--orb:hover,
+.w32-kdesk-startbtn--orb.is-open {
+	border: 1px solid rgba(255, 255, 255, 0.85);
+	padding: 0;
+	box-shadow:
+		inset 0 2px 6px rgba(255, 255, 255, 0.85),
+		0 0 16px rgba(108, 212, 255, 0.95),
+		0 2px 6px rgba(0, 0, 0, 0.6);
+}
+
+.w32-kdesk-orb-img {
+	width: 40px;
+	height: 40px;
+	border-radius: 50%;
+	pointer-events: none;
+}
+
+.w32-kdesk--aero7 .w32-kdesk-superbar-btn {
+	width: 44px;
+	height: 34px;
+	border-radius: 3px;
+}
+
+.w32-kdesk--aero7 .w32-kdesk-superbar-btn:hover {
+	background: linear-gradient(
+		to bottom,
+		rgba(255, 255, 255, 0.34) 0%,
+		rgba(164, 218, 255, 0.22) 50%,
+		rgba(255, 255, 255, 0.14) 100%
+	);
+	border-color: rgba(255, 255, 255, 0.52);
+	box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65);
+}
+
+.w32-kdesk--aero7 .w32-kdesk-taskbtn {
+	height: 34px;
+	border: 1px solid rgba(255, 255, 255, 0.35);
+	border-radius: 3px;
+	background: linear-gradient(
+		to bottom,
+		rgba(255, 255, 255, 0.22) 0%,
+		rgba(255, 255, 255, 0.08) 100%
+	);
+	color: #ffffff;
+	box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45);
+}
+
+.w32-kdesk--aero7 .w32-kdesk-taskbtn.is-active {
+	background: linear-gradient(
+		to bottom,
+		rgba(180, 226, 255, 0.45) 0%,
+		rgba(92, 168, 232, 0.35) 100%
+	);
+	border-color: rgba(255, 255, 255, 0.72);
+}
+
+.w32-kdesk--aero7 .w32-kdesk-tray {
+	height: 100%;
+	border: none;
+	padding: 0 8px;
+	color: #ffffff;
+}
+
+.w32-kdesk-peek--aero7 {
+	width: 14px;
+	border-left: 1px solid rgba(255, 255, 255, 0.55);
+	background: linear-gradient(
+		to bottom,
+		rgba(255, 255, 255, 0.28) 0%,
+		rgba(255, 255, 255, 0.08) 55%,
+		rgba(255, 255, 255, 0.18) 100%
+	);
+	box-shadow: inset 1px 0 0 rgba(255, 255, 255, 0.45);
+}
+
+.w32-kdesk-peek--aero7:hover {
+	background: linear-gradient(
+		to bottom,
+		rgba(255, 255, 255, 0.52) 0%,
+		rgba(160, 224, 255, 0.32) 100%
+	);
+}
+
+.w32-kdesk-startmenu--aero7 {
+	display: flex;
+	width: 404px;
+	left: 2px;
+	bottom: 40px;
+	padding: 7px;
+	gap: 6px;
+	border-radius: 7px 7px 0 0;
+	border: 1px solid rgba(255, 255, 255, 0.52);
+	background: linear-gradient(
+		to bottom,
+		rgba(26, 54, 86, 0.86) 0%,
+		rgba(14, 30, 52, 0.92) 100%
+	);
+	backdrop-filter: blur(16px);
+	-webkit-backdrop-filter: blur(16px);
+	box-shadow:
+		inset 0 1px 0 rgba(255, 255, 255, 0.55),
+		0 8px 28px rgba(0, 0, 0, 0.55);
+}
+
+.w32-kdesk-aero7-left {
+	display: flex;
+	flex-direction: column;
+	flex: 1 1 58%;
+	background: #ffffff;
+	color: #111111;
+	border: 1px solid rgba(0, 0, 0, 0.35);
+	border-radius: 4px;
+	overflow: visible;
+}
+
+.w32-kdesk-aero7-apps {
+	flex: 1 1 auto;
+	padding: 6px 4px;
+	min-height: 240px;
+}
+
+.w32-kdesk-aero7-left .w32-kdesk-menuitem:hover,
+.w32-kdesk-aero7-left .w32-kdesk-menuitem-wrap:hover > .w32-kdesk-menuitem {
+	background: linear-gradient(to bottom, #eaf5ff 0%, #cce6ff 100%);
+	color: #000000;
+	outline: 1px solid #7da2ce;
+}
+
+.w32-kdesk-aero7-search {
+	position: relative;
+	padding: 6px;
+	background: #f1f5fb;
+	border-top: 1px solid #d5dfe8;
+	border-radius: 0 0 4px 4px;
+}
+
+.w32-kdesk-aero7-search-input {
+	width: 100%;
+	padding: 4px 24px 4px 8px;
+	border: 1px solid #8ea3bc;
+	border-radius: 2px;
+	background: #ffffff;
+	color: #111111;
+	font: inherit;
+	font-size: 11px;
+	outline: none;
+}
+
+.w32-kdesk-aero7-search-icon {
+	position: absolute;
+	right: 12px;
+	top: 50%;
+	transform: translateY(-50%);
+	width: 13px;
+	height: 13px;
+	opacity: 0.65;
+	pointer-events: none;
+}
+
+.w32-kdesk-aero7-right {
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	flex: 1 1 42%;
+	padding: 26px 4px 6px 4px;
+	color: #ffffff;
+}
+
+.w32-kdesk-aero7-avatar {
+	position: absolute;
+	top: -24px;
+	left: 50%;
+	transform: translateX(-50%);
+	width: 46px;
+	height: 46px;
+	padding: 3px;
+	border-radius: 5px;
+	border: 1px solid rgba(255, 255, 255, 0.72);
+	background: linear-gradient(to bottom, rgba(255, 255, 255, 0.55), rgba(140, 195, 240, 0.35));
+	box-shadow: 0 3px 10px rgba(0, 0, 0, 0.45);
+}
+
+.w32-kdesk-aero7-avatar-img {
+	width: 100%;
+	height: 100%;
+	border-radius: 3px;
+}
+
+.w32-kdesk-aero7-places {
+	flex: 1 1 auto;
+}
+
+.w32-kdesk-aero7-right .w32-kdesk-menuitem {
+	color: #ffffff;
+	text-shadow: 0 1px 2px rgba(0, 0, 0, 0.75);
+	border-radius: 3px;
+}
+
+.w32-kdesk-aero7-right .w32-kdesk-menuitem:hover {
+	background: rgba(255, 255, 255, 0.22);
+	outline: 1px solid rgba(255, 255, 255, 0.45);
+}
+
+.w32-kdesk-aero7-right .w32-kdesk-menu-sep {
+	background: rgba(255, 255, 255, 0.22);
+	border-bottom: none;
+}
+
+.w32-kdesk-aero7-power {
+	position: relative;
+	display: flex;
+	margin-top: 8px;
+}
+
+.w32-kdesk-aero7-shutbtn,
+.w32-kdesk-aero7-splitbtn {
+	padding: 4px 10px;
+	border: 1px solid rgba(255, 255, 255, 0.45);
+	background: linear-gradient(to bottom, rgba(255, 255, 255, 0.26), rgba(255, 255, 255, 0.08));
+	color: #ffffff;
+	font: inherit;
+	font-size: 11px;
+	cursor: pointer;
+}
+
+.w32-kdesk-aero7-shutbtn {
+	flex: 1 1 auto;
+	border-radius: 3px 0 0 3px;
+}
+
+.w32-kdesk-aero7-splitbtn {
+	border-left: none;
+	border-radius: 0 3px 3px 0;
+	padding: 4px 7px;
+}
+
+.w32-kdesk-aero7-shutbtn:hover,
+.w32-kdesk-aero7-splitbtn:hover {
+	background: linear-gradient(to bottom, rgba(255, 255, 255, 0.4), rgba(160, 215, 255, 0.24));
+}
+
+.w32-kdesk-aero7-powermenu {
+	position: absolute;
+	right: 0;
+	bottom: 100%;
+	min-width: 120px;
+	margin-bottom: 4px;
+	padding: 3px;
+	border-radius: 4px;
+	border: 1px solid rgba(255, 255, 255, 0.45);
+	background: rgba(20, 38, 62, 0.96);
+	box-shadow: 0 4px 14px rgba(0, 0, 0, 0.5);
+	z-index: 35;
+}
+
+/* ==========================================================================
+   Windows 8.1 Pro (Metro Live Tiles & Charms Bar)
+   ========================================================================== */
+
+.w32-kdesk--metro81 .w32-kdesk-taskbar {
+	height: 40px;
+	padding: 0;
+	gap: 2px;
+	background: #1b1b1b;
+	border-top: 1px solid #0078d7;
+	box-shadow: none;
+	color: #ffffff;
+}
+
+.w32-kdesk-startbtn--metro {
+	width: 48px;
+	height: 100%;
+	padding: 0;
+	border: none;
+	justify-content: center;
+	background: #1b1b1b;
+	box-shadow: none;
+}
+
+.w32-kdesk-startbtn--metro:hover,
+.w32-kdesk-startbtn--metro.is-open {
+	border: none;
+	padding: 0;
+	box-shadow: none;
+	background: #0078d7;
+}
+
+.w32-kdesk--metro81 .w32-kdesk-superbar-btn {
+	border-radius: 0;
+	width: 42px;
+	height: 100%;
+}
+
+.w32-kdesk--metro81 .w32-kdesk-superbar-btn:hover {
+	background: rgba(255, 255, 255, 0.14);
+}
+
+.w32-kdesk--metro81 .w32-kdesk-taskbtn {
+	height: 36px;
+	border: none;
+	border-bottom: 2px solid #0078d7;
+	background: rgba(255, 255, 255, 0.1);
+	color: #ffffff;
+}
+
+.w32-kdesk--metro81 .w32-kdesk-taskbtn.is-active {
+	background: rgba(0, 120, 215, 0.38);
+	border-bottom-color: #60cdff;
+}
+
+.w32-kdesk--metro81 .w32-kdesk-tray {
+	height: 100%;
+	border: none;
+	padding: 0 6px;
+	color: #ffffff;
+}
+
+.w32-kdesk-startmenu--metro81 {
+	position: absolute;
+	inset: 0 0 40px 0;
+	left: 0;
+	bottom: 40px;
+	z-index: 22;
+	display: flex;
+	flex-direction: column;
+	padding: 20px 28px;
+	background: linear-gradient(135deg, #0b2c4d 0%, #103b66 55%, #0a2540 100%);
+	color: #ffffff;
+	overflow-y: auto;
+	box-shadow: none;
+}
+
+.w32-kdesk-metro81-header {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	margin-bottom: 18px;
+}
+
+.w32-kdesk-metro81-title {
+	font-size: 28px;
+	font-weight: 300;
+	letter-spacing: 0.4px;
+}
+
+.w32-kdesk-metro81-user {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	font-size: 14px;
+}
+
+.w32-kdesk-metro81-avatar {
+	width: 28px;
+	height: 28px;
+}
+
+.w32-kdesk-metro81-power {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 30px;
+	height: 30px;
+	border: none;
+	background: rgba(255, 255, 255, 0.12);
+	cursor: pointer;
+}
+
+.w32-kdesk-metro81-power:hover {
+	background: #0078d7;
+}
+
+.w32-kdesk-metro81-grid {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
+	grid-auto-rows: 92px;
+	gap: 8px;
+	max-width: 780px;
+}
+
+.w32-kdesk-metro-tile {
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 6px;
+	padding: 10px;
+	border: 2px solid transparent;
+	color: #ffffff;
+	font: inherit;
+	cursor: pointer;
+	text-align: left;
+	transition: transform 0.1s ease, border-color 0.1s ease;
+}
+
+.w32-kdesk-metro-tile--wide {
+	grid-column: span 2;
+}
+
+.w32-kdesk-metro-tile:hover {
+	border-color: rgba(255, 255, 255, 0.72);
+	transform: scale(1.015);
+}
+
+.w32-kdesk-metro-tile-icon {
+	width: 32px;
+	height: 32px;
+	pointer-events: none;
+}
+
+.w32-kdesk-metro-tile-label {
+	position: absolute;
+	left: 8px;
+	bottom: 6px;
+	right: 8px;
+	font-size: 11px;
+	font-weight: 600;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.w32-kdesk-metro-tile-sub {
+	font-size: 10px;
+	opacity: 0.85;
+	margin-bottom: 12px;
+}
+
+/* Windows 8.1 Charms Bar + Metro Clock Overlay */
+
+.w32-kdesk-charms {
+	position: absolute;
+	top: 0;
+	right: 0;
+	bottom: 40px;
+	width: 82px;
+	z-index: 26;
+	display: flex;
+	flex-direction: column;
+	justify-content: center;
+	gap: 6px;
+	background: #111111;
+	border-left: 1px solid rgba(255, 255, 255, 0.14);
+	box-shadow: -4px 0 18px rgba(0, 0, 0, 0.55);
+}
+
+.w32-kdesk-charms[hidden],
+.w32-kdesk-metro-clock[hidden] {
+	display: none;
+}
+
+.w32-kdesk-charm-btn {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 5px;
+	padding: 12px 6px;
+	border: none;
+	background: transparent;
+	color: #ffffff;
+	font: inherit;
+	font-size: 11px;
+	cursor: pointer;
+}
+
+.w32-kdesk-charm-btn:hover {
+	background: #0078d7;
+}
+
+.w32-kdesk-charm-icon {
+	width: 22px;
+	height: 22px;
+	filter: brightness(0) invert(1);
+}
+
+.w32-kdesk-metro-clock {
+	position: absolute;
+	left: 24px;
+	bottom: 64px;
+	z-index: 26;
+	padding: 16px 24px;
+	background: rgba(17, 17, 17, 0.92);
+	border: 1px solid rgba(255, 255, 255, 0.16);
+	color: #ffffff;
+}
+
+.w32-kdesk-metro-clock-time {
+	font-size: 40px;
+	font-weight: 200;
+	line-height: 1.05;
+}
+
+.w32-kdesk-metro-clock-date {
+	margin-top: 4px;
+	font-size: 14px;
+	font-weight: 300;
+	opacity: 0.9;
+}
+
+/* ==========================================================================
+   Windows 10 Pro (Fluent Acrylic)
+   ========================================================================== */
+
+.w32-kdesk--fluent10 .w32-kdesk-taskbar {
+	height: 40px;
+	padding: 0;
+	gap: 2px;
+	background: rgba(16, 16, 16, 0.85);
+	backdrop-filter: blur(20px);
+	-webkit-backdrop-filter: blur(20px);
+	border-top: 1px solid rgba(255, 255, 255, 0.08);
+	box-shadow: none;
+	color: #ffffff;
+}
+
+.w32-kdesk-startbtn--fluent10 {
+	width: 48px;
+	height: 100%;
+	padding: 0;
+	border: none;
+	justify-content: center;
+	background: transparent;
+	box-shadow: none;
+}
+
+.w32-kdesk-startbtn--fluent10:hover,
+.w32-kdesk-startbtn--fluent10.is-open {
+	border: none;
+	padding: 0;
+	box-shadow: none;
+	background: rgba(255, 255, 255, 0.12);
+}
+
+.w32-kdesk-win10-search {
+	position: relative;
+	display: flex;
+	align-items: center;
+	width: 210px;
+	height: 100%;
+	background: #f2f2f2;
+	border-top: 1px solid #dcdcdc;
+	flex-shrink: 0;
+}
+
+.w32-kdesk-win10-search-icon {
+	width: 14px;
+	height: 14px;
+	margin-left: 10px;
+	opacity: 0.72;
+	pointer-events: none;
+}
+
+.w32-kdesk-win10-search-input {
+	flex: 1 1 auto;
+	height: 100%;
+	padding: 0 10px 0 8px;
+	border: none;
+	background: transparent;
+	color: #111111;
+	font: inherit;
+	font-size: 12px;
+	outline: none;
+}
+
+.w32-kdesk--fluent10 .w32-kdesk-superbar-btn {
+	border-radius: 0;
+	width: 42px;
+	height: 100%;
+}
+
+.w32-kdesk--fluent10 .w32-kdesk-superbar-btn:hover {
+	background: rgba(255, 255, 255, 0.12);
+}
+
+.w32-kdesk--fluent10 .w32-kdesk-taskbtn {
+	height: 100%;
+	border: none;
+	border-bottom: 2px solid #76b9ed;
+	background: rgba(255, 255, 255, 0.08);
+	color: #ffffff;
+}
+
+.w32-kdesk--fluent10 .w32-kdesk-taskbtn.is-active {
+	background: rgba(255, 255, 255, 0.18);
+	border-bottom-color: #0078d7;
+}
+
+.w32-kdesk--fluent10 .w32-kdesk-tray {
+	height: 100%;
+	border: none;
+	padding: 0 4px;
+	color: #ffffff;
+}
+
+/* Windows 10 3-Part Start Menu */
+
+.w32-kdesk-startmenu--fluent10 {
+	display: flex;
+	left: 0;
+	bottom: 40px;
+	width: min(560px, calc(100% - 12px));
+	height: 390px;
+	background: rgba(24, 24, 24, 0.92);
+	backdrop-filter: blur(22px);
+	-webkit-backdrop-filter: blur(22px);
+	border: 1px solid rgba(255, 255, 255, 0.12);
+	border-bottom: none;
+	color: #ffffff;
+	box-shadow: 0 -4px 24px rgba(0, 0, 0, 0.55);
+}
+
+.w32-kdesk-win10-rail {
+	display: flex;
+	flex-direction: column;
+	justify-content: flex-end;
+	width: 46px;
+	padding: 6px 0;
+	background: rgba(16, 16, 16, 0.55);
+	border-right: 1px solid rgba(255, 255, 255, 0.08);
+	flex-shrink: 0;
+}
+
+.w32-kdesk-win10-rail-btn {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	height: 42px;
+	border: none;
+	background: transparent;
+	cursor: pointer;
+}
+
+.w32-kdesk-win10-rail-btn:hover {
+	background: rgba(255, 255, 255, 0.14);
+}
+
+.w32-kdesk-win10-allapps {
+	flex: 0 0 210px;
+	padding: 8px 6px;
+	overflow-y: auto;
+	border-right: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.w32-kdesk-win10-alpha {
+	padding: 6px 8px 2px 8px;
+	font-size: 11px;
+	font-weight: 700;
+	color: #8cc9ff;
+}
+
+.w32-kdesk-startmenu--fluent10 .w32-kdesk-menuitem:hover {
+	background: rgba(255, 255, 255, 0.14);
+	color: #ffffff;
+}
+
+.w32-kdesk-win10-tiles {
+	flex: 1 1 auto;
+	padding: 10px 12px;
+	overflow-y: auto;
+}
+
+.w32-kdesk-win10-tilegroup {
+	margin-bottom: 14px;
+}
+
+.w32-kdesk-win10-tilegroup-title {
+	margin-bottom: 6px;
+	font-size: 11px;
+	font-weight: 600;
+	color: rgba(255, 255, 255, 0.85);
+}
+
+.w32-kdesk-win10-tilegrid {
+	display: grid;
+	grid-template-columns: repeat(3, 1fr);
+	grid-auto-rows: 66px;
+	gap: 4px;
+}
+
+.w32-kdesk-win10-tile {
+	position: relative;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	border: 1px solid transparent;
+	color: #ffffff;
+	font: inherit;
+	cursor: pointer;
+}
+
+.w32-kdesk-win10-tile--wide {
+	grid-column: span 2;
+}
+
+.w32-kdesk-win10-tile:hover {
+	border-color: rgba(255, 255, 255, 0.65);
+}
+
+.w32-kdesk-win10-tile-icon {
+	width: 24px;
+	height: 24px;
+	margin-bottom: 10px;
+}
+
+.w32-kdesk-win10-tile-label {
+	position: absolute;
+	left: 5px;
+	right: 5px;
+	bottom: 4px;
+	font-size: 10px;
+	text-align: left;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+/* Windows 10 Search Flyout & Action Center */
+
+.w32-kdesk-search-flyout {
+	position: absolute;
+	left: 48px;
+	bottom: 40px;
+	width: 280px;
+	max-height: 320px;
+	z-index: 24;
+	padding: 8px;
+	background: rgba(28, 28, 28, 0.95);
+	backdrop-filter: blur(20px);
+	-webkit-backdrop-filter: blur(20px);
+	border: 1px solid rgba(255, 255, 255, 0.14);
+	color: #ffffff;
+	box-shadow: 0 -4px 20px rgba(0, 0, 0, 0.55);
+	overflow-y: auto;
+}
+
+.w32-kdesk-search-flyout[hidden],
+.w32-kdesk-actioncenter[hidden] {
+	display: none;
+}
+
+.w32-kdesk-search-flyout-header {
+	padding: 4px 8px 6px 8px;
+	font-size: 11px;
+	font-weight: 600;
+	color: rgba(255, 255, 255, 0.72);
+}
+
+.w32-kdesk-search-flyout .w32-kdesk-menuitem:hover {
+	background: rgba(255, 255, 255, 0.14);
+}
+
+.w32-kdesk-actioncenter {
+	position: absolute;
+	top: 0;
+	right: 0;
+	bottom: 40px;
+	width: 290px;
+	z-index: 25;
+	display: flex;
+	flex-direction: column;
+	padding: 14px;
+	background: rgba(24, 24, 24, 0.92);
+	backdrop-filter: blur(22px);
+	-webkit-backdrop-filter: blur(22px);
+	border-left: 1px solid rgba(255, 255, 255, 0.14);
+	color: #ffffff;
+	box-shadow: -4px 0 20px rgba(0, 0, 0, 0.5);
+}
+
+.w32-kdesk-ac-header {
+	font-size: 14px;
+	font-weight: 600;
+	margin-bottom: 10px;
+}
+
+.w32-kdesk-ac-notes {
+	flex: 1 1 auto;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	color: rgba(255, 255, 255, 0.6);
+	font-size: 12px;
+}
+
+.w32-kdesk-ac-grid {
+	display: grid;
+	grid-template-columns: repeat(3, 1fr);
+	gap: 6px;
+}
+
+.w32-kdesk-ac-tile {
+	height: 54px;
+	padding: 6px;
+	border: 1px solid rgba(255, 255, 255, 0.12);
+	background: rgba(255, 255, 255, 0.08);
+	color: #ffffff;
+	font: inherit;
+	font-size: 10px;
+	text-align: left;
+	cursor: pointer;
+}
+
+.w32-kdesk-ac-tile:hover {
+	border-color: rgba(255, 255, 255, 0.45);
+}
+
+.w32-kdesk-ac-tile.is-active {
+	background: #0078d7;
+	border-color: #4cc2ff;
+}
+
+/* ==========================================================================
+   Windows 11 Pro (Mica / Centered Taskbar / Floating Rounded Start & Quick Settings)
+   ========================================================================== */
+
+.w32-kdesk--mica11 .w32-kdesk-taskbar {
+	height: 48px;
+	padding: 0 4px 0 12px;
+	gap: 6px;
+	background: rgba(32, 32, 32, 0.78);
+	backdrop-filter: blur(24px) saturate(140%);
+	-webkit-backdrop-filter: blur(24px) saturate(140%);
+	border-top: 1px solid rgba(255, 255, 255, 0.12);
+	box-shadow: none;
+	color: #ffffff;
+}
+
+.w32-kdesk-win11-left {
+	flex: 1 1 0;
+	min-width: 0;
+}
+
+.w32-kdesk-win11-center {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	gap: 4px;
+	flex: 0 1 auto;
+	min-width: 0;
+}
+
+.w32-kdesk-win11-center .w32-kdesk-tasks {
+	flex: 0 1 auto;
+}
+
+.w32-kdesk-startbtn--mica11 {
+	width: 40px;
+	height: 40px;
+	padding: 0;
+	border: none;
+	border-radius: 5px;
+	justify-content: center;
+	background: transparent;
+	box-shadow: none;
+}
+
+.w32-kdesk-startbtn--mica11:hover,
+.w32-kdesk-startbtn--mica11.is-open {
+	border: none;
+	padding: 0;
+	box-shadow: none;
+	background: rgba(255, 255, 255, 0.12);
+}
+
+.w32-kdesk-win11-searchpill {
+	display: inline-flex;
+	align-items: center;
+	gap: 7px;
+	height: 32px;
+	padding: 0 14px 0 10px;
+	border: 1px solid rgba(255, 255, 255, 0.14);
+	border-radius: 16px;
+	background: rgba(255, 255, 255, 0.1);
+	color: #ffffff;
+	font: inherit;
+	font-size: 12px;
+	cursor: pointer;
+}
+
+.w32-kdesk-win11-searchpill:hover {
+	background: rgba(255, 255, 255, 0.16);
+}
+
+.w32-kdesk--mica11 .w32-kdesk-superbar-btn {
+	width: 40px;
+	height: 40px;
+	border-radius: 5px;
+}
+
+.w32-kdesk--mica11 .w32-kdesk-superbar-btn:hover {
+	background: rgba(255, 255, 255, 0.12);
+}
+
+.w32-kdesk--mica11 .w32-kdesk-taskbtn {
+	height: 38px;
+	border: none;
+	border-radius: 5px;
+	background: rgba(255, 255, 255, 0.08);
+	color: #ffffff;
+}
+
+.w32-kdesk--mica11 .w32-kdesk-taskbtn.is-active {
+	background: rgba(255, 255, 255, 0.18);
+	box-shadow: inset 0 -2px 0 #60cdff;
+}
+
+.w32-kdesk--mica11 .w32-kdesk-tray {
+	flex: 1 1 0;
+	justify-content: flex-end;
+	height: 100%;
+	border: none;
+	padding: 0 4px;
+	gap: 4px;
+	color: #ffffff;
+}
+
+.w32-kdesk-qs-pill {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	height: 34px;
+	padding: 0 10px;
+	border: none;
+	border-radius: 5px;
+	background: transparent;
+	color: #ffffff;
+	cursor: pointer;
+}
+
+.w32-kdesk-qs-pill:hover {
+	background: rgba(255, 255, 255, 0.12);
+}
+
+/* Windows 11 Centered Floating Rounded Mica Start Menu */
+
+.w32-kdesk-startmenu--mica11 {
+	left: 50%;
+	transform: translateX(-50%);
+	bottom: calc(var(--kdesk-taskbar-h, 48px) + 12px);
+	width: min(560px, calc(100% - 24px));
+	border-radius: 8px;
+	border: 1px solid rgba(255, 255, 255, 0.16);
+	background: rgba(34, 34, 38, 0.88);
+	backdrop-filter: blur(28px) saturate(140%);
+	-webkit-backdrop-filter: blur(28px) saturate(140%);
+	color: #ffffff;
+	box-shadow: 0 12px 36px rgba(0, 0, 0, 0.55);
+	overflow: hidden;
+}
+
+.w32-kdesk-win11-startsearch {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	margin: 18px 20px 12px 20px;
+	padding: 7px 12px;
+	border-radius: 18px;
+	border: 1px solid rgba(255, 255, 255, 0.16);
+	background: rgba(22, 22, 24, 0.85);
+}
+
+.w32-kdesk-win11-startsearch-input {
+	flex: 1 1 auto;
+	border: none;
+	background: transparent;
+	color: #ffffff;
+	font: inherit;
+	font-size: 12px;
+	outline: none;
+}
+
+.w32-kdesk-win11-section {
+	padding: 6px 22px 12px 22px;
+}
+
+.w32-kdesk-win11-section-title {
+	margin-bottom: 8px;
+	font-size: 12px;
+	font-weight: 600;
+	color: rgba(255, 255, 255, 0.92);
+}
+
+.w32-kdesk-win11-pinned {
+	display: grid;
+	grid-template-columns: repeat(6, 1fr);
+	gap: 6px;
+}
+
+.w32-kdesk-win11-app {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 5px;
+	padding: 8px 4px;
+	border: none;
+	border-radius: 6px;
+	background: transparent;
+	color: #ffffff;
+	font: inherit;
+	font-size: 10px;
+	cursor: pointer;
+	text-align: center;
+}
+
+.w32-kdesk-win11-app:hover {
+	background: rgba(255, 255, 255, 0.1);
+}
+
+.w32-kdesk-win11-app-icon {
+	width: 28px;
+	height: 28px;
+}
+
+.w32-kdesk-win11-app-label {
+	max-width: 100%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.w32-kdesk-win11-recommended {
+	display: grid;
+	grid-template-columns: repeat(2, 1fr);
+	gap: 6px;
+}
+
+.w32-kdesk-win11-rec-item {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	padding: 6px 8px;
+	border: none;
+	border-radius: 6px;
+	background: transparent;
+	color: #ffffff;
+	font: inherit;
+	text-align: left;
+	cursor: pointer;
+}
+
+.w32-kdesk-win11-rec-item:hover {
+	background: rgba(255, 255, 255, 0.1);
+}
+
+.w32-kdesk-win11-rec-icon {
+	width: 24px;
+	height: 24px;
+	flex-shrink: 0;
+}
+
+.w32-kdesk-win11-rec-meta {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+}
+
+.w32-kdesk-win11-rec-title {
+	font-size: 11px;
+	font-weight: 600;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.w32-kdesk-win11-rec-sub {
+	font-size: 10px;
+	color: rgba(255, 255, 255, 0.65);
+}
+
+.w32-kdesk-win11-footer {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	padding: 10px 22px;
+	background: rgba(20, 20, 24, 0.65);
+	border-top: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.w32-kdesk-win11-userbtn,
+.w32-kdesk-win11-powerbtn {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	padding: 5px 10px;
+	border: none;
+	border-radius: 5px;
+	background: transparent;
+	color: #ffffff;
+	font: inherit;
+	cursor: pointer;
+}
+
+.w32-kdesk-win11-userbtn:hover,
+.w32-kdesk-win11-powerbtn:hover {
+	background: rgba(255, 255, 255, 0.12);
+}
+
+.w32-kdesk-win11-user-avatar {
+	width: 24px;
+	height: 24px;
+	border-radius: 50%;
+}
+
+/* Windows 11 Quick Settings Flyout */
+
+.w32-kdesk-quicksettings {
+	position: absolute;
+	right: 12px;
+	bottom: calc(var(--kdesk-taskbar-h, 48px) + 12px);
+	width: 300px;
+	z-index: 25;
+	border-radius: 8px;
+	border: 1px solid rgba(255, 255, 255, 0.16);
+	background: rgba(34, 34, 38, 0.92);
+	backdrop-filter: blur(26px) saturate(140%);
+	-webkit-backdrop-filter: blur(26px) saturate(140%);
+	color: #ffffff;
+	box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+	overflow: hidden;
+}
+
+.w32-kdesk-quicksettings[hidden] {
+	display: none;
+}
+
+.w32-kdesk-qs-grid {
+	display: grid;
+	grid-template-columns: repeat(2, 1fr);
+	gap: 8px;
+	padding: 14px;
+}
+
+.w32-kdesk-qs-toggle {
+	height: 44px;
+	padding: 0 10px;
+	border: 1px solid rgba(255, 255, 255, 0.12);
+	border-radius: 6px;
+	background: rgba(255, 255, 255, 0.08);
+	color: #ffffff;
+	font: inherit;
+	font-size: 11px;
+	cursor: pointer;
+}
+
+.w32-kdesk-qs-toggle.is-active {
+	background: #60cdff;
+	border-color: #99e0ff;
+	color: #0b1929;
+	font-weight: 600;
+}
+
+.w32-kdesk-qs-sliders {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	padding: 4px 14px 14px 14px;
+}
+
+.w32-kdesk-qs-slider-row {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	font-size: 11px;
+}
+
+.w32-kdesk-qs-slider-label {
+	width: 64px;
+	flex-shrink: 0;
+}
+
+.w32-kdesk-qs-slider {
+	flex: 1 1 auto;
+	accent-color: #60cdff;
+}
+
+.w32-kdesk-qs-slider-val {
+	width: 32px;
+	text-align: right;
+	font-variant-numeric: tabular-nums;
+	opacity: 0.85;
+}
+
+.w32-kdesk-qs-footer {
+	padding: 8px 14px;
+	background: rgba(20, 20, 24, 0.65);
+	border-top: 1px solid rgba(255, 255, 255, 0.1);
+	font-size: 11px;
+	color: rgba(255, 255, 255, 0.8);
+}

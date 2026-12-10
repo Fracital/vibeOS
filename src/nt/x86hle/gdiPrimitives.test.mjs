@@ -1,0 +1,674 @@
+import assert from 'node:assert/strict';
+import { registerHooks } from 'node:module';
+import { test } from 'node:test';
+
+registerHooks({
+	resolve(specifier, context, next) {
+		if (specifier.startsWith('.') && !/\.[a-z]+$/.test(specifier)) {
+			return next(specifier + '.ts', context);
+		}
+		return next(specifier, context);
+	},
+});
+
+const {
+	GdiEngine,
+	createSurface,
+	rgbToColorRef,
+	OPAQUE,
+	TRANSPARENT,
+	HS_HORIZONTAL,
+	HS_VERTICAL,
+	HS_FDIAGONAL,
+	HS_BDIAGONAL,
+	HS_CROSS,
+	HS_DIAGCROSS,
+	FLOODFILLBORDER,
+	FLOODFILLSURFACE,
+	GRADIENT_FILL_RECT_H,
+	GRADIENT_FILL_RECT_V,
+	RGN_AND,
+	RGN_OR,
+	RGN_XOR,
+	RGN_DIFF,
+	RGN_COPY,
+	NULLREGION,
+	SIMPLEREGION,
+	COMPLEXREGION,
+	PS_SOLID,
+	SRCCOPY,
+	FONT_CELL_W,
+	FONT_CELL_H,
+} = await import('./gdi.ts');
+const { GuestMemory } = await import('./memory.ts');
+
+function createTestDc(width = 100, height = 100, fill = 0x00ff_ffff) {
+	const gdi = new GdiEngine();
+	const surface = createSurface(width, height, fill);
+	const hdc = gdi.createWindowDc(1, surface);
+	return { gdi, surface, hdc };
+}
+
+test('drawFocusRect XORs alternating border pixels and round-trips identically on second call', () => {
+	const { gdi, surface, hdc } = createTestDc(40, 40, rgbToColorRef(0x20, 0x40, 0x80));
+	const original = new Uint8ClampedArray(surface.rgba);
+
+	assert.equal(gdi.drawFocusRect(hdc, 5, 5, 15, 15), true);
+
+	// Corner (5, 5): (5 + 5) & 1 === 0 -> XORed once, alpha preserved
+	assert.equal(gdi.getPixel(hdc, 5, 5), rgbToColorRef(0xdf, 0xbf, 0x7f));
+	// Neighbor (6, 5): (6 + 5) & 1 === 1 -> untouched
+	assert.equal(gdi.getPixel(hdc, 6, 5), rgbToColorRef(0x20, 0x40, 0x80));
+	// Bottom-right corner (14, 14): (14 + 14) & 1 === 0 -> XORed once (not twice)
+	assert.equal(gdi.getPixel(hdc, 14, 14), rgbToColorRef(0xdf, 0xbf, 0x7f));
+	// Interior pixel (8, 8) -> untouched
+	assert.equal(gdi.getPixel(hdc, 8, 8), rgbToColorRef(0x20, 0x40, 0x80));
+	// Alpha channel must remain 0xFF
+	assert.equal(surface.rgba[(5 * 40 + 5) * 4 + 3], 255);
+
+	// Second call must restore every single byte identically
+	assert.equal(gdi.drawFocusRect(hdc, 5, 5, 15, 15), true);
+	assert.deepEqual(surface.rgba, original);
+});
+
+test('extFloodFill supports FLOODFILLSURFACE and FLOODFILLBORDER with clip bounds and hatch brush', () => {
+	const { gdi, hdc } = createTestDc(60, 60, rgbToColorRef(255, 255, 255));
+	const red = rgbToColorRef(255, 0, 0);
+	const green = rgbToColorRef(0, 200, 0);
+	const blue = rgbToColorRef(0, 0, 255);
+
+	// Draw a red hollow frame from (10, 10) to (40, 40)
+	const redBrush = gdi.createSolidBrush(red);
+	gdi.frameRect(hdc, 10, 10, 40, 40, redBrush);
+
+	// FLOODFILLBORDER inside the red frame fills interior with blue, leaving exterior white
+	const blueBrush = gdi.createSolidBrush(blue);
+	gdi.selectObject(hdc, blueBrush);
+	assert.equal(gdi.floodFill(hdc, 20, 20, red), true);
+	assert.equal(gdi.getPixel(hdc, 15, 15), blue);
+	assert.equal(gdi.getPixel(hdc, 38, 38), blue);
+	assert.equal(gdi.getPixel(hdc, 10, 10), red);
+	assert.equal(gdi.getPixel(hdc, 5, 5), rgbToColorRef(255, 255, 255));
+
+	// FLOODFILLSURFACE on the blue interior with a hatched green brush + clip rect
+	const dc = gdi.getDc(hdc);
+	dc.bkMode = OPAQUE;
+	dc.bkColor = rgbToColorRef(10, 20, 30);
+	const hatchBrush = gdi.createHatchBrush(HS_CROSS, green);
+	gdi.selectObject(hdc, hatchBrush);
+	gdi.intersectClipRect(hdc, 10, 10, 30, 30);
+	assert.equal(gdi.extFloodFill(hdc, 16, 16, blue, FLOODFILLSURFACE), true);
+
+	// Inside clip rect: (16, 16) is on HS_CROSS (16 & 7 === 0), (17, 17) is bkColor
+	assert.equal(gdi.getPixel(hdc, 16, 16), green);
+	assert.equal(gdi.getPixel(hdc, 17, 17), rgbToColorRef(10, 20, 30));
+	// Outside clip rect: remains blue
+	assert.equal(gdi.getPixel(hdc, 35, 35), blue);
+	// Seed pixel mismatch returns false
+	assert.equal(gdi.extFloodFill(hdc, 16, 16, red, FLOODFILLSURFACE), false);
+});
+
+test('arc, chord, and pie rasterize counter-clockwise segments with brush fill and pen stroke', () => {
+	const white = rgbToColorRef(255, 255, 255);
+	const red = rgbToColorRef(255, 0, 0);
+	const blue = rgbToColorRef(0, 0, 255);
+
+	// 1. Arc: upper-right quadrant (3 o'clock to 12 o'clock)
+	{
+		const { gdi, hdc } = createTestDc(100, 100, white);
+		const redPen = gdi.createPen(PS_SOLID, 1, red);
+		gdi.selectObject(hdc, redPen);
+		assert.equal(gdi.arc(hdc, 10, 10, 90, 90, 90, 50, 50, 10), true);
+
+		// Center and lower-left quadrant remain white; upper-right perimeter has red pixels
+		assert.equal(gdi.getPixel(hdc, 50, 50), white);
+		let urRed = 0;
+		let llRed = 0;
+		for (let y = 10; y < 90; y++) {
+			for (let x = 10; x < 90; x++) {
+				if (gdi.getPixel(hdc, x, y) === red) {
+					if (x >= 50 && y <= 50) urRed++;
+					if (x < 45 && y > 55) llRed++;
+				}
+			}
+		}
+		assert.ok(urRed > 20, `expected upper-right arc pixels, got ${urRed}`);
+		assert.equal(llRed, 0);
+	}
+
+	// 2. Chord: upper-right quadrant chord filled with blue, stroked with red
+	{
+		const { gdi, hdc } = createTestDc(100, 100, white);
+		gdi.selectObject(hdc, gdi.createPen(PS_SOLID, 1, red));
+		gdi.selectObject(hdc, gdi.createSolidBrush(blue));
+		assert.equal(gdi.chord(hdc, 10, 10, 90, 90, 90, 50, 50, 10), true);
+
+		// Center (50, 50) is outside the 90-degree chord
+		assert.equal(gdi.getPixel(hdc, 50, 50), white);
+		// Point (74, 26) is inside the upper-right chord cap -> blue
+		assert.equal(gdi.getPixel(hdc, 74, 26), blue);
+		// Chord midpoint near (70, 30) is stroked red (within 1px)
+		let chordLineRed = false;
+		for (let dy = -1; dy <= 1; dy++) {
+			for (let dx = -1; dx <= 1; dx++) {
+				if (gdi.getPixel(hdc, 70 + dx, 30 + dy) === red) chordLineRed = true;
+			}
+		}
+		assert.equal(chordLineRed, true);
+	}
+
+	// 3. Pie: upper-right quadrant wedge through center filled with blue, stroked with red
+	{
+		const { gdi, hdc } = createTestDc(100, 100, white);
+		gdi.selectObject(hdc, gdi.createPen(PS_SOLID, 1, red));
+		gdi.selectObject(hdc, gdi.createSolidBrush(blue));
+		assert.equal(gdi.pie(hdc, 10, 10, 90, 90, 90, 50, 50, 10), true);
+
+		// Interior of wedge (60, 40) is blue; opposite quadrant (30, 70) is white
+		assert.equal(gdi.getPixel(hdc, 60, 40), blue);
+		assert.equal(gdi.getPixel(hdc, 30, 70), white);
+		// Both radii (center to 3 o'clock and center to 12 o'clock) are stroked red
+		assert.equal(gdi.getPixel(hdc, 65, 50), red);
+		assert.equal(gdi.getPixel(hdc, 50, 30), red);
+	}
+});
+
+test('polyBezier and polyBezierTo subdivide cubic curves and manage current position', () => {
+	const white = rgbToColorRef(255, 255, 255);
+	const black = rgbToColorRef(0, 0, 0);
+	const { gdi, hdc } = createTestDc(100, 100, white);
+	const dc = gdi.getDc(hdc);
+
+	// Invalid point counts fail
+	assert.equal(gdi.polyBezier(hdc, [{ x: 0, y: 0 }, { x: 10, y: 10 }]), false);
+	assert.equal(gdi.polyBezierTo(hdc, [{ x: 10, y: 10 }, { x: 20, y: 20 }]), false);
+
+	// polyBezier curves upward toward control points at y=10 from baseline y=80
+	assert.equal(
+		gdi.polyBezier(hdc, [
+			{ x: 10, y: 80 },
+			{ x: 30, y: 10 },
+			{ x: 70, y: 10 },
+			{ x: 90, y: 80 },
+		]),
+		true,
+	);
+	// Current position unchanged by polyBezier
+	assert.equal(dc.curX, 0);
+	assert.equal(dc.curY, 0);
+
+	// Start and end pixels are drawn; midpoint at t=0.5 is at (50, 27.5)
+	assert.equal(gdi.getPixel(hdc, 10, 80), black);
+	assert.equal(gdi.getPixel(hdc, 90, 80), black);
+	let hitApex = false;
+	for (let y = 26; y <= 29; y++) {
+		if (gdi.getPixel(hdc, 50, y) === black) hitApex = true;
+	}
+	assert.equal(hitApex, true);
+	// Chord midpoint (50, 80) stays white because the curve arched upward
+	assert.equal(gdi.getPixel(hdc, 50, 80), white);
+
+	// polyBezierTo starts at curX/curY and updates it to the final point
+	gdi.moveToEx(hdc, 5, 5);
+	assert.equal(
+		gdi.polyBezierTo(hdc, [
+			{ x: 15, y: 40 },
+			{ x: 35, y: 40 },
+			{ x: 45, y: 5 },
+		]),
+		true,
+	);
+	assert.equal(dc.curX, 45);
+	assert.equal(dc.curY, 5);
+	assert.equal(gdi.getPixel(hdc, 5, 5), black);
+	assert.equal(gdi.getPixel(hdc, 45, 5), black);
+});
+
+test('gradientFill interpolates 16-bit TRIVERTEX channels horizontally and vertically', () => {
+	const { gdi, hdc } = createTestDc(100, 100, 0x0000_0000);
+
+	// Horizontal gradient: red (255,0,0) -> blue (0,0,255) over [10..60) x [10..30)
+	const hVerts = [
+		{ x: 10, y: 10, red: 0xff00, green: 0x0000, blue: 0x0000 },
+		{ x: 60, y: 30, red: 0x0000, green: 0x0000, blue: 0xff00 },
+	];
+	assert.equal(gdi.gradientFill(hdc, hVerts, [{ upperLeft: 0, lowerRight: 1 }], GRADIENT_FILL_RECT_H), true);
+
+	assert.equal(gdi.getPixel(hdc, 10, 15), rgbToColorRef(255, 0, 0));
+	assert.equal(gdi.getPixel(hdc, 59, 15), rgbToColorRef(0, 0, 255));
+	const midH = gdi.getPixel(hdc, 35, 15);
+	const midHR = midH & 0xff;
+	const midHB = (midH >>> 16) & 0xff;
+	assert.ok(Math.abs(midHR - 125) <= 6, `expected mid red ~125, got ${midHR}`);
+	assert.ok(Math.abs(midHB - 130) <= 6, `expected mid blue ~130, got ${midHB}`);
+	// Vertically uniform across rows
+	assert.equal(gdi.getPixel(hdc, 35, 10), gdi.getPixel(hdc, 35, 29));
+
+	// Vertical gradient: green (0,255,0) -> white (255,255,255) over [10..40) x [40..90)
+	const vVerts = [
+		{ x: 10, y: 40, red: 0x0000, green: 0xff00, blue: 0x0000 },
+		{ x: 40, y: 90, red: 0xff00, green: 0xff00, blue: 0xff00 },
+	];
+	assert.equal(gdi.gradientFill(hdc, vVerts, [{ upperLeft: 0, lowerRight: 1 }], GRADIENT_FILL_RECT_V), true);
+
+	assert.equal(gdi.getPixel(hdc, 20, 40), rgbToColorRef(0, 255, 0));
+	assert.equal(gdi.getPixel(hdc, 20, 89), rgbToColorRef(255, 255, 255));
+	const midV = gdi.getPixel(hdc, 20, 65);
+	const midVR = midV & 0xff;
+	const midVG = (midV >>> 8) & 0xff;
+	assert.ok(Math.abs(midVR - 130) <= 6, `expected mid red ~130, got ${midVR}`);
+	assert.equal(midVG, 255);
+	// Horizontally uniform across columns
+	assert.equal(gdi.getPixel(hdc, 10, 65), gdi.getPixel(hdc, 39, 65));
+});
+
+test('getTextExtentExPoint returns cumulative dx array, fitCount, width, and height', () => {
+	const { gdi, hdc } = createTestDc(100, 100);
+	const text = 'Hello!';
+
+	const full = gdi.getTextExtentExPoint(hdc, text, 1000);
+	assert.equal(full.fitCount, 6);
+	assert.equal(full.width, 6 * FONT_CELL_W);
+	assert.equal(full.height, FONT_CELL_H);
+	assert.deepEqual(full.dx, [6, 12, 18, 24, 30, 36]);
+
+	const partial = gdi.getTextExtentExPoint(hdc, text, 20);
+	assert.equal(partial.fitCount, 3);
+	assert.deepEqual(partial.dx, [6, 12, 18, 24, 30, 36]);
+
+	const zero = gdi.getTextExtentExPoint(hdc, text, 0);
+	assert.equal(zero.fitCount, 0);
+
+	// Scaled font (height >= 20 doubles cell metrics)
+	const bigFont = gdi.createFont(24, 0, 400, false, false, 'Arial');
+	gdi.selectObject(hdc, bigFont);
+	const big = gdi.getTextExtentExPoint(hdc, 'ABC', 25);
+	assert.equal(big.fitCount, 2);
+	assert.equal(big.width, 3 * FONT_CELL_W * 2);
+	assert.equal(big.height, FONT_CELL_H * 2);
+	assert.deepEqual(big.dx, [12, 24, 36]);
+});
+
+test('BS_HATCHED renders all 6 hatch styles honoring OPAQUE and TRANSPARENT bkMode', () => {
+	const fg = rgbToColorRef(255, 0, 0);
+	const bk = rgbToColorRef(0, 255, 0);
+	const bgInit = rgbToColorRef(0, 0, 255);
+
+	// HS_DIAGCROSS with OPAQUE vs TRANSPARENT
+	{
+		const { gdi, hdc } = createTestDc(16, 16, bgInit);
+		const dc = gdi.getDc(hdc);
+		dc.bkMode = OPAQUE;
+		dc.bkColor = bk;
+		const brush = gdi.createHatchBrush(HS_DIAGCROSS, fg);
+		gdi.fillRect(hdc, 0, 0, 16, 16, brush);
+
+		// On main diagonal (x & 7 === y & 7): fg
+		assert.equal(gdi.getPixel(hdc, 2, 2), fg);
+		// On anti-diagonal ((x + y) & 7 === 7): fg
+		assert.equal(gdi.getPixel(hdc, 1, 6), fg);
+		// Off both diagonals: bkColor in OPAQUE mode
+		assert.equal(gdi.getPixel(hdc, 2, 0), bk);
+	}
+
+	{
+		const { gdi, hdc } = createTestDc(16, 16, bgInit);
+		const dc = gdi.getDc(hdc);
+		dc.bkMode = TRANSPARENT;
+		dc.bkColor = bk;
+		const brush = gdi.createHatchBrush(HS_DIAGCROSS, fg);
+		gdi.fillRect(hdc, 0, 0, 16, 16, brush);
+
+		assert.equal(gdi.getPixel(hdc, 3, 3), fg);
+		assert.equal(gdi.getPixel(hdc, 2, 5), fg);
+		// Off both diagonals: original surface pixel preserved in TRANSPARENT mode
+		assert.equal(gdi.getPixel(hdc, 2, 0), bgInit);
+	}
+
+	// Verify distinct foreground patterns for the other 5 hatch styles
+	const cases = [
+		[HS_HORIZONTAL, [3, 0], [3, 1]],
+		[HS_VERTICAL, [0, 3], [1, 3]],
+		[HS_FDIAGONAL, [4, 4], [4, 3]],
+		[HS_BDIAGONAL, [3, 4], [3, 3]],
+		[HS_CROSS, [0, 5], [2, 2]],
+	];
+	for (const [style, hit, miss] of cases) {
+		const { gdi, hdc } = createTestDc(16, 16, bgInit);
+		const dc = gdi.getDc(hdc);
+		dc.bkMode = OPAQUE;
+		dc.bkColor = bk;
+		const brush = gdi.createHatchBrush(style, fg);
+		gdi.fillRect(hdc, 0, 0, 16, 16, brush);
+		assert.equal(gdi.getPixel(hdc, hit[0], hit[1]), fg);
+		assert.equal(gdi.getPixel(hdc, miss[0], miss[1]), bk);
+	}
+});
+
+test('combineRgn, setRectRgn, fillRgn, and excludeClipRect handle region boolean ops', () => {
+	const white = rgbToColorRef(255, 255, 255);
+	const red = rgbToColorRef(255, 0, 0);
+	const blue = rgbToColorRef(0, 0, 255);
+	const { gdi, hdc } = createTestDc(60, 60, white);
+
+	const r1 = gdi.createRectRgn(10, 10, 40, 40);
+	const r2 = gdi.createRectRgn(20, 20, 50, 50);
+	const dst = gdi.createRectRgn(0, 0, 0, 0);
+
+	// RGN_AND -> [20, 20, 40, 40] (SIMPLEREGION)
+	assert.equal(gdi.combineRgn(dst, r1, r2, RGN_AND), SIMPLEREGION);
+	const dstObj = gdi.getObject(dst);
+	assert.deepEqual(dstObj.rects, [{ left: 20, top: 20, right: 40, bottom: 40 }]);
+
+	// RGN_OR -> L-shaped union (COMPLEXREGION)
+	assert.equal(gdi.combineRgn(dst, r1, r2, RGN_OR), COMPLEXREGION);
+
+	// RGN_DIFF -> r1 minus overlap (COMPLEXREGION), fillRgn paints only r1 \ r2
+	assert.equal(gdi.combineRgn(dst, r1, r2, RGN_DIFF), COMPLEXREGION);
+	const redBrush = gdi.createSolidBrush(red);
+	assert.equal(gdi.fillRgn(hdc, dst, redBrush), true);
+	assert.equal(gdi.getPixel(hdc, 15, 15), red);
+	assert.equal(gdi.getPixel(hdc, 25, 25), white);
+	assert.equal(gdi.getPixel(hdc, 45, 45), white);
+
+	// RGN_XOR -> symmetric difference (COMPLEXREGION)
+	assert.equal(gdi.combineRgn(dst, r1, r2, RGN_XOR), COMPLEXREGION);
+	// RGN_DIFF with self -> NULLREGION
+	assert.equal(gdi.combineRgn(dst, r1, r1, RGN_DIFF), NULLREGION);
+	// RGN_COPY -> copies r2
+	assert.equal(gdi.combineRgn(dst, r2, 0, RGN_COPY), SIMPLEREGION);
+	// setRectRgn mutates region in place
+	assert.equal(gdi.setRectRgn(dst, 2, 2, 8, 8), true);
+	assert.deepEqual(gdi.getObject(dst).rects, [{ left: 2, top: 2, right: 8, bottom: 8 }]);
+
+	// excludeClipRect punches a hole in the DC clip region
+	const saved = gdi.saveDc(hdc);
+	assert.equal(gdi.excludeClipRect(hdc, 20, 20, 40, 40), COMPLEXREGION);
+	const blueBrush = gdi.createSolidBrush(blue);
+	gdi.fillRect(hdc, 0, 0, 60, 60, blueBrush);
+	assert.equal(gdi.getPixel(hdc, 5, 5), blue);
+	assert.equal(gdi.getPixel(hdc, 55, 55), blue);
+	// Excluded hole retains its previous pixel (white at 25,25)
+	assert.equal(gdi.getPixel(hdc, 25, 25), white);
+
+	// Restoring DC removes the excluded clip hole
+	assert.equal(gdi.restoreDc(hdc, saved), true);
+	gdi.fillRect(hdc, 20, 20, 40, 40, blueBrush);
+	assert.equal(gdi.getPixel(hdc, 25, 25), blue);
+});
+
+test('lpToDp, dpToLp, offsetViewportOrgEx, and offsetWindowOrgEx transform coordinates cleanly', () => {
+	const { gdi, hdc } = createTestDc(100, 100, 0x00ff_ffff);
+
+	const prevVp1 = gdi.offsetViewportOrgEx(hdc, 20, 30);
+	assert.deepEqual(prevVp1, { prevX: 0, prevY: 0 });
+	const prevVp2 = gdi.offsetViewportOrgEx(hdc, 5, -10);
+	assert.deepEqual(prevVp2, { prevX: 20, prevY: 30 });
+
+	const prevWin = gdi.offsetWindowOrgEx(hdc, 10, 5);
+	assert.deepEqual(prevWin, { prevX: 0, prevY: 0 });
+
+	// Device = Logical - windowOrg + viewportOrg = Logical + (25 - 10, 20 - 5) = Logical + (15, 15)
+	const pts = [
+		{ x: 10, y: 20 },
+		{ x: -5, y: 0 },
+	];
+	assert.equal(gdi.lpToDp(hdc, pts), true);
+	assert.deepEqual(pts, [
+		{ x: 25, y: 35 },
+		{ x: 10, y: 15 },
+	]);
+
+	// Exact round-trip back to logical coordinates
+	assert.equal(gdi.dpToLp(hdc, pts), true);
+	assert.deepEqual(pts, [
+		{ x: 10, y: 20 },
+		{ x: -5, y: 0 },
+	]);
+});
+
+function write4bppDibHeader(mem, addr, width, rawHeight, paletteRgb) {
+	mem.writeU32(addr + 0, 40); // biSize
+	mem.writeU32(addr + 4, width >>> 0);
+	mem.writeU32(addr + 8, rawHeight >>> 0);
+	mem.writeU16(addr + 12, 1); // biPlanes
+	mem.writeU16(addr + 14, 4); // biBitCount
+	mem.writeU32(addr + 16, 0); // BI_RGB
+	mem.writeU32(addr + 20, 0);
+	mem.writeU32(addr + 32, paletteRgb.length); // biClrUsed
+	for (let i = 0; i < paletteRgb.length; i++) {
+		const [r, g, b] = paletteRgb[i];
+		const p = addr + 40 + i * 4;
+		mem.writeU8(p + 0, b);
+		mem.writeU8(p + 1, g);
+		mem.writeU8(p + 2, r);
+		mem.writeU8(p + 3, 0);
+	}
+	return addr + 40 + paletteRgb.length * 4;
+}
+
+test('setDiBitsToDevice honors bottom-up YSrc and startScan/cScanLines for winmine 4bpp tile strips', () => {
+	const mem = new GuestMemory(1);
+	const palette = [
+		[0x00, 0x00, 0x00], // 0: black
+		[0xc0, 0xc0, 0xc0], // 1: gray (unrevealed tile)
+		[0xff, 0xff, 0xff], // 2: white (top bevel)
+		[0x80, 0x80, 0x80], // 3: dark gray (bottom bevel)
+		[0xff, 0x00, 0x00], // 4: red (adjacent LED sentinel)
+		[0x00, 0x00, 0xff], // 5: blue (tile 1)
+	];
+
+	// Build a 16x256 bottom-up 4bpp strip (16 tiles of 16x16, stride = 8 bytes/row),
+	// followed immediately in memory by red LED sentinel data (simulating #420 right after #410).
+	const bmiAddr = 0x1000;
+	const bitsBase = write4bppDibHeader(mem, bmiAddr, 16, 256, palette);
+	const stride = 8;
+	const tileBytes = 16 * stride;
+
+	// Tile 15 (top-most tile in strip, stored at bottom-up rows 240..255):
+	// bottom row (row 0 of tile) = dark gray (3), middle = gray (1), top row (row 15 of tile) = white (2)
+	const tile15Addr = bitsBase + 15 * tileBytes;
+	for (let r = 0; r < 16; r++) {
+		const idx = r === 0 ? 3 : r === 15 ? 2 : 1;
+		const byteVal = (idx << 4) | idx;
+		for (let b = 0; b < stride; b++) {
+			mem.writeU8(tile15Addr + r * stride + b, byteVal);
+		}
+	}
+
+	// Tile 0 (bottom-most tile in strip, stored at rows 0..15): blue (5)
+	const tile0Addr = bitsBase;
+	for (let r = 0; r < 16; r++) {
+		for (let b = 0; b < stride; b++) {
+			mem.writeU8(tile0Addr + r * stride + b, 0x55);
+		}
+	}
+
+	// Fill memory immediately after the 256-row strip with red (4) to detect any past-end read.
+	const afterStripAddr = bitsBase + 256 * stride;
+	for (let i = 0; i < 256 * stride; i++) {
+		mem.writeU8(afterStripAddr + i, 0x44);
+	}
+
+	const { gdi, hdc } = createTestDc(64, 32, rgbToColorRef(0, 0, 0));
+
+	// winmine.exe pattern: lpvBits points to tile 15, lpbmi has biHeight=256,
+	// ySrc=0, startScan=0, cScanLines=16, h=16.
+	const lines1 = gdi.setDiBitsToDevice(hdc, 0, 0, 16, 16, 0, 0, mem, tile15Addr, bmiAddr, 0, 16);
+	assert.equal(lines1, 16);
+	// Top row (y=0) must be white bevel (index 2), middle gray (index 1), bottom row (y=15) dark gray (index 3)
+	assert.equal(gdi.getPixel(hdc, 4, 0), rgbToColorRef(0xff, 0xff, 0xff));
+	assert.equal(gdi.getPixel(hdc, 4, 8), rgbToColorRef(0xc0, 0xc0, 0xc0));
+	assert.equal(gdi.getPixel(hdc, 4, 15), rgbToColorRef(0x80, 0x80, 0x80));
+
+	// Also verify default startScan/cScanLines (when omitted) does not read past the tile into red sentinel
+	const lines2 = gdi.setDiBitsToDevice(hdc, 16, 0, 16, 16, 0, 0, mem, tile15Addr, bmiAddr);
+	assert.equal(lines2, 16);
+	assert.equal(gdi.getPixel(hdc, 20, 0), rgbToColorRef(0xff, 0xff, 0xff));
+	assert.equal(gdi.getPixel(hdc, 20, 8), rgbToColorRef(0xc0, 0xc0, 0xc0));
+	assert.equal(gdi.getPixel(hdc, 20, 15), rgbToColorRef(0x80, 0x80, 0x80));
+
+	// Blit tile 0 (blue)
+	const lines3 = gdi.setDiBitsToDevice(hdc, 32, 0, 16, 16, 0, 0, mem, tile0Addr, bmiAddr, 0, 16);
+	assert.equal(lines3, 16);
+	assert.equal(gdi.getPixel(hdc, 40, 8), rgbToColorRef(0x00, 0x00, 0xff));
+});
+
+test('setDiBitsToDevice supports banded transfers with startScan > 0', () => {
+	const mem = new GuestMemory(1);
+	const palette = [
+		[0x00, 0x00, 0x00],
+		[0x00, 0xff, 0x00], // 1: green (bottom half, scan lines 0..15)
+		[0x00, 0x00, 0xff], // 2: blue (top half, scan lines 16..31)
+	];
+	const bmiAddr = 0x1000;
+	write4bppDibHeader(mem, bmiAddr, 16, 32, palette);
+	const stride = 8;
+	const band0Addr = 0x2000;
+	const band1Addr = 0x2200;
+	for (let i = 0; i < 16 * stride; i++) {
+		mem.writeU8(band0Addr + i, 0x11);
+		mem.writeU8(band1Addr + i, 0x22);
+	}
+
+	const bg = rgbToColorRef(0x40, 0x40, 0x40);
+	const { gdi, hdc } = createTestDc(32, 32, bg);
+
+	// Band 0 (startScan=0, cScanLines=16): populates bottom half (dest rows 16..31), leaves top half untouched
+	assert.equal(gdi.setDiBitsToDevice(hdc, 0, 0, 16, 32, 0, 0, mem, band0Addr, bmiAddr, 0, 16), 16);
+	assert.equal(gdi.getPixel(hdc, 4, 8), bg);
+	assert.equal(gdi.getPixel(hdc, 4, 24), rgbToColorRef(0x00, 0xff, 0x00));
+
+	// Band 1 (startScan=16, cScanLines=16): populates top half (dest rows 0..15), preserves bottom half
+	assert.equal(gdi.setDiBitsToDevice(hdc, 0, 0, 16, 32, 0, 0, mem, band1Addr, bmiAddr, 16, 16), 16);
+	assert.equal(gdi.getPixel(hdc, 4, 8), rgbToColorRef(0x00, 0x00, 0xff));
+	assert.equal(gdi.getPixel(hdc, 4, 24), rgbToColorRef(0x00, 0xff, 0x00));
+});
+
+test('stretchDiBits honors bottom-up and top-down YSrc in both 1:1 fast path and stretched fallback', () => {
+	const mem = new GuestMemory(1);
+	const palette = [
+		[0x00, 0x00, 0x00],
+		[0xff, 0x00, 0x00], // 1: red (scan lines 0..15 of DIB)
+		[0x00, 0xff, 0x00], // 2: green (scan lines 16..31 of DIB)
+	];
+	const stride = 8;
+
+	// Bottom-up 16x32 DIB: scan lines 0..15 (bottom) = red, 16..31 (top) = green
+	const bmiBu = 0x1000;
+	const bitsBu = write4bppDibHeader(mem, bmiBu, 16, 32, palette);
+	for (let r = 0; r < 16; r++) {
+		for (let b = 0; b < stride; b++) {
+			mem.writeU8(bitsBu + r * stride + b, 0x11);
+			mem.writeU8(bitsBu + (16 + r) * stride + b, 0x22);
+		}
+	}
+
+	// Top-down 16x32 DIB (biHeight = -32): scan lines 0..15 (top) = red, 16..31 (bottom) = green
+	const bmiTd = 0x2000;
+	const bitsTd = write4bppDibHeader(mem, bmiTd, 16, -32, palette);
+	for (let r = 0; r < 16; r++) {
+		for (let b = 0; b < stride; b++) {
+			mem.writeU8(bitsTd + r * stride + b, 0x11);
+			mem.writeU8(bitsTd + (16 + r) * stride + b, 0x22);
+		}
+	}
+
+	const { gdi, hdc } = createTestDc(96, 64, 0x0000_0000);
+
+	// 1:1 fast path, bottom-up: ySrc=0 -> red (bottom half), ySrc=16 -> green (top half)
+	gdi.stretchDiBits(hdc, 0, 0, 16, 16, 0, 0, 16, 16, mem, bitsBu, bmiBu, SRCCOPY);
+	gdi.stretchDiBits(hdc, 16, 0, 16, 16, 0, 16, 16, 16, mem, bitsBu, bmiBu, SRCCOPY);
+	assert.equal(gdi.getPixel(hdc, 4, 4), rgbToColorRef(0xff, 0x00, 0x00));
+	assert.equal(gdi.getPixel(hdc, 20, 4), rgbToColorRef(0x00, 0xff, 0x00));
+
+	// 2x stretched fallback path, bottom-up: ySrc=0 -> red, ySrc=16 -> green
+	gdi.stretchDiBits(hdc, 0, 16, 32, 32, 0, 0, 16, 16, mem, bitsBu, bmiBu, SRCCOPY);
+	gdi.stretchDiBits(hdc, 32, 16, 32, 32, 0, 16, 16, 16, mem, bitsBu, bmiBu, SRCCOPY);
+	assert.equal(gdi.getPixel(hdc, 10, 26), rgbToColorRef(0xff, 0x00, 0x00));
+	assert.equal(gdi.getPixel(hdc, 42, 26), rgbToColorRef(0x00, 0xff, 0x00));
+
+	// 2x stretched fallback path, top-down: ySrc=0 -> red, ySrc=16 -> green
+	gdi.stretchDiBits(hdc, 64, 0, 32, 32, 0, 0, 16, 16, mem, bitsTd, bmiTd, SRCCOPY);
+	gdi.stretchDiBits(hdc, 64, 32, 32, 32, 0, 16, 16, 16, mem, bitsTd, bmiTd, SRCCOPY);
+	assert.equal(gdi.getPixel(hdc, 72, 10), rgbToColorRef(0xff, 0x00, 0x00));
+	assert.equal(gdi.getPixel(hdc, 72, 42), rgbToColorRef(0x00, 0xff, 0x00));
+});
+
+test('DIB_PAL_COLORS resolves uint16 indices via dc.selectedPalette and updates via setPaletteEntries/animatePalette', () => {
+	const mem = new GuestMemory(1);
+	const { gdi, hdc } = createTestDc(32, 32, 0x0000_0000);
+
+	// Create a 256-entry logical palette: entry 5 = gold (0xFF, 0xD7, 0x00), entry 10 = teal (0x00, 0x80, 0x80)
+	const palEntries = new Uint32Array(256);
+	palEntries[5] = 0xff | (0xd7 << 8) | (0x00 << 16); // PALETTEENTRY: R, G, B, 0
+	palEntries[10] = 0x00 | (0x80 << 8) | (0x80 << 16);
+	const hpal = gdi.createPalette(palEntries);
+	gdi.selectObject(hdc, hpal);
+
+	// 8bpp 4x4 bottom-up DIB with DIB_PAL_COLORS (bmiColors = uint16[] mapping index 0->5, 1->10)
+	const bmiAddr = 0x1000;
+	mem.writeU32(bmiAddr + 0, 40);
+	mem.writeU32(bmiAddr + 4, 4);
+	mem.writeU32(bmiAddr + 8, 4);
+	mem.writeU16(bmiAddr + 12, 1);
+	mem.writeU16(bmiAddr + 14, 8);
+	mem.writeU32(bmiAddr + 16, 0);
+	mem.writeU32(bmiAddr + 32, 2);
+	mem.writeU16(bmiAddr + 40, 5);
+	mem.writeU16(bmiAddr + 42, 10);
+
+	const bitsAddr = 0x1200;
+	// Row 0..1 (bottom): index 0 (gold); Row 2..3 (top): index 1 (teal)
+	for (let r = 0; r < 2; r++) {
+		for (let c = 0; c < 4; c++) {
+			mem.writeU8(bitsAddr + r * 4 + c, 0);
+			mem.writeU8(bitsAddr + (2 + r) * 4 + c, 1);
+		}
+	}
+
+	// 1:1 fast path with iUsage = 1 (DIB_PAL_COLORS)
+	gdi.stretchDiBits(hdc, 0, 0, 4, 4, 0, 0, 4, 4, mem, bitsAddr, bmiAddr, SRCCOPY, 1);
+	assert.equal(gdi.getPixel(hdc, 1, 0), rgbToColorRef(0x00, 0x80, 0x80)); // top = teal
+	assert.equal(gdi.getPixel(hdc, 1, 3), rgbToColorRef(0xff, 0xd7, 0x00)); // bottom = gold
+
+	// 2x stretched fallback with iUsage = 1 (DIB_PAL_COLORS)
+	gdi.stretchDiBits(hdc, 8, 0, 8, 8, 0, 0, 4, 4, mem, bitsAddr, bmiAddr, SRCCOPY, 1);
+	assert.equal(gdi.getPixel(hdc, 10, 1), rgbToColorRef(0x00, 0x80, 0x80));
+	assert.equal(gdi.getPixel(hdc, 10, 6), rgbToColorRef(0xff, 0xd7, 0x00));
+
+	// Update entry 5 via animatePalette -> orange (0xFF, 0x60, 0x10) and re-blit via setDiBitsToDevice
+	assert.equal(gdi.animatePalette(hpal, 5, new Uint32Array([0xff | (0x60 << 8) | (0x10 << 16)])), true);
+	gdi.setDiBitsToDevice(hdc, 0, 8, 4, 4, 0, 0, mem, bitsAddr, bmiAddr, 0, 4, 1);
+	assert.equal(gdi.getPixel(hdc, 1, 11), rgbToColorRef(0xff, 0x60, 0x10));
+});
+
+test('setDibColorTable and syncDibSection render 8bpp DIB section with packed ABGR palette', () => {
+	const mem = new GuestMemory(1);
+	const { gdi, hdc } = createTestDc(16, 16, 0x0000_0000);
+	const memDc = gdi.createCompatibleDc(hdc);
+
+	const bitsAddr = 0x2000;
+	// 4x4 top-down 8bpp DIB section: top half index 1, bottom half index 2
+	for (let c = 0; c < 4; c++) {
+		mem.writeU8(bitsAddr + 0 * 4 + c, 1);
+		mem.writeU8(bitsAddr + 1 * 4 + c, 1);
+		mem.writeU8(bitsAddr + 2 * 4 + c, 2);
+		mem.writeU8(bitsAddr + 3 * 4 + c, 2);
+	}
+	const surface = createSurface(4, 4, 0x0000_0000);
+	const hBmp = gdi.createBitmapFromSurface(surface, 8, bitsAddr, undefined, true);
+	gdi.selectObject(memDc, hBmp);
+
+	// SetDIBColorTable takes RGBQUAD (B, G, R, 0): index 1 = red (R=0xEE,G=0x11,B=0x22), index 2 = blue (R=0x10,G=0x20,B=0xDD)
+	const quads = new Uint32Array([
+		0x22 | (0x11 << 8) | (0xee << 16),
+		0xdd | (0x20 << 8) | (0x10 << 16),
+	]);
+	assert.equal(gdi.setDibColorTable(memDc, 1, quads), 2);
+	assert.equal(gdi.syncDibSection(memDc, mem), true);
+	gdi.bitBlt(hdc, 0, 0, 4, 4, memDc, 0, 0, SRCCOPY);
+
+	assert.equal(gdi.getPixel(hdc, 1, 0), rgbToColorRef(0xee, 0x11, 0x22));
+	assert.equal(gdi.getPixel(hdc, 1, 3), rgbToColorRef(0x10, 0x20, 0xdd));
+});

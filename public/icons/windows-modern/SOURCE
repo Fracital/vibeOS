@@ -1,0 +1,20 @@
+Windows 7, 8.1, 10, and 11 icon and wallpaper theme for vibeOS
+
+This directory contains curated SVG icons, brand marks, and lightweight
+procedural SVG wallpapers organized into four subdirectories:
+
+1. fluent/ (31 files) and color/ (20 files)
+   Repository: https://github.com/microsoft/fluentui-system-icons
+   Commit: e4d15eae757a9b04c9b22186c0b1806f7a7134cc
+   License: MIT
+   Used for monochrome filled UI/tray/Metro icons (fluent/) and multi-color
+   Fluent desktop and taskbar app icons (color/).
+
+2. brand/ (4 files)
+   Original lightweight SVG recreations for vibeOS Start buttons and OS
+   branding (win7-orb.svg, win8-flag.svg, win10-flag.svg, win11-logo.svg).
+
+3. wallpapers/ (6 files)
+   Original lightweight procedural SVG wallpapers for vibeOS Windows eras
+   (xp-bliss.svg, win7-harmony.svg, win8-flowers.svg, win10-hero.svg,
+   win11-bloom.svg, win11-bloom-dark.svg).

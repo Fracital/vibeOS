@@ -833,7 +833,7 @@ export class V86Session implements VmSession {
 							},
 						}
 					: {}),
-				...(this.config.stateImageUrl && !localState && !streamedStateBuf
+				...(!cold && this.config.stateImageUrl && !localState && !streamedStateBuf
 					? { initial_state: { url: this.config.stateImageUrl } }
 					: {}),
 				preserve_mac_from_state_image: this.config.preserveMacFromState ?? !streamed,

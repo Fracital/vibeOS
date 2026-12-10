@@ -387,3 +387,224 @@ test('imm32, psapi, dbghelp, iphlpapi, powrprof, setupapi, wtsapi32', async () =
 	assert.equal(mem.readCString(wtsBuf), 'user');
 	await callApi('wtsapi32.dll', 'WTSFreeMemory', [wtsBuf]);
 });
+
+test('NtQuerySystemInformation(5) and iphlpapi GetIfTable/GetIfEntry read live system provider', async () => {
+	const { mem, pack, callApi } = await createHarness();
+	const now = Date.now();
+	pack.setSystemProvider({
+		listProcesses: () => [
+			{
+				pid: 0,
+				parentPid: 0,
+				sessionId: 0,
+				imageName: 'System Idle Process',
+				windowTitle: '',
+				workingSetBytes: 28 * 1024,
+				cpuMs: 5000,
+				startedAt: now - 10_000,
+			},
+			{
+				pid: 1200,
+				parentPid: 1024,
+				sessionId: 0,
+				imageName: 'notepad.exe',
+				windowTitle: 'Untitled - Notepad',
+				workingSetBytes: 6 * 1024 * 1024,
+				cpuMs: 250,
+				startedAt: now - 2000,
+			},
+		],
+		getNetworkStats: () => ({
+			inOctets: 123_456,
+			outOctets: 45_678,
+			inUcastPkts: 99,
+			outUcastPkts: 42,
+			speedBps: 100_000_000,
+		}),
+	});
+
+	// Undersized buffer returns STATUS_INFO_LENGTH_MISMATCH (0xC0000004) with required size
+	const retLenPtr = mem.heapAlloc(4, true);
+	const smallStatus = await callApi('ntdll.dll', 'NtQuerySystemInformation', [5, 0, 0, retLenPtr]);
+	assert.equal(smallStatus, 0xc000_0004);
+	const needed = mem.readU32(retLenPtr);
+	assert.ok(needed >= 512);
+
+	const procBuf = mem.heapAlloc(needed, true);
+	const okStatus = await callApi('ntdll.dll', 'NtQuerySystemInformation', [5, procBuf, needed, retLenPtr]);
+	assert.equal(okStatus, 0);
+
+	const names = [];
+	const pids = [];
+	let cur = procBuf;
+	for (let guard = 0; guard < 16; guard++) {
+		const nextOff = mem.readU32(cur + 0);
+		const nameBuf = mem.readU32(cur + 60);
+		const pid = mem.readU32(cur + 68);
+		const ws = mem.readU32(cur + 104);
+		names.push(mem.readWString(nameBuf));
+		pids.push({ pid, ws });
+		if (nextOff === 0) break;
+		cur = (cur + nextOff) >>> 0;
+	}
+	assert.deepEqual(names, ['System Idle Process', 'notepad.exe']);
+	assert.equal(pids[1].pid, 1200);
+	assert.equal(pids[1].ws, 6 * 1024 * 1024);
+
+	// iphlpapi GetIfTable + GetIfEntry
+	const sizePtr = mem.heapAlloc(4, true);
+	assert.equal(await callApi('iphlpapi.dll', 'GetIfTable', [0, sizePtr, 0]), 122);
+	const tableSize = mem.readU32(sizePtr);
+	assert.equal(tableSize, 4 + 860);
+	const tableBuf = mem.heapAlloc(tableSize, true);
+	assert.equal(await callApi('iphlpapi.dll', 'GetIfTable', [tableBuf, sizePtr, 0]), 0);
+	assert.equal(mem.readU32(tableBuf + 0), 1);
+	const row = tableBuf + 4;
+	assert.equal(mem.readU32(row + 524), 100_000_000); // dwSpeed
+	assert.equal(mem.readU32(row + 544), 5); // dwOperStatus
+	assert.equal(mem.readU32(row + 552), 123_456); // dwInOctets
+	assert.equal(mem.readU32(row + 556), 99); // dwInUcastPkts
+	assert.equal(mem.readU32(row + 576), 45_678); // dwOutOctets
+	assert.equal(mem.readU32(row + 580), 42); // dwOutUcastPkts
+
+	const singleRow = mem.heapAlloc(860, true);
+	mem.writeU32(singleRow + 512, 1);
+	assert.equal(await callApi('iphlpapi.dll', 'GetIfEntry', [singleRow]), 0);
+	assert.equal(mem.readU32(singleRow + 552), 123_456);
+	assert.equal(mem.readU32(singleRow + 576), 45_678);
+});
+
+test('win32Hle: TerminateProcess closes target PID without halting caller, plus RunFileDlg/ShellExecute/SHBrowseForFolder/SHFileOperation', async () => {
+	const { Win32HleSubsystem } = await import('./win32Hle.ts');
+	const { HleImportRegistry } = await import('./peLoader.ts');
+
+	const fs = createMemoryFs();
+	await fs.writeFile('/home/user/source.txt', 'hello world');
+	const kernel = new NtKernel(fs);
+	await kernel.init();
+	const mem = new GuestMemory(16, 64);
+	mem.initTebPeb(0x0040_0000);
+	const cpu = new X86Cpu(mem);
+	const imports = new HleImportRegistry();
+
+	const terminated = [];
+	const executed = [];
+	const runDialogs = [];
+
+	const win32 = new Win32HleSubsystem(kernel, mem, imports, {
+		pid: 1200,
+		systemProvider: {
+			listProcesses: () => [
+				{
+					pid: 4,
+					parentPid: 0,
+					sessionId: 0,
+					imageName: 'System',
+					windowTitle: '',
+					workingSetBytes: 244 * 1024,
+					cpuMs: 100,
+					startedAt: Date.now(),
+				},
+				{
+					pid: 1204,
+					parentPid: 1024,
+					sessionId: 0,
+					imageName: 'notepad.exe',
+					windowTitle: 'Notepad',
+					workingSetBytes: 6 * 1024 * 1024,
+					cpuMs: 50,
+					startedAt: Date.now(),
+				},
+			],
+			terminateProcess: (pid) => {
+				if (pid === 1204) {
+					terminated.push(pid);
+					return true;
+				}
+				return false;
+			},
+		},
+		callbacks: {
+			onShellExecute: (req) => {
+				executed.push(req);
+				return true;
+			},
+			onRunFileDialog: (req) => {
+				runDialogs.push(req);
+				return 'notepad';
+			},
+			onBrowseFolder: async () => 'C:\\Users\\user\\Documents',
+		},
+	});
+
+	const callWin32 = async (dll, fn, args) => {
+		const entry = imports.register(dll, fn);
+		let esp = 0x001f_f000;
+		for (let i = args.length - 1; i >= 0; i--) {
+			esp -= 4;
+			mem.writeU32(esp, args[i] >>> 0);
+		}
+		esp -= 4;
+		mem.writeU32(esp, 0x0040_1234);
+		cpu.esp = esp;
+		cpu.eip = entry.thunkAddr;
+		await win32.dispatch(cpu, entry.thunkAddr);
+		return cpu.eax >>> 0;
+	};
+
+	// OpenProcess + TerminateProcess on PID 1204 succeeds and does NOT halt caller (PID 1200)
+	const hTarget = await callWin32('kernel32.dll', 'OpenProcess', [1, 0, 1204]);
+	assert.equal(await callWin32('kernel32.dll', 'TerminateProcess', [hTarget, 0]), 1);
+	assert.deepEqual(terminated, [1204]);
+	assert.equal(cpu.halted, false);
+
+	// Protected system PID 4 fails TerminateProcess without halting caller
+	const hSys = await callWin32('kernel32.dll', 'OpenProcess', [1, 0, 4]);
+	assert.equal(await callWin32('kernel32.dll', 'TerminateProcess', [hSys, 0]), 0);
+	assert.equal(cpu.halted, false);
+
+	// RunFileDlg (shell32 Ordinal#61)
+	const titleW = mem.allocStaticStringW('Create New Task');
+	const descW = mem.allocStaticStringW('Type the name of a program.');
+	await callWin32('shell32.dll', 'Ordinal#61', [0, 0, 0, titleW, descW, 0]);
+	assert.equal(runDialogs.length, 1);
+	assert.equal(runDialogs[0].title, 'Create New Task');
+
+	// ShellExecuteW
+	const verbW = mem.allocStaticStringW('open');
+	const fileW = mem.allocStaticStringW('notepad.exe');
+	assert.equal(await callWin32('shell32.dll', 'ShellExecuteW', [0, verbW, fileW, 0, 0, 1]), 42);
+	assert.equal(executed.length, 1);
+	assert.equal(executed[0].file, 'notepad.exe');
+
+	// SHBrowseForFolderW + SHGetPathFromIDListW
+	const bi = mem.heapAlloc(32, true);
+	const dispBuf = mem.heapAlloc(520, true);
+	mem.writeU32(bi + 8, dispBuf);
+	mem.writeU32(bi + 12, mem.allocStaticStringW('Choose Folder'));
+	const pidl = await callWin32('shell32.dll', 'SHBrowseForFolderW', [bi]);
+	assert.ok(pidl !== 0);
+	assert.equal(mem.readWString(dispBuf), 'Documents');
+	const pathOut = mem.heapAlloc(520, true);
+	assert.equal(await callWin32('shell32.dll', 'SHGetPathFromIDListW', [pidl, pathOut]), 1);
+	assert.equal(mem.readWString(pathOut), 'C:\\Users\\user\\Documents');
+
+	// SHFileOperationW (FO_COPY then FO_DELETE)
+	const srcWin = kernel.objectManager.posixToWindows('/home/user/source.txt');
+	const dstWin = kernel.objectManager.posixToWindows('/home/user/copied.txt');
+	const fromBuf = mem.heapAlloc((srcWin.length + 2) * 2, true);
+	mem.writeWString(fromBuf, srcWin);
+	const toBuf = mem.heapAlloc((dstWin.length + 2) * 2, true);
+	mem.writeWString(toBuf, dstWin);
+	const op = mem.heapAlloc(32, true);
+	mem.writeU32(op + 4, 2); // FO_COPY
+	mem.writeU32(op + 8, fromBuf);
+	mem.writeU32(op + 12, toBuf);
+	assert.equal(await callWin32('shell32.dll', 'SHFileOperationW', [op]), 0);
+	assert.equal(await fs.readFile('/home/user/copied.txt'), 'hello world');
+
+	mem.writeU32(op + 4, 3); // FO_DELETE
+	mem.writeU32(op + 8, toBuf);
+	assert.equal(await callWin32('shell32.dll', 'SHFileOperationW', [op]), 0);
+	assert.equal(await fs.exists('/home/user/copied.txt'), false);
+});

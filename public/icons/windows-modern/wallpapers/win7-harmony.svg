@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <radialGradient id="aeroBg" cx="52%" cy="46%" r="68%">
+      <stop offset="0%" stop-color="#78E4FF"/>
+      <stop offset="32%" stop-color="#25A3E8"/>
+      <stop offset="70%" stop-color="#0C5FA8"/>
+      <stop offset="100%" stop-color="#052E63"/>
+    </radialGradient>
+    <radialGradient id="centerGlow" cx="50%" cy="48%" r="36%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.72"/>
+      <stop offset="40%" stop-color="#B0F4FF" stop-opacity="0.36"/>
+      <stop offset="100%" stop-color="#25A3E8" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="ribbon1" x1="0%" y1="0%" x2="100%" y2="80%">
+      <stop offset="0%" stop-color="#B8F7FF" stop-opacity="0.06"/>
+      <stop offset="45%" stop-color="#FFFFFF" stop-opacity="0.48"/>
+      <stop offset="75%" stop-color="#6FE3FF" stop-opacity="0.32"/>
+      <stop offset="100%" stop-color="#0D6EC0" stop-opacity="0.05"/>
+    </linearGradient>
+    <linearGradient id="ribbon2" x1="100%" y1="10%" x2="0%" y2="90%">
+      <stop offset="0%" stop-color="#8BF5FF" stop-opacity="0.08"/>
+      <stop offset="40%" stop-color="#C8FAFF" stop-opacity="0.42"/>
+      <stop offset="80%" stop-color="#30B8F0" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#084B8A" stop-opacity="0.04"/>
+    </linearGradient>
+    <filter id="softGlow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="24"/>
+    </filter>
+  </defs>
+  <rect width="1920" height="1080" fill="url(#aeroBg)"/>
+  <circle cx="960" cy="510" r="520" fill="url(#centerGlow)"/>
+  <path d="M-120 820 C260 520 680 340 1120 490 C1460 605 1740 430 2060 220 L2060 390 C1720 610 1420 740 1050 610 C640 465 260 680 -120 980 Z" fill="url(#ribbon1)"/>
+  <path d="M-100 300 C320 460 720 700 1190 540 C1520 425 1760 570 2040 760 L2040 600 C1720 410 1460 310 1120 430 C690 580 300 320 -100 170 Z" fill="url(#ribbon2)"/>
+  <path d="M120 1080 C520 740 940 590 1460 690 C1680 735 1840 660 1980 560 L1980 650 C1820 770 1630 820 1390 775 C910 685 520 855 240 1080 Z" fill="#9BF2FF" opacity="0.24"/>
+  <g filter="url(#softGlow)" opacity="0.55">
+    <circle cx="620" cy="360" r="88" fill="#CFF9FF"/>
+    <circle cx="1290" cy="640" r="110" fill="#8AE8FF"/>
+    <circle cx="1440" cy="320" r="64" fill="#FFFFFF"/>
+    <circle cx="480" cy="700" r="76" fill="#70DCFF"/>
+  </g>
+</svg>

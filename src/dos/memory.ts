@@ -113,6 +113,11 @@ export class Pic8259 {
 		this.irr |= 1 << irq;
 	}
 
+	lowerIrq(irq: number): void {
+		if (irq < 0 || irq > 7) return;
+		this.irr &= ~(1 << irq);
+	}
+
 	hasPending(): boolean {
 		const pending = this.irr & ~this.imr & 0xFF;
 		if (pending === 0) return false;
@@ -425,6 +430,7 @@ export class DosMemory {
 	readonly pit = new Pit8253();
 
 	video: VideoMemoryDevice | null = null;
+	onIrq: ((irq: number) => void) | null = null;
 	svgaBanked: {
 		isEnabled(): boolean;
 		readBanked(offset16: number): number;
@@ -1096,6 +1102,19 @@ export class DosMemory {
 			this.picSlave.raiseIrq(irq - 8);
 			this.picMaster.raiseIrq(2);
 		}
+		this.onIrq?.(irq);
+	}
+
+	// Lower a deasserted hardware IRQ line in the PIC IRR.
+	lowerIrq(irq: number): void {
+		if (irq >= 0 && irq <= 7) {
+			this.picMaster.lowerIrq(irq);
+		} else if (irq >= 8 && irq <= 15) {
+			this.picSlave.lowerIrq(irq - 8);
+			if (this.picSlave.irr === 0) {
+				this.picMaster.lowerIrq(2);
+			}
+		}
 	}
 
 	// Fast O(1) check for whether an unmasked, higher-priority IRQ is deliverable from master or slave PIC.
@@ -1721,6 +1740,12 @@ export class DosMemory {
 			case 0x07: return toBcd(now.getDate());
 			case 0x08: return toBcd(now.getMonth() + 1);
 			case 0x09: return toBcd(now.getFullYear() % 100);
+			case 0x0A: {
+				// Bit 7 = UIP (Update In Progress): assert briefly at the end of each second
+				// so Windows HAL RTC calibration loops observe the 0 -> 1 -> 0 UIP edge.
+				const uip = now.getMilliseconds() >= 985 ? 0x80 : 0x00;
+				return (this.cmosRam[0x0A] & 0x7F) | uip;
+			}
 			case 0x0C: {
 				const v = this.cmosRam[0x0C];
 				this.cmosRam[0x0C] = 0;

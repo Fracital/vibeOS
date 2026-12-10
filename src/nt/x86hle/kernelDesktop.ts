@@ -1,0 +1,3692 @@
+import {
+	WIN32_COMPAT_PROFILES,
+	WINXP_ICON_BASE_URL,
+	type Win32CompatProfile,
+	type Win32CompatVersionInfo,
+} from './win32Hle';
+import type { LiveWin32ProcessInfo } from './liberntDlls';
+
+export type Win32CompatProfileId = Win32CompatProfile;
+export type ModernKernelOsProfileId = 'win7' | 'win81' | 'win10' | 'win11';
+export type KernelOsProfileId = Win32CompatProfileId | ModernKernelOsProfileId;
+
+export const KERNEL_OS_PROFILES: readonly KernelOsProfileId[] = [
+	'win95',
+	'win98',
+	'winme',
+	'winnt4',
+	'win2k',
+	'winxp',
+	'win7',
+	'win81',
+	'win10',
+	'win11',
+];
+
+export function resolveWin32CompatProfile(profile: KernelOsProfileId): Win32CompatProfileId {
+	if (profile === 'win7' || profile === 'win81' || profile === 'win10' || profile === 'win11') {
+		return 'winxp';
+	}
+	return profile;
+}
+
+export type KernelDesktopChromeStyle =
+	| 'classic95'
+	| 'classic98'
+	| 'classic2k'
+	| 'lunaXp'
+	| 'aero7'
+	| 'metro81'
+	| 'fluent10'
+	| 'mica11';
+
+export type KernelStartMenuLayout =
+	| 'classic'
+	| 'xpTwoColumn'
+	| 'aero7'
+	| 'metro81'
+	| 'fluent10'
+	| 'mica11';
+
+export interface KernelDesktopIconSpec {
+	id: string;
+	label: string;
+	appId: string;
+	iconUrl: string;
+	description?: string;
+}
+
+export interface KernelQuickLaunchItem {
+	id: string;
+	label: string;
+	appId: string;
+	iconUrl: string;
+}
+
+export type KernelStartMenuAction = 'run' | 'help' | 'shutdown' | 'logoff' | 'about';
+
+export interface KernelStartMenuEntry {
+	id: string;
+	label: string;
+	iconUrl?: string;
+	appId?: string;
+	action?: KernelStartMenuAction;
+	separatorBefore?: boolean;
+	children?: readonly KernelStartMenuEntry[];
+}
+
+export interface KernelAero7Config {
+	pinnedApps: readonly KernelStartMenuEntry[];
+	places: readonly KernelStartMenuEntry[];
+	searchPlaceholder: string;
+	shutdownLabel: string;
+	hasAeroPeek: boolean;
+}
+
+export interface KernelMetroTileSpec {
+	id: string;
+	label: string;
+	appId?: string;
+	action?: 'desktop' | KernelStartMenuAction;
+	color: string;
+	size: 'medium' | 'wide';
+	iconUrl: string;
+	subtitle?: string;
+}
+
+export interface KernelMetro81Config {
+	accentColor: string;
+	tiles: readonly KernelMetroTileSpec[];
+	charms: readonly string[];
+}
+
+export interface KernelFluent10TileGroup {
+	title: string;
+	tiles: readonly KernelMetroTileSpec[];
+}
+
+export interface KernelFluent10Config {
+	searchPlaceholder: string;
+	hasTaskView: boolean;
+	hasActionCenter: boolean;
+	hasShowDesktopSliver: boolean;
+	quickActions: readonly string[];
+	tileGroups: readonly KernelFluent10TileGroup[];
+}
+
+export interface KernelMica11RecommendedItem {
+	id: string;
+	label: string;
+	subtitle: string;
+	appId: string;
+	iconUrl: string;
+}
+
+export interface KernelMica11Config {
+	centeredTaskbar: boolean;
+	searchPlaceholder: string;
+	pinnedApps: readonly KernelStartMenuEntry[];
+	recommended: readonly KernelMica11RecommendedItem[];
+	quickSettingsToggles: readonly string[];
+}
+
+export interface KernelOsTheme {
+	profile: KernelOsProfileId;
+	compatProfile: Win32CompatProfileId;
+	title: string;
+	shortTitle: string;
+	versionInfo: Win32CompatVersionInfo;
+	versionLabel: string;
+	chromeStyle: KernelDesktopChromeStyle;
+	startMenuLayout: KernelStartMenuLayout;
+	hasQuickLaunch: boolean;
+	desktopColor: string;
+	desktopBackground: string;
+	taskbarBackground: string;
+	taskbarHeightPx: number;
+	taskbarBorderTop: string;
+	startButtonText: string;
+	startButtonBackground: string;
+	startBannerText: string;
+	startBannerBackground: string;
+	userName: string;
+	desktopIcons: readonly KernelDesktopIconSpec[];
+	quickLaunch: readonly KernelQuickLaunchItem[];
+	pinnedTaskbarApps?: readonly KernelQuickLaunchItem[];
+	startMenu: readonly KernelStartMenuEntry[];
+	xpPinnedApps?: readonly KernelStartMenuEntry[];
+	xpPlaces?: readonly KernelStartMenuEntry[];
+	aero7?: KernelAero7Config;
+	metro81?: KernelMetro81Config;
+	fluent10?: KernelFluent10Config;
+	mica11?: KernelMica11Config;
+	defaultCpuCount: number;
+	defaultRamMb: number;
+}
+
+export interface KernelDesktopTaskItem {
+	id: string;
+	title: string;
+	iconUrl?: string;
+	active?: boolean;
+	pid?: number;
+	onFocus?: () => void;
+}
+
+export interface KernelDesktopSessionOptions {
+	container: HTMLElement;
+	profile: KernelOsProfileId;
+	cpuCount?: number;
+	ramMb?: number;
+	userName?: string;
+	onLaunchApp?: (appId: string, compatProfile: Win32CompatProfileId, args?: string) => void;
+	onShutdown?: (profile: KernelOsProfileId) => void;
+	listProcesses?: () => readonly LiveWin32ProcessInfo[];
+	onFocusProcess?: (pid: number) => void;
+}
+
+export const WIN_MODERN_ICON_BASE_URL = '/icons/windows-modern';
+
+function xpIcon(name: string): string {
+	return `${WINXP_ICON_BASE_URL}/${name}`;
+}
+
+function modernColorIcon(name: string): string {
+	return `${WIN_MODERN_ICON_BASE_URL}/color/${name}.svg`;
+}
+
+function modernFluentIcon(name: string): string {
+	return `${WIN_MODERN_ICON_BASE_URL}/fluent/${name}.svg`;
+}
+
+function modernBrandIcon(name: string): string {
+	return `${WIN_MODERN_ICON_BASE_URL}/brand/${name}.svg`;
+}
+
+function modernWallpaperUrl(name: string): string {
+	return `url('${WIN_MODERN_ICON_BASE_URL}/wallpapers/${name}.svg')`;
+}
+
+function buildProgramsSubmenu(profile: Win32CompatProfileId): KernelStartMenuEntry[] {
+	const isDosPrompt = profile === 'win95' || profile === 'win98' || profile === 'winme';
+	const hasSpider = profile === 'winme' || profile === 'win2k' || profile === 'winxp';
+	const hasPinball = profile !== 'win95' && profile !== 'win98';
+
+	const accessories: KernelStartMenuEntry[] = [
+		{
+			id: 'acc-notepad',
+			label: 'Notepad',
+			appId: 'win2k-notepad',
+			iconUrl: xpIcon('accessories-text-editor.png'),
+		},
+		{
+			id: 'acc-calc',
+			label: 'Calculator',
+			appId: 'win2k-calc',
+			iconUrl: xpIcon('accessories-calculator.png'),
+		},
+		{
+			id: 'acc-paint',
+			label: 'Paint',
+			appId: 'winxp-mspaint',
+			iconUrl: xpIcon('applications-graphics.png'),
+		},
+		{
+			id: 'acc-wordpad',
+			label: 'WordPad',
+			appId: 'winxp-wordpad',
+			iconUrl: xpIcon('x-office-document.png'),
+		},
+		{
+			id: 'acc-cmd',
+			label: isDosPrompt ? 'MS-DOS Prompt' : 'Command Prompt',
+			appId: 'terminal',
+			iconUrl: xpIcon('utilities-terminal.png'),
+		},
+		{
+			id: 'acc-charmap',
+			label: 'Character Map',
+			appId: 'winxp-charmap',
+			iconUrl: xpIcon('accessories-character-map.png'),
+		},
+		{
+			id: 'acc-media',
+			label: 'Media Player',
+			appId: 'winxp-mplay32',
+			iconUrl: xpIcon('applications-multimedia.png'),
+		},
+		{
+			id: 'acc-volume',
+			label: 'Volume Control',
+			appId: 'winxp-sndvol32',
+			iconUrl: xpIcon('audio-volume-high.png'),
+		},
+	];
+
+	const games: KernelStartMenuEntry[] = [
+		{
+			id: 'game-sol',
+			label: 'Solitaire',
+			appId: 'win2k-sol',
+			iconUrl: xpIcon('applications-games.png'),
+		},
+		{
+			id: 'game-winmine',
+			label: 'Minesweeper',
+			appId: 'win2k-winmine',
+			iconUrl: xpIcon('applications-games.png'),
+		},
+		{
+			id: 'game-freecell',
+			label: 'FreeCell',
+			appId: 'win2k-freecell',
+			iconUrl: xpIcon('applications-games.png'),
+		},
+		{
+			id: 'game-hearts',
+			label: 'Hearts',
+			appId: 'winxp-mshearts',
+			iconUrl: xpIcon('applications-games.png'),
+		},
+	];
+
+	if (hasSpider) {
+		games.push({
+			id: 'game-spider',
+			label: 'Spider Solitaire',
+			appId: 'winxp-spider',
+			iconUrl: xpIcon('applications-games.png'),
+		});
+	}
+
+	if (hasPinball) {
+		games.push({
+			id: 'game-pinball',
+			label: '3D Pinball',
+			appId: 'winxp-pinball',
+			iconUrl: xpIcon('applications-games.png'),
+		});
+	}
+
+	const systemTools: KernelStartMenuEntry[] = [
+		{
+			id: 'sys-taskmgr',
+			label: 'Task Manager',
+			appId: 'win2k-taskmgr',
+			iconUrl: xpIcon('utilities-system-monitor.png'),
+		},
+		{
+			id: 'sys-regedit',
+			label: 'Registry Editor',
+			appId: 'win2k-regedit',
+			iconUrl: xpIcon('preferences-system.png'),
+		},
+		{
+			id: 'sys-dxdiag',
+			label: 'DirectX Diagnostic',
+			appId: 'winxp-dxdiag',
+			iconUrl: xpIcon('applications-system.png'),
+		},
+		{
+			id: 'sys-winver',
+			label: 'About Windows',
+			appId: 'winxp-winver',
+			iconUrl: xpIcon('dialog-information.png'),
+		},
+	];
+
+	return [
+		{
+			id: 'prog-accessories',
+			label: 'Accessories',
+			iconUrl: xpIcon('applications-accessories.png'),
+			children: accessories,
+		},
+		{
+			id: 'prog-games',
+			label: 'Games',
+			iconUrl: xpIcon('applications-games.png'),
+			children: games,
+		},
+		{
+			id: 'prog-systools',
+			label: 'System Tools',
+			iconUrl: xpIcon('applications-system.png'),
+			children: systemTools,
+		},
+		{
+			id: 'prog-explorer',
+			label: 'Windows Explorer',
+			appId: 'winxp-explorer',
+			iconUrl: xpIcon('system-file-manager.png'),
+			separatorBefore: true,
+		},
+		{
+			id: 'prog-iexplore',
+			label: 'Internet Explorer',
+			appId: 'winxp-supermium',
+			iconUrl: xpIcon('web-browser.png'),
+		},
+	];
+}
+
+function buildClassicStartMenu(profile: Win32CompatProfileId): KernelStartMenuEntry[] {
+	const helpLabel = profile === 'winme' ? 'Help and Support' : 'Help';
+	return [
+		{
+			id: 'start-programs',
+			label: 'Programs',
+			iconUrl: xpIcon('applications-accessories.png'),
+			children: buildProgramsSubmenu(profile),
+		},
+		{
+			id: 'start-documents',
+			label: 'Documents',
+			appId: 'winxp-explorer',
+			iconUrl: xpIcon('folder-documents.png'),
+		},
+		{
+			id: 'start-settings',
+			label: 'Settings',
+			appId: 'win2k-regedit',
+			iconUrl: xpIcon('preferences-system.png'),
+		},
+		{
+			id: 'start-help',
+			label: helpLabel,
+			action: 'help',
+			iconUrl: xpIcon('help-browser.png'),
+			separatorBefore: true,
+		},
+		{
+			id: 'start-run',
+			label: 'Run...',
+			action: 'run',
+			iconUrl: xpIcon('system-run.png'),
+		},
+		{
+			id: 'start-shutdown',
+			label: 'Shut Down...',
+			action: 'shutdown',
+			iconUrl: xpIcon('system-shutdown.png'),
+			separatorBefore: true,
+		},
+	];
+}
+
+function buildXpStartMenu(): {
+	startMenu: KernelStartMenuEntry[];
+	xpPinnedApps: KernelStartMenuEntry[];
+	xpPlaces: KernelStartMenuEntry[];
+} {
+	const programsChildren = buildProgramsSubmenu('winxp');
+	const xpPinnedApps: KernelStartMenuEntry[] = [
+		{
+			id: 'xp-pin-ie',
+			label: 'Internet Explorer',
+			appId: 'winxp-supermium',
+			iconUrl: xpIcon('web-browser.png'),
+		},
+		{
+			id: 'xp-pin-notepad',
+			label: 'Notepad',
+			appId: 'win2k-notepad',
+			iconUrl: xpIcon('accessories-text-editor.png'),
+			separatorBefore: true,
+		},
+		{
+			id: 'xp-pin-paint',
+			label: 'Paint',
+			appId: 'winxp-mspaint',
+			iconUrl: xpIcon('applications-graphics.png'),
+		},
+		{
+			id: 'xp-pin-calc',
+			label: 'Calculator',
+			appId: 'win2k-calc',
+			iconUrl: xpIcon('accessories-calculator.png'),
+		},
+		{
+			id: 'xp-pin-cmd',
+			label: 'Command Prompt',
+			appId: 'terminal',
+			iconUrl: xpIcon('utilities-terminal.png'),
+		},
+		{
+			id: 'xp-pin-taskmgr',
+			label: 'Task Manager',
+			appId: 'win2k-taskmgr',
+			iconUrl: xpIcon('utilities-system-monitor.png'),
+		},
+		{
+			id: 'xp-all-programs',
+			label: 'All Programs',
+			iconUrl: xpIcon('applications-accessories.png'),
+			separatorBefore: true,
+			children: programsChildren,
+		},
+	];
+
+	const xpPlaces: KernelStartMenuEntry[] = [
+		{
+			id: 'xp-place-docs',
+			label: 'My Documents',
+			appId: 'winxp-explorer',
+			iconUrl: xpIcon('folder-documents.png'),
+		},
+		{
+			id: 'xp-place-computer',
+			label: 'My Computer',
+			appId: 'winxp-explorer',
+			iconUrl: xpIcon('computer.png'),
+		},
+		{
+			id: 'xp-place-network',
+			label: 'My Network Places',
+			appId: 'winxp-supermium',
+			iconUrl: xpIcon('network-workgroup.png'),
+		},
+		{
+			id: 'xp-place-control',
+			label: 'Control Panel',
+			appId: 'win2k-regedit',
+			iconUrl: xpIcon('preferences-system.png'),
+			separatorBefore: true,
+		},
+		{
+			id: 'xp-place-help',
+			label: 'Help and Support',
+			action: 'help',
+			iconUrl: xpIcon('help-browser.png'),
+			separatorBefore: true,
+		},
+		{
+			id: 'xp-place-run',
+			label: 'Run...',
+			action: 'run',
+			iconUrl: xpIcon('system-run.png'),
+		},
+	];
+
+	// Unified startMenu tree so callers inspecting theme.startMenu see all standard sections.
+	const startMenu: KernelStartMenuEntry[] = [
+		{
+			id: 'start-programs',
+			label: 'Programs',
+			iconUrl: xpIcon('applications-accessories.png'),
+			children: programsChildren,
+		},
+		{
+			id: 'start-help',
+			label: 'Help and Support',
+			action: 'help',
+			iconUrl: xpIcon('help-browser.png'),
+			separatorBefore: true,
+		},
+		{
+			id: 'start-run',
+			label: 'Run...',
+			action: 'run',
+			iconUrl: xpIcon('system-run.png'),
+		},
+		{
+			id: 'start-shutdown',
+			label: 'Shut Down...',
+			action: 'shutdown',
+			iconUrl: xpIcon('system-shutdown.png'),
+			separatorBefore: true,
+		},
+	];
+
+	return { startMenu, xpPinnedApps, xpPlaces };
+}
+
+function buildQuickLaunch(): KernelQuickLaunchItem[] {
+	return [
+		{
+			id: 'ql-ie',
+			label: 'Launch Internet Explorer Browser',
+			appId: 'winxp-supermium',
+			iconUrl: xpIcon('web-browser.png'),
+		},
+		{
+			id: 'ql-explorer',
+			label: 'Windows Explorer',
+			appId: 'winxp-explorer',
+			iconUrl: xpIcon('system-file-manager.png'),
+		},
+		{
+			id: 'ql-cmd',
+			label: 'Command Prompt',
+			appId: 'terminal',
+			iconUrl: xpIcon('utilities-terminal.png'),
+		},
+	];
+}
+
+const BLISS_WALLPAPER_CSS = [
+	modernWallpaperUrl('xp-bliss'),
+	'radial-gradient(ellipse 140% 58% at 50% 108%, #3c8c26 0%, #5cb236 42%, #76c843 56%, transparent 57%)',
+	'radial-gradient(ellipse 95% 44% at 18% 96%, #4da12d 0%, #66bd3b 54%, transparent 56%)',
+	'radial-gradient(ellipse 90% 38% at 88% 98%, #2e7b1f 0%, #4a9d2c 52%, transparent 54%)',
+	'radial-gradient(ellipse 46% 18% at 24% 26%, rgba(255, 255, 255, 0.72) 0%, rgba(255, 255, 255, 0) 70%)',
+	'radial-gradient(ellipse 38% 15% at 72% 20%, rgba(255, 255, 255, 0.65) 0%, rgba(255, 255, 255, 0) 72%)',
+	'linear-gradient(to bottom, #1f5fc4 0%, #3b82e6 38%, #85bdf8 62%, #3b6ea5 100%)',
+].join(', ');
+
+const WIN7_WALLPAPER_CSS = [
+	modernWallpaperUrl('win7-harmony'),
+	'linear-gradient(135deg, #0b3c78 0%, #1668b3 36%, #2895d6 68%, #0e4a86 100%)',
+].join(', ');
+
+const WIN81_WALLPAPER_CSS = [
+	modernWallpaperUrl('win8-flowers'),
+	'linear-gradient(135deg, #004e8c 0%, #0078d7 52%, #003b73 100%)',
+].join(', ');
+
+const WIN10_WALLPAPER_CSS = [
+	modernWallpaperUrl('win10-hero'),
+	'linear-gradient(154deg, #021124 0%, #042548 45%, #004275 74%, #011428 100%)',
+].join(', ');
+
+const WIN11_WALLPAPER_CSS = [
+	modernWallpaperUrl('win11-bloom-dark'),
+	'linear-gradient(160deg, #081c3a 0%, #0c3369 48%, #071936 100%)',
+].join(', ');
+
+const MODERN_VERSION_INFOS: Readonly<Record<ModernKernelOsProfileId, Win32CompatVersionInfo>> = {
+	win7: {
+		profile: 'winxp',
+		majorVersion: 6,
+		minorVersion: 1,
+		buildNumber: 7601,
+		platformId: 2,
+		csdVersion: 'Service Pack 1',
+		servicePackMajor: 1,
+		servicePackMinor: 0,
+		suiteMask: 0x0100,
+		productType: 1,
+		totalPhysMb: 4096,
+	},
+	win81: {
+		profile: 'winxp',
+		majorVersion: 6,
+		minorVersion: 3,
+		buildNumber: 9600,
+		platformId: 2,
+		csdVersion: '',
+		servicePackMajor: 0,
+		servicePackMinor: 0,
+		suiteMask: 0x0100,
+		productType: 1,
+		totalPhysMb: 4096,
+	},
+	win10: {
+		profile: 'winxp',
+		majorVersion: 10,
+		minorVersion: 0,
+		buildNumber: 19045,
+		platformId: 2,
+		csdVersion: '',
+		servicePackMajor: 0,
+		servicePackMinor: 0,
+		suiteMask: 0x0100,
+		productType: 1,
+		totalPhysMb: 8192,
+	},
+	win11: {
+		profile: 'winxp',
+		majorVersion: 10,
+		minorVersion: 0,
+		buildNumber: 22631,
+		platformId: 2,
+		csdVersion: '',
+		servicePackMajor: 0,
+		servicePackMinor: 0,
+		suiteMask: 0x0100,
+		productType: 1,
+		totalPhysMb: 16384,
+	},
+};
+
+function buildUnifiedModernStartMenu(): KernelStartMenuEntry[] {
+	const programsChildren = buildProgramsSubmenu('winxp');
+	return [
+		{
+			id: 'start-programs',
+			label: 'Programs',
+			iconUrl: xpIcon('applications-accessories.png'),
+			children: programsChildren,
+		},
+		{
+			id: 'start-help',
+			label: 'Help and Support',
+			action: 'help',
+			iconUrl: xpIcon('help-browser.png'),
+			separatorBefore: true,
+		},
+		{
+			id: 'start-run',
+			label: 'Run...',
+			action: 'run',
+			iconUrl: xpIcon('system-run.png'),
+		},
+		{
+			id: 'start-shutdown',
+			label: 'Shut Down...',
+			action: 'shutdown',
+			iconUrl: xpIcon('system-shutdown.png'),
+			separatorBefore: true,
+		},
+	];
+}
+
+function buildAero7Config(): KernelAero7Config {
+	const programsChildren = buildProgramsSubmenu('winxp');
+	return {
+		pinnedApps: [
+			{
+				id: 'w7-ie',
+				label: 'Internet Explorer',
+				appId: 'winxp-supermium',
+				iconUrl: modernColorIcon('globe'),
+			},
+			{
+				id: 'w7-notepad',
+				label: 'Notepad',
+				appId: 'win2k-notepad',
+				iconUrl: modernColorIcon('notepad'),
+				separatorBefore: true,
+			},
+			{
+				id: 'w7-calc',
+				label: 'Calculator',
+				appId: 'win2k-calc',
+				iconUrl: modernFluentIcon('calculator'),
+			},
+			{
+				id: 'w7-paint',
+				label: 'Paint',
+				appId: 'winxp-mspaint',
+				iconUrl: modernColorIcon('paint'),
+			},
+			{
+				id: 'w7-wordpad',
+				label: 'WordPad',
+				appId: 'winxp-wordpad',
+				iconUrl: modernColorIcon('document'),
+			},
+			{
+				id: 'w7-cmd',
+				label: 'Command Prompt',
+				appId: 'terminal',
+				iconUrl: modernColorIcon('terminal'),
+			},
+			{
+				id: 'w7-taskmgr',
+				label: 'Task Manager',
+				appId: 'win2k-taskmgr',
+				iconUrl: modernColorIcon('shield'),
+			},
+			{
+				id: 'w7-all-programs',
+				label: 'All Programs',
+				iconUrl: modernColorIcon('apps'),
+				separatorBefore: true,
+				children: programsChildren,
+			},
+		],
+		places: [
+			{
+				id: 'w7-place-user',
+				label: 'Administrator',
+				appId: 'winxp-explorer',
+				iconUrl: modernColorIcon('person'),
+			},
+			{
+				id: 'w7-place-docs',
+				label: 'Documents',
+				appId: 'winxp-explorer',
+				iconUrl: modernColorIcon('document'),
+			},
+			{
+				id: 'w7-place-pics',
+				label: 'Pictures',
+				appId: 'winxp-mspaint',
+				iconUrl: modernColorIcon('image'),
+			},
+			{
+				id: 'w7-place-music',
+				label: 'Music',
+				appId: 'winxp-mplay32',
+				iconUrl: modernColorIcon('video'),
+			},
+			{
+				id: 'w7-place-games',
+				label: 'Games',
+				appId: 'win2k-sol',
+				iconUrl: modernFluentIcon('gamepad'),
+			},
+			{
+				id: 'w7-place-computer',
+				label: 'Computer',
+				appId: 'winxp-explorer',
+				iconUrl: modernColorIcon('computer'),
+				separatorBefore: true,
+			},
+			{
+				id: 'w7-place-control',
+				label: 'Control Panel',
+				appId: 'win2k-regedit',
+				iconUrl: modernColorIcon('settings'),
+				separatorBefore: true,
+			},
+			{
+				id: 'w7-place-devices',
+				label: 'Devices and Printers',
+				appId: 'winxp-dxdiag',
+				iconUrl: modernColorIcon('computer'),
+			},
+			{
+				id: 'w7-place-defaults',
+				label: 'Default Programs',
+				appId: 'winxp-winver',
+				iconUrl: modernColorIcon('apps'),
+			},
+			{
+				id: 'w7-place-help',
+				label: 'Help and Support',
+				action: 'help',
+				iconUrl: modernColorIcon('shield'),
+			},
+		],
+		searchPlaceholder: 'Search programs and files',
+		shutdownLabel: 'Shut down',
+		hasAeroPeek: true,
+	};
+}
+
+function buildMetro81Config(): KernelMetro81Config {
+	return {
+		accentColor: '#0078D7',
+		tiles: [
+			{
+				id: 'm81-desktop',
+				label: 'Desktop',
+				action: 'desktop',
+				color: '#0078D7',
+				size: 'wide',
+				iconUrl: modernColorIcon('computer'),
+				subtitle: 'Return to desktop',
+			},
+			{
+				id: 'm81-mail',
+				label: 'Mail',
+				appId: 'winxp-supermium',
+				color: '#0078D7',
+				size: 'wide',
+				iconUrl: modernColorIcon('mail'),
+				subtitle: 'Inbox ready',
+			},
+			{
+				id: 'm81-photos',
+				label: 'Photos',
+				appId: 'winxp-mspaint',
+				color: '#00A300',
+				size: 'medium',
+				iconUrl: modernColorIcon('image'),
+			},
+			{
+				id: 'm81-store',
+				label: 'Store',
+				appId: 'winxp-supermium',
+				color: '#00A300',
+				size: 'medium',
+				iconUrl: modernColorIcon('apps'),
+			},
+			{
+				id: 'm81-ie',
+				label: 'Internet Explorer / Supermium',
+				appId: 'winxp-supermium',
+				color: '#2B5797',
+				size: 'wide',
+				iconUrl: modernColorIcon('globe'),
+				subtitle: 'Web Browser',
+			},
+			{
+				id: 'm81-notepad',
+				label: 'Notepad',
+				appId: 'win2k-notepad',
+				color: '#0078D7',
+				size: 'medium',
+				iconUrl: modernColorIcon('notepad'),
+			},
+			{
+				id: 'm81-calc',
+				label: 'Calculator',
+				appId: 'win2k-calc',
+				color: '#00A300',
+				size: 'medium',
+				iconUrl: modernFluentIcon('calculator'),
+			},
+			{
+				id: 'm81-paint',
+				label: 'Paint',
+				appId: 'winxp-mspaint',
+				color: '#DA532C',
+				size: 'medium',
+				iconUrl: modernColorIcon('paint'),
+			},
+			{
+				id: 'm81-taskmgr',
+				label: 'Task Manager',
+				appId: 'win2k-taskmgr',
+				color: '#603CBA',
+				size: 'medium',
+				iconUrl: modernColorIcon('shield'),
+			},
+			{
+				id: 'm81-regedit',
+				label: 'Registry Editor',
+				appId: 'win2k-regedit',
+				color: '#B91D47',
+				size: 'medium',
+				iconUrl: modernColorIcon('settings'),
+			},
+			{
+				id: 'm81-cmd',
+				label: 'Command Prompt',
+				appId: 'terminal',
+				color: '#2B5797',
+				size: 'medium',
+				iconUrl: modernColorIcon('terminal'),
+			},
+			{
+				id: 'm81-control',
+				label: 'Control Panel',
+				appId: 'win2k-regedit',
+				color: '#603CBA',
+				size: 'medium',
+				iconUrl: modernColorIcon('settings'),
+			},
+		],
+		charms: ['Search', 'Share', 'Start', 'Devices', 'Settings'],
+	};
+}
+
+function buildFluent10Config(): KernelFluent10Config {
+	return {
+		searchPlaceholder: 'Type here to search',
+		hasTaskView: true,
+		hasActionCenter: true,
+		hasShowDesktopSliver: true,
+		quickActions: ['All settings', 'Network', 'Focus assist', 'Night light', 'Location'],
+		tileGroups: [
+			{
+				title: 'Productivity',
+				tiles: [
+					{
+						id: 'f10-edge',
+						label: 'Microsoft Edge',
+						appId: 'winxp-supermium',
+						color: '#0078D7',
+						size: 'wide',
+						iconUrl: modernColorIcon('globe'),
+						subtitle: 'Supermium Engine',
+					},
+					{
+						id: 'f10-notepad',
+						label: 'Notepad',
+						appId: 'win2k-notepad',
+						color: '#2B5797',
+						size: 'medium',
+						iconUrl: modernColorIcon('notepad'),
+					},
+					{
+						id: 'f10-calc',
+						label: 'Calculator',
+						appId: 'win2k-calc',
+						color: '#107C10',
+						size: 'medium',
+						iconUrl: modernFluentIcon('calculator'),
+					},
+					{
+						id: 'f10-paint',
+						label: 'Paint',
+						appId: 'winxp-mspaint',
+						color: '#DA532C',
+						size: 'medium',
+						iconUrl: modernColorIcon('paint'),
+					},
+					{
+						id: 'f10-explorer',
+						label: 'File Explorer',
+						appId: 'winxp-explorer',
+						color: '#0063B1',
+						size: 'medium',
+						iconUrl: modernColorIcon('folder'),
+					},
+				],
+			},
+			{
+				title: 'Explore',
+				tiles: [
+					{
+						id: 'f10-sol',
+						label: 'Solitaire',
+						appId: 'win2k-sol',
+						color: '#00A300',
+						size: 'medium',
+						iconUrl: modernFluentIcon('gamepad'),
+					},
+					{
+						id: 'f10-winmine',
+						label: 'Minesweeper',
+						appId: 'win2k-winmine',
+						color: '#603CBA',
+						size: 'medium',
+						iconUrl: modernFluentIcon('gamepad'),
+					},
+					{
+						id: 'f10-taskmgr',
+						label: 'Task Manager',
+						appId: 'win2k-taskmgr',
+						color: '#4C4A48',
+						size: 'medium',
+						iconUrl: modernColorIcon('shield'),
+					},
+					{
+						id: 'f10-cmd',
+						label: 'Command Prompt',
+						appId: 'terminal',
+						color: '#2B5797',
+						size: 'medium',
+						iconUrl: modernColorIcon('terminal'),
+					},
+				],
+			},
+		],
+	};
+}
+
+function buildMica11Config(): KernelMica11Config {
+	return {
+		centeredTaskbar: true,
+		searchPlaceholder: 'Search for apps, settings, and documents',
+		pinnedApps: [
+			{ id: 'w11-edge', label: 'Edge / Supermium', appId: 'winxp-supermium', iconUrl: modernColorIcon('globe') },
+			{ id: 'w11-notepad', label: 'Notepad', appId: 'win2k-notepad', iconUrl: modernColorIcon('notepad') },
+			{ id: 'w11-calc', label: 'Calculator', appId: 'win2k-calc', iconUrl: modernFluentIcon('calculator') },
+			{ id: 'w11-paint', label: 'Paint', appId: 'winxp-mspaint', iconUrl: modernColorIcon('paint') },
+			{ id: 'w11-explorer', label: 'Explorer', appId: 'winxp-explorer', iconUrl: modernColorIcon('folder') },
+			{ id: 'w11-taskmgr', label: 'Task Manager', appId: 'win2k-taskmgr', iconUrl: modernColorIcon('shield') },
+			{ id: 'w11-terminal', label: 'Terminal', appId: 'terminal', iconUrl: modernColorIcon('terminal') },
+			{ id: 'w11-regedit', label: 'Regedit', appId: 'win2k-regedit', iconUrl: modernColorIcon('settings') },
+			{ id: 'w11-settings', label: 'Settings', appId: 'win2k-regedit', iconUrl: modernColorIcon('settings') },
+			{ id: 'w11-sol', label: 'Solitaire', appId: 'win2k-sol', iconUrl: modernFluentIcon('gamepad') },
+			{ id: 'w11-mine', label: 'Minesweeper', appId: 'win2k-winmine', iconUrl: modernFluentIcon('gamepad') },
+			{ id: 'w11-doom', label: 'DOOM', appId: 'doom', iconUrl: modernFluentIcon('gamepad') },
+		],
+		recommended: [
+			{
+				id: 'w11-rec-welcome',
+				label: 'Welcome to Windows 11.txt',
+				subtitle: 'Recently added',
+				appId: 'win2k-notepad',
+				iconUrl: modernColorIcon('notepad'),
+			},
+			{
+				id: 'w11-rec-sys32',
+				label: 'System32',
+				subtitle: '10m ago',
+				appId: 'winxp-explorer',
+				iconUrl: modernColorIcon('folder'),
+			},
+			{
+				id: 'w11-rec-dxdiag',
+				label: 'DirectX Diagnostic',
+				subtitle: 'Frequently used',
+				appId: 'winxp-dxdiag',
+				iconUrl: modernColorIcon('shield'),
+			},
+			{
+				id: 'w11-rec-winver',
+				label: 'About Windows',
+				subtitle: 'System info',
+				appId: 'winxp-winver',
+				iconUrl: modernColorIcon('computer'),
+			},
+		],
+		quickSettingsToggles: ['Wi-Fi', 'Bluetooth', 'Airplane mode', 'Night light'],
+	};
+}
+
+function collectSearchableEntries(theme: KernelOsTheme): KernelStartMenuEntry[] {
+	const results: KernelStartMenuEntry[] = [];
+	const seen = new Set<string>();
+
+	const visit = (entries?: readonly KernelStartMenuEntry[]): void => {
+		if (!entries) return;
+		for (const entry of entries) {
+			if (entry.children && entry.children.length > 0) {
+				visit(entry.children);
+			} else if (entry.appId || entry.action) {
+				const key = `${entry.label.toLowerCase()}::${entry.appId ?? entry.action ?? ''}`;
+				if (!seen.has(key)) {
+					seen.add(key);
+					results.push(entry);
+				}
+			}
+		}
+	};
+
+	visit(theme.startMenu);
+	visit(theme.xpPinnedApps);
+	visit(theme.aero7?.pinnedApps);
+	visit(theme.aero7?.places);
+	visit(theme.mica11?.pinnedApps);
+
+	if (theme.metro81) {
+		for (const tile of theme.metro81.tiles) {
+			if (!tile.appId) continue;
+			const key = `${tile.label.toLowerCase()}::${tile.appId}`;
+			if (!seen.has(key)) {
+				seen.add(key);
+				results.push({ id: tile.id, label: tile.label, appId: tile.appId, iconUrl: tile.iconUrl });
+			}
+		}
+	}
+
+	results.sort((a, b) => a.label.localeCompare(b.label));
+	return results;
+}
+
+export function searchKernelStartApps(theme: KernelOsTheme, query: string): KernelStartMenuEntry[] {
+	const all = collectSearchableEntries(theme);
+	const q = query.trim().toLowerCase();
+	if (!q) return all;
+	return all.filter(
+		(entry) =>
+			entry.label.toLowerCase().includes(q) ||
+			(entry.appId ? entry.appId.toLowerCase().includes(q) : false),
+	);
+}
+
+export function getKernelOsTheme(profile: KernelOsProfileId): KernelOsTheme {
+	const compatProfile = resolveWin32CompatProfile(profile);
+	const versionInfo =
+		profile === 'win7' || profile === 'win81' || profile === 'win10' || profile === 'win11'
+			? MODERN_VERSION_INFOS[profile]
+			: WIN32_COMPAT_PROFILES[profile];
+
+	switch (profile) {
+		case 'win95':
+			return {
+				profile: 'win95',
+				compatProfile,
+				title: 'Windows 95',
+				shortTitle: 'Win95',
+				versionInfo,
+				versionLabel: `${versionInfo.majorVersion}.00.${versionInfo.buildNumber}`,
+				chromeStyle: 'classic95',
+				startMenuLayout: 'classic',
+				hasQuickLaunch: false,
+				desktopColor: '#008080',
+				desktopBackground: '#008080',
+				taskbarBackground: '#C0C0C0',
+				taskbarHeightPx: 28,
+				taskbarBorderTop: '#FFFFFF',
+				startButtonText: 'Start',
+				startButtonBackground: '#C0C0C0',
+				startBannerText: 'Windows 95',
+				startBannerBackground: '#808080',
+				userName: 'Administrator',
+				desktopIcons: [
+					{
+						id: 'icon-my-computer',
+						label: 'My Computer',
+						appId: 'winxp-explorer',
+						iconUrl: xpIcon('computer.png'),
+					},
+					{
+						id: 'icon-network',
+						label: 'Network Neighborhood',
+						appId: 'winxp-supermium',
+						iconUrl: xpIcon('network-workgroup.png'),
+					},
+					{
+						id: 'icon-recycle',
+						label: 'Recycle Bin',
+						appId: 'winxp-explorer',
+						iconUrl: xpIcon('user-trash.png'),
+					},
+					{
+						id: 'icon-dos',
+						label: 'MS-DOS Prompt',
+						appId: 'terminal',
+						iconUrl: xpIcon('utilities-terminal.png'),
+					},
+				],
+				quickLaunch: [],
+				startMenu: buildClassicStartMenu('win95'),
+				defaultCpuCount: 1,
+				defaultRamMb: versionInfo.totalPhysMb,
+			};
+
+		case 'win98':
+			return {
+				profile: 'win98',
+				compatProfile,
+				title: 'Windows 98',
+				shortTitle: 'Win98',
+				versionInfo,
+				versionLabel: `${versionInfo.majorVersion}.${versionInfo.minorVersion}.${versionInfo.buildNumber} A`,
+				chromeStyle: 'classic98',
+				startMenuLayout: 'classic',
+				hasQuickLaunch: true,
+				desktopColor: '#008080',
+				desktopBackground: '#008080',
+				taskbarBackground: '#C0C0C0',
+				taskbarHeightPx: 28,
+				taskbarBorderTop: '#FFFFFF',
+				startButtonText: 'Start',
+				startButtonBackground: '#C0C0C0',
+				startBannerText: 'Windows 98',
+				startBannerBackground: 'linear-gradient(to top, #000080, #1084D0)',
+				userName: 'Administrator',
+				desktopIcons: [
+					{
+						id: 'icon-my-computer',
+						label: 'My Computer',
+						appId: 'winxp-explorer',
+						iconUrl: xpIcon('computer.png'),
+					},
+					{
+						id: 'icon-my-documents',
+						label: 'My Documents',
+						appId: 'winxp-explorer',
+						iconUrl: xpIcon('folder-documents.png'),
+					},
+					{
+						id: 'icon-network',
+						label: 'Network Neighborhood',
+						appId: 'winxp-supermium',
+						iconUrl: xpIcon('network-workgroup.png'),
+					},
+					{
+						id: 'icon-ie',
+						label: 'Internet Explorer',
+						appId: 'winxp-supermium',
+						iconUrl: xpIcon('web-browser.png'),
+					},
+					{
+						id: 'icon-recycle',
+						label: 'Recycle Bin',
+						appId: 'winxp-explorer',
+						iconUrl: xpIcon('user-trash.png'),
+					},
+					{
+						id: 'icon-dos',
+						label: 'MS-DOS Prompt',
+						appId: 'terminal',
+						iconUrl: xpIcon('utilities-terminal.png'),
+					},
+				],
+				quickLaunch: buildQuickLaunch(),
+				startMenu: buildClassicStartMenu('win98'),
+				defaultCpuCount: 1,
+				defaultRamMb: versionInfo.totalPhysMb,
+			};
+
+		case 'winme':
+			return {
+				profile: 'winme',
+				compatProfile,
+				title: 'Windows Millennium Edition',
+				shortTitle: 'WinMe',
+				versionInfo,
+				versionLabel: `${versionInfo.majorVersion}.${versionInfo.minorVersion}.${versionInfo.buildNumber}`,
+				chromeStyle: 'classic2k',
+				startMenuLayout: 'classic',
+				hasQuickLaunch: true,
+				desktopColor: '#008080',
+				desktopBackground: '#008080',
+				taskbarBackground: '#D4D0C8',
+				taskbarHeightPx: 28,
+				taskbarBorderTop: '#FFFFFF',
+				startButtonText: 'Start',
+				startButtonBackground: '#D4D0C8',
+				startBannerText: 'Windows Me',
+				startBannerBackground: 'linear-gradient(to top, #000080, #1084D0)',
+				userName: 'Administrator',
+				desktopIcons: [
+					{
+						id: 'icon-my-documents',
+						label: 'My Documents',
+						appId: 'winxp-explorer',
+						iconUrl: xpIcon('folder-documents.png'),
+					},
+					{
+						id: 'icon-my-computer',
+						label: 'My Computer',
+						appId: 'winxp-explorer',
+						iconUrl: xpIcon('computer.png'),
+					},
+					{
+						id: 'icon-network',
+						label: 'My Network Places',
+						appId: 'winxp-supermium',
+						iconUrl: xpIcon('network-workgroup.png'),
+					},
+					{
+						id: 'icon-ie',
+						label: 'Internet Explorer',
+						appId: 'winxp-supermium',
+						iconUrl: xpIcon('web-browser.png'),
+					},
+					{
+						id: 'icon-recycle',
+						label: 'Recycle Bin',
+						appId: 'winxp-explorer',
+						iconUrl: xpIcon('user-trash.png'),
+					},
+					{
+						id: 'icon-dos',
+						label: 'MS-DOS Prompt',
+						appId: 'terminal',
+						iconUrl: xpIcon('utilities-terminal.png'),
+					},
+				],
+				quickLaunch: buildQuickLaunch(),
+				startMenu: buildClassicStartMenu('winme'),
+				defaultCpuCount: 1,
+				defaultRamMb: versionInfo.totalPhysMb,
+			};
+
+		case 'winnt4':
+			return {
+				profile: 'winnt4',
+				compatProfile,
+				title: 'Windows NT 4.0 Workstation',
+				shortTitle: 'WinNT 4.0',
+				versionInfo,
+				versionLabel: `NT ${versionInfo.majorVersion}.${versionInfo.minorVersion} Build ${versionInfo.buildNumber} SP${versionInfo.servicePackMajor}`,
+				chromeStyle: 'classic95',
+				startMenuLayout: 'classic',
+				hasQuickLaunch: false,
+				desktopColor: '#008080',
+				desktopBackground: '#008080',
+				taskbarBackground: '#C0C0C0',
+				taskbarHeightPx: 28,
+				taskbarBorderTop: '#FFFFFF',
+				startButtonText: 'Start',
+				startButtonBackground: '#C0C0C0',
+				startBannerText: 'Windows NT Workstation',
+				startBannerBackground: '#000080',
+				userName: 'Administrator',
+				desktopIcons: [
+					{
+						id: 'icon-my-computer',
+						label: 'My Computer',
+						appId: 'winxp-explorer',
+						iconUrl: xpIcon('computer.png'),
+					},
+					{
+						id: 'icon-network',
+						label: 'Network Neighborhood',
+						appId: 'winxp-supermium',
+						iconUrl: xpIcon('network-workgroup.png'),
+					},
+					{
+						id: 'icon-recycle',
+						label: 'Recycle Bin',
+						appId: 'winxp-explorer',
+						iconUrl: xpIcon('user-trash.png'),
+					},
+					{
+						id: 'icon-cmd',
+						label: 'Command Prompt',
+						appId: 'terminal',
+						iconUrl: xpIcon('utilities-terminal.png'),
+					},
+				],
+				quickLaunch: [],
+				startMenu: buildClassicStartMenu('winnt4'),
+				defaultCpuCount: 2,
+				defaultRamMb: versionInfo.totalPhysMb,
+			};
+
+		case 'win2k':
+			return {
+				profile: 'win2k',
+				compatProfile,
+				title: 'Windows 2000 Professional',
+				shortTitle: 'Win2000',
+				versionInfo,
+				versionLabel: `${versionInfo.majorVersion}.00.${versionInfo.buildNumber} SP${versionInfo.servicePackMajor}`,
+				chromeStyle: 'classic2k',
+				startMenuLayout: 'classic',
+				hasQuickLaunch: true,
+				desktopColor: '#3A6EA5',
+				desktopBackground: '#3A6EA5',
+				taskbarBackground: '#D4D0C8',
+				taskbarHeightPx: 28,
+				taskbarBorderTop: '#FFFFFF',
+				startButtonText: 'Start',
+				startButtonBackground: '#D4D0C8',
+				startBannerText: 'Windows 2000 Professional',
+				startBannerBackground: 'linear-gradient(to top, #0A246A, #A6CAF0)',
+				userName: 'Administrator',
+				desktopIcons: [
+					{
+						id: 'icon-my-documents',
+						label: 'My Documents',
+						appId: 'winxp-explorer',
+						iconUrl: xpIcon('folder-documents.png'),
+					},
+					{
+						id: 'icon-my-computer',
+						label: 'My Computer',
+						appId: 'winxp-explorer',
+						iconUrl: xpIcon('computer.png'),
+					},
+					{
+						id: 'icon-network',
+						label: 'My Network Places',
+						appId: 'winxp-supermium',
+						iconUrl: xpIcon('network-workgroup.png'),
+					},
+					{
+						id: 'icon-recycle',
+						label: 'Recycle Bin',
+						appId: 'winxp-explorer',
+						iconUrl: xpIcon('user-trash.png'),
+					},
+					{
+						id: 'icon-cmd',
+						label: 'Command Prompt',
+						appId: 'terminal',
+						iconUrl: xpIcon('utilities-terminal.png'),
+					},
+				],
+				quickLaunch: buildQuickLaunch(),
+				startMenu: buildClassicStartMenu('win2k'),
+				defaultCpuCount: 2,
+				defaultRamMb: versionInfo.totalPhysMb,
+			};
+
+		case 'winxp': {
+			const xpMenu = buildXpStartMenu();
+			return {
+				profile: 'winxp',
+				compatProfile,
+				title: 'Windows XP Professional',
+				shortTitle: 'WinXP',
+				versionInfo,
+				versionLabel: `${versionInfo.majorVersion}.${versionInfo.minorVersion}.${versionInfo.buildNumber} SP${versionInfo.servicePackMajor}`,
+				chromeStyle: 'lunaXp',
+				startMenuLayout: 'xpTwoColumn',
+				hasQuickLaunch: true,
+				desktopColor: '#3B6EA5',
+				desktopBackground: BLISS_WALLPAPER_CSS,
+				taskbarBackground: 'linear-gradient(to bottom, #3F8CF3 0%, #245EDC 12%, #245EDC 88%, #1941A5 100%)',
+				taskbarHeightPx: 30,
+				taskbarBorderTop: '#4E9BFF',
+				startButtonText: 'start',
+				startButtonBackground: 'linear-gradient(to bottom, #3C9B3C 0%, #379437 50%, #297A29 100%)',
+				startBannerText: 'Administrator',
+				startBannerBackground: 'linear-gradient(to right, #1D5BD6 0%, #3B7EE8 55%, #5695F5 100%)',
+				userName: 'Administrator',
+				desktopIcons: [
+					{
+						id: 'icon-my-documents',
+						label: 'My Documents',
+						appId: 'winxp-explorer',
+						iconUrl: xpIcon('folder-documents.png'),
+					},
+					{
+						id: 'icon-my-computer',
+						label: 'My Computer',
+						appId: 'winxp-explorer',
+						iconUrl: xpIcon('computer.png'),
+					},
+					{
+						id: 'icon-network',
+						label: 'My Network Places',
+						appId: 'winxp-supermium',
+						iconUrl: xpIcon('network-workgroup.png'),
+					},
+					{
+						id: 'icon-recycle',
+						label: 'Recycle Bin',
+						appId: 'winxp-explorer',
+						iconUrl: xpIcon('user-trash.png'),
+					},
+					{
+						id: 'icon-cmd',
+						label: 'Command Prompt',
+						appId: 'terminal',
+						iconUrl: xpIcon('utilities-terminal.png'),
+					},
+				],
+				quickLaunch: buildQuickLaunch(),
+				startMenu: xpMenu.startMenu,
+				xpPinnedApps: xpMenu.xpPinnedApps,
+				xpPlaces: xpMenu.xpPlaces,
+				defaultCpuCount: 2,
+				defaultRamMb: versionInfo.totalPhysMb,
+			};
+		}
+
+		case 'win7':
+			return {
+				profile: 'win7',
+				compatProfile,
+				title: 'Windows 7 Ultimate',
+				shortTitle: 'Win7',
+				versionInfo,
+				versionLabel: `${versionInfo.majorVersion}.${versionInfo.minorVersion}.${versionInfo.buildNumber} SP${versionInfo.servicePackMajor}`,
+				chromeStyle: 'aero7',
+				startMenuLayout: 'aero7',
+				hasQuickLaunch: false,
+				desktopColor: '#1B5E9E',
+				desktopBackground: WIN7_WALLPAPER_CSS,
+				taskbarBackground:
+					'linear-gradient(to bottom, rgba(35, 62, 92, 0.72) 0%, rgba(16, 30, 48, 0.82) 50%, rgba(10, 20, 34, 0.88) 100%)',
+				taskbarHeightPx: 40,
+				taskbarBorderTop: 'rgba(255, 255, 255, 0.45)',
+				startButtonText: '',
+				startButtonBackground:
+					'radial-gradient(circle at 50% 25%, #6ed4ff 0%, #1d86d8 42%, #0a3c74 78%, #072242 100%)',
+				startBannerText: 'Windows 7 Ultimate',
+				startBannerBackground:
+					'linear-gradient(to bottom, rgba(24, 48, 76, 0.88), rgba(12, 24, 42, 0.94))',
+				userName: 'Administrator',
+				desktopIcons: [
+					{
+						id: 'icon-computer',
+						label: 'Computer',
+						appId: 'winxp-explorer',
+						iconUrl: modernColorIcon('computer'),
+					},
+					{
+						id: 'icon-recycle',
+						label: 'Recycle Bin',
+						appId: 'winxp-explorer',
+						iconUrl: modernFluentIcon('trash'),
+					},
+					{
+						id: 'icon-control',
+						label: 'Control Panel',
+						appId: 'win2k-regedit',
+						iconUrl: modernColorIcon('settings'),
+					},
+					{
+						id: 'icon-cmd',
+						label: 'Command Prompt',
+						appId: 'terminal',
+						iconUrl: modernColorIcon('terminal'),
+					},
+				],
+				quickLaunch: [],
+				pinnedTaskbarApps: [
+					{
+						id: 'w7-sb-ie',
+						label: 'Internet Explorer',
+						appId: 'winxp-supermium',
+						iconUrl: modernColorIcon('globe'),
+					},
+					{
+						id: 'w7-sb-explorer',
+						label: 'Windows Explorer',
+						appId: 'winxp-explorer',
+						iconUrl: modernColorIcon('folder'),
+					},
+					{
+						id: 'w7-sb-cmd',
+						label: 'Command Prompt',
+						appId: 'terminal',
+						iconUrl: modernColorIcon('terminal'),
+					},
+					{
+						id: 'w7-sb-notepad',
+						label: 'Notepad',
+						appId: 'win2k-notepad',
+						iconUrl: modernColorIcon('notepad'),
+					},
+				],
+				startMenu: buildUnifiedModernStartMenu(),
+				aero7: buildAero7Config(),
+				defaultCpuCount: 2,
+				defaultRamMb: versionInfo.totalPhysMb,
+			};
+
+		case 'win81':
+			return {
+				profile: 'win81',
+				compatProfile,
+				title: 'Windows 8.1 Pro',
+				shortTitle: 'Win8.1',
+				versionInfo,
+				versionLabel: `${versionInfo.majorVersion}.${versionInfo.minorVersion}.${versionInfo.buildNumber}`,
+				chromeStyle: 'metro81',
+				startMenuLayout: 'metro81',
+				hasQuickLaunch: false,
+				desktopColor: '#0078D7',
+				desktopBackground: WIN81_WALLPAPER_CSS,
+				taskbarBackground: '#1B1B1B',
+				taskbarHeightPx: 40,
+				taskbarBorderTop: '#0078D7',
+				startButtonText: '',
+				startButtonBackground: '#1B1B1B',
+				startBannerText: 'Windows 8.1 Pro',
+				startBannerBackground: '#0078D7',
+				userName: 'Administrator',
+				desktopIcons: [
+					{
+						id: 'icon-this-pc',
+						label: 'This PC',
+						appId: 'winxp-explorer',
+						iconUrl: modernColorIcon('computer'),
+					},
+					{
+						id: 'icon-recycle',
+						label: 'Recycle Bin',
+						appId: 'winxp-explorer',
+						iconUrl: modernFluentIcon('trash'),
+					},
+					{
+						id: 'icon-control',
+						label: 'Control Panel',
+						appId: 'win2k-regedit',
+						iconUrl: modernColorIcon('settings'),
+					},
+					{
+						id: 'icon-cmd',
+						label: 'Command Prompt',
+						appId: 'terminal',
+						iconUrl: modernColorIcon('terminal'),
+					},
+				],
+				quickLaunch: [],
+				pinnedTaskbarApps: [
+					{
+						id: 'w81-sb-ie',
+						label: 'Internet Explorer',
+						appId: 'winxp-supermium',
+						iconUrl: modernColorIcon('globe'),
+					},
+					{
+						id: 'w81-sb-explorer',
+						label: 'File Explorer',
+						appId: 'winxp-explorer',
+						iconUrl: modernColorIcon('folder'),
+					},
+					{
+						id: 'w81-sb-cmd',
+						label: 'Command Prompt',
+						appId: 'terminal',
+						iconUrl: modernColorIcon('terminal'),
+					},
+					{
+						id: 'w81-sb-notepad',
+						label: 'Notepad',
+						appId: 'win2k-notepad',
+						iconUrl: modernColorIcon('notepad'),
+					},
+				],
+				startMenu: buildUnifiedModernStartMenu(),
+				metro81: buildMetro81Config(),
+				defaultCpuCount: 4,
+				defaultRamMb: versionInfo.totalPhysMb,
+			};
+
+		case 'win10':
+			return {
+				profile: 'win10',
+				compatProfile,
+				title: 'Windows 10 Pro',
+				shortTitle: 'Win10',
+				versionInfo,
+				versionLabel: `${versionInfo.majorVersion}.${versionInfo.minorVersion}.${versionInfo.buildNumber} (22H2)`,
+				chromeStyle: 'fluent10',
+				startMenuLayout: 'fluent10',
+				hasQuickLaunch: false,
+				desktopColor: '#004275',
+				desktopBackground: WIN10_WALLPAPER_CSS,
+				taskbarBackground: 'rgba(16, 16, 16, 0.85)',
+				taskbarHeightPx: 40,
+				taskbarBorderTop: 'rgba(255, 255, 255, 0.08)',
+				startButtonText: '',
+				startButtonBackground: 'transparent',
+				startBannerText: 'Windows 10 Pro',
+				startBannerBackground: 'rgba(24, 24, 24, 0.92)',
+				userName: 'Administrator',
+				desktopIcons: [
+					{
+						id: 'icon-this-pc',
+						label: 'This PC',
+						appId: 'winxp-explorer',
+						iconUrl: modernColorIcon('computer'),
+					},
+					{
+						id: 'icon-recycle',
+						label: 'Recycle Bin',
+						appId: 'winxp-explorer',
+						iconUrl: modernFluentIcon('trash'),
+					},
+					{
+						id: 'icon-edge',
+						label: 'Microsoft Edge',
+						appId: 'winxp-supermium',
+						iconUrl: modernColorIcon('globe'),
+					},
+					{
+						id: 'icon-cmd',
+						label: 'Command Prompt',
+						appId: 'terminal',
+						iconUrl: modernColorIcon('terminal'),
+					},
+				],
+				quickLaunch: [],
+				pinnedTaskbarApps: [
+					{
+						id: 'w10-sb-explorer',
+						label: 'File Explorer',
+						appId: 'winxp-explorer',
+						iconUrl: modernColorIcon('folder'),
+					},
+					{
+						id: 'w10-sb-edge',
+						label: 'Microsoft Edge',
+						appId: 'winxp-supermium',
+						iconUrl: modernColorIcon('globe'),
+					},
+					{
+						id: 'w10-sb-notepad',
+						label: 'Notepad',
+						appId: 'win2k-notepad',
+						iconUrl: modernColorIcon('notepad'),
+					},
+					{
+						id: 'w10-sb-cmd',
+						label: 'Command Prompt',
+						appId: 'terminal',
+						iconUrl: modernColorIcon('terminal'),
+					},
+				],
+				startMenu: buildUnifiedModernStartMenu(),
+				fluent10: buildFluent10Config(),
+				defaultCpuCount: 4,
+				defaultRamMb: versionInfo.totalPhysMb,
+			};
+
+		case 'win11':
+			return {
+				profile: 'win11',
+				compatProfile,
+				title: 'Windows 11 Pro',
+				shortTitle: 'Win11',
+				versionInfo,
+				versionLabel: `${versionInfo.majorVersion}.${versionInfo.minorVersion}.${versionInfo.buildNumber} (23H2)`,
+				chromeStyle: 'mica11',
+				startMenuLayout: 'mica11',
+				hasQuickLaunch: false,
+				desktopColor: '#0E4A8F',
+				desktopBackground: WIN11_WALLPAPER_CSS,
+				taskbarBackground: 'rgba(32, 32, 32, 0.78)',
+				taskbarHeightPx: 48,
+				taskbarBorderTop: 'rgba(255, 255, 255, 0.12)',
+				startButtonText: '',
+				startButtonBackground: 'transparent',
+				startBannerText: 'Windows 11 Pro',
+				startBannerBackground: 'rgba(32, 32, 32, 0.86)',
+				userName: 'Administrator',
+				desktopIcons: [
+					{
+						id: 'icon-this-pc',
+						label: 'This PC',
+						appId: 'winxp-explorer',
+						iconUrl: modernColorIcon('computer'),
+					},
+					{
+						id: 'icon-recycle',
+						label: 'Recycle Bin',
+						appId: 'winxp-explorer',
+						iconUrl: modernFluentIcon('trash'),
+					},
+					{
+						id: 'icon-edge',
+						label: 'Microsoft Edge',
+						appId: 'winxp-supermium',
+						iconUrl: modernColorIcon('globe'),
+					},
+					{
+						id: 'icon-terminal',
+						label: 'Terminal',
+						appId: 'terminal',
+						iconUrl: modernColorIcon('terminal'),
+					},
+				],
+				quickLaunch: [],
+				pinnedTaskbarApps: [
+					{
+						id: 'w11-sb-explorer',
+						label: 'File Explorer',
+						appId: 'winxp-explorer',
+						iconUrl: modernColorIcon('folder'),
+					},
+					{
+						id: 'w11-sb-supermium',
+						label: 'Supermium',
+						appId: 'winxp-supermium',
+						iconUrl: modernColorIcon('globe'),
+					},
+					{
+						id: 'w11-sb-terminal',
+						label: 'Terminal',
+						appId: 'terminal',
+						iconUrl: modernColorIcon('terminal'),
+					},
+				],
+				startMenu: buildUnifiedModernStartMenu(),
+				mica11: buildMica11Config(),
+				defaultCpuCount: 4,
+				defaultRamMb: versionInfo.totalPhysMb,
+			};
+	}
+}
+
+function formatTrayClock(date: Date): string {
+	let hours = date.getHours();
+	const minutes = String(date.getMinutes()).padStart(2, '0');
+	const suffix = hours >= 12 ? 'PM' : 'AM';
+	hours = hours % 12;
+	if (hours === 0) hours = 12;
+	return `${hours}:${minutes} ${suffix}`;
+}
+
+function formatTrayDate(date: Date): string {
+	return `${date.getMonth() + 1}/${date.getDate()}/${date.getFullYear()}`;
+}
+
+function formatMetroClockTime(date: Date): string {
+	let hours = date.getHours() % 12;
+	if (hours === 0) hours = 12;
+	const minutes = String(date.getMinutes()).padStart(2, '0');
+	return `${hours}:${minutes}`;
+}
+
+function formatMetroClockDate(date: Date): string {
+	const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+	const months = [
+		'January',
+		'February',
+		'March',
+		'April',
+		'May',
+		'June',
+		'July',
+		'August',
+		'September',
+		'October',
+		'November',
+		'December',
+	];
+	return `${days[date.getDay()]}, ${months[date.getMonth()]} ${date.getDate()}`;
+}
+
+function isModernChrome(style: KernelDesktopChromeStyle): boolean {
+	return style === 'aero7' || style === 'metro81' || style === 'fluent10' || style === 'mica11';
+}
+
+function createIconImg(src: string, className: string, alt = ''): HTMLImageElement {
+	const img = document.createElement('img');
+	img.className = className;
+	img.src = src;
+	img.alt = alt;
+	img.draggable = false;
+	return img;
+}
+
+export class KernelDesktopSession {
+	private readonly container: HTMLElement;
+	private _profile: KernelOsProfileId;
+	private _theme: KernelOsTheme;
+	private cpuCount: number;
+	private ramMb: number;
+	private userName: string;
+	private readonly onLaunchApp?: (appId: string, compatProfile: Win32CompatProfileId, args?: string) => void;
+	private readonly onShutdown?: (profile: KernelOsProfileId) => void;
+	private readonly listProcesses?: () => readonly LiveWin32ProcessInfo[];
+	private readonly onFocusProcess?: (pid: number) => void;
+
+	private rootEl: HTMLDivElement | null = null;
+	private surfaceEl: HTMLDivElement | null = null;
+	private iconsEl: HTMLDivElement | null = null;
+	private marqueeEl: HTMLDivElement | null = null;
+	private dialogHostEl: HTMLDivElement | null = null;
+	private startMenuEl: HTMLDivElement | null = null;
+	private startButtonEl: HTMLButtonElement | null = null;
+	private tasksEl: HTMLDivElement | null = null;
+	private hwBadgeEl: HTMLSpanElement | null = null;
+	private clockEl: HTMLSpanElement | null = null;
+	private clockDateEl: HTMLSpanElement | null = null;
+	private charmsEl: HTMLDivElement | null = null;
+	private metroClockEl: HTMLDivElement | null = null;
+	private metroClockTimeEl: HTMLDivElement | null = null;
+	private metroClockDateEl: HTMLDivElement | null = null;
+	private actionCenterEl: HTMLDivElement | null = null;
+	private quickSettingsEl: HTMLDivElement | null = null;
+	private searchFlyoutEl: HTMLDivElement | null = null;
+	private searchInputEl: HTMLInputElement | null = null;
+	private activeSearchResultsEl: HTMLDivElement | null = null;
+
+	private startMenuOpen = false;
+	private charmsOpen = false;
+	private actionCenterOpen = false;
+	private quickSettingsOpen = false;
+	private aeroPeekActive = false;
+	private desktopShown = false;
+	private selectedIconIds = new Set<string>();
+	private iconElements = new Map<string, HTMLButtonElement>();
+	private manualTasks: KernelDesktopTaskItem[] = [];
+	private clockTimer: ReturnType<typeof setInterval> | null = null;
+	private processTimer: ReturnType<typeof setInterval> | null = null;
+	private disposed = false;
+
+	private marqueeActive = false;
+	private marqueeOriginX = 0;
+	private marqueeOriginY = 0;
+
+	private readonly handleDocumentMouseDown: (ev: MouseEvent) => void;
+	private readonly handleDocumentKeyDown: (ev: KeyboardEvent) => void;
+	private readonly handleWindowMouseMove: (ev: MouseEvent) => void;
+	private readonly handleWindowMouseUp: () => void;
+
+	constructor(options: KernelDesktopSessionOptions) {
+		this.container = options.container;
+		this._profile = options.profile;
+		this._theme = getKernelOsTheme(options.profile);
+		this.cpuCount = Math.max(1, Math.floor(options.cpuCount ?? this._theme.defaultCpuCount));
+		this.ramMb = Math.max(64, Math.floor(options.ramMb ?? this._theme.defaultRamMb));
+		this.userName = options.userName?.trim() || this._theme.userName;
+		this.onLaunchApp = options.onLaunchApp;
+		this.onShutdown = options.onShutdown;
+		this.listProcesses = options.listProcesses;
+		this.onFocusProcess = options.onFocusProcess;
+
+		this.handleDocumentMouseDown = (ev: MouseEvent) => {
+			if (this.disposed) return;
+			const target = ev.target as HTMLElement | null;
+			if (!target) return;
+
+			if (this.startMenuOpen) {
+				if (
+					!this.startMenuEl?.contains(target) &&
+					!this.startButtonEl?.contains(target) &&
+					!target.closest('[data-role="start-trigger"]')
+				) {
+					this.closeStartMenu();
+				}
+			}
+			if (this.charmsOpen) {
+				if (!this.charmsEl?.contains(target) && !target.closest('[data-role="charms-trigger"]')) {
+					this.closeCharmsBar();
+				}
+			}
+			if (this.actionCenterOpen) {
+				if (
+					!this.actionCenterEl?.contains(target) &&
+					!target.closest('[data-role="action-center-trigger"]')
+				) {
+					this.closeActionCenter();
+				}
+			}
+			if (this.quickSettingsOpen) {
+				if (
+					!this.quickSettingsEl?.contains(target) &&
+					!target.closest('[data-role="quick-settings-trigger"]')
+				) {
+					this.closeQuickSettings();
+				}
+			}
+			if (this.searchFlyoutEl && !this.searchFlyoutEl.hidden) {
+				if (
+					!this.searchFlyoutEl.contains(target) &&
+					!this.searchInputEl?.contains(target)
+				) {
+					this.searchFlyoutEl.hidden = true;
+				}
+			}
+		};
+
+		this.handleDocumentKeyDown = (ev: KeyboardEvent) => {
+			if (this.disposed) return;
+			if (ev.key === 'Escape') {
+				if (this.dialogHostEl && this.dialogHostEl.childElementCount > 0) {
+					this.dialogHostEl.innerHTML = '';
+					return;
+				}
+				this.closeAllFlyouts();
+			}
+		};
+
+		this.handleWindowMouseMove = (ev: MouseEvent) => {
+			if (!this.marqueeActive || !this.surfaceEl || !this.marqueeEl) return;
+			const rect = this.surfaceEl.getBoundingClientRect();
+			const curX = Math.max(0, Math.min(rect.width, ev.clientX - rect.left));
+			const curY = Math.max(0, Math.min(rect.height, ev.clientY - rect.top));
+			const left = Math.min(this.marqueeOriginX, curX);
+			const top = Math.min(this.marqueeOriginY, curY);
+			const width = Math.abs(curX - this.marqueeOriginX);
+			const height = Math.abs(curY - this.marqueeOriginY);
+
+			this.marqueeEl.style.left = `${left}px`;
+			this.marqueeEl.style.top = `${top}px`;
+			this.marqueeEl.style.width = `${width}px`;
+			this.marqueeEl.style.height = `${height}px`;
+			this.marqueeEl.hidden = width < 3 && height < 3;
+
+			if (!this.marqueeEl.hidden) {
+				const selLeft = rect.left + left;
+				const selTop = rect.top + top;
+				const selRight = selLeft + width;
+				const selBottom = selTop + height;
+				this.selectedIconIds.clear();
+				for (const [id, el] of this.iconElements) {
+					const ir = el.getBoundingClientRect();
+					const intersects =
+						ir.left < selRight &&
+						ir.right > selLeft &&
+						ir.top < selBottom &&
+						ir.bottom > selTop;
+					if (intersects) {
+						this.selectedIconIds.add(id);
+					}
+				}
+				this.applyIconSelectionClasses();
+			}
+		};
+
+		this.handleWindowMouseUp = () => {
+			if (!this.marqueeActive) return;
+			this.marqueeActive = false;
+			if (this.marqueeEl) {
+				this.marqueeEl.hidden = true;
+			}
+		};
+
+		this.mount();
+		document.addEventListener('mousedown', this.handleDocumentMouseDown);
+		document.addEventListener('keydown', this.handleDocumentKeyDown);
+		window.addEventListener('mousemove', this.handleWindowMouseMove);
+		window.addEventListener('mouseup', this.handleWindowMouseUp);
+
+		this.clockTimer = setInterval(() => this.updateClock(), 1000);
+		this.processTimer = setInterval(() => this.renderTasks(), 1500);
+	}
+
+	get profile(): KernelOsProfileId {
+		return this._profile;
+	}
+
+	get compatProfile(): Win32CompatProfileId {
+		return this._theme.compatProfile;
+	}
+
+	get theme(): KernelOsTheme {
+		return this._theme;
+	}
+
+	setProfile(profile: KernelOsProfileId): void {
+		if (this.disposed || this._profile === profile) return;
+		this._profile = profile;
+		this._theme = getKernelOsTheme(profile);
+		this.startMenuOpen = false;
+		this.charmsOpen = false;
+		this.actionCenterOpen = false;
+		this.quickSettingsOpen = false;
+		this.aeroPeekActive = false;
+		this.desktopShown = false;
+		this.selectedIconIds.clear();
+		this.mount();
+	}
+
+	setHardwareSpecs(cpuCount: number, ramMb: number): void {
+		if (this.disposed) return;
+		this.cpuCount = Math.max(1, Math.floor(cpuCount));
+		this.ramMb = Math.max(64, Math.floor(ramMb));
+		this.updateHardwareBadge();
+	}
+
+	syncTasks(tasks?: readonly KernelDesktopTaskItem[]): void {
+		if (this.disposed) return;
+		if (tasks) {
+			this.manualTasks = tasks.map((t) => ({ ...t }));
+		}
+		this.renderTasks();
+	}
+
+	launchApp(appId: string, args?: string): void {
+		if (this.disposed) return;
+		this.closeAllFlyouts();
+		this.onLaunchApp?.(appId, resolveWin32CompatProfile(this._profile), args);
+		this.renderTasks();
+	}
+
+	closeAllFlyouts(): void {
+		this.closeStartMenu();
+		this.closeCharmsBar();
+		this.closeActionCenter();
+		this.closeQuickSettings();
+		if (this.searchFlyoutEl) this.searchFlyoutEl.hidden = true;
+	}
+
+	openStartMenu(): void {
+		if (this.disposed || this.startMenuOpen) return;
+		this.closeCharmsBar();
+		this.closeActionCenter();
+		this.closeQuickSettings();
+		if (this.searchFlyoutEl) this.searchFlyoutEl.hidden = true;
+		this.startMenuOpen = true;
+		if (this.startMenuEl) this.startMenuEl.hidden = false;
+		if (this.startButtonEl) {
+			this.startButtonEl.classList.add('is-open');
+			this.startButtonEl.setAttribute('aria-expanded', 'true');
+		}
+	}
+
+	closeStartMenu(): void {
+		if (this.disposed || !this.startMenuOpen) return;
+		this.startMenuOpen = false;
+		if (this.startMenuEl) this.startMenuEl.hidden = true;
+		if (this.startButtonEl) {
+			this.startButtonEl.classList.remove('is-open');
+			this.startButtonEl.setAttribute('aria-expanded', 'false');
+		}
+	}
+
+	toggleStartMenu(): void {
+		if (this.startMenuOpen) {
+			this.closeStartMenu();
+		} else {
+			this.openStartMenu();
+		}
+	}
+
+	setAeroPeek(active: boolean): void {
+		if (this.disposed) return;
+		this.aeroPeekActive = active;
+		this.rootEl?.classList.toggle('is-aero-peek', active || this.desktopShown);
+	}
+
+	toggleShowDesktop(): void {
+		if (this.disposed) return;
+		this.closeAllFlyouts();
+		this.desktopShown = !this.desktopShown;
+		this.rootEl?.classList.toggle('is-aero-peek', this.desktopShown || this.aeroPeekActive);
+		this.rootEl?.classList.toggle('is-desktop-shown', this.desktopShown);
+	}
+
+	openCharmsBar(): void {
+		if (this.disposed || !this.charmsEl) return;
+		this.closeActionCenter();
+		this.closeQuickSettings();
+		this.charmsOpen = true;
+		this.charmsEl.hidden = false;
+		if (this.metroClockEl) this.metroClockEl.hidden = false;
+		this.updateClock();
+	}
+
+	closeCharmsBar(): void {
+		if (this.disposed || !this.charmsOpen) return;
+		this.charmsOpen = false;
+		if (this.charmsEl) this.charmsEl.hidden = true;
+		if (this.metroClockEl) this.metroClockEl.hidden = true;
+	}
+
+	toggleCharmsBar(): void {
+		if (this.charmsOpen) {
+			this.closeCharmsBar();
+		} else {
+			this.openCharmsBar();
+		}
+	}
+
+	openActionCenter(): void {
+		if (this.disposed || !this.actionCenterEl) return;
+		this.closeStartMenu();
+		this.closeQuickSettings();
+		if (this.searchFlyoutEl) this.searchFlyoutEl.hidden = true;
+		this.actionCenterOpen = true;
+		this.actionCenterEl.hidden = false;
+	}
+
+	closeActionCenter(): void {
+		if (this.disposed || !this.actionCenterOpen) return;
+		this.actionCenterOpen = false;
+		if (this.actionCenterEl) this.actionCenterEl.hidden = true;
+	}
+
+	toggleActionCenter(): void {
+		if (this.actionCenterOpen) {
+			this.closeActionCenter();
+		} else {
+			this.openActionCenter();
+		}
+	}
+
+	openQuickSettings(): void {
+		if (this.disposed || !this.quickSettingsEl) return;
+		this.closeStartMenu();
+		this.closeActionCenter();
+		this.quickSettingsOpen = true;
+		this.quickSettingsEl.hidden = false;
+	}
+
+	closeQuickSettings(): void {
+		if (this.disposed || !this.quickSettingsOpen) return;
+		this.quickSettingsOpen = false;
+		if (this.quickSettingsEl) this.quickSettingsEl.hidden = true;
+	}
+
+	toggleQuickSettings(): void {
+		if (this.quickSettingsOpen) {
+			this.closeQuickSettings();
+		} else {
+			this.openQuickSettings();
+		}
+	}
+
+	dispose(): void {
+		if (this.disposed) return;
+		this.disposed = true;
+		if (this.clockTimer !== null) {
+			clearInterval(this.clockTimer);
+			this.clockTimer = null;
+		}
+		if (this.processTimer !== null) {
+			clearInterval(this.processTimer);
+			this.processTimer = null;
+		}
+		document.removeEventListener('mousedown', this.handleDocumentMouseDown);
+		document.removeEventListener('keydown', this.handleDocumentKeyDown);
+		window.removeEventListener('mousemove', this.handleWindowMouseMove);
+		window.removeEventListener('mouseup', this.handleWindowMouseUp);
+		if (this.rootEl && this.rootEl.parentNode === this.container) {
+			this.container.removeChild(this.rootEl);
+		}
+		this.rootEl = null;
+		this.surfaceEl = null;
+		this.iconsEl = null;
+		this.marqueeEl = null;
+		this.dialogHostEl = null;
+		this.startMenuEl = null;
+		this.startButtonEl = null;
+		this.tasksEl = null;
+		this.hwBadgeEl = null;
+		this.clockEl = null;
+		this.clockDateEl = null;
+		this.charmsEl = null;
+		this.metroClockEl = null;
+		this.metroClockTimeEl = null;
+		this.metroClockDateEl = null;
+		this.actionCenterEl = null;
+		this.quickSettingsEl = null;
+		this.searchFlyoutEl = null;
+		this.searchInputEl = null;
+		this.activeSearchResultsEl = null;
+		this.iconElements.clear();
+		this.selectedIconIds.clear();
+	}
+
+	private mount(): void {
+		const theme = this._theme;
+		this.iconElements.clear();
+
+		const root = document.createElement('div');
+		root.className = `w32-kdesk w32-kdesk--${theme.profile} w32-kdesk--${theme.chromeStyle}`;
+		root.dataset.profile = theme.profile;
+		root.style.setProperty('--kdesk-bg-color', theme.desktopColor);
+		root.style.setProperty('--kdesk-bg', theme.desktopBackground);
+		root.style.setProperty('--kdesk-taskbar-bg', theme.taskbarBackground);
+		root.style.setProperty('--kdesk-taskbar-h', `${theme.taskbarHeightPx}px`);
+		root.style.setProperty('--kdesk-taskbar-border', theme.taskbarBorderTop);
+		root.style.setProperty('--kdesk-start-bg', theme.startButtonBackground);
+		root.style.setProperty('--kdesk-banner-bg', theme.startBannerBackground);
+
+		// Desktop surface with icon grid, marquee box, and inline modal dialog host.
+		const surface = document.createElement('div');
+		surface.className = 'w32-kdesk-surface';
+		surface.addEventListener('mousedown', (ev) => {
+			if (ev.button !== 0) return;
+			const target = ev.target as HTMLElement | null;
+			if (target && target.closest('.w32-kdesk-icon, .w32-kdesk-dialog')) {
+				return;
+			}
+			this.closeStartMenu();
+			if (!ev.ctrlKey && !ev.metaKey) {
+				this.selectedIconIds.clear();
+				this.applyIconSelectionClasses();
+			}
+			const rect = surface.getBoundingClientRect();
+			this.marqueeActive = true;
+			this.marqueeOriginX = ev.clientX - rect.left;
+			this.marqueeOriginY = ev.clientY - rect.top;
+			if (this.marqueeEl) {
+				this.marqueeEl.style.left = `${this.marqueeOriginX}px`;
+				this.marqueeEl.style.top = `${this.marqueeOriginY}px`;
+				this.marqueeEl.style.width = '0px';
+				this.marqueeEl.style.height = '0px';
+				this.marqueeEl.hidden = true;
+			}
+		});
+
+		const iconsGrid = document.createElement('div');
+		iconsGrid.className = 'w32-kdesk-icons';
+		for (const spec of theme.desktopIcons) {
+			const btn = document.createElement('button');
+			btn.type = 'button';
+			btn.className = 'w32-kdesk-icon';
+			btn.dataset.iconId = spec.id;
+			btn.dataset.appId = spec.appId;
+
+			const img = document.createElement('img');
+			img.className = 'w32-kdesk-icon-img';
+			img.src = spec.iconUrl;
+			img.alt = '';
+			img.draggable = false;
+
+			const label = document.createElement('span');
+			label.className = 'w32-kdesk-icon-label';
+			label.textContent = spec.label;
+
+			btn.append(img, label);
+			btn.addEventListener('click', (ev) => {
+				ev.stopPropagation();
+				this.closeStartMenu();
+				if (ev.ctrlKey || ev.metaKey) {
+					if (this.selectedIconIds.has(spec.id)) {
+						this.selectedIconIds.delete(spec.id);
+					} else {
+						this.selectedIconIds.add(spec.id);
+					}
+				} else {
+					this.selectedIconIds.clear();
+					this.selectedIconIds.add(spec.id);
+				}
+				this.applyIconSelectionClasses();
+			});
+			btn.addEventListener('dblclick', (ev) => {
+				ev.stopPropagation();
+				this.launchApp(spec.appId);
+			});
+			btn.addEventListener('keydown', (ev) => {
+				if (ev.key === 'Enter') {
+					ev.preventDefault();
+					this.launchApp(spec.appId);
+				}
+			});
+
+			iconsGrid.appendChild(btn);
+			this.iconElements.set(spec.id, btn);
+		}
+
+		const watermark = document.createElement('div');
+		watermark.className = 'w32-kdesk-watermark';
+		watermark.textContent = `${theme.title} (${theme.versionLabel}) | JS/TS NT Kernel`;
+
+		const marquee = document.createElement('div');
+		marquee.className = 'w32-kdesk-marquee';
+		marquee.hidden = true;
+
+		const dialogHost = document.createElement('div');
+		dialogHost.className = 'w32-kdesk-dialog-host';
+
+		surface.append(iconsGrid, watermark, marquee, dialogHost);
+
+		// Start menu popup (or full-screen Metro Start Screen for Win 8.1).
+		const startMenu = this.buildStartMenuElement(theme);
+		startMenu.hidden = true;
+
+		// Modern overlays (Charms Bar + Metro Clock, Action Center, Quick Settings, Search Flyout).
+		this.charmsEl = null;
+		this.metroClockEl = null;
+		this.metroClockTimeEl = null;
+		this.metroClockDateEl = null;
+		this.actionCenterEl = null;
+		this.quickSettingsEl = null;
+		this.searchFlyoutEl = null;
+		this.searchInputEl = null;
+		this.activeSearchResultsEl = null;
+		this.clockDateEl = null;
+
+		const overlays: HTMLElement[] = [];
+		if (theme.chromeStyle === 'metro81' && theme.metro81) {
+			const { charms, metroClock } = this.buildCharmsOverlay(theme.metro81);
+			overlays.push(charms, metroClock);
+		}
+		if (theme.chromeStyle === 'fluent10' && theme.fluent10) {
+			const searchFlyout = this.buildWin10SearchFlyout(theme);
+			const actionCenter = this.buildActionCenterOverlay(theme.fluent10);
+			overlays.push(searchFlyout, actionCenter);
+		}
+		if (theme.chromeStyle === 'mica11' && theme.mica11) {
+			const quickSettings = this.buildQuickSettingsOverlay(theme.mica11);
+			overlays.push(quickSettings);
+		}
+
+		// Taskbar.
+		const taskbar = document.createElement('div');
+		taskbar.className = 'w32-kdesk-taskbar';
+
+		const startBtn = document.createElement('button');
+		startBtn.type = 'button';
+		startBtn.className = 'w32-kdesk-startbtn';
+		startBtn.dataset.role = 'start-trigger';
+		startBtn.setAttribute('aria-label', 'Start');
+		startBtn.setAttribute('aria-haspopup', 'true');
+		startBtn.setAttribute('aria-expanded', 'false');
+
+		if (theme.chromeStyle === 'aero7') {
+			startBtn.classList.add('w32-kdesk-startbtn--orb');
+			startBtn.appendChild(createIconImg(modernBrandIcon('win7-orb'), 'w32-kdesk-orb-img', 'Start'));
+		} else if (theme.chromeStyle === 'metro81') {
+			startBtn.classList.add('w32-kdesk-startbtn--metro');
+			startBtn.appendChild(createIconImg(modernBrandIcon('win8-flag'), 'w32-kdesk-brand-img', 'Start'));
+		} else if (theme.chromeStyle === 'fluent10') {
+			startBtn.classList.add('w32-kdesk-startbtn--fluent10');
+			startBtn.appendChild(createIconImg(modernBrandIcon('win10-flag'), 'w32-kdesk-brand-img', 'Start'));
+		} else if (theme.chromeStyle === 'mica11') {
+			startBtn.classList.add('w32-kdesk-startbtn--mica11');
+			startBtn.appendChild(createIconImg(modernBrandIcon('win11-logo'), 'w32-kdesk-brand-img', 'Start'));
+		} else {
+			const startIcon = createIconImg(xpIcon('start-here.png'), 'w32-kdesk-startbtn-icon');
+			const startLabel = document.createElement('span');
+			startLabel.className = 'w32-kdesk-startbtn-label';
+			startLabel.textContent = theme.startButtonText;
+			startBtn.append(startIcon, startLabel);
+		}
+
+		startBtn.addEventListener('click', (ev) => {
+			ev.stopPropagation();
+			this.toggleStartMenu();
+		});
+
+		const tasks = document.createElement('div');
+		tasks.className = 'w32-kdesk-tasks';
+
+		if (theme.chromeStyle === 'mica11') {
+			const leftSpacer = document.createElement('div');
+			leftSpacer.className = 'w32-kdesk-win11-left';
+
+			const centerDock = document.createElement('div');
+			centerDock.className = 'w32-kdesk-win11-center';
+			centerDock.appendChild(startBtn);
+
+			// Search pill
+			const searchPill = document.createElement('button');
+			searchPill.type = 'button';
+			searchPill.className = 'w32-kdesk-win11-searchpill';
+			searchPill.dataset.role = 'start-trigger';
+			searchPill.append(
+				createIconImg(modernFluentIcon('search'), 'w32-kdesk-fluent-icon', ''),
+				Object.assign(document.createElement('span'), { textContent: 'Search' }),
+			);
+			searchPill.addEventListener('click', (ev) => {
+				ev.stopPropagation();
+				this.openStartMenu();
+				const searchBox = this.startMenuEl?.querySelector<HTMLInputElement>('input[type="search"]');
+				searchBox?.focus();
+			});
+			centerDock.appendChild(searchPill);
+
+			// Task View
+			const taskViewBtn = document.createElement('button');
+			taskViewBtn.type = 'button';
+			taskViewBtn.className = 'w32-kdesk-superbar-btn';
+			taskViewBtn.title = 'Task View';
+			taskViewBtn.appendChild(
+				createIconImg(modernFluentIcon('window-multiple'), 'w32-kdesk-fluent-icon', 'Task View'),
+			);
+			taskViewBtn.addEventListener('click', () => this.launchApp('win2k-taskmgr'));
+			centerDock.appendChild(taskViewBtn);
+
+			// Widgets
+			const widgetsBtn = document.createElement('button');
+			widgetsBtn.type = 'button';
+			widgetsBtn.className = 'w32-kdesk-superbar-btn';
+			widgetsBtn.title = 'Widgets';
+			widgetsBtn.appendChild(createIconImg(modernFluentIcon('grid'), 'w32-kdesk-fluent-icon', 'Widgets'));
+			widgetsBtn.addEventListener('click', () => this.openStartMenu());
+			centerDock.appendChild(widgetsBtn);
+
+			// Pinned apps (File Explorer, Supermium, Terminal)
+			if (theme.pinnedTaskbarApps) {
+				for (const item of theme.pinnedTaskbarApps) {
+					const pBtn = document.createElement('button');
+					pBtn.type = 'button';
+					pBtn.className = 'w32-kdesk-superbar-btn';
+					pBtn.title = item.label;
+					pBtn.appendChild(createIconImg(item.iconUrl, 'w32-kdesk-superbar-icon', item.label));
+					pBtn.addEventListener('click', () => this.launchApp(item.appId));
+					centerDock.appendChild(pBtn);
+				}
+			}
+
+			centerDock.appendChild(tasks);
+			taskbar.append(leftSpacer, centerDock);
+		} else {
+			taskbar.appendChild(startBtn);
+
+			// Windows 10 interactive search box + Task View button
+			if (theme.chromeStyle === 'fluent10' && theme.fluent10) {
+				const searchWrap = document.createElement('div');
+				searchWrap.className = 'w32-kdesk-win10-search';
+
+				const searchIcon = createIconImg(modernFluentIcon('search'), 'w32-kdesk-win10-search-icon');
+				const searchInput = document.createElement('input');
+				searchInput.type = 'search';
+				searchInput.className = 'w32-kdesk-win10-search-input';
+				searchInput.placeholder = theme.fluent10.searchPlaceholder;
+				searchInput.setAttribute('aria-label', theme.fluent10.searchPlaceholder);
+
+				searchInput.addEventListener('focus', () => {
+					this.closeStartMenu();
+					this.closeActionCenter();
+					if (this.searchFlyoutEl) {
+						this.searchFlyoutEl.hidden = false;
+						this.renderSearchResultsInto(this.activeSearchResultsEl, searchInput.value);
+					}
+				});
+				searchInput.addEventListener('input', () => {
+					if (this.searchFlyoutEl) {
+						this.searchFlyoutEl.hidden = false;
+						this.renderSearchResultsInto(this.activeSearchResultsEl, searchInput.value);
+					}
+				});
+				searchInput.addEventListener('keydown', (ev) => {
+					if (ev.key === 'Enter') {
+						const matches = searchKernelStartApps(this._theme, searchInput.value);
+						if (matches[0]?.appId) {
+							this.launchApp(matches[0].appId);
+							searchInput.value = '';
+						} else if (matches[0]?.action) {
+							this.handleMenuAction(matches[0].action);
+							searchInput.value = '';
+						}
+					}
+				});
+
+				this.searchInputEl = searchInput;
+				searchWrap.append(searchIcon, searchInput);
+				taskbar.appendChild(searchWrap);
+
+				const taskViewBtn = document.createElement('button');
+				taskViewBtn.type = 'button';
+				taskViewBtn.className = 'w32-kdesk-superbar-btn';
+				taskViewBtn.title = 'Task View';
+				taskViewBtn.appendChild(
+					createIconImg(modernFluentIcon('window-multiple'), 'w32-kdesk-fluent-icon', 'Task View'),
+				);
+				taskViewBtn.addEventListener('click', () => this.launchApp('win2k-taskmgr'));
+				taskbar.appendChild(taskViewBtn);
+			}
+
+			// Classic Quick Launch
+			if (theme.hasQuickLaunch && theme.quickLaunch.length > 0) {
+				const ql = document.createElement('div');
+				ql.className = 'w32-kdesk-quicklaunch';
+				for (const item of theme.quickLaunch) {
+					const qBtn = document.createElement('button');
+					qBtn.type = 'button';
+					qBtn.className = 'w32-kdesk-qlbtn';
+					qBtn.title = item.label;
+					qBtn.appendChild(createIconImg(item.iconUrl, '', item.label));
+					qBtn.addEventListener('click', () => this.launchApp(item.appId));
+					ql.appendChild(qBtn);
+				}
+				taskbar.appendChild(ql);
+			}
+
+			// Modern Superbar / Pinned Taskbar Icons (Win 7 / Win 8.1 / Win 10)
+			if (theme.pinnedTaskbarApps && theme.pinnedTaskbarApps.length > 0) {
+				const pinned = document.createElement('div');
+				pinned.className = 'w32-kdesk-superbar';
+				for (const item of theme.pinnedTaskbarApps) {
+					const pBtn = document.createElement('button');
+					pBtn.type = 'button';
+					pBtn.className = 'w32-kdesk-superbar-btn';
+					pBtn.title = item.label;
+					pBtn.appendChild(createIconImg(item.iconUrl, 'w32-kdesk-superbar-icon', item.label));
+					pBtn.addEventListener('click', () => this.launchApp(item.appId));
+					pinned.appendChild(pBtn);
+				}
+				taskbar.appendChild(pinned);
+			}
+
+			taskbar.appendChild(tasks);
+		}
+
+		// System tray.
+		const tray = document.createElement('div');
+		tray.className = 'w32-kdesk-tray';
+
+		const hwBadge = document.createElement('span');
+		hwBadge.className = 'w32-kdesk-hwbadge';
+		tray.appendChild(hwBadge);
+
+		if (theme.chromeStyle === 'mica11') {
+			const chevron = document.createElement('button');
+			chevron.type = 'button';
+			chevron.className = 'w32-kdesk-tray-btn';
+			chevron.title = 'Show hidden icons';
+			chevron.textContent = '^';
+			tray.appendChild(chevron);
+
+			const qsBtn = document.createElement('button');
+			qsBtn.type = 'button';
+			qsBtn.className = 'w32-kdesk-qs-pill';
+			qsBtn.dataset.role = 'quick-settings-trigger';
+			qsBtn.title = 'Quick Settings';
+			qsBtn.append(
+				createIconImg(modernFluentIcon('wifi'), 'w32-kdesk-tray-icon', 'Wi-Fi'),
+				createIconImg(modernFluentIcon('speaker'), 'w32-kdesk-tray-icon', 'Volume'),
+				createIconImg(modernFluentIcon('battery'), 'w32-kdesk-tray-icon', 'Battery'),
+			);
+			qsBtn.addEventListener('click', (ev) => {
+				ev.stopPropagation();
+				this.toggleQuickSettings();
+			});
+			tray.appendChild(qsBtn);
+		}
+
+		const clockWrap = document.createElement('div');
+		clockWrap.className = isModernChrome(theme.chromeStyle)
+			? 'w32-kdesk-clock-stack'
+			: 'w32-kdesk-clock-inline';
+
+		const clock = document.createElement('span');
+		clock.className = 'w32-kdesk-clock';
+		clockWrap.appendChild(clock);
+
+		if (isModernChrome(theme.chromeStyle)) {
+			const clockDate = document.createElement('span');
+			clockDate.className = 'w32-kdesk-clock-date';
+			clockWrap.appendChild(clockDate);
+			this.clockDateEl = clockDate;
+		}
+		tray.appendChild(clockWrap);
+
+		if (theme.chromeStyle === 'metro81') {
+			const charmsBtn = document.createElement('button');
+			charmsBtn.type = 'button';
+			charmsBtn.className = 'w32-kdesk-tray-btn';
+			charmsBtn.dataset.role = 'charms-trigger';
+			charmsBtn.title = 'Open Charms Bar';
+			charmsBtn.textContent = 'Charms';
+			charmsBtn.addEventListener('click', (ev) => {
+				ev.stopPropagation();
+				this.toggleCharmsBar();
+			});
+			tray.appendChild(charmsBtn);
+		}
+
+		if (theme.chromeStyle === 'fluent10') {
+			const acBtn = document.createElement('button');
+			acBtn.type = 'button';
+			acBtn.className = 'w32-kdesk-tray-btn';
+			acBtn.dataset.role = 'action-center-trigger';
+			acBtn.title = 'Action Center';
+			acBtn.appendChild(createIconImg(modernFluentIcon('bell'), 'w32-kdesk-tray-icon', 'Action Center'));
+			acBtn.addEventListener('click', (ev) => {
+				ev.stopPropagation();
+				this.toggleActionCenter();
+			});
+			tray.appendChild(acBtn);
+		}
+
+		taskbar.appendChild(tray);
+
+		// Aero Peek / Show Desktop sliver (Win 7 / Win 10 / Win 11).
+		if (
+			theme.chromeStyle === 'aero7' ||
+			theme.chromeStyle === 'fluent10' ||
+			theme.chromeStyle === 'mica11'
+		) {
+			const peek = document.createElement('button');
+			peek.type = 'button';
+			peek.className =
+				theme.chromeStyle === 'aero7'
+					? 'w32-kdesk-peek w32-kdesk-peek--aero7'
+					: 'w32-kdesk-peek w32-kdesk-peek--sliver';
+			peek.dataset.role = 'aero-peek';
+			peek.title = theme.chromeStyle === 'aero7' ? 'Show desktop (Aero Peek)' : 'Show desktop';
+			peek.setAttribute('aria-label', 'Show desktop');
+			peek.addEventListener('mouseenter', () => {
+				if (theme.chromeStyle === 'aero7') this.setAeroPeek(true);
+			});
+			peek.addEventListener('mouseleave', () => {
+				if (theme.chromeStyle === 'aero7') this.setAeroPeek(false);
+			});
+			peek.addEventListener('click', (ev) => {
+				ev.stopPropagation();
+				this.toggleShowDesktop();
+			});
+			taskbar.appendChild(peek);
+		}
+
+		root.append(surface, startMenu, ...overlays, taskbar);
+
+		this.container.innerHTML = '';
+		this.container.appendChild(root);
+
+		this.rootEl = root;
+		this.surfaceEl = surface;
+		this.iconsEl = iconsGrid;
+		this.marqueeEl = marquee;
+		this.dialogHostEl = dialogHost;
+		this.startMenuEl = startMenu;
+		this.startButtonEl = startBtn;
+		this.tasksEl = tasks;
+		this.hwBadgeEl = hwBadge;
+		this.clockEl = clock;
+
+		this.updateHardwareBadge();
+		this.updateClock();
+		this.renderTasks();
+	}
+
+	private buildStartMenuElement(theme: KernelOsTheme): HTMLDivElement {
+		const menu = document.createElement('div');
+		menu.setAttribute('role', 'menu');
+
+		if (theme.startMenuLayout === 'aero7' && theme.aero7) {
+			return this.buildAero7StartMenu(menu, theme, theme.aero7);
+		}
+		if (theme.startMenuLayout === 'metro81' && theme.metro81) {
+			return this.buildMetro81StartScreen(menu, theme.metro81);
+		}
+		if (theme.startMenuLayout === 'fluent10' && theme.fluent10) {
+			return this.buildFluent10StartMenu(menu, theme, theme.fluent10);
+		}
+		if (theme.startMenuLayout === 'mica11' && theme.mica11) {
+			return this.buildMica11StartMenu(menu, theme, theme.mica11);
+		}
+
+		menu.className =
+			theme.startMenuLayout === 'xpTwoColumn'
+				? 'w32-kdesk-startmenu w32-kdesk-startmenu--xp'
+				: 'w32-kdesk-startmenu w32-kdesk-startmenu--classic';
+
+		if (theme.startMenuLayout === 'xpTwoColumn') {
+			const header = document.createElement('div');
+			header.className = 'w32-kdesk-xp-header';
+
+			const avatar = createIconImg(xpIcon('system-users.png'), 'w32-kdesk-xp-avatar');
+			const userSpan = document.createElement('span');
+			userSpan.className = 'w32-kdesk-xp-user';
+			userSpan.textContent = this.userName;
+			header.append(avatar, userSpan);
+
+			const body = document.createElement('div');
+			body.className = 'w32-kdesk-xp-body';
+
+			const leftCol = document.createElement('div');
+			leftCol.className = 'w32-kdesk-xp-left';
+			this.appendMenuEntries(leftCol, theme.xpPinnedApps ?? theme.startMenu);
+
+			const rightCol = document.createElement('div');
+			rightCol.className = 'w32-kdesk-xp-right';
+			this.appendMenuEntries(rightCol, theme.xpPlaces ?? []);
+
+			body.append(leftCol, rightCol);
+
+			const footer = document.createElement('div');
+			footer.className = 'w32-kdesk-xp-footer';
+
+			const logOffBtn = document.createElement('button');
+			logOffBtn.type = 'button';
+			logOffBtn.className = 'w32-kdesk-xp-footerbtn';
+			logOffBtn.innerHTML = `<img src="${xpIcon('system-log-out.png')}" alt="" /><span>Log Off</span>`;
+			logOffBtn.addEventListener('click', () => this.handleMenuAction('logoff'));
+
+			const shutBtn = document.createElement('button');
+			shutBtn.type = 'button';
+			shutBtn.className = 'w32-kdesk-xp-footerbtn';
+			shutBtn.innerHTML = `<img src="${xpIcon('system-shutdown.png')}" alt="" /><span>Turn Off Computer</span>`;
+			shutBtn.addEventListener('click', () => this.handleMenuAction('shutdown'));
+
+			footer.append(logOffBtn, shutBtn);
+			menu.append(header, body, footer);
+			return menu;
+		}
+
+		// Classic 95 / 98 / ME / NT4 / 2000 layout with vertical side banner.
+		const banner = document.createElement('div');
+		banner.className = 'w32-kdesk-classic-banner';
+		const bannerText = document.createElement('span');
+		bannerText.className = 'w32-kdesk-classic-banner-text';
+		bannerText.textContent = theme.startBannerText;
+		banner.appendChild(bannerText);
+
+		const list = document.createElement('div');
+		list.className = 'w32-kdesk-classic-list';
+		this.appendMenuEntries(list, theme.startMenu);
+
+		menu.append(banner, list);
+		return menu;
+	}
+
+	private buildAero7StartMenu(
+		menu: HTMLDivElement,
+		theme: KernelOsTheme,
+		cfg: KernelAero7Config,
+	): HTMLDivElement {
+		menu.className = 'w32-kdesk-startmenu w32-kdesk-startmenu--aero7';
+
+		const leftCol = document.createElement('div');
+		leftCol.className = 'w32-kdesk-aero7-left';
+
+		const appsPane = document.createElement('div');
+		appsPane.className = 'w32-kdesk-aero7-apps';
+		this.appendMenuEntries(appsPane, cfg.pinnedApps);
+
+		const searchWrap = document.createElement('div');
+		searchWrap.className = 'w32-kdesk-aero7-search';
+		const searchInput = document.createElement('input');
+		searchInput.type = 'search';
+		searchInput.className = 'w32-kdesk-aero7-search-input';
+		searchInput.placeholder = cfg.searchPlaceholder;
+		searchInput.setAttribute('aria-label', cfg.searchPlaceholder);
+		const searchIcon = createIconImg(modernFluentIcon('search'), 'w32-kdesk-aero7-search-icon');
+
+		searchInput.addEventListener('input', () => {
+			const q = searchInput.value.trim();
+			appsPane.innerHTML = '';
+			if (!q) {
+				this.appendMenuEntries(appsPane, cfg.pinnedApps);
+			} else {
+				const matches = searchKernelStartApps(theme, q);
+				if (matches.length === 0) {
+					const empty = document.createElement('div');
+					empty.className = 'w32-kdesk-search-empty';
+					empty.textContent = 'No items match your search.';
+					appsPane.appendChild(empty);
+				} else {
+					this.appendMenuEntries(appsPane, matches.slice(0, 10));
+				}
+			}
+		});
+
+		searchWrap.append(searchInput, searchIcon);
+		leftCol.append(appsPane, searchWrap);
+
+		const rightCol = document.createElement('div');
+		rightCol.className = 'w32-kdesk-aero7-right';
+
+		const avatarFrame = document.createElement('div');
+		avatarFrame.className = 'w32-kdesk-aero7-avatar';
+		avatarFrame.appendChild(createIconImg(modernColorIcon('person'), 'w32-kdesk-aero7-avatar-img'));
+
+		const placesList = document.createElement('div');
+		placesList.className = 'w32-kdesk-aero7-places';
+		const placesWithUser = cfg.places.map((p, idx) =>
+			idx === 0 ? { ...p, label: this.userName } : p,
+		);
+		this.appendMenuEntries(placesList, placesWithUser);
+
+		// Shut down split button
+		const powerWrap = document.createElement('div');
+		powerWrap.className = 'w32-kdesk-aero7-power';
+
+		const shutBtn = document.createElement('button');
+		shutBtn.type = 'button';
+		shutBtn.className = 'w32-kdesk-aero7-shutbtn';
+		shutBtn.textContent = cfg.shutdownLabel;
+		shutBtn.addEventListener('click', () => this.handleMenuAction('shutdown'));
+
+		const splitBtn = document.createElement('button');
+		splitBtn.type = 'button';
+		splitBtn.className = 'w32-kdesk-aero7-splitbtn';
+		splitBtn.title = 'More power options';
+		splitBtn.textContent = '>';
+
+		const powerPopup = document.createElement('div');
+		powerPopup.className = 'w32-kdesk-aero7-powermenu';
+		powerPopup.hidden = true;
+		for (const item of [
+			{ label: 'Log off', action: 'logoff' as const },
+			{ label: 'Restart', action: 'shutdown' as const },
+			{ label: 'Shut down', action: 'shutdown' as const },
+		]) {
+			const opt = document.createElement('button');
+			opt.type = 'button';
+			opt.className = 'w32-kdesk-menuitem';
+			opt.textContent = item.label;
+			opt.addEventListener('click', () => {
+				powerPopup.hidden = true;
+				this.handleMenuAction(item.action);
+			});
+			powerPopup.appendChild(opt);
+		}
+		splitBtn.addEventListener('click', (ev) => {
+			ev.stopPropagation();
+			powerPopup.hidden = !powerPopup.hidden;
+		});
+
+		powerWrap.append(shutBtn, splitBtn, powerPopup);
+		rightCol.append(avatarFrame, placesList, powerWrap);
+
+		menu.append(leftCol, rightCol);
+		return menu;
+	}
+
+	private buildMetro81StartScreen(
+		menu: HTMLDivElement,
+		cfg: KernelMetro81Config,
+	): HTMLDivElement {
+		menu.className = 'w32-kdesk-startmenu w32-kdesk-startmenu--metro81';
+
+		const header = document.createElement('div');
+		header.className = 'w32-kdesk-metro81-header';
+
+		const title = document.createElement('div');
+		title.className = 'w32-kdesk-metro81-title';
+		title.textContent = 'Start';
+
+		const userBox = document.createElement('div');
+		userBox.className = 'w32-kdesk-metro81-user';
+		const userNameEl = document.createElement('span');
+		userNameEl.textContent = this.userName;
+		const userImg = createIconImg(modernColorIcon('person'), 'w32-kdesk-metro81-avatar');
+		const powerBtn = document.createElement('button');
+		powerBtn.type = 'button';
+		powerBtn.className = 'w32-kdesk-metro81-power';
+		powerBtn.title = 'Power';
+		powerBtn.appendChild(createIconImg(modernFluentIcon('power'), 'w32-kdesk-fluent-icon', 'Power'));
+		powerBtn.addEventListener('click', () => this.handleMenuAction('shutdown'));
+		userBox.append(userNameEl, userImg, powerBtn);
+
+		header.append(title, userBox);
+
+		const grid = document.createElement('div');
+		grid.className = 'w32-kdesk-metro81-grid';
+
+		for (const tile of cfg.tiles) {
+			const tileBtn = document.createElement('button');
+			tileBtn.type = 'button';
+			tileBtn.className = `w32-kdesk-metro-tile w32-kdesk-metro-tile--${tile.size}`;
+			tileBtn.style.backgroundColor = tile.color;
+			tileBtn.dataset.tileId = tile.id;
+
+			const icon = createIconImg(tile.iconUrl, 'w32-kdesk-metro-tile-icon');
+			const label = document.createElement('span');
+			label.className = 'w32-kdesk-metro-tile-label';
+			label.textContent = tile.label;
+			tileBtn.append(icon, label);
+
+			if (tile.subtitle) {
+				const sub = document.createElement('span');
+				sub.className = 'w32-kdesk-metro-tile-sub';
+				sub.textContent = tile.subtitle;
+				tileBtn.appendChild(sub);
+			}
+
+			tileBtn.addEventListener('click', () => {
+				if (tile.action === 'desktop') {
+					this.closeStartMenu();
+				} else if (tile.action) {
+					this.handleMenuAction(tile.action);
+				} else if (tile.appId) {
+					this.launchApp(tile.appId);
+				}
+			});
+			grid.appendChild(tileBtn);
+		}
+
+		menu.append(header, grid);
+		return menu;
+	}
+
+	private buildCharmsOverlay(cfg: KernelMetro81Config): {
+		charms: HTMLDivElement;
+		metroClock: HTMLDivElement;
+	} {
+		const charms = document.createElement('div');
+		charms.className = 'w32-kdesk-charms';
+		charms.hidden = true;
+
+		const charmIcons: Record<string, string> = {
+			Search: modernFluentIcon('search'),
+			Share: modernColorIcon('globe'),
+			Start: modernBrandIcon('win8-flag'),
+			Devices: modernColorIcon('computer'),
+			Settings: modernFluentIcon('settings'),
+		};
+
+		for (const name of cfg.charms) {
+			const btn = document.createElement('button');
+			btn.type = 'button';
+			btn.className = 'w32-kdesk-charm-btn';
+			btn.dataset.charm = name.toLowerCase();
+			btn.append(
+				createIconImg(charmIcons[name] ?? modernColorIcon('apps'), 'w32-kdesk-charm-icon'),
+				Object.assign(document.createElement('span'), { textContent: name }),
+			);
+			btn.addEventListener('click', () => {
+				this.closeCharmsBar();
+				if (name === 'Start') {
+					this.toggleStartMenu();
+				} else if (name === 'Search') {
+					this.showRunDialog();
+				} else if (name === 'Settings') {
+					this.launchApp('win2k-regedit');
+				} else if (name === 'Devices') {
+					this.launchApp('winxp-dxdiag');
+				} else if (name === 'Share') {
+					this.showHelpDialog();
+				}
+			});
+			charms.appendChild(btn);
+		}
+
+		const metroClock = document.createElement('div');
+		metroClock.className = 'w32-kdesk-metro-clock';
+		metroClock.hidden = true;
+
+		const timeEl = document.createElement('div');
+		timeEl.className = 'w32-kdesk-metro-clock-time';
+		const dateEl = document.createElement('div');
+		dateEl.className = 'w32-kdesk-metro-clock-date';
+		metroClock.append(timeEl, dateEl);
+
+		this.charmsEl = charms;
+		this.metroClockEl = metroClock;
+		this.metroClockTimeEl = timeEl;
+		this.metroClockDateEl = dateEl;
+		return { charms, metroClock };
+	}
+
+	private buildFluent10StartMenu(
+		menu: HTMLDivElement,
+		theme: KernelOsTheme,
+		cfg: KernelFluent10Config,
+	): HTMLDivElement {
+		menu.className = 'w32-kdesk-startmenu w32-kdesk-startmenu--fluent10';
+
+		// Left slim rail (User, Documents, Pictures, Settings, Power)
+		const rail = document.createElement('div');
+		rail.className = 'w32-kdesk-win10-rail';
+		const railItems: Array<{ label: string; icon: string; onClick: () => void }> = [
+			{
+				label: this.userName,
+				icon: modernFluentIcon('person'),
+				onClick: () => this.launchApp('winxp-explorer'),
+			},
+			{
+				label: 'Documents',
+				icon: modernColorIcon('document'),
+				onClick: () => this.launchApp('winxp-explorer'),
+			},
+			{
+				label: 'Pictures',
+				icon: modernColorIcon('image'),
+				onClick: () => this.launchApp('winxp-mspaint'),
+			},
+			{
+				label: 'Settings',
+				icon: modernFluentIcon('settings'),
+				onClick: () => this.launchApp('win2k-regedit'),
+			},
+			{
+				label: 'Power',
+				icon: modernFluentIcon('power'),
+				onClick: () => this.handleMenuAction('shutdown'),
+			},
+		];
+		for (const item of railItems) {
+			const btn = document.createElement('button');
+			btn.type = 'button';
+			btn.className = 'w32-kdesk-win10-rail-btn';
+			btn.title = item.label;
+			btn.appendChild(createIconImg(item.icon, 'w32-kdesk-fluent-icon', item.label));
+			btn.addEventListener('click', item.onClick);
+			rail.appendChild(btn);
+		}
+
+		// Middle alphabetical All Apps list
+		const allApps = document.createElement('div');
+		allApps.className = 'w32-kdesk-win10-allapps';
+		const entries = collectSearchableEntries(theme);
+		let lastLetter = '';
+		for (const entry of entries) {
+			const letter = (entry.label[0] ?? '#').toUpperCase();
+			if (letter !== lastLetter) {
+				lastLetter = letter;
+				const header = document.createElement('div');
+				header.className = 'w32-kdesk-win10-alpha';
+				header.textContent = letter;
+				allApps.appendChild(header);
+			}
+			const btn = document.createElement('button');
+			btn.type = 'button';
+			btn.className = 'w32-kdesk-menuitem';
+			if (entry.iconUrl) {
+				btn.appendChild(createIconImg(entry.iconUrl, 'w32-kdesk-menuitem-icon'));
+			}
+			const lbl = document.createElement('span');
+			lbl.className = 'w32-kdesk-menuitem-label';
+			lbl.textContent = entry.label;
+			btn.appendChild(lbl);
+			btn.addEventListener('click', () => {
+				if (entry.action) this.handleMenuAction(entry.action);
+				else if (entry.appId) this.launchApp(entry.appId);
+			});
+			allApps.appendChild(btn);
+		}
+
+		// Right Live Tiles grid (Productivity & Explore groups)
+		const tilesCol = document.createElement('div');
+		tilesCol.className = 'w32-kdesk-win10-tiles';
+		for (const group of cfg.tileGroups) {
+			const groupEl = document.createElement('div');
+			groupEl.className = 'w32-kdesk-win10-tilegroup';
+			const heading = document.createElement('div');
+			heading.className = 'w32-kdesk-win10-tilegroup-title';
+			heading.textContent = group.title;
+			groupEl.appendChild(heading);
+
+			const grid = document.createElement('div');
+			grid.className = 'w32-kdesk-win10-tilegrid';
+			for (const tile of group.tiles) {
+				const tileBtn = document.createElement('button');
+				tileBtn.type = 'button';
+				tileBtn.className = `w32-kdesk-win10-tile w32-kdesk-win10-tile--${tile.size}`;
+				tileBtn.style.backgroundColor = tile.color;
+				tileBtn.append(
+					createIconImg(tile.iconUrl, 'w32-kdesk-win10-tile-icon'),
+					Object.assign(document.createElement('span'), {
+						className: 'w32-kdesk-win10-tile-label',
+						textContent: tile.label,
+					}),
+				);
+				tileBtn.addEventListener('click', () => {
+					if (tile.appId) this.launchApp(tile.appId);
+				});
+				grid.appendChild(tileBtn);
+			}
+			groupEl.appendChild(grid);
+			tilesCol.appendChild(groupEl);
+		}
+
+		menu.append(rail, allApps, tilesCol);
+		return menu;
+	}
+
+	private buildWin10SearchFlyout(theme: KernelOsTheme): HTMLDivElement {
+		const flyout = document.createElement('div');
+		flyout.className = 'w32-kdesk-search-flyout';
+		flyout.hidden = true;
+
+		const header = document.createElement('div');
+		header.className = 'w32-kdesk-search-flyout-header';
+		header.textContent = 'Best match';
+
+		const list = document.createElement('div');
+		list.className = 'w32-kdesk-search-flyout-list';
+
+		flyout.append(header, list);
+		this.searchFlyoutEl = flyout;
+		this.activeSearchResultsEl = list;
+		this.renderSearchResultsInto(list, '', theme);
+		return flyout;
+	}
+
+	private renderSearchResultsInto(
+		container: HTMLDivElement | null,
+		query: string,
+		themeOverride?: KernelOsTheme,
+	): void {
+		if (!container) return;
+		const theme = themeOverride ?? this._theme;
+		const matches = searchKernelStartApps(theme, query).slice(0, 8);
+		container.innerHTML = '';
+		if (matches.length === 0) {
+			const empty = document.createElement('div');
+			empty.className = 'w32-kdesk-search-empty';
+			empty.textContent = 'No apps found.';
+			container.appendChild(empty);
+			return;
+		}
+		for (const entry of matches) {
+			const btn = document.createElement('button');
+			btn.type = 'button';
+			btn.className = 'w32-kdesk-menuitem';
+			if (entry.iconUrl) {
+				btn.appendChild(createIconImg(entry.iconUrl, 'w32-kdesk-menuitem-icon'));
+			}
+			const lbl = document.createElement('span');
+			lbl.className = 'w32-kdesk-menuitem-label';
+			lbl.textContent = entry.label;
+			btn.appendChild(lbl);
+			btn.addEventListener('click', () => {
+				if (entry.action) this.handleMenuAction(entry.action);
+				else if (entry.appId) this.launchApp(entry.appId);
+			});
+			container.appendChild(btn);
+		}
+	}
+
+	private buildActionCenterOverlay(cfg: KernelFluent10Config): HTMLDivElement {
+		const panel = document.createElement('div');
+		panel.className = 'w32-kdesk-actioncenter';
+		panel.hidden = true;
+
+		const header = document.createElement('div');
+		header.className = 'w32-kdesk-ac-header';
+		header.textContent = 'Action Center';
+
+		const notes = document.createElement('div');
+		notes.className = 'w32-kdesk-ac-notes';
+		notes.textContent = 'No new notifications';
+
+		const qaGrid = document.createElement('div');
+		qaGrid.className = 'w32-kdesk-ac-grid';
+
+		for (const name of cfg.quickActions) {
+			const tile = document.createElement('button');
+			tile.type = 'button';
+			tile.className = 'w32-kdesk-ac-tile';
+			if (name === 'Network') tile.classList.add('is-active');
+			tile.textContent = name;
+			tile.addEventListener('click', () => {
+				if (name === 'All settings') {
+					this.launchApp('win2k-regedit');
+				} else {
+					tile.classList.toggle('is-active');
+				}
+			});
+			qaGrid.appendChild(tile);
+		}
+
+		panel.append(header, notes, qaGrid);
+		this.actionCenterEl = panel;
+		return panel;
+	}
+
+	private buildMica11StartMenu(
+		menu: HTMLDivElement,
+		theme: KernelOsTheme,
+		cfg: KernelMica11Config,
+	): HTMLDivElement {
+		menu.className = 'w32-kdesk-startmenu w32-kdesk-startmenu--mica11';
+
+		// Top search bar
+		const searchBar = document.createElement('div');
+		searchBar.className = 'w32-kdesk-win11-startsearch';
+		const searchIcon = createIconImg(modernFluentIcon('search'), 'w32-kdesk-fluent-icon');
+		const searchInput = document.createElement('input');
+		searchInput.type = 'search';
+		searchInput.className = 'w32-kdesk-win11-startsearch-input';
+		searchInput.placeholder = cfg.searchPlaceholder;
+		searchInput.setAttribute('aria-label', cfg.searchPlaceholder);
+		searchBar.append(searchIcon, searchInput);
+
+		// Pinned 6-column app grid
+		const pinnedSection = document.createElement('div');
+		pinnedSection.className = 'w32-kdesk-win11-section';
+		const pinnedHeader = document.createElement('div');
+		pinnedHeader.className = 'w32-kdesk-win11-section-title';
+		pinnedHeader.textContent = 'Pinned';
+		const pinnedGrid = document.createElement('div');
+		pinnedGrid.className = 'w32-kdesk-win11-pinned';
+
+		const renderPinned = (apps: readonly KernelStartMenuEntry[]): void => {
+			pinnedGrid.innerHTML = '';
+			for (const app of apps) {
+				const btn = document.createElement('button');
+				btn.type = 'button';
+				btn.className = 'w32-kdesk-win11-app';
+				if (app.iconUrl) {
+					btn.appendChild(createIconImg(app.iconUrl, 'w32-kdesk-win11-app-icon'));
+				}
+				const lbl = document.createElement('span');
+				lbl.className = 'w32-kdesk-win11-app-label';
+				lbl.textContent = app.label;
+				btn.appendChild(lbl);
+				btn.addEventListener('click', () => {
+					if (app.action) this.handleMenuAction(app.action);
+					else if (app.appId) this.launchApp(app.appId);
+				});
+				pinnedGrid.appendChild(btn);
+			}
+		};
+		renderPinned(cfg.pinnedApps);
+
+		searchInput.addEventListener('input', () => {
+			const q = searchInput.value.trim();
+			if (!q) {
+				pinnedHeader.textContent = 'Pinned';
+				renderPinned(cfg.pinnedApps);
+			} else {
+				pinnedHeader.textContent = 'Search results';
+				renderPinned(searchKernelStartApps(theme, q).slice(0, 12));
+			}
+		});
+
+		pinnedSection.append(pinnedHeader, pinnedGrid);
+
+		// Recommended section
+		const recSection = document.createElement('div');
+		recSection.className = 'w32-kdesk-win11-section';
+		const recHeader = document.createElement('div');
+		recHeader.className = 'w32-kdesk-win11-section-title';
+		recHeader.textContent = 'Recommended';
+		const recGrid = document.createElement('div');
+		recGrid.className = 'w32-kdesk-win11-recommended';
+
+		for (const item of cfg.recommended) {
+			const btn = document.createElement('button');
+			btn.type = 'button';
+			btn.className = 'w32-kdesk-win11-rec-item';
+			btn.appendChild(createIconImg(item.iconUrl, 'w32-kdesk-win11-rec-icon'));
+			const meta = document.createElement('span');
+			meta.className = 'w32-kdesk-win11-rec-meta';
+			const titleEl = document.createElement('span');
+			titleEl.className = 'w32-kdesk-win11-rec-title';
+			titleEl.textContent = item.label;
+			const subEl = document.createElement('span');
+			subEl.className = 'w32-kdesk-win11-rec-sub';
+			subEl.textContent = item.subtitle;
+			meta.append(titleEl, subEl);
+			btn.appendChild(meta);
+			btn.addEventListener('click', () => this.launchApp(item.appId));
+			recGrid.appendChild(btn);
+		}
+		recSection.append(recHeader, recGrid);
+
+		// Bottom User + Power bar
+		const footer = document.createElement('div');
+		footer.className = 'w32-kdesk-win11-footer';
+
+		const userBtn = document.createElement('button');
+		userBtn.type = 'button';
+		userBtn.className = 'w32-kdesk-win11-userbtn';
+		userBtn.append(
+			createIconImg(modernColorIcon('person'), 'w32-kdesk-win11-user-avatar'),
+			Object.assign(document.createElement('span'), { textContent: this.userName }),
+		);
+		userBtn.addEventListener('click', () => this.launchApp('winxp-explorer'));
+
+		const powerBtn = document.createElement('button');
+		powerBtn.type = 'button';
+		powerBtn.className = 'w32-kdesk-win11-powerbtn';
+		powerBtn.title = 'Power';
+		powerBtn.appendChild(createIconImg(modernFluentIcon('power'), 'w32-kdesk-fluent-icon', 'Power'));
+		powerBtn.addEventListener('click', () => this.handleMenuAction('shutdown'));
+
+		footer.append(userBtn, powerBtn);
+		menu.append(searchBar, pinnedSection, recSection, footer);
+		return menu;
+	}
+
+	private buildQuickSettingsOverlay(cfg: KernelMica11Config): HTMLDivElement {
+		const panel = document.createElement('div');
+		panel.className = 'w32-kdesk-quicksettings';
+		panel.hidden = true;
+
+		const toggles = document.createElement('div');
+		toggles.className = 'w32-kdesk-qs-grid';
+		for (const name of cfg.quickSettingsToggles) {
+			const btn = document.createElement('button');
+			btn.type = 'button';
+			btn.className = 'w32-kdesk-qs-toggle';
+			if (name === 'Wi-Fi' || name === 'Bluetooth') btn.classList.add('is-active');
+			btn.textContent = name;
+			btn.addEventListener('click', () => btn.classList.toggle('is-active'));
+			toggles.appendChild(btn);
+		}
+
+		const sliders = document.createElement('div');
+		sliders.className = 'w32-kdesk-qs-sliders';
+
+		const addSlider = (labelText: string, initial: number): void => {
+			const row = document.createElement('label');
+			row.className = 'w32-kdesk-qs-slider-row';
+			const lbl = document.createElement('span');
+			lbl.className = 'w32-kdesk-qs-slider-label';
+			lbl.textContent = labelText;
+			const input = document.createElement('input');
+			input.type = 'range';
+			input.min = '0';
+			input.max = '100';
+			input.value = String(initial);
+			input.className = 'w32-kdesk-qs-slider';
+			const val = document.createElement('span');
+			val.className = 'w32-kdesk-qs-slider-val';
+			val.textContent = `${initial}%`;
+			input.addEventListener('input', () => {
+				val.textContent = `${input.value}%`;
+			});
+			row.append(lbl, input, val);
+			sliders.appendChild(row);
+		};
+
+		addSlider('Brightness', 85);
+		addSlider('Volume', 70);
+
+		const footer = document.createElement('div');
+		footer.className = 'w32-kdesk-qs-footer';
+		footer.textContent = 'Battery 96% | Connected';
+
+		panel.append(toggles, sliders, footer);
+		this.quickSettingsEl = panel;
+		return panel;
+	}
+
+	private appendMenuEntries(parent: HTMLElement, entries: readonly KernelStartMenuEntry[]): void {
+		for (const entry of entries) {
+			if (entry.separatorBefore) {
+				const sep = document.createElement('div');
+				sep.className = 'w32-kdesk-menu-sep';
+				parent.appendChild(sep);
+			}
+
+			const itemWrap = document.createElement('div');
+			itemWrap.className = 'w32-kdesk-menuitem-wrap';
+
+			const btn = document.createElement('button');
+			btn.type = 'button';
+			btn.className = 'w32-kdesk-menuitem';
+			btn.setAttribute('role', 'menuitem');
+
+			if (entry.iconUrl) {
+				const img = document.createElement('img');
+				img.className = 'w32-kdesk-menuitem-icon';
+				img.src = entry.iconUrl;
+				img.alt = '';
+				img.draggable = false;
+				btn.appendChild(img);
+			}
+
+			const lbl = document.createElement('span');
+			lbl.className = 'w32-kdesk-menuitem-label';
+			lbl.textContent = entry.label;
+			btn.appendChild(lbl);
+
+			if (entry.children && entry.children.length > 0) {
+				const arrow = document.createElement('span');
+				arrow.className = 'w32-kdesk-menuitem-arrow';
+				arrow.textContent = '>';
+				btn.appendChild(arrow);
+
+				const submenu = document.createElement('div');
+				submenu.className = 'w32-kdesk-submenu';
+				this.appendMenuEntries(submenu, entry.children);
+
+				itemWrap.classList.add('has-children');
+				btn.addEventListener('click', (ev) => {
+					ev.stopPropagation();
+					itemWrap.classList.toggle('is-subopen');
+				});
+				itemWrap.append(btn, submenu);
+			} else {
+				btn.addEventListener('click', (ev) => {
+					ev.stopPropagation();
+					if (entry.action) {
+						this.handleMenuAction(entry.action);
+					} else if (entry.appId) {
+						this.launchApp(entry.appId);
+					}
+				});
+				itemWrap.appendChild(btn);
+			}
+
+			parent.appendChild(itemWrap);
+		}
+	}
+
+	private handleMenuAction(action: KernelStartMenuAction): void {
+		this.closeStartMenu();
+		if (action === 'run') {
+			this.showRunDialog();
+		} else if (action === 'help' || action === 'about') {
+			this.showHelpDialog();
+		} else if (action === 'shutdown' || action === 'logoff') {
+			this.showShutdownDialog(action);
+		}
+	}
+
+	private showRunDialog(): void {
+		if (!this.dialogHostEl) return;
+		this.dialogHostEl.innerHTML = '';
+
+		const dlg = document.createElement('div');
+		dlg.className = 'w32-kdesk-dialog';
+		dlg.setAttribute('role', 'dialog');
+
+		const titlebar = document.createElement('div');
+		titlebar.className = 'w32-kdesk-dialog-title';
+		titlebar.textContent = 'Run';
+
+		const body = document.createElement('div');
+		body.className = 'w32-kdesk-dialog-body';
+
+		const msg = document.createElement('p');
+		msg.textContent =
+			'Type the name of a program or Win32 command (notepad, calc, mspaint, cmd, winver) and the JS/TS NT kernel will open it for you.';
+
+		const form = document.createElement('form');
+		form.className = 'w32-kdesk-run-form';
+
+		const row = document.createElement('div');
+		row.className = 'w32-kdesk-run-row';
+		const label = document.createElement('label');
+		label.textContent = 'Open:';
+		const input = document.createElement('input');
+		input.type = 'text';
+		input.className = 'w32-kdesk-run-input';
+		input.placeholder = 'notepad';
+		row.append(label, input);
+
+		const actions = document.createElement('div');
+		actions.className = 'w32-kdesk-dialog-actions';
+
+		const okBtn = document.createElement('button');
+		okBtn.type = 'submit';
+		okBtn.className = 'w32-kdesk-btn';
+		okBtn.textContent = 'OK';
+
+		const cancelBtn = document.createElement('button');
+		cancelBtn.type = 'button';
+		cancelBtn.className = 'w32-kdesk-btn';
+		cancelBtn.textContent = 'Cancel';
+		cancelBtn.addEventListener('click', () => {
+			if (this.dialogHostEl) this.dialogHostEl.innerHTML = '';
+		});
+
+		actions.append(okBtn, cancelBtn);
+		form.append(row, actions);
+		form.addEventListener('submit', (ev) => {
+			ev.preventDefault();
+			const raw = input.value.trim();
+			if (this.dialogHostEl) this.dialogHostEl.innerHTML = '';
+			if (raw) {
+				this.launchApp(raw);
+			}
+		});
+
+		body.append(msg, form);
+		dlg.append(titlebar, body);
+		this.dialogHostEl.appendChild(dlg);
+		input.focus();
+	}
+
+	private showHelpDialog(): void {
+		if (!this.dialogHostEl) return;
+		this.dialogHostEl.innerHTML = '';
+		const theme = this._theme;
+
+		const dlg = document.createElement('div');
+		dlg.className = 'w32-kdesk-dialog';
+		dlg.setAttribute('role', 'dialog');
+
+		const titlebar = document.createElement('div');
+		titlebar.className = 'w32-kdesk-dialog-title';
+		titlebar.textContent = `About ${theme.title}`;
+
+		const body = document.createElement('div');
+		body.className = 'w32-kdesk-dialog-body';
+
+		const info = document.createElement('p');
+		info.textContent = `${theme.title} (Version ${theme.versionLabel}) running on the native JS/TS NT Kernel (${this.cpuCount} ${this.cpuCount === 1 ? 'CPU' : 'CPUs'}, ${this.ramMb} MB RAM) with zero Microsoft kernel binaries.`;
+
+		const actions = document.createElement('div');
+		actions.className = 'w32-kdesk-dialog-actions';
+		const okBtn = document.createElement('button');
+		okBtn.type = 'button';
+		okBtn.className = 'w32-kdesk-btn';
+		okBtn.textContent = 'OK';
+		okBtn.addEventListener('click', () => {
+			if (this.dialogHostEl) this.dialogHostEl.innerHTML = '';
+		});
+		actions.appendChild(okBtn);
+
+		body.append(info, actions);
+		dlg.append(titlebar, body);
+		this.dialogHostEl.appendChild(dlg);
+		okBtn.focus();
+	}
+
+	private showShutdownDialog(action: 'shutdown' | 'logoff'): void {
+		if (!this.dialogHostEl) return;
+		this.dialogHostEl.innerHTML = '';
+
+		const dlg = document.createElement('div');
+		dlg.className = 'w32-kdesk-dialog';
+		dlg.setAttribute('role', 'dialog');
+
+		const titlebar = document.createElement('div');
+		titlebar.className = 'w32-kdesk-dialog-title';
+		titlebar.textContent = action === 'logoff' ? 'Log Off Windows' : `Shut Down ${this._theme.title}`;
+
+		const body = document.createElement('div');
+		body.className = 'w32-kdesk-dialog-body';
+
+		const msg = document.createElement('p');
+		msg.textContent =
+			action === 'logoff'
+				? `Are you sure you want to log off ${this.userName}?`
+				: `End this ${this._theme.title} JS/TS NT Kernel session?`;
+
+		const actions = document.createElement('div');
+		actions.className = 'w32-kdesk-dialog-actions';
+
+		const okBtn = document.createElement('button');
+		okBtn.type = 'button';
+		okBtn.className = 'w32-kdesk-btn';
+		okBtn.textContent = 'Yes';
+		okBtn.addEventListener('click', () => {
+			if (this.dialogHostEl) this.dialogHostEl.innerHTML = '';
+			this.onShutdown?.(this._profile);
+		});
+
+		const cancelBtn = document.createElement('button');
+		cancelBtn.type = 'button';
+		cancelBtn.className = 'w32-kdesk-btn';
+		cancelBtn.textContent = 'No';
+		cancelBtn.addEventListener('click', () => {
+			if (this.dialogHostEl) this.dialogHostEl.innerHTML = '';
+		});
+
+		actions.append(okBtn, cancelBtn);
+		body.append(msg, actions);
+		dlg.append(titlebar, body);
+		this.dialogHostEl.appendChild(dlg);
+		okBtn.focus();
+	}
+
+	private applyIconSelectionClasses(): void {
+		for (const [id, el] of this.iconElements) {
+			el.classList.toggle('is-selected', this.selectedIconIds.has(id));
+		}
+	}
+
+	private updateHardwareBadge(): void {
+		if (!this.hwBadgeEl) return;
+		const cpuWord = this.cpuCount === 1 ? 'CPU' : 'CPUs';
+		this.hwBadgeEl.textContent = `${this.cpuCount} ${cpuWord}, ${this.ramMb} MB | 100% JS/TS NT Kernel`;
+		this.hwBadgeEl.title = `${this._theme.title} (${this._theme.versionLabel}) running with zero ntoskrnl.exe, vmm32.vxd, or win32k.sys`;
+	}
+
+	private updateClock(): void {
+		const now = new Date();
+		if (this.clockEl) {
+			this.clockEl.textContent = formatTrayClock(now);
+			this.clockEl.title = now.toDateString();
+		}
+		if (this.clockDateEl) {
+			this.clockDateEl.textContent = formatTrayDate(now);
+		}
+		if (this.metroClockTimeEl) {
+			this.metroClockTimeEl.textContent = formatMetroClockTime(now);
+		}
+		if (this.metroClockDateEl) {
+			this.metroClockDateEl.textContent = formatMetroClockDate(now);
+		}
+	}
+
+	private renderTasks(): void {
+		if (!this.tasksEl) return;
+		const merged: KernelDesktopTaskItem[] = [...this.manualTasks];
+		const seenPids = new Set<number>();
+		for (const t of merged) {
+			if (typeof t.pid === 'number') seenPids.add(t.pid);
+		}
+
+		if (this.listProcesses) {
+			const procs = this.listProcesses();
+			for (const p of procs) {
+				if (!p.windowTitle || seenPids.has(p.pid)) continue;
+				seenPids.add(p.pid);
+				merged.push({
+					id: `pid-${p.pid}`,
+					title: p.windowTitle,
+					iconUrl: xpIcon('application-x-executable.png'),
+					pid: p.pid,
+					onFocus: this.onFocusProcess ? () => this.onFocusProcess?.(p.pid) : undefined,
+				});
+			}
+		}
+
+		this.tasksEl.innerHTML = '';
+		for (const task of merged) {
+			const btn = document.createElement('button');
+			btn.type = 'button';
+			btn.className = 'w32-kdesk-taskbtn';
+			if (task.active) btn.classList.add('is-active');
+			btn.title = task.title;
+
+			if (task.iconUrl) {
+				const img = document.createElement('img');
+				img.className = 'w32-kdesk-taskbtn-icon';
+				img.src = task.iconUrl;
+				img.alt = '';
+				img.draggable = false;
+				btn.appendChild(img);
+			}
+
+			const lbl = document.createElement('span');
+			lbl.className = 'w32-kdesk-taskbtn-label';
+			lbl.textContent = task.title;
+			btn.appendChild(lbl);
+
+			if (task.onFocus) {
+				btn.addEventListener('click', () => task.onFocus?.());
+			}
+			this.tasksEl.appendChild(btn);
+		}
+	}
+}

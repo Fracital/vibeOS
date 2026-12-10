@@ -321,8 +321,9 @@ class VibeDosHostApp {
 	private pointerInsideVideo = false;
 	private scaleMode: 'fit' | 'fixed' = 'fit';
 	private fixedScale = 1;
-	private nativeWidth = 640;
+	private nativeWidth = 720;
 	private nativeHeight = 400;
+	private containerResizeObserver: ResizeObserver | null = null;
 
 	private instructionCount = 0;
 	private cpuUserMicros = 0;
@@ -331,7 +332,7 @@ class VibeDosHostApp {
 	private heldModifiers = new Set<string>();
 	private syntheticModifiers = new Set<string>();
 	private mouseSynced = false;
-	private guestMouseX = 320;
+	private guestMouseX = 360;
 	private guestMouseY = 200;
 	private lastMouseButtons = 0;
 	private readonly lockedDelta = new SubpixelDeltaAccumulator();
@@ -349,6 +350,8 @@ class VibeDosHostApp {
 		this.canvas = canvas;
 		this.canvas.width = this.nativeWidth;
 		this.canvas.height = this.nativeHeight;
+		this.canvas.style.imageRendering = 'pixelated';
+		this.canvas.style.objectFit = 'contain';
 
 		this.updateCanvasCursor();
 		this.applyViewportFit();
@@ -406,6 +409,7 @@ class VibeDosHostApp {
 		fresh.style.display = 'block';
 		fresh.style.background = '#000000';
 		fresh.style.outline = 'none';
+		fresh.style.objectFit = 'contain';
 		fresh.style.imageRendering = this.shaderMode === 'nearest' ? 'pixelated' : 'auto';
 		fresh.dataset.shaderMode = this.shaderMode;
 		if (oldCanvas.parentNode) {
@@ -863,7 +867,9 @@ class VibeDosHostApp {
 						this.unlockMouse();
 						this.resetMouseSync();
 					} else {
+						this.unlockMouse();
 						this.lockedDelta.reset();
+						this.pointerInsideVideo = false;
 					}
 					this.updateCanvasCursor();
 				}
@@ -1455,6 +1461,7 @@ class VibeDosHostApp {
 			this.nativeHeight = height;
 			this.canvas.width = width;
 			this.canvas.height = height;
+			ctx.imageSmoothingEnabled = this.shaderMode !== 'nearest';
 			this.imageData = ctx.createImageData(width, height);
 			if (sizeChanged) {
 				this.resetMouseSync();
@@ -1501,17 +1508,24 @@ class VibeDosHostApp {
 	}
 
 	private applyViewportFit(): void {
-		const vpW = window.innerWidth || 640;
-		const vpH = window.innerHeight || 400;
+		const vpW = this.container.clientWidth || window.innerWidth || 720;
+		const vpH = this.container.clientHeight || window.innerHeight || 400;
 		const w = Math.max(1, this.nativeWidth);
 		const h = Math.max(1, this.nativeHeight);
 
+		this.canvas.style.objectFit = 'contain';
+		this.canvas.style.aspectRatio = `${w} / ${h}`;
+
 		if (this.scaleMode === 'fit') {
 			// Fit exact pixel dimensions so canvas.getBoundingClientRect() matches rendered
-			// guest pixels without letterbox padding, keeping pointer coordinates 1:1.
-			const factor = Math.min(vpW / w, vpH / h);
-			this.canvas.style.width = `${Math.max(1, Math.floor(w * factor))}px`;
-			this.canvas.style.height = `${Math.max(1, Math.floor(h * factor))}px`;
+			// guest pixels without stretching. Prefer crisp integer scaling (1x, 2x, ...)
+			// when the container fits at least 1x; preserve exact aspect ratio when downscaling.
+			const rawFactor = Math.min(vpW / w, vpH / h);
+			const factor = rawFactor >= 1 ? Math.floor(rawFactor) : rawFactor;
+			const cssW = Math.max(1, Math.min(vpW, Math.round(w * factor)));
+			const cssH = Math.max(1, Math.min(vpH, Math.round(h * factor)));
+			this.canvas.style.width = `${cssW}px`;
+			this.canvas.style.height = `${cssH}px`;
 		} else {
 			const factor = Math.max(0.5, this.fixedScale || 1);
 			const fitFactor = factor <= 1 ? Math.min(factor, vpW / w, vpH / h) : factor;
@@ -1532,7 +1546,10 @@ class VibeDosHostApp {
 			!isTextMode &&
 			this.guestMouseActive &&
 			this.pointerInsideVideo;
-		this.canvas.style.cursor = hideHostCursor ? 'none' : 'default';
+		const cursorValue = hideHostCursor ? 'none' : 'default';
+		this.canvas.style.cursor = cursorValue;
+		this.container.style.cursor = cursorValue;
+		if (document.body) document.body.style.cursor = cursorValue;
 	}
 
 	private resetMouseSync(): void {
@@ -1882,6 +1899,15 @@ class VibeDosHostApp {
 			event.preventDefault();
 		};
 		this.bindCanvasListeners(this.canvas);
+		this.container.addEventListener('pointerdown', (event: PointerEvent) => {
+			if (event.target === this.canvas) return;
+			this.canvas.focus({ preventScroll: true });
+			if (!this.mouseIntegration && !isPointerLocked()) {
+				if (this.running && !this.paused && this.mouseEnabled) {
+					this.lockMouse();
+				}
+			}
+		});
 
 		window.addEventListener('pointerup', (event: PointerEvent) => {
 			if (this.lastMouseButtons === 0) return;
@@ -1905,7 +1931,16 @@ class VibeDosHostApp {
 			this.applyViewportFit();
 		});
 
+		if (typeof ResizeObserver === 'function') {
+			this.containerResizeObserver = new ResizeObserver(() => {
+				this.applyViewportFit();
+			});
+			this.containerResizeObserver.observe(this.container);
+		}
+
 		window.addEventListener('pagehide', () => {
+			this.containerResizeObserver?.disconnect();
+			this.containerResizeObserver = null;
 			this.clearHelloRetry();
 			this.stopLoop();
 			this.terminateWorker();

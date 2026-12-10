@@ -24,6 +24,18 @@ export type LocalApicIpiHandler = (
 	shorthand: number,
 ) => void;
 
+export type LocalApicEoiHandler = (vector: number) => void;
+
+export type IoApicDeliverHandler = (
+	vector: number,
+	dest: number,
+	destMode: number,
+	deliveryMode: number,
+	levelTriggered: boolean,
+) => void;
+
+const TIMER_DIVISORS = [2, 4, 8, 16, 32, 64, 128, 1] as const;
+
 export interface LocalApicState {
 	apicId: number;
 	tpr: number;
@@ -45,11 +57,13 @@ export interface LocalApicState {
 	timerInitialCount: number;
 	timerCurrentCount: number;
 	timerDivideConfig: number;
+	timerCycleAccumulator?: number;
 }
 
 export class LocalApic implements MmioHandler {
 	apicId: number;
 	onIpi?: LocalApicIpiHandler;
+	onEoi?: LocalApicEoiHandler;
 
 	tpr = 0;
 	ldr = 0;
@@ -70,10 +84,12 @@ export class LocalApic implements MmioHandler {
 	timerInitialCount = 0;
 	timerCurrentCount = 0;
 	timerDivideConfig = 0;
+	timerCycleAccumulator = 0;
 
-	constructor(apicId = 0, onIpi?: LocalApicIpiHandler) {
+	constructor(apicId = 0, onIpi?: LocalApicIpiHandler, onEoi?: LocalApicEoiHandler) {
 		this.apicId = apicId & 0xFF;
 		this.onIpi = onIpi;
+		this.onEoi = onEoi;
 	}
 
 	reset(): void {
@@ -96,24 +112,148 @@ export class LocalApic implements MmioHandler {
 		this.timerInitialCount = 0;
 		this.timerCurrentCount = 0;
 		this.timerDivideConfig = 0;
+		this.timerCycleAccumulator = 0;
 	}
 
 	attachToMemory(memory: DosMemory, base = LOCAL_APIC_BASE): void {
 		memory.registerMmio(base, LOCAL_APIC_SIZE, this);
 	}
 
-	private clearHighestIsr(): void {
+	isEnabled(): boolean {
+		return (this.svr & 0x100) !== 0;
+	}
+
+	getTimerDivisor(): number {
+		const code = ((this.timerDivideConfig & 0x08) >>> 1) | (this.timerDivideConfig & 0x03);
+		return TIMER_DIVISORS[code];
+	}
+
+	tick(cycles: number): void {
+		if (cycles <= 0 || this.timerInitialCount === 0 || this.timerCurrentCount === 0) {
+			return;
+		}
+		const timerMode = (this.lvtTimer >>> 17) & 0x03;
+		if (timerMode > 1) {
+			return;
+		}
+		const divisor = this.getTimerDivisor();
+		const totalCycles = this.timerCycleAccumulator + cycles;
+		const ticks = Math.floor(totalCycles / divisor);
+		this.timerCycleAccumulator = totalCycles - ticks * divisor;
+		if (ticks <= 0) {
+			return;
+		}
+		if (ticks < this.timerCurrentCount) {
+			this.timerCurrentCount = (this.timerCurrentCount - ticks) >>> 0;
+			return;
+		}
+		// Timer reached zero: fire LVT timer vector if unmasked.
+		if ((this.lvtTimer & 0x10000) === 0) {
+			this.raiseVector(this.lvtTimer & 0xFF);
+		}
+		if (timerMode === 1) {
+			// Periodic mode reloads initial count and carries over remaining ticks.
+			const remaining = ticks - this.timerCurrentCount;
+			const mod = remaining % this.timerInitialCount;
+			this.timerCurrentCount = (this.timerInitialCount - mod) >>> 0;
+			return;
+		}
+		// One-shot mode stops at zero.
+		this.timerCurrentCount = 0;
+		this.timerCycleAccumulator = 0;
+	}
+
+	raiseVector(vector: number, levelTriggered = false): void {
+		const vec = vector & 0xFF;
+		if (vec < 16) {
+			return;
+		}
+		const idx = vec >>> 5;
+		const mask = (1 << (vec & 31)) >>> 0;
+		this.irr[idx] = (this.irr[idx] | mask) >>> 0;
+		if (levelTriggered) {
+			this.tmr[idx] = (this.tmr[idx] | mask) >>> 0;
+		} else {
+			this.tmr[idx] = (this.tmr[idx] & ~mask) >>> 0;
+		}
+	}
+
+	private findHighestVector(regs: Uint32Array): number {
+		for (let i = 7; i >= 0; i--) {
+			const word = regs[i];
+			if (word !== 0) {
+				const vec = (i << 5) | (31 - Math.clz32(word));
+				return vec >= 16 ? vec : -1;
+			}
+		}
+		return -1;
+	}
+
+	getPendingVector(): number {
+		if (!this.isEnabled()) {
+			return -1;
+		}
+		const vec = this.findHighestVector(this.irr);
+		if (vec < 16) {
+			return -1;
+		}
+		const highestIsr = this.findHighestVector(this.isr);
+		const isrPriority = highestIsr >= 16 ? (highestIsr >>> 4) : 0;
+		const minPriority = Math.max((this.tpr >>> 4) & 0x0F, isrPriority);
+		if ((vec >>> 4) <= minPriority) {
+			return -1;
+		}
+		return vec;
+	}
+
+	hasPendingInterrupt(): boolean {
+		return this.getPendingVector() >= 16;
+	}
+
+	acknowledgeVector(vector: number): boolean {
+		const vec = vector & 0xFF;
+		if (vec < 16) {
+			return false;
+		}
+		const idx = vec >>> 5;
+		const mask = (1 << (vec & 31)) >>> 0;
+		if ((this.irr[idx] & mask) === 0) {
+			return false;
+		}
+		this.irr[idx] = (this.irr[idx] & ~mask) >>> 0;
+		this.isr[idx] = (this.isr[idx] | mask) >>> 0;
+		return true;
+	}
+
+	takePendingVector(): number {
+		const vec = this.getPendingVector();
+		if (vec < 16) {
+			return -1;
+		}
+		this.acknowledgeVector(vec);
+		return vec;
+	}
+
+	private getPpr(): number {
+		const highestIsr = this.findHighestVector(this.isr);
+		const isrClass = highestIsr >= 16 ? (highestIsr >>> 4) : 0;
+		const tprClass = (this.tpr >>> 4) & 0x0F;
+		if (tprClass >= isrClass) {
+			return this.tpr >>> 0;
+		}
+		return (isrClass << 4) >>> 0;
+	}
+
+	private clearHighestIsr(): number {
 		for (let i = 7; i >= 0; i--) {
 			const word = this.isr[i];
 			if (word !== 0) {
-				for (let bit = 31; bit >= 0; bit--) {
-					if ((word & (1 << bit)) !== 0) {
-						this.isr[i] = (word & ~(1 << bit)) >>> 0;
-						return;
-					}
-				}
+				const bit = 31 - Math.clz32(word);
+				this.isr[i] = (word & ~(1 << bit)) >>> 0;
+				return (i << 5) | bit;
 			}
 		}
+		return -1;
 	}
 
 	read32(offset: number): number {
@@ -137,7 +277,7 @@ export class LocalApic implements MmioHandler {
 			case 0x090:
 				return 0;
 			case 0x0A0:
-				return this.tpr >>> 0;
+				return this.getPpr();
 			case 0x0B0:
 				return 0;
 			case 0x0D0:
@@ -185,9 +325,13 @@ export class LocalApic implements MmioHandler {
 			case 0x080:
 				this.tpr = v & 0xFF;
 				return;
-			case 0x0B0:
-				this.clearHighestIsr();
+			case 0x0B0: {
+				const vec = this.clearHighestIsr();
+				if (vec >= 0 && this.onEoi) {
+					this.onEoi(vec);
+				}
 				return;
+			}
 			case 0x0D0:
 				this.ldr = (v & 0xFF000000) >>> 0;
 				return;
@@ -238,6 +382,7 @@ export class LocalApic implements MmioHandler {
 			case 0x380:
 				this.timerInitialCount = v;
 				this.timerCurrentCount = v;
+				this.timerCycleAccumulator = 0;
 				return;
 			case 0x3E0:
 				this.timerDivideConfig = v & 0x0B;
@@ -295,6 +440,7 @@ export class LocalApic implements MmioHandler {
 			timerInitialCount: this.timerInitialCount,
 			timerCurrentCount: this.timerCurrentCount,
 			timerDivideConfig: this.timerDivideConfig,
+			timerCycleAccumulator: this.timerCycleAccumulator,
 		};
 	}
 
@@ -321,6 +467,15 @@ export class LocalApic implements MmioHandler {
 		this.timerInitialCount = (state.timerInitialCount ?? 0) >>> 0;
 		this.timerCurrentCount = (state.timerCurrentCount ?? 0) >>> 0;
 		this.timerDivideConfig = (state.timerDivideConfig ?? 0) & 0x0B;
+		this.timerCycleAccumulator = Math.max(0, state.timerCycleAccumulator ?? 0);
+	}
+
+	saveState(): LocalApicState {
+		return this.exportState();
+	}
+
+	restoreState(state: Partial<LocalApicState>): void {
+		this.importState(state);
 	}
 }
 
@@ -329,18 +484,24 @@ export interface IoApicState {
 	regSel: number;
 	redirLo: number[];
 	redirHi: number[];
+	irqLineState?: number;
+	remoteIrr?: number;
 }
 
 export class IoApic implements MmioHandler {
 	static readonly NUM_ENTRIES = 24;
 
 	ioApicId: number;
+	onDeliverVector?: IoApicDeliverHandler;
 	regSel = 0;
 	readonly redirLo = new Uint32Array(IoApic.NUM_ENTRIES);
 	readonly redirHi = new Uint32Array(IoApic.NUM_ENTRIES);
+	irqLineState = 0;
+	remoteIrr = 0;
 
-	constructor(ioApicId = 0) {
+	constructor(ioApicId = 0, onDeliverVector?: IoApicDeliverHandler) {
 		this.ioApicId = ioApicId & 0x0F;
+		this.onDeliverVector = onDeliverVector;
 		this.reset();
 	}
 
@@ -348,10 +509,90 @@ export class IoApic implements MmioHandler {
 		this.regSel = 0;
 		this.redirLo.fill(0x00010000); // Masked by default
 		this.redirHi.fill(0);
+		this.irqLineState = 0;
+		this.remoteIrr = 0;
 	}
 
 	attachToMemory(memory: DosMemory, base = IO_APIC_BASE): void {
 		memory.registerMmio(base, IO_APIC_SIZE, this);
+	}
+
+	private deliverEntry(gsi: number): void {
+		const redirLo = this.redirLo[gsi];
+		const redirHi = this.redirHi[gsi];
+		const vector = redirLo & 0xFF;
+		const deliveryMode = (redirLo >>> 8) & 0x07;
+		const destMode = (redirLo >>> 11) & 0x01;
+		const triggerMode = (redirLo >>> 15) & 0x01;
+		const dest = (redirHi >>> 24) & 0xFF;
+		if (this.onDeliverVector) {
+			this.onDeliverVector(vector, dest, destMode, deliveryMode, triggerMode === 1);
+		}
+	}
+
+	setIrqLevel(gsi: number, high: boolean): void {
+		if (gsi < 0 || gsi >= IoApic.NUM_ENTRIES) {
+			return;
+		}
+		const bit = (1 << gsi) >>> 0;
+		const wasHigh = (this.irqLineState & bit) !== 0;
+		if (!high) {
+			this.irqLineState = (this.irqLineState & ~bit) >>> 0;
+			return;
+		}
+		this.irqLineState = (this.irqLineState | bit) >>> 0;
+
+		const redirLo = this.redirLo[gsi];
+		if ((redirLo & 0x10000) !== 0) {
+			return;
+		}
+		const triggerMode = (redirLo >>> 15) & 0x01;
+		if (triggerMode === 0) {
+			// Edge-triggered: deliver only on low-to-high transition.
+			if (wasHigh) {
+				return;
+			}
+			this.deliverEntry(gsi);
+			return;
+		}
+		// Level-triggered: suppress re-delivery while Remote IRR is set.
+		if ((this.remoteIrr & bit) !== 0) {
+			return;
+		}
+		this.remoteIrr = (this.remoteIrr | bit) >>> 0;
+		this.redirLo[gsi] = (this.redirLo[gsi] | (1 << 14)) >>> 0;
+		this.deliverEntry(gsi);
+	}
+
+	raiseIrq(gsi: number): void {
+		this.setIrqLevel(gsi, true);
+	}
+
+	lowerIrq(gsi: number): void {
+		this.setIrqLevel(gsi, false);
+	}
+
+	handleEoi(vector: number): void {
+		const vec = vector & 0xFF;
+		for (let gsi = 0; gsi < IoApic.NUM_ENTRIES; gsi++) {
+			const bit = (1 << gsi) >>> 0;
+			if ((this.remoteIrr & bit) === 0) {
+				continue;
+			}
+			const redirLo = this.redirLo[gsi];
+			if ((redirLo & 0xFF) !== vec) {
+				continue;
+			}
+			this.remoteIrr = (this.remoteIrr & ~bit) >>> 0;
+			this.redirLo[gsi] = (this.redirLo[gsi] & ~(1 << 14)) >>> 0;
+			const isLevel = ((redirLo >>> 15) & 0x01) === 1;
+			const isUnmasked = (redirLo & 0x10000) === 0;
+			if (isLevel && isUnmasked && (this.irqLineState & bit) !== 0) {
+				this.remoteIrr = (this.remoteIrr | bit) >>> 0;
+				this.redirLo[gsi] = (this.redirLo[gsi] | (1 << 14)) >>> 0;
+				this.deliverEntry(gsi);
+			}
+		}
 	}
 
 	private readIndirect(sel: number): number {
@@ -368,7 +609,11 @@ export class IoApic implements MmioHandler {
 		if (sel >= 0x10 && sel <= 0x3F) {
 			const idx = (sel - 0x10) >>> 1;
 			if (idx < IoApic.NUM_ENTRIES) {
-				return ((sel & 1) === 0 ? this.redirLo[idx] : this.redirHi[idx]) >>> 0;
+				if ((sel & 1) === 0) {
+					const remoteBit = ((this.remoteIrr >>> idx) & 1) << 14;
+					return ((this.redirLo[idx] & ~(1 << 14)) | remoteBit) >>> 0;
+				}
+				return this.redirHi[idx] >>> 0;
 			}
 		}
 		return 0;
@@ -384,7 +629,20 @@ export class IoApic implements MmioHandler {
 			const idx = (sel - 0x10) >>> 1;
 			if (idx < IoApic.NUM_ENTRIES) {
 				if ((sel & 1) === 0) {
-					this.redirLo[idx] = v;
+					const bit = (1 << idx) >>> 0;
+					const isLevel = ((v >>> 15) & 0x01) === 1;
+					if (!isLevel) {
+						this.remoteIrr = (this.remoteIrr & ~bit) >>> 0;
+					}
+					const remoteBit = ((this.remoteIrr >>> idx) & 1) << 14;
+					// Delivery Status (bit 12) and Remote IRR (bit 14) are read-only.
+					this.redirLo[idx] = ((v & ~((1 << 12) | (1 << 14))) | remoteBit) >>> 0;
+					// Unmasking an already-asserted level-triggered line delivers immediately.
+					if (isLevel && (this.redirLo[idx] & 0x10000) === 0 && (this.irqLineState & bit) !== 0 && (this.remoteIrr & bit) === 0) {
+						this.remoteIrr = (this.remoteIrr | bit) >>> 0;
+						this.redirLo[idx] = (this.redirLo[idx] | (1 << 14)) >>> 0;
+						this.deliverEntry(idx);
+					}
 				} else {
 					this.redirHi[idx] = (v & 0xFF000000) >>> 0;
 				}
@@ -446,6 +704,8 @@ export class IoApic implements MmioHandler {
 			regSel: this.regSel,
 			redirLo: Array.from(this.redirLo),
 			redirHi: Array.from(this.redirHi),
+			irqLineState: this.irqLineState,
+			remoteIrr: this.remoteIrr,
 		};
 	}
 
@@ -456,5 +716,15 @@ export class IoApic implements MmioHandler {
 			this.redirLo[i] = (state.redirLo?.[i] ?? 0x00010000) >>> 0;
 			this.redirHi[i] = (state.redirHi?.[i] ?? 0) >>> 0;
 		}
+		this.irqLineState = (state.irqLineState ?? 0) >>> 0;
+		this.remoteIrr = (state.remoteIrr ?? 0) >>> 0;
+	}
+
+	saveState(): IoApicState {
+		return this.exportState();
+	}
+
+	restoreState(state: Partial<IoApicState>): void {
+		this.importState(state);
 	}
 }

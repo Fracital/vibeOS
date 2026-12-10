@@ -1,0 +1,475 @@
+import assert from 'node:assert/strict';
+import { registerHooks } from 'node:module';
+import { test } from 'node:test';
+
+registerHooks({
+	resolve(specifier, context, next) {
+		if (specifier.startsWith('.') && !/\.[a-z]+$/.test(specifier)) {
+			return next(specifier + '.ts', context);
+		}
+		return next(specifier, context);
+	},
+});
+
+const {
+	X87MmxUnit,
+	readFloat80,
+	writeFloat80,
+	readBcd80,
+	writeBcd80,
+	X87_CW_RESET,
+	X87_TW_RESET,
+	X87_SW_IE,
+	X87_SW_ZE,
+	X87_SW_C0,
+	X87_SW_C1,
+	X87_SW_C2,
+	X87_SW_C3,
+	EFLAGS_CF,
+	EFLAGS_PF,
+	EFLAGS_ZF,
+} = await import('./x87Mmx.ts');
+
+function makeMem(size = 256) {
+	const buf = new Uint8Array(size);
+	return {
+		buf,
+		view: new DataView(buf.buffer),
+		at(base = 0) {
+			return {
+				readBytes(offset, length) {
+					return buf.subarray(base + offset, base + offset + length);
+				},
+				writeBytes(offset, data) {
+					buf.set(data, base + offset);
+				},
+			};
+		},
+	};
+}
+
+function modrmReg(reg, rm) {
+	return 0xC0 | ((reg & 7) << 3) | (rm & 7);
+}
+
+function modrmMem(reg) {
+	return (reg & 7) << 3;
+}
+
+test('80-bit extended float round-trip: normals, subnormals, +/-0, +/-Inf, NaN', () => {
+	const values = [
+		0,
+		-0,
+		1,
+		-1,
+		0.5,
+		-3.141592653589793,
+		1e-300,
+		1e300,
+		Number.MAX_VALUE,
+		Number.MIN_VALUE, // smallest positive float64 subnormal (2^-1074)
+		-Number.MIN_VALUE,
+		2.225073858507201e-308, // largest float64 subnormal
+		2.2250738585072014e-308, // smallest float64 normal
+		Infinity,
+		-Infinity,
+	];
+
+	for (const v of values) {
+		const bytes = writeFloat80(v);
+		assert.equal(bytes.length, 10);
+		const back = readFloat80(bytes);
+		assert.ok(Object.is(back, v), `round-trip mismatch for ${v}: got ${back}`);
+	}
+
+	const nanBytes = writeFloat80(NaN);
+	assert.ok(Number.isNaN(readFloat80(nanBytes)), 'NaN must round-trip as NaN');
+
+	// Verify 80-bit exponent overflow/underflow to float64 Inf/0
+	const huge = new Uint8Array(10);
+	const hv = new DataView(huge.buffer);
+	hv.setBigUint64(0, 0x8000000000000000n, true);
+	hv.setUint16(8, 16383 + 2000, true); // 2^2000 > float64 max
+	assert.equal(readFloat80(huge), Infinity);
+
+	const tiny = new Uint8Array(10);
+	const tv = new DataView(tiny.buffer);
+	tv.setBigUint64(0, 0x8000000000000000n, true);
+	tv.setUint16(8, 0x8000 | (16383 - 2000), true); // -2^-2000 underflows to -0
+	assert.ok(Object.is(readFloat80(tiny), -0));
+
+	// Verify known 80-bit constant 1.0: mant=0x8000000000000000, exp=0x3FFF
+	const one = writeFloat80(1.0);
+	const ov = new DataView(one.buffer);
+	assert.equal(ov.getBigUint64(0, true), 0x8000000000000000n);
+	assert.equal(ov.getUint16(8, true), 0x3FFF);
+});
+
+test('x87 constants and transcendentals: FLDPI, FSIN, FCOS, FSINCOS, FPTAN, FPATAN, FSQRT, FYL2X, F2XM1, FYL2XP1', () => {
+	const fpu = new X87MmxUnit();
+	assert.equal(fpu.cw, X87_CW_RESET);
+	assert.equal(fpu.tw, X87_TW_RESET);
+
+	// FLDPI -> ST(0) = pi
+	fpu.execX87(0xD9, 0xEB);
+	assert.ok(Math.abs(fpu.getSt(0) - Math.PI) < 1e-15);
+
+	// Divide by 6 to test sin(pi/6) = 0.5, cos(pi/6) = sqrt(3)/2
+	const mem = makeMem();
+	mem.view.setFloat64(0, 6.0, true);
+	fpu.execX87(0xDC, modrmMem(6), { mem: mem.at(0) }); // FDIV m64fp
+	// Duplicate ST(0) via FLD ST(0)
+	fpu.execX87(0xD9, 0xC0);
+	fpu.execX87(0xD9, 0xFE); // FSIN
+	assert.ok(Math.abs(fpu.getSt(0) - 0.5) < 1e-15);
+	fpu.pop();
+
+	// FCOS on pi/6
+	fpu.execX87(0xD9, 0xC0);
+	fpu.execX87(0xD9, 0xFF); // FCOS
+	assert.ok(Math.abs(fpu.getSt(0) - Math.sqrt(3) / 2) < 1e-15);
+	fpu.pop();
+
+	// FSINCOS on pi/6 -> ST(0)=cos, ST(1)=sin
+	fpu.execX87(0xD9, 0xFB);
+	assert.ok(Math.abs(fpu.getSt(0) - Math.sqrt(3) / 2) < 1e-15);
+	assert.ok(Math.abs(fpu.getSt(1) - 0.5) < 1e-15);
+	fpu.pop();
+	fpu.pop();
+
+	// FSQRT(2)
+	fpu.push(2.0);
+	fpu.execX87(0xD9, 0xFA);
+	assert.ok(Math.abs(fpu.getSt(0) - Math.SQRT2) < 1e-15);
+	fpu.pop();
+
+	// FYL2X: y=3, x=8 -> 3 * log2(8) = 9
+	fpu.push(3.0);
+	fpu.push(8.0);
+	fpu.execX87(0xD9, 0xF1);
+	assert.ok(Math.abs(fpu.getSt(0) - 9.0) < 1e-15);
+	fpu.pop();
+
+	// FYL2XP1: y=2, x=3 -> 2 * log2(4) = 4
+	fpu.push(2.0);
+	fpu.push(3.0);
+	fpu.execX87(0xD9, 0xF9);
+	assert.ok(Math.abs(fpu.getSt(0) - 4.0) < 1e-15);
+	fpu.pop();
+
+	// F2XM1: 2^0.5 - 1
+	fpu.push(0.5);
+	fpu.execX87(0xD9, 0xF0);
+	assert.ok(Math.abs(fpu.getSt(0) - (Math.SQRT2 - 1)) < 1e-15);
+	fpu.pop();
+
+	// FPTAN(pi/4) -> ST(0)=1, ST(1)=tan(pi/4)=1
+	fpu.push(Math.PI / 4);
+	fpu.execX87(0xD9, 0xF2);
+	assert.equal(fpu.getSt(0), 1.0);
+	assert.ok(Math.abs(fpu.getSt(1) - 1.0) < 1e-15);
+	// FPATAN(1, 1) -> pi/4
+	fpu.execX87(0xD9, 0xF3);
+	assert.ok(Math.abs(fpu.getSt(0) - Math.PI / 4) < 1e-15);
+	fpu.pop();
+
+	// Remaining constants: FLD1, FLDZ, FLDL2E, FLDL2T, FLDLG2, FLDLN2
+	fpu.execX87(0xD9, 0xE8); assert.equal(fpu.pop(), 1.0);
+	fpu.execX87(0xD9, 0xEE); assert.equal(fpu.pop(), 0.0);
+	fpu.execX87(0xD9, 0xEA); assert.ok(Math.abs(fpu.pop() - Math.LOG2E) < 1e-15);
+	fpu.execX87(0xD9, 0xE9); assert.ok(Math.abs(fpu.pop() - Math.log2(10)) < 1e-15);
+	fpu.execX87(0xD9, 0xEC); assert.ok(Math.abs(fpu.pop() - Math.log10(2)) < 1e-15);
+	fpu.execX87(0xD9, 0xED); assert.ok(Math.abs(fpu.pop() - Math.LN2) < 1e-15);
+});
+
+test('x87 FCOMI/FCOMIP/FUCOMI/FUCOMIP and FCMOVcc', () => {
+	const fpu = new X87MmxUnit();
+
+	// ST(1) = 10, ST(0) = 5 -> ST(0) < ST(1): cf=1, zf=0, pf=0
+	fpu.push(10);
+	fpu.push(5);
+	let res = fpu.execX87(0xDB, modrmReg(6, 1)); // FCOMI ST(0), ST(1)
+	assert.deepEqual(res.flags, { zf: false, pf: false, cf: true });
+
+	// FCMOVB ST(0), ST(1) with CF=1 should copy 10 into ST(0)
+	fpu.execX87(0xDA, modrmReg(0, 1), { eflags: EFLAGS_CF });
+	assert.equal(fpu.getSt(0), 10);
+
+	// Now ST(0) === ST(1) -> FCOMI: zf=1, pf=0, cf=0
+	res = fpu.execX87(0xDB, modrmReg(6, 1));
+	assert.deepEqual(res.flags, { zf: true, pf: false, cf: false });
+
+	// Push 20 -> ST(0)=20, ST(1)=10 -> FCOMIP: zf=0, pf=0, cf=0 and pops 20
+	fpu.push(20);
+	res = fpu.execX87(0xDF, modrmReg(6, 1)); // FCOMIP ST(0), ST(1)
+	assert.deepEqual(res.flags, { zf: false, pf: false, cf: false });
+	assert.equal(fpu.getSt(0), 10);
+
+	// FCMOVNE when ZF=0 should move, when ZF=1 should not
+	fpu.push(99);
+	fpu.execX87(0xDB, modrmReg(1, 1), { eflags: EFLAGS_ZF }); // ZF=1 -> no move
+	assert.equal(fpu.getSt(0), 99);
+	fpu.execX87(0xDB, modrmReg(1, 1), { eflags: 0 }); // ZF=0 -> move ST(1)=10
+	assert.equal(fpu.getSt(0), 10);
+
+	// Unordered NaN: FUCOMI does not set IE, returns zf=pf=cf=true
+	fpu.fnclex();
+	fpu.push(NaN);
+	res = fpu.execX87(0xDB, modrmReg(5, 1)); // FUCOMI ST(0), ST(1)
+	assert.deepEqual(res.flags, { zf: true, pf: true, cf: true });
+	assert.equal(fpu.sw & X87_SW_IE, 0);
+
+	// FCMOVU with PF=1 copies ST(1)=10 over NaN
+	fpu.execX87(0xDA, modrmReg(3, 1), { eflags: EFLAGS_PF });
+	assert.equal(fpu.getSt(0), 10);
+
+	// Ordered FCOMI with NaN sets IE
+	fpu.push(NaN);
+	res = fpu.execX87(0xDB, modrmReg(6, 1));
+	assert.deepEqual(res.flags, { zf: true, pf: true, cf: true });
+	assert.notEqual(fpu.sw & X87_SW_IE, 0);
+});
+
+test('x87 FISTTP (SSE3 truncating) vs FISTP (CW rounding) for m16/m32/m64', () => {
+	const fpu = new X87MmxUnit();
+	const mem = makeMem();
+
+	// Set CW rounding mode to round-up (+Inf, RC=2 -> bits 10..11 = 0x0800)
+	fpu.cw = (X87_CW_RESET & ~0x0C00) | 0x0800;
+
+	// FISTP m32int of 2.1 with RC=ceil -> 3
+	fpu.push(2.1);
+	fpu.execX87(0xDB, modrmMem(3), { mem: mem.at(0) });
+	assert.equal(mem.view.getInt32(0, true), 3);
+
+	// FISTTP m32int of 2.9 with RC=ceil -> MUST truncate to 2
+	fpu.push(2.9);
+	fpu.execX87(0xDB, modrmMem(1), { mem: mem.at(0) });
+	assert.equal(mem.view.getInt32(0, true), 2);
+
+	// FISTTP m16int of -7.9 -> truncates toward zero to -7
+	fpu.push(-7.9);
+	fpu.execX87(0xDF, modrmMem(1), { mem: mem.at(8) });
+	assert.equal(mem.view.getInt16(8, true), -7);
+
+	// FISTTP m64int of -123456789012.75 -> -123456789012n
+	fpu.push(-123456789012.75);
+	fpu.execX87(0xDD, modrmMem(1), { mem: mem.at(16) });
+	assert.equal(mem.view.getBigInt64(16, true), -123456789012n);
+
+	// FILD m64int reads it back
+	fpu.execX87(0xDF, modrmMem(5), { mem: mem.at(16) });
+	assert.equal(fpu.pop(), -123456789012);
+});
+
+test('x87 FBLD / FBSTP 80-bit packed BCD', () => {
+	const fpu = new X87MmxUnit();
+	const mem = makeMem();
+
+	// Positive 12-digit integer
+	fpu.push(123456789012);
+	fpu.execX87(0xDF, modrmMem(6), { mem: mem.at(0) }); // FBSTP
+	assert.equal(mem.buf[0], 0x12);
+	assert.equal(mem.buf[1], 0x90);
+	assert.equal(mem.buf[2], 0x78);
+	assert.equal(mem.buf[3], 0x56);
+	assert.equal(mem.buf[4], 0x34);
+	assert.equal(mem.buf[5], 0x12);
+	assert.equal(mem.buf[9], 0x00);
+
+	fpu.execX87(0xDF, modrmMem(4), { mem: mem.at(0) }); // FBLD
+	assert.equal(fpu.pop(), 123456789012);
+
+	// Negative integer with rounding (CW nearest even: -9876.6 -> -9877)
+	fpu.push(-9876.6);
+	fpu.execX87(0xDF, modrmMem(6), { mem: mem.at(16) });
+	assert.equal(mem.buf[16], 0x77);
+	assert.equal(mem.buf[17], 0x98);
+	assert.equal(mem.buf[25], 0x80);
+
+	fpu.execX87(0xDF, modrmMem(4), { mem: mem.at(16) });
+	assert.equal(fpu.pop(), -9877);
+
+	// Negative zero preserves sign bit 0x80
+	const negZero = new Uint8Array(10);
+	assert.equal(writeBcd80(-0, X87_CW_RESET, negZero), true);
+	assert.equal(negZero[9], 0x80);
+	assert.ok(Object.is(readBcd80(negZero), -0));
+
+	// Out of range sets IE and writes packed BCD indefinite (00..00 C0 FF FF)
+	fpu.fnclex();
+	fpu.push(1e20);
+	fpu.execX87(0xDF, modrmMem(6), { mem: mem.at(32) });
+	assert.notEqual(fpu.sw & X87_SW_IE, 0);
+	assert.equal(mem.buf[39], 0xC0);
+	assert.equal(mem.buf[40], 0xFF);
+	assert.equal(mem.buf[41], 0xFF);
+});
+
+test('x87 arithmetic, FPREM/FPREM1, FXTRACT, FSCALE, FXAM, and FNSAVE/FRSTOR', () => {
+	const fpu = new X87MmxUnit();
+	const mem = makeMem();
+
+	// 0xDC / 0xDE register reversed SUB/DIV:
+	// Push 10 (ST(1)), push 3 (ST(0))
+	fpu.push(10);
+	fpu.push(3);
+	// 0xDE E9 = FSUBP ST(1), ST(0) => ST(1) = ST(1) - ST(0) = 7, pop
+	fpu.execX87(0xDE, 0xE9);
+	assert.equal(fpu.pop(), 7);
+
+	// Push 10 (ST(1)), push 3 (ST(0))
+	fpu.push(10);
+	fpu.push(3);
+	// 0xDE E1 = FSUBRP ST(1), ST(0) => ST(1) = ST(0) - ST(1) = -7, pop
+	fpu.execX87(0xDE, 0xE1);
+	assert.equal(fpu.pop(), -7);
+
+	// FPREM vs FPREM1 on 5.5 / 2.0:
+	// FPREM: trunc(2.75)=2, rem = 1.5
+	fpu.push(2.0);
+	fpu.push(5.5);
+	fpu.execX87(0xD9, 0xF8);
+	assert.equal(fpu.getSt(0), 1.5);
+	fpu.pop();
+	// FPREM1: nearest-even(2.75)=3, rem = -0.5
+	fpu.push(5.5);
+	fpu.execX87(0xD9, 0xF5);
+	assert.equal(fpu.getSt(0), -0.5);
+	fpu.pop();
+	fpu.pop();
+
+	// FXTRACT(12.0) -> ST(1)=3 (exponent), ST(0)=1.5 (significand)
+	fpu.push(12.0);
+	fpu.execX87(0xD9, 0xF4);
+	assert.equal(fpu.getSt(0), 1.5);
+	assert.equal(fpu.getSt(1), 3.0);
+	// FSCALE -> 1.5 * 2^3 = 12.0
+	fpu.execX87(0xD9, 0xFD);
+	assert.equal(fpu.getSt(0), 12.0);
+	fpu.pop();
+	fpu.pop();
+
+	// FXAM on -Infinity -> C3=0, C2=1, C1=1, C0=1
+	fpu.push(-Infinity);
+	fpu.execX87(0xD9, 0xE5);
+	assert.equal(fpu.sw & (X87_SW_C3 | X87_SW_C2 | X87_SW_C1 | X87_SW_C0), X87_SW_C2 | X87_SW_C1 | X87_SW_C0);
+	fpu.pop();
+
+	// FNSAVE + FRSTOR round-trip (32-bit protected mode, 108 bytes)
+	fpu.fninit();
+	fpu.push(42.5);
+	fpu.push(-1.25);
+	fpu.execX87(0xDD, modrmMem(6), { mem: mem.at(0), is32Bit: true, isProtected: true }); // FNSAVE
+	// FNSAVE reinitializes the FPU
+	assert.equal(fpu.tw, X87_TW_RESET);
+	assert.equal(fpu.top, 0);
+
+	// FRSTOR restores stack and tags
+	fpu.execX87(0xDD, modrmMem(4), { mem: mem.at(0), is32Bit: true, isProtected: true });
+	assert.equal(fpu.getSt(0), -1.25);
+	assert.equal(fpu.getSt(1), 42.5);
+
+	// FNSTSW AX (0xDF 0xE0)
+	const swRes = fpu.execX87(0xDF, 0xE0);
+	assert.equal(swRes.ax, fpu.getStatusWord());
+});
+
+test('MMX PADDSW, PMADDWD, PSHUFW, PMOVMSKB, shifts, pack/unpack, and EMMS', () => {
+	const u = new X87MmxUnit();
+
+	// PADDSW (0F ED): signed 16-bit saturating add
+	u.mmI16[0] = 30000; u.mmI16[1] = -30000; u.mmI16[2] = 100; u.mmI16[3] = -50;
+	u.mmI16[4] = 10000; u.mmI16[5] = -10000; u.mmI16[6] = 200; u.mmI16[7] = 50;
+	u.execMmx(0xED, modrmReg(0, 1)); // PADDSW MM0, MM1
+	assert.equal(u.mmI16[0], 32767);
+	assert.equal(u.mmI16[1], -32768);
+	assert.equal(u.mmI16[2], 300);
+	assert.equal(u.mmI16[3], 0);
+	// Executing MMX marks x87 tag word all-valid (0x0000)
+	assert.equal(u.tw, 0x0000);
+
+	// PMADDWD (0F F5): [2, 3, -4, 5] * [10, 20, 30, 40] -> [20+60=80, -120+200=80]
+	u.mmI16[8] = 2; u.mmI16[9] = 3; u.mmI16[10] = -4; u.mmI16[11] = 5; // MM2
+	u.mmI16[12] = 10; u.mmI16[13] = 20; u.mmI16[14] = 30; u.mmI16[15] = 40; // MM3
+	u.execMmx(0xF5, modrmReg(2, 3)); // PMADDWD MM2, MM3
+	assert.equal(u.mmI32[4], 80);
+	assert.equal(u.mmI32[5], 80);
+
+	// PSHUFW (0F 70): reverse 4 words of MM3 [10, 20, 30, 40] -> [40, 30, 20, 10] with imm8 = 0x1B (00 01 10 11)
+	u.execMmx(0x70, modrmReg(4, 3), { imm8: 0x1B }); // PSHUFW MM4, MM3, 0x1B
+	assert.deepEqual([u.mmU16[16], u.mmU16[17], u.mmU16[18], u.mmU16[19]], [40, 30, 20, 10]);
+
+	// PMOVMSKB (0F D7): sign bits of 8 bytes in MM5
+	u.mmU8.set([0x80, 0x01, 0xFF, 0x7F, 0x81, 0x00, 0x90, 0x02], 5 * 8);
+	const maskRes = u.execMmx(0xD7, modrmReg(0, 5));
+	// Bits 0, 2, 4, 6 set -> 0b01010101 = 0x55
+	assert.equal(maskRes.gpr32, 0x55);
+
+	// PEXTRW / PINSRW
+	u.execMmx(0xC4, modrmReg(6, 0), { gpr32: 0xBEEF, imm8: 2 }); // PINSRW MM6, 0xBEEF, 2
+	const ext = u.execMmx(0xC5, modrmReg(0, 6), { imm8: 2 });     // PEXTRW r32, MM6, 2
+	assert.equal(ext.gpr32, 0xBEEF);
+
+	// PSADBW (0F F6)
+	u.mmU8.set([10, 20, 30, 40, 50, 60, 70, 80], 0);
+	u.mmU8.set([12, 18, 35, 35, 50, 60, 70, 79], 8);
+	u.execMmx(0xF6, modrmReg(0, 1)); // |2|+|2|+|5|+|5|+0+0+0+|1| = 15
+	assert.equal(u.mmU64[0], 15n);
+
+	// PACKUSWB (0F 67): pack 8 signed words from MM0 and MM1 into 8 unsigned bytes
+	u.mmI16[0] = -10; u.mmI16[1] = 0; u.mmI16[2] = 128; u.mmI16[3] = 500;
+	u.mmI16[4] = 255; u.mmI16[5] = -1; u.mmI16[6] = 42; u.mmI16[7] = 1000;
+	u.execMmx(0x67, modrmReg(0, 1));
+	assert.deepEqual(Array.from(u.mmU8.subarray(0, 8)), [0, 0, 128, 255, 255, 0, 42, 255]);
+
+	// Immediate shift PSRAW MM0, 4 (0F 71 /4)
+	u.mmI16[0] = -16; u.mmI16[1] = 32; u.mmI16[2] = -1; u.mmI16[3] = 0x7FFF;
+	u.execMmx(0x71, modrmReg(4, 0), { imm8: 4 });
+	assert.deepEqual([u.mmI16[0], u.mmI16[1], u.mmI16[2], u.mmI16[3]], [-1, 2, -1, 0x07FF]);
+
+	// EMMS (0F 77) resets tag word to 0xFFFF
+	u.execMmx(0x77);
+	assert.equal(u.tw, X87_TW_RESET);
+});
+
+test('MMX MOVD/MOVQ memory, logic, comparisons, min/max, avg, unpack', () => {
+	const u = new X87MmxUnit();
+	const mem = makeMem();
+
+	// MOVD MM0, r32 (zero-extends to 64-bit)
+	u.mmU64[0] = 0xFFFFFFFFFFFFFFFFn;
+	u.execMmx(0x6E, modrmReg(0, 0), { gpr32: 0x12345678 });
+	assert.equal(u.mmU64[0], 0x0000000012345678n);
+
+	// MOVD r32, MM0
+	assert.equal(u.execMmx(0x7E, modrmReg(0, 0)).gpr32, 0x12345678);
+
+	// MOVQ mem64, MM0 & MOVQ MM1, mem64
+	u.mmU64[0] = 0x0123456789ABCDEFn;
+	u.execMmx(0x7F, modrmMem(0), { mem: mem.at(0) });
+	u.execMmx(0x6F, modrmMem(1), { mem: mem.at(0) });
+	assert.equal(u.mmU64[1], 0x0123456789ABCDEFn);
+
+	// PXOR MM1, MM1 -> 0
+	u.execMmx(0xEF, modrmReg(1, 1));
+	assert.equal(u.mmU64[1], 0n);
+
+	// PCMPEQB / PCMPGTB
+	u.mmI8.set([1, -2, 3, -4, 5, 6, 7, 8], 0);
+	u.mmI8.set([1, -5, 4, -4, 0, 6, 9, 8], 8);
+	u.execMmx(0x64, modrmReg(0, 1)); // PCMPGTB MM0, MM1: -2>-5, 5>0
+	assert.deepEqual(Array.from(u.mmU8.subarray(0, 8)), [0, 0xFF, 0, 0, 0xFF, 0, 0, 0]);
+
+	// PAVGB / PMINUB / PMAXUB
+	u.mmU8.set([10, 200, 0, 255, 50, 50, 1, 2], 0);
+	u.mmU8.set([20, 100, 1, 255, 51, 50, 3, 4], 8);
+	u.execMmx(0xE0, modrmReg(0, 1)); // PAVGB
+	assert.deepEqual(Array.from(u.mmU8.subarray(0, 8)), [15, 150, 1, 255, 51, 50, 2, 3]);
+
+	// PUNPCKLBW
+	u.mmU8.set([1, 2, 3, 4, 5, 6, 7, 8], 0);
+	u.mmU8.set([10, 20, 30, 40, 50, 60, 70, 80], 8);
+	u.execMmx(0x60, modrmReg(0, 1));
+	assert.deepEqual(Array.from(u.mmU8.subarray(0, 8)), [1, 10, 2, 20, 3, 30, 4, 40]);
+});

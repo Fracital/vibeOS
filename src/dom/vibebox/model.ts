@@ -114,6 +114,7 @@ export interface VmSnapshot {
 	sizeBytes?: number;
 	previewDataUrl?: string;
 	builtIn?: boolean;
+	savedState?: boolean;
 }
 
 export const STATIC_VIBEDOS_PREVIEWS = new Set([
@@ -362,10 +363,10 @@ const PRESET_SEEDS: PresetSeed[] = [
 	},
 	{
 		key: 'vibedos-win101',
-		name: 'Windows 1.01 (vibeDOS)',
+		name: 'Windows 1.01',
 		group: 'Windows',
 		osFamily: 'win31',
-		osLabel: 'Windows 1.01 (vibeDOS)',
+		osLabel: 'Windows 1.01 (16-bit)',
 		description: 'Original 1985 Microsoft Windows 1.01 floppy booted natively on vibeDOS with Clock, Calendar, Cardfile, Notepad, Paint, Reversi, Write, Calculator, Terminal, Control Panel, and an attached C: extras disk (README, notes, Paint .MSP art, launcher).',
 		engine: 'vibedos',
 		cpuCount: 2,
@@ -382,10 +383,10 @@ const PRESET_SEEDS: PresetSeed[] = [
 	},
 	{
 		key: 'vibedos-win203',
-		name: 'Windows 2.03 (vibeDOS)',
+		name: 'Windows 2.03',
 		group: 'Windows',
 		osFamily: 'win31',
-		osLabel: 'Windows 2.03 (vibeDOS)',
+		osLabel: 'Windows 2.03 (16-bit)',
 		description: 'Microsoft Windows 2.03 overlapping-window desktop over MS-DOS 3.30 booted natively on vibeDOS with VGA graphics and Wisp networking.',
 		engine: 'vibedos',
 		cpuCount: 2,
@@ -410,10 +411,10 @@ const PRESET_SEEDS: PresetSeed[] = [
 	},
 	{
 		key: 'vibedos-win30',
-		name: 'Windows 3.0 (vibeDOS)',
+		name: 'Windows 3.0',
 		group: 'Windows',
 		osFamily: 'win31',
-		osLabel: 'Windows 3.0 (vibeDOS)',
+		osLabel: 'Windows 3.0 (16-bit)',
 		description: 'Microsoft Windows 3.0 with Program Manager, Accessories, Games, and CorelDRAW booted natively on vibeDOS over Wisp streaming.',
 		engine: 'vibedos',
 		cpuCount: 2,
@@ -438,10 +439,10 @@ const PRESET_SEEDS: PresetSeed[] = [
 	},
 	{
 		key: 'vibedos-win31',
-		name: 'Windows 3.1 (vibeDOS)',
+		name: 'Windows 3.1',
 		group: 'Windows',
 		osFamily: 'win31',
-		osLabel: 'Windows 3.1 (vibeDOS)',
+		osLabel: 'Windows 3.1 (16-bit)',
 		description: 'Windows 3.1 hard disk image booted natively on vibeDOS with Bochs SVGA and SoundBlaster 16.',
 		engine: 'vibedos',
 		cpuCount: 2,
@@ -462,15 +463,16 @@ const PRESET_SEEDS: PresetSeed[] = [
 	},
 	{
 		key: 'vibedos-win95',
-		name: 'Windows 95 (vibeDOS)',
+		name: 'Windows 95',
 		group: 'Windows',
 		osFamily: 'win95',
-		osLabel: 'Windows 95 (vibeDOS)',
+		osLabel: 'Windows 95 (32-bit)',
 		description: 'Streamed Windows 95 hard disk image booted natively on vibeDOS with chunked IDE streaming and Bochs SVGA.',
 		engine: 'vibedos',
 		cpuCount: 2,
 		memoryMb: 128,
 		vgaMemoryMb: 8,
+		stateImageUrl: '/vibedos-states/win95.vds.br',
 		bootOrder: ['hda', 'fda', 'cdrom'],
 		storage: {
 			hda: {
@@ -487,10 +489,10 @@ const PRESET_SEEDS: PresetSeed[] = [
 	},
 	{
 		key: 'vibedos-win98',
-		name: 'Windows 98 (vibeDOS)',
+		name: 'Windows 98',
 		group: 'Windows',
 		osFamily: 'win98',
-		osLabel: 'Windows 98 (vibeDOS)',
+		osLabel: 'Windows 98 (32-bit)',
 		description: 'Streamed Windows 98 SE hard disk image booted natively on vibeDOS with chunked IDE streaming and 256 MB RAM.',
 		engine: 'vibedos',
 		cpuCount: 2,
@@ -513,10 +515,10 @@ const PRESET_SEEDS: PresetSeed[] = [
 	},
 	{
 		key: 'vibedos-winme',
-		name: 'Windows ME (vibeDOS)',
+		name: 'Windows ME',
 		group: 'Windows',
 		osFamily: 'win98',
-		osLabel: 'Windows ME (vibeDOS)',
+		osLabel: 'Windows ME (32-bit)',
 		description: 'Streamed Windows ME hard disk image booted natively on vibeDOS with chunked IDE streaming and 256 MB RAM.',
 		engine: 'vibedos',
 		cpuCount: 2,
@@ -539,10 +541,10 @@ const PRESET_SEEDS: PresetSeed[] = [
 	},
 	{
 		key: 'vibedos-winnt4',
-		name: 'Windows NT 4.0 (vibeDOS)',
+		name: 'Windows NT 4.0',
 		group: 'Windows',
 		osFamily: 'win2k',
-		osLabel: 'Windows NT 4.0 (vibeDOS)',
+		osLabel: 'Windows NT 4.0 (32-bit)',
 		description: 'Streamed Windows NT 4.0 hard disk image booted natively on vibeDOS with chunked IDE streaming and 256 MB RAM.',
 		engine: 'vibedos',
 		cpuCount: 2,
@@ -565,10 +567,10 @@ const PRESET_SEEDS: PresetSeed[] = [
 	},
 	{
 		key: 'vibedos-win2k',
-		name: 'Windows 2000 (vibeDOS)',
+		name: 'Windows 2000',
 		group: 'Windows',
 		osFamily: 'win2k',
-		osLabel: 'Windows 2000 (vibeDOS)',
+		osLabel: 'Windows 2000 (32-bit)',
 		description: 'Streamed Windows 2000 Professional hard disk image booted natively on vibeDOS with chunked IDE streaming and 256 MB RAM.',
 		engine: 'vibedos',
 		cpuCount: 2,
@@ -591,10 +593,10 @@ const PRESET_SEEDS: PresetSeed[] = [
 	},
 	{
 		key: 'vibedos-winxp',
-		name: 'Windows XP (vibeDOS)',
+		name: 'Windows XP',
 		group: 'Windows',
 		osFamily: 'win2k',
-		osLabel: 'Windows XP (vibeDOS)',
+		osLabel: 'Windows XP (32-bit)',
 		description: 'Streamed Windows XP (SandboXP) hard disk image booted natively on vibeDOS over Wisp chunk streaming with 256 MB RAM.',
 		engine: 'vibedos',
 		cpuCount: 2,
@@ -619,10 +621,10 @@ const PRESET_SEEDS: PresetSeed[] = [
 	},
 	{
 		key: 'vibedos-msdos622',
-		name: 'MS-DOS 6.22 (vibeDOS)',
+		name: 'MS-DOS 6.22',
 		group: 'DOS',
 		osFamily: 'dos',
-		osLabel: 'MS-DOS 6.22 (vibeDOS)',
+		osLabel: 'DOS (16-bit)',
 		description: 'Classic MS-DOS 6.22 hard disk image with SMARTDRV, DOSKEY, and standard utilities streamed over Wisp and booted natively on vibeDOS.',
 		engine: 'vibedos',
 		cpuCount: 2,
@@ -647,10 +649,10 @@ const PRESET_SEEDS: PresetSeed[] = [
 	},
 	{
 		key: 'vibedos-msdos',
-		name: 'MS-DOS 4.01 (vibeDOS)',
+		name: 'MS-DOS 4.01',
 		group: 'DOS',
 		osFamily: 'dos',
-		osLabel: 'MS-DOS 4.01 (vibeDOS)',
+		osLabel: 'DOS (16-bit)',
 		description: 'MS-DOS 4.01 boot floppy running natively on vibeDOS.',
 		engine: 'vibedos',
 		cpuCount: 2,
@@ -664,10 +666,10 @@ const PRESET_SEEDS: PresetSeed[] = [
 	},
 	{
 		key: 'vibedos-freegem',
-		name: 'FreeDOS 1.1 + FreeGEM (vibeDOS)',
+		name: 'FreeDOS 1.1 + FreeGEM',
 		group: 'DOS',
 		osFamily: 'dos',
-		osLabel: 'FreeDOS 1.1 + FreeGEM (vibeDOS)',
+		osLabel: 'DOS (16-bit)',
 		description: 'Full 200 MB FreeDOS 1.1 hard disk with the 800x600 SVGA OpenGEM graphical desktop, CuteMouse, DOSLFN, and Wisp chunk streaming on vibeDOS.',
 		engine: 'vibedos',
 		cpuCount: 2,
@@ -692,10 +694,10 @@ const PRESET_SEEDS: PresetSeed[] = [
 	},
 	{
 		key: 'vibedos-freedos',
-		name: 'FreeDOS 7.22 (vibeDOS)',
+		name: 'FreeDOS 7.22',
 		group: 'DOS',
 		osFamily: 'dos',
-		osLabel: 'FreeDOS 7.22 (vibeDOS)',
+		osLabel: 'DOS (16-bit)',
 		description: 'FreeDOS 720 KB floppy image running natively on vibeDOS.',
 		engine: 'vibedos',
 		cpuCount: 2,
@@ -709,10 +711,10 @@ const PRESET_SEEDS: PresetSeed[] = [
 	},
 	{
 		key: 'vibedos-drdos',
-		name: 'DR DOS 9.0 (vibeDOS)',
+		name: 'DR DOS 9.0',
 		group: 'DOS',
 		osFamily: 'dos',
-		osLabel: 'DR DOS 9.0 (vibeDOS)',
+		osLabel: 'DOS (16-bit)',
 		description: 'DR DOS 9.0 FAT16 hard disk image with EMS and LBA support streamed over Wisp and booted natively on vibeDOS.',
 		engine: 'vibedos',
 		cpuCount: 2,
@@ -1359,6 +1361,9 @@ export class VibeBoxStore {
 	private states = new Map<string, VmState>();
 	private snapshots = new Map<string, VmSnapshot[]>();
 	private previews = new Map<string, string>();
+	private discardedSavedState = new Set<string>();
+	private suspendedStates = new Map<string, { stateBytes: ArrayBuffer; previewDataUrl?: string; savedAt: number }>();
+	private sortMode: 'default' | 'asc' | 'desc' = 'default';
 	private listeners = new Set<() => void>();
 
 	readonly uploadedFiles = new Map<string, { name: string; buffer: ArrayBuffer }>();
@@ -1496,6 +1501,12 @@ export class VibeBoxStore {
 	}
 
 	getVms(): VmConfig[] {
+		if (this.sortMode === 'asc') {
+			return this.vms.map((vm) => cloneVmConfig(vm)).sort((a, b) => a.name.localeCompare(b.name));
+		}
+		if (this.sortMode === 'desc') {
+			return this.vms.map((vm) => cloneVmConfig(vm)).sort((a, b) => b.name.localeCompare(a.name));
+		}
 		const flagshipOrder = [
 			'vibedos-winxp',
 			'vibedos-win2k',
@@ -1528,6 +1539,16 @@ export class VibeBoxStore {
 			return a.name.localeCompare(b.name);
 		});
 		return [...vibedos, ...others];
+	}
+
+	getSortMode(): 'default' | 'asc' | 'desc' {
+		return this.sortMode;
+	}
+
+	toggleSort(): 'default' | 'asc' | 'desc' {
+		this.sortMode = this.sortMode === 'default' ? 'asc' : this.sortMode === 'asc' ? 'desc' : 'default';
+		this.notify();
+		return this.sortMode;
 	}
 
 	getVm(id: string): VmConfig | undefined {
@@ -1570,6 +1591,8 @@ export class VibeBoxStore {
 		this.states.delete(id);
 		this.snapshots.delete(id);
 		this.previews.delete(id);
+		this.discardedSavedState.delete(id);
+		this.suspendedStates.delete(id);
 		this.persist();
 		this.notify();
 	}
@@ -1622,13 +1645,67 @@ export class VibeBoxStore {
 	}
 
 	getState(vmId: string): VmState {
-		return this.states.get(vmId) ?? 'powered-off';
+		const current = this.states.get(vmId);
+		if (current && current !== 'powered-off') {
+			return current;
+		}
+		if (this.suspendedStates.has(vmId)) {
+			return 'saved';
+		}
+		if (!this.discardedSavedState.has(vmId) && this.getVm(vmId)?.stateImageUrl) {
+			return 'saved';
+		}
+		return 'powered-off';
 	}
 
 	setState(vmId: string, state: VmState): void {
 		if (this.states.get(vmId) === state) return;
 		this.states.set(vmId, state);
 		this.notify();
+	}
+
+	isSavedStateDiscarded(vmId: string): boolean {
+		return this.discardedSavedState.has(vmId);
+	}
+
+	discardSavedState(vmId: string): void {
+		this.discardedSavedState.add(vmId);
+		this.suspendedStates.delete(vmId);
+		const snaps = this.snapshots.get(vmId);
+		if (snaps) {
+			this.snapshots.set(
+				vmId,
+				snaps.filter((snap) => !snap.savedState)
+			);
+		}
+		this.states.set(vmId, 'powered-off');
+		this.notify();
+	}
+
+	clearDiscardedSavedState(vmId: string): void {
+		if (this.discardedSavedState.delete(vmId)) {
+			this.notify();
+		}
+	}
+
+	setSuspendedState(vmId: string, stateBytes: ArrayBuffer, previewDataUrl?: string): void {
+		this.discardedSavedState.delete(vmId);
+		this.suspendedStates.set(vmId, { stateBytes, previewDataUrl, savedAt: Date.now() });
+		if (previewDataUrl) {
+			this.previews.set(vmId, previewDataUrl);
+		}
+		this.states.set(vmId, 'saved');
+		this.notify();
+	}
+
+	getSuspendedState(vmId: string): { stateBytes: ArrayBuffer; previewDataUrl?: string; savedAt: number } | undefined {
+		return this.suspendedStates.get(vmId);
+	}
+
+	clearSuspendedState(vmId: string): void {
+		if (this.suspendedStates.delete(vmId)) {
+			this.notify();
+		}
 	}
 
 	getSnapshots(vmId: string): VmSnapshot[] {
@@ -1685,6 +1762,9 @@ export class VibeBoxStore {
 		this.states.clear();
 		this.snapshots.clear();
 		this.previews.clear();
+		this.discardedSavedState.clear();
+		this.suspendedStates.clear();
+		this.sortMode = 'default';
 		this.persist();
 		this.notify();
 	}

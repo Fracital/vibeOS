@@ -1062,6 +1062,12 @@ class VibeDosGpuRenderer {
 
 		if (this.backend === 'webgl2' && this.gl) {
 			this.gl.viewport(0, 0, width, height);
+			if (this.glTexture) {
+				const glFilter = this.shaderMode === 'nearest' ? this.gl.NEAREST : this.gl.LINEAR;
+				this.gl.bindTexture(this.gl.TEXTURE_2D, this.glTexture);
+				this.gl.texParameteri(this.gl.TEXTURE_2D, this.gl.TEXTURE_MIN_FILTER, glFilter);
+				this.gl.texParameteri(this.gl.TEXTURE_2D, this.gl.TEXTURE_MAG_FILTER, glFilter);
+			}
 			return;
 		}
 
@@ -1228,6 +1234,7 @@ class VibeDosGpuRenderer {
 			const scratch = new OffscreenCanvas(this.width, this.height);
 			const ctx = scratch.getContext('2d', { alpha: false });
 			if (!ctx) return null;
+			ctx.imageSmoothingEnabled = false;
 			const img = ctx.createImageData(this.width, this.height);
 			img.data.set(this.videoBytes.subarray(0, byteLen));
 			ctx.putImageData(img, 0, 0);

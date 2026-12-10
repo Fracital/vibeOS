@@ -101,6 +101,10 @@ const ADAPTER_TYPE_OPTIONS: Array<{ value: NetworkAdapterType; label: string }> 
 	{ value: 'virtio', label: 'VirtIO-Net (virtio)' },
 ];
 
+function cleanVmDisplayName(name: string): string {
+	return name.replace(/\s*\(vibeDOS\)\s*$/i, '').trim() || name;
+}
+
 function formatBytes(size?: number): string {
 	if (!size || size <= 0) return 'Unknown size';
 	if (size < 1024) return `${size} B`;
@@ -303,7 +307,7 @@ function buildGeneralPage(draft: VmConfig, onNameChange: (name: string) => void)
 	const basicForm = new QFormLayout();
 	basicPane.setLayout(basicForm);
 
-	const nameInput = new QLineEdit(draft.name);
+	const nameInput = new QLineEdit(cleanVmDisplayName(draft.name));
 	nameInput.textChanged.connect((text) => {
 		draft.name = text;
 		onNameChange(text);
@@ -333,7 +337,7 @@ function buildGeneralPage(draft: VmConfig, onNameChange: (name: string) => void)
 	});
 	basicForm.addRow('Type:', osFamilyCombo);
 
-	const osLabelInput = new QLineEdit(draft.osLabel);
+	const osLabelInput = new QLineEdit(cleanVmDisplayName(draft.osLabel));
 	osLabelInput.textChanged.connect((text) => {
 		draft.osLabel = text;
 	});
@@ -454,7 +458,7 @@ function buildSystemPage(draft: VmConfig): HTMLElement {
 			memNote.textContent = `High host browser memory (${val} MB). Ensure your host system has sufficient free RAM (recommended: ${recommendedMem} MB).`;
 			memNote.style.color = '#e69f28';
 		} else if (val < recommendedMem) {
-			memNote.textContent = `Recommended memory size for ${draft.osLabel || 'this OS'} is ${recommendedMem} MB.`;
+			memNote.textContent = `Recommended memory size for ${cleanVmDisplayName(draft.osLabel) || 'this OS'} is ${recommendedMem} MB.`;
 			memNote.style.color = '';
 		} else {
 			memNote.textContent = `Recommended memory size: ${recommendedMem} MB.`;
@@ -964,8 +968,9 @@ function buildStoragePage(draft: VmConfig): HTMLElement {
 			const pslot = pvm.storage[selectedSlot];
 			if (pslot) {
 				const id = `${pvm.id}:${selectedSlot}`;
-				presetSlots.push({ id, label: `${pvm.name} (${pslot.label})`, slot: pslot });
-				presetCombo.addItem(`${pvm.name} (${pslot.label})`, id);
+				const cleanPresetName = cleanVmDisplayName(pvm.name);
+				presetSlots.push({ id, label: `${cleanPresetName} (${pslot.label})`, slot: pslot });
+				presetCombo.addItem(`${cleanPresetName} (${pslot.label})`, id);
 			}
 		}
 		const applyPresetBtn = new QPushButton('Attach');
@@ -1648,7 +1653,7 @@ export function openVmSettings(
 	);
 
 	const win = api.openWindow({
-		title: `${draft.name} - Settings`,
+		title: `${cleanVmDisplayName(draft.name)} - Settings`,
 		icon: 'apps/24/bash.png',
 		width: 660,
 		height: 480,
@@ -1669,7 +1674,7 @@ export function openVmSettings(
 			const stack = new QStackedWidget();
 			const pages: HTMLElement[] = [
 				buildGeneralPage(draft, (name) => {
-					w.setTitle(`${name.trim() || 'VM'} - Settings`);
+					w.setTitle(`${cleanVmDisplayName(name.trim()) || 'VM'} - Settings`);
 				}),
 				buildSystemPage(draft),
 				buildDisplayPage(draft),

@@ -393,6 +393,7 @@ export type VibeDosWorkerHostMessage =
 		fbBuffer?: SharedArrayBuffer | ArrayBuffer;
 		cyclesPerSlice?: number;
 		wispUrl?: string;
+		nicIrq?: number;
 	}
 	| { type: 'attach-hdb'; hdbBytes: Uint8Array | null }
 	| {
@@ -500,6 +501,7 @@ export class VibeDosDedicatedWorker {
 		{ resolve: (resp: ProxyHttpResponse) => void; reject: (err: Error) => void }
 	>();
 	private lastWispUrl: string = DEFAULT_WISP_URL;
+	private lastNicIrq: number | undefined;
 	private remoteHdaDevice: ChunkedRemoteIdeBlockDevice | null = null;
 
 	private cyclesPerSlice = DEFAULT_CYCLES_PER_SLICE;
@@ -670,6 +672,7 @@ export class VibeDosDedicatedWorker {
 					fbBuffer: this.fbBuffer,
 					cyclesPerSlice: this.cyclesPerSlice,
 					wispUrl: this.lastWispUrl,
+					nicIrq: this.lastNicIrq,
 				});
 				return;
 			}
@@ -832,6 +835,9 @@ export class VibeDosDedicatedWorker {
 		this.lastHdbBytes = msg.hdbBytes ?? null;
 		this.lastHdaRemote = msg.hdaRemote ?? null;
 		this.lastWispUrl = msg.wispUrl || DEFAULT_WISP_URL;
+		// Windows 95's pre-installed ISA NE2000 driver uses I/O 0x300 on IRQ 10.
+		const nicIrq = msg.nicIrq ?? (this.lastHdaRemote?.url?.includes('windows95') ? 10 : undefined);
+		this.lastNicIrq = nicIrq;
 		this.cyclesPerSlice = Math.max(
 			10_000,
 			Math.min(8_000_000, msg.cyclesPerSlice ?? DEFAULT_CYCLES_PER_SLICE)
@@ -858,12 +864,12 @@ export class VibeDosDedicatedWorker {
 			if (msg.memoryBuffer) {
 				// Clear RAM so a warm reset into an existing shared buffer starts clean.
 				new Uint8Array(msg.memoryBuffer).fill(0);
-				machine = new VibeDosMachine({ memoryBuffer: msg.memoryBuffer, cpuCount });
+				machine = new VibeDosMachine({ memoryBuffer: msg.memoryBuffer, cpuCount, nicIrq });
 			} else {
 				// Allocate a worker-private WebAssembly.Memory so DosWasmJit runs with inlineMem=true.
 				const defaultMb = this.lastHdaBytes || this.lastHdaRemote ? 64 : 16;
 				const memoryMb = msg.memoryMb ?? defaultMb;
-				machine = new VibeDosMachine({ memoryMb, cpuCount });
+				machine = new VibeDosMachine({ memoryMb, cpuCount, nicIrq });
 			}
 			if (this.lastFdaBytes) {
 				machine.attachDiskImage(0x00, this.lastFdaBytes, false);

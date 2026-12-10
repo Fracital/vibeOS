@@ -1,7 +1,9 @@
-// Win32 Multimedia (winmm.dll) and DirectSound (dsound.dll) HLE audio subsystem.
+// Win32 Multimedia (winmm.dll), DirectSound (dsound.dll), MMCSS (avrt.dll),
+// and WASAPI (mmdevapi.dll) HLE audio subsystem.
 // Parses RIFF/WAVE PCM (8-bit unsigned & 16-bit signed, mono/stereo), implements
-// PlaySoundA/W, waveOut*, timeGetTime, and a COM vtable shim for DirectSoundCreate
-// + IDirectSound + IDirectSoundBuffer, emitting typed Float32Array PCM events for WebAudio.
+// PlaySoundA/W, waveOut*, timeGetTime, DirectSound8 COM vtables, Avrt thread priority,
+// and WASAPI IMMDeviceEnumerator/IMMDevice/IAudioClient/IAudioRenderClient COM vtables,
+// emitting typed Float32Array PCM events for WebAudio.
 
 import type { X86Cpu } from './cpu';
 import type { GuestMemory } from './memory';
@@ -37,10 +39,32 @@ export const SND_RESOURCE = 0x0004_0004;
 const WHDR_DONE = 0x0000_0001;
 const WHDR_PREPARED = 0x0000_0002;
 
-// DirectSound return codes
+// DirectSound / COM return codes
 const DS_OK = 0;
+const S_OK = 0;
+const E_NOTIMPL = 0x8000_4001;
+const E_NOINTERFACE = 0x8000_4002;
+const E_POINTER = 0x8000_4003;
 const DSERR_INVALIDPARAM = 0x8007_0057;
 const DSERR_GENERIC = 0x8000_4005;
+const DSERR_OBJECTNOTFOUND = 0x8878_0078;
+
+// MMTIME wType constants
+const TIME_MS = 0x0001;
+const TIME_SAMPLES = 0x0002;
+const TIME_BYTES = 0x0004;
+
+// WASAPI constants and GUIDs (canonical lowercase strings for ole32 CoCreateInstance)
+export const CLSID_MMDeviceEnumerator = 'bcde0395-e52f-467c-8e3d-c4579291692e';
+export const IID_IMMDeviceEnumerator = 'a95664d2-9614-4f35-a746-de8db63617e6';
+export const IID_IMMDevice = 'd666063f-1587-4e43-81f1-b948e807363f';
+export const IID_IAudioClient = '1cb9ad4c-dbfa-4c32-b178-c2f568a703b2';
+export const IID_IAudioRenderClient = 'f294acfc-3146-4483-a7bf-addca7c260e2';
+
+const AUDCLNT_BUFFERFLAGS_SILENT = 0x2;
+const WAVE_FORMAT_PCM = 1;
+const WAVE_FORMAT_IEEE_FLOAT = 3;
+const WAVE_FORMAT_EXTENSIBLE = 0xfffe;
 
 interface WaveOutDevice {
 	handle: number;
@@ -49,6 +73,35 @@ interface WaveOutDevice {
 	bitsPerSample: number;
 	volume: number;
 	paused: boolean;
+	bytesWritten: number;
+}
+
+interface AvrtTaskHandle {
+	handle: number;
+	taskName: string;
+	priority: number;
+}
+
+interface WasapiComObject {
+	objAddr: number;
+	refCount: number;
+}
+
+interface WasapiAudioClientObject extends WasapiComObject {
+	channels: number;
+	sampleRate: number;
+	bitsPerSample: number;
+	isFloat: boolean;
+	blockAlign: number;
+	bufferFrames: number;
+	renderBufAddr: number;
+	renderBufBytes: number;
+	started: boolean;
+	eventHandle: number;
+}
+
+interface WasapiRenderClientObject extends WasapiComObject {
+	clientAddr: number;
 }
 
 interface DirectSoundObject {
@@ -72,7 +125,11 @@ interface DirectSoundBufferObject {
 	playCursor: number;
 }
 
-export function pcmBytesToFloat32(bytes: Uint8Array, bitsPerSample: number): Float32Array {
+export function pcmBytesToFloat32(
+	bytes: Uint8Array,
+	bitsPerSample: number,
+	isFloat = false,
+): Float32Array {
 	if (bitsPerSample === 8) {
 		const out = new Float32Array(bytes.length);
 		for (let i = 0; i < bytes.length; i++) {
@@ -86,6 +143,15 @@ export function pcmBytesToFloat32(bytes: Uint8Array, bitsPerSample: number): Flo
 		const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 		for (let i = 0; i < count; i++) {
 			out[i] = view.getInt16(i * 2, true) / 32768;
+		}
+		return out;
+	}
+	if (bitsPerSample === 32 && isFloat) {
+		const count = bytes.length >>> 2;
+		const out = new Float32Array(count);
+		const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+		for (let i = 0; i < count; i++) {
+			out[i] = view.getFloat32(i * 4, true);
 		}
 		return out;
 	}
@@ -174,6 +240,18 @@ export class Win32AudioEngine {
 	private dsbVtableAddr = 0;
 	private readonly dsObjects = new Map<number, DirectSoundObject>();
 	private readonly dsbObjects = new Map<number, DirectSoundBufferObject>();
+
+	private nextAvrtHandle = 0x0008_0010;
+	private readonly avrtTasks = new Map<number, AvrtTaskHandle>();
+
+	private mmEnumVtableAddr = 0;
+	private mmDeviceVtableAddr = 0;
+	private audioClientVtableAddr = 0;
+	private audioRenderVtableAddr = 0;
+	private readonly mmEnumObjects = new Map<number, WasapiComObject>();
+	private readonly mmDeviceObjects = new Map<number, WasapiComObject>();
+	private readonly audioClientObjects = new Map<number, WasapiAudioClientObject>();
+	private readonly audioRenderObjects = new Map<number, WasapiRenderClientObject>();
 
 	constructor(
 		mem: GuestMemory,
@@ -295,6 +373,7 @@ export class Win32AudioEngine {
 					bitsPerSample,
 					volume: 0xffff_ffff,
 					paused: false,
+					bytesWritten: 0,
 				});
 				if (phwo !== 0) {
 					this.mem.writeU32(phwo, handle);
@@ -331,6 +410,7 @@ export class Win32AudioEngine {
 				if (lpData !== 0 && dwBufferLength > 0 && !dev.paused) {
 					const raw = this.mem.readBytes(lpData, dwBufferLength);
 					const pcm = pcmBytesToFloat32(raw, dev.bitsPerSample);
+					dev.bytesWritten = (dev.bytesWritten + dwBufferLength) >>> 0;
 					if (this.onAudioPlay && pcm.length > 0) {
 						this.onAudioPlay(pcm, dev.sampleRate, dev.channels);
 					}
@@ -363,7 +443,9 @@ export class Win32AudioEngine {
 
 			case 'waveOutReset': {
 				const hwo = this.readArg(cpu, 0);
-				this.returnStdcall(cpu, this.waveOutDevs.has(hwo) ? 0 : 5, 1);
+				const dev = this.waveOutDevs.get(hwo);
+				if (dev) dev.bytesWritten = 0;
+				this.returnStdcall(cpu, dev ? 0 : 5, 1);
 				return true;
 			}
 
@@ -500,9 +582,31 @@ export class Win32AudioEngine {
 			}
 
 			case 'waveOutGetPosition': {
+				const hwo = this.readArg(cpu, 0);
 				const pmmt = this.readArg(cpu, 1);
 				const cbmmt = this.readArg(cpu, 2) >>> 0;
-				if (pmmt !== 0 && cbmmt > 0) this.mem.zero(pmmt, cbmmt);
+				const dev = this.waveOutDevs.get(hwo);
+				if (!dev) {
+					this.returnStdcall(cpu, 5, 3);
+					return true;
+				}
+				if (pmmt !== 0 && cbmmt >= 8) {
+					const reqType = this.mem.readU32(pmmt);
+					this.mem.zero(pmmt, cbmmt);
+					const bytesPerSample = Math.max(1, (dev.bitsPerSample >>> 3) * dev.channels);
+					if (reqType === TIME_SAMPLES) {
+						this.mem.writeU32(pmmt + 0, TIME_SAMPLES);
+						this.mem.writeU32(pmmt + 4, Math.floor(dev.bytesWritten / bytesPerSample) >>> 0);
+					} else if (reqType === TIME_MS) {
+						const samples = dev.bytesWritten / bytesPerSample;
+						const ms = Math.floor((samples * 1000) / Math.max(1, dev.sampleRate));
+						this.mem.writeU32(pmmt + 0, TIME_MS);
+						this.mem.writeU32(pmmt + 4, ms >>> 0);
+					} else {
+						this.mem.writeU32(pmmt + 0, TIME_BYTES);
+						this.mem.writeU32(pmmt + 4, dev.bytesWritten >>> 0);
+					}
+				}
 				this.returnStdcall(cpu, 0, 3);
 				return true;
 			}
@@ -515,6 +619,15 @@ export class Win32AudioEngine {
 
 			case 'mciSendStringA':
 			case 'mciSendStringW': {
+				const retBuf = this.readArg(cpu, 1);
+				const retLen = this.readArg(cpu, 2) >>> 0;
+				if (retBuf !== 0 && retLen > 0) {
+					if (fn === 'mciSendStringW') {
+						this.mem.writeU16(retBuf, 0);
+					} else {
+						this.mem.writeU8(retBuf, 0);
+					}
+				}
 				this.returnStdcall(cpu, 0, 4);
 				return true;
 			}
@@ -531,12 +644,6 @@ export class Win32AudioEngine {
 			}
 
 			case 'timeKillEvent': {
-				this.returnStdcall(cpu, 0, 1);
-				return true;
-			}
-
-			case 'timeBeginPeriod':
-			case 'timeEndPeriod': {
 				this.returnStdcall(cpu, 0, 1);
 				return true;
 			}
@@ -645,6 +752,7 @@ export class Win32AudioEngine {
 				'IDirectSound::GetSpeakerConfig',
 				'IDirectSound::SetSpeakerConfig',
 				'IDirectSound::Initialize',
+				'IDirectSound8::VerifyCertification',
 			];
 			this.dsVtableAddr = this.mem.heapAlloc(dsMethods.length * 4, true);
 			for (let i = 0; i < dsMethods.length; i++) {
@@ -676,6 +784,9 @@ export class Win32AudioEngine {
 				'IDirectSoundBuffer::Stop',
 				'IDirectSoundBuffer::Unlock',
 				'IDirectSoundBuffer::Restore',
+				'IDirectSoundBuffer8::SetFX',
+				'IDirectSoundBuffer8::AcquireResources',
+				'IDirectSoundBuffer8::GetObjectInPath',
 			];
 			this.dsbVtableAddr = this.mem.heapAlloc(dsbMethods.length * 4, true);
 			for (let i = 0; i < dsbMethods.length; i++) {
@@ -685,7 +796,7 @@ export class Win32AudioEngine {
 		}
 	}
 
-	dispatchDsound(cpu: X86Cpu, fn: string): boolean {
+	dispatchDsound(cpu: X86Cpu, fn: string, onHleThunk?: (thunkAddr: number) => void): boolean {
 		switch (fn) {
 			case 'DirectSoundCreate':
 			case 'DirectSoundCreate8': {
@@ -701,6 +812,42 @@ export class Win32AudioEngine {
 				this.dsObjects.set(objAddr, { objAddr, refCount: 1, hwnd: 0, coopLevel: 0 });
 				this.mem.writeU32(ppDS, objAddr);
 				this.returnStdcall(cpu, DS_OK, 3);
+				return true;
+			}
+
+			case 'DirectSoundEnumerateA':
+			case 'DirectSoundEnumerateW': {
+				const cbAddr = this.readArg(cpu, 0);
+				const ctx = this.readArg(cpu, 1);
+				if (cbAddr !== 0) {
+					const isWide = fn === 'DirectSoundEnumerateW';
+					const descPtr = isWide
+						? this.mem.allocStaticStringW('Primary Sound Driver')
+						: this.mem.allocStaticStringA('Primary Sound Driver');
+					const modPtr = isWide
+						? this.mem.allocStaticStringW('')
+						: this.mem.allocStaticStringA('');
+					cpu.callGuestStdcall(cbAddr, [0, descPtr, modPtr, ctx], onHleThunk);
+				}
+				this.returnStdcall(cpu, DS_OK, 2);
+				return true;
+			}
+
+			case 'GetDeviceID': {
+				const pGuidSrc = this.readArg(cpu, 0);
+				const pGuidDest = this.readArg(cpu, 1);
+				if (pGuidDest === 0) {
+					this.returnStdcall(cpu, DSERR_INVALIDPARAM, 2);
+					return true;
+				}
+				if (pGuidSrc !== 0) {
+					this.mem.writeBytes(pGuidDest, this.mem.readBytes(pGuidSrc, 16));
+				} else {
+					// Default playback GUID
+					this.mem.zero(pGuidDest, 16);
+					this.mem.writeU32(pGuidDest, 0xdef0_0001);
+				}
+				this.returnStdcall(cpu, DS_OK, 2);
 				return true;
 			}
 
@@ -798,10 +945,31 @@ export class Win32AudioEngine {
 				return true;
 			}
 
-			case 'IDirectSound::GetCaps':
+			case 'IDirectSound::GetCaps': {
+				const pCaps = this.readArg(cpu, 1);
+				if (pCaps !== 0) {
+					const dwSize = this.mem.readU32(pCaps);
+					if (dwSize >= 20) {
+						this.mem.writeU32(pCaps + 4, 0x0000_0fff); // dwFlags
+						this.mem.writeU32(pCaps + 8, 8000); // dwMinSecondarySampleRate
+						this.mem.writeU32(pCaps + 12, 192000); // dwMaxSecondarySampleRate
+						this.mem.writeU32(pCaps + 16, 1); // dwPrimaryBuffers
+					}
+				}
+				this.returnStdcall(cpu, DS_OK, 2);
+				return true;
+			}
+
 			case 'IDirectSound::GetSpeakerConfig':
 			case 'IDirectSound::SetSpeakerConfig':
 			case 'IDirectSound::Initialize': {
+				this.returnStdcall(cpu, DS_OK, 2);
+				return true;
+			}
+
+			case 'IDirectSound8::VerifyCertification': {
+				const pdwCertified = this.readArg(cpu, 1);
+				if (pdwCertified !== 0) this.mem.writeU32(pdwCertified, 0); // DS_CERTIFIED
 				this.returnStdcall(cpu, DS_OK, 2);
 				return true;
 			}
@@ -907,6 +1075,10 @@ export class Win32AudioEngine {
 					dsb.playing = true;
 					const raw = this.mem.readBytes(dsb.pcmAddr, dsb.bufferBytes);
 					const pcm = pcmBytesToFloat32(raw, dsb.bitsPerSample);
+					if (dsb.volume < 0 && pcm.length > 0) {
+						const gain = Math.max(0, Math.min(1, Math.pow(10, dsb.volume / 2000)));
+						for (let i = 0; i < pcm.length; i++) pcm[i] *= gain;
+					}
 					if (this.onAudioPlay && pcm.length > 0) {
 						this.onAudioPlay(pcm, dsb.sampleRate, dsb.channels);
 					}
@@ -1013,8 +1185,32 @@ export class Win32AudioEngine {
 				return true;
 			}
 
-			case 'IDirectSoundBuffer::GetCaps':
+			case 'IDirectSoundBuffer::GetCaps': {
+				const self = this.readArg(cpu, 0);
+				const pCaps = this.readArg(cpu, 1);
+				const dsb = this.dsbObjects.get(self);
+				if (dsb && pCaps !== 0) {
+					const dwSize = this.mem.readU32(pCaps);
+					if (dwSize >= 20) {
+						this.mem.writeU32(pCaps + 4, 0x0000_00e0); // DSBCAPS_CTRLFREQUENCY|PAN|VOLUME
+						this.mem.writeU32(pCaps + 8, dsb.bufferBytes);
+						this.mem.writeU32(pCaps + 12, 0);
+						this.mem.writeU32(pCaps + 16, 0);
+					}
+				}
+				this.returnStdcall(cpu, DS_OK, 2);
+				return true;
+			}
+
 			case 'IDirectSoundBuffer::SetFormat': {
+				const self = this.readArg(cpu, 0);
+				const pwfx = this.readArg(cpu, 1);
+				const dsb = this.dsbObjects.get(self);
+				if (dsb && pwfx !== 0) {
+					dsb.channels = this.mem.readU16(pwfx + 2) || dsb.channels;
+					dsb.sampleRate = this.mem.readU32(pwfx + 4) || dsb.sampleRate;
+					dsb.bitsPerSample = this.mem.readU16(pwfx + 14) || dsb.bitsPerSample;
+				}
 				this.returnStdcall(cpu, DS_OK, 2);
 				return true;
 			}
@@ -1025,7 +1221,626 @@ export class Win32AudioEngine {
 			}
 
 			case 'IDirectSoundBuffer::GetFormat': {
+				const self = this.readArg(cpu, 0);
+				const pwfx = this.readArg(cpu, 1);
+				const dwSizeAllocated = this.readArg(cpu, 2) >>> 0;
+				const pdwSizeWritten = this.readArg(cpu, 3);
+				const dsb = this.dsbObjects.get(self);
+				if (dsb && pwfx !== 0 && dwSizeAllocated >= 18) {
+					const blockAlign = (dsb.channels * dsb.bitsPerSample) >>> 3;
+					this.mem.writeU16(pwfx + 0, WAVE_FORMAT_PCM);
+					this.mem.writeU16(pwfx + 2, dsb.channels);
+					this.mem.writeU32(pwfx + 4, dsb.sampleRate);
+					this.mem.writeU32(pwfx + 8, dsb.sampleRate * blockAlign);
+					this.mem.writeU16(pwfx + 12, blockAlign);
+					this.mem.writeU16(pwfx + 14, dsb.bitsPerSample);
+					this.mem.writeU16(pwfx + 16, 0);
+				}
+				if (pdwSizeWritten !== 0) this.mem.writeU32(pdwSizeWritten, 18);
 				this.returnStdcall(cpu, DS_OK, 4);
+				return true;
+			}
+
+			case 'IDirectSoundBuffer8::SetFX':
+			case 'IDirectSoundBuffer8::AcquireResources': {
+				this.returnStdcall(cpu, DS_OK, 4);
+				return true;
+			}
+
+			case 'IDirectSoundBuffer8::GetObjectInPath': {
+				const ppObj = this.readArg(cpu, 4);
+				if (ppObj !== 0) this.mem.writeU32(ppObj, 0);
+				this.returnStdcall(cpu, DSERR_OBJECTNOTFOUND, 5);
+				return true;
+			}
+
+			default:
+				return false;
+		}
+	}
+
+	// -------------------------------------------------------------------------
+	// avrt.dll (Multimedia Class Scheduler Service)
+	// -------------------------------------------------------------------------
+	dispatchAvrt(cpu: X86Cpu, fn: string): boolean {
+		switch (fn) {
+			case 'AvSetMmThreadCharacteristicsA':
+			case 'AvSetMmThreadCharacteristicsW': {
+				const taskNamePtr = this.readArg(cpu, 0);
+				const taskIndexPtr = this.readArg(cpu, 1);
+				const taskName = taskNamePtr !== 0
+					? (fn === 'AvSetMmThreadCharacteristicsW'
+						? this.mem.readWString(taskNamePtr)
+						: this.mem.readCString(taskNamePtr))
+					: 'Audio';
+				const handle = this.nextAvrtHandle;
+				this.nextAvrtHandle = (this.nextAvrtHandle + 4) >>> 0;
+				this.avrtTasks.set(handle, { handle, taskName, priority: 0 });
+				if (taskIndexPtr !== 0) {
+					this.mem.writeU32(taskIndexPtr, 0);
+				}
+				this.mem.setLastError(0);
+				this.returnStdcall(cpu, handle, 2);
+				return true;
+			}
+
+			case 'AvRevertMmThreadCharacteristics': {
+				const handle = this.readArg(cpu, 0);
+				const existed = this.avrtTasks.delete(handle);
+				this.mem.setLastError(0);
+				this.returnStdcall(cpu, existed ? 1 : 1, 1);
+				return true;
+			}
+
+			case 'AvSetMmThreadPriority': {
+				const handle = this.readArg(cpu, 0);
+				const priority = this.readArg(cpu, 1) | 0;
+				const task = this.avrtTasks.get(handle);
+				if (task) task.priority = priority;
+				this.mem.setLastError(0);
+				this.returnStdcall(cpu, 1, 2);
+				return true;
+			}
+
+			default:
+				return false;
+		}
+	}
+
+	// -------------------------------------------------------------------------
+	// mmdevapi.dll (WASAPI IMMDeviceEnumerator / IMMDevice / IAudioClient / IAudioRenderClient)
+	// -------------------------------------------------------------------------
+	private ensureWasapiVtables(): void {
+		if (this.mmEnumVtableAddr === 0) {
+			const methods = [
+				'IMMDeviceEnumerator::QueryInterface',
+				'IMMDeviceEnumerator::AddRef',
+				'IMMDeviceEnumerator::Release',
+				'IMMDeviceEnumerator::EnumAudioEndpoints',
+				'IMMDeviceEnumerator::GetDefaultAudioEndpoint',
+				'IMMDeviceEnumerator::GetDevice',
+				'IMMDeviceEnumerator::RegisterEndpointNotificationCallback',
+				'IMMDeviceEnumerator::UnregisterEndpointNotificationCallback',
+			];
+			this.mmEnumVtableAddr = this.mem.heapAlloc(methods.length * 4, true);
+			for (let i = 0; i < methods.length; i++) {
+				const entry = this.imports.register('mmdevapi.dll', methods[i]);
+				this.mem.writeU32(this.mmEnumVtableAddr + i * 4, entry.thunkAddr);
+			}
+		}
+
+		if (this.mmDeviceVtableAddr === 0) {
+			const methods = [
+				'IMMDevice::QueryInterface',
+				'IMMDevice::AddRef',
+				'IMMDevice::Release',
+				'IMMDevice::Activate',
+				'IMMDevice::OpenPropertyStore',
+				'IMMDevice::GetId',
+				'IMMDevice::GetState',
+			];
+			this.mmDeviceVtableAddr = this.mem.heapAlloc(methods.length * 4, true);
+			for (let i = 0; i < methods.length; i++) {
+				const entry = this.imports.register('mmdevapi.dll', methods[i]);
+				this.mem.writeU32(this.mmDeviceVtableAddr + i * 4, entry.thunkAddr);
+			}
+		}
+
+		if (this.audioClientVtableAddr === 0) {
+			const methods = [
+				'IAudioClient::QueryInterface',
+				'IAudioClient::AddRef',
+				'IAudioClient::Release',
+				'IAudioClient::Initialize',
+				'IAudioClient::GetBufferSize',
+				'IAudioClient::GetStreamLatency',
+				'IAudioClient::GetCurrentPadding',
+				'IAudioClient::IsFormatSupported',
+				'IAudioClient::GetMixFormat',
+				'IAudioClient::GetDevicePeriod',
+				'IAudioClient::Start',
+				'IAudioClient::Stop',
+				'IAudioClient::Reset',
+				'IAudioClient::SetEventHandle',
+				'IAudioClient::GetService',
+			];
+			this.audioClientVtableAddr = this.mem.heapAlloc(methods.length * 4, true);
+			for (let i = 0; i < methods.length; i++) {
+				const entry = this.imports.register('mmdevapi.dll', methods[i]);
+				this.mem.writeU32(this.audioClientVtableAddr + i * 4, entry.thunkAddr);
+			}
+		}
+
+		if (this.audioRenderVtableAddr === 0) {
+			const methods = [
+				'IAudioRenderClient::QueryInterface',
+				'IAudioRenderClient::AddRef',
+				'IAudioRenderClient::Release',
+				'IAudioRenderClient::GetBuffer',
+				'IAudioRenderClient::ReleaseBuffer',
+			];
+			this.audioRenderVtableAddr = this.mem.heapAlloc(methods.length * 4, true);
+			for (let i = 0; i < methods.length; i++) {
+				const entry = this.imports.register('mmdevapi.dll', methods[i]);
+				this.mem.writeU32(this.audioRenderVtableAddr + i * 4, entry.thunkAddr);
+			}
+		}
+	}
+
+	/**
+	 * Allocates an IMMDeviceEnumerator COM object in guest memory so ole32!CoCreateInstance
+	 * can instantiate WASAPI cleanly for CLSID_MMDeviceEnumerator.
+	 */
+	createMMDeviceEnumerator(): number {
+		this.ensureWasapiVtables();
+		const objAddr = this.mem.heapAlloc(8, true);
+		this.mem.writeU32(objAddr, this.mmEnumVtableAddr);
+		this.mmEnumObjects.set(objAddr, { objAddr, refCount: 1 });
+		return objAddr;
+	}
+
+	private createMMDevice(): number {
+		this.ensureWasapiVtables();
+		const objAddr = this.mem.heapAlloc(8, true);
+		this.mem.writeU32(objAddr, this.mmDeviceVtableAddr);
+		this.mmDeviceObjects.set(objAddr, { objAddr, refCount: 1 });
+		return objAddr;
+	}
+
+	private createAudioClient(): number {
+		this.ensureWasapiVtables();
+		const objAddr = this.mem.heapAlloc(8, true);
+		this.mem.writeU32(objAddr, this.audioClientVtableAddr);
+		this.audioClientObjects.set(objAddr, {
+			objAddr,
+			refCount: 1,
+			channels: 2,
+			sampleRate: 48000,
+			bitsPerSample: 32,
+			isFloat: true,
+			blockAlign: 8,
+			bufferFrames: 2048,
+			renderBufAddr: 0,
+			renderBufBytes: 0,
+			started: false,
+			eventHandle: 0,
+		});
+		return objAddr;
+	}
+
+	private createAudioRenderClient(clientAddr: number): number {
+		this.ensureWasapiVtables();
+		const objAddr = this.mem.heapAlloc(8, true);
+		this.mem.writeU32(objAddr, this.audioRenderVtableAddr);
+		this.audioRenderObjects.set(objAddr, { objAddr, refCount: 1, clientAddr });
+		return objAddr;
+	}
+
+	dispatchMmdevapi(cpu: X86Cpu, fn: string): boolean {
+		switch (fn) {
+			// IMMDeviceEnumerator
+			case 'IMMDeviceEnumerator::QueryInterface': {
+				const self = this.readArg(cpu, 0);
+				const ppv = this.readArg(cpu, 2);
+				const obj = this.mmEnumObjects.get(self);
+				if (obj && ppv !== 0) {
+					obj.refCount++;
+					this.mem.writeU32(ppv, self);
+					this.returnStdcall(cpu, S_OK, 3);
+				} else {
+					this.returnStdcall(cpu, E_NOINTERFACE, 3);
+				}
+				return true;
+			}
+
+			case 'IMMDeviceEnumerator::AddRef': {
+				const obj = this.mmEnumObjects.get(this.readArg(cpu, 0));
+				this.returnStdcall(cpu, obj ? ++obj.refCount : 1, 1);
+				return true;
+			}
+
+			case 'IMMDeviceEnumerator::Release': {
+				const self = this.readArg(cpu, 0);
+				const obj = this.mmEnumObjects.get(self);
+				if (!obj) {
+					this.returnStdcall(cpu, 0, 1);
+					return true;
+				}
+				obj.refCount = Math.max(0, obj.refCount - 1);
+				if (obj.refCount === 0) {
+					this.mmEnumObjects.delete(self);
+					this.mem.heapFree(self);
+				}
+				this.returnStdcall(cpu, obj.refCount, 1);
+				return true;
+			}
+
+			case 'IMMDeviceEnumerator::EnumAudioEndpoints': {
+				const ppDevices = this.readArg(cpu, 3);
+				if (ppDevices !== 0) this.mem.writeU32(ppDevices, 0);
+				this.returnStdcall(cpu, E_NOTIMPL, 4);
+				return true;
+			}
+
+			case 'IMMDeviceEnumerator::GetDefaultAudioEndpoint': {
+				const ppEndpoint = this.readArg(cpu, 3);
+				if (ppEndpoint === 0) {
+					this.returnStdcall(cpu, E_POINTER, 4);
+					return true;
+				}
+				this.mem.writeU32(ppEndpoint, this.createMMDevice());
+				this.returnStdcall(cpu, S_OK, 4);
+				return true;
+			}
+
+			case 'IMMDeviceEnumerator::GetDevice': {
+				const ppDevice = this.readArg(cpu, 2);
+				if (ppDevice === 0) {
+					this.returnStdcall(cpu, E_POINTER, 3);
+					return true;
+				}
+				this.mem.writeU32(ppDevice, this.createMMDevice());
+				this.returnStdcall(cpu, S_OK, 3);
+				return true;
+			}
+
+			case 'IMMDeviceEnumerator::RegisterEndpointNotificationCallback':
+			case 'IMMDeviceEnumerator::UnregisterEndpointNotificationCallback': {
+				this.returnStdcall(cpu, S_OK, 2);
+				return true;
+			}
+
+			// IMMDevice
+			case 'IMMDevice::QueryInterface': {
+				const self = this.readArg(cpu, 0);
+				const ppv = this.readArg(cpu, 2);
+				const obj = this.mmDeviceObjects.get(self);
+				if (obj && ppv !== 0) {
+					obj.refCount++;
+					this.mem.writeU32(ppv, self);
+					this.returnStdcall(cpu, S_OK, 3);
+				} else {
+					this.returnStdcall(cpu, E_NOINTERFACE, 3);
+				}
+				return true;
+			}
+
+			case 'IMMDevice::AddRef': {
+				const obj = this.mmDeviceObjects.get(this.readArg(cpu, 0));
+				this.returnStdcall(cpu, obj ? ++obj.refCount : 1, 1);
+				return true;
+			}
+
+			case 'IMMDevice::Release': {
+				const self = this.readArg(cpu, 0);
+				const obj = this.mmDeviceObjects.get(self);
+				if (!obj) {
+					this.returnStdcall(cpu, 0, 1);
+					return true;
+				}
+				obj.refCount = Math.max(0, obj.refCount - 1);
+				if (obj.refCount === 0) {
+					this.mmDeviceObjects.delete(self);
+					this.mem.heapFree(self);
+				}
+				this.returnStdcall(cpu, obj.refCount, 1);
+				return true;
+			}
+
+			case 'IMMDevice::Activate': {
+				// (this, iid, dwClsCtx, pActivationParams, ppInterface)
+				const ppInterface = this.readArg(cpu, 4);
+				if (ppInterface === 0) {
+					this.returnStdcall(cpu, E_POINTER, 5);
+					return true;
+				}
+				this.mem.writeU32(ppInterface, this.createAudioClient());
+				this.returnStdcall(cpu, S_OK, 5);
+				return true;
+			}
+
+			case 'IMMDevice::OpenPropertyStore': {
+				const ppProps = this.readArg(cpu, 2);
+				if (ppProps !== 0) this.mem.writeU32(ppProps, 0);
+				this.returnStdcall(cpu, E_NOTIMPL, 3);
+				return true;
+			}
+
+			case 'IMMDevice::GetId': {
+				const ppstrId = this.readArg(cpu, 1);
+				if (ppstrId === 0) {
+					this.returnStdcall(cpu, E_POINTER, 2);
+					return true;
+				}
+				const idStr = '{0.0.0.00000000}.{vibeos-default-render}';
+				const ptr = this.mem.heapAlloc((idStr.length + 1) * 2, true);
+				this.mem.writeWString(ptr, idStr);
+				this.mem.writeU32(ppstrId, ptr);
+				this.returnStdcall(cpu, S_OK, 2);
+				return true;
+			}
+
+			case 'IMMDevice::GetState': {
+				const pdwState = this.readArg(cpu, 1);
+				if (pdwState === 0) {
+					this.returnStdcall(cpu, E_POINTER, 2);
+					return true;
+				}
+				this.mem.writeU32(pdwState, 1); // DEVICE_STATE_ACTIVE
+				this.returnStdcall(cpu, S_OK, 2);
+				return true;
+			}
+
+			// IAudioClient
+			case 'IAudioClient::QueryInterface': {
+				const self = this.readArg(cpu, 0);
+				const ppv = this.readArg(cpu, 2);
+				const obj = this.audioClientObjects.get(self);
+				if (obj && ppv !== 0) {
+					obj.refCount++;
+					this.mem.writeU32(ppv, self);
+					this.returnStdcall(cpu, S_OK, 3);
+				} else {
+					this.returnStdcall(cpu, E_NOINTERFACE, 3);
+				}
+				return true;
+			}
+
+			case 'IAudioClient::AddRef': {
+				const obj = this.audioClientObjects.get(this.readArg(cpu, 0));
+				this.returnStdcall(cpu, obj ? ++obj.refCount : 1, 1);
+				return true;
+			}
+
+			case 'IAudioClient::Release': {
+				const self = this.readArg(cpu, 0);
+				const obj = this.audioClientObjects.get(self);
+				if (!obj) {
+					this.returnStdcall(cpu, 0, 1);
+					return true;
+				}
+				obj.refCount = Math.max(0, obj.refCount - 1);
+				if (obj.refCount === 0) {
+					if (obj.renderBufAddr !== 0) this.mem.heapFree(obj.renderBufAddr);
+					this.audioClientObjects.delete(self);
+					this.mem.heapFree(self);
+				}
+				this.returnStdcall(cpu, obj.refCount, 1);
+				return true;
+			}
+
+			case 'IAudioClient::Initialize': {
+				// (this, ShareMode, StreamFlags, hnsBufferDuration(8B), hnsPeriodicity(8B), pFormat, AudioSessionGuid) = 9 DWORDs
+				const self = this.readArg(cpu, 0);
+				const pFormat = this.readArg(cpu, 7);
+				const client = this.audioClientObjects.get(self);
+				if (!client) {
+					this.returnStdcall(cpu, DSERR_INVALIDPARAM, 9);
+					return true;
+				}
+				if (pFormat !== 0) {
+					const formatTag = this.mem.readU16(pFormat + 0);
+					const channels = this.mem.readU16(pFormat + 2) || 2;
+					const sampleRate = this.mem.readU32(pFormat + 4) || 48000;
+					const blockAlign = this.mem.readU16(pFormat + 12) || 8;
+					const bitsPerSample = this.mem.readU16(pFormat + 14) || 32;
+					let isFloat = formatTag === WAVE_FORMAT_IEEE_FLOAT;
+					if (formatTag === WAVE_FORMAT_EXTENSIBLE) {
+						// SubFormat GUID first DWORD: 3 = KSDATAFORMAT_SUBTYPE_IEEE_FLOAT, 1 = PCM
+						const subFmt = this.mem.readU32(pFormat + 24);
+						isFloat = subFmt === WAVE_FORMAT_IEEE_FLOAT;
+					}
+					client.channels = channels;
+					client.sampleRate = sampleRate;
+					client.bitsPerSample = bitsPerSample;
+					client.isFloat = isFloat;
+					client.blockAlign = blockAlign || ((channels * bitsPerSample) >>> 3) || 4;
+				}
+				this.returnStdcall(cpu, S_OK, 9);
+				return true;
+			}
+
+			case 'IAudioClient::GetBufferSize': {
+				const self = this.readArg(cpu, 0);
+				const pFrames = this.readArg(cpu, 1);
+				const client = this.audioClientObjects.get(self);
+				if (pFrames !== 0) this.mem.writeU32(pFrames, client?.bufferFrames ?? 2048);
+				this.returnStdcall(cpu, S_OK, 2);
+				return true;
+			}
+
+			case 'IAudioClient::GetStreamLatency': {
+				const pLatency = this.readArg(cpu, 1);
+				if (pLatency !== 0) this.mem.writeU64(pLatency, 100_000n); // 10ms in 100ns units
+				this.returnStdcall(cpu, S_OK, 2);
+				return true;
+			}
+
+			case 'IAudioClient::GetCurrentPadding': {
+				const pPadding = this.readArg(cpu, 1);
+				if (pPadding !== 0) this.mem.writeU32(pPadding, 0);
+				this.returnStdcall(cpu, S_OK, 2);
+				return true;
+			}
+
+			case 'IAudioClient::IsFormatSupported': {
+				const ppClosest = this.readArg(cpu, 3);
+				if (ppClosest !== 0) this.mem.writeU32(ppClosest, 0);
+				this.returnStdcall(cpu, S_OK, 4);
+				return true;
+			}
+
+			case 'IAudioClient::GetMixFormat': {
+				const ppFormat = this.readArg(cpu, 1);
+				if (ppFormat === 0) {
+					this.returnStdcall(cpu, E_POINTER, 2);
+					return true;
+				}
+				// WAVEFORMATEXTENSIBLE (40 bytes): 48kHz, stereo, 32-bit IEEE float
+				const wfx = this.mem.heapAlloc(40, true);
+				this.mem.writeU16(wfx + 0, WAVE_FORMAT_EXTENSIBLE);
+				this.mem.writeU16(wfx + 2, 2); // nChannels
+				this.mem.writeU32(wfx + 4, 48000); // nSamplesPerSec
+				this.mem.writeU32(wfx + 8, 48000 * 8); // nAvgBytesPerSec
+				this.mem.writeU16(wfx + 12, 8); // nBlockAlign
+				this.mem.writeU16(wfx + 14, 32); // wBitsPerSample
+				this.mem.writeU16(wfx + 16, 22); // cbSize
+				this.mem.writeU16(wfx + 18, 32); // wValidBitsPerSample
+				this.mem.writeU32(wfx + 20, 3); // dwChannelMask (FL | FR)
+				// KSDATAFORMAT_SUBTYPE_IEEE_FLOAT: {00000003-0000-0010-8000-00aa00389b71}
+				this.mem.writeU32(wfx + 24, 3);
+				this.mem.writeU16(wfx + 28, 0);
+				this.mem.writeU16(wfx + 30, 0x0010);
+				this.mem.writeBytes(wfx + 32, new Uint8Array([0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71]));
+				this.mem.writeU32(ppFormat, wfx);
+				this.returnStdcall(cpu, S_OK, 2);
+				return true;
+			}
+
+			case 'IAudioClient::GetDevicePeriod': {
+				const pDefault = this.readArg(cpu, 1);
+				const pMinimum = this.readArg(cpu, 2);
+				if (pDefault !== 0) this.mem.writeU64(pDefault, 100_000n); // 10ms
+				if (pMinimum !== 0) this.mem.writeU64(pMinimum, 30_000n); // 3ms
+				this.returnStdcall(cpu, S_OK, 3);
+				return true;
+			}
+
+			case 'IAudioClient::Start': {
+				const client = this.audioClientObjects.get(this.readArg(cpu, 0));
+				if (client) client.started = true;
+				this.returnStdcall(cpu, S_OK, 1);
+				return true;
+			}
+
+			case 'IAudioClient::Stop': {
+				const client = this.audioClientObjects.get(this.readArg(cpu, 0));
+				if (client) client.started = false;
+				this.returnStdcall(cpu, S_OK, 1);
+				return true;
+			}
+
+			case 'IAudioClient::Reset': {
+				this.returnStdcall(cpu, S_OK, 1);
+				return true;
+			}
+
+			case 'IAudioClient::SetEventHandle': {
+				const client = this.audioClientObjects.get(this.readArg(cpu, 0));
+				if (client) client.eventHandle = this.readArg(cpu, 1);
+				this.returnStdcall(cpu, S_OK, 2);
+				return true;
+			}
+
+			case 'IAudioClient::GetService': {
+				const self = this.readArg(cpu, 0);
+				const ppv = this.readArg(cpu, 2);
+				if (ppv === 0) {
+					this.returnStdcall(cpu, E_POINTER, 3);
+					return true;
+				}
+				this.mem.writeU32(ppv, this.createAudioRenderClient(self));
+				this.returnStdcall(cpu, S_OK, 3);
+				return true;
+			}
+
+			// IAudioRenderClient
+			case 'IAudioRenderClient::QueryInterface': {
+				const self = this.readArg(cpu, 0);
+				const ppv = this.readArg(cpu, 2);
+				const obj = this.audioRenderObjects.get(self);
+				if (obj && ppv !== 0) {
+					obj.refCount++;
+					this.mem.writeU32(ppv, self);
+					this.returnStdcall(cpu, S_OK, 3);
+				} else {
+					this.returnStdcall(cpu, E_NOINTERFACE, 3);
+				}
+				return true;
+			}
+
+			case 'IAudioRenderClient::AddRef': {
+				const obj = this.audioRenderObjects.get(this.readArg(cpu, 0));
+				this.returnStdcall(cpu, obj ? ++obj.refCount : 1, 1);
+				return true;
+			}
+
+			case 'IAudioRenderClient::Release': {
+				const self = this.readArg(cpu, 0);
+				const obj = this.audioRenderObjects.get(self);
+				if (!obj) {
+					this.returnStdcall(cpu, 0, 1);
+					return true;
+				}
+				obj.refCount = Math.max(0, obj.refCount - 1);
+				if (obj.refCount === 0) {
+					this.audioRenderObjects.delete(self);
+					this.mem.heapFree(self);
+				}
+				this.returnStdcall(cpu, obj.refCount, 1);
+				return true;
+			}
+
+			case 'IAudioRenderClient::GetBuffer': {
+				const self = this.readArg(cpu, 0);
+				const numFrames = this.readArg(cpu, 1) >>> 0;
+				const ppData = this.readArg(cpu, 2);
+				const render = this.audioRenderObjects.get(self);
+				const client = render ? this.audioClientObjects.get(render.clientAddr) : undefined;
+				if (!client || ppData === 0) {
+					this.returnStdcall(cpu, DSERR_INVALIDPARAM, 3);
+					return true;
+				}
+				const needBytes = Math.max(64, numFrames * client.blockAlign);
+				if (client.renderBufAddr === 0 || client.renderBufBytes < needBytes) {
+					if (client.renderBufAddr !== 0) this.mem.heapFree(client.renderBufAddr);
+					client.renderBufAddr = this.mem.heapAlloc(needBytes, true);
+					client.renderBufBytes = needBytes;
+				}
+				this.mem.writeU32(ppData, client.renderBufAddr);
+				this.returnStdcall(cpu, S_OK, 3);
+				return true;
+			}
+
+			case 'IAudioRenderClient::ReleaseBuffer': {
+				const self = this.readArg(cpu, 0);
+				const numFrames = this.readArg(cpu, 1) >>> 0;
+				const dwFlags = this.readArg(cpu, 2);
+				const render = this.audioRenderObjects.get(self);
+				const client = render ? this.audioClientObjects.get(render.clientAddr) : undefined;
+				if (!client) {
+					this.returnStdcall(cpu, DSERR_INVALIDPARAM, 3);
+					return true;
+				}
+				if (numFrames > 0 && (dwFlags & AUDCLNT_BUFFERFLAGS_SILENT) === 0 && client.renderBufAddr !== 0) {
+					const byteCount = Math.min(numFrames * client.blockAlign, client.renderBufBytes);
+					const raw = this.mem.readBytes(client.renderBufAddr, byteCount);
+					const pcm = pcmBytesToFloat32(raw, client.bitsPerSample, client.isFloat);
+					if (this.onAudioPlay && pcm.length > 0) {
+						this.onAudioPlay(pcm, client.sampleRate, client.channels);
+					}
+				}
+				this.returnStdcall(cpu, S_OK, 3);
 				return true;
 			}
 

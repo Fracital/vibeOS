@@ -146,7 +146,49 @@ export const getCursorThemePreviewItems = async (themeId: string): Promise<Curso
 	}
 };
 
-const scaledCache = new Map<string, Promise<{ url: string; xhot: number; yhot: number }>>();
+interface ScaledCursor {
+	url: string;
+	xhot: number;
+	yhot: number;
+	ownedBlob: boolean;
+}
+
+const MAX_SCALED_CACHE = 64;
+const scaledCache = new Map<string, Promise<ScaledCursor>>();
+let activeScaledKeys = new Set<string>();
+let appliedCursorSpec = '';
+
+const scaledCacheKey = (slot: CursorSlot, clampedSize: number): string => `${slot[0]}:${slot[1]}:${clampedSize}`;
+
+const revokeScaledEntry = (entry: Promise<ScaledCursor>): void => {
+	void entry.then(
+		(scaled) => {
+			if (scaled.ownedBlob && scaled.url.startsWith('blob:')) {
+				URL.revokeObjectURL(scaled.url);
+			}
+		},
+		() => {},
+	);
+};
+
+const evictScaledCacheToCap = (): void => {
+	if (scaledCache.size <= MAX_SCALED_CACHE) return;
+	for (const [key, entry] of scaledCache) {
+		if (scaledCache.size <= MAX_SCALED_CACHE) break;
+		if (activeScaledKeys.has(key)) continue;
+		scaledCache.delete(key);
+		revokeScaledEntry(entry);
+	}
+};
+
+const pruneScaledCacheForActive = (nextActiveKeys: Set<string>): void => {
+	activeScaledKeys = nextActiveKeys;
+	for (const [key, entry] of scaledCache) {
+		if (activeScaledKeys.has(key)) continue;
+		scaledCache.delete(key);
+		revokeScaledEntry(entry);
+	}
+};
 
 const loadHtmlImage = (url: string): Promise<HTMLImageElement> =>
 	new Promise((resolve, reject) => {
@@ -175,7 +217,7 @@ const getScaledCursor = (
 	pack: LoadedCursorPack,
 	slot: CursorSlot,
 	size: number,
-): Promise<{ url: string; xhot: number; yhot: number }> => {
+): Promise<ScaledCursor> => {
 	const [offset, length, width, height, xhot, yhot] = slot;
 	const nativeMax = Math.max(width, height);
 	const clampedSize = Math.min(64, Math.max(16, Math.round(size)));
@@ -184,43 +226,51 @@ const getScaledCursor = (
 			url: getSlotBlobUrl(pack, slot),
 			xhot: Math.min(width - 1, Math.max(0, xhot)),
 			yhot: Math.min(height - 1, Math.max(0, yhot)),
+			ownedBlob: false,
 		});
 	}
-	const key = `${offset}:${length}:${clampedSize}`;
+	const key = scaledCacheKey(slot, clampedSize);
 	let pending = scaledCache.get(key);
-	if (!pending) {
-		pending = (async () => {
-			const srcUrl = getSlotBlobUrl(pack, slot);
-			const img = await loadHtmlImage(srcUrl);
-			const factor = clampedSize / nativeMax;
-			const targetW = Math.max(1, Math.round(width * factor));
-			const targetH = Math.max(1, Math.round(height * factor));
-			const canvas = document.createElement('canvas');
-			canvas.width = targetW;
-			canvas.height = targetH;
-			const ctx = canvas.getContext('2d');
-			if (!ctx) {
-				return {
-					url: srcUrl,
-					xhot: Math.min(width - 1, Math.max(0, xhot)),
-					yhot: Math.min(height - 1, Math.max(0, yhot)),
-				};
-			}
-			ctx.imageSmoothingEnabled = true;
-			ctx.imageSmoothingQuality = 'high';
-			ctx.drawImage(img, 0, 0, targetW, targetH);
-			const url = await canvasToBlobUrl(canvas);
-			return {
-				url,
-				xhot: Math.min(targetW - 1, Math.max(0, Math.round((xhot * targetW) / width))),
-				yhot: Math.min(targetH - 1, Math.max(0, Math.round((yhot * targetH) / height))),
-			};
-		})().catch((err) => {
-			scaledCache.delete(key);
-			throw err;
-		});
+	if (pending) {
+		// refresh insertion order for LRU eviction
+		scaledCache.delete(key);
 		scaledCache.set(key, pending);
+		return pending;
 	}
+	pending = (async (): Promise<ScaledCursor> => {
+		const srcUrl = getSlotBlobUrl(pack, slot);
+		const img = await loadHtmlImage(srcUrl);
+		const factor = clampedSize / nativeMax;
+		const targetW = Math.max(1, Math.round(width * factor));
+		const targetH = Math.max(1, Math.round(height * factor));
+		const canvas = document.createElement('canvas');
+		canvas.width = targetW;
+		canvas.height = targetH;
+		const ctx = canvas.getContext('2d');
+		if (!ctx) {
+			return {
+				url: srcUrl,
+				xhot: Math.min(width - 1, Math.max(0, xhot)),
+				yhot: Math.min(height - 1, Math.max(0, yhot)),
+				ownedBlob: false,
+			};
+		}
+		ctx.imageSmoothingEnabled = true;
+		ctx.imageSmoothingQuality = 'high';
+		ctx.drawImage(img, 0, 0, targetW, targetH);
+		const url = await canvasToBlobUrl(canvas);
+		return {
+			url,
+			xhot: Math.min(targetW - 1, Math.max(0, Math.round((xhot * targetW) / width))),
+			yhot: Math.min(targetH - 1, Math.max(0, Math.round((yhot * targetH) / height))),
+			ownedBlob: url.startsWith('blob:'),
+		};
+	})().catch((err) => {
+		if (scaledCache.get(key) === pending) scaledCache.delete(key);
+		throw err;
+	});
+	scaledCache.set(key, pending);
+	evictScaledCacheToCap();
 	return pending;
 };
 
@@ -331,6 +381,10 @@ export const applyCursorTheme = async (themeName: string, size: number): Promise
 				target.style.removeProperty('--vo-cursor-' + role);
 			}
 		}
+		if (appliedCursorSpec !== 'Default') {
+			appliedCursorSpec = 'Default';
+			pruneScaledCacheForActive(new Set());
+		}
 		return;
 	}
 
@@ -341,11 +395,13 @@ export const applyCursorTheme = async (themeName: string, size: number): Promise
 		if (!theme) return;
 
 		const resolved = new Map<CssRole, string>();
+		const nextActiveKeys = new Set<string>();
 		await Promise.all(
 			cssRoles.map(async (role) => {
 				const slot = theme.roles[role];
 				if (!slot) return;
 				const scaled = await getScaledCursor(pack, slot, clampedSize);
+				if (scaled.ownedBlob) nextActiveKeys.add(scaledCacheKey(slot, clampedSize));
 				resolved.set(role, `url("${scaled.url}") ${scaled.xhot} ${scaled.yhot}, ${role}`);
 			}),
 		);
@@ -374,6 +430,13 @@ export const applyCursorTheme = async (themeName: string, size: number): Promise
 			`#vibeos-root .vo-resize-top-right, #vibeos-root .vo-resize-bottom-left { cursor: ${c('nesw-resize')}; }`,
 		];
 		ensureStyleElement().textContent = rules.join('\n');
+		const nextSpec = `${id}:${clampedSize}`;
+		if (appliedCursorSpec !== nextSpec) {
+			appliedCursorSpec = nextSpec;
+			pruneScaledCacheForActive(nextActiveKeys);
+		} else {
+			activeScaledKeys = nextActiveKeys;
+		}
 	} catch (error) {
 		console.error('Failed to apply cursor theme ' + id, error);
 	}

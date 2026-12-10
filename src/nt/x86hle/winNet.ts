@@ -1,4 +1,5 @@
-// Win32 networking HLE for winhttp.dll, wininet.dll, ws2_32.dll, wsock32.dll, and libcurl.dll.
+// Win32 networking HLE for winhttp.dll, wininet.dll, ws2_32.dll, wsock32.dll,
+// dnsapi.dll, iphlpapi.dll, and libcurl.dll.
 // Uses a pluggable WinNetTransport so browser runs can route through stompFetch / Wisp
 // while Node and unit tests default to globalThis.fetch or a mock transport.
 
@@ -25,10 +26,16 @@ export interface WinNetTransport {
 export type ReadArgFn = (cpu: X86Cpu, index: number) => number;
 export type ReturnStdcallFn = (cpu: X86Cpu, retVal: number, argCount: number) => void;
 
-// Win32 error codes used by WinHTTP, WinINet, and Winsock
+// Win32 error codes used by WinHTTP, WinINet, Winsock, DNS, and IP Helper
+const ERROR_SUCCESS = 0;
 const ERROR_INVALID_HANDLE = 6;
+const ERROR_NOT_ENOUGH_MEMORY = 8;
 const ERROR_INVALID_PARAMETER = 87;
+const ERROR_BUFFER_OVERFLOW = 111;
 const ERROR_INSUFFICIENT_BUFFER = 122;
+const ERROR_INVALID_NAME = 123;
+const ERROR_IO_PENDING = 997;
+const DNS_INFO_NO_RECORDS = 9501;
 const ERROR_WINHTTP_INVALID_URL = 12005;
 const ERROR_WINHTTP_CANNOT_CONNECT = 12029;
 const ERROR_WINHTTP_HEADER_NOT_FOUND = 12150;
@@ -73,17 +80,62 @@ const INTERNET_CONNECTION_LAN = 0x02;
 const SOCKET_ERROR = -1;
 const INVALID_SOCKET = 0xffff_ffff;
 const AF_INET = 2;
+const AF_INET6 = 23;
 const SOCK_STREAM = 1;
+const SOCK_DGRAM = 2;
 const IPPROTO_TCP = 6;
+const IPPROTO_UDP = 17;
 const MSG_PEEK = 0x02;
 const FIONREAD = 0x4004_667f;
 const FIONBIO = 0x8004_667e;
+const SIO_KEEPALIVE_VALS = 0x9800_0004;
+const SIO_UDP_CONNRESET = 0x9800_000c;
+const SIO_LOOPBACK_FAST_PATH = 0x9800_0010;
+const SIO_GET_EXTENSION_FUNCTION_POINTER = 0xc800_0006;
+
+const POLLHUP = 0x0002;
+const POLLNVAL = 0x0004;
+const POLLWRNORM = 0x0010;
+const POLLRDNORM = 0x0100;
+
+const FD_READ = 0x0001;
+const FD_WRITE = 0x0002;
+const FD_CONNECT = 0x0010;
+const FD_CLOSE = 0x0020;
+
+const WSA_WAIT_EVENT_0 = 0x0000_0000;
+const WSA_WAIT_TIMEOUT = 0x0000_0102;
+const WSA_WAIT_FAILED = 0xffff_ffff;
 
 const WSAEFAULT = 10014;
 const WSAEINVAL = 10022;
 const WSAEWOULDBLOCK = 10035;
 const WSAENOTSOCK = 10038;
+const WSAEOPNOTSUPP = 10045;
+const WSAEAFNOSUPPORT = 10047;
+const WSAENOTCONN = 10057;
 const WSAHOST_NOT_FOUND = 11001;
+
+// DNS constants
+const DNS_TYPE_A = 1;
+const DNS_TYPE_AAAA = 28;
+const DNS_TYPE_ANY = 255;
+
+// WinHTTP proxy constants
+const WINHTTP_ACCESS_TYPE_NO_PROXY = 1;
+
+// IP Helper virtual adapter constants
+const VIBE_ADAPTER_IF_INDEX = 1;
+const VIBE_ADAPTER_IF_TYPE_ETHERNET = 6;
+const VIBE_ADAPTER_LUID = (BigInt(VIBE_ADAPTER_IF_TYPE_ETHERNET) << 48n) | (1n << 24n);
+const VIBE_ADAPTER_NAME = '{VIBEOS-ETH0-0000-0000-000000000001}';
+const VIBE_ADAPTER_DESC = 'vibeOS Virtual Wisp Network Adapter';
+const VIBE_ADAPTER_FRIENDLY = 'vibeOS Ethernet';
+const VIBE_ADAPTER_MAC = new Uint8Array([0x02, 0x56, 0x49, 0x42, 0x45, 0x01]);
+const VIBE_ADAPTER_IPV4 = '10.0.2.15';
+const VIBE_ADAPTER_MASK = '255.255.255.0';
+const VIBE_ADAPTER_GW = '10.0.2.2';
+const VIBE_ADAPTER_DNS = '1.1.1.1';
 
 // libcurl constants
 export const CURLE_OK = 0;
@@ -247,11 +299,31 @@ interface GuestSocket {
 	nonBlocking: boolean;
 	connected: boolean;
 	remoteHost: string;
+	remoteIp: number;
 	remotePort: number;
+	localIp: number;
+	localPort: number;
+	shutdownRecv: boolean;
+	shutdownSend: boolean;
+	eventHandle: number;
+	eventMask: number;
+	connectEventPending: boolean;
 	options: Map<string, Uint8Array>;
 	sendBuf: Uint8Array;
 	recvBuf: Uint8Array;
 	recvOffset: number;
+}
+
+interface WsaEventObject {
+	handle: number;
+	signaled: boolean;
+	socketHandle: number;
+	networkEvents: number;
+}
+
+interface DnsRecordAlloc {
+	recordAddr: number;
+	nameAddr: number;
 }
 
 interface AddrInfoAlloc {
@@ -324,6 +396,90 @@ function formatNetOrderIpv4(ip: number): string {
 	return `${u & 0xff}.${(u >>> 8) & 0xff}.${(u >>> 16) & 0xff}.${(u >>> 24) & 0xff}`;
 }
 
+function parseIpv6ToBytes(text: string): Uint8Array | null {
+	let s = text.trim();
+	const zoneIdx = s.indexOf('%');
+	if (zoneIdx >= 0) s = s.slice(0, zoneIdx);
+	if (s.length === 0) return null;
+
+	// Handle embedded IPv4 suffix (e.g. ::ffff:192.0.2.128)
+	const lastColon = s.lastIndexOf(':');
+	if (lastColon >= 0 && s.indexOf('.', lastColon) >= 0) {
+		const ipv4Net = parseIpv4ToNetOrder(s.slice(lastColon + 1));
+		if (ipv4Net === null) return null;
+		const hi = ((ipv4Net & 0xff) << 8) | ((ipv4Net >>> 8) & 0xff);
+		const lo = (((ipv4Net >>> 16) & 0xff) << 8) | ((ipv4Net >>> 24) & 0xff);
+		s = `${s.slice(0, lastColon + 1)}${hi.toString(16)}:${lo.toString(16)}`;
+	}
+
+	const parts = s.split('::');
+	if (parts.length > 2) return null;
+
+	const left = parts[0].length > 0 ? parts[0].split(':') : [];
+	const right = parts.length === 2 && parts[1].length > 0 ? parts[1].split(':') : [];
+	const totalExplicit = left.length + right.length;
+	if (parts.length === 1 && totalExplicit !== 8) return null;
+	if (parts.length === 2 && totalExplicit > 7) return null;
+
+	const zeros = parts.length === 2 ? 8 - totalExplicit : 0;
+	const groups: number[] = [];
+	const parseGroup = (g: string): number | null => {
+		if (!/^[0-9a-fA-F]{1,4}$/.test(g)) return null;
+		return Number.parseInt(g, 16);
+	};
+
+	for (const g of left) {
+		const v = parseGroup(g);
+		if (v === null) return null;
+		groups.push(v);
+	}
+	for (let i = 0; i < zeros; i++) groups.push(0);
+	for (const g of right) {
+		const v = parseGroup(g);
+		if (v === null) return null;
+		groups.push(v);
+	}
+	if (groups.length !== 8) return null;
+
+	const out = new Uint8Array(16);
+	for (let i = 0; i < 8; i++) {
+		out[i * 2] = (groups[i] >>> 8) & 0xff;
+		out[i * 2 + 1] = groups[i] & 0xff;
+	}
+	return out;
+}
+
+function formatIpv6Bytes(bytes: Uint8Array): string {
+	const groups: number[] = [];
+	for (let i = 0; i < 8; i++) {
+		groups.push(((bytes[i * 2] << 8) | bytes[i * 2 + 1]) & 0xffff);
+	}
+	// Find longest run of consecutive zero groups (length >= 2)
+	let bestStart = -1;
+	let bestLen = 0;
+	let curStart = -1;
+	let curLen = 0;
+	for (let i = 0; i < 8; i++) {
+		if (groups[i] === 0) {
+			if (curStart < 0) curStart = i;
+			curLen++;
+			if (curLen > bestLen) {
+				bestStart = curStart;
+				bestLen = curLen;
+			}
+		} else {
+			curStart = -1;
+			curLen = 0;
+		}
+	}
+	if (bestLen < 2) {
+		return groups.map((g) => g.toString(16)).join(':');
+	}
+	const head = groups.slice(0, bestStart).map((g) => g.toString(16)).join(':');
+	const tail = groups.slice(bestStart + bestLen).map((g) => g.toString(16)).join(':');
+	return `${head}::${tail}`;
+}
+
 export class Win32NetEngine {
 	private transport: WinNetTransport;
 	private nextNetHandle = 0x4000_0100;
@@ -342,6 +498,10 @@ export class Win32NetEngine {
 	private inetNtoaBufAddr = 0;
 	private hostentBufAddr = 0;
 	private readonly addrInfoAllocs = new Map<number, AddrInfoAlloc>();
+	private nextWsaEventHandle = 0x4200_0100;
+	private readonly wsaEvents = new Map<number, WsaEventObject>();
+	private readonly dnsRecordAllocs = new Map<number, DnsRecordAlloc>();
+	private nextNotifyHandle = 0x4300_0100;
 
 	// libcurl state
 	private nextCurlHandle = 0x4100_0100;
@@ -369,6 +529,8 @@ export class Win32NetEngine {
 		this.hostToIp.clear();
 		this.ipToHost.clear();
 		this.addrInfoAllocs.clear();
+		this.wsaEvents.clear();
+		this.dnsRecordAllocs.clear();
 		this.curlHandles.clear();
 		this.curlSlistNodes.clear();
 		this.curlErrorStrAddrs.clear();
@@ -379,6 +541,8 @@ export class Win32NetEngine {
 		this.curlVersionStrAddr = 0;
 		this.nextNetHandle = 0x4000_0100;
 		this.nextSocketHandle = 0x0100;
+		this.nextWsaEventHandle = 0x4200_0100;
+		this.nextNotifyHandle = 0x4300_0100;
 		this.nextCurlHandle = 0x4100_0100;
 		this.nextVirtualIpCounter = 1;
 	}
@@ -401,6 +565,12 @@ export class Win32NetEngine {
 		}
 		if (lowerDll === 'ws2_32.dll' || lowerDll === 'wsock32.dll') {
 			return this.dispatchWinsock(fn, cpu, mem, readArg, returnStdcall);
+		}
+		if (lowerDll === 'dnsapi.dll') {
+			return this.dispatchDnsApi(fn, cpu, mem, readArg, returnStdcall);
+		}
+		if (lowerDll === 'iphlpapi.dll') {
+			return this.dispatchIpHlpApi(fn, cpu, mem, readArg, returnStdcall);
 		}
 		if (lowerDll === 'libcurl.dll' || lowerDll === 'libcurl-4.dll' || lowerDll === 'libcurl-x86.dll') {
 			return this.dispatchLibcurl(fn, cpu, mem, readArg, returnStdcall, onHleThunk);
@@ -1104,6 +1274,117 @@ export class Win32NetEngine {
 				return true;
 			}
 
+			case 'WinHttpQueryOption': {
+				const hInternet = readArg(cpu, 0);
+				const option = readArg(cpu, 1);
+				const bufPtr = readArg(cpu, 2);
+				const bufLenPtr = readArg(cpu, 3);
+				if (bufLenPtr === 0) {
+					mem.setLastError(ERROR_INVALID_PARAMETER);
+					returnStdcall(cpu, 0, 4);
+					return true;
+				}
+				let val = 0;
+				if (hInternet === 0) {
+					val = this.globalOptions.get(option) ?? 0;
+				} else {
+					const handle = this.handles.get(hInternet);
+					if (!handle) {
+						mem.setLastError(ERROR_INVALID_HANDLE);
+						returnStdcall(cpu, 0, 4);
+						return true;
+					}
+					val = handle.options.get(option) ?? 0;
+				}
+				const avail = mem.readU32(bufLenPtr);
+				if (bufPtr === 0 || avail < 4) {
+					mem.writeU32(bufLenPtr, 4);
+					mem.setLastError(ERROR_INSUFFICIENT_BUFFER);
+					returnStdcall(cpu, 0, 4);
+					return true;
+				}
+				mem.writeU32(bufPtr, val >>> 0);
+				mem.writeU32(bufLenPtr, 4);
+				mem.setLastError(0);
+				returnStdcall(cpu, 1, 4);
+				return true;
+			}
+
+			case 'WinHttpGetIEProxyConfigForCurrentUser': {
+				const cfgPtr = readArg(cpu, 0);
+				if (cfgPtr === 0) {
+					mem.setLastError(ERROR_INVALID_PARAMETER);
+					returnStdcall(cpu, 0, 1);
+					return true;
+				}
+				mem.zero(cfgPtr, 16);
+				mem.setLastError(0);
+				returnStdcall(cpu, 1, 1);
+				return true;
+			}
+
+			case 'WinHttpGetProxyForUrl': {
+				const proxyInfoPtr = readArg(cpu, 3);
+				if (proxyInfoPtr === 0) {
+					mem.setLastError(ERROR_INVALID_PARAMETER);
+					returnStdcall(cpu, 0, 4);
+					return true;
+				}
+				mem.writeU32(proxyInfoPtr, WINHTTP_ACCESS_TYPE_NO_PROXY);
+				mem.writeU32((proxyInfoPtr + 4) >>> 0, 0);
+				mem.writeU32((proxyInfoPtr + 8) >>> 0, 0);
+				mem.setLastError(0);
+				returnStdcall(cpu, 1, 4);
+				return true;
+			}
+
+			case 'WinHttpCreateUrl': {
+				const compPtr = readArg(cpu, 0);
+				const outUrlPtr = readArg(cpu, 2);
+				const outLenPtr = readArg(cpu, 3);
+				if (compPtr === 0 || outLenPtr === 0) {
+					mem.setLastError(ERROR_INVALID_PARAMETER);
+					returnStdcall(cpu, 0, 4);
+					return true;
+				}
+				const readComp = (ptrOff: number, lenOff: number): string => {
+					const p = mem.readU32((compPtr + ptrOff) >>> 0);
+					const l = mem.readU32((compPtr + lenOff) >>> 0);
+					if (p === 0) return '';
+					return this.readString(mem, p, true, l > 0 ? l : undefined);
+				};
+				let scheme = readComp(0x04, 0x08);
+				if (scheme.length === 0) {
+					const nScheme = mem.readU32((compPtr + 0x0c) >>> 0);
+					scheme = nScheme === WINHTTP_SCHEME_HTTPS ? 'https' : nScheme === WINHTTP_SCHEME_FTP ? 'ftp' : 'http';
+				}
+				const host = readComp(0x10, 0x14);
+				const port = mem.readU32((compPtr + 0x18) >>> 0) & 0xffff;
+				const user = readComp(0x1c, 0x20);
+				const pass = readComp(0x24, 0x28);
+				const path = readComp(0x2c, 0x30);
+				const extra = readComp(0x34, 0x38);
+
+				const defaultPort = scheme === 'https' ? 443 : scheme === 'ftp' ? 21 : 80;
+				const auth = user.length > 0 ? `${user}${pass.length > 0 ? `:${pass}` : ''}@` : '';
+				const portPart = port !== 0 && port !== defaultPort ? `:${port}` : '';
+				const pathPart = path.length > 0 ? (path.startsWith('/') ? path : `/${path}`) : '';
+				const built = `${scheme}://${auth}${host}${portPart}${pathPart}${extra}`;
+
+				const availChars = mem.readU32(outLenPtr);
+				if (outUrlPtr === 0 || availChars < built.length + 1) {
+					mem.writeU32(outLenPtr, built.length + 1);
+					mem.setLastError(ERROR_INSUFFICIENT_BUFFER);
+					returnStdcall(cpu, 0, 4);
+					return true;
+				}
+				mem.writeWString(outUrlPtr, built, availChars);
+				mem.writeU32(outLenPtr, built.length);
+				mem.setLastError(0);
+				returnStdcall(cpu, 1, 4);
+				return true;
+			}
+
 			case 'WinHttpCheckPlatform': {
 				mem.setLastError(0);
 				returnStdcall(cpu, 1, 0);
@@ -1378,6 +1659,66 @@ export class Win32NetEngine {
 				return true;
 			}
 
+			case 'InternetQueryOptionA':
+			case 'InternetQueryOptionW': {
+				const hInternet = readArg(cpu, 0);
+				const option = readArg(cpu, 1);
+				const bufPtr = readArg(cpu, 2);
+				const bufLenPtr = readArg(cpu, 3);
+				if (bufLenPtr === 0) {
+					mem.setLastError(ERROR_INVALID_PARAMETER);
+					returnStdcall(cpu, 0, 4);
+					return true;
+				}
+				let val = 0;
+				if (hInternet === 0) {
+					val = this.globalOptions.get(option) ?? 0;
+				} else {
+					const handle = this.handles.get(hInternet);
+					if (!handle) {
+						mem.setLastError(ERROR_INVALID_HANDLE);
+						returnStdcall(cpu, 0, 4);
+						return true;
+					}
+					val = handle.options.get(option) ?? 0;
+				}
+				const avail = mem.readU32(bufLenPtr);
+				if (bufPtr === 0 || avail < 4) {
+					mem.writeU32(bufLenPtr, 4);
+					mem.setLastError(ERROR_INSUFFICIENT_BUFFER);
+					returnStdcall(cpu, 0, 4);
+					return true;
+				}
+				mem.writeU32(bufPtr, val >>> 0);
+				mem.writeU32(bufLenPtr, 4);
+				mem.setLastError(0);
+				returnStdcall(cpu, 1, 4);
+				return true;
+			}
+
+			case 'InternetSetOptionA':
+			case 'InternetSetOptionW': {
+				const hInternet = readArg(cpu, 0);
+				const option = readArg(cpu, 1);
+				const bufPtr = readArg(cpu, 2);
+				const bufLen = readArg(cpu, 3) >>> 0;
+				const val = bufPtr !== 0 && bufLen >= 4 ? mem.readU32(bufPtr) : 0;
+				if (hInternet === 0) {
+					this.globalOptions.set(option, val);
+				} else {
+					const handle = this.handles.get(hInternet);
+					if (!handle) {
+						mem.setLastError(ERROR_INVALID_HANDLE);
+						returnStdcall(cpu, 0, 4);
+						return true;
+					}
+					handle.options.set(option, val);
+				}
+				mem.setLastError(0);
+				returnStdcall(cpu, 1, 4);
+				return true;
+			}
+
 			case 'InternetGetConnectedState': {
 				const flagsPtr = readArg(cpu, 0);
 				if (flagsPtr !== 0) {
@@ -1385,6 +1726,12 @@ export class Win32NetEngine {
 				}
 				mem.setLastError(0);
 				returnStdcall(cpu, 1, 2);
+				return true;
+			}
+
+			case 'InternetAttemptConnect': {
+				mem.setLastError(0);
+				returnStdcall(cpu, ERROR_SUCCESS, 1);
 				return true;
 			}
 
@@ -1488,6 +1835,10 @@ export class Win32NetEngine {
 			const headBytes = new TextEncoder().encode(`${resLines.join('\r\n')}\r\n\r\n`);
 			sock.recvBuf = concatUint8Arrays([sock.recvBuf.slice(sock.recvOffset), headBytes, res.body]);
 			sock.recvOffset = 0;
+			if (sock.eventHandle !== 0 && (sock.eventMask & FD_READ) !== 0) {
+				const ev = this.wsaEvents.get(sock.eventHandle);
+				if (ev) ev.signaled = true;
+			}
 		} catch {
 			// Leave recvBuf unchanged so recv reports EOF
 		}
@@ -1584,7 +1935,15 @@ export class Win32NetEngine {
 					nonBlocking: false,
 					connected: false,
 					remoteHost: '',
+					remoteIp: 0,
 					remotePort: 0,
+					localIp: parseIpv4ToNetOrder(VIBE_ADAPTER_IPV4)!,
+					localPort: 49152 + ((handle >>> 2) & 0x3fff),
+					shutdownRecv: false,
+					shutdownSend: false,
+					eventHandle: 0,
+					eventMask: 0,
+					connectEventPending: false,
 					options: new Map(),
 					sendBuf: new Uint8Array(0),
 					recvBuf: new Uint8Array(0),
@@ -1613,8 +1972,16 @@ export class Win32NetEngine {
 				const netPort = mem.readU16((namePtr + 2) >>> 0);
 				const netIp = mem.readU32((namePtr + 4) >>> 0);
 				sock.remotePort = swap16(netPort);
+				sock.remoteIp = netIp;
 				sock.remoteHost = this.ipToHost.get(netIp) ?? formatNetOrderIpv4(netIp);
 				sock.connected = true;
+				sock.connectEventPending = true;
+				if (sock.eventHandle !== 0) {
+					const ev = this.wsaEvents.get(sock.eventHandle);
+					if (ev && (sock.eventMask & (FD_CONNECT | FD_WRITE)) !== 0) {
+						ev.signaled = true;
+					}
+				}
 				this.wsaLastError = 0;
 				returnStdcall(cpu, 0, 3);
 				return true;
@@ -1852,7 +2219,9 @@ export class Win32NetEngine {
 				return true;
 			}
 
-			case 'getaddrinfo': {
+			case 'getaddrinfo':
+			case 'GetAddrInfoW': {
+				const isWide = fn === 'GetAddrInfoW';
 				const nodePtr = readArg(cpu, 0);
 				const servicePtr = readArg(cpu, 1);
 				const hintsPtr = readArg(cpu, 2);
@@ -1862,36 +2231,66 @@ export class Win32NetEngine {
 					returnStdcall(cpu, WSAEINVAL, 4);
 					return true;
 				}
-				const node = nodePtr !== 0 ? mem.readCString(nodePtr) : '';
-				const service = servicePtr !== 0 ? mem.readCString(servicePtr) : '';
+				const node = nodePtr !== 0 ? this.readString(mem, nodePtr, isWide) : '';
+				const service = servicePtr !== 0 ? this.readString(mem, servicePtr, isWide) : '';
 				if (node.length === 0 && service.length === 0) {
 					this.wsaLastError = WSAHOST_NOT_FOUND;
 					returnStdcall(cpu, WSAHOST_NOT_FOUND, 4);
 					return true;
 				}
 
-				const ip = this.resolveHostToNetIp(node);
-				const port = this.parseServicePort(service);
+				const hintFamily = hintsPtr !== 0 ? mem.readU32((hintsPtr + 4) >>> 0) : 0;
 				const socktype = hintsPtr !== 0 ? mem.readU32((hintsPtr + 8) >>> 0) || SOCK_STREAM : SOCK_STREAM;
 				const protocol = hintsPtr !== 0 ? mem.readU32((hintsPtr + 12) >>> 0) || IPPROTO_TCP : IPPROTO_TCP;
+				const port = this.parseServicePort(service);
+
+				const ipv6Bytes = parseIpv6ToBytes(node);
+				const useIpv6 = ipv6Bytes !== null || hintFamily === AF_INET6;
+				const family = useIpv6 ? AF_INET6 : AF_INET;
+				const sockaddrLen = useIpv6 ? 28 : 16;
 
 				const structAddr = mem.heapAlloc(32, true);
-				const sockaddrAddr = mem.heapAlloc(16, true);
+				const sockaddrAddr = mem.heapAlloc(sockaddrLen, true);
 				const canonName = node || this.hostname;
-				const canonAddr = mem.heapAlloc(canonName.length + 1, true);
-				mem.writeCString(canonAddr, canonName);
+				const canonAddr = isWide
+					? mem.heapAlloc((canonName.length + 1) * 2, true)
+					: mem.heapAlloc(canonName.length + 1, true);
+				if (isWide) {
+					mem.writeWString(canonAddr, canonName);
+				} else {
+					mem.writeCString(canonAddr, canonName);
+				}
 
-				// sockaddr_in
-				mem.writeU16((sockaddrAddr + 0) >>> 0, AF_INET);
-				mem.writeU16((sockaddrAddr + 2) >>> 0, swap16(port));
-				mem.writeU32((sockaddrAddr + 4) >>> 0, ip);
+				if (useIpv6) {
+					// sockaddr_in6 (28 bytes)
+					mem.writeU16((sockaddrAddr + 0) >>> 0, AF_INET6);
+					mem.writeU16((sockaddrAddr + 2) >>> 0, swap16(port));
+					if (ipv6Bytes) {
+						mem.writeBytes((sockaddrAddr + 8) >>> 0, ipv6Bytes);
+					} else {
+						// ::1 for localhost, or IPv4-mapped ::ffff:a.b.c.d
+						const ip = this.resolveHostToNetIp(node);
+						if (ip === parseIpv4ToNetOrder('127.0.0.1')) {
+							mem.writeU8((sockaddrAddr + 23) >>> 0, 1);
+						} else {
+							mem.writeU8((sockaddrAddr + 18) >>> 0, 0xff);
+							mem.writeU8((sockaddrAddr + 19) >>> 0, 0xff);
+							mem.writeU32((sockaddrAddr + 20) >>> 0, ip);
+						}
+					}
+				} else {
+					const ip = this.resolveHostToNetIp(node);
+					mem.writeU16((sockaddrAddr + 0) >>> 0, AF_INET);
+					mem.writeU16((sockaddrAddr + 2) >>> 0, swap16(port));
+					mem.writeU32((sockaddrAddr + 4) >>> 0, ip);
+				}
 
-				// ADDRINFOA (32-bit x86)
+				// ADDRINFOA / ADDRINFOW (32-bit x86)
 				mem.writeU32((structAddr + 0x00) >>> 0, 0); // ai_flags
-				mem.writeU32((structAddr + 0x04) >>> 0, AF_INET); // ai_family
+				mem.writeU32((structAddr + 0x04) >>> 0, family); // ai_family
 				mem.writeU32((structAddr + 0x08) >>> 0, socktype); // ai_socktype
 				mem.writeU32((structAddr + 0x0c) >>> 0, protocol); // ai_protocol
-				mem.writeU32((structAddr + 0x10) >>> 0, 16); // ai_addrlen
+				mem.writeU32((structAddr + 0x10) >>> 0, sockaddrLen); // ai_addrlen
 				mem.writeU32((structAddr + 0x14) >>> 0, canonAddr); // ai_canonname
 				mem.writeU32((structAddr + 0x18) >>> 0, sockaddrAddr); // ai_addr
 				mem.writeU32((structAddr + 0x1c) >>> 0, 0); // ai_next
@@ -1903,7 +2302,8 @@ export class Win32NetEngine {
 				return true;
 			}
 
-			case 'freeaddrinfo': {
+			case 'freeaddrinfo':
+			case 'FreeAddrInfoW': {
 				let cur = readArg(cpu, 0);
 				while (cur !== 0) {
 					const next = mem.readU32((cur + 0x1c) >>> 0);
@@ -1918,6 +2318,993 @@ export class Win32NetEngine {
 				}
 				this.wsaLastError = 0;
 				returnStdcall(cpu, 0, 1);
+				return true;
+			}
+
+			case 'inet_pton':
+			case 'InetPtonA':
+			case 'InetPtonW': {
+				const isWide = fn === 'InetPtonW';
+				const family = readArg(cpu, 0) | 0;
+				const srcPtr = readArg(cpu, 1);
+				const dstPtr = readArg(cpu, 2);
+				if (srcPtr === 0 || dstPtr === 0) {
+					this.wsaLastError = WSAEFAULT;
+					returnStdcall(cpu, SOCKET_ERROR, 3);
+					return true;
+				}
+				const text = this.readString(mem, srcPtr, isWide);
+				if (family === AF_INET) {
+					const ip = parseIpv4ToNetOrder(text);
+					if (ip === null) {
+						this.wsaLastError = 0;
+						returnStdcall(cpu, 0, 3);
+						return true;
+					}
+					mem.writeU32(dstPtr, ip);
+					this.wsaLastError = 0;
+					returnStdcall(cpu, 1, 3);
+					return true;
+				}
+				if (family === AF_INET6) {
+					const bytes = parseIpv6ToBytes(text);
+					if (bytes === null) {
+						this.wsaLastError = 0;
+						returnStdcall(cpu, 0, 3);
+						return true;
+					}
+					mem.writeBytes(dstPtr, bytes);
+					this.wsaLastError = 0;
+					returnStdcall(cpu, 1, 3);
+					return true;
+				}
+				this.wsaLastError = WSAEAFNOSUPPORT;
+				returnStdcall(cpu, SOCKET_ERROR, 3);
+				return true;
+			}
+
+			case 'inet_ntop':
+			case 'InetNtopA':
+			case 'InetNtopW': {
+				const isWide = fn === 'InetNtopW';
+				const family = readArg(cpu, 0) | 0;
+				const addrPtr = readArg(cpu, 1);
+				const bufPtr = readArg(cpu, 2);
+				const bufSize = readArg(cpu, 3) >>> 0;
+				if (addrPtr === 0 || bufPtr === 0 || bufSize === 0) {
+					this.wsaLastError = WSAEINVAL;
+					returnStdcall(cpu, 0, 4);
+					return true;
+				}
+				let formatted: string;
+				if (family === AF_INET) {
+					formatted = formatNetOrderIpv4(mem.readU32(addrPtr));
+				} else if (family === AF_INET6) {
+					formatted = formatIpv6Bytes(mem.readBytes(addrPtr, 16));
+				} else {
+					this.wsaLastError = WSAEAFNOSUPPORT;
+					returnStdcall(cpu, 0, 4);
+					return true;
+				}
+				if (bufSize < formatted.length + 1) {
+					this.wsaLastError = ERROR_INVALID_PARAMETER;
+					returnStdcall(cpu, 0, 4);
+					return true;
+				}
+				if (isWide) {
+					mem.writeWString(bufPtr, formatted, bufSize);
+				} else {
+					mem.writeCString(bufPtr, formatted, bufSize);
+				}
+				this.wsaLastError = 0;
+				returnStdcall(cpu, bufPtr, 4);
+				return true;
+			}
+
+			case 'WSAPoll': {
+				const fdArray = readArg(cpu, 0);
+				const fds = readArg(cpu, 1) >>> 0;
+				if (fdArray === 0 && fds > 0) {
+					this.wsaLastError = WSAEFAULT;
+					returnStdcall(cpu, SOCKET_ERROR, 3);
+					return true;
+				}
+				let readyCount = 0;
+				const count = Math.min(fds, 1024);
+				for (let i = 0; i < count; i++) {
+					const entryAddr = (fdArray + i * 8) >>> 0;
+					const fd = mem.readU32(entryAddr);
+					const events = mem.readU16((entryAddr + 4) >>> 0);
+					let revents = 0;
+					if (fd === INVALID_SOCKET || (fd | 0) < 0) {
+						revents = 0;
+					} else {
+						const sock = this.sockets.get(fd);
+						if (!sock) {
+							revents = POLLNVAL;
+						} else {
+							const hasData = sock.recvOffset < sock.recvBuf.byteLength;
+							if ((events & POLLRDNORM) !== 0 && (hasData || !sock.nonBlocking)) {
+								revents |= POLLRDNORM;
+							}
+							if ((events & POLLWRNORM) !== 0 && !sock.shutdownSend) {
+								revents |= POLLWRNORM;
+							}
+							if (sock.shutdownRecv && !hasData) {
+								revents |= POLLHUP;
+							}
+						}
+					}
+					mem.writeU16((entryAddr + 6) >>> 0, revents & 0xffff);
+					if (revents !== 0) readyCount++;
+				}
+				this.wsaLastError = 0;
+				returnStdcall(cpu, readyCount, 3);
+				return true;
+			}
+
+			case 'WSACreateEvent': {
+				const handle = this.nextWsaEventHandle;
+				this.nextWsaEventHandle = (this.nextWsaEventHandle + 4) >>> 0;
+				this.wsaEvents.set(handle, {
+					handle,
+					signaled: false,
+					socketHandle: 0,
+					networkEvents: 0,
+				});
+				this.wsaLastError = 0;
+				returnStdcall(cpu, handle, 0);
+				return true;
+			}
+
+			case 'WSACloseEvent': {
+				const hEvent = readArg(cpu, 0);
+				const existed = this.wsaEvents.delete(hEvent);
+				this.wsaLastError = existed ? 0 : ERROR_INVALID_HANDLE;
+				returnStdcall(cpu, existed ? 1 : 0, 1);
+				return true;
+			}
+
+			case 'WSASetEvent': {
+				const hEvent = readArg(cpu, 0);
+				const ev = this.wsaEvents.get(hEvent);
+				if (!ev) {
+					this.wsaLastError = ERROR_INVALID_HANDLE;
+					returnStdcall(cpu, 0, 1);
+					return true;
+				}
+				ev.signaled = true;
+				this.wsaLastError = 0;
+				returnStdcall(cpu, 1, 1);
+				return true;
+			}
+
+			case 'WSAResetEvent': {
+				const hEvent = readArg(cpu, 0);
+				const ev = this.wsaEvents.get(hEvent);
+				if (!ev) {
+					this.wsaLastError = ERROR_INVALID_HANDLE;
+					returnStdcall(cpu, 0, 1);
+					return true;
+				}
+				ev.signaled = false;
+				this.wsaLastError = 0;
+				returnStdcall(cpu, 1, 1);
+				return true;
+			}
+
+			case 'WSAEventSelect': {
+				const s = readArg(cpu, 0);
+				const hEventObject = readArg(cpu, 1);
+				const lNetworkEvents = readArg(cpu, 2);
+				const sock = this.sockets.get(s);
+				if (!sock) {
+					this.wsaLastError = WSAENOTSOCK;
+					returnStdcall(cpu, SOCKET_ERROR, 3);
+					return true;
+				}
+				sock.eventHandle = hEventObject;
+				sock.eventMask = lNetworkEvents;
+				if (hEventObject !== 0 && lNetworkEvents !== 0) {
+					sock.nonBlocking = true;
+					const ev = this.wsaEvents.get(hEventObject);
+					if (ev) {
+						ev.socketHandle = s;
+						ev.networkEvents = lNetworkEvents;
+						const active = this.computeSocketNetworkEvents(sock);
+						if ((active & lNetworkEvents) !== 0) {
+							ev.signaled = true;
+						}
+					}
+				}
+				this.wsaLastError = 0;
+				returnStdcall(cpu, 0, 3);
+				return true;
+			}
+
+			case 'WSAWaitForMultipleEvents': {
+				const cEvents = readArg(cpu, 0) >>> 0;
+				const lphEvents = readArg(cpu, 1);
+				const fWaitAll = readArg(cpu, 2) !== 0;
+				if (cEvents === 0 || lphEvents === 0) {
+					this.wsaLastError = WSAEINVAL;
+					returnStdcall(cpu, WSA_WAIT_FAILED, 5);
+					return true;
+				}
+				const count = Math.min(cEvents, 64);
+				let firstSignaled = -1;
+				let allSignaled = true;
+				for (let i = 0; i < count; i++) {
+					const h = mem.readU32((lphEvents + i * 4) >>> 0);
+					const ev = this.wsaEvents.get(h);
+					let ready = false;
+					if (ev) {
+						if (ev.signaled) {
+							ready = true;
+						} else if (ev.socketHandle !== 0) {
+							const sock = this.sockets.get(ev.socketHandle);
+							if (sock && (this.computeSocketNetworkEvents(sock) & ev.networkEvents) !== 0) {
+								ev.signaled = true;
+								ready = true;
+							}
+						}
+					}
+					if (ready && firstSignaled < 0) firstSignaled = i;
+					if (!ready) allSignaled = false;
+				}
+				this.wsaLastError = 0;
+				if (fWaitAll) {
+					returnStdcall(cpu, allSignaled ? WSA_WAIT_EVENT_0 : WSA_WAIT_TIMEOUT, 5);
+				} else {
+					returnStdcall(cpu, firstSignaled >= 0 ? (WSA_WAIT_EVENT_0 + firstSignaled) >>> 0 : WSA_WAIT_TIMEOUT, 5);
+				}
+				return true;
+			}
+
+			case 'WSAEnumNetworkEvents': {
+				const s = readArg(cpu, 0);
+				const hEventObject = readArg(cpu, 1);
+				const lpNetworkEvents = readArg(cpu, 2);
+				const sock = this.sockets.get(s);
+				if (!sock) {
+					this.wsaLastError = WSAENOTSOCK;
+					returnStdcall(cpu, SOCKET_ERROR, 3);
+					return true;
+				}
+				const active = this.computeSocketNetworkEvents(sock) & (sock.eventMask || 0xffff);
+				sock.connectEventPending = false;
+				if (hEventObject !== 0) {
+					const ev = this.wsaEvents.get(hEventObject);
+					if (ev) ev.signaled = false;
+				}
+				if (lpNetworkEvents !== 0) {
+					mem.zero(lpNetworkEvents, 44);
+					mem.writeU32(lpNetworkEvents, active >>> 0);
+				}
+				this.wsaLastError = 0;
+				returnStdcall(cpu, 0, 3);
+				return true;
+			}
+
+			case 'WSAIoctl': {
+				// (s, dwIoControlCode, lpvInBuffer, cbInBuffer, lpvOutBuffer, cbOutBuffer, lpcbBytesReturned, lpOverlapped, lpCompletionRoutine)
+				const s = readArg(cpu, 0);
+				const cmd = readArg(cpu, 1) >>> 0;
+				const inBuf = readArg(cpu, 2);
+				const inLen = readArg(cpu, 3) >>> 0;
+				const outBuf = readArg(cpu, 4);
+				const outLen = readArg(cpu, 5) >>> 0;
+				const bytesRetPtr = readArg(cpu, 6);
+				const sock = this.sockets.get(s);
+				if (!sock) {
+					this.wsaLastError = WSAENOTSOCK;
+					returnStdcall(cpu, SOCKET_ERROR, 9);
+					return true;
+				}
+				if (cmd === FIONBIO && inBuf !== 0 && inLen >= 4) {
+					sock.nonBlocking = mem.readU32(inBuf) !== 0;
+					if (bytesRetPtr !== 0) mem.writeU32(bytesRetPtr, 0);
+					this.wsaLastError = 0;
+					returnStdcall(cpu, 0, 9);
+					return true;
+				}
+				if (cmd === FIONREAD && outBuf !== 0 && outLen >= 4) {
+					const avail = Math.max(0, sock.recvBuf.byteLength - sock.recvOffset);
+					mem.writeU32(outBuf, avail);
+					if (bytesRetPtr !== 0) mem.writeU32(bytesRetPtr, 4);
+					this.wsaLastError = 0;
+					returnStdcall(cpu, 0, 9);
+					return true;
+				}
+				if (cmd === SIO_GET_EXTENSION_FUNCTION_POINTER) {
+					this.wsaLastError = WSAEOPNOTSUPP;
+					returnStdcall(cpu, SOCKET_ERROR, 9);
+					return true;
+				}
+				if (
+					cmd === SIO_KEEPALIVE_VALS ||
+					cmd === SIO_UDP_CONNRESET ||
+					cmd === SIO_LOOPBACK_FAST_PATH
+				) {
+					if (bytesRetPtr !== 0) mem.writeU32(bytesRetPtr, 0);
+					this.wsaLastError = 0;
+					returnStdcall(cpu, 0, 9);
+					return true;
+				}
+				if (bytesRetPtr !== 0) mem.writeU32(bytesRetPtr, 0);
+				this.wsaLastError = 0;
+				returnStdcall(cpu, 0, 9);
+				return true;
+			}
+
+			case 'shutdown': {
+				const s = readArg(cpu, 0);
+				const how = readArg(cpu, 1) | 0;
+				const sock = this.sockets.get(s);
+				if (!sock) {
+					this.wsaLastError = WSAENOTSOCK;
+					returnStdcall(cpu, SOCKET_ERROR, 2);
+					return true;
+				}
+				if (how === 0 || how === 2) sock.shutdownRecv = true;
+				if (how === 1 || how === 2) sock.shutdownSend = true;
+				this.wsaLastError = 0;
+				returnStdcall(cpu, 0, 2);
+				return true;
+			}
+
+			case 'getpeername': {
+				const s = readArg(cpu, 0);
+				const namePtr = readArg(cpu, 1);
+				const namelenPtr = readArg(cpu, 2);
+				const sock = this.sockets.get(s);
+				if (!sock) {
+					this.wsaLastError = WSAENOTSOCK;
+					returnStdcall(cpu, SOCKET_ERROR, 3);
+					return true;
+				}
+				if (!sock.connected) {
+					this.wsaLastError = WSAENOTCONN;
+					returnStdcall(cpu, SOCKET_ERROR, 3);
+					return true;
+				}
+				if (namePtr === 0 || namelenPtr === 0 || mem.readU32(namelenPtr) < 16) {
+					this.wsaLastError = WSAEFAULT;
+					returnStdcall(cpu, SOCKET_ERROR, 3);
+					return true;
+				}
+				mem.zero(namePtr, 16);
+				mem.writeU16(namePtr, AF_INET);
+				mem.writeU16((namePtr + 2) >>> 0, swap16(sock.remotePort));
+				mem.writeU32((namePtr + 4) >>> 0, sock.remoteIp);
+				mem.writeU32(namelenPtr, 16);
+				this.wsaLastError = 0;
+				returnStdcall(cpu, 0, 3);
+				return true;
+			}
+
+			case 'getsockname': {
+				const s = readArg(cpu, 0);
+				const namePtr = readArg(cpu, 1);
+				const namelenPtr = readArg(cpu, 2);
+				const sock = this.sockets.get(s);
+				if (!sock) {
+					this.wsaLastError = WSAENOTSOCK;
+					returnStdcall(cpu, SOCKET_ERROR, 3);
+					return true;
+				}
+				if (namePtr === 0 || namelenPtr === 0 || mem.readU32(namelenPtr) < 16) {
+					this.wsaLastError = WSAEFAULT;
+					returnStdcall(cpu, SOCKET_ERROR, 3);
+					return true;
+				}
+				mem.zero(namePtr, 16);
+				mem.writeU16(namePtr, AF_INET);
+				mem.writeU16((namePtr + 2) >>> 0, swap16(sock.localPort));
+				mem.writeU32((namePtr + 4) >>> 0, sock.localIp);
+				mem.writeU32(namelenPtr, 16);
+				this.wsaLastError = 0;
+				returnStdcall(cpu, 0, 3);
+				return true;
+			}
+
+			case 'WSAStringToAddressA':
+			case 'WSAStringToAddressW': {
+				const isWide = fn.endsWith('W');
+				const strPtr = readArg(cpu, 0);
+				const family = readArg(cpu, 1) | 0;
+				const addrPtr = readArg(cpu, 3);
+				const addrLenPtr = readArg(cpu, 4);
+				if (strPtr === 0 || addrPtr === 0 || addrLenPtr === 0) {
+					this.wsaLastError = WSAEFAULT;
+					returnStdcall(cpu, SOCKET_ERROR, 5);
+					return true;
+				}
+				const raw = this.readString(mem, strPtr, isWide).trim();
+				const availLen = mem.readU32(addrLenPtr);
+
+				if (family === AF_INET || (family === 0 && !raw.includes(':'))) {
+					let host = raw;
+					let port = 0;
+					const colon = raw.lastIndexOf(':');
+					if (colon > 0) {
+						host = raw.slice(0, colon);
+						port = Number.parseInt(raw.slice(colon + 1), 10) || 0;
+					}
+					const ip = parseIpv4ToNetOrder(host);
+					if (ip === null) {
+						this.wsaLastError = WSAEINVAL;
+						returnStdcall(cpu, SOCKET_ERROR, 5);
+						return true;
+					}
+					if (availLen < 16) {
+						mem.writeU32(addrLenPtr, 16);
+						this.wsaLastError = WSAEFAULT;
+						returnStdcall(cpu, SOCKET_ERROR, 5);
+						return true;
+					}
+					mem.zero(addrPtr, 16);
+					mem.writeU16(addrPtr, AF_INET);
+					mem.writeU16((addrPtr + 2) >>> 0, swap16(port));
+					mem.writeU32((addrPtr + 4) >>> 0, ip);
+					mem.writeU32(addrLenPtr, 16);
+					this.wsaLastError = 0;
+					returnStdcall(cpu, 0, 5);
+					return true;
+				}
+
+				if (family === AF_INET6 || family === 0) {
+					let host = raw;
+					let port = 0;
+					if (raw.startsWith('[')) {
+						const close = raw.indexOf(']');
+						if (close > 0) {
+							host = raw.slice(1, close);
+							if (raw[close + 1] === ':') {
+								port = Number.parseInt(raw.slice(close + 2), 10) || 0;
+							}
+						}
+					}
+					const bytes = parseIpv6ToBytes(host);
+					if (bytes === null) {
+						this.wsaLastError = WSAEINVAL;
+						returnStdcall(cpu, SOCKET_ERROR, 5);
+						return true;
+					}
+					if (availLen < 28) {
+						mem.writeU32(addrLenPtr, 28);
+						this.wsaLastError = WSAEFAULT;
+						returnStdcall(cpu, SOCKET_ERROR, 5);
+						return true;
+					}
+					mem.zero(addrPtr, 28);
+					mem.writeU16(addrPtr, AF_INET6);
+					mem.writeU16((addrPtr + 2) >>> 0, swap16(port));
+					mem.writeBytes((addrPtr + 8) >>> 0, bytes);
+					mem.writeU32(addrLenPtr, 28);
+					this.wsaLastError = 0;
+					returnStdcall(cpu, 0, 5);
+					return true;
+				}
+
+				this.wsaLastError = WSAEAFNOSUPPORT;
+				returnStdcall(cpu, SOCKET_ERROR, 5);
+				return true;
+			}
+
+			case 'WSAAddressToStringA':
+			case 'WSAAddressToStringW': {
+				const isWide = fn.endsWith('W');
+				const addrPtr = readArg(cpu, 0);
+				const addrLen = readArg(cpu, 1) >>> 0;
+				const strPtr = readArg(cpu, 3);
+				const strLenPtr = readArg(cpu, 4);
+				if (addrPtr === 0 || strLenPtr === 0 || addrLen < 8) {
+					this.wsaLastError = WSAEFAULT;
+					returnStdcall(cpu, SOCKET_ERROR, 5);
+					return true;
+				}
+				const family = mem.readU16(addrPtr);
+				let formatted = '';
+				if (family === AF_INET && addrLen >= 16) {
+					const port = swap16(mem.readU16((addrPtr + 2) >>> 0));
+					const ipStr = formatNetOrderIpv4(mem.readU32((addrPtr + 4) >>> 0));
+					formatted = port !== 0 ? `${ipStr}:${port}` : ipStr;
+				} else if (family === AF_INET6 && addrLen >= 28) {
+					const port = swap16(mem.readU16((addrPtr + 2) >>> 0));
+					const ipStr = formatIpv6Bytes(mem.readBytes((addrPtr + 8) >>> 0, 16));
+					formatted = port !== 0 ? `[${ipStr}]:${port}` : ipStr;
+				} else {
+					this.wsaLastError = WSAEINVAL;
+					returnStdcall(cpu, SOCKET_ERROR, 5);
+					return true;
+				}
+				const needed = formatted.length + 1;
+				const avail = mem.readU32(strLenPtr);
+				if (strPtr === 0 || avail < needed) {
+					mem.writeU32(strLenPtr, needed);
+					this.wsaLastError = WSAEFAULT;
+					returnStdcall(cpu, SOCKET_ERROR, 5);
+					return true;
+				}
+				if (isWide) {
+					mem.writeWString(strPtr, formatted, avail);
+				} else {
+					mem.writeCString(strPtr, formatted, avail);
+				}
+				mem.writeU32(strLenPtr, needed);
+				this.wsaLastError = 0;
+				returnStdcall(cpu, 0, 5);
+				return true;
+			}
+
+			case 'WSAGetOverlappedResult': {
+				const s = readArg(cpu, 0);
+				const overlappedPtr = readArg(cpu, 1);
+				const transferPtr = readArg(cpu, 2);
+				const flagsPtr = readArg(cpu, 4);
+				if (!this.sockets.has(s)) {
+					this.wsaLastError = WSAENOTSOCK;
+					returnStdcall(cpu, 0, 5);
+					return true;
+				}
+				const transferred = overlappedPtr !== 0 ? mem.readU32((overlappedPtr + 4) >>> 0) : 0;
+				if (transferPtr !== 0) mem.writeU32(transferPtr, transferred);
+				if (flagsPtr !== 0) mem.writeU32(flagsPtr, 0);
+				this.wsaLastError = 0;
+				returnStdcall(cpu, 1, 5);
+				return true;
+			}
+
+			default:
+				return false;
+		}
+	}
+
+	private computeSocketNetworkEvents(sock: GuestSocket): number {
+		let events = 0;
+		const hasData = sock.recvOffset < sock.recvBuf.byteLength;
+		if (hasData) events |= FD_READ;
+		if (sock.connected && !sock.shutdownSend) events |= FD_WRITE;
+		if (sock.connectEventPending) events |= FD_CONNECT;
+		if (sock.shutdownRecv && !hasData) events |= FD_CLOSE;
+		return events;
+	}
+
+	private async dispatchDnsApi(
+		fn: string,
+		cpu: X86Cpu,
+		mem: GuestMemory,
+		readArg: ReadArgFn,
+		returnStdcall: ReturnStdcallFn,
+	): Promise<boolean> {
+		switch (fn) {
+			case 'DnsQuery_A':
+			case 'DnsQuery_W':
+			case 'DnsQuery_UTF8': {
+				const isWide = fn === 'DnsQuery_W';
+				const namePtr = readArg(cpu, 0);
+				const wType = readArg(cpu, 1) & 0xffff;
+				const ppResults = readArg(cpu, 4);
+				if (namePtr === 0 || ppResults === 0) {
+					returnStdcall(cpu, ERROR_INVALID_PARAMETER, 6);
+					return true;
+				}
+				const host = this.readString(mem, namePtr, isWide).trim();
+				if (host.length === 0) {
+					mem.writeU32(ppResults, 0);
+					returnStdcall(cpu, ERROR_INVALID_NAME, 6);
+					return true;
+				}
+
+				const queryType = wType === DNS_TYPE_ANY ? DNS_TYPE_A : wType;
+				if (queryType !== DNS_TYPE_A && queryType !== DNS_TYPE_AAAA) {
+					mem.writeU32(ppResults, 0);
+					returnStdcall(cpu, DNS_INFO_NO_RECORDS, 6);
+					return true;
+				}
+
+				const recordAddr = mem.heapAlloc(40, true);
+				const nameAddr = isWide
+					? mem.heapAlloc((host.length + 1) * 2, true)
+					: mem.heapAlloc(host.length + 1, true);
+				if (isWide) {
+					mem.writeWString(nameAddr, host);
+				} else {
+					mem.writeCString(nameAddr, host);
+				}
+
+				const charSetBits = isWide ? 1 : fn === 'DnsQuery_UTF8' ? 2 : 3;
+				const flagsDw = 1 | (charSetBits << 3); // Section=Answer(1) | CharSet
+
+				mem.writeU32((recordAddr + 0x00) >>> 0, 0); // pNext
+				mem.writeU32((recordAddr + 0x04) >>> 0, nameAddr); // pName
+				mem.writeU16((recordAddr + 0x08) >>> 0, queryType); // wType
+				mem.writeU16((recordAddr + 0x0a) >>> 0, queryType === DNS_TYPE_AAAA ? 16 : 4); // wDataLength
+				mem.writeU32((recordAddr + 0x0c) >>> 0, flagsDw); // Flags.DW
+				mem.writeU32((recordAddr + 0x10) >>> 0, 300); // dwTtl
+				mem.writeU32((recordAddr + 0x14) >>> 0, 0); // dwReserved
+
+				if (queryType === DNS_TYPE_A) {
+					const ip = this.resolveHostToNetIp(host);
+					mem.writeU32((recordAddr + 0x18) >>> 0, ip);
+				} else {
+					const v6 = parseIpv6ToBytes(host);
+					if (v6) {
+						mem.writeBytes((recordAddr + 0x18) >>> 0, v6);
+					} else {
+						const ip = this.resolveHostToNetIp(host);
+						if (ip === parseIpv4ToNetOrder('127.0.0.1')) {
+							mem.writeU8((recordAddr + 0x18 + 15) >>> 0, 1);
+						} else {
+							mem.writeU8((recordAddr + 0x18 + 10) >>> 0, 0xff);
+							mem.writeU8((recordAddr + 0x18 + 11) >>> 0, 0xff);
+							mem.writeU32((recordAddr + 0x18 + 12) >>> 0, ip);
+						}
+					}
+				}
+
+				this.dnsRecordAllocs.set(recordAddr, { recordAddr, nameAddr });
+				mem.writeU32(ppResults, recordAddr);
+				returnStdcall(cpu, ERROR_SUCCESS, 6);
+				return true;
+			}
+
+			case 'DnsRecordListFree':
+			case 'DnsFree': {
+				let cur = readArg(cpu, 0);
+				let guard = 0;
+				while (cur !== 0 && guard++ < 256) {
+					const next = mem.readU32(cur);
+					const alloc = this.dnsRecordAllocs.get(cur);
+					if (alloc) {
+						this.dnsRecordAllocs.delete(cur);
+						mem.heapFree(alloc.nameAddr);
+						mem.heapFree(alloc.recordAddr);
+						cur = next;
+					} else {
+						break;
+					}
+				}
+				returnStdcall(cpu, 0, 2);
+				return true;
+			}
+
+			case 'DnsValidateName_W': {
+				const namePtr = readArg(cpu, 0);
+				if (namePtr === 0) {
+					returnStdcall(cpu, ERROR_INVALID_NAME, 2);
+					return true;
+				}
+				const name = mem.readWString(namePtr).trim();
+				if (name.length === 0 || name.length > 255) {
+					returnStdcall(cpu, ERROR_INVALID_NAME, 2);
+					return true;
+				}
+				const labels = name.replace(/\.$/, '').split('.');
+				const valid = labels.every(
+					(lbl) => lbl.length >= 1 && lbl.length <= 63 && /^[A-Za-z0-9_-]+$/.test(lbl),
+				);
+				returnStdcall(cpu, valid ? ERROR_SUCCESS : ERROR_INVALID_NAME, 2);
+				return true;
+			}
+
+			default:
+				return false;
+		}
+	}
+
+	private writeDefaultForwardRow(mem: GuestMemory, rowAddr: number): void {
+		mem.zero(rowAddr, 56);
+		mem.writeU32((rowAddr + 0x00) >>> 0, 0); // dwForwardDest (0.0.0.0)
+		mem.writeU32((rowAddr + 0x04) >>> 0, 0); // dwForwardMask (0.0.0.0)
+		mem.writeU32((rowAddr + 0x08) >>> 0, 0); // dwForwardPolicy
+		mem.writeU32((rowAddr + 0x0c) >>> 0, parseIpv4ToNetOrder(VIBE_ADAPTER_GW)!); // dwForwardNextHop
+		mem.writeU32((rowAddr + 0x10) >>> 0, VIBE_ADAPTER_IF_INDEX); // dwForwardIfIndex
+		mem.writeU32((rowAddr + 0x14) >>> 0, 4); // MIB_IPROUTE_TYPE_INDIRECT
+		mem.writeU32((rowAddr + 0x18) >>> 0, 3); // MIB_IPPROTO_NETMGMT
+		mem.writeU32((rowAddr + 0x1c) >>> 0, 0); // dwForwardAge
+		mem.writeU32((rowAddr + 0x20) >>> 0, 0); // dwForwardNextHopAS
+		mem.writeU32((rowAddr + 0x24) >>> 0, 10); // dwForwardMetric1
+	}
+
+	private async dispatchIpHlpApi(
+		fn: string,
+		cpu: X86Cpu,
+		mem: GuestMemory,
+		readArg: ReadArgFn,
+		returnStdcall: ReturnStdcallFn,
+	): Promise<boolean> {
+		switch (fn) {
+			case 'GetAdaptersAddresses': {
+				// (Family, Flags, Reserved, AdapterAddresses, SizePointer)
+				const bufPtr = readArg(cpu, 3);
+				const sizePtr = readArg(cpu, 4);
+				if (sizePtr === 0) {
+					returnStdcall(cpu, ERROR_INVALID_PARAMETER, 5);
+					return true;
+				}
+				const requiredSize = 768;
+				const avail = mem.readU32(sizePtr);
+				if (bufPtr === 0 || avail < requiredSize) {
+					mem.writeU32(sizePtr, requiredSize);
+					returnStdcall(cpu, ERROR_BUFFER_OVERFLOW, 5);
+					return true;
+				}
+				mem.zero(bufPtr, requiredSize);
+
+				// Layout inside caller buffer:
+				// +0x000: IP_ADAPTER_ADDRESSES (376 bytes)
+				// +0x180: IP_ADAPTER_UNICAST_ADDRESS (48 bytes)
+				// +0x1b0: sockaddr_in for unicast (16 bytes)
+				// +0x1c0: IP_ADAPTER_DNS_SERVER_ADDRESS (24 bytes)
+				// +0x1d8: sockaddr_in for DNS (16 bytes)
+				// +0x1f0: AdapterName ANSI (64 bytes)
+				// +0x230: DnsSuffix UTF-16 (8 bytes)
+				// +0x238: FriendlyName UTF-16 (64 bytes)
+				// +0x278: Description UTF-16 (128 bytes)
+				const unicastAddr = (bufPtr + 0x180) >>> 0;
+				const unicastSockAddr = (bufPtr + 0x1b0) >>> 0;
+				const dnsAddr = (bufPtr + 0x1c0) >>> 0;
+				const dnsSockAddr = (bufPtr + 0x1d8) >>> 0;
+				const adapterNamePtr = (bufPtr + 0x1f0) >>> 0;
+				const dnsSuffixPtr = (bufPtr + 0x230) >>> 0;
+				const friendlyPtr = (bufPtr + 0x238) >>> 0;
+				const descPtr = (bufPtr + 0x278) >>> 0;
+
+				mem.writeCString(adapterNamePtr, VIBE_ADAPTER_NAME, 64);
+				mem.writeWString(dnsSuffixPtr, '', 4);
+				mem.writeWString(friendlyPtr, VIBE_ADAPTER_FRIENDLY, 32);
+				mem.writeWString(descPtr, VIBE_ADAPTER_DESC, 64);
+
+				// Unicast sockaddr_in (10.0.2.15)
+				mem.writeU16(unicastSockAddr, AF_INET);
+				mem.writeU32((unicastSockAddr + 4) >>> 0, parseIpv4ToNetOrder(VIBE_ADAPTER_IPV4)!);
+
+				// IP_ADAPTER_UNICAST_ADDRESS
+				mem.writeU32((unicastAddr + 0x00) >>> 0, 48); // Length
+				mem.writeU32((unicastAddr + 0x0c) >>> 0, unicastSockAddr); // Address.lpSockaddr
+				mem.writeU32((unicastAddr + 0x10) >>> 0, 16); // Address.iSockaddrLength
+				mem.writeU32((unicastAddr + 0x14) >>> 0, 3); // IpPrefixOriginDhcp
+				mem.writeU32((unicastAddr + 0x18) >>> 0, 2); // IpSuffixOriginDhcp
+				mem.writeU32((unicastAddr + 0x1c) >>> 0, 4); // IpDadStatePreferred
+				mem.writeU8((unicastAddr + 0x2c) >>> 0, 24); // OnLinkPrefixLength
+
+				// DNS sockaddr_in (1.1.1.1)
+				mem.writeU16(dnsSockAddr, AF_INET);
+				mem.writeU32((dnsSockAddr + 4) >>> 0, parseIpv4ToNetOrder(VIBE_ADAPTER_DNS)!);
+
+				// IP_ADAPTER_DNS_SERVER_ADDRESS
+				mem.writeU32((dnsAddr + 0x00) >>> 0, 24); // Length
+				mem.writeU32((dnsAddr + 0x0c) >>> 0, dnsSockAddr); // Address.lpSockaddr
+				mem.writeU32((dnsAddr + 0x10) >>> 0, 16); // Address.iSockaddrLength
+
+				// IP_ADAPTER_ADDRESSES (x86-32)
+				mem.writeU32((bufPtr + 0x00) >>> 0, 376); // Length
+				mem.writeU32((bufPtr + 0x04) >>> 0, VIBE_ADAPTER_IF_INDEX); // IfIndex
+				mem.writeU32((bufPtr + 0x08) >>> 0, 0); // Next
+				mem.writeU32((bufPtr + 0x0c) >>> 0, adapterNamePtr); // AdapterName
+				mem.writeU32((bufPtr + 0x10) >>> 0, unicastAddr); // FirstUnicastAddress
+				mem.writeU32((bufPtr + 0x1c) >>> 0, dnsAddr); // FirstDnsServerAddress
+				mem.writeU32((bufPtr + 0x20) >>> 0, dnsSuffixPtr); // DnsSuffix
+				mem.writeU32((bufPtr + 0x24) >>> 0, descPtr); // Description
+				mem.writeU32((bufPtr + 0x28) >>> 0, friendlyPtr); // FriendlyName
+				mem.writeBytes((bufPtr + 0x2c) >>> 0, VIBE_ADAPTER_MAC); // PhysicalAddress
+				mem.writeU32((bufPtr + 0x34) >>> 0, VIBE_ADAPTER_MAC.byteLength); // PhysicalAddressLength
+				mem.writeU32((bufPtr + 0x38) >>> 0, 0x0081); // Flags (DDNS | IPv4 enabled)
+				mem.writeU32((bufPtr + 0x3c) >>> 0, 1500); // Mtu
+				mem.writeU32((bufPtr + 0x40) >>> 0, VIBE_ADAPTER_IF_TYPE_ETHERNET); // IfType
+				mem.writeU32((bufPtr + 0x44) >>> 0, 1); // OperStatus = IfOperStatusUp
+				mem.writeU32((bufPtr + 0x48) >>> 0, VIBE_ADAPTER_IF_INDEX); // Ipv6IfIndex
+				mem.writeU64((bufPtr + 0x8c) >>> 0, 1_000_000_000n); // TransmitLinkSpeed
+				mem.writeU64((bufPtr + 0x94) >>> 0, 1_000_000_000n); // ReceiveLinkSpeed
+				mem.writeU64((bufPtr + 0xb0) >>> 0, VIBE_ADAPTER_LUID); // Luid
+
+				mem.writeU32(sizePtr, requiredSize);
+				returnStdcall(cpu, ERROR_SUCCESS, 5);
+				return true;
+			}
+
+			case 'GetAdaptersInfo': {
+				const bufPtr = readArg(cpu, 0);
+				const sizePtr = readArg(cpu, 1);
+				if (sizePtr === 0) {
+					returnStdcall(cpu, ERROR_INVALID_PARAMETER, 2);
+					return true;
+				}
+				const requiredSize = 640;
+				const avail = mem.readU32(sizePtr);
+				if (bufPtr === 0 || avail < requiredSize) {
+					mem.writeU32(sizePtr, requiredSize);
+					returnStdcall(cpu, ERROR_BUFFER_OVERFLOW, 2);
+					return true;
+				}
+				mem.zero(bufPtr, requiredSize);
+				mem.writeU32((bufPtr + 0x000) >>> 0, 0); // Next
+				mem.writeU32((bufPtr + 0x004) >>> 0, VIBE_ADAPTER_IF_INDEX); // ComboIndex
+				mem.writeCString((bufPtr + 0x008) >>> 0, VIBE_ADAPTER_NAME, 260);
+				mem.writeCString((bufPtr + 0x10c) >>> 0, VIBE_ADAPTER_DESC, 132);
+				mem.writeU32((bufPtr + 0x190) >>> 0, VIBE_ADAPTER_MAC.byteLength);
+				mem.writeBytes((bufPtr + 0x194) >>> 0, VIBE_ADAPTER_MAC);
+				mem.writeU32((bufPtr + 0x19c) >>> 0, VIBE_ADAPTER_IF_INDEX); // Index
+				mem.writeU32((bufPtr + 0x1a0) >>> 0, VIBE_ADAPTER_IF_TYPE_ETHERNET); // Type
+				mem.writeU32((bufPtr + 0x1a4) >>> 0, 1); // DhcpEnabled
+				// IpAddressList (offset 0x1ac, 40 bytes)
+				mem.writeCString((bufPtr + 0x1b0) >>> 0, VIBE_ADAPTER_IPV4, 16);
+				mem.writeCString((bufPtr + 0x1c0) >>> 0, VIBE_ADAPTER_MASK, 16);
+				mem.writeU32((bufPtr + 0x1d0) >>> 0, 1);
+				// GatewayList (offset 0x1d4, 40 bytes)
+				mem.writeCString((bufPtr + 0x1d8) >>> 0, VIBE_ADAPTER_GW, 16);
+				mem.writeCString((bufPtr + 0x1e8) >>> 0, '255.255.255.255', 16);
+
+				mem.writeU32(sizePtr, requiredSize);
+				returnStdcall(cpu, ERROR_SUCCESS, 2);
+				return true;
+			}
+
+			case 'GetBestRoute': {
+				const rowPtr = readArg(cpu, 2);
+				if (rowPtr === 0) {
+					returnStdcall(cpu, ERROR_INVALID_PARAMETER, 3);
+					return true;
+				}
+				this.writeDefaultForwardRow(mem, rowPtr);
+				returnStdcall(cpu, ERROR_SUCCESS, 3);
+				return true;
+			}
+
+			case 'GetBestInterface':
+			case 'GetBestInterfaceEx': {
+				const ifIdxPtr = readArg(cpu, 1);
+				if (ifIdxPtr === 0) {
+					returnStdcall(cpu, ERROR_INVALID_PARAMETER, 2);
+					return true;
+				}
+				mem.writeU32(ifIdxPtr, VIBE_ADAPTER_IF_INDEX);
+				returnStdcall(cpu, ERROR_SUCCESS, 2);
+				return true;
+			}
+
+			case 'GetIpForwardTable': {
+				const tablePtr = readArg(cpu, 0);
+				const sizePtr = readArg(cpu, 1);
+				if (sizePtr === 0) {
+					returnStdcall(cpu, ERROR_INVALID_PARAMETER, 3);
+					return true;
+				}
+				const requiredSize = 4 + 56;
+				const avail = mem.readU32(sizePtr);
+				if (tablePtr === 0 || avail < requiredSize) {
+					mem.writeU32(sizePtr, requiredSize);
+					returnStdcall(cpu, ERROR_INSUFFICIENT_BUFFER, 3);
+					return true;
+				}
+				mem.writeU32(tablePtr, 1); // dwNumEntries
+				this.writeDefaultForwardRow(mem, (tablePtr + 4) >>> 0);
+				mem.writeU32(sizePtr, requiredSize);
+				returnStdcall(cpu, ERROR_SUCCESS, 3);
+				return true;
+			}
+
+			case 'GetTcpTable': {
+				const tablePtr = readArg(cpu, 0);
+				const sizePtr = readArg(cpu, 1);
+				if (sizePtr === 0) {
+					returnStdcall(cpu, ERROR_INVALID_PARAMETER, 3);
+					return true;
+				}
+				const tcpSockets = [...this.sockets.values()].filter(
+					(s) => s.type === SOCK_STREAM || s.protocol === IPPROTO_TCP,
+				);
+				const requiredSize = 4 + tcpSockets.length * 20;
+				const avail = mem.readU32(sizePtr);
+				if (tablePtr === 0 || avail < requiredSize) {
+					mem.writeU32(sizePtr, requiredSize);
+					returnStdcall(cpu, ERROR_INSUFFICIENT_BUFFER, 3);
+					return true;
+				}
+				mem.writeU32(tablePtr, tcpSockets.length);
+				for (let i = 0; i < tcpSockets.length; i++) {
+					const s = tcpSockets[i];
+					const row = (tablePtr + 4 + i * 20) >>> 0;
+					mem.writeU32((row + 0) >>> 0, s.connected ? 5 : 2); // ESTAB or LISTEN
+					mem.writeU32((row + 4) >>> 0, s.localIp);
+					mem.writeU32((row + 8) >>> 0, swap16(s.localPort));
+					mem.writeU32((row + 12) >>> 0, s.remoteIp);
+					mem.writeU32((row + 16) >>> 0, swap16(s.remotePort));
+				}
+				mem.writeU32(sizePtr, requiredSize);
+				returnStdcall(cpu, ERROR_SUCCESS, 3);
+				return true;
+			}
+
+			case 'GetUdpTable': {
+				const tablePtr = readArg(cpu, 0);
+				const sizePtr = readArg(cpu, 1);
+				if (sizePtr === 0) {
+					returnStdcall(cpu, ERROR_INVALID_PARAMETER, 3);
+					return true;
+				}
+				const udpSockets = [...this.sockets.values()].filter(
+					(s) => s.type === SOCK_DGRAM || s.protocol === IPPROTO_UDP,
+				);
+				const requiredSize = 4 + udpSockets.length * 8;
+				const avail = mem.readU32(sizePtr);
+				if (tablePtr === 0 || avail < requiredSize) {
+					mem.writeU32(sizePtr, requiredSize);
+					returnStdcall(cpu, ERROR_INSUFFICIENT_BUFFER, 3);
+					return true;
+				}
+				mem.writeU32(tablePtr, udpSockets.length);
+				for (let i = 0; i < udpSockets.length; i++) {
+					const s = udpSockets[i];
+					const row = (tablePtr + 4 + i * 8) >>> 0;
+					mem.writeU32((row + 0) >>> 0, s.localIp);
+					mem.writeU32((row + 4) >>> 0, swap16(s.localPort));
+				}
+				mem.writeU32(sizePtr, requiredSize);
+				returnStdcall(cpu, ERROR_SUCCESS, 3);
+				return true;
+			}
+
+			case 'NotifyAddrChange': {
+				const handlePtr = readArg(cpu, 0);
+				const overlappedPtr = readArg(cpu, 1);
+				if (overlappedPtr !== 0) {
+					if (handlePtr !== 0) {
+						const h = this.nextNotifyHandle;
+						this.nextNotifyHandle = (this.nextNotifyHandle + 4) >>> 0;
+						mem.writeU32(handlePtr, h);
+					}
+					returnStdcall(cpu, ERROR_IO_PENDING, 2);
+					return true;
+				}
+				returnStdcall(cpu, ERROR_SUCCESS, 2);
+				return true;
+			}
+
+			case 'CancelIPChangeNotify': {
+				returnStdcall(cpu, 1, 1);
+				return true;
+			}
+
+			case 'ConvertInterfaceLuidToNameW': {
+				const luidPtr = readArg(cpu, 0);
+				const namePtr = readArg(cpu, 1);
+				const nameLen = readArg(cpu, 2) >>> 0;
+				if (luidPtr === 0 || namePtr === 0) {
+					returnStdcall(cpu, ERROR_INVALID_PARAMETER, 3);
+					return true;
+				}
+				const luid = mem.readU64(luidPtr);
+				const netLuidIndex = Number((luid >> 24n) & 0xff_ffffn) || VIBE_ADAPTER_IF_INDEX;
+				const ifName = `ethernet_${netLuidIndex}`;
+				if (nameLen < ifName.length + 1) {
+					returnStdcall(cpu, ERROR_NOT_ENOUGH_MEMORY, 3);
+					return true;
+				}
+				mem.writeWString(namePtr, ifName, nameLen);
+				returnStdcall(cpu, ERROR_SUCCESS, 3);
+				return true;
+			}
+
+			case 'ConvertInterfaceNameToLuidW': {
+				const namePtr = readArg(cpu, 0);
+				const luidPtr = readArg(cpu, 1);
+				if (namePtr === 0 || luidPtr === 0) {
+					returnStdcall(cpu, ERROR_INVALID_PARAMETER, 2);
+					return true;
+				}
+				const ifName = mem.readWString(namePtr).trim();
+				if (ifName.length === 0) {
+					returnStdcall(cpu, ERROR_INVALID_NAME, 2);
+					return true;
+				}
+				const match = /(\d+)$/.exec(ifName);
+				const idx = match ? Number.parseInt(match[1], 10) : VIBE_ADAPTER_IF_INDEX;
+				const luid = (BigInt(VIBE_ADAPTER_IF_TYPE_ETHERNET) << 48n) | (BigInt(idx & 0xff_ffff) << 24n);
+				mem.writeU64(luidPtr, luid);
+				returnStdcall(cpu, ERROR_SUCCESS, 2);
 				return true;
 			}
 

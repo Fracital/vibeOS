@@ -397,6 +397,20 @@ const syncNativeMenuConfig = async (): Promise<void> => {
 	}
 };
 
+// Track blob URLs passed to provideIcon so superseded entries can be revoked.
+const providedIconUrls = new Map<string, string[]>();
+const registerProvidedIcon = (name: string, urls: ReadonlyArray<readonly [string, number]>): void => {
+	const previous = providedIconUrls.get(name);
+	const nextUrls = urls.map(([url]) => url);
+	provideIcon(name, urls[0][0], urls.slice(1));
+	providedIconUrls.set(name, nextUrls);
+	if (previous) {
+		for (const url of previous) {
+			if (url.startsWith('blob:')) URL.revokeObjectURL(url);
+		}
+	}
+};
+
 // Shared tail for the catalog path and the rootfs path: register the files
 // and resolve the icons. With a catalog the icons come inline as base64; the
 // fallback still reads icon byte ranges from rootfs.data.
@@ -448,11 +462,12 @@ const finishInstall = async (
 			const variants = byName.get(name);
 			if (!variants?.length) continue;
 			try {
-				const urls = variants.map((variant) => [
-					URL.createObjectURL(new Blob([fromBase64(variant.data) as BlobPart], { type: 'image/png' })),
+				const blobs = variants.map((variant) => [
+					new Blob([fromBase64(variant.data) as BlobPart], { type: 'image/png' }),
 					variant.size,
 				] as const);
-				provideIcon(name, urls[0][0], urls.slice(1));
+				const urls = blobs.map(([blob, size]) => [URL.createObjectURL(blob), size] as const);
+				registerProvidedIcon(name, urls);
 			} catch {
 				// the Tango counterpart stays
 			}
@@ -463,13 +478,14 @@ const finishInstall = async (
 				const found = iconFiles(paths, name);
 				if (!found.length) return;
 				try {
-					const urls = await Promise.all(
+					const blobs = await Promise.all(
 						found.map(async ([file, size]) => {
 							const bytes = await readRange(rootfsBase + 'rootfs.data', file[2], file[3]);
-							return [URL.createObjectURL(new Blob([bytes as BlobPart], { type: 'image/png' })), size] as const;
+							return [new Blob([bytes as BlobPart], { type: 'image/png' }), size] as const;
 						})
 					);
-					provideIcon(name, urls[0][0], urls.slice(1));
+					const urls = blobs.map(([blob, size]) => [URL.createObjectURL(blob), size] as const);
+					registerProvidedIcon(name, urls);
 				} catch {
 					// the Tango counterpart stays
 				}

@@ -201,7 +201,11 @@ const xfwmWindowOps = new WeakMap<HTMLElement, XfwmWindowOps>();
 export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	if (typeof location !== 'undefined' && location.pathname.startsWith('/electron-apps/vscode/app/')) return null;
 	if (typeof location !== 'undefined' && new URLSearchParams(location.search).get('vibeos_ide_runner') === '1') {
-		void import('../electron/ideRunnerClient').then((m) => m.bootIdeRunnerClient());
+		void import('../electron/ideRunnerClient')
+			.then((m) => m.bootIdeRunnerClient())
+			.catch((error) => {
+				console.error('Failed to boot IDE runner client', error);
+			});
 		return null;
 	}
 	const root = document.getElementById('vibeos-root');
@@ -578,15 +582,15 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			width: Math.max(0,element.offsetWidth - content.offsetWidth),
 			height: Math.max(0,element.offsetHeight - content.offsetHeight),
 		});
-		const constrainWidth = (width: number, limit = workareaRect().width): number => {
+		const constrainWidth = (width: number, limit = workareaRect().width, extent?: number): number => {
 			if(!geometryHints)return width;
-			const extents = frameExtents().width;
+			const extents = extent ?? frameExtents().width;
 			return constrainClientAxis(width - extents, geometryHints.baseWidth, geometryHints.minWidth,
 				geometryHints.widthInc, limit - extents) + extents;
 		};
-		const constrainHeight = (height: number, limit = workareaRect().height): number => {
+		const constrainHeight = (height: number, limit = workareaRect().height, extent?: number): number => {
 			if(!geometryHints)return height;
-			const extents = frameExtents().height;
+			const extents = extent ?? frameExtents().height;
 			return constrainClientAxis(height - extents, geometryHints.baseHeight, geometryHints.minHeight,
 				geometryHints.heightInc, limit - extents) + extents;
 		};
@@ -895,16 +899,12 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			let dragWidth = element.offsetWidth;
 			let dragHeight = element.offsetHeight;
 			let stopped = false;
+			let rafId = 0;
+			let pendingCoords: {x: number; y: number} | null = null;
 			const targetWindow = handle.ownerDocument.defaultView ?? window;
 			const windows = targetWindow === window ? [window] : [window, targetWindow];
-			const onMove = (current: PointerEvent) => {
-				if(stopped || current.pointerId !== event.pointerId)return;
-				if(current.pointerType === 'mouse' && current.buttons === 0){
-					stop();
-					return;
-				}
+			const applyMove = (x: number, y: number): void => {
 				const speed = mouseSettings.speed;
-				const {x, y} = point(current);
 				const dx = x - startX;
 				const dy = y - startY;
 				if(!moved){
@@ -951,23 +951,63 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 				if((moving.dataset.xfwmTileHint ?? '') !== nextHint)moving.dataset.xfwmTileHint = nextHint;
 				edgeWrap({clientX: x}, element);
 			};
+			const flushMove = (): void => {
+				if(rafId){
+					cancelAnimationFrame(rafId);
+					rafId = 0;
+				}
+				if(!pendingCoords)return;
+				const {x, y} = pendingCoords;
+				pendingCoords = null;
+				applyMove(x, y);
+			};
+			const onMove = (current: PointerEvent) => {
+				if(stopped || current.pointerId !== event.pointerId)return;
+				if(current.pointerType === 'mouse' && current.buttons === 0){
+					flushMove();
+					stop();
+					return;
+				}
+				pendingCoords = point(current);
+				if(!rafId){
+					rafId = requestAnimationFrame(() => {
+						rafId = 0;
+						if(stopped || !pendingCoords)return;
+						const {x, y} = pendingCoords;
+						pendingCoords = null;
+						applyMove(x, y);
+					});
+				}
+			};
 			const onCancel = (current: PointerEvent) => {
 				if(stopped || current.pointerId !== event.pointerId)return;
 				if(current.pointerType === 'mouse' && (current.buttons & 1) !== 0)return;
+				flushMove();
 				stop();
 			};
 			const onUp = (current: PointerEvent) => {
 				if(stopped || current.pointerId !== event.pointerId)return;
+				pendingCoords = point(current);
+				flushMove();
+				stop();
+			};
+			const onBlur = () => {
+				flushMove();
 				stop();
 			};
 			const stop = () => {
 				if(stopped)return;
 				stopped = true;
+				if(rafId){
+					cancelAnimationFrame(rafId);
+					rafId = 0;
+				}
+				pendingCoords = null;
 				for(const w of windows){
 					w.removeEventListener('pointermove', onMove, true);
 					w.removeEventListener('pointerup', onUp, true);
 					w.removeEventListener('pointercancel', onCancel, true);
-					w.removeEventListener('blur', stop);
+					w.removeEventListener('blur', onBlur);
 				}
 				try { if(handle.hasPointerCapture(event.pointerId))handle.releasePointerCapture(event.pointerId); } catch { /* already released */ }
 				if(shieldMounted)shield.remove();
@@ -986,7 +1026,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 				w.addEventListener('pointermove', onMove, true);
 				w.addEventListener('pointerup', onUp, true);
 				w.addEventListener('pointercancel', onCancel, true);
-				w.addEventListener('blur', stop);
+				w.addEventListener('blur', onBlur);
 			}
 			if(firstMotion)onMove(firstMotion);
 		};
@@ -998,6 +1038,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			const top = element.offsetTop;
 			const width = element.offsetWidth;
 			const height = element.offsetHeight;
+			const resizeExtents = frameExtents();
 			const minResizeWidth = spec.minWidth ?? 220;
 			const minResizeHeight = (spec.minHeight ?? 100) + 20;
 			// Capture on handle (the actual pointerdown target); keep shield mounted
@@ -1031,10 +1072,10 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 				const maxWidth = fromLeft ? left + width - workarea.left : fromRight ? window.innerWidth - workarea.right - left : window.innerWidth;
 				const maxHeight = fromTop ? top + height - workarea.top : window.innerHeight - workarea.bottom - top;
 				const newWidth = geometryHints
-					? (fromLeft || fromRight ? constrainWidth(desiredWidth,Math.max(width,maxWidth)) : width)
+					? (fromLeft || fromRight ? constrainWidth(desiredWidth, Math.max(width, maxWidth), resizeExtents.width) : width)
 					: Math.min(Math.max(minResizeWidth, desiredWidth), Math.max(width, maxWidth));
 				const newHeight = geometryHints
-					? (fromTop || fromBottom ? constrainHeight(desiredHeight,Math.max(height,maxHeight)) : height)
+					? (fromTop || fromBottom ? constrainHeight(desiredHeight, Math.max(height, maxHeight), resizeExtents.height) : height)
 					: Math.min(Math.max(minResizeHeight, desiredHeight), Math.max(height, maxHeight));
 				positionInsideDesktop(sizing, newWidth, newHeight, fromLeft ? left + width - newWidth : left, fromTop ? top + height - newHeight : top);
 			};
@@ -1716,14 +1757,15 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 						win.element.title = info.description;
 					}).catch(() => {});
 				};
-				iframe.addEventListener('load', () => {
+				const onFrameLoad = () => {
 					try {
 						if(iframe.contentWindow)installPortalFileInputHooks(iframe.contentWindow);
 					} catch {
 						// Cross-origin frame cannot be hooked directly.
 					}
 					readMetadata();
-				});
+				};
+				iframe.addEventListener('load', onFrameLoad);
 				if(external){
 					const saved = cachedSiteInfo(url);
 					if(saved){
@@ -1746,7 +1788,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 				return () => {
 					closed = true;
 					detach();
-					iframe.removeEventListener('load', readMetadata);
+					iframe.removeEventListener('load', onFrameLoad);
 					iframe.remove();
 				};
 			},
@@ -2616,6 +2658,36 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		const detail = (event as CustomEvent<{direction?: number}>).detail;
 		if(detail && typeof detail.direction === 'number')scrollDesktopWorkspace(detail.direction);
 	});
+	windowsLayer.addEventListener('wheel', (event) => {
+		const target = event.target;
+		if(!(target instanceof Element))return;
+		const targetWin = target.closest('.vo-window');
+		if(!(targetWin instanceof HTMLElement))return;
+		if(targetWin.classList.contains('vo-active'))return;
+		// Prevent scrolling an unfocused window that sits underneath the active
+		// window (or underneath any higher-z visible window covering the pointer).
+		const targetZ = Number.parseInt(targetWin.style.zIndex || '0', 10) || 0;
+		const px = event.clientX;
+		const py = event.clientY;
+		for(const child of Array.from(windowsLayer.children)){
+			if(!(child instanceof HTMLElement) || child === targetWin)continue;
+			if(child.hidden || child.classList.contains('vo-window-closing'))continue;
+			const childZ = Number.parseInt(child.style.zIndex || '0', 10) || 0;
+			if(childZ <= targetZ)continue;
+			const rect = child.getBoundingClientRect();
+			if(px >= rect.left && px <= rect.right && py >= rect.top && py <= rect.bottom){
+				event.preventDefault();
+				event.stopPropagation();
+				return;
+			}
+		}
+		// Also block wheel events on inactive windows whenever an active modal/dialog is open.
+		const activeWin = windowsLayer.querySelector('.vo-window.vo-active');
+		if(activeWin instanceof HTMLElement && (activeWin.dataset.modal === 'true' || activeWin.querySelector('.g-dialog, [role="dialog"]') !== null)){
+			event.preventDefault();
+			event.stopPropagation();
+		}
+	}, {capture: true, passive: false});
 	root.addEventListener('wheel', (event) => {
 		if(!xfwmOption('/general/scroll_workspaces') || event.deltaY === 0 || easyClickHeld(event))return;
 		const target = event.target;

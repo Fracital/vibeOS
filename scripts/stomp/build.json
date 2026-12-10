@@ -1,6 +1,6 @@
 {
-	"version": "4.2.0-nightly.202612100134.g4d8ce84",
-	"build": "4.2.0-nightly.202612100134.g4d8ce84+274884545065",
+	"version": "4.2.0",
+	"build": "4.2.0+645b765e545b",
 	"commit": "4d8ce8465298be3fa5e8c1e3ecf0ad8f252561c9",
 	"date": "2026-12-10T01:33:16.000Z"
 }

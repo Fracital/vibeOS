@@ -221,6 +221,7 @@ test('htmlHelpViewer: openWin32HtmlHelp renders synchronously without TDZ Refere
 	};
 	try {
 		let cleanup = null;
+		let openedOpts = null;
 		const content = makeEl('div');
 		const mockWin = {
 			content,
@@ -231,6 +232,7 @@ test('htmlHelpViewer: openWin32HtmlHelp renders synchronously without TDZ Refere
 		};
 		const api = {
 			openWindow(opts) {
+				openedOpts = opts;
 				// Invoke render synchronously before openWindow returns (exact vibeOS DesktopAPI behavior).
 				cleanup = opts.render(mockWin) ?? null;
 				return mockWin;
@@ -238,8 +240,27 @@ test('htmlHelpViewer: openWin32HtmlHelp renders synchronously without TDZ Refere
 		};
 		const opened = openWin32HtmlHelp(api, 'pinball.chm', 0);
 		assert.equal(opened, mockWin);
+		assert.equal(openedOpts.icon, '/icons/windows-xp/help-browser.png');
 		assert.equal(content.children.length, 1);
-		assert.equal(content.children[0].className, 'vo-hh-root');
+		const rootEl = content.children[0];
+		assert.equal(rootEl.className, 'vo-hh-root');
+		// Toolbar, split body, and XP sunken status bar
+		assert.equal(rootEl.children.length, 3);
+		assert.equal(rootEl.children[0].className, 'vo-hh-toolbar');
+		assert.equal(rootEl.children[1].className, 'vo-hh-body');
+		assert.equal(rootEl.children[2].className, 'vo-hh-statusbar');
+		// Toolbar has Hide, Back, Forward, separator, Print, Options wrapper
+		assert.equal(rootEl.children[0].children.length, 6);
+		assert.equal(rootEl.children[0].children[5].className, 'vo-hh-options-wrap');
+		// Verify XP Luna CSS was injected into document.head
+		assert.equal(globalThis.document.head.children.length, 1);
+		const css = globalThis.document.head.children[0].textContent;
+		assert.ok(css.includes('-webkit-font-smoothing: none;'));
+		assert.ok(css.includes('font-smooth: never;'));
+		assert.ok(css.includes('#E68B2C'));
+		assert.ok(css.includes('#316AC5'));
+		assert.ok(css.includes('#F5F5E5'));
+		assert.ok(css.includes('font-size: 14px;'));
 		mockWin.close();
 	} finally {
 		globalThis.document = prevDoc;

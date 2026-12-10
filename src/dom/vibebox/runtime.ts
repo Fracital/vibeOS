@@ -19,7 +19,7 @@ import { V86Session } from './v86Bridge';
 import { UnkernelSession } from './unkernelBridge';
 import { DosWasmXSession } from './dosWasmXBridge';
 import { VibeDosSession } from './vibeDosBridge';
-import type { VmSession } from './session';
+import { activeVmSessions, type VmSession } from './session';
 
 function createVmSession(vm: VmConfig): VmSession {
 	if (vm.engine === 'unkernel') return new UnkernelSession(vm);
@@ -40,12 +40,18 @@ import {
 
 export interface VmRuntimeCallbacks {
 	openSettings?: (vmId: string, category?: string, parent?: DesktopWindow) => void;
+	cold?: boolean;
+	headless?: boolean;
+	restoreSnapshotBytes?: ArrayBuffer;
 }
 
 interface RuntimeEntry {
 	vmId: string;
 	win: DesktopWindow;
 	session: VmSession;
+	saveStateAndClose: () => Promise<boolean>;
+	acpiShutdown: (closeAfter?: boolean) => void;
+	powerOffAndClose: () => void;
 }
 
 const runtimeWindows = new Map<string, RuntimeEntry>();
@@ -58,6 +64,68 @@ export function focusVmRuntime(vmId: string): boolean {
 	const entry = runtimeWindows.get(vmId);
 	if (!entry) return false;
 	entry.win.focus();
+	// Re-assert focus on the next frame so a dblclick/click event on the Manager
+	// window cannot bubble or trigger focusin and pull Manager back on top.
+	if (typeof requestAnimationFrame === 'function') {
+		requestAnimationFrame(() => {
+			if (runtimeWindows.get(vmId) === entry) entry.win.focus();
+		});
+	}
+	return true;
+}
+
+export async function saveVmStateAndClose(vmId: string): Promise<boolean> {
+	const entry = runtimeWindows.get(vmId);
+	if (entry) {
+		return entry.saveStateAndClose();
+	}
+	const session = activeVmSessions.get(vmId);
+	if (!session) return false;
+	const stateBytes = await session.saveState();
+	const previewDataUrl = session.capturePreview() ?? undefined;
+	const stamp = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+	vibeBoxStore.setSuspendedState(vmId, stateBytes, previewDataUrl);
+	vibeBoxStore.addSnapshot(vmId, {
+		id: `snap-${Date.now().toString(36)}`,
+		name: `Saved State (${stamp})`,
+		description: 'Machine state saved on close.',
+		createdAt: Date.now(),
+		stateBytes,
+		previewDataUrl,
+		savedState: true,
+	});
+	await session.destroy();
+	vibeBoxStore.setState(vmId, 'saved');
+	return true;
+}
+
+export function sendVmAcpiShutdown(vmId: string, closeAfter = false): boolean {
+	const entry = runtimeWindows.get(vmId);
+	if (entry) {
+		entry.acpiShutdown(closeAfter);
+		return true;
+	}
+	const session = activeVmSessions.get(vmId);
+	if (!session) return false;
+	try {
+		session.acpiShutdown();
+	} catch {
+		// guest may not support ACPI power button
+	}
+	return true;
+}
+
+export function powerOffVmRuntime(vmId: string): boolean {
+	const entry = runtimeWindows.get(vmId);
+	if (entry) {
+		entry.powerOffAndClose();
+		return true;
+	}
+	const session = activeVmSessions.get(vmId);
+	if (!session) return false;
+	void session.destroy().finally(() => {
+		vibeBoxStore.setState(vmId, 'powered-off');
+	});
 	return true;
 }
 
@@ -673,6 +741,35 @@ const LED_ICONS: Record<string, LedIconSet> = {
 	},
 };
 
+function cleanVmDisplayName(name: string): string {
+	return name.replace(/\s*\(vibeDOS\)\s*$/i, '').trim() || name;
+}
+
+const BOOT_KEY_SCANCODES: Record<string, number[]> = {
+	F1: [0x3b, 0xbb],
+	F2: [0x3c, 0xbc],
+	F3: [0x3d, 0xbd],
+	F4: [0x3e, 0xbe],
+	F5: [0x3f, 0xbf],
+	F6: [0x40, 0xc0],
+	F7: [0x41, 0xc1],
+	F8: [0x42, 0xc2],
+	F9: [0x43, 0xc3],
+	F10: [0x44, 0xc4],
+	F11: [0x57, 0xd7],
+	F12: [0x58, 0xd8],
+	Enter: [0x1c, 0x9c],
+	Escape: [0x01, 0x81],
+	ArrowUp: [0xe0, 0x48, 0xe0, 0xc8],
+	ArrowDown: [0xe0, 0x50, 0xe0, 0xd0],
+	ArrowLeft: [0xe0, 0x4b, 0xe0, 0xcb],
+	ArrowRight: [0xe0, 0x4d, 0xe0, 0xcd],
+};
+
+function isFunctionKeyName(key: string): boolean {
+	return /^F([1-9]|1[0-2])$/.test(key);
+}
+
 export function launchVmRuntime(
 	api: DesktopAPI,
 	vmId: string,
@@ -701,7 +798,7 @@ export function launchVmRuntime(
 		: 500;
 
 	const win = api.openWindow({
-		title: `${vm.name} [Running] - vibeBox`,
+		title: `${cleanVmDisplayName(vm.name)} [Running] - vibeBox`,
 		appId: 'vibebox-runtime',
 		icon: 'apps/24/bash.png',
 		width: defaultWinWidth,
@@ -752,7 +849,80 @@ export function launchVmRuntime(
 			let splashMinTimer = 0;
 			let splashBlinkTimer = 0;
 
-			runtimeWindows.set(vmId, { vmId, win: windowHandle, session });
+			let pendingRestoreBytes: ArrayBuffer | null = null;
+			if (callbacks?.restoreSnapshotBytes) {
+				pendingRestoreBytes = callbacks.restoreSnapshotBytes;
+				vibeBoxStore.clearDiscardedSavedState(vmId);
+			} else if (!callbacks?.cold) {
+				const suspended = vibeBoxStore.getSuspendedState(vmId);
+				if (suspended) {
+					pendingRestoreBytes = suspended.stateBytes;
+					vibeBoxStore.clearSuspendedState(vmId);
+				}
+			}
+			const initialColdBoot =
+				Boolean(callbacks?.cold) ||
+				Boolean(pendingRestoreBytes) ||
+				vibeBoxStore.isSavedStateDiscarded(vmId);
+
+			const performSaveStateAndClose = async (): Promise<boolean> => {
+				if (closed) return false;
+				showStatus('Saving machine state...');
+				try {
+					const [stateBytes, previewDataUrl] = await Promise.all([
+						session.saveState(),
+						Promise.resolve(session.capturePreview() ?? undefined),
+					]);
+					const stamp = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+					vibeBoxStore.setSuspendedState(vmId, stateBytes, previewDataUrl);
+					vibeBoxStore.addSnapshot(vmId, {
+						id: `snap-${Date.now().toString(36)}`,
+						name: `Saved State (${stamp})`,
+						description: 'Machine state saved on close.',
+						createdAt: Date.now(),
+						stateBytes,
+						previewDataUrl,
+						savedState: true,
+					});
+					preserveSavedState = true;
+				} catch (error) {
+					showStatus(`Failed to save state: ${String(error)}`);
+					return false;
+				}
+				allowClose = true;
+				if (closeDialogWin) {
+					closeDialogWin.close();
+				}
+				windowHandle.close();
+				return true;
+			};
+
+			const performPowerOffAndClose = (): void => {
+				if (closed) return;
+				preserveSavedState = false;
+				allowClose = true;
+				if (closeDialogWin) {
+					closeDialogWin.close();
+				}
+				windowHandle.close();
+			};
+
+			runtimeWindows.set(vmId, {
+				vmId,
+				win: windowHandle,
+				session,
+				saveStateAndClose: performSaveStateAndClose,
+				acpiShutdown: (closeAfter = false) => triggerAcpiShutdown(closeAfter),
+				powerOffAndClose: performPowerOffAndClose,
+			});
+			windowHandle.focus();
+			if (typeof requestAnimationFrame === 'function') {
+				requestAnimationFrame(() => {
+					if (!closed && runtimeWindows.get(vmId)?.win === windowHandle) {
+						windowHandle.focus();
+					}
+				});
+			}
 
 			const mainWin = new QMainWindow();
 			mainWin.element.classList.add('vibebox-runtime');
@@ -762,7 +932,7 @@ export function launchVmRuntime(
 
 			const updateWindowTitle = (): void => {
 				const st = vibeBoxStore.getState(vmId);
-				windowHandle.setTitle(`${vm.name} [${stateTitleTag(st)}] - vibeBox`);
+				windowHandle.setTitle(`${cleanVmDisplayName(vm.name)} [${stateTitleTag(st)}] - vibeBox`);
 			};
 
 			const showStatus = (text: string): void => {
@@ -947,7 +1117,7 @@ export function launchVmRuntime(
 				biosCtx.fillStyle = '#cccccc';
 				biosCtx.fillText(`vibeOS BIOS (${engineTag})`, 20, 18);
 				biosCtx.fillStyle = '#888888';
-				biosCtx.fillText(`${vm.name}  |  ${vm.memoryMb} MB Base Memory`, 20, 36);
+				biosCtx.fillText(`${cleanVmDisplayName(vm.name)}  |  ${vm.memoryMb} MB Base Memory`, 20, 36);
 
 				// Crisp white "vibeOS" centered
 				biosCtx.textAlign = 'center';
@@ -978,6 +1148,14 @@ export function launchVmRuntime(
 				biosCtx.fillText('Press F12 to select boot device', 20, H - 18);
 			};
 
+			const focusVmDisplay = (): void => {
+				if (closed || childDialogs.hasOpen()) return;
+				if (typeof session.focus === 'function') session.focus();
+				else screenEl.focus({ preventScroll: true });
+				session.setFocused(true);
+				session.setKeyboardEnabled(true);
+			};
+
 			const finishSplashWithBlink = (): void => {
 				if (closed || splashPhase === 'hidden' || splashPhase === 'blink') return;
 				splashPhase = 'blink';
@@ -989,7 +1167,7 @@ export function launchVmRuntime(
 					splashPhase = 'hidden';
 					biosOverlay.hidden = true;
 					applyDisplayScale();
-					screenEl.focus({ preventScroll: true });
+					focusVmDisplay();
 				}, BLINK_DURATION_MS);
 			};
 
@@ -1064,7 +1242,7 @@ export function launchVmRuntime(
 			// Allow clicking boot menu rows directly on the 640x480 VGA canvas
 			biosCanvas.addEventListener('click', (ev) => {
 				if (splashPhase !== 'bootmenu') {
-					screenEl.focus({ preventScroll: true });
+					focusVmDisplay();
 					return;
 				}
 				const rect = biosCanvas.getBoundingClientRect();
@@ -1150,7 +1328,7 @@ export function launchVmRuntime(
 			};
 
 			const fsVmName = document.createElement('span');
-			fsVmName.textContent = vm.name;
+			fsVmName.textContent = cleanVmDisplayName(vm.name);
 			fsVmName.style.fontWeight = '600';
 			fsVmName.style.marginRight = '4px';
 
@@ -1716,7 +1894,7 @@ export function launchVmRuntime(
 					releasePointerLock();
 					showStatus('Mouse integration enabled');
 				} else {
-					if (session.isRunning()) session.lockMouse();
+					releasePointerLock();
 					showStatus(`Mouse integration disabled (click screen to capture, ${hostKeyLabel(vm.hostKey)} to release)`);
 				}
 				syncLeds();
@@ -2091,30 +2269,10 @@ export function launchVmRuntime(
 							okBtn.disabled = true;
 							void (async () => {
 								if (selected === 'save') {
-									showStatus('Saving machine state...');
-									try {
-										const [stateBytes, previewDataUrl] = await Promise.all([
-											session.saveState(),
-											Promise.resolve(session.capturePreview() ?? undefined),
-										]);
-										const stamp = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-										vibeBoxStore.addSnapshot(vmId, {
-											id: `snap-${Date.now().toString(36)}`,
-											name: `Saved State (${stamp})`,
-											description: 'Machine state saved on close.',
-											createdAt: Date.now(),
-											stateBytes,
-											previewDataUrl,
-										});
-										preserveSavedState = true;
-									} catch (error) {
-										showStatus(`Failed to save state: ${String(error)}`);
+									const saved = await performSaveStateAndClose();
+									if (!saved) {
 										okBtn.disabled = false;
-										return;
 									}
-									allowClose = true;
-									w.close();
-									windowHandle.close();
 									return;
 								}
 
@@ -2181,7 +2339,7 @@ export function launchVmRuntime(
 				openWarningDialog({
 					title: 'vibeBox - Question',
 					iconFile: 'VirtualBox_32px.png',
-					message: `Are you sure you want to reset the machine "${vm.name}"?`,
+					message: `Are you sure you want to reset the machine "${cleanVmDisplayName(vm.name)}"?`,
 					detail: 'This will cause any unsaved data in the guest operating system to be lost.',
 					warningKey: 'confirmReset',
 					confirmLabel: 'Reset',
@@ -2196,7 +2354,7 @@ export function launchVmRuntime(
 				const adapter = vm.adapters[0];
 
 				openRuntimeDialogWindow({
-					title: `${vm.name} - Session Information`,
+					title: `${cleanVmDisplayName(vm.name)} - Session Information`,
 					width: 440,
 					height: 330,
 					resizable: false,
@@ -2222,8 +2380,8 @@ export function launchVmRuntime(
 								: 'Disabled (2D Canvas)';
 
 						const rows: Array<[string, string]> = [
-							['Machine Name', vm.name],
-							['Operating System', vm.osLabel],
+							['Machine Name', cleanVmDisplayName(vm.name)],
+							['Operating System', cleanVmDisplayName(vm.osLabel)],
 							['State', stateTitleTag(vibeBoxStore.getState(vmId))],
 							['Base Memory', `${vm.memoryMb} MB`],
 							['Video Memory', `${vm.vgaMemoryMb} MB`],
@@ -2867,13 +3025,6 @@ export function launchVmRuntime(
 								icon: 'description_16px.png',
 								activate: openHelpContentsDialog,
 							},
-							{
-								label: 'VirtualBox _Web Site...',
-								icon: 'welcome_screen_24px.png',
-								activate: () => {
-									window.open('https://www.virtualbox.org/', '_blank', 'noopener,noreferrer');
-								},
-							},
 							'separator',
 							{
 								label: '_Reset All Warnings',
@@ -2892,7 +3043,7 @@ export function launchVmRuntime(
 					},
 				],
 				{
-					label: `${vm.name} menu`,
+					label: `${cleanVmDisplayName(vm.name)} menu`,
 					onClose: () => {
 						if (!closed && !childDialogs.hasOpen()) {
 							if (typeof session.focus === 'function') session.focus();
@@ -3034,6 +3185,40 @@ export function launchVmRuntime(
 						return;
 					}
 				}
+
+				// Prevent browser shortcuts from stealing F1-F12 (especially F8 boot menu / F1 help)
+				// and forward boot-screen keys when focus is still on the outer runtime chrome.
+				if (!childDialogs.hasOpen() && !event.ctrlKey && !event.altKey && !event.metaKey) {
+					const target = event.target;
+					const inTextInput =
+						target instanceof HTMLInputElement ||
+						target instanceof HTMLTextAreaElement ||
+						target instanceof HTMLSelectElement ||
+						(target instanceof HTMLElement && target.isContentEditable);
+					const menuOpen = Boolean(document.querySelector('.vibebox-menu-popup'));
+					if (!inTextInput && !menuOpen) {
+						const fnKey = isFunctionKeyName(event.key);
+						if (fnKey) {
+							event.preventDefault();
+						}
+						const bootCodes = BOOT_KEY_SCANCODES[event.key];
+						const vmIframe = screenEl.querySelector('iframe');
+						const activeEl = document.activeElement;
+						const focusOnVmSurface = vmIframe
+							? activeEl === vmIframe
+							: Boolean(activeEl && screenEl.contains(activeEl));
+						const canForwardDuringBoot =
+							splashPhase === 'hidden' ||
+							(splashPhase === 'splash' && fnKey && event.key !== 'F12' && (emulatorReady || session.isRunning()));
+						if (bootCodes && !focusOnVmSurface && canForwardDuringBoot && session.isRunning() && !session.isPaused()) {
+							event.preventDefault();
+							event.stopPropagation();
+							void session.sendScancodes(bootCodes);
+							focusVmDisplay();
+							return;
+						}
+					}
+				}
 			};
 
 			const onWindowKeyUp = (event: KeyboardEvent): void => {
@@ -3109,7 +3294,7 @@ export function launchVmRuntime(
 				const latest = vibeBoxStore.getVm(vmId);
 				if (latest) {
 					vm = latest;
-					fsVmName.textContent = vm.name;
+					fsVmName.textContent = cleanVmDisplayName(vm.name);
 					applyChromeVisibility();
 				}
 				updateWindowTitle();
@@ -3135,7 +3320,10 @@ export function launchVmRuntime(
 			// Session lifecycle
 			const startSession = async (cold = false): Promise<void> => {
 				startBiosSplash();
-				showStatus(`Starting ${vm.name}...`);
+				showStatus(`Starting ${cleanVmDisplayName(vm.name)}...`);
+				requestAnimationFrame(() => {
+					if (!closed) focusVmDisplay();
+				});
 				await session.start(
 					screenEl,
 					{
@@ -3151,13 +3339,30 @@ export function launchVmRuntime(
 							if (closed) return;
 							emulatorReady = true;
 							splashDownloadPct = 100;
-							showStatus('Running');
+							if (pendingRestoreBytes) {
+								const bytesToRestore = pendingRestoreBytes.slice(0);
+								pendingRestoreBytes = null;
+								showStatus('Restoring saved state...');
+								void session
+									.restoreState(bytesToRestore)
+									.then(() => {
+										if (!closed) showStatus('Running');
+									})
+									.catch((err) => {
+										if (!closed) {
+											showStatus(`Restore failed: ${err instanceof Error ? err.message : String(err)}`);
+										}
+									});
+							} else {
+								showStatus('Running');
+							}
 							updateWindowTitle();
 							syncPauseOverlay();
 							syncLeds();
 							if (!scaledMode && autoResizeGuest) adjustWindowSize(true);
 							applyDisplayScale();
 							maybeDismissSplash();
+							focusVmDisplay();
 						},
 						onError: (msg) => {
 							if (closed) return;
@@ -3229,7 +3434,14 @@ export function launchVmRuntime(
 				await prev.destroy();
 				if (closed) return;
 				session = createVmSession(vm);
-				runtimeWindows.set(vmId, { vmId, win: windowHandle, session });
+				runtimeWindows.set(vmId, {
+					vmId,
+					win: windowHandle,
+					session,
+					saveStateAndClose: performSaveStateAndClose,
+					acpiShutdown: (closeAfter = false) => triggerAcpiShutdown(closeAfter),
+					powerOffAndClose: performPowerOffAndClose,
+				});
 				bindSessionGpu();
 				await startSession(cold);
 			};
@@ -3238,7 +3450,12 @@ export function launchVmRuntime(
 			syncLeds();
 			updateWindowTitle();
 			applyDisplayScale();
-			void startSession(false);
+			void startSession(initialColdBoot);
+			if (callbacks?.headless) {
+				queueMicrotask(() => {
+					if (!closed) windowHandle.minimize();
+				});
+			}
 
 			return () => {
 				closed = true;

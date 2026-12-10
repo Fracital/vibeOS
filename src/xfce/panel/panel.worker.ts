@@ -99,6 +99,10 @@ export class PanelWorker implements WorkerProgram {
 	private corePromise?: Promise<PanelCore | undefined>;
 	private readonly pendingMenuPopulations = new Map<number, Promise<void>>();
 	private deferredMenus: { id: number; menu: ApplicationsMenuPlugin }[] = [];
+	// Keep previous reload generations of plugins that own icon blob URLs
+	// alive across one reload so the view does not fetch revoked URLs while
+	// swapping snapshots or while a menu is still open.
+	private readonly retiredUrlPlugins: Array<{ dispose(): void }[]> = [];
 	private postPaintScheduled = false;
 	private postPaintStarted = false;
 	// panel_dbus_service_exit_panel, installed by port-service.ts
@@ -482,7 +486,7 @@ export class PanelWorker implements WorkerProgram {
 		for (const plugin of this.showDesktop.values()) plugin.dispose();
 		this.showDesktop.clear();
 		for (const [id, plugin] of showDesktop) this.showDesktop.set(id, plugin);
-		for (const plugin of this.applicationsMenu.values()) plugin.dispose();
+		const retiredBatch: { dispose(): void }[] = [...this.applicationsMenu.values(), ...this.directories.values()];
 		this.applicationsMenu.clear();
 		for (const [id, plugin] of applicationsMenu) this.applicationsMenu.set(id, plugin);
 		for (const clock of this.clocks.values()) clock.dispose();
@@ -510,8 +514,13 @@ export class PanelWorker implements WorkerProgram {
 		// launcher_plugin_free_data runs a pending save for plugins that left
 		for(const [id,launcher] of this.launchers)if(launchers.get(id)!==launcher)await launcher.freeData();
 		this.launchers.clear();for(const [id,launcher] of launchers)this.launchers.set(id,launcher);
-		for(const directory of this.directories.values())directory.dispose();
 		this.directories.clear();for(const [id,directory] of directories)this.directories.set(id,directory);
+		if (retiredBatch.length) {
+			this.retiredUrlPlugins.push(retiredBatch);
+			while (this.retiredUrlPlugins.length > 2) {
+				for (const plugin of this.retiredUrlPlugins.shift()!) plugin.dispose();
+			}
+		}
 		for(const [id,whisker] of this.whiskers)if(whiskers.get(id)!==whisker)whisker.dispose();
 		this.whiskers.clear();for(const [id,whisker] of whiskers)this.whiskers.set(id,whisker);
 		// place, update or drop the plugins that run in wrapper-2.0
@@ -1029,7 +1038,9 @@ export class PanelWorker implements WorkerProgram {
 		this.externals?.dispose();this.externals=undefined;
 		for (const plugin of this.showDesktop.values()) plugin.dispose();
 		this.showDesktop.clear();
+		for (const plugin of this.applicationsMenu.values()) plugin.dispose();
 		this.applicationsMenu.clear();
+		for (const batch of this.retiredUrlPlugins.splice(0)) for (const plugin of batch) plugin.dispose();
 		for (const tasklist of this.tasklists.values()) tasklist.dispose();
 		this.tasklists.clear();
 		this.pagers.clear();

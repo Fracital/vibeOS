@@ -9,6 +9,7 @@ const SUPPRESSED_WARNINGS_KEY = 'vibebox.suppressedWarnings';
 
 export type VibeBoxWarningKey =
 	| 'confirmReset'
+	| 'confirmDiscard'
 	| 'confirmRemoveVm'
 	| 'confirmScaledMode'
 	| 'confirmFullscreenMode';

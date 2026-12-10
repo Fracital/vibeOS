@@ -96,6 +96,7 @@ export class GuestMemory {
 	readonly isShared: boolean;
 	readonly maxBytes: number;
 	u8: Uint8Array;
+	u16: Uint16Array;
 	u32: Uint32Array;
 	view: DataView;
 
@@ -142,6 +143,7 @@ export class GuestMemory {
 		this.isShared =
 			typeof SharedArrayBuffer !== 'undefined' && this.wasmMemory.buffer instanceof SharedArrayBuffer;
 		this.u8 = new Uint8Array(this.wasmMemory.buffer);
+		this.u16 = new Uint16Array(this.wasmMemory.buffer);
 		this.u32 = new Uint32Array(this.wasmMemory.buffer);
 		this.view = new DataView(this.wasmMemory.buffer);
 		this.initKUserSharedData();
@@ -171,6 +173,7 @@ export class GuestMemory {
 	private refreshViews(): void {
 		if (this.u8.buffer !== this.wasmMemory.buffer || this.u8.byteLength !== this.wasmMemory.buffer.byteLength) {
 			this.u8 = new Uint8Array(this.wasmMemory.buffer);
+			this.u16 = new Uint16Array(this.wasmMemory.buffer);
 			this.u32 = new Uint32Array(this.wasmMemory.buffer);
 			this.view = new DataView(this.wasmMemory.buffer);
 		}
@@ -213,12 +216,13 @@ export class GuestMemory {
 
 	readU16(addr: number): number {
 		const u = this.checkBounds(addr, 2);
-		return this.view.getUint16(u, true);
+		return (u & 1) === 0 ? this.u16[u >>> 1] : this.view.getUint16(u, true);
 	}
 
 	readI16(addr: number): number {
 		const u = this.checkBounds(addr, 2);
-		return this.view.getInt16(u, true);
+		const v = (u & 1) === 0 ? this.u16[u >>> 1] : this.view.getUint16(u, true);
+		return (v << 16) >> 16;
 	}
 
 	readU32(addr: number): number {
@@ -266,7 +270,11 @@ export class GuestMemory {
 
 	writeU16(addr: number, value: number): void {
 		const u = this.checkBounds(addr, 2);
-		this.view.setUint16(u, value & 0xffff, true);
+		if ((u & 1) === 0) {
+			this.u16[u >>> 1] = value & 0xffff;
+		} else {
+			this.view.setUint16(u, value & 0xffff, true);
+		}
 	}
 
 	writeU32(addr: number, value: number): void {
@@ -320,40 +328,250 @@ export class GuestMemory {
 		this.u8.fill(0, u, u + length);
 	}
 
+	// Bulk overlapping-safe copy (memcpy/memmove) with a single bounds check per side.
+	copyBlock(dst: number, src: number, len: number): void {
+		const n = len >>> 0;
+		if (n === 0) return;
+		const d = this.checkBounds(dst, n);
+		const s = this.checkBounds(src, n);
+		if (d === s) return;
+		this.u8.copyWithin(d, s, s + n);
+	}
+
+	// Bulk byte fill (memset) with a single bounds check.
+	fillBlock(dst: number, val: number, len: number): void {
+		const n = len >>> 0;
+		if (n === 0) return;
+		const d = this.checkBounds(dst, n);
+		this.u8.fill(val & 0xff, d, d + n);
+	}
+
+	// Bulk 16-bit fill (wmemset) with a single bounds check.
+	fillBlock16(dst: number, val: number, count: number): void {
+		const n = count >>> 0;
+		if (n === 0) return;
+		const d = this.checkBounds(dst, n * 2);
+		const v = val & 0xffff;
+		if ((d & 1) === 0) {
+			const start = d >>> 1;
+			this.u16.fill(v, start, start + n);
+			return;
+		}
+		for (let i = 0; i < n; i++) {
+			this.view.setUint16(d + i * 2, v, true);
+		}
+	}
+
+	// Fast unsigned byte comparison (memcmp) using 32-bit word scans before byte fallback.
+	compareBlock(a: number, b: number, len: number): number {
+		const n = len >>> 0;
+		if (n === 0) return 0;
+		const ua = this.checkBounds(a, n);
+		const ub = this.checkBounds(b, n);
+		if (ua === ub) return 0;
+		const u8 = this.u8;
+		let i = 0;
+
+		if (n >= 4 && (ua & 3) === (ub & 3)) {
+			const prefix = (4 - (ua & 3)) & 3;
+			for (; i < prefix; i++) {
+				const d = u8[ua + i] - u8[ub + i];
+				if (d !== 0) return d;
+			}
+			const u32 = this.u32;
+			let wi = (ua + i) >>> 2;
+			let wj = (ub + i) >>> 2;
+			const words = (n - i) >>> 2;
+			const wEnd = wi + words;
+			while (wi < wEnd && u32[wi] === u32[wj]) {
+				wi++;
+				wj++;
+			}
+			i = (wi << 2) - ua;
+		} else if (n >= 8) {
+			const view = this.view;
+			while (i + 4 <= n && view.getUint32(ua + i, true) === view.getUint32(ub + i, true)) {
+				i += 4;
+			}
+		}
+
+		for (; i < n; i++) {
+			const d = u8[ua + i] - u8[ub + i];
+			if (d !== 0) return d;
+		}
+		return 0;
+	}
+
+	// Fast unsigned 16-bit comparison (wmemcmp).
+	compareBlock16(a: number, b: number, count: number): number {
+		const n = count >>> 0;
+		if (n === 0) return 0;
+		const ua = this.checkBounds(a, n * 2);
+		const ub = this.checkBounds(b, n * 2);
+		if (ua === ub) return 0;
+
+		if ((ua & 1) === 0 && (ub & 1) === 0) {
+			const u16 = this.u16;
+			let i = 0;
+			if (n >= 2 && (ua & 3) === (ub & 3)) {
+				if ((ua & 2) !== 0) {
+					const d = u16[ua >>> 1] - u16[ub >>> 1];
+					if (d !== 0) return d;
+					i = 1;
+				}
+				const u32 = this.u32;
+				let wi = (ua + (i << 1)) >>> 2;
+				let wj = (ub + (i << 1)) >>> 2;
+				const wEnd = wi + ((n - i) >>> 1);
+				while (wi < wEnd && u32[wi] === u32[wj]) {
+					wi++;
+					wj++;
+				}
+				i = ((wi << 2) - ua) >>> 1;
+			}
+			const ia = ua >>> 1;
+			const ib = ub >>> 1;
+			for (; i < n; i++) {
+				const d = u16[ia + i] - u16[ib + i];
+				if (d !== 0) return d;
+			}
+			return 0;
+		}
+
+		const view = this.view;
+		for (let i = 0; i < n; i++) {
+			const d = view.getUint16(ua + i * 2, true) - view.getUint16(ub + i * 2, true);
+			if (d !== 0) return d;
+		}
+		return 0;
+	}
+
+	// Native TypedArray.indexOf byte scan (memchr). Returns guest address or 0.
+	memchrFast(addr: number, val: number, len: number): number {
+		const n = len >>> 0;
+		if (n === 0) return 0;
+		const u = this.checkBounds(addr, n);
+		const idx = this.u8.indexOf(val & 0xff, u);
+		if (idx === -1 || idx >= u + n) return 0;
+		return ((addr >>> 0) + (idx - u)) >>> 0;
+	}
+
+	// Native Uint16Array.indexOf scan (wmemchr). Returns guest address or 0.
+	wmemchrFast(addr: number, val: number, count: number): number {
+		const n = count >>> 0;
+		if (n === 0) return 0;
+		const u = this.checkBounds(addr, n * 2);
+		const target = val & 0xffff;
+		if ((u & 1) === 0) {
+			const start = u >>> 1;
+			const idx = this.u16.indexOf(target, start);
+			if (idx === -1 || idx >= start + n) return 0;
+			return ((addr >>> 0) + (idx - start) * 2) >>> 0;
+		}
+		const view = this.view;
+		for (let i = 0; i < n; i++) {
+			if (view.getUint16(u + i * 2, true) === target) {
+				return ((addr >>> 0) + i * 2) >>> 0;
+			}
+		}
+		return 0;
+	}
+
+	// Native Uint8Array.indexOf(0) scan for NUL-terminated byte strings.
+	strlenFast(addr: number, maxLen?: number): number {
+		const u = addr >>> 0;
+		if (u === 0 || u >= this.u8.byteLength) return 0;
+		const avail = this.u8.byteLength - u;
+		const cap = maxLen !== undefined ? Math.min(avail, maxLen >>> 0) : avail;
+		if (cap === 0) return 0;
+		const idx = this.u8.indexOf(0, u);
+		if (idx === -1 || idx >= u + cap) return cap;
+		return idx - u;
+	}
+
+	// Native Uint16Array.indexOf(0) scan for NUL-terminated UTF-16LE strings.
+	wcslenFast(addr: number, maxChars?: number): number {
+		const u = addr >>> 0;
+		if (u === 0 || u + 2 > this.u8.byteLength) return 0;
+		const maxAvail = (this.u8.byteLength - u) >>> 1;
+		const cap = maxChars !== undefined ? Math.min(maxAvail, maxChars >>> 0) : maxAvail;
+		if (cap === 0) return 0;
+		if ((u & 1) === 0) {
+			const start = u >>> 1;
+			const idx = this.u16.indexOf(0, start);
+			if (idx === -1 || idx >= start + cap) return cap;
+			return idx - start;
+		}
+		const view = this.view;
+		for (let i = 0; i < cap; i++) {
+			if (view.getUint16(u + i * 2, true) === 0) return i;
+		}
+		return cap;
+	}
+
 	readCString(addr: number, maxLen = 4096): string {
 		const u = addr >>> 0;
 		if (u === 0 || u >= this.u8.byteLength) return '';
-		const limit = Math.min(this.u8.byteLength, u + maxLen);
-		let end = u;
-		while (end < limit && this.u8[end] !== 0) end++;
-		let out = '';
-		for (let i = u; i < end; i++) {
-			out += String.fromCharCode(this.u8[i]);
+		const len = this.strlenFast(u, maxLen);
+		if (len === 0) return '';
+		const u8 = this.u8;
+		if (len <= 64) {
+			let out = '';
+			const end = u + len;
+			for (let i = u; i < end; i++) {
+				out += String.fromCharCode(u8[i]);
+			}
+			return out;
 		}
-		return out;
+		const chunks: string[] = [];
+		const end = u + len;
+		for (let pos = u; pos < end; pos += 4096) {
+			const sliceEnd = Math.min(end, pos + 4096);
+			chunks.push(String.fromCharCode.apply(null, u8.subarray(pos, sliceEnd) as unknown as number[]));
+		}
+		return chunks.join('');
 	}
 
 	writeCString(addr: number, text: string, maxBytes?: number): number {
 		const limit = maxBytes !== undefined ? Math.max(0, maxBytes - 1) : text.length;
 		const len = Math.min(text.length, limit);
 		const u = this.checkBounds(addr, len + 1);
+		const u8 = this.u8;
 		for (let i = 0; i < len; i++) {
-			this.u8[u + i] = text.charCodeAt(i) & 0xff;
+			u8[u + i] = text.charCodeAt(i) & 0xff;
 		}
-		this.u8[u + len] = 0;
+		u8[u + len] = 0;
 		return len;
 	}
 
 	readWString(addr: number, maxChars = 4096): string {
 		const u = addr >>> 0;
 		if (u === 0 || u + 2 > this.u8.byteLength) return '';
+		const len = this.wcslenFast(u, maxChars);
+		if (len === 0) return '';
+		if ((u & 1) === 0) {
+			const start = u >>> 1;
+			const u16 = this.u16;
+			if (len <= 64) {
+				let out = '';
+				const end = start + len;
+				for (let i = start; i < end; i++) {
+					out += String.fromCharCode(u16[i]);
+				}
+				return out;
+			}
+			const chunks: string[] = [];
+			const end = start + len;
+			for (let pos = start; pos < end; pos += 4096) {
+				const sliceEnd = Math.min(end, pos + 4096);
+				chunks.push(String.fromCharCode.apply(null, u16.subarray(pos, sliceEnd) as unknown as number[]));
+			}
+			return chunks.join('');
+		}
 		let out = '';
-		for (let i = 0; i < maxChars; i++) {
-			const off = u + i * 2;
-			if (off + 2 > this.u8.byteLength) break;
-			const ch = this.view.getUint16(off, true);
-			if (ch === 0) break;
-			out += String.fromCharCode(ch);
+		const view = this.view;
+		for (let i = 0; i < len; i++) {
+			out += String.fromCharCode(view.getUint16(u + i * 2, true));
 		}
 		return out;
 	}
@@ -362,6 +580,15 @@ export class GuestMemory {
 		const limit = maxChars !== undefined ? Math.max(0, maxChars - 1) : text.length;
 		const len = Math.min(text.length, limit);
 		const u = this.checkBounds(addr, (len + 1) * 2);
+		if ((u & 1) === 0) {
+			const start = u >>> 1;
+			const u16 = this.u16;
+			for (let i = 0; i < len; i++) {
+				u16[start + i] = text.charCodeAt(i) & 0xffff;
+			}
+			u16[start + len] = 0;
+			return len;
+		}
 		for (let i = 0; i < len; i++) {
 			this.view.setUint16(u + i * 2, text.charCodeAt(i) & 0xffff, true);
 		}
@@ -656,6 +883,30 @@ export class GuestMemory {
 	heapSize(addr: number): number {
 		const blk = this.heapBlocks.get(addr >>> 0);
 		return blk && !blk.free ? blk.size : 0;
+	}
+
+	heapRealloc(addr: number, newSize: number, zeroInit = false): number {
+		const u = addr >>> 0;
+		const req = newSize >>> 0;
+		if (u === 0) {
+			return this.heapAlloc(Math.max(1, req), zeroInit);
+		}
+		if (req === 0) {
+			this.heapFree(u);
+			return 0;
+		}
+		const blk = this.heapBlocks.get(u);
+		if (!blk || blk.free) {
+			return this.heapAlloc(req, zeroInit);
+		}
+		if (req <= blk.size) {
+			return u;
+		}
+		const next = this.heapAlloc(req, zeroInit);
+		if (next === 0) return 0;
+		this.copyBlock(next, u, blk.size);
+		this.heapFree(u);
+		return next;
 	}
 
 	isHleThunk(addr: number): boolean {

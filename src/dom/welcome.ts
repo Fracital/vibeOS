@@ -204,10 +204,19 @@ export const openWelcome = (api: DesktopAPI): void => {
 			}
 			renderTopic();
 			const onSettingChange = () => { startup.checked = readWelcomeOnBoot(); };
+			const onKeyDown = (event: KeyboardEvent) => {
+				if(event.key !== 'Escape' || event.defaultPrevented)return;
+				if(!window.element.classList.contains('vo-active'))return;
+				event.preventDefault();
+				event.stopPropagation();
+				window.close();
+			};
 			globalThis.window.addEventListener('vibeos:welcome-changed', onSettingChange);
+			document.addEventListener('keydown', onKeyDown, {capture: true});
 			return () => {
 				stopCommits();
 				globalThis.window.removeEventListener('vibeos:welcome-changed', onSettingChange);
+				document.removeEventListener('keydown', onKeyDown, {capture: true});
 				if(openWindow === window)openWindow = null;
 			};
 		},

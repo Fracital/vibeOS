@@ -1,0 +1,2926 @@
+// Modern Win32 & Supermium DLL HLE pack.
+// Implements:
+//   - resolveApiSetDll() for Windows API-Set forwarder DLL resolution
+//   - rpcrt4.dll (UUID generation, formatting, parsing, comparison)
+//   - secur32.dll / sspicli.dll (SSPI credentials, contexts, packages, GetUserNameEx)
+//   - crypt32.dll (certificate stores, chains, DPAPI protect/unprotect, Base64/Hex)
+//   - ncrypt.dll (CNG key storage provider, persisted keys, signing, properties)
+//   - userenv.dll (user/system profile directories, environment blocks)
+//   - cfgmgr32.dll (device interface lists, devnodes, device properties)
+//   - propsys.dll (property keys, PROPVARIANT conversions, IPropertyStore)
+//   - urlmon.dll (IInternetSecurityManager, MIME sniffing, monikers, User-Agent)
+//   - oleacc.dll (IAccessible, LresultFromObject, accessibility helpers)
+//   - uiautomationcore.dll (UI Automation provider, events, UiaClientsAreListening)
+//   - hid.dll (HID GUID, device attributes, preparsed data, capabilities, strings)
+//   - vcruntime140.dll / vcruntime140_1.dll / msvcp140.dll (SEH/C++ EH, RTTI, std::thread/mutex/cond)
+
+import type { X86Cpu } from './cpu';
+import type { GuestMemory } from './memory';
+import { HleImportRegistry } from './peLoader';
+
+// Common HRESULT / Win32 / RPC / SSPI / CNG / CFG / HID status constants
+export const S_OK = 0x0000_0000;
+export const S_FALSE = 0x0000_0001;
+export const E_FAIL = 0x8000_4005;
+export const E_NOINTERFACE = 0x8000_4002;
+export const E_OUTOFMEMORY = 0x8007_000e;
+export const E_INVALIDARG = 0x8007_0057;
+export const STRSAFE_E_INSUFFICIENT_BUFFER = 0x8007_007a;
+export const DISP_E_TYPEMISMATCH = 0x8002_0005;
+export const INET_E_DOWNLOAD_FAILURE = 0x800c_0008;
+
+export const ERROR_SUCCESS = 0;
+export const ERROR_INVALID_PARAMETER = 87;
+export const ERROR_INSUFFICIENT_BUFFER = 122;
+export const ERROR_MORE_DATA = 234;
+export const ERROR_INVALID_DATA = 13;
+
+export const RPC_S_OK = 0;
+export const RPC_S_OUT_OF_MEMORY = 14;
+export const RPC_S_INVALID_ARG = 87;
+export const RPC_S_INVALID_STRING_UUID = 1705;
+
+export const SEC_E_OK = 0x0000_0000;
+export const SEC_E_INSUFFICIENT_MEMORY = 0x8009_0300;
+export const SEC_E_INVALID_HANDLE = 0x8009_0301;
+export const SEC_E_UNSUPPORTED_FUNCTION = 0x8009_0302;
+export const SEC_E_SECPKG_NOT_FOUND = 0x8009_0305;
+
+export const CRYPT_E_NOT_FOUND = 0x8009_2004;
+export const X509_ASN_ENCODING = 0x0000_0001;
+export const PKCS_7_ASN_ENCODING = 0x0001_0000;
+
+export const CRYPT_STRING_BASE64HEADER = 0x0000_0000;
+export const CRYPT_STRING_BASE64 = 0x0000_0001;
+export const CRYPT_STRING_BINARY = 0x0000_0002;
+export const CRYPT_STRING_BASE64REQUESTHEADER = 0x0000_0003;
+export const CRYPT_STRING_HEX = 0x0000_0004;
+export const CRYPT_STRING_HEXASCII = 0x0000_0005;
+export const CRYPT_STRING_BASE64_ANY = 0x0000_0006;
+export const CRYPT_STRING_ANY = 0x0000_0007;
+export const CRYPT_STRING_HEX_ANY = 0x0000_0008;
+export const CRYPT_STRING_HEXRAW = 0x0000_000c;
+export const CRYPT_STRING_NOCRLF = 0x4000_0000;
+export const CRYPT_STRING_NOCR = 0x8000_0000;
+
+export const NTE_INVALID_HANDLE = 0x8009_0026;
+export const NTE_INVALID_PARAMETER = 0x8009_0027;
+export const NTE_BUFFER_TOO_SMALL = 0x8009_0028;
+export const NTE_NOT_FOUND = 0x8009_0011;
+
+export const CR_SUCCESS = 0x0000_0000;
+export const CR_INVALID_POINTER = 0x0000_0003;
+export const CR_NO_SUCH_DEVNODE = 0x0000_000d;
+export const CR_BUFFER_SMALL = 0x0000_001a;
+export const DEVPROP_TYPE_STRING = 0x0000_0012;
+
+export const HIDP_STATUS_SUCCESS = 0x0011_0000;
+
+// Variant types used by propsys.dll / oleacc.dll
+const VT_EMPTY = 0;
+const VT_I2 = 2;
+const VT_I4 = 3;
+const VT_BOOL = 11;
+const VT_UI2 = 18;
+const VT_UI4 = 19;
+const VT_LPSTR = 30;
+const VT_LPWSTR = 31;
+
+// Standard HID interface GUID: {4D1E55B2-F16F-11CF-88CB-001111000030}
+const HID_GUID_BYTES = new Uint8Array([
+	0xb2, 0x55, 0x1e, 0x4d,
+	0x6f, 0xf1,
+	0xcf, 0x11,
+	0x88, 0xcb, 0x00, 0x11, 0x11, 0x00, 0x00, 0x30,
+]);
+
+// DPAPI envelope magic: "DPAPI\x01\x00\x00"
+const DPAPI_MAGIC = new Uint8Array([0x44, 0x50, 0x41, 0x50, 0x49, 0x01, 0x00, 0x00]);
+const DPAPI_MASTER_SEED = 0x9e37_79b9;
+
+// Synthetic self-signed root certificate DER-like placeholder bytes
+const DEFAULT_ROOT_CERT_BYTES = new Uint8Array([
+	0x30, 0x44, 0x30, 0x31, 0x02, 0x01, 0x01, 0x30,
+	0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7,
+	0x0d, 0x01, 0x01, 0x0b, 0x05, 0x00, 0x30, 0x1d,
+	0x31, 0x1b, 0x30, 0x19, 0x06, 0x03, 0x55, 0x04,
+	0x03, 0x0c, 0x12, 0x76, 0x69, 0x62, 0x65, 0x4f,
+	0x53, 0x20, 0x52, 0x6f, 0x6f, 0x74, 0x20, 0x43,
+	0x41, 0x20, 0x47, 0x31, 0x00,
+]);
+
+// Base64 lookup tables (pure JS, synchronous, zero external dependencies)
+const BASE64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+const BASE64_DECODE = new Int8Array(128).fill(-1);
+for (let i = 0; i < BASE64_CHARS.length; i++) {
+	BASE64_DECODE[BASE64_CHARS.charCodeAt(i)] = i;
+}
+
+/**
+ * Resolves Windows API-Set forwarder DLL names to their canonical Win32 HLE DLL.
+ * Non-API-set DLL names are returned unchanged.
+ */
+export function resolveApiSetDll(dllName: string): string {
+	const slashIdx = Math.max(dllName.lastIndexOf('\\'), dllName.lastIndexOf('/'));
+	const base = slashIdx >= 0 ? dllName.slice(slashIdx + 1) : dllName;
+	const lower = base.toLowerCase();
+
+	if (lower.startsWith('api-ms-win-crt-')) {
+		return 'msvcrt.dll';
+	}
+	if (lower.startsWith('api-ms-win-core-shlwapi-') || lower.startsWith('api-ms-win-downlevel-shlwapi-')) {
+		return 'shlwapi.dll';
+	}
+	if (
+		lower.startsWith('api-ms-win-core-registry-') ||
+		lower.startsWith('api-ms-win-security-') ||
+		lower.startsWith('api-ms-win-eventing-') ||
+		lower.startsWith('api-ms-win-service-')
+	) {
+		return 'advapi32.dll';
+	}
+	if (lower.startsWith('api-ms-win-core-com-') || lower.startsWith('api-ms-win-downlevel-ole32-')) {
+		return 'ole32.dll';
+	}
+	if (lower.startsWith('api-ms-win-core-version-')) {
+		return 'version.dll';
+	}
+	if (lower.startsWith('api-ms-win-core-psapi-')) {
+		return 'psapi.dll';
+	}
+	if (
+		lower.startsWith('api-ms-win-core-') ||
+		lower.startsWith('api-ms-win-downlevel-') ||
+		lower.startsWith('ext-ms-win-')
+	) {
+		return 'kernel32.dll';
+	}
+	return dllName;
+}
+
+export interface ModernWin32DllPackOptions {
+	imports?: HleImportRegistry | null;
+	userName?: string;
+	computerName?: string;
+	userProfileDir?: string;
+	profilesDir?: string;
+	allUsersProfileDir?: string;
+	defaultUserProfileDir?: string;
+	userAgent?: string;
+	hardwareConcurrency?: number;
+	setLastError?: (err: number) => void;
+	getCurrentProcessId?: () => number;
+	getCurrentThreadId?: () => number;
+}
+
+interface SecPackageDef {
+	name: string;
+	comment: string;
+	capabilities: number;
+	rpcId: number;
+	maxToken: number;
+}
+
+const SECURITY_PACKAGES: readonly SecPackageDef[] = [
+	{
+		name: 'Negotiate',
+		comment: 'Microsoft Package Negotiator',
+		capabilities: 0x0008_3bb3,
+		rpcId: 9,
+		maxToken: 12288,
+	},
+	{
+		name: 'NTLM',
+		comment: 'NTLM Security Package',
+		capabilities: 0x0008_2b37,
+		rpcId: 10,
+		maxToken: 2888,
+	},
+	{
+		name: 'Schannel',
+		comment: 'Schannel Security Package',
+		capabilities: 0x0001_07b3,
+		rpcId: 14,
+		maxToken: 24576,
+	},
+	{
+		name: 'Microsoft Unified Security Protocol Provider',
+		comment: 'Schannel Security Package',
+		capabilities: 0x0001_07b3,
+		rpcId: 14,
+		maxToken: 24576,
+	},
+];
+
+interface CertContextEntry {
+	addr: number;
+	encodingType: number;
+	encodedAddr: number;
+	encodedLen: number;
+	certInfoAddr: number;
+	storeHandle: number;
+	subjectName: string;
+	issuerName: string;
+	refCount: number;
+}
+
+interface CertStoreEntry {
+	handle: number;
+	name: string;
+	certs: CertContextEntry[];
+}
+
+interface NCryptProviderEntry {
+	handle: number;
+	name: string;
+	properties: Map<string, Uint8Array>;
+}
+
+interface NCryptKeyEntry {
+	handle: number;
+	providerHandle: number;
+	algId: string;
+	name: string;
+	finalized: boolean;
+	properties: Map<string, Uint8Array>;
+}
+
+interface ComObjectState {
+	refCount: number;
+	hwnd?: number;
+	url?: string;
+	props?: Map<string, { fmtid: Uint8Array; pid: number; rawPropVar: Uint8Array }>;
+}
+
+function normalizeDllKey(dllName: string): string {
+	const resolved = resolveApiSetDll(dllName);
+	const slashIdx = Math.max(resolved.lastIndexOf('\\'), resolved.lastIndexOf('/'));
+	const base = (slashIdx >= 0 ? resolved.slice(slashIdx + 1) : resolved).toLowerCase();
+	return base.endsWith('.dll') ? base.slice(0, -4) : base;
+}
+
+function fnv1a32(data: Uint8Array, seed = 0x811c_9dc5): number {
+	let h = seed >>> 0;
+	for (let i = 0; i < data.length; i++) {
+		h ^= data[i];
+		h = Math.imul(h, 0x0100_0193) >>> 0;
+	}
+	return h >>> 0;
+}
+
+function fnv1aString(text: string, seed = 0x811c_9dc5): number {
+	let h = seed >>> 0;
+	for (let i = 0; i < text.length; i++) {
+		h ^= text.charCodeAt(i) & 0xff;
+		h = Math.imul(h, 0x0100_0193) >>> 0;
+	}
+	return h >>> 0;
+}
+
+function xorKeystream(data: Uint8Array, seed: number): Uint8Array {
+	const out = new Uint8Array(data.length);
+	let s = (seed >>> 0) || 0x1234_5678;
+	for (let i = 0; i < data.length; i++) {
+		// xorshift32
+		s ^= (s << 13) >>> 0;
+		s ^= s >>> 17;
+		s ^= (s << 5) >>> 0;
+		out[i] = data[i] ^ (s & 0xff);
+	}
+	return out;
+}
+
+function encodeBase64(bytes: Uint8Array): string {
+	const len = bytes.length;
+	let out = '';
+	let i = 0;
+	for (; i + 2 < len; i += 3) {
+		const n = (bytes[i] << 16) | (bytes[i + 1] << 8) | bytes[i + 2];
+		out +=
+			BASE64_CHARS[(n >>> 18) & 63] +
+			BASE64_CHARS[(n >>> 12) & 63] +
+			BASE64_CHARS[(n >>> 6) & 63] +
+			BASE64_CHARS[n & 63];
+	}
+	if (i < len) {
+		const b0 = bytes[i];
+		const b1 = i + 1 < len ? bytes[i + 1] : 0;
+		const n = (b0 << 16) | (b1 << 8);
+		out += BASE64_CHARS[(n >>> 18) & 63] + BASE64_CHARS[(n >>> 12) & 63];
+		if (i + 1 < len) {
+			out += BASE64_CHARS[(n >>> 6) & 63] + '=';
+		} else {
+			out += '==';
+		}
+	}
+	return out;
+}
+
+function decodeBase64(input: string): Uint8Array | null {
+	let cleaned = input.trim();
+	// Strip PEM headers/footers if present
+	if (cleaned.startsWith('-----BEGIN ')) {
+		const lines = cleaned.split(/\r?\n/);
+		cleaned = lines.filter((l) => !l.startsWith('-----BEGIN ') && !l.startsWith('-----END ')).join('');
+	}
+	// Remove whitespace
+	cleaned = cleaned.replace(/\s+/g, '');
+	if (cleaned.length === 0) return new Uint8Array(0);
+	if (cleaned.length % 4 !== 0) return null;
+
+	let pad = 0;
+	if (cleaned.endsWith('==')) pad = 2;
+	else if (cleaned.endsWith('=')) pad = 1;
+
+	const outLen = (cleaned.length / 4) * 3 - pad;
+	const out = new Uint8Array(outLen);
+	let o = 0;
+	for (let i = 0; i < cleaned.length; i += 4) {
+		const c0 = cleaned.charCodeAt(i);
+		const c1 = cleaned.charCodeAt(i + 1);
+		const c2 = cleaned.charCodeAt(i + 2);
+		const c3 = cleaned.charCodeAt(i + 3);
+		const v0 = c0 < 128 ? BASE64_DECODE[c0] : -1;
+		const v1 = c1 < 128 ? BASE64_DECODE[c1] : -1;
+		const v2 = c2 === 61 ? 0 : (c2 < 128 ? BASE64_DECODE[c2] : -1);
+		const v3 = c3 === 61 ? 0 : (c3 < 128 ? BASE64_DECODE[c3] : -1);
+		if (v0 < 0 || v1 < 0 || v2 < 0 || v3 < 0) return null;
+		const n = (v0 << 18) | (v1 << 12) | (v2 << 6) | v3;
+		if (o < outLen) out[o++] = (n >>> 16) & 0xff;
+		if (o < outLen) out[o++] = (n >>> 8) & 0xff;
+		if (o < outLen) out[o++] = n & 0xff;
+	}
+	return out;
+}
+
+function encodeHex(bytes: Uint8Array, raw: boolean, lineBreak: string): string {
+	if (raw) {
+		let out = '';
+		for (let i = 0; i < bytes.length; i++) {
+			out += bytes[i].toString(16).padStart(2, '0');
+		}
+		return out;
+	}
+	const lines: string[] = [];
+	for (let i = 0; i < bytes.length; i += 16) {
+		const parts: string[] = [];
+		const end = Math.min(bytes.length, i + 16);
+		for (let j = i; j < end; j++) {
+			parts.push(bytes[j].toString(16).padStart(2, '0'));
+		}
+		lines.push(parts.join(' '));
+	}
+	return lines.join(lineBreak) + (lineBreak.length > 0 && lines.length > 0 ? lineBreak : '');
+}
+
+function decodeHex(input: string): Uint8Array | null {
+	const cleaned = input.replace(/[\s:-]+/g, '');
+	if (cleaned.length % 2 !== 0) return null;
+	const out = new Uint8Array(cleaned.length / 2);
+	for (let i = 0; i < out.length; i++) {
+		const byte = parseInt(cleaned.slice(i * 2, i * 2 + 2), 16);
+		if (Number.isNaN(byte)) return null;
+		out[i] = byte;
+	}
+	return out;
+}
+
+function formatUuidBytes(bytes: Uint8Array): string {
+	const d1 = (
+		(bytes[0] | (bytes[1] << 8) | (bytes[2] << 16) | (bytes[3] << 24)) >>> 0
+	).toString(16).padStart(8, '0');
+	const d2 = (bytes[4] | (bytes[5] << 8)).toString(16).padStart(4, '0');
+	const d3 = (bytes[6] | (bytes[7] << 8)).toString(16).padStart(4, '0');
+	let d4a = '';
+	for (let i = 8; i < 10; i++) d4a += bytes[i].toString(16).padStart(2, '0');
+	let d4b = '';
+	for (let i = 10; i < 16; i++) d4b += bytes[i].toString(16).padStart(2, '0');
+	return `${d1}-${d2}-${d3}-${d4a}-${d4b}`;
+}
+
+function parseUuidString(str: string): Uint8Array | null {
+	let s = str.trim();
+	if (s.startsWith('{') && s.endsWith('}')) {
+		s = s.slice(1, -1);
+	}
+	const m = /^([0-9a-fA-F]{8})-([0-9a-fA-F]{4})-([0-9a-fA-F]{4})-([0-9a-fA-F]{4})-([0-9a-fA-F]{12})$/.exec(s);
+	if (!m) return null;
+	const out = new Uint8Array(16);
+	const d1 = parseInt(m[1], 16) >>> 0;
+	const d2 = parseInt(m[2], 16) & 0xffff;
+	const d3 = parseInt(m[3], 16) & 0xffff;
+	out[0] = d1 & 0xff;
+	out[1] = (d1 >>> 8) & 0xff;
+	out[2] = (d1 >>> 16) & 0xff;
+	out[3] = (d1 >>> 24) & 0xff;
+	out[4] = d2 & 0xff;
+	out[5] = (d2 >>> 8) & 0xff;
+	out[6] = d3 & 0xff;
+	out[7] = (d3 >>> 8) & 0xff;
+	const rest = m[4] + m[5];
+	for (let i = 0; i < 8; i++) {
+		out[8 + i] = parseInt(rest.slice(i * 2, i * 2 + 2), 16);
+	}
+	return out;
+}
+
+function sniffMimeType(url: string, data: Uint8Array | null, proposed: string): string {
+	if (data && data.length >= 4) {
+		if (data[0] === 0x89 && data[1] === 0x50 && data[2] === 0x4e && data[3] === 0x47) return 'image/png';
+		if (data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff) return 'image/jpeg';
+		if (data[0] === 0x47 && data[1] === 0x49 && data[2] === 0x46 && data[3] === 0x38) return 'image/gif';
+		if (data[0] === 0x25 && data[1] === 0x50 && data[2] === 0x44 && data[3] === 0x46) return 'application/pdf';
+		if (data[0] === 0x00 && data[1] === 0x61 && data[2] === 0x73 && data[3] === 0x6d) return 'application/wasm';
+		if (data[0] === 0x50 && data[1] === 0x4b && data[2] === 0x03 && data[3] === 0x04) return 'application/zip';
+		const headLen = Math.min(data.length, 64);
+		let head = '';
+		for (let i = 0; i < headLen; i++) head += String.fromCharCode(data[i]);
+		const trimmed = head.trimStart().toLowerCase();
+		if (trimmed.startsWith('<!doctype html') || trimmed.startsWith('<html') || trimmed.startsWith('<head') || trimmed.startsWith('<body')) {
+			return 'text/html';
+		}
+		if (trimmed.startsWith('<?xml')) return 'application/xml';
+	}
+	const lowerUrl = url.toLowerCase();
+	if (lowerUrl.endsWith('.html') || lowerUrl.endsWith('.htm')) return 'text/html';
+	if (lowerUrl.endsWith('.css')) return 'text/css';
+	if (lowerUrl.endsWith('.js') || lowerUrl.endsWith('.mjs')) return 'application/javascript';
+	if (lowerUrl.endsWith('.json')) return 'application/json';
+	if (lowerUrl.endsWith('.png')) return 'image/png';
+	if (lowerUrl.endsWith('.jpg') || lowerUrl.endsWith('.jpeg')) return 'image/jpeg';
+	if (lowerUrl.endsWith('.svg')) return 'image/svg+xml';
+	if (lowerUrl.endsWith('.wasm')) return 'application/wasm';
+	if (lowerUrl.endsWith('.txt')) return 'text/plain';
+	if (proposed.length > 0) return proposed;
+	return 'application/octet-stream';
+}
+
+export class ModernWin32DllPack {
+	private readonly imports: HleImportRegistry;
+	private readonly userName: string;
+	private readonly computerName: string;
+	private readonly userProfileDir: string;
+	private readonly profilesDir: string;
+	private readonly allUsersProfileDir: string;
+	private readonly defaultUserProfileDir: string;
+	private readonly userAgent: string;
+	private readonly hardwareConcurrency: number;
+	private readonly setLastErrorCb?: (err: number) => void;
+	private readonly getCurrentProcessIdCb?: () => number;
+	private readonly getCurrentThreadIdCb?: () => number;
+
+	lastError = ERROR_SUCCESS;
+
+	// Disjoint handle range from win32Hle / win3d / winNet / winPipes / liberntDlls
+	private nextHandle = 0x6200_0004;
+	private uuidPrngState = 0x5a17_c3b1;
+	private uuidSeqCounter = 1;
+	private dpapiNonceCounter = 1;
+	private lastPerfCounter = 0n;
+
+	private readonly comVtables = new Map<string, number>();
+	private readonly comObjects = new Map<number, ComObjectState>();
+
+	// SSPI state
+	private readonly sspiCreds = new Set<number>();
+	private readonly sspiContexts = new Set<number>();
+	private secFuncTableA = 0;
+	private secFuncTableW = 0;
+
+	// crypt32 state
+	private readonly certStores = new Map<number, CertStoreEntry>();
+	private readonly certContexts = new Map<number, CertContextEntry>();
+	private readonly certChains = new Set<number>();
+
+	// ncrypt state
+	private readonly ncryptProviders = new Map<number, NCryptProviderEntry>();
+	private readonly ncryptKeys = new Map<number, NCryptKeyEntry>();
+
+	// oleacc / uia state
+	private readonly lresultTokens = new Map<number, number>();
+	private readonly uiaIds = new Map<string, number>();
+	private nextUiaId = 50000;
+
+	// vcruntime / msvcp140 state
+	private currentExceptionSlot = 0;
+	private currentExceptionContextSlot = 0;
+	private lastThrownException = 0;
+	private readonly mutexLocks = new Map<number, number>();
+	private readonly condVars = new Set<number>();
+
+	constructor(options: ModernWin32DllPackOptions = {}) {
+		this.imports = options.imports ?? new HleImportRegistry();
+		this.userName = options.userName ?? 'User';
+		this.computerName = options.computerName ?? 'VIBEOS';
+		this.userProfileDir = options.userProfileDir ?? `C:\\Users\\${this.userName}`;
+		this.profilesDir = options.profilesDir ?? 'C:\\Users';
+		this.allUsersProfileDir = options.allUsersProfileDir ?? 'C:\\ProgramData';
+		this.defaultUserProfileDir = options.defaultUserProfileDir ?? 'C:\\Users\\Default';
+		this.userAgent =
+			options.userAgent ??
+			'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
+		this.hardwareConcurrency = Math.max(1, options.hardwareConcurrency ?? 4);
+		this.setLastErrorCb = options.setLastError;
+		this.getCurrentProcessIdCb = options.getCurrentProcessId;
+		this.getCurrentThreadIdCb = options.getCurrentThreadId;
+	}
+
+	getImportRegistry(): HleImportRegistry {
+		return this.imports;
+	}
+
+	private setLastError(err: number): void {
+		this.lastError = err >>> 0;
+		this.setLastErrorCb?.(this.lastError);
+	}
+
+	private allocHandle(): number {
+		const h = this.nextHandle >>> 0;
+		this.nextHandle = (this.nextHandle + 4) >>> 0;
+		return h;
+	}
+
+	private readArg(cpu: X86Cpu, index: number): number {
+		return cpu.mem.readU32((cpu.esp + 4 + index * 4) >>> 0);
+	}
+
+	private returnStdcall(cpu: X86Cpu, retVal: number, argCount: number): void {
+		const retAddr = cpu.mem.readU32(cpu.esp);
+		cpu.esp = (cpu.esp + 4 + argCount * 4) >>> 0;
+		cpu.eax = retVal >>> 0;
+		cpu.eip = retAddr;
+	}
+
+	private returnCdecl(cpu: X86Cpu, retVal: number): void {
+		const retAddr = cpu.mem.readU32(cpu.esp);
+		cpu.esp = (cpu.esp + 4) >>> 0;
+		cpu.eax = retVal >>> 0;
+		cpu.eip = retAddr;
+	}
+
+	private returnCdecl64(cpu: X86Cpu, retVal: bigint): void {
+		const retAddr = cpu.mem.readU32(cpu.esp);
+		cpu.esp = (cpu.esp + 4) >>> 0;
+		const u = BigInt.asUintN(64, retVal);
+		cpu.eax = Number(u & 0xffff_ffffn) >>> 0;
+		cpu.edx = Number((u >> 32n) & 0xffff_ffffn) >>> 0;
+		cpu.eip = retAddr;
+	}
+
+	private registerComVtable(
+		mem: GuestMemory,
+		dllName: string,
+		ifaceName: string,
+		methods: readonly string[],
+	): number {
+		const key = `${dllName}!${ifaceName}`;
+		const cached = this.comVtables.get(key);
+		if (cached !== undefined) return cached;
+		const vtableAddr = mem.heapAlloc(methods.length * 4, true);
+		for (let i = 0; i < methods.length; i++) {
+			const entry = this.imports.register(dllName, `${ifaceName}::${methods[i]}`);
+			mem.writeU32(vtableAddr + i * 4, entry.thunkAddr);
+		}
+		this.comVtables.set(key, vtableAddr);
+		return vtableAddr;
+	}
+
+	private allocComObject(mem: GuestMemory, vtableAddr: number, extra: Partial<ComObjectState> = {}): number {
+		const obj = mem.heapAlloc(16, true);
+		mem.writeU32(obj, vtableAddr);
+		mem.writeU32(obj + 4, 1);
+		this.comObjects.set(obj, { refCount: 1, ...extra });
+		return obj;
+	}
+
+	private nextRandomByte(): number {
+		let s = this.uuidPrngState >>> 0;
+		s ^= (s << 13) >>> 0;
+		s ^= s >>> 17;
+		s ^= (s << 5) >>> 0;
+		this.uuidPrngState = s >>> 0;
+		return s & 0xff;
+	}
+
+	private writeStringWithLen(
+		mem: GuestMemory,
+		bufPtr: number,
+		lenPtr: number,
+		text: string,
+		wide: boolean,
+		includeNulOnSuccess: boolean,
+		tooSmallErr: number,
+	): boolean {
+		if (lenPtr === 0) {
+			this.setLastError(ERROR_INVALID_PARAMETER);
+			return false;
+		}
+		const needed = text.length + 1;
+		const avail = mem.readU32(lenPtr);
+		if (bufPtr === 0 || avail < needed) {
+			mem.writeU32(lenPtr, needed);
+			this.setLastError(tooSmallErr);
+			return false;
+		}
+		if (wide) {
+			mem.writeWString(bufPtr, text, avail);
+		} else {
+			mem.writeCString(bufPtr, text, avail);
+		}
+		mem.writeU32(lenPtr, includeNulOnSuccess ? needed : text.length);
+		this.setLastError(ERROR_SUCCESS);
+		return true;
+	}
+
+	/**
+	 * Synchronous HLE dispatcher for Modern Win32 & Supermium DLLs.
+	 * Returns true if the call was handled, false otherwise.
+	 */
+	dispatch(cpu: X86Cpu, dllName: string, fnName: string): boolean {
+		const dll = normalizeDllKey(dllName);
+		switch (dll) {
+			case 'rpcrt4':
+				return this.dispatchRpcrt4(cpu, fnName);
+			case 'secur32':
+			case 'sspicli':
+				return this.dispatchSecur32(cpu, fnName);
+			case 'crypt32':
+				return this.dispatchCrypt32(cpu, fnName);
+			case 'ncrypt':
+				return this.dispatchNCrypt(cpu, fnName);
+			case 'userenv':
+				return this.dispatchUserenv(cpu, fnName);
+			case 'cfgmgr32':
+				return this.dispatchCfgmgr32(cpu, fnName);
+			case 'propsys':
+				return this.dispatchPropsys(cpu, fnName);
+			case 'urlmon':
+				return this.dispatchUrlmon(cpu, fnName);
+			case 'oleacc':
+				return this.dispatchOleacc(cpu, fnName);
+			case 'uiautomationcore':
+				return this.dispatchUiautomationcore(cpu, fnName);
+			case 'hid':
+				return this.dispatchHid(cpu, fnName);
+			case 'vcruntime140':
+			case 'vcruntime140_1':
+			case 'msvcp140':
+				return this.dispatchVcruntime(cpu, fnName);
+			default:
+				return false;
+		}
+	}
+
+	// =========================================================================
+	// 1. rpcrt4.dll
+	// =========================================================================
+	private dispatchRpcrt4(cpu: X86Cpu, fn: string): boolean {
+		const mem = cpu.mem;
+		switch (fn) {
+			case 'UuidCreate': {
+				const uuidPtr = this.readArg(cpu, 0);
+				if (uuidPtr === 0) {
+					this.returnStdcall(cpu, RPC_S_INVALID_ARG, 1);
+					return true;
+				}
+				const bytes = new Uint8Array(16);
+				for (let i = 0; i < 16; i++) bytes[i] = this.nextRandomByte();
+				// Version 4 (random) and RFC 4122 variant 10xxxxxx
+				bytes[7] = (bytes[7] & 0x0f) | 0x40;
+				bytes[8] = (bytes[8] & 0x3f) | 0x80;
+				mem.writeBytes(uuidPtr, bytes);
+				this.returnStdcall(cpu, RPC_S_OK, 1);
+				return true;
+			}
+			case 'UuidCreateSequential': {
+				const uuidPtr = this.readArg(cpu, 0);
+				if (uuidPtr === 0) {
+					this.returnStdcall(cpu, RPC_S_INVALID_ARG, 1);
+					return true;
+				}
+				const seq = this.uuidSeqCounter++;
+				const now = Date.now();
+				const bytes = new Uint8Array(16);
+				const timeLow = ((now * 10000 + seq) >>> 0);
+				bytes[0] = timeLow & 0xff;
+				bytes[1] = (timeLow >>> 8) & 0xff;
+				bytes[2] = (timeLow >>> 16) & 0xff;
+				bytes[3] = (timeLow >>> 24) & 0xff;
+				bytes[4] = seq & 0xff;
+				bytes[5] = (seq >>> 8) & 0xff;
+				bytes[6] = (seq >>> 16) & 0xff;
+				bytes[7] = 0x10 | ((seq >>> 24) & 0x0f); // Version 1
+				bytes[8] = 0x80 | (seq & 0x3f);
+				bytes[9] = 0x01;
+				// Deterministic virtual node ID
+				bytes[10] = 0x56;
+				bytes[11] = 0x49;
+				bytes[12] = 0x42;
+				bytes[13] = 0x45;
+				bytes[14] = 0x4f;
+				bytes[15] = 0x53;
+				mem.writeBytes(uuidPtr, bytes);
+				this.returnStdcall(cpu, RPC_S_OK, 1);
+				return true;
+			}
+			case 'UuidToStringA':
+			case 'UuidToStringW': {
+				const uuidPtr = this.readArg(cpu, 0);
+				const outPtr = this.readArg(cpu, 1);
+				if (outPtr === 0) {
+					this.returnStdcall(cpu, RPC_S_INVALID_ARG, 2);
+					return true;
+				}
+				const bytes = uuidPtr !== 0 ? mem.readBytes(uuidPtr, 16) : new Uint8Array(16);
+				const str = formatUuidBytes(bytes);
+				const wide = fn === 'UuidToStringW';
+				const buf = mem.heapAlloc(wide ? (str.length + 1) * 2 : str.length + 1, true);
+				if (buf === 0) {
+					this.returnStdcall(cpu, RPC_S_OUT_OF_MEMORY, 2);
+					return true;
+				}
+				if (wide) mem.writeWString(buf, str);
+				else mem.writeCString(buf, str);
+				mem.writeU32(outPtr, buf);
+				this.returnStdcall(cpu, RPC_S_OK, 2);
+				return true;
+			}
+			case 'RpcStringFreeA':
+			case 'RpcStringFreeW': {
+				const strPtrPtr = this.readArg(cpu, 0);
+				if (strPtrPtr !== 0) {
+					const ptr = mem.readU32(strPtrPtr);
+					if (ptr !== 0) {
+						mem.heapFree(ptr);
+						mem.writeU32(strPtrPtr, 0);
+					}
+				}
+				this.returnStdcall(cpu, RPC_S_OK, 1);
+				return true;
+			}
+			case 'UuidFromStringA':
+			case 'UuidFromStringW': {
+				const strPtr = this.readArg(cpu, 0);
+				const uuidPtr = this.readArg(cpu, 1);
+				if (uuidPtr === 0) {
+					this.returnStdcall(cpu, RPC_S_INVALID_ARG, 2);
+					return true;
+				}
+				if (strPtr === 0) {
+					mem.zero(uuidPtr, 16);
+					this.returnStdcall(cpu, RPC_S_OK, 2);
+					return true;
+				}
+				const text = fn === 'UuidFromStringW' ? mem.readWString(strPtr, 128) : mem.readCString(strPtr, 128);
+				const parsed = parseUuidString(text);
+				if (!parsed) {
+					this.returnStdcall(cpu, RPC_S_INVALID_STRING_UUID, 2);
+					return true;
+				}
+				mem.writeBytes(uuidPtr, parsed);
+				this.returnStdcall(cpu, RPC_S_OK, 2);
+				return true;
+			}
+			case 'UuidEqual': {
+				const u1 = this.readArg(cpu, 0);
+				const u2 = this.readArg(cpu, 1);
+				const statusPtr = this.readArg(cpu, 2);
+				if (statusPtr !== 0) mem.writeU32(statusPtr, RPC_S_OK);
+				const b1 = u1 !== 0 ? mem.readBytes(u1, 16) : new Uint8Array(16);
+				const b2 = u2 !== 0 ? mem.readBytes(u2, 16) : new Uint8Array(16);
+				let equal = 1;
+				for (let i = 0; i < 16; i++) {
+					if (b1[i] !== b2[i]) {
+						equal = 0;
+						break;
+					}
+				}
+				this.returnStdcall(cpu, equal, 3);
+				return true;
+			}
+			case 'UuidIsNil': {
+				const u = this.readArg(cpu, 0);
+				const statusPtr = this.readArg(cpu, 1);
+				if (statusPtr !== 0) mem.writeU32(statusPtr, RPC_S_OK);
+				if (u === 0) {
+					this.returnStdcall(cpu, 1, 2);
+					return true;
+				}
+				const bytes = mem.readBytes(u, 16);
+				let isNil = 1;
+				for (let i = 0; i < 16; i++) {
+					if (bytes[i] !== 0) {
+						isNil = 0;
+						break;
+					}
+				}
+				this.returnStdcall(cpu, isNil, 2);
+				return true;
+			}
+			case 'UuidCompare': {
+				const u1 = this.readArg(cpu, 0);
+				const u2 = this.readArg(cpu, 1);
+				const statusPtr = this.readArg(cpu, 2);
+				if (statusPtr !== 0) mem.writeU32(statusPtr, RPC_S_OK);
+				const b1 = u1 !== 0 ? mem.readBytes(u1, 16) : new Uint8Array(16);
+				const b2 = u2 !== 0 ? mem.readBytes(u2, 16) : new Uint8Array(16);
+				const cmp32 = (a: number, b: number) => (a < b ? -1 : a > b ? 1 : 0);
+				const d1a = (b1[0] | (b1[1] << 8) | (b1[2] << 16) | (b1[3] << 24)) >>> 0;
+				const d1b = (b2[0] | (b2[1] << 8) | (b2[2] << 16) | (b2[3] << 24)) >>> 0;
+				let res = cmp32(d1a, d1b);
+				if (res === 0) res = cmp32(b1[4] | (b1[5] << 8), b2[4] | (b2[5] << 8));
+				if (res === 0) res = cmp32(b1[6] | (b1[7] << 8), b2[6] | (b2[7] << 8));
+				for (let i = 8; i < 16 && res === 0; i++) {
+					res = cmp32(b1[i], b2[i]);
+				}
+				this.returnStdcall(cpu, res >>> 0, 3);
+				return true;
+			}
+			default:
+				return false;
+		}
+	}
+
+	// =========================================================================
+	// 2. secur32.dll / sspicli.dll
+	// =========================================================================
+	private writeSecPkgInfo(mem: GuestMemory, addr: number, pkg: SecPackageDef, wide: boolean): void {
+		const nameAddr = wide ? mem.allocStaticStringW(pkg.name) : mem.allocStaticStringA(pkg.name);
+		const commentAddr = wide ? mem.allocStaticStringW(pkg.comment) : mem.allocStaticStringA(pkg.comment);
+		mem.writeU32(addr + 0x00, pkg.capabilities);
+		mem.writeU16(addr + 0x04, 1); // wVersion
+		mem.writeU16(addr + 0x06, pkg.rpcId);
+		mem.writeU32(addr + 0x08, pkg.maxToken);
+		mem.writeU32(addr + 0x0c, nameAddr);
+		mem.writeU32(addr + 0x10, commentAddr);
+	}
+
+	private buildSecurityFunctionTable(mem: GuestMemory, wide: boolean): number {
+		if (wide && this.secFuncTableW !== 0) return this.secFuncTableW;
+		if (!wide && this.secFuncTableA !== 0) return this.secFuncTableA;
+		const suffix = wide ? 'W' : 'A';
+		const tableAddr = mem.heapAlloc(28 * 4, true);
+		mem.writeU32(tableAddr + 0x00, 1); // SECURITY_SUPPORT_PROVIDER_INTERFACE_VERSION
+		const slotNames: Array<[number, string]> = [
+			[1, `EnumerateSecurityPackages${suffix}`],
+			[3, `AcquireCredentialsHandle${suffix}`],
+			[4, 'FreeCredentialsHandle'],
+			[6, `InitializeSecurityContext${suffix}`],
+			[9, 'DeleteSecurityContext'],
+			[16, 'FreeContextBuffer'],
+			[17, `QuerySecurityPackageInfo${suffix}`],
+		];
+		for (const [slot, name] of slotNames) {
+			const entry = this.imports.register('secur32.dll', name);
+			mem.writeU32(tableAddr + slot * 4, entry.thunkAddr);
+		}
+		if (wide) this.secFuncTableW = tableAddr;
+		else this.secFuncTableA = tableAddr;
+		return tableAddr;
+	}
+
+	private dispatchSecur32(cpu: X86Cpu, fn: string): boolean {
+		const mem = cpu.mem;
+		switch (fn) {
+			case 'AcquireCredentialsHandleA':
+			case 'AcquireCredentialsHandleW': {
+				const phCredential = this.readArg(cpu, 7);
+				const ptsExpiry = this.readArg(cpu, 8);
+				if (phCredential === 0) {
+					this.returnStdcall(cpu, SEC_E_INVALID_HANDLE, 9);
+					return true;
+				}
+				const handle = this.allocHandle();
+				this.sspiCreds.add(handle);
+				mem.writeU32(phCredential, handle);
+				mem.writeU32(phCredential + 4, 0x0001_0000);
+				if (ptsExpiry !== 0) {
+					mem.writeU64(ptsExpiry, 0x7fff_ffff_ffff_ffffn);
+				}
+				this.returnStdcall(cpu, SEC_E_OK, 9);
+				return true;
+			}
+			case 'InitializeSecurityContextA':
+			case 'InitializeSecurityContextW': {
+				const fContextReq = this.readArg(cpu, 3);
+				const phNewContext = this.readArg(cpu, 8);
+				const pfContextAttr = this.readArg(cpu, 10);
+				const ptsExpiry = this.readArg(cpu, 11);
+				if (phNewContext !== 0) {
+					const ctx = this.allocHandle();
+					this.sspiContexts.add(ctx);
+					mem.writeU32(phNewContext, ctx);
+					mem.writeU32(phNewContext + 4, 0x0002_0000);
+				}
+				if (pfContextAttr !== 0) mem.writeU32(pfContextAttr, fContextReq);
+				if (ptsExpiry !== 0) mem.writeU64(ptsExpiry, 0x7fff_ffff_ffff_ffffn);
+				this.returnStdcall(cpu, SEC_E_OK, 12);
+				return true;
+			}
+			case 'DeleteSecurityContext': {
+				const phContext = this.readArg(cpu, 0);
+				if (phContext !== 0) {
+					this.sspiContexts.delete(mem.readU32(phContext));
+				}
+				this.returnStdcall(cpu, SEC_E_OK, 1);
+				return true;
+			}
+			case 'FreeCredentialsHandle': {
+				const phCredential = this.readArg(cpu, 0);
+				if (phCredential !== 0) {
+					this.sspiCreds.delete(mem.readU32(phCredential));
+				}
+				this.returnStdcall(cpu, SEC_E_OK, 1);
+				return true;
+			}
+			case 'FreeContextBuffer': {
+				const ptr = this.readArg(cpu, 0);
+				if (ptr !== 0) mem.heapFree(ptr);
+				this.returnStdcall(cpu, SEC_E_OK, 1);
+				return true;
+			}
+			case 'QuerySecurityPackageInfoA':
+			case 'QuerySecurityPackageInfoW': {
+				const namePtr = this.readArg(cpu, 0);
+				const ppInfo = this.readArg(cpu, 1);
+				if (namePtr === 0 || ppInfo === 0) {
+					this.returnStdcall(cpu, SEC_E_SECPKG_NOT_FOUND, 2);
+					return true;
+				}
+				const wide = fn === 'QuerySecurityPackageInfoW';
+				const name = wide ? mem.readWString(namePtr, 256) : mem.readCString(namePtr, 256);
+				const lower = name.toLowerCase();
+				const pkg = SECURITY_PACKAGES.find((p) => p.name.toLowerCase() === lower);
+				if (!pkg) {
+					this.returnStdcall(cpu, SEC_E_SECPKG_NOT_FOUND, 2);
+					return true;
+				}
+				const buf = mem.heapAlloc(20, true);
+				if (buf === 0) {
+					this.returnStdcall(cpu, SEC_E_INSUFFICIENT_MEMORY, 2);
+					return true;
+				}
+				this.writeSecPkgInfo(mem, buf, pkg, wide);
+				mem.writeU32(ppInfo, buf);
+				this.returnStdcall(cpu, SEC_E_OK, 2);
+				return true;
+			}
+			case 'EnumerateSecurityPackagesA':
+			case 'EnumerateSecurityPackagesW': {
+				const pcPackages = this.readArg(cpu, 0);
+				const ppPackageInfo = this.readArg(cpu, 1);
+				const wide = fn === 'EnumerateSecurityPackagesW';
+				const count = SECURITY_PACKAGES.length;
+				const buf = mem.heapAlloc(count * 20, true);
+				if (buf === 0) {
+					this.returnStdcall(cpu, SEC_E_INSUFFICIENT_MEMORY, 2);
+					return true;
+				}
+				for (let i = 0; i < count; i++) {
+					this.writeSecPkgInfo(mem, buf + i * 20, SECURITY_PACKAGES[i], wide);
+				}
+				if (pcPackages !== 0) mem.writeU32(pcPackages, count);
+				if (ppPackageInfo !== 0) mem.writeU32(ppPackageInfo, buf);
+				this.returnStdcall(cpu, SEC_E_OK, 2);
+				return true;
+			}
+			case 'GetUserNameExA':
+			case 'GetUserNameExW': {
+				const nameFormat = this.readArg(cpu, 0);
+				const bufPtr = this.readArg(cpu, 1);
+				const sizePtr = this.readArg(cpu, 2);
+				const wide = fn === 'GetUserNameExW';
+				let formatted: string;
+				switch (nameFormat) {
+					case 3: // NameDisplay
+						formatted = this.userName;
+						break;
+					case 8: // NameUserPrincipal
+						formatted = `${this.userName.toLowerCase()}@${this.computerName.toLowerCase()}.local`;
+						break;
+					default: // NameSamCompatible (2) and others
+						formatted = `${this.computerName}\\${this.userName}`;
+						break;
+				}
+				const ok = this.writeStringWithLen(mem, bufPtr, sizePtr, formatted, wide, false, ERROR_MORE_DATA);
+				this.returnStdcall(cpu, ok ? 1 : 0, 3);
+				return true;
+			}
+			case 'InitSecurityInterfaceA':
+			case 'InitSecurityInterfaceW': {
+				const wide = fn === 'InitSecurityInterfaceW';
+				const table = this.buildSecurityFunctionTable(mem, wide);
+				this.returnStdcall(cpu, table, 0);
+				return true;
+			}
+			default:
+				return false;
+		}
+	}
+
+	// =========================================================================
+	// 3. crypt32.dll
+	// =========================================================================
+	private createCertContextInternal(
+		mem: GuestMemory,
+		encodingType: number,
+		encodedBytes: Uint8Array,
+		storeHandle: number,
+		subjectName = 'vibeOS Root CA G1',
+		issuerName = 'vibeOS Root CA G1',
+	): CertContextEntry {
+		const encodedAddr = mem.heapAlloc(Math.max(1, encodedBytes.length), true);
+		mem.writeBytes(encodedAddr, encodedBytes);
+		// Minimal CERT_INFO (112 bytes zeroed with dwVersion = 2)
+		const certInfoAddr = mem.heapAlloc(112, true);
+		mem.writeU32(certInfoAddr, 2);
+		// CERT_CONTEXT (20 bytes)
+		const addr = mem.heapAlloc(20, true);
+		mem.writeU32(addr + 0x00, encodingType || X509_ASN_ENCODING);
+		mem.writeU32(addr + 0x04, encodedAddr);
+		mem.writeU32(addr + 0x08, encodedBytes.length);
+		mem.writeU32(addr + 0x0c, certInfoAddr);
+		mem.writeU32(addr + 0x10, storeHandle);
+		const entry: CertContextEntry = {
+			addr,
+			encodingType: encodingType || X509_ASN_ENCODING,
+			encodedAddr,
+			encodedLen: encodedBytes.length,
+			certInfoAddr,
+			storeHandle,
+			subjectName,
+			issuerName,
+			refCount: 1,
+		};
+		this.certContexts.set(addr, entry);
+		return entry;
+	}
+
+	private freeCertContextInternal(mem: GuestMemory, addr: number): void {
+		const entry = this.certContexts.get(addr);
+		if (!entry) return;
+		entry.refCount--;
+		if (entry.refCount <= 0) {
+			this.certContexts.delete(addr);
+			mem.heapFree(entry.encodedAddr);
+			mem.heapFree(entry.certInfoAddr);
+			mem.heapFree(entry.addr);
+		}
+	}
+
+	private openCertStoreInternal(mem: GuestMemory, name: string): number {
+		const handle = this.allocHandle();
+		const certs: CertContextEntry[] = [];
+		const upper = name.toUpperCase();
+		if (upper === 'ROOT' || upper === 'CA' || upper === 'TRUST') {
+			certs.push(this.createCertContextInternal(mem, X509_ASN_ENCODING, DEFAULT_ROOT_CERT_BYTES, handle));
+		}
+		this.certStores.set(handle, { handle, name, certs });
+		return handle;
+	}
+
+	private dispatchCrypt32(cpu: X86Cpu, fn: string): boolean {
+		const mem = cpu.mem;
+		switch (fn) {
+			case 'CertOpenSystemStoreA':
+			case 'CertOpenSystemStoreW': {
+				const namePtr = this.readArg(cpu, 1);
+				const name = namePtr !== 0
+					? (fn === 'CertOpenSystemStoreW' ? mem.readWString(namePtr, 256) : mem.readCString(namePtr, 256))
+					: 'MY';
+				const handle = this.openCertStoreInternal(mem, name);
+				this.returnStdcall(cpu, handle, 2);
+				return true;
+			}
+			case 'CertOpenStore': {
+				const pvPara = this.readArg(cpu, 4);
+				const name = pvPara >= 0x10000 ? mem.readWString(pvPara, 128) : 'MEMORY';
+				const handle = this.openCertStoreInternal(mem, name || 'MEMORY');
+				this.returnStdcall(cpu, handle, 5);
+				return true;
+			}
+			case 'CertCloseStore': {
+				const handle = this.readArg(cpu, 0);
+				const store = this.certStores.get(handle);
+				if (store) {
+					for (const cert of store.certs) {
+						this.freeCertContextInternal(mem, cert.addr);
+					}
+					this.certStores.delete(handle);
+				}
+				this.returnStdcall(cpu, 1, 2);
+				return true;
+			}
+			case 'CertEnumCertificatesInStore': {
+				const handle = this.readArg(cpu, 0);
+				const prevPtr = this.readArg(cpu, 1);
+				const store = this.certStores.get(handle);
+				if (!store || store.certs.length === 0) {
+					if (prevPtr !== 0) this.freeCertContextInternal(mem, prevPtr);
+					this.setLastError(CRYPT_E_NOT_FOUND);
+					this.returnStdcall(cpu, 0, 2);
+					return true;
+				}
+				let nextIdx = 0;
+				if (prevPtr !== 0) {
+					const prevIdx = store.certs.findIndex((c) => c.addr === prevPtr);
+					this.freeCertContextInternal(mem, prevPtr);
+					nextIdx = prevIdx >= 0 ? prevIdx + 1 : store.certs.length;
+				}
+				if (nextIdx >= store.certs.length) {
+					this.setLastError(CRYPT_E_NOT_FOUND);
+					this.returnStdcall(cpu, 0, 2);
+					return true;
+				}
+				const next = store.certs[nextIdx];
+				next.refCount++;
+				this.returnStdcall(cpu, next.addr, 2);
+				return true;
+			}
+			case 'CertFindCertificateInStore': {
+				const handle = this.readArg(cpu, 0);
+				const findType = this.readArg(cpu, 3);
+				const prevPtr = this.readArg(cpu, 5);
+				const store = this.certStores.get(handle);
+				if (prevPtr !== 0) this.freeCertContextInternal(mem, prevPtr);
+				if (!store || store.certs.length === 0) {
+					this.setLastError(CRYPT_E_NOT_FOUND);
+					this.returnStdcall(cpu, 0, 6);
+					return true;
+				}
+				// CERT_FIND_ANY (0) returns first/next certificate; other find types return not found if no prev match
+				if (findType === 0) {
+					const idx = prevPtr !== 0 ? store.certs.findIndex((c) => c.addr === prevPtr) + 1 : 0;
+					if (idx >= 0 && idx < store.certs.length) {
+						const cert = store.certs[idx];
+						cert.refCount++;
+						this.returnStdcall(cpu, cert.addr, 6);
+						return true;
+					}
+				}
+				this.setLastError(CRYPT_E_NOT_FOUND);
+				this.returnStdcall(cpu, 0, 6);
+				return true;
+			}
+			case 'CertGetCertificateChain': {
+				const ppChainContext = this.readArg(cpu, 7);
+				if (ppChainContext === 0) {
+					this.setLastError(ERROR_INVALID_PARAMETER);
+					this.returnStdcall(cpu, 0, 8);
+					return true;
+				}
+				const chainAddr = mem.heapAlloc(40, true);
+				mem.writeU32(chainAddr + 0x00, 40); // cbSize
+				mem.writeU32(chainAddr + 0x04, 0); // TrustStatus.dwErrorStatus = CERT_TRUST_NO_ERROR
+				mem.writeU32(chainAddr + 0x08, 0); // TrustStatus.dwInfoStatus
+				this.certChains.add(chainAddr);
+				mem.writeU32(ppChainContext, chainAddr);
+				this.returnStdcall(cpu, 1, 8);
+				return true;
+			}
+			case 'CertVerifyCertificateChainPolicy': {
+				const pPolicyStatus = this.readArg(cpu, 3);
+				if (pPolicyStatus !== 0) {
+					mem.writeU32(pPolicyStatus + 0x04, 0); // dwError = 0
+					mem.writeU32(pPolicyStatus + 0x08, 0xffff_ffff); // lChainIndex = -1
+					mem.writeU32(pPolicyStatus + 0x0c, 0xffff_ffff); // lElementIndex = -1
+				}
+				this.returnStdcall(cpu, 1, 4);
+				return true;
+			}
+			case 'CertFreeCertificateChain': {
+				const chainAddr = this.readArg(cpu, 0);
+				if (chainAddr !== 0 && this.certChains.delete(chainAddr)) {
+					mem.heapFree(chainAddr);
+				}
+				this.returnStdcall(cpu, 0, 1);
+				return true;
+			}
+			case 'CertCreateCertificateContext': {
+				const encodingType = this.readArg(cpu, 0);
+				const pbCertEncoded = this.readArg(cpu, 1);
+				const cbCertEncoded = this.readArg(cpu, 2);
+				if (pbCertEncoded === 0 || cbCertEncoded === 0) {
+					this.setLastError(ERROR_INVALID_PARAMETER);
+					this.returnStdcall(cpu, 0, 3);
+					return true;
+				}
+				const bytes = mem.readBytes(pbCertEncoded, cbCertEncoded);
+				const entry = this.createCertContextInternal(mem, encodingType, bytes, 0);
+				this.returnStdcall(cpu, entry.addr, 3);
+				return true;
+			}
+			case 'CertFreeCertificateContext': {
+				const ptr = this.readArg(cpu, 0);
+				if (ptr !== 0) this.freeCertContextInternal(mem, ptr);
+				this.returnStdcall(cpu, 1, 1);
+				return true;
+			}
+			case 'CertDuplicateCertificateContext': {
+				const ptr = this.readArg(cpu, 0);
+				const entry = this.certContexts.get(ptr);
+				if (entry) entry.refCount++;
+				this.returnStdcall(cpu, ptr, 1);
+				return true;
+			}
+			case 'CertGetNameStringA':
+			case 'CertGetNameStringW': {
+				const pCertContext = this.readArg(cpu, 0);
+				const dwFlags = this.readArg(cpu, 2);
+				const pszNameString = this.readArg(cpu, 4);
+				const cchNameString = this.readArg(cpu, 5);
+				const wide = fn === 'CertGetNameStringW';
+				const entry = this.certContexts.get(pCertContext);
+				const isIssuer = (dwFlags & 1) !== 0;
+				const name = entry ? (isIssuer ? entry.issuerName : entry.subjectName) : 'vibeOS Certificate';
+				const needed = name.length + 1;
+				if (pszNameString === 0 || cchNameString === 0) {
+					this.returnStdcall(cpu, needed, 6);
+					return true;
+				}
+				const written = wide
+					? mem.writeWString(pszNameString, name, cchNameString)
+					: mem.writeCString(pszNameString, name, cchNameString);
+				this.returnStdcall(cpu, written + 1, 6);
+				return true;
+			}
+			case 'CryptProtectData': {
+				const pDataIn = this.readArg(cpu, 0);
+				const szDataDescr = this.readArg(cpu, 1);
+				const pOptionalEntropy = this.readArg(cpu, 2);
+				const pDataOut = this.readArg(cpu, 6);
+				if (pDataIn === 0 || pDataOut === 0) {
+					this.setLastError(ERROR_INVALID_PARAMETER);
+					this.returnStdcall(cpu, 0, 7);
+					return true;
+				}
+				const inLen = mem.readU32(pDataIn);
+				const inPtr = mem.readU32(pDataIn + 4);
+				const plain = inLen > 0 && inPtr !== 0 ? mem.readBytes(inPtr, inLen) : new Uint8Array(0);
+				const descr = szDataDescr !== 0 ? mem.readWString(szDataDescr, 1024) : '';
+				const entropy = this.readBlob(mem, pOptionalEntropy);
+
+				// Envelope: [8 magic][4 nonce][4 descrByteLen][descr UTF-16LE][4 plainLen][cipher][4 mac]
+				const nonce = (this.dpapiNonceCounter++ * 0x45d9f3b) >>> 0;
+				const keySeed = (DPAPI_MASTER_SEED ^ nonce ^ fnv1a32(entropy)) >>> 0;
+				const cipher = xorKeystream(plain, keySeed);
+				const descrByteLen = descr.length * 2;
+				const totalLen = 8 + 4 + 4 + descrByteLen + 4 + cipher.length + 4;
+				const blob = new Uint8Array(totalLen);
+				const dv = new DataView(blob.buffer);
+				blob.set(DPAPI_MAGIC, 0);
+				dv.setUint32(8, nonce, true);
+				dv.setUint32(12, descrByteLen, true);
+				for (let i = 0; i < descr.length; i++) {
+					dv.setUint16(16 + i * 2, descr.charCodeAt(i), true);
+				}
+				const payloadOffset = 16 + descrByteLen;
+				dv.setUint32(payloadOffset, plain.length, true);
+				blob.set(cipher, payloadOffset + 4);
+				const mac = fnv1a32(blob.subarray(0, totalLen - 4), keySeed);
+				dv.setUint32(totalLen - 4, mac, true);
+
+				const outBuf = mem.heapAlloc(totalLen, false);
+				if (outBuf === 0) {
+					this.returnStdcall(cpu, 0, 7);
+					return true;
+				}
+				mem.writeBytes(outBuf, blob);
+				mem.writeU32(pDataOut, totalLen);
+				mem.writeU32(pDataOut + 4, outBuf);
+				this.setLastError(ERROR_SUCCESS);
+				this.returnStdcall(cpu, 1, 7);
+				return true;
+			}
+			case 'CryptUnprotectData': {
+				const pDataIn = this.readArg(cpu, 0);
+				const ppszDataDescr = this.readArg(cpu, 1);
+				const pOptionalEntropy = this.readArg(cpu, 2);
+				const pDataOut = this.readArg(cpu, 6);
+				if (pDataIn === 0 || pDataOut === 0) {
+					this.setLastError(ERROR_INVALID_PARAMETER);
+					this.returnStdcall(cpu, 0, 7);
+					return true;
+				}
+				const blob = this.readBlob(mem, pDataIn);
+				if (blob.length < 24) {
+					this.setLastError(ERROR_INVALID_DATA);
+					this.returnStdcall(cpu, 0, 7);
+					return true;
+				}
+				for (let i = 0; i < DPAPI_MAGIC.length; i++) {
+					if (blob[i] !== DPAPI_MAGIC[i]) {
+						this.setLastError(ERROR_INVALID_DATA);
+						this.returnStdcall(cpu, 0, 7);
+						return true;
+					}
+				}
+				const dv = new DataView(blob.buffer, blob.byteOffset, blob.byteLength);
+				const nonce = dv.getUint32(8, true);
+				const descrByteLen = dv.getUint32(12, true);
+				if (16 + descrByteLen + 8 > blob.length) {
+					this.setLastError(ERROR_INVALID_DATA);
+					this.returnStdcall(cpu, 0, 7);
+					return true;
+				}
+				const entropy = this.readBlob(mem, pOptionalEntropy);
+				const keySeed = (DPAPI_MASTER_SEED ^ nonce ^ fnv1a32(entropy)) >>> 0;
+				const expectedMac = fnv1a32(blob.subarray(0, blob.length - 4), keySeed);
+				const storedMac = dv.getUint32(blob.length - 4, true);
+				if (expectedMac !== storedMac) {
+					this.setLastError(ERROR_INVALID_DATA);
+					this.returnStdcall(cpu, 0, 7);
+					return true;
+				}
+				const payloadOffset = 16 + descrByteLen;
+				const plainLen = dv.getUint32(payloadOffset, true);
+				if (payloadOffset + 4 + plainLen + 4 !== blob.length) {
+					this.setLastError(ERROR_INVALID_DATA);
+					this.returnStdcall(cpu, 0, 7);
+					return true;
+				}
+				const cipher = blob.subarray(payloadOffset + 4, payloadOffset + 4 + plainLen);
+				const plain = xorKeystream(cipher, keySeed);
+
+				const outBuf = mem.heapAlloc(Math.max(1, plain.length), false);
+				if (plain.length > 0) mem.writeBytes(outBuf, plain);
+				mem.writeU32(pDataOut, plain.length);
+				mem.writeU32(pDataOut + 4, outBuf);
+
+				if (ppszDataDescr !== 0) {
+					let descr = '';
+					const charCount = descrByteLen >>> 1;
+					for (let i = 0; i < charCount; i++) {
+						descr += String.fromCharCode(dv.getUint16(16 + i * 2, true));
+					}
+					const descrAddr = mem.heapAlloc((descr.length + 1) * 2, true);
+					mem.writeWString(descrAddr, descr);
+					mem.writeU32(ppszDataDescr, descrAddr);
+				}
+				this.setLastError(ERROR_SUCCESS);
+				this.returnStdcall(cpu, 1, 7);
+				return true;
+			}
+			case 'CryptStringToBinaryA':
+			case 'CryptStringToBinaryW': {
+				const pszString = this.readArg(cpu, 0);
+				const cchString = this.readArg(cpu, 1);
+				const dwFlags = this.readArg(cpu, 2);
+				const pbBinary = this.readArg(cpu, 3);
+				const pcbBinary = this.readArg(cpu, 4);
+				const pdwSkip = this.readArg(cpu, 5);
+				const pdwFlags = this.readArg(cpu, 6);
+				if (pszString === 0 || pcbBinary === 0) {
+					this.setLastError(ERROR_INVALID_PARAMETER);
+					this.returnStdcall(cpu, 0, 7);
+					return true;
+				}
+				const wide = fn === 'CryptStringToBinaryW';
+				const rawText = wide
+					? mem.readWString(pszString, cchString > 0 ? cchString : 65536)
+					: mem.readCString(pszString, cchString > 0 ? cchString : 65536);
+				const text = cchString > 0 ? rawText.slice(0, cchString) : rawText;
+
+				const baseFlag = dwFlags & 0x0fff_ffff;
+				let decoded: Uint8Array | null = null;
+				let resolvedFlag = CRYPT_STRING_BASE64;
+				if (
+					baseFlag === CRYPT_STRING_HEX ||
+					baseFlag === CRYPT_STRING_HEXRAW ||
+					baseFlag === CRYPT_STRING_HEX_ANY ||
+					baseFlag === CRYPT_STRING_HEXASCII
+				) {
+					decoded = decodeHex(text);
+					resolvedFlag = CRYPT_STRING_HEX;
+				} else if (baseFlag === CRYPT_STRING_ANY) {
+					decoded = decodeBase64(text);
+					if (decoded === null) {
+						decoded = decodeHex(text);
+						resolvedFlag = CRYPT_STRING_HEX;
+					}
+				} else {
+					decoded = decodeBase64(text);
+				}
+
+				if (decoded === null) {
+					this.setLastError(ERROR_INVALID_DATA);
+					this.returnStdcall(cpu, 0, 7);
+					return true;
+				}
+
+				const avail = mem.readU32(pcbBinary);
+				if (pbBinary === 0) {
+					mem.writeU32(pcbBinary, decoded.length);
+					if (pdwSkip !== 0) mem.writeU32(pdwSkip, 0);
+					if (pdwFlags !== 0) mem.writeU32(pdwFlags, resolvedFlag);
+					this.returnStdcall(cpu, 1, 7);
+					return true;
+				}
+				if (avail < decoded.length) {
+					mem.writeU32(pcbBinary, decoded.length);
+					this.setLastError(ERROR_MORE_DATA);
+					this.returnStdcall(cpu, 0, 7);
+					return true;
+				}
+				if (decoded.length > 0) mem.writeBytes(pbBinary, decoded);
+				mem.writeU32(pcbBinary, decoded.length);
+				if (pdwSkip !== 0) mem.writeU32(pdwSkip, 0);
+				if (pdwFlags !== 0) mem.writeU32(pdwFlags, resolvedFlag);
+				this.setLastError(ERROR_SUCCESS);
+				this.returnStdcall(cpu, 1, 7);
+				return true;
+			}
+			case 'CryptBinaryToStringA':
+			case 'CryptBinaryToStringW': {
+				const pbBinary = this.readArg(cpu, 0);
+				const cbBinary = this.readArg(cpu, 1);
+				const dwFlags = this.readArg(cpu, 2);
+				const pszString = this.readArg(cpu, 3);
+				const pcchString = this.readArg(cpu, 4);
+				if (pcchString === 0 || (cbBinary > 0 && pbBinary === 0)) {
+					this.setLastError(ERROR_INVALID_PARAMETER);
+					this.returnStdcall(cpu, 0, 5);
+					return true;
+				}
+				const data = cbBinary > 0 ? mem.readBytes(pbBinary, cbBinary) : new Uint8Array(0);
+				const wide = fn === 'CryptBinaryToStringW';
+				const noCrlf = (dwFlags & CRYPT_STRING_NOCRLF) !== 0;
+				const noCr = (dwFlags & CRYPT_STRING_NOCR) !== 0;
+				const lineBreak = noCrlf ? '' : (noCr ? '\n' : '\r\n');
+				const baseFlag = dwFlags & 0x0fff_ffff;
+
+				let encoded: string;
+				if (baseFlag === CRYPT_STRING_HEXRAW) {
+					encoded = encodeHex(data, true, '');
+				} else if (baseFlag === CRYPT_STRING_HEX || baseFlag === CRYPT_STRING_HEXASCII) {
+					encoded = encodeHex(data, false, lineBreak);
+				} else if (baseFlag === CRYPT_STRING_BASE64HEADER) {
+					const b64 = encodeBase64(data);
+					encoded = `-----BEGIN CERTIFICATE-----${lineBreak}${b64}${lineBreak}-----END CERTIFICATE-----${lineBreak}`;
+				} else {
+					const b64 = encodeBase64(data);
+					if (noCrlf || b64.length === 0) {
+						encoded = b64;
+					} else {
+						const chunks: string[] = [];
+						for (let i = 0; i < b64.length; i += 64) {
+							chunks.push(b64.slice(i, i + 64));
+						}
+						encoded = chunks.join(lineBreak) + lineBreak;
+					}
+				}
+
+				const neededWithNul = encoded.length + 1;
+				if (pszString === 0) {
+					mem.writeU32(pcchString, neededWithNul);
+					this.returnStdcall(cpu, 1, 5);
+					return true;
+				}
+				const avail = mem.readU32(pcchString);
+				if (avail < neededWithNul) {
+					mem.writeU32(pcchString, neededWithNul);
+					this.setLastError(ERROR_MORE_DATA);
+					this.returnStdcall(cpu, 0, 5);
+					return true;
+				}
+				if (wide) mem.writeWString(pszString, encoded, avail);
+				else mem.writeCString(pszString, encoded, avail);
+				mem.writeU32(pcchString, encoded.length);
+				this.setLastError(ERROR_SUCCESS);
+				this.returnStdcall(cpu, 1, 5);
+				return true;
+			}
+			case 'CryptQueryObject': {
+				const pdwEncoding = this.readArg(cpu, 5);
+				const pdwContentType = this.readArg(cpu, 6);
+				const pdwFormatType = this.readArg(cpu, 7);
+				const phCertStore = this.readArg(cpu, 8);
+				const phMsg = this.readArg(cpu, 9);
+				const ppvContext = this.readArg(cpu, 10);
+				if (pdwEncoding !== 0) mem.writeU32(pdwEncoding, X509_ASN_ENCODING | PKCS_7_ASN_ENCODING);
+				if (pdwContentType !== 0) mem.writeU32(pdwContentType, 1); // CERT_QUERY_CONTENT_CERT
+				if (pdwFormatType !== 0) mem.writeU32(pdwFormatType, 1); // CERT_QUERY_FORMAT_BINARY
+				if (phCertStore !== 0) mem.writeU32(phCertStore, this.openCertStoreInternal(mem, 'QUERY'));
+				if (phMsg !== 0) mem.writeU32(phMsg, 0);
+				if (ppvContext !== 0) mem.writeU32(ppvContext, 0);
+				this.returnStdcall(cpu, 1, 11);
+				return true;
+			}
+			case 'CryptDecodeObjectEx': {
+				const dwFlags = this.readArg(cpu, 4);
+				const pvStructInfo = this.readArg(cpu, 6);
+				const pcbStructInfo = this.readArg(cpu, 7);
+				if (pcbStructInfo === 0) {
+					this.setLastError(ERROR_INVALID_PARAMETER);
+					this.returnStdcall(cpu, 0, 8);
+					return true;
+				}
+				const decodedSize = 32;
+				const allocFlag = (dwFlags & 0x0000_8000) !== 0; // CRYPT_DECODE_ALLOC_FLAG
+				if (allocFlag) {
+					const buf = mem.heapAlloc(decodedSize, true);
+					if (pvStructInfo !== 0) mem.writeU32(pvStructInfo, buf);
+					mem.writeU32(pcbStructInfo, decodedSize);
+					this.returnStdcall(cpu, 1, 8);
+					return true;
+				}
+				const avail = mem.readU32(pcbStructInfo);
+				if (pvStructInfo === 0) {
+					mem.writeU32(pcbStructInfo, decodedSize);
+					this.returnStdcall(cpu, 1, 8);
+					return true;
+				}
+				if (avail < decodedSize) {
+					mem.writeU32(pcbStructInfo, decodedSize);
+					this.setLastError(ERROR_MORE_DATA);
+					this.returnStdcall(cpu, 0, 8);
+					return true;
+				}
+				mem.zero(pvStructInfo, decodedSize);
+				mem.writeU32(pcbStructInfo, decodedSize);
+				this.returnStdcall(cpu, 1, 8);
+				return true;
+			}
+			default:
+				return false;
+		}
+	}
+
+	private readBlob(mem: GuestMemory, blobPtr: number): Uint8Array {
+		if (blobPtr === 0) return new Uint8Array(0);
+		const len = mem.readU32(blobPtr);
+		const ptr = mem.readU32(blobPtr + 4);
+		if (len === 0 || ptr === 0) return new Uint8Array(0);
+		return mem.readBytes(ptr, len);
+	}
+
+	// =========================================================================
+	// 4. ncrypt.dll
+	// =========================================================================
+	private dispatchNCrypt(cpu: X86Cpu, fn: string): boolean {
+		const mem = cpu.mem;
+		switch (fn) {
+			case 'NCryptOpenStorageProvider': {
+				const phProvider = this.readArg(cpu, 0);
+				const pszProviderName = this.readArg(cpu, 1);
+				if (phProvider === 0) {
+					this.returnStdcall(cpu, NTE_INVALID_PARAMETER, 3);
+					return true;
+				}
+				const name = pszProviderName !== 0
+					? mem.readWString(pszProviderName, 256)
+					: 'Microsoft Software Key Storage Provider';
+				const handle = this.allocHandle();
+				this.ncryptProviders.set(handle, { handle, name, properties: new Map() });
+				mem.writeU32(phProvider, handle);
+				this.returnStdcall(cpu, ERROR_SUCCESS, 3);
+				return true;
+			}
+			case 'NCryptOpenKey': {
+				const hProvider = this.readArg(cpu, 0);
+				const phKey = this.readArg(cpu, 1);
+				const pszKeyName = this.readArg(cpu, 2);
+				if (phKey === 0) {
+					this.returnStdcall(cpu, NTE_INVALID_PARAMETER, 5);
+					return true;
+				}
+				const name = pszKeyName !== 0 ? mem.readWString(pszKeyName, 256) : 'default';
+				for (const existing of this.ncryptKeys.values()) {
+					if (existing.providerHandle === hProvider && existing.name === name) {
+						mem.writeU32(phKey, existing.handle);
+						this.returnStdcall(cpu, ERROR_SUCCESS, 5);
+						return true;
+					}
+				}
+				const handle = this.allocHandle();
+				this.ncryptKeys.set(handle, {
+					handle,
+					providerHandle: hProvider,
+					algId: 'RSA',
+					name,
+					finalized: true,
+					properties: new Map(),
+				});
+				mem.writeU32(phKey, handle);
+				this.returnStdcall(cpu, ERROR_SUCCESS, 5);
+				return true;
+			}
+			case 'NCryptCreatePersistedKey': {
+				const hProvider = this.readArg(cpu, 0);
+				const phKey = this.readArg(cpu, 1);
+				const pszAlgId = this.readArg(cpu, 2);
+				const pszKeyName = this.readArg(cpu, 3);
+				if (phKey === 0) {
+					this.returnStdcall(cpu, NTE_INVALID_PARAMETER, 6);
+					return true;
+				}
+				const algId = pszAlgId !== 0 ? mem.readWString(pszAlgId, 128) : 'RSA';
+				const name = pszKeyName !== 0 ? mem.readWString(pszKeyName, 256) : `key_${this.nextHandle}`;
+				const handle = this.allocHandle();
+				this.ncryptKeys.set(handle, {
+					handle,
+					providerHandle: hProvider,
+					algId,
+					name,
+					finalized: false,
+					properties: new Map(),
+				});
+				mem.writeU32(phKey, handle);
+				this.returnStdcall(cpu, ERROR_SUCCESS, 6);
+				return true;
+			}
+			case 'NCryptSignHash': {
+				const hKey = this.readArg(cpu, 0);
+				const pbHashValue = this.readArg(cpu, 2);
+				const cbHashValue = this.readArg(cpu, 3);
+				const pbSignature = this.readArg(cpu, 4);
+				const cbSignature = this.readArg(cpu, 5);
+				const pcbResult = this.readArg(cpu, 6);
+				if (pcbResult === 0) {
+					this.returnStdcall(cpu, NTE_INVALID_PARAMETER, 8);
+					return true;
+				}
+				const key = this.ncryptKeys.get(hKey);
+				const sigLen = key && key.algId.toUpperCase().startsWith('ECDSA') ? 64 : 256;
+				if (pbSignature === 0) {
+					mem.writeU32(pcbResult, sigLen);
+					this.returnStdcall(cpu, ERROR_SUCCESS, 8);
+					return true;
+				}
+				if (cbSignature < sigLen) {
+					mem.writeU32(pcbResult, sigLen);
+					this.returnStdcall(cpu, NTE_BUFFER_TOO_SMALL, 8);
+					return true;
+				}
+				const hashBytes = pbHashValue !== 0 && cbHashValue > 0 ? mem.readBytes(pbHashValue, cbHashValue) : new Uint8Array(0);
+				const seed = (fnv1a32(hashBytes, hKey ^ 0x51a7_beef) || 1) >>> 0;
+				const sig = xorKeystream(new Uint8Array(sigLen), seed);
+				mem.writeBytes(pbSignature, sig);
+				mem.writeU32(pcbResult, sigLen);
+				this.returnStdcall(cpu, ERROR_SUCCESS, 8);
+				return true;
+			}
+			case 'NCryptFreeObject': {
+				const hObject = this.readArg(cpu, 0);
+				this.ncryptKeys.delete(hObject);
+				this.ncryptProviders.delete(hObject);
+				this.returnStdcall(cpu, ERROR_SUCCESS, 1);
+				return true;
+			}
+			case 'NCryptGetProperty': {
+				const hObject = this.readArg(cpu, 0);
+				const pszProperty = this.readArg(cpu, 1);
+				const pbOutput = this.readArg(cpu, 2);
+				const cbOutput = this.readArg(cpu, 3);
+				const pcbResult = this.readArg(cpu, 4);
+				if (pszProperty === 0 || pcbResult === 0) {
+					this.returnStdcall(cpu, NTE_INVALID_PARAMETER, 6);
+					return true;
+				}
+				const propName = mem.readWString(pszProperty, 128);
+				const key = this.ncryptKeys.get(hObject);
+				const prov = this.ncryptProviders.get(hObject);
+				const store = key?.properties ?? prov?.properties;
+				if (!store) {
+					this.returnStdcall(cpu, NTE_INVALID_HANDLE, 6);
+					return true;
+				}
+				let data = store.get(propName);
+				if (!data) {
+					if (propName === 'Length') {
+						data = new Uint8Array(4);
+						new DataView(data.buffer).setUint32(0, key && key.algId.toUpperCase().startsWith('ECDSA') ? 256 : 2048, true);
+					} else if (propName === 'Block Length') {
+						data = new Uint8Array(4);
+						new DataView(data.buffer).setUint32(0, 256, true);
+					} else if (propName === 'Algorithm Name' && key) {
+						data = encodeUtf16LeWithNul(key.algId);
+					} else if (propName === 'Name') {
+						data = encodeUtf16LeWithNul(key ? key.name : prov!.name);
+					} else if (propName === 'Export Policy') {
+						data = new Uint8Array(4);
+					} else {
+						this.returnStdcall(cpu, NTE_NOT_FOUND, 6);
+						return true;
+					}
+				}
+				if (pbOutput === 0) {
+					mem.writeU32(pcbResult, data.length);
+					this.returnStdcall(cpu, ERROR_SUCCESS, 6);
+					return true;
+				}
+				if (cbOutput < data.length) {
+					mem.writeU32(pcbResult, data.length);
+					this.returnStdcall(cpu, NTE_BUFFER_TOO_SMALL, 6);
+					return true;
+				}
+				mem.writeBytes(pbOutput, data);
+				mem.writeU32(pcbResult, data.length);
+				this.returnStdcall(cpu, ERROR_SUCCESS, 6);
+				return true;
+			}
+			case 'NCryptSetProperty': {
+				const hObject = this.readArg(cpu, 0);
+				const pszProperty = this.readArg(cpu, 1);
+				const pbInput = this.readArg(cpu, 2);
+				const cbInput = this.readArg(cpu, 3);
+				if (pszProperty === 0) {
+					this.returnStdcall(cpu, NTE_INVALID_PARAMETER, 5);
+					return true;
+				}
+				const key = this.ncryptKeys.get(hObject);
+				const prov = this.ncryptProviders.get(hObject);
+				const store = key?.properties ?? prov?.properties;
+				if (!store) {
+					this.returnStdcall(cpu, NTE_INVALID_HANDLE, 5);
+					return true;
+				}
+				const propName = mem.readWString(pszProperty, 128);
+				const val = pbInput !== 0 && cbInput > 0 ? mem.readBytes(pbInput, cbInput) : new Uint8Array(0);
+				store.set(propName, val);
+				this.returnStdcall(cpu, ERROR_SUCCESS, 5);
+				return true;
+			}
+			case 'NCryptFinalizeKey': {
+				const hKey = this.readArg(cpu, 0);
+				const key = this.ncryptKeys.get(hKey);
+				if (!key) {
+					this.returnStdcall(cpu, NTE_INVALID_HANDLE, 2);
+					return true;
+				}
+				key.finalized = true;
+				this.returnStdcall(cpu, ERROR_SUCCESS, 2);
+				return true;
+			}
+			default:
+				return false;
+		}
+	}
+
+	// =========================================================================
+	// 5. userenv.dll
+	// =========================================================================
+	private dispatchUserenv(cpu: X86Cpu, fn: string): boolean {
+		const mem = cpu.mem;
+		switch (fn) {
+			case 'GetUserProfileDirectoryA':
+			case 'GetUserProfileDirectoryW': {
+				const bufPtr = this.readArg(cpu, 1);
+				const sizePtr = this.readArg(cpu, 2);
+				const ok = this.writeStringWithLen(
+					mem,
+					bufPtr,
+					sizePtr,
+					this.userProfileDir,
+					fn === 'GetUserProfileDirectoryW',
+					true,
+					ERROR_INSUFFICIENT_BUFFER,
+				);
+				this.returnStdcall(cpu, ok ? 1 : 0, 3);
+				return true;
+			}
+			case 'GetProfilesDirectoryA':
+			case 'GetProfilesDirectoryW': {
+				const bufPtr = this.readArg(cpu, 0);
+				const sizePtr = this.readArg(cpu, 1);
+				const ok = this.writeStringWithLen(
+					mem,
+					bufPtr,
+					sizePtr,
+					this.profilesDir,
+					fn === 'GetProfilesDirectoryW',
+					true,
+					ERROR_INSUFFICIENT_BUFFER,
+				);
+				this.returnStdcall(cpu, ok ? 1 : 0, 2);
+				return true;
+			}
+			case 'GetAllUsersProfileDirectoryA':
+			case 'GetAllUsersProfileDirectoryW': {
+				const bufPtr = this.readArg(cpu, 0);
+				const sizePtr = this.readArg(cpu, 1);
+				const ok = this.writeStringWithLen(
+					mem,
+					bufPtr,
+					sizePtr,
+					this.allUsersProfileDir,
+					fn === 'GetAllUsersProfileDirectoryW',
+					true,
+					ERROR_INSUFFICIENT_BUFFER,
+				);
+				this.returnStdcall(cpu, ok ? 1 : 0, 2);
+				return true;
+			}
+			case 'GetDefaultUserProfileDirectoryA':
+			case 'GetDefaultUserProfileDirectoryW': {
+				const bufPtr = this.readArg(cpu, 0);
+				const sizePtr = this.readArg(cpu, 1);
+				const ok = this.writeStringWithLen(
+					mem,
+					bufPtr,
+					sizePtr,
+					this.defaultUserProfileDir,
+					fn === 'GetDefaultUserProfileDirectoryW',
+					true,
+					ERROR_INSUFFICIENT_BUFFER,
+				);
+				this.returnStdcall(cpu, ok ? 1 : 0, 2);
+				return true;
+			}
+			case 'CreateEnvironmentBlock': {
+				const lpEnvironment = this.readArg(cpu, 0);
+				if (lpEnvironment === 0) {
+					this.setLastError(ERROR_INVALID_PARAMETER);
+					this.returnStdcall(cpu, 0, 3);
+					return true;
+				}
+				const entries = [
+					`ALLUSERSPROFILE=${this.allUsersProfileDir}`,
+					`APPDATA=${this.userProfileDir}\\AppData\\Roaming`,
+					`COMPUTERNAME=${this.computerName}`,
+					'HOMEDRIVE=C:',
+					`HOMEPATH=\\Users\\${this.userName}`,
+					`LOCALAPPDATA=${this.userProfileDir}\\AppData\\Local`,
+					'PATH=C:\\Windows\\System32;C:\\Windows',
+					'SYSTEMDRIVE=C:',
+					'SYSTEMROOT=C:\\Windows',
+					`TEMP=${this.userProfileDir}\\AppData\\Local\\Temp`,
+					`TMP=${this.userProfileDir}\\AppData\\Local\\Temp`,
+					`USERNAME=${this.userName}`,
+					`USERPROFILE=${this.userProfileDir}`,
+					'WINDIR=C:\\Windows',
+				];
+				let totalChars = 1; // final trailing NUL
+				for (const e of entries) totalChars += e.length + 1;
+				const block = mem.heapAlloc(totalChars * 2, true);
+				let cursor = block;
+				for (const e of entries) {
+					mem.writeWString(cursor, e);
+					cursor += (e.length + 1) * 2;
+				}
+				mem.writeU16(cursor, 0);
+				mem.writeU32(lpEnvironment, block);
+				this.returnStdcall(cpu, 1, 3);
+				return true;
+			}
+			case 'DestroyEnvironmentBlock': {
+				const lpEnvironment = this.readArg(cpu, 0);
+				if (lpEnvironment !== 0) mem.heapFree(lpEnvironment);
+				this.returnStdcall(cpu, 1, 1);
+				return true;
+			}
+			default:
+				return false;
+		}
+	}
+
+	// =========================================================================
+	// 6. cfgmgr32.dll
+	// =========================================================================
+	private dispatchCfgmgr32(cpu: X86Cpu, fn: string): boolean {
+		const mem = cpu.mem;
+		switch (fn) {
+			case 'CM_Get_Device_Interface_List_SizeA':
+			case 'CM_Get_Device_Interface_List_SizeW': {
+				const pulLen = this.readArg(cpu, 0);
+				if (pulLen === 0) {
+					this.returnStdcall(cpu, CR_INVALID_POINTER, 4);
+					return true;
+				}
+				// Empty multi-sz list requires 1 char (single NUL)
+				mem.writeU32(pulLen, 1);
+				this.returnStdcall(cpu, CR_SUCCESS, 4);
+				return true;
+			}
+			case 'CM_Get_Device_Interface_ListA':
+			case 'CM_Get_Device_Interface_ListW': {
+				const bufPtr = this.readArg(cpu, 2);
+				const bufLen = this.readArg(cpu, 3);
+				if (bufPtr === 0) {
+					this.returnStdcall(cpu, CR_INVALID_POINTER, 5);
+					return true;
+				}
+				if (bufLen < 1) {
+					this.returnStdcall(cpu, CR_BUFFER_SMALL, 5);
+					return true;
+				}
+				if (fn === 'CM_Get_Device_Interface_ListW') mem.writeU16(bufPtr, 0);
+				else mem.writeU8(bufPtr, 0);
+				this.returnStdcall(cpu, CR_SUCCESS, 5);
+				return true;
+			}
+			case 'CM_Locate_DevNodeA':
+			case 'CM_Locate_DevNodeW': {
+				const pdnDevInst = this.readArg(cpu, 0);
+				const pDeviceID = this.readArg(cpu, 1);
+				if (pdnDevInst === 0) {
+					this.returnStdcall(cpu, CR_INVALID_POINTER, 3);
+					return true;
+				}
+				mem.writeU32(pdnDevInst, pDeviceID === 0 ? 1 : 2);
+				this.returnStdcall(cpu, CR_SUCCESS, 3);
+				return true;
+			}
+			case 'CM_Get_DevNode_PropertyW': {
+				const propertyTypePtr = this.readArg(cpu, 2);
+				const bufPtr = this.readArg(cpu, 3);
+				const bufSizePtr = this.readArg(cpu, 4);
+				if (bufSizePtr === 0) {
+					this.returnStdcall(cpu, CR_INVALID_POINTER, 6);
+					return true;
+				}
+				if (propertyTypePtr !== 0) mem.writeU32(propertyTypePtr, DEVPROP_TYPE_STRING);
+				const text = 'vibeOS Virtual Device';
+				const neededBytes = (text.length + 1) * 2;
+				const availBytes = mem.readU32(bufSizePtr);
+				mem.writeU32(bufSizePtr, neededBytes);
+				if (bufPtr === 0 || availBytes < neededBytes) {
+					this.returnStdcall(cpu, CR_BUFFER_SMALL, 6);
+					return true;
+				}
+				mem.writeWString(bufPtr, text);
+				this.returnStdcall(cpu, CR_SUCCESS, 6);
+				return true;
+			}
+			case 'CM_Get_Device_IDW': {
+				const dnDevInst = this.readArg(cpu, 0);
+				const bufPtr = this.readArg(cpu, 1);
+				const bufLen = this.readArg(cpu, 2);
+				if (bufPtr === 0) {
+					this.returnStdcall(cpu, CR_INVALID_POINTER, 4);
+					return true;
+				}
+				const id = dnDevInst <= 1 ? 'HTREE\\ROOT\\0' : 'ROOT\\VIBEOS\\0000';
+				if (bufLen < id.length + 1) {
+					this.returnStdcall(cpu, CR_BUFFER_SMALL, 4);
+					return true;
+				}
+				mem.writeWString(bufPtr, id, bufLen);
+				this.returnStdcall(cpu, CR_SUCCESS, 4);
+				return true;
+			}
+			case 'CM_Get_Parent': {
+				const pdnDevInst = this.readArg(cpu, 0);
+				const dnDevInst = this.readArg(cpu, 1);
+				if (pdnDevInst === 0) {
+					this.returnStdcall(cpu, CR_INVALID_POINTER, 3);
+					return true;
+				}
+				if (dnDevInst <= 1) {
+					this.returnStdcall(cpu, CR_NO_SUCH_DEVNODE, 3);
+					return true;
+				}
+				mem.writeU32(pdnDevInst, 1);
+				this.returnStdcall(cpu, CR_SUCCESS, 3);
+				return true;
+			}
+			case 'CM_Get_Child':
+			case 'CM_Get_Sibling': {
+				this.returnStdcall(cpu, CR_NO_SUCH_DEVNODE, 3);
+				return true;
+			}
+			default:
+				return false;
+		}
+	}
+
+	// =========================================================================
+	// 7. propsys.dll
+	// =========================================================================
+	private propVariantToStringInternal(mem: GuestMemory, propvarPtr: number): string {
+		if (propvarPtr === 0) return '';
+		const vt = mem.readU16(propvarPtr);
+		switch (vt) {
+			case VT_EMPTY:
+				return '';
+			case VT_LPWSTR: {
+				const ptr = mem.readU32(propvarPtr + 8);
+				return ptr !== 0 ? mem.readWString(ptr, 4096) : '';
+			}
+			case VT_LPSTR: {
+				const ptr = mem.readU32(propvarPtr + 8);
+				return ptr !== 0 ? mem.readCString(ptr, 4096) : '';
+			}
+			case VT_UI4:
+				return String(mem.readU32(propvarPtr + 8) >>> 0);
+			case VT_I4:
+				return String(mem.readI32(propvarPtr + 8));
+			case VT_UI2:
+				return String(mem.readU16(propvarPtr + 8));
+			case VT_I2:
+				return String((mem.readU16(propvarPtr + 8) << 16) >> 16);
+			case VT_BOOL:
+				return mem.readU16(propvarPtr + 8) !== 0 ? 'true' : 'false';
+			default:
+				return '';
+		}
+	}
+
+	private propertyKeyToMapKey(mem: GuestMemory, pkeyPtr: number): { key: string; fmtid: Uint8Array; pid: number } {
+		const fmtid = mem.readBytes(pkeyPtr, 16);
+		const pid = mem.readU32(pkeyPtr + 16);
+		return { key: `${formatUuidBytes(fmtid)}:${pid}`, fmtid, pid };
+	}
+
+	private dispatchPropsys(cpu: X86Cpu, fn: string): boolean {
+		const mem = cpu.mem;
+		if (fn.startsWith('IPropertyStore::')) {
+			return this.dispatchIPropertyStore(cpu, fn.slice('IPropertyStore::'.length));
+		}
+		switch (fn) {
+			case 'PSGetPropertyKeyFromName': {
+				const namePtr = this.readArg(cpu, 0);
+				const pkeyPtr = this.readArg(cpu, 1);
+				if (namePtr === 0 || pkeyPtr === 0) {
+					this.returnStdcall(cpu, E_INVALIDARG, 2);
+					return true;
+				}
+				const name = mem.readWString(namePtr, 256);
+				const h1 = fnv1aString(name, 0x811c_9dc5);
+				const h2 = fnv1aString(name, 0x1234_5678);
+				const h3 = fnv1aString(name, 0x9e37_79b9);
+				const h4 = fnv1aString(name, 0xdead_beef);
+				mem.writeU32(pkeyPtr + 0x00, h1);
+				mem.writeU32(pkeyPtr + 0x04, h2);
+				mem.writeU32(pkeyPtr + 0x08, h3);
+				mem.writeU32(pkeyPtr + 0x0c, h4);
+				mem.writeU32(pkeyPtr + 0x10, (h1 % 1000) + 2);
+				this.returnStdcall(cpu, S_OK, 2);
+				return true;
+			}
+			case 'PropVariantToStringAlloc': {
+				const propvarPtr = this.readArg(cpu, 0);
+				const ppszOut = this.readArg(cpu, 1);
+				if (propvarPtr === 0 || ppszOut === 0) {
+					this.returnStdcall(cpu, E_INVALIDARG, 2);
+					return true;
+				}
+				const str = this.propVariantToStringInternal(mem, propvarPtr);
+				const buf = mem.heapAlloc((str.length + 1) * 2, true);
+				mem.writeWString(buf, str);
+				mem.writeU32(ppszOut, buf);
+				this.returnStdcall(cpu, S_OK, 2);
+				return true;
+			}
+			case 'InitPropVariantFromString': {
+				const psz = this.readArg(cpu, 0);
+				const propvarPtr = this.readArg(cpu, 1);
+				if (propvarPtr === 0) {
+					this.returnStdcall(cpu, E_INVALIDARG, 2);
+					return true;
+				}
+				const text = psz !== 0 ? mem.readWString(psz, 4096) : '';
+				const copy = mem.heapAlloc((text.length + 1) * 2, true);
+				mem.writeWString(copy, text);
+				mem.zero(propvarPtr, 16);
+				mem.writeU16(propvarPtr, VT_LPWSTR);
+				mem.writeU32(propvarPtr + 8, copy);
+				this.returnStdcall(cpu, S_OK, 2);
+				return true;
+			}
+			case 'PSCreateMemoryPropertyStore': {
+				const ppv = this.readArg(cpu, 1);
+				if (ppv === 0) {
+					this.returnStdcall(cpu, E_INVALIDARG, 2);
+					return true;
+				}
+				const vtable = this.registerComVtable(mem, 'propsys.dll', 'IPropertyStore', [
+					'QueryInterface',
+					'AddRef',
+					'Release',
+					'GetCount',
+					'GetAt',
+					'GetValue',
+					'SetValue',
+					'Commit',
+				]);
+				const obj = this.allocComObject(mem, vtable, { props: new Map() });
+				mem.writeU32(ppv, obj);
+				this.returnStdcall(cpu, S_OK, 2);
+				return true;
+			}
+			case 'PropVariantToUInt32': {
+				const propvarPtr = this.readArg(cpu, 0);
+				const pulRet = this.readArg(cpu, 1);
+				if (propvarPtr === 0 || pulRet === 0) {
+					this.returnStdcall(cpu, E_INVALIDARG, 2);
+					return true;
+				}
+				const vt = mem.readU16(propvarPtr);
+				if (vt === VT_UI4 || vt === VT_I4) {
+					mem.writeU32(pulRet, mem.readU32(propvarPtr + 8));
+					this.returnStdcall(cpu, S_OK, 2);
+					return true;
+				}
+				if (vt === VT_UI2 || vt === VT_I2) {
+					mem.writeU32(pulRet, mem.readU16(propvarPtr + 8));
+					this.returnStdcall(cpu, S_OK, 2);
+					return true;
+				}
+				if (vt === VT_LPWSTR || vt === VT_LPSTR) {
+					const s = this.propVariantToStringInternal(mem, propvarPtr).trim();
+					const n = Number(s);
+					if (s.length > 0 && Number.isFinite(n) && n >= 0) {
+						mem.writeU32(pulRet, n >>> 0);
+						this.returnStdcall(cpu, S_OK, 2);
+						return true;
+					}
+				}
+				mem.writeU32(pulRet, 0);
+				this.returnStdcall(cpu, DISP_E_TYPEMISMATCH, 2);
+				return true;
+			}
+			case 'PropVariantToBoolean': {
+				const propvarPtr = this.readArg(cpu, 0);
+				const pfRet = this.readArg(cpu, 1);
+				if (propvarPtr === 0 || pfRet === 0) {
+					this.returnStdcall(cpu, E_INVALIDARG, 2);
+					return true;
+				}
+				const vt = mem.readU16(propvarPtr);
+				if (vt === VT_BOOL) {
+					mem.writeU32(pfRet, mem.readU16(propvarPtr + 8) !== 0 ? 1 : 0);
+					this.returnStdcall(cpu, S_OK, 2);
+					return true;
+				}
+				if (vt === VT_UI4 || vt === VT_I4) {
+					mem.writeU32(pfRet, mem.readU32(propvarPtr + 8) !== 0 ? 1 : 0);
+					this.returnStdcall(cpu, S_OK, 2);
+					return true;
+				}
+				if (vt === VT_LPWSTR || vt === VT_LPSTR) {
+					const lower = this.propVariantToStringInternal(mem, propvarPtr).trim().toLowerCase();
+					if (lower === 'true' || lower === '1' || lower === 'yes') {
+						mem.writeU32(pfRet, 1);
+						this.returnStdcall(cpu, S_OK, 2);
+						return true;
+					}
+					if (lower === 'false' || lower === '0' || lower === 'no') {
+						mem.writeU32(pfRet, 0);
+						this.returnStdcall(cpu, S_OK, 2);
+						return true;
+					}
+				}
+				mem.writeU32(pfRet, 0);
+				this.returnStdcall(cpu, DISP_E_TYPEMISMATCH, 2);
+				return true;
+			}
+			case 'PropVariantToString': {
+				const propvarPtr = this.readArg(cpu, 0);
+				const psz = this.readArg(cpu, 1);
+				const cch = this.readArg(cpu, 2);
+				if (propvarPtr === 0 || psz === 0 || cch === 0) {
+					this.returnStdcall(cpu, E_INVALIDARG, 3);
+					return true;
+				}
+				const str = this.propVariantToStringInternal(mem, propvarPtr);
+				mem.writeWString(psz, str, cch);
+				const hr = str.length + 1 > cch ? STRSAFE_E_INSUFFICIENT_BUFFER : S_OK;
+				this.returnStdcall(cpu, hr, 3);
+				return true;
+			}
+			default:
+				return false;
+		}
+	}
+
+	private dispatchIPropertyStore(cpu: X86Cpu, method: string): boolean {
+		const mem = cpu.mem;
+		const self = this.readArg(cpu, 0);
+		const state = this.comObjects.get(self);
+		switch (method) {
+			case 'QueryInterface': {
+				const ppv = this.readArg(cpu, 2);
+				if (ppv !== 0) {
+					if (state) state.refCount++;
+					mem.writeU32(ppv, self);
+				}
+				this.returnStdcall(cpu, S_OK, 3);
+				return true;
+			}
+			case 'AddRef': {
+				const rc = state ? ++state.refCount : 1;
+				this.returnStdcall(cpu, rc, 1);
+				return true;
+			}
+			case 'Release': {
+				const rc = state ? Math.max(0, --state.refCount) : 0;
+				if (rc === 0) {
+					this.comObjects.delete(self);
+					mem.heapFree(self);
+				}
+				this.returnStdcall(cpu, rc, 1);
+				return true;
+			}
+			case 'GetCount': {
+				const cPropsPtr = this.readArg(cpu, 1);
+				if (cPropsPtr !== 0) mem.writeU32(cPropsPtr, state?.props?.size ?? 0);
+				this.returnStdcall(cpu, S_OK, 2);
+				return true;
+			}
+			case 'GetAt': {
+				const iProp = this.readArg(cpu, 1);
+				const pkeyPtr = this.readArg(cpu, 2);
+				const values = state?.props ? Array.from(state.props.values()) : [];
+				if (pkeyPtr === 0 || iProp >= values.length) {
+					this.returnStdcall(cpu, E_INVALIDARG, 3);
+					return true;
+				}
+				mem.writeBytes(pkeyPtr, values[iProp].fmtid);
+				mem.writeU32(pkeyPtr + 16, values[iProp].pid);
+				this.returnStdcall(cpu, S_OK, 3);
+				return true;
+			}
+			case 'GetValue': {
+				const pkeyPtr = this.readArg(cpu, 1);
+				const pvPtr = this.readArg(cpu, 2);
+				if (pkeyPtr === 0 || pvPtr === 0) {
+					this.returnStdcall(cpu, E_INVALIDARG, 3);
+					return true;
+				}
+				const { key } = this.propertyKeyToMapKey(mem, pkeyPtr);
+				const entry = state?.props?.get(key);
+				if (!entry) {
+					mem.zero(pvPtr, 16);
+				} else {
+					mem.writeBytes(pvPtr, entry.rawPropVar);
+				}
+				this.returnStdcall(cpu, S_OK, 3);
+				return true;
+			}
+			case 'SetValue': {
+				const pkeyPtr = this.readArg(cpu, 1);
+				const pvPtr = this.readArg(cpu, 2);
+				if (pkeyPtr === 0 || pvPtr === 0 || !state?.props) {
+					this.returnStdcall(cpu, E_INVALIDARG, 3);
+					return true;
+				}
+				const { key, fmtid, pid } = this.propertyKeyToMapKey(mem, pkeyPtr);
+				const rawPropVar = mem.readBytes(pvPtr, 16);
+				state.props.set(key, { fmtid, pid, rawPropVar });
+				this.returnStdcall(cpu, S_OK, 3);
+				return true;
+			}
+			case 'Commit': {
+				this.returnStdcall(cpu, S_OK, 1);
+				return true;
+			}
+			default:
+				return false;
+		}
+	}
+
+	// =========================================================================
+	// 8. urlmon.dll
+	// =========================================================================
+	private dispatchUrlmon(cpu: X86Cpu, fn: string): boolean {
+		const mem = cpu.mem;
+		if (fn.startsWith('IInternetSecurityManager::')) {
+			return this.dispatchIInternetSecurityManager(cpu, fn.slice('IInternetSecurityManager::'.length));
+		}
+		if (fn.startsWith('IMoniker::')) {
+			return this.dispatchGenericCom(cpu, fn.slice('IMoniker::'.length));
+		}
+		if (fn.startsWith('IInternetSession::')) {
+			return this.dispatchGenericCom(cpu, fn.slice('IInternetSession::'.length));
+		}
+		switch (fn) {
+			case 'CoInternetCreateSecurityManager': {
+				const ppSM = this.readArg(cpu, 1);
+				if (ppSM === 0) {
+					this.returnStdcall(cpu, E_INVALIDARG, 3);
+					return true;
+				}
+				const vtable = this.registerComVtable(mem, 'urlmon.dll', 'IInternetSecurityManager', [
+					'QueryInterface',
+					'AddRef',
+					'Release',
+					'SetSecuritySite',
+					'GetSecuritySite',
+					'MapUrlToZone',
+					'GetSecurityId',
+					'ProcessUrlAction',
+					'QueryCustomPolicy',
+					'SetZoneMapping',
+					'GetZoneMappings',
+				]);
+				const obj = this.allocComObject(mem, vtable);
+				mem.writeU32(ppSM, obj);
+				this.returnStdcall(cpu, S_OK, 3);
+				return true;
+			}
+			case 'FindMimeFromData': {
+				const pwzUrl = this.readArg(cpu, 1);
+				const pBuffer = this.readArg(cpu, 2);
+				const cbSize = this.readArg(cpu, 3);
+				const pwzMimeProposed = this.readArg(cpu, 4);
+				const ppwzMimeOut = this.readArg(cpu, 6);
+				if (ppwzMimeOut === 0) {
+					this.returnStdcall(cpu, E_INVALIDARG, 8);
+					return true;
+				}
+				const url = pwzUrl !== 0 ? mem.readWString(pwzUrl, 2048) : '';
+				const proposed = pwzMimeProposed !== 0 ? mem.readWString(pwzMimeProposed, 256) : '';
+				const data = pBuffer !== 0 && cbSize > 0 ? mem.readBytes(pBuffer, Math.min(cbSize, 512)) : null;
+				const mime = sniffMimeType(url, data, proposed);
+				const outAddr = mem.heapAlloc((mime.length + 1) * 2, true);
+				mem.writeWString(outAddr, mime);
+				mem.writeU32(ppwzMimeOut, outAddr);
+				this.returnStdcall(cpu, S_OK, 8);
+				return true;
+			}
+			case 'URLDownloadToFileA':
+			case 'URLDownloadToFileW': {
+				this.returnStdcall(cpu, INET_E_DOWNLOAD_FAILURE, 5);
+				return true;
+			}
+			case 'CreateURLMonikerEx': {
+				const szURL = this.readArg(cpu, 1);
+				const ppmk = this.readArg(cpu, 2);
+				if (ppmk === 0) {
+					this.returnStdcall(cpu, E_INVALIDARG, 4);
+					return true;
+				}
+				const url = szURL !== 0 ? mem.readWString(szURL, 2048) : '';
+				const vtable = this.registerComVtable(mem, 'urlmon.dll', 'IMoniker', [
+					'QueryInterface',
+					'AddRef',
+					'Release',
+				]);
+				const obj = this.allocComObject(mem, vtable, { url });
+				mem.writeU32(ppmk, obj);
+				this.returnStdcall(cpu, S_OK, 4);
+				return true;
+			}
+			case 'CoInternetGetSession': {
+				const ppSession = this.readArg(cpu, 1);
+				if (ppSession === 0) {
+					this.returnStdcall(cpu, E_INVALIDARG, 3);
+					return true;
+				}
+				const vtable = this.registerComVtable(mem, 'urlmon.dll', 'IInternetSession', [
+					'QueryInterface',
+					'AddRef',
+					'Release',
+				]);
+				const obj = this.allocComObject(mem, vtable);
+				mem.writeU32(ppSession, obj);
+				this.returnStdcall(cpu, S_OK, 3);
+				return true;
+			}
+			case 'ObtainUserAgentString': {
+				const pszUAOut = this.readArg(cpu, 1);
+				const cbSizePtr = this.readArg(cpu, 2);
+				if (cbSizePtr === 0) {
+					this.returnStdcall(cpu, E_INVALIDARG, 3);
+					return true;
+				}
+				const needed = this.userAgent.length + 1;
+				const avail = mem.readU32(cbSizePtr);
+				mem.writeU32(cbSizePtr, needed);
+				if (pszUAOut === 0 || avail < needed) {
+					this.returnStdcall(cpu, E_OUTOFMEMORY, 3);
+					return true;
+				}
+				mem.writeCString(pszUAOut, this.userAgent, avail);
+				this.returnStdcall(cpu, S_OK, 3);
+				return true;
+			}
+			case 'IsValidURL': {
+				const szURL = this.readArg(cpu, 1);
+				if (szURL === 0) {
+					this.returnStdcall(cpu, E_INVALIDARG, 3);
+					return true;
+				}
+				const url = mem.readWString(szURL, 2048).trim();
+				const valid = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(url);
+				this.returnStdcall(cpu, valid ? S_OK : S_FALSE, 3);
+				return true;
+			}
+			default:
+				return false;
+		}
+	}
+
+	private dispatchIInternetSecurityManager(cpu: X86Cpu, method: string): boolean {
+		const mem = cpu.mem;
+		switch (method) {
+			case 'QueryInterface':
+			case 'AddRef':
+			case 'Release':
+				return this.dispatchGenericCom(cpu, method);
+			case 'MapUrlToZone': {
+				const pwszUrl = this.readArg(cpu, 1);
+				const pdwZone = this.readArg(cpu, 2);
+				if (pdwZone !== 0) {
+					const url = pwszUrl !== 0 ? mem.readWString(pwszUrl, 2048).toLowerCase() : '';
+					const zone = url.startsWith('file:') ? 0 : 3; // URLZONE_LOCAL_MACHINE : URLZONE_INTERNET
+					mem.writeU32(pdwZone, zone);
+				}
+				this.returnStdcall(cpu, S_OK, 4);
+				return true;
+			}
+			case 'ProcessUrlAction': {
+				const pPolicy = this.readArg(cpu, 3);
+				const cbPolicy = this.readArg(cpu, 4);
+				if (pPolicy !== 0 && cbPolicy >= 4) {
+					mem.writeU32(pPolicy, 0); // URLPOLICY_ALLOW
+				}
+				this.returnStdcall(cpu, S_OK, 8);
+				return true;
+			}
+			case 'SetSecuritySite':
+			case 'GetSecuritySite':
+				this.returnStdcall(cpu, S_OK, 2);
+				return true;
+			case 'GetSecurityId':
+				this.returnStdcall(cpu, E_FAIL, 5);
+				return true;
+			case 'QueryCustomPolicy':
+				this.returnStdcall(cpu, E_FAIL, 7);
+				return true;
+			case 'SetZoneMapping':
+				this.returnStdcall(cpu, S_OK, 4);
+				return true;
+			case 'GetZoneMappings':
+				this.returnStdcall(cpu, E_FAIL, 4);
+				return true;
+			default:
+				return false;
+		}
+	}
+
+	// =========================================================================
+	// 9. oleacc.dll
+	// =========================================================================
+	private createAccessibleObject(mem: GuestMemory, hwnd: number): number {
+		const vtable = this.registerComVtable(mem, 'oleacc.dll', 'IAccessible', [
+			'QueryInterface',
+			'AddRef',
+			'Release',
+		]);
+		return this.allocComObject(mem, vtable, { hwnd });
+	}
+
+	private dispatchOleacc(cpu: X86Cpu, fn: string): boolean {
+		const mem = cpu.mem;
+		if (fn.startsWith('IAccessible::')) {
+			return this.dispatchGenericCom(cpu, fn.slice('IAccessible::'.length));
+		}
+		switch (fn) {
+			case 'AccessibleObjectFromWindow': {
+				const hwnd = this.readArg(cpu, 0);
+				const ppvObject = this.readArg(cpu, 3);
+				if (ppvObject === 0) {
+					this.returnStdcall(cpu, E_INVALIDARG, 4);
+					return true;
+				}
+				const obj = this.createAccessibleObject(mem, hwnd);
+				mem.writeU32(ppvObject, obj);
+				this.returnStdcall(cpu, S_OK, 4);
+				return true;
+			}
+			case 'LresultFromObject': {
+				const punk = this.readArg(cpu, 2);
+				if (punk === 0) {
+					this.returnStdcall(cpu, E_INVALIDARG, 3);
+					return true;
+				}
+				const token = this.allocHandle() & 0x7fff_ffff;
+				this.lresultTokens.set(token, punk);
+				this.returnStdcall(cpu, token, 3);
+				return true;
+			}
+			case 'CreateStdAccessibleObject': {
+				const hwnd = this.readArg(cpu, 0);
+				const ppvObject = this.readArg(cpu, 3);
+				if (ppvObject === 0) {
+					this.returnStdcall(cpu, E_INVALIDARG, 4);
+					return true;
+				}
+				const obj = this.createAccessibleObject(mem, hwnd);
+				mem.writeU32(ppvObject, obj);
+				this.returnStdcall(cpu, S_OK, 4);
+				return true;
+			}
+			case 'GetProcessHandleFromHwnd': {
+				const hwnd = this.readArg(cpu, 0);
+				this.returnStdcall(cpu, hwnd !== 0 ? 0xffff_ffff : 0, 1);
+				return true;
+			}
+			case 'AccessibleChildren': {
+				const pcObtained = this.readArg(cpu, 4);
+				if (pcObtained !== 0) mem.writeU32(pcObtained, 0);
+				this.returnStdcall(cpu, S_OK, 5);
+				return true;
+			}
+			case 'AccessibleObjectFromEvent': {
+				const hwnd = this.readArg(cpu, 0);
+				const dwChildId = this.readArg(cpu, 2);
+				const ppacc = this.readArg(cpu, 3);
+				const pvarChild = this.readArg(cpu, 4);
+				if (ppacc === 0) {
+					this.returnStdcall(cpu, E_INVALIDARG, 5);
+					return true;
+				}
+				const obj = this.createAccessibleObject(mem, hwnd);
+				mem.writeU32(ppacc, obj);
+				if (pvarChild !== 0) {
+					mem.zero(pvarChild, 16);
+					mem.writeU16(pvarChild, VT_I4);
+					mem.writeU32(pvarChild + 8, dwChildId);
+				}
+				this.returnStdcall(cpu, S_OK, 5);
+				return true;
+			}
+			default:
+				return false;
+		}
+	}
+
+	// =========================================================================
+	// 10. uiautomationcore.dll
+	// =========================================================================
+	private dispatchUiautomationcore(cpu: X86Cpu, fn: string): boolean {
+		const mem = cpu.mem;
+		if (fn.startsWith('IRawElementProviderSimple::')) {
+			return this.dispatchGenericCom(cpu, fn.slice('IRawElementProviderSimple::'.length));
+		}
+		switch (fn) {
+			case 'UiaHostProviderFromHwnd': {
+				const hwnd = this.readArg(cpu, 0);
+				const ppProvider = this.readArg(cpu, 1);
+				if (ppProvider === 0) {
+					this.returnStdcall(cpu, E_INVALIDARG, 2);
+					return true;
+				}
+				const vtable = this.registerComVtable(mem, 'uiautomationcore.dll', 'IRawElementProviderSimple', [
+					'QueryInterface',
+					'AddRef',
+					'Release',
+				]);
+				const obj = this.allocComObject(mem, vtable, { hwnd });
+				mem.writeU32(ppProvider, obj);
+				this.returnStdcall(cpu, S_OK, 2);
+				return true;
+			}
+			case 'UiaReturnRawElementProvider': {
+				const el = this.readArg(cpu, 3);
+				if (el === 0) {
+					this.returnStdcall(cpu, 0, 4);
+					return true;
+				}
+				const token = this.allocHandle() & 0x7fff_ffff;
+				this.lresultTokens.set(token, el);
+				this.returnStdcall(cpu, token, 4);
+				return true;
+			}
+			case 'UiaRaiseAutomationEvent': {
+				this.returnStdcall(cpu, S_OK, 2);
+				return true;
+			}
+			case 'UiaClientsAreListening': {
+				this.returnStdcall(cpu, 0, 0);
+				return true;
+			}
+			case 'UiaLookupId': {
+				const type = this.readArg(cpu, 0);
+				const pGuid = this.readArg(cpu, 1);
+				if (pGuid === 0) {
+					this.returnStdcall(cpu, 0, 2);
+					return true;
+				}
+				const key = `${type}:${formatUuidBytes(mem.readBytes(pGuid, 16))}`;
+				let id = this.uiaIds.get(key);
+				if (id === undefined) {
+					id = this.nextUiaId++;
+					this.uiaIds.set(key, id);
+				}
+				this.returnStdcall(cpu, id, 2);
+				return true;
+			}
+			case 'UiaRaiseStructureChangedEvent': {
+				this.returnStdcall(cpu, S_OK, 4);
+				return true;
+			}
+			default:
+				return false;
+		}
+	}
+
+	// =========================================================================
+	// 11. hid.dll
+	// =========================================================================
+	private dispatchHid(cpu: X86Cpu, fn: string): boolean {
+		const mem = cpu.mem;
+		switch (fn) {
+			case 'HidD_GetHidGuid': {
+				const guidPtr = this.readArg(cpu, 0);
+				if (guidPtr !== 0) {
+					mem.writeBytes(guidPtr, HID_GUID_BYTES);
+				}
+				this.returnStdcall(cpu, 0, 1);
+				return true;
+			}
+			case 'HidD_GetAttributes': {
+				const attrPtr = this.readArg(cpu, 1);
+				if (attrPtr === 0) {
+					this.returnStdcall(cpu, 0, 2);
+					return true;
+				}
+				mem.writeU32(attrPtr + 0x00, 12); // Size
+				mem.writeU16(attrPtr + 0x04, 0x1234); // VendorID
+				mem.writeU16(attrPtr + 0x06, 0x5678); // ProductID
+				mem.writeU16(attrPtr + 0x08, 0x0100); // VersionNumber
+				this.returnStdcall(cpu, 1, 2);
+				return true;
+			}
+			case 'HidD_GetPreparsedData': {
+				const ppData = this.readArg(cpu, 1);
+				if (ppData === 0) {
+					this.returnStdcall(cpu, 0, 2);
+					return true;
+				}
+				const buf = mem.heapAlloc(64, true);
+				mem.writeU32(buf, 0x5044_4948); // 'HIDP' marker
+				mem.writeU32(ppData, buf);
+				this.returnStdcall(cpu, 1, 2);
+				return true;
+			}
+			case 'HidD_FreePreparsedData': {
+				const ptr = this.readArg(cpu, 0);
+				if (ptr !== 0) mem.heapFree(ptr);
+				this.returnStdcall(cpu, 1, 1);
+				return true;
+			}
+			case 'HidP_GetCaps': {
+				const capsPtr = this.readArg(cpu, 1);
+				if (capsPtr === 0) {
+					this.returnStdcall(cpu, 0xc011_0001, 2); // HIDP_STATUS_INVALID_PREPARSED_DATA
+					return true;
+				}
+				mem.zero(capsPtr, 64);
+				mem.writeU16(capsPtr + 0x00, 0x0002); // Usage: Mouse
+				mem.writeU16(capsPtr + 0x02, 0x0001); // UsagePage: Generic Desktop
+				mem.writeU16(capsPtr + 0x04, 8); // InputReportByteLength
+				mem.writeU16(capsPtr + 0x2c, 1); // NumberLinkCollectionNodes
+				this.returnStdcall(cpu, HIDP_STATUS_SUCCESS, 2);
+				return true;
+			}
+			case 'HidD_GetProductString':
+			case 'HidD_GetManufacturerString':
+			case 'HidD_GetSerialNumberString': {
+				const bufPtr = this.readArg(cpu, 1);
+				const bufBytes = this.readArg(cpu, 2);
+				if (bufPtr === 0 || bufBytes < 2) {
+					this.returnStdcall(cpu, 0, 3);
+					return true;
+				}
+				const text =
+					fn === 'HidD_GetProductString'
+						? 'vibeOS Virtual HID Device'
+						: fn === 'HidD_GetManufacturerString'
+							? 'vibeOS'
+							: 'VIBEOS-HID-0001';
+				mem.writeWString(bufPtr, text, bufBytes >>> 1);
+				this.returnStdcall(cpu, 1, 3);
+				return true;
+			}
+			default:
+				return false;
+		}
+	}
+
+	// =========================================================================
+	// 12. vcruntime140.dll / vcruntime140_1.dll / msvcp140.dll
+	// =========================================================================
+	private dispatchVcruntime(cpu: X86Cpu, fn: string): boolean {
+		const mem = cpu.mem;
+		switch (fn) {
+			case '__CxxFrameHandler3':
+			case '__CxxFrameHandler4':
+			case '_except_handler4_common': {
+				// ExceptionContinueSearch = 1
+				this.returnCdecl(cpu, 1);
+				return true;
+			}
+			case '_CxxThrowException': {
+				// __stdcall void _CxxThrowException(void *pExceptionObject, _ThrowInfo *pThrowInfo)
+				this.lastThrownException = this.readArg(cpu, 0);
+				if (this.currentExceptionSlot !== 0) {
+					mem.writeU32(this.currentExceptionSlot, this.lastThrownException);
+				}
+				this.returnStdcall(cpu, 0, 2);
+				return true;
+			}
+			case '__std_exception_copy': {
+				const fromPtr = this.readArg(cpu, 0);
+				const toPtr = this.readArg(cpu, 1);
+				if (fromPtr !== 0 && toPtr !== 0) {
+					const whatPtr = mem.readU32(fromPtr);
+					const doFree = mem.readU8(fromPtr + 4);
+					if (doFree !== 0 && whatPtr !== 0) {
+						const msg = mem.readCString(whatPtr, 4096);
+						const copy = mem.heapAlloc(msg.length + 1, true);
+						mem.writeCString(copy, msg);
+						mem.writeU32(toPtr, copy);
+						mem.writeU8(toPtr + 4, 1);
+					} else {
+						mem.writeU32(toPtr, whatPtr);
+						mem.writeU8(toPtr + 4, 0);
+					}
+				}
+				this.returnCdecl(cpu, 0);
+				return true;
+			}
+			case '__std_exception_destroy': {
+				const dataPtr = this.readArg(cpu, 0);
+				if (dataPtr !== 0) {
+					const whatPtr = mem.readU32(dataPtr);
+					const doFree = mem.readU8(dataPtr + 4);
+					if (doFree !== 0 && whatPtr !== 0) {
+						mem.heapFree(whatPtr);
+					}
+					mem.writeU32(dataPtr, 0);
+					mem.writeU8(dataPtr + 4, 0);
+				}
+				this.returnCdecl(cpu, 0);
+				return true;
+			}
+			case '__std_type_info_compare': {
+				const lhsPtr = this.readArg(cpu, 0);
+				const rhsPtr = this.readArg(cpu, 1);
+				if (lhsPtr === rhsPtr) {
+					this.returnCdecl(cpu, 0);
+					return true;
+				}
+				let lhsName = lhsPtr !== 0 ? mem.readCString(lhsPtr + 4, 512) : '';
+				let rhsName = rhsPtr !== 0 ? mem.readCString(rhsPtr + 4, 512) : '';
+				if (lhsName.startsWith('.')) lhsName = lhsName.slice(1);
+				if (rhsName.startsWith('.')) rhsName = rhsName.slice(1);
+				const cmp = lhsName < rhsName ? -1 : lhsName > rhsName ? 1 : 0;
+				this.returnCdecl(cpu, cmp >>> 0);
+				return true;
+			}
+			case '__std_type_info_name': {
+				const dataPtr = this.readArg(cpu, 0);
+				if (dataPtr === 0) {
+					this.returnCdecl(cpu, 0);
+					return true;
+				}
+				const undecorated = mem.readU32(dataPtr);
+				if (undecorated !== 0) {
+					this.returnCdecl(cpu, undecorated);
+					return true;
+				}
+				// Skip leading '.' if present in _DecoratedName
+				const firstByte = mem.readU8(dataPtr + 4);
+				this.returnCdecl(cpu, firstByte === 0x2e ? dataPtr + 5 : dataPtr + 4);
+				return true;
+			}
+			case '_Thrd_id': {
+				const tid = this.getCurrentThreadIdCb ? this.getCurrentThreadIdCb() : 1204;
+				this.returnCdecl(cpu, tid >>> 0);
+				return true;
+			}
+			case '_Thrd_hardware_concurrency': {
+				this.returnCdecl(cpu, this.hardwareConcurrency >>> 0);
+				return true;
+			}
+			case '_Xtime_get_ticks': {
+				// 100-ns intervals since 1970-01-01
+				const ticks = BigInt(Date.now()) * 10000n;
+				this.returnCdecl64(cpu, ticks);
+				return true;
+			}
+			case '_Query_perf_counter': {
+				// Monotonic 10 MHz counter
+				const nowTicks = BigInt(Math.floor(performance.now() * 10000));
+				const val = nowTicks > this.lastPerfCounter ? nowTicks : this.lastPerfCounter + 1n;
+				this.lastPerfCounter = val;
+				this.returnCdecl64(cpu, val);
+				return true;
+			}
+			case '_Query_perf_frequency': {
+				this.returnCdecl64(cpu, 10_000_000n);
+				return true;
+			}
+			case '__current_exception': {
+				if (this.currentExceptionSlot === 0) {
+					this.currentExceptionSlot = mem.heapAlloc(4, true);
+					mem.writeU32(this.currentExceptionSlot, this.lastThrownException);
+				}
+				this.returnCdecl(cpu, this.currentExceptionSlot);
+				return true;
+			}
+			case '__current_exception_context': {
+				if (this.currentExceptionContextSlot === 0) {
+					this.currentExceptionContextSlot = mem.heapAlloc(4, true);
+				}
+				this.returnCdecl(cpu, this.currentExceptionContextSlot);
+				return true;
+			}
+			case '__uncaught_exceptions': {
+				this.returnCdecl(cpu, 0);
+				return true;
+			}
+			case '_Mtx_init_in_situ': {
+				const mtx = this.readArg(cpu, 0);
+				if (mtx !== 0) {
+					this.mutexLocks.set(mtx, 0);
+					mem.writeU32(mtx, 0);
+				}
+				this.returnCdecl(cpu, 0);
+				return true;
+			}
+			case '_Mtx_lock': {
+				const mtx = this.readArg(cpu, 0);
+				if (mtx !== 0) {
+					const depth = (this.mutexLocks.get(mtx) ?? 0) + 1;
+					this.mutexLocks.set(mtx, depth);
+				}
+				this.returnCdecl(cpu, 0);
+				return true;
+			}
+			case '_Mtx_unlock': {
+				const mtx = this.readArg(cpu, 0);
+				if (mtx !== 0) {
+					const depth = Math.max(0, (this.mutexLocks.get(mtx) ?? 1) - 1);
+					this.mutexLocks.set(mtx, depth);
+				}
+				this.returnCdecl(cpu, 0);
+				return true;
+			}
+			case '_Mtx_destroy_in_situ': {
+				const mtx = this.readArg(cpu, 0);
+				if (mtx !== 0) this.mutexLocks.delete(mtx);
+				this.returnCdecl(cpu, 0);
+				return true;
+			}
+			case '_Cnd_init_in_situ': {
+				const cond = this.readArg(cpu, 0);
+				if (cond !== 0) {
+					this.condVars.add(cond);
+					mem.writeU32(cond, 0);
+				}
+				this.returnCdecl(cpu, 0);
+				return true;
+			}
+			case '_Cnd_broadcast':
+			case '_Cnd_signal': {
+				this.returnCdecl(cpu, 0);
+				return true;
+			}
+			case '_Cnd_destroy_in_situ': {
+				const cond = this.readArg(cpu, 0);
+				if (cond !== 0) this.condVars.delete(cond);
+				this.returnCdecl(cpu, 0);
+				return true;
+			}
+			default:
+				return false;
+		}
+	}
+
+	private dispatchGenericCom(cpu: X86Cpu, method: string): boolean {
+		const mem = cpu.mem;
+		const self = this.readArg(cpu, 0);
+		const state = this.comObjects.get(self);
+		switch (method) {
+			case 'QueryInterface': {
+				const ppv = this.readArg(cpu, 2);
+				if (ppv !== 0) {
+					if (state) state.refCount++;
+					mem.writeU32(ppv, self);
+				}
+				this.returnStdcall(cpu, S_OK, 3);
+				return true;
+			}
+			case 'AddRef': {
+				const rc = state ? ++state.refCount : 1;
+				this.returnStdcall(cpu, rc, 1);
+				return true;
+			}
+			case 'Release': {
+				const rc = state ? Math.max(0, --state.refCount) : 0;
+				if (rc === 0) {
+					this.comObjects.delete(self);
+					mem.heapFree(self);
+				}
+				this.returnStdcall(cpu, rc, 1);
+				return true;
+			}
+			default:
+				return false;
+		}
+	}
+}
+
+function encodeUtf16LeWithNul(text: string): Uint8Array {
+	const out = new Uint8Array((text.length + 1) * 2);
+	const dv = new DataView(out.buffer);
+	for (let i = 0; i < text.length; i++) {
+		dv.setUint16(i * 2, text.charCodeAt(i), true);
+	}
+	return out;
+}

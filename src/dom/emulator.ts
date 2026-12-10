@@ -10,11 +10,16 @@ import type { StandaloneEngine } from './vibebox/qemuWindow';
 
 export { setEmulatorHost };
 
-const startVm = (api: DesktopAPI, vmId: string): void => {
+const startVm = (
+	api: DesktopAPI,
+	vmId: string,
+	opts?: { cold?: boolean; headless?: boolean; restoreSnapshotBytes?: ArrayBuffer }
+): void => {
 	launchVmRuntime(api, vmId, {
 		openSettings: (id: string, category?: string, parent?: DesktopWindow) => {
 			openVmSettings(api, id, category, parent);
 		},
+		...opts,
 	});
 };
 

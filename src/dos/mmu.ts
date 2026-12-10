@@ -18,6 +18,7 @@ export const CR0_WP = 0x00010000;
 export const CR0_PG = 0x80000000;
 
 export const CR4_PSE = 0x00000010; // Page Size Extensions (4 MiB pages)
+export const CR4_PAE = 0x00000020; // Physical Address Extension (3-level 64-bit PTEs)
 export const CR4_PGE = 0x00000080; // Page Global Enable
 
 export const PTE_P = 0x001;  // Present
@@ -83,6 +84,10 @@ export class X86Mmu {
 		return (this.cr4 & CR4_PSE) !== 0;
 	}
 
+	get paeEnabled(): boolean {
+		return (this.cr4 & CR4_PAE) !== 0;
+	}
+
 	get pgeEnabled(): boolean {
 		return (this.cr4 & CR4_PGE) !== 0;
 	}
@@ -134,7 +139,7 @@ export class X86Mmu {
 	setCr4(val: number): void {
 		const prev = this.cr4;
 		this.cr4 = val >>> 0;
-		if (((prev ^ this.cr4) & (CR4_PSE | CR4_PGE)) !== 0) {
+		if (((prev ^ this.cr4) & (CR4_PSE | CR4_PAE | CR4_PGE)) !== 0) {
 			this.flushTlb(true);
 		}
 	}
@@ -224,6 +229,9 @@ export class X86Mmu {
 	}
 
 	private walkPageTables(lin: number, isWrite: boolean, isUser: boolean): number {
+		if ((this.cr4 & CR4_PAE) !== 0) {
+			return this.walkPaePageTables(lin, isWrite, isUser);
+		}
 		const pdBase = (this.cr3 & 0xFFFFF000) >>> 0;
 		const pdeIdx = (lin >>> 22) & 0x3FF;
 		const pdeAddr = (pdBase + (pdeIdx << 2)) >>> 0;
@@ -287,6 +295,78 @@ export class X86Mmu {
 
 		const physPage = (pte & 0xFFFFF000) >>> 0;
 		this.fillTlb(lin >>> 12, physPage, writable, user, (pte & PTE_D) !== 0, (pte & PTE_G) !== 0);
+		return (physPage | (lin & 0xFFF)) >>> 0;
+	}
+
+	// 32-bit PAE 3-level page table walk (4-entry 64-bit PDPT -> 512-entry PD -> 2 MiB or 4 KiB pages).
+	private walkPaePageTables(lin: number, isWrite: boolean, isUser: boolean): number {
+		const pdptBase = (this.cr3 & 0xFFFFFFE0) >>> 0;
+		const pdptIdx = (lin >>> 30) & 3;
+		const pdptAddr = (pdptBase + (pdptIdx << 3)) >>> 0;
+		const pdpteLo = this.memory.read32(pdptAddr);
+		if ((pdpteLo & PTE_P) === 0) {
+			this.raisePageFault(lin, false, isWrite, isUser);
+		}
+
+		const pdBase = (pdpteLo & 0xFFFFF000) >>> 0;
+		const pdeIdx = (lin >>> 21) & 0x1FF;
+		const pdeAddr = (pdBase + (pdeIdx << 3)) >>> 0;
+		let pdeLo = this.memory.read32(pdeAddr);
+		if ((pdeLo & PTE_P) === 0) {
+			this.raisePageFault(lin, false, isWrite, isUser);
+		}
+
+		// 2 MiB PAE page (always enabled in PAE mode when PDE.PS = 1).
+		if ((pdeLo & PTE_PS) !== 0) {
+			const writable = (pdeLo & PTE_RW) !== 0;
+			const user = (pdeLo & PTE_US) !== 0;
+			if (isUser && !user) {
+				this.raisePageFault(lin, true, isWrite, true);
+			}
+			if (isWrite && !writable && (isUser || (this.cr0 & CR0_WP) !== 0)) {
+				this.raisePageFault(lin, true, true, isUser);
+			}
+			const neededBits = PTE_A | (isWrite ? PTE_D : 0);
+			if ((pdeLo & neededBits) !== neededBits) {
+				pdeLo = (pdeLo | neededBits) >>> 0;
+				this.memory.write32(pdeAddr, pdeLo);
+			}
+			const physPage = ((pdeLo & 0xFFE00000) | (lin & 0x001FF000)) >>> 0;
+			this.fillTlb(lin >>> 12, physPage, writable, user, (pdeLo & PTE_D) !== 0, (pdeLo & PTE_G) !== 0);
+			return (physPage | (lin & 0xFFF)) >>> 0;
+		}
+
+		// 4 KiB PAE page.
+		if ((pdeLo & PTE_A) === 0) {
+			pdeLo = (pdeLo | PTE_A) >>> 0;
+			this.memory.write32(pdeAddr, pdeLo);
+		}
+
+		const ptBase = (pdeLo & 0xFFFFF000) >>> 0;
+		const pteIdx = (lin >>> 12) & 0x1FF;
+		const pteAddr = (ptBase + (pteIdx << 3)) >>> 0;
+		let pteLo = this.memory.read32(pteAddr);
+		if ((pteLo & PTE_P) === 0) {
+			this.raisePageFault(lin, false, isWrite, isUser);
+		}
+
+		const writable = ((pdeLo & pteLo) & PTE_RW) !== 0;
+		const user = ((pdeLo & pteLo) & PTE_US) !== 0;
+		if (isUser && !user) {
+			this.raisePageFault(lin, true, isWrite, true);
+		}
+		if (isWrite && !writable && (isUser || (this.cr0 & CR0_WP) !== 0)) {
+			this.raisePageFault(lin, true, true, isUser);
+		}
+
+		const neededBits = PTE_A | (isWrite ? PTE_D : 0);
+		if ((pteLo & neededBits) !== neededBits) {
+			pteLo = (pteLo | neededBits) >>> 0;
+			this.memory.write32(pteAddr, pteLo);
+		}
+
+		const physPage = (pteLo & 0xFFFFF000) >>> 0;
+		this.fillTlb(lin >>> 12, physPage, writable, user, (pteLo & PTE_D) !== 0, (pteLo & PTE_G) !== 0);
 		return (physPage | (lin & 0xFFF)) >>> 0;
 	}
 

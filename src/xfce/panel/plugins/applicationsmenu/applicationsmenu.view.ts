@@ -25,12 +25,25 @@ export function applicationsMenuOrientation(mode: number, showTitle: boolean, la
 
 const APPS_MENU_CACHE_KEY = 'vibeos.appsmenu.nodes.v5';
 
+// Session-scoped blob: URLs become invalid after a page reload; strip them
+// before persisting and when reading older cached entries from localStorage.
+export function stripBlobIcons(nodes: ApplicationsMenuNode[]): ApplicationsMenuNode[] {
+	return nodes.map(node => {
+		if (node.kind === 'separator') return node;
+		const icon = typeof node.icon === 'string' && !node.icon.startsWith('blob:') ? node.icon : '';
+		if (node.kind === 'menu') {
+			return { ...node, icon, children: stripBlobIcons(node.children) };
+		}
+		return { ...node, icon };
+	});
+}
+
 function loadCachedMenuNodes(): ApplicationsMenuNode[] {
 	try {
 		const raw = localStorage.getItem(APPS_MENU_CACHE_KEY);
 		if (!raw) return [];
 		const parsed = JSON.parse(raw);
-		return Array.isArray(parsed) ? (parsed as ApplicationsMenuNode[]) : [];
+		return Array.isArray(parsed) ? stripBlobIcons(parsed as ApplicationsMenuNode[]) : [];
 	} catch {
 		return [];
 	}
@@ -39,8 +52,8 @@ function loadCachedMenuNodes(): ApplicationsMenuNode[] {
 function saveCachedMenuNodes(nodes: ApplicationsMenuNode[]): void {
 	if (!nodes.length) return;
 	try {
-		// Strip large inline data-URI icons if cache would be oversized; keep URLs.
-		const serialized = JSON.stringify(nodes);
+		// Strip session-scoped blob: URLs so reloads do not fetch dead object URLs.
+		const serialized = JSON.stringify(stripBlobIcons(nodes));
 		if (serialized.length < 512_000) {
 			localStorage.setItem(APPS_MENU_CACHE_KEY, serialized);
 		}

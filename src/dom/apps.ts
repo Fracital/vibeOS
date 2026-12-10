@@ -38,7 +38,7 @@ import {
 import './catalog.css';
 import type { InstalledSite } from './catalog';
 import type { VibeosApp } from './appRegistry';
-import { addApplicationResolver, refreshUserApplications, setUserApplicationSeed, setVibeosApplications } from './appRegistry';
+import { addApplicationResolver, provideIcon, refreshUserApplications, setUserApplicationSeed, setVibeosApplications } from './appRegistry';
 // a static import that the lite build tree-shakes with the call below (a
 // dynamic import would still emit the native chunk into dist-lite)
 import { installNativeApplications } from './nativeApplications';
@@ -56,6 +56,14 @@ const wallpaperImages = [
 
 const wallpaperColors = ['#FF8C00', '#E81123', '#9A0089', '#10893E', '#018574', '#2D7D9A', '#0063B1', '#4A5459'];
 const profileNameKey = 'vibeos-profile-name';
+
+// Registers a static Windows XP PNG icon in appRegistry so Applications Menu,
+// taskbar, and window titlebars all resolve /icons/windows-xp/* directly.
+function winxpIcon(file: string): string {
+	const path = `/icons/windows-xp/${file}`;
+	provideIcon(path, path);
+	return path;
+}
 
 function wallpaperValue(value: string): string {
 	return value.startsWith('/tango/') ? value.slice('/tango/'.length) : value;
@@ -2048,7 +2056,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			name: 'DOOM',
 			genericName: 'First-Person Shooter',
 			comment: 'DOOM (Freedoom Phase 1) in vibeDOS Suite',
-			icon: 'categories/24/applications-games.png',
+			icon: winxpIcon('input-gaming.png'),
 			categories: ['Wine', 'Game'],
 			keywords: ['doom', 'freedoom', 'fps', 'win32', 'game', 'shooter'],
 			launch: (args) =>
@@ -2061,7 +2069,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 						exeName: 'doom.exe',
 						extraFiles: [{ url: '/win32-games/doom/freedoom1.wad.gz', name: 'freedoom1.wad' }],
 						args: ['-iwad', 'C:\\doom\\freedoom1.wad'],
-						icon: 'categories/24/applications-games.png',
+						icon: winxpIcon('input-gaming.png'),
 						width: 642,
 						height: 432,
 						minWidth: 322,
@@ -2075,7 +2083,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			name: 'Notepad',
 			genericName: 'Text Editor',
 			comment: 'Notepad in vibeDOS Suite',
-			icon: 'apps/16/accessories-text-editor.png',
+			icon: winxpIcon('accessories-text-editor.png'),
 			categories: ['Wine', 'Utility'],
 			keywords: ['windows', 'wine', 'win32', 'notepad', 'text', 'editor'],
 			accepts: 'files',
@@ -2088,7 +2096,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 						id: 'win2k-notepad',
 						title: 'Notepad',
 						exePath: 'WINDOWS/system32/notepad.exe',
-						icon: 'apps/16/accessories-text-editor.png',
+						icon: winxpIcon('accessories-text-editor.png'),
 						width: 560,
 						height: 420,
 					},
@@ -2101,7 +2109,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			name: 'Calculator',
 			genericName: 'Calculator',
 			comment: 'Calculator in vibeDOS Suite',
-			icon: 'apps/16/accessories-calculator.png',
+			icon: winxpIcon('accessories-calculator.png'),
 			categories: ['Wine', 'Utility'],
 			keywords: ['windows', 'wine', 'win32', 'calculator', 'calc', 'math'],
 			launch: (args) =>
@@ -2111,7 +2119,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 						id: 'win2k-calc',
 						title: 'Calculator',
 						exePath: 'WINDOWS/system32/calc.exe',
-						icon: 'apps/16/accessories-calculator.png',
+						icon: winxpIcon('accessories-calculator.png'),
 						width: 310,
 						height: 310,
 						minWidth: 260,
@@ -2125,7 +2133,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			name: 'Paint',
 			genericName: 'Image Editor',
 			comment: 'Paint in vibeDOS Suite',
-			icon: 'categories/16/applications-graphics.png',
+			icon: winxpIcon('applications-graphics.png'),
 			categories: ['Wine', 'Utility'],
 			keywords: ['windows', 'wine', 'win32', 'paint', 'mspaint', 'draw', 'image'],
 			launch: (args) =>
@@ -2136,7 +2144,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 						title: 'Paint',
 						exePath: 'WINDOWS/system32/mspaint.exe',
 						companionPaths: ['WINDOWS/system32/MFC42u.DLL'],
-						icon: 'categories/16/applications-graphics.png',
+						icon: winxpIcon('applications-graphics.png'),
 						width: 680,
 						height: 500,
 					},
@@ -2148,7 +2156,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			name: 'WordPad',
 			genericName: 'Word Processor',
 			comment: 'WordPad in vibeDOS Suite',
-			icon: 'mimetypes/16/x-office-document.png',
+			icon: winxpIcon('application-rtf.png'),
 			categories: ['Wine', 'Utility'],
 			keywords: ['windows', 'wine', 'win32', 'wordpad', 'rtf', 'document', 'editor'],
 			launch: (args) =>
@@ -2159,7 +2167,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 						title: 'WordPad',
 						exePath: 'Program Files/Windows NT/Accessories/wordpad.exe',
 						companionPaths: ['WINDOWS/system32/MFC42u.DLL'],
-						icon: 'mimetypes/16/x-office-document.png',
+						icon: winxpIcon('application-rtf.png'),
 						width: 640,
 						height: 480,
 						cwd: 'C:\\Program Files\\Windows NT\\Accessories',
@@ -2168,11 +2176,37 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 				),
 		},
 		{
+			id: 'winxp-explorer',
+			name: 'Windows Explorer',
+			genericName: 'File Manager',
+			comment: 'Windows Explorer in vibeDOS Suite',
+			icon: winxpIcon('system-file-manager.png'),
+			categories: ['Wine', 'System'],
+			keywords: ['windows', 'wine', 'win32', 'explorer', 'files', 'folder', 'manager'],
+			accepts: 'files',
+			launch: (args) => {
+				const win = openFileManager(api, firstPath(args) ?? '/home/user');
+				win.setTitle('Windows Explorer');
+				win.setIcon(winxpIcon('system-file-manager.png'));
+			},
+		},
+		{
+			id: 'winxp-supermium',
+			name: 'Supermium',
+			genericName: 'Web Browser',
+			comment: 'Supermium browser in vibeDOS Suite',
+			icon: winxpIcon('web-browser.png'),
+			categories: ['Wine', 'Utility'],
+			keywords: ['windows', 'wine', 'win32', 'supermium', 'chromium', 'chrome', 'browser', 'web', 'internet'],
+			accepts: 'urls',
+			launch: (args) => api.openBrowser(args[0] || 'https://google.com/'),
+		},
+		{
 			id: 'win2k-taskmgr',
 			name: 'Task Manager',
 			genericName: 'System Monitor',
 			comment: 'Task Manager in vibeDOS Suite',
-			icon: 'apps/16/utilities-system-monitor.png',
+			icon: winxpIcon('utilities-system-monitor.png'),
 			categories: ['Wine', 'System'],
 			keywords: ['windows', 'wine', 'win32', 'task', 'manager', 'taskmgr', 'processes'],
 			launch: (args) =>
@@ -2182,7 +2216,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 						id: 'win2k-taskmgr',
 						title: 'Task Manager',
 						exePath: 'WINDOWS/system32/taskmgr.exe',
-						icon: 'apps/16/utilities-system-monitor.png',
+						icon: winxpIcon('utilities-system-monitor.png'),
 						width: 520,
 						height: 460,
 					},
@@ -2194,7 +2228,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			name: 'Registry Editor',
 			genericName: 'Registry Editor',
 			comment: 'Registry Editor in vibeDOS Suite',
-			icon: 'categories/16/applications-system.png',
+			icon: winxpIcon('applications-system.png'),
 			categories: ['Wine', 'System'],
 			keywords: ['windows', 'wine', 'win32', 'registry', 'regedit'],
 			launch: (args) =>
@@ -2204,7 +2238,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 						id: 'win2k-regedit',
 						title: 'Registry Editor',
 						exePath: 'WINDOWS/regedit.exe',
-						icon: 'categories/16/applications-system.png',
+						icon: winxpIcon('applications-system.png'),
 						width: 680,
 						height: 500,
 						cwd: 'C:\\WINDOWS',
@@ -2217,7 +2251,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			name: 'Character Map',
 			genericName: 'Character Map',
 			comment: 'Character Map in vibeDOS Suite',
-			icon: 'apps/16/accessories-character-map.png',
+			icon: winxpIcon('accessories-character-map.png'),
 			categories: ['Wine', 'Utility'],
 			keywords: ['windows', 'wine', 'win32', 'charmap', 'character', 'unicode', 'font'],
 			launch: (args) =>
@@ -2228,7 +2262,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 						title: 'Character Map',
 						exePath: 'WINDOWS/system32/charmap.exe',
 						companionPaths: ['WINDOWS/system32/GetUName.dll'],
-						icon: 'apps/16/accessories-character-map.png',
+						icon: winxpIcon('accessories-character-map.png'),
 						width: 520,
 						height: 440,
 					},
@@ -2240,7 +2274,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			name: 'Volume Control',
 			genericName: 'Audio Mixer',
 			comment: 'Volume Control in vibeDOS Suite',
-			icon: 'status/16/audio-volume-high.png',
+			icon: winxpIcon('audio-volume-high.png'),
 			categories: ['Wine', 'AudioVideo'],
 			keywords: ['windows', 'wine', 'win32', 'volume', 'mixer', 'sound', 'sndvol32'],
 			launch: (args) =>
@@ -2250,7 +2284,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 						id: 'winxp-sndvol32',
 						title: 'Volume Control',
 						exePath: 'WINDOWS/system32/sndvol32.exe',
-						icon: 'status/16/audio-volume-high.png',
+						icon: winxpIcon('audio-volume-high.png'),
 						width: 460,
 						height: 300,
 					},
@@ -2262,7 +2296,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			name: 'About Windows',
 			genericName: 'System Information',
 			comment: 'About Windows in vibeDOS Suite',
-			icon: 'status/16/dialog-information.png',
+			icon: winxpIcon('dialog-information.png'),
 			categories: ['Wine', 'System'],
 			keywords: ['windows', 'wine', 'win32', 'winver', 'about', 'version'],
 			launch: (args) =>
@@ -2272,7 +2306,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 						id: 'winxp-winver',
 						title: 'About Windows',
 						exePath: 'WINDOWS/system32/winver.exe',
-						icon: 'status/16/dialog-information.png',
+						icon: winxpIcon('dialog-information.png'),
 						width: 440,
 						height: 340,
 					},
@@ -2284,7 +2318,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			name: 'Media Player',
 			genericName: 'Media Player',
 			comment: 'Media Player in vibeDOS Suite',
-			icon: 'categories/16/applications-multimedia.png',
+			icon: winxpIcon('applications-multimedia.png'),
 			categories: ['Wine', 'AudioVideo'],
 			keywords: ['windows', 'wine', 'win32', 'media', 'player', 'mplay32', 'audio', 'video'],
 			launch: (args) =>
@@ -2294,7 +2328,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 						id: 'winxp-mplay32',
 						title: 'Media Player',
 						exePath: 'WINDOWS/system32/mplay32.exe',
-						icon: 'categories/16/applications-multimedia.png',
+						icon: winxpIcon('applications-multimedia.png'),
 						width: 460,
 						height: 220,
 					},
@@ -2306,7 +2340,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			name: 'On-Screen Keyboard',
 			genericName: 'Accessibility Keyboard',
 			comment: 'On-Screen Keyboard in vibeDOS Suite',
-			icon: 'devices/16/input-keyboard.png',
+			icon: winxpIcon('input-keyboard.png'),
 			categories: ['Wine', 'Utility'],
 			keywords: ['windows', 'wine', 'win32', 'keyboard', 'osk', 'accessibility'],
 			launch: (args) =>
@@ -2316,7 +2350,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 						id: 'winxp-osk',
 						title: 'On-Screen Keyboard',
 						exePath: 'WINDOWS/system32/osk.exe',
-						icon: 'devices/16/input-keyboard.png',
+						icon: winxpIcon('input-keyboard.png'),
 						width: 640,
 						height: 240,
 					},
@@ -2328,7 +2362,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			name: 'ClipBook Viewer',
 			genericName: 'Clipboard Viewer',
 			comment: 'ClipBook Viewer in vibeDOS Suite',
-			icon: 'categories/16/applications-accessories.png',
+			icon: winxpIcon('edit-paste.png'),
 			categories: ['Wine', 'Utility'],
 			keywords: ['windows', 'wine', 'win32', 'clipboard', 'clipbrd', 'clipbook'],
 			launch: (args) =>
@@ -2338,7 +2372,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 						id: 'winxp-clipbrd',
 						title: 'ClipBook Viewer',
 						exePath: 'WINDOWS/system32/clipbrd.exe',
-						icon: 'categories/16/applications-accessories.png',
+						icon: winxpIcon('edit-paste.png'),
 						width: 540,
 						height: 380,
 					},
@@ -2350,7 +2384,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			name: 'DirectX Diagnostic',
 			genericName: 'System Diagnostics',
 			comment: 'DirectX Diagnostic Tool in vibeDOS Suite',
-			icon: 'devices/16/video-display.png',
+			icon: winxpIcon('video-display.png'),
 			categories: ['Wine', 'System'],
 			keywords: ['windows', 'wine', 'win32', 'directx', 'dxdiag', 'diagnostic'],
 			launch: (args) =>
@@ -2360,7 +2394,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 						id: 'winxp-dxdiag',
 						title: 'DirectX Diagnostic',
 						exePath: 'WINDOWS/system32/dxdiag.exe',
-						icon: 'devices/16/video-display.png',
+						icon: winxpIcon('video-display.png'),
 						width: 640,
 						height: 480,
 					},
@@ -2372,7 +2406,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			name: 'Minesweeper',
 			genericName: 'Minesweeper',
 			comment: 'Minesweeper in vibeDOS Suite',
-			icon: gamesIcon,
+			icon: winxpIcon('applications-games.png'),
 			categories: ['Wine', 'Game'],
 			keywords: ['windows', 'wine', 'win32', 'minesweeper', 'winmine', 'game'],
 			launch: (args) =>
@@ -2382,7 +2416,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 						id: 'win2k-winmine',
 						title: 'Minesweeper',
 						exePath: 'WINDOWS/system32/winmine.exe',
-						icon: gamesIcon,
+						icon: winxpIcon('applications-games.png'),
 						width: 240,
 						height: 310,
 						minWidth: 190,
@@ -2396,7 +2430,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			name: 'Solitaire',
 			genericName: 'Solitaire',
 			comment: 'Solitaire in vibeDOS Suite',
-			icon: gamesIcon,
+			icon: winxpIcon('applications-games.png'),
 			categories: ['Wine', 'Game'],
 			keywords: ['windows', 'wine', 'win32', 'solitaire', 'cards', 'game'],
 			launch: (args) =>
@@ -2407,7 +2441,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 						title: 'Solitaire',
 						exePath: 'WINDOWS/system32/sol.exe',
 						companionPaths: ['WINDOWS/system32/cards.dll'],
-						icon: gamesIcon,
+						icon: winxpIcon('applications-games.png'),
 						width: 680,
 						height: 520,
 						minWidth: 480,
@@ -2421,7 +2455,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			name: 'FreeCell',
 			genericName: 'FreeCell',
 			comment: 'FreeCell in vibeDOS Suite',
-			icon: gamesIcon,
+			icon: winxpIcon('applications-games.png'),
 			categories: ['Wine', 'Game'],
 			keywords: ['windows', 'wine', 'win32', 'freecell', 'cards', 'game'],
 			launch: (args) =>
@@ -2432,7 +2466,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 						title: 'FreeCell',
 						exePath: 'WINDOWS/system32/freecell.exe',
 						companionPaths: ['WINDOWS/system32/cards.dll'],
-						icon: gamesIcon,
+						icon: winxpIcon('applications-games.png'),
 						width: 680,
 						height: 520,
 						minWidth: 480,
@@ -2446,7 +2480,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			name: 'Spider Solitaire',
 			genericName: 'Spider Solitaire',
 			comment: 'Spider Solitaire in vibeDOS Suite',
-			icon: gamesIcon,
+			icon: winxpIcon('applications-games.png'),
 			categories: ['Wine', 'Game'],
 			keywords: ['windows', 'wine', 'win32', 'spider', 'solitaire', 'cards', 'game'],
 			launch: (args) =>
@@ -2456,7 +2490,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 						id: 'winxp-spider',
 						title: 'Spider Solitaire',
 						exePath: 'WINDOWS/system32/spider.exe',
-						icon: gamesIcon,
+						icon: winxpIcon('applications-games.png'),
 						width: 720,
 						height: 540,
 						minWidth: 480,
@@ -2470,7 +2504,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			name: 'Hearts',
 			genericName: 'Hearts',
 			comment: 'Hearts in vibeDOS Suite',
-			icon: gamesIcon,
+			icon: winxpIcon('applications-games.png'),
 			categories: ['Wine', 'Game'],
 			keywords: ['windows', 'wine', 'win32', 'hearts', 'mshearts', 'cards', 'game'],
 			launch: (args) =>
@@ -2481,7 +2515,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 						title: 'Hearts',
 						exePath: 'WINDOWS/system32/mshearts.exe',
 						companionPaths: ['WINDOWS/system32/MFC42u.DLL'],
-						icon: gamesIcon,
+						icon: winxpIcon('applications-games.png'),
 						width: 680,
 						height: 520,
 					},
@@ -2493,7 +2527,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			name: '3D Pinball',
 			genericName: 'Pinball',
 			comment: '3D Pinball Space Cadet in vibeDOS Suite',
-			icon: gamesIcon,
+			icon: winxpIcon('input-gaming.png'),
 			categories: ['Wine', 'Game'],
 			keywords: ['windows', 'wine', 'win32', 'pinball', 'space', 'cadet', 'game'],
 			launch: (args) =>
@@ -2503,7 +2537,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 						id: 'winxp-pinball',
 						title: '3D Pinball',
 						exePath: 'Program Files/Windows NT/Pinball/PINBALL.EXE',
-						icon: gamesIcon,
+						icon: winxpIcon('input-gaming.png'),
 						width: 640,
 						height: 480,
 						cwd: 'C:\\Program Files\\Windows NT\\Pinball',
@@ -2564,6 +2598,8 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 		'win2k-freecell',
 		'win2k-notepad',
 		'win2k-calc',
+		'winxp-explorer',
+		'winxp-supermium',
 		'win2k-taskmgr',
 		'win2k-regedit',
 		'winxp-mspaint',

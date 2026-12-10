@@ -1,0 +1,816 @@
+/* GPU-accelerated Native DOM DWM & UxTheme Window Chrome */
+/* Scoped strictly under .w32-dwm-* for all 10 Windows visual style profiles. */
+
+.w32-dwm-win {
+	position: absolute;
+	top: 0;
+	left: 0;
+	display: flex;
+	flex-direction: column;
+	box-sizing: border-box;
+	user-select: none;
+	overflow: visible;
+	will-change: transform;
+	contain: layout style;
+	font-family: 'Segoe UI', 'Open Sans', Tahoma, sans-serif;
+	font-size: 12px;
+	line-height: 1.25;
+	color: #000000;
+}
+
+.w32-dwm-win * {
+	box-sizing: border-box;
+}
+
+.w32-dwm-win[data-minimized='true'],
+.w32-dwm-win[data-cloaked='true'] {
+	visibility: hidden;
+	pointer-events: none;
+	opacity: 0;
+}
+
+.w32-dwm-win[data-maximized='true'] {
+	border-radius: 0 !important;
+}
+
+.w32-dwm-win[data-nc-rendering='false'] .w32-dwm-titlebar {
+	display: none;
+}
+
+.w32-dwm-glass-sheet {
+	position: absolute;
+	inset: 0;
+	pointer-events: none;
+	border-radius: inherit;
+	opacity: 0;
+	z-index: 0;
+}
+
+.w32-dwm-win[data-blur-behind='true'] .w32-dwm-glass-sheet,
+.w32-dwm-win[data-glass-sheet='full'] .w32-dwm-glass-sheet,
+.w32-dwm-win[data-glass-sheet='margins'] .w32-dwm-glass-sheet {
+	opacity: 1;
+	backdrop-filter: blur(12px) saturate(1.45);
+	-webkit-backdrop-filter: blur(12px) saturate(1.45);
+	background: linear-gradient(
+		135deg,
+		rgba(255, 255, 255, 0.32) 0%,
+		rgba(180, 220, 255, 0.14) 50%,
+		rgba(255, 255, 255, 0.24) 100%
+	);
+}
+
+.w32-dwm-titlebar {
+	position: relative;
+	z-index: 2;
+	display: flex;
+	align-items: center;
+	gap: 5px;
+	height: var(--dwm-titlebar-h, 28px);
+	padding: 0 4px 0 6px;
+	flex: 0 0 auto;
+	cursor: default;
+}
+
+.w32-dwm-icon {
+	width: 16px;
+	height: 16px;
+	flex: 0 0 16px;
+	image-rendering: pixelated;
+	pointer-events: none;
+}
+
+.w32-dwm-title {
+	flex: 1 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	color: var(--dwm-custom-text, inherit);
+}
+
+.w32-dwm-controls {
+	display: flex;
+	align-items: center;
+	gap: 2px;
+	flex: 0 0 auto;
+}
+
+.w32-dwm-btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	padding: 0;
+	margin: 0;
+	border: 0;
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	line-height: 1;
+	cursor: default;
+	outline: none;
+}
+
+.w32-dwm-client {
+	position: relative;
+	z-index: 1;
+	flex: 1 1 auto;
+	min-height: 0;
+	overflow: hidden;
+	background: #ffffff;
+}
+
+.w32-dwm-win[data-glass-sheet='full'] .w32-dwm-client,
+.w32-dwm-win[data-blur-behind='true'] .w32-dwm-client {
+	background: transparent;
+}
+
+/* 8-direction resize handles */
+
+.w32-dwm-resize-handle {
+	position: absolute;
+	z-index: 4;
+}
+
+.w32-dwm-win[data-maximized='true'] .w32-dwm-resize-handle {
+	display: none;
+}
+
+.w32-dwm-resize-n {
+	top: -3px;
+	left: 6px;
+	right: 6px;
+	height: 6px;
+	cursor: ns-resize;
+}
+
+.w32-dwm-resize-s {
+	bottom: -3px;
+	left: 6px;
+	right: 6px;
+	height: 6px;
+	cursor: ns-resize;
+}
+
+.w32-dwm-resize-e {
+	top: 6px;
+	bottom: 6px;
+	right: -3px;
+	width: 6px;
+	cursor: ew-resize;
+}
+
+.w32-dwm-resize-w {
+	top: 6px;
+	bottom: 6px;
+	left: -3px;
+	width: 6px;
+	cursor: ew-resize;
+}
+
+.w32-dwm-resize-nw {
+	top: -4px;
+	left: -4px;
+	width: 10px;
+	height: 10px;
+	cursor: nwse-resize;
+}
+
+.w32-dwm-resize-ne {
+	top: -4px;
+	right: -4px;
+	width: 10px;
+	height: 10px;
+	cursor: nesw-resize;
+}
+
+.w32-dwm-resize-sw {
+	bottom: -4px;
+	left: -4px;
+	width: 10px;
+	height: 10px;
+	cursor: nesw-resize;
+}
+
+.w32-dwm-resize-se {
+	bottom: -4px;
+	right: -4px;
+	width: 10px;
+	height: 10px;
+	cursor: nwse-resize;
+}
+
+/* Live window thumbnail preview container (Aero peek & Alt+Tab) */
+
+.w32-dwm-thumbnail {
+	position: absolute;
+	top: 0;
+	left: 0;
+	border-radius: 5px;
+	overflow: hidden;
+	backdrop-filter: blur(12px) saturate(1.4);
+	-webkit-backdrop-filter: blur(12px) saturate(1.4);
+	background: rgba(235, 244, 252, 0.72);
+	border: 1px solid rgba(255, 255, 255, 0.75);
+	box-shadow: 0 6px 20px rgba(0, 0, 0, 0.38);
+	will-change: transform, opacity;
+}
+
+/* ========================================================================== */
+/* 1-3. Classic 95 / 98 / 2000                                                */
+/* ========================================================================== */
+
+.w32-dwm-win[data-dwm-style='classic95'],
+.w32-dwm-win[data-dwm-style='classic98'],
+.w32-dwm-win[data-dwm-style='classic2k'] {
+	padding: 3px;
+	border-radius: 0;
+	background: #c0c0c0;
+	border-top: 1px solid #dfdfdf;
+	border-left: 1px solid #dfdfdf;
+	border-right: 1px solid #000000;
+	border-bottom: 1px solid #000000;
+	box-shadow:
+		inset 1px 1px 0 #ffffff,
+		inset -1px -1px 0 #808080;
+	font-family: 'MS Sans Serif', 'Open Sans', Tahoma, sans-serif;
+	font-size: 11px;
+}
+
+.w32-dwm-win[data-dwm-style='classic2k'] {
+	background: #d4d0c8;
+	border-top-color: #eae6dd;
+	border-left-color: #eae6dd;
+	border-right-color: #404040;
+	border-bottom-color: #404040;
+	font-family: Tahoma, 'Open Sans', 'MS Sans Serif', sans-serif;
+}
+
+.w32-dwm-win[data-dwm-style='classic95'] .w32-dwm-titlebar {
+	height: 18px;
+	margin-bottom: 2px;
+	padding: 0 2px 0 4px;
+	background: var(--dwm-custom-caption, #000080);
+	color: #ffffff;
+	font-weight: 700;
+}
+
+.w32-dwm-win[data-dwm-style='classic95'][data-active='false'] .w32-dwm-titlebar {
+	background: #808080;
+	color: #c0c0c0;
+}
+
+.w32-dwm-win[data-dwm-style='classic98'] .w32-dwm-titlebar {
+	height: 19px;
+	margin-bottom: 2px;
+	padding: 0 2px 0 4px;
+	background: linear-gradient(90deg, #000080 0%, #1084d0 100%);
+	color: #ffffff;
+	font-weight: 700;
+}
+
+.w32-dwm-win[data-dwm-style='classic98'][data-active='false'] .w32-dwm-titlebar {
+	background: linear-gradient(90deg, #808080 0%, #b5b5b5 100%);
+	color: #d4d0c8;
+}
+
+.w32-dwm-win[data-dwm-style='classic2k'] .w32-dwm-titlebar {
+	height: 20px;
+	margin-bottom: 2px;
+	padding: 0 2px 0 4px;
+	background: linear-gradient(90deg, #0a246a 0%, #a6caf0 100%);
+	color: #ffffff;
+	font-weight: 700;
+}
+
+.w32-dwm-win[data-dwm-style='classic2k'][data-active='false'] .w32-dwm-titlebar {
+	background: linear-gradient(90deg, #808080 0%, #c0c0c0 100%);
+	color: #d4d0c8;
+}
+
+.w32-dwm-win[data-dwm-style='classic95'] .w32-dwm-btn,
+.w32-dwm-win[data-dwm-style='classic98'] .w32-dwm-btn,
+.w32-dwm-win[data-dwm-style='classic2k'] .w32-dwm-btn {
+	width: 16px;
+	height: 14px;
+	font-size: 10px;
+	font-weight: 700;
+	color: #000000;
+	background: #c0c0c0;
+	border-top: 1px solid #ffffff;
+	border-left: 1px solid #ffffff;
+	border-right: 1px solid #000000;
+	border-bottom: 1px solid #000000;
+	box-shadow: inset -1px -1px 0 #808080;
+}
+
+.w32-dwm-win[data-dwm-style='classic2k'] .w32-dwm-btn {
+	background: #d4d0c8;
+}
+
+.w32-dwm-win[data-dwm-style='classic95'] .w32-dwm-btn:active,
+.w32-dwm-win[data-dwm-style='classic98'] .w32-dwm-btn:active,
+.w32-dwm-win[data-dwm-style='classic2k'] .w32-dwm-btn:active {
+	border-top-color: #000000;
+	border-left-color: #000000;
+	border-right-color: #ffffff;
+	border-bottom-color: #ffffff;
+	box-shadow: inset 1px 1px 0 #808080;
+}
+
+/* ========================================================================== */
+/* 4-6. Windows XP Luna (Blue / Olive / Silver)                               */
+/* ========================================================================== */
+
+.w32-dwm-win[data-dwm-style='luna-blue'],
+.w32-dwm-win[data-dwm-style='luna-olive'],
+.w32-dwm-win[data-dwm-style='luna-silver'] {
+	padding: 0 3px 3px 3px;
+	border-radius: 8px 8px 0 0;
+	font-family: Tahoma, 'Open Sans', sans-serif;
+	font-size: 12px;
+	box-shadow: 0 4px 14px rgba(0, 0, 0, 0.36);
+}
+
+.w32-dwm-win[data-dwm-style='luna-blue'] {
+	background: #0054e3;
+	border: 1px solid #003c74;
+}
+
+.w32-dwm-win[data-dwm-style='luna-blue'][data-active='false'] {
+	background: #7a96df;
+	border-color: #6a82be;
+}
+
+.w32-dwm-win[data-dwm-style='luna-blue'] .w32-dwm-titlebar {
+	height: 28px;
+	padding: 0 4px 0 7px;
+	border-radius: 7px 7px 0 0;
+	background: linear-gradient(
+		180deg,
+		#3d95ff 0%,
+		#0a68f2 14%,
+		#0054e3 50%,
+		#0046c7 88%,
+		#0257e5 100%
+	);
+	color: #ffffff;
+	font-weight: 700;
+	text-shadow: 1px 1px 1px rgba(0, 26, 84, 0.85);
+}
+
+.w32-dwm-win[data-dwm-style='luna-blue'][data-active='false'] .w32-dwm-titlebar {
+	background: linear-gradient(180deg, #9db9eb 0%, #7a96df 55%, #758fd7 100%);
+	color: #d8e4f8;
+	text-shadow: none;
+}
+
+.w32-dwm-win[data-dwm-style='luna-olive'] {
+	background: #8ba169;
+	border: 1px solid #566440;
+}
+
+.w32-dwm-win[data-dwm-style='luna-olive'][data-active='false'] {
+	background: #c4cea8;
+	border-color: #9ba581;
+}
+
+.w32-dwm-win[data-dwm-style='luna-olive'] .w32-dwm-titlebar {
+	height: 28px;
+	padding: 0 4px 0 7px;
+	border-radius: 7px 7px 0 0;
+	background: linear-gradient(
+		180deg,
+		#c8d6a6 0%,
+		#9cb279 18%,
+		#8ba169 55%,
+		#7b9158 88%,
+		#8ba169 100%
+	);
+	color: #ffffff;
+	font-weight: 700;
+	text-shadow: 1px 1px 1px rgba(56, 68, 34, 0.8);
+}
+
+.w32-dwm-win[data-dwm-style='luna-olive'][data-active='false'] .w32-dwm-titlebar {
+	background: linear-gradient(180deg, #dde3cc 0%, #c4cea8 60%, #b9c49d 100%);
+	color: #f2f5e8;
+	text-shadow: none;
+}
+
+.w32-dwm-win[data-dwm-style='luna-silver'] {
+	background: #a6a8bc;
+	border: 1px solid #6e7080;
+}
+
+.w32-dwm-win[data-dwm-style='luna-silver'][data-active='false'] {
+	background: #cfd1dc;
+	border-color: #a6a8b5;
+}
+
+.w32-dwm-win[data-dwm-style='luna-silver'] .w32-dwm-titlebar {
+	height: 28px;
+	padding: 0 4px 0 7px;
+	border-radius: 7px 7px 0 0;
+	background: linear-gradient(
+		180deg,
+		#f4f5fa 0%,
+		#d6d8e4 24%,
+		#b4b6c8 62%,
+		#9fa1b5 90%,
+		#b8bacb 100%
+	);
+	color: #222430;
+	font-weight: 700;
+	text-shadow: 0 1px 0 rgba(255, 255, 255, 0.75);
+}
+
+.w32-dwm-win[data-dwm-style='luna-blue'] .w32-dwm-btn,
+.w32-dwm-win[data-dwm-style='luna-olive'] .w32-dwm-btn,
+.w32-dwm-win[data-dwm-style='luna-silver'] .w32-dwm-btn {
+	width: 21px;
+	height: 21px;
+	border-radius: 3px;
+	border: 1px solid rgba(255, 255, 255, 0.75);
+	background: linear-gradient(180deg, #5ea4ff 0%, #1d6cf0 50%, #0d4ec9 100%);
+	color: #ffffff;
+	font-size: 11px;
+	font-weight: 700;
+	box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.5);
+}
+
+.w32-dwm-win[data-dwm-style='luna-olive'] .w32-dwm-btn {
+	background: linear-gradient(180deg, #cad8a7 0%, #8ea46b 55%, #71874f 100%);
+}
+
+.w32-dwm-win[data-dwm-style='luna-silver'] .w32-dwm-btn {
+	background: linear-gradient(180deg, #ffffff 0%, #d4d6e2 55%, #b2b4c4 100%);
+	color: #2c2f3f;
+	border-color: #7c7f92;
+}
+
+.w32-dwm-win[data-dwm-style='luna-blue'] .w32-dwm-btn-close,
+.w32-dwm-win[data-dwm-style='luna-olive'] .w32-dwm-btn-close,
+.w32-dwm-win[data-dwm-style='luna-silver'] .w32-dwm-btn-close {
+	background: linear-gradient(180deg, #f38462 0%, #e1522b 52%, #b92d14 100%);
+	color: #ffffff;
+	border-color: rgba(255, 255, 255, 0.8);
+}
+
+.w32-dwm-win[data-dwm-style='luna-blue'] .w32-dwm-btn:hover,
+.w32-dwm-win[data-dwm-style='luna-olive'] .w32-dwm-btn:hover,
+.w32-dwm-win[data-dwm-style='luna-silver'] .w32-dwm-btn:hover {
+	filter: brightness(1.12);
+}
+
+/* ========================================================================== */
+/* 7. Windows 7 Aero Glass                                                    */
+/* ========================================================================== */
+
+.w32-dwm-win[data-dwm-style='aero-glass'] {
+	padding: 0 8px 8px 8px;
+	border-radius: 6px;
+	border: 1px solid rgba(255, 255, 255, 0.65);
+	backdrop-filter: blur(12px) saturate(1.45);
+	-webkit-backdrop-filter: blur(12px) saturate(1.45);
+	background:
+		linear-gradient(
+			125deg,
+			rgba(255, 255, 255, 0.44) 0%,
+			rgba(255, 255, 255, 0.14) 24%,
+			rgba(255, 255, 255, 0.04) 48%,
+			rgba(255, 255, 255, 0.24) 64%,
+			rgba(255, 255, 255, 0.06) 100%
+		),
+		var(--dwm-colorization, rgba(116, 184, 252, 0.56));
+	box-shadow:
+		inset 0 0 0 1px rgba(0, 0, 0, 0.45),
+		0 0 0 1px rgba(0, 0, 0, 0.45),
+		0 10px 28px rgba(0, 0, 0, 0.42);
+	font-family: 'Segoe UI', 'Open Sans', Tahoma, sans-serif;
+	font-size: 12px;
+}
+
+.w32-dwm-win[data-dwm-style='aero-glass'][data-active='false'] {
+	background:
+		linear-gradient(125deg, rgba(255, 255, 255, 0.36) 0%, rgba(255, 255, 255, 0.12) 100%),
+		rgba(195, 214, 232, 0.45);
+	box-shadow:
+		inset 0 0 0 1px rgba(0, 0, 0, 0.3),
+		0 0 0 1px rgba(0, 0, 0, 0.32),
+		0 6px 16px rgba(0, 0, 0, 0.24);
+}
+
+.w32-dwm-win[data-dwm-style='aero-glass'] .w32-dwm-titlebar {
+	height: 28px;
+	padding: 0 0 0 2px;
+	color: #000000;
+	text-shadow:
+		0 0 8px rgba(255, 255, 255, 0.95),
+		0 0 12px rgba(255, 255, 255, 0.85);
+}
+
+.w32-dwm-win[data-dwm-style='aero-glass'] .w32-dwm-controls {
+	position: absolute;
+	top: 0;
+	right: -2px;
+	align-self: flex-start;
+	gap: 0;
+	border: 1px solid rgba(36, 56, 76, 0.62);
+	border-top: 0;
+	border-radius: 0 0 5px 5px;
+	overflow: hidden;
+	box-shadow: 0 1px 0 rgba(255, 255, 255, 0.55);
+}
+
+.w32-dwm-win[data-dwm-style='aero-glass'] .w32-dwm-btn {
+	height: 18px;
+	color: #ffffff;
+	font-size: 11px;
+	font-weight: 700;
+	text-shadow: 0 1px 2px rgba(0, 0, 0, 0.65);
+	border-right: 1px solid rgba(36, 56, 76, 0.45);
+	background: linear-gradient(
+		180deg,
+		rgba(255, 255, 255, 0.48) 0%,
+		rgba(255, 255, 255, 0.16) 49%,
+		rgba(16, 42, 72, 0.24) 50%,
+		rgba(180, 224, 255, 0.28) 100%
+	);
+}
+
+.w32-dwm-win[data-dwm-style='aero-glass'] .w32-dwm-btn-min {
+	width: 29px;
+}
+
+.w32-dwm-win[data-dwm-style='aero-glass'] .w32-dwm-btn-max {
+	width: 27px;
+}
+
+.w32-dwm-win[data-dwm-style='aero-glass'] .w32-dwm-btn:hover {
+	background: linear-gradient(
+		180deg,
+		rgba(218, 242, 255, 0.9) 0%,
+		rgba(116, 200, 252, 0.72) 49%,
+		rgba(36, 134, 214, 0.8) 50%,
+		rgba(128, 224, 255, 0.85) 100%
+	);
+	box-shadow: 0 0 10px rgba(94, 200, 255, 0.85);
+}
+
+.w32-dwm-win[data-dwm-style='aero-glass'] .w32-dwm-btn-close {
+	width: 47px;
+	border-right: 0;
+	background: linear-gradient(
+		180deg,
+		#ee998e 0%,
+		#d6584b 49%,
+		#c73832 50%,
+		#b7271c 100%
+	);
+}
+
+.w32-dwm-win[data-dwm-style='aero-glass'] .w32-dwm-btn-close:hover {
+	background: linear-gradient(
+		180deg,
+		#ffb7ad 0%,
+		#f35c47 49%,
+		#e04343 50%,
+		#cf1f0e 100%
+	);
+	box-shadow: 0 0 12px rgba(224, 67, 67, 0.92);
+}
+
+.w32-dwm-win[data-dwm-style='aero-glass'] .w32-dwm-client {
+	border: 1px solid rgba(0, 0, 0, 0.45);
+	box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.65);
+}
+
+/* ========================================================================== */
+/* 8. Windows 8.1 Flat Metro                                                  */
+/* ========================================================================== */
+
+.w32-dwm-win[data-dwm-style='metro-81'] {
+	padding: 0 8px 8px 8px;
+	border-radius: 0;
+	background: var(--dwm-custom-border, #5ba5e5);
+	border: 1px solid #3c86c6;
+	box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25);
+	font-family: 'Segoe UI', 'Open Sans', sans-serif;
+	font-size: 12px;
+}
+
+.w32-dwm-win[data-dwm-style='metro-81'][data-active='false'] {
+	background: #ebebeb;
+	border-color: #c8c8c8;
+}
+
+.w32-dwm-win[data-dwm-style='metro-81'] .w32-dwm-titlebar {
+	height: 30px;
+	padding: 0 0 0 2px;
+	background: var(--dwm-custom-caption, #5ba5e5);
+	color: #000000;
+}
+
+.w32-dwm-win[data-dwm-style='metro-81'] .w32-dwm-title {
+	text-align: center;
+	padding-right: 102px;
+}
+
+.w32-dwm-win[data-dwm-style='metro-81'][data-active='false'] .w32-dwm-titlebar {
+	background: #ebebeb;
+	color: #666666;
+}
+
+.w32-dwm-win[data-dwm-style='metro-81'] .w32-dwm-controls {
+	position: absolute;
+	top: 0;
+	right: 0;
+	gap: 0;
+}
+
+.w32-dwm-win[data-dwm-style='metro-81'] .w32-dwm-btn {
+	width: 28px;
+	height: 20px;
+	color: #000000;
+	font-size: 12px;
+}
+
+.w32-dwm-win[data-dwm-style='metro-81'] .w32-dwm-btn:hover {
+	background: rgba(0, 0, 0, 0.12);
+}
+
+.w32-dwm-win[data-dwm-style='metro-81'] .w32-dwm-btn-close {
+	width: 45px;
+	height: 20px;
+	background: #c75050;
+	color: #ffffff;
+}
+
+.w32-dwm-win[data-dwm-style='metro-81'] .w32-dwm-btn-close:hover {
+	background: #e04343;
+}
+
+/* ========================================================================== */
+/* 9. Windows 10 Fluent / Acrylic                                             */
+/* ========================================================================== */
+
+.w32-dwm-win[data-dwm-style='fluent-10'] {
+	border-radius: 0;
+	background: #ffffff;
+	border: 1px solid var(--dwm-custom-border, #0078d7);
+	box-shadow: 0 8px 26px rgba(0, 0, 0, 0.26);
+	font-family: 'Segoe UI', 'Open Sans', sans-serif;
+	font-size: 12px;
+}
+
+.w32-dwm-win[data-dwm-style='fluent-10'][data-active='false'] {
+	border-color: #aaaaaa;
+	box-shadow: 0 4px 12px rgba(0, 0, 0, 0.14);
+}
+
+.w32-dwm-win[data-dwm-style='fluent-10'][data-backdrop='3'],
+.w32-dwm-win[data-dwm-style='fluent-10'][data-blur-behind='true'] {
+	background: rgba(255, 255, 255, 0.78);
+	backdrop-filter: blur(20px) saturate(1.25);
+	-webkit-backdrop-filter: blur(20px) saturate(1.25);
+}
+
+.w32-dwm-win[data-dwm-style='fluent-10'] .w32-dwm-titlebar {
+	height: 31px;
+	padding: 0 0 0 10px;
+	background: var(--dwm-custom-caption, #ffffff);
+	color: #000000;
+}
+
+.w32-dwm-win[data-dwm-style='fluent-10'] .w32-dwm-title {
+	text-align: left;
+}
+
+.w32-dwm-win[data-dwm-style='fluent-10'] .w32-dwm-controls {
+	gap: 0;
+	height: 100%;
+}
+
+.w32-dwm-win[data-dwm-style='fluent-10'] .w32-dwm-btn {
+	width: 46px;
+	height: 31px;
+	color: #000000;
+	font-size: 12px;
+}
+
+.w32-dwm-win[data-dwm-style='fluent-10'] .w32-dwm-btn:hover {
+	background: #e5e5e5;
+}
+
+.w32-dwm-win[data-dwm-style='fluent-10'] .w32-dwm-btn-close:hover {
+	background: #e81123;
+	color: #ffffff;
+}
+
+.w32-dwm-win[data-dwm-style='fluent-10'][data-dark-mode='true'] {
+	background: #1f1f1f;
+	color: #ffffff;
+	border-color: var(--dwm-custom-border, #3a3a3a);
+}
+
+.w32-dwm-win[data-dwm-style='fluent-10'][data-dark-mode='true'] .w32-dwm-titlebar {
+	background: var(--dwm-custom-caption, #1f1f1f);
+	color: #ffffff;
+}
+
+.w32-dwm-win[data-dwm-style='fluent-10'][data-dark-mode='true'] .w32-dwm-btn {
+	color: #ffffff;
+}
+
+.w32-dwm-win[data-dwm-style='fluent-10'][data-dark-mode='true'] .w32-dwm-btn:hover {
+	background: #333333;
+}
+
+.w32-dwm-win[data-dwm-style='fluent-10'][data-dark-mode='true'] .w32-dwm-client {
+	background: #191919;
+}
+
+/* ========================================================================== */
+/* 10. Windows 11 Rounded 8px Mica                                            */
+/* ========================================================================== */
+
+.w32-dwm-win[data-dwm-style='mica-11'] {
+	border-radius: 8px;
+	overflow: hidden;
+	background: rgba(243, 243, 243, 0.88);
+	backdrop-filter: blur(24px) saturate(1.3);
+	-webkit-backdrop-filter: blur(24px) saturate(1.3);
+	border: 1px solid var(--dwm-custom-border, rgba(0, 0, 0, 0.14));
+	box-shadow:
+		0 32px 64px rgba(0, 0, 0, 0.28),
+		0 8px 20px rgba(0, 0, 0, 0.16),
+		0 2px 6px rgba(0, 0, 0, 0.1);
+	font-family: 'Segoe UI Variable', 'Segoe UI', 'Open Sans', sans-serif;
+	font-size: 12px;
+	color: #1a1a1a;
+}
+
+.w32-dwm-win[data-dwm-style='mica-11'][data-corner-pref='1'] {
+	border-radius: 0;
+}
+
+.w32-dwm-win[data-dwm-style='mica-11'][data-corner-pref='3'] {
+	border-radius: 4px;
+}
+
+.w32-dwm-win[data-dwm-style='mica-11'] .w32-dwm-titlebar {
+	height: 32px;
+	padding: 0 0 0 12px;
+	background: var(--dwm-custom-caption, transparent);
+	color: #1a1a1a;
+}
+
+.w32-dwm-win[data-dwm-style='mica-11'][data-active='false'] .w32-dwm-titlebar {
+	color: #707070;
+}
+
+.w32-dwm-win[data-dwm-style='mica-11'] .w32-dwm-controls {
+	gap: 0;
+	height: 100%;
+}
+
+.w32-dwm-win[data-dwm-style='mica-11'] .w32-dwm-btn {
+	width: 46px;
+	height: 32px;
+	color: inherit;
+	font-size: 12px;
+	transition: background-color 110ms ease, color 110ms ease;
+}
+
+.w32-dwm-win[data-dwm-style='mica-11'] .w32-dwm-btn:hover {
+	background: rgba(0, 0, 0, 0.06);
+}
+
+.w32-dwm-win[data-dwm-style='mica-11'] .w32-dwm-btn-close:hover {
+	background: #c42b1c;
+	color: #ffffff;
+}
+
+.w32-dwm-win[data-dwm-style='mica-11'][data-dark-mode='true'] {
+	background: rgba(32, 32, 32, 0.88);
+	color: #ffffff;
+	border-color: var(--dwm-custom-border, rgba(255, 255, 255, 0.12));
+}
+
+.w32-dwm-win[data-dwm-style='mica-11'][data-dark-mode='true'] .w32-dwm-titlebar {
+	color: #ffffff;
+}
+
+.w32-dwm-win[data-dwm-style='mica-11'][data-dark-mode='true'] .w32-dwm-btn:hover {
+	background: rgba(255, 255, 255, 0.08);
+}
+
+.w32-dwm-win[data-dwm-style='mica-11'][data-dark-mode='true'] .w32-dwm-btn-close:hover {
+	background: #c42b1c;
+	color: #ffffff;
+}
+
+.w32-dwm-win[data-dwm-style='mica-11'][data-dark-mode='true'] .w32-dwm-client {
+	background: #202020;
+}

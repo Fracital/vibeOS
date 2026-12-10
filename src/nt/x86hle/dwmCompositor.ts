@@ -1,0 +1,2778 @@
+// Clean-room, GPU-accelerated Native DOM Desktop Window Manager (DWM) and
+// UxTheme Visual Style Engine for kernel-less Win32 desktop sessions.
+// Replaces slow software dwm.exe + uxtheme.dll chrome compositing with the
+// browser's 60 Hz GPU compositor while keeping a software RGBA fallback for
+// Win32 apps calling uxtheme!DrawThemeBackground into a GdiSurface.
+
+import type { GdiRect, GdiSurface } from './gdi';
+
+export type DwmStyleProfile =
+	| 'classic95'
+	| 'classic98'
+	| 'classic2k'
+	| 'luna-blue'
+	| 'luna-olive'
+	| 'luna-silver'
+	| 'aero-glass'
+	| 'metro-81'
+	| 'fluent-10'
+	| 'mica-11';
+
+export const DWM_STYLE_PROFILES: readonly DwmStyleProfile[] = [
+	'classic95',
+	'classic98',
+	'classic2k',
+	'luna-blue',
+	'luna-olive',
+	'luna-silver',
+	'aero-glass',
+	'metro-81',
+	'fluent-10',
+	'mica-11',
+];
+
+export type UxThemeClass =
+	| 'BUTTON'
+	| 'EDIT'
+	| 'TAB'
+	| 'TRACKBAR'
+	| 'PROGRESS'
+	| 'SCROLLBAR'
+	| 'LISTVIEW'
+	| 'TREEVIEW'
+	| 'TOOLBAR'
+	| 'HEADER'
+	| 'STATUS'
+	| 'WINDOW';
+
+export const UXTHEME_CLASSES: readonly UxThemeClass[] = [
+	'BUTTON',
+	'EDIT',
+	'TAB',
+	'TRACKBAR',
+	'PROGRESS',
+	'SCROLLBAR',
+	'LISTVIEW',
+	'TREEVIEW',
+	'TOOLBAR',
+	'HEADER',
+	'STATUS',
+	'WINDOW',
+];
+
+// Win32 HRESULT codes returned by dwmapi.dll entry points
+export const S_OK = 0x0000_0000;
+export const E_HANDLE = 0x8007_0006;
+export const E_INVALIDARG = 0x8007_0057;
+export const DWM_E_COMPOSITIONDISABLED = 0x8026_3001;
+
+// DwmSetWindowAttribute / DwmGetWindowAttribute identifiers
+export const DWMWA_NCRENDERING_ENABLED = 1;
+export const DWMWA_NCRENDERING_POLICY = 2;
+export const DWMWA_TRANSITIONS_FORCEDISABLED = 3;
+export const DWMWA_ALLOW_NCPAINT = 4;
+export const DWMWA_CAPTION_BUTTON_BOUNDS = 5;
+export const DWMWA_NONCLIENT_RTL_LAYOUT = 6;
+export const DWMWA_FORCE_ICONIC_REPRESENTATION = 7;
+export const DWMWA_FLIP3D_POLICY = 8;
+export const DWMWA_EXTENDED_FRAME_BOUNDS = 9;
+export const DWMWA_HAS_ICONIC_BITMAP = 10;
+export const DWMWA_DISALLOW_PEEK = 11;
+export const DWMWA_EXCLUDED_FROM_PEEK = 12;
+export const DWMWA_CLOAK = 13;
+export const DWMWA_CLOAKED = 14;
+export const DWMWA_FREEZE_REPRESENTATION = 15;
+export const DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1 = 19;
+export const DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
+export const DWMWA_WINDOW_CORNER_PREFERENCE = 33;
+export const DWMWA_BORDER_COLOR = 34;
+export const DWMWA_CAPTION_COLOR = 35;
+export const DWMWA_TEXT_COLOR = 36;
+export const DWMWA_VISIBLE_FRAME_BORDER_THICKNESS = 37;
+export const DWMWA_SYSTEMBACKDROP_TYPE = 38;
+export const DWMWA_MICA_EFFECT = 1029;
+
+// DWMWA_WINDOW_CORNER_PREFERENCE values
+export const DWMWCP_DEFAULT = 0;
+export const DWMWCP_DONOTROUND = 1;
+export const DWMWCP_ROUND = 2;
+export const DWMWCP_ROUNDSMALL = 3;
+
+export type DwmWindowCornerPreference = 0 | 1 | 2 | 3;
+
+// DWMWA_SYSTEMBACKDROP_TYPE values
+export const DWMSBT_AUTO = 0;
+export const DWMSBT_NONE = 1;
+export const DWMSBT_MAINWINDOW = 2;
+export const DWMSBT_TRANSIENTWINDOW = 3;
+export const DWMSBT_TABBEDWINDOW = 4;
+
+export type DwmSystemBackdropType = 0 | 1 | 2 | 3 | 4;
+
+// DWM_BLURBEHIND flags
+export const DWM_BB_ENABLE = 0x0000_0001;
+export const DWM_BB_BLURREGION = 0x0000_0002;
+export const DWM_BB_TRANSITIONONMAXIMIZED = 0x0000_0004;
+
+// DWM_THUMBNAIL_PROPERTIES flags
+export const DWM_TNP_RECTDESTINATION = 0x0000_0001;
+export const DWM_TNP_RECTSOURCE = 0x0000_0002;
+export const DWM_TNP_OPACITY = 0x0000_0004;
+export const DWM_TNP_VISIBLE = 0x0000_0008;
+export const DWM_TNP_SOURCECLIENTAREAONLY = 0x0000_0010;
+
+// Common UxTheme part and state IDs (vssym32.h)
+export const BP_PUSHBUTTON = 1;
+export const BP_RADIOBUTTON = 2;
+export const BP_CHECKBOX = 3;
+export const BP_GROUPBOX = 4;
+
+export const PBS_NORMAL = 1;
+export const PBS_HOT = 2;
+export const PBS_PRESSED = 3;
+export const PBS_DISABLED = 4;
+export const PBS_DEFAULTED = 5;
+
+export const CBS_UNCHECKEDNORMAL = 1;
+export const CBS_UNCHECKEDHOT = 2;
+export const CBS_UNCHECKEDPRESSED = 3;
+export const CBS_UNCHECKEDDISABLED = 4;
+export const CBS_CHECKEDNORMAL = 5;
+export const CBS_CHECKEDHOT = 6;
+export const CBS_CHECKEDPRESSED = 7;
+export const CBS_CHECKEDDISABLED = 8;
+
+export const EP_EDITTEXT = 1;
+export const ETS_NORMAL = 1;
+export const ETS_HOT = 2;
+export const ETS_SELECTED = 3;
+export const ETS_DISABLED = 4;
+export const ETS_FOCUSED = 5;
+export const ETS_READONLY = 6;
+
+export const TABP_TABITEM = 1;
+export const TABP_TABITEMLEFTEDGE = 2;
+export const TABP_TABITEMRIGHTEDGE = 3;
+export const TABP_PANE = 9;
+export const TIS_NORMAL = 1;
+export const TIS_HOT = 2;
+export const TIS_SELECTED = 3;
+export const TIS_DISABLED = 4;
+
+export const TKP_TRACK = 1;
+export const TKP_TRACKVERT = 2;
+export const TKP_THUMB = 3;
+export const TKP_THUMBBOTTOM = 4;
+
+export const PP_BAR = 1;
+export const PP_BARVERT = 2;
+export const PP_CHUNK = 3;
+export const PP_CHUNKVERT = 4;
+export const PP_FILL = 5;
+export const PP_TRANSPARENTBAR = 11;
+
+export const SBP_ARROWBTN = 1;
+export const SBP_THUMBBTNHORZ = 2;
+export const SBP_THUMBBTNVERT = 3;
+export const SBP_LOWERTRACKHORZ = 4;
+export const SBP_UPPERTRACKHORZ = 5;
+export const SBP_LOWERTRACKVERT = 6;
+export const SBP_UPPERTRACKVERT = 7;
+
+export const LVP_LISTITEM = 1;
+export const LVP_LISTGROUP = 6;
+export const LISS_NORMAL = 1;
+export const LISS_HOT = 2;
+export const LISS_SELECTED = 3;
+export const LISS_DISABLED = 4;
+export const LISS_SELECTEDNOTFOCUS = 5;
+
+export const TVP_TREEITEM = 1;
+export const TVP_GLYPH = 2;
+export const TREIS_NORMAL = 1;
+export const TREIS_HOT = 2;
+export const TREIS_SELECTED = 3;
+export const GLPS_CLOSED = 1;
+export const GLPS_OPENED = 2;
+
+export const TP_BUTTON = 1;
+export const TP_DROPDOWNBUTTON = 2;
+export const TP_SEPARATOR = 5;
+export const TS_NORMAL = 1;
+export const TS_HOT = 2;
+export const TS_PRESSED = 3;
+export const TS_DISABLED = 4;
+export const TS_CHECKED = 5;
+
+export const HP_HEADERITEM = 1;
+export const HIS_NORMAL = 1;
+export const HIS_HOT = 2;
+export const HIS_PRESSED = 3;
+
+export const SP_PANE = 1;
+export const SP_GRIPPERPANE = 2;
+export const SP_GRIPPER = 3;
+
+export const WP_CAPTION = 1;
+export const WP_SMALLCAPTION = 2;
+export const WP_FRAMELEFT = 7;
+export const WP_FRAMERIGHT = 8;
+export const WP_FRAMEBOTTOM = 9;
+export const WP_MINBUTTON = 15;
+export const WP_MAXBUTTON = 17;
+export const WP_CLOSEBUTTON = 18;
+
+export interface DwmMargins {
+	left: number;
+	right: number;
+	top: number;
+	bottom: number;
+}
+
+export interface DwmBlurBehind {
+	flags: number;
+	enable: boolean;
+	hRgnBlur?: number;
+	transitionOnMaximized?: boolean;
+}
+
+export interface DwmThumbnailProperties {
+	flags: number;
+	rcDestination?: GdiRect;
+	rcSource?: GdiRect;
+	opacity?: number;
+	visible?: boolean;
+	sourceClientAreaOnly?: boolean;
+}
+
+export interface DwmThumbnailRecord {
+	handle: number;
+	hwndDestination: number;
+	hwndSource: number;
+	destination: GdiRect;
+	source: GdiRect | null;
+	opacity: number;
+	visible: boolean;
+	sourceClientAreaOnly: boolean;
+	element: HTMLElement | null;
+}
+
+export interface DwmUnsignedRatio {
+	uiNumerator: number;
+	uiDenominator: number;
+}
+
+export interface DwmTimingInfo {
+	cbSize: number;
+	rateRefresh: DwmUnsignedRatio;
+	qpcRefreshPeriod: bigint;
+	rateCompose: DwmUnsignedRatio;
+	qpcVBlank: bigint;
+	cRefresh: bigint;
+	cDXRefresh: number;
+	qpcCompose: bigint;
+	cFrame: bigint;
+	cDXPresent: number;
+	cRefreshFrame: bigint;
+	cFrameSubmitted: bigint;
+	cDXPresentSubmitted: number;
+	cFrameConfirmed: bigint;
+	cDXPresentConfirmed: number;
+	cRefreshConfirmed: bigint;
+	cDXRefreshConfirmed: number;
+	cFramesLate: bigint;
+	cFramesOutstanding: number;
+	cFrameDisplayed: bigint;
+	qpcFrameDisplayed: bigint;
+	cRefreshFrameDisplayed: bigint;
+	cFrameComplete: bigint;
+	qpcFrameComplete: bigint;
+	cFramePending: bigint;
+	qpcFramePending: bigint;
+	cFramesDisplayed: bigint;
+	cFramesComplete: bigint;
+	cFramesPending: bigint;
+	cFramesAvailable: bigint;
+	cFramesDropped: bigint;
+	cFramesMissed: bigint;
+	cRefreshNextDisplayed: bigint;
+	cRefreshNextPresented: bigint;
+	cRefreshesDisplayed: bigint;
+	cRefreshesPresented: bigint;
+	cRefreshStarted: bigint;
+	cPixelsReceived: bigint;
+	cPixelsDrawn: bigint;
+	cBuffersEmpty: bigint;
+}
+
+export type DwmWindowAction = 'minimize' | 'maximize' | 'restore' | 'close';
+
+export interface DwmWindowSurface {
+	hwnd: number;
+	title: string;
+	iconUrl: string;
+	x: number;
+	y: number;
+	width: number;
+	height: number;
+	zIndex: number;
+	active: boolean;
+	minimized: boolean;
+	maximized: boolean;
+	glassMargins: DwmMargins;
+	blurBehind: boolean;
+	blurTransitionOnMaximized: boolean;
+	cornerPreference: DwmWindowCornerPreference;
+	darkMode: boolean;
+	ncRenderingEnabled: boolean;
+	cloak: boolean;
+	backdropType: DwmSystemBackdropType;
+	borderColor: number | null;
+	captionColor: number | null;
+	textColor: number | null;
+	resizable: boolean;
+	minimizable: boolean;
+	maximizable: boolean;
+	styleProfile?: DwmStyleProfile;
+	clientCanvas?: HTMLCanvasElement | null;
+	clientSlot?: HTMLElement | null;
+	frameElement?: HTMLElement | null;
+}
+
+export interface DwmCompositorOptions {
+	container?: HTMLElement | null;
+	documentRef?: Document | null;
+	profile?: DwmStyleProfile;
+	refreshHz?: number;
+	colorizationColor?: number;
+	opaqueBlend?: boolean;
+	onWindowAction?: (hwnd: number, action: DwmWindowAction) => void;
+	onWindowMove?: (hwnd: number, x: number, y: number) => void;
+	onWindowResize?: (hwnd: number, x: number, y: number, width: number, height: number) => void;
+	onWindowFocus?: (hwnd: number) => void;
+}
+
+export interface UxThemePalette {
+	COLOR_ACTIVECAPTION: string;
+	COLOR_GRADIENTACTIVECAPTION: string;
+	COLOR_INACTIVECAPTION: string;
+	COLOR_GRADIENTINACTIVECAPTION: string;
+	COLOR_CAPTIONTEXT: string;
+	COLOR_INACTIVECAPTIONTEXT: string;
+	COLOR_3DFACE: string;
+	COLOR_3DHILIGHT: string;
+	COLOR_3DSHADOW: string;
+	COLOR_3DDKSHADOW: string;
+	COLOR_3DLIGHT: string;
+	COLOR_BTNTEXT: string;
+	COLOR_WINDOW: string;
+	COLOR_WINDOWTEXT: string;
+	COLOR_WINDOWFRAME: string;
+	COLOR_HIGHLIGHT: string;
+	COLOR_HIGHLIGHTTEXT: string;
+	COLOR_GRAYTEXT: string;
+	COLOR_DESKTOP: string;
+	accent: string;
+	accentLight: string;
+	accentDark: string;
+	closeButtonBg: string;
+	closeButtonHoverBg: string;
+	progressTrack: string;
+	progressFill: string;
+	progressFillTop: string;
+	buttonTop: string;
+	buttonBottom: string;
+	buttonHotTop: string;
+	buttonHotBottom: string;
+	buttonPressedTop: string;
+	buttonPressedBottom: string;
+	buttonBorder: string;
+	buttonHotBorder: string;
+}
+
+export interface UxThemeMetrics {
+	profile: DwmStyleProfile;
+	displayName: string;
+	compositionEnabled: boolean;
+	titlebarHeight: number;
+	borderWidth: number;
+	captionButtonWidth: number;
+	captionButtonHeight: number;
+	closeButtonWidth: number;
+	cornerRadius: number;
+	controlCornerRadius: number;
+	fontFamily: string;
+	fontSizePx: number;
+	fontWeight: number;
+	backdropBlurPx: number;
+	defaultColorizationArgb: number;
+	palette: UxThemePalette;
+}
+
+const QPC_FREQUENCY = 10_000_000n;
+
+// Map kernel-less Windows session identifiers to their authentic visual style.
+export function getDefaultDwmProfileForOs(osProfile: string): DwmStyleProfile {
+	switch (osProfile.toLowerCase()) {
+		case 'win95':
+			return 'classic95';
+		case 'win98':
+		case 'winme':
+			return 'classic98';
+		case 'winnt4':
+		case 'win2k':
+			return 'classic2k';
+		case 'winxp':
+			return 'luna-blue';
+		case 'win7':
+			return 'aero-glass';
+		case 'win81':
+			return 'metro-81';
+		case 'win10':
+			return 'fluent-10';
+		case 'win11':
+			return 'mica-11';
+		default:
+			return 'aero-glass';
+	}
+}
+
+const THEME_METRICS_TABLE: Record<DwmStyleProfile, UxThemeMetrics> = {
+	classic95: {
+		profile: 'classic95',
+		displayName: 'Windows 95 Classic',
+		compositionEnabled: false,
+		titlebarHeight: 18,
+		borderWidth: 3,
+		captionButtonWidth: 16,
+		captionButtonHeight: 14,
+		closeButtonWidth: 16,
+		cornerRadius: 0,
+		controlCornerRadius: 0,
+		fontFamily: "'MS Sans Serif', 'Open Sans', Tahoma, sans-serif",
+		fontSizePx: 11,
+		fontWeight: 700,
+		backdropBlurPx: 0,
+		defaultColorizationArgb: 0xff00_0080,
+		palette: {
+			COLOR_ACTIVECAPTION: '#000080',
+			COLOR_GRADIENTACTIVECAPTION: '#000080',
+			COLOR_INACTIVECAPTION: '#808080',
+			COLOR_GRADIENTINACTIVECAPTION: '#808080',
+			COLOR_CAPTIONTEXT: '#FFFFFF',
+			COLOR_INACTIVECAPTIONTEXT: '#C0C0C0',
+			COLOR_3DFACE: '#C0C0C0',
+			COLOR_3DHILIGHT: '#FFFFFF',
+			COLOR_3DSHADOW: '#808080',
+			COLOR_3DDKSHADOW: '#000000',
+			COLOR_3DLIGHT: '#DFDFDF',
+			COLOR_BTNTEXT: '#000000',
+			COLOR_WINDOW: '#FFFFFF',
+			COLOR_WINDOWTEXT: '#000000',
+			COLOR_WINDOWFRAME: '#000000',
+			COLOR_HIGHLIGHT: '#000080',
+			COLOR_HIGHLIGHTTEXT: '#FFFFFF',
+			COLOR_GRAYTEXT: '#808080',
+			COLOR_DESKTOP: '#008080',
+			accent: '#000080',
+			accentLight: '#1084D0',
+			accentDark: '#000055',
+			closeButtonBg: '#C0C0C0',
+			closeButtonHoverBg: '#C0C0C0',
+			progressTrack: '#C0C0C0',
+			progressFill: '#000080',
+			progressFillTop: '#000080',
+			buttonTop: '#C0C0C0',
+			buttonBottom: '#C0C0C0',
+			buttonHotTop: '#C8C8C8',
+			buttonHotBottom: '#C8C8C8',
+			buttonPressedTop: '#B8B8B8',
+			buttonPressedBottom: '#B8B8B8',
+			buttonBorder: '#000000',
+			buttonHotBorder: '#000000',
+		},
+	},
+	classic98: {
+		profile: 'classic98',
+		displayName: 'Windows 98 Classic',
+		compositionEnabled: false,
+		titlebarHeight: 19,
+		borderWidth: 3,
+		captionButtonWidth: 16,
+		captionButtonHeight: 14,
+		closeButtonWidth: 16,
+		cornerRadius: 0,
+		controlCornerRadius: 0,
+		fontFamily: "'MS Sans Serif', 'Open Sans', Tahoma, sans-serif",
+		fontSizePx: 11,
+		fontWeight: 700,
+		backdropBlurPx: 0,
+		defaultColorizationArgb: 0xff10_84d0,
+		palette: {
+			COLOR_ACTIVECAPTION: '#000080',
+			COLOR_GRADIENTACTIVECAPTION: '#1084D0',
+			COLOR_INACTIVECAPTION: '#808080',
+			COLOR_GRADIENTINACTIVECAPTION: '#B5B5B5',
+			COLOR_CAPTIONTEXT: '#FFFFFF',
+			COLOR_INACTIVECAPTIONTEXT: '#D4D0C8',
+			COLOR_3DFACE: '#C0C0C0',
+			COLOR_3DHILIGHT: '#FFFFFF',
+			COLOR_3DSHADOW: '#808080',
+			COLOR_3DDKSHADOW: '#000000',
+			COLOR_3DLIGHT: '#DFDFDF',
+			COLOR_BTNTEXT: '#000000',
+			COLOR_WINDOW: '#FFFFFF',
+			COLOR_WINDOWTEXT: '#000000',
+			COLOR_WINDOWFRAME: '#000000',
+			COLOR_HIGHLIGHT: '#000080',
+			COLOR_HIGHLIGHTTEXT: '#FFFFFF',
+			COLOR_GRAYTEXT: '#808080',
+			COLOR_DESKTOP: '#008080',
+			accent: '#1084D0',
+			accentLight: '#3AA0E0',
+			accentDark: '#000080',
+			closeButtonBg: '#C0C0C0',
+			closeButtonHoverBg: '#C0C0C0',
+			progressTrack: '#C0C0C0',
+			progressFill: '#000080',
+			progressFillTop: '#1084D0',
+			buttonTop: '#C0C0C0',
+			buttonBottom: '#C0C0C0',
+			buttonHotTop: '#CCCCCC',
+			buttonHotBottom: '#CCCCCC',
+			buttonPressedTop: '#B4B4B4',
+			buttonPressedBottom: '#B4B4B4',
+			buttonBorder: '#000000',
+			buttonHotBorder: '#000000',
+		},
+	},
+	classic2k: {
+		profile: 'classic2k',
+		displayName: 'Windows 2000 Classic',
+		compositionEnabled: false,
+		titlebarHeight: 20,
+		borderWidth: 3,
+		captionButtonWidth: 16,
+		captionButtonHeight: 14,
+		closeButtonWidth: 16,
+		cornerRadius: 0,
+		controlCornerRadius: 0,
+		fontFamily: "Tahoma, 'Open Sans', 'MS Sans Serif', sans-serif",
+		fontSizePx: 11,
+		fontWeight: 700,
+		backdropBlurPx: 0,
+		defaultColorizationArgb: 0xff0a_246a,
+		palette: {
+			COLOR_ACTIVECAPTION: '#0A246A',
+			COLOR_GRADIENTACTIVECAPTION: '#A6CAF0',
+			COLOR_INACTIVECAPTION: '#808080',
+			COLOR_GRADIENTINACTIVECAPTION: '#C0C0C0',
+			COLOR_CAPTIONTEXT: '#FFFFFF',
+			COLOR_INACTIVECAPTIONTEXT: '#D4D0C8',
+			COLOR_3DFACE: '#D4D0C8',
+			COLOR_3DHILIGHT: '#FFFFFF',
+			COLOR_3DSHADOW: '#808080',
+			COLOR_3DDKSHADOW: '#404040',
+			COLOR_3DLIGHT: '#EAE6DD',
+			COLOR_BTNTEXT: '#000000',
+			COLOR_WINDOW: '#FFFFFF',
+			COLOR_WINDOWTEXT: '#000000',
+			COLOR_WINDOWFRAME: '#000000',
+			COLOR_HIGHLIGHT: '#0A246A',
+			COLOR_HIGHLIGHTTEXT: '#FFFFFF',
+			COLOR_GRAYTEXT: '#808080',
+			COLOR_DESKTOP: '#3A6EA5',
+			accent: '#0A246A',
+			accentLight: '#A6CAF0',
+			accentDark: '#06184A',
+			closeButtonBg: '#D4D0C8',
+			closeButtonHoverBg: '#D4D0C8',
+			progressTrack: '#D4D0C8',
+			progressFill: '#0A246A',
+			progressFillTop: '#1A44A0',
+			buttonTop: '#D4D0C8',
+			buttonBottom: '#D4D0C8',
+			buttonHotTop: '#DCD8D0',
+			buttonHotBottom: '#DCD8D0',
+			buttonPressedTop: '#C8C4BC',
+			buttonPressedBottom: '#C8C4BC',
+			buttonBorder: '#404040',
+			buttonHotBorder: '#000000',
+		},
+	},
+	'luna-blue': {
+		profile: 'luna-blue',
+		displayName: 'Windows XP Luna Blue',
+		compositionEnabled: false,
+		titlebarHeight: 28,
+		borderWidth: 3,
+		captionButtonWidth: 21,
+		captionButtonHeight: 21,
+		closeButtonWidth: 21,
+		cornerRadius: 8,
+		controlCornerRadius: 3,
+		fontFamily: "Tahoma, 'Open Sans', sans-serif",
+		fontSizePx: 12,
+		fontWeight: 700,
+		backdropBlurPx: 0,
+		defaultColorizationArgb: 0xff00_54e3,
+		palette: {
+			COLOR_ACTIVECAPTION: '#0054E3',
+			COLOR_GRADIENTACTIVECAPTION: '#3D95FF',
+			COLOR_INACTIVECAPTION: '#7A96DF',
+			COLOR_GRADIENTINACTIVECAPTION: '#9DB9EB',
+			COLOR_CAPTIONTEXT: '#FFFFFF',
+			COLOR_INACTIVECAPTIONTEXT: '#D8E4F8',
+			COLOR_3DFACE: '#ECE9D8',
+			COLOR_3DHILIGHT: '#FFFFFF',
+			COLOR_3DSHADOW: '#ACA899',
+			COLOR_3DDKSHADOW: '#716F64',
+			COLOR_3DLIGHT: '#F1EFE2',
+			COLOR_BTNTEXT: '#000000',
+			COLOR_WINDOW: '#FFFFFF',
+			COLOR_WINDOWTEXT: '#000000',
+			COLOR_WINDOWFRAME: '#003C74',
+			COLOR_HIGHLIGHT: '#316AC5',
+			COLOR_HIGHLIGHTTEXT: '#FFFFFF',
+			COLOR_GRAYTEXT: '#ACA899',
+			COLOR_DESKTOP: '#3B6EA5',
+			accent: '#0054E3',
+			accentLight: '#3D95FF',
+			accentDark: '#003C74',
+			closeButtonBg: '#E1522B',
+			closeButtonHoverBg: '#F46A41',
+			progressTrack: '#FFFFFF',
+			progressFill: '#28B428',
+			progressFillTop: '#6CE36C',
+			buttonTop: '#FFFFFF',
+			buttonBottom: '#D6D0C5',
+			buttonHotTop: '#FFFBF0',
+			buttonHotBottom: '#F5E4C3',
+			buttonPressedTop: '#D4CFC2',
+			buttonPressedBottom: '#EAE6DC',
+			buttonBorder: '#003C74',
+			buttonHotBorder: '#E59700',
+		},
+	},
+	'luna-olive': {
+		profile: 'luna-olive',
+		displayName: 'Windows XP Luna Olive Green',
+		compositionEnabled: false,
+		titlebarHeight: 28,
+		borderWidth: 3,
+		captionButtonWidth: 21,
+		captionButtonHeight: 21,
+		closeButtonWidth: 21,
+		cornerRadius: 8,
+		controlCornerRadius: 3,
+		fontFamily: "Tahoma, 'Open Sans', sans-serif",
+		fontSizePx: 12,
+		fontWeight: 700,
+		backdropBlurPx: 0,
+		defaultColorizationArgb: 0xff8b_a169,
+		palette: {
+			COLOR_ACTIVECAPTION: '#8BA169',
+			COLOR_GRADIENTACTIVECAPTION: '#B7C794',
+			COLOR_INACTIVECAPTION: '#C4CEA8',
+			COLOR_GRADIENTINACTIVECAPTION: '#D9DFC5',
+			COLOR_CAPTIONTEXT: '#FFFFFF',
+			COLOR_INACTIVECAPTIONTEXT: '#F2F5E8',
+			COLOR_3DFACE: '#ECE9D8',
+			COLOR_3DHILIGHT: '#FFFFFF',
+			COLOR_3DSHADOW: '#ACA899',
+			COLOR_3DDKSHADOW: '#6B7258',
+			COLOR_3DLIGHT: '#F4F2E6',
+			COLOR_BTNTEXT: '#000000',
+			COLOR_WINDOW: '#FFFFFF',
+			COLOR_WINDOWTEXT: '#000000',
+			COLOR_WINDOWFRAME: '#566440',
+			COLOR_HIGHLIGHT: '#93A070',
+			COLOR_HIGHLIGHTTEXT: '#FFFFFF',
+			COLOR_GRAYTEXT: '#9B9A8C',
+			COLOR_DESKTOP: '#5A6D44',
+			accent: '#8BA169',
+			accentLight: '#B7C794',
+			accentDark: '#566440',
+			closeButtonBg: '#D8723E',
+			closeButtonHoverBg: '#EB8851',
+			progressTrack: '#FFFFFF',
+			progressFill: '#D48A28',
+			progressFillTop: '#F7BE63',
+			buttonTop: '#FFFFFC',
+			buttonBottom: '#E0DEC9',
+			buttonHotTop: '#FFFDF2',
+			buttonHotBottom: '#F5E5B8',
+			buttonPressedTop: '#D6D4BD',
+			buttonPressedBottom: '#ECEAD7',
+			buttonBorder: '#376206',
+			buttonHotBorder: '#CF7225',
+		},
+	},
+	'luna-silver': {
+		profile: 'luna-silver',
+		displayName: 'Windows XP Luna Silver',
+		compositionEnabled: false,
+		titlebarHeight: 28,
+		borderWidth: 3,
+		captionButtonWidth: 21,
+		captionButtonHeight: 21,
+		closeButtonWidth: 21,
+		cornerRadius: 8,
+		controlCornerRadius: 3,
+		fontFamily: "Tahoma, 'Open Sans', sans-serif",
+		fontSizePx: 12,
+		fontWeight: 700,
+		backdropBlurPx: 0,
+		defaultColorizationArgb: 0xffa6_a8bc,
+		palette: {
+			COLOR_ACTIVECAPTION: '#A6A8BC',
+			COLOR_GRADIENTACTIVECAPTION: '#DCDEE8',
+			COLOR_INACTIVECAPTION: '#CFD1DC',
+			COLOR_GRADIENTINACTIVECAPTION: '#E9EAF0',
+			COLOR_CAPTIONTEXT: '#222430',
+			COLOR_INACTIVECAPTIONTEXT: '#686B78',
+			COLOR_3DFACE: '#E0DFE3',
+			COLOR_3DHILIGHT: '#FFFFFF',
+			COLOR_3DSHADOW: '#9D9DA1',
+			COLOR_3DDKSHADOW: '#69696E',
+			COLOR_3DLIGHT: '#ECECF0',
+			COLOR_BTNTEXT: '#000000',
+			COLOR_WINDOW: '#FFFFFF',
+			COLOR_WINDOWTEXT: '#000000',
+			COLOR_WINDOWFRAME: '#6E7080',
+			COLOR_HIGHLIGHT: '#B2B4BF',
+			COLOR_HIGHLIGHTTEXT: '#000000',
+			COLOR_GRAYTEXT: '#8E8E94',
+			COLOR_DESKTOP: '#6A7185',
+			accent: '#7D8096',
+			accentLight: '#D4D6E2',
+			accentDark: '#595B6E',
+			closeButtonBg: '#D95838',
+			closeButtonHoverBg: '#ED6F4F',
+			progressTrack: '#FFFFFF',
+			progressFill: '#45B845',
+			progressFillTop: '#8BE88B',
+			buttonTop: '#FFFFFF',
+			buttonBottom: '#C8CAD6',
+			buttonHotTop: '#FFFBF2',
+			buttonHotBottom: '#EFE2C5',
+			buttonPressedTop: '#BFC1CE',
+			buttonPressedBottom: '#DFE0E8',
+			buttonBorder: '#585A6C',
+			buttonHotBorder: '#E59700',
+		},
+	},
+	'aero-glass': {
+		profile: 'aero-glass',
+		displayName: 'Windows 7 Aero Glass',
+		compositionEnabled: true,
+		titlebarHeight: 28,
+		borderWidth: 8,
+		captionButtonWidth: 29,
+		captionButtonHeight: 18,
+		closeButtonWidth: 47,
+		cornerRadius: 6,
+		controlCornerRadius: 3,
+		fontFamily: "'Segoe UI', 'Open Sans', Tahoma, sans-serif",
+		fontSizePx: 12,
+		fontWeight: 400,
+		backdropBlurPx: 12,
+		defaultColorizationArgb: 0xcc74_b8fc,
+		palette: {
+			COLOR_ACTIVECAPTION: '#74B8FC',
+			COLOR_GRADIENTACTIVECAPTION: '#B9DCFF',
+			COLOR_INACTIVECAPTION: '#BDD4E8',
+			COLOR_GRADIENTINACTIVECAPTION: '#DCE9F5',
+			COLOR_CAPTIONTEXT: '#000000',
+			COLOR_INACTIVECAPTIONTEXT: '#3A4A5A',
+			COLOR_3DFACE: '#F0F0F0',
+			COLOR_3DHILIGHT: '#FFFFFF',
+			COLOR_3DSHADOW: '#A0A0A0',
+			COLOR_3DDKSHADOW: '#696969',
+			COLOR_3DLIGHT: '#E3E3E3',
+			COLOR_BTNTEXT: '#000000',
+			COLOR_WINDOW: '#FFFFFF',
+			COLOR_WINDOWTEXT: '#000000',
+			COLOR_WINDOWFRAME: '#456A8A',
+			COLOR_HIGHLIGHT: '#3399FF',
+			COLOR_HIGHLIGHTTEXT: '#FFFFFF',
+			COLOR_GRAYTEXT: '#838383',
+			COLOR_DESKTOP: '#1D5E96',
+			accent: '#458FD6',
+			accentLight: '#A8D8FF',
+			accentDark: '#1F5B94',
+			closeButtonBg: '#C73832',
+			closeButtonHoverBg: '#E04343',
+			progressTrack: '#E6E6E6',
+			progressFill: '#06B025',
+			progressFillTop: '#6AF27C',
+			buttonTop: '#F2F2F2',
+			buttonBottom: '#CFCFCF',
+			buttonHotTop: '#EAF6FD',
+			buttonHotBottom: '#A7D9F5',
+			buttonPressedTop: '#C4E5F6',
+			buttonPressedBottom: '#68B3DB',
+			buttonBorder: '#707070',
+			buttonHotBorder: '#3C7FB1',
+		},
+	},
+	'metro-81': {
+		profile: 'metro-81',
+		displayName: 'Windows 8.1 Metro',
+		compositionEnabled: true,
+		titlebarHeight: 30,
+		borderWidth: 8,
+		captionButtonWidth: 28,
+		captionButtonHeight: 20,
+		closeButtonWidth: 45,
+		cornerRadius: 0,
+		controlCornerRadius: 0,
+		fontFamily: "'Segoe UI', 'Open Sans', sans-serif",
+		fontSizePx: 12,
+		fontWeight: 400,
+		backdropBlurPx: 0,
+		defaultColorizationArgb: 0xff5b_a5e5,
+		palette: {
+			COLOR_ACTIVECAPTION: '#5BA5E5',
+			COLOR_GRADIENTACTIVECAPTION: '#5BA5E5',
+			COLOR_INACTIVECAPTION: '#EBEBEB',
+			COLOR_GRADIENTINACTIVECAPTION: '#EBEBEB',
+			COLOR_CAPTIONTEXT: '#000000',
+			COLOR_INACTIVECAPTIONTEXT: '#666666',
+			COLOR_3DFACE: '#F0F0F0',
+			COLOR_3DHILIGHT: '#FFFFFF',
+			COLOR_3DSHADOW: '#ADADAD',
+			COLOR_3DDKSHADOW: '#7A7A7A',
+			COLOR_3DLIGHT: '#E5E5E5',
+			COLOR_BTNTEXT: '#000000',
+			COLOR_WINDOW: '#FFFFFF',
+			COLOR_WINDOWTEXT: '#000000',
+			COLOR_WINDOWFRAME: '#5BA5E5',
+			COLOR_HIGHLIGHT: '#3399FF',
+			COLOR_HIGHLIGHTTEXT: '#FFFFFF',
+			COLOR_GRAYTEXT: '#838383',
+			COLOR_DESKTOP: '#185C9E',
+			accent: '#5BA5E5',
+			accentLight: '#8CC4F2',
+			accentDark: '#2E78BA',
+			closeButtonBg: '#C75050',
+			closeButtonHoverBg: '#E04343',
+			progressTrack: '#E6E6E6',
+			progressFill: '#06B025',
+			progressFillTop: '#06B025',
+			buttonTop: '#E1E1E1',
+			buttonBottom: '#E1E1E1',
+			buttonHotTop: '#E5F1FB',
+			buttonHotBottom: '#E5F1FB',
+			buttonPressedTop: '#CCE4F7',
+			buttonPressedBottom: '#CCE4F7',
+			buttonBorder: '#ADADAD',
+			buttonHotBorder: '#0078D7',
+		},
+	},
+	'fluent-10': {
+		profile: 'fluent-10',
+		displayName: 'Windows 10 Fluent Acrylic',
+		compositionEnabled: true,
+		titlebarHeight: 31,
+		borderWidth: 1,
+		captionButtonWidth: 46,
+		captionButtonHeight: 31,
+		closeButtonWidth: 46,
+		cornerRadius: 0,
+		controlCornerRadius: 2,
+		fontFamily: "'Segoe UI', 'Open Sans', sans-serif",
+		fontSizePx: 12,
+		fontWeight: 400,
+		backdropBlurPx: 20,
+		defaultColorizationArgb: 0xff00_78d7,
+		palette: {
+			COLOR_ACTIVECAPTION: '#FFFFFF',
+			COLOR_GRADIENTACTIVECAPTION: '#FFFFFF',
+			COLOR_INACTIVECAPTION: '#F5F5F5',
+			COLOR_GRADIENTINACTIVECAPTION: '#F5F5F5',
+			COLOR_CAPTIONTEXT: '#000000',
+			COLOR_INACTIVECAPTIONTEXT: '#777777',
+			COLOR_3DFACE: '#F0F0F0',
+			COLOR_3DHILIGHT: '#FFFFFF',
+			COLOR_3DSHADOW: '#B0B0B0',
+			COLOR_3DDKSHADOW: '#767676',
+			COLOR_3DLIGHT: '#E6E6E6',
+			COLOR_BTNTEXT: '#000000',
+			COLOR_WINDOW: '#FFFFFF',
+			COLOR_WINDOWTEXT: '#000000',
+			COLOR_WINDOWFRAME: '#0078D7',
+			COLOR_HIGHLIGHT: '#0078D7',
+			COLOR_HIGHLIGHTTEXT: '#FFFFFF',
+			COLOR_GRAYTEXT: '#838383',
+			COLOR_DESKTOP: '#004275',
+			accent: '#0078D7',
+			accentLight: '#4CA3EA',
+			accentDark: '#005A9E',
+			closeButtonBg: 'transparent',
+			closeButtonHoverBg: '#E81123',
+			progressTrack: '#E6E6E6',
+			progressFill: '#0078D7',
+			progressFillTop: '#0078D7',
+			buttonTop: '#E1E1E1',
+			buttonBottom: '#E1E1E1',
+			buttonHotTop: '#E5F1FB',
+			buttonHotBottom: '#E5F1FB',
+			buttonPressedTop: '#CCE4F7',
+			buttonPressedBottom: '#CCE4F7',
+			buttonBorder: '#ADADAD',
+			buttonHotBorder: '#0078D7',
+		},
+	},
+	'mica-11': {
+		profile: 'mica-11',
+		displayName: 'Windows 11 Mica',
+		compositionEnabled: true,
+		titlebarHeight: 32,
+		borderWidth: 1,
+		captionButtonWidth: 46,
+		captionButtonHeight: 32,
+		closeButtonWidth: 46,
+		cornerRadius: 8,
+		controlCornerRadius: 4,
+		fontFamily: "'Segoe UI Variable', 'Segoe UI', 'Open Sans', sans-serif",
+		fontSizePx: 12,
+		fontWeight: 400,
+		backdropBlurPx: 24,
+		defaultColorizationArgb: 0xff00_67c0,
+		palette: {
+			COLOR_ACTIVECAPTION: '#F3F3F3',
+			COLOR_GRADIENTACTIVECAPTION: '#F3F3F3',
+			COLOR_INACTIVECAPTION: '#F9F9F9',
+			COLOR_GRADIENTINACTIVECAPTION: '#F9F9F9',
+			COLOR_CAPTIONTEXT: '#1A1A1A',
+			COLOR_INACTIVECAPTIONTEXT: '#707070',
+			COLOR_3DFACE: '#F3F3F3',
+			COLOR_3DHILIGHT: '#FFFFFF',
+			COLOR_3DSHADOW: '#CCCCCC',
+			COLOR_3DDKSHADOW: '#8A8A8A',
+			COLOR_3DLIGHT: '#FAFAFA',
+			COLOR_BTNTEXT: '#1A1A1A',
+			COLOR_WINDOW: '#FFFFFF',
+			COLOR_WINDOWTEXT: '#1A1A1A',
+			COLOR_WINDOWFRAME: '#D6D6D6',
+			COLOR_HIGHLIGHT: '#0067C0',
+			COLOR_HIGHLIGHTTEXT: '#FFFFFF',
+			COLOR_GRAYTEXT: '#9A9A9A',
+			COLOR_DESKTOP: '#103B66',
+			accent: '#0067C0',
+			accentLight: '#4CC2FF',
+			accentDark: '#003E92',
+			closeButtonBg: 'transparent',
+			closeButtonHoverBg: '#C42B1C',
+			progressTrack: '#E0E0E0',
+			progressFill: '#0067C0',
+			progressFillTop: '#1A7FD4',
+			buttonTop: '#FDFDFD',
+			buttonBottom: '#F6F6F6',
+			buttonHotTop: '#F9F9F9',
+			buttonHotBottom: '#F1F1F1',
+			buttonPressedTop: '#F0F0F0',
+			buttonPressedBottom: '#EAEAEA',
+			buttonBorder: '#CCCCCC',
+			buttonHotBorder: '#B4B4B4',
+		},
+	},
+};
+
+interface RgbaColor {
+	r: number;
+	g: number;
+	b: number;
+	a: number;
+}
+
+function parseHexColor(hex: string, alpha = 255): RgbaColor {
+	if (!hex || hex === 'transparent') {
+		return { r: 0, g: 0, b: 0, a: 0 };
+	}
+	const clean = hex.startsWith('#') ? hex.slice(1) : hex;
+	if (clean.length === 6) {
+		return {
+			r: parseInt(clean.slice(0, 2), 16) & 0xff,
+			g: parseInt(clean.slice(2, 4), 16) & 0xff,
+			b: parseInt(clean.slice(4, 6), 16) & 0xff,
+			a: alpha,
+		};
+	}
+	if (clean.length === 8) {
+		return {
+			r: parseInt(clean.slice(0, 2), 16) & 0xff,
+			g: parseInt(clean.slice(2, 4), 16) & 0xff,
+			b: parseInt(clean.slice(4, 6), 16) & 0xff,
+			a: parseInt(clean.slice(6, 8), 16) & 0xff,
+		};
+	}
+	return { r: 192, g: 192, b: 192, a: alpha };
+}
+
+function lerpColor(a: RgbaColor, b: RgbaColor, t: number): RgbaColor {
+	const clamped = t < 0 ? 0 : t > 1 ? 1 : t;
+	return {
+		r: Math.round(a.r + (b.r - a.r) * clamped),
+		g: Math.round(a.g + (b.g - a.g) * clamped),
+		b: Math.round(a.b + (b.b - a.b) * clamped),
+		a: Math.round(a.a + (b.a - a.a) * clamped),
+	};
+}
+
+function argbToCssRgba(argb: number): string {
+	const a = ((argb >>> 24) & 0xff) / 255;
+	const r = (argb >>> 16) & 0xff;
+	const g = (argb >>> 8) & 0xff;
+	const b = argb & 0xff;
+	return `rgba(${r}, ${g}, ${b}, ${a.toFixed(3)})`;
+}
+
+function colorRefToHex(colorRef: number): string {
+	const r = colorRef & 0xff;
+	const g = (colorRef >>> 8) & 0xff;
+	const b = (colorRef >>> 16) & 0xff;
+	const toHex = (n: number): string => n.toString(16).padStart(2, '0');
+	return `#${toHex(r)}${toHex(g)}${toHex(b)}`;
+}
+
+function blendPixel(surface: GdiSurface, x: number, y: number, color: RgbaColor): void {
+	if (x < 0 || y < 0 || x >= surface.width || y >= surface.height || color.a <= 0) {
+		return;
+	}
+	const idx = (y * surface.width + x) * 4;
+	const buf = surface.rgba;
+	if (color.a >= 255) {
+		buf[idx] = color.r;
+		buf[idx + 1] = color.g;
+		buf[idx + 2] = color.b;
+		buf[idx + 3] = 255;
+		return;
+	}
+	const sa = color.a / 255;
+	const inv = 1 - sa;
+	buf[idx] = Math.round(color.r * sa + buf[idx] * inv);
+	buf[idx + 1] = Math.round(color.g * sa + buf[idx + 1] * inv);
+	buf[idx + 2] = Math.round(color.b * sa + buf[idx + 2] * inv);
+	buf[idx + 3] = Math.min(255, Math.round(color.a + buf[idx + 3] * inv));
+}
+
+function fillRect(
+	surface: GdiSurface,
+	x0: number,
+	y0: number,
+	x1: number,
+	y1: number,
+	color: RgbaColor,
+): void {
+	const left = Math.max(0, Math.floor(x0));
+	const top = Math.max(0, Math.floor(y0));
+	const right = Math.min(surface.width, Math.floor(x1));
+	const bottom = Math.min(surface.height, Math.floor(y1));
+	if (right <= left || bottom <= top || color.a <= 0) {
+		return;
+	}
+	for (let y = top; y < bottom; y++) {
+		for (let x = left; x < right; x++) {
+			blendPixel(surface, x, y, color);
+		}
+	}
+}
+
+function fillVerticalGradient(
+	surface: GdiSurface,
+	x0: number,
+	y0: number,
+	x1: number,
+	y1: number,
+	topColor: RgbaColor,
+	bottomColor: RgbaColor,
+	cornerRadius = 0,
+): void {
+	const left = Math.floor(x0);
+	const top = Math.floor(y0);
+	const right = Math.floor(x1);
+	const bottom = Math.floor(y1);
+	const height = bottom - top;
+	const width = right - left;
+	if (width <= 0 || height <= 0) {
+		return;
+	}
+	const r = Math.min(cornerRadius, Math.floor(width / 2), Math.floor(height / 2));
+	const denom = Math.max(1, height - 1);
+	for (let y = top; y < bottom; y++) {
+		if (y < 0 || y >= surface.height) {
+			continue;
+		}
+		const c = lerpColor(topColor, bottomColor, (y - top) / denom);
+		let inset = 0;
+		if (r > 0) {
+			const dyTop = top + r - 1 - y;
+			const dyBot = y - (bottom - r);
+			const dy = Math.max(dyTop, dyBot);
+			if (dy > 0) {
+				inset = Math.max(0, r - Math.floor(Math.sqrt(r * r - dy * dy)));
+			}
+		}
+		const sx = Math.max(0, left + inset);
+		const ex = Math.min(surface.width, right - inset);
+		for (let x = sx; x < ex; x++) {
+			blendPixel(surface, x, y, c);
+		}
+	}
+}
+
+function fillHorizontalGradient(
+	surface: GdiSurface,
+	x0: number,
+	y0: number,
+	x1: number,
+	y1: number,
+	leftColor: RgbaColor,
+	rightColor: RgbaColor,
+): void {
+	const left = Math.floor(x0);
+	const top = Math.floor(y0);
+	const right = Math.floor(x1);
+	const bottom = Math.floor(y1);
+	const width = right - left;
+	if (width <= 0 || bottom <= top) {
+		return;
+	}
+	const denom = Math.max(1, width - 1);
+	const sy = Math.max(0, top);
+	const ey = Math.min(surface.height, bottom);
+	for (let x = Math.max(0, left); x < Math.min(surface.width, right); x++) {
+		const c = lerpColor(leftColor, rightColor, (x - left) / denom);
+		for (let y = sy; y < ey; y++) {
+			blendPixel(surface, x, y, c);
+		}
+	}
+}
+
+function strokeRect(
+	surface: GdiSurface,
+	x0: number,
+	y0: number,
+	x1: number,
+	y1: number,
+	color: RgbaColor,
+): void {
+	const left = Math.floor(x0);
+	const top = Math.floor(y0);
+	const right = Math.floor(x1);
+	const bottom = Math.floor(y1);
+	if (right <= left || bottom <= top) {
+		return;
+	}
+	fillRect(surface, left, top, right, top + 1, color);
+	fillRect(surface, left, bottom - 1, right, bottom, color);
+	fillRect(surface, left, top, left + 1, bottom, color);
+	fillRect(surface, right - 1, top, right, bottom, color);
+}
+
+function drawBevel3D(
+	surface: GdiSurface,
+	x0: number,
+	y0: number,
+	x1: number,
+	y1: number,
+	palette: UxThemePalette,
+	sunken: boolean,
+): void {
+	const outerTL = parseHexColor(sunken ? palette.COLOR_3DSHADOW : palette.COLOR_3DHILIGHT);
+	const innerTL = parseHexColor(sunken ? palette.COLOR_3DDKSHADOW : palette.COLOR_3DLIGHT);
+	const outerBR = parseHexColor(sunken ? palette.COLOR_3DHILIGHT : palette.COLOR_3DDKSHADOW);
+	const innerBR = parseHexColor(sunken ? palette.COLOR_3DLIGHT : palette.COLOR_3DSHADOW);
+
+	fillRect(surface, x0, y0, x1 - 1, y0 + 1, outerTL);
+	fillRect(surface, x0, y0, x0 + 1, y1 - 1, outerTL);
+	fillRect(surface, x0, y1 - 1, x1, y1, outerBR);
+	fillRect(surface, x1 - 1, y0, x1, y1, outerBR);
+
+	if (x1 - x0 > 3 && y1 - y0 > 3) {
+		fillRect(surface, x0 + 1, y0 + 1, x1 - 2, y0 + 2, innerTL);
+		fillRect(surface, x0 + 1, y0 + 1, x0 + 2, y1 - 2, innerTL);
+		fillRect(surface, x0 + 1, y1 - 2, x1 - 1, y1 - 1, innerBR);
+		fillRect(surface, x1 - 2, y0 + 1, x1 - 1, y1 - 1, innerBR);
+	}
+}
+
+function drawAeroGlossRect(
+	surface: GdiSurface,
+	x0: number,
+	y0: number,
+	x1: number,
+	y1: number,
+	topColor: RgbaColor,
+	bottomColor: RgbaColor,
+	borderColor: RgbaColor,
+	cornerRadius: number,
+): void {
+	const midY = Math.floor((y0 + y1) / 2);
+	const upperShine = lerpColor(topColor, { r: 255, g: 255, b: 255, a: 255 }, 0.35);
+	const lowerBase = lerpColor(bottomColor, { r: 255, g: 255, b: 255, a: 255 }, 0.12);
+	fillVerticalGradient(surface, x0 + 1, y0 + 1, x1 - 1, midY, upperShine, topColor, cornerRadius);
+	fillVerticalGradient(surface, x0 + 1, midY, x1 - 1, y1 - 1, bottomColor, lowerBase, 0);
+	strokeRect(surface, x0, y0, x1, y1, borderColor);
+	// Subtle inner top specular line
+	fillRect(surface, x0 + 2, y0 + 1, x1 - 2, y0 + 2, { r: 255, g: 255, b: 255, a: 165 });
+}
+
+function isClassicProfile(profile: DwmStyleProfile): boolean {
+	return profile === 'classic95' || profile === 'classic98' || profile === 'classic2k';
+}
+
+function isLunaProfile(profile: DwmStyleProfile): boolean {
+	return profile === 'luna-blue' || profile === 'luna-olive' || profile === 'luna-silver';
+}
+
+export class UxThemeRenderer {
+	private defaultProfile: DwmStyleProfile;
+
+	constructor(profile: DwmStyleProfile = 'aero-glass') {
+		this.defaultProfile = profile;
+	}
+
+	public setProfile(profile: DwmStyleProfile): void {
+		this.defaultProfile = profile;
+	}
+
+	public getProfile(): DwmStyleProfile {
+		return this.defaultProfile;
+	}
+
+	public static getThemeMetrics(profile: DwmStyleProfile): UxThemeMetrics {
+		const metrics = THEME_METRICS_TABLE[profile];
+		return {
+			...metrics,
+			palette: { ...metrics.palette },
+		};
+	}
+
+	public getThemeMetrics(profile?: DwmStyleProfile): UxThemeMetrics {
+		return UxThemeRenderer.getThemeMetrics(profile ?? this.defaultProfile);
+	}
+
+	public static drawThemeBackgroundToRgba(
+		surface: GdiSurface,
+		themeClass: UxThemeClass | string,
+		partId: number,
+		stateId: number,
+		rect: GdiRect,
+		profile: DwmStyleProfile,
+	): boolean {
+		const left = Math.floor(rect.left);
+		const top = Math.floor(rect.top);
+		const right = Math.floor(rect.right);
+		const bottom = Math.floor(rect.bottom);
+		if (right <= left || bottom <= top || surface.width <= 0 || surface.height <= 0) {
+			return false;
+		}
+
+		const metrics = THEME_METRICS_TABLE[profile];
+		const palette = metrics.palette;
+		const cls = themeClass.toUpperCase() as UxThemeClass;
+
+		switch (cls) {
+			case 'BUTTON':
+				this.drawButton(surface, left, top, right, bottom, partId, stateId, metrics);
+				break;
+			case 'EDIT':
+				this.drawEdit(surface, left, top, right, bottom, stateId, metrics);
+				break;
+			case 'TAB':
+				this.drawTab(surface, left, top, right, bottom, partId, stateId, metrics);
+				break;
+			case 'TRACKBAR':
+				this.drawTrackbar(surface, left, top, right, bottom, partId, stateId, metrics);
+				break;
+			case 'PROGRESS':
+				this.drawProgress(surface, left, top, right, bottom, partId, stateId, metrics);
+				break;
+			case 'SCROLLBAR':
+				this.drawScrollbar(surface, left, top, right, bottom, partId, stateId, metrics);
+				break;
+			case 'LISTVIEW':
+				this.drawListOrTreeItem(surface, left, top, right, bottom, stateId, metrics, false);
+				break;
+			case 'TREEVIEW':
+				this.drawTreeView(surface, left, top, right, bottom, partId, stateId, metrics);
+				break;
+			case 'TOOLBAR':
+				this.drawToolbar(surface, left, top, right, bottom, partId, stateId, metrics);
+				break;
+			case 'HEADER':
+				this.drawHeader(surface, left, top, right, bottom, stateId, metrics);
+				break;
+			case 'STATUS':
+				this.drawStatus(surface, left, top, right, bottom, partId, metrics);
+				break;
+			case 'WINDOW':
+				this.drawWindowPart(surface, left, top, right, bottom, partId, stateId, metrics);
+				break;
+			default:
+				fillRect(surface, left, top, right, bottom, parseHexColor(palette.COLOR_3DFACE));
+				strokeRect(surface, left, top, right, bottom, parseHexColor(palette.COLOR_3DSHADOW));
+				break;
+		}
+
+		surface.dirty = true;
+		return true;
+	}
+
+	public drawThemeBackgroundToRgba(
+		surface: GdiSurface,
+		themeClass: UxThemeClass | string,
+		partId: number,
+		stateId: number,
+		rect: GdiRect,
+		profile?: DwmStyleProfile,
+	): boolean {
+		return UxThemeRenderer.drawThemeBackgroundToRgba(
+			surface,
+			themeClass,
+			partId,
+			stateId,
+			rect,
+			profile ?? this.defaultProfile,
+		);
+	}
+
+	private static drawButton(
+		surface: GdiSurface,
+		x0: number,
+		y0: number,
+		x1: number,
+		y1: number,
+		partId: number,
+		stateId: number,
+		metrics: UxThemeMetrics,
+	): void {
+		const p = metrics.palette;
+		if (partId === BP_CHECKBOX || partId === BP_RADIOBUTTON) {
+			const boxBg = parseHexColor(p.COLOR_WINDOW);
+			const border = parseHexColor(p.buttonBorder);
+			fillRect(surface, x0, y0, x1, y1, boxBg);
+			if (isClassicProfile(metrics.profile)) {
+				drawBevel3D(surface, x0, y0, x1, y1, p, true);
+			} else {
+				strokeRect(surface, x0, y0, x1, y1, border);
+			}
+			const isChecked = stateId >= CBS_CHECKEDNORMAL && stateId <= CBS_CHECKEDDISABLED;
+			if (isChecked) {
+				const markColor = parseHexColor(isClassicProfile(metrics.profile) ? p.COLOR_BTNTEXT : p.accent);
+				const cx = Math.floor((x0 + x1) / 2);
+				const cy = Math.floor((y0 + y1) / 2);
+				if (partId === BP_RADIOBUTTON) {
+					fillRect(surface, cx - 2, cy - 2, cx + 3, cy + 3, markColor);
+				} else {
+					for (let i = -2; i <= 3; i++) {
+						const px = cx + i;
+						const py = i <= 0 ? cy + i + 2 : cy - i + 2;
+						fillRect(surface, px, py - 1, px + 1, py + 1, markColor);
+					}
+				}
+			}
+			return;
+		}
+
+		if (partId === BP_GROUPBOX) {
+			strokeRect(surface, x0, y0 + 4, x1, y1, parseHexColor(p.COLOR_3DSHADOW));
+			return;
+		}
+
+		const isPressed = stateId === PBS_PRESSED;
+		const isHot = stateId === PBS_HOT;
+		const isDisabled = stateId === PBS_DISABLED;
+		const isDefaulted = stateId === PBS_DEFAULTED;
+
+		if (isClassicProfile(metrics.profile)) {
+			const face = parseHexColor(isPressed ? p.buttonPressedTop : isHot ? p.buttonHotTop : p.COLOR_3DFACE);
+			fillRect(surface, x0, y0, x1, y1, face);
+			drawBevel3D(surface, x0, y0, x1, y1, p, isPressed);
+			if (isDefaulted) {
+				strokeRect(surface, x0, y0, x1, y1, parseHexColor(p.COLOR_WINDOWFRAME));
+			}
+			return;
+		}
+
+		const topHex = isPressed ? p.buttonPressedTop : isHot ? p.buttonHotTop : p.buttonTop;
+		const botHex = isPressed ? p.buttonPressedBottom : isHot ? p.buttonHotBottom : p.buttonBottom;
+		const borderHex = isHot || isDefaulted ? p.buttonHotBorder : p.buttonBorder;
+		const topColor = parseHexColor(isDisabled ? p.COLOR_3DFACE : topHex);
+		const botColor = parseHexColor(isDisabled ? p.COLOR_3DLIGHT : botHex);
+		const borderColor = parseHexColor(isDisabled ? p.COLOR_3DSHADOW : borderHex);
+
+		if (metrics.profile === 'aero-glass') {
+			drawAeroGlossRect(
+				surface,
+				x0,
+				y0,
+				x1,
+				y1,
+				topColor,
+				botColor,
+				borderColor,
+				metrics.controlCornerRadius,
+			);
+			return;
+		}
+
+		if (isLunaProfile(metrics.profile)) {
+			fillVerticalGradient(surface, x0 + 1, y0 + 1, x1 - 1, y1 - 1, topColor, botColor, metrics.controlCornerRadius);
+			strokeRect(surface, x0, y0, x1, y1, borderColor);
+			if (isHot || isDefaulted) {
+				const glowColor = parseHexColor(isHot ? '#F9B119' : p.accentLight, 180);
+				strokeRect(surface, x0 + 1, y0 + 1, x1 - 1, y1 - 1, glowColor);
+			}
+			return;
+		}
+
+		// Metro 8.1, Fluent 10, Mica 11
+		fillVerticalGradient(surface, x0 + 1, y0 + 1, x1 - 1, y1 - 1, topColor, botColor, metrics.controlCornerRadius);
+		strokeRect(surface, x0, y0, x1, y1, borderColor);
+		if (metrics.profile === 'mica-11' && !isPressed) {
+			// Win11 subtle bottom elevation border
+			fillRect(surface, x0 + 2, y1 - 1, x1 - 2, y1, parseHexColor(p.COLOR_3DDKSHADOW, 180));
+		}
+		if (isDefaulted) {
+			strokeRect(surface, x0 + 1, y0 + 1, x1 - 1, y1 - 1, parseHexColor(p.accent));
+		}
+	}
+
+	private static drawEdit(
+		surface: GdiSurface,
+		x0: number,
+		y0: number,
+		x1: number,
+		y1: number,
+		stateId: number,
+		metrics: UxThemeMetrics,
+	): void {
+		const p = metrics.palette;
+		const bg = parseHexColor(stateId === ETS_DISABLED || stateId === ETS_READONLY ? p.COLOR_3DFACE : p.COLOR_WINDOW);
+		fillRect(surface, x0, y0, x1, y1, bg);
+		if (isClassicProfile(metrics.profile)) {
+			drawBevel3D(surface, x0, y0, x1, y1, p, true);
+			return;
+		}
+		const border = parseHexColor(stateId === ETS_FOCUSED || stateId === ETS_HOT ? p.accent : p.buttonBorder);
+		strokeRect(surface, x0, y0, x1, y1, border);
+		if (metrics.profile === 'mica-11' && stateId === ETS_FOCUSED) {
+			fillRect(surface, x0 + 1, y1 - 2, x1 - 1, y1, parseHexColor(p.accent));
+		}
+	}
+
+	private static drawTab(
+		surface: GdiSurface,
+		x0: number,
+		y0: number,
+		x1: number,
+		y1: number,
+		partId: number,
+		stateId: number,
+		metrics: UxThemeMetrics,
+	): void {
+		const p = metrics.palette;
+		if (partId === TABP_PANE) {
+			fillRect(surface, x0, y0, x1, y1, parseHexColor(p.COLOR_3DFACE));
+			if (isClassicProfile(metrics.profile)) {
+				drawBevel3D(surface, x0, y0, x1, y1, p, false);
+			} else {
+				strokeRect(surface, x0, y0, x1, y1, parseHexColor(p.COLOR_3DSHADOW));
+			}
+			return;
+		}
+
+		const isSelected = stateId === TIS_SELECTED;
+		const isHot = stateId === TIS_HOT;
+		if (isClassicProfile(metrics.profile)) {
+			fillRect(surface, x0, y0, x1, y1, parseHexColor(p.COLOR_3DFACE));
+			drawBevel3D(surface, x0, y0, x1, y1, p, false);
+			return;
+		}
+
+		const topC = parseHexColor(isSelected ? p.COLOR_WINDOW : isHot ? p.buttonHotTop : p.buttonTop);
+		const botC = parseHexColor(isSelected ? p.COLOR_3DLIGHT : isHot ? p.buttonHotBottom : p.buttonBottom);
+		fillVerticalGradient(surface, x0 + 1, y0 + 1, x1 - 1, y1, topC, botC, metrics.controlCornerRadius);
+		strokeRect(surface, x0, y0, x1, y1, parseHexColor(isSelected ? p.accent : p.COLOR_3DSHADOW));
+		if (isSelected && (isLunaProfile(metrics.profile) || metrics.profile === 'mica-11')) {
+			fillRect(surface, x0 + 1, y0 + 1, x1 - 1, y0 + 3, parseHexColor(p.accent));
+		}
+	}
+
+	private static drawTrackbar(
+		surface: GdiSurface,
+		x0: number,
+		y0: number,
+		x1: number,
+		y1: number,
+		partId: number,
+		stateId: number,
+		metrics: UxThemeMetrics,
+	): void {
+		const p = metrics.palette;
+		if (partId === TKP_TRACK || partId === TKP_TRACKVERT) {
+			const cy = Math.floor((y0 + y1) / 2);
+			const trackTop = Math.max(y0, cy - 2);
+			const trackBot = Math.min(y1, cy + 2);
+			fillRect(surface, x0, trackTop, x1, trackBot, parseHexColor(p.COLOR_3DSHADOW));
+			if (isClassicProfile(metrics.profile)) {
+				drawBevel3D(surface, x0, trackTop, x1, trackBot, p, true);
+			}
+			return;
+		}
+		// Thumb
+		const isHot = stateId === 2;
+		const isPressed = stateId === 3;
+		const thumbColor = parseHexColor(
+			isPressed ? p.accentDark : isHot ? p.accentLight : isClassicProfile(metrics.profile) ? p.COLOR_3DFACE : p.accent,
+		);
+		fillRect(surface, x0 + 1, y0 + 1, x1 - 1, y1 - 1, thumbColor);
+		if (isClassicProfile(metrics.profile)) {
+			drawBevel3D(surface, x0, y0, x1, y1, p, false);
+		} else {
+			strokeRect(surface, x0, y0, x1, y1, parseHexColor(p.buttonBorder));
+		}
+	}
+
+	private static drawProgress(
+		surface: GdiSurface,
+		x0: number,
+		y0: number,
+		x1: number,
+		y1: number,
+		partId: number,
+		_stateId: number,
+		metrics: UxThemeMetrics,
+	): void {
+		const p = metrics.palette;
+		if (partId === PP_BAR || partId === PP_BARVERT || partId === PP_TRANSPARENTBAR) {
+			fillRect(surface, x0, y0, x1, y1, parseHexColor(p.progressTrack));
+			if (isClassicProfile(metrics.profile)) {
+				drawBevel3D(surface, x0, y0, x1, y1, p, true);
+			} else {
+				strokeRect(surface, x0, y0, x1, y1, parseHexColor(p.COLOR_3DSHADOW));
+			}
+			return;
+		}
+
+		// PP_CHUNK / PP_FILL
+		const fillMain = parseHexColor(p.progressFill);
+		const fillTop = parseHexColor(p.progressFillTop);
+
+		if (isClassicProfile(metrics.profile)) {
+			// Classic segmented navy blocks
+			const segW = 8;
+			const gap = 2;
+			for (let sx = x0; sx < x1; sx += segW + gap) {
+				const ex = Math.min(x1, sx + segW);
+				fillRect(surface, sx, y0, ex, y1, fillMain);
+			}
+			return;
+		}
+
+		if (isLunaProfile(metrics.profile)) {
+			// Luna segmented glossy green (or olive amber) pill blocks
+			const segW = 8;
+			const gap = 2;
+			for (let sx = x0; sx < x1; sx += segW + gap) {
+				const ex = Math.min(x1, sx + segW);
+				fillVerticalGradient(surface, sx, y0, ex, y1, fillTop, fillMain, 1);
+			}
+			return;
+		}
+
+		if (metrics.profile === 'aero-glass') {
+			drawAeroGlossRect(
+				surface,
+				x0,
+				y0,
+				x1,
+				y1,
+				fillTop,
+				fillMain,
+				parseHexColor('#058A1D'),
+				1,
+			);
+			return;
+		}
+
+		// Metro, Fluent, Mica continuous modern bar
+		fillVerticalGradient(surface, x0, y0, x1, y1, fillTop, fillMain, metrics.controlCornerRadius);
+	}
+
+	private static drawScrollbar(
+		surface: GdiSurface,
+		x0: number,
+		y0: number,
+		x1: number,
+		y1: number,
+		partId: number,
+		stateId: number,
+		metrics: UxThemeMetrics,
+	): void {
+		const p = metrics.palette;
+		const isTrack =
+			partId === SBP_LOWERTRACKHORZ ||
+			partId === SBP_UPPERTRACKHORZ ||
+			partId === SBP_LOWERTRACKVERT ||
+			partId === SBP_UPPERTRACKVERT;
+		if (isTrack) {
+			fillRect(surface, x0, y0, x1, y1, parseHexColor(p.COLOR_3DLIGHT));
+			return;
+		}
+
+		const isHot = stateId === 2;
+		const isPressed = stateId === 3;
+		if (isClassicProfile(metrics.profile)) {
+			fillRect(surface, x0, y0, x1, y1, parseHexColor(p.COLOR_3DFACE));
+			drawBevel3D(surface, x0, y0, x1, y1, p, isPressed);
+			return;
+		}
+		const topC = parseHexColor(isPressed ? p.accent : isHot ? p.buttonHotTop : p.buttonTop);
+		const botC = parseHexColor(isPressed ? p.accentDark : isHot ? p.buttonHotBottom : p.buttonBottom);
+		fillVerticalGradient(surface, x0 + 1, y0 + 1, x1 - 1, y1 - 1, topC, botC, metrics.controlCornerRadius);
+		strokeRect(surface, x0, y0, x1, y1, parseHexColor(p.COLOR_3DSHADOW));
+	}
+
+	private static drawListOrTreeItem(
+		surface: GdiSurface,
+		x0: number,
+		y0: number,
+		x1: number,
+		y1: number,
+		stateId: number,
+		metrics: UxThemeMetrics,
+		isTree: boolean,
+	): void {
+		const p = metrics.palette;
+		const isSelected = stateId === LISS_SELECTED || stateId === TREIS_SELECTED;
+		const isHot = stateId === LISS_HOT || stateId === TREIS_HOT;
+		if (isSelected) {
+			if (metrics.profile === 'aero-glass') {
+				drawAeroGlossRect(
+					surface,
+					x0,
+					y0,
+					x1,
+					y1,
+					parseHexColor('#DCEBFC'),
+					parseHexColor('#C1DBFC'),
+					parseHexColor('#7DA2CE'),
+					2,
+				);
+			} else {
+				fillRect(surface, x0, y0, x1, y1, parseHexColor(p.COLOR_HIGHLIGHT));
+			}
+			return;
+		}
+		if (isHot) {
+			const tint = isTree ? p.buttonHotTop : p.accentLight;
+			fillRect(surface, x0, y0, x1, y1, parseHexColor(tint, 96));
+			strokeRect(surface, x0, y0, x1, y1, parseHexColor(p.accent, 140));
+			return;
+		}
+		fillRect(surface, x0, y0, x1, y1, parseHexColor(p.COLOR_WINDOW));
+	}
+
+	private static drawTreeView(
+		surface: GdiSurface,
+		x0: number,
+		y0: number,
+		x1: number,
+		y1: number,
+		partId: number,
+		stateId: number,
+		metrics: UxThemeMetrics,
+	): void {
+		const p = metrics.palette;
+		if (partId === TVP_GLYPH) {
+			const cx = Math.floor((x0 + x1) / 2);
+			const cy = Math.floor((y0 + y1) / 2);
+			const fg = parseHexColor(p.COLOR_WINDOWTEXT);
+			if (isClassicProfile(metrics.profile) || isLunaProfile(metrics.profile)) {
+				fillRect(surface, cx - 4, cy - 4, cx + 5, cy + 5, parseHexColor(p.COLOR_WINDOW));
+				strokeRect(surface, cx - 4, cy - 4, cx + 5, cy + 5, parseHexColor(p.COLOR_3DSHADOW));
+				fillRect(surface, cx - 2, cy, cx + 3, cy + 1, fg);
+				if (stateId !== GLPS_OPENED) {
+					fillRect(surface, cx, cy - 2, cx + 1, cy + 3, fg);
+				}
+			} else {
+				// Aero / Fluent / Mica chevron glyph
+				if (stateId === GLPS_OPENED) {
+					fillRect(surface, cx - 2, cy - 1, cx + 3, cy, fg);
+					fillRect(surface, cx - 1, cy, cx + 2, cy + 1, fg);
+					fillRect(surface, cx, cy + 1, cx + 1, cy + 2, fg);
+				} else {
+					fillRect(surface, cx - 1, cy - 2, cx, cy + 3, fg);
+					fillRect(surface, cx, cy - 1, cx + 1, cy + 2, fg);
+					fillRect(surface, cx + 1, cy, cx + 2, cy + 1, fg);
+				}
+			}
+			return;
+		}
+		this.drawListOrTreeItem(surface, x0, y0, x1, y1, stateId, metrics, true);
+	}
+
+	private static drawToolbar(
+		surface: GdiSurface,
+		x0: number,
+		y0: number,
+		x1: number,
+		y1: number,
+		partId: number,
+		stateId: number,
+		metrics: UxThemeMetrics,
+	): void {
+		const p = metrics.palette;
+		if (partId === TP_SEPARATOR) {
+			const cx = Math.floor((x0 + x1) / 2);
+			fillRect(surface, cx, y0 + 2, cx + 1, y1 - 2, parseHexColor(p.COLOR_3DSHADOW));
+			fillRect(surface, cx + 1, y0 + 2, cx + 2, y1 - 2, parseHexColor(p.COLOR_3DHILIGHT));
+			return;
+		}
+		if (stateId === TS_HOT || stateId === TS_PRESSED || stateId === TS_CHECKED) {
+			const mapped = stateId === TS_PRESSED || stateId === TS_CHECKED ? PBS_PRESSED : PBS_HOT;
+			this.drawButton(surface, x0, y0, x1, y1, BP_PUSHBUTTON, mapped, metrics);
+			return;
+		}
+		fillRect(surface, x0, y0, x1, y1, parseHexColor(p.COLOR_3DFACE));
+	}
+
+	private static drawHeader(
+		surface: GdiSurface,
+		x0: number,
+		y0: number,
+		x1: number,
+		y1: number,
+		stateId: number,
+		metrics: UxThemeMetrics,
+	): void {
+		const p = metrics.palette;
+		if (isClassicProfile(metrics.profile)) {
+			fillRect(surface, x0, y0, x1, y1, parseHexColor(p.COLOR_3DFACE));
+			drawBevel3D(surface, x0, y0, x1, y1, p, stateId === HIS_PRESSED);
+			return;
+		}
+		const topC = parseHexColor(stateId === HIS_HOT ? p.buttonHotTop : p.buttonTop);
+		const botC = parseHexColor(stateId === HIS_HOT ? p.buttonHotBottom : p.buttonBottom);
+		fillVerticalGradient(surface, x0, y0, x1, y1, topC, botC, 0);
+		fillRect(surface, x0, y1 - 1, x1, y1, parseHexColor(p.COLOR_3DSHADOW));
+		fillRect(surface, x1 - 1, y0 + 2, x1, y1 - 2, parseHexColor(p.COLOR_3DSHADOW));
+	}
+
+	private static drawStatus(
+		surface: GdiSurface,
+		x0: number,
+		y0: number,
+		x1: number,
+		y1: number,
+		partId: number,
+		metrics: UxThemeMetrics,
+	): void {
+		const p = metrics.palette;
+		fillRect(surface, x0, y0, x1, y1, parseHexColor(p.COLOR_3DFACE));
+		if (partId === SP_GRIPPER || partId === SP_GRIPPERPANE) {
+			const dotDark = parseHexColor(p.COLOR_3DSHADOW);
+			const dotLight = parseHexColor(p.COLOR_3DHILIGHT);
+			for (let row = 0; row < 3; row++) {
+				for (let col = 0; col <= row; col++) {
+					const gx = x1 - 4 - col * 4;
+					const gy = y1 - 4 - (2 - row) * 4;
+					fillRect(surface, gx, gy, gx + 2, gy + 2, dotDark);
+					fillRect(surface, gx + 1, gy + 1, gx + 2, gy + 2, dotLight);
+				}
+			}
+			return;
+		}
+		strokeRect(surface, x0, y0, x1, y1, parseHexColor(p.COLOR_3DSHADOW));
+	}
+
+	private static drawWindowPart(
+		surface: GdiSurface,
+		x0: number,
+		y0: number,
+		x1: number,
+		y1: number,
+		partId: number,
+		stateId: number,
+		metrics: UxThemeMetrics,
+	): void {
+		const p = metrics.palette;
+		const active = stateId !== 2;
+		if (partId === WP_CAPTION || partId === WP_SMALLCAPTION) {
+			const c1 = parseHexColor(active ? p.COLOR_ACTIVECAPTION : p.COLOR_INACTIVECAPTION);
+			const c2 = parseHexColor(active ? p.COLOR_GRADIENTACTIVECAPTION : p.COLOR_GRADIENTINACTIVECAPTION);
+			if (metrics.profile === 'classic98' || metrics.profile === 'classic2k') {
+				fillHorizontalGradient(surface, x0, y0, x1, y1, c1, c2);
+			} else if (metrics.profile === 'aero-glass') {
+				drawAeroGlossRect(surface, x0, y0, x1, y1, c2, c1, parseHexColor(p.COLOR_WINDOWFRAME), 4);
+			} else {
+				fillVerticalGradient(surface, x0, y0, x1, y1, c2, c1, isLunaProfile(metrics.profile) ? 4 : 0);
+			}
+			return;
+		}
+
+		if (partId === WP_CLOSEBUTTON) {
+			const bg = parseHexColor(stateId === 2 ? p.closeButtonHoverBg : p.closeButtonBg);
+			fillRect(surface, x0, y0, x1, y1, bg.a > 0 ? bg : parseHexColor(p.COLOR_3DFACE));
+			if (isClassicProfile(metrics.profile)) {
+				drawBevel3D(surface, x0, y0, x1, y1, p, stateId === 3);
+			}
+			return;
+		}
+
+		if (partId === WP_MINBUTTON || partId === WP_MAXBUTTON) {
+			this.drawButton(surface, x0, y0, x1, y1, BP_PUSHBUTTON, stateId, metrics);
+			return;
+		}
+
+		// Frame borders
+		fillRect(surface, x0, y0, x1, y1, parseHexColor(active ? p.COLOR_ACTIVECAPTION : p.COLOR_INACTIVECAPTION));
+	}
+}
+
+export class DwmCompositor {
+	private container: HTMLElement | null;
+	private documentRef: Document | null;
+	private profile: DwmStyleProfile;
+	private refreshHz: number;
+	private colorizationColor: number;
+	private opaqueBlend: boolean;
+	private windows = new Map<number, DwmWindowSurface>();
+	private thumbnails = new Map<number, DwmThumbnailRecord>();
+	private nextThumbnailHandle = 0x5000_0001;
+	private nextZIndex = 10;
+
+	// 60 Hz QPC timing state
+	private startTimeMs: number;
+	private frameCount = 0n;
+	private refreshCount = 0n;
+	private lastFrameMs: number;
+	private rafId: number | null = null;
+	private flushWaiters: Array<() => void> = [];
+
+	private onWindowAction?: (hwnd: number, action: DwmWindowAction) => void;
+	private onWindowMove?: (hwnd: number, x: number, y: number) => void;
+	private onWindowResize?: (hwnd: number, x: number, y: number, width: number, height: number) => void;
+	private onWindowFocus?: (hwnd: number) => void;
+
+	public readonly uxTheme: UxThemeRenderer;
+
+	constructor(options: DwmCompositorOptions = {}) {
+		this.container = options.container ?? null;
+		this.documentRef =
+			options.documentRef ?? (typeof document !== 'undefined' ? document : null);
+		this.profile = options.profile ?? 'aero-glass';
+		this.refreshHz = Math.max(24, Math.min(240, Math.round(options.refreshHz ?? 60)));
+		const metrics = UxThemeRenderer.getThemeMetrics(this.profile);
+		this.colorizationColor = options.colorizationColor ?? metrics.defaultColorizationArgb;
+		this.opaqueBlend = options.opaqueBlend ?? !metrics.compositionEnabled;
+		this.onWindowAction = options.onWindowAction;
+		this.onWindowMove = options.onWindowMove;
+		this.onWindowResize = options.onWindowResize;
+		this.onWindowFocus = options.onWindowFocus;
+		this.uxTheme = new UxThemeRenderer(this.profile);
+
+		const now = this.nowMs();
+		this.startTimeMs = now;
+		this.lastFrameMs = now;
+	}
+
+	private nowMs(): number {
+		if (typeof performance !== 'undefined' && typeof performance.now === 'function') {
+			return performance.now();
+		}
+		return Date.now();
+	}
+
+	public setContainer(container: HTMLElement | null): void {
+		this.container = container;
+		if (container && !this.documentRef && container.ownerDocument) {
+			this.documentRef = container.ownerDocument;
+		}
+	}
+
+	public getProfile(): DwmStyleProfile {
+		return this.profile;
+	}
+
+	public setProfile(profile: DwmStyleProfile): void {
+		this.profile = profile;
+		this.uxTheme.setProfile(profile);
+		const metrics = UxThemeRenderer.getThemeMetrics(profile);
+		this.colorizationColor = metrics.defaultColorizationArgb;
+		this.opaqueBlend = !metrics.compositionEnabled;
+		for (const surface of this.windows.values()) {
+			if (surface.frameElement) {
+				this.renderWindowFrame(surface, surface.styleProfile ?? profile);
+			}
+		}
+	}
+
+	public createWindow(
+		init: Partial<DwmWindowSurface> & { hwnd: number },
+	): DwmWindowSurface {
+		const zIndex = init.zIndex ?? this.nextZIndex++;
+		if (zIndex >= this.nextZIndex) {
+			this.nextZIndex = zIndex + 1;
+		}
+		const surface: DwmWindowSurface = {
+			hwnd: init.hwnd,
+			title: init.title ?? 'Window',
+			iconUrl: init.iconUrl ?? '',
+			x: init.x ?? 64,
+			y: init.y ?? 48,
+			width: Math.max(120, init.width ?? 640),
+			height: Math.max(80, init.height ?? 420),
+			zIndex,
+			active: init.active ?? true,
+			minimized: init.minimized ?? false,
+			maximized: init.maximized ?? false,
+			glassMargins: init.glassMargins
+				? { ...init.glassMargins }
+				: { left: 0, right: 0, top: 0, bottom: 0 },
+			blurBehind: init.blurBehind ?? false,
+			blurTransitionOnMaximized: init.blurTransitionOnMaximized ?? false,
+			cornerPreference: init.cornerPreference ?? DWMWCP_DEFAULT,
+			darkMode: init.darkMode ?? false,
+			ncRenderingEnabled: init.ncRenderingEnabled ?? true,
+			cloak: init.cloak ?? false,
+			backdropType: init.backdropType ?? DWMSBT_AUTO,
+			borderColor: init.borderColor ?? null,
+			captionColor: init.captionColor ?? null,
+			textColor: init.textColor ?? null,
+			resizable: init.resizable ?? true,
+			minimizable: init.minimizable ?? true,
+			maximizable: init.maximizable ?? true,
+			styleProfile: init.styleProfile,
+			clientCanvas: init.clientCanvas ?? null,
+			clientSlot: init.clientSlot ?? null,
+			frameElement: init.frameElement ?? null,
+		};
+
+		if (surface.active) {
+			for (const other of this.windows.values()) {
+				other.active = false;
+				if (other.frameElement) {
+					other.frameElement.dataset.active = 'false';
+				}
+			}
+		}
+
+		this.windows.set(surface.hwnd, surface);
+		if (this.container) {
+			this.renderWindowFrame(surface, surface.styleProfile ?? this.profile);
+		}
+		return surface;
+	}
+
+	public getWindow(hwnd: number): DwmWindowSurface | undefined {
+		return this.windows.get(hwnd);
+	}
+
+	public listWindows(): DwmWindowSurface[] {
+		return Array.from(this.windows.values()).sort((a, b) => a.zIndex - b.zIndex);
+	}
+
+	public updateWindow(
+		hwnd: number,
+		patch: Partial<DwmWindowSurface>,
+	): DwmWindowSurface | undefined {
+		const surface = this.windows.get(hwnd);
+		if (!surface) {
+			return undefined;
+		}
+		Object.assign(surface, patch);
+		if (patch.glassMargins) {
+			surface.glassMargins = { ...patch.glassMargins };
+		}
+		if (surface.frameElement || this.container) {
+			this.renderWindowFrame(surface, surface.styleProfile ?? this.profile);
+		}
+		return surface;
+	}
+
+	public focusWindow(hwnd: number): void {
+		const target = this.windows.get(hwnd);
+		if (!target) {
+			return;
+		}
+		target.zIndex = this.nextZIndex++;
+		for (const win of this.windows.values()) {
+			win.active = win.hwnd === hwnd;
+			if (win.frameElement) {
+				win.frameElement.dataset.active = win.active ? 'true' : 'false';
+				win.frameElement.style.zIndex = String(win.zIndex);
+			}
+		}
+		this.onWindowFocus?.(hwnd);
+	}
+
+	public destroyWindow(hwnd: number): boolean {
+		const surface = this.windows.get(hwnd);
+		if (!surface) {
+			return false;
+		}
+		if (surface.frameElement && surface.frameElement.parentNode) {
+			surface.frameElement.parentNode.removeChild(surface.frameElement);
+		}
+		surface.frameElement = null;
+		this.windows.delete(hwnd);
+
+		for (const [handle, thumb] of this.thumbnails.entries()) {
+			if (thumb.hwndSource === hwnd || thumb.hwndDestination === hwnd) {
+				this.DwmUnregisterThumbnail(handle);
+			}
+		}
+		return true;
+	}
+
+	// --- Win32 dwmapi.dll entry points ---
+
+	public DwmIsCompositionEnabled(): boolean {
+		return UxThemeRenderer.getThemeMetrics(this.profile).compositionEnabled;
+	}
+
+	public DwmExtendFrameIntoClientArea(hwnd: number, margins: DwmMargins): number {
+		const surface = this.windows.get(hwnd);
+		if (!surface) {
+			return E_HANDLE;
+		}
+		// A negative margin on any side signals the classic Win32 "sheet of glass" mode.
+		const sheetOfGlass =
+			margins.left < 0 || margins.right < 0 || margins.top < 0 || margins.bottom < 0;
+		surface.glassMargins = sheetOfGlass
+			? { left: -1, right: -1, top: -1, bottom: -1 }
+			: {
+					left: Math.max(0, Math.floor(margins.left)),
+					right: Math.max(0, Math.floor(margins.right)),
+					top: Math.max(0, Math.floor(margins.top)),
+					bottom: Math.max(0, Math.floor(margins.bottom)),
+				};
+		if (surface.frameElement) {
+			this.renderWindowFrame(surface, surface.styleProfile ?? this.profile);
+		}
+		return S_OK;
+	}
+
+	public DwmEnableBlurBehindWindow(
+		hwnd: number,
+		blurBehind: DwmBlurBehind | boolean,
+	): number {
+		const surface = this.windows.get(hwnd);
+		if (!surface) {
+			return E_HANDLE;
+		}
+		if (typeof blurBehind === 'boolean') {
+			surface.blurBehind = blurBehind;
+		} else {
+			if (blurBehind.flags & DWM_BB_ENABLE) {
+				surface.blurBehind = Boolean(blurBehind.enable);
+			}
+			if (blurBehind.flags & DWM_BB_TRANSITIONONMAXIMIZED) {
+				surface.blurTransitionOnMaximized = Boolean(blurBehind.transitionOnMaximized);
+			}
+		}
+		if (surface.frameElement) {
+			this.renderWindowFrame(surface, surface.styleProfile ?? this.profile);
+		}
+		return S_OK;
+	}
+
+	public DwmSetWindowAttribute(
+		hwnd: number,
+		attribute: number,
+		value: number | boolean,
+	): number {
+		const surface = this.windows.get(hwnd);
+		if (!surface) {
+			return E_HANDLE;
+		}
+		const numVal = typeof value === 'boolean' ? (value ? 1 : 0) : value;
+		const boolVal = Boolean(numVal);
+
+		switch (attribute) {
+			case DWMWA_NCRENDERING_ENABLED:
+				surface.ncRenderingEnabled = boolVal;
+				break;
+			case DWMWA_CLOAK:
+				surface.cloak = boolVal;
+				break;
+			case DWMWA_USE_IMMERSIVE_DARK_MODE:
+			case DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1:
+				surface.darkMode = boolVal;
+				break;
+			case DWMWA_WINDOW_CORNER_PREFERENCE:
+				if (numVal < DWMWCP_DEFAULT || numVal > DWMWCP_ROUNDSMALL) {
+					return E_INVALIDARG;
+				}
+				surface.cornerPreference = numVal as DwmWindowCornerPreference;
+				break;
+			case DWMWA_SYSTEMBACKDROP_TYPE:
+				if (numVal < DWMSBT_AUTO || numVal > DWMSBT_TABBEDWINDOW) {
+					return E_INVALIDARG;
+				}
+				surface.backdropType = numVal as DwmSystemBackdropType;
+				break;
+			case DWMWA_MICA_EFFECT:
+				surface.backdropType = boolVal ? DWMSBT_MAINWINDOW : DWMSBT_NONE;
+				break;
+			case DWMWA_BORDER_COLOR:
+				surface.borderColor = numVal === 0xffff_ffff ? null : numVal;
+				break;
+			case DWMWA_CAPTION_COLOR:
+				surface.captionColor = numVal === 0xffff_ffff ? null : numVal;
+				break;
+			case DWMWA_TEXT_COLOR:
+				surface.textColor = numVal === 0xffff_ffff ? null : numVal;
+				break;
+			default:
+				return E_INVALIDARG;
+		}
+
+		if (surface.frameElement) {
+			this.renderWindowFrame(surface, surface.styleProfile ?? this.profile);
+		}
+		return S_OK;
+	}
+
+	public DwmGetWindowAttribute(
+		hwnd: number,
+		attribute: number,
+	): { hr: number; value: number | boolean | GdiRect | null } {
+		const surface = this.windows.get(hwnd);
+		if (!surface) {
+			return { hr: E_HANDLE, value: null };
+		}
+		switch (attribute) {
+			case DWMWA_NCRENDERING_ENABLED:
+				return { hr: S_OK, value: surface.ncRenderingEnabled };
+			case DWMWA_CLOAK:
+			case DWMWA_CLOAKED:
+				return { hr: S_OK, value: surface.cloak };
+			case DWMWA_USE_IMMERSIVE_DARK_MODE:
+			case DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1:
+				return { hr: S_OK, value: surface.darkMode };
+			case DWMWA_WINDOW_CORNER_PREFERENCE:
+				return { hr: S_OK, value: surface.cornerPreference };
+			case DWMWA_SYSTEMBACKDROP_TYPE:
+				return { hr: S_OK, value: surface.backdropType };
+			case DWMWA_EXTENDED_FRAME_BOUNDS:
+				return {
+					hr: S_OK,
+					value: {
+						left: surface.x,
+						top: surface.y,
+						right: surface.x + surface.width,
+						bottom: surface.y + surface.height,
+					},
+				};
+			default:
+				return { hr: E_INVALIDARG, value: null };
+		}
+	}
+
+	public DwmRegisterThumbnail(
+		hwndDestination: number,
+		hwndSource: number,
+	): { hr: number; handle: number } {
+		if (!this.windows.has(hwndSource)) {
+			return { hr: E_HANDLE, handle: 0 };
+		}
+		const sourceWin = this.windows.get(hwndSource)!;
+		const handle = this.nextThumbnailHandle++;
+		const record: DwmThumbnailRecord = {
+			handle,
+			hwndDestination,
+			hwndSource,
+			destination: { left: 0, top: 0, right: Math.min(200, sourceWin.width), bottom: Math.min(140, sourceWin.height) },
+			source: null,
+			opacity: 255,
+			visible: true,
+			sourceClientAreaOnly: false,
+			element: null,
+		};
+		this.thumbnails.set(handle, record);
+		return { hr: S_OK, handle };
+	}
+
+	public DwmUpdateThumbnailProperties(
+		handle: number,
+		props: DwmThumbnailProperties,
+	): number {
+		const record = this.thumbnails.get(handle);
+		if (!record) {
+			return E_HANDLE;
+		}
+		if ((props.flags & DWM_TNP_RECTDESTINATION) && props.rcDestination) {
+			record.destination = { ...props.rcDestination };
+		}
+		if ((props.flags & DWM_TNP_RECTSOURCE) && props.rcSource) {
+			record.source = { ...props.rcSource };
+		}
+		if ((props.flags & DWM_TNP_OPACITY) && props.opacity != null) {
+			record.opacity = Math.max(0, Math.min(255, Math.round(props.opacity)));
+		}
+		if ((props.flags & DWM_TNP_VISIBLE) && props.visible != null) {
+			record.visible = Boolean(props.visible);
+		}
+		if ((props.flags & DWM_TNP_SOURCECLIENTAREAONLY) && props.sourceClientAreaOnly != null) {
+			record.sourceClientAreaOnly = Boolean(props.sourceClientAreaOnly);
+		}
+		if (record.element) {
+			this.syncThumbnailElement(record);
+		}
+		return S_OK;
+	}
+
+	public DwmQueryThumbnailSourceSize(
+		handle: number,
+	): { hr: number; width: number; height: number } {
+		const record = this.thumbnails.get(handle);
+		if (!record) {
+			return { hr: E_HANDLE, width: 0, height: 0 };
+		}
+		const source = this.windows.get(record.hwndSource);
+		if (!source) {
+			return { hr: E_HANDLE, width: 0, height: 0 };
+		}
+		const metrics = UxThemeRenderer.getThemeMetrics(source.styleProfile ?? this.profile);
+		const width = record.sourceClientAreaOnly
+			? Math.max(1, source.width - metrics.borderWidth * 2)
+			: source.width;
+		const height = record.sourceClientAreaOnly
+			? Math.max(1, source.height - metrics.titlebarHeight - metrics.borderWidth)
+			: source.height;
+		return { hr: S_OK, width, height };
+	}
+
+	public DwmUnregisterThumbnail(handle: number): number {
+		const record = this.thumbnails.get(handle);
+		if (!record) {
+			return E_HANDLE;
+		}
+		if (record.element && record.element.parentNode) {
+			record.element.parentNode.removeChild(record.element);
+		}
+		record.element = null;
+		this.thumbnails.delete(handle);
+		return S_OK;
+	}
+
+	public getThumbnail(handle: number): DwmThumbnailRecord | undefined {
+		return this.thumbnails.get(handle);
+	}
+
+	public listThumbnails(): DwmThumbnailRecord[] {
+		return Array.from(this.thumbnails.values());
+	}
+
+	public renderThumbnailPreview(
+		handle: number,
+		targetCanvas?: HTMLCanvasElement | null,
+	): HTMLCanvasElement | null {
+		const record = this.thumbnails.get(handle);
+		if (!record || !record.visible) {
+			return null;
+		}
+		const source = this.windows.get(record.hwndSource);
+		if (!source) {
+			return null;
+		}
+		const destW = Math.max(1, Math.floor(record.destination.right - record.destination.left));
+		const destH = Math.max(1, Math.floor(record.destination.bottom - record.destination.top));
+		const canvas =
+			targetCanvas ??
+			(this.documentRef ? this.documentRef.createElement('canvas') : null);
+		if (!canvas) {
+			return null;
+		}
+		canvas.width = destW;
+		canvas.height = destH;
+		const ctx = typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null;
+		if (!ctx) {
+			return canvas;
+		}
+
+		ctx.save();
+		ctx.globalAlpha = record.opacity / 255;
+		ctx.clearRect(0, 0, destW, destH);
+		if (source.clientCanvas) {
+			const sx = record.source ? record.source.left : 0;
+			const sy = record.source ? record.source.top : 0;
+			const sw = record.source
+				? Math.max(1, record.source.right - record.source.left)
+				: source.clientCanvas.width || source.width;
+			const sh = record.source
+				? Math.max(1, record.source.bottom - record.source.top)
+				: source.clientCanvas.height || source.height;
+			ctx.drawImage(source.clientCanvas, sx, sy, sw, sh, 0, 0, destW, destH);
+		} else {
+			const metrics = UxThemeRenderer.getThemeMetrics(source.styleProfile ?? this.profile);
+			ctx.fillStyle = metrics.palette.COLOR_WINDOW;
+			ctx.fillRect(0, 0, destW, destH);
+			if (!record.sourceClientAreaOnly) {
+				ctx.fillStyle = metrics.palette.COLOR_ACTIVECAPTION;
+				ctx.fillRect(0, 0, destW, Math.max(8, Math.round(destH * 0.14)));
+			}
+		}
+		ctx.restore();
+		return canvas;
+	}
+
+	private syncThumbnailElement(record: DwmThumbnailRecord): void {
+		const el = record.element;
+		if (!el) {
+			return;
+		}
+		const w = Math.max(0, record.destination.right - record.destination.left);
+		const h = Math.max(0, record.destination.bottom - record.destination.top);
+		el.style.display = record.visible ? '' : 'none';
+		el.style.opacity = String(record.opacity / 255);
+		el.style.transform = `translate3d(${record.destination.left}px, ${record.destination.top}px, 0)`;
+		el.style.width = `${w}px`;
+		el.style.height = `${h}px`;
+	}
+
+	public DwmGetColorizationColor(): { colorization: number; opaqueBlend: boolean } {
+		return {
+			colorization: this.colorizationColor >>> 0,
+			opaqueBlend: this.opaqueBlend,
+		};
+	}
+
+	public setColorizationColor(argb: number, opaqueBlend?: boolean): void {
+		this.colorizationColor = argb >>> 0;
+		if (opaqueBlend != null) {
+			this.opaqueBlend = opaqueBlend;
+		}
+		for (const surface of this.windows.values()) {
+			if (surface.frameElement) {
+				surface.frameElement.style.setProperty('--dwm-colorization', argbToCssRgba(this.colorizationColor));
+			}
+		}
+	}
+
+	public DwmGetCompositionTimingInfo(_hwnd?: number): DwmTimingInfo {
+		const now = this.nowMs();
+		const elapsedMs = Math.max(0, now - this.startTimeMs);
+		const qpcPeriod = QPC_FREQUENCY / BigInt(this.refreshHz);
+		const qpcNow = BigInt(Math.round(elapsedMs * 10_000));
+		const derivedRefresh = qpcPeriod > 0n ? qpcNow / qpcPeriod : 0n;
+		const cRefresh = derivedRefresh > this.refreshCount ? derivedRefresh : this.refreshCount;
+		const cFrame = this.frameCount > 0n ? this.frameCount : cRefresh;
+		const qpcVBlank = cRefresh * qpcPeriod;
+
+		return {
+			cbSize: 292,
+			rateRefresh: { uiNumerator: this.refreshHz, uiDenominator: 1 },
+			qpcRefreshPeriod: qpcPeriod,
+			rateCompose: { uiNumerator: this.refreshHz, uiDenominator: 1 },
+			qpcVBlank,
+			cRefresh,
+			cDXRefresh: Number(cRefresh & 0xffff_ffffn),
+			qpcCompose: qpcVBlank,
+			cFrame,
+			cDXPresent: Number(cFrame & 0xffff_ffffn),
+			cRefreshFrame: cRefresh,
+			cFrameSubmitted: cFrame,
+			cDXPresentSubmitted: Number(cFrame & 0xffff_ffffn),
+			cFrameConfirmed: cFrame,
+			cDXPresentConfirmed: Number(cFrame & 0xffff_ffffn),
+			cRefreshConfirmed: cRefresh,
+			cDXRefreshConfirmed: Number(cRefresh & 0xffff_ffffn),
+			cFramesLate: 0n,
+			cFramesOutstanding: 0,
+			cFrameDisplayed: cFrame,
+			qpcFrameDisplayed: qpcVBlank,
+			cRefreshFrameDisplayed: cRefresh,
+			cFrameComplete: cFrame,
+			qpcFrameComplete: qpcVBlank,
+			cFramePending: 0n,
+			qpcFramePending: 0n,
+			cFramesDisplayed: cFrame,
+			cFramesComplete: cFrame,
+			cFramesPending: 0n,
+			cFramesAvailable: 1n,
+			cFramesDropped: 0n,
+			cFramesMissed: 0n,
+			cRefreshNextDisplayed: cRefresh + 1n,
+			cRefreshNextPresented: cRefresh + 1n,
+			cRefreshesDisplayed: cRefresh,
+			cRefreshesPresented: cRefresh,
+			cRefreshStarted: cRefresh,
+			cPixelsReceived: 0n,
+			cPixelsDrawn: 0n,
+			cBuffersEmpty: 0n,
+		};
+	}
+
+	public tickFrame(nowMs?: number): void {
+		const t = nowMs ?? this.nowMs();
+		this.lastFrameMs = t;
+		this.frameCount += 1n;
+		this.refreshCount += 1n;
+
+		if (this.flushWaiters.length > 0) {
+			const waiters = this.flushWaiters.splice(0, this.flushWaiters.length);
+			for (const resolve of waiters) {
+				resolve();
+			}
+		}
+	}
+
+	public startCompositorLoop(): void {
+		if (this.rafId != null || typeof requestAnimationFrame !== 'function') {
+			return;
+		}
+		const step = (ts: number): void => {
+			this.tickFrame(ts);
+			this.rafId = requestAnimationFrame(step);
+		};
+		this.rafId = requestAnimationFrame(step);
+	}
+
+	public stopCompositorLoop(): void {
+		if (this.rafId != null && typeof cancelAnimationFrame === 'function') {
+			cancelAnimationFrame(this.rafId);
+		}
+		this.rafId = null;
+	}
+
+	public DwmFlush(): Promise<void> {
+		if (this.rafId != null) {
+			return new Promise((resolve) => {
+				this.flushWaiters.push(resolve);
+			});
+		}
+		if (typeof requestAnimationFrame === 'function') {
+			return new Promise((resolve) => {
+				requestAnimationFrame((ts) => {
+					this.tickFrame(ts);
+					resolve();
+				});
+			});
+		}
+		return new Promise((resolve) => {
+			setTimeout(() => {
+				this.tickFrame();
+				resolve();
+			}, Math.max(1, Math.round(1000 / this.refreshHz)));
+		});
+	}
+
+	// --- Hardware-composited Native DOM window chrome ---
+
+	public renderWindowFrame(
+		surface: DwmWindowSurface,
+		profile?: DwmStyleProfile,
+	): HTMLElement | null {
+		const doc = this.documentRef;
+		if (!doc) {
+			return null;
+		}
+		const activeProfile = profile ?? surface.styleProfile ?? this.profile;
+		const metrics = UxThemeRenderer.getThemeMetrics(activeProfile);
+
+		let frame = surface.frameElement ?? null;
+		if (!frame) {
+			frame = this.createWindowFrameElement(doc, surface);
+			surface.frameElement = frame;
+			if (this.container && frame.parentNode !== this.container) {
+				this.container.appendChild(frame);
+			}
+		}
+
+		frame.className = 'w32-dwm-win';
+		frame.dataset.dwmStyle = activeProfile;
+		frame.dataset.hwnd = String(surface.hwnd);
+		frame.dataset.active = surface.active ? 'true' : 'false';
+		frame.dataset.minimized = surface.minimized ? 'true' : 'false';
+		frame.dataset.maximized = surface.maximized ? 'true' : 'false';
+		frame.dataset.darkMode = surface.darkMode ? 'true' : 'false';
+		frame.dataset.cloaked = surface.cloak ? 'true' : 'false';
+		frame.dataset.blurBehind = surface.blurBehind ? 'true' : 'false';
+		frame.dataset.ncRendering = surface.ncRenderingEnabled ? 'true' : 'false';
+		frame.dataset.cornerPref = String(surface.cornerPreference);
+		frame.dataset.backdrop = String(surface.backdropType);
+
+		const hasGlassMargins =
+			surface.glassMargins.left !== 0 ||
+			surface.glassMargins.right !== 0 ||
+			surface.glassMargins.top !== 0 ||
+			surface.glassMargins.bottom !== 0;
+		const sheetOfGlass =
+			surface.glassMargins.left < 0 ||
+			surface.glassMargins.right < 0 ||
+			surface.glassMargins.top < 0 ||
+			surface.glassMargins.bottom < 0;
+		frame.dataset.glassSheet = sheetOfGlass ? 'full' : hasGlassMargins ? 'margins' : 'none';
+
+		frame.style.transform = surface.maximized
+			? 'translate3d(0px, 0px, 0)'
+			: `translate3d(${Math.round(surface.x)}px, ${Math.round(surface.y)}px, 0)`;
+		frame.style.width = surface.maximized ? '100%' : `${Math.round(surface.width)}px`;
+		frame.style.height = surface.maximized ? '100%' : `${Math.round(surface.height)}px`;
+		frame.style.zIndex = String(surface.zIndex);
+
+		frame.style.setProperty('--dwm-titlebar-h', `${metrics.titlebarHeight}px`);
+		frame.style.setProperty('--dwm-border-w', `${metrics.borderWidth}px`);
+		frame.style.setProperty('--dwm-colorization', argbToCssRgba(this.colorizationColor));
+		frame.style.setProperty('--dwm-glass-left', `${Math.max(0, surface.glassMargins.left)}px`);
+		frame.style.setProperty('--dwm-glass-right', `${Math.max(0, surface.glassMargins.right)}px`);
+		frame.style.setProperty('--dwm-glass-top', `${Math.max(0, surface.glassMargins.top)}px`);
+		frame.style.setProperty('--dwm-glass-bottom', `${Math.max(0, surface.glassMargins.bottom)}px`);
+
+		if (surface.borderColor != null) {
+			frame.style.setProperty('--dwm-custom-border', colorRefToHex(surface.borderColor));
+		} else {
+			frame.style.removeProperty('--dwm-custom-border');
+		}
+		if (surface.captionColor != null) {
+			frame.style.setProperty('--dwm-custom-caption', colorRefToHex(surface.captionColor));
+		} else {
+			frame.style.removeProperty('--dwm-custom-caption');
+		}
+		if (surface.textColor != null) {
+			frame.style.setProperty('--dwm-custom-text', colorRefToHex(surface.textColor));
+		} else {
+			frame.style.removeProperty('--dwm-custom-text');
+		}
+
+		// Sync titlebar text and icon
+		const titleEl = frame.querySelector('.w32-dwm-title');
+		if (titleEl) {
+			titleEl.textContent = surface.title;
+		}
+		const iconEl = frame.querySelector('.w32-dwm-icon') as HTMLImageElement | null;
+		if (iconEl) {
+			if (surface.iconUrl) {
+				iconEl.src = surface.iconUrl;
+				iconEl.style.display = '';
+			} else {
+				iconEl.style.display = 'none';
+			}
+		}
+
+		// Sync maximize/restore button label
+		const maxBtn = frame.querySelector('.w32-dwm-btn-max');
+		if (maxBtn) {
+			maxBtn.setAttribute('aria-label', surface.maximized ? 'Restore' : 'Maximize');
+			maxBtn.textContent = surface.maximized ? '\u2750' : '\u25A1';
+		}
+
+		// Mount client canvas if provided and not yet attached
+		const clientSlot = surface.clientSlot ?? (frame.querySelector('.w32-dwm-client') as HTMLElement | null);
+		if (clientSlot && surface.clientCanvas && surface.clientCanvas.parentNode !== clientSlot) {
+			clientSlot.appendChild(surface.clientCanvas);
+		}
+
+		return frame;
+	}
+
+	private createWindowFrameElement(doc: Document, surface: DwmWindowSurface): HTMLElement {
+		const frame = doc.createElement('div');
+		frame.className = 'w32-dwm-win';
+		frame.setAttribute('role', 'dialog');
+
+		const glassSheet = doc.createElement('div');
+		glassSheet.className = 'w32-dwm-glass-sheet';
+		frame.appendChild(glassSheet);
+
+		const titlebar = doc.createElement('div');
+		titlebar.className = 'w32-dwm-titlebar';
+
+		const icon = doc.createElement('img');
+		icon.className = 'w32-dwm-icon';
+		icon.alt = '';
+		icon.width = 16;
+		icon.height = 16;
+		titlebar.appendChild(icon);
+
+		const title = doc.createElement('span');
+		title.className = 'w32-dwm-title';
+		title.textContent = surface.title;
+		titlebar.appendChild(title);
+
+		const controls = doc.createElement('div');
+		controls.className = 'w32-dwm-controls';
+
+		const minBtn = doc.createElement('button');
+		minBtn.type = 'button';
+		minBtn.className = 'w32-dwm-btn w32-dwm-btn-min';
+		minBtn.setAttribute('aria-label', 'Minimize');
+		minBtn.textContent = '\u2015';
+		controls.appendChild(minBtn);
+
+		const maxBtn = doc.createElement('button');
+		maxBtn.type = 'button';
+		maxBtn.className = 'w32-dwm-btn w32-dwm-btn-max';
+		maxBtn.setAttribute('aria-label', 'Maximize');
+		maxBtn.textContent = '\u25A1';
+		controls.appendChild(maxBtn);
+
+		const closeBtn = doc.createElement('button');
+		closeBtn.type = 'button';
+		closeBtn.className = 'w32-dwm-btn w32-dwm-btn-close';
+		closeBtn.setAttribute('aria-label', 'Close');
+		closeBtn.textContent = '\u00D7';
+		controls.appendChild(closeBtn);
+
+		titlebar.appendChild(controls);
+		frame.appendChild(titlebar);
+
+		const clientSlot = doc.createElement('div');
+		clientSlot.className = 'w32-dwm-client';
+		frame.appendChild(clientSlot);
+		surface.clientSlot = clientSlot;
+
+		const dirs = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'] as const;
+		for (const dir of dirs) {
+			const handle = doc.createElement('div');
+			handle.className = `w32-dwm-resize-handle w32-dwm-resize-${dir}`;
+			handle.dataset.resizeDir = dir;
+			frame.appendChild(handle);
+		}
+
+		this.bindFrameInteractions(frame, titlebar, minBtn, maxBtn, closeBtn, surface.hwnd);
+		return frame;
+	}
+
+	private bindFrameInteractions(
+		frame: HTMLElement,
+		titlebar: HTMLElement,
+		minBtn: HTMLElement,
+		maxBtn: HTMLElement,
+		closeBtn: HTMLElement,
+		hwnd: number,
+	): void {
+		if (typeof frame.addEventListener !== 'function') {
+			return;
+		}
+		frame.addEventListener('pointerdown', () => {
+			this.focusWindow(hwnd);
+		});
+
+		minBtn.addEventListener('click', (ev) => {
+			ev.stopPropagation();
+			const win = this.windows.get(hwnd);
+			if (!win || !win.minimizable) {
+				return;
+			}
+			win.minimized = true;
+			this.renderWindowFrame(win);
+			this.onWindowAction?.(hwnd, 'minimize');
+		});
+
+		maxBtn.addEventListener('click', (ev) => {
+			ev.stopPropagation();
+			const win = this.windows.get(hwnd);
+			if (!win || !win.maximizable) {
+				return;
+			}
+			win.maximized = !win.maximized;
+			this.renderWindowFrame(win);
+			this.onWindowAction?.(hwnd, win.maximized ? 'maximize' : 'restore');
+		});
+
+		closeBtn.addEventListener('click', (ev) => {
+			ev.stopPropagation();
+			this.onWindowAction?.(hwnd, 'close');
+		});
+
+		// Titlebar pointer drag
+		titlebar.addEventListener('pointerdown', (ev) => {
+			const pe = ev as PointerEvent;
+			const target = pe.target as HTMLElement | null;
+			if (target && typeof target.closest === 'function' && target.closest('.w32-dwm-btn')) {
+				return;
+			}
+			const win = this.windows.get(hwnd);
+			if (!win || win.maximized) {
+				return;
+			}
+			const startX = pe.clientX;
+			const startY = pe.clientY;
+			const origX = win.x;
+			const origY = win.y;
+			const onMove = (moveEv: Event): void => {
+				const me = moveEv as PointerEvent;
+				win.x = origX + (me.clientX - startX);
+				win.y = origY + (me.clientY - startY);
+				frame.style.transform = `translate3d(${Math.round(win.x)}px, ${Math.round(win.y)}px, 0)`;
+				this.onWindowMove?.(hwnd, win.x, win.y);
+			};
+			const onUp = (): void => {
+				this.documentRef?.removeEventListener('pointermove', onMove);
+				this.documentRef?.removeEventListener('pointerup', onUp);
+			};
+			this.documentRef?.addEventListener('pointermove', onMove);
+			this.documentRef?.addEventListener('pointerup', onUp);
+		});
+
+		// 8-direction resize handles
+		frame.addEventListener('pointerdown', (ev) => {
+			const pe = ev as PointerEvent;
+			const target = pe.target as HTMLElement | null;
+			const dir = target?.dataset?.resizeDir;
+			if (!dir) {
+				return;
+			}
+			const win = this.windows.get(hwnd);
+			if (!win || !win.resizable || win.maximized) {
+				return;
+			}
+			ev.stopPropagation();
+			const startX = pe.clientX;
+			const startY = pe.clientY;
+			const origX = win.x;
+			const origY = win.y;
+			const origW = win.width;
+			const origH = win.height;
+			const minW = 160;
+			const minH = 100;
+
+			const onMove = (moveEv: Event): void => {
+				const me = moveEv as PointerEvent;
+				const dx = me.clientX - startX;
+				const dy = me.clientY - startY;
+				let nx = origX;
+				let ny = origY;
+				let nw = origW;
+				let nh = origH;
+				if (dir.includes('e')) {
+					nw = Math.max(minW, origW + dx);
+				}
+				if (dir.includes('s')) {
+					nh = Math.max(minH, origH + dy);
+				}
+				if (dir.includes('w')) {
+					nw = Math.max(minW, origW - dx);
+					nx = origX + (origW - nw);
+				}
+				if (dir.includes('n')) {
+					nh = Math.max(minH, origH - dy);
+					ny = origY + (origH - nh);
+				}
+				win.x = nx;
+				win.y = ny;
+				win.width = nw;
+				win.height = nh;
+				frame.style.transform = `translate3d(${Math.round(nx)}px, ${Math.round(ny)}px, 0)`;
+				frame.style.width = `${Math.round(nw)}px`;
+				frame.style.height = `${Math.round(nh)}px`;
+				this.onWindowResize?.(hwnd, nx, ny, nw, nh);
+			};
+			const onUp = (): void => {
+				this.documentRef?.removeEventListener('pointermove', onMove);
+				this.documentRef?.removeEventListener('pointerup', onUp);
+			};
+			this.documentRef?.addEventListener('pointermove', onMove);
+			this.documentRef?.addEventListener('pointerup', onUp);
+		});
+	}
+}

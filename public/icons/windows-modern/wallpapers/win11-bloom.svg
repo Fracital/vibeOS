@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <radialGradient id="bloomBg" cx="50%" cy="48%" r="65%">
+      <stop offset="0%" stop-color="#EAF4FF"/>
+      <stop offset="52%" stop-color="#CEE4FC"/>
+      <stop offset="100%" stop-color="#A6CBF4"/>
+    </radialGradient>
+    <linearGradient id="petal1" x1="10%" y1="0%" x2="90%" y2="100%">
+      <stop offset="0%" stop-color="#5AC8FF"/>
+      <stop offset="50%" stop-color="#1E82F5"/>
+      <stop offset="100%" stop-color="#0B47B8"/>
+    </linearGradient>
+    <linearGradient id="petal2" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#0C3DA8"/>
+      <stop offset="52%" stop-color="#2894FF"/>
+      <stop offset="100%" stop-color="#9BE3FF"/>
+    </linearGradient>
+    <linearGradient id="petal3" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#7AE0FF"/>
+      <stop offset="55%" stop-color="#2A8CF7"/>
+      <stop offset="100%" stop-color="#144EC4"/>
+    </linearGradient>
+    <linearGradient id="petal4" x1="100%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#B0EDFF"/>
+      <stop offset="48%" stop-color="#3EA4FF"/>
+      <stop offset="100%" stop-color="#0E44AE"/>
+    </linearGradient>
+    <filter id="petalShadow" x="-15%" y="-15%" width="130%" height="130%">
+      <feDropShadow dx="0" dy="18" stdDeviation="24" flood-color="#0A3B8F" flood-opacity="0.28"/>
+    </filter>
+  </defs>
+  <rect width="1920" height="1080" fill="url(#bloomBg)"/>
+  <g filter="url(#petalShadow)">
+    <path d="M520 620 C440 380 650 170 940 240 C1180 300 1240 530 1060 720 C880 900 580 810 520 620 Z" fill="url(#petal1)" opacity="0.92"/>
+    <path d="M740 820 C590 610 680 320 980 250 C1250 185 1470 360 1390 630 C1310 885 920 960 740 820 Z" fill="url(#petal2)" opacity="0.9"/>
+    <path d="M620 430 C760 220 1120 190 1320 390 C1480 550 1400 810 1130 850 C880 885 520 610 620 430 Z" fill="url(#petal3)" opacity="0.86"/>
+    <path d="M790 660 C720 470 860 320 1070 360 C1250 395 1300 580 1170 710 C1040 840 850 810 790 660 Z" fill="url(#petal4)" opacity="0.92"/>
+  </g>
+</svg>

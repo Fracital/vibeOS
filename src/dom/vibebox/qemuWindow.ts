@@ -162,6 +162,10 @@ function hex16(val: number): string {
 	return (val & 0xffff).toString(16).padStart(4, '0');
 }
 
+function cleanVmDisplayName(name: string): string {
+	return name.replace(/\s*\(vibeDOS\)\s*$/i, '').trim() || name;
+}
+
 function engineDisplayName(engine: StandaloneEngine): string {
 	if (engine === 'doswasmx') return 'DosWasmX';
 	if (engine === 'vibedos') return 'vibeDOS';
@@ -246,11 +250,11 @@ export function openQemuWindow(api: DesktopAPI, options: QemuWindowOptions): Qem
 		resolveExit(code);
 	};
 
-	const initialVmName = activeConfig?.name ?? 'Select Image';
+	const initialVmName = activeConfig ? cleanVmDisplayName(activeConfig.name) : 'Select Image';
 	let desktopWin: DesktopWindow | null = null;
 
 	const buildTitle = (): string => {
-		const vmName = activeConfig?.name ?? 'Select Image';
+		const vmName = activeConfig ? cleanVmDisplayName(activeConfig.name) : 'Select Image';
 		let title = `${engineLabel} - QEMU (${vmName})`;
 		if (paused) title += ' [Stopped]';
 		if (inputGrabbed) title += ' - Press Ctrl+Alt+G to exit grab';
@@ -1004,7 +1008,8 @@ export function openQemuWindow(api: DesktopAPI, options: QemuWindowOptions): Qem
 				picker.hidden = true;
 				overlay.hidden = false;
 				overlayError.hidden = true;
-				overlayTitle.textContent = `Booting ${cfg.name}...`;
+				const displayName = cleanVmDisplayName(cfg.name);
+				overlayTitle.textContent = `Booting ${displayName}...`;
 				progressFill.style.width = '5%';
 				serialBuffer = '';
 				serialOut.textContent =
@@ -1052,7 +1057,7 @@ export function openQemuWindow(api: DesktopAPI, options: QemuWindowOptions): Qem
 						onError: (msg) => {
 							if (session !== nextSession || disposed) return;
 							overlay.hidden = false;
-							overlayTitle.textContent = `Failed to boot ${cfg.name}`;
+							overlayTitle.textContent = `Failed to boot ${displayName}`;
 							overlayError.hidden = false;
 							overlayError.textContent = msg;
 							running = false;
@@ -1090,7 +1095,7 @@ export function openQemuWindow(api: DesktopAPI, options: QemuWindowOptions): Qem
 				} catch (error) {
 					if (disposed) return;
 					overlay.hidden = false;
-					overlayTitle.textContent = `Failed to boot ${cfg.name}`;
+					overlayTitle.textContent = `Failed to boot ${displayName}`;
 					overlayError.hidden = false;
 					overlayError.textContent = error instanceof Error ? error.message : String(error);
 					running = false;
@@ -1186,10 +1191,10 @@ export function openQemuWindow(api: DesktopAPI, options: QemuWindowOptions): Qem
 					const left = document.createElement('div');
 					const nameEl = document.createElement('div');
 					nameEl.className = 'qemu-gtk-picker-item-name';
-					nameEl.textContent = vm.name;
+					nameEl.textContent = cleanVmDisplayName(vm.name);
 					const descEl = document.createElement('div');
 					descEl.className = 'qemu-gtk-picker-item-desc';
-					descEl.textContent = vm.description || vm.osLabel;
+					descEl.textContent = vm.description || cleanVmDisplayName(vm.osLabel);
 					left.append(nameEl, descEl);
 
 					const meta = document.createElement('div');

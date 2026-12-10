@@ -160,13 +160,19 @@ const INT10_ROM_OFF = 0xF065;
 const INT10_PORT_TABLE_OFF = 0xF100;
 const INT13_ROM_OFF = 0xEC59;
 
-// ACPI 1.0 RSDP/RSDT/MADT (APIC) tables in BIOS ROM (0xFE100..0xFE3FF, between PCI and PCMP)
+// ACPI 1.0 RSDP/RSDT/MADT/FADT/FACS/DSDT tables in BIOS ROM (0xFE100..0xFE3FF, between PCI and PCMP)
 export const ACPI_RSDP_ROM_OFF = 0xE100;
 export const ACPI_RSDT_ROM_OFF = 0xE140;
 export const ACPI_MADT_ROM_OFF = 0xE180;
+export const ACPI_FADT_ROM_OFF = 0xE200;
+export const ACPI_FACS_ROM_OFF = 0xE280;
+export const ACPI_DSDT_ROM_OFF = 0xE2C0;
 export const ACPI_RSDP_ROM_PHYS = (BIOS_ROM_SEG << 4) + ACPI_RSDP_ROM_OFF;
 export const ACPI_RSDT_ROM_PHYS = (BIOS_ROM_SEG << 4) + ACPI_RSDT_ROM_OFF;
 export const ACPI_MADT_ROM_PHYS = (BIOS_ROM_SEG << 4) + ACPI_MADT_ROM_OFF;
+export const ACPI_FADT_ROM_PHYS = (BIOS_ROM_SEG << 4) + ACPI_FADT_ROM_OFF;
+export const ACPI_FACS_ROM_PHYS = (BIOS_ROM_SEG << 4) + ACPI_FACS_ROM_OFF;
+export const ACPI_DSDT_ROM_PHYS = (BIOS_ROM_SEG << 4) + ACPI_DSDT_ROM_OFF;
 
 // Intel MP Specification v1.4 tables in BIOS ROM (well below sysConfigOff 0xE6F5)
 export const MP_CONFIG_ROM_OFF = 0xE400;
@@ -465,6 +471,9 @@ export class PcBios {
 		const rsdpBase = ACPI_RSDP_ROM_PHYS;
 		const rsdtBase = ACPI_RSDT_ROM_PHYS;
 		const madtBase = ACPI_MADT_ROM_PHYS;
+		const fadtBase = ACPI_FADT_ROM_PHYS;
+		const facsBase = ACPI_FACS_ROM_PHYS;
+		const dsdtBase = ACPI_DSDT_ROM_PHYS;
 
 		// Clear target ROM region (0xFE100..0xFE3FF) before writing fresh tables.
 		for (let addr = rsdpBase; addr < MP_CONFIG_ROM_PHYS; addr++) {
@@ -527,8 +536,108 @@ export class PcBios {
 			this.memory.writeRom8(madtBase + i, madt[i]);
 		}
 
-		// 2. RSDT (36-byte SDT header + 1 entry pointing to MADT)
-		const rsdt = new Uint8Array(40);
+		// 1b. FACS ("FACS", 64 bytes)
+		const facs = new Uint8Array(64);
+		writeAscii(facs, 0, 'FACS', 4);
+		writeU32(facs, 4, facs.length);
+		for (let i = 0; i < facs.length; i++) {
+			this.memory.writeRom8(facsBase + i, facs[i]);
+		}
+
+		// 1c. Minimal DSDT ("DSDT", 36-byte header + \_SB_.PCI0 with _HID, _ADR, _BBN, _CRS)
+		const encodePkgLen = (payloadLen: number): number[] => {
+			if (payloadLen + 1 < 64) return [payloadLen + 1];
+			const total = payloadLen + 2;
+			return [0x40 | (total & 0x0F), (total >>> 4) & 0xFF];
+		};
+		const u16le = (v: number): number[] => [v & 0xFF, (v >>> 8) & 0xFF];
+		const u32le = (v: number): number[] => [v & 0xFF, (v >>> 8) & 0xFF, (v >>> 16) & 0xFF, (v >>> 24) & 0xFF];
+		const wordDesc = (resType: number, tFlags: number, min: number, max: number, len: number): number[] => [
+			0x88, 0x0D, 0x00, resType, 0x0C, tFlags,
+			...u16le(0), ...u16le(min), ...u16le(max), ...u16le(0), ...u16le(len),
+		];
+		const dwordMemDesc = (min: number, max: number, len: number): number[] => [
+			0x87, 0x17, 0x00, 0x00, 0x0C, 0x01,
+			...u32le(0), ...u32le(min), ...u32le(max), ...u32le(0), ...u32le(len),
+		];
+		const crsData = [
+			...wordDesc(0x02, 0x00, 0x0000, 0x00FF, 0x0100), // Bus 0..255
+			...wordDesc(0x01, 0x03, 0x0000, 0x0CF7, 0x0CF8), // IO 0x0000..0x0CF7
+			...wordDesc(0x01, 0x03, 0x0D00, 0xFFFF, 0xF300), // IO 0x0D00..0xFFFF
+			...dwordMemDesc(0x000A0000, 0x000BFFFF, 0x00020000), // VGA MMIO
+			...dwordMemDesc(0x20000000, 0xFEBFFFFF, 0xDEC00000), // PCI MMIO (covers SVGA LFB)
+			0x79, 0x00, // EndTag
+		];
+		const crsBufBody = [0x0A, crsData.length & 0xFF, ...crsData]; // BytePrefix + size + bytes
+		const crsBuffer = [0x11, ...encodePkgLen(crsBufBody.length), ...crsBufBody]; // BufferOp
+		// _PRT: route PCI slot 4 INTA (0x0004FFFF, pin 0) -> fixed GSI 11 (AHCI)
+		// Package(1) { Package(4) { 0x0004FFFF, 0, 0, 11 } }
+		const prtEntryBody = [
+			0x04, // NumElements = 4
+			0x0C, 0xFF, 0xFF, 0x04, 0x00, // DWordPrefix 0x0004FFFF (Slot 4, any func)
+			0x00, // ZeroOp (Pin 0 = INTA)
+			0x00, // ZeroOp (Source = 0 -> fixed GSI)
+			0x0A, 0x0B, // BytePrefix 11 (GSI 11)
+		];
+		const prtEntry = [0x12, ...encodePkgLen(prtEntryBody.length), ...prtEntryBody];
+		const prtPkgBody = [0x01, ...prtEntry];
+		const prtPkg = [0x12, ...encodePkgLen(prtPkgBody.length), ...prtPkgBody];
+		const pci0Body = [
+			0x50, 0x43, 0x49, 0x30, // PCI0
+			0x08, 0x5F, 0x48, 0x49, 0x44, 0x0C, 0x41, 0xD0, 0x0A, 0x03, // Name(_HID, PNP0A03)
+			0x08, 0x5F, 0x41, 0x44, 0x52, 0x00, // Name(_ADR, 0)
+			0x08, 0x5F, 0x42, 0x42, 0x4E, 0x00, // Name(_BBN, 0)
+			0x08, 0x5F, 0x50, 0x52, 0x54, ...prtPkg, // Name(_PRT, ...)
+			0x08, 0x5F, 0x43, 0x52, 0x53, ...crsBuffer, // Name(_CRS, ResourceTemplate)
+		];
+		const pci0Dev = [0x5B, 0x82, ...encodePkgLen(pci0Body.length), ...pci0Body];
+		const sbBody = [0x5C, 0x5F, 0x53, 0x42, 0x5F, ...pci0Dev]; // \_SB_
+		const dsdtAml = new Uint8Array([0x10, ...encodePkgLen(sbBody.length), ...sbBody]);
+		const dsdt = new Uint8Array(36 + dsdtAml.length);
+		writeAscii(dsdt, 0, 'DSDT', 4);
+		writeU32(dsdt, 4, dsdt.length);
+		dsdt[8] = 1; // ACPI 1.0 revision
+		writeAscii(dsdt, 10, 'VIBDOS', 6);
+		writeAscii(dsdt, 16, 'VIBEOS  ', 8);
+		writeU32(dsdt, 24, 1);
+		writeAscii(dsdt, 28, 'VBOS', 4);
+		writeU32(dsdt, 32, 1);
+		dsdt.set(dsdtAml, 36);
+		finalizeChecksum(dsdt, 9);
+		for (let i = 0; i < dsdt.length; i++) {
+			this.memory.writeRom8(dsdtBase + i, dsdt[i]);
+		}
+
+		// 1d. FADT ("FACP", ACPI 1.0, 116 bytes) with PM1a_EVT=0x600, PM1a_CNT=0x604, PM_TMR=0x608
+		const fadt = new Uint8Array(116);
+		writeAscii(fadt, 0, 'FACP', 4);
+		writeU32(fadt, 4, fadt.length);
+		fadt[8] = 1; // ACPI 1.0 FADT revision
+		writeAscii(fadt, 10, 'VIBDOS', 6);
+		writeAscii(fadt, 16, 'VIBEOS  ', 8);
+		writeU32(fadt, 24, 1);
+		writeAscii(fadt, 28, 'VBOS', 4);
+		writeU32(fadt, 32, 1);
+		writeU32(fadt, 36, facsBase); // FIRMWARE_CTRL
+		writeU32(fadt, 40, dsdtBase); // DSDT
+		fadt[44] = 1; // INT_MODEL: Multiple APIC
+		fadt[46] = 9; // SCI_INT = IRQ 9
+		writeU32(fadt, 48, 0); // SMI_CMD = 0 (already in ACPI mode)
+		writeU32(fadt, 56, 0x0600); // PM1a_EVT_BLK
+		writeU32(fadt, 64, 0x0604); // PM1a_CNT_BLK
+		writeU32(fadt, 76, 0x0608); // PM_TMR_BLK (24-bit 3.579545 MHz timer)
+		fadt[88] = 4; // PM1_EVT_LEN
+		fadt[89] = 2; // PM1_CNT_LEN
+		fadt[91] = 4; // PM_TMR_LEN
+		// Flags: WBINVD (bit 0) | PROC_C1 (bit 2) | PWR_BUTTON (bit 4) | SLP_BUTTON (bit 5) | FIX_RTC (bit 7)
+		writeU32(fadt, 112, 0x000000B5);
+		finalizeChecksum(fadt, 9);
+		for (let i = 0; i < fadt.length; i++) {
+			this.memory.writeRom8(fadtBase + i, fadt[i]);
+		}
+
+		// 2. RSDT (36-byte SDT header + 2 entries: FADT and MADT)
+		const rsdt = new Uint8Array(44);
 		writeAscii(rsdt, 0, 'RSDT', 4);
 		writeU32(rsdt, 4, rsdt.length);
 		rsdt[8] = 1; // Revision
@@ -537,7 +646,8 @@ export class PcBios {
 		writeU32(rsdt, 24, 1); // OEM Revision
 		writeAscii(rsdt, 28, 'VBOS', 4);
 		writeU32(rsdt, 32, 1); // Creator Revision
-		writeU32(rsdt, 36, madtBase);
+		writeU32(rsdt, 36, fadtBase);
+		writeU32(rsdt, 40, madtBase);
 		finalizeChecksum(rsdt, 9);
 
 		for (let i = 0; i < rsdt.length; i++) {
@@ -555,6 +665,65 @@ export class PcBios {
 		for (let i = 0; i < rsdp.length; i++) {
 			this.memory.writeRom8(rsdpBase + i, rsdp[i]);
 		}
+
+		// Register ACPI PM1a_EVT (0x600..0x603), PM1a_CNT (0x604..0x605), PM_TMR (0x608..0x60B).
+		let pm1Status = 0;
+		let pm1Enable = 0;
+		let pm1Control = 0x0001; // SCI_EN = 1 (ACPI mode active)
+		const readPmTimer = (): number => {
+			const ms = typeof performance !== 'undefined' ? performance.now() : Date.now();
+			return Math.floor(ms * 3579.545) & 0x00FFFFFF;
+		};
+		this.memory.unregisterIoPortRange(0x0600, 0x060B);
+		this.memory.registerIoPortRange(0x0600, 0x060B, {
+			in8: (port: number): number => {
+				if (port === 0x0600) return pm1Status & 0xFF;
+				if (port === 0x0601) return (pm1Status >>> 8) & 0xFF;
+				if (port === 0x0602) return pm1Enable & 0xFF;
+				if (port === 0x0603) return (pm1Enable >>> 8) & 0xFF;
+				if (port === 0x0604) return pm1Control & 0xFF;
+				if (port === 0x0605) return (pm1Control >>> 8) & 0xFF;
+				if (port >= 0x0608 && port <= 0x060B) {
+					return (readPmTimer() >>> ((port - 0x0608) * 8)) & 0xFF;
+				}
+				return 0;
+			},
+			in16: (port: number): number => {
+				if (port === 0x0600) return pm1Status & 0xFFFF;
+				if (port === 0x0602) return pm1Enable & 0xFFFF;
+				if (port === 0x0604) return pm1Control & 0xFFFF;
+				if (port === 0x0608) return readPmTimer() & 0xFFFF;
+				if (port === 0x060A) return (readPmTimer() >>> 16) & 0xFFFF;
+				return 0;
+			},
+			in32: (port: number): number => {
+				if (port === 0x0600) return ((pm1Enable << 16) | pm1Status) >>> 0;
+				if (port === 0x0604) return pm1Control & 0xFFFF;
+				if (port === 0x0608) return readPmTimer() >>> 0;
+				return 0;
+			},
+			out8: (port: number, val: number): void => {
+				if (port === 0x0600) pm1Status &= ~(val & 0xFF);
+				else if (port === 0x0601) pm1Status &= ~((val & 0xFF) << 8);
+				else if (port === 0x0602) pm1Enable = (pm1Enable & 0xFF00) | (val & 0xFF);
+				else if (port === 0x0603) pm1Enable = (pm1Enable & 0x00FF) | ((val & 0xFF) << 8);
+				else if (port === 0x0604) pm1Control = ((pm1Control & 0xFF00) | (val & 0xFF)) | 0x0001;
+				else if (port === 0x0605) pm1Control = (pm1Control & 0x00FF) | ((val & 0xFF) << 8);
+			},
+			out16: (port: number, val: number): void => {
+				if (port === 0x0600) pm1Status &= ~(val & 0xFFFF);
+				else if (port === 0x0602) pm1Enable = val & 0xFFFF;
+				else if (port === 0x0604) pm1Control = (val & 0xFFFF) | 0x0001;
+			},
+			out32: (port: number, val: number): void => {
+				if (port === 0x0600) {
+					pm1Status &= ~(val & 0xFFFF);
+					pm1Enable = (val >>> 16) & 0xFFFF;
+				} else if (port === 0x0604) {
+					pm1Control = (val & 0xFFFF) | 0x0001;
+				}
+			},
+		});
 	}
 
 	private writeSvgaDispi(svga: BochsSvga, index: number, value: number): void {

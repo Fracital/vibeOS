@@ -465,6 +465,13 @@ export class MsvcrtStdio {
 		cpu.eip = retAddr >>> 0;
 	}
 
+	private returnCdecl64(cpu: X86Cpu, retVal: bigint): void {
+		const low = Number(retVal & 0xffff_ffffn) >>> 0;
+		const high = Number((retVal >> 32n) & 0xffff_ffffn) >>> 0;
+		cpu.edx = high;
+		this.returnCdecl(cpu, low);
+	}
+
 	// =========================================================================
 	// VFS Path Resolution (Windows + relative + case-insensitive fallback)
 	// =========================================================================
@@ -1076,6 +1083,85 @@ export class MsvcrtStdio {
 		return Number(acc) >>> 0;
 	}
 
+	private parseCInteger64(strPtr: number, endPtrOut: number, base: number, unsigned: boolean, wide: boolean): bigint {
+		if (strPtr === 0) {
+			if (endPtrOut !== 0) this.mem.writeU32(endPtrOut, 0);
+			return 0n;
+		}
+		const raw = wide ? this.mem.readWString(strPtr, 512) : this.mem.readCString(strPtr, 512);
+		const charStride = wide ? 2 : 1;
+		let i = 0;
+		while (i < raw.length && isSpaceCode(raw.charCodeAt(i))) i++;
+
+		let neg = false;
+		if (raw[i] === '-') {
+			neg = true;
+			i++;
+		} else if (raw[i] === '+') {
+			i++;
+		}
+
+		let radix = base;
+		if (radix === 0) {
+			if (raw[i] === '0' && (raw[i + 1] === 'x' || raw[i + 1] === 'X')) {
+				radix = 16;
+				i += 2;
+			} else if (raw[i] === '0') {
+				radix = 8;
+			} else {
+				radix = 10;
+			}
+		} else if (radix === 16 && raw[i] === '0' && (raw[i + 1] === 'x' || raw[i + 1] === 'X')) {
+			i += 2;
+		}
+
+		if (radix < 2 || radix > 36) {
+			if (endPtrOut !== 0) this.mem.writeU32(endPtrOut, strPtr >>> 0);
+			return 0n;
+		}
+
+		let acc = 0n;
+		const startDigits = i;
+		const bRadix = BigInt(radix);
+		while (i < raw.length) {
+			const c = raw.charCodeAt(i);
+			let digit = -1;
+			if (c >= 48 && c <= 57) digit = c - 48;
+			else if (c >= 65 && c <= 90) digit = c - 55;
+			else if (c >= 97 && c <= 122) digit = c - 87;
+			if (digit < 0 || digit >= radix) break;
+			acc = acc * bRadix + BigInt(digit);
+			i++;
+		}
+
+		const endOffset = i === startDigits ? 0 : i;
+		if (endPtrOut !== 0) {
+			this.mem.writeU32(endPtrOut, (strPtr + endOffset * charStride) >>> 0);
+		}
+		if (endOffset === 0) return 0n;
+
+		if (neg) acc = -acc;
+		if (unsigned) {
+			const maxU64 = 0xffff_ffff_ffff_ffffn;
+			if (acc > maxU64) {
+				this.setErrno(34); // ERANGE
+				return maxU64;
+			}
+			return BigInt.asUintN(64, acc);
+		}
+		const maxI64 = 0x7fff_ffff_ffff_ffffn;
+		const minI64 = -0x8000_0000_0000_0000n;
+		if (acc > maxI64) {
+			this.setErrno(34);
+			return maxI64;
+		}
+		if (acc < minI64) {
+			this.setErrno(34);
+			return BigInt.asUintN(64, minI64);
+		}
+		return BigInt.asUintN(64, acc);
+	}
+
 	// =========================================================================
 	// Main msvcrt.dll Dispatcher (async for VFS-backed stdio)
 	// Returns true if the function was handled, false otherwise.
@@ -1377,22 +1463,7 @@ export class MsvcrtStdio {
 			case 'realloc': {
 				const ptr = this.readArg(cpu, 0);
 				const newSize = this.readArg(cpu, 1);
-				if (ptr === 0) {
-					this.returnCdecl(cpu, this.mem.heapAlloc(Math.max(1, newSize), false));
-					return true;
-				}
-				if (newSize === 0) {
-					this.mem.heapFree(ptr);
-					this.returnCdecl(cpu, 0);
-					return true;
-				}
-				const oldSize = this.mem.heapSize(ptr);
-				const next = this.mem.heapAlloc(newSize, false);
-				if (next !== 0 && oldSize > 0) {
-					this.mem.writeBytes(next, this.mem.readBytes(ptr, Math.min(oldSize, newSize)));
-					this.mem.heapFree(ptr);
-				}
-				this.returnCdecl(cpu, next);
+				this.returnCdecl(cpu, this.mem.heapRealloc(ptr, newSize, false));
 				return true;
 			}
 
@@ -1411,8 +1482,7 @@ export class MsvcrtStdio {
 				const src = this.readArg(cpu, 1);
 				const len = this.readArg(cpu, 2);
 				if (len > 0 && dst !== src) {
-					const copy = new Uint8Array(this.mem.readBytes(src, len));
-					this.mem.writeBytes(dst, copy);
+					this.mem.copyBlock(dst, src, len);
 				}
 				this.returnCdecl(cpu, dst);
 				return true;
@@ -1424,7 +1494,7 @@ export class MsvcrtStdio {
 				const len = this.readArg(cpu, 2);
 				if (len > 0) {
 					this.mem.ensureCapacity(dst + len);
-					this.mem.u8.fill(val, dst >>> 0, (dst + len) >>> 0);
+					this.mem.fillBlock(dst, val, len);
 				}
 				this.returnCdecl(cpu, dst);
 				return true;
@@ -1434,16 +1504,7 @@ export class MsvcrtStdio {
 				const aPtr = this.readArg(cpu, 0);
 				const bPtr = this.readArg(cpu, 1);
 				const len = this.readArg(cpu, 2);
-				let diff = 0;
-				for (let i = 0; i < len; i++) {
-					const a = this.mem.readU8(aPtr + i);
-					const b = this.mem.readU8(bPtr + i);
-					if (a !== b) {
-						diff = a - b;
-						break;
-					}
-				}
-				this.returnCdecl(cpu, diff >>> 0);
+				this.returnCdecl(cpu, this.mem.compareBlock(aPtr, bPtr, len) >>> 0);
 				return true;
 			}
 
@@ -1451,14 +1512,46 @@ export class MsvcrtStdio {
 				const ptr = this.readArg(cpu, 0);
 				const ch = this.readArg(cpu, 1) & 0xff;
 				const len = this.readArg(cpu, 2);
-				let found = 0;
-				for (let i = 0; i < len; i++) {
-					if (this.mem.readU8(ptr + i) === ch) {
-						found = (ptr + i) >>> 0;
-						break;
-					}
+				this.returnCdecl(cpu, this.mem.memchrFast(ptr, ch, len));
+				return true;
+			}
+
+			case 'wmemcpy':
+			case 'wmemmove': {
+				const dst = this.readArg(cpu, 0);
+				const src = this.readArg(cpu, 1);
+				const count = this.readArg(cpu, 2);
+				if (count > 0 && dst !== src) {
+					this.mem.copyBlock(dst, src, (count * 2) >>> 0);
 				}
-				this.returnCdecl(cpu, found);
+				this.returnCdecl(cpu, dst);
+				return true;
+			}
+
+			case 'wmemset': {
+				const dst = this.readArg(cpu, 0);
+				const val = this.readArg(cpu, 1) & 0xffff;
+				const count = this.readArg(cpu, 2);
+				if (count > 0) {
+					this.mem.fillBlock16(dst, val, count);
+				}
+				this.returnCdecl(cpu, dst);
+				return true;
+			}
+
+			case 'wmemcmp': {
+				const aPtr = this.readArg(cpu, 0);
+				const bPtr = this.readArg(cpu, 1);
+				const count = this.readArg(cpu, 2);
+				this.returnCdecl(cpu, this.mem.compareBlock16(aPtr, bPtr, count) >>> 0);
+				return true;
+			}
+
+			case 'wmemchr': {
+				const ptr = this.readArg(cpu, 0);
+				const ch = this.readArg(cpu, 1) & 0xffff;
+				const count = this.readArg(cpu, 2);
+				this.returnCdecl(cpu, this.mem.wmemchrFast(ptr, ch, count));
 				return true;
 			}
 
@@ -1976,6 +2069,28 @@ export class MsvcrtStdio {
 				return true;
 			}
 
+			case '_scprintf':
+			case '_vscprintf': {
+				const fmtPtr = this.readArg(cpu, 0);
+				const fmt = fmtPtr === 0 ? '' : this.mem.readCString(fmtPtr);
+				const out = fn === '_vscprintf'
+					? this.formatPrintfVaList(fmt, this.readArg(cpu, 1))
+					: this.formatPrintfArgs(cpu, fmt, 1);
+				this.returnCdecl(cpu, out.length >>> 0);
+				return true;
+			}
+
+			case '_scwprintf':
+			case '_vscwprintf': {
+				const fmtPtr = this.readArg(cpu, 0);
+				const fmt = fmtPtr === 0 ? '' : this.mem.readWString(fmtPtr);
+				const out = fn === '_vscwprintf'
+					? this.formatPrintfVaList(fmt, this.readArg(cpu, 1), true)
+					: this.formatPrintfArgs(cpu, fmt, 1, true);
+				this.returnCdecl(cpu, out.length >>> 0);
+				return true;
+			}
+
 			case 'snprintf':
 			case '_snprintf':
 			case 'vsnprintf':
@@ -2111,7 +2226,7 @@ export class MsvcrtStdio {
 				// 0: st_dev(4), 4: st_ino(2), 6: st_mode(2), 8: st_nlink(2),
 				// 10: st_uid(2), 12: st_gid(2), 14: pad(2), 16: st_rdev(4),
 				// 20: st_size(4), 24: st_atime(4), 28: st_mtime(4), 32: st_ctime(4)
-				for (let k = 0; k < 36; k++) this.mem.writeU8(bufPtr + k, 0);
+				this.mem.zero(bufPtr, 36);
 				const mode = (st.isDirectory ? S_IFDIR : S_IFREG) | 0o666;
 				const mtimeSec = Math.floor(st.mtimeMs / 1000) >>> 0;
 				this.mem.writeU16(bufPtr + 6, mode);
@@ -2299,6 +2414,58 @@ export class MsvcrtStdio {
 				return true;
 			}
 
+			case 'strtoll':
+			case '_strtoi64': {
+				const val = this.parseCInteger64(
+					this.readArg(cpu, 0),
+					this.readArg(cpu, 1),
+					this.readArg(cpu, 2) | 0,
+					false,
+					false,
+				);
+				this.returnCdecl64(cpu, val);
+				return true;
+			}
+
+			case 'strtoull':
+			case '_strtoui64': {
+				const val = this.parseCInteger64(
+					this.readArg(cpu, 0),
+					this.readArg(cpu, 1),
+					this.readArg(cpu, 2) | 0,
+					true,
+					false,
+				);
+				this.returnCdecl64(cpu, val);
+				return true;
+			}
+
+			case 'wcstoll':
+			case '_wcstoi64': {
+				const val = this.parseCInteger64(
+					this.readArg(cpu, 0),
+					this.readArg(cpu, 1),
+					this.readArg(cpu, 2) | 0,
+					false,
+					true,
+				);
+				this.returnCdecl64(cpu, val);
+				return true;
+			}
+
+			case 'wcstoull':
+			case '_wcstoui64': {
+				const val = this.parseCInteger64(
+					this.readArg(cpu, 0),
+					this.readArg(cpu, 1),
+					this.readArg(cpu, 2) | 0,
+					true,
+					true,
+				);
+				this.returnCdecl64(cpu, val);
+				return true;
+			}
+
 			case '_wtoi':
 			case '_wtol': {
 				const strPtr = this.readArg(cpu, 0);
@@ -2390,7 +2557,7 @@ export class MsvcrtStdio {
 				if (base !== 0 && nmemb > 1 && size > 0 && compar !== 0) {
 					const items: Uint8Array[] = [];
 					for (let i = 0; i < nmemb; i++) {
-						items.push(new Uint8Array(this.mem.readBytes((base + i * size) >>> 0, size)));
+						items.push(this.mem.readBytes((base + i * size) >>> 0, size));
 					}
 					const tmpA = this.mem.heapAlloc(size, false);
 					const tmpB = this.mem.heapAlloc(size, false);
@@ -2515,20 +2682,23 @@ export class MsvcrtStdio {
 			// ---- Strings ----
 			case 'strlen': {
 				const ptr = this.readArg(cpu, 0);
-				this.returnCdecl(cpu, ptr === 0 ? 0 : this.mem.readCString(ptr).length);
+				this.returnCdecl(cpu, ptr === 0 ? 0 : this.mem.strlenFast(ptr));
 				return true;
 			}
 
 			case 'wcslen': {
 				const ptr = this.readArg(cpu, 0);
-				this.returnCdecl(cpu, ptr === 0 ? 0 : this.mem.readWString(ptr).length);
+				this.returnCdecl(cpu, ptr === 0 ? 0 : this.mem.wcslenFast(ptr));
 				return true;
 			}
 
 			case 'strcpy': {
 				const dst = this.readArg(cpu, 0);
 				const src = this.readArg(cpu, 1);
-				this.mem.writeCString(dst, this.mem.readCString(src));
+				if (dst !== 0 && src !== 0) {
+					const len = this.mem.strlenFast(src);
+					this.mem.copyBlock(dst, src, len + 1);
+				}
 				this.returnCdecl(cpu, dst);
 				return true;
 			}
@@ -2537,9 +2707,10 @@ export class MsvcrtStdio {
 				const dst = this.readArg(cpu, 0);
 				const src = this.readArg(cpu, 1);
 				const n = this.readArg(cpu, 2);
-				const s = this.mem.readCString(src, n);
-				for (let i = 0; i < n; i++) {
-					this.mem.writeU8(dst + i, i < s.length ? s.charCodeAt(i) & 0xff : 0);
+				if (dst !== 0 && n > 0) {
+					const len = src !== 0 ? this.mem.strlenFast(src, n) : 0;
+					if (len > 0) this.mem.copyBlock(dst, src, len);
+					if (len < n) this.mem.fillBlock((dst + len) >>> 0, 0, n - len);
 				}
 				this.returnCdecl(cpu, dst);
 				return true;
@@ -2548,7 +2719,11 @@ export class MsvcrtStdio {
 			case 'strcat': {
 				const dst = this.readArg(cpu, 0);
 				const src = this.readArg(cpu, 1);
-				this.mem.writeCString(dst, this.mem.readCString(dst) + this.mem.readCString(src));
+				if (dst !== 0 && src !== 0) {
+					const dstLen = this.mem.strlenFast(dst);
+					const srcLen = this.mem.strlenFast(src);
+					this.mem.copyBlock((dst + dstLen) >>> 0, src, srcLen + 1);
+				}
 				this.returnCdecl(cpu, dst);
 				return true;
 			}
@@ -2557,43 +2732,190 @@ export class MsvcrtStdio {
 				const dst = this.readArg(cpu, 0);
 				const src = this.readArg(cpu, 1);
 				const n = this.readArg(cpu, 2);
-				const base = this.mem.readCString(dst);
-				const add = this.mem.readCString(src, n).slice(0, n);
-				this.mem.writeCString(dst, base + add);
+				if (dst !== 0 && src !== 0 && n > 0) {
+					const dstLen = this.mem.strlenFast(dst);
+					const srcLen = this.mem.strlenFast(src, n);
+					if (srcLen > 0) this.mem.copyBlock((dst + dstLen) >>> 0, src, srcLen);
+					this.mem.writeU8((dst + dstLen + srcLen) >>> 0, 0);
+				}
 				this.returnCdecl(cpu, dst);
 				return true;
 			}
 
-			case 'strcmp':
+			case 'wcscpy': {
+				const dst = this.readArg(cpu, 0);
+				const src = this.readArg(cpu, 1);
+				if (dst !== 0 && src !== 0) {
+					const len = this.mem.wcslenFast(src);
+					this.mem.copyBlock(dst, src, (len + 1) * 2);
+				}
+				this.returnCdecl(cpu, dst);
+				return true;
+			}
+
+			case 'wcsncpy': {
+				const dst = this.readArg(cpu, 0);
+				const src = this.readArg(cpu, 1);
+				const n = this.readArg(cpu, 2);
+				if (dst !== 0 && n > 0) {
+					const len = src !== 0 ? this.mem.wcslenFast(src, n) : 0;
+					if (len > 0) this.mem.copyBlock(dst, src, len * 2);
+					if (len < n) this.mem.fillBlock16((dst + len * 2) >>> 0, 0, n - len);
+				}
+				this.returnCdecl(cpu, dst);
+				return true;
+			}
+
+			case 'wcscat': {
+				const dst = this.readArg(cpu, 0);
+				const src = this.readArg(cpu, 1);
+				if (dst !== 0 && src !== 0) {
+					const dstLen = this.mem.wcslenFast(dst);
+					const srcLen = this.mem.wcslenFast(src);
+					this.mem.copyBlock((dst + dstLen * 2) >>> 0, src, (srcLen + 1) * 2);
+				}
+				this.returnCdecl(cpu, dst);
+				return true;
+			}
+
+			case 'wcsncat': {
+				const dst = this.readArg(cpu, 0);
+				const src = this.readArg(cpu, 1);
+				const n = this.readArg(cpu, 2);
+				if (dst !== 0 && src !== 0 && n > 0) {
+					const dstLen = this.mem.wcslenFast(dst);
+					const srcLen = this.mem.wcslenFast(src, n);
+					if (srcLen > 0) this.mem.copyBlock((dst + dstLen * 2) >>> 0, src, srcLen * 2);
+					this.mem.writeU16((dst + (dstLen + srcLen) * 2) >>> 0, 0);
+				}
+				this.returnCdecl(cpu, dst);
+				return true;
+			}
+
+			case 'strcmp': {
+				const aPtr = this.readArg(cpu, 0);
+				const bPtr = this.readArg(cpu, 1);
+				if (aPtr === bPtr) {
+					this.returnCdecl(cpu, 0);
+					return true;
+				}
+				const aLen = this.mem.strlenFast(aPtr);
+				const bLen = this.mem.strlenFast(bPtr);
+				const minLen = aLen < bLen ? aLen : bLen;
+				let diff = minLen > 0 ? this.mem.compareBlock(aPtr, bPtr, minLen) : 0;
+				if (diff === 0) diff = aLen - bLen;
+				this.returnCdecl(cpu, (diff < 0 ? -1 : diff > 0 ? 1 : 0) >>> 0);
+				return true;
+			}
+
 			case 'strcasecmp':
 			case 'stricmp':
 			case '_stricmp': {
-				const ci = fn !== 'strcmp';
-				let a = this.mem.readCString(this.readArg(cpu, 0));
-				let b = this.mem.readCString(this.readArg(cpu, 1));
-				if (ci) {
-					a = a.toLowerCase();
-					b = b.toLowerCase();
+				const aPtr = this.readArg(cpu, 0);
+				const bPtr = this.readArg(cpu, 1);
+				if (aPtr === bPtr) {
+					this.returnCdecl(cpu, 0);
+					return true;
 				}
-				const diff = a < b ? -1 : a > b ? 1 : 0;
+				const u8 = this.mem.u8;
+				const memLen = u8.byteLength;
+				let ia = aPtr >>> 0;
+				let ib = bPtr >>> 0;
+				let diff = 0;
+				while (ia < memLen && ib < memLen) {
+					let ca = u8[ia++];
+					let cb = u8[ib++];
+					if (ca >= 65 && ca <= 90) ca += 32;
+					if (cb >= 65 && cb <= 90) cb += 32;
+					if (ca !== cb) {
+						diff = ca < cb ? -1 : 1;
+						break;
+					}
+					if (ca === 0) break;
+				}
 				this.returnCdecl(cpu, diff >>> 0);
 				return true;
 			}
 
-			case 'strncmp':
+			case 'strncmp': {
+				const aPtr = this.readArg(cpu, 0);
+				const bPtr = this.readArg(cpu, 1);
+				const n = this.readArg(cpu, 2);
+				if (n === 0 || aPtr === bPtr) {
+					this.returnCdecl(cpu, 0);
+					return true;
+				}
+				const aLen = this.mem.strlenFast(aPtr, n);
+				const bLen = this.mem.strlenFast(bPtr, n);
+				const minLen = aLen < bLen ? aLen : bLen;
+				let diff = minLen > 0 ? this.mem.compareBlock(aPtr, bPtr, minLen) : 0;
+				if (diff === 0) diff = aLen - bLen;
+				this.returnCdecl(cpu, (diff < 0 ? -1 : diff > 0 ? 1 : 0) >>> 0);
+				return true;
+			}
+
 			case 'strncasecmp':
 			case 'strnicmp':
 			case '_strnicmp': {
-				const ci = fn !== 'strncmp';
+				const aPtr = this.readArg(cpu, 0);
+				const bPtr = this.readArg(cpu, 1);
 				const n = this.readArg(cpu, 2);
-				let a = this.mem.readCString(this.readArg(cpu, 0), n).slice(0, n);
-				let b = this.mem.readCString(this.readArg(cpu, 1), n).slice(0, n);
-				if (ci) {
-					a = a.toLowerCase();
-					b = b.toLowerCase();
+				if (n === 0 || aPtr === bPtr) {
+					this.returnCdecl(cpu, 0);
+					return true;
 				}
-				const diff = a < b ? -1 : a > b ? 1 : 0;
+				const u8 = this.mem.u8;
+				const memLen = u8.byteLength;
+				let ia = aPtr >>> 0;
+				let ib = bPtr >>> 0;
+				let rem = n >>> 0;
+				let diff = 0;
+				while (rem > 0 && ia < memLen && ib < memLen) {
+					let ca = u8[ia++];
+					let cb = u8[ib++];
+					if (ca >= 65 && ca <= 90) ca += 32;
+					if (cb >= 65 && cb <= 90) cb += 32;
+					if (ca !== cb) {
+						diff = ca < cb ? -1 : 1;
+						break;
+					}
+					if (ca === 0) break;
+					rem--;
+				}
 				this.returnCdecl(cpu, diff >>> 0);
+				return true;
+			}
+
+			case 'wcscmp': {
+				const aPtr = this.readArg(cpu, 0);
+				const bPtr = this.readArg(cpu, 1);
+				if (aPtr === bPtr) {
+					this.returnCdecl(cpu, 0);
+					return true;
+				}
+				const aLen = this.mem.wcslenFast(aPtr);
+				const bLen = this.mem.wcslenFast(bPtr);
+				const minLen = aLen < bLen ? aLen : bLen;
+				let diff = minLen > 0 ? this.mem.compareBlock16(aPtr, bPtr, minLen) : 0;
+				if (diff === 0) diff = aLen - bLen;
+				this.returnCdecl(cpu, (diff < 0 ? -1 : diff > 0 ? 1 : 0) >>> 0);
+				return true;
+			}
+
+			case 'wcsncmp': {
+				const aPtr = this.readArg(cpu, 0);
+				const bPtr = this.readArg(cpu, 1);
+				const n = this.readArg(cpu, 2);
+				if (n === 0 || aPtr === bPtr) {
+					this.returnCdecl(cpu, 0);
+					return true;
+				}
+				const aLen = this.mem.wcslenFast(aPtr, n);
+				const bLen = this.mem.wcslenFast(bPtr, n);
+				const minLen = aLen < bLen ? aLen : bLen;
+				let diff = minLen > 0 ? this.mem.compareBlock16(aPtr, bPtr, minLen) : 0;
+				if (diff === 0) diff = aLen - bLen;
+				this.returnCdecl(cpu, (diff < 0 ? -1 : diff > 0 ? 1 : 0) >>> 0);
 				return true;
 			}
 
@@ -2601,24 +2923,113 @@ export class MsvcrtStdio {
 			case 'strrchr': {
 				const strPtr = this.readArg(cpu, 0);
 				const chCode = this.readArg(cpu, 1) & 0xff;
-				const s = this.mem.readCString(strPtr);
-				if (chCode === 0) {
-					this.returnCdecl(cpu, (strPtr + s.length) >>> 0);
+				if (strPtr === 0) {
+					this.returnCdecl(cpu, 0);
 					return true;
 				}
-				const ch = String.fromCharCode(chCode);
-				const idx = fn === 'strrchr' ? s.lastIndexOf(ch) : s.indexOf(ch);
-				this.returnCdecl(cpu, idx >= 0 ? (strPtr + idx) >>> 0 : 0);
+				const len = this.mem.strlenFast(strPtr);
+				if (chCode === 0) {
+					this.returnCdecl(cpu, (strPtr + len) >>> 0);
+					return true;
+				}
+				if (len === 0) {
+					this.returnCdecl(cpu, 0);
+					return true;
+				}
+				if (fn === 'strchr') {
+					this.returnCdecl(cpu, this.mem.memchrFast(strPtr, chCode, len));
+				} else {
+					const u = strPtr >>> 0;
+					const idx = this.mem.u8.lastIndexOf(chCode, u + len - 1);
+					this.returnCdecl(cpu, idx >= u ? idx >>> 0 : 0);
+				}
+				return true;
+			}
+
+			case 'wcschr':
+			case 'wcsrchr': {
+				const strPtr = this.readArg(cpu, 0);
+				const chCode = this.readArg(cpu, 1) & 0xffff;
+				if (strPtr === 0) {
+					this.returnCdecl(cpu, 0);
+					return true;
+				}
+				const len = this.mem.wcslenFast(strPtr);
+				if (chCode === 0) {
+					this.returnCdecl(cpu, (strPtr + len * 2) >>> 0);
+					return true;
+				}
+				if (len === 0) {
+					this.returnCdecl(cpu, 0);
+					return true;
+				}
+				if (fn === 'wcschr') {
+					this.returnCdecl(cpu, this.mem.wmemchrFast(strPtr, chCode, len));
+				} else {
+					const u = strPtr >>> 0;
+					let found = 0;
+					if ((u & 1) === 0) {
+						const start = u >>> 1;
+						const idx = this.mem.u16.lastIndexOf(chCode, start + len - 1);
+						if (idx >= start) found = (u + (idx - start) * 2) >>> 0;
+					} else {
+						for (let i = len - 1; i >= 0; i--) {
+							if (this.mem.readU16(u + i * 2) === chCode) {
+								found = (u + i * 2) >>> 0;
+								break;
+							}
+						}
+					}
+					this.returnCdecl(cpu, found);
+				}
 				return true;
 			}
 
 			case 'strstr': {
 				const hPtr = this.readArg(cpu, 0);
 				const nPtr = this.readArg(cpu, 1);
+				if (hPtr === 0 || nPtr === 0) {
+					this.returnCdecl(cpu, 0);
+					return true;
+				}
+				const nLen = this.mem.strlenFast(nPtr);
+				if (nLen === 0) {
+					this.returnCdecl(cpu, hPtr);
+					return true;
+				}
+				if (nLen === 1) {
+					const hLen = this.mem.strlenFast(hPtr);
+					this.returnCdecl(cpu, this.mem.memchrFast(hPtr, this.mem.readU8(nPtr), hLen));
+					return true;
+				}
 				const hay = this.mem.readCString(hPtr);
 				const needle = this.mem.readCString(nPtr);
 				const idx = hay.indexOf(needle);
 				this.returnCdecl(cpu, idx >= 0 ? (hPtr + idx) >>> 0 : 0);
+				return true;
+			}
+
+			case 'wcsstr': {
+				const hPtr = this.readArg(cpu, 0);
+				const nPtr = this.readArg(cpu, 1);
+				if (hPtr === 0 || nPtr === 0) {
+					this.returnCdecl(cpu, 0);
+					return true;
+				}
+				const nLen = this.mem.wcslenFast(nPtr);
+				if (nLen === 0) {
+					this.returnCdecl(cpu, hPtr);
+					return true;
+				}
+				if (nLen === 1) {
+					const hLen = this.mem.wcslenFast(hPtr);
+					this.returnCdecl(cpu, this.mem.wmemchrFast(hPtr, this.mem.readU16(nPtr), hLen));
+					return true;
+				}
+				const hay = this.mem.readWString(hPtr);
+				const needle = this.mem.readWString(nPtr);
+				const idx = hay.indexOf(needle);
+				this.returnCdecl(cpu, idx >= 0 ? (hPtr + idx * 2) >>> 0 : 0);
 				return true;
 			}
 
@@ -2644,18 +3055,72 @@ export class MsvcrtStdio {
 
 			case '_wcsicmp':
 			case 'wcsicmp': {
-				const a = this.mem.readWString(this.readArg(cpu, 0)).toLowerCase();
-				const b = this.mem.readWString(this.readArg(cpu, 1)).toLowerCase();
-				this.returnCdecl(cpu, a < b ? -1 : a > b ? 1 : 0);
+				const aPtr = this.readArg(cpu, 0);
+				const bPtr = this.readArg(cpu, 1);
+				if (aPtr === bPtr) {
+					this.returnCdecl(cpu, 0);
+					return true;
+				}
+				if ((aPtr & 1) === 0 && (bPtr & 1) === 0) {
+					const u16 = this.mem.u16;
+					const maxU16 = u16.length;
+					let ia = aPtr >>> 1;
+					let ib = bPtr >>> 1;
+					let diff = 0;
+					while (ia < maxU16 && ib < maxU16) {
+						let ca = u16[ia++];
+						let cb = u16[ib++];
+						if (ca >= 65 && ca <= 90) ca += 32;
+						if (cb >= 65 && cb <= 90) cb += 32;
+						if (ca !== cb) {
+							diff = ca < cb ? -1 : 1;
+							break;
+						}
+						if (ca === 0) break;
+					}
+					this.returnCdecl(cpu, diff >>> 0);
+					return true;
+				}
+				const a = this.mem.readWString(aPtr).toLowerCase();
+				const b = this.mem.readWString(bPtr).toLowerCase();
+				this.returnCdecl(cpu, (a < b ? -1 : a > b ? 1 : 0) >>> 0);
 				return true;
 			}
 
 			case '_wcsnicmp':
 			case 'wcsnicmp': {
+				const aPtr = this.readArg(cpu, 0);
+				const bPtr = this.readArg(cpu, 1);
 				const n = this.readArg(cpu, 2) >>> 0;
-				const a = this.mem.readWString(this.readArg(cpu, 0), n).slice(0, n).toLowerCase();
-				const b = this.mem.readWString(this.readArg(cpu, 1), n).slice(0, n).toLowerCase();
-				this.returnCdecl(cpu, a < b ? -1 : a > b ? 1 : 0);
+				if (n === 0 || aPtr === bPtr) {
+					this.returnCdecl(cpu, 0);
+					return true;
+				}
+				if ((aPtr & 1) === 0 && (bPtr & 1) === 0) {
+					const u16 = this.mem.u16;
+					const maxU16 = u16.length;
+					let ia = aPtr >>> 1;
+					let ib = bPtr >>> 1;
+					let rem = n;
+					let diff = 0;
+					while (rem > 0 && ia < maxU16 && ib < maxU16) {
+						let ca = u16[ia++];
+						let cb = u16[ib++];
+						if (ca >= 65 && ca <= 90) ca += 32;
+						if (cb >= 65 && cb <= 90) cb += 32;
+						if (ca !== cb) {
+							diff = ca < cb ? -1 : 1;
+							break;
+						}
+						if (ca === 0) break;
+						rem--;
+					}
+					this.returnCdecl(cpu, diff >>> 0);
+					return true;
+				}
+				const a = this.mem.readWString(aPtr, n).slice(0, n).toLowerCase();
+				const b = this.mem.readWString(bPtr, n).slice(0, n).toLowerCase();
+				this.returnCdecl(cpu, (a < b ? -1 : a > b ? 1 : 0) >>> 0);
 				return true;
 			}
 
@@ -2666,9 +3131,9 @@ export class MsvcrtStdio {
 					this.returnCdecl(cpu, 0);
 					return true;
 				}
-				const s = this.mem.readCString(srcPtr);
-				const copy = this.mem.heapAlloc(s.length + 1, false);
-				if (copy !== 0) this.mem.writeCString(copy, s);
+				const len = this.mem.strlenFast(srcPtr);
+				const copy = this.mem.heapAlloc(len + 1, false);
+				if (copy !== 0) this.mem.copyBlock(copy, srcPtr, len + 1);
 				this.returnCdecl(cpu, copy);
 				return true;
 			}
@@ -2680,9 +3145,9 @@ export class MsvcrtStdio {
 					this.returnCdecl(cpu, 0);
 					return true;
 				}
-				const s = this.mem.readWString(srcPtr);
-				const copy = this.mem.heapAlloc((s.length + 1) * 2, false);
-				if (copy !== 0) this.mem.writeWString(copy, s);
+				const len = this.mem.wcslenFast(srcPtr);
+				const copy = this.mem.heapAlloc((len + 1) * 2, false);
+				if (copy !== 0) this.mem.copyBlock(copy, srcPtr, (len + 1) * 2);
 				this.returnCdecl(cpu, copy);
 				return true;
 			}

@@ -63,9 +63,9 @@ test('1. Real 16-bit .COM program executes INT 21h/09h and INT 21h/4Ch with exit
 	// Verify text VRAM at 0xB8000 contains 'H'
 	assert.equal(vm.memory.ram[0xB8000], 'H'.charCodeAt(0));
 
-	// Verify 640x400 RGBA text rendering has non-zero glyph pixels
+	// Verify 720x400 RGBA text rendering (9-dot IBM VGA Mode 3) has non-zero glyph pixels
 	const frame = vm.getVideoFrame();
-	assert.equal(frame.width, 640);
+	assert.equal(frame.width, 720);
 	assert.equal(frame.height, 400);
 	let nonBlack = 0;
 	for (let i = 0; i < frame.rgba.length; i += 4) {
@@ -525,6 +525,6 @@ test('5. Win16 NE header parser and SharedArrayBuffer/Atomics worker bridge', ()
 	assert.equal(state.exitCode, 7);
 	const meta = bridge.readFrameMeta();
 	assert.equal(meta.seq, 1);
-	assert.equal(meta.width, 640);
+	assert.equal(meta.width, 720);
 	assert.equal(meta.height, 400);
 });
