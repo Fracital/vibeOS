@@ -39,6 +39,7 @@ const SREG_ES = 0;
 const SREG_CS = 1;
 const SREG_SS = 2;
 const SREG_DS = 3;
+const SREG_FS = 4;
 
 const WASM = {
 	TYPE_I32: 0x7F,
@@ -84,9 +85,13 @@ const WASM = {
 	I32_SHL: 0x74,
 	I32_SHR_S: 0x75,
 	I32_SHR_U: 0x76,
+	I32_ROTL: 0x77,
+	I32_ROTR: 0x78,
 	I32_WRAP_I64: 0xA7,
 	I64_ADD: 0x7C,
 	I64_SUB: 0x7D,
+	I64_OR: 0x84,
+	I64_SHL: 0x86,
 	I64_SHR_U: 0x88,
 	I64_CONST: 0x42,
 	I64_EXTEND_I32_U: 0xAD,
@@ -118,6 +123,7 @@ const STATE_OFF = {
 	DS_BASE: 44,
 	SS_BASE: 48,
 	ES_BASE: 52,
+	FS_BASE: 56,
 } as const;
 
 // Fixed local indices in compiled function `(param maxIters: i32) -> (result i32)`.
@@ -148,7 +154,8 @@ const LOC = {
 	SAVED_EFLAGS: 23,
 	CACHE_R_VPN: 24,
 	CACHE_R_PHYS: 25,
-	EXTRA_LOCALS: 25,
+	FS_BASE: 26,
+	EXTRA_LOCALS: 26,
 } as const;
 
 const REG_BASE = LOC.EAX;
@@ -660,14 +667,11 @@ class WasmEmitter {
 		this.regSet(r);
 	}
 
-	// Emit 32-bit effective address into LOC.TMP_ADDR.
-	emitAddr32(m: DecodedModRm32): void {
+	// Emit 32-bit effective address into LOC.TMP_ADDR (adding FS_BASE when useFs is true).
+	emitAddr32(m: DecodedModRm32, useFs = false): void {
 		if (m.dispOnly) {
 			this.i32Const(m.disp);
-			this.localSet(LOC.TMP_ADDR);
-			return;
-		}
-		if (m.hasSib) {
+		} else if (m.hasSib) {
 			if (m.sibBase === 5 && m.mod === 0) {
 				this.i32Const(m.disp);
 			} else {
@@ -685,12 +689,15 @@ class WasmEmitter {
 				}
 				this.op(WASM.I32_ADD);
 			}
-			this.localSet(LOC.TMP_ADDR);
-			return;
+		} else {
+			this.regGet(m.rm);
+			if (m.hasDisp && m.disp !== 0) {
+				this.i32Const(m.disp);
+				this.op(WASM.I32_ADD);
+			}
 		}
-		this.regGet(m.rm);
-		if (m.hasDisp && m.disp !== 0) {
-			this.i32Const(m.disp);
+		if (useFs) {
+			this.localGet(LOC.FS_BASE);
 			this.op(WASM.I32_ADD);
 		}
 		this.localSet(LOC.TMP_ADDR);
@@ -1044,8 +1051,8 @@ class WasmEmitter {
 		}
 	}
 
-	// Emit 32-bit shift (4=SHL, 5=SHR, 7=SAR). Value in TMP_A, raw count in TMP_B.
-	// Result placed in TMP_RES, flags updated identically to Cpu16.shift32.
+	// Emit 32-bit shift/rotate (0=ROL, 1=ROR, 2=RCL, 3=RCR, 4=SHL, 5=SHR, 6=SHL, 7=SAR).
+	// Value in TMP_A, raw count in TMP_B. Result placed in TMP_RES, flags updated identically to Cpu16.shift32.
 	emitShift32(shiftOp: number): void {
 		// count = rawCount & 0x1F
 		this.localGet(LOC.TMP_B);
@@ -1054,7 +1061,219 @@ class WasmEmitter {
 		this.localTee(LOC.TMP_B);
 		this.ifHint(WASM.BLOCK_VOID, 1);
 
-		if (shiftOp === 4 || shiftOp === 6) {
+		if (shiftOp === 0) {
+			// ROL: res = rotl(a, count), CF = res & 1, if (count === 1) OF = ((res >>> 31) ^ cf) & 1
+			this.localGet(LOC.TMP_A);
+			this.localGet(LOC.TMP_B);
+			this.op(WASM.I32_ROTL);
+			this.localTee(LOC.TMP_RES);
+			this.i32Const(1);
+			this.op(WASM.I32_AND);
+			this.localSet(LOC.TMP_SCRATCH); // new CF
+
+			this.localGet(LOC.EFLAGS);
+			this.i32Const(~FLAG_CF);
+			this.op(WASM.I32_AND);
+			this.localGet(LOC.TMP_SCRATCH);
+			this.op(WASM.I32_OR);
+			this.localSet(LOC.EFLAGS);
+
+			this.localGet(LOC.TMP_B);
+			this.i32Const(1);
+			this.op(WASM.I32_EQ);
+			this.op(WASM.IF);
+			this.code.push(WASM.BLOCK_VOID);
+			this.localGet(LOC.EFLAGS);
+			this.i32Const(~FLAG_OF);
+			this.op(WASM.I32_AND);
+			this.localGet(LOC.TMP_RES);
+			this.i32Const(31);
+			this.op(WASM.I32_SHR_U);
+			this.localGet(LOC.TMP_SCRATCH);
+			this.op(WASM.I32_XOR);
+			this.i32Const(11);
+			this.op(WASM.I32_SHL);
+			this.op(WASM.I32_OR);
+			this.localSet(LOC.EFLAGS);
+			this.op(WASM.END);
+		} else if (shiftOp === 1) {
+			// ROR: res = rotr(a, count), CF = (res >>> 31) & 1, if (count === 1) OF = ((res >>> 31) ^ ((res >>> 30) & 1))
+			this.localGet(LOC.TMP_A);
+			this.localGet(LOC.TMP_B);
+			this.op(WASM.I32_ROTR);
+			this.localTee(LOC.TMP_RES);
+			this.i32Const(31);
+			this.op(WASM.I32_SHR_U);
+			this.localSet(LOC.TMP_SCRATCH); // new CF
+
+			this.localGet(LOC.EFLAGS);
+			this.i32Const(~FLAG_CF);
+			this.op(WASM.I32_AND);
+			this.localGet(LOC.TMP_SCRATCH);
+			this.op(WASM.I32_OR);
+			this.localSet(LOC.EFLAGS);
+
+			this.localGet(LOC.TMP_B);
+			this.i32Const(1);
+			this.op(WASM.I32_EQ);
+			this.op(WASM.IF);
+			this.code.push(WASM.BLOCK_VOID);
+			this.localGet(LOC.EFLAGS);
+			this.i32Const(~FLAG_OF);
+			this.op(WASM.I32_AND);
+			this.localGet(LOC.TMP_SCRATCH);
+			this.localGet(LOC.TMP_RES);
+			this.i32Const(30);
+			this.op(WASM.I32_SHR_U);
+			this.i32Const(1);
+			this.op(WASM.I32_AND);
+			this.op(WASM.I32_XOR);
+			this.i32Const(11);
+			this.op(WASM.I32_SHL);
+			this.op(WASM.I32_OR);
+			this.localSet(LOC.EFLAGS);
+			this.op(WASM.END);
+		} else if (shiftOp === 2) {
+			// RCL (33-bit rotate left through CF, count in 1..31):
+			// res = i32.wrap_i64((u64(a) << count) | (u64(oldCf) << (count - 1)) | (u64(a) >> (33 - count)))
+			// newCf = (a >>> (32 - count)) & 1
+			this.localGet(LOC.TMP_A);
+			this.op(WASM.I64_EXTEND_I32_U);
+			this.localGet(LOC.TMP_B);
+			this.op(WASM.I64_EXTEND_I32_U);
+			this.op(WASM.I64_SHL);
+
+			this.localGet(LOC.EFLAGS);
+			this.i32Const(1);
+			this.op(WASM.I32_AND);
+			this.op(WASM.I64_EXTEND_I32_U);
+			this.localGet(LOC.TMP_B);
+			this.i32Const(1);
+			this.op(WASM.I32_SUB);
+			this.op(WASM.I64_EXTEND_I32_U);
+			this.op(WASM.I64_SHL);
+			this.op(WASM.I64_OR);
+
+			this.localGet(LOC.TMP_A);
+			this.op(WASM.I64_EXTEND_I32_U);
+			this.i32Const(33);
+			this.localGet(LOC.TMP_B);
+			this.op(WASM.I32_SUB);
+			this.op(WASM.I64_EXTEND_I32_U);
+			this.op(WASM.I64_SHR_U);
+			this.op(WASM.I64_OR);
+
+			this.op(WASM.I32_WRAP_I64);
+			this.localSet(LOC.TMP_RES);
+
+			// newCf = (a >>> (32 - count)) & 1
+			this.localGet(LOC.TMP_A);
+			this.i32Const(32);
+			this.localGet(LOC.TMP_B);
+			this.op(WASM.I32_SUB);
+			this.op(WASM.I32_SHR_U);
+			this.i32Const(1);
+			this.op(WASM.I32_AND);
+			this.localSet(LOC.TMP_SCRATCH);
+
+			this.localGet(LOC.EFLAGS);
+			this.i32Const(~FLAG_CF);
+			this.op(WASM.I32_AND);
+			this.localGet(LOC.TMP_SCRATCH);
+			this.op(WASM.I32_OR);
+			this.localSet(LOC.EFLAGS);
+
+			this.localGet(LOC.TMP_B);
+			this.i32Const(1);
+			this.op(WASM.I32_EQ);
+			this.op(WASM.IF);
+			this.code.push(WASM.BLOCK_VOID);
+			this.localGet(LOC.EFLAGS);
+			this.i32Const(~FLAG_OF);
+			this.op(WASM.I32_AND);
+			this.localGet(LOC.TMP_RES);
+			this.i32Const(31);
+			this.op(WASM.I32_SHR_U);
+			this.localGet(LOC.TMP_SCRATCH);
+			this.op(WASM.I32_XOR);
+			this.i32Const(11);
+			this.op(WASM.I32_SHL);
+			this.op(WASM.I32_OR);
+			this.localSet(LOC.EFLAGS);
+			this.op(WASM.END);
+		} else if (shiftOp === 3) {
+			// RCR (33-bit rotate right through CF, count in 1..31):
+			// res = i32.wrap_i64((u64(a) >> count) | (u64(oldCf) << (32 - count)) | (u64(a) << (33 - count)))
+			// newCf = (a >>> (count - 1)) & 1
+			this.localGet(LOC.TMP_A);
+			this.op(WASM.I64_EXTEND_I32_U);
+			this.localGet(LOC.TMP_B);
+			this.op(WASM.I64_EXTEND_I32_U);
+			this.op(WASM.I64_SHR_U);
+
+			this.localGet(LOC.EFLAGS);
+			this.i32Const(1);
+			this.op(WASM.I32_AND);
+			this.op(WASM.I64_EXTEND_I32_U);
+			this.i32Const(32);
+			this.localGet(LOC.TMP_B);
+			this.op(WASM.I32_SUB);
+			this.op(WASM.I64_EXTEND_I32_U);
+			this.op(WASM.I64_SHL);
+			this.op(WASM.I64_OR);
+
+			this.localGet(LOC.TMP_A);
+			this.op(WASM.I64_EXTEND_I32_U);
+			this.i32Const(33);
+			this.localGet(LOC.TMP_B);
+			this.op(WASM.I32_SUB);
+			this.op(WASM.I64_EXTEND_I32_U);
+			this.op(WASM.I64_SHL);
+			this.op(WASM.I64_OR);
+
+			this.op(WASM.I32_WRAP_I64);
+			this.localSet(LOC.TMP_RES);
+
+			// newCf = (a >>> (count - 1)) & 1
+			this.localGet(LOC.TMP_A);
+			this.localGet(LOC.TMP_B);
+			this.i32Const(1);
+			this.op(WASM.I32_SUB);
+			this.op(WASM.I32_SHR_U);
+			this.i32Const(1);
+			this.op(WASM.I32_AND);
+			this.localSet(LOC.TMP_SCRATCH);
+
+			this.localGet(LOC.EFLAGS);
+			this.i32Const(~FLAG_CF);
+			this.op(WASM.I32_AND);
+			this.localGet(LOC.TMP_SCRATCH);
+			this.op(WASM.I32_OR);
+			this.localSet(LOC.EFLAGS);
+
+			this.localGet(LOC.TMP_B);
+			this.i32Const(1);
+			this.op(WASM.I32_EQ);
+			this.op(WASM.IF);
+			this.code.push(WASM.BLOCK_VOID);
+			this.localGet(LOC.EFLAGS);
+			this.i32Const(~FLAG_OF);
+			this.op(WASM.I32_AND);
+			this.localGet(LOC.TMP_RES);
+			this.i32Const(31);
+			this.op(WASM.I32_SHR_U);
+			this.localGet(LOC.TMP_RES);
+			this.i32Const(30);
+			this.op(WASM.I32_SHR_U);
+			this.i32Const(1);
+			this.op(WASM.I32_AND);
+			this.op(WASM.I32_XOR);
+			this.i32Const(11);
+			this.op(WASM.I32_SHL);
+			this.op(WASM.I32_OR);
+			this.localSet(LOC.EFLAGS);
+			this.op(WASM.END);
+		} else if (shiftOp === 4 || shiftOp === 6) {
 			// SHL
 			// cf = (a >>> (32 - count)) & 1
 			this.localGet(LOC.TMP_A);
@@ -1374,6 +1593,7 @@ export interface CompiledDosBlock {
 	is32: boolean;
 	isPaged: boolean;
 	isUser: boolean;
+	usesFs: boolean;
 	fn: (maxIters: number) => number;
 }
 
@@ -1400,7 +1620,8 @@ export interface AotCompileResult {
 
 const HOT_THRESHOLD = 48;
 const MAX_BLOCK_INSTRS = 64;
-const MAX_CACHE_BLOCKS = 512;
+const MAX_CACHE_BLOCKS = 4096;
+const EVICT_BATCH_BLOCKS = 64;
 const MAX_LOOP_ITERS = 16384;
 const FAST_TABLE_SIZE = 4096;
 const FAST_TABLE_MASK = FAST_TABLE_SIZE - 1;
@@ -1587,6 +1808,28 @@ export class DosWasmJit {
 		};
 	}
 
+	private evictOldestBlocks(count = EVICT_BATCH_BLOCKS): void {
+		let evicted = 0;
+		for (const [k, b] of this.blocks) {
+			this.blocks.delete(k);
+			const set = this.blocksByPage.get(b.physPage);
+			if (set) {
+				set.delete(b);
+				if (set.size === 0) {
+					this.blocksByPage.delete(b.physPage);
+					const pageIdx = b.physPage >>> 12;
+					if (pageIdx < this.memory.jitCodePages.length) {
+						this.memory.jitCodePages[pageIdx] = 0;
+					}
+				}
+			}
+			if (this.fastBlocks[b.fastSlot] === b) {
+				this.fastBlocks[b.fastSlot] = null;
+			}
+			if (++evicted >= count) break;
+		}
+	}
+
 	private trackBlockPage(block: CompiledDosBlock): void {
 		let set = this.blocksByPage.get(block.physPage);
 		if (!set) {
@@ -1684,7 +1927,7 @@ export class DosWasmJit {
 			return null;
 		}
 		if (this.blocks.size >= MAX_CACHE_BLOCKS) {
-			this.clearCache();
+			this.evictOldestBlocks();
 		}
 		this.blocks.set(key, block);
 		this.trackBlockPage(block);
@@ -1772,6 +2015,10 @@ export class DosWasmJit {
 			s[11] = (cpu.sregs[SREG_DS] << 4) >>> 0;
 			s[12] = (cpu.sregs[SREG_SS] << 4) >>> 0;
 			s[13] = (cpu.sregs[SREG_ES] << 4) >>> 0;
+		} else {
+			const fs = cpu.segCache[SREG_FS];
+			if (block.usesFs && !fs.present) return 0;
+			s[14] = fs.present ? (fs.base >>> 0) : 0;
 		}
 
 		const mem = this.memory;
@@ -1826,6 +2073,9 @@ export class DosWasmJit {
 
 			const nextEip = is32 ? (s[9] >>> 0) : (s[9] & 0xFFFF);
 			block = this.lookupOrCompile(nextEip, csBase, csSel, is32, isPaged, isUser);
+			if (block && is32 && block.usesFs && !cpu.segCache[SREG_FS].present) {
+				break;
+			}
 		}
 
 		regs[0] = s[0];
@@ -2117,6 +2367,52 @@ export class DosWasmJit {
 			}
 			return null;
 		}
+
+		// 3-level PAE page table walk when CR4.PAE = 1
+		if (this.mmu.paeEnabled) {
+			const pdptBase = (this.mmu.cr3 & 0xFFFFFFE0) >>> 0;
+			const pdptIdx = (addr >>> 30) & 3;
+			const pdptAddr = (pdptBase + (pdptIdx << 3)) >>> 0;
+			if (pdptAddr + 8 > ramSize) return null;
+			const pdpteLo = this.memory.readPhysFast32(pdptAddr);
+			const pdpteHi = this.memory.readPhysFast32(pdptAddr + 4);
+			if ((pdpteLo & PTE_P) === 0 || (pdpteHi & 0x0000000F) !== 0) return null;
+
+			const pdBase = (pdpteLo & 0xFFFFF000) >>> 0;
+			const pdeIdx = (addr >>> 21) & 0x1FF;
+			const pdeAddr = (pdBase + (pdeIdx << 3)) >>> 0;
+			if (pdeAddr + 8 > ramSize) return null;
+			const pdeLo = this.memory.readPhysFast32(pdeAddr);
+			const pdeHi = this.memory.readPhysFast32(pdeAddr + 4);
+			if ((pdeLo & PTE_P) === 0 || (pdeHi & 0x0000000F) !== 0) return null;
+
+			if ((pdeLo & PTE_PS) !== 0) {
+				if (isUser && (pdeLo & PTE_US) === 0) return null;
+				const phys = ((pdeLo & 0xFFE00000) | (addr & 0x001FFFFF)) >>> 0;
+				const p = this.memory.a20Enabled ? phys : ((phys & 0xFFEFFFFF) >>> 0);
+				if (!this.memory.hasLowMmio && (p < 0xA0000 || (p >= 0x100000 && p < ramSize))) {
+					return { phys: p, accessed: (pdeLo & PTE_A) !== 0 };
+				}
+				return null;
+			}
+
+			const ptBase = (pdeLo & 0xFFFFF000) >>> 0;
+			const pteIdx = (addr >>> 12) & 0x1FF;
+			const pteAddr = (ptBase + (pteIdx << 3)) >>> 0;
+			if (pteAddr + 8 > ramSize) return null;
+			const pteLo = this.memory.readPhysFast32(pteAddr);
+			const pteHi = this.memory.readPhysFast32(pteAddr + 4);
+			if ((pteLo & PTE_P) === 0 || (pteHi & 0x0000000F) !== 0) return null;
+			if (isUser && ((pdeLo & pteLo) & PTE_US) === 0) return null;
+
+			const phys = ((pteLo & 0xFFFFF000) | (addr & 0xFFF)) >>> 0;
+			const p = this.memory.a20Enabled ? phys : ((phys & 0xFFEFFFFF) >>> 0);
+			if (!this.memory.hasLowMmio && (p < 0xA0000 || (p >= 0x100000 && p < ramSize))) {
+				return { phys: p, accessed: ((pdeLo & pteLo) & PTE_A) !== 0 };
+			}
+			return null;
+		}
+
 		const pdBase = (this.mmu.cr3 & 0xFFFFF000) >>> 0;
 		const pdeIdx = (addr >>> 22) & 0x3FF;
 		const pdeAddr = (pdBase + (pdeIdx << 2)) >>> 0;
@@ -2377,6 +2673,7 @@ export class DosWasmJit {
 		let instrCount = 0;
 		let isSelfLoop = false;
 		let terminated = false;
+		let usesFs = false;
 		let currentInstrEip = startEip >>> 0;
 
 		const readU8 = (): number => ram[codeBase + cursor++];
@@ -2487,11 +2784,11 @@ export class DosWasmJit {
 			body.emitInlineStore(width, inlineMem, isPaged, isUser, ramSize, metaBase, currentInstrEip, eflagsLoc);
 		};
 
-		const emitLoadRm32 = (m: DecodedModRm32): void => {
+		const emitLoadRm32 = (m: DecodedModRm32, useFs = false): void => {
 			if (!m.isMem) {
 				body.regGet(m.rm);
 			} else {
-				body.emitAddr32(m);
+				body.emitAddr32(m, useFs);
 				body.localGet(LOC.TMP_ADDR);
 				emitMemLoad(4);
 			}
@@ -2508,11 +2805,31 @@ export class DosWasmJit {
 			}
 		};
 
-		const emitLoadRm8_32 = (m: DecodedModRm32): void => {
+		const emitLoadRm16_32 = (m: DecodedModRm32, useFs = false): void => {
+			if (!m.isMem) {
+				body.emitReadReg16(m.rm);
+			} else {
+				body.emitAddr32(m, useFs);
+				body.localGet(LOC.TMP_ADDR);
+				emitMemLoad(2);
+			}
+		};
+
+		const emitStoreRm16_32 = (m: DecodedModRm32, valLoc: number, eflagsLoc: number = LOC.EFLAGS): void => {
+			if (!m.isMem) {
+				body.emitWriteReg16FromLocal(m.rm, valLoc);
+			} else {
+				body.localGet(LOC.TMP_ADDR);
+				body.localGet(valLoc);
+				emitMemStore(2, eflagsLoc);
+			}
+		};
+
+		const emitLoadRm8_32 = (m: DecodedModRm32, useFs = false): void => {
 			if (!m.isMem) {
 				body.emitReadReg8(m.rm);
 			} else {
-				body.emitAddr32(m);
+				body.emitAddr32(m, useFs);
 				body.localGet(LOC.TMP_ADDR);
 				emitMemLoad(1);
 			}
@@ -2572,27 +2889,59 @@ export class DosWasmJit {
 			const instrStartCursor = cursor;
 			const codeMark = body.code.length;
 			currentInstrEip = (startEip + instrStartCursor) >>> 0;
-			const op = readU8();
+			let op = readU8();
 
 			if (is32) {
+				let useFs = false;
+				let op16 = false;
+				let hasLock = false;
+				let prefixCount = 0;
+				while ((op === 0x64 || op === 0x66 || op === 0xF0) && prefixCount < 4) {
+					if (op === 0x64) useFs = true;
+					else if (op === 0x66) op16 = true;
+					else if (op === 0xF0) hasLock = true;
+					prefixCount++;
+					if (cursor >= maxBytes) {
+						op = -1;
+						break;
+					}
+					op = readU8();
+				}
+				if (op < 0) {
+					cursor = instrStartCursor;
+					body.truncate(codeMark);
+					break;
+				}
+				if (useFs) usesFs = true;
+
 				if (op === 0x90) {
-					// NOP
+					if (hasLock) { cursor = instrStartCursor; body.truncate(codeMark); break; }
+					// NOP (including 66 90)
 					instrCount++;
 					continue;
 				}
 
-				// MOV r32, imm32 (B8..BF)
+				// MOV r32/r16, imm32/imm16 (B8..BF)
 				if (op >= 0xB8 && op <= 0xBF) {
-					if (cursor + 4 > maxBytes) { cursor = instrStartCursor; break; }
-					body.i32Const(readS32());
-					body.regSet(op & 7);
+					if (hasLock) { cursor = instrStartCursor; body.truncate(codeMark); break; }
+					if (op16) {
+						if (cursor + 2 > maxBytes) { cursor = instrStartCursor; body.truncate(codeMark); break; }
+						body.i32Const(readU16());
+						body.localSet(LOC.TMP_RES);
+						body.emitWriteReg16FromLocal(op & 7, LOC.TMP_RES);
+					} else {
+						if (cursor + 4 > maxBytes) { cursor = instrStartCursor; body.truncate(codeMark); break; }
+						body.i32Const(readS32());
+						body.regSet(op & 7);
+					}
 					instrCount++;
 					continue;
 				}
 
 				// MOV r8, imm8 (B0..B7)
 				if (op >= 0xB0 && op <= 0xB7) {
-					if (cursor + 1 > maxBytes) { cursor = instrStartCursor; break; }
+					if (hasLock) { cursor = instrStartCursor; body.truncate(codeMark); break; }
+					if (cursor + 1 > maxBytes) { cursor = instrStartCursor; body.truncate(codeMark); break; }
 					body.i32Const(readU8());
 					body.localSet(LOC.TMP_RES);
 					body.emitWriteReg8FromLocal(op & 7, LOC.TMP_RES);
@@ -2600,22 +2949,77 @@ export class DosWasmJit {
 					continue;
 				}
 
-				// MOV r/m32, r32 (0x89) / MOV r32, r/m32 (0x8B)
+				// MOV AL/AX/EAX, moffs (0xA0/0xA1) / MOV moffs, AL/AX/EAX (0xA2/0xA3)
+				if (op >= 0xA0 && op <= 0xA3) {
+					if (hasLock || cursor + 4 > maxBytes) { cursor = instrStartCursor; body.truncate(codeMark); break; }
+					const moffs = readS32();
+					body.i32Const(moffs);
+					if (useFs) {
+						body.localGet(LOC.FS_BASE);
+						body.op(WASM.I32_ADD);
+					}
+					body.localSet(LOC.TMP_ADDR);
+					if (op === 0xA0) {
+						body.localGet(LOC.TMP_ADDR);
+						emitMemLoad(1);
+						body.localSet(LOC.TMP_RES);
+						body.emitWriteReg8FromLocal(0, LOC.TMP_RES);
+					} else if (op === 0xA1) {
+						body.localGet(LOC.TMP_ADDR);
+						if (op16) {
+							emitMemLoad(2);
+							body.localSet(LOC.TMP_RES);
+							body.emitWriteReg16FromLocal(0, LOC.TMP_RES);
+						} else {
+							emitMemLoad(4);
+							body.regSet(0);
+						}
+					} else if (op === 0xA2) {
+						body.localGet(LOC.TMP_ADDR);
+						body.emitReadReg8(0);
+						emitMemStore(1, LOC.EFLAGS);
+					} else {
+						body.localGet(LOC.TMP_ADDR);
+						if (op16) {
+							body.emitReadReg16(0);
+							emitMemStore(2, LOC.EFLAGS);
+						} else {
+							body.regGet(0);
+							emitMemStore(4, LOC.EFLAGS);
+						}
+					}
+					instrCount++;
+					continue;
+				}
+
+				// MOV r/m32, r32 (0x89) / MOV r32, r/m32 (0x8B) (+ 0x66 16-bit variant)
 				if (op === 0x89 || op === 0x8B) {
+					if (hasLock) { cursor = instrStartCursor; body.truncate(codeMark); break; }
 					const m = decodeModRm32();
-					if (!m) { cursor = instrStartCursor; break; }
-					if (op === 0x89) {
+					if (!m) { cursor = instrStartCursor; body.truncate(codeMark); break; }
+					if (op16) {
+						if (op === 0x89) {
+							body.emitReadReg16(m.reg);
+							body.localSet(LOC.TMP_RES);
+							if (m.isMem) body.emitAddr32(m, useFs);
+							emitStoreRm16_32(m, LOC.TMP_RES);
+						} else {
+							emitLoadRm16_32(m, useFs);
+							body.localSet(LOC.TMP_RES);
+							body.emitWriteReg16FromLocal(m.reg, LOC.TMP_RES);
+						}
+					} else if (op === 0x89) {
 						if (!m.isMem) {
 							body.regGet(m.reg);
 							body.regSet(m.rm);
 						} else {
-							body.emitAddr32(m);
+							body.emitAddr32(m, useFs);
 							body.localGet(LOC.TMP_ADDR);
 							body.regGet(m.reg);
 							emitMemStore(4, LOC.EFLAGS);
 						}
 					} else {
-						emitLoadRm32(m);
+						emitLoadRm32(m, useFs);
 						body.regSet(m.reg);
 					}
 					instrCount++;
@@ -2624,15 +3028,16 @@ export class DosWasmJit {
 
 				// MOV r/m8, r8 (0x88) / MOV r8, r/m8 (0x8A)
 				if (op === 0x88 || op === 0x8A) {
+					if (hasLock) { cursor = instrStartCursor; body.truncate(codeMark); break; }
 					const m = decodeModRm32();
-					if (!m) { cursor = instrStartCursor; break; }
+					if (!m) { cursor = instrStartCursor; body.truncate(codeMark); break; }
 					if (op === 0x88) {
 						body.emitReadReg8(m.reg);
 						body.localSet(LOC.TMP_RES);
-						if (m.isMem) body.emitAddr32(m);
+						if (m.isMem) body.emitAddr32(m, useFs);
 						emitStoreRm8_32(m, LOC.TMP_RES);
 					} else {
-						emitLoadRm8_32(m);
+						emitLoadRm8_32(m, useFs);
 						body.localSet(LOC.TMP_RES);
 						body.emitWriteReg8FromLocal(m.reg, LOC.TMP_RES);
 					}
@@ -2640,65 +3045,101 @@ export class DosWasmJit {
 					continue;
 				}
 
-				// MOV r/m32, imm32 (0xC7 /0) / MOV r/m8, imm8 (0xC6 /0)
+				// MOV r/m32/16, imm32/16 (0xC7 /0) / MOV r/m8, imm8 (0xC6 /0)
 				if (op === 0xC7 || op === 0xC6) {
+					if (hasLock) { cursor = instrStartCursor; body.truncate(codeMark); break; }
 					const m = decodeModRm32();
-					if (!m || m.reg !== 0) { cursor = instrStartCursor; break; }
+					if (!m || m.reg !== 0) { cursor = instrStartCursor; body.truncate(codeMark); break; }
 					if (op === 0xC7) {
-						if (cursor + 4 > maxBytes) { cursor = instrStartCursor; break; }
-						const imm = readS32();
-						body.i32Const(imm);
-						body.localSet(LOC.TMP_RES);
-						if (m.isMem) body.emitAddr32(m);
-						emitStoreRm32FromLocal(m, LOC.TMP_RES);
+						if (op16) {
+							if (cursor + 2 > maxBytes) { cursor = instrStartCursor; body.truncate(codeMark); break; }
+							body.i32Const(readU16());
+							body.localSet(LOC.TMP_RES);
+							if (m.isMem) body.emitAddr32(m, useFs);
+							emitStoreRm16_32(m, LOC.TMP_RES);
+						} else {
+							if (cursor + 4 > maxBytes) { cursor = instrStartCursor; body.truncate(codeMark); break; }
+							body.i32Const(readS32());
+							body.localSet(LOC.TMP_RES);
+							if (m.isMem) body.emitAddr32(m, useFs);
+							emitStoreRm32FromLocal(m, LOC.TMP_RES);
+						}
 					} else {
-						if (cursor + 1 > maxBytes) { cursor = instrStartCursor; break; }
-						const imm = readU8();
-						body.i32Const(imm);
+						if (cursor + 1 > maxBytes) { cursor = instrStartCursor; body.truncate(codeMark); break; }
+						body.i32Const(readU8());
 						body.localSet(LOC.TMP_RES);
-						if (m.isMem) body.emitAddr32(m);
+						if (m.isMem) body.emitAddr32(m, useFs);
 						emitStoreRm8_32(m, LOC.TMP_RES);
 					}
 					instrCount++;
 					continue;
 				}
 
-				// LEA r32, m (0x8D)
+				// LEA r32/r16, m (0x8D)
 				if (op === 0x8D) {
+					if (hasLock) { cursor = instrStartCursor; body.truncate(codeMark); break; }
 					const m = decodeModRm32();
-					if (!m || !m.isMem) { cursor = instrStartCursor; break; }
-					body.emitAddr32(m);
-					body.localGet(LOC.TMP_ADDR);
-					body.regSet(m.reg);
+					if (!m || !m.isMem) { cursor = instrStartCursor; body.truncate(codeMark); break; }
+					body.emitAddr32(m, false);
+					if (op16) {
+						body.emitWriteReg16FromLocal(m.reg, LOC.TMP_ADDR);
+					} else {
+						body.localGet(LOC.TMP_ADDR);
+						body.regSet(m.reg);
+					}
 					instrCount++;
 					continue;
 				}
 
-				// ALU r/m32, r32 (01,09,11,19,21,29,31,39) and r32, r/m32 (03,0B,13,1B,23,2B,33,3B)
+				// ALU r/m32, r32 (01,09,11,19,21,29,31,39) and r32, r/m32 (03,0B,13,1B,23,2B,33,3B) (+ 0x66 16-bit)
 				if (op <= 0x3B && ((op & 7) === 1 || (op & 7) === 3)) {
 					const m = decodeModRm32();
-					if (!m) { cursor = instrStartCursor; break; }
+					if (!m) { cursor = instrStartCursor; body.truncate(codeMark); break; }
 					const aluOp = (op >> 3) & 7;
-					if ((op & 7) === 1) {
-						emitLoadRm32(m);
-						body.localSet(LOC.TMP_A);
-						body.regGet(m.reg);
+					const isMemDst = (op & 7) === 1;
+					if (hasLock && (!isMemDst || !m.isMem || aluOp === 7)) {
+						cursor = instrStartCursor; body.truncate(codeMark); break;
+					}
+					const width: 16 | 32 = op16 ? 16 : 32;
+					if (isMemDst) {
+						if (op16) {
+							emitLoadRm16_32(m, useFs);
+							body.localSet(LOC.TMP_A);
+							body.emitReadReg16(m.reg);
+						} else {
+							emitLoadRm32(m, useFs);
+							body.localSet(LOC.TMP_A);
+							body.regGet(m.reg);
+						}
 						body.localSet(LOC.TMP_B);
 						if (isPaged && m.isMem && aluOp !== 7) {
 							body.localGet(LOC.EFLAGS);
 							body.localSet(LOC.SAVED_EFLAGS);
 						}
-						body.emitAlu(aluOp, 32);
-						if (aluOp !== 7) emitStoreRm32FromLocal(m, LOC.TMP_RES, isPaged ? LOC.SAVED_EFLAGS : LOC.EFLAGS);
-					} else {
-						body.regGet(m.reg);
-						body.localSet(LOC.TMP_A);
-						emitLoadRm32(m);
-						body.localSet(LOC.TMP_B);
-						body.emitAlu(aluOp, 32);
+						body.emitAlu(aluOp, width);
 						if (aluOp !== 7) {
-							body.localGet(LOC.TMP_RES);
-							body.regSet(m.reg);
+							if (op16) emitStoreRm16_32(m, LOC.TMP_RES, isPaged ? LOC.SAVED_EFLAGS : LOC.EFLAGS);
+							else emitStoreRm32FromLocal(m, LOC.TMP_RES, isPaged ? LOC.SAVED_EFLAGS : LOC.EFLAGS);
+						}
+					} else {
+						if (op16) {
+							body.emitReadReg16(m.reg);
+							body.localSet(LOC.TMP_A);
+							emitLoadRm16_32(m, useFs);
+						} else {
+							body.regGet(m.reg);
+							body.localSet(LOC.TMP_A);
+							emitLoadRm32(m, useFs);
+						}
+						body.localSet(LOC.TMP_B);
+						body.emitAlu(aluOp, width);
+						if (aluOp !== 7) {
+							if (op16) {
+								body.emitWriteReg16FromLocal(m.reg, LOC.TMP_RES);
+							} else {
+								body.localGet(LOC.TMP_RES);
+								body.regSet(m.reg);
+							}
 						}
 					}
 					instrCount++;
@@ -2708,10 +3149,14 @@ export class DosWasmJit {
 				// ALU r/m8, r8 (00,08,10,18,20,28,30,38) and r8, r/m8 (02,0A,12,1A,22,2A,32,3A)
 				if (op <= 0x3A && ((op & 7) === 0 || (op & 7) === 2)) {
 					const m = decodeModRm32();
-					if (!m) { cursor = instrStartCursor; break; }
+					if (!m) { cursor = instrStartCursor; body.truncate(codeMark); break; }
 					const aluOp = (op >> 3) & 7;
-					if ((op & 7) === 0) {
-						emitLoadRm8_32(m);
+					const isMemDst = (op & 7) === 0;
+					if (hasLock && (!isMemDst || !m.isMem || aluOp === 7)) {
+						cursor = instrStartCursor; body.truncate(codeMark); break;
+					}
+					if (isMemDst) {
+						emitLoadRm8_32(m, useFs);
 						body.localSet(LOC.TMP_A);
 						body.emitReadReg8(m.reg);
 						body.localSet(LOC.TMP_B);
@@ -2724,7 +3169,7 @@ export class DosWasmJit {
 					} else {
 						body.emitReadReg8(m.reg);
 						body.localSet(LOC.TMP_A);
-						emitLoadRm8_32(m);
+						emitLoadRm8_32(m, useFs);
 						body.localSet(LOC.TMP_B);
 						body.emitAlu(aluOp, 8);
 						if (aluOp !== 7) body.emitWriteReg8FromLocal(m.reg, LOC.TMP_RES);
@@ -2733,18 +3178,29 @@ export class DosWasmJit {
 					continue;
 				}
 
-				// ALU EAX, imm32 (05,0D,15,1D,25,2D,35,3D)
+				// ALU EAX/AX, imm32/imm16 (05,0D,15,1D,25,2D,35,3D)
 				if (op <= 0x3D && (op & 7) === 5) {
-					if (cursor + 4 > maxBytes) { cursor = instrStartCursor; break; }
+					if (hasLock) { cursor = instrStartCursor; body.truncate(codeMark); break; }
 					const aluOp = (op >> 3) & 7;
-					body.regGet(0);
-					body.localSet(LOC.TMP_A);
-					body.i32Const(readS32());
-					body.localSet(LOC.TMP_B);
-					body.emitAlu(aluOp, 32);
-					if (aluOp !== 7) {
-						body.localGet(LOC.TMP_RES);
-						body.regSet(0);
+					if (op16) {
+						if (cursor + 2 > maxBytes) { cursor = instrStartCursor; body.truncate(codeMark); break; }
+						body.emitReadReg16(0);
+						body.localSet(LOC.TMP_A);
+						body.i32Const(readU16());
+						body.localSet(LOC.TMP_B);
+						body.emitAlu(aluOp, 16);
+						if (aluOp !== 7) body.emitWriteReg16FromLocal(0, LOC.TMP_RES);
+					} else {
+						if (cursor + 4 > maxBytes) { cursor = instrStartCursor; body.truncate(codeMark); break; }
+						body.regGet(0);
+						body.localSet(LOC.TMP_A);
+						body.i32Const(readS32());
+						body.localSet(LOC.TMP_B);
+						body.emitAlu(aluOp, 32);
+						if (aluOp !== 7) {
+							body.localGet(LOC.TMP_RES);
+							body.regSet(0);
+						}
 					}
 					instrCount++;
 					continue;
@@ -2752,7 +3208,7 @@ export class DosWasmJit {
 
 				// ALU AL, imm8 (04,0C,14,1C,24,2C,34,3C)
 				if (op <= 0x3C && (op & 7) === 4) {
-					if (cursor + 1 > maxBytes) { cursor = instrStartCursor; break; }
+					if (hasLock || cursor + 1 > maxBytes) { cursor = instrStartCursor; body.truncate(codeMark); break; }
 					const aluOp = (op >> 3) & 7;
 					body.emitReadReg8(0);
 					body.localSet(LOC.TMP_A);
@@ -2764,15 +3220,17 @@ export class DosWasmJit {
 					continue;
 				}
 
-				// ALU r/m32, imm32 (0x81) / ALU r/m32, imm8 sign-ext (0x83) / ALU r/m8, imm8 (0x80)
+				// ALU r/m32/16, imm32/16 (0x81) / ALU r/m32/16, imm8 sign-ext (0x83) / ALU r/m8, imm8 (0x80)
 				if (op === 0x81 || op === 0x83 || op === 0x80) {
 					const m = decodeModRm32();
-					if (!m) { cursor = instrStartCursor; break; }
-					const immBytes = op === 0x81 ? 4 : 1;
-					if (cursor + immBytes > maxBytes) { cursor = instrStartCursor; break; }
-					const imm = op === 0x81 ? readS32() : op === 0x83 ? readS8() : readU8();
+					if (!m) { cursor = instrStartCursor; body.truncate(codeMark); break; }
+					if (hasLock && (!m.isMem || m.reg === 7)) {
+						cursor = instrStartCursor; body.truncate(codeMark); break;
+					}
 					if (op === 0x80) {
-						emitLoadRm8_32(m);
+						if (cursor + 1 > maxBytes) { cursor = instrStartCursor; body.truncate(codeMark); break; }
+						const imm = readU8();
+						emitLoadRm8_32(m, useFs);
 						body.localSet(LOC.TMP_A);
 						body.i32Const(imm);
 						body.localSet(LOC.TMP_B);
@@ -2782,8 +3240,25 @@ export class DosWasmJit {
 						}
 						body.emitAlu(m.reg, 8);
 						if (m.reg !== 7) emitStoreRm8_32(m, LOC.TMP_RES, isPaged ? LOC.SAVED_EFLAGS : LOC.EFLAGS);
+					} else if (op16) {
+						const immBytes = op === 0x81 ? 2 : 1;
+						if (cursor + immBytes > maxBytes) { cursor = instrStartCursor; body.truncate(codeMark); break; }
+						const imm = op === 0x81 ? readU16() : (readS8() & 0xFFFF);
+						emitLoadRm16_32(m, useFs);
+						body.localSet(LOC.TMP_A);
+						body.i32Const(imm);
+						body.localSet(LOC.TMP_B);
+						if (isPaged && m.isMem && m.reg !== 7) {
+							body.localGet(LOC.EFLAGS);
+							body.localSet(LOC.SAVED_EFLAGS);
+						}
+						body.emitAlu(m.reg, 16);
+						if (m.reg !== 7) emitStoreRm16_32(m, LOC.TMP_RES, isPaged ? LOC.SAVED_EFLAGS : LOC.EFLAGS);
 					} else {
-						emitLoadRm32(m);
+						const immBytes = op === 0x81 ? 4 : 1;
+						if (cursor + immBytes > maxBytes) { cursor = instrStartCursor; body.truncate(codeMark); break; }
+						const imm = op === 0x81 ? readS32() : readS8();
+						emitLoadRm32(m, useFs);
 						body.localSet(LOC.TMP_A);
 						body.i32Const(imm);
 						body.localSet(LOC.TMP_B);
@@ -2798,18 +3273,25 @@ export class DosWasmJit {
 					continue;
 				}
 
-				// TEST r/m8, r8 (0x84) / TEST r/m32, r32 (0x85)
+				// TEST r/m8, r8 (0x84) / TEST r/m32/16, r32/16 (0x85)
 				if (op === 0x84 || op === 0x85) {
+					if (hasLock) { cursor = instrStartCursor; body.truncate(codeMark); break; }
 					const m = decodeModRm32();
-					if (!m) { cursor = instrStartCursor; break; }
+					if (!m) { cursor = instrStartCursor; body.truncate(codeMark); break; }
 					if (op === 0x84) {
-						emitLoadRm8_32(m);
+						emitLoadRm8_32(m, useFs);
 						body.emitReadReg8(m.reg);
 						body.op(WASM.I32_AND);
 						body.localSet(LOC.TMP_RES);
 						body.emitLogicFlags(LOC.TMP_RES, 8);
+					} else if (op16) {
+						emitLoadRm16_32(m, useFs);
+						body.emitReadReg16(m.reg);
+						body.op(WASM.I32_AND);
+						body.localSet(LOC.TMP_RES);
+						body.emitLogicFlags(LOC.TMP_RES, 16);
 					} else {
-						emitLoadRm32(m);
+						emitLoadRm32(m, useFs);
 						body.regGet(m.reg);
 						body.op(WASM.I32_AND);
 						body.localSet(LOC.TMP_RES);
@@ -2819,17 +3301,25 @@ export class DosWasmJit {
 					continue;
 				}
 
-				// TEST AL, imm8 (0xA8) / TEST EAX, imm32 (0xA9)
+				// TEST AL, imm8 (0xA8) / TEST EAX/AX, imm32/imm16 (0xA9)
 				if (op === 0xA8 || op === 0xA9) {
+					if (hasLock) { cursor = instrStartCursor; body.truncate(codeMark); break; }
 					if (op === 0xA8) {
-						if (cursor + 1 > maxBytes) { cursor = instrStartCursor; break; }
+						if (cursor + 1 > maxBytes) { cursor = instrStartCursor; body.truncate(codeMark); break; }
 						body.emitReadReg8(0);
 						body.i32Const(readU8());
 						body.op(WASM.I32_AND);
 						body.localSet(LOC.TMP_RES);
 						body.emitLogicFlags(LOC.TMP_RES, 8);
+					} else if (op16) {
+						if (cursor + 2 > maxBytes) { cursor = instrStartCursor; body.truncate(codeMark); break; }
+						body.emitReadReg16(0);
+						body.i32Const(readU16());
+						body.op(WASM.I32_AND);
+						body.localSet(LOC.TMP_RES);
+						body.emitLogicFlags(LOC.TMP_RES, 16);
 					} else {
-						if (cursor + 4 > maxBytes) { cursor = instrStartCursor; break; }
+						if (cursor + 4 > maxBytes) { cursor = instrStartCursor; body.truncate(codeMark); break; }
 						body.regGet(0);
 						body.i32Const(readS32());
 						body.op(WASM.I32_AND);
@@ -2840,88 +3330,131 @@ export class DosWasmJit {
 					continue;
 				}
 
-				// INC r32 (40..47) / DEC r32 (48..4F)
+				// INC r32/r16 (40..47) / DEC r32/r16 (48..4F)
 				if (op >= 0x40 && op <= 0x4F) {
+					if (hasLock) { cursor = instrStartCursor; body.truncate(codeMark); break; }
 					const r = op & 7;
 					const isDec = op >= 0x48;
-					body.regGet(r);
-					body.localSet(LOC.TMP_A);
-					body.i32Const(1);
-					body.localSet(LOC.TMP_B);
-					body.localGet(LOC.TMP_A);
-					body.i32Const(1);
-					body.op(isDec ? WASM.I32_SUB : WASM.I32_ADD);
-					body.localTee(LOC.TMP_RES);
-					body.regSet(r);
-					if (isDec) body.emitSubFlags(32, false, true);
-					else body.emitAddFlags(32, false, true);
+					if (op16) {
+						body.emitReadReg16(r);
+						body.localSet(LOC.TMP_A);
+						body.i32Const(1);
+						body.localSet(LOC.TMP_B);
+						body.localGet(LOC.TMP_A);
+						body.i32Const(1);
+						body.op(isDec ? WASM.I32_SUB : WASM.I32_ADD);
+						body.i32Const(0xFFFF);
+						body.op(WASM.I32_AND);
+						body.localSet(LOC.TMP_RES);
+						body.emitWriteReg16FromLocal(r, LOC.TMP_RES);
+						if (isDec) body.emitSubFlags(16, false, true);
+						else body.emitAddFlags(16, false, true);
+					} else {
+						body.regGet(r);
+						body.localSet(LOC.TMP_A);
+						body.i32Const(1);
+						body.localSet(LOC.TMP_B);
+						body.localGet(LOC.TMP_A);
+						body.i32Const(1);
+						body.op(isDec ? WASM.I32_SUB : WASM.I32_ADD);
+						body.localTee(LOC.TMP_RES);
+						body.regSet(r);
+						if (isDec) body.emitSubFlags(32, false, true);
+						else body.emitAddFlags(32, false, true);
+					}
 					instrCount++;
 					continue;
 				}
 
-				// PUSH r32 (50..57) / POP r32 (58..5F)
+				// PUSH r32/r16 (50..57) / POP r32/r16 (58..5F)
 				if (op >= 0x50 && op <= 0x57) {
+					if (hasLock) { cursor = instrStartCursor; body.truncate(codeMark); break; }
 					const r = op & 7;
+					const sz = op16 ? 2 : 4;
 					body.regGet(4); // ESP
-					body.i32Const(4);
+					body.i32Const(sz);
 					body.op(WASM.I32_SUB);
 					body.localTee(LOC.TMP_ADDR);
-					body.regGet(r); // ESP not updated yet, so PUSH ESP pushes pre-decrement ESP
-					emitMemStore(4, LOC.EFLAGS);
+					if (op16) {
+						body.emitReadReg16(r);
+						emitMemStore(2, LOC.EFLAGS);
+					} else {
+						body.regGet(r);
+						emitMemStore(4, LOC.EFLAGS);
+					}
 					body.localGet(LOC.TMP_ADDR);
 					body.regSet(4);
 					instrCount++;
 					continue;
 				}
 				if (op >= 0x58 && op <= 0x5F) {
+					if (hasLock) { cursor = instrStartCursor; body.truncate(codeMark); break; }
 					const r = op & 7;
+					const sz = op16 ? 2 : 4;
 					body.regGet(4);
-					emitMemLoad(4);
+					emitMemLoad(op16 ? 2 : 4);
 					body.localSet(LOC.TMP_RES);
 					body.regGet(4);
-					body.i32Const(4);
+					body.i32Const(sz);
 					body.op(WASM.I32_ADD);
 					body.regSet(4);
-					body.localGet(LOC.TMP_RES);
-					body.regSet(r);
+					if (op16) {
+						body.emitWriteReg16FromLocal(r, LOC.TMP_RES);
+					} else {
+						body.localGet(LOC.TMP_RES);
+						body.regSet(r);
+					}
 					instrCount++;
 					continue;
 				}
 
-				// PUSH imm32 (0x68) / PUSH imm8 (0x6A)
+				// PUSH imm32/imm16 (0x68) / PUSH imm8 (0x6A)
 				if (op === 0x68 || op === 0x6A) {
-					const immBytes = op === 0x68 ? 4 : 1;
-					if (cursor + immBytes > maxBytes) { cursor = instrStartCursor; break; }
-					const imm = op === 0x68 ? readS32() : readS8();
+					if (hasLock) { cursor = instrStartCursor; body.truncate(codeMark); break; }
+					const immBytes = op === 0x68 ? (op16 ? 2 : 4) : 1;
+					if (cursor + immBytes > maxBytes) { cursor = instrStartCursor; body.truncate(codeMark); break; }
+					const imm = op === 0x68 ? (op16 ? readU16() : readS32()) : (op16 ? (readS8() & 0xFFFF) : readS8());
+					const sz = op16 ? 2 : 4;
 					body.regGet(4);
-					body.i32Const(4);
+					body.i32Const(sz);
 					body.op(WASM.I32_SUB);
 					body.localTee(LOC.TMP_ADDR);
 					body.i32Const(imm);
-					emitMemStore(4, LOC.EFLAGS);
+					emitMemStore(op16 ? 2 : 4, LOC.EFLAGS);
 					body.localGet(LOC.TMP_ADDR);
 					body.regSet(4);
 					instrCount++;
 					continue;
 				}
 
-				// XCHG EAX, r32 (91..97)
+				// XCHG EAX/AX, r32/r16 (91..97)
 				if (op >= 0x91 && op <= 0x97) {
+					if (hasLock) { cursor = instrStartCursor; body.truncate(codeMark); break; }
 					const r = op & 7;
-					body.regGet(0);
-					body.localSet(LOC.TMP_A);
-					body.regGet(r);
-					body.regSet(0);
-					body.localGet(LOC.TMP_A);
-					body.regSet(r);
+					if (op16) {
+						body.emitReadReg16(0);
+						body.localSet(LOC.TMP_A);
+						body.emitReadReg16(r);
+						body.localSet(LOC.TMP_B);
+						body.emitWriteReg16FromLocal(0, LOC.TMP_B);
+						body.emitWriteReg16FromLocal(r, LOC.TMP_A);
+					} else {
+						body.regGet(0);
+						body.localSet(LOC.TMP_A);
+						body.regGet(r);
+						body.regSet(0);
+						body.localGet(LOC.TMP_A);
+						body.regSet(r);
+					}
 					instrCount++;
 					continue;
 				}
 
-				// SHL/SHR/SAR r/m32 by imm8 (0xC1), 1 (0xD1), CL (0xD3)
+				// ROL/ROR/RCL/RCR/SHL/SHR/SAR r/m32 by imm8 (0xC1), 1 (0xD1), CL (0xD3)
 				if (op === 0xC1 || op === 0xD1 || op === 0xD3) {
+					if (hasLock || op16) { cursor = instrStartCursor; body.truncate(codeMark); break; }
 					const m = decodeModRm32();
-					if (!m || (m.reg !== 4 && m.reg !== 5 && m.reg !== 6 && m.reg !== 7)) {
+					if (!m) {
 						cursor = instrStartCursor;
 						body.truncate(codeMark);
 						break;
@@ -2931,7 +3464,7 @@ export class DosWasmJit {
 						if (cursor + 1 > maxBytes) { cursor = instrStartCursor; body.truncate(codeMark); break; }
 						imm = readU8();
 					}
-					emitLoadRm32(m);
+					emitLoadRm32(m, useFs);
 					body.localSet(LOC.TMP_A);
 					if (op === 0xD3) {
 						body.emitReadReg8(1); // CL
@@ -2949,48 +3482,165 @@ export class DosWasmJit {
 					continue;
 				}
 
-				// NOT r/m32 (0xF7 /2) / NEG r/m32 (0xF7 /3)
+				// NOT r/m32/16 (0xF7 /2) / NEG r/m32/16 (0xF7 /3)
 				if (op === 0xF7) {
 					const m = decodeModRm32();
-					if (!m || (m.reg !== 2 && m.reg !== 3)) {
+					if (!m || (m.reg !== 2 && m.reg !== 3) || (hasLock && !m.isMem)) {
 						cursor = instrStartCursor;
 						body.truncate(codeMark);
 						break;
 					}
 					if (m.reg === 2) {
-						emitLoadRm32(m);
-						body.i32Const(-1);
-						body.op(WASM.I32_XOR);
-						body.localSet(LOC.TMP_RES);
-						emitStoreRm32FromLocal(m, LOC.TMP_RES);
+						if (op16) {
+							emitLoadRm16_32(m, useFs);
+							body.i32Const(0xFFFF);
+							body.op(WASM.I32_XOR);
+							body.localSet(LOC.TMP_RES);
+							emitStoreRm16_32(m, LOC.TMP_RES);
+						} else {
+							emitLoadRm32(m, useFs);
+							body.i32Const(-1);
+							body.op(WASM.I32_XOR);
+							body.localSet(LOC.TMP_RES);
+							emitStoreRm32FromLocal(m, LOC.TMP_RES);
+						}
 					} else {
 						body.i32Const(0);
 						body.localSet(LOC.TMP_A);
-						emitLoadRm32(m);
+						if (op16) emitLoadRm16_32(m, useFs);
+						else emitLoadRm32(m, useFs);
 						body.localSet(LOC.TMP_B);
 						if (isPaged && m.isMem) {
 							body.localGet(LOC.EFLAGS);
 							body.localSet(LOC.SAVED_EFLAGS);
 						}
-						body.emitAlu(5, 32); // 0 - val
-						emitStoreRm32FromLocal(m, LOC.TMP_RES, isPaged ? LOC.SAVED_EFLAGS : LOC.EFLAGS);
+						body.emitAlu(5, op16 ? 16 : 32); // 0 - val
+						if (op16) emitStoreRm16_32(m, LOC.TMP_RES, isPaged ? LOC.SAVED_EFLAGS : LOC.EFLAGS);
+						else emitStoreRm32FromLocal(m, LOC.TMP_RES, isPaged ? LOC.SAVED_EFLAGS : LOC.EFLAGS);
 					}
 					instrCount++;
 					continue;
 				}
 
+				// Group 5 (0xFF): /0 INC r/m32, /1 DEC r/m32, /2 CALL r/m32, /4 JMP r/m32, /6 PUSH r/m32
+				if (op === 0xFF) {
+					if (op16) { cursor = instrStartCursor; body.truncate(codeMark); break; }
+					const m = decodeModRm32();
+					if (!m) { cursor = instrStartCursor; body.truncate(codeMark); break; }
+					if (m.reg === 0 || m.reg === 1) {
+						if (hasLock && !m.isMem) { cursor = instrStartCursor; body.truncate(codeMark); break; }
+						const isDec = m.reg === 1;
+						emitLoadRm32(m, useFs);
+						body.localSet(LOC.TMP_A);
+						body.i32Const(1);
+						body.localSet(LOC.TMP_B);
+						if (isPaged && m.isMem) {
+							body.localGet(LOC.EFLAGS);
+							body.localSet(LOC.SAVED_EFLAGS);
+						}
+						body.localGet(LOC.TMP_A);
+						body.i32Const(1);
+						body.op(isDec ? WASM.I32_SUB : WASM.I32_ADD);
+						body.localSet(LOC.TMP_RES);
+						if (isDec) body.emitSubFlags(32, false, true);
+						else body.emitAddFlags(32, false, true);
+						emitStoreRm32FromLocal(m, LOC.TMP_RES, isPaged ? LOC.SAVED_EFLAGS : LOC.EFLAGS);
+						instrCount++;
+						continue;
+					}
+					if (m.reg === 2) {
+						// Indirect CALL r/m32 (terminator) - common for Win32 IAT thunks (FF 15 ...)
+						if (hasLock) { cursor = instrStartCursor; body.truncate(codeMark); break; }
+						const retEip = (startEip + cursor) >>> 0;
+						if (outTargets) outTargets.push(retEip);
+						emitLoadRm32(m, useFs);
+						body.localSet(LOC.NEXT_EIP);
+						body.regGet(4);
+						body.i32Const(4);
+						body.op(WASM.I32_SUB);
+						body.localTee(LOC.TMP_ADDR);
+						body.i32Const(retEip | 0);
+						emitMemStore(4, LOC.EFLAGS);
+						body.localGet(LOC.TMP_ADDR);
+						body.regSet(4);
+						instrCount++;
+						terminated = true;
+						break;
+					}
+					if (m.reg === 4) {
+						// Indirect JMP r/m32 (terminator) - common for Win32 IAT thunks (FF 25 ...)
+						if (hasLock) { cursor = instrStartCursor; body.truncate(codeMark); break; }
+						emitLoadRm32(m, useFs);
+						body.localSet(LOC.NEXT_EIP);
+						instrCount++;
+						terminated = true;
+						break;
+					}
+					if (m.reg === 6) {
+						// PUSH r/m32
+						if (hasLock) { cursor = instrStartCursor; body.truncate(codeMark); break; }
+						emitLoadRm32(m, useFs);
+						body.localSet(LOC.TMP_RES);
+						body.regGet(4);
+						body.i32Const(4);
+						body.op(WASM.I32_SUB);
+						body.localTee(LOC.TMP_ADDR);
+						body.localGet(LOC.TMP_RES);
+						emitMemStore(4, LOC.EFLAGS);
+						body.localGet(LOC.TMP_ADDR);
+						body.regSet(4);
+						instrCount++;
+						continue;
+					}
+					cursor = instrStartCursor;
+					body.truncate(codeMark);
+					break;
+				}
+
 				// 2-byte opcodes (0x0F ...)
 				if (op === 0x0F) {
-					if (cursor >= maxBytes) { cursor = instrStartCursor; break; }
+					if (hasLock || op16 || cursor >= maxBytes) { cursor = instrStartCursor; body.truncate(codeMark); break; }
 					const op2 = readU8();
+
+					// BSWAP r32 (0F C8..CF)
+					if (op2 >= 0xC8 && op2 <= 0xCF) {
+						const r = op2 & 7;
+						body.regGet(r);
+						body.localTee(LOC.TMP_A);
+						body.i32Const(24);
+						body.op(WASM.I32_SHL);
+
+						body.localGet(LOC.TMP_A);
+						body.i32Const(0xFF00);
+						body.op(WASM.I32_AND);
+						body.i32Const(8);
+						body.op(WASM.I32_SHL);
+						body.op(WASM.I32_OR);
+
+						body.localGet(LOC.TMP_A);
+						body.i32Const(8);
+						body.op(WASM.I32_SHR_U);
+						body.i32Const(0xFF00);
+						body.op(WASM.I32_AND);
+						body.op(WASM.I32_OR);
+
+						body.localGet(LOC.TMP_A);
+						body.i32Const(24);
+						body.op(WASM.I32_SHR_U);
+						body.op(WASM.I32_OR);
+
+						body.regSet(r);
+						instrCount++;
+						continue;
+					}
 
 					// MOVZX r32, r/m8 (0F B6) / MOVZX r32, r/m16 (0F B7)
 					// MOVSX r32, r/m8 (0F BE) / MOVSX r32, r/m16 (0F BF)
 					if (op2 === 0xB6 || op2 === 0xB7 || op2 === 0xBE || op2 === 0xBF) {
 						const m = decodeModRm32();
-						if (!m) { cursor = instrStartCursor; break; }
+						if (!m) { cursor = instrStartCursor; body.truncate(codeMark); break; }
 						if (op2 === 0xB6 || op2 === 0xBE) {
-							emitLoadRm8_32(m);
+							emitLoadRm8_32(m, useFs);
 							if (op2 === 0xBE) {
 								body.i32Const(24);
 								body.op(WASM.I32_SHL);
@@ -2998,13 +3648,7 @@ export class DosWasmJit {
 								body.op(WASM.I32_SHR_S);
 							}
 						} else {
-							if (!m.isMem) {
-								body.emitReadReg16(m.rm);
-							} else {
-								body.emitAddr32(m);
-								body.localGet(LOC.TMP_ADDR);
-								emitMemLoad(2);
-							}
+							emitLoadRm16_32(m, useFs);
 							if (op2 === 0xBF) {
 								body.i32Const(16);
 								body.op(WASM.I32_SHL);
@@ -3019,7 +3663,7 @@ export class DosWasmJit {
 
 					// Jcc rel32 (0F 80..8F) - terminator
 					if (op2 >= 0x80 && op2 <= 0x8F) {
-						if (cursor + 4 > maxBytes) { cursor = instrStartCursor; break; }
+						if (cursor + 4 > maxBytes) { cursor = instrStartCursor; body.truncate(codeMark); break; }
 						const rel = readS32();
 						const fallthrough = (startEip + cursor) >>> 0;
 						const target = (fallthrough + rel) >>> 0;
@@ -3040,6 +3684,12 @@ export class DosWasmJit {
 						break;
 					}
 
+					cursor = instrStartCursor;
+					body.truncate(codeMark);
+					break;
+				}
+
+				if (hasLock || op16) {
 					cursor = instrStartCursor;
 					body.truncate(codeMark);
 					break;
@@ -3478,6 +4128,9 @@ export class DosWasmJit {
 			full.localSet(LOC.DS_BASE);
 			full.i32LoadState(STATE_OFF.SS_BASE);
 			full.localSet(LOC.SS_BASE);
+		} else if (usesFs) {
+			full.i32LoadState(STATE_OFF.FS_BASE);
+			full.localSet(LOC.FS_BASE);
 		}
 		if (isPaged && inlineMem) {
 			full.i32Const(-1);
@@ -3567,6 +4220,7 @@ export class DosWasmJit {
 				is32,
 				isPaged,
 				isUser,
+				usesFs,
 				fn,
 			};
 		} catch {

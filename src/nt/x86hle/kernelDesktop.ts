@@ -5,10 +5,45 @@ import {
 	type Win32CompatVersionInfo,
 } from './win32Hle';
 import type { LiveWin32ProcessInfo } from './liberntDlls';
+import {
+	DwmCompositor,
+	type DwmStyleProfile,
+	type DwmWindowSurface,
+} from './dwmCompositor';
+import {
+	applyCustomWindowsTheme,
+	parseMsstylesPe,
+	parseWindowsThemeIni,
+	type ParsedMsstyles,
+	type ParsedWindowsTheme,
+} from './winThemeLoader';
 
 export type Win32CompatProfileId = Win32CompatProfile;
 export type ModernKernelOsProfileId = 'win7' | 'win81' | 'win10' | 'win11';
 export type KernelOsProfileId = Win32CompatProfileId | ModernKernelOsProfileId;
+
+export function resolveDwmStyleProfile(profile: KernelOsProfileId): DwmStyleProfile {
+	switch (profile) {
+		case 'win95':
+			return 'classic95';
+		case 'win98':
+		case 'winme':
+			return 'classic98';
+		case 'winnt4':
+		case 'win2k':
+			return 'classic2k';
+		case 'winxp':
+			return 'luna-blue';
+		case 'win7':
+			return 'aero-glass';
+		case 'win81':
+			return 'metro-81';
+		case 'win10':
+			return 'fluent-10';
+		case 'win11':
+			return 'mica-11';
+	}
+}
 
 export const KERNEL_OS_PROFILES: readonly KernelOsProfileId[] = [
 	'win95',
@@ -63,7 +98,7 @@ export interface KernelQuickLaunchItem {
 	iconUrl: string;
 }
 
-export type KernelStartMenuAction = 'run' | 'help' | 'shutdown' | 'logoff' | 'about';
+export type KernelStartMenuAction = 'run' | 'help' | 'shutdown' | 'logoff' | 'about' | 'load-theme' | 'toggle-seamless';
 
 export interface KernelStartMenuEntry {
 	id: string;
@@ -390,6 +425,18 @@ function buildClassicStartMenu(profile: Win32CompatProfileId): KernelStartMenuEn
 			label: 'Settings',
 			appId: 'win2k-regedit',
 			iconUrl: xpIcon('preferences-system.png'),
+		},
+		{
+			id: 'start-load-theme',
+			label: 'Load Custom Theme (.theme / .msstyles)...',
+			action: 'load-theme',
+			iconUrl: xpIcon('preferences-desktop-theme.png'),
+		},
+		{
+			id: 'start-toggle-seamless',
+			label: 'Seamless / Immersive Mode (Host+L)',
+			action: 'toggle-seamless',
+			iconUrl: xpIcon('preferences-desktop.png'),
 		},
 		{
 			id: 'start-help',
@@ -1881,6 +1928,8 @@ export class KernelDesktopSession {
 	private searchFlyoutEl: HTMLDivElement | null = null;
 	private searchInputEl: HTMLInputElement | null = null;
 	private activeSearchResultsEl: HTMLDivElement | null = null;
+	private seamlessBtnEl: HTMLButtonElement | null = null;
+	private seamlessPillWrapEl: HTMLDivElement | null = null;
 
 	private startMenuOpen = false;
 	private charmsOpen = false;
@@ -1888,6 +1937,8 @@ export class KernelDesktopSession {
 	private quickSettingsOpen = false;
 	private aeroPeekActive = false;
 	private desktopShown = false;
+	private seamlessMode = false;
+	private rightCtrlHeld = false;
 	private selectedIconIds = new Set<string>();
 	private iconElements = new Map<string, HTMLButtonElement>();
 	private manualTasks: KernelDesktopTaskItem[] = [];
@@ -1895,12 +1946,29 @@ export class KernelDesktopSession {
 	private processTimer: ReturnType<typeof setInterval> | null = null;
 	private disposed = false;
 
+	readonly dwm: DwmCompositor;
+	private windowLayerEl: HTMLDivElement | null = null;
+	private contextMenuEl: HTMLDivElement | null = null;
+	private toastEl: HTMLDivElement | null = null;
+	private toastTimer: ReturnType<typeof setTimeout> | null = null;
+	private nextHwnd = 0x1000;
+	private framedWindows = new Map<
+		number,
+		{
+			surface: DwmWindowSurface;
+			onClose?: () => void;
+		}
+	>();
+	private activeThemeParsed: ParsedWindowsTheme | null = null;
+	private activeMsstylesParsed: ParsedMsstyles | null = null;
+
 	private marqueeActive = false;
 	private marqueeOriginX = 0;
 	private marqueeOriginY = 0;
 
 	private readonly handleDocumentMouseDown: (ev: MouseEvent) => void;
 	private readonly handleDocumentKeyDown: (ev: KeyboardEvent) => void;
+	private readonly handleDocumentKeyUp: (ev: KeyboardEvent) => void;
 	private readonly handleWindowMouseMove: (ev: MouseEvent) => void;
 	private readonly handleWindowMouseUp: () => void;
 
@@ -1915,6 +1983,9 @@ export class KernelDesktopSession {
 		this.onShutdown = options.onShutdown;
 		this.listProcesses = options.listProcesses;
 		this.onFocusProcess = options.onFocusProcess;
+		this.dwm = new DwmCompositor({
+			profile: resolveDwmStyleProfile(options.profile),
+		});
 
 		this.handleDocumentMouseDown = (ev: MouseEvent) => {
 			if (this.disposed) return;
@@ -1959,16 +2030,38 @@ export class KernelDesktopSession {
 					this.searchFlyoutEl.hidden = true;
 				}
 			}
+			if (this.contextMenuEl && !this.contextMenuEl.hidden) {
+				if (!this.contextMenuEl.contains(target)) {
+					this.contextMenuEl.hidden = true;
+				}
+			}
 		};
 
 		this.handleDocumentKeyDown = (ev: KeyboardEvent) => {
 			if (this.disposed) return;
+			if (ev.code === 'ControlRight') {
+				this.rightCtrlHeld = true;
+				return;
+			}
+			const keyLower = ev.key.toLowerCase();
+			if (keyLower === 'l' && (this.rightCtrlHeld || (ev.altKey && ev.shiftKey))) {
+				ev.preventDefault();
+				ev.stopPropagation();
+				this.toggleSeamlessMode();
+				return;
+			}
 			if (ev.key === 'Escape') {
 				if (this.dialogHostEl && this.dialogHostEl.childElementCount > 0) {
 					this.dialogHostEl.innerHTML = '';
 					return;
 				}
 				this.closeAllFlyouts();
+			}
+		};
+
+		this.handleDocumentKeyUp = (ev: KeyboardEvent) => {
+			if (ev.code === 'ControlRight') {
+				this.rightCtrlHeld = false;
 			}
 		};
 
@@ -2020,6 +2113,7 @@ export class KernelDesktopSession {
 		this.mount();
 		document.addEventListener('mousedown', this.handleDocumentMouseDown);
 		document.addEventListener('keydown', this.handleDocumentKeyDown);
+		document.addEventListener('keyup', this.handleDocumentKeyUp);
 		window.addEventListener('mousemove', this.handleWindowMouseMove);
 		window.addEventListener('mouseup', this.handleWindowMouseUp);
 
@@ -2043,6 +2137,7 @@ export class KernelDesktopSession {
 		if (this.disposed || this._profile === profile) return;
 		this._profile = profile;
 		this._theme = getKernelOsTheme(profile);
+		this.dwm.setProfile(resolveDwmStyleProfile(profile));
 		this.startMenuOpen = false;
 		this.charmsOpen = false;
 		this.actionCenterOpen = false;
@@ -2073,6 +2168,44 @@ export class KernelDesktopSession {
 		this.closeAllFlyouts();
 		this.onLaunchApp?.(appId, resolveWin32CompatProfile(this._profile), args);
 		this.renderTasks();
+	}
+
+	isSeamlessMode(): boolean {
+		return this.seamlessMode;
+	}
+
+	setSeamlessMode(enabled: boolean): void {
+		if (this.disposed) return;
+		this.seamlessMode = enabled;
+		this.applySeamlessVisualState();
+		this.showToast(
+			enabled
+				? 'Seamless / Immersive Mode enabled (press Host+L or Alt+Shift+L to exit)'
+				: 'Exited Seamless / Immersive Mode'
+		);
+	}
+
+	toggleSeamlessMode(): void {
+		this.setSeamlessMode(!this.seamlessMode);
+	}
+
+	private applySeamlessVisualState(): void {
+		const enabled = this.seamlessMode;
+		if (this.rootEl) {
+			this.rootEl.classList.toggle('w32-kdesk--seamless', enabled);
+		}
+		if (this.seamlessBtnEl) {
+			this.seamlessBtnEl.classList.toggle('is-active', enabled);
+			this.seamlessBtnEl.textContent = enabled ? 'Exit Seamless' : 'Seamless';
+			this.seamlessBtnEl.setAttribute('aria-pressed', String(enabled));
+		}
+		if (this.seamlessPillWrapEl) {
+			this.seamlessPillWrapEl.hidden = !enabled;
+		}
+		const hostWin = this.container.closest?.('.vo-window') as HTMLElement | null;
+		if (hostWin) {
+			hostWin.classList.toggle('w32-kdesk-window-seamless', enabled);
+		}
 	}
 
 	closeAllFlyouts(): void {
@@ -2210,8 +2343,27 @@ export class KernelDesktopSession {
 			clearInterval(this.processTimer);
 			this.processTimer = null;
 		}
+		if (this.toastTimer !== null) {
+			clearTimeout(this.toastTimer);
+			this.toastTimer = null;
+		}
+		for (const [hwnd, entry] of Array.from(this.framedWindows.entries())) {
+			this.framedWindows.delete(hwnd);
+			this.dwm.destroyWindow(hwnd);
+			entry.onClose?.();
+		}
+		this.dwm.setContainer(null);
+		this.windowLayerEl = null;
+		this.contextMenuEl = null;
+		this.toastEl = null;
+		if (this.seamlessMode) {
+			this.seamlessMode = false;
+			const hostWin = this.container.closest?.('.vo-window') as HTMLElement | null;
+			hostWin?.classList.remove('w32-kdesk-window-seamless');
+		}
 		document.removeEventListener('mousedown', this.handleDocumentMouseDown);
 		document.removeEventListener('keydown', this.handleDocumentKeyDown);
+		document.removeEventListener('keyup', this.handleDocumentKeyUp);
 		window.removeEventListener('mousemove', this.handleWindowMouseMove);
 		window.removeEventListener('mouseup', this.handleWindowMouseUp);
 		if (this.rootEl && this.rootEl.parentNode === this.container) {
@@ -2237,6 +2389,8 @@ export class KernelDesktopSession {
 		this.searchFlyoutEl = null;
 		this.searchInputEl = null;
 		this.activeSearchResultsEl = null;
+		this.seamlessBtnEl = null;
+		this.seamlessPillWrapEl = null;
 		this.iconElements.clear();
 		this.selectedIconIds.clear();
 	}
@@ -2248,6 +2402,7 @@ export class KernelDesktopSession {
 		const root = document.createElement('div');
 		root.className = `w32-kdesk w32-kdesk--${theme.profile} w32-kdesk--${theme.chromeStyle}`;
 		root.dataset.profile = theme.profile;
+		root.dataset.dwmProfile = resolveDwmStyleProfile(theme.profile);
 		root.style.setProperty('--kdesk-bg-color', theme.desktopColor);
 		root.style.setProperty('--kdesk-bg', theme.desktopBackground);
 		root.style.setProperty('--kdesk-taskbar-bg', theme.taskbarBackground);
@@ -2256,13 +2411,40 @@ export class KernelDesktopSession {
 		root.style.setProperty('--kdesk-start-bg', theme.startButtonBackground);
 		root.style.setProperty('--kdesk-banner-bg', theme.startBannerBackground);
 
-		// Desktop surface with icon grid, marquee box, and inline modal dialog host.
+		// Drag-and-drop .theme / .msstyles files directly onto the Windows desktop
+		root.addEventListener('dragover', (ev) => {
+			if (ev.dataTransfer && Array.from(ev.dataTransfer.types).includes('Files')) {
+				ev.preventDefault();
+				ev.dataTransfer.dropEffect = 'copy';
+			}
+		});
+		root.addEventListener('drop', (ev) => {
+			const files = ev.dataTransfer?.files;
+			if (!files || files.length === 0) return;
+			for (const file of Array.from(files)) {
+				const lower = file.name.toLowerCase();
+				if (lower.endsWith('.theme') || lower.endsWith('.msstyles') || lower.endsWith('.ini')) {
+					ev.preventDefault();
+					void this.loadThemeFile(file);
+					break;
+				}
+			}
+		});
+
+		// Desktop surface with icon grid, marquee box, DWM window layer, and inline modal dialog host.
 		const surface = document.createElement('div');
 		surface.className = 'w32-kdesk-surface';
+		surface.addEventListener('contextmenu', (ev) => {
+			const target = ev.target as HTMLElement | null;
+			if (target && target.closest('.w32-dwm-win, .w32-kdesk-dialog')) return;
+			ev.preventDefault();
+			const rect = surface.getBoundingClientRect();
+			this.openDesktopContextMenu(ev.clientX - rect.left, ev.clientY - rect.top);
+		});
 		surface.addEventListener('mousedown', (ev) => {
 			if (ev.button !== 0) return;
 			const target = ev.target as HTMLElement | null;
-			if (target && target.closest('.w32-kdesk-icon, .w32-kdesk-dialog')) {
+			if (target && target.closest('.w32-kdesk-icon, .w32-kdesk-dialog, .w32-dwm-win, .w32-kdesk-ctxmenu')) {
 				return;
 			}
 			this.closeStartMenu();
@@ -2577,6 +2759,20 @@ export class KernelDesktopSession {
 		hwBadge.className = 'w32-kdesk-hwbadge';
 		tray.appendChild(hwBadge);
 
+		const seamlessBtn = document.createElement('button');
+		seamlessBtn.type = 'button';
+		seamlessBtn.className = 'w32-kdesk-tray-btn w32-kdesk-seamless-btn';
+		seamlessBtn.dataset.role = 'seamless-toggle';
+		seamlessBtn.title = 'Toggle Seamless / Immersive Mode (Host+L or Alt+Shift+L)';
+		seamlessBtn.textContent = this.seamlessMode ? 'Exit Seamless' : 'Seamless';
+		seamlessBtn.setAttribute('aria-pressed', String(this.seamlessMode));
+		seamlessBtn.addEventListener('click', (ev) => {
+			ev.stopPropagation();
+			this.toggleSeamlessMode();
+		});
+		tray.appendChild(seamlessBtn);
+		this.seamlessBtnEl = seamlessBtn;
+
 		if (theme.chromeStyle === 'mica11') {
 			const chevron = document.createElement('button');
 			chevron.type = 'button';
@@ -2677,7 +2873,50 @@ export class KernelDesktopSession {
 			taskbar.appendChild(peek);
 		}
 
-		root.append(surface, startMenu, ...overlays, taskbar);
+		const windowLayer = document.createElement('div');
+		windowLayer.className = 'w32-kdesk-windows';
+		this.windowLayerEl = windowLayer;
+		this.dwm.setContainer(windowLayer);
+		surface.appendChild(windowLayer);
+
+		const ctxMenu = document.createElement('div');
+		ctxMenu.className = 'w32-kdesk-ctxmenu';
+		ctxMenu.hidden = true;
+		surface.appendChild(ctxMenu);
+		this.contextMenuEl = ctxMenu;
+
+		const toast = document.createElement('div');
+		toast.className = 'w32-kdesk-toast';
+		toast.hidden = true;
+		surface.appendChild(toast);
+		this.toastEl = toast;
+
+		// Compact floating top-center hover exit pill for Seamless / Immersive Mode
+		const seamlessPillWrap = document.createElement('div');
+		seamlessPillWrap.className = 'w32-kdesk-seamless-pill-wrap';
+		seamlessPillWrap.hidden = !this.seamlessMode;
+
+		const seamlessPill = document.createElement('div');
+		seamlessPill.className = 'w32-kdesk-seamless-pill';
+
+		const seamlessPillLabel = document.createElement('span');
+		seamlessPillLabel.className = 'w32-kdesk-seamless-pill-label';
+		seamlessPillLabel.textContent = `${theme.shortTitle} Seamless`;
+
+		const seamlessExitBtn = document.createElement('button');
+		seamlessExitBtn.type = 'button';
+		seamlessExitBtn.className = 'w32-kdesk-seamless-pill-btn';
+		seamlessExitBtn.textContent = 'Exit Seamless Mode (Host+L)';
+		seamlessExitBtn.addEventListener('click', (ev) => {
+			ev.stopPropagation();
+			this.setSeamlessMode(false);
+		});
+
+		seamlessPill.append(seamlessPillLabel, seamlessExitBtn);
+		seamlessPillWrap.appendChild(seamlessPill);
+		this.seamlessPillWrapEl = seamlessPillWrap;
+
+		root.append(surface, startMenu, ...overlays, seamlessPillWrap, taskbar);
 
 		this.container.innerHTML = '';
 		this.container.appendChild(root);
@@ -2693,9 +2932,17 @@ export class KernelDesktopSession {
 		this.hwBadgeEl = hwBadge;
 		this.clockEl = clock;
 
+		if (this.activeThemeParsed) {
+			applyCustomWindowsTheme(root, this.activeThemeParsed, this.activeMsstylesParsed ?? undefined);
+		}
+		for (const entry of this.framedWindows.values()) {
+			this.dwm.renderWindowFrame(entry.surface, resolveDwmStyleProfile(theme.profile));
+		}
+
 		this.updateHardwareBadge();
 		this.updateClock();
 		this.renderTasks();
+		this.applySeamlessVisualState();
 	}
 
 	private buildStartMenuElement(theme: KernelOsTheme): HTMLDivElement {
@@ -2832,9 +3079,16 @@ export class KernelDesktopSession {
 
 		const placesList = document.createElement('div');
 		placesList.className = 'w32-kdesk-aero7-places';
-		const placesWithUser = cfg.places.map((p, idx) =>
-			idx === 0 ? { ...p, label: this.userName } : p,
-		);
+		const placesWithUser: KernelStartMenuEntry[] = [
+			...cfg.places.map((p, idx) => (idx === 0 ? { ...p, label: this.userName } : p)),
+			{
+				id: 'aero7-load-theme',
+				label: 'Load Custom Theme...',
+				action: 'load-theme',
+				iconUrl: modernColorIcon('settings'),
+				separatorBefore: true,
+			},
+		];
 		this.appendMenuEntries(placesList, placesWithUser);
 
 		// Shut down split button
@@ -3318,6 +3572,17 @@ export class KernelDesktopSession {
 			createIconImg(modernColorIcon('person'), 'w32-kdesk-win11-user-avatar'),
 			Object.assign(document.createElement('span'), { textContent: this.userName }),
 		);
+
+		const themeBtn = document.createElement('button');
+		themeBtn.type = 'button';
+		themeBtn.className = 'w32-kdesk-win11-userbtn';
+		themeBtn.dataset.role = 'load-custom-theme';
+		themeBtn.title = 'Load a custom Windows .theme or .msstyles visual style';
+		themeBtn.append(
+			createIconImg(modernFluentIcon('settings'), 'w32-kdesk-fluent-icon'),
+			Object.assign(document.createElement('span'), { textContent: 'Load Theme' }),
+		);
+		themeBtn.addEventListener('click', () => this.handleMenuAction('load-theme'));
 		userBtn.addEventListener('click', () => this.launchApp('winxp-explorer'));
 
 		const powerBtn = document.createElement('button');
@@ -3327,7 +3592,7 @@ export class KernelDesktopSession {
 		powerBtn.appendChild(createIconImg(modernFluentIcon('power'), 'w32-kdesk-fluent-icon', 'Power'));
 		powerBtn.addEventListener('click', () => this.handleMenuAction('shutdown'));
 
-		footer.append(userBtn, powerBtn);
+		footer.append(userBtn, themeBtn, powerBtn);
 		menu.append(searchBar, pinnedSection, recSection, footer);
 		return menu;
 	}
@@ -3456,7 +3721,209 @@ export class KernelDesktopSession {
 			this.showHelpDialog();
 		} else if (action === 'shutdown' || action === 'logoff') {
 			this.showShutdownDialog(action);
+		} else if (action === 'load-theme') {
+			this.openThemeFilePicker();
+		} else if (action === 'toggle-seamless') {
+			this.toggleSeamlessMode();
 		}
+	}
+
+	openThemeFilePicker(): void {
+		if (this.disposed || typeof document === 'undefined') return;
+		const input = document.createElement('input');
+		input.type = 'file';
+		input.accept = '.theme,.msstyles,.ini';
+		input.style.display = 'none';
+		input.addEventListener('change', () => {
+			const file = input.files?.[0];
+			input.remove();
+			if (file) {
+				void this.loadThemeFile(file);
+			}
+		});
+		document.body.appendChild(input);
+		input.click();
+	}
+
+	async loadThemeFile(file: File): Promise<void> {
+		if (this.disposed) return;
+		try {
+			const bytes = new Uint8Array(await file.arrayBuffer());
+			const lower = file.name.toLowerCase();
+			if (lower.endsWith('.msstyles')) {
+				const parsedMs = parseMsstylesPe(bytes);
+				if (!parsedMs.isValidPe) {
+					this.showToast(`Invalid .msstyles PE file: ${file.name}`);
+					return;
+				}
+				this.activeMsstylesParsed = parsedMs;
+				const baseTheme =
+					this.activeThemeParsed ??
+					parseWindowsThemeIni(`[Theme]\nDisplayName=${file.name}\n[VisualStyles]\nPath=${file.name}`);
+				this.activeThemeParsed = baseTheme;
+				applyCustomWindowsTheme(this.rootEl, baseTheme, parsedMs);
+				this.dwm.setProfile(parsedMs.detectedProfile);
+				this.showToast(`Loaded visual style: ${file.name} (${parsedMs.detectedProfile})`);
+			} else {
+				const parsedTheme = parseWindowsThemeIni(bytes);
+				this.activeThemeParsed = parsedTheme;
+				applyCustomWindowsTheme(this.rootEl, parsedTheme, this.activeMsstylesParsed ?? undefined);
+				this.dwm.setProfile(parsedTheme.detectedProfile);
+				if (parsedTheme.colors.Background?.hex && this.rootEl) {
+					this.rootEl.style.setProperty('--kdesk-bg-color', parsedTheme.colors.Background.hex);
+				}
+				this.showToast(`Loaded theme: ${parsedTheme.displayName || file.name}`);
+			}
+		} catch (err) {
+			this.showToast(`Failed to load theme: ${err instanceof Error ? err.message : String(err)}`);
+		}
+	}
+
+	openFramedWindow(opts: {
+		title: string;
+		iconUrl?: string;
+		width?: number;
+		height?: number;
+		x?: number;
+		y?: number;
+		content?: HTMLElement;
+		onClose?: () => void;
+	}): DwmWindowSurface {
+		const hwnd = this.nextHwnd++;
+		const offset = (this.framedWindows.size % 8) * 26;
+		const bounds = this.surfaceEl?.getBoundingClientRect();
+		const maxW = bounds && bounds.width > 200 ? Math.floor(bounds.width - 24) : 960;
+		const maxH = bounds && bounds.height > 160 ? Math.floor(bounds.height - 24) : 640;
+		const width = Math.min(opts.width ?? 640, maxW);
+		const height = Math.min(opts.height ?? 440, maxH);
+		const x = opts.x ?? Math.min(44 + offset, Math.max(8, maxW - width));
+		const y = opts.y ?? Math.min(28 + offset, Math.max(8, maxH - height));
+
+		const surface = this.dwm.createWindow({
+			hwnd,
+			title: opts.title,
+			iconUrl: opts.iconUrl ?? '',
+			width,
+			height,
+			x,
+			y,
+			active: true,
+		});
+		this.framedWindows.set(hwnd, { surface, onClose: opts.onClose });
+
+		if (opts.content && surface.clientSlot) {
+			surface.clientSlot.innerHTML = '';
+			surface.clientSlot.appendChild(opts.content);
+		}
+
+		const frame = surface.frameElement;
+		if (frame) {
+			frame.addEventListener('mousedown', () => {
+				this.dwm.focusWindow(hwnd);
+				this.renderTasks();
+			});
+
+			const titlebar = frame.querySelector('.w32-dwm-titlebar') as HTMLElement | null;
+			if (titlebar) {
+				titlebar.addEventListener('mousedown', (ev) => {
+					if (ev.button !== 0) return;
+					const target = ev.target as HTMLElement | null;
+					if (target && target.closest('.w32-dwm-btn')) return;
+					if (surface.maximized) return;
+					ev.preventDefault();
+					const startX = ev.clientX;
+					const startY = ev.clientY;
+					const origX = surface.x;
+					const origY = surface.y;
+					const onMove = (moveEv: MouseEvent): void => {
+						this.dwm.updateWindow(hwnd, {
+							x: origX + (moveEv.clientX - startX),
+							y: Math.max(0, origY + (moveEv.clientY - startY)),
+						});
+					};
+					const onUp = (): void => {
+						window.removeEventListener('mousemove', onMove);
+						window.removeEventListener('mouseup', onUp);
+					};
+					window.addEventListener('mousemove', onMove);
+					window.addEventListener('mouseup', onUp);
+				});
+				titlebar.addEventListener('dblclick', (ev) => {
+					const target = ev.target as HTMLElement | null;
+					if (target && target.closest('.w32-dwm-btn')) return;
+					this.dwm.updateWindow(hwnd, { maximized: !surface.maximized });
+				});
+			}
+
+			const minBtn = frame.querySelector('[data-action="minimize"]');
+			minBtn?.addEventListener('click', (ev) => {
+				ev.stopPropagation();
+				this.dwm.updateWindow(hwnd, { minimized: true, active: false });
+				this.renderTasks();
+			});
+
+			const maxBtn = frame.querySelector('[data-action="maximize"]');
+			maxBtn?.addEventListener('click', (ev) => {
+				ev.stopPropagation();
+				this.dwm.updateWindow(hwnd, { maximized: !surface.maximized });
+			});
+
+			const closeBtn = frame.querySelector('[data-action="close"]');
+			closeBtn?.addEventListener('click', (ev) => {
+				ev.stopPropagation();
+				this.closeFramedWindow(hwnd);
+			});
+		}
+
+		this.renderTasks();
+		return surface;
+	}
+
+	closeFramedWindow(hwnd: number): void {
+		const entry = this.framedWindows.get(hwnd);
+		if (!entry) return;
+		this.framedWindows.delete(hwnd);
+		this.dwm.destroyWindow(hwnd);
+		entry.onClose?.();
+		this.renderTasks();
+	}
+
+	private openDesktopContextMenu(x: number, y: number): void {
+		if (!this.contextMenuEl) return;
+		this.closeAllFlyouts();
+		this.contextMenuEl.innerHTML = '';
+
+		const addItem = (label: string, onClick: () => void): void => {
+			const btn = document.createElement('button');
+			btn.type = 'button';
+			btn.className = 'w32-kdesk-menuitem';
+			btn.textContent = label;
+			btn.addEventListener('click', () => {
+				if (this.contextMenuEl) this.contextMenuEl.hidden = true;
+				onClick();
+			});
+			this.contextMenuEl?.appendChild(btn);
+		};
+
+		addItem('Load Custom Theme (.theme / .msstyles)...', () => this.openThemeFilePicker());
+		addItem('Run...', () => this.showRunDialog());
+		addItem('Task Manager', () => this.launchApp('win2k-taskmgr'));
+		addItem(`About ${this._theme.shortTitle}`, () => this.showHelpDialog());
+
+		this.contextMenuEl.style.left = `${Math.max(4, Math.round(x))}px`;
+		this.contextMenuEl.style.top = `${Math.max(4, Math.round(y))}px`;
+		this.contextMenuEl.hidden = false;
+	}
+
+	private showToast(message: string): void {
+		if (!this.toastEl) return;
+		this.toastEl.textContent = message;
+		this.toastEl.hidden = false;
+		if (this.toastTimer !== null) clearTimeout(this.toastTimer);
+		this.toastTimer = setTimeout(() => {
+			if (this.toastEl) this.toastEl.hidden = true;
+			this.toastTimer = null;
+		}, 3500);
 	}
 
 	private showRunDialog(): void {
@@ -3646,6 +4113,23 @@ export class KernelDesktopSession {
 			if (typeof t.pid === 'number') seenPids.add(t.pid);
 		}
 
+		for (const [hwnd, entry] of this.framedWindows) {
+			const s = entry.surface;
+			merged.push({
+				id: `hwnd-${hwnd}`,
+				title: s.title,
+				iconUrl: s.iconUrl || xpIcon('application-x-executable.png'),
+				active: s.active && !s.minimized,
+				onFocus: () => {
+					if (s.minimized) {
+						this.dwm.updateWindow(hwnd, { minimized: false, active: true });
+					}
+					this.dwm.focusWindow(hwnd);
+					this.renderTasks();
+				},
+			});
+		}
+
 		if (this.listProcesses) {
 			const procs = this.listProcesses();
 			for (const p of procs) {
@@ -3689,4 +4173,8 @@ export class KernelDesktopSession {
 			this.tasksEl.appendChild(btn);
 		}
 	}
+}
+
+export function createKernelDesktop(options: KernelDesktopSessionOptions): KernelDesktopSession {
+	return new KernelDesktopSession(options);
 }

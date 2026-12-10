@@ -345,3 +345,184 @@ test('4. AOT respects maxBlocks cap and auto-runs inside VibeDosMachine.restoreS
 	assert.ok(vm2.cpu.jit.getStats().jitExecutions >= 4);
 	assertCpuEqual(vm1.cpu, vm2.cpu, 'restoreState() AOT vs Interpreter');
 });
+
+test('5. 32-bit Windows JIT: FS: KPCR, 0x66, LOCK, ROL/ROR/RCL/RCR, BSWAP, FF /2,/4,/6, and PAE AOT match interpreter', () => {
+	const codeAddr = 0x20000;
+	const iatSlot = 0x28000;
+	const calleeAddr = 0x20200;
+	const jmpTarget = 0x20240;
+	const fsBase = 0x30000;
+	const lockMem = 0x29000;
+
+	// Main program at 0x20000:
+	//   64 A1 18 00 00 00        mov eax, fs:[0x18]
+	//   64 8B 58 04              mov ebx, fs:[eax + 4]
+	//   0F C8                    bswap eax
+	//   C1 C0 05                 rol eax, 5
+	//   C1 C8 03                 ror eax, 3
+	//   C1 D0 01                 rcl eax, 1
+	//   C1 D8 02                 rcr eax, 2
+	//   66 B9 34 12              mov cx, 0x1234
+	//   66 01 D9                 add cx, bx
+	//   F0 FF 05 <lockMem>       lock inc dword ptr [lockMem]
+	//   FF 35 <lockMem>          push dword ptr [lockMem]
+	//   5A                       pop edx
+	//   FF 15 <iatSlot>          call dword ptr [iatSlot]  -> calleeAddr
+	//   F4                       hlt
+	const mainCode = [
+		0x64, 0xA1, 0x18, 0x00, 0x00, 0x00,
+		0x64, 0x8B, 0x58, 0x04,
+		0x0F, 0xC8,
+		0xC1, 0xC0, 0x05,
+		0xC1, 0xC8, 0x03,
+		0xC1, 0xD0, 0x01,
+		0xC1, 0xD8, 0x02,
+		0x66, 0xB9, 0x34, 0x12,
+		0x66, 0x01, 0xD9,
+		0xF0, 0xFF, 0x05, lockMem & 0xFF, (lockMem >> 8) & 0xFF, (lockMem >> 16) & 0xFF, (lockMem >> 24) & 0xFF,
+		0xFF, 0x35, lockMem & 0xFF, (lockMem >> 8) & 0xFF, (lockMem >> 16) & 0xFF, (lockMem >> 24) & 0xFF,
+		0x5A,
+		0xFF, 0x15, iatSlot & 0xFF, (iatSlot >> 8) & 0xFF, (iatSlot >> 16) & 0xFF, (iatSlot >> 24) & 0xFF,
+		0xF4,
+	];
+
+	// Callee at 0x20200:
+	//   05 11 22 33 44   add eax, 0x44332211
+	//   FF 25 <iatSlot+4> jmp dword ptr [iatSlot+4] -> jmpTarget
+	const calleeCode = [
+		0x05, 0x11, 0x22, 0x33, 0x44,
+		0xFF, 0x25, (iatSlot + 4) & 0xFF, ((iatSlot + 4) >> 8) & 0xFF, ((iatSlot + 4) >> 16) & 0xFF, ((iatSlot + 4) >> 24) & 0xFF,
+	];
+
+	// Jmp target at 0x20240:
+	//   01 D0  add eax, edx
+	//   31 DB  xor ebx, ebx
+	//   43     inc ebx
+	//   C3     ret
+	const jmpTargetCode = [0x01, 0xD0, 0x31, 0xDB, 0x43, 0xC3];
+
+	const setupCase = (enableJit) => {
+		const mem = new DosMemory({ memoryMb: 4 });
+		const cpu = new Cpu16(mem);
+		cpu.jit.enabled = enableJit;
+		cpu.jit.hotThreshold = 1;
+		setupFlatPmode(mem, cpu, false);
+		cpu.setSegmentCache(4, {
+			selector: 0x30,
+			base: fsBase,
+			limit: 0xFFFF,
+			access: 0x93,
+			granularity: 0x40,
+			is32: true,
+			present: true,
+			dpl: 0,
+			type: 0x13,
+		});
+		mem.write32(fsBase + 0x18, 0x00000100);
+		mem.write32(fsBase + 0x104, 0xDEADBEEF);
+		mem.write32(lockMem, 41);
+		mem.write32(iatSlot, calleeAddr);
+		mem.write32(iatSlot + 4, jmpTarget);
+		writeBytes(mem, codeAddr, mainCode);
+		writeBytes(mem, calleeAddr, calleeCode);
+		writeBytes(mem, jmpTarget, jmpTargetCode);
+		cpu.eip = codeAddr;
+		cpu.regs[4] = 0x40000;
+		return { mem, cpu };
+	};
+
+	const interp = setupCase(false);
+	const jit = setupCase(true);
+	jit.cpu.jit.aotCompileReachable(jit.cpu, { seeds: [codeAddr, calleeAddr, jmpTarget], maxTimeMs: 500 });
+
+	interp.cpu.run(100);
+	jit.cpu.run(100);
+
+	assert.ok(jit.cpu.jit.getStats().jitExecutions >= 1, 'Expected JIT to execute Windows 32-bit block');
+	assert.equal(jit.mem.read32(lockMem), 42);
+	assertCpuEqual(interp.cpu, jit.cpu, 'Win32 JIT opcodes vs Interpreter');
+
+	// Verify 3-level PAE paging works in DosWasmJit.peekLinearToPhys / AOT (CR4.PAE = 1)
+	const paeMem = new DosMemory({ memoryMb: 4 });
+	const paeCpu = new Cpu16(paeMem);
+	setupFlatPmode(paeMem, paeCpu, false);
+	const pdpt = 0x10000;
+	const pd = 0x11000;
+	const pt = 0x12000;
+	// Identity-map 0..2 MiB via 2 MiB PAE PDE + 0x80000000..0x80001000 via 4 KiB PAE PTE -> 0x20000
+	paeMem.write32(pdpt + 0, pd | 0x01);
+	paeMem.write32(pdpt + 4, 0);
+	paeMem.write32(pdpt + 2 * 8, pd | 0x01); // 0x80000000 -> PDPT[2]
+	paeMem.write32(pdpt + 2 * 8 + 4, 0);
+	// PD[0] = 2 MiB page at 0x0
+	paeMem.write32(pd + 0, 0x00000000 | 0x83);
+	paeMem.write32(pd + 4, 0);
+	// PD[1] -> PT for 4 KiB page at offset 0x200000 (linear 0x80200000)
+	paeMem.write32(pd + 8, pt | 0x03);
+	paeMem.write32(pd + 12, 0);
+	paeMem.write32(pt + 0, 0x20000 | 0x23);
+	paeMem.write32(pt + 4, 0);
+	writeBytes(paeMem, 0x20000, [0xB8, 0x01, 0x00, 0x00, 0x00, 0x40, 0x40, 0x40, 0xF4]);
+	paeCpu.mmu.setCr4(0x20); // CR4.PAE
+	paeCpu.mmu.setCr3(pdpt);
+	paeCpu.mmu.setCr0(paeCpu.mmu.cr0 | 0x80000000);
+	paeCpu.eip = 0x80200000;
+	const paeAot = paeCpu.jit.aotCompileReachable(paeCpu, { maxTimeMs: 500 });
+	assert.ok(paeAot.compiledBlocks >= 1, 'Expected PAE AOT to translate 3-level PAE code page');
+});
+
+test('6. Wired Hypervisor WASM, HPET, ACPI 2.0, modern CPUID, and SMP AP mailbox integration', async () => {
+	const {
+		AP_CMD_INIT,
+		AP_CMD_SIPI,
+		AP_SLOT_CMD,
+		AP_SLOT_STATE,
+		AP_SLOT_VECTOR,
+		SMP_AP_MAILBOX_INTS,
+		applyApMailboxCommand,
+		createApCpuOnSharedRam,
+	} = await import('./vibeDosApWorker.ts');
+	const { ACPI2_RSDP_ROM_PHYS } = await import('./bios.ts');
+	const { HV_X64_MSR_APIC_ASSIST_PAGE, HV_X64_MSR_REFERENCE_TSC } = await import('./hypervisorWasm.ts');
+
+	const vm = new VibeDosMachine({ memoryMb: 4, cpuCount: 4 });
+	// Verify ACPI 2.0 RSDP at 0xE0000 alongside ACPI 1.0 at 0xFE100
+	let sig = '';
+	for (let i = 0; i < 8; i++) sig += String.fromCharCode(vm.memory.read8(ACPI2_RSDP_ROM_PHYS + i));
+	assert.equal(sig, 'RSD PTR ');
+	assert.equal(vm.memory.read8(ACPI2_RSDP_ROM_PHYS + 15), 2, 'ACPI 2.0 RSDP revision should be 2');
+
+	// Verify HPET MMIO responds at 0xFED00000
+	assert.notEqual(vm.memory.read32(0xFED00000), 0);
+
+	// Verify HLT warp advances guest cycles via HltIdleWarper
+	vm.cpu.halted = true;
+	const beforeWarps = vm.hltWarper.totalWarps;
+	vm.stepFrame(10000);
+	assert.ok(vm.hltWarper.totalWarps > beforeWarps, 'Expected HltIdleWarper to warp halted frame');
+
+	// Verify Hyper-V Reference TSC & APIC Assist MSRs populate guest RAM pages
+	vm.hvRefTscPage.writeMsr(0x00030001, 0, vm.memory.ram);
+	assert.equal(vm.hvRefTscPage.enabled, true);
+	assert.notEqual(vm.memory.read32(0x30000), 0);
+	assert.equal(vm.cpu.hvRefTscPage, vm.hvRefTscPage);
+	assert.equal(vm.cpu.hvApicAssistPage, vm.hvApicAssistPage);
+	assert.equal(HV_X64_MSR_REFERENCE_TSC, 0x40000021);
+	assert.equal(HV_X64_MSR_APIC_ASSIST_PAGE, 0x40000073);
+
+	// Verify SMP AP shared-RAM mailbox INIT + SIPI transitions
+	const sharedRam = new SharedArrayBuffer(2 * 1024 * 1024);
+	const mailbox = new Int32Array(new SharedArrayBuffer(SMP_AP_MAILBOX_INTS * 4));
+	const { apic, cpu } = createApCpuOnSharedRam(sharedRam, 1, 4);
+	assert.equal(cpu.halted, true);
+	Atomics.store(mailbox, AP_SLOT_CMD, AP_CMD_INIT);
+	assert.equal(applyApMailboxCommand(cpu, apic, mailbox, 0, 1, 4), true);
+	assert.equal(cpu.halted, true);
+	Atomics.store(mailbox, AP_SLOT_VECTOR, 0x08);
+	Atomics.store(mailbox, AP_SLOT_CMD, AP_CMD_SIPI);
+	assert.equal(applyApMailboxCommand(cpu, apic, mailbox, 0, 1, 4), true);
+	assert.equal(cpu.halted, false);
+	assert.equal(cpu.cs, 0x0800);
+	assert.equal(cpu.ip, 0);
+	assert.equal(Atomics.load(mailbox, AP_SLOT_STATE), 1);
+});

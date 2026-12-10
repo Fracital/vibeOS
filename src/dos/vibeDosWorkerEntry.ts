@@ -4,6 +4,26 @@
 // (with automatic transferable ImageData fallback when SharedArrayBuffer is unavailable).
 
 import { VibeDosMachine, type IdeBlockDevice } from './vibeDos';
+import { GuestKernelMouseSync } from './guestMouseSync';
+import {
+	APIC_DELIVERY_FIXED,
+	APIC_DELIVERY_INIT,
+	APIC_DELIVERY_SIPI,
+	APIC_SHORTHAND_ALL_EXCL,
+	APIC_SHORTHAND_ALL_INCL,
+	APIC_SHORTHAND_NONE,
+} from './apic';
+import {
+	AP_CMD_FIXED,
+	AP_CMD_INIT,
+	AP_CMD_SIPI,
+	AP_CMD_STOP,
+	AP_SLOT_CMD,
+	AP_SLOT_SEQ,
+	AP_SLOT_VECTOR,
+	SMP_AP_MAILBOX_INTS,
+	type ApWorkerInitMessage,
+} from './vibeDosApWorker';
 import { IDE_SECTOR_SIZE } from './ide';
 import { DEFAULT_WISP_URL, WispNetworkStack, type ProxyHttpRequest, type ProxyHttpResponse } from './wispNet';
 import {
@@ -482,6 +502,9 @@ export class VibeDosDedicatedWorker {
 	private wispNet: WispNetworkStack | null = null;
 	private bridge: SharedControlBridge | null = null;
 	private legacyRuntime: VibeDosWorkerRuntime | null = null;
+	private apWorkers: Worker[] = [];
+	private smpMailboxBuffer: SharedArrayBuffer | null = null;
+	private smpMailbox: Int32Array | null = null;
 
 	private memoryBuffer: SharedArrayBuffer | ArrayBuffer | undefined;
 	private controlBuffer: SharedArrayBuffer | ArrayBuffer | undefined;
@@ -521,6 +544,7 @@ export class VibeDosDedicatedWorker {
 	private lastMouseScreenW = 0;
 	private lastMouseScreenH = 0;
 	private sandboXpMouseActive = false;
+	private readonly guestMouseSync = new GuestKernelMouseSync();
 	private lastGuestMouseActive = false;
 	private lastGuestMouseAbsolute = false;
 	private instructionCount = 0;
@@ -679,6 +703,7 @@ export class VibeDosDedicatedWorker {
 
 			case 'stop': {
 				this.clearLoop();
+				this.terminateApWorkers();
 				if (this.sliceChannel) {
 					this.sliceChannel.port1.onmessage = null;
 					this.sliceChannel.port1.close();
@@ -767,6 +792,7 @@ export class VibeDosDedicatedWorker {
 					this.lastMouseScreenW = 0;
 					this.lastMouseScreenH = 0;
 					this.sandboXpMouseActive = false;
+					this.guestMouseSync.reset();
 					this.lastGuestMouseActive = false;
 					this.lastGuestMouseAbsolute = false;
 					this.maybeReportMouseStatus();
@@ -820,6 +846,7 @@ export class VibeDosDedicatedWorker {
 
 	private handleBoot(msg: Extract<VibeDosWorkerHostMessage, { type: 'boot' }>): void {
 		this.clearLoop();
+		this.terminateApWorkers();
 		this.wispNet?.close();
 		this.wispNet = null;
 		this.running = false;
@@ -860,16 +887,32 @@ export class VibeDosDedicatedWorker {
 				videoBuf = msg.fbBuffer ?? allocated.videoBuffer;
 			}
 
+			const canUseSmpWorkers =
+				cpuCount > 1 &&
+				typeof SharedArrayBuffer !== 'undefined' &&
+				typeof Worker !== 'undefined' &&
+				(globalThis as { crossOriginIsolated?: boolean }).crossOriginIsolated !== false;
+
 			let machine: VibeDosMachine;
 			if (msg.memoryBuffer) {
 				// Clear RAM so a warm reset into an existing shared buffer starts clean.
 				new Uint8Array(msg.memoryBuffer).fill(0);
 				machine = new VibeDosMachine({ memoryBuffer: msg.memoryBuffer, cpuCount, nicIrq });
 			} else {
-				// Allocate a worker-private WebAssembly.Memory so DosWasmJit runs with inlineMem=true.
+				// Allocate a worker-private WebAssembly.Memory (shared when SMP AP workers are active)
+				// so DosWasmJit runs with inlineMem=true.
 				const defaultMb = this.lastHdaBytes || this.lastHdaRemote ? 64 : 16;
 				const memoryMb = msg.memoryMb ?? defaultMb;
-				machine = new VibeDosMachine({ memoryMb, cpuCount, nicIrq });
+				machine = new VibeDosMachine({
+					memoryMb,
+					cpuCount,
+					nicIrq,
+					shared: canUseSmpWorkers,
+				});
+			}
+
+			if (canUseSmpWorkers && machine.memory.isShared) {
+				this.spawnApWorkers(machine, cpuCount);
 			}
 			if (this.lastFdaBytes) {
 				machine.attachDiskImage(0x00, this.lastFdaBytes, false);
@@ -963,6 +1006,7 @@ export class VibeDosDedicatedWorker {
 			this.lastMouseScreenW = 0;
 			this.lastMouseScreenH = 0;
 			this.sandboXpMouseActive = false;
+			this.guestMouseSync.reset();
 			this.lastGuestMouseActive = false;
 			this.lastGuestMouseAbsolute = false;
 			this.instructionCount = 0;
@@ -1040,6 +1084,15 @@ export class VibeDosDedicatedWorker {
 				return;
 			}
 			machine.setMouseState(tx, ty, mask);
+			this.lastMouseX = tx;
+			this.lastMouseY = ty;
+			this.lastMouseButtons = mask;
+			this.maybeReportMouseStatus();
+			return;
+		}
+
+		// Direct kernel-RAM 1:1 cursor sync for Windows 1.01, 2.03, 3.0, 3.1, 95, 98, ME, NT 4.0, 2000, XP.
+		if (this.guestMouseSync.apply(machine, tx, ty, mask)) {
 			this.lastMouseX = tx;
 			this.lastMouseY = ty;
 			this.lastMouseButtons = mask;
@@ -1127,8 +1180,12 @@ export class VibeDosDedicatedWorker {
 		if (!this.sandboXpMouseActive && hasSandboXpMouseBuffer(machine.memory.ram)) {
 			this.sandboXpMouseActive = true;
 		}
-		const active = this.sandboXpMouseActive || machine.isGuestMouseActive();
-		const absolute = this.sandboXpMouseActive || machine.isAbsoluteMouseActive();
+		const screen = machine.getScreenSize();
+		const kernelMouseActive =
+			this.guestMouseSync.isActive() ||
+			this.guestMouseSync.detect(machine.memory.ram, screen.width, screen.height) !== null;
+		const active = this.sandboXpMouseActive || kernelMouseActive || machine.isGuestMouseActive();
+		const absolute = this.sandboXpMouseActive || kernelMouseActive || machine.isAbsoluteMouseActive();
 		if (active !== this.lastGuestMouseActive || absolute !== this.lastGuestMouseAbsolute) {
 			this.lastGuestMouseActive = active;
 			this.lastGuestMouseAbsolute = absolute;
@@ -1242,8 +1299,103 @@ export class VibeDosDedicatedWorker {
 		);
 	}
 
+	private spawnApWorkers(machine: VibeDosMachine, cpuCount: number): void {
+		if (cpuCount <= 1 || !machine.memory.isShared) return;
+		const sharedRam = machine.memory.backingBuffer;
+		if (typeof SharedArrayBuffer === 'undefined' || !(sharedRam instanceof SharedArrayBuffer)) {
+			return;
+		}
+		try {
+			const mailboxBuffer = new SharedArrayBuffer(cpuCount * SMP_AP_MAILBOX_INTS * 4);
+			const mailbox = new Int32Array(mailboxBuffer);
+			const workers: Worker[] = [];
+			for (let apicId = 1; apicId < cpuCount; apicId++) {
+				const w = new Worker(new URL('./vibeDosApWorker.ts', import.meta.url), { type: 'module' });
+				const initMsg: ApWorkerInitMessage = {
+					type: 'init-ap',
+					apicId,
+					cpuCount,
+					memoryBuffer: sharedRam,
+					mailboxBuffer,
+					mailboxOffsetInts: apicId * SMP_AP_MAILBOX_INTS,
+				};
+				w.postMessage(initMsg);
+				workers.push(w);
+			}
+			this.apWorkers = workers;
+			this.smpMailboxBuffer = mailboxBuffer;
+			this.smpMailbox = mailbox;
+			machine.externalApWorkers = true;
+			machine.onSmpIpi = (destApicId, deliveryMode, vector, shorthand) => {
+				this.dispatchSmpIpi(destApicId, deliveryMode, vector, shorthand);
+			};
+		} catch {
+			// Clean fallback to time-sliced round-robin APs when nested Workers are unavailable.
+			this.terminateApWorkers();
+			machine.externalApWorkers = false;
+			machine.onSmpIpi = null;
+		}
+	}
+
+	private dispatchSmpIpi(
+		destApicId: number,
+		deliveryMode: number,
+		vector: number,
+		shorthand: number,
+	): void {
+		const mb = this.smpMailbox;
+		if (!mb || this.apWorkers.length === 0) return;
+		let cmd = 0;
+		if (deliveryMode === APIC_DELIVERY_INIT) cmd = AP_CMD_INIT;
+		else if (deliveryMode === APIC_DELIVERY_SIPI) cmd = AP_CMD_SIPI;
+		else if (deliveryMode === APIC_DELIVERY_FIXED) cmd = AP_CMD_FIXED;
+		else return;
+
+		const totalCpus = this.apWorkers.length + 1;
+		for (let apicId = 1; apicId < totalCpus; apicId++) {
+			const match =
+				(shorthand === APIC_SHORTHAND_NONE && apicId === destApicId) ||
+				shorthand === APIC_SHORTHAND_ALL_INCL ||
+				shorthand === APIC_SHORTHAND_ALL_EXCL;
+			if (!match) continue;
+			const base = apicId * SMP_AP_MAILBOX_INTS;
+			Atomics.store(mb, base + AP_SLOT_VECTOR, vector & 0xFF);
+			Atomics.store(mb, base + AP_SLOT_CMD, cmd);
+			Atomics.add(mb, base + AP_SLOT_SEQ, 1);
+			Atomics.notify(mb, base + AP_SLOT_SEQ, 1);
+		}
+	}
+
+	private terminateApWorkers(): void {
+		const mb = this.smpMailbox;
+		if (mb && this.apWorkers.length > 0) {
+			for (let i = 0; i < this.apWorkers.length; i++) {
+				const apicId = i + 1;
+				const base = apicId * SMP_AP_MAILBOX_INTS;
+				Atomics.store(mb, base + AP_SLOT_CMD, AP_CMD_STOP);
+				Atomics.add(mb, base + AP_SLOT_SEQ, 1);
+				Atomics.notify(mb, base + AP_SLOT_SEQ, 1);
+			}
+		}
+		for (const w of this.apWorkers) {
+			try {
+				w.terminate();
+			} catch {
+				// Ignore worker teardown errors.
+			}
+		}
+		this.apWorkers = [];
+		this.smpMailboxBuffer = null;
+		this.smpMailbox = null;
+		if (this.machine) {
+			this.machine.externalApWorkers = false;
+			this.machine.onSmpIpi = null;
+		}
+	}
+
 	private wakeNow(): void {
 		if (!this.running || this.paused || !this.machine || !this.bridge || this.inSlice) return;
+		if (this.immediateSlicePending) return;
 		this.clearLoop();
 		// Schedule on MessageChannel (zero timer clamp) so bursts of queued input messages
 		// are all drained before the next CPU slice starts.

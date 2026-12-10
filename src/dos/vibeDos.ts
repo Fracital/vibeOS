@@ -1,6 +1,15 @@
 // vibeDOS machine orchestrator: wires DosMemory, VgaController, BochsSvga, IdeController,
 // PciBus, SerialMouse, InPortMouse, DualDmaController, AudioHardware, DosExtenders, Cpu16, PcBios, and DosKernel.
 
+import {
+	ACPI_PM1A_EVT_BLK,
+	ACPI_PM_TMR_BLK,
+	ACPI_PM_TMR_LEN,
+	ACPI_RESET_REG_PORT,
+	ACPI_SCI_INT,
+	ACPI_SMI_CMD_PORT,
+	AcpiPmDevice,
+} from './acpi';
 import { AhciController } from './ahci';
 import {
 	APIC_DELIVERY_FIXED,
@@ -14,11 +23,17 @@ import {
 } from './apic';
 import { AudioHardware } from './audioHardware';
 import { PcBios, type DiskImage } from './bios';
-import { Cpu16 } from './cpu16';
+import { Cpu16, FLAG_IF } from './cpu16';
 import { DualDmaController } from './dma';
 import { DosExtenders } from './dosExtenders';
 import { DosKernel, MemoryDosFs, parseMzHeader, parseNeHeader, type DosFsLike } from './dosKernel';
+import { HPET_BASE, HPET_SIZE, HpetDevice } from './hpet';
 import { HyperVEnlightenments } from './hyperv';
+import {
+	HltIdleWarper,
+	HyperVApicAssistPage,
+	HyperVReferenceTscPage,
+} from './hypervisorWasm';
 import { IdeController, MemoryIdeBlockDevice, type IdeBlockDevice } from './ide';
 import { DosMemory, type DosMemoryOptions } from './memory';
 import {
@@ -45,6 +60,7 @@ import { VgaController, type VideoFrame } from './vga';
 import { VmMouse } from './vmmouse';
 
 export {
+	AcpiPmDevice,
 	AhciController,
 	AudioHardware,
 	BochsSvga,
@@ -53,7 +69,11 @@ export {
 	DosKernel,
 	DosMemory,
 	DualDmaController,
+	HltIdleWarper,
+	HpetDevice,
+	HyperVApicAssistPage,
 	HyperVEnlightenments,
+	HyperVReferenceTscPage,
 	IdeController,
 	InPortMouse,
 	IoApic,
@@ -115,7 +135,12 @@ export class VibeDosMachine {
 	readonly audio: AudioHardware;
 	readonly apic: LocalApic;
 	readonly ioApic: IoApic;
+	readonly hpet: HpetDevice;
+	readonly acpiPm: AcpiPmDevice;
 	readonly hyperv: HyperVEnlightenments;
+	readonly hvRefTscPage: HyperVReferenceTscPage;
+	readonly hvApicAssistPage: HyperVApicAssistPage;
+	readonly hltWarper: HltIdleWarper;
 	readonly cpuCount: number;
 	readonly dosExtenders: DosExtenders;
 	readonly cpu: Cpu16;
@@ -123,7 +148,12 @@ export class VibeDosMachine {
 	readonly bios: PcBios;
 	readonly dos: DosKernel;
 
+	// Optional SMP AP worker hook: when true, real Web Worker threads execute APs 1..N-1.
+	externalApWorkers = false;
+	onSmpIpi: ((destApicId: number, deliveryMode: number, vector: number, shorthand: number) => void) | null = null;
+
 	private pitInsnAccum = 0;
+	private guestTimeNs = 0;
 	private lastMouseX: number | null = null;
 	private lastMouseY: number | null = null;
 	private lastMouseButtons = 0;
@@ -210,6 +240,42 @@ export class VibeDosMachine {
 			this.ioApic.lowerIrq(irq);
 		};
 
+		this.hpet = new HpetDevice({
+			onIrq: (gsi) => {
+				if (this.hpet.isLegacyRoute() && gsi === 2) {
+					this.memory.raiseIrq(0);
+				} else if (gsi < 16) {
+					this.memory.raiseIrq(gsi);
+				} else {
+					this.ioApic.raiseIrq(gsi);
+					this.ioApic.lowerIrq(gsi);
+				}
+				this.cpu.halted = false;
+			},
+		});
+		this.memory.registerMmio(HPET_BASE, HPET_SIZE, this.hpet);
+
+		this.acpiPm = new AcpiPmDevice({
+			onSci: () => {
+				this.memory.raiseIrq(ACPI_SCI_INT);
+				this.cpu.halted = false;
+			},
+			onPowerOff: () => {
+				this.cpu.halted = true;
+				this.cpu.terminated = true;
+			},
+			onReset: () => {
+				this.cpu.reset();
+				this.cpu.cs = 0xF000;
+				this.cpu.ip = 0xFFF0;
+			},
+		});
+
+		this.hvRefTscPage = new HyperVReferenceTscPage(3_000_000_000);
+		this.hvApicAssistPage = new HyperVApicAssistPage();
+		this.apic.attachApicAssist(this.hvApicAssistPage, this.memory.ram);
+		this.hltWarper = new HltIdleWarper({ cpuHz: 1_000_000_000 });
+
 		this.hyperv = new HyperVEnlightenments({
 			maxVcpus: this.cpuCount,
 			maxLogicalProcessors: this.cpuCount,
@@ -229,6 +295,8 @@ export class VibeDosMachine {
 		this.cpu.apicId = 0;
 		this.cpu.cpuCount = this.cpuCount;
 		this.cpu.hyperv = this.hyperv;
+		this.cpu.hvRefTscPage = this.hvRefTscPage;
+		this.cpu.hvApicAssistPage = this.hvApicAssistPage;
 		this.cpu.localApic = this.apic;
 		this.apCpus = [];
 		for (let id = 1; id < this.cpuCount; id++) {
@@ -236,12 +304,19 @@ export class VibeDosMachine {
 			ap.apicId = id;
 			ap.cpuCount = this.cpuCount;
 			ap.hyperv = this.hyperv;
+			ap.hvRefTscPage = this.hvRefTscPage;
+			ap.hvApicAssistPage = this.hvApicAssistPage;
 			ap.halted = true;
 			this.apCpus.push(ap);
 		}
 		this.bios = new PcBios(this.memory, this.vga);
 		this.bios.installMpTable(this.cpuCount);
 		this.bios.installAcpiTables(this.cpuCount);
+		// Bind full AcpiPmDevice over PM1a_EVT/CNT/PM_TMR, SMI_CMD (0xB2), and RESET_REG (0xCF9).
+		this.memory.unregisterIoPortRange(ACPI_PM1A_EVT_BLK, ACPI_PM_TMR_BLK + ACPI_PM_TMR_LEN - 1);
+		this.memory.registerIoPortRange(ACPI_PM1A_EVT_BLK, ACPI_PM_TMR_BLK + ACPI_PM_TMR_LEN - 1, this.acpiPm);
+		this.memory.registerIoPortRange(ACPI_SMI_CMD_PORT, ACPI_SMI_CMD_PORT, this.acpiPm);
+		this.memory.registerIoPortRange(ACPI_RESET_REG_PORT, ACPI_RESET_REG_PORT, this.acpiPm);
 		this.bios.setSvga(this.svga);
 		this.dos = new DosKernel(this.memory, this.bios);
 		this.bios.attachDosExtenders(this.dosExtenders);
@@ -309,7 +384,13 @@ export class VibeDosMachine {
 		this.cpu.cpuCount = this.cpuCount;
 		this.apic.reset();
 		this.ioApic.reset();
+		this.hpet.reset();
+		this.acpiPm.reset();
 		this.hyperv.reset();
+		this.hvRefTscPage.reset();
+		this.hvApicAssistPage.reset();
+		this.hltWarper.reset();
+		this.guestTimeNs = 0;
 		for (let i = 0; i < this.apCpus.length; i++) {
 			const ap = this.apCpus[i];
 			const id = i + 1;
@@ -357,7 +438,10 @@ export class VibeDosMachine {
 		vector: number,
 		shorthand: number,
 	): void {
-		if (this.apCpus.length === 0) return;
+		if (this.onSmpIpi) {
+			this.onSmpIpi(destApicId, deliveryMode, vector, shorthand);
+		}
+		if (this.externalApWorkers || this.apCpus.length === 0) return;
 		const targets: Cpu16[] = [];
 		if (shorthand === APIC_SHORTHAND_NONE) {
 			for (const ap of this.apCpus) {
@@ -393,22 +477,52 @@ export class VibeDosMachine {
 
 	stepFrame(cycles = 50000): StepFrameResult {
 		const executed = this.cpu.run(cycles);
-		for (let i = 0; i < this.apCpus.length; i++) {
-			const ap = this.apCpus[i];
-			if (!ap.halted && !ap.terminated) {
-				ap.run(cycles);
+		if (!this.externalApWorkers) {
+			for (let i = 0; i < this.apCpus.length; i++) {
+				const ap = this.apCpus[i];
+				if (!ap.halted && !ap.terminated) {
+					ap.run(cycles);
+				}
 			}
 		}
+		this.inPortMouse.tick();
 		if (this.cpu.halted) {
-			// Fast-forward PIT when halted so HLT-based timer waits wake up on the next IRQ 0.
+			// Compute nearest PIT / APIC / HPET deadline and warp immediately via HltIdleWarper.
 			const ch0 = this.memory.pit.channels[0];
 			const ticksToFire = ch0.count > 0 ? ch0.count : (ch0.reload > 0 ? ch0.reload : 0x10000);
+			const pitNs = Math.max(1_000, Math.ceil((ticksToFire * 1_000_000_000) / 1_193_182));
+			const lapicCycles = this.apic.getNextTimerDeadlineCycles();
+			const lapicNs = lapicCycles !== null ? Math.max(1_000, lapicCycles) : null;
+			const hpetNs = this.hpet.isEnabled() ? 1_000_000 : null;
+			const pendingIrq = this.memory.hasPendingIrq() || this.apic.hasPendingInterrupt();
+			const decision = this.hltWarper.computeWarp(
+				(this.cpu.eflags & FLAG_IF) !== 0,
+				{ pitNs, lapicNs, hpetNs },
+				pendingIrq,
+				this.guestTimeNs,
+			);
+
+			const warpNs = decision.canWarp ? decision.warpNs : Math.max(1_000, Math.min(pitNs, 8_000_000));
+			this.guestTimeNs += warpNs;
+			if (decision.canWarp && decision.warpCycles > 0) {
+				this.cpu.cycles += decision.warpCycles;
+			}
+
 			this.pitInsnAccum = 0;
-			if (this.memory.pit.tick(ticksToFire)) {
+			const pitAdvanceTicks =
+				!decision.canWarp || decision.source === 'pit'
+					? ticksToFire
+					: Math.max(1, Math.min(ticksToFire, Math.ceil((warpNs * 1_193_182) / 1_000_000_000)));
+			if (this.memory.pit.tick(pitAdvanceTicks)) {
 				this.memory.raiseIrq(0);
 			}
 			this.memory.tickRtc();
-			this.apic.tick(Math.max(10000, cycles));
+			this.hpet.tick(warpNs);
+			this.acpiPm.advanceNs(warpNs);
+			const apicCycles = decision.canWarp
+				? Math.max(lapicCycles ?? 0, decision.warpCycles, Math.max(10000, cycles))
+				: Math.max(10000, cycles);
+			this.apic.tick(apicCycles);
 			if (this.usbTablet.isRunning()) {
 				this.usbTablet.processFrame();
 			}
@@ -430,6 +544,10 @@ export class VibeDosMachine {
 					}
 				}
 			}
+			const elapsedNs = Math.max(100, executed);
+			this.guestTimeNs += elapsedNs;
+			this.hpet.tick(elapsedNs);
+			this.acpiPm.advanceNs(elapsedNs);
 			this.apic.tick(executed);
 		}
 		return {
@@ -458,11 +576,13 @@ export class VibeDosMachine {
 	}
 
 	injectKey(scancode: number, ascii: number): void {
+		this.hltWarper.notifyInput(this.guestTimeNs);
 		this.bios.enqueueBiosKey(scancode, ascii);
 		this.cpu.halted = false;
 	}
 
 	injectHardwareScancode(scancode: number): void {
+		this.hltWarper.notifyInput(this.guestTimeNs);
 		this.memory.pushHardwareScancode(scancode);
 		this.cpu.halted = false;
 	}
@@ -506,6 +626,7 @@ export class VibeDosMachine {
 	}
 
 	setMouseState(x: number, y: number, buttons: number): void {
+		this.hltWarper.notifyInput(this.guestTimeNs);
 		const btn = buttons & 0x07;
 		const nx = Math.round(x);
 		const ny = Math.round(y);

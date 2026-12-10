@@ -116,17 +116,51 @@ for (let i = 0; i < BASE64_CHARS.length; i++) {
 	BASE64_DECODE[BASE64_CHARS.charCodeAt(i)] = i;
 }
 
+const SUPERMIUM_PROGWRP_DLL_MAP: Readonly<Record<string, string>> = {
+	'pwrp_k32.dll': 'kernel32.dll',
+	'p_ntd.dll': 'ntdll.dll',
+	'p_cry32.dll': 'crypt32.dll',
+	'p_cryptp.dll': 'cryptsp.dll',
+	'p_s232.dll': 'ws2_32.dll',
+	'p_user.dll': 'user32.dll',
+	'p_advp32.dll': 'advapi32.dll',
+	'p_dwma.dll': 'dwmapi.dll',
+	'p_dnsa.dll': 'dnsapi.dll',
+	'p_evapi.dll': 'wevtapi.dll',
+	'p_iphlpa.dll': 'iphlpapi.dll',
+	'p_ole.dll': 'ole32.dll',
+	'p_powrpf.dll': 'powrprof.dll',
+	'p_setapi.dll': 'setupapi.dll',
+	'p_usren.dll': 'userenv.dll',
+	'p_vcrt.dll': 'vcruntime140.dll',
+	'p_whttp.dll': 'winhttp.dll',
+	'pdxg.dll': 'dxgi.dll',
+	'pwp_shd.dll': 'shlwapi.dll',
+	'pwp_shl.dll': 'shell32.dll',
+};
+
 /**
- * Resolves Windows API-Set forwarder DLL names to their canonical Win32 HLE DLL.
- * Non-API-set DLL names are returned unchanged.
+ * Resolves Windows API-Set forwarder DLL names and Supermium v150 split progwrp
+ * wrapper DLLs to their canonical Win32 HLE DLL.
+ * Non-aliased DLL names are returned unchanged.
  */
 export function resolveApiSetDll(dllName: string): string {
 	const slashIdx = Math.max(dllName.lastIndexOf('\\'), dllName.lastIndexOf('/'));
 	const base = slashIdx >= 0 ? dllName.slice(slashIdx + 1) : dllName;
 	const lower = base.toLowerCase();
 
+	const progwrpTarget = SUPERMIUM_PROGWRP_DLL_MAP[lower];
+	if (progwrpTarget) {
+		return progwrpTarget;
+	}
 	if (lower.startsWith('api-ms-win-crt-')) {
 		return 'msvcrt.dll';
+	}
+	if (lower.startsWith('api-ms-win-power-')) {
+		return 'powrprof.dll';
+	}
+	if (lower.startsWith('api-ms-win-shcore-')) {
+		return 'shcore.dll';
 	}
 	if (lower.startsWith('api-ms-win-core-shlwapi-') || lower.startsWith('api-ms-win-downlevel-shlwapi-')) {
 		return 'shlwapi.dll';

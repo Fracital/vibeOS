@@ -4,6 +4,7 @@
 // with WebGPU (primary), WebGL2 (automatic fallback), or OffscreenCanvas 2D (final fallback).
 
 import { CTRL_FRAME_SEQ, SharedControlBridge } from '../../dos/worker';
+import { DirtyTileTracker, type DirtyRect } from '../../dos/hypervisorWasm';
 import type {
 	VibeDosGpuBackend,
 	VibeDosGpuInfo,
@@ -370,6 +371,9 @@ class VibeDosGpuRenderer {
 	private canvas: OffscreenCanvas | null = null;
 	private bridge: SharedControlBridge | null = null;
 	private videoBytes: Uint8Array | null = null;
+	private videoU32: Uint32Array | null = null;
+	private dirtyTracker: DirtyTileTracker | null = null;
+	private dirtyTrackerFailed = false;
 
 	private backend: VibeDosGpuBackend | null = null;
 	private shaderMode: VibeDosShaderMode = 'nearest';
@@ -471,6 +475,7 @@ class VibeDosGpuRenderer {
 
 			case 'reset': {
 				this.lastSeq = 0;
+				this.dirtyTracker?.invalidate();
 				return;
 			}
 
@@ -508,6 +513,8 @@ class VibeDosGpuRenderer {
 				this.cancelLoop();
 				this.bridge = null;
 				this.videoBytes = null;
+				this.videoU32 = null;
+				this.dirtyTracker?.invalidate();
 				this.lastSeq = 0;
 				this.active = false;
 				return;
@@ -526,7 +533,21 @@ class VibeDosGpuRenderer {
 	private bindBuffers(controlBuffer: SharedArrayBuffer, videoBuffer: SharedArrayBuffer): void {
 		this.bridge = new SharedControlBridge(controlBuffer, videoBuffer);
 		this.videoBytes = new Uint8Array(videoBuffer);
+		this.videoU32 = new Uint32Array(videoBuffer);
+		this.dirtyTracker?.invalidate();
 		this.lastSeq = 0;
+	}
+
+	private getDirtyTracker(): DirtyTileTracker | null {
+		if (this.dirtyTracker) return this.dirtyTracker;
+		if (this.dirtyTrackerFailed) return null;
+		try {
+			this.dirtyTracker = new DirtyTileTracker();
+			return this.dirtyTracker;
+		} catch {
+			this.dirtyTrackerFailed = true;
+			return null;
+		}
 	}
 
 	private async initBackend(): Promise<void> {
@@ -1013,7 +1034,24 @@ class VibeDosGpuRenderer {
 			this.post({ type: 'resize', width, height });
 		}
 
-		if (dirtyH > 0) {
+		// Use WASM SIMD128 DirtyTileTracker (64x64 tiles) to detect truly changed rects
+		// and skip zero-change GPU uploads completely on idle frames.
+		const tracker = this.getDirtyTracker();
+		if (tracker && this.videoU32) {
+			const dirtyRects = tracker.updateFromRgba32(this.videoU32, width, height);
+			if (resized) {
+				this.uploadDirtyRows(videoBytes, width, height, 0, height, true);
+			} else if (dirtyRects.length === 0) {
+				if (!this.hasRenderedFrame) {
+					this.uploadDirtyRows(videoBytes, width, height, 0, height, false);
+					this.drawCurrentTexture();
+					this.hasRenderedFrame = true;
+				}
+				return;
+			} else {
+				this.uploadDirtyRects(videoBytes, width, dirtyRects);
+			}
+		} else if (dirtyH > 0) {
 			this.uploadDirtyRows(videoBytes, width, height, y0, dirtyH, resized);
 		}
 
@@ -1074,6 +1112,101 @@ class VibeDosGpuRenderer {
 		if (this.backend === '2d' && this.ctx2d) {
 			this.ctx2d.imageSmoothingEnabled = this.shaderMode !== 'nearest';
 			this.imageData2d = this.ctx2d.createImageData(width, height);
+		}
+	}
+
+	private uploadDirtyRects(
+		videoBytes: Uint8Array,
+		width: number,
+		rects: readonly DirtyRect[],
+	): void {
+		const rowBytes = width * 4;
+		this.uploadCount++;
+
+		for (let i = 0; i < rects.length; i++) {
+			const { x, y, w, h } = rects[i];
+			if (w <= 0 || h <= 0) continue;
+			const rectRowBytes = w * 4;
+			const rectByteLen = rectRowBytes * h;
+
+			if (this.backend === 'webgpu' && this.gpuDevice && this.gpuTexture) {
+				const device = this.gpuDevice;
+				const texture = this.gpuTexture;
+				if (x === 0 && w === width) {
+					this.uploadSlice(videoBytes, y * rowBytes, rectByteLen, (view) => {
+						device.queue.writeTexture(
+							{ texture, origin: { x: 0, y, z: 0 } },
+							view,
+							{ bytesPerRow: rowBytes, rowsPerImage: h },
+							{ width: w, height: h, depthOrArrayLayers: 1 }
+						);
+					});
+				} else {
+					const buf = this.ensureUploadBuf(rectByteLen);
+					for (let row = 0; row < h; row++) {
+						const srcOff = (y + row) * rowBytes + x * 4;
+						buf.set(videoBytes.subarray(srcOff, srcOff + rectRowBytes), row * rectRowBytes);
+					}
+					device.queue.writeTexture(
+						{ texture, origin: { x, y, z: 0 } },
+						buf.subarray(0, rectByteLen),
+						{ bytesPerRow: rectRowBytes, rowsPerImage: h },
+						{ width: w, height: h, depthOrArrayLayers: 1 }
+					);
+				}
+				continue;
+			}
+
+			if (this.backend === 'webgl2' && this.gl && this.glTexture) {
+				const gl = this.gl;
+				gl.bindTexture(gl.TEXTURE_2D, this.glTexture);
+				if (x === 0 && w === width) {
+					this.uploadSlice(videoBytes, y * rowBytes, rectByteLen, (view) => {
+						gl.texSubImage2D(
+							gl.TEXTURE_2D,
+							0,
+							0,
+							y,
+							w,
+							h,
+							gl.RGBA,
+							gl.UNSIGNED_BYTE,
+							view
+						);
+					});
+				} else {
+					const buf = this.ensureUploadBuf(rectByteLen);
+					for (let row = 0; row < h; row++) {
+						const srcOff = (y + row) * rowBytes + x * 4;
+						buf.set(videoBytes.subarray(srcOff, srcOff + rectRowBytes), row * rectRowBytes);
+					}
+					gl.texSubImage2D(
+						gl.TEXTURE_2D,
+						0,
+						x,
+						y,
+						w,
+						h,
+						gl.RGBA,
+						gl.UNSIGNED_BYTE,
+						buf.subarray(0, rectByteLen)
+					);
+				}
+				continue;
+			}
+
+			if (this.backend === '2d' && this.ctx2d && this.imageData2d) {
+				if (x === 0 && w === width) {
+					const byteOffset = y * rowBytes;
+					this.imageData2d.data.set(videoBytes.subarray(byteOffset, byteOffset + rectByteLen), byteOffset);
+				} else {
+					for (let row = 0; row < h; row++) {
+						const off = (y + row) * rowBytes + x * 4;
+						this.imageData2d.data.set(videoBytes.subarray(off, off + rectRowBytes), off);
+					}
+				}
+				this.ctx2d.putImageData(this.imageData2d, 0, 0, x, y, w, h);
+			}
 		}
 	}
 
@@ -1310,6 +1443,8 @@ class VibeDosGpuRenderer {
 		this.imageData2d = null;
 		this.bridge = null;
 		this.videoBytes = null;
+		this.videoU32 = null;
+		this.dirtyTracker?.invalidate();
 		this.canvas = null;
 		this.backend = null;
 		this.gpuInfo = null;

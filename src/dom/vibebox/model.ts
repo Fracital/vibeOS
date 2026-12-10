@@ -206,7 +206,7 @@ export const DEFAULT_WISP_RELAY = 'wss://holywisp.fracit.al/';
 export const VIBEDOS_NET_TOOLS_SLOT: VmStorageSlot = {
 	kind: 'cdrom',
 	source: 'remote',
-	label: 'vibeos-net-tools.img (D:)',
+	label: 'vibeBox Guest Additions (D:)',
 	url: '/vibedos-extras/vibeos-net-tools.img',
 	size: 2_621_440,
 };
@@ -1306,7 +1306,11 @@ export function createDefaultVms(): VmConfig[] {
 		storage: {
 			...(seed.storage.fda ? { fda: { ...seed.storage.fda } } : {}),
 			...(seed.storage.hda ? { hda: { ...seed.storage.hda } } : {}),
-			...(seed.storage.cdrom ? { cdrom: { ...seed.storage.cdrom } } : {}),
+			...(seed.storage.cdrom
+				? { cdrom: { ...seed.storage.cdrom } }
+				: seed.engine === 'vibedos' && seed.group === 'Windows'
+					? { cdrom: { ...VIBEDOS_NET_TOOLS_SLOT } }
+					: {}),
 		},
 		adapters,
 		serialPorts: createDefaultSerialPorts(),
@@ -1406,6 +1410,14 @@ export class VibeBoxStore {
 					}
 					if (def && norm.id === 'vibedos-win101' && !norm.storage.hda && def.storage.hda) {
 						norm.storage.hda = { ...def.storage.hda };
+					}
+					if (
+						def &&
+						!norm.storage.cdrom &&
+						def.storage.cdrom &&
+						def.storage.cdrom.url === VIBEDOS_NET_TOOLS_SLOT.url
+					) {
+						norm.storage.cdrom = { ...def.storage.cdrom };
 					}
 					loaded.push(norm);
 				}

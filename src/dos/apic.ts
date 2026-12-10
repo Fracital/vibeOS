@@ -1,6 +1,7 @@
 // vibeDOS Local APIC (0xFEE00000) and I/O APIC (0xFEC00000) MMIO devices for SMP guest support.
 
 import type { DosMemory, MmioHandler } from './memory';
+import type { HyperVApicAssistPage } from './hypervisorWasm';
 
 export const LOCAL_APIC_BASE = 0xFEE00000;
 export const LOCAL_APIC_SIZE = 0x1000;
@@ -64,6 +65,8 @@ export class LocalApic implements MmioHandler {
 	apicId: number;
 	onIpi?: LocalApicIpiHandler;
 	onEoi?: LocalApicEoiHandler;
+	apicAssistPage: HyperVApicAssistPage | null = null;
+	private assistGuestRam: Uint8Array | null = null;
 
 	tpr = 0;
 	ldr = 0;
@@ -117,6 +120,31 @@ export class LocalApic implements MmioHandler {
 
 	attachToMemory(memory: DosMemory, base = LOCAL_APIC_BASE): void {
 		memory.registerMmio(base, LOCAL_APIC_SIZE, this);
+		this.assistGuestRam = memory.ram;
+	}
+
+	attachApicAssist(page: HyperVApicAssistPage | null, guestRam?: Uint8Array): void {
+		this.apicAssistPage = page;
+		if (guestRam) this.assistGuestRam = guestRam;
+	}
+
+	private syncApicAssistEoi(): void {
+		if (!this.apicAssistPage || !this.assistGuestRam) return;
+		if (this.apicAssistPage.consumeEoiAssist(this.assistGuestRam)) {
+			const vec = this.clearHighestIsr();
+			if (vec >= 0 && this.onEoi) {
+				this.onEoi(vec);
+			}
+		}
+	}
+
+	getNextTimerDeadlineCycles(): number | null {
+		if (this.timerInitialCount === 0 || this.timerCurrentCount === 0) return null;
+		if ((this.lvtTimer & 0x10000) !== 0) return null; // masked
+		const timerMode = (this.lvtTimer >>> 17) & 0x03;
+		if (timerMode > 1) return null;
+		const divisor = this.getTimerDivisor();
+		return Math.max(1, this.timerCurrentCount * divisor - this.timerCycleAccumulator);
 	}
 
 	isEnabled(): boolean {
@@ -190,6 +218,7 @@ export class LocalApic implements MmioHandler {
 	}
 
 	getPendingVector(): number {
+		this.syncApicAssistEoi();
 		if (!this.isEnabled()) {
 			return -1;
 		}
@@ -231,6 +260,14 @@ export class LocalApic implements MmioHandler {
 			return -1;
 		}
 		this.acknowledgeVector(vec);
+		if (this.apicAssistPage && this.assistGuestRam) {
+			const idx = vec >>> 5;
+			const mask = (1 << (vec & 31)) >>> 0;
+			// Edge-triggered interrupts are eligible for Hyper-V zero-trap NoEOIRequired assist.
+			if ((this.tmr[idx] & mask) === 0) {
+				this.apicAssistPage.armNoEoi(this.assistGuestRam);
+			}
+		}
 		return vec;
 	}
 
@@ -326,6 +363,9 @@ export class LocalApic implements MmioHandler {
 				this.tpr = v & 0xFF;
 				return;
 			case 0x0B0: {
+				if (this.apicAssistPage && this.assistGuestRam) {
+					this.apicAssistPage.disarm(this.assistGuestRam);
+				}
 				const vec = this.clearHighestIsr();
 				if (vec >= 0 && this.onEoi) {
 					this.onEoi(vec);

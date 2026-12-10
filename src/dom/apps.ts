@@ -24,7 +24,15 @@ import { openRistrettoWindow } from './ristretto';
 import { openRemminaWindow } from './remmina';
 import { launchStandaloneEmulator } from './emulator';
 import { launchStandaloneVibeDos } from './vibebox/qemuWindow';
-import { openBundledWin32App, openEmulatedWinXpApp } from './win32Runner';
+import { openBundledWin32App, openEmulatedWinXpApp, openSupermiumWin32App } from './win32Runner';
+import {
+	createKernelDesktop,
+	getKernelOsTheme,
+	type KernelDesktopSession,
+	type KernelOsProfileId,
+} from '../nt/x86hle/kernelDesktop';
+import '../nt/x86hle/kernelDesktop.css';
+import '../nt/x86hle/dwmCompositor.css';
 import { assetUrl, iconUrl } from './types';
 import {
 	cachedSiteInfo,
@@ -63,6 +71,234 @@ function winxpIcon(file: string): string {
 	const path = `/icons/windows-xp/${file}`;
 	provideIcon(path, path);
 	return path;
+}
+
+function winModernIcon(relPath: string): string {
+	const path = `/icons/windows-modern/${relPath}`;
+	provideIcon(path, path);
+	return path;
+}
+
+const KERNEL_DESKTOP_APP_ALIASES: Record<string, string> = {
+	notepad: 'win2k-notepad',
+	'notepad.exe': 'win2k-notepad',
+	calc: 'win2k-calc',
+	'calc.exe': 'win2k-calc',
+	mspaint: 'winxp-mspaint',
+	'mspaint.exe': 'winxp-mspaint',
+	paint: 'winxp-mspaint',
+	wordpad: 'winxp-wordpad',
+	'wordpad.exe': 'winxp-wordpad',
+	explorer: 'winxp-explorer',
+	'explorer.exe': 'winxp-explorer',
+	taskmgr: 'win2k-taskmgr',
+	'taskmgr.exe': 'win2k-taskmgr',
+	regedit: 'win2k-regedit',
+	'regedit.exe': 'win2k-regedit',
+	charmap: 'winxp-charmap',
+	'charmap.exe': 'winxp-charmap',
+	sndvol32: 'winxp-sndvol32',
+	'sndvol32.exe': 'winxp-sndvol32',
+	winver: 'winxp-winver',
+	'winver.exe': 'winxp-winver',
+	mplay32: 'winxp-mplay32',
+	'mplay32.exe': 'winxp-mplay32',
+	osk: 'winxp-osk',
+	'osk.exe': 'winxp-osk',
+	clipbrd: 'winxp-clipbrd',
+	'clipbrd.exe': 'winxp-clipbrd',
+	dxdiag: 'winxp-dxdiag',
+	'dxdiag.exe': 'winxp-dxdiag',
+	winmine: 'win2k-winmine',
+	'winmine.exe': 'win2k-winmine',
+	sol: 'win2k-sol',
+	'sol.exe': 'win2k-sol',
+	freecell: 'win2k-freecell',
+	'freecell.exe': 'win2k-freecell',
+	spider: 'winxp-spider',
+	'spider.exe': 'winxp-spider',
+	mshearts: 'winxp-mshearts',
+	'mshearts.exe': 'winxp-mshearts',
+	pinball: 'winxp-pinball',
+	'pinball.exe': 'winxp-pinball',
+	cmd: 'terminal',
+	'cmd.exe': 'terminal',
+	iexplore: 'winxp-supermium',
+	'iexplore.exe': 'winxp-supermium',
+	edge: 'winxp-supermium',
+	supermium: 'winxp-supermium',
+};
+
+function createDwmDesktopApiProxy(api: DesktopAPI, session: KernelDesktopSession): DesktopAPI {
+	return {
+		...api,
+		openWindow(spec) {
+			const contentEl = document.createElement('div');
+			contentEl.style.width = '100%';
+			contentEl.style.height = '100%';
+			contentEl.style.display = 'flex';
+			contentEl.style.flexDirection = 'column';
+			contentEl.style.overflow = 'auto';
+			contentEl.style.position = 'relative';
+
+			let cleanup: void | (() => void);
+			let closed = false;
+			let keepAbove = false;
+
+			const surface = session.openFramedWindow({
+				title: spec.title,
+				iconUrl: spec.icon,
+				width: spec.width ?? 640,
+				height: spec.height ?? 440,
+				x: spec.x,
+				y: spec.y,
+				content: contentEl,
+				onClose: () => {
+					if (closed) return;
+					closed = true;
+					if (typeof cleanup === 'function') cleanup();
+				},
+			});
+
+			const controlsEl =
+				(surface.frameElement?.querySelector('.w32-dwm-controls') as HTMLElement | null) ??
+				document.createElement('div');
+			const frameEl = surface.frameElement ?? contentEl;
+
+			const handle: DesktopWindow = {
+				element: frameEl,
+				content: contentEl,
+				controls: controlsEl,
+				setTitle(title: string) {
+					session.dwm.updateWindow(surface.hwnd, { title });
+					session.syncTasks();
+				},
+				setIcon(icon: string) {
+					session.dwm.updateWindow(surface.hwnd, { iconUrl: icon });
+					session.syncTasks();
+				},
+				setAppId() {
+					// DWM frame tracks identity by HWND
+				},
+				setSize(width: number, height: number) {
+					session.dwm.updateWindow(surface.hwnd, { width, height });
+				},
+				setGeometryHints() {
+					// Geometry hints are managed by the DWM frame bounds
+				},
+				attachClientPaint() {
+					return {
+						invalidate() {},
+						dispose() {},
+					} as ReturnType<DesktopWindow['attachClientPaint']>;
+				},
+				focus() {
+					session.dwm.updateWindow(surface.hwnd, { minimized: false, active: true });
+					session.dwm.focusWindow(surface.hwnd);
+					session.syncTasks();
+				},
+				minimize() {
+					session.dwm.updateWindow(surface.hwnd, { minimized: true, active: false });
+					session.syncTasks();
+				},
+				toggleMaximize() {
+					session.dwm.updateWindow(surface.hwnd, { maximized: !surface.maximized });
+				},
+				isMaximized() {
+					return surface.maximized;
+				},
+				isFocused() {
+					return surface.active;
+				},
+				bindDrag() {
+					return () => {};
+				},
+				beginMoveResize() {},
+				setKeepAbove(above: boolean) {
+					keepAbove = above;
+				},
+				isKeepAbove() {
+					return keepAbove;
+				},
+				bindTitlebar() {
+					return () => {};
+				},
+				close() {
+					if (closed) return;
+					if (spec.beforeClose && spec.beforeClose() === false) return;
+					session.closeFramedWindow(surface.hwnd);
+				},
+				setBounds(left: number, top: number, width: number, height: number) {
+					session.dwm.updateWindow(surface.hwnd, { x: left, y: top, width, height });
+				},
+				moveBy(dx: number, dy: number) {
+					session.dwm.updateWindow(surface.hwnd, { x: surface.x + dx, y: surface.y + dy });
+				},
+				setTransientFor() {},
+				setModal() {},
+			};
+
+			cleanup = spec.render(handle);
+			return handle;
+		},
+	};
+}
+
+export function openKernelWindowsDesktop(
+	api: DesktopAPI,
+	profile: KernelOsProfileId,
+	icon: string,
+): DesktopWindow {
+	const theme = getKernelOsTheme(profile);
+	return api.openWindow({
+		title: `${theme.title} (Kernel-Less Desktop)`,
+		appId: `${profile}-desktop`,
+		icon,
+		width: 1080,
+		height: 700,
+		minWidth: 720,
+		minHeight: 480,
+		render(win) {
+			win.content.style.padding = '0';
+			win.content.style.overflow = 'hidden';
+			win.content.style.position = 'relative';
+
+			const host = document.createElement('div');
+			host.style.width = '100%';
+			host.style.height = '100%';
+			win.content.appendChild(host);
+
+			let session: KernelDesktopSession | null = null;
+			session = createKernelDesktop({
+				container: host,
+				profile,
+				onShutdown: () => win.close(),
+				onLaunchApp: (rawAppId, _compatProfile, args) => {
+					const trimmed = rawAppId.trim();
+					if (!trimmed) return;
+					const resolvedId = KERNEL_DESKTOP_APP_ALIASES[trimmed.toLowerCase()] ?? trimmed;
+					const dwmApi = session ? createDwmDesktopApiProxy(api, session) : api;
+					if (resolvedId === 'terminal') {
+						openShellTerminal(dwmApi);
+						return;
+					}
+					if (resolvedId === 'browser') {
+						api.openBrowser(args);
+						return;
+					}
+					const app = vibeosApplications(dwmApi).find((item) => item.id === resolvedId);
+					if (app) {
+						app.launch(args ? [args] : []);
+					}
+				},
+			});
+
+			return () => {
+				session?.dispose();
+				session = null;
+			};
+		},
+	});
 }
 
 function wallpaperValue(value: string): string {
@@ -2199,7 +2435,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			categories: ['Wine', 'Utility'],
 			keywords: ['windows', 'wine', 'win32', 'supermium', 'chromium', 'chrome', 'browser', 'web', 'internet'],
 			accepts: 'urls',
-			launch: (args) => api.openBrowser(args[0] || 'https://google.com/'),
+			launch: (args) => openSupermiumWin32App(api, args),
 		},
 		{
 			id: 'win2k-taskmgr',
@@ -2546,6 +2782,86 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 				),
 		},
 		{
+			id: 'win11-desktop',
+			name: 'Windows 11 Desktop',
+			genericName: 'Kernel-Less Windows 11',
+			comment: 'Instant-boot kernel-less Windows 11 Mica shell with DWM compositor and custom .theme/.msstyles loader',
+			icon: winModernIcon('brand/win11-logo.svg'),
+			categories: ['Wine', 'System'],
+			keywords: ['windows', 'win11', 'windows 11', 'mica', 'dwm', 'shell', 'desktop', 'theme'],
+			launch: () => openKernelWindowsDesktop(api, 'win11', winModernIcon('brand/win11-logo.svg')),
+		},
+		{
+			id: 'win10-desktop',
+			name: 'Windows 10 Desktop',
+			genericName: 'Kernel-Less Windows 10',
+			comment: 'Instant-boot kernel-less Windows 10 Fluent shell with DWM compositor and custom .theme/.msstyles loader',
+			icon: winModernIcon('brand/win10-flag.svg'),
+			categories: ['Wine', 'System'],
+			keywords: ['windows', 'win10', 'windows 10', 'fluent', 'dwm', 'shell', 'desktop', 'theme'],
+			launch: () => openKernelWindowsDesktop(api, 'win10', winModernIcon('brand/win10-flag.svg')),
+		},
+		{
+			id: 'win81-desktop',
+			name: 'Windows 8.1 Desktop',
+			genericName: 'Kernel-Less Windows 8.1',
+			comment: 'Instant-boot kernel-less Windows 8.1 Metro shell with Live Tiles, Charms Bar, and DWM compositor',
+			icon: winModernIcon('brand/win8-flag.svg'),
+			categories: ['Wine', 'System'],
+			keywords: ['windows', 'win81', 'windows 8.1', 'metro', 'dwm', 'shell', 'desktop', 'theme'],
+			launch: () => openKernelWindowsDesktop(api, 'win81', winModernIcon('brand/win8-flag.svg')),
+		},
+		{
+			id: 'win7-desktop',
+			name: 'Windows 7 Aero Desktop',
+			genericName: 'Kernel-Less Windows 7',
+			comment: 'Instant-boot kernel-less Windows 7 Aero Glass shell with Start Orb, Aero Peek, and DWM compositor',
+			icon: winModernIcon('brand/win7-orb.svg'),
+			categories: ['Wine', 'System'],
+			keywords: ['windows', 'win7', 'windows 7', 'aero', 'glass', 'dwm', 'shell', 'desktop', 'theme'],
+			launch: () => openKernelWindowsDesktop(api, 'win7', winModernIcon('brand/win7-orb.svg')),
+		},
+		{
+			id: 'winxp-desktop',
+			name: 'Windows XP Luna Desktop',
+			genericName: 'Kernel-Less Windows XP',
+			comment: 'Instant-boot kernel-less Windows XP Luna shell with two-column Start menu and UxTheme compositor',
+			icon: winxpIcon('computer.png'),
+			categories: ['Wine', 'System'],
+			keywords: ['windows', 'winxp', 'windows xp', 'luna', 'dwm', 'shell', 'desktop', 'theme'],
+			launch: () => openKernelWindowsDesktop(api, 'winxp', winxpIcon('computer.png')),
+		},
+		{
+			id: 'win2k-desktop',
+			name: 'Windows 2000 Desktop',
+			genericName: 'Kernel-Less Windows 2000',
+			comment: 'Instant-boot kernel-less Windows 2000 Professional Classic shell with Win32 compositor',
+			icon: winxpIcon('computer.png'),
+			categories: ['Wine', 'System'],
+			keywords: ['windows', 'win2k', 'windows 2000', 'classic', 'shell', 'desktop', 'theme'],
+			launch: () => openKernelWindowsDesktop(api, 'win2k', winxpIcon('computer.png')),
+		},
+		{
+			id: 'win98-desktop',
+			name: 'Windows 98 Desktop',
+			genericName: 'Kernel-Less Windows 98',
+			comment: 'Instant-boot kernel-less Windows 98 SE Classic shell with Quick Launch and Win32 compositor',
+			icon: winxpIcon('computer.png'),
+			categories: ['Wine', 'System'],
+			keywords: ['windows', 'win98', 'windows 98', 'classic', 'shell', 'desktop', 'theme'],
+			launch: () => openKernelWindowsDesktop(api, 'win98', winxpIcon('computer.png')),
+		},
+		{
+			id: 'win95-desktop',
+			name: 'Windows 95 Desktop',
+			genericName: 'Kernel-Less Windows 95',
+			comment: 'Instant-boot kernel-less Windows 95 Classic shell with Win32 compositor',
+			icon: winxpIcon('computer.png'),
+			categories: ['Wine', 'System'],
+			keywords: ['windows', 'win95', 'windows 95', 'classic', 'shell', 'desktop', 'theme'],
+			launch: () => openKernelWindowsDesktop(api, 'win95', winxpIcon('computer.png')),
+		},
+		{
 			id: 'doc-licence',
 			name: 'vibeOS Licence',
 			comment: 'The vibeOS licence',
@@ -2614,6 +2930,14 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 		'winxp-spider',
 		'winxp-mshearts',
 		'winxp-pinball',
+		'win11-desktop',
+		'win10-desktop',
+		'win81-desktop',
+		'win7-desktop',
+		'winxp-desktop',
+		'win2k-desktop',
+		'win98-desktop',
+		'win95-desktop',
 	]);
 	if (nativeEnabled) for (const app of apps) if (!menuApps.has(app.id)) app.noDisplay = true;
 	return apps;

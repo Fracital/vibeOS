@@ -1,0 +1,164 @@
+import assert from 'node:assert/strict';
+import { registerHooks } from 'node:module';
+import { test } from 'node:test';
+
+registerHooks({
+	resolve(specifier, context, next) {
+		if (specifier.startsWith('.') && !/\.[a-z]+$/.test(specifier)) {
+			return next(specifier + '.ts', context);
+		}
+		return next(specifier, context);
+	},
+});
+
+const {
+	SEAMLESS_SKIP_CONFIRM_KEY,
+	SeamlessCompositor,
+	detectWallpaperColor,
+	isSeamlessConfirmSkipped,
+	setSeamlessConfirmSkipped,
+} = await import('./seamlessMode.ts');
+
+function createFramebuffer(width, height, r, g, b, a = 255) {
+	const buf = new Uint8ClampedArray(width * height * 4);
+	for (let i = 0; i < width * height; i++) {
+		const off = i * 4;
+		buf[off] = r;
+		buf[off + 1] = g;
+		buf[off + 2] = b;
+		buf[off + 3] = a;
+	}
+	return buf;
+}
+
+function fillRect(buf, width, height, x0, y0, w, h, r, g, b, a = 255) {
+	const x1 = Math.min(width, x0 + w);
+	const y1 = Math.min(height, y0 + h);
+	for (let y = Math.max(0, y0); y < y1; y++) {
+		for (let x = Math.max(0, x0); x < x1; x++) {
+			const off = (y * width + x) * 4;
+			buf[off] = r;
+			buf[off + 1] = g;
+			buf[off + 2] = b;
+			buf[off + 3] = a;
+		}
+	}
+}
+
+test('detectWallpaperColor finds dominant desktop wallpaper color while ignoring taskbar and windows', () => {
+	const width = 160;
+	const height = 120;
+	// Classic Windows 95/98 teal wallpaper (#008080)
+	const fb = createFramebuffer(width, height, 0, 128, 128);
+	// Draw a centered guest window (white client + blue titlebar)
+	fillRect(fb, width, height, 40, 20, 70, 50, 255, 255, 255);
+	fillRect(fb, width, height, 40, 20, 70, 10, 0, 0, 128);
+	// Draw classic grey taskbar at the bottom 24px
+	fillRect(fb, width, height, 0, height - 24, width, 24, 192, 192, 192);
+
+	const sample = detectWallpaperColor(fb, width, height, 24);
+	assert.equal(sample.r, 0);
+	assert.equal(sample.g, 128);
+	assert.equal(sample.b, 128);
+	assert.ok(sample.confidence > 0.5, `expected high confidence, got ${sample.confidence}`);
+	assert.ok(sample.sampleCount > 0);
+});
+
+test('SeamlessCompositor punches out wallpaper, preserves guest windows and bottom taskbar strip', () => {
+	const width = 160;
+	const height = 120;
+	const taskbarHeightPx = 30;
+	// Windows XP blue desktop (#3a6ea5)
+	const fb = createFramebuffer(width, height, 58, 110, 165);
+	// Draw an opaque guest window with a border and an interior that even contains a teal/blue patch
+	fillRect(fb, width, height, 30, 18, 64, 48, 240, 240, 240);
+	fillRect(fb, width, height, 30, 18, 64, 12, 10, 36, 106);
+	// Put a patch of exact wallpaper color INSIDE the closed guest window to verify flood-fill protects it
+	fillRect(fb, width, height, 45, 36, 20, 16, 58, 110, 165);
+	// Draw a taskbar strip at bottom that happens to have wallpaper-like blue pixels (e.g. Luna XP blue taskbar)
+	fillRect(fb, width, height, 0, height - taskbarHeightPx, width, taskbarHeightPx, 58, 110, 165);
+	// Green Start button on the taskbar
+	fillRect(fb, width, height, 0, height - taskbarHeightPx, 32, taskbarHeightPx, 60, 155, 60);
+
+	const compositor = new SeamlessCompositor({
+		tolerance: 24,
+		taskbarHeightPx,
+		mode: 'mask',
+		useFloodFill: true,
+	});
+
+	const res = compositor.processFrame(fb, width, height);
+	assert.equal(res.width, width);
+	assert.equal(res.height, height);
+	assert.equal(res.taskbarTopY, height - taskbarHeightPx);
+	assert.ok(res.transparentPixelCount > 0);
+	assert.ok(res.opaquePixelCount > 0);
+
+	// Punched-out wallpaper corners and margins must have alpha === 0 and click-through
+	assert.equal(fb[(2 * width + 2) * 4 + 3], 0);
+	assert.equal(compositor.isOpaqueAt(2, 2), false);
+	assert.equal(compositor.isOpaqueAt(150, 10), false);
+	assert.equal(compositor.isOpaqueAt(10, 80), false);
+
+	// Guest window titlebar, body, and enclosed interior patch must stay opaque (alpha === 255)
+	assert.equal(fb[(22 * width + 50) * 4 + 3], 255);
+	assert.equal(compositor.isOpaqueAt(50, 22), true);
+	assert.equal(compositor.isOpaqueAt(50, 42), true); // Enclosed wallpaper-colored patch stays opaque!
+
+	// Bottom taskbar strip MUST NEVER be punched out, even where its color matches the wallpaper
+	assert.equal(fb[((height - 10) * width + 100) * 4 + 3], 255);
+	assert.equal(compositor.isOpaqueAt(100, height - 10), true);
+	assert.equal(compositor.isOpaqueAt(10, height - 10), true);
+});
+
+test('SeamlessCompositor supports Full Overlay mode and client-point hit-testing', () => {
+	const width = 100;
+	const height = 80;
+	const fb = createFramebuffer(width, height, 20, 90, 140);
+	fillRect(fb, width, height, 25, 20, 40, 30, 250, 250, 250);
+
+	const compositor = new SeamlessCompositor({
+		tolerance: 20,
+		taskbarHeightPx: 20,
+		mode: 'mask',
+	});
+
+	compositor.processFrame(fb, width, height);
+	const rect = { left: 100, top: 50, width: 200, height: 160 };
+
+	// Top-left corner in host coords -> guest (5, 5) -> transparent background -> click-through
+	assert.equal(compositor.isOpaqueAtClientPoint(110, 60, rect), false);
+	// Center of guest window in host coords -> guest (45, 35) -> opaque -> capture input
+	assert.equal(compositor.isOpaqueAtClientPoint(190, 120, rect), true);
+	// Bottom taskbar in host coords -> guest (50, 70) -> opaque -> capture input
+	assert.equal(compositor.isOpaqueAtClientPoint(200, 190, rect), true);
+	// Outside rect -> false
+	assert.equal(compositor.isOpaqueAtClientPoint(50, 50, rect), false);
+
+	// Switch to Full Overlay mode: every in-bounds pixel becomes opaque
+	compositor.setMode('full');
+	const fullRes = compositor.processFrame(fb, width, height);
+	assert.equal(fullRes.transparentPixelCount, 0);
+	assert.equal(fullRes.opaquePixelCount, width * height);
+	assert.equal(compositor.isOpaqueAt(5, 5), true);
+	assert.equal(compositor.isOpaqueAtClientPoint(110, 60, rect), true);
+});
+
+test('vibebox.seamless.skipConfirm storage helpers persist and clear cleanly', () => {
+	const mem = new Map();
+	const fakeStorage = {
+		getItem: (k) => (mem.has(k) ? mem.get(k) : null),
+		setItem: (k, v) => mem.set(k, String(v)),
+		removeItem: (k) => mem.delete(k),
+	};
+
+	assert.equal(SEAMLESS_SKIP_CONFIRM_KEY, 'vibebox.seamless.skipConfirm');
+	assert.equal(isSeamlessConfirmSkipped(fakeStorage), false);
+
+	setSeamlessConfirmSkipped(true, fakeStorage);
+	assert.equal(isSeamlessConfirmSkipped(fakeStorage), true);
+	assert.equal(mem.get(SEAMLESS_SKIP_CONFIRM_KEY), '1');
+
+	setSeamlessConfirmSkipped(false, fakeStorage);
+	assert.equal(isSeamlessConfirmSkipped(fakeStorage), false);
+});

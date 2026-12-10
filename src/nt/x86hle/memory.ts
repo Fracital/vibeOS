@@ -40,15 +40,21 @@ export const CPU_STATE_OFFSETS = {
 	FS_BASE: 40,
 } as const;
 
+export const ALLOC_GRANULARITY = 0x10000; // 64 KiB Windows VirtualAlloc granularity
+export const SUPER_PAGE_ALIGNMENT = 0x20_0000; // 2 MiB PartitionAlloc superpage alignment
 export const MEM_COMMIT = 0x0000_1000;
 export const MEM_RESERVE = 0x0000_2000;
+export const MEM_DECOMMIT = 0x0000_4000;
 export const MEM_RELEASE = 0x0000_8000;
+export const MEM_RESET = 0x0008_0000;
 export const PAGE_READWRITE = 0x04;
 
 export interface VirtualAllocBlock {
 	base: number;
 	size: number;
 	protect: number;
+	state?: number;
+	committedBits?: Uint32Array;
 }
 
 const HEAP_SIZE_CLASSES = [16, 32, 64, 128, 256, 512, 1024, 2048, 4096] as const;
@@ -78,7 +84,7 @@ export class GuestMemoryError extends Error {
 
 export function alignUp(value: number, alignment: number): number {
 	const mask = alignment - 1;
-	return (value + mask) & ~mask;
+	return ((value + mask) & ~mask) >>> 0;
 }
 
 export function isHleThunkAddress(addr: number): boolean {
@@ -645,46 +651,209 @@ export class GuestMemory {
 		return this.readU32(TEB_ADDR + 0x34);
 	}
 
-	virtualAlloc(preferredAddr: number, size: number, _allocType = MEM_COMMIT | MEM_RESERVE, protect = PAGE_READWRITE): number {
-		const alignedSize = alignUp(Math.max(1, size >>> 0), PAGE_SIZE);
-		let base: number;
+	private findContainingVirtualBlock(addr: number, size: number): VirtualAllocBlock | null {
+		const exact = this.virtualBlocks.get(addr);
+		if (exact && addr + size <= exact.base + exact.size) {
+			return exact;
+		}
+		const end = addr + size;
+		for (const blk of this.virtualBlocks.values()) {
+			if (addr >= blk.base && end <= blk.base + blk.size) {
+				return blk;
+			}
+		}
+		return null;
+	}
 
-		if (preferredAddr !== 0) {
-			const alignedPref = (preferredAddr >>> 0) & ~(PAGE_SIZE - 1);
-			const overlaps = this.overlapsVirtual(alignedPref, alignedSize);
-			if (!overlaps && alignedPref >= PAGE_SIZE && alignedPref + alignedSize <= this.maxBytes) {
+	private isInsideImageBlock(addr: number, size: number): boolean {
+		const end = addr + size;
+		for (const blk of this.imageBlocks.values()) {
+			if (addr >= blk.base && end <= blk.base + blk.size) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private commitVirtualRange(blk: VirtualAllocBlock, pageBase: number, commitSize: number, protect: number): void {
+		this.ensureCapacity(pageBase + commitSize);
+		const totalPages = blk.size >>> 12;
+		if (!blk.committedBits) {
+			blk.committedBits = new Uint32Array((totalPages + 31) >>> 5);
+		}
+		const bits = blk.committedBits;
+		const startPage = (pageBase - blk.base) >>> 12;
+		const pageCount = commitSize >>> 12;
+		// Only zero pages transitioning from reserved/decommitted to committed so live committed data is preserved.
+		for (let i = 0; i < pageCount; i++) {
+			const p = startPage + i;
+			const word = p >>> 5;
+			const mask = 1 << (p & 31);
+			if ((bits[word] & mask) === 0) {
+				this.zero((blk.base + (p << 12)) >>> 0, PAGE_SIZE);
+				bits[word] |= mask;
+			}
+		}
+		blk.protect = protect;
+		blk.state = MEM_COMMIT;
+	}
+
+	private decommitVirtualRange(blk: VirtualAllocBlock, pageBase: number, decommitSize: number): void {
+		const bits = blk.committedBits;
+		if (!bits) {
+			blk.state = MEM_RESERVE;
+			return;
+		}
+		const startPage = (pageBase - blk.base) >>> 12;
+		const pageCount = decommitSize >>> 12;
+		for (let i = 0; i < pageCount; i++) {
+			const p = startPage + i;
+			bits[p >>> 5] &= ~(1 << (p & 31));
+		}
+		let anyCommitted = false;
+		for (let i = 0; i < bits.length; i++) {
+			if (bits[i] !== 0) {
+				anyCommitted = true;
+				break;
+			}
+		}
+		if (!anyCommitted) {
+			blk.state = MEM_RESERVE;
+		}
+	}
+
+	getVirtualBlock(addr: number): VirtualAllocBlock | undefined {
+		const u = addr >>> 0;
+		return this.findContainingVirtualBlock(u, 1) ?? undefined;
+	}
+
+	virtualAlloc(preferredAddr: number, size: number, allocType = MEM_COMMIT | MEM_RESERVE, protect = PAGE_READWRITE): number {
+		const reqAddr = preferredAddr >>> 0;
+		const reqSize = Math.max(1, size >>> 0);
+		const hasReserve = (allocType & MEM_RESERVE) !== 0;
+		const hasCommit = (allocType & MEM_COMMIT) !== 0;
+
+		if (!hasReserve && !hasCommit) {
+			if (reqAddr === 0) return 0;
+			const pageBase = reqAddr & ~(PAGE_SIZE - 1);
+			const span = alignUp((reqAddr - pageBase) + reqSize, PAGE_SIZE);
+			if (this.findContainingVirtualBlock(pageBase, span) || this.isInsideImageBlock(pageBase, span)) {
+				return pageBase;
+			}
+			return 0;
+		}
+
+		// Commit-only on a specific address must commit pages within an existing reservation.
+		if (hasCommit && !hasReserve && reqAddr !== 0) {
+			const pageBase = reqAddr & ~(PAGE_SIZE - 1);
+			const commitSize = alignUp((reqAddr - pageBase) + reqSize, PAGE_SIZE);
+			const blk = this.findContainingVirtualBlock(pageBase, commitSize);
+			if (blk) {
+				this.commitVirtualRange(blk, pageBase, commitSize, protect);
+				return pageBase;
+			}
+			if (this.isInsideImageBlock(pageBase, commitSize)) {
+				this.ensureCapacity(pageBase + commitSize);
+				return pageBase;
+			}
+			return 0;
+		}
+
+		const alignedSize = alignUp(reqSize, PAGE_SIZE);
+		// PartitionAlloc expects 2 MiB alignment for superpages (>= 2 MiB) and 64 KiB granularity otherwise.
+		const wantSuperPage =
+			alignedSize >= SUPER_PAGE_ALIGNMENT &&
+			(reqAddr === 0 || (reqAddr & (SUPER_PAGE_ALIGNMENT - 1)) === 0);
+		const alignment = wantSuperPage ? SUPER_PAGE_ALIGNMENT : ALLOC_GRANULARITY;
+
+		let base: number;
+		let allocSize: number;
+
+		if (reqAddr !== 0) {
+			const alignedPref = reqAddr & ~(ALLOC_GRANULARITY - 1);
+			const spanSize = alignUp((reqAddr - alignedPref) + reqSize, PAGE_SIZE);
+			const reservedSpan = alignUp(spanSize, ALLOC_GRANULARITY);
+			if (
+				alignedPref >= ALLOC_GRANULARITY &&
+				alignedPref + spanSize <= this.maxBytes &&
+				!this.overlapsVirtual(alignedPref, reservedSpan)
+			) {
 				base = alignedPref;
+				allocSize = spanSize;
 			} else {
-				base = this.findFreeVirtualRange(alignedSize);
+				return 0;
 			}
 		} else {
-			base = this.findFreeVirtualRange(alignedSize);
+			base = this.findFreeVirtualRange(alignedSize, alignment);
+			allocSize = alignedSize;
 		}
 
 		if (base === 0) return 0;
-		this.ensureCapacity(base + alignedSize);
-		this.zero(base, alignedSize);
-		this.virtualBlocks.set(base, { base, size: alignedSize, protect });
-		if (base + alignedSize > this.virtualCursor) {
-			this.virtualCursor = base + alignedSize;
+		const totalPages = allocSize >>> 12;
+		const committedBits = new Uint32Array((totalPages + 31) >>> 5);
+		const blk: VirtualAllocBlock = {
+			base,
+			size: allocSize,
+			protect,
+			state: hasCommit ? MEM_COMMIT : MEM_RESERVE,
+			committedBits,
+		};
+
+		if (hasCommit) {
+			this.ensureCapacity(base + allocSize);
+			this.zero(base, allocSize);
+			const fullWords = totalPages >>> 5;
+			for (let i = 0; i < fullWords; i++) {
+				committedBits[i] = 0xffff_ffff;
+			}
+			const remBits = totalPages & 31;
+			if (remBits > 0) {
+				committedBits[fullWords] = ((1 << remBits) - 1) >>> 0;
+			}
+		}
+
+		this.virtualBlocks.set(base, blk);
+		if (reqAddr === 0) {
+			const nextCursor = alignUp(base + allocSize, ALLOC_GRANULARITY);
+			if (nextCursor > this.virtualCursor) {
+				this.virtualCursor = nextCursor;
+			}
 		}
 		return base;
 	}
 
-	virtualFree(addr: number, _size = 0, _freeType = MEM_RELEASE): boolean {
-		const base = (addr >>> 0) & ~(PAGE_SIZE - 1);
-		return this.virtualBlocks.delete(base);
+	virtualFree(addr: number, size = 0, freeType = MEM_RELEASE): boolean {
+		const reqAddr = addr >>> 0;
+		if (reqAddr === 0) return false;
+		if ((freeType & MEM_DECOMMIT) !== 0) {
+			const pageBase = reqAddr & ~(PAGE_SIZE - 1);
+			const blk = this.findContainingVirtualBlock(pageBase, PAGE_SIZE);
+			if (!blk) return false;
+			const reqSize = size >>> 0;
+			const decommitSize =
+				reqSize === 0 && pageBase === blk.base
+					? blk.size
+					: Math.min(alignUp((reqAddr - pageBase) + Math.max(1, reqSize), PAGE_SIZE), blk.base + blk.size - pageBase);
+			this.decommitVirtualRange(blk, pageBase, decommitSize);
+			return true;
+		}
+		const granBase = reqAddr & ~(ALLOC_GRANULARITY - 1);
+		if (this.virtualBlocks.delete(granBase)) return true;
+		const pageBase = reqAddr & ~(PAGE_SIZE - 1);
+		return this.virtualBlocks.delete(pageBase);
 	}
 
 	private overlapsVirtual(base: number, size: number): boolean {
 		const end = base + size;
 		for (const blk of this.virtualBlocks.values()) {
-			if (base < blk.base + blk.size && end > blk.base) {
+			const blkEnd = alignUp(blk.base + blk.size, ALLOC_GRANULARITY);
+			if (base < blkEnd && end > blk.base) {
 				return true;
 			}
 		}
 		for (const blk of this.imageBlocks.values()) {
-			if (base < blk.base + blk.size && end > blk.base) {
+			const blkEnd = alignUp(blk.base + blk.size, ALLOC_GRANULARITY);
+			if (base < blkEnd && end > blk.base) {
 				return true;
 			}
 		}
@@ -747,23 +916,34 @@ export class GuestMemory {
 		);
 	}
 
-	private findFreeVirtualRange(alignedSize: number): number {
-		let candidate = alignUp(this.virtualCursor, PAGE_SIZE);
-		if (candidate + alignedSize <= this.maxBytes && !this.overlapsVirtual(candidate, alignedSize)) {
+	private findFreeVirtualRange(alignedSize: number, alignment = ALLOC_GRANULARITY): number {
+		const reservedSpan = alignUp(alignedSize, ALLOC_GRANULARITY);
+		let candidate = alignUp(this.virtualCursor, alignment);
+		if (candidate + alignedSize <= this.maxBytes && !this.overlapsVirtual(candidate, reservedSpan)) {
 			return candidate;
 		}
 		// Linear scan from DYNAMIC_ALLOC_BASE for freed gaps.
-		candidate = DYNAMIC_ALLOC_BASE;
+		candidate = alignUp(DYNAMIC_ALLOC_BASE, alignment);
 		while (candidate + alignedSize <= this.maxBytes) {
-			let conflict: VirtualAllocBlock | null = null;
+			let conflictEnd = 0;
 			for (const blk of this.virtualBlocks.values()) {
-				if (candidate < blk.base + blk.size && candidate + alignedSize > blk.base) {
-					conflict = blk;
+				const blkEnd = alignUp(blk.base + blk.size, ALLOC_GRANULARITY);
+				if (candidate < blkEnd && candidate + reservedSpan > blk.base) {
+					conflictEnd = blkEnd;
 					break;
 				}
 			}
-			if (!conflict) return candidate;
-			candidate = alignUp(conflict.base + conflict.size, PAGE_SIZE);
+			if (conflictEnd === 0) {
+				for (const blk of this.imageBlocks.values()) {
+					const blkEnd = alignUp(blk.base + blk.size, ALLOC_GRANULARITY);
+					if (candidate < blkEnd && candidate + reservedSpan > blk.base) {
+						conflictEnd = blkEnd;
+						break;
+					}
+				}
+			}
+			if (conflictEnd === 0) return candidate;
+			candidate = alignUp(conflictEnd, alignment);
 		}
 		return 0;
 	}

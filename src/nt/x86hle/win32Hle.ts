@@ -2381,10 +2381,28 @@ export class Win32HleSubsystem {
 	private dispatchChromeElf(cpu: X86Cpu, fn: string): boolean {
 		switch (fn) {
 			case 'SignalChromeElf':
+			case 'SignalInitializeCrashReporting':
 			case 'DumpProcessWithoutCrash':
+			case 'DumpHungProcessWithPtype_ExportThunk':
+			case 'InjectDumpForHungInput_ExportThunk':
 			case 'RequestSingleCrashUploadImpl':
+			case 'RequestSingleCrashUpload_ExportThunk':
+			case 'ClearReportsBetween_ExportThunk':
+			case 'SetUploadConsent_ExportThunk':
 				this.returnCdecl(cpu, 0);
 				return true;
+			case 'GetCrashReports_ExportThunk':
+				this.returnCdecl(cpu, 0);
+				return true;
+			case 'GetCrashpadDatabasePath_ExportThunk': {
+				const path = 'C:\\Users\\user\\AppData\\Local\\Supermium\\User Data\\Crashpad';
+				const ptr = this.mem.heapAlloc((path.length + 1) * 2, true);
+				if (ptr !== 0) {
+					this.mem.writeWString(ptr, path, path.length + 1);
+				}
+				this.returnCdecl(cpu, ptr);
+				return true;
+			}
 			case 'GetInstallDetailsPayload':
 			case 'CrashForException_ExportThunk':
 			case 'GetHandleVerifier':
@@ -2641,6 +2659,24 @@ export class Win32HleSubsystem {
 		if (dll === 'chrome_elf.dll') {
 			return this.dispatchChromeElf(cpu, fn);
 		}
+		if (dll === 'bcryptprimitives.dll') {
+			if (fn === 'ProcessPrng') {
+				const pbData = this.readArg(cpu, 0);
+				const cbData = this.readArg(cpu, 1) >>> 0;
+				if (pbData !== 0 && cbData > 0) {
+					const bytes = new Uint8Array(Math.min(cbData, 65536));
+					if (typeof globalThis.crypto?.getRandomValues === 'function') {
+						globalThis.crypto.getRandomValues(bytes);
+					} else {
+						for (let i = 0; i < bytes.length; i++) bytes[i] = (Math.random() * 256) | 0;
+					}
+					this.mem.writeBytes(pbData, bytes);
+				}
+				this.returnStdcall(cpu, 1, 2);
+				return true;
+			}
+			return false;
+		}
 		if (dll === 'd3dcompiler_47.dll') {
 			return this.dispatchD3dCompiler(cpu, fn);
 		}
@@ -2707,7 +2743,9 @@ export class Win32HleSubsystem {
 				this.returnStdcall(cpu, 1, 1);
 				return true;
 			}
-			case 'TlsGetValue': {
+			case 'TlsGetValue':
+			case 'FlsGetValue':
+			case 'FlsGetValue2': {
 				const idx = this.readArg(cpu, 0);
 				const curThread = this.threads.getCurrentThread();
 				this.mem.setLastError(0);
@@ -2716,7 +2754,8 @@ export class Win32HleSubsystem {
 				this.returnStdcall(cpu, val, 1);
 				return true;
 			}
-			case 'TlsSetValue': {
+			case 'TlsSetValue':
+			case 'FlsSetValue': {
 				const idx = this.readArg(cpu, 0);
 				const val = this.readArg(cpu, 1);
 				const curThread = this.threads.getCurrentThread();
@@ -2725,6 +2764,18 @@ export class Win32HleSubsystem {
 					this.tlsSlots.set(idx, val);
 				}
 				this.returnStdcall(cpu, 1, 2);
+				return true;
+			}
+			case 'FlsAlloc': {
+				const idx = this.nextTlsIndex++;
+				this.tlsSlots.set(idx, 0);
+				this.returnStdcall(cpu, idx, 1);
+				return true;
+			}
+			case 'FlsFree': {
+				const idx = this.readArg(cpu, 0);
+				this.tlsSlots.delete(idx);
+				this.returnStdcall(cpu, 1, 1);
 				return true;
 			}
 			case 'EnterCriticalSection':
@@ -3335,6 +3386,11 @@ export class Win32HleSubsystem {
 			if (this.dispatchChromeElf(cpu, fn)) return;
 			if (this.tryCatalogFallback(cpu, dll, fn)) return;
 			throw new Error(`Unimplemented chrome_elf.dll!${fn}`);
+		}
+		if (dll === 'bcryptprimitives.dll') {
+			if (this.tryDispatchSync(cpu, thunkAddr)) return;
+			if (this.tryCatalogFallback(cpu, dll, fn)) return;
+			throw new Error(`Unimplemented ${dll}!${fn}`);
 		}
 		if (dll === 'd3dcompiler_47.dll') {
 			if (this.dispatchD3dCompiler(cpu, fn)) return;
@@ -4927,7 +4983,16 @@ export class Win32HleSubsystem {
 				return;
 			}
 
-			case 'TlsGetValue': {
+			case 'FlsAlloc': {
+				const idx = this.nextTlsIndex++;
+				this.tlsSlots.set(idx, 0);
+				this.returnStdcall(cpu, idx, 1);
+				return;
+			}
+
+			case 'TlsGetValue':
+			case 'FlsGetValue':
+			case 'FlsGetValue2': {
 				const idx = this.readArg(cpu, 0);
 				const curThread = this.threads.getCurrentThread();
 				this.mem.setLastError(0);
@@ -4937,7 +5002,8 @@ export class Win32HleSubsystem {
 				return;
 			}
 
-			case 'TlsSetValue': {
+			case 'TlsSetValue':
+			case 'FlsSetValue': {
 				const idx = this.readArg(cpu, 0);
 				const val = this.readArg(cpu, 1);
 				const curThread = this.threads.getCurrentThread();
@@ -4949,7 +5015,8 @@ export class Win32HleSubsystem {
 				return;
 			}
 
-			case 'TlsFree': {
+			case 'TlsFree':
+			case 'FlsFree': {
 				const idx = this.readArg(cpu, 0);
 				this.tlsSlots.delete(idx);
 				this.returnStdcall(cpu, 1, 1);
@@ -7626,6 +7693,7 @@ export class Win32HleSubsystem {
 				const lpRect = this.readArg(cpu, 1);
 				const hBrush = this.readArg(cpu, 2);
 				if (lpRect !== 0) {
+					this.syncDibDc(hdc);
 					const ok = this.gdi.fillRect(
 						hdc,
 						this.mem.readI32(lpRect + 0),
@@ -7634,6 +7702,7 @@ export class Win32HleSubsystem {
 						this.mem.readI32(lpRect + 12),
 						hBrush,
 					);
+					if (ok) this.markDcDirty(hdc);
 					this.returnStdcall(cpu, ok ? 1 : 0, 3);
 					return;
 				}
@@ -7646,6 +7715,7 @@ export class Win32HleSubsystem {
 				const lpRect = this.readArg(cpu, 1);
 				const hBrush = this.readArg(cpu, 2);
 				if (lpRect !== 0) {
+					this.syncDibDc(hdc);
 					const ok = this.gdi.frameRect(
 						hdc,
 						this.mem.readI32(lpRect + 0),
@@ -7654,6 +7724,7 @@ export class Win32HleSubsystem {
 						this.mem.readI32(lpRect + 12),
 						hBrush,
 					);
+					if (ok) this.markDcDirty(hdc);
 					this.returnStdcall(cpu, ok ? 1 : 0, 3);
 					return;
 				}
@@ -7665,6 +7736,7 @@ export class Win32HleSubsystem {
 				const hdc = this.readArg(cpu, 0);
 				const lpRect = this.readArg(cpu, 1);
 				if (lpRect !== 0) {
+					this.syncDibDc(hdc);
 					const ok = this.gdi.invertRect(
 						hdc,
 						this.mem.readI32(lpRect + 0),
@@ -7672,6 +7744,7 @@ export class Win32HleSubsystem {
 						this.mem.readI32(lpRect + 8),
 						this.mem.readI32(lpRect + 12),
 					);
+					if (ok) this.markDcDirty(hdc);
 					this.returnStdcall(cpu, ok ? 1 : 0, 2);
 					return;
 				}
@@ -7685,6 +7758,7 @@ export class Win32HleSubsystem {
 				const edge = this.readArg(cpu, 2);
 				const grfFlags = this.readArg(cpu, 3);
 				if (lpRect !== 0) {
+					this.syncDibDc(hdc);
 					const r: GdiRect = {
 						left: this.mem.readI32(lpRect + 0),
 						top: this.mem.readI32(lpRect + 4),
@@ -7692,6 +7766,7 @@ export class Win32HleSubsystem {
 						bottom: this.mem.readI32(lpRect + 12),
 					};
 					const ok = this.gdi.drawEdge(hdc, r, edge, grfFlags);
+					if (ok) this.markDcDirty(hdc);
 					this.mem.writeU32(lpRect + 0, r.left >>> 0);
 					this.mem.writeU32(lpRect + 4, r.top >>> 0);
 					this.mem.writeU32(lpRect + 8, r.right >>> 0);
@@ -8139,12 +8214,33 @@ export class Win32HleSubsystem {
 				const hInst = this.readArg(cpu, 0) || this.mainModuleBase;
 				const lpszName = this.readArg(cpu, 1);
 				const uType = this.readArg(cpu, 2); // 0=IMAGE_BITMAP, 1=IMAGE_ICON, 2=IMAGE_CURSOR
+				const fuLoad = this.readArg(cpu, 5) >>> 0;
 				if (uType === 0) {
 					const name = this.readResIdOrName(lpszName, fn === 'LoadImageW');
 					const res = this.moduleLookup?.findResource?.(hInst, RT_BITMAP, name);
 					if (res) {
 						const surface = this.gdi.decodeDibBytes(res.data);
 						if (surface) {
+							const map3d = (fuLoad & 0x1000) !== 0; // LR_LOADMAP3DCOLORS
+							const transparent = (fuLoad & 0x0020) !== 0; // LR_LOADTRANSPARENT
+							if (map3d || transparent) {
+								const u32 = new Uint32Array(surface.rgba.buffer, surface.rgba.byteOffset, surface.width * surface.height);
+								const transparentKey = transparent && u32.length > 0 ? u32[0] & 0x00ff_ffff : -1;
+								const transparentRepl = ((this.gdi.getSysColor(map3d ? 15 : 5) & 0x00ff_ffff) | 0xff00_0000) >>> 0;
+								const cShadow = ((this.gdi.getSysColor(16) & 0x00ff_ffff) | 0xff00_0000) >>> 0;
+								const cFace = ((this.gdi.getSysColor(15) & 0x00ff_ffff) | 0xff00_0000) >>> 0;
+								const cLight = ((this.gdi.getSysColor(22) & 0x00ff_ffff) | 0xff00_0000) >>> 0;
+								for (let i = 0; i < u32.length; i++) {
+									const rgb = u32[i] & 0x00ff_ffff;
+									if (transparentKey >= 0 && rgb === transparentKey) {
+										u32[i] = transparentRepl;
+									} else if (map3d) {
+										if (rgb === 0x0080_8080) u32[i] = cShadow;
+										else if (rgb === 0x00c0_c0c0) u32[i] = cFace;
+										else if (rgb === 0x00df_dfdf) u32[i] = cLight;
+									}
+								}
+							}
 							this.returnStdcall(cpu, this.gdi.createBitmapFromSurface(surface, 32), 6);
 							return;
 						}
@@ -12191,11 +12287,19 @@ export class Win32HleSubsystem {
 		}
 	}
 
+	private syncDibDc(hdc: number): void {
+		if (hdc !== 0) this.gdi.syncDibSection(hdc, this.mem);
+	}
+
 	private markDcDirty(hdc: number): void {
 		const dc = this.gdi.getDc(hdc);
-		if (dc && dc.hwnd) {
+		if (!dc) return;
+		if (dc.hwnd) {
 			const win = this.windows.get(dc.hwnd);
 			if (win) win.dirty = true;
+		}
+		if (dc.isMemoryDc) {
+			this.gdi.flushDibSectionToMem(hdc, this.mem);
 		}
 	}
 
@@ -12826,17 +12930,29 @@ export class Win32HleSubsystem {
 			case 'CreateDIBitmap': {
 				const hdc = this.readArg(cpu, 0);
 				const lpbmih = this.readArg(cpu, 1);
+				const fdwInit = this.readArg(cpu, 2) >>> 0;
 				const lpbInit = this.readArg(cpu, 3);
 				const lpbmi = this.readArg(cpu, 4);
 				const usage = this.readArg(cpu, 5) >>> 0;
-				const surface = (lpbInit !== 0 && (lpbmi !== 0 || lpbmih !== 0))
+				const initBits = (fdwInit & 0x04) !== 0 && lpbInit !== 0; // CBM_INIT = 4
+				const surface = (initBits && (lpbmi !== 0 || lpbmih !== 0))
 					? this.gdi.decodeDib(this.mem, lpbmi || lpbmih, lpbInit, usage, hdc)
 					: null;
 				if (surface) {
 					this.returnStdcall(cpu, this.gdi.createBitmapFromSurface(surface, 32), 6);
 				} else {
-					const w = lpbmih !== 0 ? Math.max(1, this.mem.readI32(lpbmih + 4)) : 16;
-					const h = lpbmih !== 0 ? Math.max(1, Math.abs(this.mem.readI32(lpbmih + 8))) : 16;
+					let w = 16;
+					let h = 16;
+					if (lpbmih !== 0) {
+						const biSize = this.mem.readU32(lpbmih);
+						if (biSize === 12) {
+							w = Math.max(1, this.mem.readU16(lpbmih + 4));
+							h = Math.max(1, this.mem.readU16(lpbmih + 6));
+						} else {
+							w = Math.max(1, this.mem.readI32(lpbmih + 4));
+							h = Math.max(1, Math.abs(this.mem.readI32(lpbmih + 8)));
+						}
+					}
 					this.returnStdcall(cpu, this.gdi.createCompatibleBitmap(0, w, h), 6);
 				}
 				return;
@@ -13112,17 +13228,35 @@ export class Win32HleSubsystem {
 					return;
 				}
 				if (obj.kind === 'bitmap') {
-					// BITMAP struct = 24 bytes
+					const w = obj.surface.width;
+					const h = obj.surface.height;
+					const bpp = obj.bpp || 32;
+					const isDib = obj.dibBitsAddr !== undefined;
+					const stride = isDib
+						? (((w * bpp + 31) >>> 5) << 2)
+						: (((w * bpp + 15) >>> 4) << 1);
+					const wantDibSection = isDib && cbBuffer >= 84;
 					if (lpvObject !== 0 && cbBuffer >= 24) {
 						this.mem.writeU32(lpvObject + 0, 0); // bmType
-						this.mem.writeU32(lpvObject + 4, obj.surface.width);
-						this.mem.writeU32(lpvObject + 8, obj.surface.height);
-						this.mem.writeU32(lpvObject + 12, obj.surface.width * 4);
+						this.mem.writeU32(lpvObject + 4, w >>> 0);
+						this.mem.writeU32(lpvObject + 8, h >>> 0);
+						this.mem.writeU32(lpvObject + 12, stride >>> 0);
 						this.mem.writeU16(lpvObject + 16, 1); // bmPlanes
-						this.mem.writeU16(lpvObject + 18, obj.bpp);
+						this.mem.writeU16(lpvObject + 18, bpp);
 						this.mem.writeU32(lpvObject + 20, obj.dibBitsAddr ?? 0);
+						if (wantDibSection) {
+							// DIBSECTION (84 bytes): BITMAP(24) + BITMAPINFOHEADER(40) + dsBitfields[3](12) + dshSection(4) + dsOffset(4)
+							this.mem.zero(lpvObject + 24, 60);
+							this.mem.writeU32(lpvObject + 24, 40); // biSize
+							this.mem.writeU32(lpvObject + 28, w >>> 0); // biWidth
+							this.mem.writeU32(lpvObject + 32, (obj.dibTopDown ? -h : h) >>> 0); // biHeight
+							this.mem.writeU16(lpvObject + 36, 1); // biPlanes
+							this.mem.writeU16(lpvObject + 38, bpp); // biBitCount
+							this.mem.writeU32(lpvObject + 40, 0); // biCompression = BI_RGB
+							this.mem.writeU32(lpvObject + 44, (stride * h) >>> 0); // biSizeImage
+						}
 					}
-					this.returnStdcall(cpu, 24, 3);
+					this.returnStdcall(cpu, wantDibSection ? 84 : 24, 3);
 					return;
 				}
 				if (obj.kind === 'font') {
@@ -13345,6 +13479,7 @@ export class Win32HleSubsystem {
 
 			case 'FloodFill': {
 				const hdc = this.readArg(cpu, 0);
+				this.syncDibDc(hdc);
 				const ok = this.gdi.floodFill(hdc, this.readArg(cpu, 1) | 0, this.readArg(cpu, 2) | 0, this.readArg(cpu, 3));
 				if (ok) this.markDcDirty(hdc);
 				this.returnStdcall(cpu, ok ? 1 : 0, 4);
@@ -13353,6 +13488,7 @@ export class Win32HleSubsystem {
 
 			case 'ExtFloodFill': {
 				const hdc = this.readArg(cpu, 0);
+				this.syncDibDc(hdc);
 				const ok = this.gdi.extFloodFill(
 					hdc,
 					this.readArg(cpu, 1) | 0,
@@ -13367,6 +13503,7 @@ export class Win32HleSubsystem {
 
 			case 'Arc': {
 				const hdc = this.readArg(cpu, 0);
+				this.syncDibDc(hdc);
 				const ok = this.gdi.arc(
 					hdc,
 					this.readArg(cpu, 1) | 0,
@@ -13385,6 +13522,7 @@ export class Win32HleSubsystem {
 
 			case 'Chord': {
 				const hdc = this.readArg(cpu, 0);
+				this.syncDibDc(hdc);
 				const ok = this.gdi.chord(
 					hdc,
 					this.readArg(cpu, 1) | 0,
@@ -13403,6 +13541,7 @@ export class Win32HleSubsystem {
 
 			case 'Pie': {
 				const hdc = this.readArg(cpu, 0);
+				this.syncDibDc(hdc);
 				const ok = this.gdi.pie(
 					hdc,
 					this.readArg(cpu, 1) | 0,
@@ -13422,6 +13561,7 @@ export class Win32HleSubsystem {
 			case 'PolyBezier':
 			case 'PolyBezierTo': {
 				const hdc = this.readArg(cpu, 0);
+				this.syncDibDc(hdc);
 				const lppt = this.readArg(cpu, 1);
 				const cPoints = this.readArg(cpu, 2) | 0;
 				const pts: Array<{ x: number; y: number }> = [];
@@ -13529,20 +13669,25 @@ export class Win32HleSubsystem {
 
 			case 'SetPixel':
 			case 'SetPixelV': {
+				const hdc = this.readArg(cpu, 0);
+				this.syncDibDc(hdc);
 				const res = this.gdi.setPixel(
-					this.readArg(cpu, 0),
+					hdc,
 					this.readArg(cpu, 1) | 0,
 					this.readArg(cpu, 2) | 0,
 					this.readArg(cpu, 3),
 				);
+				if (res !== 0xffff_ffff) this.markDcDirty(hdc);
 				this.returnStdcall(cpu, fn === 'SetPixelV' ? (res !== 0xffff_ffff ? 1 : 0) : res, 4);
 				return;
 			}
 
 			case 'GetPixel': {
+				const hdc = this.readArg(cpu, 0);
+				this.syncDibDc(hdc);
 				this.returnStdcall(
 					cpu,
-					this.gdi.getPixel(this.readArg(cpu, 0), this.readArg(cpu, 1) | 0, this.readArg(cpu, 2) | 0),
+					this.gdi.getPixel(hdc, this.readArg(cpu, 1) | 0, this.readArg(cpu, 2) | 0),
 					3,
 				);
 				return;
@@ -13560,11 +13705,11 @@ export class Win32HleSubsystem {
 			}
 
 			case 'LineTo': {
-				this.returnStdcall(
-					cpu,
-					this.gdi.lineTo(this.readArg(cpu, 0), this.readArg(cpu, 1) | 0, this.readArg(cpu, 2) | 0) ? 1 : 0,
-					3,
-				);
+				const hdc = this.readArg(cpu, 0);
+				this.syncDibDc(hdc);
+				const ok = this.gdi.lineTo(hdc, this.readArg(cpu, 1) | 0, this.readArg(cpu, 2) | 0);
+				if (ok) this.markDcDirty(hdc);
+				this.returnStdcall(cpu, ok ? 1 : 0, 3);
 				return;
 			}
 
@@ -13580,55 +13725,57 @@ export class Win32HleSubsystem {
 						y: this.mem.readI32(lpPts + i * 8 + 4),
 					});
 				}
+				this.syncDibDc(hdc);
 				const ok = fn === 'Polygon' ? this.gdi.polygon(hdc, pts) : this.gdi.polyline(hdc, pts);
+				if (ok) this.markDcDirty(hdc);
 				this.returnStdcall(cpu, ok ? 1 : 0, 3);
 				return;
 			}
 
 			case 'Rectangle': {
-				this.returnStdcall(
-					cpu,
-					this.gdi.rectangle(
-						this.readArg(cpu, 0),
-						this.readArg(cpu, 1) | 0,
-						this.readArg(cpu, 2) | 0,
-						this.readArg(cpu, 3) | 0,
-						this.readArg(cpu, 4) | 0,
-					) ? 1 : 0,
-					5,
+				const hdc = this.readArg(cpu, 0);
+				this.syncDibDc(hdc);
+				const ok = this.gdi.rectangle(
+					hdc,
+					this.readArg(cpu, 1) | 0,
+					this.readArg(cpu, 2) | 0,
+					this.readArg(cpu, 3) | 0,
+					this.readArg(cpu, 4) | 0,
 				);
+				if (ok) this.markDcDirty(hdc);
+				this.returnStdcall(cpu, ok ? 1 : 0, 5);
 				return;
 			}
 
 			case 'RoundRect': {
-				this.returnStdcall(
-					cpu,
-					this.gdi.roundRect(
-						this.readArg(cpu, 0),
-						this.readArg(cpu, 1) | 0,
-						this.readArg(cpu, 2) | 0,
-						this.readArg(cpu, 3) | 0,
-						this.readArg(cpu, 4) | 0,
-						this.readArg(cpu, 5) | 0,
-						this.readArg(cpu, 6) | 0,
-					) ? 1 : 0,
-					7,
+				const hdc = this.readArg(cpu, 0);
+				this.syncDibDc(hdc);
+				const ok = this.gdi.roundRect(
+					hdc,
+					this.readArg(cpu, 1) | 0,
+					this.readArg(cpu, 2) | 0,
+					this.readArg(cpu, 3) | 0,
+					this.readArg(cpu, 4) | 0,
+					this.readArg(cpu, 5) | 0,
+					this.readArg(cpu, 6) | 0,
 				);
+				if (ok) this.markDcDirty(hdc);
+				this.returnStdcall(cpu, ok ? 1 : 0, 7);
 				return;
 			}
 
 			case 'Ellipse': {
-				this.returnStdcall(
-					cpu,
-					this.gdi.ellipse(
-						this.readArg(cpu, 0),
-						this.readArg(cpu, 1) | 0,
-						this.readArg(cpu, 2) | 0,
-						this.readArg(cpu, 3) | 0,
-						this.readArg(cpu, 4) | 0,
-					) ? 1 : 0,
-					5,
+				const hdc = this.readArg(cpu, 0);
+				this.syncDibDc(hdc);
+				const ok = this.gdi.ellipse(
+					hdc,
+					this.readArg(cpu, 1) | 0,
+					this.readArg(cpu, 2) | 0,
+					this.readArg(cpu, 3) | 0,
+					this.readArg(cpu, 4) | 0,
 				);
+				if (ok) this.markDcDirty(hdc);
+				this.returnStdcall(cpu, ok ? 1 : 0, 5);
 				return;
 			}
 
@@ -13640,8 +13787,10 @@ export class Win32HleSubsystem {
 				const lpStr = this.readArg(cpu, 3);
 				const count = this.readArg(cpu, 4) | 0;
 				if (lpStr !== 0 && count > 0) {
+					this.syncDibDc(hdc);
 					const text = this.readStr(lpStr, fn === 'TextOutW', count).slice(0, count);
 					const ok = this.gdi.textOut(hdc, x, y, text);
+					if (ok) this.markDcDirty(hdc);
 					this.returnStdcall(cpu, ok ? 1 : 0, 5);
 				} else {
 					this.returnStdcall(cpu, 0, 5);
@@ -13667,7 +13816,9 @@ export class Win32HleSubsystem {
 					}
 					: null;
 				const text = lpStr !== 0 && count > 0 ? this.readStr(lpStr, fn === 'ExtTextOutW', count).slice(0, count) : '';
+				this.syncDibDc(hdc);
 				const ok = this.gdi.extTextOut(hdc, x, y, options, rect, text);
+				if (ok) this.markDcDirty(hdc);
 				this.returnStdcall(cpu, ok ? 1 : 0, 8);
 				return;
 			}
@@ -13712,10 +13863,12 @@ export class Win32HleSubsystem {
 			}
 
 			case 'BitBlt': {
+				const hdcDst = this.readArg(cpu, 0);
 				const hdcSrc = this.readArg(cpu, 5);
-				if (hdcSrc !== 0) this.gdi.syncDibSection(hdcSrc, this.mem);
+				this.syncDibDc(hdcDst);
+				if (hdcSrc !== 0 && hdcSrc !== hdcDst) this.syncDibDc(hdcSrc);
 				const ok = this.gdi.bitBlt(
-					this.readArg(cpu, 0),
+					hdcDst,
 					this.readArg(cpu, 1) | 0,
 					this.readArg(cpu, 2) | 0,
 					this.readArg(cpu, 3) | 0,
@@ -13725,6 +13878,7 @@ export class Win32HleSubsystem {
 					this.readArg(cpu, 7) | 0,
 					this.readArg(cpu, 8),
 				);
+				if (ok) this.markDcDirty(hdcDst);
 				this.returnStdcall(cpu, ok ? 1 : 0, 9);
 				return;
 			}
@@ -13732,7 +13886,8 @@ export class Win32HleSubsystem {
 			case 'StretchBlt': {
 				const hdcDst = this.readArg(cpu, 0);
 				const hdcSrc = this.readArg(cpu, 5);
-				if (hdcSrc !== 0) this.gdi.syncDibSection(hdcSrc, this.mem);
+				this.syncDibDc(hdcDst);
+				if (hdcSrc !== 0 && hdcSrc !== hdcDst) this.syncDibDc(hdcSrc);
 				const ok = this.gdi.stretchBlt(
 					hdcDst,
 					this.readArg(cpu, 1) | 0,
@@ -13753,6 +13908,7 @@ export class Win32HleSubsystem {
 
 			case 'PatBlt': {
 				const hdc = this.readArg(cpu, 0);
+				this.syncDibDc(hdc);
 				const ok = this.gdi.patBlt(
 					hdc,
 					this.readArg(cpu, 1) | 0,
@@ -13769,7 +13925,8 @@ export class Win32HleSubsystem {
 			case 'TransparentBlt': {
 				const hdc = this.readArg(cpu, 0);
 				const hdcSrc = this.readArg(cpu, 5);
-				if (hdcSrc !== 0) this.gdi.syncDibSection(hdcSrc, this.mem);
+				this.syncDibDc(hdc);
+				if (hdcSrc !== 0 && hdcSrc !== hdc) this.syncDibDc(hdcSrc);
 				const ok = this.gdi.transparentBlt(
 					hdc,
 					this.readArg(cpu, 1) | 0,
@@ -13790,6 +13947,7 @@ export class Win32HleSubsystem {
 
 			case 'StretchDIBits': {
 				const hdc = this.readArg(cpu, 0);
+				this.syncDibDc(hdc);
 				const lines = this.gdi.stretchDiBits(
 					hdc,
 					this.readArg(cpu, 1) | 0,
@@ -13813,6 +13971,7 @@ export class Win32HleSubsystem {
 
 			case 'SetDIBitsToDevice': {
 				const hdc = this.readArg(cpu, 0);
+				this.syncDibDc(hdc);
 				const lines = this.gdi.setDiBitsToDevice(
 					hdc,
 					this.readArg(cpu, 1) | 0,
@@ -13844,6 +14003,9 @@ export class Win32HleSubsystem {
 				if (!obj || obj.kind !== 'bitmap' || lpbmi === 0) {
 					this.returnStdcall(cpu, 0, 7);
 					return;
+				}
+				if (obj.dibBitsAddr) {
+					this.gdi.syncDibSectionBitmap(hbm, this.mem);
 				}
 				const surf = obj.surface;
 				const w = surf.width;
@@ -13901,71 +14063,37 @@ export class Win32HleSubsystem {
 
 			case 'SetDIBits': {
 				// (hdc, hbm, start, cLines, lpBits, lpbmi, usage)
+				const hdc = this.readArg(cpu, 0);
 				const hbm = this.readArg(cpu, 1);
 				const start = Math.max(0, this.readArg(cpu, 2) | 0);
 				const cLines = Math.max(0, this.readArg(cpu, 3) | 0);
 				const lpBits = this.readArg(cpu, 4);
 				const lpbmi = this.readArg(cpu, 5);
-				const obj = this.gdi.getObject(hbm);
-				if (!obj || obj.kind !== 'bitmap' || lpBits === 0 || lpbmi === 0) {
-					this.returnStdcall(cpu, 0, 7);
-					return;
-				}
-				const surf = obj.surface;
-				const w = surf.width;
-				const h = surf.height;
-				const biWidth = Math.max(1, this.mem.readI32(lpbmi + 4) || w);
-				const biHeight = this.mem.readI32(lpbmi + 8);
-				const topDown = biHeight < 0;
-				const reqBpp = this.mem.readU16(lpbmi + 14);
-				const bpp = reqBpp === 24 ? 24 : 32;
-				const stride = bpp === 24 ? ((biWidth * 3 + 3) & ~3) : biWidth * 4;
-				const copyW = Math.min(w, biWidth);
-				const count = Math.min(cLines, Math.max(0, h - start));
-				for (let i = 0; i < count; i++) {
-					const dstY = topDown ? start + i : h - 1 - (start + i);
-					if (dstY < 0 || dstY >= h) continue;
-					const srcRow = this.mem.readBytes((lpBits + i * stride) >>> 0, stride);
-					const dstRowOff = dstY * w * 4;
-					if (bpp === 24) {
-						for (let x = 0; x < copyW; x++) {
-							const s = x * 3;
-							const d = dstRowOff + x * 4;
-							surf.rgba[d] = srcRow[s + 2];
-							surf.rgba[d + 1] = srcRow[s + 1];
-							surf.rgba[d + 2] = srcRow[s];
-							surf.rgba[d + 3] = 255;
-						}
-					} else {
-						for (let x = 0; x < copyW; x++) {
-							const s = x * 4;
-							const d = dstRowOff + x * 4;
-							surf.rgba[d] = srcRow[s + 2];
-							surf.rgba[d + 1] = srcRow[s + 1];
-							surf.rgba[d + 2] = srcRow[s];
-							surf.rgba[d + 3] = srcRow[s + 3] || 255;
-						}
-					}
-				}
-				surf.dirty = true;
-				this.returnStdcall(cpu, count, 7);
+				const usage = this.readArg(cpu, 6) >>> 0;
+				const copied = this.gdi.setDibits(hdc, hbm, start, cLines, this.mem, lpBits, lpbmi, usage);
+				this.returnStdcall(cpu, copied, 7);
 				return;
 			}
 
 			case 'AlphaBlend': {
+				const hdcDst = this.readArg(cpu, 0);
+				const hdcSrc = this.readArg(cpu, 5);
+				this.syncDibDc(hdcDst);
+				if (hdcSrc !== 0 && hdcSrc !== hdcDst) this.syncDibDc(hdcSrc);
 				const ok = this.gdi.stretchBlt(
-					this.readArg(cpu, 0),
+					hdcDst,
 					this.readArg(cpu, 1) | 0,
 					this.readArg(cpu, 2) | 0,
 					this.readArg(cpu, 3) | 0,
 					this.readArg(cpu, 4) | 0,
-					this.readArg(cpu, 5),
+					hdcSrc,
 					this.readArg(cpu, 6) | 0,
 					this.readArg(cpu, 7) | 0,
 					this.readArg(cpu, 8) | 0,
 					this.readArg(cpu, 9) | 0,
 					SRCCOPY,
 				);
+				if (ok) this.markDcDirty(hdcDst);
 				this.returnStdcall(cpu, ok ? 1 : 0, 11);
 				return;
 			}
@@ -16476,6 +16604,36 @@ export class Win32HleSubsystem {
 			case 'Ordinal#8':
 			case 'CreateMappedBitmap': {
 				// CreateMappedBitmap(hInstance, idBitmap, wFlags, lpColorMap, iNumMaps)
+				const hInst = this.readArg(cpu, 0) || this.mainModuleBase;
+				const idBitmap = this.readArg(cpu, 1);
+				const lpColorMap = this.readArg(cpu, 3);
+				const iNumMaps = Math.max(0, Math.min(256, this.readArg(cpu, 4) | 0));
+				const res = this.moduleLookup?.findResource?.(hInst, RT_BITMAP, idBitmap & 0xffff);
+				const surface = res ? this.gdi.decodeDibBytes(res.data) : null;
+				if (surface) {
+					const map = new Map<number, number>([
+						[0x0000_0000, this.gdi.getSysColor(18) & 0x00ff_ffff], // COLOR_BTNTEXT
+						[0x0080_8080, this.gdi.getSysColor(16) & 0x00ff_ffff], // COLOR_BTNSHADOW
+						[0x00c0_c0c0, this.gdi.getSysColor(15) & 0x00ff_ffff], // COLOR_BTNFACE
+						[0x00ff_ffff, this.gdi.getSysColor(20) & 0x00ff_ffff], // COLOR_BTNHIGHLIGHT
+					]);
+					if (lpColorMap !== 0 && iNumMaps > 0) {
+						for (let i = 0; i < iNumMaps; i++) {
+							const from = this.mem.readU32((lpColorMap + i * 8) >>> 0) & 0x00ff_ffff;
+							const to = this.mem.readU32((lpColorMap + i * 8 + 4) >>> 0) & 0x00ff_ffff;
+							map.set(from, to);
+						}
+					}
+					const u32 = new Uint32Array(surface.rgba.buffer, surface.rgba.byteOffset, surface.width * surface.height);
+					for (let i = 0; i < u32.length; i++) {
+						const mapped = map.get(u32[i] & 0x00ff_ffff);
+						if (mapped !== undefined) {
+							u32[i] = (mapped | 0xff00_0000) >>> 0;
+						}
+					}
+					this.returnStdcall(cpu, this.gdi.createBitmapFromSurface(surface, 32), 5);
+					return;
+				}
 				this.returnStdcall(cpu, this.gdi.createCompatibleBitmap(0, 16, 16), 5);
 				return;
 			}

@@ -1,4 +1,4 @@
-@sysce/stomp 4.2.0 (local build from /home/dev/src/powerMouse)
+@sysce/stomp 4.2.0-nightly.202612101719.g9824cb8 (npm)
 built from commit 9824cb86f14971842329ccfbfd9e7ae60d171856 of https://github.com/Fracital/powerMouse
 (dist/ without the source maps, the type declarations and the ES module
 entry points controller.mjs, omnibox.mjs and snapshot.mjs, which vibeOS does

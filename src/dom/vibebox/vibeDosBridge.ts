@@ -751,8 +751,28 @@ export class VibeDosSession implements VmSession {
 						const buf = await res.arrayBuffer();
 						const raw = await decompressVdsSnapshot(buf);
 						if (raw.byteLength >= 24) {
-							stateBytes = raw;
-							transfer.push(raw);
+							// If the user explicitly changed RAM in VM Settings away from what the
+							// pre-baked snapshot was captured with, skip the snapshot and cold-boot
+							// so the guest OS actually sees the newly configured memory size.
+							let ramMismatch = false;
+							try {
+								const dv = new DataView(raw);
+								const metaLen = dv.getUint32(8, true);
+								if (metaLen > 0 && 12 + metaLen <= raw.byteLength) {
+									const metaText = new TextDecoder().decode(new Uint8Array(raw, 12, metaLen));
+									const meta = JSON.parse(metaText) as { memory?: { ramSize?: number } };
+									const snapRamMb = Math.round((meta.memory?.ramSize ?? 0) / (1024 * 1024));
+									if (snapRamMb > 0 && Math.abs(snapRamMb - memoryMb) > 4) {
+										ramMismatch = true;
+									}
+								}
+							} catch {
+								// Ignore metadata peek errors and fall through to normal restore.
+							}
+							if (!ramMismatch) {
+								stateBytes = raw;
+								transfer.push(raw);
+							}
 						}
 					}
 				} catch {
@@ -1212,7 +1232,9 @@ export class VibeDosSession implements VmSession {
 
 	async sendCtrlAltDel(): Promise<void> {
 		if (!this.port) return;
-		this.reset();
+		// Send real PS/2 Set 1 Ctrl+Alt+Del (with 0xE0 extended Delete) so Windows NT/2000/XP
+		// receives the Secure Attention Sequence (SAS) instead of hard-resetting the VM.
+		await this.sendScancodes([0x1d, 0x38, 0xe0, 0x53, 0xe0, 0xd3, 0xb8, 0x9d]);
 	}
 
 	async sendCtrlAltBackspace(): Promise<void> {

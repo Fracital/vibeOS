@@ -33,6 +33,14 @@ import {
 } from '../nt/x86hle/win32Hle';
 import { createFetchWinNetTransport } from '../nt/x86hle/winNet';
 import { extractWin2kBundle, extractWinXpBundle } from '../nt/x86hle/remoteDiskExtractor';
+import {
+	buildSupermiumCommandLine,
+	formatSupermiumProfileText,
+	SUPERMIUM_ASSETS,
+	SUPERMIUM_MOUNT_DIR,
+	SUPERMIUM_VERSION,
+	SupermiumProfiler,
+} from '../nt/x86hle/supermiumRunner';
 
 export interface BundledWin32AppExtraFile {
 	url: string;
@@ -271,6 +279,10 @@ export function launchWin32Command(api: DesktopAPI, rawCommand: string, rawParam
 
 	const base = basenameOf(target).toLowerCase().replace(/\.exe$/i, '');
 	const mappedId = WIN32_COMMAND_ALIASES[base];
+	if (mappedId === 'winxp-supermium') {
+		openSupermiumWin32App(api, args);
+		return true;
+	}
 	if (mappedId && openVibeosApp(mappedId, args)) {
 		return true;
 	}
@@ -1511,6 +1523,350 @@ export function openBundledWin32App(
 				} catch (err) {
 					if (disposed || isAbortError(err)) return;
 					showError(`Failed to launch ${spec.title}`, err);
+				}
+			};
+
+			void boot();
+
+			return () => {
+				disposed = true;
+				abortController.abort();
+				stopRuntime();
+			};
+		},
+	});
+}
+
+export function openSupermiumWin32App(
+	api: DesktopAPI,
+	extraArgs: readonly string[] = [],
+): DesktopWindow {
+	const spec: BundledWin32AppSpec = {
+		id: 'winxp-supermium',
+		title: `Supermium ${SUPERMIUM_VERSION} (Win32 HLE)`,
+		exeUrl: SUPERMIUM_ASSETS[0].url,
+		exeName: 'chrome.exe',
+		cwd: SUPERMIUM_MOUNT_DIR,
+		width: 1024,
+		height: 680,
+		minWidth: 480,
+		minHeight: 360,
+		memoryMb: 64,
+		maxMemoryMb: 512,
+	};
+
+	return api.openWindow({
+		title: spec.title,
+		appId: spec.id,
+		icon: `${WINXP_ICON_BASE_URL}/web-browser.png`,
+		width: spec.width ?? 1024,
+		height: spec.height ?? 680,
+		minWidth: spec.minWidth ?? 480,
+		minHeight: spec.minHeight ?? 360,
+		resizable: true,
+		render: (win: DesktopWindow) => {
+			const root = document.createElement('div');
+			root.className = 'vo-app-root vo-win32-runner vo-supermium-hle';
+			root.style.position = 'relative';
+			root.style.width = '100%';
+			root.style.height = '100%';
+			root.style.display = 'flex';
+			root.style.flexDirection = 'column';
+			root.style.overflow = 'hidden';
+			root.style.background = '#1e1f24';
+			root.style.color = '#e6e8ef';
+			root.style.fontFamily = '"Tahoma", "Noto Sans", sans-serif';
+			root.style.fontSize = '12px';
+
+			const toolbar = document.createElement('div');
+			toolbar.style.display = 'flex';
+			toolbar.style.alignItems = 'center';
+			toolbar.style.justifyContent = 'space-between';
+			toolbar.style.gap = '8px';
+			toolbar.style.padding = '4px 8px';
+			toolbar.style.background = '#ece9d8';
+			toolbar.style.color = '#000000';
+			toolbar.style.borderBottom = '1px solid #aca899';
+			toolbar.style.fontSize = '11px';
+			toolbar.style.flexShrink = '0';
+
+			const statusBadge = document.createElement('span');
+			statusBadge.textContent = `Supermium ${SUPERMIUM_VERSION} (32-bit x86 Win32 HLE): fetching chrome.exe...`;
+
+			const btnRow = document.createElement('div');
+			btnRow.style.display = 'flex';
+			btnRow.style.gap = '6px';
+
+			const toggleBtn = document.createElement('button');
+			toggleBtn.type = 'button';
+			toggleBtn.textContent = 'Hide Profiler';
+			toggleBtn.style.fontSize = '11px';
+			toggleBtn.style.padding = '2px 8px';
+			toggleBtn.style.cursor = 'pointer';
+
+			btnRow.append(toggleBtn);
+			toolbar.append(statusBadge, btnRow);
+
+			const bodyWrap = document.createElement('div');
+			bodyWrap.style.position = 'relative';
+			bodyWrap.style.flex = '1';
+			bodyWrap.style.width = '100%';
+			bodyWrap.style.height = '100%';
+			bodyWrap.style.overflow = 'hidden';
+
+			const stage = document.createElement('div');
+			stage.style.position = 'absolute';
+			stage.style.inset = '0';
+			stage.style.overflow = 'hidden';
+			stage.style.background = '#000000';
+
+			const overlay = document.createElement('div');
+			overlay.style.position = 'absolute';
+			overlay.style.right = '12px';
+			overlay.style.top = '12px';
+			overlay.style.width = '440px';
+			overlay.style.maxWidth = 'calc(100% - 24px)';
+			overlay.style.maxHeight = 'calc(100% - 24px)';
+			overlay.style.overflow = 'auto';
+			overlay.style.padding = '12px';
+			overlay.style.background = 'rgba(20, 22, 28, 0.94)';
+			overlay.style.border = '1px solid #4d5568';
+			overlay.style.borderRadius = '4px';
+			overlay.style.boxShadow = '0 6px 20px rgba(0, 0, 0, 0.45)';
+			overlay.style.color = '#e6e8ef';
+			overlay.style.fontFamily = 'monospace';
+			overlay.style.fontSize = '11px';
+			overlay.style.lineHeight = '1.45';
+			overlay.style.userSelect = 'text';
+			overlay.style.zIndex = '50';
+
+			const profilePre = document.createElement('pre');
+			profilePre.style.margin = '0';
+			profilePre.style.whiteSpace = 'pre-wrap';
+			profilePre.style.wordBreak = 'break-word';
+			overlay.append(profilePre);
+
+			let overlayVisible = true;
+			toggleBtn.addEventListener('click', () => {
+				overlayVisible = !overlayVisible;
+				overlay.style.display = overlayVisible ? 'block' : 'none';
+				toggleBtn.textContent = overlayVisible ? 'Hide Profiler' : 'Show Profiler';
+			});
+
+			bodyWrap.append(stage, overlay);
+			root.append(toolbar, bodyWrap);
+			win.content.replaceChildren(root);
+
+			const abortController = new AbortController();
+			const profiler = new SupermiumProfiler();
+			let disposed = false;
+
+			const processHandle: LiveWin32ProcessHandle = registerLiveWin32Process({
+				imageName: 'chrome.exe',
+				windowTitle: spec.title,
+				workingSetBytes: 64 * 1024 * 1024,
+				terminate: () => win.close(),
+			});
+
+			let renderer: Win32HtmlRenderer | null = new Win32HtmlRenderer(stage, {
+				theme: 'win2k',
+				embedded: true,
+				autoInjectStyles: true,
+				enableAudio: true,
+				onTitleChange: (title) => {
+					if (!disposed && isCleanWin32Title(title)) {
+						const clean = title.trim();
+						win.setTitle(clean);
+						processHandle.updateTitle(clean);
+					}
+				},
+				createSecondaryWindowHost: (snap, onUserClose) => {
+					if (disposed) return null;
+					return createSecondaryDesktopWindowHost(api, win, spec, 'win2k', snap, onUserClose);
+				},
+			});
+
+			const hostSync = createHostWindowSync(win, stage, () => renderer, spec);
+			let detachRenderer: (() => void) | null = null;
+			let stepLoopHandle: X86HleStepLoopHandle | null = null;
+			let hudTimer: number | null = null;
+
+			const updateHud = (): void => {
+				if (disposed) return;
+				const snap = profiler.snapshot(12);
+				profilePre.textContent = formatSupermiumProfileText(snap);
+				statusBadge.textContent =
+					`Supermium ${snap.version} | ${snap.phase} | ${snap.instructions.toLocaleString()} insns (${snap.mips.toFixed(2)} MIPS) | EIP 0x${snap.eip.toString(16)}`;
+			};
+
+			const stopRuntime = (): void => {
+				if (hudTimer !== null) {
+					window.clearInterval(hudTimer);
+					hudTimer = null;
+				}
+				profiler.detach();
+				processHandle.unregister();
+				hostSync.dispose();
+				if (stepLoopHandle) {
+					stepLoopHandle.stop();
+					stepLoopHandle = null;
+				}
+				if (detachRenderer) {
+					detachRenderer();
+					detachRenderer = null;
+				}
+				if (renderer) {
+					renderer.destroy();
+					renderer = null;
+				}
+			};
+
+			const fetchAssetBytes = async (url: string): Promise<Uint8Array> => {
+				if (abortController.signal.aborted) {
+					throw new DOMException('Aborted', 'AbortError');
+				}
+				try {
+					const direct = await fetch(url, { signal: abortController.signal });
+					if (direct.ok) {
+						return new Uint8Array(await direct.arrayBuffer());
+					}
+				} catch (err) {
+					if (isAbortError(err)) throw err;
+					// Fall back to Stomp proxy when pages.eli.gift has no CORS headers.
+				}
+				const proxied = await stompFetch(url, { signal: abortController.signal });
+				if (!proxied.ok) {
+					throw new Error(`HTTP ${proxied.status} fetching ${url}`);
+				}
+				return new Uint8Array(await proxied.arrayBuffer());
+			};
+
+			const boot = async (): Promise<void> => {
+				try {
+					profiler.setPhase('fetching');
+					updateHud();
+					const tFetch0 = performance.now();
+					const eagerAssets = SUPERMIUM_ASSETS.filter((a) => a.eager);
+					const [fetchedEntries, ntKernel] = await Promise.all([
+						Promise.all(
+							eagerAssets.map(async (asset) => [asset.relPath, await fetchAssetBytes(asset.url)] as const),
+						),
+						getKernel().then(async (vibeKernel) => {
+							const nk = new NtKernel(vibeKernel.fs);
+							await nk.init();
+							return nk;
+						}),
+					]);
+					if (disposed || !renderer) return;
+					profiler.recordFetchMs(performance.now() - tFetch0);
+
+					const files: Record<string, Uint8Array> = {};
+					for (const [relPath, bytes] of fetchedEntries) {
+						files[relPath] = bytes;
+					}
+
+					const { args, commandLine } = buildSupermiumCommandLine(extraArgs);
+					const hleKernel = new X86HleKernel({
+						kernel: ntKernel,
+						commandLine,
+						pid: processHandle.pid,
+						systemProvider: win32SystemProvider,
+						memoryMb: spec.memoryMb ?? 64,
+						maxMemoryMb: spec.maxMemoryMb ?? 512,
+						netTransport: createFetchWinNetTransport((url, init) =>
+							stompFetch(url, init as Parameters<typeof stompFetch>[1]),
+						),
+						callbacks: {
+							onWindowTreeUpdate: (tree) => {
+								if (disposed || !renderer) return;
+								renderer.renderWindowTree(tree);
+								hostSync.onWindowTree(tree);
+							},
+							onFramebufferUpdate: (hwnd, width, height, rgba) => {
+								if (disposed || !renderer) return;
+								renderer.updateFramebuffer(hwnd, width, height, rgba);
+							},
+							onMessageBox: (event) => {
+								if (!disposed) {
+									openWin32MessageBox(api, event, win);
+								}
+								return 1;
+							},
+							onShellExecute: (req) => {
+								if (disposed) return false;
+								return handleWin32ShellExecute(api, req);
+							},
+							onAudioPcm: (packet) => {
+								if (disposed || !renderer) return;
+								renderer.playAudioPcm(packet.sampleRate, packet.channels, packet.format, packet.pcm);
+							},
+						},
+					});
+
+					profiler.setPhase('pe-loading');
+					updateHud();
+					const tLoad0 = performance.now();
+					await hleKernel.loadBundle({
+						exeName: 'chrome.exe',
+						files,
+						args,
+						cwd: SUPERMIUM_MOUNT_DIR,
+					});
+					if (disposed || !renderer) return;
+					profiler.recordPeLoadMs(performance.now() - tLoad0);
+					profiler.attach(hleKernel);
+					profiler.setPhase('crt-init');
+					updateHud();
+
+					detachRenderer = renderer.attachToKernel(hleKernel);
+					hostSync.attachKernel(hleKernel);
+					hostSync.onWindowTree(hleKernel.getWindowTreeSnapshot());
+					renderer.focusPrimaryWindow();
+
+					hudTimer = window.setInterval(updateHud, 250);
+
+					stepLoopHandle = hleKernel.stepLoop({
+						maxInstructionsPerFrame: 4_000_000,
+						maxWallMs: 14,
+						frameIntervalMs: 16,
+						onExit: (result: X86HleRunResult) => {
+							if (disposed) return;
+							if (hudTimer !== null) {
+								window.clearInterval(hudTimer);
+								hudTimer = null;
+							}
+							const detail = result.stderr.trim() || result.stdout.trim();
+							const reason = detail
+								? `chrome.exe halted (exitCode=${result.exitCode}, insns=${result.instructions}): ${detail}`
+								: `chrome.exe halted (exitCode=${result.exitCode}, insns=${result.instructions}, EIP=0x${(hleKernel.cpu.eip >>> 0).toString(16)})`;
+							profiler.setPhase('halted', reason);
+							overlayVisible = true;
+							overlay.style.display = 'block';
+							toggleBtn.textContent = 'Hide Profiler';
+							updateHud();
+						},
+						onError: (err: unknown) => {
+							if (disposed || isAbortError(err)) return;
+							if (hudTimer !== null) {
+								window.clearInterval(hudTimer);
+								hudTimer = null;
+							}
+							const { summary } = formatError(err);
+							profiler.setPhase('error', summary);
+							overlayVisible = true;
+							overlay.style.display = 'block';
+							toggleBtn.textContent = 'Hide Profiler';
+							updateHud();
+						},
+					});
+				} catch (err) {
+					if (disposed || isAbortError(err)) return;
+					const { summary } = formatError(err);
+					profiler.setPhase('error', summary);
+					overlayVisible = true;
+					overlay.style.display = 'block';
+					toggleBtn.textContent = 'Hide Profiler';
+					updateHud();
 				}
 			};
 

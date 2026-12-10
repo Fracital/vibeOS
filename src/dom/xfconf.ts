@@ -9,15 +9,15 @@ export const xfconfVersion = 1;
 // and the packed upstream xfwm4-themes + Greybird + Daloa/Kokodi/Moheli (themes/xfwm4-themes.pack.gz).
 export const xfwmPackedThemeNames = [
 	'Adept', 'Agua', 'Agualemon', 'Alternate', 'Atlanta', 'Atlanta2', 'B5', 'B6', 'BBS', 'Basix',
-	'Beastie', 'Biz', 'Blackwall', 'Buzz', 'Coldsteel', 'Coolclean', 'Crux', 'Cruxish', 'Curve', 'Daloa',
+	'Beastie', 'Biz', 'Blackwall', 'Buzz', 'Chicago95', 'Coldsteel', 'Coolclean', 'Crux', 'Cruxish', 'Curve', 'Daloa',
 	'Default-4.0', 'Default-4.2', 'Default-4.4', 'Default-4.6', 'Default-4.8', 'Defcon-IV', 'Eazel-blue', 'Elberg', 'Exocet', 'Fbx',
-	'G2', 'Galaxy', 'Gaudy', 'Gelly', 'Gnububble', 'Gorilla', 'Greybird', 'Greybird-dark', 'Gtk', 'Iceg',
+	'Fluent', 'Fluent-Dark', 'G2', 'Galaxy', 'Gaudy', 'Gelly', 'Gnububble', 'Gorilla', 'Greybird', 'Greybird-dark', 'Gtk', 'Iceg',
 	'Kde', 'Kde1', 'Keramik', 'Kindaker', 'Kleanux', 'Kokodi', 'Koynacity', 'LineArt', 'Linea', 'Meenee',
 	'Metabox', 'Microcurve', 'Microdeck', 'Microdeck2', 'Microdeck3', 'Microgui', 'Mofit', 'Moheli', 'Next', 'Ops',
 	'Opta', 'Oroborus', 'Perl', 'Pills', 'Piranha', 'Platinum', 'Prune', 'Quiet-purple', 'Quinx', 'R9X',
 	'Redmond', 'RedmondXP', 'Retro', 'Sassandra', 'Silverado', 'Slick', 'Slimline', 'Smallscreen', 'Smoothwall', 'Stoneage',
 	'Symphony', 'Synthetic', 'TUX', 'Tabs', 'Tgc', 'Tgc-large', 'Therapy', 'Today', 'Totem', 'Trench',
-	'Triviality', 'Tubular', 'Tyrex', 'Variation', 'Wallis', 'Waza', 'Wildbush', 'Xfce',
+	'Triviality', 'Tubular', 'Tyrex', 'Variation', 'Wallis', 'Waza', 'Wildbush', 'Windows-10', 'Windows-7', 'Windows-8.1', 'Xfce',
 ] as const;
 export const xfwmThemeNames = [
 	'Default',

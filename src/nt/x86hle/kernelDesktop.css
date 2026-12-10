@@ -2066,3 +2066,194 @@
 	font-size: 11px;
 	color: rgba(255, 255, 255, 0.8);
 }
+
+/* Hardware-composited DWM window layer, desktop context menu, and custom theme toast */
+.w32-kdesk-windows {
+	position: absolute;
+	inset: 0;
+	pointer-events: none;
+	overflow: hidden;
+	z-index: 4;
+}
+
+.w32-kdesk-windows > .w32-dwm-win {
+	pointer-events: auto;
+}
+
+.w32-kdesk-ctxmenu {
+	position: absolute;
+	z-index: 40;
+	min-width: 230px;
+	padding: 4px;
+	background: var(--w32-dwm-face, #f3f3f3);
+	color: var(--w32-dwm-window-fg, #1a1a1a);
+	border: 1px solid rgba(0, 0, 0, 0.25);
+	border-radius: 6px;
+	box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+
+.w32-kdesk-ctxmenu[hidden] {
+	display: none;
+}
+
+.w32-kdesk-toast {
+	position: absolute;
+	right: 16px;
+	bottom: 16px;
+	z-index: 45;
+	padding: 8px 14px;
+	background: rgba(24, 24, 28, 0.92);
+	color: #ffffff;
+	border: 1px solid rgba(255, 255, 255, 0.18);
+	border-radius: 6px;
+	font-size: 12px;
+	box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+	pointer-events: none;
+}
+
+.w32-kdesk-toast[hidden] {
+	display: none;
+}
+
+/* =========================================================================
+   Kernel-Less Windows 95-11 Seamless / Immersive Mode (100% DOM Click-Through)
+   ========================================================================= */
+
+.vo-window.w32-kdesk-window-seamless {
+	position: fixed !important;
+	top: 26px !important;
+	left: 0 !important;
+	right: 0 !important;
+	bottom: 0 !important;
+	width: auto !important;
+	height: auto !important;
+	min-width: 0 !important;
+	min-height: 0 !important;
+	border: none !important;
+	border-radius: 0 !important;
+	box-shadow: none !important;
+	background: transparent !important;
+	pointer-events: none !important;
+}
+
+.vo-window.w32-kdesk-window-seamless > .vo-titlebar,
+.vo-window.w32-kdesk-window-seamless > .vo-resize {
+	display: none !important;
+}
+
+.vo-window.w32-kdesk-window-seamless > .vo-window-content {
+	background: transparent !important;
+	border: none !important;
+	border-radius: 0 !important;
+	box-shadow: none !important;
+	pointer-events: none !important;
+}
+
+.w32-kdesk.w32-kdesk--seamless {
+	background: transparent !important;
+	background-color: transparent !important;
+	background-image: none !important;
+	pointer-events: none !important;
+}
+
+.w32-kdesk.w32-kdesk--seamless .w32-kdesk-surface {
+	background: transparent !important;
+	pointer-events: none !important;
+}
+
+.w32-kdesk.w32-kdesk--seamless .w32-kdesk-icons,
+.w32-kdesk.w32-kdesk--seamless .w32-kdesk-watermark {
+	display: none !important;
+}
+
+.w32-kdesk.w32-kdesk--seamless .w32-kdesk-taskbar,
+.w32-kdesk.w32-kdesk--seamless .w32-kdesk-startmenu,
+.w32-kdesk.w32-kdesk--seamless .w32-kdesk-charms,
+.w32-kdesk.w32-kdesk--seamless .w32-kdesk-ac,
+.w32-kdesk.w32-kdesk--seamless .w32-kdesk-qs,
+.w32-kdesk.w32-kdesk--seamless .w32-kdesk-search-flyout,
+.w32-kdesk.w32-kdesk--seamless .w32-kdesk-ctxmenu,
+.w32-kdesk.w32-kdesk--seamless .w32-kdesk-dialog,
+.w32-kdesk.w32-kdesk--seamless .w32-kdesk-windows > .w32-dwm-win {
+	pointer-events: auto !important;
+}
+
+.w32-kdesk-seamless-btn {
+	font-size: 10.5px;
+	font-weight: 600;
+	padding: 1px 6px;
+	border-radius: 2px;
+	white-space: nowrap;
+}
+
+.w32-kdesk-seamless-btn.is-active {
+	background: #2b76d4;
+	color: #ffffff;
+	border-color: #6ab0ff;
+}
+
+.w32-kdesk-seamless-pill-wrap {
+	position: absolute;
+	top: 0;
+	left: 0;
+	right: 0;
+	height: 34px;
+	z-index: 50;
+	display: flex;
+	align-items: flex-start;
+	justify-content: center;
+	pointer-events: none;
+}
+
+.w32-kdesk-seamless-pill-wrap[hidden] {
+	display: none !important;
+}
+
+.w32-kdesk-seamless-pill {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	padding: 4px 10px;
+	background: rgba(24, 27, 32, 0.9);
+	backdrop-filter: blur(8px);
+	-webkit-backdrop-filter: blur(8px);
+	border: 1px solid rgba(255, 255, 255, 0.22);
+	border-top: none;
+	border-radius: 0 0 8px 8px;
+	box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4);
+	color: #f0f3f7;
+	font-size: 11px;
+	pointer-events: auto !important;
+	transform: translateY(calc(-100% + 4px));
+	transition: transform 150ms ease;
+	user-select: none;
+}
+
+.w32-kdesk-seamless-pill-wrap:hover .w32-kdesk-seamless-pill,
+.w32-kdesk-seamless-pill:focus-within {
+	transform: translateY(0);
+}
+
+.w32-kdesk-seamless-pill-label {
+	font-weight: 600;
+	color: #d6e6fa;
+}
+
+.w32-kdesk-seamless-pill-btn {
+	background: rgba(45, 118, 214, 0.88);
+	color: #ffffff;
+	border: 1px solid rgba(120, 184, 255, 0.7);
+	border-radius: 3px;
+	padding: 2px 8px;
+	font-family: inherit;
+	font-size: 11px;
+	font-weight: 600;
+	cursor: pointer;
+}
+
+.w32-kdesk-seamless-pill-btn:hover {
+	background: rgba(62, 136, 232, 0.96);
+}

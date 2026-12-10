@@ -150,7 +150,7 @@ test('Standard CPUID leaves stay stealthy real Intel hardware without VM giveawa
 	assert.equal(std1.ecx & (1 << 31), 0, 'Leaf 1 ECX hypervisor-present bit must stay clear in stealth mode');
 
 	const ext0 = runCpuid(vm, vm.cpu, 0x80000000);
-	assert.equal(ext0.eax, 0x80000004);
+	assert.ok(ext0.eax >= 0x80000004);
 
 	const b2 = runCpuid(vm, vm.cpu, 0x80000002);
 	const b3 = runCpuid(vm, vm.cpu, 0x80000003);

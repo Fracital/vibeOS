@@ -305,6 +305,7 @@ class VibeDosHostApp {
 		imageData?: ImageData;
 		rgba?: Uint8ClampedArray;
 	} | null = null;
+	private pendingMouseMove: { x: number; y: number; buttons: number } | null = null;
 	private lastFrameSeq = 0;
 	private rafId = 0;
 	private telemetryTimer: ReturnType<typeof setInterval> | null = null;
@@ -834,7 +835,6 @@ class VibeDosHostApp {
 			case 'send-scancodes': {
 				if (!this.worker || !msg.codes.length) return;
 				for (const code of msg.codes) {
-					if (code === 0xe0 || code === 0xe1) continue;
 					this.pushHardwareScancode(code & 0xff, true);
 				}
 				return;
@@ -1397,6 +1397,7 @@ class VibeDosHostApp {
 		}
 		const tick = (now: number): void => {
 			if (!this.worker) return;
+			this.flushPendingMouseMove();
 			if (this.sharedBridge?.isShared) {
 				this.syncSharedTelemetry();
 				if (this.running && !this.paused && this.visible) {
@@ -1606,6 +1607,13 @@ class VibeDosHostApp {
 		this.postToWorker({ type: 'mouse-delta', dx, dy, buttons: mask });
 	}
 
+	private flushPendingMouseMove(): void {
+		const pending = this.pendingMouseMove;
+		if (!pending) return;
+		this.pendingMouseMove = null;
+		this.pushMouse(pending.x, pending.y, pending.buttons, false);
+	}
+
 	private syncGuestCursorTo(
 		targetX: number,
 		targetY: number,
@@ -1619,6 +1627,7 @@ class VibeDosHostApp {
 		const ty = Math.max(0, Math.min(maxY, Math.round(targetY)));
 
 		if (!this.mouseSynced || forceSync) {
+			this.pendingMouseMove = null;
 			this.mouseSynced = true;
 			this.guestMouseX = tx;
 			this.guestMouseY = ty;
@@ -1637,7 +1646,15 @@ class VibeDosHostApp {
 
 		this.guestMouseX = tx;
 		this.guestMouseY = ty;
-		this.pushMouse(tx, ty, buttons, false);
+		if (isButtonEdge) {
+			// Button presses/releases flush immediately at the exact cursor coordinate.
+			this.pendingMouseMove = null;
+			this.pushMouse(tx, ty, buttons, false);
+		} else {
+			// Coalesce high-frequency pointer moves to once per animation frame so
+			// 16-bit serial mouse guests (Windows 1.0/2.0/3.x) never build an IRQ4 backlog.
+			this.pendingMouseMove = { x: tx, y: ty, buttons };
+		}
 	}
 
 	private lockMouse(): void {

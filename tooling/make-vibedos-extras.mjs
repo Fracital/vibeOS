@@ -32,6 +32,51 @@ function toCrlf(lines) {
 
 const FILES = [
 	{
+		name: 'AUTORUN.INF',
+		data: toCrlf([
+			'[autorun]',
+			'open=SETUP.BAT',
+			'shellexecute=BROWSERS.HTM',
+			'label=vibeBox Guest Additions',
+			'action=Install vibeBox Guest Additions & Networking Pack',
+			'shell\\install=Install vibeBox Guest Additions',
+			'shell\\install\\command=SETUP.BAT',
+			'shell\\browsers=Open Retro Browser Launchpad',
+			'shell\\browsers\\command=start BROWSERS.HTM',
+		]),
+	},
+	{
+		name: 'SETUP.BAT',
+		data: toCrlf([
+			'@ECHO OFF',
+			'CLS',
+			'ECHO ========================================================================',
+			'ECHO   vibeBox Guest Additions & Networking Pack (Drive D:)',
+			'ECHO ========================================================================',
+			'ECHO.',
+			'ECHO Virtual Hardware Active:',
+			'ECHO   * Display  : VBoxSVGA / Bochs VBE (2D/3D Accelerated)',
+			'ECHO   * Network  : NE2000 ISA (0x300 IRQ 11) + RTL8029AS PCI (10.0.2.15)',
+			'ECHO   * Gateway  : 10.0.2.2:8080 (TLS 1.3 Offloading HTTP Proxy)',
+			'ECHO.',
+			'IF EXIST D:\\PROXY.REG IF EXIST %WINDIR%\\REGEDIT.EXE (',
+			'  ECHO Applying vibeBox HTTP/TLS Gateway Proxy settings (10.0.2.2:8080)...',
+			'  %WINDIR%\\REGEDIT.EXE /S D:\\PROXY.REG',
+			'  ECHO Proxy configured for Internet Explorer.',
+			')',
+			'IF EXIST D:\\PROXY.REG IF EXIST C:\\WINDOWS\\REGEDIT.EXE (',
+			'  C:\\WINDOWS\\REGEDIT.EXE /S D:\\PROXY.REG',
+			')',
+			'ECHO.',
+			'ECHO Opening vibeBox Guest Additions & Retro Browser Launchpad...',
+			'IF EXIST %WINDIR%\\COMMAND\\START.EXE %WINDIR%\\COMMAND\\START.EXE D:\\BROWSERS.HTM',
+			'IF NOT EXIST %WINDIR%\\COMMAND\\START.EXE START D:\\BROWSERS.HTM',
+			'ECHO.',
+			'ECHO Done! See D:\\README.TXT for DOS, Win 3.1, and Win95-XP instructions.',
+			'PAUSE',
+		]),
+	},
+	{
 		name: 'README.TXT',
 		data: toCrlf([
 			'========================================================================',
@@ -274,7 +319,7 @@ function buildFat16Image() {
 	img[vbrOff + 36] = 0x81; // Drive number (D:)
 	img[vbrOff + 38] = 0x29; // Extended boot signature
 	img.writeUInt32LE(0x56494245, vbrOff + 39); // Volume serial
-	img.write('VIBEOS_NET ', vbrOff + 43, 11, 'ascii');
+	img.write('VIBEBOX_ADD', vbrOff + 43, 11, 'ascii');
 	img.write('FAT16   ', vbrOff + 54, 8, 'ascii');
 	img[vbrOff + 0x1FE] = 0x55;
 	img[vbrOff + 0x1FF] = 0xAA;
@@ -298,7 +343,7 @@ function buildFat16Image() {
 	const dosDate = ((2026 - 1980) << 9) | (12 << 5) | 10;
 
 	// Entry 0: Volume label
-	img.write('VIBEOS_NET ', rootOff, 11, 'ascii');
+	img.write('VIBEBOX_ADD', rootOff, 11, 'ascii');
 	img[rootOff + 11] = 0x08; // Volume ID
 	img.writeUInt16LE(dosTime, rootOff + 22);
 	img.writeUInt16LE(dosDate, rootOff + 24);

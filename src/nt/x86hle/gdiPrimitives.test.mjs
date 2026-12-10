@@ -37,6 +37,7 @@ const {
 	COMPLEXREGION,
 	PS_SOLID,
 	SRCCOPY,
+	WHITENESS,
 	FONT_CELL_W,
 	FONT_CELL_H,
 } = await import('./gdi.ts');
@@ -671,4 +672,155 @@ test('setDibColorTable and syncDibSection render 8bpp DIB section with packed AB
 
 	assert.equal(gdi.getPixel(hdc, 1, 0), rgbToColorRef(0xee, 0x11, 0x22));
 	assert.equal(gdi.getPixel(hdc, 1, 3), rgbToColorRef(0x10, 0x20, 0xdd));
+});
+
+test('decodeDibBytes and decodeDib decode BI_RLE4 compressed 4bpp bitmaps (mspaint toolbar format)', () => {
+	const gdi = new GdiEngine();
+	const mem = new GuestMemory(1);
+
+	// 4x4 bottom-up 4bpp BI_RLE4 DIB with 4-color palette:
+	// idx 0 = black (0,0,0), idx 1 = red (255,0,0), idx 2 = green (0,255,0), idx 3 = blue (0,0,255)
+	// Bottom row (y=0 -> image row 3): encoded run of 4 alternating 1,2 -> [1, 2, 1, 2]
+	// Row y=1 (-> image row 2): absolute run of 4 pixels [3, 3, 1, 2] (2 bytes, word-aligned)
+	// Row y=2 (-> image row 1): encoded run of 4 pixels [2, 2, 2, 2]
+	// Top row (y=3 -> image row 0): encoded run of 4 pixels [3, 1, 3, 1]
+	const rle4 = new Uint8Array([
+		0x04, 0x12, 0x00, 0x00,             // y=0: run 4 of (1,2), EOL
+		0x00, 0x04, 0x33, 0x12, 0x00, 0x00, // y=1: abs 4 [3,3,1,2], EOL
+		0x04, 0x22, 0x00, 0x00,             // y=2: run 4 of (2,2), EOL
+		0x04, 0x31, 0x00, 0x01,             // y=3: run 4 of (3,1), EOB
+	]);
+	const headerSize = 40;
+	const paletteBytes = 16 * 4;
+	const raw = new Uint8Array(headerSize + paletteBytes + rle4.length);
+	const view = new DataView(raw.buffer);
+	view.setUint32(0, 40, true); // biSize
+	view.setInt32(4, 4, true); // biWidth
+	view.setInt32(8, 4, true); // biHeight (bottom-up)
+	view.setUint16(12, 1, true); // biPlanes
+	view.setUint16(14, 4, true); // biBitCount
+	view.setUint32(16, 2, true); // biCompression = BI_RLE4
+	view.setUint32(20, rle4.length, true); // biSizeImage
+	// RGBQUAD palette (B, G, R, 0)
+	const pal = [
+		[0, 0, 0],
+		[0, 0, 255],   // idx 1 = red
+		[0, 255, 0],   // idx 2 = green
+		[255, 0, 0],   // idx 3 = blue
+	];
+	for (let i = 0; i < pal.length; i++) {
+		raw[headerSize + i * 4 + 0] = pal[i][0];
+		raw[headerSize + i * 4 + 1] = pal[i][1];
+		raw[headerSize + i * 4 + 2] = pal[i][2];
+	}
+	raw.set(rle4, headerSize + paletteBytes);
+
+	// 1) RT_BITMAP resource path: decodeDibBytes
+	const surf1 = gdi.decodeDibBytes(raw);
+	assert.ok(surf1);
+	const pxAt = (s, x, y) => {
+		const o = (y * s.width + x) * 4;
+		return rgbToColorRef(s.rgba[o], s.rgba[o + 1], s.rgba[o + 2]);
+	};
+	assert.equal(pxAt(surf1, 0, 0), rgbToColorRef(0, 0, 255)); // top row col 0 = blue
+	assert.equal(pxAt(surf1, 1, 0), rgbToColorRef(255, 0, 0)); // top row col 1 = red
+	assert.equal(pxAt(surf1, 2, 1), rgbToColorRef(0, 255, 0)); // row 1 = green
+	assert.equal(pxAt(surf1, 0, 2), rgbToColorRef(0, 0, 255)); // row 2 abs [3,3,1,2]
+	assert.equal(pxAt(surf1, 2, 2), rgbToColorRef(255, 0, 0));
+	assert.equal(pxAt(surf1, 3, 2), rgbToColorRef(0, 255, 0));
+	assert.equal(pxAt(surf1, 0, 3), rgbToColorRef(255, 0, 0)); // bottom row [1,2,1,2]
+	assert.equal(pxAt(surf1, 1, 3), rgbToColorRef(0, 255, 0));
+
+	// 2) Guest memory path: decodeDib & setDibits
+	const bmiAddr = 0x3000;
+	const bitsAddr = bmiAddr + headerSize + paletteBytes;
+	mem.writeBytes(bmiAddr, raw);
+	const surf2 = gdi.decodeDib(mem, bmiAddr, bitsAddr, 0, 0);
+	assert.ok(surf2);
+	assert.deepEqual(surf2.rgba, surf1.rgba);
+
+	const hBmp = gdi.createCompatibleBitmap(0, 4, 4);
+	assert.equal(gdi.setDibits(0, hBmp, 0, 4, mem, bitsAddr, bmiAddr, 0), 4);
+	const bmpObj = gdi.getObject(hBmp);
+	assert.equal(bmpObj.kind, 'bitmap');
+	assert.deepEqual(bmpObj.surface.rgba, surf1.rgba);
+});
+
+test('decodeDibBytes decodes BI_RLE8 and BI_BITFIELDS (RGB565) bitmaps accurately', () => {
+	const gdi = new GdiEngine();
+
+	// BI_RLE8: 3x2 bottom-up 8bpp (odd absolute length tests word-alignment pad byte)
+	const rle8 = new Uint8Array([
+		0x00, 0x03, 0x01, 0x02, 0x03, 0x00, // y=0 (bottom): abs 3 [1,2,3] + 1 pad byte
+		0x00, 0x00,                         // EOL
+		0x03, 0x02,                         // y=1 (top): run 3 of idx 2
+		0x00, 0x01,                         // EOB
+	]);
+	const raw8 = new Uint8Array(40 + 4 * 4 + rle8.length);
+	const v8 = new DataView(raw8.buffer);
+	v8.setUint32(0, 40, true);
+	v8.setInt32(4, 3, true);
+	v8.setInt32(8, 2, true);
+	v8.setUint16(12, 1, true);
+	v8.setUint16(14, 8, true);
+	v8.setUint32(16, 1, true); // BI_RLE8
+	v8.setUint32(32, 4, true); // biClrUsed = 4
+	// idx 1 = red, idx 2 = green, idx 3 = blue
+	raw8[40 + 4 + 2] = 255;
+	raw8[40 + 8 + 1] = 255;
+	raw8[40 + 12 + 0] = 255;
+	raw8.set(rle8, 40 + 16);
+
+	const s8 = gdi.decodeDibBytes(raw8);
+	assert.ok(s8);
+	assert.equal(rgbToColorRef(s8.rgba[0], s8.rgba[1], s8.rgba[2]), rgbToColorRef(0, 255, 0)); // top row green
+	const b0 = (1 * 3 + 0) * 4;
+	const b2 = (1 * 3 + 2) * 4;
+	assert.equal(rgbToColorRef(s8.rgba[b0], s8.rgba[b0 + 1], s8.rgba[b0 + 2]), rgbToColorRef(255, 0, 0));
+	assert.equal(rgbToColorRef(s8.rgba[b2], s8.rgba[b2 + 1], s8.rgba[b2 + 2]), rgbToColorRef(0, 0, 255));
+
+	// BI_BITFIELDS 16bpp RGB565 (2x1): pure green = 0x07E0, pure red = 0xF800
+	const raw565 = new Uint8Array(40 + 12 + 4);
+	const v16 = new DataView(raw565.buffer);
+	v16.setUint32(0, 40, true);
+	v16.setInt32(4, 2, true);
+	v16.setInt32(8, -1, true); // top-down
+	v16.setUint16(12, 1, true);
+	v16.setUint16(14, 16, true);
+	v16.setUint32(16, 3, true); // BI_BITFIELDS
+	v16.setUint32(40, 0xf800, true);
+	v16.setUint32(44, 0x07e0, true);
+	v16.setUint32(48, 0x001f, true);
+	v16.setUint16(52, 0x07e0, true); // pure green
+	v16.setUint16(54, 0xf800, true); // pure red
+
+	const s16 = gdi.decodeDibBytes(raw565);
+	assert.ok(s16);
+	assert.equal(rgbToColorRef(s16.rgba[0], s16.rgba[1], s16.rgba[2]), rgbToColorRef(0, 255, 0));
+	assert.equal(rgbToColorRef(s16.rgba[4], s16.rgba[5], s16.rgba[6]), rgbToColorRef(255, 0, 0));
+});
+
+test('flushDibSectionToMem preserves GDI PatBlt(WHITENESS) and FillRect(COLOR_WINDOW+1) across syncDibSection', () => {
+	const mem = new GuestMemory(1);
+	const { gdi, hdc } = createTestDc(16, 16, 0x0000_0000);
+	const memDc = gdi.createCompatibleDc(hdc);
+
+	// Simulate mspaint CreateDIBSection (zero-initialized guest memory = black)
+	const bitsAddr = 0x4000;
+	const surface = createSurface(8, 8, 0x0000_0000);
+	const hDib = gdi.createBitmapFromSurface(surface, 24, bitsAddr, undefined, false);
+	gdi.selectObject(memDc, hDib);
+
+	// Clear canvas to white with PatBlt(WHITENESS) and flush back to guest memory
+	assert.equal(gdi.patBlt(memDc, 0, 0, 8, 8, WHITENESS), true);
+	assert.equal(gdi.flushDibSectionToMem(memDc, mem), true);
+
+	// Subsequent syncDibSection (as called before BitBlt) must keep canvas WHITE, not revert to black
+	assert.equal(gdi.syncDibSection(memDc, mem), true);
+	gdi.bitBlt(hdc, 0, 0, 8, 8, memDc, 0, 0, SRCCOPY);
+	assert.equal(gdi.getPixel(hdc, 4, 4), rgbToColorRef(255, 255, 255));
+
+	// Also verify FillRect accepts (HBRUSH)(COLOR_WINDOW + 1) = 6
+	assert.equal(gdi.fillRect(hdc, 8, 0, 16, 8, 6), true);
+	assert.equal(gdi.getPixel(hdc, 10, 4), rgbToColorRef(255, 255, 255));
 });

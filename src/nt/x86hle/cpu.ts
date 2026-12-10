@@ -108,12 +108,14 @@ export class X86Cpu {
 	readonly xmmF64 = new Float64Array(this.xmmBuf);
 	readonly xmmF32 = new Float32Array(this.xmmBuf);
 	readonly xmmU32 = new Uint32Array(this.xmmBuf);
+	readonly xmmU16 = new Uint16Array(this.xmmBuf);
 	readonly xmmU8 = new Uint8Array(this.xmmBuf);
 
 	// Reusable scratch buffers to avoid per-instruction heap allocations in hot loops
 	private readonly modRm: ModRmDecoded = { mod: 0, reg: 0, rm: 0, isMem: false, addr: 0 };
 	private readonly xmmTmpBuf = new ArrayBuffer(16);
 	private readonly xmmTmpU32 = new Uint32Array(this.xmmTmpBuf);
+	private readonly xmmTmpU16 = new Uint16Array(this.xmmTmpBuf);
 	private readonly xmmTmpF32 = new Float32Array(this.xmmTmpBuf);
 	private readonly xmmTmpF64 = new Float64Array(this.xmmTmpBuf);
 
@@ -1865,6 +1867,9 @@ export class X86Cpu {
 		if (op2 === 0x58) return a + b;
 		if (op2 === 0x59) return a * b;
 		if (op2 === 0x5c) return a - b;
+		// x86 MIN/MAX return the second operand when either input is NaN or both are +/-0.0.
+		if (op2 === 0x5d) return a < b ? a : b;
+		if (op2 === 0x5f) return a > b ? a : b;
 		return a / b;
 	}
 
@@ -1954,6 +1959,134 @@ export class X86Cpu {
 					else this.xmmF64[m.rm * 2] = val;
 				} else { // MOVUPS / MOVUPD
 					this.writeXmm128(m, m.reg);
+				}
+				return STEP_OK;
+			}
+
+			case 0x12: { // MOVLPS / MOVLPD / MOVHLPS / MOVDDUP (F2) / MOVSLDUP (F3)
+				const m = this.decodeModRm(segBase);
+				const dst4 = m.reg * 4;
+				if (rep === 0xf2) { // MOVDDUP xmm1, xmm2/m64
+					const lo0 = m.isMem ? this.mem.readU32(m.addr) : this.xmmU32[m.rm * 4];
+					const lo1 = m.isMem ? this.mem.readU32((m.addr + 4) >>> 0) : this.xmmU32[m.rm * 4 + 1];
+					this.xmmU32[dst4] = lo0;
+					this.xmmU32[dst4 + 1] = lo1;
+					this.xmmU32[dst4 + 2] = lo0;
+					this.xmmU32[dst4 + 3] = lo1;
+				} else if (rep === 0xf3) { // MOVSLDUP xmm1, xmm2/m128
+					this.readXmm128(m, this.xmmTmpU32);
+					const d0 = this.xmmTmpU32[0];
+					const d2 = this.xmmTmpU32[2];
+					this.xmmU32[dst4] = d0;
+					this.xmmU32[dst4 + 1] = d0;
+					this.xmmU32[dst4 + 2] = d2;
+					this.xmmU32[dst4 + 3] = d2;
+				} else if (op16) { // MOVLPD xmm1, m64
+					const lo0 = m.isMem ? this.mem.readU32(m.addr) : this.xmmU32[m.rm * 4];
+					const lo1 = m.isMem ? this.mem.readU32((m.addr + 4) >>> 0) : this.xmmU32[m.rm * 4 + 1];
+					this.xmmU32[dst4] = lo0;
+					this.xmmU32[dst4 + 1] = lo1;
+				} else if (m.isMem) { // MOVLPS xmm1, m64
+					this.xmmU32[dst4] = this.mem.readU32(m.addr);
+					this.xmmU32[dst4 + 1] = this.mem.readU32((m.addr + 4) >>> 0);
+				} else { // MOVHLPS xmm1, xmm2
+					const src4 = m.rm * 4;
+					const hi0 = this.xmmU32[src4 + 2];
+					const hi1 = this.xmmU32[src4 + 3];
+					this.xmmU32[dst4] = hi0;
+					this.xmmU32[dst4 + 1] = hi1;
+				}
+				return STEP_OK;
+			}
+
+			case 0x13: { // MOVLPS / MOVLPD m64, xmm
+				const m = this.decodeModRm(segBase);
+				const src4 = m.reg * 4;
+				if (m.isMem) {
+					this.mem.writeU32(m.addr, this.xmmU32[src4]);
+					this.mem.writeU32((m.addr + 4) >>> 0, this.xmmU32[src4 + 1]);
+				} else {
+					const dst4 = m.rm * 4;
+					this.xmmU32[dst4] = this.xmmU32[src4];
+					this.xmmU32[dst4 + 1] = this.xmmU32[src4 + 1];
+				}
+				return STEP_OK;
+			}
+
+			case 0x14: { // UNPCKLPS / UNPCKLPD xmm1, xmm2/m128
+				const m = this.decodeModRm(segBase);
+				const dst4 = m.reg * 4;
+				this.readXmm128(m, this.xmmTmpU32);
+				if (op16) { // UNPCKLPD
+					this.xmmU32[dst4 + 2] = this.xmmTmpU32[0];
+					this.xmmU32[dst4 + 3] = this.xmmTmpU32[1];
+				} else { // UNPCKLPS
+					const a0 = this.xmmU32[dst4];
+					const a1 = this.xmmU32[dst4 + 1];
+					this.xmmU32[dst4] = a0;
+					this.xmmU32[dst4 + 1] = this.xmmTmpU32[0];
+					this.xmmU32[dst4 + 2] = a1;
+					this.xmmU32[dst4 + 3] = this.xmmTmpU32[1];
+				}
+				return STEP_OK;
+			}
+
+			case 0x15: { // UNPCKHPS / UNPCKHPD xmm1, xmm2/m128
+				const m = this.decodeModRm(segBase);
+				const dst4 = m.reg * 4;
+				this.readXmm128(m, this.xmmTmpU32);
+				if (op16) { // UNPCKHPD
+					const a2 = this.xmmU32[dst4 + 2];
+					const a3 = this.xmmU32[dst4 + 3];
+					this.xmmU32[dst4] = a2;
+					this.xmmU32[dst4 + 1] = a3;
+					this.xmmU32[dst4 + 2] = this.xmmTmpU32[2];
+					this.xmmU32[dst4 + 3] = this.xmmTmpU32[3];
+				} else { // UNPCKHPS
+					const a2 = this.xmmU32[dst4 + 2];
+					const a3 = this.xmmU32[dst4 + 3];
+					this.xmmU32[dst4] = a2;
+					this.xmmU32[dst4 + 1] = this.xmmTmpU32[2];
+					this.xmmU32[dst4 + 2] = a3;
+					this.xmmU32[dst4 + 3] = this.xmmTmpU32[3];
+				}
+				return STEP_OK;
+			}
+
+			case 0x16: { // MOVHPS / MOVHPD / MOVLHPS / MOVSHDUP (F3)
+				const m = this.decodeModRm(segBase);
+				const dst4 = m.reg * 4;
+				if (rep === 0xf3) { // MOVSHDUP xmm1, xmm2/m128
+					this.readXmm128(m, this.xmmTmpU32);
+					const d1 = this.xmmTmpU32[1];
+					const d3 = this.xmmTmpU32[3];
+					this.xmmU32[dst4] = d1;
+					this.xmmU32[dst4 + 1] = d1;
+					this.xmmU32[dst4 + 2] = d3;
+					this.xmmU32[dst4 + 3] = d3;
+				} else if (m.isMem) { // MOVHPS / MOVHPD xmm1, m64
+					this.xmmU32[dst4 + 2] = this.mem.readU32(m.addr);
+					this.xmmU32[dst4 + 3] = this.mem.readU32((m.addr + 4) >>> 0);
+				} else { // MOVLHPS xmm1, xmm2
+					const src4 = m.rm * 4;
+					const lo0 = this.xmmU32[src4];
+					const lo1 = this.xmmU32[src4 + 1];
+					this.xmmU32[dst4 + 2] = lo0;
+					this.xmmU32[dst4 + 3] = lo1;
+				}
+				return STEP_OK;
+			}
+
+			case 0x17: { // MOVHPS / MOVHPD m64, xmm
+				const m = this.decodeModRm(segBase);
+				const src4 = m.reg * 4;
+				if (m.isMem) {
+					this.mem.writeU32(m.addr, this.xmmU32[src4 + 2]);
+					this.mem.writeU32((m.addr + 4) >>> 0, this.xmmU32[src4 + 3]);
+				} else {
+					const dst4 = m.rm * 4;
+					this.xmmU32[dst4 + 2] = this.xmmU32[src4 + 2];
+					this.xmmU32[dst4 + 3] = this.xmmU32[src4 + 3];
 				}
 				return STEP_OK;
 			}
@@ -2066,7 +2199,9 @@ export class X86Cpu {
 			case 0x58: // ADDSS / ADDSD / ADDPS / ADDPD
 			case 0x59: // MULSS / MULSD / MULPS / MULPD
 			case 0x5c: // SUBSS / SUBSD / SUBPS / SUBPD
-			case 0x5e: { // DIVSS / DIVSD / DIVPS / DIVPD
+			case 0x5d: // MINSS / MINSD / MINPS / MINPD
+			case 0x5e: // DIVSS / DIVSD / DIVPS / DIVPD
+			case 0x5f: { // MAXSS / MAXSD / MAXPS / MAXPD
 				const m = this.decodeModRm(segBase);
 				if (rep === 0xf3) {
 					const b = m.isMem ? this.mem.readF32(m.addr) : this.xmmF32[m.rm * 4];
@@ -2113,6 +2248,56 @@ export class X86Cpu {
 				const m = this.decodeModRm(segBase);
 				this.readXmm128(m, this.xmmTmpU32);
 				this.xmmU32.set(this.xmmTmpU32, m.reg * 4);
+				return STEP_OK;
+			}
+
+			case 0x70: { // PSHUFD (66) / PSHUFHW (F3) / PSHUFLW (F2) / PSHUFW (NP)
+				const m = this.decodeModRm(segBase);
+				const imm = this.fetchU8();
+				if (rep === 0xf3) { // PSHUFHW xmm1, xmm2/m128, imm8
+					this.readXmm128(m, this.xmmTmpU32);
+					const dst8 = m.reg * 8;
+					this.xmmU16[dst8] = this.xmmTmpU16[0];
+					this.xmmU16[dst8 + 1] = this.xmmTmpU16[1];
+					this.xmmU16[dst8 + 2] = this.xmmTmpU16[2];
+					this.xmmU16[dst8 + 3] = this.xmmTmpU16[3];
+					this.xmmU16[dst8 + 4] = this.xmmTmpU16[4 + (imm & 3)];
+					this.xmmU16[dst8 + 5] = this.xmmTmpU16[4 + ((imm >>> 2) & 3)];
+					this.xmmU16[dst8 + 6] = this.xmmTmpU16[4 + ((imm >>> 4) & 3)];
+					this.xmmU16[dst8 + 7] = this.xmmTmpU16[4 + ((imm >>> 6) & 3)];
+				} else if (rep === 0xf2) { // PSHUFLW xmm1, xmm2/m128, imm8
+					this.readXmm128(m, this.xmmTmpU32);
+					const dst8 = m.reg * 8;
+					this.xmmU16[dst8] = this.xmmTmpU16[imm & 3];
+					this.xmmU16[dst8 + 1] = this.xmmTmpU16[(imm >>> 2) & 3];
+					this.xmmU16[dst8 + 2] = this.xmmTmpU16[(imm >>> 4) & 3];
+					this.xmmU16[dst8 + 3] = this.xmmTmpU16[(imm >>> 6) & 3];
+					this.xmmU16[dst8 + 4] = this.xmmTmpU16[4];
+					this.xmmU16[dst8 + 5] = this.xmmTmpU16[5];
+					this.xmmU16[dst8 + 6] = this.xmmTmpU16[6];
+					this.xmmU16[dst8 + 7] = this.xmmTmpU16[7];
+				} else if (op16) { // PSHUFD xmm1, xmm2/m128, imm8
+					this.readXmm128(m, this.xmmTmpU32);
+					const dst4 = m.reg * 4;
+					this.xmmU32[dst4] = this.xmmTmpU32[imm & 3];
+					this.xmmU32[dst4 + 1] = this.xmmTmpU32[(imm >>> 2) & 3];
+					this.xmmU32[dst4 + 2] = this.xmmTmpU32[(imm >>> 4) & 3];
+					this.xmmU32[dst4 + 3] = this.xmmTmpU32[(imm >>> 6) & 3];
+				} else { // PSHUFW mm1, mm2/m64, imm8
+					if (m.isMem) {
+						this.xmmTmpU32[0] = this.mem.readU32(m.addr);
+						this.xmmTmpU32[1] = this.mem.readU32((m.addr + 4) >>> 0);
+					} else {
+						const src4 = m.rm * 4;
+						this.xmmTmpU32[0] = this.xmmU32[src4];
+						this.xmmTmpU32[1] = this.xmmU32[src4 + 1];
+					}
+					const dst8 = m.reg * 8;
+					this.xmmU16[dst8] = this.xmmTmpU16[imm & 3];
+					this.xmmU16[dst8 + 1] = this.xmmTmpU16[(imm >>> 2) & 3];
+					this.xmmU16[dst8 + 2] = this.xmmTmpU16[(imm >>> 4) & 3];
+					this.xmmU16[dst8 + 3] = this.xmmTmpU16[(imm >>> 6) & 3];
+				}
 				return STEP_OK;
 			}
 

@@ -1,5 +1,6 @@
 // vibeDOS PC BIOS interrupts (INT 08h/09h/10h/11h/12h/13h/15h/16h/1Ah/1Ch/33h) via DOSBox callbacks.
 
+import { buildAcpiTables, type AcpiTableBundle } from './acpi';
 import { Cpu16, REG_EDI, SREG_ES } from './cpu16';
 import type { DosExtenders } from './dosExtenders';
 import { MemoryIdeBlockDevice, type DirtySectorEntry, type IdeBlockDevice } from './ide';
@@ -173,6 +174,10 @@ export const ACPI_MADT_ROM_PHYS = (BIOS_ROM_SEG << 4) + ACPI_MADT_ROM_OFF;
 export const ACPI_FADT_ROM_PHYS = (BIOS_ROM_SEG << 4) + ACPI_FADT_ROM_OFF;
 export const ACPI_FACS_ROM_PHYS = (BIOS_ROM_SEG << 4) + ACPI_FACS_ROM_OFF;
 export const ACPI_DSDT_ROM_PHYS = (BIOS_ROM_SEG << 4) + ACPI_DSDT_ROM_OFF;
+
+// Full ACPI 2.0 RSDP/RSDT/XSDT/FADT/MADT/HPET/FACS/DSDT tables in 0xFA000..0xFDFFF BIOS ROM
+export const ACPI2_RSDP_ROM_PHYS = 0x000FA000;
+export const ACPI2_TABLES_ROM_PHYS = 0x000FA100;
 
 // Intel MP Specification v1.4 tables in BIOS ROM (well below sysConfigOff 0xE6F5)
 export const MP_CONFIG_ROM_OFF = 0xE400;
@@ -664,6 +669,21 @@ export class PcBios {
 
 		for (let i = 0; i < rsdp.length; i++) {
 			this.memory.writeRom8(rsdpBase + i, rsdp[i]);
+		}
+
+		// 4. Full ACPI 2.0 tables (RSDP/RSDT/XSDT/FADT/MADT/HPET/FACS/DSDT) in 0xE0000..0xEFFFF BIOS ROM
+		// so Windows 7/8.1/10/11 and modern Linux kernels discover HPET, 1..8 vCPUs, and XSDT.
+		const bundle: AcpiTableBundle = buildAcpiTables({
+			acpiBase: ACPI2_TABLES_ROM_PHYS,
+			rsdpAddr: ACPI2_RSDP_ROM_PHYS,
+			cpuCount: count,
+			ioApicId: count,
+		});
+		for (let i = 0; i < bundle.rsdp.length; i++) {
+			this.memory.writeRom8(ACPI2_RSDP_ROM_PHYS + i, bundle.rsdp[i]);
+		}
+		for (let i = 0; i < bundle.reclaimBlob.length; i++) {
+			this.memory.writeRom8(ACPI2_TABLES_ROM_PHYS + i, bundle.reclaimBlob[i]);
 		}
 
 		// Register ACPI PM1a_EVT (0x600..0x603), PM1a_CNT (0x604..0x605), PM_TMR (0x608..0x60B).

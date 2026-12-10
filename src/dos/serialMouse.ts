@@ -375,6 +375,19 @@ export class InPortMouse implements IoPortHandler {
 		);
 	}
 
+	tick(): void {
+		if (!this.memory) return;
+		if ((this.modeReg & 0x20) !== 0) return; // HOLD active: ISR is currently reading latched data
+		if ((this.modeReg & 0x19) === 0) return; // Interrupts disabled
+		if (this.accumDx === 0 && this.accumDy === 0 && this.buttons === this.lastLatchedButtons) {
+			return;
+		}
+		if (this.irq < 8 && (this.memory.picMaster.isr & (1 << this.irq)) !== 0) {
+			return; // Previous IRQ5 ISR still in service
+		}
+		this.memory.raiseIrq(this.irq);
+	}
+
 	onPointerMove(dx: number, dy: number, buttons: number): void {
 		const btn = buttons & 0x07;
 		const { dx: ix, dy: iy } = this.frac.add(dx, dy);
@@ -466,10 +479,10 @@ export class InPortMouse implements IoPortHandler {
 					this.memory.raiseIrq(this.irq);
 				} else if ((v & 0x07) === 0x00 && this.irq < 8) {
 					this.memory.picMaster.irr &= ~(1 << this.irq);
-				} else if (prevHold && !nextHold && (this.accumDx !== 0 || this.accumDy !== 0) && (v & 0x19) !== 0) {
-					// Drain remaining micro-steps immediately after the ISR releases HOLD.
-					this.memory.raiseIrq(this.irq);
 				}
+				// Do NOT synchronously re-raise IRQ5 on HOLD release: Windows 1.01 MOUSE.DRV
+				// sends PIC EOI + STI before releasing HOLD, so an immediate IRQ5 nests recursively
+				// and overflows the 16-bit kernel stack into code. Remaining micro-steps drain via tick().
 			}
 		}
 	}

@@ -7,6 +7,7 @@ import type { DesktopAPI, DesktopWindow } from '../types';
 import { assetUrl } from '../types';
 import { QMainWindow, QStatusBar } from '../../vqt/widgets';
 import {
+	STATIC_VIBEDOS_PREVIEWS,
 	VIBEDOS_NET_TOOLS_SLOT,
 	defaultEnable3d,
 	defaultGraphicsController,
@@ -37,6 +38,11 @@ import {
 	resetAllWarnings,
 	type VibeBoxWarningKey,
 } from './dialogs';
+import {
+	SeamlessCompositor,
+	isSeamlessConfirmSkipped,
+	setSeamlessConfirmSkipped,
+} from './seamlessMode';
 
 export interface VmRuntimeCallbacks {
 	openSettings?: (vmId: string, category?: string, parent?: DesktopWindow) => void;
@@ -833,9 +839,10 @@ export function launchVmRuntime(
 			const childDialogs = new ChildDialogTracker();
 			let closeDialogWin: DesktopWindow | null = null;
 			let closeDialogOpen = false;
+			let pausedByCloseDialog = false;
 			let previewTickCounter = 0;
 
-			// Pure-black 640x480 VGA BIOS splash state
+			// Pure-black 640x480 Dell-style VGA BIOS splash state
 			const SPLASH_DURATION_MS = 3200;
 			const BLINK_DURATION_MS = 120;
 			let splashPhase: 'splash' | 'bootmenu' | 'blink' | 'hidden' = 'splash';
@@ -844,6 +851,8 @@ export function launchVmRuntime(
 			let splashStatusText = '';
 			let splashErrorText = '';
 			let splashDownloadPct = -1;
+			let splashStartMs = 0;
+			let splashAnimRaf = 0;
 			let bootMenuSelectedIndex = 0;
 			let bootMenuNotice = '';
 			let splashMinTimer = 0;
@@ -956,7 +965,10 @@ export function launchVmRuntime(
 			textScreen.className = 'vibebox-text-screen';
 			const canvasScreen = document.createElement('canvas');
 			canvasScreen.className = 'vibebox-canvas';
-			screenEl.append(textScreen, canvasScreen);
+			const seamlessCanvas = document.createElement('canvas');
+			seamlessCanvas.className = 'vibebox-seamless-canvas';
+			seamlessCanvas.hidden = true;
+			screenEl.append(textScreen, canvasScreen, seamlessCanvas);
 
 			// Pure-black 640x480 VGA BIOS Splash & F12 Boot Menu Canvas
 			const biosOverlay = document.createElement('div');
@@ -982,6 +994,111 @@ export function launchVmRuntime(
 			biosCanvas.style.display = 'block';
 			biosCanvas.style.background = '#000000';
 			biosOverlay.appendChild(biosCanvas);
+
+			// VirtualBox-style dimmed saved-state preview overlay shown when restoring a suspended/saved VM
+			const restoreOverlay = document.createElement('div');
+			restoreOverlay.hidden = true;
+			restoreOverlay.style.position = 'absolute';
+			restoreOverlay.style.inset = '0';
+			restoreOverlay.style.zIndex = '9';
+			restoreOverlay.style.background = '#000000';
+			restoreOverlay.style.display = 'flex';
+			restoreOverlay.style.alignItems = 'center';
+			restoreOverlay.style.justifyContent = 'center';
+			restoreOverlay.style.userSelect = 'none';
+			restoreOverlay.style.overflow = 'hidden';
+
+			const restorePreviewImg = document.createElement('img');
+			restorePreviewImg.alt = '';
+			restorePreviewImg.draggable = false;
+			restorePreviewImg.style.width = '100%';
+			restorePreviewImg.style.height = '100%';
+			restorePreviewImg.style.objectFit = 'contain';
+			restorePreviewImg.style.filter = 'grayscale(65%) brightness(0.65)';
+			restorePreviewImg.style.display = 'block';
+
+			const restoreCard = document.createElement('div');
+			restoreCard.style.position = 'absolute';
+			restoreCard.style.minWidth = '270px';
+			restoreCard.style.maxWidth = '85%';
+			restoreCard.style.padding = '14px 18px';
+			restoreCard.style.background = 'rgba(242, 242, 242, 0.96)';
+			restoreCard.style.border = '1px solid #8a8a8a';
+			restoreCard.style.borderRadius = '4px';
+			restoreCard.style.boxShadow = '0 6px 22px rgba(0, 0, 0, 0.55)';
+			restoreCard.style.color = '#1e1e1e';
+			restoreCard.style.fontFamily = '"DejaVu Sans", "Liberation Sans", sans-serif';
+			restoreCard.style.fontSize = '12px';
+
+			const restoreTitleEl = document.createElement('div');
+			restoreTitleEl.textContent = 'Restoring virtual machine...';
+			restoreTitleEl.style.fontWeight = '600';
+			restoreTitleEl.style.marginBottom = '8px';
+
+			const restoreBarTrack = document.createElement('div');
+			restoreBarTrack.style.width = '100%';
+			restoreBarTrack.style.height = '10px';
+			restoreBarTrack.style.background = '#d8d8d8';
+			restoreBarTrack.style.border = '1px solid #a8a8a8';
+			restoreBarTrack.style.borderRadius = '2px';
+			restoreBarTrack.style.overflow = 'hidden';
+
+			const restoreBarFill = document.createElement('div');
+			restoreBarFill.style.height = '100%';
+			restoreBarFill.style.width = '15%';
+			restoreBarFill.style.background = '#007db8';
+			restoreBarFill.style.transition = 'width 120ms linear';
+			restoreBarTrack.appendChild(restoreBarFill);
+
+			const restoreSubEl = document.createElement('div');
+			restoreSubEl.textContent = 'Loading saved state...';
+			restoreSubEl.style.marginTop = '6px';
+			restoreSubEl.style.fontSize = '11px';
+			restoreSubEl.style.color = '#555555';
+
+			restoreCard.append(restoreTitleEl, restoreBarTrack, restoreSubEl);
+			restoreOverlay.append(restorePreviewImg, restoreCard);
+
+			let restoreOverlayActive = false;
+
+			const resolveSavedPreviewUrl = (): string | null => {
+				const livePreview = vibeBoxStore.getPreview(vmId);
+				if (livePreview) return livePreview;
+				if (STATIC_VIBEDOS_PREVIEWS.has(vm.id)) {
+					return assetUrl(`/vibedos-previews/${vm.id}.png`);
+				}
+				return null;
+			};
+
+			const hideRestoreOverlay = (): void => {
+				restoreOverlayActive = false;
+				restoreOverlay.hidden = true;
+			};
+
+			const showRestoreOverlay = (previewSrc: string): void => {
+				if (splashMinTimer) {
+					window.clearTimeout(splashMinTimer);
+					splashMinTimer = 0;
+				}
+				if (splashBlinkTimer) {
+					window.clearTimeout(splashBlinkTimer);
+					splashBlinkTimer = 0;
+				}
+				stopSplashAnim();
+				restoreOverlayActive = true;
+				splashPhase = 'splash';
+				splashMinElapsed = true;
+				emulatorReady = false;
+				splashStatusText = '';
+				splashErrorText = '';
+				splashDownloadPct = 0;
+				restorePreviewImg.src = previewSrc;
+				restoreTitleEl.textContent = 'Restoring virtual machine...';
+				restoreSubEl.textContent = 'Loading saved state...';
+				restoreBarFill.style.width = '12%';
+				biosOverlay.hidden = true;
+				restoreOverlay.hidden = false;
+			};
 
 			const biosCtx = biosCanvas.getContext('2d', { alpha: false });
 
@@ -1028,12 +1145,19 @@ export function launchVmRuntime(
 				label: string;
 				dev?: 'fda' | 'hda' | 'cdrom' | 'lan';
 			}> = [
-				{ key: '1', label: '1) Floppy', dev: 'fda' },
-				{ key: '2', label: '2) Hard Disk', dev: 'hda' },
-				{ key: '3', label: '3) CD-ROM', dev: 'cdrom' },
-				{ key: '4', label: '4) LAN', dev: 'lan' },
-				{ key: 'b', label: 'b) Continue booting' },
+				{ key: '1', label: 'Floppy Drive', dev: 'fda' },
+				{ key: '2', label: 'Hard Disk Drive', dev: 'hda' },
+				{ key: '3', label: 'CD/DVD/CD-RW Drive', dev: 'cdrom' },
+				{ key: '4', label: 'Onboard NIC (Network)', dev: 'lan' },
+				{ key: 'b', label: 'Continue Booting' },
 			];
+
+			const stopSplashAnim = (): void => {
+				if (splashAnimRaf) {
+					window.cancelAnimationFrame(splashAnimRaf);
+					splashAnimRaf = 0;
+				}
+			};
 
 			const renderBiosCanvas = (): void => {
 				if (!biosCtx) return;
@@ -1052,100 +1176,151 @@ export function launchVmRuntime(
 				biosCtx.textBaseline = 'top';
 
 				if (splashPhase === 'bootmenu') {
-					// Classic white-on-black VGA BIOS text mode boot device menu
-					biosCtx.font = '15px "DejaVu Sans Mono", "Liberation Mono", monospace';
-					biosCtx.fillStyle = '#ffffff';
-					biosCtx.textAlign = 'left';
-					biosCtx.fillText('vibeOS BIOS Boot Menu', 32, 32);
-					biosCtx.fillStyle = '#aaaaaa';
-					biosCtx.fillText('------------------------------------------------------------', 32, 52);
-					biosCtx.fillStyle = '#dddddd';
-					biosCtx.fillText('vibeBox Temporary boot device selection:', 32, 82);
+					// Dell-style One-Time BIOS Boot Menu with crisp bordered VGA table
+					const boxX = 36;
+					const boxY = 34;
+					const boxW = W - 72;
+					const boxH = H - 96;
 
-					const listStartY = 122;
-					const rowHeight = 28;
+					// Header bar
+					biosCtx.fillStyle = '#007db8';
+					biosCtx.fillRect(boxX, boxY, boxW, 30);
+					biosCtx.font = 'bold 14px "DejaVu Sans Mono", "Liberation Mono", monospace';
+					biosCtx.fillStyle = '#ffffff';
+					biosCtx.textAlign = 'center';
+					biosCtx.fillText('BIOS Boot Menu', W / 2, boxY + 8);
+
+					// Outer crisp double-line style VGA border
+					biosCtx.strokeStyle = '#6c8aa3';
+					biosCtx.lineWidth = 1;
+					biosCtx.strokeRect(boxX + 0.5, boxY + 0.5, boxW - 1, boxH - 1);
+					biosCtx.strokeStyle = '#2d475e';
+					biosCtx.strokeRect(boxX + 3.5, boxY + 33.5, boxW - 7, boxH - 37);
+
+					// Section header
+					biosCtx.textAlign = 'left';
+					biosCtx.font = 'bold 13px "DejaVu Sans Mono", "Liberation Mono", monospace';
+					biosCtx.fillStyle = '#5bb8e8';
+					biosCtx.fillText('LEGACY BOOT:', boxX + 20, boxY + 50);
+
+					// Thin divider under LEGACY BOOT
+					biosCtx.fillStyle = '#2d475e';
+					biosCtx.fillRect(boxX + 20, boxY + 70, boxW - 40, 1);
+
+					const listStartY = boxY + 86;
+					const rowHeight = 32;
+					biosCtx.font = '14px "DejaVu Sans Mono", "Liberation Mono", monospace';
 					for (let i = 0; i < bootMenuOptions.length; i++) {
 						const opt = bootMenuOptions[i];
 						const y = listStartY + i * rowHeight + (i === 4 ? 14 : 0);
 						const selected = i === bootMenuSelectedIndex;
 						if (selected) {
+							biosCtx.fillStyle = '#007db8';
+							biosCtx.fillRect(boxX + 18, y - 5, boxW - 36, 25);
 							biosCtx.fillStyle = '#ffffff';
-							biosCtx.fillRect(40, y - 4, 340, 22);
-							biosCtx.fillStyle = '#000000';
 						} else {
-							biosCtx.fillStyle = '#e6e6e6';
+							biosCtx.fillStyle = '#d8e2ea';
 						}
+
 						let detail = '';
 						if (opt.dev === 'fda') {
-							detail = vm.storage.fda?.label ? `  [${vm.storage.fda.label}]` : '  [Empty]';
+							detail = vm.storage.fda?.label ? `[${vm.storage.fda.label}]` : '[Empty]';
 						} else if (opt.dev === 'hda') {
-							detail = vm.storage.hda?.label ? `  [${vm.storage.hda.label}]` : '  [None]';
+							detail = vm.storage.hda?.label ? `[${vm.storage.hda.label}]` : '[None]';
 						} else if (opt.dev === 'cdrom') {
-							detail = vm.storage.cdrom?.label ? `  [${vm.storage.cdrom.label}]` : '  [Empty]';
+							detail = vm.storage.cdrom?.label ? `[${vm.storage.cdrom.label}]` : '[Empty]';
 						} else if (opt.dev === 'lan') {
 							const a0 = vm.adapters[0];
-							detail = a0?.enabled ? `  [${attachmentLabel(a0.attachment)}]` : '  [Disabled]';
+							detail = a0?.enabled ? `[${attachmentLabel(a0.attachment)}]` : '[Disabled]';
 						}
-						biosCtx.fillText(`  ${opt.label}${detail}`, 44, y);
+
+						biosCtx.textAlign = 'left';
+						biosCtx.fillText(`  ${opt.label}`, boxX + 22, y);
+						if (detail) {
+							biosCtx.textAlign = 'right';
+							biosCtx.fillStyle = selected ? '#e6f5ff' : '#8aa2b8';
+							biosCtx.fillText(detail, boxX + boxW - 26, y);
+						}
 					}
 
 					if (bootMenuNotice) {
-						biosCtx.fillStyle = '#cccccc';
-						const noticeLines = wrapBiosLines(biosCtx, bootMenuNotice, W - 64, 3);
-						noticeLines.forEach((line, idx) => biosCtx.fillText(line, 32, 330 + idx * 18));
+						biosCtx.textAlign = 'left';
+						biosCtx.fillStyle = '#f5c451';
+						biosCtx.font = '12px "DejaVu Sans Mono", "Liberation Mono", monospace';
+						const noticeLines = wrapBiosLines(biosCtx, bootMenuNotice, boxW - 40, 3);
+						noticeLines.forEach((line, idx) => biosCtx.fillText(line, boxX + 20, boxY + boxH - 64 + idx * 17));
 					}
 
-					biosCtx.fillStyle = '#ffffff';
-					biosCtx.fillText('Select a boot device [1-4, b] or use Up/Down + Enter:', 32, H - 56);
-					biosCtx.fillStyle = '#999999';
-					biosCtx.fillText('Press Esc to continue booting.', 32, H - 34);
+					// Bottom key legend bar
+					biosCtx.fillStyle = '#11161c';
+					biosCtx.fillRect(boxX, boxY + boxH + 10, boxW, 28);
+					biosCtx.strokeStyle = '#2d475e';
+					biosCtx.strokeRect(boxX + 0.5, boxY + boxH + 10.5, boxW - 1, 27);
+					biosCtx.font = '12px "DejaVu Sans Mono", "Liberation Mono", monospace';
+					biosCtx.fillStyle = '#d8e2ea';
+					biosCtx.textAlign = 'center';
+					biosCtx.fillText('Up/Down: Select   Enter: Boot   Esc: Exit', W / 2, boxY + boxH + 18);
 					return;
 				}
 
-				// Clean authentic BIOS splash: pure black screen, crisp white "vibeOS" centered,
-				// minimal white VGA monospace info in top-left and F12 prompt in bottom-left.
-				const engineTag =
-					vm.engine === 'unkernel'
-						? 'unkernel SMP'
-						: vm.engine === 'doswasmx'
-							? 'DosWasmX'
-							: vm.engine === 'vibedos'
-								? 'vibeDOS'
-								: 'v86';
+				// Sleek Dell-style BIOS splash: pure black, top-right F12 Boot Options,
+				// centered geometric vibeOS wordmark with #007db8 accent, and thin horizontal POST bar.
 				biosCtx.font = '13px "DejaVu Sans Mono", "Liberation Mono", monospace';
-				biosCtx.textAlign = 'left';
-				biosCtx.fillStyle = '#cccccc';
-				biosCtx.fillText(`vibeOS BIOS (${engineTag})`, 20, 18);
-				biosCtx.fillStyle = '#888888';
-				biosCtx.fillText(`${cleanVmDisplayName(vm.name)}  |  ${vm.memoryMb} MB Base Memory`, 20, 36);
+				biosCtx.textAlign = 'right';
+				biosCtx.textBaseline = 'top';
+				biosCtx.fillStyle = '#b8c4ce';
+				biosCtx.fillText('F12 Boot Options', W - 24, 20);
 
-				// Crisp white "vibeOS" centered
+				// Centered bold geometric "vibeOS" wordmark with subtle Dell blue accent
+				const markY = H / 2 - 28;
 				biosCtx.textAlign = 'center';
 				biosCtx.textBaseline = 'middle';
+				biosCtx.font = '700 48px "DejaVu Sans", "Liberation Sans", sans-serif';
+				const vibeWidth = biosCtx.measureText('vibe').width;
+				const osWidth = biosCtx.measureText('OS').width;
+				const totalW = vibeWidth + osWidth;
+				const startX = (W - totalW) / 2;
+				biosCtx.textAlign = 'left';
 				biosCtx.fillStyle = '#ffffff';
-				biosCtx.font = '600 46px "DejaVu Sans", "Liberation Sans", sans-serif';
-				biosCtx.fillText('vibeOS', W / 2, H / 2 - 24);
+				biosCtx.fillText('vibe', startX, markY);
+				biosCtx.fillStyle = '#007db8';
+				biosCtx.fillText('OS', startX + vibeWidth, markY);
 
-				// Subtle status/download line only when streaming or on error (wrapped cleanly)
-				biosCtx.font = '13px "DejaVu Sans Mono", "Liberation Mono", monospace';
+				// Sleek thin horizontal Dell-style #007db8 POST progress bar
+				const barW = 248;
+				const barH = 4;
+				const barX = Math.round((W - barW) / 2);
+				const barY = Math.round(H / 2 + 24);
+				biosCtx.fillStyle = '#1b242c';
+				biosCtx.fillRect(barX, barY, barW, barH);
+
+				let progressFrac = 0;
+				if (splashDownloadPct >= 0 && splashDownloadPct < 100) {
+					progressFrac = Math.max(0.04, Math.min(1, splashDownloadPct / 100));
+				} else if (splashStartMs > 0) {
+					const elapsed = Math.max(0, performance.now() - splashStartMs);
+					const linear = Math.min(1, elapsed / SPLASH_DURATION_MS);
+					progressFrac = 0.08 + 0.92 * (1 - Math.pow(1 - linear, 2));
+				} else {
+					progressFrac = 1;
+				}
+				biosCtx.fillStyle = '#007db8';
+				biosCtx.fillRect(barX, barY, Math.round(barW * progressFrac), barH);
+
+				// Only show error or streaming download text cleanly below the progress bar
+				biosCtx.font = '12px "DejaVu Sans Mono", "Liberation Mono", monospace';
+				biosCtx.textAlign = 'center';
 				biosCtx.textBaseline = 'top';
 				if (splashErrorText) {
 					biosCtx.fillStyle = '#ff6b6b';
 					const errLines = wrapBiosLines(biosCtx, splashErrorText, W - 48, 6);
-					errLines.forEach((line, idx) => biosCtx.fillText(line, W / 2, H / 2 + 22 + idx * 18));
+					errLines.forEach((line, idx) => biosCtx.fillText(line, W / 2, barY + 18 + idx * 17));
 				} else if (splashDownloadPct >= 0 && splashDownloadPct < 100) {
-					biosCtx.fillStyle = '#aaaaaa';
+					biosCtx.fillStyle = '#9aa8b4';
 					const statusMsg = splashStatusText || `Loading disk image... ${splashDownloadPct}%`;
 					const statusLines = wrapBiosLines(biosCtx, statusMsg, W - 48, 4);
-					statusLines.forEach((line, idx) => biosCtx.fillText(line, W / 2, H / 2 + 22 + idx * 18));
+					statusLines.forEach((line, idx) => biosCtx.fillText(line, W / 2, barY + 18 + idx * 17));
 				}
-
-				// Bottom-left crisp white VGA monospace prompt
-				biosCtx.textAlign = 'left';
-				biosCtx.textBaseline = 'bottom';
-				biosCtx.fillStyle = '#ffffff';
-				biosCtx.font = '14px "DejaVu Sans Mono", "Liberation Mono", monospace';
-				biosCtx.fillText('Press F12 to select boot device', 20, H - 18);
 			};
 
 			const focusVmDisplay = (): void => {
@@ -1158,6 +1333,15 @@ export function launchVmRuntime(
 
 			const finishSplashWithBlink = (): void => {
 				if (closed || splashPhase === 'hidden' || splashPhase === 'blink') return;
+				stopSplashAnim();
+				if (restoreOverlayActive) {
+					hideRestoreOverlay();
+					splashPhase = 'hidden';
+					biosOverlay.hidden = true;
+					applyDisplayScale();
+					focusVmDisplay();
+					return;
+				}
 				splashPhase = 'blink';
 				renderBiosCanvas();
 				if (splashBlinkTimer) window.clearTimeout(splashBlinkTimer);
@@ -1181,15 +1365,30 @@ export function launchVmRuntime(
 			const startBiosSplash = (): void => {
 				if (splashMinTimer) window.clearTimeout(splashMinTimer);
 				if (splashBlinkTimer) window.clearTimeout(splashBlinkTimer);
+				stopSplashAnim();
+				hideRestoreOverlay();
 				splashPhase = 'splash';
 				splashMinElapsed = false;
 				emulatorReady = false;
 				splashStatusText = '';
 				splashErrorText = '';
 				splashDownloadPct = -1;
+				splashStartMs = performance.now();
 				bootMenuNotice = '';
 				biosOverlay.hidden = false;
 				renderBiosCanvas();
+
+				const stepProgress = (): void => {
+					splashAnimRaf = 0;
+					if (closed || splashPhase !== 'splash') return;
+					renderBiosCanvas();
+					if (performance.now() - splashStartMs < SPLASH_DURATION_MS + 100 || splashDownloadPct >= 0) {
+						splashAnimRaf = window.requestAnimationFrame(stepProgress);
+					}
+				};
+				if (typeof window.requestAnimationFrame === 'function') {
+					splashAnimRaf = window.requestAnimationFrame(stepProgress);
+				}
 
 				splashMinTimer = window.setTimeout(() => {
 					splashMinTimer = 0;
@@ -1207,6 +1406,7 @@ export function launchVmRuntime(
 					window.clearTimeout(splashBlinkTimer);
 					splashBlinkTimer = 0;
 				}
+				stopSplashAnim();
 				splashPhase = 'bootmenu';
 				bootMenuSelectedIndex = 0;
 				bootMenuNotice = '';
@@ -1277,74 +1477,154 @@ export function launchVmRuntime(
 				}
 			};
 
-			// Full-screen VirtualBox-style bottom hover mini-toolbar
+			// Authentic VirtualBox UIMiniToolBar for Full-screen and Seamless (Immersive) Modes
+			let miniToolbarPinned = false;
 			const fsToolbarWrap = document.createElement('div');
+			fsToolbarWrap.className = 'vibebox-mini-toolbar-wrap';
 			fsToolbarWrap.hidden = true;
-			fsToolbarWrap.style.position = 'absolute';
-			fsToolbarWrap.style.left = '0';
-			fsToolbarWrap.style.right = '0';
-			fsToolbarWrap.style.bottom = '0';
-			fsToolbarWrap.style.height = '34px';
-			fsToolbarWrap.style.zIndex = '15';
-			fsToolbarWrap.style.display = 'flex';
-			fsToolbarWrap.style.alignItems = 'flex-end';
-			fsToolbarWrap.style.justifyContent = 'center';
-			fsToolbarWrap.style.pointerEvents = 'auto';
 
 			const fsToolbar = document.createElement('div');
-			fsToolbar.style.display = 'inline-flex';
-			fsToolbar.style.alignItems = 'center';
-			fsToolbar.style.gap = '6px';
-			fsToolbar.style.padding = '3px 10px';
-			fsToolbar.style.background = 'rgba(28, 30, 34, 0.92)';
-			fsToolbar.style.border = '1px solid rgba(255, 255, 255, 0.22)';
-			fsToolbar.style.borderBottom = 'none';
-			fsToolbar.style.borderRadius = '6px 6px 0 0';
-			fsToolbar.style.color = '#f0f2f5';
-			fsToolbar.style.fontSize = '11px';
-			fsToolbar.style.transform = 'translateY(calc(100% - 4px))';
-			fsToolbar.style.transition = 'transform 140ms ease';
+			fsToolbar.className = 'vibebox-mini-toolbar';
 
-			fsToolbarWrap.addEventListener('mouseenter', () => {
-				fsToolbar.style.transform = 'translateY(0)';
-			});
-			fsToolbarWrap.addEventListener('mouseleave', () => {
-				fsToolbar.style.transform = 'translateY(calc(100% - 4px))';
-			});
-
-			const makeFsBtn = (text: string, onClick: () => void): HTMLButtonElement => {
+			const makeMiniBtn = (
+				text: string,
+				title: string,
+				onClick: () => void,
+				extraClass = ''
+			): HTMLButtonElement => {
 				const btn = document.createElement('button');
 				btn.type = 'button';
+				btn.className = extraClass ? `vibebox-mini-btn ${extraClass}` : 'vibebox-mini-btn';
 				btn.textContent = text;
-				btn.style.background = 'rgba(255, 255, 255, 0.1)';
-				btn.style.color = '#ffffff';
-				btn.style.border = '1px solid rgba(255, 255, 255, 0.2)';
-				btn.style.borderRadius = '3px';
-				btn.style.padding = '2px 7px';
-				btn.style.fontSize = '11px';
-				btn.style.cursor = 'pointer';
-				btn.addEventListener('click', onClick);
+				btn.title = title;
+				btn.addEventListener('click', (ev) => {
+					ev.stopPropagation();
+					onClick();
+				});
 				return btn;
 			};
 
+			const syncMiniToolbarPin = (): void => {
+				fsToolbarWrap.classList.toggle('is-pinned', miniToolbarPinned);
+				miniPinBtn.classList.toggle('is-active', miniToolbarPinned);
+				miniPinBtn.textContent = miniToolbarPinned ? 'Unpin' : 'Pin';
+				miniPinBtn.title = miniToolbarPinned
+					? 'Unpin mini-toolbar (auto-hide to 4px lip)'
+					: 'Pin mini-toolbar so it stays visible';
+			};
+
+			const miniPinBtn = makeMiniBtn('Pin', 'Pin mini-toolbar so it stays visible', () => {
+				miniToolbarPinned = !miniToolbarPinned;
+				syncMiniToolbarPin();
+			});
+
 			const fsVmName = document.createElement('span');
+			fsVmName.className = 'vibebox-mini-vm-name';
 			fsVmName.textContent = cleanVmDisplayName(vm.name);
-			fsVmName.style.fontWeight = '600';
-			fsVmName.style.marginRight = '4px';
+
+			const seamlessCompositor = new SeamlessCompositor({
+				tolerance: 30,
+				taskbarHeightPx: 36,
+				mode: 'mask',
+				useFloodFill: true,
+			});
+
+			const syncMiniMaskBtn = (): void => {
+				const isMask = seamlessCompositor.getMode() === 'mask';
+				miniMaskBtn.textContent = isMask ? 'Mask Wallpaper' : 'Full Overlay';
+				miniMaskBtn.classList.toggle('is-active', isMask);
+				miniMaskBtn.title = isMask
+					? 'Wallpaper alpha-punch active (click for solid borderless Full Overlay)'
+					: 'Solid borderless Full Overlay active (click for smart Wallpaper Masking)';
+			};
+
+			const miniMaskBtn = makeMiniBtn(
+				'Mask Wallpaper',
+				'Toggle between smart wallpaper masking and solid borderless overlay',
+				() => {
+					const nextMode = seamlessCompositor.getMode() === 'mask' ? 'full' : 'mask';
+					seamlessCompositor.setMode(nextMode);
+					if (nextMode === 'full') {
+						seamlessCanvas.hidden = true;
+						canvasScreen.style.opacity = '';
+						windowHandle.element.classList.remove('vibebox-seamless-pass-through');
+					}
+					syncMiniMaskBtn();
+					showStatus(
+						nextMode === 'mask'
+							? 'Seamless mode: Wallpaper masking enabled'
+							: 'Seamless mode: Full borderless overlay enabled'
+					);
+				}
+			);
+			syncMiniMaskBtn();
+
+			const miniViewBtn = makeMiniBtn('View', 'Toggle Seamless / Full-screen view', () => {
+				if (seamlessMode) {
+					applySeamlessMode(false);
+					applyFullscreenMode(true);
+				} else {
+					applyFullscreenMode(false);
+					applySeamlessMode(true);
+				}
+			});
+
+			const miniInputBtn = makeMiniBtn('Input', 'Toggle Mouse Integration (Host+I)', () => {
+				toggleMouseIntegration();
+			});
+
+			const miniMachineBtn = makeMiniBtn('Machine', 'Send Ctrl+Alt+Del to guest', () => {
+				void session.sendCtrlAltDel();
+				showStatus('Sent Ctrl+Alt+Del');
+			});
+
+			const miniExitSeamlessBtn = makeMiniBtn(
+				'Exit Seamless (Host+L)',
+				`Exit Seamless Mode (${hostKeyLabel(vm.hostKey)}+L)`,
+				() => toggleSeamlessMode(),
+				'vibebox-mini-btn-accent'
+			);
+
+			const miniFullscreenBtn = makeMiniBtn(
+				'Full-screen (Host+F)',
+				`Switch to Full-screen Mode (${hostKeyLabel(vm.hostKey)}+F)`,
+				() => toggleFullscreenMode()
+			);
+
+			const miniMinimizeBtn = makeMiniBtn('Minimize', 'Minimize virtual machine window', () => {
+				windowHandle.minimize();
+			});
+
+			const miniCloseBtn = makeMiniBtn(
+				'Close',
+				'Close Virtual Machine (Host+Q)',
+				() => openCloseVmDialog(),
+				'vibebox-mini-btn-danger'
+			);
+
+			const syncMiniToolbarButtons = (): void => {
+				miniMaskBtn.hidden = !seamlessMode;
+				miniExitSeamlessBtn.hidden = !seamlessMode;
+				miniFullscreenBtn.textContent = fullscreenMode ? 'Exit Full-screen (Host+F)' : 'Full-screen (Host+F)';
+				miniFullscreenBtn.classList.toggle('vibebox-mini-btn-accent', fullscreenMode);
+				miniViewBtn.title = seamlessMode ? 'Switch to Full-screen Mode' : 'Switch to Seamless Mode';
+			};
 
 			fsToolbar.append(
+				miniPinBtn,
 				fsVmName,
-				makeFsBtn('Exit Full-screen (Host+F)', () => toggleFullscreenMode()),
-				makeFsBtn('Ctrl+Alt+Del', () => {
-					void session.sendCtrlAltDel();
-					showStatus('Sent Ctrl+Alt+Del');
-				}),
-				makeFsBtn('Pause', () => togglePause()),
-				makeFsBtn('Close...', () => openCloseVmDialog())
+				miniViewBtn,
+				miniInputBtn,
+				miniMachineBtn,
+				miniMaskBtn,
+				miniExitSeamlessBtn,
+				miniFullscreenBtn,
+				miniMinimizeBtn,
+				miniCloseBtn
 			);
 			fsToolbarWrap.appendChild(fsToolbar);
 
-			viewport.append(screenEl, biosOverlay, fsToolbarWrap);
+			viewport.append(screenEl, biosOverlay, restoreOverlay, fsToolbarWrap);
 
 			// Keyboard Input Bar (Soft Keyboard)
 			const keybarEl = document.createElement('div');
@@ -1419,7 +1699,7 @@ export function launchVmRuntime(
 
 			// View Modes & Fit-to-Window scaling (works for both VGA canvas, text-mode div, and cross-site runner iframe)
 			const applyDisplayScale = (): void => {
-				const fitToWindow = scaledMode || (autoResizeGuest && scalePercent === 100);
+				const fitToWindow = seamlessMode || scaledMode || (autoResizeGuest && scalePercent === 100);
 				viewport.classList.toggle('vibebox-scaled', fitToWindow);
 
 				if (session.isRemote()) {
@@ -1504,6 +1784,7 @@ export function launchVmRuntime(
 					emulatorReady &&
 					!windowHandle.isMaximized() &&
 					!fullscreenMode &&
+					!seamlessMode &&
 					lastObservedVpW > 0 &&
 					lastObservedVpH > 0 &&
 					(vpW !== lastObservedVpW || vpH !== lastObservedVpH)
@@ -1526,7 +1807,7 @@ export function launchVmRuntime(
 
 			// Adjust Window Size (Host+A): resize host DesktopWindow to fit guest display + chrome
 			const adjustWindowSize = (isAuto = false): void => {
-				if (fullscreenMode) return;
+				if (fullscreenMode || seamlessMode) return;
 				if (isAuto) {
 					if (windowHandle.isMaximized() || userResizedWindow) {
 						applyDisplayScale();
@@ -1587,12 +1868,17 @@ export function launchVmRuntime(
 				const hideChrome = fullscreenMode || seamlessMode;
 				menubar.element.hidden = hideChrome || !vm.showMenubar;
 				statusBar.element.hidden = hideChrome || !vm.showStatusbar;
-				fsToolbarWrap.hidden = !fullscreenMode;
-				fsToolbarWrap.style.display = fullscreenMode ? 'flex' : 'none';
+				const showMiniToolbar = fullscreenMode || seamlessMode;
+				fsToolbarWrap.hidden = !showMiniToolbar;
+				fsToolbarWrap.style.display = showMiniToolbar ? 'flex' : 'none';
+				syncMiniToolbarButtons();
 				applyDisplayScale();
 			};
 
 			const applyFullscreenMode = (enable: boolean): void => {
+				if (enable && seamlessMode) {
+					applySeamlessMode(false);
+				}
 				fullscreenMode = enable;
 				if (fullscreenMode) {
 					if (!windowHandle.isMaximized()) windowHandle.toggleMaximize();
@@ -1641,8 +1927,275 @@ export function launchVmRuntime(
 			};
 			document.addEventListener('fullscreenchange', onDocumentFullscreenChange);
 
+			// Real-time Seamless (Immersive) Mode compositing + click-through hit-testing
+			let savedSeamlessGeometry: {
+				left: string;
+				top: string;
+				width: string;
+				height: string;
+				wasMaximized: boolean;
+			} | null = null;
+			let seamlessRaf = 0;
+			let seamlessLastCompositeMs = 0;
+			let seamlessScratchCanvas: HTMLCanvasElement | null = null;
+			let seamlessScratchCtx: CanvasRenderingContext2D | null = null;
+			const seamlessOutCtx = seamlessCanvas.getContext('2d');
+
+			const findActiveGuestCanvas = (): HTMLCanvasElement | null => {
+				if (canvasScreen.width > 0 && canvasScreen.height > 0 && canvasScreen.style.display !== 'none') {
+					return canvasScreen;
+				}
+				const canvases = screenEl.querySelectorAll('canvas');
+				for (const c of canvases) {
+					if (c === seamlessCanvas) continue;
+					if (c.width > 0 && c.height > 0 && c.style.display !== 'none') {
+						return c;
+					}
+				}
+				return null;
+			};
+
+			const compositeSeamlessFrame = (now: number): void => {
+				if (!seamlessMode || closed) return;
+				seamlessRaf = window.requestAnimationFrame(compositeSeamlessFrame);
+				if (now - seamlessLastCompositeMs < 40) return;
+				seamlessLastCompositeMs = now;
+
+				if (seamlessCompositor.getMode() === 'full' || !seamlessOutCtx) {
+					seamlessCanvas.hidden = true;
+					canvasScreen.style.opacity = '';
+					return;
+				}
+
+				const srcCanvas = findActiveGuestCanvas();
+				if (!srcCanvas) {
+					seamlessCanvas.hidden = true;
+					canvasScreen.style.opacity = '';
+					return;
+				}
+
+				const w = srcCanvas.width;
+				const h = srcCanvas.height;
+				if (w <= 0 || h <= 0) return;
+
+				try {
+					if (!seamlessScratchCanvas) {
+						seamlessScratchCanvas = document.createElement('canvas');
+						seamlessScratchCtx = seamlessScratchCanvas.getContext('2d', { willReadFrequently: true });
+					}
+					if (!seamlessScratchCtx) return;
+
+					if (seamlessScratchCanvas.width !== w || seamlessScratchCanvas.height !== h) {
+						seamlessScratchCanvas.width = w;
+						seamlessScratchCanvas.height = h;
+					}
+					if (seamlessCanvas.width !== w || seamlessCanvas.height !== h) {
+						seamlessCanvas.width = w;
+						seamlessCanvas.height = h;
+					}
+
+					seamlessScratchCtx.clearRect(0, 0, w, h);
+					seamlessScratchCtx.drawImage(srcCanvas, 0, 0, w, h);
+					const imgData = seamlessScratchCtx.getImageData(0, 0, w, h);
+
+					// Scale taskbar preservation height proportionally for hi-res guests.
+					const adaptiveTaskbarPx = Math.max(28, Math.min(44, Math.round(h * 0.06)));
+					seamlessCompositor.setTaskbarHeightPx(adaptiveTaskbarPx);
+					seamlessCompositor.processFrame(imgData.data, w, h);
+
+					seamlessOutCtx.clearRect(0, 0, w, h);
+					seamlessOutCtx.putImageData(imgData, 0, 0);
+					seamlessCanvas.hidden = false;
+					srcCanvas.style.opacity = '0';
+				} catch {
+					// Cross-origin or unreadable canvas: fall back to solid borderless display.
+					seamlessCanvas.hidden = true;
+					srcCanvas.style.opacity = '';
+				}
+			};
+
+			const onSeamlessPointerMove = (ev: PointerEvent): void => {
+				if (!seamlessMode || closed) return;
+				if (childDialogs.hasOpen()) {
+					windowHandle.element.classList.remove('vibebox-seamless-pass-through');
+					return;
+				}
+
+				// Keep the mini-toolbar hover lip responsive at all times.
+				const tbRect = fsToolbarWrap.getBoundingClientRect();
+				if (
+					ev.clientX >= tbRect.left &&
+					ev.clientX <= tbRect.right &&
+					ev.clientY >= tbRect.top &&
+					ev.clientY <= tbRect.bottom
+				) {
+					windowHandle.element.classList.remove('vibebox-seamless-pass-through');
+					return;
+				}
+
+				if (seamlessCompositor.getMode() === 'full' || seamlessCanvas.hidden) {
+					windowHandle.element.classList.remove('vibebox-seamless-pass-through');
+					return;
+				}
+
+				const rect = screenEl.getBoundingClientRect();
+				const opaque = seamlessCompositor.isOpaqueAtClientPoint(ev.clientX, ev.clientY, rect);
+				windowHandle.element.classList.toggle('vibebox-seamless-pass-through', !opaque);
+			};
+
+			const stopSeamlessCompositor = (): void => {
+				if (seamlessRaf) {
+					window.cancelAnimationFrame(seamlessRaf);
+					seamlessRaf = 0;
+				}
+				window.removeEventListener('pointermove', onSeamlessPointerMove);
+				seamlessCanvas.hidden = true;
+				canvasScreen.style.opacity = '';
+				for (const c of screenEl.querySelectorAll('canvas')) {
+					if (c !== seamlessCanvas) c.style.opacity = '';
+				}
+				windowHandle.element.classList.remove('vibebox-seamless-pass-through');
+			};
+
+			const applySeamlessMode = (enable: boolean): void => {
+				if (seamlessMode === enable) return;
+				if (enable && fullscreenMode) {
+					applyFullscreenMode(false);
+				}
+
+				const winEl = windowHandle.element;
+				if (enable) {
+					savedSeamlessGeometry = {
+						left: winEl.style.left,
+						top: winEl.style.top,
+						width: winEl.style.width,
+						height: winEl.style.height,
+						wasMaximized: windowHandle.isMaximized(),
+					};
+					if (savedSeamlessGeometry.wasMaximized) {
+						windowHandle.toggleMaximize();
+					}
+					seamlessMode = true;
+					winEl.classList.add('vibebox-window-seamless');
+					mainWin.element.classList.add('vibebox-seamless-active');
+					viewport.classList.add('vibebox-seamless-active');
+					screenEl.classList.add('vibebox-seamless-active');
+					viewport.style.background = 'transparent';
+					screenEl.style.background = 'transparent';
+
+					seamlessLastCompositeMs = 0;
+					window.addEventListener('pointermove', onSeamlessPointerMove, { passive: true });
+					seamlessRaf = window.requestAnimationFrame(compositeSeamlessFrame);
+
+					showStatus(`Seamless mode enabled (press ${hostKeyLabel(vm.hostKey)}+L to exit)`);
+				} else {
+					seamlessMode = false;
+					stopSeamlessCompositor();
+					winEl.classList.remove('vibebox-window-seamless');
+					mainWin.element.classList.remove('vibebox-seamless-active');
+					viewport.classList.remove('vibebox-seamless-active');
+					screenEl.classList.remove('vibebox-seamless-active');
+					viewport.style.background = '#000000';
+					screenEl.style.background = '#000000';
+
+					if (savedSeamlessGeometry) {
+						winEl.style.left = savedSeamlessGeometry.left;
+						winEl.style.top = savedSeamlessGeometry.top;
+						winEl.style.width = savedSeamlessGeometry.width;
+						winEl.style.height = savedSeamlessGeometry.height;
+						if (savedSeamlessGeometry.wasMaximized && !windowHandle.isMaximized()) {
+							windowHandle.toggleMaximize();
+						}
+						savedSeamlessGeometry = null;
+					}
+					showStatus('Exited seamless mode');
+				}
+				applyChromeVisibility();
+				restoreScreenFocus();
+			};
+
+			// Authentic VirtualBox UIMessageCenter::remindAboutGoingSeamless confirmation dialog
+			const openSeamlessConfirmDialog = (): void => {
+				const hostLabel = hostKeyLabel(vm.hostKey);
+				openRuntimeDialogWindow({
+					title: 'vibeBox - Information',
+					width: 450,
+					height: 215,
+					resizable: false,
+					build: (w) => {
+						const body = document.createElement('div');
+						body.className = 'vibebox-confirm-body';
+
+						const icon = document.createElement('img');
+						icon.className = 'vb-icon vibebox-confirm-icon';
+						icon.src = VBOX_ICON_URL('VirtualBox_32px.png');
+						icon.width = 32;
+						icon.height = 32;
+						icon.alt = '';
+						icon.draggable = false;
+
+						const textCol = document.createElement('div');
+						textCol.className = 'vibebox-confirm-text';
+
+						const msg = document.createElement('p');
+						msg.className = 'vibebox-confirm-msg';
+						msg.textContent =
+							'The virtual machine window will be now switched to Seamless (Immersive) mode.';
+
+						const detail = document.createElement('p');
+						detail.className = 'vibebox-confirm-detail';
+						detail.textContent =
+							`Guest windows and the guest taskbar will merge directly onto your host desktop with live click-through. ` +
+							`You can go back to windowed mode at any time by pressing ${hostLabel}+L or using the floating mini-toolbar.`;
+
+						const suppressLabel = document.createElement('label');
+						suppressLabel.className = 'vqt-checkbox vibebox-suppress-check';
+						const suppressInput = document.createElement('input');
+						suppressInput.type = 'checkbox';
+						suppressLabel.append(suppressInput, document.createTextNode('Do not show this message again'));
+
+						textCol.append(msg, detail, suppressLabel);
+						body.append(icon, textCol);
+
+						const switchBtn = document.createElement('button');
+						switchBtn.type = 'button';
+						switchBtn.className = 'vqt-pushbutton vqt-default';
+						switchBtn.textContent = 'Switch';
+						switchBtn.addEventListener('click', () => {
+							if (suppressInput.checked) {
+								setSeamlessConfirmSkipped(true);
+							}
+							w.close();
+							applySeamlessMode(true);
+						});
+
+						const cancelBtn = document.createElement('button');
+						cancelBtn.type = 'button';
+						cancelBtn.className = 'vqt-pushbutton';
+						cancelBtn.textContent = 'Cancel';
+						cancelBtn.addEventListener('click', () => w.close());
+
+						return {
+							body,
+							footerButtons: [switchBtn, cancelBtn],
+							initialFocus: switchBtn,
+							rootClass: 'vibebox-confirm-window',
+							bodyClass: 'vibebox-dialog-body',
+						};
+					},
+				});
+			};
+
 			const toggleSeamlessMode = (): void => {
-				showStatus('Seamless mode requires Guest Additions');
+				if (seamlessMode) {
+					applySeamlessMode(false);
+					return;
+				}
+				if (isSeamlessConfirmSkipped()) {
+					applySeamlessMode(true);
+					return;
+				}
+				openSeamlessConfirmDialog();
 			};
 
 			const applyScaledMode = (enable: boolean): void => {
@@ -2153,6 +2706,12 @@ export function launchVmRuntime(
 				const latestSnap = snaps.length > 0 ? snaps[snaps.length - 1] : null;
 
 				closeDialogOpen = true;
+				pausedByCloseDialog = false;
+				if (session.isRunning() && !session.isPaused()) {
+					session.pause();
+					pausedByCloseDialog = true;
+					updateWindowTitle();
+				}
 				syncPauseOverlay();
 
 				closeDialogWin = openRuntimeDialogWindow({
@@ -2277,6 +2836,12 @@ export function launchVmRuntime(
 								}
 
 								if (selected === 'acpi') {
+									if (pausedByCloseDialog && session.isPaused()) {
+										pausedByCloseDialog = false;
+										session.resume();
+										updateWindowTitle();
+										syncPauseOverlay();
+									}
 									w.close();
 									triggerAcpiShutdown(true);
 									return;
@@ -2290,6 +2855,7 @@ export function launchVmRuntime(
 									}
 								}
 
+								pausedByCloseDialog = false;
 								allowClose = true;
 								w.close();
 								windowHandle.close();
@@ -2309,6 +2875,11 @@ export function launchVmRuntime(
 							rootClass: 'vibebox-close-window',
 							onCleanup: () => {
 								if (closeDialogWin === w) closeDialogWin = null;
+								if (pausedByCloseDialog && !allowClose && !closed && session.isPaused()) {
+									session.resume();
+									updateWindowTitle();
+								}
+								pausedByCloseDialog = false;
 								if (closeDialogOpen) {
 									closeDialogOpen = false;
 									syncPauseOverlay();
@@ -2683,7 +3254,7 @@ export function launchVmRuntime(
 								accel: 'Host+L',
 								kind: 'check',
 								checked: seamlessMode,
-								sensitive: false,
+								sensitive: true,
 								activate: toggleSeamlessMode,
 							},
 							{
@@ -2696,7 +3267,7 @@ export function launchVmRuntime(
 							{
 								label: '_Adjust Window Size',
 								accel: 'Host+A',
-								sensitive: !fullscreenMode,
+								sensitive: !fullscreenMode && !seamlessMode,
 								activate: adjustWindowSize,
 							},
 							{
@@ -3068,6 +3639,7 @@ export function launchVmRuntime(
 			const isRuntimeActive = (): boolean => {
 				const activeEl = document.activeElement;
 				return (
+					seamlessMode ||
 					document.fullscreenElement === mainWin.element ||
 					windowHandle.element.contains(activeEl) ||
 					windowHandle.element.classList.contains('vo-active')
@@ -3319,8 +3891,20 @@ export function launchVmRuntime(
 
 			// Session lifecycle
 			const startSession = async (cold = false): Promise<void> => {
-				startBiosSplash();
-				showStatus(`Starting ${cleanVmDisplayName(vm.name)}...`);
+				const isRestoringSaved =
+					(!cold &&
+						!vm.bootMenu &&
+						Boolean(vm.stateImageUrl) &&
+						!vibeBoxStore.isSavedStateDiscarded(vmId)) ||
+					Boolean(pendingRestoreBytes);
+				const savedPreviewSrc = isRestoringSaved ? resolveSavedPreviewUrl() : null;
+				if (isRestoringSaved && savedPreviewSrc) {
+					showRestoreOverlay(savedPreviewSrc);
+					showStatus(`Restoring ${cleanVmDisplayName(vm.name)}...`);
+				} else {
+					startBiosSplash();
+					showStatus(`Starting ${cleanVmDisplayName(vm.name)}...`);
+				}
 				requestAnimationFrame(() => {
 					if (!closed) focusVmDisplay();
 				});
@@ -3332,7 +3916,12 @@ export function launchVmRuntime(
 							const pct = Math.round(fraction * 100);
 							splashDownloadPct = pct;
 							splashStatusText = pct > 0 ? `${label} (${pct}%)` : label;
-							if (splashPhase === 'splash') renderBiosCanvas();
+							if (restoreOverlayActive) {
+								restoreBarFill.style.width = `${Math.max(8, Math.min(100, pct))}%`;
+								restoreSubEl.textContent = splashStatusText;
+							} else if (splashPhase === 'splash') {
+								renderBiosCanvas();
+							}
 							showStatus(splashStatusText);
 						},
 						onReady: () => {
@@ -3343,31 +3932,45 @@ export function launchVmRuntime(
 								const bytesToRestore = pendingRestoreBytes.slice(0);
 								pendingRestoreBytes = null;
 								showStatus('Restoring saved state...');
+								if (restoreOverlayActive) {
+									restoreBarFill.style.width = '90%';
+									restoreSubEl.textContent = 'Restoring saved state...';
+								}
 								void session
 									.restoreState(bytesToRestore)
 									.then(() => {
-										if (!closed) showStatus('Running');
+										if (!closed) {
+											showStatus('Running');
+											maybeDismissSplash();
+										}
 									})
 									.catch((err) => {
 										if (!closed) {
 											showStatus(`Restore failed: ${err instanceof Error ? err.message : String(err)}`);
+											maybeDismissSplash();
 										}
 									});
 							} else {
 								showStatus('Running');
+								maybeDismissSplash();
 							}
 							updateWindowTitle();
 							syncPauseOverlay();
 							syncLeds();
 							if (!scaledMode && autoResizeGuest) adjustWindowSize(true);
 							applyDisplayScale();
-							maybeDismissSplash();
 							focusVmDisplay();
 						},
 						onError: (msg) => {
 							if (closed) return;
 							splashErrorText = `Boot error: ${msg}`;
-							if (splashPhase === 'splash') renderBiosCanvas();
+							if (restoreOverlayActive) {
+								hideRestoreOverlay();
+								biosOverlay.hidden = false;
+								renderBiosCanvas();
+							} else if (splashPhase === 'splash') {
+								renderBiosCanvas();
+							}
 							showStatus(`Error: ${msg}`);
 							updateWindowTitle();
 						},
@@ -3461,6 +4064,11 @@ export function launchVmRuntime(
 				closed = true;
 				hostKeyHeld = false;
 				hostKeyComboUsed = false;
+				if (seamlessMode) {
+					seamlessMode = false;
+					stopSeamlessCompositor();
+					windowHandle.element.classList.remove('vibebox-window-seamless');
+				}
 				releasePointerLock();
 				if (document.fullscreenElement === mainWin.element && document.exitFullscreen) {
 					void document.exitFullscreen().catch(() => {});
@@ -3475,6 +4083,7 @@ export function launchVmRuntime(
 				window.clearInterval(previewInterval);
 				if (splashMinTimer) window.clearTimeout(splashMinTimer);
 				if (splashBlinkTimer) window.clearTimeout(splashBlinkTimer);
+				stopSplashAnim();
 				for (const item of leds.values()) {
 					if (item.timer) window.clearTimeout(item.timer);
 				}
