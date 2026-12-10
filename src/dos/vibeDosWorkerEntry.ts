@@ -39,13 +39,15 @@ export const DISK_SYNC_CTRL_CHUNK = 2; // requested chunk index
 export const DISK_SYNC_CTRL_INTS = 8;
 
 const DEFAULT_CYCLES_PER_SLICE = 4_000_000;
-const CHUNK_CYCLES = 25_000;
-const MAX_SLICE_BUDGET_MS = 14;
-const TARGET_SLICE_MS = 16;
+const CHUNK_CYCLES = 20_000;
+const MAX_SLICE_BUDGET_MS = 5;
+const FRAME_PUBLISH_INTERVAL_MS = 12;
+const TEXT_BLINK_INTERVAL_MS = 250;
+const HALT_SLEEP_FAST_MS = 4;
+const HALT_SLEEP_IDLE_MS = 8;
+const MAX_CONSECUTIVE_IMMEDIATE_SLICES = 4;
 const DEFAULT_MAX_CACHED_CHUNKS = 256;
 const DISK_SYNC_WAIT_TIMEOUT_MS = 30_000;
-const VIBEDOS_MOUSE_UNACCEL_STEP = 3;
-const VIBEDOS_MOUSE_MAX_STEPS = 24;
 const SANDBOXP_MOUSE_OFFSET = 0x02320008;
 const SANDBOXP_MOUSE_BUFFER_SIZE = 9;
 
@@ -380,6 +382,7 @@ export type VibeDosWorkerHostMessage =
 		diskBytes?: Uint8Array | null;
 		bootDrive: number;
 		cpuCount?: number;
+		memoryMb?: number;
 		fdaBytes?: Uint8Array | null;
 		hdaBytes?: Uint8Array | null;
 		hdaRemote?: VibeDosRemoteDiskConfig | null;
@@ -393,7 +396,8 @@ export type VibeDosWorkerHostMessage =
 	| { type: 'disk-chunk-prefetch'; chunkIndex: number; data: Uint8Array }
 	| { type: 'key'; scancode: number; ascii?: number; hardware?: boolean }
 	| { type: 'wake' }
-	| { type: 'mouse'; x: number; y: number; buttons: number }
+	| { type: 'frame-ack' }
+	| { type: 'mouse'; x: number; y: number; buttons: number; sync?: boolean }
 	| { type: 'pause' }
 	| { type: 'resume' }
 	| { type: 'reset' }
@@ -448,6 +452,7 @@ export class VibeDosDedicatedWorker {
 	private lastDiskBytes: Uint8Array | null = null;
 	private lastBootDrive = 0x00;
 	private lastCpuCount = 2;
+	private lastMemoryMb: number | undefined;
 	private lastFdaBytes: Uint8Array | null = null;
 	private lastHdaBytes: Uint8Array | null = null;
 	private lastHdaRemote: VibeDosRemoteDiskConfig | null = null;
@@ -458,6 +463,7 @@ export class VibeDosDedicatedWorker {
 	private loopTimer: ReturnType<typeof setTimeout> | null = null;
 	private sliceChannel: MessageChannel | null = null;
 	private immediateSlicePending = false;
+	private consecutiveImmediateSlices = 0;
 	private inSlice = false;
 	private running = false;
 	private paused = false;
@@ -465,10 +471,22 @@ export class VibeDosDedicatedWorker {
 	private lastMouseX: number | null = null;
 	private lastMouseY: number | null = null;
 	private lastMouseButtons = 0;
+	private lastAuxReportingEpoch = 0;
+	private lastSerialInitEpoch = 0;
+	private lastMouseScreenW = 0;
+	private lastMouseScreenH = 0;
 	private sandboXpMouseActive = false;
 	private instructionCount = 0;
 	private cpuUserMicros = 0;
 	private cpuSysMicros = 0;
+	private lastFramePublishMs = 0;
+	private lastPublishedWidth = 0;
+	private lastPublishedHeight = 0;
+	private lastPublishedMode = -1;
+	private frameInFlight = false;
+	private pendingFrameFlush = false;
+	private lastAotIdleKey = '';
+	private aotIdleWarmups = 0;
 
 	private readonly post: (msg: VibeDosWorkerOutMessage, transfer?: Transferable[]) => void;
 
@@ -515,6 +533,15 @@ export class VibeDosDedicatedWorker {
 				return;
 			}
 
+			case 'frame-ack': {
+				this.frameInFlight = false;
+				if (this.pendingFrameFlush && this.running && !this.paused && !this.inSlice) {
+					this.pendingFrameFlush = false;
+					this.maybePublishVideoFrame(performance.now(), true, Boolean(this.machine?.cpu.halted), false, 0);
+				}
+				return;
+			}
+
 			case 'mouse': {
 				if (!this.machine) {
 					if (this.legacyRuntime) {
@@ -522,7 +549,7 @@ export class VibeDosDedicatedWorker {
 					}
 					return;
 				}
-				this.applyMouseInput(msg.x, msg.y, msg.buttons & 0x07);
+				this.applyMouseInput(msg.x, msg.y, msg.buttons & 0x07, Boolean('sync' in msg && msg.sync));
 				this.wakeNow();
 				return;
 			}
@@ -556,6 +583,7 @@ export class VibeDosDedicatedWorker {
 					diskBytes: this.lastDiskBytes,
 					bootDrive: this.lastBootDrive,
 					cpuCount: this.lastCpuCount,
+					memoryMb: this.lastMemoryMb,
 					fdaBytes: this.lastFdaBytes,
 					hdaBytes: this.lastHdaBytes,
 					hdaRemote: this.lastHdaRemote,
@@ -570,6 +598,12 @@ export class VibeDosDedicatedWorker {
 
 			case 'stop': {
 				this.clearLoop();
+				if (this.sliceChannel) {
+					this.sliceChannel.port1.onmessage = null;
+					this.sliceChannel.port1.close();
+					this.sliceChannel.port2.close();
+					this.sliceChannel = null;
+				}
 				this.wispNet?.close();
 				this.wispNet = null;
 				this.running = false;
@@ -617,6 +651,7 @@ export class VibeDosDedicatedWorker {
 		this.lastBootDrive = msg.bootDrive;
 		const cpuCount = Math.max(1, Math.min(8, Math.floor(msg.cpuCount ?? 2)));
 		this.lastCpuCount = cpuCount;
+		this.lastMemoryMb = msg.memoryMb;
 		this.lastFdaBytes = msg.fdaBytes ?? null;
 		this.lastHdaBytes = msg.hdaBytes ?? null;
 		this.lastHdaRemote = msg.hdaRemote ?? null;
@@ -631,25 +666,29 @@ export class VibeDosDedicatedWorker {
 		this.fbBuffer = msg.fbBuffer;
 
 		try {
-			let ramBuf: SharedArrayBuffer | ArrayBuffer;
 			let ctrlBuf: SharedArrayBuffer | ArrayBuffer;
 			let videoBuf: SharedArrayBuffer | ArrayBuffer;
 
-			if (msg.memoryBuffer && msg.controlBuffer && msg.fbBuffer) {
-				ramBuf = msg.memoryBuffer;
+			if (msg.controlBuffer && msg.fbBuffer) {
 				ctrlBuf = msg.controlBuffer;
 				videoBuf = msg.fbBuffer;
 			} else {
 				const allocated = createVibeDosBuffers(false);
-				ramBuf = msg.memoryBuffer ?? allocated.ramBuffer;
 				ctrlBuf = msg.controlBuffer ?? allocated.controlBuffer;
 				videoBuf = msg.fbBuffer ?? allocated.videoBuffer;
 			}
 
-			// Clear RAM so a warm reset into an existing shared buffer starts clean.
-			new Uint8Array(ramBuf).fill(0);
-
-			const machine = new VibeDosMachine({ memoryBuffer: ramBuf, cpuCount });
+			let machine: VibeDosMachine;
+			if (msg.memoryBuffer) {
+				// Clear RAM so a warm reset into an existing shared buffer starts clean.
+				new Uint8Array(msg.memoryBuffer).fill(0);
+				machine = new VibeDosMachine({ memoryBuffer: msg.memoryBuffer, cpuCount });
+			} else {
+				// Allocate a worker-private WebAssembly.Memory so DosWasmJit runs with inlineMem=true.
+				const defaultMb = this.lastHdaBytes || this.lastHdaRemote ? 64 : 16;
+				const memoryMb = msg.memoryMb ?? defaultMb;
+				machine = new VibeDosMachine({ memoryMb, cpuCount });
+			}
 			if (this.lastFdaBytes) {
 				machine.attachDiskImage(0x00, this.lastFdaBytes, false);
 			}
@@ -702,7 +741,10 @@ export class VibeDosDedicatedWorker {
 					machine.restoreState(new Uint8Array(msg.stateBytes));
 				} catch {
 					// Fall back cleanly to the cold-booted machine if snapshot restore fails.
+					machine.cpu.jit.aotCompileReachable(machine.cpu, { maxBlocks: 64, maxTimeMs: 8 });
 				}
+			} else {
+				machine.cpu.jit.aotCompileReachable(machine.cpu, { maxBlocks: 64, maxTimeMs: 8 });
 			}
 
 			const bridge = new SharedControlBridge(ctrlBuf, videoBuf);
@@ -716,14 +758,26 @@ export class VibeDosDedicatedWorker {
 			this.lastMouseX = null;
 			this.lastMouseY = null;
 			this.lastMouseButtons = 0;
+			this.lastAuxReportingEpoch = machine.memory.getAuxReportingEpoch();
+			this.lastSerialInitEpoch = machine.serialMouse.getInitEpoch();
+			this.lastMouseScreenW = 0;
+			this.lastMouseScreenH = 0;
 			this.sandboXpMouseActive = false;
 			this.instructionCount = 0;
 			this.cpuUserMicros = 0;
 			this.cpuSysMicros = 0;
+			this.frameInFlight = false;
+			this.pendingFrameFlush = false;
+			this.lastAotIdleKey = '';
+			this.aotIdleWarmups = 0;
 			this.storeTelemetry();
 
 			const initialFrame = machine.getVideoFrame(bridge.isShared ? bridge.videoBytes : undefined);
-			const seq = bridge.publishFrame(initialFrame);
+			const seq = bridge.publishFrame(initialFrame, 0, initialFrame.height);
+			this.lastFramePublishMs = performance.now();
+			this.lastPublishedWidth = initialFrame.width;
+			this.lastPublishedHeight = initialFrame.height;
+			this.lastPublishedMode = initialFrame.mode;
 			bridge.setState(WORKER_STATE_RUNNING, 0);
 
 			this.running = true;
@@ -738,6 +792,7 @@ export class VibeDosDedicatedWorker {
 			});
 
 			if (!bridge.isShared) {
+				this.frameInFlight = true;
 				this.postTransferableFrame(seq, initialFrame, false, false, 0);
 			}
 
@@ -748,7 +803,7 @@ export class VibeDosDedicatedWorker {
 		}
 	}
 
-	private applyMouseInput(x: number, y: number, buttons: number): void {
+	private applyMouseInput(x: number, y: number, buttons: number, forceSync = false): void {
 		const machine = this.machine;
 		if (!machine) return;
 		const tx = Math.round(x);
@@ -771,56 +826,42 @@ export class VibeDosDedicatedWorker {
 			return;
 		}
 
-		if (this.lastMouseX === null || this.lastMouseY === null) {
+		const screen = machine.getScreenSize();
+		const auxEpoch = machine.memory.getAuxReportingEpoch();
+		const serialEpoch = machine.serialMouse.getInitEpoch();
+		const driverReinitialized =
+			auxEpoch !== this.lastAuxReportingEpoch ||
+			serialEpoch !== this.lastSerialInitEpoch;
+		const screenResized =
+			this.lastMouseScreenW !== 0 &&
+			(screen.width !== this.lastMouseScreenW || screen.height !== this.lastMouseScreenH);
+
+		this.lastAuxReportingEpoch = auxEpoch;
+		this.lastSerialInitEpoch = serialEpoch;
+		this.lastMouseScreenW = screen.width;
+		this.lastMouseScreenH = screen.height;
+
+		const isFirstSync = this.lastMouseX === null || this.lastMouseY === null;
+		const notDragging = this.lastMouseButtons === 0;
+		if ((isFirstSync || forceSync || driverReinitialized || screenResized) && notDragging) {
+			machine.homeAndSyncMouse(tx, ty, mask);
 			this.lastMouseX = tx;
 			this.lastMouseY = ty;
 			this.lastMouseButtons = mask;
-			machine.setMouseState(tx, ty, mask);
 			return;
 		}
 
-		const prevButtons = this.lastMouseButtons;
-		let curX = this.lastMouseX;
-		let curY = this.lastMouseY;
-		const totalDx = tx - curX;
-		const totalDy = ty - curY;
-
-		if (totalDx === 0 && totalDy === 0) {
-			if (mask !== prevButtons) {
-				this.lastMouseButtons = mask;
-				machine.setMouseState(tx, ty, mask);
-			}
+		if (
+			this.lastMouseX === tx &&
+			this.lastMouseY === ty &&
+			mask === this.lastMouseButtons
+		) {
 			return;
 		}
 
-		// Micro-step deltas into <= 3px packets so Windows 1.01/95/98/XP PS/2 and Serial mouse drivers
-		// never trigger ballistic acceleration overshoot or 8-bit serial delta overflow.
-		let steps = 0;
-		while ((curX !== tx || curY !== ty) && steps < VIBEDOS_MOUSE_MAX_STEPS - 1) {
-			const remX = tx - curX;
-			const remY = ty - curY;
-			const stepX =
-				remX > VIBEDOS_MOUSE_UNACCEL_STEP
-					? VIBEDOS_MOUSE_UNACCEL_STEP
-					: remX < -VIBEDOS_MOUSE_UNACCEL_STEP
-						? -VIBEDOS_MOUSE_UNACCEL_STEP
-						: remX;
-			const stepY =
-				remY > VIBEDOS_MOUSE_UNACCEL_STEP
-					? VIBEDOS_MOUSE_UNACCEL_STEP
-					: remY < -VIBEDOS_MOUSE_UNACCEL_STEP
-						? -VIBEDOS_MOUSE_UNACCEL_STEP
-						: remY;
-			curX += stepX;
-			curY += stepY;
-			steps++;
-			const isFinal = curX === tx && curY === ty;
-			machine.setMouseState(curX, curY, isFinal ? mask : prevButtons);
-		}
-
-		if (curX !== tx || curY !== ty) {
-			machine.setMouseState(tx, ty, mask);
-		}
+		// PS/2 and Serial mouse devices split arbitrary deltas into <= 3px acceleration-safe
+		// micro-packets internally with no step cap, applying button edges on the final packet.
+		machine.setMouseState(tx, ty, mask);
 		this.lastMouseX = tx;
 		this.lastMouseY = ty;
 		this.lastMouseButtons = mask;
@@ -935,7 +976,63 @@ export class VibeDosDedicatedWorker {
 	private wakeNow(): void {
 		if (!this.running || this.paused || !this.machine || !this.bridge || this.inSlice) return;
 		this.clearLoop();
-		this.runSlice();
+		// Schedule on MessageChannel (zero timer clamp) so bursts of queued input messages
+		// are all drained before the next CPU slice starts.
+		this.scheduleNextSlice(0);
+	}
+
+	private maybePublishVideoFrame(
+		now: number,
+		force: boolean,
+		halted: boolean,
+		terminated: boolean,
+		exitCode: number
+	): void {
+		const machine = this.machine;
+		const bridge = this.bridge;
+		if (!machine || !bridge) return;
+
+		const elapsedSinceFrame = now - this.lastFramePublishMs;
+		const isTextMode = !machine.svga.isEnabled() && machine.vga.isTextMode();
+		const textBlinkDue = isTextMode && elapsedSinceFrame >= TEXT_BLINK_INTERVAL_MS;
+		const screen = machine.getScreenSize();
+		const currentMode = machine.svga.isEnabled()
+			? 0x100 | (machine.svga.getMode().bpp & 0xff)
+			: machine.vga.mode;
+		const modeChanged =
+			screen.width !== this.lastPublishedWidth ||
+			screen.height !== this.lastPublishedHeight ||
+			currentMode !== this.lastPublishedMode;
+
+		if (!force && !modeChanged && !textBlinkDue && !machine.isVideoDirty()) {
+			return;
+		}
+		if (!force && !modeChanged && !halted && !terminated && elapsedSinceFrame < FRAME_PUBLISH_INTERVAL_MS) {
+			return;
+		}
+		if (!bridge.isShared && this.frameInFlight && !terminated) {
+			this.pendingFrameFlush = true;
+			return;
+		}
+
+		const forceFull = force || modeChanged || textBlinkDue || !bridge.isShared;
+		const rendered = machine.renderDirtyFrame(
+			bridge.isShared ? bridge.videoBytes : undefined,
+			forceFull
+		);
+		if (!rendered) return;
+
+		const seq = bridge.publishFrame(rendered.frame, rendered.dirtyY0, rendered.dirtyY1);
+		this.lastFramePublishMs = now;
+		this.lastPublishedWidth = rendered.frame.width;
+		this.lastPublishedHeight = rendered.frame.height;
+		this.lastPublishedMode = rendered.frame.mode;
+
+		if (!bridge.isShared) {
+			this.frameInFlight = true;
+			this.pendingFrameFlush = false;
+			this.postTransferableFrame(seq, rendered.frame, halted, terminated, exitCode);
+		}
 	}
 
 	private runSlice(): void {
@@ -967,17 +1064,12 @@ export class VibeDosDedicatedWorker {
 			this.instructionCount += executed;
 			const tStep = performance.now();
 
-			const frame = this.machine.getVideoFrame(this.bridge.isShared ? this.bridge.videoBytes : undefined);
-			const seq = this.bridge.publishFrame(frame);
+			this.maybePublishVideoFrame(tStep, false, halted, terminated, exitCode);
 			const tEnd = performance.now();
 
 			this.cpuUserMicros += Math.max(0, Math.round((tStep - t0) * 1000));
 			this.cpuSysMicros += Math.max(0, Math.round((tEnd - tStep) * 1000));
 			this.storeTelemetry();
-
-			if (!this.bridge.isShared) {
-				this.postTransferableFrame(seq, frame, halted, terminated, exitCode);
-			}
 
 			if (terminated) {
 				this.running = false;
@@ -993,9 +1085,26 @@ export class VibeDosDedicatedWorker {
 
 			this.bridge.setState(halted ? WORKER_STATE_HALTED : WORKER_STATE_RUNNING);
 
-			const elapsed = tEnd - t0;
-			const delay = elapsed >= TARGET_SLICE_MS ? 0 : Math.max(0, Math.floor(TARGET_SLICE_MS - elapsed));
-			this.scheduleNextSlice(delay);
+			if (!halted) {
+				// Yield via MessageChannel (zero 4ms timer clamp) while actively executing
+				// so incoming input messages are serviced within MAX_SLICE_BUDGET_MS.
+				this.scheduleNextSlice(0);
+			} else {
+				if (this.aotIdleWarmups < 8) {
+					const cpu = this.machine.cpu;
+					const idleKey = `${cpu.mmu.cr0 >>> 0}:${cpu.mmu.cr3 >>> 0}:${cpu.eip >>> 0}`;
+					if (idleKey !== this.lastAotIdleKey) {
+						this.lastAotIdleKey = idleKey;
+						this.aotIdleWarmups++;
+						cpu.jit.aotCompileReachable(cpu, { maxBlocks: 64, maxTimeMs: 4 });
+					}
+				}
+				const ch0Reload = this.machine.memory.pit.channels[0].reload;
+				const haltDelay = ch0Reload > 0 && ch0Reload < 20_000
+					? HALT_SLEEP_FAST_MS
+					: HALT_SLEEP_IDLE_MS;
+				this.scheduleNextSlice(haltDelay);
+			}
 		} finally {
 			this.inSlice = false;
 		}
@@ -1003,7 +1112,11 @@ export class VibeDosDedicatedWorker {
 
 	private scheduleNextSlice(delayMs: number): void {
 		if (this.loopTimer !== null || this.immediateSlicePending || !this.running || this.paused) return;
-		if (delayMs <= 0 && typeof MessageChannel !== 'undefined') {
+		if (
+			delayMs <= 0 &&
+			typeof MessageChannel !== 'undefined' &&
+			this.consecutiveImmediateSlices < MAX_CONSECUTIVE_IMMEDIATE_SLICES
+		) {
 			if (!this.sliceChannel) {
 				this.sliceChannel = new MessageChannel();
 				this.sliceChannel.port1.onmessage = () => {
@@ -1012,10 +1125,12 @@ export class VibeDosDedicatedWorker {
 					this.runSlice();
 				};
 			}
+			this.consecutiveImmediateSlices++;
 			this.immediateSlicePending = true;
 			this.sliceChannel.port2.postMessage(0);
 			return;
 		}
+		this.consecutiveImmediateSlices = 0;
 		this.loopTimer = setTimeout(() => this.runSlice(), Math.max(0, delayMs));
 	}
 

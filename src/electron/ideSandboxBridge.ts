@@ -3,8 +3,9 @@
 // and bridges filesystem, window, terminal, browser, and portal RPCs over a MessagePort.
 import { launchApplication } from '../dom/appRegistry';
 import * as fsPromises from '../dom/fsPromises';
-import { getKernel } from '../dom/kernel';
+import { getKernel, KERNEL_HOME, KERNEL_SHELL, type KernelProcess } from '../dom/kernel';
 import { openShellTerminal } from '../dom/terminal';
+import { registerTerminalPort, TerminalPtyPort } from '../dom/terminalPty';
 import { assetUrl, type DesktopAPI, type DesktopWindow } from '../dom/types';
 import {
 	registerPortalDesktopApi,
@@ -47,11 +48,22 @@ export interface IdeRpcResponse {
 	};
 }
 
-export interface IdeHostEvent {
-	event: 'window-state-changed';
-	maximized: boolean;
-	focused: boolean;
-}
+export type IdeHostEvent =
+	| {
+			event: 'window-state-changed';
+			maximized: boolean;
+			focused: boolean;
+	  }
+	| {
+			event: 'pty-data';
+			ptyId: number;
+			data: string;
+	  }
+	| {
+			event: 'pty-exit';
+			ptyId: number;
+			exitCode: number;
+	  };
 
 export interface IdeRunnerInitPayload {
 	type: 'vibeos-ide-runner-init';
@@ -144,8 +156,39 @@ interface RemoteDragSession {
 	dragging: boolean;
 }
 
+interface HostPtySession {
+	ptyId: number;
+	process: KernelProcess | null;
+	transport: TerminalPtyPort | null;
+	releaseTransport: (() => void) | null;
+	exited: boolean;
+}
+
 interface HostWindowRpcState {
 	dragSession: RemoteDragSession | null;
+	ptySessions: Map<number, HostPtySession>;
+	nextPtyId: number;
+	postEvent: (ev: IdeHostEvent) => void;
+}
+
+function shutdownHostPtySession(rpcState: HostWindowRpcState, ptyId: number, notifyExit = false): void {
+	const session = rpcState.ptySessions.get(ptyId);
+	if (!session) return;
+	rpcState.ptySessions.delete(ptyId);
+	if (session.exited) return;
+	session.exited = true;
+	session.releaseTransport?.();
+	session.releaseTransport = null;
+	session.transport = null;
+	try {
+		session.process?.kill();
+	} catch {
+		// Ignore kill errors on already-exited processes.
+	}
+	session.process = null;
+	if (notifyExit) {
+		rpcState.postEvent({ event: 'pty-exit', ptyId, exitCode: 0 });
+	}
 }
 
 async function handleRpcMethod(
@@ -266,6 +309,159 @@ async function handleRpcMethod(
 					exitCode: res.exitCode,
 				},
 			};
+		}
+
+		case 'pty:spawn': {
+			const executable =
+				typeof params.executable === 'string' && params.executable.trim()
+					? params.executable.trim()
+					: KERNEL_SHELL;
+			const args = Array.isArray(params.args) ? params.args.map((a) => String(a)) : [];
+			let cwd = typeof params.cwd === 'string' && params.cwd.trim() ? params.cwd.trim() : KERNEL_HOME;
+			const cols = typeof params.cols === 'number' && params.cols > 0 ? Math.floor(params.cols) : 80;
+			const rows = typeof params.rows === 'number' && params.rows > 0 ? Math.floor(params.rows) : 24;
+
+			const kernel = await getKernel();
+			let proc: KernelProcess;
+			try {
+				proc = await kernel.spawn(executable, args, {
+					cwd,
+					pty: { cols, rows },
+				});
+			} catch {
+				cwd = KERNEL_HOME;
+				proc = await kernel.spawn(KERNEL_SHELL, [], {
+					cwd: KERNEL_HOME,
+					pty: { cols, rows },
+				});
+			}
+
+			const ptyId = rpcState.nextPtyId++;
+			const session: HostPtySession = {
+				ptyId,
+				process: proc,
+				transport: null,
+				releaseTransport: null,
+				exited: false,
+			};
+			rpcState.ptySessions.set(ptyId, session);
+
+			const streamDecoder = new TextDecoder();
+			const emitChunk = (chunk: string): void => {
+				if (!chunk || session.exited) return;
+				rpcState.postEvent({ event: 'pty-data', ptyId, data: chunk });
+			};
+
+			const master = proc.master;
+			if (master) {
+				const transport = new TerminalPtyPort(
+					{
+						write: (bytes) => master.masterWrite(bytes),
+						resize: (size) => master.resize(size.columns, size.rows),
+						output: (bytes) => emitChunk(streamDecoder.decode(bytes, { stream: true })),
+						error: (error) => emitChunk(`\r\n[Terminal transport error: ${String(error)}]\r\n`),
+					},
+					{ columns: cols, rows, pixelWidth: 0, pixelHeight: 0 }
+				);
+				session.transport = transport;
+				session.releaseTransport = registerTerminalPort(proc.pid, transport);
+				master.onMasterData((bytes) => {
+					emitChunk(streamDecoder.decode(bytes, { stream: true }));
+				});
+			} else {
+				const pump = async (stream: ReadableStream<Uint8Array>): Promise<void> => {
+					const reader = stream.getReader();
+					const dec = new TextDecoder();
+					try {
+						for (;;) {
+							const { done, value } = await reader.read();
+							if (done) break;
+							if (value?.length) {
+								emitChunk(dec.decode(value, { stream: true }).replace(/\r?\n/g, '\r\n'));
+							}
+						}
+					} catch {
+						// Ignore stream close errors.
+					}
+				};
+				void pump(proc.stdout);
+				void pump(proc.stderr);
+			}
+
+			void proc.exit
+				.then((code) => {
+					if (session.exited) return;
+					session.exited = true;
+					session.releaseTransport?.();
+					session.releaseTransport = null;
+					session.transport = null;
+					session.process = null;
+					rpcState.ptySessions.delete(ptyId);
+					rpcState.postEvent({ event: 'pty-exit', ptyId, exitCode: typeof code === 'number' ? code : 0 });
+				})
+				.catch(() => {
+					if (session.exited) return;
+					session.exited = true;
+					session.releaseTransport?.();
+					session.releaseTransport = null;
+					session.transport = null;
+					session.process = null;
+					rpcState.ptySessions.delete(ptyId);
+					rpcState.postEvent({ event: 'pty-exit', ptyId, exitCode: 1 });
+				});
+
+			return {
+				result: {
+					ptyId,
+					pid: proc.pid,
+					cwd,
+				},
+			};
+		}
+
+		case 'pty:write': {
+			const ptyId = Number(params.ptyId);
+			const session = rpcState.ptySessions.get(ptyId);
+			if (!session || session.exited) return { result: null };
+			const raw = params.data;
+			const bytes =
+				raw instanceof Uint8Array
+					? raw
+					: typeof raw === 'string'
+						? new TextEncoder().encode(raw)
+						: null;
+			if (!bytes || bytes.byteLength === 0) return { result: null };
+			if (session.transport) {
+				session.transport.write(bytes);
+			} else if (session.process) {
+				void session.process.stdin.write(bytes).catch(() => {});
+			}
+			return { result: null };
+		}
+
+		case 'pty:resize': {
+			const ptyId = Number(params.ptyId);
+			const session = rpcState.ptySessions.get(ptyId);
+			if (!session || session.exited) return { result: null };
+			const cols = typeof params.cols === 'number' && params.cols > 0 ? Math.floor(params.cols) : 80;
+			const rows = typeof params.rows === 'number' && params.rows > 0 ? Math.floor(params.rows) : 24;
+			const pixelWidth = typeof params.pixelWidth === 'number' ? Math.floor(params.pixelWidth) : 0;
+			const pixelHeight = typeof params.pixelHeight === 'number' ? Math.floor(params.pixelHeight) : 0;
+			session.transport?.resize({ columns: cols, rows, pixelWidth, pixelHeight });
+			return { result: null };
+		}
+
+		case 'pty:kill': {
+			const ptyId = Number(params.ptyId);
+			const signal = typeof params.signal === 'string' ? params.signal : '';
+			const session = rpcState.ptySessions.get(ptyId);
+			if (!session || session.exited) return { result: null };
+			if (signal === 'SIGINT') {
+				session.transport?.write(new Uint8Array([3]));
+			} else {
+				shutdownHostPtySession(rpcState, ptyId, true);
+			}
+			return { result: null };
 		}
 
 		case 'window:setTitle': {
@@ -472,16 +668,34 @@ export function launchIsolatedIde(
 			iframe.setAttribute('allow', 'clipboard-read; clipboard-write; fullscreen');
 
 			const channel = new MessageChannel();
-			const rpcState: HostWindowRpcState = { dragSession: null };
 			let stopStateWatch: (() => void) | null = null;
 			let closed = false;
 			let connected = false;
 			let helloTimer = 0;
 
+			const postHostEvent = (payload: IdeHostEvent): void => {
+				if (closed || !connected) return;
+				try {
+					channel.port1.postMessage(payload);
+				} catch {
+					// Ignore closed port.
+				}
+			};
+
+			const rpcState: HostWindowRpcState = {
+				dragSession: null,
+				ptySessions: new Map<number, HostPtySession>(),
+				nextPtyId: 1,
+				postEvent: postHostEvent,
+			};
+
 			const cleanup = (): void => {
 				if (closed) return;
 				closed = true;
 				rpcState.dragSession = null;
+				for (const ptyId of [...rpcState.ptySessions.keys()]) {
+					shutdownHostPtySession(rpcState, ptyId, false);
+				}
 				if (stopStateWatch) {
 					stopStateWatch();
 					stopStateWatch = null;

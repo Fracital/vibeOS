@@ -2,6 +2,13 @@
 import './desktopSpotlight.css';
 import { assetUrl } from './types';
 
+interface DirectTransportResponse {
+	body: ReadableStream<Uint8Array> | ArrayBuffer | Uint8Array | string | null;
+	headers: HeadersInit;
+	status: number;
+	statusText: string;
+}
+
 interface DirectTransportInstance {
 	ready: boolean;
 	init(): Promise<void>;
@@ -11,12 +18,8 @@ interface DirectTransportInstance {
 		body: BodyInit | null,
 		headers: [string, string][],
 		signal?: AbortSignal,
-	): Promise<{
-		body: ReadableStream<Uint8Array> | null;
-		headers: HeadersInit;
-		status: number;
-		statusText: string;
-	}>;
+	): Promise<DirectTransportResponse>;
+	dispose?: () => void;
 }
 
 interface DirectFrameHandle {
@@ -28,8 +31,18 @@ interface DirectFrameInitContext {
 	isTop: boolean;
 }
 
+interface DirectErrorInfo {
+	url?: string;
+	stage?: string;
+	error?: unknown;
+}
+
 interface DirectLoaderHandle {
-	mount(iframe: HTMLIFrameElement, url: string, options?: { html?: string; referrer?: string; preload?: boolean }): Promise<DirectFrameHandle>;
+	mount(
+		iframe: HTMLIFrameElement,
+		url: string,
+		options?: { html?: string; referrer?: string; preload?: boolean },
+	): Promise<DirectFrameHandle>;
 	prefetch(urls: string[], kind?: 'script' | 'style' | 'raw'): Promise<void>;
 	dispose(): void;
 }
@@ -45,11 +58,8 @@ interface DirectModuleExports {
 		onOpen?: (url: string, target?: string, features?: string) => void;
 		onNavigate?: (url: string, frame: DirectFrameHandle) => boolean | void;
 		onFrameInit?: (win: Window, ctx: DirectFrameInitContext) => void;
+		onError?: (err: DirectErrorInfo) => void;
 	}): Promise<DirectLoaderHandle>;
-}
-
-interface EpoxyModuleExports {
-	default: new (opts: { wisp: string }) => DirectTransportInstance;
 }
 
 export interface DesktopSpotlightOptions {
@@ -68,15 +78,463 @@ const FRAME_PATH = '/_/v';
 const FRAME_BRIDGE = '__frAdBridge';
 const SLOTS = ['left-rail-1', 'mobile-unit-tabs'] as const;
 const SLOT_WIDTH = 300;
-const FILL_TIMEOUT_MS = 26000;
+const FILL_TIMEOUT_MS = 45000;
 const BOOT_DELAY_MS = 600;
+const WORKER_INIT_TIMEOUT_MS = 15000;
 const FILL_STATES = new Set(['playing', 'filled', 'loaded', 'render', 'impression']);
 const DEST_PARAMS = ['adurl', 'url', 'dest', 'destination', 'redirect', 'u', 'r'] as const;
+
+const WORKER_RPC_ID = 'stomp-transport-worker';
+const PORT_RPC_ID = 'transport';
+const TRANSPORT_GONE_KEY = '$stomp$transportGone';
+const BODY_HIGH_WATER = 4 * 1024 * 1024;
+
+// Ad-network hostnames routed over holyWisp transparent HTTP/S (Wisp v2 extension 0xE5)
+// so Prebid/GPT bidders do not hit Epoxy TLS handshake EOFs.
+const AD_TRANSPARENT_DOMAINS: string[] = [
+	'rev.iq',
+	'*.rev.iq',
+	'*.r9x.in',
+	'gvl.inth.app',
+	'user.consent.rocks',
+	'*.escalated.io',
+	'*.doubleclick.net',
+	'googlesyndication.com',
+	'*.googlesyndication.com',
+	'*.googleadservices.com',
+	'*.googletagservices.com',
+	'*.adtrafficquality.google',
+	'imasdk.googleapis.com',
+	'*.2mdn.net',
+	'*.risecodes.com',
+	'*.onlinemediasolutions.com',
+	'*.pubx.ai',
+	'*.pubmatic.com',
+	'*.openx.net',
+	'*.adnxs.com',
+	'*.adnxs-simple.com',
+	'*.3lift.com',
+	'*.criteo.com',
+	'*.criteo.net',
+	'*.rlcdn.com',
+	'id5-sync.com',
+	'*.id5-sync.com',
+	'*.adsrvr.org',
+	'*.media.net',
+	'*.gumgum.com',
+	'*.inmobi.com',
+	'*.missena.io',
+	'*.sparteo.com',
+	'*.smilewanted.com',
+	'*.trustedstack.com',
+	'*.richaudience.com',
+	'*.nexx360.io',
+	'*.omni-dex.io',
+	'*.servenobids.com',
+	'*.yellowblue.io',
+	'*.dotomi.com',
+	'*.cootlogix.com',
+	'*.marphezis.com',
+	'*.bbvms.com',
+	'bids.ws',
+	'*.bids.ws',
+	'*.genieesspv.jp',
+	'*.gssprt.jp',
+	'*.iionads.com',
+	'*.apester.com',
+	'*.amazon-adsystem.com',
+	'*.rubiconproject.com',
+	'*.casalemedia.com',
+	'*.indexww.com',
+	'*.flashtalking.com',
+	'*.adform.net',
+	'*.serving-sys.com',
+	'*.sharethrough.com',
+	'*.smartadserver.com',
+	'*.yieldmo.com',
+	'*.kargo.com',
+	'*.adroll.com',
+	'*.stackadapt.com',
+];
 
 const PREFETCH_SCRIPTS = [
 	`https://js.rev.iq/${CANONICAL_HOST}`,
 	'https://securepubads.g.doubleclick.net/tag/js/gpt.js',
 ];
+
+type RpcResult = [unknown, Transferable[]] | void;
+type RpcHandler = (args: unknown) => RpcResult | Promise<RpcResult>;
+
+interface RpcEnvelope {
+	$type: 'request' | 'response';
+	$token: number;
+	$method?: string;
+	$args?: unknown;
+	$data?: unknown;
+	$error?: string;
+}
+
+class RpcPeer {
+	private counter = 0;
+	private pending = new Map<number, { resolve: (val: unknown) => void; reject: (err: Error) => void }>();
+	private aborted: string | undefined;
+
+	constructor(
+		private readonly methods: Record<string, RpcHandler>,
+		private readonly id: string,
+		private readonly sendRaw: (msg: unknown, transfer: Transferable[]) => void,
+	) {}
+
+	receive(msg: unknown): void {
+		if (!msg || typeof msg !== 'object') return;
+		const pkt = (msg as Record<string, unknown>)[this.id] as RpcEnvelope | undefined;
+		if (!pkt || typeof pkt !== 'object') return;
+		if (pkt.$type === 'response') {
+			const entry = this.pending.get(pkt.$token);
+			if (!entry) return;
+			this.pending.delete(pkt.$token);
+			if (pkt.$error !== undefined) {
+				entry.reject(new Error(pkt.$error));
+			} else {
+				entry.resolve(pkt.$data);
+			}
+			return;
+		}
+		if (pkt.$type === 'request') {
+			const method = pkt.$method;
+			const handler = method ? this.methods[method] : undefined;
+			let result: RpcResult | Promise<RpcResult>;
+			try {
+				if (!handler) throw new Error(`Unknown RPC method ${String(method)}`);
+				result = handler(pkt.$args);
+			} catch (err) {
+				this.sendRaw(
+					{
+						[this.id]: {
+							$type: 'response',
+							$token: pkt.$token,
+							$error: err instanceof Error ? err.message : String(err),
+						},
+					},
+					[],
+				);
+				return;
+			}
+			Promise.resolve(result).then(
+				(res) => {
+					this.sendRaw(
+						{
+							[this.id]: {
+								$type: 'response',
+								$token: pkt.$token,
+								$data: res ? res[0] : undefined,
+							},
+						},
+						res ? res[1] : [],
+					);
+				},
+				(err) => {
+					this.sendRaw(
+						{
+							[this.id]: {
+								$type: 'response',
+								$token: pkt.$token,
+								$error: err instanceof Error ? err.message : String(err),
+							},
+						},
+						[],
+					);
+				},
+			);
+		}
+	}
+
+	call<T = unknown>(method: string, args: unknown, transfer: Transferable[] = []): Promise<T> {
+		if (this.aborted !== undefined) return Promise.reject(new Error(this.aborted));
+		const token = this.counter++;
+		return new Promise<T>((resolve, reject) => {
+			this.pending.set(token, {
+				resolve: resolve as (val: unknown) => void,
+				reject,
+			});
+			this.sendRaw(
+				{
+					[this.id]: {
+						$type: 'request',
+						$method: method,
+						$args: args,
+						$token: token,
+					},
+				},
+				transfer,
+			);
+		});
+	}
+
+	abort(reason: string): void {
+		this.aborted = reason;
+		for (const entry of this.pending.values()) {
+			entry.reject(new Error(reason));
+		}
+		this.pending.clear();
+	}
+}
+
+function bodyPortToStream(port: MessagePort): ReadableStream<Uint8Array> {
+	let open = true;
+	let received = 0;
+	let credited = 0;
+	const closePort = (): void => {
+		if (!open) return;
+		open = false;
+		try {
+			port.close();
+		} catch {
+			// ignore already closed port
+		}
+	};
+
+	return new ReadableStream<Uint8Array>(
+		{
+			start(controller) {
+				port.addEventListener('message', (event: MessageEvent) => {
+					if (!open) return;
+					const msg = event.data as
+						| { type: 'data'; data: Uint8Array | Uint8Array[] }
+						| { type: 'end' }
+						| { type: 'error'; error: unknown }
+						| null;
+					if (!msg || typeof msg !== 'object') return;
+					if (msg.type === 'data') {
+						const chunks = Array.isArray(msg.data) ? msg.data : [msg.data];
+						for (let i = 0; i < chunks.length; i++) {
+							const chunk = chunks[i];
+							received += chunk.byteLength;
+							controller.enqueue(chunk);
+						}
+					} else if (msg.type === 'end') {
+						closePort();
+						controller.close();
+					} else if (msg.type === 'error') {
+						closePort();
+						controller.error(msg.error);
+					}
+				});
+				port.start();
+			},
+			pull(controller) {
+				if (!open) return;
+				const want = BODY_HIGH_WATER - (controller.desiredSize ?? 0);
+				const target = received - want;
+				const delta = target - credited;
+				const uncredited = received - credited;
+				if (delta >= BODY_HIGH_WATER / 8 || (delta > 0 && target === received && uncredited >= BODY_HIGH_WATER / 2)) {
+					credited = target;
+					port.postMessage({ type: 'credit', bytes: delta });
+				}
+			},
+			cancel(reason) {
+				if (!open) return;
+				try {
+					port.postMessage({ type: 'cancel', reason: String(reason) });
+				} catch {
+					// ignore cancel post on closed port
+				}
+				closePort();
+			},
+		},
+		{
+			highWaterMark: BODY_HIGH_WATER,
+			size: (chunk) => chunk.byteLength,
+		},
+	);
+}
+
+function bodyTransferables(body: BodyInit | null): Transferable[] {
+	if (body instanceof ArrayBuffer || body instanceof ReadableStream) {
+		return [body as Transferable];
+	}
+	return [];
+}
+
+async function createWorkerTransport(workerUrl: string, epoxyUrl: string): Promise<DirectTransportInstance> {
+	const resolvedWorkerUrl = new URL(workerUrl, location.href);
+	const resolvedEpoxyUrl = new URL(epoxyUrl, location.href).href;
+	const worker = new Worker(resolvedWorkerUrl);
+
+	let rejectWorkerError!: (err: Error) => void;
+	const workerErrorPromise = new Promise<never>((_resolve, reject) => {
+		rejectWorkerError = reject;
+	});
+	workerErrorPromise.catch(() => undefined);
+
+	worker.addEventListener('error', (ev) => {
+		rejectWorkerError(new Error(ev.message || `Transport worker failed at ${resolvedWorkerUrl.href}`));
+	});
+
+	const workerRpc = new RpcPeer(
+		{
+			decorate: (args) => {
+				const { headers } = args as { headers: [string, string][] };
+				return [headers, []];
+			},
+			admit: () => [true, []],
+			tick: () => undefined,
+			carrier: () => undefined,
+			transportNote: () => undefined,
+		},
+		WORKER_RPC_ID,
+		(msg, transfer) => worker.postMessage(msg, transfer),
+	);
+
+	worker.addEventListener('message', (ev) => {
+		workerRpc.receive(ev.data);
+	});
+
+	const withTimeout = <T>(promise: Promise<T>, label: string): Promise<T> => {
+		let timer = 0;
+		return Promise.race([
+			promise,
+			workerErrorPromise,
+			new Promise<never>((_resolve, reject) => {
+				timer = window.setTimeout(() => {
+					reject(new Error(`${label} timed out after ${WORKER_INIT_TIMEOUT_MS} ms`));
+				}, WORKER_INIT_TIMEOUT_MS);
+			}),
+		]).finally(() => {
+			if (timer) window.clearTimeout(timer);
+		});
+	};
+
+	const terminateWorker = (): void => {
+		workerRpc.abort('Transport worker terminated');
+		try {
+			worker.terminate();
+		} catch {
+			// ignore terminate errors
+		}
+	};
+
+	try {
+		await withTimeout(
+			workerRpc.call('init', {
+				module: resolvedEpoxyUrl,
+				options: [{ wisp: RELAY_URL }],
+				webTransport: true,
+				transparentDomains: AD_TRANSPARENT_DOMAINS,
+			}),
+			'Transport worker init',
+		);
+	} catch (err) {
+		terminateWorker();
+		throw err;
+	}
+
+	const channel = new MessageChannel();
+	const port = channel.port1;
+	let resolveReady!: () => void;
+	const readyPromise = new Promise<void>((resolve) => {
+		resolveReady = resolve;
+	});
+
+	const portRpc = new RpcPeer(
+		{
+			ready: () => {
+				resolveReady();
+				return undefined;
+			},
+			waiting: () => undefined,
+		},
+		PORT_RPC_ID,
+		(msg, transfer) => port.postMessage(msg, transfer),
+	);
+
+	port.addEventListener('message', (ev) => {
+		const data = ev.data as Record<string, unknown> | null;
+		if (data && typeof data === 'object' && TRANSPORT_GONE_KEY in data) {
+			portRpc.abort('Transport port closed');
+			try {
+				port.close();
+			} catch {
+				// ignore close errors
+			}
+			return;
+		}
+		portRpc.receive(data);
+	});
+	port.start();
+
+	workerRpc.call('serve', channel.port2, [channel.port2]).catch((err) => {
+		rejectWorkerError(err instanceof Error ? err : new Error(String(err)));
+	});
+
+	try {
+		await withTimeout(readyPromise, 'Transport port ready');
+	} catch (err) {
+		portRpc.abort('Transport port failed');
+		try {
+			port.close();
+		} catch {
+			// ignore close errors
+		}
+		terminateWorker();
+		throw err;
+	}
+
+	let disposed = false;
+	const transport: DirectTransportInstance = {
+		ready: true,
+		async init() {
+			await readyPromise;
+		},
+		async request(remote, method, body, headers, signal) {
+			if (signal?.aborted) {
+				throw signal.reason ?? new DOMException('Aborted', 'AbortError');
+			}
+			const raw = await portRpc.call<{
+				body: unknown;
+				headers: HeadersInit;
+				status: number;
+				statusText: string;
+			}>(
+				'request',
+				{
+					remote: remote.href,
+					method,
+					body,
+					headers,
+				},
+				bodyTransferables(body),
+			);
+			const rawBody = raw.body as { $stompBodyPort?: MessagePort } | null;
+			const resolvedBody =
+				rawBody && typeof rawBody === 'object' && rawBody.$stompBodyPort instanceof MessagePort
+					? bodyPortToStream(rawBody.$stompBodyPort)
+					: (raw.body as DirectTransportResponse['body']);
+			return {
+				body: resolvedBody,
+				headers: raw.headers,
+				status: raw.status,
+				statusText: raw.statusText,
+			};
+		},
+		dispose() {
+			if (disposed) return;
+			disposed = true;
+			transport.ready = false;
+			workerRpc.call('goodbye', undefined).catch(() => undefined);
+			portRpc.abort('Transport disposed');
+			try {
+				port.close();
+			} catch {
+				// ignore close errors
+			}
+			terminateWorker();
+		},
+	};
+
+	return transport;
+}
 
 function buildFrameUrl(slot: string, tag: string): string {
 	const params = new URLSearchParams({
@@ -118,38 +576,16 @@ function createCloseIcon(): SVGSVGElement {
 	return svg;
 }
 
-// Render the header label inside a closed shadow root so cosmetic text filters cannot match it.
-function populateCloakedLabel(host: HTMLElement, text: string): void {
-	const shadow = host.attachShadow({ mode: 'closed' });
-	const style = document.createElement('style');
-	style.textContent = [
-		':host{display:inline-flex;align-items:center;}',
-		'span{font-family:Inter,"Open Sans",system-ui,-apple-system,sans-serif;font-size:11px;font-weight:500;line-height:1;color:#ffffffa5;user-select:none;-webkit-user-select:none;}',
-	].join('');
-	const span = document.createElement('span');
-	span.textContent = text;
-	shadow.append(style, span);
-}
-
 export function mountDesktopSpotlight(options: DesktopSpotlightOptions): DesktopSpotlightHandle {
 	const card = document.createElement('aside');
 	card.className = 'vo-spotlight vo-spotlight-visible';
 
-	const head = document.createElement('div');
-	head.className = 'vo-spotlight-head';
-
-	const tagEl = document.createElement('span');
-	tagEl.className = 'vo-spotlight-tag';
-	populateCloakedLabel(tagEl, 'Sponsored');
-
 	const closeBtn = document.createElement('button');
 	closeBtn.type = 'button';
 	closeBtn.className = 'vo-spotlight-close';
-	closeBtn.title = 'Dismiss';
-	closeBtn.setAttribute('aria-label', 'Dismiss');
-	closeBtn.append(createCloseIcon());
-
-	head.append(tagEl, closeBtn);
+	closeBtn.title = 'Close';
+	closeBtn.setAttribute('aria-label', 'Close');
+	closeBtn.append(createCloseIcon(), document.createTextNode('Close'));
 
 	const stage = document.createElement('div');
 	stage.className = 'vo-spotlight-stage';
@@ -163,7 +599,7 @@ export function mountDesktopSpotlight(options: DesktopSpotlightOptions): Desktop
 	let iframe = createStageFrame();
 	stage.append(iframe);
 
-	card.append(head, stage);
+	card.append(closeBtn, stage);
 	options.host.append(card);
 
 	let disposed = false;
@@ -172,6 +608,7 @@ export function mountDesktopSpotlight(options: DesktopSpotlightOptions): Desktop
 	let frameTag = `vo-${Math.random().toString(36).slice(2, 10)}`;
 	let bootTimer = 0;
 	let fillTimer = 0;
+	let transport: DirectTransportInstance | null = null;
 	let loader: DirectLoaderHandle | null = null;
 	let activeFrame: DirectFrameHandle | null = null;
 	let cleanupFrameWatch: (() => void) | null = null;
@@ -252,6 +689,12 @@ export function mountDesktopSpotlight(options: DesktopSpotlightOptions): Desktop
 			// ignore loader dispose errors
 		}
 		loader = null;
+		try {
+			transport?.dispose?.();
+		} catch {
+			// ignore transport dispose errors
+		}
+		transport = null;
 		card.remove();
 	};
 
@@ -330,7 +773,12 @@ export function mountDesktopSpotlight(options: DesktopSpotlightOptions): Desktop
 				if (!target) return;
 				if (!mo) {
 					mo = new MutationObserver(scheduleScan);
-					mo.observe(target, { childList: true, subtree: true, attributes: true, attributeFilter: ['width', 'height', 'style'] });
+					mo.observe(target, {
+						childList: true,
+						subtree: true,
+						attributes: true,
+						attributeFilter: ['width', 'height', 'style'],
+					});
 				}
 				scheduleScan();
 			} catch {
@@ -407,10 +855,12 @@ export function mountDesktopSpotlight(options: DesktopSpotlightOptions): Desktop
 		frameTag = `vo-${Math.random().toString(36).slice(2, 10)}`;
 		filled = false;
 		const targetUrl = buildFrameUrl(slot, frameTag);
-		fillTimer = window.setTimeout(() => {
-			if (disposed || filled) return;
-			tryNextSlotOrDismiss();
-		}, FILL_TIMEOUT_MS);
+		if (nextIndex + 1 < SLOTS.length) {
+			fillTimer = window.setTimeout(() => {
+				if (disposed || filled) return;
+				void mountSlot(nextIndex + 1);
+			}, FILL_TIMEOUT_MS);
+		}
 		try {
 			const frame = await loader.mount(iframe, targetUrl, { preload: true });
 			if (disposed) {
@@ -418,7 +868,8 @@ export function mountDesktopSpotlight(options: DesktopSpotlightOptions): Desktop
 				return;
 			}
 			activeFrame = frame;
-		} catch {
+		} catch (err) {
+			console.warn('[desktopSpotlight] mount failed', targetUrl, err);
 			if (!disposed) tryNextSlotOrDismiss();
 		}
 	};
@@ -431,23 +882,27 @@ export function mountDesktopSpotlight(options: DesktopSpotlightOptions): Desktop
 		}
 		try {
 			const directUrl = assetUrl(`${STOMP_DIR}direct.mjs`);
+			const workerUrl = assetUrl(`${STOMP_DIR}transportWorker.js`);
 			const epoxyUrl = assetUrl(`${STOMP_DIR}epoxy/index.mjs`);
-			const [directMod, epoxyMod] = (await Promise.all([
-				import(/* @vite-ignore */ directUrl),
-				import(/* @vite-ignore */ epoxyUrl),
-			])) as [DirectModuleExports, EpoxyModuleExports];
-			if (disposed) return;
-
-			const transport = new epoxyMod.default({ wisp: RELAY_URL });
-			await transport.init();
-			if (disposed) return;
+			const [directMod, workerTransport] = await Promise.all([
+				import(/* @vite-ignore */ directUrl) as Promise<DirectModuleExports>,
+				createWorkerTransport(workerUrl, epoxyUrl),
+			]);
+			if (disposed) {
+				workerTransport.dispose?.();
+				return;
+			}
+			transport = workerTransport;
 
 			const directLoader = await directMod.createDirectLoader({
-				transport,
+				transport: workerTransport,
 				wasm: assetUrl(`${STOMP_DIR}core.wasm`),
 				obfuscateDom: true,
 				apiName: '$v$s',
 				frameBridge: FRAME_BRIDGE,
+				onError: (err) => {
+					console.warn('[desktopSpotlight]', err.stage ?? 'error', err.url ?? '', err.error ?? err);
+				},
 				onFrameMessage: (data) => {
 					handleBridgeMessage(data);
 				},
@@ -492,13 +947,15 @@ export function mountDesktopSpotlight(options: DesktopSpotlightOptions): Desktop
 			});
 			if (disposed) {
 				directLoader.dispose();
+				workerTransport.dispose?.();
 				return;
 			}
 			loader = directLoader;
 
 			void directLoader.prefetch(PREFETCH_SCRIPTS, 'script').catch(() => undefined);
 			await mountSlot(0);
-		} catch {
+		} catch (err) {
+			console.warn('[desktopSpotlight] boot failed', err);
 			dismiss();
 		}
 	};

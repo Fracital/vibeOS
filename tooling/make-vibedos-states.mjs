@@ -30,6 +30,39 @@ const __dirname = dirname(__filename);
 const REPO_ROOT = resolve(__dirname, '..');
 
 const OS_PRESETS = {
+	msdos: {
+		label: 'MS-DOS 4.01',
+		kind: 'local',
+		localPath: 'scripts/v86/images/msdos4.img',
+		drive: 0x00,
+		memoryMb: 16,
+		maxInsns: 20_000_000,
+		minInsns: 4_000_000,
+		minWidth: 320,
+		minHeight: 200,
+		minNonBlackRatio: 0.005,
+		allowTextMode: true,
+		stableFramesNeeded: 8,
+		keyEvents: [
+			{ atInsns: 2_000_000, kind: 'enter' },
+			{ atInsns: 3_000_000, kind: 'enter' },
+		],
+	},
+	freedos: {
+		label: 'FreeDOS 7.22',
+		kind: 'local',
+		localPath: 'scripts/v86/images/freedos722.img',
+		drive: 0x00,
+		memoryMb: 16,
+		maxInsns: 20_000_000,
+		minInsns: 500_000,
+		minWidth: 320,
+		minHeight: 200,
+		minNonBlackRatio: 0.01,
+		allowTextMode: true,
+		stableFramesNeeded: 8,
+		keyEvents: [],
+	},
 	win101: {
 		label: 'Windows 1.01',
 		kind: 'local',
@@ -90,12 +123,12 @@ const OS_PRESETS = {
 		partfileFormat: 'range',
 		drive: 0x80,
 		memoryMb: 256,
-		maxInsns: 600_000_000,
-		minInsns: 40_000_000,
+		maxInsns: 1_800_000_000,
+		minInsns: 1_100_000_000,
 		minWidth: 640,
 		minHeight: 480,
 		minNonBlackRatio: 0.25,
-		stableFramesNeeded: 15,
+		stableFramesNeeded: 20,
 		keyEvents: [],
 	},
 	winme: {
@@ -108,13 +141,15 @@ const OS_PRESETS = {
 		partfileFormat: 'range',
 		drive: 0x80,
 		memoryMb: 256,
-		maxInsns: 600_000_000,
-		minInsns: 40_000_000,
+		maxInsns: 1_600_000_000,
+		minInsns: 950_000_000,
 		minWidth: 640,
 		minHeight: 480,
 		minNonBlackRatio: 0.25,
-		stableFramesNeeded: 15,
-		keyEvents: [],
+		stableFramesNeeded: 20,
+		keyEvents: [
+			{ atInsns: 460_000_000, kind: 'enter' },
+		],
 	},
 	winnt4: {
 		label: 'Windows NT 4.0',
@@ -151,15 +186,16 @@ const OS_PRESETS = {
 		partfileFormat: 'range',
 		drive: 0x80,
 		memoryMb: 256,
-		maxInsns: 1_200_000_000,
-		minInsns: 100_000_000,
+		maxInsns: 1_600_000_000,
+		minInsns: 850_000_000,
 		minWidth: 640,
 		minHeight: 480,
 		minNonBlackRatio: 0.25,
 		stableFramesNeeded: 20,
 		keyEvents: [
-			{ atInsns: 350_000_000, kind: 'cad' },
-			{ atInsns: 380_000_000, kind: 'enter' },
+			{ atInsns: 700_000_000, kind: 'enter' },
+			{ atInsns: 760_000_000, kind: 'cad' },
+			{ atInsns: 800_000_000, kind: 'enter' },
 		],
 	},
 	winxp: {
@@ -172,14 +208,15 @@ const OS_PRESETS = {
 		partfileFormat: 'start',
 		drive: 0x80,
 		memoryMb: 256,
-		maxInsns: 4_500_000_000,
-		minInsns: 120_000_000,
-		minWidth: 640,
-		minHeight: 480,
+		maxInsns: 2_200_000_000,
+		minInsns: 1_100_000_000,
+		minWidth: 800,
+		minHeight: 600,
 		minNonBlackRatio: 0.25,
 		stableFramesNeeded: 20,
 		keyEvents: [
-			{ atInsns: 500_000_000, kind: 'enter' },
+			{ atInsns: 850_000_000, kind: 'enter' },
+			{ atInsns: 1_000_000_000, kind: 'enter' },
 		],
 	},
 };
@@ -407,10 +444,77 @@ function isGraphicsDesktopCandidate(vm, stats, preset) {
 	const svgaOn = vm.svga.isEnabled();
 	const vgaMode = vm.vga.mode;
 	const isGraphics = svgaOn || (vgaMode !== 0x03 && vgaMode !== 0x02 && vgaMode !== 0x07);
-	if (!isGraphics) return false;
+	if (!preset.allowTextMode && !isGraphics) return false;
 	if (stats.width < preset.minWidth || stats.height < preset.minHeight) return false;
 	if (stats.nonBlackRatio < preset.minNonBlackRatio) return false;
 	return true;
+}
+
+const PNG_CRC_TABLE = (() => {
+	const table = new Uint32Array(256);
+	for (let i = 0; i < 256; i++) {
+		let c = i;
+		for (let k = 0; k < 8; k++) {
+			c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+		}
+		table[i] = c >>> 0;
+	}
+	return table;
+})();
+
+function pngCrc32(buf) {
+	let c = 0xffffffff;
+	for (let i = 0; i < buf.length; i++) {
+		c = PNG_CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+	}
+	return (c ^ 0xffffffff) >>> 0;
+}
+
+function makePngChunk(type, data) {
+	const typeBuf = Buffer.from(type, 'ascii');
+	const lenBuf = Buffer.alloc(4);
+	lenBuf.writeUInt32BE(data.length, 0);
+	const crcInput = Buffer.concat([typeBuf, data]);
+	const crcBuf = Buffer.alloc(4);
+	crcBuf.writeUInt32BE(pngCrc32(crcInput), 0);
+	return Buffer.concat([lenBuf, typeBuf, data, crcBuf]);
+}
+
+function encodePreviewPng320x240(frame) {
+	const dstW = 320;
+	const dstH = 240;
+	const srcW = frame.width;
+	const srcH = frame.height;
+	const rgba = frame.rgba;
+	const raw = Buffer.alloc(dstH * (1 + dstW * 3));
+	for (let y = 0; y < dstH; y++) {
+		const sy = Math.min(srcH - 1, Math.floor((y * srcH) / dstH));
+		const rowOff = y * (1 + dstW * 3);
+		raw[rowOff] = 0; // filter None
+		for (let x = 0; x < dstW; x++) {
+			const sx = Math.min(srcW - 1, Math.floor((x * srcW) / dstW));
+			const srcIdx = (sy * srcW + sx) * 4;
+			const dstIdx = rowOff + 1 + x * 3;
+			raw[dstIdx] = rgba[srcIdx];
+			raw[dstIdx + 1] = rgba[srcIdx + 1];
+			raw[dstIdx + 2] = rgba[srcIdx + 2];
+		}
+	}
+	const ihdr = Buffer.alloc(13);
+	ihdr.writeUInt32BE(dstW, 0);
+	ihdr.writeUInt32BE(dstH, 4);
+	ihdr[8] = 8; // bit depth
+	ihdr[9] = 2; // RGB
+	ihdr[10] = 0;
+	ihdr[11] = 0;
+	ihdr[12] = 0;
+	const idat = zlib.deflateSync(raw, { level: 9 });
+	return Buffer.concat([
+		Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+		makePngChunk('IHDR', ihdr),
+		makePngChunk('IDAT', idat),
+		makePngChunk('IEND', Buffer.alloc(0)),
+	]);
 }
 
 function generateOsSnapshot(osKey, opts) {
@@ -514,6 +618,14 @@ function generateOsSnapshot(osKey, opts) {
 	const brMs = performance.now() - tBr;
 	writeFileSync(outPath, compressed);
 
+	if (opts.previewDir) {
+		const prevDir = resolve(REPO_ROOT, opts.previewDir);
+		mkdirSync(prevDir, { recursive: true });
+		const prevPath = join(prevDir, `vibedos-${osKey}.png`);
+		writeFileSync(prevPath, encodePreviewPng320x240(finalFrame));
+		console.log(`  [${osKey}] Saved preview ${prevPath}`);
+	}
+
 	const rawTotalBytes = vm.memory.ramSize + vm.svga.vramSize + 4 * 65536;
 	const sparseBytes = sparseSnapshot.byteLength;
 	const brBytes = compressed.byteLength;
@@ -587,6 +699,7 @@ function parseArgs(argv) {
 		os: 'win101',
 		cacheDir: '/tmp/vibedos-cache',
 		outDir: 'public/vibedos-states',
+		previewDir: null,
 		maxInsns: null,
 		skipVerify: false,
 		help: false,
@@ -599,6 +712,8 @@ function parseArgs(argv) {
 			opts.cacheDir = argv[++i] || opts.cacheDir;
 		} else if (arg === '--out-dir') {
 			opts.outDir = argv[++i] || opts.outDir;
+		} else if (arg === '--preview-dir') {
+			opts.previewDir = argv[++i] || opts.previewDir;
 		} else if (arg === '--max-insns') {
 			opts.maxInsns = parseCount(argv[++i], null);
 		} else if (arg === '--skip-verify') {

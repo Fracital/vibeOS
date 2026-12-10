@@ -578,6 +578,14 @@ export class GdiEngine {
 		return dc.windowSurface;
 	}
 
+	rebindWindowSurface(hwnd: number, surface: GdiSurface): void {
+		for (const dc of this.dcs.values()) {
+			if (!dc.isMemoryDc && dc.hwnd === hwnd) {
+				dc.windowSurface = surface;
+			}
+		}
+	}
+
 	createWindowDc(hwnd: number, surface: GdiSurface): number {
 		const hdc = this.allocDcHandle();
 		this.dcs.set(hdc, {

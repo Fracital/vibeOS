@@ -35,6 +35,7 @@ const STATUS_BUFFER_TOO_SMALL = 0xc000_0023;
 const STATUS_OBJECT_NAME_NOT_FOUND = NtStatus.STATUS_OBJECT_NAME_NOT_FOUND;
 
 const S_OK = 0x0000_0000;
+const E_NOINTERFACE = 0x8000_4002;
 const E_INVALIDARG = 0x8007_0057;
 const E_OUTOFMEMORY = 0x8007_000e;
 const CLASS_E_CLASSNOTAVAILABLE = 0x8004_0111;
@@ -43,6 +44,7 @@ const REGDB_E_CLASSNOTREG = 0x8004_0154;
 const ERROR_SUCCESS = 0;
 const ERROR_FILE_NOT_FOUND = 2;
 const ERROR_BUFFER_OVERFLOW = 111;
+const ERROR_INSUFFICIENT_BUFFER = 122;
 const ERROR_MORE_DATA = 234;
 const ERROR_NO_DATA = 232;
 
@@ -92,6 +94,8 @@ function buildDxDiagTree(): DxDiagNode {
 		szTimeEnglish: nowStr,
 		szTimeLocalized: nowStr,
 		szMachineName: 'VIBEOS-XP',
+		szMachineNameLocalized: 'VIBEOS-XP',
+		szMachineNameEnglish: 'VIBEOS-XP',
 		szOSExLocalized: 'Microsoft Windows XP Professional (5.1, Build 2600) Service Pack 3',
 		szOSEnglish: 'Windows XP Professional (5.1, Build 2600)',
 		szOSExLongLocalized: 'Microsoft Windows XP Professional (5.1, Build 2600) Service Pack 3',
@@ -102,6 +106,9 @@ function buildDxDiagTree(): DxDiagNode {
 		szBIOSEnglish: 'vibeOS Virtual BIOS 1.0',
 		szProcessorEnglish: 'Intel Pentium 4 3.00GHz (x86 HLE)',
 		szPhysicalMemoryEnglish: '512MB RAM',
+		ullPhysicalMemory: '536870912',
+		ullUsedPageFile: '134217728',
+		ullAvailPageFile: '939524096',
 		szPageFileLocalized: '128MB used, 896MB available',
 		szPageFileEnglish: '128MB used, 896MB available',
 		szWindowsDir: 'C:\\WINDOWS',
@@ -133,6 +140,10 @@ function buildDxDiagTree(): DxDiagNode {
 		szDisplayMemoryEnglish: '256.0 MB',
 		szDisplayModeLocalized: '1024 x 768 (32 bit) (60Hz)',
 		szDisplayModeEnglish: '1024 x 768 (32 bit) (60Hz)',
+		dwWidth: 1024,
+		dwHeight: 768,
+		dwBpp: 32,
+		dwRefreshRate: 60,
 		szMonitorName: 'vibeOS Virtual Monitor',
 		szMonitorMaxRes: '1920,1080',
 		szDriverName: 'vibeos_d3d.dll',
@@ -160,6 +171,12 @@ function buildDxDiagTree(): DxDiagNode {
 		bDDAccelerationExists: true,
 		b3DAccelerationExists: true,
 		bAGPExists: true,
+		szDDStatusEnglish: 'Enabled',
+		szDDStatusLocalized: 'Enabled',
+		szD3DStatusEnglish: 'Enabled',
+		szD3DStatusLocalized: 'Enabled',
+		szAGPStatusEnglish: 'Enabled',
+		szAGPStatusLocalized: 'Enabled',
 		szNotesLocalized: 'No problems found.',
 		szNotesEnglish: 'No problems found.',
 	});
@@ -211,9 +228,15 @@ function buildDxDiagTree(): DxDiagNode {
 			makeNode('DxDiag_SoundCaptureDevices', {}, []),
 		]),
 		makeNode('DxDiag_DirectMusic', {
+			bDMusicInstalled: true,
+			szGMFilePath: 'C:\\WINDOWS\\system32\\drivers\\gm.dls',
+			szGMFileVersion: '1.00.0016.0002',
 			szNotesLocalized: 'No problems found.',
 			szNotesEnglish: 'No problems found.',
-		}, [makeNode('DxDiag_MusicPorts', {}, [])]),
+		}, [
+			makeNode('DxDiag_DirectMusicPorts', {}, []),
+			makeNode('DxDiag_MusicPorts', {}, []),
+		]),
 		makeNode('DxDiag_DirectInput', {
 			szNotesLocalized: 'No problems found.',
 			szNotesEnglish: 'No problems found.',
@@ -2314,7 +2337,62 @@ export class LiberNtDllPack {
 				return true;
 			}
 
-			case 'IDxDiagProvider::QueryInterface':
+			case 'IDxDiagProvider::QueryInterface': {
+				const self = readArg(cpu, 0);
+				const riid = readArg(cpu, 1);
+				const ppv = readArg(cpu, 2);
+				const d1 = riid !== 0 ? (mem.readU32(riid) >>> 0) : 0;
+				if (d1 === 0x7d0f_462f && this.imports) {
+					// Undocumented XP IDxDiagProviderPrivate ({7D0F462F-4064-4862-BC7F-933E5058C10E})
+					// vtable[3] = ExecMethod(LPCWSTR pwszMethodName, VARIANT* pvarParam) (3 stdcall args)
+					const vtable = this.getOrCreateComVtable(mem, 'IDxDiagProviderPrivate', [
+						'QueryInterface',
+						'AddRef',
+						'Release',
+						'ExecMethod',
+					]);
+					const privObj = mem.heapAlloc(16, true);
+					mem.writeU32(privObj, vtable);
+					mem.writeU32(privObj + 4, 1);
+					if (ppv !== 0) mem.writeU32(ppv, privObj);
+					returnStdcall(cpu, S_OK, 3);
+					return true;
+				}
+				if (ppv !== 0) mem.writeU32(ppv, self);
+				returnStdcall(cpu, S_OK, 3);
+				return true;
+			}
+
+			case 'IDxDiagProviderPrivate::QueryInterface': {
+				const self = readArg(cpu, 0);
+				const ppv = readArg(cpu, 2);
+				if (ppv !== 0) mem.writeU32(ppv, self);
+				returnStdcall(cpu, S_OK, 3);
+				return true;
+			}
+
+			case 'IDxDiagProviderPrivate::AddRef': {
+				const self = readArg(cpu, 0);
+				const next = self !== 0 ? ((mem.readU32(self + 4) + 1) >>> 0) : 1;
+				if (self !== 0) mem.writeU32(self + 4, next);
+				returnStdcall(cpu, next, 1);
+				return true;
+			}
+
+			case 'IDxDiagProviderPrivate::Release': {
+				const self = readArg(cpu, 0);
+				const cur = self !== 0 ? mem.readU32(self + 4) : 1;
+				const next = cur > 0 ? cur - 1 : 0;
+				if (self !== 0) mem.writeU32(self + 4, next);
+				returnStdcall(cpu, next, 1);
+				return true;
+			}
+
+			case 'IDxDiagProviderPrivate::ExecMethod': {
+				returnStdcall(cpu, S_OK, 3);
+				return true;
+			}
+
 			case 'IDxDiagContainer::QueryInterface': {
 				const self = readArg(cpu, 0);
 				const ppv = readArg(cpu, 2);
@@ -2465,8 +2543,20 @@ export class LiberNtDllPack {
 					}
 				}
 				if (val === undefined) {
-					returnStdcall(cpu, E_INVALIDARG, 3);
-					return true;
+					if (propName.startsWith('b')) {
+						val = false;
+					} else if (propName.startsWith('ull')) {
+						val = '0';
+					} else if (
+						propName.startsWith('dw') ||
+						propName.startsWith('l') ||
+						propName.startsWith('n') ||
+						propName.startsWith('i')
+					) {
+						val = 0;
+					} else {
+						val = '';
+					}
 				}
 				// Clear 16-byte VARIANT struct
 				mem.writeU32(pvarProp + 0, 0);
@@ -2479,8 +2569,11 @@ export class LiberNtDllPack {
 				} else if (typeof val === 'boolean') {
 					mem.writeU16(pvarProp + 0, 11); // VT_BOOL
 					mem.writeU16(pvarProp + 8, val ? 0xffff : 0x0000);
+				} else if (propName.startsWith('l') || propName.startsWith('n')) {
+					mem.writeU16(pvarProp + 0, 3); // VT_I4 (signed LONG / INT)
+					mem.writeU32(pvarProp + 8, val | 0);
 				} else {
-					mem.writeU16(pvarProp + 0, 19); // VT_UI4
+					mem.writeU16(pvarProp + 0, 19); // VT_UI4 (unsigned DWORD)
 					mem.writeU32(pvarProp + 8, val >>> 0);
 				}
 				returnStdcall(cpu, S_OK, 3);
@@ -3826,6 +3919,64 @@ export class LiberNtDllPack {
 				const pIfIdx = readArg(cpu, 1);
 				if (pIfIdx !== 0) mem.writeU32(pIfIdx, 1);
 				returnStdcall(cpu, ERROR_SUCCESS, 2);
+				return true;
+			}
+
+			case 'GetNumberOfInterfaces': {
+				const pdwNumIf = readArg(cpu, 0);
+				if (pdwNumIf !== 0) mem.writeU32(pdwNumIf, 1);
+				returnStdcall(cpu, ERROR_SUCCESS, 1);
+				return true;
+			}
+
+			case 'GetInterfaceInfo': {
+				const pIfTable = readArg(cpu, 0);
+				const dwOutBufLen = readArg(cpu, 1);
+				if (dwOutBufLen === 0) {
+					returnStdcall(cpu, 87, 2); // ERROR_INVALID_PARAMETER
+					return true;
+				}
+				const avail = mem.readU32(dwOutBufLen);
+				mem.writeU32(dwOutBufLen, 4);
+				if (pIfTable === 0 || avail < 4) {
+					returnStdcall(cpu, ERROR_INSUFFICIENT_BUFFER, 2);
+					return true;
+				}
+				mem.writeU32(pIfTable, 0); // NumAdapters = 0
+				returnStdcall(cpu, ERROR_SUCCESS, 2);
+				return true;
+			}
+
+			case 'GetIfEntry': {
+				const pIfRow = readArg(cpu, 0);
+				if (pIfRow !== 0) {
+					// MIB_IFROW: wszName[256] (512 bytes), dwIndex(+512), dwType(+516), dwMtu(+520), dwSpeed(+524)
+					mem.writeU32(pIfRow + 516, 6); // MIB_IF_TYPE_ETHERNET
+					mem.writeU32(pIfRow + 520, 1500);
+					mem.writeU32(pIfRow + 524, 100_000_000);
+					mem.writeU32(pIfRow + 540, 1); // dwAdminStatus
+					mem.writeU32(pIfRow + 544, 5); // IF_OPER_STATUS_OPERATIONAL
+				}
+				returnStdcall(cpu, ERROR_SUCCESS, 1);
+				return true;
+			}
+
+			case 'NhGetInterfaceNameFromDeviceGuid': {
+				const pwszName = readArg(cpu, 1);
+				const pulOutBufLen = readArg(cpu, 2);
+				const name = 'Local Area Connection';
+				const neededBytes = (name.length + 1) * 2;
+				if (pulOutBufLen !== 0) {
+					const availBytes = mem.readU32(pulOutBufLen);
+					if (pwszName !== 0 && availBytes >= 2) {
+						const maxChars = Math.floor(availBytes / 2);
+						mem.writeWString(pwszName, name.slice(0, maxChars - 1));
+					}
+					mem.writeU32(pulOutBufLen, neededBytes);
+				} else if (pwszName !== 0) {
+					mem.writeWString(pwszName, name);
+				}
+				returnStdcall(cpu, ERROR_SUCCESS, 5);
 				return true;
 			}
 

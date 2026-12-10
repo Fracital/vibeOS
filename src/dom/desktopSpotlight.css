@@ -2,22 +2,21 @@
 	position: absolute;
 	right: calc(var(--vo-workarea-right, 0px) + 16px);
 	bottom: calc(var(--vo-workarea-bottom, 0px) + 16px);
-	/* Sit above xfdesktop (.vo-gtk-underlay: 9) and normal windows (.vo-windows: 10)
-	   so Chromium IntersectionObserver v2 reports the slot unoccluded, while staying
-	   below panels (2000), GTK popups (2500), fullscreen windows (2600), and menus (3000). */
-	z-index: 1900;
-	display: block;
+	/* sit strictly on the desktop: above xfdesktop (.vo-gtk-underlay: 9),
+	   below open windows (.vo-windows: 15), panels (2000), and menus (3000). */
+	z-index: 10;
+	display: flex;
+	flex-direction: column;
 	width: 320px;
 	max-width: calc(100% - var(--vo-workarea-left, 0px) - var(--vo-workarea-right, 0px) - 32px);
 	border-radius: 16px;
 	background: #232323;
 	color: #ffffffdb;
-	border: 1px solid #ffffff14;
 	box-shadow:
 		0 8px 32px #00000080,
 		inset 0 0 0 1px #ffffff10;
 	overflow: hidden;
-	/* Keep opacity at 1 from mount: opacity 0 causes Chromium IntersectionObserver v2
+	/* keep opacity at 1 from mount: opacity 0 causes Chromium IntersectionObserver v2
 	   to mark the inner iframe not visible and suppress GPT/RevIQ bids. */
 	opacity: 1;
 	pointer-events: auto;
@@ -29,84 +28,59 @@
 	pointer-events: auto;
 }
 
-.vo-spotlight-head {
-	position: relative;
-	display: flex;
-	align-items: center;
-	justify-content: flex-start;
-	padding: 6px 12px;
-	background: #00000030;
-	border-bottom: 1px solid #ffffff0f;
-}
-
-.vo-spotlight-tag {
+.vo-spotlight-close {
 	display: inline-flex;
 	align-items: center;
-	min-height: 14px;
-	user-select: none;
-	-webkit-user-select: none;
-}
-
-.vo-spotlight-close {
-	position: absolute;
-	left: 50%;
-	top: 50%;
-	transform: translate(-50%, -50%);
-	display: flex;
-	align-items: center;
 	justify-content: center;
-	width: 12px;
-	height: 12px;
+	gap: 5px;
+	margin: 6px auto 4px;
+	padding: 3px 10px;
 	min-width: 0;
 	min-height: 0;
-	padding: 0;
-	margin: 0;
 	border: 0;
-	border-radius: 3px;
+	border-radius: 8px;
 	box-sizing: border-box;
 	appearance: none;
 	-webkit-appearance: none;
 	background: transparent;
-	color: rgb(255 255 255 / 26%);
-	opacity: 0.55;
+	color: rgb(255 255 255 / 52%);
+	font-size: 11px;
+	font-weight: 500;
+	line-height: 1.2;
 	cursor: pointer;
 	transition:
 		color 150ms ease,
-		opacity 150ms ease,
 		background-color 150ms ease;
 }
 
 .vo-spotlight-close:hover,
 .vo-spotlight-close:focus-visible {
-	color: rgb(255 255 255 / 62%);
-	opacity: 1;
-	background: rgb(255 255 255 / 6%);
+	color: rgb(255 255 255 / 86%);
+	background: rgb(255 255 255 / 8%);
 	outline: none;
 }
 
 .vo-spotlight-close svg {
-	width: 9px;
-	height: 9px;
+	width: 14px;
+	height: 14px;
+	flex-shrink: 0;
 	display: block;
 	pointer-events: none;
 }
 
 .vo-spotlight-stage {
 	position: relative;
-	width: 320px;
-	max-width: 100%;
-	height: 266px;
-	background: #141418;
+	padding: 0 10px 10px;
 	display: flex;
 	align-items: center;
 	justify-content: center;
-	overflow: hidden;
 }
 
 .vo-spotlight-frame {
 	width: 300px;
 	height: 250px;
 	border: 0;
+	border-radius: 10px;
 	display: block;
 	background: transparent;
 	color-scheme: dark;

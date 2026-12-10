@@ -20,10 +20,15 @@ import {
 } from '../../vqt';
 import {
 	DEFAULT_WISP_RELAY,
+	GRAPHICS_CONTROLLERS,
 	VM_GROUPS,
 	createDefaultVms,
+	defaultEnable3d,
+	defaultGraphicsController,
 	generateMac,
+	is3dCapableController,
 	vibeBoxStore,
+	type GraphicsControllerType,
 	type NetworkAdapterType,
 	type NetworkAttachment,
 	type PortForwardRule,
@@ -723,10 +728,32 @@ function buildDisplayPage(draft: VmConfig): HTMLElement {
 	const form = new QFormLayout();
 	screenPane.setLayout(form);
 
-	const vramRow = createRangeSpinRow(2, 16, 1, draft.vgaMemoryMb, 'MB', (val) => {
-		draft.vgaMemoryMb = val;
+	const maxVram = draft.engine === 'vibedos' || draft.engine === 'unkernel' ? 128 : 16;
+	const vramOptimalMax = Math.max(4, Math.round(maxVram * 0.75));
+	const vramWarningMax = Math.max(vramOptimalMax, Math.round(maxVram * 0.9));
+	const initialVram = Math.max(2, Math.min(maxVram, draft.vramMb ?? draft.vgaMemoryMb ?? 8));
+	draft.vgaMemoryMb = initialVram;
+	draft.vramMb = initialVram;
+	const vramControl = createColorScaleSliderRow({
+		min: 2,
+		max: maxVram,
+		step: 1,
+		value: initialVram,
+		minLabel: '2 MB',
+		maxLabel: `${maxVram} MB`,
+		suffix: 'MB',
+		toolTip: 'Controls the amount of video memory (VRAM) allocated to the virtual graphics adapter.',
+		segments: [
+			{ from: 2, to: vramOptimalMax, tone: 'optimal' },
+			{ from: vramOptimalMax, to: vramWarningMax, tone: 'warning' },
+			{ from: vramWarningMax, to: maxVram, tone: 'error' },
+		],
+		onChange: (val) => {
+			draft.vgaMemoryMb = val;
+			draft.vramMb = val;
+		},
 	});
-	form.addRow('Video Memory:', vramRow);
+	form.addRow('Video Memory:', vramControl.element);
 
 	const monSpin = new QSpinBox(1, 1, 1);
 	monSpin.setEnabled(false);
@@ -738,10 +765,72 @@ function buildDisplayPage(draft: VmConfig): HTMLElement {
 	});
 	form.addRow('Scale Factor:', scaleRow);
 
+	const initialController: GraphicsControllerType =
+		draft.graphicsController && GRAPHICS_CONTROLLERS.includes(draft.graphicsController)
+			? draft.graphicsController
+			: defaultGraphicsController(draft);
+	draft.graphicsController = initialController;
+
+	const initialEnable3d =
+		is3dCapableController(initialController) &&
+		(typeof draft.enable3d === 'boolean' ? draft.enable3d : defaultEnable3d(draft));
+	draft.enable3d = initialEnable3d;
+
 	const gfxCombo = new QComboBox();
-	gfxCombo.addItem('Bochs VBE / Standard VGA', 'vga');
-	gfxCombo.setEnabled(false);
+	for (const ctrl of GRAPHICS_CONTROLLERS) {
+		gfxCombo.addItem(ctrl, ctrl);
+	}
+	gfxCombo.setCurrentData(initialController);
+	gfxCombo.setToolTip(
+		'Selects the virtual graphics controller type exposed to the guest operating system.'
+	);
 	form.addRow('Graphics Controller:', gfxCombo);
+
+	const accelWrap = new QWidget();
+	const accelLayout = new QVBoxLayout();
+	accelLayout.setSpacing(4);
+	accelWrap.setLayout(accelLayout);
+
+	const enable3dCheck = new QCheckBox('Enable 3D Acceleration', initialEnable3d);
+	enable3dCheck.setEnabled(is3dCapableController(initialController));
+	enable3dCheck.setToolTip(
+		'When enabled, vibeDOS uses the hardware-accelerated WebGPU / WebGL2 OffscreenCanvas render worker. When disabled, it falls back to 2D Canvas rendering.'
+	);
+
+	const accelNote = document.createElement('div');
+	accelNote.className = 'vibebox-note';
+	const updateAccelNote = (): void => {
+		const ctrl = draft.graphicsController ?? initialController;
+		if (!is3dCapableController(ctrl)) {
+			accelNote.textContent = '3D acceleration requires VBoxSVGA, VMSVGA, or VBoxVGA.';
+		} else if (draft.enable3d) {
+			accelNote.textContent = `Hardware-accelerated WebGPU / WebGL2 GPU render pipeline active (${ctrl}).`;
+		} else {
+			accelNote.textContent = `Running in 2D Canvas fallback mode (${ctrl}).`;
+		}
+	};
+	updateAccelNote();
+
+	enable3dCheck.toggled.connect((checked) => {
+		draft.enable3d = is3dCapableController(draft.graphicsController ?? initialController) && checked;
+		updateAccelNote();
+	});
+
+	gfxCombo.currentDataChanged.connect((val) => {
+		const nextCtrl = val as GraphicsControllerType;
+		draft.graphicsController = nextCtrl;
+		const can3d = is3dCapableController(nextCtrl);
+		enable3dCheck.setEnabled(can3d);
+		if (!can3d) {
+			enable3dCheck.setChecked(false);
+			draft.enable3d = false;
+		}
+		updateAccelNote();
+	});
+
+	accelLayout.addWidget(enable3dCheck);
+	accelLayout.addElement(accelNote);
+	form.addRow('Acceleration:', accelWrap);
 
 	tabs.addTab(screenPane, 'Screen');
 

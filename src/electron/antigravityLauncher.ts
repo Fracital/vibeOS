@@ -6,10 +6,14 @@ import * as fsPromises from '../dom/fsPromises';
 import { getKernel } from '../dom/kernel';
 import { assetUrl, type DesktopAPI } from '../dom/types';
 import {
+	formatPuterError,
+	getCachedPuterModels,
+	listPuterModels,
 	PUTER_CURATED_MODELS,
 	PUTER_DEFAULT_MODEL,
 	puterChat,
 	VIBEOS_DEMO_USER,
+	type PuterModelInfo,
 } from './puterAiBackend';
 import { createElectronRuntime } from './runtime';
 
@@ -455,19 +459,36 @@ const PROVIDER_ICONS: Record<string, { uri: string; darkUri: string }> = {
 	},
 };
 
-// Map each curated Puter model to a unique valid exa.codeium_common_pb.Model enum value.
+// Map each Puter model to a unique valid exa.codeium_common_pb.Model enum value.
 const MODEL_ENUM_BASE = 1001; // MODEL_PLACEHOLDER_M1 = 1001
 const ENUM_TO_PUTER_MODEL = new Map<string, string>();
 const PUTER_MODEL_TO_ENUM = new Map<string, string>();
-for (let idx = 0; idx < PUTER_CURATED_MODELS.length; idx++) {
-	const m = PUTER_CURATED_MODELS[idx];
+let nextModelEnumIdx = 0;
+
+function ensureModelEnum(modelId: string): string {
+	const existing = PUTER_MODEL_TO_ENUM.get(modelId);
+	if (existing) return existing;
+	const idx = nextModelEnumIdx++;
 	const enumName = `MODEL_PLACEHOLDER_M${idx + 1}`;
 	const enumNum = String(MODEL_ENUM_BASE + idx);
-	ENUM_TO_PUTER_MODEL.set(enumName, m.id);
-	ENUM_TO_PUTER_MODEL.set(enumNum, m.id);
-	PUTER_MODEL_TO_ENUM.set(m.id, enumName);
+	ENUM_TO_PUTER_MODEL.set(enumName, modelId);
+	ENUM_TO_PUTER_MODEL.set(enumNum, modelId);
+	PUTER_MODEL_TO_ENUM.set(modelId, enumName);
+	return enumName;
+}
+
+for (const m of PUTER_CURATED_MODELS) {
+	ensureModelEnum(m.id);
 }
 const DEFAULT_MODEL_ENUM = PUTER_MODEL_TO_ENUM.get(PUTER_DEFAULT_MODEL) || 'MODEL_PLACEHOLDER_M1';
+
+function getAntigravityModels(): ReadonlyArray<PuterModelInfo> {
+	const models = getCachedPuterModels();
+	for (const m of models) {
+		ensureModelEnum(m.id);
+	}
+	return models;
+}
 
 function mapProviderEnum(provider: string): string {
 	switch (provider) {
@@ -1097,9 +1118,11 @@ function createLanguageServerBackend(
 		return resolved || PUTER_DEFAULT_MODEL;
 	}
 
+	void listPuterModels().catch(() => {});
+
 	function getModelConfigs(quota: PuterQuotaSnapshot) {
-		return PUTER_CURATED_MODELS.map((m, idx) => {
-			const enumName = `MODEL_PLACEHOLDER_M${idx + 1}`;
+		return getAntigravityModels().map((m) => {
+			const enumName = ensureModelEnum(m.id);
 			const iconDetails = PROVIDER_ICONS[m.provider] || PROVIDER_ICONS.google;
 			return {
 				label: m.name,
@@ -1128,7 +1151,7 @@ function createLanguageServerBackend(
 				groups: [
 					{
 						groupName: 'Puter AI Models',
-						modelLabels: PUTER_CURATED_MODELS.map((m) => m.name),
+						modelLabels: getAntigravityModels().map((m) => m.name),
 					},
 				],
 			},
@@ -1147,10 +1170,10 @@ function createLanguageServerBackend(
 	}
 
 	function buildAvailableModelsResponse(quota: PuterQuotaSnapshot) {
+		const allModels = getAntigravityModels();
 		const models: Record<string, Record<string, unknown>> = {};
-		for (let idx = 0; idx < PUTER_CURATED_MODELS.length; idx++) {
-			const m = PUTER_CURATED_MODELS[idx];
-			const enumName = `MODEL_PLACEHOLDER_M${idx + 1}`;
+		for (const m of allModels) {
+			const enumName = ensureModelEnum(m.id);
 			models[m.id] = {
 				displayName: m.name,
 				supportsImages: Boolean(m.vision),
@@ -1178,7 +1201,7 @@ function createLanguageServerBackend(
 						groups: [
 							{
 								displayName: 'All Models',
-								modelIds: PUTER_CURATED_MODELS.map((m) => m.id),
+								modelIds: allModels.map((m) => m.id),
 							},
 						],
 					},
@@ -1197,7 +1220,7 @@ function createLanguageServerBackend(
 			resetTime: quota.resetTime,
 		};
 		const modelAvailabilities: Record<string, { state: string; explanation: string }> = {};
-		for (const m of PUTER_CURATED_MODELS) {
+		for (const m of getAntigravityModels()) {
 			modelAvailabilities[m.id] = {
 				state: 'MODEL_AVAILABILITY_STATE_OPERATIONAL',
 				explanation: quota.signedInToPuter
@@ -1532,7 +1555,7 @@ function createLanguageServerBackend(
 			case 'ListAvailableModels': {
 				return encodeUnaryResponse(
 					{
-						models: PUTER_CURATED_MODELS.map((m) => ({
+						models: getAntigravityModels().map((m) => ({
 							id: m.id,
 							label: m.name,
 						})),
@@ -2175,7 +2198,7 @@ function createLanguageServerBackend(
 						notifyCascadeUpdate(activeSession);
 					})
 					.catch((err) => {
-						const msg = err instanceof Error ? err.message : String(err);
+						const msg = formatPuterError(err);
 						if (replyStep.plannerResponse) {
 							replyStep.plannerResponse.response = `Error contacting AI backend: ${msg}`;
 							replyStep.plannerResponse.modifiedResponse = replyStep.plannerResponse.response;

@@ -280,6 +280,21 @@ const fileChooserCss=`
 	mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round' d='M2.5 4.25L6 7.75L9.5 4.25'/%3E%3C/svg%3E") center / contain no-repeat;
 }
 .g-filechooser:not([hidden]) {
+	--g-fc-bg: var(--vgtk-color-theme_bg_color, var(--gtk-bg, #383c4a));
+	--g-fc-base: var(--vgtk-color-theme_base_color, var(--gtk-base, #2f343f));
+	--g-fc-fg: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3));
+	--g-fc-text: var(--vgtk-color-theme_text_color, var(--gtk-text, var(--g-fc-fg)));
+	--g-fc-borders: var(--vgtk-color-borders, var(--gtk-borders, #2b2e39));
+	--g-fc-selected-bg: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #5294e2));
+	--g-fc-selected-fg: var(--vgtk-color-theme_selected_fg_color, var(--gtk-selected-fg, #ffffff));
+	--g-fc-insensitive-fg: var(--vgtk-color-insensitive_fg_color, var(--gtk-insensitive-fg, color-mix(in srgb, var(--g-fc-fg) 48%, transparent)));
+	--g-fc-insensitive-bg: var(--vgtk-color-insensitive_bg_color, var(--gtk-insensitive-bg, color-mix(in srgb, var(--g-fc-bg) 92%, var(--g-fc-base))));
+	--g-fc-btn-bg: var(--vgtk-color-button_bg_color, var(--gtk-button-bg, color-mix(in srgb, var(--g-fc-base) 55%, var(--g-fc-bg))));
+	--g-fc-btn-hover-bg: var(--vgtk-color-button_hover_bg_color, var(--gtk-button-hover-bg, color-mix(in srgb, var(--g-fc-btn-bg) 90%, var(--g-fc-fg))));
+	--g-fc-btn-active-bg: color-mix(in srgb, var(--g-fc-btn-bg) 80%, var(--g-fc-fg));
+	--g-fc-btn-border: var(--gtk-button-border, var(--g-fc-borders));
+	--g-fc-hover-row: color-mix(in srgb, var(--g-fc-fg) 8%, transparent);
+	--g-fc-scroll-thumb: color-mix(in srgb, var(--g-fc-fg) 28%, transparent);
 	display: flex !important;
 	flex-direction: column !important;
 	width: 100%;
@@ -289,8 +304,8 @@ const fileChooserCss=`
 	font-family: var(--vgtk-font-family, var(--gtk-font-family, "Noto Sans", sans-serif));
 	font-size: var(--vgtk-filechooser-font-size, 12px);
 	line-height: 1.35;
-	background-color: var(--vgtk-color-theme_bg_color, var(--gtk-bg, #383c4a));
-	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3));
+	background-color: var(--g-fc-bg);
+	color: var(--g-fc-fg);
 }
 .g-filechooser input,
 .g-filechooser select,
@@ -309,16 +324,16 @@ const fileChooserCss=`
 }
 .g-filechooser .g-entry,
 .g-filechooser input:not([type="file"]) {
-	color: var(--vgtk-color-theme_text_color, var(--gtk-text, #d3dae3)) !important;
-	background-color: var(--vgtk-color-theme_base_color, var(--gtk-entry-bg, #404552)) !important;
+	color: var(--g-fc-text) !important;
+	background-color: var(--g-fc-base) !important;
 	background-image: none !important;
-	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #2b2e39)) !important;
+	border: 1px solid var(--g-fc-borders) !important;
 	border-radius: 3px !important;
 	box-shadow: none !important;
 }
 .g-filechooser .g-entry:focus-within,
 .g-filechooser input:not([type="file"]):focus {
-	border-color: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #5294e2)) !important;
+	border-color: var(--g-fc-selected-bg) !important;
 	outline: none !important;
 }
 .g-filechooser .g-entry input.g-entry-text {
@@ -341,16 +356,16 @@ const fileChooserCss=`
 	overflow: hidden !important;
 }
 .g-filechooser .g-filechooser-save-grid {
-	border-bottom: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #2b2e39)) !important;
-	background-color: var(--vgtk-color-theme_bg_color, var(--gtk-bg, #383c4a)) !important;
+	border-bottom: 1px solid var(--g-fc-borders) !important;
+	background-color: var(--g-fc-bg) !important;
 }
 .g-filechooser .g-filechooser-toolbar:not([hidden]) {
 	display: flex !important;
 	align-items: center !important;
 	gap: 6px !important;
 	padding: 5px 8px !important;
-	border-bottom: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #2b2e39)) !important;
-	background-color: var(--vgtk-color-theme_bg_color, var(--gtk-bg, #383c4a)) !important;
+	border-bottom: 1px solid var(--g-fc-borders) !important;
+	background-color: var(--g-fc-bg) !important;
 	flex: 0 0 auto !important;
 	box-sizing: border-box !important;
 }
@@ -366,15 +381,25 @@ const fileChooserCss=`
 	margin: 0 !important;
 	flex: 0 0 auto !important;
 	border-radius: 3px !important;
-	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3)) !important;
-	background-color: var(--vgtk-color-button_bg_color, var(--gtk-button-bg, #404552)) !important;
+	color: var(--g-fc-fg) !important;
+	background-color: var(--g-fc-btn-bg) !important;
 	background-image: none !important;
-	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #2b2e39)) !important;
+	border: 1px solid var(--g-fc-btn-border) !important;
 	box-shadow: none !important;
+	text-shadow: none !important;
 	cursor: default !important;
 }
 .g-filechooser .g-filechooser-tool-btn:not([hidden]):not(:disabled):hover {
-	background-color: var(--vgtk-color-button_hover_bg_color, var(--gtk-button-hover-bg, #4b5162)) !important;
+	background-color: var(--g-fc-btn-hover-bg) !important;
+}
+.g-filechooser .g-filechooser-tool-btn:not([hidden]):not(:disabled):active {
+	background-color: var(--g-fc-btn-active-bg) !important;
+}
+.g-filechooser .g-filechooser-tool-btn:not([hidden]):disabled {
+	color: var(--g-fc-insensitive-fg) !important;
+	background-color: var(--g-fc-insensitive-bg) !important;
+	border-color: var(--g-fc-borders) !important;
+	opacity: 0.72 !important;
 }
 .g-filechooser .g-filechooser-pathbar.linked.path-bar:not([hidden]) {
 	display: flex !important;
@@ -406,10 +431,13 @@ const fileChooserCss=`
 	cursor: default !important;
 	user-select: none !important;
 	white-space: nowrap !important;
-	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3)) !important;
-	background-color: var(--vgtk-color-button_bg_color, var(--gtk-button-bg, #404552)) !important;
-	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #2b2e39)) !important;
+	color: var(--g-fc-fg) !important;
+	background-color: var(--g-fc-btn-bg) !important;
+	background-image: none !important;
+	border: 1px solid var(--g-fc-btn-border) !important;
 	border-radius: 0 !important;
+	box-shadow: none !important;
+	text-shadow: none !important;
 }
 .g-filechooser .g-filechooser-crumb:not(:first-child) {
 	margin-left: -1px !important;
@@ -424,24 +452,31 @@ const fileChooserCss=`
 	border-radius: 3px !important;
 }
 .g-filechooser .g-filechooser-crumb:not(.disabled):not(.current):hover {
-	background-color: var(--vgtk-color-button_hover_bg_color, var(--gtk-button-hover-bg, #4b5162)) !important;
+	background-color: var(--g-fc-btn-hover-bg) !important;
+	z-index: 1;
+}
+.g-filechooser .g-filechooser-crumb:not(.disabled):not(.current):active {
+	background-color: var(--g-fc-btn-active-bg) !important;
 	z-index: 1;
 }
 .g-filechooser .g-filechooser-crumb.chevron {
 	width: 24px !important;
 	padding: 0 !important;
 	justify-content: center !important;
-	opacity: 0.82;
 }
 .g-filechooser .g-filechooser-crumb.chevron.disabled {
-	opacity: 0.38;
+	color: var(--g-fc-insensitive-fg) !important;
+	background-color: var(--g-fc-insensitive-bg) !important;
+	border-color: var(--g-fc-borders) !important;
+	opacity: 0.72 !important;
 }
 .g-filechooser .g-filechooser-crumb.current {
 	font-weight: 500 !important;
-	color: var(--vgtk-color-theme_selected_fg_color, var(--gtk-selected-fg, #ffffff)) !important;
-	background-color: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #5294e2)) !important;
-	border-color: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #5294e2)) !important;
+	color: var(--g-fc-selected-fg) !important;
+	background-color: var(--g-fc-selected-bg) !important;
+	border-color: var(--g-fc-selected-bg) !important;
 	box-shadow: none !important;
+	text-shadow: none !important;
 	z-index: 2;
 }
 .g-filechooser .g-filechooser-sym:not([hidden]) {
@@ -478,10 +513,10 @@ const fileChooserCss=`
 	overflow-x: hidden !important;
 	padding: 4px 0 !important;
 	box-sizing: border-box !important;
-	border-right: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #2b2e39)) !important;
-	background-color: var(--vgtk-color-sidebar_bg_color, var(--vgtk-color-theme_base_color, var(--gtk-base, #2f343f))) !important;
+	border-right: 1px solid var(--g-fc-borders) !important;
+	background-color: var(--vgtk-color-sidebar_bg_color, var(--g-fc-base)) !important;
 	scrollbar-width: thin !important;
-	scrollbar-color: rgba(255, 255, 255, 0.28) transparent !important;
+	scrollbar-color: var(--g-fc-scroll-thumb) transparent !important;
 }
 .g-filechooser .g-filechooser-sidebar::-webkit-scrollbar,
 .g-filechooser .g-filechooser-list::-webkit-scrollbar {
@@ -494,7 +529,7 @@ const fileChooserCss=`
 }
 .g-filechooser .g-filechooser-sidebar::-webkit-scrollbar-thumb,
 .g-filechooser .g-filechooser-list::-webkit-scrollbar-thumb {
-	background-color: rgba(255, 255, 255, 0.28) !important;
+	background-color: var(--g-fc-scroll-thumb) !important;
 	border-radius: 4px !important;
 }
 .g-filechooser .g-filechooser-place:not([hidden]) {
@@ -517,20 +552,20 @@ const fileChooserCss=`
 	line-height: normal !important;
 	cursor: default !important;
 	user-select: none !important;
-	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3)) !important;
+	color: var(--g-fc-fg) !important;
 	flex: 0 0 auto !important;
 }
 .g-filechooser .g-filechooser-place:hover {
-	background-color: rgba(255, 255, 255, 0.06) !important;
+	background-color: var(--g-fc-hover-row) !important;
 }
 .g-filechooser .g-filechooser-place.active {
-	background-color: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #5294e2)) !important;
-	color: var(--vgtk-color-theme_selected_fg_color, var(--gtk-selected-fg, #ffffff)) !important;
+	background-color: var(--g-fc-selected-bg) !important;
+	color: var(--g-fc-selected-fg) !important;
 }
 .g-filechooser .g-filechooser-places-sep {
 	height: 1px !important;
 	margin: 4px 8px !important;
-	background-color: var(--vgtk-color-borders, var(--gtk-borders, #2b2e39)) !important;
+	background-color: var(--g-fc-borders) !important;
 	flex: 0 0 auto !important;
 }
 .g-filechooser .g-filechooser-right:not([hidden]) {
@@ -540,7 +575,7 @@ const fileChooserCss=`
 	min-width: 0 !important;
 	min-height: 0 !important;
 	overflow: hidden !important;
-	background-color: var(--vgtk-color-theme_base_color, var(--gtk-base, #2f343f)) !important;
+	background-color: var(--g-fc-base) !important;
 }
 .g-filechooser .g-filechooser-header:not([hidden]) {
 	display: flex !important;
@@ -551,9 +586,9 @@ const fileChooserCss=`
 	font-size: inherit !important;
 	font-weight: 500 !important;
 	line-height: normal !important;
-	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3)) !important;
-	border-bottom: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #2b2e39)) !important;
-	background-color: var(--vgtk-color-theme_bg_color, var(--gtk-bg, #383c4a)) !important;
+	color: var(--g-fc-fg) !important;
+	border-bottom: 1px solid var(--g-fc-borders) !important;
+	background-color: var(--g-fc-bg) !important;
 	flex: 0 0 auto !important;
 	user-select: none !important;
 }
@@ -563,7 +598,7 @@ const fileChooserCss=`
 	box-sizing: border-box !important;
 	padding: 4px 10px !important;
 	text-align: left !important;
-	border-right: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #2b2e39)) !important;
+	border-right: 1px solid var(--g-fc-borders) !important;
 	overflow: hidden !important;
 	text-overflow: ellipsis !important;
 	white-space: nowrap !important;
@@ -574,7 +609,7 @@ const fileChooserCss=`
 	box-sizing: border-box !important;
 	padding: 4px 8px !important;
 	text-align: left !important;
-	border-right: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #2b2e39)) !important;
+	border-right: 1px solid var(--g-fc-borders) !important;
 	white-space: nowrap !important;
 	overflow: hidden !important;
 	text-overflow: ellipsis !important;
@@ -585,7 +620,7 @@ const fileChooserCss=`
 	box-sizing: border-box !important;
 	padding: 4px 8px !important;
 	text-align: left !important;
-	border-right: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #2b2e39)) !important;
+	border-right: 1px solid var(--g-fc-borders) !important;
 	white-space: nowrap !important;
 	overflow: hidden !important;
 	text-overflow: ellipsis !important;
@@ -611,9 +646,9 @@ const fileChooserCss=`
 	padding: 2px 0 !important;
 	gap: 0 !important;
 	box-sizing: border-box !important;
-	background-color: var(--vgtk-color-theme_base_color, var(--gtk-base, #2f343f)) !important;
+	background-color: var(--g-fc-base) !important;
 	scrollbar-width: thin !important;
-	scrollbar-color: rgba(255, 255, 255, 0.28) transparent !important;
+	scrollbar-color: var(--g-fc-scroll-thumb) transparent !important;
 }
 .g-filechooser .g-filechooser-row:not([hidden]) {
 	display: flex !important;
@@ -631,13 +666,13 @@ const fileChooserCss=`
 	font-size: inherit !important;
 	font-weight: 400 !important;
 	line-height: normal !important;
-	color: var(--vgtk-color-theme_text_color, var(--gtk-text, #d3dae3)) !important;
+	color: var(--g-fc-text) !important;
 	cursor: default !important;
 	user-select: none !important;
 	flex: 0 0 auto !important;
 }
 .g-filechooser .g-filechooser-row:hover {
-	background-color: rgba(255, 255, 255, 0.06) !important;
+	background-color: var(--g-fc-hover-row) !important;
 }
 .g-filechooser .g-filechooser-row.insensitive {
 	opacity: 0.45 !important;
@@ -646,8 +681,8 @@ const fileChooserCss=`
 	background-color: transparent !important;
 }
 .g-filechooser .g-filechooser-row[aria-selected="true"] {
-	background-color: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #5294e2)) !important;
-	color: var(--vgtk-color-theme_selected_fg_color, var(--gtk-selected-fg, #ffffff)) !important;
+	background-color: var(--g-fc-selected-bg) !important;
+	color: var(--g-fc-selected-fg) !important;
 }
 .g-filechooser .g-filechooser-row-name-cell:not([hidden]) {
 	display: flex !important;
@@ -749,9 +784,9 @@ const fileChooserCss=`
 	font: inherit !important;
 	font-size: inherit !important;
 	line-height: 1.3 !important;
-	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3)) !important;
-	background-color: rgba(128, 128, 128, 0.1) !important;
-	border-top: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #2b2e39)) !important;
+	color: var(--g-fc-fg) !important;
+	background-color: var(--g-fc-hover-row) !important;
+	border-top: 1px solid var(--g-fc-borders) !important;
 }
 .g-filechooser .g-filechooser-status.error {
 	color: #ffffff !important;
@@ -767,8 +802,8 @@ const fileChooserCss=`
 	flex: 0 0 auto !important;
 	min-width: 0 !important;
 	box-sizing: border-box !important;
-	border-top: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #2b2e39)) !important;
-	background-color: var(--vgtk-color-theme_bg_color, var(--gtk-bg, #383c4a)) !important;
+	border-top: 1px solid var(--g-fc-borders) !important;
+	background-color: var(--g-fc-bg) !important;
 }
 .g-filechooser .g-filechooser-filterbar:not([hidden]) {
 	display: flex !important;
@@ -794,10 +829,16 @@ const fileChooserCss=`
 .g-filechooser .g-filechooser-filterbar select {
 	min-height: 26px !important;
 	padding: 3px 8px !important;
-	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3)) !important;
-	background-color: var(--vgtk-color-button_bg_color, var(--gtk-button-bg, #404552)) !important;
-	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #2b2e39)) !important;
+	color: var(--g-fc-fg) !important;
+	background-color: var(--g-fc-btn-bg) !important;
+	background-image: none !important;
+	border: 1px solid var(--g-fc-btn-border) !important;
 	border-radius: 3px !important;
+	box-shadow: none !important;
+	text-shadow: none !important;
+}
+.g-filechooser .g-filechooser-filterbar select:not(:disabled):hover {
+	background-color: var(--g-fc-btn-hover-bg) !important;
 }
 .g-filechooser .g-combobox button.g-button.combo {
 	display: inline-flex !important;
@@ -813,17 +854,27 @@ const fileChooserCss=`
 	overflow: hidden !important;
 	text-overflow: ellipsis !important;
 	white-space: nowrap !important;
-	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3)) !important;
-	background-color: var(--vgtk-color-button_bg_color, var(--gtk-button-bg, #404552)) !important;
+	color: var(--g-fc-fg) !important;
+	background-color: var(--g-fc-btn-bg) !important;
 	background-image: none !important;
-	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #2b2e39)) !important;
+	border: 1px solid var(--g-fc-btn-border) !important;
 	border-radius: 3px !important;
 	box-shadow: none !important;
+	text-shadow: none !important;
 	outline: none !important;
 	cursor: default !important;
 }
 .g-filechooser .g-combobox button.g-button.combo:not(:disabled):hover {
-	background-color: var(--vgtk-color-button_hover_bg_color, var(--gtk-button-hover-bg, #4b5162)) !important;
+	background-color: var(--g-fc-btn-hover-bg) !important;
+}
+.g-filechooser .g-combobox button.g-button.combo:not(:disabled):active {
+	background-color: var(--g-fc-btn-active-bg) !important;
+}
+.g-filechooser .g-combobox button.g-button.combo:disabled {
+	color: var(--g-fc-insensitive-fg) !important;
+	background-color: var(--g-fc-insensitive-bg) !important;
+	border-color: var(--g-fc-borders) !important;
+	opacity: 0.72 !important;
 }
 .g-filechooser .g-combobox .g-cellview {
 	color: inherit !important;
@@ -861,27 +912,30 @@ const fileChooserCss=`
 	padding: 3px 14px !important;
 	box-sizing: border-box !important;
 	white-space: nowrap !important;
-	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3)) !important;
-	background-color: var(--vgtk-color-button_bg_color, var(--gtk-button-bg, #404552)) !important;
+	color: var(--g-fc-fg) !important;
+	background-color: var(--g-fc-btn-bg) !important;
 	background-image: none !important;
-	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #2b2e39)) !important;
+	border: 1px solid var(--g-fc-btn-border) !important;
 	border-radius: 3px !important;
 	box-shadow: none !important;
+	text-shadow: none !important;
 	outline: none !important;
 	cursor: default !important;
 }
 .g-filechooser .dialog-action-area button.g-button:not(:disabled):hover {
-	background-color: var(--vgtk-color-button_hover_bg_color, var(--gtk-button-hover-bg, #4b5162)) !important;
+	background-color: var(--g-fc-btn-hover-bg) !important;
 }
 .g-filechooser .dialog-action-area button.g-button:not(:disabled):active {
-	background-color: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #5294e2)) !important;
-	color: var(--vgtk-color-theme_selected_fg_color, var(--gtk-selected-fg, #ffffff)) !important;
-	border-color: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #5294e2)) !important;
+	background-color: var(--g-fc-selected-bg) !important;
+	color: var(--g-fc-selected-fg) !important;
+	border-color: var(--g-fc-selected-bg) !important;
 }
 .g-filechooser .dialog-action-area button.g-button:disabled {
-	color: var(--vgtk-color-insensitive_fg_color, var(--gtk-insensitive-fg, #7c818c)) !important;
-	background-color: var(--vgtk-color-insensitive_bg_color, var(--gtk-insensitive-bg, #383c4a)) !important;
-	border-color: var(--vgtk-color-borders, var(--gtk-borders, #2b2e39)) !important;
+	color: var(--g-fc-insensitive-fg) !important;
+	background-color: var(--g-fc-insensitive-bg) !important;
+	background-image: none !important;
+	border-color: var(--g-fc-borders) !important;
+	text-shadow: none !important;
 	opacity: 0.72 !important;
 }
 .g-filechooser .dialog-action-area button.g-button .g-label {
@@ -891,10 +945,11 @@ const fileChooserCss=`
 	color: inherit !important;
 }
 .g-filechooser .dialog-action-area button.suggested-action:not(:disabled) {
-	background-color: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #5294e2)) !important;
+	background-color: var(--g-fc-selected-bg) !important;
 	background-image: none !important;
-	color: var(--vgtk-color-theme_selected_fg_color, var(--gtk-selected-fg, #ffffff)) !important;
-	border-color: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #4183d7)) !important;
+	color: var(--g-fc-selected-fg) !important;
+	border-color: var(--g-fc-selected-bg) !important;
+	text-shadow: none !important;
 }
 .g-filechooser .dialog-action-area button.suggested-action:not(:disabled):hover {
 	filter: brightness(1.08);

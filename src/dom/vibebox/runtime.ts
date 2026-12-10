@@ -6,7 +6,13 @@ import '../gtkMenubar.css';
 import type { DesktopAPI, DesktopWindow } from '../types';
 import { assetUrl } from '../types';
 import { QMainWindow, QStatusBar } from '../../vqt/widgets';
-import { vibeBoxStore, vboxIcon } from './model';
+import {
+	defaultEnable3d,
+	defaultGraphicsController,
+	is3dCapableController,
+	vibeBoxStore,
+	vboxIcon,
+} from './model';
 import type { VmConfig, VmState } from './model';
 import { V86Session } from './v86Bridge';
 import { UnkernelSession } from './unkernelBridge';
@@ -1806,7 +1812,25 @@ export function launchVmRuntime(
 					sfCount > 0 ? `Shared Folders: ${sfCount} configured` : 'Shared Folders: None'
 				);
 
-				setLedState(leds.get('video'), true, 'Display / Screenshot (click to capture PNG)');
+				const gfxCtrl = vm.graphicsController ?? defaultGraphicsController(vm);
+				const accel3dConfigured =
+					is3dCapableController(gfxCtrl) &&
+					(typeof vm.enable3d === 'boolean' ? vm.enable3d : defaultEnable3d(vm));
+				const gpuInfo = session instanceof VibeDosSession ? session.getGpuInfo() : null;
+				const gpuBackendLabel = gpuInfo
+					? gpuInfo.backend === 'webgpu'
+						? 'WebGPU 3D'
+						: gpuInfo.backend === 'webgl2'
+							? 'WebGL2 3D'
+							: '2D Canvas'
+					: accel3dConfigured
+						? '3D Acceleration'
+						: '2D Canvas';
+				setLedState(
+					leds.get('video'),
+					true,
+					`Display (${gfxCtrl}, ${vm.vgaMemoryMb} MB VRAM, ${gpuBackendLabel}) - click to capture PNG`
+				);
 
 				const locked = isPointerLocked();
 				const mouseActive = locked || mouseIntegration || guestAbsoluteMouse;
@@ -2178,12 +2202,29 @@ export function launchVmRuntime(
 						content.style.flexDirection = 'column';
 						content.style.gap = '6px';
 
+						const sessionGfxCtrl = vm.graphicsController ?? defaultGraphicsController(vm);
+						const sessionAccel3d =
+							is3dCapableController(sessionGfxCtrl) &&
+							(typeof vm.enable3d === 'boolean' ? vm.enable3d : defaultEnable3d(vm));
+						const sessionGpu = session instanceof VibeDosSession ? session.getGpuInfo() : null;
+						const sessionAccelLabel = sessionGpu
+							? sessionGpu.backend === 'webgpu'
+								? `3D Enabled (WebGPU: ${sessionGpu.adapterName})`
+								: sessionGpu.backend === 'webgl2'
+									? `3D Enabled (WebGL2: ${sessionGpu.adapterName})`
+									: 'Disabled (2D Canvas)'
+							: sessionAccel3d
+								? '3D Enabled (WebGPU / WebGL2)'
+								: 'Disabled (2D Canvas)';
+
 						const rows: Array<[string, string]> = [
 							['Machine Name', vm.name],
 							['Operating System', vm.osLabel],
 							['State', stateTitleTag(vibeBoxStore.getState(vmId))],
 							['Base Memory', `${vm.memoryMb} MB`],
 							['Video Memory', `${vm.vgaMemoryMb} MB`],
+							['Graphics Controller', sessionGfxCtrl],
+							['Acceleration', sessionAccelLabel],
 							['Screen Resolution', `${native.width}x${native.height} (${native.isGraphical ? 'Graphics' : 'Text'})`],
 							['Boot Order', vm.bootOrder.map((d) => d.toUpperCase()).join(', ')],
 							['Uptime', formatUptime(stats.uptimeMs)],
@@ -3114,15 +3155,30 @@ export function launchVmRuntime(
 				);
 			};
 
+			let unsubSessionGpu: (() => void) | null = null;
+			const bindSessionGpu = (): void => {
+				unsubSessionGpu?.();
+				unsubSessionGpu =
+					session instanceof VibeDosSession
+						? session.onGpuInfoChange(() => {
+								if (!closed) syncLeds();
+							})
+						: null;
+			};
+
 			const restartWithCurrentConfig = async (cold = true): Promise<void> => {
 				const prev = session;
+				unsubSessionGpu?.();
+				unsubSessionGpu = null;
 				await prev.destroy();
 				if (closed) return;
 				session = createVmSession(vm);
 				runtimeWindows.set(vmId, { vmId, win: windowHandle, session });
+				bindSessionGpu();
 				await startSession(cold);
 			};
 
+			bindSessionGpu();
 			syncLeds();
 			updateWindowTitle();
 			applyDisplayScale();
@@ -3149,6 +3205,8 @@ export function launchVmRuntime(
 				for (const item of leds.values()) {
 					if (item.timer) window.clearTimeout(item.timer);
 				}
+				unsubSessionGpu?.();
+				unsubSessionGpu = null;
 				unsubStore();
 				childDialogs.closeAll();
 				closeDialogWin = null;

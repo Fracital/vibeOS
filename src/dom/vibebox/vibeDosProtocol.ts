@@ -7,6 +7,7 @@ export const VIBEDOS_HOST_PROTOCOL = 'vibedos-host-v1';
 
 export type VibeDosGpuBackend = 'webgpu' | 'webgl2' | '2d';
 export type VibeDosShaderMode = 'nearest' | 'linear' | 'crt';
+export type VibeDosGraphicsController = 'VBoxSVGA' | 'VBoxVGA' | 'VMSVGA' | 'None';
 
 export interface VibeDosGpuInfo {
 	backend: VibeDosGpuBackend;
@@ -16,6 +17,9 @@ export interface VibeDosGpuInfo {
 	maxTextureSize: number;
 	shaderMode: VibeDosShaderMode;
 	uploadsPerSec?: number;
+	enable3d?: boolean;
+	graphicsController?: VibeDosGraphicsController;
+	vramMb?: number;
 }
 
 export interface VibeDosRemoteDiskMeta {
@@ -44,6 +48,9 @@ export type HostToRunnerMsg =
 		bootDrive: number;
 		memoryMb: number;
 		cpuCount?: number;
+		vramMb?: number;
+		graphicsController?: VibeDosGraphicsController;
+		enable3d?: boolean;
 		fdaBytes?: Uint8Array | null;
 		hdaBytes?: Uint8Array | null;
 		hdaRemote?: VibeDosRemoteDiskMeta | null;

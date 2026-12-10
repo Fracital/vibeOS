@@ -1700,7 +1700,7 @@ export class Cpu16 {
 
 		if (this.irqInhibit) {
 			this.irqInhibit = false;
-		} else if ((this.eflags & FLAG_IF) !== 0 && this.memory.picMaster.irr !== 0) {
+		} else if ((this.eflags & FLAG_IF) !== 0 && this.memory.hasPendingIrq()) {
 			try {
 				this.deliverPendingIrq();
 			} catch (err) {
@@ -1763,20 +1763,22 @@ export class Cpu16 {
 	run(maxInstructions: number): number {
 		let count = 0;
 		const jit = this.jit;
-		const pic = this.memory.picMaster;
+		const mem = this.memory;
 		let checkJit = true;
+		let justExitedJit = false;
 		while (count < maxInstructions && !this.terminated) {
 			if (
 				checkJit &&
 				!this.halted &&
 				jit.enabled &&
 				!this.irqInhibit &&
-				((this.eflags & FLAG_IF) === 0 || pic.irr === 0)
+				((this.eflags & FLAG_IF) === 0 || !mem.hasPendingIrq())
 			) {
 				const ran = jit.tryExecuteBurst(maxInstructions - count);
 				if (ran > 0) {
 					count += ran;
 					checkJit = true;
+					justExitedJit = true;
 					continue;
 				}
 			}
@@ -1784,7 +1786,12 @@ export class Cpu16 {
 			if (!this.step()) break;
 			count++;
 			const nextEip = this.eip;
-			checkJit = nextEip <= prevEip || (nextEip - prevEip) > 15;
+			if (justExitedJit) {
+				justExitedJit = false;
+				checkJit = true;
+			} else {
+				checkJit = nextEip <= prevEip || (nextEip - prevEip) > 15;
+			}
 		}
 		return count;
 	}

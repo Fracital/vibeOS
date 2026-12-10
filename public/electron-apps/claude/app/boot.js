@@ -276,6 +276,9 @@
     {
       desktopHome: { status: 'supported' },
       chillingSlothEnterprise: { status: 'supported' },
+      claudeCodeDesktop: { status: 'supported' },
+      localSessions: { status: 'supported' },
+      codeTab: { status: 'supported' },
       yukonSilver: { status: 'supported' },
       artifactsPane: { status: 'supported' },
       chatCodeExecution: { status: 'supported' },
@@ -395,11 +398,149 @@
     };
   }
 
+  var noopUnsub = function () {
+    return function () {};
+  };
+
+  var fallbackLocalSessions = {
+    getAll: function () { return Promise.resolve([]); },
+    getSessionList: function () {
+      return Promise.resolve({ sessions: [], loadGeneration: 1, archivedPending: false });
+    },
+    loadArchivedSessions: function () { return Promise.resolve([]); },
+    getSession: function () { return Promise.resolve(null); },
+    getTranscript: function () { return Promise.resolve([]); },
+    getTranscriptPage: function () {
+      return Promise.resolve({ messages: [], hasMore: false, totalRows: 0 });
+    },
+    getTranscriptTail: function () { return Promise.resolve({ messages: [], hasMore: false }); },
+    onOnEvent: noopUnsub,
+    start: function () { return Promise.resolve({ sessionId: 'local_fallback' }); },
+    sendMessage: function () { return Promise.resolve({ ok: true }); },
+    stop: function () { return Promise.resolve(true); },
+    interrupt: function () { return Promise.resolve(true); },
+    abort: function () { return Promise.resolve(true); },
+    updateSession: function () { return Promise.resolve(null); },
+    setPermissionMode: function () { return Promise.resolve(true); },
+    archive: function () { return Promise.resolve(true); },
+    unarchive: function () { return Promise.resolve(true); },
+    delete: function () { return Promise.resolve(true); },
+    clearSession: function () { return Promise.resolve(true); },
+    checkTrust: function () { return Promise.resolve({ trusted: true }); },
+    checkStoredTrust: function () { return Promise.resolve({ trusted: true }); },
+    saveTrust: function () { return Promise.resolve(true); },
+    createScratchWorkspace: function () {
+      return Promise.resolve({ path: '/home/user/scratch', cwd: '/home/user/scratch' });
+    },
+    getDetectedProjects: function () {
+      return Promise.resolve([{ path: '/home/user', name: 'home', isGitRepo: false }]);
+    },
+    getGitInfo: function (cwd) {
+      return Promise.resolve({
+        isGitRepo: false,
+        cwd: cwd || '/home/user',
+        branch: null,
+        defaultBranch: 'main',
+        remoteUrl: null,
+        repoRoot: null,
+      });
+    },
+    getLocalBranches: function () { return Promise.resolve([]); },
+    getWorkingTreeStatus: function () {
+      return Promise.resolve({ clean: true, dirty: false, files: [] });
+    },
+    getWorkingTreeDirtyState: function () { return Promise.resolve({ dirty: false }); },
+    isWorkingTreeDirty: function () { return Promise.resolve(false); },
+    getInstalledEditors: function () { return Promise.resolve([]); },
+    getSupportedCommands: function () { return Promise.resolve([]); },
+    getSSHConfigs: function () { return Promise.resolve([]); },
+    getPendingSSHPasswordRequests: function () { return Promise.resolve([]); },
+    listWslDistros: function () { return Promise.resolve([]); },
+    canStartWslSession: function () { return Promise.resolve(false); },
+    getBusyShellPtyKeys: function () { return Promise.resolve([]); },
+    warmSession: function () { return Promise.resolve(true); },
+    warmSessionOnTyping: function () { return Promise.resolve(true); },
+    discardPrewarm: function () { return Promise.resolve(true); },
+    onCodeSettingRequest: noopUnsub,
+    onSessionViewRequest: noopUnsub,
+    onSessionDirectoryChanged: noopUnsub,
+    onOnSSHPasswordRequired: noopUnsub,
+    onOnSSHPasswordRequestWithdrawn: noopUnsub,
+    onOnSSHPasswordQueueChanged: noopUnsub,
+    onFinishedOnRows: noopUnsub,
+  };
+
+  var localSessionsApi =
+    host && host.localSessions ? host.localSessions : fallbackLocalSessions;
+  var localSessionEnvApi =
+    host && host.localSessionEnvironment
+      ? host.localSessionEnvironment
+      : {
+          getScoped: function () { return Promise.resolve({}); },
+          saveScoped: function () { return Promise.resolve(true); },
+          moveIntoScopes: function () { return Promise.resolve(true); },
+        };
+  var localSessionPresetsApi =
+    host && host.localSessionPresets
+      ? host.localSessionPresets
+      : {
+          replaceAll: function () { return Promise.resolve(true); },
+        };
+  var claudeCodeApi =
+    host && host.claudeCode
+      ? host.claudeCode
+      : {
+          checkGitAvailable: function () { return Promise.resolve({ available: false }); },
+          prepare: function () {
+            return Promise.resolve({ ready: true, installed: true, enabledMcpTools: [] });
+          },
+          resolveLocalSettings: function () {
+            return Promise.resolve({ settings: {}, sandboxEnabled: false, strictSandboxMode: false });
+          },
+          onResolvedSettingsChanged: noopUnsub,
+          getPeriodUsage: function () { return Promise.resolve({ totalTokens: 0, totalCostUsd: 0 }); },
+          setLocalSandboxEnabled: function () { return Promise.resolve(true); },
+          setStrictSandboxMode: function () { return Promise.resolve(true); },
+        };
+  var gitStateApi =
+    host && host.gitState
+      ? host.gitState
+      : {
+          getGitStateSnapshot: function () {
+            return Promise.resolve({ repos: {}, updatedAt: Date.now() });
+          },
+          onGitStateChanged: noopUnsub,
+        };
+  var fileSystemApi =
+    host && host.fileSystem
+      ? host.fileSystem
+      : {
+          getSystemPath: function () { return Promise.resolve('/home/user'); },
+          browseFolder: function () { return Promise.resolve('/home/user'); },
+          browseFolders: function () { return Promise.resolve(['/home/user']); },
+          browseFiles: function () { return Promise.resolve([]); },
+          listDirectory: function () { return Promise.resolve([]); },
+          readLocalFile: function () { return Promise.resolve(''); },
+          writeLocalFile: function () { return Promise.resolve({ ok: true }); },
+          delete: function () { return Promise.resolve(true); },
+          getFolderRepositoryStanding: function (p) {
+            return Promise.resolve({ path: p || '/home/user', isGitRepo: false, exists: true });
+          },
+          openLocalFile: function () { return Promise.resolve(true); },
+          showInFolder: function () { return Promise.resolve(true); },
+        };
+
   // Expose Electron / Claude Desktop `claude.web` namespaces checked by ion-dist.
   var existingClaudeWeb = window['claude.web'] || {};
   window['claude.web'] = Object.assign(
     {
       WindowControl: claudeWindowControls,
+      LocalSessions: localSessionsApi,
+      LocalSessionEnvironment: localSessionEnvApi,
+      LocalSessionPresets: localSessionPresetsApi,
+      ClaudeCode: claudeCodeApi,
+      GitState: gitStateApi,
+      FileSystem: fileSystemApi,
       WindowState: {
         deviceLinkStore: {
           getStateSync: function () { return { connected: false, devices: [] }; },

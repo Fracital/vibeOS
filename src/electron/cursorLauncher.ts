@@ -13,11 +13,19 @@ import { parseAsar, type AsarArchive } from './asar';
 import { bootAsarArchive } from './loader';
 import { registerPtyBackend, type IPty, type IPtySpawnOptions } from './nativeModuleShims';
 import { createVscodePtyHostHandler } from './ptyHost';
-import { puterChat, VIBEOS_DEMO_USER } from './puterAiBackend';
+import {
+	formatPuterError,
+	listPuterModels,
+	PUTER_CURATED_MODELS,
+	puterChat,
+	type PuterMessage,
+	type PuterModelInfo,
+	VIBEOS_DEMO_USER,
+} from './puterAiBackend';
 import { registerUtilityProcessHandler, type ElectronAppRuntime } from './runtime';
 
 const CURSOR_VERSION = '3.33.38';
-const CURSOR_CACHE_NAME = `vibeos-cursor-desktop-${CURSOR_VERSION}`;
+const CURSOR_CACHE_NAME = `vibeos-cursor-desktop-${CURSOR_VERSION}-v2`;
 const CURSOR_MANIFEST_PATH = '/electron-apps/cursor/bundle-manifest.json';
 const CURSOR_BASE_PATH = '/electron-apps/cursor/';
 const CURSOR_APP_PREFIX = '/electron-apps/cursor/app/';
@@ -75,152 +83,50 @@ declare global {
 	}
 }
 
-const CURSOR_BYOK_MODELS: readonly CursorByokModel[] = [
-	{
-		id: 'claude-opus-5-5',
-		name: 'Claude Opus 5.5',
-		provider: 'anthropic-puter',
+function vendorDisplayName(provider: string): string {
+	const p = provider.toLowerCase();
+	if (p.includes('anthropic') || p.includes('claude')) return 'Anthropic';
+	if (p.includes('google') || p.includes('gemini')) return 'Google';
+	if (p.includes('openai') || p.includes('gpt')) return 'OpenAI';
+	if (p.includes('deepseek')) return 'DeepSeek';
+	return 'Puter';
+}
+
+function toCursorByokModel(m: PuterModelInfo): CursorByokModel {
+	return {
+		id: m.id,
+		name: m.name || m.id,
+		provider: `${m.provider || 'puter'}-puter`,
 		defaultOn: true,
 		supportsAgent: true,
-		contextWindow: 1000000,
-	},
-	{
-		id: 'claude-sonnet-5-5',
-		name: 'Claude Sonnet 5.5',
-		provider: 'anthropic-puter',
-		defaultOn: true,
-		supportsAgent: true,
-		contextWindow: 1000000,
-	},
-	{
-		id: 'claude-haiku-5-5',
-		name: 'Claude Haiku 5.5',
-		provider: 'anthropic-puter',
-		defaultOn: true,
-		supportsAgent: true,
-		contextWindow: 1000000,
-	},
-	{
-		id: 'claude-opus-5',
-		name: 'Claude Opus 5',
-		provider: 'anthropic-puter',
-		defaultOn: true,
-		supportsAgent: true,
-		contextWindow: 1000000,
-	},
-	{
-		id: 'claude-sonnet-5',
-		name: 'Claude Sonnet 5',
-		provider: 'anthropic-puter',
-		defaultOn: true,
-		supportsAgent: true,
-		contextWindow: 1000000,
-	},
-	{
-		id: 'claude-fable-5-2',
-		name: 'Claude Fable 5.2',
-		provider: 'anthropic-puter',
-		defaultOn: true,
-		supportsAgent: true,
-		contextWindow: 1000000,
-	},
-	{
-		id: 'claude-fable-5-1',
-		name: 'Claude Fable 5.1',
-		provider: 'anthropic-puter',
-		defaultOn: true,
-		supportsAgent: true,
-		contextWindow: 1000000,
-	},
-	{
-		id: 'claude-fable-5',
-		name: 'Claude Fable 5',
-		provider: 'anthropic-puter',
-		defaultOn: true,
-		supportsAgent: true,
-		contextWindow: 1000000,
-	},
-	{
-		id: 'claude-opus-4-8',
-		name: 'Claude Opus 4.8',
-		provider: 'anthropic-puter',
-		defaultOn: true,
-		supportsAgent: true,
-		contextWindow: 1000000,
-	},
-	{
-		id: 'claude-opus-4-7',
-		name: 'Claude Opus 4.7',
-		provider: 'anthropic-puter',
-		defaultOn: true,
-		supportsAgent: true,
-		contextWindow: 1000000,
-	},
-	{
-		id: 'claude-opus-4-6',
-		name: 'Claude Opus 4.6',
-		provider: 'anthropic-puter',
-		defaultOn: true,
-		supportsAgent: true,
-		contextWindow: 1000000,
-	},
-	{
-		id: 'claude-sonnet-4-6',
-		name: 'Claude Sonnet 4.6',
-		provider: 'anthropic-puter',
-		defaultOn: true,
-		supportsAgent: true,
-		contextWindow: 1000000,
-	},
-	{
-		id: 'claude-haiku-4-5-20251001',
-		name: 'Claude Haiku 4.5',
-		provider: 'anthropic-puter',
-		defaultOn: true,
-		supportsAgent: true,
-		contextWindow: 200000,
-	},
-	{
-		id: 'gemini-3.8-flash',
-		name: 'Gemini 3.8 Flash',
-		provider: 'google-puter',
-		defaultOn: true,
-		supportsAgent: true,
-		contextWindow: 1000000,
-	},
-	{
-		id: 'gemini-3.1-pro-preview',
-		name: 'Gemini 3.1 Pro',
-		provider: 'google-puter',
-		defaultOn: true,
-		supportsAgent: true,
-		contextWindow: 1000000,
-	},
-	{
-		id: 'gpt-5',
-		name: 'GPT-5',
-		provider: 'openai-puter',
-		defaultOn: true,
-		supportsAgent: true,
-		contextWindow: 400000,
-	},
-	{
-		id: 'gpt-5-mini',
-		name: 'GPT-5 Mini',
-		provider: 'openai-puter',
-		defaultOn: true,
-		supportsAgent: true,
-		contextWindow: 400000,
-	},
-	{
-		id: 'o4-mini',
-		name: 'o4-mini',
-		provider: 'openai-puter',
-		defaultOn: true,
-		supportsAgent: true,
-		contextWindow: 200000,
-	},
-];
+		contextWindow: m.maxInputTokens > 0 ? m.maxInputTokens : 200000,
+	};
+}
+
+let cursorByokModels: CursorByokModel[] = PUTER_CURATED_MODELS.map(toCursorByokModel);
+
+function getCursorByokModels(): readonly CursorByokModel[] {
+	return cursorByokModels;
+}
+
+function mergeLivePuterModelsIntoCursor(liveModels: readonly PuterModelInfo[]): void {
+	const seen = new Set<string>();
+	const next: CursorByokModel[] = [];
+	for (const curated of PUTER_CURATED_MODELS) {
+		seen.add(curated.id.toLowerCase());
+		next.push(toCursorByokModel(curated));
+	}
+	for (const m of liveModels) {
+		const key = m.id.toLowerCase();
+		if (seen.has(key)) continue;
+		// Keep direct first-party models (without slash prefixes) so the model picker stays clean.
+		if (m.id.includes('/')) continue;
+		seen.add(key);
+		next.push(toCursorByokModel(m));
+		if (next.length >= 64) break;
+	}
+	cursorByokModels = next;
+}
 
 let desktopArchiveCache: AsarArchive | null = null;
 let desktopUnpackInFlight: Promise<AsarArchive> | null = null;
@@ -413,8 +319,7 @@ function buildFeatureModelConfigProto(
 }
 
 function buildAvailableModelProto(m: CursorByokModel): Uint8Array {
-	// TooltipData with field 7 (tertiary_text) = "Notes" matching Yimikami/cursor-byok.
-	const tooltip = pbString(7, 'Notes');
+	const tooltip = pbString(7, `${m.name} via Puter AI`);
 	return pbConcat(
 		pbString(1, m.id),
 		pbBool(2, m.defaultOn),
@@ -425,6 +330,7 @@ function buildAvailableModelProto(m: CursorByokModel): Uint8Array {
 		pbBool(10, true),
 		pbBool(14, true),
 		pbUint64(15, m.contextWindow),
+		pbUint64(16, m.contextWindow),
 		pbString(17, m.name),
 		pbString(18, m.id),
 		pbBool(19, true),
@@ -434,25 +340,32 @@ function buildAvailableModelProto(m: CursorByokModel): Uint8Array {
 		pbString(24, m.name),
 		pbBool(25, true),
 		pbBool(26, true),
-		pbBool(38, true)
+		pbUint64(38, 0),
+		pbBool(40, true),
+		pbString(41, vendorDisplayName(m.provider))
 	);
 }
 
 function buildAvailableModelsResponseProto(models: readonly CursorByokModel[]): Uint8Array {
 	const parts: Uint8Array[] = [];
 	for (const m of models) {
+		parts.push(pbString(1, m.id));
 		parts.push(pbBytes(2, buildAvailableModelProto(m)));
 	}
-	const defaultId = models[0]?.id ?? CURSOR_DEFAULT_MODEL_ID;
+	const defaultId =
+		models.find((m) => m.id === CURSOR_DEFAULT_MODEL_ID)?.id ??
+		models[0]?.id ??
+		CURSOR_DEFAULT_MODEL_ID;
 	parts.push(
 		buildFeatureModelConfigProto(4, defaultId, true, true),
 		buildFeatureModelConfigProto(5, defaultId, true, false),
+		buildFeatureModelConfigProto(6, defaultId, true, false),
 		buildFeatureModelConfigProto(7, defaultId, true, false),
 		buildFeatureModelConfigProto(8, defaultId, false, false),
 		buildFeatureModelConfigProto(9, defaultId, false, false),
 		buildFeatureModelConfigProto(10, defaultId, false, false)
 	);
-	// Field 15: display_configuration (hide routed Auto view, show named BYOK models).
+	// Field 15: display_configuration (hide routed Auto view, show named Puter models).
 	const displayConfig = pbConcat(
 		pbBytes(1, pbBool(5, true)),
 		pbBytes(2, pbBytes(3, new Uint8Array(0)))
@@ -461,6 +374,34 @@ function buildAvailableModelsResponseProto(models: readonly CursorByokModel[]): 
 	// Fields 12 (= 2400000) and 13 (= 2) expected by Cursor 3.32+ model picker.
 	parts.push(pbUint64(12, 2400000), pbUint64(13, 2));
 	return pbConcat(...parts);
+}
+
+function buildAgentModelDetailsProto(m: CursorByokModel): Uint8Array {
+	return pbConcat(
+		pbString(1, m.id),
+		pbString(3, m.id),
+		pbString(4, m.name),
+		pbString(5, m.name),
+		pbBool(7, false)
+	);
+}
+
+function buildGetUsableModelsResponseProto(models: readonly CursorByokModel[]): Uint8Array {
+	const parts: Uint8Array[] = [];
+	for (const m of models) {
+		parts.push(pbBytes(1, buildAgentModelDetailsProto(m)));
+	}
+	return pbConcat(...parts);
+}
+
+function buildGetDefaultModelForCliResponseProto(models: readonly CursorByokModel[]): Uint8Array {
+	const def = models.find((m) => m.id === CURSOR_DEFAULT_MODEL_ID) ?? models[0];
+	if (!def) return new Uint8Array(0);
+	return pbBytes(1, buildAgentModelDetailsProto(def));
+}
+
+function buildNameAgentResponseProto(name: string): Uint8Array {
+	return pbString(1, name);
 }
 
 function buildGetDefaultModelResponseProto(defaultId: string): Uint8Array {
@@ -526,32 +467,54 @@ function extractInferencePromptFromProto(reqBytes: Uint8Array): {
 	return { model: model || CURSOR_DEFAULT_MODEL_ID, messages };
 }
 
+function extractPromptFromConversationAction(actionBytes: Uint8Array): string {
+	const actionFields = pbDecodeFields(actionBytes);
+	// agent.v1.ConversationAction field 1 = user_message_action (UserMessageAction)
+	const userMsgActionBytes = pbGetBytes(actionFields, 1);
+	if (userMsgActionBytes) {
+		const umaFields = pbDecodeFields(userMsgActionBytes);
+		// agent.v1.UserMessageAction field 1 = user_message (UserMessage)
+		const userMsgBytes = pbGetBytes(umaFields, 1);
+		if (userMsgBytes) {
+			const umFields = pbDecodeFields(userMsgBytes);
+			// agent.v1.UserMessage field 1 = text
+			const text = pbGetString(umFields, 1);
+			if (text) return text;
+		}
+		// Fallback if a caller encoded text directly in field 1.
+		const directText = pbGetString(umaFields, 1);
+		if (directText && !/[\x00-\x08]/.test(directText)) return directText;
+	}
+	return '';
+}
+
 function extractAgentPromptFromProto(clientMsgBytes: Uint8Array): {
 	model: string;
 	prompt: string;
+	conversationId: string;
 } {
 	const fields = pbDecodeFields(clientMsgBytes);
 	let model = '';
 	let prompt = '';
+	let conversationId = '';
 	const runReqBytes = pbGetBytes(fields, 1);
 	if (runReqBytes) {
 		const rf = pbDecodeFields(runReqBytes);
 		const actionBytes = pbGetBytes(rf, 2);
 		if (actionBytes) {
-			const userMsgBytes = pbGetBytes(pbDecodeFields(actionBytes), 1);
-			if (userMsgBytes) prompt = pbGetString(pbDecodeFields(userMsgBytes), 1);
+			prompt = extractPromptFromConversationAction(actionBytes);
 		}
 		const modelBytes = pbGetBytes(rf, 3);
 		if (modelBytes) model = pbGetString(pbDecodeFields(modelBytes), 1);
 		const reqModelBytes = pbGetBytes(rf, 9);
 		if (!model && reqModelBytes) model = pbGetString(pbDecodeFields(reqModelBytes), 1);
+		conversationId = pbGetString(rf, 5);
 	}
 	const convActionBytes = pbGetBytes(fields, 4);
 	if (!prompt && convActionBytes) {
-		const userMsgBytes = pbGetBytes(pbDecodeFields(convActionBytes), 1);
-		if (userMsgBytes) prompt = pbGetString(pbDecodeFields(userMsgBytes), 1);
+		prompt = extractPromptFromConversationAction(convActionBytes);
 	}
-	return { model: model || CURSOR_DEFAULT_MODEL_ID, prompt };
+	return { model: model || CURSOR_DEFAULT_MODEL_ID, prompt, conversationId };
 }
 
 function buildRunInferenceRunReadyProto(modelId: string, seq: number): Uint8Array {
@@ -992,8 +955,15 @@ class CursorByokWebSocket extends EventTarget {
 						buildRunInferenceInvocationEndProto(invocationId, ++this.innerServerSeq)
 					);
 				}
-			} catch {
+			} catch (err) {
 				if (!this.ended) {
+					const errText = `Error contacting AI backend: ${formatPuterError(err)}`;
+					this.sendServerEnvelope(
+						buildRunInferenceTextChunkProto(invocationId, errText, false, ++this.innerServerSeq)
+					);
+					this.sendServerEnvelope(
+						buildRunInferenceTextChunkProto(invocationId, '', true, ++this.innerServerSeq)
+					);
 					this.sendServerEnvelope(
 						buildRunInferenceInvocationEndProto(invocationId, ++this.innerServerSeq)
 					);
@@ -1038,16 +1008,28 @@ class CursorByokWebSocket extends EventTarget {
 		}
 		const { model, prompt } = extractAgentPromptFromProto(innerBytes);
 		if (!prompt) return;
-		const reply = await puterChat([{ role: 'user', content: prompt }], {
-			model: model || this.selectedModel,
-			stream: false,
-			enableTools: true,
-		});
-		if (!this.ended) {
-			this.sendServerEnvelope(buildAgentTextDeltaProto(reply));
-			this.sendServerEnvelope(buildAgentTurnEndedProto());
-			if (this.halfClosed) {
-				this.sendRunEnd();
+		try {
+			const reply = await puterChat([{ role: 'user', content: prompt }], {
+				model: model || this.selectedModel,
+				stream: false,
+				enableTools: true,
+			});
+			if (!this.ended) {
+				this.sendServerEnvelope(buildAgentTextDeltaProto(reply));
+				this.sendServerEnvelope(buildAgentTurnEndedProto());
+				if (this.halfClosed) {
+					this.sendRunEnd();
+				}
+			}
+		} catch (err) {
+			if (!this.ended) {
+				this.sendServerEnvelope(
+					buildAgentTextDeltaProto(`Error contacting AI backend: ${formatPuterError(err)}`)
+				);
+				this.sendServerEnvelope(buildAgentTurnEndedProto());
+				if (this.halfClosed) {
+					this.sendRunEnd();
+				}
 			}
 		}
 	}
@@ -1065,8 +1047,336 @@ class CursorByokWebSocket extends EventTarget {
 	}
 }
 
+const conversationHistories = new Map<string, PuterMessage[]>();
+
+function getConversationHistory(conversationId: string): PuterMessage[] {
+	const key = conversationId || 'default';
+	let hist = conversationHistories.get(key);
+	if (!hist) {
+		hist = [];
+		conversationHistories.set(key, hist);
+	}
+	if (hist.length > 40) {
+		hist.splice(0, hist.length - 40);
+	}
+	return hist;
+}
+
+interface CursorProtoMessageClass {
+	new (init?: unknown): { toBinary(): Uint8Array };
+	fromBinary(bytes: Uint8Array): unknown;
+}
+
+interface CursorConnectMethod {
+	name: string;
+	I: CursorProtoMessageClass;
+	O: CursorProtoMessageClass;
+	kind?: number;
+}
+
+interface CursorConnectService {
+	typeName: string;
+}
+
+interface CursorAiConnectRequestService {
+	registerConnectTransportProvider(provider: {
+		unary: (
+			service: CursorConnectService,
+			method: CursorConnectMethod,
+			signal: AbortSignal | undefined,
+			timeoutMs: number | undefined,
+			header: HeadersInit | undefined,
+			input: unknown,
+			contextValues: unknown
+		) => Promise<{
+			stream: false;
+			service: CursorConnectService;
+			method: CursorConnectMethod;
+			header: Headers;
+			message: unknown;
+			trailer: Headers;
+		}>;
+		stream: (
+			service: CursorConnectService,
+			method: CursorConnectMethod,
+			signal: AbortSignal | undefined,
+			timeoutMs: number | undefined,
+			header: HeadersInit | undefined,
+			input: AsyncIterable<unknown>,
+			contextValues: unknown
+		) => Promise<{
+			stream: true;
+			service: CursorConnectService;
+			method: CursorConnectMethod;
+			header: Headers;
+			message: AsyncIterable<unknown>;
+			trailer: Headers;
+		}>;
+		prepareAgentRun?: () => void;
+	}): number;
+	signalAuthReady(hasToken: boolean): void;
+}
+
+interface CursorAgentExecProviderService {
+	registerHandler(handler: Record<string, unknown>): unknown;
+}
+
+function serializeProtoInput(method: CursorConnectMethod, input: unknown): Uint8Array {
+	if (input instanceof Uint8Array) return input;
+	if (input && typeof input === 'object' && typeof (input as { toBinary?: unknown }).toBinary === 'function') {
+		return (input as { toBinary(): Uint8Array }).toBinary();
+	}
+	try {
+		return new method.I(input).toBinary();
+	} catch {
+		return new Uint8Array(0);
+	}
+}
+
+function attachCursorConnectService(
+	svc: CursorAiConnectRequestService,
+	gateway: CursorByokGateway
+): void {
+	svc.registerConnectTransportProvider({
+		async unary(service, method, signal, _timeoutMs, header, input) {
+			const path = `/${service.typeName}/${method.name}`;
+			const reqBytes = serializeProtoInput(method, input);
+			const headers = new Headers(header);
+			headers.set('content-type', 'application/proto');
+			const res = await gateway.handleRequest(path, reqBytes, {
+				method: 'POST',
+				headers,
+				signal,
+			});
+			const resBytes = new Uint8Array(await res.arrayBuffer());
+			const parsed = method.O.fromBinary(resBytes);
+			return {
+				stream: false,
+				service,
+				method,
+				header: new Headers(res.headers),
+				message: parsed,
+				trailer: new Headers(),
+			};
+		},
+		async stream(service, method, signal, _timeoutMs, header, input) {
+			const path = `/${service.typeName}/${method.name}`;
+			const respHeaders = new Headers({
+				'content-type': 'application/connect+proto',
+				'x-cursor-server-region': 'vibeos-puter',
+			});
+
+			if (path === '/agent.v1.AgentService/Run' || path === '/agent.v1.AgentService/RunSSE') {
+				const messageStream = (async function* (): AsyncGenerator<unknown> {
+					let model = CURSOR_DEFAULT_MODEL_ID;
+					let prompt = '';
+					let conversationId = '';
+
+					const iter = input[Symbol.asyncIterator]();
+					while (!signal?.aborted) {
+						const next = await iter.next();
+						if (next.done) break;
+						const reqBytes = serializeProtoInput(method, next.value);
+						const ext = extractAgentPromptFromProto(reqBytes);
+						if (ext.model) model = ext.model;
+						if (ext.conversationId) conversationId = ext.conversationId;
+						if (ext.prompt) {
+							prompt = ext.prompt;
+							break;
+						}
+					}
+
+					if (!prompt || signal?.aborted) {
+						yield method.O.fromBinary(buildAgentTurnEndedProto());
+						return;
+					}
+
+					const queue: Uint8Array[] = [];
+					let finished = false;
+					let notify: (() => void) | null = null;
+					const push = (frame: Uint8Array): void => {
+						queue.push(frame);
+						if (notify) {
+							const fn = notify;
+							notify = null;
+							fn();
+						}
+					};
+
+					const history = getConversationHistory(conversationId);
+					history.push({ role: 'user', content: prompt });
+					let streamedAny = false;
+
+					void puterChat([...history], {
+						model,
+						stream: true,
+						enableTools: true,
+						onChunk: (chunk) => {
+							if (!chunk || signal?.aborted) return;
+							streamedAny = true;
+							push(buildAgentTextDeltaProto(chunk));
+						},
+					})
+						.then((fullReply) => {
+							if (signal?.aborted) return;
+							if (!streamedAny && fullReply) {
+								push(buildAgentTextDeltaProto(fullReply));
+							}
+							if (fullReply) {
+								history.push({ role: 'assistant', content: fullReply });
+							}
+							push(buildAgentTurnEndedProto());
+						})
+						.catch((err) => {
+							if (signal?.aborted) return;
+							push(
+								buildAgentTextDeltaProto(`Error contacting AI backend: ${formatPuterError(err)}`)
+							);
+							push(buildAgentTurnEndedProto());
+						})
+						.finally(() => {
+							finished = true;
+							if (notify) {
+								const fn = notify;
+								notify = null;
+								fn();
+							}
+						});
+
+					const onAbort = (): void => {
+						finished = true;
+						if (notify) {
+							const fn = notify;
+							notify = null;
+							fn();
+						}
+					};
+					signal?.addEventListener('abort', onAbort, { once: true });
+
+					try {
+						while (true) {
+							while (queue.length > 0) {
+								const frame = queue.shift()!;
+								yield method.O.fromBinary(frame);
+							}
+							if (finished || signal?.aborted) break;
+							await new Promise<void>((resolve) => {
+								notify = resolve;
+							});
+						}
+					} finally {
+						signal?.removeEventListener('abort', onAbort);
+					}
+				})();
+
+				return {
+					stream: true,
+					service,
+					method,
+					header: respHeaders,
+					message: messageStream,
+					trailer: new Headers(),
+				};
+			}
+
+			const messageStream = (async function* (): AsyncGenerator<unknown> {
+				const iter = input[Symbol.asyncIterator]();
+				const first = await iter.next();
+				const reqBytes = !first.done ? serializeProtoInput(method, first.value) : new Uint8Array(0);
+				const headers = new Headers(header);
+				headers.set('content-type', 'application/connect+proto');
+				const res = await gateway.handleRequest(path, reqBytes, {
+					method: 'POST',
+					headers,
+					signal,
+				});
+				const raw = new Uint8Array(await res.arrayBuffer());
+				for (const frame of decodeConnectFrames(raw)) {
+					if (signal?.aborted) break;
+					yield method.O.fromBinary(frame);
+				}
+			})();
+
+			return {
+				stream: true,
+				service,
+				method,
+				header: respHeaders,
+				message: messageStream,
+				trailer: new Headers(),
+			};
+		},
+		prepareAgentRun() {
+			// Transport is already live in-process.
+		},
+	});
+	svc.signalAuthReady(true);
+}
+
+function attachCursorAgentExecService(svc: CursorAgentExecProviderService): void {
+	svc.registerHandler({
+		remoteAuthority: undefined,
+		spawn: async () => {
+			throw new Error('Local agent-exec spawn is not available in browser mode');
+		},
+		invalidateTeamSettingsCache: () => {},
+		runLocalAgent: async () => {},
+		runLocalInference: async () => ({}),
+		fetchLocalProviderModels: async () => [],
+		createSession: () => ({
+			createStream: (_meta: unknown, reqBuf: { buffer?: Uint8Array } | Uint8Array) => {
+				const raw =
+					reqBuf instanceof Uint8Array
+						? reqBuf
+						: reqBuf && reqBuf.buffer instanceof Uint8Array
+							? reqBuf.buffer
+							: new Uint8Array(0);
+				const fields = pbDecodeFields(raw);
+				const id = pbGetVarint(fields, 1);
+				const execId = pbGetString(fields, 15);
+				const hasRequestContextArgs = fields.some((f) => f.field === 10);
+
+				return (async function* () {
+					if (hasRequestContextArgs) {
+						// agent.v1.ExecClientMessage: field 1 = id, field 15 = exec_id,
+						// field 10 = request_context_result -> field 1 (success) -> field 1 (empty RequestContext).
+						const reqCtxSuccess = pbBytes(1, new Uint8Array(0));
+						const reqCtxResult = pbBytes(1, reqCtxSuccess);
+						const msgParts: Uint8Array[] = [];
+						if (id) msgParts.push(pbUint64(1, id));
+						if (execId) msgParts.push(pbString(15, execId));
+						msgParts.push(pbBytes(10, reqCtxResult));
+						const msgBytes = pbConcat(...msgParts);
+						const framed = new Uint8Array(1 + msgBytes.byteLength);
+						framed[0] = 0x4d; // 'M'
+						framed.set(msgBytes, 1);
+						yield { buffer: framed };
+					}
+					// agent.v1.ExecClientControlMessage: field 1 = stream_close (empty message).
+					const closeBytes = pbBytes(1, new Uint8Array(0));
+					const closeFramed = new Uint8Array(1 + closeBytes.byteLength);
+					closeFramed[0] = 0x43; // 'C'
+					closeFramed.set(closeBytes, 1);
+					yield { buffer: closeFramed };
+				})();
+			},
+			dispose: () => {},
+		}),
+	});
+}
+
 function installCursorNetworkHooks(targetWin: Window, gateway: CursorByokGateway): void {
 	const winRec = targetWin as unknown as Record<string, unknown>;
+
+	// 0. Register direct workbench hooks for AiConnectRequestService and AgentExecProviderService
+	// so Cursor 3.33.38 immediately has a live Connect transport, authReady=true, and agent-exec
+	// session without needing the unbundled cursor-always-local / cursor-agent-exec extensions.
+	winRec.__vibeosOnAiConnectRequestService = (svc: CursorAiConnectRequestService) => {
+		attachCursorConnectService(svc, gateway);
+	};
+	winRec.__vibeosOnAgentExecProviderService = (svc: CursorAgentExecProviderService) => {
+		attachCursorAgentExecService(svc);
+	};
 
 	// 1. Intercept window.fetch for all Cursor backend hosts (preserving binary protobuf bodies).
 	if (!winRec.__vibeosCursorFetchInstalled && typeof targetWin.fetch === 'function') {
@@ -1371,7 +1681,9 @@ export function ensureCursorByokGateway(): CursorByokGateway {
 			membershipType: 'ultra',
 			subscriptionStatus: 'active',
 		},
-		models: CURSOR_BYOK_MODELS,
+		get models() {
+			return getCursorByokModels();
+		},
 		async handleRequest(
 			rawPath: string,
 			rawBody: Record<string, unknown> | Uint8Array = {},
@@ -1421,11 +1733,12 @@ export function ensureCursorByokGateway(): CursorByokGateway {
 			}
 
 			if (path === '/aiserver.v1.AiService/AvailableModels') {
+				const models = getCursorByokModels();
 				if (!useJson) {
-					return protoRes(buildAvailableModelsResponseProto(CURSOR_BYOK_MODELS), protoContentType);
+					return protoRes(buildAvailableModelsResponseProto(models), protoContentType);
 				}
 				return jsonRes({
-					models: CURSOR_BYOK_MODELS.map((m) => ({
+					models: models.map((m) => ({
 						name: m.id,
 						defaultOn: m.defaultOn,
 						isLongContextOnly: false,
@@ -1436,6 +1749,53 @@ export function ensureCursorByokGateway(): CursorByokGateway {
 						serverModelName: m.id,
 					})),
 				});
+			}
+
+			if (path === '/agent.v1.AgentService/GetUsableModels') {
+				const models = getCursorByokModels();
+				if (!useJson) {
+					return protoRes(buildGetUsableModelsResponseProto(models), protoContentType);
+				}
+				return jsonRes({
+					models: models.map((m) => ({
+						modelId: m.id,
+						displayModelId: m.id,
+						displayName: m.name,
+						displayNameShort: m.name,
+					})),
+				});
+			}
+
+			if (path === '/agent.v1.AgentService/GetDefaultModelForCli') {
+				const models = getCursorByokModels();
+				if (!useJson) {
+					return protoRes(buildGetDefaultModelForCliResponseProto(models), protoContentType);
+				}
+				const def = models.find((m) => m.id === CURSOR_DEFAULT_MODEL_ID) ?? models[0];
+				return jsonRes({
+					model: def
+						? {
+								modelId: def.id,
+								displayModelId: def.id,
+								displayName: def.name,
+								displayNameShort: def.name,
+							}
+						: undefined,
+				});
+			}
+
+			if (path === '/agent.v1.AgentService/NameAgent') {
+				let title = 'Chat';
+				if (bodyBytes && bodyBytes.byteLength > 0) {
+					const userMsg = pbGetString(pbDecodeFields(bodyBytes), 1).trim();
+					if (userMsg) title = userMsg.slice(0, 48);
+				} else if (typeof body.userMessage === 'string' && body.userMessage.trim()) {
+					title = body.userMessage.trim().slice(0, 48);
+				}
+				if (!useJson) {
+					return protoRes(buildNameAgentResponseProto(title), protoContentType);
+				}
+				return jsonRes({ name: title });
 			}
 
 			if (path === '/aiserver.v1.AiService/GetDefaultModel') {
@@ -1454,16 +1814,17 @@ export function ensureCursorByokGateway(): CursorByokGateway {
 			}
 
 			if (path === '/aiserver.v1.AiService/GetDefaultModelNudgeData') {
+				const models = getCursorByokModels();
 				if (!useJson) {
 					return protoRes(
-						buildGetDefaultModelNudgeDataResponseProto(CURSOR_BYOK_MODELS),
+						buildGetDefaultModelNudgeDataResponseProto(models),
 						protoContentType
 					);
 				}
 				return jsonRes({
 					nudgeDate: '0',
 					shouldDefaultSwitchOnNewChat: false,
-					modelsWithNoDefaultSwitch: CURSOR_BYOK_MODELS.map((m) => m.id),
+					modelsWithNoDefaultSwitch: models.map((m) => m.id),
 				});
 			}
 
@@ -1619,6 +1980,13 @@ export function ensureCursorByokGateway(): CursorByokGateway {
 		};
 		installCursorNetworkHooks(window, gateway);
 	}
+	void listPuterModels()
+		.then((live) => {
+			mergeLivePuterModelsIntoCursor(live);
+		})
+		.catch(() => {
+			// Keep curated Puter models when live model discovery is unavailable.
+		});
 	return gateway;
 }
 
@@ -1686,6 +2054,29 @@ async function fetchCursorBundleBytes(): Promise<Uint8Array> {
 	return merged;
 }
 
+const WORKBENCH_CONNECT_ANCHOR =
+	'this._provider=new yD,this._extensionHostProvider=new yD,this._authReady=new yD,this._authHasToken=!1,this._transportGeneration=0,this._sentFirstRequest=!1,this._receivedFirstResponse=!1}';
+const WORKBENCH_CONNECT_PATCH =
+	'this._provider=new yD,this._extensionHostProvider=new yD,this._authReady=new yD,this._authHasToken=!1,this._transportGeneration=0,this._sentFirstRequest=!1,this._receivedFirstResponse=!1;try{globalThis.__vibeosOnAiConnectRequestService?.(this)}catch(e){console.error("[vibeos/cursor-connect]",e)}}';
+const WORKBENCH_AGENT_EXEC_ANCHOR =
+	'this._handlerRegistry=new R1l,this._localAgentRuntimeHandler=new yD}';
+const WORKBENCH_AGENT_EXEC_PATCH =
+	'this._handlerRegistry=new R1l,this._localAgentRuntimeHandler=new yD;try{globalThis.__vibeosOnAgentExecProviderService?.(this)}catch(e){console.error("[vibeos/cursor-agent-exec]",e)}}';
+
+function patchCursorWorkbenchJs(raw: Uint8Array): Uint8Array {
+	let src = TEXT_DECODER.decode(raw);
+	let changed = false;
+	if (src.includes(WORKBENCH_CONNECT_ANCHOR)) {
+		src = src.replace(WORKBENCH_CONNECT_ANCHOR, WORKBENCH_CONNECT_PATCH);
+		changed = true;
+	}
+	if (src.includes(WORKBENCH_AGENT_EXEC_ANCHOR)) {
+		src = src.replace(WORKBENCH_AGENT_EXEC_ANCHOR, WORKBENCH_AGENT_EXEC_PATCH);
+		changed = true;
+	}
+	return changed ? TEXT_ENCODER.encode(src) : raw;
+}
+
 async function ensureDesktopArchiveAndCache(): Promise<AsarArchive> {
 	if (desktopArchiveCache) {
 		const cache = await caches.open(CURSOR_CACHE_NAME);
@@ -1711,7 +2102,11 @@ async function ensureDesktopArchiveAndCache(): Promise<AsarArchive> {
 					const slice = files.slice(i, i + batchSize);
 					await Promise.all(
 						slice.map((relPath) => {
-							const data = archive.readFile(relPath);
+							const rawData = archive.readFile(relPath);
+							const data =
+								relPath === 'out/vs/workbench/workbench.desktop.main.js'
+									? patchCursorWorkbenchJs(rawData)
+									: rawData;
 							const copy = new Uint8Array(data.byteLength);
 							copy.set(data);
 							const headers = new Headers({

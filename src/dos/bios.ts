@@ -160,6 +160,14 @@ const INT10_ROM_OFF = 0xF065;
 const INT10_PORT_TABLE_OFF = 0xF100;
 const INT13_ROM_OFF = 0xEC59;
 
+// ACPI 1.0 RSDP/RSDT/MADT (APIC) tables in BIOS ROM (0xFE100..0xFE3FF, between PCI and PCMP)
+export const ACPI_RSDP_ROM_OFF = 0xE100;
+export const ACPI_RSDT_ROM_OFF = 0xE140;
+export const ACPI_MADT_ROM_OFF = 0xE180;
+export const ACPI_RSDP_ROM_PHYS = (BIOS_ROM_SEG << 4) + ACPI_RSDP_ROM_OFF;
+export const ACPI_RSDT_ROM_PHYS = (BIOS_ROM_SEG << 4) + ACPI_RSDT_ROM_OFF;
+export const ACPI_MADT_ROM_PHYS = (BIOS_ROM_SEG << 4) + ACPI_MADT_ROM_OFF;
+
 // Intel MP Specification v1.4 tables in BIOS ROM (well below sysConfigOff 0xE6F5)
 export const MP_CONFIG_ROM_OFF = 0xE400;
 export const MP_FLOATING_ROM_OFF = 0xE600;
@@ -205,6 +213,8 @@ export class PcBios {
 	private lastDiskStatus = 0;
 
 	consoleOutput = '';
+
+	private mouseCustomBounds = false;
 
 	readonly mouse: MouseState = {
 		x: 0,
@@ -448,6 +458,105 @@ export class PcBios {
 		}
 	}
 
+	// Install ACPI 1.0 RSDP ("RSD PTR "), RSDT, and MADT ("APIC") in BIOS ROM
+	// so ACPI-aware SMP kernels (Win2k/XP halmacpi.dll, Linux ACPI) enumerate all CPUs and the I/O APIC.
+	installAcpiTables(cpuCount: number): void {
+		const count = Math.max(1, Math.min(8, Math.floor(cpuCount)));
+		const rsdpBase = ACPI_RSDP_ROM_PHYS;
+		const rsdtBase = ACPI_RSDT_ROM_PHYS;
+		const madtBase = ACPI_MADT_ROM_PHYS;
+
+		// Clear target ROM region (0xFE100..0xFE3FF) before writing fresh tables.
+		for (let addr = rsdpBase; addr < MP_CONFIG_ROM_PHYS; addr++) {
+			this.memory.writeRom8(addr, 0);
+		}
+
+		const writeU32 = (buf: Uint8Array, off: number, v: number): void => {
+			buf[off] = v & 0xFF;
+			buf[off + 1] = (v >>> 8) & 0xFF;
+			buf[off + 2] = (v >>> 16) & 0xFF;
+			buf[off + 3] = (v >>> 24) & 0xFF;
+		};
+		const writeAscii = (buf: Uint8Array, off: number, str: string, len: number): void => {
+			for (let i = 0; i < len; i++) {
+				buf[off + i] = i < str.length ? str.charCodeAt(i) & 0x7F : 0x20;
+			}
+		};
+		const finalizeChecksum = (buf: Uint8Array, checksumOff: number): void => {
+			buf[checksumOff] = 0;
+			let sum = 0;
+			for (let i = 0; i < buf.length; i++) {
+				sum = (sum + buf[i]) & 0xFF;
+			}
+			buf[checksumOff] = (256 - sum) & 0xFF;
+		};
+
+		// 1. MADT ("APIC"): 36-byte SDT header + 8-byte MADT header + 8*count Local APICs + 12-byte I/O APIC
+		const madtLen = 44 + count * 8 + 12;
+		const madt = new Uint8Array(madtLen);
+		writeAscii(madt, 0, 'APIC', 4);
+		writeU32(madt, 4, madtLen);
+		madt[8] = 1; // ACPI 1.0 MADT revision
+		writeAscii(madt, 10, 'VIBDOS', 6);
+		writeAscii(madt, 16, 'VIBEOS  ', 8);
+		writeU32(madt, 24, 1); // OEM Revision
+		writeAscii(madt, 28, 'VBOS', 4);
+		writeU32(madt, 32, 1); // Creator Revision
+		writeU32(madt, 36, 0xFEE00000); // Local Interrupt Controller Address
+		writeU32(madt, 40, 0x00000001); // Flags: PCAT_COMPAT (dual 8259 PICs present)
+
+		let pos = 44;
+		for (let apicId = 0; apicId < count; apicId++) {
+			madt[pos] = 0; // Type 0: Processor Local APIC
+			madt[pos + 1] = 8; // Length
+			madt[pos + 2] = apicId; // ACPI Processor UID
+			madt[pos + 3] = apicId; // APIC ID
+			writeU32(madt, pos + 4, 0x00000001); // Flags: Enabled
+			pos += 8;
+		}
+		// Type 1: I/O APIC (12 bytes)
+		madt[pos] = 1; // Type 1: I/O APIC
+		madt[pos + 1] = 12; // Length
+		madt[pos + 2] = count; // I/O APIC ID (matches IoApic(cpuCount) and MP table)
+		madt[pos + 3] = 0; // Reserved
+		writeU32(madt, pos + 4, 0xFEC00000); // I/O APIC Address
+		writeU32(madt, pos + 8, 0); // Global System Interrupt Base
+		finalizeChecksum(madt, 9);
+
+		for (let i = 0; i < madt.length; i++) {
+			this.memory.writeRom8(madtBase + i, madt[i]);
+		}
+
+		// 2. RSDT (36-byte SDT header + 1 entry pointing to MADT)
+		const rsdt = new Uint8Array(40);
+		writeAscii(rsdt, 0, 'RSDT', 4);
+		writeU32(rsdt, 4, rsdt.length);
+		rsdt[8] = 1; // Revision
+		writeAscii(rsdt, 10, 'VIBDOS', 6);
+		writeAscii(rsdt, 16, 'VIBEOS  ', 8);
+		writeU32(rsdt, 24, 1); // OEM Revision
+		writeAscii(rsdt, 28, 'VBOS', 4);
+		writeU32(rsdt, 32, 1); // Creator Revision
+		writeU32(rsdt, 36, madtBase);
+		finalizeChecksum(rsdt, 9);
+
+		for (let i = 0; i < rsdt.length; i++) {
+			this.memory.writeRom8(rsdtBase + i, rsdt[i]);
+		}
+
+		// 3. RSDP (ACPI 1.0, 20 bytes, 16-byte aligned at F000:E100)
+		const rsdp = new Uint8Array(20);
+		writeAscii(rsdp, 0, 'RSD PTR ', 8);
+		writeAscii(rsdp, 9, 'VIBDOS', 6);
+		rsdp[15] = 0; // ACPI 1.0 revision
+		writeU32(rsdp, 16, rsdtBase);
+		finalizeChecksum(rsdp, 8);
+
+		for (let i = 0; i < rsdp.length; i++) {
+			this.memory.writeRom8(rsdpBase + i, rsdp[i]);
+		}
+	}
+
 	private writeSvgaDispi(svga: BochsSvga, index: number, value: number): void {
 		svga.out16(VBE_DISPI_IOPORT_INDEX, index);
 		svga.out16(VBE_DISPI_IOPORT_DATA, value);
@@ -627,9 +736,22 @@ export class PcBios {
 		this.updateMouse(x, y, buttons, cpu);
 	}
 
+	private syncMouseBoundsToVideoMode(): void {
+		const m = this.mouse;
+		const screenW = this.svga?.isEnabled() ? this.svga.getMode().width : this.vga.width;
+		const screenH = this.svga?.isEnabled() ? this.svga.getMode().height : this.vga.height;
+		m.minX = 0;
+		m.maxX = Math.max(639, screenW - 1);
+		m.minY = 0;
+		m.maxY = Math.max(199, screenH - 1);
+	}
+
 	// Update mouse state and optionally dispatch installed INT 33h/0Ch user callback.
 	updateMouse(x: number, y: number, buttons: number, cpu?: Cpu16): void {
 		const m = this.mouse;
+		if (!this.mouseCustomBounds) {
+			this.syncMouseBoundsToVideoMode();
+		}
 		const clampedX = Math.max(m.minX, Math.min(m.maxX, Math.round(x)));
 		const clampedY = Math.max(m.minY, Math.min(m.maxY, Math.round(y)));
 		const newButtons = buttons & 0x07;
@@ -1903,10 +2025,8 @@ export class PcBios {
 		const m = this.mouse;
 		switch (cpu.ax) {
 			case 0x0000: // Reset mouse driver
-				m.minX = 0;
-				m.maxX = Math.max(639, this.vga.width - 1);
-				m.minY = 0;
-				m.maxY = Math.max(199, this.vga.height - 1);
+				this.mouseCustomBounds = false;
+				this.syncMouseBoundsToVideoMode();
 				m.cursorVisible = -1;
 				m.userMask = 0;
 				m.userSeg = 0;
@@ -1948,11 +2068,13 @@ export class PcBios {
 				return;
 			}
 			case 0x0007: // Set horizontal min/max
+				this.mouseCustomBounds = true;
 				m.minX = Math.min(cpu.cx, cpu.dx);
 				m.maxX = Math.max(cpu.cx, cpu.dx);
 				m.x = Math.max(m.minX, Math.min(m.maxX, m.x));
 				return;
 			case 0x0008: // Set vertical min/max
+				this.mouseCustomBounds = true;
 				m.minY = Math.min(cpu.cx, cpu.dx);
 				m.maxY = Math.max(cpu.cx, cpu.dx);
 				m.y = Math.max(m.minY, Math.min(m.maxY, m.y));

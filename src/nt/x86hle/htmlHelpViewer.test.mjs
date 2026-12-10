@@ -14,6 +14,7 @@ registerHooks({
 const {
 	listBuiltinHelpBookIds,
 	normalizeHelpFileKey,
+	openWin32HtmlHelp,
 	resolveHelpBook,
 	searchHelpBook,
 } = await import('./htmlHelpViewer.ts');
@@ -144,10 +145,104 @@ test('win32Hle: HtmlHelpW delegates to onOpenHelp and ShellAboutW uses authentic
 	const otherStr = mem.allocStaticStringW('');
 	pushStdcall([0, appStr, otherStr, 0]);
 	await win32.dispatch(cpu, aboutThunk);
-	assert.equal(msgBoxes.length, 1);
-	assert.equal(msgBoxes[0].caption, 'About Windows');
-	assert.ok(msgBoxes[0].text.includes('Version 5.1 (Build 2600.xpsp_sp3_gdr.100427-1636 : Service Pack 3)'));
-	assert.ok(msgBoxes[0].text.includes('Copyright (C) 1981-2001 Microsoft Corporation'));
-	assert.ok(msgBoxes[0].text.includes('End-User License Agreement'));
-	assert.ok(!msgBoxes[0].text.includes('LiberNT'));
+	assert.equal(msgBoxes.length, 0);
+	assert.equal(win32.messageBoxes.length, 1);
+	assert.equal(win32.messageBoxes[0].caption, 'About Windows');
+	assert.ok(win32.messageBoxes[0].text.includes('Version 5.1 (Build 2600.xpsp_sp3_gdr.100427-1636 : Service Pack 3)'));
+	assert.ok(win32.messageBoxes[0].text.includes('Copyright (C) 1981-2001 Microsoft Corporation'));
+	assert.ok(win32.messageBoxes[0].text.includes('End-User License Agreement'));
+	assert.ok(!win32.messageBoxes[0].text.includes('LiberNT'));
+
+	const treeBefore = win32.getWindowTreeSnapshot();
+	assert.equal(treeBefore.windows.length, 1);
+	assert.equal(treeBefore.windows[0].className, 'ShellAboutDialog');
+
+	// Clicking OK (WM_COMMAND with IDOK = 1) immediately closes the ShellAboutDialog.
+	win32.postMessage({
+		hwnd: treeBefore.windows[0].hwnd,
+		message: 0x0111, // WM_COMMAND
+		wParam: 1, // IDOK
+		lParam: 0,
+		time: 0,
+		ptX: 0,
+		ptY: 0,
+	});
+	const treeAfter = win32.getWindowTreeSnapshot();
+	assert.equal(treeAfter.windows.length, 0);
+});
+
+test('htmlHelpViewer: openWin32HtmlHelp renders synchronously without TDZ ReferenceError', () => {
+	const makeEl = (tag) => {
+		const el = {
+			tagName: tag.toUpperCase(),
+			id: '',
+			className: '',
+			textContent: '',
+			innerHTML: '',
+			value: '',
+			type: '',
+			tabIndex: 0,
+			disabled: false,
+			scrollTop: 0,
+			style: {},
+			children: [],
+			classList: {
+				add() {},
+				remove() {},
+				toggle() {},
+			},
+			append(...nodes) {
+				this.children.push(...nodes);
+			},
+			appendChild(node) {
+				this.children.push(node);
+				return node;
+			},
+			addEventListener() {},
+			removeEventListener() {},
+			focus() {},
+			getBoundingClientRect() {
+				return { width: 220, height: 400 };
+			},
+		};
+		return el;
+	};
+	const prevDoc = globalThis.document;
+	const prevWin = globalThis.window;
+	globalThis.document = {
+		head: makeEl('head'),
+		body: makeEl('body'),
+		getElementById: () => null,
+		createElement: (tag) => makeEl(tag),
+	};
+	globalThis.window = {
+		addEventListener() {},
+		removeEventListener() {},
+	};
+	try {
+		let cleanup = null;
+		const content = makeEl('div');
+		const mockWin = {
+			content,
+			focus() {},
+			close() {
+				if (cleanup) cleanup();
+			},
+		};
+		const api = {
+			openWindow(opts) {
+				// Invoke render synchronously before openWindow returns (exact vibeOS DesktopAPI behavior).
+				cleanup = opts.render(mockWin) ?? null;
+				return mockWin;
+			},
+		};
+		const opened = openWin32HtmlHelp(api, 'pinball.chm', 0);
+		assert.equal(opened, mockWin);
+		assert.equal(content.children.length, 1);
+		assert.equal(content.children[0].className, 'vo-hh-root');
+		mockWin.close();
+	} finally {
+		globalThis.document = prevDoc;
+		globalThis.window = prevWin;
+	}
 });

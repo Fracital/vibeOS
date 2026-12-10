@@ -304,6 +304,7 @@ function buildBaseConfig(engine: StandaloneEngine, name: string): VmConfig {
 			engine === 'doswasmx' ? 'DOSBox-X Custom' : engine === 'vibedos' ? 'vibeDOS Custom' : 'x86 Custom',
 		description: `Launched from /bin/${engine}`,
 		engine,
+		cpuCount: engine === 'vibedos' ? 2 : 1,
 		memoryMb: engine === 'doswasmx' ? 32 : engine === 'vibedos' ? 16 : 128,
 		vgaMemoryMb: engine === 'doswasmx' ? 4 : engine === 'vibedos' ? 2 : 16,
 		bootOrder: engine === 'vibedos' ? ['fda', 'hda', 'cdrom'] : ['hda', 'cdrom', 'fda'],

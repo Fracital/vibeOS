@@ -22,6 +22,9 @@ import {
 import {
 	DEFAULT_WISP_RELAY,
 	VM_GROUPS,
+	defaultEnable3d,
+	defaultGraphicsController,
+	is3dCapableController,
 	vibeBoxStore,
 	type PortForwardRule,
 	type VirtualNetwork,
@@ -177,10 +180,14 @@ function openShowLogDialog(
 
 			const session = runningSessions.get(vm.id);
 			const state = vibeBoxStore.getState(vm.id);
+			const logGfxController = vm.graphicsController ?? defaultGraphicsController(vm);
+			const logEnable3d =
+				is3dCapableController(logGfxController) &&
+				(typeof vm.enable3d === 'boolean' ? vm.enable3d : defaultEnable3d(vm));
 			const lines: string[] = [
 				`00:00:00.000 vibeBox VM Log: ${vm.name} (${vm.osLabel})`,
 				`00:00:00.001 State: ${stateLabel(state)}`,
-				`00:00:00.002 Base Memory: ${vm.memoryMb} MB | Video Memory: ${vm.vgaMemoryMb} MB`,
+				`00:00:00.002 Base Memory: ${vm.memoryMb} MB | Video Memory: ${vm.vgaMemoryMb} MB | Graphics: ${logGfxController} | 3D Acceleration: ${logEnable3d ? 'Enabled' : 'Disabled'}`,
 				`00:00:00.003 Boot Order: ${vm.bootOrder.join(', ')} | ACPI: ${vm.acpi ? 'On' : 'Off'}`,
 				`00:00:00.004 Storage HDA: ${vm.storage.hda?.label ?? '[Empty]'}`,
 				`00:00:00.005 Storage CDROM: ${vm.storage.cdrom?.label ?? '[Empty]'}`,
@@ -1384,10 +1391,15 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 				);
 
 				// Display
+				const gfxController = vm.graphicsController ?? defaultGraphicsController(vm);
+				const accel3d =
+					is3dCapableController(gfxController) &&
+					(typeof vm.enable3d === 'boolean' ? vm.enable3d : defaultEnable3d(vm));
 				leftCol.appendChild(
 					makeDetailsCard(vm, 'display', 'Display', 'vrdp_24px.png', 'display', [
 						['Video Memory:', `${vm.vgaMemoryMb} MB`],
-						['Graphics Controller:', 'Bochs VBE / VGA'],
+						['Graphics Controller:', gfxController],
+						['Acceleration:', accel3d ? '3D (WebGPU / WebGL2)' : 'Disabled (2D Canvas)'],
 						['Scale Factor:', `${vm.scalePercent}%`],
 					])
 				);
@@ -1491,6 +1503,8 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 					'vibedos-win101',
 					'vibedos-win31',
 					'vibedos-win95',
+					'vibedos-win98',
+					'vibedos-winme',
 					'vibedos-winnt4',
 					'vibedos-win2k',
 					'vibedos-winxp',

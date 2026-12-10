@@ -19,6 +19,15 @@ import { DosExtenders } from './dosExtenders';
 import { DosKernel, MemoryDosFs, parseMzHeader, parseNeHeader, type DosFsLike } from './dosKernel';
 import { IdeController, MemoryIdeBlockDevice, type IdeBlockDevice } from './ide';
 import { DosMemory, type DosMemoryOptions } from './memory';
+import {
+	HOMING_FAST_STEP,
+	MAX_UNACCEL_MOUSE_STEP,
+	SubpixelDeltaAccumulator,
+	buildCornerHomingSteps,
+	computePaintedVideoRect,
+	mapClientToGuestCoords,
+	splitMouseDelta,
+} from './mouseSync';
 import { Ne2000Nic } from './ne2000';
 import { PciBus } from './pci';
 import { InPortMouse, SerialMouse } from './serialMouse';
@@ -49,12 +58,17 @@ export {
 	PcBios,
 	PciBus,
 	SerialMouse,
+	SubpixelDeltaAccumulator,
 	VgaController,
+	buildCornerHomingSteps,
+	computePaintedVideoRect,
 	inspectVibeDosSnapshot,
+	mapClientToGuestCoords,
 	parseMzHeader,
 	parseNeHeader,
 	restoreVibeDosSnapshot,
 	saveVibeDosSnapshot,
+	splitMouseDelta,
 };
 export type { DiskImage, DosFsLike, DosMemoryOptions, IdeBlockDevice, SnapshotSummary, SvgaFrame, VideoFrame };
 
@@ -168,6 +182,7 @@ export class VibeDosMachine {
 		}
 		this.bios = new PcBios(this.memory, this.vga);
 		this.bios.installMpTable(this.cpuCount);
+		this.bios.installAcpiTables(this.cpuCount);
 		this.bios.setSvga(this.svga);
 		this.dos = new DosKernel(this.memory, this.bios);
 		this.bios.attachDosExtenders(this.dosExtenders);
@@ -401,24 +416,65 @@ export class VibeDosMachine {
 		this.bios.setMouseState(nx, ny, btn, this.cpu);
 	}
 
+	// Pin relative guest mouse devices (PS/2, Serial, InPort) to (0, 0) using fast homing steps,
+	// then walk to exact (x, y) using acceleration-safe micro-steps so the guest cursor snaps
+	// 1:1 to the host pointer on entry, mode change, or driver initialization.
+	homeAndSyncMouse(x: number, y: number, buttons: number): void {
+		const screen = this.getScreenSize();
+		const maxX = Math.max(0, screen.width - 1);
+		const maxY = Math.max(0, screen.height - 1);
+		const tx = Math.max(0, Math.min(maxX, Math.round(x)));
+		const ty = Math.max(0, Math.min(maxY, Math.round(y)));
+		const btn = buttons & 0x07;
+		const homeDx = -(Math.max(1, screen.width) + 32);
+		const homeDy = -(Math.max(1, screen.height) + 32);
+
+		this.memory.resetPs2MouseFraction();
+		this.serialMouse.resetFraction();
+		this.inPortMouse.resetFraction();
+
+		let hwActive = false;
+		if (this.memory.isAuxEnabled() && this.memory.isAuxReporting()) {
+			this.memory.pushPs2MousePacket(homeDx, -homeDy, 0, HOMING_FAST_STEP);
+			this.memory.pushPs2MousePacket(tx, -ty, btn, MAX_UNACCEL_MOUSE_STEP);
+			hwActive = true;
+		}
+		if (this.serialMouse.isListening()) {
+			this.serialMouse.onPointerMove(homeDx, homeDy, 0, HOMING_FAST_STEP);
+			this.serialMouse.onPointerMove(tx, ty, btn, MAX_UNACCEL_MOUSE_STEP);
+			hwActive = true;
+		}
+		if (this.inPortMouse.isListening()) {
+			this.inPortMouse.onPointerMove(homeDx, homeDy, 0);
+			this.inPortMouse.onPointerMove(tx, ty, btn);
+			hwActive = true;
+		}
+
+		this.lastMouseX = tx;
+		this.lastMouseY = ty;
+		this.lastMouseButtons = btn;
+		if (hwActive) {
+			this.cpu.halted = false;
+		}
+		this.bios.setMouseState(tx, ty, btn, this.cpu);
+	}
+
 	moveMouseDelta(dx: number, dy: number, buttons: number): void {
 		const btn = buttons & 0x07;
-		const rdx = Math.trunc(dx);
-		const rdy = Math.trunc(dy);
 		const screen = this.getScreenSize();
 		const baseX = this.lastMouseX ?? this.bios.mouse.x;
 		const baseY = this.lastMouseY ?? this.bios.mouse.y;
-		const nx = Math.max(0, Math.min(Math.max(0, screen.width - 1), baseX + rdx));
-		const ny = Math.max(0, Math.min(Math.max(0, screen.height - 1), baseY + rdy));
-		const changed = rdx !== 0 || rdy !== 0 || btn !== this.lastMouseButtons;
+		const nx = Math.max(0, Math.min(Math.max(0, screen.width - 1), Math.round(baseX + dx)));
+		const ny = Math.max(0, Math.min(Math.max(0, screen.height - 1), Math.round(baseY + dy)));
+		const changed = dx !== 0 || dy !== 0 || btn !== this.lastMouseButtons;
 		this.lastMouseX = nx;
 		this.lastMouseY = ny;
 		this.lastMouseButtons = btn;
 
 		if (changed) {
-			this.serialMouse.onPointerMove(rdx, rdy, btn);
-			this.inPortMouse.onPointerMove(rdx, rdy, btn);
-			this.memory.pushPs2MousePacket(rdx, -rdy, btn);
+			this.serialMouse.onPointerMove(dx, dy, btn);
+			this.inPortMouse.onPointerMove(dx, dy, btn);
+			this.memory.pushPs2MousePacket(dx, -dy, btn);
 			this.cpu.halted = false;
 		}
 		this.bios.setMouseState(nx, ny, btn, this.cpu);
@@ -434,6 +490,63 @@ export class VibeDosMachine {
 			return { width: mode.width, height: mode.height };
 		}
 		return { width: this.vga.width, height: this.vga.height };
+	}
+
+	isVideoDirty(): boolean {
+		if (this.svga.isEnabled()) {
+			return this.svga.dirty || (this.vga.dacDirty && this.svga.getMode().bpp === 8);
+		}
+		return this.vga.dirty;
+	}
+
+	renderDirtyFrame(
+		target?: Uint8ClampedArray | Uint8Array,
+		forceFull = false,
+	): { frame: VideoFrame; dirtyY0: number; dirtyY1: number } | null {
+		if (this.svga.isEnabled()) {
+			if (this.vga.dacDirty && this.svga.getMode().bpp === 8) {
+				const dac = this.vga.dac;
+				for (let i = 0; i < 256; i++) {
+					const off = i * 3;
+					const r6 = dac[off] & 0x3F;
+					const g6 = dac[off + 1] & 0x3F;
+					const b6 = dac[off + 2] & 0x3F;
+					this.svga.setPaletteEntry(
+						i,
+						(r6 << 2) | (r6 >>> 4),
+						(g6 << 2) | (g6 >>> 4),
+						(b6 << 2) | (b6 >>> 4),
+					);
+				}
+				this.vga.dacDirty = false;
+			}
+			if (!forceFull && !this.svga.dirty) return null;
+			const mode = this.svga.getMode();
+			const y0 = forceFull ? 0 : Math.max(0, Math.min(mode.height, this.svga.dirtyY0));
+			const y1 = forceFull ? mode.height : Math.max(y0, Math.min(mode.height, this.svga.dirtyY1));
+			if (!forceFull && y1 <= y0) {
+				this.svga.dirty = false;
+				return null;
+			}
+			const f = this.svga.renderRgba(target, y0, y1);
+			return {
+				frame: {
+					width: f.width,
+					height: f.height,
+					mode: 0x100 | (f.bpp & 0xFF),
+					rgba: f.rgba,
+				},
+				dirtyY0: y0,
+				dirtyY1: y1,
+			};
+		}
+		if (!forceFull && !this.vga.dirty) return null;
+		const frame = this.vga.renderRgba(target);
+		return {
+			frame,
+			dirtyY0: 0,
+			dirtyY1: frame.height,
+		};
 	}
 
 	renderFrame(target?: Uint8ClampedArray | Uint8Array): VideoFrame {
@@ -508,5 +621,12 @@ export class VibeDosMachine {
 
 	restoreState(buf: Uint8Array): void {
 		restoreVibeDosSnapshot(this, buf);
+		this.cpu.jit.aotCompileReachable(this.cpu);
+		for (let i = 0; i < this.apCpus.length; i++) {
+			const ap = this.apCpus[i];
+			if (!ap.halted && !ap.terminated) {
+				ap.jit.aotCompileReachable(ap, { maxBlocks: 32, maxTimeMs: 4 });
+			}
+		}
 	}
 }

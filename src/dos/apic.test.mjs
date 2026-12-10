@@ -13,7 +13,13 @@ registerHooks({
 
 const { VibeDosMachine } = await import('./vibeDos.ts');
 const { LOCAL_APIC_BASE, IO_APIC_BASE } = await import('./apic.ts');
-const { MP_CONFIG_ROM_PHYS, MP_FLOATING_ROM_PHYS } = await import('./bios.ts');
+const {
+	ACPI_MADT_ROM_PHYS,
+	ACPI_RSDP_ROM_PHYS,
+	ACPI_RSDT_ROM_PHYS,
+	MP_CONFIG_ROM_PHYS,
+	MP_FLOATING_ROM_PHYS,
+} = await import('./bios.ts');
 
 function readRomAscii(mem, addr, len) {
 	let out = '';
@@ -310,4 +316,70 @@ test('Snapshot round-trip preserves Local APIC, I/O APIC, and AP CPU state', () 
 	vm2.memory.writePhys32(IO_APIC_BASE + 0x00, 0x10);
 	assert.equal(vm2.memory.readPhys32(IO_APIC_BASE + 0x10), 0x00000021);
 	assert.equal(vm2.apCpus[0].eax, 0x12345678);
+});
+
+test('ACPI 1.0 RSDP, RSDT, and MADT (APIC) tables have valid checksums and CPU/IOAPIC entries', () => {
+	const vm = new VibeDosMachine({ cpuCount: 4 });
+	const mem = vm.memory;
+
+	// Verify RSDP ("RSD PTR ") at F000:E100 (16-byte aligned)
+	assert.equal(ACPI_RSDP_ROM_PHYS & 0x0F, 0, 'RSDP must be 16-byte aligned');
+	assert.equal(readRomAscii(mem, ACPI_RSDP_ROM_PHYS, 8), 'RSD PTR ');
+	let rsdpSum = 0;
+	for (let i = 0; i < 20; i++) {
+		rsdpSum = (rsdpSum + mem.read8(ACPI_RSDP_ROM_PHYS + i)) & 0xFF;
+	}
+	assert.equal(rsdpSum, 0, 'RSDP checksum must sum to 0 mod 256');
+	assert.equal(mem.read8(ACPI_RSDP_ROM_PHYS + 15), 0, 'RSDP revision should be 0 (ACPI 1.0)');
+
+	const rsdtAddr = mem.read32(ACPI_RSDP_ROM_PHYS + 16);
+	assert.equal(rsdtAddr, ACPI_RSDT_ROM_PHYS);
+	assert.equal(readRomAscii(mem, rsdtAddr, 4), 'RSDT');
+	const rsdtLen = mem.read32(rsdtAddr + 4);
+	assert.equal(rsdtLen, 40);
+	let rsdtSum = 0;
+	for (let i = 0; i < rsdtLen; i++) {
+		rsdtSum = (rsdtSum + mem.read8(rsdtAddr + i)) & 0xFF;
+	}
+	assert.equal(rsdtSum, 0, 'RSDT checksum must sum to 0 mod 256');
+
+	const madtAddr = mem.read32(rsdtAddr + 36);
+	assert.equal(madtAddr, ACPI_MADT_ROM_PHYS);
+	assert.equal(readRomAscii(mem, madtAddr, 4), 'APIC');
+	const madtLen = mem.read32(madtAddr + 4);
+	assert.ok(madtAddr + madtLen <= MP_CONFIG_ROM_PHYS, 'MADT must fit before PCMP');
+	let madtSum = 0;
+	for (let i = 0; i < madtLen; i++) {
+		madtSum = (madtSum + mem.read8(madtAddr + i)) & 0xFF;
+	}
+	assert.equal(madtSum, 0, 'MADT checksum must sum to 0 mod 256');
+	assert.equal(mem.read32(madtAddr + 36), LOCAL_APIC_BASE, 'MADT Local APIC base must be 0xFEE00000');
+	assert.equal(mem.read32(madtAddr + 40), 1, 'MADT PCAT_COMPAT flag must be set');
+
+	let pos = madtAddr + 44;
+	let lapicCount = 0;
+	let ioApicCount = 0;
+	while (pos < madtAddr + madtLen) {
+		const type = mem.read8(pos);
+		const len = mem.read8(pos + 1);
+		if (type === 0) {
+			assert.equal(len, 8);
+			assert.equal(mem.read8(pos + 2), lapicCount);
+			assert.equal(mem.read8(pos + 3), lapicCount);
+			assert.equal(mem.read32(pos + 4), 1);
+			lapicCount++;
+		} else if (type === 1) {
+			assert.equal(len, 12);
+			assert.equal(mem.read8(pos + 2), 4, 'MADT I/O APIC ID should equal cpuCount');
+			assert.equal(mem.read32(pos + 4), IO_APIC_BASE);
+			assert.equal(mem.read32(pos + 8), 0);
+			ioApicCount++;
+		} else {
+			assert.fail(`Unexpected MADT entry type ${type}`);
+		}
+		pos += len;
+	}
+	assert.equal(pos, madtAddr + madtLen);
+	assert.equal(lapicCount, 4);
+	assert.equal(ioApicCount, 1);
 });

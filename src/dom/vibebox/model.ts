@@ -23,6 +23,51 @@ export type NetworkAttachment = 'wisp-nat' | 'wisp-nat-network' | 'internal' | '
 
 export type NetworkAdapterType = 'ne2k' | 'virtio';
 
+export type GraphicsControllerType = 'VBoxSVGA' | 'VBoxVGA' | 'VMSVGA' | 'None';
+
+export const GRAPHICS_CONTROLLERS: readonly GraphicsControllerType[] = [
+	'VBoxSVGA',
+	'VBoxVGA',
+	'VMSVGA',
+	'None',
+] as const;
+
+export function is3dCapableController(controller: GraphicsControllerType): boolean {
+	return controller === 'VBoxSVGA' || controller === 'VMSVGA' || controller === 'VBoxVGA';
+}
+
+export function defaultGraphicsController(
+	vm: Pick<VmConfig, 'engine' | 'osFamily'>
+): GraphicsControllerType {
+	if (vm.engine === 'vibedos') return 'VBoxSVGA';
+	if (
+		vm.engine === 'unkernel' ||
+		vm.osFamily === 'linux' ||
+		vm.osFamily === 'archlinux' ||
+		vm.osFamily === 'debian'
+	) {
+		return 'VMSVGA';
+	}
+	if (
+		vm.osFamily === 'win95' ||
+		vm.osFamily === 'win98' ||
+		vm.osFamily === 'win2k' ||
+		vm.osFamily === 'win31' ||
+		vm.osFamily === 'dos' ||
+		vm.engine === 'doswasmx'
+	) {
+		return 'VBoxSVGA';
+	}
+	return 'VBoxVGA';
+}
+
+export function defaultEnable3d(
+	vm: Pick<VmConfig, 'engine' | 'graphicsController'>
+): boolean {
+	if (vm.graphicsController === 'None') return false;
+	return true;
+}
+
 export interface PortForwardRule {
 	id: string;
 	name: string;
@@ -94,6 +139,9 @@ export interface VmConfig {
 	unkernelDistro?: UnkernelDistro;
 	memoryMb: number;
 	vgaMemoryMb: number;
+	vramMb?: number;
+	graphicsController?: GraphicsControllerType;
+	enable3d?: boolean;
 	bootOrder: ('fda' | 'cdrom' | 'hda')[];
 	acpi: boolean;
 	fastBoot: boolean;
@@ -219,6 +267,8 @@ interface PresetSeed {
 	unkernelDistro?: UnkernelDistro;
 	memoryMb?: number;
 	vgaMemoryMb?: number;
+	graphicsController?: GraphicsControllerType;
+	enable3d?: boolean;
 	acpi?: boolean;
 	bootOrder?: ('fda' | 'cdrom' | 'hda')[];
 	storage: VmConfig['storage'];
@@ -358,6 +408,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 		memoryMb: 256,
 		vgaMemoryMb: 16,
 		bootOrder: ['hda', 'fda', 'cdrom'],
+		stateImageUrl: '/vibedos-states/win98.vds.br',
 		storage: {
 			hda: {
 				kind: 'hda',
@@ -383,6 +434,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 		memoryMb: 256,
 		vgaMemoryMb: 16,
 		bootOrder: ['hda', 'fda', 'cdrom'],
+		stateImageUrl: '/vibedos-states/winme.vds.br',
 		storage: {
 			hda: {
 				kind: 'hda',
@@ -434,6 +486,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 		memoryMb: 256,
 		vgaMemoryMb: 8,
 		bootOrder: ['hda', 'fda', 'cdrom'],
+		stateImageUrl: '/vibedos-states/win2k.vds.br',
 		storage: {
 			hda: {
 				kind: 'hda',
@@ -460,6 +513,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 		vgaMemoryMb: 16,
 		acpi: false,
 		bootOrder: ['hda', 'cdrom', 'fda'],
+		stateImageUrl: '/vibedos-states/winxp.vds.br',
 		storage: {
 			hda: {
 				kind: 'hda',
@@ -486,6 +540,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 		memoryMb: 16,
 		vgaMemoryMb: 2,
 		bootOrder: ['fda', 'hda', 'cdrom'],
+		stateImageUrl: '/vibedos-states/msdos.vds.br',
 		storage: {
 			fda: { kind: 'fda', source: 'preset', label: 'msdos4.img', image: 'msdos4.img', size: 1474560 },
 		},
@@ -502,6 +557,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 		memoryMb: 16,
 		vgaMemoryMb: 2,
 		bootOrder: ['fda', 'hda', 'cdrom'],
+		stateImageUrl: '/vibedos-states/freedos.vds.br',
 		storage: {
 			fda: { kind: 'fda', source: 'preset', label: 'freedos722.img', image: 'freedos722.img', size: 737280 },
 		},
@@ -1043,6 +1099,13 @@ export function createDefaultVms(): VmConfig[] {
 	return PRESET_SEEDS.map((seed, index) => {
 		const adapters = createDefaultAdapters(index + 1);
 		if (seed.netDeviceType) adapters[0].type = seed.netDeviceType;
+		const vgaMemoryMb = seed.vgaMemoryMb ?? 8;
+		const graphicsController =
+			seed.graphicsController ??
+			defaultGraphicsController({ engine: seed.engine, osFamily: seed.osFamily });
+		const enable3d =
+			is3dCapableController(graphicsController) &&
+			(seed.enable3d ?? defaultEnable3d({ engine: seed.engine, graphicsController }));
 		return {
 		id: seed.key,
 		name: seed.name,
@@ -1054,7 +1117,10 @@ export function createDefaultVms(): VmConfig[] {
 		...(seed.cpuCount ? { cpuCount: seed.cpuCount } : {}),
 		...(seed.unkernelDistro ? { unkernelDistro: seed.unkernelDistro } : {}),
 		memoryMb: seed.memoryMb ?? 64,
-		vgaMemoryMb: seed.vgaMemoryMb ?? 8,
+		vgaMemoryMb,
+		vramMb: vgaMemoryMb,
+		graphicsController,
+		enable3d,
 		bootOrder: seed.bootOrder ? [...seed.bootOrder] : ['fda', 'hda', 'cdrom'],
 		acpi: seed.acpi ?? (seed.osFamily === 'win98' || seed.osFamily === 'win2k' || seed.osFamily === 'linux' || seed.osFamily === 'archlinux' || seed.osFamily === 'debian'),
 		fastBoot: false,
@@ -1154,6 +1220,12 @@ export class VibeBoxStore {
 					if (def && norm.id === 'linux4' && norm.name === 'Linux') {
 						norm.name = def.name;
 					}
+					if (def && norm.cpuCount === undefined && def.cpuCount !== undefined) {
+						norm.cpuCount = def.cpuCount;
+					}
+					if (def && norm.stateImageUrl === undefined && def.stateImageUrl !== undefined) {
+						norm.stateImageUrl = def.stateImageUrl;
+					}
 					loaded.push(norm);
 				}
 				for (const def of defaults) {
@@ -1194,6 +1266,25 @@ export class VibeBoxStore {
 			});
 		}
 		if (copy.serialPorts.length === 0) copy.serialPorts = createDefaultSerialPorts();
+		const resolvedVram =
+			typeof copy.vgaMemoryMb === 'number' && Number.isFinite(copy.vgaMemoryMb) && copy.vgaMemoryMb > 0
+				? Math.round(copy.vgaMemoryMb)
+				: typeof copy.vramMb === 'number' && Number.isFinite(copy.vramMb) && copy.vramMb > 0
+					? Math.round(copy.vramMb)
+					: 8;
+		copy.vgaMemoryMb = resolvedVram;
+		copy.vramMb = resolvedVram;
+		if (
+			!copy.graphicsController ||
+			!GRAPHICS_CONTROLLERS.includes(copy.graphicsController)
+		) {
+			copy.graphicsController = defaultGraphicsController(copy);
+		}
+		if (!is3dCapableController(copy.graphicsController)) {
+			copy.enable3d = false;
+		} else if (typeof copy.enable3d !== 'boolean') {
+			copy.enable3d = defaultEnable3d(copy);
+		}
 		return copy;
 	}
 
@@ -1261,6 +1352,25 @@ export class VibeBoxStore {
 	getVm(id: string): VmConfig | undefined {
 		const found = this.vms.find((vm) => vm.id === id);
 		return found ? cloneVmConfig(found) : undefined;
+	}
+
+	resolveVm(idOrKey: string): VmConfig | undefined {
+		const key = idOrKey.trim();
+		if (!key) return undefined;
+		const lower = key.toLowerCase();
+		const live =
+			this.vms.find((vm) => vm.id === key || vm.presetKey === key) ??
+			this.vms.find(
+				(vm) => vm.id.toLowerCase() === lower || vm.presetKey?.toLowerCase() === lower
+			);
+		if (live) return cloneVmConfig(live);
+		const defaults = createDefaultVms();
+		const fallback =
+			defaults.find((vm) => vm.id === key || vm.presetKey === key) ??
+			defaults.find(
+				(vm) => vm.id.toLowerCase() === lower || vm.presetKey?.toLowerCase() === lower
+			);
+		return fallback ? cloneVmConfig(fallback) : undefined;
 	}
 
 	upsertVm(vm: VmConfig): void {
@@ -1378,6 +1488,10 @@ export class VibeBoxStore {
 		this.persist();
 		this.notify();
 	}
+}
+
+export function getDefaultVms(): VmConfig[] {
+	return createDefaultVms();
 }
 
 export const vibeBoxStore = new VibeBoxStore();

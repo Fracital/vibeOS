@@ -12,6 +12,10 @@ import {
 } from './memory';
 import {
 	CR0_PE,
+	PTE_A,
+	PTE_P,
+	PTE_PS,
+	PTE_US,
 	TLB_FLAG_DIRECT_RAM,
 	TLB_FLAG_DIRTY,
 	TLB_FLAG_USER,
@@ -1309,6 +1313,20 @@ export interface DosWasmJitStats {
 	jitExecutions: number;
 	jitInstructions: number;
 	cacheFlushes: number;
+	aotBlocksCompiled: number;
+	aotTimeMs: number;
+}
+
+export interface AotCompileOptions {
+	maxBlocks?: number;
+	maxTimeMs?: number;
+	seeds?: number[];
+}
+
+export interface AotCompileResult {
+	compiledBlocks: number;
+	visitedAddresses: number;
+	timeMs: number;
 }
 
 const HOT_THRESHOLD = 48;
@@ -1317,6 +1335,19 @@ const MAX_CACHE_BLOCKS = 512;
 const MAX_LOOP_ITERS = 16384;
 const FAST_TABLE_SIZE = 4096;
 const FAST_TABLE_MASK = FAST_TABLE_SIZE - 1;
+const DEFAULT_AOT_MAX_BLOCKS = 128;
+const DEFAULT_AOT_MAX_TIME_MS = 15;
+const AOT_IDT_VECTORS = [
+	0x08, 0x09, 0x74,
+	0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27,
+	0x28, 0x29, 0x2A, 0x2B, 0x2C, 0x2D, 0x2E, 0x2F,
+	0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37,
+	0x38, 0x39, 0x3A, 0x3B, 0x3C, 0x3D, 0x3E, 0x3F,
+];
+
+function nowMs(): number {
+	return typeof performance !== 'undefined' ? performance.now() : Date.now();
+}
 
 export class DosWasmJit {
 	private readonly cpu: Cpu16;
@@ -1346,7 +1377,13 @@ export class DosWasmJit {
 		jitExecutions: 0,
 		jitInstructions: 0,
 		cacheFlushes: 0,
+		aotBlocksCompiled: 0,
+		aotTimeMs: 0,
 	};
+
+	getStats(): DosWasmJitStats {
+		return { ...this.stats };
+	}
 
 	constructor(cpu: Cpu16) {
 		this.cpu = cpu;
@@ -1566,7 +1603,7 @@ export class DosWasmJit {
 			s[13] = (cpu.sregs[SREG_ES] << 4) >>> 0;
 		}
 
-		const pic = this.memory.picMaster;
+		const mem = this.memory;
 		let totalExecuted = 0;
 		let remaining = maxInstructions;
 
@@ -1610,7 +1647,7 @@ export class DosWasmJit {
 				break;
 			}
 			if (remaining <= 0 || cpu.halted || cpu.terminated) break;
-			if ((s[8] & FLAG_IF) !== 0 && pic.irr !== 0) break;
+			if ((s[8] & FLAG_IF) !== 0 && mem.hasPendingIrq()) break;
 
 			const nextEip = is32 ? (s[9] >>> 0) : (s[9] & 0xFFFF);
 			block = this.lookupOrCompile(nextEip, csBase, csSel, is32, isPaged, isUser);
@@ -1631,6 +1668,506 @@ export class DosWasmJit {
 		return totalExecuted;
 	}
 
+	// Ahead-of-Time (AOT) pre-compiler: performs a bounded BFS control-flow walk from
+	// current EIP, stack return addresses, IDT/IVT interrupt handlers, and caller seeds,
+	// pre-compiling reachable basic blocks into the JIT cache before instruction #1 executes.
+	aotCompileReachable(cpu: Cpu16 = this.cpu, opts?: AotCompileOptions): AotCompileResult {
+		const tStart = nowMs();
+		if (!this.enabled) {
+			return { compiledBlocks: 0, visitedAddresses: 0, timeMs: 0 };
+		}
+		if ((cpu.eflags & FLAG_TF) !== 0) {
+			return { compiledBlocks: 0, visitedAddresses: 0, timeMs: 0 };
+		}
+		if (this.inlineMem && (!this.memory.a20Enabled || this.memory.hasLowMmio)) {
+			return { compiledBlocks: 0, visitedAddresses: 0, timeMs: 0 };
+		}
+		if (this.memory.smcVersion !== this.lastSmcVersion) {
+			this.clearCache();
+		}
+
+		const maxBlocks = Math.max(0, Math.min(MAX_CACHE_BLOCKS, opts?.maxBlocks ?? DEFAULT_AOT_MAX_BLOCKS));
+		const maxTimeMs = Math.max(0, opts?.maxTimeMs ?? DEFAULT_AOT_MAX_TIME_MS);
+		if (maxBlocks === 0 || maxTimeMs === 0) {
+			return { compiledBlocks: 0, visitedAddresses: 0, timeMs: 0 };
+		}
+
+		const pm = (this.mmu.cr0 & CR0_PE) !== 0;
+		const isPaged = this.mmu.pagingActive;
+		let is32 = false;
+		let isUser = false;
+		let startEip = 0;
+		let csBase = 0;
+		let csSel = 0;
+
+		if (pm) {
+			if ((cpu.eflags & FLAG_VM) !== 0 || (cpu.cpl !== 0 && cpu.cpl !== 3)) {
+				return { compiledBlocks: 0, visitedAddresses: 0, timeMs: 0 };
+			}
+			const cs = cpu.segCache[SREG_CS];
+			const ds = cpu.segCache[SREG_DS];
+			const ss = cpu.segCache[SREG_SS];
+			if (
+				!cs.is32 || !cs.present || cs.base !== 0 ||
+				!ds.present || ds.base !== 0 || !isWritableSegment(ds) ||
+				!ss.is32 || !ss.present || ss.base !== 0 || !isWritableSegment(ss)
+			) {
+				return { compiledBlocks: 0, visitedAddresses: 0, timeMs: 0 };
+			}
+			is32 = true;
+			isUser = cpu.cpl === 3;
+			startEip = cpu.eip >>> 0;
+			csSel = cpu.sregs[SREG_CS];
+		} else {
+			csSel = cpu.sregs[SREG_CS];
+			const dsCache = cpu.segCache[SREG_DS];
+			const ssCache = cpu.segCache[SREG_SS];
+			if (dsCache.limit > 0xFFFF || ssCache.limit > 0xFFFF) {
+				return { compiledBlocks: 0, visitedAddresses: 0, timeMs: 0 };
+			}
+			is32 = false;
+			isUser = false;
+			startEip = cpu.eip & 0xFFFF;
+			csBase = (csSel << 4) >>> 0;
+		}
+
+		interface AotWorkItem {
+			eip: number;
+			csBase: number;
+			csSel: number;
+			isUser: boolean;
+		}
+
+		const queue: AotWorkItem[] = [];
+		const queuedKeys = new Set<number>();
+		const visited = new Set<number>();
+		const maxVisited = Math.max(maxBlocks * 8, 512);
+
+		const enqueue = (eip: number, itemCsBase: number, itemCsSel: number, itemIsUser: boolean): void => {
+			if (queue.length >= maxVisited) return;
+			const normEip = is32 ? (eip >>> 0) : (eip & 0xFFFF);
+			const qKey = is32
+				? ((itemIsUser ? 0x2_0000_0000 : 0x1_0000_0000) + normEip)
+				: ((itemCsSel * 0x10000) + normEip);
+			if (queuedKeys.has(qKey)) return;
+			queuedKeys.add(qKey);
+			queue.push({ eip: normEip, csBase: itemCsBase, csSel: itemCsSel, isUser: itemIsUser });
+		};
+
+		// 1. Highest priority: current EIP so instruction #1 hits the JIT cache immediately.
+		enqueue(startEip, csBase, csSel, isUser);
+
+		// 2. Caller-provided seed addresses.
+		if (opts?.seeds) {
+			for (let i = 0; i < opts.seeds.length; i++) {
+				enqueue(opts.seeds[i], csBase, csSel, isUser);
+			}
+		}
+
+		// 3. Return addresses on the current stack (filtered by preceding CALL opcode).
+		if (is32) {
+			const esp = cpu.regs[4] >>> 0;
+			for (let i = 0; i < 16; i++) {
+				const cand = this.peekLinearU32((esp + i * 4) >>> 0, isUser);
+				if (cand === -1 || cand < 0x1000) continue;
+				if (this.looksLikeCallReturn32(cand >>> 0, isUser)) {
+					enqueue(cand >>> 0, 0, csSel, isUser);
+				}
+			}
+		} else {
+			const sp = cpu.regs[4] & 0xFFFF;
+			const ssBase = (cpu.sregs[SREG_SS] << 4) >>> 0;
+			for (let i = 0; i < 16; i++) {
+				const cand = this.peekLinearU16((ssBase + ((sp + i * 2) & 0xFFFF)) >>> 0, false);
+				if (cand === -1 || cand < 3) continue;
+				if (this.looksLikeCallReturn16(cand, csBase)) {
+					enqueue(cand, csBase, csSel, false);
+				}
+			}
+		}
+
+		// 4. IDT / IVT interrupt handler entry points (timer/keyboard/mouse and PIC IRQs).
+		if (is32) {
+			const idtBase = cpu.idtr.base >>> 0;
+			const idtLimit = cpu.idtr.limit & 0xFFFF;
+			for (let i = 0; i < AOT_IDT_VECTORS.length; i++) {
+				const vec = AOT_IDT_VECTORS[i];
+				const off = vec * 8;
+				if (off + 7 > idtLimit) continue;
+				const lo = this.peekLinearU32((idtBase + off) >>> 0, false);
+				const hi = this.peekLinearU32((idtBase + off + 4) >>> 0, false);
+				if (lo === -1 || hi === -1) continue;
+				const typeAttr = (hi >>> 8) & 0xFF;
+				if ((typeAttr & 0x80) === 0) continue; // not present
+				const gateType = typeAttr & 0x0F;
+				if (gateType !== 0x0E && gateType !== 0x0F) continue; // 32-bit interrupt/trap gate
+				const sel = (lo >>> 16) & 0xFFFF;
+				if (!this.isFlatCodeSelector(cpu, sel, csSel, isUser)) continue;
+				const handlerEip = ((lo & 0xFFFF) | (hi & 0xFFFF0000)) >>> 0;
+				if (handlerEip < 0x1000) continue;
+				enqueue(handlerEip, 0, sel, false);
+			}
+		} else {
+			const ivtBase = cpu.idtr.base >>> 0;
+			const ivtLimit = cpu.idtr.limit & 0xFFFF;
+			for (let i = 0; i < AOT_IDT_VECTORS.length; i++) {
+				const vec = AOT_IDT_VECTORS[i];
+				const off = vec * 4;
+				if (off + 3 > ivtLimit) continue;
+				const ip = this.peekLinearU16((ivtBase + off) >>> 0, false);
+				const seg = this.peekLinearU16((ivtBase + off + 2) >>> 0, false);
+				if (ip === -1 || seg === -1) continue;
+				if ((seg === 0 && ip === 0) || seg >= 0xF000) continue;
+				enqueue(ip, (seg << 4) >>> 0, seg, false);
+			}
+		}
+
+		const ram = this.memory.ram;
+		const outTargets: number[] = [];
+		let compiledCount = 0;
+		let qHead = 0;
+		let initialPageValid = false;
+
+		while (qHead < queue.length && compiledCount < maxBlocks && visited.size < maxVisited) {
+			if (this.blocks.size >= MAX_CACHE_BLOCKS) break;
+			if (nowMs() - tStart >= maxTimeMs) break;
+
+			const item = queue[qHead++];
+			const lin = (item.csBase + item.eip) >>> 0;
+			const linPage = (lin & 0xFFFFF000) >>> 0;
+			const pageInfo = this.peekCodePage(linPage, item.isUser);
+			if (!pageInfo) continue;
+
+			if (qHead === 1) {
+				initialPageValid = true;
+			}
+
+			const physAddr = (pageInfo.physPage | (lin & 0xFFF)) >>> 0;
+			let key: number;
+			if (is32) {
+				if (isPaged) {
+					key = (item.isUser ? 0x4_0000_0000 : 0x3_0000_0000) + physAddr;
+				} else {
+					key = (item.isUser ? 0x2_0000_0000 : 0x1_0000_0000) + item.eip;
+				}
+			} else {
+				key = (item.csSel * 0x10000) + item.eip;
+			}
+
+			if (visited.has(key)) continue;
+			visited.add(key);
+
+			// Skip obvious zero-filled uninitialized RAM so we never compile bogus ADD [EAX], AL blocks.
+			if (
+				physAddr + 4 <= this.memory.ramSize &&
+				ram[physAddr] === 0 &&
+				ram[physAddr + 1] === 0 &&
+				ram[physAddr + 2] === 0 &&
+				ram[physAddr + 3] === 0
+			) {
+				continue;
+			}
+
+			if (this.blocks.has(key) || this.uncompilable.has(key)) continue;
+
+			outTargets.length = 0;
+			const block = this.compileBlock(
+				key,
+				item.eip,
+				item.csBase,
+				is32,
+				isPaged,
+				item.isUser,
+				outTargets,
+				pageInfo.physPage,
+			);
+
+			if (block) {
+				const slot = ((item.eip ^ (item.eip >>> 12) ^ (item.csBase >>> 4)) & FAST_TABLE_MASK);
+				this.blocks.set(key, block);
+				this.fastBlocks[slot] = block;
+				this.memory.markJitCodePage(
+					block.physPage + ((item.csBase + item.eip) & 0xFFF),
+					Math.max(16, (block.endEip - block.startEip) & 0xFFF),
+				);
+				this.lastSmcVersion = this.memory.smcVersion;
+				this.stats.compiledBlocks++;
+				this.stats.aotBlocksCompiled++;
+				compiledCount++;
+
+				// Warm the TLB for already-accessed pages so cross-page jumps hit immediately.
+				if (isPaged && pageInfo.accessed) {
+					const savedCr2 = this.mmu.cr2;
+					try {
+						this.mmu.translateCodePage(linPage, item.isUser);
+					} catch {
+						this.mmu.cr2 = savedCr2;
+					}
+				}
+			}
+
+			for (let i = 0; i < outTargets.length; i++) {
+				enqueue(outTargets[i], item.csBase, item.csSel, item.isUser);
+			}
+		}
+
+		// Ensure current EIP's page is resident in the TLB so instruction #1 hits immediately.
+		if (isPaged && initialPageValid) {
+			const initLinPage = ((csBase + startEip) & 0xFFFFF000) >>> 0;
+			const savedCr2 = this.mmu.cr2;
+			try {
+				this.mmu.translateCodePage(initLinPage, isUser);
+			} catch {
+				this.mmu.cr2 = savedCr2;
+			}
+		}
+
+		const elapsed = nowMs() - tStart;
+		this.stats.aotTimeMs += elapsed;
+		return {
+			compiledBlocks: compiledCount,
+			visitedAddresses: visited.size,
+			timeMs: elapsed,
+		};
+	}
+
+	private peekLinearToPhys(lin: number, isUser: boolean): { phys: number; accessed: boolean } | null {
+		const addr = lin >>> 0;
+		const ramSize = this.memory.ramSize;
+		if (!this.mmu.pagingActive) {
+			const p = this.memory.a20Enabled ? addr : ((addr & 0xFFEFFFFF) >>> 0);
+			if (!this.memory.hasLowMmio && (p < 0xA0000 || (p >= 0x100000 && p < ramSize))) {
+				return { phys: p, accessed: true };
+			}
+			return null;
+		}
+		const pdBase = (this.mmu.cr3 & 0xFFFFF000) >>> 0;
+		const pdeIdx = (addr >>> 22) & 0x3FF;
+		const pdeAddr = (pdBase + (pdeIdx << 2)) >>> 0;
+		if (pdeAddr + 4 > ramSize) return null;
+		const pde = this.memory.readPhysFast32(pdeAddr);
+		if ((pde & PTE_P) === 0) return null;
+
+		if (this.mmu.pseEnabled && (pde & PTE_PS) !== 0) {
+			if (isUser && (pde & PTE_US) === 0) return null;
+			const phys = ((pde & 0xFFC00000) | (addr & 0x003FFFFF)) >>> 0;
+			const p = this.memory.a20Enabled ? phys : ((phys & 0xFFEFFFFF) >>> 0);
+			if (!this.memory.hasLowMmio && (p < 0xA0000 || (p >= 0x100000 && p < ramSize))) {
+				return { phys: p, accessed: (pde & PTE_A) !== 0 };
+			}
+			return null;
+		}
+
+		const ptBase = (pde & 0xFFFFF000) >>> 0;
+		const pteIdx = (addr >>> 12) & 0x3FF;
+		const pteAddr = (ptBase + (pteIdx << 2)) >>> 0;
+		if (pteAddr + 4 > ramSize) return null;
+		const pte = this.memory.readPhysFast32(pteAddr);
+		if ((pte & PTE_P) === 0) return null;
+		if (isUser && ((pde & pte) & PTE_US) === 0) return null;
+
+		const phys = ((pte & 0xFFFFF000) | (addr & 0xFFF)) >>> 0;
+		const p = this.memory.a20Enabled ? phys : ((phys & 0xFFEFFFFF) >>> 0);
+		if (!this.memory.hasLowMmio && (p < 0xA0000 || (p >= 0x100000 && p < ramSize))) {
+			return { phys: p, accessed: ((pde & pte) & PTE_A) !== 0 };
+		}
+		return null;
+	}
+
+	private peekCodePage(linPage: number, isUser: boolean): { physPage: number; accessed: boolean } | null {
+		const res = this.peekLinearToPhys((linPage & 0xFFFFF000) >>> 0, isUser);
+		if (!res) return null;
+		const p = res.phys;
+		if (p < 0xA0000 || (p >= 0x100000 && p + 0x1000 <= this.memory.ramSize)) {
+			return { physPage: p, accessed: res.accessed };
+		}
+		return null;
+	}
+
+	private peekLinearU16(lin: number, isUser: boolean): number {
+		const addr = lin >>> 0;
+		if ((addr & 0xFFF) <= 0xFFE) {
+			const res = this.peekLinearToPhys(addr, isUser);
+			if (!res || res.phys + 2 > this.memory.ramSize) return -1;
+			const ram = this.memory.ram;
+			return ram[res.phys] | (ram[res.phys + 1] << 8);
+		}
+		const r0 = this.peekLinearToPhys(addr, isUser);
+		const r1 = this.peekLinearToPhys((addr + 1) >>> 0, isUser);
+		if (!r0 || !r1) return -1;
+		return this.memory.ram[r0.phys] | (this.memory.ram[r1.phys] << 8);
+	}
+
+	private peekLinearU32(lin: number, isUser: boolean): number {
+		const addr = lin >>> 0;
+		if ((addr & 0xFFF) <= 0xFFC) {
+			const res = this.peekLinearToPhys(addr, isUser);
+			if (!res || res.phys + 4 > this.memory.ramSize) return -1;
+			const ram = this.memory.ram;
+			return (
+				ram[res.phys] |
+				(ram[res.phys + 1] << 8) |
+				(ram[res.phys + 2] << 16) |
+				(ram[res.phys + 3] << 24)
+			) >>> 0;
+		}
+		const lo = this.peekLinearU16(addr, isUser);
+		const hi = this.peekLinearU16((addr + 2) >>> 0, isUser);
+		if (lo === -1 || hi === -1) return -1;
+		return (lo | (hi << 16)) >>> 0;
+	}
+
+	private looksLikeCallReturn32(retEip: number, isUser: boolean): boolean {
+		const pageInfo = this.peekCodePage((retEip & 0xFFFFF000) >>> 0, isUser);
+		if (!pageInfo) return false;
+		const off = retEip & 0xFFF;
+		const ram = this.memory.ram;
+		const phys = pageInfo.physPage + off;
+		if (off >= 5 && ram[phys - 5] === 0xE8) return true;
+		if (off >= 2 && ram[phys - 2] === 0xFF && ((ram[phys - 1] >> 3) & 7) === 2) return true;
+		if (off >= 3 && ram[phys - 3] === 0xFF && ((ram[phys - 2] >> 3) & 7) === 2) return true;
+		if (off >= 6 && ram[phys - 6] === 0xFF && ((ram[phys - 5] >> 3) & 7) === 2) return true;
+		return false;
+	}
+
+	private looksLikeCallReturn16(retIp: number, csBase: number): boolean {
+		const lin = (csBase + (retIp & 0xFFFF)) >>> 0;
+		const pageInfo = this.peekCodePage((lin & 0xFFFFF000) >>> 0, false);
+		if (!pageInfo) return false;
+		const off = lin & 0xFFF;
+		const ram = this.memory.ram;
+		const phys = pageInfo.physPage + off;
+		if (off >= 3 && ram[phys - 3] === 0xE8) return true;
+		if (off >= 2 && ram[phys - 2] === 0xFF && ((ram[phys - 1] >> 3) & 7) === 2) return true;
+		return false;
+	}
+
+	private isFlatCodeSelector(cpu: Cpu16, sel: number, activeCsSel: number, activeIsUser: boolean): boolean {
+		if (!activeIsUser && sel === activeCsSel) return true;
+		if ((sel & 4) !== 0) return false; // LDT selector
+		const idxOff = sel & 0xFFF8;
+		if (idxOff === 0 || idxOff + 7 > (cpu.gdtr.limit & 0xFFFF)) return false;
+		const gdtAddr = ((cpu.gdtr.base >>> 0) + idxOff) >>> 0;
+		const lo = this.peekLinearU32(gdtAddr, false);
+		const hi = this.peekLinearU32((gdtAddr + 4) >>> 0, false);
+		if (lo === -1 || hi === -1) return false;
+		const base = ((lo >>> 16) & 0xFFFF) | ((hi & 0xFF) << 16) | (hi & 0xFF000000);
+		if (base !== 0) return false;
+		if ((hi & 0x00008000) === 0) return false; // not present
+		if ((hi & 0x00001800) !== 0x00001800) return false; // not code segment
+		if ((hi & 0x00400000) === 0) return false; // not 32-bit
+		return true;
+	}
+
+	// Scan past a small sequence of common unsupported prolog/flag/HLT opcodes when AOT stops
+	// early, so direct JMP/CALL/Jcc stubs and idle loops still expose their branch targets.
+	private scanExtraBranches(
+		ram: Uint8Array,
+		codeBase: number,
+		startCursor: number,
+		maxBytes: number,
+		startEip: number,
+		is32: boolean,
+		outTargets: number[],
+	): void {
+		let cur = startCursor;
+		let steps = 0;
+		let skippedAny = false;
+		while (cur < maxBytes && steps < 12) {
+			steps++;
+			const op = ram[codeBase + cur++];
+			// 1-byte safe control/prolog/flag opcodes
+			if (
+				op === 0x90 || op === 0xFA || op === 0xFB || op === 0xFC || op === 0xFD ||
+				op === 0xF4 || op === 0x60 || op === 0x61 || op === 0x9C || op === 0x9D ||
+				op === 0x06 || op === 0x0E || op === 0x16 || op === 0x1E ||
+				op === 0x07 || op === 0x17 || op === 0x1F || op === 0x98 || op === 0x99 ||
+				op === 0x9E || op === 0x9F
+			) {
+				skippedAny = true;
+				continue;
+			}
+			// MOV sreg, r16 (8E /r with mod=3) or 66 8E /r with mod=3
+			if (op === 0x8E && cur < maxBytes && (ram[codeBase + cur] & 0xC0) === 0xC0) {
+				cur++;
+				skippedAny = true;
+				continue;
+			}
+			if (op === 0x66 && cur + 1 < maxBytes && ram[codeBase + cur] === 0x8E && (ram[codeBase + cur + 1] & 0xC0) === 0xC0) {
+				cur += 2;
+				skippedAny = true;
+				continue;
+			}
+			// PUSH/POP FS/GS (0F A0/A1/A8/A9) and Jcc rel32 (0F 80..8F)
+			if (op === 0x0F && cur < maxBytes) {
+				const op2 = ram[codeBase + cur++];
+				if (op2 === 0xA0 || op2 === 0xA1 || op2 === 0xA8 || op2 === 0xA9) {
+					skippedAny = true;
+					continue;
+				}
+				if (is32 && op2 >= 0x80 && op2 <= 0x8F && cur + 4 <= maxBytes) {
+					const rel = (
+						ram[codeBase + cur] |
+						(ram[codeBase + cur + 1] << 8) |
+						(ram[codeBase + cur + 2] << 16) |
+						(ram[codeBase + cur + 3] << 24)
+					) | 0;
+					cur += 4;
+					const fallthrough = (startEip + cur) >>> 0;
+					outTargets.push((fallthrough + rel) >>> 0, fallthrough);
+					return;
+				}
+				break;
+			}
+			// Jcc rel8 (70..7F) / LOOP rel8 (E2)
+			if ((op >= 0x70 && op <= 0x7F) || op === 0xE2) {
+				if (cur + 1 > maxBytes) break;
+				const rel = (ram[codeBase + cur++] << 24) >> 24;
+				const fallthrough = is32 ? ((startEip + cur) >>> 0) : ((startEip + cur) & 0xFFFF);
+				const target = is32 ? ((fallthrough + rel) >>> 0) : ((fallthrough + rel) & 0xFFFF);
+				outTargets.push(target, fallthrough);
+				return;
+			}
+			// JMP rel8 (EB)
+			if (op === 0xEB) {
+				if (cur + 1 > maxBytes) break;
+				const rel = (ram[codeBase + cur++] << 24) >> 24;
+				const fallthrough = is32 ? ((startEip + cur) >>> 0) : ((startEip + cur) & 0xFFFF);
+				outTargets.push(is32 ? ((fallthrough + rel) >>> 0) : ((fallthrough + rel) & 0xFFFF));
+				return;
+			}
+			// JMP rel32/rel16 (E9) or CALL rel32/rel16 (E8)
+			if (op === 0xE9 || op === 0xE8) {
+				const immBytes = is32 ? 4 : 2;
+				if (cur + immBytes > maxBytes) break;
+				let rel: number;
+				if (is32) {
+					rel = (
+						ram[codeBase + cur] |
+						(ram[codeBase + cur + 1] << 8) |
+						(ram[codeBase + cur + 2] << 16) |
+						(ram[codeBase + cur + 3] << 24)
+					) | 0;
+				} else {
+					const u16 = ram[codeBase + cur] | (ram[codeBase + cur + 1] << 8);
+					rel = (u16 << 16) >> 16;
+				}
+				cur += immBytes;
+				const fallthrough = is32 ? ((startEip + cur) >>> 0) : ((startEip + cur) & 0xFFFF);
+				const target = is32 ? ((fallthrough + rel) >>> 0) : ((fallthrough + rel) & 0xFFFF);
+				outTargets.push(target);
+				if (op === 0xE8) outTargets.push(fallthrough);
+				return;
+			}
+			// If we skipped a prolog/HLT opcode and reached a regular instruction, enqueue it.
+			if (skippedAny) {
+				const resumeEip = is32 ? ((startEip + cur - 1) >>> 0) : ((startEip + cur - 1) & 0xFFFF);
+				outTargets.push(resumeEip);
+			}
+			break;
+		}
+	}
+
 	compileBlock(
 		key: number,
 		startEip: number,
@@ -1638,10 +2175,14 @@ export class DosWasmJit {
 		is32: boolean,
 		isPaged: boolean,
 		isUser: boolean,
+		outTargets?: number[],
+		pretranslatedPhysPage = -1,
 	): CompiledDosBlock | null {
 		const startLin = (csBase + startEip) >>> 0;
 		const linPage = (startLin & 0xFFFFF000) >>> 0;
-		const physPage = this.mmu.translateCodePage(linPage, isUser);
+		const physPage = pretranslatedPhysPage >= 0
+			? pretranslatedPhysPage
+			: this.mmu.translateCodePage(linPage, isUser);
 		if (physPage < 0) return null;
 
 		const pageStartOff = startLin & 0xFFF;
@@ -2306,6 +2847,7 @@ export class DosWasmJit {
 						const rel = readS32();
 						const fallthrough = (startEip + cursor) >>> 0;
 						const target = (fallthrough + rel) >>> 0;
+						if (outTargets) outTargets.push(target, fallthrough);
 						instrCount++;
 						if (target === startEip) {
 							isSelfLoop = true;
@@ -2333,6 +2875,7 @@ export class DosWasmJit {
 					const rel = readS8();
 					const fallthrough = (startEip + cursor) >>> 0;
 					const target = (fallthrough + rel) >>> 0;
+					if (outTargets) outTargets.push(target, fallthrough);
 					instrCount++;
 					if (target === startEip) {
 						isSelfLoop = true;
@@ -2354,6 +2897,7 @@ export class DosWasmJit {
 					const rel = readS8();
 					const fallthrough = (startEip + cursor) >>> 0;
 					const target = (fallthrough + rel) >>> 0;
+					if (outTargets) outTargets.push(target, fallthrough);
 					body.regGet(1);
 					body.i32Const(1);
 					body.op(WASM.I32_SUB);
@@ -2384,6 +2928,7 @@ export class DosWasmJit {
 					if (cursor + immBytes > maxBytes) { cursor = instrStartCursor; break; }
 					const rel = op === 0xEB ? readS8() : readS32();
 					const target = ((startEip + cursor) + rel) >>> 0;
+					if (outTargets) outTargets.push(target);
 					instrCount++;
 					body.i32Const(target | 0);
 					body.localSet(LOC.NEXT_EIP);
@@ -2397,6 +2942,7 @@ export class DosWasmJit {
 					const rel = readS32();
 					const retEip = (startEip + cursor) >>> 0;
 					const target = (retEip + rel) >>> 0;
+					if (outTargets) outTargets.push(target, retEip);
 					body.regGet(4);
 					body.i32Const(4);
 					body.op(WASM.I32_SUB);
@@ -2659,6 +3205,7 @@ export class DosWasmJit {
 					const rel = readS8();
 					const fallthrough = (startEip + cursor) & 0xFFFF;
 					const target = (fallthrough + rel) & 0xFFFF;
+					if (outTargets) outTargets.push(target, fallthrough);
 					instrCount++;
 					if (target === startEip) {
 						isSelfLoop = true;
@@ -2680,6 +3227,7 @@ export class DosWasmJit {
 					const rel = readS8();
 					const fallthrough = (startEip + cursor) & 0xFFFF;
 					const target = (fallthrough + rel) & 0xFFFF;
+					if (outTargets) outTargets.push(target, fallthrough);
 					// CX = (CX - 1) & 0xFFFF
 					body.emitReadReg16(1);
 					body.i32Const(1);
@@ -2713,6 +3261,7 @@ export class DosWasmJit {
 					if (cursor + immBytes > maxBytes) { cursor = instrStartCursor; break; }
 					const rel = op === 0xEB ? readS8() : readS16();
 					const target = ((startEip + cursor) + rel) & 0xFFFF;
+					if (outTargets) outTargets.push(target);
 					instrCount++;
 					body.i32Const(target);
 					body.localSet(LOC.NEXT_EIP);
@@ -2726,6 +3275,14 @@ export class DosWasmJit {
 				break;
 			}
 		}
+		if (outTargets && !terminated) {
+			if (instrCount >= MAX_BLOCK_INSTRS && cursor > 0) {
+				outTargets.push(is32 ? ((startEip + cursor) >>> 0) : ((startEip + cursor) & 0xFFFF));
+			} else if (cursor < maxBytes) {
+				this.scanExtraBranches(ram, codeBase, cursor, maxBytes, startEip, is32, outTargets);
+			}
+		}
+
 		// Require a self-loop in 16-bit Real Mode (avoids WASM compile overhead on short boot blocks),
 		// or a self-loop / >= 4 instructions in 32-bit Protected Mode.
 		if (!isSelfLoop && (!is32 || instrCount < 4)) return null;

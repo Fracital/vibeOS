@@ -2245,7 +2245,7 @@ export function openWin32HtmlHelp(
 		return existing;
 	}
 
-	const win = api.openWindow({
+	const helpWin = api.openWindow({
 		title: book.windowTitle,
 		appId: `win32-hh-${book.id}`,
 		icon: '/tango/apps/16/help-browser.png',
@@ -2254,7 +2254,7 @@ export function openWin32HtmlHelp(
 		minWidth: 420,
 		minHeight: 300,
 		resizable: true,
-		render: () => {
+		render: (win: DesktopWindow) => {
 			const root = document.createElement('div');
 			root.className = 'vo-hh-root';
 			root.tabIndex = -1;
@@ -2716,6 +2716,6 @@ export function openWin32HtmlHelp(
 		},
 	});
 
-	openHelpWindows.set(book.id, win);
-	return win;
+	openHelpWindows.set(book.id, helpWin);
+	return helpWin;
 }

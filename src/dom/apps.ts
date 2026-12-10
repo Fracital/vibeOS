@@ -1663,7 +1663,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			icon: emulatorIcon,
 			categories: ['System', 'Emulator'],
 			keywords: ['dos', 'msdos', 'vibedos', 'emulator', 'retro'],
-			launch: () => launchStandaloneVibeDos(api),
+			launch: (args) => launchStandaloneVibeDos(api, args[0]),
 		},
 		{
 			id: 'emulator-windows95',

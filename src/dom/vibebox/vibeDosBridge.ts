@@ -4,7 +4,12 @@
 // telemetry, and streamed remote disk chunks over a MessagePort.
 import { assetUrl } from '../types';
 import { stompFetch } from '../browser';
-import { vibeBoxStore } from './model';
+import {
+	defaultEnable3d,
+	defaultGraphicsController,
+	is3dCapableController,
+	vibeBoxStore,
+} from './model';
 import type { VmConfig, VmStorageSlot } from './model';
 import { activeVmSessions } from './session';
 import type { VmProcessMeta, VmSession, VmSessionCallbacks, VmSessionStats } from './session';
@@ -673,6 +678,17 @@ export class VibeDosSession implements VmSession {
 				Math.min(256, this.config.memoryMb || (hdaBytes || hdaStream ? 64 : 16))
 			);
 			const cpuCount = Math.max(1, Math.min(8, Math.floor(this.config.cpuCount ?? 2)));
+			const vramMb = Math.max(
+				2,
+				Math.min(128, Math.round(this.config.vramMb ?? this.config.vgaMemoryMb ?? 8))
+			);
+			const graphicsController =
+				this.config.graphicsController ?? defaultGraphicsController(this.config);
+			const enable3d =
+				is3dCapableController(graphicsController) &&
+				(typeof this.config.enable3d === 'boolean'
+					? this.config.enable3d
+					: defaultEnable3d(this.config));
 
 			let stateBytes: ArrayBuffer | null = null;
 			if (this.config.stateImageUrl && !this.config.bootMenu) {
@@ -716,6 +732,9 @@ export class VibeDosSession implements VmSession {
 					bootDrive,
 					memoryMb,
 					cpuCount,
+					vramMb,
+					graphicsController,
+					enable3d,
 					fdaBytes: fdaPayload,
 					hdaBytes: hdaPayload,
 					hdaRemote,

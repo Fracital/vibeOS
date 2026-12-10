@@ -1,5 +1,7 @@
 // vibeDOS real-mode 1 MiB + HMA memory, DOSBox-style HLE callback ROM, and PC I/O port bus.
 
+import { MAX_UNACCEL_MOUSE_STEP, SubpixelDeltaAccumulator, splitMouseDelta } from './mouseSync';
+
 export const CONVENTIONAL_END = 0xA0000;
 export const VRAM_START = 0xA0000;
 export const VRAM_END = 0xC0000;
@@ -100,6 +102,13 @@ export class Pic8259 {
 	raiseIrq(irq: number): void {
 		if (irq < 0 || irq > 7) return;
 		this.irr |= 1 << irq;
+	}
+
+	hasPending(): boolean {
+		const pending = this.irr & ~this.imr & 0xFF;
+		if (pending === 0) return false;
+		if (this.isr === 0) return true;
+		return (pending & -pending) < (this.isr & -this.isr);
 	}
 
 	getPendingVector(): number {
@@ -433,6 +442,8 @@ export class DosMemory {
 	private auxRemoteMode = false;
 	private auxExpectParam = 0;
 	private auxButtons = 0;
+	private auxReportingEpoch = 0;
+	private readonly auxFrac = new SubpixelDeltaAccumulator();
 
 	// Port 0x61 (PPI / PC Speaker / RAM refresh toggle)
 	private port61 = 0x00;
@@ -1063,6 +1074,18 @@ export class DosMemory {
 		}
 	}
 
+	// Fast O(1) check for whether an unmasked, higher-priority IRQ is deliverable from master or slave PIC.
+	hasPendingIrq(): boolean {
+		const master = this.picMaster;
+		let pending = master.irr & ~master.imr & 0xFF;
+		if ((master.imr & 0x04) === 0 && (this.picSlave.irr & ~this.picSlave.imr & 0xFF) !== 0) {
+			pending |= 0x04;
+		}
+		if (pending === 0) return false;
+		if (master.isr === 0) return true;
+		return (pending & -pending) < (master.isr & -master.isr);
+	}
+
 	private enqueue8042(byte: number, isAux: boolean): void {
 		const wasEmpty = this.kbdQueue.length === 0;
 		this.kbdQueue.push({ byte: byte & 0xFF, isAux });
@@ -1086,12 +1109,40 @@ export class DosMemory {
 		this.enqueue8042(scancode & 0xFF, false);
 	}
 
-	// Queue a standard 3-byte PS/2 mouse movement/button packet and raise IRQ 12.
-	pushPs2MousePacket(dx: number, dy: number, buttons: number): void {
+	// Queue standard 3-byte PS/2 mouse movement/button packets and raise IRQ 12.
+	// Preserves sub-pixel fractional remainders and splits large deltas into micro-packets
+	// bounded to [-maxStep, +maxStep] so Windows PS/2 ballistic acceleration never desyncs.
+	pushPs2MousePacket(
+		dx: number,
+		dy: number,
+		buttons: number,
+		maxStep = MAX_UNACCEL_MOUSE_STEP,
+	): void {
+		const prevButtons = this.auxButtons;
 		const b = buttons & 0x07;
 		this.auxButtons = b;
-		if (!this.auxEnabled || !this.auxReporting) return;
+		if (!this.auxEnabled || !this.auxReporting) {
+			this.auxFrac.reset();
+			return;
+		}
 
+		const { dx: ix, dy: iy } = this.auxFrac.add(dx, dy);
+		if (ix === 0 && iy === 0) {
+			if (b !== prevButtons || (dx === 0 && dy === 0)) {
+				this.emitPs2SinglePacket(0, 0, b);
+			}
+			return;
+		}
+
+		const steps = splitMouseDelta(ix, iy, maxStep);
+		for (let i = 0; i < steps.length; i++) {
+			const step = steps[i];
+			const stepBtn = i === steps.length - 1 ? b : prevButtons;
+			this.emitPs2SinglePacket(step.dx, step.dy, stepBtn);
+		}
+	}
+
+	private emitPs2SinglePacket(dx: number, dy: number, buttons: number): void {
 		const rx = Math.trunc(dx);
 		const ry = Math.trunc(dy);
 		const xOverflow = rx > 255 || rx < -256 ? 0x40 : 0;
@@ -1101,7 +1152,7 @@ export class DosMemory {
 		const xSign = cx < 0 ? 0x10 : 0;
 		const ySign = cy < 0 ? 0x20 : 0;
 
-		const b0 = 0x08 | b | xSign | ySign | xOverflow | yOverflow;
+		const b0 = 0x08 | (buttons & 0x07) | xSign | ySign | xOverflow | yOverflow;
 		const b1 = cx & 0xFF;
 		const b2 = cy & 0xFF;
 
@@ -1110,12 +1161,20 @@ export class DosMemory {
 		this.enqueue8042(b2, true);
 	}
 
+	resetPs2MouseFraction(): void {
+		this.auxFrac.reset();
+	}
+
 	isAuxEnabled(): boolean {
 		return this.auxEnabled;
 	}
 
 	isAuxReporting(): boolean {
 		return this.auxReporting;
+	}
+
+	getAuxReportingEpoch(): number {
+		return this.auxReportingEpoch;
 	}
 
 	private handlePs2AuxByte(val: number): void {
@@ -1138,6 +1197,7 @@ export class DosMemory {
 				this.auxResolution = 2;
 				this.auxScaling21 = false;
 				this.auxRemoteMode = false;
+				this.auxFrac.reset();
 				this.enqueue8042(0xFA, true);
 				this.enqueue8042(0xAA, true);
 				this.enqueue8042(0x00, true);
@@ -1148,14 +1208,20 @@ export class DosMemory {
 				this.auxResolution = 2;
 				this.auxScaling21 = false;
 				this.auxRemoteMode = false;
+				this.auxFrac.reset();
 				this.enqueue8042(0xFA, true);
 				break;
 			case 0xF5: // Disable Data Reporting
 				this.auxReporting = false;
+				this.auxFrac.reset();
 				this.enqueue8042(0xFA, true);
 				break;
 			case 0xF4: // Enable Data Reporting
+				if (!this.auxReporting) {
+					this.auxReportingEpoch++;
+				}
 				this.auxReporting = true;
+				this.auxFrac.reset();
 				this.enqueue8042(0xFA, true);
 				break;
 			case 0xF3: // Set Sample Rate (1 parameter byte)
@@ -1739,6 +1805,8 @@ export class DosMemory {
 		this.auxRemoteMode = Boolean(state.kbd.auxRemoteMode);
 		this.auxExpectParam = state.kbd.auxExpectParam;
 		this.auxButtons = state.kbd.auxButtons;
+		this.auxFrac.reset();
+		this.auxReportingEpoch++;
 		this.port61 = state.port61 & 0xFF;
 		this.refreshToggle = state.refreshToggle & 0xFF;
 		this.cmosIndex = state.cmosIndex & 0x7F;

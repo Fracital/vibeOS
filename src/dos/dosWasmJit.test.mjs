@@ -1,0 +1,347 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { registerHooks } from 'node:module';
+
+registerHooks({
+	resolve(specifier, context, next) {
+		if (specifier.startsWith('.') && !/\.[a-z]+$/.test(specifier)) {
+			return next(specifier + '.ts', context);
+		}
+		return next(specifier, context);
+	},
+});
+
+const { VibeDosMachine, DosMemory, Cpu16 } = await import('./vibeDos.ts');
+
+function setupFlatPmode(mem, cpu, enablePaging) {
+	const writeDesc = (addr, access, gran) => {
+		mem.write16(addr + 0, 0xFFFF);
+		mem.write16(addr + 2, 0x0000);
+		mem.write8(addr + 4, 0x00);
+		mem.write8(addr + 5, access);
+		mem.write8(addr + 6, gran);
+		mem.write8(addr + 7, 0x00);
+	};
+	writeDesc(0x1008, 0x9A, 0xCF);
+	writeDesc(0x1010, 0x92, 0xCF);
+	cpu.gdtr = { base: 0x1000, limit: 0x17 };
+
+	if (enablePaging) {
+		const pdAddr = 0x10000;
+		const pt0Addr = 0x11000;
+		mem.write32(pdAddr + 0, pt0Addr | 0x23); // Present | RW | Accessed
+		mem.write32(pdAddr + 512 * 4, pt0Addr | 0x23); // 0x80000000 -> 0x00000000
+		for (let i = 0; i < 1024; i++) {
+			mem.write32(pt0Addr + i * 4, (i << 12) | 0x23);
+		}
+		cpu.cr3 = pdAddr;
+		cpu.cr0 = 0x80000011; // PG | ET | PE
+	} else {
+		cpu.cr0 = 0x00000011; // ET | PE
+	}
+
+	const flatCode = {
+		selector: 0x08, base: 0, limit: 0xFFFFFFFF,
+		access: 0x9A, granularity: 0xCF, is32: true, dpl: 0, present: true, type: 0x0A,
+	};
+	const flatData = {
+		selector: 0x10, base: 0, limit: 0xFFFFFFFF,
+		access: 0x92, granularity: 0xCF, is32: true, dpl: 0, present: true, type: 0x02,
+	};
+	cpu.setSegmentCache(1, flatCode);
+	cpu.setSegmentCache(3, flatData);
+	cpu.setSegmentCache(0, flatData);
+	cpu.setSegmentCache(2, flatData);
+}
+
+function writeIdtGate32(mem, idtBase, vec, selector, handlerEip) {
+	const addr = (idtBase + vec * 8) >>> 0;
+	mem.write16(addr + 0, handlerEip & 0xFFFF);
+	mem.write16(addr + 2, selector & 0xFFFF);
+	mem.write8(addr + 4, 0x00);
+	mem.write8(addr + 5, 0x8E); // Present, DPL=0, 32-bit interrupt gate
+	mem.write16(addr + 6, (handlerEip >>> 16) & 0xFFFF);
+}
+
+function assertCpuEqual(interp, jit, label) {
+	for (let r = 0; r < 8; r++) {
+		assert.equal(
+			jit.regs[r] >>> 0,
+			interp.regs[r] >>> 0,
+			`${label}: reg[${r}] mismatch (jit=0x${(jit.regs[r] >>> 0).toString(16)} vs interp=0x${(interp.regs[r] >>> 0).toString(16)})`,
+		);
+	}
+	assert.equal(
+		jit.eip >>> 0,
+		interp.eip >>> 0,
+		`${label}: EIP mismatch (jit=0x${(jit.eip >>> 0).toString(16)} vs interp=0x${(interp.eip >>> 0).toString(16)})`,
+	);
+	assert.equal(
+		jit.eflags >>> 0,
+		interp.eflags >>> 0,
+		`${label}: EFLAGS mismatch (jit=0x${(jit.eflags >>> 0).toString(16)} vs interp=0x${(interp.eflags >>> 0).toString(16)})`,
+	);
+}
+
+function writeBytes(mem, baseAddr, bytes) {
+	for (let i = 0; i < bytes.length; i++) {
+		mem.write8(baseAddr + i, bytes[i]);
+	}
+}
+
+function emitRel32(fromNextEip, targetEip) {
+	const rel = (targetEip - fromNextEip) | 0;
+	return [
+		rel & 0xFF,
+		(rel >>> 8) & 0xFF,
+		(rel >>> 16) & 0xFF,
+		(rel >>> 24) & 0xFF,
+	];
+}
+
+function installMultiBlockProgram(mem, virtBase, physBase) {
+	// Layout (offsets from base):
+	//   +0x000 entry:    4 ALU/MOV insns + CALL subA
+	//   +0x020 afterCall: TEST/ADD/XOR + JNZ branchB
+	//   +0x040 fallthru:  4 insns + JMP mergeC
+	//   +0x080 subA:      5 insns + RET
+	//   +0x0C0 branchB:   4 insns + JMP mergeC
+	//   +0x100 mergeC:    4 insns + self-loop + HLT
+	//   +0x200 idtStub:   PUSH 0; JMP idtBody (tests short stub walk)
+	//   +0x240 idtBody:   5 insns + RET
+	//   +0x300 stackRet:  preceded by CALL rel32 at +0x2FB, 5 insns + RET
+	const entry = [
+		0xB8, 0x10, 0x00, 0x00, 0x00, // MOV EAX, 16
+		0xBB, 0x20, 0x00, 0x00, 0x00, // MOV EBX, 32
+		0xB9, 0x08, 0x00, 0x00, 0x00, // MOV ECX, 8
+		0x01, 0xD8,                   // ADD EAX, EBX
+		0xE8, ...emitRel32(virtBase + 0x16, virtBase + 0x80), // CALL subA
+		// afterCall at +0x16:
+		0x83, 0xC0, 0x05,             // ADD EAX, 5
+		0x31, 0xD8,                   // XOR EAX, EBX
+		0x40,                         // INC EAX
+		0x85, 0xC0,                   // TEST EAX, EAX
+		0x0F, 0x85, ...emitRel32(virtBase + 0x24, virtBase + 0xC0), // JNZ branchB
+		// fallthrough at +0x24:
+		0x05, 0x11, 0x00, 0x00, 0x00, // ADD EAX, 0x11
+		0x83, 0xC3, 0x01,             // ADD EBX, 1
+		0x43,                         // INC EBX
+		0x42,                         // INC EDX
+		0xE9, ...emitRel32(virtBase + 0x33, virtBase + 0x100), // JMP mergeC
+	];
+
+	const subA = [
+		0x83, 0xC0, 0x07,             // ADD EAX, 7
+		0xC1, 0xE0, 0x02,             // SHL EAX, 2
+		0x31, 0xCA,                   // XOR EDX, ECX
+		0x42,                         // INC EDX
+		0x01, 0xD0,                   // ADD EAX, EDX
+		0xC3,                         // RET
+	];
+
+	const branchB = [
+		0x83, 0xC3, 0x03,             // ADD EBX, 3
+		0x01, 0xD8,                   // ADD EAX, EBX
+		0xC1, 0xE8, 0x01,             // SHR EAX, 1
+		0x35, 0x55, 0x00, 0x00, 0x00, // XOR EAX, 0x55
+		0xE9, ...emitRel32(virtBase + 0xD2, virtBase + 0x100), // JMP mergeC
+	];
+
+	const mergeC = [
+		0xBA, 0x00, 0x00, 0x00, 0x00, // MOV EDX, 0
+		0x01, 0xCA,                   // ADD EDX, ECX
+		0x01, 0xC8,                   // ADD EAX, ECX
+		0x49,                         // DEC ECX
+		0x75, 0xF9,                   // JNZ -7 (loops back to ADD EDX, ECX at +0x105)
+		0xF4,                         // HLT
+	];
+
+	const idtStub = [
+		0x6A, 0x00,                   // PUSH 0
+		0xE9, ...emitRel32(virtBase + 0x207, virtBase + 0x240), // JMP idtBody
+	];
+
+	const idtBody = [
+		0x40,                         // INC EAX
+		0x43,                         // INC EBX
+		0x42,                         // INC EDX
+		0x01, 0xD8,                   // ADD EAX, EBX
+		0x58,                         // POP EAX
+		0xC3,                         // RET
+	];
+
+	const stackRetCaller = [
+		0xE8, 0x00, 0x00, 0x00, 0x00, // CALL +0 (so +0x300 looks like a return address)
+		// +0x300:
+		0x40,                         // INC EAX
+		0x43,                         // INC EBX
+		0x41,                         // INC ECX
+		0x42,                         // INC EDX
+		0xC3,                         // RET
+	];
+
+	writeBytes(mem, physBase + 0x000, entry);
+	writeBytes(mem, physBase + 0x080, subA);
+	writeBytes(mem, physBase + 0x0C0, branchB);
+	writeBytes(mem, physBase + 0x100, mergeC);
+	writeBytes(mem, physBase + 0x200, idtStub);
+	writeBytes(mem, physBase + 0x240, idtBody);
+	writeBytes(mem, physBase + 0x2FB, stackRetCaller);
+}
+
+test('1. AOT BFS walks CALL/JMP/Jcc/IDT/stack seeds, hits JIT on run #1 without hot threshold, matches interpreter', () => {
+	const memInterp = new DosMemory({ memoryMb: 4 });
+	const cpuInterp = new Cpu16(memInterp);
+	cpuInterp.jit.enabled = false;
+	setupFlatPmode(memInterp, cpuInterp, false);
+
+	const memJit = new DosMemory({ memoryMb: 4 });
+	const cpuJit = new Cpu16(memJit);
+	cpuJit.jit.enabled = true;
+	// Keep default high hotThreshold (48) to prove AOT hits on run #1 without warmup.
+	assert.equal(cpuJit.jit.hotThreshold, 48);
+	setupFlatPmode(memJit, cpuJit, false);
+
+	for (const [mem, cpu] of [[memInterp, cpuInterp], [memJit, cpuJit]]) {
+		installMultiBlockProgram(mem, 0x20000, 0x20000);
+		cpu.idtr = { base: 0x2000, limit: 0x7FF };
+		writeIdtGate32(mem, 0x2000, 0x08, 0x08, 0x20200);
+		cpu.eip = 0x20000;
+		cpu.regs[4] = 0x40000; // ESP
+		// Push a fake return address on stack (at ESP+4 so CALL/RET at ESP doesn't clobber it)
+		mem.write32(0x40004, 0x20300);
+	}
+
+	const aot = cpuJit.jit.aotCompileReachable(cpuJit);
+	const statsBefore = cpuJit.jit.getStats();
+	assert.ok(
+		aot.compiledBlocks >= 6,
+		`Expected AOT to compile >= 6 reachable blocks (entry, afterCall, fallthru, subA, branchB, mergeC, idtBody, stackRet), got ${aot.compiledBlocks}`,
+	);
+	assert.equal(statsBefore.aotBlocksCompiled, aot.compiledBlocks);
+	assert.equal(statsBefore.compiledBlocks, aot.compiledBlocks);
+	assert.equal(statsBefore.jitExecutions, 0);
+	assert.ok(statsBefore.aotTimeMs >= 0);
+
+	// Execute run #1: must hit pre-compiled WASM blocks immediately!
+	cpuInterp.run(500);
+	cpuJit.run(500);
+
+	const statsAfter = cpuJit.jit.getStats();
+	assert.ok(
+		statsAfter.jitExecutions >= 4,
+		`Expected immediate JIT hits across multiple AOT blocks on run #1, got jitExecutions=${statsAfter.jitExecutions}`,
+	);
+	assert.ok(statsAfter.jitInstructions > 20, `Expected >20 JIT instructions on run #1, got ${statsAfter.jitInstructions}`);
+	assertCpuEqual(cpuInterp, cpuJit, 'PM32 unpaged AOT vs Interpreter');
+});
+
+test('2. AOT handles 2-level paged PM32 cleanly without mutating CR2 and hits on instruction #1 after TLB flush', () => {
+	const memInterp = new DosMemory({ memoryMb: 4 });
+	const cpuInterp = new Cpu16(memInterp);
+	cpuInterp.jit.enabled = false;
+	setupFlatPmode(memInterp, cpuInterp, true);
+
+	const memJit = new DosMemory({ memoryMb: 4 });
+	const cpuJit = new Cpu16(memJit);
+	cpuJit.jit.enabled = true;
+	setupFlatPmode(memJit, cpuJit, true);
+
+	for (const [mem, cpu] of [[memInterp, cpuInterp], [memJit, cpuJit]]) {
+		installMultiBlockProgram(mem, 0x80020000, 0x20000);
+		cpu.eip = 0x80020000;
+		cpu.regs[4] = 0x80040000;
+		cpu.mmu.cr2 = 0xDEADBEEF;
+		cpu.mmu.flushTlb(true);
+	}
+
+	// Pass an unmapped address as an extra seed to verify AOT never faults or corrupts CR2.
+	const aot = cpuJit.jit.aotCompileReachable(cpuJit, { seeds: [0xC0FFEE00] });
+	assert.equal(cpuJit.mmu.cr2 >>> 0, 0xDEADBEEF, 'AOT must not corrupt CR2 on unmapped seed');
+	assert.ok(aot.compiledBlocks >= 5, `Expected >= 5 paged AOT blocks, got ${aot.compiledBlocks}`);
+
+	cpuInterp.run(500);
+	cpuJit.run(500);
+
+	const stats = cpuJit.jit.getStats();
+	assert.ok(stats.jitExecutions >= 4, `Expected immediate paged JIT hits on run #1, got ${stats.jitExecutions}`);
+	assertCpuEqual(cpuInterp, cpuJit, 'PM32 paged AOT vs Interpreter');
+});
+
+test('3. AOT walks 16-bit Real Mode JMP into LOOP self-loop and executes via WASM on run #1', () => {
+	// 0100: MOV CX, 50   (B9 32 00)
+	// 0103: XOR AX, AX   (31 C0)
+	// 0105: JMP +2       (EB 02) -> jumps to 0109
+	// 0107: NOP; NOP     (90 90)
+	// 0109: ADD AX, CX   (01 C8)
+	// 010B: LOOP 0109    (E2 FC)
+	// 010D: HLT          (F4)
+	const code = [
+		0xB9, 0x32, 0x00,
+		0x31, 0xC0,
+		0xEB, 0x02,
+		0x90, 0x90,
+		0x01, 0xC8,
+		0xE2, 0xFC,
+		0xF4,
+	];
+
+	const memInterp = new DosMemory({ memoryMb: 2 });
+	const cpuInterp = new Cpu16(memInterp);
+	cpuInterp.jit.enabled = false;
+
+	const memJit = new DosMemory({ memoryMb: 2 });
+	const cpuJit = new Cpu16(memJit);
+	cpuJit.jit.enabled = true;
+
+	for (const [mem, cpu] of [[memInterp, cpuInterp], [memJit, cpuJit]]) {
+		cpu.cs = 0x1000;
+		cpu.ds = 0x1000;
+		cpu.ss = 0x1000;
+		cpu.sp = 0xFFFE;
+		cpu.ip = 0x0100;
+		writeBytes(mem, 0x10100, code);
+	}
+
+	const aot = cpuJit.jit.aotCompileReachable(cpuJit);
+	assert.ok(aot.compiledBlocks >= 1, `Expected RM16 AOT to pre-compile reachable self-loop, got ${aot.compiledBlocks}`);
+
+	cpuInterp.run(500);
+	cpuJit.run(500);
+
+	assert.ok(cpuJit.jit.getStats().jitExecutions >= 1, 'Expected RM16 AOT self-loop to execute on run #1');
+	assertCpuEqual(cpuInterp, cpuJit, 'RM16 AOT vs Interpreter');
+});
+
+test('4. AOT respects maxBlocks cap and auto-runs inside VibeDosMachine.restoreState()', () => {
+	const vm1 = new VibeDosMachine({ memoryMb: 4 });
+	vm1.cpu.jit.enabled = false;
+	setupFlatPmode(vm1.memory, vm1.cpu, true);
+	installMultiBlockProgram(vm1.memory, 0x80020000, 0x20000);
+	vm1.cpu.eip = 0x80020000;
+	vm1.cpu.regs[4] = 0x80040000;
+
+	const snap = vm1.saveState();
+
+	const vm2 = new VibeDosMachine({ memoryMb: 4 });
+	vm2.restoreState(snap);
+
+	const restoredStats = vm2.cpu.jit.getStats();
+	assert.ok(
+		restoredStats.aotBlocksCompiled >= 5,
+		`Expected restoreState() to auto-AOT >= 5 blocks, got ${restoredStats.aotBlocksCompiled}`,
+	);
+
+	// Verify maxBlocks budget cap on a fresh cache.
+	vm2.cpu.jit.clearCache();
+	const capped = vm2.cpu.jit.aotCompileReachable(vm2.cpu, { maxBlocks: 2, maxTimeMs: 15 });
+	assert.equal(capped.compiledBlocks, 2, `Expected maxBlocks=2 cap, got ${capped.compiledBlocks}`);
+
+	// Re-run full AOT and verify execution parity with vm1.
+	vm2.cpu.jit.clearCache();
+	vm2.cpu.jit.aotCompileReachable(vm2.cpu);
+	vm1.cpu.run(500);
+	vm2.cpu.run(500);
+	assert.ok(vm2.cpu.jit.getStats().jitExecutions >= 4);
+	assertCpuEqual(vm1.cpu, vm2.cpu, 'restoreState() AOT vs Interpreter');
+});

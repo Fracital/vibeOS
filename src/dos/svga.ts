@@ -114,6 +114,8 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 	private rgbaBuffer: Uint8ClampedArray | null = null;
 	private rgba32: Uint32Array | null = null;
 	dirty = false;
+	dirtyY0 = 0;
+	dirtyY1 = 0;
 
 	constructor(vramSize = SVGA_VRAM_SIZE, lfbBase = SVGA_LFB_BASE) {
 		this.vramSize = vramSize;
@@ -182,6 +184,29 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 		};
 	}
 
+	private markFullDirty(): void {
+		this.dirty = true;
+		this.dirtyY0 = 0;
+		this.dirtyY1 = this.yres;
+	}
+
+	private markDirtyRange(off: number, len: number): void {
+		this.dirty = true;
+		const stride = Math.max(this.xres, this.virtWidth) * this.bytesPerPixel();
+		if (stride <= 0) {
+			this.dirtyY0 = 0;
+			this.dirtyY1 = this.yres;
+			return;
+		}
+		const yStart = Math.floor(off / stride) - this.yOffset;
+		const yEnd = Math.floor((off + len - 1) / stride) - this.yOffset + 1;
+		if (yEnd <= 0 || yStart >= this.yres) return;
+		const cy0 = yStart < 0 ? 0 : yStart;
+		const cy1 = yEnd > this.yres ? this.yres : yEnd;
+		if (cy0 < this.dirtyY0) this.dirtyY0 = cy0;
+		if (cy1 > this.dirtyY1) this.dirtyY1 = cy1;
+	}
+
 	setPaletteEntry(index: number, r: number, g: number, b: number): void {
 		const idx = index & 0xFF;
 		const r8 = r & 0xFF;
@@ -192,14 +217,14 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 		this.palette[i + 1] = g8;
 		this.palette[i + 2] = b8;
 		this.palette32[idx] = (0xFF000000 | (b8 << 16) | (g8 << 8) | r8) >>> 0;
-		this.dirty = true;
+		this.markFullDirty();
 	}
 
 	setPalette(rgbTriplets: Uint8Array): void {
 		const len = Math.min(this.palette.length, rgbTriplets.length);
 		this.palette.set(rgbTriplets.subarray(0, len), 0);
 		this.rebuildPalette32();
-		this.dirty = true;
+		this.markFullDirty();
 	}
 
 	private bytesPerPixel(): number {
@@ -279,7 +304,7 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 						);
 						this.vram.fill(0, 0, visibleBytes);
 					}
-					this.dirty = true;
+					this.markFullDirty();
 				}
 				break;
 			}
@@ -291,7 +316,7 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 			case VBE_DISPI_INDEX_VIRT_WIDTH:
 				this.virtWidth = Math.max(this.xres, Math.min(VBE_DISPI_MAX_XRES, v));
 				this.recomputeVirtHeight();
-				this.dirty = true;
+				this.markFullDirty();
 				break;
 			case VBE_DISPI_INDEX_VIRT_HEIGHT:
 				this.recomputeVirtHeight();
@@ -301,11 +326,11 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 				break;
 			case VBE_DISPI_INDEX_X_OFFSET:
 				this.xOffset = v;
-				this.dirty = true;
+				this.markFullDirty();
 				break;
 			case VBE_DISPI_INDEX_Y_OFFSET:
 				this.yOffset = v;
-				this.dirty = true;
+				this.markFullDirty();
 				break;
 			default:
 				break;
@@ -350,8 +375,11 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 	write8(offset: number, value: number): void {
 		const off = offset >>> 0;
 		if (off < this.vramSize) {
-			this.vram[off] = value & 0xFF;
-			this.dirty = true;
+			const b = value & 0xFF;
+			if (this.vram[off] !== b) {
+				this.vram[off] = b;
+				this.markDirtyRange(off, 1);
+			}
 		}
 	}
 
@@ -364,9 +392,13 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 	write16(offset: number, value: number): void {
 		const off = offset >>> 0;
 		if (off + 1 >= this.vramSize) return;
-		this.vram[off] = value & 0xFF;
-		this.vram[off + 1] = (value >> 8) & 0xFF;
-		this.dirty = true;
+		const b0 = value & 0xFF;
+		const b1 = (value >> 8) & 0xFF;
+		if (this.vram[off] !== b0 || this.vram[off + 1] !== b1) {
+			this.vram[off] = b0;
+			this.vram[off + 1] = b1;
+			this.markDirtyRange(off, 2);
+		}
 	}
 
 	read32(offset: number): number {
@@ -384,11 +416,22 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 		const off = offset >>> 0;
 		if (off + 3 >= this.vramSize) return;
 		const v = value >>> 0;
-		this.vram[off] = v & 0xFF;
-		this.vram[off + 1] = (v >>> 8) & 0xFF;
-		this.vram[off + 2] = (v >>> 16) & 0xFF;
-		this.vram[off + 3] = (v >>> 24) & 0xFF;
-		this.dirty = true;
+		const b0 = v & 0xFF;
+		const b1 = (v >>> 8) & 0xFF;
+		const b2 = (v >>> 16) & 0xFF;
+		const b3 = (v >>> 24) & 0xFF;
+		if (
+			this.vram[off] !== b0 ||
+			this.vram[off + 1] !== b1 ||
+			this.vram[off + 2] !== b2 ||
+			this.vram[off + 3] !== b3
+		) {
+			this.vram[off] = b0;
+			this.vram[off + 1] = b1;
+			this.vram[off + 2] = b2;
+			this.vram[off + 3] = b3;
+			this.markDirtyRange(off, 4);
+		}
 	}
 
 	// Banked 64 KiB window helpers for legacy 0xA0000 access
@@ -400,15 +443,21 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 	writeBanked(offset16: number, value: number): void {
 		const addr = this.bank * 65536 + (offset16 & 0xFFFF);
 		if (addr < this.vramSize) {
-			this.vram[addr] = value & 0xFF;
-			this.dirty = true;
+			const b = value & 0xFF;
+			if (this.vram[addr] !== b) {
+				this.vram[addr] = b;
+				this.markDirtyRange(addr, 1);
+			}
 		}
 	}
 
 	// Convert LFB VRAM (8/15/16/24/32 bpp) to RGBA Uint8ClampedArray using packed Uint32Array writes.
-	renderRgba(target?: Uint8ClampedArray | Uint8Array): SvgaFrame {
+	// Optional yStart/yEnd restrict conversion to a dirty scanline band [yStart, yEnd).
+	renderRgba(target?: Uint8ClampedArray | Uint8Array, yStart?: number, yEnd?: number): SvgaFrame {
 		const width = this.xres;
 		const height = this.yres;
+		const startY = yStart !== undefined ? Math.max(0, Math.min(height, yStart | 0)) : 0;
+		const endY = yEnd !== undefined ? Math.max(startY, Math.min(height, yEnd | 0)) : height;
 		const pixelCount = width * height;
 		const needed = pixelCount * 4;
 		let out: Uint8ClampedArray;
@@ -454,7 +503,7 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 				const stride32 = stride >>> 2;
 				const xOff32 = xOffBytes >>> 2;
 				const vramLen32 = vram32.length;
-				for (let y = 0; y < height; y++) {
+				for (let y = startY; y < endY; y++) {
 					const rowSrc32 = (y + this.yOffset) * stride32 + xOff32;
 					let dst = y * width;
 					if (rowSrc32 >= 0 && rowSrc32 + width <= vramLen32) {
@@ -475,7 +524,7 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 					}
 				}
 			} else {
-				for (let y = 0; y < height; y++) {
+				for (let y = startY; y < endY; y++) {
 					const rowSrc = (y + this.yOffset) * stride + xOffBytes;
 					let dst = y * width;
 					for (let x = 0; x < width; x++) {
@@ -489,7 +538,7 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 				}
 			}
 		} else if (bpp === 24) {
-			for (let y = 0; y < height; y++) {
+			for (let y = startY; y < endY; y++) {
 				const rowSrc = (y + this.yOffset) * stride + xOffBytes;
 				let dst = y * width;
 				for (let x = 0; x < width; x++) {
@@ -502,7 +551,7 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 				}
 			}
 		} else if (bpp === 16) {
-			for (let y = 0; y < height; y++) {
+			for (let y = startY; y < endY; y++) {
 				const rowSrc = (y + this.yOffset) * stride + xOffBytes;
 				let dst = y * width;
 				for (let x = 0; x < width; x++) {
@@ -522,7 +571,7 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 				}
 			}
 		} else if (bpp === 15) {
-			for (let y = 0; y < height; y++) {
+			for (let y = startY; y < endY; y++) {
 				const rowSrc = (y + this.yOffset) * stride + xOffBytes;
 				let dst = y * width;
 				for (let x = 0; x < width; x++) {
@@ -544,7 +593,7 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 		} else {
 			// 8 bpp paletted
 			const pal32 = this.palette32;
-			for (let y = 0; y < height; y++) {
+			for (let y = startY; y < endY; y++) {
 				const rowSrc = (y + this.yOffset) * stride + xOffBytes;
 				let dst = y * width;
 				for (let x = 0; x < width; x++) {
@@ -555,10 +604,14 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 		}
 
 		if (copyToUnaligned !== null && this.rgbaBuffer !== null) {
-			copyToUnaligned.set(this.rgbaBuffer);
+			const byteStart = startY * width * 4;
+			const byteEnd = endY * width * 4;
+			copyToUnaligned.set(this.rgbaBuffer.subarray(byteStart, byteEnd), byteStart);
 		}
 
 		this.dirty = false;
+		this.dirtyY0 = height;
+		this.dirtyY1 = 0;
 		return { width, height, bpp, rgba: out };
 	}
 
@@ -613,6 +666,6 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 		this.yOffset = state.yOffset;
 		this.palette.set(state.palette.subarray(0, Math.min(this.palette.length, state.palette.length)));
 		this.rebuildPalette32();
-		this.dirty = true;
+		this.markFullDirty();
 	}
 }

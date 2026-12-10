@@ -4,7 +4,7 @@ import { createGtkMenubar } from '../gtkMenubar';
 import type { DesktopAPI, DesktopWindow } from '../types';
 import { iconUrl } from '../types';
 import { getHostProcess } from '../hostProcessRegistry';
-import { vibeBoxStore } from './model';
+import { getDefaultVms, vibeBoxStore } from './model';
 import type { VmConfig } from './model';
 import { V86Session } from './v86Bridge';
 import { DosWasmXSession } from './dosWasmXBridge';
@@ -207,14 +207,14 @@ function cloneConfigForStandalone(base: VmConfig, engine: StandaloneEngine): VmC
 }
 
 function getQuickBootPresets(engine: StandaloneEngine): VmConfig[] {
-	const all = vibeBoxStore.getVms();
-	if (engine === 'doswasmx') {
-		return all.filter((vm) => vm.engine === 'doswasmx');
-	}
-	if (engine === 'vibedos') {
-		return all.filter((vm) => vm.engine === 'vibedos');
-	}
-	return all.filter((vm) => !vm.engine || vm.engine === 'v86');
+	const matchesEngine = (vm: VmConfig): boolean => {
+		if (engine === 'doswasmx') return vm.engine === 'doswasmx';
+		if (engine === 'vibedos') return vm.engine === 'vibedos';
+		return !vm.engine || vm.engine === 'v86';
+	};
+	const live = vibeBoxStore.getVms().filter(matchesEngine);
+	if (live.length > 0) return live;
+	return getDefaultVms().filter(matchesEngine);
 }
 
 export function openQemuWindow(api: DesktopAPI, options: QemuWindowOptions): QemuWindowHandle {
@@ -430,15 +430,20 @@ export function openQemuWindow(api: DesktopAPI, options: QemuWindowOptions): Qem
 				}
 				const backendLabel = gpuBackendDisplayName(info.backend);
 				const modeLabel = shaderModeDisplayName(info.shaderMode);
+				const accel3dActive = info.backend === 'webgpu' || info.backend === 'webgl2';
+				const badgeBase = accel3dActive ? `${backendLabel} 3D` : backendLabel;
 				statusGpuSep.hidden = false;
 				statusGpuBtn.hidden = false;
 				statusGpuBtn.textContent =
-					info.shaderMode === 'nearest' ? backendLabel : `${backendLabel}: ${modeLabel}`;
+					info.shaderMode === 'nearest' ? badgeBase : `${badgeBase}: ${modeLabel}`;
 				statusGpuBtn.dataset.backend = info.backend;
 				statusGpuBtn.dataset.shaderMode = info.shaderMode;
+				const ctrlPart = info.graphicsController ? `${info.graphicsController}, ` : '';
+				const vramPart = typeof info.vramMb === 'number' ? `${info.vramMb} MB VRAM, ` : '';
+				const accelPart = accel3dActive ? '3D Acceleration: Enabled' : '3D Acceleration: Disabled (2D Canvas)';
 				const uploadsPart =
 					typeof info.uploadsPerSec === 'number' ? `, ${info.uploadsPerSec} uploads/s` : '';
-				statusGpuBtn.title = `${backendLabel} (${info.adapterName}, ${info.vendor}, max ${info.maxTextureSize}px${uploadsPart}) | Shader: ${modeLabel} (click to cycle Nearest / Linear / CRT)`;
+				statusGpuBtn.title = `${backendLabel} (${ctrlPart}${vramPart}${info.adapterName}, ${info.vendor}, max ${info.maxTextureSize}px${uploadsPart}) | ${accelPart} | Shader: ${modeLabel} (click to cycle Nearest / Linear / CRT)`;
 			};
 
 			statusGpuBtn.addEventListener('click', () => {
@@ -457,7 +462,9 @@ export function openQemuWindow(api: DesktopAPI, options: QemuWindowOptions): Qem
 					statusRam.textContent =
 						engine === 'v86'
 							? `${activeConfig.memoryMb} MiB RAM / ${activeConfig.vgaMemoryMb} MiB VRAM`
-							: `${activeConfig.memoryMb} MiB RAM`;
+							: engine === 'vibedos'
+								? `${activeConfig.cpuCount ?? 2} vCPU | ${activeConfig.memoryMb} MiB RAM / ${activeConfig.vgaMemoryMb} MiB VRAM`
+								: `${activeConfig.memoryMb} MiB RAM`;
 				} else {
 					statusRam.textContent = 'No VM loaded';
 				}
@@ -825,6 +832,9 @@ export function openQemuWindow(api: DesktopAPI, options: QemuWindowOptions): Qem
 						if (engine === 'vibedos' && session instanceof VibeDosSession) {
 							const gpu = session.getGpuInfo();
 							if (gpu) {
+								appendMonitor(`Controller:       ${gpu.graphicsController ?? activeConfig?.graphicsController ?? 'VBoxSVGA'}`);
+								appendMonitor(`Video Memory:     ${gpu.vramMb ?? activeConfig?.vgaMemoryMb ?? 8} MiB`);
+								appendMonitor(`3D Acceleration:  ${gpu.enable3d ? 'Enabled' : 'Disabled'}`);
 								appendMonitor(`Backend:          ${gpuBackendDisplayName(gpu.backend)}`);
 								appendMonitor(`Adapter:          ${gpu.adapterName}`);
 								appendMonitor(`Vendor:           ${gpu.vendor}`);
@@ -1066,7 +1076,17 @@ export function openQemuWindow(api: DesktopAPI, options: QemuWindowOptions): Qem
 			const renderQuickBootPicker = (): void => {
 				picker.textContent = '';
 				const presets = getQuickBootPresets(engine);
-				let selected: VmConfig | null = presets[0] ?? null;
+				let selected: VmConfig | null =
+					(activeConfig
+						? presets.find(
+								(vm) =>
+									vm.id === activeConfig?.id ||
+									(activeConfig?.presetKey !== undefined &&
+										vm.presetKey === activeConfig.presetKey)
+							)
+						: undefined) ??
+					presets[0] ??
+					null;
 
 				const header = document.createElement('div');
 				header.className = 'qemu-gtk-picker-header';
@@ -1098,10 +1118,19 @@ export function openQemuWindow(api: DesktopAPI, options: QemuWindowOptions): Qem
 					selected?.memoryMb ?? (engine === 'doswasmx' ? 32 : engine === 'vibedos' ? 16 : 128)
 				);
 
+				const cpuInput = document.createElement('input');
+				cpuInput.type = 'number';
+				cpuInput.className = 'qemu-gtk-picker-ram';
+				cpuInput.min = '1';
+				cpuInput.max = '8';
+				cpuInput.step = '1';
+				cpuInput.value = String(selected?.cpuCount ?? 2);
+
 				const rows: HTMLElement[] = [];
 				const selectPreset = (vm: VmConfig, rowEl: HTMLElement): void => {
 					selected = vm;
 					ramInput.value = String(vm.memoryMb);
+					cpuInput.value = String(vm.cpuCount ?? 2);
 					for (const r of rows) r.classList.remove('qemu-gtk-picker-selected');
 					rowEl.classList.add('qemu-gtk-picker-selected');
 				};
@@ -1112,6 +1141,12 @@ export function openQemuWindow(api: DesktopAPI, options: QemuWindowOptions): Qem
 					const parsedRam = Number.parseInt(ramInput.value, 10);
 					if (Number.isFinite(parsedRam) && parsedRam >= 4) {
 						cloned.memoryMb = Math.min(1024, parsedRam);
+					}
+					if (engine === 'vibedos') {
+						const parsedCpu = Number.parseInt(cpuInput.value, 10);
+						if (Number.isFinite(parsedCpu) && parsedCpu >= 1) {
+							cloned.cpuCount = Math.max(1, Math.min(8, parsedCpu));
+						}
 					}
 					void bootConfig(cloned);
 				};
@@ -1132,7 +1167,10 @@ export function openQemuWindow(api: DesktopAPI, options: QemuWindowOptions): Qem
 
 					const meta = document.createElement('div');
 					meta.className = 'qemu-gtk-picker-item-meta';
-					meta.textContent = `${vm.memoryMb} MiB`;
+					meta.textContent =
+						engine === 'vibedos'
+							? `${vm.cpuCount ?? 2} vCPU, ${vm.memoryMb} MiB`
+							: `${vm.memoryMb} MiB`;
 
 					row.append(left, meta);
 					row.addEventListener('click', () => selectPreset(vm, row));
@@ -1152,6 +1190,11 @@ export function openQemuWindow(api: DesktopAPI, options: QemuWindowOptions): Qem
 				const ramLabel = document.createElement('label');
 				ramLabel.textContent = 'RAM (MiB):';
 				controls.append(ramLabel, ramInput);
+				if (engine === 'vibedos') {
+					const cpuLabel = document.createElement('label');
+					cpuLabel.textContent = 'CPUs:';
+					controls.append(cpuLabel, cpuInput);
+				}
 
 				const bootBtn = document.createElement('button');
 				bootBtn.type = 'button';
@@ -1473,6 +1516,24 @@ export function openQemuWindow(api: DesktopAPI, options: QemuWindowOptions): Qem
 	};
 }
 
-export function launchStandaloneVibeDos(api: DesktopAPI): QemuWindowHandle {
-	return openQemuWindow(api, { engine: 'vibedos' });
+export function launchStandaloneVibeDos(api: DesktopAPI, profile?: string): QemuWindowHandle {
+	const requested = profile?.trim();
+	if (requested) {
+		const matched =
+			vibeBoxStore.resolveVm(requested) ??
+			vibeBoxStore.resolveVm(`vibedos-${requested}`);
+		if (matched) {
+			return openQemuWindow(api, {
+				engine: 'vibedos',
+				config: cloneConfigForStandalone(matched, 'vibedos'),
+				autoStart: true,
+			});
+		}
+	}
+	const defaultVm =
+		vibeBoxStore.resolveVm('vibedos-msdos') ?? getQuickBootPresets('vibedos')[0];
+	return openQemuWindow(api, {
+		engine: 'vibedos',
+		...(defaultVm ? { config: cloneConfigForStandalone(defaultVm, 'vibedos'), autoStart: false } : {}),
+	});
 }

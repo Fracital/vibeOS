@@ -56,6 +56,21 @@ export interface IdeRunnerStatus {
 	error?: string;
 }
 
+export interface IdeHostPtyBridge {
+	spawn: (opts: {
+		executable: string;
+		args: string[];
+		cwd: string;
+		cols: number;
+		rows: number;
+		onData: (chunk: string) => void;
+		onExit: (exitCode: number) => void;
+	}) => Promise<{ ptyId: number; pid: number; cwd: string }>;
+	write: (ptyId: number, data: Uint8Array) => void;
+	resize: (ptyId: number, cols: number, rows: number, pixelWidth?: number, pixelHeight?: number) => void;
+	kill: (ptyId: number, signal?: string) => void;
+}
+
 declare global {
 	interface Window {
 		__vibeosIdeRunnerStatus?: IdeRunnerStatus;
@@ -66,6 +81,7 @@ declare global {
 				command: string,
 				cwd?: string
 			) => Promise<{ stdout: string; stderr: string; exitCode: number }>;
+			pty?: IdeHostPtyBridge;
 			windowControl?: IdeWindowControlBridge;
 		};
 	}
@@ -519,6 +535,12 @@ export function bootIdeRunnerClient(): void {
 		let currentMaximized = false;
 		let currentFocused = true;
 		const stateListeners = new Set<(state: IdeWindowState) => void>();
+		const ptyListeners = new Map<
+			number,
+			{ onData: (chunk: string) => void; onExit: (exitCode: number) => void }
+		>();
+		const pendingPtyData = new Map<number, string[]>();
+		const pendingPtyExit = new Map<number, number>();
 		const pending = new Map<
 			number,
 			{ resolve: (value: unknown) => void; reject: (reason?: unknown) => void }
@@ -541,9 +563,42 @@ export function bootIdeRunnerClient(): void {
 		port.onmessage = (portEvent: MessageEvent<IdeRpcResponse | IdeHostEvent>) => {
 			const msg = portEvent.data;
 			if (!msg) return;
-			if ('event' in msg && msg.event === 'window-state-changed') {
-				notifyWindowState(Boolean(msg.maximized), Boolean(msg.focused));
-				return;
+			if ('event' in msg) {
+				if (msg.event === 'window-state-changed') {
+					notifyWindowState(Boolean(msg.maximized), Boolean(msg.focused));
+					return;
+				}
+				if (msg.event === 'pty-data') {
+					const listener = ptyListeners.get(msg.ptyId);
+					if (listener) {
+						try {
+							listener.onData(msg.data);
+						} catch {
+							// Ignore listener errors.
+						}
+					} else {
+						const buf = pendingPtyData.get(msg.ptyId) ?? [];
+						buf.push(msg.data);
+						pendingPtyData.set(msg.ptyId, buf);
+					}
+					return;
+				}
+				if (msg.event === 'pty-exit') {
+					const listener = ptyListeners.get(msg.ptyId);
+					if (listener) {
+						ptyListeners.delete(msg.ptyId);
+						pendingPtyData.delete(msg.ptyId);
+						pendingPtyExit.delete(msg.ptyId);
+						try {
+							listener.onExit(msg.exitCode);
+						} catch {
+							// Ignore listener errors.
+						}
+					} else {
+						pendingPtyExit.set(msg.ptyId, msg.exitCode);
+					}
+					return;
+				}
 			}
 			if (!('id' in msg) || typeof msg.id !== 'number') return;
 			const entry = pending.get(msg.id);
@@ -625,6 +680,59 @@ export function bootIdeRunnerClient(): void {
 		// ever boots the Dusk kernel or touches OPFS in the isolated runner origin.
 		setRemoteFsDelegate(createRemoteFsDelegate(rpcCall));
 		registerPortalGuestFs(fsPromises);
+		const ptyBridge: IdeHostPtyBridge = {
+			spawn: async (opts) => {
+				const res = await rpcCall<{ ptyId: number; pid: number; cwd: string }>('pty:spawn', {
+					executable: opts.executable,
+					args: opts.args,
+					cwd: opts.cwd,
+					cols: opts.cols,
+					rows: opts.rows,
+				});
+				ptyListeners.set(res.ptyId, { onData: opts.onData, onExit: opts.onExit });
+				const buffered = pendingPtyData.get(res.ptyId);
+				if (buffered) {
+					pendingPtyData.delete(res.ptyId);
+					for (const chunk of buffered) {
+						try {
+							opts.onData(chunk);
+						} catch {
+							// Ignore listener errors.
+						}
+					}
+				}
+				const earlyExit = pendingPtyExit.get(res.ptyId);
+				if (earlyExit !== undefined) {
+					pendingPtyExit.delete(res.ptyId);
+					ptyListeners.delete(res.ptyId);
+					try {
+						opts.onExit(earlyExit);
+					} catch {
+						// Ignore listener errors.
+					}
+				}
+				return res;
+			},
+			write: (ptyId, data) => {
+				const copy =
+					data.byteOffset === 0 && data.byteLength === data.buffer.byteLength
+						? data.slice()
+						: data.slice();
+				rpcNotify('pty:write', { ptyId, data: copy });
+			},
+			resize: (ptyId, cols, rows, pixelWidth = 0, pixelHeight = 0) => {
+				rpcNotify('pty:resize', { ptyId, cols, rows, pixelWidth, pixelHeight });
+			},
+			kill: (ptyId, signal) => {
+				if (signal !== 'SIGINT') {
+					ptyListeners.delete(ptyId);
+					pendingPtyData.delete(ptyId);
+					pendingPtyExit.delete(ptyId);
+				}
+				rpcNotify('pty:kill', { ptyId, ...(signal ? { signal } : {}) });
+			},
+		};
+
 		window.__vibeosIdeHostBridge = {
 			showMessageBox: (options) =>
 				rpcCall<{ response: number; checkboxChecked: boolean }>('host:showMessageBox', { options }),
@@ -635,6 +743,7 @@ export function bootIdeRunnerClient(): void {
 					command,
 					cwd: cwd || '/home/user',
 				}),
+			pty: ptyBridge,
 			windowControl,
 		};
 

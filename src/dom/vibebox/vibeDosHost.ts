@@ -7,9 +7,15 @@ import {
 	CTRL_KEY_RING_BASE,
 	CTRL_KEY_RING_MASK,
 	CTRL_KEY_TAIL,
+	MAX_VIDEO_RGBA_BYTES,
+	SHARED_CONTROL_BYTES,
 	SharedControlBridge,
-	createVibeDosBuffers,
 } from '../../dos/worker';
+import {
+	SubpixelDeltaAccumulator,
+	computePaintedVideoRect,
+	mapClientToGuestCoords,
+} from '../../dos/mouseSync';
 import {
 	CTRL_CPU_SYS_MICROS,
 	CTRL_CPU_USER_MICROS,
@@ -29,6 +35,7 @@ import {
 	type RunnerToHostMsg,
 	type VibeDosGpuBackend,
 	type VibeDosGpuInfo,
+	type VibeDosGraphicsController,
 	type VibeDosHandshakeMsg,
 	type VibeDosShaderMode,
 } from './vibeDosProtocol';
@@ -273,6 +280,9 @@ class VibeDosHostApp {
 	private gpuBackend: VibeDosGpuBackend | null = null;
 	private gpuInfo: VibeDosGpuInfo | null = null;
 	private shaderMode: VibeDosShaderMode = 'nearest';
+	private graphicsController: VibeDosGraphicsController = 'VBoxSVGA';
+	private enable3d = true;
+	private vramMb = 8;
 	private canvasTransferred = false;
 	private gpuActive = false;
 	private gpuReady = false;
@@ -321,8 +331,7 @@ class VibeDosHostApp {
 	private guestMouseX = 320;
 	private guestMouseY = 200;
 	private lastMouseButtons = 0;
-	private lockedSubX = 0;
-	private lockedSubY = 0;
+	private readonly lockedDelta = new SubpixelDeltaAccumulator();
 
 	constructor() {
 		const container = document.getElementById('screen_container');
@@ -433,9 +442,14 @@ class VibeDosHostApp {
 			architecture: 'Software',
 			maxTextureSize: 4096,
 			shaderMode: this.shaderMode,
+			enable3d: false,
+			graphicsController: this.graphicsController,
+			vramMb: this.vramMb,
 		};
 		this.canvas.dataset.gpuBackend = '2d';
 		this.canvas.dataset.shaderMode = this.shaderMode;
+		this.canvas.dataset.graphicsController = this.graphicsController;
+		this.canvas.dataset.enable3d = 'false';
 		this.postToParent({ type: 'gpu-info', gpuInfo: this.gpuInfo });
 		if (this.worker) {
 			this.lastFrameSeq = 0;
@@ -449,10 +463,23 @@ class VibeDosHostApp {
 	): boolean {
 		if (this.gpuWorker) {
 			this.gpuActive = true;
-			this.postToGpuWorker({ type: 'rebind', controlBuffer, videoBuffer });
+			this.postToGpuWorker({
+				type: 'rebind',
+				controlBuffer,
+				videoBuffer,
+				enable3d: this.enable3d,
+				graphicsController: this.graphicsController,
+				vramMb: this.vramMb,
+			});
 			this.postToGpuWorker({ type: 'set-shader-mode', mode: this.shaderMode });
 			this.syncGpuActiveState();
 			if (this.gpuInfo) {
+				this.gpuInfo = {
+					...this.gpuInfo,
+					enable3d: this.enable3d && (this.gpuInfo.backend === 'webgpu' || this.gpuInfo.backend === 'webgl2'),
+					graphicsController: this.graphicsController,
+					vramMb: this.vramMb,
+				};
 				this.postToParent({ type: 'gpu-info', gpuInfo: this.gpuInfo });
 			}
 			return true;
@@ -503,6 +530,9 @@ class VibeDosHostApp {
 					controlBuffer,
 					videoBuffer,
 					shaderMode: this.shaderMode,
+					enable3d: this.enable3d,
+					graphicsController: this.graphicsController,
+					vramMb: this.vramMb,
 				},
 				[offscreen]
 			);
@@ -521,21 +551,35 @@ class VibeDosHostApp {
 				this.clearGpuInitTimer();
 				this.gpuReady = true;
 				this.gpuBackend = msg.backend;
-				this.gpuInfo = msg.gpuInfo;
+				this.gpuInfo = {
+					...msg.gpuInfo,
+					enable3d: this.enable3d && (msg.backend === 'webgpu' || msg.backend === 'webgl2'),
+					graphicsController: this.graphicsController,
+					vramMb: this.vramMb,
+				};
 				this.canvas.dataset.gpuBackend = msg.backend;
-				this.canvas.dataset.shaderMode = msg.gpuInfo.shaderMode;
+				this.canvas.dataset.shaderMode = this.gpuInfo.shaderMode;
+				this.canvas.dataset.graphicsController = this.graphicsController;
+				this.canvas.dataset.enable3d = String(Boolean(this.gpuInfo.enable3d));
 				console.info(
-					`[vibeDOS] GPU render worker ready (${msg.backend}: ${msg.gpuInfo.adapterName})`
+					`[vibeDOS] GPU render worker ready (${msg.backend}: ${this.gpuInfo.adapterName}, ${this.graphicsController}, ${this.vramMb} MB VRAM)`
 				);
-				this.postToParent({ type: 'gpu-info', gpuInfo: msg.gpuInfo });
+				this.postToParent({ type: 'gpu-info', gpuInfo: this.gpuInfo });
 				return;
 			}
 
 			case 'gpu-info': {
-				this.gpuInfo = msg.gpuInfo;
-				this.canvas.dataset.gpuBackend = msg.gpuInfo.backend;
-				this.canvas.dataset.shaderMode = msg.gpuInfo.shaderMode;
-				this.postToParent({ type: 'gpu-info', gpuInfo: msg.gpuInfo });
+				this.gpuInfo = {
+					...msg.gpuInfo,
+					enable3d: this.enable3d && (msg.gpuInfo.backend === 'webgpu' || msg.gpuInfo.backend === 'webgl2'),
+					graphicsController: this.graphicsController,
+					vramMb: this.vramMb,
+				};
+				this.canvas.dataset.gpuBackend = this.gpuInfo.backend;
+				this.canvas.dataset.shaderMode = this.gpuInfo.shaderMode;
+				this.canvas.dataset.graphicsController = this.graphicsController;
+				this.canvas.dataset.enable3d = String(Boolean(this.gpuInfo.enable3d));
+				this.postToParent({ type: 'gpu-info', gpuInfo: this.gpuInfo });
 				return;
 			}
 
@@ -714,6 +758,7 @@ class VibeDosHostApp {
 				if (!this.worker || this.paused) return;
 				this.paused = true;
 				this.running = false;
+				this.updateCanvasCursor();
 				this.syncGpuActiveState();
 				this.postToWorker({ type: 'pause' });
 				return;
@@ -723,6 +768,7 @@ class VibeDosHostApp {
 				if (!this.worker) return;
 				this.paused = false;
 				this.running = true;
+				this.updateCanvasCursor();
 				this.syncGpuActiveState();
 				this.postToWorker({ type: 'resume' });
 				return;
@@ -738,6 +784,7 @@ class VibeDosHostApp {
 				this.paused = false;
 				this.running = true;
 				this.resetMouseSync();
+				this.updateCanvasCursor();
 				if (this.gpuActive) {
 					this.postToGpuWorker({ type: 'reset' });
 					this.syncGpuActiveState();
@@ -751,6 +798,7 @@ class VibeDosHostApp {
 				this.terminateWorker();
 				this.running = false;
 				this.paused = false;
+				this.updateCanvasCursor();
 				this.postToParent({ type: 'state', state: 'stopped' });
 				return;
 			}
@@ -911,10 +959,18 @@ class VibeDosHostApp {
 				16,
 				Math.min(256, msg.memoryMb || (msg.hdaBytes || msg.hdaRemote ? 64 : 16))
 			);
-			const buffers = useShared ? createVibeDosBuffers(true, memoryMb) : null;
+			this.graphicsController = msg.graphicsController ?? 'VBoxSVGA';
+			this.enable3d = this.graphicsController !== 'None' && (msg.enable3d ?? true);
+			this.vramMb = Math.max(2, Math.min(128, Math.round(msg.vramMb ?? 8)));
+			this.canvas.dataset.graphicsController = this.graphicsController;
+			this.canvas.dataset.enable3d = String(this.enable3d);
+			// Only share control and framebuffer buffers; leave guest RAM private to the worker
+			// so DosMemory allocates a native WebAssembly.Memory for inlineMem WASM JIT execution.
+			const controlBuffer = useShared ? new SharedArrayBuffer(SHARED_CONTROL_BYTES) : null;
+			const videoBuffer = useShared ? new SharedArrayBuffer(MAX_VIDEO_RGBA_BYTES) : null;
 			const sharedBridge =
-				buffers && buffers.isShared
-					? new SharedControlBridge(buffers.controlBuffer, buffers.videoBuffer)
+				controlBuffer && videoBuffer
+					? new SharedControlBridge(controlBuffer, videoBuffer)
 					: null;
 
 			let hdaRemote: VibeDosRemoteDiskConfig | null = null;
@@ -949,13 +1005,32 @@ class VibeDosHostApp {
 			this.running = true;
 			this.paused = false;
 
-			if (
-				buffers &&
-				buffers.isShared &&
-				buffers.controlBuffer instanceof SharedArrayBuffer &&
-				buffers.videoBuffer instanceof SharedArrayBuffer
-			) {
-				this.setupGpuWorker(buffers.controlBuffer, buffers.videoBuffer);
+			if (this.enable3d && controlBuffer && videoBuffer) {
+				this.setupGpuWorker(controlBuffer, videoBuffer);
+			} else {
+				if (this.gpuWorker || this.canvasTransferred) {
+					this.shutdownGpuWorker();
+					this.replaceTransferredCanvas();
+				}
+				this.gpuActive = false;
+				this.gpuReady = false;
+				this.gpuBackend = '2d';
+				this.gpuInfo = {
+					backend: '2d',
+					adapterName: 'Canvas 2D (Main Thread)',
+					vendor: 'Browser',
+					architecture: 'Software',
+					maxTextureSize: 4096,
+					shaderMode: this.shaderMode,
+					enable3d: false,
+					graphicsController: this.graphicsController,
+					vramMb: this.vramMb,
+				};
+				this.canvas.dataset.gpuBackend = '2d';
+				this.canvas.dataset.shaderMode = this.shaderMode;
+				this.canvas.dataset.graphicsController = this.graphicsController;
+				this.canvas.dataset.enable3d = 'false';
+				this.postToParent({ type: 'gpu-info', gpuInfo: this.gpuInfo });
 			}
 
 			worker.onmessage = (event: MessageEvent<VibeDosWorkerOutMessage>): void => {
@@ -994,13 +1069,13 @@ class VibeDosHostApp {
 				diskBytes: bootBytes,
 				bootDrive: msg.bootDrive,
 				cpuCount: msg.cpuCount,
+				memoryMb,
 				fdaBytes: msg.fdaBytes ?? null,
 				hdaBytes: msg.hdaBytes ?? null,
 				hdaRemote,
 				stateBytes: msg.stateBytes ?? null,
-				memoryBuffer: buffers?.isShared ? buffers.ramBuffer : undefined,
-				controlBuffer: buffers?.isShared ? buffers.controlBuffer : undefined,
-				fbBuffer: buffers?.isShared ? buffers.videoBuffer : undefined,
+				controlBuffer: controlBuffer ?? undefined,
+				fbBuffer: videoBuffer ?? undefined,
 				cyclesPerSlice: msg.cyclesPerSlice,
 			};
 			const transfer: Transferable[] = msg.stateBytes ? [msg.stateBytes] : [];
@@ -1062,6 +1137,9 @@ class VibeDosHostApp {
 						architecture: 'Software',
 						maxTextureSize: 4096,
 						shaderMode: this.shaderMode,
+						enable3d: false,
+						graphicsController: this.graphicsController,
+						vramMb: this.vramMb,
 					};
 				}
 				this.postToParent({
@@ -1100,6 +1178,7 @@ class VibeDosHostApp {
 					if (this.running && !this.paused && this.visible) {
 						this.blitPendingWorkerFrame();
 					}
+					this.postToWorker({ type: 'frame-ack' });
 				}
 				return;
 			}
@@ -1321,9 +1400,9 @@ class VibeDosHostApp {
 
 	private updateCanvasCursor(): void {
 		// Standard 80x25 VGA text mode is 720x400 where DOS prompts have no guest cursor;
-		// hide the host cursor in graphical modes so only the 1:1 synced guest cursor is visible.
+		// hide the host cursor in active graphical modes so only the 1:1 synced guest cursor is visible.
 		const isTextMode = this.nativeWidth === 720 && this.nativeHeight === 400;
-		this.canvas.style.cursor = this.mouseEnabled && !isTextMode ? 'none' : 'default';
+		this.canvas.style.cursor = this.mouseEnabled && !this.paused && !isTextMode ? 'none' : 'default';
 	}
 
 	private resetMouseSync(): void {
@@ -1331,8 +1410,7 @@ class VibeDosHostApp {
 		this.guestMouseX = Math.floor(this.nativeWidth / 2);
 		this.guestMouseY = Math.floor(this.nativeHeight / 2);
 		this.lastMouseButtons = 0;
-		this.lockedSubX = 0;
-		this.lockedSubY = 0;
+		this.lockedDelta.reset();
 	}
 
 	private pushHardwareScancode(scancode: number, wake = true): void {
@@ -1364,32 +1442,33 @@ class VibeDosHostApp {
 		this.postToWorker({ type: 'key', scancode: code, ascii: ch, hardware: false });
 	}
 
-	private pushMouse(x: number, y: number, buttons: number): void {
+	private pushMouse(x: number, y: number, buttons: number, sync = false): void {
 		const mask = buttons & 0x07;
 		this.lastMouseButtons = mask;
 		if (!this.worker) return;
 		// Route mouse events exclusively over ordered postMessage so moves and button edges
 		// are never double-delivered or reordered against SharedControlBridge.setMouse().
-		// SandboXP direct-RAM mouse and micro-stepping are applied inside vibeDosWorkerEntry.
-		this.postToWorker({ type: 'mouse', x, y, buttons: mask });
+		// SandboXP direct-RAM mouse, corner-homing sync, and micro-stepping are applied inside vibeDosWorkerEntry.
+		this.postToWorker({ type: 'mouse', x, y, buttons: mask, sync });
 	}
 
 	private syncGuestCursorTo(
 		targetX: number,
 		targetY: number,
 		buttons: number,
-		isButtonEdge: boolean
+		isButtonEdge: boolean,
+		forceSync = false
 	): void {
 		const maxX = Math.max(0, this.nativeWidth - 1);
 		const maxY = Math.max(0, this.nativeHeight - 1);
 		const tx = Math.max(0, Math.min(maxX, Math.round(targetX)));
 		const ty = Math.max(0, Math.min(maxY, Math.round(targetY)));
 
-		if (!this.mouseSynced) {
+		if (!this.mouseSynced || forceSync) {
 			this.mouseSynced = true;
 			this.guestMouseX = tx;
 			this.guestMouseY = ty;
-			this.pushMouse(tx, ty, buttons);
+			this.pushMouse(tx, ty, buttons, true);
 			return;
 		}
 
@@ -1404,7 +1483,7 @@ class VibeDosHostApp {
 
 		this.guestMouseX = tx;
 		this.guestMouseY = ty;
-		this.pushMouse(tx, ty, buttons);
+		this.pushMouse(tx, ty, buttons, false);
 	}
 
 	private lockMouse(): void {
@@ -1490,7 +1569,7 @@ class VibeDosHostApp {
 				if (event.repeat) return;
 				this.syntheticModifiers.delete(event.code);
 				this.heldModifiers.add(event.code);
-				this.pushHardwareScancode(scancode, false);
+				this.pushHardwareScancode(scancode, true);
 				return;
 			}
 
@@ -1510,11 +1589,11 @@ class VibeDosHostApp {
 			if (MODIFIER_CODES.has(event.code)) {
 				this.heldModifiers.delete(event.code);
 				this.syntheticModifiers.delete(event.code);
-				this.pushHardwareScancode(scancode | 0x80, false);
+				this.pushHardwareScancode(scancode | 0x80, true);
 				return;
 			}
 
-			this.pushHardwareScancode(scancode | 0x80, false);
+			this.pushHardwareScancode(scancode | 0x80, true);
 			releaseSyntheticModifiers(event);
 		});
 
@@ -1549,17 +1628,15 @@ class VibeDosHostApp {
 
 			const rect = this.canvas.getBoundingClientRect();
 			if (isPointerLocked()) {
-				// During pointer lock, clientX/clientY are frozen; advance tracked guest position via movementX/Y.
-				const scaleX =
-					rect.width > 0 ? Math.max(0.5, Math.min(2, this.nativeWidth / rect.width)) : 1;
-				const scaleY =
-					rect.height > 0 ? Math.max(0.5, Math.min(2, this.nativeHeight / rect.height)) : 1;
-				this.lockedSubX += (event.movementX || 0) * scaleX;
-				this.lockedSubY += (event.movementY || 0) * scaleY;
-				const stepX = Math.trunc(this.lockedSubX);
-				const stepY = Math.trunc(this.lockedSubY);
-				this.lockedSubX -= stepX;
-				this.lockedSubY -= stepY;
+				// During pointer lock, clientX/clientY are frozen; advance tracked guest position via movementX/Y
+				// scaled against the painted video sub-rect with exact sub-pixel remainder accumulation.
+				const painted = computePaintedVideoRect(rect, this.nativeWidth, this.nativeHeight, 'contain');
+				const scaleX = painted.width > 0 ? this.nativeWidth / painted.width : 1;
+				const scaleY = painted.height > 0 ? this.nativeHeight / painted.height : 1;
+				const { dx: stepX, dy: stepY } = this.lockedDelta.add(
+					(event.movementX || 0) * scaleX,
+					(event.movementY || 0) * scaleY
+				);
 				const nextX = Math.max(
 					0,
 					Math.min(Math.max(0, this.nativeWidth - 1), this.guestMouseX + stepX)
@@ -1568,16 +1645,26 @@ class VibeDosHostApp {
 					0,
 					Math.min(Math.max(0, this.nativeHeight - 1), this.guestMouseY + stepY)
 				);
-				this.syncGuestCursorTo(nextX, nextY, buttons, edge === 'down' || edge === 'up');
+				this.syncGuestCursorTo(nextX, nextY, buttons, edge === 'down' || edge === 'up', false);
 				return;
 			}
 
 			if (rect.width <= 0 || rect.height <= 0) return;
-			const nx = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
-			const ny = Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height));
-			const gx = Math.round(nx * Math.max(1, this.nativeWidth - 1));
-			const gy = Math.round(ny * Math.max(1, this.nativeHeight - 1));
-			this.syncGuestCursorTo(gx, gy, buttons, edge !== 'move');
+			const mapped = mapClientToGuestCoords(
+				event.clientX,
+				event.clientY,
+				rect,
+				this.nativeWidth,
+				this.nativeHeight,
+				'contain'
+			);
+			this.syncGuestCursorTo(
+				mapped.x,
+				mapped.y,
+				buttons,
+				edge !== 'move',
+				edge === 'enter'
+			);
 		};
 
 		this.onCanvasPointerEnter = (event: PointerEvent) => {
@@ -1606,8 +1693,7 @@ class VibeDosHostApp {
 		});
 
 		document.addEventListener('pointerlockchange', () => {
-			this.lockedSubX = 0;
-			this.lockedSubY = 0;
+			this.lockedDelta.reset();
 		});
 
 		window.addEventListener('resize', () => {

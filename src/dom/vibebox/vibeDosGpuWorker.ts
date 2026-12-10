@@ -4,9 +4,14 @@
 // with WebGPU (primary), WebGL2 (automatic fallback), or OffscreenCanvas 2D (final fallback).
 
 import { CTRL_FRAME_SEQ, SharedControlBridge } from '../../dos/worker';
-import type { VibeDosGpuBackend, VibeDosGpuInfo, VibeDosShaderMode } from './vibeDosProtocol';
+import type {
+	VibeDosGpuBackend,
+	VibeDosGpuInfo,
+	VibeDosGraphicsController,
+	VibeDosShaderMode,
+} from './vibeDosProtocol';
 
-export type { VibeDosGpuBackend, VibeDosGpuInfo, VibeDosShaderMode };
+export type { VibeDosGpuBackend, VibeDosGpuInfo, VibeDosGraphicsController, VibeDosShaderMode };
 export type VibeDosGpuFilter = 'nearest' | 'linear';
 
 export type VibeDosGpuWorkerInMsg =
@@ -17,11 +22,17 @@ export type VibeDosGpuWorkerInMsg =
 		videoBuffer: SharedArrayBuffer;
 		filter?: VibeDosGpuFilter;
 		shaderMode?: VibeDosShaderMode;
+		enable3d?: boolean;
+		graphicsController?: VibeDosGraphicsController;
+		vramMb?: number;
 	}
 	| {
 		type: 'rebind';
 		controlBuffer: SharedArrayBuffer;
 		videoBuffer: SharedArrayBuffer;
+		enable3d?: boolean;
+		graphicsController?: VibeDosGraphicsController;
+		vramMb?: number;
 	}
 	| { type: 'reset' }
 	| { type: 'set-active'; active: boolean }
@@ -362,6 +373,9 @@ class VibeDosGpuRenderer {
 
 	private backend: VibeDosGpuBackend | null = null;
 	private shaderMode: VibeDosShaderMode = 'nearest';
+	private enable3d = true;
+	private graphicsController: VibeDosGraphicsController = 'VBoxSVGA';
+	private vramMb = 8;
 	private gpuInfo: VibeDosGpuInfo | null = null;
 	private active = true;
 	private stopped = false;
@@ -418,6 +432,9 @@ class VibeDosGpuRenderer {
 				this.stopped = false;
 				this.canvas = msg.canvas;
 				this.shaderMode = normalizeShaderMode(msg.shaderMode ?? msg.filter);
+				this.graphicsController = msg.graphicsController ?? 'VBoxSVGA';
+				this.enable3d = this.graphicsController !== 'None' && (msg.enable3d ?? true);
+				this.vramMb = Math.max(2, Math.min(128, Math.round(msg.vramMb ?? 8)));
 				this.uploadCount = 0;
 				this.uploadWindowStartMs = performance.now();
 				this.bindBuffers(msg.controlBuffer, msg.videoBuffer);
@@ -428,9 +445,24 @@ class VibeDosGpuRenderer {
 
 			case 'rebind': {
 				if (this.stopped) return;
+				if (msg.graphicsController) this.graphicsController = msg.graphicsController;
+				if (typeof msg.enable3d === 'boolean') {
+					this.enable3d = this.graphicsController !== 'None' && msg.enable3d;
+				}
+				if (typeof msg.vramMb === 'number') {
+					this.vramMb = Math.max(2, Math.min(128, Math.round(msg.vramMb)));
+				}
 				this.bindBuffers(msg.controlBuffer, msg.videoBuffer);
 				this.active = true;
 				if (this.backend) {
+					if (this.gpuInfo) {
+						this.gpuInfo = {
+							...this.gpuInfo,
+							enable3d: this.enable3d && (this.backend === 'webgpu' || this.backend === 'webgl2'),
+							graphicsController: this.graphicsController,
+							vramMb: this.vramMb,
+						};
+					}
 					this.presentLatestIfChanged();
 					this.scheduleLoop();
 				}
@@ -500,7 +532,7 @@ class VibeDosGpuRenderer {
 	private async initBackend(): Promise<void> {
 		if (!this.canvas || this.stopped) return;
 
-		if (await this.tryInitWebGpu(this.canvas)) {
+		if (this.enable3d && (await this.tryInitWebGpu(this.canvas))) {
 			if (this.stopped) {
 				this.releaseResources();
 				return;
@@ -518,7 +550,7 @@ class VibeDosGpuRenderer {
 
 		if (this.stopped) return;
 
-		if (this.tryInitWebGl2(this.canvas)) {
+		if (this.enable3d && this.tryInitWebGl2(this.canvas)) {
 			this.backend = 'webgl2';
 			if (this.gpuInfo) {
 				this.post({ type: 'ready', backend: 'webgl2', gpuInfo: { ...this.gpuInfo } });
@@ -653,6 +685,9 @@ class VibeDosGpuRenderer {
 				maxTextureSize,
 				shaderMode: this.shaderMode,
 				uploadsPerSec: 0,
+				enable3d: true,
+				graphicsController: this.graphicsController,
+				vramMb: this.vramMb,
 			};
 
 			if (device.lost) {
@@ -789,6 +824,9 @@ class VibeDosGpuRenderer {
 				maxTextureSize,
 				shaderMode: this.shaderMode,
 				uploadsPerSec: 0,
+				enable3d: true,
+				graphicsController: this.graphicsController,
+				vramMb: this.vramMb,
 			};
 			return true;
 		} catch {
@@ -811,6 +849,9 @@ class VibeDosGpuRenderer {
 				maxTextureSize: 4096,
 				shaderMode: this.shaderMode,
 				uploadsPerSec: 0,
+				enable3d: false,
+				graphicsController: this.graphicsController,
+				vramMb: this.vramMb,
 			};
 			return true;
 		} catch {

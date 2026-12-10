@@ -11,6 +11,8 @@ import {
 	isHelperWin32Window,
 	selectPrimaryWin32Window,
 	WS_THICKFRAME,
+	type Win32FileDialogRequest,
+	type Win32MessageBoxEvent,
 	type Win32WindowTreeSnapshot,
 } from '../nt/x86hle/win32Hle';
 import { createFetchWinNetTransport } from '../nt/x86hle/winNet';
@@ -61,6 +63,61 @@ function basenameOf(path: string): string {
 	return idx >= 0 ? normalized.slice(idx + 1) : normalized;
 }
 
+async function handleWin32FileDialog(
+	ntKernel: NtKernel,
+	req: Win32FileDialogRequest,
+): Promise<string | null> {
+	const { showPortalFileChooser } = await import('../vgtk/platform/xdgPortal');
+	let currentFolder = '/home/user';
+	if (req.initialDir) {
+		try {
+			const candidate = ntKernel.objectManager.windowsToPosix(req.initialDir);
+			if (await ntKernel.fs.exists(candidate)) {
+				const st = await ntKernel.fs.stat(candidate);
+				if (st.isDirectory) currentFolder = candidate;
+			}
+		} catch {
+			// Fall back to /home/user if initialDir cannot be resolved.
+		}
+	}
+
+	const filters = req.filters.length > 0
+		? req.filters.map((f) => ({ name: f.name, patterns: f.patterns }))
+		: undefined;
+
+	let currentName: string | undefined;
+	if (req.mode === 'save') {
+		let base = req.defaultFile ? basenameOf(req.defaultFile) : '';
+		if (!base) {
+			base = req.defaultExt ? `untitled.${req.defaultExt.replace(/^\./, '')}` : 'untitled.txt';
+		} else if (req.defaultExt && !base.includes('.')) {
+			base = `${base}.${req.defaultExt.replace(/^\./, '')}`;
+		}
+		currentName = base;
+	}
+
+	const res = await showPortalFileChooser({
+		mode: req.mode,
+		title: req.title || (req.mode === 'save' ? 'Save As' : 'Open'),
+		currentFolder,
+		...(currentName ? { currentName } : {}),
+		...(filters ? { filters } : {}),
+	});
+	if (res.canceled || res.filePaths.length === 0) {
+		return null;
+	}
+
+	const chosenPosix = res.filePaths[0];
+	if (req.mode === 'save') {
+		const slash = chosenPosix.lastIndexOf('/');
+		const parentDir = slash > 0 ? chosenPosix.slice(0, slash) : '/';
+		if (parentDir !== '/' && !(await ntKernel.fs.exists(parentDir))) {
+			await ntKernel.fs.mkdir(parentDir, { recursive: true });
+		}
+	}
+	return ntKernel.objectManager.posixToWindows(chosenPosix);
+}
+
 function quoteWinArg(arg: string): string {
 	if (!/[\s"]/.test(arg)) return arg;
 	return `"${arg.replace(/"/g, '\\"')}"`;
@@ -74,6 +131,140 @@ function formatError(err: unknown): { summary: string; detail: string } {
 		};
 	}
 	return { summary: String(err), detail: '' };
+}
+
+function getMessageBoxButtons(type: number): string[] {
+	switch (type & 0x000f) {
+		case 0x0001:
+			return ['OK', 'Cancel'];
+		case 0x0002:
+			return ['Abort', 'Retry', 'Ignore'];
+		case 0x0003:
+			return ['Yes', 'No', 'Cancel'];
+		case 0x0004:
+			return ['Yes', 'No'];
+		case 0x0005:
+			return ['Retry', 'Cancel'];
+		default:
+			return ['OK'];
+	}
+}
+
+function getMessageBoxIcon(type: number): string {
+	switch (type & 0x00f0) {
+		case 0x0010:
+			return 'status/16/dialog-error.png';
+		case 0x0030:
+			return 'status/16/dialog-warning.png';
+		case 0x0040:
+			return 'status/16/dialog-information.png';
+		default:
+			return 'categories/16/applications-system.png';
+	}
+}
+
+function openWin32MessageBox(
+	api: DesktopAPI,
+	event: Win32MessageBoxEvent,
+	parentWin?: DesktopWindow,
+): DesktopWindow {
+	const text = event.text || '';
+	const lines = text.split(/\r?\n/);
+	const longestLine = lines.reduce((max, line) => Math.max(max, line.length), 0);
+	const estimatedRows = lines.reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / 54)), 0);
+	const width = Math.max(300, Math.min(460, Math.round(longestLine * 6.8 + 72)));
+	const height = Math.max(138, Math.min(340, estimatedRows * 18 + 104));
+	const buttons = getMessageBoxButtons(event.type);
+
+	const dlgWin = api.openWindow({
+		title: event.caption || 'Message',
+		appId: 'win32-messagebox',
+		icon: iconUrl(getMessageBoxIcon(event.type)),
+		width,
+		height,
+		minWidth: 260,
+		minHeight: 130,
+		position: 'center',
+		resizable: false,
+		render: (win: DesktopWindow) => {
+			const root = document.createElement('div');
+			root.className = 'vo-app-root vo-win32-msgbox';
+			root.style.width = '100%';
+			root.style.height = '100%';
+			root.style.display = 'flex';
+			root.style.flexDirection = 'column';
+			root.style.background = '#ece9d8';
+			root.style.color = '#000000';
+			root.style.fontFamily = '"Tahoma", "Noto Sans", sans-serif';
+			root.style.fontSize = '12px';
+			root.style.boxSizing = 'border-box';
+
+			const body = document.createElement('div');
+			body.style.flex = '1';
+			body.style.padding = '16px 18px 12px 18px';
+			body.style.overflow = 'auto';
+			body.style.whiteSpace = 'pre-wrap';
+			body.style.wordBreak = 'break-word';
+			body.style.lineHeight = '1.4';
+			body.style.userSelect = 'text';
+			body.textContent = text;
+
+			const footer = document.createElement('div');
+			footer.style.display = 'flex';
+			footer.style.justifyContent = 'flex-end';
+			footer.style.alignItems = 'center';
+			footer.style.gap = '8px';
+			footer.style.padding = '10px 16px 12px 16px';
+			footer.style.borderTop = '1px solid #d4d0c8';
+			footer.style.background = '#e4e0d0';
+			footer.style.flexShrink = '0';
+
+			let firstBtn: HTMLButtonElement | null = null;
+			for (let i = 0; i < buttons.length; i++) {
+				const btn = document.createElement('button');
+				btn.type = 'button';
+				btn.textContent = buttons[i];
+				btn.style.minWidth = '74px';
+				btn.style.height = '24px';
+				btn.style.padding = '0 12px';
+				btn.style.fontFamily = '"Tahoma", "Noto Sans", sans-serif';
+				btn.style.fontSize = '11px';
+				btn.style.color = '#000000';
+				btn.style.background = 'linear-gradient(180deg, #ffffff 0%, #ece9d8 85%, #dcd6c2 100%)';
+				btn.style.border = i === 0 ? '1px solid #003c74' : '1px solid #7f9db9';
+				btn.style.borderRadius = '3px';
+				btn.style.cursor = 'pointer';
+				btn.addEventListener('click', () => win.close());
+				if (i === 0) firstBtn = btn;
+				footer.appendChild(btn);
+			}
+
+			const onKeyDown = (ev: KeyboardEvent): void => {
+				if (ev.key === 'Escape' || ev.key === 'Enter') {
+					ev.preventDefault();
+					ev.stopPropagation();
+					win.close();
+				}
+			};
+			root.tabIndex = -1;
+			root.addEventListener('keydown', onKeyDown);
+
+			root.append(body, footer);
+			win.content.replaceChildren(root);
+
+			queueMicrotask(() => {
+				firstBtn?.focus();
+			});
+
+			return () => {
+				root.removeEventListener('keydown', onKeyDown);
+			};
+		},
+	});
+	if (parentWin) {
+		dlgWin.setTransientFor(parentWin);
+	}
+	return dlgWin;
 }
 
 function isAbortError(err: unknown): boolean {
@@ -167,7 +358,12 @@ function createHostWindowSync(
 				currentPrimary.parentHwnd === 0 &&
 				!isHelperWin32Window(currentPrimary);
 			const primary = keepCurrent ? currentPrimary : selectPrimaryWin32Window(tree.windows);
-			if (!primary) return;
+			if (!primary) {
+				if (sawWindow && tree.windows.length === 0 && !disposed) {
+					win.close();
+				}
+				return;
+			}
 
 			const isFirstAppearance = !sawWindow || primary.hwnd !== lastPrimaryHwnd;
 			sawWindow = true;
@@ -214,14 +410,17 @@ function createHostWindowSync(
 				});
 			}
 
-			if (!isThickFrame && !isPureCanvas) {
-				// Fixed-size Win32 apps (e.g. Calculator, Minesweeper): fit the host vibeOS window tightly to the guest client + menu bar.
+			const hasExplicitSize = primary.hasExplicitSize === true;
+			if (!isThickFrame || (isFirstAppearance && hasExplicitSize)) {
+				// Fit the host vibeOS window tightly to the guest client + menu bar
+				// for fixed-size apps and on first appearance of apps that specify
+				// an explicit initial size (e.g. Solitaire, FreeCell, 3D Pinball, DOOM).
 				if (isFirstAppearance || guestSizeChanged) {
 					const { frameW, frameH } = measureFrameChrome();
 					win.setSize(clientW + frameW, clientH + menuBarH + frameH, { initial: isFirstAppearance });
 				}
 			} else if (isThickFrame && isFirstAppearance) {
-				// Resizable Win32 apps (e.g. Notepad, Task Manager): immediately sync the host stage size into the guest.
+				// Resizable Win32 apps using CW_USEDEFAULT (e.g. Notepad): sync the host stage size into the guest.
 				pushStageSizeToGuest();
 			}
 		},
@@ -432,8 +631,8 @@ export function openEmulatedWin2kApp(
 								renderer.updateFramebuffer(hwnd, width, height, rgba);
 							},
 							onMessageBox: (event) => {
-								if (!disposed && renderer) {
-									renderer.showMessageBox(event);
+								if (!disposed) {
+									openWin32MessageBox(api, event, win);
 								}
 								return 1;
 							},
@@ -441,6 +640,10 @@ export function openEmulatedWin2kApp(
 								if (!disposed) {
 									openWin32HtmlHelp(api, helpFile, command);
 								}
+							},
+							onFileDialog: (req) => {
+								if (disposed) return Promise.resolve(null);
+								return handleWin32FileDialog(ntKernel, req);
 							},
 							onAudioPcm: (packet) => {
 								if (disposed || !renderer) return;
@@ -463,7 +666,7 @@ export function openEmulatedWin2kApp(
 					renderer.focusPrimaryWindow();
 
 					stepLoopHandle = hleKernel.stepLoop({
-						maxInstructionsPerFrame: 50_000,
+						maxInstructionsPerFrame: 500_000,
 						frameIntervalMs: 16,
 						onExit: (result: X86HleRunResult) => {
 							if (disposed) return;
@@ -727,8 +930,8 @@ export function openBundledWin32App(
 								renderer.updateFramebuffer(hwnd, width, height, rgba);
 							},
 							onMessageBox: (event) => {
-								if (!disposed && renderer) {
-									renderer.showMessageBox(event);
+								if (!disposed) {
+									openWin32MessageBox(api, event, win);
 								}
 								return 1;
 							},
@@ -736,6 +939,10 @@ export function openBundledWin32App(
 								if (!disposed) {
 									openWin32HtmlHelp(api, helpFile, command);
 								}
+							},
+							onFileDialog: (req) => {
+								if (disposed) return Promise.resolve(null);
+								return handleWin32FileDialog(ntKernel, req);
 							},
 							onAudioPcm: (packet) => {
 								if (disposed || !renderer) return;
@@ -763,7 +970,11 @@ export function openBundledWin32App(
 						onExit: (result: X86HleRunResult) => {
 							if (disposed) return;
 							if (result.exitCode === 0 && hostSync.sawPrimaryWindow()) {
-								win.close();
+								const hasVisibleWin =
+									selectPrimaryWin32Window(hleKernel.getWindowTreeSnapshot().windows) !== null;
+								if (!hasVisibleWin) {
+									win.close();
+								}
 								return;
 							}
 							if (result.exitCode !== 0 || !hostSync.sawPrimaryWindow()) {

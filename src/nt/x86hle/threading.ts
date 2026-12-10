@@ -687,7 +687,7 @@ export class Win32ThreadManager {
 		this.currentTid = thread.tid;
 		try {
 			const retCode = await this.cooperativeRunner(thread);
-			if (!thread.terminated) {
+			if (!thread.terminated && retCode !== STILL_ACTIVE) {
 				this.exitThread(thread.tid, retCode >>> 0);
 			}
 			return thread.exitCode;

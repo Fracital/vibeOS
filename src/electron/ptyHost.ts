@@ -237,9 +237,15 @@ interface PtySession {
 	started: boolean;
 	exited: boolean;
 	pendingInput: Uint8Array[];
+	remotePtyId: number | null;
 	process: KernelProcess | null;
 	transport: TerminalPtyPort | null;
 	releaseTransport: (() => void) | null;
+}
+
+function getRemotePtyBridge() {
+	if (typeof window === 'undefined') return null;
+	return window.__vibeosIdeHostBridge?.pty ?? null;
 }
 
 interface EventSubscription {
@@ -365,6 +371,11 @@ function createPtyHostUtilityProcess(pid: number): UtilityProcessHandle {
 		sessions.delete(id);
 		if (session.exited) return;
 		session.exited = true;
+		if (session.remotePtyId !== null) {
+			const remoteId = session.remotePtyId;
+			session.remotePtyId = null;
+			getRemotePtyBridge()?.kill(remoteId);
+		}
 		session.releaseTransport?.();
 		session.releaseTransport = null;
 		session.transport = null;
@@ -412,6 +423,7 @@ function createPtyHostUtilityProcess(pid: number): UtilityProcessHandle {
 					started: false,
 					exited: false,
 					pendingInput: [],
+					remotePtyId: null,
 					process: null,
 					transport: null,
 					releaseTransport: null,
@@ -430,6 +442,65 @@ function createPtyHostUtilityProcess(pid: number): UtilityProcessHandle {
 				session.started = true;
 
 				try {
+					const emitChunk = (chunk: string): void => {
+						if (!chunk || session.exited || killed) return;
+						firePtyEvent('onProcessData', { id: session.id, event: chunk });
+					};
+
+					const remotePty = getRemotePtyBridge();
+					if (remotePty) {
+						const spawned = await remotePty.spawn({
+							executable: session.executable,
+							args: session.args,
+							cwd: session.cwd,
+							cols: session.cols,
+							rows: session.rows,
+							onData: emitChunk,
+							onExit: (code) => {
+								if (session.exited) return;
+								session.exited = true;
+								session.remotePtyId = null;
+								sessions.delete(session.id);
+								firePtyEvent('onProcessExit', { id: session.id, event: typeof code === 'number' ? code : 0 });
+							},
+						});
+
+						if (killed || session.exited) {
+							remotePty.kill(spawned.ptyId);
+							return undefined;
+						}
+
+						session.remotePtyId = spawned.ptyId;
+						session.pid = spawned.pid;
+						session.cwd = spawned.cwd;
+						session.initialCwd = spawned.cwd;
+
+						if (session.pendingInput.length > 0) {
+							const queued = session.pendingInput.splice(0, session.pendingInput.length);
+							for (const chunk of queued) {
+								remotePty.write(spawned.ptyId, chunk);
+							}
+						}
+
+						firePtyEvent('onProcessReady', {
+							id: session.id,
+							event: { pid: spawned.pid, cwd: session.cwd },
+						});
+						firePtyEvent('onDidChangeProperty', {
+							id: session.id,
+							property: { type: 'initialCwd', value: session.initialCwd },
+						});
+						firePtyEvent('onDidChangeProperty', {
+							id: session.id,
+							property: { type: 'cwd', value: session.cwd },
+						});
+						firePtyEvent('onDidChangeProperty', {
+							id: session.id,
+							property: { type: 'title', value: session.title },
+						});
+						return undefined;
+					}
+
 					const { getKernel, KERNEL_HOME, KERNEL_SHELL } = await import('../dom/kernel');
 					const { TerminalPtyPort, registerTerminalPort } = await import('../dom/terminalPty');
 					const kernel = await getKernel();
@@ -462,11 +533,6 @@ function createPtyHostUtilityProcess(pid: number): UtilityProcessHandle {
 					session.pid = proc.pid;
 					const master = proc.master;
 					const streamDecoder = new TextDecoder();
-
-					const emitChunk = (chunk: string): void => {
-						if (!chunk || session.exited || killed) return;
-						firePtyEvent('onProcessData', { id: session.id, event: chunk });
-					};
 
 					if (master) {
 						const transport = new TerminalPtyPort(
@@ -562,7 +628,9 @@ function createPtyHostUtilityProcess(pid: number): UtilityProcessHandle {
 				const session = sessions.get(id);
 				if (!session || session.exited || !data) return undefined;
 				const bytes = textEncoder.encode(data);
-				if (session.transport) {
+				if (session.remotePtyId !== null) {
+					getRemotePtyBridge()?.write(session.remotePtyId, bytes);
+				} else if (session.transport) {
 					session.transport.write(bytes);
 				} else if (session.process) {
 					void session.process.stdin.write(bytes).catch(() => {});
@@ -581,7 +649,9 @@ function createPtyHostUtilityProcess(pid: number): UtilityProcessHandle {
 				for (let i = 0; i < data.length; i++) {
 					bytes[i] = data.charCodeAt(i) & 0xff;
 				}
-				if (session.transport) {
+				if (session.remotePtyId !== null) {
+					getRemotePtyBridge()?.write(session.remotePtyId, bytes);
+				} else if (session.transport) {
 					session.transport.write(bytes);
 				} else {
 					session.pendingInput.push(bytes);
@@ -599,7 +669,11 @@ function createPtyHostUtilityProcess(pid: number): UtilityProcessHandle {
 				if (!session || session.exited) return undefined;
 				session.cols = cols;
 				session.rows = rows;
-				session.transport?.resize({ columns: cols, rows, pixelWidth, pixelHeight });
+				if (session.remotePtyId !== null) {
+					getRemotePtyBridge()?.resize(session.remotePtyId, cols, rows, pixelWidth, pixelHeight);
+				} else {
+					session.transport?.resize({ columns: cols, rows, pixelWidth, pixelHeight });
+				}
 				return undefined;
 			}
 
@@ -622,7 +696,11 @@ function createPtyHostUtilityProcess(pid: number): UtilityProcessHandle {
 				const session = sessions.get(id);
 				if (!session || session.exited) return undefined;
 				if (signal === 'SIGINT') {
-					session.transport?.write(new Uint8Array([3]));
+					if (session.remotePtyId !== null) {
+						getRemotePtyBridge()?.kill(session.remotePtyId, 'SIGINT');
+					} else {
+						session.transport?.write(new Uint8Array([3]));
+					}
 				} else if (signal === 'SIGKILL' || signal === 'SIGTERM') {
 					shutdownSession(id);
 				}

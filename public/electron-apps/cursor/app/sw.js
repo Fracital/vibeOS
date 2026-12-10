@@ -1,6 +1,6 @@
 // Service Worker for serving unpacked official Cursor 3.33.38 Desktop files
 // from CacheStorage under /electron-apps/cursor/app/.
-const DESKTOP_CACHE = 'vibeos-cursor-desktop-3.33.38';
+const DESKTOP_CACHE = 'vibeos-cursor-desktop-3.33.38-v2';
 const APP_PREFIX = '/electron-apps/cursor/app/';
 const PASSTHROUGH = new Set([APP_PREFIX + 'sw.js']);
 
@@ -9,7 +9,18 @@ self.addEventListener('install', () => {
 });
 
 self.addEventListener('activate', (event) => {
-	event.waitUntil(self.clients.claim());
+	event.waitUntil(
+		caches
+			.keys()
+			.then((keys) =>
+				Promise.all(
+					keys
+						.filter((k) => k.startsWith('vibeos-cursor-desktop-') && k !== DESKTOP_CACHE)
+						.map((k) => caches.delete(k))
+				)
+			)
+			.then(() => self.clients.claim())
+	);
 });
 
 self.addEventListener('message', (event) => {
@@ -183,7 +194,7 @@ function matchSyntheticModule(pathname) {
 		return makeJsResponse(
 			[
 				'(function(){',
-				'  class NoopAddon { activate(){} dispose(){} }',
+				'  class NoopAddon { constructor(){ this.progress = { state: 0, value: 0 }; } activate(){} dispose(){} onChange(){ return { dispose(){} }; } }',
 				'  if (typeof define === "function" && define.amd) {',
 				'    define(["exports"], function(exports){ exports[' + JSON.stringify(className) + '] = NoopAddon; });',
 				'  } else if (typeof module === "object" && module && module.exports) {',

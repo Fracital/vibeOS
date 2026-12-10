@@ -246,6 +246,36 @@ export const PUTER_CURATED_MODELS: ReadonlyArray<PuterModelInfo> = [
 		vision: true,
 	},
 	{
+		id: 'gpt-4.1',
+		name: 'GPT-4.1',
+		provider: 'openai',
+		family: 'gpt-4.1',
+		maxInputTokens: 1_000_000,
+		maxOutputTokens: 32_768,
+		toolCalling: true,
+		vision: true,
+	},
+	{
+		id: 'gpt-4o',
+		name: 'GPT-4o',
+		provider: 'openai',
+		family: 'gpt-4o',
+		maxInputTokens: 128_000,
+		maxOutputTokens: 16_384,
+		toolCalling: true,
+		vision: true,
+	},
+	{
+		id: 'o3-mini',
+		name: 'o3-mini',
+		provider: 'openai',
+		family: 'o3-mini',
+		maxInputTokens: 200_000,
+		maxOutputTokens: 65_536,
+		toolCalling: true,
+		vision: false,
+	},
+	{
 		id: 'deepseek-v4.1-flash',
 		name: 'DeepSeek V4.1 Flash',
 		provider: 'deepseek',
@@ -275,8 +305,14 @@ interface PuterAiApi {
 	listModels?: (provider?: string) => Promise<unknown>;
 }
 
+interface PuterAuthApi {
+	isSignedIn?: () => boolean;
+	signIn?: (options?: Record<string, unknown>) => Promise<unknown>;
+}
+
 interface PuterGlobal {
 	ai?: PuterAiApi;
+	auth?: PuterAuthApi;
 	quiet?: boolean;
 }
 
@@ -336,6 +372,7 @@ export function loadPuterSdk(): Promise<PuterAiApi> {
 		const finishSuccess = (api: PuterAiApi): void => {
 			if (settled) return;
 			settled = true;
+			puterLoadPromise = null;
 			resolve(api);
 		};
 
@@ -550,6 +587,10 @@ function normalizeRawModelList(raw: unknown): PuterModelInfo[] {
 	return [...curatedList, ...directDiscovered, ...otherDiscovered];
 }
 
+export function getCachedPuterModels(): ReadonlyArray<PuterModelInfo> {
+	return cachedLiveModels ?? PUTER_CURATED_MODELS;
+}
+
 export async function listPuterModels(forceRefresh = false): Promise<PuterModelInfo[]> {
 	if (!forceRefresh && cachedLiveModels) {
 		return cachedLiveModels;
@@ -614,7 +655,7 @@ export function mapToPuterModel(requested?: string): string {
 		clean.includes(':') ||
 		/^claude-(?:opus|sonnet|haiku|fable)-(?:4-[5-9]|5)/i.test(lower) ||
 		/^gemini-3(?:\.\d+)?-/i.test(lower) ||
-		/^gpt-5(?:\.\d+)?/i.test(lower) ||
+		/^gpt-(?:4(?:\.\d+|o)|5(?:\.\d+)?)/i.test(lower) ||
 		/^deepseek-v4/i.test(lower) ||
 		/^(?:o3|o4)(?:-|$)/i.test(lower)
 	) {
@@ -720,6 +761,213 @@ function extractResponseText(resp: unknown): string {
 	}
 	// Never stringify non-text metadata or usage objects into "[object Object]".
 	return '';
+}
+
+const PUTER_SIGN_IN_REQUIRED_MSG =
+	'Puter sign-in is required to contact the AI backend (you cancelled or closed the sign-in window). Retry your prompt to sign in to Puter.';
+
+const PUTER_AUTH_ERROR_RE =
+	/\b(auth|auth_canceled|auth_cancelled|unauthorized|unauthenticated|forbidden|not_authenticated|no_auth|no_user|not_logged_in|token_auth_failed|whoami|sign[\s_-]?in|log[\s_-]?in|popup|user_denied)\b|cancel(?:led|ed)?|closed|dismissed|aborted/i;
+
+const PUTER_NETWORK_ERROR_RE =
+	/\b(network|failed to fetch|fetch failed|timeout|timed out|offline|dns|econn|socket|load puter ai sdk)\b/i;
+
+interface ExtractedPuterErrorInfo {
+	messages: string[];
+	codes: string[];
+	statuses: number[];
+}
+
+function isPuterSignedIn(): boolean | null {
+	const g = globalThis as unknown as { puter?: PuterGlobal };
+	if (g.puter?.auth && typeof g.puter.auth.isSignedIn === 'function') {
+		try {
+			return Boolean(g.puter.auth.isSignedIn());
+		} catch {
+			return null;
+		}
+	}
+	return null;
+}
+
+function isUsableErrorString(value: unknown): value is string {
+	if (typeof value !== 'string') return false;
+	const trimmed = value.trim();
+	if (!trimmed) return false;
+	if (trimmed.toLowerCase() === '[object object]') return false;
+	return true;
+}
+
+function collectPuterErrorInfo(
+	value: unknown,
+	out: ExtractedPuterErrorInfo,
+	seen: Set<unknown>,
+	depth = 0
+): void {
+	if (value === null || value === undefined || depth > 5) return;
+	if (typeof value === 'string') {
+		if (isUsableErrorString(value)) out.messages.push(value.trim());
+		return;
+	}
+	if (typeof value === 'number' || typeof value === 'boolean') {
+		out.messages.push(String(value));
+		return;
+	}
+	if (typeof value !== 'object') return;
+	if (seen.has(value)) return;
+	seen.add(value);
+
+	if (value instanceof Error) {
+		if (isUsableErrorString(value.message)) {
+			out.messages.push(value.message.trim());
+		}
+		const rec = value as unknown as Record<string, unknown>;
+		if (rec.cause !== undefined) {
+			collectPuterErrorInfo(rec.cause, out, seen, depth + 1);
+		}
+		if (rec.error !== undefined) {
+			collectPuterErrorInfo(rec.error, out, seen, depth + 1);
+		}
+		if (typeof rec.code === 'string' && rec.code.trim()) {
+			out.codes.push(rec.code.trim());
+		}
+		if (typeof rec.status === 'number' && Number.isFinite(rec.status)) {
+			out.statuses.push(rec.status);
+		}
+		return;
+	}
+
+	const rec = value as Record<string, unknown>;
+	if (rec.error !== undefined && rec.error !== null && rec.error !== false) {
+		collectPuterErrorInfo(rec.error, out, seen, depth + 1);
+	}
+
+	for (const key of ['message', 'msg', 'detail', 'details', 'reason', 'description', 'statusText']) {
+		const candidate = rec[key];
+		if (isUsableErrorString(candidate)) {
+			out.messages.push(candidate.trim());
+		} else if (candidate && typeof candidate === 'object') {
+			collectPuterErrorInfo(candidate, out, seen, depth + 1);
+		}
+	}
+
+	for (const key of ['code', 'error_code', 'type', 'delegate']) {
+		const candidate = rec[key];
+		if (isUsableErrorString(candidate)) {
+			out.codes.push(candidate.trim());
+		} else if (typeof candidate === 'number' && Number.isFinite(candidate)) {
+			out.codes.push(String(candidate));
+		}
+	}
+
+	for (const key of ['status', 'statusCode', 'httpStatus']) {
+		const candidate = rec[key];
+		if (typeof candidate === 'number' && Number.isFinite(candidate)) {
+			out.statuses.push(candidate);
+		}
+	}
+}
+
+function isPuterAuthErrorFromInfo(info: ExtractedPuterErrorInfo): boolean {
+	if (info.statuses.some((s) => s === 401 || s === 403)) {
+		return true;
+	}
+	const combined = [...info.messages, ...info.codes].join(' ');
+	if (combined && PUTER_AUTH_ERROR_RE.test(combined)) {
+		return true;
+	}
+	if (isPuterSignedIn() === false && (!combined || !PUTER_NETWORK_ERROR_RE.test(combined))) {
+		return true;
+	}
+	return false;
+}
+
+export function isPuterAuthError(err: unknown): boolean {
+	const info: ExtractedPuterErrorInfo = { messages: [], codes: [], statuses: [] };
+	collectPuterErrorInfo(err, info, new Set());
+	return isPuterAuthErrorFromInfo(info);
+}
+
+export function formatPuterError(err: unknown): string {
+	if (err === null || err === undefined) {
+		return isPuterSignedIn() === false
+			? PUTER_SIGN_IN_REQUIRED_MSG
+			: 'Unknown AI backend error.';
+	}
+
+	const info: ExtractedPuterErrorInfo = { messages: [], codes: [], statuses: [] };
+	collectPuterErrorInfo(err, info, new Set());
+
+	if (isPuterAuthErrorFromInfo(info)) {
+		return PUTER_SIGN_IN_REQUIRED_MSG;
+	}
+
+	const primaryMsg = info.messages.find((m) => m.length > 0);
+	const primaryCode = info.codes.find((c) => c.length > 0);
+	const primaryStatus = info.statuses.find((s) => s > 0);
+
+	if (primaryMsg) {
+		const extras: string[] = [];
+		if (primaryCode && !primaryMsg.toLowerCase().includes(primaryCode.toLowerCase())) {
+			extras.push(primaryCode);
+		}
+		if (primaryStatus && !primaryMsg.includes(String(primaryStatus))) {
+			extras.push(`HTTP ${primaryStatus}`);
+		}
+		return extras.length > 0 ? `${primaryMsg} (${extras.join(', ')})` : primaryMsg;
+	}
+
+	if (primaryCode || primaryStatus) {
+		const parts: string[] = [];
+		if (primaryCode) parts.push(primaryCode);
+		if (primaryStatus) parts.push(`HTTP ${primaryStatus}`);
+		return `Puter AI error (${parts.join(', ')})`;
+	}
+
+	if (typeof err === 'object') {
+		try {
+			const serialized = JSON.stringify(err);
+			if (serialized && serialized !== '{}' && serialized !== '[]') {
+				return serialized.length > 240 ? `${serialized.slice(0, 237)}...` : serialized;
+			}
+		} catch {
+			// Ignore circular JSON serialization errors.
+		}
+		return isPuterSignedIn() === false
+			? PUTER_SIGN_IN_REQUIRED_MSG
+			: 'Unknown AI backend error.';
+	}
+
+	const fallback = String(err).trim();
+	if (!fallback || fallback.toLowerCase() === '[object object]') {
+		return isPuterSignedIn() === false
+			? PUTER_SIGN_IN_REQUIRED_MSG
+			: 'Unknown AI backend error.';
+	}
+	return fallback;
+}
+
+function toPuterError(err: unknown): Error {
+	const message = formatPuterError(err);
+	if (err instanceof Error && err.message === message) {
+		return err;
+	}
+	return new Error(message);
+}
+
+function isPuterErrorResponse(resp: unknown): boolean {
+	if (!resp || typeof resp !== 'object') return false;
+	const rec = resp as Record<string, unknown>;
+	if (rec.success === false) return true;
+	if (
+		rec.error !== undefined &&
+		rec.error !== null &&
+		rec.error !== false &&
+		!extractResponseText(resp)
+	) {
+		return true;
+	}
+	return false;
 }
 
 function isAsyncIterable(value: unknown): value is AsyncIterable<unknown> {
@@ -969,7 +1217,7 @@ async function executeVibeosAgentTool(
 			markdownBlock: formatAgentCommandBlock(rawName || 'tool', unknownMsg, 1),
 		};
 	} catch (err) {
-		const msg = err instanceof Error ? err.message : String(err);
+		const msg = formatPuterError(err);
 		return {
 			label: rawName || 'tool',
 			output: `Error: ${msg}`,
@@ -1188,16 +1436,31 @@ export async function puterChat(
 	if (!enableTools) {
 		const payload: string | Array<Record<string, unknown>> =
 			typeof messagesOrPrompt === 'string' ? messagesOrPrompt : baseMessages;
-		const resp = await ai.chat(payload, baseOpts);
+		let resp: unknown;
+		try {
+			resp = await ai.chat(payload, baseOpts);
+			if (isPuterErrorResponse(resp)) {
+				throw resp;
+			}
+		} catch (err) {
+			throw toPuterError(err);
+		}
 
 		if (isAsyncIterable(resp)) {
 			let fullText = '';
-			for await (const part of resp) {
-				const chunk = extractResponseText(part);
-				if (chunk) {
-					fullText += chunk;
-					options?.onChunk?.(chunk);
+			try {
+				for await (const part of resp) {
+					if (isPuterErrorResponse(part)) {
+						throw part;
+					}
+					const chunk = extractResponseText(part);
+					if (chunk) {
+						fullText += chunk;
+						options?.onChunk?.(chunk);
+					}
 				}
+			} catch (err) {
+				throw toPuterError(err);
 			}
 			return fullText;
 		}
@@ -1242,14 +1505,24 @@ export async function puterChat(
 		let resp: unknown;
 		try {
 			resp = await ai.chat(conversation, roundOpts);
+			if (isPuterErrorResponse(resp)) {
+				throw resp;
+			}
 		} catch (err) {
-			if (nativeToolsSupported) {
+			if (nativeToolsSupported && !isPuterAuthError(err)) {
 				// Retry without native tools parameter if this Puter model rejects tool schemas.
 				nativeToolsSupported = false;
 				delete roundOpts.tools;
-				resp = await ai.chat(conversation, roundOpts);
+				try {
+					resp = await ai.chat(conversation, roundOpts);
+					if (isPuterErrorResponse(resp)) {
+						throw resp;
+					}
+				} catch (retryErr) {
+					throw toPuterError(retryErr);
+				}
 			} else {
-				throw err;
+				throw toPuterError(err);
 			}
 		}
 
@@ -1298,12 +1571,19 @@ export async function puterChat(
 		};
 
 		if (isAsyncIterable(resp)) {
-			for await (const part of resp) {
-				collectToolCallsFromObject(part, accMap, completedCalls);
-				const chunk = extractResponseText(part);
-				if (chunk) {
-					feedTextChunk(chunk);
+			try {
+				for await (const part of resp) {
+					if (isPuterErrorResponse(part)) {
+						throw part;
+					}
+					collectToolCallsFromObject(part, accMap, completedCalls);
+					const chunk = extractResponseText(part);
+					if (chunk) {
+						feedTextChunk(chunk);
+					}
 				}
+			} catch (err) {
+				throw toPuterError(err);
 			}
 		} else {
 			collectToolCallsFromObject(resp, accMap, completedCalls);
@@ -1482,7 +1762,7 @@ function createSseResponse(
 			try {
 				await producer(emit);
 			} catch (err) {
-				const msg = err instanceof Error ? err.message : String(err);
+				const msg = formatPuterError(err);
 				emit(`event: error\ndata: ${JSON.stringify({ error: { message: msg } })}\n\n`);
 			} finally {
 				controller.close();
@@ -1814,7 +2094,7 @@ export async function handlePuterApiFetch(
 		}
 		return await handleGeminiGenerateContent(parsed, body, isGeminiStream);
 	} catch (err) {
-		const message = err instanceof Error ? err.message : String(err);
+		const message = formatPuterError(err);
 		return jsonResponse(
 			{
 				error: {

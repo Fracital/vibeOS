@@ -56,6 +56,7 @@ const ES_READONLY = 0x0800;
 const SS_TYPEMASK = 0x001f;
 const SS_CENTER = 0x0001;
 const SS_RIGHT = 0x0002;
+const SS_ETCHEDHORZ = 0x0010;
 const SS_SUNKEN = 0x1000;
 
 // Win32 menu flags
@@ -275,7 +276,7 @@ const RENDERER_CSS = `
 	width: 100% !important;
 	height: auto !important;
 	min-height: 0;
-	overflow: auto;
+	overflow: hidden;
 }
 .w32-window.w32-embedded-primary.w32-pure-canvas > .w32-client {
 	background: #000000;
@@ -591,6 +592,119 @@ const RENDERER_CSS = `
 .w32-static.w32-bordered {
 	border: 1px solid #000000;
 	padding: 1px 3px;
+}
+.w32-static.w32-etched-horz {
+	height: 2px !important;
+	border-top: 1px solid #aca899;
+	border-bottom: 1px solid #ffffff;
+	background: transparent;
+	overflow: visible;
+}
+.w32-window.w32-shell-about > .w32-client {
+	background: #ece9d8;
+	overflow: hidden;
+}
+.w32-window.w32-shell-about > .w32-client > .w32-gdi-canvas {
+	display: none;
+}
+.w32-shell-about-banner {
+	position: absolute;
+	left: 0;
+	top: 0;
+	width: 100%;
+	height: 72px;
+	background: linear-gradient(90deg, #0a246a 0%, #245edb 34%, #3a6ea5 68%, #5a95d6 100%);
+	border-bottom: 3px solid #f4a020;
+	box-shadow: inset 0 -1px 0 rgba(255, 255, 255, 0.25);
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	padding: 0 22px 0 22px;
+	overflow: hidden;
+	pointer-events: none;
+	z-index: 1;
+}
+.w32-shell-about-banner::before {
+	content: "";
+	position: absolute;
+	inset: 0;
+	background: radial-gradient(ellipse at 22% 18%, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0) 62%);
+	pointer-events: none;
+}
+.w32-shell-about-brand {
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	justify-content: center;
+	line-height: 1;
+	z-index: 1;
+}
+.w32-shell-about-ms {
+	font-family: "Tahoma", "Noto Sans", sans-serif;
+	font-size: 11px;
+	font-weight: 600;
+	color: rgba(255, 255, 255, 0.94);
+	letter-spacing: 0.2px;
+	margin-bottom: 2px;
+	text-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+	-webkit-font-smoothing: antialiased;
+}
+.w32-shell-about-ms sup {
+	font-size: 8px;
+	margin-left: 1px;
+}
+.w32-shell-about-win {
+	font-family: "Tahoma", "Noto Sans", sans-serif;
+	font-size: 25px;
+	font-weight: 700;
+	color: #ffffff;
+	letter-spacing: -0.5px;
+	text-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
+	-webkit-font-smoothing: antialiased;
+}
+.w32-shell-about-xp {
+	font-family: "Tahoma", "Noto Sans", sans-serif;
+	font-size: 15px;
+	font-weight: 700;
+	font-style: italic;
+	color: #ff6a00;
+	vertical-align: super;
+	margin-left: 2px;
+	text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+}
+.w32-shell-about-flag {
+	position: relative;
+	width: 46px;
+	height: 42px;
+	flex-shrink: 0;
+	filter: drop-shadow(0 2px 3px rgba(0, 0, 0, 0.32));
+	z-index: 1;
+}
+.w32-window.w32-shell-about .w32-static {
+	font-family: "Tahoma", "Noto Sans", sans-serif;
+	font-size: 11px;
+	line-height: 1.35;
+	color: #000000;
+	-webkit-font-smoothing: antialiased;
+}
+.w32-window.w32-shell-about .w32-btn {
+	background: linear-gradient(180deg, #ffffff 0%, #ece9d8 85%, #dcd6c2 100%);
+	border: 1px solid #003c74;
+	border-radius: 3px;
+	box-shadow: inset 0 1px 0 #ffffff, inset 0 -1px 0 rgba(0, 0, 0, 0.08);
+	font-size: 11px;
+	color: #000000;
+	cursor: pointer;
+	-webkit-font-smoothing: antialiased;
+}
+.w32-window.w32-shell-about .w32-btn:hover {
+	border-color: #003c74;
+	box-shadow: inset 0 0 0 1px #f4b95a, inset 0 1px 0 #ffffff;
+}
+.w32-window.w32-shell-about .w32-btn:active {
+	background: linear-gradient(180deg, #dcd6c2 0%, #ece9d8 100%);
+	box-shadow: inset 1px 1px 2px rgba(0, 0, 0, 0.18);
+	padding: 1px 1px 0 3px;
 }
 .w32-listbox,
 .w32-combobox {
@@ -1296,6 +1410,53 @@ export class Win32HtmlRenderer {
 		rec.ctx.putImageData(imgData, 0, 0);
 	}
 
+	private createShellAboutBanner(): HTMLDivElement {
+		const banner = this.doc.createElement('div');
+		banner.className = 'w32-shell-about-banner';
+
+		const brand = this.doc.createElement('div');
+		brand.className = 'w32-shell-about-brand';
+
+		const ms = this.doc.createElement('div');
+		ms.className = 'w32-shell-about-ms';
+		ms.appendChild(this.doc.createTextNode('Microsoft'));
+		const reg = this.doc.createElement('sup');
+		reg.textContent = '\u00ae';
+		ms.appendChild(reg);
+
+		const winRow = this.doc.createElement('div');
+		winRow.className = 'w32-shell-about-win';
+		winRow.appendChild(this.doc.createTextNode('Windows'));
+		const xp = this.doc.createElement('span');
+		xp.className = 'w32-shell-about-xp';
+		xp.textContent = 'xp';
+		winRow.appendChild(xp);
+
+		brand.append(ms, winRow);
+
+		const svgNs = 'http://www.w3.org/2000/svg';
+		const svg = this.doc.createElementNS(svgNs, 'svg');
+		svg.setAttribute('class', 'w32-shell-about-flag');
+		svg.setAttribute('viewBox', '-1 0 47 42');
+		svg.setAttribute('aria-hidden', 'true');
+
+		const panes: Array<{ d: string; fill: string }> = [
+			{ d: 'M5 6 C11 3.5, 17 4.2, 22 6.8 L19.2 19.6 C14.4 17.2, 8.6 16.5, 2.5 18.8 Z', fill: '#e94e24' },
+			{ d: 'M24.6 7.8 C30.4 10.6, 36.2 11.2, 42.5 8.8 L39.7 21.6 C33.6 24.0, 27.8 23.4, 21.8 20.6 Z', fill: '#7fba00' },
+			{ d: 'M2.0 21.6 C8.1 19.3, 13.9 20.0, 18.7 22.4 L15.9 35.2 C11.0 32.8, 5.2 32.1, -0.5 34.3 Z', fill: '#00a4ef' },
+			{ d: 'M21.3 23.4 C27.2 26.2, 33.1 26.8, 39.2 24.4 L36.4 37.2 C30.4 39.6, 24.5 39.0, 18.5 36.2 Z', fill: '#ffb900' },
+		];
+		for (const pane of panes) {
+			const path = this.doc.createElementNS(svgNs, 'path');
+			path.setAttribute('d', pane.d);
+			path.setAttribute('fill', pane.fill);
+			svg.appendChild(path);
+		}
+
+		banner.append(brand, svg);
+		return banner;
+	}
+
 	private createTopLevelWindow(snap: Win32WindowSnapshot, isPrimaryEmbedded = false): WindowDomRecord {
 		const root = this.doc.createElement('div');
 		root.className = isPrimaryEmbedded
@@ -1373,6 +1534,11 @@ export class Win32HtmlRenderer {
 		const canvas = this.doc.createElement('canvas');
 		canvas.className = 'w32-gdi-canvas';
 		clientArea.appendChild(canvas);
+
+		if (snap.className === 'ShellAboutDialog') {
+			root.classList.add('w32-shell-about');
+			clientArea.appendChild(this.createShellAboutBanner());
+		}
 
 		const controlsLayer = this.doc.createElement('div');
 		controlsLayer.className = 'w32-controls-layer';
@@ -2058,6 +2224,10 @@ export class Win32HtmlRenderer {
 		const div = this.doc.createElement('div');
 		div.className = 'w32-ctrl w32-static';
 		const staticType = snap.style & SS_TYPEMASK;
+		if (staticType === SS_ETCHEDHORZ) {
+			div.classList.add('w32-etched-horz');
+			return div;
+		}
 		if (staticType === SS_CENTER) div.style.textAlign = 'center';
 		else if (staticType === SS_RIGHT) div.style.textAlign = 'right';
 		if ((snap.style & SS_SUNKEN) !== 0) div.classList.add('w32-sunken');

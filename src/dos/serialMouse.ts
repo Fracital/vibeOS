@@ -2,9 +2,9 @@
 // and Microsoft Bus/InPort Mouse (0x23C..0x23F, IRQ5) for vibeDOS.
 
 import { BDA_EQUIPMENT, type DosMemory, type IoPortHandler } from './memory';
+import { MAX_UNACCEL_MOUSE_STEP, SubpixelDeltaAccumulator, splitMouseDelta } from './mouseSync';
 
-const MAX_RX_QUEUE = 1024;
-const MAX_UNACCEL_STEP = 3;
+const MAX_RX_QUEUE = 4095; // Multiple of 3 (1365 3-byte MS Serial Mouse packets)
 const MAX_INPORT_ACCUM = 4096;
 
 function clampStep(v: number, limit: number): number {
@@ -31,6 +31,8 @@ export class SerialMouse implements IoPortHandler {
 	private threIntPending = false;
 
 	private lastButtons = 0;
+	private initEpoch = 0;
+	private readonly frac = new SubpixelDeltaAccumulator();
 
 	constructor(basePort = 0x3F8, irq = 4) {
 		this.basePort = basePort & 0xFFFF;
@@ -64,6 +66,19 @@ export class SerialMouse implements IoPortHandler {
 		this.scr = 0x00;
 		this.threIntPending = false;
 		this.lastButtons = 0;
+		this.frac.reset();
+	}
+
+	isListening(): boolean {
+		return (this.ier & 0x01) !== 0;
+	}
+
+	getInitEpoch(): number {
+		return this.initEpoch;
+	}
+
+	resetFraction(): void {
+		this.frac.reset();
 	}
 
 	private enqueueRx(byte: number): void {
@@ -71,6 +86,13 @@ export class SerialMouse implements IoPortHandler {
 			this.rxQueue.shift();
 		}
 		this.rxQueue.push(byte & 0xFF);
+	}
+
+	private enqueuePacket(b0: number, b1: number, b2: number): void {
+		while (this.rxQueue.length + 3 > MAX_RX_QUEUE) {
+			this.rxQueue.splice(0, 3);
+		}
+		this.rxQueue.push(b0 & 0xFF, b1 & 0xFF, b2 & 0xFF);
 	}
 
 	private updateIrq(): void {
@@ -83,28 +105,34 @@ export class SerialMouse implements IoPortHandler {
 	}
 
 	// Standard 2-button Microsoft Serial Mouse 3-byte packet (buttons: bit0=left, bit1=right)
-	onPointerMove(dx: number, dy: number, buttons: number): void {
+	onPointerMove(
+		dx: number,
+		dy: number,
+		buttons: number,
+		maxStep = MAX_UNACCEL_MOUSE_STEP,
+	): void {
+		const prevButtons = this.lastButtons;
 		const btn = buttons & 0x03;
-		let remX = Math.trunc(dx);
-		let remY = Math.trunc(dy);
+		const { dx: ix, dy: iy } = this.frac.add(dx, dy);
 
-		if (remX === 0 && remY === 0 && btn === this.lastButtons) {
+		if (ix === 0 && iy === 0 && btn === prevButtons) {
 			return;
 		}
 		this.lastButtons = btn;
 
-		// Split deltas into <= 3-mickey micro-steps so Windows 1.01 MOUSE.DRV never triggers
-		// 2x mouse acceleration, keeping 1 mickey = 1 guest pixel in sync with the host cursor.
-		do {
-			const stepX = clampStep(remX, MAX_UNACCEL_STEP);
-			const stepY = clampStep(remY, MAX_UNACCEL_STEP);
-			remX -= stepX;
-			remY -= stepY;
+		const steps = ix === 0 && iy === 0
+			? [{ dx: 0, dy: 0 }]
+			: splitMouseDelta(ix, iy, Math.min(127, Math.max(1, Math.trunc(maxStep))));
 
-			const bx = stepX & 0xFF;
-			const by = stepY & 0xFF;
-			const left = (btn & 0x01) ? 1 : 0;
-			const right = (btn & 0x02) ? 1 : 0;
+		// Split deltas into <= 3-mickey micro-steps so Windows 1.01/3.1 MOUSE.DRV never triggers
+		// 2x mouse acceleration, keeping 1 mickey = 1 guest pixel in sync with the host cursor.
+		for (let i = 0; i < steps.length; i++) {
+			const step = steps[i];
+			const stepBtn = i === steps.length - 1 ? btn : prevButtons;
+			const bx = step.dx & 0xFF;
+			const by = step.dy & 0xFF;
+			const left = (stepBtn & 0x01) ? 1 : 0;
+			const right = (stepBtn & 0x02) ? 1 : 0;
 
 			const byte0 =
 				0x40 |
@@ -115,10 +143,8 @@ export class SerialMouse implements IoPortHandler {
 			const byte1 = bx & 0x3F;
 			const byte2 = by & 0x3F;
 
-			this.enqueueRx(byte0);
-			this.enqueueRx(byte1);
-			this.enqueueRx(byte2);
-		} while (remX !== 0 || remY !== 0);
+			this.enqueuePacket(byte0, byte1, byte2);
+		}
 
 		this.updateIrq();
 	}
@@ -225,6 +251,8 @@ export class SerialMouse implements IoPortHandler {
 				// Microsoft Serial Mouse emits 'M' (0x4D) when RTS/DTR transitions low->high
 				if ((!wasPowered && nowPowered) || rtsRose) {
 					this.rxQueue.length = 0;
+					this.frac.reset();
+					this.initEpoch++;
 					this.enqueueRx(0x4D);
 				}
 				this.updateIrq();
@@ -271,6 +299,8 @@ export class SerialMouse implements IoPortHandler {
 		this.scr = state.scr & 0xFF;
 		this.threIntPending = Boolean(state.threIntPending);
 		this.lastButtons = state.lastButtons & 0x03;
+		this.frac.reset();
+		this.initEpoch++;
 	}
 }
 
@@ -291,6 +321,7 @@ export class InPortMouse implements IoPortHandler {
 	private latchedStatus = 0;
 	private latchedDx = 0;
 	private latchedDy = 0;
+	private readonly frac = new SubpixelDeltaAccumulator();
 
 	constructor(basePort = 0x23C, irq = 5) {
 		this.basePort = basePort & 0xFFFF;
@@ -313,6 +344,15 @@ export class InPortMouse implements IoPortHandler {
 		this.latchedStatus = 0;
 		this.latchedDx = 0;
 		this.latchedDy = 0;
+		this.frac.reset();
+	}
+
+	isListening(): boolean {
+		return (this.modeReg & 0x19) !== 0;
+	}
+
+	resetFraction(): void {
+		this.frac.reset();
 	}
 
 	private buildStatusByte(moved: boolean, buttons: number, prevButtons: number): number {
@@ -335,14 +375,15 @@ export class InPortMouse implements IoPortHandler {
 
 	onPointerMove(dx: number, dy: number, buttons: number): void {
 		const btn = buttons & 0x07;
-		this.accumDx = clampStep(this.accumDx + Math.trunc(dx), MAX_INPORT_ACCUM);
-		this.accumDy = clampStep(this.accumDy + Math.trunc(dy), MAX_INPORT_ACCUM);
+		const { dx: ix, dy: iy } = this.frac.add(dx, dy);
+		this.accumDx = clampStep(this.accumDx + ix, MAX_INPORT_ACCUM);
+		this.accumDy = clampStep(this.accumDy + iy, MAX_INPORT_ACCUM);
 		this.buttons = btn;
 
 		if ((this.modeReg & 0x20) === 0) {
 			// Not held: expose clamped micro-step so drivers do not trigger acceleration
-			const stepX = clampStep(this.accumDx, MAX_UNACCEL_STEP);
-			const stepY = clampStep(this.accumDy, MAX_UNACCEL_STEP);
+			const stepX = clampStep(this.accumDx, MAX_UNACCEL_MOUSE_STEP);
+			const stepY = clampStep(this.accumDy, MAX_UNACCEL_MOUSE_STEP);
 			const moved = stepX !== 0 || stepY !== 0;
 			this.latchedStatus = this.buildStatusByte(moved, btn, this.lastLatchedButtons);
 			this.latchedDx = stepX & 0xFF;
@@ -404,8 +445,8 @@ export class InPortMouse implements IoPortHandler {
 			if (!prevHold && nextHold) {
 				// Latch at most +/-3 mickeys per interrupt on hold 0->1 so guest mouse drivers
 				// never trigger 2x acceleration and stay 1:1 synced with the host cursor.
-				const stepX = clampStep(this.accumDx, MAX_UNACCEL_STEP);
-				const stepY = clampStep(this.accumDy, MAX_UNACCEL_STEP);
+				const stepX = clampStep(this.accumDx, MAX_UNACCEL_MOUSE_STEP);
+				const stepY = clampStep(this.accumDy, MAX_UNACCEL_MOUSE_STEP);
 				const moved = stepX !== 0 || stepY !== 0;
 				this.latchedStatus = this.buildStatusByte(moved, this.buttons, this.lastLatchedButtons);
 				this.lastLatchedButtons = this.buttons;
@@ -468,5 +509,6 @@ export class InPortMouse implements IoPortHandler {
 		this.latchedStatus = state.latchedStatus & 0xFF;
 		this.latchedDx = state.latchedDx & 0xFF;
 		this.latchedDy = state.latchedDy & 0xFF;
+		this.frac.reset();
 	}
 }

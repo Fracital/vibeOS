@@ -313,6 +313,7 @@ export class VgaController implements VideoMemoryDevice {
 	// 256-entry 6-bit VGA DAC palette (R, G, B in 0..63)
 	readonly dac = buildDefaultDac();
 	dacDirty = true;
+	dirty = true;
 	private readonly dac32 = new Uint32Array(256);
 	private dacWriteIndex = 0;
 	private dacWriteComp = 0;
@@ -367,6 +368,10 @@ export class VgaController implements VideoMemoryDevice {
 		return this.mode === 0x0D || this.mode === 0x0E || this.mode === 0x10 || this.mode === 0x12;
 	}
 
+	isTextMode(): boolean {
+		return this.mode <= 0x03 || this.mode === 0x07;
+	}
+
 	private isUnchained256(): boolean {
 		return this.mode === 0x13 && (this.seqRegs[4] & 0x08) === 0;
 	}
@@ -377,6 +382,7 @@ export class VgaController implements VideoMemoryDevice {
 
 	setAttrPalette(index: number, value: number): void {
 		this.attrPalette[index & 0x0F] = value & 0x3F;
+		this.dirty = true;
 	}
 
 	getOverscanColor(): number {
@@ -385,6 +391,7 @@ export class VgaController implements VideoMemoryDevice {
 
 	setOverscanColor(value: number): void {
 		this.attrRegs[0x11] = value & 0xFF;
+		this.dirty = true;
 	}
 
 	private applyModePreset(preset: VgaModeRegPreset): void {
@@ -485,6 +492,7 @@ export class VgaController implements VideoMemoryDevice {
 			for (let i = 0; i < 16; i++) this.attrPalette[i] = DEFAULT_EGA_ATTR_PALETTE[i];
 		}
 		this.dacDirty = true;
+		this.dirty = true;
 
 		// CGA Color Select defaults: bright white foreground (15) in mode 06h, palette 1 high-intensity in 04h/05h
 		this.cgaBackground = this.mode === 0x06 ? 15 : 0;
@@ -558,6 +566,7 @@ export class VgaController implements VideoMemoryDevice {
 
 	writeMem(physAddr: number, value: number): void {
 		const v = value & 0xFF;
+		this.dirty = true;
 		if (physAddr >= 0xA0000 && physAddr < 0xB0000 && (this.isPlanarMode() || this.isUnchained256())) {
 			const off = physAddr - 0xA0000;
 			const mapMask = this.seqRegs[2] & 0x0F;
@@ -658,19 +667,21 @@ export class VgaController implements VideoMemoryDevice {
 					} else {
 						this.attrRegs[idx] = v;
 					}
+					this.dirty = true;
 				}
 				this.attrFlipFlop = !this.attrFlipFlop;
 				return;
 			}
-			case 0x3C2: this.miscOutput = v; return;
+			case 0x3C2: this.miscOutput = v; this.dirty = true; return;
 			case 0x3C4: this.seqIndex = v & 7; return;
-			case 0x3C5: this.seqRegs[this.seqIndex & 7] = v; return;
-			case 0x3C6: this.dacMask = v; return;
+			case 0x3C5: this.seqRegs[this.seqIndex & 7] = v; this.dirty = true; return;
+			case 0x3C6: this.dacMask = v; this.dirty = true; return;
 			case 0x3C7: this.dacReadIndex = v; this.dacReadComp = 0; return;
 			case 0x3C8: this.dacWriteIndex = v; this.dacWriteComp = 0; return;
 			case 0x3C9: {
 				this.dac[this.dacWriteIndex * 3 + this.dacWriteComp] = v & 0x3F;
 				this.dacDirty = true;
+				this.dirty = true;
 				this.dacWriteComp++;
 				if (this.dacWriteComp === 3) {
 					this.dacWriteComp = 0;
@@ -681,11 +692,12 @@ export class VgaController implements VideoMemoryDevice {
 			case 0x3CE: this.gcIndex = v & 15; return;
 			case 0x3CF: this.gcRegs[this.gcIndex & 15] = v; return;
 			case 0x3D4: this.crtcIndex = v & 31; return;
-			case 0x3D5: this.crtcRegs[this.crtcIndex & 31] = v; return;
+			case 0x3D5: this.crtcRegs[this.crtcIndex & 31] = v; this.dirty = true; return;
 			case 0x3D9: {
 				this.cgaBackground = v & 0x0F;
 				this.cgaIntensity = (v >> 4) & 1;
 				this.cgaPalette = (v >> 5) & 1;
+				this.dirty = true;
 				return;
 			}
 		}
@@ -694,10 +706,12 @@ export class VgaController implements VideoMemoryDevice {
 	setCgaPalette(bh: number, bl: number): void {
 		if (bh === 0) this.cgaBackground = bl & 0x0F;
 		else if (bh === 1) this.cgaPalette = bl & 1;
+		this.dirty = true;
 	}
 
 	plotPixel(x: number, y: number, color: number): void {
 		if (x < 0 || y < 0 || x >= this.width || y >= this.height) return;
+		this.dirty = true;
 		const xorMode = (color & 0x80) !== 0;
 		const c = color & 0x7F;
 
@@ -826,6 +840,7 @@ export class VgaController implements VideoMemoryDevice {
 
 	renderRgba(target?: Uint8ClampedArray | Uint8Array): VideoFrame {
 		this.blinkTick++;
+		this.dirty = false;
 
 		if (this.mode === 0x13) {
 			const mask = this.dacMask;
@@ -1115,6 +1130,7 @@ export class VgaController implements VideoMemoryDevice {
 		this.statusToggle = state.statusToggle;
 		this.blinkTick = state.blinkTick;
 		this.dacDirty = true;
+		this.dirty = true;
 		const needed = Math.max(1, this.width * this.height * 4);
 		if (this.rgbaBuffer.length !== needed) {
 			this.rgbaBuffer = new Uint8ClampedArray(needed);

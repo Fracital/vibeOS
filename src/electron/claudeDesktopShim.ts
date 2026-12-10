@@ -9,13 +9,16 @@ import { getKernel } from '../dom/kernel';
 import { assetUrl, type DesktopAPI, type DesktopWindow } from '../dom/types';
 import { parseAsar, type AsarArchive } from './asar';
 import {
+	formatPuterError,
 	handlePuterApiFetch,
 	installPuterFetchInterceptor,
 	listPuterModels,
 	mapToPuterModel,
+	PUTER_CURATED_MODELS,
 	puterChat,
 	VIBEOS_DEMO_USER,
 	type PuterMessage,
+	type PuterModelInfo,
 } from './puterAiBackend';
 import { createElectronRuntime } from './runtime';
 
@@ -79,6 +82,12 @@ interface ClaudeIonManifest {
 interface ClaudeHostBridge {
 	sessionId: string;
 	handleApiFetch: (url: string, init?: RequestInit) => Promise<Response>;
+	localSessions: Record<string, unknown>;
+	localSessionEnvironment: Record<string, unknown>;
+	localSessionPresets: Record<string, unknown>;
+	claudeCode: Record<string, unknown>;
+	gitState: Record<string, unknown>;
+	fileSystem: Record<string, unknown>;
 }
 
 declare global {
@@ -139,6 +148,7 @@ export const CLAUDE_DEMO_ORGANIZATION: ClaudeDemoOrganization = {
 		'claude_max',
 		'claude_ultra',
 		'claude_code',
+		'claude_code_desktop',
 		'artifacts',
 		'projects',
 		'code_execution',
@@ -190,11 +200,13 @@ export const CLAUDE_DEMO_CURRENT_USER_ACCESS = {
 		'claude_pro',
 		'claude_max',
 		'claude_code',
+		'claude_code_desktop',
 	],
 	seat_tier: 'claude_max',
 	features: [
 		{ feature: 'chat', status: 'available' },
 		{ feature: 'claude_code', status: 'available' },
+		{ feature: 'claude_code_desktop', status: 'available' },
 		{ feature: 'web_search', status: 'available' },
 		{ feature: 'artifacts', status: 'available' },
 		{ feature: 'projects', status: 'available' },
@@ -222,138 +234,22 @@ export interface ClaudeDemoModelEntry {
 	puter_model: string;
 }
 
-export const CLAUDE_DEMO_MODELS: ClaudeDemoModelEntry[] = [
-	{
-		id: 'claude-opus-5-5',
-		model: 'claude-opus-5-5',
-		name: 'Opus 5.5',
-		display_name: 'Opus 5.5',
-		description: 'Flagship deep reasoning via Puter AI',
+function toClaudeDemoModelEntry(m: PuterModelInfo): ClaudeDemoModelEntry {
+	const shortName =
+		m.provider === 'anthropic' ? m.name.replace(/^Claude\s+/i, '').trim() || m.id : m.name || m.id;
+	return {
+		id: m.id,
+		model: m.id,
+		name: shortName,
+		display_name: shortName,
+		description: `${m.provider.toUpperCase()} model via Puter AI`,
 		section: 'main',
-		context_window: 1_000_000,
-		puter_model: 'claude-opus-5-5',
-	},
-	{
-		id: 'claude-sonnet-5-5',
-		model: 'claude-sonnet-5-5',
-		name: 'Sonnet 5.5',
-		display_name: 'Sonnet 5.5',
-		description: 'Balanced speed and intelligence via Puter AI',
-		section: 'main',
-		context_window: 1_000_000,
-		puter_model: 'claude-sonnet-5-5',
-	},
-	{
-		id: 'claude-haiku-5-5',
-		model: 'claude-haiku-5-5',
-		name: 'Haiku 5.5',
-		display_name: 'Haiku 5.5',
-		description: 'Fast everyday assistant via Puter AI',
-		section: 'main',
-		context_window: 1_000_000,
-		puter_model: 'claude-haiku-5-5',
-	},
-	{
-		id: 'claude-opus-5',
-		model: 'claude-opus-5',
-		name: 'Opus 5',
-		display_name: 'Opus 5',
-		description: 'Deep reasoning via Puter AI',
-		section: 'main',
-		context_window: 1_000_000,
-		puter_model: 'claude-opus-5',
-	},
-	{
-		id: 'claude-sonnet-5',
-		model: 'claude-sonnet-5',
-		name: 'Sonnet 5',
-		display_name: 'Sonnet 5',
-		description: 'Balanced coding and writing via Puter AI',
-		section: 'main',
-		context_window: 1_000_000,
-		puter_model: 'claude-sonnet-5',
-	},
-	{
-		id: 'claude-fable-5-2',
-		model: 'claude-fable-5-2',
-		name: 'Fable 5.2',
-		display_name: 'Fable 5.2',
-		description: 'Creative writing and synthesis via Puter AI',
-		section: 'main',
-		context_window: 1_000_000,
-		puter_model: 'claude-fable-5-2',
-	},
-	{
-		id: 'claude-fable-5-1',
-		model: 'claude-fable-5-1',
-		name: 'Fable 5.1',
-		display_name: 'Fable 5.1',
-		description: 'Creative writing via Puter AI',
-		section: 'main',
-		context_window: 1_000_000,
-		puter_model: 'claude-fable-5-1',
-	},
-	{
-		id: 'claude-fable-5',
-		model: 'claude-fable-5',
-		name: 'Fable 5',
-		display_name: 'Fable 5',
-		description: 'Creative model via Puter AI',
-		section: 'main',
-		context_window: 1_000_000,
-		puter_model: 'claude-fable-5',
-	},
-	{
-		id: 'claude-opus-4-8',
-		model: 'claude-opus-4-8',
-		name: 'Opus 4.8',
-		display_name: 'Opus 4.8',
-		description: 'Deep reasoning via Puter AI',
-		section: 'main',
-		context_window: 1_000_000,
-		puter_model: 'claude-opus-4-8',
-	},
-	{
-		id: 'claude-opus-4-7',
-		model: 'claude-opus-4-7',
-		name: 'Opus 4.7',
-		display_name: 'Opus 4.7',
-		description: 'Deep reasoning via Puter AI',
-		section: 'main',
-		context_window: 1_000_000,
-		puter_model: 'claude-opus-4-7',
-	},
-	{
-		id: 'claude-opus-4-6',
-		model: 'claude-opus-4-6',
-		name: 'Opus 4.6',
-		display_name: 'Opus 4.6',
-		description: 'High-capability reasoning via Puter AI',
-		section: 'main',
-		context_window: 1_000_000,
-		puter_model: 'claude-opus-4-6',
-	},
-	{
-		id: 'claude-sonnet-4-6',
-		model: 'claude-sonnet-4-6',
-		name: 'Sonnet 4.6',
-		display_name: 'Sonnet 4.6',
-		description: 'Balanced speed and intelligence via Puter AI',
-		section: 'main',
-		context_window: 1_000_000,
-		puter_model: 'claude-sonnet-4-6',
-	},
-	{
-		id: 'claude-haiku-4-5-20251001',
-		model: 'claude-haiku-4-5-20251001',
-		name: 'Haiku 4.5',
-		display_name: 'Haiku 4.5',
-		description: 'Fast everyday assistant via Puter AI',
-		section: 'main',
-		context_window: 200_000,
-		puter_model: 'claude-haiku-4-5-20251001',
-	},
-];
+		context_window: m.maxInputTokens || 200_000,
+		puter_model: m.id,
+	};
+}
+
+export const CLAUDE_DEMO_MODELS: ClaudeDemoModelEntry[] = PUTER_CURATED_MODELS.map(toClaudeDemoModelEntry);
 
 let liveClaudeModelsWarmPromise: Promise<void> | null = null;
 
@@ -363,21 +259,9 @@ function warmLiveClaudeModels(): Promise<void> {
 		.then((liveModels) => {
 			const existingIds = new Set(CLAUDE_DEMO_MODELS.map((m) => m.id.toLowerCase()));
 			for (const m of liveModels) {
-				if (m.provider !== 'anthropic') continue;
-				if (m.id.includes('/') || !m.id.toLowerCase().startsWith('claude-')) continue;
 				if (existingIds.has(m.id.toLowerCase())) continue;
 				existingIds.add(m.id.toLowerCase());
-				const shortName = m.name.replace(/^Claude\s+/i, '').trim() || m.id;
-				CLAUDE_DEMO_MODELS.push({
-					id: m.id,
-					model: m.id,
-					name: shortName,
-					display_name: shortName,
-					description: 'Claude model via Puter AI',
-					section: 'main',
-					context_window: m.maxInputTokens || 200_000,
-					puter_model: m.id,
-				});
+				CLAUDE_DEMO_MODELS.push(toClaudeDemoModelEntry(m));
 			}
 		})
 		.catch(() => {
@@ -1249,7 +1133,7 @@ async function handleClaudeConversationCompletion(
 				});
 				emitSse('message_stop', { type: 'message_stop' });
 			} catch (err) {
-				const message = err instanceof Error ? err.message : String(err);
+				const message = formatPuterError(err);
 				emitSse('error', {
 					type: 'error',
 					error: { type: 'puter_backend_error', message },
@@ -1681,7 +1565,7 @@ async function runCodeSessionTurn(session: StoredCodeSession, prompt: string): P
 			duration_ms: Date.now() - startedAt,
 		});
 	} catch (err) {
-		const message = err instanceof Error ? err.message : String(err);
+		const message = formatPuterError(err);
 		appendCodeSessionEvent(session, 'worker', {
 			type: 'result',
 			subtype: 'error',
@@ -1693,6 +1577,1027 @@ async function runCodeSessionTurn(session: StoredCodeSession, prompt: string): P
 	} finally {
 		session.worker_status = 'WORKER_STATUS_IDLE';
 	}
+}
+
+interface StoredLocalCodeSession {
+	sessionId: string;
+	title: string;
+	cwd: string;
+	originCwd: string;
+	homePath: string;
+	folderExists: boolean;
+	isRunning: boolean;
+	turnRunning: boolean;
+	neverStarted: boolean;
+	starting: boolean;
+	archived: boolean;
+	isScratchWorkspace: boolean;
+	model: string;
+	permissionMode: string;
+	createdAt: number;
+	lastActivityAt: number;
+	messages: Array<Record<string, unknown>>;
+	history: PuterMessage[];
+	aborted: boolean;
+}
+
+const demoLocalCodeSessions = new Map<string, StoredLocalCodeSession>();
+const localCodeEventListeners = new Set<(event: Record<string, unknown>) => void>();
+const localCodeScopedEnvStore = new Map<string, Record<string, unknown>>();
+
+function emitLocalCodeEvent(event: Record<string, unknown>): void {
+	for (const listener of [...localCodeEventListeners]) {
+		try {
+			listener(event);
+		} catch {
+			// Keep other listeners running if one handler throws.
+		}
+	}
+}
+
+function serializeLocalCodeSession(session: StoredLocalCodeSession): Record<string, unknown> {
+	return {
+		sessionId: session.sessionId,
+		title: session.title,
+		cwd: session.cwd,
+		originCwd: session.originCwd,
+		homePath: session.homePath,
+		folderExists: session.folderExists,
+		isRunning: session.isRunning,
+		turnRunning: session.turnRunning,
+		neverStarted: session.neverStarted,
+		starting: session.starting,
+		archived: session.archived,
+		isArchived: session.archived,
+		isScratchWorkspace: session.isScratchWorkspace,
+		model: session.model,
+		permissionMode: session.permissionMode,
+		createdAt: session.createdAt,
+		lastActivityAt: session.lastActivityAt,
+		additionalDirectories: [],
+		writtenRepositories: [],
+		prs: [],
+	};
+}
+
+function extractLocalPromptText(raw: unknown): string {
+	if (typeof raw === 'string') return raw;
+	if (Array.isArray(raw)) {
+		return raw
+			.map((block) => {
+				if (typeof block === 'string') return block;
+				if (block && typeof block === 'object') {
+					const b = block as Record<string, unknown>;
+					if (typeof b.text === 'string') return b.text;
+					if (typeof b.content === 'string') return b.content;
+				}
+				return '';
+			})
+			.filter(Boolean)
+			.join('\n');
+	}
+	if (raw && typeof raw === 'object') {
+		const rec = raw as Record<string, unknown>;
+		if (typeof rec.text === 'string') return rec.text;
+		if (typeof rec.prompt === 'string') return rec.prompt;
+		if (typeof rec.message === 'string') return rec.message;
+		if (typeof rec.content === 'string') return rec.content;
+		if (Array.isArray(rec.content)) return extractLocalPromptText(rec.content);
+	}
+	return '';
+}
+
+function appendLocalCodeMessage(
+	session: StoredLocalCodeSession,
+	message: Record<string, unknown>
+): void {
+	session.messages.push(message);
+	session.lastActivityAt = Date.now();
+	emitLocalCodeEvent({
+		sessionId: session.sessionId,
+		type: 'message',
+		message,
+	});
+}
+
+async function runLocalCodeSessionTurn(
+	session: StoredLocalCodeSession,
+	prompt: string
+): Promise<void> {
+	const trimmed = prompt.trim();
+	if (!trimmed) return;
+	const startedAt = Date.now();
+	session.aborted = false;
+	session.neverStarted = false;
+	session.starting = false;
+	session.isRunning = true;
+	session.turnRunning = true;
+	if (!session.title || session.title === 'New Claude Code session') {
+		session.title = trimmed.slice(0, 60);
+	}
+	session.lastActivityAt = Date.now();
+	emitLocalCodeEvent({
+		sessionId: session.sessionId,
+		type: 'session_updated',
+		session: serializeLocalCodeSession(session),
+		sessionSettled: true,
+	});
+
+	appendLocalCodeMessage(session, {
+		type: 'user',
+		uuid: makeUuid(),
+		message: {
+			role: 'user',
+			content: [{ type: 'text', text: trimmed }],
+		},
+	});
+
+	const puterModel = resolveClaudePuterModel(session.model);
+
+	try {
+		if (trimmed.startsWith('!') && trimmed.length > 1) {
+			const cmd = trimmed.slice(1).trim();
+			const toolUseId = `toolu_${makeUuid().replace(/-/g, '')}`;
+			appendLocalCodeMessage(session, {
+				type: 'assistant',
+				uuid: makeUuid(),
+				message: {
+					id: `msg_${makeUuid().replace(/-/g, '')}`,
+					type: 'message',
+					role: 'assistant',
+					model: session.model,
+					content: [{ type: 'tool_use', id: toolUseId, name: 'Bash', input: { command: cmd } }],
+					stop_reason: 'tool_use',
+				},
+			});
+			const res = await execVibeosShell(cmd, session.cwd);
+			const outText = [res.stdout, res.stderr].filter(Boolean).join('\n').trim() || '(no output)';
+			appendLocalCodeMessage(session, {
+				type: 'user',
+				uuid: makeUuid(),
+				message: {
+					role: 'user',
+					content: [
+						{
+							type: 'tool_result',
+							tool_use_id: toolUseId,
+							content: res.code !== 0 ? `${outText}\n[exit ${res.code}]` : outText,
+							is_error: res.code !== 0,
+						},
+					],
+				},
+			});
+			const summary = formatShellOutput(cmd, res);
+			appendLocalCodeMessage(session, {
+				type: 'assistant',
+				uuid: makeUuid(),
+				message: {
+					id: `msg_${makeUuid().replace(/-/g, '')}`,
+					type: 'message',
+					role: 'assistant',
+					model: session.model,
+					content: [{ type: 'text', text: summary }],
+					stop_reason: 'end_turn',
+				},
+			});
+			appendLocalCodeMessage(session, {
+				type: 'result',
+				subtype: 'success',
+				uuid: makeUuid(),
+				is_error: false,
+				result: summary,
+				duration_ms: Date.now() - startedAt,
+			});
+			return;
+		}
+
+		session.history.push({ role: 'user', content: trimmed });
+		let finalReply = '';
+
+		for (let round = 0; round < CLAUDE_MAX_TOOL_ROUNDS; round++) {
+			if (session.aborted) break;
+			let pendingBuf = '';
+			let suppressedFence = false;
+			let roundStreamed = '';
+
+			const emitTextDelta = (chunk: string): void => {
+				if (!chunk || session.aborted) return;
+				roundStreamed += chunk;
+				emitLocalCodeEvent({
+					sessionId: session.sessionId,
+					type: 'message',
+					message: {
+						type: 'stream_event',
+						event: {
+							type: 'content_block_delta',
+							index: 0,
+							delta: { type: 'text_delta', text: chunk },
+						},
+					},
+				});
+			};
+
+			const roundRaw = await puterChat(session.history, {
+				model: puterModel,
+				stream: true,
+				enableTools: false,
+				onChunk(delta) {
+					if (session.aborted || typeof delta !== 'string' || !delta) return;
+					if (suppressedFence) {
+						pendingBuf += delta;
+						return;
+					}
+					pendingBuf += delta;
+					const fenceIdx = pendingBuf.indexOf(CLAUDE_TOOL_FENCE_OPEN);
+					if (fenceIdx !== -1) {
+						if (fenceIdx > 0) {
+							emitTextDelta(pendingBuf.slice(0, fenceIdx));
+						}
+						pendingBuf = pendingBuf.slice(fenceIdx);
+						suppressedFence = true;
+						return;
+					}
+					let holdLen = 0;
+					const maxCheck = Math.min(pendingBuf.length, CLAUDE_TOOL_FENCE_OPEN.length - 1);
+					for (let k = maxCheck; k >= 1; k--) {
+						if (CLAUDE_TOOL_FENCE_OPEN.startsWith(pendingBuf.slice(-k))) {
+							holdLen = k;
+							break;
+						}
+					}
+					const flushLen = pendingBuf.length - holdLen;
+					if (flushLen > 0) {
+						emitTextDelta(pendingBuf.slice(0, flushLen));
+						pendingBuf = pendingBuf.slice(flushLen);
+					}
+				},
+			});
+
+			if (session.aborted) break;
+
+			const calls = parseVibeosToolCalls(roundRaw);
+			if (calls.length === 0) {
+				if (pendingBuf) {
+					emitTextDelta(pendingBuf);
+				}
+				const cleanText = (roundStreamed || stripVibeosToolBlocks(roundRaw)).trim();
+				finalReply = cleanText || '(done)';
+				session.history.push({ role: 'assistant', content: finalReply });
+				appendLocalCodeMessage(session, {
+					type: 'assistant',
+					uuid: makeUuid(),
+					message: {
+						id: `msg_${makeUuid().replace(/-/g, '')}`,
+						type: 'message',
+						role: 'assistant',
+						model: session.model,
+						content: [{ type: 'text', text: finalReply }],
+						stop_reason: 'end_turn',
+					},
+				});
+				break;
+			}
+
+			const preText = stripVibeosToolBlocks(roundRaw).trim();
+			const contentBlocks: Array<Record<string, unknown>> = [];
+			if (preText) {
+				contentBlocks.push({ type: 'text', text: preText });
+			}
+			const toolCallsWithIds = calls.map((call) => ({
+				call,
+				id: `toolu_${makeUuid().replace(/-/g, '')}`,
+			}));
+			for (const entry of toolCallsWithIds) {
+				contentBlocks.push(mapToolCallToClaudeCodeBlock(entry.call, entry.id));
+			}
+
+			appendLocalCodeMessage(session, {
+				type: 'assistant',
+				uuid: makeUuid(),
+				message: {
+					id: `msg_${makeUuid().replace(/-/g, '')}`,
+					type: 'message',
+					role: 'assistant',
+					model: session.model,
+					content: contentBlocks,
+					stop_reason: 'tool_use',
+				},
+			});
+
+			const toolResultBlocks: Array<Record<string, unknown>> = [];
+			const toolOutputs: string[] = [];
+			for (const entry of toolCallsWithIds) {
+				const result = await runVibeosTool(entry.call);
+				toolResultBlocks.push({
+					type: 'tool_result',
+					tool_use_id: entry.id,
+					content: result.output,
+				});
+				toolOutputs.push(`Tool ${result.label} output:\n${result.output}`);
+			}
+
+			appendLocalCodeMessage(session, {
+				type: 'user',
+				uuid: makeUuid(),
+				message: {
+					role: 'user',
+					content: toolResultBlocks,
+				},
+			});
+
+			session.history.push({ role: 'assistant', content: roundRaw });
+			session.history.push({
+				role: 'user',
+				content: `Tool execution results:\n\n${toolOutputs.join('\n\n')}\n\nRespond to the user using these real results.`,
+			});
+		}
+
+		if (!session.aborted) {
+			appendLocalCodeMessage(session, {
+				type: 'result',
+				subtype: 'success',
+				uuid: makeUuid(),
+				is_error: false,
+				result: finalReply,
+				duration_ms: Date.now() - startedAt,
+			});
+		}
+	} catch (err) {
+		const message = formatPuterError(err);
+		emitLocalCodeEvent({
+			sessionId: session.sessionId,
+			type: 'error',
+			error: message,
+		});
+		appendLocalCodeMessage(session, {
+			type: 'result',
+			subtype: 'error',
+			uuid: makeUuid(),
+			is_error: true,
+			result: message,
+			duration_ms: Date.now() - startedAt,
+		});
+	} finally {
+		session.isRunning = false;
+		session.turnRunning = false;
+		session.lastActivityAt = Date.now();
+		emitLocalCodeEvent({
+			sessionId: session.sessionId,
+			type: 'session_updated',
+			session: serializeLocalCodeSession(session),
+			sessionSettled: true,
+		});
+		emitLocalCodeEvent({
+			sessionId: session.sessionId,
+			type: 'stopped',
+		});
+	}
+}
+
+function resolveSessionPath(baseCwd: string, targetPath: string): string {
+	const raw = String(targetPath || '').trim();
+	if (!raw) return normalizeVibeosPath(baseCwd || VIBEOS_HOME_DIR);
+	if (raw.startsWith('/') || raw.startsWith('~')) {
+		return normalizeVibeosPath(raw);
+	}
+	const root = normalizeVibeosPath(baseCwd || VIBEOS_HOME_DIR);
+	return normalizeVibeosPath(`${root}/${raw}`);
+}
+
+async function listVibeosDirEntries(
+	dirPath: string
+): Promise<Array<{ name: string; path: string; isDirectory: boolean; isFile: boolean }>> {
+	const norm = normalizeVibeosPath(dirPath || VIBEOS_HOME_DIR);
+	try {
+		const entries = await fsPromises.readdir(norm, { withFileTypes: true });
+		return entries
+			.map((entry) => ({
+				name: entry.name,
+				path: norm === '/' ? `/${entry.name}` : `${norm}/${entry.name}`,
+				isDirectory: entry.isDirectory(),
+				isFile: entry.isFile(),
+			}))
+			.sort((a, b) => {
+				if (a.isDirectory !== b.isDirectory) return a.isDirectory ? -1 : 1;
+				return a.name.localeCompare(b.name);
+			});
+	} catch {
+		return [];
+	}
+}
+
+function createClaudeLocalSessionsBridge(): Record<string, unknown> {
+	const noopUnsub = () => () => {};
+
+	return {
+		async getAll() {
+			return Array.from(demoLocalCodeSessions.values())
+				.sort((a, b) => b.lastActivityAt - a.lastActivityAt)
+				.map(serializeLocalCodeSession);
+		},
+		async getSessionList() {
+			const sessions = Array.from(demoLocalCodeSessions.values())
+				.sort((a, b) => b.lastActivityAt - a.lastActivityAt)
+				.map(serializeLocalCodeSession);
+			return {
+				sessions,
+				loadGeneration: 1,
+				archivedPending: false,
+			};
+		},
+		async loadArchivedSessions() {
+			return Array.from(demoLocalCodeSessions.values())
+				.filter((s) => s.archived)
+				.map(serializeLocalCodeSession);
+		},
+		async getSession(sessionId: string) {
+			const session = demoLocalCodeSessions.get(sessionId);
+			return session ? serializeLocalCodeSession(session) : null;
+		},
+		async getTranscript(sessionId: string) {
+			const session = demoLocalCodeSessions.get(sessionId);
+			return session ? [...session.messages] : [];
+		},
+		async getTranscriptPage(sessionId: string, _beforeUuid?: string, limit = 100) {
+			const session = demoLocalCodeSessions.get(sessionId);
+			const all = session ? session.messages : [];
+			const slice = limit > 0 ? all.slice(-limit) : all;
+			return {
+				messages: [...slice],
+				hasMore: slice.length < all.length,
+				totalRows: all.length,
+			};
+		},
+		async getTranscriptTail(sessionId: string, limit = 100) {
+			const session = demoLocalCodeSessions.get(sessionId);
+			const all = session ? session.messages : [];
+			const slice = limit > 0 ? all.slice(-limit) : all;
+			return {
+				messages: [...slice],
+				hasMore: slice.length < all.length,
+			};
+		},
+		onOnEvent(cb: (event: Record<string, unknown>) => void) {
+			if (typeof cb !== 'function') return () => {};
+			localCodeEventListeners.add(cb);
+			return () => {
+				localCodeEventListeners.delete(cb);
+			};
+		},
+		async start(opts?: Record<string, unknown>) {
+			const o = opts && typeof opts === 'object' ? opts : {};
+			const cwd = normalizeVibeosPath(typeof o.cwd === 'string' && o.cwd ? o.cwd : VIBEOS_HOME_DIR);
+			try {
+				await fsPromises.mkdir(cwd, { recursive: true });
+			} catch {
+				// Directory may already exist.
+			}
+			const sessionId =
+				typeof o.sessionId === 'string' && o.sessionId
+					? o.sessionId
+					: `local_${makeUuid().replace(/-/g, '')}`;
+			const now = Date.now();
+			const promptText = extractLocalPromptText(o.message ?? o.prompt);
+			const title =
+				typeof o.title === 'string' && o.title.trim()
+					? o.title.trim()
+					: promptText
+						? promptText.slice(0, 60)
+						: 'New Claude Code session';
+			const model =
+				typeof o.model === 'string' && o.model.trim() ? o.model.trim() : CLAUDE_DEFAULT_MODEL;
+			const permissionMode =
+				typeof o.permissionMode === 'string' && o.permissionMode ? o.permissionMode : 'default';
+
+			const session: StoredLocalCodeSession = {
+				sessionId,
+				title,
+				cwd,
+				originCwd: cwd,
+				homePath: VIBEOS_HOME_DIR,
+				folderExists: true,
+				isRunning: false,
+				turnRunning: false,
+				neverStarted: !promptText,
+				starting: false,
+				archived: false,
+				isScratchWorkspace: Boolean(o.isScratchWorkspace),
+				model,
+				permissionMode,
+				createdAt: now,
+				lastActivityAt: now,
+				messages: [],
+				history: [
+					{
+						role: 'system',
+						content: `${CLAUDE_VIBEOS_SYSTEM_PROMPT}\nCurrent working directory: ${cwd}`,
+					},
+				],
+				aborted: false,
+			};
+			demoLocalCodeSessions.set(sessionId, session);
+
+			emitLocalCodeEvent({ sessionId, type: 'start' });
+			emitLocalCodeEvent({
+				sessionId,
+				type: 'session_updated',
+				session: serializeLocalCodeSession(session),
+				sessionSettled: true,
+			});
+
+			if (promptText) {
+				void runLocalCodeSessionTurn(session, promptText);
+			}
+
+			return {
+				sessionId,
+				session: serializeLocalCodeSession(session),
+			};
+		},
+		async sendMessage(sessionId: string, message: unknown) {
+			let session = demoLocalCodeSessions.get(sessionId);
+			if (!session) {
+				const now = Date.now();
+				session = {
+					sessionId: sessionId || `local_${makeUuid().replace(/-/g, '')}`,
+					title: 'New Claude Code session',
+					cwd: VIBEOS_HOME_DIR,
+					originCwd: VIBEOS_HOME_DIR,
+					homePath: VIBEOS_HOME_DIR,
+					folderExists: true,
+					isRunning: false,
+					turnRunning: false,
+					neverStarted: false,
+					starting: false,
+					archived: false,
+					isScratchWorkspace: false,
+					model: CLAUDE_DEFAULT_MODEL,
+					permissionMode: 'default',
+					createdAt: now,
+					lastActivityAt: now,
+					messages: [],
+					history: [{ role: 'system', content: CLAUDE_VIBEOS_SYSTEM_PROMPT }],
+					aborted: false,
+				};
+				demoLocalCodeSessions.set(session.sessionId, session);
+			}
+			const promptText = extractLocalPromptText(message);
+			if (promptText) {
+				void runLocalCodeSessionTurn(session, promptText);
+			}
+			return { ok: true };
+		},
+		async stop(sessionId: string) {
+			const session = demoLocalCodeSessions.get(sessionId);
+			if (session) {
+				session.aborted = true;
+				session.isRunning = false;
+				session.turnRunning = false;
+				emitLocalCodeEvent({ sessionId, type: 'stopped' });
+				emitLocalCodeEvent({
+					sessionId,
+					type: 'session_updated',
+					session: serializeLocalCodeSession(session),
+					sessionSettled: true,
+				});
+			}
+			return true;
+		},
+		async interrupt(sessionId: string) {
+			const session = demoLocalCodeSessions.get(sessionId);
+			if (session) {
+				session.aborted = true;
+				session.isRunning = false;
+				session.turnRunning = false;
+				emitLocalCodeEvent({ sessionId, type: 'stopped' });
+			}
+			return true;
+		},
+		async abort(sessionId: string) {
+			const session = demoLocalCodeSessions.get(sessionId);
+			if (session) {
+				session.aborted = true;
+				session.isRunning = false;
+				session.turnRunning = false;
+				emitLocalCodeEvent({ sessionId, type: 'stopped' });
+			}
+			return true;
+		},
+		async updateSession(sessionId: string, patch?: Record<string, unknown>) {
+			const session = demoLocalCodeSessions.get(sessionId);
+			if (!session || !patch) return null;
+			if (typeof patch.title === 'string') session.title = patch.title;
+			if (typeof patch.model === 'string') session.model = patch.model;
+			if (typeof patch.permissionMode === 'string') session.permissionMode = patch.permissionMode;
+			if (typeof patch.archived === 'boolean') session.archived = patch.archived;
+			session.lastActivityAt = Date.now();
+			const serialized = serializeLocalCodeSession(session);
+			emitLocalCodeEvent({
+				sessionId,
+				type: 'session_updated',
+				session: serialized,
+				sessionSettled: true,
+			});
+			return serialized;
+		},
+		async setPermissionMode(sessionId: string, mode: string) {
+			const session = demoLocalCodeSessions.get(sessionId);
+			if (session && typeof mode === 'string') {
+				session.permissionMode = mode;
+				emitLocalCodeEvent({
+					sessionId,
+					type: 'session_updated',
+					session: serializeLocalCodeSession(session),
+					sessionSettled: true,
+				});
+			}
+			return true;
+		},
+		async archive(sessionId: string) {
+			const session = demoLocalCodeSessions.get(sessionId);
+			if (session) {
+				session.archived = true;
+				emitLocalCodeEvent({
+					sessionId,
+					type: 'session_updated',
+					session: serializeLocalCodeSession(session),
+					sessionSettled: true,
+				});
+			}
+			return true;
+		},
+		async unarchive(sessionId: string) {
+			const session = demoLocalCodeSessions.get(sessionId);
+			if (session) {
+				session.archived = false;
+				emitLocalCodeEvent({
+					sessionId,
+					type: 'session_updated',
+					session: serializeLocalCodeSession(session),
+					sessionSettled: true,
+				});
+			}
+			return true;
+		},
+		async delete(sessionId: string) {
+			demoLocalCodeSessions.delete(sessionId);
+			return true;
+		},
+		async clearSession(sessionId: string) {
+			const session = demoLocalCodeSessions.get(sessionId);
+			if (session) {
+				session.messages = [];
+				session.history = [
+					{
+						role: 'system',
+						content: `${CLAUDE_VIBEOS_SYSTEM_PROMPT}\nCurrent working directory: ${session.cwd}`,
+					},
+				];
+				emitLocalCodeEvent({
+					sessionId,
+					type: 'cleared',
+					hasPreClearSession: false,
+				});
+			}
+			return true;
+		},
+		async checkTrust(_cwd?: string) {
+			return { trusted: true };
+		},
+		async checkStoredTrust(_cwd?: string) {
+			return { trusted: true };
+		},
+		async saveTrust(_cwd?: string) {
+			return true;
+		},
+		async checkRemoteTrust() {
+			return { trusted: true };
+		},
+		async checkRemoteTargetTrust() {
+			return { trusted: true };
+		},
+		async saveRemoteTargetTrust() {
+			return true;
+		},
+		async createScratchWorkspace() {
+			const dir = `${VIBEOS_HOME_DIR}/scratch-${makeUuid().slice(0, 8)}`;
+			await fsPromises.mkdir(dir, { recursive: true }).catch(() => {});
+			return { path: dir, cwd: dir };
+		},
+		async getDetectedProjects() {
+			const entries = await listVibeosDirEntries(VIBEOS_HOME_DIR);
+			const dirs = entries.filter((e) => e.isDirectory && !e.name.startsWith('.'));
+			return [
+				{ path: VIBEOS_HOME_DIR, name: 'home', isGitRepo: false },
+				...dirs.map((d) => ({ path: d.path, name: d.name, isGitRepo: false })),
+			];
+		},
+		async runBashCommand(sessionId: string, command: string, cwd?: string) {
+			const session = demoLocalCodeSessions.get(sessionId);
+			const targetCwd = normalizeVibeosPath(cwd || session?.cwd || VIBEOS_HOME_DIR);
+			const res = await execVibeosShell(command, targetCwd);
+			return {
+				exitCode: res.code,
+				stdout: res.stdout,
+				stderr: res.stderr,
+			};
+		},
+		async interruptBashCommand() {
+			return true;
+		},
+		async readSessionFile(sessionId: string, filePath: string) {
+			const session = demoLocalCodeSessions.get(sessionId);
+			const resolved = resolveSessionPath(session?.cwd || VIBEOS_HOME_DIR, filePath);
+			try {
+				const contents = await fsPromises.readFile(resolved, 'utf8');
+				return { contents, path: resolved, inSessionFolders: true };
+			} catch {
+				return null;
+			}
+		},
+		async readSessionFileWithStatus(sessionId: string, filePath: string) {
+			const session = demoLocalCodeSessions.get(sessionId);
+			const resolved = resolveSessionPath(session?.cwd || VIBEOS_HOME_DIR, filePath);
+			try {
+				const contents = await fsPromises.readFile(resolved, 'utf8');
+				return { status: 'ok', contents, path: resolved, inSessionFolders: true };
+			} catch {
+				return { status: 'notFound', path: resolved };
+			}
+		},
+		async readFileAtCwd(cwd: string, filePath: string) {
+			const resolved = resolveSessionPath(cwd || VIBEOS_HOME_DIR, filePath);
+			try {
+				const contents = await fsPromises.readFile(resolved, 'utf8');
+				return { contents, path: resolved };
+			} catch {
+				return null;
+			}
+		},
+		async writeSessionFile(sessionId: string, filePath: string, contents: string) {
+			const session = demoLocalCodeSessions.get(sessionId);
+			const resolved = resolveSessionPath(session?.cwd || VIBEOS_HOME_DIR, filePath);
+			const slash = resolved.lastIndexOf('/');
+			if (slash > 0) {
+				await fsPromises.mkdir(resolved.slice(0, slash), { recursive: true }).catch(() => {});
+			}
+			await fsPromises.writeFile(resolved, String(contents ?? ''), 'utf8');
+			return { ok: true, path: resolved };
+		},
+		async listDirectoryAtCwd(cwd: string, subPath = '') {
+			const resolved = resolveSessionPath(cwd || VIBEOS_HOME_DIR, subPath);
+			return await listVibeosDirEntries(resolved);
+		},
+		async listSessionDirectory(sessionId: string, subPath = '') {
+			const session = demoLocalCodeSessions.get(sessionId);
+			const resolved = resolveSessionPath(session?.cwd || VIBEOS_HOME_DIR, subPath);
+			return await listVibeosDirEntries(resolved);
+		},
+		async getGitInfo(cwd?: string) {
+			const norm = normalizeVibeosPath(cwd || VIBEOS_HOME_DIR);
+			return {
+				isGitRepo: false,
+				cwd: norm,
+				branch: null,
+				defaultBranch: 'main',
+				remoteUrl: null,
+				repoRoot: null,
+			};
+		},
+		async getLocalBranches() {
+			return [];
+		},
+		async getWorkingTreeStatus() {
+			return { clean: true, dirty: false, files: [], staged: [], unstaged: [], untracked: [] };
+		},
+		async getWorkingTreeDirtyState() {
+			return { dirty: false };
+		},
+		async isWorkingTreeDirty() {
+			return false;
+		},
+		async getGitDiff() {
+			return { diff: '', files: [] };
+		},
+		async getGitDiffStats() {
+			return { additions: 0, deletions: 0, filesChanged: 0 };
+		},
+		async getGitCommits() {
+			return [];
+		},
+		async getInstalledEditors() {
+			return [{ id: 'vibeos-editor', name: 'vibeOS Editor', available: true }];
+		},
+		async getSupportedCommands() {
+			return [];
+		},
+		async getContextUsageSummary() {
+			return null;
+		},
+		async getContextUsage() {
+			return null;
+		},
+		async getAdvisorSetting() {
+			return null;
+		},
+		async getImageHandleToken() {
+			return null;
+		},
+		async warmSession() {
+			return true;
+		},
+		async warmSessionOnTyping() {
+			return true;
+		},
+		async discardPrewarm() {
+			return true;
+		},
+		async prewarmAuth() {
+			return true;
+		},
+		async setFocusedSession() {},
+		async setVisibility() {},
+		async reportSessionListLoad() {},
+		async reportStreamRender() {},
+		async reportComposerInp() {},
+		async reportSwitchInitiated() {},
+		async reportSwitchAbandoned() {},
+		async reportSwitchTiming() {},
+		async setAvailableCodeModels() {},
+		async setCodeSettingAvailability() {},
+		async setAccountBranchPrefix() {},
+		async getSSHConfigs() {
+			return [];
+		},
+		async getPendingSSHPasswordRequests() {
+			return [];
+		},
+		async listWslDistros() {
+			return [];
+		},
+		async canStartWslSession() {
+			return false;
+		},
+		async getBusyShellPtyKeys() {
+			return [];
+		},
+		async getTerminalShells() {
+			return [{ id: 'sh', name: 'vibeOS Shell', path: '/bin/sh' }];
+		},
+		async listCliSessions() {
+			return [];
+		},
+		async listResumableCliSessions() {
+			return [];
+		},
+		async getLocalMcpServers() {
+			return [];
+		},
+		async checkGhAvailable() {
+			return { available: false };
+		},
+		async getGhAvailability() {
+			return { available: false };
+		},
+		onCodeSettingRequest: noopUnsub,
+		onSessionViewRequest: noopUnsub,
+		onSessionDirectoryChanged: noopUnsub,
+		onOnSSHPasswordRequired: noopUnsub,
+		onOnSSHPasswordRequestWithdrawn: noopUnsub,
+		onOnSSHPasswordQueueChanged: noopUnsub,
+		onFinishedOnRows: noopUnsub,
+		watchSessionDirectories: noopUnsub,
+	};
+}
+
+function createClaudeFileSystemBridge(): Record<string, unknown> {
+	return {
+		async getSystemPath(name?: string) {
+			if (name === 'desktop') return `${VIBEOS_HOME_DIR}/Desktop`;
+			if (name === 'documents') return `${VIBEOS_HOME_DIR}/Documents`;
+			if (name === 'downloads') return `${VIBEOS_HOME_DIR}/Downloads`;
+			return VIBEOS_HOME_DIR;
+		},
+		async browseFolder() {
+			return VIBEOS_HOME_DIR;
+		},
+		async browseFolders() {
+			return [VIBEOS_HOME_DIR];
+		},
+		async browseFiles() {
+			return [];
+		},
+		async listDirectory(dirPath?: string) {
+			return await listVibeosDirEntries(dirPath || VIBEOS_HOME_DIR);
+		},
+		async readLocalFile(filePath: string) {
+			const norm = normalizeVibeosPath(filePath);
+			return await fsPromises.readFile(norm, 'utf8');
+		},
+		async writeLocalFile(filePath: string, content: string) {
+			const norm = normalizeVibeosPath(filePath);
+			const slash = norm.lastIndexOf('/');
+			if (slash > 0) {
+				await fsPromises.mkdir(norm.slice(0, slash), { recursive: true }).catch(() => {});
+			}
+			await fsPromises.writeFile(norm, String(content ?? ''), 'utf8');
+			return { ok: true, path: norm };
+		},
+		async delete(targetPath: string) {
+			await fsPromises.rm(normalizeVibeosPath(targetPath), { recursive: true, force: true });
+			return true;
+		},
+		async getFolderRepositoryStanding(folderPath?: string) {
+			return {
+				path: normalizeVibeosPath(folderPath || VIBEOS_HOME_DIR),
+				isGitRepo: false,
+				exists: true,
+			};
+		},
+		async openLocalFile() {
+			return true;
+		},
+		async showInFolder() {
+			return true;
+		},
+		async savePastedFile(name: string, content: string) {
+			const norm = normalizeVibeosPath(`${VIBEOS_HOME_DIR}/${name || 'paste.txt'}`);
+			await fsPromises.writeFile(norm, String(content ?? ''), 'utf8');
+			return { path: norm };
+		},
+		async writeFileDownload(name: string, content: string) {
+			const norm = normalizeVibeosPath(`${VIBEOS_HOME_DIR}/Downloads/${name || 'download.txt'}`);
+			await fsPromises.mkdir(`${VIBEOS_HOME_DIR}/Downloads`, { recursive: true }).catch(() => {});
+			await fsPromises.writeFile(norm, String(content ?? ''), 'utf8');
+			return { path: norm };
+		},
+		async writeFileDownloadAndOpen(name: string, content: string) {
+			const norm = normalizeVibeosPath(`${VIBEOS_HOME_DIR}/Downloads/${name || 'download.txt'}`);
+			await fsPromises.mkdir(`${VIBEOS_HOME_DIR}/Downloads`, { recursive: true }).catch(() => {});
+			await fsPromises.writeFile(norm, String(content ?? ''), 'utf8');
+			return { path: norm };
+		},
+	};
+}
+
+function createClaudeGitStateBridge(): Record<string, unknown> {
+	return {
+		async getGitStateSnapshot() {
+			return { repos: {}, updatedAt: Date.now() };
+		},
+		onGitStateChanged() {
+			return () => {};
+		},
+	};
+}
+
+function createClaudeCodeBridge(): Record<string, unknown> {
+	return {
+		async checkGitAvailable() {
+			return { available: false };
+		},
+		async prepare() {
+			return { ready: true, installed: true, enabledMcpTools: [] };
+		},
+		async resolveLocalSettings() {
+			return { settings: {}, sandboxEnabled: false, strictSandboxMode: false };
+		},
+		onResolvedSettingsChanged() {
+			return () => {};
+		},
+		async getPeriodUsage() {
+			return { totalTokens: 0, totalCostUsd: 0 };
+		},
+		async setLocalSandboxEnabled() {
+			return true;
+		},
+		async setStrictSandboxMode() {
+			return true;
+		},
+	};
+}
+
+function createClaudeLocalSessionEnvBridge(): Record<string, unknown> {
+	return {
+		async getScoped(scopeKey?: string) {
+			return localCodeScopedEnvStore.get(String(scopeKey || 'default')) ?? {};
+		},
+		async saveScoped(scopeKey: string, env: Record<string, unknown>) {
+			localCodeScopedEnvStore.set(String(scopeKey || 'default'), env ?? {});
+			return true;
+		},
+		async moveIntoScopes() {
+			return true;
+		},
+	};
+}
+
+function createClaudeLocalSessionPresetsBridge(): Record<string, unknown> {
+	return {
+		async replaceAll() {
+			return true;
+		},
+	};
 }
 
 async function handleCodeSessionsApiFetch(
@@ -3132,6 +4037,12 @@ export async function launchClaudeDesktop(
 			const res = await handleClaudeDesktopApiFetch(url, withClaudeDesktopHeaders(init));
 			return res ?? jsonResponse({});
 		},
+		localSessions: createClaudeLocalSessionsBridge(),
+		localSessionEnvironment: createClaudeLocalSessionEnvBridge(),
+		localSessionPresets: createClaudeLocalSessionPresetsBridge(),
+		claudeCode: createClaudeCodeBridge(),
+		gitState: createClaudeGitStateBridge(),
+		fileSystem: createClaudeFileSystemBridge(),
 	};
 
 	if (typeof window !== 'undefined') {

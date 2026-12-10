@@ -6,7 +6,17 @@ import * as fsPromises from '../dom/fsPromises';
 import { getKernel } from '../dom/kernel';
 import { assetUrl, type DesktopAPI, type DesktopWindow } from '../dom/types';
 import { parseAsar, type AsarArchive } from './asar';
-import { puterChat, VIBEOS_DEMO_USER } from './puterAiBackend';
+import {
+	formatPuterError,
+	getCachedPuterModels,
+	listPuterModels,
+	PUTER_CURATED_MODELS,
+	PUTER_DEFAULT_MODEL,
+	puterChat,
+	resolvePuterModel,
+	VIBEOS_DEMO_USER,
+	type PuterModelInfo,
+} from './puterAiBackend';
 import { createElectronRuntime } from './runtime';
 
 const OPENCODE_VERSION = '2.5.0';
@@ -16,7 +26,7 @@ const OPENCODE_SW_PATH = '/electron-apps/opencode/app/sw.js';
 const OPENCODE_BOOT_PATH = '/electron-apps/opencode/app/boot.html';
 const OPENCODE_ICON_PATH = '/electron-apps/opencode/icon.png';
 const OPENCODE_DEFAULT_PROVIDER = 'anthropic';
-const OPENCODE_DEFAULT_MODEL = 'claude-sonnet-5-5';
+const OPENCODE_DEFAULT_MODEL = PUTER_DEFAULT_MODEL;
 
 interface OpenCodeHostBridge {
 	windowId: string;
@@ -35,6 +45,14 @@ declare global {
 	}
 }
 
+interface OpenCodeSessionModel {
+	id: string;
+	providerID: string;
+	modelID: string;
+	model?: string;
+	variant?: string;
+}
+
 interface OpenCodeSession {
 	id: string;
 	projectID: string;
@@ -43,7 +61,7 @@ interface OpenCodeSession {
 	title: string;
 	version: string;
 	time: { created: number; updated: number };
-	model?: { providerID: string; modelID: string; model?: string };
+	model?: OpenCodeSessionModel;
 	agent?: string;
 }
 
@@ -257,94 +275,130 @@ function makeId(prefix: string): string {
 	return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 }
 
-function buildProviderCatalog(): {
+const PROVIDER_DISPLAY_NAMES: Record<string, string> = {
+	anthropic: 'Anthropic (Puter Ultra)',
+	google: 'Google Gemini (Puter Ultra)',
+	openai: 'OpenAI (Puter Ultra)',
+	deepseek: 'DeepSeek (Puter Ultra)',
+};
+
+function inferProviderForModelId(modelId: string): string {
+	const lower = modelId.toLowerCase();
+	if (lower.startsWith('claude')) return 'anthropic';
+	if (lower.startsWith('gemini')) return 'google';
+	if (/^(gpt-|o1|o3|o4)/i.test(lower)) return 'openai';
+	if (lower.startsWith('deepseek')) return 'deepseek';
+	const found = getCachedPuterModels().find((m) => m.id.toLowerCase() === lower);
+	return found?.provider || OPENCODE_DEFAULT_PROVIDER;
+}
+
+function normalizeSessionModel(raw: unknown): OpenCodeSessionModel {
+	if (raw && typeof raw === 'object') {
+		const rec = raw as Record<string, unknown>;
+		const modelID = String(rec.id || rec.modelID || rec.model || OPENCODE_DEFAULT_MODEL).trim() || OPENCODE_DEFAULT_MODEL;
+		const providerID =
+			typeof rec.providerID === 'string' && rec.providerID.trim()
+				? rec.providerID.trim()
+				: inferProviderForModelId(modelID);
+		const variant = typeof rec.variant === 'string' && rec.variant.trim() ? rec.variant.trim() : undefined;
+		return {
+			id: modelID,
+			providerID,
+			modelID,
+			model: modelID,
+			...(variant ? { variant } : {}),
+		};
+	}
+	return {
+		id: OPENCODE_DEFAULT_MODEL,
+		providerID: OPENCODE_DEFAULT_PROVIDER,
+		modelID: OPENCODE_DEFAULT_MODEL,
+		model: OPENCODE_DEFAULT_MODEL,
+	};
+}
+
+function buildProviderCatalog(models: ReadonlyArray<PuterModelInfo> = getCachedPuterModels()): {
 	all: Array<Record<string, unknown>>;
 	default: Record<string, string>;
 	connected: string[];
 } {
-	const makeModel = (id: string, name: string, ctx = 200000, out = 16384) => ({
-		id,
-		modelID: id,
-		name,
-		family: id.split('-')[0] || 'general',
+	const makeModel = (m: PuterModelInfo, providerID: string) => ({
+		id: m.id,
+		modelID: m.id,
+		providerID,
+		name: m.name,
+		family: m.family || m.id.split('-')[0] || 'general',
 		release_date: '2026-11-01',
 		attachment: true,
-		reasoning: id.includes('opus') || id.includes('o3') || id.includes('pro') || id.includes('deepseek'),
+		reasoning:
+			m.id.includes('opus') ||
+			m.id.includes('o3') ||
+			m.id.includes('o4') ||
+			m.id.includes('pro') ||
+			m.id.includes('deepseek') ||
+			m.id.includes('reasoner'),
 		temperature: true,
-		tool_call: true,
+		tool_call: m.toolCalling !== false,
 		variants: [{ id: 'none', name: 'Default' }],
 		capabilities: {
-			input: ['text', 'image'],
+			input: m.vision === false ? ['text'] : ['text', 'image'],
 			output: ['text'],
-			tools: true,
+			tools: m.toolCalling !== false,
 		},
 		cost: [{ input: 0, output: 0, cache: { read: 0, write: 0 } }],
 		time: { released: Date.parse('2026-11-01') },
-		limit: { context: ctx, output: out },
+		limit: {
+			context: m.maxInputTokens || 200000,
+			output: m.maxOutputTokens || 32768,
+		},
 		status: 'active',
 	});
 
+	const providerOrder = ['anthropic', 'google', 'openai', 'deepseek'];
+	const grouped = new Map<string, Record<string, Record<string, unknown>>>();
+	const defaults: Record<string, string> = {};
+
+	const sourceModels = models.length > 0 ? models : PUTER_CURATED_MODELS;
+	for (const m of sourceModels) {
+		const providerID = (m.provider || inferProviderForModelId(m.id) || 'puter').toLowerCase();
+		let bucket = grouped.get(providerID);
+		if (!bucket) {
+			bucket = {};
+			grouped.set(providerID, bucket);
+		}
+		if (!bucket[m.id]) {
+			bucket[m.id] = makeModel(m, providerID);
+			if (!defaults[providerID]) {
+				defaults[providerID] = m.id;
+			}
+		}
+	}
+
+	if (grouped.has('anthropic') && grouped.get('anthropic')![OPENCODE_DEFAULT_MODEL]) {
+		defaults.anthropic = OPENCODE_DEFAULT_MODEL;
+	}
+
+	const sortedProviderIds = [...grouped.keys()].sort((a, b) => {
+		const ia = providerOrder.indexOf(a);
+		const ib = providerOrder.indexOf(b);
+		if (ia !== -1 && ib !== -1) return ia - ib;
+		if (ia !== -1) return -1;
+		if (ib !== -1) return 1;
+		return a.localeCompare(b);
+	});
+
+	const all = sortedProviderIds.map((id) => ({
+		id,
+		name: PROVIDER_DISPLAY_NAMES[id] || `${id.charAt(0).toUpperCase()}${id.slice(1)} (Puter Ultra)`,
+		env: [],
+		source: 'env',
+		models: grouped.get(id)!,
+	}));
+
 	return {
-		all: [
-			{
-				id: 'anthropic',
-				name: 'Anthropic (Puter Ultra)',
-				env: [],
-				source: 'env',
-				models: {
-					'claude-opus-5-5': makeModel('claude-opus-5-5', 'Claude Opus 5.5', 1000000, 128000),
-					'claude-sonnet-5-5': makeModel('claude-sonnet-5-5', 'Claude Sonnet 5.5', 1000000, 128000),
-					'claude-haiku-5-5': makeModel('claude-haiku-5-5', 'Claude Haiku 5.5', 1000000, 128000),
-					'claude-opus-5': makeModel('claude-opus-5', 'Claude Opus 5', 1000000, 128000),
-					'claude-sonnet-5': makeModel('claude-sonnet-5', 'Claude Sonnet 5', 1000000, 128000),
-					'claude-fable-5-2': makeModel('claude-fable-5-2', 'Claude Fable 5.2', 1000000, 128000),
-					'claude-fable-5-1': makeModel('claude-fable-5-1', 'Claude Fable 5.1', 1000000, 128000),
-					'claude-fable-5': makeModel('claude-fable-5', 'Claude Fable 5', 1000000, 128000),
-					'claude-opus-4-8': makeModel('claude-opus-4-8', 'Claude Opus 4.8', 1000000, 128000),
-					'claude-opus-4-7': makeModel('claude-opus-4-7', 'Claude Opus 4.7', 1000000, 128000),
-					'claude-opus-4-6': makeModel('claude-opus-4-6', 'Claude Opus 4.6', 1000000, 128000),
-					'claude-sonnet-4-6': makeModel('claude-sonnet-4-6', 'Claude Sonnet 4.6', 1000000, 128000),
-					'claude-haiku-4-5-20251001': makeModel('claude-haiku-4-5-20251001', 'Claude Haiku 4.5', 200000, 64000),
-				},
-			},
-			{
-				id: 'google',
-				name: 'Google Gemini (Puter Ultra)',
-				env: [],
-				source: 'env',
-				models: {
-					'gemini-3.8-flash': makeModel('gemini-3.8-flash', 'Gemini 3.8 Flash', 1000000, 65536),
-					'gemini-3.1-pro-preview': makeModel('gemini-3.1-pro-preview', 'Gemini 3.1 Pro Preview', 1000000, 65536),
-				},
-			},
-			{
-				id: 'deepseek',
-				name: 'DeepSeek (Puter Ultra)',
-				env: [],
-				source: 'env',
-				models: {
-					'deepseek-v4.1-flash': makeModel('deepseek-v4.1-flash', 'DeepSeek V4.1 Flash', 256000, 32768),
-				},
-			},
-			{
-				id: 'openai',
-				name: 'OpenAI (Puter Ultra)',
-				env: [],
-				source: 'env',
-				models: {
-					'gpt-4.1': makeModel('gpt-4.1', 'GPT-4.1', 1000000, 32768),
-					'gpt-4o': makeModel('gpt-4o', 'GPT-4o', 128000, 16384),
-					'o3-mini': makeModel('o3-mini', 'o3-mini', 200000, 65536),
-				},
-			},
-		],
-		default: {
-			anthropic: OPENCODE_DEFAULT_MODEL,
-			google: 'gemini-3.8-flash',
-			deepseek: 'deepseek-v4.1-flash',
-			openai: 'gpt-4.1',
-		},
-		connected: ['anthropic', 'google', 'deepseek', 'openai'],
+		all,
+		default: defaults,
+		connected: sortedProviderIds,
 	};
 }
 
@@ -393,6 +447,9 @@ function createOpenCodeServerShim(
 	const messagesBySession = new Map<string, OpenCodeMessageEntry[]>();
 	const sessionStatus = new Map<string, { type: 'idle' | 'busy' }>();
 
+	// Warm the live Puter model catalog in the background so /api/provider and /api/model include all live models.
+	void listPuterModels().catch(() => {});
+
 	// Seed an initial welcome session so the workspace opens ready to chat
 	const welcomeId = 'ses_vibeos_welcome';
 	sessions.set(welcomeId, {
@@ -403,7 +460,7 @@ function createOpenCodeServerShim(
 		title: 'vibeOS Workspace',
 		version: OPENCODE_VERSION,
 		time: { created: now, updated: now },
-		model: { providerID: OPENCODE_DEFAULT_PROVIDER, modelID: OPENCODE_DEFAULT_MODEL, model: OPENCODE_DEFAULT_MODEL },
+		model: normalizeSessionModel({ providerID: OPENCODE_DEFAULT_PROVIDER, id: OPENCODE_DEFAULT_MODEL }),
 		agent: 'build',
 	});
 	messagesBySession.set(welcomeId, []);
@@ -429,8 +486,13 @@ function createOpenCodeServerShim(
 			if (init?.body) {
 				const text = typeof init.body === 'string' ? init.body : await new Response(init.body).text();
 				if (text.trim()) return JSON.parse(text) as Record<string, unknown>;
-			} else if (rawInput instanceof Request) {
-				const text = await rawInput.clone().text();
+			} else if (
+				rawInput &&
+				typeof rawInput === 'object' &&
+				'clone' in rawInput &&
+				typeof (rawInput as Request).clone === 'function'
+			) {
+				const text = await (rawInput as Request).clone().text();
 				if (text.trim()) return JSON.parse(text) as Record<string, unknown>;
 			}
 		} catch {
@@ -464,7 +526,11 @@ function createOpenCodeServerShim(
 		return results;
 	};
 
-	const handlePrompt = async (sessionID: string, body: Record<string, unknown>): Promise<Response> => {
+	const handlePrompt = async (
+		sessionID: string,
+		body: Record<string, unknown>,
+		returnStatus: 200 | 204 = 200
+	): Promise<Response> => {
 		let session = sessions.get(sessionID);
 		if (!session) {
 			const created = Date.now();
@@ -476,16 +542,28 @@ function createOpenCodeServerShim(
 				title: String(body.text || 'New session').slice(0, 48),
 				version: OPENCODE_VERSION,
 				time: { created, updated: created },
-				model: { providerID: OPENCODE_DEFAULT_PROVIDER, modelID: OPENCODE_DEFAULT_MODEL, model: OPENCODE_DEFAULT_MODEL },
+				model: normalizeSessionModel({ providerID: OPENCODE_DEFAULT_PROVIDER, id: OPENCODE_DEFAULT_MODEL }),
 				agent: 'build',
 			};
 			sessions.set(sessionID, session);
 			messagesBySession.set(sessionID, []);
 		}
 
+		// Sync model/agent from prompt metadata if provided.
+		const metadata = body.metadata && typeof body.metadata === 'object' ? (body.metadata as Record<string, unknown>) : null;
+		if (metadata?.model && typeof metadata.model === 'object') {
+			session.model = normalizeSessionModel(metadata.model);
+		}
+		if (typeof metadata?.agent === 'string' && metadata.agent.trim()) {
+			session.agent = metadata.agent.trim();
+		}
+
+		const activeModelId = session.model?.id || session.model?.modelID || OPENCODE_DEFAULT_MODEL;
+		const activeProviderId = session.model?.providerID || inferProviderForModelId(activeModelId);
+
 		const promptText = String(body.text ?? '').trim();
 		const ts = Date.now();
-		const userMsgId = makeId('msg');
+		const userMsgId = typeof body.id === 'string' && body.id.trim() ? body.id.trim() : makeId('msg');
 		const userPartId = makeId('prt');
 		const userEntry: OpenCodeMessageEntry = {
 			info: {
@@ -494,8 +572,8 @@ function createOpenCodeServerShim(
 				role: 'user',
 				time: { created: ts },
 				agent: session.agent || 'build',
-				modelID: session.model?.modelID || OPENCODE_DEFAULT_MODEL,
-				providerID: session.model?.providerID || OPENCODE_DEFAULT_PROVIDER,
+				modelID: activeModelId,
+				providerID: activeProviderId,
 			},
 			parts: [
 				{
@@ -527,8 +605,8 @@ function createOpenCodeServerShim(
 				parentID: userMsgId,
 				time: { created: ts + 1 },
 				agent: session.agent || 'build',
-				modelID: session.model?.modelID || OPENCODE_DEFAULT_MODEL,
-				providerID: session.model?.providerID || OPENCODE_DEFAULT_PROVIDER,
+				modelID: activeModelId,
+				providerID: activeProviderId,
 				path: { cwd: workspaceDir, root: workspaceDir },
 				cost: 0,
 				tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
@@ -547,12 +625,12 @@ function createOpenCodeServerShim(
 		list.push(asstEntry);
 
 		sessionStatus.set(sessionID, { type: 'busy' });
-		broadcastEvent('session.updated', { info: session });
+		broadcastEvent('session.updated', { sessionID, info: session });
 		broadcastEvent('session.status', { sessionID, status: { type: 'busy' } });
-		broadcastEvent('message.updated', { info: userEntry.info });
-		broadcastEvent('message.part.updated', { part: userEntry.parts[0] });
-		broadcastEvent('message.updated', { info: asstEntry.info });
-		broadcastEvent('message.part.updated', { part: asstEntry.parts[0] });
+		broadcastEvent('message.updated', { sessionID, info: userEntry.info });
+		broadcastEvent('message.part.updated', { sessionID, part: userEntry.parts[0], time: ts });
+		broadcastEvent('message.updated', { sessionID, info: asstEntry.info });
+		broadcastEvent('message.part.updated', { sessionID, part: asstEntry.parts[0], time: ts + 1 });
 
 		// Stream assistant response asynchronously via Puter AI backend
 		void (async () => {
@@ -573,7 +651,7 @@ function createOpenCodeServerShim(
 					content: entry.parts.map((p) => p.text).join('\n'),
 				}));
 
-				const model = session?.model?.modelID || OPENCODE_DEFAULT_MODEL;
+				const model = resolvePuterModel(activeModelId);
 				let accumulated = '';
 				const full = await puterChat([{ role: 'system', content: systemMsg }, ...history], {
 					model,
@@ -581,29 +659,46 @@ function createOpenCodeServerShim(
 					onChunk: (delta) => {
 						accumulated += delta;
 						asstEntry.parts[0].text = accumulated;
-						broadcastEvent('message.part.updated', { part: asstEntry.parts[0], delta });
+						broadcastEvent('message.part.updated', {
+							sessionID,
+							part: asstEntry.parts[0],
+							delta,
+							time: Date.now(),
+						});
 					},
 				});
 
 				if (!accumulated && full) {
 					asstEntry.parts[0].text = full;
-					broadcastEvent('message.part.updated', { part: asstEntry.parts[0], delta: full });
+					broadcastEvent('message.part.updated', {
+						sessionID,
+						part: asstEntry.parts[0],
+						delta: full,
+						time: Date.now(),
+					});
 				}
 			} catch (err) {
-				const errText = err instanceof Error ? err.message : String(err);
+				const errText = formatPuterError(err);
 				asstEntry.parts[0].text = `OpenCode AI backend error: ${errText}`;
-				broadcastEvent('message.part.updated', { part: asstEntry.parts[0] });
+				broadcastEvent('message.part.updated', {
+					sessionID,
+					part: asstEntry.parts[0],
+					time: Date.now(),
+				});
 			} finally {
 				const doneAt = Date.now();
 				asstEntry.info.time.completed = doneAt;
 				asstEntry.parts[0].time = { start: ts + 1, end: doneAt };
 				sessionStatus.set(sessionID, { type: 'idle' });
-				broadcastEvent('message.updated', { info: asstEntry.info });
-				broadcastEvent('message.part.updated', { part: asstEntry.parts[0] });
+				broadcastEvent('message.updated', { sessionID, info: asstEntry.info });
+				broadcastEvent('message.part.updated', { sessionID, part: asstEntry.parts[0], time: doneAt });
 				broadcastEvent('session.status', { sessionID, status: { type: 'idle' } });
 			}
 		})();
 
+		if (returnStatus === 204) {
+			return new Response(null, { status: 204 });
+		}
 		return jsonResponse({ data: userEntry });
 	};
 
@@ -615,7 +710,15 @@ function createOpenCodeServerShim(
 		const url = new URL(apiPathWithQuery, 'http://opencode.local');
 		const rawPath = url.pathname;
 		const path = rawPath.startsWith('/api/') ? rawPath : `/api${rawPath.startsWith('/') ? rawPath : `/${rawPath}`}`;
-		const method = (init?.method || (rawInput instanceof Request ? rawInput.method : 'GET')).toUpperCase();
+		const rawMethod =
+			init?.method ||
+			(rawInput &&
+			typeof rawInput === 'object' &&
+			'method' in rawInput &&
+			typeof (rawInput as { method?: unknown }).method === 'string'
+				? (rawInput as { method: string }).method
+				: 'GET');
+		const method = rawMethod.toUpperCase();
 		const loc = { directory: workspaceDir };
 
 		// SSE event stream (/event, /api/event, /global/event)
@@ -652,7 +755,7 @@ function createOpenCodeServerShim(
 			});
 		}
 
-		if (path === '/api/location' || path === '/api/path') {
+		if (path === '/api/location' || path === '/api/location/reload' || path === '/api/path') {
 			if (method === 'POST') return new Response(null, { status: 204 });
 			return jsonResponse({
 				directory: workspaceDir,
@@ -678,7 +781,7 @@ function createOpenCodeServerShim(
 		}
 
 		if (path === '/api/provider' || path.startsWith('/api/provider/')) {
-			const catalog = buildProviderCatalog();
+			const catalog = buildProviderCatalog(getCachedPuterModels());
 			if (path === '/api/provider') {
 				return jsonResponse({
 					...catalog,
@@ -692,7 +795,7 @@ function createOpenCodeServerShim(
 		}
 
 		if (path === '/api/model' || path === '/api/model/default') {
-			const catalog = buildProviderCatalog();
+			const catalog = buildProviderCatalog(getCachedPuterModels());
 			const flatModels = catalog.all.flatMap((p) =>
 				Object.values((p.models ?? {}) as Record<string, Record<string, unknown>>).map((m) => ({
 					...m,
@@ -703,7 +806,11 @@ function createOpenCodeServerShim(
 			if (path === '/api/model/default') {
 				return jsonResponse({
 					location: loc,
-					data: { providerID: OPENCODE_DEFAULT_PROVIDER, modelID: OPENCODE_DEFAULT_MODEL },
+					data: {
+						id: OPENCODE_DEFAULT_MODEL,
+						providerID: OPENCODE_DEFAULT_PROVIDER,
+						modelID: OPENCODE_DEFAULT_MODEL,
+					},
 				});
 			}
 			return jsonResponse({
@@ -788,25 +895,39 @@ function createOpenCodeServerShim(
 				title: typeof body.title === 'string' && body.title ? body.title : 'New session',
 				version: OPENCODE_VERSION,
 				time: { created, updated: created },
-				model: (body.model as OpenCodeSession['model']) || {
-					providerID: OPENCODE_DEFAULT_PROVIDER,
-					modelID: OPENCODE_DEFAULT_MODEL,
-					model: OPENCODE_DEFAULT_MODEL,
-				},
+				model: normalizeSessionModel(body.model),
 				agent: typeof body.agent === 'string' ? body.agent : 'build',
 			};
 			sessions.set(id, next);
 			messagesBySession.set(id, []);
 			sessionStatus.set(id, { type: 'idle' });
-			broadcastEvent('session.updated', { info: next });
+			broadcastEvent('session.updated', { sessionID: id, info: next });
 			return jsonResponse({ data: next });
+		}
+
+		const sesPromptAsyncMatch = /^\/api\/session\/([^/]+)\/prompt_async$/.exec(path);
+		if (sesPromptAsyncMatch && method === 'POST') {
+			const sessionID = decodeURIComponent(sesPromptAsyncMatch[1]);
+			const body = await readJsonBody(init, rawInput);
+			return await handlePrompt(sessionID, body, 204);
 		}
 
 		const sesPromptMatch = /^\/api\/session\/([^/]+)\/prompt$/.exec(path);
 		if (sesPromptMatch && method === 'POST') {
 			const sessionID = decodeURIComponent(sesPromptMatch[1]);
 			const body = await readJsonBody(init, rawInput);
-			return await handlePrompt(sessionID, body);
+			return await handlePrompt(sessionID, body, 200);
+		}
+
+		const sesCommandMatch = /^\/api\/session\/([^/]+)\/command$/.exec(path);
+		if (sesCommandMatch && method === 'POST') {
+			const sessionID = decodeURIComponent(sesCommandMatch[1]);
+			const body = await readJsonBody(init, rawInput);
+			const cmdText = String(body.text ?? body.name ?? '').trim();
+			if (cmdText) {
+				return await handlePrompt(sessionID, { ...body, text: cmdText }, 204);
+			}
+			return new Response(null, { status: 204 });
 		}
 
 		const sesMsgMatch = /^\/api\/session\/([^/]+)\/message$/.exec(path);
@@ -817,15 +938,59 @@ function createOpenCodeServerShim(
 
 		const sesShellMatch = /^\/api\/session\/([^/]+)\/shell$/.exec(path);
 		if (sesShellMatch && method === 'POST') {
+			const sessionID = decodeURIComponent(sesShellMatch[1]);
 			const body = await readJsonBody(init, rawInput);
-			const cmd = String(body.command ?? body.text ?? '');
-			try {
-				const kernel = await getKernel();
-				const res = await kernel.exec(cmd, { cwd: workspaceDir });
-				return jsonResponse({ exitCode: res.exitCode, stdout: res.stdout, stderr: res.stderr });
-			} catch (err) {
-				return jsonResponse({ exitCode: 1, stdout: '', stderr: String(err) });
+			const cmd = String(body.command ?? body.text ?? '').trim();
+			if (cmd) {
+				void (async () => {
+					try {
+						const hostBridge = (
+							window as unknown as {
+								__vibeosIdeHostBridge?: {
+									execCommand?: (
+										command: string,
+										cwd?: string
+									) => Promise<{ stdout: string; stderr: string; exitCode: number }>;
+								};
+							}
+						).__vibeosIdeHostBridge;
+						const res = hostBridge?.execCommand
+							? await hostBridge.execCommand(cmd, workspaceDir)
+							: await (await getKernel()).exec(cmd, { cwd: workspaceDir });
+						const output = [res.stdout, res.stderr].filter(Boolean).join('\n').trim();
+						const ts = Date.now();
+						const msgId = makeId('msg');
+						const partId = makeId('prt');
+						const entry: OpenCodeMessageEntry = {
+							info: {
+								id: msgId,
+								sessionID,
+								role: 'assistant',
+								time: { created: ts, completed: ts },
+								path: { cwd: workspaceDir, root: workspaceDir },
+							},
+							parts: [
+								{
+									id: partId,
+									sessionID,
+									messageID: msgId,
+									type: 'text',
+									text: `\`\`\`sh\n$ ${cmd}\n${output || `(exit ${res.exitCode})`}\n\`\`\``,
+									time: { start: ts, end: ts },
+								},
+							],
+						};
+						const list = messagesBySession.get(sessionID) ?? [];
+						list.push(entry);
+						messagesBySession.set(sessionID, list);
+						broadcastEvent('message.updated', { sessionID, info: entry.info });
+						broadcastEvent('message.part.updated', { sessionID, part: entry.parts[0], time: ts });
+					} catch {
+						// Ignore shell errors in background execution.
+					}
+				})();
 			}
+			return new Response(null, { status: 204 });
 		}
 
 		const sesInboxMatch = /^\/api\/session\/([^/]+)\/(inbox|diff|form)$/.exec(path);
@@ -844,9 +1009,11 @@ function createOpenCodeServerShim(
 			const body = await readJsonBody(init, rawInput);
 			const s = sessions.get(sessionID);
 			if (s && typeof body.agent === 'string') {
+				const previous = s.agent;
 				s.agent = body.agent;
 				s.time.updated = Date.now();
-				broadcastEvent('session.updated', { info: s });
+				broadcastEvent('session.agent.selected', { sessionID, agent: s.agent, previous });
+				broadcastEvent('session.updated', { sessionID, info: s });
 			}
 			return new Response(null, { status: 204 });
 		}
@@ -857,9 +1024,11 @@ function createOpenCodeServerShim(
 			const body = await readJsonBody(init, rawInput);
 			const s = sessions.get(sessionID);
 			if (s && body.model && typeof body.model === 'object') {
-				s.model = body.model as OpenCodeSession['model'];
+				const previous = s.model;
+				s.model = normalizeSessionModel(body.model);
 				s.time.updated = Date.now();
-				broadcastEvent('session.updated', { info: s });
+				broadcastEvent('session.model.selected', { sessionID, model: s.model, previous });
+				broadcastEvent('session.updated', { sessionID, info: s });
 			}
 			return new Response(null, { status: 204 });
 		}
@@ -877,7 +1046,7 @@ function createOpenCodeServerShim(
 					const body = await readJsonBody(init, rawInput);
 					if (typeof body.title === 'string') s.title = body.title;
 					s.time.updated = Date.now();
-					broadcastEvent('session.updated', { info: s });
+					broadcastEvent('session.updated', { sessionID, info: s });
 					return new Response(null, { status: 204 });
 				}
 				return jsonResponse({ error: 'Not found' }, 404);
@@ -888,6 +1057,29 @@ function createOpenCodeServerShim(
 				sessionStatus.delete(sessionID);
 				return new Response(null, { status: 204 });
 			}
+		}
+
+		// Endpoints that OpenCode v2.5.0 expects HTTP 204 No Content for.
+		if (
+			(method === 'POST' &&
+				(/^\/api\/session\/[^/]+\/(move|view|background|revert\/commit|abort)$/.test(path) ||
+					/^\/api\/session\/[^/]+\/(form|permission)\/[^/]+\/reply$/.test(path) ||
+					/^\/api\/experimental\/session\/[^/]+\/(skill|wait)$/.test(path) ||
+					/^\/api\/experimental\/(fs\/watch|space\/(subscribe|unsubscribe|reset)|persistent-pty\/shutdown|integration\/wellknown|job\/[^/]+\/cancel|mcp\/[^/]+\/(connect|disconnect))$/.test(
+						path
+					) ||
+					/^\/api\/(plugin\/update|worktree\/refresh|vcs\/init|credential\/[^/]+\/activate|integration\/[^/]+\/connect\/.+)$/.test(
+						path
+					))) ||
+			(method === 'PUT' &&
+				(/^\/api\/session\/[^/]+\/environment$/.test(path) ||
+					/^\/api\/experimental\/(session\/[^/]+\/instructions\/entries\/[^/]+|mcp\/[^/]+)$/.test(path))) ||
+			(method === 'PATCH' &&
+				(/^\/api\/session\/[^/]+\/inbox\/[^/]+$/.test(path) ||
+					/^\/api\/(experimental\/config|credential\/[^/]+)$/.test(path))) ||
+			method === 'DELETE'
+		) {
+			return new Response(null, { status: 204 });
 		}
 
 		// File & search endpoints backed by live vibeOS OPFS filesystem

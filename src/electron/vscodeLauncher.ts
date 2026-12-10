@@ -16,6 +16,7 @@ import { registerPtyBackend, type IPty, type IPtySpawnOptions } from './nativeMo
 import { createVscodePtyHostHandler } from './ptyHost';
 import { registerUtilityProcessHandler } from './runtime';
 import {
+	formatPuterError,
 	handlePuterApiFetch,
 	installPuterFetchInterceptor,
 	listPuterModels,
@@ -897,7 +898,7 @@ function registerVscodeWorkbenchPuterHook(): void {
 								finished = true;
 								notifyNext?.();
 								notifyNext = null;
-								rejectDone?.(err);
+								rejectDone?.(new Error(formatPuterError(err)));
 							});
 
 						const stream = (async function* () {
@@ -928,8 +929,7 @@ function registerVscodeWorkbenchPuterHook(): void {
 				void listPuterModels()
 					.then((live) => {
 						if (live.length > currentModels.length) {
-							// Curated and direct first-party models are ordered first; cap total so the picker stays fast.
-							currentModels = live.slice(0, 100);
+							currentModels = live;
 							for (const fn of [...listeners]) {
 								try {
 									fn();
@@ -1067,7 +1067,7 @@ function registerVscodeWorkbenchPuterHook(): void {
 								}
 								return { metadata: { model: modelId } };
 							} catch (err) {
-								const msg = err instanceof Error ? err.message : String(err);
+								const msg = formatPuterError(err);
 								console.warn(`[vibeos/vscode-ai] Puter chat error (${modelId}):`, err);
 								progress([
 									{

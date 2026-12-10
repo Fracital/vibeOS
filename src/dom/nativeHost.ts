@@ -805,10 +805,11 @@ const openCommand = (kernel: VibeKernel, name: string) => async ({ args, cwd }: 
 			return name + ': ' + argv[0] + ': ' + errorText(error) + '\n';
 		}
 	};
-	const web = async (url: string): Promise<string | null> => {
+	const web = async (url?: string): Promise<string | null> => {
 		const apps = appsApi();
 		if (!apps) return name + ': no web browser: the vibeOS application registry (window.vibeosApps) is not installed\n';
-		return (await apps.launch('xfce-open', ['--launch', 'WebBrowser', url])) ? null : name + ': the web browser did not start\n';
+		const argv = url ? ['--launch', 'WebBrowser', url] : ['--launch', 'WebBrowser'];
+		return (await apps.launch('xfce-open', argv)) ? null : name + ': the web browser did not start\n';
 	};
 	const errors: string[] = [];
 	if (launch !== null) {
@@ -824,7 +825,7 @@ const openCommand = (kernel: VibeKernel, name: string) => async ({ args, cwd }: 
 			error = await run(argv);
 		}
 		else if (type === 'filemanager') error = await run(['thunar', ...(rest.length ? rest.map(commandlineArg) : [absolute(directory)])]);
-		else if (type === 'webbrowser') error = await web(rest[0] ?? 'about:blank');
+		else if (type === 'webbrowser') error = await web(rest[0]);
 		else error = name + ': no preferred application for "' + launch + '"\n';
 		if (error) errors.push(error);
 	} else {

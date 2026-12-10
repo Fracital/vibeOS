@@ -333,6 +333,13 @@ export class X86HleKernel {
 	private readonly callbacks: X86HleKernelCallbacks;
 	private readonly timers = new Map<string, RegisteredTimer>();
 	private lastRenderedTreeVersion = -1;
+	private suspendedGuiThread: {
+		thread: ManagedThread;
+		regs: Uint32Array;
+		eip: number;
+		eflags: number;
+		fsBase: number;
+	} | null = null;
 	// Serializes top-level CPU work (runFrame, runLoaded, host-triggered WndProc
 	// calls) so re-entrant callbacks like onWindowTreeUpdate -> resizePrimaryWindow
 	// or async DOM events never interleave on the shared X86Cpu instance.
@@ -724,6 +731,10 @@ export class X86HleKernel {
 			}
 		}
 
+		if (this.suspendedGuiThread && !this.win32.waitingForMessage) {
+			await this.pumpSuspendedGuiThread(maxInstructions, deadline);
+		}
+
 		while (
 			!this.cpu.halted &&
 			!this.win32.exited &&
@@ -761,8 +772,9 @@ export class X86HleKernel {
 
 		const dirtyWindows: number[] = [];
 		for (const win of this.win32.getAllWindows()) {
-			if (win.dirty) {
+			if (win.dirty || win.surface.dirty) {
 				win.dirty = false;
+				win.surface.dirty = false;
 				dirtyWindows.push(win.hwnd);
 				if (this.callbacks.onFramebufferUpdate) {
 					this.callbacks.onFramebufferUpdate(win.hwnd, win.width, win.height, win.framebuffer);
@@ -938,12 +950,15 @@ export class X86HleKernel {
 		this.cpu.eip = thread.startAddr;
 
 		this.win32.callbackDepth++;
+		const prevInThread = this.win32.inCooperativeThread;
+		this.win32.inCooperativeThread = true;
 		let guard = 0;
 		try {
 			while (
 				!this.cpu.halted &&
 				!thread.terminated &&
 				!this.win32.exited &&
+				!this.win32.waitingForMessage &&
 				this.cpu.eip !== WNDPROC_RETURN_SENTINEL &&
 				guard < 1_000_000
 			) {
@@ -962,17 +977,102 @@ export class X86HleKernel {
 					break;
 				}
 			}
+			if (this.win32.waitingForMessage && !thread.terminated && !this.win32.exited) {
+				this.suspendedGuiThread = {
+					thread,
+					regs: new Uint32Array(this.cpu.regs),
+					eip: this.cpu.eip,
+					eflags: this.cpu.eflags,
+					fsBase: this.cpu.fsBase,
+				};
+			}
 		} finally {
+			this.win32.inCooperativeThread = prevInThread;
 			this.win32.callbackDepth--;
 		}
 
-		const retVal = thread.terminated ? thread.exitCode : (this.cpu.eax >>> 0);
+		const retVal = this.suspendedGuiThread?.thread === thread
+			? 259 /* STILL_ACTIVE */
+			: thread.terminated
+				? thread.exitCode
+				: (this.cpu.eax >>> 0);
 		this.cpu.regs.set(savedRegs);
 		this.cpu.eip = savedEip;
 		this.cpu.eflags = savedEflags;
 		this.cpu.fsBase = savedFsBase;
 		this.cpu.halted = savedHalted || this.win32.exited;
 		return retVal;
+	}
+
+	private async pumpSuspendedGuiThread(maxInstructions: number, deadline: number): Promise<void> {
+		const state = this.suspendedGuiThread;
+		if (!state) return;
+
+		const savedRegs = new Uint32Array(this.cpu.regs);
+		const savedEip = this.cpu.eip;
+		const savedEflags = this.cpu.eflags;
+		const savedFsBase = this.cpu.fsBase;
+		const savedHalted = this.cpu.halted;
+
+		this.cpu.regs.set(state.regs);
+		this.cpu.eip = state.eip;
+		this.cpu.eflags = state.eflags;
+		this.cpu.fsBase = state.fsBase;
+		this.cpu.halted = false;
+
+		this.win32.callbackDepth++;
+		const prevInThread = this.win32.inCooperativeThread;
+		this.win32.inCooperativeThread = true;
+		let steps = 0;
+		try {
+			while (
+				!this.cpu.halted &&
+				!state.thread.terminated &&
+				!this.win32.exited &&
+				!this.win32.waitingForMessage &&
+				this.cpu.eip !== WNDPROC_RETURN_SENTINEL &&
+				steps < maxInstructions
+			) {
+				if ((steps & 0x1fff) === 0 && steps > 0 && performance.now() >= deadline) {
+					break;
+				}
+				steps++;
+				if (this.mem.isHleThunk(this.cpu.eip)) {
+					await this.win32.dispatch(this.cpu, this.cpu.eip);
+					continue;
+				}
+				if (this.jit && this.jit.tryExecute(this.cpu)) {
+					continue;
+				}
+				const res = this.cpu.step();
+				if (res.kind === 'hle') {
+					await this.win32.dispatch(this.cpu, res.thunkAddr);
+				} else if (res.kind === 'int3' || res.kind === 'halted') {
+					break;
+				}
+			}
+
+			if (this.cpu.eip === WNDPROC_RETURN_SENTINEL || state.thread.terminated || this.win32.exited) {
+				if (!state.thread.terminated) {
+					this.threads.exitThread(state.thread.tid, this.cpu.eax >>> 0);
+				}
+				this.suspendedGuiThread = null;
+			} else {
+				state.regs.set(this.cpu.regs);
+				state.eip = this.cpu.eip;
+				state.eflags = this.cpu.eflags;
+				state.fsBase = this.cpu.fsBase;
+				this.win32.waitingForMessage = true;
+			}
+		} finally {
+			this.win32.inCooperativeThread = prevInThread;
+			this.win32.callbackDepth--;
+			this.cpu.regs.set(savedRegs);
+			this.cpu.eip = savedEip;
+			this.cpu.eflags = savedEflags;
+			this.cpu.fsBase = savedFsBase;
+			this.cpu.halted = savedHalted || this.win32.exited;
+		}
 	}
 
 	injectKeyEvent(hwnd: number, kind: 'down' | 'up' | 'char', keyCode: number, lParam = 0): void {
