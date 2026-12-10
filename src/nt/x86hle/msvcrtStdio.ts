@@ -51,7 +51,7 @@ export interface MsvcrtStdioOptions {
 	onStdout?: (text: string) => void;
 	onStderr?: (text: string) => void;
 	onExit?: (code: number) => void;
-	onHleThunk?: (thunkAddr: number) => void;
+	onHleThunk?: (thunkAddr: number) => Promise<void> | void;
 }
 
 const textEncoder = new TextEncoder();
@@ -154,7 +154,7 @@ export class MsvcrtStdio {
 	private readonly onStdout: (text: string) => void;
 	private readonly onStderr: (text: string) => void;
 	private readonly onExit: (code: number) => void;
-	private onHleThunk?: (thunkAddr: number) => void;
+	private onHleThunk?: (thunkAddr: number) => Promise<void> | void;
 
 	private readonly streamsByPtr = new Map<number, MsvcrtFileStream>();
 	private readonly streamsByFd = new Map<number, MsvcrtFileStream>();
@@ -169,6 +169,10 @@ export class MsvcrtStdio {
 	private initenvAddr = 0;
 	private environAddr = 0;
 	private acmdlnAddr = 0;
+	private wcmdlnAddr = 0;
+	private wargvAddr = 0;
+	private mbctypeAddr = 0;
+	private hugeAddr = 0;
 	private argcAddr = 0;
 	private argvAddr = 0;
 	private lconvAddr = 0;
@@ -200,7 +204,7 @@ export class MsvcrtStdio {
 		this.onHleThunk = options.onHleThunk;
 	}
 
-	setHleThunkCallback(cb: (thunkAddr: number) => void): void {
+	setHleThunkCallback(cb: (thunkAddr: number) => Promise<void> | void): void {
 		this.onHleThunk = cb;
 	}
 
@@ -314,6 +318,15 @@ export class MsvcrtStdio {
 		return this.acmdlnAddr;
 	}
 
+	private ensureWcmdln(): number {
+		if (this.wcmdlnAddr === 0) {
+			this.wcmdlnAddr = this.mem.heapAlloc(4, true);
+			const strPtr = this.mem.allocStaticStringW(this.getCommandLine());
+			this.mem.writeU32(this.wcmdlnAddr, strPtr);
+		}
+		return this.wcmdlnAddr;
+	}
+
 	private ensurePctype(): number {
 		if (this.pctypePtrAddr === 0) {
 			this.pctypeTableAddr = this.mem.heapAlloc(257 * 2, true);
@@ -385,14 +398,29 @@ export class MsvcrtStdio {
 				return this.ensureEnviron();
 			case '_acmdln':
 				return this.ensureAcmdln();
+			case '_wcmdln':
+				return this.ensureWcmdln();
 			case '_pctype':
+			case '_pwctype':
 				return this.ensurePctype();
+			case '_mbctype':
+				if (this.mbctypeAddr === 0) this.mbctypeAddr = this.mem.heapAlloc(257, true);
+				return this.mbctypeAddr;
 			case '__argc':
 				if (this.argcAddr === 0) this.argcAddr = this.mem.heapAlloc(4, true);
 				return this.argcAddr;
 			case '__argv':
 				if (this.argvAddr === 0) this.argvAddr = this.mem.heapAlloc(4, true);
 				return this.argvAddr;
+			case '__wargv':
+				if (this.wargvAddr === 0) this.wargvAddr = this.mem.heapAlloc(4, true);
+				return this.wargvAddr;
+			case '_HUGE':
+				if (this.hugeAddr === 0) {
+					this.hugeAddr = this.mem.heapAlloc(8, true);
+					this.mem.writeF64(this.hugeAddr, Number.POSITIVE_INFINITY);
+				}
+				return this.hugeAddr;
 			case '_sys_nerr':
 				if (this.sysNerrAddr === 0) {
 					this.sysNerrAddr = this.mem.heapAlloc(4, true);
@@ -1077,6 +1105,41 @@ export class MsvcrtStdio {
 				return true;
 			}
 
+			case '__p___argc': {
+				this.returnCdecl(cpu, this.getDataExportAddress('__argc')!);
+				return true;
+			}
+
+			case '__p___argv': {
+				this.returnCdecl(cpu, this.getDataExportAddress('__argv')!);
+				return true;
+			}
+
+			case '__p___wargv': {
+				this.returnCdecl(cpu, this.getDataExportAddress('__wargv')!);
+				return true;
+			}
+
+			case '__p__acmdln': {
+				this.returnCdecl(cpu, this.ensureAcmdln());
+				return true;
+			}
+
+			case '__p__wcmdln': {
+				this.returnCdecl(cpu, this.ensureWcmdln());
+				return true;
+			}
+
+			case '__p___initenv': {
+				this.returnCdecl(cpu, this.ensureInitenv());
+				return true;
+			}
+
+			case '__p__environ': {
+				this.returnCdecl(cpu, this.ensureEnviron());
+				return true;
+			}
+
 			case '__p___mb_cur_max':
 			case '___mb_cur_max_func': {
 				this.returnCdecl(cpu, fn === '___mb_cur_max_func' ? 1 : this.ensureMbCurMax());
@@ -1112,7 +1175,7 @@ export class MsvcrtStdio {
 					for (let p = startPtr; p < endPtr; p = (p + 4) >>> 0) {
 						const fnPtr = this.mem.readU32(p);
 						if (fnPtr !== 0 && fnPtr < this.mem.byteLength) {
-							cpu.callGuestCdecl(fnPtr, [], this.onHleThunk);
+							await cpu.callGuestCdeclAsync(fnPtr, [], this.onHleThunk);
 						}
 					}
 				}
@@ -1143,16 +1206,132 @@ export class MsvcrtStdio {
 				if (pArgv !== 0) this.mem.writeU32(pArgv, argv >>> 0);
 				if (pEnv !== 0) this.mem.writeU32(pEnv, envp >>> 0);
 				if (this.argcAddr !== 0) this.mem.writeU32(this.argcAddr, argList.length >>> 0);
-				if (this.argvAddr !== 0) this.mem.writeU32(this.argvAddr, argv >>> 0);
+				if (isWide) {
+					if (this.wargvAddr !== 0) this.mem.writeU32(this.wargvAddr, argv >>> 0);
+				} else {
+					if (this.argvAddr !== 0) this.mem.writeU32(this.argvAddr, argv >>> 0);
+				}
+				this.returnCdecl(cpu, 0);
+				return true;
+			}
+
+			case '_CIacos':
+			case '_CIasin':
+			case '_CIatan':
+			case '_CIcos':
+			case '_CIsin':
+			case '_CItan':
+			case '_CIexp':
+			case '_CIlog':
+			case '_CIlog10':
+			case '_CIsqrt': {
+				const x = cpu.fpuPop();
+				let r = 0;
+				if (fn === '_CIacos') r = Math.acos(x);
+				else if (fn === '_CIasin') r = Math.asin(x);
+				else if (fn === '_CIatan') r = Math.atan(x);
+				else if (fn === '_CIcos') r = Math.cos(x);
+				else if (fn === '_CIsin') r = Math.sin(x);
+				else if (fn === '_CItan') r = Math.tan(x);
+				else if (fn === '_CIexp') r = Math.exp(x);
+				else if (fn === '_CIlog') r = Math.log(x);
+				else if (fn === '_CIlog10') r = Math.log10(x);
+				else if (fn === '_CIsqrt') r = Math.sqrt(x);
+				cpu.fpuPush(r);
+				this.returnCdecl(cpu, 0);
+				return true;
+			}
+
+			case '_CIpow':
+			case '_CIatan2':
+			case '_CIfmod': {
+				const st0 = cpu.fpuPop();
+				const st1 = cpu.fpuPop();
+				const r = fn === '_CIpow' ? Math.pow(st1, st0) : fn === '_CIatan2' ? Math.atan2(st1, st0) : st1 % st0;
+				cpu.fpuPush(r);
+				this.returnCdecl(cpu, 0);
+				return true;
+			}
+
+			case 'floor':
+			case 'ceil':
+			case 'fabs':
+			case 'sqrt':
+			case 'sin':
+			case 'cos':
+			case 'tan':
+			case 'log':
+			case 'log10':
+			case 'exp': {
+				const x = this.mem.readF64((cpu.esp + 4) >>> 0);
+				let r = 0;
+				if (fn === 'floor') r = Math.floor(x);
+				else if (fn === 'ceil') r = Math.ceil(x);
+				else if (fn === 'fabs') r = Math.abs(x);
+				else if (fn === 'sqrt') r = Math.sqrt(x);
+				else if (fn === 'sin') r = Math.sin(x);
+				else if (fn === 'cos') r = Math.cos(x);
+				else if (fn === 'tan') r = Math.tan(x);
+				else if (fn === 'log') r = Math.log(x);
+				else if (fn === 'log10') r = Math.log10(x);
+				else if (fn === 'exp') r = Math.exp(x);
+				cpu.fpuPush(r);
+				this.returnCdecl(cpu, 0);
+				return true;
+			}
+
+			case 'atan2':
+			case 'pow':
+			case 'fmod': {
+				const a = this.mem.readF64((cpu.esp + 4) >>> 0);
+				const b = this.mem.readF64((cpu.esp + 12) >>> 0);
+				const r = fn === 'atan2' ? Math.atan2(a, b) : fn === 'pow' ? Math.pow(a, b) : a % b;
+				cpu.fpuPush(r);
+				this.returnCdecl(cpu, 0);
+				return true;
+			}
+
+			case 'modf': {
+				const x = this.mem.readF64((cpu.esp + 4) >>> 0);
+				const iptr = this.mem.readU32((cpu.esp + 12) >>> 0);
+				const intPart = Math.trunc(x);
+				if (iptr !== 0) this.mem.writeF64(iptr, intPart);
+				cpu.fpuPush(x - intPart);
+				this.returnCdecl(cpu, 0);
+				return true;
+			}
+
+			case '_ftol':
+			case '_ftol2':
+			case '_ftol2_sse': {
+				const v = Math.trunc(cpu.fpuPop());
+				const bi = Number.isFinite(v) ? BigInt(v) : 0n;
+				const low = Number(bi & 0xffff_ffffn) >>> 0;
+				const high = Number((bi >> 32n) & 0xffff_ffffn) >>> 0;
+				cpu.edx = high;
+				this.returnCdecl(cpu, low);
+				return true;
+			}
+
+			case '_beginthreadex': {
+				const thrdAddrPtr = this.readArg(cpu, 5);
+				if (thrdAddrPtr !== 0) this.mem.writeU32(thrdAddrPtr, 0x0500);
+				this.returnCdecl(cpu, 0x000b_0001);
+				return true;
+			}
+
+			case '_endthreadex':
+			case '_endthread': {
 				this.returnCdecl(cpu, 0);
 				return true;
 			}
 
 			case 'atexit':
-			case '_onexit': {
+			case '_onexit':
+			case '__dllonexit': {
 				const fnPtr = this.readArg(cpu, 0);
 				if (fnPtr !== 0) this.atexitHandlers.push(fnPtr);
-				this.returnCdecl(cpu, fn === '_onexit' ? fnPtr : 0);
+				this.returnCdecl(cpu, fn === 'atexit' ? 0 : fnPtr);
 				return true;
 			}
 
@@ -2218,7 +2397,9 @@ export class MsvcrtStdio {
 					items.sort((a, b) => {
 						this.mem.writeBytes(tmpA, a);
 						this.mem.writeBytes(tmpB, b);
-						return cpu.callGuestCdecl(compar, [tmpA, tmpB], this.onHleThunk) | 0;
+						return cpu.callGuestCdecl(compar, [tmpA, tmpB], (addr) => {
+							void this.onHleThunk?.(addr);
+						}) | 0;
 					});
 					for (let i = 0; i < nmemb; i++) {
 						this.mem.writeBytes((base + i * size) >>> 0, items[i]);
@@ -2247,7 +2428,9 @@ export class MsvcrtStdio {
 					while (lo <= hi) {
 						const mid = (lo + hi) >>> 1;
 						const elemPtr = (base + mid * size) >>> 0;
-						const cmp = cpu.callGuestCdecl(compar, [key, elemPtr], this.onHleThunk) | 0;
+						const cmp = cpu.callGuestCdecl(compar, [key, elemPtr], (addr) => {
+							void this.onHleThunk?.(addr);
+						}) | 0;
 						if (cmp === 0) {
 							found = elemPtr;
 							break;
@@ -2439,6 +2622,43 @@ export class MsvcrtStdio {
 				return true;
 			}
 
+			case '_itoa':
+			case '_ltoa':
+			case '_ultoa':
+			case '_itow':
+			case '_ltow':
+			case '_ultow': {
+				const isWide = fn.endsWith('w');
+				const isUnsigned = fn.startsWith('_ul');
+				const rawVal = this.readArg(cpu, 0);
+				const bufPtr = this.readArg(cpu, 1);
+				const radix = Math.max(2, Math.min(36, this.readArg(cpu, 2) | 0));
+				const str = isUnsigned ? (rawVal >>> 0).toString(radix) : (rawVal | 0).toString(radix);
+				if (bufPtr !== 0) {
+					if (isWide) this.mem.writeWString(bufPtr, str);
+					else this.mem.writeCString(bufPtr, str);
+				}
+				this.returnCdecl(cpu, bufPtr);
+				return true;
+			}
+
+			case '_wcsicmp':
+			case 'wcsicmp': {
+				const a = this.mem.readWString(this.readArg(cpu, 0)).toLowerCase();
+				const b = this.mem.readWString(this.readArg(cpu, 1)).toLowerCase();
+				this.returnCdecl(cpu, a < b ? -1 : a > b ? 1 : 0);
+				return true;
+			}
+
+			case '_wcsnicmp':
+			case 'wcsnicmp': {
+				const n = this.readArg(cpu, 2) >>> 0;
+				const a = this.mem.readWString(this.readArg(cpu, 0), n).slice(0, n).toLowerCase();
+				const b = this.mem.readWString(this.readArg(cpu, 1), n).slice(0, n).toLowerCase();
+				this.returnCdecl(cpu, a < b ? -1 : a > b ? 1 : 0);
+				return true;
+			}
+
 			case 'strdup':
 			case '_strdup': {
 				const srcPtr = this.readArg(cpu, 0);
@@ -2449,6 +2669,20 @@ export class MsvcrtStdio {
 				const s = this.mem.readCString(srcPtr);
 				const copy = this.mem.heapAlloc(s.length + 1, false);
 				if (copy !== 0) this.mem.writeCString(copy, s);
+				this.returnCdecl(cpu, copy);
+				return true;
+			}
+
+			case 'wcsdup':
+			case '_wcsdup': {
+				const srcPtr = this.readArg(cpu, 0);
+				if (srcPtr === 0) {
+					this.returnCdecl(cpu, 0);
+					return true;
+				}
+				const s = this.mem.readWString(srcPtr);
+				const copy = this.mem.heapAlloc((s.length + 1) * 2, false);
+				if (copy !== 0) this.mem.writeWString(copy, s);
 				this.returnCdecl(cpu, copy);
 				return true;
 			}

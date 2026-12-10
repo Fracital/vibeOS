@@ -5,7 +5,12 @@ import { getKernel } from './kernel';
 import { NtKernel } from '../nt/ntoskrnl';
 import { X86HleKernel, type X86HleRunResult, type X86HleStepLoopHandle } from '../nt/x86hle/runner';
 import { Win32HtmlRenderer } from '../nt/x86hle/htmlRenderer';
-import type { Win32WindowTreeSnapshot } from '../nt/x86hle/win32Hle';
+import {
+	isCleanWin32Title,
+	selectPrimaryWin32Window,
+	WS_THICKFRAME,
+	type Win32WindowTreeSnapshot,
+} from '../nt/x86hle/win32Hle';
 import { createFetchWinNetTransport } from '../nt/x86hle/winNet';
 import { extractWin2kBundle, extractWinXpBundle } from '../nt/x86hle/remoteDiskExtractor';
 
@@ -73,6 +78,147 @@ function isAbortError(err: unknown): boolean {
 	return err instanceof DOMException && err.name === 'AbortError';
 }
 
+interface HostWindowSyncController {
+	attachKernel(kernel: X86HleKernel): void;
+	onWindowTree(tree: Win32WindowTreeSnapshot): void;
+	sawPrimaryWindow(): boolean;
+	dispose(): void;
+}
+
+function createHostWindowSync(
+	win: DesktopWindow,
+	stage: HTMLElement,
+	getRenderer: () => Win32HtmlRenderer | null,
+	spec: { minWidth?: number; minHeight?: number },
+): HostWindowSyncController {
+	let activeKernel: X86HleKernel | null = null;
+	let sawWindow = false;
+	let lastPrimaryHwnd = 0;
+	let lastPrimaryThickFrame = true;
+	let lastGuestW = 0;
+	let lastGuestH = 0;
+	let lastMenuBarH = 0;
+	let lastHintsKey = '';
+	let lastSentHostW = 0;
+	let lastSentHostH = 0;
+	let resizePending = false;
+	let resizeObserver: ResizeObserver | null = null;
+
+	const measureFrameChrome = (): { frameW: number; frameH: number } => {
+		const outerW = win.element.offsetWidth;
+		const outerH = win.element.offsetHeight;
+		const innerW = win.content.clientWidth;
+		const innerH = win.content.clientHeight;
+		const frameW = outerW > innerW && innerW > 0 ? outerW - innerW : 2;
+		const frameH = outerH > innerH && innerH > 0 ? outerH - innerH : 32;
+		return { frameW, frameH };
+	};
+
+	const pushStageSizeToGuest = (): void => {
+		if (!activeKernel || !lastPrimaryThickFrame || lastPrimaryHwnd === 0) return;
+		const rect = stage.getBoundingClientRect();
+		const stageW = Math.round(rect.width);
+		const stageH = Math.round(rect.height);
+		if (stageW < 16 || stageH < 16) return;
+		const menuBarH = getRenderer()?.getPrimaryMenuBarHeight() ?? lastMenuBarH;
+		const targetW = Math.max(1, stageW);
+		const targetH = Math.max(1, stageH - menuBarH);
+		if (targetW === lastSentHostW && targetH === lastSentHostH) return;
+		if (targetW === lastGuestW && targetH === lastGuestH) return;
+		lastSentHostW = targetW;
+		lastSentHostH = targetH;
+		if (resizePending) return;
+		resizePending = true;
+		void activeKernel.resizePrimaryWindow(targetW, targetH).finally(() => {
+			resizePending = false;
+		});
+	};
+
+	if (typeof ResizeObserver !== 'undefined') {
+		resizeObserver = new ResizeObserver(() => {
+			pushStageSizeToGuest();
+		});
+		resizeObserver.observe(stage);
+	}
+
+	return {
+		attachKernel(kernel: X86HleKernel): void {
+			activeKernel = kernel;
+			pushStageSizeToGuest();
+		},
+		onWindowTree(tree: Win32WindowTreeSnapshot): void {
+			const primary = selectPrimaryWin32Window(tree.windows);
+			if (!primary) return;
+
+			const isFirstAppearance = !sawWindow || primary.hwnd !== lastPrimaryHwnd;
+			sawWindow = true;
+			lastPrimaryHwnd = primary.hwnd;
+
+			const title = primary.text.trim();
+			if (isCleanWin32Title(title)) {
+				win.setTitle(title);
+			}
+
+			const clientW = Math.max(1, Math.round(primary.clientRect.right - primary.clientRect.left));
+			const clientH = Math.max(1, Math.round(primary.clientRect.bottom - primary.clientRect.top));
+			const menuBarH = primary.menu && primary.menu.items.length > 0 ? 19 : 0;
+			const isThickFrame = (primary.style & WS_THICKFRAME) !== 0;
+			const isPureCanvas = primary.children.length === 0;
+			const guestSizeChanged = clientW !== lastGuestW || clientH !== lastGuestH || menuBarH !== lastMenuBarH;
+
+			lastPrimaryThickFrame = isThickFrame;
+			lastGuestW = clientW;
+			lastGuestH = clientH;
+			lastMenuBarH = menuBarH;
+
+			const minW = Math.max(
+				120,
+				Math.round(primary.minWidth ?? (isThickFrame || isPureCanvas ? (spec.minWidth ?? 240) : clientW)),
+			);
+			const minH = Math.max(
+				80,
+				Math.round(
+					(primary.minHeight ?? (isThickFrame || isPureCanvas ? (spec.minHeight ?? 180) : clientH)) +
+						menuBarH,
+				),
+			);
+			const hintsKey = `${minW}x${minH}`;
+			if (hintsKey !== lastHintsKey) {
+				lastHintsKey = hintsKey;
+				win.setGeometryHints({
+					baseWidth: 0,
+					baseHeight: 0,
+					minWidth: minW,
+					minHeight: minH,
+					widthInc: 1,
+					heightInc: 1,
+				});
+			}
+
+			if (!isThickFrame && !isPureCanvas) {
+				// Fixed-size Win32 apps (e.g. Calculator, Minesweeper): fit the host vibeOS window tightly to the guest client + menu bar.
+				if (isFirstAppearance || guestSizeChanged) {
+					const { frameW, frameH } = measureFrameChrome();
+					win.setSize(clientW + frameW, clientH + menuBarH + frameH, { initial: isFirstAppearance });
+				}
+			} else if (isThickFrame && isFirstAppearance) {
+				// Resizable Win32 apps (e.g. Notepad, Task Manager): immediately sync the host stage size into the guest.
+				pushStageSizeToGuest();
+			}
+		},
+		sawPrimaryWindow(): boolean {
+			return sawWindow;
+		},
+		dispose(): void {
+			if (resizeObserver) {
+				resizeObserver.disconnect();
+				resizeObserver = null;
+			}
+			activeKernel = null;
+		},
+	};
+}
+
 export function openEmulatedWin2kApp(
 	api: DesktopAPI,
 	spec: Win2kAppSpec,
@@ -120,7 +266,7 @@ export function openEmulatedWin2kApp(
 				autoInjectStyles: true,
 				enableAudio: true,
 				onTitleChange: (title) => {
-					if (!disposed && title.trim().length > 0) {
+					if (!disposed && isCleanWin32Title(title)) {
 						win.setTitle(title.trim());
 					}
 				},
@@ -128,12 +274,13 @@ export function openEmulatedWin2kApp(
 			stage.addEventListener('pointerdown', () => {
 				renderer?.focusPrimaryWindow();
 			});
+			const hostSync = createHostWindowSync(win, stage, () => renderer, spec);
 			let detachRenderer: (() => void) | null = null;
 			let stepLoopHandle: X86HleStepLoopHandle | null = null;
-			let sawWindow = false;
 			const stderrChunks: string[] = [];
 
 			const stopRuntime = (): void => {
+				hostSync.dispose();
 				if (stepLoopHandle) {
 					stepLoopHandle.stop();
 					stepLoopHandle = null;
@@ -199,16 +346,6 @@ export function openEmulatedWin2kApp(
 				root.replaceChildren(errorPane);
 			};
 
-			const syncWindowTitle = (tree: Win32WindowTreeSnapshot): void => {
-				if (tree.windows.length > 0) {
-					sawWindow = true;
-				}
-				const primary = tree.windows.find((w) => w.visible && w.text.trim().length > 0) ?? tree.windows[0];
-				if (primary && primary.text.trim().length > 0) {
-					win.setTitle(primary.text.trim());
-				}
-			};
-
 			const fetchChunk = async (url: string): Promise<Uint8Array> => {
 				if (abortController.signal.aborted) {
 					throw new DOMException('Aborted', 'AbortError');
@@ -263,7 +400,7 @@ export function openEmulatedWin2kApp(
 							onWindowTreeUpdate: (tree) => {
 								if (disposed || !renderer) return;
 								renderer.renderWindowTree(tree);
-								syncWindowTitle(tree);
+								hostSync.onWindowTree(tree);
 							},
 							onFramebufferUpdate: (hwnd, width, height, rgba) => {
 								if (disposed || !renderer) return;
@@ -291,6 +428,8 @@ export function openEmulatedWin2kApp(
 					if (disposed || !renderer) return;
 
 					detachRenderer = renderer.attachToKernel(hleKernel);
+					hostSync.attachKernel(hleKernel);
+					hostSync.onWindowTree(hleKernel.getWindowTreeSnapshot());
 					renderer.focusPrimaryWindow();
 
 					stepLoopHandle = hleKernel.stepLoop({
@@ -298,16 +437,15 @@ export function openEmulatedWin2kApp(
 						frameIntervalMs: 16,
 						onExit: (result: X86HleRunResult) => {
 							if (disposed) return;
-							if (result.exitCode === 0 && sawWindow) {
-								const hasVisibleWin = hleKernel
-									.getWindowTreeSnapshot()
-									.windows.some((w) => w.visible);
+							if (result.exitCode === 0 && hostSync.sawPrimaryWindow()) {
+								const hasVisibleWin =
+									selectPrimaryWin32Window(hleKernel.getWindowTreeSnapshot().windows) !== null;
 								if (!hasVisibleWin) {
 									win.close();
 								}
 								return;
 							}
-							if (result.exitCode !== 0 || !sawWindow) {
+							if (result.exitCode !== 0 || !hostSync.sawPrimaryWindow()) {
 								const extra = result.stderr.trim() || result.stdout.trim();
 								const msg = extra
 									? `${extracted.exeName} exited with code ${result.exitCode}\n\n${extra}`
@@ -342,7 +480,18 @@ export function openEmulatedWinXpApp(
 	spec: WinXpAppSpec,
 	args: readonly string[] = [],
 ): DesktopWindow {
-	return openEmulatedWin2kApp(api, { ...spec, source: spec.source ?? 'winxp' }, args);
+	let companionPaths = spec.companionPaths;
+	if (
+		spec.exePath.toLowerCase().endsWith('/pinball.exe') &&
+		(!companionPaths || companionPaths.length === 0)
+	) {
+		companionPaths = [
+			'Program Files/Windows NT/Pinball/WAVEMIX.INF',
+			'Program Files/Windows NT/Pinball/PINBALL.DAT',
+			'Program Files/Windows NT/Pinball/TABLE.BMP',
+		];
+	}
+	return openEmulatedWin2kApp(api, { ...spec, companionPaths, source: spec.source ?? 'winxp' }, args);
 }
 
 export function openBundledWin32App(
@@ -396,7 +545,7 @@ export function openBundledWin32App(
 				autoInjectStyles: true,
 				enableAudio: true,
 				onTitleChange: (title) => {
-					if (!disposed && title.trim().length > 0) {
+					if (!disposed && isCleanWin32Title(title)) {
 						win.setTitle(title.trim());
 					}
 				},
@@ -404,12 +553,13 @@ export function openBundledWin32App(
 			stage.addEventListener('pointerdown', () => {
 				renderer?.focusPrimaryWindow();
 			});
+			const hostSync = createHostWindowSync(win, stage, () => renderer, spec);
 			let detachRenderer: (() => void) | null = null;
 			let stepLoopHandle: X86HleStepLoopHandle | null = null;
-			let sawWindow = false;
 			const stderrChunks: string[] = [];
 
 			const stopRuntime = (): void => {
+				hostSync.dispose();
 				if (stepLoopHandle) {
 					stepLoopHandle.stop();
 					stepLoopHandle = null;
@@ -475,16 +625,6 @@ export function openBundledWin32App(
 				root.replaceChildren(errorPane);
 			};
 
-			const syncWindowTitle = (tree: Win32WindowTreeSnapshot): void => {
-				if (tree.windows.length > 0) {
-					sawWindow = true;
-				}
-				const primary = tree.windows.find((w) => w.visible && w.text.trim().length > 0) ?? tree.windows[0];
-				if (primary && primary.text.trim().length > 0) {
-					win.setTitle(primary.text.trim());
-				}
-			};
-
 			const fetchStaticAsset = async (url: string): Promise<Uint8Array> => {
 				if (abortController.signal.aborted) {
 					throw new DOMException('Aborted', 'AbortError');
@@ -546,7 +686,7 @@ export function openBundledWin32App(
 							onWindowTreeUpdate: (tree) => {
 								if (disposed || !renderer) return;
 								renderer.renderWindowTree(tree);
-								syncWindowTitle(tree);
+								hostSync.onWindowTree(tree);
 							},
 							onFramebufferUpdate: (hwnd, width, height, rgba) => {
 								if (disposed || !renderer) return;
@@ -574,6 +714,8 @@ export function openBundledWin32App(
 					if (disposed || !renderer) return;
 
 					detachRenderer = renderer.attachToKernel(hleKernel);
+					hostSync.attachKernel(hleKernel);
+					hostSync.onWindowTree(hleKernel.getWindowTreeSnapshot());
 					renderer.focusPrimaryWindow();
 
 					stepLoopHandle = hleKernel.stepLoop({
@@ -581,11 +723,11 @@ export function openBundledWin32App(
 						frameIntervalMs: 16,
 						onExit: (result: X86HleRunResult) => {
 							if (disposed) return;
-							if (result.exitCode === 0 && sawWindow) {
+							if (result.exitCode === 0 && hostSync.sawPrimaryWindow()) {
 								win.close();
 								return;
 							}
-							if (result.exitCode !== 0 || !sawWindow) {
+							if (result.exitCode !== 0 || !hostSync.sawPrimaryWindow()) {
 								const extra = result.stderr.trim() || result.stdout.trim();
 								const msg = extra
 									? `${exeBasename} exited with code ${result.exitCode}\n\n${extra}`

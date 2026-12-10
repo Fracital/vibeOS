@@ -2,6 +2,8 @@
 // window scaling. Arc palettes are evaluated from the vendored Arc release in themes/arc/
 // (gtk-3.0/_colors.scss, GPL-3.0); see themes/arc/SOURCE and docs/XFCE_APPEARANCE_SOURCE.md.
 import { xfconf, xfconfDefaults, xfwmThemeNames } from './xfconf';
+import { assetUrl, setActiveIconTheme } from './types';
+import { WINXP_ICON_THEME, resolveWinxpIcon } from './winxpIcons';
 import './gtkTheme.css';
 
 export interface FontDescription {
@@ -449,11 +451,37 @@ export const installXsettings = (): (() => void) => {
 			html.style.removeProperty('color-scheme');
 		}
 		html.dataset.gtkTheme = settings['/Net/ThemeName'];
+		const prevIconTheme = html.dataset.gtkIconTheme;
+		const nextIconTheme = settings['/Net/IconThemeName'];
+		html.dataset.gtkIconTheme = nextIconTheme;
+		setActiveIconTheme(nextIconTheme);
+		if (prevIconTheme !== undefined && prevIconTheme !== nextIconTheme) {
+			// Live-swap already rendered HTML desktop icons without touching theme preview thumbnails.
+			for (const img of document.querySelectorAll<HTMLImageElement>('img')) {
+				if (img.closest('.vo-xfce-icon-preview')) continue;
+				if (nextIconTheme === WINXP_ICON_THEME) {
+					const rawSrc = img.dataset.voTangoSrc ?? img.getAttribute('src') ?? '';
+					const mapped = resolveWinxpIcon(rawSrc);
+					if (mapped) {
+						if (!img.dataset.voTangoSrc) img.dataset.voTangoSrc = rawSrc;
+						if (img.srcset && !img.dataset.voTangoSrcset) img.dataset.voTangoSrcset = img.srcset;
+						img.removeAttribute('srcset');
+						img.src = assetUrl(mapped);
+					}
+				} else if (img.dataset.voTangoSrc) {
+					img.src = img.dataset.voTangoSrc;
+					if (img.dataset.voTangoSrcset) img.srcset = img.dataset.voTangoSrcset;
+					delete img.dataset.voTangoSrc;
+					delete img.dataset.voTangoSrcset;
+				}
+			}
+		}
 		html.dataset.gtkPanelSystem = String(panelUsesSystemStyle());
+		const isRedmond = settings['/Net/ThemeName'] === 'RedmondXP' || settings['/Net/ThemeName'] === 'Redmond';
 		const dpi = settings['/Xft/DPI'] > 0 ? settings['/Xft/DPI'] : 96;
 		const ui = parseFontName(settings['/Gtk/FontName']);
-		const uiPx = Math.round(ui.size * (dpi / 72) * 10) / 10;
-		html.style.setProperty('--gtk-font-family', ui.cssFamily);
+		const uiPx = isRedmond ? 11 : Math.round(ui.size * (dpi / 72) * 10) / 10;
+		html.style.setProperty('--gtk-font-family', isRedmond ? 'Tahoma, "MS Sans Serif", "Open Sans", sans-serif' : ui.cssFamily);
 		html.style.setProperty('--gtk-font-size', `${uiPx}px`);
 		html.style.setProperty('--gtk-font-weight', String(ui.weight));
 		html.style.setProperty('--gtk-font-style', ui.italic ? 'italic' : 'normal');

@@ -287,8 +287,8 @@ export interface GdiDc {
 }
 
 export function createSurface(width: number, height: number, fillColorRef = 0x00ff_ffff): GdiSurface {
-	const w = Math.max(1, width | 0);
-	const h = Math.max(1, height | 0);
+	const w = Math.min(4096, Math.max(1, width | 0));
+	const h = Math.min(4096, Math.max(1, height | 0));
 	const rgba = new Uint8ClampedArray(w * h * 4);
 	const r = fillColorRef & 0xff;
 	const g = (fillColorRef >>> 8) & 0xff;

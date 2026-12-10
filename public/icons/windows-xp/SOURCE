@@ -1,0 +1,17 @@
+Windows XP icon theme for vibeOS
+
+This directory combines curated Windows XP icons resized to 48x48 (or kept at
+native 24x24/32x32 where smaller) from two upstream sources:
+
+1. marchmountain/-Windows-XP-High-Resolution-Icon-Pack
+   Repository: https://github.com/marchmountain/-Windows-XP-High-Resolution-Icon-Pack
+   Release: 02 (Windows.XP.High.Resolution.Icon.Pack.2.zip, PNG files)
+   Used for desktop, places, devices, applications, settings, mimetypes, and
+   core Windows XP actions/status icons (113 files).
+
+2. B00merang-Artwork/Windows-XP
+   Repository: https://github.com/B00merang-Artwork/Windows-XP
+   Commit: 24e95ad2b12c55dd11883ee7066525527d944039
+   License: GPL-2.0
+   Used for Freedesktop/GTK toolbar, navigation, zoom, media, and office
+   mimetype icons (29 files).

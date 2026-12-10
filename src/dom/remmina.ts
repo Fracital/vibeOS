@@ -1892,7 +1892,6 @@ interface SessionTabState {
 class RemminaSessionManager {
 	private desktop: DesktopAPI;
 	private getPrefs: () => RemminaPreferences;
-	private onFocusManager: () => void;
 	private win: DesktopWindow | null = null;
 	private rootEl: HTMLElement | null = null;
 	private tabsBarEl: HTMLElement | null = null;
@@ -1906,14 +1905,9 @@ class RemminaSessionManager {
 	private toastTimer: ReturnType<typeof setTimeout> | null = null;
 	private toastEl: HTMLElement | null = null;
 
-	constructor(
-		desktop: DesktopAPI,
-		getPrefs: () => RemminaPreferences,
-		onFocusManager: () => void
-	) {
+	constructor(desktop: DesktopAPI, getPrefs: () => RemminaPreferences) {
 		this.desktop = desktop;
 		this.getPrefs = getPrefs;
-		this.onFocusManager = onFocusManager;
 	}
 
 	openSession(profile: RemminaProfile): void {
@@ -1987,15 +1981,16 @@ class RemminaSessionManager {
 			position: 'center',
 			render: (w) => {
 				const root = el('div', 'vo-remmina-session-root');
-				const tabsBar = el('div', 'vo-remmina-session-tabs');
-				const body = el('div', 'vo-remmina-session-body');
-
 				const vtoolbarZone = el('div', 'vo-remmina-vtoolbar-zone');
 				const vtoolbar = el('div', 'vo-remmina-vtoolbar');
 				vtoolbarZone.appendChild(vtoolbar);
-				body.appendChild(vtoolbarZone);
 
-				root.append(tabsBar, body);
+				const mainCol = el('div', 'vo-remmina-session-main');
+				const tabsBar = el('div', 'vo-remmina-session-tabs');
+				const body = el('div', 'vo-remmina-session-body');
+				mainCol.append(tabsBar, body);
+
+				root.append(vtoolbarZone, mainCol);
 				w.content.appendChild(root);
 
 				this.rootEl = root;
@@ -2234,15 +2229,6 @@ class RemminaSessionManager {
 			tab.tabEl = tabBtn;
 			this.tabsBarEl.appendChild(tabBtn);
 		}
-
-		const addBtn = el('button', 'vo-remmina-icon-btn');
-		addBtn.type = 'button';
-		addBtn.title = 'Open Connection Manager';
-		addBtn.style.width = '24px';
-		addBtn.style.height = '24px';
-		addBtn.appendChild(tangoImg(REMMINA_UI_ICONS.addTab, '', 16));
-		addBtn.addEventListener('click', () => this.onFocusManager());
-		this.tabsBarEl.appendChild(addBtn);
 	}
 
 	private buildTabUi(tab: SessionTabState): void {
@@ -2845,10 +2831,8 @@ export const openRemminaWindow = (desktop: DesktopAPI, initialTarget?: string): 
 	let mainWin!: DesktopWindow;
 	let rootEl!: HTMLElement;
 	let tbodyEl!: HTMLElement;
-	let emptyEl!: HTMLElement;
 	let tableEl!: HTMLElement;
 	let statusLeftEl!: HTMLElement;
-	let statusRightEl!: HTMLElement;
 	let filterBarEl!: HTMLElement;
 	let filterInputEl!: HTMLInputElement;
 	let filterToggleBtn!: HTMLButtonElement;
@@ -2858,11 +2842,7 @@ export const openRemminaWindow = (desktop: DesktopAPI, initialTarget?: string): 
 	let activeMenuEl: HTMLElement | null = null;
 	let activeModalEl: HTMLElement | null = null;
 
-	const sessionManager = new RemminaSessionManager(
-		desktop,
-		() => prefs,
-		() => mainWin.focus()
-	);
+	const sessionManager = new RemminaSessionManager(desktop, () => prefs);
 
 	const dismissMenu = (): void => {
 		if (activeMenuEl) {
@@ -2916,28 +2896,7 @@ export const openRemminaWindow = (desktop: DesktopAPI, initialTarget?: string): 
 		const filtered = sortProfiles(store.filter(filterQuery));
 		tbodyEl.innerHTML = '';
 
-		if (filtered.length === 0) {
-			tableEl.style.display = 'none';
-			emptyEl.style.display = 'flex';
-			emptyEl.innerHTML = '';
-			emptyEl.append(
-				el(
-					'div',
-					'vo-remmina-empty-title',
-					all.length === 0 ? 'No saved connection profiles' : 'No profiles match your filter'
-				),
-				el(
-					'div',
-					'',
-					all.length === 0
-						? 'Use the Quick Connect bar above or click + to create a new connection profile.'
-						: 'Try clearing the filter or creating a new profile.'
-				)
-			);
-		} else {
-			tableEl.style.display = '';
-			emptyEl.style.display = 'none';
-
+		if (filtered.length > 0) {
 			const renderRow = (p: RemminaProfile, indented = false): void => {
 				const tr = el('tr', 'vo-remmina-row' + (p.id === selectedId ? ' is-selected' : ''));
 				tr.dataset.profileId = p.id;
@@ -3018,8 +2977,6 @@ export const openRemminaWindow = (desktop: DesktopAPI, initialTarget?: string): 
 			filterQuery.trim()
 				? `Showing ${filtered.length} of ${all.length} items`
 				: `Total ${all.length} ${all.length === 1 ? 'item' : 'items'}`;
-		const relayHost = prefs.wispRelayUrl.replace(/^wss?:\/\//i, '').replace(/\/.*$/, '');
-		statusRightEl.textContent = `Relay: ${relayHost || 'none'}`;
 	};
 
 	const openRowContextMenu = (ev: MouseEvent, profile: RemminaProfile): void => {
@@ -3545,8 +3502,8 @@ export const openRemminaWindow = (desktop: DesktopAPI, initialTarget?: string): 
 		img.height = 44;
 		body.append(
 			img,
-			el('div', 'vo-remmina-empty-title', 'Remmina'),
-			el('div', 'vo-remmina-muted', 'Version 1.4.35 (vibeOS GTK3 Arc-Dark)'),
+			el('div', 'vo-remmina-about-title', 'Remmina'),
+			el('div', 'vo-remmina-muted', '1.4.35'),
 			el(
 				'div',
 				'',
@@ -3628,12 +3585,7 @@ export const openRemminaWindow = (desktop: DesktopAPI, initialTarget?: string): 
 					quickConnect(qcInput.value);
 				}
 			});
-			const qcGoBtn = el('button', 'vo-remmina-qc-go');
-			qcGoBtn.type = 'button';
-			qcGoBtn.title = 'Quick Connect';
-			qcGoBtn.appendChild(tangoImg(REMMINA_UI_ICONS.quickConnectGo, '', 16));
-			qcGoBtn.addEventListener('click', () => quickConnect(qcInput.value));
-			qcWrap.append(qcProtoSelect, qcInput, qcGoBtn);
+			qcWrap.append(qcProtoSelect, qcInput);
 
 			viewToggleBtn = el('button', 'vo-remmina-icon-btn');
 			viewToggleBtn.type = 'button';
@@ -3744,16 +3696,12 @@ export const openRemminaWindow = (desktop: DesktopAPI, initialTarget?: string): 
 
 			tbodyEl = el('tbody');
 			tableEl.append(thead, tbodyEl);
-
-			emptyEl = el('div', 'vo-remmina-empty');
-			emptyEl.style.display = 'none';
-			treeWrap.append(tableEl, emptyEl);
+			treeWrap.append(tableEl);
 
 			// 4. Status Bar
 			const statusBar = el('div', 'vo-remmina-statusbar');
 			statusLeftEl = el('span', '', 'Total 0 items');
-			statusRightEl = el('span', '', '');
-			statusBar.append(statusLeftEl, statusRightEl);
+			statusBar.append(statusLeftEl);
 
 			rootEl.append(toolbar, filterBarEl, treeWrap, statusBar);
 			win.content.appendChild(rootEl);

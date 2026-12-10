@@ -6,6 +6,7 @@
 import { xfconf, xfwmThemeNames, validButtonLayout } from './xfconf';
 import type { XfwmThemeName } from './xfconf';
 import { assetUrl, iconUrl } from './types';
+import { WINXP_ICON_THEME } from './winxpIcons';
 import {
 	fontFamilies,
 	fontStyleName,
@@ -471,12 +472,12 @@ export const appearancePage = (addCleanup: Cleanup, openWindowManager?: () => vo
 
 	// Icons: installed icon themes.
 	const icons = create('div', 'vo-xfce-tab-page vo-xfce-icons-page');
-	const iconPreview = (): HTMLElement => {
+	const iconPreview = (paths: readonly string[]): HTMLElement => {
 		// preview_icons in main.c: folder, go-down, audio-volume-high, web-browser in a 2x2 grid.
 		const preview = create('span', 'vo-xfce-theme-preview-cell vo-xfce-icon-preview');
-		for (const name of ['places/16/folder.png', 'actions/16/go-down.png', 'status/16/audio-volume-high.png', 'apps/16/internet-web-browser.png']) {
+		for (const path of paths) {
 			const image = create('img');
-			image.src = iconUrl(name);
+			image.src = assetUrl(path);
 			image.alt = '';
 			preview.append(image);
 		}
@@ -484,7 +485,28 @@ export const appearancePage = (addCleanup: Cleanup, openWindowManager?: () => vo
 	};
 	const iconList = themeList(
 		'Icons',
-		[{ name: 'Tango', markup: themeMarkup('Tango', 'Tango Desktop Project icons'), preview: iconPreview() }],
+		[
+			{
+				name: 'Tango',
+				markup: themeMarkup('Tango', 'Tango Desktop Project icons'),
+				preview: iconPreview([
+					'/tango/places/16/folder.png',
+					'/tango/actions/16/go-down.png',
+					'/tango/status/16/audio-volume-high.png',
+					'/tango/apps/16/internet-web-browser.png',
+				]),
+			},
+			{
+				name: WINXP_ICON_THEME,
+				markup: themeMarkup(WINXP_ICON_THEME, 'Windows XP Luna high-resolution icons'),
+				preview: iconPreview([
+					'/icons/windows-xp/folder.png',
+					'/icons/windows-xp/go-down.png',
+					'/icons/windows-xp/audio-volume-high.png',
+					'/icons/windows-xp/web-browser.png',
+				]),
+			},
+		],
 		'activate',
 		() => xfconf.getProperty('xsettings', '/Net/IconThemeName'),
 		(name) => xfconf.setProperty('xsettings', '/Net/IconThemeName', name)

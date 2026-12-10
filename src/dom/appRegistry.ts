@@ -10,7 +10,8 @@
 // 'site-<uuid>', 'wasm-<manifest id>'). `vibeos-open <app-id> [args]` starts
 // it, from the menus, the page API (window.vibeosApps) and the dsh shell.
 import type { AppEntry, DesktopAPI } from './types';
-import { assetUrl, iconUrl } from './types';
+import { assetUrl, getActiveIconTheme, iconUrl } from './types';
+import { WINXP_ICON_BASE, WINXP_ICON_THEME, resolveWinxpIcon, winxpIndexTheme } from './winxpIcons';
 import { tangoIcons16 } from './tangoIndex';
 import { tangoLargeIcons } from './tangoLarge';
 import type { DesktopEntry, DesktopValue } from './desktopEntry';
@@ -143,6 +144,10 @@ export const desktopIconName = (icon: string): string => {
 export const iconCandidates = (icon: string): string[] => {
 	if (!icon) return [fallbackIcon];
 	if (/^(?:https?:|data:|blob:)/i.test(icon)) return [icon, fallbackIcon];
+	if (getActiveIconTheme() === WINXP_ICON_THEME) {
+		const xp = resolveWinxpIcon(icon);
+		if (xp) return [xp, fallbackIcon];
+	}
 	const tango = tangoPath.exec(icon);
 	if (tango) return [tango[1], fallbackIcon];
 	if (webIconPath.test(icon)) return [icon, fallbackIcon];
@@ -187,6 +192,7 @@ const xfcePanelSizes = [16, 24, 32, 48, 64, 96, 128];
 export const iconSrcset = (icon: string): string => {
 	const url = iconUrl(icon);
 	const path = url.split(/[?#]/)[0];
+	if (path.includes(WINXP_ICON_BASE)) return '';
 	let sources: ReadonlyArray<readonly [string, number]> = providedLarger.get(url) ?? [];
 	const tango = sources.length ? null : tangoFile.exec(path);
 	const panel = sources.length || tango ? null : xfcePanelFile.exec(path);
@@ -897,7 +903,25 @@ const untranslated = (text: string): string => {
 const stagedNativeIcons = new Set<string>();
 const nativeIconsVersionKey = 'vibeos.native-icons.version';
 const nativeIconsVersion = '2';
+const stageWinxpIconTheme = async (fs: KernelFs): Promise<void> => {
+	const themeDir = `${nativeIconsDir}/${WINXP_ICON_THEME}`;
+	const indexPath = `${themeDir}/index.theme`;
+	const cachePath = `${themeDir}/icon-theme.cache`;
+	try {
+		await fs.mkdir(themeDir, { recursive: true });
+		if (!(await fs.exists(indexPath))) {
+			await fs.writeFile(indexPath, winxpIndexTheme);
+		}
+		if (!(await fs.exists(cachePath))) {
+			await fs.writeFileBytes(cachePath, new Uint8Array(0));
+		}
+	} catch (error) {
+		console.warn('vibeOS: could not stage Windows XP icon theme index', error);
+	}
+};
+
 const stageNativeIcons = async (fs: KernelFs, files: Iterable<ApplicationFile>): Promise<void> => {
+	await stageWinxpIconTheme(fs);
 	const needed = new Map<string, string>();
 	for (const file of files) {
 		const entry = desktopEntryFromText('icon', file.path, file.text, 'C');

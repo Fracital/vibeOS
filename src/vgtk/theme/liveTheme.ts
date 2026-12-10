@@ -6,6 +6,7 @@ import {gtkTextFontOptions} from './guestText';
 import type {TextFontOptions} from './textRasterizer';
 import { parseFontDescription } from './fontDescription';
 import { pangoPixelMetrics, readSfntVerticalMetrics, type SfntVerticalMetrics } from './fontMetrics';
+import { redmondThemeCss } from './redmondTheme';
 import {ini} from '../platform/guestIcons';
 
 const sfntMetricsCache=new WeakMap<FileSystem,Map<string,Promise<SfntVerticalMetrics>>>();
@@ -375,18 +376,24 @@ export class LiveTheme {
 			for(const r of baseRules)iconCss.push(this.scope==='vgtk-theme'?r:r.replaceAll('.vgtk-theme','.'+this.scope));
 		}
 		if(this.disposed||generation!==this.generation)return;
-		const fontFamilyCss=/^sans(?:-serif)?$/i.test(selected.name)?'"Open Sans",sans-serif':JSON.stringify(selected.name)+',"Open Sans",sans-serif';
+		const isRedmond = theme === 'RedmondXP' || theme === 'Redmond';
+		const fontFamilyCss = isRedmond
+			? 'Tahoma, "MS Sans Serif", "Open Sans", sans-serif'
+			: (/^sans(?:-serif)?$/i.test(selected.name)?'"Open Sans",sans-serif':JSON.stringify(selected.name)+',"Open Sans",sans-serif');
+		const effectiveFontPx = isRedmond ? 11 : metrics.px;
+		const effectiveLineHeightPx = isRedmond ? 14 : metrics.height;
 		const scopedStructure=this.scope==='vgtk-theme'?structureCss:structureCss.replaceAll('.vgtk-theme','.'+this.scope);
-		const rootFontCss=this.scope==='vgtk-theme'?':root{--vgtk-font-size:'+metrics.px+'px;--gtk-font-size:'+metrics.px+'px;--vgtk-font-family:'+fontFamilyCss+';--gtk-font-family:'+fontFamilyCss+'}\n':'';
+		const rootFontCss=this.scope==='vgtk-theme'?':root{--vgtk-font-size:'+effectiveFontPx+'px;--gtk-font-size:'+effectiveFontPx+'px;--vgtk-font-family:'+fontFamilyCss+';--gtk-font-family:'+fontFamilyCss+'}\n':'';
 		if(this.scope==='vgtk-theme'&&typeof document!=='undefined'&&document.documentElement){
 			const rootStyle=document.documentElement.style;
-			rootStyle.setProperty('--vgtk-font-size',metrics.px+'px');
-			rootStyle.setProperty('--gtk-font-size',metrics.px+'px');
+			rootStyle.setProperty('--vgtk-font-size',effectiveFontPx+'px');
+			rootStyle.setProperty('--gtk-font-size',effectiveFontPx+'px');
 			rootStyle.setProperty('--vgtk-font-family',fontFamilyCss);
 			rootStyle.setProperty('--gtk-font-family',fontFamilyCss);
 		}
-		const css=iconCss.join('\n')+'\n'+declarations.join('\n')+'\n'+scopedStructure+'\n'+rootFontCss+'.'+this.scope+'{--vgtk-button-images:'+(buttonImages?'1':'0')+';--vgtk-primary-button-warps-slider:'+(primaryButtonWarpsSlider===false?'0':'1')+';--vgtk-long-press-time:'+longPressTime+';--vgtk-dnd-drag-threshold:'+(dragThreshold??8)+';--vgtk-keynav-use-caret:'+(keynavUseCaret?'1':'0')+';--vgtk-cursor-blink:'+(cursorBlink===false?'0':'1')+';--vgtk-cursor-blink-time:'+(cursorBlinkTime??1200)+';--vgtk-cursor-blink-timeout:'+(cursorBlinkTimeout??10)+';--vgtk-point-size:'+dpi/72+'px;--vgtk-font-size:'+metrics.px+'px;--vgtk-font-family:'+fontFamilyCss+';--vgtk-monospace:"Inconsolata",monospace;font-family:var(--vgtk-font-family);font-size:'+metrics.px+'px;font-weight:'+description.weight+';font-style:'+description.style+';line-height:'+metrics.height+'px}\n'+result.css;
-		await this.install({css,theme,font,unsupported:[...description.unsupported,...result.unsupported],fonts:[metrics.px+'px '+JSON.stringify(selected.name)],namedColors:result.namedColors,textFontOptions:gtkTextFontOptions(font,dpi,this.language,antialias??-1,hinting??-1,hintStyle,rgba),fontSizePx:metrics.px,fontFamilyCss});
+		const themePolish = redmondThemeCss(theme, this.scope);
+		const css=iconCss.join('\n')+'\n'+declarations.join('\n')+'\n'+scopedStructure+'\n'+rootFontCss+'.'+this.scope+'{--vgtk-button-images:'+(buttonImages?'1':'0')+';--vgtk-primary-button-warps-slider:'+(primaryButtonWarpsSlider===false?'0':'1')+';--vgtk-long-press-time:'+longPressTime+';--vgtk-dnd-drag-threshold:'+(dragThreshold??8)+';--vgtk-keynav-use-caret:'+(keynavUseCaret?'1':'0')+';--vgtk-cursor-blink:'+(cursorBlink===false?'0':'1')+';--vgtk-cursor-blink-time:'+(cursorBlinkTime??1200)+';--vgtk-cursor-blink-timeout:'+(cursorBlinkTimeout??10)+';--vgtk-point-size:'+dpi/72+'px;--vgtk-font-size:'+effectiveFontPx+'px;--vgtk-font-family:'+fontFamilyCss+';--vgtk-monospace:"Inconsolata",monospace;font-family:var(--vgtk-font-family);font-size:'+effectiveFontPx+'px;font-weight:'+description.weight+';font-style:'+description.style+';line-height:'+effectiveLineHeightPx+'px}\n'+result.css+themePolish;
+		await this.install({css,theme,font,unsupported:[...description.unsupported,...result.unsupported],fonts:[effectiveFontPx+'px '+JSON.stringify(selected.name)],namedColors:result.namedColors,textFontOptions:gtkTextFontOptions(font,dpi,this.language,antialias??-1,hinting??-1,hintStyle,rgba),fontSizePx:effectiveFontPx,fontFamilyCss});
 		if(!this.disposed&&generation===this.generation)this.lastSignature=signature;
 	}
 	dispose():void{

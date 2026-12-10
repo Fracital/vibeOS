@@ -1,5 +1,6 @@
 // Icon theme directory selection from the actual guest index.theme.
 import type { FileSystem, IconLookup, IconResult, IconSurfaceSpec } from './types';
+import { WINXP_ICON_THEME, resolveWinxpIcon } from '../../dom/winxpIcons';
 export function ini(text:string):Map<string,Map<string,string>>{
 	const result=new Map<string,Map<string,string>>();let section:Map<string,string>|undefined;
 	for(const line of text.split(/\r?\n/)){
@@ -196,6 +197,14 @@ export class GuestIconLookup implements IconLookup{
 		return pending;
 	}
 	private async resolveLookup(name:string,size:number,scale:number,theme:string,key:string,options:{theme?:string;symbolic?:boolean;color?:string;gicon?:boolean;natural?:boolean}):Promise<IconResult|undefined>{
+		if(theme===WINXP_ICON_THEME&&!name.startsWith('/')&&safeName(name)&&!options.symbolic&&!name.endsWith('-symbolic')){
+			const xpUrl=resolveWinxpIcon(name);
+			if(xpUrl){
+				const result:IconResult={path:xpUrl,url:xpUrl,size,scale,symbolic:false};
+				this.leases.set(key,result);
+				return result;
+			}
+		}
 		let path:string|undefined,surface:IconSurfaceSpec|undefined;
 		if(name.startsWith('/')){try{if(!(await this.fs.stat(name)).directory)path=name;}catch{}}
 		else if(safeName(name)){

@@ -394,6 +394,28 @@ export const createXfwmEngine = (root: HTMLElement, layer: HTMLElement): XfwmEng
 		return configured;
 	};
 	const titleFont = () => {
+		if (requested === 'RedmondXP') {
+			return {
+				family: 'Trebuchet MS',
+				cssFamily: '"Trebuchet MS", Tahoma, sans-serif',
+				size: 10,
+				weight: 700,
+				italic: false,
+				px: 13,
+				css: '700 13px "Trebuchet MS", Tahoma, sans-serif',
+			};
+		}
+		if (requested === 'Redmond') {
+			return {
+				family: 'Tahoma',
+				cssFamily: 'Tahoma, "MS Sans Serif", sans-serif',
+				size: 8,
+				weight: 700,
+				italic: false,
+				px: 11,
+				css: '700 11px Tahoma, "MS Sans Serif", sans-serif',
+			};
+		}
 		const raw = xfconf.getProperty('xfwm4', '/general/title_font');
 		const font = parseFontName(raw);
 		const dpi = xfconf.getProperty('xsettings', '/Xft/DPI');
@@ -431,10 +453,10 @@ export const createXfwmEngine = (root: HTMLElement, layer: HTMLElement): XfwmEng
 		set('bottom-left-height', height('bottom-left-active') + 'px');
 		set('bottom-right-width', width('bottom-right-active') + 'px');
 		set('bottom-right-height', height('bottom-right-active') + 'px');
-		set('color-active', rcColor(theme, 'active_text_color', '#ffffff'));
-		set('color-inactive', rcColor(theme, 'inactive_text_color', '#cccccc'));
-		set('shadow-active', shadowCss(rcShadow(theme, 'title_shadow_active'), rcColor(theme, 'active_text_shadow_color', '#000000')));
-		set('shadow-inactive', shadowCss(rcShadow(theme, 'title_shadow_inactive'), rcColor(theme, 'inactive_text_shadow_color', '#000000')));
+		set('color-active', theme.name === 'RedmondXP' ? '#ffffff' : rcColor(theme, 'active_text_color', '#ffffff'));
+		set('color-inactive', theme.name === 'RedmondXP' ? '#d8e4f8' : rcColor(theme, 'inactive_text_color', '#cccccc'));
+		set('shadow-active', theme.name === 'RedmondXP' ? '1px 1px 0 #0a246a' : shadowCss(rcShadow(theme, 'title_shadow_active'), rcColor(theme, 'active_text_shadow_color', '#000000')));
+		set('shadow-inactive', theme.name === 'RedmondXP' ? 'none' : shadowCss(rcShadow(theme, 'title_shadow_inactive'), rcColor(theme, 'inactive_text_shadow_color', '#000000')));
 		set('voffset-active', rcInt(theme, 'title_vertical_offset_active') + 'px');
 		set('voffset-inactive', rcInt(theme, 'title_vertical_offset_inactive') + 'px');
 		set('shadow-opacity', String(Math.max(0, Math.min(100, rcInt(theme, 'shadow_opacity', 50))) / 100));
@@ -703,10 +725,19 @@ export const createXfwmEngine = (root: HTMLElement, layer: HTMLElement): XfwmEng
 		if (menu) {
 			// show_app_icon draws the application icon over the menu button (clientUpdateIcon).
 			const icon = rcBool(theme, 'show_app_icon', false);
-			menu.style.setProperty('--xfwm-a', imageVar(image('menu-active')));
-			menu.style.setProperty('--xfwm-i', imageVar(image('menu-inactive') ?? image('menu-active')));
-			menu.style.setProperty('--xfwm-p', imageVar(image('menu-prelight') ?? image('menu-active')));
-			menu.style.setProperty('--xfwm-d', imageVar(image('menu-pressed') ?? image('menu-active')));
+			if (theme.name === 'RedmondXP') {
+				// RedmondXP's packed menu-active pixmap has bright top/bottom bands that break the
+				// Luna titlebar gradient; leave the menu icon backdrop transparent instead.
+				menu.style.setProperty('--xfwm-a', 'none');
+				menu.style.setProperty('--xfwm-i', 'none');
+				menu.style.setProperty('--xfwm-p', 'none');
+				menu.style.setProperty('--xfwm-d', 'none');
+			} else {
+				menu.style.setProperty('--xfwm-a', imageVar(image('menu-active')));
+				menu.style.setProperty('--xfwm-i', imageVar(image('menu-inactive') ?? image('menu-active')));
+				menu.style.setProperty('--xfwm-p', imageVar(image('menu-prelight') ?? image('menu-active')));
+				menu.style.setProperty('--xfwm-d', imageVar(image('menu-pressed') ?? image('menu-active')));
+			}
 			menu.dataset.xfwmIcon = String(icon);
 		}
 	};

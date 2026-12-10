@@ -1,6 +1,7 @@
 import type { WindowApplicationIdentity } from './windowIdentity';
 import type {ClientGeometryHints} from './xfwmGeometry';
 import type {ClientPaintHost} from './xfwmClientPaint';
+import { WINXP_ICON_THEME, resolveWinxpIcon } from './winxpIcons';
 
 export interface DesktopWindow {
 	element: HTMLElement;
@@ -192,12 +193,20 @@ export const assetUrl = (path: string): string =>
 				? assetBase + path.slice(1)
 				: path;
 
-export const iconUrl = (name: string): string =>
-	/^(https?:\/\/|data:|blob:)/i.test(name)
-		? name
-		: name.startsWith('/')
-			? assetUrl(name)
-			: assetUrl(`/tango/${name}`);
+let activeIconTheme = 'Tango';
+export const setActiveIconTheme = (theme: string): void => {
+	activeIconTheme = theme;
+};
+export const getActiveIconTheme = (): string => activeIconTheme;
+
+export const iconUrl = (name: string): string => {
+	if (/^(https?:\/\/|data:|blob:)/i.test(name)) return name;
+	if (activeIconTheme === WINXP_ICON_THEME) {
+		const mapped = resolveWinxpIcon(name);
+		if (mapped) return assetUrl(mapped);
+	}
+	return name.startsWith('/') ? assetUrl(name) : assetUrl(`/tango/${name}`);
+};
 
 // a proxied frame as Stomp's controller makes it (createFrame)
 export interface StompFrame extends EventTarget {

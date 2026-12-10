@@ -2238,6 +2238,53 @@ export class LiberNtDllPack {
 				returnStdcall(cpu, S_OK, 9);
 				return true;
 
+			case 'CoRegisterMessageFilter': {
+				const lplpPrev = readArg(cpu, 1);
+				if (lplpPrev !== 0) mem.writeU32(lplpPrev, 0);
+				returnStdcall(cpu, S_OK, 2);
+				return true;
+			}
+
+			case 'CoDisconnectObject': {
+				returnStdcall(cpu, S_OK, 2);
+				return true;
+			}
+
+			case 'CoFreeUnusedLibraries': {
+				returnStdcall(cpu, 0, 0);
+				return true;
+			}
+
+			case 'CoFreeUnusedLibrariesEx': {
+				returnStdcall(cpu, 0, 2);
+				return true;
+			}
+
+			case 'CoLockObjectExternal': {
+				returnStdcall(cpu, S_OK, 3);
+				return true;
+			}
+
+			case 'OleFlushClipboard': {
+				returnStdcall(cpu, S_OK, 0);
+				return true;
+			}
+
+			case 'OleIsCurrentClipboard': {
+				returnStdcall(cpu, 1, 1); // S_FALSE
+				return true;
+			}
+
+			case 'RegisterDragDrop': {
+				returnStdcall(cpu, S_OK, 2);
+				return true;
+			}
+
+			case 'RevokeDragDrop': {
+				returnStdcall(cpu, S_OK, 1);
+				return true;
+			}
+
 			case 'CoUninitialize':
 			case 'OleUninitialize':
 				if (this.comInitCount > 0) this.comInitCount--;

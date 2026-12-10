@@ -112,6 +112,231 @@ function installPanelBaseCss(document: Document): void {
 }
 .xfce4-panel.background[data-vgtk-theme-scope].marching-ants-dashed { border: 1px dashed #ff0000 !important; }
 .xfce4-panel.background[data-vgtk-theme-scope].marching-ants-dotted { border: 1px dotted #ff0000 !important; }
+
+/* Windows XP Luna (RedmondXP) authentic taskbar: blue glossy bar, green Start pill,
+   blue glossy task buttons, etched vertical grooves, and sky-blue systray/clock tray. */
+html[data-gtk-theme='RedmondXP'] .xfce4-panel.panel.background[data-vgtk-theme-scope] {
+	background: linear-gradient(
+		to bottom,
+		#3168d5 0%,
+		#4993e6 8%,
+		#2157d7 18%,
+		#2663e0 48%,
+		#1941a5 92%,
+		#15378e 100%
+	) !important;
+	box-shadow: inset 0 1px 0 #5fa4f4;
+	color: #ffffff;
+	font-family: Tahoma, "MS Sans Serif", "Open Sans", sans-serif;
+	font-size: 11px;
+	-webkit-font-smoothing: none;
+	-moz-osx-font-smoothing: unset;
+	font-smooth: never;
+	text-rendering: optimizeSpeed;
+}
+html[data-gtk-theme='RedmondXP'] .xfce4-panel.panel.background[data-vgtk-theme-scope] .g-button.panel-applicationsmenu-button {
+	padding: 0 14px 0 8px;
+	border: 1px solid #1e5f1e;
+	border-left-width: 0;
+	border-radius: 0 10px 10px 0;
+	background: linear-gradient(
+		to bottom,
+		#70c96f 0%,
+		#41a841 12%,
+		#389c38 50%,
+		#298229 88%,
+		#1e6e1e 100%
+	);
+	box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45), 1px 0 2px rgba(0, 0, 0, 0.3);
+	color: #ffffff;
+	font-family: "Trebuchet MS", Tahoma, sans-serif;
+	font-size: 13px;
+	font-weight: 700;
+	font-style: italic;
+	text-shadow: 1px 1px 1px rgba(0, 0, 0, 0.45);
+}
+html[data-gtk-theme='RedmondXP'] .xfce4-panel.panel.background[data-vgtk-theme-scope] .g-button.panel-applicationsmenu-button:hover {
+	background: linear-gradient(
+		to bottom,
+		#84d682 0%,
+		#52ba52 12%,
+		#44ac44 50%,
+		#349434 88%,
+		#267c26 100%
+	);
+	color: #ffffff;
+}
+html[data-gtk-theme='RedmondXP'] .xfce4-panel.panel.background[data-vgtk-theme-scope] .g-button.panel-applicationsmenu-button:active,
+html[data-gtk-theme='RedmondXP'] .xfce4-panel.panel.background[data-vgtk-theme-scope] .g-button.panel-applicationsmenu-button.checked {
+	background: linear-gradient(
+		to bottom,
+		#1e6e1e 0%,
+		#2b822b 15%,
+		#2f8b2f 55%,
+		#247224 100%
+	);
+	box-shadow: inset 1px 1px 2px rgba(0, 0, 0, 0.45);
+	color: #ffffff;
+}
+html[data-gtk-theme='RedmondXP'] .xfce4-panel.panel.background[data-vgtk-theme-scope] .tasklist > .g-button.tasklist-button,
+html[data-gtk-theme='RedmondXP'] .xfce4-panel.panel.background[data-vgtk-theme-scope] .g-button.group {
+	margin: 2px 1px;
+	padding: 0 6px;
+	border: 1px solid #1a47a8;
+	border-radius: 3px;
+	background: linear-gradient(
+		to bottom,
+		#5298f8 0%,
+		#3d82f0 15%,
+		#377ae8 50%,
+		#2b67d4 90%,
+		#2457bd 100%
+	);
+	box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35);
+	color: #ffffff;
+	text-shadow: 0 1px 0 rgba(0, 0, 0, 0.25);
+}
+html[data-gtk-theme='RedmondXP'] .xfce4-panel.panel.background[data-vgtk-theme-scope] .tasklist > .g-button.tasklist-button:hover,
+html[data-gtk-theme='RedmondXP'] .xfce4-panel.panel.background[data-vgtk-theme-scope] .g-button.group:hover,
+html[data-gtk-theme='RedmondXP'] .xfce4-panel.panel.background[data-vgtk-theme-scope] .g-button.group.hover_group {
+	background: linear-gradient(
+		to bottom,
+		#68a8ff 0%,
+		#5093f8 15%,
+		#4688f0 50%,
+		#3474df 90%,
+		#2b63c8 100%
+	);
+	color: #ffffff;
+}
+html[data-gtk-theme='RedmondXP'] .xfce4-panel.panel.background[data-vgtk-theme-scope] .tasklist > .g-button.tasklist-button.checked,
+html[data-gtk-theme='RedmondXP'] .xfce4-panel.panel.background[data-vgtk-theme-scope] .g-button.group.active_group {
+	background: linear-gradient(
+		to bottom,
+		#18429b 0%,
+		#1e52b7 20%,
+		#1a49a6 85%,
+		#163d8e 100%
+	);
+	border-color: #0f3078;
+	box-shadow: inset 1px 1px 2px rgba(0, 0, 0, 0.45);
+	color: #ffffff;
+}
+html[data-gtk-theme='RedmondXP'] .xfce4-panel.panel.background[data-vgtk-theme-scope] .separator {
+	color: transparent;
+	background: linear-gradient(
+		to right,
+		rgba(12, 42, 118, 0.75) 0 1px,
+		rgba(110, 175, 255, 0.55) 1px 2px
+	) center / 2px 72% no-repeat;
+}
+html[data-gtk-theme='RedmondXP'] .xfce4-panel.panel.background[data-vgtk-theme-scope] .g-separator {
+	border-left: 1px solid rgba(12, 42, 118, 0.75);
+	border-right: 1px solid rgba(110, 175, 255, 0.55);
+	background: transparent;
+}
+html[data-gtk-theme='RedmondXP'] .xfce4-panel.panel.background[data-vgtk-theme-scope] [id^="systray-"],
+html[data-gtk-theme='RedmondXP'] .xfce4-panel.panel.background[data-vgtk-theme-scope] .g-box:has(> .vo-xfce-systray-external) {
+	background: linear-gradient(
+		to bottom,
+		#16adf0 0%,
+		#19b9f3 10%,
+		#0e90e6 50%,
+		#0d85dc 90%,
+		#0a6dc4 100%
+	);
+	border-left: 1px solid #095bc9;
+	box-shadow: inset 1px 0 0 #42c2f7;
+}
+html[data-gtk-theme='RedmondXP'] .xfce4-panel.panel.background[data-vgtk-theme-scope] .g-button.panel-clock-button,
+html[data-gtk-theme='RedmondXP'] .xfce4-panel.panel.background[data-vgtk-theme-scope] .g-button.panel-actions-button {
+	background: linear-gradient(
+		to bottom,
+		#16adf0 0%,
+		#19b9f3 10%,
+		#0e90e6 50%,
+		#0d85dc 90%,
+		#0a6dc4 100%
+	);
+	border-left: 1px solid #095bc9;
+	box-shadow: inset 1px 0 0 #42c2f7;
+	color: #ffffff;
+	font-family: Tahoma, "MS Sans Serif", sans-serif;
+	font-size: 11px;
+	text-shadow: 0 1px 0 rgba(0, 0, 0, 0.25);
+}
+html[data-gtk-theme='RedmondXP'] .xfce4-panel.panel.background[data-vgtk-theme-scope] .g-button.panel-clock-button:hover,
+html[data-gtk-theme='RedmondXP'] .xfce4-panel.panel.background[data-vgtk-theme-scope] .g-button.panel-actions-button:hover {
+	background: linear-gradient(
+		to bottom,
+		#29bcf7 0%,
+		#2bc4fa 10%,
+		#189ef0 50%,
+		#1492e8 90%,
+		#0f7cd4 100%
+	);
+	color: #ffffff;
+}
+html[data-gtk-theme='RedmondXP'] .xfce4-panel.panel.background[data-vgtk-theme-scope] .pager .g-button {
+	color: #ffffff;
+}
+
+/* Windows 9x Classic (Redmond) taskbar: classic #c0c0c0 face and beveled buttons. */
+html[data-gtk-theme='Redmond'] .xfce4-panel.panel.background[data-vgtk-theme-scope] {
+	background: #c0c0c0 !important;
+	color: #000000;
+	border-top: 1px solid #ffffff;
+	font-family: Tahoma, "MS Sans Serif", "Open Sans", sans-serif;
+	font-size: 11px;
+	-webkit-font-smoothing: none;
+	-moz-osx-font-smoothing: unset;
+	font-smooth: never;
+	text-rendering: optimizeSpeed;
+}
+html[data-gtk-theme='Redmond'] .xfce4-panel.panel.background[data-vgtk-theme-scope] .g-button.panel-applicationsmenu-button {
+	padding: 0 8px 0 6px;
+	background: #c0c0c0;
+	color: #000000;
+	font-weight: 700;
+	border: 1px solid #404040;
+	border-top-color: #ffffff;
+	border-left-color: #ffffff;
+	box-shadow: inset -1px -1px 0 #808080;
+}
+html[data-gtk-theme='Redmond'] .xfce4-panel.panel.background[data-vgtk-theme-scope] .g-button.panel-applicationsmenu-button.checked,
+html[data-gtk-theme='Redmond'] .xfce4-panel.panel.background[data-vgtk-theme-scope] .g-button.panel-applicationsmenu-button:active {
+	background: #c0c0c0;
+	color: #000000;
+	border-color: #ffffff;
+	border-top-color: #404040;
+	border-left-color: #404040;
+	box-shadow: inset 1px 1px 0 #808080;
+}
+html[data-gtk-theme='Redmond'] .xfce4-panel.panel.background[data-vgtk-theme-scope] .tasklist > .g-button.tasklist-button {
+	margin: 2px 1px;
+	background: #c0c0c0;
+	color: #000000;
+	border: 1px solid #404040;
+	border-top-color: #ffffff;
+	border-left-color: #ffffff;
+	box-shadow: inset -1px -1px 0 #808080;
+}
+html[data-gtk-theme='Redmond'] .xfce4-panel.panel.background[data-vgtk-theme-scope] .tasklist > .g-button.tasklist-button.checked {
+	background: #dfdfdf;
+	color: #000000;
+	font-weight: 700;
+	border-color: #ffffff;
+	border-top-color: #404040;
+	border-left-color: #404040;
+	box-shadow: inset 1px 1px 0 #808080;
+}
+html[data-gtk-theme='Redmond'] .xfce4-panel.panel.background[data-vgtk-theme-scope] .g-button.panel-clock-button {
+	background: #c0c0c0;
+	color: #000000;
+	border: 1px solid #ffffff;
+	border-top-color: #808080;
+	border-left-color: #808080;
+}
 `;
 	document.head.append(style);
 	panelStyles.add(document);
@@ -225,7 +450,20 @@ export class PanelItembarView extends GtkContainer {
 	measureChildren(): void {
 		this.model.children = Array.from(this.items, ([id, { widget, option }]) => {
 			const length = this.model.horizontal ? widget.getPreferredWidth() : widget.getPreferredHeight();
-			return { id, option, visible: widget.getProperty<boolean>('visible'), minimumLength: length.minimum, naturalLength: length.natural, row: 0 };
+			let minimumLength = length.minimum;
+			let naturalLength = length.natural;
+			if (this.model.horizontal && option === ChildOption.None && widget.element.isConnected) {
+				const style = getComputedStyle(widget.element);
+				const borderX = (parseFloat(style.borderLeftWidth) || 0) + (parseFloat(style.borderRightWidth) || 0);
+				const padX = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
+				const firstChild = widget.element.firstElementChild as HTMLElement | null;
+				const contentW = firstChild ? Math.ceil(firstChild.scrollWidth + padX + borderX) : Math.ceil(widget.element.scrollWidth + borderX);
+				if (contentW > naturalLength) {
+					naturalLength = contentW;
+					minimumLength = Math.max(minimumLength, contentW);
+				}
+			}
+			return { id, option, visible: widget.getProperty<boolean>('visible'), minimumLength, naturalLength, row: 0 };
 		});
 	}
 
@@ -338,7 +576,7 @@ export class PanelWindowView extends GtkContainer implements PanelWindowHost {
 		if (changed) this.queueResize();
 	});
 	private readonly hiddenWindows = new Set<{ widget: GtkWidget; unmount: () => void }>();
-	private readonly themeChanged = () => { this.model.styleUpdated(); this.base.reapply(); this.queueDraw(); };
+	private readonly themeChanged = () => { this.model.styleUpdated(); this.base.reapply(); this.queueResize(); this.queueDraw(); };
 	private readonly unsubscribe: () => void;
 	private readonly releaseDrop: () => void;
 

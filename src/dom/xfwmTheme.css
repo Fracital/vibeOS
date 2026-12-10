@@ -236,3 +236,87 @@
 #vibeos-root[data-xfwm-titleless-maximize='true'] .vo-windows > .vo-window.vo-maximized:not(.vo-window-chrome) > :is(.vo-titlebar, .vo-xfwm-title) {
 	display: none;
 }
+
+/* Windows XP Luna (NT 5.1 shell/themes/luna) seamless titlebar gradient,
+   transparent top-left icon slot, and crisp Trebuchet MS 13px bold title font. */
+#vibeos-root[data-xfwm-theme='RedmondXP'] .vo-windows > .vo-window:not(.vo-window-chrome) {
+	border-radius: 8px 8px 0 0;
+}
+#vibeos-root[data-xfwm-theme='RedmondXP'] .vo-windows > .vo-window.vo-maximized:not(.vo-window-chrome) {
+	border-radius: 0;
+}
+#vibeos-root[data-xfwm-theme='RedmondXP'] .vo-windows > .vo-window:not(.vo-window-chrome) .vo-xfwm-title {
+	border-radius: 8px 8px 0 0;
+	background: linear-gradient(
+		to bottom,
+		#7697e7 0%,
+		#9db9eb 6%,
+		#88a8e3 18%,
+		#7a9ae0 50%,
+		#7393dc 88%,
+		#6d8cd6 100%
+	);
+	box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.35), inset -1px 0 0 rgba(255, 255, 255, 0.2);
+}
+#vibeos-root[data-xfwm-theme='RedmondXP'] .vo-windows > .vo-window.vo-active:not(.vo-window-chrome) .vo-xfwm-title {
+	background: linear-gradient(
+		to bottom,
+		#0058ee 0%,
+		#3593ff 4%,
+		#288eff 10%,
+		#127dff 18%,
+		#036ffc 27%,
+		#0262ee 38%,
+		#0057e5 50%,
+		#0054e3 62%,
+		#0055eb 74%,
+		#005bf5 84%,
+		#026afe 92%,
+		#0062ef 96%,
+		#0052d6 100%
+	);
+	box-shadow: inset 0 1px 0 #166aee, inset 1px 0 0 rgba(255, 255, 255, 0.25), inset -1px 0 0 rgba(0, 50, 160, 0.45);
+}
+#vibeos-root[data-xfwm-theme='RedmondXP'] .vo-windows > .vo-window.vo-maximized:not(.vo-window-chrome) .vo-xfwm-title {
+	border-radius: 0;
+}
+#vibeos-root[data-xfwm-theme='RedmondXP'] .vo-windows > .vo-window:not(.vo-window-chrome) .vo-xfwm-part {
+	background-image: none !important;
+}
+#vibeos-root[data-xfwm-theme='RedmondXP'] .vo-titlebar .vo-title-icon,
+#vibeos-root[data-xfwm-theme='RedmondXP'] .vo-window.vo-active > .vo-titlebar .vo-title-icon,
+#vibeos-root[data-xfwm-theme='RedmondXP'] .vo-window.vo-active > .vo-titlebar .vo-title-icon:hover,
+#vibeos-root[data-xfwm-theme='RedmondXP'] .vo-window.vo-active > .vo-titlebar .vo-title-icon:active {
+	background: transparent !important;
+	background-image: none !important;
+	padding: 7px 2px;
+	box-sizing: border-box;
+}
+#vibeos-root[data-xfwm-theme='RedmondXP'] .vo-window-title {
+	font-family: "Trebuchet MS", Tahoma, sans-serif;
+	font-size: 13px;
+	font-weight: 700;
+	-webkit-font-smoothing: none;
+	-moz-osx-font-smoothing: unset;
+	font-smooth: never;
+	text-rendering: optimizeSpeed;
+}
+#vibeos-root[data-xfwm-theme='RedmondXP'] .vo-window.vo-active .vo-window-title {
+	color: #ffffff;
+	text-shadow: 1px 1px 0 #0a246a;
+}
+#vibeos-root[data-xfwm-theme='RedmondXP'] .vo-window:not(.vo-active) .vo-window-title {
+	color: #d8e4f8;
+	text-shadow: none;
+}
+
+/* Windows 9x Classic (Redmond) crisp Tahoma 11px bold titlebar font. */
+#vibeos-root[data-xfwm-theme='Redmond'] .vo-window-title {
+	font-family: Tahoma, "MS Sans Serif", sans-serif;
+	font-size: 11px;
+	font-weight: 700;
+	-webkit-font-smoothing: none;
+	-moz-osx-font-smoothing: unset;
+	font-smooth: never;
+	text-rendering: optimizeSpeed;
+}

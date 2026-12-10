@@ -3,12 +3,15 @@
 // container HTMLElement. Works either in-process beside X86HleKernel OR inside
 // a separate-origin iframe / Web Worker receiving X86HleWorkerMessage via postMessage.
 
-import type {
-	Win32MenuItemSnapshot,
-	Win32MenuSnapshot,
-	Win32MessageBoxEvent,
-	Win32WindowSnapshot,
-	Win32WindowTreeSnapshot,
+import {
+	isCleanWin32Title,
+	isHelperWin32Window,
+	selectPrimaryWin32Window,
+	type Win32MenuItemSnapshot,
+	type Win32MenuSnapshot,
+	type Win32MessageBoxEvent,
+	type Win32WindowSnapshot,
+	type Win32WindowTreeSnapshot,
 } from './win32Hle';
 import {
 	MK_CONTROL,
@@ -302,7 +305,8 @@ const RENDERER_CSS = `
 	align-items: center;
 	padding: 0 2px;
 	gap: 1px;
-	z-index: 20;
+	z-index: 50;
+	overflow: visible;
 }
 .w32-menu-top {
 	position: relative;
@@ -326,7 +330,7 @@ const RENDERER_CSS = `
 	position: absolute;
 	top: 100%;
 	left: 0;
-	min-width: 140px;
+	min-width: 150px;
 	background: var(--w32-face);
 	border-top: 1px solid var(--w32-hilight);
 	border-left: 1px solid var(--w32-hilight);
@@ -334,21 +338,34 @@ const RENDERER_CSS = `
 	border-bottom: 1px solid var(--w32-dkshadow);
 	box-shadow: inset 1px 1px 0 var(--w32-light), inset -1px -1px 0 var(--w32-shadow), 2px 2px 0 rgba(0, 0, 0, 0.25);
 	padding: 2px;
-	z-index: 50;
+	z-index: 120;
 	display: none;
 }
 .w32-menu-top.w32-open > .w32-menu-popup {
 	display: block;
 }
 .w32-menu-item {
+	position: relative;
 	display: flex;
 	align-items: center;
-	padding: 2px 18px 2px 4px;
+	justify-content: space-between;
+	gap: 16px;
+	padding: 2px 14px 2px 4px;
 	font-size: 11px;
 	line-height: 14px;
 	color: #000000;
 	white-space: nowrap;
 	cursor: default;
+}
+.w32-menu-item-left {
+	display: inline-flex;
+	align-items: center;
+}
+.w32-menu-accel {
+	margin-left: auto;
+	padding-left: 12px;
+	font-size: 11px;
+	opacity: 0.85;
 }
 .w32-menu-item:hover:not(.w32-disabled) {
 	background: var(--w32-sel-bg);
@@ -357,6 +374,28 @@ const RENDERER_CSS = `
 .w32-menu-item.w32-disabled {
 	color: var(--w32-shadow);
 	text-shadow: 1px 1px 0 var(--w32-light);
+}
+.w32-menu-subpopup {
+	position: absolute;
+	top: -2px;
+	left: 100%;
+	min-width: 140px;
+	background: var(--w32-face);
+	border-top: 1px solid var(--w32-hilight);
+	border-left: 1px solid var(--w32-hilight);
+	border-right: 1px solid var(--w32-dkshadow);
+	border-bottom: 1px solid var(--w32-dkshadow);
+	box-shadow: inset 1px 1px 0 var(--w32-light), inset -1px -1px 0 var(--w32-shadow), 2px 2px 0 rgba(0, 0, 0, 0.25);
+	padding: 2px;
+	z-index: 130;
+	display: none;
+}
+.w32-menu-item:hover:not(.w32-disabled) > .w32-menu-subpopup {
+	display: block;
+}
+.w32-menu-arrow {
+	margin-left: 8px;
+	font-size: 9px;
 }
 .w32-menu-check {
 	display: inline-block;
@@ -949,6 +988,7 @@ export class Win32HtmlRenderer {
 	private zCounter = 10;
 	private openMenuEl: HTMLElement | null = null;
 	private readonly docClickHandler: (ev: MouseEvent) => void;
+	private readonly docKeyHandler: (ev: KeyboardEvent) => void;
 
 	constructor(container: HTMLElement, options: Win32HtmlRendererOptions = {}) {
 		this.container = container;
@@ -972,11 +1012,32 @@ export class Win32HtmlRenderer {
 
 		this.docClickHandler = (ev: MouseEvent) => {
 			if (this.openMenuEl && !this.openMenuEl.contains(ev.target as Node | null)) {
-				this.openMenuEl.classList.remove('w32-open');
-				this.openMenuEl = null;
+				this.closeOpenMenu();
+			}
+		};
+		this.docKeyHandler = (ev: KeyboardEvent) => {
+			if (ev.key === 'Escape' && this.openMenuEl) {
+				this.closeOpenMenu();
 			}
 		};
 		this.doc.addEventListener('mousedown', this.docClickHandler);
+		this.doc.addEventListener('keydown', this.docKeyHandler);
+	}
+
+	private closeOpenMenu(): void {
+		if (this.openMenuEl) {
+			this.openMenuEl.classList.remove('w32-open');
+			this.openMenuEl = null;
+		}
+	}
+
+	getPrimaryHwnd(): number {
+		return this.primaryEmbeddedHwnd;
+	}
+
+	getPrimaryMenuBarHeight(): number {
+		const rec = this.windows.get(this.primaryEmbeddedHwnd);
+		return rec && rec.menuBar ? 19 : 0;
 	}
 
 	setTheme(theme: Win32HtmlTheme): void {
@@ -1037,17 +1098,34 @@ export class Win32HtmlRenderer {
 
 	renderWindowTree(tree: Win32WindowTreeSnapshot): void {
 		const seen = new Set<number>();
+		const primary = selectPrimaryWin32Window(tree.windows);
 
-		if (this.embedded && (this.primaryEmbeddedHwnd === 0 || !tree.windows.some((w) => w.hwnd === this.primaryEmbeddedHwnd))) {
-			const primary = tree.windows.find((w) => w.visible) ?? tree.windows[0];
-			this.primaryEmbeddedHwnd = primary ? primary.hwnd : 0;
+		if (this.embedded) {
+			const currentPrimary = tree.windows.find((w) => w.hwnd === this.primaryEmbeddedHwnd);
+			const keepCurrent =
+				currentPrimary &&
+				currentPrimary.visible &&
+				currentPrimary.parentHwnd === 0 &&
+				!isHelperWin32Window(currentPrimary);
+			if (!keepCurrent) {
+				this.primaryEmbeddedHwnd = primary ? primary.hwnd : 0;
+			}
 		}
 
 		for (const winSnap of tree.windows) {
+			// Never render hidden/message-only helper windows (CalcMsgPumpWnd, IME, tooltips, etc.) in embedded mode.
+			if (this.embedded && (winSnap.parentHwnd !== 0 || isHelperWin32Window(winSnap))) {
+				continue;
+			}
+			const isPrimaryEmbedded = this.embedded && winSnap.hwnd === this.primaryEmbeddedHwnd;
 			seen.add(winSnap.hwnd);
 			let rec = this.windows.get(winSnap.hwnd);
+			if (rec && rec.isPrimaryEmbedded !== isPrimaryEmbedded) {
+				rec.root.remove();
+				this.windows.delete(winSnap.hwnd);
+				rec = undefined;
+			}
 			if (!rec) {
-				const isPrimaryEmbedded = this.embedded && winSnap.hwnd === this.primaryEmbeddedHwnd;
 				rec = this.createTopLevelWindow(winSnap, isPrimaryEmbedded);
 				this.windows.set(winSnap.hwnd, rec);
 				this.desktopEl.appendChild(rec.root);
@@ -1067,9 +1145,10 @@ export class Win32HtmlRenderer {
 		}
 
 		if (this.onTitleChange) {
-			const primary = tree.windows.find((w) => w.hwnd === this.primaryEmbeddedHwnd) ?? tree.windows.find((w) => w.visible) ?? tree.windows[0];
-			const title = primary?.text.trim() ?? '';
-			if (title.length > 0 && title !== this.lastReportedTitle) {
+			const titleWin =
+				tree.windows.find((w) => w.hwnd === this.primaryEmbeddedHwnd && !isHelperWin32Window(w)) ?? primary;
+			const title = titleWin?.text.trim() ?? '';
+			if (isCleanWin32Title(title) && title !== this.lastReportedTitle) {
 				this.lastReportedTitle = title;
 				this.onTitleChange(title);
 			}
@@ -1403,6 +1482,78 @@ export class Win32HtmlRenderer {
 		this.syncChildControls(rec, snap.hwnd, snap.children);
 	}
 
+	private buildMenuPopup(
+		hwnd: number,
+		subItems: Win32MenuItemExtended[],
+		isNested: boolean,
+	): HTMLDivElement {
+		const popup = this.doc.createElement('div');
+		popup.className = isNested ? 'w32-menu-subpopup' : 'w32-menu-popup';
+		popup.addEventListener('mousedown', (ev) => {
+			ev.stopPropagation();
+		});
+
+		for (const sub of subItems) {
+			const isSep =
+				(sub.flags & MF_SEPARATOR) !== 0 ||
+				(!sub.subItems && !sub.children && sub.id === 0 && sub.text.trim().length === 0);
+			if (isSep) {
+				const sep = this.doc.createElement('div');
+				sep.className = 'w32-menu-sep';
+				popup.appendChild(sep);
+				continue;
+			}
+			const subDisabled = (sub.flags & (MF_GRAYED | MF_DISABLED)) !== 0;
+			const subChecked = (sub.flags & MF_CHECKED) !== 0;
+			const nestedItems = sub.subItems ?? sub.children;
+			const hasNested = Array.isArray(nestedItems) && nestedItems.length > 0;
+
+			const row = this.doc.createElement('div');
+			row.className = 'w32-menu-item';
+			if (subDisabled) row.classList.add('w32-disabled');
+
+			const left = this.doc.createElement('span');
+			left.className = 'w32-menu-item-left';
+
+			const check = this.doc.createElement('span');
+			check.className = 'w32-menu-check';
+			check.textContent = subChecked ? '\u2713' : '';
+			left.appendChild(check);
+
+			const tabIdx = sub.text.indexOf('\t');
+			const labelText = tabIdx >= 0 ? sub.text.slice(0, tabIdx) : sub.text;
+			const accelText = tabIdx >= 0 ? sub.text.slice(tabIdx + 1) : '';
+
+			const label = this.doc.createElement('span');
+			renderMnemonicText(this.doc, label, labelText);
+			left.appendChild(label);
+			row.appendChild(left);
+
+			if (accelText.length > 0) {
+				const accel = this.doc.createElement('span');
+				accel.className = 'w32-menu-accel';
+				accel.textContent = accelText;
+				row.appendChild(accel);
+			}
+
+			if (hasNested && nestedItems) {
+				const arrow = this.doc.createElement('span');
+				arrow.className = 'w32-menu-arrow';
+				arrow.textContent = '\u25b6';
+				row.appendChild(arrow);
+				row.appendChild(this.buildMenuPopup(hwnd, nestedItems, true));
+			} else if (!subDisabled) {
+				row.addEventListener('click', (ev) => {
+					ev.stopPropagation();
+					this.closeOpenMenu();
+					this.emitHostMessage({ type: 'command', hwnd, id: sub.id, notifyCode: 0, controlHwnd: 0 });
+				});
+			}
+			popup.appendChild(row);
+		}
+		return popup;
+	}
+
 	private syncMenuBar(rec: WindowDomRecord, hwnd: number, menu: Win32MenuSnapshot | null): void {
 		const sig = menu ? JSON.stringify(menu) : '';
 		if (sig === rec.menuSignature) return;
@@ -1421,6 +1572,7 @@ export class Win32HtmlRenderer {
 			rec.menuBar.className = 'w32-menubar';
 			rec.root.insertBefore(rec.menuBar, rec.clientArea);
 		}
+		this.closeOpenMenu();
 		rec.menuBar.textContent = '';
 
 		const items = menu.items as Win32MenuItemExtended[];
@@ -1437,45 +1589,13 @@ export class Win32HtmlRenderer {
 			renderMnemonicText(this.doc, topEl, item.text);
 
 			if (isPopup && subItems) {
-				const popup = this.doc.createElement('div');
-				popup.className = 'w32-menu-popup';
-
-				for (const sub of subItems) {
-					if ((sub.flags & MF_SEPARATOR) !== 0) {
-						const sep = this.doc.createElement('div');
-						sep.className = 'w32-menu-sep';
-						popup.appendChild(sep);
-						continue;
-					}
-					const subDisabled = (sub.flags & (MF_GRAYED | MF_DISABLED)) !== 0;
-					const subChecked = (sub.flags & MF_CHECKED) !== 0;
-					const row = this.doc.createElement('div');
-					row.className = 'w32-menu-item';
-					if (subDisabled) row.classList.add('w32-disabled');
-
-					const check = this.doc.createElement('span');
-					check.className = 'w32-menu-check';
-					check.textContent = subChecked ? 'v' : '';
-					row.appendChild(check);
-
-					const label = this.doc.createElement('span');
-					renderMnemonicText(this.doc, label, sub.text);
-					row.appendChild(label);
-
-					if (!subDisabled) {
-						row.addEventListener('click', (ev) => {
-							ev.stopPropagation();
-							topEl.classList.remove('w32-open');
-							this.openMenuEl = null;
-							this.emitHostMessage({ type: 'command', hwnd, id: sub.id });
-						});
-					}
-					popup.appendChild(row);
-				}
-
+				const popup = this.buildMenuPopup(hwnd, subItems, false);
 				topEl.appendChild(popup);
 				if (!disabled) {
 					topEl.addEventListener('mousedown', (ev) => {
+						if ((ev.target as HTMLElement | null)?.closest('.w32-menu-popup')) {
+							return;
+						}
 						ev.stopPropagation();
 						const wasOpen = topEl.classList.contains('w32-open');
 						if (this.openMenuEl && this.openMenuEl !== topEl) {
@@ -1500,11 +1620,8 @@ export class Win32HtmlRenderer {
 			} else if (!disabled) {
 				topEl.addEventListener('click', (ev) => {
 					ev.stopPropagation();
-					if (this.openMenuEl) {
-						this.openMenuEl.classList.remove('w32-open');
-						this.openMenuEl = null;
-					}
-					this.emitHostMessage({ type: 'command', hwnd, id: item.id });
+					this.closeOpenMenu();
+					this.emitHostMessage({ type: 'command', hwnd, id: item.id, notifyCode: 0, controlHwnd: 0 });
 				});
 			}
 
@@ -1600,11 +1717,13 @@ export class Win32HtmlRenderer {
 			const btn = this.doc.createElement('button');
 			btn.type = 'button';
 			btn.className = btnType === BS_DEFPUSHBUTTON ? 'w32-ctrl w32-btn w32-btn-default' : 'w32-ctrl w32-btn';
-			btn.addEventListener('click', () => {
+			btn.addEventListener('click', (ev) => {
+				ev.stopPropagation();
+				const ctrlId = Number(btn.dataset.controlId) || snap.controlId;
 				this.emitHostMessage({
 					type: 'command',
 					hwnd: parentHwnd,
-					id: snap.controlId,
+					id: ctrlId,
 					notifyCode: BN_CLICKED,
 					controlHwnd: snap.hwnd,
 				});
@@ -1767,29 +1886,41 @@ export class Win32HtmlRenderer {
 			const btnType = snap.style & BS_TYPEMASK;
 			if (btnType === BS_GROUPBOX) {
 				const legend = el.querySelector('legend');
-				if (legend) renderMnemonicText(this.doc, legend, snap.text);
+				if (legend && el.dataset.lastText !== snap.text) {
+					el.dataset.lastText = snap.text;
+					renderMnemonicText(this.doc, legend, snap.text);
+				}
 			} else if (el.classList.contains('w32-check-label')) {
 				const input = el.querySelector('input');
 				const span = el.querySelector('span');
 				if (input) input.disabled = !snap.enabled;
-				if (span) renderMnemonicText(this.doc, span, snap.text);
+				if (span && el.dataset.lastText !== snap.text) {
+					el.dataset.lastText = snap.text;
+					renderMnemonicText(this.doc, span, snap.text);
+				}
 			} else {
 				(el as HTMLButtonElement).disabled = !snap.enabled;
-				renderMnemonicText(this.doc, el, snap.text);
+				if (el.dataset.lastText !== snap.text) {
+					el.dataset.lastText = snap.text;
+					renderMnemonicText(this.doc, el, snap.text);
+				}
 			}
 			return;
 		}
 
 		if (cls === 'davesframeclass') {
 			const legend = el.querySelector('legend');
-			if (legend) renderMnemonicText(this.doc, legend, snap.text);
+			if (legend && el.dataset.lastText !== snap.text) {
+				el.dataset.lastText = snap.text;
+				renderMnemonicText(this.doc, legend, snap.text);
+			}
 			return;
 		}
 
 		if (cls === 'edit' || cls === 'richedit20w' || cls === 'richedit20a') {
 			const editEl = el as HTMLInputElement | HTMLTextAreaElement;
 			editEl.disabled = !snap.enabled;
-			if (this.doc.activeElement !== editEl && editEl.value !== snap.text) {
+			if ((editEl.readOnly || this.doc.activeElement !== editEl) && editEl.value !== snap.text) {
 				editEl.value = snap.text;
 			}
 			return;
@@ -1899,7 +2030,10 @@ export class Win32HtmlRenderer {
 			return;
 		}
 
-		renderMnemonicText(this.doc, el, snap.text);
+		if (el.dataset.lastText !== snap.text) {
+			el.dataset.lastText = snap.text;
+			renderMnemonicText(this.doc, el, snap.text);
+		}
 	}
 
 	showMessageBox(event: Win32MessageBoxEvent): void {
@@ -2031,6 +2165,7 @@ export class Win32HtmlRenderer {
 
 	destroy(): void {
 		this.doc.removeEventListener('mousedown', this.docClickHandler);
+		this.doc.removeEventListener('keydown', this.docKeyHandler);
 		this.audio.close();
 		this.windows.clear();
 		this.fbCache.clear();

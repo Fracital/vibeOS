@@ -234,6 +234,71 @@ export class X86Cpu {
 		return this.runGuestCallback(addr, args, true, onHleThunk, maxSteps);
 	}
 
+	private async runGuestCallbackAsync(
+		addr: number,
+		args: number[],
+		callerClean: boolean,
+		onHleThunk?: (thunkAddr: number) => Promise<void> | void,
+		maxSteps = 5_000_000,
+	): Promise<number> {
+		const savedEip = this.eip;
+		const savedHalted = this.halted;
+
+		for (let i = args.length - 1; i >= 0; i--) {
+			this.push32(args[i] >>> 0);
+		}
+		this.push32(CALLBACK_RETURN_SENTINEL);
+		this.eip = addr >>> 0;
+		this.halted = false;
+
+		let returnedNormally = false;
+		for (let i = 0; i < maxSteps; i++) {
+			if ((this.eip >>> 0) === CALLBACK_RETURN_SENTINEL) {
+				returnedNormally = true;
+				break;
+			}
+			const res = this.step();
+			if (res.kind === 'hle') {
+				if (onHleThunk) {
+					await onHleThunk(res.thunkAddr);
+				} else {
+					throw new X86DecodeError('Unhandled HLE thunk during guest callback', this.eip, 0);
+				}
+			} else if (res.kind === 'halted' || res.kind === 'int3') {
+				break;
+			}
+		}
+
+		if (returnedNormally && callerClean && args.length > 0) {
+			this.regs[REG.ESP] = (this.regs[REG.ESP] + args.length * 4) >>> 0;
+		}
+
+		const retVal = this.regs[REG.EAX];
+		this.eip = savedEip;
+		if (!this.halted) {
+			this.halted = savedHalted;
+		}
+		return retVal;
+	}
+
+	async callGuestStdcallAsync(
+		addr: number,
+		args: number[] = [],
+		onHleThunk?: (thunkAddr: number) => Promise<void> | void,
+		maxSteps = 5_000_000,
+	): Promise<number> {
+		return this.runGuestCallbackAsync(addr, args, false, onHleThunk, maxSteps);
+	}
+
+	async callGuestCdeclAsync(
+		addr: number,
+		args: number[] = [],
+		onHleThunk?: (thunkAddr: number) => Promise<void> | void,
+		maxSteps = 5_000_000,
+	): Promise<number> {
+		return this.runGuestCallbackAsync(addr, args, true, onHleThunk, maxSteps);
+	}
+
 	private fetchU8(): number {
 		const v = this.mem.readU8(this.eip);
 		this.eip = (this.eip + 1) >>> 0;

@@ -1259,7 +1259,7 @@ export function openRistrettoWindow(desktop: DesktopAPI, initialPath?: string): 
 
 			// Status bar elements
 			const statusbar = el('footer', 'vo-rst-statusbar');
-			const sbName = el('span', 'vo-rst-sb-name', 'No image loaded');
+			const sbName = el('span', 'vo-rst-sb-name', 'Press open to select an image');
 			const sbDims = el('span', 'vo-rst-sb-cell', '');
 			const sbZoom = el('span', 'vo-rst-sb-cell', '');
 			const sbSize = el('span', 'vo-rst-sb-cell', '');
@@ -1280,39 +1280,15 @@ export function openRistrettoWindow(desktop: DesktopAPI, initialPath?: string): 
 			imgWrap.append(imgEl);
 			stage.append(imgWrap);
 
-			const emptyState = el('div', 'vo-rst-empty');
-			const emptyIcon = svgIcon(ICONS.image, 48);
-			emptyIcon.classList.add('vo-rst-empty-icon');
-			const emptyTitle = el('div', 'vo-rst-empty-title', 'No image open');
-			const emptyHint = el(
-				'div',
-				'vo-rst-empty-hint',
-				'Open an image from the filesystem or drop image files here.'
-			);
-			const emptyOpenBtn = el('button', 'vo-rst-btn vo-primary', 'Open Image...');
-			emptyOpenBtn.type = 'button';
-			emptyState.append(emptyIcon, emptyTitle, emptyHint, emptyOpenBtn);
-
-			const dropOverlay = el('div', 'vo-rst-drop-overlay', 'Drop image files to view');
-			dropOverlay.hidden = true;
-
-			const fsPill = el('button', 'vo-rst-fs-pill', 'Leave Fullscreen (Esc)');
-			fsPill.type = 'button';
-			fsPill.hidden = true;
-
-			const toast = el('div', 'vo-rst-toast');
-			toast.hidden = true;
-
-			viewport.append(stage, emptyState, dropOverlay, fsPill, toast);
+			viewport.append(stage);
 			workspace.append(thumbbar, viewport);
 
 			const showToast = (msg: string): void => {
-				toast.textContent = msg;
-				toast.hidden = false;
+				sbName.textContent = msg;
 				if (toastTimer !== null) clearTimeout(toastTimer);
 				toastTimer = setTimeout(() => {
-					toast.hidden = true;
 					toastTimer = null;
+					updateStatusBar();
 				}, 2400);
 			};
 
@@ -1368,7 +1344,7 @@ export function openRistrettoWindow(desktop: DesktopAPI, initialPath?: string): 
 				thumbbar.dataset.thumbSize = prefs.thumbSize;
 				viewport.style.setProperty(
 					'--vo-rst-canvas-bg',
-					prefs.overrideBg ? prefs.bgColor : '#232730'
+					prefs.overrideBg ? prefs.bgColor : '#23262e'
 				);
 				imgWrap.classList.toggle('vo-checkerboard', prefs.checkerboard);
 				slideshow.setTimeoutSeconds(prefs.slideshowTimeout);
@@ -1388,7 +1364,6 @@ export function openRistrettoWindow(desktop: DesktopAPI, initialPath?: string): 
 			const applyTransform = (): void => {
 				const hasImg = currentIndex >= 0 && naturalWidth > 0 && naturalHeight > 0;
 				imgWrap.hidden = !hasImg;
-				emptyState.hidden = hasImg;
 				if (!hasImg) {
 					viewport.classList.remove('vo-pannable', 'vo-panning');
 					updateStatusBar();
@@ -1456,7 +1431,6 @@ export function openRistrettoWindow(desktop: DesktopAPI, initialPath?: string): 
 					win.toggleFullscreen();
 				}
 				root.classList.toggle('vo-rst-fullscreen', isFullscreen);
-				fsPill.hidden = !isFullscreen;
 				requestAnimationFrame(() => {
 					if (fitMode === 'fit') applyFitMode();
 					else applyTransform();
@@ -1467,7 +1441,7 @@ export function openRistrettoWindow(desktop: DesktopAPI, initialPath?: string): 
 			const updateStatusBar = (): void => {
 				const entry = currentIndex >= 0 ? entries[currentIndex] : null;
 				if (!entry) {
-					sbName.textContent = 'No image loaded';
+					sbName.textContent = 'Press open to select an image';
 					sbDims.textContent = '';
 					sbZoom.textContent = '';
 					sbSize.textContent = '';
@@ -2082,7 +2056,7 @@ export function openRistrettoWindow(desktop: DesktopAPI, initialPath?: string): 
 				wrap.append(
 					icon,
 					el('div', 'vo-rst-about-title', 'Ristretto Image Viewer'),
-					el('div', 'vo-rst-about-version', '0.13.2 (vibeOS GTK3 Arc-Dark port)'),
+					el('div', 'vo-rst-about-version', '0.13.2'),
 					el(
 						'div',
 						'vo-rst-about-desc',
@@ -2547,10 +2521,6 @@ export function openRistrettoWindow(desktop: DesktopAPI, initialPath?: string): 
 
 			root.append(menubar.element, toolbar, workspace, statusbar);
 
-			// Empty state button and fullscreen exit pill
-			emptyOpenBtn.addEventListener('click', () => void openPortalChooser('open-file'));
-			fsPill.addEventListener('click', () => toggleFullscreen(false));
-
 			// Mouse-wheel zoom centered on cursor
 			viewport.addEventListener(
 				'wheel',
@@ -2628,26 +2598,13 @@ export function openRistrettoWindow(desktop: DesktopAPI, initialPath?: string): 
 			});
 
 			// Drag-and-drop image files from host OS
-			let dragDepth = 0;
-			viewport.addEventListener('dragenter', (event) => {
-				if (!event.dataTransfer?.types.includes('Files')) return;
-				event.preventDefault();
-				dragDepth++;
-				dropOverlay.hidden = false;
-			});
 			viewport.addEventListener('dragover', (event) => {
 				if (!event.dataTransfer?.types.includes('Files')) return;
 				event.preventDefault();
 				if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
 			});
-			viewport.addEventListener('dragleave', () => {
-				dragDepth = Math.max(0, dragDepth - 1);
-				if (dragDepth === 0) dropOverlay.hidden = true;
-			});
 			viewport.addEventListener('drop', (event) => {
 				event.preventDefault();
-				dragDepth = 0;
-				dropOverlay.hidden = true;
 				const files = event.dataTransfer?.files;
 				if (files && files.length > 0) {
 					void openLocalFiles(Array.from(files));

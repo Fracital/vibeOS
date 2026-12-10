@@ -18,6 +18,7 @@ import { WasmJitCache, type WasmJitStats } from './wasmJit';
 import { SharedGuestMemory, Win32ThreadManager, type ManagedThread } from './threading';
 import type { WinNetTransport } from './winNet';
 import {
+	selectPrimaryWin32Window,
 	Win32HleSubsystem,
 	WM_CHAR,
 	WM_CLOSE,
@@ -322,6 +323,7 @@ export class X86HleKernel {
 	readonly mountedBundleFiles = new Map<string, Uint8Array>();
 	private readonly modulePaths = new Map<number, string>();
 	private readonly initializedDlls = new Set<number>();
+	private readonly pendingDllMains: DllMainEntry[] = [];
 	private mountedCwdPosix: string | null = null;
 	private mountedCwdWin: string | null = null;
 	private readonly maxSteps: number;
@@ -427,6 +429,7 @@ export class X86HleKernel {
 	private recordLoadedModules(cwdWin: string | null): void {
 		const dirPrefix = (cwdWin ?? 'C:\\Windows\\System32').replace(/\\+$/, '');
 		for (const mod of this.moduleLoader.listModules()) {
+			this.win32.msvcrt.patchDataImports(mod.resolvedImports);
 			this.win32.loadedModules.set(mod.name, mod.loadBase);
 			this.win32.moduleNamesByHandle.set(mod.loadBase, mod.name);
 			if (!this.modulePaths.has(mod.loadBase)) {
@@ -435,19 +438,38 @@ export class X86HleKernel {
 		}
 	}
 
-	private invokeDllMains(dllMains: DllMainEntry[]): void {
+	private enqueueDllMains(dllMains: DllMainEntry[]): void {
 		for (const entry of dllMains) {
+			if (entry.entryPoint !== 0 && !this.initializedDlls.has(entry.hModule)) {
+				this.pendingDllMains.push(entry);
+			}
+		}
+	}
+
+	private async flushPendingDllMains(): Promise<void> {
+		while (this.pendingDllMains.length > 0) {
+			const entry = this.pendingDllMains.shift()!;
 			if (entry.entryPoint === 0 || this.initializedDlls.has(entry.hModule)) {
 				continue;
 			}
 			this.initializedDlls.add(entry.hModule);
-			this.cpu.callGuestStdcall(
-				entry.entryPoint,
-				[entry.hModule, DLL_PROCESS_ATTACH, 0],
-				(thunkAddr) => {
-					void this.win32.dispatch(this.cpu, thunkAddr);
-				},
-			);
+			const savedEip = this.cpu.eip;
+			const savedEsp = this.cpu.regs[4];
+			try {
+				await this.cpu.callGuestStdcallAsync(
+					entry.entryPoint,
+					[entry.hModule, DLL_PROCESS_ATTACH, 0],
+					async (thunkAddr) => {
+						await this.win32.dispatch(this.cpu, thunkAddr);
+					},
+					2_000_000,
+				);
+			} catch {
+				// Restore CPU stack/IP if a heavy runtime DLL aborts in DllMain
+				// so the desktop UI never hangs or crashes.
+				this.cpu.eip = savedEip;
+				this.cpu.regs[4] = savedEsp;
+			}
 		}
 	}
 
@@ -464,7 +486,8 @@ export class X86HleKernel {
 				if (!bytes || bytes.byteLength < 0x40) return null;
 				const res = this.moduleLoader.loadDll(name, bytes, (dep) => this.resolveDllBytesSync(dep));
 				this.recordLoadedModules(this.mountedCwdWin);
-				this.invokeDllMains(res.dllMains);
+				this.enqueueDllMains(res.dllMains);
+				await this.flushPendingDllMains();
 				return res.module.loadBase;
 			},
 			getProcAddress: (hModule: number, nameOrOrdinal: string | number) => {
@@ -566,6 +589,7 @@ export class X86HleKernel {
 		const exeBytes = await this.kernel.fs.readFileBytes(mounted.exePosixPath);
 		const loaded = this.loadExe(bundle.exeName, exeBytes, loadOptions);
 		this.modulePaths.set(loaded.loadBase, mounted.exeWinPath);
+		await this.flushPendingDllMains();
 
 		if (bundle.args && bundle.args.length > 0) {
 			const cmdLine = [quoteWinArg(mounted.exeWinPath), ...bundle.args.map(quoteWinArg)].join(' ');
@@ -605,7 +629,7 @@ export class X86HleKernel {
 		if (this.jit) this.jit.invalidateAll();
 
 		this.recordLoadedModules(this.mountedCwdWin);
-		this.invokeDllMains(res.dllMains);
+		this.enqueueDllMains(res.dllMains);
 		return loaded;
 	}
 
@@ -616,6 +640,9 @@ export class X86HleKernel {
 	async runLoaded(maxSteps = this.maxSteps): Promise<X86HleRunResult> {
 		if (!this.loadedImage) {
 			throw new Error('No PE32 image loaded into X86HleKernel');
+		}
+		if (this.pendingDllMains.length > 0) {
+			await this.flushPendingDllMains();
 		}
 		let steps = 0;
 		while (!this.cpu.halted && !this.win32.exited && steps < maxSteps) {
@@ -650,9 +677,12 @@ export class X86HleKernel {
 
 	// Execute a bounded instruction slice, tick WM_TIMER timers, and flush dirty
 	// framebuffers and window tree updates without blocking the browser UI thread.
-	async runFrame(maxInstructions = 50_000): Promise<X86HleFrameResult> {
+	async runFrame(maxInstructions = 50_000, maxWallMs = 10): Promise<X86HleFrameResult> {
 		if (!this.loadedImage) {
 			throw new Error('No PE32 image loaded into X86HleKernel');
+		}
+		if (this.pendingDllMains.length > 0) {
+			await this.flushPendingDllMains();
 		}
 
 		this.win32.interactiveMode = true;
@@ -661,6 +691,7 @@ export class X86HleKernel {
 
 		let steps = 0;
 		const startInsns = this.cpu.instructionCount;
+		const deadline = maxWallMs > 0 ? performance.now() + maxWallMs : Number.POSITIVE_INFINITY;
 
 		if (this.win32.activeModalDialog) {
 			const ended = await this.win32.pumpModalDialogMessages();
@@ -676,6 +707,9 @@ export class X86HleKernel {
 			steps < maxInstructions &&
 			this.cpu.instructionCount - startInsns < maxInstructions
 		) {
+			if ((steps & 0x1fff) === 0 && steps > 0 && performance.now() >= deadline) {
+				break;
+			}
 			if (this.mem.isHleThunk(this.cpu.eip)) {
 				steps++;
 				await this.win32.dispatch(this.cpu, this.cpu.eip);
@@ -683,9 +717,12 @@ export class X86HleKernel {
 			}
 			if (this.jit) {
 				const remaining = Math.min(maxInstructions - steps, maxInstructions - (this.cpu.instructionCount - startInsns));
-				const burst = this.jit.tryExecuteBurst(this.cpu, remaining);
+				const burst = this.jit.tryExecuteBurst(this.cpu, Math.min(remaining, 100_000));
 				if (burst > 0) {
 					steps += burst;
+					if (performance.now() >= deadline) {
+						break;
+					}
 					continue;
 				}
 			}
@@ -1023,6 +1060,12 @@ export class X86HleKernel {
 
 	async resizeWindow(hwnd: number, width: number, height: number): Promise<void> {
 		await this.win32.resizeWindowFromHost(hwnd, width, height);
+	}
+
+	async resizePrimaryWindow(width: number, height: number): Promise<void> {
+		const primary = selectPrimaryWin32Window(this.win32.getWindowTreeSnapshot().windows);
+		if (!primary) return;
+		await this.win32.resizeWindowFromHost(primary.hwnd, width, height);
 	}
 
 	registerTimer(hwnd: number, timerId: number, intervalMs: number): void {

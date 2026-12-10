@@ -541,6 +541,39 @@ export class Win32AudioEngine {
 				return true;
 			}
 
+			case 'mmioOpenA':
+			case 'mmioOpenW': {
+				this.returnStdcall(cpu, 0, 3);
+				return true;
+			}
+
+			case 'mmioClose': {
+				this.returnStdcall(cpu, 0, 2);
+				return true;
+			}
+
+			case 'mmioDescend': {
+				this.returnStdcall(cpu, 265, 4); // MMIOERR_CHUNKNOTFOUND
+				return true;
+			}
+
+			case 'mmioAscend':
+			case 'mmioGetInfo':
+			case 'mmioSetInfo': {
+				this.returnStdcall(cpu, 0, 3);
+				return true;
+			}
+
+			case 'mmioRead': {
+				this.returnStdcall(cpu, 0, 3);
+				return true;
+			}
+
+			case 'mmioSeek': {
+				this.returnStdcall(cpu, 0xffff_ffff, 3);
+				return true;
+			}
+
 			default:
 				return false;
 		}
