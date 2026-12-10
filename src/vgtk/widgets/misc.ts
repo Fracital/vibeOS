@@ -639,7 +639,7 @@ export class GtkDrawingArea extends GtkWidget {
 	readonly canvas: HTMLCanvasElement;
 	private readonly observer: ResizeObserver;
 	private frame?: number;
-	private drawing = false;
+	private inDrawNow = false;
 	constructor(properties: WidgetProperties = {}) {
 		super(properties,'drawingarea','canvas');
 		this.canvas = this.element as HTMLCanvasElement;
@@ -652,7 +652,7 @@ export class GtkDrawingArea extends GtkWidget {
 		this.observer.observe(this.canvas);
 	}
 	private drawNow(): void {
-		if (this.drawing) return;
+		if (this.inDrawNow) return;
 		if (this.frame !== undefined) { cancelAnimationFrame(this.frame); this.frame = undefined; }
 		const width = this.canvas.clientWidth, height = this.canvas.clientHeight;
 		if (!width || !height) return;
@@ -662,9 +662,9 @@ export class GtkDrawingArea extends GtkWidget {
 		const context = this.canvas.getContext('2d');
 		if (!context) return;
 		context.setTransform(scale,0,0,scale,0,0);
-		this.drawing = true;
+		this.inDrawNow = true;
 		try { this.emit('draw',context,width,height); }
-		finally { this.drawing = false; }
+		finally { this.inDrawNow = false; }
 	}
 	queueDraw(): void {
 		if (this.frame !== undefined) return;

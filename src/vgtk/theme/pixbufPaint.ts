@@ -269,6 +269,15 @@ function rgb(value:string):{color:RGB;alpha:number}|undefined{
 	value=value.trim();
 	const hex=/^#([\da-f]{6}|[\da-f]{3})$/i.exec(value);
 	if(hex){const h=hex[1].length===3?hex[1].split('').map(c=>c+c).join(''):hex[1];return {color:[parseInt(h.slice(0,2),16),parseInt(h.slice(2,4),16),parseInt(h.slice(4,6),16)],alpha:1};}
+	const srgb=/^color\(srgb\s+([^)]+)\)$/i.exec(value);
+	if(srgb){
+		const a=srgb[1].split(/[,\s/]+/).filter(Boolean).map(Number);
+		if((a.length===3||a.length===4)&&a.every(v=>Number.isFinite(v))){
+			const c=(v:number)=>Math.max(0,Math.min(255,Math.round(v*255)));
+			return {color:[c(a[0]),c(a[1]),c(a[2])],alpha:a[3]??1};
+		}
+		return;
+	}
 	const m=/^rgba?\((.*)\)$/.exec(value);if(!m)return;
 	const a=m[1].split(/[,\s/]+/).filter(Boolean).map(Number);
 	if((a.length!==3&&a.length!==4)||a.some(v=>!Number.isFinite(v))||a.slice(0,3).some(v=>v<0||v>255||!Number.isInteger(v)))return;
@@ -440,7 +449,7 @@ class PixbufPainter{
 		// before rendering, even if a fractional browser allocation prevents
 		// an exact opaque OVER. Never display raw palette-weight RGB there.
 		const backing=integral?bg:undefined;
-		if(!p||(!backing&&!palette)||e.symbolic&&!palette||!simple(style)||!cell&&style.objectFit!=='none'||style.visibility!=='visible'||!image.complete||!node.getClientRects().length||!Number.isFinite(x+y)||w>node.clientWidth||h>node.clientHeight||x<0||y<0||x+w>node.clientWidth||y+h>node.clientHeight)return ()=>restore(node,e);
+		if(!p||(!backing&&!palette)||e.symbolic&&!palette||!simple(style)||!cell&&style.objectFit!=='none'&&!(e.symbolic&&style.objectFit==='contain')||style.visibility!=='visible'||!image.complete||!node.getClientRects().length||!Number.isFinite(x+y)||w>node.clientWidth||h>node.clientHeight||x<0||y<0||x+w>node.clientWidth||y+h>node.clientHeight)return ()=>restore(node,e);
 		// The sibling canvas is position:absolute, so its containing block is
 		// offsetParent rather than parentElement (which may be static, e.g. a
 		// GtkToolButton's button moving when a window maximizes or resizes).
