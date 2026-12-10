@@ -255,6 +255,38 @@
 	image-rendering: pixelated;
 }
 
+.w32-kdesk--aero7 .w32-kdesk-qlbtn {
+	width: 54px;
+	height: 38px;
+	padding: 3px;
+	border-radius: 3px;
+}
+
+.w32-kdesk--aero7 .w32-kdesk-qlbtn img {
+	width: 30px;
+	height: 30px;
+	image-rendering: auto;
+	object-fit: contain;
+}
+
+.w32-kdesk--metro81 .w32-kdesk-qlbtn,
+.w32-kdesk--fluent10 .w32-kdesk-qlbtn,
+.w32-kdesk--mica11 .w32-kdesk-qlbtn {
+	width: 44px;
+	height: 38px;
+	padding: 4px;
+	border-radius: 4px;
+}
+
+.w32-kdesk--metro81 .w32-kdesk-qlbtn img,
+.w32-kdesk--fluent10 .w32-kdesk-qlbtn img,
+.w32-kdesk--mica11 .w32-kdesk-qlbtn img {
+	width: 24px;
+	height: 24px;
+	image-rendering: auto;
+	object-fit: contain;
+}
+
 /* Taskbar running apps strip */
 
 .w32-kdesk-tasks {

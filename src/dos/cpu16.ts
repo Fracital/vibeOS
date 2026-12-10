@@ -187,6 +187,7 @@ export class Cpu16 {
 	cycles = 0;
 	apicId = 0;
 	private _cpuCount = 1;
+	private _cpuidMaxBasicLeaf: number | undefined = undefined;
 	hyperv: HyperVEnlightenments | null = null;
 	hvRefTscPage: HyperVReferenceTscPage | null = null;
 	hvApicAssistPage: HyperVApicAssistPage | null = null;
@@ -212,6 +213,17 @@ export class Cpu16 {
 		const next = Math.max(1, Math.min(255, Math.floor(value)));
 		if (next !== this._cpuCount) {
 			this._cpuCount = next;
+			this.cpuidCtrl = this.buildCpuidController();
+		}
+	}
+
+	get cpuidMaxBasicLeaf(): number | undefined {
+		return this._cpuidMaxBasicLeaf;
+	}
+
+	set cpuidMaxBasicLeaf(value: number | undefined) {
+		if (value !== this._cpuidMaxBasicLeaf) {
+			this._cpuidMaxBasicLeaf = value;
 			this.cpuidCtrl = this.buildCpuidController();
 		}
 	}
@@ -243,12 +255,17 @@ export class Cpu16 {
 	private codePageIsUser = false;
 	private codePageCsIs32 = false;
 
-	constructor(memory: DosMemory) {
+	constructor(memory: DosMemory, options?: { isAp?: boolean }) {
+		const isAp = options?.isAp ?? false;
 		this.memory = memory;
 		this.ram = memory.ram;
 		this.ramView = memory.ramView;
-		this.mmu = new X86Mmu(memory);
+		// Each AP needs its own private TLB so it never aliases or flushes BSP's WASM_META_TLB.
+		this.mmu = new X86Mmu(memory, !isAp);
 		this.jit = new DosWasmJit(this);
+		if (isAp) {
+			this.jit.enabled = false;
+		}
 		this.descMem = {
 			read8: (addr: number) => this.mmu.readLinear8(addr, false),
 			read16: (addr: number) => this.mmu.readLinear16(addr, false),
@@ -256,11 +273,11 @@ export class Cpu16 {
 			write8: (addr: number, val: number) => this.mmu.writeLinear8(addr, val, false),
 		};
 		this.hvWasm =
-			memory.wasmMemory !== null && !memory.isShared
+			!isAp && memory.wasmMemory !== null && !memory.isShared
 				? createHypervisorWasm({ memory: memory.wasmMemory })
 				: null;
 		this.msrBank = new UnifiedMsrBank({
-			isBsp: true,
+			isBsp: !isAp,
 			onHyperVRead: (msrId) => {
 				if (msrId === HV_X64_MSR_REFERENCE_TSC && this.hvRefTscPage) {
 					const v = this.hvRefTscPage.readMsr();
@@ -586,6 +603,7 @@ export class Cpu16 {
 	private buildCpuidController(): CpuIdController {
 		return new CpuIdController({
 			cpuCount: this._cpuCount,
+			maxBasicLeaf: this._cpuidMaxBasicLeaf,
 			getApicId: () => this.apicId,
 			getCr4: () => BigInt(this.mmu.cr4 >>> 0),
 			getXcr0: () => this.xsaveState.xcr0,

@@ -40,7 +40,7 @@ import {
 	type ConhostInputRecord,
 	type ConhostSnapshot,
 } from './conhost';
-import { tryDispatchExplorerDll } from './explorerDlls';
+import { addRefExplorerThreadRef, tryDispatchExplorerDll } from './explorerDlls';
 import { Win32ThreadManager } from './threading';
 import { Win32NetEngine, type WinNetTransport } from './winNet';
 import { Win32GraphicsEngine } from './winGraphics';
@@ -337,6 +337,138 @@ function bytesToBase64(bytes: Uint8Array): string {
 	}
 	return btoa(bin);
 }
+
+const PNG_CRC32_TABLE = (() => {
+	const table = new Uint32Array(256);
+	for (let n = 0; n < 256; n++) {
+		let c = n;
+		for (let k = 0; k < 8; k++) {
+			c = (c & 1) !== 0 ? (0xedb8_8320 ^ (c >>> 1)) >>> 0 : c >>> 1;
+		}
+		table[n] = c >>> 0;
+	}
+	return table;
+})();
+
+function pngCrc32(buf: Uint8Array, start: number, len: number): number {
+	let c = 0xffff_ffff;
+	for (let i = 0; i < len; i++) {
+		c = PNG_CRC32_TABLE[(c ^ buf[start + i]) & 0xff] ^ (c >>> 8);
+	}
+	return (c ^ 0xffff_ffff) >>> 0;
+}
+
+function pngAdler32(buf: Uint8Array): number {
+	let s1 = 1;
+	let s2 = 0;
+	for (let i = 0; i < buf.length; i++) {
+		s1 = (s1 + buf[i]) % 65521;
+		s2 = (s2 + s1) % 65521;
+	}
+	return ((s2 << 16) | s1) >>> 0;
+}
+
+function makePngChunk(type: string, data: Uint8Array): Uint8Array {
+	const out = new Uint8Array(12 + data.length);
+	const dv = new DataView(out.buffer);
+	dv.setUint32(0, data.length >>> 0, false);
+	out[4] = type.charCodeAt(0);
+	out[5] = type.charCodeAt(1);
+	out[6] = type.charCodeAt(2);
+	out[7] = type.charCodeAt(3);
+	out.set(data, 8);
+	dv.setUint32(8 + data.length, pngCrc32(out, 4, 4 + data.length), false);
+	return out;
+}
+
+// Pure-JS uncompressed RGBA PNG encoder so toolbar/dialog bitmap slices work in both browser and Node tests.
+function rgbaSliceToPngDataUrl(
+	rgba: Uint8ClampedArray,
+	srcW: number,
+	srcH: number,
+	sx: number,
+	sy: number,
+	sw: number,
+	sh: number,
+	maskColor: number | null,
+	mapBtnFaceTransparent: boolean,
+	btnFaceColorRef: number,
+): string {
+	const w = Math.max(1, Math.min(sw, srcW - sx));
+	const h = Math.max(1, Math.min(sh, srcH - sy));
+	const raw = new Uint8Array(h * (1 + w * 4));
+	const btnFaceRgb = btnFaceColorRef & 0x00ff_ffff;
+	const maskRgb = maskColor !== null ? maskColor & 0x00ff_ffff : -1;
+	for (let y = 0; y < h; y++) {
+		const rowOut = y * (1 + w * 4);
+		raw[rowOut] = 0; // filter type None
+		const rowSrc = (sy + y) * srcW + sx;
+		for (let x = 0; x < w; x++) {
+			const si = (rowSrc + x) * 4;
+			const r = rgba[si] ?? 0;
+			const g = rgba[si + 1] ?? 0;
+			const b = rgba[si + 2] ?? 0;
+			let a = rgba[si + 3] ?? 255;
+			const colorRef = (r | (g << 8) | (b << 16)) & 0x00ff_ffff;
+			if (maskRgb >= 0 && colorRef === maskRgb) {
+				a = 0;
+			} else if (mapBtnFaceTransparent && (colorRef === 0x00c0_c0c0 || colorRef === btnFaceRgb)) {
+				a = 0;
+			}
+			const di = rowOut + 1 + x * 4;
+			raw[di] = r;
+			raw[di + 1] = g;
+			raw[di + 2] = b;
+			raw[di + 3] = a;
+		}
+	}
+	const numBlocks = Math.max(1, Math.ceil(raw.length / 65535));
+	const zlib = new Uint8Array(2 + raw.length + numBlocks * 5 + 4);
+	zlib[0] = 0x78;
+	zlib[1] = 0x01;
+	let zp = 2;
+	let rp = 0;
+	for (let bIdx = 0; bIdx < numBlocks; bIdx++) {
+		const chunkLen = Math.min(65535, raw.length - rp);
+		const isFinal = bIdx === numBlocks - 1 ? 1 : 0;
+		zlib[zp++] = isFinal;
+		zlib[zp++] = chunkLen & 0xff;
+		zlib[zp++] = (chunkLen >>> 8) & 0xff;
+		const nlen = (~chunkLen) & 0xffff;
+		zlib[zp++] = nlen & 0xff;
+		zlib[zp++] = (nlen >>> 8) & 0xff;
+		zlib.set(raw.subarray(rp, rp + chunkLen), zp);
+		zp += chunkLen;
+		rp += chunkLen;
+	}
+	const adler = pngAdler32(raw);
+	zlib[zp++] = (adler >>> 24) & 0xff;
+	zlib[zp++] = (adler >>> 16) & 0xff;
+	zlib[zp++] = (adler >>> 8) & 0xff;
+	zlib[zp++] = adler & 0xff;
+
+	const ihdrData = new Uint8Array(13);
+	const ihdrDv = new DataView(ihdrData.buffer);
+	ihdrDv.setUint32(0, w >>> 0, false);
+	ihdrDv.setUint32(4, h >>> 0, false);
+	ihdrData[8] = 8; // bit depth
+	ihdrData[9] = 6; // RGBA
+	ihdrData[10] = 0;
+	ihdrData[11] = 0;
+	ihdrData[12] = 0;
+
+	const sig = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+	const ihdr = makePngChunk('IHDR', ihdrData);
+	const idat = makePngChunk('IDAT', zlib);
+	const iend = makePngChunk('IEND', new Uint8Array(0));
+	const png = new Uint8Array(sig.length + ihdr.length + idat.length + iend.length);
+	let off = 0;
+	png.set(sig, off); off += sig.length;
+	png.set(ihdr, off); off += ihdr.length;
+	png.set(idat, off); off += idat.length;
+	png.set(iend, off);
+	return `data:image/png;base64,${bytesToBase64(png)}`;
+}
 const RT_MENU = 4;
 const RT_DIALOG = 5;
 const RT_STRING = 6;
@@ -429,6 +561,7 @@ export interface Win32ToolbarButtonSnapshot {
 	bitmapIndex: number;
 	style: number;
 	state: number;
+	iconUrl?: string;
 }
 
 export interface Win32ContextMenuSnapshot {
@@ -511,6 +644,8 @@ export interface Win32WindowSnapshot {
 	selEnd?: number;
 	editTextVersion?: number;
 	iconUrl?: string;
+	bgColor?: string;
+	textColor?: string;
 }
 
 const HELPER_WIN32_NAMES = new Set([
@@ -541,6 +676,15 @@ export function isCleanWin32Title(title: string): boolean {
 	if (trimmed.length === 0) return false;
 	const lower = trimmed.toLowerCase();
 	if (lower === 'dialog' || HELPER_WIN32_NAMES.has(lower)) return false;
+	// Reject garbled uninitialized/Mojibake UTF-16LE memory reads (e.g. 0x0210 / 0xCCCC / control chars).
+	let suspicious = 0;
+	for (let i = 0; i < trimmed.length; i++) {
+		const c = trimmed.charCodeAt(i);
+		if (c < 0x20 || c === 0x7f || c === 0xfffd || (c >= 0x0180 && c <= 0x02ff) || c >= 0x3400) {
+			suspicious++;
+		}
+	}
+	if (suspicious > 0 && suspicious * 2 >= trimmed.length) return false;
 	return true;
 }
 
@@ -685,6 +829,14 @@ export interface GuestWindow {
 	selectedIndex?: number;
 	trackbar?: Win32TrackbarSnapshot;
 	toolbarButtons?: Win32ToolbarButtonSnapshot[];
+	toolbarIcons?: string[];
+	toolbarStrings?: string[];
+	toolbarImageList?: number;
+	toolbarBitmapWidth?: number;
+	toolbarBitmapHeight?: number;
+	toolbarButtonWidth?: number;
+	toolbarButtonHeight?: number;
+	toolbarButtonStructSize?: number;
 	minTrackWidth?: number;
 	minTrackHeight?: number;
 	editTextHandle?: number;
@@ -699,6 +851,9 @@ export interface GuestWindow {
 	editBkgndColor?: number;
 	iconHandle?: number;
 	iconUrl?: string;
+	bgColor?: string;
+	textColor?: string;
+	ctlColorDirty?: boolean;
 	charFormat?: {
 		dwMask: number;
 		dwEffects: number;
@@ -826,6 +981,7 @@ export interface Win32HleCallbacks {
 	onRunFileDialog?: (req: Win32RunFileDialogRequest) => Promise<string | null> | string | null | void;
 	onBrowseFolder?: (req: Win32BrowseFolderRequest) => Promise<string | null> | string | null;
 	onInvokeWndProc?: (wndProc: number, hwnd: number, msg: number, wParam: number, lParam: number) => Promise<number>;
+	onInvokeStdcall?: (fnAddr: number, args: readonly number[]) => Promise<number>;
 	onAudioPlay?: OnAudioPlayCallback;
 	onConsoleUpdate?: (snapshot: ConhostSnapshot) => void;
 	onConsoleTitleChange?: (title: string) => void;
@@ -1077,6 +1233,48 @@ const SHELL32_INDEX_ICON_MAP: Readonly<Record<number, string>> = {
 	238: `${WINXP_ICON_BASE_URL}/dialog-error.png`,
 	239: `${WINXP_ICON_BASE_URL}/dialog-question.png`,
 };
+
+const COMCTL32_STD_TOOLBAR_ICONS: readonly string[] = [
+	`${WINXP_ICON_BASE_URL}/edit-cut.png`, // 0 STD_CUT
+	`${WINXP_ICON_BASE_URL}/edit-copy.png`, // 1 STD_COPY
+	`${WINXP_ICON_BASE_URL}/edit-paste.png`, // 2 STD_PASTE
+	`${WINXP_ICON_BASE_URL}/edit-undo.png`, // 3 STD_UNDO
+	`${WINXP_ICON_BASE_URL}/edit-redo.png`, // 4 STD_REDOW
+	`${WINXP_ICON_BASE_URL}/edit-delete.png`, // 5 STD_DELETE
+	`${WINXP_ICON_BASE_URL}/document-new.png`, // 6 STD_FILENEW
+	`${WINXP_ICON_BASE_URL}/document-open.png`, // 7 STD_FILEOPEN
+	`${WINXP_ICON_BASE_URL}/document-save.png`, // 8 STD_FILESAVE
+	`${WINXP_ICON_BASE_URL}/document-print.png`, // 9 STD_PRINTPRE
+	`${WINXP_ICON_BASE_URL}/document-properties.png`, // 10 STD_PROPERTIES
+	`${WINXP_ICON_BASE_URL}/help-browser.png`, // 11 STD_HELP
+	`${WINXP_ICON_BASE_URL}/edit-find.png`, // 12 STD_FIND
+	`${WINXP_ICON_BASE_URL}/edit-find-replace.png`, // 13 STD_REPLACE
+	`${WINXP_ICON_BASE_URL}/document-print.png`, // 14 STD_PRINT
+];
+
+const COMCTL32_VIEW_TOOLBAR_ICONS: readonly string[] = [
+	`${WINXP_ICON_BASE_URL}/folder.png`, // 0 VIEW_LARGEICONS
+	`${WINXP_ICON_BASE_URL}/folder.png`, // 1 VIEW_SMALLICONS
+	`${WINXP_ICON_BASE_URL}/text-x-generic.png`, // 2 VIEW_LIST
+	`${WINXP_ICON_BASE_URL}/text-x-generic.png`, // 3 VIEW_DETAILS
+	`${WINXP_ICON_BASE_URL}/go-down.png`, // 4 VIEW_SORTNAME
+	`${WINXP_ICON_BASE_URL}/go-down.png`, // 5 VIEW_SORTSIZE
+	`${WINXP_ICON_BASE_URL}/go-down.png`, // 6 VIEW_SORTDATE
+	`${WINXP_ICON_BASE_URL}/go-down.png`, // 7 VIEW_SORTTYPE
+	`${WINXP_ICON_BASE_URL}/go-up.png`, // 8 VIEW_PARENTFOLDER
+	`${WINXP_ICON_BASE_URL}/network-wired.png`, // 9 VIEW_NETCONNECT
+	`${WINXP_ICON_BASE_URL}/network-wired.png`, // 10 VIEW_NETDISCONNECT
+	`${WINXP_ICON_BASE_URL}/folder-new.png`, // 11 VIEW_NEWFOLDER
+	`${WINXP_ICON_BASE_URL}/preferences-system-windows.png`, // 12 VIEW_VIEWMENU
+];
+
+const COMCTL32_HIST_TOOLBAR_ICONS: readonly string[] = [
+	`${WINXP_ICON_BASE_URL}/go-previous.png`, // 0 HIST_BACK
+	`${WINXP_ICON_BASE_URL}/go-next.png`, // 1 HIST_FORWARD
+	`${WINXP_ICON_BASE_URL}/user-bookmarks.png`, // 2 HIST_FAVORITES
+	`${WINXP_ICON_BASE_URL}/list-add.png`, // 3 HIST_ADDTOFAVORITES
+	`${WINXP_ICON_BASE_URL}/folder-open.png`, // 4 HIST_VIEWTREE
+];
 
 export function resolveWinXpUserIconUrl(idi: number): string {
 	return USER32_IDI_ICON_MAP[idi & 0xffff] ?? `${WINXP_ICON_BASE_URL}/application-x-executable.png`;
@@ -1388,6 +1586,18 @@ export class Win32HleSubsystem {
 				return win ? { width: win.width, height: win.height } : null;
 			},
 		});
+		this.libernt.setDrawThemeBackgroundCallback((classList, hdc, partId, stateId, rect, clipRect) => {
+			this.syncDibDc(hdc);
+			const cls = classList.toLowerCase();
+			let ok = false;
+			if (cls.includes('toolbar') && partId >= 1 && partId <= 4) {
+				ok = this.gdi.drawThemeToolbarButton(hdc, rect, stateId, clipRect);
+			} else if (cls.includes('button') && partId === 1) {
+				const pushed = stateId === 3 ? 0x0200 : 0; // DFCS_PUSHED
+				ok = this.gdi.drawFrameControl(hdc, { ...rect }, 4 /* DFC_BUTTON */, 0x0010 /* DFCS_BUTTONPUSH */ | pushed);
+			}
+			if (ok) this.markDcDirty(hdc);
+		});
 		this.pipes = new Win32PipeManager({
 			onConsoleRead: (maxBytes) => {
 				const avail = Math.max(0, this.stdinBuffer.length - this.stdinPos);
@@ -1643,6 +1853,13 @@ export class Win32HleSubsystem {
 				}
 				break;
 			}
+			if (modal.dlgProc === 0 && msg.message === WM_COMMAND) {
+				const cmdId = msg.wParam & 0xffff;
+				if (cmdId === 1 || cmdId === 2) {
+					this.activeDialogResult = cmdId;
+					break;
+				}
+			}
 			const proc = targetWin && targetWin.wndProc !== 0 ? targetWin.wndProc : modal.dlgProc;
 			const targetHwnd = targetWin ? targetWin.hwnd : modal.hwnd;
 			if (proc !== 0 && this.callbacks.onInvokeWndProc) {
@@ -1653,6 +1870,7 @@ export class Win32HleSubsystem {
 		// child controls behind the modal dialog, such as osk.exe's 117 keys) just like the
 		// real Win32 modal dialog message loop.
 		if (this.activeDialogResult === null && this.callbacks.onInvokeWndProc) {
+			await this.queryPendingControlColors();
 			let painted = 0;
 			for (const w of this.windows.values()) {
 				if (this.activeDialogResult !== null || painted >= 128) break;
@@ -2251,6 +2469,69 @@ export class Win32HleSubsystem {
 		return true;
 	}
 
+	private queryingControlColors = false;
+
+	private async queryPendingControlColors(): Promise<void> {
+		if (this.queryingControlColors || !this.callbacks.onInvokeWndProc) return;
+		this.queryingControlColors = true;
+		let changed = false;
+		try {
+			for (const w of this.windows.values()) {
+				if (!w.visible || w.parentHwnd === 0 || w.ctlColorDirty === false) continue;
+				const cls = w.className.toLowerCase();
+				const isEdit = cls === 'edit' || cls === 'richedit20w' || cls === 'richedit20a' || cls === 'richedit50w';
+				const isStatic = cls === 'static';
+				if (!isEdit && !isStatic) {
+					w.ctlColorDirty = false;
+					continue;
+				}
+				w.ctlColorDirty = false;
+				const parent = this.windows.get(w.parentHwnd);
+				if (!parent) continue;
+				const parentDlgProc = parent.extraBytes.get(4) ?? 0;
+				const proc = parentDlgProc !== 0 ? parentDlgProc : parent.wndProc;
+				if (proc === 0) continue;
+				// Read-only or disabled EDIT controls and STATIC controls send WM_CTLCOLORSTATIC (0x0138);
+				// editable enabled EDIT controls send WM_CTLCOLOREDIT (0x0133).
+				const isReadOnlyOrDisabled = (w.style & 0x0800 /* ES_READONLY */) !== 0 || !w.enabled;
+				const ctlMsg = isStatic || isReadOnlyOrDisabled ? 0x0138 : 0x0133;
+				const hdc = this.gdi.createWindowDc(w.hwnd, w.surface);
+				const defaultTextColor = this.gdi.getDc(hdc)?.textColor ?? 0x0000_0000;
+				const hBrush = (await this.callbacks.onInvokeWndProc(proc, parent.hwnd, ctlMsg, hdc, w.hwnd)) >>> 0;
+				const dcAfter = this.gdi.getDc(hdc);
+				const nextTextColorRef = dcAfter ? dcAfter.textColor : defaultTextColor;
+				this.gdi.deleteDc(hdc);
+				const brushObj = hBrush !== 0 ? this.gdi.getObject(hBrush) : undefined;
+				let nextBg: string | undefined;
+				let nextFg: string | undefined;
+				if (brushObj && brushObj.kind === 'brush' && brushObj.colorRef >= 0) {
+					const c = brushObj.colorRef;
+					const r = c & 0xff;
+					const g = (c >>> 8) & 0xff;
+					const b = (c >>> 16) & 0xff;
+					nextBg = `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`;
+					if (nextTextColorRef !== defaultTextColor) {
+						const tr = nextTextColorRef & 0xff;
+						const tg = (nextTextColorRef >>> 8) & 0xff;
+						const tb = (nextTextColorRef >>> 16) & 0xff;
+						nextFg = `#${tr.toString(16).padStart(2, '0')}${tg.toString(16).padStart(2, '0')}${tb.toString(16).padStart(2, '0')}`;
+					}
+				}
+				if (w.bgColor !== nextBg || w.textColor !== nextFg) {
+					w.bgColor = nextBg;
+					w.textColor = nextFg;
+					changed = true;
+				}
+			}
+		} finally {
+			this.queryingControlColors = false;
+		}
+		if (changed) {
+			this.windowTreeVersion++;
+			this.emitWindowTree();
+		}
+	}
+
 	async resizeWindowFromHost(hwnd: number, width: number, height: number): Promise<void> {
 		const win = this.windows.get(hwnd);
 		if (!win) return;
@@ -2402,7 +2683,16 @@ export class Win32HleSubsystem {
 				...(w.listItems ? { listItems: [...w.listItems] } : {}),
 				...(w.selectedIndex !== undefined ? { selectedIndex: w.selectedIndex } : {}),
 				...(w.trackbar ? { trackbar: { ...w.trackbar } } : {}),
-				...(w.toolbarButtons ? { toolbarButtons: w.toolbarButtons.map((b) => ({ ...b })) } : {}),
+				...(w.toolbarButtons
+					? {
+							toolbarButtons: w.toolbarButtons.map((b) => {
+								const iconUrl =
+									b.iconUrl ??
+									(b.bitmapIndex >= 0 && w.toolbarIcons ? w.toolbarIcons[b.bitmapIndex] : undefined);
+								return iconUrl ? { ...b, iconUrl } : { ...b };
+							}),
+						}
+					: {}),
 				...(w.scrollInfo
 					? {
 							scrollInfo: {
@@ -2422,6 +2712,8 @@ export class Win32HleSubsystem {
 				...(w.selEnd !== undefined ? { selEnd: w.selEnd } : {}),
 				...(w.editTextVersion !== undefined ? { editTextVersion: w.editTextVersion } : {}),
 				...(w.iconUrl !== undefined ? { iconUrl: w.iconUrl } : {}),
+				...(w.bgColor !== undefined ? { bgColor: w.bgColor } : {}),
+				...(w.textColor !== undefined ? { textColor: w.textColor } : {}),
 			});
 		}
 		const roots: Win32WindowSnapshot[] = [];
@@ -3946,6 +4238,28 @@ export class Win32HleSubsystem {
 			if (this.tryCatalogFallback(cpu, dll, fn)) return;
 			throw new Error(`Unimplemented ${dll}!${fn}`);
 		}
+		if (dll === 'shlwapi.dll' && (fn === 'SHCreateThread' || fn === 'Ordinal#16')) {
+			// BOOL SHCreateThread(pfnThreadProc, pData, dwFlags, pfnCallback)
+			const pfnThreadProc = this.readArg(cpu, 0) >>> 0;
+			const pData = this.readArg(cpu, 1) >>> 0;
+			const dwFlags = this.readArg(cpu, 2) >>> 0;
+			const pfnCallback = this.readArg(cpu, 3) >>> 0;
+			if ((dwFlags & 0x0000_0008) !== 0) {
+				// CTF_THREAD_REF: hold a reference on the caller's thread ref so WinMain stays alive
+				addRefExplorerThreadRef(this.mem);
+			}
+			if (pfnCallback !== 0 && this.callbacks.onInvokeStdcall) {
+				await this.callbacks.onInvokeStdcall(pfnCallback, [pData]);
+			}
+			if (pfnThreadProc !== 0) {
+				this.threads.createThread(pfnThreadProc, pData, 0, 0);
+			} else if (pfnCallback !== 0 && !this.callbacks.onInvokeStdcall) {
+				this.threads.createThread(pfnCallback, pData, 0, 0);
+			}
+			this.returnStdcall(cpu, 1, 4);
+			return;
+		}
+
 		if (
 			dll === 'ole32.dll' ||
 			dll === 'oleaut32.dll' ||
@@ -4843,6 +5157,29 @@ export class Win32HleSubsystem {
 				return;
 			}
 
+			case 'GetFileSizeEx': {
+				const hFile = this.readArg(cpu, 0);
+				const lpFileSize = this.readArg(cpu, 1);
+				const rec = this.fileHandles.get(hFile);
+				if (!rec || lpFileSize === 0) {
+					this.mem.setLastError(6);
+					this.returnStdcall(cpu, 0, 2);
+					return;
+				}
+				let size = 0;
+				try {
+					if (await this.kernel.fs.exists(rec.posixPath)) {
+						size = (await this.kernel.fs.stat(rec.posixPath)).size;
+					}
+				} catch {
+					// Ignore
+				}
+				this.mem.writeU32(lpFileSize, size >>> 0);
+				this.mem.writeU32(lpFileSize + 4, Math.floor(size / 0x1_0000_0000) >>> 0);
+				this.returnStdcall(cpu, 1, 2);
+				return;
+			}
+
 			case 'GetFileAttributesA':
 			case 'GetFileAttributesW': {
 				const lpFileName = this.readArg(cpu, 0);
@@ -4866,6 +5203,56 @@ export class Win32HleSubsystem {
 			case 'DeleteFileW': {
 				const lpFileName = this.readArg(cpu, 0);
 				const path = this.readStr(lpFileName, fn === 'DeleteFileW');
+				const posix = this.kernel.objectManager.windowsToPosix(path);
+				try {
+					if (await this.kernel.fs.exists(posix)) {
+						await this.kernel.fs.rm(posix);
+						this.returnStdcall(cpu, 1, 1);
+						return;
+					}
+				} catch {
+					// Ignore
+				}
+				this.mem.setLastError(2);
+				this.returnStdcall(cpu, 0, 1);
+				return;
+			}
+
+			case 'CreateDirectoryA':
+			case 'CreateDirectoryW': {
+				const lpPathName = this.readArg(cpu, 0);
+				if (lpPathName === 0) {
+					this.mem.setLastError(87);
+					this.returnStdcall(cpu, 0, 2);
+					return;
+				}
+				const path = this.readStr(lpPathName, fn === 'CreateDirectoryW');
+				const posix = this.kernel.objectManager.windowsToPosix(path);
+				try {
+					if (await this.kernel.fs.exists(posix)) {
+						this.mem.setLastError(183); // ERROR_ALREADY_EXISTS
+						this.returnStdcall(cpu, 0, 2);
+						return;
+					}
+					await this.kernel.fs.mkdir(posix, { recursive: true });
+					this.returnStdcall(cpu, 1, 2);
+					return;
+				} catch {
+					this.mem.setLastError(3); // ERROR_PATH_NOT_FOUND
+					this.returnStdcall(cpu, 0, 2);
+					return;
+				}
+			}
+
+			case 'RemoveDirectoryA':
+			case 'RemoveDirectoryW': {
+				const lpPathName = this.readArg(cpu, 0);
+				if (lpPathName === 0) {
+					this.mem.setLastError(87);
+					this.returnStdcall(cpu, 0, 1);
+					return;
+				}
+				const path = this.readStr(lpPathName, fn === 'RemoveDirectoryW');
 				const posix = this.kernel.objectManager.windowsToPosix(path);
 				try {
 					if (await this.kernel.fs.exists(posix)) {
@@ -5063,6 +5450,39 @@ export class Win32HleSubsystem {
 
 			case 'FreeLibrary': {
 				this.returnStdcall(cpu, 1, 1);
+				return;
+			}
+
+			case 'ResolveDelayLoadedAPI':
+			case 'LdrResolveDelayLoadedAPI': {
+				// (ParentModuleBase, DelayloadDescriptor, FailureDllHook, FailureSystemHook, ThunkAddress, Flags)
+				const parentBase = this.readArg(cpu, 0) >>> 0;
+				const descAddr = this.readArg(cpu, 1) >>> 0;
+				const thunkAddr = this.readArg(cpu, 4) >>> 0;
+				if (descAddr === 0 || thunkAddr === 0) {
+					this.returnStdcall(cpu, 0, 6);
+					return;
+				}
+				const attrs = this.mem.readU32(descAddr);
+				const rvaBased = (attrs & 1) !== 0;
+				const toVa = (v: number): number => (rvaBased ? (parentBase + v) >>> 0 : v >>> 0);
+				const dllNameAddr = toVa(this.mem.readU32(descAddr + 4));
+				const modHandleAddr = toVa(this.mem.readU32(descAddr + 8));
+				const iatBase = toVa(this.mem.readU32(descAddr + 12));
+				const intBase = toVa(this.mem.readU32(descAddr + 16));
+				const dllName = dllNameAddr !== 0 ? this.mem.readCString(dllNameAddr) : 'kernel32.dll';
+				const idx = ((thunkAddr - iatBase) >>> 0) >>> 2;
+				const nameEntry = this.mem.readU32((intBase + idx * 4) >>> 0);
+				const isOrd = (nameEntry & 0x8000_0000) !== 0;
+				const ord = isOrd ? (nameEntry & 0xffff) : null;
+				const funcName = isOrd ? `Ordinal#${ord}` : this.mem.readCString((toVa(nameEntry) + 2) >>> 0);
+				const entry = this.imports.register(dllName, funcName, ord);
+				if (modHandleAddr !== 0 && this.mem.readU32(modHandleAddr) === 0) {
+					const hMod = this.ensureModuleHandle(dllName.toLowerCase());
+					this.mem.writeU32(modHandleAddr, hMod);
+				}
+				this.mem.writeU32(thunkAddr, entry.thunkAddr);
+				this.returnStdcall(cpu, entry.thunkAddr, 6);
 				return;
 			}
 
@@ -6476,6 +6896,160 @@ export class Win32HleSubsystem {
 				const name = lpName !== 0 ? this.readStr(lpName, fn === 'CreateMutexW') : null;
 				const h = this.threads.createMutex(bInitialOwner, name, this.threads.getCurrentTid());
 				this.returnStdcall(cpu, h, 3);
+				return;
+			}
+
+			case 'CreateMutexExA':
+			case 'CreateMutexExW': {
+				const lpName = this.readArg(cpu, 1);
+				const dwFlags = this.readArg(cpu, 2) >>> 0;
+				const bInitialOwner = (dwFlags & 0x0000_0001) !== 0;
+				const name = lpName !== 0 ? this.readStr(lpName, fn === 'CreateMutexExW') : null;
+				const h = this.threads.createMutex(bInitialOwner, name, this.threads.getCurrentTid());
+				this.returnStdcall(cpu, h, 4);
+				return;
+			}
+
+			case 'CreateEventExA':
+			case 'CreateEventExW': {
+				const lpName = this.readArg(cpu, 1);
+				const dwFlags = this.readArg(cpu, 2) >>> 0;
+				const bManualReset = (dwFlags & 0x0000_0001) !== 0;
+				const bInitialState = (dwFlags & 0x0000_0002) !== 0;
+				const name = lpName !== 0 ? this.readStr(lpName, fn === 'CreateEventExW') : null;
+				const h = this.threads.createEvent(bManualReset, bInitialState, name);
+				this.returnStdcall(cpu, h, 4);
+				return;
+			}
+
+			case 'InitOnceInitialize': {
+				const lpInitOnce = this.readArg(cpu, 0);
+				if (lpInitOnce !== 0) this.mem.writeU32(lpInitOnce, 0);
+				this.returnStdcall(cpu, 0, 1);
+				return;
+			}
+
+			case 'InitOnceBeginInitialize': {
+				const lpInitOnce = this.readArg(cpu, 0);
+				const dwFlags = this.readArg(cpu, 1) >>> 0;
+				const fPending = this.readArg(cpu, 2);
+				const lpContext = this.readArg(cpu, 3);
+				const cur = lpInitOnce !== 0 ? this.mem.readU32(lpInitOnce) : 0;
+				if ((cur & 0x3) === 0x2) {
+					if (fPending !== 0) this.mem.writeU32(fPending, 0);
+					if (lpContext !== 0) this.mem.writeU32(lpContext, (cur & ~0x3) >>> 0);
+					this.returnStdcall(cpu, 1, 4);
+					return;
+				}
+				if ((dwFlags & 0x0000_0001) !== 0 /* INIT_ONCE_CHECK_ONLY */) {
+					if (fPending !== 0) this.mem.writeU32(fPending, 0);
+					this.returnStdcall(cpu, 0, 4);
+					return;
+				}
+				if (fPending !== 0) this.mem.writeU32(fPending, 1);
+				this.returnStdcall(cpu, 1, 4);
+				return;
+			}
+
+			case 'InitOnceComplete': {
+				const lpInitOnce = this.readArg(cpu, 0);
+				const dwFlags = this.readArg(cpu, 1) >>> 0;
+				const lpContext = this.readArg(cpu, 2) >>> 0;
+				if (lpInitOnce !== 0) {
+					if ((dwFlags & 0x0000_0004) !== 0 /* INIT_ONCE_INIT_FAILED */) {
+						this.mem.writeU32(lpInitOnce, 0);
+					} else {
+						this.mem.writeU32(lpInitOnce, ((lpContext & ~0x3) | 0x2) >>> 0);
+					}
+				}
+				this.returnStdcall(cpu, 1, 3);
+				return;
+			}
+
+			case 'InitOnceExecuteOnce': {
+				const lpInitOnce = this.readArg(cpu, 0);
+				const initFn = this.readArg(cpu, 1) >>> 0;
+				const param = this.readArg(cpu, 2) >>> 0;
+				const contextPtr = this.readArg(cpu, 3);
+				const cur = lpInitOnce !== 0 ? this.mem.readU32(lpInitOnce) : 0;
+				if ((cur & 0x3) === 0x2) {
+					if (contextPtr !== 0) this.mem.writeU32(contextPtr, (cur & ~0x3) >>> 0);
+					this.returnStdcall(cpu, 1, 4);
+					return;
+				}
+				let ok = 1;
+				if (initFn !== 0 && this.callbacks.onInvokeStdcall) {
+					ok = await this.callbacks.onInvokeStdcall(initFn, [lpInitOnce, param, contextPtr]);
+				}
+				if (ok !== 0 && lpInitOnce !== 0) {
+					const ctxVal = contextPtr !== 0 ? this.mem.readU32(contextPtr) : 0;
+					this.mem.writeU32(lpInitOnce, ((ctxVal & ~0x3) | 0x2) >>> 0);
+				}
+				this.returnStdcall(cpu, ok !== 0 ? 1 : 0, 4);
+				return;
+			}
+
+			case 'InitializeCriticalSectionEx': {
+				const lpCs = this.readArg(cpu, 0);
+				if (lpCs !== 0) {
+					this.mem.fillBlock(lpCs, 0, 24);
+				}
+				this.returnStdcall(cpu, 1, 3);
+				return;
+			}
+
+			case 'InitializeSRWLock':
+			case 'InitializeConditionVariable': {
+				const ptr = this.readArg(cpu, 0);
+				if (ptr !== 0) this.mem.writeU32(ptr, 0);
+				this.returnStdcall(cpu, 0, 1);
+				return;
+			}
+
+			case 'WakeConditionVariable':
+			case 'WakeAllConditionVariable': {
+				this.returnStdcall(cpu, 0, 1);
+				return;
+			}
+
+			case 'InitializeSListHead': {
+				const head = this.readArg(cpu, 0);
+				if (head !== 0) {
+					this.mem.writeU32(head, 0);
+					this.mem.writeU32(head + 4, 0);
+				}
+				this.returnStdcall(cpu, 0, 1);
+				return;
+			}
+
+			case 'AreFileApisANSI': {
+				this.returnStdcall(cpu, 1, 0);
+				return;
+			}
+
+			case 'HeapSetInformation': {
+				this.returnStdcall(cpu, 1, 4);
+				return;
+			}
+
+			case 'GetUserDefaultUILanguage': {
+				this.returnStdcall(cpu, 0x0409, 0);
+				return;
+			}
+
+			case 'GetProductInfo': {
+				const pdwProductType = this.readArg(cpu, 4);
+				if (pdwProductType !== 0) this.mem.writeU32(pdwProductType, 0x0000_0030); // PRODUCT_PROFESSIONAL
+				this.returnStdcall(cpu, 1, 5);
+				return;
+			}
+
+			case 'IsWow64Process2': {
+				const pProcessMachine = this.readArg(cpu, 1);
+				const pNativeMachine = this.readArg(cpu, 2);
+				if (pProcessMachine !== 0) this.mem.writeU16(pProcessMachine, 0); // IMAGE_FILE_MACHINE_UNKNOWN
+				if (pNativeMachine !== 0) this.mem.writeU16(pNativeMachine, 0x014c); // IMAGE_FILE_MACHINE_I386
+				this.returnStdcall(cpu, 1, 3);
 				return;
 			}
 
@@ -8304,7 +8878,7 @@ export class Win32HleSubsystem {
 				const hwnd = this.nextHwnd;
 				this.nextHwnd += 4;
 
-				let bgColor = 0x00ff_ffff;
+				let bgColor = isChild ? this.gdi.getSysColor(15) : 0x00ff_ffff;
 				if (cls && cls.hBrush) {
 					const brushObj = this.gdi.getObject(this.resolveClassBackgroundBrush(cls.hBrush));
 					if (brushObj && brushObj.kind === 'brush' && brushObj.colorRef >= 0) {
@@ -9095,6 +9669,7 @@ export class Win32HleSubsystem {
 				const lpMsg = this.readArg(cpu, 0);
 				this.pumpExpiredTimers();
 				if (this.messageQueue.length === 0) {
+					await this.queryPendingControlColors();
 					for (const w of this.windows.values()) {
 						if (w.visible && w.needsPaint && w.wndProc !== 0) {
 							w.needsPaint = false;
@@ -9144,6 +9719,7 @@ export class Win32HleSubsystem {
 				const wRemoveMsg = this.readArg(cpu, 4) >>> 0;
 				this.pumpExpiredTimers();
 				if (this.messageQueue.length === 0) {
+					await this.queryPendingControlColors();
 					const allowPaint =
 						(wMsgFilterMin === 0 && wMsgFilterMax === 0) ||
 						(WM_PAINT >= wMsgFilterMin && WM_PAINT <= wMsgFilterMax);
@@ -9335,6 +9911,7 @@ export class Win32HleSubsystem {
 				if (win) {
 					win.dirty = true;
 					win.needsPaint = true;
+					win.ctlColorDirty = true;
 					this.messageQueue.push({
 						hwnd,
 						message: WM_PAINT,
@@ -9355,6 +9932,7 @@ export class Win32HleSubsystem {
 				if (win) {
 					win.dirty = true;
 					win.needsPaint = true;
+					win.ctlColorDirty = true;
 				}
 				this.returnStdcall(cpu, 1, 3);
 				return;
@@ -12304,9 +12882,33 @@ export class Win32HleSubsystem {
 				const regCls = this.windowClasses.get(clsLower);
 				const ctrlSurface = createSurface(cw, ch, this.gdi.getSysColor(15));
 				const isStaticIcon = clsLower === 'static' && (ctrl.style & 0x1f) === 0x03;
-				const resolvedIconUrl = isStaticIcon
-					? (this.resolveResourceIconUrl(hInstance, ctrl.title || '') ?? `${WINXP_ICON_BASE_URL}/application-x-executable.png`)
-					: undefined;
+				const isStaticBitmap = clsLower === 'static' && (ctrl.style & 0x1f) === 0x0e;
+				let resolvedIconUrl: string | undefined;
+				if (isStaticIcon) {
+					resolvedIconUrl =
+						this.resolveResourceIconUrl(hInstance, ctrl.title || '') ??
+						`${WINXP_ICON_BASE_URL}/application-x-executable.png`;
+				} else if (isStaticBitmap && ctrl.title) {
+					const bmpKey = ctrl.title.startsWith('#') ? Number.parseInt(ctrl.title.slice(1), 10) : ctrl.title;
+					const bmpRes =
+						this.moduleLookup?.findResource?.(hInstance || this.mainModuleBase, RT_BITMAP, bmpKey) ??
+						this.moduleLookup?.findResource?.(this.mainModuleBase, RT_BITMAP, bmpKey);
+					const bmpSurf = bmpRes ? this.gdi.decodeDibBytes(bmpRes.data) : null;
+					if (bmpSurf && bmpSurf.width > 0 && bmpSurf.height > 0) {
+						resolvedIconUrl = rgbaSliceToPngDataUrl(
+							bmpSurf.rgba,
+							bmpSurf.width,
+							bmpSurf.height,
+							0,
+							0,
+							bmpSurf.width,
+							bmpSurf.height,
+							null,
+							false,
+							this.gdi.getSysColor(15),
+						);
+					}
+				}
 				const ctrlWin: GuestWindow = {
 					hwnd: ctrlHwnd,
 					parentHwnd: dlgHwnd,
@@ -12339,6 +12941,22 @@ export class Win32HleSubsystem {
 						: {}),
 				};
 				this.windows.set(ctrlHwnd, ctrlWin);
+			}
+			// Expand dialog dimensions if any child control extends beyond the template DLU bounds
+			// so bottom/right buttons are never clipped.
+			let neededW = dlgWin.width;
+			let neededH = dlgWin.height;
+			for (const child of this.windows.values()) {
+				if (child.parentHwnd !== dlgHwnd) continue;
+				if (child.x + child.width > neededW) neededW = child.x + child.width + 6;
+				if (child.y + child.height > neededH) neededH = child.y + child.height + 6;
+			}
+			if (neededW > dlgWin.width || neededH > dlgWin.height) {
+				dlgWin.width = neededW;
+				dlgWin.height = neededH;
+				const grown = createSurface(neededW, neededH, this.gdi.getSysColor(15));
+				dlgWin.surface = grown;
+				dlgWin.framebuffer = grown.rgba;
 			}
 		}
 
@@ -13225,11 +13843,12 @@ export class Win32HleSubsystem {
 				}
 				case 0x101d: { // LVM_GETCOLUMNWIDTH
 					const col = win.listView.columns[wParam | 0];
-					return col ? col.width : 80;
+					return col ? col.width : 0;
 				}
 				case 0x101e: { // LVM_SETCOLUMNWIDTH
 					const col = win.listView.columns[wParam | 0];
-					if (col && (lParam | 0) > 0) col.width = lParam | 0;
+					if (!col) return 0;
+					if ((lParam | 0) > 0) col.width = lParam | 0;
 					return 1;
 				}
 				case 0x1015: { // LVM_REDRAWITEMS
@@ -13824,24 +14443,116 @@ export class Win32HleSubsystem {
 		// ToolbarWindow32 (TB_*)
 		if (cls === 'toolbarwindow32') {
 			if (!win.toolbarButtons) win.toolbarButtons = [];
+			if (!win.toolbarIcons) win.toolbarIcons = [];
+			if (!win.toolbarStrings) win.toolbarStrings = [];
+			const readTbButton = (off: number, wide: boolean): Win32ToolbarButtonSnapshot => {
+				const bitmapIndex = this.mem.readI32(off + 0);
+				const id = this.mem.readI32(off + 4);
+				const state = this.mem.readU8(off + 8);
+				const style = this.mem.readU8(off + 9);
+				const iString = this.mem.readU32(off + 16);
+				let text = '';
+				if (iString > 0xffff && iString < 0x7fff_0000) {
+					text = this.readStr(iString, wide, 64);
+				} else if (iString !== 0xffff_ffff && iString < win.toolbarStrings!.length) {
+					text = win.toolbarStrings![iString] ?? '';
+				}
+				return { id, text, bitmapIndex, style, state };
+			};
 			switch (msg) {
+				case 0x0413: { // TB_ADDBITMAP
+					if (lParam === 0) return 0xffff_ffff;
+					const nButtons = wParam | 0;
+					const hInst = this.mem.readU32(lParam + 0) >>> 0;
+					const nID = this.mem.readU32(lParam + 4) >>> 0;
+					const startIdx = win.toolbarIcons.length;
+					const icons = this.loadToolbarBitmapIcons(
+						hInst,
+						nID,
+						win.toolbarBitmapWidth ?? 16,
+						win.toolbarBitmapHeight ?? 15,
+						nButtons,
+					);
+					if (icons.length === 0) return 0xffff_ffff;
+					win.toolbarIcons.push(...icons);
+					this.emitWindowTree();
+					return startIdx;
+				}
+				case 0x0432: { // TB_LOADIMAGES
+					const startIdx = win.toolbarIcons.length;
+					const icons = this.loadToolbarBitmapIcons(
+						lParam >>> 0,
+						wParam >>> 0,
+						win.toolbarBitmapWidth ?? 16,
+						win.toolbarBitmapHeight ?? 15,
+						0,
+					);
+					if (icons.length > 0) {
+						win.toolbarIcons.push(...icons);
+						this.emitWindowTree();
+					}
+					return startIdx;
+				}
+				case 0x0430: { // TB_SETIMAGELIST
+					const prev = win.toolbarImageList ?? 0;
+					win.toolbarImageList = lParam >>> 0;
+					win.toolbarIcons = lParam !== 0 ? this.extractImageListIcons(lParam >>> 0) : [];
+					this.emitWindowTree();
+					return prev;
+				}
+				case 0x0431: // TB_GETIMAGELIST
+					return win.toolbarImageList ?? 0;
+				case 0x041e: { // TB_BUTTONSTRUCTSIZE
+					const sz = wParam | 0;
+					if (sz >= 20) win.toolbarButtonStructSize = sz;
+					return 0;
+				}
+				case 0x041f: { // TB_SETBUTTONSIZE
+					const dx = lParam & 0xffff;
+					const dy = (lParam >>> 16) & 0xffff;
+					if (dx > 0) win.toolbarButtonWidth = dx;
+					if (dy > 0) win.toolbarButtonHeight = dy;
+					return 1;
+				}
+				case 0x0420: { // TB_SETBITMAPSIZE
+					const dx = lParam & 0xffff;
+					const dy = (lParam >>> 16) & 0xffff;
+					if (dx > 0) win.toolbarBitmapWidth = dx;
+					if (dy > 0) win.toolbarBitmapHeight = dy;
+					return 1;
+				}
+				case 0x041c: // TB_ADDSTRINGA
+				case 0x044d: { // TB_ADDSTRINGW
+					const wide = msg === 0x044d || isWide;
+					const startIdx = win.toolbarStrings.length;
+					if (wParam === 0 && lParam !== 0) {
+						let p = lParam >>> 0;
+						const step = wide ? 2 : 1;
+						for (let guard = 0; guard < 128; guard++) {
+							const s = this.readStr(p, wide, 128);
+							if (s.length === 0) break;
+							win.toolbarStrings.push(s);
+							p = (p + (s.length + 1) * step) >>> 0;
+						}
+					} else if (wParam !== 0) {
+						const str = this.moduleLookup?.loadString?.(wParam >>> 0, lParam & 0xffff);
+						if (str) {
+							for (const part of str.split('\0')) {
+								if (part.length > 0) win.toolbarStrings.push(part);
+							}
+						}
+					}
+					return startIdx;
+				}
 				case 0x0414: // TB_ADDBUTTONSA
 				case 0x0444: { // TB_ADDBUTTONSW
 					const count = Math.max(0, Math.min(64, wParam | 0));
 					if (lParam !== 0 && count > 0) {
 						const wide = msg === 0x0444 || isWide;
+						const stride = Math.max(20, win.toolbarButtonStructSize ?? 20);
 						for (let i = 0; i < count; i++) {
-							const off = (lParam + i * 20) >>> 0;
-							const bitmapIndex = this.mem.readI32(off + 0);
-							const id = this.mem.readI32(off + 4);
-							const state = this.mem.readU8(off + 8);
-							const style = this.mem.readU8(off + 9);
-							const iString = this.mem.readU32(off + 16);
-							let text = '';
-							if (iString > 0xffff && iString < 0x7fff_0000) {
-								text = this.readStr(iString, wide, 64);
-							}
-							win.toolbarButtons.push({ id, text, bitmapIndex, style, state });
+							const off = (lParam + i * stride) >>> 0;
+							win.toolbarButtons.push(readTbButton(off, wide));
 						}
 						this.emitWindowTree();
 					}
@@ -13852,22 +14563,40 @@ export class Win32HleSubsystem {
 					if (lParam !== 0) {
 						const idx = Math.max(0, Math.min(win.toolbarButtons.length, wParam | 0));
 						const wide = msg === 0x0443 || isWide;
-						const bitmapIndex = this.mem.readI32(lParam + 0);
-						const id = this.mem.readI32(lParam + 4);
-						const state = this.mem.readU8(lParam + 8);
-						const style = this.mem.readU8(lParam + 9);
-						const iString = this.mem.readU32(lParam + 16);
-						let text = '';
-						if (iString > 0xffff && iString < 0x7fff_0000) {
-							text = this.readStr(iString, wide, 64);
-						}
-						win.toolbarButtons.splice(idx, 0, { id, text, bitmapIndex, style, state });
+						win.toolbarButtons.splice(idx, 0, readTbButton(lParam >>> 0, wide));
 						this.emitWindowTree();
 					}
 					return 1;
 				}
+				case 0x0416: { // TB_DELETEBUTTON
+					const idx = wParam | 0;
+					if (idx >= 0 && idx < win.toolbarButtons.length) {
+						win.toolbarButtons.splice(idx, 1);
+						this.emitWindowTree();
+						return 1;
+					}
+					return 0;
+				}
+				case 0x0417: { // TB_GETBUTTON
+					const idx = wParam | 0;
+					const btn = win.toolbarButtons[idx];
+					if (btn && lParam !== 0) {
+						this.mem.writeU32(lParam + 0, btn.bitmapIndex >>> 0);
+						this.mem.writeU32(lParam + 4, btn.id >>> 0);
+						this.mem.writeU8(lParam + 8, btn.state & 0xff);
+						this.mem.writeU8(lParam + 9, btn.style & 0xff);
+						this.mem.writeU16(lParam + 10, 0);
+						this.mem.writeU32(lParam + 12, 0);
+						this.mem.writeU32(lParam + 16, 0xffff_ffff);
+						return 1;
+					}
+					return 0;
+				}
 				case 0x0418: // TB_BUTTONCOUNT
 					return win.toolbarButtons.length;
+				case 0x0419: { // TB_COMMANDTOINDEX
+					return win.toolbarButtons.findIndex((b) => b.id === (wParam | 0)) >>> 0;
+				}
 				case 0x0401: { // TB_ENABLEBUTTON
 					const btn = win.toolbarButtons.find((b) => b.id === (wParam | 0));
 					if (btn) {
@@ -13886,22 +14615,74 @@ export class Win32HleSubsystem {
 					}
 					return 1;
 				}
+				case 0x0404: { // TB_HIDEBUTTON
+					const btn = win.toolbarButtons.find((b) => b.id === (wParam | 0));
+					if (btn) {
+						if ((lParam & 0xffff) !== 0) btn.state |= 0x08;
+						else btn.state &= ~0x08;
+						this.emitWindowTree();
+					}
+					return 1;
+				}
+				case 0x0409: { // TB_ISBUTTONENABLED
+					const btn = win.toolbarButtons.find((b) => b.id === (wParam | 0));
+					return btn && (btn.state & 0x04) !== 0 ? 1 : 0;
+				}
+				case 0x040a: { // TB_ISBUTTONCHECKED
+					const btn = win.toolbarButtons.find((b) => b.id === (wParam | 0));
+					return btn && (btn.state & 0x01) !== 0 ? 1 : 0;
+				}
+				case 0x040c: { // TB_ISBUTTONHIDDEN
+					const btn = win.toolbarButtons.find((b) => b.id === (wParam | 0));
+					return btn && (btn.state & 0x08) !== 0 ? 1 : 0;
+				}
+				case 0x0411: { // TB_SETSTATE
+					const btn = win.toolbarButtons.find((b) => b.id === (wParam | 0));
+					if (btn) {
+						btn.state = lParam & 0xff;
+						this.emitWindowTree();
+						return 1;
+					}
+					return 0;
+				}
 				case 0x0412: { // TB_GETSTATE
 					const btn = win.toolbarButtons.find((b) => b.id === (wParam | 0));
 					return btn ? btn.state : 0xffff_ffff;
 				}
+				case 0x042b: { // TB_CHANGEBITMAP
+					const btn = win.toolbarButtons.find((b) => b.id === (wParam | 0));
+					if (btn) {
+						btn.bitmapIndex = lParam & 0xffff;
+						this.emitWindowTree();
+						return 1;
+					}
+					return 0;
+				}
 				case 0x041d: { // TB_GETITEMRECT
 					const idx = Math.max(0, wParam | 0);
+					const bw = win.toolbarButtonWidth ?? 24;
+					const bh = win.toolbarButtonHeight ?? 22;
 					if (lParam !== 0) {
-						this.mem.writeU32(lParam + 0, idx * 24);
+						this.mem.writeU32(lParam + 0, idx * bw);
 						this.mem.writeU32(lParam + 4, 0);
-						this.mem.writeU32(lParam + 8, (idx + 1) * 24);
-						this.mem.writeU32(lParam + 12, 22);
+						this.mem.writeU32(lParam + 8, (idx + 1) * bw);
+						this.mem.writeU32(lParam + 12, bh);
 					}
 					return 1;
 				}
-				case 0x0421: // TB_AUTOSIZE
+				case 0x0421: { // TB_AUTOSIZE
+					const parentWin = this.windows.get(win.parentHwnd);
+					if (parentWin && parentWin.width > 0) {
+						const newW = parentWin.width;
+						const newH = Math.max(26, (win.toolbarButtonHeight ?? 22) + 6);
+						if (win.width !== newW || win.height !== newH) {
+							win.width = newW;
+							win.height = newH;
+							this.emitWindowTree();
+						}
+					}
 					return 0;
+				}
 				default:
 					break;
 			}
@@ -18385,6 +19166,13 @@ export class Win32HleSubsystem {
 
 			case 'ShellAboutA':
 			case 'ShellAboutW': {
+				// If re-entering after interactive modal wait ended, complete return now.
+				if (this.activeModalDialog === null && this.activeDialogResult !== null && this.activeDialogHwnd === 0) {
+					this.activeDialogResult = null;
+					this.returnStdcall(cpu, 1, 4);
+					return;
+				}
+
 				const isWide = fn === 'ShellAboutW';
 				const hwndParent = this.readArg(cpu, 0);
 				const rawApp = this.readStr(this.readArg(cpu, 1), isWide);
@@ -18394,10 +19182,14 @@ export class Win32HleSubsystem {
 				const headingText = (hashIdx >= 0 ? rawApp.slice(hashIdx + 1) : rawApp) || 'Microsoft (R) Windows';
 				const caption = `About ${captionApp}`;
 				const memKb = Math.floor(this.mem.maxBytes / 1024);
+				const vInfo = WIN32_COMPAT_PROFILES[this.compatProfile] ?? WIN32_COMPAT_PROFILES.winxp;
+				const versionLine = vInfo.csdVersion.trim()
+					? `Version ${vInfo.majorVersion}.${vInfo.minorVersion} (Build ${vInfo.buildNumber} : ${vInfo.csdVersion.trim()})`
+					: `Version ${vInfo.majorVersion}.${vInfo.minorVersion} (Build ${vInfo.buildNumber})`;
 				const upperLines = [
 					headingText,
-					'Version 5.1 (Build 2600.xpsp_sp3_gdr.100427-1636 : Service Pack 3)',
-					'Copyright (C) 1981-2001 Microsoft Corporation',
+					versionLine,
+					'Copyright (C) Microsoft Corporation. All rights reserved.',
 					...(szOther ? [szOther] : []),
 					'This product is licensed under the terms of the End-User License Agreement to:',
 					'    vibeOS User',
@@ -18531,6 +19323,15 @@ export class Win32HleSubsystem {
 					type: 0x0040, // MB_ICONINFORMATION
 				};
 				this.messageBoxes.push(event);
+				if (this.callbacks.onWindowTreeUpdate) {
+					this.activeDialogResult = null;
+					this.activeDialogHwnd = dlgHwnd;
+					this.activeModalDialog = { hwnd: dlgHwnd, dlgProc: 0, argCount: 4 };
+					this.waitingForMessage = true;
+					// Rewind EIP to the CALL thunk so we return cleanly once OK / Close ends the modal dialog.
+					cpu.eip = (cpu.eip - 2) >>> 0;
+					return;
+				}
 				this.returnStdcall(cpu, 1, 4);
 				return;
 			}
@@ -18881,6 +19682,128 @@ export class Win32HleSubsystem {
 	// =========================================================================
 	// comctl32.dll
 	// =========================================================================
+	private sliceToolbarSurfaceToIcons(
+		surface: GdiSurface,
+		dxBitmap: number,
+		dyBitmap: number,
+		nBitmaps: number,
+		maskColor: number | null,
+		mapBtnFaceTransparent: boolean,
+	): string[] {
+		const iconW = Math.max(1, dxBitmap > 0 ? dxBitmap : 16);
+		const iconH = Math.max(1, dyBitmap > 0 ? Math.min(dyBitmap, surface.height) : surface.height);
+		const maxSlots = Math.floor(surface.width / iconW);
+		const count = nBitmaps > 0 ? Math.min(nBitmaps, Math.max(1, maxSlots)) : Math.max(1, maxSlots);
+		const btnFace = this.gdi.getSysColor(15);
+		// Auto-detect magenta transparency key on 24/32-bit strips if top-left pixel is RGB(255,0,255).
+		let effectiveMask = maskColor;
+		if (effectiveMask === null && surface.width > 0 && surface.height > 0) {
+			const c0 = (surface.rgba[0] | (surface.rgba[1] << 8) | (surface.rgba[2] << 16)) & 0x00ff_ffff;
+			if (c0 === 0x00ff_00ff) {
+				effectiveMask = 0x00ff_00ff;
+			}
+		}
+		const icons: string[] = [];
+		for (let i = 0; i < count; i++) {
+			const sx = i * iconW;
+			if (sx >= surface.width) break;
+			icons.push(
+				rgbaSliceToPngDataUrl(
+					surface.rgba,
+					surface.width,
+					surface.height,
+					sx,
+					0,
+					iconW,
+					iconH,
+					effectiveMask,
+					mapBtnFaceTransparent,
+					btnFace,
+				),
+			);
+		}
+		return icons;
+	}
+
+	private loadToolbarBitmapIcons(
+		hBMInst: number,
+		wBMID: number,
+		dxBitmap: number,
+		dyBitmap: number,
+		nBitmaps: number,
+	): string[] {
+		const inst = hBMInst >>> 0;
+		const id = wBMID >>> 0;
+		if (inst === 0xffff_ffff) {
+			// HINST_COMMCTRL standard bitmaps
+			if (id === 0 || id === 1) return [...COMCTL32_STD_TOOLBAR_ICONS];
+			if (id === 4 || id === 5) return [...COMCTL32_VIEW_TOOLBAR_ICONS];
+			if (id === 8 || id === 9) return [...COMCTL32_HIST_TOOLBAR_ICONS];
+			return [...COMCTL32_STD_TOOLBAR_ICONS];
+		}
+		if (inst === 0) {
+			// wBMID is an HBITMAP handle
+			const obj = this.gdi.getObject(id);
+			if (obj && obj.kind === 'bitmap' && obj.surface.width > 0 && obj.surface.height > 0) {
+				return this.sliceToolbarSurfaceToIcons(obj.surface, dxBitmap, dyBitmap, nBitmaps, null, true);
+			}
+			return [];
+		}
+		const res =
+			this.moduleLookup?.findResource?.(inst, RT_BITMAP, id & 0xffff) ??
+			(inst !== this.mainModuleBase
+				? this.moduleLookup?.findResource?.(this.mainModuleBase, RT_BITMAP, id & 0xffff)
+				: null);
+		const surface = res ? this.gdi.decodeDibBytes(res.data) : null;
+		if (surface && surface.width > 0 && surface.height > 0) {
+			return this.sliceToolbarSurfaceToIcons(surface, dxBitmap, dyBitmap, nBitmaps, null, true);
+		}
+		return [];
+	}
+
+	private extractImageListIcons(himl: number): string[] {
+		const list = this.imageLists.get(himl >>> 0);
+		if (!list) return [];
+		const btnFace = this.gdi.getSysColor(15);
+		const out: string[] = [];
+		for (const entry of list.images) {
+			if (entry.hIcon) {
+				const url = this.iconUrls.get(entry.hIcon);
+				if (url) {
+					out.push(url);
+					continue;
+				}
+			}
+			const obj = entry.hBitmap ? this.gdi.getObject(entry.hBitmap) : null;
+			if (obj && obj.kind === 'bitmap' && obj.surface.width > 0 && obj.surface.height > 0) {
+				let maskColor: number | null = null;
+				if (entry.maskColor === 0xff00_0000) {
+					// CLR_DEFAULT: top-left pixel of the bitmap strip
+					maskColor = (obj.surface.rgba[0] | (obj.surface.rgba[1] << 8) | (obj.surface.rgba[2] << 16)) & 0x00ff_ffff;
+				} else if (entry.maskColor !== 0xffff_ffff) {
+					maskColor = entry.maskColor & 0x00ff_ffff;
+				}
+				out.push(
+					rgbaSliceToPngDataUrl(
+						obj.surface.rgba,
+						obj.surface.width,
+						obj.surface.height,
+						entry.srcX,
+						0,
+						list.cx,
+						list.cy,
+						maskColor,
+						maskColor === null,
+						btnFace,
+					),
+				);
+			} else {
+				out.push('');
+			}
+		}
+		return out;
+	}
+
 	private dispatchComctl32(cpu: X86Cpu, fn: string): void {
 		switch (fn) {
 			case 'DllGetVersion': {
@@ -18902,14 +19825,22 @@ export class Win32HleSubsystem {
 				const hwndParent = this.readArg(cpu, 0);
 				const ws = this.readArg(cpu, 1);
 				const wID = this.readArg(cpu, 2);
+				const nBitmaps = this.readArg(cpu, 3) | 0;
+				const hBMInst = this.readArg(cpu, 4) >>> 0;
+				const wBMID = this.readArg(cpu, 5) >>> 0;
 				const lpButtons = this.readArg(cpu, 6);
 				const iNumButtons = Math.max(0, Math.min(64, this.readArg(cpu, 7) | 0));
+				const dxButton = (this.readArg(cpu, 8) | 0) || 24;
+				const dyButton = (this.readArg(cpu, 9) | 0) || 22;
+				const dxBitmap = (this.readArg(cpu, 10) | 0) || 16;
+				const dyBitmap = (this.readArg(cpu, 11) | 0) || 15;
 				const uStructSize = Math.max(20, this.readArg(cpu, 12) | 0);
 				const tbHwnd = this.nextHwnd;
 				this.nextHwnd += 4;
 				const parentWin = this.windows.get(hwndParent);
 				const tbW = parentWin ? parentWin.width : 320;
-				const tbH = 28;
+				const tbH = Math.max(28, dyButton + 6);
+				const toolbarIcons = this.loadToolbarBitmapIcons(hBMInst, wBMID, dxBitmap, dyBitmap, nBitmaps);
 				const toolbarButtons: Win32ToolbarButtonSnapshot[] = [];
 				if (lpButtons !== 0 && iNumButtons > 0) {
 					for (let i = 0; i < iNumButtons; i++) {
@@ -18951,6 +19882,13 @@ export class Win32HleSubsystem {
 					checkedState: 0,
 					extraBytes: new Map(),
 					toolbarButtons,
+					toolbarIcons,
+					toolbarStrings: [],
+					toolbarBitmapWidth: dxBitmap,
+					toolbarBitmapHeight: dyBitmap,
+					toolbarButtonWidth: dxButton,
+					toolbarButtonHeight: dyButton,
+					toolbarButtonStructSize: uStructSize,
 				});
 				this.emitWindowTree();
 				this.returnStdcall(cpu, tbHwnd, 13);
@@ -19555,6 +20493,18 @@ export class Win32HleSubsystem {
 			}
 
 			default:
+				if (
+					tryDispatchExplorerDll(
+						'comctl32.dll',
+						fn,
+						cpu,
+						this.mem,
+						this.boundReadArg,
+						this.boundReturnStdcall,
+					)
+				) {
+					return;
+				}
 				if (this.tryCatalogFallback(cpu, 'comctl32.dll', fn)) return;
 				throw new Error(`Unimplemented comctl32.dll!${fn}`);
 		}
@@ -20551,7 +21501,77 @@ export class Win32HleSubsystem {
 				return;
 			}
 
-			case '_chkstk': {
+			case '_allrem': {
+				const aLo = BigInt(this.readArg(cpu, 0) >>> 0);
+				const aHi = BigInt(this.readArg(cpu, 1) >>> 0);
+				const bLo = BigInt(this.readArg(cpu, 2) >>> 0);
+				const bHi = BigInt(this.readArg(cpu, 3) >>> 0);
+				const a = BigInt.asIntN(64, (aHi << 32n) | aLo);
+				const b = BigInt.asIntN(64, (bHi << 32n) | bLo);
+				const rem = b === 0n ? 0n : BigInt.asUintN(64, a % b);
+				cpu.regs[2] = Number((rem >> 32n) & 0xffff_ffffn) >>> 0; // EDX
+				this.returnStdcall(cpu, Number(rem & 0xffff_ffffn) >>> 0, 4);
+				return;
+			}
+
+			case '_aulldiv': {
+				const aLo = BigInt(this.readArg(cpu, 0) >>> 0);
+				const aHi = BigInt(this.readArg(cpu, 1) >>> 0);
+				const bLo = BigInt(this.readArg(cpu, 2) >>> 0);
+				const bHi = BigInt(this.readArg(cpu, 3) >>> 0);
+				const a = (aHi << 32n) | aLo;
+				const b = (bHi << 32n) | bLo;
+				const quot = b === 0n ? 0n : (a / b) & 0xffff_ffff_ffff_ffffn;
+				cpu.regs[2] = Number((quot >> 32n) & 0xffff_ffffn) >>> 0; // EDX
+				this.returnStdcall(cpu, Number(quot & 0xffff_ffffn) >>> 0, 4);
+				return;
+			}
+
+			case '_aullrem': {
+				const aLo = BigInt(this.readArg(cpu, 0) >>> 0);
+				const aHi = BigInt(this.readArg(cpu, 1) >>> 0);
+				const bLo = BigInt(this.readArg(cpu, 2) >>> 0);
+				const bHi = BigInt(this.readArg(cpu, 3) >>> 0);
+				const a = (aHi << 32n) | aLo;
+				const b = (bHi << 32n) | bLo;
+				const rem = b === 0n ? 0n : (a % b) & 0xffff_ffff_ffff_ffffn;
+				cpu.regs[2] = Number((rem >> 32n) & 0xffff_ffffn) >>> 0; // EDX
+				this.returnStdcall(cpu, Number(rem & 0xffff_ffffn) >>> 0, 4);
+				return;
+			}
+
+			case '_allshl': {
+				// EDX:EAX << CL (no stack args)
+				const shift = BigInt(cpu.regs[1] & 0xff);
+				const val = (BigInt(cpu.regs[2] >>> 0) << 32n) | BigInt(cpu.regs[0] >>> 0);
+				const res = shift >= 64n ? 0n : (val << shift) & 0xffff_ffff_ffff_ffffn;
+				cpu.regs[2] = Number((res >> 32n) & 0xffff_ffffn) >>> 0;
+				this.returnStdcall(cpu, Number(res & 0xffff_ffffn) >>> 0, 0);
+				return;
+			}
+
+			case '_allshr': {
+				// Signed EDX:EAX >> CL (no stack args)
+				const shift = BigInt(cpu.regs[1] & 0xff);
+				const val = BigInt.asIntN(64, (BigInt(cpu.regs[2] >>> 0) << 32n) | BigInt(cpu.regs[0] >>> 0));
+				const res = shift >= 64n ? (val < 0n ? 0xffff_ffff_ffff_ffffn : 0n) : BigInt.asUintN(64, val >> shift);
+				cpu.regs[2] = Number((res >> 32n) & 0xffff_ffffn) >>> 0;
+				this.returnStdcall(cpu, Number(res & 0xffff_ffffn) >>> 0, 0);
+				return;
+			}
+
+			case '_aullshr': {
+				// Unsigned EDX:EAX >>> CL (no stack args)
+				const shift = BigInt(cpu.regs[1] & 0xff);
+				const val = (BigInt(cpu.regs[2] >>> 0) << 32n) | BigInt(cpu.regs[0] >>> 0);
+				const res = shift >= 64n ? 0n : (val >> shift) & 0xffff_ffff_ffff_ffffn;
+				cpu.regs[2] = Number((res >> 32n) & 0xffff_ffffn) >>> 0;
+				this.returnStdcall(cpu, Number(res & 0xffff_ffffn) >>> 0, 0);
+				return;
+			}
+
+			case '_chkstk':
+			case '_alloca_probe': {
 				// MSVC x86 __chkstk: size in EAX, pops return address and subtracts EAX from ESP
 				const retAddr = this.mem.readU32(cpu.esp);
 				const size = cpu.regs[0] >>> 0;
@@ -20731,29 +21751,101 @@ export class Win32HleSubsystem {
 			case 'memcpy':
 			case 'memset':
 			case 'memcmp':
+			case 'memchr':
 			case 'strlen':
 			case 'strcpy':
 			case 'strncpy':
 			case 'strcat':
+			case 'strncat':
 			case 'strcmp':
 			case 'strncmp':
 			case '_stricmp':
+			case '_strnicmp':
+			case '_strlwr':
+			case '_strupr':
 			case 'strchr':
 			case 'strrchr':
+			case 'strstr':
+			case 'strcspn':
+			case 'strspn':
+			case 'strpbrk':
 			case 'wcslen':
 			case 'wcscpy':
 			case 'wcsncpy':
 			case 'wcscat':
+			case 'wcsncat':
 			case 'wcscmp':
 			case 'wcsncmp':
+			case '_wcsnicmp':
+			case '_wcslwr':
+			case '_wcsupr':
 			case 'wcschr':
 			case 'wcsrchr':
+			case 'wcsstr':
+			case 'wcscspn':
+			case 'wcsspn':
+			case 'wcspbrk':
 			case 'sprintf':
 			case 'swprintf':
+			case 'vsprintf':
+			case 'vswprintf':
 			case '_snprintf':
 			case '_snwprintf':
+			case '_vsnprintf':
+			case '_vsnwprintf':
+			case 'sscanf':
+			case 'swscanf':
 			case 'atoi':
-			case '_wtoi': {
+			case 'atol':
+			case '_atoi64':
+			case '_wtoi':
+			case '_wtol':
+			case '_wtoi64':
+			case '_itoa':
+			case '_itow':
+			case '_ltoa':
+			case '_ltow':
+			case '_ultoa':
+			case '_ultow':
+			case '_i64toa':
+			case '_i64tow':
+			case '_ui64toa':
+			case '_ui64tow':
+			case 'strtol':
+			case 'strtoul':
+			case 'wcstol':
+			case 'wcstoul':
+			case 'tolower':
+			case 'toupper':
+			case 'towlower':
+			case 'towupper':
+			case 'isalpha':
+			case 'isdigit':
+			case 'isspace':
+			case 'isxdigit':
+			case 'isalnum':
+			case 'islower':
+			case 'isupper':
+			case 'isprint':
+			case 'iswalpha':
+			case 'iswdigit':
+			case 'iswspace':
+			case 'iswxdigit':
+			case 'iswalnum':
+			case 'iswlower':
+			case 'iswupper':
+			case 'iswctype':
+			case 'abs':
+			case 'labs':
+			case 'qsort':
+			case 'bsearch':
+			case '_ftol': {
+				this.msvcrt.setHleThunkCallback(async (addr) => {
+					await this.dispatch(cpu, addr);
+				});
+				if (await this.msvcrt.dispatch(cpu, fn)) {
+					return;
+				}
 				this.dispatchMsvcrt(cpu, fn);
 				return;
 			}

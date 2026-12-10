@@ -1,0 +1,1210 @@
+// Hardware-accelerated LWJGL 2 -> WebGL2 + WebAudio OpenAL bridge for vibeDOS Java 8 / Minecraft 1.12.2.
+
+export interface LwjglNativeTarget {
+	registerNative(
+		className: string,
+		methodName: string,
+		descriptor: string | '*',
+		fn: (args: unknown[]) => unknown
+	): void;
+	createString(value: string): unknown;
+	extractString(obj: unknown): string;
+	createObject(className: string, nativeData?: unknown): unknown;
+	extractByteBuffer(obj: unknown): Uint8Array | null;
+	extractFloatBuffer(obj: unknown): Float32Array | null;
+	extractIntBuffer(obj: unknown): Int32Array | null;
+}
+
+export interface KeyEventRecord {
+	key: number;
+	state: boolean;
+	char: number;
+	nanos: bigint;
+}
+
+export interface MouseEventRecord {
+	button: number;
+	state: boolean;
+	x: number;
+	y: number;
+	dx: number;
+	dy: number;
+	dwheel: number;
+	nanos: bigint;
+}
+
+// OpenGL constants used by LWJGL 2 / Minecraft 1.12.2
+export const GL_POINTS = 0x0000;
+export const GL_LINES = 0x0001;
+export const GL_LINE_STRIP = 0x0003;
+export const GL_TRIANGLES = 0x0004;
+export const GL_TRIANGLE_STRIP = 0x0005;
+export const GL_TRIANGLE_FAN = 0x0006;
+export const GL_QUADS = 0x0007;
+export const GL_MODELVIEW = 0x1700;
+export const GL_PROJECTION = 0x1701;
+export const GL_TEXTURE = 0x1702;
+export const GL_MODELVIEW_MATRIX = 0x0ba6;
+export const GL_PROJECTION_MATRIX = 0x0ba7;
+export const GL_TEXTURE_2D = 0x0de1;
+export const GL_DEPTH_TEST = 0x0b71;
+export const GL_ALPHA_TEST = 0x0bc0;
+export const GL_BLEND = 0x0be2;
+export const GL_CULL_FACE = 0x0b44;
+export const GL_SCISSOR_TEST = 0x0c11;
+export const GL_FOG = 0x0b60;
+export const GL_COLOR_BUFFER_BIT = 0x4000;
+export const GL_DEPTH_BUFFER_BIT = 0x0100;
+export const GL_VENDOR = 0x1f00;
+export const GL_RENDERER = 0x1f01;
+export const GL_VERSION = 0x1f02;
+export const GL_EXTENSIONS = 0x1f03;
+export const GL_MAX_TEXTURE_SIZE = 0x0d33;
+export const GL_FRAMEBUFFER_COMPLETE = 0x8cd5;
+
+// DOM KeyboardEvent.code -> LWJGL 2 Keyboard.KEY_* mapping
+export const DOM_CODE_TO_LWJGL_KEY: Record<string, number> = {
+	Escape: 1,
+	Digit1: 2,
+	Digit2: 3,
+	Digit3: 4,
+	Digit4: 5,
+	Digit5: 6,
+	Digit6: 7,
+	Digit7: 8,
+	Digit8: 9,
+	Digit9: 10,
+	Digit0: 11,
+	Minus: 12,
+	Equal: 13,
+	Backspace: 14,
+	Tab: 15,
+	KeyQ: 16,
+	KeyW: 17,
+	KeyE: 18,
+	KeyR: 19,
+	KeyT: 20,
+	KeyY: 21,
+	KeyU: 22,
+	KeyI: 23,
+	KeyO: 24,
+	KeyP: 25,
+	BracketLeft: 26,
+	BracketRight: 27,
+	Enter: 28,
+	ControlLeft: 29,
+	KeyA: 30,
+	KeyS: 31,
+	KeyD: 32,
+	KeyF: 33,
+	KeyG: 34,
+	KeyH: 35,
+	KeyJ: 36,
+	KeyK: 37,
+	KeyL: 38,
+	Semicolon: 39,
+	Quote: 40,
+	Backquote: 41,
+	ShiftLeft: 42,
+	Backslash: 43,
+	KeyZ: 44,
+	KeyX: 45,
+	KeyC: 46,
+	KeyV: 47,
+	KeyB: 48,
+	KeyN: 49,
+	KeyM: 50,
+	Comma: 51,
+	Period: 52,
+	Slash: 53,
+	ShiftRight: 54,
+	AltLeft: 56,
+	Space: 57,
+	CapsLock: 58,
+	F1: 59,
+	F2: 60,
+	F3: 61,
+	F4: 62,
+	F5: 63,
+	F6: 64,
+	F7: 65,
+	F8: 66,
+	F9: 67,
+	F10: 68,
+	F11: 87,
+	F12: 88,
+	ArrowUp: 200,
+	ArrowLeft: 203,
+	ArrowRight: 205,
+	ArrowDown: 208,
+	Delete: 211,
+};
+
+function mat4Identity(): Float32Array {
+	const m = new Float32Array(16);
+	m[0] = 1;
+	m[5] = 1;
+	m[10] = 1;
+	m[15] = 1;
+	return m;
+}
+
+function mat4Multiply(a: Float32Array, b: Float32Array, out: Float32Array): Float32Array {
+	const r = new Float32Array(16);
+	for (let c = 0; c < 4; c++) {
+		const c4 = c * 4;
+		for (let row = 0; row < 4; row++) {
+			r[c4 + row] =
+				a[row] * b[c4] +
+				a[4 + row] * b[c4 + 1] +
+				a[8 + row] * b[c4 + 2] +
+				a[12 + row] * b[c4 + 3];
+		}
+	}
+	out.set(r);
+	return out;
+}
+
+const FIXED_FUNC_VERT = `#version 300 es
+precision highp float;
+layout(location = 0) in vec3 aPos;
+layout(location = 1) in vec2 aUv;
+layout(location = 2) in vec4 aColor;
+uniform mat4 uMvp;
+out vec2 vUv;
+out vec4 vColor;
+out float vDepth;
+void main() {
+	vec4 pos = uMvp * vec4(aPos, 1.0);
+	gl_Position = pos;
+	vUv = aUv;
+	vColor = aColor;
+	vDepth = abs(pos.z);
+}`;
+
+const FIXED_FUNC_FRAG = `#version 300 es
+precision highp float;
+in vec2 vUv;
+in vec4 vColor;
+in float vDepth;
+uniform sampler2D uTex;
+uniform int uUseTex;
+uniform int uAlphaTest;
+uniform float uAlphaRef;
+uniform int uFogEnabled;
+uniform vec4 uFogColor;
+uniform float uFogStart;
+uniform float uFogEnd;
+out vec4 fragColor;
+void main() {
+	vec4 col = vColor;
+	if (uUseTex != 0) {
+		col *= texture(uTex, vUv);
+	}
+	if (uAlphaTest != 0 && col.a <= uAlphaRef) {
+		discard;
+	}
+	if (uFogEnabled != 0) {
+		float f = clamp((uFogEnd - vDepth) / max(0.0001, uFogEnd - uFogStart), 0.0, 1.0);
+		col.rgb = mix(uFogColor.rgb, col.rgb, f);
+	}
+	fragColor = col;
+}`;
+
+export class LwjglBridge {
+	canvas: HTMLCanvasElement | null = null;
+	gl: WebGL2RenderingContext | null = null;
+	audioCtx: AudioContext | null = null;
+
+	// Display state
+	created = false;
+	closeRequested = false;
+	active = true;
+	width = 854;
+	height = 480;
+	resized = false;
+	title = 'Minecraft 1.12.2';
+	vsync = true;
+	resizable = true;
+	fullscreen = false;
+	frameCount = 0;
+	drawCalls = 0;
+	verticesSubmitted = 0;
+
+	// OpenGL matrix stacks
+	matrixMode = GL_MODELVIEW;
+	readonly modelviewStack: Float32Array[] = [mat4Identity()];
+	readonly projectionStack: Float32Array[] = [mat4Identity()];
+	readonly textureStack: Float32Array[] = [mat4Identity()];
+
+	// Fixed-function state
+	readonly caps = new Map<number, boolean>();
+	alphaFunc = 0x0204; // GL_GREATER
+	alphaRef = 0.1;
+	fogStart = 0;
+	fogEnd = 128;
+	readonly fogColor = new Float32Array([0.7, 0.8, 1.0, 1.0]);
+	clearColor = [0, 0, 0, 1];
+	boundTexture = 0;
+	activeTextureUnit = 0;
+	boundBuffer = 0;
+	boundFramebuffer = 0;
+	boundProgram = 0;
+
+	// Immediate-mode vertex buffer (9 floats per vertex: x, y, z, u, v, r, g, b, a)
+	private immMode = -1;
+	private immFloats: number[] = [];
+	private curU = 0;
+	private curV = 0;
+	private curR = 1;
+	private curG = 1;
+	private curB = 1;
+	private curA = 1;
+
+	// WebGL2 resource handle maps (integer OpenGL handles -> WebGL2 objects)
+	private nextId = 1;
+	private readonly textures = new Map<number, WebGLTexture | null>();
+	private readonly buffers = new Map<number, WebGLBuffer | null>();
+	private readonly shaders = new Map<number, WebGLShader | null>();
+	private readonly programs = new Map<number, WebGLProgram | null>();
+	private readonly framebuffers = new Map<number, WebGLFramebuffer | null>();
+	private readonly renderbuffers = new Map<number, WebGLRenderbuffer | null>();
+	private readonly uniforms = new Map<number, WebGLUniformLocation | null>();
+
+	// Built-in fixed-function WebGL2 shader pipeline
+	private ffProgram: WebGLProgram | null = null;
+	private ffVao: WebGLVertexArrayObject | null = null;
+	private ffVbo: WebGLBuffer | null = null;
+	private ffMvpLoc: WebGLUniformLocation | null = null;
+	private ffTexLoc: WebGLUniformLocation | null = null;
+	private ffUseTexLoc: WebGLUniformLocation | null = null;
+	private ffAlphaTestLoc: WebGLUniformLocation | null = null;
+	private ffAlphaRefLoc: WebGLUniformLocation | null = null;
+	private ffFogEnabledLoc: WebGLUniformLocation | null = null;
+	private ffFogColorLoc: WebGLUniformLocation | null = null;
+	private ffFogStartLoc: WebGLUniformLocation | null = null;
+	private ffFogEndLoc: WebGLUniformLocation | null = null;
+
+	// Input state
+	readonly keysDown = new Uint8Array(256);
+	readonly keyEvents: KeyEventRecord[] = [];
+	currentKeyEvent: KeyEventRecord | null = null;
+
+	readonly mouseButtonsDown = new Uint8Array(8);
+	readonly mouseEvents: MouseEventRecord[] = [];
+	currentMouseEvent: MouseEventRecord | null = null;
+	mouseX = 0;
+	mouseY = 0;
+	mouseDX = 0;
+	mouseDY = 0;
+	mouseDWheel = 0;
+	mouseGrabbed = false;
+
+	// OpenAL state
+	alCreated = false;
+	private nextAlId = 1;
+	private readonly alBuffers = new Map<number, { format: number; data: Uint8Array; freq: number }>();
+	private readonly alSources = new Map<number, { buffer: number; gain: number; pitch: number; playing: boolean }>();
+
+	// Optional callbacks for UI
+	onTitleChange?: (title: string) => void;
+	onFrame?: () => void;
+	onGrabChange?: (grabbed: boolean) => void;
+
+	attachCanvas(canvas: HTMLCanvasElement): void {
+		this.canvas = canvas;
+		this.width = canvas.width || 854;
+		this.height = canvas.height || 480;
+		const gl = canvas.getContext('webgl2', {
+			alpha: false,
+			antialias: false,
+			depth: true,
+			preserveDrawingBuffer: false,
+			powerPreference: 'high-performance',
+		});
+		if (gl) {
+			this.gl = gl;
+			this.initFixedFunctionPipeline(gl);
+		}
+	}
+
+	private initFixedFunctionPipeline(gl: WebGL2RenderingContext): void {
+		const vs = gl.createShader(gl.VERTEX_SHADER);
+		const fs = gl.createShader(gl.FRAGMENT_SHADER);
+		if (!vs || !fs) return;
+		gl.shaderSource(vs, FIXED_FUNC_VERT);
+		gl.compileShader(vs);
+		gl.shaderSource(fs, FIXED_FUNC_FRAG);
+		gl.compileShader(fs);
+		const prog = gl.createProgram();
+		if (!prog) return;
+		gl.attachShader(prog, vs);
+		gl.attachShader(prog, fs);
+		gl.linkProgram(prog);
+		this.ffProgram = prog;
+		this.ffMvpLoc = gl.getUniformLocation(prog, 'uMvp');
+		this.ffTexLoc = gl.getUniformLocation(prog, 'uTex');
+		this.ffUseTexLoc = gl.getUniformLocation(prog, 'uUseTex');
+		this.ffAlphaTestLoc = gl.getUniformLocation(prog, 'uAlphaTest');
+		this.ffAlphaRefLoc = gl.getUniformLocation(prog, 'uAlphaRef');
+		this.ffFogEnabledLoc = gl.getUniformLocation(prog, 'uFogEnabled');
+		this.ffFogColorLoc = gl.getUniformLocation(prog, 'uFogColor');
+		this.ffFogStartLoc = gl.getUniformLocation(prog, 'uFogStart');
+		this.ffFogEndLoc = gl.getUniformLocation(prog, 'uFogEnd');
+
+		this.ffVao = gl.createVertexArray();
+		this.ffVbo = gl.createBuffer();
+		gl.bindVertexArray(this.ffVao);
+		gl.bindBuffer(gl.ARRAY_BUFFER, this.ffVbo);
+		const stride = 9 * 4;
+		gl.enableVertexAttribArray(0);
+		gl.vertexAttribPointer(0, 3, gl.FLOAT, false, stride, 0);
+		gl.enableVertexAttribArray(1);
+		gl.vertexAttribPointer(1, 2, gl.FLOAT, false, stride, 3 * 4);
+		gl.enableVertexAttribArray(2);
+		gl.vertexAttribPointer(2, 4, gl.FLOAT, false, stride, 5 * 4);
+		gl.bindVertexArray(null);
+	}
+
+	// Matrix stack helpers
+	currentMatrixStack(): Float32Array[] {
+		if (this.matrixMode === GL_PROJECTION) return this.projectionStack;
+		if (this.matrixMode === GL_TEXTURE) return this.textureStack;
+		return this.modelviewStack;
+	}
+
+	currentMatrix(): Float32Array {
+		const stack = this.currentMatrixStack();
+		return stack[stack.length - 1];
+	}
+
+	glMatrixMode(mode: number): void {
+		this.matrixMode = mode;
+	}
+
+	glLoadIdentity(): void {
+		this.currentMatrix().set(mat4Identity());
+	}
+
+	glPushMatrix(): void {
+		const stack = this.currentMatrixStack();
+		stack.push(new Float32Array(stack[stack.length - 1]));
+	}
+
+	glPopMatrix(): void {
+		const stack = this.currentMatrixStack();
+		if (stack.length > 1) stack.pop();
+	}
+
+	glTranslatef(x: number, y: number, z: number): void {
+		const t = mat4Identity();
+		t[12] = x;
+		t[13] = y;
+		t[14] = z;
+		mat4Multiply(this.currentMatrix(), t, this.currentMatrix());
+	}
+
+	glScalef(x: number, y: number, z: number): void {
+		const s = mat4Identity();
+		s[0] = x;
+		s[5] = y;
+		s[10] = z;
+		mat4Multiply(this.currentMatrix(), s, this.currentMatrix());
+	}
+
+	glRotatef(angleDeg: number, x: number, y: number, z: number): void {
+		const len = Math.hypot(x, y, z);
+		if (len === 0) return;
+		const nx = x / len;
+		const ny = y / len;
+		const nz = z / len;
+		const rad = (angleDeg * Math.PI) / 180;
+		const c = Math.cos(rad);
+		const s = Math.sin(rad);
+		const t = 1 - c;
+		const r = mat4Identity();
+		r[0] = nx * nx * t + c;
+		r[1] = ny * nx * t + nz * s;
+		r[2] = nz * nx * t - ny * s;
+		r[4] = nx * ny * t - nz * s;
+		r[5] = ny * ny * t + c;
+		r[6] = nz * ny * t + nx * s;
+		r[8] = nx * nz * t + ny * s;
+		r[9] = ny * nz * t - nx * s;
+		r[10] = nz * nz * t + c;
+		mat4Multiply(this.currentMatrix(), r, this.currentMatrix());
+	}
+
+	glOrtho(left: number, right: number, bottom: number, top: number, zNear: number, zFar: number): void {
+		const m = mat4Identity();
+		const rl = right - left || 1;
+		const tb = top - bottom || 1;
+		const fn = zFar - zNear || 1;
+		m[0] = 2 / rl;
+		m[5] = 2 / tb;
+		m[10] = -2 / fn;
+		m[12] = -(right + left) / rl;
+		m[13] = -(top + bottom) / tb;
+		m[14] = -(zFar + zNear) / fn;
+		mat4Multiply(this.currentMatrix(), m, this.currentMatrix());
+	}
+
+	glFrustum(left: number, right: number, bottom: number, top: number, zNear: number, zFar: number): void {
+		const m = new Float32Array(16);
+		const rl = right - left || 1;
+		const tb = top - bottom || 1;
+		const fn = zFar - zNear || 1;
+		m[0] = (2 * zNear) / rl;
+		m[5] = (2 * zNear) / tb;
+		m[8] = (right + left) / rl;
+		m[9] = (top + bottom) / tb;
+		m[10] = -(zFar + zNear) / fn;
+		m[11] = -1;
+		m[14] = (-2 * zFar * zNear) / fn;
+		mat4Multiply(this.currentMatrix(), m, this.currentMatrix());
+	}
+
+	getMvpMatrix(): Float32Array {
+		const mvp = new Float32Array(16);
+		mat4Multiply(
+			this.projectionStack[this.projectionStack.length - 1],
+			this.modelviewStack[this.modelviewStack.length - 1],
+			mvp
+		);
+		return mvp;
+	}
+
+	// Immediate-mode vertex submission
+	glBegin(mode: number): void {
+		this.immMode = mode;
+		this.immFloats.length = 0;
+	}
+
+	glTexCoord2f(u: number, v: number): void {
+		this.curU = u;
+		this.curV = v;
+	}
+
+	glColor4f(r: number, g: number, b: number, a: number): void {
+		this.curR = r;
+		this.curG = g;
+		this.curB = b;
+		this.curA = a;
+	}
+
+	glVertex3f(x: number, y: number, z: number): void {
+		this.immFloats.push(x, y, z, this.curU, this.curV, this.curR, this.curG, this.curB, this.curA);
+	}
+
+	glEnd(): void {
+		if (this.immMode < 0 || this.immFloats.length === 0) {
+			this.immMode = -1;
+			return;
+		}
+		const stride = 9;
+		let drawMode = this.immMode;
+		let data: Float32Array;
+		const rawVerts = this.immFloats.length / stride;
+
+		if (this.immMode === GL_QUADS) {
+			// Triangulate quads: (0,1,2) and (0,2,3)
+			const quadCount = Math.floor(rawVerts / 4);
+			data = new Float32Array(quadCount * 6 * stride);
+			let dst = 0;
+			for (let q = 0; q < quadCount; q++) {
+				const base = q * 4 * stride;
+				const idx = [0, 1, 2, 0, 2, 3];
+				for (const vi of idx) {
+					const src = base + vi * stride;
+					for (let k = 0; k < stride; k++) {
+						data[dst++] = this.immFloats[src + k];
+					}
+				}
+			}
+			drawMode = GL_TRIANGLES;
+		} else {
+			data = new Float32Array(this.immFloats);
+		}
+
+		const vertCount = data.length / stride;
+		this.drawCalls++;
+		this.verticesSubmitted += vertCount;
+
+		const gl = this.gl;
+		if (gl && this.ffProgram && this.ffVao && this.ffVbo && vertCount > 0) {
+			const mvp = this.getMvpMatrix();
+			gl.useProgram(this.boundProgram > 0 ? (this.programs.get(this.boundProgram) ?? this.ffProgram) : this.ffProgram);
+			gl.uniformMatrix4fv(this.ffMvpLoc, false, mvp);
+			gl.uniform1i(this.ffTexLoc, 0);
+			gl.uniform1i(this.ffUseTexLoc, this.caps.get(GL_TEXTURE_2D) ? 1 : 0);
+			gl.uniform1i(this.ffAlphaTestLoc, this.caps.get(GL_ALPHA_TEST) ? 1 : 0);
+			gl.uniform1f(this.ffAlphaRefLoc, this.alphaRef);
+			gl.uniform1i(this.ffFogEnabledLoc, this.caps.get(GL_FOG) ? 1 : 0);
+			gl.uniform4fv(this.ffFogColorLoc, this.fogColor);
+			gl.uniform1f(this.ffFogStartLoc, this.fogStart);
+			gl.uniform1f(this.ffFogEndLoc, this.fogEnd);
+
+			gl.bindVertexArray(this.ffVao);
+			gl.bindBuffer(gl.ARRAY_BUFFER, this.ffVbo);
+			gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW);
+			gl.drawArrays(drawMode, 0, vertCount);
+			gl.bindVertexArray(null);
+		}
+
+		this.immMode = -1;
+		this.immFloats.length = 0;
+	}
+
+	glEnable(cap: number): void {
+		this.caps.set(cap, true);
+		const gl = this.gl;
+		if (!gl) return;
+		if (cap === GL_DEPTH_TEST || cap === GL_BLEND || cap === GL_CULL_FACE || cap === GL_SCISSOR_TEST) {
+			gl.enable(cap);
+		}
+	}
+
+	glDisable(cap: number): void {
+		this.caps.set(cap, false);
+		const gl = this.gl;
+		if (!gl) return;
+		if (cap === GL_DEPTH_TEST || cap === GL_BLEND || cap === GL_CULL_FACE || cap === GL_SCISSOR_TEST) {
+			gl.disable(cap);
+		}
+	}
+
+	glClearColor(r: number, g: number, b: number, a: number): void {
+		this.clearColor = [r, g, b, a];
+		this.gl?.clearColor(r, g, b, a);
+	}
+
+	glClear(mask: number): void {
+		this.gl?.clear(mask);
+	}
+
+	glViewport(x: number, y: number, w: number, h: number): void {
+		this.gl?.viewport(x, y, w, h);
+	}
+
+	// Input ingestion from DOM
+	pushKeyEvent(code: string, state: boolean, keyChar = ''): void {
+		const lwjglKey = DOM_CODE_TO_LWJGL_KEY[code] ?? 0;
+		if (lwjglKey > 0 && lwjglKey < 256) {
+			this.keysDown[lwjglKey] = state ? 1 : 0;
+		}
+		this.keyEvents.push({
+			key: lwjglKey,
+			state,
+			char: keyChar.length === 1 ? keyChar.charCodeAt(0) : 0,
+			nanos: BigInt(Math.floor(performance.now() * 1e6)),
+		});
+	}
+
+	pushMouseMove(x: number, y: number, dx: number, dy: number): void {
+		this.mouseX = x;
+		this.mouseY = this.height - y;
+		this.mouseDX += dx;
+		this.mouseDY -= dy;
+		this.mouseEvents.push({
+			button: -1,
+			state: false,
+			x: this.mouseX,
+			y: this.mouseY,
+			dx,
+			dy: -dy,
+			dwheel: 0,
+			nanos: BigInt(Math.floor(performance.now() * 1e6)),
+		});
+	}
+
+	pushMouseButton(button: number, state: boolean): void {
+		if (button >= 0 && button < 8) {
+			this.mouseButtonsDown[button] = state ? 1 : 0;
+		}
+		this.mouseEvents.push({
+			button,
+			state,
+			x: this.mouseX,
+			y: this.mouseY,
+			dx: 0,
+			dy: 0,
+			dwheel: 0,
+			nanos: BigInt(Math.floor(performance.now() * 1e6)),
+		});
+	}
+
+	pushMouseWheel(delta: number): void {
+		this.mouseDWheel += delta;
+	}
+
+	resize(width: number, height: number): void {
+		if (width <= 0 || height <= 0) return;
+		this.width = width;
+		this.height = height;
+		this.resized = true;
+		if (this.canvas) {
+			this.canvas.width = width;
+			this.canvas.height = height;
+		}
+		this.gl?.viewport(0, 0, width, height);
+	}
+
+	registerNatives(vm: LwjglNativeTarget): void {
+		const reg = (cls: string, name: string, fn: (args: unknown[]) => unknown) => {
+			vm.registerNative(cls, name, '*', fn);
+		};
+
+		// org.lwjgl.opengl.Display
+		const disp = 'org/lwjgl/opengl/Display';
+		reg(disp, 'create', () => {
+			this.created = true;
+			return undefined;
+		});
+		reg(disp, 'destroy', () => {
+			this.created = false;
+			return undefined;
+		});
+		reg(disp, 'update', () => {
+			this.frameCount++;
+			this.onFrame?.();
+			return undefined;
+		});
+		reg(disp, 'sync', () => undefined);
+		reg(disp, 'isCreated', () => (this.created ? 1 : 0));
+		reg(disp, 'isCloseRequested', () => (this.closeRequested ? 1 : 0));
+		reg(disp, 'isActive', () => (this.active ? 1 : 0));
+		reg(disp, 'getWidth', () => this.width);
+		reg(disp, 'getHeight', () => this.height);
+		reg(disp, 'wasResized', () => {
+			const r = this.resized ? 1 : 0;
+			this.resized = false;
+			return r;
+		});
+		reg(disp, 'setTitle', (args) => {
+			this.title = vm.extractString(args[0]);
+			this.onTitleChange?.(this.title);
+			return undefined;
+		});
+		reg(disp, 'setDisplayMode', (args) => {
+			const dm = args[0] as { nativeData?: { width: number; height: number } } | null;
+			if (dm?.nativeData) this.resize(dm.nativeData.width, dm.nativeData.height);
+			return undefined;
+		});
+		reg(disp, 'getDesktopDisplayMode', () =>
+			vm.createObject('org/lwjgl/opengl/DisplayMode', { width: this.width, height: this.height, bpp: 32, freq: 60 })
+		);
+		reg(disp, 'setVSyncEnabled', (args) => {
+			this.vsync = Boolean(args[0]);
+			return undefined;
+		});
+		reg(disp, 'setResizable', (args) => {
+			this.resizable = Boolean(args[0]);
+			return undefined;
+		});
+		reg(disp, 'setFullscreen', (args) => {
+			this.fullscreen = Boolean(args[0]);
+			return undefined;
+		});
+		reg(disp, 'processMessages', () => undefined);
+
+		// org.lwjgl.opengl.DisplayMode
+		const dmCls = 'org/lwjgl/opengl/DisplayMode';
+		reg(dmCls, '<init>', (args) => {
+			const self = args[0] as { nativeData?: unknown };
+			self.nativeData = {
+				width: Number(args[1] ?? 854),
+				height: Number(args[2] ?? 480),
+				bpp: Number(args[3] ?? 32),
+				freq: Number(args[4] ?? 60),
+			};
+			return undefined;
+		});
+		reg(dmCls, 'getWidth', (args) => ((args[0] as { nativeData?: { width: number } })?.nativeData?.width ?? this.width));
+		reg(dmCls, 'getHeight', (args) => ((args[0] as { nativeData?: { height: number } })?.nativeData?.height ?? this.height));
+		reg(dmCls, 'getBitsPerPixel', () => 32);
+		reg(dmCls, 'getFrequency', () => 60);
+
+		// org.lwjgl.opengl.GLContext & ContextCapabilities
+		reg('org/lwjgl/opengl/GLContext', 'getCapabilities', () =>
+			vm.createObject('org/lwjgl/opengl/ContextCapabilities')
+		);
+
+		// org.lwjgl.opengl.GL11
+		const gl11 = 'org/lwjgl/opengl/GL11';
+		reg(gl11, 'glMatrixMode', (a) => {
+			this.glMatrixMode(Number(a[0]));
+		});
+		reg(gl11, 'glLoadIdentity', () => {
+			this.glLoadIdentity();
+		});
+		reg(gl11, 'glPushMatrix', () => {
+			this.glPushMatrix();
+		});
+		reg(gl11, 'glPopMatrix', () => {
+			this.glPopMatrix();
+		});
+		reg(gl11, 'glTranslatef', (a) => {
+			this.glTranslatef(Number(a[0]), Number(a[1]), Number(a[2]));
+		});
+		reg(gl11, 'glTranslated', (a) => {
+			this.glTranslatef(Number(a[0]), Number(a[1]), Number(a[2]));
+		});
+		reg(gl11, 'glRotatef', (a) => {
+			this.glRotatef(Number(a[0]), Number(a[1]), Number(a[2]), Number(a[3]));
+		});
+		reg(gl11, 'glRotated', (a) => {
+			this.glRotatef(Number(a[0]), Number(a[1]), Number(a[2]), Number(a[3]));
+		});
+		reg(gl11, 'glScalef', (a) => {
+			this.glScalef(Number(a[0]), Number(a[1]), Number(a[2]));
+		});
+		reg(gl11, 'glScaled', (a) => {
+			this.glScalef(Number(a[0]), Number(a[1]), Number(a[2]));
+		});
+		reg(gl11, 'glOrtho', (a) => {
+			this.glOrtho(Number(a[0]), Number(a[1]), Number(a[2]), Number(a[3]), Number(a[4]), Number(a[5]));
+		});
+		reg(gl11, 'glFrustum', (a) => {
+			this.glFrustum(Number(a[0]), Number(a[1]), Number(a[2]), Number(a[3]), Number(a[4]), Number(a[5]));
+		});
+		reg(gl11, 'glLoadMatrix', (a) => {
+			const fb = vm.extractFloatBuffer(a[0]);
+			if (fb && fb.length >= 16) this.currentMatrix().set(fb.subarray(0, 16));
+		});
+		reg(gl11, 'glMultMatrix', (a) => {
+			const fb = vm.extractFloatBuffer(a[0]);
+			if (fb && fb.length >= 16) mat4Multiply(this.currentMatrix(), fb.subarray(0, 16), this.currentMatrix());
+		});
+		reg(gl11, 'glGetFloat', (a) => {
+			const pname = Number(a[0]);
+			const fb = vm.extractFloatBuffer(a[1]);
+			if (!fb) return;
+			if (pname === GL_MODELVIEW_MATRIX) {
+				fb.set(this.modelviewStack[this.modelviewStack.length - 1]);
+			} else if (pname === GL_PROJECTION_MATRIX) {
+				fb.set(this.projectionStack[this.projectionStack.length - 1]);
+			}
+		});
+		reg(gl11, 'glBegin', (a) => {
+			this.glBegin(Number(a[0]));
+		});
+		reg(gl11, 'glEnd', () => {
+			this.glEnd();
+		});
+		reg(gl11, 'glVertex2f', (a) => {
+			this.glVertex3f(Number(a[0]), Number(a[1]), 0);
+		});
+		reg(gl11, 'glVertex3f', (a) => {
+			this.glVertex3f(Number(a[0]), Number(a[1]), Number(a[2]));
+		});
+		reg(gl11, 'glVertex2d', (a) => {
+			this.glVertex3f(Number(a[0]), Number(a[1]), 0);
+		});
+		reg(gl11, 'glVertex3d', (a) => {
+			this.glVertex3f(Number(a[0]), Number(a[1]), Number(a[2]));
+		});
+		reg(gl11, 'glTexCoord2f', (a) => {
+			this.glTexCoord2f(Number(a[0]), Number(a[1]));
+		});
+		reg(gl11, 'glTexCoord2d', (a) => {
+			this.glTexCoord2f(Number(a[0]), Number(a[1]));
+		});
+		reg(gl11, 'glColor3f', (a) => {
+			this.glColor4f(Number(a[0]), Number(a[1]), Number(a[2]), 1);
+		});
+		reg(gl11, 'glColor4f', (a) => {
+			this.glColor4f(Number(a[0]), Number(a[1]), Number(a[2]), Number(a[3]));
+		});
+		reg(gl11, 'glColor4ub', (a) => {
+			this.glColor4f((Number(a[0]) & 0xff) / 255, (Number(a[1]) & 0xff) / 255, (Number(a[2]) & 0xff) / 255, (Number(a[3]) & 0xff) / 255);
+		});
+		reg(gl11, 'glNormal3f', () => undefined);
+		reg(gl11, 'glEnable', (a) => {
+			this.glEnable(Number(a[0]));
+		});
+		reg(gl11, 'glDisable', (a) => {
+			this.glDisable(Number(a[0]));
+		});
+		reg(gl11, 'glClearColor', (a) => {
+			this.glClearColor(Number(a[0]), Number(a[1]), Number(a[2]), Number(a[3]));
+		});
+		reg(gl11, 'glClearDepth', (a) => {
+			this.gl?.clearDepth(Number(a[0]));
+		});
+		reg(gl11, 'glClear', (a) => {
+			this.glClear(Number(a[0]));
+		});
+		reg(gl11, 'glViewport', (a) => {
+			this.glViewport(Number(a[0]), Number(a[1]), Number(a[2]), Number(a[3]));
+		});
+		reg(gl11, 'glScissor', (a) => {
+			this.gl?.scissor(Number(a[0]), Number(a[1]), Number(a[2]), Number(a[3]));
+		});
+		reg(gl11, 'glBlendFunc', (a) => {
+			this.gl?.blendFunc(Number(a[0]), Number(a[1]));
+		});
+		reg(gl11, 'glDepthFunc', (a) => {
+			this.gl?.depthFunc(Number(a[0]));
+		});
+		reg(gl11, 'glDepthMask', (a) => {
+			this.gl?.depthMask(Boolean(a[0]));
+		});
+		reg(gl11, 'glColorMask', (a) => {
+			this.gl?.colorMask(Boolean(a[0]), Boolean(a[1]), Boolean(a[2]), Boolean(a[3]));
+		});
+		reg(gl11, 'glCullFace', (a) => {
+			this.gl?.cullFace(Number(a[0]));
+		});
+		reg(gl11, 'glAlphaFunc', (a) => {
+			this.alphaFunc = Number(a[0]);
+			this.alphaRef = Number(a[1]);
+		});
+		reg(gl11, 'glFogf', (a) => {
+			const pname = Number(a[0]);
+			if (pname === 0x0b63) this.fogStart = Number(a[1]);
+			else if (pname === 0x0b64) this.fogEnd = Number(a[1]);
+		});
+		reg(gl11, 'glFog', (a) => {
+			const fb = vm.extractFloatBuffer(a[1]);
+			if (fb && fb.length >= 4) this.fogColor.set(fb.subarray(0, 4));
+		});
+		reg(gl11, 'glFogi', () => undefined);
+		reg(gl11, 'glShadeModel', () => undefined);
+		reg(gl11, 'glHint', () => undefined);
+		reg(gl11, 'glPolygonOffset', (a) => {
+			this.gl?.polygonOffset(Number(a[0]), Number(a[1]));
+		});
+		reg(gl11, 'glLineWidth', (a) => {
+			this.gl?.lineWidth(Number(a[0]));
+		});
+		reg(gl11, 'glGetError', () => (this.gl ? this.gl.getError() : 0));
+		reg(gl11, 'glGetInteger', (a) => {
+			const pname = Number(a[0]);
+			if (pname === GL_MAX_TEXTURE_SIZE) return this.gl ? this.gl.getParameter(this.gl.MAX_TEXTURE_SIZE) : 4096;
+			return 0;
+		});
+		reg(gl11, 'glGetString', (a) => {
+			const name = Number(a[0]);
+			if (name === GL_VENDOR) return vm.createString('vibeDOS WebGL2');
+			if (name === GL_RENDERER) return vm.createString('vibeDOS LWJGL2 -> WebGL2 Pipeline');
+			if (name === GL_VERSION) return vm.createString('2.1 vibeDOS WebGL2');
+			if (name === GL_EXTENSIONS) return vm.createString('GL_ARB_vertex_buffer_object GL_EXT_framebuffer_object');
+			return vm.createString('');
+		});
+		reg(gl11, 'glGenTextures', (a) => {
+			if (a.length === 0) {
+				const id = this.nextId++;
+				this.textures.set(id, this.gl ? this.gl.createTexture() : null);
+				return id;
+			}
+			const ib = vm.extractIntBuffer(a[0]);
+			if (ib) {
+				for (let i = 0; i < ib.length; i++) {
+					const id = this.nextId++;
+					this.textures.set(id, this.gl ? this.gl.createTexture() : null);
+					ib[i] = id;
+				}
+			}
+			return undefined;
+		});
+		reg(gl11, 'glBindTexture', (a) => {
+			const target = Number(a[0]);
+			const id = Number(a[1]);
+			this.boundTexture = id;
+			this.gl?.bindTexture(target, id === 0 ? null : (this.textures.get(id) ?? null));
+		});
+		reg(gl11, 'glDeleteTextures', (a) => {
+			const id = Number(a[0]);
+			const tex = this.textures.get(id);
+			if (tex) this.gl?.deleteTexture(tex);
+			this.textures.delete(id);
+		});
+		reg(gl11, 'glTexParameteri', (a) => {
+			this.gl?.texParameteri(Number(a[0]), Number(a[1]), Number(a[2]));
+		});
+		reg(gl11, 'glTexParameterf', (a) => {
+			this.gl?.texParameterf(Number(a[0]), Number(a[1]), Number(a[2]));
+		});
+		reg(gl11, 'glTexImage2D', (a) => {
+			const gl = this.gl;
+			if (!gl) return;
+			const target = Number(a[0]);
+			const level = Number(a[1]);
+			const internalFormat = Number(a[2]) === 0x1908 ? gl.RGBA : gl.RGBA;
+			const w = Number(a[3]);
+			const h = Number(a[4]);
+			const border = Number(a[5]);
+			const format = gl.RGBA;
+			const type = gl.UNSIGNED_BYTE;
+			const pixels = vm.extractByteBuffer(a[8]);
+			gl.texImage2D(target, level, internalFormat, w, h, border, format, type, pixels);
+		});
+		reg(gl11, 'glTexSubImage2D', (a) => {
+			const gl = this.gl;
+			if (!gl) return;
+			const pixels = vm.extractByteBuffer(a[8]);
+			if (pixels) {
+				gl.texSubImage2D(Number(a[0]), Number(a[1]), Number(a[2]), Number(a[3]), Number(a[4]), Number(a[5]), gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+			}
+		});
+		reg(gl11, 'glDrawArrays', (a) => {
+			this.drawCalls++;
+			this.verticesSubmitted += Number(a[2]);
+			this.gl?.drawArrays(Number(a[0]), Number(a[1]), Number(a[2]));
+		});
+		reg(gl11, 'glEnableClientState', () => undefined);
+		reg(gl11, 'glDisableClientState', () => undefined);
+		reg(gl11, 'glVertexPointer', () => undefined);
+		reg(gl11, 'glTexCoordPointer', () => undefined);
+		reg(gl11, 'glColorPointer', () => undefined);
+		reg(gl11, 'glNormalPointer', () => undefined);
+
+		// GL13 / GL14 / GL15 / ARBVertexBufferObject
+		reg('org/lwjgl/opengl/GL13', 'glActiveTexture', (a) => {
+			this.activeTextureUnit = Number(a[0]);
+			this.gl?.activeTexture(this.activeTextureUnit);
+		});
+		reg('org/lwjgl/opengl/GL14', 'glBlendFuncSeparate', (a) => {
+			this.gl?.blendFuncSeparate(Number(a[0]), Number(a[1]), Number(a[2]), Number(a[3]));
+		});
+
+		const bindVboClass = (cls: string, suffix: string) => {
+			reg(cls, `glGenBuffers${suffix}`, () => {
+				const id = this.nextId++;
+				this.buffers.set(id, this.gl ? this.gl.createBuffer() : null);
+				return id;
+			});
+			reg(cls, `glBindBuffer${suffix}`, (a) => {
+				this.boundBuffer = Number(a[1]);
+				this.gl?.bindBuffer(Number(a[0]), this.boundBuffer === 0 ? null : (this.buffers.get(this.boundBuffer) ?? null));
+			});
+			reg(cls, `glBufferData${suffix}`, (a) => {
+				const data = vm.extractByteBuffer(a[1]);
+				if (data) this.gl?.bufferData(Number(a[0]), data, Number(a[2]));
+			});
+			reg(cls, `glDeleteBuffers${suffix}`, (a) => {
+				const id = Number(a[0]);
+				const buf = this.buffers.get(id);
+				if (buf) this.gl?.deleteBuffer(buf);
+				this.buffers.delete(id);
+			});
+		};
+		bindVboClass('org/lwjgl/opengl/GL15', '');
+		bindVboClass('org/lwjgl/opengl/ARBVertexBufferObject', 'ARB');
+
+		// GL20 shaders
+		const gl20 = 'org/lwjgl/opengl/GL20';
+		reg(gl20, 'glCreateShader', (a) => {
+			const id = this.nextId++;
+			this.shaders.set(id, this.gl ? this.gl.createShader(Number(a[0])) : null);
+			return id;
+		});
+		reg(gl20, 'glShaderSource', (a) => {
+			const sh = this.shaders.get(Number(a[0]));
+			if (sh) this.gl?.shaderSource(sh, vm.extractString(a[1]));
+		});
+		reg(gl20, 'glCompileShader', (a) => {
+			const sh = this.shaders.get(Number(a[0]));
+			if (sh) this.gl?.compileShader(sh);
+		});
+		reg(gl20, 'glCreateProgram', () => {
+			const id = this.nextId++;
+			this.programs.set(id, this.gl ? this.gl.createProgram() : null);
+			return id;
+		});
+		reg(gl20, 'glAttachShader', (a) => {
+			const p = this.programs.get(Number(a[0]));
+			const s = this.shaders.get(Number(a[1]));
+			if (p && s) this.gl?.attachShader(p, s);
+		});
+		reg(gl20, 'glLinkProgram', (a) => {
+			const p = this.programs.get(Number(a[0]));
+			if (p) this.gl?.linkProgram(p);
+		});
+		reg(gl20, 'glUseProgram', (a) => {
+			this.boundProgram = Number(a[0]);
+			this.gl?.useProgram(this.boundProgram === 0 ? null : (this.programs.get(this.boundProgram) ?? null));
+		});
+		reg(gl20, 'glGetUniformLocation', (a) => {
+			const p = this.programs.get(Number(a[0]));
+			if (!p || !this.gl) return -1;
+			const loc = this.gl.getUniformLocation(p, vm.extractString(a[1]));
+			if (!loc) return -1;
+			const id = this.nextId++;
+			this.uniforms.set(id, loc);
+			return id;
+		});
+		reg(gl20, 'glUniform1i', (a) => {
+			const loc = this.uniforms.get(Number(a[0]));
+			if (loc) this.gl?.uniform1i(loc, Number(a[1]));
+		});
+		reg(gl20, 'glUniform1f', (a) => {
+			const loc = this.uniforms.get(Number(a[0]));
+			if (loc) this.gl?.uniform1f(loc, Number(a[1]));
+		});
+
+		// GL30 / EXTFramebufferObject
+		const bindFboClass = (cls: string, suffix: string) => {
+			reg(cls, `glGenFramebuffers${suffix}`, () => {
+				const id = this.nextId++;
+				this.framebuffers.set(id, this.gl ? this.gl.createFramebuffer() : null);
+				return id;
+			});
+			reg(cls, `glBindFramebuffer${suffix}`, (a) => {
+				this.boundFramebuffer = Number(a[1]);
+				this.gl?.bindFramebuffer(
+					Number(a[0]),
+					this.boundFramebuffer === 0 ? null : (this.framebuffers.get(this.boundFramebuffer) ?? null)
+				);
+			});
+			reg(cls, `glFramebufferTexture2D${suffix}`, (a) => {
+				const tex = this.textures.get(Number(a[3])) ?? null;
+				this.gl?.framebufferTexture2D(Number(a[0]), Number(a[1]), Number(a[2]), tex, Number(a[4]));
+			});
+			reg(cls, `glCheckFramebufferStatus${suffix}`, (a) =>
+				this.gl ? this.gl.checkFramebufferStatus(Number(a[0])) : GL_FRAMEBUFFER_COMPLETE
+			);
+			reg(cls, `glGenRenderbuffers${suffix}`, () => {
+				const id = this.nextId++;
+				this.renderbuffers.set(id, this.gl ? this.gl.createRenderbuffer() : null);
+				return id;
+			});
+			reg(cls, `glBindRenderbuffer${suffix}`, (a) => {
+				const id = Number(a[1]);
+				this.gl?.bindRenderbuffer(Number(a[0]), id === 0 ? null : (this.renderbuffers.get(id) ?? null));
+			});
+		};
+		bindFboClass('org/lwjgl/opengl/GL30', '');
+		bindFboClass('org/lwjgl/opengl/EXTFramebufferObject', 'EXT');
+
+		// org.lwjgl.input.Keyboard
+		const kb = 'org/lwjgl/input/Keyboard';
+		reg(kb, 'create', () => undefined);
+		reg(kb, 'destroy', () => undefined);
+		reg(kb, 'isCreated', () => 1);
+		reg(kb, 'enableRepeatEvents', () => undefined);
+		reg(kb, 'next', () => {
+			this.currentKeyEvent = this.keyEvents.shift() ?? null;
+			return this.currentKeyEvent ? 1 : 0;
+		});
+		reg(kb, 'getEventKey', () => this.currentKeyEvent?.key ?? 0);
+		reg(kb, 'getEventKeyState', () => (this.currentKeyEvent?.state ? 1 : 0));
+		reg(kb, 'getEventCharacter', () => this.currentKeyEvent?.char ?? 0);
+		reg(kb, 'isKeyDown', (a) => this.keysDown[Number(a[0]) & 0xff] ?? 0);
+
+		// org.lwjgl.input.Mouse
+		const mouse = 'org/lwjgl/input/Mouse';
+		reg(mouse, 'create', () => undefined);
+		reg(mouse, 'destroy', () => undefined);
+		reg(mouse, 'isCreated', () => 1);
+		reg(mouse, 'next', () => {
+			this.currentMouseEvent = this.mouseEvents.shift() ?? null;
+			return this.currentMouseEvent ? 1 : 0;
+		});
+		reg(mouse, 'getEventButton', () => this.currentMouseEvent?.button ?? -1);
+		reg(mouse, 'getEventButtonState', () => (this.currentMouseEvent?.state ? 1 : 0));
+		reg(mouse, 'getEventX', () => this.currentMouseEvent?.x ?? this.mouseX);
+		reg(mouse, 'getEventY', () => this.currentMouseEvent?.y ?? this.mouseY);
+		reg(mouse, 'getEventDX', () => this.currentMouseEvent?.dx ?? 0);
+		reg(mouse, 'getEventDY', () => this.currentMouseEvent?.dy ?? 0);
+		reg(mouse, 'getEventDWheel', () => this.currentMouseEvent?.dwheel ?? 0);
+		reg(mouse, 'getX', () => this.mouseX);
+		reg(mouse, 'getY', () => this.mouseY);
+		reg(mouse, 'getDX', () => {
+			const v = this.mouseDX;
+			this.mouseDX = 0;
+			return v;
+		});
+		reg(mouse, 'getDY', () => {
+			const v = this.mouseDY;
+			this.mouseDY = 0;
+			return v;
+		});
+		reg(mouse, 'getDWheel', () => {
+			const v = this.mouseDWheel;
+			this.mouseDWheel = 0;
+			return v;
+		});
+		reg(mouse, 'isButtonDown', (a) => this.mouseButtonsDown[Number(a[0]) & 7] ?? 0);
+		reg(mouse, 'setGrabbed', (a) => {
+			this.mouseGrabbed = Boolean(a[0]);
+			this.onGrabChange?.(this.mouseGrabbed);
+		});
+		reg(mouse, 'isGrabbed', () => (this.mouseGrabbed ? 1 : 0));
+		reg(mouse, 'setCursorPosition', (a) => {
+			this.mouseX = Number(a[0]);
+			this.mouseY = Number(a[1]);
+		});
+
+		// org.lwjgl.Sys
+		const sys = 'org/lwjgl/Sys';
+		reg(sys, 'getTimerResolution', () => 1000n);
+		reg(sys, 'getTime', () => BigInt(Math.floor(performance.now())));
+		reg(sys, 'getVersion', () => vm.createString('2.9.4-vibeDOS'));
+		reg(sys, 'getClipboard', () => vm.createString(''));
+		reg(sys, 'openURL', () => 1);
+
+		// org.lwjgl.openal.AL / AL10 / AL11 / ALC10
+		reg('org/lwjgl/openal/AL', 'create', () => {
+			this.alCreated = true;
+			if (typeof AudioContext !== 'undefined' && !this.audioCtx) {
+				try {
+					this.audioCtx = new AudioContext();
+				} catch {
+					// headless or autoplay-blocked environment
+				}
+			}
+		});
+		reg('org/lwjgl/openal/AL', 'destroy', () => {
+			this.alCreated = false;
+			void this.audioCtx?.close();
+			this.audioCtx = null;
+		});
+		reg('org/lwjgl/openal/AL', 'isCreated', () => (this.alCreated ? 1 : 0));
+
+		const al10 = 'org/lwjgl/openal/AL10';
+		reg(al10, 'alGenBuffers', () => {
+			const id = this.nextAlId++;
+			this.alBuffers.set(id, { format: 0, data: new Uint8Array(0), freq: 44100 });
+			return id;
+		});
+		reg(al10, 'alBufferData', (a) => {
+			const id = Number(a[0]);
+			const data = vm.extractByteBuffer(a[2]) ?? new Uint8Array(0);
+			this.alBuffers.set(id, { format: Number(a[1]), data: new Uint8Array(data), freq: Number(a[3]) });
+		});
+		reg(al10, 'alGenSources', () => {
+			const id = this.nextAlId++;
+			this.alSources.set(id, { buffer: 0, gain: 1, pitch: 1, playing: false });
+			return id;
+		});
+		reg(al10, 'alSourcei', (a) => {
+			const src = this.alSources.get(Number(a[0]));
+			if (src && Number(a[1]) === 0x1009) src.buffer = Number(a[2]);
+		});
+		reg(al10, 'alSourcef', (a) => {
+			const src = this.alSources.get(Number(a[0]));
+			if (!src) return;
+			if (Number(a[1]) === 0x100a) src.gain = Number(a[2]);
+			if (Number(a[1]) === 0x1003) src.pitch = Number(a[2]);
+		});
+		reg(al10, 'alSource3f', () => undefined);
+		reg(al10, 'alSourcePlay', (a) => {
+			const src = this.alSources.get(Number(a[0]));
+			if (src) src.playing = true;
+		});
+		reg(al10, 'alSourceStop', (a) => {
+			const src = this.alSources.get(Number(a[0]));
+			if (src) src.playing = false;
+		});
+		reg(al10, 'alDeleteSources', (a) => {
+			this.alSources.delete(Number(a[0]));
+		});
+		reg(al10, 'alDeleteBuffers', (a) => {
+			this.alBuffers.delete(Number(a[0]));
+		});
+		reg(al10, 'alGetError', () => 0);
+		reg('org/lwjgl/openal/AL11', 'alSpeedOfSound', () => undefined);
+		reg('org/lwjgl/openal/ALC10', 'alcGetError', () => 0);
+	}
+}

@@ -34,6 +34,7 @@ let nextWorkerHwnd = 0x0003_8000;
 let nextChangeNotifyId = 1;
 let nextHStringId = 0x5000_0001;
 const hstringTable = new Map<number, { text: string; bufAddr: number; owned: boolean }>();
+let currentThreadRefPtr = 0;
 
 export function resetExplorerDllState(): void {
 	globalCounters.clear();
@@ -41,6 +42,60 @@ export function resetExplorerDllState(): void {
 	nextChangeNotifyId = 1;
 	nextHStringId = 0x5000_0001;
 	hstringTable.clear();
+	currentThreadRefPtr = 0;
+}
+
+export function addRefExplorerThreadRef(mem: GuestMemory): void {
+	if (currentThreadRefPtr === 0) return;
+	const pcRef = mem.readU32((currentThreadRefPtr + 4) >>> 0);
+	if (pcRef !== 0) {
+		mem.writeU32(pcRef, (mem.readU32(pcRef) + 1) >>> 0);
+	}
+}
+
+function allocThreadRefIUnknown(mem: GuestMemory, pcRef: number): number {
+	// Layout: [0..7] object (vtablePtr, pcRef), [8..19] vtable (QI, AddRef, Release), [20..68] x86 stubs
+	const base = mem.heapAlloc(80, true);
+	const vtable = (base + 8) >>> 0;
+	const qiAddr = (base + 20) >>> 0;
+	const addRefAddr = (base + 40) >>> 0;
+	const releaseAddr = (base + 56) >>> 0;
+
+	const qiCode = [
+		0x8b, 0x44, 0x24, 0x0c, // mov eax, [esp+12] ; ppv
+		0x85, 0xc0, // test eax, eax
+		0x74, 0x06, // jz +6
+		0xc7, 0x00, 0x00, 0x00, 0x00, 0x00, // mov dword ptr [eax], 0
+		0xb8, 0x02, 0x40, 0x00, 0x80, // mov eax, E_NOINTERFACE
+		0xc2, 0x0c, 0x00, // ret 12
+	];
+	const addRefCode = [
+		0x8b, 0x44, 0x24, 0x04, // mov eax, [esp+4] ; this
+		0x8b, 0x48, 0x04, // mov ecx, [eax+4] ; pcRef
+		0x8b, 0x01, // mov eax, [ecx]
+		0x40, // inc eax
+		0x89, 0x01, // mov [ecx], eax
+		0xc2, 0x04, 0x00, // ret 4
+	];
+	const releaseCode = [
+		0x8b, 0x44, 0x24, 0x04, // mov eax, [esp+4] ; this
+		0x8b, 0x48, 0x04, // mov ecx, [eax+4] ; pcRef
+		0x8b, 0x01, // mov eax, [ecx]
+		0x48, // dec eax
+		0x89, 0x01, // mov [ecx], eax
+		0xc2, 0x04, 0x00, // ret 4
+	];
+	for (let i = 0; i < qiCode.length; i++) mem.writeU8(qiAddr + i, qiCode[i]!);
+	for (let i = 0; i < addRefCode.length; i++) mem.writeU8(addRefAddr + i, addRefCode[i]!);
+	for (let i = 0; i < releaseCode.length; i++) mem.writeU8(releaseAddr + i, releaseCode[i]!);
+
+	mem.writeU32(vtable, qiAddr);
+	mem.writeU32(vtable + 4, addRefAddr);
+	mem.writeU32(vtable + 8, releaseAddr);
+
+	mem.writeU32(base, vtable);
+	mem.writeU32(base + 4, pcRef >>> 0);
+	return base;
 }
 
 function cmpStrings(a: string, b: string, ignoreCase: boolean, maxChars?: number): number {
@@ -327,10 +382,6 @@ function dispatchShlwapiExplorer(
 		case 'Ordinal#12':
 		case 'SHCreateMemStream':
 			returnStdcall(cpu, 0, 2);
-			return true;
-		case 'Ordinal#16':
-		case 'SHCreateThread':
-			returnStdcall(cpu, 0, 4);
 			return true;
 
 		// GUID string formatting / parsing (#23, #24, #269, #270)
@@ -830,14 +881,8 @@ function dispatchShlwapiExplorer(
 		case 'Ordinal#562': // SHGetPrivateProfileInt(app, key, def, file)
 			returnStdcall(cpu, readArg(cpu, 2), 4);
 			return true;
-		case 'Ordinal#563': { // SHGetPrivateProfileSection(lpAppName, lpReturnedString, nSize, lpFileName)
-			const buf = readArg(cpu, 1);
-			const nSize = readArg(cpu, 2) >>> 0;
-			if (buf !== 0 && nSize >= 2) {
-				mem.writeU16(buf, 0);
-				mem.writeU16(buf + 2, 0);
-			}
-			returnStdcall(cpu, 0, 4);
+		case 'Ordinal#563': { // SHGetAllAccessSA(void) -> LPSECURITY_ATTRIBUTES (NULL = default DACL)
+			returnStdcall(cpu, 0, 0);
 			return true;
 		}
 		case 'Ordinal#564': { // SHGetPrivateProfileSectionNames(lpszReturnBuffer, nSize, lpFileName)
@@ -1039,6 +1084,86 @@ function dispatchShlwapiExplorer(
 				if ((i & 3) === 3) h = Math.imul(h ^ 0x9e3779b9, 16777619) >>> 0;
 			}
 			returnStdcall(cpu, S_OK, 4);
+			return true;
+		}
+		case 'SHCreateThreadRef': {
+			const pcRef = readArg(cpu, 0);
+			const ppunk = readArg(cpu, 1);
+			if (pcRef === 0 || ppunk === 0) {
+				if (ppunk !== 0) mem.writeU32(ppunk, 0);
+				returnStdcall(cpu, E_INVALIDARG, 2);
+				return true;
+			}
+			mem.writeU32(pcRef, 1);
+			const punk = allocThreadRefIUnknown(mem, pcRef);
+			mem.writeU32(ppunk, punk);
+			returnStdcall(cpu, S_OK, 2);
+			return true;
+		}
+		case 'SHSetThreadRef': {
+			currentThreadRefPtr = readArg(cpu, 0) >>> 0;
+			returnStdcall(cpu, S_OK, 1);
+			return true;
+		}
+		case 'SHGetThreadRef': {
+			const ppunk = readArg(cpu, 0);
+			if (ppunk !== 0) mem.writeU32(ppunk, currentThreadRefPtr);
+			returnStdcall(cpu, currentThreadRefPtr !== 0 ? S_OK : E_NOINTERFACE, 1);
+			return true;
+		}
+		case 'SHReleaseThreadRef': {
+			currentThreadRefPtr = 0;
+			returnStdcall(cpu, S_OK, 0);
+			return true;
+		}
+		case 'PathGetArgsW': {
+			const ptr = readArg(cpu, 0);
+			if (ptr === 0) {
+				returnStdcall(cpu, 0, 1);
+				return true;
+			}
+			const s = mem.readWString(ptr);
+			let i = 0;
+			let inQuote = false;
+			while (i < s.length) {
+				const ch = s[i];
+				if (ch === '"') inQuote = !inQuote;
+				else if (!inQuote && (ch === ' ' || ch === '\t')) break;
+				i++;
+			}
+			while (i < s.length && (s[i] === ' ' || s[i] === '\t')) i++;
+			returnStdcall(cpu, (ptr + i * 2) >>> 0, 1);
+			return true;
+		}
+		case 'PathRemoveArgsW': {
+			const ptr = readArg(cpu, 0);
+			if (ptr !== 0) {
+				const s = mem.readWString(ptr);
+				let i = 0;
+				let inQuote = false;
+				while (i < s.length) {
+					const ch = s[i];
+					if (ch === '"') inQuote = !inQuote;
+					else if (!inQuote && (ch === ' ' || ch === '\t')) {
+						mem.writeU16((ptr + i * 2) >>> 0, 0);
+						break;
+					}
+					i++;
+				}
+			}
+			returnStdcall(cpu, 0, 1);
+			return true;
+		}
+		case 'PathRemoveBlanksW': {
+			const ptr = readArg(cpu, 0);
+			if (ptr !== 0) {
+				const s = mem.readWString(ptr);
+				const trimmed = s.trim();
+				if (trimmed !== s) {
+					mem.writeWString(ptr, trimmed);
+				}
+			}
+			returnStdcall(cpu, 0, 1);
 			return true;
 		}
 		case 'PathCchCombine': {
@@ -1583,18 +1708,20 @@ function dispatchShell32Ordinals(
 		case 'Ordinal#849':
 		case 'Ordinal#850':
 		case 'Ordinal#866':
-		case 'Ordinal#885':
 		case 'Ordinal#886':
 		case 'Ordinal#892':
 		case 'Ordinal#893':
 		case 'Ordinal#894':
 		case 'Ordinal#895':
 		case 'Ordinal#896':
-		case 'Ordinal#899':
 		case 'Ordinal#902':
 		case 'Ordinal#906':
 		case 'Ordinal#907':
 			returnStdcall(cpu, E_NOTIMPL, 2);
+			return true;
+		case 'Ordinal#885': // RunInstallUninstallStubs / RunOnceEx(flags) -> 1 arg
+		case 'Ordinal#899': // SetExplorerServerMode(mode) -> 1 arg, S_OK
+			returnStdcall(cpu, S_OK, 1);
 			return true;
 		default:
 			return false;
@@ -2158,7 +2285,8 @@ export function tryDispatchExplorerDll(
 	if (d === 'dui70.dll') {
 		switch (fn) {
 			case 'InitProcessPriv':
-				returnStdcall(cpu, S_OK, 5);
+				// Win7/Win8/Win10 x86 InitProcessPriv(uVersion, hModule, fRegister, fEnableUIA) -> 4 args
+				returnStdcall(cpu, S_OK, 4);
 				return true;
 			case 'UnInitProcessPriv':
 				returnStdcall(cpu, S_OK, 1);
@@ -2255,8 +2383,445 @@ export function tryDispatchExplorerDll(
 		return true;
 	}
 
+	if (d === 'comctl32.dll') {
+		return dispatchComctl32Explorer(fn, cpu, mem, readArg, returnStdcall);
+	}
+	if (d === 'desk.cpl' || d === 'desk.cpl.dll') {
+		if (fn === 'UpdateCharsetChanges') {
+			returnStdcall(cpu, 1, 0);
+			return true;
+		}
+		return false;
+	}
+	if (d === 'ninput.dll') {
+		if (fn === 'Ordinal#2506') {
+			returnStdcall(cpu, S_OK, 1);
+			return true;
+		}
+		return false;
+	}
+
 	return false;
 }
 
 // Keep unused error constant exported for callers/tests if needed
 export { E_OUTOFMEMORY };
+
+// =============================================================================
+// comctl32.dll DSA / DPA / Subclass ordinals (#320..#342, #385..#388, #410..#413)
+// =============================================================================
+
+function dispatchComctl32Explorer(
+	fn: string,
+	cpu: X86Cpu,
+	mem: GuestMemory,
+	readArg: ExplorerReadArgFn,
+	returnStdcall: ExplorerReturnStdcallFn,
+): boolean {
+	// struct _DSA { int cItem; void *aItem; int cItemAlloc; int cbItem; int cItemGrow; } (20 bytes)
+	// struct _DPA { int cp; void **pp; HANDLE hHeap; int cpAlloc; int cpGrow; } (20 bytes)
+	switch (fn) {
+		case 'Ordinal#320':
+		case 'DSA_Create': {
+			const cbItem = Math.max(1, readArg(cpu, 0) | 0);
+			const cItemGrow = Math.max(1, readArg(cpu, 1) | 0);
+			const hdsa = mem.heapAlloc(20, true);
+			mem.writeU32(hdsa + 0, 0); // cItem
+			mem.writeU32(hdsa + 4, 0); // aItem
+			mem.writeU32(hdsa + 8, 0); // cItemAlloc
+			mem.writeU32(hdsa + 12, cbItem >>> 0);
+			mem.writeU32(hdsa + 16, cItemGrow >>> 0);
+			returnStdcall(cpu, hdsa, 2);
+			return true;
+		}
+		case 'Ordinal#321':
+		case 'DSA_Destroy': {
+			const hdsa = readArg(cpu, 0);
+			if (hdsa !== 0) {
+				const aItem = mem.readU32(hdsa + 4);
+				if (aItem !== 0) mem.heapFree(aItem);
+				mem.heapFree(hdsa);
+			}
+			returnStdcall(cpu, 1, 1);
+			return true;
+		}
+		case 'Ordinal#322':
+		case 'DSA_GetItem': {
+			const hdsa = readArg(cpu, 0);
+			const idx = readArg(cpu, 1) | 0;
+			const pitem = readArg(cpu, 2);
+			if (hdsa === 0 || pitem === 0) {
+				returnStdcall(cpu, 0, 3);
+				return true;
+			}
+			const cItem = mem.readI32(hdsa + 0);
+			const aItem = mem.readU32(hdsa + 4);
+			const cbItem = mem.readU32(hdsa + 12);
+			if (idx < 0 || idx >= cItem || aItem === 0) {
+				returnStdcall(cpu, 0, 3);
+				return true;
+			}
+			mem.copyBlock(pitem, (aItem + idx * cbItem) >>> 0, cbItem);
+			returnStdcall(cpu, 1, 3);
+			return true;
+		}
+		case 'Ordinal#323':
+		case 'DSA_GetItemPtr': {
+			const hdsa = readArg(cpu, 0);
+			const idx = readArg(cpu, 1) | 0;
+			if (hdsa === 0) {
+				returnStdcall(cpu, 0, 2);
+				return true;
+			}
+			const cItem = mem.readI32(hdsa + 0);
+			const aItem = mem.readU32(hdsa + 4);
+			const cbItem = mem.readU32(hdsa + 12);
+			if (idx < 0 || idx >= cItem || aItem === 0) {
+				returnStdcall(cpu, 0, 2);
+				return true;
+			}
+			returnStdcall(cpu, (aItem + idx * cbItem) >>> 0, 2);
+			return true;
+		}
+		case 'Ordinal#324':
+		case 'DSA_InsertItem': {
+			const hdsa = readArg(cpu, 0);
+			let idx = readArg(cpu, 1) | 0;
+			const pitem = readArg(cpu, 2);
+			if (hdsa === 0 || pitem === 0) {
+				returnStdcall(cpu, 0xffff_ffff, 3);
+				return true;
+			}
+			const cItem = mem.readI32(hdsa + 0);
+			let aItem = mem.readU32(hdsa + 4);
+			let cAlloc = mem.readI32(hdsa + 8);
+			const cbItem = mem.readU32(hdsa + 12);
+			const cGrow = Math.max(1, mem.readI32(hdsa + 16));
+			if (idx < 0 || idx > cItem) idx = cItem;
+			if (cItem + 1 > cAlloc) {
+				const nextAlloc = cAlloc + cGrow;
+				const nextBuf = mem.heapAlloc(nextAlloc * cbItem, true);
+				if (aItem !== 0 && cItem > 0) {
+					mem.copyBlock(nextBuf, aItem, cItem * cbItem);
+					mem.heapFree(aItem);
+				}
+				aItem = nextBuf;
+				cAlloc = nextAlloc;
+				mem.writeU32(hdsa + 4, aItem);
+				mem.writeU32(hdsa + 8, cAlloc >>> 0);
+			}
+			if (idx < cItem) {
+				mem.copyBlock((aItem + (idx + 1) * cbItem) >>> 0, (aItem + idx * cbItem) >>> 0, (cItem - idx) * cbItem);
+			}
+			mem.copyBlock((aItem + idx * cbItem) >>> 0, pitem, cbItem);
+			mem.writeU32(hdsa + 0, (cItem + 1) >>> 0);
+			returnStdcall(cpu, idx >>> 0, 3);
+			return true;
+		}
+		case 'Ordinal#325':
+		case 'DSA_SetItem': {
+			const hdsa = readArg(cpu, 0);
+			const idx = readArg(cpu, 1) | 0;
+			const pitem = readArg(cpu, 2);
+			if (hdsa === 0 || pitem === 0) {
+				returnStdcall(cpu, 0, 3);
+				return true;
+			}
+			const cItem = mem.readI32(hdsa + 0);
+			const aItem = mem.readU32(hdsa + 4);
+			const cbItem = mem.readU32(hdsa + 12);
+			if (idx < 0 || idx >= cItem || aItem === 0) {
+				returnStdcall(cpu, 0, 3);
+				return true;
+			}
+			mem.copyBlock((aItem + idx * cbItem) >>> 0, pitem, cbItem);
+			returnStdcall(cpu, 1, 3);
+			return true;
+		}
+		case 'Ordinal#326':
+		case 'DSA_DeleteItem': {
+			const hdsa = readArg(cpu, 0);
+			const idx = readArg(cpu, 1) | 0;
+			if (hdsa === 0) {
+				returnStdcall(cpu, 0, 2);
+				return true;
+			}
+			const cItem = mem.readI32(hdsa + 0);
+			const aItem = mem.readU32(hdsa + 4);
+			const cbItem = mem.readU32(hdsa + 12);
+			if (idx < 0 || idx >= cItem || aItem === 0) {
+				returnStdcall(cpu, 0, 2);
+				return true;
+			}
+			if (idx + 1 < cItem) {
+				mem.copyBlock((aItem + idx * cbItem) >>> 0, (aItem + (idx + 1) * cbItem) >>> 0, (cItem - idx - 1) * cbItem);
+			}
+			mem.writeU32(hdsa + 0, (cItem - 1) >>> 0);
+			returnStdcall(cpu, 1, 2);
+			return true;
+		}
+		case 'Ordinal#327':
+		case 'DSA_DeleteAllItems': {
+			const hdsa = readArg(cpu, 0);
+			if (hdsa !== 0) mem.writeU32(hdsa + 0, 0);
+			returnStdcall(cpu, 1, 1);
+			return true;
+		}
+		case 'Ordinal#328':
+		case 'DPA_Create': {
+			const cpGrow = Math.max(8, readArg(cpu, 0) | 0);
+			const hdpa = mem.heapAlloc(20, true);
+			mem.writeU32(hdpa + 0, 0);
+			mem.writeU32(hdpa + 4, 0);
+			mem.writeU32(hdpa + 8, 0);
+			mem.writeU32(hdpa + 12, 0);
+			mem.writeU32(hdpa + 16, cpGrow >>> 0);
+			returnStdcall(cpu, hdpa, 1);
+			return true;
+		}
+		case 'Ordinal#340':
+		case 'DPA_CreateEx': {
+			const cpGrow = Math.max(8, readArg(cpu, 0) | 0);
+			const hHeap = readArg(cpu, 1);
+			const hdpa = mem.heapAlloc(20, true);
+			mem.writeU32(hdpa + 0, 0);
+			mem.writeU32(hdpa + 4, 0);
+			mem.writeU32(hdpa + 8, hHeap >>> 0);
+			mem.writeU32(hdpa + 12, 0);
+			mem.writeU32(hdpa + 16, cpGrow >>> 0);
+			returnStdcall(cpu, hdpa, 2);
+			return true;
+		}
+		case 'Ordinal#329':
+		case 'DPA_Destroy': {
+			const hdpa = readArg(cpu, 0);
+			if (hdpa !== 0) {
+				const pp = mem.readU32(hdpa + 4);
+				if (pp !== 0) mem.heapFree(pp);
+				mem.heapFree(hdpa);
+			}
+			returnStdcall(cpu, 1, 1);
+			return true;
+		}
+		case 'Ordinal#330':
+		case 'DPA_Grow': {
+			const hdpa = readArg(cpu, 0);
+			const cp = readArg(cpu, 1) | 0;
+			if (hdpa === 0) {
+				returnStdcall(cpu, 0, 2);
+				return true;
+			}
+			const cpAlloc = mem.readI32(hdpa + 12);
+			if (cp > cpAlloc) {
+				const nextAlloc = Math.max(cp, cpAlloc + Math.max(8, mem.readI32(hdpa + 16)));
+				const nextPp = mem.heapAlloc(nextAlloc * 4, true);
+				const oldPp = mem.readU32(hdpa + 4);
+				const curCp = mem.readI32(hdpa + 0);
+				if (oldPp !== 0 && curCp > 0) {
+					mem.copyBlock(nextPp, oldPp, curCp * 4);
+					mem.heapFree(oldPp);
+				}
+				mem.writeU32(hdpa + 4, nextPp);
+				mem.writeU32(hdpa + 12, nextAlloc >>> 0);
+			}
+			returnStdcall(cpu, 1, 2);
+			return true;
+		}
+		case 'Ordinal#332':
+		case 'DPA_GetPtr': {
+			const hdpa = readArg(cpu, 0);
+			const idx = readArg(cpu, 1) | 0;
+			if (hdpa === 0) {
+				returnStdcall(cpu, 0, 2);
+				return true;
+			}
+			const cp = mem.readI32(hdpa + 0);
+			const pp = mem.readU32(hdpa + 4);
+			if (idx < 0 || idx >= cp || pp === 0) {
+				returnStdcall(cpu, 0, 2);
+				return true;
+			}
+			returnStdcall(cpu, mem.readU32((pp + idx * 4) >>> 0), 2);
+			return true;
+		}
+		case 'Ordinal#333':
+		case 'DPA_GetPtrIndex': {
+			const hdpa = readArg(cpu, 0);
+			const target = readArg(cpu, 1) >>> 0;
+			if (hdpa === 0) {
+				returnStdcall(cpu, 0xffff_ffff, 2);
+				return true;
+			}
+			const cp = mem.readI32(hdpa + 0);
+			const pp = mem.readU32(hdpa + 4);
+			for (let i = 0; i < cp; i++) {
+				if (mem.readU32((pp + i * 4) >>> 0) === target) {
+					returnStdcall(cpu, i >>> 0, 2);
+					return true;
+				}
+			}
+			returnStdcall(cpu, 0xffff_ffff, 2);
+			return true;
+		}
+		case 'Ordinal#334':
+		case 'DPA_InsertPtr': {
+			const hdpa = readArg(cpu, 0);
+			let idx = readArg(cpu, 1) | 0;
+			const ptr = readArg(cpu, 2) >>> 0;
+			if (hdpa === 0) {
+				returnStdcall(cpu, 0xffff_ffff, 3);
+				return true;
+			}
+			const cp = mem.readI32(hdpa + 0);
+			let pp = mem.readU32(hdpa + 4);
+			let cpAlloc = mem.readI32(hdpa + 12);
+			const cpGrow = Math.max(8, mem.readI32(hdpa + 16));
+			if (idx < 0 || idx > cp) idx = cp;
+			if (cp + 1 > cpAlloc) {
+				const nextAlloc = cpAlloc + cpGrow;
+				const nextPp = mem.heapAlloc(nextAlloc * 4, true);
+				if (pp !== 0 && cp > 0) {
+					mem.copyBlock(nextPp, pp, cp * 4);
+					mem.heapFree(pp);
+				}
+				pp = nextPp;
+				cpAlloc = nextAlloc;
+				mem.writeU32(hdpa + 4, pp);
+				mem.writeU32(hdpa + 12, cpAlloc >>> 0);
+			}
+			if (idx < cp) {
+				mem.copyBlock((pp + (idx + 1) * 4) >>> 0, (pp + idx * 4) >>> 0, (cp - idx) * 4);
+			}
+			mem.writeU32((pp + idx * 4) >>> 0, ptr);
+			mem.writeU32(hdpa + 0, (cp + 1) >>> 0);
+			returnStdcall(cpu, idx >>> 0, 3);
+			return true;
+		}
+		case 'Ordinal#335':
+		case 'DPA_SetPtr': {
+			const hdpa = readArg(cpu, 0);
+			const idx = readArg(cpu, 1) | 0;
+			const ptr = readArg(cpu, 2) >>> 0;
+			if (hdpa === 0 || idx < 0) {
+				returnStdcall(cpu, 0, 3);
+				return true;
+			}
+			const cp = mem.readI32(hdpa + 0);
+			let pp = mem.readU32(hdpa + 4);
+			let cpAlloc = mem.readI32(hdpa + 12);
+			if (idx >= cpAlloc) {
+				const nextAlloc = Math.max(idx + 1, cpAlloc + Math.max(8, mem.readI32(hdpa + 16)));
+				const nextPp = mem.heapAlloc(nextAlloc * 4, true);
+				if (pp !== 0 && cp > 0) {
+					mem.copyBlock(nextPp, pp, cp * 4);
+					mem.heapFree(pp);
+				}
+				pp = nextPp;
+				mem.writeU32(hdpa + 4, pp);
+				mem.writeU32(hdpa + 12, nextAlloc >>> 0);
+			}
+			mem.writeU32((pp + idx * 4) >>> 0, ptr);
+			if (idx >= cp) mem.writeU32(hdpa + 0, (idx + 1) >>> 0);
+			returnStdcall(cpu, 1, 3);
+			return true;
+		}
+		case 'Ordinal#336':
+		case 'DPA_DeletePtr': {
+			const hdpa = readArg(cpu, 0);
+			const idx = readArg(cpu, 1) | 0;
+			if (hdpa === 0) {
+				returnStdcall(cpu, 0, 2);
+				return true;
+			}
+			const cp = mem.readI32(hdpa + 0);
+			const pp = mem.readU32(hdpa + 4);
+			if (idx < 0 || idx >= cp || pp === 0) {
+				returnStdcall(cpu, 0, 2);
+				return true;
+			}
+			const oldVal = mem.readU32((pp + idx * 4) >>> 0);
+			if (idx + 1 < cp) {
+				mem.copyBlock((pp + idx * 4) >>> 0, (pp + (idx + 1) * 4) >>> 0, (cp - idx - 1) * 4);
+			}
+			mem.writeU32(hdpa + 0, (cp - 1) >>> 0);
+			returnStdcall(cpu, oldVal, 2);
+			return true;
+		}
+		case 'Ordinal#337':
+		case 'DPA_DeleteAllPtrs': {
+			const hdpa = readArg(cpu, 0);
+			if (hdpa !== 0) mem.writeU32(hdpa + 0, 0);
+			returnStdcall(cpu, 1, 1);
+			return true;
+		}
+		case 'Ordinal#338':
+		case 'DPA_Sort':
+			returnStdcall(cpu, 1, 3);
+			return true;
+		case 'Ordinal#339':
+		case 'DPA_Search':
+			returnStdcall(cpu, 0xffff_ffff, 6);
+			return true;
+		case 'Ordinal#342':
+		case 'Str_SetPtrW': {
+			const ppsz = readArg(cpu, 0);
+			const psz = readArg(cpu, 1);
+			if (ppsz === 0) {
+				returnStdcall(cpu, 0, 2);
+				return true;
+			}
+			const oldPtr = mem.readU32(ppsz);
+			if (oldPtr !== 0) mem.heapFree(oldPtr);
+			if (psz === 0) {
+				mem.writeU32(ppsz, 0);
+			} else {
+				const s = mem.readWString(psz);
+				const buf = mem.heapAlloc((s.length + 1) * 2, true);
+				mem.writeWString(buf, s);
+				mem.writeU32(ppsz, buf);
+			}
+			returnStdcall(cpu, 1, 2);
+			return true;
+		}
+		case 'Ordinal#385':
+		case 'DPA_EnumCallback':
+		case 'Ordinal#387':
+		case 'DSA_EnumCallback':
+			returnStdcall(cpu, 0, 3);
+			return true;
+		case 'Ordinal#386':
+		case 'DPA_DestroyCallback':
+		case 'Ordinal#388':
+		case 'DSA_DestroyCallback': {
+			const h = readArg(cpu, 0);
+			if (h !== 0) {
+				const buf = mem.readU32(h + 4);
+				if (buf !== 0) mem.heapFree(buf);
+				mem.heapFree(h);
+			}
+			returnStdcall(cpu, 0, 3);
+			return true;
+		}
+		case 'Ordinal#410':
+		case 'SetWindowSubclass':
+			returnStdcall(cpu, 1, 4);
+			return true;
+		case 'Ordinal#411':
+		case 'GetWindowSubclass': {
+			const pData = readArg(cpu, 3);
+			if (pData !== 0) mem.writeU32(pData, 0);
+			returnStdcall(cpu, 0, 4);
+			return true;
+		}
+		case 'Ordinal#412':
+		case 'RemoveWindowSubclass':
+			returnStdcall(cpu, 1, 3);
+			return true;
+		case 'Ordinal#413':
+		case 'DefSubclassProc':
+			returnStdcall(cpu, 0, 4);
+			return true;
+		default:
+			return false;
+	}
+}

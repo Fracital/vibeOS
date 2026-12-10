@@ -531,6 +531,7 @@ export interface CpuIdConfig {
 	maxMhz?: number;
 	busMhz?: number;
 	hypervisorPresent?: boolean;
+	maxBasicLeaf?: number;
 	getCr4?: () => bigint;
 	getXcr0?: () => bigint;
 	getXss?: () => bigint;
@@ -670,6 +671,7 @@ export class CpuIdController {
 	readonly maxMhz: number;
 	readonly busMhz: number;
 	readonly hypervisorPresent: boolean;
+	readonly maxBasicLeaf: number;
 
 	apicId: number;
 	cr4Osxsave: boolean;
@@ -716,6 +718,10 @@ export class CpuIdController {
 		this.maxMhz = (config?.maxMhz ?? 4800) & 0xFFFF;
 		this.busMhz = (config?.busMhz ?? 100) & 0xFFFF;
 		this.hypervisorPresent = config?.hypervisorPresent ?? false;
+		this.maxBasicLeaf =
+			config?.maxBasicLeaf !== undefined
+				? Math.max(1, Math.min(MAX_BASIC_LEAF, Math.floor(config.maxBasicLeaf)))
+				: MAX_BASIC_LEAF;
 
 		this.cr4Osxsave = false;
 		this.xcr0 = XCR0_X87;
@@ -810,7 +816,7 @@ export class CpuIdController {
 		switch (fn) {
 			case 0x00000000:
 				return {
-					eax: MAX_BASIC_LEAF,
+					eax: this.maxBasicLeaf,
 					ebx: this.vendorEbx,
 					ecx: this.vendorEcx,
 					edx: this.vendorEdx,

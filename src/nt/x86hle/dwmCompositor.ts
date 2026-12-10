@@ -1900,8 +1900,45 @@ export class DwmCompositor {
 		return this.profile;
 	}
 
+	private static aeroSpritesPreloaded = false;
+
+	private static preloadAeroSprites(): void {
+		if (DwmCompositor.aeroSpritesPreloaded || typeof Image === 'undefined') return;
+		DwmCompositor.aeroSpritesPreloaded = true;
+		const base = '/icons/windows-real/win7-aero';
+		const files = [
+			'aero-reflection.png',
+			'start-orb-normal.png',
+			'start-orb-hover.png',
+			'start-orb-pressed.png',
+			'caption-min-normal.png',
+			'caption-min-hover.png',
+			'caption-min-pressed.png',
+			'caption-min-inactive.png',
+			'caption-max-normal.png',
+			'caption-max-hover.png',
+			'caption-max-pressed.png',
+			'caption-max-inactive.png',
+			'caption-restore-normal.png',
+			'caption-restore-hover.png',
+			'caption-restore-pressed.png',
+			'caption-restore-inactive.png',
+			'caption-close-normal.png',
+			'caption-close-hover.png',
+			'caption-close-pressed.png',
+			'caption-close-inactive.png',
+		];
+		for (const file of files) {
+			const img = new Image();
+			img.src = `${base}/${file}`;
+		}
+	}
+
 	public setProfile(profile: DwmStyleProfile): void {
 		this.profile = profile;
+		if (profile === 'aero-glass') {
+			DwmCompositor.preloadAeroSprites();
+		}
 		this.uxTheme.setProfile(profile);
 		const metrics = UxThemeRenderer.getThemeMetrics(profile);
 		this.colorizationColor = metrics.defaultColorizationArgb;

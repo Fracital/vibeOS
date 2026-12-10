@@ -22,7 +22,9 @@ import {
 	BDA_ACTIVE_PAGE,
 	BDA_CURSOR_POS,
 	BDA_CURSOR_SHAPE,
+	BDA_EBDA_SEG,
 	BDA_EQUIPMENT,
+	BDA_HD_COUNT,
 	BDA_KBD_BUF_PTR_END,
 	BDA_KBD_BUF_PTR_START,
 	BDA_KBD_HEAD,
@@ -36,6 +38,9 @@ import {
 	BDA_VIDEO_MODE,
 	BIOS_ROM_SEG,
 	DosMemory,
+	EBDA_PHYS,
+	EBDA_SEG,
+	EBDA_SIZE_KB,
 } from './memory';
 import { VgaController } from './vga';
 
@@ -179,9 +184,11 @@ export const ACPI_FADT_ROM_PHYS = (BIOS_ROM_SEG << 4) + ACPI_FADT_ROM_OFF;
 export const ACPI_FACS_ROM_PHYS = (BIOS_ROM_SEG << 4) + ACPI_FACS_ROM_OFF;
 export const ACPI_DSDT_ROM_PHYS = (BIOS_ROM_SEG << 4) + ACPI_DSDT_ROM_OFF;
 
-// Full ACPI 2.0 RSDP/RSDT/XSDT/FADT/MADT/HPET/FACS/DSDT tables in 0xFA000..0xFCFFF BIOS ROM
+// Full ACPI 2.0 RSDP/RSDT/XSDT/FADT/MADT/HPET/FACS/DSDT tables in 0xFA000..0xFCFFF BIOS ROM,
+// plus a writable copy of the RSDP inside the 1 KiB EBDA at 0x9FC10 for bootloaders like grldr.
 export const ACPI2_RSDP_ROM_PHYS = 0x000FA000;
 export const ACPI2_TABLES_ROM_PHYS = 0x000FA100;
+export const ACPI2_RSDP_EBDA_PHYS = EBDA_PHYS + 0x10;
 
 // Intel MP Specification v1.4 tables in BIOS ROM (PCMP at 0xFD400 fits up to 32 CPUs well below PCI at 0xFE000)
 export const MP_CONFIG_ROM_OFF = 0xD400;
@@ -695,6 +702,8 @@ export class PcBios {
 		});
 		for (let i = 0; i < bundle.rsdp.length; i++) {
 			this.memory.writeRom8(ACPI2_RSDP_ROM_PHYS + i, bundle.rsdp[i]);
+			// Also place RSDP in writable EBDA (0x9FC10) so loaders like grldr can patch ACPI SLIC.
+			this.memory.writePhys8(ACPI2_RSDP_EBDA_PHYS + i, bundle.rsdp[i]);
 		}
 		for (let i = 0; i < bundle.reclaimBlob.length; i++) {
 			this.memory.writeRom8(ACPI2_TABLES_ROM_PHYS + i, bundle.reclaimBlob[i]);
@@ -858,33 +867,46 @@ export class PcBios {
 		this.memory.installInterruptCallback<Cpu16>(0x33, CB_INT33, (cpu) => this.handleInt33(cpu));
 
 		// INT 74h (IRQ 12): IBM PS/2 Pointing Device BIOS handler.
-		// Executes real x86 IN AL, 0x64 / IN AL, 0x60 instructions so Win9x VMOUSE.VXD V86 I/O
-		// traps can virtualize the 8042 mouse stream, then assembles the packet and invokes
-		// the far callback registered via INT 15h AH=C2h AL=07h.
+		// Executes real x86 IN AL, 0x64 / IN AL, 0x60 BEFORE sending PIC EOI so Win9x VMOUSE.VXD
+		// V86 I/O traps (which only serve the virtualized 8042 mouse ring buffer while virtual
+		// IRQ 12 is in-service) deliver the buffered bytes, then sends EOI and invokes the far
+		// callback registered via INT 15h AH=C2h AL=07h.
 		this.memory.registerCallback<Cpu16>(CB_INT74, (cpu) => this.handleInt74(cpu));
-		this.installRomStub(INT74_ROM_OFF, [
-			0x50, 0x53, 0x51, 0x52, // push ax, bx, cx, dx
-			0x56, 0x57, 0x55,       // push si, di, bp
-			0x1E, 0x06,             // push ds, es
-			0xB0, 0x20,             // mov al, 0x20
-			0xE6, 0xA0,             // out 0xA0, al (slave PIC EOI before callback, per IBM PS/2 BIOS)
-			0xE6, 0x20,             // out 0x20, al (master PIC EOI)
-			0xE4, 0x64,             // in al, 0x64
-			0x24, 0x21,             // and al, 0x21 (OBF + AUX)
-			0x3C, 0x21,             // cmp al, 0x21
-			0x75, 0x13,             // jne +19 (skip callback)
-			0xE4, 0x60,             // in al, 0x60 (byte in AL)
-			0xFE, 0x38, CB_INT74,   // HLE callback: consumes AL; CF=1 if full packet + handler ready
-			0x73, 0x0C,             // jnc +12 (skip far call)
-			0x50, 0x53, 0x51, 0x52, // push status, dx, dy, z (IBM PS/2 BIOS convention)
-			0x2E, 0xFF, 0x1E, INT74_CB_PTR_OFF & 0xFF, (INT74_CB_PTR_OFF >> 8) & 0xFF, // call far cs:[0xEF80]
-			0x83, 0xC4, 0x08,       // add sp, 8 (caller cleans args; handler returns with RETF)
-			0x07, 0x1F,             // pop es, ds
-			0x5D, 0x5F, 0x5E,       // pop bp, di, si
-			0x5A, 0x59, 0x5B, 0x58, // pop dx, cx, bx, ax
-			0xCF,                   // iret
-		]);
+		this.installInt74RomStub();
 		this.memory.setInterruptVector(0x74, BIOS_ROM_SEG, INT74_ROM_OFF);
+	}
+
+	private installInt74RomStub(): void {
+		this.installRomStub(INT74_ROM_OFF, [
+			0x50, 0x53, 0x51, 0x52, // 00: push ax, bx, cx, dx
+			0x56, 0x57, 0x55,       // 04: push si, di, bp
+			0x1E, 0x06,             // 07: push ds, es
+			0xE4, 0x64,             // 09: in al, 0x64
+			0x24, 0x21,             // 0B: and al, 0x21 (OBF + AUX)
+			0x3C, 0x21,             // 0D: cmp al, 0x21
+			0x75, 0x1D,             // 0F: jne eoi_only (+29 -> 0x2E)
+			0xE4, 0x60,             // 11: in al, 0x60 (byte in AL)
+			0x50,                   // 13: push ax (preserve mouse byte across EOI)
+			0xB0, 0x20,             // 14: mov al, 0x20
+			0xE6, 0xA0,             // 16: out 0xA0, al (slave PIC EOI after 8042 read)
+			0xE6, 0x20,             // 18: out 0x20, al (master PIC EOI)
+			0x58,                   // 1A: pop ax (restore mouse byte in AL)
+			0xFE, 0x38, CB_INT74,   // 1B: HLE callback: consumes AL; CF=1 if full packet + handler ready
+			0x73, 0x14,             // 1E: jnc done (+20 -> 0x34)
+			0x50, 0x53, 0x51, 0x52, // 20: push status, dx, dy, z (IBM PS/2 BIOS convention)
+			0x2E, 0xFF, 0x1E, INT74_CB_PTR_OFF & 0xFF, (INT74_CB_PTR_OFF >> 8) & 0xFF, // 24: call far cs:[0xEF80]
+			0x83, 0xC4, 0x08,       // 29: add sp, 8 (caller cleans args; handler returns with RETF)
+			0xEB, 0x06,             // 2C: jmp short done (+6 -> 0x34)
+			// eoi_only (0x2E):
+			0xB0, 0x20,             // 2E: mov al, 0x20
+			0xE6, 0xA0,             // 30: out 0xA0, al
+			0xE6, 0x20,             // 32: out 0x20, al
+			// done (0x34):
+			0x07, 0x1F,             // 34: pop es, ds
+			0x5D, 0x5F, 0x5E,       // 36: pop bp, di, si
+			0x5A, 0x59, 0x5B, 0x58, // 39: pop dx, cx, bx, ax
+			0xCF,                   // 3D: iret
+		]);
 	}
 
 	attachDosExtenders(extenders: DosExtenders): void {
@@ -913,6 +935,7 @@ export class PcBios {
 			readOnly,
 		};
 		this.disks.set(drive & 0xFF, disk);
+		this.updateBdaHdCount();
 		return disk;
 	}
 
@@ -926,7 +949,16 @@ export class PcBios {
 			readOnly: ro,
 		};
 		this.disks.set(drive & 0xFF, disk);
+		this.updateBdaHdCount();
 		return disk;
+	}
+
+	private updateBdaHdCount(): void {
+		let count = 0;
+		for (const d of this.disks.keys()) {
+			if (d >= 0x80 && d < 0x90) count++;
+		}
+		this.memory.write8(BDA_HD_COUNT, count);
 	}
 
 	// Push a key (scancode, ascii) directly into the BDA keyboard circular buffer.
@@ -1962,8 +1994,10 @@ export class PcBios {
 			}
 			const PCI_MMIO_HOLE_BASE = 0xE0000000;
 			const usableHighEnd = Math.min(this.memory.ramSize >>> 0, PCI_MMIO_HOLE_BASE);
+			const ebdaBytes = EBDA_SIZE_KB * 1024;
 			const entries: Array<{ base: number; length: number; type: number }> = [
-				{ base: 0x00000000, length: 0x000A0000, type: 1 }, // 0..640 KiB usable
+				{ base: 0x00000000, length: EBDA_PHYS, type: 1 }, // 0..639 KiB usable
+				{ base: EBDA_PHYS, length: ebdaBytes, type: 2 }, // 639..640 KiB reserved EBDA
 				{ base: 0x000A0000, length: 0x00060000, type: 2 }, // 640 KiB..1 MiB reserved
 			];
 			if (usableHighEnd > 0x100000) {
@@ -2004,6 +2038,12 @@ export class PcBios {
 		if (ah === 0xC0) { // System configuration table
 			cpu.es = BIOS_ROM_SEG;
 			cpu.bx = this.sysConfigOff;
+			cpu.ah = 0;
+			cpu.setInterruptCarry(false);
+			return;
+		}
+		if (ah === 0xC1) { // Return Extended BIOS Data Area segment
+			cpu.es = this.memory.read16(BDA_EBDA_SEG) || EBDA_SEG;
 			cpu.ah = 0;
 			cpu.setInterruptCarry(false);
 			return;
@@ -2458,6 +2498,9 @@ export class PcBios {
 		this.ps2HandlerOff = (state.ps2HandlerOff ?? 0) & 0xFFFF;
 		this.ps2PacketSize = Math.max(1, Math.min(8, state.ps2PacketSize ?? 3));
 		this.ps2PacketBuf = Array.isArray(state.ps2PacketBuf) ? [...state.ps2PacketBuf] : [];
+		// Refresh INT 74h ROM stub on restore so snapshots saved before the EOI-ordering fix
+		// read 0x64/0x60 before sending PIC EOI (required by Win9x VMOUSE.VXD V86 I/O traps).
+		this.installInt74RomStub();
 		if (state.mouse) {
 			const m = this.mouse;
 			const s = state.mouse;

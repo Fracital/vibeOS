@@ -329,7 +329,7 @@ export class VibeDosMachine {
 				(vector) => this.ioApic.handleEoi(vector),
 			);
 			this.apApics.push(apApic);
-			const ap = new Cpu16(this.memory);
+			const ap = new Cpu16(this.memory, { isAp: true });
 			ap.apicId = id;
 			ap.cpuCount = this.cpuCount;
 			ap.hyperv = this.hyperv;
@@ -524,10 +524,11 @@ export class VibeDosMachine {
 				ap.reset();
 				ap.apicId = id;
 				ap.cpuCount = this.cpuCount;
+				ap.cycles = this.cpu.cycles;
 				ap.cs = ((vector & 0xFF) << 8) & 0xFFFF;
 				ap.ip = 0;
 				ap.halted = false;
-				if (!this.externalApWorkers) {
+				if (!this.externalApWorkers && !this.cpu.halted) {
 					const prevApic = this.activeApic;
 					this.activeApic = targetApic;
 					try {
@@ -555,6 +556,9 @@ export class VibeDosMachine {
 				const ap = this.apCpus[i];
 				const apApic = this.apApics[i];
 				if (!ap.halted && !ap.terminated) {
+					// Keep package-wide invariant TSC synchronized across BSP and APs
+					// so Windows 10 HalpTscSynchronization converges immediately.
+					ap.cycles = this.cpu.cycles;
 					this.activeApic = apApic;
 					ap.run(apCycles);
 				}

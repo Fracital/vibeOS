@@ -209,13 +209,14 @@ const OS_PRESETS = {
 		memoryMb: 128,
 		nicIrq: 10,
 		maxInsns: 1_100_000_000,
-		minInsns: 720_000_000,
+		minInsns: 810_000_000,
 		minWidth: 800,
 		minHeight: 600,
 		minNonBlackRatio: 0.25,
 		stableFramesNeeded: 15,
 		keyEvents: [
 			{ atInsns: 700_000_000, kind: 'enter' },
+			{ atInsns: 740_000_000, kind: 'enter' },
 		],
 	},
 	win98: {

@@ -63,9 +63,9 @@ export class X86Mmu {
 	eferNxe = false;
 	tlbEpoch = 0;
 
-	constructor(memory: DosMemory) {
+	constructor(memory: DosMemory, useWasmTlb = true) {
 		this.memory = memory;
-		if (memory.wasmMemory !== null) {
+		if (useWasmTlb && memory.wasmMemory !== null) {
 			const buf = memory.wasmMemory.buffer;
 			this.tlbTag = new Uint32Array(buf, memory.metaBase + WASM_META_TLB_TAG_OFF, TLB_SIZE);
 			this.tlbPhys = new Uint32Array(buf, memory.metaBase + WASM_META_TLB_PHYS_OFF, TLB_SIZE);

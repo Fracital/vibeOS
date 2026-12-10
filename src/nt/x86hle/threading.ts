@@ -817,7 +817,7 @@ export class Win32ThreadManager {
 		const thread = this.threadsByHandle.get(h);
 		if (thread) {
 			if (thread.terminated) return WAIT_OBJECT_0;
-			if (!thread.workerBacked && !thread.suspended) {
+			if (!thread.workerBacked && !thread.suspended && !thread.started) {
 				await this.runThreadCooperative(thread);
 				return thread.terminated ? WAIT_OBJECT_0 : WAIT_TIMEOUT;
 			}

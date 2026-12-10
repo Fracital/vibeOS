@@ -70,6 +70,7 @@
 	padding: 0 4px 0 6px;
 	flex: 0 0 auto;
 	cursor: default;
+	overflow: hidden;
 }
 
 .w32-dwm-icon {
@@ -583,7 +584,7 @@
 }
 
 .w32-dwm-win[data-dwm-style='aero-glass'] .w32-dwm-btn {
-	height: 20px;
+	height: 18px;
 	border: 0;
 	background-color: transparent;
 	background-repeat: no-repeat;
@@ -599,7 +600,7 @@
 }
 
 .w32-dwm-win[data-dwm-style='aero-glass'] .w32-dwm-btn-min {
-	width: 29px;
+	width: 26px;
 	background-image: url('/icons/windows-real/win7-aero/caption-min-normal.png');
 }
 
@@ -618,7 +619,7 @@
 }
 
 .w32-dwm-win[data-dwm-style='aero-glass'] .w32-dwm-btn-max {
-	width: 29px;
+	width: 26px;
 	background-image: url('/icons/windows-real/win7-aero/caption-max-normal.png');
 }
 
@@ -655,7 +656,7 @@
 }
 
 .w32-dwm-win[data-dwm-style='aero-glass'] .w32-dwm-btn-close {
-	width: 49px;
+	width: 44px;
 	background-image: url('/icons/windows-real/win7-aero/caption-close-normal.png');
 }
 
@@ -748,6 +749,7 @@
 /* ========================================================================== */
 
 .w32-dwm-win[data-dwm-style='fluent-10'] {
+	min-width: 172px;
 	border-radius: 0;
 	background: #ffffff;
 	border: 1px solid var(--dwm-custom-border, #0078d7);

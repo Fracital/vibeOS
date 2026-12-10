@@ -741,6 +741,16 @@ export class LiberNtDllPack {
 	private readonly comVtables = new Map<string, number>();
 	private readonly dxDiagContainers = new Map<number, DxDiagNode>();
 	private dxDiagRoot: DxDiagNode | null = null;
+	private drawThemeBackgroundCallback:
+		| ((
+				classList: string,
+				hdc: number,
+				partId: number,
+				stateId: number,
+				rect: { left: number; top: number; right: number; bottom: number },
+				clipRect: { left: number; top: number; right: number; bottom: number } | null,
+		  ) => void)
+		| null = null;
 	readonly win3d: Win3dEngine;
 
 	constructor(
@@ -751,6 +761,21 @@ export class LiberNtDllPack {
 		this.imports = imports ?? null;
 		this.systemProvider = systemProvider ?? null;
 		this.win3d = new Win3dEngine(this.imports, win3dOptions);
+	}
+
+	setDrawThemeBackgroundCallback(
+		cb:
+			| ((
+					classList: string,
+					hdc: number,
+					partId: number,
+					stateId: number,
+					rect: { left: number; top: number; right: number; bottom: number },
+					clipRect: { left: number; top: number; right: number; bottom: number } | null,
+			  ) => void)
+			| null,
+	): void {
+		this.drawThemeBackgroundCallback = cb;
 	}
 
 	setSystemProvider(provider: LiberNtSystemProvider | null): void {
@@ -3589,9 +3614,35 @@ export class LiberNtDllPack {
 				return true;
 			}
 
-			case 'DrawThemeBackground':
+			case 'DrawThemeBackground': {
+				const hTheme = readArg(cpu, 0) >>> 0;
+				const hdc = readArg(cpu, 1) >>> 0;
+				const partId = readArg(cpu, 2) | 0;
+				const stateId = readArg(cpu, 3) | 0;
+				const pRect = readArg(cpu, 4) >>> 0;
+				const pClipRect = readArg(cpu, 5) >>> 0;
+				if (this.drawThemeBackgroundCallback && hdc !== 0 && pRect !== 0) {
+					const classList = this.themeHandles.get(hTheme) ?? '';
+					const rect = {
+						left: mem.readI32(pRect + 0),
+						top: mem.readI32(pRect + 4),
+						right: mem.readI32(pRect + 8),
+						bottom: mem.readI32(pRect + 12),
+					};
+					const clipRect =
+						pClipRect !== 0
+							? {
+									left: mem.readI32(pClipRect + 0),
+									top: mem.readI32(pClipRect + 4),
+									right: mem.readI32(pClipRect + 8),
+									bottom: mem.readI32(pClipRect + 12),
+								}
+							: null;
+					this.drawThemeBackgroundCallback(classList, hdc, partId, stateId, rect, clipRect);
+				}
 				returnStdcall(cpu, S_OK, 6);
 				return true;
+			}
 
 			case 'DrawThemeText':
 				returnStdcall(cpu, S_OK, 9);

@@ -891,3 +891,58 @@ test('bitBlt and stretchBlt implement Win32 color <-> 1-bpp monochrome conversio
 	assert.equal(gdi.getPixel(hdcDst, 8, 8), lightYellow);
 	assert.equal(gdi.getPixel(hdcDst, 11, 11), darkGray);
 });
+
+test('1-bpp monochrome CreatePatternBrush maps 0 to textColor and 1 to bkColor', () => {
+	const { gdi, hdc } = createTestDc(16, 16, rgbToColorRef(0, 0, 0));
+	// Classic 8x8 halftone checkerboard (0x55, 0xAA alternating) used by MFC / mspaint
+	const bits = new Uint8Array([
+		0x55, 0x00, 0xaa, 0x00, 0x55, 0x00, 0xaa, 0x00,
+		0x55, 0x00, 0xaa, 0x00, 0x55, 0x00, 0xaa, 0x00,
+	]);
+	const hBmp = gdi.createBitmap(8, 8, 1, 1, bits);
+	const hBrush = gdi.createPatternBrush(hBmp);
+	const dc = gdi.getDc(hdc);
+	const face = gdi.getSysColor(15); // COLOR_3DFACE (#d4d0c8)
+	const hilight = gdi.getSysColor(20); // COLOR_3DHILIGHT (#ffffff)
+	dc.textColor = face;
+	dc.bkColor = hilight;
+	gdi.selectObject(hdc, hBrush);
+	assert.equal(gdi.patBlt(hdc, 0, 0, 8, 8, 0x00f0_0021 /* PATCOPY */), true);
+	// Row 0 = 0x55 = 01010101b: bit 0 (x=0) is 0 -> textColor (face), bit 1 (x=1) is 1 -> bkColor (hilight)
+	assert.equal(gdi.getPixel(hdc, 0, 0), face);
+	assert.equal(gdi.getPixel(hdc, 1, 0), hilight);
+	// Row 1 = 0xAA = 10101010b: bit 0 (x=0) is 1 -> hilight, bit 1 (x=1) is 0 -> face
+	assert.equal(gdi.getPixel(hdc, 0, 1), hilight);
+	assert.equal(gdi.getPixel(hdc, 1, 1), face);
+});
+
+test('drawThemeToolbarButton draws raised bevel, sunken pressed bevel, and checked dither', () => {
+	const { gdi, hdc } = createTestDc(80, 30, rgbToColorRef(0, 0, 0));
+	const face = gdi.getSysColor(15);
+	const shadow = gdi.getSysColor(16);
+	const hilight = gdi.getSysColor(20);
+	const black = rgbToColorRef(0, 0, 0);
+
+	// Normal (TS_NORMAL=1): raised bevel
+	assert.equal(gdi.drawThemeToolbarButton(hdc, { left: 0, top: 0, right: 25, bottom: 25 }, 1), true);
+	assert.equal(gdi.getPixel(hdc, 0, 0), hilight);
+	assert.equal(gdi.getPixel(hdc, 24, 24), black);
+	assert.equal(gdi.getPixel(hdc, 23, 23), shadow);
+	assert.equal(gdi.getPixel(hdc, 12, 12), face);
+
+	// Pressed (TS_PRESSED=3): sunken bevel, solid face interior
+	assert.equal(gdi.drawThemeToolbarButton(hdc, { left: 25, top: 0, right: 50, bottom: 25 }, 3), true);
+	assert.equal(gdi.getPixel(hdc, 25, 0), black);
+	assert.equal(gdi.getPixel(hdc, 49, 24), hilight);
+	assert.equal(gdi.getPixel(hdc, 26, 1), shadow);
+	assert.equal(gdi.getPixel(hdc, 37, 12), face);
+
+	// Checked (TS_CHECKED=5): sunken bevel + 50% face/hilight checkerboard dither
+	assert.equal(gdi.drawThemeToolbarButton(hdc, { left: 50, top: 0, right: 75, bottom: 25 }, 5), true);
+	assert.equal(gdi.getPixel(hdc, 50, 0), black);
+	assert.equal(gdi.getPixel(hdc, 74, 24), hilight);
+	assert.equal(gdi.getPixel(hdc, 52, 2), face);
+	assert.equal(gdi.getPixel(hdc, 53, 2), hilight);
+	assert.equal(gdi.getPixel(hdc, 52, 3), hilight);
+	assert.equal(gdi.getPixel(hdc, 53, 3), face);
+});

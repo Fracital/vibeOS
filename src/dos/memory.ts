@@ -14,8 +14,12 @@ export const MAX_MEMORY_MB = 3584; // Max 32-bit low RAM below the 0xE0000000 PC
 
 // BIOS Data Area (0x0040:0x0000 -> physical 0x0400)
 export const BDA_BASE = 0x0400;
+export const BDA_EBDA_SEG = 0x040E;
 export const BDA_EQUIPMENT = 0x0410;
 export const BDA_MEM_KB = 0x0413;
+export const EBDA_SEG = 0x9FC0;
+export const EBDA_PHYS = 0x9FC00;
+export const EBDA_SIZE_KB = 1;
 export const BDA_KBD_SHIFT1 = 0x0417;
 export const BDA_KBD_SHIFT2 = 0x0418;
 export const BDA_KBD_HEAD = 0x041A;
@@ -32,6 +36,7 @@ export const BDA_ACTIVE_PAGE = 0x0462;
 export const BDA_CRTC_PORT = 0x0463;
 export const BDA_TIMER_TICKS = 0x046C; // 32-bit tick counter (18.2 Hz)
 export const BDA_TIMER_MIDNIGHT = 0x0470;
+export const BDA_HD_COUNT = 0x0475; // Number of fixed hard disk drives (0x80..0x8F)
 export const BDA_KBD_BUF_PTR_START = 0x0480;
 export const BDA_KBD_BUF_PTR_END = 0x0482;
 export const BDA_VIDEO_ROWS_MINUS1 = 0x0484;
@@ -647,10 +652,13 @@ export class DosMemory {
 	}
 
 	initBda(): void {
+		// Extended BIOS Data Area (1 KiB at 0x9FC00, segment 0x9FC0)
+		this.write16(BDA_EBDA_SEG, EBDA_SEG);
+		this.write8(EBDA_PHYS, EBDA_SIZE_KB);
 		// Equipment word: floppy present, color 80x25, 1 floppy drive, PS/2/mouse
 		this.write16(BDA_EQUIPMENT, 0x0025);
-		// Conventional memory: 640 KB
-		this.write16(BDA_MEM_KB, 640);
+		// Conventional memory: 639 KB (leaving 1 KiB at 0x9FC00..0x9FFFF for writable EBDA)
+		this.write16(BDA_MEM_KB, 640 - EBDA_SIZE_KB);
 		// Keyboard circular buffer (16 words at 0x0040:0x001E..0x003D)
 		this.write16(BDA_KBD_HEAD, 0x001E);
 		this.write16(BDA_KBD_TAIL, 0x001E);

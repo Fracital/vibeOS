@@ -825,7 +825,12 @@ export class MsvcrtStdio {
 		);
 	}
 
-	private executeSscanf(input: string, fmt: string, getOutPtr: (idx: number) => number): number {
+	private executeSscanf(
+		input: string,
+		fmt: string,
+		getOutPtr: (idx: number) => number,
+		isWide = false,
+	): number {
 		let si = 0;
 		let fi = 0;
 		let outIdx = 0;
@@ -955,7 +960,10 @@ export class MsvcrtStdio {
 				si = end;
 				if (!suppress) {
 					const ptr = getOutPtr(outIdx++);
-					if (ptr !== 0) this.mem.writeCString(ptr, token);
+					if (ptr !== 0) {
+						if (isWide && !isShort) this.mem.writeWString(ptr, token);
+						else this.mem.writeCString(ptr, token);
+					}
 					assigned++;
 				}
 			} else if (spec === 'c') {
@@ -966,8 +974,14 @@ export class MsvcrtStdio {
 				if (!suppress) {
 					const ptr = getOutPtr(outIdx++);
 					if (ptr !== 0) {
-						for (let k = 0; k < token.length; k++) {
-							this.mem.writeU8(ptr + k, token.charCodeAt(k) & 0xff);
+						if (isWide && !isShort) {
+							for (let k = 0; k < token.length; k++) {
+								this.mem.writeU16(ptr + k * 2, token.charCodeAt(k) & 0xffff);
+							}
+						} else {
+							for (let k = 0; k < token.length; k++) {
+								this.mem.writeU8(ptr + k, token.charCodeAt(k) & 0xff);
+							}
 						}
 					}
 					assigned++;
@@ -1005,7 +1019,10 @@ export class MsvcrtStdio {
 				si = end;
 				if (!suppress) {
 					const ptr = getOutPtr(outIdx++);
-					if (ptr !== 0) this.mem.writeCString(ptr, token);
+					if (ptr !== 0) {
+						if (isWide && !isShort) this.mem.writeWString(ptr, token);
+						else this.mem.writeCString(ptr, token);
+					}
 					assigned++;
 				}
 			} else {
@@ -1238,6 +1255,7 @@ export class MsvcrtStdio {
 			}
 
 			case '__set_app_type':
+			case '_set_error_mode':
 			case '_controlfp':
 			case '_fpreset':
 			case '__setusermatherr':
@@ -1485,6 +1503,30 @@ export class MsvcrtStdio {
 					this.mem.copyBlock(dst, src, len);
 				}
 				this.returnCdecl(cpu, dst);
+				return true;
+			}
+
+			case 'memcpy_s':
+			case 'memmove_s': {
+				const dst = this.readArg(cpu, 0);
+				const dstSize = this.readArg(cpu, 1) >>> 0;
+				const src = this.readArg(cpu, 2);
+				const count = this.readArg(cpu, 3) >>> 0;
+				if (count === 0) {
+					this.returnCdecl(cpu, 0);
+					return true;
+				}
+				if (dst === 0 || src === 0 || count > dstSize) {
+					if (dst !== 0 && dstSize > 0 && count > dstSize) {
+						this.mem.fillBlock(dst, 0, dstSize);
+					}
+					this.returnCdecl(cpu, 22); // EINVAL
+					return true;
+				}
+				if (dst !== src) {
+					this.mem.copyBlock(dst, src, count);
+				}
+				this.returnCdecl(cpu, 0);
 				return true;
 			}
 
@@ -2140,6 +2182,35 @@ export class MsvcrtStdio {
 				const input = this.mem.readCString(strPtr);
 				const fmt = this.mem.readCString(fmtPtr);
 				const n = this.executeSscanf(input, fmt, (idx) => this.mem.readU32((vaPtr + idx * 4) >>> 0));
+				this.returnCdecl(cpu, n >>> 0);
+				return true;
+			}
+
+			case 'swscanf': {
+				const strPtr = this.readArg(cpu, 0);
+				const fmtPtr = this.readArg(cpu, 1);
+				if (strPtr === 0 || fmtPtr === 0) {
+					this.returnCdecl(cpu, EOF >>> 0);
+					return true;
+				}
+				const input = this.mem.readWString(strPtr);
+				const fmt = this.mem.readWString(fmtPtr);
+				const n = this.executeSscanf(input, fmt, (idx) => this.readArg(cpu, 2 + idx), true);
+				this.returnCdecl(cpu, n >>> 0);
+				return true;
+			}
+
+			case 'vswscanf': {
+				const strPtr = this.readArg(cpu, 0);
+				const fmtPtr = this.readArg(cpu, 1);
+				const vaPtr = this.readArg(cpu, 2);
+				if (strPtr === 0 || fmtPtr === 0) {
+					this.returnCdecl(cpu, EOF >>> 0);
+					return true;
+				}
+				const input = this.mem.readWString(strPtr);
+				const fmt = this.mem.readWString(fmtPtr);
+				const n = this.executeSscanf(input, fmt, (idx) => this.mem.readU32((vaPtr + idx * 4) >>> 0), true);
 				this.returnCdecl(cpu, n >>> 0);
 				return true;
 			}

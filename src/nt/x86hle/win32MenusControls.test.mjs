@@ -488,3 +488,144 @@ test('SysTreeView32 & SysListView32 double-click notifications and expand toggle
 	assert.ok(notifyCodes.includes(-3), 'Expected NM_DBLCLK (-3)');
 	assert.ok(notifyCodes.includes(-114), 'Expected LVN_ITEMACTIVATE (-114)');
 });
+
+test('ToolbarWindow32 slices PE RT_BITMAP strips, supports TB_ADDBITMAP/TB_SETIMAGELIST/TB_AUTOSIZE', async () => {
+	const { hle, mem, callApi, allocWStr } = createHarness();
+
+	// Build a minimal 32x15 24-bpp bottom-up DIB strip (2 icons of 16x15):
+	// icon 0 = red center on RGB(192,192,192) background, icon 1 = blue center on RGB(192,192,192).
+	const stripW = 32;
+	const stripH = 15;
+	const rowBytes = stripW * 3; // 96, already 4-byte aligned
+	const dib = new Uint8Array(40 + rowBytes * stripH);
+	const dv = new DataView(dib.buffer);
+	dv.setUint32(0, 40, true); // biSize
+	dv.setInt32(4, stripW, true);
+	dv.setInt32(8, stripH, true);
+	dv.setUint16(12, 1, true); // biPlanes
+	dv.setUint16(14, 24, true); // biBitCount
+	for (let y = 0; y < stripH; y++) {
+		for (let x = 0; x < stripW; x++) {
+			const off = 40 + y * rowBytes + x * 3;
+			const isCenter = x % 16 >= 4 && x % 16 <= 11 && y >= 4 && y <= 10;
+			if (!isCenter) {
+				dib[off + 0] = 192;
+				dib[off + 1] = 192;
+				dib[off + 2] = 192;
+			} else if (x < 16) {
+				dib[off + 0] = 0;
+				dib[off + 1] = 0;
+				dib[off + 2] = 255; // red (BGR)
+			} else {
+				dib[off + 0] = 255; // blue (BGR)
+				dib[off + 1] = 0;
+				dib[off + 2] = 0;
+			}
+		}
+	}
+
+	hle.setModuleLookup({
+		findResource: (_mod, type, name) => {
+			if (type === 2 /* RT_BITMAP */ && (name === 200 || name === '#200')) {
+				return { data: dib };
+			}
+			return null;
+		},
+	});
+
+	const mainHwnd = await callApi('user32.dll', 'CreateWindowExW', [
+		0, allocWStr('ClipBookClass'), allocWStr('ClipBook Viewer'), 0x10cf_0000,
+		0, 0, 640, 400, 0, 0, 0, 0,
+	]);
+
+	// Allocate 2 TBBUTTON structs (20 bytes each)
+	const btnsPtr = mem.heapAlloc(40, true);
+	mem.writeU32(btnsPtr + 0, 0); // iBitmap = 0
+	mem.writeU32(btnsPtr + 4, 30); // idCommand = 30
+	mem.writeU8(btnsPtr + 8, 0x04); // TBSTATE_ENABLED
+	mem.writeU8(btnsPtr + 9, 0x00); // TBSTYLE_BUTTON
+	mem.writeU32(btnsPtr + 16, 0xffff_ffff);
+
+	mem.writeU32(btnsPtr + 20, 1); // iBitmap = 1
+	mem.writeU32(btnsPtr + 24, 31); // idCommand = 31
+	mem.writeU8(btnsPtr + 28, 0x04);
+	mem.writeU8(btnsPtr + 29, 0x00);
+	mem.writeU32(btnsPtr + 36, 0xffff_ffff);
+
+	const tbHwnd = await callApi('comctl32.dll', 'CreateToolbarEx', [
+		mainHwnd, 0x5000_0000, 100, 2, 0x0040_0000, 200, btnsPtr, 2, 24, 22, 16, 15, 20,
+	]);
+	assert.ok(tbHwnd !== 0);
+
+	const snap1 = hle.getWindowTreeSnapshot();
+	const tbSnap = snap1.windows[0].children.find((c) => c.hwnd === tbHwnd);
+	assert.ok(tbSnap);
+	assert.equal(tbSnap.toolbarButtons.length, 2);
+	assert.ok(tbSnap.toolbarButtons[0].iconUrl?.startsWith('data:image/png;base64,'));
+	assert.ok(tbSnap.toolbarButtons[1].iconUrl?.startsWith('data:image/png;base64,'));
+	assert.notEqual(tbSnap.toolbarButtons[0].iconUrl, tbSnap.toolbarButtons[1].iconUrl);
+
+	// TB_ADDBITMAP with HINST_COMMCTRL + IDB_STD_SMALL_COLOR appends standard icons
+	const tbab = mem.heapAlloc(8, true);
+	mem.writeU32(tbab + 0, 0xffff_ffff); // HINST_COMMCTRL
+	mem.writeU32(tbab + 4, 0); // IDB_STD_SMALL_COLOR
+	const stdStart = await callApi('user32.dll', 'SendMessageW', [tbHwnd, 0x0413 /* TB_ADDBITMAP */, 15, tbab]);
+	assert.equal(stdStart, 2);
+
+	// Add a button referencing STD_COPY (stdStart + 1)
+	const stdBtn = mem.heapAlloc(20, true);
+	mem.writeU32(stdBtn + 0, stdStart + 1);
+	mem.writeU32(stdBtn + 4, 32);
+	mem.writeU8(stdBtn + 8, 0x04);
+	mem.writeU8(stdBtn + 9, 0x00);
+	mem.writeU32(stdBtn + 16, 0xffff_ffff);
+	await callApi('user32.dll', 'SendMessageW', [tbHwnd, 0x0444 /* TB_ADDBUTTONSW */, 1, stdBtn]);
+
+	const snap2 = hle.getWindowTreeSnapshot();
+	const tbSnap2 = snap2.windows[0].children.find((c) => c.hwnd === tbHwnd);
+	assert.equal(tbSnap2.toolbarButtons[2].iconUrl, '/icons/windows-xp/edit-copy.png');
+
+	// Resize parent window and send TB_AUTOSIZE
+	hle.getWindow(mainHwnd).width = 800;
+	await callApi('user32.dll', 'SendMessageW', [tbHwnd, 0x0421 /* TB_AUTOSIZE */, 0, 0]);
+	assert.equal(hle.getWindow(tbHwnd).width, 800);
+});
+
+test('ntdll.dll forwards _snwprintf, _wtoi, swscanf and implements 64-bit CRT helpers', async () => {
+	const { cpu, mem, callApi, allocWStr } = createHarness();
+
+	// ntdll!_snwprintf (previously broke because dispatchNtdll skipped msvcrtStdio)
+	const outBuf = mem.heapAlloc(128, true);
+	const written = await callApi('ntdll.dll', '_snwprintf', [outBuf, 64, allocWStr('Track %d'), 7]);
+	assert.equal(written, 7);
+	assert.equal(mem.readWString(outBuf), 'Track 7');
+
+	// ntdll!_wtoi
+	const parsed = await callApi('ntdll.dll', '_wtoi', [allocWStr('42')]);
+	assert.equal(parsed, 42);
+
+	// ntdll!swscanf
+	const outInt = mem.heapAlloc(4, true);
+	const outWord = mem.heapAlloc(64, true);
+	const scanned = await callApi('ntdll.dll', 'swscanf', [
+		allocWStr('123 hello'),
+		allocWStr('%d %s'),
+		outInt,
+		outWord,
+	]);
+	assert.equal(scanned, 2);
+	assert.equal(mem.readU32(outInt), 123);
+	assert.equal(mem.readWString(outWord), 'hello');
+
+	// ntdll!_aulldiv & _aullrem: 10000000000 / 3 = 3333333333 rem 1
+	const a = 10_000_000_000n;
+	const aLo = Number(a & 0xffff_ffffn);
+	const aHi = Number((a >> 32n) & 0xffff_ffffn);
+	const qLo = await callApi('ntdll.dll', '_aulldiv', [aLo, aHi, 3, 0]);
+	const q = (BigInt(cpu.regs[2] >>> 0) << 32n) | BigInt(qLo >>> 0);
+	assert.equal(q, 3_333_333_333n);
+
+	const rLo = await callApi('ntdll.dll', '_aullrem', [aLo, aHi, 3, 0]);
+	const r = (BigInt(cpu.regs[2] >>> 0) << 32n) | BigInt(rLo >>> 0);
+	assert.equal(r, 1n);
+});

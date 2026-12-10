@@ -251,6 +251,7 @@ export interface GdiBrush {
 	style: number;
 	hatch: number;
 	pattern?: GdiSurface;
+	patternMono?: boolean;
 	stock: boolean;
 }
 
@@ -1073,6 +1074,7 @@ export class GdiEngine {
 		const obj = this.objects.get(hBitmap >>> 0);
 		const handle = this.allocHandle();
 		let pattern: GdiSurface | undefined;
+		let patternMono = false;
 		if (obj && obj.kind === 'bitmap') {
 			pattern = {
 				width: obj.surface.width,
@@ -1080,6 +1082,7 @@ export class GdiEngine {
 				rgba: new Uint8ClampedArray(obj.surface.rgba),
 				dirty: false,
 			};
+			patternMono = obj.bpp === 1;
 		}
 		this.objects.set(handle, {
 			handle,
@@ -1088,6 +1091,7 @@ export class GdiEngine {
 			style: BS_PATTERN,
 			hatch: 0,
 			pattern,
+			patternMono,
 			stock: false,
 		});
 		return handle;
@@ -1913,6 +1917,14 @@ export class GdiEngine {
 			const px = ((x % pw) + pw) % pw;
 			const py = ((y % ph) + ph) % ph;
 			const off = (py * pw + px) * 4;
+			if (brush.patternMono && dc) {
+				// Win32 GDI 1-bpp monochrome pattern brush: 0 (black) maps to dc.textColor, 1 (white) maps to dc.bkColor
+				const isZero =
+					brush.pattern.rgba[off] === 0 &&
+					brush.pattern.rgba[off + 1] === 0 &&
+					brush.pattern.rgba[off + 2] === 0;
+				return colorRefToRgb(isZero ? dc.textColor : dc.bkColor);
+			}
 			return [brush.pattern.rgba[off], brush.pattern.rgba[off + 1], brush.pattern.rgba[off + 2]];
 		}
 		if (brush.style === BS_HATCHED) {
@@ -1944,10 +1956,21 @@ export class GdiEngine {
 			const patU32 = getSurfaceU32(pat);
 			const py = ((y % ph) + ph) % ph;
 			const patRowOff = py * pw;
-			for (let x = x0; x < x1; x++) {
-				if (hasComplexClip && this.isClippedOut(dc, x, y)) continue;
-				const px = ((x % pw) + pw) % pw;
-				dstU32[rowOff + x] = (patU32[patRowOff + px] | 0xff00_0000) >>> 0;
+			if (brush.patternMono) {
+				const fgPacked = ((dc.textColor & 0x00ff_ffff) | 0xff00_0000) >>> 0;
+				const bgPacked = ((dc.bkColor & 0x00ff_ffff) | 0xff00_0000) >>> 0;
+				for (let x = x0; x < x1; x++) {
+					if (hasComplexClip && this.isClippedOut(dc, x, y)) continue;
+					const px = ((x % pw) + pw) % pw;
+					const isZero = (patU32[patRowOff + px] & 0x00ff_ffff) === 0;
+					dstU32[rowOff + x] = isZero ? fgPacked : bgPacked;
+				}
+			} else {
+				for (let x = x0; x < x1; x++) {
+					if (hasComplexClip && this.isClippedOut(dc, x, y)) continue;
+					const px = ((x % pw) + pw) % pw;
+					dstU32[rowOff + x] = (patU32[patRowOff + px] | 0xff00_0000) >>> 0;
+				}
 			}
 			return;
 		}
@@ -3083,6 +3106,77 @@ export class GdiEngine {
 
 		// Default button-like frame
 		this.drawEdge(hdc, { ...rect }, pushed ? EDGE_SUNKEN : EDGE_RAISED, BF_RECT | BF_MIDDLE);
+		return true;
+	}
+
+	/**
+	 * Render a classic 3D toolbar button background for uxtheme!DrawThemeBackground
+	 * (Toolbar / TP_BUTTON). Clears the full button rect so shifted (+1,+1) icons
+	 * never leave stale pixels underneath, draws raised/sunken bevels, and fills
+	 * checked buttons (TS_CHECKED=5, TS_HOTCHECKED=6) with the classic 50% dither
+	 * checkerboard alternating COLOR_3DFACE and COLOR_3DHILIGHT.
+	 */
+	drawThemeToolbarButton(hdc: number, rect: GdiRect, stateId: number, clipRect?: GdiRect | null): boolean {
+		const dc = this.dcs.get(hdc >>> 0);
+		if (!dc) return false;
+		const surface = this.getActiveSurface(dc);
+		if (!surface) return false;
+		let clip = this.getClipBounds(dc, surface);
+		if (clipRect) {
+			clip = {
+				left: Math.max(clip.left, this.tx(dc, clipRect.left)),
+				top: Math.max(clip.top, this.ty(dc, clipRect.top)),
+				right: Math.min(clip.right, this.tx(dc, clipRect.right)),
+				bottom: Math.min(clip.bottom, this.ty(dc, clipRect.bottom)),
+			};
+		}
+
+		const l = this.tx(dc, rect.left);
+		const t = this.ty(dc, rect.top);
+		const r = this.tx(dc, rect.right);
+		const b = this.ty(dc, rect.bottom);
+		if (r <= l || b <= t) return true;
+
+		const cHi = colorRefToRgb(this.getSysColor(20)); // COLOR_3DHILIGHT
+		const cFace = colorRefToRgb(this.getSysColor(15)); // COLOR_3DFACE
+		const cSh = colorRefToRgb(this.getSysColor(16)); // COLOR_3DSHADOW
+		const cDk: [number, number, number] = [0, 0, 0];
+
+		const isPressed = stateId === 3; // TS_PRESSED
+		const isChecked = stateId === 5 || stateId === 6; // TS_CHECKED | TS_HOTCHECKED
+
+		if (isPressed || isChecked) {
+			// Sunken 3D bevel matching mspaint's classic toolbar button frame
+			this.fillSurfaceRect(surface, clip, l, t, r, b, cHi[0], cHi[1], cHi[2]);
+			this.fillSurfaceRect(surface, clip, l, t, r - 1, b - 1, cDk[0], cDk[1], cDk[2]);
+			this.fillSurfaceRect(surface, clip, l + 1, t + 1, r - 1, b - 1, cFace[0], cFace[1], cFace[2]);
+			this.fillSurfaceRect(surface, clip, l + 1, t + 1, r - 2, b - 2, cSh[0], cSh[1], cSh[2]);
+			if (isChecked) {
+				const x0 = Math.max(clip.left, l + 2);
+				const y0 = Math.max(clip.top, t + 2);
+				const x1 = Math.min(clip.right, r - 2);
+				const y1 = Math.min(clip.bottom, b - 2);
+				const dstU32 = getSurfaceU32(surface);
+				const w = surface.width;
+				const facePacked = ((this.getSysColor(15) & 0x00ff_ffff) | 0xff00_0000) >>> 0;
+				const hiPacked = ((this.getSysColor(20) & 0x00ff_ffff) | 0xff00_0000) >>> 0;
+				for (let y = y0; y < y1; y++) {
+					const rowOff = y * w;
+					for (let x = x0; x < x1; x++) {
+						dstU32[rowOff + x] = ((x + y) & 1) === 0 ? facePacked : hiPacked;
+					}
+				}
+				surface.dirty = true;
+			} else {
+				this.fillSurfaceRect(surface, clip, l + 2, t + 2, r - 2, b - 2, cFace[0], cFace[1], cFace[2]);
+			}
+		} else {
+			// Raised 3D bevel matching mspaint's classic toolbar button frame
+			this.fillSurfaceRect(surface, clip, l, t, r, b, cDk[0], cDk[1], cDk[2]);
+			this.fillSurfaceRect(surface, clip, l, t, r - 1, b - 1, cHi[0], cHi[1], cHi[2]);
+			this.fillSurfaceRect(surface, clip, l + 1, t + 1, r - 1, b - 1, cSh[0], cSh[1], cSh[2]);
+			this.fillSurfaceRect(surface, clip, l + 1, t + 1, r - 2, b - 2, cFace[0], cFace[1], cFace[2]);
+		}
 		return true;
 	}
 

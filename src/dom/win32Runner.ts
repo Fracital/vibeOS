@@ -2206,8 +2206,13 @@ export function openSupermiumWin32App(
 					profiler.recordFetchMs(performance.now() - tFetch0);
 
 					const files: Record<string, Uint8Array> = {};
+					const versionPrefix = `${SUPERMIUM_VERSION}/`;
 					for (const [relPath, bytes] of fetchedEntries) {
 						files[relPath] = bytes;
+						// Chromium DIR_ASSETS looks beside chrome.exe (C:\Supermium\icudtl.dat, *.pak, Locales\)
+						if (relPath.startsWith(versionPrefix)) {
+							files[relPath.slice(versionPrefix.length)] = bytes;
+						}
 					}
 
 					const { args, commandLine } = buildSupermiumCommandLine(extraArgs);

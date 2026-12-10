@@ -44,7 +44,7 @@ export function createApCpuOnSharedRam(
 	const memory = new DosMemory({ buffer: memoryBuffer });
 	const apic = new LocalApic(apicId);
 	apic.attachToMemory(memory);
-	const cpu = new Cpu16(memory);
+	const cpu = new Cpu16(memory, { isAp: true });
 	cpu.apicId = apicId;
 	cpu.cpuCount = cpuCount;
 	cpu.localApic = apic;

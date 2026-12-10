@@ -165,13 +165,22 @@ export function resolveApiSetDll(dllName: string): string {
 	if (lower.startsWith('api-ms-win-downlevel-shell32-')) {
 		return 'shell32.dll';
 	}
-	if (lower.startsWith('api-ms-win-downlevel-user32-')) {
+	if (
+		lower.startsWith('api-ms-win-downlevel-user32-') ||
+		lower.startsWith('api-ms-win-ntuser-') ||
+		lower.startsWith('api-ms-win-rtcore-ntuser-')
+	) {
 		return 'user32.dll';
 	}
 	if (lower.startsWith('api-ms-win-downlevel-oleaut32-')) {
 		return 'oleaut32.dll';
 	}
-	if (lower.startsWith('api-ms-win-core-shlwapi-') || lower.startsWith('api-ms-win-downlevel-shlwapi-')) {
+	if (
+		lower.startsWith('api-ms-win-core-shlwapi-') ||
+		lower.startsWith('api-ms-win-core-path-') ||
+		lower.startsWith('api-ms-win-shlwapi-') ||
+		lower.startsWith('api-ms-win-downlevel-shlwapi-')
+	) {
 		return 'shlwapi.dll';
 	}
 	if (

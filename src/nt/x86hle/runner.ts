@@ -238,7 +238,7 @@ export interface X86HleAudioPacket {
 	pcm: ArrayBuffer;
 }
 
-export interface X86HleKernelCallbacks extends Omit<Win32HleCallbacks, 'onInvokeWndProc'> {
+export interface X86HleKernelCallbacks extends Omit<Win32HleCallbacks, 'onInvokeWndProc' | 'onInvokeStdcall'> {
 	onAudioPcm?: (packet: X86HleAudioPacket) => void;
 }
 
@@ -435,6 +435,7 @@ export class X86HleKernel {
 				onAudioPlay: bridgedAudioPlay,
 				onInvokeWndProc: (wndProc, hwnd, msg, wParam, lParam) =>
 					this.invokeGuestStdcall(wndProc, [hwnd, msg, wParam, lParam]),
+				onInvokeStdcall: (fnAddr, args) => this.invokeGuestStdcall(fnAddr, [...args]),
 			},
 		});
 		this.win32.setModuleLookup(this.createModuleLookup());

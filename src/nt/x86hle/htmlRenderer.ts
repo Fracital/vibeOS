@@ -49,6 +49,8 @@ const BS_GROUPBOX = 0x0007;
 const BS_AUTORADIOBUTTON = 0x0009;
 
 // Win32 edit styles
+const ES_CENTER = 0x0001;
+const ES_RIGHT = 0x0002;
 const ES_MULTILINE = 0x0004;
 const ES_PASSWORD = 0x0020;
 const ES_AUTOHSCROLL = 0x0080;
@@ -695,6 +697,7 @@ const RENDERER_CSS = `
 	overflow: hidden;
 	pointer-events: none;
 	z-index: 1;
+	background: linear-gradient(90deg, #5d84d1 0%, #6e94e0 55%, #5b82cf 100%);
 }
 .w32-shell-about-banner-img {
 	display: block;
@@ -751,15 +754,19 @@ const RENDERER_CSS = `
 	border-top: 1px solid var(--w32-shadow);
 	display: flex;
 	align-items: center;
-	padding: 2px 3px;
+	min-height: 20px;
+	padding: 1px 3px;
 	gap: 3px;
 }
 .w32-statusbar-pane {
 	flex: 1;
 	height: 100%;
+	min-height: 16px;
 	display: flex;
 	align-items: center;
 	padding: 0 4px;
+	font-size: 11px;
+	line-height: 15px;
 	border-top: 1px solid var(--w32-shadow);
 	border-left: 1px solid var(--w32-shadow);
 	border-right: 1px solid var(--w32-light);
@@ -1595,9 +1602,13 @@ const RENDERER_CSS = `
 	overflow: hidden;
 }
 .w32-tb-btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 3px;
 	min-width: 22px;
 	height: 22px;
-	padding: 0 4px;
+	padding: 0 3px;
 	background: var(--w32-face);
 	color: #000000;
 	font-size: 11px;
@@ -1610,6 +1621,18 @@ const RENDERER_CSS = `
 	cursor: default;
 	white-space: nowrap;
 	flex-shrink: 0;
+}
+.w32-tb-icon {
+	width: 16px;
+	height: 15px;
+	object-fit: contain;
+	image-rendering: pixelated;
+	pointer-events: none;
+	flex-shrink: 0;
+}
+.w32-tb-btn:disabled .w32-tb-icon {
+	opacity: 0.45;
+	filter: grayscale(100%);
 }
 .w32-tb-btn:active:not(:disabled),
 .w32-tb-btn.w32-tb-checked {
@@ -2163,15 +2186,31 @@ export class Win32HtmlRenderer {
 	private positionMenuPopup(topEl: HTMLElement): void {
 		const popup = topEl.querySelector<HTMLElement>(':scope > .w32-menu-popup');
 		if (!popup) return;
+		const triggerRect = topEl.getBoundingClientRect();
+		const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+		const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+		if (triggerRect.width > 0 || triggerRect.height > 0) {
+			// Use fixed viewport positioning so dropdowns escape narrow windows and float above desktop chrome.
+			popup.style.position = 'fixed';
+			popup.style.zIndex = '99999';
+			popup.style.right = 'auto';
+			popup.style.left = `${Math.round(triggerRect.left)}px`;
+			popup.style.top = `${Math.round(triggerRect.bottom)}px`;
+			const popupRect = popup.getBoundingClientRect();
+			let left = Math.round(triggerRect.left);
+			let top = Math.round(triggerRect.bottom);
+			if (left + popupRect.width > vw - 4) {
+				left = Math.max(4, Math.round(vw - popupRect.width - 4));
+			}
+			if (top + popupRect.height > vh - 4) {
+				top = Math.max(4, Math.round(triggerRect.top - popupRect.height));
+			}
+			popup.style.left = `${left}px`;
+			popup.style.top = `${top}px`;
+			return;
+		}
 		popup.style.left = '0';
 		popup.style.right = 'auto';
-		const desktopEl = topEl.closest<HTMLElement>('.w32-desktop') ?? this.desktopEl;
-		const desktopRect = desktopEl.getBoundingClientRect();
-		const popupRect = popup.getBoundingClientRect();
-		if (desktopRect.width > 0 && popupRect.right > desktopRect.right) {
-			popup.style.left = 'auto';
-			popup.style.right = '0';
-		}
 	}
 
 	getPrimaryHwnd(): number {
@@ -2516,6 +2555,8 @@ export class Win32HtmlRenderer {
 		const img = this.doc.createElement('img');
 		img.className = 'w32-shell-about-banner-img';
 		img.setAttribute('src', '/icons/windows-xp/winxp-about-banner.png');
+		img.setAttribute('decoding', 'sync');
+		img.setAttribute('fetchpriority', 'high');
 		img.setAttribute('width', '413');
 		img.setAttribute('height', '77');
 		img.setAttribute('alt', 'Microsoft Windows XP Professional');
@@ -3346,6 +3387,10 @@ export class Win32HtmlRenderer {
 			}
 			el.className = 'w32-ctrl w32-edit';
 			el.readOnly = (snap.style & ES_READONLY) !== 0;
+			if ((snap.style & ES_RIGHT) !== 0) el.style.textAlign = 'right';
+			else if ((snap.style & ES_CENTER) !== 0) el.style.textAlign = 'center';
+			if (snap.bgColor) el.style.backgroundColor = snap.bgColor;
+			if (snap.textColor) el.style.color = snap.textColor;
 			if (isMultiline) {
 				const wordWrap = (snap.style & (WS_HSCROLL | ES_AUTOHSCROLL)) === 0;
 				el.style.whiteSpace = wordWrap ? 'pre-wrap' : 'pre';
@@ -3817,6 +3862,10 @@ export class Win32HtmlRenderer {
 			const editEl = el as HTMLInputElement | HTMLTextAreaElement;
 			editEl.disabled = !snap.enabled;
 			editEl.readOnly = (snap.style & ES_READONLY) !== 0;
+			editEl.style.textAlign =
+				(snap.style & ES_RIGHT) !== 0 ? 'right' : (snap.style & ES_CENTER) !== 0 ? 'center' : '';
+			editEl.style.backgroundColor = snap.bgColor ?? '';
+			editEl.style.color = snap.textColor ?? '';
 			if (editEl.tagName === 'TEXTAREA') {
 				const wordWrap = (snap.style & (WS_HSCROLL | ES_AUTOHSCROLL)) === 0;
 				editEl.style.whiteSpace = wordWrap ? 'pre-wrap' : 'pre';
@@ -4103,7 +4152,11 @@ export class Win32HtmlRenderer {
 				el.dataset.tbSig = sig;
 				el.textContent = '';
 				const ownerHwnd = Number(el.dataset.parentHwnd) || snap.parentHwnd;
+				const showListText = (snap.style & 0x1000) !== 0; // TBSTYLE_LIST
 				for (const btn of buttons) {
+					if ((btn.state & 0x08) !== 0 /* TBSTATE_HIDDEN */) {
+						continue;
+					}
 					if ((btn.style & 0x01) !== 0 /* TBSTYLE_SEP */) {
 						const sep = this.doc.createElement('div');
 						sep.className = 'w32-tb-sep';
@@ -4114,7 +4167,25 @@ export class Win32HtmlRenderer {
 					bEl.type = 'button';
 					bEl.className = (btn.state & 0x01) !== 0 ? 'w32-tb-btn w32-tb-checked' : 'w32-tb-btn';
 					bEl.disabled = (btn.state & 0x04) === 0 && btn.state !== 0;
-					bEl.textContent = btn.text || (btn.id > 0 ? `#${btn.id}` : '');
+					if (btn.text) {
+						bEl.title = btn.text;
+					}
+					if (btn.iconUrl) {
+						const img = this.doc.createElement('img');
+						img.className = 'w32-tb-icon';
+						img.src = btn.iconUrl;
+						img.alt = btn.text || '';
+						img.draggable = false;
+						bEl.appendChild(img);
+						const showText = btn.text.length > 0 && (showListText || (btn.style & 0x40) !== 0 /* BTNS_SHOWTEXT */);
+						if (showText) {
+							const span = this.doc.createElement('span');
+							span.textContent = btn.text;
+							bEl.appendChild(span);
+						}
+					} else if (btn.text) {
+						bEl.textContent = btn.text;
+					}
 					bEl.addEventListener('click', (ev) => {
 						ev.stopPropagation();
 						this.emitHostMessage({
@@ -4221,6 +4292,8 @@ export class Win32HtmlRenderer {
 		}
 
 		if (cls === 'static') {
+			el.style.backgroundColor = snap.bgColor ?? '';
+			el.style.color = snap.textColor ?? '';
 			const staticType = snap.style & SS_TYPEMASK;
 			if (staticType === SS_ICON || staticType === SS_BITMAP) {
 				const iconUrl = snap.iconUrl || '/icons/windows-xp/application-x-executable.png';
