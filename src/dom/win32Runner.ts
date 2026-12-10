@@ -5,6 +5,7 @@ import { getKernel } from './kernel';
 import { NtKernel } from '../nt/ntoskrnl';
 import { X86HleKernel, type X86HleRunResult, type X86HleStepLoopHandle } from '../nt/x86hle/runner';
 import { Win32HtmlRenderer } from '../nt/x86hle/htmlRenderer';
+import { openWin32HtmlHelp } from '../nt/x86hle/htmlHelpViewer';
 import {
 	isCleanWin32Title,
 	isHelperWin32Window,
@@ -436,6 +437,11 @@ export function openEmulatedWin2kApp(
 								}
 								return 1;
 							},
+							onOpenHelp: ({ helpFile, command }) => {
+								if (!disposed) {
+									openWin32HtmlHelp(api, helpFile, command);
+								}
+							},
 							onAudioPcm: (packet) => {
 								if (disposed || !renderer) return;
 								renderer.playAudioPcm(packet.sampleRate, packet.channels, packet.format, packet.pcm);
@@ -725,6 +731,11 @@ export function openBundledWin32App(
 									renderer.showMessageBox(event);
 								}
 								return 1;
+							},
+							onOpenHelp: ({ helpFile, command }) => {
+								if (!disposed) {
+									openWin32HtmlHelp(api, helpFile, command);
+								}
 							},
 							onAudioPcm: (packet) => {
 								if (disposed || !renderer) return;

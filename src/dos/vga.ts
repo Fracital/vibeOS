@@ -208,6 +208,89 @@ function buildDefaultDac(): Uint8Array {
 	return dac;
 }
 
+// Standard IBM VGA BIOS register tables for text and planar/linear graphics modes.
+// Ensures guest OS video drivers (e.g. Windows 9x/ME VDD.VXD) reading 0x3C4/3C5, 0x3CE/3CF,
+// 0x3D4/3D5, 0x3C0/3C1, and 0x3CC see valid mode parameters instead of zeroed registers.
+interface VgaModeRegPreset {
+	misc: number;
+	seq: readonly number[];
+	gc: readonly number[];
+	crtc: readonly number[];
+	attr10to14: readonly number[];
+}
+
+const VGA_PRESET_TEXT_80X25: VgaModeRegPreset = {
+	misc: 0x67,
+	seq: [0x03, 0x00, 0x03, 0x00, 0x02],
+	gc: [0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x0E, 0x00, 0xFF],
+	crtc: [
+		0x5F, 0x4F, 0x50, 0x82, 0x55, 0x81, 0xBF, 0x1F,
+		0x00, 0x4F, 0x0D, 0x0E, 0x00, 0x00, 0x00, 0x00,
+		0x9C, 0x8E, 0x8F, 0x28, 0x1F, 0x96, 0xB9, 0xA3, 0xFF,
+	],
+	attr10to14: [0x0C, 0x00, 0x0F, 0x08, 0x00],
+};
+
+const VGA_PRESET_PLANAR_640X480: VgaModeRegPreset = {
+	misc: 0xE3,
+	seq: [0x03, 0x01, 0x0F, 0x00, 0x06],
+	gc: [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x05, 0x0F, 0xFF],
+	crtc: [
+		0x5F, 0x4F, 0x50, 0x82, 0x54, 0x80, 0x0B, 0x3E,
+		0x00, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+		0xEA, 0x8C, 0xDF, 0x28, 0x00, 0xE7, 0x04, 0xE3, 0xFF,
+	],
+	attr10to14: [0x01, 0x00, 0x0F, 0x00, 0x00],
+};
+
+const VGA_PRESET_PLANAR_640X350: VgaModeRegPreset = {
+	misc: 0xA3,
+	seq: [0x03, 0x01, 0x0F, 0x00, 0x06],
+	gc: [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x05, 0x0F, 0xFF],
+	crtc: [
+		0x5F, 0x4F, 0x50, 0x82, 0x54, 0x80, 0xBF, 0x1F,
+		0x00, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+		0x83, 0x85, 0x5D, 0x28, 0x0F, 0x63, 0xBA, 0xE3, 0xFF,
+	],
+	attr10to14: [0x01, 0x00, 0x0F, 0x00, 0x00],
+};
+
+const VGA_PRESET_PLANAR_320X200: VgaModeRegPreset = {
+	misc: 0x63,
+	seq: [0x03, 0x09, 0x0F, 0x00, 0x06],
+	gc: [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x05, 0x0F, 0xFF],
+	crtc: [
+		0x2D, 0x27, 0x28, 0x90, 0x2B, 0x80, 0xBF, 0x1F,
+		0x00, 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+		0x9C, 0x8E, 0x8F, 0x14, 0x00, 0x96, 0xB9, 0xE3, 0xFF,
+	],
+	attr10to14: [0x01, 0x00, 0x0F, 0x00, 0x00],
+};
+
+const VGA_PRESET_PLANAR_640X200: VgaModeRegPreset = {
+	misc: 0x63,
+	seq: [0x03, 0x01, 0x0F, 0x00, 0x06],
+	gc: [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x05, 0x0F, 0xFF],
+	crtc: [
+		0x5F, 0x4F, 0x50, 0x82, 0x54, 0x80, 0xBF, 0x1F,
+		0x00, 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+		0x9C, 0x8E, 0x8F, 0x28, 0x00, 0x96, 0xB9, 0xE3, 0xFF,
+	],
+	attr10to14: [0x01, 0x00, 0x0F, 0x00, 0x00],
+};
+
+const VGA_PRESET_MODE13: VgaModeRegPreset = {
+	misc: 0x63,
+	seq: [0x03, 0x01, 0x0F, 0x00, 0x0E],
+	gc: [0x00, 0x00, 0x00, 0x00, 0x00, 0x40, 0x05, 0x0F, 0xFF],
+	crtc: [
+		0x5F, 0x4F, 0x50, 0x82, 0x54, 0x80, 0xBF, 0x1F,
+		0x00, 0x41, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+		0x9C, 0x8E, 0x8F, 0x28, 0x40, 0x96, 0xB9, 0xA3, 0xFF,
+	],
+	attr10to14: [0x41, 0x00, 0x0F, 0x00, 0x00],
+};
+
 export class VgaController implements VideoMemoryDevice {
 	private readonly memory: DosMemory;
 
@@ -240,11 +323,11 @@ export class VgaController implements VideoMemoryDevice {
 	// EGA/VGA registers
 	private miscOutput = 0x67;
 	private seqIndex = 0;
-	private readonly seqRegs = new Uint8Array(8);
+	readonly seqRegs = new Uint8Array(8);
 	private gcIndex = 0;
-	private readonly gcRegs = new Uint8Array(16);
+	readonly gcRegs = new Uint8Array(16);
 	private crtcIndex = 0;
-	private readonly crtcRegs = new Uint8Array(32);
+	readonly crtcRegs = new Uint8Array(32);
 	private attrIndex = 0;
 	private attrFlipFlop = false;
 	private readonly attrPalette = new Uint8Array(16);
@@ -304,6 +387,14 @@ export class VgaController implements VideoMemoryDevice {
 		this.attrRegs[0x11] = value & 0xFF;
 	}
 
+	private applyModePreset(preset: VgaModeRegPreset): void {
+		this.miscOutput = preset.misc;
+		for (let i = 0; i < preset.seq.length; i++) this.seqRegs[i] = preset.seq[i];
+		for (let i = 0; i < preset.gc.length; i++) this.gcRegs[i] = preset.gc[i];
+		for (let i = 0; i < preset.crtc.length; i++) this.crtcRegs[i] = preset.crtc[i];
+		for (let i = 0; i < preset.attr10to14.length; i++) this.attrRegs[0x10 + i] = preset.attr10to14[i];
+	}
+
 	setMode(rawMode: number): void {
 		const clearVram = (rawMode & 0x80) === 0;
 		const m = rawMode & 0x7F;
@@ -317,6 +408,7 @@ export class VgaController implements VideoMemoryDevice {
 				this.textRows = 25;
 				this.width = 320;
 				this.height = 400;
+				this.applyModePreset(VGA_PRESET_TEXT_80X25);
 				break;
 			case 0x02:
 			case 0x03:
@@ -325,6 +417,7 @@ export class VgaController implements VideoMemoryDevice {
 				this.textRows = 25;
 				this.width = 640;
 				this.height = 400;
+				this.applyModePreset(VGA_PRESET_TEXT_80X25);
 				break;
 			case 0x04:
 			case 0x05:
@@ -344,32 +437,35 @@ export class VgaController implements VideoMemoryDevice {
 				this.textRows = 25;
 				this.width = 320;
 				this.height = 200;
+				this.applyModePreset(VGA_PRESET_PLANAR_320X200);
 				break;
 			case 0x0E:
 				this.textCols = 80;
 				this.textRows = 25;
 				this.width = 640;
 				this.height = 200;
+				this.applyModePreset(VGA_PRESET_PLANAR_640X200);
 				break;
 			case 0x10:
 				this.textCols = 80;
 				this.textRows = 25;
 				this.width = 640;
 				this.height = 350;
+				this.applyModePreset(VGA_PRESET_PLANAR_640X350);
 				break;
 			case 0x12:
 				this.textCols = 80;
 				this.textRows = 30;
 				this.width = 640;
 				this.height = 480;
+				this.applyModePreset(VGA_PRESET_PLANAR_640X480);
 				break;
 			case 0x13:
 				this.textCols = 40;
 				this.textRows = 25;
 				this.width = 320;
 				this.height = 200;
-				this.seqRegs[4] = 0x0E; // Chain-4 = 1
-				this.crtcRegs[0x09] = 0x41; // Max Scan Line = 1 (200 lines)
+				this.applyModePreset(VGA_PRESET_MODE13);
 				break;
 			default:
 				this.mode = 0x03;
@@ -377,6 +473,7 @@ export class VgaController implements VideoMemoryDevice {
 				this.textRows = 25;
 				this.width = 640;
 				this.height = 400;
+				this.applyModePreset(VGA_PRESET_TEXT_80X25);
 				break;
 		}
 
@@ -538,6 +635,7 @@ export class VgaController implements VideoMemoryDevice {
 				}
 				return val;
 			}
+			case 0x3CA: return 0x00;
 			case 0x3CC: return this.miscOutput;
 			case 0x3CE: return this.gcIndex;
 			case 0x3CF: return this.gcRegs[this.gcIndex & 15];
@@ -552,7 +650,7 @@ export class VgaController implements VideoMemoryDevice {
 		switch (port) {
 			case 0x3C0: {
 				if (!this.attrFlipFlop) {
-					this.attrIndex = v & 0x1F;
+					this.attrIndex = v & 0x3F;
 				} else {
 					const idx = this.attrIndex & 0x1F;
 					if (idx < 16) {

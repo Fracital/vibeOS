@@ -153,9 +153,11 @@ export function detectDiskGeometry(byteLength: number, drive: number): DiskGeome
 	return { cylinders: cyls, heads, sectorsPerTrack: spt, driveType: 0 };
 }
 
-// Standard IBM PC BIOS ROM entry points for hardware IRQ / disk stubs (larger than 8-byte callback stride)
+// Standard IBM PC BIOS ROM entry points for hardware IRQ / disk / video stubs
 const INT08_ROM_OFF = 0xFEA5;
 const INT09_ROM_OFF = 0xE987;
+const INT10_ROM_OFF = 0xF065;
+const INT10_PORT_TABLE_OFF = 0xF100;
 const INT13_ROM_OFF = 0xEC59;
 
 // Intel MP Specification v1.4 tables in BIOS ROM (well below sysConfigOff 0xE6F5)
@@ -488,7 +490,31 @@ export class PcBios {
 			0xCF,                 // iret
 		]);
 		this.memory.setInterruptVector(0x09, BIOS_ROM_SEG, INT09_ROM_OFF);
-		this.memory.installInterruptCallback<Cpu16>(0x10, CB_INT10, (cpu) => this.handleInt10(cpu));
+		// INT 10h: HLE video BIOS, followed by real x86 OUT DX, AX loop for AH=00h mode sets
+		// so Windows 9x/ME VDD.VXD traps CRTC/SEQ/GC register programming in V86 mode.
+		this.memory.registerCallback<Cpu16>(CB_INT10, (cpu) => this.handleInt10(cpu));
+		this.installRomStub(INT10_ROM_OFF, [
+			0xFE, 0x38, CB_INT10,               // HLE callback: INT 10h
+			0x2E, 0x83, 0x3E, 0x00, 0xF1, 0x00, // cmp word ptr cs:[0xF100], 0
+			0x74, 0x1A,                         // jz done (+26 -> 0x25)
+			0x50, 0x52, 0x56,                   // push ax; push dx; push si
+			0xBE, 0x00, 0xF1,                   // mov si, 0xF100
+			// loop (0x11):
+			0x2E, 0x8B, 0x14,                   // mov dx, word ptr cs:[si]
+			0x85, 0xD2,                         // test dx, dx
+			0x74, 0x0A,                         // jz end_loop (+10 -> 0x22)
+			0x2E, 0x8B, 0x44, 0x02,             // mov ax, word ptr cs:[si+2] (al=idx, ah=val)
+			0xEF,                               // out dx, ax
+			0x83, 0xC6, 0x04,                   // add si, 4
+			0xEB, 0xEF,                         // jmp short loop (-17 -> 0x11)
+			// end_loop (0x22):
+			0x5E, 0x5A, 0x58,                   // pop si; pop dx; pop ax
+			// done (0x25):
+			0xCF,                               // iret
+		]);
+		this.memory.writeRom8((BIOS_ROM_SEG << 4) + INT10_PORT_TABLE_OFF, 0);
+		this.memory.writeRom8((BIOS_ROM_SEG << 4) + INT10_PORT_TABLE_OFF + 1, 0);
+		this.memory.setInterruptVector(0x10, BIOS_ROM_SEG, INT10_ROM_OFF);
 		this.memory.installInterruptCallback<Cpu16>(0x11, CB_INT11, (cpu) => {
 			cpu.ax = this.memory.read16(BDA_EQUIPMENT);
 		});
@@ -770,6 +796,9 @@ export class PcBios {
 		const ah = cpu.ah;
 		const cols = this.vga.textCols;
 		const rows = this.vga.textRows;
+		const tblBase = (BIOS_ROM_SEG << 4) + INT10_PORT_TABLE_OFF;
+		this.memory.writeRom8(tblBase, 0);
+		this.memory.writeRom8(tblBase + 1, 0);
 
 		switch (ah) {
 			case 0x00: { // Set video mode
@@ -778,6 +807,19 @@ export class PcBios {
 				}
 				this.vga.setMode(cpu.al);
 				this.currentVbeMode = cpu.al & 0x7F;
+				// Populate the INT 10h ROM OUT DX, AX table so V86 VDD.VXD traps CRTC/SEQ/GC registers.
+				let off = tblBase;
+				const emit = (port: number, idx: number, val: number): void => {
+					this.memory.writeRom8(off++, port & 0xFF);
+					this.memory.writeRom8(off++, (port >>> 8) & 0xFF);
+					this.memory.writeRom8(off++, idx & 0xFF);
+					this.memory.writeRom8(off++, val & 0xFF);
+				};
+				for (let i = 0; i < 5; i++) emit(0x03C4, i, this.vga.seqRegs[i]);
+				for (let i = 0; i < 9; i++) emit(0x03CE, i, this.vga.gcRegs[i]);
+				for (let i = 0; i < 25; i++) emit(0x03D4, i, this.vga.crtcRegs[i]);
+				this.memory.writeRom8(off++, 0);
+				this.memory.writeRom8(off++, 0);
 				return;
 			}
 			case 0x01: { // Set cursor shape

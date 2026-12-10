@@ -2,7 +2,11 @@
 	position: absolute;
 	right: calc(var(--vo-workarea-right, 0px) + 16px);
 	bottom: calc(var(--vo-workarea-bottom, 0px) + 16px);
-	z-index: 4;
+	/* Sit above xfdesktop (.vo-gtk-underlay: 9) and normal windows (.vo-windows: 10)
+	   so Chromium IntersectionObserver v2 reports the slot unoccluded, while staying
+	   below panels (2000), GTK popups (2500), fullscreen windows (2600), and menus (3000). */
+	z-index: 1900;
+	display: block;
 	width: 320px;
 	max-width: calc(100% - var(--vo-workarea-left, 0px) - var(--vo-workarea-right, 0px) - 32px);
 	border-radius: 16px;
@@ -13,9 +17,10 @@
 		0 8px 32px #00000080,
 		inset 0 0 0 1px #ffffff10;
 	overflow: hidden;
-	opacity: 0;
-	pointer-events: none;
-	transition: opacity 300ms ease;
+	/* Keep opacity at 1 from mount: opacity 0 causes Chromium IntersectionObserver v2
+	   to mark the inner iframe not visible and suppress GPT/RevIQ bids. */
+	opacity: 1;
+	pointer-events: auto;
 	font-family: Inter, 'Open Sans', system-ui, -apple-system, sans-serif;
 }
 
@@ -75,6 +80,7 @@
 .vo-spotlight-stage {
 	position: relative;
 	width: 320px;
+	max-width: 100%;
 	height: 266px;
 	background: #141418;
 	display: flex;

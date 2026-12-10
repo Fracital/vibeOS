@@ -12,8 +12,25 @@ export const DEFAULT_ICON_SIZE = 16;
 export const DIALOG_ICON_SIZE = 48;
 export const DEFAULT_EDITOR = 'menulibre';
 export const WINE_MENU_ICON = 'preferences-desktop-remote-desktop';
+export const VIBEDOS_SUITE_MENU_NAME = 'vibeDOS Suite';
+
+const VIBEDOS_SUITE_SUBCATEGORIES = [
+	{ name: 'Accessories', icon: 'applications-accessories' },
+	{ name: 'Games', icon: 'applications-games' },
+	{ name: 'Multimedia', icon: 'applications-multimedia' },
+	{ name: 'System Tools', icon: 'applications-system' },
+] as const;
+
+type VibeDosSubcategoryName = (typeof VIBEDOS_SUITE_SUBCATEGORIES)[number]['name'];
 
 const isWineEntry = (entry: DesktopEntry): boolean => entry.categories.includes('Wine');
+
+const vibeDosSubcategoryFor = (entry: DesktopEntry): VibeDosSubcategoryName => {
+	if (entry.categories.includes('Game')) return 'Games';
+	if (entry.categories.includes('AudioVideo')) return 'Multimedia';
+	if (entry.categories.includes('System')) return 'System Tools';
+	return 'Accessories';
+};
 
 const cleanSeparators = (nodes: MenuNode[]): MenuNode[] =>
 	nodes.filter((node, i) =>
@@ -21,10 +38,10 @@ const cleanSeparators = (nodes: MenuNode[]): MenuNode[] =>
 		(i > 0 && nodes[i - 1].kind !== 'separator' && nodes.slice(i + 1).some(m => m.kind !== 'separator'))
 	);
 
-// Guarantees Wine/Windows applications appear only in a dedicated top-level
-// Wine submenu and never leak into Accessories, Games, System, Multimedia,
-// Graphics, Office, or Other (even if Garcon read the stock rootfs menu before
-// the user overlay menu was synced).
+// Guarantees Windows applications appear only in a dedicated top-level
+// vibeDOS Suite submenu organized into subcategories and never leak into
+// Accessories, Games, System, Multimedia, Graphics, Office, or Other (even if
+// Garcon read the stock rootfs menu before the user overlay menu was synced).
 export function isolateWineMenu(nodes: MenuNode[]): MenuNode[] {
 	const wineItems = new Map<string, DesktopEntry>();
 	let existingWineMenu: Extract<MenuNode, { kind: 'menu' }> | undefined;
@@ -44,7 +61,7 @@ export function isolateWineMenu(nodes: MenuNode[]): MenuNode[] {
 			} else if (node.kind === 'item') {
 				if (isWineEntry(node.entry)) wineItems.set(node.entry.id, node.entry);
 				else out.push(node);
-			} else if (topLevel && node.name === 'Wine') {
+			} else if (topLevel && (node.name === 'Wine' || node.name === VIBEDOS_SUITE_MENU_NAME)) {
 				existingWineMenu = node;
 				collectWine(node.children);
 			} else {
@@ -60,13 +77,34 @@ export function isolateWineMenu(nodes: MenuNode[]): MenuNode[] {
 	const filtered = stripWine(nodes, true);
 	if (!wineItems.size) return nodes;
 
-	const wineChildren: MenuNode[] = [...wineItems.values()]
-		.sort((a, b) => a.name.localeCompare(b.name))
-		.map(entry => ({ kind: 'item' as const, entry }));
+	const grouped = new Map<VibeDosSubcategoryName, DesktopEntry[]>();
+	for (const entry of wineItems.values()) {
+		const sub = vibeDosSubcategoryFor(entry);
+		const bucket = grouped.get(sub);
+		if (bucket) bucket.push(entry);
+		else grouped.set(sub, [entry]);
+	}
+
+	const menuId = existingWineMenu?.id || '/Xfce/vibeDOS Suite';
+	const wineChildren: MenuNode[] = [];
+	for (const sub of VIBEDOS_SUITE_SUBCATEGORIES) {
+		const entries = grouped.get(sub.name);
+		if (!entries?.length) continue;
+		entries.sort((a, b) => a.name.localeCompare(b.name));
+		wineChildren.push({
+			kind: 'menu',
+			id: `${menuId}/${sub.name}`,
+			name: sub.name,
+			icon: sub.icon,
+			directory: null,
+			children: entries.map(entry => ({ kind: 'item' as const, entry })),
+		});
+	}
+
 	const wineMenu: MenuNode = {
 		kind: 'menu',
-		id: existingWineMenu?.id || '/Xfce/Wine',
-		name: 'Wine',
+		id: menuId,
+		name: VIBEDOS_SUITE_MENU_NAME,
 		icon: existingWineMenu?.icon || WINE_MENU_ICON,
 		directory: existingWineMenu?.directory ?? null,
 		children: wineChildren,
@@ -77,7 +115,7 @@ export function isolateWineMenu(nodes: MenuNode[]): MenuNode[] {
 	for (let i = 0; i < filtered.length; i++) {
 		const node = filtered[i];
 		if (node.kind !== 'menu' || node.name === 'Settings') continue;
-		if (node.name.localeCompare('Wine') > 0 && insertAt === -1) {
+		if (node.name.localeCompare(VIBEDOS_SUITE_MENU_NAME) > 0 && insertAt === -1) {
 			insertAt = i;
 		}
 		lastCategoryIndex = i;

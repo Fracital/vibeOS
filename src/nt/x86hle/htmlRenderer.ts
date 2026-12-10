@@ -28,6 +28,7 @@ import {
 // Win32 window styles
 const WS_CAPTION = 0x00c0_0000;
 const WS_BORDER = 0x0080_0000;
+const WS_HSCROLL = 0x0010_0000;
 const WS_SYSMENU = 0x0008_0000;
 const WS_MINIMIZEBOX = 0x0002_0000;
 const WS_GROUP = 0x0002_0000;
@@ -48,6 +49,7 @@ const BS_AUTORADIOBUTTON = 0x0009;
 // Win32 edit styles
 const ES_MULTILINE = 0x0004;
 const ES_PASSWORD = 0x0020;
+const ES_AUTOHSCROLL = 0x0080;
 const ES_READONLY = 0x0800;
 
 // Win32 static styles
@@ -1931,7 +1933,20 @@ export class Win32HtmlRenderer {
 			}
 			el.className = 'w32-ctrl w32-edit';
 			el.readOnly = (snap.style & ES_READONLY) !== 0;
+			if (isMultiline) {
+				const wordWrap = (snap.style & (WS_HSCROLL | ES_AUTOHSCROLL)) === 0;
+				el.style.whiteSpace = wordWrap ? 'pre-wrap' : 'pre';
+				el.style.overflowX = wordWrap ? 'hidden' : 'auto';
+				(el as HTMLTextAreaElement).wrap = wordWrap ? 'soft' : 'off';
+			}
 			el.addEventListener('input', () => {
+				if (this.attachedKernel) {
+					const gw = this.attachedKernel.win32.getWindow(snap.hwnd);
+					if (gw) {
+						gw.text = el.value;
+						gw.editModified = true;
+					}
+				}
 				this.emitHostMessage({
 					type: 'command',
 					hwnd: parentHwnd,
@@ -2130,6 +2145,12 @@ export class Win32HtmlRenderer {
 		if (cls === 'edit' || cls === 'richedit20w' || cls === 'richedit20a') {
 			const editEl = el as HTMLInputElement | HTMLTextAreaElement;
 			editEl.disabled = !snap.enabled;
+			if (editEl.tagName === 'TEXTAREA') {
+				const wordWrap = (snap.style & (WS_HSCROLL | ES_AUTOHSCROLL)) === 0;
+				editEl.style.whiteSpace = wordWrap ? 'pre-wrap' : 'pre';
+				editEl.style.overflowX = wordWrap ? 'hidden' : 'auto';
+				(editEl as HTMLTextAreaElement).wrap = wordWrap ? 'soft' : 'off';
+			}
 			if ((editEl.readOnly || this.doc.activeElement !== editEl) && editEl.value !== snap.text) {
 				editEl.value = snap.text;
 			}

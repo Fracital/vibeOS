@@ -15,6 +15,7 @@ const { DosMemory } = await import('./memory.ts');
 const { DualDmaController } = await import('./dma.ts');
 const { AudioHardware } = await import('./audioHardware.ts');
 const { DosExtenders, EMS_PAGE_FRAME_SEG } = await import('./dosExtenders.ts');
+const { VgaController } = await import('./vga.ts');
 
 function makeMockCpu() {
 	const cpu = {
@@ -552,4 +553,55 @@ test('EMS 4.0 (EMM386) & DPMI 0.9: page frame mapping, read/write isolation, and
 	cpu.di = memHandleLo;
 	ext.dpmi.handleInt31(cpu);
 	assert.equal(cpu.carry, false);
+});
+
+test('VGA controller: IBM BIOS mode register presets (03h and 12h) and planar latch-fill', () => {
+	const mem = new DosMemory({ memoryMb: 4 });
+	const vga = new VgaController(mem);
+	mem.video = vga;
+
+	// Mode 03h (80x25 text): GC[6]=0x0E (text B8000h), GC[8]=0xFF, CRTC[0x09]=0x4F (16 scanlines)
+	vga.setMode(0x03);
+	mem.out8(0x3CE, 0x06);
+	assert.equal(mem.in8(0x3CF), 0x0E);
+	mem.out8(0x3CE, 0x08);
+	assert.equal(mem.in8(0x3CF), 0xFF);
+	mem.out8(0x3D4, 0x09);
+	assert.equal(mem.in8(0x3D5), 0x4F);
+	assert.equal(mem.in8(0x3CA), 0x00);
+
+	// Mode 12h (640x480 16-color planar): SEQ[2]=0x0F, SEQ[4]=0x06, GC[6]=0x05, GC[8]=0xFF, CRTC[0x13]=0x28
+	vga.setMode(0x12);
+	mem.out8(0x3C4, 0x02);
+	assert.equal(mem.in8(0x3C5), 0x0F);
+	mem.out8(0x3C4, 0x04);
+	assert.equal(mem.in8(0x3C5), 0x06);
+	mem.out8(0x3CE, 0x06);
+	assert.equal(mem.in8(0x3CF), 0x05);
+	mem.out8(0x3CE, 0x08);
+	assert.equal(mem.in8(0x3CF), 0xFF);
+	mem.out8(0x3D4, 0x13);
+	assert.equal(mem.in8(0x3D5), 0x28);
+
+	// Windows VGA.DRV solid-fill sequence: write color 3 (teal: planes 0+1) to 0xA0000 with GC[8]=0xFF,
+	// then set GC[8]=0x00, read 0xA0000 to load latches, and fill 0xA0001..0xA0003 with all 8 pixels solid.
+	mem.out8(0x3CE, 0x08);
+	mem.out8(0x3CF, 0xFF);
+	for (let p = 0; p < 4; p++) {
+		mem.out8(0x3C4, 0x02);
+		mem.out8(0x3C5, 1 << p);
+		vga.writeMem(0xA0000, p < 2 ? 0xFF : 0x00);
+	}
+	mem.out8(0x3C4, 0x02);
+	mem.out8(0x3C5, 0x0F);
+	mem.out16(0x3CE, 0x0008); // GC[8] = 0x00 (latch copy)
+	vga.readMem(0xA0000);
+	vga.writeMem(0xA0001, 0x00);
+	vga.writeMem(0xA0002, 0x00);
+	assert.equal(vga.planes[0][1], 0xFF);
+	assert.equal(vga.planes[1][1], 0xFF);
+	assert.equal(vga.planes[2][1], 0x00);
+	assert.equal(vga.planes[3][1], 0x00);
+	assert.equal(vga.planes[0][2], 0xFF);
+	assert.equal(vga.planes[1][2], 0xFF);
 });

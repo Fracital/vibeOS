@@ -28,11 +28,14 @@ import {
 	WM_LBUTTONDOWN,
 	WM_LBUTTONUP,
 	WM_MOUSEMOVE,
+	type Win32HelpRequest,
 	type Win32HleCallbacks,
 	type Win32MessageBoxEvent,
 	type Win32ModuleLookup,
 	type Win32WindowTreeSnapshot,
 } from './win32Hle';
+
+export type { Win32HelpRequest };
 
 const WNDPROC_RETURN_SENTINEL = 0xf0ff_fffc;
 const DLL_PROCESS_ATTACH = 1;
@@ -1157,6 +1160,7 @@ export type X86HleWorkerMessage =
 	| { type: 'framebuffer'; hwnd: number; width: number; height: number; rgba: ArrayBuffer }
 	| { type: 'window-tree'; tree: Win32WindowTreeSnapshot }
 	| { type: 'message-box'; event: Win32MessageBoxEvent }
+	| { type: 'open-help'; req: Win32HelpRequest }
 	| { type: 'audio'; sampleRate: number; channels: number; format: 'f32' | 'i16'; pcm: ArrayBuffer }
 	| { type: 'frame-done'; steps: number; instructions: number; exited: boolean; exitCode: number }
 	| { type: 'exit'; exitCode: number; instructions: number; jitStats: WasmJitStats }
@@ -1231,6 +1235,7 @@ export function attachX86HleWorkerPort(
 			port.postMessage({ type: 'message-box', event });
 			return 1;
 		},
+		onOpenHelp: (req) => port.postMessage({ type: 'open-help', req }),
 		onFramebufferUpdate: (hwnd, width, height, rgba) => {
 			const copy = new Uint8ClampedArray(rgba);
 			port.postMessage(

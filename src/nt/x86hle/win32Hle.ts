@@ -349,6 +349,9 @@ export interface GuestWindow {
 	selectedIndex?: number;
 	minTrackWidth?: number;
 	minTrackHeight?: number;
+	editTextHandle?: number;
+	editTextHandleWide?: boolean;
+	editModified?: boolean;
 }
 
 interface GuestMenu {
@@ -393,12 +396,18 @@ interface DirectDrawSurfaceObject {
 	colorKey: number;
 }
 
+export interface Win32HelpRequest {
+	helpFile: string;
+	command: number;
+}
+
 export interface Win32HleCallbacks {
 	onStdout?: (text: string) => void;
 	onStderr?: (text: string) => void;
 	onFramebufferUpdate?: (hwnd: number, width: number, height: number, rgba: Uint8ClampedArray) => void;
 	onWindowTreeUpdate?: (tree: Win32WindowTreeSnapshot) => void;
 	onMessageBox?: (event: Win32MessageBoxEvent) => number | void;
+	onOpenHelp?: (req: Win32HelpRequest) => void;
 	onInvokeWndProc?: (wndProc: number, hwnd: number, msg: number, wParam: number, lParam: number) => Promise<number>;
 	onAudioPlay?: OnAudioPlayCallback;
 }
@@ -1015,6 +1024,10 @@ export class Win32HleSubsystem {
 	}
 
 	private openHelpTopicsDialog(helpFile: string, uCommand: number): number {
+		if (this.callbacks.onOpenHelp) {
+			this.callbacks.onOpenHelp({ helpFile, command: uCommand });
+			return uCommand === 0x0012 || uCommand === 0x0002 ? 0 : 1;
+		}
 		// HH_CLOSE_ALL (0x0012) or HELP_QUIT (0x0002) closes existing help dialogs.
 		if (uCommand === 0x0012 || uCommand === 0x0002) {
 			for (const [h, w] of this.windows) {
@@ -4328,7 +4341,8 @@ export class Win32HleSubsystem {
 				const lpText = this.readArg(cpu, 1);
 				const win = this.windows.get(hwnd);
 				if (win) {
-					win.text = this.readStr(lpText, fn === 'SetWindowTextW');
+					win.text = this.readStr(lpText, fn === 'SetWindowTextW', 0x10_0000);
+					win.editModified = false;
 					this.emitWindowTree();
 					this.returnStdcall(cpu, 1, 2);
 				} else {
@@ -4759,7 +4773,8 @@ export class Win32HleSubsystem {
 				} else if (msg === WM_SETTEXT) {
 					const win = this.windows.get(hwnd);
 					if (win && lParam !== 0) {
-						win.text = this.readStr(lParam, fn === 'DefWindowProcW');
+						win.text = this.readStr(lParam, fn === 'DefWindowProcW', 0x10_0000);
+						win.editModified = false;
 						this.emitWindowTree();
 						ret = 1;
 					}
@@ -7131,7 +7146,8 @@ export class Win32HleSubsystem {
 			return 0;
 		}
 		if (msg === WM_SETTEXT && lParam !== 0) {
-			win.text = this.readStr(lParam, isWide);
+			win.text = this.readStr(lParam, isWide, 0x10_0000);
+			win.editModified = false;
 			this.emitWindowTree();
 			return 1;
 		}
@@ -7143,6 +7159,49 @@ export class Win32HleSubsystem {
 		}
 
 		const cls = win.className.toLowerCase();
+
+		// EDIT / RichEdit control messages
+		if (cls === 'edit' || cls === 'richedit20w' || cls === 'richedit20a') {
+			if (msg === 0x00b8 /* EM_GETMODIFY */) {
+				return win.editModified ? 1 : 0;
+			}
+			if (msg === 0x00b9 /* EM_SETMODIFY */) {
+				win.editModified = wParam !== 0;
+				return 0;
+			}
+			if (msg === 0x00bd /* EM_GETHANDLE */) {
+				const neededBytes = isWide ? (win.text.length + 1) * 2 : win.text.length + 1;
+				let hMem = win.editTextHandle ?? 0;
+				const existingSize = hMem !== 0 ? this.mem.heapSize(hMem) : 0;
+				if (hMem === 0 || existingSize < neededBytes) {
+					if (hMem !== 0 && existingSize > 0) {
+						this.mem.heapFree(hMem);
+					}
+					hMem = this.mem.heapAlloc(Math.max(2, neededBytes), true);
+					win.editTextHandle = hMem;
+				}
+				win.editTextHandleWide = isWide;
+				if (hMem !== 0) {
+					this.writeStr(hMem, win.text, isWide);
+				}
+				return hMem >>> 0;
+			}
+			if (msg === 0x00bc /* EM_SETHANDLE */) {
+				const hMem = wParam >>> 0;
+				if (hMem !== 0) {
+					const allocSize = this.mem.heapSize(hMem);
+					const maxChars = allocSize > 0
+						? Math.max(4096, isWide ? Math.floor(allocSize / 2) : allocSize)
+						: 0x10_0000;
+					win.text = this.readStr(hMem, isWide, maxChars);
+					win.editTextHandle = hMem;
+					win.editTextHandleWide = isWide;
+					win.editModified = false;
+					this.emitWindowTree();
+				}
+				return 0;
+			}
+		}
 
 		// SysTabControl32 (TCM_* = 0x1300..0x133F)
 		if (cls === 'systabcontrol32' || (msg >= 0x1300 && msg <= 0x1345)) {
@@ -10003,21 +10062,22 @@ export class Win32HleSubsystem {
 				const szOther = this.readStr(this.readArg(cpu, 2), isWide);
 				const hashIdx = rawApp.indexOf('#');
 				const captionApp = (hashIdx >= 0 ? rawApp.slice(0, hashIdx) : rawApp) || 'Windows';
-				const headingText = (hashIdx >= 0 ? rawApp.slice(hashIdx + 1) : rawApp) || 'Microsoft Windows XP';
+				const headingText = (hashIdx >= 0 ? rawApp.slice(hashIdx + 1) : rawApp) || 'Microsoft (R) Windows';
 				const caption = `About ${captionApp}`;
 				const memKb = Math.floor(this.mem.maxBytes / 1024);
-				const bodyLines = [
+				const upperLines = [
 					headingText,
-					'Version 5.1 (Build 2600.xpsp_sp3_gdr : Service Pack 3)',
+					'Version 5.1 (Build 2600.xpsp_sp3_gdr.100427-1636 : Service Pack 3)',
 					'Copyright (C) 1981-2001 Microsoft Corporation',
 					...(szOther ? [szOther] : []),
-					'Running on vibeOS LiberNT Win32 HLE',
-					`Physical memory available to Windows:   ${memKb.toLocaleString()} KB`,
+					'This product is licensed under the terms of the End-User License Agreement to:',
+					'    vibeOS User',
 				];
+				const memoryLine = `Physical memory available to Windows:   ${memKb.toLocaleString()} KB`;
 
 				// Create a native Windows XP About dialog window with painted Luna banner + controls.
 				const dlgW = 414;
-				const dlgH = 304;
+				const dlgH = 336;
 				const dlgHwnd = this.nextHwnd;
 				this.nextHwnd += 4;
 				const surface = createSurface(dlgW, dlgH, this.gdi.getSysColor(15));
@@ -10135,12 +10195,31 @@ export class Win32HleSubsystem {
 					});
 				};
 
-				let lineY = 86;
-				for (let i = 0; i < bodyLines.length; i++) {
-					addChild('STATIC', bodyLines[i], 20, lineY, dlgW - 40, 20, 100 + i);
-					lineY += i === 0 ? 26 : 22;
+				let lineY = 84;
+				for (let i = 0; i < upperLines.length; i++) {
+					addChild('STATIC', upperLines[i], 20, lineY, dlgW - 40, 20, 100 + i);
+					lineY += i === 0 ? 24 : 20;
 				}
-				addChild('BUTTON', 'OK', dlgW - 96, dlgH - 38, 76, 24, 1);
+				// Paint classic etched horizontal separator above physical memory line.
+				const sepY = lineY + 6;
+				for (let x = 20; x < dlgW - 20; x++) {
+					if (sepY < dlgH) {
+						const offTop = (sepY * dlgW + x) * 4;
+						rgba[offTop] = 172;
+						rgba[offTop + 1] = 168;
+						rgba[offTop + 2] = 153;
+						rgba[offTop + 3] = 255;
+					}
+					if (sepY + 1 < dlgH) {
+						const offBot = ((sepY + 1) * dlgW + x) * 4;
+						rgba[offBot] = 255;
+						rgba[offBot + 1] = 255;
+						rgba[offBot + 2] = 255;
+						rgba[offBot + 3] = 255;
+					}
+				}
+				addChild('STATIC', memoryLine, 20, sepY + 10, dlgW - 40, 20, 110);
+				addChild('BUTTON', 'OK', dlgW - 96, dlgH - 36, 76, 24, 1);
 
 				this.emitWindowTree();
 				this.callbacks.onFramebufferUpdate?.(dlgHwnd, dlgW, dlgH, surface.rgba);
@@ -10148,7 +10227,7 @@ export class Win32HleSubsystem {
 				const event: Win32MessageBoxEvent = {
 					hwnd: hwndParent,
 					caption,
-					text: bodyLines.join('\n'),
+					text: [...upperLines, '', memoryLine].join('\n'),
 					type: 0x0040, // MB_ICONINFORMATION
 				};
 				this.messageBoxes.push(event);

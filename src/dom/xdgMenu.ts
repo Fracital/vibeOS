@@ -194,7 +194,7 @@ export const xfceApplicationsMenu = `<!DOCTYPE Menu PUBLIC "-//freedesktop//DTD 
     </Menu>
 
     <Menu>
-        <Name>Wine</Name>
+        <Name>vibeDOS Suite</Name>
         <Directory>xfce-wine.directory</Directory>
         <Include>
             <Category>Wine</Category>
@@ -235,7 +235,7 @@ export const xfceDirectoryFiles: Readonly<Record<string, string>> = {
 	'xfce-screensavers.directory': directory('preferences-desktop-screensaver', 'Screensavers', 'Screensaver applets'),
 	'xfce-settings.directory': directory('preferences-desktop', 'Settings', 'Desktop and system settings applications'),
 	'xfce-system.directory': directory('applications-system', 'System', 'System tools and utilities'),
-	'xfce-wine.directory': directory('preferences-desktop-remote-desktop', 'Wine', 'Windows applications'),
+	'xfce-wine.directory': directory('preferences-desktop-remote-desktop', 'vibeDOS Suite', 'Windows applications in vibeDOS Suite'),
 };
 
 type MenuRule =

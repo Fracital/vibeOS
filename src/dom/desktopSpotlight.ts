@@ -66,11 +66,11 @@ const RELAY_URL = 'wss://holywisp.fracit.al/';
 const CANONICAL_HOST = 'fracit.al';
 const FRAME_PATH = '/_/v';
 const FRAME_BRIDGE = '__frAdBridge';
-const PRIMARY_SLOT = 'left-rail-1';
-const FALLBACK_SLOT = 'mobile-unit-tabs';
+const SLOTS = ['left-rail-1', 'mobile-unit-tabs'] as const;
 const SLOT_WIDTH = 300;
 const FILL_TIMEOUT_MS = 26000;
 const BOOT_DELAY_MS = 600;
+const FILL_STATES = new Set(['playing', 'filled', 'loaded', 'render', 'impression']);
 const DEST_PARAMS = ['adurl', 'url', 'dest', 'destination', 'redirect', 'u', 'r'] as const;
 
 const PREFETCH_SCRIPTS = [
@@ -133,7 +133,7 @@ function populateCloakedLabel(host: HTMLElement, text: string): void {
 
 export function mountDesktopSpotlight(options: DesktopSpotlightOptions): DesktopSpotlightHandle {
 	const card = document.createElement('aside');
-	card.className = 'vo-spotlight';
+	card.className = 'vo-spotlight vo-spotlight-visible';
 
 	const head = document.createElement('div');
 	head.className = 'vo-spotlight-head';
@@ -154,8 +154,13 @@ export function mountDesktopSpotlight(options: DesktopSpotlightOptions): Desktop
 	const stage = document.createElement('div');
 	stage.className = 'vo-spotlight-stage';
 
-	const iframe = document.createElement('iframe');
-	iframe.className = 'vo-spotlight-frame';
+	const createStageFrame = (): HTMLIFrameElement => {
+		const frameEl = document.createElement('iframe');
+		frameEl.className = 'vo-spotlight-frame';
+		return frameEl;
+	};
+
+	let iframe = createStageFrame();
 	stage.append(iframe);
 
 	card.append(head, stage);
@@ -163,12 +168,13 @@ export function mountDesktopSpotlight(options: DesktopSpotlightOptions): Desktop
 
 	let disposed = false;
 	let filled = false;
-	let activeSlot = PRIMARY_SLOT;
+	let slotIndex = 0;
 	let frameTag = `vo-${Math.random().toString(36).slice(2, 10)}`;
 	let bootTimer = 0;
 	let fillTimer = 0;
 	let loader: DirectLoaderHandle | null = null;
 	let activeFrame: DirectFrameHandle | null = null;
+	let cleanupFrameWatch: (() => void) | null = null;
 	let lastOpened: { url: string; at: number } | null = null;
 
 	const clearFillTimer = (): void => {
@@ -176,6 +182,25 @@ export function mountDesktopSpotlight(options: DesktopSpotlightOptions): Desktop
 			window.clearTimeout(fillTimer);
 			fillTimer = 0;
 		}
+	};
+
+	const stopFrameWatch = (): void => {
+		if (cleanupFrameWatch) {
+			try {
+				cleanupFrameWatch();
+			} catch {
+				// ignore observer teardown errors on a detached iframe document
+			}
+			cleanupFrameWatch = null;
+		}
+	};
+
+	const markFilled = (): void => {
+		if (disposed || filled) return;
+		filled = true;
+		clearFillTimer();
+		stopFrameWatch();
+		card.classList.add('vo-spotlight-visible', 'vo-spotlight-filled');
 	};
 
 	const openTarget = (rawUrl: string): void => {
@@ -194,6 +219,7 @@ export function mountDesktopSpotlight(options: DesktopSpotlightOptions): Desktop
 	};
 
 	const destroyFrame = (): void => {
+		stopFrameWatch();
 		try {
 			activeFrame?.destroy();
 		} catch {
@@ -202,15 +228,23 @@ export function mountDesktopSpotlight(options: DesktopSpotlightOptions): Desktop
 		activeFrame = null;
 	};
 
+	const onWindowMessage = (event: MessageEvent): void => {
+		const data = event.data as { __frAd?: boolean } | null;
+		if (!data || typeof data !== 'object' || data.__frAd !== true) return;
+		handleBridgeMessage(data);
+	};
+	window.addEventListener('message', onWindowMessage);
+
 	const dismiss = (): void => {
 		if (disposed) return;
 		disposed = true;
+		window.removeEventListener('message', onWindowMessage);
 		if (bootTimer) {
 			window.clearTimeout(bootTimer);
 			bootTimer = 0;
 		}
 		clearFillTimer();
-		card.classList.remove('vo-spotlight-visible');
+		card.classList.remove('vo-spotlight-visible', 'vo-spotlight-filled');
 		destroyFrame();
 		try {
 			loader?.dispose();
@@ -225,21 +259,157 @@ export function mountDesktopSpotlight(options: DesktopSpotlightOptions): Desktop
 		dismiss();
 	});
 
-	const mountSlot = async (slot: string): Promise<void> => {
+	const tryNextSlotOrDismiss = (): void => {
+		if (disposed || filled) return;
+		if (slotIndex + 1 < SLOTS.length) {
+			void mountSlot(slotIndex + 1);
+		} else {
+			dismiss();
+		}
+	};
+
+	const handleBridgeMessage = (data: unknown): void => {
+		if (disposed || !data || typeof data !== 'object') return;
+		const msg = data as { state?: string; tag?: string; url?: string };
+		if (msg.state === 'open' && typeof msg.url === 'string') {
+			openTarget(msg.url);
+			return;
+		}
+		if (msg.tag && msg.tag !== frameTag) return;
+		if (typeof msg.state === 'string' && FILL_STATES.has(msg.state)) {
+			markFilled();
+		} else if (msg.state === 'empty' || msg.state === 'error') {
+			if (filled) return;
+			tryNextSlotOrDismiss();
+		}
+	};
+
+	const watchFrameFill = (win: Window, expectedTag: string): void => {
+		stopFrameWatch();
+		let mo: MutationObserver | null = null;
+		let scanTimer = 0;
+		let pollTimer = 0;
+
+		const isCurrent = (): boolean => !disposed && !filled && frameTag === expectedTag;
+
+		const hasRenderedCreative = (): boolean => {
+			try {
+				const doc = win.document;
+				if (!doc?.body) return false;
+				const nodes = doc.body.querySelectorAll('iframe, video');
+				for (let i = 0; i < nodes.length; i++) {
+					const el = nodes[i] as HTMLElement;
+					const rect = el.getBoundingClientRect();
+					if (rect.width > 40 && rect.height > 40) return true;
+				}
+			} catch {
+				// ignore cross-origin or detached document reads
+			}
+			return false;
+		};
+
+		const scan = (): void => {
+			scanTimer = 0;
+			if (!isCurrent()) {
+				stopFrameWatch();
+				return;
+			}
+			if (hasRenderedCreative()) markFilled();
+		};
+
+		const scheduleScan = (): void => {
+			if (!isCurrent() || scanTimer) return;
+			scanTimer = window.setTimeout(scan, 200);
+		};
+
+		const attachObserver = (): void => {
+			if (!isCurrent()) return;
+			try {
+				const doc = win.document;
+				const target = doc?.body || doc?.documentElement;
+				if (!target) return;
+				if (!mo) {
+					mo = new MutationObserver(scheduleScan);
+					mo.observe(target, { childList: true, subtree: true, attributes: true, attributeFilter: ['width', 'height', 'style'] });
+				}
+				scheduleScan();
+			} catch {
+				// ignore observer setup errors
+			}
+		};
+
+		// Listen to GPT slotRenderEnded directly as a fallback in case the bridge event is missed.
+		try {
+			const gtWin = win as Window & {
+				googletag?: {
+					cmd?: Array<() => void>;
+					pubads?: () => {
+						addEventListener?: (type: string, fn: (e: { isEmpty?: boolean }) => void) => void;
+					};
+				};
+			};
+			gtWin.googletag = gtWin.googletag || {};
+			gtWin.googletag.cmd = gtWin.googletag.cmd || [];
+			gtWin.googletag.cmd.push(() => {
+				if (!isCurrent()) return;
+				const pubads = gtWin.googletag?.pubads?.();
+				pubads?.addEventListener?.('slotRenderEnded', (ev) => {
+					if (isCurrent() && ev && !ev.isEmpty) markFilled();
+				});
+			});
+		} catch {
+			// ignore GPT hook errors
+		}
+
+		attachObserver();
+		win.document?.addEventListener('DOMContentLoaded', attachObserver, { once: true });
+		win.addEventListener('load', attachObserver, { once: true });
+		pollTimer = window.setInterval(() => {
+			if (!isCurrent()) {
+				stopFrameWatch();
+				return;
+			}
+			if (hasRenderedCreative()) markFilled();
+		}, 1000);
+
+		cleanupFrameWatch = () => {
+			if (scanTimer) {
+				window.clearTimeout(scanTimer);
+				scanTimer = 0;
+			}
+			if (pollTimer) {
+				window.clearInterval(pollTimer);
+				pollTimer = 0;
+			}
+			if (mo) {
+				mo.disconnect();
+				mo = null;
+			}
+		};
+	};
+
+	const mountSlot = async (nextIndex: number): Promise<void> => {
 		if (disposed || !loader) return;
+		const slot = SLOTS[nextIndex];
+		if (!slot) {
+			dismiss();
+			return;
+		}
 		clearFillTimer();
 		destroyFrame();
-		activeSlot = slot;
+		// Replace the iframe element before mounting a new slot so a pending about:blank
+		// navigation from destroy() cannot clobber the fresh DirectLoader document.
+		const freshFrame = createStageFrame();
+		iframe.replaceWith(freshFrame);
+		iframe = freshFrame;
+
+		slotIndex = nextIndex;
 		frameTag = `vo-${Math.random().toString(36).slice(2, 10)}`;
 		filled = false;
 		const targetUrl = buildFrameUrl(slot, frameTag);
 		fillTimer = window.setTimeout(() => {
 			if (disposed || filled) return;
-			if (activeSlot !== FALLBACK_SLOT) {
-				void mountSlot(FALLBACK_SLOT);
-			} else {
-				dismiss();
-			}
+			tryNextSlotOrDismiss();
 		}, FILL_TIMEOUT_MS);
 		try {
 			const frame = await loader.mount(iframe, targetUrl, { preload: true });
@@ -249,13 +419,7 @@ export function mountDesktopSpotlight(options: DesktopSpotlightOptions): Desktop
 			}
 			activeFrame = frame;
 		} catch {
-			if (!disposed) {
-				if (activeSlot !== FALLBACK_SLOT) {
-					void mountSlot(FALLBACK_SLOT);
-				} else {
-					dismiss();
-				}
-			}
+			if (!disposed) tryNextSlotOrDismiss();
 		}
 	};
 
@@ -285,24 +449,7 @@ export function mountDesktopSpotlight(options: DesktopSpotlightOptions): Desktop
 				apiName: '$v$s',
 				frameBridge: FRAME_BRIDGE,
 				onFrameMessage: (data) => {
-					if (disposed || !data || typeof data !== 'object') return;
-					const msg = data as { state?: string; tag?: string; url?: string };
-					if (msg.state === 'open' && typeof msg.url === 'string') {
-						openTarget(msg.url);
-						return;
-					}
-					if (msg.tag && msg.tag !== frameTag) return;
-					if (msg.state === 'playing') {
-						filled = true;
-						clearFillTimer();
-						card.classList.add('vo-spotlight-visible');
-					} else if (msg.state === 'empty' || msg.state === 'error') {
-						if (activeSlot !== FALLBACK_SLOT) {
-							void mountSlot(FALLBACK_SLOT);
-						} else {
-							dismiss();
-						}
-					}
+					handleBridgeMessage(data);
 				},
 				onOpen: (url) => {
 					openTarget(url);
@@ -316,27 +463,31 @@ export function mountDesktopSpotlight(options: DesktopSpotlightOptions): Desktop
 					openTarget(url);
 					return false;
 				},
-				onFrameInit: (win) => {
+				onFrameInit: (win, ctx) => {
 					const w = win as Window & { __voSpotlightClickBound?: boolean };
-					if (w.__voSpotlightClickBound) return;
-					w.__voSpotlightClickBound = true;
-					win.addEventListener(
-						'click',
-						(event) => {
-							if (!event.isTrusted) return;
-							const target = event.target as Element | null;
-							const link = target && typeof target.closest === 'function' ? target.closest('a[href]') : null;
-							if (!link) return;
-							const raw = link.getAttribute('href') || '';
-							if (!raw || raw.startsWith('#') || /^javascript:/i.test(raw)) return;
-							const href = (link as HTMLAnchorElement).href || raw;
-							if (!/^https?:/i.test(href)) return;
-							event.preventDefault();
-							event.stopImmediatePropagation();
-							openTarget(href);
-						},
-						true,
-					);
+					if (!w.__voSpotlightClickBound) {
+						w.__voSpotlightClickBound = true;
+						win.addEventListener(
+							'click',
+							(event) => {
+								if (!event.isTrusted) return;
+								const target = event.target as Element | null;
+								const link = target && typeof target.closest === 'function' ? target.closest('a[href]') : null;
+								if (!link) return;
+								const raw = link.getAttribute('href') || '';
+								if (!raw || raw.startsWith('#') || /^javascript:/i.test(raw)) return;
+								const href = (link as HTMLAnchorElement).href || raw;
+								if (!/^https?:/i.test(href)) return;
+								event.preventDefault();
+								event.stopImmediatePropagation();
+								openTarget(href);
+							},
+							true,
+						);
+					}
+					if (ctx.isTop && !disposed && !filled) {
+						watchFrameFill(win, frameTag);
+					}
 				},
 			});
 			if (disposed) {
@@ -346,7 +497,7 @@ export function mountDesktopSpotlight(options: DesktopSpotlightOptions): Desktop
 			loader = directLoader;
 
 			void directLoader.prefetch(PREFETCH_SCRIPTS, 'script').catch(() => undefined);
-			await mountSlot(PRIMARY_SLOT);
+			await mountSlot(0);
 		} catch {
 			dismiss();
 		}
