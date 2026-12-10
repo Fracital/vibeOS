@@ -2006,7 +2006,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 		vmGame('DOOF', 'doof'),
 		{
 			id: 'game-doom-win32',
-			name: 'DOOM (Win32)',
+			name: 'DOOM',
 			genericName: 'First-Person Shooter',
 			comment: 'DOOM (Freedoom Phase 1) running natively on the x86 Win32 HLE runtime',
 			icon: 'categories/24/applications-games.png',
@@ -2017,7 +2017,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 					api,
 					{
 						id: 'game-doom-win32',
-						title: 'DOOM (Freedoom Phase 1)',
+						title: 'DOOM',
 						exeUrl: '/win32-games/doom/doom.exe',
 						exeName: 'doom.exe',
 						extraFiles: [{ url: '/win32-games/doom/freedoom1.wad.gz', name: 'freedoom1.wad' }],
@@ -2033,18 +2033,18 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 		},
 		{
 			id: 'win2k-winmine',
-			name: 'Minesweeper (Win2k)',
+			name: 'Minesweeper',
 			genericName: 'Minesweeper',
-			comment: 'Windows 2000 Minesweeper running on the x86 Win32 HLE runtime',
+			comment: 'Minesweeper running on the x86 Win32 HLE runtime',
 			icon: gamesIcon,
 			categories: ['Wine', 'Game', 'LogicGame'],
-			keywords: ['windows', 'win2k', 'win32', 'minesweeper', 'winmine', 'game'],
+			keywords: ['windows', 'wine', 'win32', 'minesweeper', 'winmine', 'game'],
 			launch: (args) =>
 				openEmulatedWin2kApp(
 					api,
 					{
 						id: 'win2k-winmine',
-						title: 'Minesweeper (Win2k)',
+						title: 'Minesweeper',
 						exePath: 'WINNT/system32/winmine.exe',
 						companionPaths: ['WINNT/system32/msvcrt.dll'],
 						icon: gamesIcon,
@@ -2058,18 +2058,18 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 		},
 		{
 			id: 'win2k-sol',
-			name: 'Solitaire (Win2k)',
+			name: 'Solitaire',
 			genericName: 'Solitaire',
-			comment: 'Windows 2000 Solitaire running on the x86 Win32 HLE runtime',
+			comment: 'Solitaire running on the x86 Win32 HLE runtime',
 			icon: gamesIcon,
 			categories: ['Wine', 'Game', 'CardGame'],
-			keywords: ['windows', 'win2k', 'win32', 'solitaire', 'cards', 'game'],
+			keywords: ['windows', 'wine', 'win32', 'solitaire', 'cards', 'game'],
 			launch: (args) =>
 				openEmulatedWin2kApp(
 					api,
 					{
 						id: 'win2k-sol',
-						title: 'Solitaire (Win2k)',
+						title: 'Solitaire',
 						exePath: 'WINNT/system32/sol.exe',
 						companionPaths: ['WINNT/system32/cards.dll', 'WINNT/system32/msvcrt.dll'],
 						icon: gamesIcon,
@@ -2083,18 +2083,18 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 		},
 		{
 			id: 'win2k-freecell',
-			name: 'FreeCell (Win2k)',
+			name: 'FreeCell',
 			genericName: 'FreeCell',
-			comment: 'Windows 2000 FreeCell running on the x86 Win32 HLE runtime',
+			comment: 'FreeCell running on the x86 Win32 HLE runtime',
 			icon: gamesIcon,
 			categories: ['Wine', 'Game', 'CardGame'],
-			keywords: ['windows', 'win2k', 'win32', 'freecell', 'cards', 'game'],
+			keywords: ['windows', 'wine', 'win32', 'freecell', 'cards', 'game'],
 			launch: (args) =>
 				openEmulatedWin2kApp(
 					api,
 					{
 						id: 'win2k-freecell',
-						title: 'FreeCell (Win2k)',
+						title: 'FreeCell',
 						exePath: 'WINNT/system32/freecell.exe',
 						companionPaths: ['WINNT/system32/cards.dll', 'WINNT/system32/msvcrt.dll'],
 						icon: gamesIcon,
@@ -2108,12 +2108,12 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 		},
 		{
 			id: 'win2k-notepad',
-			name: 'Notepad (Win2k)',
+			name: 'Notepad',
 			genericName: 'Text Editor',
-			comment: 'Windows 2000 Notepad running on the x86 Win32 HLE runtime',
+			comment: 'Notepad running on the x86 Win32 HLE runtime',
 			icon: 'apps/16/accessories-text-editor.png',
 			categories: ['Wine', 'Utility', 'TextEditor'],
-			keywords: ['windows', 'win2k', 'win32', 'notepad', 'text', 'editor'],
+			keywords: ['windows', 'wine', 'win32', 'notepad', 'text', 'editor'],
 			accepts: 'files',
 			mimeTypes: ['text/plain', 'application/x-zerosize'],
 			launch: (args) => {
@@ -2122,7 +2122,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 					api,
 					{
 						id: 'win2k-notepad',
-						title: 'Notepad (Win2k)',
+						title: 'Notepad',
 						exePath: 'WINNT/system32/notepad.exe',
 						companionPaths: ['WINNT/system32/msvcrt.dll'],
 						icon: 'apps/16/accessories-text-editor.png',
@@ -2135,18 +2135,18 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 		},
 		{
 			id: 'win2k-calc',
-			name: 'Calculator (Win2k)',
+			name: 'Calculator',
 			genericName: 'Calculator',
-			comment: 'Windows 2000 Calculator running on the x86 Win32 HLE runtime',
+			comment: 'Calculator running on the x86 Win32 HLE runtime',
 			icon: 'apps/16/accessories-calculator.png',
 			categories: ['Wine', 'Utility', 'Calculator'],
-			keywords: ['windows', 'win2k', 'win32', 'calculator', 'calc', 'math'],
+			keywords: ['windows', 'wine', 'win32', 'calculator', 'calc', 'math'],
 			launch: (args) =>
 				openEmulatedWin2kApp(
 					api,
 					{
 						id: 'win2k-calc',
-						title: 'Calculator (Win2k)',
+						title: 'Calculator',
 						exePath: 'WINNT/system32/calc.exe',
 						companionPaths: ['WINNT/system32/msvcrt.dll'],
 						icon: 'apps/16/accessories-calculator.png',
@@ -2160,18 +2160,18 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 		},
 		{
 			id: 'win2k-taskmgr',
-			name: 'Task Manager (Win2k)',
+			name: 'Task Manager',
 			genericName: 'System Monitor',
-			comment: 'Windows 2000 Task Manager running on the x86 Win32 HLE runtime',
+			comment: 'Task Manager running on the x86 Win32 HLE runtime',
 			icon: 'apps/16/gnome-system-monitor.png',
 			categories: ['Wine', 'System', 'Monitor'],
-			keywords: ['windows', 'win2k', 'win32', 'task', 'manager', 'taskmgr', 'processes'],
+			keywords: ['windows', 'wine', 'win32', 'task', 'manager', 'taskmgr', 'processes'],
 			launch: (args) =>
 				openEmulatedWin2kApp(
 					api,
 					{
 						id: 'win2k-taskmgr',
-						title: 'Task Manager (Win2k)',
+						title: 'Task Manager',
 						exePath: 'WINNT/system32/taskmgr.exe',
 						companionPaths: ['WINNT/system32/msvcrt.dll'],
 						icon: 'apps/16/gnome-system-monitor.png',
@@ -2183,18 +2183,18 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 		},
 		{
 			id: 'win2k-regedit',
-			name: 'Registry Editor (Win2k)',
+			name: 'Registry Editor',
 			genericName: 'Registry Editor',
-			comment: 'Windows 2000 Registry Editor running on the x86 Win32 HLE runtime',
+			comment: 'Registry Editor running on the x86 Win32 HLE runtime',
 			icon: 'categories/16/applications-system.png',
 			categories: ['Wine', 'System'],
-			keywords: ['windows', 'win2k', 'win32', 'registry', 'regedit'],
+			keywords: ['windows', 'wine', 'win32', 'registry', 'regedit'],
 			launch: (args) =>
 				openEmulatedWin2kApp(
 					api,
 					{
 						id: 'win2k-regedit',
-						title: 'Registry Editor (Win2k)',
+						title: 'Registry Editor',
 						exePath: 'WINNT/regedit.exe',
 						companionPaths: ['WINNT/system32/msvcrt.dll'],
 						icon: 'categories/16/applications-system.png',

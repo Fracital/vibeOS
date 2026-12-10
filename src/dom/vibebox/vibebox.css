@@ -1245,6 +1245,9 @@
 .vibebox-screen canvas,
 .vibebox-canvas {
 	display: block;
+	width: 100% !important;
+	height: 100% !important;
+	object-fit: fill;
 	image-rendering: pixelated;
 	image-rendering: crisp-edges;
 }
@@ -1252,7 +1255,7 @@
 .vibebox-viewport.vibebox-scaled .vibebox-screen canvas {
 	width: 100% !important;
 	height: 100% !important;
-	object-fit: contain;
+	object-fit: fill;
 }
 
 .vibebox-text-screen {

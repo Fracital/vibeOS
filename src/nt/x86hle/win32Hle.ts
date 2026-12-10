@@ -1310,6 +1310,12 @@ export class Win32HleSubsystem {
 					return;
 				}
 				const norm = name.endsWith('.dll') || name.endsWith('.exe') ? name : `${name}.dll`;
+				const baseName = norm.slice(Math.max(norm.lastIndexOf('\\'), norm.lastIndexOf('/')) + 1);
+				if (baseName.startsWith('libgcc_s')) {
+					this.mem.setLastError(126); // ERROR_MOD_NOT_FOUND
+					this.returnStdcall(cpu, 0, 1);
+					return;
+				}
 				const handle = this.ensureModuleHandle(norm);
 				this.returnStdcall(cpu, handle, 1);
 				return;

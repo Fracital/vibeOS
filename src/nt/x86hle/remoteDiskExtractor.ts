@@ -37,6 +37,7 @@ export interface RemoteDiskOptions {
 	fetchChunk?: FetchChunkFn;
 	fetch?: FetchLike;
 	useIdbCache?: boolean;
+	sharedChunkCache?: Map<number, Uint8Array>;
 	onProgress?: (loadedBytes: number, detail?: string) => void;
 }
 
@@ -247,7 +248,7 @@ export class ChunkedDiskReader {
 	private readonly fetchChunk: FetchChunkFn;
 	private readonly useIdbCache: boolean;
 	private readonly onProgress?: (loadedBytes: number, detail?: string) => void;
-	private readonly cache = new Map<number, Uint8Array>();
+	private readonly cache: Map<number, Uint8Array>;
 	private readonly inFlight = new Map<number, Promise<Uint8Array>>();
 
 	constructor(options: RemoteDiskOptions = {}) {
@@ -256,6 +257,7 @@ export class ChunkedDiskReader {
 		this.totalSize = options.totalSize ?? DEFAULT_DISK_SIZE;
 		this.fetchChunk = resolveFetchChunk(options);
 		this.useIdbCache = options.useIdbCache ?? typeof indexedDB !== 'undefined';
+		this.cache = options.sharedChunkCache ?? new Map<number, Uint8Array>();
 		this.onProgress = options.onProgress;
 	}
 
@@ -549,6 +551,8 @@ export class AsyncNtfsVolume {
 	private info: NtfsVolumeInfo | null = null;
 	private mftRuns: DataRun[] = [];
 	private readonly mftCache = new Map<number, Uint8Array>();
+	private readonly mftInFlight = new Map<number, Promise<Uint8Array>>();
+	private readonly dirLookupCache = new Map<string, Promise<number | null>>();
 
 	constructor(disk: ChunkedDiskReader, partitionOffset?: number) {
 		this.disk = disk;
@@ -715,15 +719,27 @@ export class AsyncNtfsVolume {
 		const cached = this.mftCache.get(recordIndex);
 		if (cached) return cached;
 
-		const info = this.getVolumeInfo();
-		const mftOffset = recordIndex * info.mftRecordSize;
-		const raw = await this.readFromRuns(this.mftRuns, mftOffset, info.mftRecordSize);
-		const fixed = applyNtfsUsaFixup(raw);
-		if (readAscii(fixed, 0, 4) !== 'FILE') {
-			throw new Error(`Invalid MFT record ${recordIndex} signature`);
+		const pending = this.mftInFlight.get(recordIndex);
+		if (pending) return pending;
+
+		const loadPromise = (async (): Promise<Uint8Array> => {
+			const info = this.getVolumeInfo();
+			const mftOffset = recordIndex * info.mftRecordSize;
+			const raw = await this.readFromRuns(this.mftRuns, mftOffset, info.mftRecordSize);
+			const fixed = applyNtfsUsaFixup(raw);
+			if (readAscii(fixed, 0, 4) !== 'FILE') {
+				throw new Error(`Invalid MFT record ${recordIndex} signature`);
+			}
+			this.mftCache.set(recordIndex, fixed);
+			return fixed;
+		})();
+
+		this.mftInFlight.set(recordIndex, loadPromise);
+		try {
+			return await loadPromise;
+		} finally {
+			this.mftInFlight.delete(recordIndex);
 		}
-		this.mftCache.set(recordIndex, fixed);
-		return fixed;
 	}
 
 	private async readAttributeData(attr: NtfsAttribute): Promise<Uint8Array> {
@@ -771,7 +787,19 @@ export class AsyncNtfsVolume {
 		return merged;
 	}
 
-	private async lookupInDirectory(dirRecordIndex: number, targetName: string): Promise<number | null> {
+	private lookupInDirectory(dirRecordIndex: number, targetName: string): Promise<number | null> {
+		const key = `${dirRecordIndex}|${targetName.toUpperCase()}`;
+		const cached = this.dirLookupCache.get(key);
+		if (cached) return cached;
+		const promise = this.lookupInDirectoryUncached(dirRecordIndex, targetName).catch((err) => {
+			this.dirLookupCache.delete(key);
+			throw err;
+		});
+		this.dirLookupCache.set(key, promise);
+		return promise;
+	}
+
+	private async lookupInDirectoryUncached(dirRecordIndex: number, targetName: string): Promise<number | null> {
 		const info = this.getVolumeInfo();
 		const attrs = await this.collectAllAttributes(dirRecordIndex);
 		const indexRoot = attrs.find((a) => a.type === ATTR_INDEX_ROOT && a.name === '$I30');
@@ -923,6 +951,7 @@ export class AsyncNtfsVolume {
 			const entriesOffset = dv.getUint32(nodeHeaderOffset, true);
 			const indexLength = dv.getUint32(nodeHeaderOffset + 4, true);
 			const endPos = Math.min(buf.byteLength, nodeHeaderOffset + indexLength);
+			const subVcns: number[] = [];
 
 			let pos = nodeHeaderOffset + entriesOffset;
 			while (pos + 16 <= endPos) {
@@ -935,11 +964,7 @@ export class AsyncNtfsVolume {
 					const subVcn = readU64AsNumber(dv, pos + entryLength - 8);
 					if (!visitedVcns.has(subVcn)) {
 						visitedVcns.add(subVcn);
-						const rawBlock = await this.readFromRuns(indexAllocRuns, subVcn * vcnUnitBytes, indexBlockSize);
-						const block = applyNtfsUsaFixup(rawBlock);
-						if (readAscii(block, 0, 4) === 'INDX') {
-							await walkNode(block, 24);
-						}
+						subVcns.push(subVcn);
 					}
 				}
 
@@ -958,6 +983,18 @@ export class AsyncNtfsVolume {
 				}
 
 				pos += entryLength;
+			}
+
+			if (subVcns.length > 0) {
+				await Promise.all(
+					subVcns.map(async (subVcn) => {
+						const rawBlock = await this.readFromRuns(indexAllocRuns, subVcn * vcnUnitBytes, indexBlockSize);
+						const block = applyNtfsUsaFixup(rawBlock);
+						if (readAscii(block, 0, 4) === 'INDX') {
+							await walkNode(block, 24);
+						}
+					}),
+				);
 			}
 		};
 
@@ -1014,10 +1051,32 @@ function baseNameOf(winPath: string): string {
 
 const memoryFileCache = new Map<string, Uint8Array>();
 const sharedVolumes = new Map<string, AsyncNtfsVolume>();
+const sharedChunkCaches = new Map<string, Map<number, Uint8Array>>();
+
+function getSharedChunkCache(options?: RemoteDiskOptions): Map<number, Uint8Array> {
+	const baseUrl = normalizeBaseUrl(options?.baseUrl ?? DEFAULT_WIN2K_BASE_URL);
+	const chunkSize = options?.chunkSize ?? DEFAULT_CHUNK_SIZE;
+	const totalSize = options?.totalSize ?? DEFAULT_DISK_SIZE;
+	const key = `${baseUrl}|${chunkSize}|${totalSize}`;
+	let cache = sharedChunkCaches.get(key);
+	if (!cache) {
+		cache = new Map<number, Uint8Array>();
+		sharedChunkCaches.set(key, cache);
+	}
+	return cache;
+}
+
+function warmWin2kIdbStores(useIdb: boolean): void {
+	if (!useIdb) return;
+	// Eagerly initialize both IDB stores so opening them overlaps with NTFS/network work.
+	void getFileIdbStore();
+	void getChunkIdbStore();
+}
 
 function getOrCreateVolume(options?: RemoteDiskOptions): AsyncNtfsVolume {
+	const sharedChunkCache = options?.sharedChunkCache ?? getSharedChunkCache(options);
 	// If custom fetchChunk/fetch/partitionOffset/chunkSize/onProgress is passed, create a fresh volume instance
-	// so callers do not cross-contaminate custom transports or progress callbacks.
+	// backed by the shared per-disk chunk cache so MBR/boot/$MFT/directory chunks stay hot across launches.
 	if (
 		options?.fetchChunk ||
 		options?.fetch ||
@@ -1026,14 +1085,14 @@ function getOrCreateVolume(options?: RemoteDiskOptions): AsyncNtfsVolume {
 		options?.chunkSize !== undefined ||
 		options?.totalSize !== undefined
 	) {
-		const disk = new ChunkedDiskReader(options);
+		const disk = new ChunkedDiskReader({ ...options, sharedChunkCache });
 		return new AsyncNtfsVolume(disk, options.partitionOffset);
 	}
 
 	const baseUrl = normalizeBaseUrl(options?.baseUrl ?? DEFAULT_WIN2K_BASE_URL);
 	let vol = sharedVolumes.get(baseUrl);
 	if (!vol) {
-		const disk = new ChunkedDiskReader({ baseUrl, useIdbCache: options?.useIdbCache });
+		const disk = new ChunkedDiskReader({ baseUrl, useIdbCache: options?.useIdbCache, sharedChunkCache });
 		vol = new AsyncNtfsVolume(disk);
 		sharedVolumes.set(baseUrl, vol);
 	}
@@ -1045,6 +1104,7 @@ export async function extractWin2kFile(winPath: string, options?: RemoteDiskOpti
 	const normPath = normalizeWinPathKey(winPath);
 	const cacheKey = `${baseUrl}|${normPath}`;
 	const useIdb = options?.useIdbCache ?? typeof indexedDB !== 'undefined';
+	warmWin2kIdbStores(useIdb);
 
 	const memHit = memoryFileCache.get(cacheKey);
 	if (memHit) {
@@ -1083,6 +1143,7 @@ export async function extractWin2kBundle(
 ): Promise<ExtractedWin2kBundle> {
 	const baseUrl = normalizeBaseUrl(options?.baseUrl ?? DEFAULT_WIN2K_BASE_URL);
 	const useIdb = options?.useIdbCache ?? typeof indexedDB !== 'undefined';
+	warmWin2kIdbStores(useIdb);
 	const allPaths = [exePath, ...extraPaths];
 	const files: Record<string, Uint8Array> = {};
 
@@ -1142,4 +1203,5 @@ export async function extractWin2kBundle(
 export function clearWin2kExtractorMemoryCache(): void {
 	memoryFileCache.clear();
 	sharedVolumes.clear();
+	sharedChunkCaches.clear();
 }

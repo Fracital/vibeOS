@@ -1,6 +1,8 @@
 // vibeDOS PC BIOS interrupts (INT 08h/09h/10h/11h/12h/13h/15h/16h/1Ah/1Ch/33h) via DOSBox callbacks.
 
 import { Cpu16 } from './cpu16';
+import type { DosExtenders } from './dosExtenders';
+import { MemoryIdeBlockDevice, type IdeBlockDevice } from './ide';
 import {
 	BDA_ACTIVE_PAGE,
 	BDA_CURSOR_POS,
@@ -10,6 +12,7 @@ import {
 	BDA_KBD_BUF_PTR_START,
 	BDA_KBD_HEAD,
 	BDA_KBD_SHIFT1,
+	BDA_KBD_SHIFT2,
 	BDA_KBD_TAIL,
 	BDA_MEM_KB,
 	BDA_TIMER_MIDNIGHT,
@@ -30,6 +33,8 @@ export interface DiskGeometry {
 
 export interface DiskImage {
 	data: Uint8Array;
+	blockDevice: IdeBlockDevice;
+	sizeBytes: number;
 	geometry: DiskGeometry;
 	readOnly: boolean;
 }
@@ -65,6 +70,7 @@ export const CB_INT15 = 0x15;
 export const CB_INT16 = 0x16;
 export const CB_INT1A = 0x1A;
 export const CB_INT1C = 0x1C;
+export const CB_INT2F_BIOS = 0x2F;
 export const CB_INT33 = 0x33;
 export const CB_DEFAULT_IRET = 0x3F;
 
@@ -78,7 +84,22 @@ const SCANCODE_TO_ASCII: Record<number, number> = {
 	0x20: 0x64, 0x21: 0x66, 0x22: 0x67, 0x23: 0x68, 0x24: 0x6A, 0x25: 0x6B,
 	0x26: 0x6C, 0x27: 0x3B, 0x28: 0x27, 0x29: 0x60, 0x2B: 0x5C, 0x2C: 0x7A,
 	0x2D: 0x78, 0x2E: 0x63, 0x2F: 0x76, 0x30: 0x62, 0x31: 0x6E, 0x32: 0x6D,
-	0x33: 0x2C, 0x34: 0x2E, 0x35: 0x2F, 0x39: 0x20,
+	0x33: 0x2C, 0x34: 0x2E, 0x35: 0x2F, 0x37: 0x2A, 0x39: 0x20, 0x4A: 0x2D,
+	0x4E: 0x2B,
+};
+
+// Standard XT Set 1 scancode -> ASCII (shifted)
+const SCANCODE_TO_ASCII_SHIFTED: Record<number, number> = {
+	0x01: 0x1B, 0x02: 0x21, 0x03: 0x40, 0x04: 0x23, 0x05: 0x24, 0x06: 0x25,
+	0x07: 0x5E, 0x08: 0x26, 0x09: 0x2A, 0x0A: 0x28, 0x0B: 0x29, 0x0C: 0x5F,
+	0x0D: 0x2B, 0x0E: 0x08, 0x0F: 0x00, 0x10: 0x51, 0x11: 0x57, 0x12: 0x45,
+	0x13: 0x52, 0x14: 0x54, 0x15: 0x59, 0x16: 0x55, 0x17: 0x49, 0x18: 0x4F,
+	0x19: 0x50, 0x1A: 0x7B, 0x1B: 0x7D, 0x1C: 0x0D, 0x1E: 0x41, 0x1F: 0x53,
+	0x20: 0x44, 0x21: 0x46, 0x22: 0x47, 0x23: 0x48, 0x24: 0x4A, 0x25: 0x4B,
+	0x26: 0x4C, 0x27: 0x3A, 0x28: 0x22, 0x29: 0x7E, 0x2B: 0x7C, 0x2C: 0x5A,
+	0x2D: 0x58, 0x2E: 0x43, 0x2F: 0x56, 0x30: 0x42, 0x31: 0x4E, 0x32: 0x4D,
+	0x33: 0x3C, 0x34: 0x3E, 0x35: 0x3F, 0x37: 0x2A, 0x39: 0x20, 0x4A: 0x2D,
+	0x4E: 0x2B,
 };
 
 function toBcd(n: number): number {
@@ -106,8 +127,14 @@ export function detectDiskGeometry(byteLength: number, drive: number): DiskGeome
 		}
 	}
 	const totalSectors = Math.max(1, Math.ceil(byteLength / 512));
-	const heads = 16;
 	const spt = 63;
+	let heads = 16;
+	while (heads < 128 && Math.ceil(totalSectors / (heads * spt)) > 1024) {
+		heads *= 2;
+	}
+	if (Math.ceil(totalSectors / (heads * spt)) > 1024) {
+		heads = 255;
+	}
 	const cyls = Math.max(1, Math.min(1024, Math.ceil(totalSectors / (heads * spt))));
 	return { cylinders: cyls, heads, sectorsPerTrack: spt, driveType: 0 };
 }
@@ -116,6 +143,7 @@ export class PcBios {
 	readonly memory: DosMemory;
 	readonly vga: VgaController;
 	readonly disks = new Map<number, DiskImage>();
+	dosExtenders: DosExtenders | null = null;
 	private lastDiskStatus = 0;
 
 	consoleOutput = '';
@@ -188,13 +216,43 @@ export class PcBios {
 		this.memory.installInterruptCallback<Cpu16>(0x33, CB_INT33, (cpu) => this.handleInt33(cpu));
 	}
 
+	attachDosExtenders(extenders: DosExtenders): void {
+		this.dosExtenders = extenders;
+		extenders.install();
+		// If INT 2Fh has not yet been claimed (e.g. standalone PcBios without DosKernel),
+		// install a BIOS INT 2Fh handler that delegates to DosExtenders.
+		const cur = this.memory.getInterruptVector(0x2F);
+		const defOff = 0x1000 + CB_DEFAULT_IRET * 8;
+		if (cur.seg === BIOS_ROM_SEG && cur.off === defOff) {
+			this.memory.installInterruptCallback<Cpu16>(0x2F, CB_INT2F_BIOS, (cpu) => {
+				this.dosExtenders?.handleInt2F(cpu);
+			});
+		}
+	}
+
 	attachDisk(drive: number, imageBytes: Uint8Array, readOnly = false): DiskImage {
 		const copy = new Uint8Array(imageBytes.length);
 		copy.set(imageBytes);
+		const blockDevice = new MemoryIdeBlockDevice(copy, readOnly);
 		const disk: DiskImage = {
 			data: copy,
+			blockDevice,
+			sizeBytes: copy.byteLength,
 			geometry: detectDiskGeometry(copy.length, drive),
 			readOnly,
+		};
+		this.disks.set(drive & 0xFF, disk);
+		return disk;
+	}
+
+	attachBlockDevice(drive: number, device: IdeBlockDevice, readOnly = false): DiskImage {
+		const ro = readOnly || (device.readOnly ?? false) || typeof device.writeSectors !== 'function';
+		const disk: DiskImage = {
+			data: device instanceof MemoryIdeBlockDevice ? device.data : new Uint8Array(0),
+			blockDevice: device,
+			sizeBytes: device.sizeBytes,
+			geometry: detectDiskGeometry(device.sizeBytes, drive),
+			readOnly: ro,
 		};
 		this.disks.set(drive & 0xFF, disk);
 		return disk;
@@ -233,6 +291,10 @@ export class PcBios {
 		if (nextHead >= end) nextHead = start;
 		this.memory.write16(BDA_KBD_HEAD, nextHead);
 		return word;
+	}
+
+	setMouseState(x: number, y: number, buttons: number, cpu?: Cpu16): void {
+		this.updateMouse(x, y, buttons, cpu);
 	}
 
 	// Update mouse state and optionally dispatch installed INT 33h/0Ch user callback.
@@ -322,20 +384,85 @@ export class PcBios {
 	// INT 09h: Hardware Keyboard (IRQ 1)
 	private handleInt09(_cpu: Cpu16): void {
 		const scancode = this.memory.in8(0x60);
+		if (scancode === 0xE0 || scancode === 0xE1) {
+			this.memory.out8(0x20, 0x20); // EOI
+			return;
+		}
 		let shift1 = this.memory.read8(BDA_KBD_SHIFT1);
-		if (scancode === 0x2A) shift1 |= 0x02;
-		else if (scancode === 0xAA) shift1 &= ~0x02;
-		else if (scancode === 0x36) shift1 |= 0x01;
-		else if (scancode === 0xB6) shift1 &= ~0x01;
-		else if (scancode === 0x1D) shift1 |= 0x04;
-		else if (scancode === 0x9D) shift1 &= ~0x04;
-		else if (scancode === 0x38) shift1 |= 0x08;
-		else if (scancode === 0xB8) shift1 &= ~0x08;
-		else if ((scancode & 0x80) === 0) {
-			const ascii = SCANCODE_TO_ASCII[scancode] ?? 0;
+		let shift2 = this.memory.read8(BDA_KBD_SHIFT2);
+		if (scancode === 0x2A) {
+			shift1 |= 0x02;
+		} else if (scancode === 0xAA) {
+			shift1 &= ~0x02;
+		} else if (scancode === 0x36) {
+			shift1 |= 0x01;
+		} else if (scancode === 0xB6) {
+			shift1 &= ~0x01;
+		} else if (scancode === 0x1D) {
+			shift1 |= 0x04;
+			shift2 |= 0x01;
+		} else if (scancode === 0x9D) {
+			shift1 &= ~0x04;
+			shift2 &= ~0x01;
+		} else if (scancode === 0x38) {
+			shift1 |= 0x08;
+			shift2 |= 0x02;
+		} else if (scancode === 0xB8) {
+			shift1 &= ~0x08;
+			shift2 &= ~0x02;
+		} else if (scancode === 0x3A) {
+			if ((shift2 & 0x40) === 0) shift1 ^= 0x40;
+			shift2 |= 0x40;
+		} else if (scancode === 0xBA) {
+			shift2 &= ~0x40;
+		} else if (scancode === 0x45) {
+			if ((shift2 & 0x20) === 0) shift1 ^= 0x20;
+			shift2 |= 0x20;
+		} else if (scancode === 0xC5) {
+			shift2 &= ~0x20;
+		} else if (scancode === 0x46) {
+			if ((shift2 & 0x10) === 0) shift1 ^= 0x10;
+			shift2 |= 0x10;
+		} else if (scancode === 0xC6) {
+			shift2 &= ~0x10;
+		} else if (scancode === 0xD2) {
+			shift2 &= ~0x80;
+		} else if ((scancode & 0x80) === 0) {
+			if (scancode === 0x52) {
+				if ((shift2 & 0x80) === 0) shift1 ^= 0x80;
+				shift2 |= 0x80;
+			}
+			const shifted = (shift1 & 0x03) !== 0;
+			const ctrl = (shift1 & 0x04) !== 0;
+			const alt = (shift1 & 0x08) !== 0;
+			const caps = (shift1 & 0x40) !== 0;
+			const unshifted = SCANCODE_TO_ASCII[scancode] ?? 0;
+			let ascii = 0;
+			if (alt) {
+				ascii = 0;
+			} else if (ctrl) {
+				if (unshifted >= 0x61 && unshifted <= 0x7A) {
+					ascii = unshifted - 0x60;
+				} else if (scancode === 0x1C) {
+					ascii = 0x0A;
+				} else if (scancode === 0x0E) {
+					ascii = 0x7F;
+				} else if (scancode === 0x1A) {
+					ascii = 0x1B;
+				} else if (scancode === 0x2B) {
+					ascii = 0x1C;
+				} else if (scancode === 0x1B) {
+					ascii = 0x1D;
+				}
+			} else {
+				const isLetter = unshifted >= 0x61 && unshifted <= 0x7A;
+				const useShift = isLetter ? (shifted !== caps) : shifted;
+				ascii = useShift ? (SCANCODE_TO_ASCII_SHIFTED[scancode] ?? unshifted) : unshifted;
+			}
 			this.enqueueBiosKey(scancode, ascii);
 		}
 		this.memory.write8(BDA_KBD_SHIFT1, shift1);
+		this.memory.write8(BDA_KBD_SHIFT2, shift2);
 		this.memory.out8(0x20, 0x20); // EOI
 	}
 
@@ -661,7 +788,7 @@ export class PcBios {
 			const byteOff = lba * 512;
 			const byteLen = count * 512;
 
-			if (byteOff + byteLen > disk.data.length) {
+			if (byteOff + byteLen > disk.sizeBytes) {
 				this.lastDiskStatus = 0x04;
 				cpu.ah = 0x04;
 				cpu.al = 0;
@@ -670,20 +797,23 @@ export class PcBios {
 			}
 
 			if (ah === 0x02) { // Read sectors -> ES:BX
+				const sectors = disk.blockDevice.readSectors(lba, count);
 				for (let i = 0; i < byteLen; i++) {
-					this.memory.writeSeg8(cpu.es, (cpu.bx + i) & 0xFFFF, disk.data[byteOff + i]);
+					this.memory.writeSeg8(cpu.es, (cpu.bx + i) & 0xFFFF, sectors[i] ?? 0);
 				}
 			} else if (ah === 0x03) { // Write sectors <- ES:BX
-				if (disk.readOnly) {
+				if (disk.readOnly || !disk.blockDevice.writeSectors) {
 					this.lastDiskStatus = 0x03; // Write protected
 					cpu.ah = 0x03;
 					cpu.al = 0;
 					cpu.setInterruptCarry(true);
 					return;
 				}
+				const buf = new Uint8Array(byteLen);
 				for (let i = 0; i < byteLen; i++) {
-					disk.data[byteOff + i] = this.memory.readSeg8(cpu.es, (cpu.bx + i) & 0xFFFF);
+					buf[i] = this.memory.readSeg8(cpu.es, (cpu.bx + i) & 0xFFFF);
 				}
+				disk.blockDevice.writeSectors(lba, buf);
 			}
 			// ah === 0x04 verify succeeds if within image bounds
 			this.lastDiskStatus = 0;
@@ -701,7 +831,11 @@ export class PcBios {
 			cpu.ch = maxCyl & 0xFF;
 			cpu.cl = (g.sectorsPerTrack & 0x3F) | ((maxCyl >> 2) & 0xC0);
 			cpu.dh = Math.max(0, g.heads - 1);
-			cpu.dl = drive < 0x80 ? 1 : 1;
+			let driveCount = 0;
+			for (const d of this.disks.keys()) {
+				if ((drive < 0x80 && d < 0x80) || (drive >= 0x80 && d >= 0x80)) driveCount++;
+			}
+			cpu.dl = Math.max(1, driveCount);
 			this.lastDiskStatus = 0;
 			cpu.setInterruptCarry(false);
 			return;
@@ -711,11 +845,109 @@ export class PcBios {
 			if (drive < 0x80) {
 				cpu.ah = 0x02; // Floppy with change-line support
 			} else {
-				const totalSectors = Math.floor(disk.data.length / 512);
+				const totalSectors = Math.floor(disk.sizeBytes / 512);
 				cpu.ah = 0x03; // Fixed disk
 				cpu.cx = (totalSectors >>> 16) & 0xFFFF;
 				cpu.dx = totalSectors & 0xFFFF;
 			}
+			cpu.setInterruptCarry(false);
+			return;
+		}
+
+		// INT 13h LBA Extensions (HDD 0x80+)
+		if (drive >= 0x80 && ah === 0x41) { // Check Extensions Present
+			if (cpu.bx !== 0x55AA) {
+				this.lastDiskStatus = 0x01;
+				cpu.ah = 0x01;
+				cpu.setInterruptCarry(true);
+				return;
+			}
+			cpu.bx = 0xAA55;
+			cpu.ah = 0x21; // EDD 1.1 / 2.1
+			cpu.cx = 0x0001; // Fixed disk access subset (AH=42h-44h, 47h, 48h)
+			this.lastDiskStatus = 0;
+			cpu.setInterruptCarry(false);
+			return;
+		}
+
+		if (drive >= 0x80 && (ah === 0x42 || ah === 0x43)) { // Extended Read / Write via DAP at DS:SI
+			const dapSize = this.memory.readSeg8(cpu.ds, cpu.si);
+			if (dapSize < 16) {
+				this.lastDiskStatus = 0x01;
+				cpu.ah = 0x01;
+				cpu.setInterruptCarry(true);
+				return;
+			}
+			const count = this.memory.readSeg16(cpu.ds, (cpu.si + 2) & 0xFFFF);
+			const bufOff = this.memory.readSeg16(cpu.ds, (cpu.si + 4) & 0xFFFF);
+			const bufSeg = this.memory.readSeg16(cpu.ds, (cpu.si + 6) & 0xFFFF);
+			const lbaLo =
+				(this.memory.readSeg16(cpu.ds, (cpu.si + 8) & 0xFFFF) |
+					(this.memory.readSeg16(cpu.ds, (cpu.si + 10) & 0xFFFF) << 16)) >>> 0;
+			const lbaHi =
+				(this.memory.readSeg16(cpu.ds, (cpu.si + 12) & 0xFFFF) |
+					(this.memory.readSeg16(cpu.ds, (cpu.si + 14) & 0xFFFF) << 16)) >>> 0;
+			const lba = lbaLo + lbaHi * 0x100000000;
+			const totalSectors = Math.floor(disk.sizeBytes / 512);
+
+			if (lba < 0 || lba + count > totalSectors) {
+				this.lastDiskStatus = 0x04;
+				cpu.ah = 0x04;
+				cpu.setInterruptCarry(true);
+				return;
+			}
+
+			const physBase = ((bufSeg << 4) + bufOff) >>> 0;
+			const byteLen = count * 512;
+
+			if (ah === 0x42) {
+				const sectors = disk.blockDevice.readSectors(lba, count);
+				for (let i = 0; i < byteLen; i++) {
+					this.memory.writePhys8((physBase + i) >>> 0, sectors[i] ?? 0);
+				}
+			} else {
+				if (disk.readOnly || !disk.blockDevice.writeSectors) {
+					this.lastDiskStatus = 0x03;
+					cpu.ah = 0x03;
+					cpu.setInterruptCarry(true);
+					return;
+				}
+				const buf = new Uint8Array(byteLen);
+				for (let i = 0; i < byteLen; i++) {
+					buf[i] = this.memory.readPhys8((physBase + i) >>> 0);
+				}
+				disk.blockDevice.writeSectors(lba, buf);
+			}
+
+			this.lastDiskStatus = 0;
+			cpu.ah = 0;
+			cpu.setInterruptCarry(false);
+			return;
+		}
+
+		if (drive >= 0x80 && ah === 0x48) { // Get Extended Drive Parameters -> DS:SI
+			const bufSize = this.memory.readSeg16(cpu.ds, cpu.si);
+			if (bufSize < 0x1A) {
+				this.lastDiskStatus = 0x01;
+				cpu.ah = 0x01;
+				cpu.setInterruptCarry(true);
+				return;
+			}
+			const g = disk.geometry;
+			const totalSectors = Math.floor(disk.sizeBytes / 512);
+			const totalLo = totalSectors >>> 0;
+			const totalHi = Math.floor(totalSectors / 0x100000000) >>> 0;
+			const base = this.memory.physAddr(cpu.ds, cpu.si);
+			this.memory.writePhys16(base + 0, 0x001A);
+			this.memory.writePhys16(base + 2, 0x0002); // CHS geometry valid
+			this.memory.writePhys32(base + 4, g.cylinders >>> 0);
+			this.memory.writePhys32(base + 8, g.heads >>> 0);
+			this.memory.writePhys32(base + 12, g.sectorsPerTrack >>> 0);
+			this.memory.writePhys32(base + 16, totalLo);
+			this.memory.writePhys32(base + 20, totalHi);
+			this.memory.writePhys16(base + 24, 512);
+			this.lastDiskStatus = 0;
+			cpu.ah = 0;
 			cpu.setInterruptCarry(false);
 			return;
 		}
@@ -727,9 +959,65 @@ export class PcBios {
 
 	// INT 15h: System services
 	private handleInt15(cpu: Cpu16): void {
+		const ax = cpu.ax;
 		const ah = cpu.ah;
-		if (ah === 0x88) { // Extended memory size in KB
-			cpu.ax = 0;
+
+		if (ah === 0x88) { // Extended memory size in KiB above 1 MiB (capped at 0xFC00)
+			const extKb = Math.max(0, Math.floor((this.memory.ramSize - 0x100000) / 1024));
+			cpu.ax = Math.min(0xFC00, extKb);
+			cpu.setInterruptCarry(false);
+			return;
+		}
+		if (ax === 0xE801) { // Get memory size for >64M configurations
+			const totalExtKb = Math.max(0, Math.floor((this.memory.ramSize - 0x100000) / 1024));
+			const mem1to16Kb = Math.min(15 * 1024, totalExtKb);
+			const above16Bytes = Math.max(0, this.memory.ramSize - 16 * 1024 * 1024);
+			const blocks64k = Math.min(0xFFFF, Math.floor(above16Bytes / 65536));
+			cpu.ax = mem1to16Kb;
+			cpu.bx = blocks64k;
+			cpu.cx = mem1to16Kb;
+			cpu.dx = blocks64k;
+			cpu.setInterruptCarry(false);
+			return;
+		}
+		if (ax === 0xE820) { // Query System Address Map (SMAP)
+			const SMAP = 0x534D4150;
+			if (cpu.edx !== SMAP || cpu.ecx < 20) {
+				cpu.ah = 0x86;
+				cpu.setInterruptCarry(true);
+				return;
+			}
+			const entries: Array<{ base: number; length: number; type: number }> = [
+				{ base: 0x00000000, length: 0x000A0000, type: 1 }, // 0..640 KiB usable
+				{ base: 0x000A0000, length: 0x00060000, type: 2 }, // 640 KiB..1 MiB reserved
+			];
+			if (this.memory.ramSize > 0x100000) {
+				entries.push({
+					base: 0x00100000,
+					length: this.memory.ramSize - 0x100000,
+					type: 1, // 1 MiB..ramSize usable
+				});
+			}
+			const idx = cpu.ebx >>> 0;
+			if (idx >= entries.length) {
+				cpu.setInterruptCarry(true);
+				return;
+			}
+			const entry = entries[idx];
+			const dst = this.memory.physAddr(cpu.es, cpu.di);
+			const baseLo = entry.base >>> 0;
+			const baseHi = Math.floor(entry.base / 0x100000000) >>> 0;
+			const lenLo = entry.length >>> 0;
+			const lenHi = Math.floor(entry.length / 0x100000000) >>> 0;
+			this.memory.writePhys32(dst + 0, baseLo);
+			this.memory.writePhys32(dst + 4, baseHi);
+			this.memory.writePhys32(dst + 8, lenLo);
+			this.memory.writePhys32(dst + 12, lenHi);
+			this.memory.writePhys32(dst + 16, entry.type >>> 0);
+
+			cpu.eax = SMAP;
+			cpu.ecx = 20;
+			cpu.ebx = idx + 1 < entries.length ? idx + 1 : 0;
 			cpu.setInterruptCarry(false);
 			return;
 		}
@@ -755,8 +1043,9 @@ export class PcBios {
 		if (ah === 0x00 || ah === 0x10) {
 			const key = this.popBiosKey();
 			if (key === null) {
-				// Rewind IP back to 0xFE 0x38 <id> and halt until a key is injected.
+				// Rewind IP back to 0xFE 0x38 <id>, enable interrupts so IRQ 1 (INT 09h) can deliver keys, and halt.
 				cpu.ip = (cpu.ip - 3) & 0xFFFF;
+				cpu.flags |= 0x0200;
 				cpu.halted = true;
 				return;
 			}

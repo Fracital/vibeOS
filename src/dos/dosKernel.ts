@@ -897,6 +897,10 @@ export class DosKernel {
 	}
 
 	private handleInt2F(cpu: Cpu16): void {
+		// Delegate XMS (4300h/4310h) and DPMI (1687h) to DosExtenders when attached.
+		if (this.bios.dosExtenders && this.bios.dosExtenders.handleInt2F(cpu)) {
+			return;
+		}
 		// Multiplex interrupt: XMS (4300h), DPMI (1687h), Windows enhanced mode (1600h)
 		if (cpu.ax === 0x1600) {
 			cpu.al = 0x00; // Neither Windows 386 nor Win 3.x enhanced mode active

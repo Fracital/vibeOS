@@ -35,19 +35,23 @@ export interface VibeDosSharedBuffers {
 	videoBuffer: ArrayBuffer | SharedArrayBuffer;
 }
 
-export function createVibeDosBuffers(preferShared = true): VibeDosSharedBuffers {
+export function createVibeDosBuffers(preferShared = true, memoryMb?: number): VibeDosSharedBuffers {
+	const ramBytes =
+		memoryMb !== undefined && Number.isFinite(memoryMb) && memoryMb >= 1
+			? Math.max(TOTAL_RAM_SIZE, Math.min(256, Math.floor(memoryMb)) * 1024 * 1024)
+			: TOTAL_RAM_SIZE;
 	const useShared = preferShared && typeof SharedArrayBuffer !== 'undefined';
 	if (useShared) {
 		return {
 			isShared: true,
-			ramBuffer: new SharedArrayBuffer(TOTAL_RAM_SIZE),
+			ramBuffer: new SharedArrayBuffer(ramBytes),
 			controlBuffer: new SharedArrayBuffer(SHARED_CONTROL_BYTES),
 			videoBuffer: new SharedArrayBuffer(MAX_VIDEO_RGBA_BYTES),
 		};
 	}
 	return {
 		isShared: false,
-		ramBuffer: new ArrayBuffer(TOTAL_RAM_SIZE),
+		ramBuffer: new ArrayBuffer(ramBytes),
 		controlBuffer: new ArrayBuffer(SHARED_CONTROL_BYTES),
 		videoBuffer: new ArrayBuffer(MAX_VIDEO_RGBA_BYTES),
 	};

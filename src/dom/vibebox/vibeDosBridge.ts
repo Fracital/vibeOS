@@ -1,6 +1,25 @@
 // vibeDOS 16-bit x86 real-mode emulator bridge for vibeBox.
-// Runs VibeDosMachine directly in-process with a 60 FPS canvas blit loop, keyboard/mouse input, and live CPU telemetry.
+// Runs VibeDosMachine off the main UI thread in a dedicated Web Worker over SharedArrayBuffer + Atomics,
+// with automatic transferable ImageData and in-process main-thread fallbacks.
 import { VibeDosMachine } from '../../dos/vibeDos';
+import {
+	CTRL_KEY_HEAD,
+	CTRL_KEY_RING_BASE,
+	CTRL_KEY_RING_MASK,
+	CTRL_KEY_TAIL,
+	SharedControlBridge,
+	createVibeDosBuffers,
+} from '../../dos/worker';
+import {
+	CTRL_CPU_SYS_MICROS,
+	CTRL_CPU_USER_MICROS,
+	CTRL_INSN_HI,
+	CTRL_INSN_LO,
+	KEY_RING_HARDWARE_FLAG,
+	type VibeDosCpuRegs,
+	type VibeDosWorkerHostMessage,
+	type VibeDosWorkerOutMessage,
+} from '../../dos/vibeDosWorkerEntry';
 import { assetUrl } from '../types';
 import { stompFetch } from '../browser';
 import { vibeBoxStore } from './model';
@@ -13,7 +32,18 @@ import {
 	type HostProcessTelemetry,
 } from '../hostProcessRegistry';
 
-const CYCLES_PER_FRAME = 25_000;
+const CYCLES_PER_FRAME = 150_000;
+const IN_PROCESS_CHUNK_CYCLES = 25_000;
+const IN_PROCESS_BUDGET_MS = 10;
+
+const MODIFIER_CODES = new Set([
+	'ShiftLeft',
+	'ShiftRight',
+	'ControlLeft',
+	'ControlRight',
+	'AltLeft',
+	'AltRight',
+]);
 
 // DOM KeyboardEvent.code -> PC AT Set-1 make scancode
 const DOM_CODE_TO_SCANCODE: Readonly<Record<string, number>> = {
@@ -102,6 +132,18 @@ const DOM_CODE_TO_SCANCODE: Readonly<Record<string, number>> = {
 	PageDown: 0x51,
 	Insert: 0x52,
 	Delete: 0x53,
+	Numpad0: 0x52,
+	Numpad1: 0x4f,
+	Numpad2: 0x50,
+	Numpad3: 0x51,
+	Numpad4: 0x4b,
+	Numpad5: 0x4c,
+	Numpad6: 0x4d,
+	Numpad7: 0x47,
+	Numpad8: 0x48,
+	Numpad9: 0x49,
+	NumpadDecimal: 0x53,
+	NumpadDivide: 0x35,
 	F11: 0x57,
 	F12: 0x58,
 };
@@ -271,6 +313,18 @@ export class VibeDosSession implements VmSession {
 	private screenContainer: HTMLElement | null = null;
 	private callbacks: VmSessionCallbacks = {};
 	private machine: VibeDosMachine | null = null;
+	private worker: Worker | null = null;
+	private sharedBridge: SharedControlBridge | null = null;
+	private workerBooted = false;
+	private lastFrameSeq = 0;
+	private pendingWorkerFrame: {
+		width: number;
+		height: number;
+		imageData?: ImageData;
+		rgba?: Uint8ClampedArray;
+	} | null = null;
+	private regsRequestId = 0;
+	private pendingRegsRequests = new Map<number, (regs: VibeDosCpuRegs | null) => void>();
 	private canvas: HTMLCanvasElement | null = null;
 	private ctx: CanvasRenderingContext2D | null = null;
 	private imageData: ImageData | null = null;
@@ -306,10 +360,13 @@ export class VibeDosSession implements VmSession {
 
 	private onKeyDownBound: ((e: KeyboardEvent) => void) | null = null;
 	private onKeyUpBound: ((e: KeyboardEvent) => void) | null = null;
+	private onBlurBound: (() => void) | null = null;
 	private onPointerMoveBound: ((e: PointerEvent) => void) | null = null;
 	private onPointerDownBound: ((e: PointerEvent) => void) | null = null;
 	private onPointerUpBound: ((e: PointerEvent) => void) | null = null;
 	private onContextMenuBound: ((e: MouseEvent) => void) | null = null;
+	private heldModifiers = new Set<string>();
+	private syntheticModifiers = new Set<string>();
 
 	constructor(config: VmConfig, processMeta?: VmProcessMeta) {
 		this.vmId = config.id;
@@ -327,7 +384,43 @@ export class VibeDosSession implements VmSession {
 	}
 
 	getInstructionCounter(): number {
+		if (this.sharedBridge?.isShared) {
+			this.syncSharedTelemetry();
+		}
 		return this.instructionCount;
+	}
+
+	async getRegs(): Promise<VibeDosCpuRegs | null> {
+		if (this.worker) {
+			const requestId = ++this.regsRequestId;
+			return await new Promise<VibeDosCpuRegs | null>((resolve) => {
+				this.pendingRegsRequests.set(requestId, resolve);
+				this.postToWorker({ type: 'get-regs', requestId });
+			});
+		}
+		const cpu = this.machine?.cpu;
+		if (!cpu) return null;
+		return {
+			ax: cpu.ax,
+			bx: cpu.bx,
+			cx: cpu.cx,
+			dx: cpu.dx,
+			si: cpu.si,
+			di: cpu.di,
+			bp: cpu.bp,
+			sp: cpu.sp,
+			cs: cpu.cs,
+			ds: cpu.ds,
+			es: cpu.es,
+			ss: cpu.ss,
+			ip: cpu.ip,
+			flags: cpu.flags,
+			halted: cpu.halted,
+			terminated: cpu.terminated,
+			exitCode: cpu.exitCode,
+			cycles: cpu.cycles,
+			instructionCount: this.instructionCount,
+		};
 	}
 
 	isRunning(): boolean {
@@ -362,6 +455,8 @@ export class VibeDosSession implements VmSession {
 		const sequence = ++this.generation;
 
 		this.stopLoop();
+		this.terminateWorker();
+		this.machine = null;
 		this.teardownCanvas();
 		this.loadAbort?.abort();
 		const abort = new AbortController();
@@ -415,7 +510,7 @@ export class VibeDosSession implements VmSession {
 			this.bootDrive = bootDrive;
 
 			this.mountCanvas(screenContainer);
-			this.bootMachine();
+			this.bootBackend(sequence);
 
 			this.startedAt = Date.now();
 			this.running = true;
@@ -445,8 +540,192 @@ export class VibeDosSession implements VmSession {
 		}
 	}
 
-	private bootMachine(): void {
-		const machine = new VibeDosMachine();
+	private hasBackend(): boolean {
+		return this.worker !== null || this.machine !== null;
+	}
+
+	private postToWorker(msg: VibeDosWorkerHostMessage): void {
+		if (!this.worker) return;
+		this.worker.postMessage(msg);
+	}
+
+	private terminateWorker(): void {
+		for (const resolve of this.pendingRegsRequests.values()) {
+			resolve(null);
+		}
+		this.pendingRegsRequests.clear();
+
+		if (this.worker) {
+			try {
+				this.worker.postMessage({ type: 'stop' } satisfies VibeDosWorkerHostMessage);
+			} catch {
+				// Ignore postMessage errors during worker teardown.
+			}
+			this.worker.terminate();
+			this.worker = null;
+		}
+		this.sharedBridge = null;
+		this.workerBooted = false;
+		this.lastFrameSeq = 0;
+		this.pendingWorkerFrame = null;
+	}
+
+	private bootBackend(sequence: number): void {
+		this.terminateWorker();
+		this.machine = null;
+
+		const bootBytes = this.bootDrive === 0x00 ? this.fdaBytes : this.hdaBytes;
+		if (!bootBytes) {
+			throw new Error('Selected boot disk is missing.');
+		}
+		if (bootBytes.length < 512 || bootBytes[510] !== 0x55 || bootBytes[511] !== 0xaa) {
+			throw new Error('Disk image does not contain a valid 0x55AA boot sector.');
+		}
+
+		if (typeof Worker !== 'undefined') {
+			try {
+				this.bootWorker(bootBytes, sequence);
+				return;
+			} catch {
+				// Fall back cleanly to in-process VibeDosMachine if Worker creation fails.
+				this.terminateWorker();
+			}
+		}
+
+		this.bootMachineInProcess();
+	}
+
+	private bootWorker(bootBytes: Uint8Array, sequence: number): void {
+		// Keep new URL(...) inline inside new Worker(...) so Vite bundles vibeDosWorkerEntry.ts as JS.
+		const worker = new Worker(new URL('../../dos/vibeDosWorkerEntry.ts', import.meta.url), {
+			type: 'module',
+		});
+
+		const useShared = typeof SharedArrayBuffer !== 'undefined';
+		const memoryMb = Math.max(16, Math.min(256, this.config.memoryMb || (this.hdaBytes ? 64 : 16)));
+		const buffers = useShared ? createVibeDosBuffers(true, memoryMb) : null;
+		const sharedBridge =
+			buffers && buffers.isShared
+				? new SharedControlBridge(buffers.controlBuffer, buffers.videoBuffer)
+				: null;
+
+		this.worker = worker;
+		this.sharedBridge = sharedBridge;
+		this.workerBooted = false;
+		this.lastFrameSeq = 0;
+		this.pendingWorkerFrame = null;
+		this.instructionCount = 0;
+
+		if (this.fdaBytes) {
+			this.diskReads++;
+			this.callbacks.onDiskActivity?.('fd', 'read');
+		}
+		if (this.hdaBytes) {
+			this.diskReads++;
+			this.callbacks.onDiskActivity?.('hd', 'read');
+		}
+
+		worker.onmessage = (event: MessageEvent<VibeDosWorkerOutMessage>): void => {
+			if (this.destroyed || sequence !== this.generation || this.worker !== worker) return;
+			this.handleWorkerMessage(event.data);
+		};
+
+		worker.onerror = (event: ErrorEvent): void => {
+			if (this.destroyed || sequence !== this.generation || this.worker !== worker) return;
+			event.preventDefault();
+			if (!this.workerBooted) {
+				// Worker failed to initialize; fall back to in-process execution transparently.
+				this.terminateWorker();
+				try {
+					this.bootMachineInProcess();
+				} catch (error) {
+					const msg = error instanceof Error ? error.message : String(error);
+					this.callbacks.onError?.(msg);
+				}
+				return;
+			}
+			this.callbacks.onError?.(event.message || 'vibeDOS worker encountered an error.');
+		};
+
+		const bootMsg: VibeDosWorkerHostMessage = {
+			type: 'boot',
+			diskBytes: bootBytes,
+			bootDrive: this.bootDrive,
+			fdaBytes: this.fdaBytes,
+			hdaBytes: this.hdaBytes,
+			memoryBuffer: buffers?.isShared ? buffers.ramBuffer : undefined,
+			controlBuffer: buffers?.isShared ? buffers.controlBuffer : undefined,
+			fbBuffer: buffers?.isShared ? buffers.videoBuffer : undefined,
+		};
+		worker.postMessage(bootMsg);
+	}
+
+	private handleWorkerMessage(msg: VibeDosWorkerOutMessage): void {
+		if (!msg || typeof msg !== 'object') return;
+
+		switch (msg.type) {
+			case 'booted': {
+				this.workerBooted = true;
+				if (this.sharedBridge?.isShared) {
+					const meta = this.sharedBridge.readFrameMeta();
+					if (meta.width > 0 && meta.height > 0) {
+						this.blitSharedFrame(meta.width, meta.height);
+						this.lastFrameSeq = meta.seq;
+					}
+				}
+				return;
+			}
+
+			case 'frame': {
+				if ('instructionCount' in msg && typeof msg.instructionCount === 'number') {
+					this.instructionCount = msg.instructionCount;
+					this.cpuUserMicros = msg.userMicros;
+					this.cpuSystemMicros = msg.sysMicros;
+				}
+				if (msg.width > 0 && msg.height > 0 && ('imageData' in msg || msg.rgba)) {
+					this.pendingWorkerFrame = {
+						width: msg.width,
+						height: msg.height,
+						imageData: 'imageData' in msg ? msg.imageData : undefined,
+						rgba: msg.rgba,
+					};
+					if (this.running && !this.paused && this.visible) {
+						this.blitPendingWorkerFrame();
+					}
+				}
+				return;
+			}
+
+			case 'regs': {
+				if (msg.requestId !== undefined) {
+					const resolve = this.pendingRegsRequests.get(msg.requestId);
+					if (resolve) {
+						this.pendingRegsRequests.delete(msg.requestId);
+						resolve(msg.regs);
+					}
+				}
+				return;
+			}
+
+			case 'terminated': {
+				this.instructionCount = msg.instructionCount;
+				this.running = false;
+				this.paused = false;
+				vibeBoxStore.setState(this.vmId, 'powered-off');
+				this.callbacks.onStopped?.();
+				return;
+			}
+
+			case 'error': {
+				this.callbacks.onError?.(msg.message);
+				return;
+			}
+		}
+	}
+
+	private bootMachineInProcess(): void {
+		const memoryMb = Math.max(16, Math.min(256, this.config.memoryMb || (this.hdaBytes ? 64 : 16)));
+		const machine = new VibeDosMachine({ memoryMb });
 		if (this.fdaBytes) {
 			machine.attachDiskImage(0x00, this.fdaBytes, false);
 			this.diskReads++;
@@ -470,6 +749,82 @@ export class VibeDosSession implements VmSession {
 		this.machine = machine;
 		this.instructionCount = 0;
 		this.blitVideoFrame();
+	}
+
+	private pushHardwareScancode(scancode: number, wake = true): void {
+		const code = scancode & 0xff;
+		if (this.worker) {
+			if (this.sharedBridge?.isShared) {
+				const ctrl = this.sharedBridge.ctrl;
+				const head = Atomics.load(ctrl, CTRL_KEY_HEAD);
+				const tail = Atomics.load(ctrl, CTRL_KEY_TAIL);
+				const nextTail = (tail + 1) & CTRL_KEY_RING_MASK;
+				if (nextTail !== head) {
+					Atomics.store(ctrl, CTRL_KEY_RING_BASE + tail, KEY_RING_HARDWARE_FLAG | (code << 8));
+					Atomics.store(ctrl, CTRL_KEY_TAIL, nextTail);
+					if (wake) this.postToWorker({ type: 'wake' });
+					return;
+				}
+			}
+			this.postToWorker({ type: 'key', scancode: code, hardware: true });
+			return;
+		}
+		if (this.machine) {
+			this.machine.injectHardwareScancode(code);
+			if (wake && this.running && !this.paused && (code & 0x80) === 0) {
+				const res = this.machine.stepFrame(4_000);
+				this.instructionCount += res.executed;
+				if (this.visible) this.blitVideoFrame();
+			}
+		}
+	}
+
+	private pushBiosKey(scancode: number, ascii: number, wake = true): void {
+		const code = scancode & 0xff;
+		const ch = ascii & 0xff;
+		if (this.worker) {
+			if (this.sharedBridge?.isShared && this.sharedBridge.pushKey(code, ch)) {
+				if (wake) this.postToWorker({ type: 'wake' });
+				return;
+			}
+			this.postToWorker({ type: 'key', scancode: code, ascii: ch, hardware: false });
+			return;
+		}
+		if (this.machine) {
+			this.machine.injectKey(code, ch);
+			if (wake && this.running && !this.paused) {
+				const res = this.machine.stepFrame(4_000);
+				this.instructionCount += res.executed;
+				if (this.visible) this.blitVideoFrame();
+			}
+		}
+	}
+
+	sendMouse(x: number, y: number, buttons: number): void {
+		this.pushMouse(x, y, buttons);
+	}
+
+	private pushMouse(x: number, y: number, buttons: number): void {
+		if (this.worker) {
+			if (this.sharedBridge?.isShared) {
+				this.sharedBridge.setMouse(x, y, buttons);
+				this.postToWorker({ type: 'wake' });
+				return;
+			}
+			this.postToWorker({ type: 'mouse', x, y, buttons });
+			return;
+		}
+		this.machine?.setMouseState(x, y, buttons);
+	}
+
+	private syncSharedTelemetry(): void {
+		if (!this.sharedBridge?.isShared) return;
+		const ctrl = this.sharedBridge.ctrl;
+		const lo = Atomics.load(ctrl, CTRL_INSN_LO) >>> 0;
+		const hi = Atomics.load(ctrl, CTRL_INSN_HI) >>> 0;
+		this.instructionCount = hi * 0x100000000 + lo;
+		this.cpuUserMicros = Atomics.load(ctrl, CTRL_CPU_USER_MICROS) >>> 0;
+		this.cpuSystemMicros = Atomics.load(ctrl, CTRL_CPU_SYS_MICROS) >>> 0;
 	}
 
 	private mountCanvas(container: HTMLElement): void {
@@ -531,7 +886,7 @@ export class VibeDosSession implements VmSession {
 
 	private attachInputListeners(canvas: HTMLCanvasElement): void {
 		const isInputActive = (): boolean => {
-			if (!this.running || this.paused || this.destroyed || !this.machine) return false;
+			if (!this.running || this.paused || this.destroyed || !this.hasBackend()) return false;
 			if (!this.keyboardEnabled) return false;
 			const active = document.activeElement;
 			if (!active) return this.focused;
@@ -541,27 +896,105 @@ export class VibeDosSession implements VmSession {
 			return this.focused;
 		};
 
+		const syncModifierGroup = (
+			active: boolean,
+			leftCode: string,
+			rightCode: string,
+			leftScan: number,
+			rightScan: number
+		): void => {
+			const leftHeld = this.heldModifiers.has(leftCode);
+			const rightHeld = this.heldModifiers.has(rightCode);
+			if (active) {
+				if (!leftHeld && !rightHeld) {
+					this.heldModifiers.add(leftCode);
+					this.syntheticModifiers.add(leftCode);
+					this.pushHardwareScancode(leftScan, false);
+				}
+			} else {
+				if (leftHeld) {
+					this.heldModifiers.delete(leftCode);
+					this.syntheticModifiers.delete(leftCode);
+					this.pushHardwareScancode(leftScan | 0x80, false);
+				}
+				if (rightHeld) {
+					this.heldModifiers.delete(rightCode);
+					this.syntheticModifiers.delete(rightCode);
+					this.pushHardwareScancode(rightScan | 0x80, false);
+				}
+			}
+		};
+
+		const releaseSyntheticModifiers = (event?: KeyboardEvent): void => {
+			for (const code of Array.from(this.syntheticModifiers)) {
+				const stillDown =
+					event &&
+					(((code === 'ShiftLeft' || code === 'ShiftRight') && event.shiftKey) ||
+						((code === 'ControlLeft' || code === 'ControlRight') && event.ctrlKey) ||
+						((code === 'AltLeft' || code === 'AltRight') && event.altKey));
+				if (stillDown) continue;
+				const scan = DOM_CODE_TO_SCANCODE[code];
+				this.syntheticModifiers.delete(code);
+				this.heldModifiers.delete(code);
+				if (scan !== undefined) this.pushHardwareScancode(scan | 0x80, false);
+			}
+		};
+
+		const releaseAllModifiers = (): void => {
+			for (const code of Array.from(this.heldModifiers)) {
+				const scan = DOM_CODE_TO_SCANCODE[code];
+				if (scan !== undefined) this.pushHardwareScancode(scan | 0x80, false);
+			}
+			this.heldModifiers.clear();
+			this.syntheticModifiers.clear();
+		};
+
 		const onKeyDown = (event: KeyboardEvent): void => {
-			if (!isInputActive() || !this.machine) return;
-			// Let QEMU / desktop Ctrl+Alt+* shortcuts pass through.
-			if (event.ctrlKey && event.altKey) return;
+			if (!isInputActive()) return;
+			// Let QEMU / desktop Ctrl+Alt+* and OS Meta shortcuts pass through.
+			if (event.metaKey || (event.ctrlKey && event.altKey)) return;
 			const scancode = DOM_CODE_TO_SCANCODE[event.code];
 			if (scancode === undefined) return;
 			event.preventDefault();
-			this.machine.injectHardwareScancode(scancode);
+
+			if (MODIFIER_CODES.has(event.code)) {
+				if (event.repeat) return;
+				this.syntheticModifiers.delete(event.code);
+				this.heldModifiers.add(event.code);
+				this.pushHardwareScancode(scancode, false);
+				return;
+			}
+
+			syncModifierGroup(event.shiftKey, 'ShiftLeft', 'ShiftRight', 0x2a, 0x36);
+			syncModifierGroup(event.ctrlKey, 'ControlLeft', 'ControlRight', 0x1d, 0x1d);
+			syncModifierGroup(event.altKey, 'AltLeft', 'AltRight', 0x38, 0x38);
+			this.pushHardwareScancode(scancode, true);
 		};
 
 		const onKeyUp = (event: KeyboardEvent): void => {
-			if (!isInputActive() || !this.machine) return;
-			if (event.ctrlKey && event.altKey) return;
+			if (!isInputActive()) return;
+			if (event.metaKey || (event.ctrlKey && event.altKey)) return;
 			const scancode = DOM_CODE_TO_SCANCODE[event.code];
 			if (scancode === undefined) return;
 			event.preventDefault();
-			this.machine.injectHardwareScancode(scancode | 0x80);
+
+			if (MODIFIER_CODES.has(event.code)) {
+				this.heldModifiers.delete(event.code);
+				this.syntheticModifiers.delete(event.code);
+				this.pushHardwareScancode(scancode | 0x80, false);
+				return;
+			}
+
+			this.pushHardwareScancode(scancode | 0x80, false);
+			releaseSyntheticModifiers(event);
+		};
+
+		const onBlur = (): void => {
+			releaseAllModifiers();
 		};
 
 		const forwardMouse = (event: PointerEvent): void => {
-			if (!this.running || this.paused || this.destroyed || !this.machine || !this.mouseEnabled) return;
+			if (!this.running || this.paused || this.destroyed || !this.hasBackend() || !this.mouseEnabled) return;
 			const rect = canvas.getBoundingClientRect();
 			if (rect.width <= 0 || rect.height <= 0) return;
 			const nx = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
@@ -569,7 +1002,7 @@ export class VibeDosSession implements VmSession {
 			const gx = Math.round(nx * Math.max(1, this.nativeWidth - 1));
 			const gy = Math.round(ny * Math.max(1, this.nativeHeight - 1));
 			const buttons = event.buttons & 0x07;
-			this.machine.injectMouse(gx, gy, buttons);
+			this.pushMouse(gx, gy, buttons);
 		};
 
 		const onPointerDown = (event: PointerEvent): void => {
@@ -583,6 +1016,7 @@ export class VibeDosSession implements VmSession {
 
 		this.onKeyDownBound = onKeyDown;
 		this.onKeyUpBound = onKeyUp;
+		this.onBlurBound = onBlur;
 		this.onPointerMoveBound = forwardMouse;
 		this.onPointerDownBound = onPointerDown;
 		this.onPointerUpBound = forwardMouse;
@@ -590,6 +1024,7 @@ export class VibeDosSession implements VmSession {
 
 		window.addEventListener('keydown', onKeyDown);
 		window.addEventListener('keyup', onKeyUp);
+		window.addEventListener('blur', onBlur);
 		canvas.addEventListener('pointermove', forwardMouse);
 		canvas.addEventListener('pointerdown', onPointerDown);
 		canvas.addEventListener('pointerup', forwardMouse);
@@ -597,6 +1032,8 @@ export class VibeDosSession implements VmSession {
 	}
 
 	private detachInputListeners(canvas: HTMLCanvasElement): void {
+		this.heldModifiers.clear();
+		this.syntheticModifiers.clear();
 		if (this.onKeyDownBound) {
 			window.removeEventListener('keydown', this.onKeyDownBound);
 			this.onKeyDownBound = null;
@@ -604,6 +1041,10 @@ export class VibeDosSession implements VmSession {
 		if (this.onKeyUpBound) {
 			window.removeEventListener('keyup', this.onKeyUpBound);
 			this.onKeyUpBound = null;
+		}
+		if (this.onBlurBound) {
+			window.removeEventListener('blur', this.onBlurBound);
+			this.onBlurBound = null;
 		}
 		if (this.onPointerMoveBound) {
 			canvas.removeEventListener('pointermove', this.onPointerMoveBound);
@@ -623,26 +1064,52 @@ export class VibeDosSession implements VmSession {
 		}
 	}
 
-	private blitVideoFrame(): void {
-		if (!this.machine || !this.canvas || !this.ctx) return;
-		const frame = this.machine.getVideoFrame();
-		if (frame.width <= 0 || frame.height <= 0) return;
-
+	private ensureCanvasSize(width: number, height: number): boolean {
+		if (!this.canvas || !this.ctx || width <= 0 || height <= 0) return false;
 		if (
-			frame.width !== this.nativeWidth ||
-			frame.height !== this.nativeHeight ||
+			width !== this.nativeWidth ||
+			height !== this.nativeHeight ||
 			!this.imageData ||
-			this.imageData.width !== frame.width ||
-			this.imageData.height !== frame.height
+			this.imageData.width !== width ||
+			this.imageData.height !== height
 		) {
-			this.nativeWidth = frame.width;
-			this.nativeHeight = frame.height;
-			this.canvas.width = frame.width;
-			this.canvas.height = frame.height;
-			this.imageData = this.ctx.createImageData(frame.width, frame.height);
-			this.callbacks.onScreenSize?.(frame.width, frame.height, true);
+			this.nativeWidth = width;
+			this.nativeHeight = height;
+			this.canvas.width = width;
+			this.canvas.height = height;
+			this.imageData = this.ctx.createImageData(width, height);
+			this.callbacks.onScreenSize?.(width, height, true);
 		}
+		return true;
+	}
 
+	private blitSharedFrame(width: number, height: number): void {
+		if (!this.sharedBridge || !this.ctx || !this.ensureCanvasSize(width, height) || !this.imageData) return;
+		const byteLen = Math.min(width * height * 4, this.imageData.data.length, this.sharedBridge.videoBytes.length);
+		this.imageData.data.set(this.sharedBridge.videoBytes.subarray(0, byteLen));
+		this.ctx.putImageData(this.imageData, 0, 0);
+	}
+
+	private blitPendingWorkerFrame(): void {
+		const pending = this.pendingWorkerFrame;
+		if (!pending || !this.ctx) return;
+		this.pendingWorkerFrame = null;
+		if (!this.ensureCanvasSize(pending.width, pending.height)) return;
+		if (pending.imageData) {
+			this.ctx.putImageData(pending.imageData, 0, 0);
+			return;
+		}
+		if (pending.rgba && this.imageData) {
+			const byteLen = Math.min(pending.rgba.length, this.imageData.data.length);
+			this.imageData.data.set(pending.rgba.subarray(0, byteLen));
+			this.ctx.putImageData(this.imageData, 0, 0);
+		}
+	}
+
+	private blitVideoFrame(): void {
+		if (!this.machine || !this.ctx) return;
+		const frame = this.machine.getVideoFrame();
+		if (!this.ensureCanvasSize(frame.width, frame.height) || !this.imageData) return;
 		this.imageData.data.set(frame.rgba);
 		this.ctx.putImageData(this.imageData, 0, 0);
 	}
@@ -651,10 +1118,39 @@ export class VibeDosSession implements VmSession {
 		this.stopLoop();
 		const tick = (): void => {
 			if (this.destroyed || sequence !== this.generation) return;
+
+			if (this.worker) {
+				if (this.sharedBridge?.isShared) {
+					this.syncSharedTelemetry();
+					if (this.running && !this.paused && this.visible) {
+						const meta = this.sharedBridge.readFrameMeta();
+						if (meta.seq !== this.lastFrameSeq && meta.width > 0 && meta.height > 0) {
+							this.blitSharedFrame(meta.width, meta.height);
+							this.lastFrameSeq = meta.seq;
+						}
+					}
+				} else if (this.running && !this.paused && this.visible && this.pendingWorkerFrame) {
+					this.blitPendingWorkerFrame();
+				}
+				this.rafId = requestAnimationFrame(tick);
+				return;
+			}
+
 			if (this.running && !this.paused && this.machine) {
 				const t0 = performance.now();
-				const res = this.machine.stepFrame(CYCLES_PER_FRAME);
-				this.instructionCount += res.executed;
+				let remaining = CYCLES_PER_FRAME;
+				let executed = 0;
+				let terminated = false;
+				while (remaining > 0) {
+					const stepCycles = Math.min(IN_PROCESS_CHUNK_CYCLES, remaining);
+					const res = this.machine.stepFrame(stepCycles);
+					executed += res.executed;
+					remaining -= stepCycles;
+					terminated = res.terminated;
+					if (terminated || res.halted) break;
+					if (performance.now() - t0 >= IN_PROCESS_BUDGET_MS) break;
+				}
+				this.instructionCount += executed;
 				const tStep = performance.now();
 				if (this.visible) {
 					this.blitVideoFrame();
@@ -666,7 +1162,7 @@ export class VibeDosSession implements VmSession {
 				this.cpuUserMicros += userUs;
 				this.cpuSystemMicros += sysUs;
 
-				if (res.terminated) {
+				if (terminated) {
 					this.running = false;
 					this.paused = false;
 					vibeBoxStore.setState(this.vmId, 'powered-off');
@@ -687,30 +1183,53 @@ export class VibeDosSession implements VmSession {
 	}
 
 	async stop(): Promise<void> {
-		await this.pause();
+		this.stopLoop();
+		this.terminateWorker();
+		this.running = false;
+		this.paused = false;
+		vibeBoxStore.setState(this.vmId, 'powered-off');
 	}
 
 	async pause(): Promise<void> {
-		if (!this.machine || this.paused) return;
+		if (!this.hasBackend() || this.paused) return;
 		this.paused = true;
 		this.running = false;
+		if (this.worker) {
+			this.postToWorker({ type: 'pause' });
+		}
 		vibeBoxStore.setState(this.vmId, 'paused');
 	}
 
 	resume(): void {
-		if (!this.machine || this.destroyed) return;
+		if (!this.hasBackend() || this.destroyed) return;
 		this.paused = false;
 		this.running = true;
+		if (this.worker) {
+			this.postToWorker({ type: 'resume' });
+		}
 		vibeBoxStore.setState(this.vmId, 'running');
 	}
 
 	reset(): void {
 		if (this.destroyed) return;
 		try {
-			this.bootMachine();
+			if (this.worker) {
+				this.lastFrameSeq = 0;
+				this.pendingWorkerFrame = null;
+				this.instructionCount = 0;
+				this.paused = false;
+				this.running = true;
+				this.postToWorker({ type: 'reset' });
+				vibeBoxStore.setState(this.vmId, 'running');
+				return;
+			}
+			this.bootBackend(this.generation);
 			this.paused = false;
 			this.running = true;
 			vibeBoxStore.setState(this.vmId, 'running');
+			if (!this.rafId) {
+				this.startLoop(this.generation);
+			}
 		} catch (error) {
 			const msg = error instanceof Error ? error.message : String(error);
 			this.callbacks.onError?.(msg);
@@ -722,6 +1241,8 @@ export class VibeDosSession implements VmSession {
 	}
 
 	acpiShutdown(): void {
+		this.stopLoop();
+		this.terminateWorker();
 		this.running = false;
 		this.paused = false;
 		vibeBoxStore.setState(this.vmId, 'powered-off');
@@ -737,7 +1258,7 @@ export class VibeDosSession implements VmSession {
 	}
 
 	async sendCtrlAltDel(): Promise<void> {
-		if (!this.machine) return;
+		if (!this.hasBackend()) return;
 		this.reset();
 	}
 
@@ -746,19 +1267,19 @@ export class VibeDosSession implements VmSession {
 	}
 
 	async sendScancodes(codes: number[]): Promise<void> {
-		if (!this.machine || codes.length === 0) return;
+		if (!this.hasBackend() || codes.length === 0) return;
 		for (const code of codes) {
 			if (code === 0xe0 || code === 0xe1) continue;
-			this.machine.injectHardwareScancode(code & 0xff);
+			this.pushHardwareScancode(code & 0xff);
 		}
 	}
 
 	async sendText(text: string): Promise<void> {
-		if (!this.machine || !text) return;
+		if (!this.hasBackend() || !text) return;
 		for (const ch of text) {
 			const ascii = ch === '\n' ? 0x0d : ch.charCodeAt(0) & 0xff;
 			const scancode = CHAR_TO_SCANCODE[ch.toLowerCase()] ?? 0;
-			this.machine.injectKey(scancode, ascii);
+			this.pushBiosKey(scancode, ascii);
 		}
 	}
 
@@ -878,7 +1399,7 @@ export class VibeDosSession implements VmSession {
 			vsizeBytes: rssBytes + 4 * 1024 * 1024,
 			userMicros: this.cpuUserMicros,
 			systemMicros: this.cpuSystemMicros,
-			threadCount: 1,
+			threadCount: this.worker ? 2 : 1,
 		};
 	}
 
@@ -908,6 +1429,7 @@ export class VibeDosSession implements VmSession {
 		this.loadAbort?.abort();
 		this.loadAbort = null;
 		this.stopLoop();
+		this.terminateWorker();
 		this.teardownCanvas();
 		this.machine = null;
 		this.fdaBytes = null;

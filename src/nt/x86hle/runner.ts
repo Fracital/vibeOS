@@ -340,7 +340,7 @@ export class X86HleKernel {
 			cooperativeRunner: (thread) => this.runGuestThreadCooperative(thread),
 		});
 		this.cpu = new X86Cpu(this.mem);
-		this.jit = (options.enableJit ?? false) ? new WasmJitCache(options.jitThreshold ?? 2) : null;
+		this.jit = (options.enableJit ?? true) ? new WasmJitCache(options.jitThreshold ?? 2) : null;
 		this.maxSteps = options.maxSteps ?? 10_000_000;
 		this.callbacks = options.callbacks ?? {};
 
@@ -615,14 +615,19 @@ export class X86HleKernel {
 		}
 		let steps = 0;
 		while (!this.cpu.halted && !this.win32.exited && steps < maxSteps) {
-			steps++;
 			if (this.mem.isHleThunk(this.cpu.eip)) {
+				steps++;
 				await this.win32.dispatch(this.cpu, this.cpu.eip);
 				continue;
 			}
-			if (this.jit && this.jit.tryExecute(this.cpu)) {
-				continue;
+			if (this.jit) {
+				const burst = this.jit.tryExecuteBurst(this.cpu, maxSteps - steps);
+				if (burst > 0) {
+					steps += burst;
+					continue;
+				}
 			}
+			steps++;
 			const res = this.cpu.step();
 			if (res.kind === 'hle') {
 				await this.win32.dispatch(this.cpu, res.thunkAddr);
@@ -656,14 +661,20 @@ export class X86HleKernel {
 			steps < maxInstructions &&
 			this.cpu.instructionCount - startInsns < maxInstructions
 		) {
-			steps++;
 			if (this.mem.isHleThunk(this.cpu.eip)) {
+				steps++;
 				await this.win32.dispatch(this.cpu, this.cpu.eip);
 				continue;
 			}
-			if (this.jit && this.jit.tryExecute(this.cpu)) {
-				continue;
+			if (this.jit) {
+				const remaining = Math.min(maxInstructions - steps, maxInstructions - (this.cpu.instructionCount - startInsns));
+				const burst = this.jit.tryExecuteBurst(this.cpu, remaining);
+				if (burst > 0) {
+					steps += burst;
+					continue;
+				}
 			}
+			steps++;
 			const res = this.cpu.step();
 			if (res.kind === 'hle') {
 				await this.win32.dispatch(this.cpu, res.thunkAddr);

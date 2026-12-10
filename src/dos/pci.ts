@@ -1,0 +1,400 @@
+// vibeDOS PCI configuration space bus (ports 0xCF8 CONFIG_ADDRESS and 0xCFC CONFIG_DATA).
+
+import type { DosMemory, IoPortHandler } from './memory';
+import { SVGA_LFB_BASE, SVGA_VRAM_SIZE } from './svga';
+
+export const PCI_CONFIG_ADDRESS = 0x0CF8;
+export const PCI_CONFIG_DATA = 0x0CFC;
+
+export interface PciBarConfig {
+	index: 0 | 1 | 2 | 3 | 4 | 5;
+	base: number;
+	size: number;
+	isIo?: boolean;
+	prefetchable?: boolean;
+	onRelocate?: (newBase: number) => void;
+}
+
+export interface PciDeviceSpec {
+	bus: number;
+	slot: number;
+	func: number;
+	vendorId: number;
+	deviceId: number;
+	revisionId?: number;
+	progIf?: number;
+	subclass: number;
+	classCode: number;
+	headerType?: number;
+	command?: number;
+	status?: number;
+	subsystemVendorId?: number;
+	subsystemId?: number;
+	interruptLine?: number;
+	interruptPin?: number;
+	bars?: PciBarConfig[];
+}
+
+export class PciDevice {
+	readonly bus: number;
+	readonly slot: number;
+	readonly func: number;
+	readonly config = new Uint8Array(256);
+	private readonly bars = new Map<number, {
+		size: number;
+		mask: number;
+		flags: number;
+		probing: boolean;
+		onRelocate?: (newBase: number) => void;
+	}>();
+
+	constructor(spec: PciDeviceSpec) {
+		this.bus = spec.bus & 0xFF;
+		this.slot = spec.slot & 0x1F;
+		this.func = spec.func & 0x07;
+
+		this.setU16Raw(0x00, spec.vendorId);
+		this.setU16Raw(0x02, spec.deviceId);
+		this.setU16Raw(0x04, spec.command ?? 0x0000);
+		this.setU16Raw(0x06, spec.status ?? 0x0000);
+		this.config[0x08] = (spec.revisionId ?? 0) & 0xFF;
+		this.config[0x09] = (spec.progIf ?? 0) & 0xFF;
+		this.config[0x0A] = spec.subclass & 0xFF;
+		this.config[0x0B] = spec.classCode & 0xFF;
+		this.config[0x0E] = (spec.headerType ?? 0x00) & 0xFF;
+		this.setU16Raw(0x2C, spec.subsystemVendorId ?? spec.vendorId);
+		this.setU16Raw(0x2E, spec.subsystemId ?? spec.deviceId);
+		this.config[0x3C] = (spec.interruptLine ?? 0) & 0xFF;
+		this.config[0x3D] = (spec.interruptPin ?? 0) & 0xFF;
+
+		if (spec.bars) {
+			for (const bar of spec.bars) {
+				const off = 0x10 + bar.index * 4;
+				const flags = bar.isIo ? 0x01 : (bar.prefetchable ? 0x08 : 0x00);
+				const mask = (~(bar.size - 1)) >>> 0;
+				const encoded = ((bar.base & mask) | flags) >>> 0;
+				this.setU32Raw(off, encoded);
+				this.bars.set(off, {
+					size: bar.size,
+					mask,
+					flags,
+					probing: false,
+					onRelocate: bar.onRelocate,
+				});
+			}
+		}
+	}
+
+	private setU16Raw(off: number, val: number): void {
+		this.config[off] = val & 0xFF;
+		this.config[off + 1] = (val >> 8) & 0xFF;
+	}
+
+	private setU32Raw(off: number, val: number): void {
+		const v = val >>> 0;
+		this.config[off] = v & 0xFF;
+		this.config[off + 1] = (v >>> 8) & 0xFF;
+		this.config[off + 2] = (v >>> 16) & 0xFF;
+		this.config[off + 3] = (v >>> 24) & 0xFF;
+	}
+
+	private getU32Raw(off: number): number {
+		return (
+			this.config[off] |
+			(this.config[off + 1] << 8) |
+			(this.config[off + 2] << 16) |
+			(this.config[off + 3] << 24)
+		) >>> 0;
+	}
+
+	read8(offset: number): number {
+		const off = offset & 0xFF;
+		const barOff = off & 0xFC;
+		const bar = this.bars.get(barOff);
+		if (bar && bar.probing) {
+			const val = (bar.mask | bar.flags) >>> 0;
+			return (val >>> ((off & 3) * 8)) & 0xFF;
+		}
+		return this.config[off];
+	}
+
+	read16(offset: number): number {
+		const off = offset & 0xFF;
+		return this.read8(off) | (this.read8((off + 1) & 0xFF) << 8);
+	}
+
+	read32(offset: number): number {
+		const off = offset & 0xFC;
+		const bar = this.bars.get(off);
+		if (bar && bar.probing) {
+			return (bar.mask | bar.flags) >>> 0;
+		}
+		return this.getU32Raw(off);
+	}
+
+	private isReadOnlyByte(off: number): boolean {
+		// Vendor ID, Device ID, Revision, Class Code, Header Type, Subsystem IDs
+		if (off <= 0x03) return true;
+		if (off >= 0x08 && off <= 0x0B) return true;
+		if (off === 0x0E) return true;
+		if (off >= 0x2C && off <= 0x2F) return true;
+		if (off === 0x3D) return true;
+		return false;
+	}
+
+	write8(offset: number, value: number): void {
+		const off = offset & 0xFF;
+		if (this.isReadOnlyByte(off)) return;
+		if (off >= 0x10 && off < 0x28) {
+			// BAR byte writes update only implemented BARs
+			const barOff = off & 0xFC;
+			const bar = this.bars.get(barOff);
+			if (!bar) return;
+			const cur = this.getU32Raw(barOff);
+			const shift = (off & 3) * 8;
+			const next = ((cur & ~(0xFF << shift)) | ((value & 0xFF) << shift)) >>> 0;
+			this.write32(barOff, next);
+			return;
+		}
+		this.config[off] = value & 0xFF;
+	}
+
+	write16(offset: number, value: number): void {
+		const off = offset & 0xFF;
+		this.write8(off, value & 0xFF);
+		this.write8((off + 1) & 0xFF, (value >> 8) & 0xFF);
+	}
+
+	write32(offset: number, value: number): void {
+		const off = offset & 0xFC;
+		const v = value >>> 0;
+		if (off >= 0x10 && off < 0x28) {
+			const bar = this.bars.get(off);
+			if (!bar) return;
+			if (v === 0xFFFFFFFF || (v & bar.mask) === bar.mask) {
+				bar.probing = true;
+				return;
+			}
+			bar.probing = false;
+			const aligned = (v & bar.mask) >>> 0;
+			this.setU32Raw(off, (aligned | bar.flags) >>> 0);
+			if (bar.onRelocate) {
+				bar.onRelocate(aligned);
+			}
+			return;
+		}
+		for (let i = 0; i < 4; i++) {
+			const byteOff = off + i;
+			if (!this.isReadOnlyByte(byteOff)) {
+				this.config[byteOff] = (v >>> (i * 8)) & 0xFF;
+			}
+		}
+	}
+}
+
+export interface PciBusOptions {
+	vgaLfbBase?: number;
+	vgaLfbSize?: number;
+	onVgaBar0Relocate?: (newBase: number) => void;
+}
+
+function bdfKey(bus: number, slot: number, func: number): number {
+	return ((bus & 0xFF) << 8) | ((slot & 0x1F) << 3) | (func & 0x07);
+}
+
+export class PciBus implements IoPortHandler {
+	private configAddress = 0;
+	private readonly devices = new Map<number, PciDevice>();
+
+	constructor(options?: PciBusOptions) {
+		const lfbBase = (options?.vgaLfbBase ?? SVGA_LFB_BASE) >>> 0;
+		const lfbSize = (options?.vgaLfbSize ?? SVGA_VRAM_SIZE) >>> 0;
+
+		// 00:00.0: Intel 82441FX (i440FX) Host Bridge
+		this.addDevice(new PciDevice({
+			bus: 0,
+			slot: 0,
+			func: 0,
+			vendorId: 0x8086,
+			deviceId: 0x1237,
+			revisionId: 0x02,
+			classCode: 0x06,
+			subclass: 0x00,
+			progIf: 0x00,
+			headerType: 0x00,
+			command: 0x0006,
+			status: 0x0200,
+		}));
+
+		// 00:01.0: Intel 82371SB (PIIX3) ISA Bridge (multi-function)
+		this.addDevice(new PciDevice({
+			bus: 0,
+			slot: 1,
+			func: 0,
+			vendorId: 0x8086,
+			deviceId: 0x7000,
+			revisionId: 0x00,
+			classCode: 0x06,
+			subclass: 0x01,
+			progIf: 0x00,
+			headerType: 0x80,
+			command: 0x0007,
+			status: 0x0200,
+		}));
+
+		// 00:01.1: Intel 82371SB (PIIX3) IDE Controller
+		this.addDevice(new PciDevice({
+			bus: 0,
+			slot: 1,
+			func: 1,
+			vendorId: 0x8086,
+			deviceId: 0x7010,
+			revisionId: 0x00,
+			classCode: 0x01,
+			subclass: 0x01,
+			progIf: 0x80,
+			headerType: 0x00,
+			command: 0x0001,
+			status: 0x0280,
+			bars: [
+				{
+					index: 4,
+					base: 0xC000,
+					size: 16,
+					isIo: true,
+				},
+			],
+		}));
+
+		// 00:02.0: Bochs/QEMU VBE VGA adapter (BAR0 = 16 MiB prefetchable LFB at 0xE0000000)
+		this.addDevice(new PciDevice({
+			bus: 0,
+			slot: 2,
+			func: 0,
+			vendorId: 0x1234,
+			deviceId: 0x1111,
+			revisionId: 0x02,
+			classCode: 0x03,
+			subclass: 0x00,
+			progIf: 0x00,
+			headerType: 0x00,
+			command: 0x0003,
+			status: 0x0000,
+			bars: [
+				{
+					index: 0,
+					base: lfbBase,
+					size: lfbSize,
+					isIo: false,
+					prefetchable: true,
+					onRelocate: options?.onVgaBar0Relocate,
+				},
+			],
+		}));
+	}
+
+	attachToMemory(memory: DosMemory): void {
+		memory.registerIoPortRange(PCI_CONFIG_ADDRESS, PCI_CONFIG_DATA + 3, this);
+	}
+
+	addDevice(device: PciDevice): void {
+		this.devices.set(bdfKey(device.bus, device.slot, device.func), device);
+	}
+
+	getDevice(bus: number, slot: number, func: number): PciDevice | null {
+		return this.devices.get(bdfKey(bus, slot, func)) ?? null;
+	}
+
+	private resolveTarget(dataPort: number): { device: PciDevice; offset: number } | null {
+		if ((this.configAddress & 0x80000000) === 0) return null;
+		const bus = (this.configAddress >>> 16) & 0xFF;
+		const slot = (this.configAddress >>> 11) & 0x1F;
+		const func = (this.configAddress >>> 8) & 0x07;
+		const regBase = this.configAddress & 0xFC;
+		const device = this.devices.get(bdfKey(bus, slot, func));
+		if (!device) return null;
+		const byteOff = (regBase + (dataPort - PCI_CONFIG_DATA)) & 0xFF;
+		return { device, offset: byteOff };
+	}
+
+	in8(port: number): number {
+		if (port >= PCI_CONFIG_ADDRESS && port <= PCI_CONFIG_ADDRESS + 3) {
+			const shift = (port - PCI_CONFIG_ADDRESS) * 8;
+			return (this.configAddress >>> shift) & 0xFF;
+		}
+		if (port >= PCI_CONFIG_DATA && port <= PCI_CONFIG_DATA + 3) {
+			const target = this.resolveTarget(port);
+			return target ? target.device.read8(target.offset) : 0xFF;
+		}
+		return 0xFF;
+	}
+
+	out8(port: number, value: number): void {
+		const v = value & 0xFF;
+		if (port >= PCI_CONFIG_ADDRESS && port <= PCI_CONFIG_ADDRESS + 3) {
+			const shift = (port - PCI_CONFIG_ADDRESS) * 8;
+			this.configAddress = ((this.configAddress & ~(0xFF << shift)) | (v << shift)) >>> 0;
+			this.configAddress = (this.configAddress & 0x80FFFFFC) >>> 0;
+			return;
+		}
+		if (port >= PCI_CONFIG_DATA && port <= PCI_CONFIG_DATA + 3) {
+			const target = this.resolveTarget(port);
+			if (target) target.device.write8(target.offset, v);
+		}
+	}
+
+	in16(port: number): number {
+		if (port === PCI_CONFIG_ADDRESS || port === PCI_CONFIG_ADDRESS + 2) {
+			const shift = (port - PCI_CONFIG_ADDRESS) * 8;
+			return (this.configAddress >>> shift) & 0xFFFF;
+		}
+		if (port >= PCI_CONFIG_DATA && port <= PCI_CONFIG_DATA + 2) {
+			const target = this.resolveTarget(port);
+			return target ? target.device.read16(target.offset) : 0xFFFF;
+		}
+		return this.in8(port) | (this.in8(port + 1) << 8);
+	}
+
+	out16(port: number, value: number): void {
+		const v = value & 0xFFFF;
+		if (port === PCI_CONFIG_ADDRESS || port === PCI_CONFIG_ADDRESS + 2) {
+			const shift = (port - PCI_CONFIG_ADDRESS) * 8;
+			this.configAddress = ((this.configAddress & ~(0xFFFF << shift)) | (v << shift)) >>> 0;
+			this.configAddress = (this.configAddress & 0x80FFFFFC) >>> 0;
+			return;
+		}
+		if (port >= PCI_CONFIG_DATA && port <= PCI_CONFIG_DATA + 2) {
+			const target = this.resolveTarget(port);
+			if (target) target.device.write16(target.offset, v);
+			return;
+		}
+		this.out8(port, v & 0xFF);
+		this.out8(port + 1, (v >> 8) & 0xFF);
+	}
+
+	in32(port: number): number {
+		if (port === PCI_CONFIG_ADDRESS) {
+			return this.configAddress >>> 0;
+		}
+		if (port === PCI_CONFIG_DATA) {
+			const target = this.resolveTarget(PCI_CONFIG_DATA);
+			return target ? target.device.read32(target.offset) : 0xFFFFFFFF;
+		}
+		return (this.in16(port) | (this.in16(port + 2) << 16)) >>> 0;
+	}
+
+	out32(port: number, value: number): void {
+		const v = value >>> 0;
+		if (port === PCI_CONFIG_ADDRESS) {
+			this.configAddress = (v & 0x80FFFFFC) >>> 0;
+			return;
+		}
+		if (port === PCI_CONFIG_DATA) {
+			const target = this.resolveTarget(PCI_CONFIG_DATA);
+			if (target) target.device.write32(target.offset, v);
+			return;
+		}
+		this.out16(port, v & 0xFFFF);
+		this.out16(port + 2, (v >>> 16) & 0xFFFF);
+	}
+}

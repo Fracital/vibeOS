@@ -147,8 +147,19 @@ const FONT_8X8: Record<number, readonly number[]> = {
 	0xDB: [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF],
 };
 
-function buildDefaultDac(): Uint8Array {
-	const dac = new Uint8Array(256 * 3);
+// Default EGA/VGA Attribute Controller palette (maps 4-bit color 0..15 to 6-bit EGA RGBRGB DAC index).
+// Index 6 maps to 0x14 (Brown #AA5500), indices 8..15 map to 0x38..0x3F (Dark Gray .. White).
+const DEFAULT_EGA_ATTR_PALETTE: ReadonlyArray<number> = [
+	0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x14, 0x07,
+	0x38, 0x39, 0x3A, 0x3B, 0x3C, 0x3D, 0x3E, 0x3F,
+];
+
+function dac6To8(v: number): number {
+	const c = v & 0x3F;
+	return (c << 2) | (c >> 4);
+}
+
+function loadVga256Dac(dac: Uint8Array): void {
 	// 0..15: EGA 16 colors (stored as 6-bit 0..63)
 	for (let i = 0; i < 16; i++) {
 		dac[i * 3] = EGA_PALETTE_16[i][0] >> 2;
@@ -174,6 +185,22 @@ function buildDefaultDac(): Uint8Array {
 			}
 		}
 	}
+}
+
+function loadEgaDac(dac: Uint8Array): void {
+	loadVga256Dac(dac);
+	// 0..63: Standard 64-color EGA RGBRGB palette (bit5=r, bit4=g, bit3=b, bit2=R, bit1=G, bit0=B).
+	// Ensures EGA Attribute Controller values (e.g. 0x14 brown, 0x38..0x3F bright colors) render accurately.
+	for (let i = 0; i < 64; i++) {
+		dac[i * 3] = ((i & 0x04) ? 42 : 0) + ((i & 0x20) ? 21 : 0);
+		dac[i * 3 + 1] = ((i & 0x02) ? 42 : 0) + ((i & 0x10) ? 21 : 0);
+		dac[i * 3 + 2] = ((i & 0x01) ? 42 : 0) + ((i & 0x08) ? 21 : 0);
+	}
+}
+
+function buildDefaultDac(): Uint8Array {
+	const dac = new Uint8Array(256 * 3);
+	loadEgaDac(dac);
 	return dac;
 }
 
@@ -202,8 +229,10 @@ export class VgaController implements VideoMemoryDevice {
 	private dacWriteComp = 0;
 	private dacReadIndex = 0;
 	private dacReadComp = 0;
+	private dacMask = 0xFF;
 
 	// EGA/VGA registers
+	private miscOutput = 0x67;
 	private seqIndex = 0;
 	private readonly seqRegs = new Uint8Array(8);
 	private gcIndex = 0;
@@ -213,7 +242,9 @@ export class VgaController implements VideoMemoryDevice {
 	private attrIndex = 0;
 	private attrFlipFlop = false;
 	private readonly attrPalette = new Uint8Array(16);
+	private readonly attrRegs = new Uint8Array(32);
 	private cgaPalette = 1;
+	private cgaIntensity = 1;
 	private cgaBackground = 0;
 	private statusToggle = 0;
 	private blinkTick = 0;
@@ -227,12 +258,19 @@ export class VgaController implements VideoMemoryDevice {
 	}
 
 	private resetRegisters(): void {
+		this.dacMask = 0xFF;
+		this.miscOutput = 0x67;
 		this.seqRegs.fill(0);
 		this.seqRegs[2] = 0x0F; // Map Mask: all 4 planes enabled
 		this.gcRegs.fill(0);
 		this.gcRegs[8] = 0xFF;  // Bit Mask: all 8 bits enabled
 		this.crtcRegs.fill(0);
-		for (let i = 0; i < 16; i++) this.attrPalette[i] = i;
+		this.attrRegs.fill(0);
+		this.attrRegs[0x12] = 0x0F; // Color Plane Enable: all 4 planes
+		this.attrFlipFlop = false;
+		for (let i = 0; i < 16; i++) {
+			this.attrPalette[i] = DEFAULT_EGA_ATTR_PALETTE[i];
+		}
 	}
 
 	isPlanarMode(): boolean {
@@ -312,6 +350,19 @@ export class VgaController implements VideoMemoryDevice {
 				this.height = 400;
 				break;
 		}
+
+		if (this.mode === 0x13) {
+			loadVga256Dac(this.dac);
+			for (let i = 0; i < 16; i++) this.attrPalette[i] = i;
+		} else {
+			loadEgaDac(this.dac);
+			for (let i = 0; i < 16; i++) this.attrPalette[i] = DEFAULT_EGA_ATTR_PALETTE[i];
+		}
+
+		// CGA Color Select defaults: bright white foreground (15) in mode 06h, palette 1 high-intensity in 04h/05h
+		this.cgaBackground = this.mode === 0x06 ? 15 : 0;
+		this.cgaPalette = 1;
+		this.cgaIntensity = 1;
 
 		if (this.rgbaBuffer.length !== this.width * this.height * 4) {
 			this.rgbaBuffer = new Uint8ClampedArray(this.width * this.height * 4);
@@ -432,8 +483,21 @@ export class VgaController implements VideoMemoryDevice {
 	// I/O port handlers (0x3B0..0x3DF)
 	in8(port: number): number {
 		switch (port) {
+			case 0x3BA:
+			case 0x3DA: {
+				this.attrFlipFlop = false;
+				this.statusToggle = (this.statusToggle + 1) & 3;
+				// Toggle vertical retrace (bit 3) and display enable (bit 0) so VSync loops never hang.
+				return this.statusToggle === 0 ? 0x09 : 0x00;
+			}
+			case 0x3C0: return this.attrIndex;
+			case 0x3C1: {
+				const idx = this.attrIndex & 0x1F;
+				return idx < 16 ? this.attrPalette[idx] : this.attrRegs[idx];
+			}
 			case 0x3C4: return this.seqIndex;
 			case 0x3C5: return this.seqRegs[this.seqIndex & 7];
+			case 0x3C6: return this.dacMask;
 			case 0x3C9: {
 				const val = this.dac[this.dacReadIndex * 3 + this.dacReadComp];
 				this.dacReadComp++;
@@ -443,16 +507,11 @@ export class VgaController implements VideoMemoryDevice {
 				}
 				return val;
 			}
+			case 0x3CC: return this.miscOutput;
 			case 0x3CE: return this.gcIndex;
 			case 0x3CF: return this.gcRegs[this.gcIndex & 15];
 			case 0x3D4: return this.crtcIndex;
 			case 0x3D5: return this.crtcRegs[this.crtcIndex & 31];
-			case 0x3DA: {
-				this.attrFlipFlop = false;
-				this.statusToggle = (this.statusToggle + 1) & 3;
-				// Toggle vertical retrace (bit 3) and display enable (bit 0) so VSync loops never hang.
-				return this.statusToggle === 0 ? 0x09 : 0x00;
-			}
 			default: return 0xFF;
 		}
 	}
@@ -463,14 +522,21 @@ export class VgaController implements VideoMemoryDevice {
 			case 0x3C0: {
 				if (!this.attrFlipFlop) {
 					this.attrIndex = v & 0x1F;
-				} else if (this.attrIndex < 16) {
-					this.attrPalette[this.attrIndex] = v & 0x3F;
+				} else {
+					const idx = this.attrIndex & 0x1F;
+					if (idx < 16) {
+						this.attrPalette[idx] = v & 0x3F;
+					} else {
+						this.attrRegs[idx] = v;
+					}
 				}
 				this.attrFlipFlop = !this.attrFlipFlop;
 				return;
 			}
+			case 0x3C2: this.miscOutput = v; return;
 			case 0x3C4: this.seqIndex = v & 7; return;
 			case 0x3C5: this.seqRegs[this.seqIndex & 7] = v; return;
+			case 0x3C6: this.dacMask = v; return;
 			case 0x3C7: this.dacReadIndex = v; this.dacReadComp = 0; return;
 			case 0x3C8: this.dacWriteIndex = v; this.dacWriteComp = 0; return;
 			case 0x3C9: {
@@ -488,6 +554,7 @@ export class VgaController implements VideoMemoryDevice {
 			case 0x3D5: this.crtcRegs[this.crtcIndex & 31] = v; return;
 			case 0x3D9: {
 				this.cgaBackground = v & 0x0F;
+				this.cgaIntensity = (v >> 4) & 1;
 				this.cgaPalette = (v >> 5) & 1;
 				return;
 			}
@@ -590,21 +657,22 @@ export class VgaController implements VideoMemoryDevice {
 
 		if (this.mode === 0x13) {
 			// 320x200 256-color linear VGA
+			const mask = this.dacMask;
 			for (let i = 0; i < 64000; i++) {
-				const idx = this.memory.ram[0xA0000 + i];
+				const idx = this.memory.ram[0xA0000 + i] & mask;
 				const di = idx * 3;
 				const oi = i * 4;
-				out[oi] = (this.dac[di] << 2) | (this.dac[di] >> 4);
-				out[oi + 1] = (this.dac[di + 1] << 2) | (this.dac[di + 1] >> 4);
-				out[oi + 2] = (this.dac[di + 2] << 2) | (this.dac[di + 2] >> 4);
+				out[oi] = dac6To8(this.dac[di]);
+				out[oi + 1] = dac6To8(this.dac[di + 1]);
+				out[oi + 2] = dac6To8(this.dac[di + 2]);
 				out[oi + 3] = 255;
 			}
 			return { width: w, height: h, mode: this.mode, rgba: out };
 		}
 
 		if (this.mode === 0x06) {
-			// 640x200 2-color CGA high-res (Windows 1.0 CGA display driver)
-			const fg = EGA_PALETTE_16[15];
+			// 640x200 2-color CGA high-res: background is black, foreground is 0x3D9 bits 0..3 (default bright white 15)
+			const fg = EGA_PALETTE_16[this.cgaBackground & 0x0F];
 			const bg = EGA_PALETTE_16[0];
 			for (let y = 0; y < 200; y++) {
 				const bank = (y & 1) ? 0x2000 : 0x0000;
@@ -626,10 +694,13 @@ export class VgaController implements VideoMemoryDevice {
 		}
 
 		if (this.mode === 0x04 || this.mode === 0x05) {
-			// 320x200 4-color CGA
-			const pal = this.cgaPalette === 1
-				? [this.cgaBackground, 11, 13, 15]
-				: [this.cgaBackground, 10, 12, 14];
+			// 320x200 4-color CGA (respects 0x3D9 background, intensity bit 4, and palette bit 5)
+			const hi = this.cgaIntensity ? 8 : 0;
+			const pal = this.mode === 0x05
+				? [this.cgaBackground, 3 | hi, 4 | hi, 7 | hi]
+				: this.cgaPalette === 1
+					? [this.cgaBackground, 3 | hi, 5 | hi, 7 | hi]
+					: [this.cgaBackground, 2 | hi, 4 | hi, 6 | hi];
 			for (let y = 0; y < 200; y++) {
 				const bank = (y & 1) ? 0x2000 : 0x0000;
 				const rowBase = 0xB8000 + bank + (y >> 1) * 80;
@@ -653,27 +724,33 @@ export class VgaController implements VideoMemoryDevice {
 		if (this.isPlanarMode()) {
 			// EGA/VGA 16-color planar (0Dh/0Eh/10h/12h)
 			const stride = w >> 3;
+			const startAddr = ((this.crtcRegs[0x0C] << 8) | this.crtcRegs[0x0D]) & 0xFFFF;
+			const planeEnable = this.attrRegs[0x12] & 0x0F;
+			const colorSelect = (this.attrRegs[0x14] & 0x0C) << 4;
+			const mask = this.dacMask;
 			for (let y = 0; y < h; y++) {
-				const rowOff = y * stride;
+				const rowOff = (startAddr + y * stride) & 0xFFFF;
 				const dstRow = y * w * 4;
 				for (let bx = 0; bx < stride; bx++) {
-					const p0 = this.planes[0][rowOff + bx];
-					const p1 = this.planes[1][rowOff + bx];
-					const p2 = this.planes[2][rowOff + bx];
-					const p3 = this.planes[3][rowOff + bx];
+					const off = (rowOff + bx) & 0xFFFF;
+					const p0 = this.planes[0][off];
+					const p1 = this.planes[1][off];
+					const p2 = this.planes[2][off];
+					const p3 = this.planes[3][off];
 					for (let bit = 0; bit < 8; bit++) {
-						const mask = 0x80 >> bit;
-						const colorIdx =
-							((p0 & mask) ? 1 : 0) |
-							((p1 & mask) ? 2 : 0) |
-							((p2 & mask) ? 4 : 0) |
-							((p3 & mask) ? 8 : 0);
-						const dacIdx = this.attrPalette[colorIdx] & 0x3F;
+						const bitMask = 0x80 >> bit;
+						const colorIdx = (
+							((p0 & bitMask) ? 1 : 0) |
+							((p1 & bitMask) ? 2 : 0) |
+							((p2 & bitMask) ? 4 : 0) |
+							((p3 & bitMask) ? 8 : 0)
+						) & planeEnable;
+						const dacIdx = ((this.attrPalette[colorIdx] & 0x3F) | colorSelect) & mask;
 						const di = dacIdx * 3;
 						const oi = dstRow + (bx * 8 + bit) * 4;
-						out[oi] = (this.dac[di] << 2) | (this.dac[di] >> 4);
-						out[oi + 1] = (this.dac[di + 1] << 2) | (this.dac[di + 1] >> 4);
-						out[oi + 2] = (this.dac[di + 2] << 2) | (this.dac[di + 2] >> 4);
+						out[oi] = dac6To8(this.dac[di]);
+						out[oi + 1] = dac6To8(this.dac[di + 1]);
+						out[oi + 2] = dac6To8(this.dac[di + 2]);
 						out[oi + 3] = 255;
 					}
 				}
@@ -690,14 +767,21 @@ export class VgaController implements VideoMemoryDevice {
 		const curStart = this.memory.ram[BDA_CURSOR_SHAPE + 1] & 0x1F;
 		const curHidden = (this.memory.ram[BDA_CURSOR_SHAPE + 1] & 0x20) !== 0;
 		const showCursor = !curHidden && ((this.blinkTick >> 4) & 1) === 0;
+		const dacMask = this.dacMask;
 
 		for (let row = 0; row < rows; row++) {
 			for (let col = 0; col < cols; col++) {
 				const cellAddr = 0xB8000 + (row * cols + col) * 2;
 				const ch = this.memory.ram[cellAddr];
 				const attr = this.memory.ram[cellAddr + 1];
-				const fg = EGA_PALETTE_16[attr & 0x0F];
-				const bg = EGA_PALETTE_16[(attr >> 4) & 0x0F];
+				const fgDi = ((this.attrPalette[attr & 0x0F] & 0x3F) & dacMask) * 3;
+				const bgDi = ((this.attrPalette[(attr >> 4) & 0x0F] & 0x3F) & dacMask) * 3;
+				const fgR = dac6To8(this.dac[fgDi]);
+				const fgG = dac6To8(this.dac[fgDi + 1]);
+				const fgB = dac6To8(this.dac[fgDi + 2]);
+				const bgR = dac6To8(this.dac[bgDi]);
+				const bgG = dac6To8(this.dac[bgDi + 1]);
+				const bgB = dac6To8(this.dac[bgDi + 2]);
 				const glyph = FONT_8X8[ch] ?? FONT_8X8[0x20];
 				const isCursor = showCursor && row === curRow && col === curCol;
 
@@ -708,11 +792,10 @@ export class VgaController implements VideoMemoryDevice {
 					const dstLine = (py * w + col * 8) * 4;
 					for (let gx = 0; gx < 8; gx++) {
 						const on = cursorLine || ((bits & (0x80 >> gx)) !== 0);
-						const c = on ? fg : bg;
 						const oi = dstLine + gx * 4;
-						out[oi] = c[0];
-						out[oi + 1] = c[1];
-						out[oi + 2] = c[2];
+						out[oi] = on ? fgR : bgR;
+						out[oi + 1] = on ? fgG : bgG;
+						out[oi + 2] = on ? fgB : bgB;
 						out[oi + 3] = 255;
 					}
 				}

@@ -6,7 +6,9 @@ export const VRAM_END = 0xC0000;
 export const BIOS_ROM_SEG = 0xF000;
 export const CALLBACK_BASE_OFF = 0x1000;
 export const CALLBACK_STRIDE = 8;
-export const TOTAL_RAM_SIZE = 0x110000; // 1 MiB + 64 KiB HMA
+export const TOTAL_RAM_SIZE = 0x110000; // 1 MiB + 64 KiB HMA (minimum real-mode size)
+export const DEFAULT_MEMORY_MB = 16;
+export const MAX_MEMORY_MB = 256;
 
 // BIOS Data Area (0x0040:0x0000 -> physical 0x0400)
 export const BDA_BASE = 0x0400;
@@ -38,6 +40,41 @@ export interface VideoMemoryDevice {
 	writeMem(physAddr: number, value: number): void;
 	in8(port: number): number;
 	out8(port: number, value: number): void;
+}
+
+export interface MmioHandler {
+	read8(offset: number): number;
+	write8(offset: number, value: number): void;
+	read16?(offset: number): number;
+	write16?(offset: number, value: number): void;
+	read32?(offset: number): number;
+	write32?(offset: number, value: number): void;
+}
+
+export interface IoPortHandler {
+	in8?(port: number): number;
+	out8?(port: number, value: number): void;
+	in16?(port: number): number;
+	out16?(port: number, value: number): void;
+	in32?(port: number): number;
+	out32?(port: number, value: number): void;
+}
+
+interface MmioRegion {
+	base: number;
+	end: number;
+	handler: MmioHandler;
+}
+
+interface IoPortRange {
+	start: number;
+	end: number;
+	handler: IoPortHandler;
+}
+
+interface KbdQueueEntry {
+	byte: number;
+	isAux: boolean;
 }
 
 export interface CpuCallbackContext {
@@ -250,11 +287,14 @@ function toBcd(n: number): number {
 export interface DosMemoryOptions {
 	shared?: boolean;
 	buffer?: ArrayBuffer | SharedArrayBuffer;
+	memoryMb?: number;
 }
 
 export class DosMemory {
 	readonly backingBuffer: ArrayBuffer | SharedArrayBuffer;
 	readonly isShared: boolean;
+	readonly ramSize: number;
+	readonly memoryMb: number;
 	readonly ram: Uint8Array;
 	a20Enabled = true;
 
@@ -264,10 +304,26 @@ export class DosMemory {
 
 	video: VideoMemoryDevice | null = null;
 
-	// Keyboard controller 8042 state
-	private kbdQueue: number[] = [];
+	// Registered MMIO regions (e.g., Bochs VBE LFB at 0xE0000000, APIC, PCI BARs)
+	private readonly mmioRegions: MmioRegion[] = [];
+
+	// Registered I/O port handlers (e.g., IDE, Bochs VBE, PCI)
+	private readonly ioPortRanges: IoPortRange[] = [];
+
+	// Keyboard and PS/2 auxiliary mouse 8042 controller state
+	private readonly kbdQueue: KbdQueueEntry[] = [];
 	private kbdLastByte = 0;
+	private kbdLastIsAux = false;
 	private kbdPendingCommand = 0;
+	private kbdCommandByte = 0x45; // bit0=IRQ1, bit1=IRQ12, bit2=SYS, bit4=kbdDis, bit5=auxDis, bit6=xlate
+	private auxEnabled = false;
+	private auxReporting = false;
+	private auxSampleRate = 100;
+	private auxResolution = 2;
+	private auxScaling21 = false;
+	private auxRemoteMode = false;
+	private auxExpectParam = 0;
+	private auxButtons = 0;
 
 	// Port 0x61 (PPI / PC Speaker / RAM refresh toggle)
 	private port61 = 0x00;
@@ -287,18 +343,29 @@ export class DosMemory {
 					`DosMemory buffer too small: ${options.buffer.byteLength} < ${TOTAL_RAM_SIZE}`,
 				);
 			}
+			this.ramSize = options.buffer.byteLength;
+			this.memoryMb = Math.max(1, Math.floor(this.ramSize / (1024 * 1024)));
 			this.backingBuffer = options.buffer;
 			this.isShared =
 				typeof SharedArrayBuffer !== 'undefined' &&
 				options.buffer instanceof SharedArrayBuffer;
-		} else if (options?.shared && typeof SharedArrayBuffer !== 'undefined') {
-			this.backingBuffer = new SharedArrayBuffer(TOTAL_RAM_SIZE);
-			this.isShared = true;
 		} else {
-			this.backingBuffer = new ArrayBuffer(TOTAL_RAM_SIZE);
-			this.isShared = false;
+			const reqMb = options?.memoryMb ?? DEFAULT_MEMORY_MB;
+			if (!Number.isFinite(reqMb) || reqMb < 1 || reqMb > MAX_MEMORY_MB) {
+				throw new Error(`DosMemory memoryMb out of range (1..${MAX_MEMORY_MB}): ${reqMb}`);
+			}
+			const clampedMb = Math.floor(reqMb);
+			this.memoryMb = clampedMb;
+			this.ramSize = Math.max(TOTAL_RAM_SIZE, clampedMb * 1024 * 1024);
+			if (options?.shared && typeof SharedArrayBuffer !== 'undefined') {
+				this.backingBuffer = new SharedArrayBuffer(this.ramSize);
+				this.isShared = true;
+			} else {
+				this.backingBuffer = new ArrayBuffer(this.ramSize);
+				this.isShared = false;
+			}
 		}
-		this.ram = new Uint8Array(this.backingBuffer, 0, TOTAL_RAM_SIZE);
+		this.ram = new Uint8Array(this.backingBuffer, 0, this.ramSize);
 		this.initBda();
 		this.initCmos();
 	}
@@ -334,8 +401,71 @@ export class DosMemory {
 		this.cmosRam[0x14] = 0x25; // Equipment byte
 		this.cmosRam[0x15] = 0x80; // Base mem low (640 KB = 0x0280)
 		this.cmosRam[0x16] = 0x02; // Base mem high
-		this.cmosRam[0x17] = 0x00; // Extended mem low
-		this.cmosRam[0x18] = 0x00; // Extended mem high
+
+		// Extended memory above 1 MiB in KiB (capped at 64 MiB - 1 MiB = 65535 KiB)
+		const extKb = Math.min(0xFFFF, Math.max(0, Math.floor((this.ramSize - 0x100000) / 1024)));
+		this.cmosRam[0x17] = extKb & 0xFF;
+		this.cmosRam[0x18] = (extKb >> 8) & 0xFF;
+		this.cmosRam[0x30] = extKb & 0xFF;
+		this.cmosRam[0x31] = (extKb >> 8) & 0xFF;
+
+		// Extended memory above 16 MiB in 64 KiB blocks (Bochs/QEMU convention)
+		const above16Mb = Math.max(0, this.ramSize - 16 * 1024 * 1024);
+		const blocks64k = Math.min(0xFFFF, Math.floor(above16Mb / 65536));
+		this.cmosRam[0x34] = blocks64k & 0xFF;
+		this.cmosRam[0x35] = (blocks64k >> 8) & 0xFF;
+	}
+
+	registerMmio(base: number, size: number, handler: MmioHandler): void {
+		const start = base >>> 0;
+		const len = size >>> 0;
+		if (len === 0) return;
+		this.unregisterMmio(start);
+		this.mmioRegions.push({ base: start, end: start + len, handler });
+	}
+
+	unregisterMmio(base: number): boolean {
+		const start = base >>> 0;
+		const idx = this.mmioRegions.findIndex((r) => r.base === start);
+		if (idx < 0) return false;
+		this.mmioRegions.splice(idx, 1);
+		return true;
+	}
+
+	registerIoPortRange(startPort: number, endPort: number, handler: IoPortHandler): void {
+		const start = startPort & 0xFFFF;
+		const end = endPort & 0xFFFF;
+		this.ioPortRanges.push({ start, end, handler });
+	}
+
+	unregisterIoPortRange(startPort: number, endPort: number): boolean {
+		const start = startPort & 0xFFFF;
+		const end = endPort & 0xFFFF;
+		const idx = this.ioPortRanges.findIndex((r) => r.start === start && r.end === end);
+		if (idx < 0) return false;
+		this.ioPortRanges.splice(idx, 1);
+		return true;
+	}
+
+	private findMmio(addr: number): MmioRegion | null {
+		for (let i = 0; i < this.mmioRegions.length; i++) {
+			const r = this.mmioRegions[i];
+			if (addr >= r.base && addr < r.end) return r;
+		}
+		return null;
+	}
+
+	private findIoHandler(port: number): IoPortHandler | null {
+		for (let i = 0; i < this.ioPortRanges.length; i++) {
+			const r = this.ioPortRanges[i];
+			if (port >= r.start && port <= r.end) return r.handler;
+		}
+		return null;
+	}
+
+	private maskA20(addr: number): number {
+		const a = addr >>> 0;
+		return this.a20Enabled ? a : ((a & 0xFFEFFFFF) >>> 0);
 	}
 
 	physAddr(seg: number, off: number): number {
@@ -346,19 +476,23 @@ export class DosMemory {
 		return lin & 0xFFFFF;
 	}
 
-	read8(addr: number): number {
-		const a = addr >>> 0;
+	readPhys8(addr: number): number {
+		const a = this.maskA20(addr);
 		if (this.video !== null && a >= VRAM_START && a < VRAM_END) {
 			return this.video.readMem(a);
 		}
-		if (a >= TOTAL_RAM_SIZE) {
-			return this.ram[a & 0xFFFFF];
+		const mmio = this.findMmio(a);
+		if (mmio !== null) {
+			return mmio.handler.read8(a - mmio.base) & 0xFF;
 		}
-		return this.ram[a];
+		if (a < this.ramSize) {
+			return this.ram[a];
+		}
+		return 0xFF;
 	}
 
-	write8(addr: number, value: number): void {
-		const a = addr >>> 0;
+	writePhys8(addr: number, value: number): void {
+		const a = this.maskA20(addr);
 		const v = value & 0xFF;
 		if (this.video !== null && a >= VRAM_START && a < VRAM_END) {
 			this.video.writeMem(a, v);
@@ -368,11 +502,105 @@ export class DosMemory {
 			// BIOS ROM is read-only to guest writes.
 			return;
 		}
-		if (a >= TOTAL_RAM_SIZE) {
-			this.ram[a & 0xFFFFF] = v;
+		const mmio = this.findMmio(a);
+		if (mmio !== null) {
+			mmio.handler.write8(a - mmio.base, v);
 			return;
 		}
-		this.ram[a] = v;
+		if (a < this.ramSize) {
+			this.ram[a] = v;
+		}
+	}
+
+	readPhys16(addr: number): number {
+		const a = this.maskA20(addr);
+		const mmio = this.findMmio(a);
+		if (mmio !== null && mmio.handler.read16 && a + 2 <= mmio.end) {
+			return mmio.handler.read16(a - mmio.base) & 0xFFFF;
+		}
+		if (
+			a + 1 < this.ramSize &&
+			mmio === null &&
+			(this.video === null || a + 1 < VRAM_START || a >= VRAM_END)
+		) {
+			return this.ram[a] | (this.ram[a + 1] << 8);
+		}
+		return this.readPhys8(addr) | (this.readPhys8((addr + 1) >>> 0) << 8);
+	}
+
+	writePhys16(addr: number, value: number): void {
+		const a = this.maskA20(addr);
+		const v = value & 0xFFFF;
+		const mmio = this.findMmio(a);
+		if (mmio !== null && mmio.handler.write16 && a + 2 <= mmio.end) {
+			mmio.handler.write16(a - mmio.base, v);
+			return;
+		}
+		if (
+			a + 1 < this.ramSize &&
+			mmio === null &&
+			(this.video === null || a + 1 < VRAM_START || a >= VRAM_END) &&
+			(a + 1 < 0xF0000 || a >= 0x100000)
+		) {
+			this.ram[a] = v & 0xFF;
+			this.ram[a + 1] = (v >> 8) & 0xFF;
+			return;
+		}
+		this.writePhys8(addr, v & 0xFF);
+		this.writePhys8((addr + 1) >>> 0, (v >> 8) & 0xFF);
+	}
+
+	readPhys32(addr: number): number {
+		const a = this.maskA20(addr);
+		const mmio = this.findMmio(a);
+		if (mmio !== null && mmio.handler.read32 && a + 4 <= mmio.end) {
+			return mmio.handler.read32(a - mmio.base) >>> 0;
+		}
+		if (
+			a + 3 < this.ramSize &&
+			mmio === null &&
+			(this.video === null || a + 3 < VRAM_START || a >= VRAM_END)
+		) {
+			return (
+				this.ram[a] |
+				(this.ram[a + 1] << 8) |
+				(this.ram[a + 2] << 16) |
+				(this.ram[a + 3] << 24)
+			) >>> 0;
+		}
+		return (this.readPhys16(addr) | (this.readPhys16((addr + 2) >>> 0) << 16)) >>> 0;
+	}
+
+	writePhys32(addr: number, value: number): void {
+		const a = this.maskA20(addr);
+		const v = value >>> 0;
+		const mmio = this.findMmio(a);
+		if (mmio !== null && mmio.handler.write32 && a + 4 <= mmio.end) {
+			mmio.handler.write32(a - mmio.base, v);
+			return;
+		}
+		if (
+			a + 3 < this.ramSize &&
+			mmio === null &&
+			(this.video === null || a + 3 < VRAM_START || a >= VRAM_END) &&
+			(a + 3 < 0xF0000 || a >= 0x100000)
+		) {
+			this.ram[a] = v & 0xFF;
+			this.ram[a + 1] = (v >>> 8) & 0xFF;
+			this.ram[a + 2] = (v >>> 16) & 0xFF;
+			this.ram[a + 3] = (v >>> 24) & 0xFF;
+			return;
+		}
+		this.writePhys16(addr, v & 0xFFFF);
+		this.writePhys16((addr + 2) >>> 0, (v >>> 16) & 0xFFFF);
+	}
+
+	read8(addr: number): number {
+		return this.readPhys8(addr);
+	}
+
+	write8(addr: number, value: number): void {
+		this.writePhys8(addr, value);
 	}
 
 	writeRom8(addr: number, value: number): void {
@@ -380,21 +608,19 @@ export class DosMemory {
 	}
 
 	read16(addr: number): number {
-		return this.read8(addr) | (this.read8(addr + 1) << 8);
+		return this.readPhys16(addr);
 	}
 
 	write16(addr: number, value: number): void {
-		this.write8(addr, value & 0xFF);
-		this.write8(addr + 1, (value >> 8) & 0xFF);
+		this.writePhys16(addr, value);
 	}
 
 	read32(addr: number): number {
-		return (this.read16(addr) | (this.read16(addr + 2) << 16)) >>> 0;
+		return this.readPhys32(addr);
 	}
 
 	write32(addr: number, value: number): void {
-		this.write16(addr, value & 0xFFFF);
-		this.write16(addr + 2, (value >>> 16) & 0xFFFF);
+		this.writePhys32(addr, value);
 	}
 
 	readSeg8(seg: number, off: number): number {
@@ -499,10 +725,158 @@ export class DosMemory {
 		return addr;
 	}
 
+	// Raise hardware IRQ (0..7 on master PIC, 8..15 on slave PIC with cascade IRQ2).
+	raiseIrq(irq: number): void {
+		if (irq >= 0 && irq <= 7) {
+			this.picMaster.raiseIrq(irq);
+		} else if (irq >= 8 && irq <= 15) {
+			this.picSlave.raiseIrq(irq - 8);
+			this.picMaster.raiseIrq(2);
+		}
+	}
+
+	private enqueue8042(byte: number, isAux: boolean): void {
+		const wasEmpty = this.kbdQueue.length === 0;
+		this.kbdQueue.push({ byte: byte & 0xFF, isAux });
+		if (wasEmpty) {
+			this.raise8042Irq(isAux);
+		}
+	}
+
+	private raise8042Irq(isAux: boolean): void {
+		if (isAux) {
+			if ((this.kbdCommandByte & 0x02) !== 0) {
+				this.raiseIrq(12);
+			}
+		} else if ((this.kbdCommandByte & 0x01) !== 0) {
+			this.raiseIrq(1);
+		}
+	}
+
 	// Queue a hardware scancode on the 8042 keyboard controller and raise IRQ 1.
 	pushHardwareScancode(scancode: number): void {
-		this.kbdQueue.push(scancode & 0xFF);
-		this.picMaster.raiseIrq(1);
+		this.enqueue8042(scancode & 0xFF, false);
+	}
+
+	// Queue a standard 3-byte PS/2 mouse movement/button packet and raise IRQ 12.
+	pushPs2MousePacket(dx: number, dy: number, buttons: number): void {
+		const b = buttons & 0x07;
+		this.auxButtons = b;
+		if (!this.auxEnabled || !this.auxReporting) return;
+
+		const rx = Math.trunc(dx);
+		const ry = Math.trunc(dy);
+		const xOverflow = rx > 255 || rx < -256 ? 0x40 : 0;
+		const yOverflow = ry > 255 || ry < -256 ? 0x80 : 0;
+		const cx = Math.max(-256, Math.min(255, rx));
+		const cy = Math.max(-256, Math.min(255, ry));
+		const xSign = cx < 0 ? 0x10 : 0;
+		const ySign = cy < 0 ? 0x20 : 0;
+
+		const b0 = 0x08 | b | xSign | ySign | xOverflow | yOverflow;
+		const b1 = cx & 0xFF;
+		const b2 = cy & 0xFF;
+
+		this.enqueue8042(b0, true);
+		this.enqueue8042(b1, true);
+		this.enqueue8042(b2, true);
+	}
+
+	isAuxEnabled(): boolean {
+		return this.auxEnabled;
+	}
+
+	isAuxReporting(): boolean {
+		return this.auxReporting;
+	}
+
+	private handlePs2AuxByte(val: number): void {
+		if (this.auxExpectParam !== 0) {
+			const cmd = this.auxExpectParam;
+			this.auxExpectParam = 0;
+			if (cmd === 0xF3) {
+				this.auxSampleRate = val;
+			} else if (cmd === 0xE8) {
+				this.auxResolution = val & 0x03;
+			}
+			this.enqueue8042(0xFA, true);
+			return;
+		}
+
+		switch (val) {
+			case 0xFF: // Reset
+				this.auxReporting = false;
+				this.auxSampleRate = 100;
+				this.auxResolution = 2;
+				this.auxScaling21 = false;
+				this.auxRemoteMode = false;
+				this.enqueue8042(0xFA, true);
+				this.enqueue8042(0xAA, true);
+				this.enqueue8042(0x00, true);
+				break;
+			case 0xF6: // Set Defaults
+				this.auxReporting = false;
+				this.auxSampleRate = 100;
+				this.auxResolution = 2;
+				this.auxScaling21 = false;
+				this.auxRemoteMode = false;
+				this.enqueue8042(0xFA, true);
+				break;
+			case 0xF5: // Disable Data Reporting
+				this.auxReporting = false;
+				this.enqueue8042(0xFA, true);
+				break;
+			case 0xF4: // Enable Data Reporting
+				this.auxReporting = true;
+				this.enqueue8042(0xFA, true);
+				break;
+			case 0xF3: // Set Sample Rate (1 parameter byte)
+			case 0xE8: // Set Resolution (1 parameter byte)
+				this.auxExpectParam = val;
+				this.enqueue8042(0xFA, true);
+				break;
+			case 0xF2: // Get Device ID (0x00 = standard PS/2 mouse)
+				this.enqueue8042(0xFA, true);
+				this.enqueue8042(0x00, true);
+				break;
+			case 0xF0: // Set Remote Mode
+				this.auxRemoteMode = true;
+				this.enqueue8042(0xFA, true);
+				break;
+			case 0xEA: // Set Stream Mode
+				this.auxRemoteMode = false;
+				this.enqueue8042(0xFA, true);
+				break;
+			case 0xEB: // Read Data
+				this.enqueue8042(0xFA, true);
+				this.enqueue8042(0x08 | (this.auxButtons & 0x07), true);
+				this.enqueue8042(0x00, true);
+				this.enqueue8042(0x00, true);
+				break;
+			case 0xE9: { // Status Request
+				const status =
+					(this.auxRemoteMode ? 0x40 : 0) |
+					(this.auxReporting ? 0x20 : 0) |
+					(this.auxScaling21 ? 0x10 : 0) |
+					(this.auxButtons & 0x07);
+				this.enqueue8042(0xFA, true);
+				this.enqueue8042(status, true);
+				this.enqueue8042(this.auxResolution, true);
+				this.enqueue8042(this.auxSampleRate, true);
+				break;
+			}
+			case 0xE7: // Set Scaling 2:1
+				this.auxScaling21 = true;
+				this.enqueue8042(0xFA, true);
+				break;
+			case 0xE6: // Set Scaling 1:1
+				this.auxScaling21 = false;
+				this.enqueue8042(0xFA, true);
+				break;
+			default:
+				this.enqueue8042(0xFA, true);
+				break;
+		}
 	}
 
 	// Hardware I/O port bus
@@ -517,10 +891,15 @@ export class DosMemory {
 		// PIT 8253
 		if (port >= 0x40 && port <= 0x42) return this.pit.readChannel(port - 0x40);
 
-		// Keyboard 8042
+		// Keyboard / PS/2 Mouse 8042
 		if (port === 0x60) {
 			if (this.kbdQueue.length > 0) {
-				this.kbdLastByte = this.kbdQueue.shift()!;
+				const entry = this.kbdQueue.shift()!;
+				this.kbdLastByte = entry.byte;
+				this.kbdLastIsAux = entry.isAux;
+				if (this.kbdQueue.length > 0) {
+					this.raise8042Irq(this.kbdQueue[0].isAux);
+				}
 			}
 			return this.kbdLastByte;
 		}
@@ -529,7 +908,9 @@ export class DosMemory {
 			return (this.port61 & ~0x10) | this.refreshToggle;
 		}
 		if (port === 0x64) {
-			return (this.kbdQueue.length > 0 ? 0x01 : 0x00) | 0x14;
+			const hasData = this.kbdQueue.length > 0;
+			const isAux = hasData ? this.kbdQueue[0].isAux : this.kbdLastIsAux;
+			return (hasData ? 0x01 : 0x00) | (isAux ? 0x20 : 0x00) | 0x14;
 		}
 
 		// CMOS / RTC
@@ -545,6 +926,12 @@ export class DosMemory {
 		// VGA / CGA / EGA
 		if (this.video !== null && port >= 0x3B0 && port <= 0x3DF) {
 			return this.video.in8(port);
+		}
+
+		// Registered I/O devices (IDE, Bochs VBE, PCI, etc.)
+		const io = this.findIoHandler(port);
+		if (io !== null && io.in8) {
+			return io.in8(port) & 0xFF;
 		}
 
 		return 0xFF;
@@ -564,11 +951,41 @@ export class DosMemory {
 		if (port >= 0x40 && port <= 0x42) { this.pit.writeChannel(port - 0x40, v); return; }
 		if (port === 0x43) { this.pit.writeControl(v); return; }
 
-		// Keyboard 8042 / PPI
+		// Keyboard / PS/2 Mouse 8042 / PPI
 		if (port === 0x60) {
-			if (this.kbdPendingCommand === 0xD1) {
+			const cmd = this.kbdPendingCommand;
+			this.kbdPendingCommand = 0;
+			if (cmd === 0x60) {
+				this.kbdCommandByte = v;
+				this.auxEnabled = (v & 0x20) === 0;
+				return;
+			}
+			if (cmd === 0xD1) {
 				this.a20Enabled = (v & 0x02) !== 0;
-				this.kbdPendingCommand = 0;
+				return;
+			}
+			if (cmd === 0xD2) {
+				this.enqueue8042(v, false);
+				return;
+			}
+			if (cmd === 0xD3) {
+				this.enqueue8042(v, true);
+				return;
+			}
+			if (cmd === 0xD4) {
+				this.handlePs2AuxByte(v);
+				return;
+			}
+			// Direct write to keyboard device (port 1): acknowledge standard commands
+			if (v === 0xFF) {
+				this.enqueue8042(0xFA, false);
+				this.enqueue8042(0xAA, false);
+			} else if (v === 0xF2) {
+				this.enqueue8042(0xFA, false);
+				this.enqueue8042(0xAB, false);
+				this.enqueue8042(0x83, false);
+			} else {
+				this.enqueue8042(0xFA, false);
 			}
 			return;
 		}
@@ -577,9 +994,49 @@ export class DosMemory {
 			return;
 		}
 		if (port === 0x64) {
-			this.kbdPendingCommand = v;
-			if (v === 0xDD) this.a20Enabled = false;
-			if (v === 0xDF) this.a20Enabled = true;
+			this.kbdPendingCommand = 0;
+			switch (v) {
+				case 0x20: // Read command byte
+					this.enqueue8042(this.kbdCommandByte, false);
+					break;
+				case 0x60: // Write command byte
+				case 0xD1: // Write controller output port
+				case 0xD2: // Write keyboard output buffer
+				case 0xD3: // Write aux output buffer
+				case 0xD4: // Write byte to aux device
+					this.kbdPendingCommand = v;
+					break;
+				case 0xA7: // Disable aux port
+					this.auxEnabled = false;
+					this.kbdCommandByte |= 0x20;
+					break;
+				case 0xA8: // Enable aux port
+					this.auxEnabled = true;
+					this.kbdCommandByte &= ~0x20;
+					break;
+				case 0xA9: // Test aux port
+				case 0xAB: // Test keyboard port
+					this.enqueue8042(0x00, false);
+					break;
+				case 0xAA: // Controller self-test
+					this.enqueue8042(0x55, false);
+					break;
+				case 0xAD: // Disable keyboard
+					this.kbdCommandByte |= 0x10;
+					break;
+				case 0xAE: // Enable keyboard
+					this.kbdCommandByte &= ~0x10;
+					break;
+				case 0xDD:
+					this.a20Enabled = false;
+					break;
+				case 0xDF:
+					this.a20Enabled = true;
+					break;
+				default:
+					this.kbdPendingCommand = v;
+					break;
+			}
 			return;
 		}
 
@@ -602,16 +1059,56 @@ export class DosMemory {
 		// VGA / CGA / EGA
 		if (this.video !== null && port >= 0x3B0 && port <= 0x3DF) {
 			this.video.out8(port, v);
+			return;
+		}
+
+		// Registered I/O devices
+		const io = this.findIoHandler(port);
+		if (io !== null && io.out8) {
+			io.out8(port, v);
 		}
 	}
 
 	in16(port: number): number {
-		return this.in8(port) | (this.in8(port + 1) << 8);
+		port &= 0xFFFF;
+		const io = this.findIoHandler(port);
+		if (io !== null && io.in16) {
+			return io.in16(port) & 0xFFFF;
+		}
+		return this.in8(port) | (this.in8((port + 1) & 0xFFFF) << 8);
 	}
 
 	out16(port: number, value: number): void {
-		this.out8(port, value & 0xFF);
-		this.out8(port + 1, (value >> 8) & 0xFF);
+		port &= 0xFFFF;
+		const v = value & 0xFFFF;
+		const io = this.findIoHandler(port);
+		if (io !== null && io.out16) {
+			io.out16(port, v);
+			return;
+		}
+		this.out8(port, v & 0xFF);
+		this.out8((port + 1) & 0xFFFF, (v >> 8) & 0xFF);
+	}
+
+	in32(port: number): number {
+		port &= 0xFFFF;
+		const io = this.findIoHandler(port);
+		if (io !== null && io.in32) {
+			return io.in32(port) >>> 0;
+		}
+		return (this.in16(port) | (this.in16((port + 2) & 0xFFFF) << 16)) >>> 0;
+	}
+
+	out32(port: number, value: number): void {
+		port &= 0xFFFF;
+		const v = value >>> 0;
+		const io = this.findIoHandler(port);
+		if (io !== null && io.out32) {
+			io.out32(port, v);
+			return;
+		}
+		this.out16(port, v & 0xFFFF);
+		this.out16((port + 2) & 0xFFFF, (v >>> 16) & 0xFFFF);
 	}
 
 	private readCmos(reg: number): number {

@@ -1210,9 +1210,26 @@ export function launchVmRuntime(
 
 			centralWrap.append(viewport, keybarEl);
 
+			// Map classic non-square DOS/CGA/EGA/VGA modes (640x200, 320x200, 640x350, 640x400, 720x400)
+			// to their 4:3 CRT display aspect ratio so Windows 1.01 and DOS apps are never squished.
+			const getCrtDisplaySize = (nativeW: number, nativeH: number): { width: number; height: number } => {
+				const w = Math.max(320, Math.round(nativeW));
+				const h = Math.max(200, Math.round(nativeH));
+				if (
+					(w === 320 && (h === 200 || h === 240 || h === 400)) ||
+					(w === 640 && (h === 200 || h === 350 || h === 400))
+				) {
+					return { width: 640, height: 480 };
+				}
+				if (w === 720 && (h === 350 || h === 400)) {
+					return { width: 720, height: 540 };
+				}
+				return { width: w, height: h };
+			};
+
 			// View Modes & Fit-to-Window scaling (works for both VGA canvas, text-mode div, and cross-site runner iframe)
 			const applyDisplayScale = (): void => {
-				const fitToWindow = scaledMode;
+				const fitToWindow = scaledMode || (autoResizeGuest && scalePercent === 100);
 				viewport.classList.toggle('vibebox-scaled', fitToWindow);
 
 				if (session.isRemote()) {
@@ -1225,24 +1242,31 @@ export function launchVmRuntime(
 				}
 
 				const native = session.getNativeDisplaySize();
-				const nativeW = Math.max(320, native.width);
-				const nativeH = Math.max(200, native.height);
+				const crt = getCrtDisplaySize(native.width, native.height);
+				const displayW = crt.width;
+				const displayH = crt.height;
 				const vpW = viewport.clientWidth;
 				const vpH = viewport.clientHeight;
 
 				if (fitToWindow) {
 					viewport.style.overflow = 'hidden';
 					if (native.isGraphical) {
-						// Canvas uses object-fit: contain inside 100%x100% wrapper for crisp aspect ratio
+						// Fit the 4:3 CRT display rectangle cleanly inside the viewport on window resize
+						if (vpW > 0 && vpH > 0) {
+							const fitFactor = Math.min(vpW / displayW, vpH / displayH);
+							screenEl.style.width = `${Math.max(1, Math.round(displayW * fitFactor))}px`;
+							screenEl.style.height = `${Math.max(1, Math.round(displayH * fitFactor))}px`;
+						} else {
+							screenEl.style.width = `${displayW}px`;
+							screenEl.style.height = `${displayH}px`;
+						}
 						screenEl.style.transform = '';
-						screenEl.style.width = '100%';
-						screenEl.style.height = '100%';
 					} else if (vpW > 0 && vpH > 0) {
 						// Text-mode screen scales cleanly via CSS transform preserving aspect ratio
 						const textW = Math.max(textScreen.offsetWidth, textScreen.scrollWidth) > 64
 							? Math.max(textScreen.offsetWidth, textScreen.scrollWidth)
-							: nativeW;
-						const textH = textScreen.offsetHeight > 64 ? textScreen.offsetHeight : nativeH;
+							: displayW;
+						const textH = textScreen.offsetHeight > 64 ? textScreen.offsetHeight : displayH;
 						const factor = Math.min(vpW / textW, vpH / textH);
 						screenEl.style.width = `${textW}px`;
 						screenEl.style.height = `${textH}px`;
@@ -1255,16 +1279,16 @@ export function launchVmRuntime(
 					if (native.isGraphical) {
 						const fitFactor =
 							!allowScroll && vpW > 0 && vpH > 0
-								? Math.min(factor, vpW / nativeW, vpH / nativeH)
+								? Math.min(factor, vpW / displayW, vpH / displayH)
 								: factor;
-						screenEl.style.width = `${nativeW}px`;
-						screenEl.style.height = `${nativeH}px`;
-						screenEl.style.transform = Math.abs(fitFactor - 1) < 0.001 ? '' : `scale(${fitFactor.toFixed(4)})`;
+						screenEl.style.width = `${Math.max(1, Math.round(displayW * fitFactor))}px`;
+						screenEl.style.height = `${Math.max(1, Math.round(displayH * fitFactor))}px`;
+						screenEl.style.transform = '';
 					} else {
 						const textW = Math.max(textScreen.offsetWidth, textScreen.scrollWidth) > 64
 							? Math.max(textScreen.offsetWidth, textScreen.scrollWidth)
-							: nativeW;
-						const textH = textScreen.offsetHeight > 64 ? textScreen.offsetHeight : nativeH;
+							: displayW;
+						const textH = textScreen.offsetHeight > 64 ? textScreen.offsetHeight : displayH;
 						const fitFactor =
 							!allowScroll && vpW > 0 && vpH > 0
 								? Math.min(factor, vpW / textW, vpH / textH)
@@ -1281,14 +1305,15 @@ export function launchVmRuntime(
 			});
 			viewportResizeObserver.observe(viewport);
 
-			// Adjust Window Size (Host+A): resize host DesktopWindow to fit guest native framebuffer + chrome
+			// Adjust Window Size (Host+A): resize host DesktopWindow to fit guest 4:3 CRT display + chrome
 			const adjustWindowSize = (): void => {
 				if (fullscreenMode) return;
 				if (windowHandle.isMaximized()) windowHandle.toggleMaximize();
 				const native = session.getNativeDisplaySize();
+				const crt = getCrtDisplaySize(native.width, native.height);
 				const factor = scaledMode || autoResizeGuest ? 1 : Math.max(0.5, scalePercent / 100);
-				const guestW = Math.round(native.width * factor);
-				const guestH = Math.round(native.height * factor);
+				const guestW = Math.round(crt.width * factor);
+				const guestH = Math.round(crt.height * factor);
 
 				const menuH = menubar.element.hidden ? 0 : menubar.element.offsetHeight || 24;
 				const statusH = statusBar.element.hidden ? 0 : statusBar.element.offsetHeight || 26;

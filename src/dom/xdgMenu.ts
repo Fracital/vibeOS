@@ -73,6 +73,7 @@ export const xfceApplicationsMenu = `<!DOCTYPE Menu PUBLIC "-//freedesktop//DTD 
         </Include>
         <Exclude>
             <Or>
+                <Category>Wine</Category>
                 <Filename>xfce4-file-manager.desktop</Filename>
                 <Filename>xfce4-terminal-emulator.desktop</Filename>
                 <Filename>xfce4-about.desktop</Filename>
@@ -103,6 +104,9 @@ export const xfceApplicationsMenu = `<!DOCTYPE Menu PUBLIC "-//freedesktop//DTD 
         <Include>
             <Category>Game</Category>
         </Include>
+        <Exclude>
+            <Category>Wine</Category>
+        </Exclude>
     </Menu>
 
     <Menu>
@@ -164,9 +168,18 @@ export const xfceApplicationsMenu = `<!DOCTYPE Menu PUBLIC "-//freedesktop//DTD 
         </Include>
         <Exclude>
             <Or>
+                <Category>Wine</Category>
                 <Filename>xfce4-session-logout.desktop</Filename>
             </Or>
         </Exclude>
+    </Menu>
+
+    <Menu>
+        <Name>Wine</Name>
+        <Directory>xfce-wine.directory</Directory>
+        <Include>
+            <Category>Wine</Category>
+        </Include>
     </Menu>
 
     <Menu>
@@ -203,6 +216,7 @@ export const xfceDirectoryFiles: Readonly<Record<string, string>> = {
 	'xfce-screensavers.directory': directory('preferences-desktop-screensaver', 'Screensavers', 'Screensaver applets'),
 	'xfce-settings.directory': directory('preferences-desktop', 'Settings', 'Desktop and system settings applications'),
 	'xfce-system.directory': directory('applications-system', 'System', 'System tools and utilities'),
+	'xfce-wine.directory': directory('applications-other', 'Wine', 'Windows applications'),
 };
 
 type MenuRule =

@@ -13,19 +13,27 @@ import { EFLAGS, X86Cpu } from './cpu';
 // WASM binary opcodes
 const WASM = {
 	TYPE_I32: 0x7f,
+	BLOCK_VOID: 0x40,
+	LOOP: 0x03,
+	IF: 0x04,
 	END: 0x0b,
+	BR_IF: 0x0d,
 	SELECT: 0x1b,
 	LOCAL_GET: 0x20,
 	LOCAL_SET: 0x21,
 	LOCAL_TEE: 0x22,
 	I32_LOAD: 0x28,
+	I32_LOAD8_S: 0x2c,
 	I32_LOAD8_U: 0x2d,
+	I32_LOAD16_S: 0x2e,
 	I32_LOAD16_U: 0x2f,
 	I32_STORE: 0x36,
+	I32_STORE8: 0x3a,
 	I32_CONST: 0x41,
 	I32_EQZ: 0x45,
 	I32_EQ: 0x46,
 	I32_NE: 0x47,
+	I32_LT_S: 0x48,
 	I32_LT_U: 0x49,
 	I64_NE: 0x52,
 	I32_POPCNT: 0x69,
@@ -42,25 +50,33 @@ const WASM = {
 	I64_EXTEND_I32_S: 0xac,
 } as const;
 
-// Fixed local indices in the compiled WASM block function
+// Fixed local indices in the compiled WASM block function.
+// For self-loop functions, local 0 is the `maxIters` parameter, so we use
+// LOC.MAX_ITERS = 0 (param) or keep locals shifted? Even simpler: every compiled
+// function has signature `(param maxIters: i32) -> (result i32)` so local indices
+// are identical for both straight-line and self-loop blocks!
 const LOC = {
-	EAX: 0,
-	ECX: 1,
-	EDX: 2,
-	EBX: 3,
-	ESP: 4,
-	EBP: 5,
-	ESI: 6,
-	EDI: 7,
-	EFLAGS: 8,
-	TMP_A: 9,
-	TMP_B: 10,
-	TMP_RES: 11,
-	TMP_ADDR: 12,
-	NEXT_EIP: 13,
-	TMP_SCRATCH: 14,
-	COUNT: 15,
+	MAX_ITERS: 0,
+	EAX: 1,
+	ECX: 2,
+	EDX: 3,
+	EBX: 4,
+	ESP: 5,
+	EBP: 6,
+	ESI: 7,
+	EDI: 8,
+	EFLAGS: 9,
+	TMP_A: 10,
+	TMP_B: 11,
+	TMP_RES: 12,
+	TMP_ADDR: 13,
+	NEXT_EIP: 14,
+	TMP_SCRATCH: 15,
+	ITERS: 16,
+	EXTRA_LOCALS: 16, // locals 1..16 (local 0 is param MAX_ITERS)
 } as const;
+
+const REG_BASE = LOC.EAX; // GPR r (0..7) lives at local (REG_BASE + r)
 
 function pushU32Leb(out: number[], val: number): void {
 	let v = val >>> 0;
@@ -138,8 +154,18 @@ class WasmCodeEmitter {
 		pushU32Leb(this.code, offset >>> 0);
 	}
 
+	i32Load8S(offset = 0): void {
+		this.code.push(WASM.I32_LOAD8_S, 0x00);
+		pushU32Leb(this.code, offset >>> 0);
+	}
+
 	i32Load8U(offset = 0): void {
 		this.code.push(WASM.I32_LOAD8_U, 0x00); // align=1
+		pushU32Leb(this.code, offset >>> 0);
+	}
+
+	i32Load16S(offset = 0): void {
+		this.code.push(WASM.I32_LOAD16_S, 0x00);
 		pushU32Leb(this.code, offset >>> 0);
 	}
 
@@ -153,8 +179,62 @@ class WasmCodeEmitter {
 		pushU32Leb(this.code, offset >>> 0);
 	}
 
+	i32Store8(offset = 0): void {
+		this.code.push(WASM.I32_STORE8, 0x00);
+		pushU32Leb(this.code, offset >>> 0);
+	}
+
 	op(opcode: number): void {
 		this.code.push(opcode);
+	}
+
+	regGet(r: number): void {
+		this.localGet(REG_BASE + r);
+	}
+
+	regSet(r: number): void {
+		this.localSet(REG_BASE + r);
+	}
+
+	// Read 8-bit register (0..3 = AL/CL/DL/BL, 4..7 = AH/CH/DH/BH) onto WASM stack (zero-extended).
+	emitReadReg8(r: number): void {
+		if (r < 4) {
+			this.regGet(r);
+			this.i32Const(0xff);
+			this.op(WASM.I32_AND);
+		} else {
+			this.regGet(r - 4);
+			this.i32Const(8);
+			this.op(WASM.I32_SHR_U);
+			this.i32Const(0xff);
+			this.op(WASM.I32_AND);
+		}
+	}
+
+	// Write low 8 bits of valueLocal into 8-bit register r (0..7).
+	emitWriteReg8FromLocal(r: number, valueLocal: number): void {
+		if (r < 4) {
+			this.regGet(r);
+			this.i32Const(~0xff);
+			this.op(WASM.I32_AND);
+			this.localGet(valueLocal);
+			this.i32Const(0xff);
+			this.op(WASM.I32_AND);
+			this.op(WASM.I32_OR);
+			this.regSet(r);
+		} else {
+			const base = r - 4;
+			this.regGet(base);
+			this.i32Const(~0xff00);
+			this.op(WASM.I32_AND);
+			this.localGet(valueLocal);
+			this.i32Const(0xff);
+			this.op(WASM.I32_AND);
+			this.i32Const(8);
+			this.op(WASM.I32_SHL);
+			this.op(WASM.I32_OR);
+			this.regSet(base);
+		}
 	}
 
 	// Emit effective address calculation into LOC.TMP_ADDR.
@@ -168,10 +248,10 @@ class WasmCodeEmitter {
 			if (m.sibBase === 5 && m.mod === 0) {
 				this.i32Const(m.disp);
 			} else {
-				this.localGet(m.sibBase);
+				this.regGet(m.sibBase);
 			}
 			if (m.sibIndex !== 4) {
-				this.localGet(m.sibIndex);
+				this.regGet(m.sibIndex);
 				if (m.sibScale !== 0) {
 					this.i32Const(m.sibScale);
 					this.op(WASM.I32_SHL);
@@ -185,7 +265,7 @@ class WasmCodeEmitter {
 			this.localSet(LOC.TMP_ADDR);
 			return;
 		}
-		this.localGet(m.rm);
+		this.regGet(m.rm);
 		if (m.hasDisp && m.disp !== 0) {
 			this.i32Const(m.disp);
 			this.op(WASM.I32_ADD);
@@ -199,12 +279,12 @@ class WasmCodeEmitter {
 			this.localGet(LOC.TMP_ADDR);
 			this.i32Load(0);
 		} else {
-			this.localGet(m.rm);
+			this.regGet(m.rm);
 		}
 	}
 
-	// Assumes value to store is on top of WASM stack, and for memory operands
-	// TMP_ADDR was already computed (or compute it before pushing value).
+	// Assumes value to store is in valueLocal, and for memory operands
+	// TMP_ADDR was already computed.
 	emitWriteRm32FromLocal(m: DecodedModRm, valueLocal: number): void {
 		if (m.isMem) {
 			this.localGet(LOC.TMP_ADDR);
@@ -212,7 +292,7 @@ class WasmCodeEmitter {
 			this.i32Store(0);
 		} else {
 			this.localGet(valueLocal);
-			this.localSet(m.rm);
+			this.regSet(m.rm);
 		}
 	}
 
@@ -451,6 +531,87 @@ class WasmCodeEmitter {
 		this.localSet(LOC.EFLAGS);
 	}
 
+	// Emits 32-bit shift by CL (ECX & 31) on LOC.TMP_A -> LOC.TMP_RES with exact EFLAGS.
+	// When count == 0, TMP_RES = TMP_A and EFLAGS is unchanged.
+	// shiftKind: 4/6=SHL, 5=SHR, 7=SAR
+	emitShift32Cl(shiftKind: number): void {
+		// TMP_SCRATCH = ECX & 31
+		this.localGet(LOC.ECX);
+		this.i32Const(31);
+		this.op(WASM.I32_AND);
+		this.localSet(LOC.TMP_SCRATCH);
+
+		// Default TMP_RES = TMP_A (used when count == 0)
+		this.localGet(LOC.TMP_A);
+		this.localSet(LOC.TMP_RES);
+
+		// if (TMP_SCRATCH != 0)
+		this.localGet(LOC.TMP_SCRATCH);
+		this.code.push(WASM.IF, WASM.BLOCK_VOID);
+
+		this.localGet(LOC.TMP_A);
+		this.localGet(LOC.TMP_SCRATCH);
+		if (shiftKind === 5) this.op(WASM.I32_SHR_U);
+		else if (shiftKind === 7) this.op(WASM.I32_SHR_S);
+		else this.op(WASM.I32_SHL);
+		this.localSet(LOC.TMP_RES);
+
+		// Preserve OF unless count == 1; clear CF, PF, ZF, SF
+		const preserveMask = ~(EFLAGS.CF | EFLAGS.PF | EFLAGS.ZF | EFLAGS.SF);
+		this.emitUpdateZsp(preserveMask);
+
+		// CF
+		this.localGet(LOC.EFLAGS);
+		this.localGet(LOC.TMP_A);
+		if (shiftKind === 5 || shiftKind === 7) {
+			this.localGet(LOC.TMP_SCRATCH);
+			this.i32Const(1);
+			this.op(WASM.I32_SUB);
+			this.op(WASM.I32_SHR_U);
+			this.i32Const(1);
+			this.op(WASM.I32_AND);
+		} else {
+			this.i32Const(32);
+			this.localGet(LOC.TMP_SCRATCH);
+			this.op(WASM.I32_SUB);
+			this.op(WASM.I32_SHR_U);
+			this.i32Const(1);
+			this.op(WASM.I32_AND);
+		}
+		this.op(WASM.I32_OR);
+		this.localSet(LOC.EFLAGS);
+
+		// if (TMP_SCRATCH == 1) update OF
+		this.localGet(LOC.TMP_SCRATCH);
+		this.i32Const(1);
+		this.op(WASM.I32_EQ);
+		this.code.push(WASM.IF, WASM.BLOCK_VOID);
+		this.localGet(LOC.EFLAGS);
+		this.i32Const(~EFLAGS.OF);
+		this.op(WASM.I32_AND);
+		if (shiftKind === 4 || shiftKind === 6) {
+			this.localGet(LOC.TMP_RES);
+			this.localGet(LOC.TMP_A);
+			this.op(WASM.I32_XOR);
+			this.i32Const(31);
+			this.op(WASM.I32_SHR_U);
+			this.i32Const(11);
+			this.op(WASM.I32_SHL);
+			this.op(WASM.I32_OR);
+		} else if (shiftKind === 5) {
+			this.localGet(LOC.TMP_A);
+			this.i32Const(31);
+			this.op(WASM.I32_SHR_U);
+			this.i32Const(11);
+			this.op(WASM.I32_SHL);
+			this.op(WASM.I32_OR);
+		}
+		this.localSet(LOC.EFLAGS);
+		this.op(WASM.END); // end if count == 1
+
+		this.op(WASM.END); // end if count != 0
+	}
+
 	// Leaves 1 (true) or 0 (false) on WASM stack for x86 condition code cc (0..15).
 	emitEvalCond(cc: number): void {
 		const flagBit = (mask: number): void => {
@@ -505,9 +666,11 @@ export interface CompiledWasmBlock {
 	startEip: number;
 	endEip: number;
 	instructionCount: number;
+	isSelfLoop: boolean;
 	wasmBytes: Uint8Array;
 	module: WebAssembly.Module;
 	run: () => number;
+	runLoop: (maxIters: number) => number;
 }
 
 export interface WasmJitStats {
@@ -577,8 +740,8 @@ function buildWasmModuleBytes(bodyCode: number[]): Uint8Array {
 		0x01, 0x00, 0x00, 0x00, // version 1
 	];
 
-	// Section 1: Type section -> 1 func () -> i32
-	pushSection(out, 1, [0x01, 0x60, 0x00, 0x01, WASM.TYPE_I32]);
+	// Section 1: Type section -> 1 func (i32) -> i32
+	pushSection(out, 1, [0x01, 0x60, 0x01, WASM.TYPE_I32, 0x01, WASM.TYPE_I32]);
 
 	// Section 2: Import section -> env.mem (memory min 1)
 	const impPayload: number[] = [0x01];
@@ -596,8 +759,8 @@ function buildWasmModuleBytes(bodyCode: number[]): Uint8Array {
 	expPayload.push(0x00, 0x00);
 	pushSection(out, 7, expPayload);
 
-	// Section 10: Code section -> 1 body with LOC.COUNT i32 locals
-	const funcBody: number[] = [0x01, LOC.COUNT, WASM.TYPE_I32];
+	// Section 10: Code section -> 1 body with LOC.EXTRA_LOCALS i32 locals
+	const funcBody: number[] = [0x01, LOC.EXTRA_LOCALS, WASM.TYPE_I32];
 	for (let i = 0; i < bodyCode.length; i++) funcBody.push(bodyCode[i]);
 	funcBody.push(WASM.END);
 
@@ -616,23 +779,15 @@ export function compileBasicBlock(
 	startEip: number,
 	maxInstructions = 64,
 ): CompiledWasmBlock | null {
-	if (mem.isHleThunk(startEip)) return null;
+	const entryEip = startEip >>> 0;
+	if (mem.isHleThunk(entryEip)) return null;
 
 	const em = new WasmCodeEmitter();
 
-	// Prologue: load EAX..EDI and EFLAGS from CPU_STATE_ADDR
-	for (let r = 0; r < 8; r++) {
-		em.i32Const(CPU_STATE_ADDR + r * 4);
-		em.i32Load(0);
-		em.localSet(r);
-	}
-	em.i32Const(CPU_STATE_ADDR + CPU_STATE_OFFSETS.EFLAGS);
-	em.i32Load(0);
-	em.localSet(LOC.EFLAGS);
-
-	let pc = startEip >>> 0;
+	let pc = entryEip;
 	let count = 0;
 	let explicitNextEip = false;
+	let selfLoop: { cc: number; fallthrough: number } | null = null;
 
 	while (count < maxInstructions && pc < mem.byteLength && !mem.isHleThunk(pc)) {
 		const op = mem.readU8(pc);
@@ -644,11 +799,22 @@ export function compileBasicBlock(
 			continue;
 		}
 
+		// CDQ (0x99): EDX = sign-extend(EAX)
+		if (op === 0x99) {
+			em.localGet(LOC.EAX);
+			em.i32Const(31);
+			em.op(WASM.I32_SHR_S);
+			em.localSet(LOC.EDX);
+			pc++;
+			count++;
+			continue;
+		}
+
 		// MOV r32, imm32 (0xB8..0xBF)
 		if (op >= 0xb8 && op <= 0xbf) {
 			const imm = mem.readI32(pc + 1);
 			em.i32Const(imm);
-			em.localSet(op & 7);
+			em.regSet(op & 7);
 			pc += 5;
 			count++;
 			continue;
@@ -657,13 +823,13 @@ export function compileBasicBlock(
 		// INC r32 (0x40..0x47)
 		if (op >= 0x40 && op <= 0x47) {
 			const r = op & 7;
-			em.localGet(r);
+			em.regGet(r);
 			em.localSet(LOC.TMP_A);
 			em.i32Const(1);
 			em.localSet(LOC.TMP_B);
 			em.emitAlu32(0, true);
 			em.localGet(LOC.TMP_RES);
-			em.localSet(r);
+			em.regSet(r);
 			pc++;
 			count++;
 			continue;
@@ -672,13 +838,13 @@ export function compileBasicBlock(
 		// DEC r32 (0x48..0x4F)
 		if (op >= 0x48 && op <= 0x4f) {
 			const r = op & 7;
-			em.localGet(r);
+			em.regGet(r);
 			em.localSet(LOC.TMP_A);
 			em.i32Const(1);
 			em.localSet(LOC.TMP_B);
 			em.emitAlu32(5, true);
 			em.localGet(LOC.TMP_RES);
-			em.localSet(r);
+			em.regSet(r);
 			pc++;
 			count++;
 			continue;
@@ -687,12 +853,24 @@ export function compileBasicBlock(
 		// PUSH r32 (0x50..0x57)
 		if (op >= 0x50 && op <= 0x57) {
 			const r = op & 7;
-			em.localGet(LOC.ESP);
-			em.i32Const(4);
-			em.op(WASM.I32_SUB);
-			em.localTee(LOC.ESP);
-			em.localGet(r);
-			em.i32Store(0);
+			if (r === 4) {
+				// PUSH ESP pushes original ESP value before decrement
+				em.localGet(LOC.ESP);
+				em.localSet(LOC.TMP_SCRATCH);
+				em.localGet(LOC.ESP);
+				em.i32Const(4);
+				em.op(WASM.I32_SUB);
+				em.localTee(LOC.ESP);
+				em.localGet(LOC.TMP_SCRATCH);
+				em.i32Store(0);
+			} else {
+				em.localGet(LOC.ESP);
+				em.i32Const(4);
+				em.op(WASM.I32_SUB);
+				em.localTee(LOC.ESP);
+				em.regGet(r);
+				em.i32Store(0);
+			}
 			pc++;
 			count++;
 			continue;
@@ -701,13 +879,20 @@ export function compileBasicBlock(
 		// POP r32 (0x58..0x5F)
 		if (op >= 0x58 && op <= 0x5f) {
 			const r = op & 7;
-			em.localGet(LOC.ESP);
-			em.i32Load(0);
-			em.localSet(r);
-			em.localGet(LOC.ESP);
-			em.i32Const(4);
-			em.op(WASM.I32_ADD);
-			em.localSet(LOC.ESP);
+			if (r === 4) {
+				// POP ESP overwrites ESP directly without post-increment
+				em.localGet(LOC.ESP);
+				em.i32Load(0);
+				em.localSet(LOC.ESP);
+			} else {
+				em.localGet(LOC.ESP);
+				em.i32Load(0);
+				em.regSet(r);
+				em.localGet(LOC.ESP);
+				em.i32Const(4);
+				em.op(WASM.I32_ADD);
+				em.localSet(LOC.ESP);
+			}
 			pc++;
 			count++;
 			continue;
@@ -741,11 +926,88 @@ export function compileBasicBlock(
 			continue;
 		}
 
+		// IMUL r32, r/m32, imm32 (0x69) or imm8 (0x6B)
+		if (op === 0x69 || op === 0x6b) {
+			const { m, nextPc } = decodeModRmAt(mem, pc + 1);
+			const imm = op === 0x69 ? mem.readI32(nextPc) : mem.readI8(nextPc);
+			em.emitReadRm32(m);
+			em.localSet(LOC.TMP_A);
+			em.i32Const(imm);
+			em.localSet(LOC.TMP_B);
+			em.emitImul32();
+			em.localGet(LOC.TMP_RES);
+			em.regSet(m.reg);
+			pc = nextPc + (op === 0x69 ? 4 : 1);
+			count++;
+			continue;
+		}
+
+		// TEST r/m32, r32 (0x85)
+		if (op === 0x85) {
+			const { m, nextPc } = decodeModRmAt(mem, pc + 1);
+			em.emitReadRm32(m);
+			em.localSet(LOC.TMP_A);
+			em.regGet(m.reg);
+			em.localSet(LOC.TMP_B);
+			em.emitAlu32(4); // AND sets ZF/SF/PF and clears CF/OF
+			pc = nextPc;
+			count++;
+			continue;
+		}
+
+		// TEST EAX, imm32 (0xA9)
+		if (op === 0xa9) {
+			const imm = mem.readI32(pc + 1);
+			em.localGet(LOC.EAX);
+			em.localSet(LOC.TMP_A);
+			em.i32Const(imm);
+			em.localSet(LOC.TMP_B);
+			em.emitAlu32(4);
+			pc += 5;
+			count++;
+			continue;
+		}
+
+		// MOV r/m8, r8 (0x88)
+		if (op === 0x88) {
+			const { m, nextPc } = decodeModRmAt(mem, pc + 1);
+			em.emitReadReg8(m.reg);
+			em.localSet(LOC.TMP_RES);
+			if (m.isMem) {
+				em.emitEffectiveAddr(m);
+				em.localGet(LOC.TMP_ADDR);
+				em.localGet(LOC.TMP_RES);
+				em.i32Store8(0);
+			} else {
+				em.emitWriteReg8FromLocal(m.rm, LOC.TMP_RES);
+			}
+			pc = nextPc;
+			count++;
+			continue;
+		}
+
+		// MOV r8, r/m8 (0x8A)
+		if (op === 0x8a) {
+			const { m, nextPc } = decodeModRmAt(mem, pc + 1);
+			if (m.isMem) {
+				em.emitEffectiveAddr(m);
+				em.localGet(LOC.TMP_ADDR);
+				em.i32Load8U(0);
+			} else {
+				em.emitReadReg8(m.rm);
+			}
+			em.localSet(LOC.TMP_RES);
+			em.emitWriteReg8FromLocal(m.reg, LOC.TMP_RES);
+			pc = nextPc;
+			count++;
+			continue;
+		}
+
 		// MOV r/m32, r32 (0x89)
 		if (op === 0x89) {
 			const { m, nextPc } = decodeModRmAt(mem, pc + 1);
 			if (m.isMem) em.emitEffectiveAddr(m);
-			em.emitWriteRm32FromLocal(m, m.reg);
+			em.emitWriteRm32FromLocal(m, REG_BASE + m.reg);
 			pc = nextPc;
 			count++;
 			continue;
@@ -755,7 +1017,7 @@ export function compileBasicBlock(
 		if (op === 0x8b) {
 			const { m, nextPc } = decodeModRmAt(mem, pc + 1);
 			em.emitReadRm32(m);
-			em.localSet(m.reg);
+			em.regSet(m.reg);
 			pc = nextPc;
 			count++;
 			continue;
@@ -767,8 +1029,30 @@ export function compileBasicBlock(
 			if (!m.isMem) break;
 			em.emitEffectiveAddr(m);
 			em.localGet(LOC.TMP_ADDR);
-			em.localSet(m.reg);
+			em.regSet(m.reg);
 			pc = nextPc;
+			count++;
+			continue;
+		}
+
+		// MOV EAX, [moffs32] (0xA1)
+		if (op === 0xa1) {
+			const addr = mem.readI32(pc + 1);
+			em.i32Const(addr);
+			em.i32Load(0);
+			em.localSet(LOC.EAX);
+			pc += 5;
+			count++;
+			continue;
+		}
+
+		// MOV [moffs32], EAX (0xA3)
+		if (op === 0xa3) {
+			const addr = mem.readI32(pc + 1);
+			em.i32Const(addr);
+			em.localGet(LOC.EAX);
+			em.i32Store(0);
+			pc += 5;
 			count++;
 			continue;
 		}
@@ -796,7 +1080,7 @@ export function compileBasicBlock(
 				const { m, nextPc } = decodeModRmAt(mem, pc + 1);
 				em.emitReadRm32(m);
 				em.localSet(LOC.TMP_A);
-				em.localGet(m.reg);
+				em.regGet(m.reg);
 				em.localSet(LOC.TMP_B);
 				em.emitAlu32(aluIdx);
 				if (aluIdx !== 7) em.emitWriteRm32FromLocal(m, LOC.TMP_RES);
@@ -806,14 +1090,14 @@ export function compileBasicBlock(
 			}
 			if (form === 3) {
 				const { m, nextPc } = decodeModRmAt(mem, pc + 1);
-				em.localGet(m.reg);
+				em.regGet(m.reg);
 				em.localSet(LOC.TMP_A);
 				em.emitReadRm32(m);
 				em.localSet(LOC.TMP_B);
 				em.emitAlu32(aluIdx);
 				if (aluIdx !== 7) {
 					em.localGet(LOC.TMP_RES);
-					em.localSet(m.reg);
+					em.regSet(m.reg);
 				}
 				pc = nextPc;
 				count++;
@@ -852,6 +1136,41 @@ export function compileBasicBlock(
 			continue;
 		}
 
+		// Block-terminating CALL rel32 (0xE8)
+		if (op === 0xe8) {
+			const disp = mem.readI32(pc + 1);
+			const retAddr = (pc + 5) >>> 0;
+			const target = (retAddr + disp) >>> 0;
+			em.localGet(LOC.ESP);
+			em.i32Const(4);
+			em.op(WASM.I32_SUB);
+			em.localTee(LOC.ESP);
+			em.i32Const(retAddr | 0);
+			em.i32Store(0);
+			em.i32Const(target | 0);
+			em.localSet(LOC.NEXT_EIP);
+			pc = retAddr;
+			count++;
+			explicitNextEip = true;
+			break;
+		}
+
+		// Block-terminating RET (0xC3) or RET imm16 (0xC2)
+		if (op === 0xc3 || op === 0xc2) {
+			const imm16 = op === 0xc2 ? mem.readU16(pc + 1) : 0;
+			em.localGet(LOC.ESP);
+			em.i32Load(0);
+			em.localSet(LOC.NEXT_EIP);
+			em.localGet(LOC.ESP);
+			em.i32Const(4 + imm16);
+			em.op(WASM.I32_ADD);
+			em.localSet(LOC.ESP);
+			pc += op === 0xc2 ? 3 : 1;
+			count++;
+			explicitNextEip = true;
+			break;
+		}
+
 		// Block-terminating JMP rel8 (0xEB) or JMP rel32 (0xE9)
 		if (op === 0xeb || op === 0xe9) {
 			const disp = op === 0xeb ? mem.readI8(pc + 1) : mem.readI32(pc + 1);
@@ -870,13 +1189,18 @@ export function compileBasicBlock(
 			const disp = mem.readI8(pc + 1);
 			const fallthrough = (pc + 2) >>> 0;
 			const target = (fallthrough + disp) >>> 0;
-			em.i32Const(target | 0);
-			em.i32Const(fallthrough | 0);
-			em.emitEvalCond(op & 0xf);
-			em.op(WASM.SELECT);
-			em.localSet(LOC.NEXT_EIP);
+			const cc = op & 0xf;
 			pc = fallthrough;
 			count++;
+			if (target === entryEip) {
+				selfLoop = { cc, fallthrough };
+			} else {
+				em.i32Const(target | 0);
+				em.i32Const(fallthrough | 0);
+				em.emitEvalCond(cc);
+				em.op(WASM.SELECT);
+				em.localSet(LOC.NEXT_EIP);
+			}
 			explicitNextEip = true;
 			break;
 		}
@@ -897,20 +1221,46 @@ export function compileBasicBlock(
 			continue;
 		}
 
-		// Two-byte 0x0F opcodes: Jcc rel32, IMUL r32,r/m32, MOVZX r32,r/m8, MOVZX r32,r/m16
+		// SHL / SHR / SAR r/m32, 1 (0xD1 /4, /5, /6, /7)
+		if (op === 0xd1) {
+			const { m, nextPc } = decodeModRmAt(mem, pc + 1);
+			if (m.reg !== 4 && m.reg !== 5 && m.reg !== 6 && m.reg !== 7) break;
+			em.emitReadRm32(m);
+			em.localSet(LOC.TMP_A);
+			em.emitShift32Imm(m.reg, 1);
+			em.emitWriteRm32FromLocal(m, LOC.TMP_RES);
+			pc = nextPc;
+			count++;
+			continue;
+		}
+
+		// SHL / SHR / SAR r/m32, CL (0xD3 /4, /5, /6, /7)
+		if (op === 0xd3) {
+			const { m, nextPc } = decodeModRmAt(mem, pc + 1);
+			if (m.reg !== 4 && m.reg !== 5 && m.reg !== 6 && m.reg !== 7) break;
+			em.emitReadRm32(m);
+			em.localSet(LOC.TMP_A);
+			em.emitShift32Cl(m.reg);
+			em.emitWriteRm32FromLocal(m, LOC.TMP_RES);
+			pc = nextPc;
+			count++;
+			continue;
+		}
+
+		// Two-byte 0x0F opcodes: Jcc rel32, IMUL r32,r/m32, MOVZX/MOVSX
 		if (op === 0x0f && pc + 2 <= mem.byteLength) {
 			const op2 = mem.readU8(pc + 1);
 
 			// IMUL r32, r/m32 (0x0F 0xAF)
 			if (op2 === 0xaf) {
 				const { m, nextPc } = decodeModRmAt(mem, pc + 2);
-				em.localGet(m.reg);
+				em.regGet(m.reg);
 				em.localSet(LOC.TMP_A);
 				em.emitReadRm32(m);
 				em.localSet(LOC.TMP_B);
 				em.emitImul32();
 				em.localGet(LOC.TMP_RES);
-				em.localSet(m.reg);
+				em.regSet(m.reg);
 				pc = nextPc;
 				count++;
 				continue;
@@ -923,18 +1273,10 @@ export function compileBasicBlock(
 					em.emitEffectiveAddr(m);
 					em.localGet(LOC.TMP_ADDR);
 					em.i32Load8U(0);
-				} else if (m.rm < 4) {
-					em.localGet(m.rm);
-					em.i32Const(0xff);
-					em.op(WASM.I32_AND);
 				} else {
-					em.localGet(m.rm - 4);
-					em.i32Const(8);
-					em.op(WASM.I32_SHR_U);
-					em.i32Const(0xff);
-					em.op(WASM.I32_AND);
+					em.emitReadReg8(m.rm);
 				}
-				em.localSet(m.reg);
+				em.regSet(m.reg);
 				pc = nextPc;
 				count++;
 				continue;
@@ -948,11 +1290,51 @@ export function compileBasicBlock(
 					em.localGet(LOC.TMP_ADDR);
 					em.i32Load16U(0);
 				} else {
-					em.localGet(m.rm);
+					em.regGet(m.rm);
 					em.i32Const(0xffff);
 					em.op(WASM.I32_AND);
 				}
-				em.localSet(m.reg);
+				em.regSet(m.reg);
+				pc = nextPc;
+				count++;
+				continue;
+			}
+
+			// MOVSX r32, r/m8 (0x0F 0xBE)
+			if (op2 === 0xbe) {
+				const { m, nextPc } = decodeModRmAt(mem, pc + 2);
+				if (m.isMem) {
+					em.emitEffectiveAddr(m);
+					em.localGet(LOC.TMP_ADDR);
+					em.i32Load8S(0);
+				} else {
+					em.emitReadReg8(m.rm);
+					em.i32Const(24);
+					em.op(WASM.I32_SHL);
+					em.i32Const(24);
+					em.op(WASM.I32_SHR_S);
+				}
+				em.regSet(m.reg);
+				pc = nextPc;
+				count++;
+				continue;
+			}
+
+			// MOVSX r32, r/m16 (0x0F 0xBF)
+			if (op2 === 0xbf) {
+				const { m, nextPc } = decodeModRmAt(mem, pc + 2);
+				if (m.isMem) {
+					em.emitEffectiveAddr(m);
+					em.localGet(LOC.TMP_ADDR);
+					em.i32Load16S(0);
+				} else {
+					em.regGet(m.rm);
+					em.i32Const(16);
+					em.op(WASM.I32_SHL);
+					em.i32Const(16);
+					em.op(WASM.I32_SHR_S);
+				}
+				em.regSet(m.reg);
 				pc = nextPc;
 				count++;
 				continue;
@@ -963,13 +1345,18 @@ export function compileBasicBlock(
 				const disp = mem.readI32(pc + 2);
 				const fallthrough = (pc + 6) >>> 0;
 				const target = (fallthrough + disp) >>> 0;
-				em.i32Const(target | 0);
-				em.i32Const(fallthrough | 0);
-				em.emitEvalCond(op2 & 0xf);
-				em.op(WASM.SELECT);
-				em.localSet(LOC.NEXT_EIP);
+				const cc = op2 & 0xf;
 				pc = fallthrough;
 				count++;
+				if (target === entryEip) {
+					selfLoop = { cc, fallthrough };
+				} else {
+					em.i32Const(target | 0);
+					em.i32Const(fallthrough | 0);
+					em.emitEvalCond(cc);
+					em.op(WASM.SELECT);
+					em.localSet(LOC.NEXT_EIP);
+				}
 				explicitNextEip = true;
 				break;
 			}
@@ -981,41 +1368,103 @@ export function compileBasicBlock(
 
 	if (count === 0) return null;
 
-	if (!explicitNextEip) {
-		em.i32Const(pc | 0);
-		em.localSet(LOC.NEXT_EIP);
+	// Assemble final function: prologue + [loop] body [end loop] + epilogue
+	const fn = new WasmCodeEmitter();
+
+	// Prologue: load EAX..EDI and EFLAGS from CPU_STATE_ADDR
+	for (let r = 0; r < 8; r++) {
+		fn.i32Const(CPU_STATE_ADDR + r * 4);
+		fn.i32Load(0);
+		fn.regSet(r);
+	}
+	fn.i32Const(CPU_STATE_ADDR + CPU_STATE_OFFSETS.EFLAGS);
+	fn.i32Load(0);
+	fn.localSet(LOC.EFLAGS);
+
+	if (selfLoop) {
+		fn.i32Const(0);
+		fn.localSet(LOC.ITERS);
+
+		// loop (void)
+		fn.code.push(WASM.LOOP, WASM.BLOCK_VOID);
+		for (let i = 0; i < em.code.length; i++) fn.code.push(em.code[i]);
+
+		// ITERS++
+		fn.localGet(LOC.ITERS);
+		fn.i32Const(1);
+		fn.op(WASM.I32_ADD);
+		fn.localSet(LOC.ITERS);
+
+		// TMP_SCRATCH = cond
+		fn.emitEvalCond(selfLoop.cc);
+		fn.localTee(LOC.TMP_SCRATCH);
+
+		// continue loop if cond && (ITERS < MAX_ITERS)
+		fn.localGet(LOC.ITERS);
+		fn.localGet(LOC.MAX_ITERS);
+		fn.op(WASM.I32_LT_S);
+		fn.op(WASM.I32_AND);
+		fn.code.push(WASM.BR_IF, 0x00);
+
+		fn.op(WASM.END); // end loop
+
+		// NEXT_EIP = TMP_SCRATCH ? entryEip : fallthrough
+		fn.i32Const(entryEip | 0);
+		fn.i32Const(selfLoop.fallthrough | 0);
+		fn.localGet(LOC.TMP_SCRATCH);
+		fn.op(WASM.SELECT);
+		fn.localSet(LOC.NEXT_EIP);
+	} else {
+		for (let i = 0; i < em.code.length; i++) fn.code.push(em.code[i]);
+		if (!explicitNextEip) {
+			fn.i32Const(pc | 0);
+			fn.localSet(LOC.NEXT_EIP);
+		}
 	}
 
 	// Epilogue: store EAX..EDI, EFLAGS, and NEXT_EIP back to CPU_STATE_ADDR
 	for (let r = 0; r < 8; r++) {
-		em.i32Const(CPU_STATE_ADDR + r * 4);
-		em.localGet(r);
-		em.i32Store(0);
+		fn.i32Const(CPU_STATE_ADDR + r * 4);
+		fn.regGet(r);
+		fn.i32Store(0);
 	}
-	em.i32Const(CPU_STATE_ADDR + CPU_STATE_OFFSETS.EFLAGS);
-	em.localGet(LOC.EFLAGS);
-	em.i32Store(0);
-	em.i32Const(CPU_STATE_ADDR + CPU_STATE_OFFSETS.EIP);
-	em.localGet(LOC.NEXT_EIP);
-	em.i32Store(0);
+	fn.i32Const(CPU_STATE_ADDR + CPU_STATE_OFFSETS.EFLAGS);
+	fn.localGet(LOC.EFLAGS);
+	fn.i32Store(0);
+	fn.i32Const(CPU_STATE_ADDR + CPU_STATE_OFFSETS.EIP);
+	fn.localGet(LOC.NEXT_EIP);
+	fn.i32Store(0);
 
-	// Return next EIP
-	em.localGet(LOC.NEXT_EIP);
+	// Return ITERS for self-loop blocks, NEXT_EIP for straight-line blocks
+	fn.localGet(selfLoop ? LOC.ITERS : LOC.NEXT_EIP);
 
-	const wasmBytes = buildWasmModuleBytes(em.code);
+	const wasmBytes = buildWasmModuleBytes(fn.code);
 	const module = new WebAssembly.Module(wasmBytes as BufferSource);
 	const instance = new WebAssembly.Instance(module, {
 		env: { mem: mem.wasmMemory },
 	});
-	const runFn = instance.exports.run as () => number;
+	const runFn = instance.exports.run as (maxIters: number) => number;
+	const isSelfLoop = selfLoop !== null;
 
 	return {
-		startEip: startEip >>> 0,
+		startEip: entryEip,
 		endEip: pc >>> 0,
 		instructionCount: count,
+		isSelfLoop,
 		wasmBytes,
 		module,
-		run: () => runFn() >>> 0,
+		run: isSelfLoop
+			? () => {
+					runFn(1);
+					return mem.readU32(CPU_STATE_ADDR + CPU_STATE_OFFSETS.EIP);
+			  }
+			: () => runFn(1) >>> 0,
+		runLoop: isSelfLoop
+			? (maxIters: number) => runFn(maxIters | 0) >>> 0
+			: () => {
+					runFn(1);
+					return 1;
+			  },
 	};
 }
 
@@ -1031,17 +1480,22 @@ export class WasmJitCache {
 		this.threshold = Math.max(1, threshold);
 	}
 
-	tryExecute(cpu: X86Cpu): boolean {
-		const eip = cpu.eip >>> 0;
+	private getOrCompile(mem: GuestMemory, eip: number): CompiledWasmBlock | null {
 		let block = this.blocks.get(eip);
 		if (block === undefined) {
 			const count = (this.hits.get(eip) ?? 0) + 1;
 			this.hits.set(eip, count);
-			if (count < this.threshold) return false;
-			block = compileBasicBlock(cpu.mem, eip);
+			if (count < this.threshold) return null;
+			block = compileBasicBlock(mem, eip);
 			this.blocks.set(eip, block);
 			if (block) this.compiledBlocks++;
 		}
+		return block;
+	}
+
+	tryExecute(cpu: X86Cpu): boolean {
+		const eip = cpu.eip >>> 0;
+		const block = this.getOrCompile(cpu.mem, eip);
 		if (!block) return false;
 
 		cpu.syncToMemory();
@@ -1052,6 +1506,44 @@ export class WasmJitCache {
 		this.jitExecutions++;
 		this.jitInstructionsExecuted += block.instructionCount;
 		return true;
+	}
+
+	// Chained zero-sync burst execution: syncs CPU registers to WASM memory once,
+	// runs consecutive compiled basic blocks (including inlined self-loops) directly
+	// through CPU_STATE_ADDR, and syncs registers back once when leaving JIT.
+	tryExecuteBurst(cpu: X86Cpu, maxInstructions: number): number {
+		const mem = cpu.mem;
+		let eip = cpu.eip >>> 0;
+		let block = this.getOrCompile(mem, eip);
+		if (!block) return 0;
+
+		cpu.syncToMemory();
+		let executed = 0;
+		const eipAddr = CPU_STATE_ADDR + CPU_STATE_OFFSETS.EIP;
+
+		while (block && executed < maxInstructions) {
+			if (block.isSelfLoop) {
+				const maxIters = Math.max(1, Math.min(4096, Math.floor((maxInstructions - executed) / block.instructionCount)));
+				const iters = block.runLoop(maxIters);
+				const insns = iters * block.instructionCount;
+				executed += insns;
+				this.jitExecutions += iters;
+				this.jitInstructionsExecuted += insns;
+				eip = mem.readU32(eipAddr);
+			} else {
+				eip = block.run();
+				executed += block.instructionCount;
+				this.jitExecutions++;
+				this.jitInstructionsExecuted += block.instructionCount;
+			}
+			if (mem.isHleThunk(eip)) break;
+			block = this.getOrCompile(mem, eip);
+		}
+
+		cpu.syncFromMemory();
+		cpu.eip = eip;
+		cpu.instructionCount += executed;
+		return executed;
 	}
 
 	invalidateAll(): void {

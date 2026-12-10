@@ -1,0 +1,374 @@
+// Microsoft Serial Mouse (COM1 8250/16550 UART, 0x3F8..0x3FF, IRQ4)
+// and Microsoft Bus/InPort Mouse (0x23C..0x23F, IRQ5) for vibeDOS.
+
+import { BDA_EQUIPMENT, type DosMemory, type IoPortHandler } from './memory';
+
+const MAX_RX_QUEUE = 64;
+
+function clampInt8(v: number): number {
+	const n = Math.trunc(v);
+	if (n > 127) return 127;
+	if (n < -127) return -127;
+	return n;
+}
+
+export class SerialMouse implements IoPortHandler {
+	readonly basePort: number;
+	readonly irq: number;
+
+	private memory: DosMemory | null = null;
+	private readonly rxQueue: number[] = [];
+
+	// 8250/16550 UART registers
+	private dll = 0x60; // 1200 baud default divisor (115200 / 1200 = 96 = 0x60)
+	private dlm = 0x00;
+	private ier = 0x00; // Interrupt Enable Register
+	private lcr = 0x02; // Line Control Register (7N1 default for MS Serial Mouse)
+	private mcr = 0x00; // Modem Control Register
+	private scr = 0x00; // Scratch Register
+	private threIntPending = false;
+
+	private lastButtons = 0;
+
+	constructor(basePort = 0x3F8, irq = 4) {
+		this.basePort = basePort & 0xFFFF;
+		this.irq = irq;
+	}
+
+	attachToMemory(memory: DosMemory): void {
+		this.memory = memory;
+		memory.registerIoPortRange(this.basePort, this.basePort + 7, this);
+
+		// Populate BDA COM1 port entry (0x0040:0x0000) and equipment word serial count
+		if (this.basePort === 0x3F8) {
+			memory.write16(0x0400, 0x03F8);
+		} else if (this.basePort === 0x2F8) {
+			memory.write16(0x0402, 0x02F8);
+		}
+		const eq = memory.read16(BDA_EQUIPMENT);
+		const serialCount = (eq >> 9) & 0x07;
+		if (serialCount === 0) {
+			memory.write16(BDA_EQUIPMENT, (eq & ~0x0E00) | (1 << 9));
+		}
+	}
+
+	reset(): void {
+		this.rxQueue.length = 0;
+		this.dll = 0x60;
+		this.dlm = 0x00;
+		this.ier = 0x00;
+		this.lcr = 0x02;
+		this.mcr = 0x00;
+		this.scr = 0x00;
+		this.threIntPending = false;
+		this.lastButtons = 0;
+	}
+
+	private enqueueRx(byte: number): void {
+		if (this.rxQueue.length >= MAX_RX_QUEUE) {
+			this.rxQueue.shift();
+		}
+		this.rxQueue.push(byte & 0xFF);
+	}
+
+	private updateIrq(): void {
+		if (!this.memory) return;
+		const rdaPending = (this.ier & 0x01) !== 0 && this.rxQueue.length > 0;
+		const threPending = (this.ier & 0x02) !== 0 && this.threIntPending;
+		if (rdaPending || threPending) {
+			this.memory.raiseIrq(this.irq);
+		}
+	}
+
+	// Standard 2-button Microsoft Serial Mouse 3-byte packet (buttons: bit0=left, bit1=right)
+	onPointerMove(dx: number, dy: number, buttons: number): void {
+		const btn = buttons & 0x03;
+		let remX = Math.trunc(dx);
+		let remY = Math.trunc(dy);
+
+		if (remX === 0 && remY === 0 && btn === this.lastButtons) {
+			return;
+		}
+		this.lastButtons = btn;
+
+		// Split large deltas into <= 127-pixel chunks so fast host moves do not wrap
+		do {
+			const stepX = clampInt8(remX);
+			const stepY = clampInt8(remY);
+			remX -= stepX;
+			remY -= stepY;
+
+			const bx = stepX & 0xFF;
+			const by = stepY & 0xFF;
+			const left = (btn & 0x01) ? 1 : 0;
+			const right = (btn & 0x02) ? 1 : 0;
+
+			const byte0 =
+				0x40 |
+				(left << 5) |
+				(right << 4) |
+				(((by >> 6) & 0x03) << 2) |
+				((bx >> 6) & 0x03);
+			const byte1 = bx & 0x3F;
+			const byte2 = by & 0x3F;
+
+			this.enqueueRx(byte0);
+			this.enqueueRx(byte1);
+			this.enqueueRx(byte2);
+		} while (remX !== 0 || remY !== 0);
+
+		this.updateIrq();
+	}
+
+	in8(port: number): number {
+		const reg = (port - this.basePort) & 0x07;
+		const dlab = (this.lcr & 0x80) !== 0;
+
+		switch (reg) {
+			case 0: {
+				if (dlab) return this.dll;
+				const byte = this.rxQueue.length > 0 ? (this.rxQueue.shift() as number) : 0x00;
+				// Re-raise IRQ4 if additional packet bytes remain queued
+				if (this.rxQueue.length > 0) {
+					this.updateIrq();
+				}
+				return byte;
+			}
+			case 1:
+				return dlab ? this.dlm : this.ier;
+			case 2: {
+				// IIR (Interrupt Identification Register)
+				if ((this.ier & 0x01) !== 0 && this.rxQueue.length > 0) {
+					return 0x04; // Received Data Available
+				}
+				if ((this.ier & 0x02) !== 0 && this.threIntPending) {
+					this.threIntPending = false;
+					return 0x02; // Transmitter Holding Register Empty
+				}
+				return 0x01; // No interrupt pending
+			}
+			case 3:
+				return this.lcr;
+			case 4:
+				return this.mcr;
+			case 5:
+				// LSR: THR empty (0x20), Transmitter empty (0x40), Data Ready (0x01)
+				return 0x60 | (this.rxQueue.length > 0 ? 0x01 : 0x00);
+			case 6: {
+				// MSR: reflect MCR in loopback mode, otherwise CTS + DSR asserted
+				if (this.mcr & 0x10) {
+					return (
+						((this.mcr & 0x02) ? 0x10 : 0) |
+						((this.mcr & 0x01) ? 0x20 : 0) |
+						((this.mcr & 0x04) ? 0x40 : 0) |
+						((this.mcr & 0x08) ? 0x80 : 0)
+					);
+				}
+				return 0x30;
+			}
+			case 7:
+				return this.scr;
+			default:
+				return 0xFF;
+		}
+	}
+
+	out8(port: number, value: number): void {
+		const v = value & 0xFF;
+		const reg = (port - this.basePort) & 0x07;
+		const dlab = (this.lcr & 0x80) !== 0;
+
+		switch (reg) {
+			case 0:
+				if (dlab) {
+					this.dll = v;
+				} else if (this.mcr & 0x10) {
+					// UART loopback mode
+					this.enqueueRx(v);
+					this.updateIrq();
+				} else {
+					// Transmit immediately completes
+					this.threIntPending = true;
+					this.updateIrq();
+				}
+				return;
+			case 1:
+				if (dlab) {
+					this.dlm = v;
+				} else {
+					const prevIer = this.ier;
+					this.ier = v & 0x0F;
+					if ((this.ier & 0x02) !== 0 && (prevIer & 0x02) === 0) {
+						this.threIntPending = true;
+					}
+					this.updateIrq();
+				}
+				return;
+			case 2:
+				// FCR (FIFO Control Register)
+				if (v & 0x02) {
+					this.rxQueue.length = 0;
+				}
+				return;
+			case 3:
+				this.lcr = v;
+				return;
+			case 4: {
+				const prevMcr = this.mcr;
+				this.mcr = v & 0x1F;
+				const wasPowered = (prevMcr & 0x03) === 0x03;
+				const nowPowered = (this.mcr & 0x03) === 0x03;
+				const rtsRose = (prevMcr & 0x02) === 0 && (this.mcr & 0x02) !== 0;
+				// Microsoft Serial Mouse emits 'M' (0x4D) when RTS/DTR transitions low->high
+				if ((!wasPowered && nowPowered) || rtsRose) {
+					this.rxQueue.length = 0;
+					this.enqueueRx(0x4D);
+				}
+				this.updateIrq();
+				return;
+			}
+			case 7:
+				this.scr = v;
+				return;
+		}
+	}
+}
+
+// Microsoft Bus / InPort Mouse (0x23C..0x23F, IRQ5)
+export class InPortMouse implements IoPortHandler {
+	readonly basePort: number;
+	readonly irq: number;
+
+	private memory: DosMemory | null = null;
+	private addrReg = 0;
+	private modeReg = 0;
+	private idToggle = false;
+
+	private accumDx = 0;
+	private accumDy = 0;
+	private buttons = 0;
+	private latchedStatus = 0;
+	private latchedDx = 0;
+	private latchedDy = 0;
+
+	constructor(basePort = 0x23C, irq = 5) {
+		this.basePort = basePort & 0xFFFF;
+		this.irq = irq;
+	}
+
+	attachToMemory(memory: DosMemory): void {
+		this.memory = memory;
+		memory.registerIoPortRange(this.basePort, this.basePort + 3, this);
+	}
+
+	reset(): void {
+		this.addrReg = 0;
+		this.modeReg = 0;
+		this.idToggle = false;
+		this.accumDx = 0;
+		this.accumDy = 0;
+		this.buttons = 0;
+		this.latchedStatus = 0;
+		this.latchedDx = 0;
+		this.latchedDy = 0;
+	}
+
+	onPointerMove(dx: number, dy: number, buttons: number): void {
+		const btn = buttons & 0x07;
+		const changed = btn !== this.buttons;
+		this.accumDx = clampInt8(this.accumDx + Math.trunc(dx));
+		this.accumDy = clampInt8(this.accumDy + Math.trunc(dy));
+		this.buttons = btn;
+
+		if ((this.modeReg & 0x20) === 0) {
+			// Not held: update live latched state
+			const moved = this.accumDx !== 0 || this.accumDy !== 0;
+			this.latchedStatus =
+				(moved ? 0x40 : 0) |
+				(changed ? 0x20 : 0) |
+				((btn & 0x01) ? 0x04 : 0) | // left
+				((btn & 0x04) ? 0x02 : 0) | // middle
+				((btn & 0x02) ? 0x01 : 0);  // right
+			this.latchedDx = this.accumDx & 0xFF;
+			this.latchedDy = this.accumDy & 0xFF;
+		}
+
+		// Raise IRQ5 when data or timer interrupts are enabled (modeReg bit 0, bit 3, or bit 4)
+		if (this.memory && (this.modeReg & 0x19) !== 0) {
+			this.memory.raiseIrq(this.irq);
+		}
+	}
+
+	in8(port: number): number {
+		const reg = (port - this.basePort) & 0x03;
+		switch (reg) {
+			case 0:
+				return this.addrReg;
+			case 1: {
+				switch (this.addrReg & 0x07) {
+					case 0:
+						return this.latchedStatus;
+					case 1:
+						return this.latchedDx;
+					case 2:
+						return this.latchedDy;
+					case 7:
+						return this.modeReg;
+					default:
+						return 0x00;
+				}
+			}
+			case 2: {
+				// Microsoft InPort ID signature alternates 0xDE and 0x12
+				this.idToggle = !this.idToggle;
+				return this.idToggle ? 0xDE : 0x12;
+			}
+			case 3:
+				return 0x00;
+			default:
+				return 0xFF;
+		}
+	}
+
+	out8(port: number, value: number): void {
+		const v = value & 0xFF;
+		const reg = (port - this.basePort) & 0x03;
+		if (reg === 0) {
+			if (v & 0x80) {
+				// Reset InPort chip
+				this.reset();
+			} else {
+				this.addrReg = v & 0x07;
+			}
+			return;
+		}
+		if (reg === 1 && (this.addrReg & 0x07) === 7) {
+			const prevHold = (this.modeReg & 0x20) !== 0;
+			const nextHold = (v & 0x20) !== 0;
+			if (!prevHold && nextHold) {
+				// Latch current counters on hold 0->1
+				const moved = this.accumDx !== 0 || this.accumDy !== 0;
+				this.latchedStatus =
+					(moved ? 0x40 : 0) |
+					((this.buttons & 0x01) ? 0x04 : 0) |
+					((this.buttons & 0x04) ? 0x02 : 0) |
+					((this.buttons & 0x02) ? 0x01 : 0);
+				this.latchedDx = this.accumDx & 0xFF;
+				this.latchedDy = this.accumDy & 0xFF;
+				this.accumDx = 0;
+				this.accumDy = 0;
+			}
+			this.modeReg = v;
+			// When a driver probes the InPort IRQ line using timer/test interrupt mode:
+			// 0x16 asserts the IRQ pin high, and 0x10 / 0x00 deasserts it low so PIC IRR
+			// polling detects IRQ5 cleanly.
+			if (this.memory) {
+				if ((v & 0x10) !== 0 && (v & 0x07) >= 0x06) {
+					this.memory.raiseIrq(this.irq);
+				} else if ((v & 0x07) === 0x00 && this.irq < 8) {
+					this.memory.picMaster.irr &= ~(1 << this.irq);
+				}
+			}
+		}
+	}
+}

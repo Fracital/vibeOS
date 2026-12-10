@@ -415,6 +415,21 @@ export function openQemuWindow(api: DesktopAPI, options: QemuWindowOptions): Qem
 					: 'Ctrl+Alt+G to grab';
 			};
 
+			const getCrtDisplaySize = (nativeW: number, nativeH: number): { width: number; height: number } => {
+				const w = Math.max(320, Math.round(nativeW));
+				const h = Math.max(200, Math.round(nativeH));
+				if (
+					(w === 320 && (h === 200 || h === 240 || h === 400)) ||
+					(w === 640 && (h === 200 || h === 350 || h === 400))
+				) {
+					return { width: 640, height: 480 };
+				}
+				if (w === 720 && (h === 350 || h === 400)) {
+					return { width: 720, height: 540 };
+				}
+				return { width: w, height: h };
+			};
+
 			const applyViewportScale = (): void => {
 				vgaPage.classList.toggle('qemu-gtk-fit', zoomToFit);
 				if (engine === 'doswasmx') {
@@ -425,17 +440,33 @@ export function openQemuWindow(api: DesktopAPI, options: QemuWindowOptions): Qem
 							screenHost.style.height = '100%';
 							screenHost.style.transform = '';
 						} else {
-							const native = session?.getNativeDisplaySize() ?? { width: 640, height: 480 };
-							screenHost.style.width = `${Math.round(native.width * zoomScale)}px`;
-							screenHost.style.height = `${Math.round(native.height * zoomScale)}px`;
+							const native = session?.getNativeDisplaySize() ?? { width: 640, height: 480, isGraphical: true };
+							const crt = getCrtDisplaySize(native.width, native.height);
+							screenHost.style.width = `${Math.round(crt.width * zoomScale)}px`;
+							screenHost.style.height = `${Math.round(crt.height * zoomScale)}px`;
 							screenHost.style.transform = '';
 						}
 					}
 					session?.setScale(zoomToFit ? 'fit' : 'fixed', zoomScale);
 					return;
 				}
-				const native = session?.getNativeDisplaySize() ?? { width: 720, height: 400 };
-				if (zoomToFit) {
+				const native = session?.getNativeDisplaySize() ?? { width: 720, height: 400, isGraphical: true };
+				const crt = getCrtDisplaySize(native.width, native.height);
+				if (native.isGraphical) {
+					if (zoomToFit) {
+						const rect = vgaPage.getBoundingClientRect();
+						if (rect.width > 0 && rect.height > 0) {
+							const fitScale = Math.min(rect.width / crt.width, rect.height / crt.height);
+							screenHost.style.width = `${Math.max(1, Math.round(crt.width * fitScale))}px`;
+							screenHost.style.height = `${Math.max(1, Math.round(crt.height * fitScale))}px`;
+							screenHost.style.transform = '';
+						}
+					} else {
+						screenHost.style.width = `${Math.max(1, Math.round(crt.width * zoomScale))}px`;
+						screenHost.style.height = `${Math.max(1, Math.round(crt.height * zoomScale))}px`;
+						screenHost.style.transform = '';
+					}
+				} else if (zoomToFit) {
 					const rect = vgaPage.getBoundingClientRect();
 					if (rect.width > 0 && rect.height > 0 && native.width > 0 && native.height > 0) {
 						const fitScale = Math.min(rect.width / native.width, rect.height / native.height);

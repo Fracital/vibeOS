@@ -90,12 +90,13 @@ const xfce4AboutCss = `
 .xfce4-about .xfce4-about-system:not([hidden]):not([data-vgtk-inactive]) {
 	display: flex !important;
 	flex-direction: row !important;
-	flex-wrap: wrap !important;
+	flex-wrap: nowrap !important;
 	align-items: flex-start !important;
-	gap: 20px;
-	padding: 20px;
+	gap: 16px !important;
+	padding: 20px 16px 16px 18px;
 	background-color: transparent;
 	box-sizing: border-box;
+	width: 100%;
 	min-width: 0;
 }
 .xfce4-about .xfce4-about-system-logo:not([hidden]) {
@@ -110,34 +111,34 @@ const xfce4AboutCss = `
 .xfce4-about .xfce4-about-system-logo img {
 	width: 112px !important;
 	height: 112px !important;
-	object-fit: contain;
+	object-fit: contain !important;
 	display: block;
 }
-.xfce4-about .xfce4-about-system-groups:not([hidden]) {
-	display: flex !important;
-	flex-direction: column !important;
-	gap: 18px;
-	flex: 1 1 220px;
-	min-width: 0;
+.xfce4-about .xfce4-about-system-grid:not([hidden]) {
+	display: grid !important;
+	grid-template-columns: max-content minmax(0, 1fr) !important;
+	column-gap: 10px !important;
+	row-gap: 6px !important;
+	align-items: start;
+	flex: 1 1 0 !important;
+	min-width: 0 !important;
 	align-self: flex-start !important;
 }
-.xfce4-about .xfce4-about-system-group:not([hidden]) {
-	display: grid !important;
-	grid-template-columns: minmax(110px, 130px) minmax(0, 1fr);
-	column-gap: 12px;
-	row-gap: 6px;
-	align-items: baseline;
-	min-width: 0;
+.xfce4-about .xfce4-about-system-sep {
+	grid-column: 1 / -1;
+	height: 6px;
 }
 .xfce4-about .xfce4-about-system-key {
 	color: var(--vgtk-color-insensitive_fg_color, #8b92a1);
 	text-align: right;
 	white-space: nowrap;
+	justify-self: end;
 }
 .xfce4-about .xfce4-about-system-val {
 	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3));
 	text-align: left;
 	word-break: break-word;
+	justify-self: start;
 }
 .xfce4-about .xfce4-about-actions {
 	padding: 4px 8px 8px 8px;
@@ -173,6 +174,8 @@ function ensureAboutStyle(doc: Document | null): void {
 	head.append(style);
 }
 
+const XFCE_LOGO_FALLBACK = '/icons/xfce4-logo.png';
+
 function buildSystemTab(icon: (name: string, size: number) => GtkImage): GtkScrolledWindow {
 	const nav = typeof navigator !== 'undefined' ? navigator : undefined;
 	const cores = nav && typeof nav.hardwareConcurrency === 'number' && nav.hardwareConcurrency > 0 ? nav.hardwareConcurrency : 0;
@@ -182,7 +185,6 @@ function buildSystemTab(icon: (name: string, size: number) => GtkImage): GtkScro
 			['Device', 'vibeOS'],
 			['OS Name', 'vibeOS (Xfce Desktop)'],
 			['OS Type', '64-bit'],
-			['Distributor', 'vibeOS'],
 		],
 		[
 			['Xfce Version', '4.20'],
@@ -196,30 +198,34 @@ function buildSystemTab(icon: (name: string, size: number) => GtkImage): GtkScro
 			['GPU', 'WebGL / Software Renderer'],
 		],
 	];
-	const page = new GtkBox({ orientation: 'horizontal', spacing: 24, visible: true });
+	const page = new GtkBox({ orientation: 'horizontal', spacing: 20, visible: true });
 	page.addCssClass('xfce4-about-system');
 	const logoWrap = new GtkBox({ orientation: 'vertical', visible: true, valign: 'start' });
 	logoWrap.addCssClass('xfce4-about-system-logo');
-	const logoImg = icon('xfce4-logo', 128);
+	const logoImg = icon('xfce4-logo', 112);
 	logoImg.setProperty('valign', 'start');
 	logoWrap.packStart(logoImg, false, false);
 	page.packStart(logoWrap, false, false);
-	const groupsBox = new GtkBox({ orientation: 'vertical', spacing: 18, visible: true, valign: 'start' });
-	groupsBox.addCssClass('xfce4-about-system-groups');
-	for (const rows of groups) {
-		const grid = new GtkGrid({ visible: true, 'column-spacing': 12, 'row-spacing': 5 });
-		grid.addCssClass('xfce4-about-system-group');
-		rows.forEach(([key, value], rowIndex) => {
+	const grid = new GtkGrid({ visible: true, 'column-spacing': 12, 'row-spacing': 6, valign: 'start' });
+	grid.addCssClass('xfce4-about-system-grid');
+	let rowIndex = 0;
+	groups.forEach((rows, groupIndex) => {
+		if (groupIndex > 0) {
+			const sep = new GtkBox({ orientation: 'horizontal', visible: true });
+			sep.addCssClass('xfce4-about-system-sep');
+			grid.attach(sep, 0, rowIndex++, 2, 1);
+		}
+		for (const [key, value] of rows) {
 			const keyLabel = new GtkLabel({ label: key, xalign: 1, visible: true });
 			keyLabel.addCssClass('xfce4-about-system-key');
 			const valLabel = new GtkLabel({ label: value, xalign: 0, selectable: true, wrap: true, visible: true });
 			valLabel.addCssClass('xfce4-about-system-val');
 			grid.attach(keyLabel, 0, rowIndex, 1, 1);
 			grid.attach(valLabel, 1, rowIndex, 1, 1);
-		});
-		groupsBox.packStart(grid, false, false);
-	}
-	page.packStart(groupsBox, true, true);
+			rowIndex++;
+		}
+	});
+	page.packStart(grid, true, true);
 	const viewport = new GtkViewport({ visible: true });
 	viewport.add(page);
 	const scrolled = scroll(viewport);
@@ -404,7 +410,14 @@ export function createView(context: ViewContext): ViewProgram {
 	let iconUrls: Record<string, string> = {};
 	const icon = (name: string, size: number) => {
 		const image = new GtkImage({ 'icon-name': name, 'pixel-size': size, visible: true, halign: 'center', valign: 'center' });
-		if (iconUrls[name]) image.setFromFile(iconUrls[name]);
+		const fallback = name === 'xfce4-logo' ? XFCE_LOGO_FALLBACK : '';
+		const initialUrl = iconUrls[name] || fallback;
+		if (initialUrl) image.setFromFile(initialUrl);
+		if (fallback) {
+			image.image.addEventListener('error', () => {
+				if (image.getProperty('src') !== fallback) image.setFromFile(fallback);
+			});
+		}
 		const list = images.get(name) ?? [];
 		list.push(image);
 		images.set(name, list);
@@ -613,7 +626,10 @@ export function createView(context: ViewContext): ViewProgram {
 			if (message.type === 'help-confirm') { showHelp(); return; }
 			if (message.type !== 'icons' || !message.payload || typeof message.payload !== 'object') return;
 			const urls = iconUrls = message.payload as Record<string, string>;
-			for (const [name, widgets] of images) for (const widget of widgets) widget.setFromFile(urls[name] ?? '');
+			for (const [name, widgets] of images) {
+				const resolved = urls[name] || (name === 'xfce4-logo' ? XFCE_LOGO_FALLBACK : '');
+				for (const widget of widgets) widget.setFromFile(resolved);
+			}
 		},
 		dispose() { closeTransient?.(); closeHelp?.(); helpDialog?.destroy(); main.destroy(); licenseDialog.destroy(); for (const buffer of [creditsBuffer, copyrightBuffer, ...Object.values(licenseBuffers)]) buffer.dispose(); },
 	};

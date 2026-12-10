@@ -1,27 +1,48 @@
-// vibeDOS machine orchestrator: wires DosMemory, VgaController, Cpu16, PcBios, and DosKernel.
+// vibeDOS machine orchestrator: wires DosMemory, VgaController, BochsSvga, IdeController,
+// PciBus, SerialMouse, InPortMouse, DualDmaController, AudioHardware, DosExtenders, Cpu16, PcBios, and DosKernel.
 
+import { AudioHardware } from './audioHardware';
 import { PcBios, type DiskImage } from './bios';
 import { Cpu16 } from './cpu16';
+import { DualDmaController } from './dma';
+import { DosExtenders } from './dosExtenders';
 import { DosKernel, MemoryDosFs, parseMzHeader, parseNeHeader, type DosFsLike } from './dosKernel';
+import { IdeController, MemoryIdeBlockDevice, type IdeBlockDevice } from './ide';
 import { DosMemory, type DosMemoryOptions } from './memory';
+import { PciBus } from './pci';
+import { InPortMouse, SerialMouse } from './serialMouse';
+import { BochsSvga, type SvgaFrame } from './svga';
 import { VgaController, type VideoFrame } from './vga';
 
 export {
+	AudioHardware,
+	BochsSvga,
 	Cpu16,
+	DosExtenders,
 	DosKernel,
 	DosMemory,
+	DualDmaController,
+	IdeController,
+	InPortMouse,
 	MemoryDosFs,
+	MemoryIdeBlockDevice,
 	PcBios,
+	PciBus,
+	SerialMouse,
 	VgaController,
 	parseMzHeader,
 	parseNeHeader,
 };
-export type { DiskImage, DosFsLike, DosMemoryOptions, VideoFrame };
+export type { DiskImage, DosFsLike, DosMemoryOptions, IdeBlockDevice, SvgaFrame, VideoFrame };
 
 export interface VibeDosOptions {
 	shared?: boolean;
 	memoryBuffer?: ArrayBuffer | SharedArrayBuffer;
+	memoryMb?: number;
+	hdaBytes?: Uint8Array | IdeBlockDevice;
 }
+
+export type VibeDosMachineOptions = VibeDosOptions;
 
 export interface StepFrameResult {
 	executed: number;
@@ -33,22 +54,68 @@ export interface StepFrameResult {
 export class VibeDosMachine {
 	readonly memory: DosMemory;
 	readonly vga: VgaController;
+	readonly svga: BochsSvga;
+	readonly ide: IdeController;
+	readonly pci: PciBus;
+	readonly serialMouse: SerialMouse;
+	readonly inPortMouse: InPortMouse;
+	readonly dma: DualDmaController;
+	readonly audio: AudioHardware;
+	readonly dosExtenders: DosExtenders;
 	readonly cpu: Cpu16;
 	readonly bios: PcBios;
 	readonly dos: DosKernel;
 
 	private pitCycleAccum = 0;
+	private lastMouseX: number | null = null;
+	private lastMouseY: number | null = null;
+	private lastMouseButtons = 0;
 
 	constructor(options?: VibeDosOptions) {
+		const defaultMemoryMb = options?.hdaBytes ? 64 : 16;
 		this.memory = new DosMemory({
 			shared: options?.shared,
 			buffer: options?.memoryBuffer,
+			memoryMb: options?.memoryMb ?? defaultMemoryMb,
 		});
 		this.vga = new VgaController(this.memory);
 		this.memory.video = this.vga;
+
+		this.svga = new BochsSvga();
+		this.svga.attachToMemory(this.memory);
+
+		this.ide = new IdeController();
+		this.ide.attachToMemory(this.memory);
+
+		this.pci = new PciBus({
+			vgaLfbBase: this.svga.lfbBase,
+			vgaLfbSize: this.svga.vramSize,
+			onVgaBar0Relocate: (newBase) => this.svga.relocateLfb(this.memory, newBase),
+		});
+		this.pci.attachToMemory(this.memory);
+
+		this.serialMouse = new SerialMouse();
+		this.serialMouse.attachToMemory(this.memory);
+
+		this.inPortMouse = new InPortMouse();
+		this.inPortMouse.attachToMemory(this.memory);
+
+		this.dma = new DualDmaController();
+		this.dma.attachToMemory(this.memory);
+
+		this.audio = new AudioHardware();
+		this.audio.attachToMemory(this.memory, this.dma);
+
+		this.dosExtenders = new DosExtenders(this.memory);
+
 		this.cpu = new Cpu16(this.memory);
 		this.bios = new PcBios(this.memory, this.vga);
 		this.dos = new DosKernel(this.memory, this.bios);
+		this.bios.attachDosExtenders(this.dosExtenders);
+
+		if (options?.hdaBytes) {
+			this.attachHda(options.hdaBytes);
+		}
 	}
 
 	mountDrive(letter: string, fs: DosFsLike): void {
@@ -56,19 +123,55 @@ export class VibeDosMachine {
 	}
 
 	attachDiskImage(drive: number, imageBytes: Uint8Array, readOnly = false): DiskImage {
-		return this.bios.attachDisk(drive, imageBytes, readOnly);
+		const disk = this.bios.attachDisk(drive, imageBytes, readOnly);
+		const d = drive & 0xFF;
+		if (d === 0x80 || d === 0x81) {
+			this.ide.attachDrive((d - 0x80) as 0 | 1, disk.blockDevice, { readOnly });
+		}
+		return disk;
+	}
+
+	attachHda(source: Uint8Array | IdeBlockDevice, readOnly = false): DiskImage {
+		let disk: DiskImage;
+		if (source instanceof Uint8Array) {
+			disk = this.bios.attachDisk(0x80, source, readOnly);
+		} else {
+			disk = this.bios.attachBlockDevice(0x80, source, readOnly);
+		}
+		this.ide.attachDrive(0, disk.blockDevice, { readOnly: disk.readOnly });
+		return disk;
 	}
 
 	// Load a 512-byte boot sector (MBR / VBR) at 0000:7C00 with DL=drive and prepare real BIOS boot.
-	bootDiskImage(imageBytes: Uint8Array, drive = 0x00): boolean {
-		if (imageBytes.length < 512) return false;
-		if (imageBytes[510] !== 0x55 || imageBytes[511] !== 0xAA) return false;
+	bootDiskImage(imageBytes: Uint8Array | IdeBlockDevice, drive = 0x00): boolean {
+		let bootSector: Uint8Array;
+		if (imageBytes instanceof Uint8Array) {
+			if (imageBytes.length < 512) return false;
+			bootSector = imageBytes.subarray(0, 512);
+		} else {
+			if (imageBytes.sizeBytes < 512) return false;
+			bootSector = imageBytes.readSectors(0, 1);
+			if (bootSector.length < 512) return false;
+		}
+		if (bootSector[510] !== 0x55 || bootSector[511] !== 0xAA) return false;
 
-		this.bios.attachDisk(drive, imageBytes, false);
+		const d = drive & 0xFF;
+		if (imageBytes instanceof Uint8Array) {
+			const disk = this.bios.attachDisk(d, imageBytes, false);
+			if (d === 0x80 || d === 0x81) {
+				this.ide.attachDrive((d - 0x80) as 0 | 1, disk.blockDevice, { readOnly: false });
+			}
+		} else {
+			const disk = this.bios.attachBlockDevice(d, imageBytes, imageBytes.readOnly ?? false);
+			if (d === 0x80 || d === 0x81) {
+				this.ide.attachDrive((d - 0x80) as 0 | 1, disk.blockDevice, { readOnly: disk.readOnly });
+			}
+		}
+
 		this.cpu.reset();
 
 		for (let i = 0; i < 512; i++) {
-			this.memory.write8(0x7C00 + i, imageBytes[i]);
+			this.memory.write8(0x7C00 + i, bootSector[i]);
 		}
 
 		this.cpu.cs = 0x0000;
@@ -77,7 +180,7 @@ export class VibeDosMachine {
 		this.cpu.es = 0x0000;
 		this.cpu.ss = 0x0000;
 		this.cpu.sp = 0x7C00;
-		this.cpu.dx = drive & 0xFF;
+		this.cpu.dx = d;
 		this.cpu.halted = false;
 		this.cpu.terminated = false;
 		return true;
@@ -89,7 +192,8 @@ export class VibeDosMachine {
 
 	stepFrame(cycles = 50000): StepFrameResult {
 		const executed = this.cpu.run(cycles);
-		this.pitCycleAccum += Math.max(1, executed);
+		// Advance PIT even when halted so HLT-based timer waits wake up on IRQ 0.
+		this.pitCycleAccum += this.cpu.halted ? cycles : Math.max(1, executed);
 		if (this.pitCycleAccum >= 50000) {
 			this.pitCycleAccum = 0;
 			if (this.memory.pit.tick(65536)) {
@@ -131,12 +235,76 @@ export class VibeDosMachine {
 		this.cpu.halted = false;
 	}
 
+	setMouseState(x: number, y: number, buttons: number): void {
+		const btn = buttons & 0x07;
+		const nx = Math.round(x);
+		const ny = Math.round(y);
+		const dx = this.lastMouseX === null ? 0 : nx - this.lastMouseX;
+		const dy = this.lastMouseY === null ? 0 : ny - this.lastMouseY;
+		const changed = dx !== 0 || dy !== 0 || btn !== this.lastMouseButtons;
+		this.lastMouseX = nx;
+		this.lastMouseY = ny;
+		this.lastMouseButtons = btn;
+
+		if (changed) {
+			this.serialMouse.onPointerMove(dx, dy, btn);
+			this.inPortMouse.onPointerMove(dx, dy, btn);
+			this.memory.pushPs2MousePacket(dx, -dy, btn);
+			this.cpu.halted = false;
+		}
+		this.bios.setMouseState(nx, ny, btn, this.cpu);
+	}
+
+	moveMouseDelta(dx: number, dy: number, buttons: number): void {
+		const btn = buttons & 0x07;
+		const rdx = Math.trunc(dx);
+		const rdy = Math.trunc(dy);
+		const screen = this.getScreenSize();
+		const baseX = this.lastMouseX ?? this.bios.mouse.x;
+		const baseY = this.lastMouseY ?? this.bios.mouse.y;
+		const nx = Math.max(0, Math.min(Math.max(0, screen.width - 1), baseX + rdx));
+		const ny = Math.max(0, Math.min(Math.max(0, screen.height - 1), baseY + rdy));
+		const changed = rdx !== 0 || rdy !== 0 || btn !== this.lastMouseButtons;
+		this.lastMouseX = nx;
+		this.lastMouseY = ny;
+		this.lastMouseButtons = btn;
+
+		if (changed) {
+			this.serialMouse.onPointerMove(rdx, rdy, btn);
+			this.inPortMouse.onPointerMove(rdx, rdy, btn);
+			this.memory.pushPs2MousePacket(rdx, -rdy, btn);
+			this.cpu.halted = false;
+		}
+		this.bios.setMouseState(nx, ny, btn, this.cpu);
+	}
+
 	injectMouse(x: number, y: number, buttons: number): void {
-		this.bios.updateMouse(x, y, buttons, this.cpu);
+		this.setMouseState(x, y, buttons);
+	}
+
+	getScreenSize(): { width: number; height: number } {
+		if (this.svga.isEnabled()) {
+			const mode = this.svga.getMode();
+			return { width: mode.width, height: mode.height };
+		}
+		return { width: this.vga.width, height: this.vga.height };
+	}
+
+	renderFrame(): VideoFrame {
+		if (this.svga.isEnabled()) {
+			const f = this.svga.renderRgba();
+			return {
+				width: f.width,
+				height: f.height,
+				mode: 0x100 | (f.bpp & 0xFF),
+				rgba: f.rgba,
+			};
+		}
+		return this.vga.renderRgba();
 	}
 
 	getVideoFrame(): VideoFrame {
-		return this.vga.renderRgba();
+		return this.renderFrame();
 	}
 
 	getConsoleOutput(): string {

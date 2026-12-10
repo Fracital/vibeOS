@@ -56,12 +56,6 @@ function quoteWinArg(arg: string): string {
 	return `"${arg.replace(/"/g, '\\"')}"`;
 }
 
-function formatByteCount(bytes: number): string {
-	if (bytes < 1024) return `${bytes} B`;
-	if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
-	return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`;
-}
-
 function formatError(err: unknown): { summary: string; detail: string } {
 	if (err instanceof Error) {
 		return {
@@ -81,8 +75,6 @@ export function openEmulatedWin2kApp(
 	spec: Win2kAppSpec,
 	args: readonly string[] = [],
 ): DesktopWindow {
-	const exeBasename = basenameOf(spec.exePath);
-
 	return api.openWindow({
 		title: spec.title,
 		appId: spec.id,
@@ -112,36 +104,18 @@ export function openEmulatedWin2kApp(
 			stage.style.height = '100%';
 			stage.style.position = 'relative';
 			stage.style.overflow = 'hidden';
-			stage.style.display = 'none';
+			stage.style.display = 'block';
 
-			const loadingPane = document.createElement('div');
-			loadingPane.style.flex = '1';
-			loadingPane.style.display = 'flex';
-			loadingPane.style.flexDirection = 'column';
-			loadingPane.style.alignItems = 'center';
-			loadingPane.style.justifyContent = 'center';
-			loadingPane.style.padding = '20px';
-			loadingPane.style.gap = '8px';
-			loadingPane.style.textAlign = 'center';
-
-			const loadingTitle = document.createElement('div');
-			loadingTitle.style.fontWeight = '700';
-			loadingTitle.textContent = `Loading ${exeBasename} from Windows 2000 disk image...`;
-
-			const loadingDetail = document.createElement('div');
-			loadingDetail.style.color = '#404040';
-			loadingDetail.style.fontSize = '11px';
-			loadingDetail.style.maxWidth = '100%';
-			loadingDetail.style.wordBreak = 'break-word';
-			loadingDetail.textContent = `Streaming ${spec.exePath} over Wisp relay`;
-
-			loadingPane.append(loadingTitle, loadingDetail);
-			root.append(loadingPane, stage);
+			root.append(stage);
 			win.content.replaceChildren(root);
 
 			const abortController = new AbortController();
 			let disposed = false;
-			let renderer: Win32HtmlRenderer | null = null;
+			let renderer: Win32HtmlRenderer | null = new Win32HtmlRenderer(stage, {
+				theme: 'win2k',
+				autoInjectStyles: true,
+				enableAudio: true,
+			});
 			let detachRenderer: (() => void) | null = null;
 			let stepLoopHandle: X86HleStepLoopHandle | null = null;
 			let sawWindow = false;
@@ -239,41 +213,28 @@ export function openEmulatedWin2kApp(
 
 			const boot = async (): Promise<void> => {
 				try {
-					const extracted = await extractWin2kBundle(
-						spec.exePath,
-						spec.companionPaths ? [...spec.companionPaths] : undefined,
-						{
-							baseUrl: spec.baseUrl,
-							fetchChunk,
-							onProgress: (loadedBytes, detail) => {
-								if (disposed) return;
-								loadingDetail.textContent = detail
-									? `${detail} (${formatByteCount(loadedBytes)})`
-									: `Streamed ${formatByteCount(loadedBytes)}`;
+					const [extracted, ntKernel] = await Promise.all([
+						extractWin2kBundle(
+							spec.exePath,
+							spec.companionPaths ? [...spec.companionPaths] : undefined,
+							{
+								baseUrl: spec.baseUrl,
+								fetchChunk,
 							},
-						},
-					);
-					if (disposed) return;
-
-					loadingDetail.textContent = `Initializing Win32 HLE runtime for ${extracted.exeName}...`;
-					const vibeKernel = await getKernel();
-					if (disposed) return;
-
-					const ntKernel = new NtKernel(vibeKernel.fs);
-					await ntKernel.init();
-					if (disposed) return;
+						),
+						getKernel().then(async (vibeKernel) => {
+							const nk = new NtKernel(vibeKernel.fs);
+							await nk.init();
+							return nk;
+						}),
+					]);
+					if (disposed || !renderer) return;
 
 					const launchArgs = args.filter((a) => a.length > 0);
 					const commandLine =
 						launchArgs.length > 0
 							? [extracted.exeName, ...launchArgs.map(quoteWinArg)].join(' ')
 							: extracted.exeName;
-
-					renderer = new Win32HtmlRenderer(stage, {
-						theme: 'win2k',
-						autoInjectStyles: true,
-						enableAudio: true,
-					});
 
 					const hleKernel = new X86HleKernel({
 						kernel: ntKernel,
@@ -313,10 +274,8 @@ export function openEmulatedWin2kApp(
 						args: launchArgs.length > 0 ? [...launchArgs] : undefined,
 						cwd: spec.cwd ?? 'C:\\WINNT\\system32',
 					});
-					if (disposed) return;
+					if (disposed || !renderer) return;
 
-					loadingPane.remove();
-					stage.style.display = 'block';
 					detachRenderer = renderer.attachToKernel(hleKernel);
 
 					stepLoopHandle = hleKernel.stepLoop({
@@ -396,36 +355,18 @@ export function openBundledWin32App(
 			stage.style.height = '100%';
 			stage.style.position = 'relative';
 			stage.style.overflow = 'hidden';
-			stage.style.display = 'none';
+			stage.style.display = 'block';
 
-			const loadingPane = document.createElement('div');
-			loadingPane.style.flex = '1';
-			loadingPane.style.display = 'flex';
-			loadingPane.style.flexDirection = 'column';
-			loadingPane.style.alignItems = 'center';
-			loadingPane.style.justifyContent = 'center';
-			loadingPane.style.padding = '20px';
-			loadingPane.style.gap = '8px';
-			loadingPane.style.textAlign = 'center';
-
-			const loadingTitle = document.createElement('div');
-			loadingTitle.style.fontWeight = '700';
-			loadingTitle.textContent = `Loading ${spec.title}...`;
-
-			const loadingDetail = document.createElement('div');
-			loadingDetail.style.color = '#b8b8b8';
-			loadingDetail.style.fontSize = '11px';
-			loadingDetail.style.maxWidth = '100%';
-			loadingDetail.style.wordBreak = 'break-word';
-			loadingDetail.textContent = `Fetching ${exeBasename}...`;
-
-			loadingPane.append(loadingTitle, loadingDetail);
-			root.append(loadingPane, stage);
+			root.append(stage);
 			win.content.replaceChildren(root);
 
 			const abortController = new AbortController();
 			let disposed = false;
-			let renderer: Win32HtmlRenderer | null = null;
+			let renderer: Win32HtmlRenderer | null = new Win32HtmlRenderer(stage, {
+				theme: 'win2k',
+				autoInjectStyles: true,
+				enableAudio: true,
+			});
 			let detachRenderer: (() => void) | null = null;
 			let stepLoopHandle: X86HleStepLoopHandle | null = null;
 			let sawWindow = false;
@@ -507,21 +448,15 @@ export function openBundledWin32App(
 				}
 			};
 
-			const fetchStaticAsset = async (url: string, label: string): Promise<Uint8Array> => {
+			const fetchStaticAsset = async (url: string): Promise<Uint8Array> => {
 				if (abortController.signal.aborted) {
 					throw new DOMException('Aborted', 'AbortError');
-				}
-				if (!disposed) {
-					loadingDetail.textContent = `Fetching ${label}...`;
 				}
 				const res = await fetch(url, { signal: abortController.signal });
 				if (!res.ok) {
 					throw new Error(`HTTP ${res.status} ${res.statusText || ''} fetching ${url}`.trim());
 				}
 				if (url.endsWith('.gz')) {
-					if (!disposed) {
-						loadingDetail.textContent = `Decompressing ${label}...`;
-					}
 					if (!res.body) {
 						throw new Error(`Empty response body while decompressing ${url}`);
 					}
@@ -533,25 +468,24 @@ export function openBundledWin32App(
 
 			const boot = async (): Promise<void> => {
 				try {
-					const files: Record<string, Uint8Array> = {};
-					files[exeBasename] = await fetchStaticAsset(spec.exeUrl, exeBasename);
-					if (disposed) return;
+					const extraList = spec.extraFiles ?? [];
+					const [exeBytes, extraEntries, ntKernel] = await Promise.all([
+						fetchStaticAsset(spec.exeUrl),
+						Promise.all(
+							extraList.map(async (extra) => [extra.name, await fetchStaticAsset(extra.url)] as const),
+						),
+						getKernel().then(async (vibeKernel) => {
+							const nk = new NtKernel(vibeKernel.fs);
+							await nk.init();
+							return nk;
+						}),
+					]);
+					if (disposed || !renderer) return;
 
-					if (spec.extraFiles) {
-						for (const extra of spec.extraFiles) {
-							const data = await fetchStaticAsset(extra.url, extra.name);
-							if (disposed) return;
-							files[extra.name] = data;
-						}
+					const files: Record<string, Uint8Array> = { [exeBasename]: exeBytes };
+					for (const [name, data] of extraEntries) {
+						files[name] = data;
 					}
-
-					loadingDetail.textContent = `Initializing Win32 HLE runtime for ${exeBasename}...`;
-					const vibeKernel = await getKernel();
-					if (disposed) return;
-
-					const ntKernel = new NtKernel(vibeKernel.fs);
-					await ntKernel.init();
-					if (disposed) return;
 
 					const launchArgs = [...(spec.args ?? []), ...extraArgs].filter((a) => a.length > 0);
 					const exeWinPath = `${mountCwd.replace(/\\+$/, '')}\\${exeBasename}`;
@@ -559,12 +493,6 @@ export function openBundledWin32App(
 						launchArgs.length > 0
 							? [quoteWinArg(exeWinPath), ...launchArgs.map(quoteWinArg)].join(' ')
 							: quoteWinArg(exeWinPath);
-
-					renderer = new Win32HtmlRenderer(stage, {
-						theme: 'win2k',
-						autoInjectStyles: true,
-						enableAudio: true,
-					});
 
 					const hleKernel = new X86HleKernel({
 						kernel: ntKernel,
@@ -606,10 +534,8 @@ export function openBundledWin32App(
 						args: launchArgs.length > 0 ? launchArgs : undefined,
 						cwd: mountCwd,
 					});
-					if (disposed) return;
+					if (disposed || !renderer) return;
 
-					loadingPane.remove();
-					stage.style.display = 'block';
 					detachRenderer = renderer.attachToKernel(hleKernel);
 
 					stepLoopHandle = hleKernel.stepLoop({

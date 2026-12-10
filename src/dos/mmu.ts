@@ -1,0 +1,302 @@
+// vibeDOS i386 2-level Paging MMU (4 KiB pages + 4 MiB PSE pages) with 4096-entry direct-mapped TLB.
+
+import { DosMemory } from './memory';
+import { CpuException, EXC_PF } from './pmode';
+
+export const CR0_PE = 0x00000001;
+export const CR0_MP = 0x00000002;
+export const CR0_EM = 0x00000004;
+export const CR0_TS = 0x00000008;
+export const CR0_ET = 0x00000010;
+export const CR0_NE = 0x00000020;
+export const CR0_WP = 0x00010000;
+export const CR0_PG = 0x80000000;
+
+export const CR4_PSE = 0x00000010; // Page Size Extensions (4 MiB pages)
+export const CR4_PGE = 0x00000080; // Page Global Enable
+
+export const PTE_P = 0x001;  // Present
+export const PTE_RW = 0x002; // Read/Write
+export const PTE_US = 0x004; // User/Supervisor
+export const PTE_A = 0x020;  // Accessed
+export const PTE_D = 0x040;  // Dirty
+export const PTE_PS = 0x080; // Page Size (4 MiB in PDE when CR4.PSE = 1)
+export const PTE_G = 0x100;  // Global
+
+const TLB_SIZE = 4096;
+const TLB_MASK = TLB_SIZE - 1;
+const TLB_INVALID_TAG = 0xFFFFFFFF;
+
+const TLB_FLAG_PRESENT = 0x01;
+const TLB_FLAG_WRITABLE = 0x02;
+const TLB_FLAG_USER = 0x04;
+const TLB_FLAG_DIRTY = 0x08;
+const TLB_FLAG_GLOBAL = 0x10;
+
+export class X86Mmu {
+	readonly memory: DosMemory;
+
+	// 4096-entry direct-mapped TLB indexed by (linearAddr >>> 12) & 0xFFF.
+	readonly tlbTag = new Uint32Array(TLB_SIZE);
+	readonly tlbPhys = new Uint32Array(TLB_SIZE);
+	readonly tlbFlags = new Uint8Array(TLB_SIZE);
+
+	cr0 = CR0_ET;
+	cr2 = 0;
+	cr3 = 0;
+	cr4 = 0;
+
+	constructor(memory: DosMemory) {
+		this.memory = memory;
+		this.tlbTag.fill(TLB_INVALID_TAG);
+	}
+
+	get pagingEnabled(): boolean {
+		return (this.cr0 & CR0_PG) !== 0;
+	}
+
+	get writeProtect(): boolean {
+		return (this.cr0 & CR0_WP) !== 0;
+	}
+
+	get pseEnabled(): boolean {
+		return (this.cr4 & CR4_PSE) !== 0;
+	}
+
+	get pgeEnabled(): boolean {
+		return (this.cr4 & CR4_PGE) !== 0;
+	}
+
+	reset(): void {
+		this.cr0 = CR0_ET;
+		this.cr2 = 0;
+		this.cr3 = 0;
+		this.cr4 = 0;
+		this.flushTlb(true);
+	}
+
+	setCr0(val: number): void {
+		const prev = this.cr0;
+		this.cr0 = val >>> 0;
+		if (((prev ^ this.cr0) & (CR0_PG | CR0_WP)) !== 0) {
+			this.flushTlb(true);
+		}
+	}
+
+	setCr3(val: number): void {
+		this.cr3 = val >>> 0;
+		this.flushTlb(false);
+	}
+
+	setCr4(val: number): void {
+		const prev = this.cr4;
+		this.cr4 = val >>> 0;
+		if (((prev ^ this.cr4) & (CR4_PSE | CR4_PGE)) !== 0) {
+			this.flushTlb(true);
+		}
+	}
+
+	flushTlb(flushGlobal = false): void {
+		if (flushGlobal || !this.pgeEnabled) {
+			this.tlbTag.fill(TLB_INVALID_TAG);
+			this.tlbFlags.fill(0);
+			return;
+		}
+		for (let i = 0; i < TLB_SIZE; i++) {
+			if ((this.tlbFlags[i] & TLB_FLAG_GLOBAL) === 0) {
+				this.tlbTag[i] = TLB_INVALID_TAG;
+				this.tlbFlags[i] = 0;
+			}
+		}
+	}
+
+	invlpg(linearAddr: number): void {
+		const slot = ((linearAddr >>> 12) & TLB_MASK);
+		this.tlbTag[slot] = TLB_INVALID_TAG;
+		this.tlbFlags[slot] = 0;
+	}
+
+	// Translate a 32-bit linear address to a 32-bit physical address.
+	// Fast bypass when CR0.PG is 0 (zero overhead in real mode and unpaged protected mode).
+	translateLinear(linearAddr: number, isWrite: boolean, isUser: boolean): number {
+		const lin = linearAddr >>> 0;
+		if ((this.cr0 & CR0_PG) === 0) {
+			return lin;
+		}
+
+		const vpn = lin >>> 12;
+		const slot = vpn & TLB_MASK;
+		if (this.tlbTag[slot] === vpn) {
+			const flags = this.tlbFlags[slot];
+			const userOk = !isUser || (flags & TLB_FLAG_USER) !== 0;
+			const writeOk =
+				!isWrite ||
+				(flags & TLB_FLAG_WRITABLE) !== 0 ||
+				(!isUser && (this.cr0 & CR0_WP) === 0);
+			if (userOk && writeOk) {
+				if (!isWrite || (flags & TLB_FLAG_DIRTY) !== 0) {
+					return (this.tlbPhys[slot] | (lin & 0xFFF)) >>> 0;
+				}
+			}
+		}
+
+		return this.walkPageTables(lin, isWrite, isUser);
+	}
+
+	private raisePageFault(linearAddr: number, present: boolean, isWrite: boolean, isUser: boolean): never {
+		const err = (present ? 1 : 0) | (isWrite ? 2 : 0) | (isUser ? 4 : 0);
+		this.cr2 = linearAddr >>> 0;
+		throw new CpuException(EXC_PF, err, this.cr2);
+	}
+
+	private walkPageTables(lin: number, isWrite: boolean, isUser: boolean): number {
+		const pdBase = (this.cr3 & 0xFFFFF000) >>> 0;
+		const pdeIdx = (lin >>> 22) & 0x3FF;
+		const pdeAddr = (pdBase + (pdeIdx << 2)) >>> 0;
+		let pde = this.memory.read32(pdeAddr);
+
+		if ((pde & PTE_P) === 0) {
+			this.raisePageFault(lin, false, isWrite, isUser);
+		}
+
+		// 4 MiB PSE page when CR4.PSE is enabled and PDE.PS is set.
+		if ((this.cr4 & CR4_PSE) !== 0 && (pde & PTE_PS) !== 0) {
+			const writable = (pde & PTE_RW) !== 0;
+			const user = (pde & PTE_US) !== 0;
+			if (isUser && !user) {
+				this.raisePageFault(lin, true, isWrite, true);
+			}
+			if (isWrite && !writable && (isUser || (this.cr0 & CR0_WP) !== 0)) {
+				this.raisePageFault(lin, true, true, isUser);
+			}
+
+			const neededBits = PTE_A | (isWrite ? PTE_D : 0);
+			if ((pde & neededBits) !== neededBits) {
+				pde = (pde | neededBits) >>> 0;
+				this.memory.write32(pdeAddr, pde);
+			}
+
+			const physPage = ((pde & 0xFFC00000) | (lin & 0x003FF000)) >>> 0;
+			this.fillTlb(lin >>> 12, physPage, writable, user, (pde & PTE_D) !== 0, (pde & PTE_G) !== 0);
+			return (physPage | (lin & 0xFFF)) >>> 0;
+		}
+
+		// 4 KiB 2-level page table walk.
+		if ((pde & PTE_A) === 0) {
+			pde = (pde | PTE_A) >>> 0;
+			this.memory.write32(pdeAddr, pde);
+		}
+
+		const ptBase = (pde & 0xFFFFF000) >>> 0;
+		const pteIdx = (lin >>> 12) & 0x3FF;
+		const pteAddr = (ptBase + (pteIdx << 2)) >>> 0;
+		let pte = this.memory.read32(pteAddr);
+
+		if ((pte & PTE_P) === 0) {
+			this.raisePageFault(lin, false, isWrite, isUser);
+		}
+
+		const writable = ((pde & pte) & PTE_RW) !== 0;
+		const user = ((pde & pte) & PTE_US) !== 0;
+		if (isUser && !user) {
+			this.raisePageFault(lin, true, isWrite, true);
+		}
+		if (isWrite && !writable && (isUser || (this.cr0 & CR0_WP) !== 0)) {
+			this.raisePageFault(lin, true, true, isUser);
+		}
+
+		const neededBits = PTE_A | (isWrite ? PTE_D : 0);
+		if ((pte & neededBits) !== neededBits) {
+			pte = (pte | neededBits) >>> 0;
+			this.memory.write32(pteAddr, pte);
+		}
+
+		const physPage = (pte & 0xFFFFF000) >>> 0;
+		this.fillTlb(lin >>> 12, physPage, writable, user, (pte & PTE_D) !== 0, (pte & PTE_G) !== 0);
+		return (physPage | (lin & 0xFFF)) >>> 0;
+	}
+
+	private fillTlb(
+		vpn: number,
+		physPage: number,
+		writable: boolean,
+		user: boolean,
+		dirty: boolean,
+		global: boolean,
+	): void {
+		const slot = vpn & TLB_MASK;
+		this.tlbTag[slot] = vpn >>> 0;
+		this.tlbPhys[slot] = physPage >>> 0;
+		this.tlbFlags[slot] =
+			TLB_FLAG_PRESENT |
+			(writable ? TLB_FLAG_WRITABLE : 0) |
+			(user ? TLB_FLAG_USER : 0) |
+			(dirty ? TLB_FLAG_DIRTY : 0) |
+			(global ? TLB_FLAG_GLOBAL : 0);
+	}
+
+	readLinear8(linearAddr: number, isUser: boolean): number {
+		const phys = this.translateLinear(linearAddr, false, isUser);
+		return this.memory.read8(phys);
+	}
+
+	writeLinear8(linearAddr: number, val: number, isUser: boolean): void {
+		const phys = this.translateLinear(linearAddr, true, isUser);
+		this.memory.write8(phys, val & 0xFF);
+	}
+
+	readLinear16(linearAddr: number, isUser: boolean): number {
+		const lin = linearAddr >>> 0;
+		if ((this.cr0 & CR0_PG) === 0 || (lin & 0xFFF) <= 0xFFE) {
+			const phys = this.translateLinear(lin, false, isUser);
+			return this.memory.read16(phys);
+		}
+		const b0 = this.readLinear8(lin, isUser);
+		const b1 = this.readLinear8((lin + 1) >>> 0, isUser);
+		return b0 | (b1 << 8);
+	}
+
+	writeLinear16(linearAddr: number, val: number, isUser: boolean): void {
+		const lin = linearAddr >>> 0;
+		if ((this.cr0 & CR0_PG) === 0 || (lin & 0xFFF) <= 0xFFE) {
+			const phys = this.translateLinear(lin, true, isUser);
+			this.memory.write16(phys, val & 0xFFFF);
+			return;
+		}
+		// Validate both pages before writing so a fault on the second byte does not corrupt the first.
+		const p0 = this.translateLinear(lin, true, isUser);
+		const p1 = this.translateLinear((lin + 1) >>> 0, true, isUser);
+		this.memory.write8(p0, val & 0xFF);
+		this.memory.write8(p1, (val >> 8) & 0xFF);
+	}
+
+	readLinear32(linearAddr: number, isUser: boolean): number {
+		const lin = linearAddr >>> 0;
+		if ((this.cr0 & CR0_PG) === 0 || (lin & 0xFFF) <= 0xFFC) {
+			const phys = this.translateLinear(lin, false, isUser);
+			return this.memory.read32(phys);
+		}
+		const b0 = this.readLinear8(lin, isUser);
+		const b1 = this.readLinear8((lin + 1) >>> 0, isUser);
+		const b2 = this.readLinear8((lin + 2) >>> 0, isUser);
+		const b3 = this.readLinear8((lin + 3) >>> 0, isUser);
+		return (b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)) >>> 0;
+	}
+
+	writeLinear32(linearAddr: number, val: number, isUser: boolean): void {
+		const lin = linearAddr >>> 0;
+		if ((this.cr0 & CR0_PG) === 0 || (lin & 0xFFF) <= 0xFFC) {
+			const phys = this.translateLinear(lin, true, isUser);
+			this.memory.write32(phys, val >>> 0);
+			return;
+		}
+		const p0 = this.translateLinear(lin, true, isUser);
+		const p1 = this.translateLinear((lin + 1) >>> 0, true, isUser);
+		const p2 = this.translateLinear((lin + 2) >>> 0, true, isUser);
+		const p3 = this.translateLinear((lin + 3) >>> 0, true, isUser);
+		this.memory.write8(p0, val & 0xFF);
+		this.memory.write8(p1, (val >>> 8) & 0xFF);
+		this.memory.write8(p2, (val >>> 16) & 0xFF);
+		this.memory.write8(p3, (val >>> 24) & 0xFF);
+	}
+}

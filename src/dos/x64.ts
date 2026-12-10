@@ -1,0 +1,3374 @@
+// x86-64 (IA-32e / 64-bit Long Mode) CPU, MSR, 4-level paging MMU, and 64-bit IDT/TSS module.
+// Self-contained module designed so Cpu16 / VibeDos can delegate 64-bit execution, CPUID,
+// RDMSR/WRMSR, and PAE/4-level paging cleanly.
+
+export const MASK64 = 0xFFFFFFFFFFFFFFFFn;
+export const SIGN64 = 0x8000000000000000n;
+export const MASK48 = 0x0000FFFFFFFFFFFFn;
+export const PHYS_ADDR_MASK = 0x000FFFFFFFFFF000n;
+
+// CR0 bits
+export const CR0_PE = 1n << 0n;
+export const CR0_MP = 1n << 1n;
+export const CR0_EM = 1n << 2n;
+export const CR0_TS = 1n << 3n;
+export const CR0_NE = 1n << 5n;
+export const CR0_WP = 1n << 16n;
+export const CR0_PG = 1n << 31n;
+
+// CR4 bits
+export const CR4_PSE = 1n << 4n;
+export const CR4_PAE = 1n << 5n;
+export const CR4_PGE = 1n << 7n;
+export const CR4_OSFXSR = 1n << 9n;
+export const CR4_OSXMMEXCPT = 1n << 10n;
+export const CR4_FSGSBASE = 1n << 16n;
+
+// IA32_EFER bits
+export const EFER_SCE = 1n << 0n;
+export const EFER_LME = 1n << 8n;
+export const EFER_LMA = 1n << 10n;
+export const EFER_NXE = 1n << 11n;
+
+// RFLAGS bits
+export const FLAG_CF = 1n << 0n;
+export const FLAG_PF = 1n << 2n;
+export const FLAG_AF = 1n << 4n;
+export const FLAG_ZF = 1n << 6n;
+export const FLAG_SF = 1n << 7n;
+export const FLAG_TF = 1n << 8n;
+export const FLAG_IF = 1n << 9n;
+export const FLAG_DF = 1n << 10n;
+export const FLAG_OF = 1n << 11n;
+export const FLAG_NT = 1n << 14n;
+export const FLAG_RF = 1n << 16n;
+export const FLAG_AC = 1n << 18n;
+export const FLAG_ID = 1n << 21n;
+
+// Page table entry bits
+export const PTE_P = 1n << 0n;
+export const PTE_RW = 1n << 1n;
+export const PTE_US = 1n << 2n;
+export const PTE_PWT = 1n << 3n;
+export const PTE_PCD = 1n << 4n;
+export const PTE_A = 1n << 5n;
+export const PTE_D = 1n << 6n;
+export const PTE_PS = 1n << 7n;
+export const PTE_G = 1n << 8n;
+export const PTE_NX = 1n << 63n;
+
+// MSR addresses
+export const MSR_IA32_APIC_BASE = 0x0000001B;
+export const MSR_IA32_MISC_ENABLE = 0x000001A0;
+export const MSR_IA32_PAT = 0x00000277;
+export const MSR_IA32_EFER = 0xC0000080;
+export const MSR_IA32_STAR = 0xC0000081;
+export const MSR_IA32_LSTAR = 0xC0000082;
+export const MSR_IA32_CSTAR = 0xC0000083;
+export const MSR_IA32_FMASK = 0xC0000084;
+export const MSR_IA32_FS_BASE = 0xC0000100;
+export const MSR_IA32_GS_BASE = 0xC0000101;
+export const MSR_IA32_KERNEL_GS_BASE = 0xC0000102;
+export const MSR_IA32_TSC_AUX = 0xC0000103;
+
+// Exception vectors
+export const VEC_DE = 0;
+export const VEC_DB = 1;
+export const VEC_BP = 3;
+export const VEC_OF = 4;
+export const VEC_UD = 6;
+export const VEC_NM = 7;
+export const VEC_DF = 8;
+export const VEC_TS = 10;
+export const VEC_NP = 11;
+export const VEC_SS = 12;
+export const VEC_GP = 13;
+export const VEC_PF = 14;
+export const VEC_AC = 17;
+
+// GPR indices
+export const REG_RAX = 0;
+export const REG_RCX = 1;
+export const REG_RDX = 2;
+export const REG_RBX = 3;
+export const REG_RSP = 4;
+export const REG_RBP = 5;
+export const REG_RSI = 6;
+export const REG_RDI = 7;
+export const REG_R8 = 8;
+export const REG_R9 = 9;
+export const REG_R10 = 10;
+export const REG_R11 = 11;
+export const REG_R12 = 12;
+export const REG_R13 = 13;
+export const REG_R14 = 14;
+export const REG_R15 = 15;
+
+export type MemAccessType = 'read' | 'write' | 'exec';
+
+export interface X64PhysMemory {
+	readU8(paddr: bigint): number;
+	readU16(paddr: bigint): number;
+	readU32(paddr: bigint): number;
+	readU64(paddr: bigint): bigint;
+	writeU8(paddr: bigint, val: number): void;
+	writeU16(paddr: bigint, val: number): void;
+	writeU32(paddr: bigint, val: number): void;
+	writeU64(paddr: bigint, val: bigint): void;
+	readPort8(port: number): number;
+	readPort16(port: number): number;
+	readPort32(port: number): number;
+	writePort8(port: number, val: number): void;
+	writePort16(port: number, val: number): void;
+	writePort32(port: number, val: number): void;
+}
+
+export class X64Fault extends Error {
+	vector: number;
+	errorCode: number | undefined;
+	cr2: bigint | undefined;
+
+	constructor(vector: number, errorCode?: number, cr2?: bigint, message?: string) {
+		super(message ?? `x64 fault #${vector} (err=${errorCode ?? 'none'})`);
+		this.name = 'X64Fault';
+		this.vector = vector;
+		this.errorCode = errorCode;
+		this.cr2 = cr2;
+	}
+}
+
+export class SimplePhysMemory implements X64PhysMemory {
+	ram: Uint8Array;
+	view: DataView;
+	size: number;
+	ports: Map<number, number>;
+	onPortRead: ((port: number, width: number) => number | undefined) | null;
+	onPortWrite: ((port: number, val: number, width: number) => void) | null;
+
+	constructor(sizeBytes = 16 * 1024 * 1024) {
+		this.size = sizeBytes;
+		this.ram = new Uint8Array(sizeBytes);
+		this.view = new DataView(this.ram.buffer, this.ram.byteOffset, this.ram.byteLength);
+		this.ports = new Map();
+		this.onPortRead = null;
+		this.onPortWrite = null;
+	}
+
+	loadBytes(paddr: bigint, bytes: Uint8Array | number[]): void {
+		const base = Number(paddr);
+		for (let i = 0; i < bytes.length; i++) {
+			const idx = base + i;
+			if (idx >= 0 && idx < this.size) {
+				this.ram[idx] = bytes[i] & 0xFF;
+			}
+		}
+	}
+
+	readU8(paddr: bigint): number {
+		const addr = Number(paddr);
+		if (addr < 0 || addr >= this.size) return 0xFF;
+		return this.ram[addr];
+	}
+
+	readU16(paddr: bigint): number {
+		const addr = Number(paddr);
+		if (addr < 0 || addr + 2 > this.size) return 0xFFFF;
+		return this.view.getUint16(addr, true);
+	}
+
+	readU32(paddr: bigint): number {
+		const addr = Number(paddr);
+		if (addr < 0 || addr + 4 > this.size) return 0xFFFFFFFF;
+		return this.view.getUint32(addr, true);
+	}
+
+	readU64(paddr: bigint): bigint {
+		const addr = Number(paddr);
+		if (addr < 0 || addr + 8 > this.size) return MASK64;
+		return this.view.getBigUint64(addr, true);
+	}
+
+	writeU8(paddr: bigint, val: number): void {
+		const addr = Number(paddr);
+		if (addr < 0 || addr >= this.size) return;
+		this.ram[addr] = val & 0xFF;
+	}
+
+	writeU16(paddr: bigint, val: number): void {
+		const addr = Number(paddr);
+		if (addr < 0 || addr + 2 > this.size) return;
+		this.view.setUint16(addr, val & 0xFFFF, true);
+	}
+
+	writeU32(paddr: bigint, val: number): void {
+		const addr = Number(paddr);
+		if (addr < 0 || addr + 4 > this.size) return;
+		this.view.setUint32(addr, val >>> 0, true);
+	}
+
+	writeU64(paddr: bigint, val: bigint): void {
+		const addr = Number(paddr);
+		if (addr < 0 || addr + 8 > this.size) return;
+		this.view.setBigUint64(addr, val & MASK64, true);
+	}
+
+	readPort8(port: number): number {
+		const p = port & 0xFFFF;
+		if (this.onPortRead) {
+			const res = this.onPortRead(p, 1);
+			if (res !== undefined) return res & 0xFF;
+		}
+		return (this.ports.get(p) ?? 0xFF) & 0xFF;
+	}
+
+	readPort16(port: number): number {
+		const p = port & 0xFFFF;
+		if (this.onPortRead) {
+			const res = this.onPortRead(p, 2);
+			if (res !== undefined) return res & 0xFFFF;
+		}
+		return (this.ports.get(p) ?? 0xFFFF) & 0xFFFF;
+	}
+
+	readPort32(port: number): number {
+		const p = port & 0xFFFF;
+		if (this.onPortRead) {
+			const res = this.onPortRead(p, 4);
+			if (res !== undefined) return res >>> 0;
+		}
+		return (this.ports.get(p) ?? 0xFFFFFFFF) >>> 0;
+	}
+
+	writePort8(port: number, val: number): void {
+		const p = port & 0xFFFF;
+		const v = val & 0xFF;
+		this.ports.set(p, v);
+		if (this.onPortWrite) this.onPortWrite(p, v, 1);
+	}
+
+	writePort16(port: number, val: number): void {
+		const p = port & 0xFFFF;
+		const v = val & 0xFFFF;
+		this.ports.set(p, v);
+		if (this.onPortWrite) this.onPortWrite(p, v, 2);
+	}
+
+	writePort32(port: number, val: number): void {
+		const p = port & 0xFFFF;
+		const v = val >>> 0;
+		this.ports.set(p, v);
+		if (this.onPortWrite) this.onPortWrite(p, v, 4);
+	}
+}
+
+export class MsrBank {
+	efer: bigint;
+	star: bigint;
+	lstar: bigint;
+	cstar: bigint;
+	fmask: bigint;
+	fsBase: bigint;
+	gsBase: bigint;
+	kernelGsBase: bigint;
+	apicBase: bigint;
+	pat: bigint;
+	tscAux: bigint;
+	miscEnable: bigint;
+	extra: Map<number, bigint>;
+
+	constructor() {
+		this.efer = 0n;
+		this.star = 0n;
+		this.lstar = 0n;
+		this.cstar = 0n;
+		this.fmask = 0n;
+		this.fsBase = 0n;
+		this.gsBase = 0n;
+		this.kernelGsBase = 0n;
+		this.apicBase = 0xFEE00900n;
+		this.pat = 0x0007040600070406n;
+		this.tscAux = 0n;
+		this.miscEnable = 0x00000001n;
+		this.extra = new Map();
+	}
+
+	read(msr: number): bigint {
+		const id = msr >>> 0;
+		switch (id) {
+			case MSR_IA32_EFER: return this.efer;
+			case MSR_IA32_STAR: return this.star;
+			case MSR_IA32_LSTAR: return this.lstar;
+			case MSR_IA32_CSTAR: return this.cstar;
+			case MSR_IA32_FMASK: return this.fmask;
+			case MSR_IA32_FS_BASE: return this.fsBase;
+			case MSR_IA32_GS_BASE: return this.gsBase;
+			case MSR_IA32_KERNEL_GS_BASE: return this.kernelGsBase;
+			case MSR_IA32_APIC_BASE: return this.apicBase;
+			case MSR_IA32_PAT: return this.pat;
+			case MSR_IA32_TSC_AUX: return this.tscAux;
+			case MSR_IA32_MISC_ENABLE: return this.miscEnable;
+			default: return this.extra.get(id) ?? 0n;
+		}
+	}
+
+	write(msr: number, val: bigint): void {
+		const id = msr >>> 0;
+		const v = val & MASK64;
+		switch (id) {
+			case MSR_IA32_EFER: {
+				// LMA (bit 10) is read-only to software and tracks CR0.PG && EFER.LME.
+				const oldLma = this.efer & EFER_LMA;
+				this.efer = (v & (EFER_SCE | EFER_LME | EFER_NXE)) | oldLma;
+				return;
+			}
+			case MSR_IA32_STAR: this.star = v; return;
+			case MSR_IA32_LSTAR: this.lstar = v; return;
+			case MSR_IA32_CSTAR: this.cstar = v; return;
+			case MSR_IA32_FMASK: this.fmask = v; return;
+			case MSR_IA32_FS_BASE: this.fsBase = v; return;
+			case MSR_IA32_GS_BASE: this.gsBase = v; return;
+			case MSR_IA32_KERNEL_GS_BASE: this.kernelGsBase = v; return;
+			case MSR_IA32_APIC_BASE: this.apicBase = v; return;
+			case MSR_IA32_PAT: this.pat = v; return;
+			case MSR_IA32_TSC_AUX: this.tscAux = v; return;
+			case MSR_IA32_MISC_ENABLE: this.miscEnable = v; return;
+			default: this.extra.set(id, v); return;
+		}
+	}
+
+	updateLma(pgEnabled: boolean): void {
+		if (pgEnabled && (this.efer & EFER_LME) !== 0n) {
+			this.efer |= EFER_LMA;
+		} else {
+			this.efer &= ~EFER_LMA;
+		}
+	}
+
+	swapGs(): void {
+		const tmp = this.gsBase;
+		this.gsBase = this.kernelGsBase;
+		this.kernelGsBase = tmp;
+	}
+}
+
+export interface CpuidResult {
+	eax: number;
+	ebx: number;
+	ecx: number;
+	edx: number;
+}
+
+const BRAND_STRING = 'vibeDOS x86-64 Virtual CPU';
+
+function brandWord(byteOffset: number): number {
+	let w = 0;
+	for (let i = 0; i < 4; i++) {
+		const idx = byteOffset + i;
+		const ch = idx < BRAND_STRING.length ? BRAND_STRING.charCodeAt(idx) & 0xFF : 0;
+		w |= ch << (i * 8);
+	}
+	return w >>> 0;
+}
+
+export function execCpuid(leaf: number, subleaf = 0): CpuidResult {
+	const l = leaf >>> 0;
+	switch (l) {
+		case 0x00000000:
+			// Max basic leaf = 7, Vendor = "GenuineIntel"
+			return {
+				eax: 0x00000007,
+				ebx: 0x756E6547,
+				edx: 0x49656E69,
+				ecx: 0x6C65746E,
+			};
+		case 0x00000001: {
+			// Feature flags:
+			// ECX: SSE3(0), SSSE3(9), CX16(13), SSE4.1(19), SSE4.2(20), POPCNT(23)
+			const ecx =
+				(1 << 0) |
+				(1 << 9) |
+				(1 << 13) |
+				(1 << 19) |
+				(1 << 20) |
+				(1 << 23);
+			// EDX: FPU(0), VME(1), DE(2), PSE(3), TSC(4), MSR(5), PAE(6), MCE(7),
+			// CX8(8), APIC(9), SEP(11), MTRR(12), PGE(13), MCA(14), CMOV(15),
+			// PAT(16), PSE36(17), CLFSH(19), MMX(23), FXSR(24), SSE(25), SSE2(26)
+			const edx =
+				(1 << 0) |
+				(1 << 1) |
+				(1 << 2) |
+				(1 << 3) |
+				(1 << 4) |
+				(1 << 5) |
+				(1 << 6) |
+				(1 << 7) |
+				(1 << 8) |
+				(1 << 9) |
+				(1 << 11) |
+				(1 << 12) |
+				(1 << 13) |
+				(1 << 14) |
+				(1 << 15) |
+				(1 << 16) |
+				(1 << 17) |
+				(1 << 19) |
+				(1 << 23) |
+				(1 << 24) |
+				(1 << 25) |
+				(1 << 26);
+			return {
+				eax: 0x000306A9,
+				ebx: 0x00010800,
+				ecx: ecx >>> 0,
+				edx: edx >>> 0,
+			};
+		}
+		case 0x00000002:
+		case 0x00000003:
+		case 0x00000004:
+		case 0x00000005:
+		case 0x00000006:
+			return { eax: 0, ebx: 0, ecx: 0, edx: 0 };
+		case 0x00000007:
+			if (subleaf === 0) {
+				// EBX bit 0: FSGSBASE
+				return { eax: 0, ebx: 1, ecx: 0, edx: 0 };
+			}
+			return { eax: 0, ebx: 0, ecx: 0, edx: 0 };
+		case 0x80000000:
+			return { eax: 0x80000008, ebx: 0, ecx: 0, edx: 0 };
+		case 0x80000001: {
+			// ECX: LAHF/SAHF(0), ABM/LZCNT(5)
+			const ecx = (1 << 0) | (1 << 5);
+			// EDX: SYSCALL/SYSRET(11), NX(20), Page1GB(26), RDTSCP(27), LM(29)
+			const edx =
+				(1 << 11) |
+				(1 << 20) |
+				(1 << 26) |
+				(1 << 27) |
+				(1 << 29);
+			return { eax: 0, ebx: 0, ecx: ecx >>> 0, edx: edx >>> 0 };
+		}
+		case 0x80000002:
+			return {
+				eax: brandWord(0),
+				ebx: brandWord(4),
+				ecx: brandWord(8),
+				edx: brandWord(12),
+			};
+		case 0x80000003:
+			return {
+				eax: brandWord(16),
+				ebx: brandWord(20),
+				ecx: brandWord(24),
+				edx: brandWord(28),
+			};
+		case 0x80000004:
+			return {
+				eax: brandWord(32),
+				ebx: brandWord(36),
+				ecx: brandWord(40),
+				edx: brandWord(44),
+			};
+		case 0x80000005:
+		case 0x80000006:
+			return { eax: 0, ebx: 0, ecx: 0, edx: 0 };
+		case 0x80000007:
+			// Invariant TSC (EDX bit 8)
+			return { eax: 0, ebx: 0, ecx: 0, edx: 1 << 8 };
+		case 0x80000008:
+			// Bits 7:0 = physical address bits (40), Bits 15:8 = virtual address bits (48)
+			return { eax: (48 << 8) | 40, ebx: 0, ecx: 0, edx: 0 };
+		default:
+			return { eax: 0, ebx: 0, ecx: 0, edx: 0 };
+	}
+}
+
+export function isCanonicalAddress(vaddr: bigint): boolean {
+	const v = vaddr & MASK64;
+	const bit47 = (v >> 47n) & 1n;
+	const upper = (v >> 48n) & 0xFFFFn;
+	return bit47 === 0n ? upper === 0n : upper === 0xFFFFn;
+}
+
+const TLB_SIZE = 4096;
+const TLB_MASK = 4095n;
+const TLB_FLAG_VALID = 1 << 0;
+const TLB_FLAG_RW = 1 << 1;
+const TLB_FLAG_US = 1 << 2;
+const TLB_FLAG_NX = 1 << 3;
+const TLB_FLAG_G = 1 << 4;
+const TLB_FLAG_D = 1 << 5;
+
+export class X64PagingMmu {
+	phys: X64PhysMemory;
+	cr0: bigint;
+	cr3: bigint;
+	cr4: bigint;
+	efer: bigint;
+
+	private tlbVpn: BigUint64Array;
+	private tlbPfn: BigUint64Array;
+	private tlbFlags: Uint8Array;
+
+	constructor(phys: X64PhysMemory) {
+		this.phys = phys;
+		this.cr0 = 0n;
+		this.cr3 = 0n;
+		this.cr4 = 0n;
+		this.efer = 0n;
+		this.tlbVpn = new BigUint64Array(TLB_SIZE);
+		this.tlbPfn = new BigUint64Array(TLB_SIZE);
+		this.tlbFlags = new Uint8Array(TLB_SIZE);
+	}
+
+	syncControlRegs(cr0: bigint, cr3: bigint, cr4: bigint, efer: bigint): void {
+		this.cr0 = cr0;
+		this.cr3 = cr3;
+		this.cr4 = cr4;
+		this.efer = efer;
+	}
+
+	flushTlb(includeGlobal = false): void {
+		const pge = (this.cr4 & CR4_PGE) !== 0n;
+		if (includeGlobal || !pge) {
+			this.tlbFlags.fill(0);
+			return;
+		}
+		for (let i = 0; i < TLB_SIZE; i++) {
+			if ((this.tlbFlags[i] & TLB_FLAG_G) === 0) {
+				this.tlbFlags[i] = 0;
+			}
+		}
+	}
+
+	invlpg(vaddr: bigint): void {
+		const vpn = (vaddr & MASK64) >> 12n;
+		const idx = Number(vpn & TLB_MASK);
+		if ((this.tlbFlags[idx] & TLB_FLAG_VALID) !== 0 && this.tlbVpn[idx] === vpn) {
+			this.tlbFlags[idx] = 0;
+		}
+	}
+
+	private makePfError(present: boolean, access: MemAccessType, cpl: number): number {
+		let err = 0;
+		if (present) err |= 1;
+		if (access === 'write') err |= 2;
+		if (cpl === 3) err |= 4;
+		if (access === 'exec') err |= 16;
+		return err;
+	}
+
+	private checkPerms(
+		vaddr: bigint,
+		access: MemAccessType,
+		cpl: number,
+		rw: boolean,
+		us: boolean,
+		nx: boolean
+	): void {
+		const isUser = cpl === 3;
+		if (isUser && !us) {
+			throw new X64Fault(VEC_PF, this.makePfError(true, access, cpl), vaddr);
+		}
+		if (access === 'write' && !rw) {
+			const wp = (this.cr0 & CR0_WP) !== 0n;
+			if (isUser || wp) {
+				throw new X64Fault(VEC_PF, this.makePfError(true, access, cpl), vaddr);
+			}
+		}
+		if (access === 'exec' && nx && (this.efer & EFER_NXE) !== 0n) {
+			throw new X64Fault(VEC_PF, this.makePfError(true, access, cpl), vaddr);
+		}
+	}
+
+	private insertTlb(
+		vpn: bigint,
+		pfn: bigint,
+		rw: boolean,
+		us: boolean,
+		nx: boolean,
+		global: boolean,
+		dirty: boolean
+	): void {
+		const idx = Number(vpn & TLB_MASK);
+		this.tlbVpn[idx] = vpn;
+		this.tlbPfn[idx] = pfn;
+		let flags = TLB_FLAG_VALID;
+		if (rw) flags |= TLB_FLAG_RW;
+		if (us) flags |= TLB_FLAG_US;
+		if (nx) flags |= TLB_FLAG_NX;
+		if (global) flags |= TLB_FLAG_G;
+		if (dirty) flags |= TLB_FLAG_D;
+		this.tlbFlags[idx] = flags;
+	}
+
+	translate(vaddr: bigint, access: MemAccessType, cpl: number, isStack = false): bigint {
+		const rawVaddr = vaddr & MASK64;
+		if ((this.cr0 & CR0_PG) === 0n) {
+			return (this.efer & EFER_LMA) !== 0n ? rawVaddr : rawVaddr & 0xFFFFFFFFn;
+		}
+
+		const isLongMode = (this.efer & EFER_LMA) !== 0n;
+		if (isLongMode) {
+			if (!isCanonicalAddress(rawVaddr)) {
+				throw new X64Fault(isStack ? VEC_SS : VEC_GP, 0, undefined, 'Non-canonical address');
+			}
+			return this.translateLongMode(rawVaddr, access, cpl);
+		}
+
+		if ((this.cr4 & CR4_PAE) !== 0n) {
+			return this.translatePae32(rawVaddr & 0xFFFFFFFFn, access, cpl);
+		}
+
+		// Legacy 32-bit 2-level paging fallback
+		return this.translateLegacy32(rawVaddr & 0xFFFFFFFFn, access, cpl);
+	}
+
+	private translateLongMode(vaddr: bigint, access: MemAccessType, cpl: number): bigint {
+		const vpn = vaddr >> 12n;
+		const idx = Number(vpn & TLB_MASK);
+		const flags = this.tlbFlags[idx];
+		if ((flags & TLB_FLAG_VALID) !== 0 && this.tlbVpn[idx] === vpn) {
+			const rw = (flags & TLB_FLAG_RW) !== 0;
+			const us = (flags & TLB_FLAG_US) !== 0;
+			const nx = (flags & TLB_FLAG_NX) !== 0;
+			this.checkPerms(vaddr, access, cpl, rw, us, nx);
+			// If writing to a clean cached page, fall through to set the Dirty bit in memory.
+			if (access !== 'write' || (flags & TLB_FLAG_D) !== 0) {
+				return this.tlbPfn[idx] | (vaddr & 0xFFFn);
+			}
+		}
+
+		const pml4Base = this.cr3 & PHYS_ADDR_MASK;
+		const pml4Idx = (vaddr >> 39n) & 0x1FFn;
+		const pml4Addr = pml4Base + pml4Idx * 8n;
+		let pml4e = this.phys.readU64(pml4Addr);
+		if ((pml4e & PTE_P) === 0n) {
+			throw new X64Fault(VEC_PF, this.makePfError(false, access, cpl), vaddr);
+		}
+		if ((pml4e & PTE_A) === 0n) {
+			pml4e |= PTE_A;
+			this.phys.writeU64(pml4Addr, pml4e);
+		}
+		let effRw = (pml4e & PTE_RW) !== 0n;
+		let effUs = (pml4e & PTE_US) !== 0n;
+		let effNx = (pml4e & PTE_NX) !== 0n;
+
+		const pdptBase = pml4e & PHYS_ADDR_MASK;
+		const pdptIdx = (vaddr >> 30n) & 0x1FFn;
+		const pdptAddr = pdptBase + pdptIdx * 8n;
+		let pdpte = this.phys.readU64(pdptAddr);
+		if ((pdpte & PTE_P) === 0n) {
+			throw new X64Fault(VEC_PF, this.makePfError(false, access, cpl), vaddr);
+		}
+		effRw = effRw && (pdpte & PTE_RW) !== 0n;
+		effUs = effUs && (pdpte & PTE_US) !== 0n;
+		effNx = effNx || (pdpte & PTE_NX) !== 0n;
+
+		if ((pdpte & PTE_PS) !== 0n) {
+			// 1 GiB page
+			this.checkPerms(vaddr, access, cpl, effRw, effUs, effNx);
+			let updated = pdpte | PTE_A;
+			if (access === 'write') updated |= PTE_D;
+			if (updated !== pdpte) this.phys.writeU64(pdptAddr, updated);
+			const paddr = (pdpte & 0x000FFFFFC0000000n) | (vaddr & 0x3FFFFFFFn);
+			const isGlobal = (pdpte & PTE_G) !== 0n;
+			this.insertTlb(vpn, paddr & ~0xFFFn, effRw, effUs, effNx, isGlobal, (updated & PTE_D) !== 0n);
+			return paddr;
+		}
+		if ((pdpte & PTE_A) === 0n) {
+			pdpte |= PTE_A;
+			this.phys.writeU64(pdptAddr, pdpte);
+		}
+
+		const pdBase = pdpte & PHYS_ADDR_MASK;
+		const pdIdx = (vaddr >> 21n) & 0x1FFn;
+		const pdAddr = pdBase + pdIdx * 8n;
+		let pde = this.phys.readU64(pdAddr);
+		if ((pde & PTE_P) === 0n) {
+			throw new X64Fault(VEC_PF, this.makePfError(false, access, cpl), vaddr);
+		}
+		effRw = effRw && (pde & PTE_RW) !== 0n;
+		effUs = effUs && (pde & PTE_US) !== 0n;
+		effNx = effNx || (pde & PTE_NX) !== 0n;
+
+		if ((pde & PTE_PS) !== 0n) {
+			// 2 MiB page
+			this.checkPerms(vaddr, access, cpl, effRw, effUs, effNx);
+			let updated = pde | PTE_A;
+			if (access === 'write') updated |= PTE_D;
+			if (updated !== pde) this.phys.writeU64(pdAddr, updated);
+			const paddr = (pde & 0x000FFFFFFFE00000n) | (vaddr & 0x1FFFFFn);
+			const isGlobal = (pde & PTE_G) !== 0n;
+			this.insertTlb(vpn, paddr & ~0xFFFn, effRw, effUs, effNx, isGlobal, (updated & PTE_D) !== 0n);
+			return paddr;
+		}
+		if ((pde & PTE_A) === 0n) {
+			pde |= PTE_A;
+			this.phys.writeU64(pdAddr, pde);
+		}
+
+		const ptBase = pde & PHYS_ADDR_MASK;
+		const ptIdx = (vaddr >> 12n) & 0x1FFn;
+		const ptAddr = ptBase + ptIdx * 8n;
+		const pte = this.phys.readU64(ptAddr);
+		if ((pte & PTE_P) === 0n) {
+			throw new X64Fault(VEC_PF, this.makePfError(false, access, cpl), vaddr);
+		}
+		effRw = effRw && (pte & PTE_RW) !== 0n;
+		effUs = effUs && (pte & PTE_US) !== 0n;
+		effNx = effNx || (pte & PTE_NX) !== 0n;
+
+		this.checkPerms(vaddr, access, cpl, effRw, effUs, effNx);
+		let updated = pte | PTE_A;
+		if (access === 'write') updated |= PTE_D;
+		if (updated !== pte) this.phys.writeU64(ptAddr, updated);
+		const pfn = pte & PHYS_ADDR_MASK;
+		const isGlobal = (pte & PTE_G) !== 0n;
+		this.insertTlb(vpn, pfn, effRw, effUs, effNx, isGlobal, (updated & PTE_D) !== 0n);
+		return pfn | (vaddr & 0xFFFn);
+	}
+
+	private translatePae32(vaddr: bigint, access: MemAccessType, cpl: number): bigint {
+		const vpn = vaddr >> 12n;
+		const idx = Number(vpn & TLB_MASK);
+		const flags = this.tlbFlags[idx];
+		if ((flags & TLB_FLAG_VALID) !== 0 && this.tlbVpn[idx] === vpn) {
+			const rw = (flags & TLB_FLAG_RW) !== 0;
+			const us = (flags & TLB_FLAG_US) !== 0;
+			const nx = (flags & TLB_FLAG_NX) !== 0;
+			this.checkPerms(vaddr, access, cpl, rw, us, nx);
+			if (access !== 'write' || (flags & TLB_FLAG_D) !== 0) {
+				return this.tlbPfn[idx] | (vaddr & 0xFFFn);
+			}
+		}
+
+		const pdptBase = this.cr3 & 0xFFFFFFE0n;
+		const pdptIdx = (vaddr >> 30n) & 3n;
+		const pdpte = this.phys.readU64(pdptBase + pdptIdx * 8n);
+		if ((pdpte & PTE_P) === 0n) {
+			throw new X64Fault(VEC_PF, this.makePfError(false, access, cpl), vaddr);
+		}
+
+		const pdBase = pdpte & PHYS_ADDR_MASK;
+		const pdIdx = (vaddr >> 21n) & 0x1FFn;
+		const pdAddr = pdBase + pdIdx * 8n;
+		let pde = this.phys.readU64(pdAddr);
+		if ((pde & PTE_P) === 0n) {
+			throw new X64Fault(VEC_PF, this.makePfError(false, access, cpl), vaddr);
+		}
+		let effRw = (pde & PTE_RW) !== 0n;
+		let effUs = (pde & PTE_US) !== 0n;
+		let effNx = (pde & PTE_NX) !== 0n;
+
+		if ((pde & PTE_PS) !== 0n) {
+			this.checkPerms(vaddr, access, cpl, effRw, effUs, effNx);
+			let updated = pde | PTE_A;
+			if (access === 'write') updated |= PTE_D;
+			if (updated !== pde) this.phys.writeU64(pdAddr, updated);
+			const paddr = (pde & 0x000FFFFFFFE00000n) | (vaddr & 0x1FFFFFn);
+			const isGlobal = (pde & PTE_G) !== 0n;
+			this.insertTlb(vpn, paddr & ~0xFFFn, effRw, effUs, effNx, isGlobal, (updated & PTE_D) !== 0n);
+			return paddr;
+		}
+		if ((pde & PTE_A) === 0n) {
+			pde |= PTE_A;
+			this.phys.writeU64(pdAddr, pde);
+		}
+
+		const ptBase = pde & PHYS_ADDR_MASK;
+		const ptIdx = (vaddr >> 12n) & 0x1FFn;
+		const ptAddr = ptBase + ptIdx * 8n;
+		const pte = this.phys.readU64(ptAddr);
+		if ((pte & PTE_P) === 0n) {
+			throw new X64Fault(VEC_PF, this.makePfError(false, access, cpl), vaddr);
+		}
+		effRw = effRw && (pte & PTE_RW) !== 0n;
+		effUs = effUs && (pte & PTE_US) !== 0n;
+		effNx = effNx || (pte & PTE_NX) !== 0n;
+
+		this.checkPerms(vaddr, access, cpl, effRw, effUs, effNx);
+		let updated = pte | PTE_A;
+		if (access === 'write') updated |= PTE_D;
+		if (updated !== pte) this.phys.writeU64(ptAddr, updated);
+		const pfn = pte & PHYS_ADDR_MASK;
+		const isGlobal = (pte & PTE_G) !== 0n;
+		this.insertTlb(vpn, pfn, effRw, effUs, effNx, isGlobal, (updated & PTE_D) !== 0n);
+		return pfn | (vaddr & 0xFFFn);
+	}
+
+	private translateLegacy32(vaddr: bigint, access: MemAccessType, cpl: number): bigint {
+		const pdBase = this.cr3 & 0xFFFFF000n;
+		const pdIdx = (vaddr >> 22n) & 0x3FFn;
+		const pdAddr = pdBase + pdIdx * 4n;
+		const pde = BigInt(this.phys.readU32(pdAddr));
+		if ((pde & PTE_P) === 0n) {
+			throw new X64Fault(VEC_PF, this.makePfError(false, access, cpl), vaddr);
+		}
+		let effRw = (pde & PTE_RW) !== 0n;
+		let effUs = (pde & PTE_US) !== 0n;
+		if ((this.cr4 & CR4_PSE) !== 0n && (pde & PTE_PS) !== 0n) {
+			this.checkPerms(vaddr, access, cpl, effRw, effUs, false);
+			return (pde & 0xFFC00000n) | (vaddr & 0x3FFFFFn);
+		}
+		const ptBase = pde & 0xFFFFF000n;
+		const ptIdx = (vaddr >> 12n) & 0x3FFn;
+		const ptAddr = ptBase + ptIdx * 4n;
+		const pte = BigInt(this.phys.readU32(ptAddr));
+		if ((pte & PTE_P) === 0n) {
+			throw new X64Fault(VEC_PF, this.makePfError(false, access, cpl), vaddr);
+		}
+		effRw = effRw && (pte & PTE_RW) !== 0n;
+		effUs = effUs && (pte & PTE_US) !== 0n;
+		this.checkPerms(vaddr, access, cpl, effRw, effUs, false);
+		return (pte & 0xFFFFF000n) | (vaddr & 0xFFFn);
+	}
+}
+
+export interface DescriptorTableReg {
+	base: bigint;
+	limit: number;
+}
+
+export interface SystemSegmentReg {
+	selector: number;
+	base: bigint;
+	limit: number;
+}
+
+interface DecodedPrefixes {
+	hasRex: boolean;
+	rexW: boolean;
+	rexR: number;
+	rexX: number;
+	rexB: number;
+	p66: boolean;
+	p67: boolean;
+	rep: number; // 0, 0xF2, 0xF3
+	lock: boolean;
+	seg: 'none' | 'fs' | 'gs';
+}
+
+interface DecodedModRm {
+	mod: number;
+	reg: number;
+	rm: number;
+	isMem: boolean;
+	isRipRel: boolean;
+	ripDisp: bigint;
+	addr: bigint;
+	isStack: boolean;
+}
+
+const PARITY_TABLE = new Uint8Array(256);
+for (let i = 0; i < 256; i++) {
+	let v = i;
+	v ^= v >> 4;
+	v ^= v >> 2;
+	v ^= v >> 1;
+	PARITY_TABLE[i] = (~v) & 1;
+}
+
+function sizeMask(bytes: number): bigint {
+	if (bytes === 1) return 0xFFn;
+	if (bytes === 2) return 0xFFFFn;
+	if (bytes === 4) return 0xFFFFFFFFn;
+	return MASK64;
+}
+
+function sizeSignBit(bytes: number): bigint {
+	if (bytes === 1) return 0x80n;
+	if (bytes === 2) return 0x8000n;
+	if (bytes === 4) return 0x80000000n;
+	return SIGN64;
+}
+
+function signExtend(val: bigint, fromBytes: number): bigint {
+	const mask = sizeMask(fromBytes);
+	const sign = sizeSignBit(fromBytes);
+	const v = val & mask;
+	return (v & sign) !== 0n ? v - (mask + 1n) : v;
+}
+
+function toSigned64(val: bigint): bigint {
+	const v = val & MASK64;
+	return (v & SIGN64) !== 0n ? v - 0x10000000000000000n : v;
+}
+
+export class X64Engine {
+	phys: X64PhysMemory;
+	msr: MsrBank;
+	mmu: X64PagingMmu;
+
+	regs: BigUint64Array;
+	rip: bigint;
+	rflags: bigint;
+
+	cr0: bigint;
+	cr2: bigint;
+	cr3: bigint;
+	cr4: bigint;
+	cr8: bigint;
+	dr: BigUint64Array;
+
+	gdtr: DescriptorTableReg;
+	idtr: DescriptorTableReg;
+	ldtr: SystemSegmentReg;
+	tr: SystemSegmentReg;
+
+	cs: number;
+	ss: number;
+	ds: number;
+	es: number;
+	fs: number;
+	gs: number;
+	cpl: number;
+
+	xmm: Uint8Array;
+	xmmView: DataView;
+	mxcsr: number;
+
+	tsc: bigint;
+	halted: boolean;
+	instructionCount: bigint;
+	rethrowUnhandledFaults: boolean;
+
+	constructor(phys?: X64PhysMemory) {
+		this.phys = phys ?? new SimplePhysMemory();
+		this.msr = new MsrBank();
+		this.mmu = new X64PagingMmu(this.phys);
+
+		this.regs = new BigUint64Array(16);
+		this.rip = 0n;
+		this.rflags = 0x2n;
+
+		this.cr0 = CR0_PE | CR0_PG | CR0_NE | CR0_MP;
+		this.cr2 = 0n;
+		this.cr3 = 0n;
+		this.cr4 = CR4_PAE | CR4_PSE | CR4_OSFXSR | CR4_OSXMMEXCPT;
+		this.cr8 = 0n;
+		this.dr = new BigUint64Array(8);
+
+		this.gdtr = { base: 0n, limit: 0 };
+		this.idtr = { base: 0n, limit: 0 };
+		this.ldtr = { selector: 0, base: 0n, limit: 0 };
+		this.tr = { selector: 0, base: 0n, limit: 0 };
+
+		this.cs = 0x08;
+		this.ss = 0x10;
+		this.ds = 0x10;
+		this.es = 0x10;
+		this.fs = 0;
+		this.gs = 0;
+		this.cpl = 0;
+
+		this.xmm = new Uint8Array(256);
+		this.xmmView = new DataView(this.xmm.buffer, this.xmm.byteOffset, this.xmm.byteLength);
+		this.mxcsr = 0x1F80;
+
+		this.tsc = 0n;
+		this.halted = false;
+		this.instructionCount = 0n;
+		this.rethrowUnhandledFaults = true;
+
+		// Default to Long Mode active when constructed standalone; callers can configure CR0/EFER.
+		this.msr.efer = EFER_LME | EFER_LMA | EFER_SCE | EFER_NXE;
+		this.syncMmu();
+	}
+
+	syncMmu(): void {
+		this.mmu.syncControlRegs(this.cr0, this.cr3, this.cr4, this.msr.efer);
+	}
+
+	isLongMode(): boolean {
+		return (this.msr.efer & EFER_LMA) !== 0n;
+	}
+
+	// Register accessors
+	getReg64(idx: number): bigint {
+		return this.regs[idx & 15];
+	}
+
+	setReg64(idx: number, val: bigint): void {
+		this.regs[idx & 15] = val & MASK64;
+	}
+
+	getReg32(idx: number): number {
+		return Number(this.regs[idx & 15] & 0xFFFFFFFFn);
+	}
+
+	setReg32(idx: number, val: number): void {
+		// Writing a 32-bit GPR zero-extends to 64 bits in x86-64.
+		this.regs[idx & 15] = BigInt(val >>> 0);
+	}
+
+	getReg16(idx: number): number {
+		return Number(this.regs[idx & 15] & 0xFFFFn);
+	}
+
+	setReg16(idx: number, val: number): void {
+		const i = idx & 15;
+		this.regs[i] = (this.regs[i] & ~0xFFFFn) | BigInt(val & 0xFFFF);
+	}
+
+	getReg8(idx: number, hasRex: boolean): number {
+		const i = idx & 15;
+		if (!hasRex && i >= 4 && i <= 7) {
+			return Number((this.regs[i - 4] >> 8n) & 0xFFn);
+		}
+		return Number(this.regs[i] & 0xFFn);
+	}
+
+	setReg8(idx: number, val: number, hasRex: boolean): void {
+		const i = idx & 15;
+		const v = BigInt(val & 0xFF);
+		if (!hasRex && i >= 4 && i <= 7) {
+			this.regs[i - 4] = (this.regs[i - 4] & ~0xFF00n) | (v << 8n);
+			return;
+		}
+		this.regs[i] = (this.regs[i] & ~0xFFn) | v;
+	}
+
+	getReg(idx: number, size: number, hasRex: boolean): bigint {
+		if (size === 1) return BigInt(this.getReg8(idx, hasRex));
+		if (size === 2) return BigInt(this.getReg16(idx));
+		if (size === 4) return BigInt(this.getReg32(idx));
+		return this.getReg64(idx);
+	}
+
+	setReg(idx: number, size: number, val: bigint, hasRex: boolean): void {
+		if (size === 1) {
+			this.setReg8(idx, Number(val & 0xFFn), hasRex);
+		} else if (size === 2) {
+			this.setReg16(idx, Number(val & 0xFFFFn));
+		} else if (size === 4) {
+			this.setReg32(idx, Number(val & 0xFFFFFFFFn));
+		} else {
+			this.setReg64(idx, val);
+		}
+	}
+
+	// XMM register accessors
+	getXmmU64(idx: number, lane: 0 | 1): bigint {
+		return this.xmmView.getBigUint64((idx & 15) * 16 + lane * 8, true);
+	}
+
+	setXmmU64(idx: number, lane: 0 | 1, val: bigint): void {
+		this.xmmView.setBigUint64((idx & 15) * 16 + lane * 8, val & MASK64, true);
+	}
+
+	getXmmF64(idx: number, lane: 0 | 1): number {
+		return this.xmmView.getFloat64((idx & 15) * 16 + lane * 8, true);
+	}
+
+	setXmmF64(idx: number, lane: 0 | 1, val: number): void {
+		this.xmmView.setFloat64((idx & 15) * 16 + lane * 8, val, true);
+	}
+
+	getXmmF32(idx: number, lane: 0 | 1 | 2 | 3): number {
+		return this.xmmView.getFloat32((idx & 15) * 16 + lane * 4, true);
+	}
+
+	setXmmF32(idx: number, lane: 0 | 1 | 2 | 3, val: number): void {
+		this.xmmView.setFloat32((idx & 15) * 16 + lane * 4, val, true);
+	}
+
+	// Virtual memory helpers (with cross-page splitting)
+	readV8(vaddr: bigint, access: MemAccessType = 'read', cpl = this.cpl, isStack = false): number {
+		const paddr = this.mmu.translate(vaddr, access, cpl, isStack);
+		return this.phys.readU8(paddr);
+	}
+
+	writeV8(vaddr: bigint, val: number, cpl = this.cpl, isStack = false): void {
+		const paddr = this.mmu.translate(vaddr, 'write', cpl, isStack);
+		this.phys.writeU8(paddr, val);
+	}
+
+	readV16(vaddr: bigint, access: MemAccessType = 'read', cpl = this.cpl, isStack = false): number {
+		const v = vaddr & MASK64;
+		if ((v & 0xFFFn) <= 0xFFEn) {
+			const paddr = this.mmu.translate(v, access, cpl, isStack);
+			return this.phys.readU16(paddr);
+		}
+		const lo = this.readV8(v, access, cpl, isStack);
+		const hi = this.readV8((v + 1n) & MASK64, access, cpl, isStack);
+		return lo | (hi << 8);
+	}
+
+	writeV16(vaddr: bigint, val: number, cpl = this.cpl, isStack = false): void {
+		const v = vaddr & MASK64;
+		if ((v & 0xFFFn) <= 0xFFEn) {
+			const paddr = this.mmu.translate(v, 'write', cpl, isStack);
+			this.phys.writeU16(paddr, val);
+			return;
+		}
+		this.writeV8(v, val & 0xFF, cpl, isStack);
+		this.writeV8((v + 1n) & MASK64, (val >> 8) & 0xFF, cpl, isStack);
+	}
+
+	readV32(vaddr: bigint, access: MemAccessType = 'read', cpl = this.cpl, isStack = false): number {
+		const v = vaddr & MASK64;
+		if ((v & 0xFFFn) <= 0xFFCn) {
+			const paddr = this.mmu.translate(v, access, cpl, isStack);
+			return this.phys.readU32(paddr);
+		}
+		let res = 0;
+		for (let i = 0; i < 4; i++) {
+			res |= this.readV8((v + BigInt(i)) & MASK64, access, cpl, isStack) << (i * 8);
+		}
+		return res >>> 0;
+	}
+
+	writeV32(vaddr: bigint, val: number, cpl = this.cpl, isStack = false): void {
+		const v = vaddr & MASK64;
+		if ((v & 0xFFFn) <= 0xFFCn) {
+			const paddr = this.mmu.translate(v, 'write', cpl, isStack);
+			this.phys.writeU32(paddr, val);
+			return;
+		}
+		for (let i = 0; i < 4; i++) {
+			this.writeV8((v + BigInt(i)) & MASK64, (val >>> (i * 8)) & 0xFF, cpl, isStack);
+		}
+	}
+
+	readV64(vaddr: bigint, access: MemAccessType = 'read', cpl = this.cpl, isStack = false): bigint {
+		const v = vaddr & MASK64;
+		if ((v & 0xFFFn) <= 0xFF8n) {
+			const paddr = this.mmu.translate(v, access, cpl, isStack);
+			return this.phys.readU64(paddr);
+		}
+		const lo = BigInt(this.readV32(v, access, cpl, isStack));
+		const hi = BigInt(this.readV32((v + 4n) & MASK64, access, cpl, isStack));
+		return lo | (hi << 32n);
+	}
+
+	writeV64(vaddr: bigint, val: bigint, cpl = this.cpl, isStack = false): void {
+		const v = vaddr & MASK64;
+		if ((v & 0xFFFn) <= 0xFF8n) {
+			const paddr = this.mmu.translate(v, 'write', cpl, isStack);
+			this.phys.writeU64(paddr, val);
+			return;
+		}
+		this.writeV32(v, Number(val & 0xFFFFFFFFn), cpl, isStack);
+		this.writeV32((v + 4n) & MASK64, Number((val >> 32n) & 0xFFFFFFFFn), cpl, isStack);
+	}
+
+	readV(vaddr: bigint, size: number, isStack = false): bigint {
+		if (size === 1) return BigInt(this.readV8(vaddr, 'read', this.cpl, isStack));
+		if (size === 2) return BigInt(this.readV16(vaddr, 'read', this.cpl, isStack));
+		if (size === 4) return BigInt(this.readV32(vaddr, 'read', this.cpl, isStack));
+		return this.readV64(vaddr, 'read', this.cpl, isStack);
+	}
+
+	writeV(vaddr: bigint, size: number, val: bigint, isStack = false): void {
+		if (size === 1) this.writeV8(vaddr, Number(val & 0xFFn), this.cpl, isStack);
+		else if (size === 2) this.writeV16(vaddr, Number(val & 0xFFFFn), this.cpl, isStack);
+		else if (size === 4) this.writeV32(vaddr, Number(val & 0xFFFFFFFFn), this.cpl, isStack);
+		else this.writeV64(vaddr, val, this.cpl, isStack);
+	}
+
+	private fetchU8(): number {
+		const b = this.readV8(this.rip, 'exec', this.cpl, false);
+		this.rip = (this.rip + 1n) & MASK64;
+		return b;
+	}
+
+	private fetchU16(): number {
+		const lo = this.fetchU8();
+		const hi = this.fetchU8();
+		return lo | (hi << 8);
+	}
+
+	private fetchU32(): number {
+		const b0 = this.fetchU8();
+		const b1 = this.fetchU8();
+		const b2 = this.fetchU8();
+		const b3 = this.fetchU8();
+		return (b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)) >>> 0;
+	}
+
+	private fetchS8(): bigint {
+		const b = this.fetchU8();
+		return b >= 0x80 ? BigInt(b - 256) : BigInt(b);
+	}
+
+	private fetchS32(): bigint {
+		const v = this.fetchU32();
+		return v >= 0x80000000 ? BigInt(v - 0x100000000) : BigInt(v);
+	}
+
+	private fetchU64(): bigint {
+		const lo = BigInt(this.fetchU32());
+		const hi = BigInt(this.fetchU32());
+		return lo | (hi << 32n);
+	}
+
+	private fetchImm(size: number): bigint {
+		if (size === 1) return BigInt(this.fetchU8());
+		if (size === 2) return BigInt(this.fetchU16());
+		if (size === 4) return BigInt(this.fetchU32());
+		// Most 64-bit immediates are sign-extended 32-bit; MOV r64, imm64 uses fetchU64 directly.
+		return this.fetchS32() & MASK64;
+	}
+
+	push64(val: bigint, cpl = this.cpl): void {
+		const nextRsp = (this.regs[REG_RSP] - 8n) & MASK64;
+		this.writeV64(nextRsp, val, cpl, true);
+		this.regs[REG_RSP] = nextRsp;
+	}
+
+	pop64(cpl = this.cpl): bigint {
+		const val = this.readV64(this.regs[REG_RSP], 'read', cpl, true);
+		this.regs[REG_RSP] = (this.regs[REG_RSP] + 8n) & MASK64;
+		return val;
+	}
+
+	private push16(val: number): void {
+		const nextRsp = (this.regs[REG_RSP] - 2n) & MASK64;
+		this.writeV16(nextRsp, val, this.cpl, true);
+		this.regs[REG_RSP] = nextRsp;
+	}
+
+	private pop16(): number {
+		const val = this.readV16(this.regs[REG_RSP], 'read', this.cpl, true);
+		this.regs[REG_RSP] = (this.regs[REG_RSP] + 2n) & MASK64;
+		return val;
+	}
+
+	// Flag helpers
+	private setFlag(bit: bigint, cond: boolean): void {
+		if (cond) this.rflags |= bit;
+		else this.rflags &= ~bit;
+	}
+
+	private getFlag(bit: bigint): boolean {
+		return (this.rflags & bit) !== 0n;
+	}
+
+	private setZsp(val: bigint, size: number): void {
+		const mask = sizeMask(size);
+		const sign = sizeSignBit(size);
+		const v = val & mask;
+		this.setFlag(FLAG_ZF, v === 0n);
+		this.setFlag(FLAG_SF, (v & sign) !== 0n);
+		this.setFlag(FLAG_PF, PARITY_TABLE[Number(v & 0xFFn)] === 1);
+	}
+
+	private evalCond(cc: number): boolean {
+		const cf = this.getFlag(FLAG_CF);
+		const zf = this.getFlag(FLAG_ZF);
+		const sf = this.getFlag(FLAG_SF);
+		const of = this.getFlag(FLAG_OF);
+		const pf = this.getFlag(FLAG_PF);
+		switch (cc & 0xF) {
+			case 0x0: return of;
+			case 0x1: return !of;
+			case 0x2: return cf;
+			case 0x3: return !cf;
+			case 0x4: return zf;
+			case 0x5: return !zf;
+			case 0x6: return cf || zf;
+			case 0x7: return !cf && !zf;
+			case 0x8: return sf;
+			case 0x9: return !sf;
+			case 0xA: return pf;
+			case 0xB: return !pf;
+			case 0xC: return sf !== of;
+			case 0xD: return sf === of;
+			case 0xE: return zf || (sf !== of);
+			case 0xF: return !zf && (sf === of);
+			default: return false;
+		}
+	}
+
+	// ALU operations
+	private doAdd(a: bigint, b: bigint, carryIn: bigint, size: number): bigint {
+		const mask = sizeMask(size);
+		const sign = sizeSignBit(size);
+		const ua = a & mask;
+		const ub = b & mask;
+		const sum = ua + ub + carryIn;
+		const res = sum & mask;
+		this.setFlag(FLAG_CF, sum > mask);
+		this.setFlag(FLAG_OF, (((ua ^ res) & (ub ^ res)) & sign) !== 0n);
+		this.setFlag(FLAG_AF, (((ua ^ ub ^ res) & 0x10n) !== 0n));
+		this.setZsp(res, size);
+		return res;
+	}
+
+	private doSub(a: bigint, b: bigint, borrowIn: bigint, size: number): bigint {
+		const mask = sizeMask(size);
+		const sign = sizeSignBit(size);
+		const ua = a & mask;
+		const ub = b & mask;
+		const diff = ua - ub - borrowIn;
+		const res = diff & mask;
+		this.setFlag(FLAG_CF, diff < 0n);
+		this.setFlag(FLAG_OF, (((ua ^ ub) & (ua ^ res)) & sign) !== 0n);
+		this.setFlag(FLAG_AF, (((ua ^ ub ^ res) & 0x10n) !== 0n));
+		this.setZsp(res, size);
+		return res;
+	}
+
+	private doLogic(res: bigint, size: number): bigint {
+		const v = res & sizeMask(size);
+		this.setFlag(FLAG_CF, false);
+		this.setFlag(FLAG_OF, false);
+		this.setFlag(FLAG_AF, false);
+		this.setZsp(v, size);
+		return v;
+	}
+
+	private doAlu(op: number, dst: bigint, src: bigint, size: number): { result: bigint; write: boolean } {
+		switch (op & 7) {
+			case 0: return { result: this.doAdd(dst, src, 0n, size), write: true };
+			case 1: return { result: this.doLogic(dst | src, size), write: true };
+			case 2: return { result: this.doAdd(dst, src, this.getFlag(FLAG_CF) ? 1n : 0n, size), write: true };
+			case 3: return { result: this.doSub(dst, src, this.getFlag(FLAG_CF) ? 1n : 0n, size), write: true };
+			case 4: return { result: this.doLogic(dst & src, size), write: true };
+			case 5: return { result: this.doSub(dst, src, 0n, size), write: true };
+			case 6: return { result: this.doLogic(dst ^ src, size), write: true };
+			case 7: return { result: this.doSub(dst, src, 0n, size), write: false };
+			default: return { result: dst, write: false };
+		}
+	}
+
+	// Prefix and ModRM decoding
+	private decodePrefixes(): { prefixes: DecodedPrefixes; opcode: number } {
+		const p: DecodedPrefixes = {
+			hasRex: false,
+			rexW: false,
+			rexR: 0,
+			rexX: 0,
+			rexB: 0,
+			p66: false,
+			p67: false,
+			rep: 0,
+			lock: false,
+			seg: 'none',
+		};
+
+		let b = this.fetchU8();
+		for (let i = 0; i < 15; i++) {
+			if (b === 0x66) { p.p66 = true; p.hasRex = false; }
+			else if (b === 0x67) { p.p67 = true; p.hasRex = false; }
+			else if (b === 0xF0) { p.lock = true; p.hasRex = false; }
+			else if (b === 0xF2) { p.rep = 0xF2; p.hasRex = false; }
+			else if (b === 0xF3) { p.rep = 0xF3; p.hasRex = false; }
+			else if (b === 0x64) { p.seg = 'fs'; p.hasRex = false; }
+			else if (b === 0x65) { p.seg = 'gs'; p.hasRex = false; }
+			else if (b === 0x26 || b === 0x2E || b === 0x36 || b === 0x3E) { p.hasRex = false; }
+			else if (b >= 0x40 && b <= 0x4F) {
+				p.hasRex = true;
+				p.rexW = (b & 8) !== 0;
+				p.rexR = (b & 4) !== 0 ? 8 : 0;
+				p.rexX = (b & 2) !== 0 ? 8 : 0;
+				p.rexB = (b & 1) !== 0 ? 8 : 0;
+			} else {
+				break;
+			}
+			b = this.fetchU8();
+		}
+		if (!p.hasRex) {
+			p.rexW = false;
+			p.rexR = 0;
+			p.rexX = 0;
+			p.rexB = 0;
+		}
+		return { prefixes: p, opcode: b };
+	}
+
+	private opSize(p: DecodedPrefixes, default64 = false): number {
+		if (default64) return p.p66 ? 2 : 8;
+		if (p.rexW) return 8;
+		if (p.p66) return 2;
+		return 4;
+	}
+
+	private decodeModRm(p: DecodedPrefixes): DecodedModRm {
+		const modrm = this.fetchU8();
+		const mod = (modrm >> 6) & 3;
+		const reg = ((modrm >> 3) & 7) | p.rexR;
+		const rmLow = modrm & 7;
+		const rm = rmLow | p.rexB;
+
+		if (mod === 3) {
+			return { mod, reg, rm, isMem: false, isRipRel: false, ripDisp: 0n, addr: 0n, isStack: false };
+		}
+
+		let ea = 0n;
+		let isRipRel = false;
+		let ripDisp = 0n;
+		let isStack = false;
+
+		if (rmLow === 4) {
+			const sib = this.fetchU8();
+			const scale = 1n << BigInt((sib >> 6) & 3);
+			const index = ((sib >> 3) & 7) | p.rexX;
+			const baseLow = sib & 7;
+			const base = baseLow | p.rexB;
+
+			if (index !== 4) {
+				ea = (ea + this.regs[index] * scale) & MASK64;
+			}
+			if (mod === 0 && baseLow === 5) {
+				ea = (ea + this.fetchS32()) & MASK64;
+			} else {
+				ea = (ea + this.regs[base]) & MASK64;
+				if (base === REG_RSP || base === REG_RBP) isStack = true;
+				if (mod === 1) ea = (ea + this.fetchS8()) & MASK64;
+				else if (mod === 2) ea = (ea + this.fetchS32()) & MASK64;
+			}
+		} else if (mod === 0 && rmLow === 5) {
+			isRipRel = true;
+			ripDisp = this.fetchS32();
+		} else {
+			ea = this.regs[rm];
+			if (rm === REG_RSP || rm === REG_RBP) isStack = true;
+			if (mod === 1) ea = (ea + this.fetchS8()) & MASK64;
+			else if (mod === 2) ea = (ea + this.fetchS32()) & MASK64;
+		}
+
+		if (p.seg !== 'none') isStack = false;
+
+		return { mod, reg, rm, isMem: true, isRipRel, ripDisp, addr: ea, isStack };
+	}
+
+	// Resolve effective address after any trailing immediate bytes have been fetched.
+	private resolveAddr(m: DecodedModRm, p: DecodedPrefixes): bigint {
+		let ea = m.isRipRel ? (this.rip + m.ripDisp) & MASK64 : m.addr;
+		if (p.p67) ea &= 0xFFFFFFFFn;
+		if (p.seg === 'fs') ea = (ea + this.msr.fsBase) & MASK64;
+		else if (p.seg === 'gs') ea = (ea + this.msr.gsBase) & MASK64;
+		return ea;
+	}
+
+	private readRm(m: DecodedModRm, size: number, p: DecodedPrefixes): bigint {
+		if (!m.isMem) return this.getReg(m.rm, size, p.hasRex);
+		const addr = this.resolveAddr(m, p);
+		return this.readV(addr, size, m.isStack);
+	}
+
+	private writeRm(m: DecodedModRm, size: number, val: bigint, p: DecodedPrefixes): void {
+		if (!m.isMem) {
+			this.setReg(m.rm, size, val, p.hasRex);
+			return;
+		}
+		const addr = this.resolveAddr(m, p);
+		this.writeV(addr, size, val, m.isStack);
+	}
+
+	// 64-bit IDT / TSS / IST interrupt and exception delivery
+	deliverInterrupt(vector: number, errorCode?: number, isSoftwareInt = false): void {
+		const vec = vector & 0xFF;
+		if (vec * 16 + 15 > this.idtr.limit) {
+			throw new X64Fault(VEC_GP, vec * 8 + 2, undefined, `IDT limit exceeded for vector ${vec}`);
+		}
+		const gateAddr = (this.idtr.base + BigInt(vec * 16)) & MASK64;
+		const low = this.readV64(gateAddr, 'read', 0, false);
+		const high = this.readV64((gateAddr + 8n) & MASK64, 'read', 0, false);
+
+		const offsetLow = low & 0xFFFFn;
+		const selector = Number((low >> 16n) & 0xFFFFn);
+		const ist = Number((low >> 32n) & 7n);
+		const typeAttr = Number((low >> 40n) & 0xFFn);
+		const present = (typeAttr & 0x80) !== 0;
+		const dpl = (typeAttr >> 5) & 3;
+		const gateType = typeAttr & 0xF;
+		const offsetMid = (low >> 48n) & 0xFFFFn;
+		const offsetHigh = high & 0xFFFFFFFFn;
+		const targetRip = offsetLow | (offsetMid << 16n) | (offsetHigh << 32n);
+
+		if (!present) {
+			throw new X64Fault(VEC_NP, vec * 8 + 2, undefined, `IDT gate ${vec} not present`);
+		}
+		if (isSoftwareInt && this.cpl > dpl) {
+			throw new X64Fault(VEC_GP, vec * 8 + 2, undefined, `Software INT ${vec} DPL violation`);
+		}
+		if (!isCanonicalAddress(targetRip)) {
+			throw new X64Fault(VEC_GP, 0, undefined, 'Non-canonical IDT handler address');
+		}
+
+		// Determine target privilege level from GDT descriptor if present, else selector RPL.
+		let targetCpl = selector & 3;
+		const gdtOff = selector & 0xFFF8;
+		if (this.gdtr.limit >= gdtOff + 7 && gdtOff > 0) {
+			const desc = this.readV64((this.gdtr.base + BigInt(gdtOff)) & MASK64, 'read', 0, false);
+			targetCpl = Number((desc >> 45n) & 3n);
+		}
+
+		const oldSs = this.ss;
+		const oldRsp = this.regs[REG_RSP];
+		const oldRflags = this.rflags;
+		const oldCs = this.cs;
+		const oldRip = this.rip;
+
+		let newRsp = oldRsp;
+		if (ist >= 1 && ist <= 7) {
+			// Load 64-bit IST pointer from TSS at tr.base + 0x24 + (ist - 1) * 8
+			const istAddr = (this.tr.base + BigInt(0x24 + (ist - 1) * 8)) & MASK64;
+			newRsp = this.readV64(istAddr, 'read', 0, false);
+		} else if (targetCpl < this.cpl) {
+			// Privilege level change: load RSP0/RSP1/RSP2 from TSS at tr.base + 0x04 + targetCpl * 8
+			const rspAddr = (this.tr.base + BigInt(0x04 + targetCpl * 8)) & MASK64;
+			newRsp = this.readV64(rspAddr, 'read', 0, false);
+		}
+
+		// IA-32e aligns the interrupt stack frame down to a 16-byte boundary.
+		newRsp &= ~0xFn;
+
+		this.cpl = targetCpl;
+		this.cs = (selector & 0xFFFC) | targetCpl;
+		if (targetCpl < (oldCs & 3) || ist > 0) {
+			this.ss = targetCpl === 0 ? 0 : this.ss;
+		}
+		this.regs[REG_RSP] = newRsp;
+
+		this.push64(BigInt(oldSs), targetCpl);
+		this.push64(oldRsp, targetCpl);
+		this.push64(oldRflags, targetCpl);
+		this.push64(BigInt(oldCs), targetCpl);
+		this.push64(oldRip, targetCpl);
+		if (errorCode !== undefined) {
+			this.push64(BigInt(errorCode >>> 0), targetCpl);
+		}
+
+		if (gateType === 0xE) {
+			this.rflags &= ~FLAG_IF;
+		}
+		this.rflags &= ~(FLAG_TF | FLAG_NT | FLAG_RF);
+		this.rip = targetRip;
+		this.halted = false;
+	}
+
+	step(): void {
+		if (this.halted) return;
+		this.syncMmu();
+		const startRip = this.rip;
+		try {
+			const { prefixes, opcode } = this.decodePrefixes();
+			this.execPrimary(opcode, prefixes);
+			this.tsc = (this.tsc + 1n) & MASK64;
+			this.instructionCount++;
+		} catch (err) {
+			if (err instanceof X64Fault) {
+				if (err.vector !== VEC_BP && err.vector !== VEC_OF) {
+					this.rip = startRip;
+				}
+				if (err.vector === VEC_PF && err.cr2 !== undefined) {
+					this.cr2 = err.cr2;
+				}
+				if (this.idtr.limit >= err.vector * 16 + 15) {
+					this.deliverInterrupt(err.vector, err.errorCode, false);
+					return;
+				}
+				if (this.rethrowUnhandledFaults) {
+					throw err;
+				}
+				return;
+			}
+			throw err;
+		}
+	}
+
+	run(maxSteps = 100000): number {
+		let executed = 0;
+		while (!this.halted && executed < maxSteps) {
+			this.step();
+			executed++;
+		}
+		return executed;
+	}
+
+	private execPrimary(op: number, p: DecodedPrefixes): void {
+		// ALU block 0x00..0x3F
+		if (op < 0x40 && (op & 7) < 6) {
+			const aluOp = (op >> 3) & 7;
+			const sub = op & 7;
+			if (sub === 0) {
+				const m = this.decodeModRm(p);
+				const dst = this.readRm(m, 1, p);
+				const src = this.getReg(m.reg, 1, p.hasRex);
+				const { result, write } = this.doAlu(aluOp, dst, src, 1);
+				if (write) this.writeRm(m, 1, result, p);
+				return;
+			}
+			if (sub === 1) {
+				const sz = this.opSize(p);
+				const m = this.decodeModRm(p);
+				const dst = this.readRm(m, sz, p);
+				const src = this.getReg(m.reg, sz, p.hasRex);
+				const { result, write } = this.doAlu(aluOp, dst, src, sz);
+				if (write) this.writeRm(m, sz, result, p);
+				return;
+			}
+			if (sub === 2) {
+				const m = this.decodeModRm(p);
+				const dst = this.getReg(m.reg, 1, p.hasRex);
+				const src = this.readRm(m, 1, p);
+				const { result, write } = this.doAlu(aluOp, dst, src, 1);
+				if (write) this.setReg(m.reg, 1, result, p.hasRex);
+				return;
+			}
+			if (sub === 3) {
+				const sz = this.opSize(p);
+				const m = this.decodeModRm(p);
+				const dst = this.getReg(m.reg, sz, p.hasRex);
+				const src = this.readRm(m, sz, p);
+				const { result, write } = this.doAlu(aluOp, dst, src, sz);
+				if (write) this.setReg(m.reg, sz, result, p.hasRex);
+				return;
+			}
+			if (sub === 4) {
+				const imm = BigInt(this.fetchU8());
+				const dst = this.getReg(REG_RAX, 1, p.hasRex);
+				const { result, write } = this.doAlu(aluOp, dst, imm, 1);
+				if (write) this.setReg(REG_RAX, 1, result, p.hasRex);
+				return;
+			}
+			if (sub === 5) {
+				const sz = this.opSize(p);
+				const imm = this.fetchImm(sz);
+				const dst = this.getReg(REG_RAX, sz, p.hasRex);
+				const { result, write } = this.doAlu(aluOp, dst, imm, sz);
+				if (write) this.setReg(REG_RAX, sz, result, p.hasRex);
+				return;
+			}
+		}
+
+		// Two-byte opcode escape
+		if (op === 0x0F) {
+			const op2 = this.fetchU8();
+			this.execTwoByte(op2, p);
+			return;
+		}
+
+		// PUSH r64 (0x50..0x57)
+		if (op >= 0x50 && op <= 0x57) {
+			const reg = (op & 7) | p.rexB;
+			if (p.p66 && !p.rexW) this.push16(this.getReg16(reg));
+			else this.push64(this.getReg64(reg));
+			return;
+		}
+
+		// POP r64 (0x58..0x5F)
+		if (op >= 0x58 && op <= 0x5F) {
+			const reg = (op & 7) | p.rexB;
+			if (p.p66 && !p.rexW) this.setReg16(reg, this.pop16());
+			else this.setReg64(reg, this.pop64());
+			return;
+		}
+
+		// Jcc rel8 (0x70..0x7F)
+		if (op >= 0x70 && op <= 0x7F) {
+			const rel = this.fetchS8();
+			if (this.evalCond(op & 0xF)) {
+				this.rip = (this.rip + rel) & MASK64;
+			}
+			return;
+		}
+
+		// MOV r8, imm8 (0xB0..0xB7)
+		if (op >= 0xB0 && op <= 0xB7) {
+			const reg = (op & 7) | p.rexB;
+			const imm = this.fetchU8();
+			this.setReg8(reg, imm, p.hasRex);
+			return;
+		}
+
+		// MOV r16/32/64, imm16/32/64 (0xB8..0xBF)
+		if (op >= 0xB8 && op <= 0xBF) {
+			const reg = (op & 7) | p.rexB;
+			if (p.rexW) {
+				this.setReg64(reg, this.fetchU64());
+			} else if (p.p66) {
+				this.setReg16(reg, this.fetchU16());
+			} else {
+				this.setReg32(reg, this.fetchU32());
+			}
+			return;
+		}
+
+		// XCHG rAX, r (0x90..0x97)
+		if (op >= 0x90 && op <= 0x97) {
+			const reg = (op & 7) | p.rexB;
+			if (reg === 0) return; // NOP / PAUSE
+			const sz = this.opSize(p);
+			const a = this.getReg(REG_RAX, sz, p.hasRex);
+			const b = this.getReg(reg, sz, p.hasRex);
+			this.setReg(REG_RAX, sz, b, p.hasRex);
+			this.setReg(reg, sz, a, p.hasRex);
+			return;
+		}
+
+		switch (op) {
+			case 0x63: {
+				// MOVSXD r64/r32/r16, r/m32
+				const sz = this.opSize(p);
+				const m = this.decodeModRm(p);
+				if (sz === 8) {
+					const src = this.readRm(m, 4, p);
+					this.setReg64(m.reg, signExtend(src, 4) & MASK64);
+				} else {
+					const src = this.readRm(m, sz, p);
+					this.setReg(m.reg, sz, src, p.hasRex);
+				}
+				return;
+			}
+			case 0x68: {
+				// PUSH imm32 (sign-extended to 64) / imm16
+				if (p.p66 && !p.rexW) this.push16(this.fetchU16());
+				else this.push64(this.fetchS32() & MASK64);
+				return;
+			}
+			case 0x6A: {
+				// PUSH imm8 (sign-extended)
+				const v = this.fetchS8();
+				if (p.p66 && !p.rexW) this.push16(Number(v & 0xFFFFn));
+				else this.push64(v & MASK64);
+				return;
+			}
+			case 0x69:
+			case 0x6B: {
+				// IMUL r, r/m, imm32 / imm8
+				const sz = this.opSize(p);
+				const m = this.decodeModRm(p);
+				const imm = op === 0x6B ? this.fetchS8() : (sz === 2 ? signExtend(BigInt(this.fetchU16()), 2) : this.fetchS32());
+				const src = signExtend(this.readRm(m, sz, p), sz);
+				const prod = src * imm;
+				const trunc = signExtend(prod & sizeMask(sz), sz);
+				this.setReg(m.reg, sz, prod & sizeMask(sz), p.hasRex);
+				const ovf = trunc !== prod;
+				this.setFlag(FLAG_CF, ovf);
+				this.setFlag(FLAG_OF, ovf);
+				return;
+			}
+			case 0x80:
+			case 0x81:
+			case 0x83: {
+				// Group 1 ALU r/m, imm
+				const sz = op === 0x80 ? 1 : this.opSize(p);
+				const m = this.decodeModRm(p);
+				let imm: bigint;
+				if (op === 0x80) imm = BigInt(this.fetchU8());
+				else if (op === 0x83) imm = this.fetchS8() & sizeMask(sz);
+				else imm = this.fetchImm(sz);
+				const dst = this.readRm(m, sz, p);
+				const { result, write } = this.doAlu(m.reg & 7, dst, imm, sz);
+				if (write) this.writeRm(m, sz, result, p);
+				return;
+			}
+			case 0x84:
+			case 0x85: {
+				// TEST r/m, r
+				const sz = op === 0x84 ? 1 : this.opSize(p);
+				const m = this.decodeModRm(p);
+				const a = this.readRm(m, sz, p);
+				const b = this.getReg(m.reg, sz, p.hasRex);
+				this.doLogic(a & b, sz);
+				return;
+			}
+			case 0x86:
+			case 0x87: {
+				// XCHG r/m, r
+				const sz = op === 0x86 ? 1 : this.opSize(p);
+				const m = this.decodeModRm(p);
+				const a = this.readRm(m, sz, p);
+				const b = this.getReg(m.reg, sz, p.hasRex);
+				this.writeRm(m, sz, b, p);
+				this.setReg(m.reg, sz, a, p.hasRex);
+				return;
+			}
+			case 0x88:
+			case 0x89: {
+				// MOV r/m, r
+				const sz = op === 0x88 ? 1 : this.opSize(p);
+				const m = this.decodeModRm(p);
+				this.writeRm(m, sz, this.getReg(m.reg, sz, p.hasRex), p);
+				return;
+			}
+			case 0x8A:
+			case 0x8B: {
+				// MOV r, r/m
+				const sz = op === 0x8A ? 1 : this.opSize(p);
+				const m = this.decodeModRm(p);
+				this.setReg(m.reg, sz, this.readRm(m, sz, p), p.hasRex);
+				return;
+			}
+			case 0x8C: {
+				// MOV r/m, Sreg
+				const m = this.decodeModRm(p);
+				const val = BigInt(this.getSreg(m.reg & 7));
+				this.writeRm(m, m.isMem ? 2 : this.opSize(p), val, p);
+				return;
+			}
+			case 0x8D: {
+				// LEA r, m
+				const sz = this.opSize(p);
+				const m = this.decodeModRm(p);
+				if (!m.isMem) throw new X64Fault(VEC_UD);
+				let ea = m.isRipRel ? (this.rip + m.ripDisp) & MASK64 : m.addr;
+				if (p.p67) ea &= 0xFFFFFFFFn;
+				this.setReg(m.reg, sz, ea, p.hasRex);
+				return;
+			}
+			case 0x8E: {
+				// MOV Sreg, r/m16
+				const m = this.decodeModRm(p);
+				const val = Number(this.readRm(m, 2, p) & 0xFFFFn);
+				this.setSreg(m.reg & 7, val);
+				return;
+			}
+			case 0x8F: {
+				// POP r/m64
+				const m = this.decodeModRm(p);
+				if ((m.reg & 7) !== 0) throw new X64Fault(VEC_UD);
+				const sz = p.p66 && !p.rexW ? 2 : 8;
+				const val = sz === 2 ? BigInt(this.pop16()) : this.pop64();
+				this.writeRm(m, sz, val, p);
+				return;
+			}
+			case 0x98: {
+				// CBW / CWDE / CDQE
+				const sz = this.opSize(p);
+				if (sz === 2) {
+					this.setReg16(REG_RAX, Number(signExtend(BigInt(this.getReg8(REG_RAX, false)), 1) & 0xFFFFn));
+				} else if (sz === 4) {
+					this.setReg32(REG_RAX, Number(signExtend(BigInt(this.getReg16(REG_RAX)), 2) & 0xFFFFFFFFn));
+				} else {
+					this.setReg64(REG_RAX, signExtend(BigInt(this.getReg32(REG_RAX)), 4) & MASK64);
+				}
+				return;
+			}
+			case 0x99: {
+				// CWD / CDQ / CQO
+				const sz = this.opSize(p);
+				if (sz === 2) {
+					this.setReg16(REG_RDX, (this.getReg16(REG_RAX) & 0x8000) !== 0 ? 0xFFFF : 0);
+				} else if (sz === 4) {
+					this.setReg32(REG_RDX, (this.getReg32(REG_RAX) & 0x80000000) !== 0 ? 0xFFFFFFFF : 0);
+				} else {
+					this.setReg64(REG_RDX, (this.getReg64(REG_RAX) & SIGN64) !== 0n ? MASK64 : 0n);
+				}
+				return;
+			}
+			case 0x9C: {
+				// PUSHFQ / PUSHFW
+				if (p.p66 && !p.rexW) this.push16(Number(this.rflags & 0xFFFFn));
+				else this.push64(this.rflags & ~FLAG_RF);
+				return;
+			}
+			case 0x9D: {
+				// POPFQ / POPFW
+				if (p.p66 && !p.rexW) {
+					const v = BigInt(this.pop16());
+					this.rflags = (this.rflags & ~0xFFFFn) | (v & 0x7FD7n) | 0x2n;
+				} else {
+					const v = this.pop64();
+					const mask = this.cpl === 0 ? 0x3F7FD7n : 0x3F4DD7n;
+					this.rflags = (this.rflags & ~mask) | (v & mask) | 0x2n;
+				}
+				return;
+			}
+			case 0x9E: {
+				// SAHF
+				const ah = BigInt(this.getReg8(4, false));
+				this.rflags = (this.rflags & ~0xD5n) | (ah & 0xD5n) | 0x2n;
+				return;
+			}
+			case 0x9F: {
+				// LAHF
+				this.setReg8(4, Number((this.rflags & 0xD5n) | 0x2n), false);
+				return;
+			}
+			case 0xA0:
+			case 0xA1:
+			case 0xA2:
+			case 0xA3: {
+				// MOV AL/RAX, moffs64 and MOV moffs64, AL/RAX
+				let addr = p.p67 ? BigInt(this.fetchU32()) : this.fetchU64();
+				if (p.seg === 'fs') addr = (addr + this.msr.fsBase) & MASK64;
+				else if (p.seg === 'gs') addr = (addr + this.msr.gsBase) & MASK64;
+				const sz = (op & 1) === 0 ? 1 : this.opSize(p);
+				if (op === 0xA0 || op === 0xA1) {
+					this.setReg(REG_RAX, sz, this.readV(addr, sz), p.hasRex);
+				} else {
+					this.writeV(addr, sz, this.getReg(REG_RAX, sz, p.hasRex));
+				}
+				return;
+			}
+			case 0xA4:
+			case 0xA5:
+			case 0xA6:
+			case 0xA7:
+			case 0xAA:
+			case 0xAB:
+			case 0xAC:
+			case 0xAD:
+			case 0xAE:
+			case 0xAF: {
+				this.execStringOp(op, p);
+				return;
+			}
+			case 0xA8:
+			case 0xA9: {
+				// TEST AL/RAX, imm
+				const sz = op === 0xA8 ? 1 : this.opSize(p);
+				const imm = this.fetchImm(sz);
+				this.doLogic(this.getReg(REG_RAX, sz, p.hasRex) & imm, sz);
+				return;
+			}
+			case 0xC0:
+			case 0xC1:
+			case 0xD0:
+			case 0xD1:
+			case 0xD2:
+			case 0xD3: {
+				const sz = (op & 1) === 0 ? 1 : this.opSize(p);
+				const m = this.decodeModRm(p);
+				let cnt: number;
+				if (op === 0xC0 || op === 0xC1) cnt = this.fetchU8();
+				else if (op === 0xD0 || op === 0xD1) cnt = 1;
+				else cnt = this.getReg8(REG_RCX, false);
+				this.execShift(m.reg & 7, m, sz, cnt, p);
+				return;
+			}
+			case 0xC2: {
+				// RET imm16
+				const imm = BigInt(this.fetchU16());
+				this.rip = this.pop64();
+				this.regs[REG_RSP] = (this.regs[REG_RSP] + imm) & MASK64;
+				return;
+			}
+			case 0xC3: {
+				// RET
+				this.rip = this.pop64();
+				return;
+			}
+			case 0xC6:
+			case 0xC7: {
+				// MOV r/m, imm
+				const sz = op === 0xC6 ? 1 : this.opSize(p);
+				const m = this.decodeModRm(p);
+				if ((m.reg & 7) !== 0) throw new X64Fault(VEC_UD);
+				const imm = this.fetchImm(sz);
+				this.writeRm(m, sz, imm, p);
+				return;
+			}
+			case 0xC8: {
+				// ENTER imm16, imm8
+				const frameSize = BigInt(this.fetchU16());
+				const nesting = this.fetchU8() & 31;
+				this.push64(this.regs[REG_RBP]);
+				const frameTemp = this.regs[REG_RSP];
+				if (nesting > 0) {
+					for (let i = 1; i < nesting; i++) {
+						this.regs[REG_RBP] = (this.regs[REG_RBP] - 8n) & MASK64;
+						this.push64(this.readV64(this.regs[REG_RBP], 'read', this.cpl, true));
+					}
+					this.push64(frameTemp);
+				}
+				this.regs[REG_RBP] = frameTemp;
+				this.regs[REG_RSP] = (frameTemp - frameSize) & MASK64;
+				return;
+			}
+			case 0xC9: {
+				// LEAVE
+				this.regs[REG_RSP] = this.regs[REG_RBP];
+				this.regs[REG_RBP] = this.pop64();
+				return;
+			}
+			case 0xCA:
+			case 0xCB: {
+				// RETF [imm16]
+				const imm = op === 0xCA ? BigInt(this.fetchU16()) : 0n;
+				const newRip = this.pop64();
+				const newCs = Number(this.pop64() & 0xFFFFn);
+				this.rip = newRip;
+				this.cs = newCs;
+				this.cpl = newCs & 3;
+				this.regs[REG_RSP] = (this.regs[REG_RSP] + imm) & MASK64;
+				return;
+			}
+			case 0xCC: {
+				// INT3
+				this.deliverInterrupt(VEC_BP, undefined, true);
+				return;
+			}
+			case 0xCD: {
+				// INT imm8
+				const vec = this.fetchU8();
+				this.deliverInterrupt(vec, undefined, true);
+				return;
+			}
+			case 0xCF: {
+				// IRETQ / IRETD / IRETW
+				if (p.rexW) {
+					const newRip = this.pop64();
+					const newCs = Number(this.pop64() & 0xFFFFn);
+					const newRflags = this.pop64();
+					const newRsp = this.pop64();
+					const newSs = Number(this.pop64() & 0xFFFFn);
+					if (!isCanonicalAddress(newRip)) throw new X64Fault(VEC_GP, 0);
+					this.rip = newRip;
+					this.cs = newCs;
+					this.cpl = newCs & 3;
+					this.rflags = (newRflags & 0x3F7FD7n) | 0x2n;
+					this.regs[REG_RSP] = newRsp;
+					this.ss = newSs;
+				} else {
+					const newRip = BigInt(this.readV32(this.regs[REG_RSP], 'read', this.cpl, true));
+					this.regs[REG_RSP] = (this.regs[REG_RSP] + 4n) & MASK64;
+					const newCs = this.readV32(this.regs[REG_RSP], 'read', this.cpl, true) & 0xFFFF;
+					this.regs[REG_RSP] = (this.regs[REG_RSP] + 4n) & MASK64;
+					const newRflags = BigInt(this.readV32(this.regs[REG_RSP], 'read', this.cpl, true));
+					this.regs[REG_RSP] = (this.regs[REG_RSP] + 4n) & MASK64;
+					this.rip = newRip;
+					this.cs = newCs;
+					this.cpl = newCs & 3;
+					this.rflags = (newRflags & 0x3F7FD7n) | 0x2n;
+				}
+				return;
+			}
+			case 0xE0:
+			case 0xE1:
+			case 0xE2: {
+				// LOOPNE / LOOPE / LOOP
+				const rel = this.fetchS8();
+				const cnt = p.p67
+					? BigInt((this.getReg32(REG_RCX) - 1) >>> 0)
+					: (this.regs[REG_RCX] - 1n) & MASK64;
+				if (p.p67) this.setReg32(REG_RCX, Number(cnt));
+				else this.regs[REG_RCX] = cnt;
+				let take = cnt !== 0n;
+				if (op === 0xE0) take = take && !this.getFlag(FLAG_ZF);
+				else if (op === 0xE1) take = take && this.getFlag(FLAG_ZF);
+				if (take) this.rip = (this.rip + rel) & MASK64;
+				return;
+			}
+			case 0xE3: {
+				// JRCXZ / JECXZ
+				const rel = this.fetchS8();
+				const zero = p.p67 ? this.getReg32(REG_RCX) === 0 : this.regs[REG_RCX] === 0n;
+				if (zero) this.rip = (this.rip + rel) & MASK64;
+				return;
+			}
+			case 0xE4:
+			case 0xE5:
+			case 0xEC:
+			case 0xED: {
+				// IN AL/AX/EAX, imm8/DX
+				const port = (op === 0xE4 || op === 0xE5) ? this.fetchU8() : this.getReg16(REG_RDX);
+				if (op === 0xE4 || op === 0xEC) {
+					this.setReg8(REG_RAX, this.phys.readPort8(port), false);
+				} else if (p.p66) {
+					this.setReg16(REG_RAX, this.phys.readPort16(port));
+				} else {
+					this.setReg32(REG_RAX, this.phys.readPort32(port));
+				}
+				return;
+			}
+			case 0xE6:
+			case 0xE7:
+			case 0xEE:
+			case 0xEF: {
+				// OUT imm8/DX, AL/AX/EAX
+				const port = (op === 0xE6 || op === 0xE7) ? this.fetchU8() : this.getReg16(REG_RDX);
+				if (op === 0xE6 || op === 0xEE) {
+					this.phys.writePort8(port, this.getReg8(REG_RAX, false));
+				} else if (p.p66) {
+					this.phys.writePort16(port, this.getReg16(REG_RAX));
+				} else {
+					this.phys.writePort32(port, this.getReg32(REG_RAX));
+				}
+				return;
+			}
+			case 0xE8: {
+				// CALL rel32
+				const rel = this.fetchS32();
+				this.push64(this.rip);
+				this.rip = (this.rip + rel) & MASK64;
+				return;
+			}
+			case 0xE9: {
+				// JMP rel32
+				const rel = this.fetchS32();
+				this.rip = (this.rip + rel) & MASK64;
+				return;
+			}
+			case 0xEB: {
+				// JMP rel8
+				const rel = this.fetchS8();
+				this.rip = (this.rip + rel) & MASK64;
+				return;
+			}
+			case 0xF4: {
+				// HLT
+				if (this.cpl !== 0) throw new X64Fault(VEC_GP, 0);
+				this.halted = true;
+				return;
+			}
+			case 0xF5: this.setFlag(FLAG_CF, !this.getFlag(FLAG_CF)); return;
+			case 0xF8: this.setFlag(FLAG_CF, false); return;
+			case 0xF9: this.setFlag(FLAG_CF, true); return;
+			case 0xFA: this.setFlag(FLAG_IF, false); return;
+			case 0xFB: this.setFlag(FLAG_IF, true); return;
+			case 0xFC: this.setFlag(FLAG_DF, false); return;
+			case 0xFD: this.setFlag(FLAG_DF, true); return;
+			case 0xF6:
+			case 0xF7: {
+				this.execGroup3(op === 0xF6 ? 1 : this.opSize(p), p);
+				return;
+			}
+			case 0xFE: {
+				const m = this.decodeModRm(p);
+				const sub = m.reg & 7;
+				const v = this.readRm(m, 1, p);
+				const oldCf = this.getFlag(FLAG_CF);
+				if (sub === 0) {
+					const res = this.doAdd(v, 1n, 0n, 1);
+					this.setFlag(FLAG_CF, oldCf);
+					this.writeRm(m, 1, res, p);
+				} else if (sub === 1) {
+					const res = this.doSub(v, 1n, 0n, 1);
+					this.setFlag(FLAG_CF, oldCf);
+					this.writeRm(m, 1, res, p);
+				} else {
+					throw new X64Fault(VEC_UD);
+				}
+				return;
+			}
+			case 0xFF: {
+				this.execGroup5(p);
+				return;
+			}
+			default:
+				throw new X64Fault(VEC_UD, undefined, undefined, `Unsupported opcode 0x${op.toString(16)}`);
+		}
+	}
+
+	private execGroup3(sz: number, p: DecodedPrefixes): void {
+		const m = this.decodeModRm(p);
+		const sub = m.reg & 7;
+		if (sub === 0 || sub === 1) {
+			const imm = this.fetchImm(sz);
+			this.doLogic(this.readRm(m, sz, p) & imm, sz);
+			return;
+		}
+		const val = this.readRm(m, sz, p);
+		const mask = sizeMask(sz);
+		if (sub === 2) {
+			// NOT
+			this.writeRm(m, sz, (~val) & mask, p);
+			return;
+		}
+		if (sub === 3) {
+			// NEG
+			const res = this.doSub(0n, val, 0n, sz);
+			this.setFlag(FLAG_CF, (val & mask) !== 0n);
+			this.writeRm(m, sz, res, p);
+			return;
+		}
+		if (sub === 4) {
+			// MUL
+			if (sz === 1) {
+				const prod = BigInt(this.getReg8(REG_RAX, false)) * (val & 0xFFn);
+				this.setReg16(REG_RAX, Number(prod & 0xFFFFn));
+				const hi = (prod >> 8n) !== 0n;
+				this.setFlag(FLAG_CF, hi);
+				this.setFlag(FLAG_OF, hi);
+			} else {
+				const bits = BigInt(sz * 8);
+				const a = this.getReg(REG_RAX, sz, p.hasRex);
+				const prod = a * (val & mask);
+				const lo = prod & mask;
+				const hi = (prod >> bits) & mask;
+				this.setReg(REG_RAX, sz, lo, p.hasRex);
+				this.setReg(REG_RDX, sz, hi, p.hasRex);
+				const ovf = hi !== 0n;
+				this.setFlag(FLAG_CF, ovf);
+				this.setFlag(FLAG_OF, ovf);
+			}
+			return;
+		}
+		if (sub === 5) {
+			// IMUL
+			if (sz === 1) {
+				const a = signExtend(BigInt(this.getReg8(REG_RAX, false)), 1);
+				const b = signExtend(val, 1);
+				const prod = a * b;
+				this.setReg16(REG_RAX, Number(prod & 0xFFFFn));
+				const ovf = signExtend(prod & 0xFFn, 1) !== prod;
+				this.setFlag(FLAG_CF, ovf);
+				this.setFlag(FLAG_OF, ovf);
+			} else {
+				const bits = BigInt(sz * 8);
+				const a = signExtend(this.getReg(REG_RAX, sz, p.hasRex), sz);
+				const b = signExtend(val, sz);
+				const prod = a * b;
+				const lo = prod & mask;
+				const hi = (prod >> bits) & mask;
+				this.setReg(REG_RAX, sz, lo, p.hasRex);
+				this.setReg(REG_RDX, sz, hi, p.hasRex);
+				const ovf = signExtend(lo, sz) !== prod;
+				this.setFlag(FLAG_CF, ovf);
+				this.setFlag(FLAG_OF, ovf);
+			}
+			return;
+		}
+		if (sub === 6) {
+			// DIV (unsigned)
+			const divisor = val & mask;
+			if (divisor === 0n) throw new X64Fault(VEC_DE);
+			if (sz === 1) {
+				const dividend = BigInt(this.getReg16(REG_RAX));
+				const q = dividend / divisor;
+				const r = dividend % divisor;
+				if (q > 0xFFn) throw new X64Fault(VEC_DE);
+				this.setReg8(REG_RAX, Number(q), false);
+				this.setReg8(4, Number(r), false);
+			} else {
+				const bits = BigInt(sz * 8);
+				const dividend = (this.getReg(REG_RDX, sz, p.hasRex) << bits) | this.getReg(REG_RAX, sz, p.hasRex);
+				const q = dividend / divisor;
+				const r = dividend % divisor;
+				if (q > mask) throw new X64Fault(VEC_DE);
+				this.setReg(REG_RAX, sz, q, p.hasRex);
+				this.setReg(REG_RDX, sz, r, p.hasRex);
+			}
+			return;
+		}
+		if (sub === 7) {
+			// IDIV (signed)
+			const divisor = signExtend(val, sz);
+			if (divisor === 0n) throw new X64Fault(VEC_DE);
+			if (sz === 1) {
+				const dividend = signExtend(BigInt(this.getReg16(REG_RAX)), 2);
+				const q = dividend / divisor;
+				const r = dividend % divisor;
+				if (q < -128n || q > 127n) throw new X64Fault(VEC_DE);
+				this.setReg8(REG_RAX, Number(q & 0xFFn), false);
+				this.setReg8(4, Number(r & 0xFFn), false);
+			} else {
+				const bits = BigInt(sz * 8);
+				const raw = (this.getReg(REG_RDX, sz, p.hasRex) << bits) | this.getReg(REG_RAX, sz, p.hasRex);
+				const dblSign = 1n << (bits * 2n - 1n);
+				const dividend = (raw & dblSign) !== 0n ? raw - (1n << (bits * 2n)) : raw;
+				const q = dividend / divisor;
+				const r = dividend % divisor;
+				const minQ = -(1n << (bits - 1n));
+				const maxQ = (1n << (bits - 1n)) - 1n;
+				if (q < minQ || q > maxQ) throw new X64Fault(VEC_DE);
+				this.setReg(REG_RAX, sz, q & mask, p.hasRex);
+				this.setReg(REG_RDX, sz, r & mask, p.hasRex);
+			}
+			return;
+		}
+	}
+
+	private execGroup5(p: DecodedPrefixes): void {
+		const m = this.decodeModRm(p);
+		const sub = m.reg & 7;
+		if (sub === 0 || sub === 1) {
+			const sz = this.opSize(p);
+			const v = this.readRm(m, sz, p);
+			const oldCf = this.getFlag(FLAG_CF);
+			const res = sub === 0 ? this.doAdd(v, 1n, 0n, sz) : this.doSub(v, 1n, 0n, sz);
+			this.setFlag(FLAG_CF, oldCf);
+			this.writeRm(m, sz, res, p);
+			return;
+		}
+		if (sub === 2) {
+			// CALL r/m64
+			const target = this.readRm(m, 8, p);
+			this.push64(this.rip);
+			this.rip = target;
+			return;
+		}
+		if (sub === 3) {
+			// CALL far m16:64/32
+			if (!m.isMem) throw new X64Fault(VEC_UD);
+			const addr = this.resolveAddr(m, p);
+			const sz = p.rexW ? 8 : 4;
+			const targetRip = this.readV(addr, sz, m.isStack);
+			const targetCs = this.readV16((addr + BigInt(sz)) & MASK64, 'read', this.cpl, m.isStack);
+			this.push64(BigInt(this.cs));
+			this.push64(this.rip);
+			this.cs = targetCs;
+			this.rip = targetRip;
+			return;
+		}
+		if (sub === 4) {
+			// JMP r/m64
+			this.rip = this.readRm(m, 8, p);
+			return;
+		}
+		if (sub === 5) {
+			// JMP far m16:64/32
+			if (!m.isMem) throw new X64Fault(VEC_UD);
+			const addr = this.resolveAddr(m, p);
+			const sz = p.rexW ? 8 : 4;
+			const targetRip = this.readV(addr, sz, m.isStack);
+			const targetCs = this.readV16((addr + BigInt(sz)) & MASK64, 'read', this.cpl, m.isStack);
+			this.cs = targetCs;
+			this.rip = targetRip;
+			return;
+		}
+		if (sub === 6) {
+			// PUSH r/m64
+			const sz = p.p66 && !p.rexW ? 2 : 8;
+			const val = this.readRm(m, sz, p);
+			if (sz === 2) this.push16(Number(val));
+			else this.push64(val);
+			return;
+		}
+		throw new X64Fault(VEC_UD);
+	}
+
+	private execShift(sub: number, m: DecodedModRm, sz: number, rawCnt: number, p: DecodedPrefixes): void {
+		const mask = sizeMask(sz);
+		const sign = sizeSignBit(sz);
+		const bits = BigInt(sz * 8);
+		const cnt = rawCnt & (sz === 8 ? 0x3F : 0x1F);
+		if (cnt === 0) return;
+
+		let val = this.readRm(m, sz, p) & mask;
+		const c = BigInt(cnt);
+
+		switch (sub) {
+			case 0: {
+				// ROL
+				const r = c % bits;
+				if (r !== 0n) {
+					val = ((val << r) | (val >> (bits - r))) & mask;
+				}
+				this.setFlag(FLAG_CF, (val & 1n) !== 0n);
+				if (cnt === 1) {
+					this.setFlag(FLAG_OF, (((val & sign) !== 0n) !== this.getFlag(FLAG_CF)));
+				}
+				break;
+			}
+			case 1: {
+				// ROR
+				const r = c % bits;
+				if (r !== 0n) {
+					val = ((val >> r) | (val << (bits - r))) & mask;
+				}
+				const msb = (val & sign) !== 0n;
+				this.setFlag(FLAG_CF, msb);
+				if (cnt === 1) {
+					const msb2 = ((val << 1n) & sign) !== 0n;
+					this.setFlag(FLAG_OF, msb !== msb2);
+				}
+				break;
+			}
+			case 2: {
+				// RCL
+				const r = Number(c % (bits + 1n));
+				let cf = this.getFlag(FLAG_CF) ? 1n : 0n;
+				for (let i = 0; i < r; i++) {
+					const nextCf = (val & sign) !== 0n ? 1n : 0n;
+					val = ((val << 1n) | cf) & mask;
+					cf = nextCf;
+				}
+				this.setFlag(FLAG_CF, cf !== 0n);
+				if (cnt === 1) {
+					this.setFlag(FLAG_OF, (((val & sign) !== 0n) !== (cf !== 0n)));
+				}
+				break;
+			}
+			case 3: {
+				// RCR
+				const r = Number(c % (bits + 1n));
+				let cf = this.getFlag(FLAG_CF) ? 1n : 0n;
+				if (cnt === 1) {
+					this.setFlag(FLAG_OF, (((val & sign) !== 0n) !== (cf !== 0n)));
+				}
+				for (let i = 0; i < r; i++) {
+					const nextCf = val & 1n;
+					val = (val >> 1n) | (cf << (bits - 1n));
+					cf = nextCf;
+				}
+				this.setFlag(FLAG_CF, cf !== 0n);
+				break;
+			}
+			case 4:
+			case 6: {
+				// SHL / SAL
+				const cf = c <= bits ? ((val >> (bits - c)) & 1n) !== 0n : false;
+				val = c < bits ? (val << c) & mask : 0n;
+				this.setFlag(FLAG_CF, cf);
+				if (cnt === 1) {
+					this.setFlag(FLAG_OF, (((val & sign) !== 0n) !== cf));
+				}
+				this.setZsp(val, sz);
+				break;
+			}
+			case 5: {
+				// SHR
+				const oldMsb = (val & sign) !== 0n;
+				const cf = c <= bits ? ((val >> (c - 1n)) & 1n) !== 0n : false;
+				val = c < bits ? (val >> c) & mask : 0n;
+				this.setFlag(FLAG_CF, cf);
+				if (cnt === 1) this.setFlag(FLAG_OF, oldMsb);
+				this.setZsp(val, sz);
+				break;
+			}
+			case 7: {
+				// SAR
+				const sval = signExtend(val, sz);
+				const cf = c <= bits ? ((sval >> (c - 1n)) & 1n) !== 0n : sval < 0n;
+				val = (sval >> (c < bits ? c : bits - 1n)) & mask;
+				this.setFlag(FLAG_CF, cf);
+				if (cnt === 1) this.setFlag(FLAG_OF, false);
+				this.setZsp(val, sz);
+				break;
+			}
+		}
+		this.writeRm(m, sz, val, p);
+	}
+
+	private execStringOp(op: number, p: DecodedPrefixes): void {
+		const sz = (op & 1) === 0 ? 1 : this.opSize(p);
+		const step = this.getFlag(FLAG_DF) ? -BigInt(sz) : BigInt(sz);
+		const hasRep = p.rep === 0xF3 || p.rep === 0xF2;
+		const isCmp = op === 0xA6 || op === 0xA7 || op === 0xAE || op === 0xAF;
+		const segBase = p.seg === 'fs' ? this.msr.fsBase : (p.seg === 'gs' ? this.msr.gsBase : 0n);
+
+		let count = 1n;
+		if (hasRep) {
+			count = p.p67 ? BigInt(this.getReg32(REG_RCX)) : this.regs[REG_RCX];
+			if (count === 0n) return;
+		}
+
+		while (count > 0n) {
+			const rsi = p.p67 ? BigInt(this.getReg32(REG_RSI)) : this.regs[REG_RSI];
+			const rdi = p.p67 ? BigInt(this.getReg32(REG_RDI)) : this.regs[REG_RDI];
+			const srcAddr = (rsi + segBase) & MASK64;
+
+			if (op === 0xA4 || op === 0xA5) {
+				// MOVS
+				const v = this.readV(srcAddr, sz);
+				this.writeV(rdi, sz, v);
+				this.advancePtr(REG_RSI, step, p.p67);
+				this.advancePtr(REG_RDI, step, p.p67);
+			} else if (op === 0xAA || op === 0xAB) {
+				// STOS
+				this.writeV(rdi, sz, this.getReg(REG_RAX, sz, p.hasRex));
+				this.advancePtr(REG_RDI, step, p.p67);
+			} else if (op === 0xAC || op === 0xAD) {
+				// LODS
+				this.setReg(REG_RAX, sz, this.readV(srcAddr, sz), p.hasRex);
+				this.advancePtr(REG_RSI, step, p.p67);
+			} else if (op === 0xA6 || op === 0xA7) {
+				// CMPS
+				const a = this.readV(srcAddr, sz);
+				const b = this.readV(rdi, sz);
+				this.doSub(a, b, 0n, sz);
+				this.advancePtr(REG_RSI, step, p.p67);
+				this.advancePtr(REG_RDI, step, p.p67);
+			} else if (op === 0xAE || op === 0xAF) {
+				// SCAS
+				const a = this.getReg(REG_RAX, sz, p.hasRex);
+				const b = this.readV(rdi, sz);
+				this.doSub(a, b, 0n, sz);
+				this.advancePtr(REG_RDI, step, p.p67);
+			}
+
+			count--;
+			if (hasRep) {
+				if (p.p67) this.setReg32(REG_RCX, Number(count & 0xFFFFFFFFn));
+				else this.regs[REG_RCX] = count;
+				if (isCmp) {
+					if (p.rep === 0xF3 && !this.getFlag(FLAG_ZF)) break;
+					if (p.rep === 0xF2 && this.getFlag(FLAG_ZF)) break;
+				}
+			}
+		}
+	}
+
+	private advancePtr(reg: number, delta: bigint, addr32: boolean): void {
+		if (addr32) {
+			this.setReg32(reg, Number((BigInt(this.getReg32(reg)) + delta) & 0xFFFFFFFFn));
+		} else {
+			this.regs[reg] = (this.regs[reg] + delta) & MASK64;
+		}
+	}
+
+	private execTwoByte(op: number, p: DecodedPrefixes): void {
+		// Jcc rel32 (0F 80..0F 8F)
+		if (op >= 0x80 && op <= 0x8F) {
+			const rel = this.fetchS32();
+			if (this.evalCond(op & 0xF)) {
+				this.rip = (this.rip + rel) & MASK64;
+			}
+			return;
+		}
+
+		// CMOVcc (0F 40..0F 4F)
+		if (op >= 0x40 && op <= 0x4F) {
+			const sz = this.opSize(p);
+			const m = this.decodeModRm(p);
+			const src = this.readRm(m, sz, p);
+			if (this.evalCond(op & 0xF)) {
+				this.setReg(m.reg, sz, src, p.hasRex);
+			} else if (sz === 4) {
+				// 32-bit CMOVcc zero-extends the destination even when condition is false.
+				this.setReg32(m.reg, this.getReg32(m.reg));
+			}
+			return;
+		}
+
+		// SETcc (0F 90..0F 9F)
+		if (op >= 0x90 && op <= 0x9F) {
+			const m = this.decodeModRm(p);
+			this.writeRm(m, 1, this.evalCond(op & 0xF) ? 1n : 0n, p);
+			return;
+		}
+
+		// BSWAP r32/r64 (0F C8..0F CF)
+		if (op >= 0xC8 && op <= 0xCF) {
+			const reg = (op & 7) | p.rexB;
+			if (p.rexW) {
+				const v = this.regs[reg];
+				let out = 0n;
+				for (let i = 0; i < 8; i++) {
+					out = (out << 8n) | ((v >> BigInt(i * 8)) & 0xFFn);
+				}
+				this.regs[reg] = out;
+			} else {
+				const v = this.getReg32(reg);
+				const out =
+					((v & 0xFF) << 24) |
+					((v & 0xFF00) << 8) |
+					((v >>> 8) & 0xFF00) |
+					((v >>> 24) & 0xFF);
+				this.setReg32(reg, out >>> 0);
+			}
+			return;
+		}
+
+		switch (op) {
+			case 0x00: {
+				// Group 6: SLDT / STR / LLDT / LTR / VERR / VERW
+				const m = this.decodeModRm(p);
+				const sub = m.reg & 7;
+				if (sub === 0) {
+					this.writeRm(m, m.isMem ? 2 : this.opSize(p), BigInt(this.ldtr.selector), p);
+				} else if (sub === 1) {
+					this.writeRm(m, m.isMem ? 2 : this.opSize(p), BigInt(this.tr.selector), p);
+				} else if (sub === 2) {
+					if (this.cpl !== 0) throw new X64Fault(VEC_GP, 0);
+					const sel = Number(this.readRm(m, 2, p) & 0xFFFFn);
+					this.loadSystemSegment(sel, this.ldtr);
+				} else if (sub === 3) {
+					if (this.cpl !== 0) throw new X64Fault(VEC_GP, 0);
+					const sel = Number(this.readRm(m, 2, p) & 0xFFFFn);
+					this.loadSystemSegment(sel, this.tr);
+				} else {
+					this.setFlag(FLAG_ZF, true);
+				}
+				return;
+			}
+			case 0x01: {
+				this.execGroup7(p);
+				return;
+			}
+			case 0x05: {
+				// SYSCALL
+				if ((this.msr.efer & EFER_SCE) === 0n) throw new X64Fault(VEC_UD);
+				this.regs[REG_RCX] = this.rip;
+				this.regs[REG_R11] = this.rflags;
+				this.rip = this.msr.lstar;
+				this.rflags = (this.rflags & ~this.msr.fmask) | 0x2n;
+				const kcs = Number((this.msr.star >> 32n) & 0xFFFCn);
+				this.cs = kcs;
+				this.ss = (kcs + 8) & 0xFFFF;
+				this.cpl = 0;
+				return;
+			}
+			case 0x07: {
+				// SYSRET / SYSRETQ
+				if ((this.msr.efer & EFER_SCE) === 0n) throw new X64Fault(VEC_UD);
+				if (this.cpl !== 0) throw new X64Fault(VEC_GP, 0);
+				const targetRip = this.regs[REG_RCX];
+				if (p.rexW && !isCanonicalAddress(targetRip)) {
+					throw new X64Fault(VEC_GP, 0, undefined, 'Non-canonical SYSRETQ RIP');
+				}
+				this.rip = targetRip;
+				this.rflags = (this.regs[REG_R11] & 0x3C7FD7n) | 0x2n;
+				const base = Number((this.msr.star >> 48n) & 0xFFFFn);
+				if (p.rexW) {
+					this.cs = ((base + 16) & 0xFFFF) | 3;
+					this.ss = ((base + 8) & 0xFFFF) | 3;
+				} else {
+					this.cs = (base & 0xFFFF) | 3;
+					this.ss = ((base + 8) & 0xFFFF) | 3;
+				}
+				this.cpl = 3;
+				return;
+			}
+			case 0x0B: throw new X64Fault(VEC_UD); // UD2
+			case 0x1F: {
+				// Multi-byte NOP
+				this.decodeModRm(p);
+				return;
+			}
+			case 0x20:
+			case 0x22: {
+				// MOV r64, CRx / MOV CRx, r64
+				if (this.cpl !== 0) throw new X64Fault(VEC_GP, 0);
+				const m = this.decodeModRm(p);
+				const cr = m.reg & 15;
+				if (op === 0x20) {
+					this.setReg64(m.rm, this.readCr(cr));
+				} else {
+					this.writeCr(cr, this.getReg64(m.rm));
+				}
+				return;
+			}
+			case 0x21:
+			case 0x23: {
+				// MOV r64, DRx / MOV DRx, r64
+				if (this.cpl !== 0) throw new X64Fault(VEC_GP, 0);
+				const m = this.decodeModRm(p);
+				const drIdx = m.reg & 7;
+				if (op === 0x21) this.setReg64(m.rm, this.dr[drIdx]);
+				else this.dr[drIdx] = this.getReg64(m.rm);
+				return;
+			}
+			case 0x30: {
+				// WRMSR
+				if (this.cpl !== 0) throw new X64Fault(VEC_GP, 0);
+				const msrId = this.getReg32(REG_RCX);
+				const val = (BigInt(this.getReg32(REG_RDX)) << 32n) | BigInt(this.getReg32(REG_RAX));
+				this.msr.write(msrId, val);
+				if (msrId === MSR_IA32_EFER) {
+					this.msr.updateLma((this.cr0 & CR0_PG) !== 0n);
+					this.syncMmu();
+					this.mmu.flushTlb(true);
+				}
+				return;
+			}
+			case 0x31: {
+				// RDTSC
+				this.setReg32(REG_RAX, Number(this.tsc & 0xFFFFFFFFn));
+				this.setReg32(REG_RDX, Number((this.tsc >> 32n) & 0xFFFFFFFFn));
+				return;
+			}
+			case 0x32: {
+				// RDMSR
+				if (this.cpl !== 0) throw new X64Fault(VEC_GP, 0);
+				const msrId = this.getReg32(REG_RCX);
+				const val = this.msr.read(msrId);
+				this.setReg32(REG_RAX, Number(val & 0xFFFFFFFFn));
+				this.setReg32(REG_RDX, Number((val >> 32n) & 0xFFFFFFFFn));
+				return;
+			}
+			case 0xA2: {
+				// CPUID
+				const res = execCpuid(this.getReg32(REG_RAX), this.getReg32(REG_RCX));
+				this.setReg32(REG_RAX, res.eax);
+				this.setReg32(REG_RBX, res.ebx);
+				this.setReg32(REG_RCX, res.ecx);
+				this.setReg32(REG_RDX, res.edx);
+				return;
+			}
+			case 0xA3:
+			case 0xAB:
+			case 0xB3:
+			case 0xBB: {
+				// BT / BTS / BTR / BTC r/m, r
+				const sz = this.opSize(p);
+				const m = this.decodeModRm(p);
+				const bitIdx = signExtend(this.getReg(m.reg, sz, p.hasRex), sz);
+				this.execBitTest(op, m, sz, bitIdx, p);
+				return;
+			}
+			case 0xBA: {
+				// Group 8: BT/BTS/BTR/BTC r/m, imm8
+				const sz = this.opSize(p);
+				const m = this.decodeModRm(p);
+				const imm = BigInt(this.fetchU8());
+				const sub = m.reg & 7;
+				const mapOp = sub === 4 ? 0xA3 : sub === 5 ? 0xAB : sub === 6 ? 0xB3 : sub === 7 ? 0xBB : -1;
+				if (mapOp < 0) throw new X64Fault(VEC_UD);
+				this.execBitTest(mapOp, m, sz, imm & BigInt(sz * 8 - 1), p);
+				return;
+			}
+			case 0xA4:
+			case 0xA5:
+			case 0xAC:
+			case 0xAD: {
+				// SHLD / SHRD
+				const sz = this.opSize(p);
+				const m = this.decodeModRm(p);
+				const rawCnt = (op === 0xA4 || op === 0xAC) ? this.fetchU8() : this.getReg8(REG_RCX, false);
+				const cnt = rawCnt & (sz === 8 ? 0x3F : 0x1F);
+				if (cnt === 0) return;
+				const bits = BigInt(sz * 8);
+				const mask = sizeMask(sz);
+				const c = BigInt(cnt);
+				const dst = this.readRm(m, sz, p) & mask;
+				const src = this.getReg(m.reg, sz, p.hasRex) & mask;
+				let res: bigint;
+				let cf: boolean;
+				if (op === 0xA4 || op === 0xA5) {
+					cf = ((dst >> (bits - c)) & 1n) !== 0n;
+					res = ((dst << c) | (src >> (bits - c))) & mask;
+				} else {
+					cf = ((dst >> (c - 1n)) & 1n) !== 0n;
+					res = ((dst >> c) | (src << (bits - c))) & mask;
+				}
+				this.setFlag(FLAG_CF, cf);
+				this.setZsp(res, sz);
+				this.writeRm(m, sz, res, p);
+				return;
+			}
+			case 0xAE: {
+				// Fences & MXCSR
+				const m = this.decodeModRm(p);
+				if (!m.isMem) return; // LFENCE / MFENCE / SFENCE
+				const sub = m.reg & 7;
+				const addr = this.resolveAddr(m, p);
+				if (sub === 2) this.mxcsr = this.readV32(addr, 'read', this.cpl, m.isStack);
+				else if (sub === 3) this.writeV32(addr, this.mxcsr, this.cpl, m.isStack);
+				return;
+			}
+			case 0xAF: {
+				// IMUL r, r/m
+				const sz = this.opSize(p);
+				const m = this.decodeModRm(p);
+				const a = signExtend(this.getReg(m.reg, sz, p.hasRex), sz);
+				const b = signExtend(this.readRm(m, sz, p), sz);
+				const prod = a * b;
+				const trunc = signExtend(prod & sizeMask(sz), sz);
+				this.setReg(m.reg, sz, prod & sizeMask(sz), p.hasRex);
+				const ovf = trunc !== prod;
+				this.setFlag(FLAG_CF, ovf);
+				this.setFlag(FLAG_OF, ovf);
+				return;
+			}
+			case 0xB0:
+			case 0xB1: {
+				// CMPXCHG r/m, r
+				const sz = op === 0xB0 ? 1 : this.opSize(p);
+				const m = this.decodeModRm(p);
+				const acc = this.getReg(REG_RAX, sz, p.hasRex);
+				const dst = this.readRm(m, sz, p);
+				this.doSub(acc, dst, 0n, sz);
+				if (acc === dst) {
+					this.writeRm(m, sz, this.getReg(m.reg, sz, p.hasRex), p);
+				} else {
+					this.setReg(REG_RAX, sz, dst, p.hasRex);
+				}
+				return;
+			}
+			case 0xB6:
+			case 0xB7: {
+				// MOVZX r, r/m8 or r/m16
+				const dstSz = this.opSize(p);
+				const srcSz = op === 0xB6 ? 1 : 2;
+				const m = this.decodeModRm(p);
+				const v = this.readRm(m, srcSz, p);
+				this.setReg(m.reg, dstSz, v, p.hasRex);
+				return;
+			}
+			case 0xB8: {
+				// POPCNT (F3 0F B8)
+				if (p.rep !== 0xF3) throw new X64Fault(VEC_UD);
+				const sz = this.opSize(p);
+				const m = this.decodeModRm(p);
+				let v = this.readRm(m, sz, p) & sizeMask(sz);
+				let cnt = 0n;
+				while (v !== 0n) {
+					v &= v - 1n;
+					cnt++;
+				}
+				this.setReg(m.reg, sz, cnt, p.hasRex);
+				this.setFlag(FLAG_ZF, cnt === 0n);
+				this.setFlag(FLAG_CF, false);
+				this.setFlag(FLAG_OF, false);
+				this.setFlag(FLAG_SF, false);
+				this.setFlag(FLAG_PF, false);
+				return;
+			}
+			case 0xBC: {
+				// BSF / TZCNT (F3 0F BC)
+				const sz = this.opSize(p);
+				const bits = sz * 8;
+				const m = this.decodeModRm(p);
+				const v = this.readRm(m, sz, p) & sizeMask(sz);
+				if (p.rep === 0xF3) {
+					if (v === 0n) {
+						this.setReg(m.reg, sz, BigInt(bits), p.hasRex);
+						this.setFlag(FLAG_CF, true);
+						this.setFlag(FLAG_ZF, false);
+					} else {
+						let idx = 0;
+						while (((v >> BigInt(idx)) & 1n) === 0n) idx++;
+						this.setReg(m.reg, sz, BigInt(idx), p.hasRex);
+						this.setFlag(FLAG_CF, false);
+						this.setFlag(FLAG_ZF, idx === 0);
+					}
+				} else {
+					if (v === 0n) {
+						this.setFlag(FLAG_ZF, true);
+					} else {
+						let idx = 0;
+						while (((v >> BigInt(idx)) & 1n) === 0n) idx++;
+						this.setReg(m.reg, sz, BigInt(idx), p.hasRex);
+						this.setFlag(FLAG_ZF, false);
+					}
+				}
+				return;
+			}
+			case 0xBD: {
+				// BSR / LZCNT (F3 0F BD)
+				const sz = this.opSize(p);
+				const bits = sz * 8;
+				const m = this.decodeModRm(p);
+				const v = this.readRm(m, sz, p) & sizeMask(sz);
+				if (p.rep === 0xF3) {
+					if (v === 0n) {
+						this.setReg(m.reg, sz, BigInt(bits), p.hasRex);
+						this.setFlag(FLAG_CF, true);
+						this.setFlag(FLAG_ZF, false);
+					} else {
+						let idx = bits - 1;
+						while (((v >> BigInt(idx)) & 1n) === 0n) idx--;
+						const lz = bits - 1 - idx;
+						this.setReg(m.reg, sz, BigInt(lz), p.hasRex);
+						this.setFlag(FLAG_CF, false);
+						this.setFlag(FLAG_ZF, lz === 0);
+					}
+				} else {
+					if (v === 0n) {
+						this.setFlag(FLAG_ZF, true);
+					} else {
+						let idx = bits - 1;
+						while (((v >> BigInt(idx)) & 1n) === 0n) idx--;
+						this.setReg(m.reg, sz, BigInt(idx), p.hasRex);
+						this.setFlag(FLAG_ZF, false);
+					}
+				}
+				return;
+			}
+			case 0xBE:
+			case 0xBF: {
+				// MOVSX r, r/m8 or r/m16
+				const dstSz = this.opSize(p);
+				const srcSz = op === 0xBE ? 1 : 2;
+				const m = this.decodeModRm(p);
+				const v = signExtend(this.readRm(m, srcSz, p), srcSz);
+				this.setReg(m.reg, dstSz, v & sizeMask(dstSz), p.hasRex);
+				return;
+			}
+			case 0xC0:
+			case 0xC1: {
+				// XADD r/m, r
+				const sz = op === 0xC0 ? 1 : this.opSize(p);
+				const m = this.decodeModRm(p);
+				const dst = this.readRm(m, sz, p);
+				const src = this.getReg(m.reg, sz, p.hasRex);
+				const sum = this.doAdd(dst, src, 0n, sz);
+				this.setReg(m.reg, sz, dst, p.hasRex);
+				this.writeRm(m, sz, sum, p);
+				return;
+			}
+			// SSE / SSE2 instructions
+			case 0x10:
+			case 0x11:
+			case 0x28:
+			case 0x29:
+			case 0x2A:
+			case 0x2C:
+			case 0x2D:
+			case 0x2E:
+			case 0x2F:
+			case 0x51:
+			case 0x57:
+			case 0x58:
+			case 0x59:
+			case 0x5A:
+			case 0x5C:
+			case 0x5E:
+			case 0x6E:
+			case 0x6F:
+			case 0x7E:
+			case 0x7F:
+			case 0xD6:
+			case 0xDB:
+			case 0xDF:
+			case 0xEB:
+			case 0xEF: {
+				this.execSse(op, p);
+				return;
+			}
+			default:
+				throw new X64Fault(VEC_UD, undefined, undefined, `Unsupported 0F opcode 0x${op.toString(16)}`);
+		}
+	}
+
+	private execGroup7(p: DecodedPrefixes): void {
+		const m = this.decodeModRm(p);
+		if (!m.isMem) {
+			const rawModRm = (m.mod << 6) | ((m.reg & 7) << 3) | (m.rm & 7);
+			if (rawModRm === 0xF8) {
+				// SWAPGS
+				if (this.cpl !== 0) throw new X64Fault(VEC_GP, 0);
+				this.msr.swapGs();
+				return;
+			}
+			if (rawModRm === 0xF9) {
+				// RDTSCP
+				this.setReg32(REG_RAX, Number(this.tsc & 0xFFFFFFFFn));
+				this.setReg32(REG_RDX, Number((this.tsc >> 32n) & 0xFFFFFFFFn));
+				this.setReg32(REG_RCX, Number(this.msr.tscAux & 0xFFFFFFFFn));
+				return;
+			}
+			throw new X64Fault(VEC_UD);
+		}
+
+		const sub = m.reg & 7;
+		const addr = this.resolveAddr(m, p);
+		switch (sub) {
+			case 0: // SGDT
+				this.writeV16(addr, this.gdtr.limit, this.cpl, m.isStack);
+				this.writeV64((addr + 2n) & MASK64, this.gdtr.base, this.cpl, m.isStack);
+				return;
+			case 1: // SIDT
+				this.writeV16(addr, this.idtr.limit, this.cpl, m.isStack);
+				this.writeV64((addr + 2n) & MASK64, this.idtr.base, this.cpl, m.isStack);
+				return;
+			case 2: // LGDT
+				if (this.cpl !== 0) throw new X64Fault(VEC_GP, 0);
+				this.gdtr.limit = this.readV16(addr, 'read', this.cpl, m.isStack);
+				this.gdtr.base = this.readV64((addr + 2n) & MASK64, 'read', this.cpl, m.isStack);
+				return;
+			case 3: // LIDT
+				if (this.cpl !== 0) throw new X64Fault(VEC_GP, 0);
+				this.idtr.limit = this.readV16(addr, 'read', this.cpl, m.isStack);
+				this.idtr.base = this.readV64((addr + 2n) & MASK64, 'read', this.cpl, m.isStack);
+				return;
+			case 4: // SMSW
+				this.writeV16(addr, Number(this.cr0 & 0xFFFFn), this.cpl, m.isStack);
+				return;
+			case 6: // LMSW
+				if (this.cpl !== 0) throw new X64Fault(VEC_GP, 0);
+				this.cr0 = (this.cr0 & ~0xFn) | BigInt(this.readV16(addr, 'read', this.cpl, m.isStack) & 0xF);
+				this.syncMmu();
+				return;
+			case 7: // INVLPG
+				if (this.cpl !== 0) throw new X64Fault(VEC_GP, 0);
+				this.mmu.invlpg(addr);
+				return;
+			default:
+				throw new X64Fault(VEC_UD);
+		}
+	}
+
+	private loadSystemSegment(selector: number, target: SystemSegmentReg): void {
+		target.selector = selector;
+		const off = selector & 0xFFF8;
+		if (off === 0 || this.gdtr.limit < off + 15) {
+			target.base = 0n;
+			target.limit = 0;
+			return;
+		}
+		const descAddr = (this.gdtr.base + BigInt(off)) & MASK64;
+		const low = this.readV64(descAddr, 'read', 0, false);
+		const high = this.readV64((descAddr + 8n) & MASK64, 'read', 0, false);
+		const limitLow = Number(low & 0xFFFFn);
+		const limitHigh = Number((low >> 48n) & 0xFn);
+		const baseLow = (low >> 16n) & 0xFFFFFFn;
+		const baseMid = (low >> 56n) & 0xFFn;
+		const baseHigh = high & 0xFFFFFFFFn;
+		target.limit = limitLow | (limitHigh << 16);
+		target.base = baseLow | (baseMid << 24n) | (baseHigh << 32n);
+	}
+
+	private execBitTest(op: number, m: DecodedModRm, sz: number, bitIdx: bigint, p: DecodedPrefixes): void {
+		const bits = BigInt(sz * 8);
+		let bitPos: bigint;
+		let val: bigint;
+		let memAddr = 0n;
+
+		if (!m.isMem) {
+			bitPos = ((bitIdx % bits) + bits) % bits;
+			val = this.getReg(m.rm, sz, p.hasRex);
+		} else {
+			let wordOff = bitIdx / bits;
+			let rem = bitIdx % bits;
+			if (rem < 0n) {
+				rem += bits;
+				wordOff -= 1n;
+			}
+			bitPos = rem;
+			memAddr = (this.resolveAddr(m, p) + wordOff * BigInt(sz)) & MASK64;
+			val = this.readV(memAddr, sz, m.isStack);
+		}
+
+		const bitMask = 1n << bitPos;
+		this.setFlag(FLAG_CF, (val & bitMask) !== 0n);
+
+		if (op === 0xA3) return; // BT
+		let nextVal = val;
+		if (op === 0xAB) nextVal = val | bitMask; // BTS
+		else if (op === 0xB3) nextVal = val & ~bitMask; // BTR
+		else if (op === 0xBB) nextVal = val ^ bitMask; // BTC
+
+		if (!m.isMem) this.setReg(m.rm, sz, nextVal, p.hasRex);
+		else this.writeV(memAddr, sz, nextVal, m.isStack);
+	}
+
+	private readSse128(m: DecodedModRm, p: DecodedPrefixes): [bigint, bigint] {
+		if (!m.isMem) {
+			return [this.getXmmU64(m.rm, 0), this.getXmmU64(m.rm, 1)];
+		}
+		const addr = this.resolveAddr(m, p);
+		return [
+			this.readV64(addr, 'read', this.cpl, m.isStack),
+			this.readV64((addr + 8n) & MASK64, 'read', this.cpl, m.isStack),
+		];
+	}
+
+	private writeSse128(m: DecodedModRm, p: DecodedPrefixes, lo: bigint, hi: bigint): void {
+		if (!m.isMem) {
+			this.setXmmU64(m.rm, 0, lo);
+			this.setXmmU64(m.rm, 1, hi);
+			return;
+		}
+		const addr = this.resolveAddr(m, p);
+		this.writeV64(addr, lo, this.cpl, m.isStack);
+		this.writeV64((addr + 8n) & MASK64, hi, this.cpl, m.isStack);
+	}
+
+	private readSseF64(m: DecodedModRm, p: DecodedPrefixes): number {
+		if (!m.isMem) return this.getXmmF64(m.rm, 0);
+		const addr = this.resolveAddr(m, p);
+		const tmp = new DataView(new ArrayBuffer(8));
+		tmp.setBigUint64(0, this.readV64(addr, 'read', this.cpl, m.isStack), true);
+		return tmp.getFloat64(0, true);
+	}
+
+	private readSseF32(m: DecodedModRm, p: DecodedPrefixes): number {
+		if (!m.isMem) return this.getXmmF32(m.rm, 0);
+		const addr = this.resolveAddr(m, p);
+		const tmp = new DataView(new ArrayBuffer(4));
+		tmp.setUint32(0, this.readV32(addr, 'read', this.cpl, m.isStack), true);
+		return tmp.getFloat32(0, true);
+	}
+
+	private execSse(op: number, p: DecodedPrefixes): void {
+		const m = this.decodeModRm(p);
+
+		// MOVUPS / MOVSS / MOVSD (0F 10 load, 0F 11 store)
+		if (op === 0x10) {
+			if (p.rep === 0xF3) {
+				// MOVSS xmm, xmm/m32
+				const v = this.readSseF32(m, p);
+				if (m.isMem) {
+					this.setXmmU64(m.reg, 0, 0n);
+					this.setXmmU64(m.reg, 1, 0n);
+				}
+				this.setXmmF32(m.reg, 0, v);
+			} else if (p.rep === 0xF2) {
+				// MOVSD xmm, xmm/m64
+				const v = this.readSseF64(m, p);
+				if (m.isMem) this.setXmmU64(m.reg, 1, 0n);
+				this.setXmmF64(m.reg, 0, v);
+			} else {
+				// MOVUPS / MOVUPD
+				const [lo, hi] = this.readSse128(m, p);
+				this.setXmmU64(m.reg, 0, lo);
+				this.setXmmU64(m.reg, 1, hi);
+			}
+			return;
+		}
+		if (op === 0x11) {
+			if (p.rep === 0xF3) {
+				const v = this.xmmView.getUint32((m.reg & 15) * 16, true);
+				if (m.isMem) this.writeV32(this.resolveAddr(m, p), v, this.cpl, m.isStack);
+				else this.xmmView.setUint32((m.rm & 15) * 16, v, true);
+			} else if (p.rep === 0xF2) {
+				const v = this.getXmmU64(m.reg, 0);
+				if (m.isMem) this.writeV64(this.resolveAddr(m, p), v, this.cpl, m.isStack);
+				else this.setXmmU64(m.rm, 0, v);
+			} else {
+				this.writeSse128(m, p, this.getXmmU64(m.reg, 0), this.getXmmU64(m.reg, 1));
+			}
+			return;
+		}
+
+		// MOVAPS / MOVAPD (0F 28 load, 0F 29 store)
+		if (op === 0x28) {
+			const [lo, hi] = this.readSse128(m, p);
+			this.setXmmU64(m.reg, 0, lo);
+			this.setXmmU64(m.reg, 1, hi);
+			return;
+		}
+		if (op === 0x29) {
+			this.writeSse128(m, p, this.getXmmU64(m.reg, 0), this.getXmmU64(m.reg, 1));
+			return;
+		}
+
+		// MOVDQU (F3 0F 6F/7F) / MOVDQA (66 0F 6F/7F)
+		if (op === 0x6F) {
+			const [lo, hi] = this.readSse128(m, p);
+			this.setXmmU64(m.reg, 0, lo);
+			this.setXmmU64(m.reg, 1, hi);
+			return;
+		}
+		if (op === 0x7F) {
+			this.writeSse128(m, p, this.getXmmU64(m.reg, 0), this.getXmmU64(m.reg, 1));
+			return;
+		}
+
+		// MOVD / MOVQ (66 0F 6E, 66 0F 7E, F3 0F 7E, 66 0F D6)
+		if (op === 0x6E) {
+			const sz = p.rexW ? 8 : 4;
+			const v = this.readRm(m, sz, p);
+			this.setXmmU64(m.reg, 0, v);
+			this.setXmmU64(m.reg, 1, 0n);
+			return;
+		}
+		if (op === 0x7E) {
+			if (p.rep === 0xF3) {
+				// MOVQ xmm, xmm/m64
+				const v = m.isMem ? this.readV64(this.resolveAddr(m, p), 'read', this.cpl, m.isStack) : this.getXmmU64(m.rm, 0);
+				this.setXmmU64(m.reg, 0, v);
+				this.setXmmU64(m.reg, 1, 0n);
+			} else {
+				// MOVD / MOVQ r/m32/64, xmm
+				const sz = p.rexW ? 8 : 4;
+				const v = this.getXmmU64(m.reg, 0);
+				this.writeRm(m, sz, sz === 4 ? (v & 0xFFFFFFFFn) : v, p);
+			}
+			return;
+		}
+		if (op === 0xD6) {
+			// MOVQ xmm/m64, xmm
+			const v = this.getXmmU64(m.reg, 0);
+			if (m.isMem) {
+				this.writeV64(this.resolveAddr(m, p), v, this.cpl, m.isStack);
+			} else {
+				this.setXmmU64(m.rm, 0, v);
+				this.setXmmU64(m.rm, 1, 0n);
+			}
+			return;
+		}
+
+		// Bitwise: PXOR (EF), XORPS/PD (57), POR (EB), PAND (DB), PANDN (DF)
+		if (op === 0xEF || op === 0x57 || op === 0xEB || op === 0xDB || op === 0xDF) {
+			const [sLo, sHi] = this.readSse128(m, p);
+			const dLo = this.getXmmU64(m.reg, 0);
+			const dHi = this.getXmmU64(m.reg, 1);
+			if (op === 0xEF || op === 0x57) {
+				this.setXmmU64(m.reg, 0, dLo ^ sLo);
+				this.setXmmU64(m.reg, 1, dHi ^ sHi);
+			} else if (op === 0xEB) {
+				this.setXmmU64(m.reg, 0, dLo | sLo);
+				this.setXmmU64(m.reg, 1, dHi | sHi);
+			} else if (op === 0xDB) {
+				this.setXmmU64(m.reg, 0, dLo & sLo);
+				this.setXmmU64(m.reg, 1, dHi & sHi);
+			} else {
+				this.setXmmU64(m.reg, 0, (~dLo) & sLo);
+				this.setXmmU64(m.reg, 1, (~dHi) & sHi);
+			}
+			return;
+		}
+
+		// Scalar & packed FP arithmetic: ADD(58), MUL(59), SUB(5C), DIV(5E), SQRT(51)
+		if (op === 0x58 || op === 0x59 || op === 0x5C || op === 0x5E || op === 0x51) {
+			const fn = (a: number, b: number): number => {
+				if (op === 0x58) return a + b;
+				if (op === 0x59) return a * b;
+				if (op === 0x5C) return a - b;
+				if (op === 0x5E) return a / b;
+				return Math.sqrt(b);
+			};
+			if (p.rep === 0xF3) {
+				const a = this.getXmmF32(m.reg, 0);
+				const b = this.readSseF32(m, p);
+				this.setXmmF32(m.reg, 0, fn(a, b));
+			} else if (p.rep === 0xF2) {
+				const a = this.getXmmF64(m.reg, 0);
+				const b = this.readSseF64(m, p);
+				this.setXmmF64(m.reg, 0, fn(a, b));
+			} else if (p.p66) {
+				const [sLo, sHi] = this.readSse128(m, p);
+				const tmp = new DataView(new ArrayBuffer(16));
+				tmp.setBigUint64(0, sLo, true);
+				tmp.setBigUint64(8, sHi, true);
+				this.setXmmF64(m.reg, 0, fn(this.getXmmF64(m.reg, 0), tmp.getFloat64(0, true)));
+				this.setXmmF64(m.reg, 1, fn(this.getXmmF64(m.reg, 1), tmp.getFloat64(8, true)));
+			} else {
+				const [sLo, sHi] = this.readSse128(m, p);
+				const tmp = new DataView(new ArrayBuffer(16));
+				tmp.setBigUint64(0, sLo, true);
+				tmp.setBigUint64(8, sHi, true);
+				for (let lane = 0 as 0 | 1 | 2 | 3; lane < 4; lane = (lane + 1) as 0 | 1 | 2 | 3) {
+					this.setXmmF32(m.reg, lane, fn(this.getXmmF32(m.reg, lane), tmp.getFloat32(lane * 4, true)));
+				}
+			}
+			return;
+		}
+
+		// UCOMISS / UCOMISD / COMISS / COMISD (0F 2E / 0F 2F)
+		if (op === 0x2E || op === 0x2F) {
+			const a = p.p66 ? this.getXmmF64(m.reg, 0) : this.getXmmF32(m.reg, 0);
+			const b = p.p66 ? this.readSseF64(m, p) : this.readSseF32(m, p);
+			this.setFlag(FLAG_OF, false);
+			this.setFlag(FLAG_SF, false);
+			this.setFlag(FLAG_AF, false);
+			if (Number.isNaN(a) || Number.isNaN(b)) {
+				this.setFlag(FLAG_ZF, true);
+				this.setFlag(FLAG_PF, true);
+				this.setFlag(FLAG_CF, true);
+			} else if (a > b) {
+				this.setFlag(FLAG_ZF, false);
+				this.setFlag(FLAG_PF, false);
+				this.setFlag(FLAG_CF, false);
+			} else if (a < b) {
+				this.setFlag(FLAG_ZF, false);
+				this.setFlag(FLAG_PF, false);
+				this.setFlag(FLAG_CF, true);
+			} else {
+				this.setFlag(FLAG_ZF, true);
+				this.setFlag(FLAG_PF, false);
+				this.setFlag(FLAG_CF, false);
+			}
+			return;
+		}
+
+		// CVTSI2SS (F3 0F 2A) / CVTSI2SD (F2 0F 2A)
+		if (op === 0x2A) {
+			const sz = p.rexW ? 8 : 4;
+			const iv = Number(signExtend(this.readRm(m, sz, p), sz));
+			if (p.rep === 0xF2) this.setXmmF64(m.reg, 0, iv);
+			else this.setXmmF32(m.reg, 0, iv);
+			return;
+		}
+
+		// CVTTSS2SI / CVTTSD2SI (2C) / CVTSS2SI / CVTSD2SI (2D)
+		if (op === 0x2C || op === 0x2D) {
+			const sz = p.rexW ? 8 : 4;
+			const fv = p.rep === 0xF2 ? this.readSseF64(m, p) : this.readSseF32(m, p);
+			const iv = op === 0x2C ? Math.trunc(fv) : Math.round(fv);
+			const bi = Number.isFinite(iv) ? BigInt(iv) : (sz === 8 ? SIGN64 : 0x80000000n);
+			this.setReg(m.reg, sz, bi & sizeMask(sz), p.hasRex);
+			return;
+		}
+
+		// CVTSS2SD (F3 0F 5A) / CVTSD2SS (F2 0F 5A)
+		if (op === 0x5A) {
+			if (p.rep === 0xF3) this.setXmmF64(m.reg, 0, this.readSseF32(m, p));
+			else if (p.rep === 0xF2) this.setXmmF32(m.reg, 0, this.readSseF64(m, p));
+			return;
+		}
+
+		throw new X64Fault(VEC_UD, undefined, undefined, `Unsupported SSE opcode 0F ${op.toString(16)}`);
+	}
+
+	private readCr(cr: number): bigint {
+		switch (cr) {
+			case 0: return this.cr0;
+			case 2: return this.cr2;
+			case 3: return this.cr3;
+			case 4: return this.cr4;
+			case 8: return this.cr8;
+			default: throw new X64Fault(VEC_UD);
+		}
+	}
+
+	private writeCr(cr: number, val: bigint): void {
+		const v = val & MASK64;
+		switch (cr) {
+			case 0: {
+				const oldPg = (this.cr0 & CR0_PG) !== 0n;
+				const oldWp = (this.cr0 & CR0_WP) !== 0n;
+				this.cr0 = v;
+				const newPg = (this.cr0 & CR0_PG) !== 0n;
+				this.msr.updateLma(newPg);
+				this.syncMmu();
+				if (oldPg !== newPg || oldWp !== ((this.cr0 & CR0_WP) !== 0n)) {
+					this.mmu.flushTlb(true);
+				}
+				return;
+			}
+			case 2: this.cr2 = v; return;
+			case 3:
+				this.cr3 = v;
+				this.syncMmu();
+				this.mmu.flushTlb(false);
+				return;
+			case 4: {
+				const oldPge = (this.cr4 & CR4_PGE) !== 0n;
+				this.cr4 = v;
+				this.syncMmu();
+				if (oldPge !== ((this.cr4 & CR4_PGE) !== 0n)) {
+					this.mmu.flushTlb(true);
+				}
+				return;
+			}
+			case 8: this.cr8 = v & 0xFn; return;
+			default: throw new X64Fault(VEC_UD);
+		}
+	}
+
+	private getSreg(idx: number): number {
+		switch (idx) {
+			case 0: return this.es;
+			case 1: return this.cs;
+			case 2: return this.ss;
+			case 3: return this.ds;
+			case 4: return this.fs;
+			case 5: return this.gs;
+			default: return 0;
+		}
+	}
+
+	private setSreg(idx: number, val: number): void {
+		switch (idx) {
+			case 0: this.es = val; return;
+			case 2: this.ss = val; return;
+			case 3: this.ds = val; return;
+			case 4: this.fs = val; return;
+			case 5: this.gs = val; return;
+			default: throw new X64Fault(VEC_UD);
+		}
+	}
+
+	// Helper to write a 16-byte 64-bit IDT gate descriptor into memory
+	static encodeIdtGate(
+		offset: bigint,
+		selector: number,
+		ist = 0,
+		typeAttr = 0x8E
+	): [bigint, bigint] {
+		const low =
+			(offset & 0xFFFFn) |
+			(BigInt(selector & 0xFFFF) << 16n) |
+			(BigInt(ist & 7) << 32n) |
+			(BigInt(typeAttr & 0xFF) << 40n) |
+			(((offset >> 16n) & 0xFFFFn) << 48n);
+		const high = (offset >> 32n) & 0xFFFFFFFFn;
+		return [low, high];
+	}
+
+	// Helper to write a 16-byte 64-bit TSS descriptor into GDT
+	static encodeTssDescriptor(base: bigint, limit = 0x67, typeAttr = 0x89): [bigint, bigint] {
+		const low =
+			BigInt(limit & 0xFFFF) |
+			((base & 0xFFFFFFn) << 16n) |
+			(BigInt(typeAttr & 0xFF) << 40n) |
+			(BigInt((limit >> 16) & 0xF) << 48n) |
+			(((base >> 24n) & 0xFFn) << 56n);
+		const high = (base >> 32n) & 0xFFFFFFFFn;
+		return [low, high];
+	}
+}
