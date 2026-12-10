@@ -76,7 +76,7 @@ function markCellInsensitive(node:HTMLElement,text:boolean):void{
 export interface TreeCellRenderer {
 	kind:'text'|'pixbuf'|'spinner';
 	textColumn?:number; text?:string; markupColumn?:number;
-	iconColumn?:number; iconUrl?:string; size?:number;
+	iconColumn?:number; iconUrl?:string; size?:number; symbolic?:boolean;
 	visibleColumn?:number; activeColumn?:number; visible?:boolean;
 	// GtkCellRenderer "sensitive", fixed or as an attribute from a column.
 	sensitive?:boolean; sensitiveColumn?:number;
@@ -613,7 +613,8 @@ export class GtkTreeView extends GtkWidget {
 		for(const {renderer:r,id,expand} of column.getPackedCells()){
 			if(r.visible===false||r.visibleColumn!==undefined&&!model.get(iter,r.visibleColumn))continue;
 			const iconUrl=r.kind==='pixbuf'?String(r.iconColumn!==undefined?model.get(iter,r.iconColumn)??'':r.iconUrl??''):'';
-			const node=document.createElement(r.kind==='pixbuf'&&iconUrl?'img':'span');
+			const isSymbolic=r.kind==='pixbuf'&&Boolean(iconUrl)&&(Boolean(r.symbolic)||iconUrl.includes('-symbolic'));
+			const node=document.createElement(r.kind==='pixbuf'&&iconUrl&&!isSymbolic?'img':'span');
 			node.dataset.vgtkRendererSlot=String(id);
 			node.dataset.vgtkCellYalign=String(r.yalign??0.5);
 			node.dataset.vgtkRendererExpand=String(expand);
@@ -631,6 +632,18 @@ export class GtkTreeView extends GtkWidget {
 					node.style.objectFit='contain';
 					node.src=iconUrl;
 					paintPixbuf(node,'cell-pixbuf');
+				}else if(isSymbolic){
+					node.className='g-cell-icon-symbolic';
+					node.style.display='inline-block';
+					node.style.backgroundColor='currentColor';
+					node.style.maskImage=`url("${iconUrl.replace(/"/g,'\\"')}")`;
+					node.style.maskSize='contain';
+					node.style.maskRepeat='no-repeat';
+					node.style.maskPosition='center';
+					node.style.webkitMaskImage=`url("${iconUrl.replace(/"/g,'\\"')}")`;
+					node.style.webkitMaskSize='contain';
+					node.style.webkitMaskRepeat='no-repeat';
+					node.style.webkitMaskPosition='center';
 				}else{
 					node.className='g-cell-icon-slot';
 					node.style.display='inline-block';

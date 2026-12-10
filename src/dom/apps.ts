@@ -20,6 +20,8 @@ import {
 import { openWelcome, readWelcomeOnBoot, saveWelcomeOnBoot } from './welcome';
 import { openMouseSettings } from './mouse';
 import { openGnomeDisks } from './gnomeDisks';
+import { openRistrettoWindow } from './ristretto';
+import { openRemminaWindow } from './remmina';
 import { launchStandaloneEmulator } from './emulator';
 import { launchStandaloneVibeDos } from './vibebox/qemuWindow';
 import { openBundledWin32App, openEmulatedWin2kApp } from './win32Runner';
@@ -1952,6 +1954,43 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			launch: () => openGnomeDisks(api),
 		},
 		{
+			id: 'ristretto',
+			name: 'Ristretto Image Viewer',
+			genericName: 'Image Viewer',
+			comment: 'Look at your images easily',
+			icon: 'apps/24/xviewer.png',
+			categories: ['Graphics', 'Viewer'],
+			keywords: ['image', 'photo', 'picture', 'viewer', 'slideshow', 'gallery', 'ristretto'],
+			mimeTypes: [
+				'image/png',
+				'image/jpeg',
+				'image/gif',
+				'image/webp',
+				'image/bmp',
+				'image/svg+xml',
+				'image/x-icon',
+				'image/vnd.microsoft.icon',
+				'image/avif',
+				'image/tiff',
+			],
+			launch: (args) => {
+				openRistrettoWindow(api, args[0]);
+			},
+		},
+		{
+			id: 'remmina',
+			name: 'Remmina',
+			genericName: 'Remote Desktop Client',
+			comment: 'Connect to remote desktops (RDP, VNC, SSH, SPICE)',
+			icon: 'apps/24/preferences-desktop-remote-desktop.png',
+			categories: ['Network', 'RemoteAccess'],
+			keywords: ['rdp', 'vnc', 'ssh', 'spice', 'remote', 'desktop', 'remmina'],
+			mimeTypes: ['application/x-remmina', 'application/x-rdp', 'application/x-virt-viewer'],
+			launch: (args) => {
+				openRemminaWindow(api, args[0]);
+			},
+		},
+		{
 			id: 'wasm-app-manager',
 			name: 'WASM App Manager',
 			comment: 'Install and run sandboxed WebAssembly packages',
@@ -2239,6 +2278,8 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 		'doswasmx-emulator',
 		'vibedos-emulator',
 		'gnome-disks',
+		'ristretto',
+		'remmina',
 		'game-2048',
 		'game-tetris',
 		'game-breakout',

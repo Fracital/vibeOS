@@ -110,3 +110,36 @@ test('uptime is monotonic elapsed seconds, idle is compatibility only',()=>{
  assert.equal(fs.procAvailable('/proc/uptime','idle'),false);
  assert.equal(fs.procAvailable('/proc/uptime','2'),false);
 });
+test('diskSnapshot exposes real mounts, non-nodev filesystems, statvfs, diskstats and sysfs block io',()=>{
+ const snap={volumes:[
+  {id:'vibeos-sys:vda1',device:'/dev/vda1',name:'vda1',major:254,minor:1,mountPoint:'/boot/efi',fsType:'vfat',readOnly:false,totalBytes:512*1024*1024,usedBytes:32*1024*1024,freeBytes:480*1024*1024,io:{reads:1,readsMerged:0,sectorsRead:8,readMs:1,writes:0,writesMerged:0,sectorsWritten:0,writeMs:0,ioInProgress:0,ioMs:1,weightedIoMs:1}},
+  {id:'vibeos-sys:vda2',device:'/dev/vda2',name:'vda2',major:254,minor:2,mountPoint:'/',fsType:'ext4',readOnly:false,totalBytes:16*1024*1024*1024,usedBytes:2*1024*1024*1024,freeBytes:14*1024*1024*1024,io:{reads:10,readsMerged:0,sectorsRead:128,readMs:5,writes:2,writesMerged:0,sectorsWritten:16,writeMs:2,ioInProgress:0,ioMs:7,weightedIoMs:7}},
+  {id:'vibeos-sys:vda3',device:'/dev/vda3',name:'vda3',major:254,minor:3,mountPoint:'/home/user',fsType:'ext4',readOnly:false,totalBytes:48*1024*1024*1024,usedBytes:1*1024*1024*1024,freeBytes:47*1024*1024*1024,io:{reads:42,readsMerged:0,sectorsRead:512,readMs:12,writes:7,writesMerged:0,sectorsWritten:64,writeMs:4,ioInProgress:0,ioMs:16,weightedIoMs:16}}
+ ]};
+ const {kernel,fs,read}=fixture({diskSnapshot:()=>snap});
+ kernel.fs={mounts:()=>[['/home/user',1],['/tmp',2],['/dev',3]]};
+ kernel.procs.set(101,{pid:101,name:'btop'});
+ const mountinfo=read('/proc/self/mountinfo',101);
+ assert.match(mountinfo,/254:2 \/ \/ rw,relatime - ext4 \/dev\/vda2 rw,relatime/);
+ assert.match(mountinfo,/254:3 \/ \/home\/user rw,nosuid,nodev,relatime - ext4 \/dev\/vda3 rw,nosuid,nodev,relatime/);
+ assert.match(mountinfo,/254:1 \/ \/boot\/efi rw,nosuid,nodev,relatime - vfat \/dev\/vda1 rw,nosuid,nodev,relatime/);
+ const mounts=read('/proc/mounts');
+ assert.match(mounts,/\/dev\/vda2 \/ ext4 rw,relatime 0 0/);
+ assert.match(mounts,/\/dev\/vda3 \/home\/user ext4 rw,nosuid,nodev,relatime 0 0/);
+ const fsys=read('/proc/filesystems');
+ assert.match(fsys,/^\text4$/m);
+ assert.match(fsys,/^\tvfat$/m);
+ for(const mp of ['/','/home/user','/boot/efi'])
+  for(const f of ['blocks','frsize','bfree','bavail'])
+   assert.equal(fs.procAvailable('/proc/self/mountinfo',`statvfs:${mp}:${f}`,101),true);
+ assert.equal(fs.statfs(1).blocks,Math.floor(48*1024*1024*1024/4096));
+ assert.equal(fs.statfs(1).bavail,Math.floor(47*1024*1024*1024/4096));
+ assert.equal(fs.procAvailable('/proc/diskstats',null),true);
+ const diskstats=read('/proc/diskstats');
+ assert.match(diskstats,/254\s+3 vda3 42 0 512 12 7 0 64 4 0 16 16/);
+ assert.equal(fs.procAvailable('/sys/dev/block/254:3/stat',null),true);
+ assert.equal(read('/sys/dev/block/254:3/stat'),'42 0 512 12 7 0 64 4 0 16 16\n');
+ const statfsMap=JSON.parse(read('/sys/dev/block/statfs'));
+ assert.equal(statfsMap['/'].blocks,Math.floor(16*1024*1024*1024/4096));
+ assert.equal(statfsMap['/boot/efi'].bavail,Math.floor(480*1024*1024/4096));
+});

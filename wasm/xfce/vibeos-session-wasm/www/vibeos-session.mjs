@@ -654,6 +654,7 @@ function systemFacts() {
 		networkSnapshot: counters?()=>nativeHost?.networkSnapshot?.()??null:null,
 		display: ()=>({ width: top.innerWidth, height: top.innerHeight }),
 		blockSnapshot:()=>nativeHost?.blockSnapshot?.(),
+		diskSnapshot:()=>nativeHost?.diskSnapshot?.()??null,
 		hostProcesses: nativeHost && typeof nativeHost.processes === 'function' ? ()=>nativeHost.processes() : null,
 		hostSignal: nativeHost && typeof nativeHost.signal === 'function' ? (pid, sig)=>nativeHost.signal(pid, sig) : null,
 		hostSetNice: (pid,nice)=>nativeHost?.setNice?.(pid,nice)??false

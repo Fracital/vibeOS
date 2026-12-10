@@ -97,6 +97,7 @@ export function createKernelWorkerRuntime(send, config) {
 			display: ()=>rpc.sync('display'),
 			hostProcesses: config.host ? ()=>rpc.sync('hostProcesses') : null,
 			blockSnapshot:()=>rpc.sync('blockSnapshot'),
+			diskSnapshot:()=>rpc.sync('diskSnapshot'),
 			browserMemory:config.system.kernelCounters?()=>rpc.sync('browserMemory'):null,
 			networkSnapshot:config.system.kernelCounters?()=>rpc.sync('networkSnapshot'):null,
 			hostSignal: config.host ? (pid,sig)=>rpc.sync('hostSignal',[pid,sig]) : null,

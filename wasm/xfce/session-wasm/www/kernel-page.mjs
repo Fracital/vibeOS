@@ -43,6 +43,7 @@ export async function startKernelWorker(options, {
 		display: ()=>system.display?.() ?? null,
 		hostProcesses: ()=>system.hostProcesses?.() ?? [],
 		blockSnapshot:()=>system.blockSnapshot?.() ?? null,
+		diskSnapshot:()=>system.diskSnapshot?.() ?? null,
 		browserMemory:()=>system.browserMemory?.() ?? null,
 		networkSnapshot:()=>system.networkSnapshot?.() ?? null,
 		hostSignal: (pid,sig)=>system.hostSignal?.(pid,sig) ?? false,

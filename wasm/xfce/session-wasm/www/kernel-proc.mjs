@@ -111,7 +111,7 @@ export class ProcFs {
 	//    commands) that have no process here;
 	//  pageProcesses: [{ pid, name, argv, runtime }] parts of the system that run on
 	//    the page itself, not as programs (the window manager)
-	constructor(kernel, { bootTime = Date.now() - performance.now(), uname, display = null, hostProcesses = null, pageProcesses = [], blockSnapshot = null, kernelCounters = false, browserMemory = null, networkSnapshot = null } = {}) {
+	constructor(kernel, { bootTime = Date.now() - performance.now(), uname, display = null, hostProcesses = null, pageProcesses = [], blockSnapshot = null, diskSnapshot = null, kernelCounters = false, browserMemory = null, networkSnapshot = null } = {}) {
 		this.kernel = kernel;
 		this.bootTime = bootTime;
 		this.uptimeStart = Math.max(0,Date.now()-bootTime);
@@ -121,8 +121,11 @@ export class ProcFs {
 		this.hostProcesses = hostProcesses;
 		this.pageProcesses = pageProcesses;
 		this.blockSnapshot = blockSnapshot || (()=>({sys:{},mounts:"",partitions:"major minor  #blocks  name\n\n"}));
+		this.diskSnapshot = diskSnapshot || null;
 		this.blockNodes=new Map();
 		this.nextBlockIno=FIXED+0x100000;
+		this.devBlockNodes=new Map();
+		this.nextDevBlockIno=FIXED+0x200000;
 		this.handles = new Map();
 		this.nextHandle = HANDLES;
 		this.fixed = new Map();
@@ -316,7 +319,9 @@ export class ProcFs {
 		file(PROC_ROOT, 'mounts', ()=>this.mountsText());
 		file(PROC_ROOT, 'filesystems', ()=>this.filesystemsText());
 		file(PROC_ROOT,'partitions',()=>this.blockSnapshot()?.partitions||'major minor  #blocks  name\n\n');
+		add(next++, PROC_ROOT, 'diskstats', 'file', { text: ()=>this.diskstatsText(), visible: ()=>this.diskVolumes().length > 0 });
 		this.blockRoot=dir(SYS_ROOT,'block');
+		this.devBlockRoot=dir(dir(SYS_ROOT,'dev'),'block');
 		const sys = {
 			class: dir(SYS_ROOT, 'class'),
 			devices: dir(SYS_ROOT, 'devices')
@@ -446,11 +451,53 @@ export class ProcFs {
 		return lines.join('\n') + '\n';
 	}
 
+	diskVolumes() {
+		const snap = this.diskSnapshot?.();
+		return Array.isArray(snap?.volumes) ? snap.volumes : [];
+	}
+
+	diskstatsText() {
+		const vols = this.diskVolumes();
+		if(!vols.length)return '';
+		return vols.map((v)=>{
+			const io = v.io || {};
+			return `${String(v.major).padStart(4)} ${String(v.minor).padStart(7)} ${v.name} ${io.reads ?? 0} ${io.readsMerged ?? 0} ${io.sectorsRead ?? 0} ${io.readMs ?? 0} ${io.writes ?? 0} ${io.writesMerged ?? 0} ${io.sectorsWritten ?? 0} ${io.writeMs ?? 0} ${io.ioInProgress ?? 0} ${io.ioMs ?? 0} ${io.weightedIoMs ?? 0}`;
+		}).join('\n') + '\n';
+	}
+
+	diskStatfsJson() {
+		const bsize = 4096;
+		const out = {};
+		for(const v of this.diskVolumes()) {
+			if(!v.mountPoint || !(v.totalBytes > 0))continue;
+			const flags = ST_NOSUID | (v.readOnly ? ST_RDONLY : 0);
+			const free = Math.max(0, v.freeBytes ?? (v.totalBytes - (v.usedBytes ?? 0)));
+			out[v.mountPoint] = {
+				bsize,
+				frsize: bsize,
+				blocks: Math.floor(v.totalBytes / bsize),
+				bfree: Math.floor(free / bsize),
+				bavail: Math.floor(free / bsize),
+				files: 0,
+				ffree: 0,
+				fsid: (v.major << 8) | (v.minor & 0xff),
+				flags,
+				namelen: 255
+			};
+		}
+		return JSON.stringify(out);
+	}
+
 	// the mounts of a process, as /proc/mounts lists them: its own root (a
 	// memory copy of the root file system image, no capacity of its own),
 	// the shared file system's home (vkfs, the type of the $VKFILES mount),
 	// its /tmp (memory only, a tmpfs), these trees and the ptys
 	mountsText() {
+		const diskVols = this.diskVolumes();
+		if(diskVols.length > 0) {
+			const escape = s=>s.replace(/[\\ \t\n]/g, c=>'\\'+c.charCodeAt(0).toString(8).padStart(3,'0'));
+			return this.mountRecords().map(r=>`${escape(r.source)} ${r.escaped} ${r.type} ${r.opts} 0 0`).join('\n') + '\n';
+		}
 		const fs = this.kernel.fs;
 		const shared = fs && typeof fs.mounts === 'function' ? fs.mounts() : [];
 		const lines = ['rootfs / rootfs rw 0 0'];
@@ -470,10 +517,28 @@ export class ProcFs {
 		const escape=s=>s.replace(/[\\ \t\n]/g,c=>'\\'+c.charCodeAt(0).toString(8).padStart(3,'0'));
 		const shared=this.kernel.fs?.mounts?.()??[];
 		const snapshot=this.blockSnapshot()??{};
-		const rows=[{source:'rootfs',path:'/',type:'rootfs',opts:'rw',ino:null}];
+		const diskVols=this.diskVolumes();
+		const volByMount=new Map(diskVols.map(v=>[v.mountPoint,v]));
+		const seenPaths=new Set();
+		const rootVol=volByMount.get('/');
+		const rows=[rootVol
+			? {source:rootVol.device,path:'/',type:rootVol.fsType,opts:rootVol.readOnly?'ro,relatime':'rw,relatime',ino:null,device:rootVol.major+':'+rootVol.minor,diskVol:rootVol}
+			: {source:'rootfs',path:'/',type:'rootfs',opts:'rw',ino:null}];
+		seenPaths.add('/');
 		for(const [path,ino] of shared) {
-			const type=path==='/dev'?'devtmpfs':path===shared[0]?.[0]?'vkfs':'tmpfs';
-			rows.push({source:type,path,type,opts:'rw,nosuid,nodev',ino:type==='devtmpfs'?null:ino});
+			seenPaths.add(path);
+			const vol=volByMount.get(path);
+			if(vol) {
+				rows.push({source:vol.device,path,type:vol.fsType,opts:vol.readOnly?'ro,nosuid,nodev,relatime':'rw,nosuid,nodev,relatime',ino:path==='/dev'?null:ino,device:vol.major+':'+vol.minor,diskVol:vol});
+			} else {
+				const type=path==='/dev'?'devtmpfs':path===shared[0]?.[0]?'vkfs':'tmpfs';
+				rows.push({source:type,path,type,opts:'rw,nosuid,nodev',ino:type==='devtmpfs'?null:ino});
+			}
+		}
+		for(const vol of diskVols) {
+			if(seenPaths.has(vol.mountPoint))continue;
+			seenPaths.add(vol.mountPoint);
+			rows.push({source:vol.device,path:vol.mountPoint,type:vol.fsType,opts:vol.readOnly?'ro,nosuid,nodev,relatime':'rw,nosuid,nodev,relatime',ino:null,device:vol.major+':'+vol.minor,diskVol:vol});
 		}
 		rows.push({source:'proc',path:'/proc',type:'proc',opts:'rw,nosuid,nodev,noexec,relatime',ino:PROC_ROOT},
 			{source:'sysfs',path:'/sys',type:'sysfs',opts:'ro,nosuid,nodev,noexec,relatime',ino:SYS_ROOT},
@@ -482,9 +547,12 @@ export class ProcFs {
 		for(const line of (snapshot.mounts??'').split('\n').filter(Boolean)) {
 			const [source,target,type,opts]=line.split(/\s+/);
 			if(!source||!target||!type||!opts)continue;
+			const targetPath=unescape(target);
+			if(seenPaths.has(targetPath))continue;
 			const device=snapshot.devices?.find(d=>d.path===unescape(source));
 			if(!device)continue;
-			rows.push({source:unescape(source),path:unescape(target),type,opts,ino:null,device:device.major+':'+device.minor});
+			seenPaths.add(targetPath);
+			rows.push({source:unescape(source),path:targetPath,type,opts,ino:null,device:device.major+':'+device.minor});
 		}
 		for(const row of rows) {
 			const key=JSON.stringify([row.path,row.source,row.type]);
@@ -522,6 +590,11 @@ export class ProcFs {
 		const shared = fs && typeof fs.mounts === 'function' ? fs.mounts() : [];
 		const own = typeof fs?.quota === 'number' && typeof fs.used === 'number';
 		if(shared.length && ino === shared[0][1]) {
+			const homeVol = this.diskVolumes().find(v=>v.mountPoint === shared[0][0] && v.totalBytes > 0);
+			if(homeVol) {
+				const free = Math.max(0, homeVol.freeBytes ?? (homeVol.totalBytes - (homeVol.usedBytes ?? 0)));
+				return reply(homeVol.totalBytes, free, free, ST_NOSUID | (homeVol.readOnly ? ST_RDONLY : 0));
+			}
 			// the home: what the browser grants the origin (it holds the
 			// store, the Origin Private File System or IndexedDB), within
 			// the file system's own quota where it has one (kernel-fs.mjs)
@@ -766,6 +839,46 @@ procs_blocked 0
 		}
 	}
 
+	refreshDevBlockNodes() {
+		const vols = this.diskVolumes();
+		const liveKeys = new Set();
+		const rootEntries = this.fixed.get(this.devBlockRoot).entries;
+		rootEntries.clear();
+		const ensureNode = (key, parent, name, kind, textFn)=>{
+			liveKeys.add(key);
+			let ino = this.devBlockNodes.get(key);
+			if(ino == null) {
+				ino = this.nextDevBlockIno++;
+				this.devBlockNodes.set(key, ino);
+			}
+			this.fixed.set(ino, {
+				ino, parent, name, kind,
+				entries: kind === 'dir' ? new Map() : null,
+				text: textFn
+			});
+			this.fixed.get(parent).entries.set(name, ino);
+			return ino;
+		};
+		if(vols.length > 0) {
+			ensureNode('statfs', this.devBlockRoot, 'statfs', 'file', ()=>this.diskStatfsJson());
+			for(const v of vols) {
+				const devKey = `${v.major}:${v.minor}`;
+				const devDirIno = ensureNode(devKey, this.devBlockRoot, devKey, 'dir', null);
+				ensureNode(`${devKey}/stat`, devDirIno, 'stat', 'file', ()=>{
+					const cur = this.diskVolumes().find(x=>x.major === v.major && x.minor === v.minor);
+					const io = cur?.io || {};
+					return `${io.reads ?? 0} ${io.readsMerged ?? 0} ${io.sectorsRead ?? 0} ${io.readMs ?? 0} ${io.writes ?? 0} ${io.writesMerged ?? 0} ${io.sectorsWritten ?? 0} ${io.writeMs ?? 0} ${io.ioInProgress ?? 0} ${io.ioMs ?? 0} ${io.weightedIoMs ?? 0}\n`;
+				});
+			}
+		}
+		for(const [key, ino] of [...this.devBlockNodes]) {
+			if(!liveKeys.has(key)) {
+				this.devBlockNodes.delete(key);
+				this.fixed.delete(ino);
+			}
+		}
+	}
+
 	procAvailable(path,field,caller=0) {
 		try { this.readPage('stat',path,caller); } catch { return false; }
 		if(field==null||field==='')return true;
@@ -787,13 +900,16 @@ procs_blocked 0
 			}
 			return field==='btime'||(field==='vibeos_wasm_busy_ticks'&&this.cpuObserved);
 		}
+		if(path==='/proc/diskstats')return this.diskVolumes().length>0;
 		if(path==='/proc/filesystems')return field==='types';
 		if(/^\/proc\/\d+\/mountinfo$/.test(path)){
 			if(field==='mounts')return true;
 			const m=/^statvfs:(.*):(blocks|frsize|bfree|bavail)$/.exec(field);
 			if(!m)return false;
 			const row=this.mountRecords().find(r=>r.escaped===m[1]);
-			return row?.ino!=null&&Number.isFinite(this.statfs(row.ino)?.[m[2]]);
+			if(!row)return false;
+			if(row.diskVol&&Number.isFinite(row.diskVol.totalBytes)&&row.diskVol.totalBytes>0)return true;
+			return row.ino!=null&&Number.isFinite(this.statfs(row.ino)?.[m[2]]);
 		}
 		const identity=/^\/proc\/(\d+)\/(cmdline|exe|comm|mounts)$/.exec(path);
 		if(identity)return true;
@@ -823,11 +939,12 @@ procs_blocked 0
 			return Object.hasOwn(a,name)&&Number.isFinite(a[name]);
 		}
 		// Scalar identity and actual registry data, not invented counters.
-		return /^\/proc\/(?:partitions|mounts|version|swaps)$/.test(path)||path.startsWith('/sys/block/');
+		return /^\/proc\/(?:partitions|mounts|version|swaps)$/.test(path)||path.startsWith('/sys/block/')||path.startsWith('/sys/dev/block/');
 	}
 
 	node(ino, caller) {
-		if(ino===this.blockRoot || ino>=FIXED+0x100000&&ino<PIDS)this.refreshBlockNodes();
+		if(ino===this.blockRoot || (ino>=FIXED+0x100000&&ino<FIXED+0x200000))this.refreshBlockNodes();
+		if(ino===this.devBlockRoot || (ino>=FIXED+0x200000&&ino<PIDS))this.refreshDevBlockNodes();
 		const fixed = this.fixed.get(ino);
 		if(fixed) {
 			if(fixed.visible&&!fixed.visible())fail(ENOENT);

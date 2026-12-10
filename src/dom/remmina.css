@@ -1,0 +1,956 @@
+/* Remmina 1.4.x GTK3 Arc-Dark styling for vibeOS. */
+
+.vo-remmina-root,
+.vo-remmina-session-root {
+	display: flex;
+	flex-direction: column;
+	width: 100%;
+	height: 100%;
+	overflow: hidden;
+	background: var(--vgtk-color-theme_bg_color, var(--gtk-bg, #383c4a));
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3));
+	font-family: var(--vgtk-font-family, var(--gtk-font-family, 'Noto Sans', 'Open Sans', sans-serif));
+	font-size: var(--gtk-font-size, 12px);
+	user-select: none;
+	position: relative;
+	box-sizing: border-box;
+}
+
+.vo-remmina-root *,
+.vo-remmina-session-root * {
+	box-sizing: border-box;
+}
+
+/* Top Action / Quick Connect Toolbar */
+.vo-remmina-toolbar {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	padding: 6px 8px;
+	min-height: 40px;
+	background: var(--vgtk-color-headerbar_bg_color, var(--gtk-header-bg, #2f343f));
+	border-bottom: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #2b2e39));
+	flex-shrink: 0;
+}
+
+.vo-remmina-icon-btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 28px;
+	height: 28px;
+	padding: 0;
+	border-radius: 3px;
+	border: 1px solid transparent;
+	background: transparent;
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3));
+	cursor: pointer;
+	flex-shrink: 0;
+}
+
+.vo-remmina-icon-btn:hover:not(:disabled) {
+	background: #404552;
+	border-color: #2b2e39;
+}
+
+.vo-remmina-icon-btn:active:not(:disabled),
+.vo-remmina-icon-btn.is-active {
+	background: #5294e2;
+	border-color: #3c7ac4;
+	color: #ffffff;
+}
+
+.vo-remmina-icon-btn:disabled {
+	opacity: 0.4;
+	cursor: default;
+}
+
+/* Quick Connect Combo Box */
+.vo-remmina-quickconnect {
+	display: flex;
+	align-items: stretch;
+	flex: 1;
+	min-width: 180px;
+	height: 28px;
+	border-radius: 3px;
+	border: 1px solid #2b2e39;
+	background: #404552;
+	overflow: hidden;
+}
+
+.vo-remmina-quickconnect:focus-within {
+	border-color: #5294e2;
+	box-shadow: 0 0 0 1px rgb(82 148 226 / 35%);
+}
+
+.vo-remmina-qc-proto {
+	height: 100%;
+	padding: 0 22px 0 8px;
+	border: 0;
+	border-right: 1px solid #2b2e39;
+	background: #383c4a;
+	color: #d3dae3;
+	font-family: inherit;
+	font-size: 11.5px;
+	font-weight: 600;
+	cursor: pointer;
+	outline: none;
+	flex-shrink: 0;
+}
+
+.vo-remmina-qc-proto option {
+	background: #2f343f;
+	color: #d3dae3;
+}
+
+.vo-remmina-qc-input {
+	flex: 1;
+	min-width: 80px;
+	height: 100%;
+	padding: 0 8px;
+	border: 0;
+	background: #404552;
+	color: #d3dae3;
+	font-family: inherit;
+	font-size: 12px;
+	outline: none;
+	user-select: text;
+}
+
+.vo-remmina-qc-input::placeholder {
+	color: #8b95a5;
+}
+
+.vo-remmina-qc-go {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 28px;
+	height: 100%;
+	border: 0;
+	border-left: 1px solid #2b2e39;
+	background: #404552;
+	color: #d3dae3;
+	cursor: pointer;
+	flex-shrink: 0;
+}
+
+.vo-remmina-qc-go:hover {
+	background: #5294e2;
+	color: #ffffff;
+}
+
+.vo-remmina-toolbar-sep {
+	width: 1px;
+	height: 18px;
+	background: #2b2e39;
+	margin: 0 2px;
+	flex-shrink: 0;
+}
+
+/* Inline Filter Bar */
+.vo-remmina-filterbar {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	padding: 5px 10px;
+	background: #343946;
+	border-bottom: 1px solid #2b2e39;
+	flex-shrink: 0;
+}
+
+.vo-remmina-filterbar.is-hidden {
+	display: none;
+}
+
+.vo-remmina-filter-input {
+	flex: 1;
+	height: 26px;
+	padding: 0 8px;
+	border-radius: 3px;
+	border: 1px solid #2b2e39;
+	background: #404552;
+	color: #d3dae3;
+	font-family: inherit;
+	font-size: 12px;
+	outline: none;
+	user-select: text;
+}
+
+.vo-remmina-filter-input:focus {
+	border-color: #5294e2;
+}
+
+/* TreeView Profiles Table */
+.vo-remmina-tree-wrap {
+	flex: 1;
+	min-height: 0;
+	overflow: auto;
+	background: #2f343f;
+	position: relative;
+}
+
+.vo-remmina-table {
+	width: 100%;
+	border-collapse: collapse;
+	table-layout: fixed;
+	font-size: 12px;
+}
+
+.vo-remmina-table thead {
+	position: sticky;
+	top: 0;
+	z-index: 2;
+}
+
+.vo-remmina-table th {
+	text-align: left;
+	padding: 6px 10px;
+	background: #383c4a;
+	color: #b8c2d1;
+	font-weight: 600;
+	font-size: 11.5px;
+	border-bottom: 1px solid #2b2e39;
+	border-right: 1px solid #2b2e39;
+	cursor: pointer;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.vo-remmina-table th:last-child {
+	border-right: 0;
+}
+
+.vo-remmina-table th:hover {
+	background: #404552;
+	color: #ffffff;
+}
+
+.vo-remmina-sort-ind {
+	margin-left: 4px;
+	font-size: 10px;
+	opacity: 0.8;
+}
+
+.vo-remmina-row {
+	border-bottom: 1px solid rgb(43 46 57 / 55%);
+	cursor: default;
+}
+
+.vo-remmina-row:nth-child(even) {
+	background: rgb(255 255 255 / 2%);
+}
+
+.vo-remmina-row:hover {
+	background: rgb(82 148 226 / 16%);
+}
+
+.vo-remmina-row.is-selected {
+	background: #5294e2;
+	color: #ffffff;
+}
+
+.vo-remmina-row td {
+	padding: 5px 10px;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	vertical-align: middle;
+}
+
+.vo-remmina-row.is-selected .vo-remmina-muted {
+	color: rgb(255 255 255 / 85%);
+}
+
+.vo-remmina-group-row {
+	background: #343946;
+	border-bottom: 1px solid #2b2e39;
+	cursor: pointer;
+	font-weight: 600;
+	color: #c5cedb;
+}
+
+.vo-remmina-group-row:hover {
+	background: #3d4352;
+}
+
+.vo-remmina-group-row td {
+	padding: 5px 10px;
+}
+
+.vo-remmina-group-caret {
+	display: inline-block;
+	width: 14px;
+	font-size: 10px;
+	color: #8b95a5;
+}
+
+.vo-remmina-group-count {
+	margin-left: 6px;
+	font-size: 10.5px;
+	font-weight: 500;
+	color: #8b95a5;
+}
+
+.vo-remmina-name-cell {
+	display: flex;
+	align-items: center;
+	gap: 7px;
+	min-width: 0;
+}
+
+.vo-remmina-name-text {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.vo-remmina-proto-badge {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	min-width: 44px;
+	padding: 1px 6px;
+	border-radius: 3px;
+	font-size: 10.5px;
+	font-weight: 700;
+	letter-spacing: 0.03em;
+	color: #ffffff;
+	background: #5294e2;
+	flex-shrink: 0;
+}
+
+.vo-remmina-proto-badge.proto-rdp {
+	background: #4a89dc;
+}
+
+.vo-remmina-proto-badge.proto-vnc {
+	background: #4e9a51;
+}
+
+.vo-remmina-proto-badge.proto-ssh {
+	background: #c97d2e;
+}
+
+.vo-remmina-proto-badge.proto-spice {
+	background: #8f60c4;
+}
+
+.vo-remmina-proto-badge.proto-www {
+	background: #36988f;
+}
+
+.vo-remmina-row.is-selected .vo-remmina-proto-badge {
+	box-shadow: inset 0 0 0 1px rgb(255 255 255 / 40%);
+}
+
+.vo-remmina-muted {
+	color: #8b95a5;
+}
+
+.vo-remmina-mono {
+	font-family: var(--gtk-mono-font, 'Roboto Mono', 'Inconsolata', monospace);
+	font-size: 11.5px;
+}
+
+/* Empty State */
+.vo-remmina-empty {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	height: 100%;
+	min-height: 200px;
+	padding: 24px;
+	text-align: center;
+	color: #8b95a5;
+	gap: 8px;
+}
+
+.vo-remmina-empty-title {
+	font-size: 14px;
+	font-weight: 600;
+	color: #d3dae3;
+}
+
+/* Status Bar */
+.vo-remmina-statusbar {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	height: 24px;
+	min-height: 24px;
+	padding: 0 10px;
+	background: #2f343f;
+	border-top: 1px solid #2b2e39;
+	font-size: 11px;
+	color: #9ba5b5;
+	flex-shrink: 0;
+}
+
+/* Popover & Context Menus */
+.vo-remmina-menu {
+	position: absolute;
+	z-index: 60;
+	min-width: 170px;
+	padding: 4px 0;
+	background: #2f343f;
+	border: 1px solid #232630;
+	border-radius: 3px;
+	box-shadow: 0 6px 18px rgb(0 0 0 / 45%);
+	color: #d3dae3;
+}
+
+.vo-remmina-menu-item {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	width: 100%;
+	padding: 6px 14px;
+	border: 0;
+	background: transparent;
+	color: inherit;
+	font-family: inherit;
+	font-size: 12px;
+	text-align: left;
+	cursor: pointer;
+	gap: 10px;
+}
+
+.vo-remmina-menu-item:hover:not(:disabled) {
+	background: #5294e2;
+	color: #ffffff;
+}
+
+.vo-remmina-menu-item:disabled {
+	opacity: 0.4;
+	cursor: default;
+}
+
+.vo-remmina-menu-item.is-danger:hover:not(:disabled) {
+	background: #cc575d;
+	color: #ffffff;
+}
+
+.vo-remmina-menu-sep {
+	height: 1px;
+	margin: 4px 0;
+	background: #2b2e39;
+}
+
+/* Modal Dialog Overlay (Profile Editor / Preferences / Import / About) */
+.vo-remmina-modal-backdrop {
+	position: absolute;
+	inset: 0;
+	z-index: 40;
+	background: rgb(20 22 28 / 65%);
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	padding: 16px;
+}
+
+.vo-remmina-dialog {
+	display: flex;
+	flex-direction: column;
+	width: 100%;
+	max-width: 560px;
+	max-height: 100%;
+	background: #383c4a;
+	border: 1px solid #232630;
+	border-radius: 4px;
+	box-shadow: 0 12px 32px rgb(0 0 0 / 55%);
+	overflow: hidden;
+}
+
+.vo-remmina-dialog-header {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	padding: 9px 12px;
+	background: #2f343f;
+	border-bottom: 1px solid #2b2e39;
+	font-weight: 600;
+	font-size: 13px;
+}
+
+.vo-remmina-dialog-body {
+	flex: 1;
+	min-height: 0;
+	overflow: auto;
+	padding: 12px 14px;
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+}
+
+.vo-remmina-dialog-footer {
+	display: flex;
+	align-items: center;
+	justify-content: flex-end;
+	gap: 8px;
+	padding: 9px 12px;
+	background: #2f343f;
+	border-top: 1px solid #2b2e39;
+	flex-shrink: 0;
+}
+
+/* GTK3 Buttons */
+.vo-remmina-btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	height: 28px;
+	padding: 0 12px;
+	border-radius: 3px;
+	border: 1px solid #2b2e39;
+	background: #404552;
+	color: #d3dae3;
+	font-family: inherit;
+	font-size: 12px;
+	font-weight: 500;
+	cursor: pointer;
+	gap: 6px;
+}
+
+.vo-remmina-btn:hover:not(:disabled) {
+	background: #4c5262;
+}
+
+.vo-remmina-btn:active:not(:disabled) {
+	background: #343946;
+}
+
+.vo-remmina-btn.is-primary {
+	background: #5294e2;
+	border-color: #3c7ac4;
+	color: #ffffff;
+}
+
+.vo-remmina-btn.is-primary:hover:not(:disabled) {
+	background: #619fe8;
+}
+
+.vo-remmina-btn.is-danger {
+	background: #b84a50;
+	border-color: #93383d;
+	color: #ffffff;
+}
+
+.vo-remmina-btn:disabled {
+	opacity: 0.45;
+	cursor: default;
+}
+
+/* Form Controls */
+.vo-remmina-form-grid {
+	display: grid;
+	grid-template-columns: 145px 1fr;
+	align-items: center;
+	gap: 7px 10px;
+}
+
+.vo-remmina-label {
+	color: #c5cedb;
+	font-size: 12px;
+	text-align: right;
+}
+
+.vo-remmina-input,
+.vo-remmina-select,
+.vo-remmina-textarea {
+	width: 100%;
+	height: 27px;
+	padding: 0 8px;
+	border-radius: 3px;
+	border: 1px solid #2b2e39;
+	background: #404552;
+	color: #d3dae3;
+	font-family: inherit;
+	font-size: 12px;
+	outline: none;
+	user-select: text;
+}
+
+.vo-remmina-textarea {
+	height: 110px;
+	padding: 6px 8px;
+	resize: vertical;
+	font-family: var(--gtk-mono-font, 'Roboto Mono', 'Inconsolata', monospace);
+	font-size: 11.5px;
+}
+
+.vo-remmina-input:focus,
+.vo-remmina-select:focus,
+.vo-remmina-textarea:focus {
+	border-color: #5294e2;
+}
+
+.vo-remmina-input-row {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+}
+
+.vo-remmina-check-row {
+	display: flex;
+	align-items: center;
+	gap: 7px;
+	cursor: pointer;
+	font-size: 12px;
+}
+
+.vo-remmina-check-row input[type='checkbox'],
+.vo-remmina-check-row input[type='radio'] {
+	accent-color: #5294e2;
+	margin: 0;
+}
+
+/* GTK3 Notebook Tabs */
+.vo-remmina-notebook {
+	display: flex;
+	flex-direction: column;
+	border: 1px solid #2b2e39;
+	border-radius: 3px;
+	background: #2f343f;
+	overflow: hidden;
+}
+
+.vo-remmina-notebook-tabs {
+	display: flex;
+	background: #343946;
+	border-bottom: 1px solid #2b2e39;
+}
+
+.vo-remmina-notebook-tab {
+	padding: 7px 14px;
+	border: 0;
+	border-right: 1px solid #2b2e39;
+	border-bottom: 2px solid transparent;
+	background: transparent;
+	color: #9ba5b5;
+	font-family: inherit;
+	font-size: 12px;
+	font-weight: 500;
+	cursor: pointer;
+}
+
+.vo-remmina-notebook-tab:hover {
+	color: #d3dae3;
+	background: rgb(255 255 255 / 4%);
+}
+
+.vo-remmina-notebook-tab.is-active {
+	background: #2f343f;
+	color: #ffffff;
+	border-bottom-color: #5294e2;
+}
+
+.vo-remmina-notebook-page {
+	padding: 12px;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+/* ============================================================
+   Live Tabbed Remote Session Window
+   ============================================================ */
+
+.vo-remmina-session-tabs {
+	display: flex;
+	align-items: center;
+	height: 30px;
+	min-height: 30px;
+	padding: 0 4px;
+	background: #2b2e39;
+	border-bottom: 1px solid #232630;
+	gap: 2px;
+	overflow-x: auto;
+	flex-shrink: 0;
+}
+
+.vo-remmina-session-tab {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	height: 25px;
+	max-width: 210px;
+	padding: 0 6px 0 9px;
+	border-radius: 3px 3px 0 0;
+	border: 1px solid transparent;
+	background: #343946;
+	color: #a8b2c2;
+	font-size: 11.5px;
+	cursor: pointer;
+	flex-shrink: 0;
+}
+
+.vo-remmina-session-tab:hover {
+	background: #3e4352;
+	color: #d3dae3;
+}
+
+.vo-remmina-session-tab.is-active {
+	background: #404552;
+	border-color: #5294e2;
+	border-bottom-color: #404552;
+	color: #ffffff;
+}
+
+.vo-remmina-tab-dot {
+	width: 7px;
+	height: 7px;
+	border-radius: 50%;
+	background: #8b95a5;
+	flex-shrink: 0;
+}
+
+.vo-remmina-tab-dot.state-connecting {
+	background: #e0a846;
+}
+
+.vo-remmina-tab-dot.state-connected {
+	background: #57c46b;
+}
+
+.vo-remmina-tab-dot.state-error {
+	background: #cc575d;
+}
+
+.vo-remmina-tab-label {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.vo-remmina-tab-close {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 16px;
+	height: 16px;
+	border: 0;
+	border-radius: 2px;
+	background: transparent;
+	color: inherit;
+	cursor: pointer;
+	padding: 0;
+	font-size: 13px;
+	line-height: 1;
+}
+
+.vo-remmina-tab-close:hover {
+	background: rgb(255 255 255 / 16%);
+}
+
+.vo-remmina-session-body {
+	flex: 1;
+	min-height: 0;
+	display: flex;
+	position: relative;
+	overflow: hidden;
+	background: #1b1e25;
+}
+
+/* Iconic Remmina Left Vertical Floating Toolbar */
+.vo-remmina-vtoolbar-zone {
+	position: relative;
+	display: flex;
+	flex-shrink: 0;
+	z-index: 15;
+}
+
+.vo-remmina-vtoolbar-zone.is-unpinned {
+	position: absolute;
+	top: 0;
+	bottom: 0;
+	left: 0;
+	width: 8px;
+}
+
+.vo-remmina-vtoolbar-zone.is-unpinned .vo-remmina-vtoolbar {
+	transform: translateX(-100%);
+	transition: transform 0.14s ease;
+	box-shadow: 4px 0 16px rgb(0 0 0 / 50%);
+}
+
+.vo-remmina-vtoolbar-zone.is-unpinned:hover .vo-remmina-vtoolbar,
+.vo-remmina-vtoolbar-zone.is-unpinned.is-menu-open .vo-remmina-vtoolbar {
+	transform: translateX(0);
+}
+
+.vo-remmina-vtoolbar {
+	width: 34px;
+	height: 100%;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	padding: 4px 3px;
+	gap: 3px;
+	background: #2f343f;
+	border-right: 1px solid #232630;
+	flex-shrink: 0;
+}
+
+.vo-remmina-vtool-btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 26px;
+	height: 26px;
+	padding: 0;
+	border-radius: 3px;
+	border: 1px solid transparent;
+	background: transparent;
+	color: #c5cedb;
+	cursor: pointer;
+	flex-shrink: 0;
+}
+
+.vo-remmina-vtool-btn:hover:not(:disabled) {
+	background: #404552;
+	border-color: #2b2e39;
+	color: #ffffff;
+}
+
+.vo-remmina-vtool-btn.is-active {
+	background: #5294e2;
+	border-color: #3c7ac4;
+	color: #ffffff;
+}
+
+.vo-remmina-vtool-btn.is-danger:hover:not(:disabled) {
+	background: #cc575d;
+	border-color: #a64147;
+	color: #ffffff;
+}
+
+.vo-remmina-vtool-sep {
+	width: 20px;
+	height: 1px;
+	background: #2b2e39;
+	margin: 3px 0;
+}
+
+.vo-remmina-vtool-spacer {
+	flex: 1;
+}
+
+/* Session Viewport Canvas / Console / Webview */
+.vo-remmina-viewport {
+	flex: 1;
+	min-width: 0;
+	min-height: 0;
+	position: relative;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	overflow: auto;
+	background: #181a20;
+}
+
+.vo-remmina-viewport.is-scaled {
+	overflow: hidden;
+}
+
+.vo-remmina-canvas {
+	display: block;
+	background: #000000;
+	outline: none;
+	image-rendering: auto;
+}
+
+.vo-remmina-viewport.is-scaled .vo-remmina-canvas {
+	max-width: 100%;
+	max-height: 100%;
+	width: auto;
+	height: auto;
+	object-fit: contain;
+}
+
+/* Protocol Status / Error / SSH / RDP / SPICE Console */
+.vo-remmina-overlay-card {
+	position: absolute;
+	inset: 0;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	padding: 24px;
+	background: rgb(27 30 37 / 92%);
+	color: #d3dae3;
+	gap: 12px;
+	text-align: center;
+	z-index: 5;
+}
+
+.vo-remmina-overlay-box {
+	width: 100%;
+	max-width: 480px;
+	padding: 16px 18px;
+	border-radius: 4px;
+	border: 1px solid #2b2e39;
+	background: #2f343f;
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	text-align: left;
+	box-shadow: 0 8px 24px rgb(0 0 0 / 40%);
+}
+
+.vo-remmina-overlay-title {
+	font-size: 13.5px;
+	font-weight: 600;
+	color: #ffffff;
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+
+.vo-remmina-log {
+	max-height: 180px;
+	overflow: auto;
+	padding: 8px 10px;
+	border-radius: 3px;
+	border: 1px solid #232630;
+	background: #1d2027;
+	color: #b8c4d4;
+	font-family: var(--gtk-mono-font, 'Roboto Mono', 'Inconsolata', monospace);
+	font-size: 11px;
+	line-height: 1.45;
+	white-space: pre-wrap;
+	word-break: break-word;
+	user-select: text;
+}
+
+.vo-remmina-overlay-actions {
+	display: flex;
+	align-items: center;
+	justify-content: flex-end;
+	gap: 8px;
+}
+
+.vo-remmina-www-frame {
+	width: 100%;
+	height: 100%;
+	border: 0;
+	background: #ffffff;
+}
+
+/* Toast Notification (e.g., Screenshot saved) */
+.vo-remmina-toast {
+	position: absolute;
+	right: 12px;
+	bottom: 32px;
+	z-index: 50;
+	padding: 7px 12px;
+	border-radius: 3px;
+	border: 1px solid #3c7ac4;
+	background: #2f343f;
+	color: #ffffff;
+	font-size: 11.5px;
+	box-shadow: 0 4px 14px rgb(0 0 0 / 45%);
+	pointer-events: none;
+}

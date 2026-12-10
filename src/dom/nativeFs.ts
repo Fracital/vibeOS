@@ -24,6 +24,7 @@
 // wrote the moment it wrote it. A write from the vibeOS side to a path a
 // native process holds open makes the next native read load it again.
 import { blockInfo, blockRangeIoctl, openBlock, onBlockChange, type BlockLease } from './nativeBlock';
+import { diskMountManager } from '../storage/fs/diskMountManager';
 import type { FSBackend } from '@nightnetwork/dusk';
 import type { VibeKernel } from './kernel';
 import { DESKTOP_USER } from './guestVfs';
@@ -383,7 +384,9 @@ export const createNativeFs = (kernel: VibeKernel, log: (line: string) => void, 
 	};
 	const load = async (file: OpenFile): Promise<void> => {
 		if (file.unlinked || (file.loaded && !file.stale) || file.dirty) return;
+		const t0 = performance.now();
 		const bytes = await raw.readFileBytes(file.path, DESKTOP_USER);
+		diskMountManager.recordIo(file.path, { readBytes: bytes.length, durationMs: performance.now() - t0 });
 		if (file.loaded) stats.reloads++;
 		file.data = bytes.slice();
 		file.size = bytes.length;
@@ -421,7 +424,9 @@ export const createNativeFs = (kernel: VibeKernel, log: (line: string) => void, 
 		stats.flushes++;
 		file.flushing = own(path, async () => {
 			if (file.unlinked) return;
+			const t0 = performance.now();
 			await raw.writeFileBytes(path, bytes, DESKTOP_USER);
+			diskMountManager.recordIo(path, { writeBytes: bytes.length, durationMs: performance.now() - t0 });
 			// The program read the time of its last write from fstat while the
 			// bytes were still here; GLib keeps it as the etag and takes any other
 			// time at the next save for an outside change (Mousepad's "Externally
@@ -830,6 +835,7 @@ export const createNativeFs = (kernel: VibeKernel, log: (line: string) => void, 
 				const start = implicit ? handle.pos : num('pos');
 				const end = Math.min(file.size, start + Math.max(0, b));
 				const bytes = start >= file.size ? new Uint8Array(0) : file.data.slice(start, end);
+				if (bytes.length > 0) diskMountManager.recordIo(file.path, { readBytes: bytes.length });
 				if (implicit) handle.pos = start + bytes.length;
 				return pos64(bytes.length, start, bytes);
 			}
@@ -852,6 +858,7 @@ export const createNativeFs = (kernel: VibeKernel, log: (line: string) => void, 
 				ensureCapacity(file, start + bytes.length);
 				if (start > file.size) file.data.fill(0, file.size, start);
 				file.data.set(bytes, start);
+				if (bytes.length > 0) diskMountManager.recordIo(file.path, { writeBytes: bytes.length });
 				file.size = Math.max(file.size, start + bytes.length);
 				file.mtime = Date.now();
 				file.dirty = true;

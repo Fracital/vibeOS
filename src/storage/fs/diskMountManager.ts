@@ -190,6 +190,39 @@ export interface DiskVolumeStatFs {
 	capacityScope: 'origin' | 'mount' | 'shared-kernel';
 }
 
+export interface DiskIoCounters {
+	reads: number;
+	readsMerged: number;
+	sectorsRead: number;
+	readMs: number;
+	writes: number;
+	writesMerged: number;
+	sectorsWritten: number;
+	writeMs: number;
+	ioInProgress: number;
+	ioMs: number;
+	weightedIoMs: number;
+}
+
+export interface DiskProcVolume {
+	id: string;
+	device: string;
+	name: string;
+	major: number;
+	minor: number;
+	mountPoint: string;
+	fsType: string;
+	readOnly: boolean;
+	totalBytes: number;
+	freeBytes: number;
+	usedBytes: number;
+	io: DiskIoCounters;
+}
+
+export interface DiskProcSnapshot {
+	volumes: DiskProcVolume[];
+}
+
 export interface DiskSystemUsageUpdate {
 	quotaBytes?: number;
 	homeBytes?: number;
@@ -393,8 +426,11 @@ export class DiskMountManager {
 	private mtpDrives: DiskDriveInfo[] = [];
 	private readonly imageMounts = new Map<string, DiskPartitionMount>();
 	private readonly mtpHandlers = new Map<string, DiskMtpHandlers>();
+	private readonly ioByDevice = new Map<string, DiskIoCounters>();
 	private readonly listeners = new Set<(drives: DiskDriveInfo[]) => void>();
 	private loopCounter = 0;
+	private lastStorageEstimateAt = 0;
+	private storageEstimatePending = false;
 
 	constructor() {
 		gvfsManager.attachDiskManager(this);
@@ -592,6 +628,138 @@ export class DiskMountManager {
 			}
 		}
 		return best;
+	}
+
+	private ioCountersFor(deviceKey: string): DiskIoCounters {
+		let counters = this.ioByDevice.get(deviceKey);
+		if (!counters) {
+			counters = {
+				reads: 0,
+				readsMerged: 0,
+				sectorsRead: 0,
+				readMs: 0,
+				writes: 0,
+				writesMerged: 0,
+				sectorsWritten: 0,
+				writeMs: 0,
+				ioInProgress: 0,
+				ioMs: 0,
+				weightedIoMs: 0,
+			};
+			this.ioByDevice.set(deviceKey, counters);
+		}
+		return counters;
+	}
+
+	recordIo(absPath: string, opts: { readBytes?: number; writeBytes?: number; durationMs?: number }): void {
+		const readBytes = opts.readBytes ?? 0;
+		const writeBytes = opts.writeBytes ?? 0;
+		if (readBytes <= 0 && writeBytes <= 0) return;
+		const vol = this.getStatFsForPath(absPath);
+		const deviceKey = vol ? vol.device : '/dev/vda3';
+		const counters = this.ioCountersFor(deviceKey);
+		const ms = Math.max(0, Math.round(opts.durationMs ?? 0));
+		if (readBytes > 0) {
+			counters.reads += 1;
+			counters.sectorsRead += Math.max(1, Math.ceil(readBytes / 512));
+			counters.readMs += ms;
+		}
+		if (writeBytes > 0) {
+			counters.writes += 1;
+			counters.sectorsWritten += Math.max(1, Math.ceil(writeBytes / 512));
+			counters.writeMs += ms;
+		}
+		counters.ioMs += Math.max(1, ms);
+		counters.weightedIoMs += Math.max(1, ms);
+	}
+
+	private refreshStorageEstimate(): void {
+		const now = Date.now();
+		if (this.storageEstimatePending || now - this.lastStorageEstimateAt < 5000) return;
+		const storage = globalThis.navigator?.storage;
+		if (!storage || typeof storage.estimate !== 'function') return;
+		this.storageEstimatePending = true;
+		this.lastStorageEstimateAt = now;
+		storage
+			.estimate()
+			.then((est) => {
+				const update: DiskSystemUsageUpdate = {};
+				if (typeof est.quota === 'number' && est.quota > 0) {
+					update.quotaBytes = est.quota;
+				}
+				if (typeof est.usage === 'number' && est.usage > 0 && est.usage > this.systemUsage.homeBytes) {
+					update.homeBytes = est.usage;
+				}
+				if (update.quotaBytes !== undefined || update.homeBytes !== undefined) {
+					this.updateSystemUsage(update);
+				}
+			})
+			.catch(() => undefined)
+			.finally(() => {
+				this.storageEstimatePending = false;
+			});
+	}
+
+	getDiskSnapshot(): DiskProcSnapshot {
+		this.refreshStorageEstimate();
+		const volumes: DiskProcVolume[] = [];
+		let extraMinor = 17;
+		const normalizeLinuxFs = (fsType: string): string => {
+			const lower = fsType.trim().toLowerCase();
+			if (lower === 'fat' || lower === 'fat32' || lower === 'fat16' || lower === 'fat12') return 'vfat';
+			if (lower === 'ext4' || lower === 'ext3' || lower === 'ext2') return lower;
+			if (lower === 'exfat') return 'exfat';
+			if (lower === 'ntfs') return 'ntfs';
+			if (lower === 'iso 9660' || lower === 'iso9660') return 'iso9660';
+			if (lower === 'drivefs') return 'fuse.drivefs';
+			if (lower === 'mtp' || lower === 'mtpfs') return 'fuse.mtpfs';
+			return lower.replace(/\s+/g, '') || 'ext4';
+		};
+		for (const { drive, partition } of this.getMountedVolumes()) {
+			if (!partition.mountPoint) continue;
+			const mountPoint = normalizeMountPath(partition.mountPoint);
+			const totalBytes = Math.max(0, partition.sizeBytes);
+			const usedBytes = partition.usedBytes !== null ? Math.min(totalBytes, Math.max(0, partition.usedBytes)) : 0;
+			const freeBytes = partition.freeBytes !== null ? Math.max(0, partition.freeBytes) : Math.max(0, totalBytes - usedBytes);
+			let major = 254;
+			let minor = extraMinor;
+			let name = partition.id;
+			if (drive.kind === 'system') {
+				major = 254;
+				minor = Math.max(1, partition.index);
+				name = `vda${minor}`;
+			} else if (drive.kind === 'image') {
+				const devName = partition.device.replace(/^\/dev\//, '');
+				const m = /^loop(\d+)(?:p(\d+))?$/.exec(devName);
+				major = 7;
+				minor = m ? Number(m[1]) * 16 + (m[2] ? Number(m[2]) : 0) : extraMinor++;
+				name = devName || `loop${minor}`;
+			} else if (drive.kind === 'gdrive') {
+				major = 254;
+				minor = 16;
+				name = 'gdrive';
+			} else {
+				major = 254;
+				minor = extraMinor++;
+				name = `mtp${minor - 17}`;
+			}
+			const io = { ...this.ioCountersFor(partition.device) };
+			volumes.push({
+				id: `${drive.id}:${partition.id}`,
+				device: partition.device,
+				name,
+				major,
+				minor,
+				mountPoint,
+				fsType: normalizeLinuxFs(partition.fsType),
+				readOnly: Boolean(partition.readOnly),
+				totalBytes,
+				freeBytes,
+				usedBytes,
+				io,
+			});
+		}
+		return { volumes };
 	}
 
 	updateSystemUsage(update: DiskSystemUsageUpdate): void {

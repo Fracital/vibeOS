@@ -1,4 +1,5 @@
 import { guestNetworkSnapshot } from './guestNetworkCounters';
+import { diskMountManager, type DiskProcSnapshot } from '../storage/fs/diskMountManager';
 import { shellExitStatus } from './waitStatus';
 import { nativeKernelFeaturesWanted } from './nativeKernelFeatures';
 import { jsOnlyProgramsSelected } from '../vgtk/platform/nativeDefaults';
@@ -159,6 +160,7 @@ interface NativeAppTree {
 export interface VibeosNativeHost {
 	bindBlockLease(pid:number,device:BlockDevice):()=>Promise<void>;
 	blockSnapshot: typeof blockSnapshot;
+	diskSnapshot: () => DiskProcSnapshot;
 	networkSnapshot: typeof guestNetworkSnapshot;
 	systemBusContext():ReturnType<typeof sessionSystemBusContext>;
 	attachSession(options: { log: (line: string) => void; skel: NativeSkel; home: string; timezone?: { name: string; bytes: Uint8Array } }): Promise<NativeFsServer>;
@@ -1077,6 +1079,7 @@ export const installNativeHost = (): void => {
 	installed = true;
 	const host: VibeosNativeHost = {
 		blockSnapshot,
+		diskSnapshot: () => diskMountManager.getDiskSnapshot(),
 		networkSnapshot:guestNetworkSnapshot,
 		systemBusContext:()=>nativeKernelFeaturesWanted()&&files?sessionSystemBusContext(()=>files?.drain?.()??Promise.resolve()):undefined,
 		bindBlockLease:(pid,device)=>{const release=bindBlockLease(pid,device);return async()=>{await files?.drain?.();release();};},

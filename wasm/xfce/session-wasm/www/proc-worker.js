@@ -534,6 +534,23 @@ self.onmessage = (e)=>{
 			if(rootfs)populatePackedRoot(m.FS, rootfs, (path, err)=>{
 				kernelPost({ type: 'output', fd: 2, text: `vibeos-proc: cannot link ${path}: ${err}` });
 			});
+			// Answer statvfs () for mounted volumes tracked by diskMountManager
+			// (such as /, /boot/efi, /mnt/gdrive, and attached disk images) even
+			// when the mountpoint lives on MEMFS or is not a VKFILES mount.
+			if(typeof m.FS.statfs === 'function') {
+				const origStatfs = m.FS.statfs.bind(m.FS);
+				m.FS.statfs = (path)=>{
+					try {
+						const norm = String(path || '/').replace(/\/+/g, '/').replace(/(.+)\/$/, '$1') || '/';
+						const raw = m.FS.readFile('/sys/dev/block/statfs', { encoding: 'utf8' });
+						const map = JSON.parse(raw);
+						if(map && Object.prototype.hasOwnProperty.call(map, norm))return map[norm];
+					} catch {
+						// fall back to Emscripten / VKFILES statfs
+					}
+					return origStatfs(path);
+				};
+			}
 			// the shared file system is mounted when the runtime is up
 			// (vibeos-kfd.js); a working directory in it is entered then
 			if(cwd && underKfs(cwd)) {

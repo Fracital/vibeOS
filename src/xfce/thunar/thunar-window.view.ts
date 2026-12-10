@@ -74,7 +74,7 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 	// item-only empty GtkCellRendererText xpad=6, then icon and name.
 	const col=new GtkTreeViewColumn({expand:true,spacing:2});
 	const shortcutIcon:TreeCellRenderer={kind:'pixbuf',iconColumn:1,visibleColumn:3,sensitiveColumn:5,size:24,xpad:0,ypad:0};
-	const shortcutEject:TreeCellRenderer={kind:'pixbuf',iconColumn:6,visibleColumn:7,size:16,xpad:2,ypad:0,activatable:true};
+	const shortcutEject:TreeCellRenderer={kind:'pixbuf',iconColumn:6,visibleColumn:7,size:16,xpad:2,ypad:0,activatable:true,symbolic:true};
 	col.packEnd({kind:'text',textColumn:0,visibleColumn:4,weight:700,xpad:6,ypad:4,ellipsize:'end'},false);
 	col.packEnd(shortcutEject,false);
 	col.packStart({kind:'text',text:'',visibleColumn:3,xpad:6},false);

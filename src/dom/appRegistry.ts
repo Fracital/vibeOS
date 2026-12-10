@@ -94,6 +94,10 @@ const xfceIcons: Readonly<Record<string, string>> = {
 	'preferences-desktop-screensaver': 'apps/16/preferences-desktop-screensaver.png',
 	'gnome-disks': 'devices/16/drive-harddisk.png',
 	'org.gnome.DiskUtility': 'devices/16/drive-harddisk.png',
+	ristretto: 'apps/16/xviewer.png',
+	'org.xfce.ristretto': 'apps/16/xviewer.png',
+	remmina: 'apps/16/preferences-desktop-remote-desktop.png',
+	'org.remmina.Remmina': 'apps/16/preferences-desktop-remote-desktop.png',
 };
 for (const [name, path] of Object.entries(xfceIcons)) iconPaths.set(name, path);
 // icons a module resolved itself (the native session's own theme files),
