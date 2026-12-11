@@ -1,0 +1,16 @@
+[package]
+name = "vibe-box"
+version = "0.1.0"
+description = "vibeBox: the vibebox command that runs vibeDOS machines on the Rust engine (vibe-dev, vibe-cpu), or on the TypeScript engine with --legacy for comparison"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "vibebox"
+path = "src/main.rs"
+
+[dependencies]
+vibe-dev = { path = "../vibe-dev" }
+brotli-decompressor = "5"
+png = "0.17"

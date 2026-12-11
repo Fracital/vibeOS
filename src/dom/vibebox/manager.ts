@@ -54,6 +54,7 @@ import { powerOffVmRuntime, saveVmStateAndClose, sendVmAcpiShutdown } from './ru
 import { runningSessions } from './session';
 import { openVmSettings } from './settings';
 import { openNewVmWizard, vbIconEl, vbIconHtml, vbIconUrl, vbOsIconFile, vbStateIconFile } from './wizard';
+import { renderNativeEditionPane, VIBEBOX_EDITION_LABELS, type VibeBoxEdition } from './nativeEdition';
 import {
 	VBOX_WINDOW_ICON,
 	ChildDialogTracker,
@@ -240,6 +241,8 @@ function vmHasReadySnapshot(vm: VmConfig): boolean {
 export interface VibeBoxManagerOptions {
 	selectVmId?: string;
 	autoStartVmId?: string;
+	// which engine the manager opens on; every existing preset and saved state is legacy
+	edition?: VibeBoxEdition;
 	startVm: (api: DesktopAPI, vmId: string, opts?: StartVmOptions) => void;
 	showVm: (vmId: string) => boolean;
 }
@@ -545,9 +548,12 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 		options?.startVm(api, vmId, opts);
 	};
 
+	let edition: VibeBoxEdition = options?.edition ?? 'legacy';
+	const editionTitle = (): string => `${VIBEBOX_EDITION_LABELS[edition]} Manager`;
+
 	const win = api.openWindow({
 		appId: 'emulator',
-		title: 'vibeBox Manager',
+		title: editionTitle(),
 		icon: 'apps/24/bash.png',
 		width: 760,
 		height: 500,
@@ -2872,6 +2878,10 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 			};
 
 			const updateStatusBar = (): void => {
+				if (edition === 'native') {
+					statusBar.showMessage('vibeBox | Rust engine: browser build coming soon');
+					return;
+				}
 				const totalVms = vibeBoxStore.getVms().length;
 				const runningCount = runningSessions.size;
 				const vm = selectedVm();
@@ -2906,11 +2916,54 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 
 			mainWin.setMenuBar(menubar.element);
 			mainWin.setToolBar(toolbar);
-			mainWin.setCentralWidget(splitter);
+
+			// the two engines share one window: vibeBox (Rust engine) and vibeBox (Legacy), which
+			// keeps every preset, saved state and setting the TypeScript vibeDOS engine runs today
+			const editionHost = document.createElement('div');
+			editionHost.className = 'vibebox-edition-host';
+			const editionTabs = document.createElement('div');
+			editionTabs.className = 'vibebox-mode-tabs vibebox-edition-tabs';
+			const editionBody = document.createElement('div');
+			editionBody.className = 'vibebox-edition-body';
+			const nativeHost = document.createElement('div');
+			nativeHost.className = 'vibebox-right-pane';
+			editionHost.append(editionTabs, editionBody);
+			const renderEdition = (): void => {
+				editionTabs.replaceChildren();
+				(['native', 'legacy'] as const).forEach((e) => {
+					const btn = document.createElement('button');
+					btn.type = 'button';
+					btn.className = 'vibebox-mode-tab';
+					if (edition === e) btn.classList.add('vqt-selected');
+					btn.append(vbIconEl('VirtualBox_16px.png', 14), document.createTextNode(VIBEBOX_EDITION_LABELS[e]));
+					btn.addEventListener('click', () => {
+						if (edition === e) return;
+						edition = e;
+						renderEdition();
+					});
+					editionTabs.appendChild(btn);
+				});
+				toolbar.element.style.display = edition === 'legacy' ? '' : 'none';
+				w.setTitle(editionTitle());
+				if (edition === 'legacy') {
+					editionBody.replaceChildren(splitter.element);
+					updateStatusBar();
+					return;
+				}
+				renderNativeEditionPane(nativeHost, () => {
+					edition = 'legacy';
+					renderEdition();
+				});
+				editionBody.replaceChildren(nativeHost);
+				statusBar.showMessage('vibeBox | Rust engine: browser build coming soon');
+			};
+
+			mainWin.setCentralWidget(editionHost);
 			mainWin.setStatusBar(statusBar);
 
 			w.content.replaceChildren(mainWin.element);
 			renderAll();
+			renderEdition();
 
 			const unsubscribe = vibeBoxStore.subscribe(() => {
 				renderAll();

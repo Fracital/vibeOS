@@ -2423,3 +2423,56 @@
 .vb-os-boot-splash-win30 {
 	background: #000055;
 }
+
+/* vibeBox and vibeBox (Legacy) share the manager window; the edition tabs sit above the body */
+.vibebox-edition-host {
+	flex: 1 1 auto;
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+	min-height: 0;
+	overflow: hidden;
+}
+
+.vibebox-edition-tabs {
+	padding: 4px 6px;
+	border-bottom: 1px solid var(--gtk-borders, #b8b8b8);
+	background: var(--gtk-bg, #efefef);
+}
+
+.vibebox-edition-body {
+	flex: 1 1 auto;
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+	min-height: 0;
+	overflow: hidden;
+}
+
+.vibebox-native-pane {
+	gap: 10px;
+}
+
+.vibebox-native-pane > .vibebox-mode-tab {
+	align-self: flex-start;
+}
+
+.vibebox-native-cli {
+	margin: 0;
+	padding: 8px;
+	border: 1px solid var(--gtk-borders, #b8b8b8);
+	background: var(--gtk-base, #ffffff);
+	font-family: 'Roboto Mono', 'Inconsolata', monospace;
+	font-size: 11px;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
+.vibebox-native-pane > .vibebox-table-card {
+	flex-shrink: 0;
+	max-height: none;
+}
+
+.vibebox-native-pane .vqt-table td {
+	white-space: normal;
+}

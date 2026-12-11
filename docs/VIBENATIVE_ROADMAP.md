@@ -171,6 +171,37 @@ vibebox list                              # list available VMs
 vibebox snapshot save winxp running.vds   # save state
 ```
 
+### vibeBox and vibeBox (Legacy)
+
+Since 2026-12-11 there are two vibeBox editions:
+
+| | vibeBox | vibeBox (Legacy) |
+|---|---|---|
+| Engine | Rust: vibe-cpu, vibe-dev, vibe-jit | TypeScript and wasm vibeDOS (src/dos/) |
+| Presets, saved states, settings | none of its own yet | every existing preset, VDS1 state and VM setting |
+| In the browser | "Coming soon" until the wasm32 build of vibe-dev and vibe-cpu ships | runs everything that works today |
+| On Linux | `vibebox` (rust/crates/vibe-box) | `vibebox run --legacy` (node runs src/dos/vibeDos.ts) |
+
+- Menu: the System category lists both. "vibeBox" (app id `vibebox`) opens the manager on the
+  vibeBox edition through `launchVibeBox` in src/dom/emulator.ts. "vibeBox (Legacy)" keeps the old
+  app id `emulator` and `DesktopAPI.openEmulator`, so desktop shortcuts, `openEmulator('windows95')`
+  and every other caller still land on the legacy engine.
+- Manager: src/dom/vibebox/manager.ts takes `edition: 'native' | 'legacy'` (default `legacy`) and
+  shows both editions as tabs above the VM list. The vibeBox tab (src/dom/vibebox/nativeEdition.ts)
+  lists what the Rust crates do and the CLI commands. `VIBEBOX_NATIVE_WASM_READY` in that file
+  turns the "Coming soon" state off once the wasm32 runner exists; that change also wires the tab
+  to start machines.
+- CLI: `vibebox list` prints the presets in public/vibedos-states with their disk images.
+  `vibebox run <preset|snapshot>` takes the steps `--disk N=img`, `--run N`, `--ms N`,
+  `--type TEXT` and `--png PATH`, in order. `--legacy` passes the same snapshot and steps to
+  rust/crates/vibe-box/legacy/run.mjs, which runs them on the TypeScript engine, so one command
+  line compares both engines.
+
+Measured on devbox (load average 6.7), `vibebox run msdos --run 2000000 --type 'dir\r' --run 20000000`:
+the Rust interpreter restores in 0.9 ms and runs 18.2 MIPS; with `--legacy` the TypeScript engine
+restores in 70.8 ms and runs 14.5 MIPS. Both reach the `A>` prompt after the directory listing.
+The Cranelift JIT (vibe-jit) is not in this path yet.
+
 ## Phases
 
 | Phase | Work | Gate |
