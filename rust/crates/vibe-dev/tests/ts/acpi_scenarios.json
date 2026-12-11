@@ -1,0 +1,1002 @@
+[
+{
+"name": "acpipm_registers",
+"device": "acpipm",
+"ops": [
+{
+"op": "state"
+},
+{
+"op": "in",
+"port": 178,
+"size": 1
+},
+{
+"op": "in",
+"port": 178,
+"size": 2
+},
+{
+"op": "in",
+"port": 178,
+"size": 4
+},
+{
+"op": "in",
+"port": 1536,
+"size": 1
+},
+{
+"op": "in",
+"port": 1536,
+"size": 2
+},
+{
+"op": "in",
+"port": 1536,
+"size": 4
+},
+{
+"op": "in",
+"port": 1537,
+"size": 1
+},
+{
+"op": "in",
+"port": 1537,
+"size": 2
+},
+{
+"op": "in",
+"port": 1537,
+"size": 4
+},
+{
+"op": "in",
+"port": 1538,
+"size": 1
+},
+{
+"op": "in",
+"port": 1538,
+"size": 2
+},
+{
+"op": "in",
+"port": 1538,
+"size": 4
+},
+{
+"op": "in",
+"port": 1539,
+"size": 1
+},
+{
+"op": "in",
+"port": 1539,
+"size": 2
+},
+{
+"op": "in",
+"port": 1539,
+"size": 4
+},
+{
+"op": "in",
+"port": 1540,
+"size": 1
+},
+{
+"op": "in",
+"port": 1540,
+"size": 2
+},
+{
+"op": "in",
+"port": 1540,
+"size": 4
+},
+{
+"op": "in",
+"port": 1541,
+"size": 1
+},
+{
+"op": "in",
+"port": 1541,
+"size": 2
+},
+{
+"op": "in",
+"port": 1541,
+"size": 4
+},
+{
+"op": "in",
+"port": 1542,
+"size": 1
+},
+{
+"op": "in",
+"port": 1542,
+"size": 2
+},
+{
+"op": "in",
+"port": 1542,
+"size": 4
+},
+{
+"op": "in",
+"port": 1543,
+"size": 1
+},
+{
+"op": "in",
+"port": 1543,
+"size": 2
+},
+{
+"op": "in",
+"port": 1543,
+"size": 4
+},
+{
+"op": "in",
+"port": 1544,
+"size": 1
+},
+{
+"op": "in",
+"port": 1544,
+"size": 2
+},
+{
+"op": "in",
+"port": 1544,
+"size": 4
+},
+{
+"op": "in",
+"port": 1545,
+"size": 1
+},
+{
+"op": "in",
+"port": 1545,
+"size": 2
+},
+{
+"op": "in",
+"port": 1545,
+"size": 4
+},
+{
+"op": "in",
+"port": 1546,
+"size": 1
+},
+{
+"op": "in",
+"port": 1546,
+"size": 2
+},
+{
+"op": "in",
+"port": 1546,
+"size": 4
+},
+{
+"op": "in",
+"port": 1547,
+"size": 1
+},
+{
+"op": "in",
+"port": 1547,
+"size": 2
+},
+{
+"op": "in",
+"port": 1547,
+"size": 4
+},
+{
+"op": "in",
+"port": 3321,
+"size": 1
+},
+{
+"op": "in",
+"port": 3321,
+"size": 2
+},
+{
+"op": "in",
+"port": 3321,
+"size": 4
+},
+{
+"op": "out",
+"port": 178,
+"size": 1,
+"value": 241
+},
+{
+"op": "in",
+"port": 1540,
+"size": 2
+},
+{
+"op": "out",
+"port": 178,
+"size": 1,
+"value": 240
+},
+{
+"op": "in",
+"port": 1540,
+"size": 2
+},
+{
+"op": "out",
+"port": 178,
+"size": 1,
+"value": 51
+},
+{
+"op": "in",
+"port": 178,
+"size": 1
+},
+{
+"op": "out",
+"port": 1538,
+"size": 2,
+"value": 257
+},
+{
+"op": "in",
+"port": 1536,
+"size": 4
+},
+{
+"op": "call",
+"fn": "pm1event",
+"bit": 256
+},
+{
+"op": "in",
+"port": 1536,
+"size": 2
+},
+{
+"op": "out",
+"port": 178,
+"size": 1,
+"value": 241
+},
+{
+"op": "call",
+"fn": "pm1event",
+"bit": 32768
+},
+{
+"op": "call",
+"fn": "pm1event",
+"bit": 256
+},
+{
+"op": "in",
+"port": 1536,
+"size": 2
+},
+{
+"op": "out",
+"port": 1537,
+"size": 1,
+"value": 1
+},
+{
+"op": "in",
+"port": 1536,
+"size": 2
+},
+{
+"op": "out",
+"port": 1536,
+"size": 2,
+"value": 65535
+},
+{
+"op": "call",
+"fn": "pm1event",
+"bit": 65537
+},
+{
+"op": "in",
+"port": 1536,
+"size": 4
+},
+{
+"op": "out",
+"port": 1536,
+"size": 4,
+"value": 131071
+},
+{
+"op": "in",
+"port": 1536,
+"size": 4
+},
+{
+"op": "out",
+"port": 1539,
+"size": 1,
+"value": 128
+},
+{
+"op": "in",
+"port": 1538,
+"size": 2
+},
+{
+"op": "state"
+},
+{
+"op": "out",
+"port": 1540,
+"size": 2,
+"value": 8193
+},
+{
+"op": "in",
+"port": 1540,
+"size": 2
+},
+{
+"op": "call",
+"fn": "drain"
+},
+{
+"op": "out",
+"port": 1540,
+"size": 2,
+"value": 9217
+},
+{
+"op": "in",
+"port": 1540,
+"size": 2
+},
+{
+"op": "call",
+"fn": "drain"
+},
+{
+"op": "out",
+"port": 1540,
+"size": 2,
+"value": 10241
+},
+{
+"op": "in",
+"port": 1540,
+"size": 2
+},
+{
+"op": "call",
+"fn": "drain"
+},
+{
+"op": "out",
+"port": 1540,
+"size": 2,
+"value": 11265
+},
+{
+"op": "in",
+"port": 1540,
+"size": 2
+},
+{
+"op": "call",
+"fn": "drain"
+},
+{
+"op": "out",
+"port": 1540,
+"size": 2,
+"value": 12289
+},
+{
+"op": "in",
+"port": 1540,
+"size": 2
+},
+{
+"op": "call",
+"fn": "drain"
+},
+{
+"op": "out",
+"port": 1540,
+"size": 2,
+"value": 13313
+},
+{
+"op": "in",
+"port": 1540,
+"size": 2
+},
+{
+"op": "call",
+"fn": "drain"
+},
+{
+"op": "out",
+"port": 1540,
+"size": 2,
+"value": 14337
+},
+{
+"op": "in",
+"port": 1540,
+"size": 2
+},
+{
+"op": "call",
+"fn": "drain"
+},
+{
+"op": "out",
+"port": 1540,
+"size": 2,
+"value": 15361
+},
+{
+"op": "in",
+"port": 1540,
+"size": 2
+},
+{
+"op": "call",
+"fn": "drain"
+},
+{
+"op": "out",
+"port": 1541,
+"size": 1,
+"value": 60
+},
+{
+"op": "call",
+"fn": "drain"
+},
+{
+"op": "out",
+"port": 1541,
+"size": 1,
+"value": 28
+},
+{
+"op": "call",
+"fn": "drain"
+},
+{
+"op": "out",
+"port": 1540,
+"size": 4,
+"value": 61441
+},
+{
+"op": "call",
+"fn": "drain"
+},
+{
+"op": "out",
+"port": 1542,
+"size": 2,
+"value": 65535
+},
+{
+"op": "in",
+"port": 1540,
+"size": 4
+},
+{
+"op": "out",
+"port": 3321,
+"size": 1,
+"value": 6
+},
+{
+"op": "call",
+"fn": "drain"
+},
+{
+"op": "out",
+"port": 3321,
+"size": 1,
+"value": 14
+},
+{
+"op": "call",
+"fn": "drain"
+},
+{
+"op": "out",
+"port": 3321,
+"size": 1,
+"value": 2
+},
+{
+"op": "call",
+"fn": "drain"
+},
+{
+"op": "out",
+"port": 3321,
+"size": 1,
+"value": 4
+},
+{
+"op": "call",
+"fn": "drain"
+},
+{
+"op": "out",
+"port": 3321,
+"size": 1,
+"value": 255
+},
+{
+"op": "call",
+"fn": "drain"
+},
+{
+"op": "out",
+"port": 3320,
+"size": 2,
+"value": 6
+},
+{
+"op": "call",
+"fn": "drain"
+},
+{
+"op": "state"
+}
+]
+},
+{
+"name": "acpipm_timer",
+"device": "acpipm",
+"clock0": 500,
+"ops": [
+{
+"op": "call",
+"fn": "clock",
+"ns": 1000
+},
+{
+"op": "in",
+"port": 1544,
+"size": 4
+},
+{
+"op": "call",
+"fn": "clock",
+"ns": 1000000
+},
+{
+"op": "in",
+"port": 1544,
+"size": 4
+},
+{
+"op": "in",
+"port": 1544,
+"size": 2
+},
+{
+"op": "in",
+"port": 1546,
+"size": 2
+},
+{
+"op": "in",
+"port": 1545,
+"size": 1
+},
+{
+"op": "call",
+"fn": "advance",
+"ns": 12345.5
+},
+{
+"op": "call",
+"fn": "timer"
+},
+{
+"op": "state"
+},
+{
+"op": "out",
+"port": 178,
+"size": 1,
+"value": 241
+},
+{
+"op": "out",
+"port": 1538,
+"size": 2,
+"value": 1
+},
+{
+"op": "call",
+"fn": "clock",
+"ns": 599932015441
+},
+{
+"op": "call",
+"fn": "timer"
+},
+{
+"op": "call",
+"fn": "clock",
+"ns": 599932016941
+},
+{
+"op": "in",
+"port": 1544,
+"size": 4
+},
+{
+"op": "in",
+"port": 1536,
+"size": 2
+},
+{
+"op": "call",
+"fn": "clock",
+"ns": 1199864036882
+},
+{
+"op": "in",
+"port": 1544,
+"size": 4
+},
+{
+"op": "in",
+"port": 1536,
+"size": 2
+},
+{
+"op": "out",
+"port": 1536,
+"size": 1,
+"value": 1
+},
+{
+"op": "call",
+"fn": "advance",
+"ns": 599932015941
+},
+{
+"op": "call",
+"fn": "timer"
+},
+{
+"op": "in",
+"port": 1536,
+"size": 2
+},
+{
+"op": "call",
+"fn": "advance",
+"ns": -5
+},
+{
+"op": "call",
+"fn": "advance",
+"ns": 0
+},
+{
+"op": "state"
+},
+{
+"op": "call",
+"fn": "import",
+"state": {
+"smiCmd": 497,
+"pm1Sts": 98305,
+"pm1En": 1,
+"pm1Cnt": 9217,
+"manualNs": 777.25,
+"lastPmTmr": 2147483648
+}
+},
+{
+"op": "state"
+},
+{
+"op": "call",
+"fn": "clock",
+"ns": 1199864040882
+},
+{
+"op": "call",
+"fn": "timer"
+},
+{
+"op": "in",
+"port": 1536,
+"size": 2
+},
+{
+"op": "call",
+"fn": "import",
+"state": {
+"manualNs": -1
+}
+},
+{
+"op": "state"
+},
+{
+"op": "call",
+"fn": "import",
+"state": null
+},
+{
+"op": "state"
+},
+{
+"op": "call",
+"fn": "reset"
+},
+{
+"op": "call",
+"fn": "timer"
+},
+{
+"op": "state"
+}
+]
+},
+{
+"name": "acpi_tables",
+"device": "acpipm",
+"ops": [
+{
+"op": "call",
+"fn": "checksum",
+"bytes": [
+1,
+2,
+3,
+250
+]
+},
+{
+"op": "call",
+"fn": "checksum",
+"bytes": []
+},
+{
+"op": "call",
+"fn": "eisa",
+"id": "PNP0A03"
+},
+{
+"op": "call",
+"fn": "eisa",
+"id": "PNP0103"
+},
+{
+"op": "call",
+"fn": "eisa",
+"id": "QEMU0001"
+},
+{
+"op": "call",
+"fn": "eisa",
+"id": "ABC12G4"
+},
+{
+"op": "call",
+"fn": "eisa",
+"id": "xyzFFFF"
+},
+{
+"op": "call",
+"fn": "dsdtAml"
+},
+{
+"op": "call",
+"fn": "dsdtAml",
+"hpetAddr": 4275048448
+},
+{
+"op": "call",
+"fn": "build",
+"options": {
+"acpiBase": 16711680,
+"rsdpAddr": 983296,
+"cpuCount": 1
+},
+"full": [
+"rsdp",
+"madt",
+"fadt",
+"hpet",
+"rsdt",
+"xsdt",
+"facs",
+"dsdt"
+]
+},
+{
+"op": "call",
+"fn": "build",
+"options": {
+"acpiBase": 16711680,
+"rsdpAddr": 983296,
+"cpuCount": 2
+},
+"full": [
+"rsdp",
+"madt",
+"fadt",
+"hpet",
+"rsdt",
+"xsdt",
+"facs"
+]
+},
+{
+"op": "call",
+"fn": "build",
+"options": {
+"acpiBase": 33488896,
+"rsdpAddr": 983296,
+"cpuCount": 8
+},
+"full": [
+"rsdp",
+"madt",
+"fadt",
+"hpet",
+"rsdt",
+"xsdt",
+"facs"
+]
+},
+{
+"op": "call",
+"fn": "build",
+"options": {
+"acpiBase": 74565,
+"rsdpAddr": 983296,
+"cpuCount": 32
+},
+"full": [
+"rsdp",
+"madt",
+"fadt",
+"hpet",
+"rsdt",
+"xsdt",
+"facs"
+]
+},
+{
+"op": "call",
+"fn": "build",
+"options": {
+"acpiBase": 2147418112,
+"rsdpAddr": 983296,
+"cpuCount": 64
+},
+"full": [
+"rsdp",
+"madt",
+"fadt",
+"hpet",
+"rsdt",
+"xsdt",
+"facs"
+]
+},
+{
+"op": "call",
+"fn": "build",
+"options": {
+"acpiBase": 256,
+"rsdpAddr": 983296,
+"cpuCount": 100
+},
+"full": [
+"rsdp",
+"madt",
+"fadt",
+"hpet",
+"rsdt",
+"xsdt",
+"facs"
+]
+},
+{
+"op": "call",
+"fn": "build",
+"options": {
+"acpiBase": 8192,
+"rsdpAddr": 983296,
+"cpuCount": 0
+},
+"full": [
+"rsdp",
+"madt",
+"fadt",
+"hpet",
+"rsdt",
+"xsdt",
+"facs"
+]
+},
+{
+"op": "call",
+"fn": "build",
+"options": {
+"acpiBase": 16368,
+"rsdpAddr": 983296,
+"cpuCount": 3.9,
+"ioApicId": 0
+},
+"full": [
+"rsdp",
+"madt",
+"fadt",
+"hpet",
+"rsdt",
+"xsdt",
+"facs"
+]
+},
+{
+"op": "call",
+"fn": "build",
+"options": {
+"acpiBase": 917568,
+"rsdpAddr": 983296,
+"cpuCount": 4,
+"hpetAddr": 4275568640,
+"lapicAddr": 4276097024,
+"ioApicAddr": 4273999872
+},
+"full": [
+"rsdp",
+"madt",
+"fadt",
+"hpet",
+"rsdt",
+"xsdt",
+"facs",
+"dsdt"
+]
+},
+{
+"op": "call",
+"fn": "build",
+"options": {
+"acpiBase": 65536,
+"rsdpAddr": 917504
+},
+"full": [
+"madt"
+]
+}
+]
+}
+]

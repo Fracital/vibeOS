@@ -1,0 +1,543 @@
+//! Hyper-V TLFS enlightenments: HyperVEnlightenments from src/dos/hyperv.ts (the 0x4000_00xx
+//! CPUID leaves and synthetic MSRs) and, from src/dos/hypervisorWasm.ts, the reference TSC
+//! page, the APIC assist page and the HLT idle warper.
+//!
+//! The TS takes clocks and APIC hooks as callbacks; here they are plain arguments or a
+//! queue the machine drains:
+//!
+//! - performance.now() (boot time, TIME_REF_COUNT): `HyperV::new(.., boot_ms)` and the
+//!   `now_ms` argument of `read_msr`.
+//! - onApicTprRead(): the `apic_tpr` argument of `read_msr` (vibeDos passes the BSP local
+//!   APIC's TPR register, read32(0x080)).
+//! - onApicEoi(), onApicIcrWrite(lo, hi), onApicTprWrite(v): `HyperV::apic_ops`. vibeDos
+//!   turns them into local APIC writes: EOI is write32(0x0B0, 0), ICR is write32(0x310, hi)
+//!   then write32(0x300, lo), TPR is write32(0x080, v).
+
+use serde_json::{Value, json};
+
+use crate::device::Device;
+
+pub const HV_CPUID_VENDOR_AND_MAX_FUNCTIONS: u32 = 0x4000_0000;
+pub const HV_CPUID_INTERFACE: u32 = 0x4000_0001;
+pub const HV_CPUID_VERSION: u32 = 0x4000_0002;
+pub const HV_CPUID_FEATURES: u32 = 0x4000_0003;
+pub const HV_CPUID_ENLIGHTMENT_INFO: u32 = 0x4000_0004;
+pub const HV_CPUID_IMPLEMENT_LIMITS: u32 = 0x4000_0005;
+
+pub const HV_VENDOR_EBX: u32 = 0x7263_694D;
+pub const HV_VENDOR_ECX: u32 = 0x666F_736F;
+pub const HV_VENDOR_EDX: u32 = 0x7648_2074;
+pub const HV_INTERFACE_EAX: u32 = 0x3123_7648;
+pub const HV_VERSION_BUILD: u32 = 2600;
+pub const HV_VERSION_MAJOR_MINOR: u32 = 0x000A_0000;
+
+const HV_PRIV_ALL: u32 = 1 | (1 << 1) | (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5) | (1 << 6) | (1 << 9);
+const HV_MISC_GUEST_IDLE: u32 = 1 << 5;
+const HV_MISC_DIRECT_SYNTHETIC_TIMERS: u32 = 1 << 19;
+const HV_MISC_GPUP_PARAVIRT: u32 = 1 << 24;
+const HV_REC_APIC_ACCESS_MSRS: u32 = 1 << 3;
+const HV_REC_RELAXED_TIMING: u32 = 1 << 5;
+const HV_REC_SPINLOCK_RETRIES: u32 = 0xFFF;
+
+pub const HV_X64_MSR_GUEST_OS_ID: u32 = 0x4000_0000;
+pub const HV_X64_MSR_HYPERCALL: u32 = 0x4000_0001;
+pub const HV_X64_MSR_VP_INDEX: u32 = 0x4000_0002;
+pub const HV_X64_MSR_TIME_REF_COUNT: u32 = 0x4000_0020;
+pub const HV_X64_MSR_REFERENCE_TSC: u32 = 0x4000_0021;
+pub const HV_X64_MSR_EOI: u32 = 0x4000_0070;
+pub const HV_X64_MSR_ICR: u32 = 0x4000_0071;
+pub const HV_X64_MSR_TPR: u32 = 0x4000_0072;
+pub const HV_X64_MSR_APIC_ASSIST_PAGE: u32 = 0x4000_0073;
+
+pub const HV_PAGE_SIZE: usize = 4096;
+const HV_APIC_ASSIST_NO_EOI_BIT: u32 = 1;
+
+/// A JS bigint as dev_trace.mjs normalizes it: a number while it is a safe integer,
+/// else its decimal string. Shared by the state dumps of these classes.
+pub fn jbig(v: i128) -> Value {
+	const SAFE: i128 = (1 << 53) - 1;
+	if (-SAFE..=SAFE).contains(&v) { json!(v as i64) } else { json!(v.to_string()) }
+}
+
+/// APIC accesses the TS made through its callbacks, in order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HvApicOp {
+	Eoi,
+	IcrWrite(u32, u32),
+	TprWrite(u32),
+}
+
+#[derive(Clone, Debug)]
+pub struct HyperV {
+	pub max_vcpus: u32,
+	pub max_logical_processors: u32,
+	pub gpu_paravirt: bool,
+	pub guest_os_id_lo: u32,
+	pub guest_os_id_hi: u32,
+	pub hypercall_lo: u32,
+	pub hypercall_hi: u32,
+	pub icr_lo: u32,
+	pub icr_hi: u32,
+	pub tpr: u32,
+	pub eoi_count: u32,
+	pub boot_time_ms: f64,
+	pub last_time_ref_ticks: u64,
+	/// Whether the APIC callbacks are wired (all three are in vibeDos); without them EOI,
+	/// ICR and TPR writes only update the local copies, as in the TS.
+	pub apic_hooks: bool,
+	pub apic_ops: Vec<HvApicOp>,
+}
+
+impl HyperV {
+	/// `max_vcpus`/`max_lp` are the TS options (defaults 8 and max_vcpus); `boot_ms` is the
+	/// clock reading the TS takes in its constructor.
+	pub fn new(max_vcpus: Option<f64>, max_lp: Option<f64>, gpu_paravirt: bool, boot_ms: f64) -> HyperV {
+		let mv = max_vcpus.unwrap_or(8.0).floor().max(1.0) as u32;
+		let ml = (max_lp.unwrap_or(mv as f64).floor()).max(mv as f64) as u32;
+		HyperV {
+			max_vcpus: mv,
+			max_logical_processors: ml,
+			gpu_paravirt,
+			guest_os_id_lo: 0,
+			guest_os_id_hi: 0,
+			hypercall_lo: 0,
+			hypercall_hi: 0,
+			icr_lo: 0,
+			icr_hi: 0,
+			tpr: 0,
+			eoi_count: 0,
+			boot_time_ms: boot_ms,
+			last_time_ref_ticks: 0,
+			apic_hooks: true,
+			apic_ops: Vec::new(),
+		}
+	}
+
+	pub fn reset(&mut self) {
+		self.guest_os_id_lo = 0;
+		self.guest_os_id_hi = 0;
+		self.hypercall_lo = 0;
+		self.hypercall_hi = 0;
+		self.icr_lo = 0;
+		self.icr_hi = 0;
+		self.tpr = 0;
+		self.eoi_count = 0;
+		self.last_time_ref_ticks = 0;
+	}
+
+	/// EAX, EBX, ECX, EDX of a hypervisor leaf, or None outside 0x4000_0000..=0x4000_0005.
+	pub fn cpuid(&self, leaf: u32) -> Option<[u32; 4]> {
+		Some(match leaf {
+			HV_CPUID_VENDOR_AND_MAX_FUNCTIONS => [HV_CPUID_IMPLEMENT_LIMITS, HV_VENDOR_EBX, HV_VENDOR_ECX, HV_VENDOR_EDX],
+			HV_CPUID_INTERFACE => [HV_INTERFACE_EAX, 0, 0, 0],
+			HV_CPUID_VERSION => [HV_VERSION_BUILD, HV_VERSION_MAJOR_MINOR, 0, 0],
+			HV_CPUID_FEATURES => {
+				let edx = HV_MISC_GUEST_IDLE | HV_MISC_DIRECT_SYNTHETIC_TIMERS | if self.gpu_paravirt { HV_MISC_GPUP_PARAVIRT } else { 0 };
+				[HV_PRIV_ALL, 0, 0, edx]
+			}
+			HV_CPUID_ENLIGHTMENT_INFO => [HV_REC_APIC_ACCESS_MSRS | HV_REC_RELAXED_TIMING, HV_REC_SPINLOCK_RETRIES, 0, 0],
+			HV_CPUID_IMPLEMENT_LIMITS => [self.max_vcpus, self.max_logical_processors, 0, 0],
+			_ => return None,
+		})
+	}
+
+	/// The partition reference counter in 100 ns ticks, never going backwards.
+	pub fn read_time_ref_count(&mut self, now_ms: f64, cycles: u32) -> (u32, u32) {
+		let elapsed = (now_ms - self.boot_time_ms).max(0.0);
+		let wall = (elapsed * 10_000.0).floor() as u64;
+		let cand = wall + cycles as u64;
+		if cand > self.last_time_ref_ticks {
+			self.last_time_ref_ticks = cand;
+		} else {
+			self.last_time_ref_ticks += 1;
+		}
+		(self.last_time_ref_ticks as u32, (self.last_time_ref_ticks >> 32) as u32)
+	}
+
+	pub fn read_msr(&mut self, msr: u32, vp_index: u32, cycles: u32, now_ms: f64, apic_tpr: Option<u32>) -> Option<(u32, u32)> {
+		Some(match msr {
+			HV_X64_MSR_GUEST_OS_ID => (self.guest_os_id_lo, self.guest_os_id_hi),
+			HV_X64_MSR_HYPERCALL => (self.hypercall_lo, self.hypercall_hi),
+			HV_X64_MSR_VP_INDEX => (vp_index, 0),
+			HV_X64_MSR_TIME_REF_COUNT => self.read_time_ref_count(now_ms, cycles),
+			HV_X64_MSR_EOI => (0, 0),
+			HV_X64_MSR_ICR => (self.icr_lo, self.icr_hi),
+			HV_X64_MSR_TPR => (if self.apic_hooks { apic_tpr.unwrap_or(self.tpr) } else { self.tpr }, 0),
+			_ => return None,
+		})
+	}
+
+	pub fn write_msr(&mut self, msr: u32, lo: u32, hi: u32) -> bool {
+		match msr {
+			HV_X64_MSR_GUEST_OS_ID => {
+				self.guest_os_id_lo = lo;
+				self.guest_os_id_hi = hi;
+			}
+			HV_X64_MSR_HYPERCALL => {
+				self.hypercall_lo = lo;
+				self.hypercall_hi = hi;
+			}
+			// read-only synthetic MSRs take writes without effect
+			HV_X64_MSR_VP_INDEX | HV_X64_MSR_TIME_REF_COUNT => {}
+			HV_X64_MSR_EOI => {
+				self.eoi_count = self.eoi_count.wrapping_add(1);
+				if self.apic_hooks {
+					self.apic_ops.push(HvApicOp::Eoi);
+				}
+			}
+			HV_X64_MSR_ICR => {
+				self.icr_lo = lo;
+				self.icr_hi = hi;
+				if self.apic_hooks {
+					self.apic_ops.push(HvApicOp::IcrWrite(lo, hi));
+				}
+			}
+			HV_X64_MSR_TPR => {
+				self.tpr = lo & 0xFF;
+				if self.apic_hooks {
+					self.apic_ops.push(HvApicOp::TprWrite(self.tpr));
+				}
+			}
+			_ => return false,
+		}
+		true
+	}
+
+	pub fn export(&self) -> Value {
+		json!({
+			"maxVcpus": self.max_vcpus,
+			"maxLogicalProcessors": self.max_logical_processors,
+			"gpuParavirt": self.gpu_paravirt,
+			"guestOsIdLo": self.guest_os_id_lo,
+			"guestOsIdHi": self.guest_os_id_hi,
+			"hypercallLo": self.hypercall_lo,
+			"hypercallHi": self.hypercall_hi,
+			"icrLo": self.icr_lo,
+			"icrHi": self.icr_hi,
+			"tpr": self.tpr,
+			"eoiCount": self.eoi_count,
+			"lastTimeRefTicks": jbig(self.last_time_ref_ticks as i128),
+		})
+	}
+}
+
+/// The TS class has no port or MMIO decode; the impl lets the harness and machine dumps
+/// carry its state like any other device.
+impl Device for HyperV {
+	fn name(&self) -> &'static str {
+		"hyperv"
+	}
+
+	fn export_state(&self) -> Value {
+		self.export()
+	}
+}
+
+fn page_in(ram: &[u8], off: u64, len: usize) -> Option<usize> {
+	let o = usize::try_from(off).ok()?;
+	if o.checked_add(len)? > ram.len() { None } else { Some(o) }
+}
+
+/// HV_X64_MSR_REFERENCE_TSC: a guest page from which RDTSC converts to 100 ns time.
+#[derive(Clone, Debug)]
+pub struct HvRefTscPage {
+	pub enabled: bool,
+	pub gpa: u64,
+	pub tsc_sequence: u32,
+	pub tsc_scale: u64,
+	pub tsc_offset: i64,
+	pub tsc_freq_hz: f64,
+	msr_lo: u32,
+	msr_hi: u32,
+}
+
+impl HvRefTscPage {
+	pub fn new(tsc_freq_hz: f64, tsc_offset_100ns: i64) -> HvRefTscPage {
+		let hz = tsc_freq_hz.floor().max(10_000_001.0);
+		HvRefTscPage { enabled: false, gpa: 0, tsc_sequence: 1, tsc_scale: Self::compute_tsc_scale(hz), tsc_offset: tsc_offset_100ns, tsc_freq_hz: hz, msr_lo: 0, msr_hi: 0 }
+	}
+
+	/// round(10_000_000 * 2^64 / hz), per the TLFS.
+	pub fn compute_tsc_scale(tsc_freq_hz: f64) -> u64 {
+		let hz = tsc_freq_hz.floor().max(10_000_001.0) as u128;
+		(((10_000_000u128 << 64) + (hz >> 1)) / hz) as u64
+	}
+
+	pub fn reset(&mut self) {
+		self.enabled = false;
+		self.gpa = 0;
+		self.msr_lo = 0;
+		self.msr_hi = 0;
+		self.tsc_sequence = 1;
+		self.tsc_scale = Self::compute_tsc_scale(self.tsc_freq_hz);
+		self.tsc_offset = 0;
+	}
+
+	pub fn read_msr(&self) -> (u32, u32) {
+		(self.msr_lo, self.msr_hi)
+	}
+
+	pub fn write_msr(&mut self, lo: u32, hi: u32, ram: Option<&mut [u8]>) {
+		self.msr_lo = lo;
+		self.msr_hi = hi;
+		self.enabled = lo & 1 != 0;
+		self.gpa = (((hi as u64) << 32) | lo as u64) & !0xFFF;
+		if let (true, Some(ram)) = (self.enabled, ram) {
+			if self.tsc_sequence == 0 || self.tsc_sequence == 0xFFFF_FFFF {
+				self.tsc_sequence = 1;
+			}
+			self.write_to_guest(ram, None);
+		}
+	}
+
+	pub fn recalibrate(&mut self, tsc_freq_hz: f64, tsc_offset_100ns: Option<i64>, ram: Option<&mut [u8]>) {
+		self.tsc_freq_hz = tsc_freq_hz.floor().max(10_000_001.0);
+		self.tsc_scale = Self::compute_tsc_scale(self.tsc_freq_hz);
+		self.tsc_offset = tsc_offset_100ns.unwrap_or(self.tsc_offset);
+		let mut next = self.tsc_sequence.wrapping_add(1);
+		if next == 0 || next == 0xFFFF_FFFF {
+			next = 1;
+		}
+		self.tsc_sequence = next;
+		if let (true, Some(ram)) = (self.enabled, ram) {
+			self.write_to_guest(ram, None);
+		}
+	}
+
+	pub fn invalidate(&mut self, ram: Option<&mut [u8]>) {
+		self.tsc_sequence = 0;
+		if let (true, Some(ram)) = (self.enabled, ram) {
+			self.write_to_guest(ram, None);
+		}
+	}
+
+	pub fn write_to_guest(&self, ram: &mut [u8], base: Option<u64>) -> bool {
+		let Some(o) = page_in(ram, base.unwrap_or(self.gpa), HV_PAGE_SIZE) else { return false };
+		let p = &mut ram[o..o + HV_PAGE_SIZE];
+		p.fill(0);
+		p[0..4].copy_from_slice(&self.tsc_sequence.to_le_bytes());
+		p[8..16].copy_from_slice(&self.tsc_scale.to_le_bytes());
+		p[16..24].copy_from_slice(&self.tsc_offset.to_le_bytes());
+		true
+	}
+
+	/// ((tsc * scale) >> 64) + offset, the guest's formula.
+	pub fn reference_time_100ns(&self, tsc: u64) -> i64 {
+		let scaled = ((tsc as u128 * self.tsc_scale as u128) >> 64) as u64;
+		(scaled as i64).wrapping_add(self.tsc_offset)
+	}
+
+	pub fn export(&self) -> Value {
+		json!({
+			"enabled": self.enabled,
+			"gpa": jbig(self.gpa as i128),
+			"tscSequence": self.tsc_sequence,
+			"tscScale": jbig(self.tsc_scale as i128),
+			"tscOffset": jbig(self.tsc_offset as i128),
+			"tscFreqHz": self.tsc_freq_hz,
+			"msr": [self.msr_lo, self.msr_hi],
+		})
+	}
+}
+
+/// HV_X64_MSR_APIC_ASSIST_PAGE: the NoEOIRequired fast path that lets the guest skip the
+/// EOI trap for edge-triggered interrupts.
+#[derive(Clone, Debug, Default)]
+pub struct HvApicAssistPage {
+	pub enabled: bool,
+	pub gpa: u64,
+	pub armed: bool,
+	pub armed_count: u32,
+	pub fast_eoi_count: u32,
+	msr_lo: u32,
+	msr_hi: u32,
+}
+
+impl HvApicAssistPage {
+	pub fn reset(&mut self) {
+		*self = HvApicAssistPage::default();
+	}
+
+	pub fn read_msr(&self) -> (u32, u32) {
+		(self.msr_lo, self.msr_hi)
+	}
+
+	pub fn write_msr(&mut self, lo: u32, hi: u32, ram: Option<&mut [u8]>) {
+		self.msr_lo = lo;
+		self.msr_hi = hi;
+		self.enabled = lo & 1 != 0;
+		self.gpa = (((hi as u64) << 32) | lo as u64) & !0xFFF;
+		self.armed = false;
+		if let (true, Some(ram)) = (self.enabled, ram) {
+			if let Some(o) = page_in(ram, self.gpa, HV_PAGE_SIZE) {
+				ram[o..o + HV_PAGE_SIZE].fill(0);
+			}
+		}
+	}
+
+	fn word(&self, ram: &[u8], base: Option<u64>) -> Option<(usize, u32)> {
+		let o = page_in(ram, base.unwrap_or(self.gpa), 4)?;
+		Some((o, u32::from_le_bytes(ram[o..o + 4].try_into().unwrap())))
+	}
+
+	pub fn arm_no_eoi(&mut self, ram: &mut [u8], base: Option<u64>) -> bool {
+		if !self.enabled {
+			return false;
+		}
+		let Some((o, cur)) = self.word(ram, base) else { return false };
+		ram[o..o + 4].copy_from_slice(&(cur | HV_APIC_ASSIST_NO_EOI_BIT).to_le_bytes());
+		self.armed = true;
+		self.armed_count = self.armed_count.wrapping_add(1);
+		true
+	}
+
+	/// True when the guest cleared NoEOIRequired instead of writing the EOI register.
+	pub fn consume_eoi_assist(&mut self, ram: &[u8], base: Option<u64>) -> bool {
+		if !self.enabled || !self.armed {
+			return false;
+		}
+		let Some((_, cur)) = self.word(ram, base) else { return false };
+		if cur & HV_APIC_ASSIST_NO_EOI_BIT == 0 {
+			self.armed = false;
+			self.fast_eoi_count = self.fast_eoi_count.wrapping_add(1);
+			return true;
+		}
+		false
+	}
+
+	pub fn disarm(&mut self, ram: &mut [u8], base: Option<u64>) {
+		self.armed = false;
+		if !self.enabled {
+			return;
+		}
+		if let Some((o, cur)) = self.word(ram, base) {
+			ram[o..o + 4].copy_from_slice(&(cur & !HV_APIC_ASSIST_NO_EOI_BIT).to_le_bytes());
+		}
+	}
+
+	pub fn export(&self) -> Value {
+		json!({
+			"enabled": self.enabled,
+			"gpa": jbig(self.gpa as i128),
+			"armed": self.armed,
+			"armedCount": self.armed_count,
+			"fastEoiCount": self.fast_eoi_count,
+			"msr": [self.msr_lo, self.msr_hi],
+		})
+	}
+}
+
+/// Timer deadlines in ns from now; None (or negative, NaN, infinite) means no deadline.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TimerDeadlines {
+	pub pit_ns: Option<f64>,
+	pub rtc_ns: Option<f64>,
+	pub hpet_ns: Option<f64>,
+	pub lapic_ns: Option<f64>,
+	pub external_ns: Option<f64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HltWarpDecision {
+	pub can_warp: bool,
+	pub warp_ns: f64,
+	pub warp_cycles: f64,
+	/// "pit", "rtc", "hpet", "lapic", "external", "clamp" or "none".
+	pub source: &'static str,
+	pub clamped: bool,
+}
+
+/// HltIdleWarper: on HLT with interrupts enabled, jump guest time to the next timer
+/// deadline, capped so input stays responsive.
+#[derive(Clone, Debug)]
+pub struct HltIdleWarper {
+	pub cpu_hz: f64,
+	pub max_warp_ns: f64,
+	pub min_warp_ns: f64,
+	pub input_cooldown_ns: f64,
+	pub input_max_warp_ns: f64,
+	pub total_warps: u64,
+	pub total_warped_ns: f64,
+	pub total_warped_cycles: f64,
+	pub clamped_warps: u64,
+	last_input_ns: f64,
+}
+
+impl HltIdleWarper {
+	pub fn new(cpu_hz: Option<f64>, max_warp_ns: Option<f64>, min_warp_ns: Option<f64>, input_cooldown_ns: Option<f64>, input_max_warp_ns: Option<f64>) -> HltIdleWarper {
+		HltIdleWarper {
+			cpu_hz: cpu_hz.unwrap_or(1e9).max(1.0),
+			max_warp_ns: max_warp_ns.unwrap_or(8e6).max(1.0),
+			min_warp_ns: min_warp_ns.unwrap_or(1e3).max(0.0),
+			input_cooldown_ns: input_cooldown_ns.unwrap_or(2e6).max(0.0),
+			input_max_warp_ns: input_max_warp_ns.unwrap_or(1e6).max(1.0),
+			total_warps: 0,
+			total_warped_ns: 0.0,
+			total_warped_cycles: 0.0,
+			clamped_warps: 0,
+			last_input_ns: f64::NEG_INFINITY,
+		}
+	}
+
+	pub fn notify_input(&mut self, now_ns: f64) {
+		self.last_input_ns = now_ns;
+	}
+
+	pub fn reset(&mut self) {
+		self.total_warps = 0;
+		self.total_warped_ns = 0.0;
+		self.total_warped_cycles = 0.0;
+		self.clamped_warps = 0;
+		self.last_input_ns = f64::NEG_INFINITY;
+	}
+
+	/// `now_ns` defaults to infinity in the TS, which disables the input window.
+	pub fn compute_warp(&mut self, interrupt_flag: bool, d: &TimerDeadlines, pending_irq: bool, now_ns: f64) -> HltWarpDecision {
+		let none = HltWarpDecision { can_warp: false, warp_ns: 0.0, warp_cycles: 0.0, source: "none", clamped: false };
+		if !interrupt_flag || pending_irq {
+			return none;
+		}
+		let mut best = f64::INFINITY;
+		let mut source = "clamp";
+		for (name, v) in [("pit", d.pit_ns), ("rtc", d.rtc_ns), ("hpet", d.hpet_ns), ("lapic", d.lapic_ns), ("external", d.external_ns)] {
+			if let Some(v) = v {
+				if v.is_finite() && v >= 0.0 && v < best {
+					best = v;
+					source = name;
+				}
+			}
+		}
+		let since = now_ns - self.last_input_ns;
+		let in_input = now_ns.is_finite() && self.last_input_ns.is_finite() && since >= 0.0 && since <= self.input_cooldown_ns;
+		let cap = if in_input { self.max_warp_ns.min(self.input_max_warp_ns) } else { self.max_warp_ns };
+		let mut clamped = false;
+		let mut warp = best;
+		if !warp.is_finite() || warp > cap {
+			warp = cap;
+			clamped = true;
+			if !best.is_finite() {
+				source = "clamp";
+			}
+		}
+		if warp < self.min_warp_ns {
+			return none;
+		}
+		let cycles = ((warp * self.cpu_hz) / 1e9).floor();
+		self.total_warps += 1;
+		self.total_warped_ns += warp;
+		self.total_warped_cycles += cycles;
+		if clamped {
+			self.clamped_warps += 1;
+		}
+		HltWarpDecision { can_warp: true, warp_ns: warp, warp_cycles: cycles, source, clamped }
+	}
+
+	pub fn export(&self) -> Value {
+		json!({
+			"totalWarps": self.total_warps,
+			"totalWarpedNs": self.total_warped_ns,
+			"totalWarpedCycles": self.total_warped_cycles,
+			"clampedWarps": self.clamped_warps,
+		})
+	}
+}

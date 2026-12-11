@@ -22,7 +22,8 @@ registerHooks({
 });
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const repo = path.resolve(here, '../../../../..');
+// VIBEOS_ROOT: the crate may be built from a copy outside the repository
+const repo = process.env.VIBEOS_ROOT ? path.resolve(process.env.VIBEOS_ROOT) : path.resolve(here, '../../../../..');
 const { VgaController } = await import(path.join(repo, 'src/dos/vga.ts'));
 const { BochsSvga, buildSyntheticEdid } = await import(path.join(repo, 'src/dos/svga.ts'));
 const { setDriverWasmEnabled } = await import(path.join(repo, 'src/dos/driverWasm.ts'));

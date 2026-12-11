@@ -1,0 +1,1074 @@
+[
+{
+"name": "hv_cpuid_defaults",
+"device": "hyperv",
+"ops": [
+{
+"op": "state"
+},
+{
+"op": "call",
+"fn": "cpuid",
+"leaf": 1073741824
+},
+{
+"op": "call",
+"fn": "cpuid",
+"leaf": 1073741825
+},
+{
+"op": "call",
+"fn": "cpuid",
+"leaf": 1073741826
+},
+{
+"op": "call",
+"fn": "cpuid",
+"leaf": 1073741827
+},
+{
+"op": "call",
+"fn": "cpuid",
+"leaf": 1073741828
+},
+{
+"op": "call",
+"fn": "cpuid",
+"leaf": 1073741829
+},
+{
+"op": "call",
+"fn": "cpuid",
+"leaf": 1073741830
+},
+{
+"op": "call",
+"fn": "cpuid",
+"leaf": 0
+},
+{
+"op": "call",
+"fn": "cpuid",
+"leaf": 1073741823
+}
+]
+},
+{
+"name": "hv_cpuid_options",
+"device": "hyperv",
+"maxVcpus": 3.7,
+"maxLogicalProcessors": 2,
+"gpuParavirt": false,
+"ops": [
+{
+"op": "state"
+},
+{
+"op": "call",
+"fn": "cpuid",
+"leaf": 1073741824
+},
+{
+"op": "call",
+"fn": "cpuid",
+"leaf": 1073741825
+},
+{
+"op": "call",
+"fn": "cpuid",
+"leaf": 1073741826
+},
+{
+"op": "call",
+"fn": "cpuid",
+"leaf": 1073741827
+},
+{
+"op": "call",
+"fn": "cpuid",
+"leaf": 1073741828
+},
+{
+"op": "call",
+"fn": "cpuid",
+"leaf": 1073741829
+},
+{
+"op": "call",
+"fn": "cpuid",
+"leaf": 1073741830
+},
+{
+"op": "call",
+"fn": "cpuid",
+"leaf": 0
+},
+{
+"op": "call",
+"fn": "cpuid",
+"leaf": 1073741823
+}
+]
+},
+{
+"name": "hv_cpuid_zero",
+"device": "hyperv",
+"maxVcpus": 0,
+"maxLogicalProcessors": 40.2,
+"ops": [
+{
+"op": "state"
+},
+{
+"op": "call",
+"fn": "cpuid",
+"leaf": 1073741829
+}
+]
+},
+{
+"name": "hv_msrs_hooks",
+"device": "hyperv",
+"clockMs": 5.5,
+"ops": [
+{
+"op": "call",
+"fn": "wrmsr",
+"msr": 1073741824,
+"lo": 1640770284,
+"hi": 2965732351
+},
+{
+"op": "call",
+"fn": "rdmsr",
+"msr": 1073741824,
+"vp": 3,
+"cycles": 17
+},
+{
+"op": "call",
+"fn": "drain"
+},
+{
+"op": "call",
+"fn": "wrmsr",
+"msr": 1073741825,
+"lo": 674446517,
+"hi": 2796954367
+},
+{
+"op": "call",
+"fn": "rdmsr",
+"msr": 1073741825,
+"vp": 3,
+"cycles": 17
+},
+{
+"op": "call",
+"fn": "drain"
+},
+{
+"op": "call",
+"fn": "wrmsr",
+"msr": 1073741826,
+"lo": 1258416831,
+"hi": 3710534247
+},
+{
+"op": "call",
+"fn": "rdmsr",
+"msr": 1073741826,
+"vp": 3,
+"cycles": 17
+},
+{
+"op": "call",
+"fn": "drain"
+},
+{
+"op": "call",
+"fn": "wrmsr",
+"msr": 1073741856,
+"lo": 3274966318,
+"hi": 1538990827
+},
+{
+"op": "call",
+"fn": "rdmsr",
+"msr": 1073741856,
+"vp": 3,
+"cycles": 17
+},
+{
+"op": "call",
+"fn": "drain"
+},
+{
+"op": "call",
+"fn": "wrmsr",
+"msr": 1073741936,
+"lo": 1107753066,
+"hi": 836716110
+},
+{
+"op": "call",
+"fn": "rdmsr",
+"msr": 1073741936,
+"vp": 3,
+"cycles": 17
+},
+{
+"op": "call",
+"fn": "drain"
+},
+{
+"op": "call",
+"fn": "wrmsr",
+"msr": 1073741937,
+"lo": 1994984839,
+"hi": 3575922968
+},
+{
+"op": "call",
+"fn": "rdmsr",
+"msr": 1073741937,
+"vp": 3,
+"cycles": 17
+},
+{
+"op": "call",
+"fn": "drain"
+},
+{
+"op": "call",
+"fn": "wrmsr",
+"msr": 1073741938,
+"lo": 624643568,
+"hi": 1886450787
+},
+{
+"op": "call",
+"fn": "rdmsr",
+"msr": 1073741938,
+"vp": 3,
+"cycles": 17
+},
+{
+"op": "call",
+"fn": "drain"
+},
+{
+"op": "call",
+"fn": "wrmsr",
+"msr": 1073741939,
+"lo": 3170048220,
+"hi": 3628842688
+},
+{
+"op": "call",
+"fn": "rdmsr",
+"msr": 1073741939,
+"vp": 3,
+"cycles": 17
+},
+{
+"op": "call",
+"fn": "drain"
+},
+{
+"op": "call",
+"fn": "wrmsr",
+"msr": 18,
+"lo": 746087297,
+"hi": 3626452034
+},
+{
+"op": "call",
+"fn": "rdmsr",
+"msr": 18,
+"vp": 3,
+"cycles": 17
+},
+{
+"op": "call",
+"fn": "drain"
+},
+{
+"op": "call",
+"fn": "tpr",
+"value": 119
+},
+{
+"op": "call",
+"fn": "rdmsr",
+"msr": 1073741938
+},
+{
+"op": "call",
+"fn": "clock",
+"ms": 1000.5
+},
+{
+"op": "call",
+"fn": "rdmsr",
+"msr": 1073741856
+},
+{
+"op": "call",
+"fn": "rdmsr",
+"msr": 1073741856
+},
+{
+"op": "call",
+"fn": "rdmsr",
+"msr": 1073741856,
+"cycles": 5000000
+},
+{
+"op": "call",
+"fn": "rdmsr",
+"msr": 1073741856
+},
+{
+"op": "call",
+"fn": "clock",
+"ms": 10.25
+},
+{
+"op": "call",
+"fn": "rdmsr",
+"msr": 1073741856
+},
+{
+"op": "call",
+"fn": "clock",
+"ms": 1000000000.0
+},
+{
+"op": "call",
+"fn": "rdmsr",
+"msr": 1073741856,
+"cycles": 4294967295
+},
+{
+"op": "state"
+},
+{
+"op": "call",
+"fn": "reset"
+},
+{
+"op": "state"
+},
+{
+"op": "call",
+"fn": "rdmsr",
+"msr": 1073741856
+}
+]
+},
+{
+"name": "hv_msrs_nohooks",
+"device": "hyperv",
+"hooks": false,
+"ops": [
+{
+"op": "call",
+"fn": "wrmsr",
+"msr": 1073741824,
+"lo": 2781973247,
+"hi": 516863923
+},
+{
+"op": "call",
+"fn": "rdmsr",
+"msr": 1073741824,
+"vp": 3,
+"cycles": 17
+},
+{
+"op": "call",
+"fn": "drain"
+},
+{
+"op": "call",
+"fn": "wrmsr",
+"msr": 1073741825,
+"lo": 552950096,
+"hi": 2374133173
+},
+{
+"op": "call",
+"fn": "rdmsr",
+"msr": 1073741825,
+"vp": 3,
+"cycles": 17
+},
+{
+"op": "call",
+"fn": "drain"
+},
+{
+"op": "call",
+"fn": "wrmsr",
+"msr": 1073741826,
+"lo": 584722853,
+"hi": 2213797250
+},
+{
+"op": "call",
+"fn": "rdmsr",
+"msr": 1073741826,
+"vp": 3,
+"cycles": 17
+},
+{
+"op": "call",
+"fn": "drain"
+},
+{
+"op": "call",
+"fn": "wrmsr",
+"msr": 1073741856,
+"lo": 3090275918,
+"hi": 3449621359
+},
+{
+"op": "call",
+"fn": "rdmsr",
+"msr": 1073741856,
+"vp": 3,
+"cycles": 17
+},
+{
+"op": "call",
+"fn": "drain"
+},
+{
+"op": "call",
+"fn": "wrmsr",
+"msr": 1073741936,
+"lo": 1253495667,
+"hi": 781829311
+},
+{
+"op": "call",
+"fn": "rdmsr",
+"msr": 1073741936,
+"vp": 3,
+"cycles": 17
+},
+{
+"op": "call",
+"fn": "drain"
+},
+{
+"op": "call",
+"fn": "wrmsr",
+"msr": 1073741937,
+"lo": 3157829866,
+"hi": 4129842219
+},
+{
+"op": "call",
+"fn": "rdmsr",
+"msr": 1073741937,
+"vp": 3,
+"cycles": 17
+},
+{
+"op": "call",
+"fn": "drain"
+},
+{
+"op": "call",
+"fn": "wrmsr",
+"msr": 1073741938,
+"lo": 585350023,
+"hi": 2918583268
+},
+{
+"op": "call",
+"fn": "rdmsr",
+"msr": 1073741938,
+"vp": 3,
+"cycles": 17
+},
+{
+"op": "call",
+"fn": "drain"
+},
+{
+"op": "call",
+"fn": "wrmsr",
+"msr": 1073741939,
+"lo": 2200700459,
+"hi": 2755333709
+},
+{
+"op": "call",
+"fn": "rdmsr",
+"msr": 1073741939,
+"vp": 3,
+"cycles": 17
+},
+{
+"op": "call",
+"fn": "drain"
+},
+{
+"op": "call",
+"fn": "wrmsr",
+"msr": 18,
+"lo": 251137707,
+"hi": 3797090653
+},
+{
+"op": "call",
+"fn": "rdmsr",
+"msr": 18,
+"vp": 3,
+"cycles": 17
+},
+{
+"op": "call",
+"fn": "drain"
+},
+{
+"op": "call",
+"fn": "tpr",
+"value": 119
+},
+{
+"op": "call",
+"fn": "rdmsr",
+"msr": 1073741938
+},
+{
+"op": "call",
+"fn": "clock",
+"ms": 1000.5
+},
+{
+"op": "call",
+"fn": "rdmsr",
+"msr": 1073741856
+},
+{
+"op": "call",
+"fn": "rdmsr",
+"msr": 1073741856
+},
+{
+"op": "call",
+"fn": "rdmsr",
+"msr": 1073741856,
+"cycles": 5000000
+},
+{
+"op": "call",
+"fn": "rdmsr",
+"msr": 1073741856
+},
+{
+"op": "call",
+"fn": "clock",
+"ms": 10.25
+},
+{
+"op": "call",
+"fn": "rdmsr",
+"msr": 1073741856
+},
+{
+"op": "call",
+"fn": "clock",
+"ms": 1000000000.0
+},
+{
+"op": "call",
+"fn": "rdmsr",
+"msr": 1073741856,
+"cycles": 4294967295
+},
+{
+"op": "state"
+},
+{
+"op": "call",
+"fn": "reset"
+},
+{
+"op": "state"
+},
+{
+"op": "call",
+"fn": "rdmsr",
+"msr": 1073741856
+}
+]
+},
+{
+"name": "hv_reference_tsc",
+"device": "hyperv",
+"ops": [
+{
+"op": "call",
+"fn": "tscScale",
+"freq": 3000000000.0
+},
+{
+"op": "call",
+"fn": "tscScale",
+"freq": 2000000000.0
+},
+{
+"op": "call",
+"fn": "tscScale",
+"freq": 10000001
+},
+{
+"op": "call",
+"fn": "tscScale",
+"freq": 5
+},
+{
+"op": "call",
+"fn": "tscScale",
+"freq": 10000000.5
+},
+{
+"op": "call",
+"fn": "tscScale",
+"freq": 4123456789.0
+},
+{
+"op": "call",
+"fn": "tscScale",
+"freq": 1000000000000000.0
+},
+{
+"op": "call",
+"fn": "tscNew",
+"freq": 3000000000.0
+},
+{
+"op": "call",
+"fn": "tscNew",
+"freq": 2500000000.0,
+"offset": "-123456789012345"
+},
+{
+"op": "call",
+"fn": "tscMsr",
+"lo": 28673,
+"hi": 0
+},
+{
+"op": "peek",
+"addr": 28672,
+"len": 32
+},
+{
+"op": "peek",
+"addr": 28672,
+"len": 4096
+},
+{
+"op": "call",
+"fn": "tscTime",
+"tsc": "0"
+},
+{
+"op": "call",
+"fn": "tscTime",
+"tsc": "18446744073709551615"
+},
+{
+"op": "call",
+"fn": "tscTime",
+"tsc": "3000000000000"
+},
+{
+"op": "call",
+"fn": "tscRecal",
+"freq": 1500000000.0
+},
+{
+"op": "peek",
+"addr": 28672,
+"len": 32
+},
+{
+"op": "call",
+"fn": "tscRecal",
+"freq": 1500000000.0,
+"offset": "99"
+},
+{
+"op": "call",
+"fn": "tscInvalidate"
+},
+{
+"op": "peek",
+"addr": 28672,
+"len": 32
+},
+{
+"op": "call",
+"fn": "tscMsr",
+"lo": 28673,
+"hi": 0
+},
+{
+"op": "call",
+"fn": "tscMsr",
+"lo": 28672,
+"hi": 0
+},
+{
+"op": "call",
+"fn": "tscRecal",
+"freq": 4000000000.0
+},
+{
+"op": "call",
+"fn": "tscMsr",
+"lo": 4294963201,
+"hi": 0
+},
+{
+"op": "call",
+"fn": "tscMsr",
+"lo": 4097,
+"hi": 16
+},
+{
+"op": "call",
+"fn": "tscWrite",
+"base": 36864
+},
+{
+"op": "peek",
+"addr": 36864,
+"len": 24
+},
+{
+"op": "call",
+"fn": "tscWrite",
+"base": 16775168
+},
+{
+"op": "call",
+"fn": "tscReset"
+},
+{
+"op": "call",
+"fn": "tscMsr",
+"lo": 32769,
+"hi": 0,
+"noRam": true
+},
+{
+"op": "peek",
+"addr": 32768,
+"len": 16
+}
+]
+},
+{
+"name": "hv_apic_assist",
+"device": "hyperv",
+"ops": [
+{
+"op": "poke",
+"addr": 24576,
+"len": 16,
+"mul": 1,
+"add": 7
+},
+{
+"op": "call",
+"fn": "assistArm"
+},
+{
+"op": "call",
+"fn": "assistMsr",
+"lo": 24577,
+"hi": 0
+},
+{
+"op": "peek",
+"addr": 24576,
+"len": 8
+},
+{
+"op": "call",
+"fn": "assistConsume"
+},
+{
+"op": "call",
+"fn": "assistArm"
+},
+{
+"op": "peek",
+"addr": 24576,
+"len": 4
+},
+{
+"op": "call",
+"fn": "assistConsume"
+},
+{
+"op": "poke",
+"addr": 24576,
+"bytes": [
+254,
+255,
+255,
+255
+]
+},
+{
+"op": "call",
+"fn": "assistConsume"
+},
+{
+"op": "call",
+"fn": "assistConsume"
+},
+{
+"op": "call",
+"fn": "assistArm"
+},
+{
+"op": "call",
+"fn": "assistDisarm"
+},
+{
+"op": "peek",
+"addr": 24576,
+"len": 4
+},
+{
+"op": "call",
+"fn": "assistArm",
+"base": 24832
+},
+{
+"op": "peek",
+"addr": 24832,
+"len": 4
+},
+{
+"op": "call",
+"fn": "assistArm",
+"base": 16777214
+},
+{
+"op": "call",
+"fn": "assistConsume",
+"base": 16777212
+},
+{
+"op": "call",
+"fn": "assistMsr",
+"lo": 4294963201,
+"hi": 0
+},
+{
+"op": "call",
+"fn": "assistArm"
+},
+{
+"op": "call",
+"fn": "assistMsr",
+"lo": 24576,
+"hi": 0
+},
+{
+"op": "call",
+"fn": "assistArm"
+},
+{
+"op": "call",
+"fn": "assistDisarm"
+},
+{
+"op": "call",
+"fn": "assistMsr",
+"lo": 20481,
+"hi": 0,
+"noRam": true
+},
+{
+"op": "call",
+"fn": "assistReset"
+}
+]
+},
+{
+"name": "hv_hlt_warper",
+"device": "hyperv",
+"ops": [
+{
+"op": "call",
+"fn": "warpNew",
+"options": null
+},
+{
+"op": "call",
+"fn": "warp",
+"ifl": true,
+"deadlines": {}
+},
+{
+"op": "call",
+"fn": "warp",
+"ifl": false,
+"deadlines": {
+"pitNs": 1000
+}
+},
+{
+"op": "call",
+"fn": "warp",
+"ifl": true,
+"deadlines": {
+"pitNs": 50000
+},
+"pending": true
+},
+{
+"op": "call",
+"fn": "warp",
+"ifl": true,
+"deadlines": {
+"pitNs": 50000,
+"rtcNs": 40000,
+"hpetNs": null,
+"lapicNs": -1,
+"externalNs": 60000
+}
+},
+{
+"op": "call",
+"fn": "warp",
+"ifl": true,
+"deadlines": {
+"lapicNs": 500
+}
+},
+{
+"op": "call",
+"fn": "warp",
+"ifl": true,
+"deadlines": {
+"hpetNs": 9000000.0
+}
+},
+{
+"op": "call",
+"fn": "warpInput",
+"now": 1000000000.0
+},
+{
+"op": "call",
+"fn": "warp",
+"ifl": true,
+"deadlines": {
+"pitNs": 3000000.0
+},
+"now": 1001000000.0
+},
+{
+"op": "call",
+"fn": "warp",
+"ifl": true,
+"deadlines": {
+"pitNs": 3000000.0
+},
+"now": 1003000000.0
+},
+{
+"op": "call",
+"fn": "warp",
+"ifl": true,
+"deadlines": {
+"pitNs": 3000000.0
+},
+"now": 999999999.0
+},
+{
+"op": "call",
+"fn": "warp",
+"ifl": true,
+"deadlines": {
+"externalNs": 1000
+}
+},
+{
+"op": "call",
+"fn": "warpReset"
+},
+{
+"op": "call",
+"fn": "warp",
+"ifl": true,
+"deadlines": {
+"rtcNs": 12345.678
+}
+},
+{
+"op": "call",
+"fn": "warpNew",
+"options": {
+"cpuHz": 33333333.3,
+"maxWarpNs": 0.5,
+"minWarpNs": -4,
+"inputCooldownNs": 1000.0,
+"inputMaxWarpNs": 0
+}
+},
+{
+"op": "call",
+"fn": "warp",
+"ifl": true,
+"deadlines": {}
+},
+{
+"op": "call",
+"fn": "warp",
+"ifl": true,
+"deadlines": {
+"pitNs": 0
+}
+},
+{
+"op": "call",
+"fn": "warpNew",
+"options": {
+"cpuHz": 0,
+"maxWarpNs": 10000000.0,
+"minWarpNs": 5000
+}
+},
+{
+"op": "call",
+"fn": "warp",
+"ifl": true,
+"deadlines": {
+"pitNs": 4999
+}
+},
+{
+"op": "call",
+"fn": "warp",
+"ifl": true,
+"deadlines": {
+"pitNs": 7777777
+}
+}
+]
+}
+]

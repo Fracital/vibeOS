@@ -1,0 +1,3509 @@
+[
+{
+"name": "lapic_reset_reads",
+"device": "apic",
+"apicId": 3,
+"ops": [
+{
+"op": "state"
+},
+{
+"op": "mr",
+"addr": 4276092960,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276092961,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276092962,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4276092963,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276092976,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276092977,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276092978,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4276092979,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093056,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093057,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093058,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4276093059,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093072,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093073,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093074,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4276093075,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093088,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093089,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093090,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4276093091,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093104,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093105,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093106,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4276093107,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093136,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093137,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093138,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4276093139,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093152,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093153,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093154,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4276093155,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093168,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093169,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093170,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4276093171,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093184,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093185,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093186,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4276093187,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093200,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093201,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093202,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4276093203,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093216,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093217,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093218,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4276093219,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093232,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093233,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093234,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4276093235,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093248,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093249,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093250,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4276093251,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093264,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093265,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093266,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4276093267,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093280,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093281,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093282,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4276093283,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093296,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093297,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093298,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4276093299,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093312,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093313,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093314,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4276093315,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093328,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093329,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093330,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4276093331,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093344,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093345,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093346,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4276093347,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093360,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093361,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093362,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4276093363,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093376,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093377,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093378,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4276093379,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093392,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093393,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093394,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4276093395,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093408,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093409,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093410,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4276093411,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093424,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093425,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093426,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4276093427,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093440,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093441,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093442,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4276093443,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093456,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093457,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093458,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4276093459,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093472,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093473,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093474,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4276093475,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093488,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093489,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093490,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4276093491,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093504,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093505,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093506,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4276093507,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093520,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093521,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093522,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4276093523,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093536,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093537,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093538,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4276093539,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093552,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093553,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093554,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4276093555,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093568,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093569,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093570,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4276093571,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093696,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093697,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093698,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4276093699,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093712,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093713,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093714,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4276093715,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093728,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093729,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093730,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4276093731,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093744,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093745,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093746,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4276093747,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093760,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093761,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093762,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4276093763,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093776,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093777,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093778,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4276093779,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093792,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093793,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093794,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4276093795,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093808,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093809,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093810,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4276093811,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093824,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093825,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093826,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4276093827,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093840,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093841,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093842,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4276093843,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093920,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093921,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093922,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4276093923,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093936,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093937,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093938,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4276093939,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093952,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093953,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276093954,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4276093955,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276097008,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276097009,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4276097010,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4276097011,
+"size": 1
+}
+]
+},
+{
+"name": "lapic_register_writes",
+"device": "apic",
+"ops": [
+{
+"op": "mw",
+"addr": 4276092960,
+"size": 4,
+"value": 1254038356
+},
+{
+"op": "mr",
+"addr": 4276092960,
+"size": 4
+},
+{
+"op": "mw",
+"addr": 4276093056,
+"size": 4,
+"value": 4000140125
+},
+{
+"op": "mr",
+"addr": 4276093056,
+"size": 4
+},
+{
+"op": "mw",
+"addr": 4276093136,
+"size": 4,
+"value": 2742994128
+},
+{
+"op": "mr",
+"addr": 4276093136,
+"size": 4
+},
+{
+"op": "mw",
+"addr": 4276093152,
+"size": 4,
+"value": 2089331607
+},
+{
+"op": "mr",
+"addr": 4276093152,
+"size": 4
+},
+{
+"op": "mw",
+"addr": 4276093168,
+"size": 4,
+"value": 2010070338
+},
+{
+"op": "mr",
+"addr": 4276093168,
+"size": 4
+},
+{
+"op": "mw",
+"addr": 4276093568,
+"size": 4,
+"value": 2494154968
+},
+{
+"op": "mr",
+"addr": 4276093568,
+"size": 4
+},
+{
+"op": "mw",
+"addr": 4276093712,
+"size": 4,
+"value": 1101882140
+},
+{
+"op": "mr",
+"addr": 4276093712,
+"size": 4
+},
+{
+"op": "mw",
+"addr": 4276093728,
+"size": 4,
+"value": 1397217617
+},
+{
+"op": "mr",
+"addr": 4276093728,
+"size": 4
+},
+{
+"op": "mw",
+"addr": 4276093744,
+"size": 4,
+"value": 4294252352
+},
+{
+"op": "mr",
+"addr": 4276093744,
+"size": 4
+},
+{
+"op": "mw",
+"addr": 4276093760,
+"size": 4,
+"value": 3010149943
+},
+{
+"op": "mr",
+"addr": 4276093760,
+"size": 4
+},
+{
+"op": "mw",
+"addr": 4276093776,
+"size": 4,
+"value": 405403874
+},
+{
+"op": "mr",
+"addr": 4276093776,
+"size": 4
+},
+{
+"op": "mw",
+"addr": 4276093792,
+"size": 4,
+"value": 528078037
+},
+{
+"op": "mr",
+"addr": 4276093792,
+"size": 4
+},
+{
+"op": "mw",
+"addr": 4276093808,
+"size": 4,
+"value": 2366416196
+},
+{
+"op": "mr",
+"addr": 4276093808,
+"size": 4
+},
+{
+"op": "mw",
+"addr": 4276093824,
+"size": 4,
+"value": 1453292298
+},
+{
+"op": "mr",
+"addr": 4276093824,
+"size": 4
+},
+{
+"op": "mw",
+"addr": 4276093920,
+"size": 4,
+"value": 510101041
+},
+{
+"op": "mr",
+"addr": 4276093920,
+"size": 4
+},
+{
+"op": "mw",
+"addr": 4276093840,
+"size": 4,
+"value": 93631305
+},
+{
+"op": "mr",
+"addr": 4276093840,
+"size": 4
+},
+{
+"op": "mw",
+"addr": 4276092976,
+"size": 4,
+"value": 1533677317
+},
+{
+"op": "mr",
+"addr": 4276092976,
+"size": 4
+},
+{
+"op": "mw",
+"addr": 4276093088,
+"size": 4,
+"value": 1100713037
+},
+{
+"op": "mr",
+"addr": 4276093088,
+"size": 4
+},
+{
+"op": "mw",
+"addr": 4276093057,
+"size": 1,
+"value": 165
+},
+{
+"op": "mr",
+"addr": 4276093056,
+"size": 4
+},
+{
+"op": "mw",
+"addr": 4276093058,
+"size": 2,
+"value": 4660
+},
+{
+"op": "mr",
+"addr": 4276093056,
+"size": 4
+},
+{
+"op": "mw",
+"addr": 4276093059,
+"size": 2,
+"value": 23280
+},
+{
+"op": "mr",
+"addr": 4276093056,
+"size": 4
+},
+{
+"op": "mw",
+"addr": 4276093169,
+"size": 1,
+"value": 165
+},
+{
+"op": "mr",
+"addr": 4276093168,
+"size": 4
+},
+{
+"op": "mw",
+"addr": 4276093170,
+"size": 2,
+"value": 4660
+},
+{
+"op": "mr",
+"addr": 4276093168,
+"size": 4
+},
+{
+"op": "mw",
+"addr": 4276093171,
+"size": 2,
+"value": 23280
+},
+{
+"op": "mr",
+"addr": 4276093168,
+"size": 4
+},
+{
+"op": "mw",
+"addr": 4276093729,
+"size": 1,
+"value": 165
+},
+{
+"op": "mr",
+"addr": 4276093728,
+"size": 4
+},
+{
+"op": "mw",
+"addr": 4276093730,
+"size": 2,
+"value": 4660
+},
+{
+"op": "mr",
+"addr": 4276093728,
+"size": 4
+},
+{
+"op": "mw",
+"addr": 4276093731,
+"size": 2,
+"value": 23280
+},
+{
+"op": "mr",
+"addr": 4276093728,
+"size": 4
+},
+{
+"op": "mw",
+"addr": 4276093153,
+"size": 1,
+"value": 165
+},
+{
+"op": "mr",
+"addr": 4276093152,
+"size": 4
+},
+{
+"op": "mw",
+"addr": 4276093154,
+"size": 2,
+"value": 4660
+},
+{
+"op": "mr",
+"addr": 4276093152,
+"size": 4
+},
+{
+"op": "mw",
+"addr": 4276093155,
+"size": 2,
+"value": 23280
+},
+{
+"op": "mr",
+"addr": 4276093152,
+"size": 4
+},
+{
+"op": "mw",
+"addr": 4276093921,
+"size": 1,
+"value": 165
+},
+{
+"op": "mr",
+"addr": 4276093920,
+"size": 4
+},
+{
+"op": "mw",
+"addr": 4276093922,
+"size": 2,
+"value": 4660
+},
+{
+"op": "mr",
+"addr": 4276093920,
+"size": 4
+},
+{
+"op": "mw",
+"addr": 4276093923,
+"size": 2,
+"value": 23280
+},
+{
+"op": "mr",
+"addr": 4276093920,
+"size": 4
+},
+{
+"op": "state"
+}
+]
+},
+{
+"name": "lapic_irr_isr_tpr_eoi",
+"device": "apic",
+"ops": [
+{
+"op": "mw",
+"addr": 4276093168,
+"size": 4,
+"value": 511
+},
+{
+"op": "call",
+"fn": "raise",
+"vector": 15
+},
+{
+"op": "call",
+"fn": "raise",
+"vector": 48
+},
+{
+"op": "call",
+"fn": "raise",
+"vector": 80
+},
+{
+"op": "call",
+"fn": "raise",
+"vector": 65,
+"level": true
+},
+{
+"op": "call",
+"fn": "raise",
+"vector": 254
+},
+{
+"op": "mr",
+"addr": 4276093440,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093456,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093472,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093488,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093504,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093520,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093536,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093552,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093312,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093328,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093344,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093360,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093376,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093392,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093408,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093424,
+"size": 4
+},
+{
+"op": "call",
+"fn": "pending"
+},
+{
+"op": "call",
+"fn": "take"
+},
+{
+"op": "mr",
+"addr": 4276093088,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093184,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093200,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093216,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093232,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093248,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093264,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093280,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093296,
+"size": 4
+},
+{
+"op": "call",
+"fn": "pending"
+},
+{
+"op": "call",
+"fn": "take"
+},
+{
+"op": "mr",
+"addr": 4276093088,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093184,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093200,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093216,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093232,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093248,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093264,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093280,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093296,
+"size": 4
+},
+{
+"op": "call",
+"fn": "pending"
+},
+{
+"op": "call",
+"fn": "take"
+},
+{
+"op": "mr",
+"addr": 4276093088,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093184,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093200,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093216,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093232,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093248,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093264,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093280,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093296,
+"size": 4
+},
+{
+"op": "mw",
+"addr": 4276093104,
+"size": 4,
+"value": 0
+},
+{
+"op": "call",
+"fn": "drain"
+},
+{
+"op": "call",
+"fn": "pending"
+},
+{
+"op": "call",
+"fn": "take"
+},
+{
+"op": "mr",
+"addr": 4276093088,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093184,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093200,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093216,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093232,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093248,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093264,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093280,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093296,
+"size": 4
+},
+{
+"op": "call",
+"fn": "pending"
+},
+{
+"op": "call",
+"fn": "take"
+},
+{
+"op": "mr",
+"addr": 4276093088,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093184,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093200,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093216,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093232,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093248,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093264,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093280,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093296,
+"size": 4
+},
+{
+"op": "mw",
+"addr": 4276093104,
+"size": 4,
+"value": 0
+},
+{
+"op": "call",
+"fn": "drain"
+},
+{
+"op": "call",
+"fn": "pending"
+},
+{
+"op": "call",
+"fn": "take"
+},
+{
+"op": "mr",
+"addr": 4276093088,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093184,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093200,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093216,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093232,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093248,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093264,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093280,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093296,
+"size": 4
+},
+{
+"op": "call",
+"fn": "pending"
+},
+{
+"op": "call",
+"fn": "take"
+},
+{
+"op": "mr",
+"addr": 4276093088,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093184,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093200,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093216,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093232,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093248,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093264,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093280,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093296,
+"size": 4
+},
+{
+"op": "call",
+"fn": "pending"
+},
+{
+"op": "call",
+"fn": "take"
+},
+{
+"op": "mr",
+"addr": 4276093088,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093184,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093200,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093216,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093232,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093248,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093264,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093280,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093296,
+"size": 4
+},
+{
+"op": "mw",
+"addr": 4276093056,
+"size": 4,
+"value": 96
+},
+{
+"op": "call",
+"fn": "raise",
+"vector": 85
+},
+{
+"op": "call",
+"fn": "raise",
+"vector": 117
+},
+{
+"op": "call",
+"fn": "pending"
+},
+{
+"op": "mr",
+"addr": 4276093088,
+"size": 4
+},
+{
+"op": "call",
+"fn": "cr8",
+"value": 8
+},
+{
+"op": "call",
+"fn": "pending"
+},
+{
+"op": "mr",
+"addr": 4276093088,
+"size": 4
+},
+{
+"op": "mw",
+"addr": 4276093056,
+"size": 4,
+"value": 149
+},
+{
+"op": "mr",
+"addr": 4276093088,
+"size": 4
+},
+{
+"op": "call",
+"fn": "cr8",
+"value": 0
+},
+{
+"op": "call",
+"fn": "take"
+},
+{
+"op": "call",
+"fn": "has"
+},
+{
+"op": "mw",
+"addr": 4276093104,
+"size": 4,
+"value": 0
+},
+{
+"op": "call",
+"fn": "drain"
+},
+{
+"op": "mr",
+"addr": 4276093088,
+"size": 4
+},
+{
+"op": "mw",
+"addr": 4276093104,
+"size": 4,
+"value": 0
+},
+{
+"op": "call",
+"fn": "drain"
+},
+{
+"op": "mr",
+"addr": 4276093088,
+"size": 4
+},
+{
+"op": "mw",
+"addr": 4276093104,
+"size": 4,
+"value": 0
+},
+{
+"op": "call",
+"fn": "drain"
+},
+{
+"op": "mr",
+"addr": 4276093088,
+"size": 4
+},
+{
+"op": "mw",
+"addr": 4276093104,
+"size": 4,
+"value": 0
+},
+{
+"op": "call",
+"fn": "drain"
+},
+{
+"op": "mr",
+"addr": 4276093088,
+"size": 4
+},
+{
+"op": "mw",
+"addr": 4276093104,
+"size": 4,
+"value": 0
+},
+{
+"op": "call",
+"fn": "drain"
+},
+{
+"op": "mr",
+"addr": 4276093088,
+"size": 4
+},
+{
+"op": "mw",
+"addr": 4276093104,
+"size": 4,
+"value": 0
+},
+{
+"op": "call",
+"fn": "drain"
+},
+{
+"op": "mr",
+"addr": 4276093088,
+"size": 4
+},
+{
+"op": "call",
+"fn": "ack",
+"vector": 117
+},
+{
+"op": "call",
+"fn": "ack",
+"vector": 5
+},
+{
+"op": "call",
+"fn": "ack",
+"vector": 153
+},
+{
+"op": "mw",
+"addr": 4276093168,
+"size": 4,
+"value": 255
+},
+{
+"op": "call",
+"fn": "raise",
+"vector": 153
+},
+{
+"op": "call",
+"fn": "pending"
+},
+{
+"op": "call",
+"fn": "tprFromCr8",
+"value": 28
+},
+{
+"op": "state"
+}
+]
+},
+{
+"name": "lapic_ipis",
+"device": "apic",
+"ops": [
+{
+"op": "mw",
+"addr": 4276093712,
+"size": 4,
+"value": 16777216
+},
+{
+"op": "mw",
+"addr": 4276093696,
+"size": 4,
+"value": 804096
+},
+{
+"op": "mr",
+"addr": 4276093696,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093712,
+"size": 4
+},
+{
+"op": "call",
+"fn": "drain"
+},
+{
+"op": "mw",
+"addr": 4276093712,
+"size": 4,
+"value": 33554432
+},
+{
+"op": "mw",
+"addr": 4276093696,
+"size": 4,
+"value": 50432
+},
+{
+"op": "mr",
+"addr": 4276093696,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093712,
+"size": 4
+},
+{
+"op": "call",
+"fn": "drain"
+},
+{
+"op": "mw",
+"addr": 4276093712,
+"size": 4,
+"value": 33554432
+},
+{
+"op": "mw",
+"addr": 4276093696,
+"size": 4,
+"value": 34048
+},
+{
+"op": "mr",
+"addr": 4276093696,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093712,
+"size": 4
+},
+{
+"op": "call",
+"fn": "drain"
+},
+{
+"op": "mw",
+"addr": 4276093712,
+"size": 4,
+"value": 50331648
+},
+{
+"op": "mw",
+"addr": 4276093696,
+"size": 4,
+"value": 17928
+},
+{
+"op": "mr",
+"addr": 4276093696,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093712,
+"size": 4
+},
+{
+"op": "call",
+"fn": "drain"
+},
+{
+"op": "mw",
+"addr": 4276093712,
+"size": 4,
+"value": 0
+},
+{
+"op": "mw",
+"addr": 4276093696,
+"size": 4,
+"value": 802864
+},
+{
+"op": "mr",
+"addr": 4276093696,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093712,
+"size": 4
+},
+{
+"op": "call",
+"fn": "drain"
+},
+{
+"op": "mw",
+"addr": 4276093712,
+"size": 4,
+"value": 0
+},
+{
+"op": "mw",
+"addr": 4276093696,
+"size": 4,
+"value": 540721
+},
+{
+"op": "mr",
+"addr": 4276093696,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093712,
+"size": 4
+},
+{
+"op": "call",
+"fn": "drain"
+},
+{
+"op": "mw",
+"addr": 4276093712,
+"size": 4,
+"value": 4278190080
+},
+{
+"op": "mw",
+"addr": 4276093696,
+"size": 4,
+"value": 278768
+},
+{
+"op": "mr",
+"addr": 4276093696,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093712,
+"size": 4
+},
+{
+"op": "call",
+"fn": "drain"
+},
+{
+"op": "mw",
+"addr": 4276093712,
+"size": 4,
+"value": 85079126
+},
+{
+"op": "mw",
+"addr": 4276093696,
+"size": 4,
+"value": 270335
+},
+{
+"op": "mr",
+"addr": 4276093696,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4276093712,
+"size": 4
+},
+{
+"op": "call",
+"fn": "drain"
+},
+{
+"op": "mw",
+"addr": 4276093697,
+"size": 1,
+"value": 70
+},
+{
+"op": "call",
+"fn": "drain"
+},
+{
+"op": "mw",
+"addr": 4276093698,
+"size": 2,
+"value": 12
+},
+{
+"op": "call",
+"fn": "drain"
+},
+{
+"op": "mr",
+"addr": 4276093696,
+"size": 4
+},
+{
+"op": "state"
+}
+]
+},
+{
+"name": "lapic_timer",
+"device": "apic",
+"ops": [
+{
+"op": "mw",
+"addr": 4276093168,
+"size": 4,
+"value": 511
+},
+{
+"op": "mw",
+"addr": 4276093920,
+"size": 4,
+"value": 0
+},
+{
+"op": "mr",
+"addr": 4276093920,
+"size": 4
+},
+{
+"op": "mw",
+"addr": 4276093728,
+"size": 4,
+"value": 64
+},
+{
+"op": "mw",
+"addr": 4276093824,
+"size": 4,
+"value": 1000
+},
+{
+"op": "call",
+"fn": "deadline"
+},
+{
+"op": "call",
+"fn": "tick",
+"cycles": 777
+},
+{
+"op": "mr",
+"addr": 4276093840,
+"size": 4
+},
+{
+"op": "call",
+"fn": "deadline"
+},
+{
+"op": "call",
+"fn": "tick",
+"cycles": 0.75
+},
+{
+"op": "call",
+"fn": "tick",
+"cycles": 123456
+},
+{
+"op": "mr",
+"addr": 4276093840,
+"size": 4
+},
+{
+"op": "call",
+"fn": "deadline"
+},
+{
+"op": "call",
+"fn": "pending"
+},
+{
+"op": "call",
+"fn": "take"
+},
+{
+"op": "mw",
+"addr": 4276093104,
+"size": 4,
+"value": 0
+},
+{
+"op": "call",
+"fn": "drain"
+},
+{
+"op": "state"
+},
+{
+"op": "mw",
+"addr": 4276093920,
+"size": 4,
+"value": 1
+},
+{
+"op": "mr",
+"addr": 4276093920,
+"size": 4
+},
+{
+"op": "mw",
+"addr": 4276093728,
+"size": 4,
+"value": 64
+},
+{
+"op": "mw",
+"addr": 4276093824,
+"size": 4,
+"value": 1000
+},
+{
+"op": "call",
+"fn": "deadline"
+},
+{
+"op": "call",
+"fn": "tick",
+"cycles": 777
+},
+{
+"op": "mr",
+"addr": 4276093840,
+"size": 4
+},
+{
+"op": "call",
+"fn": "deadline"
+},
+{
+"op": "call",
+"fn": "tick",
+"cycles": 0.75
+},
+{
+"op": "call",
+"fn": "tick",
+"cycles": 123456
+},
+{
+"op": "mr",
+"addr": 4276093840,
+"size": 4
+},
+{
+"op": "call",
+"fn": "deadline"
+},
+{
+"op": "call",
+"fn": "pending"
+},
+{
+"op": "call",
+"fn": "take"
+},
+{
+"op": "mw",
+"addr": 4276093104,
+"size": 4,
+"value": 0
+},
+{
+"op": "call",
+"fn": "drain"
+},
+{
+"op": "state"
+},
+{
+"op": "mw",
+"addr": 4276093920,
+"size": 4,
+"value": 2
+},
+{
+"op": "mr",
+"addr": 4276093920,
+"size": 4
+},
+{
+"op": "mw",
+"addr": 4276093728,
+"size": 4,
+"value": 64
+},
+{
+"op": "mw",
+"addr": 4276093824,
+"size": 4,
+"value": 1000
+},
+{
+"op": "call",
+"fn": "deadline"
+},
+{
+"op": "call",
+"fn": "tick",
+"cycles": 777
+},
+{
+"op": "mr",
+"addr": 4276093840,
+"size": 4
+},
+{
+"op": "call",
+"fn": "deadline"
+},
+{
+"op": "call",
+"fn": "tick",
+"cycles": 0.75
+},
+{
+"op": "call",
+"fn": "tick",
+"cycles": 123456
+},
+{
+"op": "mr",
+"addr": 4276093840,
+"size": 4
+},
+{
+"op": "call",
+"fn": "deadline"
+},
+{
+"op": "call",
+"fn": "pending"
+},
+{
+"op": "call",
+"fn": "take"
+},
+{
+"op": "mw",
+"addr": 4276093104,
+"size": 4,
+"value": 0
+},
+{
+"op": "call",
+"fn": "drain"
+},
+{
+"op": "state"
+},
+{
+"op": "mw",
+"addr": 4276093920,
+"size": 4,
+"value": 3
+},
+{
+"op": "mr",
+"addr": 4276093920,
+"size": 4
+},
+{
+"op": "mw",
+"addr": 4276093728,
+"size": 4,
+"value": 64
+},
+{
+"op": "mw",
+"addr": 4276093824,
+"size": 4,
+"value": 1000
+},
+{
+"op": "call",
+"fn": "deadline"
+},
+{
+"op": "call",
+"fn": "tick",
+"cycles": 777
+},
+{
+"op": "mr",
+"addr": 4276093840,
+"size": 4
+},
+{
+"op": "call",
+"fn": "deadline"
+},
+{
+"op": "call",
+"fn": "tick",
+"cycles": 0.75
+},
+{
+"op": "call",
+"fn": "tick",
+"cycles": 123456
+},
+{
+"op": "mr",
+"addr": 4276093840,
+"size": 4
+},
+{
+"op": "call",
+"fn": "deadline"
+},
+{
+"op": "call",
+"fn": "pending"
+},
+{
+"op": "call",
+"fn": "take"
+},
+{
+"op": "mw",
+"addr": 4276093104,
+"size": 4,
+"value": 0
+},
+{
+"op": "call",
+"fn": "drain"
+},
+{
+"op": "state"
+},
+{
+"op": "mw",
+"addr": 4276093920,
+"size": 4,
+"value": 8
+},
+{
+"op": "mr",
+"addr": 4276093920,
+"size": 4
+},
+{
+"op": "mw",
+"addr": 4276093728,
+"size": 4,
+"value": 64
+},
+{
+"op": "mw",
+"addr": 4276093824,
+"size": 4,
+"value": 1000
+},
+{
+"op": "call",
+"fn": "deadline"
+},
+{
+"op": "call",
+"fn": "tick",
+"cycles": 777
+},
+{
+"op": "mr",
+"addr": 4276093840,
+"size": 4
+},
+{
+"op": "call",
+"fn": "deadline"
+},
+{
+"op": "call",
+"fn": "tick",
+"cycles": 0.75
+},
+{
+"op": "call",
+"fn": "tick",
+"cycles": 123456
+},
+{
+"op": "mr",
+"addr": 4276093840,
+"size": 4
+},
+{
+"op": "call",
+"fn": "deadline"
+},
+{
+"op": "call",
+"fn": "pending"
+},
+{
+"op": "call",
+"fn": "take"
+},
+{
+"op": "mw",
+"addr": 4276093104,
+"size": 4,
+"value": 0
+},
+{
+"op": "call",
+"fn": "drain"
+},
+{
+"op": "state"
+},
+{
+"op": "mw",
+"addr": 4276093920,
+"size": 4,
+"value": 9
+},
+{
+"op": "mr",
+"addr": 4276093920,
+"size": 4
+},
+{
+"op": "mw",
+"addr": 4276093728,
+"size": 4,
+"value": 64
+},
+{
+"op": "mw",
+"addr": 4276093824,
+"size": 4,
+"value": 1000
+},
+{
+"op": "call",
+"fn": "deadline"
+},
+{
+"op": "call",
+"fn": "tick",
+"cycles": 777
+},
+{
+"op": "mr",
+"addr": 4276093840,
+"size": 4
+},
+{
+"op": "call",
+"fn": "deadline"
+},
+{
+"op": "call",
+"fn": "tick",
+"cycles": 0.75
+},
+{
+"op": "call",
+"fn": "tick",
+"cycles": 123456
+},
+{
+"op": "mr",
+"addr": 4276093840,
+"size": 4
+},
+{
+"op": "call",
+"fn": "deadline"
+},
+{
+"op": "call",
+"fn": "pending"
+},
+{
+"op": "call",
+"fn": "take"
+},
+{
+"op": "mw",
+"addr": 4276093104,
+"size": 4,
+"value": 0
+},
+{
+"op": "call",
+"fn": "drain"
+},
+{
+"op": "state"
+},
+{
+"op": "mw",
+"addr": 4276093920,
+"size": 4,
+"value": 10
+},
+{
+"op": "mr",
+"addr": 4276093920,
+"size": 4
+},
+{
+"op": "mw",
+"addr": 4276093728,
+"size": 4,
+"value": 64
+},
+{
+"op": "mw",
+"addr": 4276093824,
+"size": 4,
+"value": 1000
+},
+{
+"op": "call",
+"fn": "deadline"
+},
+{
+"op": "call",
+"fn": "tick",
+"cycles": 777
+},
+{
+"op": "mr",
+"addr": 4276093840,
+"size": 4
+},
+{
+"op": "call",
+"fn": "deadline"
+},
+{
+"op": "call",
+"fn": "tick",
+"cycles": 0.75
+},
+{
+"op": "call",
+"fn": "tick",
+"cycles": 123456
+},
+{
+"op": "mr",
+"addr": 4276093840,
+"size": 4
+},
+{
+"op": "call",
+"fn": "deadline"
+},
+{
+"op": "call",
+"fn": "pending"
+},
+{
+"op": "call",
+"fn": "take"
+},
+{
+"op": "mw",
+"addr": 4276093104,
+"size": 4,
+"value": 0
+},
+{
+"op": "call",
+"fn": "drain"
+},
+{
+"op": "state"
+},
+{
+"op": "mw",
+"addr": 4276093920,
+"size": 4,
+"value": 11
+},
+{
+"op": "mr",
+"addr": 4276093920,
+"size": 4
+},
+{
+"op": "mw",
+"addr": 4276093728,
+"size": 4,
+"value": 64
+},
+{
+"op": "mw",
+"addr": 4276093824,
+"size": 4,
+"value": 1000
+},
+{
+"op": "call",
+"fn": "deadline"
+},
+{
+"op": "call",
+"fn": "tick",
+"cycles": 777
+},
+{
+"op": "mr",
+"addr": 4276093840,
+"size": 4
+},
+{
+"op": "call",
+"fn": "deadline"
+},
+{
+"op": "call",
+"fn": "tick",
+"cycles": 0.75
+},
+{
+"op": "call",
+"fn": "tick",
+"cycles": 123456
+},
+{
+"op": "mr",
+"addr": 4276093840,
+"size": 4
+},
+{
+"op": "call",
+"fn": "deadline"
+},
+{
+"op": "call",
+"fn": "pending"
+},
+{
+"op": "call",
+"fn": "take"
+},
+{
+"op": "mw",
+"addr": 4276093104,
+"size": 4,
+"value": 0
+},
+{
+"op": "call",
+"fn": "drain"
+},
+{
+"op": "state"
+},
+{
+"op": "mw",
+"addr": 4276093920,
+"size": 4,
+"value": 244
+},
+{
+"op": "mr",
+"addr": 4276093920,
+"size": 4
+},
+{
+"op": "mw",
+"addr": 4276093728,
+"size": 4,
+"value": 64
+},
+{
+"op": "mw",
+"addr": 4276093824,
+"size": 4,
+"value": 1000
+},
+{
+"op": "call",
+"fn": "deadline"
+},
+{
+"op": "call",
+"fn": "tick",
+"cycles": 777
+},
+{
+"op": "mr",
+"addr": 4276093840,
+"size": 4
+},
+{
+"op": "call",
+"fn": "deadline"
+},
+{
+"op": "call",
+"fn": "tick",
+"cycles": 0.75
+},
+{
+"op": "call",
+"fn": "tick",
+"cycles": 123456
+},
+{
+"op": "mr",
+"addr": 4276093840,
+"size": 4
+},
+{
+"op": "call",
+"fn": "deadline"
+},
+{
+"op": "call",
+"fn": "pending"
+},
+{
+"op": "call",
+"fn": "take"
+},
+{
+"op": "mw",
+"addr": 4276093104,
+"size": 4,
+"value": 0
+},
+{
+"op": "call",
+"fn": "drain"
+},
+{
+"op": "state"
+},
+{
+"op": "mw",
+"addr": 4276093920,
+"size": 4,
+"value": 11
+},
+{
+"op": "mw",
+"addr": 4276093728,
+"size": 4,
+"value": 131141
+},
+{
+"op": "mw",
+"addr": 4276093824,
+"size": 4,
+"value": 100
+},
+{
+"op": "call",
+"fn": "tick",
+"cycles": 50
+},
+{
+"op": "mr",
+"addr": 4276093840,
+"size": 4
+},
+{
+"op": "call",
+"fn": "tick",
+"cycles": 60
+},
+{
+"op": "mr",
+"addr": 4276093840,
+"size": 4
+},
+{
+"op": "call",
+"fn": "tick",
+"cycles": 1050.5
+},
+{
+"op": "mr",
+"addr": 4276093840,
+"size": 4
+},
+{
+"op": "call",
+"fn": "deadline"
+},
+{
+"op": "call",
+"fn": "pending"
+},
+{
+"op": "state"
+},
+{
+"op": "mw",
+"addr": 4276093728,
+"size": 4,
+"value": 196677
+},
+{
+"op": "call",
+"fn": "tick",
+"cycles": 500
+},
+{
+"op": "mr",
+"addr": 4276093840,
+"size": 4
+},
+{
+"op": "call",
+"fn": "deadline"
+},
+{
+"op": "mw",
+"addr": 4276093728,
+"size": 4,
+"value": 65605
+},
+{
+"op": "call",
+"fn": "deadline"
+},
+{
+"op": "call",
+"fn": "tick",
+"cycles": 100000
+},
+{
+"op": "mr",
+"addr": 4276093840,
+"size": 4
+},
+{
+"op": "mw",
+"addr": 4276093728,
+"size": 4,
+"value": 262214
+},
+{
+"op": "call",
+"fn": "tick",
+"cycles": 10000000.0
+},
+{
+"op": "mr",
+"addr": 4276093840,
+"size": 4
+},
+{
+"op": "call",
+"fn": "deadline"
+},
+{
+"op": "state"
+},
+{
+"op": "mw",
+"addr": 4276093920,
+"size": 4,
+"value": 3
+},
+{
+"op": "mw",
+"addr": 4276093728,
+"size": 4,
+"value": 131143
+},
+{
+"op": "mw",
+"addr": 4276093824,
+"size": 4,
+"value": 4294967295
+},
+{
+"op": "call",
+"fn": "tick",
+"cycles": 1099511627776.5
+},
+{
+"op": "mr",
+"addr": 4276093840,
+"size": 4
+},
+{
+"op": "call",
+"fn": "deadline"
+},
+{
+"op": "mw",
+"addr": 4276093824,
+"size": 4,
+"value": 0
+},
+{
+"op": "call",
+"fn": "tick",
+"cycles": 10
+},
+{
+"op": "call",
+"fn": "deadline"
+},
+{
+"op": "state"
+}
+]
+},
+{
+"name": "lapic_assist_page",
+"device": "apic",
+"assist": true,
+"ops": [
+{
+"op": "mw",
+"addr": 4276093168,
+"size": 4,
+"value": 511
+},
+{
+"op": "call",
+"fn": "assistMsr",
+"lo": 20481,
+"hi": 0
+},
+{
+"op": "call",
+"fn": "assistState"
+},
+{
+"op": "peek",
+"addr": 20480,
+"len": 8
+},
+{
+"op": "call",
+"fn": "raise",
+"vector": 64
+},
+{
+"op": "call",
+"fn": "take"
+},
+{
+"op": "call",
+"fn": "assistState"
+},
+{
+"op": "peek",
+"addr": 20480,
+"len": 4
+},
+{
+"op": "call",
+"fn": "pending"
+},
+{
+"op": "call",
+"fn": "drain"
+},
+{
+"op": "poke",
+"addr": 20480,
+"bytes": [
+0,
+0,
+0,
+0
+]
+},
+{
+"op": "call",
+"fn": "pending"
+},
+{
+"op": "call",
+"fn": "drain"
+},
+{
+"op": "call",
+"fn": "assistState"
+},
+{
+"op": "mr",
+"addr": 4276093216,
+"size": 4
+},
+{
+"op": "call",
+"fn": "raise",
+"vector": 96,
+"level": true
+},
+{
+"op": "call",
+"fn": "take"
+},
+{
+"op": "call",
+"fn": "assistState"
+},
+{
+"op": "call",
+"fn": "raise",
+"vector": 98
+},
+{
+"op": "call",
+"fn": "take"
+},
+{
+"op": "call",
+"fn": "assistState"
+},
+{
+"op": "peek",
+"addr": 20480,
+"len": 4
+},
+{
+"op": "mw",
+"addr": 4276093104,
+"size": 4,
+"value": 0
+},
+{
+"op": "call",
+"fn": "drain"
+},
+{
+"op": "call",
+"fn": "assistState"
+},
+{
+"op": "peek",
+"addr": 20480,
+"len": 4
+},
+{
+"op": "call",
+"fn": "assistMsr",
+"lo": 20480,
+"hi": 0
+},
+{
+"op": "call",
+"fn": "raise",
+"vector": 99
+},
+{
+"op": "call",
+"fn": "take"
+},
+{
+"op": "call",
+"fn": "assistState"
+},
+{
+"op": "call",
+"fn": "assistMsr",
+"lo": 4294963201,
+"hi": 1
+},
+{
+"op": "call",
+"fn": "raise",
+"vector": 100
+},
+{
+"op": "call",
+"fn": "take"
+},
+{
+"op": "call",
+"fn": "assistState"
+},
+{
+"op": "state"
+}
+]
+},
+{
+"name": "lapic_import_reset",
+"device": "apic",
+"ops": [
+{
+"op": "call",
+"fn": "import",
+"state": {
+"apicId": 7,
+"tpr": 496,
+"svr": 511,
+"isr": [
+0,
+0,
+8
+],
+"irr": [
+0,
+1048576,
+0,
+0,
+0,
+0,
+0,
+2147483648
+],
+"tmr": [
+5
+],
+"lvtTimer": 131120,
+"timerInitialCount": 50,
+"timerCurrentCount": 20,
+"timerDivideConfig": 255,
+"timerCycleAccumulator": 1.5
+}
+},
+{
+"op": "state"
+},
+{
+"op": "call",
+"fn": "pending"
+},
+{
+"op": "call",
+"fn": "take"
+},
+{
+"op": "mr",
+"addr": 4276092960,
+"size": 4
+},
+{
+"op": "call",
+"fn": "tick",
+"cycles": 41
+},
+{
+"op": "mr",
+"addr": 4276093840,
+"size": 4
+},
+{
+"op": "call",
+"fn": "import",
+"state": {}
+},
+{
+"op": "state"
+},
+{
+"op": "call",
+"fn": "raise",
+"vector": 34
+},
+{
+"op": "call",
+"fn": "reset"
+},
+{
+"op": "state"
+}
+]
+}
+]

@@ -1,0 +1,745 @@
+//! The local APIC (0xFEE00000) and the I/O APIC (0xFEC00000) of src/dos/apic.ts.
+//!
+//! The TS classes take callbacks; here each becomes a queue on the struct that the machine
+//! drains right after the access that filled it, which keeps the TS ordering because the
+//! TS callbacks also ran before the access returned:
+//!
+//! - LocalApic onIpi(dest, mode, vector, shorthand): `LocalApic::ipis`. The machine routes
+//!   each to the target APIC (vibeDos.handleIpi).
+//! - LocalApic onEoi(vector): `LocalApic::eois`. The machine passes each vector to
+//!   `IoApic::handle_eoi`, which may redeliver a still asserted level line.
+//! - LocalApic getCr8(): the `cr8` field, which the machine keeps equal to the CPU's CR8
+//!   (only nonzero in long mode) before it asks for a pending vector.
+//! - LocalApic attachApicAssist(page, ram): the `assist` field; guest RAM comes in with
+//!   each call that touches the page.
+//! - IoApic onDeliverVector(vector, dest, destMode, deliveryMode, level):
+//!   `IoApic::delivered`. vibeDos raises every delivery on the BSP's local APIC with
+//!   `raise_vector(vector, level)` and wakes the CPU.
+
+use serde_json::{Value, json};
+
+use crate::device::{DevCtx, Device};
+use crate::hyperv::HvApicAssistPage;
+use crate::snapshot::num;
+
+pub const LOCAL_APIC_BASE: u64 = 0xFEE0_0000;
+pub const LOCAL_APIC_SIZE: u64 = 0x1000;
+pub const IO_APIC_BASE: u64 = 0xFEC0_0000;
+pub const IO_APIC_SIZE: u64 = 0x1000;
+
+pub const APIC_DELIVERY_FIXED: u8 = 0;
+pub const APIC_DELIVERY_INIT: u8 = 5;
+pub const APIC_DELIVERY_SIPI: u8 = 6;
+
+pub const APIC_SHORTHAND_NONE: u8 = 0;
+pub const APIC_SHORTHAND_SELF: u8 = 1;
+pub const APIC_SHORTHAND_ALL_INCL: u8 = 2;
+pub const APIC_SHORTHAND_ALL_EXCL: u8 = 3;
+
+const TIMER_DIVISORS: [u32; 8] = [2, 4, 8, 16, 32, 64, 128, 1];
+
+/// One ICR write that the TS passed to onIpi.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ipi {
+	pub dest: u8,
+	pub delivery_mode: u8,
+	pub vector: u8,
+	pub shorthand: u8,
+}
+
+/// The value as JS would read it: a u32 number field. TS keeps these as numbers, so a value
+/// past u32 range cannot occur; the helper only clamps garbage in imported JSON.
+fn u32_of(v: &Value, k: &str, default: u32) -> u32 {
+	if v[k].is_null() { default } else { num(v, k) as u32 }
+}
+
+fn highest(regs: &[u32; 8]) -> i32 {
+	for i in (0..8).rev() {
+		let w = regs[i];
+		if w != 0 {
+			let vec = ((i as i32) << 5) | (31 - w.leading_zeros() as i32);
+			return if vec >= 16 { vec } else { -1 };
+		}
+	}
+	-1
+}
+
+#[derive(Clone, Debug)]
+pub struct LocalApic {
+	pub apic_id: u32,
+	pub tpr: u32,
+	pub ldr: u32,
+	pub dfr: u32,
+	pub svr: u32,
+	pub isr: [u32; 8],
+	pub tmr: [u32; 8],
+	pub irr: [u32; 8],
+	pub esr: u32,
+	pub icr_lo: u32,
+	pub icr_hi: u32,
+	pub lvt_timer: u32,
+	pub lvt_thermal: u32,
+	pub lvt_perf: u32,
+	pub lvt_lint0: u32,
+	pub lvt_lint1: u32,
+	pub lvt_error: u32,
+	pub timer_initial_count: u32,
+	pub timer_current_count: u32,
+	pub timer_divide_config: u32,
+	/// A JS number in the TS (cycles may be fractional), so f64 keeps the same rounding.
+	pub timer_cycle_accumulator: f64,
+	/// The CPU's CR8 (getCr8 in the TS).
+	pub cr8: u8,
+	/// The Hyper-V APIC assist page, on the BSP only (vibeDos attaches it to this.apic).
+	pub assist: Option<HvApicAssistPage>,
+	pub ipis: Vec<Ipi>,
+	pub eois: Vec<u8>,
+}
+
+impl LocalApic {
+	pub fn new(apic_id: u32) -> LocalApic {
+		LocalApic {
+			apic_id: apic_id & 0xFF,
+			tpr: 0,
+			ldr: 0,
+			dfr: 0xFFFF_FFFF,
+			svr: 0xFF,
+			isr: [0; 8],
+			tmr: [0; 8],
+			irr: [0; 8],
+			esr: 0,
+			icr_lo: 0,
+			icr_hi: 0,
+			lvt_timer: 0x10000,
+			lvt_thermal: 0x10000,
+			lvt_perf: 0x10000,
+			lvt_lint0: 0x10000,
+			lvt_lint1: 0x10000,
+			lvt_error: 0x10000,
+			timer_initial_count: 0,
+			timer_current_count: 0,
+			timer_divide_config: 0,
+			timer_cycle_accumulator: 0.0,
+			cr8: 0,
+			assist: None,
+			ipis: Vec::new(),
+			eois: Vec::new(),
+		}
+	}
+
+	pub fn reset(&mut self) {
+		let id = self.apic_id;
+		let assist = self.assist.take();
+		let cr8 = self.cr8;
+		*self = LocalApic::new(id);
+		// reset() in the TS leaves apicId and the attached page alone
+		self.assist = assist;
+		self.cr8 = cr8;
+	}
+
+	fn sync_assist_eoi(&mut self, ram: &mut [u8]) {
+		let Some(page) = self.assist.as_mut() else { return };
+		if page.consume_eoi_assist(ram, None) {
+			let vec = self.clear_highest_isr();
+			if vec >= 0 {
+				self.eois.push(vec as u8);
+			}
+		}
+	}
+
+	/// CPU cycles until the timer next reaches zero, or None when it cannot fire.
+	pub fn next_timer_deadline_cycles(&self) -> Option<f64> {
+		if self.timer_initial_count == 0 || self.timer_current_count == 0 {
+			return None;
+		}
+		if self.lvt_timer & 0x10000 != 0 {
+			return None;
+		}
+		if (self.lvt_timer >> 17) & 3 > 1 {
+			return None;
+		}
+		let d = self.timer_divisor() as f64;
+		Some((self.timer_current_count as f64 * d - self.timer_cycle_accumulator).max(1.0))
+	}
+
+	pub fn is_enabled(&self) -> bool {
+		self.svr & 0x100 != 0
+	}
+
+	pub fn timer_divisor(&self) -> u32 {
+		let code = ((self.timer_divide_config & 8) >> 1) | (self.timer_divide_config & 3);
+		TIMER_DIVISORS[code as usize]
+	}
+
+	/// Advances the timer by `cycles` CPU cycles (LocalApic.tick).
+	pub fn tick_cycles(&mut self, cycles: f64) {
+		if !(cycles > 0.0) || self.timer_initial_count == 0 || self.timer_current_count == 0 {
+			return;
+		}
+		let mode = (self.lvt_timer >> 17) & 3;
+		if mode > 1 {
+			return;
+		}
+		let d = self.timer_divisor() as f64;
+		let total = self.timer_cycle_accumulator + cycles;
+		let ticks = (total / d).floor();
+		self.timer_cycle_accumulator = total - ticks * d;
+		if ticks <= 0.0 {
+			return;
+		}
+		let cur = self.timer_current_count as f64;
+		if ticks < cur {
+			self.timer_current_count = (cur - ticks) as u32;
+			return;
+		}
+		if self.lvt_timer & 0x10000 == 0 {
+			self.raise_vector(self.lvt_timer & 0xFF, false);
+		}
+		if mode == 1 {
+			// periodic: reload and carry the ticks past zero into the next period
+			let remaining = ticks - cur;
+			let m = remaining % self.timer_initial_count as f64;
+			self.timer_current_count = (self.timer_initial_count as f64 - m) as u32;
+			return;
+		}
+		self.timer_current_count = 0;
+		self.timer_cycle_accumulator = 0.0;
+	}
+
+	pub fn raise_vector(&mut self, vector: u32, level: bool) {
+		let vec = vector & 0xFF;
+		if vec < 16 {
+			return;
+		}
+		let idx = (vec >> 5) as usize;
+		let mask = 1u32 << (vec & 31);
+		self.irr[idx] |= mask;
+		if level {
+			self.tmr[idx] |= mask;
+		} else {
+			self.tmr[idx] &= !mask;
+		}
+	}
+
+	pub fn set_tpr_from_cr8(&mut self, cr8: u32) {
+		self.tpr = (cr8 & 0xF) << 4;
+	}
+
+	pub fn cr8_from_tpr(&self) -> u32 {
+		(self.tpr >> 4) & 0xF
+	}
+
+	fn effective_tpr_class(&self) -> u32 {
+		((self.tpr >> 4) & 0xF).max(self.cr8 as u32 & 0xF)
+	}
+
+	/// The vector the CPU would take next, or -1 (getPendingVector).
+	pub fn pending_vector(&mut self, ram: &mut [u8]) -> i32 {
+		self.sync_assist_eoi(ram);
+		if !self.is_enabled() {
+			return -1;
+		}
+		let vec = highest(&self.irr);
+		if vec < 16 {
+			return -1;
+		}
+		let hi = highest(&self.isr);
+		let isr_pri = if hi >= 16 { (hi >> 4) as u32 } else { 0 };
+		let min = self.effective_tpr_class().max(isr_pri);
+		if (vec >> 4) as u32 <= min {
+			return -1;
+		}
+		vec
+	}
+
+	pub fn has_pending_interrupt(&mut self, ram: &mut [u8]) -> bool {
+		self.pending_vector(ram) >= 16
+	}
+
+	pub fn acknowledge_vector(&mut self, vector: u32) -> bool {
+		let vec = vector & 0xFF;
+		if vec < 16 {
+			return false;
+		}
+		let idx = (vec >> 5) as usize;
+		let mask = 1u32 << (vec & 31);
+		if self.irr[idx] & mask == 0 {
+			return false;
+		}
+		self.irr[idx] &= !mask;
+		self.isr[idx] |= mask;
+		true
+	}
+
+	/// Moves the pending vector from IRR to ISR and returns it, or -1 (takePendingVector).
+	pub fn take_pending_vector(&mut self, ram: &mut [u8]) -> i32 {
+		let vec = self.pending_vector(ram);
+		if vec < 16 {
+			return -1;
+		}
+		self.acknowledge_vector(vec as u32);
+		let idx = (vec >> 5) as usize;
+		let mask = 1u32 << (vec & 31);
+		if let Some(page) = self.assist.as_mut() {
+			// edge-triggered interrupts may skip the EOI trap through NoEOIRequired
+			if self.tmr[idx] & mask == 0 {
+				page.arm_no_eoi(ram, None);
+			}
+		}
+		vec
+	}
+
+	fn ppr(&self) -> u32 {
+		let hi = highest(&self.isr);
+		let isr_class = if hi >= 16 { (hi >> 4) as u32 } else { 0 };
+		let tpr_class = self.effective_tpr_class();
+		if tpr_class >= isr_class {
+			return if tpr_class > ((self.tpr >> 4) & 0xF) { tpr_class << 4 } else { self.tpr };
+		}
+		isr_class << 4
+	}
+
+	fn clear_highest_isr(&mut self) -> i32 {
+		for i in (0..8).rev() {
+			let w = self.isr[i];
+			if w != 0 {
+				let bit = 31 - w.leading_zeros();
+				self.isr[i] = w & !(1 << bit);
+				return ((i as i32) << 5) | bit as i32;
+			}
+		}
+		-1
+	}
+
+	pub fn read32(&self, offset: u32) -> u32 {
+		let reg = offset & 0xFF0;
+		if (0x100..=0x170).contains(&reg) {
+			return self.isr[((reg - 0x100) >> 4) as usize];
+		}
+		if (0x180..=0x1F0).contains(&reg) {
+			return self.tmr[((reg - 0x180) >> 4) as usize];
+		}
+		if (0x200..=0x270).contains(&reg) {
+			return self.irr[((reg - 0x200) >> 4) as usize];
+		}
+		match reg {
+			0x020 => (self.apic_id & 0xFF) << 24,
+			0x030 => 0x0005_0014,
+			0x080 => self.tpr,
+			0x0A0 => self.ppr(),
+			0x0D0 => self.ldr,
+			0x0E0 => self.dfr,
+			0x0F0 => self.svr,
+			0x280 => self.esr,
+			0x300 => self.icr_lo,
+			0x310 => self.icr_hi,
+			0x320 => self.lvt_timer,
+			0x330 => self.lvt_thermal,
+			0x340 => self.lvt_perf,
+			0x350 => self.lvt_lint0,
+			0x360 => self.lvt_lint1,
+			0x370 => self.lvt_error,
+			0x380 => self.timer_initial_count,
+			0x390 => self.timer_current_count,
+			0x3E0 => self.timer_divide_config,
+			_ => 0,
+		}
+	}
+
+	pub fn write32(&mut self, ram: &mut [u8], offset: u32, v: u32) {
+		match offset & 0xFF0 {
+			0x020 => self.apic_id = (v >> 24) & 0xFF,
+			0x080 => self.tpr = v & 0xFF,
+			0x0B0 => {
+				if let Some(page) = self.assist.as_mut() {
+					page.disarm(ram, None);
+				}
+				let vec = self.clear_highest_isr();
+				if vec >= 0 {
+					self.eois.push(vec as u8);
+				}
+			}
+			0x0D0 => self.ldr = v & 0xFF00_0000,
+			0x0E0 => self.dfr = v | 0x0FFF_FFFF,
+			0x0F0 => self.svr = v & 0x1FFF,
+			0x280 => self.esr = 0,
+			0x300 => {
+				// delivery status (bit 12) reads clear so guests polling ICR see it delivered
+				self.icr_lo = v & !(1 << 12);
+				let vector = (v & 0xFF) as u8;
+				let mode = ((v >> 8) & 7) as u8;
+				let shorthand = ((v >> 18) & 3) as u8;
+				let dest = ((self.icr_hi >> 24) & 0xFF) as u8;
+				// INIT level de-assert carries no IPI
+				let deassert = mode == APIC_DELIVERY_INIT && (v >> 14) & 3 == 2;
+				if !deassert {
+					self.ipis.push(Ipi { dest, delivery_mode: mode, vector, shorthand });
+				}
+			}
+			0x310 => self.icr_hi = v & 0xFF00_0000,
+			0x320 => self.lvt_timer = v,
+			0x330 => self.lvt_thermal = v,
+			0x340 => self.lvt_perf = v,
+			0x350 => self.lvt_lint0 = v,
+			0x360 => self.lvt_lint1 = v,
+			0x370 => self.lvt_error = v,
+			0x380 => {
+				self.timer_initial_count = v;
+				self.timer_current_count = v;
+				self.timer_cycle_accumulator = 0.0;
+			}
+			0x3E0 => self.timer_divide_config = v & 0x0B,
+			_ => {}
+		}
+	}
+
+	pub fn read_sized(&self, offset: u32, size: u8) -> u32 {
+		let w = self.read32(offset & !3);
+		let s = (offset & 3) * 8;
+		match size {
+			1 => (w >> s) & 0xFF,
+			2 => (w >> s) & 0xFFFF,
+			_ => w,
+		}
+	}
+
+	pub fn write_sized(&mut self, ram: &mut [u8], offset: u32, size: u8, v: u32) {
+		if size == 4 {
+			self.write32(ram, offset, v);
+			return;
+		}
+		// write8/write16 merge into the aligned register through a read, as the TS does
+		let aligned = offset & !3;
+		let s = (offset & 3) * 8;
+		let m: u32 = if size == 1 { 0xFF } else { 0xFFFF };
+		let cur = self.read32(aligned);
+		let next = (cur & !(m.wrapping_shl(s))) | ((v & m).wrapping_shl(s));
+		self.write32(ram, aligned, next);
+	}
+
+	pub fn export(&self) -> Value {
+		json!({
+			"apicId": self.apic_id,
+			"tpr": self.tpr,
+			"ldr": self.ldr,
+			"dfr": self.dfr,
+			"svr": self.svr,
+			"isr": self.isr.to_vec(),
+			"tmr": self.tmr.to_vec(),
+			"irr": self.irr.to_vec(),
+			"esr": self.esr,
+			"icrLo": self.icr_lo,
+			"icrHi": self.icr_hi,
+			"lvtTimer": self.lvt_timer,
+			"lvtThermal": self.lvt_thermal,
+			"lvtPerf": self.lvt_perf,
+			"lvtLint0": self.lvt_lint0,
+			"lvtLint1": self.lvt_lint1,
+			"lvtError": self.lvt_error,
+			"timerInitialCount": self.timer_initial_count,
+			"timerCurrentCount": self.timer_current_count,
+			"timerDivideConfig": self.timer_divide_config,
+			"timerCycleAccumulator": self.timer_cycle_accumulator,
+		})
+	}
+
+	pub fn import(&mut self, v: &Value) {
+		self.apic_id = u32_of(v, "apicId", 0) & 0xFF;
+		self.tpr = u32_of(v, "tpr", 0) & 0xFF;
+		self.ldr = u32_of(v, "ldr", 0);
+		self.dfr = u32_of(v, "dfr", 0xFFFF_FFFF);
+		self.svr = u32_of(v, "svr", 0xFF);
+		for i in 0..8 {
+			self.isr[i] = v["isr"][i].as_u64().unwrap_or(0) as u32;
+			self.tmr[i] = v["tmr"][i].as_u64().unwrap_or(0) as u32;
+			self.irr[i] = v["irr"][i].as_u64().unwrap_or(0) as u32;
+		}
+		self.esr = u32_of(v, "esr", 0);
+		self.icr_lo = u32_of(v, "icrLo", 0);
+		self.icr_hi = u32_of(v, "icrHi", 0);
+		self.lvt_timer = u32_of(v, "lvtTimer", 0x10000);
+		self.lvt_thermal = u32_of(v, "lvtThermal", 0x10000);
+		self.lvt_perf = u32_of(v, "lvtPerf", 0x10000);
+		self.lvt_lint0 = u32_of(v, "lvtLint0", 0x10000);
+		self.lvt_lint1 = u32_of(v, "lvtLint1", 0x10000);
+		self.lvt_error = u32_of(v, "lvtError", 0x10000);
+		self.timer_initial_count = u32_of(v, "timerInitialCount", 0);
+		self.timer_current_count = u32_of(v, "timerCurrentCount", 0);
+		self.timer_divide_config = u32_of(v, "timerDivideConfig", 0) & 0x0B;
+		self.timer_cycle_accumulator = v["timerCycleAccumulator"].as_f64().unwrap_or(0.0).max(0.0);
+	}
+}
+
+impl Device for LocalApic {
+	fn name(&self) -> &'static str {
+		"localApic"
+	}
+
+	fn mmio(&self) -> Vec<(u64, u64)> {
+		vec![(LOCAL_APIC_BASE, LOCAL_APIC_SIZE)]
+	}
+
+	fn read(&mut self, _ctx: &mut DevCtx, _region: usize, offset: u64, size: u8) -> Option<u32> {
+		Some(self.read_sized(offset as u32, size))
+	}
+
+	fn write(&mut self, ctx: &mut DevCtx, _region: usize, offset: u64, size: u8, value: u32) -> bool {
+		self.write_sized(ctx.mem.ram, offset as u32, size, value);
+		true
+	}
+
+	fn export_state(&self) -> Value {
+		self.export()
+	}
+
+	fn import_state(&mut self, v: &Value) {
+		self.import(v);
+	}
+}
+
+/// One redirection entry the TS passed to onDeliverVector.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IoApicDelivery {
+	pub vector: u8,
+	pub dest: u8,
+	pub dest_mode: u8,
+	pub delivery_mode: u8,
+	pub level: bool,
+}
+
+pub const IOAPIC_ENTRIES: usize = 24;
+
+#[derive(Clone, Debug)]
+pub struct IoApic {
+	pub io_apic_id: u32,
+	pub reg_sel: u32,
+	pub redir_lo: [u32; IOAPIC_ENTRIES],
+	pub redir_hi: [u32; IOAPIC_ENTRIES],
+	pub irq_line_state: u32,
+	pub remote_irr: u32,
+	pub delivered: Vec<IoApicDelivery>,
+}
+
+impl IoApic {
+	pub fn new(id: u32) -> IoApic {
+		IoApic { io_apic_id: id & 0xF, reg_sel: 0, redir_lo: [0x10000; IOAPIC_ENTRIES], redir_hi: [0; IOAPIC_ENTRIES], irq_line_state: 0, remote_irr: 0, delivered: Vec::new() }
+	}
+
+	pub fn reset(&mut self) {
+		self.reg_sel = 0;
+		self.redir_lo = [0x10000; IOAPIC_ENTRIES];
+		self.redir_hi = [0; IOAPIC_ENTRIES];
+		self.irq_line_state = 0;
+		self.remote_irr = 0;
+	}
+
+	fn deliver(&mut self, gsi: usize) {
+		let lo = self.redir_lo[gsi];
+		let hi = self.redir_hi[gsi];
+		self.delivered.push(IoApicDelivery { vector: (lo & 0xFF) as u8, dest: ((hi >> 24) & 0xFF) as u8, dest_mode: ((lo >> 11) & 1) as u8, delivery_mode: ((lo >> 8) & 7) as u8, level: (lo >> 15) & 1 == 1 });
+	}
+
+	pub fn set_irq_level(&mut self, gsi: i32, high: bool) {
+		if gsi < 0 || gsi as usize >= IOAPIC_ENTRIES {
+			return;
+		}
+		let g = gsi as usize;
+		let bit = 1u32 << g;
+		let was_high = self.irq_line_state & bit != 0;
+		if !high {
+			self.irq_line_state &= !bit;
+			return;
+		}
+		self.irq_line_state |= bit;
+		let lo = self.redir_lo[g];
+		if lo & 0x10000 != 0 {
+			return;
+		}
+		if (lo >> 15) & 1 == 0 {
+			// edge: only a low-to-high transition delivers
+			if was_high {
+				return;
+			}
+			self.deliver(g);
+			return;
+		}
+		// level: remote IRR holds off redelivery until the EOI
+		if self.remote_irr & bit != 0 {
+			return;
+		}
+		self.remote_irr |= bit;
+		self.redir_lo[g] |= 1 << 14;
+		self.deliver(g);
+	}
+
+	pub fn raise_irq(&mut self, gsi: i32) {
+		self.set_irq_level(gsi, true);
+	}
+
+	pub fn lower_irq(&mut self, gsi: i32) {
+		self.set_irq_level(gsi, false);
+	}
+
+	pub fn handle_eoi(&mut self, vector: u32) {
+		let vec = vector & 0xFF;
+		for g in 0..IOAPIC_ENTRIES {
+			let bit = 1u32 << g;
+			if self.remote_irr & bit == 0 {
+				continue;
+			}
+			let lo = self.redir_lo[g];
+			if lo & 0xFF != vec {
+				continue;
+			}
+			self.remote_irr &= !bit;
+			self.redir_lo[g] &= !(1 << 14);
+			let level = (lo >> 15) & 1 == 1;
+			let unmasked = lo & 0x10000 == 0;
+			if level && unmasked && self.irq_line_state & bit != 0 {
+				self.remote_irr |= bit;
+				self.redir_lo[g] |= 1 << 14;
+				self.deliver(g);
+			}
+		}
+	}
+
+	fn read_indirect(&self, sel: u32) -> u32 {
+		match sel {
+			0x00 | 0x02 => (self.io_apic_id & 0xF) << 24,
+			// version 0x11, 24 redirection entries
+			0x01 => 0x0017_0011,
+			0x10..=0x3F => {
+				let idx = ((sel - 0x10) >> 1) as usize;
+				if idx >= IOAPIC_ENTRIES {
+					return 0;
+				}
+				if sel & 1 == 0 {
+					let remote = ((self.remote_irr >> idx) & 1) << 14;
+					(self.redir_lo[idx] & !(1 << 14)) | remote
+				} else {
+					self.redir_hi[idx]
+				}
+			}
+			_ => 0,
+		}
+	}
+
+	fn write_indirect(&mut self, sel: u32, v: u32) {
+		if sel == 0 {
+			self.io_apic_id = (v >> 24) & 0xF;
+			return;
+		}
+		if !(0x10..=0x3F).contains(&sel) {
+			return;
+		}
+		let idx = ((sel - 0x10) >> 1) as usize;
+		if idx >= IOAPIC_ENTRIES {
+			return;
+		}
+		if sel & 1 != 0 {
+			self.redir_hi[idx] = v & 0xFF00_0000;
+			return;
+		}
+		let bit = 1u32 << idx;
+		let level = (v >> 15) & 1 == 1;
+		if !level {
+			self.remote_irr &= !bit;
+		}
+		let remote = ((self.remote_irr >> idx) & 1) << 14;
+		// delivery status (12) and remote IRR (14) are read-only
+		self.redir_lo[idx] = (v & !((1 << 12) | (1 << 14))) | remote;
+		// unmasking a level line that is already asserted delivers at once
+		if level && self.redir_lo[idx] & 0x10000 == 0 && self.irq_line_state & bit != 0 && self.remote_irr & bit == 0 {
+			self.remote_irr |= bit;
+			self.redir_lo[idx] |= 1 << 14;
+			self.deliver(idx);
+		}
+	}
+
+	pub fn read32(&self, offset: u32) -> u32 {
+		match offset & 0xFF0 {
+			0x00 => self.reg_sel & 0xFF,
+			0x10 => self.read_indirect(self.reg_sel),
+			_ => 0,
+		}
+	}
+
+	pub fn write32(&mut self, offset: u32, v: u32) {
+		match offset & 0xFF0 {
+			0x00 => self.reg_sel = v & 0xFF,
+			0x10 => self.write_indirect(self.reg_sel, v),
+			_ => {}
+		}
+	}
+
+	pub fn read_sized(&self, offset: u32, size: u8) -> u32 {
+		let w = self.read32(offset & !3);
+		let s = (offset & 3) * 8;
+		match size {
+			1 => (w >> s) & 0xFF,
+			2 => (w >> s) & 0xFFFF,
+			_ => w,
+		}
+	}
+
+	pub fn write_sized(&mut self, offset: u32, size: u8, v: u32) {
+		if size == 4 {
+			self.write32(offset, v);
+			return;
+		}
+		let aligned = offset & !3;
+		let s = (offset & 3) * 8;
+		let m: u32 = if size == 1 { 0xFF } else { 0xFFFF };
+		let cur = self.read32(aligned);
+		self.write32(aligned, (cur & !(m.wrapping_shl(s))) | ((v & m).wrapping_shl(s)));
+	}
+
+	pub fn export(&self) -> Value {
+		json!({
+			"ioApicId": self.io_apic_id,
+			"regSel": self.reg_sel,
+			"redirLo": self.redir_lo.to_vec(),
+			"redirHi": self.redir_hi.to_vec(),
+			"irqLineState": self.irq_line_state,
+			"remoteIrr": self.remote_irr,
+		})
+	}
+
+	pub fn import(&mut self, v: &Value) {
+		self.io_apic_id = u32_of(v, "ioApicId", 0) & 0xF;
+		self.reg_sel = u32_of(v, "regSel", 0) & 0xFF;
+		for i in 0..IOAPIC_ENTRIES {
+			self.redir_lo[i] = v["redirLo"][i].as_u64().map(|x| x as u32).unwrap_or(0x10000);
+			self.redir_hi[i] = v["redirHi"][i].as_u64().unwrap_or(0) as u32;
+		}
+		self.irq_line_state = u32_of(v, "irqLineState", 0);
+		self.remote_irr = u32_of(v, "remoteIrr", 0);
+	}
+}
+
+impl Device for IoApic {
+	fn name(&self) -> &'static str {
+		"ioApic"
+	}
+
+	fn mmio(&self) -> Vec<(u64, u64)> {
+		vec![(IO_APIC_BASE, IO_APIC_SIZE)]
+	}
+
+	fn read(&mut self, _ctx: &mut DevCtx, _region: usize, offset: u64, size: u8) -> Option<u32> {
+		Some(self.read_sized(offset as u32, size))
+	}
+
+	fn write(&mut self, _ctx: &mut DevCtx, _region: usize, offset: u64, size: u8, value: u32) -> bool {
+		self.write_sized(offset as u32, size, value);
+		true
+	}
+
+	fn export_state(&self) -> Value {
+		self.export()
+	}
+
+	fn import_state(&mut self, v: &Value) {
+		self.import(v);
+	}
+}

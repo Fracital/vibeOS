@@ -37,7 +37,8 @@ registerHooks({
 });
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-export const repo = path.resolve(here, '../../../../..');
+// VIBEOS_ROOT: the crate may be built from a copy outside the repository
+export const repo = process.env.VIBEOS_ROOT ? path.resolve(process.env.VIBEOS_ROOT) : path.resolve(here, '../../../../..');
 const RAM_SIZE = 16 * 1024 * 1024;
 
 export { fnv, pattern };

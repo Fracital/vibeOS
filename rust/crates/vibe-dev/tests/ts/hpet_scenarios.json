@@ -1,0 +1,1694 @@
+[
+{
+"name": "hpet_reset_reads",
+"device": "hpet",
+"ops": [
+{
+"op": "state"
+},
+{
+"op": "mr",
+"addr": 4275044352,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4275044353,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4275044354,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4275044353,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4275044355,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4275044356,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4275044357,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4275044358,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4275044357,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4275044359,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4275044360,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4275044361,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4275044362,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4275044361,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4275044363,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4275044368,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4275044369,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4275044370,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4275044369,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4275044371,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4275044372,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4275044373,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4275044374,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4275044373,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4275044375,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4275044384,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4275044385,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4275044386,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4275044385,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4275044387,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4275044388,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4275044389,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4275044390,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4275044389,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4275044391,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4275044400,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4275044401,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4275044402,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4275044401,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4275044403,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4275044592,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4275044593,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4275044594,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4275044593,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4275044595,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4275044596,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4275044597,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4275044598,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4275044597,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4275044599,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4275044600,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4275044601,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4275044602,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4275044601,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4275044603,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4275044608,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4275044609,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4275044610,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4275044609,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4275044611,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4275044612,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4275044613,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4275044614,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4275044613,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4275044615,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4275044616,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4275044617,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4275044618,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4275044617,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4275044619,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4275044620,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4275044621,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4275044622,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4275044621,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4275044623,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4275044624,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4275044625,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4275044626,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4275044625,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4275044627,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4275044628,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4275044629,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4275044630,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4275044629,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4275044631,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4275044632,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4275044633,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4275044634,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4275044633,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4275044635,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4275044640,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4275044641,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4275044642,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4275044641,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4275044643,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4275044672,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4275044673,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4275044674,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4275044673,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4275044675,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4275044700,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4275044701,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4275044702,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4275044701,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4275044703,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4275044704,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4275044705,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4275044706,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4275044705,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4275044707,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4275044736,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4275044737,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4275044738,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4275044737,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4275044739,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4275044864,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4275044865,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4275044866,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4275044865,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4275044867,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4275048444,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4275048445,
+"size": 1
+},
+{
+"op": "mr",
+"addr": 4275048446,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4275048445,
+"size": 2
+},
+{
+"op": "mr",
+"addr": 4275048447,
+"size": 1
+},
+{
+"op": "call",
+"fn": "read64",
+"offset": 0
+},
+{
+"op": "call",
+"fn": "read64",
+"offset": 256
+},
+{
+"op": "call",
+"fn": "info"
+}
+]
+},
+{
+"name": "hpet_oneshot_level_legacy",
+"device": "hpet",
+"ops": [
+{
+"op": "mw",
+"addr": 4275044608,
+"size": 4,
+"value": 4294967295
+},
+{
+"op": "mr",
+"addr": 4275044608,
+"size": 4
+},
+{
+"op": "mw",
+"addr": 4275044608,
+"size": 4,
+"value": 1028
+},
+{
+"op": "mw",
+"addr": 4275044616,
+"size": 4,
+"value": 5000
+},
+{
+"op": "mw",
+"addr": 4275044620,
+"size": 4,
+"value": 0
+},
+{
+"op": "mw",
+"addr": 4275044368,
+"size": 4,
+"value": 1
+},
+{
+"op": "call",
+"fn": "tick",
+"ns": 499999
+},
+{
+"op": "mr",
+"addr": 4275044592,
+"size": 4
+},
+{
+"op": "call",
+"fn": "tick",
+"ns": 150
+},
+{
+"op": "mr",
+"addr": 4275044592,
+"size": 4
+},
+{
+"op": "state"
+},
+{
+"op": "call",
+"fn": "tick",
+"ns": 1000000000.0
+},
+{
+"op": "mr",
+"addr": 4275044592,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4275044596,
+"size": 4
+},
+{
+"op": "mw",
+"addr": 4275044640,
+"size": 4,
+"value": 5638
+},
+{
+"op": "mw",
+"addr": 4275044648,
+"size": 4,
+"value": 20000
+},
+{
+"op": "mw",
+"addr": 4275044652,
+"size": 4,
+"value": 0
+},
+{
+"op": "call",
+"fn": "tick",
+"ns": 1000000.0
+},
+{
+"op": "mr",
+"addr": 4275044384,
+"size": 4
+},
+{
+"op": "mw",
+"addr": 4275044384,
+"size": 4,
+"value": 1
+},
+{
+"op": "mr",
+"addr": 4275044384,
+"size": 4
+},
+{
+"op": "mw",
+"addr": 4275044384,
+"size": 4,
+"value": 2
+},
+{
+"op": "mr",
+"addr": 4275044384,
+"size": 4
+},
+{
+"op": "call",
+"fn": "tick",
+"ns": 100000.0
+},
+{
+"op": "call",
+"fn": "info"
+},
+{
+"op": "state"
+},
+{
+"op": "mw",
+"addr": 4275044368,
+"size": 4,
+"value": 3
+},
+{
+"op": "call",
+"fn": "info"
+},
+{
+"op": "mw",
+"addr": 4275044616,
+"size": 4,
+"value": 4096
+},
+{
+"op": "mw",
+"addr": 4275044620,
+"size": 4,
+"value": 1
+},
+{
+"op": "mw",
+"addr": 4275044648,
+"size": 4,
+"value": 8192
+},
+{
+"op": "mw",
+"addr": 4275044652,
+"size": 4,
+"value": 1
+},
+{
+"op": "mw",
+"addr": 4275044592,
+"size": 4,
+"value": 4294963200
+},
+{
+"op": "mw",
+"addr": 4275044596,
+"size": 4,
+"value": 0
+},
+{
+"op": "call",
+"fn": "tick",
+"ns": 1000000.0
+},
+{
+"op": "call",
+"fn": "info"
+},
+{
+"op": "state"
+}
+]
+},
+{
+"name": "hpet_periodic_valset",
+"device": "hpet",
+"ops": [
+{
+"op": "mw",
+"addr": 4275044368,
+"size": 4,
+"value": 1
+},
+{
+"op": "mw",
+"addr": 4275044608,
+"size": 4,
+"value": 4172
+},
+{
+"op": "mw",
+"addr": 4275044616,
+"size": 4,
+"value": 1000
+},
+{
+"op": "mw",
+"addr": 4275044616,
+"size": 4,
+"value": 2500
+},
+{
+"op": "state"
+},
+{
+"op": "call",
+"fn": "tick",
+"ns": 1000000.0
+},
+{
+"op": "state"
+},
+{
+"op": "mw",
+"addr": 4275044640,
+"size": 4,
+"value": 5196
+},
+{
+"op": "mw",
+"addr": 4275044648,
+"size": 4,
+"value": 777
+},
+{
+"op": "mw",
+"addr": 4275044652,
+"size": 4,
+"value": 0
+},
+{
+"op": "state"
+},
+{
+"op": "call",
+"fn": "tick",
+"ns": 123456.7
+},
+{
+"op": "state"
+},
+{
+"op": "mw",
+"addr": 4275044648,
+"size": 4,
+"value": 50
+},
+{
+"op": "state"
+},
+{
+"op": "call",
+"fn": "tick",
+"ns": 700000.0
+},
+{
+"op": "state"
+},
+{
+"op": "mw",
+"addr": 4275044672,
+"size": 4,
+"value": 12
+},
+{
+"op": "mw",
+"addr": 4275044680,
+"size": 4,
+"value": 300
+},
+{
+"op": "state"
+},
+{
+"op": "mw",
+"addr": 4275044680,
+"size": 4,
+"value": 400
+},
+{
+"op": "state"
+},
+{
+"op": "call",
+"fn": "tick",
+"ns": 55555
+},
+{
+"op": "state"
+},
+{
+"op": "mw",
+"addr": 4275044672,
+"size": 4,
+"value": 76
+},
+{
+"op": "call",
+"fn": "write64",
+"offset": 328,
+"value": "1f4"
+},
+{
+"op": "state"
+},
+{
+"op": "call",
+"fn": "tick",
+"ns": 100000.0
+},
+{
+"op": "state"
+},
+{
+"op": "mw",
+"addr": 4275044672,
+"size": 4,
+"value": 76
+},
+{
+"op": "mw",
+"addr": 4275044684,
+"size": 4,
+"value": 2
+},
+{
+"op": "state"
+},
+{
+"op": "mw",
+"addr": 4275044672,
+"size": 4,
+"value": 12
+},
+{
+"op": "mw",
+"addr": 4275044684,
+"size": 4,
+"value": 3
+},
+{
+"op": "state"
+},
+{
+"op": "mw",
+"addr": 4275044672,
+"size": 4,
+"value": 4
+},
+{
+"op": "mw",
+"addr": 4275044684,
+"size": 4,
+"value": 4
+},
+{
+"op": "mw",
+"addr": 4275044680,
+"size": 4,
+"value": 9
+},
+{
+"op": "state"
+},
+{
+"op": "mw",
+"addr": 4275044608,
+"size": 4,
+"value": 76
+},
+{
+"op": "call",
+"fn": "write64",
+"offset": 264,
+"value": "10"
+},
+{
+"op": "call",
+"fn": "tick",
+"ns": 1000000000.0
+},
+{
+"op": "state"
+},
+{
+"op": "call",
+"fn": "tick",
+"ns": 0.5
+},
+{
+"op": "call",
+"fn": "tick",
+"ns": -10
+},
+{
+"op": "call",
+"fn": "tick",
+"ns": 99.4
+},
+{
+"op": "state"
+}
+]
+},
+{
+"name": "hpet_32bit_wrap_misc",
+"device": "hpet",
+"ops": [
+{
+"op": "mw",
+"addr": 4275044368,
+"size": 4,
+"value": 1
+},
+{
+"op": "mw",
+"addr": 4275044608,
+"size": 4,
+"value": 1284
+},
+{
+"op": "mr",
+"addr": 4275044608,
+"size": 4
+},
+{
+"op": "mw",
+"addr": 4275044616,
+"size": 4,
+"value": 4294967280
+},
+{
+"op": "mw",
+"addr": 4275044620,
+"size": 4,
+"value": 305419896
+},
+{
+"op": "state"
+},
+{
+"op": "mw",
+"addr": 4275044592,
+"size": 4,
+"value": 4294967040
+},
+{
+"op": "mw",
+"addr": 4275044596,
+"size": 4,
+"value": 7
+},
+{
+"op": "call",
+"fn": "tick",
+"ns": 51200
+},
+{
+"op": "state"
+},
+{
+"op": "mw",
+"addr": 4275044640,
+"size": 4,
+"value": 1356
+},
+{
+"op": "mw",
+"addr": 4275044648,
+"size": 4,
+"value": 2147483648
+},
+{
+"op": "state"
+},
+{
+"op": "mw",
+"addr": 4275044648,
+"size": 4,
+"value": 16
+},
+{
+"op": "state"
+},
+{
+"op": "call",
+"fn": "tick",
+"ns": 429496729600
+},
+{
+"op": "state"
+},
+{
+"op": "mw",
+"addr": 4275044640,
+"size": 4,
+"value": 76
+},
+{
+"op": "mw",
+"addr": 4275044648,
+"size": 4,
+"value": 4294967295
+},
+{
+"op": "mw",
+"addr": 4275044652,
+"size": 4,
+"value": 4294967295
+},
+{
+"op": "state"
+},
+{
+"op": "call",
+"fn": "tick",
+"ns": 1000.0
+},
+{
+"op": "state"
+},
+{
+"op": "mw",
+"addr": 4275044672,
+"size": 4,
+"value": 1580
+},
+{
+"op": "mw",
+"addr": 4275044680,
+"size": 4,
+"value": 4294967295
+},
+{
+"op": "mw",
+"addr": 4275044684,
+"size": 4,
+"value": 4294967295
+},
+{
+"op": "mw",
+"addr": 4275044680,
+"size": 4,
+"value": 16
+},
+{
+"op": "state"
+},
+{
+"op": "call",
+"fn": "tick",
+"ns": 1000.0
+},
+{
+"op": "state"
+},
+{
+"op": "mw",
+"addr": 4275044624,
+"size": 4,
+"value": 3735928559
+},
+{
+"op": "mw",
+"addr": 4275044628,
+"size": 4,
+"value": 3405705229
+},
+{
+"op": "mr",
+"addr": 4275044624,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4275044628,
+"size": 4
+},
+{
+"op": "call",
+"fn": "write64",
+"offset": 272,
+"value": "123456789abcdef0"
+},
+{
+"op": "call",
+"fn": "read64",
+"offset": 272
+},
+{
+"op": "call",
+"fn": "write64",
+"offset": 240,
+"value": "fffffffffffffff0"
+},
+{
+"op": "call",
+"fn": "read64",
+"offset": 240
+},
+{
+"op": "call",
+"fn": "write64",
+"offset": 16,
+"value": "ffffffff00000003"
+},
+{
+"op": "call",
+"fn": "write64",
+"offset": 32,
+"value": "1"
+},
+{
+"op": "call",
+"fn": "write64",
+"offset": 256,
+"value": "ffffffffffffffff"
+},
+{
+"op": "call",
+"fn": "write64",
+"offset": 288,
+"value": "4c"
+},
+{
+"op": "call",
+"fn": "read64",
+"offset": 288
+},
+{
+"op": "state"
+},
+{
+"op": "mw",
+"addr": 4275044369,
+"size": 1,
+"value": 0
+},
+{
+"op": "mr",
+"addr": 4275044368,
+"size": 4
+},
+{
+"op": "mw",
+"addr": 4275044368,
+"size": 1,
+"value": 3
+},
+{
+"op": "mw",
+"addr": 4275044594,
+"size": 2,
+"value": 4660
+},
+{
+"op": "mr",
+"addr": 4275044592,
+"size": 4
+},
+{
+"op": "mw",
+"addr": 4275044617,
+"size": 1,
+"value": 171
+},
+{
+"op": "mr",
+"addr": 4275044616,
+"size": 4
+},
+{
+"op": "mw",
+"addr": 4275044618,
+"size": 2,
+"value": 52719
+},
+{
+"op": "mr",
+"addr": 4275044616,
+"size": 4
+},
+{
+"op": "state"
+}
+]
+},
+{
+"name": "hpet_read_tick",
+"device": "hpet",
+"readTick": true,
+"ops": [
+{
+"op": "mw",
+"addr": 4275044368,
+"size": 4,
+"value": 1
+},
+{
+"op": "mw",
+"addr": 4275044608,
+"size": 4,
+"value": 1028
+},
+{
+"op": "mw",
+"addr": 4275044616,
+"size": 4,
+"value": 30
+},
+{
+"op": "mw",
+"addr": 4275044620,
+"size": 4,
+"value": 0
+},
+{
+"op": "mr",
+"addr": 4275044592,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4275044592,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4275044592,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4275044592,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4275044592,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4275044592,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4275044592,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4275044592,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4275044592,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4275044592,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4275044592,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4275044592,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4275044592,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4275044592,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4275044592,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4275044592,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4275044592,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4275044592,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4275044592,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4275044592,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4275044592,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4275044592,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4275044592,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4275044592,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4275044592,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4275044592,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4275044592,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4275044592,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4275044592,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4275044592,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4275044592,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4275044592,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4275044592,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4275044592,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4275044592,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4275044592,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4275044592,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4275044592,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4275044592,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4275044592,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4275044596,
+"size": 4
+},
+{
+"op": "state"
+},
+{
+"op": "mw",
+"addr": 4275044368,
+"size": 4,
+"value": 0
+},
+{
+"op": "mr",
+"addr": 4275044592,
+"size": 4
+},
+{
+"op": "mr",
+"addr": 4275044592,
+"size": 4
+},
+{
+"op": "state"
+}
+]
+},
+{
+"name": "hpet_import",
+"device": "hpet",
+"ops": [
+{
+"op": "call",
+"fn": "import",
+"state": {
+"genConf": 255,
+"intStatus": 5,
+"mainCounter": "0x10",
+"nsRemainder": 42.5,
+"timers": [
+{
+"config": 65535,
+"comparator": "20",
+"period": "",
+"fsbRoute": "ABC",
+"valSetPendingLo": 1
+},
+null
+]
+}
+},
+{
+"op": "state"
+},
+{
+"op": "call",
+"fn": "tick",
+"ns": 1000
+},
+{
+"op": "state"
+},
+{
+"op": "call",
+"fn": "import",
+"state": null
+},
+{
+"op": "state"
+},
+{
+"op": "call",
+"fn": "import",
+"state": {
+"nsRemainder": -3
+}
+},
+{
+"op": "state"
+},
+{
+"op": "mw",
+"addr": 4275044368,
+"size": 4,
+"value": 1
+},
+{
+"op": "call",
+"fn": "tick",
+"ns": 500
+},
+{
+"op": "call",
+"fn": "reset"
+},
+{
+"op": "state"
+}
+]
+}
+]
