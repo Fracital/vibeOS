@@ -28,9 +28,10 @@ import {
 	type GuestPhysRam,
 } from './guestPe';
 import { createHypervisorWasm, type HypervisorWasmAccelerator } from './hypervisorWasm';
-import { CpuException, EXC_UD } from './pmode';
+import { CpuException, EXC_GP, EXC_UD } from './pmode';
 import { X64Fault } from './x64';
 import { decompressLznt1 } from '../nt/ntdll/rtl';
+import { sha1Blocks, sha256Blocks } from './shaBlocks';
 
 export const CB_GUEST_HLE = 0xC0;
 export const TRAP_BYTES = 3;
@@ -69,6 +70,8 @@ export interface GuestHleCpu {
 	translate32(va: number, write: boolean): number;
 	addCycles(n: number): void;
 	fsBase(): bigint;
+	// EFLAGS.IF
+	interruptsEnabled(): boolean;
 	raiseInvalidOpcode(): never;
 }
 
@@ -81,10 +84,16 @@ export interface GuestHleMemory extends GuestPhysRam {
 	// Called after a direct RAM write of `len` bytes at `pa` (self-modifying code check).
 	noteRamWrite(pa: number, len: number): void;
 	readonly bulk: HypervisorWasmAccelerator | null;
+	// The I/O port bus as the guest's IN/OUT instructions reach it.
+	in8(port: number): number;
+	out8(port: number, v: number): void;
 }
 
 export type GuestHleConvention = 'stdcall' | 'cdecl' | 'fastcall' | 'ms64';
-export type GuestHleResult = 'return' | 'decline';
+// 'retry' leaves the CPU at the function entry with no guest state changed, so pending
+// interrupts are taken before the trap runs again (a guest routine that would spin with
+// interrupts enabled until a timer tick)
+export type GuestHleResult = 'return' | 'decline' | 'retry';
 
 export interface GuestHleTrapSpec {
 	// stats key, for example 'hal.dll!KeStallExecutionProcessor'
@@ -94,7 +103,7 @@ export interface GuestHleTrapSpec {
 	argCount: number;
 	// hex byte patterns with ?? wildcards, matched at the entry; at least one must match
 	signatures: string[];
-	// extra validation and per-trap data from the entry bytes (64 bytes); null rejects
+	// extra validation and per-trap data from the entry bytes (160 bytes); null rejects
 	prepare?: (entry: Uint8Array, va: bigint) => Record<string, number | bigint> | null;
 	handler: (ctx: GuestHleCallContext) => GuestHleResult;
 	// the handler may answer 'decline'; then the overwritten prologue must be emulable
@@ -106,6 +115,7 @@ export interface GuestHleTrapSpec {
 export interface GuestHleTrapStats {
 	calls: number;
 	declines: number;
+	retries: number;
 	bytes: number;
 	cycles: number;
 }
@@ -206,17 +216,39 @@ export class GuestHleCallContext {
 	private is64Mode = false;
 	private readonly chunksA: PageChunk[] = [];
 	private readonly chunksB: PageChunk[] = [];
+	private readonly ramSize: number;
+	// 32-bit calls: return address and stack arguments read with one translation, because
+	// per-argument page walks were a third of the trap's cost
+	private readonly frame = new Uint32Array(9);
+	private frameLen = 0;
 
 	constructor(
 		readonly mem: GuestHleMemory,
 		private readonly onCycles: (n: number) => void,
-	) {}
+	) {
+		this.ramSize = mem.ramSize;
+	}
 
 	bind(cpu: GuestHleCpu, trap: GuestHleTrap): this {
 		this.cpu = cpu;
 		this.trap = trap;
 		this.is64Mode = cpu.is64;
+		this.frameLen = 0;
+		if (!cpu.is64) this.loadFrame32();
 		return this;
+	}
+
+	private loadFrame32(): void {
+		const spec = this.trap.spec;
+		const stackArgs = spec.convention === 'fastcall' ? Math.max(0, spec.argCount - 2) : spec.argCount;
+		const n = Math.min(stackArgs, this.frame.length - 1) + 1;
+		const esp = this.cpu.reg32(REG_ESP);
+		if ((esp & 0xFFF) > 0x1000 - 4 * n) return;
+		const pa = this.cpu.translate32(esp, false);
+		if (!this.isRam(pa, 4 * n)) return;
+		const view = this.mem.view;
+		for (let k = 0; k < n; k++) this.frame[k] = view.getUint32(pa + 4 * k, true);
+		this.frameLen = n;
 	}
 
 	get is64(): boolean {
@@ -247,13 +279,14 @@ export class GuestHleCallContext {
 
 	argU32(i: number): number {
 		if (this.is64Mode) return Number(this.arg(i) & 0xFFFFFFFFn);
-		const c = this.trap.spec.convention;
-		if (c === 'fastcall') {
+		let slot = i;
+		if (this.trap.spec.convention === 'fastcall') {
 			if (i === 0) return this.cpu.reg32(REG_ECX);
 			if (i === 1) return this.cpu.reg32(REG_EDX);
-			return this.readU32(this.stackSlot32(i - 2));
+			slot = i - 2;
 		}
-		return this.readU32(this.stackSlot32(i));
+		if (slot + 1 < this.frameLen) return this.frame[slot + 1];
+		return this.readU32(this.stackSlot32(slot));
 	}
 
 	// Pointer-sized argument as an address (number on 32-bit, bigint on 64-bit).
@@ -289,7 +322,7 @@ export class GuestHleCallContext {
 		if (spec.convention === 'stdcall') pop = spec.argCount * 4;
 		else if (spec.convention === 'fastcall') pop = Math.max(0, spec.argCount - 2) * 4;
 		const sp = this.cpu.reg32(REG_ESP);
-		const retAddr = this.readU32(sp);
+		const retAddr = this.frameLen > 0 ? this.frame[0] : this.readU32(sp);
 		if (typeof value === 'bigint') {
 			this.cpu.setReg32(REG_EAX, Number(value & 0xFFFFFFFFn));
 			if (value64OnX86) this.cpu.setReg32(REG_EDX, Number((value >> 32n) & 0xFFFFFFFFn));
@@ -337,7 +370,7 @@ export class GuestHleCallContext {
 	}
 
 	private isRam(pa: number, len: number): boolean {
-		return pa + len <= this.mem.ramSize && (pa + len <= VGA_HOLE_START || pa >= VGA_HOLE_END);
+		return pa + len <= this.ramSize && (pa + len <= VGA_HOLE_START || pa >= VGA_HOLE_END);
 	}
 
 	private translateOne(va: GuestVa, write: boolean): number {
@@ -531,6 +564,29 @@ export class GuestHleCallContext {
 		}
 	}
 
+	// Bytes from va up to the first page that does not translate (at most len).
+	readablePrefix(va: GuestVa, len: number): number {
+		let done = 0;
+		while (done < len) {
+			const cur = typeof va === 'number' ? (va + done) >>> 0 : (va + BigInt(done)) & MASK64;
+			const n = Math.min(0x1000 - this.offInPage(cur), len - done);
+			try {
+				this.translateOne(cur, false);
+			} catch (err) {
+				if (err instanceof CpuException || err instanceof X64Fault) break;
+				throw err;
+			}
+			done += n;
+		}
+		return done;
+	}
+
+	// Rewrites stack argument `slot` of a 32-bit call (the callee owns its argument area).
+	setStackArgU32(slot: number, v: number): void {
+		this.writeU32(this.stackSlot32(slot), v);
+		if (slot + 1 < this.frameLen) this.frame[slot + 1] = v >>> 0;
+	}
+
 	// Number of leading bytes that are equal (RtlCompareMemory).
 	compareBytes(a: GuestVa, b: GuestVa, len: number): number {
 		if (len <= 0) return 0;
@@ -575,6 +631,7 @@ function legacyCpu(cpu: Cpu16): GuestHleCpu {
 			cpu.cycles += n;
 		},
 		fsBase: () => BigInt(cpu.segCache[4].base >>> 0),
+		interruptsEnabled: () => (cpu.eflags & 0x200) !== 0,
 		raiseInvalidOpcode: () => {
 			throw new CpuException(EXC_UD);
 		},
@@ -613,6 +670,7 @@ function longModeCpu(cpu: Cpu16): GuestHleCpu {
 			x.tsc = BigInt(cpu.cycles);
 		},
 		fsBase: () => x.msr.fsBase,
+		interruptsEnabled: () => (x.rflags & 0x200n) !== 0n,
 		raiseInvalidOpcode: () => {
 			throw new X64Fault(EXC_UD);
 		},
@@ -622,13 +680,21 @@ function longModeCpu(cpu: Cpu16): GuestHleCpu {
 const legacyAdapters = new WeakMap<Cpu16, GuestHleCpu>();
 const longAdapters = new WeakMap<Cpu16, GuestHleCpu>();
 
+let lastCpu: Cpu16 | null = null;
+let lastLegacy: GuestHleCpu | null = null;
+
 export function hleCpuFor(cpu: Cpu16): GuestHleCpu {
 	const lm = cpu.isLongMode64();
+	if (!lm && cpu === lastCpu && lastLegacy !== null) return lastLegacy;
 	const cache = lm ? longAdapters : legacyAdapters;
 	let a = cache.get(cpu);
 	if (a === undefined) {
 		a = lm ? longModeCpu(cpu) : legacyCpu(cpu);
 		cache.set(cpu, a);
+	}
+	if (!lm) {
+		lastCpu = cpu;
+		lastLegacy = a;
 	}
 	return a;
 }
@@ -663,6 +729,10 @@ export interface GuestHleHostMemory {
 	readPhysFast8(addr: number): number;
 	writePhysFast8(addr: number, value: number): void;
 	registerCallback<TCpu>(id: number, handler: (cpu: TCpu) => void, returnOp?: 'iret' | 'retf'): unknown;
+	// DosWasmJit dispatches traps with a nonzero entry inside its burst (memory.ts)
+	readonly jitInlineCallbacks?: Uint8Array;
+	in8?(port: number): number;
+	out8?(port: number, value: number): void;
 }
 
 export function wrapHostMemory(memory: GuestHleHostMemory): GuestHleMemory {
@@ -682,6 +752,8 @@ export function wrapHostMemory(memory: GuestHleHostMemory): GuestHleMemory {
 		bulk,
 		readPhys8: (pa) => memory.readPhysFast8(pa),
 		writePhys8: (pa, v) => memory.writePhysFast8(pa, v),
+		in8: (port) => (memory.in8 ? memory.in8(port) & 0xFF : 0xFF),
+		out8: (port, v) => memory.out8?.(port, v),
 		noteRamWrite: (pa, len) => {
 			if (!memory.hasJitPages) return;
 			for (let p = pa >>> 12, end = (pa + len - 1) >>> 12; p <= end; p++) {
@@ -710,6 +782,13 @@ export class GuestTrapManager {
 			this.pendingCycles += n;
 		});
 		host.registerCallback<Cpu16>(CB_GUEST_HLE, (cpu) => this.dispatch(hleCpuFor(cpu)), 'retf');
+		this.setJitInline(true);
+	}
+
+	// A trap reached from JIT-compiled code runs without leaving the JIT burst: about 0.3 us
+	// per call instead of 0.6 to 0.9 us through an interpreter step (measured 2026-12-11).
+	setJitInline(on: boolean): void {
+		if (this.host.jitInlineCallbacks !== undefined) this.host.jitInlineCallbacks[CB_GUEST_HLE] = on ? 1 : 0;
 	}
 
 	get installed(): readonly GuestHleTrap[] {
@@ -727,7 +806,7 @@ export class GuestTrapManager {
 	// Patches `va` in `space` when the entry matches the spec. Answers null (and leaves the
 	// guest untouched) on any mismatch.
 	installTrap(space: GuestAddressSpace, va: bigint, spec: GuestHleTrapSpec): GuestHleTrap | null {
-		const entry = space.readBytes(va, 64) ?? space.readBytes(va, 16);
+		const entry = space.readBytes(va, 160) ?? space.readBytes(va, 64) ?? space.readBytes(va, 16);
 		if (entry === null) return null;
 		if (entry[0] === 0xFE && entry[1] === 0x38) return null;
 		if (!spec.signatures.some((s) => matchSignature(entry, s))) return null;
@@ -749,7 +828,7 @@ export class GuestTrapManager {
 			is64: space.is64,
 			original: entry.slice(0, TRAP_BYTES),
 			data,
-			stats: { calls: 0, declines: 0, bytes: 0, cycles: 0 },
+			stats: { calls: 0, declines: 0, retries: 0, bytes: 0, cycles: 0 },
 			phys,
 			active: false,
 			prologue,
@@ -866,6 +945,9 @@ export class GuestTrapManager {
 		if (res === 'decline') {
 			trap.stats.declines++;
 			this.emulatePrologue(cpu, ctx, trap, Number(entry));
+		} else if (res === 'retry') {
+			trap.stats.retries++;
+			cpu.setIp(BigInt(entry));
 		}
 	}
 
@@ -916,13 +998,15 @@ const STATUS_SUCCESS = 0;
 const COMPRESSION_FORMAT_LZNT1 = 2;
 
 export interface KernelTarget {
-	module: 'ntoskrnl.exe' | 'hal.dll';
+	module: string;
+	// export name, or the routine's symbol name for a scanned target
 	export: string;
 	spec: GuestHleTrapSpec;
-	// trapped unless the VM asks for a target list; the memory routines are not: each trap
-	// round trip costs 0.6-0.9 us on Cpu16 against 0.1-0.6 us for the JIT-compiled guest code
-	// up to 4 KiB (measured 2026-12-11), so they are opt-in for large-buffer workloads
+	// trapped unless the VM asks for a target list
 	byDefault: boolean;
+	// not exported: found by spec.signatures[0] in the module's executable non-discardable
+	// sections; it must match exactly once and pass verify
+	scan?: { verify?: (space: GuestAddressSpace, va: bigint) => boolean };
 }
 
 // KeStallExecutionProcessor(ULONG MicroSeconds). The NT 4.0 and XP HALs spin
@@ -1152,6 +1236,209 @@ const decompressSpec: GuestHleTrapSpec = {
 	},
 };
 
+// KeQueryPerformanceCounter(PLARGE_INTEGER Frequency) of the NT 4.0 and XP standard PC HAL
+// (halx86): the 8254 count since the last clock tick, latched through ports 0x43/0x40, added
+// to the tick-accumulated counter, clamped against the last value returned, at 1193182 Hz.
+// The handler runs the same computation on the same state (the latch goes through the port
+// bus, so the emulated PIT sees the identical access), and saves the three port exits and
+// about 50 instructions per call. Only the entry bytes, with relocated addresses wildcarded,
+// are trusted; the guest variables come from the matched code.
+const qpcPitSpec: GuestHleTrapSpec = {
+	name: 'KeQueryPerformanceCounter',
+	convention: 'stdcall',
+	argCount: 1,
+	signatures: [
+		'833d????????000f848400000053569cfa8b1d????????8b35????????b000e643eb00e440eb000fb6c8e440' +
+			'8ae89d90eb009cfaa1????????8b15????????3bc375ce3bd675caf7d9030d????????734d03c183d200' +
+			'3b15????????725975083b05????????724fa3????????8915????????9d837c240c0074118b4c240c' +
+			'c701????????c74104000000005e5bc20400',
+	],
+	prepare: (b): Record<string, number | bigint> | null => {
+		const rollover = u32le(b, 2);
+		const low = u32le(b, 19);
+		const high = u32le(b, 25);
+		const lastHi = u32le(b, 88);
+		const lastLo = u32le(b, 98);
+		const consistent =
+			u32le(b, 75) === rollover &&
+			u32le(b, 53) === low &&
+			u32le(b, 59) === high &&
+			high === low + 4 &&
+			u32le(b, 105) === lastLo &&
+			u32le(b, 111) === lastHi &&
+			lastHi === lastLo + 4;
+		if (!consistent) return null;
+		return { rollover, low, high, lastLo, lastHi, freq: u32le(b, 129) };
+	},
+	handler: (ctx) => {
+		const d = ctx.trap.data as Record<string, number>;
+		const rollover = ctx.readU32(d.rollover);
+		if (rollover === 0) {
+			// timer not initialized: EDX:EAX = 0, Frequency untouched
+			ctx.ret(0, true);
+			return 'return';
+		}
+		const freqPtr = ctx.argPtr(0);
+		if (!ctx.isNull(freqPtr)) ctx.probe(freqPtr, 8, true);
+		const ie = ctx.cpu.interruptsEnabled();
+		for (let pass = 0; pass < 4; pass++) {
+			const baseLo = ctx.readU32(d.low);
+			const baseHi = ctx.readU32(d.high);
+			ctx.mem.out8(0x43, 0x00);
+			const count = ctx.mem.in8(0x40) | (ctx.mem.in8(0x40) << 8);
+			let elapsed = (rollover - count) >>> 0;
+			if (count === 0 || count > rollover) {
+				// the counter reloaded before its interrupt was taken: with interrupts on the
+				// HAL lets the tick in and reads again, otherwise it counts one full period
+				if (ie) return 'retry';
+				elapsed = rollover;
+			}
+			let lo = baseLo + elapsed;
+			let hi = (baseHi + (lo > 0xFFFFFFFF ? 1 : 0)) >>> 0;
+			lo >>>= 0;
+			const lastLo = ctx.readU32(d.lastLo);
+			const lastHi = ctx.readU32(d.lastHi);
+			if ((hi < lastHi || (hi === lastHi && lo < lastLo)) && (lastLo | lastHi) !== 0) {
+				const dLoRaw = lastLo - lo;
+				const dLo = dLoRaw >>> 0;
+				const dHi = (lastHi - hi - (dLoRaw < 0 ? 1 : 0)) >>> 0;
+				if (dHi !== 0 || (dLo | 0) > (rollover | 0)) {
+					// more than one period backwards: forget the last value and read again
+					ctx.writeU32(d.lastLo, 0);
+					ctx.writeU32(d.lastHi, 0);
+					continue;
+				}
+				const nLo = lo - dLo;
+				hi = (hi - dHi - (nLo < 0 ? 1 : 0)) >>> 0;
+				lo = nLo >>> 0;
+				if (ie) return 'retry';
+			}
+			ctx.writeU32(d.lastLo, lo);
+			ctx.writeU32(d.lastHi, hi);
+			if (!ctx.isNull(freqPtr)) {
+				ctx.writeU32(freqPtr, d.freq);
+				ctx.writeU32(typeof freqPtr === 'number' ? freqPtr + 4 : freqPtr + 4n, 0);
+			}
+			ctx.ret((BigInt(hi) << 32n) | BigInt(lo), true);
+			return 'return';
+		}
+		return 'retry';
+	},
+};
+
+// SymCrypt block hashing, statically linked into ci.dll (Windows 8 and later), which hashes
+// every driver image and page it validates. The x86 builds take
+// (fastcall) pChain, pbData, SIZE_T cbData, SIZE_T *pcbRemaining: all whole 64-byte blocks of
+// pbData are compressed into the chaining state (native-order UINT32 H[]) and cbData mod 64 is
+// stored to *pcbRemaining. A not-present data page faults after the blocks before it are
+// committed: the chaining state, EDX and the stack cbData move past them (the callee owns its
+// argument area), so the restarted call continues where this one stopped.
+function symCryptBlocksHandler(words: number, compress: (h: Uint32Array, data: Uint8Array, off: number, blocks: number) => void): GuestHleTrapSpec['handler'] {
+	const h = new Uint32Array(words);
+	return (ctx) => {
+		const chain = ctx.argPtr(0);
+		const data = ctx.argU32(1);
+		const cb = ctx.argU32(2);
+		const remPtr = ctx.argPtr(3);
+		ctx.probe(chain, words * 4, true);
+		ctx.probe(remPtr, 4, true);
+		const total = cb - (cb % 64);
+		let avail = total;
+		let faulted = false;
+		if (total > 0) {
+			try {
+				ctx.probe(data, total, false);
+			} catch (err) {
+				avail = ctx.readablePrefix(data, total);
+				avail -= avail % 64;
+				if (avail === 0) throw err;
+				faulted = true;
+			}
+		}
+		if (avail > 0) {
+			const st = ctx.readBytes(chain, words * 4);
+			for (let i = 0; i < words; i++) h[i] = st[i * 4] | (st[i * 4 + 1] << 8) | (st[i * 4 + 2] << 16) | (st[i * 4 + 3] << 24);
+			compress(h, ctx.readBytes(data, avail), 0, avail / 64);
+			if (faulted) ctx.setStackArgU32(0, cb - avail);
+			for (let i = 0; i < words; i++) ctx.writeU32(typeof chain === 'number' ? chain + i * 4 : chain + BigInt(i * 4), h[i]);
+			ctx.trap.stats.bytes += avail;
+		}
+		if (faulted) {
+			ctx.cpu.setReg32(REG_EDX, (data + avail) >>> 0);
+			// raises the fault of the first page that stopped this call; should the page have
+			// appeared meanwhile, the call simply restarts with the remaining blocks
+			ctx.probe((data + avail) >>> 0, 64, false);
+			return 'retry';
+		}
+		ctx.writeU32(remPtr, cb % 64);
+		ctx.ret(0);
+		return 'return';
+	};
+}
+
+// The callees of a SymCrypt dispatcher are its CPU-feature variants; at least one must carry
+// the algorithm's first round constant as an immediate within its first 0x200 bytes.
+function calleeHasImm32(space: GuestAddressSpace, entry: bigint, imm: number): boolean {
+	const head = space.readBytes(entry, 64);
+	if (head === null) return false;
+	for (let i = 0; i + 5 <= head.length; i++) {
+		if (head[i] !== 0xE8) continue;
+		const rel = u32le(head, i + 1) | 0;
+		const target = (entry + BigInt(i + 5) + BigInt(rel)) & 0xFFFFFFFFn;
+		const body = space.readBytes(target, 0x200);
+		if (body !== null && bodyHasImm32(body, imm)) return true;
+	}
+	return false;
+}
+
+function bodyHasImm32(body: Uint8Array, imm: number): boolean {
+	for (let i = 0; i + 4 <= body.length; i++) if (u32le(body, i) === imm >>> 0) return true;
+	return false;
+}
+
+// SymCryptSha256AppendBlocks: the dispatcher between the SHA-NI and the C implementation.
+const sha256BlocksSpec: GuestHleTrapSpec = {
+	name: 'SymCryptSha256AppendBlocks',
+	convention: 'fastcall',
+	argCount: 4,
+	signatures: ['8bff558bec83e4f8f605????????62ff750cff750875??e8????????eb??e8????????8be55dc20800'],
+	handler: symCryptBlocksHandler(8, sha256Blocks),
+};
+
+// SymCryptSha1AppendBlocks: the C implementation, called directly.
+const sha1BlocksSpec: GuestHleTrapSpec = {
+	name: 'SymCryptSha1AppendBlocks',
+	convention: 'fastcall',
+	argCount: 4,
+	signatures: ['8bff558bec83e4f881ecc0000000a1????????33c4898424bc0000008bc18b4d0c56894c2464578b088b78088b7004'],
+	handler: symCryptBlocksHandler(5, sha1Blocks),
+};
+
+// KiXMMIZeroPageNoSave(fastcall PVOID Page), the XP SSE page zeroing routine behind both the
+// zero page thread (KeZeroPageFromIdleThread) and demand-zero faults (KiXMMIZeroPage): 64
+// iterations of four movntps stores. Its exit is reproduced exactly: ECX past the page, and
+// "xchg eax,[esp-4]" with EAX = 0.
+const zeroPageXmmiSpec: GuestHleTrapSpec = {
+	name: 'KiXMMIZeroPageNoSave',
+	convention: 'fastcall',
+	argCount: 1,
+	signatures: ['0f57c0b8400000000f2b41000f2b41100f2b41200f2b413083c1404875ea0faef8874424fcc3'],
+	handler: (ctx) => {
+		const page = ctx.cpu.reg32(REG_ECX);
+		// movntps faults on a misaligned operand, before any store
+		if ((page & 0xF) !== 0) throw new CpuException(EXC_GP, 0);
+		const below = (ctx.cpu.reg32(REG_ESP) - 4) >>> 0;
+		ctx.probe(below, 4, true);
+		ctx.fillBytes(page, 0, 0x1000);
+		const old = ctx.readU32(below);
+		ctx.writeU32(below, 0);
+		ctx.cpu.setReg32(REG_ECX, (page + 0x1000) >>> 0);
+		ctx.trap.stats.bytes += 0x1000;
+		ctx.ret(old);
+		return 'return';
+	},
+};
+
 export const KERNEL_TARGETS_X86: KernelTarget[] = [
 	{ module: 'hal.dll', export: 'KeStallExecutionProcessor', spec: stallSpec, byDefault: true },
 	{ module: 'ntoskrnl.exe', export: 'KeStallExecutionProcessor', spec: stallSpec, byDefault: true },
@@ -1164,6 +1451,22 @@ export const KERNEL_TARGETS_X86: KernelTarget[] = [
 	{ module: 'ntoskrnl.exe', export: 'memset', spec: memsetSpec, byDefault: false },
 	{ module: 'ntoskrnl.exe', export: 'memcpy', spec: memmoveSpec('memcpy'), byDefault: false },
 	{ module: 'ntoskrnl.exe', export: 'memmove', spec: memmoveSpec('memmove'), byDefault: false },
+	{ module: 'hal.dll', export: 'KeQueryPerformanceCounter', spec: qpcPitSpec, byDefault: true },
+	{ module: 'ntoskrnl.exe', export: 'KiXMMIZeroPageNoSave', spec: zeroPageXmmiSpec, byDefault: true, scan: {} },
+	{
+		module: 'ci.dll',
+		export: 'SymCryptSha256AppendBlocks',
+		spec: sha256BlocksSpec,
+		byDefault: true,
+		scan: { verify: (space, va) => calleeHasImm32(space, va, 0x428A2F98) },
+	},
+	{
+		module: 'ci.dll',
+		export: 'SymCryptSha1AppendBlocks',
+		spec: sha1BlocksSpec,
+		byDefault: true,
+		scan: { verify: (space, va) => bodyHasImm32(space.readBytes(va, 0x200) ?? new Uint8Array(0), 0x5A827999) },
+	},
 ];
 
 export interface GuestKernelHleOptions {
@@ -1203,6 +1506,83 @@ export function installExportTraps(
 		if (trap !== null) installed.push(trap);
 	}
 	return { installed, pending };
+}
+
+// Entries of `sig` inside the executable, non-discardable sections of `mod`, searched in the
+// present pages only (at most `limit` hits).
+export function scanModuleForSignature(space: GuestAddressSpace, mod: GuestModule, sig: string, limit = 2): bigint[] {
+	const pat = parseSignature(sig);
+	// anchor on the longest literal run so most positions are rejected by one compare
+	let anchor = 0;
+	let anchorLen = 0;
+	for (let i = 0; i < pat.length; ) {
+		if (pat[i] === null) {
+			i++;
+			continue;
+		}
+		let j = i;
+		while (j < pat.length && pat[j] !== null) j++;
+		if (j - i > anchorLen) {
+			anchor = i;
+			anchorLen = j - i;
+		}
+		i = j;
+	}
+	if (anchorLen === 0) return [];
+	const first = pat[anchor] as number;
+	const hits: bigint[] = [];
+	for (const sec of mod.image.sections) {
+		if ((sec.characteristics & IMAGE_SCN_MEM_EXECUTE) === 0 || (sec.characteristics & IMAGE_SCN_MEM_DISCARDABLE) !== 0) continue;
+		const len = sec.size;
+		const buf = new Uint8Array(len);
+		// not-present pages stay zero and are skipped; indexed by page of the image, since
+		// section starts need not be page aligned (XP .text is at rva 0x600)
+		const present = new Uint8Array(((sec.rva + len) >>> 12) + 1);
+		for (let o = 0; o < len; ) {
+			const n = Math.min(0x1000 - ((sec.rva + o) & 0xFFF), len - o);
+			const b = space.readBytes(mod.base + BigInt(sec.rva + o), n);
+			if (b !== null) {
+				buf.set(b, o);
+				present[(sec.rva + o) >>> 12] = 1;
+			}
+			o += n;
+		}
+		for (let p = anchor; p + pat.length - anchor <= len; p++) {
+			if (buf[p] !== first || present[(sec.rva + p) >>> 12] === 0) continue;
+			const start = p - anchor;
+			let ok = true;
+			for (let k = 0; k < pat.length; k++) {
+				const v = pat[k];
+				if (v !== null && buf[start + k] !== v) {
+					ok = false;
+					break;
+				}
+			}
+			if (!ok) continue;
+			hits.push(mod.base + BigInt(sec.rva + start));
+			if (hits.length >= limit) return hits;
+		}
+	}
+	return hits;
+}
+
+// Traps routines that are not exported, found by signature (KernelTarget.scan). A signature
+// that matches more than once is ambiguous and traps nothing.
+export function installScannedTraps(
+	traps: GuestTrapManager,
+	space: GuestAddressSpace,
+	mod: GuestModule,
+	targets: { export: string; spec: GuestHleTrapSpec; scan?: KernelTarget['scan'] }[],
+): GuestHleTrap[] {
+	const installed: GuestHleTrap[] = [];
+	for (const t of targets) {
+		const hits = scanModuleForSignature(space, mod, t.spec.signatures[0]);
+		if (hits.length !== 1) continue;
+		if (t.scan?.verify && !t.scan.verify(space, hits[0])) continue;
+		const trap = traps.installTrap(space, hits[0], { ...t.spec, name: `${mod.name}!${t.export}` });
+		if (trap !== null) installed.push(trap);
+	}
+	return installed;
 }
 
 // Per-VM kernel HLE driver: polls for ntoskrnl/hal after they load, traps the targets and
@@ -1316,11 +1696,13 @@ export class GuestKernelHle {
 				(t) => t.module === mod.name && this.pendingExports.has(`${t.module}!${t.export}`),
 			);
 			if (targets.length === 0) continue;
-			const res = installExportTraps(this.traps, space, mod, targets);
+			const res = installExportTraps(this.traps, space, mod, targets.filter((t) => t.scan === undefined));
+			// scanned routines are searched once per module load
+			const scanned = installScannedTraps(this.traps, space, mod, targets.filter((t) => t.scan !== undefined));
 			for (const t of targets) {
 				if (!res.pending.includes(t.export)) this.pendingExports.delete(`${t.module}!${t.export}`);
 			}
-			for (const trap of res.installed) this.log?.(`guest HLE: trapped ${trap.spec.name} at 0x${trap.va.toString(16)}`);
+			for (const trap of [...res.installed, ...scanned]) this.log?.(`guest HLE: trapped ${trap.spec.name} at 0x${trap.va.toString(16)}`);
 		}
 		// drop targets whose module never appears (ntoskrnl-exported stall on older kernels)
 		if (mods.some((m) => m.name === 'hal.dll')) {
@@ -1341,7 +1723,7 @@ export class GuestKernelHle {
 		return t
 			.map(
 				(x) =>
-					`${x.spec.name}: calls=${x.stats.calls} declines=${x.stats.declines} bytes=${x.stats.bytes} cycles=${x.stats.cycles}${x.active ? '' : ' (inactive)'}`,
+					`${x.spec.name}: calls=${x.stats.calls} declines=${x.stats.declines} retries=${x.stats.retries} bytes=${x.stats.bytes} cycles=${x.stats.cycles}${x.active ? '' : ' (inactive)'}`,
 			)
 			.join('\n');
 	}

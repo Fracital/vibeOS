@@ -501,6 +501,10 @@ export class DosMemory {
 
 	// DOSBox-style HLE callbacks indexed by callback ID (0..255)
 	private readonly callbacks = new Map<number, CallbackHandler>();
+	// callback ids (nonzero entry) whose 32-bit trap DosWasmJit dispatches inside a burst instead
+	// of leaving the JIT for one interpreter step; guest function HLE traps cost about half as
+	// much that way (guestKernelHle.ts)
+	readonly jitInlineCallbacks = new Uint8Array(256);
 
 	constructor(options?: DosMemoryOptions) {
 		if (options?.wasmMemory) {

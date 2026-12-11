@@ -14,6 +14,8 @@ registerHooks({
 const pe = await import('./guestPe.ts');
 const hle = await import('./guestKernelHle.ts');
 const { compressLznt1 } = await import('../nt/ntdll/rtl.ts');
+const sha = await import('./shaBlocks.ts');
+const { createHash, randomBytes } = await import('node:crypto');
 const { CpuException } = await import('./pmode.ts');
 const { VibeDosMachine } = await import('./vibeDos.ts');
 
@@ -234,6 +236,10 @@ class FakeCpu {
 		this.eip = 0;
 		this.cycles = 0;
 		this.faultPages = new Set();
+		this.ie = false;
+	}
+	interruptsEnabled() {
+		return this.ie;
 	}
 	get is64() {
 		return false;
@@ -300,6 +306,22 @@ function fakeHost(ram) {
 		},
 		registerCallback: (id, fn) => callbacks.set(id, fn),
 		callbacks,
+		jitInlineCallbacks: new Uint8Array(256),
+		// 8254 channel 0 as the HAL sees it: a latch command, then low and high byte
+		pit: { count: 0, latched: 0, high: false, latches: 0 },
+		out8(port, v) {
+			if (port === 0x43 && v === 0) {
+				this.pit.latched = this.pit.count;
+				this.pit.high = false;
+				this.pit.latches++;
+			}
+		},
+		in8(port) {
+			if (port !== 0x40) return 0xff;
+			const v = this.pit.high ? this.pit.latched >>> 8 : this.pit.latched & 0xff;
+			this.pit.high = !this.pit.high;
+			return v;
+		},
 	};
 }
 
@@ -584,4 +606,305 @@ test('GuestKernelHle.poll traps the default targets after the kernel loads', () 
 	assert.equal(all.ram[all.halBase + 0x1000], 0x8b);
 	const off = kernelMachine({ enabled: false });
 	assert.equal(off.kh.traps.installed.length, 0);
+});
+
+// Fills the ?? bytes of a signature with zeros and then patches little-endian dwords.
+function fromSig(sig, dwords = {}) {
+	const b = hex(sig.replace(/\s+/g, '').replace(/\?\?/g, '00'));
+	for (const [off, v] of Object.entries(dwords)) w32(b, Number(off), v);
+	return b;
+}
+
+function target(name) {
+	return hle.KERNEL_TARGETS_X86.find((t) => t.export === name);
+}
+
+test('GuestTrapManager enables inline JIT dispatch of its callback id', () => {
+	const t = setup('RtlZeroMemory', SIG.zero);
+	assert.equal(t.host.jitInlineCallbacks[hle.CB_GUEST_HLE], 1);
+	t.mgr.setJitInline(false);
+	assert.equal(t.host.jitInlineCallbacks[hle.CB_GUEST_HLE], 0);
+});
+
+test('a trap reached from JIT-compiled code runs inside the burst with the same result', () => {
+	const results = [];
+	for (const inline of [true, false]) {
+		const vm = new VibeDosMachine({ memoryMb: 16, guestKernelHle: true });
+		const kh = vm.guestKernelHle;
+		kh.traps.setJitInline(inline);
+		const ram = vm.memory.ram;
+		const entry = 0x10000;
+		ram.set(SIG.zero, entry);
+		assert.ok(kh.traps.installTrap(flatSpace(ram), BigInt(entry), target('RtlZeroMemory').spec));
+		// flat 32-bit: mov ebp,N; L: mov byte [0x9000+ebp],0xcc; push 0x20; push 0x9000; call entry; dec ebp; jnz L; hlt
+		const iters = 3000;
+		const at = 0x20000;
+		const code = [0xbd, ...[iters & 0xff, (iters >>> 8) & 0xff, 0, 0]];
+		const loop = code.length;
+		code.push(0xc6, 0x85, 0x00, 0x90, 0x00, 0x00, 0xcc);
+		code.push(0x6a, 0x20, 0x68, 0x00, 0x90, 0x00, 0x00);
+		const callAt = at + code.length;
+		const rel = entry - (callAt + 5);
+		code.push(0xe8, rel & 0xff, (rel >>> 8) & 0xff, (rel >>> 16) & 0xff, (rel >>> 24) & 0xff);
+		code.push(0x4d, 0x0f, 0x85);
+		const back = loop - (code.length + 4);
+		code.push(back & 0xff, (back >>> 8) & 0xff, (back >>> 16) & 0xff, (back >>> 24) & 0xff);
+		code.push(0xf4);
+		ram.set(code, at);
+		ram.fill(0xcc, 0x9000, 0x9040);
+		const cpu = vm.cpu;
+		cpu.mmu.setCr0(cpu.mmu.cr0 | 1);
+		for (const i of [0, 1, 2, 3, 4, 5]) Object.assign(cpu.segCache[i], { base: 0, limit: 0xffffffff, is32: true, present: true });
+		cpu.eip = at;
+		cpu.regs[hle.REG_ESP] = 0x80000;
+		cpu.eflags &= ~0x200;
+		let n = 0;
+		while (!cpu.halted && n < 1e7) n += cpu.run(100_000);
+		assert.ok(cpu.halted);
+		assert.equal(kh.traps.installed[0].stats.calls, iters);
+		assert.ok(ram.subarray(0x9000, 0x9020).every((b) => b === 0));
+		assert.equal(ram[0x9020], 0xcc);
+		assert.equal(cpu.regs[hle.REG_ESP], 0x80000);
+		assert.ok(cpu.jit.stats.jitInstructions > 0, 'the loop ran compiled');
+		results.push([n, cpu.cycles]);
+	}
+	assert.deepEqual(results[0], results[1], 'same instruction and cycle counts either way');
+});
+
+test('shaBlocks compresses like SHA-1 and SHA-256 over padded messages', () => {
+	for (const len of [0, 3, 55, 56, 64, 1000, 4097]) {
+		const msg = randomBytes(len);
+		const padded = new Uint8Array(Math.ceil((len + 9) / 64) * 64);
+		padded.set(msg);
+		padded[len] = 0x80;
+		new DataView(padded.buffer).setUint32(padded.length - 4, len * 8, false);
+		const h1 = Uint32Array.from(sha.SHA1_INIT);
+		sha.sha1Blocks(h1, padded, 0, padded.length / 64);
+		const h2 = Uint32Array.from(sha.SHA256_INIT);
+		sha.sha256Blocks(h2, padded, 0, padded.length / 64);
+		const hx = (h) => [...h].map((x) => x.toString(16).padStart(8, '0')).join('');
+		assert.equal(hx(h1), createHash('sha1').update(msg).digest('hex'), `sha1 ${len}`);
+		assert.equal(hx(h2), createHash('sha256').update(msg).digest('hex'), `sha256 ${len}`);
+	}
+});
+
+const SHA256_DISPATCH = '8bff558bec83e4f8f605????????62ff750cff750875??e8????????eb??e8????????8be55dc20800';
+const SHA1_BLOCKS = '8bff558bec83e4f881ecc0000000a1????????33c4898424bc0000008bc18b4d0c56894c2464578b088b78088b7004';
+
+// ci.dll stand-in: the SHA-256 dispatcher at .text+0x100 calls two variants, one of which holds
+// the first round constant; the SHA-1 routine at .text+0x400 carries its constant at +0xa2.
+function ciImage({ withConstants = true, duplicate = false } = {}) {
+	const img = buildImage({ name: 'CI.dll', exports: { CiInitialize: { rva: 0x1000 } } });
+	const disp = fromSig(SHA256_DISPATCH);
+	// call rel32 at +23 -> .text+0x300, call rel32 at +30 -> .text+0x340
+	w32(disp, 24, 0x1300 - (0x1100 + 28));
+	w32(disp, 31, 0x1340 - (0x1100 + 35));
+	img.set(disp, 0x1100);
+	if (duplicate) img.set(disp, 0x1600);
+	if (withConstants) img.set(hex('81c6982f8a42'), 0x1350);
+	const s1 = fromSig(SHA1_BLOCKS);
+	img.set(s1, 0x1400);
+	if (withConstants) img.set(hex('81c19979825a'), 0x1400 + 0xa2);
+	return img;
+}
+
+test('scanned SymCrypt targets are found once, verified and trapped', () => {
+	const ram = new Uint8Array(RAM_SIZE);
+	const base = 0x600000;
+	ram.set(ciImage(), base);
+	const space = flatSpace(ram);
+	const mod = pe.loadModuleAt(space, BigInt(base), 'ci.dll');
+	assert.deepEqual(hle.scanModuleForSignature(space, mod, SHA256_DISPATCH), [BigInt(base + 0x1100)]);
+	const mgr = new hle.GuestTrapManager(fakeHost(ram));
+	const targets = hle.KERNEL_TARGETS_X86.filter((t) => t.module === 'ci.dll');
+	const got = hle.installScannedTraps(mgr, space, mod, targets);
+	assert.deepEqual(got.map((t) => [t.spec.name, Number(t.va)]), [
+		['ci.dll!SymCryptSha256AppendBlocks', base + 0x1100],
+		['ci.dll!SymCryptSha1AppendBlocks', base + 0x1400],
+	]);
+	// no round constant in a callee, or two matches: nothing is trapped
+	for (const opts of [{ withConstants: false }, { duplicate: true }]) {
+		const r = new Uint8Array(RAM_SIZE);
+		r.set(ciImage(opts), base);
+		const sp = flatSpace(r);
+		const m = pe.loadModuleAt(sp, BigInt(base), 'ci.dll');
+		const t = hle.installScannedTraps(new hle.GuestTrapManager(fakeHost(r)), sp, m, targets.slice(0, 1));
+		assert.equal(t.length, 0, JSON.stringify(opts));
+		assert.equal(r[base + 0x1100], 0x8b);
+	}
+});
+
+function shaCall(name, bytes) {
+	const t = setup(name, bytes);
+	assert.ok(t.trap, name);
+	const words = name === 'SymCryptSha1AppendBlocks' ? 5 : 8;
+	const CHAIN = 0x200000;
+	const REM = 0x200100;
+	const run = (init, data, cb) => {
+		init.forEach((v, i) => w32(t.ram, CHAIN + i * 4, v));
+		w32(t.ram, REM, 0xdeadbeef);
+		t.cpu.regs[hle.REG_ECX] = CHAIN;
+		t.cpu.regs[hle.REG_EDX] = data;
+		return t.call(cb, REM);
+	};
+	const chain = () => [...Array(words)].map((_, i) => new DataView(t.ram.buffer).getUint32(CHAIN + i * 4, true));
+	return { ...t, run, chain, CHAIN, REM };
+}
+
+test('SymCrypt AppendBlocks traps compress whole blocks and report the remainder', () => {
+	for (const [name, sig, init, compress] of [
+		['SymCryptSha256AppendBlocks', fromSig(SHA256_DISPATCH), sha.SHA256_INIT, sha.sha256Blocks],
+		['SymCryptSha1AppendBlocks', fromSig(SHA1_BLOCKS), sha.SHA1_INIT, sha.sha1Blocks],
+	]) {
+		for (const cb of [0, 63, 64, 200, 0x2345]) {
+			const t = shaCall(name, sig);
+			const data = randomBytes(cb);
+			t.ram.set(data, 0x300ff0);
+			t.run([...init], 0x300ff0, cb);
+			const expect = Uint32Array.from(init);
+			compress(expect, data, 0, Math.floor(cb / 64));
+			assert.deepEqual(t.chain(), [...expect], `${name} ${cb}`);
+			assert.equal(new DataView(t.ram.buffer).getUint32(t.REM, true), cb % 64);
+			assert.equal(t.cpu.eip, RET_ADDR);
+			assert.equal(t.cpu.regs[hle.REG_ESP], STACK_TOP, 'fastcall pops the two stack arguments');
+		}
+	}
+});
+
+test('a SymCrypt call that hits a not-present page commits the blocks before it and resumes', () => {
+	const t = shaCall('SymCryptSha256AppendBlocks', fromSig(SHA256_DISPATCH));
+	const data = randomBytes(0x3000);
+	const src = 0x300f00;
+	t.ram.set(data, src);
+	// the page at 0x302000 is paged out: 0x1100 bytes before it, 0x1100 - 0x1100 % 64 = 0x1100
+	t.cpu.faultPages.add(0x302);
+	assert.throws(() => t.run([...sha.SHA256_INIT], src, 0x3000), (e) => e instanceof CpuException && e.vector === 14);
+	const part = Uint32Array.from(sha.SHA256_INIT);
+	sha.sha256Blocks(part, data, 0, 0x1100 / 64);
+	assert.deepEqual(t.chain(), [...part]);
+	assert.equal(t.cpu.regs[hle.REG_EDX], src + 0x1100);
+	assert.equal(new DataView(t.ram.buffer).getUint32(t.cpu.regs[hle.REG_ESP] + 4, true), 0x3000 - 0x1100);
+	assert.equal(new DataView(t.ram.buffer).getUint32(t.REM, true), 0xdeadbeef, 'remainder written only at the end');
+	// the guest pages the data in and executes the trap again with the updated arguments
+	t.cpu.faultPages.clear();
+	t.cpu.eip = t.entry + hle.TRAP_BYTES;
+	t.mgr.dispatch(t.cpu);
+	const full = Uint32Array.from(sha.SHA256_INIT);
+	sha.sha256Blocks(full, data, 0, 0x3000 / 64);
+	assert.deepEqual(t.chain(), [...full]);
+	assert.equal(new DataView(t.ram.buffer).getUint32(t.REM, true), 0);
+	assert.equal(t.cpu.eip, RET_ADDR);
+	assert.equal(t.cpu.regs[hle.REG_ESP], STACK_TOP);
+});
+
+const QPC_SIG = target('KeQueryPerformanceCounter').spec.signatures[0];
+const QPC = { rollover: 0x80001100, low: 0x80001104, high: 0x80001108, lastLo: 0x8000110c, lastHi: 0x80001110 };
+
+function qpcSetup() {
+	const bytes = fromSig(QPC_SIG, {
+		2: QPC.rollover,
+		75: QPC.rollover,
+		19: QPC.low,
+		53: QPC.low,
+		25: QPC.high,
+		59: QPC.high,
+		88: QPC.lastHi,
+		111: QPC.lastHi,
+		98: QPC.lastLo,
+		105: QPC.lastLo,
+		129: 1193182,
+	});
+	const t = setup('KeQueryPerformanceCounter', bytes);
+	assert.ok(t.trap);
+	// the HAL variables live at 0x80001100: back them with RAM at 0x201100
+	const tr = t.cpu.translate32.bind(t.cpu);
+	t.cpu.translate32 = (va, wr) => ((va >>> 0) >= 0x80000000 ? (va - 0x80000000 + 0x200000) >>> 0 : tr(va, wr));
+	const set = (k, v) => w32(t.ram, QPC[k] - 0x80000000 + 0x200000, v);
+	const get = (k) => new DataView(t.ram.buffer).getUint32(QPC[k] - 0x80000000 + 0x200000, true);
+	const value = () => t.cpu.regs[hle.REG_EDX] * 0x100000000 + t.cpu.regs[hle.REG_EAX];
+	return { ...t, set, get, value };
+}
+
+test('KeQueryPerformanceCounter computes the halx86 PIT counter exactly', () => {
+	const t = qpcSetup();
+	// timer not set up yet: zero, Frequency untouched
+	w32(t.ram, 0x301000, 0x55);
+	t.call(0x301000);
+	assert.equal(t.value(), 0);
+	assert.equal(t.ram[0x301000], 0x55);
+	assert.equal(t.host.pit.latches, 0);
+	// base 0x1_00000100, 932 counts into the 11932-count period
+	t.set('rollover', 11932);
+	t.set('low', 0x100);
+	t.set('high', 1);
+	t.host.pit.count = 11000;
+	t.call(0x301000);
+	assert.equal(t.value(), 0x100000100 + 932);
+	assert.equal(t.get('lastLo'), 0x100 + 932);
+	assert.equal(t.get('lastHi'), 1);
+	assert.equal(new DataView(t.ram.buffer).getUint32(0x301000, true), 1193182);
+	assert.equal(new DataView(t.ram.buffer).getUint32(0x301004, true), 0);
+	assert.equal(t.cpu.regs[hle.REG_ESP], STACK_TOP, 'ret 4');
+	assert.equal(t.host.pit.latches, 1);
+	// NULL Frequency, low dword carry into the high dword
+	t.set('low', 0xfffffff0);
+	t.set('high', 2);
+	t.call(0);
+	assert.equal(t.value(), 2 * 0x100000000 + 0xfffffff0 + 932);
+});
+
+test('KeQueryPerformanceCounter keeps the HAL monotonic clamp and retries like the HAL', () => {
+	const t = qpcSetup();
+	t.set('rollover', 11932);
+	t.set('low', 0x10000);
+	t.set('high', 0);
+	t.host.pit.count = 11000;
+	const val = 0x10000 + 932;
+	// 100 counts backwards with interrupts off: the HAL returns val - (last - val)
+	t.set('lastLo', val + 100);
+	t.call(0);
+	assert.equal(t.value(), val - 100);
+	assert.equal(t.get('lastLo'), val - 100);
+	// with interrupts on it waits for the tick instead: back to the entry, nothing changed
+	t.set('lastLo', val + 100);
+	t.cpu.ie = true;
+	t.cpu.regs[hle.REG_EAX] = 0x1234;
+	t.call(0);
+	assert.equal(t.cpu.eip, t.entry);
+	assert.equal(t.cpu.regs[hle.REG_ESP], STACK_TOP - 8, 'argument and return address still on the stack');
+	assert.equal(t.cpu.regs[hle.REG_EAX], 0x1234);
+	assert.equal(t.get('lastLo'), val + 100);
+	assert.equal(t.trap.stats.retries, 1);
+	// more than a period backwards: the last value is dropped and the counter read again
+	t.cpu.ie = false;
+	t.set('lastLo', val + 20000);
+	const latches = t.host.pit.latches;
+	t.call(0);
+	assert.equal(t.value(), val);
+	assert.equal(t.host.pit.latches, latches + 2);
+	// counter reloaded before the tick: a full period without interrupts, a retry with them
+	t.set('lastLo', 0);
+	t.host.pit.count = 0;
+	t.call(0);
+	assert.equal(t.value(), 0x10000 + 11932);
+	t.cpu.ie = true;
+	t.call(0);
+	assert.equal(t.cpu.eip, t.entry);
+});
+
+test('KiXMMIZeroPageNoSave zeroes the page and leaves the registers the routine leaves', () => {
+	const t = setup('KiXMMIZeroPageNoSave', fromSig(target('KiXMMIZeroPageNoSave').spec.signatures[0]));
+	assert.ok(t.trap);
+	t.ram.fill(0xab, 0x300000, 0x302000);
+	t.cpu.regs[hle.REG_ECX] = 0x301000;
+	w32(t.ram, STACK_TOP - 8, 0x13579bdf);
+	t.call();
+	assert.ok(t.ram.subarray(0x301000, 0x302000).every((b) => b === 0));
+	assert.equal(t.ram[0x300fff], 0xab);
+	assert.equal(t.cpu.regs[hle.REG_ECX], 0x302000);
+	assert.equal(t.cpu.regs[hle.REG_EAX], 0x13579bdf, 'xchg eax,[esp-4]');
+	assert.equal(new DataView(t.ram.buffer).getUint32(STACK_TOP - 8, true), 0);
+	assert.equal(t.cpu.regs[hle.REG_ESP], STACK_TOP);
+	t.cpu.regs[hle.REG_ECX] = 0x301008;
+	assert.throws(() => t.call(), (e) => e instanceof CpuException && e.vector === 13);
 });

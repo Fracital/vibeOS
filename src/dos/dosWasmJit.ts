@@ -3094,6 +3094,8 @@ export class DosWasmJit {
 		let totalExecuted = 0;
 		let remaining = maxInstructions;
 		let nextIrqCheck = 64;
+		// instructions already folded into cpu.cycles by an inline callback
+		let cyclesSynced = 0;
 
 		while (block !== null && remaining > 0) {
 			if (block.instrCount > remaining) break;
@@ -3122,7 +3124,7 @@ export class DosWasmJit {
 					cpu.eflags = s[8] >>> 0;
 					const faultEip = is32 ? (s[9] >>> 0) : (s[9] & 0xFFFF);
 					cpu.eip = faultEip;
-					cpu.cycles += totalExecuted + 1;
+					cpu.cycles += totalExecuted - cyclesSynced + 1;
 					this.stats.jitInstructions += totalExecuted;
 					cpu.raiseException(err, faultEip);
 					return totalExecuted + 1;
@@ -3200,6 +3202,46 @@ export class DosWasmJit {
 					} else if (nextEip === prevBlock.fallthroughEip) {
 						prevBlock.nextFallthrough = block;
 					}
+				} else if (is32 && this.inlineCallbackAt(nextEip, isPaged, isUser)) {
+					// same effect as Cpu16 executing the 0xFE 0x38 <id> trap, without leaving the burst
+					regs[0] = s[0];
+					regs[1] = s[1];
+					regs[2] = s[2];
+					regs[3] = s[3];
+					regs[4] = s[4];
+					regs[5] = s[5];
+					regs[6] = s[6];
+					regs[7] = s[7];
+					flushXmmOut();
+					cpu.eflags = s[8] >>> 0;
+					cpu.eip = (nextEip + 3) >>> 0;
+					totalExecuted++;
+					remaining--;
+					cpu.cycles += totalExecuted - cyclesSynced;
+					cyclesSynced = totalExecuted;
+					try {
+						mem.invokeCallback(this.inlineCallbackId, cpu);
+					} catch (err) {
+						if (err instanceof CpuException) {
+							// restartable: the handler changed no guest state before faulting
+							this.stats.jitInstructions += totalExecuted;
+							cpu.raiseException(err, nextEip);
+							return totalExecuted;
+						}
+						throw err;
+					}
+					s[0] = regs[0];
+					s[1] = regs[1];
+					s[2] = regs[2];
+					s[3] = regs[3];
+					s[4] = regs[4];
+					s[5] = regs[5];
+					s[6] = regs[6];
+					s[7] = regs[7];
+					s[8] = cpu.eflags;
+					s[9] = cpu.eip >>> 0;
+					if (this.memory.smcVersion !== this.lastSmcVersion || this.smcInvalidatedInRun || remaining <= 0) break;
+					block = this.lookupOrCompile(cpu.eip >>> 0, csBase, csSel, is32, isPaged, isUser, isPm16, csLimit);
 				}
 			}
 
@@ -3228,9 +3270,34 @@ export class DosWasmJit {
 		flushXmmOut();
 		cpu.eflags = s[8] >>> 0;
 		cpu.eip = is32 ? (s[9] >>> 0) : (s[9] & 0xFFFF);
-		cpu.cycles += totalExecuted;
+		cpu.cycles += totalExecuted - cyclesSynced;
 		this.stats.jitInstructions += totalExecuted;
 		return totalExecuted;
+	}
+
+	// Callback id of the trap inlineCallbackAt last matched.
+	private inlineCallbackId = 0;
+
+	// True when the 32-bit code at `eip` starts with an 0xFE 0x38 <id> callback trap whose id is
+	// enabled in DosMemory.jitInlineCallbacks. Only TLB-resident direct RAM pages are checked, so a
+	// miss leaves the decision to the interpreter as before.
+	private inlineCallbackAt(eip: number, isPaged: boolean, isUser: boolean): boolean {
+		if ((eip & 0xFFF) > 0xFFD) return false;
+		let pa = eip >>> 0;
+		if (isPaged) {
+			const vpn = eip >>> 12;
+			const slot = vpn & 0xFFF;
+			if (this.mmu.tlbTag[slot] !== vpn) return false;
+			const flags = this.mmu.tlbFlags[slot];
+			if ((flags & TLB_FLAG_DIRECT_RAM) === 0 || (isUser && (flags & TLB_FLAG_USER) === 0)) return false;
+			pa = (this.mmu.tlbPhys[slot] | (eip & 0xFFF)) >>> 0;
+		}
+		const ram = this.memory.ram;
+		if (pa + 2 >= this.memory.ramSize || ram[pa] !== 0xFE || ram[pa + 1] !== 0x38) return false;
+		const id = ram[pa + 2];
+		if (this.memory.jitInlineCallbacks[id] === 0) return false;
+		this.inlineCallbackId = id;
+		return true;
 	}
 
 	// Ahead-of-Time (AOT) pre-compiler: performs a bounded BFS control-flow walk from
