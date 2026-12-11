@@ -1,12 +1,16 @@
 // Extracts the primary application icon from a PE32/PE32+ binary (.exe or .dll)
 // via the .rsrc directory table (RT_GROUP_ICON = 14, RT_ICON = 3) and renders it
 // as an RGBA buffer or PNG data URL with an optional subtle DOS corner badge.
+// NE modules (Windows 3.x) go through the NE resource table, and
+// extractWinIconGroups returns every icon group of a module for asset extraction.
 
 import { isPeBinary, parsePeImage, rvaToFileOffset } from '../pe';
+import { NeResourceTypeId, isNeBinary, parseNeImage, type NeImage } from '../win16/neLoader';
 import type { PeImageInfo, PeSection } from '../types';
 import type { GuestMemory } from './memory';
 import {
 	IMAGE_DIRECTORY_ENTRY_RESOURCE,
+	RT_BITMAP,
 	RT_GROUP_ICON,
 	RT_ICON,
 	ResourceTable,
@@ -71,6 +75,13 @@ class PeBufferMemory {
 		const rsrcDir = info.dataDirectories[IMAGE_DIRECTORY_ENTRY_RESOURCE];
 		const rsrcEnd = rsrcDir ? (rsrcDir.virtualAddress + rsrcDir.size) >>> 0 : 0;
 		this.byteLength = Math.max(info.sizeOfImage, rsrcEnd, bytes.byteLength);
+	}
+
+	// ResourceTable checks every directory and data entry with isMapped first; without
+	// it the constructor threw and every PE icon lookup returned null
+	isMapped(rva: number, length: number): boolean {
+		const off = rvaToFileOffset(rva >>> 0, this.sections);
+		return off !== null && off + Math.max(0, length) <= this.bytes.byteLength;
 	}
 
 	readU16(rva: number): number {
@@ -259,8 +270,196 @@ function extractIconFromTable(
 
 export function extractPePrimaryIcon(peBytes: Uint8Array): ExtractedPeIcon | null {
 	const table = parsePeResourceTable(peBytes);
-	if (!table) return null;
+	if (!table) return extractNePrimaryIcon(peBytes);
 	return extractIconFromTable(table, false);
+}
+
+// One RT_ICON image decoded to exact pixels: palette colors are copied as is and
+// the AND mask becomes alpha 0, so nothing is scaled, filtered or re-quantized.
+export interface WinIconImage {
+	width: number;
+	height: number;
+	bitCount: number;
+	// bColorCount from the group directory: Windows 3.x modules carry an 8-color (EGA)
+	// and a 16-color (VGA) image at the same size and depth, and VGA picks the latter
+	colorCount: number;
+	resourceId: number;
+	rgba: Uint8ClampedArray;
+	// pixels with AND=1 and a non-black XOR color, which invert the screen under them;
+	// a PNG cannot express that, so they are written transparent and counted here
+	invertedPixels: number;
+}
+
+// One RT_GROUP_ICON in resource table order. `index` is the value ExtractIcon and
+// Program Manager item records use (the n-th group icon of the module).
+export interface WinIconGroup {
+	index: number;
+	id: number | string;
+	images: WinIconImage[];
+}
+
+export function decodeWinIconImage(data: Uint8Array, resourceId = 0, colorCount = 0): WinIconImage | null {
+	if (data.byteLength < 40 || isPngBytes(data)) return null;
+	const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+	const biSize = view.getUint32(0, true);
+	if (biSize !== 40 && biSize !== 108 && biSize !== 124) return null;
+	const width = view.getInt32(4, true);
+	const height = Math.floor(view.getInt32(8, true) / 2);
+	const bitCount = view.getUint16(14, true);
+	const compression = view.getUint32(16, true);
+	const clrUsed = view.getUint32(32, true);
+	if (width <= 0 || height <= 0 || width > 256 || height > 256) return null;
+	const xor = decodeDibToRgba(data, true);
+	if (!xor || xor.width !== width || xor.height !== height) return null;
+	const rgba = xor.rgba;
+
+	const paletteEntries = bitCount <= 8 ? (clrUsed > 0 ? clrUsed : 1 << bitCount) : clrUsed;
+	const extraMasks = biSize === 40 && compression === 3 ? 12 : 0;
+	const xorOffset = biSize + extraMasks + paletteEntries * 4;
+	const xorStride = Math.floor((width * bitCount + 31) / 32) * 4;
+	const andOffset = xorOffset + xorStride * height;
+	const andStride = Math.floor((width + 31) / 32) * 4;
+
+	let hasAlpha = false;
+	if (bitCount === 32) {
+		for (let i = 3; i < rgba.length; i += 4) {
+			if (rgba[i] !== 0) {
+				hasAlpha = true;
+				break;
+			}
+		}
+	}
+	let invertedPixels = 0;
+	if (hasAlpha) {
+		return { width, height, bitCount, colorCount, resourceId, rgba, invertedPixels };
+	}
+	for (let i = 3; i < rgba.length; i += 4) rgba[i] = 255;
+	if (andOffset + andStride * height > data.byteLength) {
+		return { width, height, bitCount, colorCount, resourceId, rgba, invertedPixels };
+	}
+	for (let y = 0; y < height; y++) {
+		const row = andOffset + (height - 1 - y) * andStride;
+		for (let x = 0; x < width; x++) {
+			if (((data[row + (x >>> 3)] >>> (7 - (x & 7))) & 1) === 0) continue;
+			const p = (y * width + x) * 4;
+			if (rgba[p] !== 0 || rgba[p + 1] !== 0 || rgba[p + 2] !== 0) invertedPixels++;
+			rgba[p] = 0;
+			rgba[p + 1] = 0;
+			rgba[p + 2] = 0;
+			rgba[p + 3] = 0;
+		}
+	}
+	return { width, height, bitCount, colorCount, resourceId, rgba, invertedPixels };
+}
+
+function parseGroupIconDir(data: Uint8Array): { id: number; colorCount: number }[] {
+	if (data.byteLength < 6) return [];
+	const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+	const count = view.getUint16(4, true);
+	const entries: { id: number; colorCount: number }[] = [];
+	for (let i = 0; i < count; i++) {
+		const off = 6 + i * 14;
+		if (off + 14 > data.byteLength) break;
+		entries.push({ id: view.getUint16(off + 12, true), colorCount: view.getUint8(off + 2) });
+	}
+	return entries;
+}
+
+function buildGroups(
+	groupList: { id: number | string; data: Uint8Array }[],
+	findIcon: (id: number) => Uint8Array | null,
+): WinIconGroup[] {
+	return groupList.map((g, index) => {
+		const images: WinIconImage[] = [];
+		for (const entry of parseGroupIconDir(g.data)) {
+			const raw = findIcon(entry.id);
+			if (!raw) continue;
+			const img = decodeWinIconImage(raw, entry.id, entry.colorCount);
+			if (img) images.push(img);
+		}
+		return { index, id: g.id, images };
+	});
+}
+
+export function extractNeIconGroups(bytes: Uint8Array): WinIconGroup[] {
+	if (!isNeBinary(bytes)) return [];
+	let image: NeImage;
+	try {
+		image = parseNeImage(bytes);
+	} catch {
+		return [];
+	}
+	const groups = image.resources.find((r) => r.typeId === NeResourceTypeId.RT_GROUP_ICON);
+	const icons = image.resources.find((r) => r.typeId === NeResourceTypeId.RT_ICON);
+	if (!groups || !icons) return [];
+	return buildGroups(groups.entries, (id) => icons.entries.find((e) => e.id === id)?.data ?? null);
+}
+
+export function extractPeIconGroups(bytes: Uint8Array): WinIconGroup[] {
+	const table = parsePeResourceTable(bytes);
+	if (!table) return [];
+	const seen = new Set<string>();
+	const list: { id: number | string; data: Uint8Array }[] = [];
+
+	// listResources keeps resource directory order (named entries, then ascending ids),
+	// which is the enumeration order ExtractIcon indexes into
+	for (const entry of table.listResources()) {
+		if (entry.type !== RT_GROUP_ICON) continue;
+		const key = String(entry.name);
+		if (seen.has(key)) continue;
+		seen.add(key);
+		const res = table.findResource(RT_GROUP_ICON, entry.name);
+		if (res) list.push({ id: entry.name, data: res.data });
+	}
+	return buildGroups(list, (id) => table.findResource(RT_ICON, id)?.data ?? null);
+}
+
+// Icon groups of any Windows module, NE (Windows 1.x to 3.x) or PE (9x, NT and later).
+export function extractWinIconGroups(bytes: Uint8Array): WinIconGroup[] {
+	if (isNeBinary(bytes)) return extractNeIconGroups(bytes);
+	return extractPeIconGroups(bytes);
+}
+
+// Picks the image Windows would draw for a requested size and color depth: exact size
+// first, then the deepest color depth not above `maxBitCount`, then the most colors.
+export function pickWinIconImage(group: WinIconGroup, size: number, maxBitCount = 32): WinIconImage | null {
+	const sameSize = group.images.filter((i) => i.width === size && i.height === size);
+	const pool = sameSize.length > 0 ? sameSize : group.images;
+	const fits = pool.filter((i) => i.bitCount <= maxBitCount);
+	const colors = (i: WinIconImage): number => (i.colorCount === 0 ? 1 << Math.min(i.bitCount, 24) : i.colorCount);
+	const ranked = (fits.length > 0 ? fits : pool)
+		.slice()
+		.sort((a, b) => b.bitCount - a.bitCount || colors(b) - colors(a));
+	return ranked[0] ?? null;
+}
+
+// RT_BITMAP resource of an NE or PE module decoded to exact pixels (fully opaque),
+// for shell sprites that are bitmaps rather than icons, such as the Start button flag.
+export function extractWinBitmap(bytes: Uint8Array, id: number | string): DecodedBitmap | null {
+	let data: Uint8Array | null = null;
+	if (isNeBinary(bytes)) {
+		try {
+			const image = parseNeImage(bytes);
+			const group = image.resources.find((r) => r.typeId === NeResourceTypeId.RT_BITMAP);
+			data = group?.entries.find((e) => e.id === id)?.data ?? null;
+		} catch {
+			return null;
+		}
+	} else {
+		data = parsePeResourceTable(bytes)?.findResource(RT_BITMAP, id)?.data ?? null;
+	}
+	if (!data) return null;
+	const bitmap = decodeDibToRgba(data, false);
+	if (!bitmap) return null;
+	for (let i = 3; i < bitmap.rgba.length; i += 4) bitmap.rgba[i] = 255;
+	return bitmap;
+}
+
+function extractNePrimaryIcon(bytes: Uint8Array): ExtractedPeIcon | null {
+	const groups = extractNeIconGroups(bytes);
+	const img = groups.length > 0 ? pickWinIconImage(groups[0], 32) : null;
+	if (!img) return null;
+	return { kind: 'rgba', width: img.width, height: img.height, bitCount: img.bitCount, rgba: img.rgba };
 }
 
 function bytesToBase64(bytes: Uint8Array): string {
@@ -473,7 +672,10 @@ export function extractPePrimaryIconDataUrl(
 	options?: PeIconExtractOptions
 ): string | null {
 	const table = parsePeResourceTable(peBytes);
-	if (!table) return null;
+	if (!table) {
+		const ne = extractNePrimaryIcon(peBytes);
+		return ne && ne.rgba ? renderRgbaToPngDataUrl(ne.width, ne.height, ne.rgba, options) : null;
+	}
 
 	// When a DOS badge is requested synchronously, prefer a DIB candidate so we can
 	// composite the badge onto a canvas immediately without async image decoding.

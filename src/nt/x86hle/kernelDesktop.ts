@@ -368,187 +368,141 @@ export type WindowsEraIconRole =
 	| 'theme'
 	| 'desktop';
 
-function svgDataUri(body: string): string {
-	const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32" shape-rendering="crispEdges">${body}</svg>`;
-	return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+// Classic era icons are the real RT_ICON images extracted from each VM disk by
+// tooling/extract-windows-era-icons.mjs (sources.json beside them names the module
+// and group index of every file). Win3.1 has 32x32 only; the 9x and NT sets have
+// <name>-32.png and <name>-16.png. All are 16-color, like the VM desktops.
+type ClassicIconSet = 'win31' | 'win95' | 'win98' | 'winme' | 'winnt4' | 'win2k';
+
+export type WindowsEraIconSize = 16 | 32;
+
+// Program Manager and the 3.1 applets; roles 3.1 has no counterpart for use the
+// icon Program Manager gives a Windows program without one (PROGMAN.EXE index 2)
+const WIN31_ICON_NAMES: Readonly<Record<WindowsEraIconRole, string>> = {
+	computer: 'computer',
+	network: 'network',
+	'recycle-bin': 'windows-app',
+	folder: 'folder',
+	'folder-open': 'folder',
+	'folder-documents': 'folder',
+	'file-manager': 'file-manager',
+	progman: 'progman',
+	'progman-group': 'progman-group',
+	'control-panel': 'control-panel',
+	printer: 'printer',
+	clipboard: 'clipboard',
+	terminal: 'ms-dos',
+	notepad: 'notepad',
+	write: 'write',
+	paint: 'paintbrush',
+	calc: 'calc',
+	calendar: 'calendar',
+	cardfile: 'cardfile',
+	clock: 'clock',
+	charmap: 'charmap',
+	games: 'progman-group',
+	solitaire: 'solitaire',
+	minesweeper: 'minesweeper',
+	hearts: 'solitaire',
+	skifree: 'skifree',
+	regedit: 'regedit',
+	taskmgr: 'windows-app',
+	setup: 'setup',
+	browser: 'international',
+	media: 'mplayer',
+	volume: 'sound',
+	help: 'winhelp',
+	run: 'windows-app',
+	shutdown: 'exit-door',
+	info: 'information',
+	executable: 'windows-app',
+	document: 'blank-page',
+	drive: 'hard-disk',
+	'start-flag': 'windows-logo',
+	accessories: 'progman-group',
+	'system-tools': 'progman-group',
+	theme: 'color',
+	desktop: 'desktop',
+};
+
+// Windows 95, 98, ME, NT 4.0 and 2000; names missing from a set are resolved by
+// classicIconName below
+const CLASSIC_ICON_NAMES: Readonly<Record<WindowsEraIconRole, string>> = {
+	computer: 'computer',
+	network: 'network',
+	'recycle-bin': 'recycle-bin',
+	folder: 'folder',
+	'folder-open': 'folder-open',
+	'folder-documents': 'my-documents',
+	'file-manager': 'explorer',
+	progman: 'progman',
+	'progman-group': 'program-group',
+	'control-panel': 'control-panel',
+	printer: 'printer',
+	clipboard: 'clipboard',
+	terminal: 'ms-dos',
+	notepad: 'notepad',
+	write: 'wordpad',
+	paint: 'paint',
+	calc: 'calc',
+	calendar: 'date-time',
+	cardfile: 'text-document',
+	clock: 'clock',
+	charmap: 'charmap',
+	games: 'program-group',
+	solitaire: 'solitaire',
+	minesweeper: 'minesweeper',
+	hearts: 'hearts',
+	skifree: 'skifree',
+	regedit: 'regedit',
+	taskmgr: 'taskmgr',
+	setup: 'add-remove-programs',
+	browser: 'iexplore',
+	media: 'mplayer',
+	volume: 'volume',
+	help: 'help',
+	run: 'run',
+	shutdown: 'shut-down',
+	info: 'information',
+	executable: 'application',
+	document: 'document',
+	drive: 'hard-disk',
+	'start-flag': 'start-flag',
+	accessories: 'program-group',
+	'system-tools': 'program-group',
+	theme: 'display',
+	desktop: 'desktop',
+};
+
+function classicIconName(set: Exclude<ClassicIconSet, 'win31'>, role: WindowsEraIconRole): string {
+	const nt = set === 'winnt4' || set === 'win2k';
+	switch (role) {
+		// My Documents arrived with 98 and 2000; 95 and NT 4.0 only have the Start
+		// menu Documents icon
+		case 'folder-documents':
+			return set === 'win95' || set === 'winnt4' ? 'documents-menu' : 'my-documents';
+		case 'terminal':
+			return nt ? 'command-prompt' : 'ms-dos';
+		// Hearts is not installed on the NT 4.0 and 2000 disks
+		case 'hearts':
+			return nt ? 'freecell' : 'hearts';
+		// only NT 4.0 still ships clock.exe
+		case 'clock':
+			return set === 'winnt4' ? 'clock' : 'date-time';
+		// clipbrd.exe is not on the 95 disk
+		case 'clipboard':
+			return set === 'win95' ? 'text-document' : 'clipboard';
+		default:
+			return CLASSIC_ICON_NAMES[role];
+	}
 }
 
-// Authentic 16-color Windows 3.1 pixel-art icon set.
-const WIN31_ICONS: Readonly<Record<WindowsEraIconRole, string>> = {
-	computer: svgDataUri(
-		'<rect x="5" y="3" width="22" height="16" fill="#c0c0c0" stroke="#000"/><rect x="7" y="5" width="18" height="12" fill="#008080" stroke="#000"/><rect x="8" y="6" width="5" height="3" fill="#00ffff"/><rect x="12" y="19" width="8" height="2" fill="#808080" stroke="#000"/><rect x="3" y="21" width="26" height="7" fill="#c0c0c0" stroke="#000"/><rect x="19" y="23" width="7" height="2" fill="#000"/><rect x="6" y="24" width="3" height="2" fill="#00ff00"/>',
-	),
-	network: svgDataUri(
-		'<rect x="2" y="3" width="13" height="10" fill="#c0c0c0" stroke="#000"/><rect x="4" y="5" width="9" height="6" fill="#008080" stroke="#000"/><rect x="17" y="14" width="13" height="10" fill="#c0c0c0" stroke="#000"/><rect x="19" y="16" width="9" height="6" fill="#008080" stroke="#000"/><path d="M8 14v11h16v-1" fill="none" stroke="#000" stroke-width="2"/><rect x="7" y="23" width="4" height="3" fill="#ffff00" stroke="#000"/>',
-	),
-	'recycle-bin': svgDataUri(
-		'<rect x="8" y="6" width="16" height="3" fill="#c0c0c0" stroke="#000"/><rect x="13" y="4" width="6" height="2" fill="#808080" stroke="#000"/><rect x="9" y="9" width="14" height="19" fill="#ffffff" stroke="#000"/><path d="M12 11v15M16 11v15M20 11v15" stroke="#808080" stroke-width="1"/>',
-	),
-	folder: svgDataUri(
-		'<path d="M3 8h9l2 3h15v15H3z" fill="#ffff00" stroke="#000"/><rect x="4" y="12" width="24" height="13" fill="#ffff00"/><rect x="4" y="11" width="24" height="1" fill="#808000"/>',
-	),
-	'folder-open': svgDataUri(
-		'<path d="M3 8h9l2 3h13v14H3z" fill="#808000" stroke="#000"/><path d="M5 13h24l-3 12H2z" fill="#ffff00" stroke="#000"/>',
-	),
-	'folder-documents': svgDataUri(
-		'<path d="M3 8h9l2 3h15v15H3z" fill="#ffff00" stroke="#000"/><rect x="11" y="13" width="11" height="10" fill="#ffffff" stroke="#000"/><path d="M13 16h7M13 18h7M13 20h5" stroke="#000"/>',
-	),
-	'file-manager': svgDataUri(
-		'<rect x="6" y="3" width="20" height="26" fill="#ffff00" stroke="#000"/><rect x="8" y="5" width="16" height="10" fill="#c0c0c0" stroke="#000"/><rect x="13" y="9" width="6" height="2" fill="#000"/><rect x="8" y="17" width="16" height="10" fill="#c0c0c0" stroke="#000"/><rect x="13" y="21" width="6" height="2" fill="#000"/>',
-	),
-	progman: svgDataUri(
-		'<rect x="3" y="4" width="26" height="24" fill="#ffffff" stroke="#000"/><rect x="4" y="5" width="24" height="5" fill="#000080"/><rect x="5" y="6" width="3" height="3" fill="#c0c0c0"/><rect x="7" y="13" width="7" height="5" fill="#008080" stroke="#000"/><rect x="18" y="13" width="7" height="5" fill="#ff0000" stroke="#000"/><rect x="7" y="21" width="7" height="5" fill="#ffff00" stroke="#000"/><rect x="18" y="21" width="7" height="5" fill="#0000ff" stroke="#000"/>',
-	),
-	'progman-group': svgDataUri(
-		'<rect x="3" y="5" width="26" height="22" fill="#ffffff" stroke="#000"/><rect x="4" y="6" width="24" height="5" fill="#000080"/><rect x="6" y="13" width="4" height="4" fill="#008080"/><rect x="14" y="13" width="4" height="4" fill="#800000"/><rect x="22" y="13" width="4" height="4" fill="#000080"/><rect x="6" y="20" width="4" height="4" fill="#808000"/><rect x="14" y="20" width="4" height="4" fill="#008000"/><rect x="22" y="20" width="4" height="4" fill="#800080"/>',
-	),
-	'control-panel': svgDataUri(
-		'<rect x="3" y="4" width="18" height="14" fill="#c0c0c0" stroke="#000"/><rect x="5" y="6" width="14" height="10" fill="#008080" stroke="#000"/><rect x="6" y="19" width="12" height="4" fill="#c0c0c0" stroke="#000"/><rect x="17" y="14" width="12" height="14" fill="#ffffff" stroke="#000"/><rect x="19" y="16" width="8" height="3" fill="#000080"/><rect x="20" y="21" width="2" height="5" fill="#ff0000"/><rect x="24" y="21" width="2" height="5" fill="#008000"/>',
-	),
-	printer: svgDataUri(
-		'<rect x="8" y="4" width="16" height="9" fill="#ffffff" stroke="#000"/><path d="M10 7h12M10 9h10" stroke="#000"/><rect x="4" y="12" width="24" height="11" fill="#c0c0c0" stroke="#000"/><rect x="7" y="15" width="18" height="3" fill="#808080"/><rect x="22" y="19" width="3" height="2" fill="#00ff00"/><rect x="9" y="23" width="14" height="5" fill="#ffffff" stroke="#000"/>',
-	),
-	clipboard: svgDataUri(
-		'<rect x="6" y="6" width="20" height="23" fill="#808000" stroke="#000"/><rect x="11" y="3" width="10" height="5" fill="#c0c0c0" stroke="#000"/><rect x="9" y="10" width="14" height="16" fill="#ffffff" stroke="#000"/><path d="M11 13h10M11 16h10M11 19h8M11 22h9" stroke="#000"/>',
-	),
-	terminal: svgDataUri(
-		'<rect x="3" y="4" width="26" height="24" fill="#ffffff" stroke="#000"/><rect x="4" y="5" width="24" height="4" fill="#000080"/><rect x="5" y="11" width="22" height="15" fill="#000000"/><text x="6" y="21" fill="#00ffff" font-family="monospace" font-size="9" font-weight="bold">DOS</text>',
-	),
-	notepad: svgDataUri(
-		'<rect x="6" y="4" width="20" height="25" fill="#008080" stroke="#000"/><rect x="8" y="7" width="16" height="20" fill="#ffffff" stroke="#000"/><path d="M9 4v3M13 4v3M17 4v3M21 4v3" stroke="#000" stroke-width="2"/><path d="M10 11h12M10 14h12M10 17h12M10 20h10M10 23h8" stroke="#000080"/>',
-	),
-	write: svgDataUri(
-		'<rect x="5" y="4" width="17" height="24" fill="#ffffff" stroke="#000"/><path d="M8 9h11M8 12h11M8 15h11M8 18h8M8 21h9" stroke="#000"/><path d="M17 22l9-12 3 2-9 12-4 1z" fill="#ffff00" stroke="#000"/><rect x="16" y="23" width="2" height="2" fill="#000"/>',
-	),
-	paint: svgDataUri(
-		'<ellipse cx="15" cy="18" rx="11" ry="9" fill="#c0c0c0" stroke="#000"/><circle cx="11" cy="15" r="2" fill="#ff0000"/><circle cx="16" cy="13" r="2" fill="#0000ff"/><circle cx="21" cy="16" r="2" fill="#ffff00"/><circle cx="13" cy="21" r="2" fill="#008000"/><path d="M19 19l9-12 2 2-9 12z" fill="#800000" stroke="#000"/>',
-	),
-	calc: svgDataUri(
-		'<rect x="6" y="3" width="20" height="26" fill="#c0c0c0" stroke="#000"/><rect x="9" y="6" width="14" height="5" fill="#008080" stroke="#000"/><rect x="9" y="14" width="3" height="3" fill="#ffffff" stroke="#000"/><rect x="14" y="14" width="3" height="3" fill="#ffffff" stroke="#000"/><rect x="19" y="14" width="4" height="3" fill="#ff0000" stroke="#000"/><rect x="9" y="19" width="3" height="3" fill="#ffffff" stroke="#000"/><rect x="14" y="19" width="3" height="3" fill="#ffffff" stroke="#000"/><rect x="19" y="19" width="4" height="3" fill="#000080" stroke="#000"/><rect x="9" y="24" width="8" height="3" fill="#ffffff" stroke="#000"/><rect x="19" y="24" width="4" height="3" fill="#000080" stroke="#000"/>',
-	),
-	calendar: svgDataUri(
-		'<rect x="5" y="5" width="22" height="23" fill="#ffffff" stroke="#000"/><rect x="5" y="5" width="22" height="6" fill="#ff0000" stroke="#000"/><rect x="9" y="3" width="2" height="4" fill="#000"/><rect x="21" y="3" width="2" height="4" fill="#000"/><text x="10" y="23" fill="#000" font-family="sans-serif" font-size="12" font-weight="bold">31</text>',
-	),
-	cardfile: svgDataUri(
-		'<rect x="4" y="10" width="24" height="17" fill="#c0c0c0" stroke="#000"/><rect x="6" y="6" width="10" height="5" fill="#ffff00" stroke="#000"/><rect x="7" y="12" width="18" height="12" fill="#ffffff" stroke="#000"/><path d="M9 15h14M9 18h14M9 21h10" stroke="#000080"/>',
-	),
-	clock: svgDataUri(
-		'<rect x="4" y="4" width="24" height="24" fill="#008080" stroke="#000"/><circle cx="16" cy="16" r="10" fill="#ffffff" stroke="#000"/><path d="M16 16V9M16 16l5 3" stroke="#000" stroke-width="2"/><rect x="15" y="15" width="2" height="2" fill="#ff0000"/>',
-	),
-	charmap: svgDataUri(
-		'<rect x="5" y="5" width="22" height="22" fill="#c0c0c0" stroke="#000"/><rect x="8" y="8" width="16" height="16" fill="#ffffff" stroke="#808080"/><text x="11" y="21" fill="#000" font-family="serif" font-size="14" font-weight="bold">A</text>',
-	),
-	games: svgDataUri(
-		'<rect x="4" y="7" width="14" height="18" fill="#ffffff" stroke="#000"/><rect x="14" y="9" width="14" height="18" fill="#ffffff" stroke="#000"/><rect x="19" y="15" width="4" height="4" fill="#ff0000"/><rect x="9" y="13" width="4" height="4" fill="#000"/>',
-	),
-	solitaire: svgDataUri(
-		'<rect x="4" y="5" width="14" height="19" fill="#008080" stroke="#000"/><rect x="13" y="8" width="15" height="20" fill="#ffffff" stroke="#000"/><path d="M20 13l-3 5h6zM19 18h2v3h-2z" fill="#000"/><rect x="15" y="10" width="2" height="3" fill="#ff0000"/>',
-	),
-	minesweeper: svgDataUri(
-		'<rect x="4" y="4" width="24" height="24" fill="#c0c0c0" stroke="#000"/><circle cx="16" cy="16" r="6" fill="#000"/><path d="M16 6v20M6 16h20M9 9l14 14M23 9L9 23" stroke="#000" stroke-width="2"/><rect x="13" y="13" width="3" height="3" fill="#ffffff"/>',
-	),
-	hearts: svgDataUri(
-		'<rect x="6" y="4" width="20" height="24" fill="#ffffff" stroke="#000"/><path d="M16 22l-6-6a4 4 0 0 1 6-5 4 4 0 0 1 6 5z" fill="#ff0000"/>',
-	),
-	skifree: svgDataUri(
-		'<rect x="3" y="3" width="26" height="26" fill="#ffffff" stroke="#000"/><path d="M10 19l6-11 6 11z" fill="#008000" stroke="#000"/><rect x="15" y="19" width="2" height="4" fill="#800000"/><rect x="7" y="23" width="18" height="2" fill="#0000ff"/>',
-	),
-	regedit: svgDataUri(
-		'<rect x="5" y="5" width="10" height="10" fill="#008080" stroke="#000"/><rect x="17" y="5" width="10" height="10" fill="#00ffff" stroke="#000"/><rect x="11" y="17" width="10" height="10" fill="#000080" stroke="#000"/>',
-	),
-	taskmgr: svgDataUri(
-		'<rect x="3" y="5" width="26" height="22" fill="#c0c0c0" stroke="#000"/><rect x="6" y="8" width="20" height="16" fill="#000000"/><path d="M7 20l4-6 4 3 4-7 6 8" fill="none" stroke="#00ff00" stroke-width="2"/>',
-	),
-	setup: svgDataUri(
-		'<rect x="5" y="4" width="22" height="24" fill="#000080" stroke="#000"/><rect x="9" y="4" width="14" height="9" fill="#c0c0c0" stroke="#000"/><rect x="17" y="6" width="4" height="5" fill="#000"/><rect x="8" y="17" width="16" height="9" fill="#ffffff" stroke="#000"/>',
-	),
-	browser: svgDataUri(
-		'<circle cx="16" cy="16" r="11" fill="#008080" stroke="#000"/><path d="M5 16h22M16 5v22M8 10h16M8 22h16" stroke="#ffffff"/>',
-	),
-	media: svgDataUri(
-		'<rect x="4" y="7" width="24" height="18" fill="#c0c0c0" stroke="#000"/><polygon points="13,11 23,16 13,21" fill="#000080"/>',
-	),
-	volume: svgDataUri(
-		'<polygon points="6,13 12,13 18,8 18,24 12,19 6,19" fill="#ffff00" stroke="#000"/><path d="M21 12v8M24 9v14" stroke="#000080" stroke-width="2"/>',
-	),
-	help: svgDataUri(
-		'<rect x="6" y="4" width="20" height="24" fill="#ffff00" stroke="#000"/><text x="11" y="23" fill="#000080" font-family="serif" font-size="18" font-weight="bold">?</text>',
-	),
-	run: svgDataUri(
-		'<rect x="4" y="6" width="24" height="20" fill="#ffffff" stroke="#000"/><rect x="5" y="7" width="22" height="5" fill="#000080"/><polygon points="12,15 21,19 12,23" fill="#008000"/>',
-	),
-	shutdown: svgDataUri(
-		'<rect x="5" y="5" width="22" height="22" fill="#c0c0c0" stroke="#000"/><circle cx="16" cy="16" r="7" fill="none" stroke="#ff0000" stroke-width="2"/><rect x="15" y="7" width="2" height="8" fill="#ff0000"/>',
-	),
-	info: svgDataUri(
-		'<circle cx="16" cy="16" r="12" fill="#000080" stroke="#000"/><text x="13" y="23" fill="#ffffff" font-family="serif" font-size="18" font-weight="bold">i</text>',
-	),
-	executable: svgDataUri(
-		'<rect x="4" y="5" width="24" height="22" fill="#ffffff" stroke="#000"/><rect x="5" y="6" width="22" height="5" fill="#000080"/><rect x="7" y="14" width="18" height="10" fill="#c0c0c0"/>',
-	),
-	document: svgDataUri(
-		'<path d="M7 4h12l6 6v18H7z" fill="#ffffff" stroke="#000"/><path d="M19 4v6h6" fill="#c0c0c0" stroke="#000"/><path d="M10 14h12M10 18h12M10 22h8" stroke="#000"/>',
-	),
-	drive: svgDataUri(
-		'<rect x="4" y="10" width="24" height="13" fill="#c0c0c0" stroke="#000"/><rect x="6" y="12" width="20" height="4" fill="#808080"/><rect x="21" y="18" width="4" height="2" fill="#00ff00"/>',
-	),
-	'start-flag': svgDataUri(
-		'<rect x="6" y="6" width="9" height="9" fill="#ff0000" stroke="#000"/><rect x="17" y="6" width="9" height="9" fill="#008000" stroke="#000"/><rect x="6" y="17" width="9" height="9" fill="#0000ff" stroke="#000"/><rect x="17" y="17" width="9" height="9" fill="#ffff00" stroke="#000"/>',
-	),
-	accessories: svgDataUri(
-		'<rect x="4" y="6" width="24" height="20" fill="#c0c0c0" stroke="#000"/><rect x="7" y="9" width="8" height="10" fill="#ffffff" stroke="#000"/><rect x="17" y="9" width="8" height="14" fill="#008080" stroke="#000"/>',
-	),
-	'system-tools': svgDataUri(
-		'<rect x="4" y="6" width="24" height="20" fill="#c0c0c0" stroke="#000"/><circle cx="16" cy="16" r="6" fill="#808080" stroke="#000"/><circle cx="16" cy="16" r="2" fill="#ffffff"/>',
-	),
-	theme: svgDataUri(
-		'<rect x="4" y="5" width="24" height="17" fill="#c0c0c0" stroke="#000"/><rect x="6" y="7" width="20" height="13" fill="#008080" stroke="#000"/><rect x="11" y="23" width="10" height="3" fill="#808080" stroke="#000"/>',
-	),
-	desktop: svgDataUri(
-		'<rect x="3" y="5" width="26" height="22" fill="#008080" stroke="#000"/><rect x="6" y="8" width="6" height="6" fill="#ffff00" stroke="#000"/><rect x="6" y="17" width="6" height="6" fill="#ffffff" stroke="#000"/>',
-	),
-};
-
-// Authentic Windows 95 / 98 / ME / NT 4.0 / 2000 classic pixel-art icon set.
-const WIN9X_ICONS: Readonly<Record<WindowsEraIconRole, string>> = {
-	...WIN31_ICONS,
-	computer: svgDataUri(
-		'<rect x="5" y="3" width="20" height="15" fill="#d4d0c8" stroke="#000"/><rect x="6" y="4" width="18" height="1" fill="#ffffff"/><rect x="7" y="5" width="16" height="11" fill="#008080" stroke="#404040"/><rect x="9" y="7" width="5" height="2" fill="#a6caf0"/><rect x="11" y="18" width="8" height="2" fill="#808080" stroke="#000"/><rect x="3" y="20" width="26" height="8" fill="#d4d0c8" stroke="#000"/><rect x="4" y="21" width="24" height="1" fill="#ffffff"/><rect x="18" y="23" width="8" height="2" fill="#404040"/><rect x="6" y="24" width="3" height="2" fill="#00cc00"/>',
-	),
-	network: svgDataUri(
-		'<circle cx="16" cy="11" r="7" fill="#008080" stroke="#000"/><path d="M10 11h12M16 4v14" stroke="#00ff00"/><rect x="3" y="16" width="11" height="9" fill="#d4d0c8" stroke="#000"/><rect x="5" y="18" width="7" height="5" fill="#000080"/><rect x="18" y="16" width="11" height="9" fill="#d4d0c8" stroke="#000"/><rect x="20" y="18" width="7" height="5" fill="#000080"/><path d="M8 26h16" stroke="#ffff00" stroke-width="2"/>',
-	),
-	'recycle-bin': svgDataUri(
-		'<rect x="7" y="5" width="18" height="3" fill="#d4d0c8" stroke="#000"/><rect x="12" y="3" width="8" height="2" fill="#808080" stroke="#000"/><path d="M8 8h16l-2 20H10z" fill="#ffffff" stroke="#000"/><path d="M13 13l3-3 3 3M19 18l-3 3-3-3" fill="none" stroke="#008000" stroke-width="2"/>',
-	),
-	folder: svgDataUri(
-		'<path d="M3 7h9l2 3h15v16H3z" fill="#f5d442" stroke="#000"/><rect x="4" y="11" width="24" height="1" fill="#ffffff"/><rect x="4" y="24" width="24" height="1" fill="#b8860b"/>',
-	),
-	'folder-documents': svgDataUri(
-		'<path d="M3 8h9l2 3h15v15H3z" fill="#f5d442" stroke="#000"/><rect x="10" y="6" width="12" height="14" fill="#ffffff" stroke="#000"/><path d="M12 10h8M12 13h8M12 16h6" stroke="#000080"/>',
-	),
-	'file-manager': svgDataUri(
-		'<path d="M3 7h9l2 3h14v15H3z" fill="#f5d442" stroke="#000"/><circle cx="20" cy="19" r="5" fill="#a6caf0" stroke="#000"/><path d="M24 23l5 5" stroke="#804000" stroke-width="3"/>',
-	),
-	browser: svgDataUri(
-		'<circle cx="16" cy="16" r="10" fill="#1084d0" stroke="#000"/><text x="10" y="22" fill="#ffffff" font-family="serif" font-size="18" font-weight="bold">e</text><ellipse cx="16" cy="16" rx="13" ry="5" transform="rotate(-25 16 16)" fill="none" stroke="#ffd700" stroke-width="2"/>',
-	),
-	terminal: svgDataUri(
-		'<rect x="3" y="4" width="26" height="24" fill="#d4d0c8" stroke="#000"/><rect x="4" y="5" width="24" height="4" fill="#000080"/><rect x="5" y="10" width="22" height="16" fill="#000000"/><text x="7" y="21" fill="#c0c0c0" font-family="monospace" font-size="9" font-weight="bold">C:\\</text>',
-	),
-	'start-flag': svgDataUri(
-		'<path d="M4 11h4v4H4zM4 17h4v4H4z" fill="#000"/><path d="M9 7l7-2v9l-7 2z" fill="#ff0000" stroke="#000"/><path d="M17 5l8 2v9l-8-2z" fill="#00aa00" stroke="#000"/><path d="M9 17l7-2v9l-7 2z" fill="#0066ff" stroke="#000"/><path d="M17 15l8 2v9l-8-2z" fill="#ffcc00" stroke="#000"/>',
-	),
-	'control-panel': svgDataUri(
-		'<path d="M3 7h9l2 3h15v16H3z" fill="#f5d442" stroke="#000"/><rect x="11" y="13" width="12" height="10" fill="#d4d0c8" stroke="#000"/><rect x="13" y="15" width="3" height="6" fill="#000080"/><rect x="18" y="15" width="3" height="6" fill="#008080"/>',
-	),
-	run: svgDataUri(
-		'<rect x="3" y="7" width="26" height="18" fill="#d4d0c8" stroke="#000"/><rect x="4" y="8" width="24" height="4" fill="#000080"/><rect x="6" y="15" width="14" height="6" fill="#ffffff" stroke="#808080"/><polygon points="22,14 27,18 22,22" fill="#008000"/>',
-	),
-	shutdown: svgDataUri(
-		'<rect x="5" y="4" width="22" height="16" fill="#d4d0c8" stroke="#000"/><rect x="7" y="6" width="18" height="12" fill="#000080"/><rect x="11" y="21" width="10" height="6" fill="#d4d0c8" stroke="#000"/><circle cx="16" cy="12" r="4" fill="none" stroke="#ffff00" stroke-width="2"/>',
-	),
-};
+function classicIconUrl(set: ClassicIconSet, role: WindowsEraIconRole, size: WindowsEraIconSize): string {
+	if (set === 'win31') return `${WIN_REAL_ICON_BASE_URL}/win31/${WIN31_ICON_NAMES[role]}.png`;
+	const name = classicIconName(set, role);
+	if (role === 'start-flag') return `${WIN_REAL_ICON_BASE_URL}/${set}/${name}.png`;
+	return `${WIN_REAL_ICON_BASE_URL}/${set}/${name}-${size}.png`;
+}
 
 function realModernIcon(ver: 'win7' | 'win81' | 'win10' | 'win11', role: WindowsEraIconRole): string {
 	switch (role) {
@@ -624,12 +578,18 @@ function realModernIcon(ver: 'win7' | 'win81' | 'win10' | 'win11', role: Windows
 	}
 }
 
-export function getWindowsEraIcon(era: WindowsIconEra, role: WindowsEraIconRole): string {
-	if (era === 'win31') {
-		return WIN31_ICONS[role];
-	}
-	if (era === 'win95' || era === 'win98' || era === 'winme' || era === 'winnt4' || era === 'win2k') {
-		return WIN9X_ICONS[role];
+// `size` picks the 16x16 or 32x32 image for the classic sets (Win3.1 has 32x32 only);
+// draw the result at that size, or an integer multiple, with image-rendering: pixelated.
+export function getWindowsEraIcon(era: WindowsIconEra, role: WindowsEraIconRole, size: WindowsEraIconSize = 32): string {
+	if (
+		era === 'win31' ||
+		era === 'win95' ||
+		era === 'win98' ||
+		era === 'winme' ||
+		era === 'winnt4' ||
+		era === 'win2k'
+	) {
+		return classicIconUrl(era, role, size);
 	}
 	if (era === 'win7' || era === 'win81' || era === 'win10' || era === 'win11') {
 		return realModernIcon(era, role);

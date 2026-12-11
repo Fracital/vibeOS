@@ -202,7 +202,7 @@ test('all 10 Windows OS profiles return distinct authentic themes and version sp
 				profile === 'winxp'
 					? icon.iconUrl.startsWith('/icons/windows-xp/') || icon.iconUrl.startsWith('/icons/windows-real/winxp/')
 					: isClassic
-						? icon.iconUrl.startsWith('data:image/svg+xml')
+						? icon.iconUrl.startsWith(`/icons/windows-real/${profile}/`)
 						: icon.iconUrl.startsWith('/icons/windows-real/') || icon.iconUrl.startsWith('/icons/windows-modern/');
 			assert.ok(
 				validIcon,
