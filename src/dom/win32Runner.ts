@@ -6697,97 +6697,6 @@ function createInSessionDesktopApi(
 	};
 }
 
-function createWinlogonSplashOverlay(
-	stage: HTMLElement,
-	era: WindowsIconEra,
-	title: string,
-	statusText = 'Loading your personal settings...',
-): { dismiss: () => void } {
-	const overlay = document.createElement('div');
-	overlay.style.position = 'absolute';
-	overlay.style.inset = '0';
-	overlay.style.zIndex = '99950';
-	overlay.style.display = 'flex';
-	overlay.style.flexDirection = 'column';
-	overlay.style.alignItems = 'center';
-	overlay.style.justifyContent = 'center';
-	overlay.style.transition = 'opacity 180ms ease-out';
-	overlay.style.userSelect = 'none';
-
-	if (era === 'winxp') {
-		overlay.style.background = '#5a7edc';
-		overlay.style.fontFamily = '"Tahoma", "Franklin Gothic Medium", sans-serif';
-		overlay.innerHTML = [
-			'<div style="position:absolute;top:0;left:0;right:0;height:68px;background:#00309c;border-bottom:2px solid #f79646;"></div>',
-			'<div style="position:relative;text-align:center;color:#ffffff;">',
-			'<div style="font-size:40px;font-weight:700;font-style:italic;letter-spacing:1px;text-shadow:2px 2px 3px rgba(0,0,0,0.4);">welcome</div>',
-			`<div style="margin-top:8px;font-size:12px;opacity:0.92;">${statusText}</div>`,
-			'</div>',
-			'<div style="position:absolute;bottom:0;left:0;right:0;height:56px;background:#00309c;border-top:2px solid #8eb1f0;"></div>',
-		].join('');
-	} else if (era === 'win7') {
-		overlay.style.background = 'radial-gradient(circle at 50% 45%, #2b86d6 0%, #104986 65%, #072244 100%)';
-		overlay.style.fontFamily = '"Segoe UI", sans-serif';
-		overlay.style.color = '#ffffff';
-		overlay.innerHTML = [
-			'<div style="display:flex;align-items:center;gap:14px;">',
-			'<div style="width:24px;height:24px;border-radius:50%;border:3px solid rgba(255,255,255,0.3);border-top-color:#7be0ff;"></div>',
-			'<div style="font-size:28px;font-weight:300;text-shadow:0 1px 4px rgba(0,0,0,0.45);">Welcome</div>',
-			'</div>',
-			`<div style="margin-top:10px;font-size:12px;opacity:0.88;">${title}</div>`,
-		].join('');
-	} else if (era === 'win81' || era === 'win10' || era === 'win11') {
-		overlay.style.background = era === 'win11' ? '#0f2544' : '#0067b8';
-		overlay.style.fontFamily = '"Segoe UI Variable", "Segoe UI", sans-serif';
-		overlay.style.color = '#ffffff';
-		overlay.innerHTML = [
-			'<div style="width:76px;height:76px;border-radius:50%;background:rgba(255,255,255,0.16);border:2px solid rgba(255,255,255,0.45);display:flex;align-items:center;justify-content:center;font-size:30px;font-weight:300;margin-bottom:14px;">A</div>',
-			'<div style="font-size:22px;font-weight:300;margin-bottom:6px;">Administrator</div>',
-			'<div style="font-size:14px;opacity:0.9;">Welcome</div>',
-		].join('');
-	} else if (era === 'win31') {
-		overlay.style.background = '#008080';
-		overlay.style.fontFamily = '"MS Sans Serif", "Tahoma", Arial, sans-serif';
-		overlay.innerHTML = [
-			'<div style="width:320px;background:#c0c0c0;border:1px solid #000;box-shadow:inset 1px 1px 0 #fff, inset -1px -1px 0 #808080, 3px 3px 0 rgba(0,0,0,0.35);padding:3px;">',
-			`<div style="background:#000080;color:#fff;font-weight:700;font-size:12px;text-align:center;padding:3px 6px;border-bottom:1px solid #000;">${title}</div>`,
-			'<div style="background:#ffffff;padding:18px 16px;text-align:center;color:#000;font-size:12px;">',
-			`<div style="font-weight:700;margin-bottom:6px;">Microsoft ${title}</div>`,
-			`<div style="font-size:11px;color:#000080;">${statusText}</div>`,
-			'</div></div>',
-		].join('');
-	} else {
-		// Classic Winlogon dialog for Windows 95 / 98 / ME / NT 4.0 / 2000.
-		overlay.style.background = era === 'win2k' ? '#3a6ea5' : '#008080';
-		overlay.style.fontFamily = '"MS Sans Serif", "Tahoma", Arial, sans-serif';
-		const barBg =
-			era === 'win2k'
-				? 'linear-gradient(to right, #0a246a, #a6caf0)'
-				: era === 'win98' || era === 'winme'
-					? 'linear-gradient(to right, #000080, #1084d0)'
-					: '#000080';
-		overlay.innerHTML = [
-			'<div style="width:340px;background:#d4d0c8;border:1px solid #000;box-shadow:inset 1px 1px 0 #fff, inset -1px -1px 0 #808080, 2px 2px 6px rgba(0,0,0,0.35);padding:2px;">',
-			`<div style="background:${barBg};color:#fff;font-weight:700;font-size:11px;padding:3px 6px;">${title}</div>`,
-			'<div style="padding:16px 14px;color:#000;font-size:11px;">',
-			`<div style="font-weight:700;margin-bottom:6px;">${title}</div>`,
-			`<div>${statusText}</div>`,
-			'</div></div>',
-		].join('');
-	}
-
-	stage.appendChild(overlay);
-	let dismissed = false;
-	return {
-		dismiss() {
-			if (dismissed) return;
-			dismissed = true;
-			overlay.style.opacity = '0';
-			setTimeout(() => overlay.remove(), 190);
-		},
-	};
-}
-
 interface RealExplorerDesktopConfig {
 	title: string;
 	desktopColor: string;
@@ -7709,7 +7618,6 @@ export function openRealProgmanDesktop(
 			stage.style.userSelect = 'none';
 			win.content.appendChild(stage);
 
-			const splash = createWinlogonSplashOverlay(stage, 'win31', cfg.title, 'Starting Program Manager...');
 			const sessionHost = createInSessionDesktopApi(api, stage, 'win31', { bottomInsetPx: 0 });
 			const sessionApi = sessionHost.api;
 
@@ -8588,7 +8496,6 @@ export function openRealProgmanDesktop(
 				closeDropdown();
 				closeDesktopCtx();
 				sessionHost.closeAll();
-				splash.dismiss();
 				if (stepLoopHandle) {
 					stepLoopHandle.stop();
 					stepLoopHandle = null;
@@ -8688,11 +8595,6 @@ export function openRealProgmanDesktop(
 						),
 					]);
 
-					// Transition from Winlogon startup banner into the live Program Manager desktop.
-					setTimeout(() => {
-						if (!disposed) splash.dismiss();
-					}, 220);
-
 					processHandle = registerLiveWin32Process({
 						imageName: 'progman.exe',
 						windowTitle: cfg.title,
@@ -8757,7 +8659,7 @@ export function openRealProgmanDesktop(
 						},
 					});
 				} catch {
-					if (!disposed) splash.dismiss();
+					// the Program Manager frame stays up without progman.exe
 				}
 			};
 
@@ -8807,13 +8709,11 @@ export function openRealExplorerDesktop(
 			}
 			win.content.appendChild(stage);
 
-			const splash = createWinlogonSplashOverlay(stage, profile, cfg.title, 'Loading your personal settings...');
 			const sessionHost = createInSessionDesktopApi(api, stage, profile, { bottomInsetPx: taskbarInsetPx });
 			const sessionApi = sessionHost.api;
 
 			let errorBanner: HTMLDivElement | null = null;
 			const showError = (headline: string, err: unknown): void => {
-				splash.dismiss();
 				const detail = err instanceof Error ? err.message : String(err);
 				if (!errorBanner) {
 					errorBanner = document.createElement('div');
@@ -8872,7 +8772,6 @@ export function openRealExplorerDesktop(
 
 			const stopRuntime = (): void => {
 				sessionHost.closeAll();
-				splash.dismiss();
 				if (explorerTreeSink) {
 					explorerTreeSink.dispose();
 					explorerTreeSink = null;
@@ -9003,10 +8902,7 @@ export function openRealExplorerDesktop(
 							},
 							onWindowTreeUpdate: (tree) => {
 								if (disposed || !renderer) return;
-								if (tree.windows.length > 0 && !sawShellWindow) {
-									sawShellWindow = true;
-									splash.dismiss();
-								}
+								if (tree.windows.length > 0) sawShellWindow = true;
 								explorerTreeSink?.push(tree);
 							},
 							onFramebufferUpdate: (hwnd, width, height, rgba) => {
@@ -9094,10 +8990,6 @@ export function openRealExplorerDesktop(
 					detachRenderer = renderer.attachToKernel(hleKernel);
 					const initialTree = hleKernel.getWindowTreeSnapshot();
 					renderer.renderWindowTree(initialTree);
-					setTimeout(() => {
-						if (!disposed) splash.dismiss();
-					}, 1200);
-
 					if (typeof ResizeObserver !== 'undefined') {
 						resizeObserver = new ResizeObserver(() => {
 							if (disposed || !activeHleKernel) return;
