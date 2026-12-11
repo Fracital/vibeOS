@@ -758,3 +758,91 @@ test('Audio engine: avrt.dll, dsound.dll GetDeviceID/DS8, and WASAPI mmdevapi.dl
 	assert.equal(played[0].channels, 2);
 	assert.equal(played[0].len, 8);
 });
+
+test('Winsock TCP and UDP sockets ride Wisp streams with the host name in CONNECT', async () => {
+	const { WispMux } = await import('./wispStream.ts');
+	const sent = [];
+	let ws = null;
+	const mux = new WispMux((url) => {
+		ws = {
+			url,
+			binaryType: '',
+			readyState: 1,
+			onopen: null,
+			onmessage: null,
+			onclose: null,
+			onerror: null,
+			send(d) { sent.push(new Uint8Array(d)); },
+			close() {},
+		};
+		return ws;
+	}, 'wss://relay.test/');
+	const reply = (type, id, payload) => {
+		const p = new Uint8Array(5 + payload.length);
+		p[0] = type;
+		new DataView(p.buffer).setUint32(1, id, true);
+		p.set(payload, 5);
+		ws.onmessage({ data: p.buffer });
+	};
+	const { mem, callStdcall } = createHarness({
+		async fetch() { throw new Error('the HTTP bridge must not run'); },
+		openStream: (h, p, k) => mux.openStream(h, p, k),
+	});
+
+	const hostent = await callStdcall('ws2_32.dll', 'gethostbyname', [mem.allocStaticStringA('echo.example.test')]);
+	const ip = mem.readU32(mem.readU32(mem.readU32(hostent + 12)));
+	const sock = await callStdcall('ws2_32.dll', 'socket', [2, 1, 6]);
+	const sa = mem.heapAlloc(16, true);
+	mem.writeU16(sa, 2);
+	mem.writeU16(sa + 2, 0x1e00); // port 30
+	mem.writeU32(sa + 4, ip);
+	assert.equal(await callStdcall('ws2_32.dll', 'connect', [sock, sa, 16]), 0);
+	assert.equal(sent[0][0], 0x01);
+	assert.equal(sent[0][5], 0x01);
+	assert.equal(new DataView(sent[0].buffer).getUint16(6, true), 30);
+	assert.equal(new TextDecoder().decode(sent[0].subarray(8)), 'echo.example.test');
+	const id = new DataView(sent[0].buffer).getUint32(1, true);
+
+	const msg = mem.allocStaticStringA('hello');
+	assert.equal(await callStdcall('ws2_32.dll', 'send', [sock, msg, 5, 0]), 5);
+	assert.equal(sent[1][0], 0x02);
+	assert.equal(new TextDecoder().decode(sent[1].subarray(5)), 'hello');
+
+	const buf = mem.heapAlloc(64, true);
+	// a blocking recv waits for the relay
+	const pending = callStdcall('ws2_32.dll', 'recv', [sock, buf, 64, 0]);
+	setTimeout(() => reply(0x02, id, new TextEncoder().encode('world')), 5);
+	assert.equal(await pending, 5);
+	assert.equal(new TextDecoder().decode(mem.readBytes(buf, 5)), 'world');
+
+	reply(0x04, id, new Uint8Array([0x02]));
+	assert.equal(await callStdcall('ws2_32.dll', 'recv', [sock, buf, 64, 0]), 0);
+	assert.equal(await callStdcall('ws2_32.dll', 'closesocket', [sock]), 0);
+
+	// a refused CONNECT is WSAECONNREFUSED on recv
+	const sock2 = await callStdcall('ws2_32.dll', 'socket', [2, 1, 6]);
+	await callStdcall('ws2_32.dll', 'connect', [sock2, sa, 16]);
+	const id2 = new DataView(sent[sent.length - 1].buffer).getUint32(1, true);
+	reply(0x04, id2, new Uint8Array([0x43]));
+	assert.equal(await callStdcall('ws2_32.dll', 'recv', [sock2, buf, 64, 0]), 0xffff_ffff);
+	assert.equal(await callStdcall('ws2_32.dll', 'WSAGetLastError', []), 10061);
+
+	// UDP: sendto opens a Wisp UDP stream, recvfrom returns the datagram and its source
+	const udp = await callStdcall('ws2_32.dll', 'socket', [2, 2, 17]);
+	mem.writeU16(sa + 2, 0x3500); // port 53
+	assert.equal(await callStdcall('ws2_32.dll', 'sendto', [udp, msg, 5, 0, sa, 16]), 5);
+	const connectPkt = sent.find((p) => p[0] === 0x01 && p[5] === 0x02);
+	assert.ok(connectPkt);
+	const uid = new DataView(connectPkt.buffer).getUint32(1, true);
+	reply(0x02, uid, new Uint8Array([1, 2, 3]));
+	const from = mem.heapAlloc(16, true);
+	const fromLen = mem.heapAlloc(4, true);
+	mem.writeU32(fromLen, 16);
+	assert.equal(await callStdcall('ws2_32.dll', 'recvfrom', [udp, buf, 64, 0, from, fromLen]), 3);
+	assert.equal(mem.readU16(from + 2), 0x3500);
+	assert.equal(mem.readU32(from + 4), ip);
+
+	const stats = mux.stats();
+	assert.equal(stats.streamsTotal, 3);
+	assert.ok(stats.bytesIn >= 8 && stats.bytesOut >= 10);
+});
