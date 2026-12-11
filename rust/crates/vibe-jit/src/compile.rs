@@ -1,7 +1,6 @@
 //! Block planning (decode and support checks) and translation to Cranelift IR.
 
 use std::mem::offset_of;
-use std::sync::atomic::AtomicUsize;
 
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{types, AbiParam, Function, InstBuilder, MemFlagsData, SigRef, Signature, Type, Value};
@@ -145,6 +144,18 @@ fn supported(ins: &Instruction, rex: u8) -> bool {
 		Ud2 => true,
 		_ => false,
 	}
+}
+
+/// Whether vibe-jit compiles the first instruction in `bytes` in `mode` (16, 32, 64).
+pub fn supports(bytes: &[u8], mode: u32, amd: bool) -> bool {
+	let opts = if amd { DecoderOptions::AMD } else { DecoderOptions::NONE };
+	let mut dec = Decoder::with_ip(mode, bytes, 0, opts);
+	let ins = dec.decode();
+	if ins.is_invalid() || ins.mnemonic() == Mnemonic::Ud2 {
+		return false;
+	}
+	let (_, rex) = address_size(&bytes[..ins.len().min(bytes.len())], mode);
+	supported(&ins, rex)
 }
 
 fn is_terminator(ins: &Instruction) -> bool {
@@ -297,7 +308,7 @@ struct Tr<'a, 'b> {
 	next: u64,
 	asz: u32,
 	ea: Option<Value>,
-	slots: &'a mut Vec<(u64, Box<Slot>)>,
+	slots: &'a mut Vec<(Option<u64>, Box<Slot>)>,
 	header: Option<cranelift_codegen::ir::Block>,
 }
 
@@ -326,6 +337,8 @@ const OFF_BUS_CTX: i32 = offset_of!(JitState, bus_ctx) as i32;
 const OFF_BUS_READ: i32 = offset_of!(JitState, bus_read) as i32;
 const OFF_BUS_WRITE: i32 = offset_of!(JitState, bus_write) as i32;
 const OFF_SCRATCH: i32 = offset_of!(JitState, scratch) as i32;
+const OFF_IC_SLOT: i32 = offset_of!(JitState, ic_slot) as i32;
+const OFF_SLOT_RIP: i32 = offset_of!(Slot, rip) as i32;
 
 fn mf() -> MemFlagsData {
 	MemFlagsData::trusted()
@@ -365,7 +378,7 @@ pub(crate) fn translate(
 	plan: &Plan,
 	st: &JitState,
 	opts: &Options,
-	slots: &mut Vec<(u64, Box<Slot>)>,
+	slots: &mut Vec<(Option<u64>, Box<Slot>)>,
 ) {
 	let mut b = FunctionBuilder::new(func, fctx);
 	let mut tail = Signature::new(CallConv::Tail);
@@ -620,19 +633,35 @@ impl Tr<'_, '_> {
 	fn exit_to(&mut self, target: Value, static_target: Option<u64>) {
 		self.store_state(target);
 		let zero = self.b.ins().iconst(types::I32, 0);
-		let Some(t) = static_target.filter(|_| self.opts.link) else {
+		if !self.opts.link {
 			self.b.ins().return_(&[zero]);
 			return;
-		};
-		let slot = Box::new(Slot(AtomicUsize::new(0)));
+		}
+		let slot = Box::new(Slot::new());
 		let addr = &*slot as *const Slot as u64;
-		self.slots.push((t, slot));
+		self.slots.push((static_target, slot));
 		let sa = self.c(addr);
 		let f = self.b.ins().load(types::I64, MemFlagsData::trusted(), sa, 0);
 		let bv = self.b.use_var(self.budget);
 		let has_budget = self.b.ins().icmp_imm_s(IntCC::SignedGreaterThan, bv, 0);
 		let linked = self.b.ins().icmp_imm_s(IntCC::NotEqual, f, 0);
-		let go = self.b.ins().band(has_budget, linked);
+		let mut go = self.b.ins().band(has_budget, linked);
+		if static_target.is_none() {
+			// inline cache: the cached target must match; a miss asks the dispatcher to
+			// refill this slot
+			let crip = self.b.ins().load(types::I64, MemFlagsData::trusted(), sa, OFF_SLOT_RIP);
+			let hit = self.b.ins().icmp(IntCC::Equal, crip, target);
+			go = self.b.ins().band(go, hit);
+			let chain = self.b.create_block();
+			let miss = self.b.create_block();
+			self.b.ins().brif(go, chain, &[], miss, &[]);
+			self.b.switch_to_block(chain);
+			self.b.ins().return_call_indirect(self.tail_sig, f, &[self.st]);
+			self.b.switch_to_block(miss);
+			self.b.ins().store(MemFlagsData::trusted(), sa, self.st, OFF_IC_SLOT);
+			self.b.ins().return_(&[zero]);
+			return;
+		}
 		let chain = self.b.create_block();
 		let ret = self.b.create_block();
 		self.b.ins().brif(go, chain, &[], ret, &[]);
@@ -1521,9 +1550,10 @@ impl Tr<'_, '_> {
 		let cmask = if w == 64 { 0x3F } else { 0x1F };
 		let static_cnt = if self.ins.op1_kind() == OpKind::Immediate8 { Some(self.ins.immediate8() as u64 & cmask) } else { None };
 		if static_cnt == Some(0) {
-			// a count of zero changes nothing, but a 32-bit register is still written
+			// a count of zero changes nothing, but a 32-bit register is still written and a
+			// memory operand is still read (and can fault)
+			let v = self.read_op(0);
 			if self.ins.op0_kind() == OpKind::Register && w == 32 {
-				let v = self.read_op(0);
 				self.write_op(0, v);
 			}
 			return;
@@ -1624,8 +1654,19 @@ impl Tr<'_, '_> {
 			}
 			None => {
 				let zero = self.b.ins().icmp_imm_s(IntCC::Equal, cnt, 0);
-				let r = self.b.ins().select(zero, v, res);
-				self.write_op(0, r);
+				if self.ins.op0_kind() == OpKind::Memory {
+					// a zero count reads the operand but does not write it back
+					let wr = self.b.create_block();
+					let done = self.b.create_block();
+					self.b.ins().brif(zero, done, &[], wr, &[]);
+					self.b.switch_to_block(wr);
+					self.write_op(0, res);
+					self.b.ins().jump(done, &[]);
+					self.b.switch_to_block(done);
+				} else {
+					let r = self.b.ins().select(zero, v, res);
+					self.write_op(0, r);
+				}
 				let rf = self.b.use_var(self.rflags);
 				let keep = self.b.ins().band_imm_s(rf, !fmask as i64);
 				let merged = self.b.ins().bor(keep, newf);

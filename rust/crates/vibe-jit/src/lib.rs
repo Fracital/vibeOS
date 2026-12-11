@@ -27,9 +27,11 @@
 
 mod compile;
 
+pub use compile::supports;
+
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use cranelift_codegen::ir::{types, AbiParam, InstBuilder, Signature};
 use cranelift_codegen::isa::{CallConv, OwnedTargetIsa};
@@ -121,6 +123,9 @@ pub struct JitState {
 	pub bus_write: Option<BusWrite>,
 	/// Staging buffer for callback accesses and helper calls.
 	pub scratch: [u64; 4],
+	/// Inline cache of the indirect exit (RET, JMP/CALL r/m) that last missed; the dispatcher
+	/// fills it with the target it resolves next.
+	pub ic_slot: u64,
 }
 
 impl JitState {
@@ -143,6 +148,7 @@ impl JitState {
 			bus_read: None,
 			bus_write: None,
 			scratch: [0; 4],
+			ic_slot: 0,
 		}
 	}
 
@@ -314,8 +320,19 @@ pub struct Stats {
 	pub compile_ns: u64,
 }
 
-/// A block exit's link slot: the successor's code pointer once it exists, else 0.
-pub(crate) struct Slot(AtomicUsize);
+/// A block exit's link slot: the successor's code pointer once it exists, else 0. An
+/// indirect exit's slot is a one-entry inline cache: `f` runs when the target equals `rip`.
+#[repr(C)]
+pub(crate) struct Slot {
+	pub f: AtomicUsize,
+	pub rip: AtomicU64,
+}
+
+impl Slot {
+	pub fn new() -> Slot {
+		Slot { f: AtomicUsize::new(0), rip: AtomicU64::new(u64::MAX) }
+	}
+}
 
 pub struct Jit {
 	isa: OwnedTargetIsa,
@@ -440,7 +457,7 @@ impl Jit {
 		let module = self.module.as_mut().unwrap();
 		let fid = module.declare_function(&format!("b{id}"), Linkage::Local, &sig).unwrap();
 		self.ctx.func.signature = sig;
-		let mut new_slots: Vec<(u64, Box<Slot>)> = Vec::new();
+		let mut new_slots: Vec<(Option<u64>, Box<Slot>)> = Vec::new();
 		let fe = self.isa.frontend_config();
 		compile::translate(&mut self.ctx.func, &mut self.fctx, fe, &plan, st, &self.opts, &mut new_slots);
 		if let Err(e) = module.define_function(fid, &mut self.ctx) {
@@ -455,15 +472,19 @@ impl Jit {
 		self.cache.insert(key, f);
 		if let Some(list) = self.waiting.remove(&key) {
 			for s in list {
-				unsafe { (*s).0.store(f as usize, Ordering::Release) };
+				unsafe { (*s).f.store(f as usize, Ordering::Release) };
 				self.stats.linked_slots += 1;
 			}
 		}
 		for (target, slot) in new_slots {
+			let Some(target) = target else {
+				self.slots.push(slot);
+				continue;
+			};
 			let tkey = Key { rip: target, ..key };
 			let p: *const Slot = &*slot;
 			if let Some(&tf) = self.cache.get(&tkey) {
-				slot.0.store(tf as usize, Ordering::Release);
+				slot.f.store(tf as usize, Ordering::Release);
 				self.stats.linked_slots += 1;
 			} else {
 				self.waiting.entry(tkey).or_default().push(p);
@@ -477,14 +498,30 @@ impl Jit {
 	/// the compiler does not handle. The instructions retired are the budget consumed.
 	pub fn run(&mut self, st: &mut JitState) -> Exit {
 		let tramp = self.trampoline.unwrap();
+		// a slot left from before a flush may be gone
+		st.ic_slot = 0;
 		loop {
 			if st.budget <= 0 {
+				st.ic_slot = 0;
 				return Exit::Budget;
 			}
-			let Some(f) = self.block(st) else { return Exit::Unsupported };
+			let Some(f) = self.block(st) else {
+				st.ic_slot = 0;
+				return Exit::Unsupported;
+			};
+			if st.ic_slot != 0 {
+				let s = st.ic_slot as *const Slot;
+				unsafe {
+					(*s).f.store(0, Ordering::Release);
+					(*s).rip.store(st.rip, Ordering::Release);
+					(*s).f.store(f as usize, Ordering::Release);
+				}
+				st.ic_slot = 0;
+			}
 			self.stats.dispatches += 1;
 			let code = unsafe { tramp(st, f) };
 			if code == 1 {
+				st.ic_slot = 0;
 				return Exit::Fault(st.fault as u8);
 			}
 		}
