@@ -11,6 +11,8 @@ pub mod clock;
 pub mod device;
 pub mod disk;
 pub mod dma;
+pub mod dos_extenders;
+pub mod dos_kernel;
 pub mod hpet;
 pub mod hyperv;
 pub mod ide;
