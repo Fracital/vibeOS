@@ -157,6 +157,8 @@ export type RunnerToHostMsg =
 		userMicros: number;
 		sysMicros: number;
 		threadCount?: number;
+		// count of framebuffer updates the guest published, for the FPS / MIPS overlay
+		frameSeq?: number;
 	}
 	| {
 		type: 'boot-progress';

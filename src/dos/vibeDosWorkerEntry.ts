@@ -7,6 +7,7 @@ import { VibeDosMachine, type IdeBlockDevice } from './vibeDos';
 import { brotliDecode } from './brotliDecode';
 import { checkSnapshotCompatibility, inspectVdsSnapshotHeader } from '../dom/vibebox/snapshotGuard';
 import { GuestKernelMouseSync } from './guestMouseSync';
+import { GuestCursorSpriteTracker } from './guestCursorSprite';
 import {
 	APIC_DELIVERY_FIXED,
 	APIC_DELIVERY_INIT,
@@ -463,6 +464,7 @@ export type VibeDosWorkerHostMessage =
 		headers?: Record<string, string>;
 		body?: Uint8Array;
 		error?: string;
+		url?: string;
 	}
 	| { type: 'disk-chunk-prefetch'; chunkIndex: number; data: Uint8Array }
 	| { type: 'key'; scancode: number; ascii?: number; hardware?: boolean }
@@ -470,7 +472,7 @@ export type VibeDosWorkerHostMessage =
 	| { type: 'frame-ack' }
 	| { type: 'mouse'; x: number; y: number; buttons: number; sync?: boolean }
 	| { type: 'mouse-delta'; dx: number; dy: number; buttons: number }
-	| { type: 'set-host-cursor'; active: boolean }
+	| { type: 'set-host-cursor'; active: boolean; pointerInside?: boolean }
 	| { type: 'request-display-resize'; width: number; height: number }
 	| { type: 'pause' }
 	| { type: 'resume' }
@@ -566,6 +568,10 @@ export type VibeDosWorkerOutMessage =
 		hotX: number;
 		hotY: number;
 		rgba: Uint8Array | null;
+		// 'sprite': the guest's own software cursor shape, learned from the framebuffer
+		source?: 'hardware' | 'sprite';
+		// stable per learned shape so the host can cache its image
+		id?: number;
 	}
 	| { type: 'state'; state: 'running' | 'paused' | 'stopped' | 'terminated'; exitCode?: number }
 	| { type: 'error'; message: string }
@@ -637,6 +643,9 @@ export class VibeDosDedicatedWorker {
 	private lastGuestHasHardwareCursor = false;
 	private lastGuestSoftwareCursor = false;
 	private lastHwCursorRevision = -1;
+	private readonly cursorSprites = new GuestCursorSpriteTracker();
+	private hostPointerInside = true;
+	private spriteCursorPosted = false;
 	private instructionCount = 0;
 	private cpuUserMicros = 0;
 	private cpuSysMicros = 0;
@@ -728,7 +737,14 @@ export class VibeDosDedicatedWorker {
 			}
 
 			case 'set-host-cursor': {
+				const wasErasing = this.hostDomCursorActive && this.hostPointerInside;
 				this.hostDomCursorActive = Boolean(msg.active);
+				if (typeof msg.pointerInside === 'boolean') this.hostPointerInside = msg.pointerInside;
+				// the host stopped drawing the cursor: repaint the whole frame from VRAM so the
+				// guest's own cursor, erased from earlier frames, shows again where it is
+				if (wasErasing && !(this.hostDomCursorActive && this.hostPointerInside) && this.machine && !this.inSlice) {
+					this.maybePublishVideoFrame(performance.now(), true, Boolean(this.machine.cpu.halted), false, 0);
+				}
 				this.machine?.setHostDomCursorActive(this.hostDomCursorActive);
 				this.guestMouseSync.setHostDomCursorActive(this.hostDomCursorActive);
 				return;
@@ -776,6 +792,7 @@ export class VibeDosDedicatedWorker {
 						statusText: msg.statusText ?? 'OK',
 						headers: msg.headers ?? {},
 						body: msg.body ?? new Uint8Array(0),
+						...(msg.url ? { url: msg.url } : {}),
 					});
 				} else {
 					pending.reject(new Error(msg.error || 'Host HTTP proxy fetch failed'));
@@ -1037,6 +1054,7 @@ export class VibeDosDedicatedWorker {
 					this.lastGuestHasHardwareCursor = false;
 					this.lastGuestSoftwareCursor = false;
 					this.lastHwCursorRevision = -1;
+					this.resetCursorSprites();
 					this.maybeReportMouseStatus();
 					this.lastAotIdleKey = '';
 					this.aotIdleWarmups = 0;
@@ -1330,6 +1348,7 @@ export class VibeDosDedicatedWorker {
 			this.lastGuestHasHardwareCursor = false;
 			this.lastGuestSoftwareCursor = false;
 			this.lastHwCursorRevision = -1;
+			this.resetCursorSprites();
 			this.instructionCount = 0;
 			this.cpuUserMicros = 0;
 			this.cpuSysMicros = 0;
@@ -1550,6 +1569,7 @@ export class VibeDosDedicatedWorker {
 						hotX: hwCursor.hotX,
 						hotY: hwCursor.hotY,
 						rgba: copy,
+						source: 'hardware',
 					},
 					[copy.buffer]
 				);
@@ -1562,6 +1582,7 @@ export class VibeDosDedicatedWorker {
 					hotX: 0,
 					hotY: 0,
 					rgba: null,
+					source: 'hardware',
 				});
 			}
 		}
@@ -1860,6 +1881,82 @@ export class VibeDosDedicatedWorker {
 		return false;
 	}
 
+	private resetCursorSprites(): void {
+		this.cursorSprites.reset();
+		if (this.spriteCursorPosted) {
+			this.spriteCursorPosted = false;
+			this.postSpriteCursor(null);
+		}
+	}
+
+	// where the guest kernel keeps its cursor, when this guest exposes it
+	private guestCursorPosition(machine: VibeDosMachine): { x: number; y: number } | null {
+		if (this.guestMouseSync.isActive()) {
+			return this.guestMouseSync.readCursor(machine.memory.ram);
+		}
+		if (machine.isAbsoluteMouseActive() && this.lastMouseX !== null && this.lastMouseY !== null) {
+			return { x: this.lastMouseX, y: this.lastMouseY };
+		}
+		return null;
+	}
+
+	// learn the software cursor the guest paints and erase it from the frame the host shows,
+	// so the host-drawn DOM cursor is the only cursor on screen (see guestCursorSprite.ts)
+	private sweepGuestCursor(
+		frame: { width: number; height: number; rgba: Uint8ClampedArray },
+		dirtyY0: number,
+		dirtyY1: number
+	): { dirtyY0: number; dirtyY1: number } {
+		const machine = this.machine;
+		const softwareCursor = this.lastGuestSoftwareCursor && !this.lastGuestHasHardwareCursor;
+		if (!machine || !softwareCursor || !this.hostDomCursorActive) {
+			if (this.cursorSprites.release() || this.spriteCursorPosted) {
+				this.spriteCursorPosted = false;
+				this.postSpriteCursor(null);
+			}
+			return { dirtyY0, dirtyY1 };
+		}
+		const k = this.guestCursorPosition(machine);
+		const res = this.cursorSprites.process(
+			frame.rgba,
+			frame.width,
+			frame.height,
+			dirtyY0,
+			dirtyY1,
+			k,
+			this.hostPointerInside
+		);
+		if (res.changed) {
+			this.spriteCursorPosted = res.sprite !== null;
+			this.postSpriteCursor(res.sprite);
+		}
+		return { dirtyY0: res.dirtyY0, dirtyY1: res.dirtyY1 };
+	}
+
+	private postSpriteCursor(
+		sprite: { id: number; width: number; height: number; hotX: number; hotY: number; rgba: Uint8Array } | null
+	): void {
+		if (!sprite) {
+			this.post({ type: 'mouse-cursor', visible: false, width: 0, height: 0, hotX: 0, hotY: 0, rgba: null, source: 'sprite' });
+			return;
+		}
+		const copy = sprite.rgba.slice();
+		this.post(
+			{
+				type: 'mouse-cursor',
+				visible: true,
+				width: sprite.width,
+				height: sprite.height,
+				hotX: sprite.hotX,
+				hotY: sprite.hotY,
+				rgba: copy,
+				source: 'sprite',
+				id: sprite.id,
+			},
+			[copy.buffer]
+		);
+	}
+
 	private maybePublishVideoFrame(
 		now: number,
 		force: boolean,
@@ -1903,7 +2000,8 @@ export class VibeDosDedicatedWorker {
 		);
 		if (!rendered) return;
 
-		const seq = bridge.publishFrame(rendered.frame, rendered.dirtyY0, rendered.dirtyY1);
+		const swept = this.sweepGuestCursor(rendered.frame, rendered.dirtyY0, rendered.dirtyY1);
+		const seq = bridge.publishFrame(rendered.frame, swept.dirtyY0, swept.dirtyY1);
 		this.lastFramePublishMs = now;
 		this.lastPublishedWidth = rendered.frame.width;
 		this.lastPublishedHeight = rendered.frame.height;

@@ -3,6 +3,7 @@
 // render worker, and SharedArrayBuffer framebuffer/control/disk-sync rings, and bridges
 // control, telemetry, and streamed disk chunks over a MessagePort to the parent.
 import {
+	CTRL_FRAME_SEQ,
 	CTRL_KEY_HEAD,
 	CTRL_KEY_RING_BASE,
 	CTRL_KEY_RING_MASK,
@@ -14,6 +15,7 @@ import {
 import {
 	HostVirtualCursor,
 	SubpixelDeltaAccumulator,
+	computePaintedVideoRect,
 	mapClientToGuestCoords,
 } from '../../dos/mouseSync';
 import {
@@ -55,6 +57,10 @@ const BOOT_PROGRESS_MIN_INTERVAL_MS = 120;
 const GPU_INIT_TIMEOUT_MS = 4000;
 const HELLO_RETRY_INTERVAL_MS = 400;
 const HELLO_MAX_RETRIES = 15;
+// pointer moves reach the worker at most this often: Chromium already aligns pointermove to
+// display frames, and 16-bit serial mouse guests (Windows 1.0 to 3.x) build an IRQ4 backlog
+// when moves arrive faster than about 60 Hz
+const MOUSE_MOVE_MIN_INTERVAL_MS = 15;
 
 const KNOWN_BOOT_EXE_STEMS = new Set([
 	'ntoskrnl',
@@ -425,20 +431,6 @@ export function measureNtldrProgressBarCols(
 
 const SHIFTED_CHARS = new Set('~!@#$%^&*()_+{}|:"<>?ABCDEFGHIJKLMNOPQRSTUVWXYZ');
 
-type ClassicCursorShape =
-	| 'arrow'
-	| 'ibeam'
-	| 'wait'
-	| 'appstarting'
-	| 'hand'
-	| 'cross'
-	| 'sizewe'
-	| 'sizens'
-	| 'sizenwse'
-	| 'sizenesw'
-	| 'sizeall'
-	| 'no';
-
 interface PixelCursorBitmap {
 	dataUrl: string;
 	width: number;
@@ -447,307 +439,6 @@ interface PixelCursorBitmap {
 	hotY: number;
 }
 
-interface ClassicCursorSpec {
-	hotX: number;
-	hotY: number;
-	rows: readonly string[];
-}
-
-// Authentic 1-bit pixel-art Windows 95/98/NT/2000/XP classic cursors.
-// Legend: '.' = transparent, '#' = #000000 (1px black outline), 'W' = #FFFFFF, 'G' = #808080.
-const CLASSIC_CURSOR_SPECS: Readonly<Record<ClassicCursorShape, ClassicCursorSpec>> = {
-	arrow: {
-		hotX: 0,
-		hotY: 0,
-		rows: [
-			'#...........',
-			'##..........',
-			'#W#.........',
-			'#WW#........',
-			'#WWW#.......',
-			'#WWWW#......',
-			'#WWWWW#.....',
-			'#WWWWWW#....',
-			'#WWWWWWW#...',
-			'#WWWWWWWW#..',
-			'#WWWWW#####.',
-			'#WW#WW#.....',
-			'#W#.#WW#....',
-			'##..#WW#....',
-			'#....#WW#...',
-			'.....#WW#...',
-			'......#WW#..',
-			'......#WW#..',
-			'.......##...',
-		],
-	},
-	ibeam: {
-		hotX: 4,
-		hotY: 8,
-		rows: [
-			'###...###',
-			'#W#...#W#',
-			'###W#W###',
-			'...#W#...',
-			'...#W#...',
-			'...#W#...',
-			'...#W#...',
-			'...#W#...',
-			'...#W#...',
-			'...#W#...',
-			'...#W#...',
-			'...#W#...',
-			'...#W#...',
-			'...#W#...',
-			'###W#W###',
-			'#W#...#W#',
-			'###...###',
-		],
-	},
-	wait: {
-		hotX: 6,
-		hotY: 10,
-		rows: [
-			'#############',
-			'#WWWWWWWWWWW#',
-			'#############',
-			'.#W#######W#.',
-			'.#W#WWWWW#W#.',
-			'.#W#WGGGW#W#.',
-			'.#W##GGG##W#.',
-			'.#W###G###W#.',
-			'..#W##G##W#..',
-			'...#W#G#W#...',
-			'....#WGW#....',
-			'...#W#W#W#...',
-			'..#W##G##W#..',
-			'.#W###W###W#.',
-			'.#W##WGW##W#.',
-			'.#W#WGGGW#W#.',
-			'.#W#GGGGG#W#.',
-			'.#W#######W#.',
-			'#############',
-			'#WWWWWWWWWWW#',
-			'#############',
-		],
-	},
-	appstarting: {
-		hotX: 0,
-		hotY: 0,
-		rows: [
-			'#.....................',
-			'##....................',
-			'#W#...................',
-			'#WW#..................',
-			'#WWW#.................',
-			'#WWWW#................',
-			'#WWWWW#...............',
-			'#WWWWWW#..............',
-			'#WWWWWWW#.............',
-			'#WWWWWWWW#............',
-			'#WWWWW#####...........',
-			'#WW#WW#....#########..',
-			'#W#.#WW#...#WWWWWWW#..',
-			'##..#WW#...#########..',
-			'#....#WW#...#W###W#...',
-			'.....#WW#...#W#G#W#...',
-			'......#WW#...#WGW#....',
-			'......#WW#...#W#W#....',
-			'.......##...#W#G#W#...',
-			'............#WGGGW#...',
-			'...........#########..',
-			'...........#WWWWWWW#..',
-			'...........#########..',
-		],
-	},
-	hand: {
-		hotX: 5,
-		hotY: 0,
-		rows: [
-			'.....##..........',
-			'....#WW#.........',
-			'....#WW#.........',
-			'....#WW#.........',
-			'....#WW#.........',
-			'....#WW###.......',
-			'....#WW#WW###....',
-			'....#WW#WW#WW##..',
-			'##..#WW#WW#WW#W#.',
-			'#W#.#WW#WW#WW#WW#',
-			'#WW##WWWWWWWWWWW#',
-			'.#WW#WWWWWWWWWWW#',
-			'..#WWWWWWWWWWWWW#',
-			'..#WWWWWWWWWWWWW#',
-			'...#WWWWWWWWWWWW#',
-			'...#WWWWWWWWWWWW#',
-			'....#WWWWWWWWWW#.',
-			'....#WWWWWWWWWW#.',
-			'.....#WWWWWWWW#..',
-			'.....#WWWWWWWW#..',
-			'.....##########..',
-		],
-	},
-	cross: {
-		hotX: 8,
-		hotY: 8,
-		rows: [
-			'.......###.......',
-			'.......#W#.......',
-			'.......#W#.......',
-			'.......#W#.......',
-			'.......#W#.......',
-			'.......#W#.......',
-			'.......#W#.......',
-			'########W########',
-			'#WWWWWWWWWWWWWWW#',
-			'########W########',
-			'.......#W#.......',
-			'.......#W#.......',
-			'.......#W#.......',
-			'.......#W#.......',
-			'.......#W#.......',
-			'.......#W#.......',
-			'.......###.......',
-		],
-	},
-	sizewe: {
-		hotX: 10,
-		hotY: 5,
-		rows: [
-			'....#...........#....',
-			'...##...........##...',
-			'..#W#...........#W#..',
-			'.#WW#############WW#.',
-			'#WWWWWWWWWWWWWWWWWWW#',
-			'#WWWWWWWWWWWWWWWWWWW#',
-			'.#WW#############WW#.',
-			'..#W#...........#W#..',
-			'...##...........##...',
-			'....#...........#....',
-		],
-	},
-	sizens: {
-		hotX: 5,
-		hotY: 10,
-		rows: [
-			'....###....',
-			'...#WWW#...',
-			'..#WWWWW#..',
-			'.#WWWWWWW#.',
-			'####WWW####',
-			'...#WWW#...',
-			'...#WWW#...',
-			'...#WWW#...',
-			'...#WWW#...',
-			'...#WWW#...',
-			'...#WWW#...',
-			'...#WWW#...',
-			'...#WWW#...',
-			'...#WWW#...',
-			'...#WWW#...',
-			'####WWW####',
-			'.#WWWWWWW#.',
-			'..#WWWWW#..',
-			'...#WWW#...',
-			'....###....',
-		],
-	},
-	sizenwse: {
-		hotX: 7,
-		hotY: 7,
-		rows: [
-			'#######........',
-			'#WWWWW#........',
-			'#WWWW#.........',
-			'#WWW#..........',
-			'#WW#W#.........',
-			'#W#.#W#........',
-			'##...#W#.......',
-			'......#W#......',
-			'.......#W#...##',
-			'........#W#.#W#',
-			'.........#W#WW#',
-			'..........#WWW#',
-			'.........#WWWW#',
-			'........#WWWWW#',
-			'........#######',
-		],
-	},
-	sizenesw: {
-		hotX: 7,
-		hotY: 7,
-		rows: [
-			'........#######',
-			'........#WWWWW#',
-			'.........#WWWW#',
-			'..........#WWW#',
-			'.........#W#WW#',
-			'........#W#.#W#',
-			'.......#W#...##',
-			'......#W#......',
-			'##...#W#.......',
-			'#W#.#W#........',
-			'#WW#W#.........',
-			'#WWW#..........',
-			'#WWWW#.........',
-			'#WWWWW#........',
-			'#######........',
-		],
-	},
-	sizeall: {
-		hotX: 10,
-		hotY: 10,
-		rows: [
-			'.........###.........',
-			'........#WWW#........',
-			'.......#WWWWW#.......',
-			'......#WWWWWWW#......',
-			'......###WWW###......',
-			'........#WWW#........',
-			'....#...#WWW#...#....',
-			'...##...#WWW#...##...',
-			'..#W#####WWW#####W#..',
-			'.#WWWWWWWWWWWWWWWWW#.',
-			'#WWWWWWWWWWWWWWWWWWW#',
-			'.#WWWWWWWWWWWWWWWWW#.',
-			'..#W#####WWW#####W#..',
-			'...##...#WWW#...##...',
-			'....#...#WWW#...#....',
-			'........#WWW#........',
-			'......###WWW###......',
-			'......#WWWWWWW#......',
-			'.......#WWWWW#.......',
-			'........#WWW#........',
-			'.........###.........',
-		],
-	},
-	no: {
-		hotX: 9,
-		hotY: 9,
-		rows: [
-			'......#######......',
-			'....##WWWWWWW##....',
-			'...#WW#######WW#...',
-			'..#WW##.....##WW#..',
-			'.#WW#W#.......#WW#.',
-			'.#W#.#W#.......#W#.',
-			'#WW#..#W#......#WW#',
-			'#W#....#W#......#W#',
-			'#W#.....#W#.....#W#',
-			'#W#......#W#....#W#',
-			'#W#.......#W#...#W#',
-			'#WW#.......#W#.#WW#',
-			'.#W#........#W##W#.',
-			'.#WW#........#WWW#.',
-			'..#WW##.....##WW#..',
-			'...#WW#######WW#...',
-			'....##WWWWWWW##....',
-			'......#######......',
-		],
-	},
-};
-
-const classicCursorCache = new Map<ClassicCursorShape, PixelCursorBitmap>();
 let cursorScratchCanvas: HTMLCanvasElement | null = null;
 
 function rgbaToPngDataUrl(width: number, height: number, rgba: Uint8Array | Uint8ClampedArray): string {
@@ -764,47 +455,6 @@ function rgbaToPngDataUrl(width: number, height: number, rgba: Uint8Array | Uint
 	img.data.set(rgba.subarray(0, byteLen));
 	ctx.putImageData(img, 0, 0);
 	return cursorScratchCanvas.toDataURL('image/png');
-}
-
-function getClassicCursorBitmap(shape: ClassicCursorShape): PixelCursorBitmap {
-	const cached = classicCursorCache.get(shape);
-	if (cached) return cached;
-	const spec = CLASSIC_CURSOR_SPECS[shape] ?? CLASSIC_CURSOR_SPECS.arrow;
-	const height = spec.rows.length;
-	const width = spec.rows.reduce((max, row) => Math.max(max, row.length), 0);
-	const rgba = new Uint8ClampedArray(width * height * 4);
-	for (let y = 0; y < height; y++) {
-		const row = spec.rows[y];
-		for (let x = 0; x < row.length; x++) {
-			const ch = row[x];
-			const off = (y * width + x) * 4;
-			if (ch === '#') {
-				rgba[off] = 0;
-				rgba[off + 1] = 0;
-				rgba[off + 2] = 0;
-				rgba[off + 3] = 255;
-			} else if (ch === 'W') {
-				rgba[off] = 255;
-				rgba[off + 1] = 255;
-				rgba[off + 2] = 255;
-				rgba[off + 3] = 255;
-			} else if (ch === 'G') {
-				rgba[off] = 128;
-				rgba[off + 1] = 128;
-				rgba[off + 2] = 128;
-				rgba[off + 3] = 255;
-			}
-		}
-	}
-	const bitmap: PixelCursorBitmap = {
-		dataUrl: rgbaToPngDataUrl(width, height, rgba),
-		width,
-		height,
-		hotX: spec.hotX,
-		hotY: spec.hotY,
-	};
-	classicCursorCache.set(shape, bitmap);
-	return bitmap;
 }
 
 // Map single ASCII character to PC AT Set-1 scancode for sendText()
@@ -951,9 +601,7 @@ class VibeDosHostApp {
 		rgba?: Uint8ClampedArray;
 	} | null = null;
 	private pendingMouseMove: { x: number; y: number; buttons: number } | null = null;
-	private mouseMoveRafId = 0;
 	private lastFrameSeq = 0;
-	private rafId = 0;
 	private telemetryTimer: ReturnType<typeof setInterval> | null = null;
 	private lastTelemetrySentMs = 0;
 
@@ -970,13 +618,28 @@ class VibeDosHostApp {
 	private guestSoftwareCursor = false;
 	private hostDomCursorActive = true;
 	private pointerInsideVideo = false;
-	private activeCursorShape: ClassicCursorShape = 'arrow';
-	private cursorTheme: 'classic' | 'aero' = 'classic';
 	private guestCursorBitmap: PixelCursorBitmap | null = null;
+	// the guest's own software cursor shape, learned in the CPU worker (guestCursorSprite.ts)
+	private guestSpriteBitmap: PixelCursorBitmap | null = null;
+	private readonly guestSpriteUrls = new Map<number, string>();
 	private activeCursorHotX = 0;
 	private activeCursorHotY = 0;
 	private virtualCursorEl: HTMLDivElement | null = null;
 	private virtualCursorImg: HTMLImageElement | null = null;
+	private domCursorVisible = false;
+	private lastPointerClientX = -1;
+	private lastPointerClientY = -1;
+	private canvasRectCache: DOMRect | null = null;
+	private lastSentPointerInside: boolean | null = null;
+	private lastSentHostCursor: boolean | null = null;
+	private lastMouseSendMs = 0;
+	private mouseFlushTimer: ReturnType<typeof setTimeout> | null = null;
+	private frameWaitToken = 0;
+	private frameRafPending = false;
+	private hostPresentCount = 0;
+	private hostPresentWindowStart = 0;
+	private hostPresentWindowCount = 0;
+	private workerFrameSeq = 0;
 	private readonly virtualCursor = new HostVirtualCursor(720, 400);
 	private scaleMode: 'fit' | 'fill' | 'fixed' = 'fit';
 	private fixedScale = 1;
@@ -985,6 +648,7 @@ class VibeDosHostApp {
 	private seamlessHostHeight = 0;
 	private pendingGuestResize: { width: number; height: number } | null = null;
 	private lastSeamlessPointerSentMs = 0;
+	private lastSeamlessReply = '';
 	private nativeWidth = 720;
 	private nativeHeight = 400;
 	private containerResizeObserver: ResizeObserver | null = null;
@@ -1025,6 +689,8 @@ class VibeDosHostApp {
 		this.canvas.height = this.nativeHeight;
 		this.canvas.style.imageRendering = this.shaderMode === 'nearest' ? 'pixelated' : 'auto';
 		this.canvas.style.objectFit = 'contain';
+		// touch drags must reach the guest as pointer moves, not scroll or zoom the page
+		this.canvas.style.touchAction = 'none';
 
 		this.updateCanvasCursor();
 		this.applyViewportFit();
@@ -1091,6 +757,8 @@ class VibeDosHostApp {
 			this.container.appendChild(fresh);
 		}
 		this.canvas = fresh;
+		this.canvasRectCache = null;
+		fresh.style.touchAction = 'none';
 		this.canvasTransferred = false;
 		this.ctx = null;
 		this.imageData = null;
@@ -1503,6 +1171,7 @@ class VibeDosHostApp {
 				this.guestHasHardwareCursor = false;
 				this.guestSoftwareCursor = false;
 				this.guestCursorBitmap = null;
+				this.guestSpriteBitmap = null;
 				this.resetMouseSync();
 				this.syncHostCursorState();
 				if (this.gpuActive) {
@@ -1510,7 +1179,8 @@ class VibeDosHostApp {
 					this.syncGpuActiveState();
 				}
 				this.postToWorker({ type: 'reset' });
-				this.postToWorker({ type: 'set-host-cursor', active: this.hostDomCursorActive });
+				this.lastSentHostCursor = null;
+				this.postHostCursorState();
 				this.forwardPendingGuestResize();
 				return;
 			}
@@ -1602,6 +1272,15 @@ class VibeDosHostApp {
 				if (typeof msg.visible === 'boolean') {
 					this.visible = msg.visible;
 					this.syncGpuActiveState();
+					// the 2D fallback skips frames while hidden: draw the latest one on return
+					if (this.visible && !this.gpuActive && this.running && !this.paused) {
+						if (this.sharedBridge?.isShared) {
+							this.lastFrameSeq = 0;
+							this.scheduleSharedBlit();
+						} else if (this.pendingWorkerFrame) {
+							this.blitPendingWorkerFrame();
+						}
+					}
 				}
 				return;
 			}
@@ -1674,6 +1353,15 @@ class VibeDosHostApp {
 					replyEmpty();
 					return;
 				}
+				// an unchanged screen needs no 3 MiB copy: the parent keeps its last frame
+				const frameKey = this.sharedBridge?.isShared
+					? `${w}x${h}:${this.sharedBridge.readFrameMeta().seq}`
+					: '';
+				if (frameKey && frameKey === this.lastSeamlessReply) {
+					replyEmpty();
+					return;
+				}
+				this.lastSeamlessReply = frameKey;
 				let src: Uint8Array | Uint8ClampedArray | null = null;
 				if (this.sharedBridge && this.sharedBridge.videoBytes.byteLength >= byteLen) {
 					src = this.sharedBridge.videoBytes.subarray(0, byteLen);
@@ -1858,6 +1546,7 @@ class VibeDosHostApp {
 				this.guestHasHardwareCursor = false;
 				this.guestSoftwareCursor = false;
 				this.guestCursorBitmap = null;
+				this.guestSpriteBitmap = null;
 				this.resetMouseSync();
 				this.syncHostCursorState();
 				this.postToWorker(
@@ -1897,6 +1586,7 @@ class VibeDosHostApp {
 		}
 		this.sharedBridge = null;
 		this.lastFrameSeq = 0;
+		this.lastSeamlessReply = '';
 		this.pendingWorkerFrame = null;
 	}
 
@@ -1908,9 +1598,7 @@ class VibeDosHostApp {
 		this.guestHasHardwareCursor = false;
 		this.guestSoftwareCursor = false;
 		this.guestCursorBitmap = null;
-		const bootHay = (msg.hdaRemote?.url ?? '').toLowerCase();
-		this.cursorTheme =
-			/win7|tiny7|win81|tiny81|win10(?!\d)|tiny10|win11|tiny11/.test(bootHay) ? 'aero' : 'classic';
+		this.guestSpriteBitmap = null;
 		this.resetMouseSync();
 		this.syncHostCursorState();
 
@@ -1971,9 +1659,14 @@ class VibeDosHostApp {
 			this.running = true;
 			this.paused = false;
 
-			if (this.enable3d && controlBuffer && videoBuffer) {
-				this.setupGpuWorker(controlBuffer, videoBuffer);
-			} else {
+			// without 3D the GPU worker still presents through its OffscreenCanvas 2D backend, so
+			// the main thread never copies frames; a worker made for 3D is rebuilt for 2D
+			if (!this.enable3d && this.gpuWorker) {
+				this.shutdownGpuWorker();
+				this.replaceTransferredCanvas();
+			}
+			const gpuPresents = controlBuffer && videoBuffer ? this.setupGpuWorker(controlBuffer, videoBuffer) : false;
+			if (!gpuPresents) {
 				if (this.gpuWorker || this.canvasTransferred) {
 					this.shutdownGpuWorker();
 					this.replaceTransferredCanvas();
@@ -2153,6 +1846,7 @@ class VibeDosHostApp {
 			}
 
 			case 'frame': {
+				this.workerFrameSeq = msg.seq;
 				if ('instructionCount' in msg && typeof msg.instructionCount === 'number') {
 					this.instructionCount = msg.instructionCount;
 					this.cpuUserMicros = msg.userMicros;
@@ -2293,6 +1987,10 @@ class VibeDosHostApp {
 			}
 
 			case 'mouse-cursor': {
+				if (msg.source === 'sprite') {
+					this.applyGuestSprite(msg);
+					return;
+				}
 				if (msg.visible && msg.width > 0 && msg.height > 0 && msg.rgba) {
 					const dataUrl = rgbaToPngDataUrl(msg.width, msg.height, msg.rgba);
 					if (dataUrl) {
@@ -2465,58 +2163,120 @@ class VibeDosHostApp {
 		if (this.bootTelemetryEnabled) {
 			this.sampleBootProgressFromScreen();
 		}
+		if (!this.gpuActive) this.sampleMainThreadPresentRate(now);
 		this.postToParent({
 			type: 'telemetry',
 			instructionCount: this.instructionCount,
 			userMicros: this.cpuUserMicros,
 			sysMicros: this.cpuSystemMicros,
 			threadCount: this.worker ? (this.gpuActive ? 3 : 2) : 1,
+			frameSeq: this.sharedBridge?.isShared
+				? Atomics.load(this.sharedBridge.ctrl, CTRL_FRAME_SEQ)
+				: this.workerFrameSeq,
 		});
+	}
+
+	// the GPU worker reports its presents as gpuInfo.uploadsPerSec; the main-thread 2D
+	// fallback reports its blits the same way so the FPS overlay reads one field
+	private sampleMainThreadPresentRate(now: number): void {
+		if (this.hostPresentWindowStart === 0) {
+			this.hostPresentWindowStart = now;
+			this.hostPresentWindowCount = this.hostPresentCount;
+			return;
+		}
+		const dt = now - this.hostPresentWindowStart;
+		if (dt < 1000) return;
+		const rate = Math.round(((this.hostPresentCount - this.hostPresentWindowCount) * 1000) / dt);
+		this.hostPresentWindowStart = now;
+		this.hostPresentWindowCount = this.hostPresentCount;
+		if (this.gpuInfo && this.gpuInfo.uploadsPerSec !== rate) {
+			this.gpuInfo = { ...this.gpuInfo, uploadsPerSec: rate };
+			this.postToParent({ type: 'gpu-info', gpuInfo: this.gpuInfo });
+		}
 	}
 
 	private startLoop(): void {
 		this.stopLoop();
-		if (this.gpuActive) {
-			// GPU render worker owns frame presentation on its own thread; only poll
-			// telemetry on a low-frequency timer so the host thread stays idle.
-			this.telemetryTimer = setInterval(() => {
-				if (!this.worker) return;
-				this.syncSharedTelemetry();
-				this.maybeSendTelemetry(performance.now());
-			}, TELEMETRY_INTERVAL_MS);
-			return;
-		}
-		const tick = (now: number): void => {
+		// telemetry and boot progress sampling run on a low-frequency timer. Frames reach the
+		// screen through the GPU worker's own loop, a 'frame' message (no shared memory), or an
+		// Atomics.waitAsync wake-up (main-thread 2D fallback), so nothing polls per display frame.
+		this.telemetryTimer = setInterval(() => {
 			if (!this.worker) return;
-			this.flushPendingMouseMove();
-			if (this.sharedBridge?.isShared) {
-				this.syncSharedTelemetry();
-				if (this.running && !this.paused && this.visible) {
-					const meta = this.sharedBridge.readFrameMeta();
-					if (meta.seq !== this.lastFrameSeq && meta.width > 0 && meta.height > 0) {
-						this.blitSharedFrame(meta.width, meta.height);
-						this.lastFrameSeq = meta.seq;
-					}
-				}
-			} else if (this.running && !this.paused && this.visible && this.pendingWorkerFrame) {
-				this.blitPendingWorkerFrame();
-			}
-			this.maybeSendTelemetry(now);
-			this.rafId = requestAnimationFrame(tick);
-		};
-		this.rafId = requestAnimationFrame(tick);
+			this.syncSharedTelemetry();
+			this.maybeSendTelemetry(performance.now());
+		}, TELEMETRY_INTERVAL_MS);
+		if (!this.gpuActive && this.sharedBridge?.isShared) {
+			this.waitForSharedFrame(Atomics.load(this.sharedBridge.ctrl, CTRL_FRAME_SEQ));
+		}
 	}
 
 	private stopLoop(): void {
-		if (this.rafId) {
-			cancelAnimationFrame(this.rafId);
-			this.rafId = 0;
-		}
+		this.frameWaitToken++;
+		this.frameRafPending = false;
 		this.cancelPendingMouseMoveFlush();
 		if (this.telemetryTimer !== null) {
 			clearInterval(this.telemetryTimer);
 			this.telemetryTimer = null;
 		}
+	}
+
+	// main-thread 2D fallback over a shared framebuffer: sleep until the worker bumps the
+	// frame sequence (publishFrame calls Atomics.notify), then blit once on the next frame
+	private waitForSharedFrame(seenSeq: number): void {
+		const bridge = this.sharedBridge;
+		if (!bridge?.isShared || this.gpuActive || !this.worker) return;
+		const token = this.frameWaitToken;
+		if (Atomics.load(bridge.ctrl, CTRL_FRAME_SEQ) !== seenSeq) {
+			this.scheduleSharedBlit();
+			return;
+		}
+		const waitAsync = (
+			Atomics as unknown as {
+				waitAsync?: (
+					arr: Int32Array,
+					index: number,
+					value: number
+				) => { async: boolean; value: Promise<string> | string };
+			}
+		).waitAsync;
+		if (typeof waitAsync === 'function') {
+			const res = waitAsync(bridge.ctrl, CTRL_FRAME_SEQ, seenSeq);
+			if (res.async && typeof res.value !== 'string') {
+				void res.value.then(() => {
+					if (token === this.frameWaitToken) this.scheduleSharedBlit();
+				});
+				return;
+			}
+			this.scheduleSharedBlit();
+			return;
+		}
+		// browsers without Atomics.waitAsync check once per animation frame
+		requestAnimationFrame(() => {
+			if (token === this.frameWaitToken) this.waitForSharedFrame(seenSeq);
+		});
+	}
+
+	private scheduleSharedBlit(): void {
+		if (this.frameRafPending) return;
+		this.frameRafPending = true;
+		const token = this.frameWaitToken;
+		requestAnimationFrame(() => {
+			this.frameRafPending = false;
+			if (token !== this.frameWaitToken || !this.sharedBridge?.isShared) return;
+			const meta = this.sharedBridge.readFrameMeta();
+			if (this.running && !this.paused && this.visible && meta.seq !== this.lastFrameSeq) {
+				if (meta.width > 0 && meta.height > 0) {
+					const consecutive = this.lastFrameSeq !== 0 && meta.seq === this.lastFrameSeq + 1;
+					if (consecutive) {
+						this.blitSharedFrame(meta.width, meta.height, meta.dirtyY0, meta.dirtyY1);
+					} else {
+						this.blitSharedFrame(meta.width, meta.height);
+					}
+				}
+				this.lastFrameSeq = meta.seq;
+			}
+			this.waitForSharedFrame(meta.seq);
+		});
 	}
 
 	private forwardPendingGuestResize(): void {
@@ -2586,16 +2346,21 @@ class VibeDosHostApp {
 		return true;
 	}
 
-	private blitSharedFrame(width: number, height: number): void {
-		if (this.gpuActive || !this.sharedBridge || !this.ensureCanvasSize(width, height)) return;
+	private blitSharedFrame(width: number, height: number, dirtyY0 = 0, dirtyY1 = height): void {
+		if (this.gpuActive || !this.sharedBridge) return;
+		const sameSize = width === this.nativeWidth && height === this.nativeHeight && this.imageData?.width === width;
+		if (!this.ensureCanvasSize(width, height)) return;
 		if (!this.ctx || !this.imageData) return;
-		const byteLen = Math.min(
-			width * height * 4,
-			this.imageData.data.length,
-			this.sharedBridge.videoBytes.length
-		);
-		this.imageData.data.set(this.sharedBridge.videoBytes.subarray(0, byteLen));
-		this.ctx.putImageData(this.imageData, 0, 0);
+		// copy only the rows the worker re-rendered: a full 1024x768 putImageData costs
+		// several ms of main-thread time per frame
+		const y0 = sameSize ? Math.max(0, Math.min(height, dirtyY0)) : 0;
+		const y1 = sameSize ? Math.max(y0, Math.min(height, dirtyY1)) : height;
+		if (y1 <= y0) return;
+		const start = y0 * width * 4;
+		const end = Math.min(y1 * width * 4, this.imageData.data.length, this.sharedBridge.videoBytes.length);
+		this.imageData.data.set(this.sharedBridge.videoBytes.subarray(start, end), start);
+		this.ctx.putImageData(this.imageData, 0, 0, 0, y0, width, y1 - y0);
+		this.hostPresentCount++;
 	}
 
 	private blitPendingWorkerFrame(): void {
@@ -2606,12 +2371,14 @@ class VibeDosHostApp {
 		if (!this.ctx || !this.imageData) return;
 		if (pending.imageData) {
 			this.ctx.putImageData(pending.imageData, 0, 0);
+			this.hostPresentCount++;
 			return;
 		}
 		if (pending.rgba) {
 			const byteLen = Math.min(pending.rgba.length, this.imageData.data.length);
 			this.imageData.data.set(pending.rgba.subarray(0, byteLen));
 			this.ctx.putImageData(this.imageData, 0, 0);
+			this.hostPresentCount++;
 		}
 	}
 
@@ -2626,6 +2393,7 @@ class VibeDosHostApp {
 	}
 
 	private applyViewportFit(): void {
+		this.canvasRectCache = null;
 		const vpW = this.container.clientWidth || window.innerWidth || 720;
 		const vpH = this.container.clientHeight || window.innerHeight || 400;
 		const w = Math.max(1, this.nativeWidth);
@@ -2689,10 +2457,13 @@ class VibeDosHostApp {
 		);
 	}
 
+	// the visible cursor is this DOM element, moved with a CSS transform from pointer events on
+	// this thread: the emulated CPU never sits between the host pointer and what the user sees
 	private ensureVirtualCursorElement(): HTMLDivElement {
 		if (this.virtualCursorEl) return this.virtualCursorEl;
 		const el = document.createElement('div');
 		el.setAttribute('aria-hidden', 'true');
+		el.dataset.vibedosCursor = '';
 		el.style.position = 'fixed';
 		el.style.left = '0';
 		el.style.top = '0';
@@ -2700,7 +2471,9 @@ class VibeDosHostApp {
 		el.style.zIndex = '9999';
 		el.style.display = 'none';
 		el.style.willChange = 'transform';
+		el.style.transformOrigin = '0 0';
 		el.style.lineHeight = '0';
+		el.style.contain = 'strict';
 		const img = document.createElement('img');
 		img.alt = '';
 		img.draggable = false;
@@ -2714,120 +2487,132 @@ class VibeDosHostApp {
 		return el;
 	}
 
-	private getActiveCursorBitmap(): PixelCursorBitmap {
+	// the shape to draw comes from the guest only (never invented pixel art): its hardware
+	// cursor bitmap, else the software cursor sprite it paints (learned in the worker). null
+	// while the guest paints a shape not learned yet: the guest's own cursor stays visible then,
+	// so there is never a second one on top of it.
+	private pickCursorBitmap(): { bitmap: PixelCursorBitmap; kind: string } | null {
 		if (this.guestHasHardwareCursor && this.guestCursorBitmap) {
-			return this.guestCursorBitmap;
+			return { bitmap: this.guestCursorBitmap, kind: 'hardware' };
 		}
-		if (this.cursorTheme === 'aero') {
-			if (this.activeCursorShape === 'hand') {
-				return {
-					dataUrl: '/vibedos-boot/cursor-aero-link.png',
-					width: 32,
-					height: 32,
-					hotX: 6,
-					hotY: 0,
-				};
+		if (this.guestSpriteBitmap) return { bitmap: this.guestSpriteBitmap, kind: 'sprite' };
+		return null;
+	}
+
+	private applyGuestSprite(msg: Extract<VibeDosWorkerOutMessage, { type: 'mouse-cursor' }>): void {
+		if (msg.visible && msg.rgba && msg.width > 0 && msg.height > 0) {
+			const id = msg.id ?? 0;
+			let url = id ? this.guestSpriteUrls.get(id) : undefined;
+			if (!url) {
+				url = rgbaToPngDataUrl(msg.width, msg.height, msg.rgba);
+				if (id && url) this.guestSpriteUrls.set(id, url);
 			}
-			if (this.activeCursorShape === 'arrow') {
-				return {
-					dataUrl: '/vibedos-boot/cursor-aero-arrow.png',
-					width: 32,
-					height: 32,
-					hotX: 0,
-					hotY: 0,
-				};
-			}
+			this.guestSpriteBitmap = url
+				? {
+					dataUrl: url,
+					width: msg.width,
+					height: msg.height,
+					hotX: Math.max(0, Math.min(msg.width - 1, Math.trunc(msg.hotX))),
+					hotY: Math.max(0, Math.min(msg.height - 1, Math.trunc(msg.hotY))),
+				}
+				: null;
+		} else {
+			this.guestSpriteBitmap = null;
 		}
-		return getClassicCursorBitmap(this.activeCursorShape);
+		this.updateCanvasCursor();
+	}
+
+	private getCanvasRect(): DOMRect {
+		if (!this.canvasRectCache) this.canvasRectCache = this.canvas.getBoundingClientRect();
+		return this.canvasRectCache;
+	}
+
+	private placeDomCursor(clientX: number, clientY: number): void {
+		const el = this.virtualCursorEl;
+		if (!el || !this.domCursorVisible) return;
+		const rect = this.getCanvasRect();
+		const w = Math.max(1, this.nativeWidth);
+		const h = Math.max(1, this.nativeHeight);
+		const painted = computePaintedVideoRect(rect, w, h, this.getEffectiveFitMode());
+		// draw the cursor at the guest's pixel scale, like the framebuffer around it
+		const sx = painted.width > 0 ? painted.width / w : 1;
+		const sy = painted.height > 0 ? painted.height / h : 1;
+		const dpr = window.devicePixelRatio || 1;
+		const x = Math.round((clientX - this.activeCursorHotX * sx) * dpr) / dpr;
+		const y = Math.round((clientY - this.activeCursorHotY * sy) * dpr) / dpr;
+		el.style.transform = `translate3d(${x}px, ${y}px, 0) scale(${sx}, ${sy})`;
 	}
 
 	private renderVirtualCursorOverlay(): void {
-		if (!this.virtualCursorEl || this.virtualCursorEl.style.display === 'none') return;
-		const rect = this.canvas.getBoundingClientRect();
-		if (rect.width <= 0 || rect.height <= 0) return;
-		const fitMode = this.getEffectiveFitMode();
-		const coords = this.virtualCursor.mapToDisplayCoords(rect, fitMode);
-		const left = Math.round(coords.left - this.activeCursorHotX);
-		const top = Math.round(coords.top - this.activeCursorHotY);
-		this.virtualCursorEl.style.transform = `translate3d(${left}px, ${top}px, 0)`;
+		if (!this.domCursorVisible) return;
+		if (this.isPointerLocked()) {
+			const rect = this.getCanvasRect();
+			if (rect.width <= 0 || rect.height <= 0) return;
+			const coords = this.virtualCursor.mapToDisplayCoords(rect, this.getEffectiveFitMode());
+			this.placeDomCursor(coords.left, coords.top);
+			return;
+		}
+		if (this.lastPointerClientX >= 0) this.placeDomCursor(this.lastPointerClientX, this.lastPointerClientY);
 	}
 
 	private syncHostCursorState(): void {
 		const locked = this.isPointerLocked();
-		// Host DOM owns cursor rendering whenever a hardware cursor or INT 33h cursor can be
-		// suppressed in the guest, unless the guest requested raw relative capture under Pointer Lock.
-		const hostOwnsCursor = !(locked && this.guestRawCapture);
-		this.hostDomCursorActive = hostOwnsCursor;
-		this.postToWorker({ type: 'set-host-cursor', active: hostOwnsCursor });
+		// Host DOM owns cursor rendering unless the guest requested raw relative capture
+		// under Pointer Lock (a game drawing its own crosshair).
+		// A text-mode DOS mouse cursor is an inverted character cell the BIOS paints: leave it
+		// to the guest, it moves in 8x8 cells anyway.
+		const textModeMouse = this.guestMouseActive && !this.guestSoftwareCursor && !this.guestHasHardwareCursor;
+		this.hostDomCursorActive = !(locked && this.guestRawCapture) && !textModeMouse;
 		this.updateCanvasCursor();
+	}
+
+	// tell the worker whether the host draws the cursor and whether the pointer is over the
+	// guest: the worker hides the guest's own cursor only while the host one is on screen
+	private postHostCursorState(): void {
+		const inside = this.isPointerLocked() || this.pointerInsideVideo;
+		if (this.lastSentHostCursor === this.hostDomCursorActive && this.lastSentPointerInside === inside) return;
+		this.lastSentHostCursor = this.hostDomCursorActive;
+		this.lastSentPointerInside = inside;
+		this.postToWorker({ type: 'set-host-cursor', active: this.hostDomCursorActive, pointerInside: inside });
 	}
 
 	private updateCanvasCursor(): void {
 		const locked = this.isPointerLocked();
-		const bitmap = this.getActiveCursorBitmap();
-		this.activeCursorHotX = bitmap.hotX;
-		this.activeCursorHotY = bitmap.hotY;
+		const live = this.running && !this.paused && this.mouseEnabled;
+		const picked = this.pickCursorBitmap();
+		const over = locked ? !this.guestRawCapture : this.mouseIntegration && this.pointerInsideVideo;
+		const showDom = live && this.hostDomCursorActive && over && picked !== null;
+		// without a guest pointer driver the host pointer stays visible, as in VirtualBox
+		const guestDrawsOwn = live && over && picked === null && this.guestMouseActive;
 
-		// Unmodified Windows 9x/NT/2k/XP guests paint their own pixelated software cursor
-		// directly into the framebuffer when no hardware-cursor driver is loaded. Hide the
-		// duplicate host DOM cursor inside the video rect so only the real OS cursor is shown.
-		const guestDrawsOwnCursor =
-			this.guestMouseActive && this.guestSoftwareCursor && !this.guestHasHardwareCursor;
+		const cursor = locked || showDom || guestDrawsOwn ? 'none' : 'default';
+		this.canvas.style.cursor = cursor;
+		this.container.style.cursor = cursor;
+		if (document.body) document.body.style.cursor = cursor;
 
-		let canvasCursor = 'default';
-		let outerCursor = 'default';
-		if (locked) {
-			canvasCursor = 'none';
-			outerCursor = 'none';
-		} else if (this.mouseIntegration && this.mouseEnabled && this.running && !this.paused) {
-			if (this.pointerInsideVideo && guestDrawsOwnCursor) {
-				canvasCursor = 'none';
-				outerCursor = 'none';
-			} else if (this.guestHasHardwareCursor && bitmap.dataUrl) {
-				canvasCursor = `url("${bitmap.dataUrl}") ${bitmap.hotX} ${bitmap.hotY}, default`;
-			} else if (bitmap.dataUrl) {
-				// Respect any user-selected vibeOS cursor theme (--vo-cursor-default) before falling back to OS cursor.
-				const customThemeCursor =
-					typeof window !== 'undefined' && typeof document !== 'undefined'
-						? window.getComputedStyle(document.documentElement).getPropertyValue('--vo-cursor-default').trim()
-						: '';
-				canvasCursor =
-					customThemeCursor && customThemeCursor !== 'default'
-						? customThemeCursor
-						: `url("${bitmap.dataUrl}") ${bitmap.hotX} ${bitmap.hotY}, default`;
-			}
-		}
-
-		this.canvas.style.cursor = canvasCursor;
-		this.container.style.cursor = outerCursor;
-		if (document.body) document.body.style.cursor = outerCursor;
-
-		// In Pointer Lock mode, only show the pixelated DOM cursor overlay when the guest
-		// is NOT already drawing its own software cursor into the framebuffer (i.e. hardware
-		// cursor mode or DOS INT 33h where bios.ts suppressed the guest cursor).
-		const showVirtualOverlay =
-			locked &&
-			!this.guestRawCapture &&
-			this.running &&
-			!this.paused &&
-			this.mouseEnabled &&
-			!guestDrawsOwnCursor;
-		if (showVirtualOverlay && bitmap.dataUrl) {
+		if (showDom && picked) {
+			const { bitmap, kind } = picked;
 			const el = this.ensureVirtualCursorElement();
-			if (this.virtualCursorImg) {
-				if (this.virtualCursorImg.src !== bitmap.dataUrl) {
-					this.virtualCursorImg.src = bitmap.dataUrl;
-				}
-				this.virtualCursorImg.width = bitmap.width;
-				this.virtualCursorImg.height = bitmap.height;
+			const img = this.virtualCursorImg;
+			if (img && img.getAttribute('src') !== bitmap.dataUrl) img.src = bitmap.dataUrl;
+			if (img) {
+				img.width = bitmap.width;
+				img.height = bitmap.height;
 			}
+			this.activeCursorHotX = bitmap.hotX;
+			this.activeCursorHotY = bitmap.hotY;
 			el.style.width = `${bitmap.width}px`;
 			el.style.height = `${bitmap.height}px`;
+			el.dataset.shape = kind;
 			el.style.display = 'block';
+			this.domCursorVisible = true;
 			this.renderVirtualCursorOverlay();
 		} else if (this.virtualCursorEl) {
 			this.virtualCursorEl.style.display = 'none';
+			this.virtualCursorEl.dataset.shape = picked ? 'hidden' : 'guest';
+			this.domCursorVisible = false;
 		}
+		this.postHostCursorState();
 	}
 
 	private resetMouseSync(): void {
@@ -2896,32 +2681,38 @@ class VibeDosHostApp {
 	}
 
 	private flushPendingMouseMove(): void {
-		if (this.mouseMoveRafId) {
-			cancelAnimationFrame(this.mouseMoveRafId);
-			this.mouseMoveRafId = 0;
+		if (this.mouseFlushTimer !== null) {
+			clearTimeout(this.mouseFlushTimer);
+			this.mouseFlushTimer = null;
 		}
 		const pending = this.pendingMouseMove;
 		if (!pending) return;
 		this.pendingMouseMove = null;
+		this.lastMouseSendMs = performance.now();
 		this.pushMouse(pending.x, pending.y, pending.buttons, false);
 	}
 
 	private cancelPendingMouseMoveFlush(): void {
-		if (this.mouseMoveRafId) {
-			cancelAnimationFrame(this.mouseMoveRafId);
-			this.mouseMoveRafId = 0;
+		if (this.mouseFlushTimer !== null) {
+			clearTimeout(this.mouseFlushTimer);
+			this.mouseFlushTimer = null;
 		}
 		this.pendingMouseMove = null;
 	}
 
+	// send from the pointer event itself; only a burst faster than the guest can take waits
+	// for a trailing timer, so no animation frame sits between the host pointer and the guest
 	private schedulePendingMouseMoveFlush(): void {
-		if (this.mouseMoveRafId !== 0) return;
-		// Schedule an on-demand animation frame so coalesced pointer moves always flush
-		// even when gpuActive=true and startLoop() has no main-thread rAF tick loop.
-		this.mouseMoveRafId = requestAnimationFrame(() => {
-			this.mouseMoveRafId = 0;
+		const wait = MOUSE_MOVE_MIN_INTERVAL_MS - (performance.now() - this.lastMouseSendMs);
+		if (wait <= 0) {
 			this.flushPendingMouseMove();
-		});
+			return;
+		}
+		if (this.mouseFlushTimer !== null) return;
+		this.mouseFlushTimer = setTimeout(() => {
+			this.mouseFlushTimer = null;
+			this.flushPendingMouseMove();
+		}, wait);
 	}
 
 	private syncGuestCursorTo(
@@ -2963,8 +2754,6 @@ class VibeDosHostApp {
 			this.cancelPendingMouseMoveFlush();
 			this.pushMouse(tx, ty, buttons, false);
 		} else {
-			// Coalesce high-frequency pointer moves to once per animation frame so
-			// 16-bit serial mouse guests (Windows 1.0/2.0/3.x) never build an IRQ4 backlog.
 			this.pendingMouseMove = { x: tx, y: ty, buttons };
 			this.schedulePendingMouseMoveFlush();
 		}
@@ -3143,6 +2932,10 @@ class VibeDosHostApp {
 			event: PointerEvent,
 			edge: 'enter' | 'move' | 'down' | 'up' = 'move'
 		): void => {
+			// the visible cursor follows the host pointer first, whatever the guest is doing
+			this.lastPointerClientX = event.clientX;
+			this.lastPointerClientY = event.clientY;
+			if (!this.isPointerLocked()) this.placeDomCursor(event.clientX, event.clientY);
 			if (!this.running || this.paused || !this.worker || !this.mouseEnabled) return;
 			let buttons = event.buttons & 0x07;
 			if (edge === 'down') {
@@ -3183,7 +2976,7 @@ class VibeDosHostApp {
 				return;
 			}
 
-			const rect = this.canvas.getBoundingClientRect();
+			const rect = this.getCanvasRect();
 			if (rect.width <= 0 || rect.height <= 0) return;
 			const fitMode = this.getEffectiveFitMode();
 			const mapped = mapClientToGuestCoords(
@@ -3230,7 +3023,7 @@ class VibeDosHostApp {
 			if (this.seamlessMode && this.port) {
 				const now = performance.now();
 				if (now - this.lastSeamlessPointerSentMs >= 32) {
-					const rect = this.canvas.getBoundingClientRect();
+					const rect = this.getCanvasRect();
 					if (rect.width > 0 && rect.height > 0) {
 						this.lastSeamlessPointerSentMs = now;
 						const normX = (event.clientX - rect.left) / rect.width;

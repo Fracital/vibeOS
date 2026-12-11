@@ -1,0 +1,115 @@
+import assert from 'node:assert/strict';
+import { registerHooks } from 'node:module';
+import { test } from 'node:test';
+
+registerHooks({
+	resolve(specifier, context, next) {
+		if (specifier.startsWith('.') && !/\.[a-z]+$/.test(specifier)) {
+			return next(specifier + '.ts', context);
+		}
+		return next(specifier, context);
+	},
+});
+
+const { GuestCursorSpriteTracker } = await import('./guestCursorSprite.ts');
+
+const W = 200;
+const H = 150;
+const BG = 0xff_a0_60_30;
+// the 1-bit Windows arrow outline, hotspot at the tip (0, 0)
+const ARROW = [
+	'#...........',
+	'##..........',
+	'#W#.........',
+	'#WW#........',
+	'#WWW#.......',
+	'#WWWW#......',
+	'#WWWWW#.....',
+	'#WWWWWW#....',
+	'#WWWWWWW#...',
+	'#WWWWWWWW#..',
+	'#WWWWW#####.',
+	'#WW#WW#.....',
+	'#W#.#WW#....',
+	'##..#WW#....',
+	'#....#WW#...',
+	'.....#WW#...',
+	'......#WW#..',
+	'......#WW#..',
+	'.......##...',
+];
+
+// a desktop with a gradient so a stale background patch would show
+const desktop = () => {
+	const px = new Uint8Array(W * H * 4);
+	const u = new Uint32Array(px.buffer);
+	for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) u[y * W + x] = (BG + ((x * 3 + y) & 0x3f)) >>> 0;
+	return px;
+};
+
+// paints the arrow the way a Windows software cursor would, and returns the clean pixels
+const paint = (px, kx, ky) => {
+	const u = new Uint32Array(px.buffer);
+	const clean = new Uint32Array(u);
+	ARROW.forEach((row, j) => {
+		for (let i = 0; i < row.length; i++) {
+			const idx = (ky + j) * W + (kx + i);
+			if (row[i] === '#') u[idx] = 0xff000000;
+			if (row[i] === 'W') u[idx] = 0xffffffff;
+		}
+	});
+	return clean;
+};
+
+test('learns the guest arrow, confirms it after a move and erases it from frames', () => {
+	const t = new GuestCursorSpriteTracker();
+	// the cursor somewhere far away first, so the background around later positions is known
+	let px = desktop();
+	paint(px, 150, 100);
+	let r = t.process(px, W, H, 0, H, { x: 150, y: 100 }, true);
+	assert.equal(r.sprite, null);
+	px = desktop();
+	paint(px, 40, 30);
+	r = t.process(px, W, H, 0, H, { x: 40, y: 30 }, true);
+	assert.equal(r.sprite, null, 'a learned shape stays tentative until it shows up elsewhere');
+	px = desktop();
+	const clean = paint(px, 70, 50);
+	r = t.process(px, W, H, 0, H, { x: 70, y: 50 }, true);
+	assert.ok(r.changed && r.sprite, 'confirmed at the second position');
+	assert.equal(r.sprite.width, 11);
+	assert.equal(r.sprite.height, 19);
+	assert.equal(r.sprite.hotX, 0);
+	assert.equal(r.sprite.hotY, 0);
+	assert.deepEqual(new Uint32Array(px.buffer), clean, 'the published frame has no guest cursor left');
+	assert.ok(r.dirtyY0 <= 50 && r.dirtyY1 >= 69);
+});
+
+test('drops the shape when the guest paints something it does not know', () => {
+	const t = new GuestCursorSpriteTracker();
+	for (const [x, y] of [[150, 100], [40, 30], [70, 50]]) {
+		const px = desktop();
+		paint(px, x, y);
+		t.process(px, W, H, 0, H, { x, y }, true);
+	}
+	assert.ok(t.getActive());
+	// an unknown 3x3 block where the arrow should be, twice in a row
+	for (let n = 0; n < 2; n++) {
+		const px = desktop();
+		const u = new Uint32Array(px.buffer);
+		for (let j = 0; j < 3; j++) for (let i = 0; i < 3; i++) u[(90 + j) * W + 100 + i] = 0xff0000ff;
+		t.process(px, W, H, 0, H, { x: 100, y: 90 }, true);
+	}
+	assert.equal(t.getActive(), null);
+});
+
+test('leaves frames alone without a kernel cursor position', () => {
+	const t = new GuestCursorSpriteTracker();
+	const px = desktop();
+	const before = new Uint8Array(px);
+	paint(px, 20, 20);
+	const painted = new Uint8Array(px);
+	const r = t.process(px, W, H, 0, H, null, true);
+	assert.equal(r.sprite, null);
+	assert.deepEqual(px, painted);
+	assert.notDeepEqual(px, before);
+});

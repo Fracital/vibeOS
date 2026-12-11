@@ -1,0 +1,372 @@
+// Guest software cursor sprite tracker for the host-drawn vibeDOS cursor.
+// Windows 1.x to XP without a hardware-cursor driver paint their pointer straight into the
+// framebuffer, and the emulated CPU cannot redraw it at the host pointer rate, so the host
+// draws the cursor as a DOM element instead. This tracker runs in the CPU worker on every
+// published frame: it learns the exact sprite the guest paints at its kernel cursor position
+// (so the host shows the guest's own arrow, I-beam, sizing or busy shape for every era), and
+// erases the guest's copy from the published frame so the host cursor is the only one on screen.
+
+export interface GuestCursorSprite {
+	id: number;
+	width: number;
+	height: number;
+	hotX: number;
+	hotY: number;
+	// straight RGBA for the host, alpha 0 where the sprite is transparent
+	rgba: Uint8Array;
+	mask: Uint8Array;
+	colors: Uint32Array;
+	// guest color XOR background color at learn time: matches inverted (XOR) cursor pixels
+	xors: Uint32Array;
+}
+
+export interface GuestCursorFrameResult {
+	dirtyY0: number;
+	dirtyY1: number;
+	// set when the shape the guest shows changed: a sprite, or null when it is not known
+	changed: boolean;
+	sprite: GuestCursorSprite | null;
+}
+
+const RGB = 0x00ffffff;
+// every Windows cursor up to Aero fits in 64x64 with its hotspot inside
+const MAX_SPRITE = 64;
+const BOX = MAX_SPRITE;
+const RECENT_POSITIONS = 6;
+const MAX_LIBRARY = 48;
+// a learned sprite is trusted only after it reappears this far from where it was learned,
+// so a hover highlight that changed beside a resting cursor is never taken for its shape
+const CONFIRM_DISTANCE = 4;
+
+export class GuestCursorSpriteTracker {
+	private width = 0;
+	private height = 0;
+	private bg: Uint32Array | null = null;
+	private bgValid: Uint8Array | null = null;
+	private recent: Array<{ x: number; y: number }> = [];
+	private lastK: { x: number; y: number } | null = null;
+	private readonly library: GuestCursorSprite[] = [];
+	private tentative: { sprite: GuestCursorSprite; x: number; y: number } | null = null;
+	private active: GuestCursorSprite | null = null;
+	private misses = 0;
+	private nextId = 1;
+	private erased: { sprite: GuestCursorSprite; ox: number; oy: number } | null = null;
+
+	reset(): void {
+		this.width = 0;
+		this.height = 0;
+		this.bg = null;
+		this.bgValid = null;
+		this.recent = [];
+		this.lastK = null;
+		this.tentative = null;
+		this.active = null;
+		this.misses = 0;
+		this.erased = null;
+	}
+
+	getActive(): GuestCursorSprite | null {
+		return this.active;
+	}
+
+	// forget the current shape without dropping learned sprites (pointer left, host cursor off)
+	release(): boolean {
+		this.erased = null;
+		this.misses = 0;
+		if (!this.active) return false;
+		this.active = null;
+		return true;
+	}
+
+	process(
+		pixels: Uint8Array | Uint8ClampedArray,
+		width: number,
+		height: number,
+		dirtyY0: number,
+		dirtyY1: number,
+		k: { x: number; y: number } | null,
+		erase: boolean
+	): GuestCursorFrameResult {
+		const result: GuestCursorFrameResult = { dirtyY0, dirtyY1, changed: false, sprite: this.active };
+		if (width <= 0 || height <= 0 || pixels.byteLength < width * height * 4 || (pixels.byteOffset & 3) !== 0) {
+			return result;
+		}
+		if (width !== this.width || height !== this.height || !this.bg || !this.bgValid) {
+			this.width = width;
+			this.height = height;
+			this.bg = new Uint32Array(width * height);
+			this.bgValid = new Uint8Array(width * height);
+			this.erased = null;
+			this.tentative = null;
+			this.recent = [];
+			this.lastK = null;
+		}
+		const fb = new Uint32Array(pixels.buffer, pixels.byteOffset, width * height);
+		if (!k) {
+			this.erased = null;
+			this.setActive(null, result);
+			return result;
+		}
+		const kx = Math.max(0, Math.min(width - 1, Math.round(k.x)));
+		const ky = Math.max(0, Math.min(height - 1, Math.round(k.y)));
+		if (!this.lastK || this.lastK.x !== kx || this.lastK.y !== ky) {
+			this.lastK = { x: kx, y: ky };
+			this.recent.unshift({ x: kx, y: ky });
+			if (this.recent.length > RECENT_POSITIONS) this.recent.length = RECENT_POSITIONS;
+		}
+		const y0 = Math.max(0, Math.min(height, dirtyY0));
+		const y1 = Math.max(y0, Math.min(height, dirtyY1));
+		this.updateBackground(fb, y0, y1);
+
+		const match = this.findMatch(fb, y0, y1);
+		if (match) {
+			this.misses = 0;
+			this.setActive(match.sprite, result);
+			if (erase) {
+				this.eraseAt(fb, match.sprite, match.ox, match.oy);
+				this.erased = match;
+				result.dirtyY0 = Math.min(result.dirtyY0, Math.max(0, match.oy));
+				result.dirtyY1 = Math.max(result.dirtyY1, Math.min(height, match.oy + match.sprite.height));
+			} else {
+				this.erased = null;
+			}
+			return result;
+		}
+		this.erased = null;
+		this.misses++;
+		if (this.misses >= 2) this.setActive(null, result);
+		// learn on every unmatched frame: a frame taken mid-redraw yields a sprite that never
+		// matches anywhere else, and the confirmation step drops it
+		this.learnAt(fb, kx, ky);
+		return result;
+	}
+
+	private setActive(sprite: GuestCursorSprite | null, result: GuestCursorFrameResult): void {
+		if (this.active === sprite) return;
+		this.active = sprite;
+		result.changed = true;
+		result.sprite = sprite;
+	}
+
+	// keep the last known pixels behind the cursor: copy dirty rows, skipping the boxes the
+	// sprite may cover around the recent kernel positions (the guest draws with some lag)
+	private updateBackground(fb: Uint32Array, y0: number, y1: number): void {
+		const bg = this.bg;
+		const valid = this.bgValid;
+		if (!bg || !valid) return;
+		const w = this.width;
+		const cuts: Array<[number, number]> = [];
+		for (let y = y0; y < y1; y++) {
+			cuts.length = 0;
+			for (const p of this.recent) {
+				if (y >= p.y - BOX && y <= p.y + BOX) cuts.push([Math.max(0, p.x - BOX), Math.min(w, p.x + BOX + 1)]);
+			}
+			const row = y * w;
+			if (cuts.length === 0) {
+				bg.set(fb.subarray(row, row + w), row);
+				valid.fill(1, row, row + w);
+				continue;
+			}
+			cuts.sort((a, b) => a[0] - b[0]);
+			let x = 0;
+			for (const [c0, c1] of cuts) {
+				if (c0 > x) {
+					bg.set(fb.subarray(row + x, row + c0), row + x);
+					valid.fill(1, row + x, row + c0);
+				}
+				if (c1 > x) x = c1;
+			}
+			if (x < w) {
+				bg.set(fb.subarray(row + x, row + w), row + x);
+				valid.fill(1, row + x, row + w);
+			}
+		}
+	}
+
+	private findMatch(
+		fb: Uint32Array,
+		y0: number,
+		y1: number
+	): { sprite: GuestCursorSprite; ox: number; oy: number } | null {
+		// an erased cursor whose rows the guest did not repaint is still in place
+		const prev = this.erased;
+		if (prev && this.lastK) {
+			const { sprite, ox, oy } = prev;
+			if (ox + sprite.hotX === this.lastK.x && oy + sprite.hotY === this.lastK.y) {
+				if (oy + sprite.height <= y0 || oy >= y1) return prev;
+				if (this.matches(fb, sprite, ox, oy, y0, y1)) return prev;
+			}
+		}
+		const order: GuestCursorSprite[] = [];
+		if (this.active) order.push(this.active);
+		for (const s of this.library) if (s !== this.active) order.push(s);
+		for (const p of this.recent) {
+			for (const s of order) {
+				const ox = p.x - s.hotX;
+				const oy = p.y - s.hotY;
+				if (this.matches(fb, s, ox, oy, 0, this.height)) return { sprite: s, ox, oy };
+			}
+		}
+		const t = this.tentative;
+		if (t) {
+			for (const p of this.recent) {
+				if (Math.max(Math.abs(p.x - t.x), Math.abs(p.y - t.y)) < CONFIRM_DISTANCE) continue;
+				const ox = p.x - t.sprite.hotX;
+				const oy = p.y - t.sprite.hotY;
+				if (this.matches(fb, t.sprite, ox, oy, 0, this.height)) {
+					this.tentative = null;
+					this.library.unshift(t.sprite);
+					if (this.library.length > MAX_LIBRARY) this.library.length = MAX_LIBRARY;
+					return { sprite: t.sprite, ox, oy };
+				}
+			}
+		}
+		return null;
+	}
+
+	private matches(
+		fb: Uint32Array,
+		s: GuestCursorSprite,
+		ox: number,
+		oy: number,
+		rowMin: number,
+		rowMax: number
+	): boolean {
+		const w = this.width;
+		const h = this.height;
+		const bg = this.bg;
+		const valid = this.bgValid;
+		let total = 0;
+		for (let i = 0; i < s.mask.length; i++) total += s.mask[i];
+		let tested = 0;
+		let bad = 0;
+		for (let j = 0; j < s.height; j++) {
+			const y = oy + j;
+			if (y < 0 || y >= h || y < rowMin || y >= rowMax) continue;
+			for (let i = 0; i < s.width; i++) {
+				const si = j * s.width + i;
+				if (!s.mask[si]) continue;
+				const x = ox + i;
+				if (x < 0 || x >= w) continue;
+				tested++;
+				const idx = y * w + x;
+				const v = fb[idx] & RGB;
+				if (v === s.colors[si]) continue;
+				if (bg && valid && valid[idx] && v === ((bg[idx] ^ s.xors[si]) & RGB)) continue;
+				bad++;
+				if (bad * 32 > total) return false;
+			}
+		}
+		// a cursor pushed against the screen edge still counts when most of it shows
+		const partialRows = rowMin > 0 || rowMax < h;
+		return tested >= (partialRows ? 1 : 4) && (partialRows || tested * 5 >= total * 3);
+	}
+
+	private eraseAt(fb: Uint32Array, s: GuestCursorSprite, ox: number, oy: number): void {
+		const bg = this.bg;
+		const valid = this.bgValid;
+		if (!bg || !valid) return;
+		const w = this.width;
+		const h = this.height;
+		for (let j = 0; j < s.height; j++) {
+			const y = oy + j;
+			if (y < 0 || y >= h) continue;
+			for (let i = 0; i < s.width; i++) {
+				if (!s.mask[j * s.width + i]) continue;
+				const x = ox + i;
+				if (x < 0 || x >= w) continue;
+				const idx = y * w + x;
+				if (valid[idx]) fb[idx] = bg[idx];
+			}
+		}
+	}
+
+	// the cursor rested for a few frames on a shape nothing matches: take the pixels that
+	// differ from the cached background around the kernel position as a tentative sprite
+	private learnAt(fb: Uint32Array, kx: number, ky: number): void {
+		const bg = this.bg;
+		const valid = this.bgValid;
+		if (!bg || !valid) return;
+		const w = this.width;
+		const h = this.height;
+		const bx0 = Math.max(0, kx - MAX_SPRITE);
+		const by0 = Math.max(0, ky - MAX_SPRITE);
+		const bx1 = Math.min(w, kx + MAX_SPRITE + 1);
+		const by1 = Math.min(h, ky + MAX_SPRITE + 1);
+		let minX = Infinity;
+		let minY = Infinity;
+		let maxX = -1;
+		let maxY = -1;
+		let count = 0;
+		for (let y = by0; y < by1; y++) {
+			for (let x = bx0; x < bx1; x++) {
+				const idx = y * w + x;
+				if (!valid[idx]) continue;
+				if ((fb[idx] & RGB) === (bg[idx] & RGB)) continue;
+				count++;
+				if (x < minX) minX = x;
+				if (y < minY) minY = y;
+				if (x > maxX) maxX = x;
+				if (y > maxY) maxY = y;
+			}
+		}
+		if (count < 4) return;
+		const sw = maxX - minX + 1;
+		const sh = maxY - minY + 1;
+		if (sw > MAX_SPRITE || sh > MAX_SPRITE) return;
+		if (kx < minX - 2 || kx > maxX + 2 || ky < minY - 2 || ky > maxY + 2) return;
+		// a background never seen around the sprite would cut it short: wait for a better frame
+		for (let y = Math.max(0, minY - 1); y <= Math.min(h - 1, maxY + 1); y++) {
+			for (let x = Math.max(0, minX - 1); x <= Math.min(w - 1, maxX + 1); x++) {
+				if (!valid[y * w + x]) return;
+			}
+		}
+		const mask = new Uint8Array(sw * sh);
+		const colors = new Uint32Array(sw * sh);
+		const xors = new Uint32Array(sw * sh);
+		const rgba = new Uint8Array(sw * sh * 4);
+		for (let j = 0; j < sh; j++) {
+			for (let i = 0; i < sw; i++) {
+				const idx = (minY + j) * w + (minX + i);
+				const v = fb[idx] & RGB;
+				const b = bg[idx] & RGB;
+				if (v === b) continue;
+				const si = j * sw + i;
+				mask[si] = 1;
+				colors[si] = v;
+				xors[si] = v ^ b;
+				// the framebuffer is RGBA bytes, so a little-endian u32 holds R in its low byte
+				rgba[si * 4] = v & 0xff;
+				rgba[si * 4 + 1] = (v >>> 8) & 0xff;
+				rgba[si * 4 + 2] = (v >>> 16) & 0xff;
+				rgba[si * 4 + 3] = 255;
+			}
+		}
+		const sprite: GuestCursorSprite = {
+			id: 0,
+			width: sw,
+			height: sh,
+			hotX: kx - minX,
+			hotY: ky - minY,
+			rgba,
+			mask,
+			colors,
+			xors,
+		};
+		for (const known of this.library) {
+			if (sameSprite(known, sprite)) return;
+		}
+		if (this.tentative && sameSprite(this.tentative.sprite, sprite)) return;
+		sprite.id = this.nextId++;
+		this.tentative = { sprite, x: kx, y: ky };
+	}
+}
+
+function sameSprite(a: GuestCursorSprite, b: GuestCursorSprite): boolean {
+	if (a.width !== b.width || a.height !== b.height || a.hotX !== b.hotX || a.hotY !== b.hotY) return false;
+	for (let i = 0; i < a.mask.length; i++) {
+		if (a.mask[i] !== b.mask[i]) return false;
+		if (a.mask[i] && a.colors[i] !== b.colors[i]) return false;
+	}
+	return true;
+}
