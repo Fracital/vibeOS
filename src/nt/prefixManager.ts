@@ -6,6 +6,7 @@
 import {
 	getMountedVmDisk,
 	onVmDiskWrite,
+	readVmPresetFile,
 	type MountedVmDisk,
 	type VmDiskWriteEvent,
 } from '../dom/vmDiskMount';
@@ -1704,7 +1705,9 @@ export class WindowsPrefixManager {
 			? fetchCatalogPack(id, speculativePackUrl, mergedOpts).catch(() => null)
 			: null;
 
-		const resolved = await resolveCatalogAppForOs(id, appName, mergedOpts);
+		const fromCatalog = await resolveCatalogAppForOs(id, appName, mergedOpts);
+		const fromImage = fromCatalog ? null : await resolveFromVmImage(id, appName, mergedOpts.preferArch ?? 'x86');
+		const resolved = fromCatalog ?? fromImage?.resolved;
 		if (!resolved) return null;
 		if (speculativeWarm && resolved.entry.packUrl === speculativePackUrl) {
 			await speculativeWarm;
@@ -1722,7 +1725,18 @@ export class WindowsPrefixManager {
 			}
 		}
 
-		const bytes = await fetchCatalogBlob(resolved.entry, mergedOpts, resolved.sourceOsId);
+		let bytes: Uint8Array;
+		try {
+			bytes = fromImage ? fromImage.bytes : await fetchCatalogBlob(resolved.entry, mergedOpts, resolved.sourceOsId);
+		} catch (err) {
+			// the catalogs list every file of a release but serve bytes only for packaged
+			// ones; the rest (atl.dll, mfc42.dll, usp10.dll, aero.msstyles) come from the
+			// disk image of the same release's VM preset
+			const vmId = ERA_VM_PRESETS[resolved.sourceOsId];
+			const fromImage = vmId ? await readVmPresetFile(vmId, `/${normalizeCatalogRelPath(resolved.entry.path)}`) : null;
+			if (!fromImage || fromImage.byteLength !== resolved.entry.size) throw err;
+			bytes = fromImage;
+		}
 		const parent = parentDirOf(vfsPath);
 		await ensureDir(fs, parent);
 		await fs.writeFileBytes(vfsPath, bytes);
@@ -1927,6 +1941,93 @@ export class WindowsPrefixManager {
 		};
 	}
 }
+
+const PE_MACHINE: Partial<Record<string, number>> = { x86: 0x14c, x64: 0x8664 };
+
+// A file the release's catalog does not list as fetchable, read from the disk image of
+// its VM preset: the name in the system directories (SysWOW64 first for x86 on a 64-bit
+// image, SYSTEM on 9x), or a path relative to C:\. PE images must match the wanted
+// architecture.
+async function resolveFromVmImage(
+	osId: string,
+	appName: string,
+	preferArch: string,
+): Promise<{ resolved: ResolvedCatalogApp; bytes: Uint8Array } | null> {
+	if (!ERA_VM_PRESETS[osId]) return null;
+	const clean = appName.trim().replace(/^[A-Za-z]:/, '').replace(/\\/g, '/').replace(/^\/+/, '');
+	if (!clean) return null;
+	const name = clean.slice(clean.lastIndexOf('/') + 1);
+	const candidates = clean.includes('/')
+		? [clean]
+		: [
+				...(preferArch === 'x86' ? [`Windows/SysWOW64/${name}`] : []),
+				`Windows/System32/${name}`,
+				`WINNT/system32/${name}`,
+				`Windows/System/${name}`,
+				`Windows/${name}`,
+				`WINNT/${name}`,
+			];
+	// the Tiny 8.1/10/11 images keep most system DLLs Compact OS compressed, which this
+	// reader cannot expand; their x86 redistributables (atl, mfc42, usp10, riched32)
+	// come from the Windows 7 image instead
+	const sources = WOF_COMPRESSED_ERAS.has(osId) && clean.includes('/') === false ? [osId, 'win7'] : [osId];
+	for (const source of sources) {
+		const found = await readFromVmImage(ERA_VM_PRESETS[source], name, candidates, preferArch);
+		if (found) {
+			const resolved: ResolvedCatalogApp = {
+				requestedOsId: osId,
+				sourceOsId: source,
+				appName: name,
+				entry: found.entry,
+				blobUrl: '',
+				isFallback: source !== osId,
+			};
+			return { resolved, bytes: found.bytes };
+		}
+	}
+	return null;
+}
+
+const WOF_COMPRESSED_ERAS = new Set(['win81', 'win10', 'win11']);
+
+async function readFromVmImage(
+	vmId: string,
+	name: string,
+	candidates: string[],
+	preferArch: string,
+): Promise<{ entry: CatalogPeEntry; bytes: Uint8Array } | null> {
+	for (const rel of candidates) {
+		const bytes = await readVmPresetFile(vmId, `/${rel}`);
+		if (!bytes || bytes.byteLength < 64) continue;
+		let arch = 'data';
+		const isPe = bytes[0] === 0x4d && bytes[1] === 0x5a;
+		// a Compact OS (WOF) file on the Tiny10/11 images reads back as its stub, not the image
+		if (!isPe && /\.(dll|exe|cpl|ocx|drv|sys|msstyles|mui)$/i.test(name)) continue;
+		if (isPe) {
+			const pe = bytes[0x3c] | (bytes[0x3d] << 8) | (bytes[0x3e] << 16) | (bytes[0x3f] << 24);
+			const machine = pe > 0 && pe + 6 <= bytes.byteLength ? bytes[pe + 4] | (bytes[pe + 5] << 8) : 0;
+			arch = machine === 0x14c ? 'x86' : machine === 0x8664 ? 'x64' : 'unknown';
+			if (PE_MACHINE[preferArch] !== undefined && arch !== preferArch) continue;
+		}
+		const entry: CatalogPeEntry = { name, path: rel, arch: arch as CatalogPeEntry['arch'], sha256: '', size: bytes.byteLength };
+		return { entry, bytes };
+	}
+	return null;
+}
+
+// the VM preset (src/dom/vibebox/model.ts) whose disk image holds each catalog release
+const ERA_VM_PRESETS: Record<string, string> = {
+	win95: 'vibedos-win95',
+	win98: 'vibedos-win98',
+	winme: 'vibedos-winme',
+	winnt4: 'vibedos-winnt4',
+	win2k: 'vibedos-win2k',
+	winxp: 'vibedos-winxp',
+	win7: 'vibedos-tiny7',
+	win81: 'vibedos-tiny81',
+	win10: 'vibedos-tiny10',
+	win11: 'vibedos-tiny11',
+};
 
 const defaultPrefixManager = new WindowsPrefixManager();
 

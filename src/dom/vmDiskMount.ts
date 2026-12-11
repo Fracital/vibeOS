@@ -2195,6 +2195,24 @@ export function unregisterRunningVmDisk(vmId: string, options: { keepOffline?: b
 	return removed;
 }
 
+// One file from a VM preset's disk image, read whether the VM runs or not: the
+// Win32 HLE takes system files the OS catalogs list but serve no bytes for
+// (aero.msstyles, atl.dll, mfc42.dll) from the image of the same Windows release.
+// null when the VM, the file or the image cannot be read.
+export async function readVmPresetFile(vmId: string, relPath: string): Promise<Uint8Array | null> {
+	let mount = mountedDisks.get(vmId);
+	if (!mount) {
+		const vm = vibeBoxStore.getVms().find((v) => v.id === vmId);
+		if (!vm || !isOfflineBrowsableVm(vm)) return null;
+		mount = registerPresetVmDisk(vm);
+	}
+	try {
+		return await guardVmFs('open', `${mount.mountPath}${normalizeVmRelPath(relPath)}`, () => mount.readFile(normalizeVmRelPath(relPath)));
+	} catch {
+		return null;
+	}
+}
+
 // every readable VM disk appears under /mnt/vm the first time anything looks there
 gvfsManager.registerLazyMountRoot(VM_MOUNT_ROOT, () => {
 	registerAllWindowsVmDisks();

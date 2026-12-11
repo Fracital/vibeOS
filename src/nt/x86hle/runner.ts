@@ -808,12 +808,14 @@ export class X86HleKernel {
 				// this a COM server or applet pulled in at run time (timedate.cpl
 				// from CoCreateInstance) bound atl.dll, mfc42.dll and the other real
 				// system DLLs to stub thunks with guessed stack sizes and faulted
-				const prefetched = await prefetchImportClosure(
-					bytes,
-					(lowerBase) => this.resolveDllBytesSync(lowerBase) !== null,
-					(dllName) => this.resolveDllBytesAsync(dllName),
-				);
-				for (const [dll, dllBytes] of prefetched.files) this.mountedBundleFiles.set(dll, dllBytes);
+				if (this.customDllResolver) {
+					const prefetched = await prefetchImportClosure(
+						bytes,
+						(lowerBase) => this.resolveDllBytesSync(lowerBase) !== null,
+						(dllName) => this.resolveDllBytesAsync(dllName),
+					);
+					for (const [dll, dllBytes] of prefetched.files) this.mountedBundleFiles.set(dll, dllBytes);
+				}
 				const res = this.moduleLoader.loadDll(name, bytes, (dep) => this.resolveDllBytesSync(dep));
 				this.cpu.prefetchAotForPe(bytes, res.module.loadBase);
 				this.setupStaticTlsForLoadedModules();
