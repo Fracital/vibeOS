@@ -79,6 +79,7 @@ const GUEST_FILES = [
 	['win10', 0, '/Windows/Boot/Resources/bootres.dll', 'win10/bootres.dll'],
 	['win11', 0, '/Windows/Boot/Resources/bootres.dll', 'win11/bootres.dll'],
 	['winxp', 0, '/WINDOWS/system32/ntkrnlpa.exe', 'winxp/ntkrnlpa.exe'],
+	['winxp', 0, '/WINDOWS/system32/user32.dll', 'winxp/user32.dll'],
 ];
 
 // ---------------------------------------------------------------- disk access
@@ -251,7 +252,9 @@ open(sys.argv[5], 'wb').write(out)
 
 async function commandFiles() {
 	const byGuest = new Map();
+	const only = argOf('--os', '');
 	for (const [osKey, part, path, local] of GUEST_FILES) {
+		if (only && osKey !== only) continue;
 		if (!byGuest.has(osKey)) byGuest.set(osKey, await openPartitions(osKey));
 		const bytes = await readGuestFile(byGuest.get(osKey)[part], path);
 		const dest = join(work, 'files', local);
@@ -760,10 +763,72 @@ function buildWinXp(files) {
 	console.log(`winxp fade steps ${palettes.length}, captured bar positions ${seen.join(' ')}`);
 }
 
+// ---------------------------------------------------------------- cursors
+
+// vibeDosHost.ts draws this arrow while an XP guest has no cursor shape to copy (no hardware
+// cursor on the Bochs display and nothing painted into the framebuffer): user32.dll
+// GROUP_CURSOR 100, the IDC_ARROW the XP default scheme loads, a 32x32 monochrome
+// AND/XOR cursor with its hot spot at (10, 10). Written as an indexed PNG with a tRNS entry
+// for the transparent pixels; pixels the cursor would invert are written black.
+function decodeMonoCursor(bytes) {
+	const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+	const hotX = dv.getUint16(0, true);
+	const hotY = dv.getUint16(2, true);
+	const headerSize = dv.getUint32(4, true);
+	const width = dv.getInt32(8, true);
+	const height = dv.getInt32(12, true) / 2;
+	if (dv.getUint16(18, true) !== 1) throw new Error('only monochrome cursors are handled');
+	const palette = 4 + headerSize;
+	const white = (i) => bytes[palette + i * 4] + bytes[palette + i * 4 + 1] + bytes[palette + i * 4 + 2] > 382;
+	const stride = Math.ceil(width / 32) * 4;
+	const xorAt = palette + 8;
+	const andAt = xorAt + stride * height;
+	// 0 transparent, 1 black, 2 white
+	const index = new Uint8Array(width * height);
+	for (let y = 0; y < height; y++) {
+		const row = height - 1 - y;
+		for (let x = 0; x < width; x++) {
+			const bit = 7 - (x & 7);
+			const a = (bytes[andAt + row * stride + (x >> 3)] >> bit) & 1;
+			const v = (bytes[xorAt + row * stride + (x >> 3)] >> bit) & 1;
+			index[y * width + x] = a && !v ? 0 : !a && white(v) ? 2 : 1;
+		}
+	}
+	return { width, height, hotX, hotY, index };
+}
+
+function encodeCursorPng(c) {
+	const ihdr = Buffer.alloc(13);
+	ihdr.writeUInt32BE(c.width, 0);
+	ihdr.writeUInt32BE(c.height, 4);
+	ihdr[8] = 8;
+	ihdr[9] = 3;
+	const raw = Buffer.alloc((c.width + 1) * c.height);
+	for (let y = 0; y < c.height; y++) Buffer.from(c.index.subarray(y * c.width, (y + 1) * c.width)).copy(raw, y * (c.width + 1) + 1);
+	return Buffer.concat([
+		Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+		pngChunk('IHDR', ihdr),
+		pngChunk('PLTE', Buffer.from([0, 0, 0, 0, 0, 0, 255, 255, 255])),
+		pngChunk('tRNS', Buffer.from([0])),
+		pngChunk('IDAT', deflateSync(raw, { level: 9 })),
+		pngChunk('IEND', Buffer.alloc(0)),
+	]);
+}
+
+function commandCursors() {
+	const res = join(work, 'files', 'winxp/user32.dll.x/.rsrc');
+	const group = readFileSync(join(res, 'GROUP_CURSOR/100'));
+	const id = group.readUInt16LE(6 + 12);
+	const arrow = decodeMonoCursor(new Uint8Array(readFileSync(join(res, `CURSOR/${id}`))));
+	writeFileSync(join(outDir, 'cursor-xp-arrow.png'), encodeCursorPng(arrow));
+	console.log(`cursor-xp-arrow.png ${arrow.width}x${arrow.height} hot ${arrow.hotX},${arrow.hotY}`);
+}
+
 if (command === 'files') await commandFiles();
+else if (command === 'cursors') commandCursors();
 else if (command === 'capture') await commandCapture();
 else if (command === 'build') commandBuild();
 else {
-	console.error('usage: extract-windows-boot-assets.mjs files|capture|build [--work DIR] [--os KEY] [--seconds N]');
+	console.error('usage: extract-windows-boot-assets.mjs files|capture|build|cursors [--work DIR] [--os KEY] [--seconds N]');
 	process.exit(1);
 }

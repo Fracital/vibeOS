@@ -440,6 +440,29 @@ interface PixelCursorBitmap {
 	hotY: number;
 }
 
+// user32.dll GROUP_CURSOR 100 of the XP guest (IDC_ARROW, the classic arrow 95 to XP share) and
+// aero_arrow.cur of the Tiny 7 guest; tooling/extract-windows-boot-assets.mjs writes both
+const CLASSIC_ARROW_CURSOR: PixelCursorBitmap = {
+	dataUrl: '/vibedos-boot/cursor-xp-arrow.png',
+	width: 32,
+	height: 32,
+	hotX: 10,
+	hotY: 10,
+};
+const AERO_ARROW_CURSOR: PixelCursorBitmap = {
+	dataUrl: '/vibedos-boot/cursor-aero-arrow.png',
+	width: 32,
+	height: 32,
+	hotX: 0,
+	hotY: 0,
+};
+// a guest that paints its own cursor gets this long to have it learned before the fallback
+// arrow shows, so two cursors never sit on top of each other
+const FALLBACK_CURSOR_DELAY_MS = 700;
+// largest cursor image browsers accept in CSS cursor: url() (Chromium and Firefox cap it at 128
+// CSS px); a bigger one stays on the DOM element
+const CSS_CURSOR_MAX = 128;
+
 let cursorScratchCanvas: HTMLCanvasElement | null = null;
 
 function rgbaToPngDataUrl(width: number, height: number, rgba: Uint8Array | Uint8ClampedArray): string {
@@ -623,6 +646,15 @@ class VibeDosHostApp {
 	// the guest's own software cursor shape, learned in the CPU worker (guestCursorSprite.ts)
 	private guestSpriteBitmap: PixelCursorBitmap | null = null;
 	private readonly guestSpriteUrls = new Map<number, string>();
+	// the era's default arrow from the guest's own system files, drawn when the guest gives no
+	// shape at all: XP on the Bochs display has no hardware cursor and paints none into the
+	// framebuffer, which left no cursor on screen
+	private fallbackCursor: PixelCursorBitmap = CLASSIC_ARROW_CURSOR;
+	private fallbackCursorReady = false;
+	private fallbackCursorTimer = 0;
+	// guest cursor shapes as CSS cursor values, scaled to the guest's pixel scale on screen
+	private readonly cssCursorCache = new Map<string, string | null>();
+	private readonly cssCursorPending = new Set<string>();
 	private activeCursorHotX = 0;
 	private activeCursorHotY = 0;
 	private virtualCursorEl: HTMLDivElement | null = null;
@@ -1601,6 +1633,16 @@ class VibeDosHostApp {
 		this.guestSoftwareCursor = false;
 		this.guestCursorBitmap = null;
 		this.guestSpriteBitmap = null;
+		this.fallbackCursor = /win7|tiny7|win81|tiny81|win10(?!\d)|tiny10|win11|tiny11/.test(
+			(msg.hdaRemote?.url ?? '').toLowerCase()
+		)
+			? AERO_ARROW_CURSOR
+			: CLASSIC_ARROW_CURSOR;
+		this.fallbackCursorReady = false;
+		if (this.fallbackCursorTimer) {
+			window.clearTimeout(this.fallbackCursorTimer);
+			this.fallbackCursorTimer = 0;
+		}
 		this.resetMouseSync();
 		this.syncHostCursorState();
 
@@ -2402,6 +2444,8 @@ class VibeDosHostApp {
 
 	private applyViewportFit(): void {
 		this.canvasRectCache = null;
+		// the CSS cursor image is drawn at the guest's on-screen pixel scale, which just changed
+		queueMicrotask(() => this.updateCanvasCursor());
 		const vpW = this.container.clientWidth || window.innerWidth || 720;
 		const vpH = this.container.clientHeight || window.innerHeight || 400;
 		const w = Math.max(1, this.nativeWidth);
@@ -2504,6 +2548,7 @@ class VibeDosHostApp {
 			return { bitmap: this.guestCursorBitmap, kind: 'hardware' };
 		}
 		if (this.guestSpriteBitmap) return { bitmap: this.guestSpriteBitmap, kind: 'sprite' };
+		if (this.fallbackCursorReady) return { bitmap: this.fallbackCursor, kind: 'fallback' };
 		return null;
 	}
 
@@ -2528,6 +2573,63 @@ class VibeDosHostApp {
 			this.guestSpriteBitmap = null;
 		}
 		this.updateCanvasCursor();
+	}
+
+	// guest pixels per CSS pixel on screen right now
+	private guestPixelScale(): number {
+		const rect = this.getCanvasRect();
+		const w = Math.max(1, this.nativeWidth);
+		const h = Math.max(1, this.nativeHeight);
+		const painted = computePaintedVideoRect(rect, w, h, this.getEffectiveFitMode());
+		return painted.width > 0 ? painted.width / w : 1;
+	}
+
+	// the CSS cursor value for BITMAP at the current scale, or null while it is being built or
+	// when it does not fit a CSS cursor; a finished build calls updateCanvasCursor again
+	private cssCursorFor(bitmap: PixelCursorBitmap): string | null {
+		const scale = Math.round(this.guestPixelScale() * 64) / 64;
+		const key = `${scale}|${bitmap.hotX},${bitmap.hotY}|${bitmap.dataUrl}`;
+		const hit = this.cssCursorCache.get(key);
+		if (hit !== undefined) return hit;
+		const w = Math.max(1, Math.round(bitmap.width * scale));
+		const h = Math.max(1, Math.round(bitmap.height * scale));
+		if (w > CSS_CURSOR_MAX || h > CSS_CURSOR_MAX) {
+			this.cssCursorCache.set(key, null);
+			return null;
+		}
+		if (this.cssCursorPending.has(key)) return null;
+		this.cssCursorPending.add(key);
+		const img = new Image();
+		img.onload = () => {
+			this.cssCursorPending.delete(key);
+			let value: string | null = null;
+			try {
+				const c = document.createElement('canvas');
+				c.width = w;
+				c.height = h;
+				const cx = c.getContext('2d');
+				if (cx) {
+					// guest pixels stay square: nearest neighbor, like the framebuffer around it
+					cx.imageSmoothingEnabled = false;
+					cx.drawImage(img, 0, 0, w, h);
+					const hx = Math.min(w - 1, Math.round(bitmap.hotX * scale));
+					const hy = Math.min(h - 1, Math.round(bitmap.hotY * scale));
+					value = `url("${c.toDataURL('image/png')}") ${hx} ${hy}, default`;
+				}
+			} catch {
+				value = null;
+			}
+			if (this.cssCursorCache.size > 64) this.cssCursorCache.clear();
+			this.cssCursorCache.set(key, value);
+			this.updateCanvasCursor();
+		};
+		img.onerror = () => {
+			this.cssCursorPending.delete(key);
+			this.cssCursorCache.set(key, null);
+			this.updateCanvasCursor();
+		};
+		img.src = bitmap.dataUrl;
+		return null;
 	}
 
 	private getCanvasRect(): DOMRect {
@@ -2592,13 +2694,27 @@ class VibeDosHostApp {
 		const showDom = live && this.hostDomCursorActive && over && picked !== null;
 		// without a guest pointer driver the host pointer stays visible, as in VirtualBox
 		const guestDrawsOwn = live && over && picked === null && this.guestMouseActive;
+		if (guestDrawsOwn && this.hostDomCursorActive && !this.fallbackCursorTimer && !this.fallbackCursorReady) {
+			this.fallbackCursorTimer = window.setTimeout(() => {
+				this.fallbackCursorTimer = 0;
+				this.fallbackCursorReady = true;
+				this.updateCanvasCursor();
+			}, FALLBACK_CURSOR_DELAY_MS);
+		}
 
-		const cursor = locked || showDom || guestDrawsOwn ? 'none' : 'default';
+		// The guest's shape goes to the browser as a CSS cursor image, so the OS composites it
+		// at the hardware pointer position with no page frame in between: a DOM element moved
+		// from pointermove is drawn one or two display frames behind the pointer (pointermove is
+		// dispatched once per animation frame, then style, paint and composite), which is the
+		// lag that made the guest cursor feel slow. The DOM element stays for Pointer Lock (the
+		// browser hides its cursor) and for shapes above 128 CSS px.
+		const css = showDom && picked && !locked ? this.cssCursorFor(picked.bitmap) : null;
+		const cursor = css ?? (locked || showDom || guestDrawsOwn ? 'none' : 'default');
 		this.canvas.style.cursor = cursor;
 		this.container.style.cursor = cursor;
 		if (document.body) document.body.style.cursor = cursor;
 
-		if (showDom && picked) {
+		if (showDom && picked && !css) {
 			const { bitmap, kind } = picked;
 			const el = this.ensureVirtualCursorElement();
 			const img = this.virtualCursorImg;
