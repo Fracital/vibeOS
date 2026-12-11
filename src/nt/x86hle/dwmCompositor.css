@@ -434,29 +434,41 @@
 
 .w32-dwm-win[data-dwm-style='luna-blue'] {
 	background: #0054e3;
-	border: 1px solid #003c74;
+	border: 1px solid #001da0;
+	box-shadow:
+		inset 0 1px 0 #3b91ff,
+		inset 1px 0 0 #166aee,
+		inset -1px 0 0 #0042b8,
+		inset 0 -1px 0 #003596,
+		0 4px 14px rgba(0, 0, 0, 0.38);
 }
 
 .w32-dwm-win[data-dwm-style='luna-blue'][data-active='false'] {
 	background: #7a96df;
 	border-color: #6a82be;
+	box-shadow: inset 0 1px 0 #a9c0f0, 0 2px 10px rgba(0, 0, 0, 0.24);
 }
 
 .w32-dwm-win[data-dwm-style='luna-blue'] .w32-dwm-titlebar {
-	height: 28px;
-	padding: 0 4px 0 7px;
+	height: 30px;
+	padding: 0 5px 0 6px;
 	border-radius: 7px 7px 0 0;
 	background: linear-gradient(
 		180deg,
 		#3d95ff 0%,
-		#0a68f2 14%,
-		#0054e3 50%,
-		#0046c7 88%,
-		#0257e5 100%
+		#0058e6 11%,
+		#3a93ff 20%,
+		#288eff 28%,
+		#127dff 40%,
+		#036ffc 55%,
+		#0262ee 74%,
+		#0057e5 86%,
+		#0054e3 93%,
+		#003dd1 100%
 	);
 	color: #ffffff;
 	font-weight: 700;
-	text-shadow: 1px 1px 1px rgba(0, 26, 84, 0.85);
+	text-shadow: 1px 1px 0 #091852;
 }
 
 .w32-dwm-win[data-dwm-style='luna-blue'][data-active='false'] .w32-dwm-titlebar {
@@ -531,16 +543,24 @@
 	width: 21px;
 	height: 21px;
 	border-radius: 3px;
-	border: 1px solid rgba(255, 255, 255, 0.75);
-	background: linear-gradient(180deg, #5ea4ff 0%, #1d6cf0 50%, #0d4ec9 100%);
+	border: 1px solid #ffffff;
+	background:
+		radial-gradient(circle at 22% 20%, rgba(255, 255, 255, 0.65) 0%, rgba(255, 255, 255, 0) 52%),
+		linear-gradient(180deg, #5ba4ff 0%, #2470f0 48%, #0e52cc 86%, #1864e6 100%);
 	color: #ffffff;
 	font-size: 11px;
 	font-weight: 700;
-	box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.5);
+	box-shadow:
+		inset 0 1px 0 rgba(255, 255, 255, 0.65),
+		inset 0 -1px 1px rgba(0, 28, 108, 0.45),
+		0 1px 1px rgba(0, 24, 96, 0.4);
+	margin-left: 2px;
 }
 
 .w32-dwm-win[data-dwm-style='luna-olive'] .w32-dwm-btn {
-	background: linear-gradient(180deg, #cad8a7 0%, #8ea46b 55%, #71874f 100%);
+	background:
+		radial-gradient(circle at 22% 20%, rgba(255, 255, 255, 0.55) 0%, rgba(255, 255, 255, 0) 52%),
+		linear-gradient(180deg, #cad8a7 0%, #8ea46b 55%, #71874f 100%);
 }
 
 .w32-dwm-win[data-dwm-style='luna-silver'] .w32-dwm-btn {
@@ -552,15 +572,27 @@
 .w32-dwm-win[data-dwm-style='luna-blue'] .w32-dwm-btn-close,
 .w32-dwm-win[data-dwm-style='luna-olive'] .w32-dwm-btn-close,
 .w32-dwm-win[data-dwm-style='luna-silver'] .w32-dwm-btn-close {
-	background: linear-gradient(180deg, #f38462 0%, #e1522b 52%, #b92d14 100%);
+	background:
+		radial-gradient(circle at 22% 20%, rgba(255, 215, 195, 0.72) 0%, rgba(255, 255, 255, 0) 50%),
+		linear-gradient(180deg, #f07b55 0%, #e14d26 48%, #c32c10 86%, #d94421 100%);
 	color: #ffffff;
-	border-color: rgba(255, 255, 255, 0.8);
+	border-color: #ffffff;
+	box-shadow:
+		inset 0 1px 0 rgba(255, 220, 200, 0.65),
+		inset 0 -1px 1px rgba(110, 12, 0, 0.5),
+		0 1px 1px rgba(0, 24, 96, 0.4);
 }
 
 .w32-dwm-win[data-dwm-style='luna-blue'] .w32-dwm-btn:hover,
 .w32-dwm-win[data-dwm-style='luna-olive'] .w32-dwm-btn:hover,
 .w32-dwm-win[data-dwm-style='luna-silver'] .w32-dwm-btn:hover {
-	filter: brightness(1.12);
+	filter: brightness(1.16);
+}
+
+.w32-dwm-win[data-dwm-style='luna-blue'] .w32-dwm-btn:active,
+.w32-dwm-win[data-dwm-style='luna-olive'] .w32-dwm-btn:active,
+.w32-dwm-win[data-dwm-style='luna-silver'] .w32-dwm-btn:active {
+	filter: brightness(0.9);
 }
 
 /* ========================================================================== */

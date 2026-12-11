@@ -1491,6 +1491,7 @@ export class Win32HleSubsystem {
 	]);
 	private nextOsfFd = 3;
 	inCooperativeThread = false;
+	yieldCooperativeThread = false;
 	hasSuspendedGuiThread = false;
 	callbackDepth = 0;
 	activeModalDialog: { hwnd: number; dlgProc: number; argCount: number } | null = null;
@@ -8211,6 +8212,21 @@ export class Win32HleSubsystem {
 				const argCount = fn === 'WaitForSingleObjectEx' ? 3 : 2;
 				const hHandle = this.readArg(cpu, 0);
 				const dwMilliseconds = this.readArg(cpu, 1) >>> 0;
+				if (this.inCooperativeThread && dwMilliseconds > 0) {
+					const pollRes = await this.threads.waitForSingleObject(
+						hHandle,
+						0,
+						this.threads.getCurrentTid(),
+					);
+					if (pollRes === 0x0000_0102 /* WAIT_TIMEOUT */) {
+						// Yield cooperative thread back to caller with EIP still at WaitForSingleObject
+						// so the main thread can signal the event and resume us later.
+						this.yieldCooperativeThread = true;
+						return;
+					}
+					this.returnStdcall(cpu, pollRes, argCount);
+					return;
+				}
 				if (
 					dwMilliseconds > 0 &&
 					this.interactiveMode &&
@@ -8239,6 +8255,46 @@ export class Win32HleSubsystem {
 					this.threads.getCurrentTid(),
 				);
 				this.returnStdcall(cpu, waitRes, argCount);
+				return;
+			}
+
+			case 'WaitForMultipleObjects':
+			case 'WaitForMultipleObjectsEx': {
+				const argCount = fn === 'WaitForMultipleObjectsEx' ? 5 : 4;
+				const nCount = Math.min(64, this.readArg(cpu, 0) >>> 0);
+				const lpHandles = this.readArg(cpu, 1);
+				const bWaitAll = this.readArg(cpu, 2) !== 0;
+				const dwMilliseconds = this.readArg(cpu, 3) >>> 0;
+				const handles: number[] = [];
+				for (let i = 0; i < nCount; i++) {
+					handles.push(this.mem.readU32(lpHandles + i * 4));
+				}
+				const tid = this.threads.getCurrentTid();
+				const pollHandles = async (): Promise<number> => {
+					if (nCount === 0) return 0xffff_ffff; // WAIT_FAILED
+					if (bWaitAll) {
+						let allSignaled = true;
+						for (let i = 0; i < handles.length; i++) {
+							const r = await this.threads.waitForSingleObject(handles[i], 0, tid);
+							if (r !== 0) {
+								allSignaled = false;
+								break;
+							}
+						}
+						return allSignaled ? 0 : 0x0000_0102;
+					}
+					for (let i = 0; i < handles.length; i++) {
+						const r = await this.threads.waitForSingleObject(handles[i], 0, tid);
+						if (r === 0) return i; // WAIT_OBJECT_0 + i
+					}
+					return 0x0000_0102; // WAIT_TIMEOUT
+				};
+				const res = await pollHandles();
+				if (res === 0x0000_0102 && this.inCooperativeThread && dwMilliseconds > 0) {
+					this.yieldCooperativeThread = true;
+					return;
+				}
+				this.returnStdcall(cpu, res, argCount);
 				return;
 			}
 
@@ -11455,7 +11511,10 @@ export class Win32HleSubsystem {
 					right: this.mem.readI32(lpRect + 8),
 					bottom: this.mem.readI32(lpRect + 12),
 				};
+				const calcOnly = (format & 0x0000_0400) !== 0; // DT_CALCRECT
+				if (!calcOnly) this.syncDibDc(hdc);
 				const h = this.gdi.drawText(hdc, text, r, format);
+				if (!calcOnly && h > 0) this.markDcDirty(hdc);
 				this.mem.writeU32(lpRect + 0, r.left >>> 0);
 				this.mem.writeU32(lpRect + 4, r.top >>> 0);
 				this.mem.writeU32(lpRect + 8, r.right >>> 0);
@@ -17846,6 +17905,19 @@ export class Win32HleSubsystem {
 				return;
 			}
 
+			case 'GetNearestPaletteIndex': {
+				const hpal = this.readArg(cpu, 0);
+				const crColor = this.readArg(cpu, 1);
+				const idx = this.gdi.getNearestPaletteIndex(hpal, crColor);
+				this.returnStdcall(cpu, idx, 2);
+				return;
+			}
+
+			case 'GdiSetBatchLimit': {
+				this.returnStdcall(cpu, 1, 1);
+				return;
+			}
+
 			case 'GetSystemPaletteEntries': {
 				const hdc = this.readArg(cpu, 0);
 				const iStart = this.readArg(cpu, 1) >>> 0;
@@ -21959,9 +22031,9 @@ export class Win32HleSubsystem {
 				return;
 			}
 			const win = this.windows.get(msg.hwnd);
-			if (msg.message === WM_TIMER && msg.lParam !== 0 && this.callbacks.onInvokeWndProc) {
+			if (msg.message === WM_TIMER && msg.lParam >= 0x0040_0000 && this.callbacks.onInvokeWndProc) {
 				await this.callbacks.onInvokeWndProc(msg.lParam, msg.hwnd, msg.message, msg.wParam, msg.time);
-			} else if (win && win.wndProc !== 0 && this.callbacks.onInvokeWndProc) {
+			} else if (win && win.wndProc >= 0x0040_0000 && this.callbacks.onInvokeWndProc) {
 				await this.callbacks.onInvokeWndProc(win.wndProc, msg.hwnd, msg.message, msg.wParam, msg.lParam);
 			}
 			return;
@@ -22296,67 +22368,201 @@ export class Win32HleSubsystem {
 		}
 	}
 
+	private fillVerticalGradient(
+		surf: GdiSurface,
+		x0: number,
+		y0: number,
+		x1: number,
+		y1: number,
+		stops: ReadonlyArray<readonly [number, number, number, number]>,
+		alpha = 255,
+	): void {
+		const left = Math.max(0, x0 | 0);
+		const top = Math.max(0, y0 | 0);
+		const right = Math.min(surf.width, x1 | 0);
+		const bottom = Math.min(surf.height, y1 | 0);
+		const span = Math.max(1, bottom - top - 1);
+		const rgba = surf.rgba;
+		const sw = surf.width;
+		for (let y = top; y < bottom; y++) {
+			const t = (y - top) / span;
+			let s0 = stops[0];
+			let s1 = stops[stops.length - 1];
+			for (let i = 0; i < stops.length - 1; i++) {
+				if (t >= stops[i][0] && t <= stops[i + 1][0]) {
+					s0 = stops[i];
+					s1 = stops[i + 1];
+					break;
+				}
+			}
+			const localT = s1[0] > s0[0] ? (t - s0[0]) / (s1[0] - s0[0]) : 0;
+			const r = Math.round(s0[1] + (s1[1] - s0[1]) * localT);
+			const g = Math.round(s0[2] + (s1[2] - s0[2]) * localT);
+			const b = Math.round(s0[3] + (s1[3] - s0[3]) * localT);
+			let off = (y * sw + left) * 4;
+			for (let x = left; x < right; x++) {
+				rgba[off] = r;
+				rgba[off + 1] = g;
+				rgba[off + 2] = b;
+				rgba[off + 3] = alpha;
+				off += 4;
+			}
+		}
+	}
+
 	private paintShellTaskbarSurface(tray: GuestWindow): void {
-		const hdc = this.gdi.createWindowDc(tray.hwnd, tray.surface);
 		const w = tray.width;
 		const h = tray.height;
 		const profile = this.compatProfile;
-		const bg =
-			profile === 'winxp'
-				? 0x00db_5e24 // Luna blue
-				: profile === 'win7'
-					? 0x007e_461b // Aero blue
-					: profile === 'win81' || profile === 'win10'
-						? 0x001a_1a1a // Dark flat
-						: profile === 'win11'
-							? 0x0020_2020 // Dark mica
-							: this.gdi.getSysColor(15); // Classic #c0c0c0
-		const br = this.gdi.createSolidBrush(bg);
-		this.gdi.fillRect(hdc, 0, 0, w, h, br);
-		this.gdi.deleteObject(br);
-		// Top highlight line
-		const hiColor =
-			profile === 'winxp'
-				? 0x00ff_924a
-				: profile === 'win7'
-					? 0x00cc_986a
-					: profile === 'win81' || profile === 'win10' || profile === 'win11'
-						? 0x003c_3c3c
-						: 0x00ff_ffff;
-		const hi = this.gdi.createSolidBrush(hiColor);
-		this.gdi.fillRect(hdc, 0, 0, w, 1, hi);
-		this.gdi.deleteObject(hi);
-		this.gdi.deleteDc(hdc);
+		const surf = tray.surface;
+		if (profile === 'winxp') {
+			// Authentic XP Luna royal-blue glossy 5-stop gradient
+			this.fillVerticalGradient(surf, 0, 0, w, h, [
+				[0.0, 0x4d, 0x95, 0xff],
+				[0.12, 0x24, 0x5e, 0xdb],
+				[0.5, 0x1f, 0x55, 0xc8],
+				[0.86, 0x24, 0x5e, 0xdb],
+				[1.0, 0x16, 0x3b, 0x99],
+			]);
+		} else if (profile === 'win7') {
+			// Authentic Win7 Aero Glass glossy sapphire gradient with top specular line
+			this.fillVerticalGradient(surf, 0, 0, w, h, [
+				[0.0, 0x9e, 0xc8, 0xf0],
+				[0.04, 0x4b, 0x7b, 0xb0],
+				[0.48, 0x1d, 0x45, 0x75],
+				[0.52, 0x13, 0x32, 0x59],
+				[1.0, 0x1d, 0x48, 0x7a],
+			]);
+			// Glass Show Desktop pill on far right
+			if (w > 24) {
+				this.fillVerticalGradient(surf, w - 15, 1, w - 1, h - 1, [
+					[0.0, 0x86, 0xb6, 0xe4],
+					[0.5, 0x35, 0x62, 0x95],
+					[1.0, 0x23, 0x4b, 0x78],
+				]);
+			}
+		} else if (profile === 'win81' || profile === 'win10') {
+			this.fillVerticalGradient(surf, 0, 0, w, h, [
+				[0.0, 0x3a, 0x3a, 0x3a],
+				[0.03, 0x18, 0x18, 0x18],
+				[1.0, 0x12, 0x12, 0x12],
+			]);
+		} else if (profile === 'win11') {
+			this.fillVerticalGradient(surf, 0, 0, w, h, [
+				[0.0, 0x44, 0x48, 0x52],
+				[0.03, 0x20, 0x22, 0x28],
+				[1.0, 0x1b, 0x1d, 0x22],
+			]);
+		} else {
+			// Classic Win95/98/ME/NT4/2k beveled gray taskbar
+			const hdc = this.gdi.createWindowDc(tray.hwnd, surf);
+			const bg = this.gdi.getSysColor(15);
+			const br = this.gdi.createSolidBrush(bg);
+			this.gdi.fillRect(hdc, 0, 0, w, h, br);
+			this.gdi.deleteObject(br);
+			const hi = this.gdi.createSolidBrush(0x00ff_ffff);
+			this.gdi.fillRect(hdc, 0, 0, w, 1, hi);
+			this.gdi.deleteObject(hi);
+			const hi2 = this.gdi.createSolidBrush(0x00df_dfdf);
+			this.gdi.fillRect(hdc, 0, 1, w, 2, hi2);
+			this.gdi.deleteObject(hi2);
+			this.gdi.deleteDc(hdc);
+		}
 		tray.dirty = true;
 		tray.needsPaint = false;
 	}
 
 	private paintStartButtonSurface(btn: GuestWindow): void {
-		const hdc = this.gdi.createWindowDc(btn.hwnd, btn.surface);
 		const w = btn.width;
 		const h = btn.height;
 		const profile = this.compatProfile;
-		const bg =
-			profile === 'winxp'
-				? 0x0035_9b3d
-				: profile === 'win7'
-					? 0x008c_4e1f
-					: profile === 'win81' || profile === 'win10' || profile === 'win11'
-						? 0x0024_2424
-						: this.gdi.getSysColor(15);
-		const br = this.gdi.createSolidBrush(bg);
-		this.gdi.fillRect(hdc, 0, 0, w, h, br);
-		this.gdi.deleteObject(br);
+		const surf = btn.surface;
+		if (profile === 'winxp') {
+			// Authentic XP Luna curved green glossy pill
+			this.fillVerticalGradient(surf, 0, 0, w, h, [
+				[0.0, 0x73, 0xcf, 0x6f],
+				[0.14, 0x48, 0xb0, 0x45],
+				[0.52, 0x36, 0x99, 0x36],
+				[0.88, 0x28, 0x7e, 0x28],
+				[1.0, 0x1c, 0x5c, 0x1c],
+			]);
+			// Taper top-right and bottom-right corners to blend into Luna blue bar
+			const rgba = surf.rgba;
+			const cut = Math.min(8, Math.floor(h / 3));
+			for (let y = 0; y < h; y++) {
+				const dy = y < cut ? cut - y : y >= h - cut ? y - (h - cut) + 1 : 0;
+				const trim = Math.floor((dy * dy) / Math.max(1, cut));
+				for (let x = Math.max(0, w - trim); x < w; x++) {
+					const off = (y * surf.width + x) * 4;
+					rgba[off] = 0x24;
+					rgba[off + 1] = 0x5e;
+					rgba[off + 2] = 0xdb;
+					rgba[off + 3] = 255;
+				}
+			}
+		} else if (profile === 'win7') {
+			// Authentic Win7 Aero Glass circular glowing Start Orb
+			this.fillVerticalGradient(surf, 0, 0, w, h, [
+				[0.0, 0x4b, 0x7b, 0xb0],
+				[0.5, 0x1d, 0x45, 0x75],
+				[1.0, 0x1d, 0x48, 0x7a],
+			]);
+			const cx = w / 2;
+			const cy = h / 2;
+			const rad = Math.min(w, h) * 0.44;
+			const rgba = surf.rgba;
+			for (let y = 0; y < h; y++) {
+				for (let x = 0; x < w; x++) {
+					const dx = x + 0.5 - cx;
+					const dy = y + 0.5 - cy;
+					const d = Math.hypot(dx, dy);
+					if (d <= rad) {
+						const norm = d / rad;
+						const upperGloss = dy < 0 ? Math.max(0, 1 - Math.abs(dy + rad * 0.45) / (rad * 0.6)) : 0;
+						const lowerGlow = dy > 0 ? Math.max(0, 1 - norm) * 0.55 : 0;
+						const r = Math.min(255, Math.round(18 + upperGloss * 135 + lowerGlow * 50));
+						const g = Math.min(255, Math.round(92 + upperGloss * 130 + lowerGlow * 120));
+						const b = Math.min(255, Math.round(168 + upperGloss * 85 + lowerGlow * 80));
+						const off = (y * surf.width + x) * 4;
+						rgba[off] = r;
+						rgba[off + 1] = g;
+						rgba[off + 2] = b;
+						rgba[off + 3] = 255;
+					}
+				}
+			}
+		} else if (profile === 'win81' || profile === 'win10') {
+			this.fillVerticalGradient(surf, 0, 0, w, h, [
+				[0.0, 0x3a, 0x3a, 0x3a],
+				[0.03, 0x18, 0x18, 0x18],
+				[1.0, 0x12, 0x12, 0x12],
+			]);
+		} else if (profile === 'win11') {
+			this.fillVerticalGradient(surf, 0, 0, w, h, [
+				[0.0, 0x44, 0x48, 0x52],
+				[0.03, 0x20, 0x22, 0x28],
+				[1.0, 0x1b, 0x1d, 0x22],
+			]);
+		} else {
+			// Classic 3D raised Start button
+			const hdc0 = this.gdi.createWindowDc(btn.hwnd, surf);
+			const br = this.gdi.createSolidBrush(this.gdi.getSysColor(15));
+			this.gdi.fillRect(hdc0, 0, 0, w, h, br);
+			this.gdi.deleteObject(br);
+			this.gdi.drawFrameControl(hdc0, { left: 0, top: 0, right: w, bottom: h }, 4, 0x0010);
+			this.gdi.deleteDc(hdc0);
+		}
+		const hdc = this.gdi.createWindowDc(btn.hwnd, surf);
 		// 4-pane Windows logo
 		const modernLogo = profile === 'win81' || profile === 'win10' || profile === 'win11';
-		const fx = modernLogo ? Math.max(4, Math.floor((w - 14) / 2)) : 5;
+		const fx = modernLogo || profile === 'win7' ? Math.max(4, Math.floor((w - 14) / 2)) : 6;
 		const fy = Math.max(2, Math.floor((h - 14) / 2));
 		const panes: Array<[number, number, number]> = modernLogo
 			? [
-					[0, 0, profile === 'win11' ? 0x00ff_b838 : 0x00ff_ffff],
-					[7, 0, profile === 'win11' ? 0x00ff_b838 : 0x00ff_ffff],
-					[0, 7, profile === 'win11' ? 0x00e8_9818 : 0x00ff_ffff],
-					[7, 7, profile === 'win11' ? 0x00e8_9818 : 0x00ff_ffff],
+					[0, 0, profile === 'win11' ? 0x00ff_cd60 : 0x00ff_ffff],
+					[7, 0, profile === 'win11' ? 0x00ff_b438 : 0x00ff_ffff],
+					[0, 7, profile === 'win11' ? 0x00ea_9a1c : 0x00ff_ffff],
+					[7, 7, profile === 'win11' ? 0x00d4_7800 : 0x00ff_ffff],
 				]
 			: [
 					[0, 0, 0x0024_3cf2],
@@ -22376,7 +22582,7 @@ export class Win32HleSubsystem {
 				dc.textColor = profile === 'winxp' ? 0x00ff_ffff : 0x0000_0000;
 			}
 			const ty = Math.max(2, Math.floor((h - 12) / 2));
-			this.gdi.textOut(hdc, fx + 17, ty, profile === 'winxp' ? 'start' : 'Start');
+			this.gdi.textOut(hdc, fx + 18, ty, profile === 'winxp' ? 'start' : 'Start');
 		}
 		this.gdi.deleteDc(hdc);
 		btn.dirty = true;
@@ -22384,29 +22590,57 @@ export class Win32HleSubsystem {
 	}
 
 	private paintShellClockSurface(clock: GuestWindow): void {
-		const hdc = this.gdi.createWindowDc(clock.hwnd, clock.surface);
 		const w = clock.width;
 		const h = clock.height;
 		const profile = this.compatProfile;
+		const surf = clock.surface;
 		const isDark =
 			profile === 'winxp' ||
 			profile === 'win7' ||
 			profile === 'win81' ||
 			profile === 'win10' ||
 			profile === 'win11';
-		const bg =
-			profile === 'winxp'
-				? 0x00e0_8912
-				: profile === 'win7'
-					? 0x007e_461b
-					: profile === 'win81' || profile === 'win10'
-						? 0x001a_1a1a
-						: profile === 'win11'
-							? 0x0020_2020
-							: this.gdi.getSysColor(15);
-		const br = this.gdi.createSolidBrush(bg);
-		this.gdi.fillRect(hdc, 0, 0, w, h, br);
-		this.gdi.deleteObject(br);
+		if (profile === 'winxp') {
+			// Authentic XP Luna bright cyan-blue notification tray gradient
+			this.fillVerticalGradient(surf, 0, 0, w, h, [
+				[0.0, 0x26, 0xb5, 0xff],
+				[0.14, 0x11, 0x94, 0xf2],
+				[0.55, 0x0f, 0x86, 0xe8],
+				[1.0, 0x0a, 0x67, 0xc2],
+			]);
+		} else if (profile === 'win7') {
+			this.fillVerticalGradient(surf, 0, 0, w, h, [
+				[0.0, 0x4b, 0x7b, 0xb0],
+				[0.5, 0x1d, 0x45, 0x75],
+				[1.0, 0x1d, 0x48, 0x7a],
+			]);
+		} else if (profile === 'win81' || profile === 'win10') {
+			this.fillVerticalGradient(surf, 0, 0, w, h, [
+				[0.0, 0x18, 0x18, 0x18],
+				[1.0, 0x12, 0x12, 0x12],
+			]);
+		} else if (profile === 'win11') {
+			this.fillVerticalGradient(surf, 0, 0, w, h, [
+				[0.0, 0x20, 0x22, 0x28],
+				[1.0, 0x1b, 0x1d, 0x22],
+			]);
+		} else {
+			// Classic 3D sunken system tray well
+			const hdc0 = this.gdi.createWindowDc(clock.hwnd, surf);
+			const br = this.gdi.createSolidBrush(this.gdi.getSysColor(15));
+			this.gdi.fillRect(hdc0, 0, 0, w, h, br);
+			this.gdi.deleteObject(br);
+			const sh = this.gdi.createSolidBrush(0x0080_8080);
+			this.gdi.fillRect(hdc0, 0, 0, w, 1, sh);
+			this.gdi.fillRect(hdc0, 0, 0, 1, h, sh);
+			this.gdi.deleteObject(sh);
+			const hi = this.gdi.createSolidBrush(0x00ff_ffff);
+			this.gdi.fillRect(hdc0, 0, Math.max(0, h - 1), w, h, hi);
+			this.gdi.fillRect(hdc0, Math.max(0, w - 1), 0, w, h, hi);
+			this.gdi.deleteObject(hi);
+			this.gdi.deleteDc(hdc0);
+		}
+		const hdc = this.gdi.createWindowDc(clock.hwnd, surf);
 		const dc = this.gdi.getDc(hdc);
 		if (dc) {
 			dc.bkMode = 1;

@@ -441,11 +441,44 @@ function normalizeModuleName(rawName: string): string {
 	return base.trim().toLowerCase();
 }
 
+const CRT_DATA_EXPORT_SIZES: Readonly<Record<string, number>> = {
+	_adjust_fdiv: 4,
+	_fmode: 4,
+	_commode: 4,
+	__mb_cur_max: 4,
+	_acmdln: 4,
+	_wcmdln: 4,
+	_environ: 4,
+	_wenviron: 4,
+	_pgmptr: 4,
+	_wpgmptr: 4,
+	__argc: 4,
+	__argv: 4,
+	__wargv: 4,
+	__initenv: 4,
+	__winitenv: 4,
+	_osver: 4,
+	_winmajor: 4,
+	_winminor: 4,
+	_winver: 4,
+	_daylight: 4,
+	_timezone: 4,
+	_tzname: 8,
+	_HUGE: 8,
+	_iob: 640,
+	_pctype: 4,
+	_pwctype: 4,
+	_mbctype: 260,
+	_sys_nerr: 4,
+	_sys_errlist: 4,
+};
+
 export class ModuleLoader {
 	readonly mem: GuestMemory;
 	readonly imports: HleImportRegistry;
 	readonly modulesByName = new Map<string, LoadedModule>();
 	readonly modulesByHandle = new Map<number, LoadedModule>();
+	private readonly crtDataAddrs = new Map<string, number>();
 
 	constructor(mem: GuestMemory, imports: HleImportRegistry) {
 		this.mem = mem;
@@ -478,6 +511,13 @@ export class ModuleLoader {
 					return reserved;
 				}
 			} else {
+				// If a large EXE (e.g. GIMP, VLC, Inkscape, > 4 MiB at 0x00400000) extends past
+				// DYNAMIC_ALLOC_BASE (0x00800000), reserve the overlapping tail in VirtualAlloc
+				// so subsequently loaded DLLs never overwrite the EXE's upper sections (.idata/.rsrc).
+				const end = (pref + alignedImageSize) >>> 0;
+				if (end > DYNAMIC_ALLOC_BASE) {
+					this.mem.virtualAlloc(DYNAMIC_ALLOC_BASE, (end - DYNAMIC_ALLOC_BASE) >>> 0);
+				}
 				return pref;
 			}
 		}
@@ -494,8 +534,17 @@ export class ModuleLoader {
 			return pref;
 		}
 
-		// Rebase into a guaranteed free virtual allocation inside GuestMemory.
-		const rebased = this.mem.virtualAlloc(0, alignedImageSize);
+		// Rebase into a guaranteed free virtual allocation inside GuestMemory that does not overlap
+		// any already-loaded module.
+		let rebased = this.mem.virtualAlloc(0, alignedImageSize);
+		if (rebased !== 0 && this.overlapsLoadedModule(rebased, alignedImageSize)) {
+			let highEnd = DYNAMIC_ALLOC_BASE;
+			for (const mod of this.modulesByHandle.values()) {
+				const modEnd = alignUp((mod.loadBase + mod.sizeOfImage) >>> 0, 0x10000);
+				if (modEnd < HLE_THUNK_BASE && modEnd > highEnd) highEnd = modEnd;
+			}
+			rebased = this.mem.virtualAlloc(highEnd, alignedImageSize);
+		}
 		if (rebased === 0) {
 			throw new Error(
 				`Failed to allocate ${alignedImageSize} bytes for rebased PE module (preferred 0x${pref.toString(16)})`,
@@ -758,7 +807,17 @@ export class ModuleLoader {
 					isMsvcrtImport && ordinal === null && HLE_INTERPOSED_CRT_FUNCS.has(funcName);
 
 				let resolvedAddr: number | null = null;
-				if (guestTarget && !interposeCrtLeaf) {
+				const dataSize = ordinal === null ? CRT_DATA_EXPORT_SIZES[funcName] : undefined;
+				if (dataSize !== undefined && (isMsvcrtImport || normImportDll === 'crtdll.dll' || normImportDll.startsWith('msvcr') || normImportDll.startsWith('ucrtbase'))) {
+					let dataAddr = this.crtDataAddrs.get(funcName);
+					if (dataAddr === undefined) {
+						dataAddr = this.mem.heapAlloc(dataSize, true);
+						if (funcName === '__mb_cur_max') this.mem.writeU32(dataAddr, 1);
+						this.crtDataAddrs.set(funcName, dataAddr);
+					}
+					resolvedAddr = dataAddr;
+				}
+				if (resolvedAddr === null && guestTarget && !interposeCrtLeaf) {
 					resolvedAddr = this.resolveExportInternal(
 						guestTarget,
 						ordinal !== null ? ordinal : funcName,

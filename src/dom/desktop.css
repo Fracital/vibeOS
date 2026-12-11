@@ -402,16 +402,20 @@ body.vo-desktop-menu-open iframe,
 	border-radius: 0;
 }
 
+#vibeos-root .vo-windows > .vo-window.vo-window-frameless.vo-window-win32-seamless,
 .vo-window-frameless.vo-window-win32-seamless {
-	background: transparent;
-	border: 0;
-	border-radius: 0;
-	box-shadow: none;
+	background: transparent !important;
+	border: 0 !important;
+	border-radius: 0 !important;
+	box-shadow: none !important;
+	overflow: visible !important;
 }
 
+#vibeos-root .vo-windows > .vo-window.vo-window-frameless.vo-window-win32-seamless > .vo-window-content,
 .vo-window-frameless.vo-window-win32-seamless > .vo-window-content {
-	border-radius: 0;
-	background: transparent;
+	border-radius: 0 !important;
+	background: transparent !important;
+	overflow: visible !important;
 }
 
 /* A replacement titlebar lives inside the client. Keep that strip visible

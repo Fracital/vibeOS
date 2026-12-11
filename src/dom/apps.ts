@@ -3201,14 +3201,14 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			name: 'Everything Search',
 			genericName: 'File Search',
 			comment: 'Everything instant file search (Windows 7 portable) in vibeDOS Suite',
-			icon: winxpIcon('system-search.png'),
+			icon: winxpIcon('edit-find.png'),
 			categories: ['Wine', 'Utility'],
 			keywords: ['everything', 'search', 'files', 'index', 'win7'],
 			launch: (args) =>
 				openPortableVapp(api, 'everything', {
 					osId: 'win7',
 					title: 'Everything Search',
-					icon: winxpIcon('system-search.png'),
+					icon: winxpIcon('edit-find.png'),
 					args,
 				}),
 		},
@@ -3233,14 +3233,14 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			name: 'IDA Free',
 			genericName: 'Disassembler',
 			comment: 'IDA Free interactive disassembler in vibeDOS Suite',
-			icon: winxpIcon('applications-development.png'),
+			icon: winxpIcon('application-x-executable.png'),
 			categories: ['Wine', 'Development'],
 			keywords: ['ida', 'idafree', 'disassembler', 'reverse', 'debugger'],
 			launch: (args) =>
 				openPortableVapp(api, 'idafree', {
 					osId: 'win2k',
 					title: 'IDA Free',
-					icon: winxpIcon('applications-development.png'),
+					icon: winxpIcon('application-x-executable.png'),
 					args,
 				}),
 		},

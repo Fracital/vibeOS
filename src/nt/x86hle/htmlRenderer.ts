@@ -281,8 +281,367 @@ const RENDERER_CSS = `
 .w32-window.w32-shell-progman > .w32-client {
 	background: transparent;
 }
+.w32-desktop[data-w32-os="winxp"] .w32-window.w32-shell-progman > .w32-client > .w32-gdi-canvas,
+.w32-desktop[data-w32-os="win7"] .w32-window.w32-shell-progman > .w32-client > .w32-gdi-canvas,
+.w32-desktop[data-w32-os="win81"] .w32-window.w32-shell-progman > .w32-client > .w32-gdi-canvas,
+.w32-desktop[data-w32-os="win10"] .w32-window.w32-shell-progman > .w32-client > .w32-gdi-canvas,
+.w32-desktop[data-w32-os="win11"] .w32-window.w32-shell-progman > .w32-client > .w32-gdi-canvas {
+	display: none;
+}
+.w32-window.w32-shell-progman .w32-listview {
+	background: transparent !important;
+	border: none !important;
+	color: #ffffff;
+	text-shadow: 0 1px 2px rgba(0, 0, 0, 0.85);
+}
+.w32-window.w32-shell-progman .w32-custom-child > .w32-child-canvas {
+	display: none;
+}
+.w32-desktop-icons {
+	display: flex;
+	flex-direction: column;
+	flex-wrap: wrap;
+	align-content: flex-start;
+	gap: 6px 4px;
+	padding: 12px 10px;
+	width: 100%;
+	height: 100%;
+	box-sizing: border-box;
+	user-select: none;
+}
+.w32-desktop-icon {
+	width: 76px;
+	min-height: 70px;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: flex-start;
+	gap: 4px;
+	padding: 5px 4px;
+	border: 1px solid transparent;
+	border-radius: 3px;
+	cursor: default;
+	box-sizing: border-box;
+}
+.w32-desktop-icon:hover {
+	background: rgba(110, 175, 255, 0.24);
+	border-color: rgba(165, 210, 255, 0.55);
+}
+.w32-desktop-icon.w32-icon-selected {
+	background: rgba(51, 153, 255, 0.42);
+	border-color: rgba(153, 209, 255, 0.85);
+}
+.w32-desktop-icon img {
+	width: 32px;
+	height: 32px;
+	object-fit: contain;
+	pointer-events: none;
+	filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.55));
+}
+.w32-desktop-icon span {
+	font-family: "Segoe UI", Tahoma, sans-serif;
+	font-size: 11px;
+	line-height: 1.25;
+	color: #ffffff;
+	text-align: center;
+	word-break: break-word;
+	text-shadow: 0 1px 2px rgba(0, 0, 0, 0.95), 0 0 4px rgba(0, 0, 0, 0.75);
+}
+.w32-win7-orb-img {
+	position: absolute;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+	object-fit: contain;
+	pointer-events: none;
+}
+.w32-start-menu {
+	position: absolute;
+	z-index: 99999;
+	font-family: Tahoma, "Segoe UI", sans-serif;
+	font-size: 11px;
+	user-select: none;
+	overflow: hidden;
+}
+.w32-start-menu.w32-sm-xp {
+	width: 380px;
+	border-radius: 8px 8px 0 0;
+	border: 2px solid #0046c7;
+	box-shadow: 2px 4px 16px rgba(0, 0, 0, 0.52);
+	background: #ffffff;
+}
+.w32-sm-xp-hdr {
+	height: 54px;
+	padding: 6px 10px;
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	background: linear-gradient(180deg, #4b8ff7 0%, #1c5ed1 50%, #144bb8 100%);
+	border-bottom: 2px solid #e58835;
+	color: #ffffff;
+	font-weight: 700;
+	font-size: 14px;
+	text-shadow: 1px 1px 2px rgba(0, 20, 70, 0.85);
+}
+.w32-sm-xp-avatar {
+	width: 40px;
+	height: 40px;
+	border-radius: 4px;
+	border: 2px solid rgba(255, 255, 255, 0.85);
+	background: linear-gradient(135deg, #7cc3ff, #276ce0);
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	box-shadow: 0 1px 4px rgba(0, 0, 0, 0.4);
+}
+.w32-sm-xp-body {
+	display: grid;
+	grid-template-columns: 1fr 1fr;
+	min-height: 310px;
+}
+.w32-sm-xp-left {
+	background: #ffffff;
+	padding: 6px 5px;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	border-right: 1px solid #95bdee;
+}
+.w32-sm-xp-right {
+	background: #d3e5fa;
+	padding: 6px 5px;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	color: #0a246a;
+}
+.w32-sm-item {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 5px 8px;
+	border-radius: 3px;
+	cursor: default;
+	color: inherit;
+	border: 0;
+	background: transparent;
+	text-align: left;
+	font: inherit;
+	width: 100%;
+}
+.w32-sm-xp .w32-sm-item:hover {
+	background: #316ac5;
+	color: #ffffff;
+}
+.w32-sm-item img {
+	width: 24px;
+	height: 24px;
+	object-fit: contain;
+	flex-shrink: 0;
+}
+.w32-sm-xp-ftr {
+	height: 38px;
+	padding: 0 10px;
+	display: flex;
+	align-items: center;
+	justify-content: flex-end;
+	gap: 10px;
+	background: linear-gradient(180deg, #3f84ec 0%, #1c5ed1 55%, #1246ad 100%);
+	border-top: 1px solid #6ba6fa;
+	color: #ffffff;
+}
+.w32-sm-xp-ftr button {
+	display: flex;
+	align-items: center;
+	gap: 5px;
+	background: transparent;
+	border: 1px solid transparent;
+	color: #ffffff;
+	font: inherit;
+	padding: 4px 8px;
+	border-radius: 3px;
+	cursor: pointer;
+}
+.w32-sm-xp-ftr button:hover {
+	background: rgba(255, 255, 255, 0.18);
+	border-color: rgba(255, 255, 255, 0.45);
+}
+.w32-start-menu.w32-sm-aero {
+	width: 404px;
+	border-radius: 7px 7px 0 0;
+	border: 1px solid rgba(255, 255, 255, 0.6);
+	background: rgba(25, 58, 98, 0.78);
+	backdrop-filter: blur(20px) saturate(1.5);
+	-webkit-backdrop-filter: blur(20px) saturate(1.5);
+	box-shadow: 0 8px 28px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.55);
+	padding: 7px;
+	color: #ffffff;
+}
+.w32-sm-aero-body {
+	display: grid;
+	grid-template-columns: 1.45fr 1fr;
+	gap: 8px;
+}
+.w32-sm-aero-left {
+	background: #ffffff;
+	color: #111111;
+	border-radius: 4px;
+	padding: 6px;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.18);
+}
+.w32-sm-aero-left .w32-sm-item:hover {
+	background: linear-gradient(180deg, #eaf4ff, #cde4ff);
+	box-shadow: inset 0 0 0 1px #8ebeff;
+}
+.w32-sm-aero-right {
+	padding: 6px 2px;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	color: #ffffff;
+	text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);
+}
+.w32-sm-aero-right .w32-sm-item:hover {
+	background: rgba(255, 255, 255, 0.18);
+	box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.35);
+}
+.w32-sm-aero-ftr {
+	margin-top: 8px;
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+}
+.w32-sm-aero-search {
+	flex: 1;
+	height: 24px;
+	border-radius: 2px;
+	border: 1px solid rgba(0, 0, 0, 0.45);
+	background: #ffffff;
+	color: #333333;
+	padding: 0 8px;
+	font-size: 11px;
+}
+.w32-sm-aero-shutdown {
+	height: 24px;
+	padding: 0 12px;
+	border-radius: 3px;
+	border: 1px solid rgba(255, 255, 255, 0.55);
+	background: linear-gradient(180deg, rgba(255, 255, 255, 0.35), rgba(30, 70, 120, 0.65));
+	color: #ffffff;
+	font-size: 11px;
+	cursor: pointer;
+}
+.w32-start-menu.w32-sm-classic {
+	width: 224px;
+	background: #d4d0c8;
+	border-top: 2px solid #ffffff;
+	border-left: 2px solid #ffffff;
+	border-right: 2px solid #404040;
+	border-bottom: 2px solid #404040;
+	box-shadow: 2px 2px 8px rgba(0, 0, 0, 0.4);
+	display: flex;
+}
+.w32-sm-classic-banner {
+	width: 24px;
+	background: linear-gradient(180deg, #000080 0%, #1084d0 100%);
+	color: #ffffff;
+	writing-mode: vertical-rl;
+	transform: rotate(180deg);
+	font-weight: 700;
+	font-size: 13px;
+	letter-spacing: 0.5px;
+	padding: 8px 3px;
+	display: flex;
+	align-items: center;
+}
+.w32-sm-classic-list {
+	flex: 1;
+	padding: 3px;
+	display: flex;
+	flex-direction: column;
+}
+.w32-sm-classic .w32-sm-item:hover {
+	background: #0a246a;
+	color: #ffffff;
+}
+.w32-start-menu.w32-sm-modern {
+	width: 460px;
+	background: rgba(28, 30, 36, 0.9);
+	backdrop-filter: blur(24px) saturate(1.3);
+	-webkit-backdrop-filter: blur(24px) saturate(1.3);
+	border: 1px solid rgba(255, 255, 255, 0.14);
+	border-radius: 8px;
+	box-shadow: 0 12px 36px rgba(0, 0, 0, 0.55);
+	color: #f3f4f6;
+	padding: 14px;
+}
+.w32-sm-modern-grid {
+	display: grid;
+	grid-template-columns: repeat(4, 1fr);
+	gap: 8px;
+	margin: 10px 0 12px;
+}
+.w32-sm-modern-tile {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 5px;
+	padding: 10px 6px;
+	border-radius: 5px;
+	border: 0;
+	background: rgba(255, 255, 255, 0.05);
+	color: #f3f4f6;
+	font: inherit;
+	cursor: pointer;
+}
+.w32-sm-modern-tile:hover {
+	background: rgba(255, 255, 255, 0.14);
+}
+.w32-sm-modern-tile img {
+	width: 28px;
+	height: 28px;
+	object-fit: contain;
+}
+.w32-sm-modern-ftr {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	padding-top: 10px;
+	border-top: 1px solid rgba(255, 255, 255, 0.1);
+}
+.w32-sm-modern-ftr button {
+	background: rgba(255, 255, 255, 0.08);
+	border: 1px solid rgba(255, 255, 255, 0.15);
+	color: #ffffff;
+	border-radius: 4px;
+	padding: 4px 10px;
+	cursor: pointer;
+	font: inherit;
+}
 .w32-window.w32-shell-taskbar {
 	z-index: 9000;
+}
+.w32-desktop[data-w32-os="win7"] .w32-window.w32-shell-taskbar {
+	backdrop-filter: blur(18px) saturate(1.45);
+	-webkit-backdrop-filter: blur(18px) saturate(1.45);
+	box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55), 0 -1px 6px rgba(0, 0, 0, 0.4);
+}
+.w32-desktop[data-w32-os="win7"] .w32-window.w32-shell-taskbar > .w32-client > .w32-gdi-canvas {
+	opacity: 0.82;
+}
+.w32-desktop[data-w32-os="win10"] .w32-window.w32-shell-taskbar,
+.w32-desktop[data-w32-os="win11"] .w32-window.w32-shell-taskbar {
+	backdrop-filter: blur(22px) saturate(1.3);
+	-webkit-backdrop-filter: blur(22px) saturate(1.3);
+	box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+.w32-desktop[data-w32-os="win10"] .w32-window.w32-shell-taskbar > .w32-client > .w32-gdi-canvas,
+.w32-desktop[data-w32-os="win11"] .w32-window.w32-shell-taskbar > .w32-client > .w32-gdi-canvas {
+	opacity: 0.88;
 }
 .w32-window.w32-shell-popup {
 	z-index: 9500;
@@ -3267,9 +3626,236 @@ export class Win32HtmlRenderer {
 		}
 	}
 
+	private resolveDesktopRealIcon(label: string): string {
+		const osDir =
+			this.osProfile === 'win7'
+				? 'win7'
+				: this.osProfile === 'win81'
+					? 'win81'
+					: this.osProfile === 'win10'
+						? 'win10'
+						: this.osProfile === 'win11'
+							? 'win11'
+							: 'winxp';
+		const lower = label.toLowerCase();
+		if (lower.includes('computer') || lower.includes('this pc')) return `/icons/windows-real/${osDir}/computer.png`;
+		if (lower.includes('recycle')) return `/icons/windows-real/${osDir}/recycle-bin-empty.png`;
+		if (lower.includes('network')) return `/icons/windows-real/${osDir}/network.png`;
+		if (lower.includes('document')) {
+			return osDir === 'winxp' ? '/icons/windows-real/winxp/folder.png' : `/icons/windows-real/${osDir}/user-folder.png`;
+		}
+		if (lower.includes('notepad')) return `/icons/windows-real/${osDir}/notepad.png`;
+		if (lower.includes('paint')) return `/icons/windows-real/${osDir}/mspaint.png`;
+		if (lower.includes('calc')) return `/icons/windows-real/${osDir}/calc.png`;
+		if (lower.includes('command') || lower.includes('cmd')) return `/icons/windows-real/${osDir}/cmd.png`;
+		if (lower.includes('control')) return `/icons/windows-real/${osDir}/control-panel.png`;
+		if (lower.includes('explorer') || lower.includes('internet')) {
+			return osDir === 'winxp' ? '/icons/windows-real/winxp/folder.png' : `/icons/windows-real/${osDir}/explorer.png`;
+		}
+		return `/icons/windows-real/${osDir}/folder.png`;
+	}
+
+	private renderFlagshipStartMenu(cm: Win32ContextMenuSnapshot): void {
+		const profile = this.osProfile ?? 'winxp';
+		const menu = this.doc.createElement('div');
+		const dispatchCmd = (cmdId: number): void => {
+			this.closeContextMenu();
+			this.emitHostMessage({
+				type: 'command',
+				hwnd: cm.hwnd,
+				id: cmdId,
+				notifyCode: 0,
+				controlHwnd: 0,
+			});
+		};
+		const makeItem = (label: string, cmdId: number, iconName?: string): HTMLButtonElement => {
+			const btn = this.doc.createElement('button');
+			btn.type = 'button';
+			btn.className = 'w32-sm-item';
+			const img = this.doc.createElement('img');
+			img.src = this.resolveDesktopRealIcon(iconName ?? label);
+			img.alt = '';
+			const span = this.doc.createElement('span');
+			span.textContent = label;
+			btn.append(img, span);
+			btn.addEventListener('click', (ev) => {
+				ev.stopPropagation();
+				dispatchCmd(cmdId);
+			});
+			return btn;
+		};
+
+		const hostEl = this.desktopEl;
+		const hostW = hostEl.clientWidth || 1024;
+		const taskbarH = profile === 'win7' || profile === 'win11' ? 48 : profile === 'win81' || profile === 'win10' ? 40 : profile === 'winxp' ? 30 : 28;
+
+		if (profile === 'winxp') {
+			menu.className = 'w32-start-menu w32-sm-xp';
+			const hdr = this.doc.createElement('div');
+			hdr.className = 'w32-sm-xp-hdr';
+			const av = this.doc.createElement('div');
+			av.className = 'w32-sm-xp-avatar';
+			av.textContent = 'U';
+			const uname = this.doc.createElement('span');
+			uname.textContent = 'User';
+			hdr.append(av, uname);
+
+			const body = this.doc.createElement('div');
+			body.className = 'w32-sm-xp-body';
+			const left = this.doc.createElement('div');
+			left.className = 'w32-sm-xp-left';
+			left.append(
+				makeItem('Notepad', 0xf120),
+				makeItem('Paint', 0xf121),
+				makeItem('Calculator', 0xf122),
+				makeItem('Command Prompt', 0xf123),
+				makeItem('Task Manager', 0xf124, 'control'),
+			);
+			const right = this.doc.createElement('div');
+			right.className = 'w32-sm-xp-right';
+			right.append(
+				makeItem('My Documents', 0xf125, 'documents'),
+				makeItem('My Computer', 0xf125, 'computer'),
+				makeItem('Control Panel', 0xf124, 'control'),
+				makeItem('Run...', 0xf125, 'command'),
+			);
+			body.append(left, right);
+
+			const ftr = this.doc.createElement('div');
+			ftr.className = 'w32-sm-xp-ftr';
+			const logoff = this.doc.createElement('button');
+			logoff.type = 'button';
+			logoff.textContent = 'Log Off';
+			logoff.addEventListener('click', () => dispatchCmd(0xf127));
+			const turnoff = this.doc.createElement('button');
+			turnoff.type = 'button';
+			turnoff.textContent = 'Turn Off Computer';
+			turnoff.addEventListener('click', () => dispatchCmd(0xf127));
+			ftr.append(logoff, turnoff);
+			menu.append(hdr, body, ftr);
+			menu.style.left = '0px';
+			menu.style.bottom = `${taskbarH}px`;
+		} else if (profile === 'win7') {
+			menu.className = 'w32-start-menu w32-sm-aero';
+			const body = this.doc.createElement('div');
+			body.className = 'w32-sm-aero-body';
+			const left = this.doc.createElement('div');
+			left.className = 'w32-sm-aero-left';
+			left.append(
+				makeItem('Notepad', 0xf120),
+				makeItem('Paint', 0xf121),
+				makeItem('Calculator', 0xf122),
+				makeItem('Command Prompt', 0xf123),
+				makeItem('Task Manager', 0xf124, 'control'),
+			);
+			const right = this.doc.createElement('div');
+			right.className = 'w32-sm-aero-right';
+			right.append(
+				makeItem('Documents', 0xf125, 'documents'),
+				makeItem('Computer', 0xf125, 'computer'),
+				makeItem('Control Panel', 0xf124, 'control'),
+				makeItem('Run...', 0xf125, 'command'),
+			);
+			body.append(left, right);
+			const ftr = this.doc.createElement('div');
+			ftr.className = 'w32-sm-aero-ftr';
+			const search = this.doc.createElement('input');
+			search.type = 'text';
+			search.className = 'w32-sm-aero-search';
+			search.placeholder = 'Search programs and files';
+			const shut = this.doc.createElement('button');
+			shut.type = 'button';
+			shut.className = 'w32-sm-aero-shutdown';
+			shut.textContent = 'Shut down';
+			shut.addEventListener('click', () => dispatchCmd(0xf127));
+			ftr.append(search, shut);
+			menu.append(body, ftr);
+			menu.style.left = '0px';
+			menu.style.bottom = `${taskbarH}px`;
+		} else if (profile === 'win81' || profile === 'win10' || profile === 'win11') {
+			menu.className = 'w32-start-menu w32-sm-modern';
+			const title = this.doc.createElement('div');
+			title.style.fontWeight = '600';
+			title.style.fontSize = '12px';
+			title.textContent = profile === 'win11' ? 'Pinned' : 'Start';
+			const grid = this.doc.createElement('div');
+			grid.className = 'w32-sm-modern-grid';
+			const tiles: Array<[string, number, string]> = [
+				['Notepad', 0xf120, 'notepad'],
+				['Paint', 0xf121, 'paint'],
+				['Calculator', 0xf122, 'calc'],
+				['Command Prompt', 0xf123, 'cmd'],
+				['Task Manager', 0xf124, 'control'],
+				['File Explorer', 0xf125, 'explorer'],
+				['This PC', 0xf125, 'computer'],
+				['Run...', 0xf125, 'cmd'],
+			];
+			for (const [label, id, ic] of tiles) {
+				const tile = this.doc.createElement('button');
+				tile.type = 'button';
+				tile.className = 'w32-sm-modern-tile';
+				const img = this.doc.createElement('img');
+				img.src = this.resolveDesktopRealIcon(ic);
+				img.alt = '';
+				const sp = this.doc.createElement('span');
+				sp.textContent = label;
+				tile.append(img, sp);
+				tile.addEventListener('click', () => dispatchCmd(id));
+				grid.appendChild(tile);
+			}
+			const ftr = this.doc.createElement('div');
+			ftr.className = 'w32-sm-modern-ftr';
+			const userEl = this.doc.createElement('span');
+			userEl.textContent = 'User';
+			const pwr = this.doc.createElement('button');
+			pwr.type = 'button';
+			pwr.textContent = 'Shut down';
+			pwr.addEventListener('click', () => dispatchCmd(0xf127));
+			ftr.append(userEl, pwr);
+			menu.append(title, grid, ftr);
+			menu.style.left = profile === 'win11' ? `${Math.max(8, Math.round((hostW - 460) / 2))}px` : '0px';
+			menu.style.bottom = `${taskbarH + (profile === 'win11' ? 8 : 0)}px`;
+		} else {
+			menu.className = 'w32-start-menu w32-sm-classic';
+			const banner = this.doc.createElement('div');
+			banner.className = 'w32-sm-classic-banner';
+			banner.textContent =
+				profile === 'win95'
+					? 'Windows 95'
+					: profile === 'win98'
+						? 'Windows 98'
+						: profile === 'winme'
+							? 'Windows ME'
+							: profile === 'winnt4'
+								? 'Windows NT 4.0'
+								: 'Windows 2000';
+			const list = this.doc.createElement('div');
+			list.className = 'w32-sm-classic-list';
+			list.append(
+				makeItem('Notepad', 0xf120),
+				makeItem('Paint', 0xf121),
+				makeItem('Calculator', 0xf122),
+				makeItem('Command Prompt', 0xf123),
+				makeItem('Task Manager', 0xf124, 'control'),
+				makeItem('Run...', 0xf125, 'cmd'),
+				makeItem('Shut Down...', 0xf127, 'computer'),
+			);
+			menu.append(banner, list);
+			menu.style.left = '2px';
+			menu.style.bottom = `${taskbarH}px`;
+		}
+
+		hostEl.appendChild(menu);
+		this.activeContextMenuEl = menu;
+	}
+
 	private showContextMenu(cm: Win32ContextMenuSnapshot): void {
 		this.closeContextMenu();
 		this.closeOpenMenu();
+		if (this.desktopShell && cm.menu.items.some((it) => it.id === 0xf120)) {
+			this.renderFlagshipStartMenu(cm);
+			return;
+		}
 		const popup = this.buildMenuPopup(cm.hwnd, cm.menu.items as Win32MenuItemExtended[], false);
 		popup.classList.add('w32-context-menu');
 		popup.addEventListener('click', () => {
@@ -5137,6 +5723,46 @@ export class Win32HtmlRenderer {
 		}
 
 		if (cls === 'syslistview32') {
+			if (this.desktopShell && snap.text === 'FolderView') {
+				const items = snap.listItems ?? ['Computer', 'Documents', 'Recycle Bin', 'Network'];
+				const sig = items.join('|');
+				if (el.dataset.deskIconsSig !== sig) {
+					el.dataset.deskIconsSig = sig;
+					el.textContent = '';
+					const grid = this.doc.createElement('div');
+					grid.className = 'w32-desktop-icons';
+					items.forEach((label, idx) => {
+						const tile = this.doc.createElement('div');
+						tile.className = 'w32-desktop-icon';
+						const img = this.doc.createElement('img');
+						img.src = this.resolveDesktopRealIcon(label);
+						img.alt = '';
+						const span = this.doc.createElement('span');
+						span.textContent = label;
+						tile.append(img, span);
+						tile.addEventListener('click', (ev) => {
+							ev.stopPropagation();
+							grid.querySelectorAll('.w32-icon-selected').forEach((n) => n.classList.remove('w32-icon-selected'));
+							tile.classList.add('w32-icon-selected');
+							void this.attachedKernel?.win32.handleListViewAction(snap.hwnd, 'click', idx);
+						});
+						tile.addEventListener('dblclick', (ev) => {
+							ev.stopPropagation();
+							void this.attachedKernel?.win32.handleListViewAction(snap.hwnd, 'dblclick', idx);
+							this.emitHostMessage({
+								type: 'command',
+								hwnd: snap.hwnd,
+								id: 0xf125,
+								notifyCode: 0,
+								controlHwnd: snap.hwnd,
+							});
+						});
+						grid.appendChild(tile);
+					});
+					el.appendChild(grid);
+				}
+				return;
+			}
 			const hdr = el.querySelector('.w32-lv-header');
 			const body = el.querySelector('.w32-lv-body');
 			if (hdr && body && snap.listView) {
@@ -5412,6 +6038,28 @@ export class Win32HtmlRenderer {
 		}
 
 		if (el.classList.contains('w32-custom-child')) {
+			if (this.desktopShell && this.osProfile === 'win7' && (cls === 'start' || (cls === 'button' && snap.text.toLowerCase() === 'start'))) {
+				if (!el.dataset.win7OrbAttached) {
+					el.dataset.win7OrbAttached = '1';
+					const orb = this.doc.createElement('img');
+					orb.className = 'w32-win7-orb-img';
+					orb.src = '/icons/windows-real/win7-aero/start-orb-normal.png';
+					orb.alt = 'Start';
+					el.addEventListener('mouseenter', () => {
+						orb.src = '/icons/windows-real/win7-aero/start-orb-hover.png';
+					});
+					el.addEventListener('mouseleave', () => {
+						orb.src = '/icons/windows-real/win7-aero/start-orb-normal.png';
+					});
+					el.addEventListener('mousedown', () => {
+						orb.src = '/icons/windows-real/win7-aero/start-orb-pressed.png';
+					});
+					el.addEventListener('mouseup', () => {
+						orb.src = '/icons/windows-real/win7-aero/start-orb-hover.png';
+					});
+					el.appendChild(orb);
+				}
+			}
 			const childRec = this.childCanvases.get(snap.hwnd);
 			const cached = this.fbCache.get(snap.hwnd);
 			if (childRec && cached) {
