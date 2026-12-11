@@ -1,0 +1,452 @@
+/* Minecraft Launcher window (src/dom/mcLauncher.ts): dark sidebar layout with the green Play
+   button, after the official launcher */
+
+.mclauncher {
+	--mcl-bg: #262626;
+	--mcl-panel: #1e1e1e;
+	--mcl-sidebar: #181818;
+	--mcl-line: #3a3a3a;
+	--mcl-text: #f0f0f0;
+	--mcl-muted: #a8a8a8;
+	--mcl-green: #3c8527;
+	--mcl-green-hover: #2a641c;
+	--mcl-accent: #6cc349;
+	display: flex;
+	flex-direction: column;
+	height: 100%;
+	background: var(--mcl-bg);
+	color: var(--mcl-text);
+	font-family: 'Open Sans', sans-serif;
+	font-size: 13px;
+	overflow: hidden;
+}
+
+.mclauncher-body {
+	display: flex;
+	flex: 1;
+	min-height: 0;
+}
+
+.mclauncher-sidebar {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	width: 200px;
+	flex-shrink: 0;
+	padding: 12px 8px;
+	background: var(--mcl-sidebar);
+	border-right: 1px solid var(--mcl-line);
+	overflow-y: auto;
+}
+
+.mclauncher-profile {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	padding: 6px 6px 14px;
+	margin-bottom: 8px;
+	border-bottom: 1px solid var(--mcl-line);
+}
+
+.mclauncher-head {
+	width: 36px;
+	height: 36px;
+	image-rendering: pixelated;
+	border-radius: 2px;
+}
+
+.mclauncher-profile-text {
+	min-width: 0;
+}
+
+.mclauncher-profile-name {
+	font-weight: 700;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.mclauncher-profile-mode {
+	color: var(--mcl-muted);
+	font-size: 11px;
+}
+
+.mclauncher-nav {
+	padding: 9px 12px;
+	border: 0;
+	border-radius: 3px;
+	background: transparent;
+	color: var(--mcl-text);
+	font: inherit;
+	text-align: left;
+	cursor: pointer;
+}
+
+.mclauncher-nav:hover {
+	background: #2c2c2c;
+}
+
+.mclauncher-nav-active {
+	background: #333;
+	box-shadow: inset 3px 0 0 var(--mcl-accent);
+}
+
+.mclauncher-main {
+	flex: 1;
+	min-width: 0;
+	overflow-y: auto;
+	background: var(--mcl-bg);
+}
+
+.mclauncher-hero {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 12px;
+	padding: 28px 16px;
+	min-height: 100%;
+	box-sizing: border-box;
+	background: radial-gradient(ellipse at 50% 30%, #3b3b3b 0%, var(--mcl-bg) 70%);
+}
+
+.mclauncher-skin {
+	width: 288px;
+	height: 256px;
+	max-width: 100%;
+	image-rendering: pixelated;
+}
+
+.mclauncher-name-row {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	min-height: 32px;
+}
+
+.mclauncher-name {
+	font-size: 20px;
+	font-weight: 700;
+}
+
+.mclauncher-icon-button {
+	display: inline-flex;
+	padding: 4px;
+	border: 1px solid transparent;
+	border-radius: 3px;
+	background: transparent;
+	cursor: pointer;
+}
+
+.mclauncher-icon-button:hover {
+	border-color: var(--mcl-line);
+	background: #333;
+}
+
+.mclauncher-caption {
+	margin: 0 0 8px;
+	color: var(--mcl-muted);
+	max-width: 560px;
+	line-height: 1.45;
+}
+
+.mclauncher-hero .mclauncher-caption {
+	text-align: center;
+}
+
+.mclauncher-page {
+	padding: 18px 22px;
+}
+
+.mclauncher-page h2 {
+	margin: 0 0 8px;
+	font-size: 18px;
+}
+
+.mclauncher-page-header {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+}
+
+.mclauncher-list {
+	display: flex;
+	flex-direction: column;
+	border: 1px solid var(--mcl-line);
+	border-radius: 3px;
+	background: var(--mcl-panel);
+}
+
+.mclauncher-row {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 8px 12px;
+	border-bottom: 1px solid var(--mcl-line);
+}
+
+.mclauncher-row:last-child {
+	border-bottom: 0;
+}
+
+.mclauncher-row-info {
+	flex: 1;
+	min-width: 0;
+}
+
+.mclauncher-row-title {
+	font-weight: 600;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.mclauncher-row-sub {
+	color: var(--mcl-muted);
+	font-size: 11px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.mclauncher-badge {
+	padding: 2px 8px;
+	border-radius: 10px;
+	background: #2f4a25;
+	color: #b9e6a5;
+	font-size: 11px;
+}
+
+.mclauncher-empty {
+	padding: 24px;
+	color: var(--mcl-muted);
+	text-align: center;
+}
+
+.mclauncher-button {
+	padding: 6px 14px;
+	border: 1px solid #555;
+	border-radius: 3px;
+	background: #3a3a3a;
+	color: var(--mcl-text);
+	font: inherit;
+	cursor: pointer;
+}
+
+.mclauncher-button:hover:not(:disabled) {
+	background: #484848;
+}
+
+.mclauncher-button:disabled {
+	opacity: 0.5;
+	cursor: default;
+}
+
+.mclauncher-button-green {
+	border-color: var(--mcl-green-hover);
+	background: var(--mcl-green);
+}
+
+.mclauncher-button-green:hover:not(:disabled) {
+	background: var(--mcl-green-hover);
+}
+
+.mclauncher-input,
+.mclauncher-select {
+	padding: 6px 8px;
+	border: 1px solid #555;
+	border-radius: 3px;
+	background: #151515;
+	color: var(--mcl-text);
+	font: inherit;
+	min-width: 0;
+}
+
+.mclauncher-form {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+	margin: 12px 0;
+}
+
+.mclauncher-hint {
+	color: #ff9a8a;
+	font-size: 12px;
+	flex-basis: 100%;
+}
+
+.mclauncher-hint:empty {
+	display: none;
+}
+
+.mclauncher-check {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	margin: 4px 0;
+	cursor: pointer;
+}
+
+.mclauncher-fieldset {
+	margin: 0 0 16px;
+	padding: 10px 14px 14px;
+	border: 1px solid var(--mcl-line);
+	border-radius: 3px;
+	background: var(--mcl-panel);
+}
+
+.mclauncher-fieldset legend {
+	padding: 0 6px;
+	color: var(--mcl-muted);
+}
+
+.mclauncher-fieldset > .mclauncher-row {
+	padding-left: 0;
+	padding-right: 0;
+}
+
+.mclauncher-field {
+	display: grid;
+	grid-template-columns: 130px minmax(0, 1fr) auto;
+	align-items: center;
+	gap: 10px;
+	margin: 8px 0;
+}
+
+.mclauncher-signin {
+	margin-top: 10px;
+}
+
+.mclauncher-signin a {
+	color: var(--mcl-accent);
+}
+
+.mclauncher-code {
+	margin: 6px 0 10px;
+	font-family: 'Roboto Mono', monospace;
+	font-size: 24px;
+	letter-spacing: 3px;
+}
+
+.mclauncher-skin-grid {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
+	gap: 10px;
+}
+
+.mclauncher-skin-tile {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 4px;
+	padding: 8px;
+	border: 1px solid var(--mcl-line);
+	border-radius: 3px;
+	background: var(--mcl-panel);
+	color: var(--mcl-text);
+	font: inherit;
+	cursor: pointer;
+}
+
+.mclauncher-skin-tile canvas {
+	image-rendering: pixelated;
+}
+
+.mclauncher-skin-tile span {
+	max-width: 100%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.mclauncher-selected {
+	border-color: var(--mcl-accent);
+	box-shadow: 0 0 0 1px var(--mcl-accent);
+}
+
+.mclauncher-footer {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	padding: 10px 14px;
+	background: var(--mcl-panel);
+	border-top: 1px solid var(--mcl-line);
+}
+
+.mclauncher-footer-left {
+	display: flex;
+	gap: 8px;
+	min-width: 0;
+}
+
+.mclauncher-footer-left .mclauncher-select {
+	max-width: 190px;
+}
+
+.mclauncher-progress {
+	flex: 1;
+	min-width: 0;
+}
+
+.mclauncher-progress-text {
+	color: var(--mcl-muted);
+	font-size: 12px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.mclauncher-progress-bar {
+	height: 4px;
+	margin-top: 4px;
+	border-radius: 2px;
+	background: #333;
+	overflow: hidden;
+}
+
+.mclauncher-progress-fill {
+	width: 0;
+	height: 100%;
+	background: var(--mcl-accent);
+	transition: width 0.15s linear;
+}
+
+.mclauncher-play {
+	min-width: 180px;
+	padding: 12px 28px;
+	border: 0;
+	border-bottom: 3px solid var(--mcl-green-hover);
+	border-radius: 3px;
+	background: var(--mcl-green);
+	color: #fff;
+	font: inherit;
+	font-size: 15px;
+	font-weight: 700;
+	letter-spacing: 1px;
+	cursor: pointer;
+}
+
+.mclauncher-play:hover:not(:disabled) {
+	background: var(--mcl-green-hover);
+}
+
+.mclauncher-play:disabled {
+	opacity: 0.6;
+	cursor: default;
+}
+
+@media (max-width: 760px) {
+	.mclauncher-sidebar {
+		width: 140px;
+	}
+
+	.mclauncher-footer {
+		flex-wrap: wrap;
+	}
+
+	.mclauncher-play {
+		min-width: 0;
+		flex: 1;
+	}
+}

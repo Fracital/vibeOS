@@ -10,8 +10,30 @@ import {
 	SAB_KEY_CODES,
 	SAB_RING_CAPACITY,
 	type JavaWorkerBootMsg,
+	type MinecraftLaunchProfile,
 } from '../nt/java/javaWorker';
+import { JavaNetHost, type JavaNetFetch, type JavaNetLocalTarget, type JavaNetMessage } from '../nt/java/javaNet';
+import { getRelayUrl } from './relayEndpoints';
 import type { DesktopAPI, DesktopWindow } from './types';
+
+export type { MinecraftLaunchProfile };
+
+export interface JavaNetOptions {
+	// Wisp relay for guest TCP; defaults to the shared vibeOS relay
+	relayUrl?: string;
+	// in-page servers that take a connection before the relay is tried
+	localTarget?: JavaNetLocalTarget;
+}
+
+// Mojang's session server sends no CORS headers, so authlib's requests go through the
+// relay-backed fetch the Stomp browser installs, when it is loaded
+export const relayFetch: JavaNetFetch = async (url, init) => {
+	const proxied = (globalThis as { __vibeosWispProxyFetch?: (url: string, init?: RequestInit) => Promise<Response> })
+		.__vibeosWispProxyFetch;
+	if (proxied) return proxied(url, init);
+	const { wispFetch } = await import('../electron/wispNet');
+	return wispFetch(url, init);
+};
 
 export const MINECRAFT_1122_MANIFEST_URL = 'https://pages.eli.gift/vibedos/minecraft/1.12.2/manifest.json';
 export const MINECRAFT_1122_JAR_URL = 'https://pages.eli.gift/vibedos/minecraft/1.12.2/1.12.2.jar';
@@ -55,7 +77,8 @@ function createJavaWindow(
 	api: DesktopAPI,
 	title: string,
 	icon: string,
-	bootConfig: Omit<JavaWorkerBootMsg, 'type' | 'width' | 'height' | 'sharedInput'>
+	bootConfig: Omit<JavaWorkerBootMsg, 'type' | 'width' | 'height' | 'sharedInput' | 'netShared'>,
+	netOptions: JavaNetOptions = {}
 ): DesktopWindow {
 	return api.openWindow({
 		title,
@@ -148,10 +171,23 @@ function createJavaWindow(
 			const sharedBuf = typeof SharedArrayBuffer !== 'undefined' ? new SharedArrayBuffer(SAB_BYTE_LENGTH) : null;
 			const sab = sharedBuf ? new Int32Array(sharedBuf) : null;
 
+			const netHost = sharedBuf
+				? new JavaNetHost(
+						JavaNetHost.createBuffer(),
+						() => netOptions.relayUrl || getRelayUrl(),
+						relayFetch,
+						netOptions.localTarget ?? null
+					)
+				: null;
+
 			const worker = new Worker(new URL('../nt/java/javaWorker.ts', import.meta.url), { type: 'module' });
-			worker.onmessage = (ev: MessageEvent<WorkerOutMsg>) => {
+			worker.onmessage = (ev: MessageEvent<WorkerOutMsg | JavaNetMessage>) => {
 				const msg = ev.data;
 				if (!msg) return;
+				if (msg.type === 'net') {
+					netHost?.handle(msg);
+					return;
+				}
 				if (msg.type === 'status' && msg.text) {
 					overlay.textContent = msg.text;
 				} else if (msg.type === 'title' && msg.title) {
@@ -302,12 +338,14 @@ function createJavaWindow(
 				width: canvas.width,
 				height: canvas.height,
 				sharedInput: sharedBuf,
+				netShared: netHost?.sab ?? null,
 			};
 			worker.postMessage(bootMsg);
 
 			return () => {
 				if (sab) Atomics.store(sab, 0, 1);
 				worker.terminate();
+				netHost?.dispose();
 				resizeObserver.disconnect();
 				canvas.removeEventListener('click', onCanvasClick);
 				canvas.removeEventListener('contextmenu', onContextMenu);
@@ -342,9 +380,21 @@ export function runJavaJar(
 	);
 }
 
-export function openMinecraft1122(api: DesktopAPI, extraArgs: readonly string[] = []): DesktopWindow {
-	return createJavaWindow(api, 'Minecraft 1.12.2', MINECRAFT_1122_ICON, {
-		mode: 'minecraft',
-		extraArgs: [...extraArgs],
-	});
+export function openMinecraft1122(
+	api: DesktopAPI,
+	extraArgs: readonly string[] = [],
+	launch?: MinecraftLaunchProfile,
+	netOptions: JavaNetOptions = {}
+): DesktopWindow {
+	return createJavaWindow(
+		api,
+		'Minecraft 1.12.2',
+		MINECRAFT_1122_ICON,
+		{
+			mode: 'minecraft',
+			extraArgs: [...extraArgs],
+			launch,
+		},
+		netOptions
+	);
 }

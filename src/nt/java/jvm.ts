@@ -344,6 +344,15 @@ export class JavaVm implements LwjglNativeTarget {
 	private readonly coopThreads: CooperativeThread[] = [];
 	private readonly activePumpingThreads = new Set<CooperativeThread>();
 	onThreadStart?: (name: string, targetClass: string) => void;
+	// threads with no built-in pump below (server connector, ping pool workers) never run unless
+	// a hook supplies a cooperative step for them; return null to leave a thread parked
+	threadStartHook?: (threadObj: JObject, target: JObject) => (() => boolean) | null;
+	// Netty executors only drain their task queue here; an NIO event loop also needs its socket
+	// readiness processed after each drain, which javaNet.ts does through this hook
+	executorStepHook?: (executor: JObject) => void;
+	// the in-memory C:\ the guest sees; the launcher seeds files such as servers.dat into it
+	virtualFiles = new Map<string, Uint8Array>();
+	virtualDirs = new Set<string>();
 
 	pumpCooperativeThreads(): void {
 		if (this.coopThreads.length === 0) return;
@@ -4193,6 +4202,7 @@ export class JavaVm implements LwjglNativeTarget {
 							const state = Number(exec.fields.get('state:I') ?? 2);
 							if (state >= 3) return false;
 							this.invokeVirtual(exec.cls.name, 'runAllTasks', '()Z', [exec]);
+							this.executorStepHook?.(exec);
 							return true;
 						},
 					});
@@ -4206,6 +4216,9 @@ export class JavaVm implements LwjglNativeTarget {
 					return;
 				}
 			}
+
+			const hookStep = this.threadStartHook?.(t, target);
+			if (hookStep) this.coopThreads.push({ threadObj: t, name, alive: true, step: hookStep });
 		};
 
 		// Fast 5x5 (25 chunks) spawn area preload instead of 25x25 (625 chunks) so world creation
@@ -4609,6 +4622,8 @@ export class JavaVm implements LwjglNativeTarget {
 			'C:\\Temp',
 		]);
 		const vfsFiles = new Map<string, Uint8Array>();
+		this.virtualFiles = vfsFiles;
+		this.virtualDirs = vfsDirs;
 		// Default low renderDistance (3 chunks) so integrated server + chunk meshing stay responsive
 		vfsFiles.set(
 			'C:\\Users\\Player\\.minecraft\\options.txt',

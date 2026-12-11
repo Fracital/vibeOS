@@ -2331,6 +2331,18 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			launch: (args) => openMinecraft1122(api, args ?? []),
 		},
 		{
+			id: 'game-minecraft-launcher',
+			name: 'Minecraft Launcher',
+			genericName: 'Game Launcher',
+			comment: 'Install Minecraft versions, manage skins and servers, and start the 1.12.2 client',
+			icon: MINECRAFT_1122_ICON,
+			categories: ['Game'],
+			keywords: ['minecraft', 'launcher', 'versions', 'skins', 'servers', 'multiplayer', 'rustlaunchermc'],
+			launch: () => {
+				void import('./mcLauncher').then((m) => m.openMinecraftLauncher(api));
+			},
+		},
+		{
 			id: 'vibedos',
 			name: 'vibeDOS',
 			genericName: 'Windows Compatibility Layer',

@@ -4,6 +4,8 @@
 
 import { JarClassPath } from './jarLoader';
 import { JavaVm } from './jvm';
+import { JavaNetClient, registerJavaNetNatives } from './javaNet';
+import type { JavaVm as JavaVmType, JObject } from './jvm';
 import { importJvmSnapshot } from './jvmSnapshot';
 import { LwjglBridge } from './lwjglBridge';
 
@@ -36,6 +38,61 @@ export interface JavaWorkerBootMsg {
 	args?: string[];
 	extraArgs?: string[];
 	sharedInput?: SharedArrayBuffer | null;
+	// TCP over the Wisp relay (src/nt/java/javaNet.ts); without it the guest has no network
+	netShared?: SharedArrayBuffer | null;
+	// what the launcher (src/dom/mcLauncher.ts) chose; the plain app entry sends none of these
+	launch?: MinecraftLaunchProfile;
+}
+
+export interface MinecraftLaunchProfile {
+	username: string;
+	uuid: string;
+	accessToken: string;
+	userType: string;
+	server?: { host: string; port: number } | null;
+	// files placed under the guest's .minecraft before the game reads them (servers.dat)
+	files?: Array<{ name: string; data: Uint8Array }>;
+}
+
+const GUEST_MC_DIR = 'C:\\Users\\Player\\.minecraft';
+
+// the menu snapshot was taken as "Player"; swap the 1.12.2 client's Session (bib.af, class bii)
+// so the chosen name and token reach the server, then open Direct Connect's screen (bkr) when a
+// server was picked
+function applyLaunchProfile(vm: JavaVmType, mc: JObject, launch: MinecraftLaunchProfile): void {
+	if (mc.cls.name !== 'bib') return;
+	const session = vm.createObject('bii');
+	vm.invokeSpecial('bii', '<init>', '(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V', [
+		session,
+		vm.createString(launch.username),
+		vm.createString(launch.uuid.replace(/-/g, '')),
+		vm.createString(launch.accessToken),
+		vm.createString(launch.userType === 'msa' ? 'mojang' : 'legacy'),
+	]);
+	mc.fields.set('af:Lbii;', session);
+	if (launch.server) {
+		const screen = vm.createObject('bkr');
+		vm.invokeSpecial('bkr', '<init>', '(Lblk;Lbib;Ljava/lang/String;I)V', [
+			screen,
+			(mc.fields.get('m:Lblk;') as JObject | null | undefined) ?? null,
+			mc,
+			vm.createString(launch.server.host),
+			launch.server.port,
+		]);
+		vm.invokeVirtual('bib', 'a', '(Lblk;)V', [mc, screen]);
+	}
+}
+
+function seedGuestFiles(vm: JavaVmType, launch: MinecraftLaunchProfile | undefined): void {
+	for (const file of launch?.files ?? []) {
+		vm.virtualFiles.set(`${GUEST_MC_DIR}\\${file.name.replace(/\//g, '\\')}`, file.data);
+	}
+}
+
+function attachNet(vm: JavaVmType, msg: JavaWorkerBootMsg, workerScope: Worker): void {
+	if (!msg.netShared) return;
+	const net = new JavaNetClient(msg.netShared, (m, transfer) => workerScope.postMessage(m, transfer ?? []));
+	registerJavaNetNatives(vm, net, (t) => console.debug(t));
 }
 
 // SharedArrayBuffer ring buffer layout (Int32Array):
@@ -199,6 +256,7 @@ self.onmessage = async (ev: MessageEvent<JavaWorkerBootMsg>) => {
 				stderr: (t) => console.warn('[vibeDOS JVM]', t),
 			});
 			vm.attachLwjgl(bridge);
+			attachNet(vm, msg, workerScope);
 			vm.runMain(entryClass, msg.args ?? []);
 			return;
 		}
@@ -215,6 +273,7 @@ self.onmessage = async (ev: MessageEvent<JavaWorkerBootMsg>) => {
 
 		const rtUrl = resolveArtifactUrl(manifest.rtJar, JAVA8_RT_JAR_URL);
 		const clientUrl = resolveArtifactUrl(manifest.clientJar, MINECRAFT_1122_JAR_URL);
+		const launch = msg.launch;
 		const useSnapshot = !(msg.extraArgs && msg.extraArgs.length > 0);
 
 		postStatus('Downloading rt.jar, Minecraft 1.12.2.jar & boot snapshot...');
@@ -253,11 +312,13 @@ self.onmessage = async (ev: MessageEvent<JavaWorkerBootMsg>) => {
 			stdout: (t) => console.debug('[Minecraft]', t),
 			stderr: (t) => console.warn('[Minecraft]', t),
 			systemProperties: {
-				'user.name': 'Player',
+				'user.name': launch?.username ?? 'Player',
 				'org.lwjgl.opengl.Display.allowSoftwareOpenGL': 'false',
 			},
 		});
 		vm.attachLwjgl(bridge);
+		attachNet(vm, msg, workerScope);
+		seedGuestFiles(vm, launch);
 
 		if (snapGzBytes) {
 			try {
@@ -268,6 +329,16 @@ self.onmessage = async (ev: MessageEvent<JavaWorkerBootMsg>) => {
 					offscreen.height = height;
 					bridge.resize(width, height);
 				}
+				// the snapshot's client thread (bib.aR) is not the object Thread.currentThread() returns
+				// after restore, so every packet handler would think it runs off-thread and requeue
+				// itself forever (multiplayer stuck at "Logging in...")
+				if (restored.rootObj.cls.name === 'bib') {
+					restored.rootObj.fields.set(
+						'aR:Ljava/lang/Thread;',
+						vm.invokeStatic('java/lang/Thread', 'currentThread', '()Ljava/lang/Thread;', [])
+					);
+				}
+				if (launch) applyLaunchProfile(vm, restored.rootObj, launch);
 				while (!bridge.closeRequested) {
 					vm.invokeSpecial(restored.runLoopClass, restored.runLoopMethod, restored.runLoopDesc, [restored.rootObj]);
 					const running = restored.rootObj.fields.get('D:Z');
@@ -281,14 +352,15 @@ self.onmessage = async (ev: MessageEvent<JavaWorkerBootMsg>) => {
 
 		const mainClass = manifest.mainClass ?? 'net.minecraft.client.main.Main';
 		const launchArgs = [
-			'--username', 'Player',
+			'--username', launch?.username ?? 'Player',
 			'--version', '1.12.2',
 			'--gameDir', 'C:\\Users\\Player\\.minecraft',
 			'--assetsDir', 'C:\\Users\\Player\\.minecraft\\assets',
 			'--assetIndex', '1.12',
-			'--uuid', '00000000-0000-0000-0000-000000000000',
-			'--accessToken', 'offline',
-			'--userType', 'legacy',
+			'--uuid', launch?.uuid ?? '00000000-0000-0000-0000-000000000000',
+			'--accessToken', launch?.accessToken ?? 'offline',
+			'--userType', launch?.userType === 'msa' ? 'mojang' : 'legacy',
+			...(launch?.server ? ['--server', launch.server.host, '--port', String(launch.server.port)] : []),
 			'--width', String(width),
 			'--height', String(height),
 			...(msg.extraArgs ?? []),
