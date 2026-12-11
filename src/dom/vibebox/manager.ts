@@ -1,6 +1,7 @@
 // vibeBox Manager: 1:1 VirtualBox Manager built on vqt (QMainWindow, QToolBar, QSplitter, QStatusBar) with real VirtualBox icons.
 import { assetUrl, type DesktopAPI, type DesktopWindow } from '../types';
 import { fetchCachedSnapshotBytes, prefetchSnapshot } from './vibeDosBridge';
+import { prefetchSelectedVm } from './vmBootPrefetch';
 import { createGtkMenubar } from '../gtkMenubar';
 import { openFileManager } from '../fileManager';
 import * as fs from '../fsPromises';
@@ -606,19 +607,21 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 				selectedVmId ? vibeBoxStore.getVm(selectedVmId) : undefined;
 
 			let snapshotPrefetchTimer: number | null = null;
-			const scheduleSnapshotPrefetch = (vm: VmConfig | undefined): void => {
+			// selecting or hovering a VM starts its saved state, extent map and the first
+			// part of its recorded disk working set, so a start a moment later finds them cached
+			const scheduleSnapshotPrefetch = (vm: VmConfig | undefined, delayMs = 200): void => {
 				if (snapshotPrefetchTimer !== null) {
 					window.clearTimeout(snapshotPrefetchTimer);
 					snapshotPrefetchTimer = null;
 				}
-				if (!vm?.stateImageUrl || vm.bootMenu || vibeBoxStore.isSavedStateDiscarded(vm.id)) {
-					return;
-				}
-				const stateUrl = vm.stateImageUrl;
+				if (!vm || vm.engine !== 'vibedos') return;
+				const resume = Boolean(
+					vm.stateImageUrl && !vm.bootMenu && !vibeBoxStore.isSavedStateDiscarded(vm.id)
+				);
 				snapshotPrefetchTimer = window.setTimeout(() => {
 					snapshotPrefetchTimer = null;
-					prefetchSnapshot(stateUrl);
-				}, 200);
+					prefetchSelectedVm(vm, resume, prefetchSnapshot);
+				}, delayMs);
 			};
 
 			// Hidden file input for Import Appliance / Add VM (.json)
@@ -1785,6 +1788,9 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 
 						row.addEventListener('click', () => {
 							selectRowInPlace();
+						});
+						row.addEventListener('pointerenter', () => {
+							scheduleSnapshotPrefetch(vm, 350);
 						});
 						row.addEventListener('dblclick', (ev) => {
 							ev.stopPropagation();

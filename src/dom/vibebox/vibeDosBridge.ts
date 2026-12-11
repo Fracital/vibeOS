@@ -13,6 +13,18 @@ import {
 	vibeBoxStore,
 } from './model';
 import { checkSnapshotCompatibility, inspectVdsSnapshotHeader } from './snapshotGuard';
+import { createBootTrace, type VmBootTrace } from './vmBootTrace';
+import {
+	extentMapVersion,
+	fetchPersistedSmallAsset,
+	packCacheKey,
+	setVmAssetFetch,
+	startVmAssetPrefetch,
+	vmAssetScheduler,
+	type VmPrefetchHandle,
+} from './vmBootPrefetch';
+import { PRIORITY_BLOCKING } from './vmAssetScheduler';
+import { decodeBrotliOffThread } from './brotliWorkerPool';
 import type { VmConfig, VmStorageSlot } from './model';
 import { activeVmSessions } from './session';
 import type { VmProcessMeta, VmSession, VmSessionCallbacks, VmSessionStats } from './session';
@@ -359,6 +371,9 @@ async function directFetchWithWispFallback(
 	return stompFetch(url, { headers: relayHeaders, signal: init.signal });
 }
 
+// the VM asset scheduler fetches through the same Wisp relay fallback as the disk streams
+setVmAssetFetch((url, init) => directFetchWithWispFallback(url, { signal: init.signal ?? undefined }));
+
 async function fetchBytesWithProgress(
 	url: string,
 	label: string,
@@ -449,6 +464,8 @@ class RemoteDiskChunkStream {
 	private vextInitPromise: Promise<CatalogExtentBlockDevice> | null = null;
 	private readonly vextPackInFlight = new Map<number, Promise<void>>();
 	private vextPrefetchInFlight = 0;
+	private vextMapVersion = '';
+	private vextPackIndex: Map<string, number> | null = null;
 
 	constructor(slot: VmStorageSlot) {
 		if (!slot.url) {
@@ -476,14 +493,17 @@ class RemoteDiskChunkStream {
 		if (this.vextDevice) return this.vextDevice;
 		if (this.vextInitPromise) return this.vextInitPromise;
 		this.vextInitPromise = (async () => {
-			const response = await directFetchWithWispFallback(this.url, { signal });
-			if (!response.ok) {
-				throw new Error(
-					`Failed to fetch extent map ${this.label}: HTTP ${response.status} ${response.statusText}`.trim()
-				);
+			// the asset scheduler shares this fetch with startVmAssetPrefetch, which asks for the
+			// same map at the same moment, and keeps it in CacheStorage for the next boot
+			let raw: Uint8Array;
+			try {
+				raw = await fetchPersistedSmallAsset(this.url, PRIORITY_BLOCKING, signal);
+			} catch (err) {
+				if (signal?.aborted) throw err;
+				throw new Error(`Failed to fetch extent map ${this.label}: ${String((err as Error)?.message ?? err)}`);
 			}
-			const raw = new Uint8Array(await response.arrayBuffer());
 			const dev = CatalogExtentBlockDevice.fromExtentMapBytes(raw, { readOnly: true });
+			this.vextMapVersion = extentMapVersion(raw);
 			this.vextDevice = dev;
 			this.totalSize = dev.sizeBytes;
 			return dev;
@@ -567,18 +587,24 @@ class RemoteDiskChunkStream {
 		prefetchNeighbors = true
 	): Promise<void> {
 		if (dev.isPackLoaded(packId)) return;
-		const existing = this.vextPackInFlight.get(packId);
-		if (existing) return existing;
-		const url = dev.packUrls[packId];
+		// a prefetch decode that failed leaves the pack unloaded: fetch it here instead
+		for (let existing = this.vextPackInFlight.get(packId); existing; existing = this.vextPackInFlight.get(packId)) {
+			await existing.catch(() => {});
+			if (dev.isPackLoaded(packId)) return;
+			if (this.vextPackInFlight.get(packId) === existing) break;
+		}
+		const url = new URL(dev.packUrls[packId], this.url).href;
 		const task = (async () => {
-			const response = await directFetchWithWispFallback(url, { signal });
-			if (!response.ok) {
-				throw new Error(
-					`Failed to fetch catalog pack ${url}: HTTP ${response.status} ${response.statusText}`.trim()
-				);
-			}
-			const bytes = new Uint8Array(await response.arrayBuffer());
-			dev.setPackData(packId, bytes, url.toLowerCase().endsWith('.br'));
+			// a pack the working-set prefetch already queued or started is promoted, not fetched
+			// twice; the response lands in CacheStorage under the extent map's version
+			const bytes = await vmAssetScheduler().request(url, {
+				priority: PRIORITY_BLOCKING,
+				signal,
+				cacheKey: this.vextMapVersion ? packCacheKey(url, this.vextMapVersion) : undefined,
+			});
+			if (dev.isPackLoaded(packId)) return;
+			const decoded = url.toLowerCase().endsWith('.br') ? await decodeBrotliOffThread(bytes) : bytes;
+			if (!dev.isPackLoaded(packId)) dev.setPackData(packId, decoded, false);
 		})().finally(() => {
 			this.vextPackInFlight.delete(packId);
 		});
@@ -591,6 +617,48 @@ class RemoteDiskChunkStream {
 
 	get totalChunks(): number {
 		return this.totalSize > 0 ? Math.max(1, Math.ceil(this.totalSize / this.chunkSize)) : 1;
+	}
+
+	get extentDevice(): CatalogExtentBlockDevice | null {
+		return this.vextDevice;
+	}
+
+	// a pack the working-set prefetch fetched: decode it into the device before the guest asks.
+	// Decoding on the guest's read cost 50 ms or more per 5 to 8 MB pack on the page thread, which
+	// kept 13 of 42 NT 4.0 resume reads waiting with every pack already in CacheStorage
+	// (tooling/probe-vm-boot-waterfall.mjs, 2026-12-11); the worker pool decodes them in parallel
+	// while the guest runs, and a read that arrives first waits on the same task.
+	adoptPrefetchedPack(url: string, bytes: Uint8Array): void {
+		const dev = this.vextDevice;
+		if (!dev) return;
+		if (!this.vextPackIndex) {
+			this.vextPackIndex = new Map();
+			dev.packUrls.forEach((u, i) => this.vextPackIndex!.set(new URL(u, this.url).href, i));
+		}
+		const packId = this.vextPackIndex.get(url);
+		if (packId === undefined || dev.isPackLoaded(packId) || this.vextPackInFlight.has(packId)) return;
+		const task = (async () => {
+			const decoded = url.toLowerCase().endsWith('.br') ? await decodeBrotliOffThread(bytes) : bytes;
+			if (!dev.isPackLoaded(packId)) dev.setPackData(packId, decoded, false);
+		})().finally(() => {
+			this.vextPackInFlight.delete(packId);
+		});
+		this.vextPackInFlight.set(packId, task);
+		task.catch(() => {});
+	}
+
+	describeChunk(chunkIndex: number): { packs: number[]; missing: number[] } | null {
+		const dev = this.vextDevice;
+		if (!dev) return null;
+		const startByte = chunkIndex * this.chunkSize;
+		if (startByte >= dev.sizeBytes) return { packs: [], missing: [] };
+		const byteLen = Math.min(this.chunkSize, dev.sizeBytes - startByte);
+		const startLba = Math.floor(startByte / dev.sectorSize);
+		const count = Math.ceil(byteLen / dev.sectorSize);
+		return {
+			packs: dev.collectPackIdsForRange(startLba, count),
+			missing: dev.collectMissingPackIdsForRange(startLba, count),
+		};
 	}
 
 	getCached(chunkIndex: number): Uint8Array | undefined {
@@ -777,6 +845,8 @@ export class VibeDosSession implements VmSession {
 
 	private hdaStream: RemoteDiskChunkStream | null = null;
 	private totalDiskBytes = 0;
+	private bootTrace: VmBootTrace | null = null;
+	private assetPrefetch: VmPrefetchHandle | null = null;
 
 	private reqIdCounter = 1;
 	private pendingRegsRequests = new Map<number, (regs: VibeDosCpuRegs | null) => void>();
@@ -1049,6 +1119,9 @@ export class VibeDosSession implements VmSession {
 			const willRestoreState = Boolean(
 				!options?.cold && this.config.stateImageUrl && !this.config.bootMenu
 			);
+			const trace = createBootTrace(this.vmId, this.config.presetKey ?? null, willRestoreState ? 'resume' : 'cold');
+			this.bootTrace = trace;
+			trace.mark('start');
 			const stateBytesPromise: Promise<ArrayBuffer | null> =
 				willRestoreState && this.config.stateImageUrl
 					? fetchCachedSnapshotBytes(this.config.stateImageUrl, abort.signal).catch(() => null)
@@ -1067,6 +1140,18 @@ export class VibeDosSession implements VmSession {
 			let hdaBytes: Uint8Array | null = null;
 			if (hdaIsStreamed && this.config.storage.hda) {
 				hdaStream = new RemoteDiskChunkStream(this.config.storage.hda);
+				if (hdaStream.isVext) {
+					trace.extentMapUrl = hdaStream.url;
+					// the recorded disk working set (public/catalogs/vm-working-sets.json) starts now,
+					// beside the snapshot and the extent map, instead of one guest read at a time
+					const stream = hdaStream;
+					this.assetPrefetch?.abort();
+					this.assetPrefetch = startVmAssetPrefetch(this.config, {
+						mode: willRestoreState ? 'resume' : 'cold',
+						stage: 'boot',
+						onPack: (url, bytes) => stream.adoptPrefetchedPack(url, bytes),
+					});
+				}
 				this.callbacks.onProgress?.(`Streaming ${hdaStream.label} (boot sector)...`, 0.2);
 				const chunk0 = await hdaStream.fetchChunk(0, abort.signal);
 				hdaInitialChunks.push({ index: 0, data: chunk0 });
@@ -1089,6 +1174,7 @@ export class VibeDosSession implements VmSession {
 						}
 					}
 				}
+				(trace as unknown as { packUrls: readonly string[] }).packUrls = hdaStream.extentDevice?.packUrls ?? [];
 				if (sequence === this.generation && !this.destroyed) {
 					this.callbacks.onProgress?.(`Ready to stream ${hdaStream.label}`, 0.8);
 				}
@@ -1182,6 +1268,7 @@ export class VibeDosSession implements VmSession {
 				throw new Error('Disk image does not contain a valid 0x55AA boot sector.');
 			}
 
+			trace.mark('disks-ready');
 			this.callbacks.onProgress?.(`Starting isolated vibeDOS host...`, 0.88);
 			let target = selectVibeDosOrigin();
 			let mounted = await this.mountRunner(screenContainer, target, sequence);
@@ -1220,6 +1307,7 @@ export class VibeDosSession implements VmSession {
 				throw new Error('vibeDOS host iframe failed to initialize');
 			}
 
+			trace.mark('runner-mounted');
 			this.iframe = mounted.iframe;
 			this.port = mounted.port;
 			this.crossOrigin = target.crossOrigin;
@@ -1311,6 +1399,7 @@ export class VibeDosSession implements VmSession {
 			if (willRestoreState) {
 				try {
 					const buf = await stateBytesPromise;
+					trace.mark('state-bytes');
 					if (buf && buf.byteLength >= 4) {
 						if (hasVds1Magic(buf)) {
 							const meta = inspectVdsSnapshotHeader(buf);
@@ -1391,6 +1480,7 @@ export class VibeDosSession implements VmSession {
 				transfer
 			);
 			this.flushPendingGuestResize(true);
+			trace.mark('boot-posted');
 
 			this.running = true;
 			this.paused = false;
@@ -1714,16 +1804,32 @@ export class VibeDosSession implements VmSession {
 	): Promise<void> {
 		const stream = this.hdaStream;
 		if (!stream || !this.port) return;
+		const trace = this.bootTrace;
 
 		try {
 			const signal = this.loadAbort?.signal;
-			// Start requested chunk and sequential read-ahead prefetches concurrently so HTTP/2
-			// multiplexes them in a single RTT instead of serializing prefetch behind the primary read.
+			const traceRead = (index: number, ahead: boolean, read: Promise<Uint8Array>): void => {
+				if (!trace) return;
+				const start = trace.now();
+				const before = stream.describeChunk(index);
+				if (before) trace.touchPacks(before.packs, ahead);
+				void read
+					.then(() => {
+						if (!before) {
+							const after = stream.describeChunk(index);
+							if (after) trace.touchPacks(after.packs, ahead);
+						}
+						trace.addDemand({ chunk: index, start, end: trace.now(), fetchedPacks: before?.missing ?? [], ahead });
+					})
+					.catch(() => {});
+			};
 			const primaryPromise = stream.fetchChunk(chunkIndex, signal);
+			traceRead(chunkIndex, false, primaryPromise);
 			for (const nextIdx of prefetch) {
 				if (nextIdx < 0 || nextIdx >= stream.totalChunks) continue;
-				void stream
-					.fetchChunk(nextIdx, signal)
+				const ahead = stream.fetchChunk(nextIdx, signal);
+				traceRead(nextIdx, true, ahead);
+				void ahead
 					.then((prefetched) => {
 						if (this.destroyed || sequence !== this.generation || !this.port) return;
 						const prefetchCopy = new Uint8Array(prefetched.byteLength);
@@ -1762,6 +1868,8 @@ export class VibeDosSession implements VmSession {
 
 		switch (msg.type) {
 			case 'ready': {
+				this.bootTrace?.mark('ready');
+				this.assetPrefetch?.firstFrame();
 				this.running = true;
 				this.paused = false;
 				this.seamlessFrameInFlight = false;
@@ -2588,6 +2696,8 @@ export class VibeDosSession implements VmSession {
 		this.paused = false;
 		this.loadAbort?.abort();
 		this.loadAbort = null;
+		this.assetPrefetch?.abort();
+		this.assetPrefetch = null;
 		this.teardownRunner();
 		this.hdaStream = null;
 		this.gpuInfoListeners.clear();
