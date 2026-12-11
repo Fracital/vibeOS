@@ -835,10 +835,15 @@ function isGraphicsDesktopCandidate(vm, stats, preset) {
 }
 
 function generateOsSnapshot(osKey, opts) {
-	const preset = OS_PRESETS[osKey];
-	if (!preset) {
+	const basePreset = OS_PRESETS[osKey];
+	if (!basePreset) {
 		throw new Error(`Unknown OS: ${osKey}. Valid options: ${Object.keys(OS_PRESETS).join(', ')}`);
 	}
+	const preset = {
+		...basePreset,
+		...(opts.memoryMb ? { memoryMb: opts.memoryMb } : {}),
+		...(opts.cpus ? { cpuCount: opts.cpus } : {}),
+	};
 	const maxInsns = opts.maxInsns ?? preset.maxInsns;
 	const outDir = resolve(REPO_ROOT, opts.outDir);
 	mkdirSync(outDir, { recursive: true });
@@ -1116,6 +1121,8 @@ function parseArgs(argv) {
 		saveCkptAt: null,
 		saveCkptPath: null,
 		maxInsns: null,
+		memoryMb: null,
+		cpus: null,
 		skipVerify: false,
 		help: false,
 	};
@@ -1136,6 +1143,10 @@ function parseArgs(argv) {
 			opts.saveCkptPath = argv[++i] || null;
 		} else if (arg === '--max-insns') {
 			opts.maxInsns = parseCount(argv[++i], null);
+		} else if (arg === '--memory-mb') {
+			opts.memoryMb = Number(argv[++i]) || null;
+		} else if (arg === '--cpus') {
+			opts.cpus = Number(argv[++i]) || null;
 		} else if (arg === '--skip-verify') {
 			opts.skipVerify = true;
 		} else if (arg === '--help' || arg === '-h') {
@@ -1156,6 +1167,8 @@ if (opts.help) {
 		`  --cache-dir <dir>    (default: /tmp/vibedos-cache)\n` +
 		`  --out-dir <dir>      (default: public/vibedos-states)\n` +
 		`  --max-insns <N>      (override instruction limit, e.g. 50m)\n` +
+		`  --memory-mb <N>      (override guest RAM; 4096 clamps to 3584)\n` +
+		`  --cpus <N>           (override CPU count)\n` +
 		`  --skip-verify        (skip round-trip restore check)`,
 	);
 	process.exit(0);

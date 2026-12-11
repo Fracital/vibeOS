@@ -531,7 +531,8 @@ export class DosMemory {
 			}
 			this.wasmMemory = null;
 			this.metaBase = 0;
-			this.ramSize = options.buffer.byteLength >>> 0;
+			// a 4 GiB buffer is 2^32 bytes, which >>> 0 wraps to 0; guest RAM stops below the PCI hole
+			this.ramSize = Math.min(options.buffer.byteLength, MAX_MEMORY_MB * 1024 * 1024);
 			this.memoryMb = Math.max(1, Math.floor(this.ramSize / (1024 * 1024)));
 			this.backingBuffer = options.buffer;
 			this.isShared =
@@ -539,10 +540,12 @@ export class DosMemory {
 				options.buffer instanceof SharedArrayBuffer;
 		} else {
 			const reqMb = options?.memoryMb ?? DEFAULT_MEMORY_MB;
-			if (!Number.isFinite(reqMb) || reqMb < 1 || reqMb > MAX_MEMORY_MB) {
+			if (!Number.isFinite(reqMb) || reqMb < 1) {
 				throw new Error(`DosMemory memoryMb out of range (1..${MAX_MEMORY_MB}): ${reqMb}`);
 			}
-			const clampedMb = Math.floor(reqMb);
+			// a 4096 MB request (settings paths that skip the slider) clamps to the RAM that fits
+			// below the 0xE0000000 PCI hole instead of failing the boot
+			const clampedMb = Math.min(MAX_MEMORY_MB, Math.floor(reqMb));
 			const wantShared = Boolean(options?.shared && typeof SharedArrayBuffer !== 'undefined');
 			// Step down through browser-safe WASM32 memory sizes when the host rejects huge
 			// contiguous or >2 GiB shared WebAssembly.Memory allocations, keeping wasmMemory !== null
@@ -560,7 +563,7 @@ export class DosMemory {
 				const sharedModes = wantShared ? [true, false] : [false];
 				outer: for (const sharedMode of sharedModes) {
 					for (const mb of candidateMbs) {
-						const ramBytes = Math.max(TOTAL_RAM_SIZE, mb * 1024 * 1024) >>> 0;
+						const ramBytes = Math.max(TOTAL_RAM_SIZE, mb * 1024 * 1024);
 						const pages = (ramBytes >>> 16) + WASM_META_PAGES;
 						try {
 							const desc: WebAssembly.MemoryDescriptor = sharedMode
@@ -577,7 +580,7 @@ export class DosMemory {
 				}
 			}
 			this.memoryMb = allocatedMb;
-			this.ramSize = Math.max(TOTAL_RAM_SIZE, allocatedMb * 1024 * 1024) >>> 0;
+			this.ramSize = Math.max(TOTAL_RAM_SIZE, allocatedMb * 1024 * 1024);
 			if (wasmMem !== null) {
 				this.wasmMemory = wasmMem;
 				this.metaBase = this.ramSize;

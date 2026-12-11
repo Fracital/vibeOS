@@ -7,6 +7,8 @@
 //   node --experimental-transform-types tooling/capture-modern-windows-states.mjs --os tiny7 --resume /tmp/tiny7-30b.vds.br
 //   add --reboot-after-resume to cold boot from a checkpoint's disk writes (a checkpoint saved after a
 //   guest reset the emulator dropped)
+//   add --ckpt-every 120 --ckpt-pattern /tmp/tiny81-boot-%d.vds --ckpt-index 23 to write numbered raw
+//   checkpoints during one long run (keeps the latest --ckpt-keep, default 2)
 
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -340,6 +342,10 @@ function parseArgs(argv) {
 		fixLegacyApApic: false,
 		cpus: null,
 		rebootAfterResume: false,
+		ckptEverySec: 0,
+		ckptPattern: null,
+		ckptIndex: 0,
+		ckptKeep: 2,
 	};
 	for (let i = 2; i < argv.length; i++) {
 		const a = argv[i];
@@ -359,6 +365,10 @@ function parseArgs(argv) {
 		else if (a === '--fix-legacy-ap-apic') opts.fixLegacyApApic = true;
 		else if (a === '--cpus') opts.cpus = Number(argv[++i]) || null;
 		else if (a === '--reboot-after-resume') opts.rebootAfterResume = true;
+		else if (a === '--ckpt-every') opts.ckptEverySec = Number(argv[++i]) || 0;
+		else if (a === '--ckpt-pattern') opts.ckptPattern = argv[++i];
+		else if (a === '--ckpt-index') opts.ckptIndex = Number(argv[++i]) || 0;
+		else if (a === '--ckpt-keep') opts.ckptKeep = Math.max(1, Number(argv[++i]) || 2);
 	}
 	return opts;
 }
@@ -446,6 +456,7 @@ function main() {
 	let lastReportTime = tStart;
 	let lastReportInsns = 0;
 	let lastLivePngTime = tStart;
+	let lastCkptTime = tStart;
 	let lastHash = -1;
 	let stableCount = 0;
 	let reachedDesktop = false;
@@ -490,6 +501,18 @@ function main() {
 		}
 
 		const now = performance.now();
+		// a restore starts with an empty JIT cache and spends its first 30 to 45 s recompiling, so
+		// long runs write numbered checkpoints in place instead of restarting every leg
+		if (opts.ckptEverySec > 0 && opts.ckptPattern && now - lastCkptTime >= opts.ckptEverySec * 1000) {
+			lastCkptTime = now;
+			opts.ckptIndex++;
+			const ckPath = opts.ckptPattern.replace('%d', String(opts.ckptIndex));
+			writeFileSync(ckPath, vm.saveState());
+			writeFileSync(livePngPath, encodePreviewPng(vm.renderFrame()));
+			const old = opts.ckptPattern.replace('%d', String(opts.ckptIndex - opts.ckptKeep));
+			if (opts.ckptIndex - opts.ckptKeep >= 0 && old !== opts.resume && existsSync(old)) unlinkSync(old);
+			console.log(`  [${opts.os}] checkpoint ${ckPath} at ${(totalInsns / 1e6).toFixed(1)}M insns`);
+		}
 		if (now - tStart >= opts.timeLimitSec * 1000) {
 			stopReason = 'timeLimit';
 			break;
@@ -540,9 +563,11 @@ function main() {
 				writeFileSync(livePngPath, encodePreviewPng(liveFrame));
 			}
 
+			const js = vm.cpu.x64.jit.getStats();
 			console.log(
 				`  [${opts.os}] ${(totalInsns / 1e6).toFixed(1)}M insns | ${mips.toFixed(1)} MIPS (avg ${avgMips.toFixed(1)}) | ` +
 				`${size.width}x${size.height} svga=${vm.svga.isEnabled()} halted=${res.halted} warps=${vm.hltWarper.totalWarps} ` +
+				`jit=${js.compiledBlocks}c/${js.smcInvalidations}smc/${js.cacheFlushes}f/${(js.jitInstructions / 1e6).toFixed(0)}Mi ` +
 				`stable=${stableCount}${nbStr} ${loc}`,
 			);
 		}
