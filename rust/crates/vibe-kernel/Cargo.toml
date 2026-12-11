@@ -1,0 +1,28 @@
+# vibe-kernel: the vibeNative kernel (docs/VIBENATIVE_ROADMAP.md, phase N0). It targets
+# x86_64-unknown-none and its UEFI loader targets x86_64-unknown-uefi, so it is its own
+# workspace and rust/Cargo.toml excludes it (the main workspace builds for the host and wasm32).
+[package]
+name = "vibe-kernel"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "vibe-kernel"
+path = "src/main.rs"
+test = false
+bench = false
+
+[workspace]
+members = [".", "efi"]
+resolver = "2"
+
+[profile.dev]
+panic = "abort"
+opt-level = 1
+
+[profile.release]
+panic = "abort"
+opt-level = 2
+debug = 1

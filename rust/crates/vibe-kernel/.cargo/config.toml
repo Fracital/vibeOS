@@ -1,0 +1,5 @@
+# The kernel is linked at 0xffffffff80000000 (linker.ld), so it needs the kernel code model
+# and static relocations; the default PIE output of x86_64-unknown-none would need a
+# relocating loader. build.sh runs cargo from this directory so these flags apply.
+[target.x86_64-unknown-none]
+rustflags = ["-C", "relocation-model=static", "-C", "code-model=kernel", "-C", "force-frame-pointers=yes"]
