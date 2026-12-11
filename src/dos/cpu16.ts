@@ -574,6 +574,49 @@ export class Cpu16 {
 		this.codePageLinear = -1;
 	}
 
+	private loadX64SegmentDescriptor(sel: number): SegmentReg | null {
+		const selector = sel & 0xFFFF;
+		const ti = (selector >> 2) & 1;
+		const offset = selector & 0xFFF8;
+		if (ti === 0 && offset === 0) return null;
+		const tableBase = ti === 0 ? this.x64.gdtr.base : BigInt(this.ldtr.base >>> 0);
+		const tableLimit = ti === 0 ? (this.x64.gdtr.limit & 0xFFFF) : (this.ldtr.limit >>> 0);
+		if (offset + 7 > tableLimit) return null;
+		const descLinear = (tableBase + BigInt(offset)) & 0xFFFFFFFFFFFFFFFFn;
+		try {
+			const pLo = this.x64.mmu.translate(descLinear, 'read', 0);
+			const pHi = this.x64.mmu.translate((descLinear + 4n) & 0xFFFFFFFFFFFFFFFFn, 'read', 0);
+			const lo = this.x64.phys.readU32(pLo) >>> 0;
+			const hi = this.x64.phys.readU32(pHi) >>> 0;
+			const limitLow = lo & 0xFFFF;
+			const limitHigh = (hi >>> 16) & 0x0F;
+			const rawLimit = (limitLow | (limitHigh << 16)) >>> 0;
+			const granularity = (hi >>> 23) & 1;
+			const limit = granularity ? (((rawLimit << 12) | 0xFFF) >>> 0) : rawLimit;
+			const base = (
+				((lo >>> 16) & 0xFFFF) |
+				((hi & 0xFF) << 16) |
+				(hi & 0xFF000000)
+			) >>> 0;
+			const access = (hi >>> 8) & 0xFF;
+			return {
+				selector,
+				base,
+				limit,
+				access,
+				granularity,
+				avl: ((hi >>> 20) & 1) !== 0,
+				is32: ((hi >>> 22) & 1) !== 0,
+				isLong: ((hi >>> 21) & 1) !== 0,
+				present: (access & 0x80) !== 0,
+				dpl: (access >>> 5) & 3,
+				type: access & 0x0F,
+			};
+		} catch {
+			return null;
+		}
+	}
+
 	private syncX64CsAndCheckExit(prevCs: number): void {
 		const lma = (this.x64.msr.efer & EFER_LMA) !== 0n;
 		if (!lma) {
@@ -581,10 +624,11 @@ export class Cpu16 {
 			return;
 		}
 		if (this.x64.cs !== prevCs) {
-			// Sync MMU first so GDT reads see any CR3/CR0/CR4 changes made in 64-bit mode.
-			this.syncLongModeState();
+			// Read the 8-byte descriptor via 64-bit x64.mmu so canonical 64-bit kernel GDT bases
+			// (e.g. Windows 11 0xfffff8020d361fb0) are never truncated to 32-bit.
+			this.x64.syncMmu();
 			const csSel = this.x64.cs & 0xFFFF;
-			const csDesc = loadSegmentDescriptor(this.descMem, csSel, this.gdtr, this.ldtr);
+			const csDesc = this.loadX64SegmentDescriptor(csSel);
 			if (csDesc) {
 				this.setSegmentCache(SREG_CS, csDesc);
 				if (!csDesc.isLong || csDesc.is32) {
@@ -601,7 +645,9 @@ export class Cpu16 {
 		for (const s of segs) {
 			const sel = this.sregs[s] & 0xFFFF;
 			if ((sel & 0xFFFC) !== 0) {
-				const desc = loadSegmentDescriptor(this.descMem, sel, this.gdtr, this.ldtr);
+				const desc =
+					this.loadX64SegmentDescriptor(sel) ??
+					loadSegmentDescriptor(this.descMem, sel, this.gdtr, this.ldtr);
 				if (desc) {
 					this.setSegmentCache(s, desc);
 				}
@@ -689,6 +735,39 @@ export class Cpu16 {
 				this.mmu.writeLinear32((base + 4) >>> 0, hi, isUser);
 			},
 		};
+	}
+
+	private syncUnitsToXsaveState(): void {
+		// Copy live x87 and SSE register files into xsaveState before XSAVE/XRSTOR.
+		this.x87.exportFxsave(this.simd);
+		this.xsaveState.x87Fcw = this.simd.fcw & 0xFFFF;
+		this.xsaveState.x87Fsw = this.simd.fsw & 0xFFFF;
+		this.xsaveState.x87Ftw = this.simd.ftw & 0xFF;
+		this.xsaveState.x87Fop = this.simd.fop & 0xFFFF;
+		this.xsaveState.x87Fip = (BigInt(this.simd.fcs & 0xFFFF) << 32n) | (this.simd.fip & 0xFFFFFFFFn);
+		this.xsaveState.x87Fdp = (BigInt(this.simd.fds & 0xFFFF) << 32n) | (this.simd.fdp & 0xFFFFFFFFn);
+		this.xsaveState.stMm.set(this.simd.stBytes);
+		this.xsaveState.mxcsr = this.simd.mxcsr >>> 0;
+		this.xsaveState.xmm.set(this.simd.xmmBytes);
+	}
+
+	private syncXsaveStateToUnits(): void {
+		// Propagate restored xsaveState back into the live x87 and SSE register files.
+		this.simd.fcw = this.xsaveState.x87Fcw & 0xFFFF;
+		this.simd.fsw = this.xsaveState.x87Fsw & 0xFFFF;
+		this.simd.ftw = this.xsaveState.x87Ftw & 0xFF;
+		this.simd.fop = this.xsaveState.x87Fop & 0xFFFF;
+		this.simd.fip = this.xsaveState.x87Fip & 0xFFFFFFFFn;
+		this.simd.fcs = Number((this.xsaveState.x87Fip >> 32n) & 0xFFFFn);
+		this.simd.fdp = this.xsaveState.x87Fdp & 0xFFFFFFFFn;
+		this.simd.fds = Number((this.xsaveState.x87Fdp >> 32n) & 0xFFFFn);
+		this.simd.stBytes.set(this.xsaveState.stMm);
+		this.x87.importFxrstor(this.simd);
+		this.fpuControlWord = this.x87.cw & 0xFFFF;
+		this.fpuStatusWord = this.x87.getStatusWord() & 0xFFFF;
+		this.fpuTagWord = this.x87.tw & 0xFFFF;
+		this.simd.mxcsr = this.xsaveState.mxcsr >>> 0;
+		this.simd.xmmBytes.set(this.xsaveState.xmm);
 	}
 
 	reset(): void {
@@ -4558,11 +4637,14 @@ export class Cpu16 {
 							this.fpuTagWord = this.x87.tw & 0xFFFF;
 							this.xsaveState.mxcsr = this.simd.mxcsr >>> 0;
 						} else if (m.reg === 4) {
+							this.syncUnitsToXsaveState();
 							xsave(this.xsaveState, xmem, addr, this.eax, this.edx, opts);
 						} else if (m.reg === 5) {
+							this.syncUnitsToXsaveState();
 							xrstor(this.xsaveState, xmem, addr, this.eax, this.edx, opts);
-							this.simd.mxcsr = this.xsaveState.mxcsr >>> 0;
+							this.syncXsaveStateToUnits();
 						} else {
+							this.syncUnitsToXsaveState();
 							xsaveopt(this.xsaveState, xmem, addr, this.eax, this.edx, opts);
 						}
 					} catch (err) {
@@ -4805,11 +4887,14 @@ export class Cpu16 {
 					};
 					try {
 						if (m.reg === 3) {
+							this.syncUnitsToXsaveState();
 							xrstors(this.xsaveState, xmem, addr, this.eax, this.edx, opts);
-							this.simd.mxcsr = this.xsaveState.mxcsr >>> 0;
+							this.syncXsaveStateToUnits();
 						} else if (m.reg === 4) {
+							this.syncUnitsToXsaveState();
 							xsavec(this.xsaveState, xmem, addr, this.eax, this.edx, opts);
 						} else {
+							this.syncUnitsToXsaveState();
 							xsaves(this.xsaveState, xmem, addr, this.eax, this.edx, opts);
 						}
 					} catch (err) {

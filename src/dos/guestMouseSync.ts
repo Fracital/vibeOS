@@ -196,7 +196,7 @@ function scanWin16User(ram: Uint8Array, w: number, h: number): number {
 	const wHi = (w >> 8) & 0xff;
 	const hLo = h & 0xff;
 	const hHi = (h >> 8) & 0xff;
-	const end = ram.length - 4;
+	const end = Math.min(ram.length - 4, 64 * 1024 * 1024);
 	// Match the (0, 0, w, h) rcCursorClip at addr + 8..+15 first since wLo/wHi is selective.
 	for (let clipR = 22; clipR <= end; clipR++) {
 		if (
@@ -305,6 +305,12 @@ export function detectGuestKernelMouse(
 	}
 
 	if (w < 160 || h < 100 || w > 4096 || h > 4096) {
+		return null;
+	}
+
+	// Modern Windows 7/8.1/10/11 VMs (>512 MiB RAM) do not use Win16/WinNT4/WinXP 32-bit
+	// cursor memory signatures; skip full-RAM scans so 1.5-2 GiB guests never stall.
+	if (ram.length > 512 * 1024 * 1024) {
 		return null;
 	}
 

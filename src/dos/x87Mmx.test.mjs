@@ -563,3 +563,78 @@ test('Cpu16 executes x87 0xD8..0xDF math, 64-bit MMX PACKUSWB/PUNPCKHBW, and FXS
 	for (let i = 0; i < 8; i++) unpacked.push(mem.read8(0x2048 + i));
 	assert.deepEqual(unpacked, [5, 15, 6, 16, 7, 17, 8, 18]);
 });
+
+test('Cpu16 XSAVE/XRSTOR syncs live x87 and SSE state across Windows 7 KiTrap07 FFREE+FILD+XRSTOR sequence', () => {
+	const mem = new DosMemory({ memoryMb: 2 });
+	const cpu = new Cpu16(mem);
+	cpu.reset();
+	cpu.jit.enabled = false;
+	cpu.cs = 0;
+	cpu.ds = 0;
+	cpu.es = 0;
+	cpu.ss = 0;
+	cpu.eip = 0x1000;
+	cpu.esp = 0x3000;
+	// Enable CR4.OSXSAVE (bit 18) and XCR0 = x87 | SSE | AVX (0x7)
+	cpu.mmu.setCr4(cpu.mmu.cr4 | (1 << 18));
+	cpu.xsaveState.xcr0 = 7n;
+
+	// Put 800 and 600 at 0x2000 and 0x2004, and 1.25f at 0x2008, 1e7f at 0x200C
+	mem.write32(0x2000, 800);
+	mem.write32(0x2004, 600);
+	const fbuf = new ArrayBuffer(8);
+	const fdv = new DataView(fbuf);
+	fdv.setFloat32(0, 1.25, true);
+	fdv.setFloat32(4, 1e7, true);
+	const fb = new Uint8Array(fbuf);
+	for (let i = 0; i < 8; i++) mem.write8(0x2008 + i, fb[i]);
+
+	// Pre-populate live XMM0 and x87 ST0, then XSAVE to 64-byte aligned 0x2400
+	cpu.simd.setXmmU32(0, 0, 0x11223344);
+	cpu.simd.setXmmU32(0, 1, 0x55667788);
+	cpu.simd.setXmmU32(0, 2, 0x99AABBCC);
+	cpu.simd.setXmmU32(0, 3, 0xDDEEFF00);
+	cpu.eax = 7;
+	cpu.edx = 0;
+
+	// Save clean empty x87 + XMM0 state to 0x2400 via XSAVE, then run 10 iterations of
+	// Windows 7 nt!KiTrap07 (FFREE ST(7); FILD dword [0x2400]; XRSTOR [0x2400]) to prove
+	// XRSTOR restores x87 TW=0xFFFF and TOP=0 instead of leaking tags into stack overflow.
+	const code = [
+		0xDB, 0xE3,                         // FNINIT
+		0x0F, 0xAE, 0x26, 0x00, 0x24,       // XSAVE [0x2400]
+		// Clobber XMM0 via XRSTOR later; here clobber x87 with FFREE ST(7) + FILD + XRSTOR
+		0xDD, 0xC7,                         // FFREE ST(7)
+		0xDB, 0x06, 0x00, 0x24,             // FILD dword [0x2400]
+		0x0F, 0xAE, 0x2E, 0x00, 0x24,       // XRSTOR [0x2400]
+		// AUTHUI.dll+0x1abbd aspect-ratio comparison:
+		0xDB, 0x06, 0x00, 0x20,             // FILD dword [0x2000] (800)
+		0xDA, 0x36, 0x04, 0x20,             // FIDIV dword [0x2004] (600) -> 1.3333333
+		0xD8, 0x26, 0x08, 0x20,             // FSUB dword [0x2008] (1.25) -> 0.0833333
+		0xD9, 0x06, 0x0C, 0x20,             // FLD dword [0x200C] (1e7) -> ST0=1e7, ST1=0.0833333
+		0xDE, 0xD9,                         // FCOMPP (1e7 > 0.0833333 -> C3=0, C2=0, C0=0)
+		0xDF, 0xE0,                         // FNSTSW AX
+		0xF4,                               // HLT
+	];
+	for (let i = 0; i < code.length; i++) mem.write8(0x1000 + i, code[i]);
+
+	// Step FNINIT + XSAVE first
+	cpu.step();
+	cpu.step();
+	// Clobber live XMM0 before XRSTOR
+	cpu.simd.setXmmU32(0, 0, 0xDEADBEEF);
+	cpu.simd.setXmmU32(0, 1, 0xDEADBEEF);
+	// Run the rest (FFREE + FILD + XRSTOR + AUTHUI sequence + HLT)
+	for (let i = 0; i < 30 && !cpu.halted; i++) cpu.step();
+	assert.equal(cpu.halted, true);
+
+	// XRSTOR must have restored XMM0
+	assert.equal(cpu.simd.getXmmU32(0, 0), 0x11223344);
+	assert.equal(cpu.simd.getXmmU32(0, 1), 0x55667788);
+	assert.equal(cpu.simd.getXmmU32(0, 2), 0x99AABBCC);
+	assert.equal(cpu.simd.getXmmU32(0, 3), 0xDDEEFF00);
+	// x87 stack must be clean (TW = 0xFFFF, TOP = 0) and FCOMPP must report 1e7 > 0.0833333 (AH & 0x41 === 0)
+	assert.equal(cpu.x87.tw, X87_TW_RESET);
+	assert.equal(cpu.x87.top, 0);
+	assert.equal(((cpu.ax >>> 8) & 0x41), 0);
+});

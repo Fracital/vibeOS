@@ -67,7 +67,7 @@ export const TINY_WINDOWS_PRESETS: readonly TinyPresetSeed[] = [
 		description:
 			'Tiny 7 x86 (eXPerience) pre-installed 96-DPI desktop disk image with IDE and AHCI dual-boot drivers enabled, streamed over HTTP Range requests.',
 		engine: 'vibedos',
-		cpuCount: 2,
+		cpuCount: 1,
 		memoryMb: 1024,
 		vgaMemoryMb: 32,
 		graphicsController: 'VBoxSVGA',
@@ -75,6 +75,7 @@ export const TINY_WINDOWS_PRESETS: readonly TinyPresetSeed[] = [
 		acpi: true,
 		bootOrder: ['hda', 'cdrom', 'fda'],
 		previewUrl: '/vibedos-previews/vibedos-tiny7.png',
+		stateImageUrl: `${EDGE_VIBEDOS_BASE}/states/tiny7.vds.br`,
 		storage: {
 			hda: {
 				kind: 'hda',

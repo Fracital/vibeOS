@@ -672,10 +672,21 @@ export class X64PagingMmu {
 			const rw = (flags & TLB_FLAG_RW) !== 0;
 			const us = (flags & TLB_FLAG_US) !== 0;
 			const nx = (flags & TLB_FLAG_NX) !== 0;
-			this.checkPerms(vaddr, access, cpl, rw, us, nx);
-			// If writing to a clean cached page, fall through to set the Dirty bit in memory.
-			if (access !== 'write' || (flags & TLB_FLAG_D) !== 0) {
-				return this.tlbPfn[idx] | (vaddr & 0xFFFn);
+			// Intel SDM Vol. 3A 4.10.4.3: OSes (including Windows MmAccessFault) may relax
+			// RO->RW / NX->X / S->U permissions without INVLPG. On a cached permission failure,
+			// invalidate the stale TLB slot and re-walk page tables before raising #PF.
+			const wp = (this.cr0 & CR0_WP) !== 0n;
+			const permOk =
+				(cpl !== 3 || us) &&
+				(access !== 'write' || rw || (cpl !== 3 && !wp)) &&
+				(access !== 'exec' || !nx || (this.efer & EFER_NXE) === 0n);
+			if (permOk) {
+				// If writing to a clean cached page, fall through to set the Dirty bit in memory.
+				if (access !== 'write' || (flags & TLB_FLAG_D) !== 0) {
+					return this.tlbPfn[idx] | (vaddr & 0xFFFn);
+				}
+			} else {
+				this.tlbFlags[idx] = 0;
 			}
 		}
 
@@ -777,9 +788,17 @@ export class X64PagingMmu {
 			const rw = (flags & TLB_FLAG_RW) !== 0;
 			const us = (flags & TLB_FLAG_US) !== 0;
 			const nx = (flags & TLB_FLAG_NX) !== 0;
-			this.checkPerms(vaddr, access, cpl, rw, us, nx);
-			if (access !== 'write' || (flags & TLB_FLAG_D) !== 0) {
-				return this.tlbPfn[idx] | (vaddr & 0xFFFn);
+			const wp = (this.cr0 & CR0_WP) !== 0n;
+			const permOk =
+				(cpl !== 3 || us) &&
+				(access !== 'write' || rw || (cpl !== 3 && !wp)) &&
+				(access !== 'exec' || !nx || (this.efer & EFER_NXE) === 0n);
+			if (permOk) {
+				if (access !== 'write' || (flags & TLB_FLAG_D) !== 0) {
+					return this.tlbPfn[idx] | (vaddr & 0xFFFn);
+				}
+			} else {
+				this.tlbFlags[idx] = 0;
 			}
 		}
 

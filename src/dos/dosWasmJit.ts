@@ -3024,22 +3024,20 @@ export class DosWasmJit {
 			s[14] = fs.present ? (fs.base >>> 0) : 0;
 		}
 
-		const sseAllowed = is32 && (cpu.cr0 & 0x04) === 0;
+		const sseAllowed = is32 && (cpu.cr0 & 0x0C) === 0;
 		let xmmSynced = false;
-		let cpuXmmU32: Uint32Array | null = null;
 		const ensureXmmSynced = (): boolean => {
 			if (!sseAllowed) return false;
 			if (!xmmSynced) {
-				const xmm = cpu.xsaveState.xmm;
-				cpuXmmU32 = new Uint32Array(xmm.buffer, xmm.byteOffset, 32);
-				s.set(cpuXmmU32, 16);
+				// Cpu16 SSE2/FXSAVE/FXRSTOR operate on cpu.simd.xmmU32 (not cpu.xsaveState.xmm).
+				s.set(cpu.simd.xmmU32.subarray(0, 32), 16);
 				xmmSynced = true;
 			}
 			return true;
 		};
 		const flushXmmOut = (): void => {
-			if (xmmSynced && cpuXmmU32 !== null) {
-				cpuXmmU32.set(s.subarray(16, 48));
+			if (xmmSynced) {
+				cpu.simd.xmmU32.set(s.subarray(16, 48), 0);
 			}
 		};
 
@@ -6299,7 +6297,7 @@ export class DosWasmJit {
 					}
 
 					// SFENCE / LFENCE / MFENCE (0F AE E8..FF): NOP in single-threaded WASM
-					if (op2 === 0xAE && !hasLock && cursor < maxBytes) {
+					if (op2 === 0xAE && !hasLock && repPrefix === 0 && cursor < maxBytes) {
 						const modrm = codeBuf[codeBase + cursor];
 						if ((modrm & 0xC0) === 0xC0) {
 							const reg = (modrm >>> 3) & 7;
@@ -6338,9 +6336,11 @@ export class DosWasmJit {
 
 					// MOVNTPS (0F 2B), MOVNTPD (66 0F 2B), MOVNTDQ (66 0F E7),
 					// MOVAPS (0F 29), MOVAPD (66 0F 29), MOVUPS (0F 11), MOVUPD (66 0F 11),
-					// MOVDQA store (66 0F 7F)
+					// MOVDQA store (66 0F 7F). Must reject F2/F3 prefixes so MOVSS/MOVSD
+					// (F3/F2 0F 11) are not miscompiled as 16-byte stores.
 					if (
 						!hasLock &&
+						repPrefix === 0 &&
 						(
 							(op2 === 0x2B || op2 === 0x29 || op2 === 0x11) ||
 							((op2 === 0xE7 || op2 === 0x7F) && op16)
@@ -6365,9 +6365,11 @@ export class DosWasmJit {
 					}
 
 					// MOVAPS load (0F 28), MOVAPD load (66 0F 28), MOVUPS load (0F 10), MOVUPD load (66 0F 10),
-					// MOVDQA load (66 0F 6F)
+					// MOVDQA load (66 0F 6F). Must reject F2/F3 prefixes so MOVSS/MOVSD
+					// (F3/F2 0F 10) are not miscompiled as 16-byte loads.
 					if (
 						!hasLock &&
+						repPrefix === 0 &&
 						(
 							(op2 === 0x28 || op2 === 0x10) ||
 							(op2 === 0x6F && op16)

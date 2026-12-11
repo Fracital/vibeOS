@@ -892,7 +892,7 @@ test('10. PM32 kernel optimizations: CLI/STI/POPFD, CMPXCHG8B, SSE XORPS/MOVNTPS
 		// Fill 64-byte zero target at 0x30100 with 0xAA
 		for (let i = 0; i < 64; i++) mem.write8(0x30100 + i, 0xAA);
 		// Put non-zero data in XMM0 so XORPS must actually zero it
-		cpu.xsaveState.xmm.fill(0x55, 0, 16);
+		cpu.simd.xmmBytes.fill(0x55, 0, 16);
 
 		cpu.eip = 0x20FFE;
 		cpu.regs[0] = 0x10;        // EAX -> +5 = 0x15 (matches [0x30000])
@@ -1159,4 +1159,90 @@ test('13. Paged SIMD REP STOSD/MOVSD rejects VGA hole (0xA0000..0xFFFFF) and >=r
 		assert.equal(vgaView.getUint32(i, true), 0x12345678, `VGA MMIO dword mismatch at +${i}`);
 		assert.equal(mem.read32(0x210000 + i), 0x12345678, `Copied RAM dword mismatch at +${i}`);
 	}
+});
+
+test('14. PM32 JIT XMM syncs with cpu.simd and does not miscompile MOVSS/MOVSD as 16-byte MOVUPS', () => {
+	// Loop 3 times so JIT compiles and executes the XMM blocks:
+	//   mov ebx, 3                      ; BB 03 00 00 00
+	// loop:
+	//   movdqu xmm0, [esi]              ; F3 0F 6F 06       (interpreter loads cpu.simd XMM0)
+	//   movups [edi], xmm0              ; 0F 11 07          (JIT stores XMM0 from cpu.simd)
+	//   nop                             ; 90                (2-insn linear JIT block before MOVSS)
+	//   movss  xmm1, [esi+0x10]         ; F3 0F 10 4E 10    (must NOT be miscompiled as 16-byte MOVUPS)
+	//   movss  [edi+0x20], xmm1         ; F3 0F 11 4F 20    (must write only 4 bytes, leaving +0x24..+0x2F intact)
+	//   movsd  xmm2, [esi+0x20]         ; F2 0F 10 56 20    (must NOT be miscompiled as 16-byte MOVUPS)
+	//   movsd  [edi+0x30], xmm2         ; F2 0F 11 57 30    (must write only 8 bytes, leaving +0x38..+0x3F intact)
+	//   dec ebx                         ; 4B
+	//   jnz loop                        ; 75 E2 (-30 bytes back to movdqu)
+	//   hlt                             ; F4
+	const code = [
+		0xBB, 0x03, 0x00, 0x00, 0x00,
+		0xF3, 0x0F, 0x6F, 0x06,
+		0x0F, 0x11, 0x07,
+		0x90,
+		0xF3, 0x0F, 0x10, 0x4E, 0x10,
+		0xF3, 0x0F, 0x11, 0x4F, 0x20,
+		0xF2, 0x0F, 0x10, 0x56, 0x20,
+		0xF2, 0x0F, 0x11, 0x57, 0x30,
+		0x4B,
+		0x75, 0xE2,
+		0xF4,
+	];
+
+	const runCase = (enableJit) => {
+		const mem = new DosMemory({ memoryMb: 4 });
+		const cpu = new Cpu16(mem);
+		cpu.jit.enabled = enableJit;
+		cpu.jit.hotThreshold = 1;
+		setupFlatPmode(mem, cpu, true);
+		writeBytes(mem, 0x20000, code);
+
+		// Source at 0x30000
+		mem.write32(0x30000, 0x11223344);
+		mem.write32(0x30004, 0x55667788);
+		mem.write32(0x30008, 0x99AABBCC);
+		mem.write32(0x3000C, 0xDDEEFF00);
+		mem.write32(0x30010, 0x3F800000); // 1.0f
+		mem.write32(0x30014, 0x00300030); // sentinel that MOVSS must NOT load
+		mem.write32(0x30020, 0xAAAAAAAA);
+		mem.write32(0x30024, 0xBBBBBBBB);
+		mem.write32(0x30028, 0x00300030); // sentinel that MOVSD must NOT load
+
+		// Destination at 0x30100 filled with 0xCC sentinels
+		for (let i = 0; i < 0x40; i += 4) {
+			mem.write32(0x30100 + i, 0xCCCCCCCC);
+		}
+		// Poison xsaveState.xmm with 0x00300030 to prove JIT reads cpu.simd, not xsaveState.xmm
+		cpu.xsaveState.xmm.fill(0x30);
+
+		cpu.eip = 0x20000;
+		cpu.regs[6] = 0x30000; // ESI
+		cpu.regs[7] = 0x30100; // EDI
+		cpu.run(500);
+		return { mem, cpu };
+	};
+
+	const interp = runCase(false);
+	const jit = runCase(true);
+	assertCpuEqual(interp.cpu, jit.cpu, 'PM32 XMM sync & MOVSS/MOVSD JIT vs Interpreter');
+	assert.equal(jit.mem.read32(0x30100), 0x11223344);
+	assert.equal(jit.mem.read32(0x30104), 0x55667788);
+	assert.equal(jit.mem.read32(0x30108), 0x99AABBCC);
+	assert.equal(jit.mem.read32(0x3010C), 0xDDEEFF00);
+	// MOVSS wrote exactly 4 bytes at +0x20, leaving +0x24..+0x2C untouched
+	assert.equal(jit.mem.read32(0x30120), 0x3F800000);
+	assert.equal(jit.mem.read32(0x30124), 0xCCCCCCCC);
+	assert.equal(jit.mem.read32(0x30128), 0xCCCCCCCC);
+	assert.equal(jit.mem.read32(0x3012C), 0xCCCCCCCC);
+	// MOVSD wrote exactly 8 bytes at +0x30, leaving +0x38..+0x3C untouched
+	assert.equal(jit.mem.read32(0x30130), 0xAAAAAAAA);
+	assert.equal(jit.mem.read32(0x30134), 0xBBBBBBBB);
+	assert.equal(jit.mem.read32(0x30138), 0xCCCCCCCC);
+	assert.equal(jit.mem.read32(0x3013C), 0xCCCCCCCC);
+	assert.deepEqual(
+		Array.from(jit.cpu.simd.xmmU32.subarray(0, 12)),
+		Array.from(interp.cpu.simd.xmmU32.subarray(0, 12)),
+		'cpu.simd XMM0-XMM2 must match interpreter',
+	);
+	assert.ok(jit.cpu.jit.getStats().jitExecutions > 0, 'Expected JIT to execute MOVUPS block');
 });

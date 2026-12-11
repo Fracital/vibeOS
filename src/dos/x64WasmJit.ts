@@ -1822,6 +1822,7 @@ export class X64WasmJit {
 				throw err;
 			}
 
+			if (ran === 0) break;
 			totalExecuted += ran;
 			remaining -= ran;
 			this.stats.jitExecutions++;
