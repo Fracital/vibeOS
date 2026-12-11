@@ -98,6 +98,7 @@ import {
 	SupermiumProfiler,
 } from '../nt/x86hle/supermiumRunner';
 import { routeControlArgs, routeNtUtilityCommand } from './ntUtilityRoute';
+import { startWin16Process } from './win16Process';
 import {
 	openNtAdminTools,
 	openNtControlPanel,
@@ -5560,14 +5561,13 @@ export function openWin32ExeFromVmDisk(
 						return;
 					}
 					if (vmBinKind === 'ne') {
-						const { Win16NeRunner } = await import('../nt/win16/win16Runner');
 						if (disposed || !renderer) return;
 						const activeRenderer = renderer;
-						let win16Raf: number | null = null;
-						const win16Runner = new Win16NeRunner(exeBytes, {
-							exeName,
-							commandLine: '',
-							onWorkerMessage: (msg) => {
+						// each Win16 program runs its message loop and painting on its own worker
+						const win16Process = await startWin16Process(
+							exeBytes,
+							{ exeName, commandLine: '' },
+							(msg) => {
 								if (disposed) return;
 								if (msg.type === 'window-tree') {
 									const primary = selectPrimaryWin32Window(msg.tree.windows);
@@ -5587,28 +5587,20 @@ export function openWin32ExeFromVmDisk(
 									previewLayer.dismiss();
 								}
 							},
-						});
+						);
+						if (disposed) {
+							win16Process.stop();
+							return;
+						}
 						activeRenderer.setHostMessageHandler((msg) => {
 							if (disposed) return;
-							win16Runner.handleHostMessage(msg);
+							win16Process.post(msg);
 						});
-						const tickWin16 = (): void => {
-							if (disposed) return;
-							const stepRes = win16Runner.stepFrame(150_000);
-							if (stepRes.exited) return;
-							win16Raf = requestAnimationFrame(tickWin16);
-						};
 						const origStop = stopRuntime;
 						stopRuntime = () => {
-							if (win16Raf !== null) {
-								cancelAnimationFrame(win16Raf);
-								win16Raf = null;
-							}
-							win16Runner.stop();
+							win16Process.stop();
 							origStop();
 						};
-						win16Runner.stepFrame(300_000);
-						win16Raf = requestAnimationFrame(tickWin16);
 						return;
 					}
 					// Route 16-bit MS-DOS MZ/COM binaries (e.g. DOSREP.EXE, COMMAND.COM) to vibeDOS
@@ -9709,7 +9701,6 @@ export function openPortableVapp(
 					}
 
 					if (kind === 'ne') {
-						const { Win16NeRunner } = await import('../nt/win16/win16Runner');
 						if (disposed) return;
 
 						processHandle = registerLiveWin32Process({
@@ -9742,10 +9733,11 @@ export function openPortableVapp(
 						hostSyncCleanup = () => hostSync.dispose();
 
 						const launchArgStr = (options?.args ?? []).join(' ');
-						const win16Runner = new Win16NeRunner(exeBytes, {
-							exeName: exeBasename,
-							commandLine: launchArgStr,
-							onWorkerMessage: (msg) => {
+						// each Win16 program runs its message loop and painting on its own worker
+						const win16Process = await startWin16Process(
+							exeBytes,
+							{ exeName: exeBasename, commandLine: launchArgStr },
+							(msg) => {
 								if (disposed) return;
 								if (msg.type === 'window-tree') {
 									hostSync.onWindowTree(msg.tree);
@@ -9758,30 +9750,25 @@ export function openPortableVapp(
 								) {
 									hideOverlay();
 								}
+								if (msg.type === 'exit') closeImmediately();
 							},
-						});
+						);
+						if (disposed) {
+							win16Process.stop();
+							return;
+						}
 						activeRenderer.setHostMessageHandler((msg) => {
 							if (disposed) return;
-							win16Runner.handleHostMessage(msg);
+							win16Process.post(msg);
 						});
 						stage.addEventListener('pointerdown', () => {
 							activeRenderer.focusPrimaryWindow();
 						});
-
-						const tickWin16 = (): void => {
-							if (disposed) {
-								win16Runner.stop();
-								return;
-							}
-							const stepRes = win16Runner.stepFrame(150_000);
-							if (stepRes.exited) {
-								closeImmediately();
-								return;
-							}
-							dosRafId = requestAnimationFrame(tickWin16);
+						const prevHostSyncCleanup = hostSyncCleanup;
+						hostSyncCleanup = () => {
+							win16Process.stop();
+							prevHostSyncCleanup?.();
 						};
-						win16Runner.stepFrame(300_000);
-						dosRafId = requestAnimationFrame(tickWin16);
 						return;
 					}
 
