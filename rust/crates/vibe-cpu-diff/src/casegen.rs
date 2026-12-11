@@ -712,8 +712,12 @@ pub fn materialize_v(id: u64, mode: u8, rip: u64, mut ins: Instruction, mut byte
 					gpr[r] = if mode == 16 { (gpr[r] & !0xFFFF) | tv } else { tv };
 				}
 			} else if let Some(lt) = mem_target {
+				// far pointers (m16:16, m16:32, m16:64) carry a selector after the offset;
+				// selector 0 makes the far transfer fault the same way on every engine
 				let n = ins.memory_size().size();
-				stack_writes.push((lt, tv.to_le_bytes()[..n].to_vec()));
+				let mut b = tv.to_le_bytes()[..n.min(8)].to_vec();
+				b.resize(n, 0);
+				stack_writes.push((lt, b));
 			}
 		}
 		FlowControl::Return => {
