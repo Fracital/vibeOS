@@ -341,7 +341,8 @@ test('GVfsManager handles dynamic mount/unmount lifecycle, POSIX paths, and even
 	// Virtual ancestor resolution & friendly /mnt entries.
 	assert.equal(manager.isVirtualAncestorDir('/run/user/1000/gvfs'), true);
 	assert.deepEqual(manager.getVirtualSubdirs('/run/user/1000/gvfs'), ['mtp:pixel-9']);
-	assert.deepEqual(manager.getFriendlyMntEntries(), ['pixel-9']);
+	// /mnt/vm is always listed (vmDiskMount.ts mounts VM disks there)
+	assert.deepEqual(manager.getFriendlyMntEntries(), ['pixel-9', 'vm']);
 
 	// Resolve POSIX paths and URIs.
 	const viaRun = manager.resolvePosixPath('/run/user/1000/gvfs/mtp:pixel-9/DCIM/photo.jpg');

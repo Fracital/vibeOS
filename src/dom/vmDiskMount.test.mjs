@@ -407,7 +407,8 @@ test('running VM registers into GVfsManager, exposes /mnt/vm/<id>, and supports 
 	// Visible under /mnt -> vm -> vibedos-win95
 	assert.deepEqual(gvfsManager.getFriendlyMntEntries(), ['vm']);
 	assert.equal(gvfsManager.isVirtualAncestorDir('/mnt/vm'), true);
-	assert.deepEqual(gvfsManager.getVirtualSubdirs('/mnt/vm'), ['vibedos-win95']);
+	// the first look under /mnt/vm also mounts every stopped VM whose image is readable
+	assert.ok(gvfsManager.getVirtualSubdirs('/mnt/vm').includes('vibedos-win95'));
 
 	const resolved = gvfsManager.resolvePosixPath('/mnt/vm/vibedos-win95/AUTOEXEC.BAT');
 	assert.ok(resolved);
@@ -437,7 +438,9 @@ test('running VM registers into GVfsManager, exposes /mnt/vm/<id>, and supports 
 	// Unmounting keeps VM listed in Devices sidebar (dimmed, mounted: false) without removing it
 	assert.equal(await gvfsManager.unmount('vm:vibedos-win95'), true);
 	assert.equal(gvfsManager.resolvePosixPath('/mnt/vm/vibedos-win95'), null);
-	assert.deepEqual(gvfsManager.getFriendlyMntEntries(), []);
+	// /mnt/vm itself stays, so a file manager open on it sees a directory
+	assert.deepEqual(gvfsManager.getFriendlyMntEntries(), ['vm']);
+	assert.equal(gvfsManager.isVirtualAncestorDir('/mnt/vm'), true);
 	const infoAfterUnmount = gvfsManager.listMountInfos().find((m) => m.key === 'vm:vibedos-win95');
 	assert.ok(infoAfterUnmount);
 	assert.equal(infoAfterUnmount.mounted, false);
@@ -447,11 +450,46 @@ test('running VM registers into GVfsManager, exposes /mnt/vm/<id>, and supports 
 	assert.deepEqual(gvfsManager.getFriendlyMntEntries(), ['vm']);
 	assert.ok(gvfsManager.resolvePosixPath('/mnt/vm/vibedos-win95'));
 
-	// Shutting down VM removes it completely from GVfsManager
+	// Shutting the VM down swaps the live mount for one read from its disk image
+	const events2 = [];
+	const unsub2 = gvfsManager.subscribeChanges((ev) => ev.path === '/mnt/vm/vibedos-win95' && events2.push(ev.type));
 	unregisterRunningVmDisk('vibedos-win95');
 	await new Promise((r) => setTimeout(r, 10));
+	unsub2();
+	const offline = gvfsManager.getMount('vm:vibedos-win95');
+	assert.ok(offline);
+	assert.equal(offline.mounted, true);
+	assert.notEqual(offline.backend, resolved.mount.backend);
+	assert.deepEqual(events2, ['unmount', 'mount']);
+
+	// keepOffline: false removes it completely
+	unregisterRunningVmDisk('vibedos-win95', { keepOffline: false });
+	await new Promise((r) => setTimeout(r, 10));
 	assert.equal(gvfsManager.getMount('vm:vibedos-win95'), undefined);
-	assert.deepEqual(gvfsManager.getFriendlyMntEntries(), []);
+	assert.deepEqual(gvfsManager.getFriendlyMntEntries(), ['vm']);
+});
+
+test('a stopped VM path that cannot be read is ENOENT and its root still opens', async () => {
+	clearMountedVmDisks();
+	const vm = makeMockVm({ id: 'broken-vm', name: 'Broken', osFamily: 'win95', osLabel: 'Windows 95' });
+	const failing = makeMockDiskFs({});
+	failing.readdir = async () => {
+		throw new Error('unsupported filesystem');
+	};
+	failing.stat = async () => {
+		throw new Error('fetch failed');
+	};
+	failing.readFile = async () => {
+		throw new TypeError('network down');
+	};
+	registerRunningVmDisk(vm, { fs: failing });
+	const backend = gvfsManager.getMount('vm:broken-vm').backend;
+	assert.equal((await backend.stat('/')).isDirectory, true);
+	assert.deepEqual(await backend.readdir('/'), []);
+	await assert.rejects(backend.stat('/WINDOWS'), { code: 'ENOENT' });
+	await assert.rejects(backend.readdir('/WINDOWS'), { code: 'ENOENT' });
+	await assert.rejects(backend.readFile('/AUTOEXEC.BAT'), { code: 'ENOENT' });
+	unregisterRunningVmDisk('broken-vm', { keepOffline: false });
 });
 
 test('getVmOsIconDataUri returns authentic 9x Start-button flag and distinct crisp pixelated sprites', () => {

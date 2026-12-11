@@ -2010,7 +2010,17 @@ export function registerRunningVmDisk(
 		},
 		async stat(relPath: string): Promise<GVfsStat> {
 			const normRel = normalizeVmRelPath(relPath);
-			const st = await mount.stat(normRel);
+			// the root is a directory even when the image cannot be read yet, so a file
+			// manager can open it and show what the listing returns
+			const st =
+				normRel === '/'
+					? await guardVmFs('stat', mountPath, () => mount.stat(normRel)).catch(() => ({
+							isFile: false,
+							isDirectory: true,
+							size: 0,
+							mtimeMs: 0,
+						}))
+					: await guardVmFs('stat', mountPath + normRel, () => mount.stat(normRel));
 			const mtime = st.mtimeMs || Date.now();
 			return {
 				isFile: st.isFile,
@@ -2031,11 +2041,14 @@ export function registerRunningVmDisk(
 			};
 		},
 		async readdir(relPath: string): Promise<string[]> {
-			const entries = await mount.listDir(relPath);
+			const normRel = normalizeVmRelPath(relPath);
+			const listing = guardVmFs('scandir', mountPath + (normRel === '/' ? '' : normRel), () => mount.listDir(normRel));
+			// an image with no filesystem this reader knows lists as empty, not as an error
+			const entries = normRel === '/' ? await listing.catch(() => []) : await listing;
 			return entries.map((e) => e.name);
 		},
 		async readFile(relPath: string): Promise<Uint8Array> {
-			return mount.readFile(relPath);
+			return guardVmFs('open', mountPath + normalizeVmRelPath(relPath), () => mount.readFile(relPath));
 		},
 		async writeFile(relPath: string, data: Uint8Array): Promise<void> {
 			await mount.writeFile!(relPath, data);
@@ -2087,6 +2100,32 @@ export function registerRunningVmDisk(
 	return mount;
 }
 
+// stat, readdir and readFile on a VM disk: a missing path, an unreadable image or a
+// failed fetch reaches the file manager as ENOENT, and a fetch that stalls as EIO
+// after VM_FS_TIMEOUT_MS, so a stopped or broken VM never leaves a view hanging
+const VM_FS_TIMEOUT_MS = 20_000;
+
+function vmFsError(code: 'ENOENT' | 'EIO', syscall: string, path: string): Error {
+	return Object.assign(new Error(`${code}: ${syscall} '${path}'`), { code, syscall, path });
+}
+
+async function guardVmFs<T>(syscall: string, path: string, op: () => Promise<T>): Promise<T> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		return await Promise.race([
+			op(),
+			new Promise<never>((_, reject) => {
+				timer = setTimeout(() => reject(vmFsError('EIO', syscall, path)), VM_FS_TIMEOUT_MS);
+			}),
+		]);
+	} catch (err) {
+		if ((err as { code?: string } | null)?.code === 'EIO') throw err;
+		throw vmFsError('ENOENT', syscall, path);
+	} finally {
+		if (timer !== undefined) clearTimeout(timer);
+	}
+}
+
 const WINDOWS_OS_FAMILIES: ReadonlySet<VmOsFamily> = new Set([
 	'win31',
 	'win95',
@@ -2122,24 +2161,44 @@ export function registerAllWindowsVmDisks(vms?: readonly VmConfig[]): MountedVmD
 	const candidates = vms ?? vibeBoxStore.getVms();
 	const mounted: MountedVmDisk[] = [];
 	for (const vm of candidates) {
-		if (vm.group !== 'Windows' && !WINDOWS_OS_FAMILIES.has(vm.osFamily)) continue;
-		if (!selectPrimaryVmSlot(vm)) continue;
-		mounted.push(registerPresetVmDisk(vm));
+		if (!isOfflineBrowsableVm(vm)) continue;
+		// a running VM keeps its live mount
+		mounted.push(mountedDisks.get(vm.id) ?? registerPresetVmDisk(vm));
 	}
 	return mounted;
 }
 
-export function unregisterRunningVmDisk(vmId: string): boolean {
+// VMs whose disk image this module can read while the VM is stopped
+function isOfflineBrowsableVm(vm: VmConfig): boolean {
+	return (vm.group === 'Windows' || WINDOWS_OS_FAMILIES.has(vm.osFamily)) && Boolean(selectPrimaryVmSlot(vm));
+}
+
+// Takes the live mount of a VM down when it stops. A VM whose image is readable
+// stays under /mnt/vm/<vmId>, read from the image as a mounted disk image is, unless
+// keepOffline is false.
+export function unregisterRunningVmDisk(vmId: string, options: { keepOffline?: boolean } = {}): boolean {
 	const removed = mountedDisks.delete(vmId);
 	diskChangeNotifiers.delete(vmId);
 	diskOverlayInvalidators.delete(vmId);
 	diskDirtyMarkers.delete(vmId);
-	void gvfsManager.unmount(`vm:${vmId}`, { remove: true });
+	const unmounted = gvfsManager.unmount(`vm:${vmId}`, { remove: true });
 	if (removed) {
 		notifyListeners();
 	}
+	const vm = options.keepOffline === false ? undefined : vibeBoxStore.getVms().find((v) => v.id === vmId);
+	if (vm && isOfflineBrowsableVm(vm)) {
+		// after the unmount's own events, so the file manager sees unmount then mount
+		void unmounted.finally(() => {
+			if (!mountedDisks.has(vmId)) registerPresetVmDisk(vm);
+		});
+	}
 	return removed;
 }
+
+// every readable VM disk appears under /mnt/vm the first time anything looks there
+gvfsManager.registerLazyMountRoot(VM_MOUNT_ROOT, () => {
+	registerAllWindowsVmDisks();
+});
 
 export function clearMountedVmDisks(): void {
 	const ids = [...mountedDisks.keys()];

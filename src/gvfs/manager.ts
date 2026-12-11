@@ -6,7 +6,11 @@ import type { DiskDriveInfo, DiskMountManager, DiskVolumeStatFs } from '../stora
 
 export const GVFS_MOUNT_ROOT = '/run/user/1000/gvfs';
 
-const VIRTUAL_ANCESTORS = new Set(['/run', '/run/user', '/run/user/1000', GVFS_MOUNT_ROOT]);
+// /mnt/vm (vmDiskMount.ts) exists with no VM disks mounted, so a file manager opening
+// it sees an empty directory instead of ENOENT
+export const VM_MOUNT_DIR = '/mnt/vm';
+
+const VIRTUAL_ANCESTORS = new Set(['/run', '/run/user', '/run/user/1000', GVFS_MOUNT_ROOT, VM_MOUNT_DIR]);
 
 const sanitizeSegment = (value: string): string =>
 	value.trim().replace(/[^a-zA-Z0-9._-]+/g, '_').replace(/^_+|_+$/g, '') || 'default';
@@ -59,6 +63,27 @@ export class GVfsManager {
 	private readonly volumeListeners = new Set<(volumes: DiskVolumeStatFs[]) => void>();
 	private diskManager: DiskMountManager | null = null;
 	private diskUnsub: (() => void) | null = null;
+	// directory -> mounter run the first time anything looks under it
+	private readonly lazyRoots = new Map<string, () => void>();
+
+	// mounts that are cheap to declare but not worth creating at boot (every VM disk
+	// under /mnt/vm) are created the first time a path under ROOT is listed or resolved
+	registerLazyMountRoot(root: string, mounter: () => void): void {
+		this.lazyRoots.set(normalizePosix(root), mounter);
+	}
+
+	private touchLazy(path: string): void {
+		if (this.lazyRoots.size === 0) return;
+		for (const [root, mounter] of this.lazyRoots) {
+			if (!under(path, root)) continue;
+			this.lazyRoots.delete(root);
+			try {
+				mounter();
+			} catch {
+				// a failed mounter leaves the directory empty
+			}
+		}
+	}
 
 	attachDiskManager(manager: DiskMountManager): void {
 		if (this.diskManager === manager) return;
@@ -255,6 +280,7 @@ export class GVfsManager {
 
 	resolvePosixPath(absPath: string): GVfsResolvedTarget | null {
 		const target = normalizePosix(absPath);
+		this.touchLazy(target);
 		for (const mount of this.mounts.values()) {
 			if (!mount.backend.mounted) continue;
 			if (under(target, mount.mountPath)) {
@@ -323,6 +349,7 @@ export class GVfsManager {
 
 	isVirtualAncestorDir(absPath: string): boolean {
 		const norm = normalizePosix(absPath);
+		this.touchLazy(norm);
 		if (VIRTUAL_ANCESTORS.has(norm)) return true;
 		if (norm.startsWith('/mnt/') && norm.length > '/mnt/'.length) {
 			const prefix = norm + '/';
@@ -337,6 +364,7 @@ export class GVfsManager {
 
 	getVirtualSubdirs(dirPath: string): string[] {
 		const target = normalizePosix(dirPath);
+		this.touchLazy(target);
 		if (target === '/run') return ['user'];
 		if (target === '/run/user') return ['1000'];
 		if (target === '/run/user/1000') return ['gvfs'];
@@ -362,7 +390,7 @@ export class GVfsManager {
 	}
 
 	getFriendlyMntEntries(): string[] {
-		const names = new Set<string>();
+		const names = new Set<string>([VM_MOUNT_DIR.slice('/mnt/'.length)]);
 		for (const mount of this.mounts.values()) {
 			if (!mount.backend.mounted || !mount.friendlyPath) continue;
 			if (mount.friendlyPath.startsWith('/mnt/')) {

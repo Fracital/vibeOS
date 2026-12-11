@@ -36,6 +36,7 @@ import {
 	isWin32ExecutableName,
 	listMountedVmDisks,
 	lookupVmPeStubAsync,
+	registerAllWindowsVmDisks,
 	onMountedVmDisksChanged,
 	openVmDiskFile,
 	parseVmMountPath,
@@ -481,6 +482,8 @@ export const openFileManager = (api: DesktopAPI, startDirectory = workspace, pre
 				const current = ++generation;
 				try {
 					if (location === VM_MOUNT_ROOT) {
+						// stopped VMs list too, read from their disk images
+						registerAllWindowsVmDisks();
 						const disks = listMountedVmDisks();
 						if (disposed || current !== generation) return;
 						entries = disks.map((disk) => ({
@@ -501,7 +504,11 @@ export const openFileManager = (api: DesktopAPI, startDirectory = workspace, pre
 					}
 					const vmLoc = parseVmMountPath(location);
 					if (vmLoc) {
-						if (!vmLoc.mount) throw Error(`VM disk is no longer mounted: ${vmLoc.vmId}`);
+						if (!vmLoc.mount) {
+							// the VM went away (deleted while open): back to the VM list
+							void navigate(VM_MOUNT_ROOT);
+							return;
+						}
 						const vmEntries = await vmLoc.mount.listDir(vmLoc.relPath);
 						if (disposed || current !== generation) return;
 						entries = vmEntries.map((item) => ({
