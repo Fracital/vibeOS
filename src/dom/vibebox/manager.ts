@@ -54,7 +54,7 @@ import { powerOffVmRuntime, saveVmStateAndClose, sendVmAcpiShutdown } from './ru
 import { runningSessions } from './session';
 import { openVmSettings } from './settings';
 import { openNewVmWizard, vbIconEl, vbIconHtml, vbIconUrl, vbOsIconFile, vbStateIconFile } from './wizard';
-import { renderNativeEditionPane, VIBEBOX_EDITION_LABELS, type VibeBoxEdition } from './nativeEdition';
+import { selectVibeBoxEngine, vibeBoxEngineFor, VIBEBOX_EDITION_LABELS, VIBEBOX_ENGINE_LABELS, type VibeBoxEdition } from './nativeEdition';
 import {
 	VBOX_WINDOW_ICON,
 	ChildDialogTracker,
@@ -2878,25 +2878,24 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 			};
 
 			const updateStatusBar = (): void => {
-				if (edition === 'native') {
-					statusBar.showMessage('vibeBox | Rust engine: browser build coming soon');
-					return;
-				}
+				const msg = (text: string): void => {
+					statusBar.showMessage(edition === 'native' ? `${text} | ${VIBEBOX_ENGINE_LABELS[vibeBoxEngineFor(edition)]}` : text);
+				};
 				const totalVms = vibeBoxStore.getVms().length;
 				const runningCount = runningSessions.size;
 				const vm = selectedVm();
 				if (activeTool === 'network') {
-					statusBar.showMessage(`Network Manager | ${vibeBoxStore.getNetworks().length} virtual networks`);
+					msg(`Network Manager | ${vibeBoxStore.getNetworks().length} virtual networks`);
 				} else if (activeTool === 'media') {
-					statusBar.showMessage(`Virtual Media Manager | ${totalVms} VMs`);
+					msg(`Virtual Media Manager | ${totalVms} VMs`);
 				} else if (activeTool === 'activity') {
-					statusBar.showMessage(`VM Activity Overview | ${runningCount} running / ${totalVms} total VMs`);
+					msg(`VM Activity Overview | ${runningCount} running / ${totalVms} total VMs`);
 				} else if (vm) {
-					statusBar.showMessage(
+					msg(
 						`${cleanVmDisplayName(vm.name)} (${stateLabel(vibeBoxStore.getState(vm.id))}) | ${runningCount} running / ${totalVms} total VMs`
 					);
 				} else {
-					statusBar.showMessage(`vibeBox Ready | ${runningCount} running / ${totalVms} total VMs`);
+					msg(`vibeBox Ready | ${runningCount} running / ${totalVms} total VMs`);
 				}
 			};
 
@@ -2917,16 +2916,15 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 			mainWin.setMenuBar(menubar.element);
 			mainWin.setToolBar(toolbar);
 
-			// the two engines share one window: vibeBox (Rust engine) and vibeBox (Legacy), which
-			// keeps every preset, saved state and setting the TypeScript vibeDOS engine runs today
+			// both editions show the same VM list and start machines through the same runtime;
+			// vibeBox picks the Rust wasm32 engine when it loads and the TypeScript engine otherwise
+			// (selectVibeBoxEngine in nativeEdition.ts), vibeBox (Legacy) always uses TypeScript
 			const editionHost = document.createElement('div');
 			editionHost.className = 'vibebox-edition-host';
 			const editionTabs = document.createElement('div');
 			editionTabs.className = 'vibebox-mode-tabs vibebox-edition-tabs';
 			const editionBody = document.createElement('div');
 			editionBody.className = 'vibebox-edition-body';
-			const nativeHost = document.createElement('div');
-			nativeHost.className = 'vibebox-right-pane';
 			editionHost.append(editionTabs, editionBody);
 			const renderEdition = (): void => {
 				editionTabs.replaceChildren();
@@ -2943,19 +2941,10 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 					});
 					editionTabs.appendChild(btn);
 				});
-				toolbar.element.style.display = edition === 'legacy' ? '' : 'none';
 				w.setTitle(editionTitle());
-				if (edition === 'legacy') {
-					editionBody.replaceChildren(splitter.element);
-					updateStatusBar();
-					return;
-				}
-				renderNativeEditionPane(nativeHost, () => {
-					edition = 'legacy';
-					renderEdition();
-				});
-				editionBody.replaceChildren(nativeHost);
-				statusBar.showMessage('vibeBox | Rust engine: browser build coming soon');
+				editionBody.replaceChildren(splitter.element);
+				updateStatusBar();
+				if (edition === 'native') void selectVibeBoxEngine().then(updateStatusBar);
 			};
 
 			mainWin.setCentralWidget(editionHost);

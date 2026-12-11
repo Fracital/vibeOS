@@ -1,89 +1,54 @@
-// the vibeBox edition of the manager: the Rust engine (vibe-cpu, vibe-dev, vibe-jit) behind the
-// vibebox CLI in rust/crates/vibe-box. Everything the TypeScript vibeDOS engine runs today lives in
-// the vibeBox (Legacy) edition; docs/VIBENATIVE_ROADMAP.md describes the split.
-
-import { vbIconEl, vbIconUrl } from './wizard';
+// the vibeBox edition of the manager and its engine selection. vibeBox runs a machine on the Rust
+// engine (vibe-cpu, vibe-dev, vibe-jit) when its wasm32 build is loaded and on the TypeScript
+// vibeDOS engine (src/dos) otherwise, with the same manager, VM list and runtime window either way;
+// the vibebox command in rust/crates/vibe-box makes the same choice natively (--engine=rust or
+// --engine=legacy). vibeBox (Legacy) always uses the TypeScript engine.
 
 export type VibeBoxEdition = 'native' | 'legacy';
+
+export type VibeBoxEngineId = 'rust' | 'typescript';
 
 export const VIBEBOX_EDITION_LABELS: Record<VibeBoxEdition, string> = {
 	native: 'vibeBox',
 	legacy: 'vibeBox (Legacy)',
 };
 
-// flipped to true by the change that ships the wasm32 build of vibe-dev and vibe-cpu and its runner;
-// until then the page has no Rust engine to call and says so
-export const VIBEBOX_NATIVE_WASM_READY = false;
+export const VIBEBOX_ENGINE_LABELS: Record<VibeBoxEngineId, string> = {
+	rust: 'Rust engine (wasm32)',
+	typescript: 'TypeScript engine',
+};
 
-interface NativeFeature {
-	name: string;
-	crate: string;
-	state: string;
+// flipped to true by the change that ships the wasm32 build of vibe-dev and vibe-cpu and its runner
+// module at VIBEBOX_RUST_WASM_URL; until then selection never tries to fetch it
+export const VIBEBOX_NATIVE_WASM_READY = false;
+export const VIBEBOX_RUST_WASM_URL = '/native/vibebox/vibebox-web.js';
+
+let selected: VibeBoxEngineId | null = null;
+let pending: Promise<VibeBoxEngineId> | null = null;
+
+// loads the Rust wasm32 runner once; any failure (not built, 404, instantiate error) falls back to
+// the TypeScript engine so a machine always starts
+export function selectVibeBoxEngine(): Promise<VibeBoxEngineId> {
+	if (selected) return Promise.resolve(selected);
+	if (pending) return pending;
+	pending = (async (): Promise<VibeBoxEngineId> => {
+		if (!VIBEBOX_NATIVE_WASM_READY) return 'typescript';
+		try {
+			const mod = (await import(/* @vite-ignore */ VIBEBOX_RUST_WASM_URL)) as { ready?: () => Promise<boolean> };
+			if (typeof mod.ready === 'function' && (await mod.ready())) return 'rust';
+		} catch (err) {
+			console.warn('vibeBox: Rust wasm32 engine unavailable, using the TypeScript engine', err);
+		}
+		return 'typescript';
+	})().then((id) => {
+		selected = id;
+		return id;
+	});
+	return pending;
 }
 
-// what the Rust crates do as of 2026-12-11, from their tests and examples
-const NATIVE_FEATURES: NativeFeature[] = [
-	{ name: 'x86 interpreter (16, 32 and 64-bit modes)', crate: 'vibe-cpu', state: 'Native hosts, checked against the host CPU by vibe-cpu-diff' },
-	{ name: 'VDS1 snapshot resume (states saved in vibeBox (Legacy))', crate: 'vibe-dev', state: 'Native hosts, MS-DOS resumes to a prompt' },
-	{ name: 'PIC, PIT, 8042, CMOS, FDC, VGA, Bochs SVGA, PCI, HLE BIOS', crate: 'vibe-dev', state: 'Native hosts' },
-	{ name: 'Cranelift block JIT with lazy flags and block linking', crate: 'vibe-jit', state: 'x86_64 hosts only' },
-	{ name: 'Running in the browser (wasm32 build)', crate: 'vibe-box', state: VIBEBOX_NATIVE_WASM_READY ? 'Ready' : 'Coming soon' },
-];
-
-export function renderNativeEditionPane(host: HTMLElement, openLegacy: () => void): void {
-	const pane = document.createElement('div');
-	pane.className = 'vibebox-scroll-pane vibebox-native-pane';
-
-	const panel = document.createElement('div');
-	panel.className = 'vibebox-welcome-panel';
-	const logo = document.createElement('img');
-	logo.className = 'vibebox-welcome-logo';
-	logo.src = vbIconUrl('VirtualBox_64px.png');
-	logo.alt = 'vibeBox';
-	const headerText = document.createElement('div');
-	const title = document.createElement('div');
-	title.className = 'vibebox-welcome-title';
-	title.textContent = VIBEBOX_NATIVE_WASM_READY ? 'vibeBox' : 'vibeBox: coming soon';
-	const sub = document.createElement('div');
-	sub.className = 'vibebox-welcome-sub';
-	sub.textContent = VIBEBOX_NATIVE_WASM_READY
-		? 'vibeBox runs virtual machines on the Rust engine.'
-		: 'vibeBox runs virtual machines on the Rust engine (vibe-cpu, vibe-dev, vibe-jit). Its browser build is not ready yet, so on this page it cannot start a machine. Today it runs on Linux through the vibebox command. Every preset, saved state and setting you have is in vibeBox (Legacy).';
-	headerText.append(title, sub);
-	panel.append(logo, headerText);
-
-	const tableCard = document.createElement('div');
-	tableCard.className = 'vibebox-table-card';
-	const table = document.createElement('table');
-	table.className = 'vqt-table';
-	table.innerHTML = '<thead><tr><th>Engine part</th><th>Crate</th><th>State</th></tr></thead>';
-	const tbody = document.createElement('tbody');
-	NATIVE_FEATURES.forEach((e) => {
-		const tr = document.createElement('tr');
-		[e.name, e.crate, e.state].forEach((ee) => {
-			const td = document.createElement('td');
-			td.textContent = ee;
-			tr.appendChild(td);
-		});
-		tbody.appendChild(tr);
-	});
-	table.appendChild(tbody);
-	tableCard.appendChild(table);
-
-	const cli = document.createElement('pre');
-	cli.className = 'vibebox-native-cli';
-	cli.textContent = [
-		'vibebox list                       # presets and their saved states',
-		'vibebox run msdos --png msdos.png  # resume a preset on the Rust engine',
-		'vibebox run --legacy msdos         # the same machine on the TypeScript engine',
-	].join('\n');
-
-	const legacyBtn = document.createElement('button');
-	legacyBtn.type = 'button';
-	legacyBtn.className = 'vibebox-mode-tab';
-	legacyBtn.append(vbIconEl('VirtualBox_16px.png', 14), document.createTextNode(`Open ${VIBEBOX_EDITION_LABELS.legacy}`));
-	legacyBtn.addEventListener('click', openLegacy);
-
-	pane.append(panel, tableCard, cli, legacyBtn);
-	host.replaceChildren(pane);
+// the engine a machine of `edition` starts on right now; the native edition reports the TypeScript
+// engine until selectVibeBoxEngine has resolved
+export function vibeBoxEngineFor(edition: VibeBoxEdition): VibeBoxEngineId {
+	return edition === 'native' ? (selected ?? 'typescript') : 'typescript';
 }
