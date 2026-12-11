@@ -315,13 +315,14 @@ fn parse_run(args: &[String]) -> Result<RunOpts, String> {
 	Ok(o)
 }
 
+/// Flat RAM image of the snapshot read_snapshot loaded, when the snapshot cache has one.
+static RAM_IMAGE: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+
 /// Raw VDS1 bytes: mapped from the decoded-snapshot cache after the first run (snapcache.rs).
 pub fn read_snapshot(path: &str) -> Result<snapcache::SnapBytes, String> {
 	let (bytes, origin, ram) = snapcache::load_with_ram(path)?;
-	if let Some(r) = ram {
-		// vibe-dev will map this as copy-on-write guest RAM (Machine::restore_with_ram)
-		println!("ram image {}", r.display());
-	}
+	// the Rust engine maps this as copy-on-write guest RAM instead of copying the snapshot pages
+	let _ = RAM_IMAGE.set(ram);
 	if origin == snapcache::Origin::Decoded {
 		println!("snapshot decoded and cached in {}", snapcache::cache_dir().join("states").display());
 	}
@@ -378,7 +379,11 @@ pub fn open_engine(kind: EngineKind, o: &RunOpts, vds: &[u8]) -> Result<Box<dyn 
 				let src = vext::VextSource::parse(&read_vext(v)?)?;
 				cfg.disks.push((0x80, Disk::new(Box::new(src), 0x80, false)));
 			}
-			let m = Machine::restore(vds, cfg).map_err(|e| format!("restore: {e:?}"))?;
+			let m = match RAM_IMAGE.get().cloned().flatten() {
+				Some(ram) => Machine::restore_with_ram(vds, vibe_dev::ram::RamBacking::MapPrivate(ram), cfg),
+				None => Machine::restore(vds, cfg).map_err(|e| format!("{e:?}")),
+			}
+			.map_err(|e| format!("restore: {e}"))?;
 			println!("[rust] restore {:.1} ms", t0.elapsed().as_secs_f64() * 1e3);
 			Ok(Box::new(RustEngine::new(m)))
 		}
