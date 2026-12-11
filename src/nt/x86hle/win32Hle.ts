@@ -5459,6 +5459,45 @@ export class Win32HleSubsystem {
 		}
 		if (
 			(dll === 'shlwapi.dll' || dll === 'shcore.dll' || dll === 'api-ms-win-shcore-comhelpers-l1-1-0.dll') &&
+			(fn === 'IUnknown_GetWindow' || (dll === 'shlwapi.dll' && fn === 'Ordinal#172')) &&
+			this.callbacks.onInvokeStdcall
+		) {
+			// HRESULT IUnknown_GetWindow(IUnknown *punk, HWND *phwnd): IOleWindow::GetWindow
+			// of the object. The task band asks its site for the rebar this way; a made-up
+			// handle parented MSTaskSwWClass to no window, a stray strip outside the tray.
+			const punk = this.readArg(cpu, 0) >>> 0;
+			const phwnd = this.readArg(cpu, 1) >>> 0;
+			if (phwnd !== 0) this.mem.writeU32(phwnd, 0);
+			let hr = 0x8000_4005; // E_FAIL
+			const vt = punk !== 0 ? (this.mem.readU32(punk) >>> 0) : 0;
+			const qi = vt !== 0 ? (this.mem.readU32(vt) >>> 0) : 0;
+			if (qi !== 0 && phwnd !== 0) {
+				const buf = this.mem.heapAlloc(24, true);
+				try {
+					// IID_IOleWindow = {00000114-0000-0000-C000-000000000046}
+					this.mem.writeU32(buf, 0x0000_0114);
+					this.mem.writeU32(buf + 4, 0);
+					this.mem.writeU32(buf + 8, 0x0000_00c0);
+					this.mem.writeU32(buf + 12, 0x4600_0000);
+					this.mem.writeU32(buf + 16, 0);
+					const qhr = (await this.callbacks.onInvokeStdcall(qi, [punk, buf, buf + 16])) >>> 0;
+					const pow = this.mem.readU32(buf + 16) >>> 0;
+					if ((qhr & 0x8000_0000) === 0 && pow !== 0) {
+						const owVt = this.mem.readU32(pow) >>> 0;
+						const getWindow = this.mem.readU32(owVt + 12) >>> 0;
+						const release = this.mem.readU32(owVt + 8) >>> 0;
+						if (getWindow !== 0) hr = (await this.callbacks.onInvokeStdcall(getWindow, [pow, phwnd])) >>> 0;
+						if (release !== 0) await this.callbacks.onInvokeStdcall(release, [pow]);
+					}
+				} finally {
+					this.mem.heapFree(buf);
+				}
+			}
+			this.returnStdcall(cpu, hr >>> 0, 2);
+			return;
+		}
+		if (
+			(dll === 'shlwapi.dll' || dll === 'shcore.dll' || dll === 'api-ms-win-shcore-comhelpers-l1-1-0.dll') &&
 			(fn === 'IUnknown_SetSite' || (dll === 'shlwapi.dll' && fn === 'Ordinal#174'))
 		) {
 			const punk = this.readArg(cpu, 0) >>> 0;
@@ -12887,7 +12926,13 @@ export class Win32HleSubsystem {
 
 			case 'WaitMessage': {
 				this.pumpExpiredTimers();
-				if (this.messageQueue.length === 0 && this.interactiveMode && this.callbackDepth === 0) {
+				// a cooperative thread runs at callbackDepth 1: the 9x to 7 explorer tray and
+				// desktop threads wait here, and returning at once spun them 2M instructions a tick
+				if (
+					this.messageQueue.length === 0 &&
+					this.interactiveMode &&
+					(this.callbackDepth === 0 || (this.inCooperativeThread && this.callbackDepth === 1))
+				) {
 					const hasPendingPaint = [...this.windows.values()].some((w) => w.visible && w.needsPaint && w.wndProc !== 0);
 					if (!hasPendingPaint) {
 						this.ensureShellDesktopAndTaskbar();
