@@ -147,3 +147,28 @@ pub fn read_i32s(vm: &Vm, obj: Option<Ref>) -> Vec<i32> {
 		.map(|b| b.chunks_exact(4).map(|c| i32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect())
 		.unwrap_or_default()
 }
+
+// a buffer's current window, frozen so a later position() change does not move it
+#[derive(Clone, Copy, Debug)]
+pub enum BufLoc {
+	Array(Ref, usize),
+	Unsafe(i64, Option<usize>),
+}
+
+pub fn buffer_loc(vm: &Vm, obj: Option<Ref>, kind: BufKind) -> Option<BufLoc> {
+	match locate(vm, obj?, kind)? {
+		Loc::Native => None,
+		Loc::Array(a, off) => Some(BufLoc::Array(a, off)),
+		Loc::Unsafe(addr, len) => Some(BufLoc::Unsafe(addr, len)),
+	}
+}
+
+pub fn loc_bytes(vm: &Vm, l: BufLoc) -> Option<&[u8]> {
+	match l {
+		BufLoc::Array(a, off) => {
+			let b = vm.array(a)?.as_bytes()?;
+			Some(&b[off.min(b.len())..])
+		}
+		BufLoc::Unsafe(addr, len) => crate::natives::unsafe_slice(vm, addr, len),
+	}
+}

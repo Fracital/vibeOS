@@ -3,6 +3,10 @@
 pub mod buffers;
 pub mod classfile;
 pub mod gl;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod gl_gles;
+#[cfg(all(feature = "egl", not(target_arch = "wasm32")))]
+pub mod egl;
 pub mod heap;
 pub mod interp;
 pub mod jar;

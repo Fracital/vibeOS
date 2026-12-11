@@ -121,3 +121,39 @@ pub trait GlBackend {
 pub struct NullGl;
 
 impl GlBackend for NullGl {}
+
+// RGBA frame (bottom row first, as glReadPixels returns it) to a PNG file image
+pub fn encode_png(w: u32, h: u32, rgba_bottom_up: &[u8]) -> Vec<u8> {
+	fn crc(data: &[u8]) -> u32 {
+		let mut c = !0u32;
+		for &b in data {
+			c ^= b as u32;
+			for _ in 0..8 {
+				c = if c & 1 != 0 { 0xedb8_8320 ^ (c >> 1) } else { c >> 1 };
+			}
+		}
+		!c
+	}
+	let mut raw = Vec::with_capacity((w * 4 + 1) as usize * h as usize);
+	for y in (0..h as usize).rev() {
+		raw.push(0);
+		raw.extend_from_slice(&rgba_bottom_up[y * w as usize * 4..(y + 1) * w as usize * 4]);
+	}
+	let z = miniz_oxide::deflate::compress_to_vec_zlib(&raw, 6);
+	let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+	let mut chunk = |t: &[u8], d: &[u8]| {
+		out.extend_from_slice(&(d.len() as u32).to_be_bytes());
+		let mut td = t.to_vec();
+		td.extend_from_slice(d);
+		out.extend_from_slice(&td);
+		out.extend_from_slice(&crc(&td).to_be_bytes());
+	};
+	let mut ihdr = Vec::new();
+	ihdr.extend_from_slice(&w.to_be_bytes());
+	ihdr.extend_from_slice(&h.to_be_bytes());
+	ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+	chunk(b"IHDR", &ihdr);
+	chunk(b"IDAT", &z);
+	chunk(b"IEND", &[]);
+	out
+}

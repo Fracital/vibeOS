@@ -22,6 +22,8 @@ fn real_main() -> i32 {
 	let mut stats = false;
 	let mut lwjgl = false;
 	let mut frames: u64 = 0;
+	let mut gl_kind = String::from("null");
+	let mut dump: Vec<(u64, String)> = Vec::new();
 	while let Some(a) = args.first().cloned() {
 		if !a.starts_with("--") {
 			break;
@@ -55,6 +57,11 @@ fn real_main() -> i32 {
 			"--stats" => stats = true,
 			"--lwjgl" => lwjgl = true,
 			"--frames" => frames = args.remove(0).parse().unwrap_or(0),
+			"--gl" => gl_kind = args.remove(0),
+			"--dump-frame" => {
+				let n = args.remove(0).parse().unwrap_or(1);
+				dump.push((n, args.remove(0)));
+			}
 			_ => {
 				eprintln!("vibe-jvm: unknown option {a}");
 				return 2;
@@ -71,9 +78,42 @@ fn real_main() -> i32 {
 	if std::env::var_os("VIBE_JVM_PROF").is_some() {
 		vm.enable_profiler();
 	}
-	let bridge = if lwjgl || frames > 0 {
-		let b = vibe_jvm::lwjgl::attach_headless(&mut vm);
+	let bridge = if lwjgl || frames > 0 || gl_kind != "null" {
+		let backend: Box<dyn vibe_jvm::gl::GlBackend> = match gl_kind.as_str() {
+			#[cfg(feature = "egl")]
+			"egl" => match vibe_jvm::egl::create_gles(854, 480) {
+				Ok((g, info)) => {
+					eprintln!("[vibe-jvm] EGL {} / {}", info.vendor, info.renderer);
+					Box::new(g)
+				}
+				Err(e) => {
+					eprintln!("vibe-jvm: EGL: {e}");
+					return 2;
+				}
+			},
+			"null" => Box::new(vibe_jvm::gl::NullGl),
+			k => {
+				eprintln!("vibe-jvm: unknown --gl backend {k} (built without the egl feature?)");
+				return 2;
+			}
+		};
+		let b = std::rc::Rc::new(std::cell::RefCell::new(vibe_jvm::lwjgl::Bridge::new(backend)));
+		vibe_jvm::lwjgl::attach(&mut vm, b.clone());
 		b.borrow_mut().frame_limit = frames;
+		b.borrow_mut().trace_frame = std::env::var("VIBE_JVM_GL_TRACE").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+		if !dump.is_empty() {
+			b.borrow_mut().on_frame = Some(Box::new(move |br| {
+				for (n, path) in &dump {
+					if br.frame_count == *n {
+						let (w, h) = (br.width, br.height);
+						if let Some(px) = br.gl.read_frame(w, h) {
+							let _ = std::fs::write(path, vibe_jvm::gl::encode_png(w as u32, h as u32, &px));
+							eprintln!("[vibe-jvm] frame {n} -> {path}");
+						}
+					}
+				}
+			}));
+		}
 		Some(b)
 	} else {
 		None

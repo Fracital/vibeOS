@@ -98,7 +98,7 @@ pub struct MouseEvent {
 #[derive(Clone, Copy)]
 enum PtrSrc {
 	Vbo(i32, usize),
-	Buffer(Ref),
+	Buffer(buffers::BufLoc),
 }
 
 #[derive(Clone, Copy)]
@@ -112,7 +112,7 @@ struct ClientPtr {
 fn ptr_bytes<'a>(b: &'a Bridge, vm: &'a Vm, p: &ClientPtr) -> &'a [u8] {
 	match p.src {
 		PtrSrc::Vbo(id, off) => b.buffer_bytes.get(&id).map(|v| &v[off.min(v.len())..]).unwrap_or(&[]),
-		PtrSrc::Buffer(r) => buffers::buffer_bytes(vm, Some(r), BufKind::Byte).unwrap_or(&[]),
+		PtrSrc::Buffer(l) => buffers::loc_bytes(vm, l).unwrap_or(&[]),
 	}
 }
 
@@ -200,6 +200,8 @@ pub struct Bridge {
 	pub on_frame: Option<Box<dyn FnMut(&mut Bridge)>>,
 	// stop the VM (a Fatal throw out of Display.update) after this many frames; 0 = never
 	pub frame_limit: u64,
+	// log every bridged call made while rendering this frame (1-based); 0 = off
+	pub trace_frame: u64,
 	pub first_frame_at: Option<std::time::Instant>,
 	start: std::time::Instant,
 }
@@ -284,6 +286,7 @@ impl Bridge {
 			caps_obj: None,
 			on_frame: None,
 			frame_limit: 0,
+			trace_frame: 0,
 			first_frame_at: None,
 			start: std::time::Instant::now(),
 		}
@@ -636,7 +639,11 @@ fn register(vm: &mut Vm, br: Shared) {
 			vm.register_native($cls, $name, "*", move |$vm: &mut Vm, $a: &[Value]| -> JResult<Value> {
 				#[allow(unused_mut)]
 				let mut $b = brc.borrow_mut();
+				if $b.trace_frame != 0 && $b.frame_count + 1 == $b.trace_frame {
+					eprintln!("[gl] {} {:?}", $name, $a);
+				}
 				let _ = &$vm;
+				let _ = &$b;
 				let _ = &$a;
 				$body
 			});
@@ -779,7 +786,11 @@ fn register_gl11(vm: &mut Vm, br: &Shared) {
 			vm.register_native($cls, $name, "*", move |$vm: &mut Vm, $a: &[Value]| -> JResult<Value> {
 				#[allow(unused_mut)]
 				let mut $b = brc.borrow_mut();
+				if $b.trace_frame != 0 && $b.frame_count + 1 == $b.trace_frame {
+					eprintln!("[gl] {} {:?}", $name, $a);
+				}
 				let _ = &$vm;
+				let _ = &$b;
 				let _ = &$a;
 				$body
 			});
@@ -1214,8 +1225,11 @@ fn register_gl11(vm: &mut Vm, br: &Shared) {
 			}
 		}
 		let r = arg.r()?;
+		if let Some(l) = buffers::buffer_loc(vm, Some(r), BufKind::Byte) {
+			return Some(PtrSrc::Buffer(l));
+		}
 		buffers::buffer_bytes(vm, Some(r), BufKind::Byte)?;
-		Some(PtrSrc::Buffer(r))
+		None
 	}
 	fn ptr_args(a: &[Value], def_type: u32) -> (i32, u32, i32, Value) {
 		if a.len() >= 4 {
@@ -1376,7 +1390,11 @@ fn register_gl_ext(vm: &mut Vm, br: &Shared) {
 			vm.register_native($cls, $name, "*", move |$vm: &mut Vm, $a: &[Value]| -> JResult<Value> {
 				#[allow(unused_mut)]
 				let mut $b = brc.borrow_mut();
+				if $b.trace_frame != 0 && $b.frame_count + 1 == $b.trace_frame {
+					eprintln!("[gl] {} {:?}", $name, $a);
+				}
 				let _ = &$vm;
+				let _ = &$b;
 				let _ = &$a;
 				$body
 			});
@@ -1583,7 +1601,11 @@ fn register_input_sys_al(vm: &mut Vm, br: &Shared) {
 			vm.register_native($cls, $name, "*", move |$vm: &mut Vm, $a: &[Value]| -> JResult<Value> {
 				#[allow(unused_mut)]
 				let mut $b = brc.borrow_mut();
+				if $b.trace_frame != 0 && $b.frame_count + 1 == $b.trace_frame {
+					eprintln!("[gl] {} {:?}", $name, $a);
+				}
 				let _ = &$vm;
+				let _ = &$b;
 				let _ = &$a;
 				$body
 			});
