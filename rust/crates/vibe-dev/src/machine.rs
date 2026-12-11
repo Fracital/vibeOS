@@ -341,7 +341,7 @@ pub struct Machine {
 /// A runner for compiled guest blocks, installed with `Machine::executor`. `execute` has the
 /// contract of the `block` closure of run_slice_with.
 pub trait BlockExecutor: Send {
-	fn execute(&mut self, cpu: &mut Cpu, board: &mut Board) -> Option<u64>;
+	fn execute(&mut self, cpu: &mut Cpu, board: &mut Board, max: u64) -> Option<u64>;
 }
 
 fn seg_attr(c: &Value) -> u16 {
@@ -572,22 +572,24 @@ impl Machine {
 	fn run_slice(&mut self, n: u64) -> u64 {
 		match self.executor.take() {
 			Some(mut ex) => {
-				let done = self.run_slice_with(n, |cpu, board| ex.execute(cpu, board));
+				let done = self.run_slice_with(n, |cpu, board, max| ex.execute(cpu, board, max));
 				self.executor = Some(ex);
 				done
 			}
-			None => self.run_slice_with(n, |_, _| None),
+			None => self.run_slice_with(n, |_, _, _| None),
 		}
 	}
 
 	/// The core run loop with a pluggable block runner: before each instruction boundary it
 	/// delivers pending IRQs and wakes HLT exactly as the interpreter path does, then calls
-	/// `block` with the CPU and the bus. `block` returns Some(instructions retired) after
-	/// running compiled code, or None to fall back to one interpreter step (cold code, a
-	/// fault to deliver, anything it does not handle). Faults raised inside compiled code
+	/// `block` with the CPU, the bus and the instructions left in the slice (`max`, at least
+	/// 1). `block` returns Some(k) with 1 <= k <= max after running compiled code, or None
+	/// to fall back to one interpreter step (cold code, a fault to deliver, anything it does
+	/// not handle). Stopping at `max` keeps slice ends, and so every timer tick between
+	/// slices, on the same instruction as an interpreter-only run. Faults raised inside compiled code
 	/// should leave RIP at the faulting instruction and return None, so the interpreter
 	/// re-executes it and delivers the exception through the IDT.
-	pub fn run_slice_with<F: FnMut(&mut Cpu, &mut Board) -> Option<u64>>(&mut self, n: u64, mut block: F) -> u64 {
+	pub fn run_slice_with<F: FnMut(&mut Cpu, &mut Board, u64) -> Option<u64>>(&mut self, n: u64, mut block: F) -> u64 {
 		let mut done = 0;
 		while done < n {
 			if self.cpu.sys.halted {
@@ -604,8 +606,10 @@ impl Machine {
 				eprintln!("{} ax={:04X} bx={:04X} cx={:04X} dx={:04X} si={:04X} di={:04X} bp={:04X} sp={:04X} ds={:04X} es={:04X} ss={:04X} fl={:04X}", d, g[0] as u16, g[3] as u16, g[1] as u16, g[2] as u16, g[6] as u16, g[7] as u16, g[5] as u16, g[4] as u16, self.cpu.seg[DS].selector, self.cpu.seg[ES].selector, self.cpu.seg[SS].selector, self.cpu.rflags as u16);
 			}
 			if self.trace == 0 {
-				if let Some(k) = block(&mut self.cpu, &mut self.board) {
-					done += k.max(1);
+				let max = n - done;
+				if let Some(k) = block(&mut self.cpu, &mut self.board, max) {
+					debug_assert!(k >= 1 && k <= max, "block retired {} of {}", k, max);
+					done += k.clamp(1, max);
 					if self.board.hw.reset_requested || self.cpu.sys.exit == Some(vibe_cpu::system::Exit::Reset) {
 						break;
 					}
