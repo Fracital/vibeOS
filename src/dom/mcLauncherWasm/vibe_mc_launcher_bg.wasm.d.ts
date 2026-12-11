@@ -1,0 +1,37 @@
+/* tslint:disable */
+/* eslint-disable */
+export const memory: WebAssembly.Memory;
+export const headFromSkin: (a: number, b: number) => [number, number, number, number];
+export const installVersion: (a: any, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => any;
+export const installedVersions: (a: any, b: number, c: number) => any;
+export const launchSpec: (a: number, b: number, c: number, d: number) => [number, number, number, number];
+export const loadInstallations: (a: any) => [number, number, number, number];
+export const loadSettings: (a: any) => [number, number, number, number];
+export const msAccounts: (a: any) => [number, number, number, number];
+export const msAddAccount: (a: any, b: number, c: number) => any;
+export const msDeviceCode: (a: any, b: number, c: number) => any;
+export const msPrepareLaunch: (a: any, b: number, c: number, d: number, e: number) => any;
+export const msSignOut: (a: any, b: number, c: number) => [number, number];
+export const msWaitForSignIn: (a: any, b: number, c: number, d: number, e: number) => any;
+export const offlineUuid: (a: number, b: number) => [number, number];
+export const parseAddress: (a: number, b: number) => [number, number, number, number];
+export const playerSkin: (a: any, b: number, c: number) => any;
+export const readServersDat: (a: number, b: number) => [number, number, number, number];
+export const saveInstallations: (a: any, b: number, c: number) => [number, number];
+export const saveSettings: (a: any, b: number, c: number) => [number, number, number, number];
+export const sha1Hex: (a: number, b: number) => [number, number];
+export const skinFromJar: (a: number, b: number, c: number) => [number, number, number, number];
+export const validateUsername: (a: number, b: number) => [number, number];
+export const versionManifest: (a: any) => any;
+export const writeServersDat: (a: number, b: number) => [number, number, number, number];
+export const wasm_bindgen_2eab4b4e37a00600___convert__closures_____invoke___wasm_bindgen_2eab4b4e37a00600___JsValue_____: (a: number, b: number, c: any) => void;
+export const wasm_bindgen_2eab4b4e37a00600___closure__destroy___dyn_core_d941ad8722425d2e___ops__function__FnMut__wasm_bindgen_2eab4b4e37a00600___JsValue____Output_______: (a: number, b: number) => void;
+export const wasm_bindgen_2eab4b4e37a00600___convert__closures_____invoke___wasm_bindgen_2eab4b4e37a00600___JsValue__wasm_bindgen_2eab4b4e37a00600___JsValue_____: (a: number, b: number, c: any, d: any) => void;
+export const __wbindgen_malloc: (a: number, b: number) => number;
+export const __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
+export const __wbindgen_exn_store: (a: number) => void;
+export const __externref_table_alloc: () => number;
+export const __wbindgen_externrefs: WebAssembly.Table;
+export const __externref_table_dealloc: (a: number) => void;
+export const __wbindgen_free: (a: number, b: number, c: number) => void;
+export const __wbindgen_start: () => void;
