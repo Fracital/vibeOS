@@ -268,6 +268,14 @@ pub struct CoopThread {
 
 pub type Output = Box<dyn FnMut(&str)>;
 
+pub static PROF_TICK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[derive(Default)]
+pub struct Prof {
+	pub natives: FxHashMap<u32, (u64, u64)>,
+	pub samples: FxHashMap<String, u64>,
+}
+
 pub type CoopStep = Box<dyn FnMut(&mut Vm) -> JResult<bool>>;
 pub type ThreadStartHook = dyn Fn(&mut Vm, Ref, Ref) -> Option<CoopStep>;
 
@@ -301,6 +309,8 @@ pub struct Vm {
 	pub executor_step_hook: Option<Rc<dyn Fn(&mut Vm, Ref) -> JResult<()>>>,
 	// threads with no built-in pump stay parked unless this supplies a cooperative step
 	pub thread_start_hook: Option<Rc<ThreadStartHook>>,
+	pub lwjgl: Option<crate::lwjgl::Shared>,
+	pub prof: Option<Box<Prof>>,
 	pub st: crate::natives::NativeState,
 	pub jit: Option<Box<crate::jit::Jit>>,
 	stack: *mut u64,
@@ -403,6 +413,8 @@ impl Vm {
 			on_thread_start: None,
 			executor_step_hook: None,
 			thread_start_hook: None,
+			lwjgl: None,
+			prof: None,
 			st: crate::natives::NativeState::default(),
 			jit: None,
 			stack,
@@ -1478,9 +1490,65 @@ impl Vm {
 	pub fn call_native(&mut self, n: NativeId, args: &[Value]) -> JResult<Value> {
 		let f = self.natives[n.0 as usize].clone();
 		self.native_depth += 1;
+		if self.prof.is_some() {
+			let t = std::time::Instant::now();
+			let r = f(self, args);
+			let dt = t.elapsed().as_nanos() as u64;
+			if let Some(p) = self.prof.as_mut() {
+				let e = p.natives.entry(n.0).or_default();
+				e.0 += 1;
+				e.1 += dt;
+			}
+			self.native_depth -= 1;
+			return r;
+		}
 		let r = f(self, args);
 		self.native_depth -= 1;
 		r
+	}
+
+	pub fn enable_profiler(&mut self) {
+		self.prof = Some(Box::default());
+		std::thread::spawn(|| loop {
+			std::thread::sleep(std::time::Duration::from_micros(500));
+			PROF_TICK.store(true, std::sync::atomic::Ordering::Relaxed);
+		});
+	}
+
+	#[cold]
+	fn prof_sample(&mut self) {
+		let n = self.frames.len();
+		let mut key = String::new();
+		for (i, m) in self.frames[n.saturating_sub(4)..].iter().rev().enumerate() {
+			let mm = &self.methods[m.0 as usize];
+			if i > 0 {
+				key.push_str(" < ");
+			}
+			key.push_str(&format!("{}.{}", self.class(mm.class).name, mm.name));
+		}
+		if let Some(p) = self.prof.as_mut() {
+			*p.samples.entry(key).or_default() += 1;
+		}
+	}
+
+	pub fn profile_report(&self) -> String {
+		let Some(p) = &self.prof else { return String::new() };
+		let mut out = String::new();
+		let mut nat: Vec<_> = p.natives.iter().collect();
+		nat.sort_by_key(|(_, v)| std::cmp::Reverse(v.1));
+		out.push_str("natives by time (calls, ms):\n");
+		for (id, (calls, ns)) in nat.iter().take(25) {
+			let key = self.native_by_key.iter().find(|(_, v)| v.0 == **id).map(|(k, _)| self.syms.get(*k).to_string()).unwrap_or_default();
+			out.push_str(&format!("  {:>10} {:>10.1} {key}\n", calls, *ns as f64 / 1e6));
+		}
+		let mut s: Vec<_> = p.samples.iter().collect();
+		s.sort_by_key(|(_, v)| std::cmp::Reverse(**v));
+		let total: u64 = p.samples.values().sum();
+		out.push_str(&format!("java stacks at method entry ({total} samples):\n"));
+		for (k, v) in s.iter().take(40) {
+			out.push_str(&format!("  {:>6} {k}\n", v));
+		}
+		out
 	}
 
 	// run a method with Value arguments, placing them on the VM stack
@@ -1569,6 +1637,10 @@ impl Vm {
 			crate::jit::try_compile(self, mid);
 		}
 		self.frames.push(mid);
+		if PROF_TICK.load(std::sync::atomic::Ordering::Relaxed) && self.prof.is_some() {
+			PROF_TICK.store(false, std::sync::atomic::Ordering::Relaxed);
+			self.prof_sample();
+		}
 		let r = if let Some(code) = self.methods[mid.0 as usize].jit.clone() {
 			self.stats.jit_invocations += 1;
 			crate::jit::run(self, mid, &code, base)

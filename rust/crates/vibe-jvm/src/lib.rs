@@ -1,10 +1,13 @@
 // vibe-jvm: the vibeOS Java 8 virtual machine in Rust (port of src/nt/java/*.ts).
 
+pub mod buffers;
 pub mod classfile;
+pub mod gl;
 pub mod heap;
 pub mod interp;
 pub mod jar;
 pub mod jit;
+pub mod lwjgl;
 #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
 mod jit_cl;
 pub mod natives;

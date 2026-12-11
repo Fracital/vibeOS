@@ -20,6 +20,8 @@ fn real_main() -> i32 {
 	let mut cp = ClassPath::new();
 	let mut opts = VmOptions::default();
 	let mut stats = false;
+	let mut lwjgl = false;
+	let mut frames: u64 = 0;
 	while let Some(a) = args.first().cloned() {
 		if !a.starts_with("--") {
 			break;
@@ -51,6 +53,8 @@ fn real_main() -> i32 {
 			"--jit-threshold" => opts.jit_threshold = args.remove(0).parse().unwrap_or(16),
 			"--no-jit" => opts.jit = false,
 			"--stats" => stats = true,
+			"--lwjgl" => lwjgl = true,
+			"--frames" => frames = args.remove(0).parse().unwrap_or(0),
 			_ => {
 				eprintln!("vibe-jvm: unknown option {a}");
 				return 2;
@@ -64,6 +68,16 @@ fn real_main() -> i32 {
 	let rest: Vec<&str> = args[1..].iter().map(|s| s.as_str()).collect();
 	let t0 = Instant::now();
 	let mut vm = Vm::new(cp, opts);
+	if std::env::var_os("VIBE_JVM_PROF").is_some() {
+		vm.enable_profiler();
+	}
+	let bridge = if lwjgl || frames > 0 {
+		let b = vibe_jvm::lwjgl::attach_headless(&mut vm);
+		b.borrow_mut().frame_limit = frames;
+		Some(b)
+	} else {
+		None
+	};
 	let t_boot = t0.elapsed();
 	let r = vm.run_main(&main_class, &rest);
 	let t_run = t0.elapsed() - t_boot;
@@ -75,7 +89,23 @@ fn real_main() -> i32 {
 			1
 		}
 	};
+	if vm.prof.is_some() {
+		eprint!("{}", vm.profile_report());
+	}
 	if stats {
+		if let Some(b) = &bridge {
+			let b = b.borrow();
+			let since = b.first_frame_at.map(|t| t.elapsed().as_secs_f64()).unwrap_or(0.0);
+			let fps = if b.frame_count > 1 && since > 0.0 { (b.frame_count - 1) as f64 / since } else { 0.0 };
+			eprintln!(
+				"[vibe-jvm] lwjgl frames={} draws={} verts={} first_frame={:.1}ms fps_after_first={:.1}",
+				b.frame_count,
+				b.draw_calls,
+				b.vertices_submitted,
+				b.first_frame_at.map(|t| (t - t0).as_secs_f64() * 1e3).unwrap_or(0.0),
+				fps
+			);
+		}
 		let s = &vm.stats;
 		let secs = t_run.as_secs_f64();
 		eprintln!(

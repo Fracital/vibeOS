@@ -193,6 +193,8 @@ pub struct EnclosingMethod {
 #[derive(Debug, Clone)]
 pub struct ClassFile {
 	pub bytes: Arc<[u8]>,
+	// exact UTF-16 for Utf8 entries a Rust string cannot hold (lone surrogates), by cp index
+	pub utf16: std::collections::HashMap<u16, Arc<[u16]>>,
 	pub minor_version: u16,
 	pub major_version: u16,
 	pub cp: Vec<Cp>,
@@ -477,6 +479,7 @@ pub fn parse_class(bytes: impl Into<Arc<[u8]>>) -> Res<ClassFile> {
 	}
 	let cp_count = r.u2()? as usize;
 	let mut cp = vec![Cp::Empty; cp_count.max(1)];
+	let mut utf16 = std::collections::HashMap::new();
 	let mut i = 1;
 	while i < cp_count {
 		let t = r.u1()?;
@@ -484,7 +487,15 @@ pub fn parse_class(bytes: impl Into<Arc<[u8]>>) -> Res<ClassFile> {
 			tag::UTF8 => {
 				let len = r.u2()? as usize;
 				let rg = r.range(len)?;
-				Cp::Utf8(Arc::from(decode_modified_utf8(&b[rg])))
+				let raw = &b[rg];
+				let s = decode_modified_utf8(raw);
+				if raw.iter().any(|&c| c >= 0xed) {
+					let units = decode_modified_utf8_units(raw);
+					if units.iter().any(|&u| (0xd800..0xe000).contains(&u)) && s.encode_utf16().ne(units.iter().copied()) {
+						utf16.insert(i as u16, Arc::from(units));
+					}
+				}
+				Cp::Utf8(Arc::from(s))
 			}
 			tag::INTEGER => Cp::Integer(r.u4()? as i32),
 			tag::FLOAT => Cp::Float(f32::from_bits(r.u4()?)),
@@ -584,6 +595,7 @@ pub fn parse_class(bytes: impl Into<Arc<[u8]>>) -> Res<ClassFile> {
 
 	let mut cf = ClassFile {
 		bytes: bytes.clone(),
+		utf16,
 		minor_version,
 		major_version,
 		cp: Vec::new(),

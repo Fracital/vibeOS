@@ -125,8 +125,14 @@ impl Vm {
 			Cp::Long(l) => (l as u64, Kind::Long),
 			Cp::Double(d) => (d.to_bits(), Kind::Double),
 			Cp::String(si) => {
-				let s = cf.utf8(si).map_err(|e| Throw::Fatal(e.0))?.clone();
-				(Ref::slot(Some(self.intern_string(&s)?)), Kind::Ref)
+				let r = match cf.utf16.get(&si) {
+					Some(units) => self.intern_utf16(units)?,
+					None => {
+						let s = cf.utf8(si).map_err(|e| Throw::Fatal(e.0))?.clone();
+						self.intern_string(&s)?
+					}
+				};
+				(Ref::slot(Some(r)), Kind::Ref)
 			}
 			Cp::Class(ni) => {
 				let n = cf.utf8(ni).map_err(|e| Throw::Fatal(e.0))?.clone();
@@ -495,6 +501,8 @@ impl Vm {
 		macro_rules! throw {
 			($t:expr) => {{
 				let t: Throw = $t;
+				// a callee that threw has already advanced the shared counter past ic
+				ic = ic.max(self.stats.instructions_executed);
 				sync_out!();
 				match self.find_handler(mid, op_pc, &t) {
 					Some(h) => {
