@@ -1,21 +1,12 @@
-// Authentic 1:1 GPU-composited Windows boot splash overlays using REAL extracted
-// Microsoft boot bitmaps, sprite sheets, and Segoe Boot spinner fonts
-// (Win3.0, Win3.1/3.11, Win95/98/ME, Win2000, WinXP, Win7, Win8.1, Win10, Win11).
-// Decoupled from VM worker CPU/disk load so animations play smoothly at 1:1 timing
-// with zero blinking cursor or CLI loader flicker between power-on and desktop reveal.
+// Windows boot splash overlays shown over a vibeBox VM while it boots (Win3.0, Win3.1/3.11,
+// Win95/98/ME, Win2000, WinXP, Win7, Win8.1, Win10, Win11), so the emulated boot's text
+// mode loaders and slow stretches never show. The XP, 7, 8.1, 10 and 11 screens are
+// drawn on a canvas at the guest's own boot resolution from bitmaps taken from the guest
+// disks and match framebuffer captures of those guests pixel for pixel (see
+// buildBootScreen). They run on the page clock, independent of VM worker load.
 
 export type WindowsBootSplashKind =
-	| 'win30'
-	| 'win31'
-	| 'win95'
-	| 'win98'
-	| 'winme'
-	| 'win2k'
-	| 'winxp'
-	| 'win7'
-	| 'win81'
-	| 'win10'
-	| 'win11';
+	'win30' | 'win31' | 'win95' | 'win98' | 'winme' | 'win2k' | 'winxp' | 'win7' | 'win81' | 'win10' | 'win11';
 
 export interface WindowsBootSplashController {
 	readonly kind: WindowsBootSplashKind;
@@ -51,12 +42,7 @@ export function detectWindowsBootSplashKind(vm: {
 	return null;
 }
 
-export type BootFrameClass =
-	| 'blank-or-cursor'
-	| 'boot-splash'
-	| 'bsod-or-error'
-	| 'desktop-or-ui'
-	| 'text-output';
+export type BootFrameClass = 'blank-or-cursor' | 'boot-splash' | 'bsod-or-error' | 'desktop-or-ui' | 'text-output';
 
 // Classifies a raw RGBA guest framebuffer sample without touching the GPU worker canvas.
 // Distinguishes idle blinking-cursor screens, Windows black-background boot splashes,
@@ -183,10 +169,7 @@ export function classifyBootFrame(
 	}
 
 	// Live logon screen, lock screen, OOBE, desktop, or full-screen graphical UI.
-	if (
-		(nonBlackRatio >= 0.35 && edgeNonBlackRatio >= 0.20) ||
-		(nonBlackRatio >= 0.30 && colorfulRatio >= 0.20)
-	) {
+	if ((nonBlackRatio >= 0.35 && edgeNonBlackRatio >= 0.2) || (nonBlackRatio >= 0.3 && colorfulRatio >= 0.2)) {
 		return 'desktop-or-ui';
 	}
 
@@ -195,10 +178,7 @@ export function classifyBootFrame(
 
 // Inspects the live VM canvas to decide whether the guest has moved past BIOS/NTLDR/bootmgr
 // text mode and black-screen boot splash frames into a visible graphical desktop or logon UI.
-export function isCanvasShowingGraphicalDesktop(
-	canvas: HTMLCanvasElement,
-	isTextMode: boolean
-): boolean {
+export function isCanvasShowingGraphicalDesktop(canvas: HTMLCanvasElement, isTextMode: boolean): boolean {
 	if (isTextMode) return false;
 	const w = canvas.width | 0;
 	const h = canvas.height | 0;
@@ -242,195 +222,348 @@ interface SplashBuildResult {
 	node: HTMLDivElement;
 	startAnim?: () => void;
 	stopAnim?: () => void;
+	dispose?: () => void;
 }
 
-// Real Microsoft segoe_slboot.ttf glyph frame animator:
-// Win8.1/Win10 uses U+E052..U+E0CB (122 frames); Win11 uses U+E100..U+E176 (119 frames).
-// Driven by requestAnimationFrame + performance.now() so wall-clock cadence never drifts
-// or stalls under VM worker/IPC load, and only mutates textContent when the frame advances.
-function buildRealGlyphSpinner(
-	fontClass: string,
-	startCode: number,
-	frameCount: number,
-	fps: number
-): { el: HTMLDivElement; start: () => void; stop: () => void } {
-	const el = document.createElement('div');
-	el.className = `vb-splash-slboot-glyph ${fontClass}`;
-	el.setAttribute('aria-hidden', 'true');
-	el.textContent = String.fromCharCode(startCode);
+// A boot screen as the guest draws it: a black framebuffer of the resolution the OS
+// boots in, static bitmaps at fixed pixel positions, an optional palette fade and one
+// sprite animation. Every bitmap comes from the guest's own files (bootres.dll,
+// ntoskrnl.exe) or, for pixels the boot code rasterizes itself (winload text, the
+// segoe_slboot spinner glyphs, the XP palette fade), from a framebuffer capture of a
+// cold boot of the same vibeBox disk image. tooling/extract-windows-boot-assets.mjs
+// extracts and captures both; positions, sequences and step times below were measured
+// on those captures with the guest clock.
+interface BootScreenLayer {
+	src: string;
+	x: number;
+	y: number;
+}
 
-	let rafId = 0;
-	let startMs = 0;
-	let lastFrame = -1;
-	const frameMs = 1000 / fps;
+interface BootScreenSprite {
+	src: string;
+	x: number;
+	y: number;
+	w: number;
+	h: number;
+	cols: number;
+	// time after the screen appears at which step 0 is drawn
+	startMs: number;
+	stepMs: number;
+	// sheet cell drawn at animation step n, or -1 for a black cell
+	cellAt(step: number): number;
+}
 
-	const tick = (now: number): void => {
-		rafId = window.requestAnimationFrame(tick);
-		const frame = Math.floor((now - startMs) / frameMs) % frameCount;
-		if (frame !== lastFrame) {
-			lastFrame = frame;
-			el.textContent = String.fromCharCode(startCode + frame);
-		}
-	};
+interface BootScreenFade {
+	// one row of 16 palette colors per fade step, the last row being the colors the
+	// layers are stored in
+	src: string;
+	stepMs: number;
+}
 
-	return {
-		el,
-		start(): void {
-			if (rafId) window.cancelAnimationFrame(rafId);
-			startMs = performance.now();
-			lastFrame = 0;
-			el.textContent = String.fromCharCode(startCode);
-			rafId = window.requestAnimationFrame(tick);
+interface BootScreenSpec {
+	width: number;
+	height: number;
+	layers: readonly BootScreenLayer[];
+	fade?: BootScreenFade;
+	sprite?: BootScreenSprite;
+}
+
+const BOOT_ASSET_BASE = '/vibedos-boot/';
+
+// ntoskrnl.exe BITMAP 1 on the 640x480 16-color mode, faded in over 19 palette steps of
+// 80.1 ms (eight 10.01 ms clock ticks); BITMAP 1 carries an all-black palette and the
+// kernel ends the fade at 15/16 of the target colors, which the captured strip holds.
+// Two steps after the fade the rotation thread draws BITMAP 8 (three 6 px cells) in the
+// box interior at (259, 354): one 80.1 ms step per position over 18 positions, the
+// group sliding in from the left, 8 px per step, out to the right, then one empty step.
+const WINXP_SCREEN: BootScreenSpec = {
+	width: 640,
+	height: 480,
+	layers: [{ src: 'winxp-boot.png', x: 0, y: 0 }],
+	fade: { src: 'winxp-fade.png', stepMs: 80.11 },
+	sprite: {
+		src: 'winxp-bar.png',
+		x: 259,
+		y: 354,
+		w: 118,
+		h: 9,
+		cols: 18,
+		startMs: 20 * 80.11,
+		stepMs: 80.11,
+		cellAt: (step) => step % 18,
+	},
+};
+
+// winload.exe draws "Starting Windows" and the copyright line, then the kernel plays
+// bootres.dll activity.bmp at (412, 284) on the 1024x768 VBE mode, one frame per
+// 78 ms (five 15.6 ms clock ticks): frames 1..58 once, then 60..104 forever. Frame 59
+// is never drawn by the real loop, so the wrap from 104 back to 60 is seamless.
+const WIN7_SCREEN: BootScreenSpec = {
+	width: 1024,
+	height: 768,
+	layers: [
+		{ src: 'win7-starting-windows.png', x: 419, y: 525 },
+		{ src: 'win7-copyright.png', x: 431, y: 720 },
+	],
+	sprite: {
+		src: 'win7-activity.png',
+		x: 412,
+		y: 284,
+		w: 200,
+		h: 200,
+		cols: 15,
+		startMs: 0,
+		stepMs: 78,
+		cellAt: (step) => (step < 58 ? step + 1 : 60 + ((step - 58) % 45)),
+	},
+};
+
+// Windows 8.1 and Tiny 10 (Windows 10 LTSC 2019) draw the same 1024x768 boot screen,
+// pixel for pixel: bootres.dll winlogo3n.bmp at (463, 236) and 117 segoe_slboot.ttf
+// spinner frames as the guest rasterizes them at (501, 587), one per 20.75 ms, then
+// 13 blank steps before the next revolution.
+const WIN81_SCREEN: BootScreenSpec = {
+	width: 1024,
+	height: 768,
+	layers: [{ src: 'win81-winlogo3n.png', x: 463, y: 236 }],
+	sprite: {
+		src: 'win81-spinner.png',
+		x: 501,
+		y: 587,
+		w: 23,
+		h: 30,
+		cols: 117,
+		startMs: 0,
+		stepMs: 20.75,
+		cellAt: (step) => {
+			const s = step % 130;
+			return s < 117 ? s : -1;
 		},
-		stop(): void {
-			if (rafId) {
-				window.cancelAnimationFrame(rafId);
-				rafId = 0;
-			}
-		},
-	};
-}
+	},
+};
 
-function buildWin11Content(): SplashBuildResult {
-	const stage = document.createElement('div');
-	stage.className = 'vb-splash-stage vb-splash-win11';
+// Windows 11 draws its own bootres.dll winlogo3n.bmp (87x115, 32 bpp, fully opaque) at
+// (468, 236) on the 1024x768 mode and loops its 119 segoe_slboot.ttf spinner frames at
+// (501, 587) with no blank step, one frame per 13.36 ms (a 1590 ms revolution; the
+// revolutions the guest draws while it is busiest early in the boot run slower).
+const WIN11_SCREEN: BootScreenSpec = {
+	width: 1024,
+	height: 768,
+	layers: [{ src: 'win11-winlogo3n.png', x: 468, y: 236 }],
+	sprite: {
+		src: 'win11-spinner.png',
+		x: 501,
+		y: 587,
+		w: 23,
+		h: 30,
+		cols: 119,
+		startMs: 0,
+		stepMs: 13.36,
+		cellAt: (step) => step % 119,
+	},
+};
 
-	const logo = document.createElement('img');
-	logo.className = 'vb-splash-real-logo vb-splash-win11-logo';
-	logo.src = '/vibedos-boot/win11-logo.png';
-	logo.alt = 'Windows 11';
-	logo.draggable = false;
+const loadBootImage = (src: string): Promise<HTMLImageElement> => {
+	const img = new Image();
+	img.decoding = 'async';
+	img.src = BOOT_ASSET_BASE + src;
+	return img.decode().then(() => img);
+};
 
-	const spinnerSlot = document.createElement('div');
-	spinnerSlot.className = 'vb-splash-spinner-slot';
-	const spinner = buildRealGlyphSpinner('vb-slboot-win11', 0xe100, 119, 30);
-	spinnerSlot.appendChild(spinner.el);
+const readImagePixels = (img: HTMLImageElement): Uint8ClampedArray | null => {
+	const c = document.createElement('canvas');
+	c.width = img.naturalWidth;
+	c.height = img.naturalHeight;
+	const cx = c.getContext('2d');
+	if (!cx) return null;
+	cx.drawImage(img, 0, 0);
+	return cx.getImageData(0, 0, c.width, c.height).data;
+};
 
-	stage.append(logo, spinnerSlot);
-	return { node: stage, startAnim: spinner.start, stopAnim: spinner.stop };
-}
-
-function buildWin10Or81Content(kind: 'win10' | 'win81'): SplashBuildResult {
+function buildBootScreen(kind: WindowsBootSplashKind, spec: BootScreenSpec): SplashBuildResult {
 	const stage = document.createElement('div');
 	stage.className = `vb-splash-stage vb-splash-${kind}`;
 
-	const logo = document.createElement('img');
-	logo.className = 'vb-splash-real-logo vb-splash-metro-logo';
-	logo.src = '/vibedos-boot/win81-logo.png';
-	logo.alt = kind === 'win10' ? 'Windows 10' : 'Windows 8.1';
-	logo.draggable = false;
+	const canvas = document.createElement('canvas');
+	canvas.className = 'vb-splash-screen';
+	canvas.width = spec.width;
+	canvas.height = spec.height;
+	canvas.setAttribute('aria-hidden', 'true');
+	stage.appendChild(canvas);
+	const ctx = canvas.getContext('2d', { alpha: false, willReadFrequently: spec.fade != null });
+	const clear = (): void => {
+		if (!ctx) return;
+		ctx.fillStyle = '#000000';
+		ctx.fillRect(0, 0, spec.width, spec.height);
+	};
+	if (ctx) ctx.imageSmoothingEnabled = false;
+	clear();
 
-	const spinnerSlot = document.createElement('div');
-	spinnerSlot.className = 'vb-splash-spinner-slot';
-	const spinner = buildRealGlyphSpinner('vb-slboot-win81', 0xe052, 122, 30);
-	spinnerSlot.appendChild(spinner.el);
+	// integer upscale in device pixels so every guest pixel stays a crisp square; a
+	// display area smaller than the guest mode can only fit by a fractional downscale
+	const fit = (): void => {
+		const cw = stage.clientWidth;
+		const ch = stage.clientHeight;
+		if (cw <= 0 || ch <= 0) return;
+		const dpr = window.devicePixelRatio || 1;
+		const raw = Math.min(cw / spec.width, ch / spec.height) * dpr;
+		const scale = raw >= 1 ? Math.floor(raw) / dpr : raw / dpr;
+		canvas.style.width = `${spec.width * scale}px`;
+		canvas.style.height = `${spec.height * scale}px`;
+		canvas.classList.toggle('vb-splash-screen-down', raw < 1);
+	};
+	const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(fit) : null;
+	observer?.observe(stage);
 
-	stage.append(logo, spinnerSlot);
-	return { node: stage, startAnim: spinner.start, stopAnim: spinner.stop };
-}
+	const sprite = spec.sprite;
+	const fadeSpec = spec.fade;
+	let assets: Promise<{
+		layers: HTMLImageElement[];
+		sheet: HTMLImageElement | null;
+		fade: HTMLImageElement | null;
+	}> | null = null;
+	const loadAssets = (): NonNullable<typeof assets> => {
+		assets ??= Promise.all([
+			Promise.all(spec.layers.map((l) => loadBootImage(l.src))),
+			sprite ? loadBootImage(sprite.src) : Promise.resolve(null),
+			fadeSpec ? loadBootImage(fadeSpec.src) : Promise.resolve(null),
+		]).then(([layers, sheet, fade]) => ({ layers, sheet, fade }));
+		return assets;
+	};
 
-// Real Windows 7 bootres.dll/activity.bmp (105 frames of 200x200 packed into 15x7 WebP).
-// Plays intro frames 0..104 at 15fps, then loops frames 45..104 seamlessly just like winload.exe.
-// Uses an <img> inside a clipped 200x200 viewport animated via GPU translate3d() on rAF
-// instead of background-position repaints so the orb stays silky smooth during heavy VM boot.
-function buildWin7Content(): SplashBuildResult {
-	const stage = document.createElement('div');
-	stage.className = 'vb-splash-stage vb-splash-win7';
+	// palette index of every screen pixel plus the per-step palettes, so a fade step
+	// repaints the screen the way a VGA DAC write does
+	let fadeIndex: Uint8Array | null = null;
+	let fadePalettes: Uint8ClampedArray | null = null;
+	let fadeSteps = 0;
+	let fadeFrame: ImageData | null = null;
+	const prepareFade = (fade: HTMLImageElement): void => {
+		if (!ctx) return;
+		const pal = readImagePixels(fade);
+		if (!pal) return;
+		fadeSteps = fade.naturalHeight;
+		fadePalettes = pal;
+		const last = (fadeSteps - 1) * 16 * 4;
+		const lookup = new Map<number, number>();
+		for (let i = 15; i >= 0; i--) {
+			lookup.set((pal[last + i * 4] << 16) | (pal[last + i * 4 + 1] << 8) | pal[last + i * 4 + 2], i);
+		}
+		fadeFrame = ctx.getImageData(0, 0, spec.width, spec.height);
+		const px = fadeFrame.data;
+		fadeIndex = new Uint8Array(spec.width * spec.height);
+		for (let i = 0, p = 0; i < fadeIndex.length; i++, p += 4) {
+			fadeIndex[i] = lookup.get((px[p] << 16) | (px[p + 1] << 8) | px[p + 2]) ?? 0;
+		}
+	};
+	const drawFadeStep = (step: number): void => {
+		if (!ctx || !fadeIndex || !fadePalettes || !fadeFrame) return;
+		const px = fadeFrame.data;
+		const row = step * 16 * 4;
+		for (let i = 0, p = 0; i < fadeIndex.length; i++, p += 4) {
+			const c = row + fadeIndex[i] * 4;
+			px[p] = fadePalettes[c];
+			px[p + 1] = fadePalettes[c + 1];
+			px[p + 2] = fadePalettes[c + 2];
+			px[p + 3] = 255;
+		}
+		ctx.putImageData(fadeFrame, 0, 0);
+	};
 
-	const sprite = document.createElement('div');
-	sprite.className = 'vb-splash-win7-sprite';
-	sprite.setAttribute('aria-hidden', 'true');
+	const drawCell = (sheet: HTMLImageElement, cell: number): void => {
+		if (!ctx || !sprite) return;
+		if (cell < 0) {
+			ctx.fillStyle = '#000000';
+			ctx.fillRect(sprite.x, sprite.y, sprite.w, sprite.h);
+			return;
+		}
+		const sx = (cell % sprite.cols) * sprite.w;
+		const sy = Math.floor(cell / sprite.cols) * sprite.h;
+		ctx.drawImage(sheet, sx, sy, sprite.w, sprite.h, sprite.x, sprite.y, sprite.w, sprite.h);
+	};
 
-	const sheet = document.createElement('img');
-	sheet.className = 'vb-splash-win7-sheet';
-	sheet.src = '/vibedos-boot/win7-activity.webp';
-	sheet.alt = '';
-	sheet.draggable = false;
-	sheet.decoding = 'async';
-	sprite.appendChild(sheet);
+	let timerId = 0;
+	let generation = 0;
 
-	const label = document.createElement('div');
-	label.className = 'vb-splash-win7-label';
-	label.textContent = 'Starting Windows';
+	const run = (loaded: Awaited<NonNullable<typeof assets>>): void => {
+		if (!ctx) return;
+		clear();
+		loaded.layers.forEach((img, i) => ctx.drawImage(img, spec.layers[i].x, spec.layers[i].y));
+		if (loaded.fade && !fadeIndex) prepareFade(loaded.fade);
+		const startMs = performance.now();
+		let lastFade = -1;
+		let lastCell = -2;
+		const fadeDone = (): boolean => !fadeIndex || !fadeSpec || lastFade >= fadeSteps - 1;
+		const frame = (now: number): void => {
+			const elapsed = now - startMs;
+			if (fadeIndex && fadeSpec && lastFade < fadeSteps - 1) {
+				const step = Math.min(fadeSteps - 1, Math.floor(elapsed / fadeSpec.stepMs));
+				if (step !== lastFade) {
+					lastFade = step;
+					drawFadeStep(step);
+				}
+			}
+			if (sprite && loaded.sheet && elapsed >= sprite.startMs) {
+				const cell = sprite.cellAt(Math.floor((elapsed - sprite.startMs) / sprite.stepMs));
+				if (cell !== lastCell) {
+					lastCell = cell;
+					drawCell(loaded.sheet, cell);
+				}
+			}
+		};
+		// wake only when the next fade step or sprite cell is due (every 13 to 80 ms), not on
+		// every display frame: the page keeps idle time for the VM worker while the guest boots
+		const nextDueMs = (now: number): number => {
+			const elapsed = now - startMs;
+			let due = Infinity;
+			if (!fadeDone() && fadeSpec) due = (Math.floor(elapsed / fadeSpec.stepMs) + 1) * fadeSpec.stepMs;
+			if (sprite && loaded.sheet) {
+				const at =
+					elapsed < sprite.startMs
+						? sprite.startMs
+						: sprite.startMs + (Math.floor((elapsed - sprite.startMs) / sprite.stepMs) + 1) * sprite.stepMs;
+				due = Math.min(due, at);
+			}
+			return due;
+		};
+		const tick = (): void => {
+			timerId = 0;
+			const now = performance.now();
+			frame(now);
+			const due = nextDueMs(now);
+			if (Number.isFinite(due)) timerId = window.setTimeout(tick, Math.max(1, startMs + due - performance.now()));
+		};
+		tick();
+	};
 
-	const copy = document.createElement('div');
-	copy.className = 'vb-splash-win7-copy';
-	copy.textContent = '\u00a9 Microsoft Corporation';
-
-	stage.append(sprite, label, copy);
-
-	const TOTAL_FRAMES = 105;
-	const LOOP_START = 45;
-	const LOOP_LEN = TOTAL_FRAMES - LOOP_START;
-	const COLS = 15;
-	const FRAME_SIZE = 200;
-	const FRAME_MS = 1000 / 15; // 66.67ms (exact Win7 15fps bootres rate)
-
-	let rafId = 0;
-	let startMs = 0;
-	let lastFrame = -1;
-
-	const tick = (now: number): void => {
-		rafId = window.requestAnimationFrame(tick);
-		const elapsedFrames = Math.floor((now - startMs) / FRAME_MS);
-		const frame =
-			elapsedFrames < TOTAL_FRAMES
-				? elapsedFrames
-				: LOOP_START + ((elapsedFrames - TOTAL_FRAMES) % LOOP_LEN);
-		if (frame !== lastFrame) {
-			lastFrame = frame;
-			const col = frame % COLS;
-			const row = Math.floor(frame / COLS);
-			sheet.style.transform = `translate3d(${-col * FRAME_SIZE}px, ${-row * FRAME_SIZE}px, 0)`;
+	const stop = (): void => {
+		generation++;
+		if (timerId) {
+			window.clearTimeout(timerId);
+			timerId = 0;
 		}
 	};
 
 	return {
 		node: stage,
 		startAnim(): void {
-			if (rafId) window.cancelAnimationFrame(rafId);
-			startMs = performance.now();
-			lastFrame = 0;
-			sheet.style.transform = 'translate3d(0px, 0px, 0)';
-			rafId = window.requestAnimationFrame(tick);
+			stop();
+			fit();
+			const gen = generation;
+			loadAssets()
+				.then((loaded) => {
+					if (gen === generation) run(loaded);
+				})
+				.catch(() => {
+					// a missing asset leaves the screen black, as a guest that cannot read
+					// bootres.dll shows it
+				});
 		},
-		stopAnim(): void {
-			if (rafId) {
-				window.cancelAnimationFrame(rafId);
-				rafId = 0;
-			}
+		stopAnim: stop,
+		dispose(): void {
+			stop();
+			observer?.disconnect();
 		},
 	};
-}
-
-// Real Windows XP ntoskrnl.exe BITMAP #1 (640x480) + BITMAP #8 (22x9) at exact (258, 354)
-// stepping 8px every 80ms for 18 ticks (1440ms cycle, exact InbvRotationThread RB_SQUARE_CELLS).
-function buildWinXpContent(): SplashBuildResult {
-	const stage = document.createElement('div');
-	stage.className = 'vb-splash-stage vb-splash-winxp';
-
-	const frame = document.createElement('div');
-	frame.className = 'vb-splash-4x3-frame';
-
-	const img = document.createElement('img');
-	img.className = 'vb-splash-4x3-img';
-	img.src = '/vibedos-boot/winxp-logo.png';
-	img.alt = 'Microsoft Windows XP';
-	img.draggable = false;
-
-	const track = document.createElement('div');
-	track.className = 'vb-splash-xp-real-track';
-
-	const strip = document.createElement('img');
-	strip.className = 'vb-splash-xp-real-strip';
-	strip.src = '/vibedos-boot/winxp-bar-cell.png';
-	strip.alt = '';
-	strip.draggable = false;
-
-	track.appendChild(strip);
-	frame.append(img, track);
-	stage.appendChild(frame);
-	return { node: stage };
 }
 
 // Real Windows 2000 ntoskrnl.exe BITMAP #1 (640x480) + animated shimmer & progress bar at (262, 438).
@@ -472,7 +605,8 @@ function buildWin9xContent(kind: 'win95' | 'win98' | 'winme'): SplashBuildResult
 	const img = document.createElement('img');
 	img.className = 'vb-splash-4x3-img';
 	img.src = '/vibedos-boot/win95-logo.png';
-	img.alt = kind === 'win95' ? 'Microsoft Windows 95' : kind === 'win98' ? 'Microsoft Windows 98' : 'Microsoft Windows ME';
+	img.alt =
+		kind === 'win95' ? 'Microsoft Windows 95' : kind === 'win98' ? 'Microsoft Windows 98' : 'Microsoft Windows ME';
 	img.draggable = false;
 
 	const wave = document.createElement('div');
@@ -523,10 +657,10 @@ export function createWindowsBootSplash(kind: WindowsBootSplashKind): WindowsBoo
 	element.hidden = true;
 
 	let built: SplashBuildResult;
-	if (kind === 'win11') built = buildWin11Content();
-	else if (kind === 'win10' || kind === 'win81') built = buildWin10Or81Content(kind);
-	else if (kind === 'win7') built = buildWin7Content();
-	else if (kind === 'winxp') built = buildWinXpContent();
+	if (kind === 'win11') built = buildBootScreen(kind, WIN11_SCREEN);
+	else if (kind === 'win10' || kind === 'win81') built = buildBootScreen(kind, WIN81_SCREEN);
+	else if (kind === 'win7') built = buildBootScreen(kind, WIN7_SCREEN);
+	else if (kind === 'winxp') built = buildBootScreen(kind, WINXP_SCREEN);
 	else if (kind === 'win2k') built = buildWin2kContent();
 	else if (kind === 'win95' || kind === 'win98' || kind === 'winme') built = buildWin9xContent(kind);
 	else if (kind === 'win31') built = buildWin31Content();
@@ -576,6 +710,7 @@ export function createWindowsBootSplash(kind: WindowsBootSplashKind): WindowsBoo
 		},
 		dispose(): void {
 			hideNow();
+			built.dispose?.();
 			element.remove();
 		},
 	};

@@ -2187,18 +2187,6 @@
    Authentic 1:1 Windows Boot Splash Overlays (Real Extracted MSFT Assets)
    ========================================================================= */
 
-@font-face {
-	font-family: "VibeOsWin81BootSpinner";
-	src: url("/vibedos-boot/win81-slboot.ttf") format("truetype");
-	font-display: block;
-}
-
-@font-face {
-	font-family: "VibeOsWin11BootSpinner";
-	src: url("/vibedos-boot/win11-slboot.ttf") format("truetype");
-	font-display: block;
-}
-
 .vb-preboot-cover {
 	position: absolute;
 	inset: 0;
@@ -2270,123 +2258,18 @@
 	image-rendering: pixelated;
 }
 
-/* --- Windows 11, 10, 8.1: Real bootres.dll logo + segoe_slboot.ttf spinner --- */
+/* --- Windows XP, 7, 8.1, 10, 11: guest framebuffer at its boot resolution --- */
 
-.vb-splash-real-logo {
+/* osBootSplash.ts sets the size: an integer multiple of the guest mode in device
+   pixels, or a fractional downscale when the display area is smaller than the mode */
+.vb-splash-screen {
 	display: block;
-	margin-bottom: 92px;
-	image-rendering: auto;
-}
-
-.vb-splash-win11-logo {
-	width: 115px;
-	height: 115px;
-}
-
-.vb-splash-metro-logo {
-	width: 129px;
-	height: 115px;
-}
-
-.vb-splash-spinner-slot {
-	position: absolute;
-	bottom: 18%;
-	left: 50%;
-	transform: translateX(-50%);
-	display: flex;
-	align-items: center;
-	justify-content: center;
-}
-
-.vb-splash-slboot-glyph {
-	width: 56px;
-	height: 56px;
-	color: #ffffff;
-	font-size: 38px;
-	line-height: 56px;
-	text-align: center;
-	font-weight: 400;
-	contain: strict;
-	will-change: contents;
-	-webkit-font-smoothing: antialiased;
-}
-
-.vb-slboot-win81 {
-	font-family: "VibeOsWin81BootSpinner", sans-serif;
-}
-
-.vb-slboot-win11 {
-	font-family: "VibeOsWin11BootSpinner", sans-serif;
-}
-
-/* --- Windows 7: Real 105-frame 200x200 bootres.dll/activity.bmp WebP --- */
-
-.vb-splash-win7-sprite {
-	position: relative;
-	width: 200px;
-	height: 200px;
-	overflow: hidden;
-	margin-bottom: 16px;
-	contain: strict;
-}
-
-.vb-splash-win7-sheet {
-	position: absolute;
-	top: 0;
-	left: 0;
-	width: 3000px;
-	height: 1400px;
-	max-width: none;
-	max-height: none;
-	display: block;
-	pointer-events: none;
-	will-change: transform;
-	transform: translate3d(0px, 0px, 0);
-}
-
-.vb-splash-win7-label {
-	color: #e6e6e6;
-	font-size: 21px;
-	font-weight: 400;
-	letter-spacing: 0.015em;
-}
-
-.vb-splash-win7-copy {
-	position: absolute;
-	bottom: 22px;
-	color: #7d7d7d;
-	font-size: 11.5px;
-	letter-spacing: 0.02em;
-}
-
-/* --- Windows XP: Real ntoskrnl.exe BITMAP #1 + #8 at exact (258, 354) --- */
-
-.vb-splash-xp-real-track {
-	position: absolute;
-	left: 40.3125%;
-	top: 73.75%;
-	width: 18.75%;
-	height: 1.875%;
-	overflow: hidden;
-	background: #000000;
-}
-
-/* 22px strip inside 120px track (18.3333% width) stepping 8px per 80ms tick
-   across 18 ticks (1440ms cycle, tick 17 clipped blank at +120px = +545.45% of strip width). */
-.vb-splash-xp-real-strip {
-	position: absolute;
-	top: 0;
-	left: 0;
-	width: 18.3333%;
-	height: 100%;
+	flex: none;
 	image-rendering: pixelated;
-	animation: vb-xp-real-inbv 1440ms steps(18, end) infinite;
-	will-change: transform;
 }
 
-@keyframes vb-xp-real-inbv {
-	0% { transform: translateX(-72.7273%); }
-	100% { transform: translateX(581.8182%); }
+.vb-splash-screen-down {
+	image-rendering: auto;
 }
 
 /* --- Windows 2000: Real ntoskrnl.exe BITMAP #1 + GPU-composited shimmer & progress --- */
