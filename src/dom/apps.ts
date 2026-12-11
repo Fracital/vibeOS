@@ -2199,6 +2199,18 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			launch: () => openGnomeDisks(api),
 		},
 		{
+			id: 'system-analyzer',
+			name: 'System Analyzer',
+			genericName: 'Code and Disk Analyzer',
+			comment: 'Treemaps of the file systems, the source architecture, the build targets and PE files',
+			icon: 'apps/16/gnome-system-monitor.png',
+			categories: ['System', 'Monitor'],
+			keywords: ['treemap', 'bundle', 'dependency', 'graph', 'symbols', 'pe', 'dll', 'imports', 'exports'],
+			launch: () => {
+				void import('./systemAnalyzer').then(({ openSystemAnalyzer }) => openSystemAnalyzer(api));
+			},
+		},
+		{
 			id: 'ristretto',
 			name: 'Ristretto Image Viewer',
 			genericName: 'Image Viewer',
