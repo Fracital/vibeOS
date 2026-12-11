@@ -5,6 +5,8 @@
 // Usage:
 //   node --experimental-transform-types tooling/capture-modern-windows-states.mjs --os reactos
 //   node --experimental-transform-types tooling/capture-modern-windows-states.mjs --os tiny7 --resume /tmp/tiny7-30b.vds.br
+//   add --reboot-after-resume to cold boot from a checkpoint's disk writes (a checkpoint saved after a
+//   guest reset the emulator dropped)
 
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -400,6 +402,7 @@ function parseArgs(argv) {
 		onlySaveIfDesktop: false,
 		fixLegacyApApic: false,
 		cpus: null,
+		rebootAfterResume: false,
 	};
 	for (let i = 2; i < argv.length; i++) {
 		const a = argv[i];
@@ -418,6 +421,7 @@ function parseArgs(argv) {
 		else if (a === '--only-save-if-desktop') opts.onlySaveIfDesktop = true;
 		else if (a === '--fix-legacy-ap-apic') opts.fixLegacyApApic = true;
 		else if (a === '--cpus') opts.cpus = Number(argv[++i]) || null;
+		else if (a === '--reboot-after-resume') opts.rebootAfterResume = true;
 	}
 	return opts;
 }
@@ -440,11 +444,7 @@ function main() {
 	);
 
 	const disk = new CachedRemoteBlockDevice(opts.os, preset, opts.cacheDir);
-	const vm = new VibeDosMachine({
-		memoryMb: preset.memoryMb,
-		cpuCount,
-	});
-	const localNet = new WispNetworkStack(vm.nic, {
+	const makeNet = (machine) => new WispNetworkStack(machine.nic, {
 		webSocketFactory: () => ({
 			binaryType: 'arraybuffer',
 			readyState: 3,
@@ -456,10 +456,29 @@ function main() {
 			close() {},
 		}),
 	});
+	let vm = new VibeDosMachine({
+		memoryMb: preset.memoryMb,
+		cpuCount,
+	});
+	let localNet = makeNet(vm);
 
 	if (!vm.bootDiskImage(disk, preset.drive)) {
 		throw new Error(`Failed to boot ${opts.os}`);
 	}
+
+	// a guest reboot (windows setup reboots after "getting devices ready") needs a fresh post, so
+	// build a new machine on the same disk object, whose copy-on-write overlay holds the guest's writes
+	let reboots = 0;
+	const rebootMachine = (why) => {
+		localNet.close();
+		vm = new VibeDosMachine({ memoryMb: preset.memoryMb, cpuCount });
+		localNet = makeNet(vm);
+		if (!vm.bootDiskImage(disk, preset.drive)) {
+			throw new Error(`Failed to reboot ${opts.os}`);
+		}
+		reboots++;
+		console.log(`  [${opts.os}] machine reboot #${reboots} (${why}), disk overlay ${disk.cowOverlay.size} sectors`);
+	};
 
 	if (opts.resume) {
 		const tRes = performance.now();
@@ -477,6 +496,9 @@ function main() {
 		vm.cpu.x64.halted = false;
 		vm.cpu.lastX64Fault = null;
 		console.log(`  [${opts.os}] Resumed ${opts.resume} in ${((performance.now() - tRes) / 1000).toFixed(2)}s`);
+		if (opts.rebootAfterResume) {
+			rebootMachine('--reboot-after-resume');
+		}
 	}
 
 	const pendingKeys = opts.resume ? [] : preset.keyEvents.map((e) => ({ ...e, fired: false }));
@@ -504,6 +526,13 @@ function main() {
 				injectKeyEvent(vm, ev.kind);
 				console.log(`  [${opts.os}] injected '${ev.kind}' at ${(totalInsns / 1e6).toFixed(1)}M insns`);
 			}
+		}
+
+		if (res.terminated && vm.resetRequested) {
+			rebootMachine(`guest reset at ${(totalInsns / 1e6).toFixed(1)}M insns`);
+			lastHash = -1;
+			stableCount = 0;
+			continue;
 		}
 
 		if (res.terminated) {

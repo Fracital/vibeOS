@@ -173,6 +173,11 @@ export class VibeDosMachine {
 	externalApWorkerCount = 0;
 	onSmpIpi: ((destApicId: number, deliveryMode: number, vector: number, shorthand: number) => void) | null = null;
 
+	// set when the guest asks for a machine reset (8042 0xFE, port 0x92 bit 0, ACPI 0xCF9). the hle
+	// bios cannot post again in place, so execution stops and the host rebuilds the machine on the
+	// same disk (which keeps the guest's disk writes), the way a reboot keeps a real disk.
+	resetRequested = false;
+
 	private pitInsnAccum = 0;
 	private guestTimeNs = 0;
 	private rtcWarpAccumNs = 0;
@@ -189,6 +194,7 @@ export class VibeDosMachine {
 		});
 		this.vga = new VgaController(this.memory);
 		this.memory.video = this.vga;
+		this.memory.onSystemReset = () => this.requestSystemReset();
 
 		this.svga = new BochsSvga();
 		this.svga.attachToMemory(this.memory);
@@ -317,11 +323,7 @@ export class VibeDosMachine {
 				this.cpu.halted = true;
 				this.cpu.terminated = true;
 			},
-			onReset: () => {
-				this.cpu.reset();
-				this.cpu.cs = 0xF000;
-				this.cpu.ip = 0xFFF0;
-			},
+			onReset: () => this.requestSystemReset(),
 		});
 
 		this.hvRefTscPage = new HyperVReferenceTscPage(3_000_000_000);
@@ -589,7 +591,18 @@ export class VibeDosMachine {
 		this.cpu.dx = bootDrive;
 		this.cpu.halted = false;
 		this.cpu.terminated = false;
+		this.resetRequested = false;
 		return true;
+	}
+
+	private requestSystemReset(): void {
+		this.resetRequested = true;
+		this.cpu.halted = true;
+		this.cpu.terminated = true;
+		for (const ap of this.apCpus) {
+			ap.halted = true;
+			ap.terminated = true;
+		}
 	}
 
 	runProgram(path: string, args = ''): { ok: boolean; errorCode: number; pspSeg: number } {
