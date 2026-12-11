@@ -4679,9 +4679,20 @@ export class DosWasmJit {
 					continue;
 				}
 
-				// STI (0xFB) in CPL=0 (skip if immediately followed by HLT 0xF4 or page edge to preserve interruptShadow)
+				// STI (0xFB) in CPL=0: bail out before HLT, SYSEXIT/SYSRET, IRET, RETF, JMP FAR, or page edge
+				// so Cpu16 sets interruptShadow=true and never delivers an IRQ before the next instruction completes.
 				if (op === 0xFB && !isUser) {
-					if (hasLock || cursor >= maxBytes || cursor >= crossPageStop || codeBuf[codeBase + cursor] === 0xF4) {
+					const nextOp = cursor < maxBytes && cursor < crossPageStop ? codeBuf[codeBase + cursor] : -1;
+					if (
+						hasLock ||
+						nextOp < 0 ||
+						nextOp === 0xF4 ||
+						nextOp === 0x0F ||
+						nextOp === 0xCF ||
+						nextOp === 0xCB ||
+						nextOp === 0xCA ||
+						nextOp === 0xEA
+					) {
 						cursor = instrStartCursor;
 						body.truncate(codeMark);
 						break;

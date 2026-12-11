@@ -1349,3 +1349,25 @@
 		animation: none !important;
 	}
 }
+
+/* Authentic Windows 7 / 8.1 / 10 / 11 Aero/Modern cursors on real explorer.exe desktops
+   while respecting any user-selected vibeOS cursor theme (--vo-cursor-default / --vo-cursor-pointer). */
+[data-w32-os="win7"],
+[data-w32-os="win81"],
+[data-w32-os="win10"],
+[data-w32-os="win11"],
+[data-win-theme="aero"],
+[data-win-theme="fluent10"],
+[data-win-theme="mica11"] {
+	cursor: var(--vo-cursor-default, url("/vibedos-boot/cursor-aero-arrow.png") 0 0, default);
+}
+
+[data-w32-os="win7"] a,
+[data-w32-os="win81"] a,
+[data-w32-os="win10"] a,
+[data-w32-os="win11"] a,
+[data-win-theme="aero"] a,
+[data-win-theme="fluent10"] a,
+[data-win-theme="mica11"] a {
+	cursor: var(--vo-cursor-pointer, url("/vibedos-boot/cursor-aero-link.png") 6 0, pointer);
+}

@@ -62,7 +62,7 @@ export const TINY_WINDOWS_PRESETS: readonly TinyPresetSeed[] = [
 		key: 'vibedos-tiny7',
 		name: 'Windows 7 (Tiny 7 x86)',
 		group: 'Windows',
-		osFamily: 'win2k',
+		osFamily: 'win7',
 		osLabel: 'Windows 7 Tiny7 (32-bit)',
 		description:
 			'Tiny 7 x86 (eXPerience) pre-installed 96-DPI desktop disk image with IDE and AHCI dual-boot drivers enabled, streamed over HTTP Range requests.',
@@ -92,7 +92,7 @@ export const TINY_WINDOWS_PRESETS: readonly TinyPresetSeed[] = [
 		key: 'vibedos-tiny10',
 		name: 'Windows 10 (Tiny 10 x86)',
 		group: 'Windows',
-		osFamily: 'win2k',
+		osFamily: 'win10',
 		osLabel: 'Windows 10 LTSC Tiny10 (32-bit)',
 		description:
 			'Tiny 10 x86 (Windows 10 Enterprise LTSC 2019) clean 96-DPI 1024x768 desktop image with pagefile and hibernation disabled, streamed over HTTP Range requests.',
@@ -120,12 +120,12 @@ export const TINY_WINDOWS_PRESETS: readonly TinyPresetSeed[] = [
 	},
 	{
 		key: 'vibedos-tiny81',
-		name: 'Windows 8.1 (Tiny 8.1)',
+		name: 'Windows 8.1 (Tiny 8.1 x86)',
 		group: 'Windows',
-		osFamily: 'win2k',
-		osLabel: 'Windows 8.1 Pro Tiny81 (64-bit)',
+		osFamily: 'win81',
+		osLabel: 'Windows 8.1 (32-bit)',
 		description:
-			'Tiny 8.1 (Windows 8.1 Pro x64) clean pre-installed 96-DPI 1024x768 desktop image with pagefile and hibernation disabled, streamed over HTTP Range requests.',
+			'Tiny 8.1 x86 (Windows 8.1 32-bit) clean pre-installed 96-DPI 1024x768 desktop image with pagefile and hibernation disabled, streamed over HTTP Range requests.',
 		engine: 'vibedos',
 		cpuCount: 4,
 		memoryMb: 1536,
@@ -151,7 +151,7 @@ export const TINY_WINDOWS_PRESETS: readonly TinyPresetSeed[] = [
 		key: 'vibedos-tiny11',
 		name: 'Windows 11 (Tiny 11 x64)',
 		group: 'Windows',
-		osFamily: 'win2k',
+		osFamily: 'win11',
 		osLabel: 'Windows 11 Pro Tiny11 (64-bit)',
 		description:
 			'Tiny 11 x64 (Windows 11 Pro 22H2) clean pre-installed 96-DPI 1024x768 desktop image with pagefile and hibernation disabled, streamed over HTTP Range requests.',
@@ -180,5 +180,7 @@ export const TINY_WINDOWS_PRESETS: readonly TinyPresetSeed[] = [
 
 export const VIBEDOS_EXPLORER_URLS = {
 	win7: `${EDGE_VIBEDOS_BASE}/explorers/win7/explorer.exe`,
+	win81: `${EDGE_VIBEDOS_BASE}/explorers/win81/explorer.exe`,
 	win10: `${EDGE_VIBEDOS_BASE}/explorers/win10/explorer.exe`,
+	win11: `${EDGE_VIBEDOS_BASE}/explorers/win11/explorer.exe`,
 } as const;

@@ -115,33 +115,25 @@ function buildRealGlyphSpinner(
 	el.setAttribute('aria-hidden', 'true');
 	el.textContent = String.fromCharCode(startCode);
 
-	let raf = 0;
-	let startMs = 0;
-	let lastFrame = -1;
-	const frameMs = 1000 / fps;
-
-	const tick = (now: number): void => {
-		if (!startMs) startMs = now;
-		const frame = Math.floor((now - startMs) / frameMs) % frameCount;
-		if (frame !== lastFrame) {
-			lastFrame = frame;
-			el.textContent = String.fromCharCode(startCode + frame);
-		}
-		raf = window.requestAnimationFrame(tick);
-	};
+	let timer = 0;
+	let frame = 0;
+	const frameMs = Math.round(1000 / fps);
 
 	return {
 		el,
 		start(): void {
-			if (raf) window.cancelAnimationFrame(raf);
-			startMs = 0;
-			lastFrame = -1;
-			raf = window.requestAnimationFrame(tick);
+			if (timer) window.clearInterval(timer);
+			frame = 0;
+			el.textContent = String.fromCharCode(startCode);
+			timer = window.setInterval(() => {
+				frame = (frame + 1) % frameCount;
+				el.textContent = String.fromCharCode(startCode + frame);
+			}, frameMs);
 		},
 		stop(): void {
-			if (raf) {
-				window.cancelAnimationFrame(raf);
-				raf = 0;
+			if (timer) {
+				window.clearInterval(timer);
+				timer = 0;
 			}
 		},
 	};
@@ -212,39 +204,30 @@ function buildWin7Content(): SplashBuildResult {
 	const FRAME_SIZE = 200;
 	const FRAME_MS = 1000 / 15; // 66.67ms (exact Win7 15fps bootres rate)
 
-	let raf = 0;
-	let startMs = 0;
-	let lastFrame = -1;
-
-	const tick = (now: number): void => {
-		if (!startMs) startMs = now;
-		const elapsedFrames = Math.floor((now - startMs) / FRAME_MS);
-		const frame =
-			elapsedFrames < TOTAL_FRAMES
-				? elapsedFrames
-				: LOOP_START + ((elapsedFrames - TOTAL_FRAMES) % LOOP_LEN);
-		if (frame !== lastFrame) {
-			lastFrame = frame;
-			const col = frame % COLS;
-			const row = Math.floor(frame / COLS);
-			sprite.style.backgroundPosition = `${-col * FRAME_SIZE}px ${-row * FRAME_SIZE}px`;
-		}
-		raf = window.requestAnimationFrame(tick);
-	};
+	let timer = 0;
+	let elapsedFrames = 0;
 
 	return {
 		node: stage,
 		startAnim(): void {
-			if (raf) window.cancelAnimationFrame(raf);
-			startMs = 0;
-			lastFrame = -1;
+			if (timer) window.clearInterval(timer);
+			elapsedFrames = 0;
 			sprite.style.backgroundPosition = '0px 0px';
-			raf = window.requestAnimationFrame(tick);
+			timer = window.setInterval(() => {
+				elapsedFrames++;
+				const frame =
+					elapsedFrames < TOTAL_FRAMES
+						? elapsedFrames
+						: LOOP_START + ((elapsedFrames - TOTAL_FRAMES) % LOOP_LEN);
+				const col = frame % COLS;
+				const row = Math.floor(frame / COLS);
+				sprite.style.backgroundPosition = `${-col * FRAME_SIZE}px ${-row * FRAME_SIZE}px`;
+			}, Math.round(FRAME_MS));
 		},
 		stopAnim(): void {
-			if (raf) {
-				window.cancelAnimationFrame(raf);
-				raf = 0;
+			if (timer) {
+				window.clearInterval(timer);
+				timer = 0;
 			}
 		},
 	};

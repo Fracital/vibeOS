@@ -601,6 +601,7 @@ class VibeDosHostApp {
 	private hostDomCursorActive = true;
 	private pointerInsideVideo = false;
 	private activeCursorShape: ClassicCursorShape = 'arrow';
+	private cursorTheme: 'classic' | 'aero' = 'classic';
 	private guestCursorBitmap: PixelCursorBitmap | null = null;
 	private activeCursorHotX = 0;
 	private activeCursorHotY = 0;
@@ -1471,6 +1472,9 @@ class VibeDosHostApp {
 		this.guestHasHardwareCursor = false;
 		this.guestSoftwareCursor = false;
 		this.guestCursorBitmap = null;
+		const bootHay = (msg.hdaRemote?.url ?? '').toLowerCase();
+		this.cursorTheme =
+			/win7|tiny7|win81|tiny81|win10(?!\d)|tiny10|win11|tiny11/.test(bootHay) ? 'aero' : 'classic';
 		this.resetMouseSync();
 		this.syncHostCursorState();
 
@@ -2117,6 +2121,26 @@ class VibeDosHostApp {
 		if (this.guestHasHardwareCursor && this.guestCursorBitmap) {
 			return this.guestCursorBitmap;
 		}
+		if (this.cursorTheme === 'aero') {
+			if (this.activeCursorShape === 'hand') {
+				return {
+					dataUrl: '/vibedos-boot/cursor-aero-link.png',
+					width: 32,
+					height: 32,
+					hotX: 6,
+					hotY: 0,
+				};
+			}
+			if (this.activeCursorShape === 'arrow') {
+				return {
+					dataUrl: '/vibedos-boot/cursor-aero-arrow.png',
+					width: 32,
+					height: 32,
+					hotX: 0,
+					hotY: 0,
+				};
+			}
+		}
 		return getClassicCursorBitmap(this.activeCursorShape);
 	}
 
@@ -2162,8 +2186,18 @@ class VibeDosHostApp {
 			if (this.pointerInsideVideo && guestDrawsOwnCursor) {
 				canvasCursor = 'none';
 				outerCursor = 'none';
-			} else if (bitmap.dataUrl) {
+			} else if (this.guestHasHardwareCursor && bitmap.dataUrl) {
 				canvasCursor = `url("${bitmap.dataUrl}") ${bitmap.hotX} ${bitmap.hotY}, default`;
+			} else if (bitmap.dataUrl) {
+				// Respect any user-selected vibeOS cursor theme (--vo-cursor-default) before falling back to OS cursor.
+				const customThemeCursor =
+					typeof window !== 'undefined' && typeof document !== 'undefined'
+						? window.getComputedStyle(document.documentElement).getPropertyValue('--vo-cursor-default').trim()
+						: '';
+				canvasCursor =
+					customThemeCursor && customThemeCursor !== 'default'
+						? customThemeCursor
+						: `url("${bitmap.dataUrl}") ${bitmap.hotX} ${bitmap.hotY}, default`;
 			}
 		}
 

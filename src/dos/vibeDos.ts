@@ -328,6 +328,7 @@ export class VibeDosMachine {
 		this.cpu.hvRefTscPage = this.hvRefTscPage;
 		this.cpu.hvApicAssistPage = this.hvApicAssistPage;
 		this.cpu.localApic = this.apic;
+		this.apic.getCr8 = () => (this.cpu.isLongMode64() ? Number(this.cpu.x64.cr8 & 0xfn) : 0);
 		this.apCpus = [];
 		this.apApics = [];
 		for (let id = 1; id < this.cpuCount; id++) {
@@ -341,6 +342,7 @@ export class VibeDosMachine {
 			const ap = new Cpu16(this.memory, { isAp: true });
 			ap.apicId = id;
 			ap.cpuCount = this.cpuCount;
+			apApic.getCr8 = () => (ap.isLongMode64() ? Number(ap.x64.cr8 & 0xfn) : 0);
 			ap.cpuidMaxBasicLeaf = options?.cpuidMaxBasicLeaf;
 			ap.hyperv = this.hyperv;
 			ap.hvRefTscPage = this.hvRefTscPage;
@@ -437,6 +439,9 @@ export class VibeDosMachine {
 			ap.reset();
 			ap.apicId = id;
 			ap.cpuCount = this.cpuCount;
+			if (this.apApics[i]) {
+				this.apApics[i].getCr8 = () => (ap.isLongMode64() ? Number(ap.x64.cr8 & 0xfn) : 0);
+			}
 			ap.halted = true;
 		}
 

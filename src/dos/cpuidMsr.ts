@@ -531,6 +531,8 @@ export interface CpuIdConfig {
 	maxMhz?: number;
 	busMhz?: number;
 	hypervisorPresent?: boolean;
+	x2apic?: boolean;
+	tscDeadline?: boolean;
 	maxBasicLeaf?: number;
 	getCr4?: () => bigint;
 	getXcr0?: () => bigint;
@@ -671,6 +673,8 @@ export class CpuIdController {
 	readonly maxMhz: number;
 	readonly busMhz: number;
 	readonly hypervisorPresent: boolean;
+	readonly x2apic: boolean;
+	readonly tscDeadline: boolean;
 	readonly maxBasicLeaf: number;
 
 	apicId: number;
@@ -718,6 +722,8 @@ export class CpuIdController {
 		this.maxMhz = (config?.maxMhz ?? 4800) & 0xFFFF;
 		this.busMhz = (config?.busMhz ?? 100) & 0xFFFF;
 		this.hypervisorPresent = config?.hypervisorPresent ?? false;
+		this.x2apic = config?.x2apic ?? false;
+		this.tscDeadline = config?.tscDeadline ?? false;
 		this.maxBasicLeaf =
 			config?.maxBasicLeaf !== undefined
 				? Math.max(1, Math.min(MAX_BASIC_LEAF, Math.floor(config.maxBasicLeaf)))
@@ -836,15 +842,20 @@ export class CpuIdController {
 					CPUID_1_ECX_PCID |
 					CPUID_1_ECX_SSE4_1 |
 					CPUID_1_ECX_SSE4_2 |
-					CPUID_1_ECX_X2APIC |
 					CPUID_1_ECX_MOVBE |
 					CPUID_1_ECX_POPCNT |
-					CPUID_1_ECX_TSC_DEADLINE |
 					CPUID_1_ECX_AES |
 					CPUID_1_ECX_XSAVE |
 					CPUID_1_ECX_AVX |
 					CPUID_1_ECX_F16C |
 					CPUID_1_ECX_RDRAND;
+
+				if (this.x2apic) {
+					ecx |= CPUID_1_ECX_X2APIC;
+				}
+				if (this.tscDeadline) {
+					ecx |= CPUID_1_ECX_TSC_DEADLINE;
+				}
 
 				if (this.currentOsxsave()) {
 					ecx |= CPUID_1_ECX_OSXSAVE;

@@ -5,7 +5,23 @@ export type VmState = 'powered-off' | 'running' | 'paused' | 'saved' | 'aborted'
 
 export type VmEngine = 'vibedos';
 
-export type VmOsFamily = 'dos' | 'win31' | 'win95' | 'win98' | 'win2k' | 'linux' | 'archlinux' | 'debian' | 'freebsd' | 'kolibri' | 'other';
+export type VmOsFamily =
+	| 'dos'
+	| 'win31'
+	| 'win95'
+	| 'win98'
+	| 'win2k'
+	| 'win7'
+	| 'win81'
+	| 'win10'
+	| 'win11'
+	| 'reactos'
+	| 'linux'
+	| 'archlinux'
+	| 'debian'
+	| 'freebsd'
+	| 'kolibri'
+	| 'other';
 
 export const VM_GROUPS = [
 	'Windows',
@@ -50,6 +66,11 @@ export function defaultGraphicsController(
 		vm.osFamily === 'win95' ||
 		vm.osFamily === 'win98' ||
 		vm.osFamily === 'win2k' ||
+		vm.osFamily === 'win7' ||
+		vm.osFamily === 'win81' ||
+		vm.osFamily === 'win10' ||
+		vm.osFamily === 'win11' ||
+		vm.osFamily === 'reactos' ||
 		vm.osFamily === 'win31' ||
 		vm.osFamily === 'dos'
 	) {
@@ -774,7 +795,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 		key: 'vibedos-reactos',
 		name: 'ReactOS',
 		group: 'Windows',
-		osFamily: 'win2k',
+		osFamily: 'reactos',
 		osLabel: 'ReactOS (32-bit)',
 		description: 'Open-source Windows NT-compatible operating system streamed over Wisp and booted natively on vibeDOS.',
 		engine: 'vibedos',
@@ -1258,6 +1279,7 @@ const LEGACY_BUILTIN_PRESET_IDS = new Set<string>(["unkernel-alpine","unkernel-d
 
 const LEGACY_VM_ALIASES: Record<string, string> = {
 	windows1: 'vibedos-win101',
+	win20: 'vibedos-win203',
 	windows2: 'vibedos-win203',
 	windows30: 'vibedos-win30',
 	windows31: 'vibedos-win31',
@@ -1266,9 +1288,22 @@ const LEGACY_VM_ALIASES: Record<string, string> = {
 	'windows-me': 'vibedos-winme',
 	windowsnt4: 'vibedos-winnt4',
 	windowsnt35: 'vibedos-winnt35',
+	winnt351: 'vibedos-winnt35',
 	windowsnt3: 'vibedos-winnt31',
 	windows2000: 'vibedos-win2k',
 	windowsxp: 'vibedos-winxp',
+	win7: 'vibedos-tiny7',
+	windows7: 'vibedos-tiny7',
+	tiny7: 'vibedos-tiny7',
+	win81: 'vibedos-tiny81',
+	windows81: 'vibedos-tiny81',
+	tiny81: 'vibedos-tiny81',
+	win10: 'vibedos-tiny10',
+	windows10: 'vibedos-tiny10',
+	tiny10: 'vibedos-tiny10',
+	win11: 'vibedos-tiny11',
+	windows11: 'vibedos-tiny11',
+	tiny11: 'vibedos-tiny11',
 	reactos: 'vibedos-reactos',
 	msdos4: 'vibedos-msdos',
 	msdos622: 'vibedos-msdos622',
@@ -1329,7 +1364,18 @@ export function createDefaultVms(): VmConfig[] {
 		graphicsController,
 		enable3d,
 		bootOrder: seed.bootOrder ? [...seed.bootOrder] : ['fda', 'hda', 'cdrom'],
-		acpi: seed.acpi ?? (seed.osFamily === 'win98' || seed.osFamily === 'win2k' || seed.osFamily === 'linux' || seed.osFamily === 'archlinux' || seed.osFamily === 'debian'),
+		acpi:
+			seed.acpi ??
+			(seed.osFamily === 'win98' ||
+				seed.osFamily === 'win2k' ||
+				seed.osFamily === 'win7' ||
+				seed.osFamily === 'win81' ||
+				seed.osFamily === 'win10' ||
+				seed.osFamily === 'win11' ||
+				seed.osFamily === 'reactos' ||
+				seed.osFamily === 'linux' ||
+				seed.osFamily === 'archlinux' ||
+				seed.osFamily === 'debian'),
 		fastBoot: false,
 		bootMenu: false,
 		scalePercent: 100,
@@ -1449,6 +1495,25 @@ export class VibeBoxStore {
 					}
 					if (def && norm.id === 'linux4' && norm.name === 'Linux') {
 						norm.name = def.name;
+					}
+					if (
+						def &&
+						norm.osFamily === 'win2k' &&
+						def.osFamily !== 'win2k' &&
+						(norm.id === 'vibedos-tiny7' ||
+							norm.id === 'vibedos-tiny81' ||
+							norm.id === 'vibedos-tiny10' ||
+							norm.id === 'vibedos-tiny11' ||
+							norm.id === 'vibedos-reactos')
+					) {
+						norm.osFamily = def.osFamily;
+						migrated = true;
+					}
+					if (def && norm.id === 'vibedos-tiny81' && /64-bit/i.test(norm.osLabel)) {
+						norm.name = def.name;
+						norm.osLabel = def.osLabel;
+						norm.description = def.description;
+						migrated = true;
 					}
 					if (def && norm.cpuCount === undefined && def.cpuCount !== undefined) {
 						norm.cpuCount = def.cpuCount;
@@ -1582,7 +1647,9 @@ export class VibeBoxStore {
 			return this.vms.map((vm) => cloneVmConfig(vm)).sort((a, b) => b.name.localeCompare(a.name));
 		}
 		const flagshipOrder = [
+			'vibedos-tiny11',
 			'vibedos-tiny10',
+			'vibedos-tiny81',
 			'vibedos-tiny7',
 			'vibedos-winxp',
 			'vibedos-win2k-smp',
@@ -1912,6 +1979,11 @@ const ICON_BODIES: Record<string, string> = {
 	os_win95: '<rect x="2.5" y="3.5" width="19" height="17" rx="2" fill="#008080" stroke="#005757" stroke-width="1.5"/><path d="M6 7.5l5.5-1v5H6v-4zm6.5-1.1L18 5.5v6h-5.5V6.4zM6 12.5h5.5v5l-5.5-1v-4zm6.5 0H18v6l-5.5-0.9V12.5z" fill="#ffffff" fill-opacity="0.9"/>',
 	os_win98: '<rect x="2.5" y="3.5" width="19" height="17" rx="2" fill="#1d6fa5" stroke="#144f78" stroke-width="1.5"/><rect x="6" y="6.5" width="5.2" height="5" rx="0.5" fill="#ff5a36"/><rect x="12.8" y="6.5" width="5.2" height="5" rx="0.5" fill="#4cd964"/><rect x="6" y="12.8" width="5.2" height="5" rx="0.5" fill="#5ac8fa"/><rect x="12.8" y="12.8" width="5.2" height="5" rx="0.5" fill="#ffcc00"/>',
 	os_win2k: '<rect x="2.5" y="3.5" width="19" height="17" rx="2" fill="#2a579a" stroke="#1b3a6b" stroke-width="1.5"/><rect x="5.5" y="6.5" width="5.5" height="5" fill="#e85d3f"/><rect x="13" y="6.5" width="5.5" height="5" fill="#6cc24a"/><rect x="5.5" y="13" width="5.5" height="5" fill="#4fa8e0"/><rect x="13" y="13" width="5.5" height="5" fill="#f5c542"/>',
+	os_win7: '<circle cx="12" cy="12" r="9" fill="#1e6fb8" stroke="#124a7d" stroke-width="1.5"/><rect x="6.5" y="6.5" width="4.8" height="4.8" fill="#f25022"/><rect x="12.7" y="6.5" width="4.8" height="4.8" fill="#7fba00"/><rect x="6.5" y="12.7" width="4.8" height="4.8" fill="#00a4ef"/><rect x="12.7" y="12.7" width="4.8" height="4.8" fill="#ffb900"/>',
+	os_win81: '<rect x="2.5" y="3.5" width="19" height="17" rx="2" fill="#0078d7" stroke="#00539c" stroke-width="1.5"/><path d="M6 7.8l5-0.8v4.5H6V7.8zm6-0.9l6-0.9v5.5h-6V6.9zM6 12.5h5v4.5l-5-0.8v-3.7zm6 0h6V18l-6-0.9v-4.6z" fill="#50e6ff"/>',
+	os_win10: '<rect x="2.5" y="3.5" width="19" height="17" rx="2" fill="#0078d4" stroke="#005499" stroke-width="1.5"/><path d="M6 7.8l5-0.8v4.5H6V7.8zm6-0.9l6-0.9v5.5h-6V6.9zM6 12.5h5v4.5l-5-0.8v-3.7zm6 0h6V18l-6-0.9v-4.6z" fill="#ffffff"/>',
+	os_win11: '<rect x="2.5" y="3.5" width="19" height="17" rx="2" fill="#0067c0" stroke="#004582" stroke-width="1.5"/><rect x="6" y="6.5" width="5.2" height="5" fill="#4cc2ff"/><rect x="12.8" y="6.5" width="5.2" height="5" fill="#6fd0ff"/><rect x="6" y="12.8" width="5.2" height="5" fill="#6fd0ff"/><rect x="12.8" y="12.8" width="5.2" height="5" fill="#99e0ff"/>',
+	os_reactos: '<circle cx="12" cy="12" r="9" fill="#0e4a80" stroke="#082d4f" stroke-width="1.5"/><ellipse cx="12" cy="12" rx="6.5" ry="2.6" stroke="#66d9ff" stroke-width="1.3"/><ellipse cx="12" cy="12" rx="6.5" ry="2.6" transform="rotate(60 12 12)" stroke="#66d9ff" stroke-width="1.3"/><ellipse cx="12" cy="12" rx="6.5" ry="2.6" transform="rotate(-60 12 12)" stroke="#66d9ff" stroke-width="1.3"/><circle cx="12" cy="12" r="1.8" fill="#ffffff"/>',
 	os_linux: '<circle cx="12" cy="12" r="9" fill="#263238" stroke="#102027" stroke-width="1.5"/><ellipse cx="12" cy="14.2" rx="4.6" ry="5" fill="#ffffff"/><circle cx="10.2" cy="8.5" r="1.1" fill="#ffffff"/><circle cx="13.8" cy="8.5" r="1.1" fill="#ffffff"/><polygon points="10.2,10.5 13.8,10.5 12,12.5" fill="#f5a623"/>',
 	os_kolibri: '<circle cx="12" cy="12" r="9" fill="#1976d2" stroke="#0d47a1" stroke-width="1.5"/><path d="M6.5 14.5c3-5.5 7-7 11-7-2.2 3.2-4.2 5.2-6 8.5-1.6-0.5-3.3-0.9-5-1.5z" fill="#64d8ff"/><circle cx="14.5" cy="9.5" r="1" fill="#0d47a1"/>',
 	os_other: '<rect x="3" y="4" width="18" height="16" rx="2.5" fill="#455a64" stroke="#263238" stroke-width="1.5"/><path d="M8 10h2.5v2.5H8zM13.5 10H16v2.5h-2.5zM8 14.5h8" stroke="#80deea" stroke-width="1.6"/>',

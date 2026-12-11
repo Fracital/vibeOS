@@ -369,6 +369,7 @@ export class X87MmxUnit {
 	public fcs = 0;
 	public fds = 0;
 	public fop = 0;
+	public inMmxMode = false;
 
 	// MMX register file MM0..MM7 (64 bytes, 8 x 64-bit registers) with typed views
 	public readonly mmBytes = new Uint8Array(64);
@@ -430,6 +431,82 @@ export class X87MmxUnit {
 		this.fcs = 0;
 		this.fds = 0;
 		this.fop = 0;
+		this.inMmxMode = false;
+	}
+
+	public exportFxsave(target: {
+		fcw: number;
+		fsw: number;
+		ftw: number;
+		fop: number;
+		fip: bigint;
+		fcs: number;
+		fdp: bigint;
+		fds: number;
+		stBytes: Uint8Array;
+	}): void {
+		target.fcw = this.cw & 0xFFFF;
+		target.fsw = this.getStatusWord() & 0xFFFF;
+		let abridgedFtw = 0;
+		for (let p = 0; p < 8; p++) {
+			if (this.getTag(p) !== X87_TAG_EMPTY) {
+				abridgedFtw |= 1 << p;
+			}
+		}
+		target.ftw = abridgedFtw;
+		target.fop = this.fop & 0xFFFF;
+		target.fip = this.fip;
+		target.fcs = this.fcs & 0xFFFF;
+		target.fdp = this.fdp;
+		target.fds = this.fds & 0xFFFF;
+		target.stBytes.fill(0);
+		if (this.inMmxMode) {
+			for (let i = 0; i < 8; i++) {
+				target.stBytes.set(this.mmBytes.subarray(i * 8, i * 8 + 8), i * 16);
+				target.stBytes[i * 16 + 8] = 0xFF;
+				target.stBytes[i * 16 + 9] = 0xFF;
+			}
+		} else {
+			const tmp = new Uint8Array(10);
+			for (let i = 0; i < 8; i++) {
+				writeFloat80(this.st[(this.top + i) & 7], tmp, 0);
+				target.stBytes.set(tmp, i * 16);
+			}
+		}
+	}
+
+	public importFxrstor(src: {
+		fcw: number;
+		fsw: number;
+		ftw: number;
+		fop: number;
+		fip: bigint;
+		fcs: number;
+		fdp: bigint;
+		fds: number;
+		stBytes: Uint8Array;
+	}): void {
+		this.cw = src.fcw & 0xFFFF;
+		this.setStatusWord(src.fsw & 0xFFFF);
+		this.tw = 0;
+		for (let p = 0; p < 8; p++) {
+			const nonEmpty = (src.ftw & (1 << p)) !== 0;
+			this.setTag(p, nonEmpty ? X87_TAG_VALID : X87_TAG_EMPTY);
+		}
+		this.fop = src.fop & 0xFFFF;
+		this.fip = src.fip;
+		this.fcs = src.fcs & 0xFFFF;
+		this.fdp = src.fdp;
+		this.fds = src.fds & 0xFFFF;
+		for (let i = 0; i < 8; i++) {
+			this.st[(this.top + i) & 7] = readFloat80(src.stBytes, i * 16);
+			this.mmBytes.set(src.stBytes.subarray(i * 16, i * 16 + 8), i * 8);
+		}
+		this.inMmxMode =
+			src.ftw === 0xFF &&
+			this.top === 0 &&
+			src.stBytes[8] === 0xFF &&
+			src.stBytes[9] === 0xFF;
 	}
 
 	public fnclex(): void {
@@ -842,6 +919,7 @@ export class X87MmxUnit {
 	 * When `(modrm >>> 6) !== 3`, `ctx.mem` must provide memory access at the effective address.
 	 */
 	public execX87(opcode: number, modrm: number, ctx: X87ExecContext = {}): X87ExecResult {
+		this.inMmxMode = false;
 		const mod = (modrm >>> 6) & 3;
 		const reg = (modrm >>> 3) & 7;
 		const rm = modrm & 7;
@@ -1442,10 +1520,12 @@ export class X87MmxUnit {
 		this.top = 0;
 		this.syncSwTop();
 		this.tw = 0x0000;
+		this.inMmxMode = true;
 	}
 
 	public emms(): void {
 		this.tw = X87_TW_RESET;
+		this.inMmxMode = false;
 	}
 
 	public getMm64(reg: number): bigint {
@@ -1466,6 +1546,18 @@ export class X87MmxUnit {
 			throw new Error('MMX memory operand requires ctx.mem');
 		}
 		this.mmTmpBytes.set(mem.readBytes(0, 8));
+	}
+
+	private loadMmxSrc32(mod: number, rm: number, mem?: X87MemAccess): void {
+		if (mod === 3) {
+			this.mmTmpU64[0] = this.mmU64[rm & 7];
+			return;
+		}
+		if (!mem) {
+			throw new Error('MMX memory operand requires ctx.mem');
+		}
+		this.mmTmpBytes.fill(0);
+		this.mmTmpBytes.set(mem.readBytes(0, 4), 0);
 	}
 
 	/**
@@ -1759,7 +1851,7 @@ export class X87MmxUnit {
 
 			// PUNPCKLBW / PUNPCKLWD / PUNPCKLDQ
 			case 0x60: {
-				this.loadMmxSrc(mod, rm, mem);
+				this.loadMmxSrc32(mod, rm, mem);
 				const base = reg * 8;
 				const d0 = this.mmU8[base + 0], d1 = this.mmU8[base + 1], d2 = this.mmU8[base + 2], d3 = this.mmU8[base + 3];
 				this.mmU8[base + 0] = d0; this.mmU8[base + 1] = this.mmTmpU8[0];
@@ -1769,7 +1861,7 @@ export class X87MmxUnit {
 				return {};
 			}
 			case 0x61: {
-				this.loadMmxSrc(mod, rm, mem);
+				this.loadMmxSrc32(mod, rm, mem);
 				const base = reg * 4;
 				const d0 = this.mmU16[base + 0], d1 = this.mmU16[base + 1];
 				this.mmU16[base + 0] = d0; this.mmU16[base + 1] = this.mmTmpU16[0];
@@ -1777,7 +1869,7 @@ export class X87MmxUnit {
 				return {};
 			}
 			case 0x62: {
-				this.loadMmxSrc(mod, rm, mem);
+				this.loadMmxSrc32(mod, rm, mem);
 				const base = reg * 2;
 				this.mmU32[base + 1] = this.mmTmpU32[0];
 				return {};
@@ -1951,6 +2043,37 @@ export class X87MmxUnit {
 					word = (ctx.gpr32 ?? 0) & 0xFFFF;
 				}
 				this.mmU16[reg * 4 + lane] = word;
+				return {};
+			}
+
+			// PADDQ mm, mm/m64
+			case 0xD4: {
+				this.loadMmxSrc(mod, rm, mem);
+				this.mmU64[reg] = BigInt.asUintN(64, this.mmU64[reg] + this.mmTmpU64[0]);
+				return {};
+			}
+
+			// PSUBQ mm, mm/m64
+			case 0xFB: {
+				this.loadMmxSrc(mod, rm, mem);
+				this.mmU64[reg] = BigInt.asUintN(64, this.mmU64[reg] - this.mmTmpU64[0]);
+				return {};
+			}
+
+			// PMULUDQ mm, mm/m64
+			case 0xF4: {
+				this.loadMmxSrc(mod, rm, mem);
+				const a = BigInt(this.mmU32[reg * 2] >>> 0);
+				const b = BigInt(this.mmTmpU32[0] >>> 0);
+				this.mmU64[reg] = BigInt.asUintN(64, a * b);
+				return {};
+			}
+
+			// MOVNTQ m64, mm
+			case 0xE7: {
+				const b = new Uint8Array(8);
+				b.set(this.mmBytes.subarray(reg * 8, reg * 8 + 8));
+				requireMem().writeBytes(0, b);
 				return {};
 			}
 

@@ -155,8 +155,8 @@ export class AhciController {
 		const off = offset & 0xFFC;
 		switch (off) {
 			// Global HBA Control
-			case 0x00: // CAP: NP=0 (1 port), NCS=31 (32 slots), ISS=1 (Gen1), SAM=1, SCLO=1, PMD=1
-				return 0x41101F00;
+			case 0x00: // CAP: NP=0 (1 port), NCS=31 (32 slots), PMD=1, SAM=1, ISS=1 (Gen1), SCLO=1, SNCQ=0
+				return 0x01149F00;
 			case 0x04: // GHC
 				return this.ghc >>> 0;
 			case 0x08: // IS

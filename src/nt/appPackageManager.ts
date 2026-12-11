@@ -142,6 +142,8 @@ export interface InstallPortableAppResult {
 	osId: string;
 	versionId: string;
 	version: string;
+	installDirVfsPath: string;
+	installDirWinPath: string;
 	entrypointVfsPath: string;
 	entrypointWinPath: string;
 	filesWritten: string[];
@@ -488,17 +490,120 @@ export async function installPortableAppPackage(
 		? applyPortableAppRegistryOverlay(registry, selected.registryOverlay)
 		: 0;
 
-	const epRel = selected.installDir
-		? `${selected.installDir.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')}/${selected.entrypoint.replace(/\\/g, '/').replace(/^\/+/, '')}`
+	const installDirRel = selected.installDir
+		? selected.installDir.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
+		: '';
+	const epRel = installDirRel
+		? `${installDirRel}/${selected.entrypoint.replace(/\\/g, '/').replace(/^\/+/, '')}`
 		: selected.entrypoint.replace(/\\/g, '/').replace(/^\/+/, '');
 	const entrypointVfsPath = joinPosix(driveCRoot, epRel);
 	const entrypointWinPath = 'C:\\' + epRel.replace(/\//g, '\\');
+	const epDirVfs = dirnamePosix(entrypointVfsPath);
+	const installDirVfsPath = installDirRel ? joinPosix(driveCRoot, installDirRel) : epDirVfs;
+	const installDirWinPath = installDirRel
+		? 'C:\\' + installDirRel.replace(/\//g, '\\')
+		: entrypointWinPath.slice(0, Math.max(3, entrypointWinPath.lastIndexOf('\\')));
+
+	// Generic portable app config materialization:
+	// 1. Expand *.model.<ext> templates (e.g. Notepad++ config.model.xml, stylers.model.xml,
+	//    langs.model.xml) into active <base>.<ext> files in both the install dir and AppData.
+	// 2. Drop doLocalConf.xml when model XML files are present so portable apps use local config
+	//    without failing on first-launch CopyFileW / AppData creation.
+	// 3. Mirror root-level config files (*.xml, *.ini, *.cfg, *.conf) into AppData folders for
+	//    both Win2k/XP and Vista/7+ CSIDL_APPDATA paths.
+	const appFolderName =
+		installDirRel.split('/').filter(Boolean).pop() ||
+		manifest.displayName.replace(/[<>:"/\\|?*]+/g, '').trim() ||
+		manifest.appId;
+	const appDataDirs = [
+		joinPosix(driveCRoot, 'Documents and Settings', 'User', 'Application Data', appFolderName),
+		joinPosix(driveCRoot, 'Users', 'User', 'AppData', 'Roaming', appFolderName),
+		joinPosix(driveCRoot, 'Users', 'user', 'AppData', 'Roaming', appFolderName),
+	];
+
+	const rootConfigsToMirror = new Map<string, Uint8Array>();
+	let hasModelXml = false;
+	let hasPluginsDir = false;
+
+	for (const file of selected.files) {
+		const relNorm = file.relPath.replace(/\\/g, '/').replace(/^\/+/, '');
+		if (relNorm.toLowerCase().startsWith('plugins/')) {
+			hasPluginsDir = true;
+		}
+		if (relNorm.includes('/')) continue;
+		const modelMatch = /^(.+)\.model\.([a-z0-9]+)$/i.exec(relNorm);
+		const isRootCfg = /\.(xml|ini|cfg|conf)$/i.test(relNorm);
+		if (!modelMatch && !isRootCfg) continue;
+
+		const start = file.vappOffset;
+		const end = start + file.size;
+		if (start < 0 || end > vappBytes.byteLength) continue;
+		const slice = vappBytes.subarray(start, end);
+
+		if (modelMatch) {
+			const targetName = `${modelMatch[1]}.${modelMatch[2]}`;
+			if (modelMatch[2].toLowerCase() === 'xml') {
+				hasModelXml = true;
+			}
+			const localDest = joinPosix(installDirVfsPath, targetName);
+			if (overwrite || !(await fs.exists(localDest))) {
+				await fs.writeFileBytes(localDest, slice);
+				filesWritten.push(localDest);
+				configsWritten.push(localDest);
+			}
+			rootConfigsToMirror.set(targetName, slice);
+		} else if (isRootCfg) {
+			rootConfigsToMirror.set(relNorm, slice);
+		}
+	}
+
+	if (hasModelXml) {
+		const doLocalPath = joinPosix(installDirVfsPath, 'doLocalConf.xml');
+		if (!(await fs.exists(doLocalPath))) {
+			await fs.writeFileBytes(doLocalPath, new Uint8Array(0));
+			filesWritten.push(doLocalPath);
+			configsWritten.push(doLocalPath);
+		}
+		// Seed minimal optional XML configs that Notepad++ tries to copy or open on first launch.
+		const optionalXmlSeeds: ReadonlyArray<readonly [string, string]> = [
+			['contextMenu.xml', '<NotepadPlus><ScintillaContextMenu></ScintillaContextMenu></NotepadPlus>\n'],
+			['session.xml', '<NotepadPlus><Session activeView="0"><mainView activeIndex="0"/><subView activeIndex="0"/></Session></NotepadPlus>\n'],
+		];
+		for (const [name, xml] of optionalXmlSeeds) {
+			const dest = joinPosix(installDirVfsPath, name);
+			if (!(await fs.exists(dest))) {
+				const bytes = utf8Encoder.encode(xml);
+				await fs.writeFileBytes(dest, bytes);
+				filesWritten.push(dest);
+				configsWritten.push(dest);
+				rootConfigsToMirror.set(name, bytes);
+			}
+		}
+	}
+
+	if (hasPluginsDir) {
+		await fs.mkdir(joinPosix(installDirVfsPath, 'plugins', 'Config'), { recursive: true });
+	}
+
+	if (rootConfigsToMirror.size > 0) {
+		for (const appDataDir of appDataDirs) {
+			await fs.mkdir(appDataDir, { recursive: true });
+			for (const [cfgName, cfgBytes] of rootConfigsToMirror) {
+				const dest = joinPosix(appDataDir, cfgName);
+				if (overwrite || !(await fs.exists(dest))) {
+					await fs.writeFileBytes(dest, cfgBytes);
+				}
+			}
+		}
+	}
 
 	return {
 		appId: manifest.appId,
 		osId: selected.osId,
 		versionId: selected.versionId,
 		version: selected.versionLabel,
+		installDirVfsPath,
+		installDirWinPath,
 		entrypointVfsPath,
 		entrypointWinPath,
 		filesWritten,

@@ -65,6 +65,7 @@ export class LocalApic implements MmioHandler {
 	apicId: number;
 	onIpi?: LocalApicIpiHandler;
 	onEoi?: LocalApicEoiHandler;
+	getCr8?: () => number;
 	apicAssistPage: HyperVApicAssistPage | null = null;
 	private assistGuestRam: Uint8Array | null = null;
 
@@ -217,6 +218,20 @@ export class LocalApic implements MmioHandler {
 		return -1;
 	}
 
+	setTprFromCr8(cr8: number): void {
+		this.tpr = ((cr8 & 0x0F) << 4) >>> 0;
+	}
+
+	getCr8FromTpr(): number {
+		return (this.tpr >>> 4) & 0x0F;
+	}
+
+	private getEffectiveTprClass(): number {
+		const tprClass = (this.tpr >>> 4) & 0x0F;
+		const cr8Class = this.getCr8 ? (this.getCr8() & 0x0F) : 0;
+		return Math.max(tprClass, cr8Class);
+	}
+
 	getPendingVector(): number {
 		this.syncApicAssistEoi();
 		if (!this.isEnabled()) {
@@ -228,7 +243,7 @@ export class LocalApic implements MmioHandler {
 		}
 		const highestIsr = this.findHighestVector(this.isr);
 		const isrPriority = highestIsr >= 16 ? (highestIsr >>> 4) : 0;
-		const minPriority = Math.max((this.tpr >>> 4) & 0x0F, isrPriority);
+		const minPriority = Math.max(this.getEffectiveTprClass(), isrPriority);
 		if ((vec >>> 4) <= minPriority) {
 			return -1;
 		}
@@ -274,9 +289,10 @@ export class LocalApic implements MmioHandler {
 	private getPpr(): number {
 		const highestIsr = this.findHighestVector(this.isr);
 		const isrClass = highestIsr >= 16 ? (highestIsr >>> 4) : 0;
-		const tprClass = (this.tpr >>> 4) & 0x0F;
+		const tprClass = this.getEffectiveTprClass();
 		if (tprClass >= isrClass) {
-			return this.tpr >>> 0;
+			const effectiveTpr = tprClass > ((this.tpr >>> 4) & 0x0F) ? (tprClass << 4) : this.tpr;
+			return effectiveTpr >>> 0;
 		}
 		return (isrClass << 4) >>> 0;
 	}

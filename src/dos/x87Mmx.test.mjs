@@ -473,3 +473,93 @@ test('MMX MOVD/MOVQ memory, logic, comparisons, min/max, avg, unpack', () => {
 	u.execMmx(0x60, modrmReg(0, 1));
 	assert.deepEqual(Array.from(u.mmU8.subarray(0, 8)), [1, 10, 2, 20, 3, 30, 4, 40]);
 });
+
+const { Cpu16 } = await import('./cpu16.ts');
+const { DosMemory } = await import('./memory.ts');
+
+test('Cpu16 executes x87 0xD8..0xDF math, 64-bit MMX PACKUSWB/PUNPCKHBW, and FXSAVE/FXRSTOR', () => {
+	const mem = new DosMemory({ memoryMb: 2 });
+	const cpu = new Cpu16(mem);
+	cpu.reset();
+	cpu.jit.enabled = false;
+	// 16-bit real mode at 0000:1000, data at 0000:2000
+	cpu.cs = 0;
+	cpu.ds = 0;
+	cpu.es = 0;
+	cpu.ss = 0;
+	cpu.eip = 0x1000;
+	cpu.esp = 0x3000;
+
+	// Store float64 operands at 0x2000 (4195835.0) and 0x2008 (3145727.0)
+	// Exact Pentium FDIV errata test sequence used by NT/ReactOS KiIsNpxErrataPresent:
+	//   FNINIT
+	//   FLD qword [0x2000]   (DD 06 00 20)
+	//   FDIV qword [0x2008]  (DC 36 08 20)
+	//   FMUL qword [0x2008]  (DC 0E 08 20)
+	//   FLD qword [0x2000]   (DD 06 00 20)
+	//   FSUBRP st(1), st(0)  (DE E1)
+	//   FISTP dword [0x2010] (DB 1E 10 20)
+	const f64 = new ArrayBuffer(16);
+	const dv = new DataView(f64);
+	dv.setFloat64(0, 4195835.0, true);
+	dv.setFloat64(8, 3145727.0, true);
+	const fBytes = new Uint8Array(f64);
+	for (let i = 0; i < 16; i++) mem.write8(0x2000 + i, fBytes[i]);
+	mem.write32(0x2010, 0xDEADBEEF);
+
+	// Also test 64-bit MMX PACKUSWB (0F 67 C1) and PUNPCKHBW (0F 68 D3)
+	// Load MM0 = [10, 20, 30, 40] (4 x i16) from 0x2020, MM1 = [50, 60, 70, 80] from 0x2028
+	const w0 = [10, 20, 30, 40];
+	const w1 = [50, 60, 70, 80];
+	for (let i = 0; i < 4; i++) {
+		mem.write16(0x2020 + i * 2, w0[i]);
+		mem.write16(0x2028 + i * 2, w1[i]);
+	}
+	// Load MM2 = [1,2,3,4,5,6,7,8] from 0x2030, MM3 = [11,12,13,14,15,16,17,18] from 0x2038
+	for (let i = 0; i < 8; i++) {
+		mem.write8(0x2030 + i, i + 1);
+		mem.write8(0x2038 + i, i + 11);
+	}
+
+	const code = [
+		0xDB, 0xE3,                         // FNINIT
+		0xDD, 0x06, 0x00, 0x20,             // FLD qword [0x2000]
+		0xDC, 0x36, 0x08, 0x20,             // FDIV qword [0x2008]
+		0xDC, 0x0E, 0x08, 0x20,             // FMUL qword [0x2008]
+		0xDD, 0x06, 0x00, 0x20,             // FLD qword [0x2000]
+		0xDE, 0xE1,                         // FSUBRP st(1), st(0)
+		0xDB, 0x1E, 0x10, 0x20,             // FISTP dword [0x2010]
+		0xDD, 0x06, 0x00, 0x20,             // FLD qword [0x2000] (leave 4195835.0 on ST0)
+		0x0F, 0xAE, 0x06, 0x00, 0x21,       // FXSAVE [0x2100] (16-byte aligned)
+		0xDB, 0xE3,                         // FNINIT (wipe ST0)
+		0x0F, 0xAE, 0x0E, 0x00, 0x21,       // FXRSTOR [0x2100] (restore ST0)
+		0xDB, 0x1E, 0x14, 0x20,             // FISTP dword [0x2014] (must be 4195835)
+		0x0F, 0x6F, 0x06, 0x20, 0x20,       // MOVQ mm0, [0x2020]
+		0x0F, 0x6F, 0x0E, 0x28, 0x20,       // MOVQ mm1, [0x2028]
+		0x0F, 0x67, 0xC1,                   // PACKUSWB mm0, mm1
+		0x0F, 0x7F, 0x06, 0x40, 0x20,       // MOVQ [0x2040], mm0
+		0x0F, 0x6F, 0x16, 0x30, 0x20,       // MOVQ mm2, [0x2030]
+		0x0F, 0x6F, 0x1E, 0x38, 0x20,       // MOVQ mm3, [0x2038]
+		0x0F, 0x68, 0xD3,                   // PUNPCKHBW mm2, mm3
+		0x0F, 0x7F, 0x16, 0x48, 0x20,       // MOVQ [0x2048], mm2
+		0x0F, 0x77,                         // EMMS
+		0xF4,                               // HLT
+	];
+	for (let i = 0; i < code.length; i++) mem.write8(0x1000 + i, code[i]);
+
+	for (let i = 0; i < 40 && !cpu.halted; i++) cpu.step();
+	assert.equal(cpu.halted, true);
+
+	// KiIsNpxErrataPresent result: (4195835 / 3145727) * 3145727 - 4195835 == 0
+	assert.equal(mem.read32(0x2010), 0);
+	// FXSAVE/FXRSTOR preserved ST0 == 4195835
+	assert.equal(mem.read32(0x2014), 4195835);
+	// 64-bit MMX PACKUSWB must pack mm1 into bytes 4..7 (not zeroed by 128-bit SSE2)
+	const packed = [];
+	for (let i = 0; i < 8; i++) packed.push(mem.read8(0x2040 + i));
+	assert.deepEqual(packed, [10, 20, 30, 40, 50, 60, 70, 80]);
+	// 64-bit MMX PUNPCKHBW must interleave bytes 4..7 of mm2 and mm3
+	const unpacked = [];
+	for (let i = 0; i < 8; i++) unpacked.push(mem.read8(0x2048 + i));
+	assert.deepEqual(unpacked, [5, 15, 6, 16, 7, 17, 8, 18]);
+});

@@ -31,7 +31,7 @@ import {
 } from './cpuidMsr';
 import { SimdUnit } from './sse2';
 import { execSse2Opcode0F, type Sse2Host } from './sse2Decode';
-import { X87MmxUnit } from './x87Mmx';
+import { X87MmxUnit, type X87MemAccess } from './x87Mmx';
 import { YmmBank } from './avxFmaCrypto';
 import { X64Engine, X64Fault, type X64PhysMemory } from './x64';
 import {
@@ -3378,7 +3378,12 @@ export class Cpu16 {
 				this.farCall(newCs, newIp);
 				return;
 			}
-			case 0x9B: return; // WAIT
+			case 0x9B: { // WAIT / FWAIT
+				if ((this.mmu.cr0 & (0x02 | CR0_TS)) === (0x02 | CR0_TS)) {
+					throw new CpuException(7);
+				}
+				return;
+			}
 			case 0x9C: // PUSHF / PUSHFD
 				if (this.op32) this.push32(this.eflags & ~(FLAG_VM | FLAG_RF));
 				else this.push16(this.flags);
@@ -3610,61 +3615,49 @@ export class Cpu16 {
 			// x87 FPU escape opcodes (0xD8..0xDF)
 			case 0xD8: case 0xD9: case 0xDA: case 0xDB:
 			case 0xDC: case 0xDD: case 0xDE: case 0xDF: {
-				const m = this.decodeModRm();
-				if (op === 0xD9 && m.mod !== 3) {
-					if (m.reg === 5) { // FLDCW m16
-						this.fpuControlWord = this.readMem16(m.segIdx, m.off);
-					} else if (m.reg === 7) { // FNSTCW m16
-						this.writeMem16(m.segIdx, m.off, this.fpuControlWord);
-					} else if (m.reg === 6) { // FNSTENV
-						if (this.op32) {
-							this.writeMem32(m.segIdx, m.off, this.fpuControlWord);
-							this.writeMem32(m.segIdx, (m.off + 4) >>> 0, this.fpuStatusWord);
-							this.writeMem32(m.segIdx, (m.off + 8) >>> 0, this.fpuTagWord);
-						} else {
-							this.writeMem16(m.segIdx, m.off, this.fpuControlWord);
-							this.writeMem16(m.segIdx, (m.off + 2) >>> 0, this.fpuStatusWord);
-							this.writeMem16(m.segIdx, (m.off + 4) >>> 0, this.fpuTagWord);
-						}
-					}
-				} else if (op === 0xDB && m.mod === 3) {
-					if (m.reg === 4 && m.rm === 3) { // FNINIT (DB E3)
-						this.fpuControlWord = 0x037F;
-						this.fpuStatusWord = 0x0000;
-						this.fpuTagWord = 0xFFFF;
-					} else if (m.reg === 4 && m.rm === 2) { // FNCLEX (DB E2)
-						this.fpuStatusWord &= 0x7F00;
-					}
-				} else if (op === 0xDD && m.mod !== 3) {
-					if (m.reg === 7) { // FNSTSW m16
-						this.writeMem16(m.segIdx, m.off, this.fpuStatusWord);
-					} else if (m.reg === 6) { // FNSAVE
-						if (this.op32) {
-							this.writeMem32(m.segIdx, m.off, this.fpuControlWord);
-							this.writeMem32(m.segIdx, (m.off + 4) >>> 0, this.fpuStatusWord);
-							this.writeMem32(m.segIdx, (m.off + 8) >>> 0, this.fpuTagWord);
-						} else {
-							this.writeMem16(m.segIdx, m.off, this.fpuControlWord);
-							this.writeMem16(m.segIdx, (m.off + 2) >>> 0, this.fpuStatusWord);
-							this.writeMem16(m.segIdx, (m.off + 4) >>> 0, this.fpuTagWord);
-						}
-						this.fpuControlWord = 0x037F;
-						this.fpuStatusWord = 0x0000;
-						this.fpuTagWord = 0xFFFF;
-					} else if (m.reg === 4) { // FRSTOR
-						if (this.op32) {
-							this.fpuControlWord = this.readMem32(m.segIdx, m.off) & 0xFFFF;
-							this.fpuStatusWord = this.readMem32(m.segIdx, (m.off + 4) >>> 0) & 0xFFFF;
-							this.fpuTagWord = this.readMem32(m.segIdx, (m.off + 8) >>> 0) & 0xFFFF;
-						} else {
-							this.fpuControlWord = this.readMem16(m.segIdx, m.off);
-							this.fpuStatusWord = this.readMem16(m.segIdx, (m.off + 2) >>> 0);
-							this.fpuTagWord = this.readMem16(m.segIdx, (m.off + 4) >>> 0);
-						}
-					}
-				} else if (op === 0xDF && m.mod === 3 && m.reg === 4 && m.rm === 0) { // FNSTSW AX (DF E0)
-					this.ax = this.fpuStatusWord & 0xFFFF;
+				if ((this.mmu.cr0 & (0x04 | CR0_TS)) !== 0) {
+					throw new CpuException(7);
 				}
+				const m = this.decodeModRm();
+				const modrm = (m.mod << 6) | (m.reg << 3) | m.rm;
+				const mem: X87MemAccess | undefined = m.mod !== 3 ? {
+					readBytes: (offset: number, length: number): Uint8Array => {
+						const out = new Uint8Array(length);
+						for (let i = 0; i < length; i++) {
+							out[i] = this.readMem8(m.segIdx, (m.off + offset + i) >>> 0);
+						}
+						return out;
+					},
+					writeBytes: (offset: number, data: Uint8Array): void => {
+						for (let i = 0; i < data.length; i++) {
+							this.writeMem8(m.segIdx, (m.off + offset + i) >>> 0, data[i]);
+						}
+					},
+				} : undefined;
+				this.x87.execX87(op, modrm, {
+					mem,
+					eflags: this.eflags,
+					is32Bit: this.op32,
+					isProtected: (this.mmu.cr0 & CR0_PE) !== 0,
+					cs: this.cs,
+					ds: this.sregs[m.segIdx],
+					ip: this.eip >>> 0,
+					dp: m.off >>> 0,
+					setFlags: (f) => {
+						this.setFlag(FLAG_ZF, f.zf);
+						this.setFlag(FLAG_PF, f.pf);
+						this.setFlag(FLAG_CF, f.cf);
+						this.setFlag(FLAG_OF, false);
+						this.setFlag(FLAG_SF, false);
+						this.setFlag(FLAG_AF, false);
+					},
+					setAx: (ax) => {
+						this.ax = ax & 0xFFFF;
+					},
+				});
+				this.fpuControlWord = this.x87.cw & 0xFFFF;
+				this.fpuStatusWord = this.x87.getStatusWord() & 0xFFFF;
+				this.fpuTagWord = this.x87.tw & 0xFFFF;
 				return;
 			}
 
@@ -4529,6 +4522,7 @@ export class Cpu16 {
 							// FXSAVE m512byte: requires 16-byte alignment (NOT XSAVE's 64-byte alignment) and does not touch bytes 512..575.
 							if (opts.cr0Ts) throw new CpuException(7);
 							if ((m.off & 0x0F) !== 0) throw new CpuException(EXC_GP, 0);
+							this.x87.exportFxsave(this.simd);
 							this.simd.fxsave(
 								(a, v) => this.writeMem8(m.segIdx, a >>> 0, v),
 								(a, v) => this.writeMem16(m.segIdx, a >>> 0, v),
@@ -4547,6 +4541,10 @@ export class Cpu16 {
 								m.off >>> 0,
 								false,
 							);
+							this.x87.importFxrstor(this.simd);
+							this.fpuControlWord = this.x87.cw & 0xFFFF;
+							this.fpuStatusWord = this.x87.getStatusWord() & 0xFFFF;
+							this.fpuTagWord = this.x87.tw & 0xFFFF;
 							this.xsaveState.mxcsr = this.simd.mxcsr >>> 0;
 						} else if (m.reg === 4) {
 							xsave(this.xsaveState, xmem, addr, this.eax, this.edx, opts);
@@ -4845,12 +4843,69 @@ export class Cpu16 {
 					this.repPrefix === 0xF2 ? 0xF2 :
 					this.repPrefix === 0xF3 ? 0xF3 :
 					this.has66Prefix ? 0x66 : 0;
+				if (simdPrefix === 0 && this.execMmx0F(op2)) {
+					return;
+				}
 				if (execSse2Opcode0F(this.sse2Host, op2, simdPrefix)) {
 					return;
 				}
 				throw new CpuException(EXC_UD);
 			}
 		}
+	}
+
+	private execMmx0F(op2: number): boolean {
+		const isMmx =
+			(op2 >= 0x60 && op2 <= 0x6B) ||
+			op2 === 0x6E || op2 === 0x6F ||
+			(op2 >= 0x70 && op2 <= 0x77) ||
+			op2 === 0x7E || op2 === 0x7F ||
+			op2 === 0xC4 || op2 === 0xC5 ||
+			(op2 >= 0xD1 && op2 <= 0xD5) ||
+			op2 === 0xD7 ||
+			(op2 >= 0xD8 && op2 <= 0xE5) ||
+			op2 === 0xE7 ||
+			(op2 >= 0xE8 && op2 <= 0xEF) ||
+			(op2 >= 0xF1 && op2 <= 0xF6) ||
+			(op2 >= 0xF8 && op2 <= 0xFE);
+		if (!isMmx) return false;
+		if ((this.mmu.cr0 & (0x04 | CR0_TS)) !== 0) {
+			throw new CpuException(7);
+		}
+		if (op2 === 0x77) {
+			this.x87.execMmx(0x77);
+			return true;
+		}
+		const m = this.decodeModRm();
+		const modrm = (m.mod << 6) | (m.reg << 3) | m.rm;
+		const hasImm8 =
+			op2 === 0x70 || op2 === 0x71 || op2 === 0x72 || op2 === 0x73 ||
+			op2 === 0xC4 || op2 === 0xC5;
+		const imm8 = hasImm8 ? this.fetch8() : undefined;
+		const mem: X87MemAccess | undefined = m.mod !== 3 ? {
+			readBytes: (offset: number, length: number): Uint8Array => {
+				const out = new Uint8Array(length);
+				for (let i = 0; i < length; i++) {
+					out[i] = this.readMem8(m.segIdx, (m.off + offset + i) >>> 0);
+				}
+				return out;
+			},
+			writeBytes: (offset: number, data: Uint8Array): void => {
+				for (let i = 0; i < data.length; i++) {
+					this.writeMem8(m.segIdx, (m.off + offset + i) >>> 0, data[i]);
+				}
+			},
+		} : undefined;
+		const gpr32 = (op2 === 0x6E || op2 === 0xC4) && m.mod === 3
+			? (this.regs[m.rm] >>> 0)
+			: undefined;
+		const setGpr32 = op2 === 0x7E && m.mod === 3
+			? (v: number) => { this.regs[m.rm] = v >>> 0; }
+			: (op2 === 0xC5 || op2 === 0xD7)
+				? (v: number) => { this.regs[m.reg] = v >>> 0; }
+				: undefined;
+		this.x87.execMmx(op2, modrm, { mem, imm8, gpr32, setGpr32 });
+		return true;
 	}
 
 	private verifySegment(sel: number, forWrite: boolean): boolean {

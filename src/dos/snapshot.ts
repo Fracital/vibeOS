@@ -167,6 +167,7 @@ export function saveVibeDosSnapshot(machine: VibeDosMachine): Uint8Array {
 		cpu: machine.cpu.exportState(),
 		apCpus: machine.apCpus.map((ap) => ap.exportState()),
 		apic: machine.apic.exportState(),
+		apApics: machine.apApics.map((apApic) => apApic.exportState()),
 		ioApic: machine.ioApic.exportState(),
 		vga: {
 			...vgaRaw,
@@ -508,6 +509,13 @@ export function restoreVibeDosSnapshot(machine: VibeDosMachine, buf: Uint8Array)
 
 	if (meta.apic) {
 		machine.apic.importState(meta.apic);
+	}
+	if (Array.isArray(meta.apApics)) {
+		for (let i = 0; i < Math.min(machine.apApics.length, meta.apApics.length); i++) {
+			if (meta.apApics[i]) {
+				machine.apApics[i].importState(meta.apApics[i]);
+			}
+		}
 	}
 
 	if (meta.ioApic) {

@@ -22,7 +22,6 @@ import { notifyVmDiskWrite, registerRunningVmDisk, unregisterRunningVmDisk } fro
 import {
 	createWindowsBootSplash,
 	detectWindowsBootSplashKind,
-	isCanvasShowingGraphicalDesktop,
 	type WindowsBootSplashController,
 } from './osBootSplash';
 
@@ -1057,12 +1056,14 @@ export function launchVmRuntime(
 				? createWindowsBootSplash(osSplashKind)
 				: null;
 			let osSplashRevealTimer = 0;
+			let osSplashGraphicalSinceMs = 0;
 
 			const stopOsSplashRevealTimer = (): void => {
 				if (osSplashRevealTimer) {
 					window.clearInterval(osSplashRevealTimer);
 					osSplashRevealTimer = 0;
 				}
+				osSplashGraphicalSinceMs = 0;
 			};
 
 			const checkOsSplashReveal = (): void => {
@@ -1071,19 +1072,29 @@ export function launchVmRuntime(
 					return;
 				}
 				const native = session.getNativeDisplaySize();
-				if (native.isGraphical && isCanvasShowingGraphicalDesktop(canvasScreen, false)) {
-					stopOsSplashRevealTimer();
-					osBootSplash.fadeOutAndHide();
-					if (!scaledMode && autoResizeGuest) adjustWindowSize(true);
-					applyDisplayScale();
-					focusVmDisplay();
+				if (native.isGraphical && native.width >= 640 && native.height >= 400) {
+					const now = performance.now();
+					if (osSplashGraphicalSinceMs === 0) {
+						osSplashGraphicalSinceMs = now;
+					}
+					// Wait 450ms after entering graphical mode so mode-switch clear frames settle,
+					// without ever calling getContext('2d')/getImageData() on the GPU-worker canvas.
+					if (now - osSplashGraphicalSinceMs >= 450) {
+						stopOsSplashRevealTimer();
+						osBootSplash.fadeOutAndHide();
+						if (!scaledMode && autoResizeGuest) adjustWindowSize(true);
+						applyDisplayScale();
+						focusVmDisplay();
+					}
+				} else {
+					osSplashGraphicalSinceMs = 0;
 				}
 			};
 
 			const startOsSplashRevealTimer = (): void => {
 				stopOsSplashRevealTimer();
 				if (!osBootSplash) return;
-				osSplashRevealTimer = window.setInterval(checkOsSplashReveal, 140);
+				osSplashRevealTimer = window.setInterval(checkOsSplashReveal, 180);
 			};
 			restoreOverlay.style.overflow = 'hidden';
 
@@ -4372,8 +4383,10 @@ export function launchVmRuntime(
 							updateWindowTitle();
 							syncPauseOverlay();
 							syncLeds();
-							if (!scaledMode && autoResizeGuest) adjustWindowSize(true);
-							applyDisplayScale();
+							if (!osBootSplash?.isVisible()) {
+								if (!scaledMode && autoResizeGuest) adjustWindowSize(true);
+								applyDisplayScale();
+							}
 							focusVmDisplay();
 							registerRunningVmDisk(vm, { session });
 						},
@@ -4422,6 +4435,8 @@ export function launchVmRuntime(
 						onScreenSize: () => {
 							if (closed) return;
 							checkOsSplashReveal();
+							// Never resize the host window while the boot splash overlay is covering mode transitions.
+							if (osBootSplash?.isVisible()) return;
 							if (!scaledMode && autoResizeGuest) adjustWindowSize(true);
 							applyDisplayScale();
 						},

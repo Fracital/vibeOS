@@ -674,3 +674,31 @@ test('I/O APIC edge-triggered and level-triggered GSI routing to Local APIC with
 	assert.equal(restoredLegacy.irqLineState, 0);
 	assert.equal(restoredLegacy.remoteIrr, 0);
 });
+
+test('LocalApic respects getCr8 callback and CR8/TPR conversion helpers', () => {
+	let cr8 = 0;
+	const lapic = new LocalApic(0);
+	lapic.getCr8 = () => cr8;
+	lapic.write32(0x0F0, 0x1FF); // Software enable APIC
+
+	lapic.raiseVector(0x20, false); // priority class 2
+	lapic.raiseVector(0x31, false); // priority class 3
+	assert.equal(lapic.getPendingVector(), 0x31);
+
+	// Raising CR8 to 2 (DISPATCH_LEVEL) masks vector 0x20 but allows 0x31
+	cr8 = 2;
+	assert.equal(lapic.getPendingVector(), 0x31);
+	assert.equal(lapic.read32(0x0A0), 0x20); // PPR reflects CR8=2
+
+	// Raising CR8 to 3 masks both 0x31 and 0x20
+	cr8 = 3;
+	assert.equal(lapic.getPendingVector(), -1);
+	assert.equal(lapic.read32(0x0A0), 0x30);
+
+	// Direct CR8 <-> TPR helpers
+	cr8 = 0;
+	lapic.setTprFromCr8(2);
+	assert.equal(lapic.tpr, 0x20);
+	assert.equal(lapic.getCr8FromTpr(), 2);
+	assert.equal(lapic.getPendingVector(), 0x31);
+});

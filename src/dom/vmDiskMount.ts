@@ -5,9 +5,10 @@
 // Z:\ = vibeOS root (/), and stages non-EXE files to native vibeOS apps.
 
 import type { DesktopAPI } from './types';
-import type { VmConfig, VmOsFamily, VmStorageSlot } from './vibebox/model';
+import { vibeBoxStore, type VmConfig, type VmOsFamily, type VmStorageSlot } from './vibebox/model';
 import type { VmSession } from './vibebox/session';
 import type { BlockDevice, DiskFilesystem, DiskStatfs } from '../storage/fs/blockDevice';
+import type { CatalogExtentBlockDevice } from '../dos/catalogExtentBlockDevice';
 import type { DwmStyleProfile } from '../nt/x86hle/dwmCompositor';
 import type { Win32WindowsTheme } from '../nt/x86hle/htmlRenderer';
 import type { NtFsLike, NtFsStat } from '../nt/types';
@@ -294,7 +295,15 @@ const WIN7_PIXEL_BODY =
 	'<rect x="8" y="8" width="4" height="4" fill="#ffb900"/>' +
 	'<rect x="5" y="2" width="6" height="1" fill="#8ad4ff"/>';
 
-// Windows 8 / 10 pixelated cyan 4-pane window.
+// Windows 8.1 pixelated Metro cyan angled 4-pane window.
+const WIN81_PIXEL_BODY =
+	'<rect x="2" y="4" width="5" height="3" fill="#00bcf2"/>' +
+	'<rect x="8" y="2" width="6" height="5" fill="#00bcf2"/>' +
+	'<rect x="2" y="8" width="5" height="4" fill="#00a4ef"/>' +
+	'<rect x="8" y="8" width="6" height="6" fill="#00a4ef"/>' +
+	'<rect x="8" y="2" width="6" height="1" fill="#6ce0ff"/>';
+
+// Windows 10 pixelated cyan 4-pane window.
 const WIN10_PIXEL_BODY =
 	'<rect x="2" y="3" width="5" height="4" fill="#00adef"/>' +
 	'<rect x="8" y="2" width="6" height="5" fill="#00adef"/>' +
@@ -307,6 +316,19 @@ const WIN11_PIXEL_BODY =
 	'<rect x="9" y="2" width="5" height="5" fill="#1a8ee8"/>' +
 	'<rect x="2" y="9" width="5" height="5" fill="#1a8ee8"/>' +
 	'<rect x="9" y="9" width="5" height="5" fill="#3aa6f5"/>';
+
+// ReactOS pixelated blue atom nucleus sprite.
+const REACTOS_PIXEL_BODY =
+	'<rect x="4" y="1" width="8" height="14" fill="#0e4a80"/>' +
+	'<rect x="2" y="3" width="12" height="10" fill="#0e4a80"/>' +
+	'<rect x="1" y="5" width="14" height="6" fill="#0e4a80"/>' +
+	'<rect x="3" y="7" width="10" height="2" fill="#5cd6ff"/>' +
+	'<rect x="5" y="4" width="2" height="2" fill="#5cd6ff"/>' +
+	'<rect x="9" y="4" width="2" height="2" fill="#5cd6ff"/>' +
+	'<rect x="5" y="10" width="2" height="2" fill="#5cd6ff"/>' +
+	'<rect x="9" y="10" width="2" height="2" fill="#5cd6ff"/>' +
+	'<rect x="7" y="6" width="2" height="4" fill="#ffffff"/>' +
+	'<rect x="6" y="7" width="4" height="2" fill="#ffffff"/>';
 
 // MS-DOS / FreeDOS pixelated retro terminal prompt.
 const DOS_PIXEL_BODY =
@@ -351,13 +373,24 @@ export function getVmOsIconDataUri(
 ): string {
 	const hay = `${vmId} ${osLabel} ${osFamily}`.toLowerCase();
 	let body: string;
-	if (/win11|windows\s*11|tiny11/.test(hay)) body = WIN11_PIXEL_BODY;
-	else if (/win101|windows\s*1\.0|win31|win30|win203|win2\b|windows\s*3|windows\s*2|windows\s*1(?!\d)/.test(hay))
+	if (osFamily === 'reactos' || /reactos/.test(hay)) body = REACTOS_PIXEL_BODY;
+	else if (osFamily === 'win11' || /win11|windows\s*11|tiny11/.test(hay)) body = WIN11_PIXEL_BODY;
+	else if (
+		/win101|windows\s*1\.0|win203|win20\b|win2\b|windows\s*2(?!\d)|win31|win30|windows\s*3(?!\d)|winnt31|winnt351?|nt\s*3(?:\.[15])?|windows\s*1(?!\d)/.test(
+			hay,
+		)
+	)
 		body = WIN3X_PIXEL_BODY;
-	else if (/win10(?!\d)|windows\s*10(?!\d)|tiny10|win8|windows\s*8/.test(hay)) body = WIN10_PIXEL_BODY;
-	else if (/win7|windows\s*7|vista/.test(hay)) body = WIN7_PIXEL_BODY;
+	else if (osFamily === 'win81' || /win81|tiny81|win8\b|windows\s*8/.test(hay)) body = WIN81_PIXEL_BODY;
+	else if (osFamily === 'win10' || /win10(?!\d)|windows\s*10(?!\d)|tiny10/.test(hay)) body = WIN10_PIXEL_BODY;
+	else if (osFamily === 'win7' || /win7|tiny7|windows\s*7|vista/.test(hay)) body = WIN7_PIXEL_BODY;
 	else if (/winxp|windows\s*xp|sandboxp/.test(hay)) body = WINXP_PIXEL_BODY;
-	else if (/win95|windows\s*95|win98|windows\s*98|winme|windows\s*me|win2k|windows\s*2000|winnt4|nt\s*4/.test(hay))
+	else if (
+		osFamily === 'win95' ||
+		osFamily === 'win98' ||
+		osFamily === 'win2k' ||
+		/win95|windows\s*95|win98|windows\s*98|winme|windows\s*me|win2k|windows\s*2000|winnt4|nt\s*4/.test(hay)
+	)
 		body = WIN9X_PIXEL_BODY;
 	else if (/windows/.test(hay)) body = WIN9X_PIXEL_BODY;
 	else if (/linux|ubuntu|debian|arch|alpine|fedora|dsl|buildroot|kolibri/.test(hay)) body = LINUX_PIXEL_BODY;
@@ -370,16 +403,21 @@ export function inferVmDwmStyle(
 	vm: Pick<VmConfig, 'id' | 'name' | 'osFamily' | 'osLabel'>,
 ): DwmStyleProfile {
 	const hay = `${vm.id} ${vm.name} ${vm.osLabel} ${vm.osFamily}`.toLowerCase();
-	if (/win11|windows\s*11|tiny11/.test(hay)) return 'mica-11';
-	if (/win101|windows\s*1\.0|win31|win30|win203|win2\b|windows\s*3|windows\s*2|windows\s*1(?!\d)/.test(hay))
+	if (vm.osFamily === 'reactos' || /reactos/.test(hay)) return 'classic2k';
+	if (vm.osFamily === 'win11' || /win11|windows\s*11|tiny11/.test(hay)) return 'mica-11';
+	if (
+		/win101|windows\s*1\.0|win203|win20\b|win2\b|windows\s*2(?!\d)|win31|win30|windows\s*3(?!\d)|winnt31|winnt351?|nt\s*3(?:\.[15])?|windows\s*1(?!\d)/.test(
+			hay,
+		)
+	)
 		return 'classic95';
-	if (/win10(?!\d)|windows\s*10(?!\d)|tiny10/.test(hay)) return 'fluent-10';
-	if (/win8|windows\s*8/.test(hay)) return 'metro-81';
-	if (/win7|windows\s*7|vista/.test(hay)) return 'aero-glass';
+	if (vm.osFamily === 'win81' || /win81|tiny81|win8\b|windows\s*8/.test(hay)) return 'metro-81';
+	if (vm.osFamily === 'win10' || /win10(?!\d)|windows\s*10(?!\d)|tiny10/.test(hay)) return 'fluent-10';
+	if (vm.osFamily === 'win7' || /win7|tiny7|windows\s*7|vista/.test(hay)) return 'aero-glass';
 	if (/winxp|windows\s*xp|sandboxp/.test(hay)) return 'luna-blue';
 	if (/win2k|windows\s*2000|winnt4|nt\s*4/.test(hay)) return 'classic2k';
 	if (/win98|windows\s*98|winme|windows\s*me/.test(hay)) return 'classic98';
-	if (/win95|windows\s*95|win31|windows\s*3|dos/.test(hay)) return 'classic95';
+	if (/win95|windows\s*95|win31|windows\s*3(?!\d)|dos/.test(hay)) return 'classic95';
 	if (vm.osFamily === 'win2k') return 'classic2k';
 	if (vm.osFamily === 'win98') return 'classic98';
 	if (vm.osFamily === 'win95' || vm.osFamily === 'win31' || vm.osFamily === 'dos') return 'classic95';
@@ -471,6 +509,119 @@ function buildPartUrl(
 	}
 	const prefix = baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`;
 	return `${prefix}${start}-${end}.img`;
+}
+
+export function isVextUrl(url: string | undefined): boolean {
+	if (!url) return false;
+	const clean = url.split(/[?#]/, 1)[0].toLowerCase();
+	return clean.endsWith('.vext.br') || clean.endsWith('.vext');
+}
+
+function resolveExtentPackUrl(packUrl: string, extentUrl: string): string {
+	if (/^https?:\/\//i.test(packUrl)) return packUrl;
+	try {
+		return new URL(packUrl, extentUrl).href;
+	} catch {
+		return packUrl;
+	}
+}
+
+export class ExtentSlotBlockDevice implements BlockDevice {
+	size: number;
+	sectorSize = 512;
+	private readonly slot: VmStorageSlot;
+	private readonly fetcher?: (url: string) => Promise<Uint8Array>;
+	private vextDevice: CatalogExtentBlockDevice | null = null;
+	private initPromise: Promise<CatalogExtentBlockDevice> | null = null;
+	private readonly packInFlight = new Map<number, Promise<void>>();
+
+	constructor(
+		slot: VmStorageSlot,
+		options?: { fetcher?: (url: string) => Promise<Uint8Array> },
+	) {
+		this.slot = slot;
+		this.fetcher = options?.fetcher;
+		this.size = slot.size && slot.size > 0 ? slot.size : 0;
+	}
+
+	private async fetchBytes(url: string): Promise<Uint8Array> {
+		if (this.fetcher) {
+			return this.fetcher(url);
+		}
+		const response = needsStompRelay(url)
+			? await (await import('./browser')).stompFetch(url)
+			: await fetch(url);
+		if (!response.ok) {
+			throw new Error(`HTTP ${response.status} fetching catalog extent data (${url})`);
+		}
+		return new Uint8Array(await response.arrayBuffer());
+	}
+
+	private async ensureDevice(): Promise<CatalogExtentBlockDevice> {
+		if (this.vextDevice) return this.vextDevice;
+		if (this.initPromise) return this.initPromise;
+		const url = this.slot.url;
+		if (!url) {
+			throw new Error(`VM extent slot "${this.slot.label}" has no URL`);
+		}
+		this.initPromise = (async () => {
+			const [{ CatalogExtentBlockDevice: VextDev }, raw] = await Promise.all([
+				import('../dos/catalogExtentBlockDevice'),
+				this.fetchBytes(url),
+			]);
+			const dev = VextDev.fromExtentMapBytes(raw, { readOnly: true });
+			this.vextDevice = dev;
+			this.sectorSize = dev.sectorSize;
+			this.size = dev.sizeBytes;
+			return dev;
+		})().catch((err) => {
+			this.initPromise = null;
+			throw err;
+		});
+		return this.initPromise;
+	}
+
+	private async loadPack(dev: CatalogExtentBlockDevice, packId: number): Promise<void> {
+		if (dev.isPackLoaded(packId)) return;
+		const pending = this.packInFlight.get(packId);
+		if (pending) return pending;
+		const packUrl = resolveExtentPackUrl(dev.packUrls[packId], this.slot.url ?? '');
+		const task = (async () => {
+			const bytes = await this.fetchBytes(packUrl);
+			const cleanUrl = packUrl.split(/[?#]/, 1)[0].toLowerCase();
+			dev.setPackData(packId, bytes, cleanUrl.endsWith('.br'));
+		})().finally(() => {
+			this.packInFlight.delete(packId);
+		});
+		this.packInFlight.set(packId, task);
+		return task;
+	}
+
+	async read(offset: number, length: number): Promise<Uint8Array> {
+		if (offset < 0 || length < 0) throw new RangeError('negative read offset or length');
+		if (length === 0) return new Uint8Array(0);
+		const dev = await this.ensureDevice();
+		if (offset >= dev.sizeBytes) return new Uint8Array(0);
+
+		const clampedLen = Math.min(length, dev.sizeBytes - offset);
+		const secSize = dev.sectorSize;
+		const startLba = Math.floor(offset / secSize);
+		const endLba = Math.ceil((offset + clampedLen) / secSize);
+		const sectorCount = endLba - startLba;
+
+		const missing = dev.collectMissingPackIdsForRange(startLba, sectorCount);
+		if (missing.length > 0) {
+			await Promise.all(missing.map((packId) => this.loadPack(dev, packId)));
+		}
+
+		const sectorBuf = new Uint8Array(sectorCount * secSize);
+		dev.readSectorsInto(startLba, sectorCount, sectorBuf, 0);
+		const relStart = offset - startLba * secSize;
+		if (relStart === 0 && clampedLen === sectorBuf.byteLength) {
+			return sectorBuf;
+		}
+		return sectorBuf.subarray(relStart, relStart + clampedLen);
+	}
 }
 
 class RemoteSlotBlockDevice implements BlockDevice {
@@ -828,6 +979,9 @@ async function createBlockDeviceForSlot(slot: VmStorageSlot): Promise<BlockDevic
 	}
 
 	if (slot.source === 'remote' && slot.url) {
+		if (isVextUrl(slot.url)) {
+			return new ExtentSlotBlockDevice(slot);
+		}
 		return new RemoteSlotBlockDevice(slot);
 	}
 
@@ -1310,7 +1464,12 @@ export function registerRunningVmDisk(
 				osFamily: vm.osFamily,
 				osLabel: vm.osLabel,
 				engine: session?.engine ?? vm.engine ?? 'vibedos',
-				bridgeMode: usingLiveBridge || hasLiveBridge ? 'Live VM Kernel Bridge' : 'Disk Image Bridge',
+				bridgeMode:
+					usingLiveBridge || hasLiveBridge
+						? 'Live VM Kernel Bridge'
+						: slot?.url && isVextUrl(slot.url)
+							? 'Lazy Extent Catalog Bridge'
+							: 'Disk Image Bridge',
 				fsType: mount.fsType ?? 'Auto',
 			};
 		},
@@ -1391,6 +1550,45 @@ export function registerRunningVmDisk(
 	gvfsManager.mount(gvfsBackend, { friendlyPath: mountPath });
 	notifyListeners();
 	return mount;
+}
+
+const WINDOWS_OS_FAMILIES: ReadonlySet<VmOsFamily> = new Set([
+	'win31',
+	'win95',
+	'win98',
+	'win2k',
+	'win7',
+	'win81',
+	'win10',
+	'win11',
+	'reactos',
+]);
+
+// Mounts a stopped VM preset lazily under /mnt/vm/<vm.id>. No disk image or
+// extent map is fetched until a caller lists a directory or reads a file.
+// If the VM is already mounted with an active live session bridge, keep it.
+export function registerPresetVmDisk(
+	vm: VmConfig,
+	options: RegisterRunningVmDiskOptions = {},
+): MountedVmDisk {
+	const existing = mountedDisks.get(vm.id);
+	if (existing?.liveBridge && !options.session && !options.fs && !options.blockDevice) {
+		return existing;
+	}
+	return registerRunningVmDisk(vm, options);
+}
+
+// Mounts all Windows and ReactOS presets lazily under /mnt/vm/<vmId>/ so their
+// filesystems are browsable over extent catalogs without fetching .img files.
+export function registerAllWindowsVmDisks(vms?: readonly VmConfig[]): MountedVmDisk[] {
+	const candidates = vms ?? vibeBoxStore.getVms();
+	const mounted: MountedVmDisk[] = [];
+	for (const vm of candidates) {
+		if (vm.group !== 'Windows' && !WINDOWS_OS_FAMILIES.has(vm.osFamily)) continue;
+		if (!selectPrimaryVmSlot(vm)) continue;
+		mounted.push(registerPresetVmDisk(vm));
+	}
+	return mounted;
 }
 
 export function unregisterRunningVmDisk(vmId: string): boolean {

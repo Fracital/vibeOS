@@ -672,3 +672,15 @@ test('FSGSBASE, RDRAND/RDSEED, SYSENTER/SYSEXIT, SMEP/SMAP, INVPCID, and ENDBR',
 	assert.equal(endbr32(), undefined);
 	assert.equal(endbr64(), undefined);
 });
+
+test('CpuIdController gates X2APIC and TSC_DEADLINE behind explicit config flags', () => {
+	const defaultCpuid = new CpuIdController();
+	const defLeaf1 = defaultCpuid.query(0x01);
+	assert.equal(defLeaf1.ecx & (1 << 21), 0); // X2APIC off by default
+	assert.equal(defLeaf1.ecx & (1 << 24), 0); // TSC_DEADLINE off by default
+
+	const optInCpuid = new CpuIdController({ x2apic: true, tscDeadline: true });
+	const optLeaf1 = optInCpuid.query(0x01);
+	assert.notEqual(optLeaf1.ecx & (1 << 21), 0);
+	assert.notEqual(optLeaf1.ecx & (1 << 24), 0);
+});

@@ -65,7 +65,11 @@ test('AHCI HBA registers, port signature, and HBA reset', () => {
 	assert.equal(AHCI_VENDOR_ID, 0x8086);
 	assert.equal(AHCI_DEVICE_ID, 0x2922);
 
-	// PI bit 0 set, port 0 reports ATA signature and present+active SSTS
+	// PI bit 0 set, CAP clears unimplemented SNCQ and sets SAM+PMD, port 0 reports ATA signature
+	const cap = memory.read32(base + 0x00);
+	assert.equal((cap >>> 30) & 1, 0); // SNCQ disabled
+	assert.equal((cap >>> 18) & 1, 1); // SAM enabled
+	assert.equal((cap >>> 15) & 1, 1); // PMD enabled
 	assert.equal(memory.read32(base + 0x0c) & 1, 1);
 	assert.equal(memory.read32(base + 0x124), 0x00000101);
 	assert.equal(memory.read32(base + 0x128) & 0x0f, 3);
