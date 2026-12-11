@@ -1263,6 +1263,13 @@ export class VibeDosDedicatedWorker {
 				return;
 			}
 
+			if (msg.bootDrive === 0x80 && !(msg.stateBytes && msg.stateBytes.byteLength >= 4)) {
+				try {
+					machine.applyColdBootDiskPatches();
+				} catch {
+					// a disk that does not parse boots unpatched
+				}
+			}
 			const ok = machine.bootDiskImage(bootSource, msg.bootDrive);
 			if (!ok) {
 				this.post({
@@ -1410,6 +1417,20 @@ export class VibeDosDedicatedWorker {
 			}
 			this.lastMouseX = tx;
 			this.lastMouseY = ty;
+			this.maybeReportMouseStatus();
+			return;
+		}
+
+		// Windows 95's VMMouse driver lands absolute packets 1 or 2 pixels off; with its kernel cursor
+		// known, the sync's pre-offset nudge (sent as a VMMouse relative packet) is exact.
+		if (
+			machine.vmmouse.isAbsoluteActive() &&
+			this.guestMouseSync.isActive() &&
+			this.guestMouseSync.apply(machine, tx, ty, mask)
+		) {
+			this.lastMouseX = tx;
+			this.lastMouseY = ty;
+			this.lastMouseButtons = mask;
 			this.maybeReportMouseStatus();
 			return;
 		}

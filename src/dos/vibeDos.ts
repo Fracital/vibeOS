@@ -36,6 +36,7 @@ import { Cpu16, FLAG_IF } from './cpu16';
 import { DualDmaController } from './dma';
 import { DosExtenders } from './dosExtenders';
 import { DosKernel, MemoryDosFs, parseMzHeader, parseNeHeader, type DosFsLike } from './dosKernel';
+import { patchWin9xHighMemory, type Win9xPatchResult } from './fatPatch';
 import { HPET_BASE, HPET_SIZE, HpetDevice } from './hpet';
 import { HyperVEnlightenments } from './hyperv';
 import {
@@ -379,6 +380,7 @@ export class VibeDosMachine {
 		}
 		this.bios = new PcBios(this.memory, this.vga);
 		this.bios.installMpTable(this.cpuCount);
+		this.bios.installPirTable(this.pci.buildIrqRouting());
 		this.bios.installAcpiTables(this.cpuCount);
 		// Bind full AcpiPmDevice over PM1a_EVT/CNT/PM_TMR, SMI_CMD (0xB2), and RESET_REG (0xCF9).
 		this.memory.unregisterIoPortRange(ACPI_PM1A_EVT_BLK, ACPI_PM_TMR_BLK + ACPI_PM_TMR_LEN - 1);
@@ -603,6 +605,20 @@ export class VibeDosMachine {
 			ap.halted = true;
 			ap.terminated = true;
 		}
+	}
+
+	// Guest configuration edits a cold boot needs at this machine's RAM size (Windows 9x
+	// SYSTEM.INI above 512 MiB). Call after the hard disk is attached and before the guest runs;
+	// a restored snapshot carries its own running configuration. Null when drive 80h is absent
+	// or not writable.
+	applyColdBootDiskPatches(): Win9xPatchResult | null {
+		const dev = this.bios.getDisk(0x80)?.blockDevice;
+		if (!dev || dev.readOnly || typeof dev.writeSectors !== 'function') return null;
+		const writeSectors = dev.writeSectors.bind(dev);
+		return patchWin9xHighMemory(
+			{ readSectors: (lba, count) => dev.readSectors(lba, count), writeSectors },
+			this.memory.memoryMb,
+		);
 	}
 
 	runProgram(path: string, args = ''): { ok: boolean; errorCode: number; pspSeg: number } {

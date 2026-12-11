@@ -879,6 +879,10 @@ function generateOsSnapshot(osKey, opts) {
 	if (!booted) {
 		throw new Error(`Failed to boot ${osKey} disk image`);
 	}
+	if (!opts.resume) {
+		const patched = vm.applyColdBootDiskPatches();
+		if (patched?.applied) console.log(`  [${osKey}] ${patched.path}: ${patched.reason}`);
+	}
 	if (opts.resume) {
 		const resumeBuf = readFileSync(opts.resume);
 		const rawSnap = opts.resume.endsWith('.br')
