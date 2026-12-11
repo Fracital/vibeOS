@@ -122,6 +122,65 @@ vibeBox inside vibeBox, to any depth, through three mechanisms:
 3. Hardware virtualization emulation: VMX/SVM (and EPT/NPT) emulated in the vibeDOS CPU so unmodified
    nested hypervisors (Hyper-V, KVM, VirtualBox) run. Most expensive; last.
 
+## vibeBox Native: the native vibeDOS application
+
+vibeBox Native is a standalone desktop application (Linux first, Windows and macOS later) that runs
+vibeDOS at near-native speed with a GUI, using the KrunkNative HTML engine for the UI and V8 for the
+JavaScript desktop code.
+
+### Why not just Node
+
+Node runs vibeDOS at about 5-10 MIPS on the interpreter. The wasm JIT (dosWasmJit.ts, x64WasmJit.ts)
+brings it to 10-12 MIPS by compiling hot blocks to WebAssembly, but V8 then JIT-compiles that
+WebAssembly, adding two compilation layers. A native Rust CPU with a Cranelift JIT backend compiles
+x86 blocks directly to host machine code in one step, with no WASM intermediate. Expected throughput:
+50-200 MIPS on the Ryzen 9 7950X, depending on the workload and how much is JIT-compiled versus
+interpreted. That is 10-20x faster than Node and closes the gap with real hardware speed.
+
+### Architecture
+
+```
+vibeBox Native (one binary)
+  |
+  +-- vibe-cpu (Rust): x86 interpreter + Cranelift JIT, runs the guest
+  |     directly on the host CPU as native code, no WASM layer
+  +-- vibe-dev (Rust): device models (VGA/SVGA, IDE/AHCI, PIC, PIT, APIC,
+  |     PS/2, USB, NE2000, SB16, DMA, PCI), ported from src/dos/*.ts
+  +-- vibe-html (C/Rust): KrunkNative HTML engine for the vibeBox UI
+  |     (VM manager, settings, boot splash, status bar)
+  +-- V8 (via rusty_v8): runs the vibeOS desktop JS (src/dom/) when a
+  |     Windows HLE session is opened inside a VM
+  +-- GTK4 (via gtk4-rs): native windows on Wayland/X11
+  +-- PipeWire: audio
+  +-- Wisp: guest networking
+```
+
+The 79,435 lines of vibeDOS TypeScript (src/dos/) become about 50,000 lines of Rust across vibe-cpu
+and vibe-dev. The port follows the same differential testing rule as everything else: each device and
+each instruction runs against the TypeScript version on the same inputs until it matches, then the
+TypeScript one is retired behind a flag.
+
+### Native JIT: x86 to host assembly
+
+The Cranelift JIT backend in vibe-jit compiles x86 basic blocks to native x86_64 host code:
+- One compilation step: x86 guest -> Cranelift IR -> host x86_64 (no WASM intermediate)
+- Register allocation: guest EAX-EDI and XMM0-XMM15 map to host registers across a block
+- Lazy flags: only compute CF/PF/AF/ZF/SF/OF when a Jcc/SETcc/CMOVcc/ADC/SBB/PUSHF reads them
+- Block linking: compiled blocks jump directly to each other with no dispatch overhead
+- Thread-per-vCPU: each AP runs on its own OS thread with shared guest memory
+- Later: direct execution of 32/64-bit guest user code on the host CPU (like Wine), with signal
+  handlers for privileged instructions, keeping the JIT for 16-bit code and non-x86 hosts
+
+### CLI
+
+```
+vibebox run winxp.vds.br                  # resume a snapshot in a window
+vibebox run --headless --screenshot out.png winxp.vds.br   # headless capture
+vibebox run --os msdos --disk a.img       # cold boot from an image
+vibebox list                              # list available VMs
+vibebox snapshot save winxp running.vds   # save state
+```
+
 ## Phases
 
 | Phase | Work | Gate |
