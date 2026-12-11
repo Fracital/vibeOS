@@ -98,7 +98,7 @@ export const TINY_WINDOWS_PRESETS: readonly TinyPresetSeed[] = [
 		description:
 			'Tiny 10 x86 (Windows 10 Enterprise LTSC 2019) clean 96-DPI 1024x768 desktop image with pagefile and hibernation disabled, streamed over HTTP Range requests.',
 		engine: 'vibedos',
-		cpuCount: 4,
+		cpuCount: 1,
 		memoryMb: 1536,
 		vgaMemoryMb: 32,
 		graphicsController: 'VBoxSVGA',
@@ -106,6 +106,7 @@ export const TINY_WINDOWS_PRESETS: readonly TinyPresetSeed[] = [
 		acpi: true,
 		bootOrder: ['hda', 'cdrom', 'fda'],
 		previewUrl: '/vibedos-previews/vibedos-tiny10.png',
+		stateImageUrl: `${EDGE_VIBEDOS_BASE}/states/tiny10.vds.br`,
 		storage: {
 			hda: {
 				kind: 'hda',
