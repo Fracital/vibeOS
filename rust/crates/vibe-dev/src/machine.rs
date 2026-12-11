@@ -25,6 +25,7 @@ use crate::bios::Bios;
 use crate::disk::Disk;
 use crate::memory::Chipset;
 use crate::pci::PciBus;
+use crate::ram::{Ram, RamBacking};
 use crate::snapshot::{self, flag, num};
 use crate::svga::Svga;
 use crate::vga::Vga;
@@ -35,7 +36,7 @@ const PIT_HZ: f64 = 1_193_182.0;
 
 /// Everything on the far side of the CPU: memory map, devices, disks.
 pub struct Hw {
-	pub ram: Vec<u8>,
+	pub ram: Ram,
 	pub chip: Chipset,
 	pub vga: Vga,
 	pub svga: Svga,
@@ -331,6 +332,16 @@ pub struct Machine {
 	pub total_instructions: u64,
 	/// Instructions left to trace to stderr (VIBEBOX_TRACE=N).
 	pub trace: u64,
+	/// Log every delivered IRQ to stderr (VIBEBOX_TRACE_IRQ set).
+	pub trace_irq: bool,
+	/// Compiled-code runner used by every run loop (see run_slice_with), e.g. vibe-jit.
+	pub executor: Option<Box<dyn BlockExecutor>>,
+}
+
+/// A runner for compiled guest blocks, installed with `Machine::executor`. `execute` has the
+/// contract of the `block` closure of run_slice_with.
+pub trait BlockExecutor: Send {
+	fn execute(&mut self, cpu: &mut Cpu, board: &mut Board) -> Option<u64>;
 }
 
 fn seg_attr(c: &Value) -> u16 {
@@ -421,18 +432,34 @@ fn import_cpu(cpu: &mut Cpu, c: &Value) {
 impl Machine {
 	/// Restores a VDS1 snapshot (already brotli-decoded).
 	pub fn restore(vds: &[u8], cfg: MachineConfig) -> Result<Machine, String> {
+		Self::restore_inner(vds, None, cfg)
+	}
+
+	/// Restores a VDS1 snapshot whose guest RAM is already laid out flat (vibebox's cached
+	/// `.ram` image, ramSize bytes floored at 0x110000, page idx at idx * 4096). The RAM
+	/// pages in `vds` are skipped, so restore cost no longer grows with guest memory.
+	pub fn restore_with_ram(vds: &[u8], ram: RamBacking, cfg: MachineConfig) -> Result<Machine, String> {
+		Self::restore_inner(vds, Some(ram), cfg)
+	}
+
+	fn restore_inner(vds: &[u8], backing: Option<RamBacking>, cfg: MachineConfig) -> Result<Machine, String> {
 		let snap = snapshot::parse(vds)?;
 		let meta = &snap.meta;
 		let ram_size = (num(&meta["memory"], "ramSize") as usize).max(0x11_0000);
-		// vec![0; n] is calloc: untouched pages stay unmapped, so restore cost is the pages copied
-		let mut ram = vec![0u8; ram_size];
-		for (idx, data) in &snap.ram {
-			let off = *idx as usize * snapshot::PAGE;
-			if off + snapshot::PAGE > ram.len() {
-				return Err(format!("RAM page {} out of bounds", idx));
+		let ram = match backing {
+			Some(b) => Ram::open(b, ram_size)?,
+			None => {
+				let mut ram = Ram::zeroed(ram_size);
+				for (idx, data) in &snap.ram {
+					let off = *idx as usize * snapshot::PAGE;
+					if off + snapshot::PAGE > ram.len() {
+						return Err(format!("RAM page {} out of bounds", idx));
+					}
+					ram[off..off + snapshot::PAGE].copy_from_slice(data);
+				}
+				ram
 			}
-			ram[off..off + snapshot::PAGE].copy_from_slice(data);
-		}
+		};
 		let max_vram_page = snap.vram.iter().map(|p| p.0 as usize + 1).max().unwrap_or(0) * snapshot::PAGE;
 		let vram_size = max_vram_page.max(16 << 20).next_power_of_two();
 		let mut svga = Svga::new(vram_size);
@@ -487,7 +514,7 @@ impl Machine {
 		let idle = cpu.sys.halted && cpu.rflags & 0x200 != 0 && aps_idle;
 		hw.chip.repair_after_restore(idle);
 		let now = Instant::now();
-		Ok(Machine { cpu, board: Board { hw, bios }, unimplemented: Vec::new(), pit_time: now, pit_frac: 0.0, start: now, total_instructions: 0, trace: std::env::var("VIBEBOX_TRACE").ok().and_then(|s| s.parse().ok()).unwrap_or(0) })
+		Ok(Machine { cpu, board: Board { hw, bios }, unimplemented: Vec::new(), pit_time: now, pit_frac: 0.0, start: now, total_instructions: 0, trace: std::env::var("VIBEBOX_TRACE").ok().and_then(|s| s.parse().ok()).unwrap_or(0), trace_irq: std::env::var_os("VIBEBOX_TRACE_IRQ").is_some(), executor: None })
 	}
 
 	/// Advances the PIT (and the RTC and TSC with it) to host time `now`.
@@ -531,7 +558,7 @@ impl Machine {
 			return false;
 		}
 		if let Some(v) = self.board.hw.chip.ack_irq() {
-			if std::env::var_os("VIBEBOX_TRACE_IRQ").is_some() {
+			if self.trace_irq {
 				eprintln!("irq vec {:02X} at {:04X}:{:04X} sp {:04X}:{:04X} isr {:02X}/{:02X} icount {}", v, self.cpu.seg[CS].selector, self.cpu.rip, self.cpu.seg[SS].selector, self.cpu.gpr[4] as u16, self.board.hw.chip.pic[0].isr, self.board.hw.chip.pic[1].isr, self.total_instructions);
 			}
 			self.cpu.interrupt(&mut self.board, v);
@@ -540,8 +567,27 @@ impl Machine {
 		false
 	}
 
-	/// Runs up to `n` instructions (or until the CPU halts with nothing to wake it).
+	/// Runs up to `n` instructions (or until the CPU halts with nothing to wake it), through
+	/// the installed block executor when there is one.
 	fn run_slice(&mut self, n: u64) -> u64 {
+		match self.executor.take() {
+			Some(mut ex) => {
+				let done = self.run_slice_with(n, |cpu, board| ex.execute(cpu, board));
+				self.executor = Some(ex);
+				done
+			}
+			None => self.run_slice_with(n, |_, _| None),
+		}
+	}
+
+	/// The core run loop with a pluggable block runner: before each instruction boundary it
+	/// delivers pending IRQs and wakes HLT exactly as the interpreter path does, then calls
+	/// `block` with the CPU and the bus. `block` returns Some(instructions retired) after
+	/// running compiled code, or None to fall back to one interpreter step (cold code, a
+	/// fault to deliver, anything it does not handle). Faults raised inside compiled code
+	/// should leave RIP at the faulting instruction and return None, so the interpreter
+	/// re-executes it and delivers the exception through the IDT.
+	pub fn run_slice_with<F: FnMut(&mut Cpu, &mut Board) -> Option<u64>>(&mut self, n: u64, mut block: F) -> u64 {
 		let mut done = 0;
 		while done < n {
 			if self.cpu.sys.halted {
@@ -556,6 +602,15 @@ impl Machine {
 				let d = self.cpu.describe(&mut self.board);
 				let g = &self.cpu.gpr;
 				eprintln!("{} ax={:04X} bx={:04X} cx={:04X} dx={:04X} si={:04X} di={:04X} bp={:04X} sp={:04X} ds={:04X} es={:04X} ss={:04X} fl={:04X}", d, g[0] as u16, g[3] as u16, g[1] as u16, g[2] as u16, g[6] as u16, g[7] as u16, g[5] as u16, g[4] as u16, self.cpu.seg[DS].selector, self.cpu.seg[ES].selector, self.cpu.seg[SS].selector, self.cpu.rflags as u16);
+			}
+			if self.trace == 0 {
+				if let Some(k) = block(&mut self.cpu, &mut self.board) {
+					done += k.max(1);
+					if self.board.hw.reset_requested || self.cpu.sys.exit == Some(vibe_cpu::system::Exit::Reset) {
+						break;
+					}
+					continue;
+				}
 			}
 			if !self.cpu.run_step(&mut self.board) {
 				if let Some(u) = self.cpu.sys.unimplemented.take() {

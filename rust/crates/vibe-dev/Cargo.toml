@@ -13,6 +13,9 @@ vibe-cpu = { path = "../vibe-cpu" }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 base64 = "0.22"
 
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+memmap2 = "0.9"
+
 [dev-dependencies]
 brotli-decompressor = "5"
 png = "0.17"

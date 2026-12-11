@@ -20,6 +20,7 @@ pub mod machine;
 pub mod memory;
 pub mod ne2000;
 pub mod pci;
+pub mod ram;
 pub mod serial_mouse;
 pub mod snapshot;
 pub mod svga;
