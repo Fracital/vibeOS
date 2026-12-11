@@ -409,12 +409,17 @@ test('2. USB UHCI PCI enumeration, descriptor enumeration, and live interrupt-IN
 	assert.equal(ry, scaleToUsbTabletCoord(450, 600));
 	assert.equal(ram[intBuf + 5], 0);
 
-	// Corner extremes map to exact 0 and 32767
+	// every pixel, corners included, comes back exact through the Windows HID mapping
+	// (normalize to 0..65535, then floor(n * size / 65536))
+	const windowsPixel = (v, size) => Math.floor((Math.floor((v * 65535) / USB_TABLET_MAX_COORD) * size) / 65536);
+	for (const size of [600, 768, 800, 1024]) {
+		for (let p = 0; p < size; p++) assert.equal(windowsPixel(scaleToUsbTabletCoord(p, size), size), p, `${p} of ${size}`);
+	}
 	armInterruptTd();
 	vm.setMouseState(799, 599, 0x02);
 	assert.equal(ram[intBuf], 0x02);
-	assert.equal(ram[intBuf + 1] | (ram[intBuf + 2] << 8), USB_TABLET_MAX_COORD);
-	assert.equal(ram[intBuf + 3] | (ram[intBuf + 4] << 8), USB_TABLET_MAX_COORD);
+	assert.equal(windowsPixel(ram[intBuf + 1] | (ram[intBuf + 2] << 8), 800), 799);
+	assert.equal(windowsPixel(ram[intBuf + 3] | (ram[intBuf + 4] << 8), 600), 599);
 
 	// Verify VMMouse takes priority over USB Tablet when both are enabled
 	runVmportIn(vm, VMMOUSE_CMD_ABSPOINTER_COMMAND, VMMOUSE_SUBCMD_ENABLE);
@@ -480,5 +485,8 @@ test('3. Live snapshot compatibility: every available Windows .vds.br snapshot l
 		testedCount++;
 	}
 
-	assert.equal(testedCount, snapshots.length, 'all 7 Windows snapshots must be tested');
+	// win2k moved to the edge host (model.ts stateImageUrl), so only local snapshots count.
+	const local = snapshots.filter((name) => fs.existsSync(path.join(STATES_DIR, `${name}.vds.br`)));
+	assert.ok(local.length >= 6, `expected at least 6 local Windows snapshots, found ${local.length}`);
+	assert.equal(testedCount, local.length, 'every local Windows snapshot must be tested');
 });

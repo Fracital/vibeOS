@@ -420,11 +420,14 @@ export function ps2Set1ToUsbHidUsage(scancode: number, extended = false): number
 	return extended ? PS2_SET1_TO_HID_EXTENDED[makeCode] : PS2_SET1_TO_HID_NORMAL[makeCode];
 }
 
+// Windows normalizes the HID value to 0..65535 and takes floor(n * size / 65536) as the pixel, so
+// a value at the pixel's center is the only one that survives both truncations: the old
+// pixel * MAX / (size - 1) mapping put y = 2 on y = 1 at 768 lines (Tiny 7 and Tiny 10).
 export function scaleToUsbTabletCoord(coord: number, screenSize: number): number {
-	const span = Math.trunc(screenSize) - 1;
-	if (span <= 0) return 0;
-	const clamped = Math.max(0, Math.min(span, Math.round(coord)));
-	return Math.max(0, Math.min(USB_TABLET_MAX_COORD, Math.round((clamped * USB_TABLET_MAX_COORD) / span)));
+	const size = Math.trunc(screenSize);
+	if (size <= 1) return 0;
+	const clamped = Math.max(0, Math.min(size - 1, Math.round(coord)));
+	return Math.max(0, Math.min(USB_TABLET_MAX_COORD, Math.round(((clamped + 0.5) * USB_TABLET_MAX_COORD) / size)));
 }
 
 export interface UsbHidTabletState {
@@ -509,6 +512,10 @@ export class UsbHidTablet implements IoPortHandler {
 	private buttons = 0;
 	private wheel = 0;
 	private reportPending = false;
+	// the position a restored state carries is often not where the guest cursor is (Tiny 7 saved
+	// 0, 0 with its cursor at 400, 300), so the first host move after a reset or restore always
+	// sends a report, even to the same coordinates
+	private resyncPending = true;
 	private irqAsserted = false;
 
 	constructor(ioBase = USB_UHCI_IO_BASE, irq = USB_UHCI_DEFAULT_IRQ) {
@@ -551,6 +558,7 @@ export class UsbHidTablet implements IoPortHandler {
 		this.ctrlData = new Uint8Array(0);
 		this.ctrlOffset = 0;
 		this.reportPending = false;
+		this.resyncPending = true;
 	}
 
 	resetKeyboardDevice(): void {
@@ -720,7 +728,9 @@ export class UsbHidTablet implements IoPortHandler {
 		const ny = scaleToUsbTabletCoord(y, screenHeight);
 		const btn = buttons & 0x07;
 		const wh = Math.max(-127, Math.min(127, Math.trunc(wheel))) | 0;
-		const changed = nx !== this.absX || ny !== this.absY || btn !== this.buttons || wh !== 0;
+		const changed =
+			this.resyncPending || nx !== this.absX || ny !== this.absY || btn !== this.buttons || wh !== 0;
+		this.resyncPending = false;
 		this.absX = nx;
 		this.absY = ny;
 		this.buttons = btn;
@@ -1441,6 +1451,7 @@ export class UsbHidTablet implements IoPortHandler {
 		this.buttons = (state.buttons ?? 0) & 0x07;
 		this.wheel = (state.wheel ?? 0) | 0;
 		this.reportPending = Boolean(state.reportPending);
+		this.resyncPending = true;
 		this.ctrlData = new Uint8Array(0);
 		this.ctrlOffset = 0;
 

@@ -19,9 +19,13 @@ const {
 	GuestKernelMouseSync,
 	SANDBOXP_MOUSE_OFFSET,
 	detectGuestKernelMouse,
+	findXpBallisticsBlocks,
 	hasSandboXpMouseBuffer,
+	isXpBallisticsBlock,
+	linearizeXpBallistics,
 	readSandboXpMouseCoords,
 	writeSandboXpMouseCoords,
+	xpMouseSensitivityFactor,
 } = await import('./guestMouseSync.ts');
 const { VibeDosMachine, inspectVibeDosSnapshot } = await import('./vibeDos.ts');
 
@@ -213,6 +217,8 @@ test('4. Snapshot detection finds exact kernel cursor addresses across Windows s
 		{ name: 'win98', kind: 'win16-user', addr: 0x0044f596 },
 		{ name: 'winme', kind: 'win16-user', addr: 0x01e1a596 },
 		{ name: 'win2k', kind: 'winnt-win32k', addr: 0x039c39e8 },
+		{ name: 'winnt4', kind: 'winnt4-user', addr: 0x0193b660 },
+		{ name: 'winxp', kind: 'winxp-win32k', addr: 0x0383ca38 },
 	];
 
 	let foundCount = 0;
@@ -237,7 +243,7 @@ test('4. Snapshot detection finds exact kernel cursor addresses across Windows s
 	}
 });
 
-test('5. Live snapshot verification: exact pixel cursor sync on win101, win203, win30, win31, win98, and win2k', () => {
+test('5. Live snapshot verification: exact pixel cursor sync on win101, win203, win30, win31, win98, winnt4 and winxp', () => {
 	const liveTargets = [
 		{ name: 'win101', points: [[123, 234], [456, 300], [0, 0], [639, 349]] },
 		{ name: 'win203', points: [[123, 234], [456, 321], [0, 0], [639, 479]] },
@@ -245,12 +251,18 @@ test('5. Live snapshot verification: exact pixel cursor sync on win101, win203, 
 		{ name: 'win31', points: [[123, 234], [456, 321], [0, 0], [1023, 767]] },
 		{ name: 'win98', points: [[123, 234], [456, 321], [25, 450], [639, 479]], stepCycles: 250_000, stepFrames: 40 },
 		{ name: 'win2k', points: [[123, 234], [456, 321], [0, 0], [639, 479]] },
+		{ name: 'winnt4', points: [[123, 234], [456, 321], [0, 0], [1023, 767]], stepCycles: 100_000, stepFrames: 60 },
+		{ name: 'winxp', points: [[123, 234], [456, 321], [0, 0], [799, 599]], stepCycles: 100_000, stepFrames: 60 },
 	];
 
 	let verified = 0;
 	for (const spec of liveTargets) {
 		const vm = loadSnapshotMachine(spec.name);
 		if (!vm) continue;
+		// the frame check needs the guest's own cursor in the framebuffer: XP's display driver
+		// uses the SVGA hardware cursor, which the machine composites only while the host does
+		// not draw the cursor itself
+		vm.setHostDomCursorActive(false);
 
 		const cycles = spec.stepCycles ?? 50_000;
 		const frames = spec.stepFrames ?? 25;
@@ -302,4 +314,270 @@ test('5. Live snapshot verification: exact pixel cursor sync on win101, win203, 
 	}
 
 	assert.ok(verified >= 4, `expected at least 4 live snapshots verified, got ${verified}`);
+});
+
+// Layouts below are copied from the stock snapshots (dumped 2026-12-11) and placed at
+// addresses no known-offset table lists, so only the signature scans can find them.
+function buildWinNt4UserRam(size, addr, x, y, variant = 'nt4') {
+	const ram = new Uint8Array(size);
+	writeI32(ram, addr - 44, 0x52);
+	writeI32(ram, addr - 40, 1000);
+	writeI32(ram, addr - 36, 1000);
+	writeI32(ram, addr - 32, 500);
+	writeI32(ram, addr - 12, 2);
+	writeI32(ram, addr - 8, 300000);
+	if (variant === 'nt351') {
+		writeI32(ram, addr - 24, 0x003c0bd0);
+		writeI32(ram, addr - 20, 0x11);
+	} else {
+		writeI32(ram, addr - 4, 0xe121f108 | 0);
+		writeI32(ram, addr + 12, 0xa0250000 | 0);
+		writeI32(ram, addr + 20, 0xa0000000 | 0);
+	}
+	writeI32(ram, addr, x);
+	writeI32(ram, addr + 4, y);
+	return ram;
+}
+
+function buildWinNt31GpsiRam(size, addr, w, h, x, y) {
+	const ram = new Uint8Array(size);
+	writeI32(ram, addr - 260, w);
+	writeI32(ram, addr - 256, h);
+	writeI32(ram, addr - 252, 17);
+	writeI32(ram, addr - 248, 17);
+	writeI32(ram, addr - 260 + 19 * 4, 1); // SM_MOUSEPRESENT
+	writeI32(ram, addr - 260 + 43 * 4, 2); // SM_CMOUSEBUTTONS
+	const colors = [0xc0c0c0, 0x808000, 0x800000, 0xc0c0c0, 0xffffff, 0xffffff, 0, 0, 0, 0xffffff, 0xc0c0c0];
+	for (let i = 0; i < 21; i++) writeI32(ram, addr - 84 + i * 4, colors[i % colors.length]);
+	writeI32(ram, addr, x);
+	writeI32(ram, addr + 4, y);
+	writeI32(ram, addr + 8, 0x006c000c);
+	return ram;
+}
+
+function buildWinXpRam(size, addr, w, h, x, y) {
+	const ram = new Uint8Array(size);
+	writeI32(ram, addr, x);
+	writeI32(ram, addr + 4, y);
+	writeI32(ram, addr + 8, 0x8320);
+	// live flag and queue pointer the 2026-12-11 snapshot holds; the old validator rejected them
+	writeI32(ram, addr + 12, 1);
+	writeI32(ram, addr + 16, 0xe137f9d8 | 0);
+	writeI32(ram, addr + 48, w);
+	writeI32(ram, addr + 52, h);
+	return ram;
+}
+
+function writeXpBallistics(ram, off, speed = 1, t1 = 6, t2 = 10, sens = 10) {
+	writeI32(ram, off, speed);
+	writeI32(ram, off + 4, t1);
+	writeI32(ram, off + 8, t2);
+	writeI32(ram, off + 12, xpMouseSensitivityFactor(sens));
+	writeI32(ram, off + 16, sens);
+	writeI32(ram, off + 20, 3);
+	writeI32(ram, off + 24, 7);
+}
+
+function fakeMachine(ram, w, h, onDelta) {
+	const deltas = [];
+	const machine = {
+		memory: { ram },
+		cpu: { halted: true },
+		getScreenSize: () => ({ width: w, height: h }),
+		moveMouseDelta: (dx, dy, buttons) => {
+			deltas.push({ dx, dy, buttons });
+			machine.cpu.halted = false;
+			if (onDelta) onDelta(dx, dy, buttons);
+		},
+	};
+	return { machine, deltas };
+}
+
+test('6. NT 3.51 and NT 4.0 gptCursorAsync signature survives relocation and one changed setting', () => {
+	for (const variant of ['nt4', 'nt351']) {
+		const addr = 0x00321a40;
+		const ram = buildWinNt4UserRam(0x400000, addr, 512, 384, variant);
+		assert.deepEqual(detectGuestKernelMouse(ram, 1024, 768), {
+			kind: 'winnt4-user',
+			addr,
+			screenWidth: 1024,
+			screenHeight: 768,
+		});
+
+		// a different double click time (one signature word) still matches
+		writeI32(ram, addr - 32, 300);
+		assert.equal(detectGuestKernelMouse(ram, 1024, 768)?.addr, addr, `${variant}: one mismatch tolerated`);
+
+		// two changed words, a cursor outside the screen, or a nonzero +8 word reject it
+		writeI32(ram, addr - 12, 3);
+		assert.equal(detectGuestKernelMouse(ram, 1024, 768), null, `${variant}: two mismatches rejected`);
+		writeI32(ram, addr - 12, 2);
+		writeI32(ram, addr, 1024);
+		assert.equal(detectGuestKernelMouse(ram, 1024, 768), null, `${variant}: x == width rejected`);
+		writeI32(ram, addr, 10);
+		writeI32(ram, addr + 8, 5);
+		assert.equal(detectGuestKernelMouse(ram, 1024, 768), null, `${variant}: +8 must be zero`);
+	}
+
+	// the 300000 trigger alone finds it when the 1000,1000 pair was changed by the user
+	const addr = 0x00123450;
+	const ram = buildWinNt4UserRam(0x200000, addr, 100, 200);
+	writeI32(ram, addr - 40, 900);
+	assert.equal(detectGuestKernelMouse(ram, 800, 600)?.kind, 'winnt4-user');
+});
+
+test('7. NT 3.1 SERVERINFO ptCursor detection needs the screen metrics and COLORREF run', () => {
+	const addr = 0x0045b5a0;
+	const ram = buildWinNt31GpsiRam(0x800000, addr, 640, 480, 320, 240);
+	assert.deepEqual(detectGuestKernelMouse(ram, 640, 480), {
+		kind: 'winnt31-gpsi',
+		addr,
+		screenWidth: 640,
+		screenHeight: 480,
+	});
+	assert.equal(detectGuestKernelMouse(ram, 800, 600), null, 'screen size must match aiSysMet');
+
+	// a word with a nonzero top byte inside argbSystem is not a color table
+	writeI32(ram, addr - 40, 0x7f000000);
+	assert.equal(detectGuestKernelMouse(ram, 640, 480), null);
+	writeI32(ram, addr - 40, 0xc0c0c0);
+	assert.equal(detectGuestKernelMouse(ram, 640, 480)?.addr, addr);
+
+	// XP's SERVERINFO shape (more metrics, so no mouse-button count 172 bytes in) is rejected
+	writeI32(ram, addr - 260 + 43 * 4, 0x2a);
+	assert.equal(detectGuestKernelMouse(ram, 640, 480), null);
+});
+
+test('8. XP gptCursorAsync with live +12..+28 words is detected; nonzero +32..+36 is not', () => {
+	const addr = 0x00222a38;
+	const ram = buildWinXpRam(0x400000, addr, 800, 600, 400, 300);
+	assert.deepEqual(detectGuestKernelMouse(ram, 800, 600), {
+		kind: 'winxp-win32k',
+		addr,
+		screenWidth: 800,
+		screenHeight: 600,
+	});
+	// win32k writes a time stamp at +20 while it processes a move; validation must survive it
+	const sync = new GuestKernelMouseSync({ scanIntervalMs: 0 });
+	assert.equal(sync.detect(ram, 800, 600, true)?.addr, addr);
+	writeI32(ram, addr + 20, 0x9b39);
+	assert.equal(sync.detect(ram, 800, 600)?.addr, addr);
+	// and the point and time stamp it leaves at +20..+28 (winxp.vds.br, 2026-12-11)
+	writeI32(ram, addr + 20, 440);
+	writeI32(ram, addr + 24, 372);
+	writeI32(ram, addr + 28, 0x95fb);
+	assert.equal(sync.detect(ram, 800, 600)?.addr, addr);
+	assert.equal(detectGuestKernelMouse(ram, 800, 600)?.addr, addr);
+	writeI32(ram, addr + 32, 9);
+	assert.equal(detectGuestKernelMouse(ram, 800, 600), null);
+});
+
+test('9. XP ballistics blocks are found by the sensitivity table and made linear in RAM only', () => {
+	assert.deepEqual(
+		[1, 2, 3, 10, 11, 20].map((s) => xpMouseSensitivityFactor(s)),
+		[8, 16, 32, 256, 320, 896],
+	);
+
+	const ram = new Uint8Array(0x200000);
+	writeXpBallistics(ram, 0x0f2ba8);
+	writeXpBallistics(ram, 0x118ba8);
+	// near misses: factor not matching sensitivity, thresholds out of order, speed 5
+	writeXpBallistics(ram, 0x040000);
+	writeI32(ram, 0x040000 + 12, 250);
+	writeXpBallistics(ram, 0x050000, 1, 10, 6);
+	writeXpBallistics(ram, 0x060000, 5);
+
+	const blocks = findXpBallisticsBlocks(ram);
+	assert.deepEqual(blocks, [0x0f2ba8, 0x118ba8]);
+	assert.equal(linearizeXpBallistics(ram, blocks), true);
+	for (const off of blocks) {
+		assert.equal(readI32(ram, off), 0, 'gMouseSpeed off');
+		assert.equal(readI32(ram, off + 4), 6, 'thresholds untouched');
+		assert.equal(readI32(ram, off + 12), 256, 'unity sensitivity factor');
+		assert.equal(readI32(ram, off + 16), 10);
+		assert.equal(isXpBallisticsBlock(ram, off), true);
+	}
+
+	// a user-chosen slow pointer (sensitivity 4) is linearized to unity too
+	const ram2 = new Uint8Array(0x10000);
+	writeXpBallistics(ram2, 0x2000, 1, 6, 10, 4);
+	assert.deepEqual(findXpBallisticsBlocks(ram2), [0x2000]);
+	linearizeXpBallistics(ram2, [0x2000]);
+	assert.equal(readI32(ram2, 0x2000 + 12), 256);
+});
+
+test('10. XP apply uses the pre-offset nudge once ballistics are linear and re-linearizes after Control Panel', () => {
+	const addr = 0x00222a38;
+	const ram = buildWinXpRam(0x400000, addr, 800, 600, 400, 300);
+	writeXpBallistics(ram, 0x1f2ba8);
+	const { machine, deltas } = fakeMachine(ram, 800, 600);
+	const sync = new GuestKernelMouseSync({ scanIntervalMs: 0 });
+
+	assert.equal(sync.apply(machine, 123, 234, 0), true);
+	assert.equal(sync.isXpBallisticsLinear(), true);
+	assert.equal(readI32(ram, 0x1f2ba8), 0);
+	assert.deepEqual(deltas, [{ dx: 1, dy: 0, buttons: 0 }]);
+	assert.equal(readI32(ram, addr), 122, 'pre-offset by -1 like every other NT kind');
+
+	// guest applies the nudge, then Control Panel turns Enhance pointer precision back on
+	writeI32(ram, addr, 123);
+	writeI32(ram, 0x1f2ba8, 1);
+	writeI32(ram, 0x1f2ba8 + 12, xpMouseSensitivityFactor(10));
+	assert.equal(sync.apply(machine, 300, 200, 0), true);
+	assert.equal(readI32(ram, 0x1f2ba8), 0, 're-linearized on the next move');
+	assert.equal(readI32(ram, addr), 299);
+});
+
+test('11. A nudge the ISR has read but the guest has not applied yet is never sent twice', () => {
+	const addr = 0x00123450;
+	const ram = buildWinNt4UserRam(0x200000, addr, 512, 384);
+	const { machine, deltas } = fakeMachine(ram, 1024, 768);
+	// the 8042 queue is already empty (ISR drained it) while RAM still holds the pre-offset
+	machine.hasPendingMousePacket = () => false;
+	const sync = new GuestKernelMouseSync({ scanIntervalMs: 0 });
+
+	assert.equal(sync.apply(machine, 100, 100, 0), true);
+	assert.equal(sync.apply(machine, 140, 120, 0), true);
+	assert.equal(sync.apply(machine, 0, 50, 0), true);
+	assert.equal(deltas.length, 1, 'one nudge for the whole burst');
+	// the in-flight +1 nudge keeps its direction, so x = 0 is pre-offset to -1
+	assert.equal(readI32(ram, addr), -1);
+	assert.equal(readI32(ram, addr + 4), 50);
+
+	// guest applies the single nudge and lands exactly on the last target
+	writeI32(ram, addr, readI32(ram, addr) + deltas[0].dx);
+	assert.deepEqual(sync.readCursor(ram), { x: 0, y: 50 });
+
+	// with the nudge applied, the next move sends a fresh one
+	assert.equal(sync.apply(machine, 600, 500, 0), true);
+	assert.equal(deltas.length, 2);
+	assert.equal(readI32(ram, addr), 599);
+
+	// a button edge while a nudge is in flight keeps the pre-offset and adds a 0,0 packet
+	assert.equal(sync.apply(machine, 600, 500, 1), true);
+	assert.deepEqual(deltas[2], { dx: 0, dy: 0, buttons: 1 });
+	assert.equal(readI32(ram, addr), 599);
+});
+
+test('12. Guests above 512 MiB are scanned only from apply(), and failed scans back off', () => {
+	const sync = new GuestKernelMouseSync({ scanIntervalMs: 1000 });
+	// a real 600 MiB buffer is too large for a unit test; the size gate reads ram.length, so a
+	// 2 MiB buffer reporting 600 MiB stands in for it
+	const ram = new Uint8Array(new ArrayBuffer(0x200000));
+	Object.defineProperty(ram, 'length', { value: 600 * 1024 * 1024 });
+	const addr = 0x00123450;
+	const src = buildWinNt4UserRam(0x200000, addr, 512, 384);
+	ram.set(src);
+	assert.equal(sync.detect(ram, 1024, 768), null, 'passive polling does not scan a large guest');
+	const { machine } = fakeMachine(ram, 1024, 768);
+	assert.equal(sync.apply(machine, 10, 10, 0), true, 'apply() scans it');
+	assert.equal(sync.getTarget()?.kind, 'winnt4-user');
+
+	const empty = new Uint8Array(0x10000);
+	const sync2 = new GuestKernelMouseSync({ scanIntervalMs: 1000 });
+	assert.equal(sync2.detect(empty, 640, 480), null);
+	// a second call inside the doubled interval does not rescan even after the target appears
+	const ram16 = buildWin16UserRam(0x10000, 0x5235, 640, 480, 1, 1);
+	assert.equal(sync2.detect(ram16, 640, 480), null);
+	assert.equal(sync2.detect(ram16, 640, 480, true)?.kind, 'win16-user', 'forceScan still works');
 });

@@ -133,6 +133,22 @@ export class VmMouse implements IoPortHandler {
 		}
 	}
 
+	// Queue a 4-word packet flagged VMMOUSE_RELATIVE_PACKET (signed dx, dy) even while the guest
+	// asked for absolute mode: guest drivers add it to their cursor as a plain delta, which kernel
+	// cursor sync needs for its single-pixel nudge.
+	pushRelativePacket(dx: number, dy: number, buttons: number): void {
+		if (!this.enabled) return;
+		const btn = buttons & 0x07;
+		this.lastButtons = btn;
+		this.pushWord(encodeVmMouseButtons(btn, true));
+		this.pushWord(Math.trunc(dx) >>> 0);
+		this.pushWord(Math.trunc(dy) >>> 0);
+		this.pushWord(0);
+		if (this.memory && this.memory.isAuxEnabled() && this.memory.isAuxReporting()) {
+			this.memory.pushPs2MousePacket(0, 0, btn);
+		}
+	}
+
 	handleBackdoor(cpu: VmportCpuContext): boolean {
 		if ((cpu.eax >>> 0) !== VMMOUSE_MAGIC) {
 			return false;
