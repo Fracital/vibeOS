@@ -8,6 +8,21 @@ use crate::read::latin1;
 pub const MAX_NAME: usize = 32 * 1024;
 const MAX_DESCRIPTORS: usize = 4096;
 const MAX_THUNKS: usize = 65536;
+/// Totals per import table. Corrupt descriptors can all point at one long thunk array (or
+/// every thunk at one long name), which would otherwise multiply into gigabytes.
+const MAX_TOTAL_THUNKS: usize = 1 << 20;
+const MAX_TOTAL_NAME_BYTES: usize = 64 << 20;
+
+struct Budget {
+	thunks: usize,
+	name_bytes: usize,
+}
+
+impl Budget {
+	fn new() -> Budget {
+		Budget { thunks: MAX_TOTAL_THUNKS, name_bytes: MAX_TOTAL_NAME_BYTES }
+	}
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ImportFunction {
@@ -71,11 +86,15 @@ pub(crate) fn read_name(img: &PeImage<'_>, rva: u32) -> Option<String> {
 
 /// Walks one import lookup table. `to_rva` converts a hint/name pointer to an RVA (the
 /// identity for RVAs, minus the image base for the VC6 delay-load format).
-fn walk_thunks(img: &PeImage<'_>, lookup_rva: u32, iat_rva: u32, to_rva: &dyn Fn(u64) -> Option<u32>) -> (Vec<ImportFunction>, bool) {
+fn walk_thunks(img: &PeImage<'_>, lookup_rva: u32, iat_rva: u32, to_rva: &dyn Fn(u64) -> Option<u32>, budget: &mut Budget) -> (Vec<ImportFunction>, bool) {
 	let plus = img.is_pe32_plus();
 	let stride: u32 = if plus { 8 } else { 4 };
 	let mut out = Vec::new();
 	for t in 0..MAX_THUNKS as u32 {
+		if budget.thunks == 0 || budget.name_bytes == 0 {
+			return (out, true);
+		}
+		budget.thunks -= 1;
 		let Some(at) = lookup_rva.checked_add(t * stride) else { return (out, true) };
 		let Some(val) = img.read_ptr(at) else { return (out, true) };
 		if val == 0 {
@@ -91,6 +110,7 @@ fn walk_thunks(img: &PeImage<'_>, lookup_rva: u32, iat_rva: u32, to_rva: &dyn Fn
 		let hn = to_rva(raw).unwrap_or(0);
 		let hint = img.read_u16(hn).unwrap_or(0);
 		let name = if hn != 0 { hn.checked_add(2).and_then(|r| read_name(img, r)) } else { None };
+		budget.name_bytes = budget.name_bytes.saturating_sub(name.as_ref().map_or(0, |n| n.len()));
 		out.push(ImportFunction { name, ordinal: None, hint, hint_name_rva: hn, iat_rva: iat });
 	}
 	(out, true)
@@ -100,6 +120,7 @@ pub fn parse_imports(img: &PeImage<'_>) -> Vec<ImportDll> {
 	let mut out = Vec::new();
 	let Some(dir) = img.directory(DIR_IMPORT) else { return out };
 	let ident = |v: u64| u32::try_from(v).ok();
+	let mut budget = Budget::new();
 	for i in 0..MAX_DESCRIPTORS as u32 {
 		let Some(d) = dir.virtual_address.checked_add(i * 20) else { break };
 		let mut b = [0u8; 20];
@@ -113,7 +134,7 @@ pub fn parse_imports(img: &PeImage<'_>) -> Vec<ImportDll> {
 		}
 		let dll_name = if name_rva != 0 { read_name(img, name_rva).unwrap_or_default() } else { String::new() };
 		let lookup = if oft != 0 { oft } else { ft };
-		let (functions, truncated) = if lookup != 0 { walk_thunks(img, lookup, ft, &ident) } else { (Vec::new(), false) };
+		let (functions, truncated) = if lookup != 0 { walk_thunks(img, lookup, ft, &ident, &mut budget) } else { (Vec::new(), false) };
 		out.push(ImportDll {
 			dll_name,
 			name_rva,
@@ -132,6 +153,7 @@ pub fn parse_delay_imports(img: &PeImage<'_>) -> Vec<DelayImportDll> {
 	let mut out = Vec::new();
 	let Some(dir) = img.directory(DIR_DELAY_IMPORT) else { return out };
 	let base = img.image_base();
+	let mut budget = Budget::new();
 	for i in 0..MAX_DESCRIPTORS as u32 {
 		let Some(d) = dir.virtual_address.checked_add(i * 32) else { break };
 		let mut b = [0u8; 32];
@@ -157,7 +179,7 @@ pub fn parse_delay_imports(img: &PeImage<'_>) -> Vec<DelayImportDll> {
 		let name_rva = conv(fields[0]);
 		let iat_rva = conv(fields[2]);
 		let int_rva = conv(fields[3]);
-		let (functions, truncated) = if int_rva != 0 { walk_thunks(img, int_rva, iat_rva, &to_rva) } else { (Vec::new(), false) };
+		let (functions, truncated) = if int_rva != 0 { walk_thunks(img, int_rva, iat_rva, &to_rva, &mut budget) } else { (Vec::new(), false) };
 		out.push(DelayImportDll {
 			attributes: attrs,
 			rva_based,

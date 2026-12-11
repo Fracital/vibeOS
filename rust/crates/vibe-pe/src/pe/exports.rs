@@ -4,6 +4,9 @@ use super::imports::read_name;
 use super::{PeImage, DIR_EXPORT};
 
 const MAX_FUNCTIONS: u32 = 65536;
+/// Total bytes of export names and forwarder strings read; a corrupt table can point
+/// every slot at one long string.
+const MAX_TOTAL_NAME_BYTES: usize = 64 << 20;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ExportFunction {
@@ -84,6 +87,7 @@ pub fn parse_exports(img: &PeImage<'_>) -> Option<Exports> {
 	if e.name_rva != 0 {
 		e.dll_name = read_name(img, e.name_rva).unwrap_or_default();
 	}
+	let mut name_budget = MAX_TOTAL_NAME_BYTES;
 	let dir_start = dir.virtual_address as u64;
 	let dir_end = dir_start + dir.size as u64;
 	if e.address_of_functions != 0 {
@@ -93,7 +97,16 @@ pub fn parse_exports(img: &PeImage<'_>) -> Option<Exports> {
 			if rva == 0 {
 				continue;
 			}
-			let forwarder = if (rva as u64) >= dir_start && (rva as u64) < dir_end { Some(read_name(img, rva).unwrap_or_default()) } else { None };
+			let forwarder = if (rva as u64) >= dir_start && (rva as u64) < dir_end {
+				if name_budget == 0 {
+					break;
+				}
+				let f = read_name(img, rva).unwrap_or_default();
+				name_budget = name_budget.saturating_sub(f.len().max(1));
+				Some(f)
+			} else {
+				None
+			};
 			e.functions.push(ExportFunction { ordinal: e.ordinal_base.wrapping_add(i), rva, forwarder });
 		}
 	}
@@ -104,7 +117,11 @@ pub fn parse_exports(img: &PeImage<'_>) -> Option<Exports> {
 			if name_rva == 0 {
 				continue;
 			}
+			if name_budget == 0 {
+				break;
+			}
 			let name = read_name(img, name_rva).unwrap_or_default();
+			name_budget = name_budget.saturating_sub(name.len().max(1));
 			e.names.push(ExportName { name, index, ordinal: e.ordinal_base.wrapping_add(index as u32) });
 		}
 	}

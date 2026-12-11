@@ -7,6 +7,9 @@ use crate::{ResId, WStr};
 
 const MAX_ENTRIES_PER_DIR: u32 = 4096;
 const MAX_LEAVES: usize = 1 << 18;
+/// Total name code units decoded. Directories may be shared (a DAG), so one long name can
+/// otherwise be decoded once per leaf under it.
+const MAX_NAME_UNITS: usize = 16 << 20;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResourceEntry {
@@ -31,15 +34,21 @@ struct Walker<'i, 'a> {
 	size: u32,
 	out: Vec<ResourceEntry>,
 	path: Vec<u32>,
+	name_units: usize,
 }
 
 impl Walker<'_, '_> {
-	fn string(&self, off: u32) -> WStr {
+	fn string(&mut self, off: u32) -> WStr {
 		if off as u64 + 2 > self.size as u64 {
 			return WStr::default();
 		}
 		let at = self.base.wrapping_add(off);
 		let Some(n) = self.img.read_u16(at) else { return WStr::default() };
+		if n as usize > self.name_units {
+			self.name_units = 0;
+			return WStr::default();
+		}
+		self.name_units -= n as usize;
 		match self.img.bytes_rva(at.wrapping_add(2), n as usize * 2) {
 			Some(b) => WStr(b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect()),
 			None => WStr::default(),
@@ -55,7 +64,7 @@ impl Walker<'_, '_> {
 		self.path.push(off);
 		let total = (named as u32 + ids as u32).min(MAX_ENTRIES_PER_DIR);
 		for i in 0..total {
-			if self.out.len() >= MAX_LEAVES {
+			if self.out.len() >= MAX_LEAVES || self.name_units == 0 {
 				break;
 			}
 			let eoff = off as u64 + 16 + i as u64 * 8;
@@ -85,6 +94,18 @@ impl Walker<'_, '_> {
 			else {
 				continue;
 			};
+			// every leaf owns a copy of its type and name strings: a long type name over
+			// 2^18 shared leaves would be 32 GiB, so the copies draw on the same budget
+			let units = |k: Option<&ResId>| match k {
+				Some(ResId::Name(s)) => s.0.len().max(1),
+				_ => 0,
+			};
+			let copied = units(if depth == 0 { Some(&key) } else { type_key }) + units(if depth == 1 { Some(&key) } else { name_key });
+			if copied > self.name_units {
+				self.name_units = 0;
+				break;
+			}
+			self.name_units -= copied;
 			let type_id = if depth == 0 { key.clone() } else { type_key.cloned().unwrap_or(ResId::Id(0)) };
 			let name = if depth == 1 { key.clone() } else { name_key.cloned().unwrap_or(ResId::Id(0)) };
 			let lang = match (&key, depth >= 2) {
@@ -102,7 +123,7 @@ pub fn parse_resources(img: &PeImage<'_>) -> Vec<ResourceEntry> {
 	if dir.virtual_address == 0 || dir.size < 16 {
 		return Vec::new();
 	}
-	let mut w = Walker { img, base: dir.virtual_address, size: dir.size, out: Vec::new(), path: Vec::new() };
+	let mut w = Walker { img, base: dir.virtual_address, size: dir.size, out: Vec::new(), path: Vec::new(), name_units: MAX_NAME_UNITS };
 	w.dir(0, 0, None, None);
 	w.out
 }

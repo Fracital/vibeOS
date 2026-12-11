@@ -225,11 +225,25 @@ fn read_arm_table(img: &PeImage<'_>, rva: u32, size: u32, arm64: bool) -> Vec<Ru
 	out
 }
 
+/// Unwind codes decoded per table: 2M distinct records of 255 codes each would be gigabytes.
+const MAX_TOTAL_CODES: usize = 1 << 22;
+
 fn decode_unwind(img: &PeImage<'_>, funcs: &[RuntimeFunction]) -> Vec<UnwindInfo> {
 	let mut rvas: Vec<u32> = funcs.iter().filter(|f| f.unwind & 1 == 0 && f.unwind != 0).map(|f| f.unwind).collect();
 	rvas.sort_unstable();
 	rvas.dedup();
-	rvas.into_iter().filter_map(|r| parse_unwind_info(img, r)).collect()
+	let mut budget = MAX_TOTAL_CODES;
+	let mut out = Vec::new();
+	for r in rvas {
+		if budget == 0 {
+			break;
+		}
+		if let Some(u) = parse_unwind_info(img, r) {
+			budget = budget.saturating_sub(u.codes.len().max(1));
+			out.push(u);
+		}
+	}
+	out
 }
 
 pub fn parse_exceptions(img: &PeImage<'_>, unwind: bool) -> Option<ExceptionTable> {

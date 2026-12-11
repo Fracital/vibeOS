@@ -158,6 +158,11 @@ fn push_str_units(out: &mut String, units: impl Iterator<Item = u16>) {
 	out.push('"');
 }
 
+/// Decoded resources stop being embedded once the output passes this size: templates
+/// can repeat (shared data, overlapping NE resources), and a corrupt image must not turn
+/// into gigabytes of JSON.
+const MAX_JSON_WITH_DECODES: usize = 256 << 20;
+
 // ---- encoders ----------------------------------------------------------------------
 
 /// Options for [`image_to_json`].
@@ -656,6 +661,9 @@ pub fn pe_json(w: &mut Writer, img: &PeImage<'_>, opts: &JsonOptions) {
 		w.end_obj();
 	}
 	if opts.pe.resources {
+		// leaves can claim up to 4 GiB of zero-fill each; decoders read headers and small
+		// templates, so bound the bytes copied out for decoding per image
+		let mut decode_budget: u64 = 256 << 20;
 		w.ka("resources");
 		for (i, r) in img.resources.iter().enumerate() {
 			w.begin_obj();
@@ -669,7 +677,14 @@ pub fn pe_json(w: &mut Writer, img: &PeImage<'_>, opts: &JsonOptions) {
 			w.kn("size", r.size);
 			w.kn("codePage", r.code_page);
 			if opts.decode_resources
-				&& let (Some(t), Some(data)) = (r.type_id.id(), img.resource_data(r))
+				&& w.out.len() < MAX_JSON_WITH_DECODES
+				&& (r.size as u64) <= decode_budget
+				&& let Some(t) = r.type_id.id()
+				&& resource::type_name(t).is_some()
+				&& let Some(data) = {
+					decode_budget -= r.size as u64;
+					img.resource_data(r)
+				}
 				&& let Some(d) = resource::decode(t, r.name.id(), &data, Layout::Win32)
 			{
 				w.key("decoded");
@@ -821,6 +836,7 @@ pub fn ne_json(w: &mut Writer, data: &[u8], img: &NeImage, opts: &JsonOptions) {
 	}
 	w.end_arr();
 	w.kn("resourceAlignShift", img.resource_align_shift);
+	let mut decode_budget: u64 = 256 << 20;
 	w.ka("resources");
 	for g in &img.resources {
 		w.begin_obj();
@@ -836,7 +852,14 @@ pub fn ne_json(w: &mut Writer, data: &[u8], img: &NeImage, opts: &JsonOptions) {
 			w.kn("flags", r.flags);
 			w.kb("dataPresent", r.data_present);
 			if opts.decode_resources
-				&& let (Some(t), Some(bytes)) = (g.type_id.id(), img.resource_data(data, r))
+				&& w.out.len() < MAX_JSON_WITH_DECODES
+				&& (r.length as u64) <= decode_budget
+				&& let Some(t) = g.type_id.id()
+				&& resource::type_name(t).is_some()
+				&& let Some(bytes) = {
+					decode_budget -= r.length as u64;
+					img.resource_data(data, r)
+				}
 				&& let Some(d) = resource::decode(t, r.id.id(), bytes, Layout::Ne)
 			{
 				w.key("decoded");

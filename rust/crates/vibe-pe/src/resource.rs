@@ -870,6 +870,8 @@ pub struct Message {
 /// RT_MESSAGETABLE: MESSAGE_RESOURCE_DATA with its id blocks and entries.
 pub fn parse_message_table(data: &[u8]) -> Vec<Message> {
 	let mut out = Vec::new();
+	// blocks may all point at the same entries, so bound the decoded text, not just the input
+	let mut units_left: usize = 16 << 20;
 	let Some(blocks) = u32_at(data, 0) else { return out };
 	for b in 0..blocks.min(65536) as usize {
 		let e = 4 + b * 12;
@@ -895,6 +897,10 @@ pub fn parse_message_table(data: &[u8]) -> Vec<Message> {
 				WStr::from_latin1(&body[..n])
 			};
 			text.0.shrink_to_fit();
+			if text.0.len() >= units_left {
+				return out;
+			}
+			units_left -= text.0.len().max(1);
 			out.push(Message { id, unicode, text });
 			pos += len as usize;
 			if id == u32::MAX {

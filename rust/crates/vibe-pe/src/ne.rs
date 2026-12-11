@@ -17,6 +17,10 @@ pub const RELOC_TARGET_IMPORTORDINAL: u8 = 1;
 pub const RELOC_TARGET_IMPORTNAME: u8 = 2;
 pub const RELOC_TARGET_OSFIXUP: u8 = 3;
 
+/// Relocation records decoded per module. Real modules have a few thousand; corrupt
+/// segment tables can point 65535 segments at one 65535-record block.
+const MAX_TOTAL_RELOCATIONS: usize = 1 << 20;
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NeHeader {
 	pub ne_offset: u32,
@@ -306,6 +310,7 @@ impl NeImage {
 fn parse_segments(data: &[u8], header: &NeHeader, imported_names_base: usize) -> Result<Vec<NeSegment>, Error> {
 	let mut segments = Vec::with_capacity(header.segment_count as usize);
 	let table = header.ne_offset as usize + header.segment_table_offset as usize;
+	let mut reloc_budget = MAX_TOTAL_RELOCATIONS;
 	for i in 0..header.segment_count as usize {
 		let e = table + i * 8;
 		if e + 8 > data.len() {
@@ -330,7 +335,7 @@ fn parse_segments(data: &[u8], header: &NeHeader, imported_names_base: usize) ->
 			if base + 2 <= data.len() as u64 {
 				let base = base as usize;
 				let count = u16_at(data, base).unwrap_or(0) as usize;
-				for r in 0..count {
+				for r in 0..count.min(reloc_budget) {
 					let p = base + 2 + r * 8;
 					if p + 8 > data.len() {
 						break;
@@ -352,6 +357,7 @@ fn parse_segments(data: &[u8], header: &NeHeader, imported_names_base: usize) ->
 					};
 					relocations.push(NeRelocation { source_type, flags: rflags, additive: rflags & 4 != 0, offset, target });
 				}
+				reloc_budget -= relocations.len();
 			}
 		}
 		segments.push(NeSegment {
