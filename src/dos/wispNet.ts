@@ -3,6 +3,39 @@
 // preallocated scratch buffers, unrolled 16-bit checksums, in-memory TTL DNS caching,
 // Wisp CONTINUE flow-control credit tracking, and coalesced RX interrupt delivery.
 
+import {
+	EXT_CREDIT,
+	EXT_STREAM_LIMIT,
+	EXT_UDP,
+	EXT_UPLOAD_CREDIT,
+	EXT_VLAN,
+	VLAN_ANNOUNCE,
+	VLAN_FLAG_UDP,
+	VLAN_JOIN,
+	VLAN_LEAVE,
+	VLAN_LISTEN,
+	VLAN_RENAME,
+	VLAN_UNLISTEN,
+	VLAN_WITHDRAW,
+	WISP_INFO,
+	WISP_V2_MAJOR,
+	WISP_V2_PROTOCOL,
+	buildCredit,
+	buildInfo,
+	buildVlan,
+	le32,
+	loadVlanClientKey,
+	parseCreditLimit,
+	parseInfo,
+	parseVlan,
+	vipFrom,
+	vlanAnnounceBody,
+	vlanJoinBody,
+	vlanPortBody,
+	vlanRenameBody,
+	vlanWithdrawBody,
+	type VlanEvent,
+} from './wispV2';
 import type { Ne2000Nic } from './ne2000';
 import { fetchForGuest } from './retroProxy';
 import { getRelayUrl, isKnownRelay, PRIMARY_RELAY, RELAY_ENDPOINTS, RELAY_PROBE_TIMEOUT_MS, reportRelayFailure } from '../dom/relayEndpoints';
@@ -79,6 +112,8 @@ export interface WebSocketLike {
 	onclose: ((ev?: unknown) => void) | null;
 	send(data: Uint8Array | ArrayBuffer): void;
 	close(code?: number, reason?: string): void;
+	// the subprotocol the relay picked; 'wisp-v2' starts the v2 INFO handshake
+	readonly protocol?: string;
 }
 
 export interface ProxyHttpRequest {
@@ -115,7 +150,7 @@ export interface WispNetStats {
 
 export interface WispNetworkStackOptions {
 	wispUrl?: string;
-	webSocketFactory?: (url: string) => WebSocketLike;
+	webSocketFactory?: (url: string, protocols?: string[]) => WebSocketLike;
 	httpFetcher?: (req: ProxyHttpRequest) => Promise<ProxyHttpResponse>;
 	now?: () => number;
 	// Route guest TCP port 80 to the built-in proxy so browsers need no proxy setting (default on).
@@ -123,7 +158,50 @@ export interface WispNetworkStackOptions {
 	// Answer A queries locally with synthetic addresses mapped back to hostnames, so TCP and
 	// UDP go to the relay by name and no relay UDP or direct-IP support is needed (default on).
 	syntheticDns?: boolean;
+	// offer Wisp v2 ('wisp-v2' subprotocol); a relay that does not pick it gets v1 (default on)
+	wispV2?: boolean;
+	// virtual LAN (holyWisp 0xE6) on a v2 relay that offers it; false keeps the bridge off it.
+	// The bridge joins ROOM ('' is the lobby) as NAME once the handshake is done.
+	vlan?: false | { room?: string; name?: string; clientKey?: Uint8Array };
+	onVlanEvent?: (ev: VlanEvent) => void;
 }
+
+export interface VlanMember {
+	memberId: number;
+	vip: number;
+	playerId: Uint8Array;
+	name: string;
+}
+
+export interface VlanService {
+	memberId: number;
+	serviceId: number;
+	proto: number;
+	port: number;
+	name: string;
+	txt: Uint8Array;
+}
+
+export interface VlanState {
+	active: boolean;
+	prefix: number;
+	prefixLen: number;
+	udp: boolean;
+	joined: boolean;
+	synced: boolean;
+	vip: number;
+	memberId: number;
+	playerId: Uint8Array | null;
+	membersMax: number;
+	roomFlags: number;
+	ownerMemberId: number;
+	members: Map<number, VlanMember>;
+	services: Map<string, VlanService>;
+	lastRefused: { op: number; reason: number } | null;
+}
+
+// bytes the relay may send a stream ahead of what the guest has acknowledged (0xE2)
+const STREAM_CREDIT_WINDOW = 1024 * 1024;
 
 interface HttpProxyState {
 	mode: 'reading' | 'fetching' | 'tunnel';
@@ -148,7 +226,15 @@ interface TcpConn {
 	remotePort: number;
 	guestSeq: number; // Next expected sequence number from guest
 	hostSeq: number; // Next sequence number we will send to guest (SND.NXT)
-	state: 'SYN_RCVD' | 'ESTABLISHED' | 'CLOSED';
+	// SYN_SENT: a vLAN ACCEPT, where the bridge opens the connection toward a guest listener
+	state: 'SYN_SENT' | 'SYN_RCVD' | 'ESTABLISHED' | 'CLOSED';
+	// 0xE4 upload credit: bytes sent on the stream and the relay's limit; 0xE2: bytes the guest
+	// acknowledged and the limit granted to the relay
+	upSent?: number;
+	upLimit?: number;
+	rxDelivered?: number;
+	rxGranted?: number;
+	synRetries?: number;
 	wispCredit: number;
 	wispPending: Uint8Array[];
 	wispPendingBytes?: number;
@@ -182,6 +268,8 @@ interface UdpFlow {
 	remoteIp: number; // IP presented to guest (e.g. 10.0.2.3 for DNS)
 	remotePort: number;
 	isDns: boolean;
+	// opened to a broadcast or multicast address on the vLAN: every DATA starts src_vip(4) src_port(2)
+	broadcast?: boolean;
 	pendingDnsKey: string | null;
 	wispCredit: number;
 	wispPending: Uint8Array[];
@@ -438,7 +526,18 @@ export class WispNetworkStack {
 	private connectedWispUrl: string | null = null;
 	private failoverAttempts = 0;
 
-	private readonly wsFactory: (url: string) => WebSocketLike;
+	private readonly wsFactory: (url: string, protocols?: string[]) => WebSocketLike;
+	private readonly offerV2: boolean;
+	private readonly vlanOptions: false | { room?: string; name?: string; clientKey?: Uint8Array };
+	private readonly onVlanEvent: ((ev: VlanEvent) => void) | null;
+	// per relay connection: v2 picked, handshake finished, and what the INFOs negotiated
+	private v2 = false;
+	private creditWindow = 0;
+	private uploadWindow = 0;
+	private readonly vlan: VlanState = {
+		active: false, prefix: 0, prefixLen: 0, udp: false, joined: false, synced: false, vip: 0, memberId: 0,
+		playerId: null, membersMax: 0, roomFlags: 0, ownerMemberId: 0, members: new Map(), services: new Map(), lastRefused: null,
+	};
 	private readonly httpFetcher: (req: ProxyHttpRequest) => Promise<ProxyHttpResponse>;
 	private readonly now: () => number;
 
@@ -474,7 +573,10 @@ export class WispNetworkStack {
 		this.now = options?.now ?? (() => Date.now());
 		this.wsFactory =
 			options?.webSocketFactory ??
-			((url: string) => new WebSocket(url) as unknown as WebSocketLike);
+			((url: string, protocols?: string[]) => new WebSocket(url, protocols) as unknown as WebSocketLike);
+		this.offerV2 = options?.wispV2 ?? true;
+		this.vlanOptions = options?.vlan ?? {};
+		this.onVlanEvent = options?.onVlanEvent ?? null;
 		this.httpFetcher = options?.httpFetcher ?? defaultProxyHttpFetcher;
 		this.interceptHttp = options?.interceptHttp ?? true;
 		this.syntheticDns = options?.syntheticDns ?? true;
@@ -575,6 +677,259 @@ export class WispNetworkStack {
 		}
 	}
 
+	private resetSessionState(): void {
+		this.v2 = false;
+		this.creditWindow = 0;
+		this.uploadWindow = 0;
+		const v = this.vlan;
+		v.active = false;
+		v.joined = false;
+		v.synced = false;
+		v.vip = 0;
+		v.memberId = 0;
+		v.members.clear();
+		v.services.clear();
+	}
+
+	getVlanState(): VlanState {
+		return this.vlan;
+	}
+
+	private isVlanIp(ip: number): boolean {
+		if (!this.vlan.active || this.vlan.prefixLen <= 0) return false;
+		const mask = this.vlan.prefixLen >= 32 ? 0xFFFFFFFF : (~((1 << (32 - this.vlan.prefixLen)) - 1)) >>> 0;
+		return ((ip & mask) >>> 0) === ((this.vlan.prefix & mask) >>> 0);
+	}
+
+	// stream 0 control packets (INFO reply, VLAN ops) wait with the CONNECTs until v2 is ready
+	private sendControl(pkt: Uint8Array): void {
+		this.ensureWebSocket();
+		if (this.ws && this.wsOpen) {
+			try {
+				this.ws.send(pkt);
+			} catch {
+				// onclose tears the streams down
+			}
+		} else if (this.pendingWireFrames.length < MAX_PENDING_WISP_CHUNKS) {
+			this.pendingWireFrames.push(pkt);
+		}
+	}
+
+	// the server's INFO: name back UDP, the stream limit, both byte credits, and the vLAN when all
+	// three it depends on are there
+	private onServerInfo(pkt: Uint8Array): void {
+		const info = parseInfo(pkt);
+		const ws = this.ws;
+		if (!info || !ws) return;
+		if (info.major !== WISP_V2_MAJOR) {
+			try {
+				ws.close();
+			} catch {
+				// onclose fails the streams
+			}
+			return;
+		}
+		const exts: Array<readonly [number, Uint8Array]> = [];
+		const empty = new Uint8Array(0);
+		if (info.exts.has(EXT_UDP)) exts.push([EXT_UDP, empty]);
+		if (info.exts.has(EXT_STREAM_LIMIT)) exts.push([EXT_STREAM_LIMIT, empty]);
+		if (info.exts.has(EXT_CREDIT)) {
+			this.creditWindow = STREAM_CREDIT_WINDOW;
+			exts.push([EXT_CREDIT, le32(STREAM_CREDIT_WINDOW)]);
+		}
+		const up = info.exts.get(EXT_UPLOAD_CREDIT);
+		if (up && up.length >= 4) {
+			const window = new DataView(up.buffer, up.byteOffset, up.byteLength).getUint32(0, true);
+			if (window > 0) {
+				this.uploadWindow = window;
+				exts.push([EXT_UPLOAD_CREDIT, empty]);
+			}
+		}
+		const vl = info.exts.get(EXT_VLAN);
+		if (vl && vl.length >= 7 && vl[0] >= 1 && this.vlanOptions !== false && this.creditWindow > 0 && this.uploadWindow > 0) {
+			const flags = vl[1] & VLAN_FLAG_UDP;
+			exts.push([EXT_VLAN, new Uint8Array([1, flags])]);
+			this.vlan.active = true;
+			this.vlan.udp = flags !== 0;
+			this.vlan.prefix = vipFrom(vl, 2);
+			this.vlan.prefixLen = vl[6];
+		}
+		try {
+			ws.send(buildInfo(exts));
+		} catch {
+			// onclose fails the streams
+		}
+	}
+
+	// the stream-0 CONTINUE after our INFO ends the v2 handshake
+	private onV2Ready(): void {
+		this.wsOpen = true;
+		const opts = this.vlanOptions;
+		if (this.vlan.active && opts !== false) {
+			this.vlanJoin(opts.room ?? '', opts.name ?? 'vibeOS', opts.clientKey ?? loadVlanClientKey(), true);
+		}
+		this.flushPendingWireFrames();
+	}
+
+	vlanJoin(room: string, name: string, clientKey: Uint8Array = loadVlanClientKey(), first = false): void {
+		const pkt = buildVlan(0, VLAN_JOIN, vlanJoinBody(room, name, clientKey));
+		// the JOIN goes ahead of CONNECTs queued during the handshake, so ones to vIPs find a room
+		if (first && this.ws) {
+			try {
+				this.ws.send(pkt);
+			} catch {
+				// onclose fails the streams
+			}
+			return;
+		}
+		this.sendControl(pkt);
+	}
+
+	vlanLeave(): void {
+		this.sendControl(buildVlan(0, VLAN_LEAVE));
+	}
+
+	vlanListen(proto: number, port: number): void {
+		this.sendControl(buildVlan(0, VLAN_LISTEN, vlanPortBody(proto, port)));
+	}
+
+	vlanUnlisten(proto: number, port: number): void {
+		this.sendControl(buildVlan(0, VLAN_UNLISTEN, vlanPortBody(proto, port)));
+	}
+
+	vlanAnnounce(serviceId: number, proto: number, port: number, name: string, txt: Uint8Array = new Uint8Array(0)): void {
+		this.sendControl(buildVlan(0, VLAN_ANNOUNCE, vlanAnnounceBody(serviceId, proto, port, name, txt)));
+	}
+
+	vlanWithdraw(serviceId: number): void {
+		this.sendControl(buildVlan(0, VLAN_WITHDRAW, vlanWithdrawBody(serviceId)));
+	}
+
+	vlanRename(name: string): void {
+		this.sendControl(buildVlan(0, VLAN_RENAME, vlanRenameBody(name)));
+	}
+
+	private onVlanPacket(pkt: Uint8Array): void {
+		const ev = parseVlan(pkt);
+		if (!ev) return;
+		const v = this.vlan;
+		switch (ev.op) {
+			case 'assign':
+				v.joined = true;
+				v.synced = false;
+				v.vip = ev.vip;
+				v.memberId = ev.memberId;
+				v.playerId = ev.playerId;
+				v.membersMax = ev.membersMax;
+				v.members.clear();
+				v.services.clear();
+				break;
+			case 'refused':
+				v.lastRefused = { op: ev.refusedOp, reason: ev.reason };
+				break;
+			case 'peer':
+				if (ev.joined) v.members.set(ev.memberId, { memberId: ev.memberId, vip: ev.vip, playerId: ev.playerId, name: ev.name });
+				else v.members.delete(ev.memberId);
+				break;
+			case 'service': {
+				const key = `${ev.memberId}:${ev.serviceId}`;
+				if (ev.added) v.services.set(key, { memberId: ev.memberId, serviceId: ev.serviceId, proto: ev.proto, port: ev.port, name: ev.name, txt: ev.txt });
+				else v.services.delete(key);
+				break;
+			}
+			case 'synced':
+				v.synced = true;
+				break;
+			case 'room':
+				v.roomFlags = ev.flags;
+				v.ownerMemberId = ev.ownerMemberId;
+				break;
+			case 'left':
+				v.joined = false;
+				v.synced = false;
+				v.members.clear();
+				v.services.clear();
+				break;
+			case 'accept':
+				this.onVlanAccept(ev);
+				break;
+		}
+		this.onVlanEvent?.(ev);
+	}
+
+	// a room member connected to a port this guest listens on: the bridge opens that connection
+	// toward the guest, from the member's vIP and port
+	private onVlanAccept(ev: Extract<VlanEvent, { op: 'accept' }>): void {
+		if (ev.proto === WISP_STREAM_UDP) {
+			const key = `${ev.dstPort}:${ev.srcVip}:${ev.srcPort}`;
+			const flow: UdpFlow = {
+				kind: 'udp', key, streamId: ev.streamId, guestIp: GUEST_IP, guestPort: ev.dstPort, remoteIp: ev.srcVip,
+				remotePort: ev.srcPort, isDns: false, pendingDnsKey: null, wispCredit: this.initialBufferSize,
+				wispPending: [], lastUsedMs: this.now(),
+			};
+			this.udpByKey.set(key, flow);
+			this.streamsById.set(ev.streamId, flow);
+			return;
+		}
+		const key = `${ev.dstPort}:${ev.srcVip}:${ev.srcPort}`;
+		const old = this.tcpByKey.get(key);
+		if (old) this.destroyTcp(old);
+		const iss = (0x20000000 + (ev.streamId & 0xFFFF) * 0x10000) >>> 0;
+		const conn: TcpConn = {
+			kind: 'tcp', key, streamId: ev.streamId, guestIp: GUEST_IP, guestPort: ev.dstPort, remoteIp: ev.srcVip,
+			remotePort: ev.srcPort, guestSeq: 0, hostSeq: (iss + 1) >>> 0, state: 'SYN_SENT',
+			wispCredit: this.initialBufferSize, wispPending: [], sndUna: (iss + 1) >>> 0, sndBuf: [], sndBufBytes: 0,
+			sndSent: 0, sndWnd: 0, mss: TCP_MSS, queuedAnyData: false, finQueued: false, finSent: false, guestFin: false,
+			dupAcks: 0, rtoMs: TCP_RTO_MIN_MS, rtoTimer: null, closedAtMs: 0, synRetries: 0,
+		};
+		this.tcpByKey.set(key, conn);
+		this.streamsById.set(ev.streamId, conn);
+		this.st.connectsTotal++;
+		this.sendGuestSyn(conn);
+	}
+
+	private sendGuestSyn(conn: TcpConn): void {
+		if (conn.state !== 'SYN_SENT' || this.closed) return;
+		this.sendTcpSegment(
+			conn.remoteIp, conn.remotePort, conn.guestIp, conn.guestPort, (conn.sndUna - 1) >>> 0, 0,
+			TCP_FLAG_SYN, null, 0, 0, true, false
+		);
+		if (typeof setTimeout !== 'function') return;
+		// a guest with nothing on the port answers RST; one that says nothing gets three tries
+		setTimeout(() => {
+			if (conn.state !== 'SYN_SENT' || this.tcpByKey.get(conn.key) !== conn) return;
+			conn.synRetries = (conn.synRetries ?? 0) + 1;
+			if (conn.synRetries > 3) {
+				this.destroyTcp(conn);
+				return;
+			}
+			this.sendGuestSyn(conn);
+		}, 1000 << (conn.synRetries ?? 0));
+	}
+
+	// 0xE4: may this stream send another DATA now
+	private canSendData(stream: TcpConn | UdpFlow): boolean {
+		if (stream.kind === 'udp') return this.v2 || stream.wispCredit > 0;
+		if (this.uploadWindow > 0) return (stream.upSent ?? 0) < (stream.upLimit ?? this.uploadWindow);
+		return stream.wispCredit > 0;
+	}
+
+	private chargeData(stream: TcpConn | UdpFlow, length: number): void {
+		if (stream.kind === 'tcp' && this.uploadWindow > 0) stream.upSent = (stream.upSent ?? 0) + length;
+		else if (!(stream.kind === 'udp' && this.v2)) stream.wispCredit--;
+	}
+
+	// 0xE2: let the relay run STREAM_CREDIT_WINDOW ahead of what the guest has acknowledged
+	private grantStreamCredit(conn: TcpConn, delivered: number): void {
+		if (this.creditWindow <= 0 || delivered <= 0) return;
+		conn.rxDelivered = (conn.rxDelivered ?? 0) + delivered;
+		const granted = conn.rxGranted ?? this.creditWindow;
+		const limit = conn.rxDelivered + this.creditWindow;
+		if (limit - granted < this.creditWindow / 2 || !this.streamsById.has(conn.streamId)) return;
+		conn.rxGranted = limit;
+		this.sendControl(buildCredit(EXT_CREDIT, conn.streamId, limit));
+	}
+
 	private ensureWebSocket(): void {
 		if (this.closed) return;
 		if (this.ws && (this.ws.readyState === 0 || this.ws.readyState === 1)) {
@@ -582,12 +937,15 @@ export class WispNetworkStack {
 		}
 		const url = this.fixedWispUrl ?? getRelayUrl();
 		try {
-			const ws = this.wsFactory(url);
+			const ws = this.offerV2 ? this.wsFactory(url, [WISP_V2_PROTOCOL]) : this.wsFactory(url);
 			ws.binaryType = 'arraybuffer';
 			this.ws = ws;
 			this.connectedWispUrl = url;
-			this.wsOpen = ws.readyState === 1;
-			let opened = this.wsOpen;
+			this.resetSessionState();
+			// wsOpen means streams may go out: at once on v1, after the INFO exchange on v2
+			let opened = ws.readyState === 1;
+			this.v2 = opened && ws.protocol === WISP_V2_PROTOCOL;
+			this.wsOpen = opened && !this.v2;
 			// a relay that is down can leave the handshake hanging for the browser's full timeout
 			const openTimer =
 				!opened && this.fixedWispUrl === null && typeof setTimeout === 'function'
@@ -607,8 +965,10 @@ export class WispNetworkStack {
 				if (openTimer !== null) clearTimeout(openTimer);
 				if (this.ws !== ws || this.closed) return;
 				opened = true;
-				this.wsOpen = true;
 				this.failoverAttempts = 0;
+				this.v2 = ws.protocol === WISP_V2_PROTOCOL;
+				if (this.v2) return; // the server's INFO comes first
+				this.wsOpen = true;
 				this.flushPendingWireFrames();
 			};
 
@@ -733,14 +1093,14 @@ export class WispNetworkStack {
 		if (length <= 0) return;
 		this.ensureWebSocket();
 		this.st.bytesToRelay += length;
-		if (this.ws && this.wsOpen && stream.wispCredit > 0 && stream.wispPending.length === 0) {
+		if (this.ws && this.wsOpen && this.canSendData(stream) && stream.wispPending.length === 0) {
 			const pktLen = 5 + length;
 			if (pktLen <= this.wispBuf.length) {
 				this.wispBuf[0] = WISP_DATA;
 				this.wispView.setUint32(1, stream.streamId, true);
 				this.wispBuf.set(payload.subarray(offset, offset + length), 5);
 				this.ws.send(this.wispBuf.subarray(0, pktLen));
-				stream.wispCredit--;
+				this.chargeData(stream, length);
 				return;
 			}
 		}
@@ -756,7 +1116,7 @@ export class WispNetworkStack {
 	private flushStreamPending(stream: TcpConn | UdpFlow): void {
 		if (!this.ws || !this.wsOpen) return;
 		const wasClosed = stream.kind === 'tcp' && this.guestRxWindow(stream.guestPort, stream.remoteIp, stream.remotePort) < TCP_MSS;
-		while (stream.wispCredit > 0 && stream.wispPending.length > 0) {
+		while (this.canSendData(stream) && stream.wispPending.length > 0) {
 			const chunk = stream.wispPending.shift()!;
 			if (stream.kind === 'tcp') stream.wispPendingBytes = Math.max(0, (stream.wispPendingBytes ?? 0) - chunk.length);
 			const pktLen = 5 + chunk.length;
@@ -765,7 +1125,7 @@ export class WispNetworkStack {
 				this.wispView.setUint32(1, stream.streamId, true);
 				this.wispBuf.set(chunk, 5);
 				this.ws.send(this.wispBuf.subarray(0, pktLen));
-				stream.wispCredit--;
+				this.chargeData(stream, chunk.length);
 			}
 		}
 		// a guest that saw a closed window waits for a window update before it sends again
@@ -793,15 +1153,38 @@ export class WispNetworkStack {
 		const view = new DataView(pkt.buffer, pkt.byteOffset, pkt.byteLength);
 		const streamId = view.getUint32(1, true);
 
+		if (type === WISP_INFO) {
+			if (streamId === 0 && this.v2 && !this.wsOpen) this.onServerInfo(pkt);
+			return;
+		}
+
+		if (type === EXT_VLAN) {
+			if (this.vlan.active) this.onVlanPacket(pkt);
+			return;
+		}
+
+		if (type === EXT_UPLOAD_CREDIT) {
+			const stream = this.streamsById.get(streamId);
+			const limit = parseCreditLimit(pkt);
+			if (!stream || stream.kind !== 'tcp' || limit === null || this.uploadWindow <= 0) return;
+			if (limit > (stream.upLimit ?? this.uploadWindow)) {
+				stream.upLimit = limit;
+				this.flushStreamPending(stream);
+			}
+			return;
+		}
+
 		if (type === WISP_CONTINUE) {
 			if (pkt.length < 9) return;
 			const bufRemaining = view.getUint32(5, true);
 			if (streamId === 0) {
 				this.initialBufferSize = Math.max(1, bufRemaining);
+				if (this.v2 && !this.wsOpen) this.onV2Ready();
 				return;
 			}
 			const stream = this.streamsById.get(streamId);
-			if (stream) {
+			// with upload credit a stream's CONTINUE is only the open confirmation
+			if (stream && !(stream.kind === 'tcp' && this.uploadWindow > 0)) {
 				stream.wispCredit = bufRemaining;
 				this.flushStreamPending(stream);
 			}
@@ -912,7 +1295,7 @@ export class WispNetworkStack {
 
 	// Sends as much buffered data as the guest window and the NIC RX ring allow.
 	private pumpTcp(conn: TcpConn): void {
-		if (conn.state === 'CLOSED' || this.closed) return;
+		if (conn.state === 'CLOSED' || conn.state === 'SYN_SENT' || this.closed) return;
 		let queuedAny = false;
 		while (conn.sndSent < conn.sndBufBytes) {
 			const inFlight = (conn.hostSeq - conn.sndUna) >>> 0;
@@ -1005,6 +1388,7 @@ export class WispNetworkStack {
 		conn.sndWnd = window;
 		if (acked > 0 && acked <= inFlight) {
 			const dataAcked = Math.min(acked, conn.sndBufBytes);
+			this.grantStreamCredit(conn, dataAcked);
 			let drop = dataAcked;
 			while (drop > 0 && conn.sndBuf.length > 0) {
 				const head = conn.sndBuf[0];
@@ -1058,6 +1442,14 @@ export class WispNetworkStack {
 				this.putDnsCache(flow.pendingDnsKey, buf.slice(offset, offset + length), ttlSec);
 			}
 			flow.pendingDnsKey = null;
+		}
+		if (flow.broadcast) {
+			// an answer on a broadcast stream names the member it came from
+			if (length < 6) return;
+			const srcVip = vipFrom(buf, offset);
+			const srcPort = (buf[offset + 4] | (buf[offset + 5] << 8)) & 0xFFFF;
+			this.sendUdpPacket(srcVip, srcPort, flow.guestIp, flow.guestPort, buf, offset + 6, length - 6, this.guestMac);
+			return;
 		}
 		this.sendUdpPacket(
 			flow.remoteIp,
@@ -1270,6 +1662,19 @@ export class WispNetworkStack {
 
 		if (dstPort === 53) {
 			this.handleDns(frame, srcIp, srcPort, dstIp, dataOff, dataLen);
+			return;
+		}
+
+		// broadcast and multicast reach room members on the vLAN (LAN game discovery); without a
+		// room nothing would answer, and the relay refuses those addresses anyway
+		const subnetBroadcast = ((GUEST_IP & SUBNET_MASK) | ~SUBNET_MASK) >>> 0;
+		const isBroadcast = dstIp === 0xFFFFFFFF || dstIp === subnetBroadcast || (dstIp >>> 28) === 0xE;
+		if (isBroadcast) {
+			if (!this.vlan.active || !this.vlan.udp || !this.vlan.joined) return;
+			const host = dstIp === subnetBroadcast ? '255.255.255.255' : formatIpv4(dstIp);
+			this.forwardUdpOverWisp(frame, srcIp, srcPort, dstIp, dstPort, host, dataOff, dataLen, false, null);
+			const flow = this.udpByKey.get(`${srcPort}:${dstIp}:${dstPort}`);
+			if (flow) flow.broadcast = true;
 			return;
 		}
 
@@ -1568,6 +1973,30 @@ export class WispNetworkStack {
 			return;
 		}
 
+		if (conn.state === 'SYN_SENT') {
+			// the guest listener answers the bridge's SYN for a vLAN ACCEPT
+			if ((flags & (TCP_FLAG_SYN | TCP_FLAG_ACK)) === (TCP_FLAG_SYN | TCP_FLAG_ACK) && ackNum === conn.sndUna) {
+				conn.guestSeq = (seq + 1) >>> 0;
+				conn.sndWnd = window;
+				for (let p = l4Off + TCP_HDR_LEN; p + 1 < l4Off + dataOffset; ) {
+					const kind = frame[p];
+					if (kind === 0) break;
+					if (kind === 1) {
+						p++;
+						continue;
+					}
+					const len = frame[p + 1];
+					if (len < 2) break;
+					if (kind === 2 && len === 4) conn.mss = Math.max(64, Math.min(TCP_MSS, (frame[p + 2] << 8) | frame[p + 3]));
+					p += len;
+				}
+				conn.state = 'ESTABLISHED';
+				this.sendTcpAck(conn);
+				this.pumpTcp(conn);
+			}
+			return;
+		}
+
 		if (conn.state === 'SYN_RCVD' && (flags & TCP_FLAG_ACK) !== 0) {
 			conn.state = 'ESTABLISHED';
 		}
@@ -1673,7 +2102,8 @@ export class WispNetworkStack {
 
 		const isGateway = dstIp === GATEWAY_IP || dstIp === DNS_IP;
 		const isExplicitProxy = dstIp === GATEWAY_IP && dstPort === HTTP_PROXY_PORT;
-		const isIntercepted = this.interceptHttp && dstPort === 80 && !isGateway;
+		// room members on the vLAN are reached as themselves, never through the HTTP proxy
+		const isIntercepted = this.interceptHttp && dstPort === 80 && !isGateway && !this.isVlanIp(dstIp);
 		const isLocalProxy = isExplicitProxy || isIntercepted || (isGateway && dstPort === 80);
 		const relayHost = isLocalProxy ? null : this.relayHostFor(dstIp);
 		const streamId = this.nextStreamId++;

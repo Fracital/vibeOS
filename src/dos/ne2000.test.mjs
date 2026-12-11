@@ -895,3 +895,158 @@ test('WispNetworkStack: guest TCP data past the relay credit is queued, never dr
 	assert.equal(st.connectsTotal, 1);
 	assert.ok(st.framesFromGuest >= 301 && st.framesToGuest >= 301);
 });
+
+test('WispNetworkStack: Wisp v2 INFO handshake, upload credit and the 0xE6 virtual LAN', () => {
+	const mem = new DosMemory({ memoryMb: 4 });
+	const nic = new Ne2000Nic();
+	nic.attachToMemory(mem);
+	initNe2000(mem, NE2000_PCI_IO_BASE);
+	let ws = null;
+	let offered = null;
+	const events = [];
+	const stack = new WispNetworkStack(nic, {
+		webSocketFactory: (url, protocols) => {
+			offered = protocols;
+			ws = new MockWebSocket(url);
+			ws.protocol = 'wisp-v2';
+			return ws;
+		},
+		vlan: { room: '', name: 'tester', clientKey: new Uint8Array(16).fill(7) },
+		onVlanEvent: (ev) => events.push(ev.op),
+	});
+	const pkt = (type, id, body) => {
+		const p = new Uint8Array(5 + body.length);
+		p[0] = type;
+		new DataView(p.buffer).setUint32(1, id >>> 0, true);
+		p.set(body, 5);
+		return p;
+	};
+	const ext = (id, meta) => {
+		const e = new Uint8Array(5 + meta.length);
+		e[0] = id;
+		new DataView(e.buffer).setUint32(1, meta.length, true);
+		e.set(meta, 5);
+		return e;
+	};
+	const le = (n, bytes) => {
+		const b = new Uint8Array(bytes);
+		const v = new DataView(b.buffer);
+		if (bytes === 2) v.setUint16(0, n, true);
+		else if (bytes === 4) v.setUint32(0, n, true);
+		else v.setBigUint64(0, BigInt(n), true);
+		return b;
+	};
+	const cat = (...a) => {
+		const out = new Uint8Array(a.reduce((n, x) => n + x.length, 0));
+		let o = 0;
+		for (const x of a) {
+			out.set(x, o);
+			o += x.length;
+		}
+		return out;
+	};
+	const tcp = (srcIp, dstIp, sport, dport, seq, ack, flags, payload = new Uint8Array(0)) => {
+		const t = new Uint8Array(20 + payload.length);
+		const v = new DataView(t.buffer);
+		v.setUint16(0, sport);
+		v.setUint16(2, dport);
+		v.setUint32(4, seq >>> 0);
+		v.setUint32(8, ack >>> 0);
+		t[12] = 0x50;
+		t[13] = flags;
+		v.setUint16(14, 65535);
+		t.set(payload, 20);
+		return buildIpv4Frame(nic.mac, GATEWAY_MAC, srcIp, dstIp, 6, t);
+	};
+	const peerVip = 0x0A420009; // 10.66.0.9
+
+	// a guest SYN to a room member before the handshake: its CONNECT waits
+	stack.handleGuestFrame(tcp(GUEST_IP, peerVip, 40000, 25565, 100, 0, 0x02));
+	assert.deepEqual(offered, ['wisp-v2']);
+	assert.equal(ws.sent.length, 0);
+	const synAck = readRxFrameFromNic(nic).frame;
+	const hostIss = new DataView(synAck.buffer, synAck.byteOffset).getUint32(34 + 4);
+
+	// server INFO offers UDP, 0xE2, 0xE3, 0xE4 (window 1500) and the vLAN on 10.66.0.0/16
+	ws.emitMessage(cat(new Uint8Array([0x05, 0, 0, 0, 0, 2, 1]), ext(0x01, new Uint8Array(0)), ext(0xE2, new Uint8Array(0)),
+		ext(0xE3, le(2048, 4)), ext(0xE4, le(1500, 4)), ext(0xE6, new Uint8Array([1, 1, 10, 66, 0, 0, 16]))));
+	assert.equal(ws.sent.length, 1);
+	const info = ws.sent[0];
+	assert.equal(info[0], 0x05);
+	const named = [];
+	for (let p = 7; p < info.length; ) {
+		const len = new DataView(info.buffer).getUint32(p + 1, true);
+		named.push([info[p], [...info.subarray(p + 5, p + 5 + len)]]);
+		p += 5 + len;
+	}
+	assert.deepEqual(named, [[0x01, []], [0xE3, []], [0xE2, [0, 0, 16, 0]], [0xE4, []], [0xE6, [1, 1]]]);
+
+	// stream-0 CONTINUE ends the handshake: JOIN first, then the queued CONNECT
+	ws.emitMessage(pkt(0x03, 0, le(64, 4)));
+	assert.equal(ws.sent[1][0], 0xE6);
+	assert.equal(ws.sent[1][5], 0x01);
+	assert.equal(ws.sent[1][6], 0); // lobby
+	assert.equal(new TextDecoder().decode(ws.sent[1].subarray(8, 14)), 'tester');
+	assert.equal(ws.sent[2][0], 0x01);
+	assert.equal(new TextDecoder().decode(ws.sent[2].subarray(8)), '10.66.0.9');
+	const outId = new DataView(ws.sent[2].buffer).getUint32(1, true);
+
+	// ASSIGN, a PEER, a SERVICE and SYNCED fill the room state
+	ws.emitMessage(pkt(0xE6, 0, cat(new Uint8Array([0x81, 10, 66, 0, 5]), le(1, 4), new Uint8Array(8).fill(1), le(64, 2))));
+	ws.emitMessage(pkt(0xE6, 0, cat(new Uint8Array([0x83, 1]), le(2, 4), new Uint8Array([10, 66, 0, 9]), new Uint8Array(8), new Uint8Array([4]), new TextEncoder().encode('host'))));
+	ws.emitMessage(pkt(0xE6, 0, cat(new Uint8Array([0x84, 1]), le(2, 4), le(1, 2), new Uint8Array([1]), le(25565, 2), new Uint8Array([5]), new TextEncoder().encode('world'), le(0, 2))));
+	ws.emitMessage(pkt(0xE6, 0, new Uint8Array([0x86])));
+	const vs = stack.getVlanState();
+	assert.equal(vs.vip, 0x0A420005);
+	assert.equal(vs.members.get(2).name, 'host');
+	assert.equal(vs.services.get('2:1').port, 25565);
+	assert.equal(vs.synced, true);
+	assert.deepEqual(events, ['assign', 'peer', 'service', 'synced']);
+
+	// upload credit counts bytes: two 1000 byte segments start under 1500, the third waits
+	stack.handleGuestFrame(tcp(GUEST_IP, peerVip, 40000, 25565, 101, hostIss + 1, 0x10));
+	const seg = new Uint8Array(1000).fill(0x61);
+	for (let i = 0; i < 3; i++) stack.handleGuestFrame(tcp(GUEST_IP, peerVip, 40000, 25565, 101 + i * 1000, hostIss + 1, 0x18, seg));
+	const dataOut = () => ws.sent.filter((p) => p[0] === 0x02 && new DataView(p.buffer).getUint32(1, true) === outId).length;
+	assert.equal(dataOut(), 2);
+	ws.emitMessage(pkt(0xE4, outId, le(10000, 8)));
+	assert.equal(dataOut(), 3);
+	while (readRxFrameFromNic(nic)) { /* guest ACKs */ }
+
+	// ACCEPT on a server stream: the bridge opens the connection toward the guest's port 8080
+	const accId = 0x80000001;
+	stack.vlanListen(1, 8080);
+	assert.deepEqual([...ws.sent[ws.sent.length - 1].subarray(5)], [0x03, 1, 0x90, 0x1F]);
+	ws.emitMessage(pkt(0xE6, accId, cat(new Uint8Array([0x85, 1, 10, 66, 0, 9]), le(50000, 2), new Uint8Array([10, 66, 0, 5]), le(8080, 2))));
+	const syn = readRxFrameFromNic(nic).frame;
+	const sv = new DataView(syn.buffer, syn.byteOffset);
+	assert.equal(sv.getUint32(26), peerVip);
+	assert.equal(sv.getUint16(34), 50000);
+	assert.equal(sv.getUint16(36), 8080);
+	assert.equal(syn[34 + 13], 0x02);
+	const bridgeIss = sv.getUint32(38);
+	stack.handleGuestFrame(tcp(GUEST_IP, peerVip, 8080, 50000, 9000, bridgeIss + 1, 0x12));
+	const ack = readRxFrameFromNic(nic).frame;
+	assert.equal(ack[34 + 13], 0x10);
+	assert.equal(new DataView(ack.buffer, ack.byteOffset).getUint32(42), 9001);
+	ws.emitMessage(pkt(0x02, accId, new TextEncoder().encode('hello guest')));
+	const data = readRxFrameFromNic(nic).frame;
+	assert.equal(new TextDecoder().decode(data.subarray(54)), 'hello guest');
+
+	// a broadcast from the guest reaches the room; the answer names its member
+	const udp = new Uint8Array(8 + 3);
+	const uv = new DataView(udp.buffer);
+	uv.setUint16(0, 4445);
+	uv.setUint16(2, 4445);
+	uv.setUint16(4, 11);
+	udp.set([1, 2, 3], 8);
+	stack.handleGuestFrame(buildIpv4Frame(nic.mac, new Uint8Array(6).fill(0xFF), GUEST_IP, 0xFFFFFFFF, 17, udp));
+	const bc = ws.sent.find((p) => p[0] === 0x01 && p[5] === 0x02);
+	assert.equal(new TextDecoder().decode(bc.subarray(8)), '255.255.255.255');
+	const bcId = new DataView(bc.buffer).getUint32(1, true);
+	ws.emitMessage(pkt(0x02, bcId, cat(new Uint8Array([10, 66, 0, 9]), le(4445, 2), new Uint8Array([9, 9]))));
+	const ans = readRxFrameFromNic(nic).frame;
+	assert.equal(new DataView(ans.buffer, ans.byteOffset).getUint32(26), peerVip);
+	assert.deepEqual([...ans.subarray(42, 44)], [9, 9]); // the frame is padded to 60 bytes
+	stack.close();
+});

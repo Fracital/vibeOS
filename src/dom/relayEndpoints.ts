@@ -21,9 +21,23 @@ export function isKnownRelay(url: string | null | undefined): boolean {
 	return url != null && RELAY_ENDPOINTS.includes(url);
 }
 
+export const RELAY_OVERRIDE_KEY = 'vibeos.relay.override';
+
+// a ws:// or wss:// URL in local storage under RELAY_OVERRIDE_KEY replaces every endpoint, for
+// testing against a dev relay; read on each call so setting it applies to the next connection
+export function getRelayOverride(): string | null {
+	try {
+		const store = (globalThis as { localStorage?: Storage }).localStorage;
+		const v = store?.getItem(RELAY_OVERRIDE_KEY)?.trim();
+		return v && /^wss?:\/\/\S+$/i.test(v) ? v : null;
+	} catch {
+		return null;
+	}
+}
+
 // The relay to use right now. Never blocks: before the first probe finishes it is the primary.
 export function getRelayUrl(): string {
-	return selected;
+	return getRelayOverride() ?? selected;
 }
 
 export function onRelayChange(listener: RelayListener): () => void {
