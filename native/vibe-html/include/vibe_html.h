@@ -37,6 +37,10 @@ int vibe_html_add_stylesheet(const char *href);
 // deterministically; a negative value returns to the monotonic clock.
 void vibe_html_set_clock(double ms);
 
+// 1: scrollbars take no space and are not painted (headless Chromium's --hide-scrollbars,
+// for pixel diffs). Call before vibe_html_open.
+void vibe_html_set_hide_scrollbars(int hide);
+
 // Runs timers and observers, then restyles, lays out, paints and rasterizes the page into
 // `px`: w x h device pixels (css size x dpr, rounded), premultiplied RGBA8, row 0 on top,
 // `stride` bytes per row. The buffer is drawn over, not cleared: clear it first (to the

@@ -22,6 +22,9 @@ Render
     [--frames 2] [--css extra.css] [--repeat 10]
 
 Pixel diff against Chromium
-  node tooling/vibe-html-diff.mjs (renders the pages in native/vibe-html/tests/pages with
-  vibe-html and with headless Chromium, writes PNGs and diffs under
-  ~/.cache/vibenative-build/html/diff)
+  Serve a build (python3 -m http.server 4461 in dist/), then in a browser slot:
+    node tooling/vibe-html-snapshot.mjs   static snapshots of the live desktop (DOM, CSS,
+                                          assets) in ~/.cache/vibenative-build/html/pages
+    node tooling/vibe-html-diff.mjs       renders each snapshot with Chromium and vibe-html;
+                                          chrome.png, vibe.png, diff.png and report.json in
+                                          ~/.cache/vibenative-build/html/diff

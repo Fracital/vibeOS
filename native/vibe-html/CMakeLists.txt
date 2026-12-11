@@ -21,13 +21,23 @@ if (NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Release)
 endif ()
 
-# FreeType: only the outline font formats the pages use; no compression or PNG glyph
-# libraries, so the build needs nothing beyond libc.
+# FreeType: only the outline font formats the pages use; no zlib, PNG or HarfBuzz.
 set(FT_DISABLE_ZLIB TRUE CACHE BOOL "" FORCE)
 set(FT_DISABLE_BZIP2 TRUE CACHE BOOL "" FORCE)
 set(FT_DISABLE_PNG TRUE CACHE BOOL "" FORCE)
 set(FT_DISABLE_HARFBUZZ TRUE CACHE BOOL "" FORCE)
-set(FT_DISABLE_BROTLI TRUE CACHE BOOL "" FORCE)
+# WOFF2 web fonts (the desktop's Open Sans and Noto Sans packs) need a Brotli decoder: the
+# system libbrotlidec when there is one, else WOFF2 faces fail to load and text falls back.
+find_package(PkgConfig QUIET)
+if (PKG_CONFIG_FOUND)
+    pkg_check_modules(VH_BROTLIDEC QUIET libbrotlidec)
+endif ()
+if (VH_BROTLIDEC_FOUND)
+    set(FT_DISABLE_BROTLI FALSE CACHE BOOL "" FORCE)
+    set(FT_REQUIRE_BROTLI TRUE CACHE BOOL "" FORCE)
+else ()
+    set(FT_DISABLE_BROTLI TRUE CACHE BOOL "" FORCE)
+endif ()
 set(SKIP_INSTALL_ALL TRUE CACHE BOOL "" FORCE)
 add_subdirectory(third_party/freetype EXCLUDE_FROM_ALL)
 add_subdirectory(third_party/lexbor EXCLUDE_FROM_ALL)
@@ -55,5 +65,5 @@ if (VIBE_HTML_GL)
 endif ()
 
 add_executable(vibe-html-render tools/render.c)
-target_include_directories(vibe-html-render PRIVATE src/engine third_party/stb)
+target_include_directories(vibe-html-render PRIVATE src/engine src/core)
 target_link_libraries(vibe-html-render PRIVATE vibe_html)

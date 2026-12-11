@@ -46,6 +46,11 @@ void vibe_html_set_clock(const double ms)
     engine_set_clock_override(ms);
 }
 
+void vibe_html_set_hide_scrollbars(const int hide)
+{
+    engine_set_hide_scrollbars(hide);
+}
+
 int vibe_html_render(uint8_t *px, const int w, const int h, const int stride)
 {
     Engine *g = engine_get();

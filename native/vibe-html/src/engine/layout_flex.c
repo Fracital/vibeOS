@@ -2,7 +2,7 @@
  * layout_flex.c - flexbox subset used by the Krunker UI (inventory section 6):
  * row/column (+reverse), nowrap/wrap, justify-content (start/end/center/
  * space-between/space-around/space-evenly), align-items (stretch/start/end/
- * center; baseline treated as start), flex-grow/flex-shrink/flex-basis,
+ * center; baseline on row lines), flex-grow/flex-shrink/flex-basis,
  * automatic minimum size (min-content), auto margins on the main axis,
  * align-content (normal/stretch, start, end, center, space-*) for wrapped lines
  * with a definite cross size,
@@ -27,7 +27,7 @@ typedef struct FItem {
     float pos_main, pos_cross;
 } FItem;
 
-typedef struct FLine { int first, count; float cross; float pos; } FLine;
+typedef struct FLine { int first, count; float cross; float pos; float baseline; } FLine;
 
 /* display: -webkit-box: Blink's flexbox emulation takes the direction from -webkit-box-orient
  * (flex-direction does not apply; -webkit-box-direction is not supported: normal) */
@@ -69,6 +69,22 @@ static void item_layout(LayoutTree *t, Box *c, float cw, float ch_def, float w, 
 static int item_align(const CssComputed *s, const CssComputed *cs)
 {
     return cs->align_self != CSS_ALIGN_ITEMS_AUTO ? cs->align_self : s->align_items;
+}
+
+/* Baseline alignment applies to items without auto cross margins. */
+static int flex_baseline_item(const CssComputed *s, const FItem *it)
+{
+    return item_align(s, it->b->style) == CSS_ALIGN_ITEMS_BASELINE && !it->auto_c0 && !it->auto_c1;
+}
+
+/* An item's first baseline from its border-box top; one without a line box synthesizes it
+   from the bottom of its border box (CSS Box Alignment 3, 9.1). */
+static float flex_item_baseline(const FItem *it)
+{
+    const Box *c = it->b;
+    float bl = c->first_baseline >= 0 ? c->first_baseline : c->baseline_offset;
+    if (bl < 0 || (c->flags & BOXF_SCROLL_CONTAINER)) bl = it->cross;
+    return bl;
 }
 
 static float clampf_mm(float v, float mn, float mx) { if (v > mx) v = mx; if (v < mn) v = mn; return v; }
@@ -355,10 +371,22 @@ void layout_flex_contents(LayoutTree *t, Box *b, const LayoutInput *in, float *c
     float total_cross = 0;
     for (int l = 0; l < nl; l++) {
         FLine *ln = &lines[l];
-        float mx = 0;
-        for (int j = 0; j < ln->count; j++) { FItem *it = &items[ln->first + j]; mx = kn_maxf(mx, it->cross + it->cm0 + it->cm1); }
-        ln->cross = mx;
-        total_cross += mx + (l ? gap_cross : 0);
+        float mx = 0, above = 0, below = 0;
+        for (int j = 0; j < ln->count; j++) {
+            FItem *it = &items[ln->first + j];
+            if (row && flex_baseline_item(s, it)) {
+                /* baseline-aligned items share a line baseline: the line holds the tallest part
+                   above it plus the deepest part below it (CSS Flexbox 9.4 step 8) */
+                const float bl = it->cm0 + flex_item_baseline(it);
+                above = kn_maxf(above, bl);
+                below = kn_maxf(below, it->cross + it->cm0 + it->cm1 - bl);
+            } else {
+                mx = kn_maxf(mx, it->cross + it->cm0 + it->cm1);
+            }
+        }
+        ln->cross = kn_maxf(mx, above + below);
+        ln->baseline = above;
+        total_cross += ln->cross + (l ? gap_cross : 0);
     }
     /* the height its lines give a row container whose own is auto, before a definite height
        replaces it: the content size suggestion of the automatic minimum size (CSS Flexbox 4.5).
@@ -473,6 +501,9 @@ void layout_flex_contents(LayoutTree *t, Box *b, const LayoutInput *in, float *c
                 switch (item_align(s, it->b->style)) {
                 case CSS_ALIGN_ITEMS_FLEX_END: off = space; break;
                 case CSS_ALIGN_ITEMS_CENTER: off = space * 0.5f; break;
+                case CSS_ALIGN_ITEMS_BASELINE:
+                    if (row) off = ln->baseline - (it->cm0 + flex_item_baseline(it));
+                    break;
                 default: off = 0; break;
                 }
             }

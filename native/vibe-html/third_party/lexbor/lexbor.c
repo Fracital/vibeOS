@@ -78420,6 +78420,20 @@ lxb_selectors_state_after_find(lxb_selectors_t *selectors,
 {
     selectors->current = selectors->current->parent;
 
+    /* VIBE-HTML local fix: an :is()/:where() compound behind a descendant
+     * combinator that failed on one ancestor must go on with the next
+     * ancestor (entry->node is the one that failed), as plain compounds do
+     * in lxb_selectors_descendant(); `:where(#root) .item` matched only
+     * when #root was the direct parent. */
+    entry = selectors->current->entry;
+    if (!selectors->current->forward
+        && entry->combinator == LXB_CSS_SELECTOR_COMBINATOR_DESCENDANT
+        && entry->node != NULL)
+    {
+        selectors->state = lxb_selectors_state_find;
+        return entry;
+    }
+
     lxb_selectors_switch_to_not_found(selectors, selectors->current);
 
     return selectors->current->entry;

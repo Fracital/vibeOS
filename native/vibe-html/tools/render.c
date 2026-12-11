@@ -1,7 +1,10 @@
 // vibe-html-render: renders an HTML page headless to PNG with the software rasterizer.
 //
 //   vibe-html-render page.html out.png [--size 1280x800] [--dpr 1] [--bg #ffffff|transparent]
-//                    [--clock MS] [--frames N] [--css extra.css] [--repeat N]
+//                    [--clock MS] [--frames N] [--css extra.css] [--repeat N] [--hide-scrollbars]
+//                    [--rects "sel1;sel2"]
+//
+// --rects prints getBoundingClientRect of the first match of each selector after the render.
 //
 // --bg is what the page is drawn over (a browser tab's white by default). --clock pins the
 // engine clock for deterministic animation states (default 0). --frames renders that many
@@ -14,6 +17,7 @@
 #include <time.h>
 
 #include "vibe_html.h"
+#include "html_dom.h"
 
 static double now_ms(void) {
     struct timespec ts;
@@ -108,7 +112,7 @@ static int cmp_double(const void *a, const void *b) {
 int main(int argc, char **argv) {
     if (argc < 3) {
         fprintf(stderr, "usage: vibe-html-render page.html out.png [--size WxH] [--dpr N] [--bg #rrggbb|transparent]\n"
-                        "                        [--clock MS] [--frames N] [--css href] [--repeat N]\n");
+                        "                        [--clock MS] [--frames N] [--css href] [--repeat N] [--hide-scrollbars]\n");
         return 2;
     }
     const char *page = argv[1], *out = argv[2];
@@ -118,6 +122,7 @@ int main(int argc, char **argv) {
     int transparent = 0;
     uint8_t bg[3] = {255, 255, 255};
     const char *css[16];
+    const char *rects = NULL;
     int n_css = 0;
     for (int i = 3; i < argc; i++) {
         const char *a = argv[i], *v = i + 1 < argc ? argv[i + 1] : NULL;
@@ -126,6 +131,8 @@ int main(int argc, char **argv) {
         else if (!strcmp(a, "--clock") && v) { clock = atof(v); i++; }
         else if (!strcmp(a, "--frames") && v) { frames = atoi(v); i++; }
         else if (!strcmp(a, "--repeat") && v) { repeat = atoi(v); i++; }
+        else if (!strcmp(a, "--hide-scrollbars")) vibe_html_set_hide_scrollbars(1);
+        else if (!strcmp(a, "--rects") && v) { rects = v; i++; }
         else if (!strcmp(a, "--css") && v) { if (n_css < 16) css[n_css++] = v; i++; }
         else if (!strcmp(a, "--bg") && v) {
             if (!strcmp(v, "transparent")) transparent = 1;
@@ -203,6 +210,16 @@ int main(int argc, char **argv) {
            t_load, t_first, tm.restyle_ms, tm.layout_ms, tm.paint_ms, tm.raster_ms, tm.dl_items);
     if (repeat > 0) printf(", median frame %.1f ms over %d", median, repeat);
     printf("\n");
+    if (rects) {
+        char buf[4096];
+        snprintf(buf, sizeof buf, "%s", rects);
+        for (char *sel = strtok(buf, ";"); sel; sel = strtok(NULL, ";")) {
+            HtmlRect r = {0, 0, 0, 0};
+            const HtmlElem e = html_dom_query(0, sel);
+            if (e && html_dom_get_rect(e, &r)) printf("rect %s: %.2f %.2f %.2f %.2f\n", sel, r.x, r.y, r.w, r.h);
+            else printf("rect %s: none\n", sel);
+        }
+    }
     free(px);
     vibe_html_close();
     return 0;
