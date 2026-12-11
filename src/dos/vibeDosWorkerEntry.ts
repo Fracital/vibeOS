@@ -1421,20 +1421,6 @@ export class VibeDosDedicatedWorker {
 			return;
 		}
 
-		// Windows 95's VMMouse driver lands absolute packets 1 or 2 pixels off; with its kernel cursor
-		// known, the sync's pre-offset nudge (sent as a VMMouse relative packet) is exact.
-		if (
-			machine.vmmouse.isAbsoluteActive() &&
-			this.guestMouseSync.isActive() &&
-			this.guestMouseSync.apply(machine, tx, ty, mask)
-		) {
-			this.lastMouseX = tx;
-			this.lastMouseY = ty;
-			this.lastMouseButtons = mask;
-			this.maybeReportMouseStatus();
-			return;
-		}
-
 		// Hardware absolute pointers (VMMouse backdoor > USB HID Tablet) bypass relative corner-homing.
 		if (machine.isAbsoluteMouseActive()) {
 			if (
