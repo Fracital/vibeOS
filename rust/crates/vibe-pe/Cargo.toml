@@ -1,0 +1,16 @@
+[package]
+name = "vibe-pe"
+version = "0.1.0"
+description = "Bounds-checked MZ, NE, LE/LX, PE32 and PE32+ parser for the vibeOS Windows runtime"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+# rlib for the other workspace crates (vibe-census, vibe-x86), cdylib for the wasm32 module
+# that src/nt/vibePe.ts loads
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+
+[dev-dependencies]
