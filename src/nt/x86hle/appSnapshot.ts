@@ -145,12 +145,19 @@ export interface AppPreviewCatalogEntry {
 	versionId: string;
 	title: string;
 	windowTitles: string[];
+	width: number;
+	height: number;
 	geometry: { width: number; height: number };
+	hasMenu: boolean;
+	hasStatusBar: boolean;
+	controlsCount: number;
 	hwndCount: number;
 	surfaceCount: number;
 	previewUrl: string;
+	vsnapUrl?: string;
 	snapshotUrl?: string;
 	snapshotBytes?: number;
+	state: 'warm-idle' | 'warm-window' | 'preview-only';
 	instructionsWarmed: number;
 }
 
@@ -184,7 +191,17 @@ interface GuestMemoryInternal {
 interface Win32SurfaceLike {
 	width: number;
 	height: number;
-	pixels: Uint8ClampedArray | Uint8Array;
+	rgba?: Uint8ClampedArray | Uint8Array;
+	pixels?: Uint8ClampedArray | Uint8Array;
+	u32?: Uint32Array;
+	dirty?: boolean;
+}
+
+function getSurfaceBytes(surface: Win32SurfaceLike | undefined): Uint8ClampedArray | Uint8Array | null {
+	if (!surface || surface.width <= 0 || surface.height <= 0) return null;
+	const buf = surface.rgba ?? surface.pixels;
+	if (!buf || buf.byteLength === 0) return null;
+	return buf;
 }
 
 interface Win32Internal {
@@ -359,11 +376,12 @@ export function captureAppSnapshot(
 	let surfaceCount = 0;
 	for (const [hwnd, winObj] of win32Int.windows.entries()) {
 		const surface = winObj.surface as Win32SurfaceLike | undefined;
-		if (surface && surface.pixels && surface.width > 0 && surface.height > 0) {
+		const surfaceBuf = getSurfaceBytes(surface);
+		if (surface && surfaceBuf) {
 			const raw = new Uint8Array(
-				surface.pixels.buffer,
-				surface.pixels.byteOffset,
-				surface.pixels.byteLength,
+				surfaceBuf.buffer,
+				surfaceBuf.byteOffset,
+				surfaceBuf.byteLength,
 			);
 			bitmapChunks.push(raw);
 			bitmaps.push({
@@ -377,26 +395,29 @@ export function captureAppSnapshot(
 			bitmapCursor += raw.byteLength;
 			surfaceCount++;
 		}
-		serializedWindows.push([hwnd, sanitizeForJson(winObj, new Set(['surface']))]);
+		serializedWindows.push([hwnd, sanitizeForJson(winObj, new Set(['surface', 'framebuffer']))]);
 	}
 
 	const serializedGdiObjects: Array<[number, Record<string, unknown>]> = [];
 	for (const [handle, gdiObj] of win32Int.gdi.objects.entries()) {
 		if (gdiObj.stock === true) continue;
-		if (gdiObj.kind === 'bitmap' && gdiObj.pixels instanceof Uint8ClampedArray) {
-			const pixels = gdiObj.pixels as Uint8ClampedArray;
-			const raw = new Uint8Array(pixels.buffer, pixels.byteOffset, pixels.byteLength);
+		const gdiSurface = gdiObj.surface as Win32SurfaceLike | undefined;
+		const gdiBuf = getSurfaceBytes(gdiSurface) ?? (gdiObj.pixels instanceof Uint8ClampedArray ? gdiObj.pixels : null);
+		if (gdiObj.kind === 'bitmap' && gdiBuf) {
+			const raw = new Uint8Array(gdiBuf.buffer, gdiBuf.byteOffset, gdiBuf.byteLength);
+			const bmpW = gdiSurface?.width ?? Number(gdiObj.width ?? 0);
+			const bmpH = gdiSurface?.height ?? Number(gdiObj.height ?? 0);
 			bitmapChunks.push(raw);
 			bitmaps.push({
 				kind: 'gdi-bitmap',
 				id: handle,
-				width: Number(gdiObj.width ?? 0),
-				height: Number(gdiObj.height ?? 0),
+				width: bmpW,
+				height: bmpH,
 				byteOffset: bitmapCursor,
 				byteLength: raw.byteLength,
 			});
 			bitmapCursor += raw.byteLength;
-			serializedGdiObjects.push([handle, sanitizeForJson(gdiObj, new Set(['pixels']))]);
+			serializedGdiObjects.push([handle, sanitizeForJson(gdiObj, new Set(['surface', 'pixels']))]);
 		} else {
 			serializedGdiObjects.push([handle, sanitizeForJson(gdiObj)]);
 		}
@@ -713,13 +734,17 @@ export function restoreAppSnapshot(hle: X86HleKernel, snapshot: DecodedAppSnapsh
 		const winObj = hydrateFromJson(rawWin) as Record<string, unknown>;
 		const ref = surfaceRefs.get(hwnd);
 		if (ref && ref.byteOffset + ref.byteLength <= bitmapBlob.byteLength) {
-			const pixels = new Uint8ClampedArray(ref.byteLength);
-			pixels.set(bitmapBlob.subarray(ref.byteOffset, ref.byteOffset + ref.byteLength));
+			const rgba = new Uint8ClampedArray(ref.byteLength);
+			rgba.set(bitmapBlob.subarray(ref.byteOffset, ref.byteOffset + ref.byteLength));
+			const u32 = new Uint32Array(rgba.buffer, rgba.byteOffset, rgba.byteLength >>> 2);
 			winObj.surface = {
 				width: ref.width,
 				height: ref.height,
-				pixels,
+				rgba,
+				u32,
+				dirty: true,
 			};
+			winObj.framebuffer = rgba;
 		}
 		win32Int.windows.set(hwnd, winObj);
 	}
@@ -775,9 +800,16 @@ export function restoreAppSnapshot(hle: X86HleKernel, snapshot: DecodedAppSnapsh
 		const obj = hydrateFromJson(rawObj) as Record<string, unknown>;
 		const ref = gdiBitmapRefs.get(handle);
 		if (ref && ref.byteOffset + ref.byteLength <= bitmapBlob.byteLength) {
-			const pixels = new Uint8ClampedArray(ref.byteLength);
-			pixels.set(bitmapBlob.subarray(ref.byteOffset, ref.byteOffset + ref.byteLength));
-			obj.pixels = pixels;
+			const rgba = new Uint8ClampedArray(ref.byteLength);
+			rgba.set(bitmapBlob.subarray(ref.byteOffset, ref.byteOffset + ref.byteLength));
+			const u32 = new Uint32Array(rgba.buffer, rgba.byteOffset, rgba.byteLength >>> 2);
+			obj.surface = {
+				width: ref.width,
+				height: ref.height,
+				rgba,
+				u32,
+				dirty: false,
+			};
 		}
 		win32Int.gdi.objects.set(handle, obj);
 	}
@@ -791,11 +823,12 @@ export function restoreAppSnapshot(hle: X86HleKernel, snapshot: DecodedAppSnapsh
 	hle.win32.callbacks.onWindowTreeUpdate?.(restoredTree);
 	for (const [hwnd, winObj] of win32Int.windows.entries()) {
 		const surface = winObj.surface as Win32SurfaceLike | undefined;
-		if (surface && surface.width > 0 && surface.height > 0 && surface.pixels.byteLength > 0) {
+		const surfaceBuf = getSurfaceBytes(surface);
+		if (surface && surfaceBuf) {
 			const rgba =
-				surface.pixels instanceof Uint8ClampedArray
-					? surface.pixels
-					: new Uint8ClampedArray(surface.pixels);
+				surfaceBuf instanceof Uint8ClampedArray
+					? surfaceBuf
+					: new Uint8ClampedArray(surfaceBuf);
 			hle.win32.callbacks.onFramebufferUpdate?.(hwnd, surface.width, surface.height, rgba);
 		}
 	}

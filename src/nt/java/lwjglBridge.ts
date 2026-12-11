@@ -205,6 +205,7 @@ layout(location = 1) in vec2 aUv;
 layout(location = 2) in vec4 aColor;
 layout(location = 3) in vec2 aUv1;
 uniform mat4 uMvp;
+uniform mat4 uTexMat0;
 uniform mat4 uTexMat1;
 out vec2 vUv;
 out vec2 vUv1;
@@ -213,7 +214,7 @@ out float vDepth;
 void main() {
 	vec4 pos = uMvp * vec4(aPos, 1.0);
 	gl_Position = pos;
-	vUv = aUv;
+	vUv = (uTexMat0 * vec4(aUv, 0.0, 1.0)).xy;
 	vUv1 = (uTexMat1 * vec4(aUv1, 0.0, 1.0)).xy;
 	vColor = aColor;
 	vDepth = abs(pos.w);
@@ -254,6 +255,60 @@ void main() {
 	fragColor = col;
 }`;
 
+export interface GlTextureLevelSnapshot {
+	level: number;
+	width: number;
+	height: number;
+	rgba: Uint8Array | null;
+}
+
+export interface GlTextureSnapshot {
+	id: number;
+	params: Array<[number, number]>;
+	levels: GlTextureLevelSnapshot[];
+}
+
+export interface GlRenderbufferSnapshot {
+	id: number;
+	internalFormat: number;
+	width: number;
+	height: number;
+}
+
+export interface GlFramebufferSnapshot {
+	id: number;
+	texAttachments: Array<[number, number, number]>; // [attachment, texId, level]
+	rbAttachments: Array<[number, number]>; // [attachment, rbId]
+}
+
+export interface LwjglSnapshot {
+	nextId: number;
+	width: number;
+	height: number;
+	title: string;
+	caps: Array<[number, boolean]>;
+	tex2DEnabled: [boolean, boolean];
+	boundTextures: [number, number];
+	activeTextureUnit: number;
+	blendState: [number, number, number, number];
+	depthFunc: number;
+	depthMask: boolean;
+	cullFace: number;
+	alphaFunc: number;
+	alphaRef: number;
+	clearColor: [number, number, number, number];
+	colorMask: [boolean, boolean, boolean, boolean];
+	curColor: [number, number, number, number];
+	matrixMode: number;
+	projectionTop: Float32Array;
+	modelviewTop: Float32Array;
+	textures: GlTextureSnapshot[];
+	renderbuffers: GlRenderbufferSnapshot[];
+	framebuffers: GlFramebufferSnapshot[];
+	buffers: Array<[number, Uint8Array]>;
+	displayLists: Array<[number, Array<{ mode: number; data: Float32Array }>]>;
+}
+
 export class LwjglBridge {
 	canvas: HTMLCanvasElement | OffscreenCanvas | null = null;
 	gl: WebGL2RenderingContext | null = null;
@@ -289,10 +344,18 @@ export class LwjglBridge {
 	fogEnd = 128;
 	readonly fogColor = new Float32Array([0.7, 0.8, 1.0, 1.0]);
 	clearColor = [0, 0, 0, 1];
+	private colorMaskState: [boolean, boolean, boolean, boolean] = [true, true, true, true];
+	private blendState: [number, number, number, number] = [1, 0, 1, 0]; // GL_ONE, GL_ZERO
+	private depthFuncState = 0x0201; // GL_LESS
+	private depthMaskState = true;
+	private cullFaceState = 0x0405; // GL_BACK
 	boundTexture = 0;
 	private readonly boundTextures = [0, 0];
 	private proxyTexWidth = 0;
 	private proxyTexHeight = 0;
+	private unpackRowLength = 0;
+	private unpackSkipPixels = 0;
+	private unpackSkipRows = 0;
 	activeTextureUnit = 0x84c0; // GL_TEXTURE0
 	private clientActiveTexture = 0x84c0; // GL_TEXTURE0
 	private readonly tex2DEnabled = [false, false];
@@ -344,6 +407,7 @@ export class LwjglBridge {
 	private ffScratch = new Float32Array(4096 * 11);
 	private readonly mvpScratch = new Float32Array(16);
 	private ffMvpLoc: WebGLUniformLocation | null = null;
+	private ffTexMat0Loc: WebGLUniformLocation | null = null;
 	private ffTexMat1Loc: WebGLUniformLocation | null = null;
 	private ffTexLoc: WebGLUniformLocation | null = null;
 	private ffUseTexLoc: WebGLUniformLocation | null = null;
@@ -388,6 +452,19 @@ export class LwjglBridge {
 	private readonly alBuffers = new Map<number, { format: number; data: Uint8Array; freq: number }>();
 	private readonly alSources = new Map<number, { buffer: number; gain: number; pitch: number; playing: boolean }>();
 
+	// Optional shadow state recording for JVM + WebGL2 snapshot export (disabled during normal play)
+	recordSnapshots = false;
+	private readonly shadowTextures = new Map<
+		number,
+		{ params: Map<number, number>; levels: Map<number, { width: number; height: number; rgba: Uint8Array | null }> }
+	>();
+	private readonly shadowRenderbuffers = new Map<number, { internalFormat: number; width: number; height: number }>();
+	private readonly shadowFramebuffers = new Map<
+		number,
+		{ texAttachments: Map<number, [number, number]>; rbAttachments: Map<number, number> }
+	>();
+	private boundRenderbuffer = 0;
+
 	// Optional callbacks for UI and VM scheduler
 	onTitleChange?: (title: string) => void;
 	onFrame?: () => void;
@@ -399,7 +476,8 @@ export class LwjglBridge {
 		this.width = canvas.width || 854;
 		this.height = canvas.height || 480;
 		const gl = canvas.getContext('webgl2', {
-			alpha: false,
+			alpha: true,
+			premultipliedAlpha: false,
 			antialias: false,
 			depth: true,
 			preserveDrawingBuffer: true,
@@ -427,6 +505,7 @@ export class LwjglBridge {
 		gl.linkProgram(prog);
 		this.ffProgram = prog;
 		this.ffMvpLoc = gl.getUniformLocation(prog, 'uMvp');
+		this.ffTexMat0Loc = gl.getUniformLocation(prog, 'uTexMat0');
 		this.ffTexMat1Loc = gl.getUniformLocation(prog, 'uTexMat1');
 		this.ffTexLoc = gl.getUniformLocation(prog, 'uTex');
 		this.ffUseTexLoc = gl.getUniformLocation(prog, 'uUseTex');
@@ -498,6 +577,9 @@ export class LwjglBridge {
 			if (progChanged || useTex !== this.lastUseTex) {
 				gl.uniform1i(this.ffUseTexLoc, useTex);
 				this.lastUseTex = useTex;
+			}
+			if (useTex !== 0) {
+				gl.uniformMatrix4fv(this.ffTexMat0Loc, false, this.textureStack[this.textureStack.length - 1]);
 			}
 			const useTex1 = this.tex2DEnabled[1] && this.boundTextures[1] > 0 ? 1 : 0;
 			if (progChanged || useTex1 !== this.lastUseTex1) {
@@ -763,6 +845,200 @@ export class LwjglBridge {
 		this.gl?.viewport(x, y, w, h);
 	}
 
+	exportGlSnapshot(): LwjglSnapshot {
+		const textures: GlTextureSnapshot[] = [];
+		for (const [id, rec] of this.shadowTextures) {
+			const levels: GlTextureLevelSnapshot[] = [];
+			for (const [level, lv] of rec.levels) {
+				levels.push({ level, width: lv.width, height: lv.height, rgba: lv.rgba });
+			}
+			levels.sort((a, b) => a.level - b.level);
+			textures.push({ id, params: Array.from(rec.params.entries()), levels });
+		}
+		const renderbuffers: GlRenderbufferSnapshot[] = [];
+		for (const [id, rb] of this.shadowRenderbuffers) {
+			renderbuffers.push({ id, ...rb });
+		}
+		const framebuffers: GlFramebufferSnapshot[] = [];
+		for (const [id, fb] of this.shadowFramebuffers) {
+			const texAttachments: Array<[number, number, number]> = [];
+			for (const [att, [texId, lv]] of fb.texAttachments) texAttachments.push([att, texId, lv]);
+			const rbAttachments: Array<[number, number]> = Array.from(fb.rbAttachments.entries());
+			framebuffers.push({ id, texAttachments, rbAttachments });
+		}
+		const buffers: Array<[number, Uint8Array]> = Array.from(this.bufferBytes.entries());
+		const displayLists: Array<[number, Array<{ mode: number; data: Float32Array }>]> = Array.from(
+			this.displayLists.entries()
+		);
+		return {
+			nextId: this.nextId,
+			width: this.width,
+			height: this.height,
+			title: this.title,
+			caps: Array.from(this.caps.entries()),
+			tex2DEnabled: [this.tex2DEnabled[0], this.tex2DEnabled[1]],
+			boundTextures: [this.boundTextures[0], this.boundTextures[1]],
+			activeTextureUnit: this.activeTextureUnit,
+			blendState: [...this.blendState] as [number, number, number, number],
+			depthFunc: this.depthFuncState,
+			depthMask: this.depthMaskState,
+			cullFace: this.cullFaceState,
+			alphaFunc: this.alphaFunc,
+			alphaRef: this.alphaRef,
+			clearColor: [this.clearColor[0], this.clearColor[1], this.clearColor[2], this.clearColor[3]],
+			colorMask: [...this.colorMaskState] as [boolean, boolean, boolean, boolean],
+			curColor: [this.curR, this.curG, this.curB, this.curA],
+			matrixMode: this.matrixMode,
+			projectionTop: new Float32Array(this.projectionStack[this.projectionStack.length - 1]),
+			modelviewTop: new Float32Array(this.modelviewStack[this.modelviewStack.length - 1]),
+			textures,
+			renderbuffers,
+			framebuffers,
+			buffers,
+			displayLists,
+		};
+	}
+
+	importGlSnapshot(snap: LwjglSnapshot): void {
+		const gl = this.gl;
+		this.nextId = Math.max(this.nextId, snap.nextId);
+		this.title = snap.title;
+		this.created = true;
+		this.active = true;
+		this.closeRequested = false;
+		this.onTitleChange?.(this.title);
+
+		if (gl) {
+			gl.activeTexture(gl.TEXTURE0);
+			for (const t of snap.textures) {
+				const tex = gl.createTexture();
+				this.textures.set(t.id, tex);
+				if (!tex) continue;
+				gl.bindTexture(gl.TEXTURE_2D, tex);
+				gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+				gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+				for (const lv of t.levels) {
+					gl.texImage2D(gl.TEXTURE_2D, lv.level, gl.RGBA, lv.width, lv.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, lv.rgba);
+				}
+				for (const [pname, val] of t.params) {
+					gl.texParameteri(gl.TEXTURE_2D, pname, val);
+				}
+			}
+			gl.bindTexture(gl.TEXTURE_2D, null);
+
+			for (const rb of snap.renderbuffers) {
+				const rbo = gl.createRenderbuffer();
+				this.renderbuffers.set(rb.id, rbo);
+				if (!rbo) continue;
+				gl.bindRenderbuffer(gl.RENDERBUFFER, rbo);
+				gl.renderbufferStorage(gl.RENDERBUFFER, rb.internalFormat, rb.width, rb.height);
+			}
+			gl.bindRenderbuffer(gl.RENDERBUFFER, null);
+
+			for (const fb of snap.framebuffers) {
+				const fbo = gl.createFramebuffer();
+				this.framebuffers.set(fb.id, fbo);
+				if (!fbo) continue;
+				gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+				for (const [att, texId, lv] of fb.texAttachments) {
+					gl.framebufferTexture2D(gl.FRAMEBUFFER, att, gl.TEXTURE_2D, this.textures.get(texId) ?? null, lv);
+				}
+				for (const [att, rbId] of fb.rbAttachments) {
+					gl.framebufferRenderbuffer(gl.FRAMEBUFFER, att, gl.RENDERBUFFER, this.renderbuffers.get(rbId) ?? null);
+				}
+			}
+			gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+
+			for (const [id, bytes] of snap.buffers) {
+				const buf = gl.createBuffer();
+				this.buffers.set(id, buf);
+				this.bufferBytes.set(id, bytes);
+				if (buf) {
+					gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+					gl.bufferData(gl.ARRAY_BUFFER, bytes, gl.STATIC_DRAW);
+				}
+			}
+			gl.bindBuffer(gl.ARRAY_BUFFER, null);
+		} else {
+			for (const t of snap.textures) this.textures.set(t.id, null);
+			for (const rb of snap.renderbuffers) this.renderbuffers.set(rb.id, null);
+			for (const fb of snap.framebuffers) this.framebuffers.set(fb.id, null);
+			for (const [id, bytes] of snap.buffers) {
+				this.buffers.set(id, null);
+				this.bufferBytes.set(id, bytes);
+			}
+		}
+
+		this.displayLists.clear();
+		for (const [id, chunks] of snap.displayLists) {
+			this.displayLists.set(id, chunks);
+		}
+
+		// Restore fixed-function & WebGL2 state machine so GlStateManager's cached state matches the GPU
+		this.caps.clear();
+		for (const [cap, enabled] of snap.caps) {
+			this.caps.set(cap, enabled);
+			if (gl && (cap === GL_DEPTH_TEST || cap === GL_BLEND || cap === GL_CULL_FACE || cap === GL_SCISSOR_TEST)) {
+				if (enabled) gl.enable(cap);
+				else gl.disable(cap);
+			}
+		}
+		this.tex2DEnabled[0] = snap.tex2DEnabled[0];
+		this.tex2DEnabled[1] = snap.tex2DEnabled[1];
+		this.boundTextures[0] = snap.boundTextures[0];
+		this.boundTextures[1] = snap.boundTextures[1];
+		this.boundTexture = snap.boundTextures[0];
+		this.activeTextureUnit = snap.activeTextureUnit;
+		this.blendState = [...snap.blendState] as [number, number, number, number];
+		this.depthFuncState = snap.depthFunc;
+		this.depthMaskState = snap.depthMask;
+		this.cullFaceState = snap.cullFace;
+		this.alphaFunc = snap.alphaFunc;
+		this.alphaRef = snap.alphaRef;
+		this.clearColor = [...snap.clearColor];
+		this.colorMaskState = [...snap.colorMask] as [boolean, boolean, boolean, boolean];
+		this.curR = snap.curColor[0];
+		this.curG = snap.curColor[1];
+		this.curB = snap.curColor[2];
+		this.curA = snap.curColor[3];
+		this.matrixMode = snap.matrixMode;
+		this.projectionStack[this.projectionStack.length - 1].set(snap.projectionTop);
+		this.modelviewStack[this.modelviewStack.length - 1].set(snap.modelviewTop);
+		this.boundFramebuffer = 0;
+		this.boundBuffer = 0;
+
+		if (gl) {
+			gl.blendFuncSeparate(snap.blendState[0], snap.blendState[1], snap.blendState[2], snap.blendState[3]);
+			gl.depthFunc(snap.depthFunc);
+			gl.depthMask(snap.depthMask);
+			gl.cullFace(snap.cullFace);
+			gl.clearColor(snap.clearColor[0], snap.clearColor[1], snap.clearColor[2], snap.clearColor[3]);
+			gl.colorMask(snap.colorMask[0], snap.colorMask[1], snap.colorMask[2], snap.colorMask[3]);
+			gl.activeTexture(gl.TEXTURE1);
+			gl.bindTexture(gl.TEXTURE_2D, snap.boundTextures[1] > 0 ? (this.textures.get(snap.boundTextures[1]) ?? null) : null);
+			gl.activeTexture(gl.TEXTURE0);
+			gl.bindTexture(gl.TEXTURE_2D, snap.boundTextures[0] > 0 ? (this.textures.get(snap.boundTextures[0]) ?? null) : null);
+			gl.activeTexture(snap.activeTextureUnit);
+			gl.viewport(0, 0, this.width, this.height);
+		}
+	}
+
+	private forceOpaqueBackbufferAlpha(): void {
+		const gl = this.gl;
+		if (!gl) return;
+		const prevFbo = this.boundFramebuffer;
+		const scissorWasOn = Boolean(this.caps.get(GL_SCISSOR_TEST));
+		if (prevFbo !== 0) gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+		if (scissorWasOn) gl.disable(gl.SCISSOR_TEST);
+		gl.colorMask(false, false, false, true);
+		gl.clearColor(0, 0, 0, 1);
+		gl.clear(gl.COLOR_BUFFER_BIT);
+		gl.colorMask(this.colorMaskState[0], this.colorMaskState[1], this.colorMaskState[2], this.colorMaskState[3]);
+		gl.clearColor(this.clearColor[0], this.clearColor[1], this.clearColor[2], this.clearColor[3]);
+		if (scissorWasOn) gl.enable(gl.SCISSOR_TEST);
+		if (prevFbo !== 0) gl.bindFramebuffer(gl.FRAMEBUFFER, this.framebuffers.get(prevFbo) ?? null);
+	}
+
 	// Input ingestion from DOM
 	pushKeyEvent(code: string, state: boolean, keyChar = ''): void {
 		const lwjglKey = DOM_CODE_TO_LWJGL_KEY[code] ?? 0;
@@ -852,6 +1128,7 @@ export class LwjglBridge {
 			return undefined;
 		});
 		reg(disp, 'update', () => {
+			this.forceOpaqueBackbufferAlpha();
 			this.frameCount++;
 			this.onTick?.();
 			this.onFrame?.();
@@ -1070,19 +1347,30 @@ export class LwjglBridge {
 			this.gl?.scissor(Number(a[0]), Number(a[1]), Number(a[2]), Number(a[3]));
 		});
 		reg(gl11, 'glBlendFunc', (a) => {
-			this.gl?.blendFunc(Number(a[0]), Number(a[1]));
+			const s = Number(a[0]);
+			const d = Number(a[1]);
+			this.blendState = [s, d, s, d];
+			this.gl?.blendFunc(s, d);
 		});
 		reg(gl11, 'glDepthFunc', (a) => {
-			this.gl?.depthFunc(Number(a[0]));
+			this.depthFuncState = Number(a[0]);
+			this.gl?.depthFunc(this.depthFuncState);
 		});
 		reg(gl11, 'glDepthMask', (a) => {
-			this.gl?.depthMask(Boolean(a[0]));
+			this.depthMaskState = Boolean(a[0]);
+			this.gl?.depthMask(this.depthMaskState);
 		});
 		reg(gl11, 'glColorMask', (a) => {
-			this.gl?.colorMask(Boolean(a[0]), Boolean(a[1]), Boolean(a[2]), Boolean(a[3]));
+			const r = Boolean(a[0]);
+			const g = Boolean(a[1]);
+			const b = Boolean(a[2]);
+			const al = Boolean(a[3]);
+			this.colorMaskState = [r, g, b, al];
+			this.gl?.colorMask(r, g, b, al);
 		});
 		reg(gl11, 'glCullFace', (a) => {
-			this.gl?.cullFace(Number(a[0]));
+			this.cullFaceState = Number(a[0]);
+			this.gl?.cullFace(this.cullFaceState);
 		});
 		reg(gl11, 'glAlphaFunc', (a) => {
 			this.alphaFunc = Number(a[0]);
@@ -1143,7 +1431,8 @@ export class LwjglBridge {
 			if (!gl) return null;
 			const tex = gl.createTexture();
 			if (tex) {
-				const prev = this.boundTexture;
+				const unit = this.activeTextureUnit === 0x84c1 ? 1 : 0;
+				const prev = this.boundTextures[unit];
 				gl.bindTexture(gl.TEXTURE_2D, tex);
 				gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
 				gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
@@ -1173,7 +1462,18 @@ export class LwjglBridge {
 			const unit = this.activeTextureUnit === 0x84c1 ? 1 : 0;
 			this.boundTextures[unit] = id;
 			if (unit === 0) this.boundTexture = id;
-			this.gl?.bindTexture(target, id === 0 ? null : (this.textures.get(id) ?? null));
+			let tex: WebGLTexture | null = null;
+			if (id > 0) {
+				tex = this.textures.get(id) ?? null;
+				if (!tex && this.gl) {
+					// Desktop OpenGL compatibility: glBindTexture on a deleted or unused positive ID
+					// recreates a texture object with that ID (Minecraft TextureUtil.allocateTextureImpl
+					// calls glDeleteTextures(id) right before glBindTexture(GL_TEXTURE_2D, id)).
+					tex = createConfiguredTexture();
+					this.textures.set(id, tex);
+				}
+			}
+			this.gl?.bindTexture(target, tex);
 		});
 		reg(gl11, 'glDeleteTextures', (a) => {
 			const ib = vm.extractIntBuffer(a[0]);
@@ -1183,6 +1483,7 @@ export class LwjglBridge {
 					const tex = this.textures.get(id);
 					if (tex) this.gl?.deleteTexture(tex);
 					this.textures.delete(id);
+					if (this.recordSnapshots) this.shadowTextures.delete(id);
 				}
 				return;
 			}
@@ -1190,6 +1491,7 @@ export class LwjglBridge {
 			const tex = this.textures.get(id);
 			if (tex) this.gl?.deleteTexture(tex);
 			this.textures.delete(id);
+			if (this.recordSnapshots) this.shadowTextures.delete(id);
 		});
 		const WEBGL2_TEX_PNAMES = new Set([0x2800, 0x2801, 0x2802, 0x2803, 0x813a, 0x813b, 0x813c, 0x813d, 0x884c, 0x884d]);
 		const mapTexParam = (pname: number, param: number): number => {
@@ -1197,15 +1499,35 @@ export class LwjglBridge {
 			if ((pname === 0x2802 || pname === 0x2803) && param === 0x2900) return 0x812f;
 			return param;
 		};
+		const ensureShadowTex = (id: number) => {
+			let rec = this.shadowTextures.get(id);
+			if (!rec) {
+				rec = { params: new Map(), levels: new Map() };
+				this.shadowTextures.set(id, rec);
+			}
+			return rec;
+		};
 		reg(gl11, 'glTexParameteri', (a) => {
 			const pname = Number(a[1]);
 			if (!WEBGL2_TEX_PNAMES.has(pname)) return;
-			this.gl?.texParameteri(Number(a[0]), pname, mapTexParam(pname, Number(a[2])));
+			const mapped = mapTexParam(pname, Number(a[2]));
+			this.gl?.texParameteri(Number(a[0]), pname, mapped);
+			if (this.recordSnapshots) {
+				const unit = this.activeTextureUnit === 0x84c1 ? 1 : 0;
+				const id = this.boundTextures[unit];
+				if (id > 0) ensureShadowTex(id).params.set(pname, mapped);
+			}
 		});
 		reg(gl11, 'glTexParameterf', (a) => {
 			const pname = Number(a[1]);
 			if (!WEBGL2_TEX_PNAMES.has(pname)) return;
-			this.gl?.texParameterf(Number(a[0]), pname, mapTexParam(pname, Number(a[2])));
+			const mapped = mapTexParam(pname, Number(a[2]));
+			this.gl?.texParameterf(Number(a[0]), pname, mapped);
+			if (this.recordSnapshots) {
+				const unit = this.activeTextureUnit === 0x84c1 ? 1 : 0;
+				const id = this.boundTextures[unit];
+				if (id > 0) ensureShadowTex(id).params.set(pname, mapped);
+			}
 		});
 		const extractRgbaPixels = (bufObj: unknown, srcFormat: number, w: number, h: number): Uint8Array | null => {
 			let raw = vm.extractByteBuffer(bufObj);
@@ -1217,17 +1539,49 @@ export class LwjglBridge {
 			const expected = Math.max(0, w * h * 4);
 			if (expected === 0) return new Uint8Array(0);
 			const out = new Uint8Array(expected);
-			const n = Math.min(raw.length, expected);
-			if (srcFormat === 0x80e1) {
-				// GL_BGRA -> GL_RGBA (Minecraft TextureUtil uploads 0xAARRGGBB IntBuffers as BGRA)
-				for (let i = 0; i + 3 < n; i += 4) {
-					out[i] = raw[i + 2];
-					out[i + 1] = raw[i + 1];
-					out[i + 2] = raw[i];
-					out[i + 3] = raw[i + 3];
+			const rowPixels = this.unpackRowLength > 0 ? this.unpackRowLength : w;
+			const skipPx = Math.max(0, this.unpackSkipPixels);
+			const skipRows = Math.max(0, this.unpackSkipRows);
+			const srcBpp = srcFormat === 0x1907 ? 3 : 4;
+			if (skipPx === 0 && skipRows === 0 && rowPixels === w && srcBpp === 4) {
+				const n = Math.min(raw.length, expected);
+				if (srcFormat === 0x80e1) {
+					// GL_BGRA -> GL_RGBA (Minecraft TextureUtil uploads 0xAARRGGBB IntBuffers as BGRA)
+					for (let i = 0; i + 3 < n; i += 4) {
+						out[i] = raw[i + 2];
+						out[i + 1] = raw[i + 1];
+						out[i + 2] = raw[i];
+						out[i + 3] = raw[i + 3];
+					}
+				} else {
+					out.set(raw.subarray(0, n), 0);
 				}
-			} else {
-				out.set(raw.subarray(0, n), 0);
+				return out;
+			}
+			for (let row = 0; row < h; row++) {
+				const srcRowStart = ((skipRows + row) * rowPixels + skipPx) * srcBpp;
+				const dstRowStart = row * w * 4;
+				for (let col = 0; col < w; col++) {
+					const si = srcRowStart + col * srcBpp;
+					const di = dstRowStart + col * 4;
+					if (si + srcBpp > raw.length) break;
+					if (srcFormat === 0x80e1) {
+						out[di] = raw[si + 2];
+						out[di + 1] = raw[si + 1];
+						out[di + 2] = raw[si];
+						out[di + 3] = raw[si + 3];
+					} else if (srcBpp === 3) {
+						out[di] = raw[si];
+						out[di + 1] = raw[si + 1];
+						out[di + 2] = raw[si + 2];
+						out[di + 3] = 255;
+					} else {
+						out[di] = raw[si];
+						out[di + 1] = raw[si + 1];
+						out[di + 2] = raw[si + 2];
+						out[di + 3] = raw[si + 3];
+					}
+				}
 			}
 			return out;
 		};
@@ -1250,24 +1604,66 @@ export class LwjglBridge {
 				}
 				return;
 			}
+			const pixels = a[8] ? extractRgbaPixels(a[8], srcFormat, w, h) : null;
+			if (this.recordSnapshots && target === GL_TEXTURE_2D && w > 0 && h > 0) {
+				const unit = this.activeTextureUnit === 0x84c1 ? 1 : 0;
+				const id = this.boundTextures[unit];
+				if (id > 0) {
+					ensureShadowTex(id).levels.set(level, { width: w, height: h, rgba: pixels ? pixels.slice() : null });
+				}
+			}
 			const gl = this.gl;
 			if (!gl || w <= 0 || h <= 0) return;
-			const pixels = a[8] ? extractRgbaPixels(a[8], srcFormat, w, h) : null;
 			gl.texImage2D(target, level, gl.RGBA, w, h, border, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
 		});
 		reg(gl11, 'glTexSubImage2D', (a) => {
-			const gl = this.gl;
-			if (!gl) return;
+			const target = Number(a[0]);
+			const level = Number(a[1]);
+			const x = Number(a[2]);
+			const y = Number(a[3]);
 			const w = Number(a[4]);
 			const h = Number(a[5]);
 			const srcFormat = Number(a[6]);
 			if (w <= 0 || h <= 0) return;
 			const pixels = extractRgbaPixels(a[8], srcFormat, w, h);
-			if (pixels) {
-				gl.texSubImage2D(Number(a[0]), Number(a[1]), Number(a[2]), Number(a[3]), w, h, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+			if (pixels && this.recordSnapshots && target === GL_TEXTURE_2D) {
+				const unit = this.activeTextureUnit === 0x84c1 ? 1 : 0;
+				const id = this.boundTextures[unit];
+				if (id > 0) {
+					const rec = ensureShadowTex(id);
+					let lv = rec.levels.get(level);
+					if (!lv) {
+						lv = { width: x + w, height: y + h, rgba: new Uint8Array((x + w) * (y + h) * 4) };
+						rec.levels.set(level, lv);
+					} else if (!lv.rgba) {
+						lv.rgba = new Uint8Array(lv.width * lv.height * 4);
+					}
+					const dstRgba = lv.rgba;
+					if (dstRgba) {
+						for (let row = 0; row < h; row++) {
+							const dstRow = y + row;
+							if (dstRow < 0 || dstRow >= lv.height) continue;
+							const copyCols = Math.min(w, lv.width - x);
+							if (copyCols <= 0) continue;
+							const srcOff = row * w * 4;
+							const dstOff = (dstRow * lv.width + x) * 4;
+							dstRgba.set(pixels.subarray(srcOff, srcOff + copyCols * 4), dstOff);
+						}
+					}
+				}
+			}
+			const gl = this.gl;
+			if (gl && pixels) {
+				gl.texSubImage2D(target, level, x, y, w, h, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
 			}
 		});
-		reg(gl11, 'glPixelStorei', () => undefined);
+		reg(gl11, 'glPixelStorei', (a) => {
+			const pname = Number(a[0]);
+			const param = Number(a[1]) | 0;
+			if (pname === 0x0cf2) this.unpackRowLength = Math.max(0, param);
+			else if (pname === 0x0cf3) this.unpackSkipRows = Math.max(0, param);
+			else if (pname === 0x0cf4) this.unpackSkipPixels = Math.max(0, param);
+		});
 		reg(gl11, 'glTexEnvi', () => undefined);
 		reg(gl11, 'glTexEnvf', () => undefined);
 		reg(gl11, 'glTexEnv', () => undefined);
@@ -1317,7 +1713,18 @@ export class LwjglBridge {
 			this.gl?.finish();
 		});
 		reg(gl11, 'glReadPixels', () => undefined);
-		reg(gl11, 'glCopyTexSubImage2D', () => undefined);
+		reg(gl11, 'glCopyTexSubImage2D', (a) => {
+			this.gl?.copyTexSubImage2D(
+				Number(a[0]),
+				Number(a[1]),
+				Number(a[2]),
+				Number(a[3]),
+				Number(a[4]),
+				Number(a[5]),
+				Number(a[6]),
+				Number(a[7])
+			);
+		});
 		reg(gl11, 'glGetTexLevelParameteri', (a) => {
 			const pname = Number(a[2]);
 			if (pname === 0x1000) return this.proxyTexWidth; // GL_TEXTURE_WIDTH
@@ -1554,10 +1961,14 @@ export class LwjglBridge {
 			}
 		});
 		reg('org/lwjgl/opengl/GL14', 'glBlendFuncSeparate', (a) => {
-			this.gl?.blendFuncSeparate(Number(a[0]), Number(a[1]), Number(a[2]), Number(a[3]));
+			const s0 = Number(a[0]), d0 = Number(a[1]), s1 = Number(a[2]), d1 = Number(a[3]);
+			this.blendState = [s0, d0, s1, d1];
+			this.gl?.blendFuncSeparate(s0, d0, s1, d1);
 		});
 		reg('org/lwjgl/opengl/EXTBlendFuncSeparate', 'glBlendFuncSeparateEXT', (a) => {
-			this.gl?.blendFuncSeparate(Number(a[0]), Number(a[1]), Number(a[2]), Number(a[3]));
+			const s0 = Number(a[0]), d0 = Number(a[1]), s1 = Number(a[2]), d1 = Number(a[3]);
+			this.blendState = [s0, d0, s1, d1];
+			this.gl?.blendFuncSeparate(s0, d0, s1, d1);
 		});
 
 		const bindVboClass = (cls: string, suffix: string) => {
@@ -1658,8 +2069,19 @@ export class LwjglBridge {
 				);
 			});
 			reg(cls, `glFramebufferTexture2D${suffix}`, (a) => {
-				const tex = this.textures.get(Number(a[3])) ?? null;
-				this.gl?.framebufferTexture2D(Number(a[0]), Number(a[1]), Number(a[2]), tex, Number(a[4]));
+				const att = Number(a[1]);
+				const texId = Number(a[3]);
+				const lv = Number(a[4]);
+				if (this.recordSnapshots && this.boundFramebuffer > 0) {
+					let rec = this.shadowFramebuffers.get(this.boundFramebuffer);
+					if (!rec) {
+						rec = { texAttachments: new Map(), rbAttachments: new Map() };
+						this.shadowFramebuffers.set(this.boundFramebuffer, rec);
+					}
+					rec.texAttachments.set(att, [texId, lv]);
+				}
+				const tex = this.textures.get(texId) ?? null;
+				this.gl?.framebufferTexture2D(Number(a[0]), att, Number(a[2]), tex, lv);
 			});
 			reg(cls, `glCheckFramebufferStatus${suffix}`, (a) =>
 				this.gl ? this.gl.checkFramebufferStatus(Number(a[0])) : GL_FRAMEBUFFER_COMPLETE
@@ -1671,29 +2093,47 @@ export class LwjglBridge {
 			});
 			reg(cls, `glBindRenderbuffer${suffix}`, (a) => {
 				const id = Number(a[1]);
+				this.boundRenderbuffer = id;
 				this.gl?.bindRenderbuffer(Number(a[0]), id === 0 ? null : (this.renderbuffers.get(id) ?? null));
 			});
 			reg(cls, `glRenderbufferStorage${suffix}`, (a) => {
 				let internalFmt = Number(a[1]);
 				if (internalFmt === 0x1902) internalFmt = 0x81a6; // GL_DEPTH_COMPONENT -> GL_DEPTH_COMPONENT24
 				else if (internalFmt === 0x84f9) internalFmt = 0x88f0; // GL_DEPTH_STENCIL -> GL_DEPTH24_STENCIL8
-				this.gl?.renderbufferStorage(Number(a[0]), internalFmt, Number(a[2]), Number(a[3]));
+				const w = Number(a[2]);
+				const h = Number(a[3]);
+				if (this.recordSnapshots && this.boundRenderbuffer > 0) {
+					this.shadowRenderbuffers.set(this.boundRenderbuffer, { internalFormat: internalFmt, width: w, height: h });
+				}
+				this.gl?.renderbufferStorage(Number(a[0]), internalFmt, w, h);
 			});
 			reg(cls, `glFramebufferRenderbuffer${suffix}`, (a) => {
-				const rb = this.renderbuffers.get(Number(a[3])) ?? null;
-				this.gl?.framebufferRenderbuffer(Number(a[0]), Number(a[1]), Number(a[2]), rb);
+				const att = Number(a[1]);
+				const rbId = Number(a[3]);
+				if (this.recordSnapshots && this.boundFramebuffer > 0) {
+					let rec = this.shadowFramebuffers.get(this.boundFramebuffer);
+					if (!rec) {
+						rec = { texAttachments: new Map(), rbAttachments: new Map() };
+						this.shadowFramebuffers.set(this.boundFramebuffer, rec);
+					}
+					rec.rbAttachments.set(att, rbId);
+				}
+				const rb = this.renderbuffers.get(rbId) ?? null;
+				this.gl?.framebufferRenderbuffer(Number(a[0]), att, Number(a[2]), rb);
 			});
 			reg(cls, `glDeleteFramebuffers${suffix}`, (a) => {
 				const id = Number(a[0]);
 				const fb = this.framebuffers.get(id);
 				if (fb) this.gl?.deleteFramebuffer(fb);
 				this.framebuffers.delete(id);
+				if (this.recordSnapshots) this.shadowFramebuffers.delete(id);
 			});
 			reg(cls, `glDeleteRenderbuffers${suffix}`, (a) => {
 				const id = Number(a[0]);
 				const rb = this.renderbuffers.get(id);
 				if (rb) this.gl?.deleteRenderbuffer(rb);
 				this.renderbuffers.delete(id);
+				if (this.recordSnapshots) this.shadowRenderbuffers.delete(id);
 			});
 			reg(cls, `glGenerateMipmap${suffix}`, (a) => {
 				this.gl?.generateMipmap(Number(a[0]));

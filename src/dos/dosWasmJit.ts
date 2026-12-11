@@ -2443,7 +2443,7 @@ export interface AotCompileResult {
 
 const HOT_THRESHOLD = 48;
 const MAX_BLOCK_INSTRS = 64;
-const MAX_CACHE_BLOCKS = 12288;
+const MAX_CACHE_BLOCKS = 24576;
 const EVICT_BATCH_BLOCKS = 64;
 const MAX_LOOP_ITERS = 16384;
 const FAST_TABLE_SIZE = 4096;
@@ -4475,11 +4475,24 @@ export class DosWasmJit {
 								body.i32Const(reqW);
 								body.op(WASM.I32_NE);
 								body.brIfHint(1, 0);
+								const hiDirectPageLimit = Math.max(0, (ramSize & ~0xFFF) - 0x100000) | 0;
 								body.localGet(LOC.TMP_SCRATCH);
 								body.i32Const(2);
 								body.op(WASM.I32_SHL);
 								body.i32LoadMem(WASM.I32_LOAD, 0x02, tlbPhysBase);
 								body.localTee(LOC.MEM_PHYS);
+								// Verify dstPhys page is in direct RAM (< 0xA0000 or in [0x100000, ramSize)) before touching jitPages/v128
+								body.i32Const(0xA0000);
+								body.op(WASM.I32_LT_U);
+								body.localGet(LOC.MEM_PHYS);
+								body.i32Const(0x100000);
+								body.op(WASM.I32_SUB);
+								body.i32Const(hiDirectPageLimit);
+								body.op(WASM.I32_LT_U);
+								body.op(WASM.I32_OR);
+								body.op(WASM.I32_EQZ);
+								body.brIfHint(1, 0);
+								body.localGet(LOC.MEM_PHYS);
 								body.i32Const(12);
 								body.op(WASM.I32_SHR_U);
 								body.i32LoadMem(WASM.I32_LOAD8_U, 0x00, jitPagesBase);
@@ -4523,6 +4536,19 @@ export class DosWasmJit {
 									body.i32Const(2);
 									body.op(WASM.I32_SHL);
 									body.i32LoadMem(WASM.I32_LOAD, 0x02, tlbPhysBase);
+									body.localTee(LOC.TMP_ADDR);
+									// Verify srcPhys page is in direct RAM (< 0xA0000 or in [0x100000, ramSize))
+									body.i32Const(0xA0000);
+									body.op(WASM.I32_LT_U);
+									body.localGet(LOC.TMP_ADDR);
+									body.i32Const(0x100000);
+									body.op(WASM.I32_SUB);
+									body.i32Const(hiDirectPageLimit);
+									body.op(WASM.I32_LT_U);
+									body.op(WASM.I32_OR);
+									body.op(WASM.I32_EQZ);
+									body.brIfHint(1, 0);
+									body.localGet(LOC.TMP_ADDR);
 									body.regGet(6);
 									body.i32Const(0xFFF);
 									body.op(WASM.I32_AND);

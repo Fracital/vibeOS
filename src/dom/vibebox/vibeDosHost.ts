@@ -45,6 +45,7 @@ import type {
 	VibeDosGpuWorkerInMsg,
 	VibeDosGpuWorkerOutMsg,
 } from './vibeDosGpuWorker';
+import { alignGuestDisplaySize, computeSeamlessDisplayGeometry } from './seamlessMode';
 
 const PROD_PARENT_ORIGIN = 'https://vibeos.fracit.al';
 const WORKER_RUNNER_ORIGIN = 'https://vibeos.yeetahyeetah.workers.dev';
@@ -611,6 +612,9 @@ class VibeDosHostApp {
 	private scaleMode: 'fit' | 'fill' | 'fixed' = 'fit';
 	private fixedScale = 1;
 	private seamlessMode = false;
+	private seamlessHostWidth = 0;
+	private seamlessHostHeight = 0;
+	private pendingGuestResize: { width: number; height: number } | null = null;
 	private lastSeamlessPointerSentMs = 0;
 	private nativeWidth = 720;
 	private nativeHeight = 400;
@@ -1110,6 +1114,7 @@ class VibeDosHostApp {
 				}
 				this.postToWorker({ type: 'reset' });
 				this.postToWorker({ type: 'set-host-cursor', active: this.hostDomCursorActive });
+				this.forwardPendingGuestResize();
 				return;
 			}
 
@@ -1215,18 +1220,29 @@ class VibeDosHostApp {
 			}
 
 			case 'request-guest-resize': {
-				if (msg.width > 0 && msg.height > 0) {
-					this.postToWorker({
-						type: 'request-display-resize',
-						width: Math.round(msg.width),
-						height: Math.round(msg.height),
-					});
+				const aligned = alignGuestDisplaySize(msg.width, msg.height);
+				if (aligned) {
+					this.pendingGuestResize = aligned;
+					this.forwardPendingGuestResize();
 				}
 				return;
 			}
 
 			case 'set-seamless': {
 				this.seamlessMode = Boolean(msg.enabled);
+				if (
+					this.seamlessMode &&
+					typeof msg.hostWidth === 'number' &&
+					msg.hostWidth > 0 &&
+					typeof msg.hostHeight === 'number' &&
+					msg.hostHeight > 0
+				) {
+					this.seamlessHostWidth = Math.round(msg.hostWidth);
+					this.seamlessHostHeight = Math.round(msg.hostHeight);
+				} else if (!this.seamlessMode) {
+					this.seamlessHostWidth = 0;
+					this.seamlessHostHeight = 0;
+				}
 				const bg = this.seamlessMode ? 'transparent' : '#000000';
 				document.documentElement.style.background = bg;
 				document.body.style.background = bg;
@@ -1237,10 +1253,30 @@ class VibeDosHostApp {
 			}
 
 			case 'request-seamless-frame': {
+				if (!this.port) return;
 				const w = Math.max(0, this.nativeWidth);
 				const h = Math.max(0, this.nativeHeight);
 				const byteLen = w * h * 4;
-				if (w <= 0 || h <= 0 || !this.port) return;
+				const replyEmpty = (): void => {
+					try {
+						const empty = new ArrayBuffer(0);
+						this.port?.postMessage(
+							{
+								type: 'seamless-frame',
+								width: 0,
+								height: 0,
+								rgbaBuffer: empty,
+							} satisfies RunnerToHostMsg,
+							[empty]
+						);
+					} catch {
+						// Ignore closed port during teardown.
+					}
+				};
+				if (w <= 0 || h <= 0) {
+					replyEmpty();
+					return;
+				}
 				let src: Uint8Array | Uint8ClampedArray | null = null;
 				if (this.sharedBridge && this.sharedBridge.videoBytes.byteLength >= byteLen) {
 					src = this.sharedBridge.videoBytes.subarray(0, byteLen);
@@ -1258,7 +1294,10 @@ class VibeDosHostApp {
 						src = null;
 					}
 				}
-				if (!src) return;
+				if (!src) {
+					replyEmpty();
+					return;
+				}
 				const copy = new Uint8Array(byteLen);
 				copy.set(src.subarray(0, byteLen));
 				try {
@@ -1676,6 +1715,7 @@ class VibeDosHostApp {
 						vramMb: this.vramMb,
 					};
 				}
+				this.forwardPendingGuestResize();
 				this.postToParent({
 					type: 'ready',
 					isShared: msg.isShared,
@@ -1797,6 +1837,9 @@ class VibeDosHostApp {
 			}
 
 			case 'restore-state-result': {
+				if (msg.ok) {
+					this.forwardPendingGuestResize();
+				}
 				if (msg.ok && msg.width && msg.height && msg.width > 0 && msg.height > 0) {
 					this.handleNativeResize(msg.width, msg.height, true);
 					if (!this.gpuActive && this.sharedBridge?.isShared) {
@@ -1964,6 +2007,15 @@ class VibeDosHostApp {
 		}
 	}
 
+	private forwardPendingGuestResize(): void {
+		if (!this.worker || !this.pendingGuestResize) return;
+		this.postToWorker({
+			type: 'request-display-resize',
+			width: this.pendingGuestResize.width,
+			height: this.pendingGuestResize.height,
+		});
+	}
+
 	private handleNativeResize(width: number, height: number, forceEmit = false): void {
 		if (width <= 0 || height <= 0) return;
 		if (!forceEmit && width === this.nativeWidth && height === this.nativeHeight) return;
@@ -1978,6 +2030,8 @@ class VibeDosHostApp {
 			width,
 			height,
 			isGraphical: true,
+			preferredWidth: this.pendingGuestResize?.width,
+			preferredHeight: this.pendingGuestResize?.height,
 		});
 	}
 
@@ -2013,6 +2067,8 @@ class VibeDosHostApp {
 				width,
 				height,
 				isGraphical: true,
+				preferredWidth: this.pendingGuestResize?.width,
+				preferredHeight: this.pendingGuestResize?.height,
 			});
 		}
 		return true;
@@ -2047,13 +2103,42 @@ class VibeDosHostApp {
 		}
 	}
 
+	private getEffectiveFitMode(): 'fill' | 'contain' {
+		if (this.seamlessMode) {
+			const vpW = this.container.clientWidth || this.seamlessHostWidth || window.innerWidth || 720;
+			const vpH = this.container.clientHeight || this.seamlessHostHeight || window.innerHeight || 400;
+			const geom = computeSeamlessDisplayGeometry(vpW, vpH, this.nativeWidth, this.nativeHeight);
+			return geom.isDynamicMatch ? 'fill' : 'contain';
+		}
+		return this.scaleMode === 'fill' ? 'fill' : 'contain';
+	}
+
 	private applyViewportFit(): void {
 		const vpW = this.container.clientWidth || window.innerWidth || 720;
 		const vpH = this.container.clientHeight || window.innerHeight || 400;
 		const w = Math.max(1, this.nativeWidth);
 		const h = Math.max(1, this.nativeHeight);
 
-		if (this.seamlessMode || this.scaleMode === 'fill') {
+		if (this.seamlessMode) {
+			const geom = computeSeamlessDisplayGeometry(vpW, vpH, w, h);
+			if (geom.isDynamicMatch) {
+				this.canvas.style.objectFit = 'fill';
+				this.canvas.style.aspectRatio = '';
+				this.canvas.style.width = '100%';
+				this.canvas.style.height = '100%';
+			} else {
+				// Fixed-resolution guest (e.g. Windows 1.x/2.x/3.x or non-resized 640x480/800x600):
+				// preserve native aspect ratio centered inside the container without stretching.
+				this.canvas.style.objectFit = 'contain';
+				this.canvas.style.aspectRatio = `${w} / ${h}`;
+				this.canvas.style.width = `${geom.renderedRect.width}px`;
+				this.canvas.style.height = `${geom.renderedRect.height}px`;
+			}
+			this.renderVirtualCursorOverlay();
+			return;
+		}
+
+		if (this.scaleMode === 'fill') {
 			this.canvas.style.objectFit = 'fill';
 			this.canvas.style.aspectRatio = '';
 			this.canvas.style.width = '100%';
@@ -2148,7 +2233,7 @@ class VibeDosHostApp {
 		if (!this.virtualCursorEl || this.virtualCursorEl.style.display === 'none') return;
 		const rect = this.canvas.getBoundingClientRect();
 		if (rect.width <= 0 || rect.height <= 0) return;
-		const fitMode = this.seamlessMode || this.scaleMode === 'fill' ? 'fill' : 'contain';
+		const fitMode = this.getEffectiveFitMode();
 		const coords = this.virtualCursor.mapToDisplayCoords(rect, fitMode);
 		const left = Math.round(coords.left - this.activeCursorHotX);
 		const top = Math.round(coords.top - this.activeCursorHotY);
@@ -2588,7 +2673,7 @@ class VibeDosHostApp {
 
 			const rect = this.canvas.getBoundingClientRect();
 			if (rect.width <= 0 || rect.height <= 0) return;
-			const fitMode = this.seamlessMode || this.scaleMode === 'fill' ? 'fill' : 'contain';
+			const fitMode = this.getEffectiveFitMode();
 			const mapped = mapClientToGuestCoords(
 				event.clientX,
 				event.clientY,

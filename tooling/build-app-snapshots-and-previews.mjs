@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Headless Win32 HLE warm snapshot (.vsnap.br) and PNG preview catalog builder.
 // Boots portable .vapp.br apps in Node.js until their first painted window or
-// idle message loop, renders a real PNG screenshot (compositing GDI RGBA
+// idle message loop, renders a real PNG screenshot (compositing real GDI RGBA
 // surfaces + classic Win2k chrome/controls), writes .vsnap.br memory/heap/UI
 // snapshots, and builds app-previews.json.br.
 
@@ -9,7 +9,7 @@ import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join, resolve } from 'node:path';
 import { registerHooks } from 'node:module';
-import { brotliCompressSync, brotliDecompressSync, constants as zlibConst, deflateSync } from 'node:zlib';
+import { brotliCompressSync, brotliDecompressSync, constants as zlibConst, deflateSync, inflateSync } from 'node:zlib';
 
 registerHooks({
 	resolve(specifier, context, next) {
@@ -50,6 +50,7 @@ const FLAGSHIP_APPS = [
 	'sndrec32',
 	'mplay32',
 	'pinball',
+	'skifree',
 	'notepadpp',
 	'winamp',
 	'everything',
@@ -69,16 +70,91 @@ const FLAGSHIP_APPS = [
 	'superpi',
 	'fasm',
 	'winzip',
+	'dev-cpp',
 	'atomicftp',
 	'atomicweb',
 	'jasspa',
 	'pce',
+	'plus',
+	'explorer',
 ];
+
+const COMPANION_BASE_URL = 'https://pages.eli.gift/vibedos/catalogs/companions/';
+const COMPANION_DLLS = ['mfc42u.dll', 'getuname.dll', 'cards.dll'];
+const companionCache = new Map();
+
+async function loadCompanionDlls(outDir) {
+	const compDir = join(outDir, 'companions');
+	mkdirSync(compDir, { recursive: true });
+	for (const dll of COMPANION_DLLS) {
+		if (companionCache.has(dll)) continue;
+		const localPath = join(compDir, dll);
+		if (existsSync(localPath)) {
+			companionCache.set(dll, new Uint8Array(readFileSync(localPath)));
+			continue;
+		}
+		try {
+			const res = await fetch(`${COMPANION_BASE_URL}${encodeURIComponent(dll)}.br`);
+			if (res.ok) {
+				const br = new Uint8Array(await res.arrayBuffer());
+				const raw = new Uint8Array(brotliDecompressSync(br));
+				writeFileSync(localPath, raw);
+				companionCache.set(dll, raw);
+			}
+		} catch {
+			// Companion optional
+		}
+	}
+}
+
+const OS_PREFERENCE = [
+	'win2k',
+	'winxp',
+	'win98',
+	'winme',
+	'winnt4',
+	'win95',
+	'win7',
+	'win81',
+	'win10',
+	'winnt351',
+	'winnt31',
+	'win31',
+];
+
+const WRAPPER_ENTRYPOINTS = new Set([
+	'write.exe',
+	'dw15.exe',
+	'logagent.exe',
+	'migrate.exe',
+	'wmlaunch.exe',
+	'infinst.exe',
+]);
+
+function selectBestX86Version(versions) {
+	const cands = (versions || []).filter(
+		(v) =>
+			(v.arch === 'x86' || v.arch === 'pe32') &&
+			!/\.(dll|cpl)$/i.test(v.entrypoint || ''),
+	);
+	if (cands.length === 0) return null;
+	cands.sort((a, b) => {
+		const aBase = (a.entrypoint || '').split(/[\\/]/).pop().toLowerCase();
+		const bBase = (b.entrypoint || '').split(/[\\/]/).pop().toLowerCase();
+		const aWrap = WRAPPER_ENTRYPOINTS.has(aBase) ? 1 : 0;
+		const bWrap = WRAPPER_ENTRYPOINTS.has(bBase) ? 1 : 0;
+		if (aWrap !== bWrap) return aWrap - bWrap;
+		const ia = OS_PREFERENCE.indexOf(a.osId);
+		const ib = OS_PREFERENCE.indexOf(b.osId);
+		return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+	});
+	return cands[0];
+}
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 
-// Minimal 5x7 ASCII bitmap font for crisp PNG chrome/control text rendering.
+// Crisp 5x7 ASCII bitmap font for PNG chrome/control text rendering.
 const FONT_5X7 = {
 	' ': [0, 0, 0, 0, 0, 0, 0],
 	'!': [4, 4, 4, 4, 4, 0, 4],
@@ -143,6 +219,7 @@ const FONT_5X7 = {
 	'\\': [16, 8, 4, 2, 1, 0, 0],
 	']': [14, 2, 2, 2, 2, 2, 14],
 	'_': [0, 0, 0, 0, 0, 0, 31],
+	'|': [4, 4, 4, 4, 4, 4, 4],
 	'a': [0, 0, 14, 1, 15, 17, 15],
 	'b': [16, 16, 22, 25, 17, 17, 30],
 	'c': [0, 0, 14, 16, 16, 17, 14],
@@ -171,7 +248,7 @@ const FONT_5X7 = {
 	'z': [0, 0, 31, 2, 4, 8, 31],
 };
 
-// Pure-JS PNG encoder using Node zlib deflateSync + CRC32.
+// Pure-JS PNG encoder & decoder using Node zlib + CRC32.
 const CRC_TABLE = new Uint32Array(256);
 for (let n = 0; n < 256; n++) {
 	let c = n;
@@ -197,18 +274,15 @@ function encodePngRgba(width, height, rgba) {
 	const stride = width * 4;
 	const raw = new Uint8Array((stride + 1) * height);
 	for (let y = 0; y < height; y++) {
-		raw[y * (stride + 1)] = 0; // filter None
+		raw[y * (stride + 1)] = 0;
 		raw.set(rgba.subarray(y * stride, (y + 1) * stride), y * (stride + 1) + 1);
 	}
 	const ihdr = new Uint8Array(13);
 	const dv = new DataView(ihdr.buffer);
 	dv.setUint32(0, width, false);
 	dv.setUint32(4, height, false);
-	ihdr[8] = 8; // bit depth
-	ihdr[9] = 6; // RGBA
-	ihdr[10] = 0;
-	ihdr[11] = 0;
-	ihdr[12] = 0;
+	ihdr[8] = 8;
+	ihdr[9] = 6;
 	const idat = deflateSync(raw, { level: 6 });
 	const sig = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
 	const chunks = [sig, pngChunk('IHDR', ihdr), pngChunk('IDAT', idat), pngChunk('IEND', new Uint8Array(0))];
@@ -221,11 +295,46 @@ function encodePngRgba(width, height, rgba) {
 	}
 	return out;
 }
+function decodePngRgba(pngBytes) {
+	const dv = new DataView(pngBytes.buffer, pngBytes.byteOffset, pngBytes.byteLength);
+	let pos = 8;
+	let width = 0;
+	let height = 0;
+	const idatParts = [];
+	while (pos + 8 <= pngBytes.byteLength) {
+		const len = dv.getUint32(pos, false);
+		const type = String.fromCharCode(pngBytes[pos + 4], pngBytes[pos + 5], pngBytes[pos + 6], pngBytes[pos + 7]);
+		const data = pngBytes.subarray(pos + 8, pos + 8 + len);
+		if (type === 'IHDR') {
+			width = dv.getUint32(pos + 8, false);
+			height = dv.getUint32(pos + 12, false);
+		} else if (type === 'IDAT') {
+			idatParts.push(data);
+		} else if (type === 'IEND') {
+			break;
+		}
+		pos += 12 + len;
+	}
+	const totalIdat = idatParts.reduce((s, p) => s + p.byteLength, 0);
+	const combined = new Uint8Array(totalIdat);
+	let off = 0;
+	for (const p of idatParts) {
+		combined.set(p, off);
+		off += p.byteLength;
+	}
+	const raw = new Uint8Array(inflateSync(combined));
+	const stride = width * 4;
+	const rgba = new Uint8Array(width * height * 4);
+	for (let y = 0; y < height; y++) {
+		rgba.set(raw.subarray(y * (stride + 1) + 1, (y + 1) * (stride + 1)), y * stride);
+	}
+	return { width, height, rgba };
+}
 
 class RgbaCanvas {
 	constructor(width, height) {
-		this.width = Math.max(1, Math.min(800, Math.round(width)));
-		this.height = Math.max(1, Math.min(600, Math.round(height)));
+		this.width = Math.max(1, Math.min(2048, Math.round(width)));
+		this.height = Math.max(1, Math.min(2048, Math.round(height)));
 		this.data = new Uint8Array(this.width * this.height * 4);
 	}
 	fillRect(x, y, w, h, r, g, b, a = 255) {
@@ -292,6 +401,38 @@ class RgbaCanvas {
 				const a = src[si + 3];
 				if (a === 0) continue;
 				const di = (dy * this.width + dx) * 4;
+				if (a === 255) {
+					this.data[di] = src[si];
+					this.data[di + 1] = src[si + 1];
+					this.data[di + 2] = src[si + 2];
+					this.data[di + 3] = 255;
+				} else {
+					const inv = 255 - a;
+					this.data[di] = (src[si] * a + this.data[di] * inv) >> 8;
+					this.data[di + 1] = (src[si + 1] * a + this.data[di + 1] * inv) >> 8;
+					this.data[di + 2] = (src[si + 2] * a + this.data[di + 2] * inv) >> 8;
+					this.data[di + 3] = 255;
+				}
+			}
+		}
+	}
+	blitRgbaScaled(src, srcW, srcH, dstX, dstY, dstW, dstH) {
+		const x0 = Math.max(0, Math.round(dstX));
+		const y0 = Math.max(0, Math.round(dstY));
+		const w = Math.max(1, Math.round(dstW));
+		const h = Math.max(1, Math.round(dstH));
+		for (let y = 0; y < h; y++) {
+			const dy = y0 + y;
+			if (dy < 0 || dy >= this.height) continue;
+			const sy = Math.min(srcH - 1, Math.floor((y * srcH) / h));
+			for (let x = 0; x < w; x++) {
+				const dx = x0 + x;
+				if (dx < 0 || dx >= this.width) continue;
+				const sx = Math.min(srcW - 1, Math.floor((x * srcW) / w));
+				const si = (sy * srcW + sx) * 4;
+				const a = src[si + 3];
+				if (a === 0) continue;
+				const di = (dy * this.width + dx) * 4;
 				this.data[di] = src[si];
 				this.data[di + 1] = src[si + 1];
 				this.data[di + 2] = src[si + 2];
@@ -301,27 +442,283 @@ class RgbaCanvas {
 	}
 }
 
+function getSurfaceRgba(surface) {
+	if (!surface || surface.width <= 0 || surface.height <= 0) return null;
+	const buf = surface.rgba ?? surface.pixels;
+	if (!buf || buf.byteLength < surface.width * surface.height * 4) return null;
+	return buf;
+}
+
 function surfaceHasVisiblePixels(surface) {
-	if (!surface || !surface.pixels || surface.width <= 0 || surface.height <= 0) return false;
-	const p = surface.pixels;
-	const step = Math.max(4, Math.floor(p.length / 4096) * 4);
-	let nonUniform = 0;
+	const p = getSurfaceRgba(surface);
+	if (!p) return false;
+	const totalPixels = surface.width * surface.height;
+	const step = Math.max(1, Math.floor(totalPixels / 2048)) * 4;
 	const r0 = p[0], g0 = p[1], b0 = p[2];
+	let nonUniform = 0;
 	for (let i = 0; i < p.length; i += step) {
-		if (p[i + 3] > 0 && (p[i] !== r0 || p[i + 1] !== g0 || p[i + 2] !== b0)) {
+		if (p[i + 3] > 0 && (Math.abs(p[i] - r0) > 2 || Math.abs(p[i + 1] - g0) > 2 || Math.abs(p[i + 2] - b0) > 2)) {
 			nonUniform++;
-			if (nonUniform > 6) return true;
+			if (nonUniform > 8) return true;
 		}
 	}
 	return false;
 }
 
+function collectWindowMetadata(primary) {
+	const menuItems = primary?.menu?.items ?? [];
+	const hasMenu = menuItems.length > 0;
+	let hasStatusBar = false;
+	let controlsCount = 0;
+	const walk = (node) => {
+		if (!node?.children) return;
+		for (const c of node.children) {
+			if (c.visible) controlsCount++;
+			const cls = (c.className || '').toLowerCase();
+			if (cls.includes('status')) hasStatusBar = true;
+			walk(c);
+		}
+	};
+	walk(primary);
+	return { hasMenu, hasStatusBar, controlsCount };
+}
+
+function renderChildControl(canvas, winMap, child, originX, originY, scaleX, scaleY, clipRight, clipBottom) {
+	if (!child.visible) return;
+	const cx = Math.round(originX + child.rect.left * scaleX);
+	const cy = Math.round(originY + child.rect.top * scaleY);
+	const cw = Math.max(6, Math.round((child.rect.right - child.rect.left) * scaleX));
+	const ch = Math.max(6, Math.round((child.rect.bottom - child.rect.top) * scaleY));
+	if (cx >= clipRight || cy >= clipBottom || cx + cw <= originX || cy + ch <= originY) return;
+
+	// First check if this child window has its own real GDI surface!
+	// For standard Win32 BUTTON controls with text (like Calculator), prefer control
+	// rendering unless BS_BITMAP (0x80) or BS_ICON (0x40) is set so button captions are never hidden.
+	const cls = (child.className || '').toLowerCase();
+	const isTextButton = cls.includes('button') && Boolean(child.text) && (((child.style ?? 0) & 0xc0) === 0);
+	const childWin = winMap.get(child.hwnd);
+	if (!isTextButton && childWin && surfaceHasVisiblePixels(childWin.surface)) {
+		const rgba = getSurfaceRgba(childWin.surface);
+		if (scaleX === 1 && scaleY === 1) {
+			canvas.blitRgba(rgba, childWin.surface.width, childWin.surface.height, cx, cy, Math.min(cw, clipRight - cx), Math.min(ch, clipBottom - cy));
+		} else {
+			canvas.blitRgbaScaled(rgba, childWin.surface.width, childWin.surface.height, cx, cy, Math.min(cw, clipRight - cx), Math.min(ch, clipBottom - cy));
+		}
+	} else {
+		if (cls.includes('toolbar')) {
+			canvas.fillRect(cx, cy, cw, ch, 212, 208, 200);
+			canvas.fillRect(cx, cy + ch - 1, cw, 1, 128, 128, 128);
+			const btns = child.toolbarButtons ?? [];
+			let bx = cx + 4;
+			for (const btn of btns) {
+				if (bx + 18 > cx + cw) break;
+				if (btn.style & 0x01) {
+					canvas.fillRect(bx + 2, cy + 3, 1, Math.max(4, ch - 6), 128, 128, 128);
+					canvas.fillRect(bx + 3, cy + 3, 1, Math.max(4, ch - 6), 255, 255, 255);
+					bx += 7;
+				} else {
+					const bw = btn.text ? Math.max(22, btn.text.length * 6 + 8) : 22;
+					const bh = Math.max(14, Math.min(ch - 4, 20));
+					canvas.fillRect(bx, cy + 2, bw, bh, 212, 208, 200);
+					canvas.strokeBevel(bx, cy + 2, bw, bh, false);
+					if (btn.text) {
+						canvas.drawText(btn.text, bx + 4, cy + Math.floor((bh - 7) / 2) + 2, 0, 0, 0, bw - 6);
+					} else {
+						canvas.fillRect(bx + 5, cy + 6, Math.min(10, bw - 10), Math.min(10, bh - 8), 58, 110, 165);
+					}
+					bx += bw + 2;
+				}
+			}
+		} else if (cls.includes('status')) {
+			canvas.fillRect(cx, cy, cw, ch, 212, 208, 200);
+			canvas.fillRect(cx, cy, cw, 1, 160, 160, 160);
+			const parts = child.statusParts && child.statusParts.length > 0 ? child.statusParts : [child.text || 'Ready'];
+			const partW = Math.max(30, Math.floor((cw - 4) / parts.length));
+			for (let i = 0; i < parts.length; i++) {
+				const px = cx + 2 + i * partW;
+				const pw = i === parts.length - 1 ? Math.max(10, cx + cw - 2 - px) : partW - 2;
+				canvas.strokeBevel(px, cy + 2, pw, Math.max(10, ch - 4), true);
+				canvas.drawText(parts[i], px + 4, cy + Math.max(3, Math.floor((ch - 7) / 2)), 0, 0, 0, pw - 8);
+			}
+		} else if (cls.includes('systabcontrol')) {
+			canvas.fillRect(cx, cy, cw, ch, 212, 208, 200);
+			const tabItems = child.tabs?.items ?? [];
+			const activeIdx = child.tabs?.selectedIndex ?? 0;
+			let tx = cx + 2;
+			for (let i = 0; i < tabItems.length; i++) {
+				const rawTab = tabItems[i];
+				const lbl = (typeof rawTab === 'string' ? rawTab : rawTab?.text) || `Tab ${i + 1}`;
+				const tw = Math.max(36, lbl.length * 6 + 12);
+				if (tx + tw > cx + cw) break;
+				const isAct = i === activeIdx;
+				canvas.fillRect(tx, cy + (isAct ? 0 : 2), tw, isAct ? 19 : 17, isAct ? 228 : 204, isAct ? 224 : 200, isAct ? 216 : 192);
+				canvas.strokeBevel(tx, cy + (isAct ? 0 : 2), tw, isAct ? 19 : 17, false);
+				canvas.drawText(lbl, tx + 6, cy + (isAct ? 6 : 7), 0, 0, 0, tw - 8);
+				tx += tw + 1;
+			}
+			if (ch > 22) {
+				canvas.strokeBevel(cx, cy + 19, cw, ch - 19, false);
+			}
+		} else if (cls.includes('listview') || cls.includes('listbox')) {
+			canvas.fillRect(cx, cy, cw, ch, 255, 255, 255);
+			canvas.strokeBevel(cx, cy, cw, ch, true);
+			let rowY = cy + 3;
+			const cols = child.listView?.columns ?? [];
+			const colWidths = [];
+			if (cols.length > 0 && ch > 22) {
+				canvas.fillRect(cx + 2, cy + 2, cw - 4, 16, 212, 208, 200);
+				let colX = cx + 2;
+				for (const col of cols) {
+					const colW = Math.max(32, Math.round((col.width || 80) * scaleX));
+					if (colX >= cx + cw - 4) break;
+					const clampedW = Math.min(colW, cx + cw - 2 - colX);
+					colWidths.push({ x: colX, w: clampedW });
+					canvas.strokeBevel(colX, cy + 2, clampedW, 16, false);
+					canvas.drawText(col.text || '', colX + 4, cy + 6, 0, 0, 0, clampedW - 6);
+					colX += clampedW;
+				}
+				rowY = cy + 20;
+			}
+			const lvRows = child.listView?.rows ?? [];
+			if (lvRows.length > 0) {
+				for (let ri = 0; ri < lvRows.length; ri++) {
+					if (rowY + 12 > cy + ch - 2) break;
+					const cells = lvRows[ri] || [];
+					if (colWidths.length > 0) {
+						for (let ci = 0; ci < colWidths.length && ci < cells.length; ci++) {
+							canvas.drawText(cells[ci] || '', colWidths[ci].x + 4, rowY, 0, 0, 0, colWidths[ci].w - 6);
+						}
+					} else {
+						canvas.drawText(cells.join('  '), cx + 5, rowY, 0, 0, 0, cw - 10);
+					}
+					rowY += 13;
+				}
+			} else {
+				const listItems = child.listItems || [];
+				for (const itemText of listItems) {
+					if (rowY + 12 > cy + ch - 2) break;
+					canvas.drawText(itemText || '', cx + 5, rowY, 0, 0, 0, cw - 10);
+					rowY += 13;
+				}
+			}
+		} else if (cls.includes('treeview')) {
+			canvas.fillRect(cx, cy, cw, ch, 255, 255, 255);
+			canvas.strokeBevel(cx, cy, cw, ch, true);
+			const nodes = child.treeView?.nodes ?? [];
+			const parentMap = new Map();
+			for (const n of nodes) parentMap.set(n.hItem, n.parentHItem);
+			const depthOf = (hItem) => {
+				let d = 0;
+				let cur = parentMap.get(hItem);
+				while (cur && d < 8) { d++; cur = parentMap.get(cur); }
+				return d;
+			};
+			let rowY = cy + 4;
+			for (const n of nodes) {
+				if (rowY + 12 > cy + ch - 2) break;
+				const indent = depthOf(n.hItem) * 12;
+				canvas.fillRect(cx + 5 + indent, rowY + 1, 7, 7, 232, 196, 76);
+				canvas.drawText(n.text || '', cx + 15 + indent, rowY, 0, 0, 0, cw - 18 - indent);
+				rowY += 13;
+			}
+		} else if (cls.includes('edit') || cls.includes('richedit') || cls.includes('scintilla')) {
+			canvas.fillRect(cx, cy, cw, ch, 255, 255, 255);
+			canvas.strokeBevel(cx, cy, cw, ch, true);
+			if (child.text) {
+				const lines = String(child.text).split(/\r?\n/);
+				let ly = cy + 4;
+				for (const line of lines) {
+					if (ly + 9 > cy + ch - 2) break;
+					canvas.drawText(line, cx + 4, ly, 0, 0, 0, cw - 8);
+					ly += 11;
+				}
+			}
+		} else if (cls.includes('combobox')) {
+			canvas.fillRect(cx, cy, cw, Math.min(ch, 20), 255, 255, 255);
+			canvas.strokeBevel(cx, cy, cw, Math.min(ch, 20), true);
+			const btnW = Math.min(16, Math.max(10, cw - 4));
+			canvas.fillRect(cx + cw - btnW - 1, cy + 1, btnW, Math.min(ch, 20) - 2, 212, 208, 200);
+			canvas.strokeBevel(cx + cw - btnW - 1, cy + 1, btnW, Math.min(ch, 20) - 2, false);
+			canvas.drawText('v', cx + cw - btnW + 4, cy + 6, 0, 0, 0, btnW);
+			if (child.text) canvas.drawText(child.text, cx + 4, cy + 6, 0, 0, 0, cw - btnW - 8);
+		} else if (cls.includes('button')) {
+			const btnType = (child.style ?? 0) & 0x0f;
+			if (btnType === 0x07) {
+				// BS_GROUPBOX
+				canvas.strokeBevel(cx, cy + 5, cw, Math.max(6, ch - 5), true);
+				if (child.text) {
+					const lblW = Math.min(cw - 12, child.text.length * 6 + 6);
+					canvas.fillRect(cx + 8, cy, lblW, 10, 212, 208, 200);
+					canvas.drawText(child.text, cx + 10, cy + 1, 0, 0, 0, lblW - 2);
+				}
+			} else if (btnType === 0x02 || btnType === 0x03 || btnType === 0x04 || btnType === 0x09) {
+				// Checkbox / Radio
+				canvas.fillRect(cx + 2, cy + Math.max(1, Math.floor((ch - 10) / 2)), 10, 10, 255, 255, 255);
+				canvas.strokeBevel(cx + 2, cy + Math.max(1, Math.floor((ch - 10) / 2)), 10, 10, true);
+				if (child.text) canvas.drawText(child.text, cx + 16, cy + Math.max(2, Math.floor((ch - 7) / 2)), 0, 0, 0, cw - 18);
+			} else {
+				canvas.fillRect(cx, cy, cw, ch, 212, 208, 200);
+				canvas.strokeBevel(cx, cy, cw, ch, false);
+				if (child.text) {
+					const txtW = Math.min(cw - 6, child.text.replace(/&/g, '').length * 6);
+					const tx = cx + Math.max(3, Math.floor((cw - txtW) / 2));
+					canvas.drawText(child.text, tx, cy + Math.max(2, Math.floor((ch - 7) / 2)), 0, 0, 0, cw - 6);
+				}
+			}
+		} else if (cls.includes('progress')) {
+			canvas.fillRect(cx, cy, cw, ch, 255, 255, 255);
+			canvas.strokeBevel(cx, cy, cw, ch, true);
+			const pct = child.progress ? Math.max(0, Math.min(1, (child.progress.pos - child.progress.min) / Math.max(1, child.progress.max - child.progress.min))) : 0;
+			const fillW = Math.round((cw - 4) * pct);
+			if (fillW > 0) canvas.fillRect(cx + 2, cy + 2, fillW, Math.max(2, ch - 4), 10, 36, 106);
+		} else if (cls.includes('trackbar')) {
+			canvas.fillRect(cx, cy, cw, ch, 212, 208, 200);
+			canvas.fillRect(cx + 4, cy + Math.floor(ch / 2) - 1, Math.max(4, cw - 8), 3, 128, 128, 128);
+			canvas.fillRect(cx + Math.floor(cw / 2) - 4, cy + 2, 8, Math.max(6, ch - 4), 212, 208, 200);
+			canvas.strokeBevel(cx + Math.floor(cw / 2) - 4, cy + 2, 8, Math.max(6, ch - 4), false);
+		} else if (cls.includes('static')) {
+			if ((child.exStyle & 0x200) || (child.style & 0x1000)) {
+				canvas.strokeBevel(cx, cy, cw, ch, true);
+			}
+			if (child.text) {
+				canvas.drawText(child.text, cx + 2, cy + Math.max(1, Math.floor((ch - 7) / 2)), 0, 0, 0, cw - 4);
+			}
+		} else if (child.text) {
+			canvas.drawText(child.text, cx + 2, cy + 2, 0, 0, 0, cw - 4);
+		}
+	}
+
+	if (child.children && child.children.length > 0) {
+		for (const grand of child.children) {
+			renderChildControl(canvas, winMap, grand, cx, cy, scaleX, scaleY, Math.min(clipRight, cx + cw), Math.min(clipBottom, cy + ch));
+		}
+	}
+}
+
 function renderAppPreviewPng(hle, tree, displayName) {
 	const primary = selectPrimaryWin32Window(tree.windows) ?? tree.windows[0];
-	const rawW = primary ? primary.rect.right - primary.rect.left : 640;
-	const rawH = primary ? primary.rect.bottom - primary.rect.top : 420;
-	const width = Math.max(240, Math.min(640, rawW > 40 ? rawW : 480));
-	const height = Math.max(180, Math.min(480, rawH > 40 ? rawH : 360));
+	const rawW = primary ? Math.max(1, primary.rect.right - primary.rect.left) : 640;
+	const rawH = primary ? Math.max(1, primary.rect.bottom - primary.rect.top) : 420;
+	const winMap = hle.win32.windows;
+
+	// Find best real GDI surface on primary window or any visible top-level window.
+	let bestSurface = primary ? winMap.get(primary.hwnd)?.surface : null;
+	if (!surfaceHasVisiblePixels(bestSurface)) {
+		for (const w of winMap.values()) {
+			if (w.parentHwnd === 0 && surfaceHasVisiblePixels(w.surface)) {
+				bestSurface = w.surface;
+				break;
+			}
+		}
+	}
+
+	const effW = rawW > 40 ? rawW : (bestSurface?.width > 40 ? bestSurface.width : 480);
+	const effH = rawH > 40 ? rawH : (bestSurface?.height > 40 ? bestSurface.height : 360);
+
+	// Preserve exact aspect ratio while capping preview PNGs at 800x600.
+	const fitScale = Math.min(1, 800 / Math.max(1, effW), 600 / Math.max(1, effH));
+	const width = Math.max(220, Math.round(effW * fitScale));
+	const height = Math.max(150, Math.round(effH * fitScale));
 	const canvas = new RgbaCanvas(width, height);
 
 	// Classic Win2k window frame background (#d4d0c8)
@@ -338,8 +735,14 @@ function renderAppPreviewPng(hle, tree, displayName) {
 		const b = Math.round(106 + (240 - 106) * t);
 		canvas.fillRect(x, 3, 1, titleH, r, g, b);
 	}
-	const title = (primary?.text?.trim() || displayName || 'Windows Application').slice(0, 64);
-	canvas.drawText(title, 8, 9, 255, 255, 255, width - 62);
+	// Classic mini app icon on titlebar left
+	canvas.fillRect(6, 6, 12, 12, 236, 233, 216);
+	canvas.strokeBevel(6, 6, 12, 12, false);
+	canvas.fillRect(7, 7, 10, 3, 10, 36, 106);
+
+	const title = (primary?.text?.trim() || displayName || 'Windows Application').slice(0, 72);
+	canvas.drawText(title, 22, 9, 255, 255, 255, width - 78);
+
 	// Titlebar buttons (_, [], X)
 	for (let i = 0; i < 3; i++) {
 		const bx = width - 52 + i * 16;
@@ -349,13 +752,12 @@ function renderAppPreviewPng(hle, tree, displayName) {
 	}
 
 	let clientTop = 24;
-	// Menu bar if primary window has menu items
 	const menuItems = primary?.menu?.items ?? [];
 	if (menuItems.length > 0) {
 		canvas.fillRect(3, clientTop, width - 6, 18, 212, 208, 200);
 		canvas.fillRect(3, clientTop + 17, width - 6, 1, 128, 128, 128);
 		let mx = 8;
-		for (const item of menuItems.slice(0, 10)) {
+		for (const item of menuItems.slice(0, 12)) {
 			const lbl = String(item.text ?? '').replace(/&/g, '').trim();
 			if (!lbl) continue;
 			canvas.drawText(lbl, mx, clientTop + 5, 0, 0, 0, width - mx - 6);
@@ -367,60 +769,43 @@ function renderAppPreviewPng(hle, tree, displayName) {
 
 	const clientW = width - 6;
 	const clientH = height - clientTop - 3;
+	const hasPaintedSurface = surfaceHasVisiblePixels(bestSurface);
 
-	// Check for live GDI RGBA surface on primary window or any visible window
-	const winMap = hle.win32.windows;
-	let bestSurface = primary ? winMap.get(primary.hwnd)?.surface : null;
-	if (!surfaceHasVisiblePixels(bestSurface)) {
-		for (const w of winMap.values()) {
-			if (surfaceHasVisiblePixels(w.surface)) {
-				bestSurface = w.surface;
-				break;
-			}
+	if (hasPaintedSurface) {
+		const rgba = getSurfaceRgba(bestSurface);
+		if (bestSurface.width <= clientW && bestSurface.height <= clientH && fitScale === 1) {
+			canvas.blitRgba(rgba, bestSurface.width, bestSurface.height, 3, clientTop, clientW, clientH);
+		} else {
+			canvas.blitRgbaScaled(rgba, bestSurface.width, bestSurface.height, 3, clientTop, clientW, clientH);
 		}
-	}
-
-	if (surfaceHasVisiblePixels(bestSurface)) {
-		canvas.fillRect(3, clientTop, clientW, clientH, 255, 255, 255);
-		canvas.blitRgba(bestSurface.pixels, bestSurface.width, bestSurface.height, 3, clientTop, clientW, clientH);
 	} else {
-		// Render child Win32 controls (BUTTON, EDIT, STATIC, LISTBOX, SysListView32, etc.)
 		const children = primary?.children ?? [];
-		const scaleX = rawW > 0 ? Math.min(1, clientW / Math.max(1, rawW)) : 1;
-		const scaleY = rawH > 0 ? Math.min(1, clientH / Math.max(1, rawH)) : 1;
 		if (children.length === 0) {
 			canvas.fillRect(3, clientTop, clientW, clientH, 255, 255, 255);
 			canvas.strokeBevel(3, clientTop, clientW, clientH, true);
 		}
+	}
+
+	// Composite real visible child controls (and their own GDI surfaces!) on top.
+	const children = primary?.children ?? [];
+	if (children.length > 0) {
+		const clientRectW = primary?.clientRect ? Math.max(1, primary.clientRect.right - primary.clientRect.left) : effW;
+		const clientRectH = primary?.clientRect ? Math.max(1, primary.clientRect.bottom - primary.clientRect.top) : effH;
+		const scaleX = clientRectW > 40 ? Math.min(1, clientW / clientRectW) : fitScale;
+		const scaleY = clientRectH > 40 ? Math.min(1, clientH / clientRectH) : fitScale;
 		for (const child of children) {
-			if (!child.visible) continue;
-			const cx = 3 + Math.round(child.rect.left * scaleX);
-			const cy = clientTop + Math.round(child.rect.top * scaleY);
-			const cw = Math.max(12, Math.round((child.rect.right - child.rect.left) * scaleX));
-			const ch = Math.max(12, Math.round((child.rect.bottom - child.rect.top) * scaleY));
-			const cls = (child.className || '').toLowerCase();
-			if (cls.includes('edit') || cls.includes('richedit') || cls.includes('listview') || cls.includes('treeview') || cls.includes('listbox')) {
-				canvas.fillRect(cx, cy, cw, ch, 255, 255, 255);
-				canvas.strokeBevel(cx, cy, cw, ch, true);
-				if (child.text) canvas.drawText(child.text, cx + 4, cy + 4, 0, 0, 0, cw - 8);
-			} else if (cls.includes('button')) {
-				canvas.fillRect(cx, cy, cw, ch, 212, 208, 200);
-				canvas.strokeBevel(cx, cy, cw, ch, false);
-				if (child.text) canvas.drawText(child.text, cx + 4, cy + Math.max(2, Math.floor((ch - 7) / 2)), 0, 0, 0, cw - 8);
-			} else if (cls.includes('status')) {
-				canvas.fillRect(cx, cy, cw, ch, 212, 208, 200);
-				canvas.strokeBevel(cx, cy, cw, ch, true);
-				const stText = child.statusParts?.join(' | ') || child.text || 'Ready';
-				canvas.drawText(stText, cx + 4, cy + 4, 0, 0, 0, cw - 8);
-			} else if (child.text) {
-				canvas.drawText(child.text, cx + 2, cy + 2, 0, 0, 0, cw - 4);
-			}
+			renderChildControl(canvas, winMap, child, 3, clientTop, scaleX, scaleY, width - 3, height - 3);
 		}
 	}
 
+	const meta = collectWindowMetadata(primary);
 	return {
 		width,
 		height,
+		realWidth: effW,
+		realHeight: effH,
+		hasPaintedSurface,
+		...meta,
 		png: encodePngRgba(width, height, canvas.data),
 	};
 }
@@ -467,9 +852,9 @@ function createMemoryFs() {
 		async rm(p) { files.delete(p); dirs.delete(p); },
 		async unlink(p) { files.delete(p); },
 		async stat(p) {
-			if (dirs.has(p)) return { size: 0, isDirectory: true, isFile: false, mtime: Date.now() };
+			if (dirs.has(p)) return { size: 0, isDirectory: true, isFile: false, mtimeMs: Date.now() };
 			const b = files.get(p);
-			if (b) return { size: b.byteLength, isDirectory: false, isFile: true, mtime: Date.now() };
+			if (b) return { size: b.byteLength, isDirectory: false, isFile: true, mtimeMs: Date.now() };
 			throw Object.assign(new Error(`ENOENT: ${p}`), { code: 'ENOENT' });
 		},
 		async exists(p) { return files.has(p) || dirs.has(p); },
@@ -477,7 +862,7 @@ function createMemoryFs() {
 }
 
 async function warmAndSnapshotApp(appId, indexEntry, outDir) {
-	const x86Ver = [...indexEntry.versions].reverse().find((v) => v.arch === 'x86');
+	const x86Ver = selectBestX86Version(indexEntry.versions);
 	if (!x86Ver) return { appId, status: 'skip-non-x86' };
 
 	const fs = createMemoryFs();
@@ -497,6 +882,7 @@ async function warmAndSnapshotApp(appId, indexEntry, outDir) {
 	const cwdPosix = ntKernel.objectManager.windowsToPosix(cwdWin).replace(/\/+$/, '');
 
 	const bundleFiles = { [exeBasename]: exeBytes };
+	const presentDlls = new Set();
 	for (const writtenPath of installResult.filesWritten) {
 		if (!/\.(dll|bpl|ocx|fmt|drv|cpl|asi|flt|plg|wll|qts)$/i.test(writtenPath)) continue;
 		const dllBase = writtenPath.split('/').pop().toLowerCase();
@@ -505,6 +891,18 @@ async function warmAndSnapshotApp(appId, indexEntry, outDir) {
 			? writtenPath.slice(cwdPosix.length + 1)
 			: writtenPath.split('/').pop();
 		bundleFiles[relKey] = await ntKernel.fs.readFileBytes(writtenPath);
+		presentDlls.add(dllBase);
+	}
+
+	// Provide native companion DLLs (mfc42u.dll, getuname.dll, cards.dll) in VFS + bundle.
+	for (const [dllName, dllBytes] of companionCache.entries()) {
+		const winSys = ntKernel.objectManager.windowsToPosix(`C:\\WINDOWS\\system32\\${dllName}`);
+		const ntSys = ntKernel.objectManager.windowsToPosix(`C:\\WINNT\\system32\\${dllName}`);
+		await ntKernel.fs.writeFileBytes(winSys, dllBytes);
+		await ntKernel.fs.writeFileBytes(ntSys, dllBytes);
+		if (!presentDlls.has(dllName)) {
+			bundleFiles[dllName] = dllBytes;
+		}
 	}
 
 	const msgBoxes = [];
@@ -517,7 +915,7 @@ async function warmAndSnapshotApp(appId, indexEntry, outDir) {
 		commandLine: `"${installResult.entrypointWinPath}"`,
 		compatProfile,
 		memoryMb: 64,
-		maxMemoryMb: 192,
+		maxMemoryMb: 256,
 		callbacks: {
 			onMessageBox: (ev) => {
 				msgBoxes.push(ev);
@@ -536,7 +934,8 @@ async function warmAndSnapshotApp(appId, indexEntry, outDir) {
 	let totalInsns = 0;
 	let crashed = null;
 	let reachedIdle = false;
-	for (let frame = 0; frame < 90; frame++) {
+	let extraPaintFrames = 0;
+	for (let frame = 0; frame < 95; frame++) {
 		if (Date.now() - startMs > 9000) break;
 		try {
 			const res = await hle.runFrame(2_000_000, 400);
@@ -545,7 +944,9 @@ async function warmAndSnapshotApp(appId, indexEntry, outDir) {
 			const hasVisibleTop = tree.windows.some((w) => w.visible && w.parentHwnd === 0);
 			if (hle.win32.waitingForMessage && hasVisibleTop) {
 				reachedIdle = true;
-				break;
+				extraPaintFrames++;
+				// Pump a few extra frames after reaching idle so WM_PAINT / timers finish rendering.
+				if (extraPaintFrames >= 5) break;
 			}
 			if (res.exited || res.halted) break;
 		} catch (err) {
@@ -566,7 +967,6 @@ async function warmAndSnapshotApp(appId, indexEntry, outDir) {
 		};
 	}
 
-	// Render PNG preview screenshot.
 	const preview = renderAppPreviewPng(hle, tree, indexEntry.displayName);
 	const previewPath = join(outDir, 'previews', `${appId}.png`);
 	writeFileSync(previewPath, preview.png);
@@ -575,7 +975,6 @@ async function warmAndSnapshotApp(appId, indexEntry, outDir) {
 	let snapshotUrl;
 	let snapshotBytes;
 
-	// Only write a warm .vsnap.br snapshot if the app reached a clean state without crashing.
 	if (!crashed) {
 		const { bytes: snapRaw, header } = captureAppSnapshot(hle, {
 			appId,
@@ -593,10 +992,12 @@ async function warmAndSnapshotApp(appId, indexEntry, outDir) {
 		writeFileSync(snapPath, snapBr);
 		snapshotUrl = `${APP_SNAPSHOT_BASE_URL}/${encodeURIComponent(appId)}.vsnap.br`;
 		snapshotBytes = snapBr.byteLength;
+		const state = reachedIdle ? 'warm-idle' : 'warm-window';
 
 		return {
 			appId,
-			status: reachedIdle ? 'warm-idle' : 'warm-window',
+			status: state,
+			painted: preview.hasPaintedSurface,
 			entry: {
 				appId,
 				displayName: indexEntry.displayName,
@@ -604,12 +1005,19 @@ async function warmAndSnapshotApp(appId, indexEntry, outDir) {
 				versionId: x86Ver.versionId,
 				title: header.windowTitle,
 				windowTitles: header.windowTitles,
-				geometry: { width: header.width, height: header.height },
+				width: preview.realWidth,
+				height: preview.realHeight,
+				geometry: { width: preview.realWidth, height: preview.realHeight },
+				hasMenu: preview.hasMenu,
+				hasStatusBar: preview.hasStatusBar,
+				controlsCount: preview.controlsCount,
 				hwndCount: header.hwndCount,
 				surfaceCount: header.surfaceCount,
 				previewUrl,
+				vsnapUrl: snapshotUrl,
 				snapshotUrl,
 				snapshotBytes,
+				state,
 				instructionsWarmed: totalInsns,
 			},
 			previewBytes: preview.png.byteLength,
@@ -625,6 +1033,7 @@ async function warmAndSnapshotApp(appId, indexEntry, outDir) {
 	return {
 		appId,
 		status: 'preview-only',
+		painted: preview.hasPaintedSurface,
 		error: crashed,
 		entry: {
 			appId,
@@ -633,13 +1042,16 @@ async function warmAndSnapshotApp(appId, indexEntry, outDir) {
 			versionId: x86Ver.versionId,
 			title: primary?.text?.trim() || indexEntry.displayName,
 			windowTitles: titles,
-			geometry: {
-				width: Math.max(1, (primary?.rect.right ?? 640) - (primary?.rect.left ?? 0)),
-				height: Math.max(1, (primary?.rect.bottom ?? 480) - (primary?.rect.top ?? 0)),
-			},
+			width: preview.realWidth,
+			height: preview.realHeight,
+			geometry: { width: preview.realWidth, height: preview.realHeight },
+			hasMenu: preview.hasMenu,
+			hasStatusBar: preview.hasStatusBar,
+			controlsCount: preview.controlsCount,
 			hwndCount: tree.windows.length,
-			surfaceCount: 0,
+			surfaceCount: preview.hasPaintedSurface ? 1 : 0,
 			previewUrl,
+			state: 'preview-only',
 			instructionsWarmed: totalInsns,
 		},
 		previewBytes: preview.png.byteLength,
@@ -647,15 +1059,102 @@ async function warmAndSnapshotApp(appId, indexEntry, outDir) {
 	};
 }
 
+function buildShowcaseContactSheet(outDir, catalog, showcasePath) {
+	const preferred = [
+		'pinball',
+		'mspaint',
+		'sol',
+		'winmine',
+		'audacity',
+		'xaos',
+		'plus',
+		'dxdiag',
+		'freecell',
+		'charmap',
+		'taskmgr',
+		'superpi',
+		'winver',
+		'winrar',
+		'foxit',
+		'notepadpp',
+	];
+	const picked = [];
+	for (const id of preferred) {
+		if (picked.length >= 16) break;
+		const p = join(outDir, 'previews', `${id}.png`);
+		if (catalog.entries[id] && existsSync(p)) {
+			picked.push(id);
+		}
+	}
+	for (const id of Object.keys(catalog.entries)) {
+		if (picked.length >= 16) break;
+		if (picked.includes(id)) continue;
+		const p = join(outDir, 'previews', `${id}.png`);
+		if (existsSync(p)) picked.push(id);
+	}
+	if (picked.length === 0) return;
+
+	const cols = 4;
+	const rows = Math.ceil(picked.length / cols);
+	const tileW = 320;
+	const tileH = 220;
+	const labelH = 22;
+	const pad = 14;
+	const headerH = 38;
+	const sheetW = pad + cols * (tileW + pad);
+	const sheetH = headerH + pad + rows * (tileH + labelH + pad);
+	const sheet = new RgbaCanvas(sheetW, sheetH);
+
+	// Classic Win2k teal desktop backdrop (#008080)
+	sheet.fillRect(0, 0, sheetW, sheetH, 16, 42, 68);
+	sheet.fillRect(0, 0, sheetW, headerH, 10, 36, 106);
+	sheet.drawText(`vibeOS Live Win32 HLE Apps Showcase (${picked.length} real rendered windows)`, 14, 15, 255, 255, 255, sheetW - 28);
+
+	for (let i = 0; i < picked.length; i++) {
+		const id = picked[i];
+		const entry = catalog.entries[id];
+		const col = i % cols;
+		const row = Math.floor(i / cols);
+		const x = pad + col * (tileW + pad);
+		const y = headerH + pad + row * (tileH + labelH + pad);
+
+		sheet.fillRect(x - 2, y - 2, tileW + 4, tileH + labelH + 4, 30, 56, 84);
+		sheet.strokeBevel(x - 2, y - 2, tileW + 4, tileH + labelH + 4, false);
+
+		const pngBytes = new Uint8Array(readFileSync(join(outDir, 'previews', `${id}.png`)));
+		const decoded = decodePngRgba(pngBytes);
+		// Letterbox-fit preserving exact aspect ratio inside tileW x tileH
+		sheet.fillRect(x, y, tileW, tileH, 0, 128, 128);
+		const scale = Math.min(tileW / decoded.width, tileH / decoded.height);
+		const dw = Math.max(1, Math.round(decoded.width * scale));
+		const dh = Math.max(1, Math.round(decoded.height * scale));
+		const dx = x + Math.floor((tileW - dw) / 2);
+		const dy = y + Math.floor((tileH - dh) / 2);
+		sheet.blitRgbaScaled(decoded.rgba, decoded.width, decoded.height, dx, dy, dw, dh);
+
+		// Caption bar
+		sheet.fillRect(x, y + tileH, tileW, labelH, 24, 34, 48);
+		const tag = entry.vsnapUrl ? '[VSNAP]' : '[PNG]';
+		const label = `${entry.displayName} (${entry.width}x${entry.height}) ${tag}`;
+		sheet.drawText(label, x + 6, y + tileH + 7, 235, 242, 255, tileW - 12);
+	}
+
+	writeFileSync(showcasePath, encodePngRgba(sheetW, sheetH, sheet.data));
+	console.log(`Showcase contact sheet (${picked.length} tiles, ${sheetW}x${sheetH}) -> ${showcasePath}`);
+}
+
 async function main() {
 	const args = process.argv.slice(2);
 	const doUpload = args.includes('--upload');
 	const outArg = args.find((a) => a.startsWith('--out='));
 	const appsArg = args.find((a) => a.startsWith('--apps='));
+	const showcaseArg = args.find((a) => a.startsWith('--showcase='));
 	const outDir = outArg ? resolve(outArg.slice('--out='.length)) : '/tmp/vibeos-app-snapshots';
 
 	mkdirSync(join(outDir, 'previews'), { recursive: true });
 	mkdirSync(join(outDir, 'snapshots'), { recursive: true });
+
+	await loadCompanionDlls(outDir);
 
 	const indexBrPath = join(repoRoot, 'public/catalogs/apps-index.json.br');
 	const index = JSON.parse(brotliDecompressSync(readFileSync(indexBrPath)).toString('utf8'));
@@ -671,13 +1170,14 @@ async function main() {
 	console.log(`Building previews & warm snapshots for ${targetApps.length} apps into ${outDir}...`);
 
 	const catalog = {
-		schemaVersion: 1,
+		schemaVersion: 2,
 		generatedAt: new Date().toISOString(),
 		entries: {},
 	};
 
 	let warmCount = 0;
 	let previewCount = 0;
+	let paintedCount = 0;
 
 	for (const appId of targetApps) {
 		const indexEntry = index.apps[appId];
@@ -690,9 +1190,10 @@ async function main() {
 			if (res.entry) {
 				catalog.entries[appId] = res.entry;
 				previewCount++;
-				if (res.entry.snapshotUrl) warmCount++;
+				if (res.entry.vsnapUrl) warmCount++;
+				if (res.painted) paintedCount++;
 				console.log(
-					`  [${res.status}] ${appId}: title="${res.entry.title}" hwnds=${res.entry.hwndCount} png=${res.previewBytes}B` +
+					`  [${res.status}${res.painted ? ':GDI' : ''}] ${appId} (${res.entry.osId}): title="${res.entry.title}" ${res.entry.width}x${res.entry.height} hwnds=${res.entry.hwndCount} surfs=${res.entry.surfaceCount} ctrls=${res.entry.controlsCount} png=${res.previewBytes}B` +
 						(res.snapshotBytes ? ` vsnap.br=${(res.snapshotBytes / 1024).toFixed(1)}KB` : '') +
 						` insns=${res.entry.instructionsWarmed}`,
 				);
@@ -704,21 +1205,32 @@ async function main() {
 		}
 	}
 
-	const catalogJson = JSON.stringify(catalog);
-	const catalogBr = brotliCompressSync(Buffer.from(catalogJson, 'utf8'), {
-		params: { [zlibConst.BROTLI_PARAM_QUALITY]: 9 },
-	});
-	writeFileSync(join(outDir, 'app-previews.json'), catalogJson);
-	writeFileSync(join(outDir, 'app-previews.json.br'), catalogBr);
+	// Only overwrite public/catalogs/app-previews.json.br when building the full catalog.
+	if (!appsArg) {
+		const catalogJson = JSON.stringify(catalog);
+		const catalogBr = brotliCompressSync(Buffer.from(catalogJson, 'utf8'), {
+			params: { [zlibConst.BROTLI_PARAM_QUALITY]: 9 },
+		});
+		writeFileSync(join(outDir, 'app-previews.json'), catalogJson);
+		writeFileSync(join(outDir, 'app-previews.json.br'), catalogBr);
 
-	const publicCatalogDest = join(repoRoot, 'public/catalogs/app-previews.json.br');
-	writeFileSync(publicCatalogDest, catalogBr);
+		const publicCatalogDest = join(repoRoot, 'public/catalogs/app-previews.json.br');
+		writeFileSync(publicCatalogDest, catalogBr);
 
-	console.log(
-		`\nDone: ${previewCount} PNG previews, ${warmCount} warm .vsnap.br snapshots, app-previews.json.br (${catalogBr.byteLength}B) -> ${publicCatalogDest}`,
-	);
+		console.log(
+			`\nDone: ${previewCount} PNG previews (${paintedCount} with real GDI surfaces), ${warmCount} warm .vsnap.br snapshots, app-previews.json.br (${catalogBr.byteLength}B) -> ${publicCatalogDest}`,
+		);
+	} else {
+		console.log(
+			`\nSubset done: ${previewCount} PNG previews (${paintedCount} with real GDI surfaces), ${warmCount} warm .vsnap.br snapshots.`,
+		);
+	}
 
-	if (doUpload) {
+	if (showcaseArg) {
+		buildShowcaseContactSheet(outDir, catalog, resolve(showcaseArg.slice('--showcase='.length)));
+	}
+
+	if (doUpload && !appsArg) {
 		console.log('Uploading previews, snapshots, and app-previews.json.br to edge...');
 		execFileSync('ssh', ['edge', 'mkdir -p /srv/static/pages.eli.gift/vibedos/catalogs/apps/previews /srv/static/pages.eli.gift/vibedos/catalogs/apps/snapshots'], {
 			stdio: 'inherit',

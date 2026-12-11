@@ -16,6 +16,9 @@ import type { DesktopAPI, DesktopWindow } from './types';
 export const MINECRAFT_1122_MANIFEST_URL = 'https://pages.eli.gift/vibedos/minecraft/1.12.2/manifest.json';
 export const MINECRAFT_1122_JAR_URL = 'https://pages.eli.gift/vibedos/minecraft/1.12.2/1.12.2.jar';
 export const MINECRAFT_1122_LIBS_BASE = 'https://pages.eli.gift/vibedos/minecraft/1.12.2/libs/';
+export const MINECRAFT_1122_SNAPSHOT_URL = 'https://pages.eli.gift/vibedos/minecraft/1.12.2/mc-1122-menu.jvmsnap.gz';
+export const MINECRAFT_1122_MOJANG_SPLASH = '/catalogs/mc-1122-mojang.png';
+export const MINECRAFT_1122_MOJANG_SPLASH_FALLBACK = 'https://pages.eli.gift/vibedos/minecraft/1.12.2/mojang.png';
 export const JAVA8_RT_JAR_URL = 'https://pages.eli.gift/vibedos/java8/lib/rt.jar';
 export const MINECRAFT_1122_ICON = '/icons/minecraft-1.12.2.png';
 export const MINECRAFT_1122_FALLBACK_ICON = '/tango/categories/24/applications-games.png';
@@ -63,9 +66,10 @@ function createJavaWindow(
 		minHeight: 240,
 		resizable: true,
 		render: (win) => {
+			const isMinecraft = bootConfig.mode === 'minecraft';
 			win.content.style.padding = '0';
 			win.content.style.overflow = 'hidden';
-			win.content.style.background = '#000';
+			win.content.style.background = isMinecraft ? '#fff' : '#000';
 			win.content.style.position = 'relative';
 
 			const canvas = document.createElement('canvas');
@@ -76,12 +80,13 @@ function createJavaWindow(
 			canvas.style.height = '100%';
 			canvas.style.display = 'block';
 			canvas.style.outline = 'none';
-			canvas.style.background = '#000';
+			canvas.style.background = isMinecraft ? '#fff' : '#000';
+			canvas.style.imageRendering = 'pixelated';
 
 			const overlay = document.createElement('div');
 			overlay.style.position = 'absolute';
 			overlay.style.inset = '0';
-			overlay.style.display = 'flex';
+			overlay.style.display = isMinecraft ? 'none' : 'flex';
 			overlay.style.flexDirection = 'column';
 			overlay.style.alignItems = 'center';
 			overlay.style.justifyContent = 'center';
@@ -98,6 +103,46 @@ function createJavaWindow(
 			win.content.append(canvas, overlay);
 
 			const ctx2d = canvas.getContext('2d');
+			let hasRenderedFrame = false;
+			let mojangSplashImg: HTMLImageElement | null = null;
+
+			// Exact Minecraft 1.12.2 drawSplashScreen (bib.a(Lcdr;)V + ScaledResolution bit.class):
+			// #FFFFFF fill with assets/minecraft/textures/gui/title/mojang.png (256x256) centered
+			// at the exact ScaledResolution auto scale factor.
+			const paintMinecraftMojangSplash = (): void => {
+				if (!ctx2d || hasRenderedFrame) return;
+				const w = canvas.width || 854;
+				const h = canvas.height || 480;
+				ctx2d.fillStyle = '#ffffff';
+				ctx2d.fillRect(0, 0, w, h);
+				if (mojangSplashImg && mojangSplashImg.complete && mojangSplashImg.naturalWidth > 0) {
+					let scale = 1;
+					while (w / (scale + 1) >= 320 && h / (scale + 1) >= 240) scale++;
+					const scaledW = Math.ceil(w / scale);
+					const scaledH = Math.ceil(h / scale);
+					const x = Math.floor((scaledW - 256) / 2) * scale;
+					const y = Math.floor((scaledH - 256) / 2) * scale;
+					ctx2d.imageSmoothingEnabled = false;
+					ctx2d.drawImage(mojangSplashImg, x, y, 256 * scale, 256 * scale);
+				}
+			};
+
+			if (isMinecraft) {
+				paintMinecraftMojangSplash();
+				const img = new Image();
+				img.crossOrigin = 'anonymous';
+				img.onload = () => {
+					mojangSplashImg = img;
+					paintMinecraftMojangSplash();
+				};
+				img.onerror = () => {
+					if (img.src !== MINECRAFT_1122_MOJANG_SPLASH_FALLBACK) {
+						img.src = MINECRAFT_1122_MOJANG_SPLASH_FALLBACK;
+					}
+				};
+				img.src = MINECRAFT_1122_MOJANG_SPLASH;
+			}
+
 			let mouseGrabbed = false;
 
 			const sharedBuf = typeof SharedArrayBuffer !== 'undefined' ? new SharedArrayBuffer(SAB_BYTE_LENGTH) : null;
@@ -119,6 +164,11 @@ function createJavaWindow(
 						document.exitPointerLock?.();
 					}
 				} else if (msg.type === 'frame' && msg.bitmap) {
+					if (!hasRenderedFrame) {
+						hasRenderedFrame = true;
+						win.content.style.background = '#000';
+						canvas.style.background = '#000';
+					}
 					if (overlay.style.display !== 'none') {
 						overlay.style.display = 'none';
 					}
@@ -236,6 +286,11 @@ function createJavaWindow(
 					if (sab) {
 						Atomics.store(sab, 1, w);
 						Atomics.store(sab, 2, h);
+					}
+					if (isMinecraft && !hasRenderedFrame) {
+						canvas.width = w;
+						canvas.height = h;
+						paintMinecraftMojangSplash();
 					}
 				}
 			});

@@ -2157,32 +2157,55 @@ export function launchVmRuntime(
 				};
 			};
 
-			const getSeamlessRenderedRect = (): { left: number; top: number; width: number; height: number } => {
-				if (!(session.isRemote() || session instanceof VibeDosSession)) {
-					const srcCanvas = findActiveGuestCanvas();
-					const targetRect = (srcCanvas ?? screenEl).getBoundingClientRect();
-					return {
-						left: targetRect.left,
-						top: targetRect.top,
-						width: targetRect.width,
-						height: targetRect.height,
-					};
-				}
+			const computeSeamlessFitRect = (): { left: number; top: number; width: number; height: number; containerLeft: number; containerTop: number } => {
 				const containerRect = screenEl.getBoundingClientRect();
+				const cw = Math.max(1, containerRect.width);
+				const ch = Math.max(1, containerRect.height);
+				const guest = getSeamlessGuestSize();
+				const gw = Math.max(1, guest.width);
+				const gh = Math.max(1, guest.height);
+				// Preserve native aspect ratio when a fixed-resolution guest (e.g. Windows 1.01 640x350/640x480)
+				// cannot auto-resize to the host desktop dimensions; fill 1:1 when aspect matches.
+				const scale = Math.min(cw / gw, ch / gh);
+				const fitW = Math.max(1, Math.round(gw * scale));
+				const fitH = Math.max(1, Math.round(gh * scale));
+				const offX = Math.max(0, Math.floor((cw - fitW) / 2));
+				const offY = Math.max(0, Math.floor((ch - fitH) / 2));
 				return {
-					left: containerRect.left,
-					top: containerRect.top,
-					width: containerRect.width,
-					height: containerRect.height,
+					left: offX,
+					top: offY,
+					width: fitW,
+					height: fitH,
+					containerLeft: containerRect.left,
+					containerTop: containerRect.top,
+				};
+			};
+
+			const getSeamlessRenderedRect = (): { left: number; top: number; width: number; height: number } => {
+				const fit = computeSeamlessFitRect();
+				return {
+					left: fit.containerLeft + fit.left,
+					top: fit.containerTop + fit.top,
+					width: fit.width,
+					height: fit.height,
 				};
 			};
 
 			syncSeamlessCanvasRect = (): void => {
 				if (!seamlessMode) return;
-				seamlessCanvas.style.left = '0px';
-				seamlessCanvas.style.top = '0px';
-				seamlessCanvas.style.width = '100%';
-				seamlessCanvas.style.height = '100%';
+				const fit = computeSeamlessFitRect();
+				seamlessCanvas.style.left = `${fit.left}px`;
+				seamlessCanvas.style.top = `${fit.top}px`;
+				seamlessCanvas.style.width = `${fit.width}px`;
+				seamlessCanvas.style.height = `${fit.height}px`;
+				const runnerFrame = findActiveRunnerFrame();
+				if (runnerFrame) {
+					runnerFrame.style.position = 'absolute';
+					runnerFrame.style.left = `${fit.left}px`;
+					runnerFrame.style.top = `${fit.top}px`;
+					runnerFrame.style.width = `${fit.width}px`;
+					runnerFrame.style.height = `${fit.height}px`;
+				}
 			};
 
 			const compositeSeamlessFrame = (now: number): void => {
@@ -2377,6 +2400,14 @@ export function launchVmRuntime(
 					viewport.style.background = 'transparent';
 					screenEl.style.background = 'transparent';
 
+					// Ask SVGA/Guest Additions capable guests to resize to the host desktop area.
+					if (typeof session.requestGuestResize === 'function') {
+						const hostW = Math.max(640, Math.floor(window.innerWidth) & ~7);
+						const hostH = Math.max(400, Math.floor(Math.max(400, window.innerHeight - 26)) & ~1);
+						session.requestGuestResize(hostW, hostH);
+					}
+					syncSeamlessCanvasRect();
+
 					session.setSeamlessMode?.(true, (normX, normY) => {
 						const rect = getSeamlessRenderedRect();
 						if (rect.width <= 0 || rect.height <= 0) return;
@@ -2416,6 +2447,14 @@ export function launchVmRuntime(
 					screenEl.classList.remove('vibebox-seamless-active');
 					viewport.style.background = '#000000';
 					screenEl.style.background = '#000000';
+					const runnerFrame = findActiveRunnerFrame();
+					if (runnerFrame) {
+						runnerFrame.style.position = '';
+						runnerFrame.style.left = '';
+						runnerFrame.style.top = '';
+						runnerFrame.style.width = '';
+						runnerFrame.style.height = '';
+					}
 
 					if (savedSeamlessGeometry) {
 						winEl.style.left = savedSeamlessGeometry.left;

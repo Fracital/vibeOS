@@ -8,7 +8,7 @@ import {
 } from './ahci';
 import type { DosMemory, IoPortHandler } from './memory';
 import { NE2000_DEFAULT_IRQ, NE2000_IO_SIZE, NE2000_PCI_IO_BASE } from './ne2000';
-import { SVGA_LFB_BASE, SVGA_VRAM_SIZE } from './svga';
+import { SVGA_LFB_BASE, SVGA_MMIO_BASE, SVGA_MMIO_SIZE, SVGA_VRAM_SIZE } from './svga';
 import {
 	USB_UHCI_DEFAULT_IRQ,
 	USB_UHCI_DEVICE_ID,
@@ -16,6 +16,15 @@ import {
 	USB_UHCI_IO_SIZE,
 	USB_UHCI_VENDOR_ID,
 } from './usbTablet';
+import {
+	VBOX_VMMDEV_DEFAULT_IRQ,
+	VBOX_VMMDEV_DEVICE_ID,
+	VBOX_VMMDEV_IO_BASE,
+	VBOX_VMMDEV_IO_SIZE,
+	VBOX_VMMDEV_MMIO_BASE,
+	VBOX_VMMDEV_MMIO_SIZE,
+	VBOX_VMMDEV_VENDOR_ID,
+} from './vboxVmmDev';
 
 export const PCI_CONFIG_ADDRESS = 0x0CF8;
 export const PCI_CONFIG_DATA = 0x0CFC;
@@ -243,6 +252,8 @@ export interface PciBusOptions {
 	vgaLfbBase?: number;
 	vgaLfbSize?: number;
 	onVgaBar0Relocate?: (newBase: number) => void;
+	vgaMmioBase?: number;
+	onVgaBar2Relocate?: (newBase: number) => void;
 	nicIoBase?: number;
 	nicIrq?: number;
 	onNicBar0Relocate?: (newBase: number) => void;
@@ -251,6 +262,11 @@ export interface PciBusOptions {
 	ahciMmioBase?: number;
 	ahciIrq?: number;
 	onAhciBar5Relocate?: (newBase: number) => void;
+	vmmDevIoBase?: number;
+	vmmDevMmioBase?: number;
+	vmmDevIrq?: number;
+	onVmmDevBar0Relocate?: (newBase: number) => void;
+	onVmmDevBar1Relocate?: (newBase: number) => void;
 }
 
 function bdfKey(bus: number, slot: number, func: number): number {
@@ -353,7 +369,10 @@ export class PciBus implements IoPortHandler {
 		uhciDev.config[0xC1] = 0x20; // LEGSUP high: PIRQD enabled, legacy SMI off
 		this.addDevice(uhciDev);
 
-		// 00:02.0: Bochs/QEMU VBE VGA adapter (BAR0 = 16 MiB prefetchable LFB at 0xE0000000)
+		// 00:02.0: Bochs/QEMU VBE VGA adapter
+		// BAR0 = 16 MiB prefetchable LFB at 0xE0000000
+		// BAR2 = 4 KiB MMIO (QEMU stdvga EDID at 0x000..0x3FF, DISPI regs at 0x500..0x51F)
+		const vgaMmioBase = (options?.vgaMmioBase ?? SVGA_MMIO_BASE) >>> 0;
 		this.addDevice(new PciDevice({
 			bus: 0,
 			slot: 2,
@@ -375,6 +394,14 @@ export class PciBus implements IoPortHandler {
 					isIo: false,
 					prefetchable: true,
 					onRelocate: options?.onVgaBar0Relocate,
+				},
+				{
+					index: 2,
+					base: vgaMmioBase,
+					size: SVGA_MMIO_SIZE,
+					isIo: false,
+					prefetchable: false,
+					onRelocate: options?.onVgaBar2Relocate,
 				},
 			],
 		}));
@@ -436,6 +463,43 @@ export class PciBus implements IoPortHandler {
 				],
 			}));
 		}
+
+		// 00:05.0: VirtualBox VMMDev (0x80EE:0xCAFE, BAR0 I/O 32B, BAR1 MMIO 4 KiB, IRQ 9)
+		const vmmDevIoBase = (options?.vmmDevIoBase ?? VBOX_VMMDEV_IO_BASE) & 0xFFE0;
+		const vmmDevMmioBase = (options?.vmmDevMmioBase ?? VBOX_VMMDEV_MMIO_BASE) >>> 0;
+		this.addDevice(new PciDevice({
+			bus: 0,
+			slot: 5,
+			func: 0,
+			vendorId: VBOX_VMMDEV_VENDOR_ID,
+			deviceId: VBOX_VMMDEV_DEVICE_ID,
+			revisionId: 0x00,
+			classCode: 0x08,
+			subclass: 0x80,
+			progIf: 0x00,
+			headerType: 0x00,
+			command: 0x0007, // IO + Memory + Bus Master
+			status: 0x0200,
+			interruptLine: options?.vmmDevIrq ?? VBOX_VMMDEV_DEFAULT_IRQ,
+			interruptPin: 1,
+			bars: [
+				{
+					index: 0,
+					base: vmmDevIoBase,
+					size: VBOX_VMMDEV_IO_SIZE,
+					isIo: true,
+					onRelocate: options?.onVmmDevBar0Relocate,
+				},
+				{
+					index: 1,
+					base: vmmDevMmioBase,
+					size: VBOX_VMMDEV_MMIO_SIZE,
+					isIo: false,
+					prefetchable: false,
+					onRelocate: options?.onVmmDevBar1Relocate,
+				},
+			],
+		}));
 	}
 
 	attachToMemory(memory: DosMemory): void {

@@ -750,3 +750,118 @@ test('Win16NeRunner executes a 16-bit NE app in protected mode, creates a window
 	assert.equal(step2.exitCode, 0);
 });
 
+test('parseNeMenuResource decodes Windows 2.0 headerless 8-bit-flag menu resources', () => {
+	// Windows 2.0 RT_MENU format: no 4-byte header, 1-byte item flags, 2-byte id for non-popups.
+	const bytes = [];
+	const pushStr = (s) => {
+		for (let i = 0; i < s.length; i++) bytes.push(s.charCodeAt(i));
+		bytes.push(0);
+	};
+	// Popup "&File" (0x10 = MF_POPUP)
+	bytes.push(0x10);
+	pushStr('&File');
+	// Item "&New" id=0x1001
+	bytes.push(0x00, 0x01, 0x10);
+	pushStr('&New');
+	// Separator (flags=0, id=0, text="")
+	bytes.push(0x00, 0x00, 0x00, 0x00);
+	// Last item "E&xit" id=0x1008 (0x80 = MF_END)
+	bytes.push(0x80, 0x08, 0x10);
+	pushStr('E&xit');
+	// Last top-level popup "&Edit" (0x90 = MF_POPUP | MF_END)
+	bytes.push(0x90);
+	pushStr('&Edit');
+	// Single item "&Undo" id=0x2001 (0x80 = MF_END)
+	bytes.push(0x80, 0x01, 0x20);
+	pushStr('&Undo');
+
+	const items = parseNeMenuResource(new Uint8Array(bytes));
+	assert.equal(items.length, 2);
+	assert.equal(items[0].text, '&File');
+	assert.equal(items[0].children?.length, 3);
+	assert.equal(items[0].children[0].id, 0x1001);
+	assert.equal(items[0].children[0].text, '&New');
+	assert.equal((items[0].children[1].flags & 0x0800) !== 0, true);
+	assert.equal(items[0].children[2].id, 0x1008);
+	assert.equal(items[0].children[2].text, 'E&xit');
+	assert.equal(items[1].text, '&Edit');
+	assert.equal(items[1].children?.length, 1);
+	assert.equal(items[1].children[0].id, 0x2001);
+});
+
+test('Win16 HLE supports Win 2.0 WRITE.EXE primitives: indirect LMEM_MOVEABLE handles, temp files, EnumFonts, and ordinals', () => {
+	// Verify newly added Win 2.0 / 3.1 ordinal mappings
+	assert.equal(resolveWin16OrdinalName('KERNEL', 55), 'Catch');
+	assert.equal(resolveWin16OrdinalName('KERNEL', 56), 'Throw');
+	assert.equal(resolveWin16OrdinalName('KERNEL', 310), 'LocalHandleDelta');
+	assert.equal(resolveWin16OrdinalName('USER', 17), 'GetCursorPos');
+	assert.equal(resolveWin16OrdinalName('USER', 147), 'SetClipboardViewer');
+	assert.equal(resolveWin16OrdinalName('USER', 169), 'GetCaretBlinkTime');
+	assert.equal(resolveWin16OrdinalName('GDI', 70), 'EnumFonts');
+	assert.equal(resolveWin16OrdinalName('GDI', 79), 'GetDCOrg');
+	assert.equal(resolveWin16OrdinalName('GDI', 350), 'GetCharWidth');
+	assert.equal(resolveWin16OrdinalName('GDI', 442), 'CreateDIBitmap');
+
+	// Build a minimal NE image and exercise LocalAlloc(LMEM_MOVEABLE), LocalReAlloc,
+	// GetTempFileName + OpenFile + _lwrite/_lread, and GetModuleHandle/GetProcAddress.
+	const neBuf = buildSyntheticNeBinary();
+	const runner = new Win16NeRunner(neBuf, { exeName: 'WRITE.EXE' });
+	const hle = runner.hle;
+	const ss = runner.cpu.ss;
+	const dgroup = hle.dgroupSelector;
+
+	const callApi = (mod, name, argsWords) => {
+		const totalBytes = argsWords.length * 2;
+		const argBase = (runner.cpu.sp - totalBytes - 0x40) & 0xffff;
+		for (let i = 0; i < argsWords.length; i++) {
+			// Push Pascal order: first arg at highest offset
+			hle.mem.writeU16(ss, (argBase + totalBytes - (i + 1) * 2) & 0xffff, argsWords[i] & 0xffff);
+		}
+		return hle.dispatchApi(mod, name, ss, argBase, runner.cpu.cs, runner.cpu.eip, (argBase - 4) & 0xffff);
+	};
+
+	// 1. LMEM_MOVEABLE indirect handle: *(WORD*)hMem == dataOff and (hMem & 2) != 0
+	const allocRes = callApi('KERNEL', 'LocalAlloc', [0x0042, 32]);
+	const hMem = allocRes.retVal;
+	assert.ok(hMem !== 0);
+	assert.equal(hMem & 2, 2, 'LMEM_MOVEABLE handle must have bit 1 set');
+	const dataOff = hle.mem.readU16(dgroup, hMem);
+	assert.ok(dataOff > 0 && (dataOff & 3) === 0, 'indirect pointer *(WORD*)hMem must point to 4-byte-aligned block');
+	assert.equal(callApi('KERNEL', 'LocalLock', [hMem]).retVal, dataOff);
+
+	// Write sentinel bytes through indirect pointer, then allocate another block and LocalReAlloc hMem
+	hle.mem.writeU16(dgroup, dataOff, 0x1234);
+	callApi('KERNEL', 'LocalAlloc', [0x0040, 16]); // force hMem to move on realloc
+	const reallocRes = callApi('KERNEL', 'LocalReAlloc', [hMem, 128, 0x0042]);
+	assert.equal(reallocRes.retVal, hMem, 'LocalReAlloc on LMEM_MOVEABLE must preserve handle');
+	const newDataOff = hle.mem.readU16(dgroup, hMem);
+	assert.notEqual(newDataOff, dataOff);
+	assert.equal(hle.mem.readU16(dgroup, newDataOff), 0x1234, 'data must be preserved across LocalReAlloc');
+
+	// 2. GetTempFileName + OpenFile(OF_READWRITE) + _lwrite + _llseek + _lread
+	const scratch = hle.mem.allocBlock(512, false).selector;
+	hle.mem.writeCString(scratch, 0x0000, 'WRI', 16);
+	const tmpRes = callApi('KERNEL', 'GetTempFileName', [0x0043, scratch, 0x0000, 0, scratch, 0x0020]);
+	assert.ok(tmpRes.retVal >= 1);
+	const tmpPath = hle.mem.readCString(scratch, 0x0020);
+	assert.ok(tmpPath.includes('~WRI') && tmpPath.endsWith('.TMP'));
+
+	const openRes = callApi('KERNEL', 'OpenFile', [scratch, 0x0020, scratch, 0x0080, 0x0002]);
+	const fd = openRes.retVal;
+	assert.notEqual(fd, 0xffff, 'OpenFile on newly created temp file must succeed');
+	hle.mem.writeCString(scratch, 0x0140, 'WriteOK', 16);
+	assert.equal(callApi('KERNEL', '_lwrite', [fd, scratch, 0x0140, 7]).retVal, 7);
+	assert.equal(callApi('KERNEL', '_llseek', [fd, 0, 0, 0]).retVal, 0);
+	assert.equal(callApi('KERNEL', '_lread', [fd, scratch, 0x0160, 7]).retVal, 7);
+	assert.equal(hle.mem.readFixedString(scratch, 0x0160, 7), 'WriteOK');
+	assert.equal(callApi('KERNEL', '_lclose', [fd]).retVal, 0);
+
+	// 3. GetModuleHandle("KERNEL") + GetProcAddress(hKernel, #310) -> non-zero thunk for LocalHandleDelta
+	hle.mem.writeCString(scratch, 0x0180, 'KERNEL', 16);
+	const hKernel = callApi('KERNEL', 'GetModuleHandle', [scratch, 0x0180]).retVal;
+	assert.ok(hKernel !== 0);
+	const procAddr = callApi('KERNEL', 'GetProcAddress', [hKernel, 0, 310]);
+	assert.ok(procAddr.retVal !== 0, 'GetProcAddress(KERNEL, #310) must resolve to LocalHandleDelta thunk');
+});
+
+

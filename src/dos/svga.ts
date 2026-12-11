@@ -39,6 +39,152 @@ export const VBE_DISPI_MAX_BPP = 32;
 export const SVGA_LFB_BASE = 0xE0000000;
 export const SVGA_VRAM_SIZE = 16 * 1024 * 1024; // 16 MiB
 export const SVGA_VRAM_64K_BANKS = SVGA_VRAM_SIZE / 65536; // 256
+export const SVGA_MMIO_BASE = 0xFEBD0000;
+export const SVGA_MMIO_SIZE = 0x1000; // 4 KiB QEMU stdvga BAR2 (EDID + DISPI MMIO)
+
+export const VBE_DYNAMIC_MODE_16BPP = 0x0160;
+export const VBE_DYNAMIC_MODE_32BPP = 0x0161;
+export const VBE_DEFAULT_PREFERRED_WIDTH = 1280;
+export const VBE_DEFAULT_PREFERRED_HEIGHT = 720;
+
+export function buildSyntheticEdid(width: number, height: number): Uint8Array {
+	const w = Math.max(320, Math.min(4095, Math.round(width)));
+	const h = Math.max(200, Math.min(4095, Math.round(height)));
+	const edid = new Uint8Array(128);
+
+	// Header: 00 FF FF FF FF FF FF 00
+	edid[0] = 0x00;
+	for (let i = 1; i <= 6; i++) edid[i] = 0xFF;
+	edid[7] = 0x00;
+
+	// Manufacturer ID "VBE" (V=22, B=2, E=5 -> 0x5845 big-endian)
+	edid[8] = 0x58;
+	edid[9] = 0x45;
+	// Product code (little-endian)
+	edid[10] = 0x01;
+	edid[11] = 0x00;
+	// Serial number (little-endian)
+	edid[12] = 0x01;
+	edid[13] = 0x00;
+	edid[14] = 0x00;
+	edid[15] = 0x00;
+	// Week 1, Year 2026 (2026 - 1990 = 36)
+	edid[16] = 1;
+	edid[17] = 36;
+	// EDID version 1.3
+	edid[18] = 1;
+	edid[19] = 3;
+
+	// Basic display parameters: digital input, physical size (cm at ~96 DPI), gamma 2.20
+	edid[20] = 0x80;
+	edid[21] = Math.max(1, Math.min(255, Math.round((w * 2.54) / 96)));
+	edid[22] = Math.max(1, Math.min(255, Math.round((h * 2.54) / 96)));
+	edid[23] = 120; // (2.20 * 100) - 100
+	edid[24] = 0x0A; // RGB color display + preferred timing in 1st DTD
+
+	// Standard sRGB chromaticity coordinates (bytes 25..34)
+	const chroma = [0xEE, 0x91, 0xA3, 0x54, 0x4C, 0x99, 0x26, 0x0F, 0x50, 0x54];
+	edid.set(chroma, 25);
+
+	// Established timings (640x480, 800x600, 1024x768, 1280x1024)
+	edid[35] = 0xBF;
+	edid[36] = 0xEF;
+	edid[37] = 0x00;
+
+	// Standard timings (8 x 2 bytes, bytes 38..53)
+	const stdTimings = [
+		0xD1, 0xC0, // 1920x1080 @ 60Hz (16:9)
+		0xA9, 0xC0, // 1600x900  @ 60Hz (16:9)
+		0x95, 0x00, // 1440x900  @ 60Hz (16:10)
+		0x81, 0x80, // 1280x1024 @ 60Hz (5:4)
+		0x81, 0x00, // 1280x800  @ 60Hz (16:10)
+		0x81, 0xC0, // 1280x720  @ 60Hz (16:9)
+		0x61, 0x40, // 1024x768  @ 60Hz (4:3)
+		0x45, 0x40, // 800x600   @ 60Hz (4:3)
+	];
+	edid.set(stdTimings, 38);
+
+	// Descriptor 1 (bytes 54..71): Preferred Timing Descriptor for w x h @ 60Hz
+	const hBlank = 160;
+	const vBlank = 30;
+	const hSyncOffset = 48;
+	const hSyncWidth = 32;
+	const vSyncOffset = 3;
+	const vSyncWidth = 6;
+	const pixelClock10kHz = Math.max(
+		1,
+		Math.min(0xFFFF, Math.round(((w + hBlank) * (h + vBlank) * 60) / 10000)),
+	);
+	const hImageMm = Math.max(1, Math.min(4095, Math.round((w * 25.4) / 96)));
+	const vImageMm = Math.max(1, Math.min(4095, Math.round((h * 25.4) / 96)));
+
+	edid[54] = pixelClock10kHz & 0xFF;
+	edid[55] = (pixelClock10kHz >>> 8) & 0xFF;
+	edid[56] = w & 0xFF;
+	edid[57] = hBlank & 0xFF;
+	edid[58] = (((w >>> 8) & 0x0F) << 4) | ((hBlank >>> 8) & 0x0F);
+	edid[59] = h & 0xFF;
+	edid[60] = vBlank & 0xFF;
+	edid[61] = (((h >>> 8) & 0x0F) << 4) | ((vBlank >>> 8) & 0x0F);
+	edid[62] = hSyncOffset & 0xFF;
+	edid[63] = hSyncWidth & 0xFF;
+	edid[64] = ((vSyncOffset & 0x0F) << 4) | (vSyncWidth & 0x0F);
+	edid[65] =
+		(((hSyncOffset >>> 8) & 0x03) << 6) |
+		(((hSyncWidth >>> 8) & 0x03) << 4) |
+		(((vSyncOffset >>> 4) & 0x03) << 2) |
+		((vSyncWidth >>> 4) & 0x03);
+	edid[66] = hImageMm & 0xFF;
+	edid[67] = vImageMm & 0xFF;
+	edid[68] = (((hImageMm >>> 8) & 0x0F) << 4) | ((vImageMm >>> 8) & 0x0F);
+	edid[69] = 0; // Horizontal border
+	edid[70] = 0; // Vertical border
+	edid[71] = 0x1E; // Non-interlaced, digital separate sync, +HSync, +VSync
+
+	// Descriptor 2 (bytes 72..89): Monitor Range Limits (tag 0xFD)
+	edid.set([
+		0x00, 0x00, 0x00, 0xFD, 0x00,
+		50, 75,   // Min/Max vertical rate (Hz)
+		30, 120,  // Min/Max horizontal rate (kHz)
+		30,       // Max pixel clock (300 MHz = 30 * 10 MHz)
+		0x00,     // No secondary GTF
+		0x0A, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20,
+	], 72);
+
+	// Descriptor 3 (bytes 90..107): Monitor Name (tag 0xFC, 13-byte ASCII payload)
+	const monitorName = 'vibeBox Display';
+	edid[90] = 0x00;
+	edid[91] = 0x00;
+	edid[92] = 0x00;
+	edid[93] = 0xFC;
+	edid[94] = 0x00;
+	for (let i = 0; i < 13; i++) {
+		if (i < monitorName.length) {
+			edid[95 + i] = monitorName.charCodeAt(i) & 0x7F;
+		} else if (i === monitorName.length) {
+			edid[95 + i] = 0x0A;
+		} else {
+			edid[95 + i] = 0x20;
+		}
+	}
+
+	// Descriptor 4 (bytes 108..125): Dummy descriptor (tag 0x10)
+	edid[108] = 0x00;
+	edid[109] = 0x00;
+	edid[110] = 0x00;
+	edid[111] = 0x10;
+	edid[112] = 0x00;
+
+	// Extension flag = 0
+	edid[126] = 0;
+
+	// Byte 127: checksum so sum(edid[0..127]) % 256 === 0
+	let sum = 0;
+	for (let i = 0; i < 127; i++) sum += edid[i];
+	edid[127] = (256 - (sum & 0xFF)) & 0xFF;
+
+	return edid;
+}
 
 export interface SvgaFrame {
 	width: number;
@@ -100,6 +246,7 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 	readonly vram: Uint8Array;
 	readonly vramSize: number;
 	lfbBase: number;
+	mmioBase: number;
 
 	private indexReg = 0;
 	private dispiId = VBE_DISPI_ID5;
@@ -136,17 +283,31 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 	private hwCursorHeight = 0;
 	private hwCursorRgba: Uint8Array | null = null;
 	private hwCursorRevision = 0;
-	private preferredWidth = 0;
-	private preferredHeight = 0;
+	private preferredWidth = VBE_DEFAULT_PREFERRED_WIDTH;
+	private preferredHeight = VBE_DEFAULT_PREFERRED_HEIGHT;
+	private edid: Uint8Array;
+	private attachedMemory: DosMemory | null = null;
+	private vbeRomMemory: DosMemory | null = null;
+	private readonly mmioHandler: MmioHandler;
 
-	constructor(vramSize = SVGA_VRAM_SIZE, lfbBase = SVGA_LFB_BASE) {
+	constructor(vramSize = SVGA_VRAM_SIZE, lfbBase = SVGA_LFB_BASE, mmioBase = SVGA_MMIO_BASE) {
 		this.vramSize = vramSize;
 		this.vram = new Uint8Array(vramSize);
 		this.vram32 = (vramSize & 3) === 0 ? new Uint32Array(this.vram.buffer) : null;
 		this.lfbBase = lfbBase >>> 0;
+		this.mmioBase = mmioBase >>> 0;
 		this.palette = buildDefaultPalette();
 		this.rebuildPalette32();
 		this.recomputeVirtHeight();
+		this.edid = buildSyntheticEdid(this.preferredWidth, this.preferredHeight);
+		this.mmioHandler = {
+			read8: (offset) => this.readBar2Mmio8(offset),
+			write8: (offset, value) => this.writeBar2Mmio8(offset, value),
+			read16: (offset) => this.readBar2Mmio16(offset),
+			write16: (offset, value) => this.writeBar2Mmio16(offset, value),
+			read32: (offset) => this.readBar2Mmio32(offset),
+			write32: (offset, value) => this.writeBar2Mmio32(offset, value),
+		};
 	}
 
 	private rebuildPalette32(): void {
@@ -158,10 +319,13 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 		}
 	}
 
-	attachToMemory(memory: DosMemory, lfbBase = this.lfbBase): void {
+	attachToMemory(memory: DosMemory, lfbBase = this.lfbBase, mmioBase = this.mmioBase): void {
+		this.attachedMemory = memory;
 		this.lfbBase = lfbBase >>> 0;
+		this.mmioBase = mmioBase >>> 0;
 		memory.registerIoPortRange(VBE_DISPI_IOPORT_INDEX, VBE_DISPI_IOPORT_DATA, this);
 		memory.registerMmio(this.lfbBase, this.vramSize, this);
+		memory.registerMmio(this.mmioBase, SVGA_MMIO_SIZE, this.mmioHandler);
 	}
 
 	relocateLfb(memory: DosMemory, newBase: number): void {
@@ -170,6 +334,106 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 		memory.unregisterMmio(this.lfbBase);
 		this.lfbBase = nextBase;
 		memory.registerMmio(this.lfbBase, this.vramSize, this);
+	}
+
+	relocateMmio(memory: DosMemory, newBase: number): void {
+		const nextBase = (newBase & ~0xFFF) >>> 0;
+		if (nextBase === this.mmioBase) return;
+		memory.unregisterMmio(this.mmioBase);
+		this.mmioBase = nextBase;
+		memory.registerMmio(this.mmioBase, SVGA_MMIO_SIZE, this.mmioHandler);
+	}
+
+	bindRealModeVbeRom(memory: DosMemory): void {
+		this.vbeRomMemory = memory;
+		this.syncDynamicVbeRomModes();
+	}
+
+	getEdid(): Uint8Array {
+		return this.edid;
+	}
+
+	private syncDynamicVbeRomModes(): void {
+		const mem = this.vbeRomMemory ?? this.attachedMemory;
+		if (!mem) return;
+		const { width, height } = this.getPreferredDisplaySize();
+		const romBase = 0xC0000 + 0x0200;
+		for (let i = 0; i < 64; i++) {
+			const phys = romBase + i * 16;
+			const mode = mem.readPhys8(phys) | (mem.readPhys8(phys + 1) << 8);
+			if (mode === 0) break;
+			if (mode === VBE_DYNAMIC_MODE_16BPP || mode === VBE_DYNAMIC_MODE_32BPP) {
+				const bpp = mode === VBE_DYNAMIC_MODE_16BPP ? 16 : 32;
+				writeRealModeVbeModeDesc(mem, phys, { mode, width, height, bpp });
+			}
+		}
+	}
+
+	// QEMU stdvga BAR2 4 KiB MMIO layout:
+	// 0x000..0x3FF: live 128-byte EDID blob (zero-padded)
+	// 0x500..0x51F: Bochs VBE DISPI 16-bit registers (index = (off - 0x500) >> 1)
+	// 0x600..0x603: QEMU extended register (little-endian marker 0x1E1E1E1E)
+	private readBar2Mmio8(offset: number): number {
+		const off = offset & 0xFFF;
+		if (off < 0x400) {
+			return off < this.edid.length ? this.edid[off] : 0;
+		}
+		if (off >= 0x500 && off < 0x520) {
+			const idx = (off - 0x500) >>> 1;
+			const val = this.readDispiReg(idx);
+			return (off & 1) === 0 ? (val & 0xFF) : ((val >>> 8) & 0xFF);
+		}
+		if (off >= 0x600 && off < 0x604) {
+			return 0x1E;
+		}
+		return 0;
+	}
+
+	private writeBar2Mmio8(offset: number, value: number): void {
+		const off = offset & 0xFFF;
+		if (off >= 0x500 && off < 0x520) {
+			const idx = (off - 0x500) >>> 1;
+			if ((off & 1) === 0) {
+				const hi = this.readDispiReg(idx) & 0xFF00;
+				this.writeDispiReg(idx, hi | (value & 0xFF));
+			} else {
+				const lo = this.readDispiReg(idx) & 0x00FF;
+				this.writeDispiReg(idx, lo | ((value & 0xFF) << 8));
+			}
+		}
+	}
+
+	private readBar2Mmio16(offset: number): number {
+		const off = offset & 0xFFF;
+		if (off >= 0x500 && off < 0x520 && (off & 1) === 0) {
+			return this.readDispiReg((off - 0x500) >>> 1) & 0xFFFF;
+		}
+		return this.readBar2Mmio8(off) | (this.readBar2Mmio8((off + 1) & 0xFFF) << 8);
+	}
+
+	private writeBar2Mmio16(offset: number, value: number): void {
+		const off = offset & 0xFFF;
+		if (off >= 0x500 && off < 0x520 && (off & 1) === 0) {
+			this.writeDispiReg((off - 0x500) >>> 1, value & 0xFFFF);
+			return;
+		}
+		this.writeBar2Mmio8(off, value & 0xFF);
+		this.writeBar2Mmio8((off + 1) & 0xFFF, (value >>> 8) & 0xFF);
+	}
+
+	private readBar2Mmio32(offset: number): number {
+		const off = offset & 0xFFF;
+		if (off === 0x600) return 0x1E1E1E1E;
+		return (
+			this.readBar2Mmio16(off) |
+			(this.readBar2Mmio16((off + 2) & 0xFFF) << 16)
+		) >>> 0;
+	}
+
+	private writeBar2Mmio32(offset: number, value: number): void {
+		const off = offset & 0xFFF;
+		this.writeBar2Mmio16(off, value & 0xFFFF);
+		this.writeBar2Mmio16((off + 2) & 0xFFF, (value >>> 16) & 0xFFFF);
 	}
 
 	isEnabled(): boolean {
@@ -181,17 +445,19 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 	}
 
 	setPreferredDisplaySize(width: number, height: number): { width: number; height: number } {
-		const w = Math.max(320, Math.min(VBE_DISPI_MAX_XRES, Math.round(width / 8) * 8));
-		const h = Math.max(200, Math.min(VBE_DISPI_MAX_YRES, Math.round(height / 8) * 8));
+		const w = Math.max(320, Math.min(VBE_DISPI_MAX_XRES, Math.round(width / 2) * 2));
+		const h = Math.max(200, Math.min(VBE_DISPI_MAX_YRES, Math.round(height / 2) * 2));
 		this.preferredWidth = w;
 		this.preferredHeight = h;
+		this.edid = buildSyntheticEdid(w, h);
+		this.syncDynamicVbeRomModes();
 		return { width: w, height: h };
 	}
 
 	getPreferredDisplaySize(): { width: number; height: number } {
 		return {
-			width: this.preferredWidth || this.xres,
-			height: this.preferredHeight || this.yres,
+			width: this.preferredWidth || VBE_DEFAULT_PREFERRED_WIDTH,
+			height: this.preferredHeight || VBE_DEFAULT_PREFERRED_HEIGHT,
 		};
 	}
 
@@ -930,6 +1196,39 @@ export interface RealModeVbeModeDesc {
 	bpp: number;
 }
 
+function writeRealModeVbeModeDesc(
+	memory: DosMemory,
+	tblPhys: number,
+	m: RealModeVbeModeDesc,
+): void {
+	const writeRomU16 = (phys: number, val: number): void => {
+		memory.writeRom8(phys, val & 0xFF);
+		memory.writeRom8(phys + 1, (val >>> 8) & 0xFF);
+	};
+	const bpp = m.bpp;
+	const bytesPerPixel = bpp >> 3;
+	const pitch = m.width * bytesPerPixel;
+	const memModel = bpp === 8 ? 4 : 6;
+	let rSz = 0, rPos = 0, gSz = 0, gPos = 0, bSz = 0, bPos = 0;
+	if (bpp === 16) {
+		rSz = 5; rPos = 11; gSz = 6; gPos = 5; bSz = 5; bPos = 0;
+	} else if (bpp === 24 || bpp === 32) {
+		rSz = 8; rPos = 16; gSz = 8; gPos = 8; bSz = 8; bPos = 0;
+	}
+	writeRomU16(tblPhys + 0, m.mode);
+	writeRomU16(tblPhys + 2, m.width);
+	writeRomU16(tblPhys + 4, m.height);
+	memory.writeRom8(tblPhys + 6, bpp & 0xFF);
+	memory.writeRom8(tblPhys + 7, memModel);
+	writeRomU16(tblPhys + 8, pitch);
+	memory.writeRom8(tblPhys + 10, rSz);
+	memory.writeRom8(tblPhys + 11, rPos);
+	memory.writeRom8(tblPhys + 12, gSz);
+	memory.writeRom8(tblPhys + 13, gPos);
+	memory.writeRom8(tblPhys + 14, bSz);
+	memory.writeRom8(tblPhys + 15, bPos);
+}
+
 // Install a pure 16-bit 8086 VBE 2.0 + legacy VGA mode-set INT 10h handler in the C000:0000
 // VGA Option ROM and point IVT[0x10] at it. Windows 7+ vgapnp.sys / videoprt.sys execute
 // INT 10h inside hal!x86BiosCall (a software real-mode x86 emulator) which rejects the custom
@@ -939,6 +1238,7 @@ export interface RealModeVbeModeDesc {
 export function installRealModeVbeRom(
 	memory: DosMemory,
 	modes: ReadonlyArray<RealModeVbeModeDesc>,
+	svga?: BochsSvga,
 ): void {
 	const ROM_SEG = 0xC000;
 	const ROM_PHYS = ROM_SEG << 4;
@@ -953,36 +1253,18 @@ export function installRealModeVbeRom(
 
 	// Write 16-byte mode descriptor table at C000:0200 (terminated by mode=0x0000).
 	let tblPhys = ROM_PHYS + MODE_TABLE_OFF;
-	const writeRomU16 = (phys: number, val: number): void => {
-		memory.writeRom8(phys, val & 0xFF);
-		memory.writeRom8(phys + 1, (val >>> 8) & 0xFF);
-	};
+	const pref = svga ? svga.getPreferredDisplaySize() : null;
 	for (const m of modes) {
-		const bpp = m.bpp;
-		const bytesPerPixel = bpp >> 3;
-		const pitch = m.width * bytesPerPixel;
-		const memModel = bpp === 8 ? 4 : 6;
-		let rSz = 0, rPos = 0, gSz = 0, gPos = 0, bSz = 0, bPos = 0;
-		if (bpp === 16) {
-			rSz = 5; rPos = 11; gSz = 6; gPos = 5; bSz = 5; bPos = 0;
-		} else if (bpp === 24 || bpp === 32) {
-			rSz = 8; rPos = 16; gSz = 8; gPos = 8; bSz = 8; bPos = 0;
-		}
-		writeRomU16(tblPhys + 0, m.mode);
-		writeRomU16(tblPhys + 2, m.width);
-		writeRomU16(tblPhys + 4, m.height);
-		memory.writeRom8(tblPhys + 6, bpp & 0xFF);
-		memory.writeRom8(tblPhys + 7, memModel);
-		writeRomU16(tblPhys + 8, pitch);
-		memory.writeRom8(tblPhys + 10, rSz);
-		memory.writeRom8(tblPhys + 11, rPos);
-		memory.writeRom8(tblPhys + 12, gSz);
-		memory.writeRom8(tblPhys + 13, gPos);
-		memory.writeRom8(tblPhys + 14, bSz);
-		memory.writeRom8(tblPhys + 15, bPos);
+		const resolved =
+			pref && (m.mode === VBE_DYNAMIC_MODE_16BPP || m.mode === VBE_DYNAMIC_MODE_32BPP)
+				? { mode: m.mode, width: pref.width, height: pref.height, bpp: m.bpp }
+				: m;
+		writeRealModeVbeModeDesc(memory, tblPhys, resolved);
 		tblPhys += 16;
 	}
-	writeRomU16(tblPhys, 0x0000);
+	memory.writeRom8(tblPhys, 0x00);
+	memory.writeRom8(tblPhys + 1, 0x00);
+	svga?.bindRealModeVbeRom(memory);
 
 	// Minimal 16-bit 8086 emitter with automatic rel16 label resolution.
 	const code: number[] = [];
@@ -1154,6 +1436,7 @@ export function installRealModeVbeRom(
 	emit(0x3C, 0x05); je('vbe_4f05');
 	emit(0x3C, 0x07); je('vbe_4f07');
 	emit(0x3C, 0x08); je('vbe_4f08');
+	emit(0x3C, 0x15); je('fallback'); // VBE/DDC EDID handled by BIOS at F000:F065
 	label('vbe_fail');
 	emit(0xB8); emit16(0x014F);
 	emit(0xCF);

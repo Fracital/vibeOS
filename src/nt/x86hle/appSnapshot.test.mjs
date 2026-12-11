@@ -163,7 +163,8 @@ test('captureAppSnapshot and restoreAppSnapshot preserve CPU, sparse memory, hea
 		menuHandle: 0,
 		controlId: 0,
 		children: [],
-		surface: { width: 4, height: 4, pixels: surfacePixels },
+		surface: { width: 4, height: 4, rgba: surfacePixels, dirty: true },
+		framebuffer: surfacePixels,
 	});
 	w32.activeHwnd = 0x0001_0010;
 	w32.focusHwnd = 0x0001_0010;
@@ -174,9 +175,8 @@ test('captureAppSnapshot and restoreAppSnapshot preserve CPU, sparse memory, hea
 	w32.gdi.objects.set(0x0003_0105, {
 		handle: 0x0003_0105,
 		kind: 'bitmap',
-		width: 2,
-		height: 2,
-		pixels: gdiBmpPixels,
+		bpp: 32,
+		surface: { width: 2, height: 2, rgba: gdiBmpPixels, dirty: false },
 		stock: false,
 	});
 
@@ -261,7 +261,11 @@ test('captureAppSnapshot and restoreAppSnapshot preserve CPU, sparse memory, hea
 
 	const restoredGdiBmp = hle2.win32.gdi.objects.get(0x0003_0105);
 	assert.ok(restoredGdiBmp);
-	assert.equal(restoredGdiBmp.pixels[0], 0x7f);
+	assert.equal(restoredGdiBmp.surface.rgba[0], 0x7f);
+	const restoredWin = hle2.win32.windows.get(0x0001_0010);
+	assert.ok(restoredWin);
+	assert.equal(restoredWin.surface.rgba[0], 0x12);
+	assert.equal(restoredWin.framebuffer[1], 0x34);
 
 	// Verify CPU can resume execution cleanly from restored EIP!
 	hle2.cpu.step(); // INC EAX

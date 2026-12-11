@@ -2610,7 +2610,7 @@ export class Cpu16 {
 					x.tsc = BigInt(this.cycles);
 					if (x.jit.enabled) {
 						try {
-							const burst = x.jit.tryExecuteBurst(Math.min(maxInstructions - count, 4096));
+							const burst = x.jit.tryExecuteBurst(Math.min(maxInstructions - count, 32768));
 							if (burst > 0) {
 								this.cycles += burst;
 								count += burst;
@@ -5276,7 +5276,11 @@ export class Cpu16 {
 					}
 
 					if (this.memory.hasJitPages && this.memory.jitCodePages[dstPhys >>> 12] !== 0) {
-						this.memory.smcVersion++;
+						if (this.memory.onSmcWrite !== null) {
+							this.memory.onSmcWrite(dstPhys, chunkBytes);
+						} else {
+							this.memory.smcVersion++;
+						}
 					}
 
 					di = addr32 ? ((di + chunkBytes) >>> 0) : ((di + chunkBytes) & 0xFFFF);

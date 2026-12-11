@@ -15,6 +15,7 @@ registerHooks({
 const { parseClassFile, ConstantTag, MethodHandleKind, ACC_PUBLIC, ACC_STATIC } = await import('./classFile.ts');
 const { JarArchive, JarClassPath } = await import('./jarLoader.ts');
 const { JavaVm, JavaThrowable } = await import('./jvm.ts');
+const { exportJvmSnapshot, importJvmSnapshot } = await import('./jvmSnapshot.ts');
 const {
 	LwjglBridge,
 	GL_MODELVIEW,
@@ -698,4 +699,104 @@ test('LwjglBridge VBO byte offsets, lightmap GL_TEXTURE1, display lists, and Mou
 	bridge.pushMouseMove(427, 240, 25, -10);
 	assert.equal(vm.invokeStatic('org/lwjgl/input/Mouse', 'getDX', '()I', []), 25);
 	assert.equal(vm.invokeStatic('org/lwjgl/input/Mouse', 'getDY', '()I', []), 10);
+});
+
+test('LwjglBridge recreates texture on glBindTexture after glDeleteTextures, supports glPixelStorei & glCopyTexSubImage2D, and round-trips JVM+GL snapshot', () => {
+	const cp = new JarClassPath();
+	const vm = new JavaVm(cp);
+	const bridge = new LwjglBridge();
+	bridge.recordSnapshots = true;
+
+	let boundGlTex = null;
+	let copiedArgs = null;
+	let uploadedPixels = null;
+	let texSeq = 0;
+	bridge.gl = {
+		TEXTURE_2D: 0x0de1,
+		TEXTURE_MIN_FILTER: 0x2801,
+		TEXTURE_MAG_FILTER: 0x2800,
+		NEAREST: 0x2600,
+		RGBA: 0x1908,
+		UNSIGNED_BYTE: 0x1401,
+		TEXTURE0: 0x84c0,
+		TEXTURE1: 0x84c1,
+		FRAMEBUFFER: 0x8d40,
+		RENDERBUFFER: 0x8d41,
+		ARRAY_BUFFER: 0x8892,
+		STATIC_DRAW: 0x88e4,
+		createTexture: () => ({ id: ++texSeq }),
+		deleteTexture: () => {},
+		bindTexture: (_t, tex) => {
+			boundGlTex = tex;
+		},
+		texParameteri: () => {},
+		texParameterf: () => {},
+		texImage2D: () => {},
+		texSubImage2D: (_t, _l, _x, _y, _w, _h, _f, _ty, pixels) => {
+			uploadedPixels = pixels;
+		},
+		copyTexSubImage2D: (...args) => {
+			copiedArgs = args;
+		},
+		activeTexture: () => {},
+		blendFuncSeparate: () => {},
+		depthFunc: () => {},
+		depthMask: () => {},
+		cullFace: () => {},
+		clearColor: () => {},
+		colorMask: () => {},
+		viewport: () => {},
+		enable: () => {},
+		disable: () => {},
+		bindFramebuffer: () => {},
+		bindRenderbuffer: () => {},
+		bindBuffer: () => {},
+	};
+	vm.attachLwjgl(bridge);
+
+	// TextureUtil.allocateTextureImpl pattern: glGenTextures -> glDeleteTextures -> glBindTexture(same id)
+	const texId = vm.invokeStatic('org/lwjgl/opengl/GL11', 'glGenTextures', '()I', []);
+	vm.invokeStatic('org/lwjgl/opengl/GL11', 'glDeleteTextures', '(I)V', [texId]);
+	vm.invokeStatic('org/lwjgl/opengl/GL11', 'glBindTexture', '(II)V', [0x0de1, texId]);
+	assert.ok(boundGlTex !== null, 'glBindTexture must lazily recreate a WebGLTexture after glDeleteTextures');
+
+	// glTexImage2D + glPixelStorei (row length 2, skip 1 pixel) + BGRA->RGBA swizzle
+	vm.invokeStatic('org/lwjgl/opengl/GL11', 'glTexImage2D', '(IIIIIIIILjava/nio/ByteBuffer;)V', [
+		0x0de1, 0, 0x1908, 1, 1, 0, 0x1908, 0x1401, null,
+	]);
+	const bb = vm.invokeStatic('java/nio/ByteBuffer', 'allocateDirect', '(I)Ljava/nio/ByteBuffer;', [8]);
+	const raw = vm.extractByteBuffer(bb);
+	// pixel 0: ignored, pixel 1 (BGRA): B=10, G=20, R=30, A=255 -> RGBA should be [30, 20, 10, 255]
+	raw.set([0, 0, 0, 0, 10, 20, 30, 255]);
+	vm.invokeStatic('org/lwjgl/opengl/GL11', 'glPixelStorei', '(II)V', [0x0cf2, 2]); // GL_UNPACK_ROW_LENGTH
+	vm.invokeStatic('org/lwjgl/opengl/GL11', 'glPixelStorei', '(II)V', [0x0cf4, 1]); // GL_UNPACK_SKIP_PIXELS
+	vm.invokeStatic('org/lwjgl/opengl/GL11', 'glTexSubImage2D', '(IIIIIIIILjava/nio/ByteBuffer;)V', [
+		0x0de1, 0, 0, 0, 1, 1, 0x80e1, 0x8367, bb,
+	]);
+	assert.deepEqual(Array.from(uploadedPixels), [30, 20, 10, 255]);
+
+	// glCopyTexSubImage2D forwards to WebGL2
+	vm.invokeStatic('org/lwjgl/opengl/GL11', 'glCopyTexSubImage2D', '(IIIIIIII)V', [0x0de1, 0, 0, 0, 0, 0, 256, 256]);
+	assert.deepEqual(copiedArgs, [0x0de1, 0, 0, 0, 0, 0, 256, 256]);
+
+	// Snapshot export + import round-trip
+	const root = vm.createObject('java/lang/Object');
+	root.fields.set('score:I', 1337);
+	root.fields.set('label:Ljava/lang/String;', vm.createString('Minecraft 1.12.2'));
+	const snap = exportJvmSnapshot(vm, bridge, {
+		rootObj: root,
+		runLoopClass: 'bib',
+		runLoopMethod: 'az',
+		runLoopDesc: '()V',
+	});
+
+	const vm2 = new JavaVm(new JarClassPath());
+	const bridge2 = new LwjglBridge();
+	vm2.attachLwjgl(bridge2);
+	const restored = importJvmSnapshot(vm2, bridge2, snap);
+	assert.equal(restored.rootObj.fields.get('score:I'), 1337);
+	assert.equal(vm2.extractString(restored.rootObj.fields.get('label:Ljava/lang/String;')), 'Minecraft 1.12.2');
+	assert.equal(restored.runLoopClass, 'bib');
+	assert.equal(restored.runLoopMethod, 'az');
+	assert.equal(restored.textureCount, 1);
 });

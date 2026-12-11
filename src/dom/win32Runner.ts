@@ -6993,9 +6993,10 @@ export function openPortableVapp(
 						try {
 							const previewCatalog = await fetchAppPreviewCatalog({ signal: abortController.signal });
 							const previewEntry = previewCatalog?.entries?.[appId.toLowerCase()];
-							if (previewEntry?.snapshotUrl) {
+							const snapshotUrl = previewEntry?.vsnapUrl ?? previewEntry?.snapshotUrl;
+							if (snapshotUrl) {
 								const warmSnap = await fetchWarmAppSnapshot(appId, {
-									snapshotUrl: previewEntry.snapshotUrl,
+									snapshotUrl,
 									signal: abortController.signal,
 								});
 								if (
@@ -7390,7 +7391,7 @@ export function openPortableAppCatalog(
 					badgeWrap.style.gap = '4px';
 					badgeWrap.style.alignItems = 'center';
 
-					if (preview?.snapshotUrl) {
+					if (preview?.vsnapUrl || preview?.snapshotUrl) {
 						const warmBadge = document.createElement('span');
 						warmBadge.style.fontSize = '10px';
 						warmBadge.style.padding = '2px 5px';

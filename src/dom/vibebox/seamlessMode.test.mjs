@@ -14,6 +14,8 @@ registerHooks({
 const {
 	SEAMLESS_SKIP_CONFIRM_KEY,
 	SeamlessCompositor,
+	alignGuestDisplaySize,
+	computeSeamlessDisplayGeometry,
 	detectWallpaperColor,
 	isSeamlessConfirmSkipped,
 	setSeamlessConfirmSkipped,
@@ -208,4 +210,64 @@ test('SeamlessCompositor preserves Windows Start Menu popup above bottom-left St
 	const rect = { left: 0, top: 26, width: 400, height: 300 };
 	assert.equal(compositor.isOpaqueAtClientPoint(96, 26 + (startMenuTop + 40) * 2, rect), true);
 	assert.equal(compositor.isOpaqueAtClientPoint(280, 26 + (startMenuTop + 20) * 2, rect), false);
+});
+
+test('alignGuestDisplaySize clamps, aligns width to 8px and height to 2px, and rejects invalid sizes', () => {
+	assert.equal(alignGuestDisplaySize(0, 480), null);
+	assert.equal(alignGuestDisplaySize(640, -10), null);
+	assert.equal(alignGuestDisplaySize(Number.NaN, 600), null);
+	assert.equal(alignGuestDisplaySize(Number.POSITIVE_INFINITY, 600), null);
+
+	assert.deepEqual(alignGuestDisplaySize(100, 100), { width: 320, height: 200 });
+	assert.deepEqual(alignGuestDisplaySize(1366, 743), { width: 1368, height: 744 });
+	assert.deepEqual(alignGuestDisplaySize(1920, 1054), { width: 1920, height: 1054 });
+	assert.deepEqual(alignGuestDisplaySize(4096, 2160), { width: 2560, height: 1600 });
+});
+
+test('computeSeamlessDisplayGeometry handles dynamic 1:1 guests and fixed-resolution centered guests', () => {
+	// Dynamically resized guest matching host desktop (within 8px/16px alignment tolerance)
+	const dyn = computeSeamlessDisplayGeometry(1920, 1054, 1920, 1048);
+	assert.equal(dyn.mode, 'dynamic-1to1');
+	assert.equal(dyn.isDynamicMatch, true);
+	assert.equal(dyn.letterboxed, false);
+	assert.deepEqual(dyn.renderedRect, { left: 0, top: 0, width: 1920, height: 1054 });
+
+	// Fixed-resolution 4:3 guest (640x480, e.g. Windows 3.1 / 95 / NT VGA) inside 1920x1054 widescreen host
+	const fixed = computeSeamlessDisplayGeometry(1920, 1054, 640, 480);
+	assert.equal(fixed.mode, 'fixed-centered');
+	assert.equal(fixed.isDynamicMatch, false);
+	assert.equal(fixed.letterboxed, true);
+	assert.equal(fixed.renderedRect.height, 1054);
+	assert.equal(fixed.renderedRect.width, Math.round(640 * (1054 / 480)));
+	assert.equal(fixed.renderedRect.left, Math.floor((1920 - fixed.renderedRect.width) / 2));
+	assert.equal(fixed.renderedRect.top, 0);
+
+	// Fixed-resolution landscape guest (800x600) inside tall/narrow viewport (600x900)
+	const tall = computeSeamlessDisplayGeometry(600, 900, 800, 600);
+	assert.equal(tall.mode, 'fixed-centered');
+	assert.equal(tall.isDynamicMatch, false);
+	assert.equal(tall.letterboxed, true);
+	assert.equal(tall.renderedRect.width, 600);
+	assert.equal(tall.renderedRect.height, 450);
+	assert.equal(tall.renderedRect.left, 0);
+	assert.equal(tall.renderedRect.top, 225);
+});
+
+test('SeamlessCompositor.getDisplayGeometry reports live guest vs host geometry after processFrame', () => {
+	const compositor = new SeamlessCompositor({ tolerance: 24, taskbarHeightPx: 28 });
+	const fb = createFramebuffer(800, 600, 0, 128, 128);
+	compositor.processFrame(fb, 800, 600);
+
+	const fixedGeom = compositor.getDisplayGeometry(1920, 1054);
+	assert.equal(fixedGeom.guestWidth, 800);
+	assert.equal(fixedGeom.guestHeight, 600);
+	assert.equal(fixedGeom.hostWidth, 1920);
+	assert.equal(fixedGeom.hostHeight, 1054);
+	assert.equal(fixedGeom.mode, 'fixed-centered');
+	assert.equal(fixedGeom.letterboxed, true);
+
+	const exactGeom = compositor.getDisplayGeometry(800, 600);
+	assert.equal(exactGeom.mode, 'dynamic-1to1');
+	assert.equal(exactGeom.isDynamicMatch, true);
+	assert.equal(exactGeom.letterboxed, false);
 });

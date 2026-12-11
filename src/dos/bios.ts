@@ -6,6 +6,8 @@ import type { DosExtenders } from './dosExtenders';
 import { MemoryIdeBlockDevice, type DirtySectorEntry, type IdeBlockDevice } from './ide';
 import {
 	BochsSvga,
+	VBE_DEFAULT_PREFERRED_HEIGHT,
+	VBE_DEFAULT_PREFERRED_WIDTH,
 	VBE_DISPI_DISABLED,
 	VBE_DISPI_ENABLED,
 	VBE_DISPI_INDEX_BANK,
@@ -17,6 +19,8 @@ import {
 	VBE_DISPI_IOPORT_INDEX,
 	VBE_DISPI_LFB_ENABLED,
 	VBE_DISPI_NOCLEARMEM,
+	VBE_DYNAMIC_MODE_16BPP,
+	VBE_DYNAMIC_MODE_32BPP,
 } from './svga';
 import {
 	BDA_ACTIVE_PAGE,
@@ -243,6 +247,9 @@ export const VBE_MODES: ReadonlyArray<VbeModeEntry> = [
 	{ mode: 0x0150, width: 1920, height: 1080, bpp: 16 },
 	{ mode: 0x0151, width: 1920, height: 1080, bpp: 32 },
 	{ mode: 0x0152, width: 2560, height: 1440, bpp: 32 },
+	// Dynamic host-preferred display size slots (updated live via svga.setPreferredDisplaySize)
+	{ mode: VBE_DYNAMIC_MODE_16BPP, width: VBE_DEFAULT_PREFERRED_WIDTH, height: VBE_DEFAULT_PREFERRED_HEIGHT, bpp: 16 },
+	{ mode: VBE_DYNAMIC_MODE_32BPP, width: VBE_DEFAULT_PREFERRED_WIDTH, height: VBE_DEFAULT_PREFERRED_HEIGHT, bpp: 32 },
 ];
 
 export class PcBios {
@@ -1504,6 +1511,21 @@ export class PcBios {
 		}
 	}
 
+	private resolveVbeMode(modeNum: number): VbeModeEntry | null {
+		if (modeNum === VBE_DYNAMIC_MODE_16BPP || modeNum === VBE_DYNAMIC_MODE_32BPP) {
+			const pref = this.svga
+				? this.svga.getPreferredDisplaySize()
+				: { width: VBE_DEFAULT_PREFERRED_WIDTH, height: VBE_DEFAULT_PREFERRED_HEIGHT };
+			return {
+				mode: modeNum,
+				width: pref.width,
+				height: pref.height,
+				bpp: modeNum === VBE_DYNAMIC_MODE_16BPP ? 16 : 32,
+			};
+		}
+		return VBE_MODES.find((m) => m.mode === modeNum) ?? null;
+	}
+
 	private handleVbe(cpu: Cpu16): void {
 		const svga = this.svga;
 		if (!svga) {
@@ -1552,7 +1574,7 @@ export class PcBios {
 			}
 			case 0x01: { // Get VBE Mode Information (CX=mode) -> ES:DI (256 bytes)
 				const modeNum = cpu.cx & 0x3FFF;
-				const entry = VBE_MODES.find((m) => m.mode === modeNum);
+				const entry = this.resolveVbeMode(modeNum);
 				if (!entry) {
 					cpu.ax = 0x014F;
 					return;
@@ -1624,7 +1646,7 @@ export class PcBios {
 					cpu.ax = 0x004F;
 					return;
 				}
-				const entry = VBE_MODES.find((m) => m.mode === modeNum);
+				const entry = this.resolveVbeMode(modeNum);
 				if (!entry) {
 					cpu.ax = 0x014F;
 					return;
@@ -1709,7 +1731,28 @@ export class PcBios {
 				cpu.ax = 0x014F;
 				return;
 			}
-			case 0x15: { // DDC / EDID (unsupported -> skip EDID and fall back to VBE modes)
+			case 0x15: { // VBE/DDC1+2 (EDID)
+				const bl = cpu.bx & 0xFF;
+				if (bl === 0x00) {
+					// Report DDC capabilities: BH = 1s transfer time, BL = 1 (DDC1 supported)
+					cpu.bx = 0x0101;
+					cpu.ax = 0x004F;
+					return;
+				}
+				if (bl === 0x01) {
+					// Read EDID block 0 -> ES:DI (128 bytes)
+					if ((cpu.dx & 0xFFFF) !== 0) {
+						cpu.ax = 0x014F;
+						return;
+					}
+					const edid = svga.getEdid();
+					const buf = (esBase + di) >>> 0;
+					for (let i = 0; i < edid.length; i++) {
+						cpu.mmu.writeLinear8((buf + i) >>> 0, edid[i], false);
+					}
+					cpu.ax = 0x004F;
+					return;
+				}
 				cpu.ax = 0x014F;
 				return;
 			}

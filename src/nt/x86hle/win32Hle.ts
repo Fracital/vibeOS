@@ -5135,6 +5135,11 @@ export class Win32HleSubsystem {
 			this.returnStdcall(cpu, 0, 1);
 			return;
 		}
+		if (dll === 'shlwapi.dll' && fn === 'Ordinal#276') {
+			// WhichPlatform() -> PLATFORM_INTEGRATED (1)
+			this.returnStdcall(cpu, 1, 0);
+			return;
+		}
 
 		if (
 			dll === 'ole32.dll' ||
@@ -5258,7 +5263,7 @@ export class Win32HleSubsystem {
 			await this.dispatchAdvapi32(cpu, fn);
 			return;
 		}
-		if (dll === 'shell32.dll') {
+		if (dll === 'shell32.dll' || dll === 'shfolder.dll') {
 			await this.dispatchShell32(cpu, fn);
 			return;
 		}
@@ -6142,6 +6147,71 @@ export class Win32HleSubsystem {
 				}
 				this.mem.setLastError(2);
 				this.returnStdcall(cpu, INVALID_HANDLE_U32, 1);
+				return;
+			}
+
+			case 'GetFileAttributesExA':
+			case 'GetFileAttributesExW': {
+				const isWide = fn === 'GetFileAttributesExW';
+				const lpFileName = this.readArg(cpu, 0);
+				const lpFileInfo = this.readArg(cpu, 2);
+				const path = this.readStr(lpFileName, isWide);
+				const posix = this.kernel.objectManager.windowsToPosix(path);
+				try {
+					if (await this.kernel.fs.exists(posix)) {
+						const st = await this.kernel.fs.stat(posix);
+						if (lpFileInfo !== 0) {
+							this.mem.zero(lpFileInfo, 36);
+							this.mem.writeU32(lpFileInfo + 0, st.isDirectory ? 0x10 : 0x80);
+							const ft = BigInt(Math.floor(st.mtimeMs || Date.now())) * 10000n + 116444736000000000n;
+							const lo = Number(ft & 0xffff_ffffn) >>> 0;
+							const hi = Number((ft >> 32n) & 0xffff_ffffn) >>> 0;
+							this.mem.writeU32(lpFileInfo + 4, lo);
+							this.mem.writeU32(lpFileInfo + 8, hi);
+							this.mem.writeU32(lpFileInfo + 12, lo);
+							this.mem.writeU32(lpFileInfo + 16, hi);
+							this.mem.writeU32(lpFileInfo + 20, lo);
+							this.mem.writeU32(lpFileInfo + 24, hi);
+							const sz = st.size ?? 0;
+							this.mem.writeU32(lpFileInfo + 28, Math.floor(sz / 0x1_0000_0000) >>> 0);
+							this.mem.writeU32(lpFileInfo + 32, sz >>> 0);
+						}
+						this.returnStdcall(cpu, 1, 3);
+						return;
+					}
+				} catch {
+					// Ignore
+				}
+				this.mem.setLastError(2);
+				this.returnStdcall(cpu, 0, 3);
+				return;
+			}
+
+			case 'CopyFileA':
+			case 'CopyFileW': {
+				const isWide = fn === 'CopyFileW';
+				const srcPath = this.readStr(this.readArg(cpu, 0), isWide);
+				const dstPath = this.readStr(this.readArg(cpu, 1), isWide);
+				const failIfExists = this.readArg(cpu, 2) !== 0;
+				const srcPosix = this.kernel.objectManager.windowsToPosix(srcPath);
+				const dstPosix = this.kernel.objectManager.windowsToPosix(dstPath);
+				try {
+					if (failIfExists && (await this.kernel.fs.exists(dstPosix))) {
+						this.mem.setLastError(80); // ERROR_FILE_EXISTS
+						this.returnStdcall(cpu, 0, 3);
+						return;
+					}
+					if (await this.kernel.fs.exists(srcPosix)) {
+						const bytes = await this.kernel.fs.readFileBytes(srcPosix);
+						await this.kernel.fs.writeFileBytes(dstPosix, bytes);
+						this.returnStdcall(cpu, 1, 3);
+						return;
+					}
+				} catch {
+					// Fall through
+				}
+				this.mem.setLastError(2);
+				this.returnStdcall(cpu, 0, 3);
 				return;
 			}
 
@@ -7270,6 +7340,85 @@ export class Win32HleSubsystem {
 				this.returnStdcall(cpu, 1, 1);
 				return;
 
+			case 'IsValidLocale':
+				this.returnStdcall(cpu, 1, 2);
+				return;
+
+			case 'ConvertDefaultLocale': {
+				const lcid = this.readArg(cpu, 0);
+				this.returnStdcall(cpu, lcid === 0 || lcid === 0x0400 || lcid === 0x0800 ? 0x0409 : lcid, 1);
+				return;
+			}
+
+			case 'GetSystemDefaultUILanguage':
+				this.returnStdcall(cpu, 0x0409, 0);
+				return;
+
+			case 'GetSystemTimeAdjustment': {
+				const lpAdj = this.readArg(cpu, 0);
+				const lpInc = this.readArg(cpu, 1);
+				const lpDis = this.readArg(cpu, 2);
+				if (lpAdj !== 0) this.mem.writeU32(lpAdj, 156250);
+				if (lpInc !== 0) this.mem.writeU32(lpInc, 156250);
+				if (lpDis !== 0) this.mem.writeU32(lpDis, 1);
+				this.returnStdcall(cpu, 1, 3);
+				return;
+			}
+
+			case 'SetThreadAffinityMask':
+				this.returnStdcall(cpu, 1, 2);
+				return;
+
+			case 'GetSystemWow64DirectoryA':
+			case 'GetSystemWow64DirectoryW':
+				this.mem.setLastError(120); // ERROR_CALL_NOT_IMPLEMENTED on 32-bit Windows
+				this.returnStdcall(cpu, 0, 2);
+				return;
+
+			case 'OpenMutexA':
+			case 'OpenMutexW': {
+				this.mem.setLastError(2); // ERROR_FILE_NOT_FOUND
+				this.returnStdcall(cpu, 0, 3);
+				return;
+			}
+
+			case 'CreateToolhelp32Snapshot':
+				this.returnStdcall(cpu, 0x0000_7001, 2);
+				return;
+
+			case 'Module32First':
+			case 'Module32FirstW': {
+				const isWide = fn === 'Module32FirstW';
+				const lpme = this.readArg(cpu, 1);
+				if (lpme !== 0) {
+					const dwSize = this.mem.readU32(lpme);
+					if (dwSize >= 36) {
+						this.mem.zero(lpme + 4, Math.min(dwSize - 4, isWide ? 1080 : 548));
+						this.mem.writeU32(lpme + 4, 1); // th32ModuleID
+						this.mem.writeU32(lpme + 8, 1000); // th32ProcessID
+						this.mem.writeU32(lpme + 12, 0xffff); // GlblcntUsage
+						this.mem.writeU32(lpme + 16, 0xffff); // ProccntUsage
+						this.mem.writeU32(lpme + 20, this.mainModuleBase >>> 0); // modBaseAddr
+						this.mem.writeU32(lpme + 24, 0x0010_0000); // modBaseSize
+						this.mem.writeU32(lpme + 28, this.mainModuleBase >>> 0); // hModule
+						const exeBase = this.mainModulePath.split('\\').pop() || 'app.exe';
+						this.writeStr(lpme + 32, exeBase, isWide, 256);
+						const exePathOff = isWide ? 32 + 256 * 2 : 32 + 256;
+						if (dwSize >= exePathOff + (isWide ? 520 : 260)) {
+							this.writeStr(lpme + exePathOff, this.mainModulePath, isWide, 260);
+						}
+					}
+				}
+				this.returnStdcall(cpu, 1, 2);
+				return;
+			}
+
+			case 'Module32Next':
+			case 'Module32NextW':
+				this.mem.setLastError(18); // ERROR_NO_MORE_FILES
+				this.returnStdcall(cpu, 0, 2);
+				return;
+
 			case 'GetCPInfo': {
 				const lpCPInfo = this.readArg(cpu, 1);
 				if (lpCPInfo !== 0) {
@@ -7278,6 +7427,23 @@ export class Win32HleSubsystem {
 					this.mem.writeU8(lpCPInfo + 4, 0x3f); // DefaultChar = '?'
 				}
 				this.returnStdcall(cpu, 1, 2);
+				return;
+			}
+
+			case 'GetCPInfoExA':
+			case 'GetCPInfoExW': {
+				const isWide = fn === 'GetCPInfoExW';
+				const cp = this.readArg(cpu, 0) || 1252;
+				const lpCPInfoEx = this.readArg(cpu, 2);
+				if (lpCPInfoEx !== 0) {
+					this.mem.zero(lpCPInfoEx, isWide ? 544 : 284);
+					this.mem.writeU32(lpCPInfoEx + 0, 1); // MaxCharSize
+					this.mem.writeU8(lpCPInfoEx + 4, 0x3f); // DefaultChar
+					this.mem.writeU16(lpCPInfoEx + 18, 0x3f); // UnicodeDefaultChar
+					this.mem.writeU32(lpCPInfoEx + 20, cp); // CodePage
+					this.writeStr(lpCPInfoEx + 24, `${cp} (ANSI - Latin I)`, isWide, 260);
+				}
+				this.returnStdcall(cpu, 1, 3);
 				return;
 			}
 
@@ -7716,6 +7882,69 @@ export class Win32HleSubsystem {
 				this.returnStdcall(cpu, 1, 4);
 				return;
 			}
+
+			case 'GetPrivateProfileSectionNamesA':
+			case 'GetPrivateProfileSectionNamesW': {
+				const isWide = fn === 'GetPrivateProfileSectionNamesW';
+				const lpRet = this.readArg(cpu, 0);
+				const nSize = this.readArg(cpu, 1);
+				const file = this.readStr(this.readArg(cpu, 2), isWide).toLowerCase() || 'win.ini';
+				const fMap = this.iniStore.get(file);
+				if (!fMap || lpRet === 0 || nSize < 2) {
+					if (lpRet !== 0 && nSize >= 1) {
+						if (isWide) this.mem.writeU16(lpRet, 0);
+						else this.mem.writeU8(lpRet, 0);
+					}
+					this.returnStdcall(cpu, 0, 3);
+					return;
+				}
+				let pos = 0;
+				const unit = isWide ? 2 : 1;
+				for (const secName of fMap.keys()) {
+					if (pos + secName.length + 2 > nSize) break;
+					this.writeStr(lpRet + pos * unit, secName, isWide, nSize - pos - 1);
+					pos += secName.length + 1;
+				}
+				if (isWide) this.mem.writeU16(lpRet + pos * 2, 0);
+				else this.mem.writeU8(lpRet + pos, 0);
+				this.returnStdcall(cpu, pos, 3);
+				return;
+			}
+
+			case 'GetPrivateProfileSectionA':
+			case 'GetPrivateProfileSectionW': {
+				const isWide = fn === 'GetPrivateProfileSectionW';
+				const sec = this.readStr(this.readArg(cpu, 0), isWide).toLowerCase();
+				const lpRet = this.readArg(cpu, 1);
+				const nSize = this.readArg(cpu, 2);
+				const file = this.readStr(this.readArg(cpu, 3), isWide).toLowerCase() || 'win.ini';
+				const sMap = this.iniStore.get(file)?.get(sec);
+				if (!sMap || lpRet === 0 || nSize < 2) {
+					if (lpRet !== 0 && nSize >= 1) {
+						if (isWide) this.mem.writeU16(lpRet, 0);
+						else this.mem.writeU8(lpRet, 0);
+					}
+					this.returnStdcall(cpu, 0, 4);
+					return;
+				}
+				let pos = 0;
+				const unit = isWide ? 2 : 1;
+				for (const [k, v] of sMap.entries()) {
+					const entry = `${k}=${v}`;
+					if (pos + entry.length + 2 > nSize) break;
+					this.writeStr(lpRet + pos * unit, entry, isWide, nSize - pos - 1);
+					pos += entry.length + 1;
+				}
+				if (isWide) this.mem.writeU16(lpRet + pos * 2, 0);
+				else this.mem.writeU8(lpRet + pos, 0);
+				this.returnStdcall(cpu, pos, 4);
+				return;
+			}
+
+			case 'GetPrivateProfileStructA':
+			case 'GetPrivateProfileStructW':
+				this.returnStdcall(cpu, 0, 5);
+				return;
 
 			case 'GetProfileIntA':
 			case 'GetProfileIntW': {
@@ -13364,6 +13593,80 @@ export class Win32HleSubsystem {
 					this.mem.writeU32(dst + 12, b >>> 0);
 				}
 				this.returnStdcall(cpu, l < r && t < b ? 1 : 0, 3);
+				return;
+			}
+
+			case 'SubtractRect': {
+				const dst = this.readArg(cpu, 0);
+				const s1 = this.readArg(cpu, 1);
+				const s2 = this.readArg(cpu, 2);
+				let l = this.mem.readI32(s1 + 0);
+				let t = this.mem.readI32(s1 + 4);
+				let r = this.mem.readI32(s1 + 8);
+				let b = this.mem.readI32(s1 + 12);
+				const l2 = this.mem.readI32(s2 + 0);
+				const t2 = this.mem.readI32(s2 + 4);
+				const r2 = this.mem.readI32(s2 + 8);
+				const b2 = this.mem.readI32(s2 + 12);
+				if (l2 <= l && r2 >= r) {
+					if (t2 <= t && b2 >= b) { l = t = r = b = 0; }
+					else if (t2 <= t && b2 > t) { t = b2; }
+					else if (b2 >= b && t2 < b) { b = t2; }
+				} else if (t2 <= t && b2 >= b) {
+					if (l2 <= l && r2 > l) { l = r2; }
+					else if (r2 >= r && l2 < r) { r = l2; }
+				}
+				const nonEmpty = l < r && t < b;
+				if (dst !== 0) {
+					if (nonEmpty) {
+						this.mem.writeU32(dst + 0, l >>> 0);
+						this.mem.writeU32(dst + 4, t >>> 0);
+						this.mem.writeU32(dst + 8, r >>> 0);
+						this.mem.writeU32(dst + 12, b >>> 0);
+					} else {
+						this.mem.zero(dst, 16);
+					}
+				}
+				this.returnStdcall(cpu, nonEmpty ? 1 : 0, 3);
+				return;
+			}
+
+			case 'CopyIcon':
+				this.returnStdcall(cpu, this.readArg(cpu, 0), 1);
+				return;
+
+			case 'RegisterHotKey':
+				this.returnStdcall(cpu, 1, 4);
+				return;
+
+			case 'UnregisterHotKey':
+				this.returnStdcall(cpu, 1, 2);
+				return;
+
+			case 'GetMenuCheckMarkDimensions':
+				this.returnStdcall(cpu, (13 << 16) | 13, 0);
+				return;
+
+			case 'SetMessageQueue':
+				this.returnStdcall(cpu, 1, 1);
+				return;
+
+			case 'SendNotifyMessageA':
+			case 'SendNotifyMessageW': {
+				const hwnd = this.readArg(cpu, 0);
+				const msg = this.readArg(cpu, 1);
+				const wParam = this.readArg(cpu, 2);
+				const lParam = this.readArg(cpu, 3);
+				this.messageQueue.push({
+					hwnd,
+					message: msg,
+					wParam,
+					lParam,
+					time: (Date.now() - this.startTimeMs) >>> 0,
+					ptX: this.cursorX,
+					ptY: this.cursorY,
+				});
+				this.returnStdcall(cpu, 1, 4);
 				return;
 			}
 
@@ -22524,20 +22827,28 @@ export class Win32HleSubsystem {
 			}
 
 			case 'SHGetSpecialFolderPathA':
-			case 'SHGetSpecialFolderPathW': {
-				// (hwnd, pszPath, csidl, fCreate)
-				const pszPath = this.readArg(cpu, 1);
-				const csidl = this.readArg(cpu, 2) & 0xff;
-				const isWide = fn === 'SHGetSpecialFolderPathW';
+			case 'SHGetSpecialFolderPathW':
+			case 'SHGetFolderPathA':
+			case 'SHGetFolderPathW': {
+				const isFolderPath = fn === 'SHGetFolderPathA' || fn === 'SHGetFolderPathW';
+				const isWide = fn === 'SHGetSpecialFolderPathW' || fn === 'SHGetFolderPathW';
+				const pszPath = isFolderPath ? this.readArg(cpu, 4) : this.readArg(cpu, 1);
+				const csidl = (isFolderPath ? this.readArg(cpu, 1) : this.readArg(cpu, 2)) & 0xff;
 				let folder = 'C:\\Documents and Settings\\User\\My Documents';
 				if (csidl === 0x0024) folder = 'C:\\WINDOWS';
 				else if (csidl === 0x0025) folder = 'C:\\WINDOWS\\system32';
 				else if (csidl === 0x001a) folder = 'C:\\Documents and Settings\\User\\Application Data';
 				else if (csidl === 0x001c) folder = 'C:\\Documents and Settings\\User\\Local Settings\\Application Data';
+				else if (csidl === 0x0023) folder = 'C:\\Documents and Settings\\All Users\\Application Data';
+				else if (csidl === 0x0026) folder = 'C:\\Program Files';
+				else if (csidl === 0x0028) folder = 'C:\\Documents and Settings\\User';
+				else if (csidl === 0x0010 || csidl === 0x0000) folder = 'C:\\Documents and Settings\\User\\Desktop';
+				else if (csidl === 0x0014) folder = 'C:\\WINDOWS\\Fonts';
 				if (pszPath !== 0) {
 					this.writeStr(pszPath, folder, isWide, 260);
 				}
-				this.returnStdcall(cpu, 1, 4);
+				// SHGetFolderPath returns S_OK (0) with 5 args; SHGetSpecialFolderPath returns TRUE (1) with 4 args.
+				this.returnStdcall(cpu, isFolderPath ? 0 : 1, isFolderPath ? 5 : 4);
 				return;
 			}
 

@@ -4,12 +4,14 @@
 
 import { JarClassPath } from './jarLoader';
 import { JavaVm } from './jvm';
+import { importJvmSnapshot } from './jvmSnapshot';
 import { LwjglBridge } from './lwjglBridge';
 
 const JAVA8_RT_JAR_URL = 'https://pages.eli.gift/vibedos/java8/lib/rt.jar';
 const MINECRAFT_1122_MANIFEST_URL = 'https://pages.eli.gift/vibedos/minecraft/1.12.2/manifest.json';
 const MINECRAFT_1122_JAR_URL = 'https://pages.eli.gift/vibedos/minecraft/1.12.2/1.12.2.jar';
 const MINECRAFT_1122_LIBS_BASE = 'https://pages.eli.gift/vibedos/minecraft/1.12.2/libs/';
+const MINECRAFT_1122_SNAPSHOT_URL = 'https://pages.eli.gift/vibedos/minecraft/1.12.2/mc-1122-menu.jvmsnap.gz';
 
 interface ManifestArtifact {
 	url?: string;
@@ -86,6 +88,17 @@ async function fetchBytes(url: string): Promise<Uint8Array> {
 	const res = await fetch(url, { mode: 'cors' });
 	if (!res.ok) throw new Error(`HTTP ${res.status} fetching ${url}`);
 	return new Uint8Array(await res.arrayBuffer());
+}
+
+async function gunzipBytes(compressed: Uint8Array): Promise<Uint8Array> {
+	if (typeof DecompressionStream !== 'undefined') {
+		const copy = new Uint8Array(compressed.byteLength);
+		copy.set(compressed);
+		const ds = new DecompressionStream('gzip');
+		const stream = new Blob([copy]).stream().pipeThrough(ds);
+		return new Uint8Array(await new Response(stream).arrayBuffer());
+	}
+	throw new Error('DecompressionStream unavailable');
 }
 
 function postStatus(text: string): void {
@@ -202,11 +215,13 @@ self.onmessage = async (ev: MessageEvent<JavaWorkerBootMsg>) => {
 
 		const rtUrl = resolveArtifactUrl(manifest.rtJar, JAVA8_RT_JAR_URL);
 		const clientUrl = resolveArtifactUrl(manifest.clientJar, MINECRAFT_1122_JAR_URL);
+		const useSnapshot = !(msg.extraArgs && msg.extraArgs.length > 0);
 
-		postStatus('Downloading rt.jar & Minecraft 1.12.2.jar...');
-		const [rtBytes, clientBytes] = await Promise.all([
+		postStatus('Downloading rt.jar, Minecraft 1.12.2.jar & boot snapshot...');
+		const [rtBytes, clientBytes, snapGzBytes] = await Promise.all([
 			fetchBytes(rtUrl).catch(() => null),
 			fetchBytes(clientUrl),
+			useSnapshot ? fetchBytes(MINECRAFT_1122_SNAPSHOT_URL).catch(() => null) : Promise.resolve(null),
 		]);
 		if (rtBytes) cp.addJar(rtBytes, 'rt.jar');
 		cp.addJar(clientBytes, '1.12.2.jar');
@@ -231,7 +246,7 @@ self.onmessage = async (ev: MessageEvent<JavaWorkerBootMsg>) => {
 			}
 		}
 
-		postStatus('Booting Minecraft 1.12.2 JVM (initializing blocks, models & textures)...');
+		postStatus('Booting Minecraft 1.12.2 JVM...');
 		const vm = new JavaVm(cp, {
 			jitThreshold: 8,
 			maxInstructions: Number.MAX_SAFE_INTEGER,
@@ -243,6 +258,26 @@ self.onmessage = async (ev: MessageEvent<JavaWorkerBootMsg>) => {
 			},
 		});
 		vm.attachLwjgl(bridge);
+
+		if (snapGzBytes) {
+			try {
+				const rawSnap = await gunzipBytes(snapGzBytes);
+				const restored = importJvmSnapshot(vm, bridge, rawSnap);
+				if (width !== bridge.width || height !== bridge.height) {
+					offscreen.width = width;
+					offscreen.height = height;
+					bridge.resize(width, height);
+				}
+				while (!bridge.closeRequested) {
+					vm.invokeSpecial(restored.runLoopClass, restored.runLoopMethod, restored.runLoopDesc, [restored.rootObj]);
+					const running = restored.rootObj.fields.get('D:Z');
+					if (running === 0) break;
+				}
+				return;
+			} catch (snapErr) {
+				console.warn('[Minecraft] Snapshot restore failed, falling back to cold boot:', snapErr);
+			}
+		}
 
 		const mainClass = manifest.mainClass ?? 'net.minecraft.client.main.Main';
 		const launchArgs = [

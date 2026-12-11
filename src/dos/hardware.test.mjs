@@ -16,6 +16,34 @@ const { DualDmaController } = await import('./dma.ts');
 const { AudioHardware } = await import('./audioHardware.ts');
 const { DosExtenders, EMS_PAGE_FRAME_SEG } = await import('./dosExtenders.ts');
 const { VgaController } = await import('./vga.ts');
+const {
+	SVGA_MMIO_BASE,
+	VBE_DISPI_ID5,
+	VBE_DYNAMIC_MODE_16BPP,
+	VBE_DYNAMIC_MODE_32BPP,
+	buildSyntheticEdid,
+} = await import('./svga.ts');
+const {
+	VBOX_VMMDEV_DEFAULT_IRQ,
+	VBOX_VMMDEV_DEVICE_ID,
+	VBOX_VMMDEV_IO_BASE,
+	VBOX_VMMDEV_MMIO_BASE,
+	VBOX_VMMDEV_VENDOR_ID,
+	VINF_SUCCESS,
+	VMMDEV_EVENT_DISPLAY_CHANGE_REQUEST,
+	VMMDEV_EVENT_DISPLAY_CHANGE_REQUEST2,
+	VMMDEV_MEMORY_VERSION,
+	VMMDEV_REQUEST_HEADER_VERSION,
+	VMMDevReq_AcknowledgeEvents,
+	VMMDevReq_CtlGuestFilterMask,
+	VMMDevReq_GetDisplayChangeRequest2,
+	VMMDevReq_GetHostTime,
+	VMMDevReq_GetMouseStatus,
+	VMMDevReq_ReportGuestInfo,
+	VMMDevReq_ReportGuestInfo2,
+	VMMDevReq_SetMouseStatus,
+} = await import('./vboxVmmDev.ts');
+const { VibeDosMachine } = await import('./vibeDos.ts');
 
 function makeMockCpu() {
 	const cpu = {
@@ -604,4 +632,250 @@ test('VGA controller: IBM BIOS mode register presets (03h and 12h) and planar la
 	assert.equal(vga.planes[3][1], 0x00);
 	assert.equal(vga.planes[0][2], 0xFF);
 	assert.equal(vga.planes[1][2], 0xFF);
+});
+
+test('Synthetic EDID v1.3: buildSyntheticEdid(1366, 768) header, checksum, preferred timing, and monitor name', () => {
+	const edid = buildSyntheticEdid(1366, 768);
+	assert.equal(edid.length, 128);
+	assert.deepEqual(Array.from(edid.subarray(0, 8)), [0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00]);
+	assert.equal(edid[18], 1, 'EDID version must be 1');
+	assert.equal(edid[19], 3, 'EDID revision must be 3');
+
+	// Verify byte-127 checksum: sum of all 128 bytes mod 256 === 0
+	let sum = 0;
+	for (let i = 0; i < 128; i++) sum += edid[i];
+	assert.equal(sum & 0xFF, 0, 'EDID checksum must sum to 0 mod 256');
+
+	// Verify Preferred Timing Descriptor at bytes 54..71 decodes to 1366x768
+	const hActive = edid[56] | ((edid[58] & 0xF0) << 4);
+	const vActive = edid[59] | ((edid[61] & 0xF0) << 4);
+	assert.equal(hActive, 1366);
+	assert.equal(vActive, 768);
+
+	// Verify Monitor Name descriptor (tag 0xFC) at bytes 90..107
+	assert.equal(edid[93], 0xFC);
+	const nameBytes = Array.from(edid.subarray(95, 108));
+	const nameStr = String.fromCharCode(...nameBytes);
+	assert.ok(nameStr.startsWith('vibeBox Displ'), `unexpected monitor name: ${nameStr}`);
+});
+
+test('Dynamic VBE mode 0x0161, real-mode ROM table C000:0200, INT 10h AX=4F15h EDID, and Bochs PCI BAR2 MMIO', () => {
+	const machine = new VibeDosMachine({ memoryMb: 8 });
+	const mem = machine.memory;
+	const cpu = machine.cpu;
+
+	// Live resize to 1440x900
+	const resized = machine.requestDisplayResize(1440, 900);
+	assert.deepEqual(resized, { width: 1440, height: 900 });
+
+	// 1. Verify C000:0200 real-mode VBE ROM descriptor table updated in place for 0x0160 and 0x0161
+	let found160 = null;
+	let found161 = null;
+	for (let i = 0; i < 64; i++) {
+		const phys = 0xC0200 + i * 16;
+		const mode = mem.readPhys16(phys);
+		if (mode === 0) break;
+		if (mode === VBE_DYNAMIC_MODE_16BPP) {
+			found160 = {
+				width: mem.readPhys16(phys + 2),
+				height: mem.readPhys16(phys + 4),
+				bpp: mem.readPhys8(phys + 6),
+				pitch: mem.readPhys16(phys + 8),
+			};
+		} else if (mode === VBE_DYNAMIC_MODE_32BPP) {
+			found161 = {
+				width: mem.readPhys16(phys + 2),
+				height: mem.readPhys16(phys + 4),
+				bpp: mem.readPhys8(phys + 6),
+				pitch: mem.readPhys16(phys + 8),
+			};
+		}
+	}
+	assert.deepEqual(found160, { width: 1440, height: 900, bpp: 16, pitch: 1440 * 2 });
+	assert.deepEqual(found161, { width: 1440, height: 900, bpp: 32, pitch: 1440 * 4 });
+
+	// Helper to run a small real-mode INT 10h snippet through IVT[0x10] (C000:0600 -> F000:F065)
+	const runInt10 = (ax, bx, cx, dx, es, di) => {
+		const codePhys = 0x20000;
+		mem.writePhys8(codePhys + 0, 0xCD); // INT 10h
+		mem.writePhys8(codePhys + 1, 0x10);
+		mem.writePhys8(codePhys + 2, 0xF4); // HLT
+		cpu.reset();
+		cpu.cs = 0x2000;
+		cpu.ip = 0x0000;
+		cpu.ss = 0x3000;
+		cpu.sp = 0x1000;
+		cpu.ax = ax;
+		cpu.bx = bx;
+		cpu.cx = cx;
+		cpu.dx = dx;
+		cpu.es = es;
+		cpu.di = di;
+		cpu.run(5000);
+	};
+
+	// 2. Real-mode INT 10h AX=4F01h CX=0x0161 (via C000:0600 ROM table) returns 1440x900x32
+	runInt10(0x4F01, 0, VBE_DYNAMIC_MODE_32BPP, 0, 0x2100, 0x0000);
+	assert.equal(cpu.ax, 0x004F);
+	assert.equal(mem.readPhys16(0x21000 + 0x12), 1440);
+	assert.equal(mem.readPhys16(0x21000 + 0x14), 900);
+	assert.equal(mem.readPhys8(0x21000 + 0x19), 32);
+
+	// 3. Direct BIOS INT 10h handler at F000:F065 (bios.ts) also resolves 0x0161 dynamically
+	{
+		const codePhys = 0x20100;
+		mem.writePhys8(codePhys + 0, 0x9C); // PUSHF
+		mem.writePhys8(codePhys + 1, 0x9A); // CALL FAR F000:F065
+		mem.writePhys16(codePhys + 2, 0xF065);
+		mem.writePhys16(codePhys + 4, 0xF000);
+		mem.writePhys8(codePhys + 6, 0xF4); // HLT
+		cpu.reset();
+		cpu.cs = 0x2010;
+		cpu.ip = 0x0000;
+		cpu.ss = 0x3000;
+		cpu.sp = 0x1000;
+		cpu.ax = 0x4F01;
+		cpu.cx = VBE_DYNAMIC_MODE_32BPP;
+		cpu.es = 0x2200;
+		cpu.di = 0x0000;
+		cpu.run(5000);
+		assert.equal(cpu.ax, 0x004F);
+		assert.equal(mem.readPhys16(0x22000 + 0x12), 1440);
+		assert.equal(mem.readPhys16(0x22000 + 0x14), 900);
+		assert.equal(mem.readPhys8(0x22000 + 0x19), 32);
+	}
+
+	// 3b. Real-mode INT 10h AX=4F02h BX=0x4161 switches SVGA into 1440x900x32 LFB
+	runInt10(0x4F02, 0x4000 | VBE_DYNAMIC_MODE_32BPP, 0, 0, 0, 0);
+	assert.equal(cpu.ax, 0x004F);
+	assert.equal(machine.svga.getMode().width, 1440);
+	assert.equal(machine.svga.getMode().height, 900);
+	assert.equal(machine.svga.getMode().bpp, 32);
+
+	// 3c. INT 10h AX=4F15h BL=00h (chains C000:0600 -> F000:F065 -> bios.ts)
+	runInt10(0x4F15, 0x0000, 0, 0, 0x2100, 0x0000);
+	assert.equal(cpu.ax, 0x004F);
+	assert.equal(cpu.bx, 0x0101, '4F15h BL=00h must return BH=1, BL=1');
+
+	// 4. INT 10h AX=4F15h BL=01h reads 128-byte EDID for 1440x900 into ES:DI
+	runInt10(0x4F15, 0x0001, 0, 0, 0x2300, 0x0000);
+	assert.equal(cpu.ax, 0x004F);
+	const edidBuf = new Uint8Array(128);
+	for (let i = 0; i < 128; i++) edidBuf[i] = mem.readPhys8(0x23000 + i);
+	assert.deepEqual(Array.from(edidBuf.subarray(0, 8)), [0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00]);
+	assert.equal(edidBuf[56] | ((edidBuf[58] & 0xF0) << 4), 1440);
+	assert.equal(edidBuf[59] | ((edidBuf[61] & 0xF0) << 4), 900);
+	let edidSum = 0;
+	for (let i = 0; i < 128; i++) edidSum += edidBuf[i];
+	assert.equal(edidSum & 0xFF, 0);
+
+	// 5. Bochs PCI 00:02.0 BAR2 MMIO exposes live EDID at 0x000..0x07F and DISPI ID at 0x500
+	mem.out32(0xCF8, 0x80001018); // Bus 0, Slot 2, Func 0, BAR2 (offset 0x18)
+	const bar2 = mem.in32(0xCFC) & ~0xF;
+	assert.equal(bar2 >>> 0, SVGA_MMIO_BASE);
+	assert.equal(mem.readPhys8(bar2 + 0), 0x00);
+	assert.equal(mem.readPhys8(bar2 + 1), 0xFF);
+	assert.equal(mem.readPhys8(bar2 + 56) | ((mem.readPhys8(bar2 + 58) & 0xF0) << 4), 1440);
+	assert.equal(mem.readPhys8(bar2 + 59) | ((mem.readPhys8(bar2 + 61) & 0xF0) << 4), 900);
+	assert.equal(mem.readPhys16(bar2 + 0x500), VBE_DISPI_ID5);
+});
+
+test('VirtualBox VMMDev (0x80EE:0xCAFE): PCI discovery, display resize IRQ, AcknowledgeEvents, and GetDisplayChangeRequest2', () => {
+	const machine = new VibeDosMachine({ memoryMb: 8 });
+	const mem = machine.memory;
+
+	// 1. Verify PCI 00:05.0 vendor/device ID, BAR0 (I/O), BAR1 (MMIO), and IRQ 9
+	mem.out32(0xCF8, 0x80002800); // Bus 0, Slot 5, Func 0, reg 0x00
+	const id = mem.in32(0xCFC);
+	assert.equal(id & 0xFFFF, VBOX_VMMDEV_VENDOR_ID);
+	assert.equal((id >>> 16) & 0xFFFF, VBOX_VMMDEV_DEVICE_ID);
+
+	mem.out32(0xCF8, 0x80002810); // BAR0
+	const bar0 = mem.in32(0xCFC);
+	assert.equal(bar0 & 1, 1, 'VMMDev BAR0 must be I/O');
+	assert.equal(bar0 & ~0x1F, VBOX_VMMDEV_IO_BASE);
+
+	mem.out32(0xCF8, 0x80002814); // BAR1
+	const bar1 = mem.in32(0xCFC);
+	assert.equal(bar1 & 1, 0, 'VMMDev BAR1 must be MMIO');
+	assert.equal((bar1 & ~0xF) >>> 0, VBOX_VMMDEV_MMIO_BASE);
+
+	// Verify VMMDevMemory MMIO header
+	assert.equal(mem.readPhys32(VBOX_VMMDEV_MMIO_BASE + 0x00), 0x1000);
+	assert.equal(mem.readPhys32(VBOX_VMMDEV_MMIO_BASE + 0x04), VMMDEV_MEMORY_VERSION);
+	assert.equal(mem.readPhys32(VBOX_VMMDEV_MMIO_BASE + 0x08), 0);
+
+	// Helper to submit a VMMDev request packet at physical address reqPhys
+	const submitReq = (reqPhys, size, reqType) => {
+		mem.writePhys32(reqPhys + 0, size);
+		mem.writePhys32(reqPhys + 4, VMMDEV_REQUEST_HEADER_VERSION);
+		mem.writePhys32(reqPhys + 8, reqType);
+		mem.writePhys32(reqPhys + 12, 0xFFFFFFFF);
+		mem.writePhys32(reqPhys + 16, 0);
+		mem.writePhys32(reqPhys + 20, 0);
+		mem.out32(VBOX_VMMDEV_IO_BASE, reqPhys);
+		return mem.readPhys32(reqPhys + 12) | 0;
+	};
+
+	const reqPhys = 0x40000;
+
+	// 2. Enable guest event filter for display change requests via CtlGuestFilterMask
+	mem.writePhys32(reqPhys + 24, VMMDEV_EVENT_DISPLAY_CHANGE_REQUEST | VMMDEV_EVENT_DISPLAY_CHANGE_REQUEST2);
+	mem.writePhys32(reqPhys + 28, 0);
+	assert.equal(submitReq(reqPhys, 32, VMMDevReq_CtlGuestFilterMask), VINF_SUCCESS);
+
+	// 3. Trigger display change request (1440x900x32) -> sets events, fHaveEvents=1, raises IRQ 9
+	mem.picSlave.irr = 0;
+	machine.vmmDev.setDisplayChangeRequest(1440, 900, 32);
+	assert.equal(mem.readPhys32(VBOX_VMMDEV_MMIO_BASE + 0x08), 1, 'fHaveEvents must be 1');
+	assert.equal(
+		(mem.picSlave.irr & (1 << (VBOX_VMMDEV_DEFAULT_IRQ - 8))) !== 0,
+		true,
+		'VMMDev must raise PCI IRQ 9 on slave PIC',
+	);
+
+	// 4. AcknowledgeEvents returns both display change event bits and clears pending events
+	mem.writePhys32(reqPhys + 24, 0);
+	assert.equal(submitReq(reqPhys, 28, VMMDevReq_AcknowledgeEvents), VINF_SUCCESS);
+	const acked = mem.readPhys32(reqPhys + 24);
+	assert.equal(
+		acked & (VMMDEV_EVENT_DISPLAY_CHANGE_REQUEST | VMMDEV_EVENT_DISPLAY_CHANGE_REQUEST2),
+		VMMDEV_EVENT_DISPLAY_CHANGE_REQUEST | VMMDEV_EVENT_DISPLAY_CHANGE_REQUEST2,
+	);
+	assert.equal(mem.readPhys32(VBOX_VMMDEV_MMIO_BASE + 0x08), 0, 'fHaveEvents must clear after AcknowledgeEvents');
+
+	// 5. GetDisplayChangeRequest2 returns 1440x900x32 on display 0
+	mem.writePhys32(reqPhys + 36, 1); // eventAck = 1
+	assert.equal(submitReq(reqPhys, 44, VMMDevReq_GetDisplayChangeRequest2), VINF_SUCCESS);
+	assert.equal(mem.readPhys32(reqPhys + 24), 1440);
+	assert.equal(mem.readPhys32(reqPhys + 28), 900);
+	assert.equal(mem.readPhys32(reqPhys + 32), 32);
+	assert.equal(mem.readPhys32(reqPhys + 40), 0);
+
+	// 6. ReportGuestInfo, ReportGuestInfo2, GetHostTime, SetMouseStatus/GetMouseStatus
+	mem.writePhys32(reqPhys + 24, 0x00010004);
+	mem.writePhys32(reqPhys + 28, 0x00033000);
+	assert.equal(submitReq(reqPhys, 32, VMMDevReq_ReportGuestInfo), VINF_SUCCESS);
+
+	mem.writePhys16(reqPhys + 24, 7);
+	mem.writePhys16(reqPhys + 26, 0);
+	mem.writePhys32(reqPhys + 28, 12);
+	mem.writePhys32(reqPhys + 32, 160000);
+	mem.writePhys32(reqPhys + 36, 1);
+	assert.equal(submitReq(reqPhys, 40, VMMDevReq_ReportGuestInfo2), VINF_SUCCESS);
+	assert.equal(machine.vmmDev.getGuestInfo().additionsMajor, 7);
+
+	assert.equal(submitReq(reqPhys, 32, VMMDevReq_GetHostTime), VINF_SUCCESS);
+	const lo = BigInt(mem.readPhys32(reqPhys + 24));
+	const hi = BigInt(mem.readPhys32(reqPhys + 28));
+	const hostTimeMs = Number((hi << 32n) | lo);
+	assert.ok(hostTimeMs > 1_700_000_000_000, `expected valid epoch ms, got ${hostTimeMs}`);
+
+	mem.writePhys32(reqPhys + 24, 0x05);
+	assert.equal(submitReq(reqPhys, 36, VMMDevReq_SetMouseStatus), VINF_SUCCESS);
+	machine.vmmDev.setMousePosition(32768, 16384);
+	assert.equal(submitReq(reqPhys, 36, VMMDevReq_GetMouseStatus), VINF_SUCCESS);
+	assert.equal(mem.readPhys32(reqPhys + 24), 0x05);
+	assert.equal(mem.readPhys32(reqPhys + 28), 32768);
+	assert.equal(mem.readPhys32(reqPhys + 32), 16384);
 });

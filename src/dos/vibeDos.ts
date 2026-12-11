@@ -60,6 +60,7 @@ import {
 } from './snapshot';
 import { BochsSvga, installRealModeVbeRom, type SvgaFrame } from './svga';
 import { UsbHidTablet } from './usbTablet';
+import { VBoxVmmDev } from './vboxVmmDev';
 import { VgaController, type VideoFrame } from './vga';
 import { VmMouse } from './vmmouse';
 
@@ -90,6 +91,7 @@ export {
 	SerialMouse,
 	SubpixelDeltaAccumulator,
 	UsbHidTablet,
+	VBoxVmmDev,
 	VgaController,
 	VmMouse,
 	buildCornerHomingSteps,
@@ -136,6 +138,7 @@ export class VibeDosMachine {
 	readonly inPortMouse: InPortMouse;
 	readonly vmmouse: VmMouse;
 	readonly usbTablet: UsbHidTablet;
+	readonly vmmDev: VBoxVmmDev;
 	readonly dma: DualDmaController;
 	readonly audio: AudioHardware;
 	readonly apic: LocalApic;
@@ -197,10 +200,15 @@ export class VibeDosMachine {
 		this.usbTablet = new UsbHidTablet();
 		this.usbTablet.attachToMemory(this.memory);
 
+		this.vmmDev = new VBoxVmmDev();
+		this.vmmDev.attachToMemory(this.memory);
+
 		this.pci = new PciBus({
 			vgaLfbBase: this.svga.lfbBase,
 			vgaLfbSize: this.svga.vramSize,
 			onVgaBar0Relocate: (newBase) => this.svga.relocateLfb(this.memory, newBase),
+			vgaMmioBase: this.svga.mmioBase,
+			onVgaBar2Relocate: (newBase) => this.svga.relocateMmio(this.memory, newBase),
 			nicIoBase: this.nic.pciIoBase,
 			nicIrq: this.nic.irq,
 			onNicBar0Relocate: (newBase) => this.nic.relocatePciBase(this.memory, newBase),
@@ -211,6 +219,11 @@ export class VibeDosMachine {
 			onAhciBar5Relocate: this.ahci
 				? (newBase) => this.ahci!.relocateMmio(this.memory, newBase)
 				: undefined,
+			vmmDevIoBase: this.vmmDev.ioBase,
+			vmmDevMmioBase: this.vmmDev.mmioBase,
+			vmmDevIrq: this.vmmDev.irq,
+			onVmmDevBar0Relocate: (newBase) => this.vmmDev.relocateIoBase(this.memory, newBase),
+			onVmmDevBar1Relocate: (newBase) => this.vmmDev.relocateMmioBase(this.memory, newBase),
 		});
 		this.pci.attachToMemory(this.memory);
 		// Enable PIIX3 (00:01.1) Primary & Secondary IDE decode bits (reg 0x40/0x42 bit 15)
@@ -361,7 +374,10 @@ export class VibeDosMachine {
 		this.memory.registerIoPortRange(ACPI_RESET_REG_PORT, ACPI_RESET_REG_PORT, this.acpiPm);
 		this.bios.setSvga(this.svga);
 		this.svga.onLegacyVgaMode = (mode: number) => this.vga.setMode(mode);
-		installRealModeVbeRom(this.memory, VBE_MODES);
+		this.vmmDev.onIrqRaised = () => {
+			this.cpu.halted = false;
+		};
+		installRealModeVbeRom(this.memory, VBE_MODES, this.svga);
 		this.dos = new DosKernel(this.memory, this.bios);
 		this.bios.attachDosExtenders(this.dosExtenders);
 
@@ -434,6 +450,7 @@ export class VibeDosMachine {
 		this.hvRefTscPage.reset();
 		this.hvApicAssistPage.reset();
 		this.hltWarper.reset();
+		this.vmmDev.reset();
 		this.guestTimeNs = 0;
 		for (let i = 0; i < this.apCpus.length; i++) {
 			const ap = this.apCpus[i];
@@ -967,7 +984,9 @@ export class VibeDosMachine {
 	}
 
 	requestDisplayResize(width: number, height: number): { width: number; height: number } {
-		return this.svga.setPreferredDisplaySize(width, height);
+		const size = this.svga.setPreferredDisplaySize(width, height);
+		this.vmmDev.setDisplayChangeRequest(size.width, size.height, 32);
+		return size;
 	}
 
 	isVideoDirty(): boolean {

@@ -1096,3 +1096,67 @@ test('12. Paged SIMD REP STOSD/MOVSD to mapped MMIO/LFB falls back to scalar wit
 		assert.equal(jit.mem.read32(0x200000 + i), 0xCAFEBABE, `Copied RAM dword mismatch at +${i}`);
 	}
 });
+
+test('13. Paged SIMD REP STOSD/MOVSD rejects VGA hole (0xA0000..0xFFFFF) and >=ramSize without WASM OOB', () => {
+	const mem = new DosMemory({ memoryMb: 4 });
+	const vgaHole = new Uint8Array(0x1000);
+	const vgaView = new DataView(vgaHole.buffer);
+	mem.registerMmio(0xB8000, 0x1000, {
+		read8: (off) => vgaHole[off],
+		write8: (off, val) => { vgaHole[off] = val & 0xFF; },
+		read16: (off) => vgaView.getUint16(off, true),
+		write16: (off, val) => { vgaView.setUint16(off, val & 0xFFFF, true); },
+		read32: (off) => vgaView.getUint32(off, true),
+		write32: (off, val) => { vgaView.setUint32(off, val >>> 0, true); },
+	});
+	const cpu = new Cpu16(mem);
+	cpu.jit.enabled = true;
+	cpu.jit.hotThreshold = 1;
+	setupFlatPmode(mem, cpu, true);
+
+	// Map linear 0x00090000 -> phys 0xB8000 (VGA hole, outside direct RAM).
+	mem.write32(0x11000 + 0x90 * 4, 0x000B8063);
+	// Map linear 0x00210000 -> phys 0x00210000 (direct RAM).
+	mem.write32(0x11000 + 0x210 * 4, 0x00210063);
+	cpu.mmu.flushTlb(true);
+
+	// Run three iterations of a loop so the block is guaranteed to compile and run via WASM JIT.
+	//   cld                                 ; FC
+	//   mov ebx, 3                          ; BB 03 00 00 00
+	// loop:
+	//   mov eax, 0x12345678                 ; B8 78 56 34 12
+	//   mov edi, 0x00090000                 ; BF 00 00 09 00
+	//   mov ecx, 8                          ; B9 08 00 00 00
+	//   rep stosd                           ; F3 AB
+	//   mov esi, 0x00090000                 ; BE 00 00 09 00
+	//   mov edi, 0x00210000                 ; BF 00 00 21 00
+	//   mov ecx, 8                          ; B9 08 00 00 00
+	//   rep movsd                           ; F3 A5
+	//   dec ebx                             ; 4B
+	//   jnz loop                            ; 75 DB (-37 bytes back to mov eax)
+	//   hlt                                 ; F4
+	const code = [
+		0xFC,
+		0xBB, 0x03, 0x00, 0x00, 0x00,
+		0xB8, 0x78, 0x56, 0x34, 0x12,
+		0xBF, 0x00, 0x00, 0x09, 0x00,
+		0xB9, 0x08, 0x00, 0x00, 0x00,
+		0xF3, 0xAB,
+		0xBE, 0x00, 0x00, 0x09, 0x00,
+		0xBF, 0x00, 0x00, 0x21, 0x00,
+		0xB9, 0x08, 0x00, 0x00, 0x00,
+		0xF3, 0xA5,
+		0x4B,
+		0x75, 0xDB,
+		0xF4,
+	];
+	writeBytes(mem, 0x20000, code);
+	cpu.eip = 0x20000;
+	cpu.run(500);
+
+	assert.ok(cpu.jit.getStats().jitExecutions > 0, 'Expected JIT to execute');
+	for (let i = 0; i < 8 * 4; i += 4) {
+		assert.equal(vgaView.getUint32(i, true), 0x12345678, `VGA MMIO dword mismatch at +${i}`);
+		assert.equal(mem.read32(0x210000 + i), 0x12345678, `Copied RAM dword mismatch at +${i}`);
+	}
+});

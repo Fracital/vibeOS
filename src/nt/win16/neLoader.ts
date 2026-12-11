@@ -801,16 +801,25 @@ export function loadNeStringResource(image: NeImage, stringId: number): string |
 }
 
 export function parseNeMenuResource(data: Uint8Array): NeMenuItemTemplate[] {
-	if (data.byteLength < 4) return [];
+	if (data.byteLength < 2) return [];
 	const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
-	const headerSize = view.getUint16(2, true);
-	let pos = 4 + headerSize;
+
+	// Windows 3.0+ NE menus start with a 4-byte header (WORD version=0, WORD headerSize)
+	// followed by 16-bit item flags. Windows 1.x/2.x NE menus have no header and use
+	// 8-bit item flags directly at offset 0.
+	const isWin30Menu =
+		data.byteLength >= 4 &&
+		view.getUint16(0, true) === 0 &&
+		4 + view.getUint16(2, true) < data.byteLength;
+
+	let pos = isWin30Menu ? 4 + view.getUint16(2, true) : 0;
+	const flagSize = isWin30Menu ? 2 : 1;
 
 	const parseList = (): NeMenuItemTemplate[] => {
 		const items: NeMenuItemTemplate[] = [];
-		while (pos + 2 <= data.byteLength) {
-			const rawFlags = view.getUint16(pos, true);
-			pos += 2;
+		while (pos + flagSize <= data.byteLength) {
+			const rawFlags = isWin30Menu ? view.getUint16(pos, true) : data[pos];
+			pos += flagSize;
 			const isPopup = (rawFlags & 0x0010) !== 0;
 			const isEnd = (rawFlags & 0x0080) !== 0;
 			const flags = rawFlags & ~0x0080;

@@ -109,7 +109,7 @@ export type HostToRunnerMsg =
 	}
 	| { type: 'request-guest-resize'; width: number; height: number }
 	| { type: 'set-shader-mode'; mode: VibeDosShaderMode }
-	| { type: 'set-seamless'; enabled: boolean }
+	| { type: 'set-seamless'; enabled: boolean; hostWidth?: number; hostHeight?: number }
 	| { type: 'request-seamless-frame' }
 	| { type: 'lock-mouse' }
 	| { type: 'unlock-mouse' }
@@ -139,6 +139,8 @@ export type RunnerToHostMsg =
 		width: number;
 		height: number;
 		isGraphical: boolean;
+		preferredWidth?: number;
+		preferredHeight?: number;
 	}
 	| {
 		type: 'telemetry';

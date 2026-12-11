@@ -3,7 +3,30 @@
 
 export const SEAMLESS_SKIP_CONFIRM_KEY = 'vibebox.seamless.skipConfirm';
 
+export const GUEST_DISPLAY_MIN_WIDTH = 320;
+export const GUEST_DISPLAY_MIN_HEIGHT = 200;
+export const GUEST_DISPLAY_MAX_WIDTH = 2560;
+export const GUEST_DISPLAY_MAX_HEIGHT = 1600;
+
 export type SeamlessOverlayMode = 'mask' | 'full';
+export type SeamlessGeometryMode = 'dynamic-1to1' | 'fixed-centered';
+
+export interface GuestDisplaySize {
+	width: number;
+	height: number;
+}
+
+export interface SeamlessDisplayGeometry {
+	hostWidth: number;
+	hostHeight: number;
+	guestWidth: number;
+	guestHeight: number;
+	mode: SeamlessGeometryMode;
+	isDynamicMatch: boolean;
+	letterboxed: boolean;
+	scale: number;
+	renderedRect: RectLike;
+}
 
 export interface WallpaperColorSample {
 	r: number;
@@ -62,6 +85,92 @@ export function setSeamlessConfirmSkipped(skip: boolean, storage?: StorageWriter
 	} catch {
 		// Ignore storage quota or privacy restrictions.
 	}
+}
+
+/**
+ * Clamps and aligns a requested guest display resolution to hardware-friendly
+ * boundaries (width multiple of 8 for VGA/Bochs scanlines, height multiple of 2).
+ * Returns null for invalid or non-positive inputs.
+ */
+export function alignGuestDisplaySize(
+	width: number,
+	height: number,
+	maxWidth = GUEST_DISPLAY_MAX_WIDTH,
+	maxHeight = GUEST_DISPLAY_MAX_HEIGHT
+): GuestDisplaySize | null {
+	if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+		return null;
+	}
+	const capW = Math.max(GUEST_DISPLAY_MIN_WIDTH, Math.floor(maxWidth / 8) * 8);
+	const capH = Math.max(GUEST_DISPLAY_MIN_HEIGHT, Math.floor(maxHeight / 2) * 2);
+	const clampedW = Math.max(GUEST_DISPLAY_MIN_WIDTH, Math.min(capW, width));
+	const clampedH = Math.max(GUEST_DISPLAY_MIN_HEIGHT, Math.min(capH, height));
+	const alignedW = Math.max(GUEST_DISPLAY_MIN_WIDTH, Math.min(capW, Math.round(clampedW / 8) * 8));
+	const alignedH = Math.max(GUEST_DISPLAY_MIN_HEIGHT, Math.min(capH, Math.round(clampedH / 2) * 2));
+	return { width: alignedW, height: alignedH };
+}
+
+/**
+ * Computes exact Seamless Mode display geometry comparing host container dimensions
+ * against the live guest framebuffer dimensions.
+ * - Dynamically resized guests (within 16px of host on both axes) fill 1:1.
+ * - Fixed-resolution guests (e.g. Windows 1.x/2.x/3.x or 640x480/800x600) stay
+ *   centered with native aspect ratio preserved and no stretching.
+ */
+export function computeSeamlessDisplayGeometry(
+	hostWidth: number,
+	hostHeight: number,
+	guestWidth: number,
+	guestHeight: number
+): SeamlessDisplayGeometry {
+	const hw = Math.max(1, Math.round(Number.isFinite(hostWidth) ? hostWidth : 1));
+	const hh = Math.max(1, Math.round(Number.isFinite(hostHeight) ? hostHeight : 1));
+	const gw = Math.max(1, Math.round(Number.isFinite(guestWidth) ? guestWidth : hw));
+	const gh = Math.max(1, Math.round(Number.isFinite(guestHeight) ? guestHeight : hh));
+
+	const isDynamicMatch = Math.abs(gw - hw) <= 16 && Math.abs(gh - hh) <= 16;
+	if (isDynamicMatch) {
+		return {
+			hostWidth: hw,
+			hostHeight: hh,
+			guestWidth: gw,
+			guestHeight: gh,
+			mode: 'dynamic-1to1',
+			isDynamicMatch: true,
+			letterboxed: false,
+			scale: Math.min(hw / gw, hh / gh),
+			renderedRect: {
+				left: 0,
+				top: 0,
+				width: hw,
+				height: hh,
+			},
+		};
+	}
+
+	const scale = Math.min(hw / gw, hh / gh);
+	const fitW = Math.max(1, Math.min(hw, Math.round(gw * scale)));
+	const fitH = Math.max(1, Math.min(hh, Math.round(gh * scale)));
+	const left = Math.max(0, Math.floor((hw - fitW) / 2));
+	const top = Math.max(0, Math.floor((hh - fitH) / 2));
+	const letterboxed = left > 0 || top > 0 || fitW < hw || fitH < hh;
+
+	return {
+		hostWidth: hw,
+		hostHeight: hh,
+		guestWidth: gw,
+		guestHeight: gh,
+		mode: 'fixed-centered',
+		isDynamicMatch: false,
+		letterboxed,
+		scale,
+		renderedRect: {
+			left,
+			top,
+			width: fitW,
+			height: fitH,
+		},
+	};
 }
 
 function clampTaskbarHeight(height: number, taskbarHeightPx: number): number {
@@ -425,5 +534,14 @@ export class SeamlessCompositor {
 		const nx = (clientX - rect.left) / rect.width;
 		const ny = (clientY - rect.top) / rect.height;
 		return this.isOpaqueAtNormalized(nx, ny);
+	}
+
+	/**
+	 * Reports the exact guest vs host display geometry for the current processed frame.
+	 */
+	getDisplayGeometry(hostWidth: number, hostHeight: number): SeamlessDisplayGeometry {
+		const gw = this.width > 0 ? this.width : hostWidth;
+		const gh = this.height > 0 ? this.height : hostHeight;
+		return computeSeamlessDisplayGeometry(hostWidth, hostHeight, gw, gh);
 	}
 }

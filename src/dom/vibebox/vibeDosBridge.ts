@@ -34,6 +34,11 @@ import {
 	type VibeDosRemoteDiskMeta,
 	type VibeDosShaderMode,
 } from './vibeDosProtocol';
+import {
+	alignGuestDisplaySize,
+	computeSeamlessDisplayGeometry,
+	type SeamlessDisplayGeometry,
+} from './seamlessMode';
 
 function isEditableOrMenuElement(target: EventTarget | null): boolean {
 	if (!(target instanceof HTMLElement)) return false;
@@ -598,7 +603,15 @@ export class VibeDosSession implements VmSession {
 	private gpuInfoListeners = new Set<(info: VibeDosGpuInfo | null) => void>();
 	private latestSeamlessFrame: { width: number; height: number; rgba: Uint8ClampedArray } | null = null;
 	private seamlessFrameInFlight = false;
+	private seamlessFrameRequestedAt = 0;
 	private onSeamlessPointerNorm: ((normX: number, normY: number) => void) | null = null;
+	private seamlessEnabled = false;
+	private seamlessResizeCleanup: (() => void) | null = null;
+	private seamlessResizeTimer = 0;
+	private scaleMode: 'fit' | 'fill' | 'fixed' = 'fit';
+	private fixedScale?: number;
+	private pendingGuestResize: { width: number; height: number } | null = null;
+	private lastSentGuestResize: { width: number; height: number } | null = null;
 
 	private loadAbort: AbortController | null = null;
 	private parentKeyCleanup: (() => void) | null = null;
@@ -1051,6 +1064,21 @@ export class VibeDosSession implements VmSession {
 				this.postToRunner({ type: 'set-shader-mode', mode: this.shaderMode });
 			}
 
+			if (this.scaleMode !== 'fit' || this.fixedScale !== undefined) {
+				this.postToRunner({ type: 'set-scale', mode: this.scaleMode, scale: this.fixedScale });
+			}
+
+			if (this.seamlessEnabled) {
+				const hostSize = this.getHostSeamlessDesktopSize();
+				this.postToRunner({
+					type: 'set-seamless',
+					enabled: true,
+					hostWidth: hostSize.width,
+					hostHeight: hostSize.height,
+				});
+			}
+
+			this.lastSentGuestResize = null;
 			this.postToRunner(
 				{
 					type: 'boot',
@@ -1068,6 +1096,7 @@ export class VibeDosSession implements VmSession {
 				},
 				transfer
 			);
+			this.flushPendingGuestResize(true);
 
 			this.running = true;
 			this.paused = false;
@@ -1196,6 +1225,10 @@ export class VibeDosSession implements VmSession {
 
 	private teardownRunner(): void {
 		this.uninstallParentKeyboardBridge();
+		this.uninstallSeamlessResizeListener();
+		this.lastSentGuestResize = null;
+		this.seamlessFrameInFlight = false;
+		this.seamlessFrameRequestedAt = 0;
 		for (const resolve of this.pendingRegsRequests.values()) {
 			resolve(null);
 		}
@@ -1437,6 +1470,8 @@ export class VibeDosSession implements VmSession {
 			case 'ready': {
 				this.running = true;
 				this.paused = false;
+				this.seamlessFrameInFlight = false;
+				this.seamlessFrameRequestedAt = 0;
 				if (msg.gpuInfo) {
 					this.gpuInfo = { ...msg.gpuInfo };
 					this.shaderMode = msg.gpuInfo.shaderMode;
@@ -1447,6 +1482,16 @@ export class VibeDosSession implements VmSession {
 					this.nativeHeight = msg.height;
 					this.callbacks.onScreenSize?.(msg.width, msg.height, true);
 				}
+				if (this.seamlessEnabled) {
+					const hostSize = this.getHostSeamlessDesktopSize();
+					this.postToRunner({
+						type: 'set-seamless',
+						enabled: true,
+						hostWidth: hostSize.width,
+						hostHeight: hostSize.height,
+					});
+				}
+				this.flushPendingGuestResize(true);
 				vibeBoxStore.setState(this.vmId, 'running');
 				this.callbacks.onReady?.();
 				if (this.focused && this.iframe && !isEditableOrMenuElement(document.activeElement)) {
@@ -1532,6 +1577,12 @@ export class VibeDosSession implements VmSession {
 			}
 
 			case 'restore-state-result': {
+				if (msg.ok) {
+					this.seamlessFrameInFlight = false;
+					this.seamlessFrameRequestedAt = 0;
+					this.lastSentGuestResize = null;
+					this.flushPendingGuestResize(true);
+				}
 				if (msg.ok && msg.width && msg.height && msg.width > 0 && msg.height > 0) {
 					this.nativeWidth = msg.width;
 					this.nativeHeight = msg.height;
@@ -1615,6 +1666,7 @@ export class VibeDosSession implements VmSession {
 
 			case 'seamless-frame': {
 				this.seamlessFrameInFlight = false;
+				this.seamlessFrameRequestedAt = 0;
 				if (msg.width > 0 && msg.height > 0 && msg.rgbaBuffer.byteLength >= msg.width * msg.height * 4) {
 					this.latestSeamlessFrame = {
 						width: msg.width,
@@ -1690,7 +1742,11 @@ export class VibeDosSession implements VmSession {
 		this.instructionCount = 0;
 		this.paused = false;
 		this.running = true;
+		this.seamlessFrameInFlight = false;
+		this.seamlessFrameRequestedAt = 0;
+		this.lastSentGuestResize = null;
 		this.postToRunner({ type: 'reset' });
+		this.flushPendingGuestResize(true);
 		vibeBoxStore.setState(this.vmId, 'running');
 	}
 
@@ -1806,20 +1862,89 @@ export class VibeDosSession implements VmSession {
 	}
 
 	setScale(mode: 'fit' | 'fill' | 'fixed', scale?: number): void {
+		this.scaleMode = mode;
+		this.fixedScale = scale;
 		this.postToRunner({ type: 'set-scale', mode, scale });
 	}
 
+	private getHostSeamlessDesktopSize(): { width: number; height: number } {
+		const w = typeof window !== 'undefined' ? window.innerWidth : this.nativeWidth;
+		const h = typeof window !== 'undefined' ? Math.max(200, window.innerHeight - 26) : this.nativeHeight;
+		return {
+			width: Math.max(320, Math.floor(w)),
+			height: Math.max(200, Math.floor(h)),
+		};
+	}
+
+	private flushPendingGuestResize(force = false): void {
+		if (!this.pendingGuestResize || !this.port || this.destroyed) return;
+		if (
+			!force &&
+			this.lastSentGuestResize &&
+			this.lastSentGuestResize.width === this.pendingGuestResize.width &&
+			this.lastSentGuestResize.height === this.pendingGuestResize.height
+		) {
+			return;
+		}
+		this.lastSentGuestResize = { ...this.pendingGuestResize };
+		this.postToRunner({
+			type: 'request-guest-resize',
+			width: this.pendingGuestResize.width,
+			height: this.pendingGuestResize.height,
+		});
+	}
+
+	private uninstallSeamlessResizeListener(): void {
+		if (this.seamlessResizeTimer) {
+			window.clearTimeout(this.seamlessResizeTimer);
+			this.seamlessResizeTimer = 0;
+		}
+		this.seamlessResizeCleanup?.();
+		this.seamlessResizeCleanup = null;
+	}
+
+	private installSeamlessResizeListener(): void {
+		this.uninstallSeamlessResizeListener();
+		if (typeof window === 'undefined') return;
+		const onResize = (): void => {
+			if (!this.seamlessEnabled || this.destroyed) return;
+			if (this.seamlessResizeTimer) {
+				window.clearTimeout(this.seamlessResizeTimer);
+			}
+			this.seamlessResizeTimer = window.setTimeout(() => {
+				this.seamlessResizeTimer = 0;
+				if (!this.seamlessEnabled || this.destroyed) return;
+				const hostSize = this.getHostSeamlessDesktopSize();
+				this.postToRunner({
+					type: 'set-seamless',
+					enabled: true,
+					hostWidth: hostSize.width,
+					hostHeight: hostSize.height,
+				});
+				this.requestGuestResize(hostSize.width, hostSize.height);
+			}, 100);
+		};
+		window.addEventListener('resize', onResize, { passive: true });
+		this.seamlessResizeCleanup = () => {
+			window.removeEventListener('resize', onResize);
+		};
+	}
+
 	requestGuestResize(width: number, height: number): void {
-		const w = Math.max(320, Math.round(width));
-		const h = Math.max(200, Math.round(height));
-		this.postToRunner({ type: 'request-guest-resize', width: w, height: h });
+		const aligned = alignGuestDisplaySize(width, height);
+		if (!aligned) return;
+		this.pendingGuestResize = aligned;
+		this.flushPendingGuestResize(false);
 	}
 
 	setSeamlessMode(enabled: boolean, onPointerNorm?: (normX: number, normY: number) => void): void {
+		this.seamlessEnabled = Boolean(enabled);
 		this.onSeamlessPointerNorm = enabled ? (onPointerNorm ?? null) : null;
 		this.seamlessFrameInFlight = false;
+		this.seamlessFrameRequestedAt = 0;
 		if (!enabled) {
 			this.latestSeamlessFrame = null;
+			this.uninstallSeamlessResizeListener();
 		}
 		if (this.iframe) {
 			this.iframe.style.background = enabled ? 'transparent' : '#000000';
@@ -1827,12 +1952,39 @@ export class VibeDosSession implements VmSession {
 				this.iframe.style.opacity = '';
 			}
 		}
-		this.postToRunner({ type: 'set-seamless', enabled });
+		if (enabled) {
+			const hostSize = this.getHostSeamlessDesktopSize();
+			this.postToRunner({
+				type: 'set-seamless',
+				enabled: true,
+				hostWidth: hostSize.width,
+				hostHeight: hostSize.height,
+			});
+			this.requestGuestResize(hostSize.width, hostSize.height);
+			this.installSeamlessResizeListener();
+		} else {
+			this.postToRunner({ type: 'set-seamless', enabled: false });
+		}
+	}
+
+	getSeamlessDisplayGeometry(hostWidth?: number, hostHeight?: number): SeamlessDisplayGeometry {
+		const fallback = this.getHostSeamlessDesktopSize();
+		return computeSeamlessDisplayGeometry(
+			hostWidth ?? fallback.width,
+			hostHeight ?? fallback.height,
+			this.nativeWidth,
+			this.nativeHeight
+		);
 	}
 
 	requestSeamlessFrame(): { width: number; height: number; rgba: Uint8ClampedArray } | null {
+		if (this.seamlessFrameInFlight && performance.now() - this.seamlessFrameRequestedAt > 1000) {
+			// Recover cleanly if a previous frame request was dropped during a worker reset or resize.
+			this.seamlessFrameInFlight = false;
+		}
 		if (!this.seamlessFrameInFlight && this.port && !this.destroyed) {
 			this.seamlessFrameInFlight = true;
+			this.seamlessFrameRequestedAt = performance.now();
 			this.postToRunner({ type: 'request-seamless-frame' });
 		}
 		return this.latestSeamlessFrame;

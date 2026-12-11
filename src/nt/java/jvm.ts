@@ -813,16 +813,27 @@ export class JavaVm implements LwjglNativeTarget {
 	extractByteBuffer(obj: unknown): Uint8Array | null {
 		if (!obj || typeof obj !== 'object') return null;
 		const jo = obj as JObject;
-		const nd = jo.nativeData as { bytes?: Uint8Array; view?: ArrayBufferView } | undefined;
+		const nd = jo.nativeData as { bytes?: Uint8Array; view?: ArrayBufferView; ints?: Int32Array; floats?: Float32Array } | undefined;
 		if (nd?.bytes instanceof Uint8Array) return nd.bytes;
+		if (nd?.ints instanceof Int32Array) return new Uint8Array(nd.ints.buffer, nd.ints.byteOffset, nd.ints.byteLength);
+		if (nd?.floats instanceof Float32Array) return new Uint8Array(nd.floats.buffer, nd.floats.byteOffset, nd.floats.byteLength);
 		if (nd?.view) return new Uint8Array(nd.view.buffer, nd.view.byteOffset, nd.view.byteLength);
 		if (jo.array instanceof Int8Array) {
 			return new Uint8Array(jo.array.buffer, jo.array.byteOffset, jo.array.byteLength);
 		}
 		const addr = jo.fields?.get('address:J');
 		if (typeof addr === 'bigint' && addr !== 0n) {
-			const pos = Number(jo.fields.get('position:I') ?? 0) | 0;
-			const cap = Number(jo.fields.get('capacity:I') ?? 0) | 0;
+			const clsName = jo.cls?.name ?? '';
+			const elemShift =
+				clsName.includes('IntBuffer') || clsName.includes('FloatBuffer')
+					? 2
+					: clsName.includes('ShortBuffer') || clsName.includes('CharBuffer')
+						? 1
+						: clsName.includes('LongBuffer') || clsName.includes('DoubleBuffer')
+							? 3
+							: 0;
+			const pos = (Number(jo.fields.get('position:I') ?? 0) | 0) << elemShift;
+			const cap = (Number(jo.fields.get('capacity:I') ?? 0) | 0) << elemShift;
 			const slice = this.findUnsafeSlice(Number(addr) + pos, cap > pos ? cap - pos : undefined);
 			if (slice) return slice;
 		}
@@ -830,6 +841,11 @@ export class JavaVm implements LwjglNativeTarget {
 		if (hb?.array instanceof Int8Array) {
 			const pos = (Number(jo.fields.get('offset:I') ?? 0) | 0) + (Number(jo.fields.get('position:I') ?? 0) | 0);
 			return new Uint8Array(hb.array.buffer, hb.array.byteOffset + pos, Math.max(0, hb.array.byteLength - pos));
+		}
+		const hbi = jo.fields?.get('hb:[I') as JObject | undefined;
+		if (hbi?.array instanceof Int32Array) {
+			const pos = (Number(jo.fields.get('offset:I') ?? 0) | 0) + (Number(jo.fields.get('position:I') ?? 0) | 0);
+			return new Uint8Array(hbi.array.buffer, hbi.array.byteOffset + pos * 4, Math.max(0, hbi.array.byteLength - pos * 4));
 		}
 		return null;
 	}
@@ -1149,6 +1165,85 @@ export class JavaVm implements LwjglNativeTarget {
 		return defaultFieldValue(parseMethodDescriptor(descriptor).returnType);
 	}
 
+	createLambdaNativeData(
+		samName: string,
+		implKind: number,
+		implClass: string,
+		implName: string,
+		implDesc: string,
+		captured: JValue[]
+	): Record<string, unknown> {
+		return {
+			samName,
+			implKind,
+			implClass,
+			implName,
+			implDesc,
+			captured,
+			__lambdaInvoke: (callArgs: JValue[]): JValue => {
+				const fullArgs = [...captured, ...callArgs];
+				switch (implKind) {
+					case MethodHandleKind.InvokeStatic:
+						return this.invokeStatic(implClass, implName, implDesc, fullArgs);
+					case MethodHandleKind.InvokeVirtual:
+					case MethodHandleKind.InvokeInterface:
+						return this.invokeVirtual(implClass, implName, implDesc, fullArgs);
+					case MethodHandleKind.InvokeSpecial:
+						return this.invokeSpecial(implClass, implName, implDesc, fullArgs);
+					case MethodHandleKind.NewInvokeSpecial: {
+						const inst = this.createObject(implClass);
+						this.invokeSpecial(implClass, '<init>', implDesc, [inst, ...fullArgs]);
+						return inst;
+					}
+					default:
+						throw new Error(`Unsupported lambda MethodHandle kind ${implKind}`);
+				}
+			},
+		};
+	}
+
+	getSnapshotInternals(): {
+		nextObjectId: number;
+		nextUnsafeAddr: number;
+		unsafeHeap: Map<number, Uint8Array>;
+		fieldOffsetMap: Map<number, { cls: string; field: string; isStatic?: boolean }>;
+		nextFieldOffset: number;
+		currentThreadObj: JObject | null;
+	} {
+		return {
+			nextObjectId: this.nextObjectId,
+			nextUnsafeAddr: this.nextUnsafeAddr,
+			unsafeHeap: this.unsafeHeap,
+			fieldOffsetMap: this.fieldOffsetMap,
+			nextFieldOffset: this.nextFieldOffset,
+			currentThreadObj: this.currentThreadObj,
+		};
+	}
+
+	restoreSnapshotInternals(state: {
+		nextObjectId: number;
+		nextUnsafeAddr: number;
+		unsafeHeap: Array<[number, Uint8Array]>;
+		fieldOffsetEntries: Array<[number, { cls: string; field: string; isStatic?: boolean }]>;
+		nextFieldOffset: number;
+		currentThreadObj: JObject | null;
+	}): void {
+		this.nextObjectId = state.nextObjectId;
+		this.nextUnsafeAddr = state.nextUnsafeAddr;
+		this.unsafeHeap.clear();
+		for (const [addr, bytes] of state.unsafeHeap) {
+			this.unsafeHeap.set(addr, bytes);
+		}
+		this.fieldOffsetMap.clear();
+		this.fieldOffsetReverse.clear();
+		for (const [off, entry] of state.fieldOffsetEntries) {
+			this.fieldOffsetMap.set(off, entry);
+			this.fieldOffsetReverse.set(`${entry.cls}#${entry.field}#${entry.isStatic ? 'S' : 'I'}`, off);
+		}
+		this.nextFieldOffset = state.nextFieldOffset;
+		this.currentThreadObj = state.currentThreadObj;
+	}
+
 	invokeDynamic(callerCls: RuntimeClass, cpIndex: number, args: JValue[]): JValue {
 		const cf = callerCls.classFile;
 		if (!cf) throw new Error('invokedynamic in class without ClassFile');
@@ -1183,28 +1278,17 @@ export class JavaVm implements LwjglNativeTarget {
 			const captured = args.slice();
 			const samName = nat.name;
 
-			return this.createObject(targetInterfaceName, {
-				samName,
-				__lambdaInvoke: (callArgs: JValue[]): JValue => {
-					const fullArgs = [...captured, ...callArgs];
-					switch (implKind) {
-						case MethodHandleKind.InvokeStatic:
-							return this.invokeStatic(implRef.className, implRef.name, implRef.descriptor, fullArgs);
-						case MethodHandleKind.InvokeVirtual:
-						case MethodHandleKind.InvokeInterface:
-							return this.invokeVirtual(implRef.className, implRef.name, implRef.descriptor, fullArgs);
-						case MethodHandleKind.InvokeSpecial:
-							return this.invokeSpecial(implRef.className, implRef.name, implRef.descriptor, fullArgs);
-						case MethodHandleKind.NewInvokeSpecial: {
-							const inst = this.createObject(implRef.className);
-							this.invokeSpecial(implRef.className, '<init>', implRef.descriptor, [inst, ...fullArgs]);
-							return inst;
-						}
-						default:
-							throw new Error(`Unsupported lambda MethodHandle kind ${implKind}`);
-					}
-				},
-			});
+			return this.createObject(
+				targetInterfaceName,
+				this.createLambdaNativeData(
+					samName,
+					implKind,
+					implRef.className,
+					implRef.name,
+					implRef.descriptor,
+					captured
+				)
+			);
 		}
 
 		// Java 9+ StringConcatFactory (just in case)

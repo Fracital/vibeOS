@@ -1676,7 +1676,9 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			const pending=new Set<HTMLImageElement>();
 			for(const img of element.querySelectorAll('img')){
 				const src=img.getAttribute('src');
-				if(img.dataset.vgtkImagePending==='1'||img.dataset.vgtkForceSize==='pending'||(src&&!img.complete))pending.add(img);
+				// Only gate initial window reveal on vGTK layout images or the titlebar icon;
+				// do not hide the entire window waiting on dozens of uncached content list icons (e.g. vibeBox Manager).
+				if(img.dataset.vgtkImagePending==='1'||img.dataset.vgtkForceSize==='pending'||(img===titleIcon&&src&&!img.complete))pending.add(img);
 			}
 			if(pending.size){
 				element.classList.add('vo-window-loading');

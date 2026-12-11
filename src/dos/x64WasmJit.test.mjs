@@ -451,3 +451,54 @@ test('4. X64WasmJit matches interpreter on ROL/ROR, MOVNTI, BSWAP, MUL, BT/BTS/B
 		assert.equal(jit.cpu.getXmmU64(i, 1), interp.cpu.getXmmU64(i, 1), `XMM${i}.hi mismatch`);
 	}
 });
+
+test('5. X64WasmJit matches interpreter on LOCK CMPXCHG, LOCK XADD, XCHG r/m, PREFETCHW, MOV CR8, MOVSD, DIV, PUSHFQ', () => {
+	const code = [
+		0x0F, 0x0D, 0x0F,                         // prefetchw [rdi]
+		0x0F, 0x18, 0x0F,                         // prefetcht0 [rdi]
+		0xF0, 0x48, 0x0F, 0xB1, 0x1F,             // lock cmpxchg [rdi], rbx (equal: writes rbx=0x5555.. into [rdi], ZF=1)
+		0xF0, 0x48, 0x0F, 0xB1, 0x0F,             // lock cmpxchg [rdi], rcx (not equal: loads [rdi] into rax, ZF=0)
+		0xF0, 0x48, 0x0F, 0xC1, 0x0F,             // lock xadd [rdi], rcx
+		0x48, 0x87, 0x57, 0x08,                   // xchg [rdi+8], rdx
+		0x44, 0x0F, 0x22, 0xC1,                   // mov cr8, rcx (low 4 bits)
+		0x45, 0x0F, 0x20, 0xC0,                   // mov r8, cr8
+		0xF2, 0x0F, 0x10, 0x4F, 0x08,             // movsd xmm1, [rdi+8]
+		0xF2, 0x0F, 0x11, 0x4F, 0x10,             // movsd [rdi+16], xmm1
+		0x48, 0x31, 0xD2,                         // xor rdx, rdx
+		0x48, 0xF7, 0xF3,                         // div rbx (64-bit fast path, rdx==0)
+		0x48, 0x9C,                               // pushfq
+		0x5E,                                     // pop rsi
+		0xF4,                                     // hlt
+	];
+
+	const runCase = (enableJit) => {
+		const phys = new SimplePhysMemory(16 * 1024 * 1024);
+		const cpu = new X64Engine(phys);
+		setupIdentity4LevelPaging(phys, cpu);
+		cpu.jit.enabled = enableJit;
+		cpu.jit.hotThreshold = 1;
+		phys.loadBytes(0x10000n, code);
+		phys.writeU64(0x20000n, 0x1111222233334444n);
+		phys.writeU64(0x20008n, 0xAABBCCDDEEFF0011n);
+		cpu.rip = 0x10000n;
+		cpu.regs[REG_RSP] = 0x30000n;
+		cpu.regs[REG_RDI] = 0x20000n;
+		cpu.regs[REG_RAX] = 0x1111222233334444n;
+		cpu.regs[REG_RBX] = 0x0000000000000017n;
+		cpu.regs[REG_RCX] = 0x0000000000000005n;
+		cpu.regs[REG_RDX] = 0x9988776655443322n;
+		cpu.run(200);
+		return { phys, cpu };
+	};
+
+	const interp = runCase(false);
+	const jit = runCase(true);
+	assertX64Equal(interp.cpu, jit.cpu, 'Win11 hot opcodes JIT vs Interpreter');
+	assert.equal(jit.cpu.cr8, interp.cpu.cr8, 'CR8 mismatch');
+	assert.equal(jit.phys.readU64(0x20000n), interp.phys.readU64(0x20000n), '[rdi] mismatch');
+	assert.equal(jit.phys.readU64(0x20008n), interp.phys.readU64(0x20008n), '[rdi+8] mismatch');
+	assert.equal(jit.phys.readU64(0x20010n), interp.phys.readU64(0x20010n), '[rdi+16] mismatch');
+	assert.equal(jit.cpu.getXmmU64(1, 0), interp.cpu.getXmmU64(1, 0), 'XMM1.lo mismatch');
+	assert.equal(jit.cpu.getXmmU64(1, 1), interp.cpu.getXmmU64(1, 1), 'XMM1.hi mismatch');
+	assert.equal(jit.cpu.jit.getStats().jitInstructions, 14, 'Expected all 14 non-HLT instructions to execute in JIT');
+});

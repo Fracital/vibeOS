@@ -26,11 +26,11 @@ import {
 } from './model';
 
 export function vbIconUrl(filename: string): string {
-	return `/vibebox-icons/${filename}`;
+	return filename.startsWith('/') ? filename : `/vibebox-icons/${filename}`;
 }
 
 export function vbIconHtml(filename: string, size: number): string {
-	return `<img class="vb-icon" src="/vibebox-icons/${filename}" width="${size}" height="${size}" alt="" draggable="false" />`;
+	return `<img class="vb-icon" src="${vbIconUrl(filename)}" width="${size}" height="${size}" alt="" draggable="false" />`;
 }
 
 export function vbIconEl(filename: string, size: number): HTMLImageElement {
@@ -55,6 +55,16 @@ export function vbOsIconFile(osFamily: VmOsFamily): string {
 		case 'win98':
 			return 'os_win98.png';
 		case 'win2k':
+			return 'os_win2k.png';
+		case 'win7':
+			return '/icons/windows-modern/brand/win7-orb.svg';
+		case 'win81':
+			return '/icons/windows-modern/brand/win8-flag.svg';
+		case 'win10':
+			return '/icons/windows-modern/brand/win10-flag.svg';
+		case 'win11':
+			return '/icons/windows-modern/brand/win11-logo.svg';
+		case 'reactos':
 			return 'os_win2k.png';
 		case 'archlinux':
 			return 'os_archlinux.png';

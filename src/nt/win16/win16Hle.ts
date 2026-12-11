@@ -602,6 +602,8 @@ const KERNEL_ORDINALS: Readonly<Record<number, string>> = {
 	51: 'MakeProcInstance',
 	52: 'FreeProcInstance',
 	54: 'GetInstanceData',
+	55: 'Catch',
+	56: 'Throw',
 	57: 'GetProfileInt',
 	58: 'GetProfileString',
 	59: 'WriteProfileString',
@@ -663,6 +665,7 @@ const KERNEL_ORDINALS: Readonly<Record<number, string>> = {
 	192: 'GlobalPageUnlock',
 	199: 'SetHandleCount',
 	207: 'IsDBCSLeadByte',
+	310: 'LocalHandleDelta',
 	348: 'hmemcpy',
 	353: 'lstrcpyn',
 	371: 'lstrcmpi',
@@ -678,6 +681,8 @@ const USER_ORDINALS: Readonly<Record<number, string>> = {
 	13: 'GetTickCount',
 	14: 'GetTimerResolution',
 	15: 'GetCurrentTime',
+	16: 'ClipCursor',
+	17: 'GetCursorPos',
 	18: 'SetCapture',
 	19: 'ReleaseCapture',
 	20: 'SetDoubleClickTime',
@@ -713,6 +718,8 @@ const USER_ORDINALS: Readonly<Record<number, string>> = {
 	51: 'IsZoomed',
 	52: 'AnyPopup',
 	53: 'DestroyWindow',
+	54: 'EnumWindows',
+	55: 'EnumChildWindows',
 	56: 'MoveWindow',
 	57: 'RegisterClass',
 	58: 'GetClassName',
@@ -801,6 +808,9 @@ const USER_ORDINALS: Readonly<Record<number, string>> = {
 	144: 'EnumClipboardFormats',
 	145: 'RegisterClipboardFormat',
 	146: 'GetClipboardFormatName',
+	147: 'SetClipboardViewer',
+	148: 'GetClipboardViewer',
+	149: 'ChangeClipboardChain',
 	150: 'LoadMenu',
 	151: 'CreateMenu',
 	152: 'DestroyMenu',
@@ -819,6 +829,8 @@ const USER_ORDINALS: Readonly<Record<number, string>> = {
 	165: 'SetCaretPos',
 	166: 'HideCaret',
 	167: 'ShowCaret',
+	168: 'SetCaretBlinkTime',
+	169: 'GetCaretBlinkTime',
 	171: 'WinHelp',
 	173: 'LoadCursor',
 	174: 'LoadIcon',
@@ -831,8 +843,25 @@ const USER_ORDINALS: Readonly<Record<number, string>> = {
 	183: 'GetCaretPos',
 	186: 'SwapMouseButton',
 	190: 'GetUpdateRect',
+	192: 'InSendMessage',
 	193: 'IsClipboardFormatAvailable',
 	196: 'TabbedTextOut',
+	200: 'OpenComm',
+	201: 'SetCommState',
+	202: 'GetCommState',
+	203: 'GetCommError',
+	204: 'ReadComm',
+	205: 'WriteComm',
+	206: 'TransmitCommChar',
+	207: 'CloseComm',
+	208: 'SetCommEventMask',
+	209: 'GetCommEventMask',
+	210: 'SetCommBreak',
+	211: 'ClearCommBreak',
+	212: 'UngetCommChar',
+	213: 'BuildCommDCB',
+	214: 'EscapeCommFunction',
+	215: 'FlushComm',
 	224: 'GetWindowTask',
 	228: 'GetTopWindow',
 	232: 'SetWindowPos',
@@ -882,6 +911,7 @@ const GDI_ORDINALS: Readonly<Record<number, string>> = {
 	7: 'SetStretchBltMode',
 	8: 'SetTextCharacterExtra',
 	9: 'SetTextColor',
+	10: 'SetTextJustification',
 	11: 'SetWindowOrg',
 	12: 'SetWindowExt',
 	13: 'SetViewportOrg',
@@ -891,6 +921,7 @@ const GDI_ORDINALS: Readonly<Record<number, string>> = {
 	21: 'ExcludeClipRect',
 	22: 'IntersectClipRect',
 	24: 'Ellipse',
+	25: 'FloodFill',
 	27: 'Rectangle',
 	28: 'RoundRect',
 	29: 'PatBlt',
@@ -907,6 +938,7 @@ const GDI_ORDINALS: Readonly<Record<number, string>> = {
 	45: 'SelectObject',
 	47: 'CombineRgn',
 	48: 'CreateBitmap',
+	49: 'CreateBitmapIndirect',
 	50: 'CreateBrushIndirect',
 	51: 'CreateCompatibleBitmap',
 	52: 'CreateCompatibleDC',
@@ -923,9 +955,12 @@ const GDI_ORDINALS: Readonly<Record<number, string>> = {
 	67: 'DPtoLP',
 	68: 'DeleteDC',
 	69: 'DeleteObject',
+	70: 'EnumFonts',
+	74: 'GetBitmapBits',
 	75: 'GetBkColor',
 	76: 'GetBkMode',
 	77: 'GetClipBox',
+	79: 'GetDCOrg',
 	80: 'GetDeviceCaps',
 	81: 'GetMapMode',
 	82: 'GetObject',
@@ -935,23 +970,33 @@ const GDI_ORDINALS: Readonly<Record<number, string>> = {
 	88: 'GetStretchBltMode',
 	90: 'GetTextColor',
 	91: 'GetTextExtent',
+	92: 'GetTextFace',
 	93: 'GetTextMetrics',
 	99: 'LPtoDP',
+	106: 'SetBitmapBits',
+	123: 'PlayMetaFile',
 	128: 'MulDiv',
+	135: 'ScanLR',
 	148: 'SetBrushOrg',
 	150: 'UnrealizeObject',
 	153: 'CreateIC',
 	154: 'GetNearestColor',
 	155: 'SelectPalette',
 	156: 'CreateDiscardableBitmap',
+	162: 'SetBitmapDimension',
+	163: 'GetBitmapDimension',
 	345: 'GetTextAlign',
 	346: 'SetTextAlign',
+	350: 'GetCharWidth',
 	351: 'ExtTextOut',
 	360: 'CreatePalette',
 	361: 'SelectPalette',
 	362: 'RealizePalette',
 	439: 'StretchDIBits',
 	440: 'SetDIBitsToDevice',
+	441: 'GetDIBits',
+	442: 'CreateDIBitmap',
+	443: 'SetDIBits',
 };
 
 const KEYBOARD_ORDINALS: Readonly<Record<number, string>> = {
@@ -1056,6 +1101,24 @@ export class Win16Hle {
 	private localHeapTop = 0;
 	private localHeapLimit = 0xff00;
 	private readonly localBlocks = new Map<number, Win16LocalBlock>();
+	private readonly freeLocalHandles: number[] = [];
+
+	private allocLocalHandleSlot(dataOff: number, flags: number): number {
+		let h = this.freeLocalHandles.pop();
+		if (h === undefined) {
+			// Place handle table entries at offset % 4 === 2 descending from localHeapLimit,
+			// matching Win16's moveable handle convention where bit 1 distinguishes moveable
+			// handles from 4-byte-aligned fixed pointers and *(WORD*)h holds the data offset.
+			const slotEnd = (this.localHeapLimit - 4) & ~3;
+			if (slotEnd - 4 <= this.localHeapTop) return 0;
+			this.localHeapLimit = slotEnd;
+			h = (slotEnd + 2) & 0xffff;
+		}
+		this.mem.writeU16(this.dgroupSelector, h, dataOff & 0xffff);
+		this.mem.writeU8(this.dgroupSelector, (h + 2) & 0xffff, 0);
+		this.mem.writeU8(this.dgroupSelector, (h + 3) & 0xffff, flags & 0xff);
+		return h;
+	}
 
 	// Global memory blocks
 	private readonly globalBlocks = new Map<number, Win16GlobalBlock>();
@@ -1115,9 +1178,32 @@ export class Win16Hle {
 	private lastDosTimeSec = -1;
 	private dosTimePollCount = 0;
 
-	// DOS file handles
+	// System module pseudo-handles for GetModuleHandle / GetProcAddress
+	private readonly systemModuleHandles = new Map<number, string>([
+		[0x0081, 'KERNEL'],
+		[0x0082, 'USER'],
+		[0x0083, 'GDI'],
+		[0x0084, 'KEYBOARD'],
+		[0x0085, 'SHELL'],
+		[0x0086, 'COMMDLG'],
+		[0x0087, 'SYSTEM'],
+	]);
+
+	// DOS file handles & in-memory virtual filesystem for temp/scratch files
 	private nextDosFd = 5;
+	private tempFileCounter = 1;
+	private readonly virtualFiles = new Map<string, Uint8Array>();
 	private readonly openFiles = new Map<number, { data: Uint8Array; pos: number; name: string }>();
+
+	private normalizeDosPath(raw: string): string {
+		const cleaned = raw.trim().replace(/\//g, '\\').toUpperCase();
+		if (!cleaned) return '';
+		if (/^[A-Z]:\\/.test(cleaned)) return cleaned;
+		if (/^[A-Z]:/.test(cleaned)) return `${cleaned.slice(0, 2)}\\${cleaned.slice(2)}`;
+		if (cleaned.startsWith('\\')) return `C:${cleaned}`;
+		if (cleaned.startsWith('.\\')) return `C:\\WINDOWS\\${cleaned.slice(2)}`;
+		return `C:\\WINDOWS\\${cleaned}`;
+	}
 
 	// Dirty flag for window tree emission
 	treeDirty = false;
@@ -1553,6 +1639,77 @@ export class Win16Hle {
 		return result;
 	}
 
+	callPascalCallback16(
+		proc: NeFarAddress,
+		argWords: number[],
+		maxSteps = 500_000,
+	): number {
+		if (!proc || proc.selector === 0) return 0;
+		if (this.callbackDepth > 24) return 0;
+
+		const savedCs = this.cpu.cs;
+		const savedIp = this.cpu.eip;
+		const savedDs = this.cpu.ds;
+		const savedEs = this.cpu.es;
+		const savedAx = this.cpu.ax;
+		const savedBx = this.cpu.bx;
+		const savedCx = this.cpu.cx;
+		const savedDx = this.cpu.dx;
+		const savedSi = this.cpu.si;
+		const savedDi = this.cpu.di;
+		const savedBp = this.cpu.bp;
+		const savedSp = this.cpu.sp;
+		const savedFlags = this.cpu.eflags;
+		const prevReturned = this.callbackReturned;
+
+		this.callbackDepth++;
+		this.callbackReturned = false;
+
+		for (const w of argWords) {
+			this.cpu.push16(w & 0xffff);
+		}
+		this.cpu.push16(WIN16_THUNK_SEL);
+		this.cpu.push16(WIN16_CALLBACK_RET_OFF);
+
+		this.loadSeg(SREG_CS, proc.selector);
+		this.cpu.eip = proc.offset & 0xffff;
+		this.cpu.ax = this.dgroupSelector & 0xffff;
+		this.loadSeg(SREG_DS, this.dgroupSelector);
+
+		let steps = 0;
+		while (!this.callbackReturned && !this.exited && steps < maxSteps) {
+			try {
+				if (!this.cpu.step()) break;
+			} catch (err) {
+				this.callbacks.onDebugLog?.(
+					`Win16 callback exception at ${this.cpu.cs.toString(16)}:${this.cpu.eip.toString(16)}: ${String(err)}`,
+				);
+				break;
+			}
+			steps++;
+		}
+
+		const result = this.cpu.ax & 0xffff;
+
+		this.callbackDepth--;
+		this.callbackReturned = prevReturned;
+		this.loadSeg(SREG_CS, savedCs);
+		this.cpu.eip = savedIp;
+		this.loadSeg(SREG_DS, savedDs);
+		this.loadSeg(SREG_ES, savedEs);
+		this.cpu.ax = savedAx;
+		this.cpu.bx = savedBx;
+		this.cpu.cx = savedCx;
+		this.cpu.dx = savedDx;
+		this.cpu.si = savedSi;
+		this.cpu.di = savedDi;
+		this.cpu.bp = savedBp;
+		this.cpu.sp = savedSp;
+		this.cpu.eflags = savedFlags;
+
+		return result;
+	}
+
 	// -----------------------------------------------------------------------
 	// Software Interrupt Trap (INT 21h / Dos3Call / INT 1Ah)
 	// -----------------------------------------------------------------------
@@ -1607,13 +1764,108 @@ export class Win16Hle {
 				break;
 			case 0x25: // Set interrupt vector (ignore)
 				break;
-			case 0x3d: // Open file -> not found
-				this.cpu.ax = 2;
-				this.cpu.setFlag(FLAG_CF, true);
+			case 0x3c: { // Create file (DS:DX = path, CX = attr)
+				const raw = this.mem.readCString(this.cpu.ds, this.cpu.dx);
+				const norm = this.normalizeDosPath(raw);
+				const data = new Uint8Array(0);
+				this.virtualFiles.set(norm, data);
+				const fd = this.nextDosFd++;
+				this.openFiles.set(fd, { data, pos: 0, name: norm });
+				this.cpu.ax = fd & 0xffff;
 				break;
-			case 0x3e: // Close file
+			}
+			case 0x3d: { // Open file (DS:DX = path, AL = mode)
+				const raw = this.mem.readCString(this.cpu.ds, this.cpu.dx);
+				const norm = this.normalizeDosPath(raw);
+				const existing = this.virtualFiles.get(norm);
+				if (existing) {
+					const fd = this.nextDosFd++;
+					this.openFiles.set(fd, { data: new Uint8Array(existing), pos: 0, name: norm });
+					this.cpu.ax = fd & 0xffff;
+				} else {
+					this.cpu.ax = 2;
+					this.cpu.setFlag(FLAG_CF, true);
+				}
+				break;
+			}
+			case 0x3e: { // Close file (BX = fd)
+				const fd = this.cpu.bx & 0xffff;
+				const f = this.openFiles.get(fd);
+				if (f) {
+					this.virtualFiles.set(f.name, f.data);
+					this.openFiles.delete(fd);
+				}
 				this.cpu.ax = 0;
 				break;
+			}
+			case 0x3f: { // Read file (BX = fd, CX = count, DS:DX = buf)
+				const fd = this.cpu.bx & 0xffff;
+				const count = this.cpu.cx & 0xffff;
+				const f = this.openFiles.get(fd);
+				if (!f) {
+					this.cpu.ax = 6;
+					this.cpu.setFlag(FLAG_CF, true);
+					break;
+				}
+				const avail = Math.min(count, Math.max(0, f.data.byteLength - f.pos));
+				if (avail > 0) {
+					this.mem.writeBytes(this.cpu.ds, this.cpu.dx, f.data.subarray(f.pos, f.pos + avail));
+					f.pos += avail;
+				}
+				this.cpu.ax = avail & 0xffff;
+				break;
+			}
+			case 0x40: { // Write file (BX = fd, CX = count, DS:DX = buf)
+				const fd = this.cpu.bx & 0xffff;
+				const count = this.cpu.cx & 0xffff;
+				if (fd === 1 || fd === 2) {
+					this.cpu.ax = count;
+					break;
+				}
+				const f = this.openFiles.get(fd);
+				if (!f) {
+					this.cpu.ax = 6;
+					this.cpu.setFlag(FLAG_CF, true);
+					break;
+				}
+				if (count === 0) {
+					f.data = f.data.slice(0, f.pos);
+				} else {
+					const chunk = this.mem.readBytes(this.cpu.ds, this.cpu.dx, count);
+					const next = new Uint8Array(Math.max(f.data.byteLength, f.pos + count));
+					next.set(f.data);
+					next.set(chunk, f.pos);
+					f.data = next;
+					f.pos += count;
+				}
+				this.virtualFiles.set(f.name, f.data);
+				this.cpu.ax = count & 0xffff;
+				break;
+			}
+			case 0x41: { // Delete file (DS:DX = path)
+				const raw = this.mem.readCString(this.cpu.ds, this.cpu.dx);
+				const norm = this.normalizeDosPath(raw);
+				this.virtualFiles.delete(norm);
+				this.cpu.ax = 0;
+				break;
+			}
+			case 0x42: { // Lseek (BX = fd, AL = origin, CX:DX = signed 32-bit offset)
+				const fd = this.cpu.bx & 0xffff;
+				const origin = this.cpu.ax & 0xff;
+				const off = (((this.cpu.cx & 0xffff) << 16) | (this.cpu.dx & 0xffff)) | 0;
+				const f = this.openFiles.get(fd);
+				if (!f) {
+					this.cpu.ax = 6;
+					this.cpu.setFlag(FLAG_CF, true);
+					break;
+				}
+				if (origin === 0) f.pos = Math.max(0, off);
+				else if (origin === 1) f.pos = Math.max(0, f.pos + off);
+				else if (origin === 2) f.pos = Math.max(0, f.data.byteLength + off);
+				this.cpu.ax = f.pos & 0xffff;
+				this.cpu.dx = (f.pos >>> 16) & 0xffff;
+				break;
+			}
 			case 0x44: // IOCTL
 				this.cpu.dx = 0x0080;
 				break;
@@ -1731,7 +1983,7 @@ export class Win16Hle {
 	): { argBytes: number; retVal: number; is32?: boolean; customReturn?: boolean; suspended?: boolean } {
 		switch (mod) {
 			case 'KERNEL':
-				return this.dispatchKernel(name, ss, argBase);
+				return this.dispatchKernel(name, ss, argBase, retCs, retIp, sp);
 			case 'USER':
 				return this.dispatchUser(name, ss, argBase, retCs, retIp, sp);
 			case 'GDI':
@@ -1751,6 +2003,17 @@ export class Win16Hle {
 				return { argBytes: 0, retVal: 0 };
 			case 'SOUND':
 				return { argBytes: 0, retVal: 0 };
+			case 'OLECLI': {
+				if (name === '#41' || name === 'OleRegisterClientDoc') {
+					const lpLhDoc = this.pPtr(ss, argBase, 16, 12);
+					if (lpLhDoc.selector) this.mem.writeU32(lpLhDoc.selector, lpLhDoc.offset, 1);
+					return { argBytes: 16, retVal: 0 };
+				}
+				if (name === '#42' || name === 'OleRevokeClientDoc') {
+					return { argBytes: 4, retVal: 0 };
+				}
+				return { argBytes: 0, retVal: 0 };
+			}
 			default:
 				this.recordUnresolved(`${mod}!${name}`);
 				return { argBytes: 0, retVal: 0 };
@@ -1772,7 +2035,10 @@ export class Win16Hle {
 		name: string,
 		ss: number,
 		argBase: number,
-	): { argBytes: number; retVal: number; is32?: boolean; customReturn?: boolean } {
+		retCs: number,
+		retIp: number,
+		sp: number,
+	): { argBytes: number; retVal: number; is32?: boolean; customReturn?: boolean; suspended?: boolean } {
 		switch (name) {
 			case 'InitTask': {
 				// Returns: AX=1, CX=stackLimit, DX=nCmdShow(1), ES:BX=lpCmdLine, SI=hPrevInst(0), DI=hInstance
@@ -1827,16 +2093,22 @@ export class Win16Hle {
 				const flags = this.pU16(ss, argBase, 4, 0);
 				const bytes = Math.max(2, this.pU16(ss, argBase, 4, 2));
 				const aligned = (bytes + 3) & ~3;
-				if (this.localHeapTop + aligned > this.localHeapLimit) {
+				const isMoveable = (flags & 0x0002) !== 0;
+				if (this.localHeapTop + aligned + (isMoveable ? 8 : 0) > this.localHeapLimit) {
 					return { argBytes: 4, retVal: 0 };
 				}
-				const off = this.localHeapTop;
-				this.localHeapTop += aligned;
+				const dataOff = (this.localHeapTop + 3) & ~3;
+				this.localHeapTop = dataOff + aligned;
 				if ((flags & 0x0040) !== 0) {
-					for (let i = 0; i < aligned; i++) this.mem.writeU8(this.dgroupSelector, off + i, 0);
+					for (let i = 0; i < aligned; i++) this.mem.writeU8(this.dgroupSelector, dataOff + i, 0);
 				}
-				this.localBlocks.set(off, { offset: off, size: bytes, flags, lockCount: 0 });
-				return { argBytes: 4, retVal: off };
+				let handle = dataOff;
+				if (isMoveable) {
+					handle = this.allocLocalHandleSlot(dataOff, flags);
+					if (!handle) return { argBytes: 4, retVal: 0 };
+				}
+				this.localBlocks.set(handle, { offset: dataOff, size: bytes, flags, lockCount: 0 });
+				return { argBytes: 4, retVal: handle };
 			}
 			case 'LocalReAlloc': {
 				const hMem = this.pU16(ss, argBase, 6, 0);
@@ -1844,20 +2116,40 @@ export class Win16Hle {
 				const flags = this.pU16(ss, argBase, 6, 4);
 				const old = this.localBlocks.get(hMem);
 				if (!old) return { argBytes: 6, retVal: 0 };
+				const isMoveable = (old.flags & 0x0002) !== 0 || (hMem & 2) !== 0;
 				if (newBytes <= old.size) {
 					old.size = newBytes;
 					return { argBytes: 6, retVal: hMem };
 				}
 				const aligned = (newBytes + 3) & ~3;
+				const oldAligned = (old.size + 3) & ~3;
+				// Fast path: grow in place if at top of local heap.
+				if (old.offset + oldAligned === this.localHeapTop && old.offset + aligned <= this.localHeapLimit) {
+					if ((flags & 0x0040) !== 0) {
+						for (let i = old.size; i < aligned; i++) {
+							this.mem.writeU8(this.dgroupSelector, old.offset + i, 0);
+						}
+					}
+					this.localHeapTop = old.offset + aligned;
+					old.size = newBytes;
+					return { argBytes: 6, retVal: hMem };
+				}
 				if (this.localHeapTop + aligned > this.localHeapLimit) {
 					return { argBytes: 6, retVal: 0 };
 				}
-				const newOff = this.localHeapTop;
-				this.localHeapTop += aligned;
+				const newOff = (this.localHeapTop + 3) & ~3;
+				this.localHeapTop = newOff + aligned;
 				const oldData = this.mem.readBytes(this.dgroupSelector, old.offset, old.size);
 				this.mem.writeBytes(this.dgroupSelector, newOff, oldData);
 				if ((flags & 0x0040) !== 0) {
 					for (let i = old.size; i < aligned; i++) this.mem.writeU8(this.dgroupSelector, newOff + i, 0);
+				}
+				if (isMoveable) {
+					// Preserve handle and update indirect pointer *(WORD*)hMem = newOff.
+					old.offset = newOff;
+					old.size = newBytes;
+					this.mem.writeU16(this.dgroupSelector, hMem, newOff & 0xffff);
+					return { argBytes: 6, retVal: hMem };
 				}
 				this.localBlocks.delete(hMem);
 				this.localBlocks.set(newOff, { offset: newOff, size: newBytes, flags, lockCount: old.lockCount });
@@ -1865,19 +2157,41 @@ export class Win16Hle {
 			}
 			case 'LocalFree': {
 				const hMem = this.pU16(ss, argBase, 2, 0);
-				this.localBlocks.delete(hMem);
+				const blk = this.localBlocks.get(hMem);
+				if (blk) {
+					const aligned = (blk.size + 3) & ~3;
+					if (blk.offset + aligned === this.localHeapTop) {
+						this.localHeapTop = blk.offset;
+					}
+					if ((blk.flags & 0x0002) !== 0 || (hMem & 2) !== 0) {
+						this.mem.writeU16(this.dgroupSelector, hMem, 0);
+						this.freeLocalHandles.push(hMem);
+					}
+					this.localBlocks.delete(hMem);
+				}
 				return { argBytes: 2, retVal: 0 };
 			}
 			case 'LocalLock': {
 				const hMem = this.pU16(ss, argBase, 2, 0);
 				const blk = this.localBlocks.get(hMem);
-				if (blk) blk.lockCount++;
+				if (blk) {
+					blk.lockCount++;
+					if ((blk.flags & 0x0002) !== 0 || (hMem & 2) !== 0) {
+						this.mem.writeU8(this.dgroupSelector, (hMem + 2) & 0xffff, blk.lockCount & 0xff);
+					}
+					return { argBytes: 2, retVal: blk.offset };
+				}
 				return { argBytes: 2, retVal: hMem };
 			}
 			case 'LocalUnlock': {
 				const hMem = this.pU16(ss, argBase, 2, 0);
 				const blk = this.localBlocks.get(hMem);
-				if (blk && blk.lockCount > 0) blk.lockCount--;
+				if (blk && blk.lockCount > 0) {
+					blk.lockCount--;
+					if ((blk.flags & 0x0002) !== 0 || (hMem & 2) !== 0) {
+						this.mem.writeU8(this.dgroupSelector, (hMem + 2) & 0xffff, blk.lockCount & 0xff);
+					}
+				}
 				return { argBytes: 2, retVal: 0 };
 			}
 			case 'LocalSize': {
@@ -1974,8 +2288,16 @@ export class Win16Hle {
 				return { argBytes: 2, retVal: 0 };
 			case 'GlobalCompact':
 				return { argBytes: 4, retVal: 0x0010_0000, is32: true };
-			case 'GetModuleHandle':
+			case 'GetModuleHandle': {
+				const lpName = this.pPtr(ss, argBase, 4, 0);
+				if (lpName.selector) {
+					const mod = this.mem.readCString(lpName.selector, lpName.offset).toUpperCase().replace(/\.(EXE|DLL)$/, '');
+					for (const [h, m] of this.systemModuleHandles) {
+						if (m === mod) return { argBytes: 4, retVal: h };
+					}
+				}
 				return { argBytes: 4, retVal: this.hModule };
+			}
 			case 'GetModuleUsage':
 				return { argBytes: 2, retVal: 1 };
 			case 'GetModuleFileName': {
@@ -1985,7 +2307,17 @@ export class Win16Hle {
 				return { argBytes: 8, retVal: written };
 			}
 			case 'GetProcAddress': {
+				const hMod = this.pU16(ss, argBase, 6, 0);
 				const lpProc = this.pPtr(ss, argBase, 6, 2);
+				const sysMod = this.systemModuleHandles.get(hMod);
+				if (sysMod) {
+					const target =
+						lpProc.selector === 0
+							? ({ kind: 'ordinal', ordinal: lpProc.offset } as const)
+							: ({ kind: 'name', procName: this.mem.readCString(lpProc.selector, lpProc.offset) } as const);
+					const addr = this.resolveImportAddress(sysMod, target);
+					return { argBytes: 6, retVal: ((addr.selector << 16) | addr.offset) >>> 0, is32: true };
+				}
 				if (lpProc.selector === 0) {
 					const entry = this.image.entries.find((e) => e.ordinal === lpProc.offset);
 					if (entry) {
@@ -2006,6 +2338,10 @@ export class Win16Hle {
 					}
 				}
 				return { argBytes: 6, retVal: 0, is32: true };
+			}
+			case 'LocalHandleDelta': {
+				const delta = this.pU16(ss, argBase, 2, 0);
+				return { argBytes: 2, retVal: delta || 32 };
 			}
 			case 'MakeProcInstance': {
 				const lpProc = this.pPtr(ss, argBase, 6, 0);
@@ -2149,20 +2485,92 @@ export class Win16Hle {
 				const hRsrc = this.pU16(ss, argBase, 4, 2);
 				return { argBytes: 4, retVal: this.resHandles.get(hRsrc)?.data.byteLength ?? 0, is32: true };
 			}
-			case 'OpenFile':
+			case 'OpenFile': {
+				const lpFileName = this.pPtr(ss, argBase, 10, 0);
+				const lpReOpen = this.pPtr(ss, argBase, 10, 4);
+				const wStyle = this.pU16(ss, argBase, 10, 8);
+				const OF_PARSE = 0x0100;
+				const OF_DELETE = 0x0200;
+				const OF_CREATE = 0x1000;
+				const OF_EXIST = 0x4000;
+				const OF_REOPEN = 0x8000;
+
+				let rawPath = '';
+				if ((wStyle & OF_REOPEN) !== 0 && lpReOpen.selector) {
+					rawPath = this.mem.readCString(lpReOpen.selector, (lpReOpen.offset + 8) & 0xffff);
+				} else if (lpFileName.selector) {
+					rawPath = this.mem.readCString(lpFileName.selector, lpFileName.offset);
+				}
+				const norm = this.normalizeDosPath(rawPath);
+				const writeOfStruct = (errCode: number) => {
+					if (!lpReOpen.selector) return;
+					this.mem.writeU8(lpReOpen.selector, lpReOpen.offset + 0, 136);
+					this.mem.writeU8(lpReOpen.selector, lpReOpen.offset + 1, 1);
+					this.mem.writeU16(lpReOpen.selector, lpReOpen.offset + 2, errCode & 0xffff);
+					this.mem.writeU16(lpReOpen.selector, lpReOpen.offset + 4, 0);
+					this.mem.writeU16(lpReOpen.selector, lpReOpen.offset + 6, 0);
+					this.mem.writeCString(lpReOpen.selector, (lpReOpen.offset + 8) & 0xffff, norm, 128);
+				};
+
+				if ((wStyle & OF_PARSE) !== 0) {
+					writeOfStruct(0);
+					return { argBytes: 10, retVal: 0 };
+				}
+				if ((wStyle & OF_DELETE) !== 0) {
+					const existed = this.virtualFiles.delete(norm);
+					writeOfStruct(existed ? 0 : 2);
+					return { argBytes: 10, retVal: existed ? 0 : 0xffff };
+				}
+				if ((wStyle & OF_EXIST) !== 0) {
+					const exists = this.virtualFiles.has(norm);
+					writeOfStruct(exists ? 0 : 2);
+					return { argBytes: 10, retVal: exists ? 1 : 0xffff };
+				}
+				if ((wStyle & OF_CREATE) !== 0) {
+					const data = new Uint8Array(0);
+					this.virtualFiles.set(norm, data);
+					const fd = this.nextDosFd++;
+					this.openFiles.set(fd, { data, pos: 0, name: norm });
+					writeOfStruct(0);
+					return { argBytes: 10, retVal: fd };
+				}
+				const existing = this.virtualFiles.get(norm);
+				if (existing) {
+					const fd = this.nextDosFd++;
+					this.openFiles.set(fd, { data: new Uint8Array(existing), pos: 0, name: norm });
+					writeOfStruct(0);
+					return { argBytes: 10, retVal: fd };
+				}
+				writeOfStruct(2);
 				return { argBytes: 10, retVal: 0xffff };
-			case '_lopen':
-				return { argBytes: 6, retVal: 0xffff };
+			}
+			case '_lopen': {
+				const lpPath = this.pPtr(ss, argBase, 6, 0);
+				const raw = lpPath.selector ? this.mem.readCString(lpPath.selector, lpPath.offset) : '';
+				const norm = this.normalizeDosPath(raw);
+				const existing = this.virtualFiles.get(norm);
+				if (!existing) return { argBytes: 6, retVal: 0xffff };
+				const fd = this.nextDosFd++;
+				this.openFiles.set(fd, { data: new Uint8Array(existing), pos: 0, name: norm });
+				return { argBytes: 6, retVal: fd };
+			}
 			case '_lcreat': {
 				const lpPath = this.pPtr(ss, argBase, 6, 0);
-				const name = this.mem.readCString(lpPath.selector, lpPath.offset);
+				const raw = lpPath.selector ? this.mem.readCString(lpPath.selector, lpPath.offset) : '';
+				const norm = this.normalizeDosPath(raw);
+				const data = new Uint8Array(0);
+				this.virtualFiles.set(norm, data);
 				const fd = this.nextDosFd++;
-				this.openFiles.set(fd, { data: new Uint8Array(0), pos: 0, name });
+				this.openFiles.set(fd, { data, pos: 0, name: norm });
 				return { argBytes: 6, retVal: fd };
 			}
 			case '_lclose': {
 				const fd = this.pU16(ss, argBase, 2, 0);
-				this.openFiles.delete(fd);
+				const f = this.openFiles.get(fd);
+				if (f) {
+					this.virtualFiles.set(f.name, f.data);
+					this.openFiles.delete(fd);
+				}
 				return { argBytes: 2, retVal: 0 };
 			}
 			case '_lread': {
@@ -2190,6 +2598,7 @@ export class Win16Hle {
 				next.set(chunk, f.pos);
 				f.data = next;
 				f.pos += count;
+				this.virtualFiles.set(f.name, f.data);
 				return { argBytes: 8, retVal: count };
 			}
 			case '_llseek': {
@@ -2270,10 +2679,62 @@ export class Win16Hle {
 				return { argBytes: 2, retVal: 'C'.charCodeAt(0) };
 			case 'GetTempFileName': {
 				const lpPrefix = this.pPtr(ss, argBase, 12, 2);
+				const uUnique = this.pU16(ss, argBase, 12, 6);
 				const lpOut = this.pPtr(ss, argBase, 12, 8);
-				const prefix = this.mem.readCString(lpPrefix.selector, lpPrefix.offset).slice(0, 3) || 'TMP';
-				this.mem.writeCString(lpOut.selector, lpOut.offset, `C:\\WINDOWS\\TEMP\\~${prefix}0001.TMP`, 128);
-				return { argBytes: 12, retVal: 1 };
+				const prefix = (lpPrefix.selector ? this.mem.readCString(lpPrefix.selector, lpPrefix.offset) : '').slice(0, 3) || 'TMP';
+				const unique = uUnique !== 0 ? uUnique : this.tempFileCounter++;
+				const hex = unique.toString(16).toUpperCase().padStart(4, '0');
+				const path = `C:\\WINDOWS\\TEMP\\~${prefix.toUpperCase()}${hex}.TMP`;
+				if (uUnique === 0) {
+					this.virtualFiles.set(path, new Uint8Array(0));
+				}
+				if (lpOut.selector) {
+					this.mem.writeCString(lpOut.selector, lpOut.offset, path, 128);
+				}
+				return { argBytes: 12, retVal: unique & 0xffff };
+			}
+			case 'Catch': {
+				const lpBuf = this.pPtr(ss, argBase, 4, 0);
+				if (lpBuf.selector) {
+					const spAfter = (sp + 4 + 4) & 0xffff;
+					this.mem.writeU16(lpBuf.selector, lpBuf.offset + 0, retIp & 0xffff);
+					this.mem.writeU16(lpBuf.selector, lpBuf.offset + 2, retCs & 0xffff);
+					this.mem.writeU16(lpBuf.selector, lpBuf.offset + 4, spAfter);
+					this.mem.writeU16(lpBuf.selector, lpBuf.offset + 6, this.cpu.bp & 0xffff);
+					this.mem.writeU16(lpBuf.selector, lpBuf.offset + 8, this.cpu.si & 0xffff);
+					this.mem.writeU16(lpBuf.selector, lpBuf.offset + 10, this.cpu.di & 0xffff);
+					this.mem.writeU16(lpBuf.selector, lpBuf.offset + 12, this.cpu.ds & 0xffff);
+					this.mem.writeU16(lpBuf.selector, lpBuf.offset + 14, this.cpu.es & 0xffff);
+					this.mem.writeU16(lpBuf.selector, lpBuf.offset + 16, this.cpu.ss & 0xffff);
+				}
+				return { argBytes: 4, retVal: 0 };
+			}
+			case 'Throw': {
+				const lpBuf = this.pPtr(ss, argBase, 6, 0);
+				const nThrowBack = this.pU16(ss, argBase, 6, 4);
+				if (lpBuf.selector) {
+					const savedIp = this.mem.readU16(lpBuf.selector, lpBuf.offset + 0);
+					const savedCs = this.mem.readU16(lpBuf.selector, lpBuf.offset + 2);
+					const savedSp = this.mem.readU16(lpBuf.selector, lpBuf.offset + 4);
+					const savedBp = this.mem.readU16(lpBuf.selector, lpBuf.offset + 6);
+					const savedSi = this.mem.readU16(lpBuf.selector, lpBuf.offset + 8);
+					const savedDi = this.mem.readU16(lpBuf.selector, lpBuf.offset + 10);
+					const savedDs = this.mem.readU16(lpBuf.selector, lpBuf.offset + 12);
+					const savedEs = this.mem.readU16(lpBuf.selector, lpBuf.offset + 14);
+					const savedSs = this.mem.readU16(lpBuf.selector, lpBuf.offset + 16);
+					this.loadSeg(SREG_CS, savedCs);
+					this.cpu.eip = savedIp;
+					this.loadSeg(SREG_SS, savedSs);
+					this.cpu.sp = savedSp;
+					this.cpu.bp = savedBp;
+					this.cpu.si = savedSi;
+					this.cpu.di = savedDi;
+					this.loadSeg(SREG_DS, savedDs);
+					this.loadSeg(SREG_ES, savedEs);
+					this.cpu.ax = nThrowBack & 0xffff;
+					return { argBytes: 6, retVal: nThrowBack & 0xffff, suspended: true };
+				}
+				return { argBytes: 6, retVal: nThrowBack & 0xffff };
 			}
 			case 'GetCodeHandle':
 				return { argBytes: 4, retVal: this.segmentSelectors.get(1) ?? this.cpu.cs };
@@ -2536,6 +2997,9 @@ export class Win16Hle {
 						0,
 						((win.clientHeight & 0xffff) << 16) | (win.clientWidth & 0xffff),
 					);
+					if (win.parentHwnd === 0 && nCmdShow !== 4 && nCmdShow !== 8) {
+						this.sendMessageInternal(hwnd, WM16_ACTIVATE, 1, 0);
+					}
 				} else {
 					win.style &= ~WS_VISIBLE;
 				}
@@ -3908,6 +4372,46 @@ export class Win16Hle {
 				this.mem.writeU16(lpRect.selector, lpRect.offset + 6, (bottom + border) & 0xffff);
 				return { argBytes: 14, retVal: 1 };
 			}
+			case 'ClipCursor':
+				return { argBytes: 4, retVal: 0 };
+			case 'EnumWindows':
+				return { argBytes: 8, retVal: 1 };
+			case 'EnumChildWindows':
+				return { argBytes: 10, retVal: 1 };
+			case 'SetClipboardViewer':
+				return { argBytes: 2, retVal: 0 };
+			case 'GetClipboardViewer':
+				return { argBytes: 0, retVal: 0 };
+			case 'ChangeClipboardChain':
+				return { argBytes: 4, retVal: 1 };
+			case 'SetCaretBlinkTime':
+				return { argBytes: 2, retVal: 0 };
+			case 'GetCaretBlinkTime':
+				return { argBytes: 0, retVal: 500 };
+			case 'InSendMessage':
+				return { argBytes: 0, retVal: 0 };
+			case 'OpenComm':
+				return { argBytes: 8, retVal: 0xffff };
+			case 'SetCommState':
+				return { argBytes: 4, retVal: 0 };
+			case 'GetCommState':
+			case 'GetCommError':
+				return { argBytes: 6, retVal: 0 };
+			case 'ReadComm':
+			case 'WriteComm':
+			case 'BuildCommDCB':
+				return { argBytes: 8, retVal: 0 };
+			case 'TransmitCommChar':
+			case 'SetCommEventMask':
+			case 'GetCommEventMask':
+			case 'UngetCommChar':
+			case 'EscapeCommFunction':
+			case 'FlushComm':
+				return { argBytes: 4, retVal: 0 };
+			case 'CloseComm':
+			case 'SetCommBreak':
+			case 'ClearCommBreak':
+				return { argBytes: 2, retVal: 0 };
 			default:
 				this.recordUnresolved(`USER!${name}`);
 				return { argBytes: 0, retVal: 0 };
@@ -4447,6 +4951,148 @@ export class Win16Hle {
 				return { argBytes: 28, retVal: 0 };
 			case 'SetDIBitsToDevice':
 				return { argBytes: 24, retVal: 0 };
+			case 'GetDIBits':
+				return { argBytes: 20, retVal: 0 };
+			case 'CreateDIBitmap': {
+				// PASCAL: HDC(2), LPBITMAPINFOHEADER(4), DWORD(4), LPCVOID(4), LPBITMAPINFO(4), UINT(2) = 20 bytes
+				const lpHdr = this.pPtr(ss, argBase, 20, 2);
+				let w = 16;
+				let h = 16;
+				if (lpHdr.selector) {
+					const biSize = this.mem.readU32(lpHdr.selector, lpHdr.offset);
+					if (biSize >= 40) {
+						w = Math.max(1, Math.min(2048, this.mem.readU32(lpHdr.selector, lpHdr.offset + 4) | 0));
+						h = Math.max(1, Math.min(2048, Math.abs(this.mem.readU32(lpHdr.selector, lpHdr.offset + 8) | 0)));
+					} else {
+						w = Math.max(1, this.mem.readU16(lpHdr.selector, lpHdr.offset + 4));
+						h = Math.max(1, this.mem.readU16(lpHdr.selector, lpHdr.offset + 6));
+					}
+				}
+				const h32 = this.gdi.createBitmap(w, h, 1, 24);
+				return { argBytes: 20, retVal: this.toGdi16(h32) };
+			}
+			case 'SetDIBits':
+				return { argBytes: 20, retVal: 0 };
+			case 'SetTextJustification':
+				return { argBytes: 6, retVal: 1 };
+			case 'FloodFill':
+				return { argBytes: 10, retVal: 1 };
+			case 'ScanLR':
+				return { argBytes: 12, retVal: 0 };
+			case 'PlayMetaFile':
+				return { argBytes: 4, retVal: 1 };
+			case 'GetDCOrg':
+				return { argBytes: 2, retVal: 0, is32: true };
+			case 'SetBitmapDimension':
+				return { argBytes: 6, retVal: 0, is32: true };
+			case 'GetBitmapDimension':
+				return { argBytes: 2, retVal: 0, is32: true };
+			case 'GetBitmapBits':
+				return { argBytes: 10, retVal: 0, is32: true };
+			case 'SetBitmapBits': {
+				const cb = this.pU32(ss, argBase, 10, 2);
+				return { argBytes: 10, retVal: cb >>> 0, is32: true };
+			}
+			case 'CreateBitmapIndirect': {
+				const lpBm = this.pPtr(ss, argBase, 4, 0);
+				if (!lpBm.selector) return { argBytes: 4, retVal: 0 };
+				const w = Math.max(1, this.mem.readI16(lpBm.selector, lpBm.offset + 2));
+				const h = Math.max(1, this.mem.readI16(lpBm.selector, lpBm.offset + 4));
+				const planes = this.mem.readU8(lpBm.selector, lpBm.offset + 8) || 1;
+				const bpp = this.mem.readU8(lpBm.selector, lpBm.offset + 9) || 1;
+				const h32 = this.gdi.createBitmap(w, h, planes, bpp);
+				return { argBytes: 4, retVal: this.toGdi16(h32) };
+			}
+			case 'GetTextFace': {
+				const nCount = this.pI16(ss, argBase, 8, 2);
+				const lpFace = this.pPtr(ss, argBase, 8, 4);
+				const face = 'System';
+				if (lpFace.selector && nCount > 0) {
+					this.mem.writeCString(lpFace.selector, lpFace.offset, face, nCount);
+					return { argBytes: 8, retVal: Math.min(face.length, nCount - 1) };
+				}
+				return { argBytes: 8, retVal: face.length };
+			}
+			case 'GetCharWidth': {
+				const first = this.pU16(ss, argBase, 10, 2);
+				const last = this.pU16(ss, argBase, 10, 4);
+				const lpBuf = this.pPtr(ss, argBase, 10, 6);
+				if (lpBuf.selector && last >= first) {
+					for (let ch = first, i = 0; ch <= last; ch++, i++) {
+						this.mem.writeU16(lpBuf.selector, (lpBuf.offset + i * 2) & 0xffff, 8);
+					}
+				}
+				return { argBytes: 10, retVal: 1 };
+			}
+			case 'EnumFonts': {
+				const lpFaceName = this.pPtr(ss, argBase, 14, 2);
+				const lpFontFunc = this.pPtr(ss, argBase, 14, 6);
+				const lParam = this.pU32(ss, argBase, 14, 10);
+				if (!lpFontFunc.selector) return { argBytes: 14, retVal: 0 };
+				const filterFace = lpFaceName.selector
+					? this.mem.readCString(lpFaceName.selector, lpFaceName.offset).toLowerCase()
+					: '';
+				const fonts = [
+					{ face: 'System', height: 16, width: 8, pitch: 0x22, type: 1 },
+					{ face: 'Helv', height: 14, width: 7, pitch: 0x22, type: 1 },
+					{ face: 'Tms Rmn', height: 14, width: 7, pitch: 0x12, type: 1 },
+					{ face: 'Courier', height: 14, width: 8, pitch: 0x31, type: 1 },
+					{ face: 'Modern', height: 16, width: 8, pitch: 0x32, type: 0 },
+					{ face: 'Roman', height: 16, width: 8, pitch: 0x12, type: 0 },
+					{ face: 'Script', height: 16, width: 8, pitch: 0x42, type: 0 },
+				];
+				const scratchBlk = this.mem.allocBlock(128, false);
+				const scratchSel = scratchBlk.selector;
+				if (!scratchSel) return { argBytes: 14, retVal: 0 };
+				const lfOff = 0;
+				const tmOff = 64;
+				let lastRet = 1;
+				for (const f of fonts) {
+					if (filterFace && f.face.toLowerCase() !== filterFace) continue;
+					// Write 16-bit LOGFONT (50 bytes)
+					for (let i = 0; i < 50; i++) this.mem.writeU8(scratchSel, lfOff + i, 0);
+					this.mem.writeU16(scratchSel, lfOff + 0, f.height & 0xffff);
+					this.mem.writeU16(scratchSel, lfOff + 2, f.width & 0xffff);
+					this.mem.writeU16(scratchSel, lfOff + 8, 400); // FW_NORMAL
+					this.mem.writeU8(scratchSel, lfOff + 17, f.pitch);
+					this.mem.writeCString(scratchSel, lfOff + 18, f.face, 32);
+
+					// Write 16-bit TEXTMETRIC (31 bytes)
+					this.mem.writeU16(scratchSel, tmOff + 0, f.height);
+					this.mem.writeU16(scratchSel, tmOff + 2, f.height - 3);
+					this.mem.writeU16(scratchSel, tmOff + 4, 3);
+					this.mem.writeU16(scratchSel, tmOff + 6, 2);
+					this.mem.writeU16(scratchSel, tmOff + 8, 0);
+					this.mem.writeU16(scratchSel, tmOff + 10, f.width);
+					this.mem.writeU16(scratchSel, tmOff + 12, f.width + 4);
+					this.mem.writeU16(scratchSel, tmOff + 14, 400);
+					this.mem.writeU8(scratchSel, tmOff + 16, 0);
+					this.mem.writeU8(scratchSel, tmOff + 17, 0);
+					this.mem.writeU8(scratchSel, tmOff + 18, 0);
+					this.mem.writeU8(scratchSel, tmOff + 19, 32);
+					this.mem.writeU8(scratchSel, tmOff + 20, 255);
+					this.mem.writeU8(scratchSel, tmOff + 21, 32);
+					this.mem.writeU8(scratchSel, tmOff + 22, 32);
+					this.mem.writeU8(scratchSel, tmOff + 23, f.pitch);
+					this.mem.writeU8(scratchSel, tmOff + 24, 0);
+					this.mem.writeU16(scratchSel, tmOff + 25, 0);
+					this.mem.writeU16(scratchSel, tmOff + 27, 96);
+					this.mem.writeU16(scratchSel, tmOff + 29, 96);
+
+					// Pascal callback: EnumFontsProc(LPLOGFONT, LPTEXTMETRIC, short nFontType, LPARAM lParam)
+					lastRet = this.callPascalCallback16(lpFontFunc, [
+						scratchSel,
+						lfOff,
+						scratchSel,
+						tmOff,
+						f.type,
+						(lParam >>> 16) & 0xffff,
+						lParam & 0xffff,
+					]);
+					if (lastRet === 0) break;
+				}
+				return { argBytes: 14, retVal: lastRet & 0xffff };
+			}
 			default:
 				this.recordUnresolved(`GDI!${name}`);
 				return { argBytes: 0, retVal: 0 };
@@ -5206,10 +5852,18 @@ export class Win16Hle {
 			this.treeDirty = false;
 			this.callbacks.onWindowTree?.(this.getWindowTreeSnapshot());
 		}
+		// Include any window whose GDI surface was drawn to directly via a persistent
+		// GetDC/CS_OWNDC handle (e.g. Windows 2.0 WRITE.EXE typing into MSWRITE_DOC).
+		for (const win of this.windows.values()) {
+			if (!win.destroyed && win.visible && win.surface.dirty) {
+				this.dirtyFramebuffers.add(win.hwnd);
+			}
+		}
 		if (this.dirtyFramebuffers.size > 0) {
 			for (const hwnd of this.dirtyFramebuffers) {
 				const win = this.windows.get(hwnd);
 				if (win && !win.destroyed && win.visible) {
+					win.surface.dirty = false;
 					this.callbacks.onFramebuffer?.(
 						win.hwnd,
 						win.surface.width,
