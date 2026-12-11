@@ -54,6 +54,7 @@ import {
 	mapClientToGuestCoords,
 	splitMouseDelta,
 } from './mouseSync';
+import { GuestKernelHle } from './guestKernelHle';
 import { detectGuestKernelMouse } from './guestMouseSync';
 import { Ne2000Nic } from './ne2000';
 import { PciBus } from './pci';
@@ -121,6 +122,8 @@ export interface VibeDosOptions {
 	nicIrq?: number;
 	enableAhci?: boolean;
 	hdaBytes?: Uint8Array | IdeBlockDevice;
+	// guest kernel function HLE (guestKernelHle.ts), off unless true
+	guestKernelHle?: boolean;
 }
 
 export type VibeDosMachineOptions = VibeDosOptions;
@@ -163,6 +166,7 @@ export class VibeDosMachine {
 	readonly apCpus: Cpu16[];
 	readonly bios: PcBios;
 	readonly dos: DosKernel;
+	readonly guestKernelHle: GuestKernelHle;
 
 	// Optional SMP AP worker hook: when true, real Web Worker threads execute APs 1..externalApWorkerCount.
 	externalApWorkers = false;
@@ -387,6 +391,7 @@ export class VibeDosMachine {
 		installRealModeVbeRom(this.memory, VBE_MODES, this.svga);
 		this.dos = new DosKernel(this.memory, this.bios);
 		this.bios.attachDosExtenders(this.dosExtenders);
+		this.guestKernelHle = new GuestKernelHle(this.memory, { enabled: options?.guestKernelHle ?? false });
 
 		if (options?.hdaBytes) {
 			this.attachHda(options.hdaBytes);
@@ -544,6 +549,7 @@ export class VibeDosMachine {
 		this.hvApicAssistPage.reset();
 		this.hltWarper.reset();
 		this.vmmDev.reset();
+		this.guestKernelHle.onReset();
 		this.guestTimeNs = 0;
 		this.rtcWarpAccumNs = 0;
 		for (let i = 0; i < this.apCpus.length; i++) {
@@ -854,7 +860,9 @@ export class VibeDosMachine {
 			// scale at ~84 insns/tick (~1M insns per 10ms) so bootvid DPCs never starve PASSIVE_LEVEL.
 			const ch0Reload = this.memory.pit.channels[0].reload;
 			const insnsPerTick = (ch0Reload === 0 || ch0Reload >= 0x10000) ? 4 : 84;
-			this.pitInsnAccum += executed;
+			// stall loops skipped by guest kernel HLE still take their guest time
+			const timeInsns = executed + this.guestKernelHle.takeTimeCycles();
+			this.pitInsnAccum += timeInsns;
 			const ticks = Math.floor(this.pitInsnAccum / insnsPerTick);
 			if (ticks > 0) {
 				this.pitInsnAccum -= ticks * insnsPerTick;
@@ -868,12 +876,13 @@ export class VibeDosMachine {
 			}
 			// Match PIT's ~10 ns/insn rate (84 insns per 838 ns PIT tick) so HPET and ACPI PM
 			// timers stay coherent with PIT-calibrated stall loops (e.g. Win11 HalpTimerInitSystem).
-			const elapsedNs = Math.max(100, executed * 10);
+			const elapsedNs = Math.max(100, timeInsns * 10);
 			this.guestTimeNs += elapsedNs;
 			this.hpet.tick(elapsedNs);
 			this.acpiPm.advanceNs(elapsedNs);
-			this.apic.tick(executed);
+			this.apic.tick(timeInsns);
 		}
+		this.guestKernelHle.poll(this.cpu, executed, !this.externalApWorkers);
 		return {
 			executed,
 			halted: this.cpu.halted,
@@ -1240,11 +1249,13 @@ export class VibeDosMachine {
 	}
 
 	saveState(): Uint8Array {
-		return saveVibeDosSnapshot(this);
+		// snapshots never carry HLE trap bytes, so they restore on machines without the layer
+		return this.guestKernelHle.withUnpatched(() => saveVibeDosSnapshot(this));
 	}
 
 	restoreState(buf: Uint8Array): void {
 		restoreVibeDosSnapshot(this, buf);
+		this.guestKernelHle.onRestore();
 		// Older Win98/WinME snapshots were saved before INT 15h AH=C2h enabled 8042 aux/IRQ12,
 		// leaving VMOUSE.VXD hooked on IRQ12 while auxEnabled/auxReporting remained false.
 		if (
