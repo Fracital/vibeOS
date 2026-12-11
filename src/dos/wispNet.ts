@@ -828,6 +828,8 @@ export class WispNetworkStack {
 				v.lastRefused = { op: ev.refusedOp, reason: ev.reason };
 				break;
 			case 'peer':
+				// a RENAME sends this member its own PEER too; members holds the others
+				if (ev.memberId === v.memberId) break;
 				if (ev.joined) v.members.set(ev.memberId, { memberId: ev.memberId, vip: ev.vip, playerId: ev.playerId, name: ev.name });
 				else v.members.delete(ev.memberId);
 				break;
