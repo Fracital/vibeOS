@@ -21,6 +21,14 @@ export const AP_CMD_SIPI = 2;
 export const AP_CMD_FIXED = 3;
 export const AP_CMD_STOP = 4;
 
+// guest time runs at the HltIdleWarper rate of 100 MHz, so a LAPIC deadline in cycles maps to wall ms
+const AP_CYCLES_PER_MS = 100_000;
+const AP_MAX_TIMER_SLEEP_MS = 1000;
+
+function apHaltIfSet(cpu: Cpu16): boolean {
+	return cpu.isLongMode64() ? (cpu.x64.rflags & 0x200n) !== 0n : (cpu.eflags & 0x200) !== 0;
+}
+
 export interface ApWorkerInitMessage {
 	type: 'init-ap';
 	apicId: number;
@@ -148,8 +156,27 @@ if (isWorkerScope) {
 
 				if (cpu.halted || cpu.terminated) {
 					Atomics.store(mailbox, base + AP_SLOT_STATE, cpu.terminated ? 2 : 0);
-					// Block OS thread until BSP sends INIT/SIPI/IPI via Atomics.notify.
-					Atomics.wait(mailbox, base + AP_SLOT_SEQ, lastSeq, 16);
+					const ifSet = !cpu.terminated && apHaltIfSet(cpu);
+					if (ifSet && apic.hasPendingInterrupt()) {
+						cpu.halted = false;
+						continue;
+					}
+
+					// an idle AP (HLT with nothing pending, or wait-for-SIPI) used to wake every 16 ms
+					// to poll; it now sleeps until the BSP's notify, or until its own LAPIC timer is due
+					// when IF=1, since nothing else can end the HLT
+					const deadline = ifSet ? apic.getNextTimerDeadlineCycles() : null;
+					if (deadline === null) {
+						Atomics.wait(mailbox, base + AP_SLOT_SEQ, lastSeq);
+						continue;
+					}
+					const t0 = performance.now();
+					const ms = Math.min(AP_MAX_TIMER_SLEEP_MS, Math.max(0, deadline / AP_CYCLES_PER_MS));
+					if (ms >= 0.05) Atomics.wait(mailbox, base + AP_SLOT_SEQ, lastSeq, ms);
+					const slept = Math.max(1, Math.round((performance.now() - t0) * AP_CYCLES_PER_MS));
+					apic.tick(Math.min(slept, deadline));
+					cpu.cycles += slept;
+					if (apic.hasPendingInterrupt()) cpu.halted = false;
 					continue;
 				}
 
