@@ -99,11 +99,51 @@ typedef struct Flattener {
     const LayoutInput *in;
     int nowrap_default;
     int for_intrinsic;
+    size_t last_text;        /* index + 1 of the last IN_TEXT node of the current run, 0: none */
 } Flattener;
 
 static int is_space_byte(char c) { return c == ' '; }
 
-static void push_node(Flattener *f, InNode n) { KN_VEC_PUSH(&f->nodes, n); }
+static uint32_t utf8_last_cp(const char *s, uint32_t start, uint32_t end, uint32_t *at)
+{
+    uint32_t i = end;
+    while (i > start && ((unsigned char)s[i - 1] & 0xC0) == 0x80) i--;
+    if (i > start) i--;
+    *at = i;
+    return end - i;
+}
+
+/* Chrome shapes an inline formatting context's text as one run per font and slices it at
+ * element boundaries, so a kerning pair across two elements ("F" in a mnemonic span, then
+ * "ile") still kerns: the adjustment goes to the earlier piece's advance. */
+static void kern_across(Flattener *f, InNode *n)
+{
+    if (!f->last_text) return;
+    InNode *p = &f->nodes.data[f->last_text - 1];
+    if (p->box == n->box || p->box->font != n->box->font || !n->box->font || p->end <= p->start || n->end <= n->start) return;
+    if (letter_spacing_of(p->box->parent) != 0.0f || letter_spacing_of(n->box->parent) != 0.0f) return;
+    uint32_t at;
+    const uint32_t la = utf8_last_cp(p->box->text, p->start, p->end, &at);
+    uint32_t lb = 1;
+    while (n->start + lb < n->end && ((unsigned char)n->box->text[n->start + lb] & 0xC0) == 0x80) lb++;
+    if (la + lb > 16) return;
+    char pair[16];
+    memcpy(pair, p->box->text + at, la);
+    memcpy(pair + la, n->box->text + n->start, lb);
+    TextFont *font = n->box->font;
+    const float k = text_measure(font, pair, la + lb, 0.0f) - text_measure(font, pair, la, 0.0f) - text_measure(font, pair + la, lb, 0.0f);
+    if (k == 0.0f) return;
+    p->w += k;
+    if (!p->ends_space) p->w_trim += k;
+}
+
+static void push_node(Flattener *f, InNode n)
+{
+    if (n.kind == IN_TEXT) kern_across(f, &n);
+    KN_VEC_PUSH(&f->nodes, n);
+    if (n.kind == IN_TEXT) f->last_text = f->nodes.len;
+    else if (n.kind == IN_ATOMIC || n.kind == IN_BR || n.kind == IN_FLOAT) f->last_text = 0;
+}
 
 static void flatten_text(Flattener *f, Box *tb)
 {
@@ -123,16 +163,56 @@ static void flatten_text(Flattener *f, Box *tb)
     if (!flags) return;
     memset(flags, 0, tb->text_len + 1);
     text_break_opportunities(tb->text, tb->text_len, flags);
+    /* white-space: pre / pre-wrap / pre-line keep a newline as a forced break (CSS Text 3
+     * 4.1.2): each newline ends its segment with a line break node, as a <br> would */
+    const int keep_nl = preserve || s->white_space == CSS_WHITE_SPACE_PRE_LINE;
     uint32_t start = 0;
     for (uint32_t i = 1; i <= tb->text_len; i++) {
+        if (keep_nl && tb->text[i - 1] == '\n') {
+            if (i - 1 > start) {
+                InNode n;
+                memset(&n, 0, sizeof(n));
+                n.kind = IN_TEXT; n.box = tb; n.start = start; n.end = i - 1;
+                n.starts_space = !preserve && is_space_byte(tb->text[start]);
+                uint32_t e = i - 1;
+                if (!preserve) while (e > start && is_space_byte(tb->text[e - 1])) e--;
+                n.ends_space = (e < i - 1);
+                n.w = layout_text_width(f->t, tb->font, tb->text + start, i - 1 - start, ls);
+                n.w_trim = (e == i - 1) ? n.w : layout_text_width(f->t, tb->font, tb->text + start, e - start, ls);
+                push_node(f, n);
+            }
+            InNode br;
+            memset(&br, 0, sizeof(br));
+            br.kind = IN_BR; br.box = tb;
+            push_node(f, br);
+            start = i;
+            continue;
+        }
+        if (keep_nl && i < tb->text_len && tb->text[i] == '\n') {
+            /* the piece before a newline ends there; the newline itself is handled above */
+            if (i > start) {
+                InNode n;
+                memset(&n, 0, sizeof(n));
+                n.kind = IN_TEXT; n.box = tb; n.start = start; n.end = i;
+                n.starts_space = !preserve && is_space_byte(tb->text[start]);
+                uint32_t e = i;
+                if (!preserve) while (e > start && is_space_byte(tb->text[e - 1])) e--;
+                n.ends_space = (e < i);
+                n.w = layout_text_width(f->t, tb->font, tb->text + start, i - start, ls);
+                n.w_trim = (e == i) ? n.w : layout_text_width(f->t, tb->font, tb->text + start, e - start, ls);
+                push_node(f, n);
+                start = i;
+            }
+            continue;
+        }
         int boundary = (i == tb->text_len);
         if (!boundary && !nowrap) {
             if (flags[i] & TEXT_BREAK_ALLOWED) boundary = 1;
             else if (break_all && ((unsigned char)tb->text[i] & 0xC0) != 0x80
                      && !is_space_byte(tb->text[i]) && !is_space_byte(tb->text[i - 1])) boundary = 1;
         }
-        if (s->white_space == CSS_WHITE_SPACE_PRE_LINE && !boundary && tb->text[i] == '\n') boundary = 1;
         if (!boundary) continue;
+        if (i <= start) continue;
         InNode n;
         memset(&n, 0, sizeof(n));
         n.kind = IN_TEXT; n.box = tb; n.start = start; n.end = i;
@@ -807,7 +887,10 @@ static void run_lines(Lines *L, InNodeVec *nodes)
         case IN_BR: {
             LItem it; memset(&it, 0, sizeof(it));
             it.kind = ITEM_LINEBREAK; it.box = n->box; it.state = top_state(L); it.x = L->pen; it.group = L->states.data[it.state].group;
-            n->box->lx = L->line_left + L->pen; n->box->ly = L->content_y + L->y; n->box->w = n->box->h = 0;
+            /* a preserved newline of a text box (flatten_text) has no box of its own to place */
+            if (n->box->type == BOX_LINEBREAK) {
+                n->box->lx = L->line_left + L->pen; n->box->ly = L->content_y + L->y; n->box->w = n->box->h = 0;
+            }
             add_item(L, it);
             L->line_has_content = 1;   /* a <br> always produces a line */
             L->states.data[it.state].has_content = 1;

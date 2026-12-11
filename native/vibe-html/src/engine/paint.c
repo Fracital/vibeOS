@@ -1163,6 +1163,20 @@ static void paint_background(Painter *p, const Box *b, DlRect border_rect, DlRad
 static void paint_background_layers(Painter *p, const Box *b, DlRect border_rect, DlRadii radii)
 {
     const CssComputed *s = b->style;
+    /* background-clip: padding-box / content-box cut the painting area in to that box with
+     * the radii shrunk to match (GTK theme scrollbar sliders: a 4px transparent border with
+     * background-clip: padding-box) */
+    if (s->background_clip == CSS_BG_BOX_PADDING || s->background_clip == CSS_BG_BOX_CONTENT) {
+        float in[4] = { b->border[CSS_TOP], b->border[CSS_RIGHT], b->border[CSS_BOTTOM], b->border[CSS_LEFT] };
+        DlRect r = padding_rect_of(border_rect, b);
+        if (s->background_clip == CSS_BG_BOX_CONTENT) {
+            r = rect_inset(r, b->padding[CSS_TOP], b->padding[CSS_RIGHT], b->padding[CSS_BOTTOM], b->padding[CSS_LEFT]);
+            for (int k = 0; k < 4; k++) in[k] += b->padding[k];
+        }
+        if (r.w <= 0 || r.h <= 0) return;
+        radii = inner_radii(radii, in);
+        border_rect = r;
+    }
     if (b != p->ctx->canvas_bg) emit_rrect(p, border_rect, radii, paint_resolve_color(s->background_color, s));
     if (!s->bg_layer_count) return;
 

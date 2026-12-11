@@ -49,6 +49,79 @@ float layout_box_sizing_h(const Box *b, float css_h)
     return css_h + box_border_padding_h(b);
 }
 
+/* A cell's full border width on one side (style only), 0 for none / hidden. */
+static float cell_border_full(const Box *c, int side)
+{
+    const CssComputed *s = c->style;
+    if (!s || s->border_style[side] == CSS_BORDER_STYLE_NONE || s->border_style[side] == CSS_BORDER_STYLE_HIDDEN) return 0.0f;
+    return s->border_width[side];
+}
+
+static int cell_index(const Box *c)
+{
+    int i = 0;
+    for (const Box *k = c->parent ? c->parent->first_child : NULL; k && k != c; k = k->next)
+        if (k->type == BOX_TABLE_CELL) i++;
+    return i;
+}
+
+static const Box *row_cell_at(const Box *row, int idx)
+{
+    int i = 0;
+    const Box *last = NULL;
+    for (const Box *k = row ? row->first_child : NULL; k; k = k->next) {
+        if (k->type != BOX_TABLE_CELL) continue;
+        if (i++ == idx) return k;
+        last = k;
+    }
+    (void)last;
+    return NULL;
+}
+
+/* The row holding cells next to `row` (dir -1: above, +1: below), across row groups. */
+static const Box *adjacent_row(const Box *row, int dir)
+{
+    for (const Box *r = row; r;) {
+        const Box *n = dir < 0 ? r->prev : r->next;
+        while (n && n->type != BOX_TABLE_ROW) n = dir < 0 ? n->prev : n->next;
+        if (n) {
+            /* a row group: its last (first) row */
+            for (;;) {
+                const Box *inner = NULL;
+                for (const Box *k = n->first_child; k; k = k->next) {
+                    if (k->type == BOX_TABLE_ROW) { inner = k; if (dir > 0) break; }
+                }
+                if (!inner) return n;
+                n = inner;
+            }
+        }
+        r = r->parent;
+        if (!r || r->type != BOX_TABLE_ROW) return NULL;
+    }
+    return NULL;
+}
+
+/* border-collapse: collapse (CSS 2.1 17.6.2): the border between two cells is the wider of
+ * their two borders, and each cell takes half of it; on the table's outside a cell keeps
+ * half of its own. Chrome's rows are then content + padding + half of each shared border
+ * (the vibeBox manager's table: 0.5px per row more than halving each cell's own border). */
+static void collapse_cell_borders(Box *b)
+{
+    float full[4];
+    for (int i = 0; i < 4; i++) full[i] = cell_border_full(b, i);
+    const int idx = cell_index(b);
+    const Box *above = row_cell_at(adjacent_row(b->parent, -1), idx);
+    const Box *below = row_cell_at(adjacent_row(b->parent, 1), idx);
+    const Box *left = NULL, *right = NULL;
+    for (const Box *k = b->prev; k && !left; k = k->prev) if (k->type == BOX_TABLE_CELL) left = k;
+    for (const Box *k = b->next; k && !right; k = k->next) if (k->type == BOX_TABLE_CELL) right = k;
+    if (above) full[CSS_TOP] = kn_maxf(full[CSS_TOP], cell_border_full(above, CSS_BOTTOM));
+    if (below) full[CSS_BOTTOM] = kn_maxf(full[CSS_BOTTOM], cell_border_full(below, CSS_TOP));
+    if (left) full[CSS_LEFT] = kn_maxf(full[CSS_LEFT], cell_border_full(left, CSS_RIGHT));
+    if (right) full[CSS_RIGHT] = kn_maxf(full[CSS_RIGHT], cell_border_full(right, CSS_LEFT));
+    for (int i = 0; i < 4; i++) b->border[i] = full[i] * 0.5f;
+}
+
 void layout_resolve_edges(LayoutTree *t, Box *b, float cb_w)
 {
     (void)t;
@@ -64,9 +137,11 @@ void layout_resolve_edges(LayoutTree *t, Box *b, float cb_w)
         memset(b->padding, 0, sizeof(b->padding));
         memset(b->border, 0, sizeof(b->border));
     }
-    if (b->type == BOX_TABLE_CELL && b->parent && b->parent->parent && b->parent->parent->type == BOX_TABLE
-        && b->parent->parent->style->border_collapse == CSS_BORDER_COLLAPSE_COLLAPSE) {
-        for (int i = 0; i < 4; i++) b->border[i] *= 0.5f;
+    if (b->type == BOX_TABLE_CELL && b->parent) {
+        const Box *table = b->parent->parent;
+        while (table && table->type == BOX_TABLE_ROW) table = table->parent;
+        if (table && table->type == BOX_TABLE && table->style->border_collapse == CSS_BORDER_COLLAPSE_COLLAPSE)
+            collapse_cell_borders(b);
     }
     /* Separated borders (the default, and the browsers' model): a row or row group draws no border and
      * takes no space for one (CSS 2.1 17.6.1). v10's `th, tr { border-bottom: 3px }` (main.css) therefore

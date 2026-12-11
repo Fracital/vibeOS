@@ -464,8 +464,23 @@ void layout_table_contents(LayoutTree *t, Box *b, const LayoutInput *in, float *
         ri++;
     }
 
-    /* 3. place the rows and their cells (a rowspan cell covers its rows) */
+    /* 3. place the rows and their cells (a rowspan cell covers its rows). Collapsed borders:
+     * the table's box also holds the outer halves of the first row's top and the last row's
+     * bottom cell borders (the cells hold the inner halves, layout_block.c) */
+    const int collapse = b->style->border_collapse == CSS_BORDER_COLLAPSE_COLLAPSE;
+    float outer_bottom = 0;
     float y = vs;
+    if (collapse) {
+        for (Box *r = b->first_child; r; r = r->next) {
+            if (r->type != BOX_TABLE_ROW) continue;
+            RowCells rc;
+            int nb[TBL_MAX_COLS];
+            memset(nb, 0, sizeof(nb));
+            table_row_cells(r, nrows, nb, &rc);
+            for (int k = 0; k < rc.n; k++) y = kn_maxf(y, rc.cell[k]->border[CSS_TOP]);
+            break;
+        }
+    }
     int any_row = 0;
     b->first_baseline = -1;
     memset(busy, 0, sizeof(busy));
@@ -489,6 +504,7 @@ void layout_table_contents(LayoutTree *t, Box *b, const LayoutInput *in, float *
             }
             c->lx = colx[rc.col[k]];
             c->ly = 0;
+            if (collapse) outer_bottom = k == 0 ? c->border[CSS_BOTTOM] : kn_maxf(outer_bottom, c->border[CSS_BOTTOM]);
             layout_relative_offset(c, sw, LAYOUT_INDEFINITE);
             if (b->first_baseline < 0 && c->first_baseline >= 0) b->first_baseline = cy + y + c->first_baseline;
         }
@@ -503,6 +519,7 @@ void layout_table_contents(LayoutTree *t, Box *b, const LayoutInput *in, float *
         ri++;
     }
     if (!any_row) y = 0;
+    else y += outer_bottom;
     b->baseline_offset = b->first_baseline;
     *content_h = y;
 }
