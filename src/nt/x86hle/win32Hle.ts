@@ -43,6 +43,7 @@ import {
 } from './conhost';
 import { addRefExplorerThreadRef, tryDispatchExplorerDll } from './explorerDlls';
 import { UwpRuntimeHost, tryDispatchUwpDll } from '../uwp/uwpDlls';
+import { NtdllRtlRuntime, tryDispatchRtl } from '../ntdll/rtl';
 import { Win32ThreadManager } from './threading';
 import { Win32NetEngine, type WinNetTransport } from './winNet';
 import { Win32GraphicsEngine } from './winGraphics';
@@ -1402,6 +1403,7 @@ export class Win32HleSubsystem {
 	readonly net: Win32NetEngine;
 	readonly graphics: Win32GraphicsEngine;
 	readonly libernt: LiberNtDllPack;
+	readonly ntdllRtl: NtdllRtlRuntime;
 	readonly modernDlls: ModernWin32DllPack;
 	readonly securityDlls: WinSecurityDllPack;
 	readonly webview2: WebView2Engine;
@@ -1783,6 +1785,7 @@ export class Win32HleSubsystem {
 				return win ? { width: win.width, height: win.height } : null;
 			},
 		});
+		this.ntdllRtl = new NtdllRtlRuntime(this.mem);
 		this.libernt = new LiberNtDllPack(this.imports, options.systemProvider, {
 			onPresent: (frame) => {
 				if (this.callbacks.onFramebufferUpdate) {
@@ -11192,6 +11195,23 @@ export class Win32HleSubsystem {
 				) {
 					return;
 				}
+				if (fn.startsWith('Rtl')) {
+					const rtlArgs = [
+						this.readArg(cpu, 0),
+						this.readArg(cpu, 1),
+						this.readArg(cpu, 2),
+						this.readArg(cpu, 3),
+						this.readArg(cpu, 4),
+						this.readArg(cpu, 5),
+						this.readArg(cpu, 6),
+						this.readArg(cpu, 7),
+					];
+					const rtlRes = tryDispatchRtl(fn, rtlArgs, this.ntdllRtl);
+					if (rtlRes) {
+						this.returnStdcall(cpu, rtlRes.returnValue, rtlRes.stackBytes >>> 2);
+						return;
+					}
+				}
 				if (allowUnhandled) {
 					this.lastDispatchHandled = false;
 					return;
@@ -11245,6 +11265,23 @@ export class Win32HleSubsystem {
 					)
 				) {
 					return;
+				}
+				if (fn.startsWith('Rtl')) {
+					const rtlArgs = [
+						this.readArg(cpu, 0),
+						this.readArg(cpu, 1),
+						this.readArg(cpu, 2),
+						this.readArg(cpu, 3),
+						this.readArg(cpu, 4),
+						this.readArg(cpu, 5),
+						this.readArg(cpu, 6),
+						this.readArg(cpu, 7),
+					];
+					const rtlRes = tryDispatchRtl(fn, rtlArgs, this.ntdllRtl);
+					if (rtlRes) {
+						this.returnStdcall(cpu, rtlRes.returnValue, rtlRes.stackBytes >>> 2);
+						return;
+					}
 				}
 				if (allowUnhandled) {
 					this.lastDispatchHandled = false;
@@ -16390,6 +16427,23 @@ export class Win32HleSubsystem {
 			}
 
 			default:
+				if (fn.startsWith('Rtl')) {
+					const rtlArgs = [
+						this.readArg(cpu, 0),
+						this.readArg(cpu, 1),
+						this.readArg(cpu, 2),
+						this.readArg(cpu, 3),
+						this.readArg(cpu, 4),
+						this.readArg(cpu, 5),
+						this.readArg(cpu, 6),
+						this.readArg(cpu, 7),
+					];
+					const rtlRes = tryDispatchRtl(fn, rtlArgs, this.ntdllRtl);
+					if (rtlRes) {
+						this.returnStdcall(cpu, rtlRes.returnValue, rtlRes.stackBytes >>> 2);
+						return;
+					}
+				}
 				if (allowUnhandled) {
 					this.lastDispatchHandled = false;
 					return;
@@ -28270,6 +28324,23 @@ export class Win32HleSubsystem {
 					)
 				) {
 					return;
+				}
+				if (fn.startsWith('Rtl')) {
+					const rtlArgs = [
+						this.readArg(cpu, 0),
+						this.readArg(cpu, 1),
+						this.readArg(cpu, 2),
+						this.readArg(cpu, 3),
+						this.readArg(cpu, 4),
+						this.readArg(cpu, 5),
+						this.readArg(cpu, 6),
+						this.readArg(cpu, 7),
+					];
+					const rtlRes = tryDispatchRtl(fn, rtlArgs, this.ntdllRtl);
+					if (rtlRes) {
+						this.returnStdcall(cpu, rtlRes.returnValue, rtlRes.stackBytes >>> 2);
+						return;
+					}
 				}
 				if (allowUnhandled) {
 					this.lastDispatchHandled = false;

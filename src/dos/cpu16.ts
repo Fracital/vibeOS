@@ -241,6 +241,7 @@ export class Cpu16 {
 	private fpuControlWord = 0x037F;
 	private fpuStatusWord = 0x0000;
 	private fpuTagWord = 0xFFFF;
+	private readonly isAp: boolean;
 	private readonly descMem: DescriptorMemory;
 	private readonly modrm: ModRmResult = { mod: 0, reg: 0, rm: 0, segIdx: SREG_DS, off: 0 };
 
@@ -257,14 +258,19 @@ export class Cpu16 {
 
 	constructor(memory: DosMemory, options?: { isAp?: boolean }) {
 		const isAp = options?.isAp ?? false;
+		this.isAp = isAp;
 		this.memory = memory;
 		this.ram = memory.ram;
 		this.ramView = memory.ramView;
 		// Each AP needs its own private TLB so it never aliases or flushes BSP's WASM_META_TLB.
 		this.mmu = new X86Mmu(memory, !isAp);
+		// Preserve BSP's onSmcWrite hook when constructing an AP's disabled JIT so
+		// self-modifying code and Win16 segment reloads still invalidate BSP JIT blocks.
+		const prevOnSmcWrite = isAp ? memory.onSmcWrite : null;
 		this.jit = new DosWasmJit(this);
 		if (isAp) {
 			this.jit.enabled = false;
+			memory.onSmcWrite = prevOnSmcWrite;
 		}
 		this.descMem = {
 			read8: (addr: number) => this.mmu.readLinear8(addr, false),
@@ -1222,7 +1228,9 @@ export class Cpu16 {
 		this.syncLongModeState();
 		this.jit.clearCache();
 		this.x64.jit.clearCache();
-		this.memory.clearJitCodePages();
+		if (!this.isAp) {
+			this.memory.clearJitCodePages();
+		}
 	}
 
 	// Control register accessors (kept synchronized with X86Mmu)

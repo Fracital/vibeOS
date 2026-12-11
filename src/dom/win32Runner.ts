@@ -83,6 +83,8 @@ import { HLE_OVERRIDE_DLLS } from '../nt/x86hle/peLoader';
 import '../nt/x86hle/dwmCompositor.css';
 import {
 	createVmMountedNtFs,
+	lookupVmPeStub,
+	lookupVmPeStubAsync,
 	normalizeVmRelPath,
 	vmMountPathToWinPath,
 	type MountedVmDisk,
@@ -133,6 +135,192 @@ function resolveWin32HostApi(api: DesktopAPI): DesktopAPI {
 function resolveWin32IconEra(profile?: Win32CompatProfile): WindowsIconEra {
 	if (activeWin32SessionEra) return activeWin32SessionEra;
 	return profile ?? activeWin32CompatOverride ?? 'winxp';
+}
+
+const MAX_VM_PE_ICON_CACHE = 512;
+const vmPeIconCache = new Map<string, string | null>();
+
+function vmPeIconCacheKey(vmId: string, relPath: string): string {
+	return `${vmId.trim().toLowerCase()}:${normalizeVmRelPath(relPath).toLowerCase()}`;
+}
+
+export function getCachedVmExeIcon(vmId: string, relPath: string): string | null | undefined {
+	return vmPeIconCache.get(vmPeIconCacheKey(vmId, relPath));
+}
+
+export function setCachedVmExeIcon(
+	vmId: string,
+	relPath: string,
+	iconDataUrl: string | null,
+): void {
+	const key = vmPeIconCacheKey(vmId, relPath);
+	if (vmPeIconCache.has(key)) {
+		vmPeIconCache.delete(key);
+	} else if (vmPeIconCache.size >= MAX_VM_PE_ICON_CACHE) {
+		const oldest = vmPeIconCache.keys().next().value;
+		if (oldest !== undefined) vmPeIconCache.delete(oldest);
+	}
+	vmPeIconCache.set(key, iconDataUrl);
+}
+
+export function inferWindowsEraForVmMount(mount: MountedVmDisk): WindowsIconEra {
+	const hay = `${mount.vmId} ${mount.osLabel} ${mount.osFamily}`.toLowerCase();
+	if (/win11|tiny11|windows\s*11/.test(hay)) return 'win11';
+	if (/win10(?!\d)|tiny10|windows\s*10(?!\d)/.test(hay)) return 'win10';
+	if (/win81|tiny81|win8\b|windows\s*8/.test(hay)) return 'win81';
+	if (/win7|tiny7|windows\s*7|vista/.test(hay)) return 'win7';
+	if (/winxp|sandboxp|windows\s*xp/.test(hay)) return 'winxp';
+	if (/win2k|windows\s*2000/.test(hay)) return 'win2k';
+	if (/winnt4|nt\s*4/.test(hay)) return 'winnt4';
+	if (/winme|windows\s*me/.test(hay)) return 'winme';
+	if (/win98|windows\s*98/.test(hay)) return 'win98';
+	if (/win95|windows\s*95/.test(hay)) return 'win95';
+	if (
+		/win101|windows\s*1\.0|win203|win20\b|win2\b|windows\s*2(?!\d)|win31|win30|windows\s*3(?!\d)|winnt31|winnt351?|nt\s*3(?:\.[15])?|windows\s*1(?!\d)/.test(
+			hay,
+		)
+	) {
+		return 'win31';
+	}
+	switch (mount.winTheme) {
+		case 'mica11':
+			return 'win11';
+		case 'fluent10':
+			return 'win10';
+		case 'aero':
+			return 'win7';
+		case 'luna-blue':
+			return 'winxp';
+		case 'classic':
+			return 'win2k';
+		default:
+			return 'win2k';
+	}
+}
+
+export function inferWin32CompatProfileForVmMount(
+	mount: MountedVmDisk,
+): Win32CompatProfile | undefined {
+	const era = inferWindowsEraForVmMount(mount);
+	return era === 'win31' ? undefined : era;
+}
+
+export function inferWindowsEraIconRoleForExe(exeName: string): WindowsEraIconRole {
+	const lower = exeName.trim().toLowerCase().replace(/^.*[\\/]/, '');
+	if (
+		lower.endsWith('.bat') ||
+		lower.endsWith('.cmd') ||
+		lower === 'cmd.exe' ||
+		lower === 'command.com' ||
+		lower === 'powershell.exe' ||
+		lower === 'pwsh.exe'
+	) {
+		return 'terminal';
+	}
+	switch (lower) {
+		case 'notepad.exe':
+		case 'notepad':
+			return 'notepad';
+		case 'calc.exe':
+		case 'win32calc.exe':
+		case 'calc':
+			return 'calc';
+		case 'mspaint.exe':
+		case 'pbrush.exe':
+		case 'snippingtool.exe':
+		case 'mspaint':
+			return 'paint';
+		case 'wordpad.exe':
+		case 'write.exe':
+		case 'wordpad':
+			return 'write';
+		case 'taskmgr.exe':
+		case 'taskmgr':
+			return 'taskmgr';
+		case 'regedit.exe':
+		case 'regedt32.exe':
+		case 'regedit':
+			return 'regedit';
+		case 'explorer.exe':
+		case 'winfile.exe':
+		case 'explorer':
+			return 'file-manager';
+		case 'progman.exe':
+			return 'progman';
+		case 'control.exe':
+		case 'control':
+			return 'control-panel';
+		case 'charmap.exe':
+		case 'charmap':
+			return 'charmap';
+		case 'sndvol.exe':
+		case 'sndvol32.exe':
+		case 'sndvol':
+			return 'volume';
+		case 'sol.exe':
+		case 'sol':
+			return 'solitaire';
+		case 'winmine.exe':
+		case 'winmine':
+			return 'minesweeper';
+		case 'mshearts.exe':
+		case 'freecell.exe':
+			return 'hearts';
+		case 'ski32.exe':
+		case 'skifree.exe':
+			return 'skifree';
+		case 'clock.exe':
+			return 'clock';
+		case 'calendar.exe':
+			return 'calendar';
+		case 'cardfile.exe':
+			return 'cardfile';
+		case 'winver.exe':
+		case 'winver':
+			return 'info';
+		case 'clipbrd.exe':
+			return 'clipboard';
+		case 'iexplore.exe':
+		case 'msedge.exe':
+			return 'browser';
+		case 'wmplayer.exe':
+		case 'mplayer.exe':
+		case 'mplayer2.exe':
+			return 'media';
+		case 'winhlp32.exe':
+		case 'winhelp.exe':
+		case 'hh.exe':
+			return 'help';
+		case 'dxdiag.exe':
+		case 'msinfo32.exe':
+			return 'system-tools';
+		default:
+			return 'executable';
+	}
+}
+
+export interface ResolvedVmExeIcon {
+	icon: string;
+	isRealPeIcon: boolean;
+	era: WindowsIconEra;
+	role: WindowsEraIconRole;
+}
+
+export function resolveInitialVmExeIcon(mount: MountedVmDisk, relPath: string): ResolvedVmExeIcon {
+	const normRel = normalizeVmRelPath(relPath);
+	const exeName = normRel.slice(normRel.lastIndexOf('/') + 1) || 'program.exe';
+	const era = inferWindowsEraForVmMount(mount);
+	const role = inferWindowsEraIconRoleForExe(exeName);
+	const cached = getCachedVmExeIcon(mount.vmId, normRel);
+	if (typeof cached === 'string' && cached.length > 0) {
+		return { icon: cached, isRealPeIcon: true, era, role };
+	}
+	const stubIcon = lookupVmPeStub(mount, normRel)?.iconDataUrl;
+	if (stubIcon) {
+		setCachedVmExeIcon(mount.vmId, normRel, stubIcon);
+		return { icon: stubIcon, isRealPeIcon: true, era, role };
+	}
+	return { icon: getWindowsEraIcon(era, role), isRealPeIcon: false, era, role };
 }
 
 function withWin32SessionDesktopApi<T>(
@@ -2260,10 +2448,11 @@ function createSecondaryDesktopWindowHost(
 	let closingFromGuest = false;
 	let closed = false;
 
+	const fallbackIcon = getWindowsEraIcon(resolveWin32IconEra(osProfile), 'executable');
 	const dlgWin = resolveWin32HostApi(api).openWindow({
 		title: initTitle,
 		appId: `${spec.id}-dialog`,
-		icon: iconUrl(spec.icon ?? 'categories/16/applications-system.png'),
+		icon: iconUrl(spec.icon ?? fallbackIcon),
 		width: initClientW + 6,
 		height: initClientH + initMenuBarH + 33,
 		minWidth: Math.min(initClientW, 160),
@@ -3516,10 +3705,16 @@ export function openEmulatedWin2kApp(
 		minWidth: spec.minWidth ?? Math.min(240, spec.width ?? 240),
 		minHeight: spec.minHeight ?? Math.min(200, spec.height ?? 200),
 	});
+	const iconEra = resolveWin32IconEra(
+		resolvedCompatProfile ?? (spec.source === 'win2k' ? 'win2k' : 'winxp'),
+	);
+	let currentIcon = iconUrl(
+		spec.icon ?? getWindowsEraIcon(iconEra, inferWindowsEraIconRoleForExe(exeBasenameForPreview)),
+	);
 	return resolveWin32HostApi(api).openWindow({
 		title: windowMeta.title,
 		appId: spec.id,
-		icon: iconUrl(spec.icon ?? 'categories/16/applications-system.png'),
+		icon: currentIcon,
 		width: windowMeta.width,
 		height: windowMeta.height,
 		minWidth: windowMeta.minWidth,
@@ -3585,7 +3780,7 @@ export function openEmulatedWin2kApp(
 					return createSecondaryDesktopWindowHost(
 						api,
 						win,
-						spec,
+						{ ...spec, icon: currentIcon },
 						'win2k',
 						snap,
 						onUserClose,
@@ -3847,6 +4042,13 @@ export function openEmulatedWin2kApp(
 						throw new Error(
 							`Binary "${exeBasename}" was not found in the ${targetProfile} or fallback (${fallbackProfiles.join(', ')}) Brotli software catalog.`,
 						);
+					}
+					if (!spec.icon && !disposed) {
+						const extractedIcon = extractPePrimaryIconDataUrl(resolvedExeBytes, { size: 32 });
+						if (extractedIcon) {
+							currentIcon = extractedIcon;
+							win.setIcon(extractedIcon);
+						}
 					}
 					const files: Record<string, Uint8Array> = { [exeBasename]: resolvedExeBytes };
 					for (const [name, data] of catalogCompanions) {
@@ -4126,10 +4328,15 @@ export function openBundledWin32App(
 		minHeight: spec.minHeight ?? 240,
 	});
 
+	const iconEra = resolveWin32IconEra(resolvedCompatProfile);
+	let currentIcon = iconUrl(
+		spec.icon ?? getWindowsEraIcon(iconEra, inferWindowsEraIconRoleForExe(exeBasename)),
+	);
+
 	return resolveWin32HostApi(api).openWindow({
 		title: windowMeta.title,
 		appId: spec.id,
-		icon: iconUrl(spec.icon ?? 'categories/24/applications-games.png'),
+		icon: currentIcon,
 		width: windowMeta.width,
 		height: windowMeta.height,
 		minWidth: windowMeta.minWidth,
@@ -4197,7 +4404,7 @@ export function openBundledWin32App(
 					return createSecondaryDesktopWindowHost(
 						api,
 						win,
-						spec,
+						{ ...spec, icon: currentIcon },
 						'win2k',
 						snap,
 						onUserClose,
@@ -4355,6 +4562,13 @@ export function openBundledWin32App(
 					if (disposed || !renderer) return;
 					const exeBytes = catalogExeBytes ?? (await fetchStaticAsset(spec.exeUrl));
 					if (disposed || !renderer) return;
+					if (!spec.icon) {
+						const extractedIcon = extractPePrimaryIconDataUrl(exeBytes, { size: 32 });
+						if (extractedIcon) {
+							currentIcon = extractedIcon;
+							win.setIcon(extractedIcon);
+						}
+					}
 
 					const files: Record<string, Uint8Array> = { [exeBasename]: exeBytes };
 					for (const [name, data] of extraEntries) {
@@ -4601,10 +4815,11 @@ export function openSupermiumWin32App(
 		maxMemoryMb: 512,
 	};
 
+	const currentIcon = getWindowsEraIcon(resolveWin32IconEra(resolvedCompatProfile), 'browser');
 	return resolveWin32HostApi(api).openWindow({
 		title: spec.title,
 		appId: spec.id,
-		icon: getWindowsEraIcon(resolveWin32IconEra(resolvedCompatProfile), 'browser'),
+		icon: currentIcon,
 		width: spec.width ?? 1024,
 		height: spec.height ?? 680,
 		minWidth: spec.minWidth ?? 480,
@@ -4666,7 +4881,7 @@ export function openSupermiumWin32App(
 					return createSecondaryDesktopWindowHost(
 						api,
 						win,
-						spec,
+						{ ...spec, icon: currentIcon },
 						'win2k',
 						snap,
 						onUserClose,
@@ -4941,7 +5156,8 @@ export function openWin32ExeFromVmDisk(
 	relPath: string,
 	extraArgs: readonly string[] = [],
 ): DesktopWindow {
-	const resolvedCompatProfile = activeWin32CompatOverride;
+	const vmEra = inferWindowsEraForVmMount(mount);
+	const resolvedCompatProfile = activeWin32CompatOverride ?? inferWin32CompatProfileForVmMount(mount);
 	const sessionShutdown = activeWin32SessionShutdown;
 	const normRel = normalizeVmRelPath(relPath);
 	const exeName = basenameOf(normRel) || 'program.exe';
@@ -4952,10 +5168,13 @@ export function openWin32ExeFromVmDisk(
 	if (exeName.toLowerCase() === 'command.com') {
 		return openProfileWin32App(api, 'cmd', resolvedCompatProfile ?? 'win2k', extraArgs, {
 			title: 'MS-DOS Prompt (COMMAND.COM)',
+			icon: getWindowsEraIcon(vmEra, 'terminal'),
 			id: appId,
 		});
 	}
-	const defaultIcon = iconUrl('mimetypes/24/application-x-executable.png');
+	const initialIconInfo = resolveInitialVmExeIcon(mount, normRel);
+	let currentIcon = iconUrl(initialIconInfo.icon);
+	let hasExtractedPeIcon = initialIconInfo.isRealPeIcon;
 	const previewCandidates = [exeName];
 	const initialPreview = lookupCachedAppPreview(previewCandidates);
 	const windowMeta = resolvePreviewWindowMeta(initialPreview, {
@@ -4969,7 +5188,7 @@ export function openWin32ExeFromVmDisk(
 	return resolveWin32HostApi(api).openWindow({
 		title: windowMeta.title,
 		appId,
-		icon: defaultIcon,
+		icon: currentIcon,
 		width: windowMeta.width,
 		height: windowMeta.height,
 		minWidth: windowMeta.minWidth,
@@ -4996,7 +5215,7 @@ export function openWin32ExeFromVmDisk(
 
 			const dwmIcon = document.createElement('img');
 			dwmIcon.className = 'w32-dwm-icon';
-			dwmIcon.src = defaultIcon;
+			dwmIcon.src = currentIcon;
 			dwmIcon.alt = '';
 			dwmIcon.draggable = false;
 
@@ -5087,6 +5306,14 @@ export function openWin32ExeFromVmDisk(
 				processHandle.updateTitle(clean);
 			};
 
+			const applyWindowIcon = (nextIcon: string): void => {
+				if (!nextIcon || disposed) return;
+				const resolved = iconUrl(nextIcon);
+				currentIcon = resolved;
+				dwmIcon.src = resolved;
+				win.setIcon(resolved);
+			};
+
 			let renderer: Win32HtmlRenderer | null = new Win32HtmlRenderer(stage, {
 				theme: 'win2k',
 				winTheme: mount.winTheme,
@@ -5104,7 +5331,7 @@ export function openWin32ExeFromVmDisk(
 					return createSecondaryDesktopWindowHost(
 						api,
 						win,
-						{ id: appId },
+						{ id: appId, icon: currentIcon },
 						'win2k',
 						snap,
 						onUserClose,
@@ -5209,6 +5436,17 @@ export function openWin32ExeFromVmDisk(
 					void ensureAppPreviewCatalogWarmed();
 					void getPeStubRegistry().catch(() => null);
 					void defaultAotWasmLoader.prefetchAotModulesParallel([exeName]);
+					if (!hasExtractedPeIcon) {
+						void lookupVmPeStubAsync(mount, normRel)
+							.then((stub) => {
+								if (stub?.iconDataUrl && !disposed && !hasExtractedPeIcon) {
+									hasExtractedPeIcon = true;
+									setCachedVmExeIcon(mount.vmId, normRel, stub.iconDataUrl);
+									applyWindowIcon(stub.iconDataUrl);
+								}
+							})
+							.catch(() => null);
+					}
 					const [exeBytes, vibeKernel, siblingEntries] = await Promise.all([
 						mount.readFile(normRel),
 						getKernel(),
@@ -5216,15 +5454,25 @@ export function openWin32ExeFromVmDisk(
 					]);
 					if (disposed || !renderer) return;
 
-					const iconDataUrl = extractPePrimaryIconDataUrl(exeBytes, { size: 32 });
-					if (iconDataUrl && !disposed) {
-						dwmIcon.src = iconDataUrl;
-						win.setIcon(iconDataUrl);
-					}
-
 					// Launching WIN.COM from a mounted VM disk boots that OS's instant vibeDOS desktop.
 					// Standalone 16-bit Win16 NE executables run natively via Win16NeRunner + Win32HtmlRenderer.
 					const vmBinKind = detectPortableBinaryKind(exeBytes, exeName);
+					const iconDataUrl = extractPePrimaryIconDataUrl(exeBytes, { size: 32 });
+					if (iconDataUrl && !disposed) {
+						hasExtractedPeIcon = true;
+						setCachedVmExeIcon(mount.vmId, normRel, iconDataUrl);
+						applyWindowIcon(iconDataUrl);
+					} else if (!disposed) {
+						if (vmBinKind === 'pe' && !hasExtractedPeIcon) {
+							setCachedVmExeIcon(mount.vmId, normRel, null);
+						} else if (
+							(vmBinKind === 'mz' || vmBinKind === 'com') &&
+							!hasExtractedPeIcon &&
+							initialIconInfo.role === 'executable'
+						) {
+							applyWindowIcon(getWindowsEraIcon(vmEra, 'terminal'));
+						}
+					}
 					if (exeName.toLowerCase() === 'win.com') {
 						const targetVm = mount.vmId || 'vibedos-win31';
 						win.close();
@@ -9139,10 +9387,15 @@ export function openPortableVapp(
 		minHeight: 240,
 	});
 
+	const iconEra = resolveWin32IconEra(resolvedCompatProfile);
+	let currentIcon = iconUrl(
+		options?.icon ?? getWindowsEraIcon(iconEra, inferWindowsEraIconRoleForExe(appId)),
+	);
+
 	return resolveWin32HostApi(api).openWindow({
 		title: windowMeta.title,
 		appId: windowAppId,
-		icon: iconUrl(options?.icon ?? 'mimetypes/24/application-x-executable.png'),
+		icon: currentIcon,
 		width: windowMeta.width,
 		height: windowMeta.height,
 		minWidth: windowMeta.minWidth,
@@ -9347,6 +9600,13 @@ export function openPortableVapp(
 
 					const exeBytes = await ntKernel.fs.readFileBytes(installResult.entrypointVfsPath);
 					if (disposed) return;
+					if (!options?.icon) {
+						const extractedIcon = extractPePrimaryIconDataUrl(exeBytes, { size: 32 });
+						if (extractedIcon) {
+							currentIcon = extractedIcon;
+							win.setIcon(extractedIcon);
+						}
+					}
 
 					const exeBasename = basenameOf(installResult.entrypointWinPath) || `${appId}.exe`;
 					const kind = detectPortableBinaryKind(exeBytes, exeBasename);
@@ -9622,7 +9882,7 @@ export function openPortableVapp(
 							return createSecondaryDesktopWindowHost(
 								api,
 								win,
-								{ id: windowAppId },
+								{ id: windowAppId, icon: currentIcon },
 								'win2k',
 								snap,
 								onUserClose,

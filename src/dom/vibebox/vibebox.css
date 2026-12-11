@@ -1331,7 +1331,7 @@
 	height: 100% !important;
 	max-width: 100%;
 	max-height: 100%;
-	object-fit: fill;
+	object-fit: contain;
 	image-rendering: pixelated;
 	image-rendering: crisp-edges;
 	user-select: none;
@@ -1339,6 +1339,14 @@
 }
 
 .vibebox-viewport.vibebox-scaled .vibebox-screen canvas:not(.vibebox-seamless-canvas) {
+	width: 100% !important;
+	height: 100% !important;
+	max-width: 100%;
+	max-height: 100%;
+	object-fit: contain;
+}
+
+.vibebox-viewport.vibebox-stretch .vibebox-screen canvas:not(.vibebox-seamless-canvas) {
 	width: 100% !important;
 	height: 100% !important;
 	max-width: 100%;

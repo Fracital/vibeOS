@@ -35,11 +35,18 @@ import {
 	isVmMountPath,
 	isWin32ExecutableName,
 	listMountedVmDisks,
+	lookupVmPeStubAsync,
 	onMountedVmDisksChanged,
 	openVmDiskFile,
 	parseVmMountPath,
 	type MountedVmDisk,
 } from './vmDiskMount';
+import { extractPePrimaryIconDataUrl } from '../nt/x86hle/peIconExtractor';
+import {
+	getCachedVmExeIcon,
+	resolveInitialVmExeIcon,
+	setCachedVmExeIcon,
+} from './win32Runner';
 import './fileManager.css';
 
 type FileAction = {
@@ -110,6 +117,70 @@ const iconFor = (file: FileEntry): string =>
 				: binaryIcon;
 const showError = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
+const MAX_VM_PE_ICON_READ_BYTES = 4 * 1024 * 1024;
+const MAX_CONCURRENT_PE_ICON_READS = 2;
+const vmPeIconInFlight = new Map<string, Promise<string | null>>();
+const vmPeIconQueue: Array<() => void> = [];
+let vmPeIconActiveReads = 0;
+
+const scheduleVmPeIconRead = <T>(task: () => Promise<T>): Promise<T> =>
+	new Promise<T>((resolve, reject) => {
+		const runNext = (): void => {
+			vmPeIconActiveReads++;
+			task()
+				.then(resolve, reject)
+				.finally(() => {
+					vmPeIconActiveReads--;
+					const next = vmPeIconQueue.shift();
+					if (next) next();
+				});
+		};
+		if (vmPeIconActiveReads < MAX_CONCURRENT_PE_ICON_READS) runNext();
+		else vmPeIconQueue.push(runNext);
+	});
+
+const loadVmExePeIconAsync = (
+	mount: MountedVmDisk,
+	relPath: string,
+	size: number,
+): Promise<string | null> => {
+	const cached = getCachedVmExeIcon(mount.vmId, relPath);
+	if (cached !== undefined) return Promise.resolve(cached);
+	const key = `${mount.vmId.toLowerCase()}:${relPath.toLowerCase()}`;
+	const existing = vmPeIconInFlight.get(key);
+	if (existing) return existing;
+	const pending = (async (): Promise<string | null> => {
+		try {
+			const stub = await lookupVmPeStubAsync(mount, relPath);
+			if (stub?.iconDataUrl) {
+				setCachedVmExeIcon(mount.vmId, relPath, stub.iconDataUrl);
+				return stub.iconDataUrl;
+			}
+		} catch {
+			// Fall through to binary extraction.
+		}
+		if (size <= 0 || size > MAX_VM_PE_ICON_READ_BYTES) {
+			setCachedVmExeIcon(mount.vmId, relPath, null);
+			return null;
+		}
+		try {
+			const extracted = await scheduleVmPeIconRead(async () => {
+				const bytes = await mount.readFile(relPath);
+				return extractPePrimaryIconDataUrl(bytes, { size: 32 });
+			});
+			setCachedVmExeIcon(mount.vmId, relPath, extracted);
+			return extracted;
+		} catch {
+			setCachedVmExeIcon(mount.vmId, relPath, null);
+			return null;
+		}
+	})().finally(() => {
+		vmPeIconInFlight.delete(key);
+	});
+	vmPeIconInFlight.set(key, pending);
+	return pending;
+};
+
 export const openFileManager = (api: DesktopAPI, startDirectory = workspace, previewFile?: string): DesktopWindow => {
 	let disposed = false;
 	let generation = 0;
@@ -137,6 +208,7 @@ export const openFileManager = (api: DesktopAPI, startDirectory = workspace, pre
 		render(win) {
 			let unsubscribeFiles = () => {};
 			let batchMutations = 0;
+			let peIconObserver: IntersectionObserver | null = null;
 			win.content.classList.add('vo-files-window');
 			const root = node('div', 'vo-files');
 			root.tabIndex = -1;
@@ -901,6 +973,32 @@ export const openFileManager = (api: DesktopAPI, startDirectory = workspace, pre
 							: p === location;
 						place.classList.toggle('vo-selected', active);
 					});
+				peIconObserver?.disconnect();
+				peIconObserver = null;
+				const pendingPeIcons = new Map<Element, () => void>();
+				const observeVmExeIcon = (rowEl: Element, trigger: () => void): void => {
+					if (typeof IntersectionObserver === 'undefined') {
+						trigger();
+						return;
+					}
+					if (!peIconObserver) {
+						peIconObserver = new IntersectionObserver(
+							(records) => {
+								for (const rec of records) {
+									if (!rec.isIntersecting) continue;
+									const fn = pendingPeIcons.get(rec.target);
+									if (!fn) continue;
+									pendingPeIcons.delete(rec.target);
+									peIconObserver?.unobserve(rec.target);
+									fn();
+								}
+							},
+							{ root: list, rootMargin: '120px 0px' },
+						);
+					}
+					pendingPeIcons.set(rowEl, trigger);
+					peIconObserver.observe(rowEl);
+				};
 				list.replaceChildren();
 				const visible = visibleEntries();
 				const displayedPaths = new Set(visible.map((entry) => entry.path));
@@ -919,10 +1017,29 @@ export const openFileManager = (api: DesktopAPI, startDirectory = workspace, pre
 					const first = node('span', 'vo-files-row-name');
 					const icon = node('img');
 					const desktopIcon = file.desktopEntry?.icon?.trim();
+					const vmFile = !file.directory ? parseVmMountPath(file.path) : null;
 					if (desktopIcon) {
 						if (/^(?:https?:|data:|blob:)/i.test(desktopIcon)) icon.src = desktopIcon;
 						else if (desktopIcon.startsWith('/')) icon.src = assetUrl(desktopIcon);
 						else setIconImage(icon, desktopIcon);
+					} else if (vmFile?.mount && isWin32ExecutableName(file.name)) {
+						const mount = vmFile.mount;
+						const relPath = vmFile.relPath;
+						const resolved = resolveInitialVmExeIcon(mount, relPath);
+						icon.src = iconUrl(resolved.icon);
+						if (
+							!resolved.isRealPeIcon &&
+							getCachedVmExeIcon(mount.vmId, relPath) === undefined &&
+							/\.exe$/i.test(file.name)
+						) {
+							observeVmExeIcon(row, () => {
+								void loadVmExePeIconAsync(mount, relPath, file.size).then((peIcon) => {
+									if (peIcon && !disposed && icon.isConnected) {
+										icon.src = peIcon;
+									}
+								});
+							});
+						}
 					} else {
 						icon.src = iconUrl(iconFor(file));
 					}
@@ -1246,6 +1363,8 @@ export const openFileManager = (api: DesktopAPI, startDirectory = workspace, pre
 			return () => {
 				disposed = true;
 				generation++;
+				peIconObserver?.disconnect();
+				peIconObserver = null;
 				dismiss();
 				menuCleanup();
 				unsubscribeFiles();
