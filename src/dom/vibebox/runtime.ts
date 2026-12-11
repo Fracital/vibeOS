@@ -1682,6 +1682,20 @@ export function launchVmRuntime(
 					splashDownloadPct = -1;
 					biosOverlay.hidden = true;
 					bootProgressStatusText = 'Starting up...';
+					// the splash covers the boot until the desktop, so the window takes the
+					// desktop's size now (the shipped preview is that desktop at its own
+					// resolution) instead of jumping when the guest reaches it
+					const desktopPreview = resolveSavedPreviewUrl();
+					if (desktopPreview) {
+						const probe = new Image();
+						probe.onload = () => {
+							if (closed || !osBootSplash?.isVisible()) return;
+							if (probe.naturalWidth >= 320 && probe.naturalHeight >= 200) {
+								adjustWindowSize(true, { width: probe.naturalWidth, height: probe.naturalHeight });
+							}
+						};
+						probe.src = desktopPreview;
+					}
 					osBootSplash.show();
 					syncBootTelemetry(true);
 					startOsSplashRevealTimer();

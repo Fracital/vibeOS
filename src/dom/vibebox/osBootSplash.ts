@@ -399,15 +399,18 @@ function buildBootScreen(kind: WindowsBootSplashKind, spec: BootScreenSpec): Spl
 	if (ctx) ctx.imageSmoothingEnabled = false;
 	clear();
 
-	// integer upscale in device pixels so every guest pixel stays a crisp square; a
-	// display area smaller than the guest mode can only fit by a fractional downscale
+	// fill the display area the way a monitor fills its screen with the boot mode: the window
+	// is sized to the guest's desktop (800x600 for XP), and XP boots in 640x480, so an
+	// integer-only upscale left a black border around the boot screen. Whole device pixels
+	// only when the fit is within 1% of one, so a 2x fit stays exactly crisp.
 	const fit = (): void => {
 		const cw = stage.clientWidth;
 		const ch = stage.clientHeight;
 		if (cw <= 0 || ch <= 0) return;
 		const dpr = window.devicePixelRatio || 1;
 		const raw = Math.min(cw / spec.width, ch / spec.height) * dpr;
-		const scale = raw >= 1 ? Math.floor(raw) / dpr : raw / dpr;
+		const whole = Math.round(raw);
+		const scale = (whole >= 1 && Math.abs(raw - whole) <= raw * 0.01 ? whole : raw) / dpr;
 		canvas.style.width = `${spec.width * scale}px`;
 		canvas.style.height = `${spec.height * scale}px`;
 		canvas.classList.toggle('vb-splash-screen-down', raw < 1);

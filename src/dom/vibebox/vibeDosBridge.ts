@@ -1121,6 +1121,7 @@ export class VibeDosSession implements VmSession {
 		this.registerProcess();
 		const displayName = this.config.name.replace(/\s*\(vibeDOS\)\s*$/i, '').trim() || this.config.name;
 		this.callbacks.onProgress?.(`Loading ${displayName}...`, 0.05);
+		let dropEarlyRunner: () => void = () => {};
 
 		try {
 			const willRestoreState = Boolean(
@@ -1129,6 +1130,56 @@ export class VibeDosSession implements VmSession {
 			const trace = createBootTrace(this.vmId, this.config.presetKey ?? null, willRestoreState ? 'resume' : 'cold');
 			this.bootTrace = trace;
 			trace.mark('start');
+			// The host frame (its document, the CPU worker and its wasm) loads beside the
+			// snapshot and the disk setup instead of after them: on a resume the frame took
+			// about a third of the time to the first frame, all of it spent after the disks
+			// were ready.
+			const mountWithFallback = async (): Promise<{
+				target: VibeDosOriginTarget;
+				mounted: Awaited<ReturnType<VibeDosSession['mountRunner']>>;
+			}> => {
+				let target = selectVibeDosOrigin();
+				let mounted = await this.mountRunner(screenContainer, target, sequence);
+				const parentIsolated = Boolean(self.crossOriginIsolated);
+				if (
+					target.crossOrigin &&
+					sequence === this.generation &&
+					!this.destroyed &&
+					(!mounted || (parentIsolated && !mounted.crossOriginIsolated))
+				) {
+					// Fall back cleanly to same-origin /vibedos-host if cross-origin handshake timed out
+					// or if the browser (e.g. Firefox without cross-origin-isolated iframe delegation)
+					// denied SharedArrayBuffer in the cross-origin iframe while same-origin is isolated.
+					const fallbackTarget: VibeDosOriginTarget = {
+						origin: location.origin,
+						url: `${location.origin}/vibedos-host`,
+						crossOrigin: false,
+					};
+					if (mounted) {
+						mounted.port.close();
+						this.unmountIframe(mounted.iframe, screenContainer);
+						mounted = null;
+					}
+					target = fallbackTarget;
+					mounted = await this.mountRunner(screenContainer, target, sequence);
+				}
+				return { target, mounted };
+			};
+			const runnerPromise = mountWithFallback();
+			let runnerSettled = false;
+			// a disk error before the runner is taken over must not leave its frame behind
+			dropEarlyRunner = (): void => {
+				if (runnerSettled) return;
+				runnerSettled = true;
+				void runnerPromise
+					.then(({ mounted }) => {
+						if (!mounted) return;
+						mounted.port.close();
+						this.unmountIframe(mounted.iframe, screenContainer);
+					})
+					.catch(() => {});
+			};
+			abort.signal.addEventListener('abort', dropEarlyRunner, { once: true });
 			const stateBytesPromise: Promise<ArrayBuffer | null> =
 				willRestoreState && this.config.stateImageUrl
 					? fetchCachedSnapshotBytes(this.config.stateImageUrl, abort.signal).catch(() => null)
@@ -1277,31 +1328,8 @@ export class VibeDosSession implements VmSession {
 
 			trace.mark('disks-ready');
 			this.callbacks.onProgress?.(`Starting isolated vibeDOS host...`, 0.88);
-			let target = selectVibeDosOrigin();
-			let mounted = await this.mountRunner(screenContainer, target, sequence);
-			const parentIsolated = Boolean(self.crossOriginIsolated);
-			if (
-				target.crossOrigin &&
-				sequence === this.generation &&
-				!this.destroyed &&
-				(!mounted || (parentIsolated && !mounted.crossOriginIsolated))
-			) {
-				// Fall back cleanly to same-origin /vibedos-host if cross-origin handshake timed out
-				// or if the browser (e.g. Firefox without cross-origin-isolated iframe delegation)
-				// denied SharedArrayBuffer in the cross-origin iframe while same-origin is isolated.
-				const fallbackTarget: VibeDosOriginTarget = {
-					origin: location.origin,
-					url: `${location.origin}/vibedos-host`,
-					crossOrigin: false,
-				};
-				if (mounted) {
-					mounted.port.close();
-					this.unmountIframe(mounted.iframe, screenContainer);
-					mounted = null;
-				}
-				target = fallbackTarget;
-				mounted = await this.mountRunner(screenContainer, target, sequence);
-			}
+			let { target, mounted } = await runnerPromise;
+			runnerSettled = true;
 
 			if (this.destroyed || sequence !== this.generation || abort.signal.aborted) {
 				if (mounted) {
@@ -1494,6 +1522,7 @@ export class VibeDosSession implements VmSession {
 			vibeBoxStore.setState(this.vmId, 'running');
 			this.callbacks.onProgress?.(`Booting ${this.config.name}...`, 1);
 		} catch (error) {
+			dropEarlyRunner();
 			if (sequence === this.generation && !this.destroyed) {
 				this.running = false;
 				vibeBoxStore.setState(this.vmId, 'aborted');
