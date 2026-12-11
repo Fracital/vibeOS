@@ -107,6 +107,19 @@ const HKEY_USERS = 0x8000_0003;
 const HKEY_CURRENT_CONFIG = 0x8000_0005;
 const HKEY_DYN_DATA = 0x8000_0006;
 
+// bounding box of a GDI region's rect list; an empty region reports all zeros like GetRgnBox
+function regionBounds(rects: ReadonlyArray<{ left: number; top: number; right: number; bottom: number }>): { left: number; top: number; right: number; bottom: number } {
+	if (rects.length === 0) return { left: 0, top: 0, right: 0, bottom: 0 };
+	let { left, top, right, bottom } = rects[0];
+	for (const r of rects) {
+		left = Math.min(left, r.left);
+		top = Math.min(top, r.top);
+		right = Math.max(right, r.right);
+		bottom = Math.max(bottom, r.bottom);
+	}
+	return { left, top, right, bottom };
+}
+
 // CreateFile dwCreationDisposition
 const CREATE_NEW = 1;
 const CREATE_ALWAYS = 2;
@@ -13723,6 +13736,49 @@ export class Win32HleSubsystem {
 				return;
 			}
 
+			// ICONINFO hands the caller its own copies of the mask and color bitmaps, which it later
+			// deletes; wxWidgets (Audacity) reads them to size its frame and toolbar icons
+			case 'GetIconInfo': {
+				const hIcon = this.readArg(cpu, 0) >>> 0;
+				const piconinfo = this.readArg(cpu, 1);
+				const img = this.iconImages.get(hIcon);
+				if (piconinfo === 0 || (!img && !this.iconUrls.has(hIcon))) {
+					this.mem.setLastError(1402); // ERROR_INVALID_CURSOR_HANDLE
+					this.returnStdcall(cpu, 0, 2);
+					return;
+				}
+				const copyBmp = (h: number): number => {
+					const obj = h !== 0 ? this.gdi.getObject(h) : undefined;
+					if (!obj || obj.kind !== 'bitmap') return 0;
+					const surf = createSurface(obj.surface.width, obj.surface.height, 0);
+					surf.rgba.set(obj.surface.rgba);
+					return this.gdi.createBitmapFromSurface(surf, obj.bpp);
+				};
+				let hbmMask = 0;
+				let hbmColor = 0;
+				if (img) {
+					hbmMask = copyBmp(img.maskBmp);
+					hbmColor = copyBmp(img.colorBmp);
+				}
+				if (hbmMask === 0) {
+					// an icon known only by its URL has no pixels here yet: a fully transparent
+					// SM_CXICON square (AND mask all ones) keeps the caller's size math right
+					const w = img?.width ?? 32;
+					const h = img?.height ?? 32;
+					hbmMask = this.gdi.createBitmapFromSurface(createSurface(w, h, 0xffff_ffff), 1);
+					if (hbmColor === 0) hbmColor = this.gdi.createBitmapFromSurface(createSurface(w, h, 0), 32);
+				}
+				// icon and cursor handles share one pool here, so every handle reports as an icon
+				// with the centred hotspot user32 gives icons
+				this.mem.writeU32(piconinfo, 1); // fIcon
+				this.mem.writeU32(piconinfo + 4, (img?.width ?? 32) >>> 1); // xHotspot
+				this.mem.writeU32(piconinfo + 8, (img?.height ?? 32) >>> 1); // yHotspot
+				this.mem.writeU32(piconinfo + 12, hbmMask);
+				this.mem.writeU32(piconinfo + 16, hbmColor);
+				this.returnStdcall(cpu, 1, 2);
+				return;
+			}
+
 			case 'CreateIconIndirect': {
 				const piconinfo = this.readArg(cpu, 0);
 				if (piconinfo === 0) {
@@ -15468,6 +15524,29 @@ export class Win32HleSubsystem {
 				const menu = this.menus.get(hmenu);
 				const item = menu && nPos >= 0 && nPos < menu.items.length ? menu.items[nPos] : null;
 				this.returnStdcall(cpu, item ? (item.subMenu ? 0xffff_ffff : item.id >>> 0) : 0xffff_ffff, 2);
+				return;
+			}
+
+			// wxWidgets (Audacity) reads every label back with GetMenuStringA when it builds its accelerators
+			case 'GetMenuStringA':
+			case 'GetMenuStringW': {
+				const isWide = fn === 'GetMenuStringW';
+				const it = this.findMenuItem(this.readArg(cpu, 0), this.readArg(cpu, 1), (this.readArg(cpu, 4) & 0x0400) !== 0); // MF_BYPOSITION
+				const lpString = this.readArg(cpu, 2);
+				const cchMax = this.readArg(cpu, 3) | 0;
+				if (!it) {
+					if (lpString !== 0 && cchMax > 0) this.writeStr(lpString, '', isWide, cchMax);
+					this.returnStdcall(cpu, 0, 5);
+					return;
+				}
+				// NULL buffer or cchMax 0 asks for the length only
+				if (lpString === 0 || cchMax <= 0) {
+					this.returnStdcall(cpu, it.text.length, 5);
+					return;
+				}
+				const text = it.text.slice(0, cchMax - 1);
+				this.writeStr(lpString, text, isWide, cchMax);
+				this.returnStdcall(cpu, text.length, 5);
 				return;
 			}
 
@@ -21661,6 +21740,118 @@ export class Win32HleSubsystem {
 
 			case 'SetAbortProc': {
 				this.returnStdcall(cpu, 1, 2);
+				return;
+			}
+
+			// region queries: wxWidgets (Audacity) reads update regions back with GetRgnBox and
+			// GetRegionData; regions are kept as rect lists in gdi.ts
+			case 'GetRgnBox': {
+				const obj = this.gdi.getObject(this.readArg(cpu, 0));
+				const lprc = this.readArg(cpu, 1);
+				if (!obj || obj.kind !== 'region' || lprc === 0) {
+					this.returnStdcall(cpu, 0, 2); // ERROR
+					return;
+				}
+				const box = regionBounds(obj.rects);
+				this.mem.writeU32(lprc, box.left >>> 0);
+				this.mem.writeU32(lprc + 4, box.top >>> 0);
+				this.mem.writeU32(lprc + 8, box.right >>> 0);
+				this.mem.writeU32(lprc + 12, box.bottom >>> 0);
+				this.returnStdcall(cpu, obj.rects.length === 0 ? 1 : obj.rects.length === 1 ? 2 : 3, 2); // NULL/SIMPLE/COMPLEXREGION
+				return;
+			}
+
+			case 'GetRegionData': {
+				const obj = this.gdi.getObject(this.readArg(cpu, 0));
+				const nCount = this.readArg(cpu, 1) >>> 0;
+				const lpRgnData = this.readArg(cpu, 2);
+				if (!obj || obj.kind !== 'region') {
+					this.returnStdcall(cpu, 0, 3);
+					return;
+				}
+				// RGNDATAHEADER (32 bytes) then one RECT per band rect
+				const need = 32 + obj.rects.length * 16;
+				if (lpRgnData === 0) {
+					this.returnStdcall(cpu, need, 3);
+					return;
+				}
+				if (nCount < need) {
+					this.mem.setLastError(234); // ERROR_MORE_DATA
+					this.returnStdcall(cpu, 0, 3);
+					return;
+				}
+				const box = regionBounds(obj.rects);
+				this.mem.writeU32(lpRgnData, 32); // dwSize
+				this.mem.writeU32(lpRgnData + 4, 1); // iType RDH_RECTANGLES
+				this.mem.writeU32(lpRgnData + 8, obj.rects.length); // nCount
+				this.mem.writeU32(lpRgnData + 12, obj.rects.length * 16); // nRgnSize
+				this.mem.writeU32(lpRgnData + 16, box.left >>> 0);
+				this.mem.writeU32(lpRgnData + 20, box.top >>> 0);
+				this.mem.writeU32(lpRgnData + 24, box.right >>> 0);
+				this.mem.writeU32(lpRgnData + 28, box.bottom >>> 0);
+				obj.rects.forEach((r, i) => {
+					const p = lpRgnData + 32 + i * 16;
+					this.mem.writeU32(p, r.left >>> 0);
+					this.mem.writeU32(p + 4, r.top >>> 0);
+					this.mem.writeU32(p + 8, r.right >>> 0);
+					this.mem.writeU32(p + 12, r.bottom >>> 0);
+				});
+				this.returnStdcall(cpu, need, 3);
+				return;
+			}
+
+			case 'PtInRegion': {
+				const obj = this.gdi.getObject(this.readArg(cpu, 0));
+				const x = this.readArg(cpu, 1) | 0;
+				const y = this.readArg(cpu, 2) | 0;
+				const hit = !!obj && obj.kind === 'region' && obj.rects.some((r) => x >= r.left && x < r.right && y >= r.top && y < r.bottom);
+				this.returnStdcall(cpu, hit ? 1 : 0, 3);
+				return;
+			}
+
+			case 'RectInRegion': {
+				const obj = this.gdi.getObject(this.readArg(cpu, 0));
+				const lprc = this.readArg(cpu, 1);
+				let hit = false;
+				if (obj && obj.kind === 'region' && lprc !== 0) {
+					const l = this.mem.readI32(lprc);
+					const t = this.mem.readI32(lprc + 4);
+					const rr = this.mem.readI32(lprc + 8);
+					const b = this.mem.readI32(lprc + 12);
+					hit = obj.rects.some((r) => l < r.right && rr > r.left && t < r.bottom && b > r.top);
+				}
+				this.returnStdcall(cpu, hit ? 1 : 0, 2);
+				return;
+			}
+
+			case 'OffsetRgn': {
+				const obj = this.gdi.getObject(this.readArg(cpu, 0));
+				const dx = this.readArg(cpu, 1) | 0;
+				const dy = this.readArg(cpu, 2) | 0;
+				if (!obj || obj.kind !== 'region') {
+					this.returnStdcall(cpu, 0, 3);
+					return;
+				}
+				for (const r of obj.rects) {
+					r.left += dx;
+					r.right += dx;
+					r.top += dy;
+					r.bottom += dy;
+				}
+				this.returnStdcall(cpu, obj.rects.length === 0 ? 1 : obj.rects.length === 1 ? 2 : 3, 3);
+				return;
+			}
+
+			case 'EqualRgn': {
+				const a = this.gdi.getObject(this.readArg(cpu, 0));
+				const b = this.gdi.getObject(this.readArg(cpu, 1));
+				if (!a || !b || a.kind !== 'region' || b.kind !== 'region') {
+					this.returnStdcall(cpu, 0xffff_ffff, 2); // ERROR
+					return;
+				}
+				const key = (rs: ReadonlyArray<{ left: number; top: number; right: number; bottom: number }>) =>
+					rs.map((r) => `${r.top},${r.left},${r.bottom},${r.right}`).sort().join(';');
+				this.returnStdcall(cpu, key(a.rects) === key(b.rects) ? 1 : 0, 2);
 				return;
 			}
 
