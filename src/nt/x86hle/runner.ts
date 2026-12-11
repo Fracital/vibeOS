@@ -1331,6 +1331,23 @@ export class X86HleKernel {
 			});
 		};
 
+		const yieldChannel = typeof MessageChannel === 'function' ? new MessageChannel() : null;
+		if (yieldChannel) {
+			yieldChannel.port1.onmessage = () => {
+				if (running && !tickInFlight) void tick();
+			};
+		}
+		const yieldThenTick = () => {
+			if (yieldChannel) {
+				yieldChannel.port2.postMessage(null);
+				return;
+			}
+			timeoutId = setTimeout(() => {
+				timeoutId = null;
+				if (running && !tickInFlight) void tick();
+			}, 0);
+		};
+
 		const tick = async () => {
 			if (!running || tickInFlight) return;
 			tickInFlight = true;
@@ -1351,12 +1368,11 @@ export class X86HleKernel {
 					return;
 				}
 				if (wakeQueued) {
+					// a macrotask, not a microtask: chained microtask ticks gave the page no
+					// chance to paint, so a guest that kept waking itself froze every other
+					// window's chrome until it went idle
 					wakeQueued = false;
-					queueMicrotask(() => {
-						if (running && !tickInFlight) {
-							void tick();
-						}
-					});
+					yieldThenTick();
 				} else {
 					scheduleNext();
 				}
@@ -1380,6 +1396,10 @@ export class X86HleKernel {
 			stop: () => {
 				running = false;
 				wakeQueued = false;
+				if (yieldChannel) {
+					yieldChannel.port1.onmessage = null;
+					yieldChannel.port1.close();
+				}
 				if (this.activeStepLoopWake === wakeNow) {
 					this.activeStepLoopWake = null;
 				}

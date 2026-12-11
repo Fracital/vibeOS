@@ -2030,27 +2030,35 @@ export function launchVmRuntime(
 			let lastGuestResizeW = 0;
 			let lastGuestResizeH = 0;
 
+			let lastGuestResizeAt = 0;
 			const scheduleGuestResizeHint = (vpW: number, vpH: number, immediate = false): void => {
-				if (!autoResizeGuest && !seamlessMode) return;
+				// in seamless mode the guest takes the whole vibeOS desktop size, which the
+				// session sends itself (setSeamlessMode and its window resize listener); the
+				// viewport size here could still be the windowed one and fight that request
+				if (!autoResizeGuest || seamlessMode) return;
 				if (!emulatorReady || vpW < 320 || vpH < 200) return;
-				const targetW = Math.max(320, Math.min(1920, Math.round(vpW / 8) * 8));
-				const targetH = Math.max(200, Math.min(1200, Math.round(vpH / 8) * 8));
+				const targetW = Math.max(320, Math.round(vpW / 8) * 8);
+				const targetH = Math.max(200, Math.round(vpH / 2) * 2);
 				if (targetW === lastGuestResizeW && targetH === lastGuestResizeH) return;
 				const flush = (): void => {
 					guestResizeHintTimer = 0;
 					if (closed) return;
 					lastGuestResizeW = targetW;
 					lastGuestResizeH = targetH;
+					lastGuestResizeAt = performance.now();
 					session.requestGuestResize?.(targetW, targetH);
 				};
 				if (guestResizeHintTimer) {
 					window.clearTimeout(guestResizeHintTimer);
 					guestResizeHintTimer = 0;
 				}
-				if (immediate) {
+				// the first size of a drag goes out at once; while the drag continues the guest
+				// gets at most one mode change per 100 ms and always the final size
+				const sinceLast = performance.now() - lastGuestResizeAt;
+				if (immediate || sinceLast >= 100) {
 					flush();
 				} else {
-					guestResizeHintTimer = window.setTimeout(flush, 120);
+					guestResizeHintTimer = window.setTimeout(flush, 100 - sinceLast);
 				}
 			};
 
@@ -2650,11 +2658,10 @@ export function launchVmRuntime(
 					viewport.style.background = 'transparent';
 					screenEl.style.background = 'transparent';
 
-					// Ask SVGA/Guest Additions capable guests to resize to the host desktop area.
+					// Ask SVGA/Guest Additions capable guests to resize to the host desktop area
+					// (the vibeOS desktop below its 26 px panel), the same size setSeamlessMode sends.
 					if (typeof session.requestGuestResize === 'function') {
-						const hostW = Math.max(640, Math.floor(window.innerWidth) & ~7);
-						const hostH = Math.max(400, Math.floor(Math.max(400, window.innerHeight - 26)) & ~1);
-						session.requestGuestResize(hostW, hostH);
+						session.requestGuestResize(Math.floor(window.innerWidth), Math.max(200, Math.floor(window.innerHeight) - 26));
 					}
 					syncSeamlessCanvasRect();
 
@@ -2670,7 +2677,6 @@ export function launchVmRuntime(
 					seamlessLastFrame = null;
 					window.addEventListener('pointermove', onSeamlessPointerMove, { passive: true });
 					scheduleSeamlessComposite();
-					scheduleGuestResizeHint(viewport.clientWidth, viewport.clientHeight, true);
 
 					// Briefly reveal the mini-toolbar so the user sees its top-edge hover location.
 					if (!miniToolbarPinned && showMiniToolbarEnabled) {

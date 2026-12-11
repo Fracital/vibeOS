@@ -2338,7 +2338,7 @@ export class VibeDosSession implements VmSession {
 
 	private uninstallSeamlessResizeListener(): void {
 		if (this.seamlessResizeTimer) {
-			window.clearTimeout(this.seamlessResizeTimer);
+			window.cancelAnimationFrame(this.seamlessResizeTimer);
 			this.seamlessResizeTimer = 0;
 		}
 		this.seamlessResizeCleanup?.();
@@ -2350,10 +2350,10 @@ export class VibeDosSession implements VmSession {
 		if (typeof window === 'undefined') return;
 		const onResize = (): void => {
 			if (!this.seamlessEnabled || this.destroyed) return;
-			if (this.seamlessResizeTimer) {
-				window.clearTimeout(this.seamlessResizeTimer);
-			}
-			this.seamlessResizeTimer = window.setTimeout(() => {
+			// one request per animation frame: the guest sees the new desktop size on the
+			// next frame instead of after a 100 ms quiet period
+			if (this.seamlessResizeTimer) return;
+			this.seamlessResizeTimer = window.requestAnimationFrame(() => {
 				this.seamlessResizeTimer = 0;
 				if (!this.seamlessEnabled || this.destroyed) return;
 				const hostSize = this.getHostSeamlessDesktopSize();
@@ -2364,7 +2364,7 @@ export class VibeDosSession implements VmSession {
 					hostHeight: hostSize.height,
 				});
 				this.requestGuestResize(hostSize.width, hostSize.height);
-			}, 100);
+			});
 		};
 		window.addEventListener('resize', onResize, { passive: true });
 		this.seamlessResizeCleanup = () => {

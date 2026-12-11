@@ -5124,6 +5124,9 @@ export class Win32HtmlRenderer {
 	private readonly childCanvases = new Map<number, ChildCanvasRecord>();
 	private readonly fbCache = new Map<number, CachedFramebuffer>();
 	private fbRevision = 1;
+	// windows whose newest framebuffer has not reached its canvas yet, flushed once per frame
+	private readonly pendingBlits = new Set<number>();
+	private blitFrame = 0;
 	private activeContextMenuEl: HTMLElement | null = null;
 	private activeTrayFlyoutEl: HTMLElement | null = null;
 	private activeTrayFlyoutKind: 'clock' | 'quick' | null = null;
@@ -7070,15 +7073,41 @@ export class Win32HtmlRenderer {
 		const h = Math.max(1, Math.trunc(height));
 		const revision = this.fbRevision++;
 		this.fbCache.set(hwnd, { width: w, height: h, rgba: pixels, revision });
-
-		const rec = this.windows.get(hwnd);
-		if (rec) {
-			this.blitToCanvas(rec, w, h, pixels, revision);
+		// a guest can present the same window many times in one tick (UpdateWindow, every
+		// DirectDraw Blt); copying each one to the canvas on the spot made one busy window
+		// stall the title bars, menus and other windows, so canvases take the newest pixels
+		// once per animation frame instead
+		this.pendingBlits.add(hwnd);
+		const view = this.doc.defaultView;
+		if (!view || typeof view.requestAnimationFrame !== 'function') {
+			this.flushFramebuffers();
 			return;
 		}
-		const childRec = this.childCanvases.get(hwnd);
-		if (childRec) {
-			this.blitToChildCanvas(childRec, w, h, pixels, revision);
+		if (this.blitFrame === 0) {
+			this.blitFrame = view.requestAnimationFrame(() => {
+				this.blitFrame = 0;
+				this.flushFramebuffers();
+			});
+		}
+	}
+
+	// copies every pending framebuffer to its canvas now (also used before a canvas is read)
+	flushFramebuffers(): void {
+		if (this.pendingBlits.size === 0) return;
+		const hwnds = [...this.pendingBlits];
+		this.pendingBlits.clear();
+		for (const hwnd of hwnds) {
+			const fb = this.fbCache.get(hwnd);
+			if (!fb) continue;
+			const rec = this.windows.get(hwnd);
+			if (rec) {
+				this.blitToCanvas(rec, fb.width, fb.height, fb.rgba, fb.revision);
+				continue;
+			}
+			const childRec = this.childCanvases.get(hwnd);
+			if (childRec) {
+				this.blitToChildCanvas(childRec, fb.width, fb.height, fb.rgba, fb.revision);
+			}
 		}
 	}
 
@@ -9864,6 +9893,11 @@ export class Win32HtmlRenderer {
 	}
 
 	destroy(): void {
+		if (this.blitFrame !== 0) {
+			this.doc.defaultView?.cancelAnimationFrame(this.blitFrame);
+			this.blitFrame = 0;
+		}
+		this.pendingBlits.clear();
 		this.activeDragCleanup?.();
 		this.activeDragCleanup = null;
 		this.attachedKernel = null;
