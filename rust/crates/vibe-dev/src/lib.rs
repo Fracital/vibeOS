@@ -3,6 +3,7 @@
 //! VDS1 snapshot saved in the browser resumes here.
 
 pub mod ahci;
+pub mod audio;
 pub mod bios;
 pub mod device;
 pub mod disk;
@@ -11,6 +12,7 @@ pub mod ide;
 pub mod machine;
 pub mod memory;
 pub mod pci;
+pub mod serial_mouse;
 pub mod snapshot;
 pub mod svga;
 pub mod vga;

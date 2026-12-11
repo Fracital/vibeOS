@@ -1,0 +1,7948 @@
+[
+{
+"name": "sb16_dsp_basics",
+"device": "audio",
+"ops": [
+{
+"op": "state"
+},
+{
+"op": "in",
+"port": 558,
+"size": 1
+},
+{
+"op": "in",
+"port": 554,
+"size": 1
+},
+{
+"op": "out",
+"port": 550,
+"size": 1,
+"value": 1
+},
+{
+"op": "out",
+"port": 550,
+"size": 1,
+"value": 0
+},
+{
+"op": "in",
+"port": 558,
+"size": 1
+},
+{
+"op": "in",
+"port": 554,
+"size": 1
+},
+{
+"op": "in",
+"port": 554,
+"size": 1
+},
+{
+"op": "in",
+"port": 556,
+"size": 1
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 225
+},
+{
+"op": "in",
+"port": 558,
+"size": 1
+},
+{
+"op": "in",
+"port": 554,
+"size": 1
+},
+{
+"op": "in",
+"port": 554,
+"size": 1
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 224
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 90
+},
+{
+"op": "in",
+"port": 554,
+"size": 1
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 216
+},
+{
+"op": "in",
+"port": 554,
+"size": 1
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 209
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 216
+},
+{
+"op": "in",
+"port": 554,
+"size": 1
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 228
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 119
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 232
+},
+{
+"op": "in",
+"port": 554,
+"size": 1
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 16
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 192
+},
+{
+"op": "state"
+},
+{
+"op": "call",
+"fn": "mix",
+"frames": 64,
+"rate": 44100,
+"port61": 0,
+"reload": 0
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 16
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 32
+},
+{
+"op": "call",
+"fn": "mix",
+"frames": 16,
+"rate": 44100,
+"port61": 0,
+"reload": 0
+},
+{
+"op": "in",
+"port": 545,
+"size": 1
+},
+{
+"op": "in",
+"port": 547,
+"size": 1
+},
+{
+"op": "in",
+"port": 548,
+"size": 1
+},
+{
+"op": "in",
+"port": 549,
+"size": 1
+},
+{
+"op": "in",
+"port": 551,
+"size": 1
+},
+{
+"op": "in",
+"port": 552,
+"size": 1
+},
+{
+"op": "in",
+"port": 553,
+"size": 1
+},
+{
+"op": "in",
+"port": 555,
+"size": 1
+},
+{
+"op": "in",
+"port": 557,
+"size": 1
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 242
+},
+{
+"op": "call",
+"fn": "volumes"
+},
+{
+"op": "out",
+"port": 548,
+"size": 1,
+"value": 130
+},
+{
+"op": "in",
+"port": 549,
+"size": 1
+},
+{
+"op": "in",
+"port": 558,
+"size": 1
+},
+{
+"op": "out",
+"port": 548,
+"size": 1,
+"value": 130
+},
+{
+"op": "in",
+"port": 549,
+"size": 1
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 243
+},
+{
+"op": "out",
+"port": 548,
+"size": 1,
+"value": 130
+},
+{
+"op": "in",
+"port": 549,
+"size": 1
+},
+{
+"op": "in",
+"port": 559,
+"size": 1
+},
+{
+"op": "in",
+"port": 549,
+"size": 1
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 165
+},
+{
+"op": "state"
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 0
+},
+{
+"op": "state"
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 255
+},
+{
+"op": "state"
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 65
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 172
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 68
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 66
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 0
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 16
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 65
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 255
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 255
+},
+{
+"op": "state"
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 20
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 5
+},
+{
+"op": "state"
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 0
+},
+{
+"op": "state"
+},
+{
+"op": "out",
+"port": 550,
+"size": 1,
+"value": 1
+},
+{
+"op": "out",
+"port": 550,
+"size": 1,
+"value": 1
+},
+{
+"op": "out",
+"port": 550,
+"size": 1,
+"value": 0
+},
+{
+"op": "out",
+"port": 550,
+"size": 1,
+"value": 0
+},
+{
+"op": "in",
+"port": 554,
+"size": 1
+},
+{
+"op": "in",
+"port": 554,
+"size": 1
+},
+{
+"op": "state"
+}
+]
+},
+{
+"name": "sb16_mixer",
+"device": "audio",
+"ops": [
+{
+"op": "call",
+"fn": "volumes"
+},
+{
+"op": "out",
+"port": 548,
+"size": 1,
+"value": 4
+},
+{
+"op": "out",
+"port": 549,
+"size": 1,
+"value": 154
+},
+{
+"op": "out",
+"port": 548,
+"size": 1,
+"value": 4
+},
+{
+"op": "in",
+"port": 548,
+"size": 1
+},
+{
+"op": "in",
+"port": 549,
+"size": 1
+},
+{
+"op": "out",
+"port": 548,
+"size": 1,
+"value": 34
+},
+{
+"op": "out",
+"port": 549,
+"size": 1,
+"value": 95
+},
+{
+"op": "out",
+"port": 548,
+"size": 1,
+"value": 34
+},
+{
+"op": "in",
+"port": 548,
+"size": 1
+},
+{
+"op": "in",
+"port": 549,
+"size": 1
+},
+{
+"op": "out",
+"port": 548,
+"size": 1,
+"value": 38
+},
+{
+"op": "out",
+"port": 549,
+"size": 1,
+"value": 49
+},
+{
+"op": "out",
+"port": 548,
+"size": 1,
+"value": 38
+},
+{
+"op": "in",
+"port": 548,
+"size": 1
+},
+{
+"op": "in",
+"port": 549,
+"size": 1
+},
+{
+"op": "out",
+"port": 548,
+"size": 1,
+"value": 48
+},
+{
+"op": "out",
+"port": 549,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 548,
+"size": 1,
+"value": 48
+},
+{
+"op": "in",
+"port": 548,
+"size": 1
+},
+{
+"op": "in",
+"port": 549,
+"size": 1
+},
+{
+"op": "out",
+"port": 548,
+"size": 1,
+"value": 53
+},
+{
+"op": "out",
+"port": 549,
+"size": 1,
+"value": 24
+},
+{
+"op": "out",
+"port": 548,
+"size": 1,
+"value": 53
+},
+{
+"op": "in",
+"port": 548,
+"size": 1
+},
+{
+"op": "in",
+"port": 549,
+"size": 1
+},
+{
+"op": "out",
+"port": 548,
+"size": 1,
+"value": 128
+},
+{
+"op": "out",
+"port": 549,
+"size": 1,
+"value": 4
+},
+{
+"op": "out",
+"port": 548,
+"size": 1,
+"value": 128
+},
+{
+"op": "in",
+"port": 548,
+"size": 1
+},
+{
+"op": "in",
+"port": 549,
+"size": 1
+},
+{
+"op": "out",
+"port": 548,
+"size": 1,
+"value": 129
+},
+{
+"op": "out",
+"port": 549,
+"size": 1,
+"value": 65
+},
+{
+"op": "out",
+"port": 548,
+"size": 1,
+"value": 129
+},
+{
+"op": "in",
+"port": 548,
+"size": 1
+},
+{
+"op": "in",
+"port": 549,
+"size": 1
+},
+{
+"op": "out",
+"port": 548,
+"size": 1,
+"value": 59
+},
+{
+"op": "out",
+"port": 549,
+"size": 1,
+"value": 128
+},
+{
+"op": "out",
+"port": 548,
+"size": 1,
+"value": 59
+},
+{
+"op": "in",
+"port": 548,
+"size": 1
+},
+{
+"op": "in",
+"port": 549,
+"size": 1
+},
+{
+"op": "out",
+"port": 548,
+"size": 1,
+"value": 255
+},
+{
+"op": "out",
+"port": 549,
+"size": 1,
+"value": 18
+},
+{
+"op": "out",
+"port": 548,
+"size": 1,
+"value": 255
+},
+{
+"op": "in",
+"port": 548,
+"size": 1
+},
+{
+"op": "in",
+"port": 549,
+"size": 1
+},
+{
+"op": "call",
+"fn": "volumes"
+},
+{
+"op": "state"
+},
+{
+"op": "out",
+"port": 548,
+"size": 1,
+"value": 48
+},
+{
+"op": "in",
+"port": 549,
+"size": 1
+},
+{
+"op": "out",
+"port": 548,
+"size": 1,
+"value": 49
+},
+{
+"op": "in",
+"port": 549,
+"size": 1
+},
+{
+"op": "out",
+"port": 548,
+"size": 1,
+"value": 50
+},
+{
+"op": "in",
+"port": 549,
+"size": 1
+},
+{
+"op": "out",
+"port": 548,
+"size": 1,
+"value": 51
+},
+{
+"op": "in",
+"port": 549,
+"size": 1
+},
+{
+"op": "out",
+"port": 548,
+"size": 1,
+"value": 52
+},
+{
+"op": "in",
+"port": 549,
+"size": 1
+},
+{
+"op": "out",
+"port": 548,
+"size": 1,
+"value": 53
+},
+{
+"op": "in",
+"port": 549,
+"size": 1
+},
+{
+"op": "out",
+"port": 548,
+"size": 1,
+"value": 128
+},
+{
+"op": "in",
+"port": 549,
+"size": 1
+},
+{
+"op": "out",
+"port": 548,
+"size": 1,
+"value": 129
+},
+{
+"op": "in",
+"port": 549,
+"size": 1
+},
+{
+"op": "out",
+"port": 548,
+"size": 1,
+"value": 130
+},
+{
+"op": "in",
+"port": 549,
+"size": 1
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 242
+},
+{
+"op": "out",
+"port": 548,
+"size": 1,
+"value": 128
+},
+{
+"op": "out",
+"port": 549,
+"size": 1,
+"value": 1
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 242
+},
+{
+"op": "out",
+"port": 548,
+"size": 1,
+"value": 128
+},
+{
+"op": "out",
+"port": 549,
+"size": 1,
+"value": 8
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 242
+},
+{
+"op": "out",
+"port": 548,
+"size": 1,
+"value": 129
+},
+{
+"op": "out",
+"port": 549,
+"size": 1,
+"value": 137
+},
+{
+"op": "out",
+"port": 548,
+"size": 1,
+"value": 0
+},
+{
+"op": "out",
+"port": 549,
+"size": 1,
+"value": 0
+},
+{
+"op": "call",
+"fn": "volumes"
+},
+{
+"op": "state"
+}
+]
+},
+{
+"name": "sb16_dma8_single",
+"device": "audio",
+"ops": [
+{
+"op": "poke",
+"addr": 73728,
+"len": 1024,
+"mul": 37,
+"add": 11
+},
+{
+"op": "out",
+"port": 550,
+"size": 1,
+"value": 1
+},
+{
+"op": "out",
+"port": 550,
+"size": 1,
+"value": 0
+},
+{
+"op": "in",
+"port": 554,
+"size": 1
+},
+{
+"op": "call",
+"fn": "dma_out",
+"writes": [
+[
+10,
+5
+],
+[
+12,
+0
+],
+[
+2,
+0
+],
+[
+2,
+32
+],
+[
+3,
+43
+],
+[
+3,
+1
+],
+[
+131,
+1
+],
+[
+11,
+73
+],
+[
+10,
+1
+]
+]
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 165
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 209
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 20
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 43
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 1
+},
+{
+"op": "state"
+},
+{
+"op": "call",
+"fn": "mix",
+"frames": 256,
+"rate": 44100,
+"port61": 0,
+"reload": 0
+},
+{
+"op": "call",
+"fn": "dma_state"
+},
+{
+"op": "state"
+},
+{
+"op": "call",
+"fn": "mix",
+"frames": 1200,
+"rate": 44100,
+"port61": 0,
+"reload": 0
+},
+{
+"op": "in",
+"port": 558,
+"size": 1
+},
+{
+"op": "out",
+"port": 548,
+"size": 1,
+"value": 130
+},
+{
+"op": "in",
+"port": 549,
+"size": 1
+},
+{
+"op": "state"
+},
+{
+"op": "call",
+"fn": "dma_state"
+},
+{
+"op": "call",
+"fn": "mix",
+"frames": 64,
+"rate": 44100,
+"port61": 0,
+"reload": 0
+}
+]
+},
+{
+"name": "sb16_dma8_autoinit",
+"device": "audio",
+"ops": [
+{
+"op": "poke",
+"addr": 147456,
+"len": 512,
+"mul": 91,
+"add": 3
+},
+{
+"op": "out",
+"port": 550,
+"size": 1,
+"value": 1
+},
+{
+"op": "out",
+"port": 550,
+"size": 1,
+"value": 0
+},
+{
+"op": "call",
+"fn": "dma_out",
+"writes": [
+[
+10,
+5
+],
+[
+12,
+0
+],
+[
+2,
+0
+],
+[
+2,
+64
+],
+[
+3,
+255
+],
+[
+3,
+1
+],
+[
+131,
+2
+],
+[
+11,
+89
+],
+[
+10,
+1
+]
+]
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 209
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 65
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 86
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 34
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 72
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 127
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 0
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 28
+},
+{
+"op": "state"
+},
+{
+"op": "call",
+"fn": "mix",
+"frames": 400,
+"rate": 44100,
+"port61": 0,
+"reload": 0
+},
+{
+"op": "in",
+"port": 558,
+"size": 1
+},
+{
+"op": "call",
+"fn": "mix",
+"frames": 400,
+"rate": 44100,
+"port61": 0,
+"reload": 0
+},
+{
+"op": "in",
+"port": 558,
+"size": 1
+},
+{
+"op": "state"
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 208
+},
+{
+"op": "call",
+"fn": "mix",
+"frames": 100,
+"rate": 44100,
+"port61": 0,
+"reload": 0
+},
+{
+"op": "state"
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 212
+},
+{
+"op": "call",
+"fn": "mix",
+"frames": 100,
+"rate": 44100,
+"port61": 0,
+"reload": 0
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 218
+},
+{
+"op": "call",
+"fn": "mix",
+"frames": 600,
+"rate": 44100,
+"port61": 0,
+"reload": 0
+},
+{
+"op": "in",
+"port": 558,
+"size": 1
+},
+{
+"op": "state"
+},
+{
+"op": "call",
+"fn": "dma_state"
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 211
+},
+{
+"op": "call",
+"fn": "mix",
+"frames": 32,
+"rate": 44100,
+"port61": 0,
+"reload": 0
+},
+{
+"op": "state"
+}
+]
+},
+{
+"name": "sb16_dma16_stereo",
+"device": "audio",
+"ops": [
+{
+"op": "poke",
+"addr": 262144,
+"len": 2048,
+"mul": 2654435761,
+"add": 77,
+"shift": 13
+},
+{
+"op": "out",
+"port": 550,
+"size": 1,
+"value": 1
+},
+{
+"op": "out",
+"port": 550,
+"size": 1,
+"value": 0
+},
+{
+"op": "call",
+"fn": "dma_out",
+"writes": [
+[
+212,
+5
+],
+[
+216,
+0
+],
+[
+196,
+0
+],
+[
+196,
+0
+],
+[
+198,
+255
+],
+[
+198,
+3
+],
+[
+139,
+4
+],
+[
+214,
+89
+],
+[
+212,
+1
+]
+]
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 65
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 172
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 68
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 182
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 48
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 255
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 0
+},
+{
+"op": "state"
+},
+{
+"op": "call",
+"fn": "mix",
+"frames": 300,
+"rate": 44100,
+"port61": 0,
+"reload": 0
+},
+{
+"op": "in",
+"port": 559,
+"size": 1
+},
+{
+"op": "out",
+"port": 548,
+"size": 1,
+"value": 130
+},
+{
+"op": "in",
+"port": 549,
+"size": 1
+},
+{
+"op": "call",
+"fn": "mix",
+"frames": 300,
+"rate": 44100,
+"port61": 0,
+"reload": 0
+},
+{
+"op": "state"
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 213
+},
+{
+"op": "call",
+"fn": "mix",
+"frames": 50,
+"rate": 44100,
+"port61": 0,
+"reload": 0
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 214
+},
+{
+"op": "call",
+"fn": "mix",
+"frames": 50,
+"rate": 44100,
+"port61": 0,
+"reload": 0
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 217
+},
+{
+"op": "call",
+"fn": "mix",
+"frames": 400,
+"rate": 44100,
+"port61": 0,
+"reload": 0
+},
+{
+"op": "in",
+"port": 559,
+"size": 1
+},
+{
+"op": "state"
+},
+{
+"op": "call",
+"fn": "dma_state"
+},
+{
+"op": "out",
+"port": 550,
+"size": 1,
+"value": 1
+},
+{
+"op": "out",
+"port": 550,
+"size": 1,
+"value": 0
+},
+{
+"op": "call",
+"fn": "dma_out",
+"writes": [
+[
+212,
+5
+],
+[
+216,
+0
+],
+[
+196,
+0
+],
+[
+196,
+1
+],
+[
+198,
+127
+],
+[
+198,
+0
+],
+[
+139,
+4
+],
+[
+214,
+73
+],
+[
+212,
+1
+]
+]
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 65
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 43
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 17
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 176
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 0
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 63
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 0
+},
+{
+"op": "call",
+"fn": "mix",
+"frames": 256,
+"rate": 44100,
+"port61": 0,
+"reload": 0
+},
+{
+"op": "state"
+}
+]
+},
+{
+"name": "sb16_dma8_stereo_silence",
+"device": "audio",
+"ops": [
+{
+"op": "poke",
+"addr": 196608,
+"len": 256,
+"mul": 5,
+"add": 128
+},
+{
+"op": "out",
+"port": 550,
+"size": 1,
+"value": 1
+},
+{
+"op": "out",
+"port": 550,
+"size": 1,
+"value": 0
+},
+{
+"op": "call",
+"fn": "dma_out",
+"writes": [
+[
+10,
+7
+],
+[
+12,
+0
+],
+[
+6,
+0
+],
+[
+6,
+0
+],
+[
+7,
+255
+],
+[
+7,
+0
+],
+[
+130,
+3
+],
+[
+11,
+91
+],
+[
+10,
+3
+]
+]
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 65
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 31
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 198
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 32
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 63
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 0
+},
+{
+"op": "call",
+"fn": "mix",
+"frames": 200,
+"rate": 44100,
+"port61": 0,
+"reload": 0
+},
+{
+"op": "state"
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 198
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 48
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 15
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 0
+},
+{
+"op": "call",
+"fn": "mix",
+"frames": 100,
+"rate": 44100,
+"port61": 0,
+"reload": 0
+},
+{
+"op": "state"
+},
+{
+"op": "out",
+"port": 548,
+"size": 1,
+"value": 129
+},
+{
+"op": "out",
+"port": 549,
+"size": 1,
+"value": 40
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 192
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 0
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 7
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 0
+},
+{
+"op": "call",
+"fn": "dma_out",
+"writes": [
+[
+10,
+7
+],
+[
+12,
+0
+],
+[
+6,
+16
+],
+[
+6,
+0
+],
+[
+7,
+15
+],
+[
+7,
+0
+],
+[
+130,
+3
+],
+[
+11,
+75
+],
+[
+10,
+3
+]
+]
+},
+{
+"op": "call",
+"fn": "mix",
+"frames": 64,
+"rate": 44100,
+"port61": 0,
+"reload": 0
+},
+{
+"op": "state"
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 128
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 99
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 0
+},
+{
+"op": "state"
+},
+{
+"op": "call",
+"fn": "mix",
+"frames": 30,
+"rate": 44100,
+"port61": 0,
+"reload": 0
+},
+{
+"op": "state"
+},
+{
+"op": "call",
+"fn": "mix",
+"frames": 500,
+"rate": 44100,
+"port61": 0,
+"reload": 0
+},
+{
+"op": "state"
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 196
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 0
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 3
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 0
+},
+{
+"op": "call",
+"fn": "mix",
+"frames": 10,
+"rate": 44100,
+"port61": 0,
+"reload": 0
+},
+{
+"op": "state"
+},
+{
+"op": "call",
+"fn": "dma_out",
+"writes": [
+[
+10,
+7
+]
+]
+},
+{
+"op": "call",
+"fn": "mix",
+"frames": 10,
+"rate": 44100,
+"port61": 0,
+"reload": 0
+},
+{
+"op": "state"
+}
+]
+},
+{
+"name": "opl_timers",
+"device": "audio",
+"ops": [
+{
+"op": "call",
+"fn": "clock",
+"us": 0
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 4
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 96
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 4
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 128
+},
+{
+"op": "in",
+"port": 904,
+"size": 1
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 2
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 255
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 4
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 33
+},
+{
+"op": "in",
+"port": 904,
+"size": 1
+},
+{
+"op": "state"
+},
+{
+"op": "call",
+"fn": "clock",
+"us": 125
+},
+{
+"op": "in",
+"port": 904,
+"size": 1
+},
+{
+"op": "in",
+"port": 904,
+"size": 1
+},
+{
+"op": "in",
+"port": 904,
+"size": 1
+},
+{
+"op": "in",
+"port": 904,
+"size": 1
+},
+{
+"op": "in",
+"port": 904,
+"size": 1
+},
+{
+"op": "in",
+"port": 904,
+"size": 1
+},
+{
+"op": "in",
+"port": 904,
+"size": 1
+},
+{
+"op": "state"
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 4
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 96
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 4
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 128
+},
+{
+"op": "in",
+"port": 904,
+"size": 1
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 3
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 240
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 4
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 66
+},
+{
+"op": "call",
+"fn": "clock",
+"us": 1000
+},
+{
+"op": "in",
+"port": 904,
+"size": 1
+},
+{
+"op": "call",
+"fn": "clock",
+"us": 6000
+},
+{
+"op": "in",
+"port": 904,
+"size": 1
+},
+{
+"op": "state"
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 4
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 34
+},
+{
+"op": "call",
+"fn": "clock",
+"us": 9000
+},
+{
+"op": "in",
+"port": 904,
+"size": 1
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 4
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 3
+},
+{
+"op": "call",
+"fn": "clock",
+"us": 50000
+},
+{
+"op": "in",
+"port": 904,
+"size": 1
+},
+{
+"op": "state"
+},
+{
+"op": "call",
+"fn": "opl_advance",
+"us": 1234.5
+},
+{
+"op": "state"
+},
+{
+"op": "call",
+"fn": "clock",
+"us": 40000
+},
+{
+"op": "in",
+"port": 904,
+"size": 1
+},
+{
+"op": "in",
+"port": 905,
+"size": 1
+},
+{
+"op": "in",
+"port": 906,
+"size": 1
+},
+{
+"op": "in",
+"port": 907,
+"size": 1
+},
+{
+"op": "out",
+"port": 552,
+"size": 1,
+"value": 4
+},
+{
+"op": "out",
+"port": 553,
+"size": 1,
+"value": 128
+},
+{
+"op": "in",
+"port": 552,
+"size": 1
+},
+{
+"op": "in",
+"port": 544,
+"size": 1
+},
+{
+"op": "in",
+"port": 545,
+"size": 1
+},
+{
+"op": "state"
+}
+]
+},
+{
+"name": "opl_synthesis",
+"device": "audio",
+"ops": [
+{
+"op": "call",
+"fn": "clock",
+"us": 0
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 0
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 128
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 0
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 65
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 7
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 129
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 17
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 66
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 14
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 130
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 34
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 72
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 21
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 136
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 51
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 73
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 28
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 137
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 68
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 74
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 35
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 138
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 85
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 80
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 42
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 144
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 118
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 81
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 49
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 145
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 135
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 82
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 56
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 146
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 152
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 67
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 63
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 131
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 169
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 68
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 6
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 132
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 186
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 69
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 13
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 133
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 219
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 75
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 20
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 139
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 236
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 76
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 27
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 140
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 253
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 77
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 34
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 141
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 14
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 83
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 41
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 147
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 31
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 84
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 48
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 148
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 48
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 85
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 55
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 149
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 65
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 70
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 62
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 134
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 82
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 71
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 5
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 135
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 99
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 78
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 12
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 142
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 116
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 86
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 19
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 150
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 133
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 95
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 26
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 159
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 166
+},
+{
+"op": "state"
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 0
+},
+{
+"op": "state"
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 1
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 2
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 3
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 4
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 5
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 6
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 7
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 8
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 9
+},
+{
+"op": "state"
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 10
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 11
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 12
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 13
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 14
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 15
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 16
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 17
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 18
+},
+{
+"op": "state"
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 19
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 20
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 21
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 22
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 23
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 24
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 25
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 26
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 27
+},
+{
+"op": "state"
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 28
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 29
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 30
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 31
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 32
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 33
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 34
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 35
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 36
+},
+{
+"op": "state"
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 37
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 38
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 39
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 40
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 41
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 42
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 43
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 44
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 45
+},
+{
+"op": "state"
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 46
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 47
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 48
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 49
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 50
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 51
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 52
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 53
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 54
+},
+{
+"op": "state"
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 55
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 56
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 57
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 58
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 59
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 60
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 61
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 62
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 63
+},
+{
+"op": "state"
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 16
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 32
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 33
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 35
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 1
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 16
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 67
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 0
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 96
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 242
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 99
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 243
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 128
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 37
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 131
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 55
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 224
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 0
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 227
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 1
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 192
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 0
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 160
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 65
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 176
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 32
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 33
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 34
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 36
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 33
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 65
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 17
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 68
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 1
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 97
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 243
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 100
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 243
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 129
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 37
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 132
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 55
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 225
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 1
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 228
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 2
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 193
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 3
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 161
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 88
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 177
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 37
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 34
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 35
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 37
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 1
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 66
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 18
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 69
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 2
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 98
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 244
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 101
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 243
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 130
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 37
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 133
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 55
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 226
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 2
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 229
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 3
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 194
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 4
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 162
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 111
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 178
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 42
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 40
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 36
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 43
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 33
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 72
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 19
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 75
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 3
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 104
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 245
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 107
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 243
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 136
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 37
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 139
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 55
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 232
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 3
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 235
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 0
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 195
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 7
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 163
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 134
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 179
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 47
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 41
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 37
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 44
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 1
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 73
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 20
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 76
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 4
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 105
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 164
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 108
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 243
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 137
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 37
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 140
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 55
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 233
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 0
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 236
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 1
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 196
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 8
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 164
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 157
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 180
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 48
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 42
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 38
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 45
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 33
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 74
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 21
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 77
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 5
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 106
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 164
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 109
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 0
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 138
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 37
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 141
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 55
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 234
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 1
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 237
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 2
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 197
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 11
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 165
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 180
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 181
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 53
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 48
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 39
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 51
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 1
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 80
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 22
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 83
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 6
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 112
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 164
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 115
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 243
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 144
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 37
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 147
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 55
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 240
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 2
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 243
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 3
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 198
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 12
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 166
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 203
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 182
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 58
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 49
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 40
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 52
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 33
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 81
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 23
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 84
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 7
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 113
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 164
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 116
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 243
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 145
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 37
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 148
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 245
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 241
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 3
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 244
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 0
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 199
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 15
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 167
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 226
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 183
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 63
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 50
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 41
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 53
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 1
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 82
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 24
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 85
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 8
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 114
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 164
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 117
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 243
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 146
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 37
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 149
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 245
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 242
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 0
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 245
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 1
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 200
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 16
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 168
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 249
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 184
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 32
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 1
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 32
+},
+{
+"op": "state"
+},
+{
+"op": "call",
+"fn": "mix",
+"frames": 512,
+"rate": 44100,
+"port61": 0,
+"reload": 0
+},
+{
+"op": "state"
+},
+{
+"op": "call",
+"fn": "mix",
+"frames": 2048,
+"rate": 44100,
+"port61": 0,
+"reload": 0
+},
+{
+"op": "call",
+"fn": "mix",
+"frames": 256,
+"rate": 22050,
+"port61": 0,
+"reload": 0
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 176
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 0
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 177
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 4
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 178
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 8
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 179
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 12
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 180
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 16
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 181
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 20
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 182
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 24
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 183
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 28
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 184
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 0
+},
+{
+"op": "call",
+"fn": "mix",
+"frames": 1024,
+"rate": 44100,
+"port61": 0,
+"reload": 0
+},
+{
+"op": "state"
+},
+{
+"op": "call",
+"fn": "mix",
+"frames": 4096,
+"rate": 44100,
+"port61": 0,
+"reload": 0
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 5
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 1
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 32
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 2
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 35
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 1
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 96
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 242
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 99
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 212
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 131
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 74
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 224
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 4
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 227
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 7
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 192
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 30
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 160
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 129
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 176
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 45
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 33
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 2
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 36
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 1
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 97
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 242
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 100
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 212
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 132
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 74
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 225
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 5
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 228
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 6
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 193
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 46
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 161
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 130
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 177
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 45
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 34
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 2
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 37
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 1
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 98
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 242
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 101
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 212
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 133
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 74
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 226
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 6
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 229
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 5
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 194
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 30
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 162
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 131
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 178
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 45
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 40
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 2
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 43
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 1
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 104
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 242
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 107
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 212
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 139
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 74
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 232
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 7
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 235
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 4
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 195
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 46
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 163
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 132
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 179
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 45
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 41
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 2
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 44
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 1
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 105
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 242
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 108
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 212
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 140
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 74
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 233
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 4
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 236
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 7
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 196
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 30
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 164
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 133
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 180
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 45
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 42
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 2
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 45
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 1
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 106
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 242
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 109
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 212
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 141
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 74
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 234
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 5
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 237
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 6
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 197
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 46
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 165
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 134
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 181
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 45
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 48
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 2
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 51
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 1
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 112
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 242
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 115
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 212
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 147
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 74
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 240
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 6
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 243
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 5
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 198
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 30
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 166
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 135
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 182
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 45
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 49
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 2
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 52
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 1
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 113
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 242
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 116
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 212
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 148
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 74
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 241
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 7
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 244
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 4
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 199
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 46
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 167
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 136
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 183
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 45
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 50
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 2
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 53
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 1
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 114
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 242
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 117
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 212
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 149
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 74
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 242
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 4
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 245
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 7
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 200
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 30
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 168
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 137
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 184
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 45
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 224
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 4
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 192
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 48
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 176
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 49
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 225
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 5
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 193
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 50
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 177
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 49
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 226
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 6
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 194
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 52
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 178
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 49
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 232
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 7
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 195
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 54
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 179
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 49
+},
+{
+"op": "state"
+},
+{
+"op": "call",
+"fn": "mix",
+"frames": 800,
+"rate": 44100,
+"port61": 0,
+"reload": 0
+},
+{
+"op": "state"
+},
+{
+"op": "out",
+"port": 906,
+"size": 1,
+"value": 5
+},
+{
+"op": "out",
+"port": 907,
+"size": 1,
+"value": 0
+},
+{
+"op": "call",
+"fn": "mix",
+"frames": 300,
+"rate": 44100,
+"port61": 0,
+"reload": 0
+},
+{
+"op": "call",
+"fn": "reset"
+},
+{
+"op": "state"
+},
+{
+"op": "call",
+"fn": "mix",
+"frames": 32,
+"rate": 44100,
+"port61": 0,
+"reload": 0
+}
+]
+},
+{
+"name": "audio_mix_all",
+"device": "audio",
+"ops": [
+{
+"op": "call",
+"fn": "clock",
+"us": 0
+},
+{
+"op": "out",
+"port": 550,
+"size": 1,
+"value": 1
+},
+{
+"op": "out",
+"port": 550,
+"size": 1,
+"value": 0
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 32
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 1
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 35
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 1
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 64
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 0
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 67
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 0
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 96
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 240
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 99
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 240
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 128
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 0
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 131
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 0
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 192
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 1
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 160
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 152
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 176
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 49
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 33
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 1
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 36
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 1
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 97
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 240
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 100
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 240
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 193
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 1
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 161
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 81
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 177
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 50
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 34
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 1
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 37
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 1
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 98
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 240
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 101
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 240
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 194
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 1
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 162
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 82
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 178
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 50
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 40
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 1
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 43
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 1
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 104
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 240
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 107
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 240
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 195
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 1
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 163
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 83
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 179
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 50
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 41
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 1
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 44
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 1
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 105
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 240
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 108
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 240
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 196
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 1
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 164
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 84
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 180
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 50
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 42
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 1
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 45
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 1
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 106
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 240
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 109
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 240
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 197
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 1
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 165
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 85
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 181
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 50
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 48
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 1
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 51
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 1
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 112
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 240
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 115
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 240
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 198
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 1
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 166
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 86
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 182
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 50
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 49
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 1
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 52
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 1
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 113
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 240
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 116
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 240
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 199
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 1
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 167
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 87
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 183
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 50
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 50
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 1
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 53
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 1
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 114
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 240
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 117
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 240
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 200
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 1
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 168
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 88
+},
+{
+"op": "out",
+"port": 904,
+"size": 1,
+"value": 184
+},
+{
+"op": "out",
+"port": 905,
+"size": 1,
+"value": 50
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 209
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 16
+},
+{
+"op": "out",
+"port": 556,
+"size": 1,
+"value": 255
+},
+{
+"op": "call",
+"fn": "mix",
+"frames": 200,
+"rate": 44100,
+"port61": 3,
+"reload": 1193
+},
+{
+"op": "state"
+},
+{
+"op": "out",
+"port": 548,
+"size": 1,
+"value": 38
+},
+{
+"op": "out",
+"port": 549,
+"size": 1,
+"value": 49
+},
+{
+"op": "out",
+"port": 548,
+"size": 1,
+"value": 34
+},
+{
+"op": "out",
+"port": 549,
+"size": 1,
+"value": 132
+},
+{
+"op": "call",
+"fn": "mix",
+"frames": 200,
+"rate": 48000,
+"port61": 3,
+"reload": 1193
+},
+{
+"op": "call",
+"fn": "mix",
+"frames": 100,
+"rate": 44100,
+"port61": 1,
+"reload": 1193
+},
+{
+"op": "state"
+},
+{
+"op": "call",
+"fn": "mix",
+"frames": 100,
+"rate": 44100,
+"port61": 3,
+"reload": 0
+},
+{
+"op": "state"
+},
+{
+"op": "call",
+"fn": "mix",
+"frames": 100,
+"rate": 44100,
+"port61": 3,
+"reload": 50
+},
+{
+"op": "state"
+},
+{
+"op": "call",
+"fn": "speaker",
+"hz": 440,
+"on": true
+},
+{
+"op": "call",
+"fn": "mix",
+"frames": 100,
+"rate": 44100,
+"port61": 0,
+"reload": 0
+},
+{
+"op": "state"
+},
+{
+"op": "call",
+"fn": "speaker",
+"hz": -5,
+"on": true
+},
+{
+"op": "state"
+},
+{
+"op": "call",
+"fn": "mix",
+"frames": 0,
+"rate": 44100,
+"port61": 0,
+"reload": 0
+},
+{
+"op": "call",
+"fn": "mix",
+"frames": 1,
+"rate": 8000,
+"port61": 3,
+"reload": 2000
+}
+]
+},
+{
+"name": "mpu401",
+"device": "audio",
+"ops": [
+{
+"op": "in",
+"port": 817,
+"size": 1
+},
+{
+"op": "in",
+"port": 816,
+"size": 1
+},
+{
+"op": "out",
+"port": 817,
+"size": 1,
+"value": 255
+},
+{
+"op": "in",
+"port": 817,
+"size": 1
+},
+{
+"op": "in",
+"port": 816,
+"size": 1
+},
+{
+"op": "in",
+"port": 817,
+"size": 1
+},
+{
+"op": "out",
+"port": 817,
+"size": 1,
+"value": 172
+},
+{
+"op": "out",
+"port": 817,
+"size": 1,
+"value": 173
+},
+{
+"op": "in",
+"port": 817,
+"size": 1
+},
+{
+"op": "in",
+"port": 816,
+"size": 1
+},
+{
+"op": "in",
+"port": 816,
+"size": 1
+},
+{
+"op": "in",
+"port": 816,
+"size": 1
+},
+{
+"op": "out",
+"port": 817,
+"size": 1,
+"value": 63
+},
+{
+"op": "in",
+"port": 816,
+"size": 1
+},
+{
+"op": "out",
+"port": 816,
+"size": 1,
+"value": 144
+},
+{
+"op": "out",
+"port": 816,
+"size": 1,
+"value": 60
+},
+{
+"op": "out",
+"port": 816,
+"size": 1,
+"value": 127
+},
+{
+"op": "out",
+"port": 817,
+"size": 1,
+"value": 208
+},
+{
+"op": "in",
+"port": 817,
+"size": 1
+},
+{
+"op": "state"
+},
+{
+"op": "out",
+"port": 817,
+"size": 1,
+"value": 255
+},
+{
+"op": "out",
+"port": 817,
+"size": 1,
+"value": 63
+},
+{
+"op": "in",
+"port": 816,
+"size": 1
+},
+{
+"op": "in",
+"port": 816,
+"size": 1
+},
+{
+"op": "state"
+},
+{
+"op": "call",
+"fn": "reset"
+},
+{
+"op": "state"
+}
+]
+},
+{
+"name": "gameport",
+"device": "audio",
+"ops": [
+{
+"op": "call",
+"fn": "clock",
+"us": 0
+},
+{
+"op": "in",
+"port": 513,
+"size": 1
+},
+{
+"op": "call",
+"fn": "discharge"
+},
+{
+"op": "call",
+"fn": "gamepad",
+"axes": [
+-1,
+0,
+0.5,
+1.5
+],
+"buttons": 5
+},
+{
+"op": "call",
+"fn": "discharge"
+},
+{
+"op": "in",
+"port": 513,
+"size": 1
+},
+{
+"op": "call",
+"fn": "clock",
+"us": 1000
+},
+{
+"op": "out",
+"port": 513,
+"size": 1,
+"value": 0
+},
+{
+"op": "in",
+"port": 513,
+"size": 1
+},
+{
+"op": "call",
+"fn": "clock",
+"us": 1125
+},
+{
+"op": "in",
+"port": 513,
+"size": 1
+},
+{
+"op": "call",
+"fn": "clock",
+"us": 1500
+},
+{
+"op": "in",
+"port": 513,
+"size": 1
+},
+{
+"op": "call",
+"fn": "clock",
+"us": 1750
+},
+{
+"op": "in",
+"port": 513,
+"size": 1
+},
+{
+"op": "call",
+"fn": "clock",
+"us": 2500
+},
+{
+"op": "in",
+"port": 513,
+"size": 1
+},
+{
+"op": "in",
+"port": 513,
+"size": 1
+},
+{
+"op": "state"
+},
+{
+"op": "call",
+"fn": "gamepad",
+"axes": [
+0.25,
+-0.75
+],
+"buttons": 31
+},
+{
+"op": "out",
+"port": 513,
+"size": 1,
+"value": 255
+},
+{
+"op": "call",
+"fn": "gameport_advance",
+"us": 100
+},
+{
+"op": "in",
+"port": 513,
+"size": 1
+},
+{
+"op": "call",
+"fn": "gameport_advance",
+"us": 300
+},
+{
+"op": "in",
+"port": 513,
+"size": 1
+},
+{
+"op": "call",
+"fn": "gameport_advance",
+"us": 900
+},
+{
+"op": "in",
+"port": 513,
+"size": 1
+},
+{
+"op": "call",
+"fn": "clock",
+"us": 99000
+},
+{
+"op": "in",
+"port": 513,
+"size": 1
+},
+{
+"op": "state"
+}
+]
+},
+{
+"name": "rtc_model",
+"device": "audio",
+"ops": [
+{
+"op": "call",
+"fn": "rtc_read",
+"reg": 10
+},
+{
+"op": "call",
+"fn": "rtc_read",
+"reg": 11
+},
+{
+"op": "call",
+"fn": "rtc_read",
+"reg": 12
+},
+{
+"op": "call",
+"fn": "rtc_read",
+"reg": 13
+},
+{
+"op": "call",
+"fn": "rtc_rate"
+},
+{
+"op": "call",
+"fn": "rtc_out",
+"port": 112,
+"value": 138
+},
+{
+"op": "call",
+"fn": "rtc_out",
+"port": 113,
+"value": 163
+},
+{
+"op": "call",
+"fn": "rtc_read",
+"reg": 10
+},
+{
+"op": "call",
+"fn": "rtc_rate"
+},
+{
+"op": "call",
+"fn": "rtc_out",
+"port": 112,
+"value": 11
+},
+{
+"op": "call",
+"fn": "rtc_out",
+"port": 113,
+"value": 82
+},
+{
+"op": "call",
+"fn": "rtc_out",
+"port": 112,
+"value": 12
+},
+{
+"op": "call",
+"fn": "rtc_out",
+"port": 113,
+"value": 255
+},
+{
+"op": "call",
+"fn": "rtc_out",
+"port": 112,
+"value": 16
+},
+{
+"op": "call",
+"fn": "rtc_out",
+"port": 113,
+"value": 68
+},
+{
+"op": "call",
+"fn": "rtc_read",
+"reg": 16
+},
+{
+"op": "state"
+},
+{
+"op": "call",
+"fn": "rtc_tick",
+"ms": 0.1,
+"mem": true
+},
+{
+"op": "call",
+"fn": "rtc_read",
+"reg": 12
+},
+{
+"op": "call",
+"fn": "rtc_tick",
+"ms": 0.2,
+"mem": true
+},
+{
+"op": "call",
+"fn": "rtc_read",
+"reg": 12
+},
+{
+"op": "call",
+"fn": "rtc_tick",
+"ms": 1.0,
+"mem": true
+},
+{
+"op": "call",
+"fn": "rtc_read",
+"reg": 12
+},
+{
+"op": "call",
+"fn": "rtc_tick",
+"ms": 999.0,
+"mem": true
+},
+{
+"op": "call",
+"fn": "rtc_read",
+"reg": 12
+},
+{
+"op": "call",
+"fn": "rtc_tick",
+"ms": 0.5,
+"mem": false
+},
+{
+"op": "call",
+"fn": "rtc_read",
+"reg": 12
+},
+{
+"op": "call",
+"fn": "rtc_out",
+"port": 112,
+"value": 10
+},
+{
+"op": "call",
+"fn": "rtc_out",
+"port": 113,
+"value": 33
+},
+{
+"op": "call",
+"fn": "rtc_rate"
+},
+{
+"op": "call",
+"fn": "rtc_tick",
+"ms": 4.0,
+"mem": true
+},
+{
+"op": "call",
+"fn": "rtc_out",
+"port": 113,
+"value": 34
+},
+{
+"op": "call",
+"fn": "rtc_rate"
+},
+{
+"op": "call",
+"fn": "rtc_out",
+"port": 113,
+"value": 32
+},
+{
+"op": "call",
+"fn": "rtc_rate"
+},
+{
+"op": "call",
+"fn": "rtc_tick",
+"ms": 1500,
+"mem": true
+},
+{
+"op": "call",
+"fn": "rtc_tick",
+"ms": 0,
+"mem": true
+},
+{
+"op": "state"
+},
+{
+"op": "call",
+"fn": "reset"
+},
+{
+"op": "state"
+}
+]
+}
+]

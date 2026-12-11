@@ -1,0 +1,843 @@
+[
+{
+"name": "serial_mouse",
+"device": "serialmouse",
+"ops": [
+{
+"op": "poke",
+"addr": 1040,
+"bytes": [
+33,
+4
+]
+},
+{
+"op": "call",
+"fn": "attach_bda"
+},
+{
+"op": "peek",
+"addr": 1024,
+"len": 20
+},
+{
+"op": "state"
+},
+{
+"op": "in",
+"port": 1016,
+"size": 1
+},
+{
+"op": "in",
+"port": 1017,
+"size": 1
+},
+{
+"op": "in",
+"port": 1018,
+"size": 1
+},
+{
+"op": "in",
+"port": 1019,
+"size": 1
+},
+{
+"op": "in",
+"port": 1020,
+"size": 1
+},
+{
+"op": "in",
+"port": 1021,
+"size": 1
+},
+{
+"op": "in",
+"port": 1022,
+"size": 1
+},
+{
+"op": "in",
+"port": 1023,
+"size": 1
+},
+{
+"op": "call",
+"fn": "info"
+},
+{
+"op": "out",
+"port": 1019,
+"size": 1,
+"value": 128
+},
+{
+"op": "out",
+"port": 1016,
+"size": 1,
+"value": 96
+},
+{
+"op": "out",
+"port": 1017,
+"size": 1,
+"value": 0
+},
+{
+"op": "in",
+"port": 1016,
+"size": 1
+},
+{
+"op": "in",
+"port": 1017,
+"size": 1
+},
+{
+"op": "out",
+"port": 1019,
+"size": 1,
+"value": 2
+},
+{
+"op": "in",
+"port": 1019,
+"size": 1
+},
+{
+"op": "out",
+"port": 1020,
+"size": 1,
+"value": 1
+},
+{
+"op": "in",
+"port": 1021,
+"size": 1
+},
+{
+"op": "out",
+"port": 1020,
+"size": 1,
+"value": 11
+},
+{
+"op": "in",
+"port": 1021,
+"size": 1
+},
+{
+"op": "in",
+"port": 1018,
+"size": 1
+},
+{
+"op": "call",
+"fn": "info"
+},
+{
+"op": "in",
+"port": 1016,
+"size": 1
+},
+{
+"op": "in",
+"port": 1016,
+"size": 1
+},
+{
+"op": "in",
+"port": 1021,
+"size": 1
+},
+{
+"op": "out",
+"port": 1017,
+"size": 1,
+"value": 1
+},
+{
+"op": "call",
+"fn": "move",
+"dx": 5,
+"dy": -3,
+"buttons": 0,
+"maxStep": 2
+},
+{
+"op": "state"
+},
+{
+"op": "in",
+"port": 1018,
+"size": 1
+},
+{
+"op": "in",
+"port": 1016,
+"size": 1
+},
+{
+"op": "in",
+"port": 1016,
+"size": 1
+},
+{
+"op": "in",
+"port": 1016,
+"size": 1
+},
+{
+"op": "in",
+"port": 1018,
+"size": 1
+},
+{
+"op": "in",
+"port": 1016,
+"size": 1
+},
+{
+"op": "in",
+"port": 1016,
+"size": 1
+},
+{
+"op": "in",
+"port": 1016,
+"size": 1
+},
+{
+"op": "in",
+"port": 1016,
+"size": 1
+},
+{
+"op": "in",
+"port": 1016,
+"size": 1
+},
+{
+"op": "in",
+"port": 1016,
+"size": 1
+},
+{
+"op": "in",
+"port": 1016,
+"size": 1
+},
+{
+"op": "in",
+"port": 1016,
+"size": 1
+},
+{
+"op": "in",
+"port": 1016,
+"size": 1
+},
+{
+"op": "call",
+"fn": "move",
+"dx": 0.4,
+"dy": 0.4,
+"buttons": 0,
+"maxStep": 2
+},
+{
+"op": "call",
+"fn": "move",
+"dx": 0.7,
+"dy": -0.2,
+"buttons": 1,
+"maxStep": 2
+},
+{
+"op": "state"
+},
+{
+"op": "call",
+"fn": "move",
+"dx": -200,
+"dy": 300,
+"buttons": 3,
+"maxStep": 127
+},
+{
+"op": "state"
+},
+{
+"op": "call",
+"fn": "move",
+"dx": 40,
+"dy": 0,
+"buttons": 2,
+"maxStep": 0.5
+},
+{
+"op": "call",
+"fn": "move",
+"dx": -7,
+"dy": 9,
+"buttons": 2,
+"maxStep": 200
+},
+{
+"op": "state"
+},
+{
+"op": "out",
+"port": 1018,
+"size": 1,
+"value": 2
+},
+{
+"op": "state"
+},
+{
+"op": "out",
+"port": 1017,
+"size": 1,
+"value": 3
+},
+{
+"op": "in",
+"port": 1018,
+"size": 1
+},
+{
+"op": "in",
+"port": 1018,
+"size": 1
+},
+{
+"op": "out",
+"port": 1016,
+"size": 1,
+"value": 85
+},
+{
+"op": "in",
+"port": 1018,
+"size": 1
+},
+{
+"op": "out",
+"port": 1020,
+"size": 1,
+"value": 3
+},
+{
+"op": "state"
+},
+{
+"op": "out",
+"port": 1020,
+"size": 1,
+"value": 0
+},
+{
+"op": "out",
+"port": 1020,
+"size": 1,
+"value": 2
+},
+{
+"op": "in",
+"port": 1016,
+"size": 1
+},
+{
+"op": "out",
+"port": 1020,
+"size": 1,
+"value": 31
+},
+{
+"op": "out",
+"port": 1016,
+"size": 1,
+"value": 165
+},
+{
+"op": "out",
+"port": 1016,
+"size": 1,
+"value": 90
+},
+{
+"op": "in",
+"port": 1022,
+"size": 1
+},
+{
+"op": "in",
+"port": 1016,
+"size": 1
+},
+{
+"op": "in",
+"port": 1016,
+"size": 1
+},
+{
+"op": "out",
+"port": 1020,
+"size": 1,
+"value": 21
+},
+{
+"op": "in",
+"port": 1022,
+"size": 1
+},
+{
+"op": "out",
+"port": 1020,
+"size": 1,
+"value": 11
+},
+{
+"op": "in",
+"port": 1022,
+"size": 1
+},
+{
+"op": "out",
+"port": 1023,
+"size": 1,
+"value": 153
+},
+{
+"op": "in",
+"port": 1023,
+"size": 1
+},
+{
+"op": "out",
+"port": 1016,
+"size": 2,
+"value": 257
+},
+{
+"op": "in",
+"port": 1020,
+"size": 2
+},
+{
+"op": "in",
+"port": 1016,
+"size": 4
+},
+{
+"op": "call",
+"fn": "info"
+},
+{
+"op": "state"
+},
+{
+"op": "call",
+"fn": "move",
+"dx": 3000,
+"dy": -3000,
+"buttons": 1,
+"maxStep": 1
+},
+{
+"op": "state"
+},
+{
+"op": "call",
+"fn": "info"
+},
+{
+"op": "call",
+"fn": "import",
+"state": {
+"rxQueue": [
+1,
+2,
+3
+],
+"dll": 12,
+"dlm": 1,
+"ier": 3,
+"lcr": 3,
+"mcr": 11,
+"scr": 7,
+"threIntPending": true,
+"lastButtons": 2
+}
+},
+{
+"op": "state"
+},
+{
+"op": "call",
+"fn": "info"
+},
+{
+"op": "call",
+"fn": "reset"
+},
+{
+"op": "state"
+}
+]
+},
+{
+"name": "inport_mouse",
+"device": "inportmouse",
+"ops": [
+{
+"op": "state"
+},
+{
+"op": "in",
+"port": 572,
+"size": 1
+},
+{
+"op": "in",
+"port": 573,
+"size": 1
+},
+{
+"op": "in",
+"port": 574,
+"size": 1
+},
+{
+"op": "in",
+"port": 574,
+"size": 1
+},
+{
+"op": "in",
+"port": 574,
+"size": 1
+},
+{
+"op": "in",
+"port": 575,
+"size": 1
+},
+{
+"op": "call",
+"fn": "info"
+},
+{
+"op": "call",
+"fn": "move",
+"dx": 10,
+"dy": -4,
+"buttons": 1
+},
+{
+"op": "state"
+},
+{
+"op": "out",
+"port": 572,
+"size": 1,
+"value": 0
+},
+{
+"op": "in",
+"port": 573,
+"size": 1
+},
+{
+"op": "out",
+"port": 572,
+"size": 1,
+"value": 1
+},
+{
+"op": "in",
+"port": 573,
+"size": 1
+},
+{
+"op": "out",
+"port": 572,
+"size": 1,
+"value": 2
+},
+{
+"op": "in",
+"port": 573,
+"size": 1
+},
+{
+"op": "out",
+"port": 572,
+"size": 1,
+"value": 3
+},
+{
+"op": "in",
+"port": 573,
+"size": 1
+},
+{
+"op": "out",
+"port": 572,
+"size": 1,
+"value": 7
+},
+{
+"op": "out",
+"port": 573,
+"size": 1,
+"value": 9
+},
+{
+"op": "call",
+"fn": "info"
+},
+{
+"op": "in",
+"port": 573,
+"size": 1
+},
+{
+"op": "call",
+"fn": "move",
+"dx": 300.5,
+"dy": -150.25,
+"buttons": 5
+},
+{
+"op": "state"
+},
+{
+"op": "call",
+"fn": "tick",
+"isr": 0
+},
+{
+"op": "call",
+"fn": "tick",
+"isr": 32
+},
+{
+"op": "out",
+"port": 573,
+"size": 1,
+"value": 41
+},
+{
+"op": "state"
+},
+{
+"op": "out",
+"port": 572,
+"size": 1,
+"value": 0
+},
+{
+"op": "in",
+"port": 573,
+"size": 1
+},
+{
+"op": "out",
+"port": 572,
+"size": 1,
+"value": 1
+},
+{
+"op": "in",
+"port": 573,
+"size": 1
+},
+{
+"op": "out",
+"port": 572,
+"size": 1,
+"value": 2
+},
+{
+"op": "in",
+"port": 573,
+"size": 1
+},
+{
+"op": "call",
+"fn": "tick",
+"isr": 0
+},
+{
+"op": "out",
+"port": 572,
+"size": 1,
+"value": 7
+},
+{
+"op": "out",
+"port": 573,
+"size": 1,
+"value": 9
+},
+{
+"op": "call",
+"fn": "tick",
+"isr": 0
+},
+{
+"op": "out",
+"port": 573,
+"size": 1,
+"value": 41
+},
+{
+"op": "out",
+"port": 573,
+"size": 1,
+"value": 9
+},
+{
+"op": "out",
+"port": 573,
+"size": 1,
+"value": 41
+},
+{
+"op": "out",
+"port": 573,
+"size": 1,
+"value": 9
+},
+{
+"op": "state"
+},
+{
+"op": "call",
+"fn": "tick",
+"isr": 0
+},
+{
+"op": "out",
+"port": 573,
+"size": 1,
+"value": 41
+},
+{
+"op": "out",
+"port": 573,
+"size": 1,
+"value": 9
+},
+{
+"op": "state"
+},
+{
+"op": "call",
+"fn": "tick",
+"isr": 0
+},
+{
+"op": "call",
+"fn": "move",
+"dx": 0,
+"dy": 0,
+"buttons": 4
+},
+{
+"op": "call",
+"fn": "tick",
+"isr": 0
+},
+{
+"op": "out",
+"port": 573,
+"size": 1,
+"value": 22
+},
+{
+"op": "out",
+"port": 573,
+"size": 1,
+"value": 16
+},
+{
+"op": "out",
+"port": 573,
+"size": 1,
+"value": 0
+},
+{
+"op": "call",
+"fn": "info"
+},
+{
+"op": "call",
+"fn": "move",
+"dx": 5000,
+"dy": -5000,
+"buttons": 2
+},
+{
+"op": "state"
+},
+{
+"op": "call",
+"fn": "tick",
+"isr": 0
+},
+{
+"op": "out",
+"port": 572,
+"size": 1,
+"value": 135
+},
+{
+"op": "state"
+},
+{
+"op": "out",
+"port": 572,
+"size": 1,
+"value": 5
+},
+{
+"op": "in",
+"port": 572,
+"size": 1
+},
+{
+"op": "out",
+"port": 573,
+"size": 1,
+"value": 68
+},
+{
+"op": "in",
+"port": 573,
+"size": 1
+},
+{
+"op": "in",
+"port": 572,
+"size": 2
+},
+{
+"op": "in",
+"port": 572,
+"size": 4
+},
+{
+"op": "call",
+"fn": "reset"
+},
+{
+"op": "state"
+}
+]
+}
+]
