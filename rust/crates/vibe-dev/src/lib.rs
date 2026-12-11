@@ -2,10 +2,12 @@
 //! model in src/dos/ with the same register behavior and the same snapshot state, so a
 //! VDS1 snapshot saved in the browser resumes here.
 
+pub mod ahci;
 pub mod bios;
 pub mod device;
 pub mod disk;
 pub mod dma;
+pub mod ide;
 pub mod machine;
 pub mod memory;
 pub mod pci;
