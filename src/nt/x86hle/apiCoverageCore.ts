@@ -54,12 +54,11 @@ export interface CoverageHost {
 	dispatch(cpu: X86Cpu, thunkAddr: number): Promise<void>;
 	tryDispatchSync(cpu: X86Cpu, thunkAddr: number): boolean;
 	isX64Cpu(cpu: X86Cpu): boolean;
+	unresolvedImport(cpu: X86Cpu, dll: string, fn: string, cdecl?: boolean): void;
 }
 
 export interface CoverageGdi {
-	getDc(
-		hdc: number
-	):
+	getDc(hdc: number):
 		| {
 				hdc: number;
 				hwnd: number;
@@ -96,6 +95,8 @@ interface CoverageEntry {
 	argc: number;
 	cdecl: boolean;
 	handler: CoverageHandler;
+	// a forward only re-dispatches the untouched frame, so it is safe on x64 too
+	forward?: boolean;
 }
 
 // keyed by function name first: the dispatcher probes this map on every HLE
@@ -123,7 +124,7 @@ export function defCdecl(
 
 // export with the same arguments as another one (a wrapper or an ordinal alias)
 export function defForward(dll: string, fn: string, toDll: string, toFn: string): void {
-	register(dll, fn, { argc: 0, cdecl: false, handler: (c) => c.tailCall(toDll, toFn) });
+	register(dll, fn, { argc: 0, cdecl: false, forward: true, handler: (c) => c.tailCall(toDll, toFn) });
 }
 
 // stdcall export that only returns a constant
@@ -183,6 +184,12 @@ export async function runCoverage(
 	dll: string,
 	fn: string
 ): Promise<void> {
+	// the handlers build x86 stack frames for the exports they call (callHle); an
+	// x64 caller keeps the behaviour it had before this table existed
+	if (!entry.forward && host.isX64Cpu(cpu)) {
+		host.unresolvedImport(cpu, dll, fn, entry.cdecl);
+		return;
+	}
 	const call = new CoverageCall(host, cpu, dll, fn, entry.argc, entry.cdecl);
 	await entry.handler(call);
 	if (!call.returned) call.ret(0);
@@ -512,7 +519,12 @@ export class ComClass<S> {
 		if (this.vtable === 0) {
 			const names = ['QueryInterface', 'AddRef', 'Release', ...this.methods.map((m) => m.name)];
 			this.vtable = c.mem.heapAlloc(names.length * 4, true);
-			names.forEach((n, i) => c.mem.writeU32(this.vtable + i * 4, c.host.imports.register('vibe-com.dll', `${this.name}::${n}`).thunkAddr));
+			names.forEach((n, i) =>
+				c.mem.writeU32(
+					this.vtable + i * 4,
+					c.host.imports.register('vibe-com.dll', `${this.name}::${n}`).thunkAddr
+				)
+			);
 		}
 		const obj = c.mem.heapAlloc(16, true);
 		c.mem.writeU32(obj, this.vtable);

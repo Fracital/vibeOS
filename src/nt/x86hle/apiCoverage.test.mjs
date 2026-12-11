@@ -154,7 +154,7 @@ const HOST_MEMBERS = [
 	'gdi',
 	'brushOrgs',
 ];
-const HOST_METHODS = ['dispatch', 'tryDispatchSync', 'isX64Cpu'];
+const HOST_METHODS = ['dispatch', 'tryDispatchSync', 'isX64Cpu', 'unresolvedImport'];
 
 test('Win32HleSubsystem still has every member the coverage packs read', async () => {
 	const { win32 } = await createSubsystem();
