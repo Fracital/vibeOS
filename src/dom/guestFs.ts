@@ -260,7 +260,73 @@ export const createGuestFsBackend = async (options: GuestFsOptions = {}): Promis
 			return task();
 		}) as unknown as Promise<T>;
 	const shared = <T>(task: () => Promise<T>): Promise<T> => locked('shared', task);
-	const exclusive = <T>(task: () => Promise<T>): Promise<T> => locked('exclusive', task);
+
+	// Group commit. Mutations that queue while the exclusive lock is requested or held run
+	// in one batch under one lock grant, in arrival order, and the batch publishes the
+	// journal once at the end; each caller settles after that publish. Taking the lock and
+	// publishing (two createWritable closes plus a sort and stringify of every inode) per
+	// call made prefix provisioning, 87 recursive mkdirs in flight at once, cost 87 grants
+	// and 174 OPFS closes, each grant queued behind the desktop's own file traffic.
+	type Job = { task: () => Promise<unknown>; resolve: (value: unknown) => void; reject: (error: unknown) => void };
+	const BATCH_MAX = 256;
+	let queued: Job[] = [];
+	let batchRequested = false;
+	let publishPending = false;
+	let jobDirtied = false;
+	const runBatch = (): void => {
+		batchRequested = true;
+		void navigator.locks.request(lockName, { mode: 'exclusive' }, async () => {
+			const settled: Array<{ job: Job; ok: boolean; value: unknown; dirtied: boolean }> = [];
+			try {
+				await refresh();
+			} catch (error) {
+				// the journal could not be read: no mutation in this batch may run
+				const jobs = queued;
+				queued = [];
+				batchRequested = false;
+				for (const job of jobs) job.reject(error);
+				if (queued.length) runBatch();
+				return;
+			}
+			// jobs queued while this batch runs join it, up to BATCH_MAX, so readers waiting
+			// for the shared lock are not starved by a steady stream of writes
+			while (queued.length && settled.length < BATCH_MAX) {
+				const job = queued.shift()!;
+				jobDirtied = false;
+				try {
+					settled.push({ job, ok: true, value: await job.task(), dirtied: jobDirtied });
+				} catch (error) {
+					settled.push({ job, ok: false, value: error, dirtied: jobDirtied });
+				}
+			}
+			jobDirtied = false;
+			let publishError: unknown = null;
+			if (publishPending) {
+				try {
+					await publish();
+				} catch (error) {
+					publishError = error;
+				}
+			}
+			batchRequested = false;
+			if (queued.length) runBatch();
+			for (const { job, ok, value, dirtied } of settled) {
+				if (ok && dirtied && publishError !== null) job.reject(publishError);
+				else if (ok) job.resolve(value);
+				else job.reject(value);
+			}
+		});
+	};
+	const exclusive = <T>(task: () => Promise<T>): Promise<T> =>
+		new Promise<T>((resolve, reject) => {
+			queued.push({ task, resolve: resolve as (value: unknown) => void, reject });
+			if (!batchRequested) runBatch();
+		});
+	// a mutation inside an exclusive job: the batch publishes once after its last job
+	const markDirty = (): void => {
+		publishPending = true;
+		jobDirtied = true;
+	};
 
 	// retryMissing is set when the caller knows the file must exist (the journal
 	// of a provisioned store), so a NotFoundError from the createWritable swap
@@ -354,6 +420,7 @@ export const createGuestFsBackend = async (options: GuestFsOptions = {}): Promis
 		const entries = Object.fromEntries([...inodes].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
 		await writeAtomic(root, metaName, JSON.stringify({ format: 1, generation: token, used: usedBytes, entries }), '/' + metaName);
 		generation = token;
+		publishPending = false;
 	};
 
 	type Entry =
@@ -546,7 +613,7 @@ export const createGuestFsBackend = async (options: GuestFsOptions = {}): Promis
 			usedBytes += data.length - previous;
 			dirty = true;
 		}
-		if (dirty) await publish();
+		if (dirty) markDirty();
 	};
 	const readBytesUnlocked = async (path: string, syscall = 'open'): Promise<Uint8Array> => {
 		// A read is a request for the bytes of a path the caller expects to
@@ -744,7 +811,7 @@ export const createGuestFsBackend = async (options: GuestFsOptions = {}): Promis
 				});
 			touchDirectory(parentOf(source));
 			touchDirectory(parentOf(destination));
-			await publish();
+			markDirty();
 		});
 		emit({ type: 'rename', path: destination, previousPath: source });
 	};
@@ -818,7 +885,7 @@ export const createGuestFsBackend = async (options: GuestFsOptions = {}): Promis
 					}
 					mutated.push(target);
 				}
-				if (dirty) await publish();
+				if (dirty) markDirty();
 			});
 			for (const path of mutated) emit({ type: 'write', path });
 		},
@@ -888,7 +955,7 @@ export const createGuestFsBackend = async (options: GuestFsOptions = {}): Promis
 				touchDirectory(target);
 				touchDirectory(parentOf(target));
 				void dirty;
-				await publish();
+				markDirty();
 				return true;
 			});
 			if (created) emit({ type: 'mkdir', path: target });
@@ -917,7 +984,7 @@ export const createGuestFsBackend = async (options: GuestFsOptions = {}): Promis
 				dropInodes(target);
 				unlinkHandles(target);
 				touchDirectory(parentOf(target));
-				await publish();
+				markDirty();
 			});
 			emit({ type: 'rm', path: target });
 		},
@@ -966,7 +1033,7 @@ export const createGuestFsBackend = async (options: GuestFsOptions = {}): Promis
 				await writable.close();
 				const stamp = (await handle.getFile()).lastModified;
 				inodes.set(link, { ...inodes.get(link)!, stamp });
-				await publish();
+				markDirty();
 			});
 			emit({ type: 'write', path: link });
 		},
@@ -986,7 +1053,7 @@ export const createGuestFsBackend = async (options: GuestFsOptions = {}): Promis
 				const inode = inodes.get(target) ?? {};
 				if (isLink(target, entry)) throw fsError('EPERM', 'chmod', target, 'symbolic link modes are fixed');
 				inodes.set(target, { ...inode, mode: mode & 0o7777, ctimeMs: Date.now() });
-				await publish();
+				markDirty();
 			});
 			emit({ type: 'write', path: target });
 		},
@@ -1001,7 +1068,7 @@ export const createGuestFsBackend = async (options: GuestFsOptions = {}): Promis
 					gid: gid >= 0 ? gid : (inode.gid ?? GUEST_GID),
 					ctimeMs: Date.now(),
 				});
-				await publish();
+				markDirty();
 			});
 		},
 		utimes: async (path, atimeMs, mtimeMs) => {
@@ -1018,7 +1085,7 @@ export const createGuestFsBackend = async (options: GuestFsOptions = {}): Promis
 					ctimeMs: Date.now(),
 					...(stamp === undefined ? {} : { stamp }),
 				});
-				await publish();
+				markDirty();
 			});
 			emit({ type: 'write', path: target });
 		},
