@@ -64,6 +64,7 @@ import { StartupApiPack, resolveHleExportAlias } from './startupApis';
 import { WinSecurityDllPack } from './winSecurityDlls';
 import { getWin32FallbackBehavior, type Win32FallbackBehavior, Win32FallbackWarningTracker } from './win32ApiCatalog';
 import { tryDispatchBulkApiCompat } from './bulkApiCompat';
+import { lookupCoverage, runCoverage, type CoverageHost } from './apiCoverage';
 import { InprocServerActivator } from '../com/inprocServer';
 import { Win32PipeManager, resolveWinDevicePath } from './winPipes';
 import { MsvcrtStdio } from './msvcrtStdio';
@@ -1576,6 +1577,7 @@ export class Win32HleSubsystem {
 	private nextContextMenuId = 1;
 	private activeDialogResult: number | null = null;
 	private activeDialogHwnd = 0;
+	private registeredShellHwnd = 0;
 	interactiveMode = false;
 	waitingForMessage = false;
 	waitingForConsoleInput = false;
@@ -5118,6 +5120,13 @@ export class Win32HleSubsystem {
 		const dll = exportAlias?.dll ?? this.normalizedImportDll(entry.dllName);
 		const fn = exportAlias?.fn ?? entry.funcName;
 
+		// exports no handler below takes (apiCoverage.ts); one map probe per call
+		const coverage = lookupCoverage(dll, fn);
+		if (coverage !== undefined) {
+			await runCoverage(coverage, this as unknown as CoverageHost, cpu, dll, fn);
+			return;
+		}
+
 		if (dll === 'kernel32.dll' || dll === 'kernelbase.dll') {
 			await this.dispatchKernel32(cpu, fn);
 			return;
@@ -8169,8 +8178,9 @@ export class Win32HleSubsystem {
 					this.mem.writeU32(lpBuf + 12, availPhys);
 					this.mem.writeU32(lpBuf + 16, totalPage);
 					this.mem.writeU32(lpBuf + 20, availPage);
-					this.mem.writeU32(lpBuf + 24, 0x7ffe_0000); // dwTotalVirtual
-					this.mem.writeU32(lpBuf + 28, 0x6ffe_0000); // dwAvailVirtual
+					// the guest's real address space, see GuestMemory.availableVirtualBytes
+					this.mem.writeU32(lpBuf + 24, Math.min(0x7ffe_0000, this.mem.maxBytes) >>> 0); // dwTotalVirtual
+					this.mem.writeU32(lpBuf + 28, Math.min(0x7ffe_0000, this.mem.availableVirtualBytes()) >>> 0); // dwAvailVirtual
 				}
 				this.returnStdcall(cpu, 0, 1);
 				return;
@@ -8194,8 +8204,9 @@ export class Win32HleSubsystem {
 				this.mem.writeU64(lpBuf + 16, availPhys);
 				this.mem.writeU64(lpBuf + 24, totalPage);
 				this.mem.writeU64(lpBuf + 32, availPage);
-				this.mem.writeU64(lpBuf + 40, 0x7ffe_0000n); // ullTotalVirtual
-				this.mem.writeU64(lpBuf + 48, 0x6ffe_0000n); // ullAvailVirtual
+				// the guest's real address space, see GuestMemory.availableVirtualBytes
+				this.mem.writeU64(lpBuf + 40, BigInt(Math.min(0x7ffe_0000, this.mem.maxBytes))); // ullTotalVirtual
+				this.mem.writeU64(lpBuf + 48, BigInt(Math.min(0x7ffe_0000, this.mem.availableVirtualBytes()))); // ullAvailVirtual
 				this.mem.writeU64(lpBuf + 56, 0n); // ullAvailExtendedVirtual
 				this.returnStdcall(cpu, 1, 1);
 				return;
@@ -12141,6 +12152,7 @@ export class Win32HleSubsystem {
 				}
 				this.mem.setLastError(0);
 				this.emitWindowTree();
+				if (!isChild && win.visible) await this.sendTopLevelActivation(hwnd);
 				this.returnStdcall(cpu, hwnd, cwArgCount);
 				return;
 			}
@@ -12152,7 +12164,6 @@ export class Win32HleSubsystem {
 				return;
 			}
 
-				if (!isChild && win.visible) await this.sendTopLevelActivation(hwnd);
 			case 'ShowWindow': {
 				const hwnd = this.readArg(cpu, 0);
 				const nCmdShow = this.readArg(cpu, 1);
@@ -12183,6 +12194,10 @@ export class Win32HleSubsystem {
 						}
 					}
 					this.emitWindowTree();
+					// SW_SHOWNORMAL, SW_SHOWMINIMIZED, SW_SHOWMAXIMIZED, SW_SHOW, SW_RESTORE and
+					// SW_SHOWDEFAULT activate; SW_SHOWNOACTIVATE, SW_MINIMIZE, SW_SHOWMINNOACTIVE
+					// and SW_SHOWNA do not
+					if (win.visible && [1, 2, 3, 5, 9, 10].includes(nCmdShow)) await this.sendTopLevelActivation(hwnd);
 					this.returnStdcall(cpu, wasVisible ? 1 : 0, 2);
 				} else {
 					this.returnStdcall(cpu, 0, 2);
@@ -12194,10 +12209,6 @@ export class Win32HleSubsystem {
 				const hwnd = this.readArg(cpu, 0);
 				const win = this.windows.get(hwnd);
 				if (win) {
-					// SW_SHOWNORMAL, SW_SHOWMINIMIZED, SW_SHOWMAXIMIZED, SW_SHOW, SW_RESTORE and
-					// SW_SHOWDEFAULT activate; SW_SHOWNOACTIVATE, SW_MINIMIZE, SW_SHOWMINNOACTIVE
-					// and SW_SHOWNA do not
-					if (win.visible && [1, 2, 3, 5, 9, 10].includes(nCmdShow)) await this.sendTopLevelActivation(hwnd);
 					if (this.isOwnerDrawControl(win) && this.isWindowChainVisible(win)) {
 						await this.paintOwnerDrawControl(win);
 					} else {
@@ -12329,6 +12340,7 @@ export class Win32HleSubsystem {
 			case 'SetActiveWindow': {
 				const prev = this.activeHwnd;
 				this.activeHwnd = this.readArg(cpu, 0);
+				if (this.windows.get(this.activeHwnd)?.visible) await this.sendTopLevelActivation(this.activeHwnd);
 				this.returnStdcall(cpu, prev, 1);
 				return;
 			}
@@ -12336,11 +12348,11 @@ export class Win32HleSubsystem {
 			case 'SetForegroundWindow':
 			case 'BringWindowToTop': {
 				this.activeHwnd = this.readArg(cpu, 0);
+				if (this.windows.get(this.activeHwnd)?.visible) await this.sendTopLevelActivation(this.activeHwnd);
 				this.returnStdcall(cpu, 1, 1);
 				return;
 			}
 
-				if (this.windows.get(this.activeHwnd)?.visible) await this.sendTopLevelActivation(this.activeHwnd);
 			case 'GetParent': {
 				const win = this.windows.get(this.readArg(cpu, 0));
 				this.returnStdcall(cpu, win ? win.parentHwnd : 0, 1);
@@ -12348,7 +12360,6 @@ export class Win32HleSubsystem {
 			}
 
 			case 'GetDesktopWindow': {
-				if (this.windows.get(this.activeHwnd)?.visible) await this.sendTopLevelActivation(this.activeHwnd);
 				this.returnStdcall(cpu, 0x0001_0000, 0);
 				return;
 			}
@@ -13844,17 +13855,6 @@ export class Win32HleSubsystem {
 				const lpszName = this.readArg(cpu, 1);
 				const uType = this.readArg(cpu, 2); // 0=IMAGE_BITMAP, 1=IMAGE_ICON, 2=IMAGE_CURSOR
 				const fuLoad = this.readArg(cpu, 5) >>> 0;
-				if (uType === 0) {
-					const name = this.readResIdOrName(lpszName, fn === 'LoadImageW');
-					const res = this.moduleLookup?.findResource?.(hInst, RT_BITMAP, name);
-					if (res) {
-						const surface = this.gdi.decodeDibBytes(res.data);
-						if (surface) {
-							const map3d = (fuLoad & 0x1000) !== 0; // LR_LOADMAP3DCOLORS
-							const transparent = (fuLoad & 0x0020) !== 0; // LR_LOADTRANSPARENT
-							if (map3d || transparent) {
-								const u32 = new Uint32Array(surface.rgba.buffer, surface.rgba.byteOffset, surface.width * surface.height);
-								const transparentKey = transparent && u32.length > 0 ? u32[0] & 0x00ff_ffff : -1;
 				if (uType === 0 && (fuLoad & 0x0010) !== 0 /* LR_LOADFROMFILE */ && lpszName >>> 16 !== 0) {
 					// a .bmp on disk (Cave Story keeps its sprite sheets as data\*.pbm): skip the
 					// 14-byte BITMAPFILEHEADER and decode the DIB behind it
@@ -13877,6 +13877,17 @@ export class Win32HleSubsystem {
 					this.returnStdcall(cpu, this.gdi.createBitmapFromSurface(surface, 32), 6);
 					return;
 				}
+				if (uType === 0) {
+					const name = this.readResIdOrName(lpszName, fn === 'LoadImageW');
+					const res = this.moduleLookup?.findResource?.(hInst, RT_BITMAP, name);
+					if (res) {
+						const surface = this.gdi.decodeDibBytes(res.data);
+						if (surface) {
+							const map3d = (fuLoad & 0x1000) !== 0; // LR_LOADMAP3DCOLORS
+							const transparent = (fuLoad & 0x0020) !== 0; // LR_LOADTRANSPARENT
+							if (map3d || transparent) {
+								const u32 = new Uint32Array(surface.rgba.buffer, surface.rgba.byteOffset, surface.width * surface.height);
+								const transparentKey = transparent && u32.length > 0 ? u32[0] & 0x00ff_ffff : -1;
 								const transparentRepl = ((this.gdi.getSysColor(map3d ? 15 : 5) & 0x00ff_ffff) | 0xff00_0000) >>> 0;
 								const cShadow = ((this.gdi.getSysColor(16) & 0x00ff_ffff) | 0xff00_0000) >>> 0;
 								const cFace = ((this.gdi.getSysColor(15) & 0x00ff_ffff) | 0xff00_0000) >>> 0;
@@ -15443,6 +15454,38 @@ export class Win32HleSubsystem {
 				return;
 			}
 
+			// explorer.exe looks for an already running shell (Progman, Shell_TrayWnd) before it creates its own
+			case 'FindWindowExA':
+			case 'FindWindowExW': {
+				const isWide = fn === 'FindWindowExW';
+				const rawParent = this.readArg(cpu, 0);
+				const childAfter = this.readArg(cpu, 1);
+				const lpClass = this.readArg(cpu, 2);
+				const lpTitle = this.readArg(cpu, 3);
+				// HWND_MESSAGE (-3) has no message-only windows here, so it finds nothing
+				if (rawParent === 0xffff_fffd) {
+					this.returnStdcall(cpu, 0, 4);
+					return;
+				}
+				const wantClass = lpClass > 0xffff ? this.readStr(lpClass, isWide).toLowerCase() : null;
+				const wantTitle = lpTitle !== 0 ? this.readStr(lpTitle, isWide).toLowerCase() : null;
+				let passedAfter = childAfter === 0;
+				let found = 0;
+				for (const w of this.windows.values()) {
+					if (w.parentHwnd !== rawParent) continue;
+					if (!passedAfter) {
+						if (w.hwnd === childAfter) passedAfter = true;
+						continue;
+					}
+					if (wantClass !== null && w.className.toLowerCase() !== wantClass) continue;
+					if (wantTitle !== null && w.text.toLowerCase() !== wantTitle) continue;
+					found = w.hwnd;
+					break;
+				}
+				this.returnStdcall(cpu, found, 4);
+				return;
+			}
+
 			case 'BeginDeferWindowPos': {
 				this.returnStdcall(cpu, 0x000b_0001, 1);
 				return;
@@ -15728,7 +15771,18 @@ export class Win32HleSubsystem {
 			}
 
 			case 'GetShellWindow': {
-				this.returnStdcall(cpu, 0, 0);
+				this.returnStdcall(cpu, this.registeredShellHwnd, 0);
+				return;
+			}
+
+			// explorer.exe registers its desktop (Progman) window; GetShellWindow reports it back
+			case 'SetShellWindow':
+			case 'SetShellWindowEx': {
+				const argc = fn === 'SetShellWindowEx' ? 2 : 1;
+				const hwnd = this.readArg(cpu, 0);
+				const ok = hwnd === 0 || this.windows.has(hwnd);
+				if (ok) this.registeredShellHwnd = hwnd;
+				this.returnStdcall(cpu, ok ? 1 : 0, argc);
 				return;
 			}
 
@@ -19477,6 +19531,41 @@ export class Win32HleSubsystem {
 		if (hdc !== 0) this.gdi.syncDibSection(hdc, this.mem);
 	}
 
+	// the activation messages USER sends when a top-level window is shown or made active;
+	// games such as Cave Story spin in GetMessage until WM_ACTIVATE(WA_ACTIVE) marks them
+	// active, and others pause on WA_INACTIVE
+	private notifiedActiveHwnd = 0;
+
+	private async sendTopLevelActivation(hwnd: number): Promise<void> {
+		const win = this.windows.get(hwnd);
+		if (!win || win.parentHwnd !== 0 || (win.style & WS_CHILD) !== 0) return;
+		if ((win.exStyle & 0x0800_0000) !== 0 /* WS_EX_NOACTIVATE */ || !win.enabled) return;
+		this.activeHwnd = hwnd;
+		if (this.notifiedActiveHwnd === hwnd) return;
+		const invoke = this.callbacks.onInvokeWndProc;
+		if (!invoke) return;
+		const prevHwnd = this.windows.has(this.notifiedActiveHwnd) ? this.notifiedActiveHwnd : 0;
+		this.notifiedActiveHwnd = hwnd;
+		const prev = prevHwnd !== 0 ? this.windows.get(prevHwnd) : undefined;
+		if (prev && prev.wndProc !== 0) {
+			const prevMin = (prev.style & WS_MINIMIZE) !== 0 ? 0x1_0000 : 0;
+			await invoke(prev.wndProc, prevHwnd, 0x0086 /* WM_NCACTIVATE */, 0, 0);
+			await invoke(prev.wndProc, prevHwnd, WM_ACTIVATE, prevMin /* WA_INACTIVE */, hwnd);
+		}
+		if (win.wndProc === 0) return;
+		if (!prev) await invoke(win.wndProc, hwnd, 0x001c /* WM_ACTIVATEAPP */, 1, 0);
+		const minimized = (win.style & WS_MINIMIZE) !== 0 ? 0x1_0000 : 0;
+		await invoke(win.wndProc, hwnd, 0x0086 /* WM_NCACTIVATE */, 1, 0);
+		await invoke(win.wndProc, hwnd, WM_ACTIVATE, (minimized | 1) /* WA_ACTIVE */ >>> 0, prevHwnd);
+		let focusOwner = this.windows.get(this.focusHwnd);
+		let guard = 0;
+		while (focusOwner && focusOwner.parentHwnd !== 0 && guard++ < 32) focusOwner = this.windows.get(focusOwner.parentHwnd);
+		if (focusOwner?.hwnd === hwnd && this.focusHwnd !== hwnd) return;
+		const prevFocus = this.focusHwnd !== hwnd ? this.focusHwnd : prevHwnd;
+		this.focusHwnd = hwnd;
+		await invoke(win.wndProc, hwnd, WM_SETFOCUS, prevFocus, 0);
+	}
+
 	private markDcDirty(hdc: number): void {
 		const dc = this.gdi.getDc(hdc);
 		if (!dc) return;
@@ -19531,41 +19620,6 @@ export class Win32HleSubsystem {
 		const baseFonts: Array<{ name: string; pitchAndFamily: number; charSet: number }> = [
 			{ name: 'Arial', pitchAndFamily: 0x22, charSet: 0 },
 			{ name: 'Arial Black', pitchAndFamily: 0x22, charSet: 0 },
-	// the activation messages USER sends when a top-level window is shown or made active;
-	// games such as Cave Story spin in GetMessage until WM_ACTIVATE(WA_ACTIVE) marks them
-	// active, and others pause on WA_INACTIVE
-	private notifiedActiveHwnd = 0;
-
-	private async sendTopLevelActivation(hwnd: number): Promise<void> {
-		const win = this.windows.get(hwnd);
-		if (!win || win.parentHwnd !== 0 || (win.style & WS_CHILD) !== 0) return;
-		if ((win.exStyle & 0x0800_0000) !== 0 /* WS_EX_NOACTIVATE */ || !win.enabled) return;
-		this.activeHwnd = hwnd;
-		if (this.notifiedActiveHwnd === hwnd) return;
-		const invoke = this.callbacks.onInvokeWndProc;
-		if (!invoke) return;
-		const prevHwnd = this.windows.has(this.notifiedActiveHwnd) ? this.notifiedActiveHwnd : 0;
-		this.notifiedActiveHwnd = hwnd;
-		const prev = prevHwnd !== 0 ? this.windows.get(prevHwnd) : undefined;
-		if (prev && prev.wndProc !== 0) {
-			const prevMin = (prev.style & WS_MINIMIZE) !== 0 ? 0x1_0000 : 0;
-			await invoke(prev.wndProc, prevHwnd, 0x0086 /* WM_NCACTIVATE */, 0, 0);
-			await invoke(prev.wndProc, prevHwnd, WM_ACTIVATE, prevMin /* WA_INACTIVE */, hwnd);
-		}
-		if (win.wndProc === 0) return;
-		if (!prev) await invoke(win.wndProc, hwnd, 0x001c /* WM_ACTIVATEAPP */, 1, 0);
-		const minimized = (win.style & WS_MINIMIZE) !== 0 ? 0x1_0000 : 0;
-		await invoke(win.wndProc, hwnd, 0x0086 /* WM_NCACTIVATE */, 1, 0);
-		await invoke(win.wndProc, hwnd, WM_ACTIVATE, (minimized | 1) /* WA_ACTIVE */ >>> 0, prevHwnd);
-		let focusOwner = this.windows.get(this.focusHwnd);
-		let guard = 0;
-		while (focusOwner && focusOwner.parentHwnd !== 0 && guard++ < 32) focusOwner = this.windows.get(focusOwner.parentHwnd);
-		if (focusOwner?.hwnd === hwnd && this.focusHwnd !== hwnd) return;
-		const prevFocus = this.focusHwnd !== hwnd ? this.focusHwnd : prevHwnd;
-		this.focusHwnd = hwnd;
-		await invoke(win.wndProc, hwnd, WM_SETFOCUS, prevFocus, 0);
-	}
-
 			{ name: 'Calibri', pitchAndFamily: 0x22, charSet: 0 },
 			{ name: 'Cambria', pitchAndFamily: 0x12, charSet: 0 },
 			{ name: 'Comic Sans MS', pitchAndFamily: 0x42, charSet: 0 },
@@ -28530,6 +28584,14 @@ export class Win32HleSubsystem {
 					this.mem.writeU8(pInfo + 283, 0);
 				}
 				this.returnStdcall(cpu, 0, 1); // STATUS_SUCCESS
+				return;
+			}
+
+			// NT 4.0 explorer.exe asks this at startup to pick workstation or server shell defaults
+			case 'RtlGetNtProductType': {
+				const pType = this.readArg(cpu, 0);
+				if (pType !== 0) this.mem.writeU32(pType, WIN32_COMPAT_PROFILES[this.compatProfile].productType || 1);
+				this.returnStdcall(cpu, 1, 1);
 				return;
 			}
 
