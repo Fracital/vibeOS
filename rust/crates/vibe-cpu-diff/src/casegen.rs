@@ -19,7 +19,40 @@ use crate::case::{Case, FpuIn, Page};
 use crate::layout::*;
 use crate::prng::{page_seed, Rng};
 
-pub const CLASSES: &[&str] = &["alu", "shift", "muldiv", "bit", "string", "stack", "flow", "x87", "mmx", "sse", "avx", "bmi"];
+pub const CLASSES: &[&str] = &["alu", "shift", "muldiv", "bit", "string", "stack", "flow", "x87", "mmx", "sse", "avx", "bmi", "prefix", "edge", "long"];
+
+/// The general-purpose integer classes; the synthetic classes draw their Codes from these.
+pub const INT_CLASSES: &[&str] = &["alu", "shift", "muldiv", "bit", "string", "stack", "flow", "bmi"];
+
+/// How a case is built from its Code.
+///
+/// - `Prefix`: one to three extra legacy prefixes in front (segment overrides, redundant
+///   0x66/0x67, F2/F3 on non-string instructions) and in 64-bit mode sometimes a REX byte
+///   before them, which the CPU ignores because it is not adjacent to the opcode.
+/// - `Edge`: registers from the boundary-value table, shift counts around the operand
+///   width, and memory operands that straddle a page boundary (the next page unmapped
+///   half the time) or, in 16-bit mode, the 64 KiB segment limit.
+/// - `Long`: 64-bit only; a REX prefix on three cases in four and RIP-relative memory
+///   operands on half, so REX.B/X/R, SPL..DIL against AH..BH and RIP wrap get coverage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Variant {
+	Plain,
+	Prefix,
+	Edge,
+	Long,
+}
+
+pub fn variant_of(class: &str) -> Variant {
+	match class {
+		"prefix" => Variant::Prefix,
+		"edge" => Variant::Edge,
+		"long" => Variant::Long,
+		_ => Variant::Plain,
+	}
+}
+
+/// FS and GS base for 64-bit cases with an FS or GS override.
+pub const FSGS64_BASE: u64 = 0x0000_4000_0000_0000;
 
 /// Bytes of `ud2` placed after the instruction; branch targets are even offsets inside it.
 pub const UD2_BLOCK: usize = 64;
@@ -175,6 +208,11 @@ pub fn code_table(mode: u8) -> BTreeMap<&'static str, Vec<Code>> {
 /// Builds instruction bytes for `code` with random register fields. Returns the decoded
 /// instruction and its bytes, or None after `tries` misses.
 pub fn encode_random(code: Code, mode: u8, rip: u64, rng: &mut Rng, tries: u32) -> Option<(Instruction, Vec<u8>)> {
+	encode_random_rex(code, mode, rip, rng, tries, false)
+}
+
+/// [`encode_random`], with `force_rex` putting a REX prefix on every 64-bit legacy encoding.
+pub fn encode_random_rex(code: Code, mode: u8, rip: u64, rng: &mut Rng, tries: u32, force_rex: bool) -> Option<(Instruction, Vec<u8>)> {
 	let op = code.op_code();
 	let kinds: Vec<String> = op.op_kinds().iter().map(|k| kind_name(*k)).collect();
 	let reg_only = kinds.iter().any(|k| k.ends_with("_rm") || k == "r16_reg_mem" || k == "r32_reg_mem" || k == "r64_reg_mem");
@@ -223,7 +261,7 @@ pub fn encode_random(code: Code, mode: u8, rip: u64, rng: &mut Rng, tries: u32) 
 				}
 				if mode == 64 {
 					let w = op.w() == 1 || (osz == 64 && !op.default_op_size64() && !op.force_op_size64());
-					if w || rng.chance(1, 2) {
+					if w || force_rex || rng.chance(1, 2) {
 						b.push(0x40 | if w { 8 } else { 0 } | (rng.below(8) as u8));
 					}
 				}
@@ -416,11 +454,48 @@ fn page_of(a: u64) -> u64 {
 
 /// Turns one decoded instruction (and its bytes) into a runnable case: registers, steered
 /// memory, stack, branch targets, vector and x87 state, and the page list.
-pub fn materialize(id: u64, mode: u8, rip: u64, mut ins: Instruction, mut bytes: Vec<u8>, rng: &mut Rng, source: &str) -> Option<Built> {
+pub fn materialize(id: u64, mode: u8, rip: u64, ins: Instruction, bytes: Vec<u8>, rng: &mut Rng, source: &str) -> Option<Built> {
+	materialize_v(id, mode, rip, ins, bytes, rng, source, Variant::Plain)
+}
+
+/// Puts extra prefixes in front of an encoded instruction (the `Prefix` variant). Returns
+/// None when the result is not a valid, eligible integer instruction.
+pub fn add_prefixes(bytes: &[u8], mode: u8, rip: u64, rng: &mut Rng) -> Option<(Instruction, Vec<u8>)> {
+	const POOL: &[u8] = &[0x26, 0x2E, 0x36, 0x3E, 0x64, 0x65, 0x64, 0x65, 0x66, 0x67, 0xF2, 0xF3];
+	let mut b: Vec<u8> = Vec::with_capacity(16);
+	if mode == 64 && rng.chance(1, 4) {
+		b.push(0x40 | rng.below(16) as u8);
+	}
+	for _ in 0..1 + rng.below(3) {
+		b.push(*rng.pick(POOL));
+	}
+	b.extend_from_slice(bytes);
+	if b.len() > 15 {
+		return None;
+	}
+	let mut d = Decoder::with_ip(mode as u32, &b, rip, DecoderOptions::NONE);
+	let ins = d.decode();
+	if ins.is_invalid() || ins.len() != b.len() || ins.has_lock_prefix() || !eligible(ins.code(), mode) || !classify(ins.code()).is_some_and(|c| INT_CLASSES.contains(&c)) {
+		return None;
+	}
+	Some((ins, b))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn materialize_v(id: u64, mode: u8, rip: u64, mut ins: Instruction, mut bytes: Vec<u8>, rng: &mut Rng, source: &str, variant: Variant) -> Option<Built> {
+	let edge = variant == Variant::Edge;
+	let mut fs_base = 0u64;
 	let nregs: usize = if mode == 64 { 16 } else { 8 };
 	let mut gpr = [0u64; 16];
 	for g in gpr.iter_mut().take(nregs) {
 		*g = rand_value(rng, mode);
+	}
+	if edge {
+		for g in gpr.iter_mut().take(nregs) {
+			if rng.chance(3, 4) {
+				*g = *rng.pick(EDGE) & if mode == 64 { u64::MAX } else { 0xFFFF_FFFF };
+			}
+		}
 	}
 	let mut fixed = [false; 16];
 	let seed = rng.next() as u32;
@@ -447,6 +522,18 @@ pub fn materialize(id: u64, mode: u8, rip: u64, mut ins: Instruction, mut bytes:
 	if ins.is_string_instruction() || m == Mnemonic::Xlatb {
 		let (base, region) = data_region(mode, 16, false);
 		gpr[6] = region + 0x1000 + rng.below(0x200);
+		// a source segment override to FS or GS moves SI into that segment
+		let src_fsgs = ins.is_string_instruction() && matches!(ins.memory_segment(), Register::FS | Register::GS);
+		if src_fsgs {
+			gpr[6] = 0x1000 + (gpr[6] & 0x1FF);
+			if mode == 64 {
+				fs_base = FSGS64_BASE;
+			}
+			let sb = if mode == 64 { FSGS64_BASE } else { FS32_BASE };
+			for d in [-0x1000i64, 0, 0x1000] {
+				need.push(page_of(((sb + gpr[6]) as i64).wrapping_add(d) as u64));
+			}
+		}
 		gpr[7] = region + 0x3000 + rng.below(0x200);
 		if m == Mnemonic::Xlatb {
 			gpr[3] = region + 0x1000 + rng.below(0x200);
@@ -459,7 +546,7 @@ pub fn materialize(id: u64, mode: u8, rip: u64, mut ins: Instruction, mut bytes:
 		fixed[6] = true;
 		fixed[7] = true;
 		fixed[1] = true;
-		let regs: &[u64] = if m == Mnemonic::Xlatb { &[gpr[3]] } else { &[gpr[6], gpr[7]] };
+		let regs: &[u64] = if m == Mnemonic::Xlatb { &[gpr[3]] } else if src_fsgs { &[gpr[7]] } else { &[gpr[6], gpr[7]] };
 		for r in regs {
 			let l = base.wrapping_add(*r);
 			for d in [-0x1000i64, 0, 0x1000] {
@@ -488,11 +575,25 @@ pub fn materialize(id: u64, mode: u8, rip: u64, mut ins: Instruction, mut bytes:
 		let align = if rng.chance(3, 4) { 32 } else { 1 };
 		let rip_rel = base == Register::RIP || base == Register::EIP;
 		let absolute = base == Register::None && index == Register::None;
-		let (lbase, region) = data_region(mode, asz, absolute || rip_rel);
+		let (mut lbase, mut region) = data_region(mode, asz, absolute || rip_rel);
+		// FS and GS overrides: the 64 KiB LDT segment in 16/32-bit modes, FSGS64_BASE in 64-bit
+		if !ins.is_string_instruction() && matches!(ins.memory_segment(), Register::FS | Register::GS) {
+			if mode == 64 {
+				fs_base = FSGS64_BASE;
+				lbase = FSGS64_BASE;
+			} else {
+				lbase = FS32_BASE;
+			}
+			region = 0x1000;
+		}
 		let mut t = region + (rng.below(DATA_SPAN - 0x200) & !(align - 1)) + 0x100;
 		if rip_rel {
 			// a data page right after the code page keeps the displacement in range
 			t = page_of(rip) + 0x1000 + (rng.below(0xE00) & !(align - 1));
+		}
+		if edge && !rip_rel {
+			let back = rng.below(size + 1);
+			t = if mode == 16 && asz == 16 && lbase == SEG16_BASE { 0x1_0000 - 1 - back } else { (t | 0xFFF) + 1 - back.max(1) };
 		}
 		let d = ins.memory_displacement64();
 		let am = addr_mask(asz);
@@ -567,6 +668,12 @@ pub fn materialize(id: u64, mode: u8, rip: u64, mut ins: Instruction, mut bytes:
 		&& rng.chance(3, 4)
 	{
 		gpr[1] = (gpr[1] & !0xFF) | rng.below(72);
+	}
+	if edge
+		&& !fixed[1]
+		&& matches!(m, Mnemonic::Rol | Mnemonic::Ror | Mnemonic::Rcl | Mnemonic::Rcr | Mnemonic::Shl | Mnemonic::Sal | Mnemonic::Shr | Mnemonic::Sar | Mnemonic::Shld | Mnemonic::Shrd | Mnemonic::Bt | Mnemonic::Bts | Mnemonic::Btr | Mnemonic::Btc)
+	{
+		gpr[1] = (gpr[1] & !0xFF) | *rng.pick(&[0u64, 1, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 0xFF]);
 	}
 	// div/idiv: a small high half keeps most cases from #DE
 	if matches!(m, Mnemonic::Div | Mnemonic::Idiv) && !fixed[2] && rng.chance(3, 4) {
@@ -658,6 +765,16 @@ pub fn materialize(id: u64, mode: u8, rip: u64, mut ins: Instruction, mut bytes:
 	need.sort_unstable();
 	need.dedup();
 	need.retain(|&p| !page_forbidden(p) && (mode == 64 || p < 0x1_0000_0000) && (p >> 47) == 0);
+	// edge cases: drop the second page of a straddling access half the time, so it faults
+	if edge && mode != 16 {
+		if let Some(lt) = mem_target {
+			let size = (ins.memory_size().size() as u64).max(1);
+			let second = page_of(lt + size - 1);
+			if second != page_of(lt) && rng.chance(1, 2) {
+				need.retain(|&p| p != second);
+			}
+		}
+	}
 	if need.len() > MAX_PAGES {
 		return None;
 	}
@@ -739,8 +856,8 @@ pub fn materialize(id: u64, mode: u8, rip: u64, mut ins: Instruction, mut bytes:
 			rip,
 			rflags: fl,
 			gpr,
-			fs_base: 0,
-			gs_base: 0,
+			fs_base,
+			gs_base: fs_base,
 			vec,
 			mxcsr,
 			fpu,
@@ -772,7 +889,15 @@ pub fn generate(mode: u8, classes: &[&str], count: usize, seed: u64, first_id: u
 	let table = code_table(mode);
 	let mut rng = Rng::new(seed ^ ((mode as u64) << 56));
 	let mut out = Vec::with_capacity(count);
-	let picked: Vec<(&str, &Vec<Code>)> = classes.iter().filter_map(|c| table.get_key_value(c).map(|(k, v)| (*k, v))).collect();
+	let int_codes: Vec<Code> = INT_CLASSES.iter().filter_map(|c| table.get(c)).flatten().copied().collect();
+	let picked: Vec<(&str, &Vec<Code>)> = classes
+		.iter()
+		.filter_map(|c| match variant_of(c) {
+			Variant::Plain => table.get_key_value(c).map(|(k, v)| (*k, v)),
+			Variant::Long if mode != 64 => None,
+			_ => Some((*c, &int_codes)),
+		})
+		.collect();
 	if picked.is_empty() {
 		return out;
 	}
@@ -783,8 +908,27 @@ pub fn generate(mode: u8, classes: &[&str], count: usize, seed: u64, first_id: u
 		let (class, codes) = picked[out.len() % picked.len()];
 		let code = *rng.pick(codes);
 		let rip = pick_rip(mode, &mut rng);
-		let Some((ins, bytes)) = encode_random(code, mode, rip, &mut rng, 400) else { continue };
-		if let Some(b) = materialize(id, mode, rip, ins, bytes, &mut rng, &format!("gen:{class}")) {
+		let variant = variant_of(class);
+		let force_rex = variant == Variant::Long && rng.chance(3, 4);
+		let Some((mut ins, mut bytes)) = encode_random_rex(code, mode, rip, &mut rng, 400, force_rex) else { continue };
+		match variant {
+			Variant::Prefix => {
+				let Some((i, b)) = add_prefixes(&bytes, mode, rip, &mut rng) else { continue };
+				ins = i;
+				bytes = b;
+			}
+			Variant::Long => {
+				let modrm_mem = (0..ins.op_count()).any(|i| ins.op_kind(i) == OpKind::Memory) && ins.memory_base() != Register::None;
+				if modrm_mem && !ins.is_string_instruction() && rng.chance(1, 2) {
+					ins.set_memory_base(Register::RIP);
+					ins.set_memory_index(Register::None);
+					ins.set_memory_index_scale(1);
+					ins.set_memory_displ_size(8);
+				}
+			}
+			_ => {}
+		}
+		if let Some(b) = materialize_v(id, mode, rip, ins, bytes, &mut rng, &format!("gen:{class}"), variant) {
 			out.push(b);
 			id += 1;
 		}

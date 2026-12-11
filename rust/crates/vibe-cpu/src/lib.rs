@@ -93,6 +93,9 @@ pub struct Cpu {
 	pub mode: Mode,
 	/// ES, CS, SS, DS, FS, GS.
 	pub seg: [Segment; 6],
+	/// Follow AMD where vendors differ: 0x66 on 64-bit near branches gives a 16-bit operand
+	/// size, and an F2/F3 prefix picks the LOOPE/LOOPNE condition.
+	pub amd: bool,
 	journal: Vec<(u64, u8)>,
 	/// State after the last completed iteration of a REP string instruction.
 	checkpoint: Option<([u64; 16], u64, u64)>,
@@ -100,7 +103,7 @@ pub struct Cpu {
 
 impl Cpu {
 	pub fn new(mode: Mode) -> Cpu {
-		Cpu { gpr: [0; 16], rip: 0, rflags: 0x202, mode, seg: [Segment::default(); 6], journal: Vec::new(), checkpoint: None }
+		Cpu { gpr: [0; 16], rip: 0, rflags: 0x202, mode, seg: [Segment::default(); 6], amd: false, journal: Vec::new(), checkpoint: None }
 	}
 
 	/// Executes one instruction (a whole REP string instruction counts as one).

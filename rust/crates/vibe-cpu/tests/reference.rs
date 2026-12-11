@@ -91,6 +91,8 @@ fn setup(c: &Value) -> (Cpu, Mem) {
 	for (i, g) in c["g"].as_array().unwrap().iter().enumerate() {
 		cpu.gpr[i] = h(g);
 	}
+	// the fixtures come from an AMD Zen 4 host
+	cpu.amd = true;
 	cpu.rip = h(&c["rip"]);
 	cpu.rflags = h(&c["fl"]) | 0x202;
 	match mode {

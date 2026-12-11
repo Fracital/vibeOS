@@ -5,7 +5,7 @@
 //! and BSR of zero, flags marked undefined) the code follows what the reference host CPU
 //! does, since vibe-cpu-diff compares against it; undefined flags are masked by the tests.
 
-use iced_x86::{Code, ConditionCode, Decoder, DecoderError, DecoderOptions, Instruction, Mnemonic, OpKind, Register};
+use iced_x86::{Code, ConditionCode, Decoder, DecoderError, DecoderOptions, Instruction, InstructionInfoFactory, Mnemonic, OpAccess, OpKind, Register};
 
 use crate::flags::*;
 use crate::{vector, Bus, Cpu, Fault, Mode, CS, DS, ES, FS, GS, SS};
@@ -108,7 +108,9 @@ pub(crate) fn step<B: Bus>(cpu: &mut Cpu, bus: &mut B) -> Result<(), Fault> {
 		}
 		n += chunk;
 	}
-	let mut dec = Decoder::with_ip(cpu.mode.bitness(), &buf[..n], ip, DecoderOptions::NONE);
+	// AMD decodes 0x66-prefixed near branches in 64-bit mode with a 16-bit operand size
+	let opts = if cpu.amd { DecoderOptions::AMD } else { DecoderOptions::NONE };
+	let mut dec = Decoder::with_ip(cpu.mode.bitness(), &buf[..n], ip, opts);
 	let ins = dec.decode();
 	if ins.is_invalid() {
 		return Err(fault(if dec.last_error() == DecoderError::NoMoreBytes { vector::PF } else { vector::UD }));
@@ -403,6 +405,14 @@ impl<'a, B: Bus> Ctx<'a, B> {
 
 	fn exec(&mut self) -> Result<(), Fault> {
 		let code = self.ins.code();
+		// code segments are never writable: a CS override on a stored operand is #GP, raised
+		// before any memory access (and so before a page fault)
+		if !self.is64() && self.ins.segment_prefix() == Register::CS {
+			let info = InstructionInfoFactory::new().info(&self.ins).used_memory().to_vec();
+			if info.iter().any(|m| m.segment() == Register::CS && matches!(m.access(), OpAccess::Write | OpAccess::ReadWrite | OpAccess::CondWrite | OpAccess::ReadCondWrite)) {
+				return Err(fault(vector::GP));
+			}
+		}
 		if code.is_string_instruction() {
 			return self.string();
 		}
@@ -641,8 +651,18 @@ impl<'a, B: Bus> Ctx<'a, B> {
 				let a = self.asz;
 				let c = self.gget(RCX, a).wrapping_sub(1) & mask(a);
 				self.gset(RCX, a, c);
+				let mut m = self.ins.mnemonic();
+				// AMD Zen: on LOOPE/LOOPNE the last F2 or F3 prefix picks the condition
+				// (F2 not equal, F3 equal), whatever the opcode says
+				if self.cpu.amd && m != Loop {
+					match self.prefixes().filter(|b| matches!(b, 0xF2 | 0xF3)).last() {
+						Some(0xF2) => m = Loopne,
+						Some(0xF3) => m = Loope,
+						_ => {}
+					}
+				}
 				let take = c != 0
-					&& match self.ins.mnemonic() {
+					&& match m {
 						Loope => self.flag(ZF),
 						Loopne => !self.flag(ZF),
 						_ => true,

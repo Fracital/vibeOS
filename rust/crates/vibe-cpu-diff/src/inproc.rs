@@ -53,6 +53,8 @@ fn setup(c: &Case) -> (Cpu, Mem) {
 	};
 	let mut cpu = Cpu::new(mode);
 	cpu.gpr = c.gpr;
+	// the reference is the host CPU, an AMD Zen 4 on devbox and the desktop
+	cpu.amd = true;
 	cpu.rip = c.rip;
 	cpu.rflags = c.rflags | 0x202;
 	let fs32 = Segment { selector: SEL_LDT_FS32, base: FS32_BASE, limit: 0xFFFF, big: true };
