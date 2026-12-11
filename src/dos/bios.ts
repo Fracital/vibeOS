@@ -4,6 +4,7 @@ import { buildAcpiTables, type AcpiTableBundle } from './acpi';
 import { Cpu16, REG_EDI, SREG_ES } from './cpu16';
 import type { DosExtenders } from './dosExtenders';
 import { MemoryIdeBlockDevice, type DirtySectorEntry, type IdeBlockDevice } from './ide';
+import type { PciIrqRouting } from './pci';
 import {
 	BochsSvga,
 	VBE_DEFAULT_PREFERRED_HEIGHT,
@@ -356,6 +357,11 @@ export const MP_FLOATING_ROM_OFF = 0xE600;
 export const MP_CONFIG_ROM_PHYS = (BIOS_ROM_SEG << 4) + MP_CONFIG_ROM_OFF;
 export const MP_FLOATING_ROM_PHYS = (BIOS_ROM_SEG << 4) + MP_FLOATING_ROM_OFF;
 
+// PCI IRQ routing table ($PIR) at F000:E400, between the ACPI 1.0 tables (E100..E3FF) and the MP
+// floating pointer (E600); 16-byte aligned as the specification requires for its F0000 scan
+export const PIR_ROM_PHYS = (BIOS_ROM_SEG << 4) + 0xE400;
+const PIR_ROM_MAX = 0x200;
+
 // VBE 2.0 VGA Option ROM tables at C000:0100 (OEM string) and C000:0140 (mode list)
 const VBE_ROM_SEG = 0xC000;
 const VBE_OEM_STR_OFF = 0x0100;
@@ -448,6 +454,7 @@ export class PcBios {
 
 	// BIOS system config table in ROM at F000:E6F5
 	private readonly sysConfigOff = 0xE6F5;
+	private pirRouting: PciIrqRouting | null = null;
 	private ps2HandlerSeg = 0;
 	private ps2HandlerOff = 0;
 	private ps2PacketSize = 3;
@@ -2618,6 +2625,14 @@ export class PcBios {
 		cpu.setInterruptCarry(true);
 	}
 
+	// Writes the $PIR table into ROM and keeps its entries for INT 1Ah AX=B10Eh.
+	installPirTable(routing: PciIrqRouting): void {
+		for (let i = 0; i < PIR_ROM_MAX; i++) this.memory.writeRom8(PIR_ROM_PHYS + i, 0);
+		if (routing.table.byteLength > PIR_ROM_MAX) return;
+		for (let i = 0; i < routing.table.byteLength; i++) this.memory.writeRom8(PIR_ROM_PHYS + i, routing.table[i]);
+		this.pirRouting = routing;
+	}
+
 	// INT 1Ah / AH=B1h: PCI BIOS 2.10 (Mechanism #1 via 0xCF8/0xCFC)
 	private handlePciBios(cpu: Cpu16): void {
 		const al = cpu.al;
@@ -2759,6 +2774,31 @@ export class PcBios {
 				const reg = cpu.di & 0xFF;
 				this.memory.out32(0xCF8, pciAddr(cpu.bh, cpu.bl, reg));
 				this.memory.out32(0xCFC, cpu.ecx);
+				cpu.ah = 0x00;
+				cpu.setInterruptCarry(false);
+				return;
+			}
+
+			case 0x0E: { // Get PCI Interrupt Routing Options (ES:DI -> { WORD size; WORD off, seg })
+				const r = this.pirRouting;
+				if (r === null) {
+					cpu.ah = 0x81;
+					cpu.setInterruptCarry(true);
+					return;
+				}
+				const hdr = this.memory.physAddr(cpu.es, cpu.di);
+				const size = this.memory.read16(hdr);
+				const need = r.entries.byteLength;
+				this.memory.write16(hdr, need);
+				if (size < need) {
+					cpu.ah = 0x89; // BUFFER_TOO_SMALL, size updated
+					cpu.setInterruptCarry(true);
+					return;
+				}
+				const dst = this.memory.physAddr(this.memory.read16(hdr + 4), this.memory.read16(hdr + 2));
+				for (let i = 0; i < need; i++) this.memory.write8(dst + i, r.entries[i]);
+				// no IRQ is reserved for PCI alone: the ISA devices keep theirs
+				cpu.bx = 0;
 				cpu.ah = 0x00;
 				cpu.setInterruptCarry(false);
 				return;

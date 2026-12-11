@@ -269,6 +269,15 @@ export interface PciBusOptions {
 	onVmmDevBar1Relocate?: (newBase: number) => void;
 }
 
+export interface PciIrqRouting {
+	// the whole $PIR table (header and slot entries)
+	table: Uint8Array;
+	// the 16-byte slot entries alone, the format INT 1Ah AX=B10Eh returns
+	entries: Uint8Array;
+	// bitmap of the IRQs wired to PCI links
+	pciIrqs: number;
+}
+
 function bdfKey(bus: number, slot: number, func: number): number {
 	return ((bus & 0xFF) << 8) | ((slot & 0x1F) << 3) | (func & 0x07);
 }
@@ -512,6 +521,70 @@ export class PciBus implements IoPortHandler {
 
 	getDevice(bus: number, slot: number, func: number): PciDevice | null {
 		return this.devices.get(bdfKey(bus, slot, func)) ?? null;
+	}
+
+	// PCI IRQ routing table ($PIR, PCI IRQ Routing Table Specification 1.0) for the devices'
+	// fixed interrupt lines, with the PIIX3 PIRQ route control registers (0x60..0x63) set to
+	// match. Windows 9x PCI.VXD and the NT HALs route PCI interrupts from this table; without
+	// it Windows 98 leaves the RTL8029 unrouted and disables its I/O BAR. Each link allows only
+	// the IRQ its device is wired to, because the emulated devices cannot be re-steered.
+	buildIrqRouting(): PciIrqRouting {
+		const router = this.getDevice(0, 1, 0);
+		const linkIrqs: number[] = [];
+		const slots = new Map<number, Array<{ link: number; bitmap: number }>>();
+		const keys = Array.from(this.devices.keys()).sort((a, b) => a - b);
+		for (const k of keys) {
+			const dev = this.devices.get(k)!;
+			if (dev.bus !== 0) continue;
+			const pin = dev.config[0x3D];
+			const irq = dev.config[0x3C];
+			if (pin < 1 || pin > 4 || irq < 1 || irq > 15 || irq === 2) continue;
+			let link = linkIrqs.indexOf(irq);
+			if (link < 0) {
+				if (linkIrqs.length === 4) continue;
+				link = linkIrqs.push(irq) - 1;
+			}
+			let pins = slots.get(dev.slot);
+			if (pins === undefined) {
+				pins = [0, 1, 2, 3].map(() => ({ link: 0, bitmap: 0 }));
+				slots.set(dev.slot, pins);
+			}
+			pins[pin - 1] = { link: 0x60 + link, bitmap: 1 << irq };
+		}
+		if (router !== null) {
+			for (let i = 0; i < 4; i++) router.config[0x60 + i] = i < linkIrqs.length ? linkIrqs[i] : 0x80;
+		}
+		const slotList = Array.from(slots.keys()).sort((a, b) => a - b);
+		const entries = new Uint8Array(slotList.length * 16);
+		slotList.forEach((slot, i) => {
+			const e = i * 16;
+			entries[e] = 0;
+			entries[e + 1] = slot << 3;
+			slots.get(slot)!.forEach((p, j) => {
+				entries[e + 2 + j * 3] = p.link;
+				entries[e + 3 + j * 3] = p.bitmap & 0xFF;
+				entries[e + 4 + j * 3] = (p.bitmap >>> 8) & 0xFF;
+			});
+			// slot number 0: the devices are on the system board
+			entries[e + 14] = 0;
+		});
+		const table = new Uint8Array(32 + entries.length);
+		table.set([0x24, 0x50, 0x49, 0x52], 0); // "$PIR"
+		table[4] = 0x00;
+		table[5] = 0x01; // version 1.0
+		table[6] = table.length & 0xFF;
+		table[7] = (table.length >>> 8) & 0xFF;
+		table[8] = 0; // router bus
+		table[9] = (1 << 3) | 0; // router 00:01.0 (PIIX3)
+		// compatible router 8086:122E, the PIIX ID that Windows 9x and NT know the PIRQ layout of
+		table.set([0x86, 0x80, 0x2E, 0x12], 12);
+		table.set(entries, 32);
+		let sum = 0;
+		for (let i = 0; i < table.length; i++) sum += table[i];
+		table[31] = (0x100 - (sum & 0xFF)) & 0xFF;
+		let pciIrqs = 0;
+		for (const irq of linkIrqs) pciIrqs |= 1 << irq;
+		return { table, entries, pciIrqs };
 	}
 
 	private resolveTarget(dataPort: number): { device: PciDevice; offset: number } | null {
