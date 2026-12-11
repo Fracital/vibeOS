@@ -12,86 +12,161 @@ const PAGE: usize = 4096;
 const CHECKPOINT_EVERY: Duration = Duration::from_secs(5);
 const KEEP_CHECKPOINTS: usize = 24;
 
-/// A checkpoint stored as the 4 KiB pages of the VDS1 snapshot that changed since the previous
-/// one; the first checkpoint is the full snapshot. RAM dominates the snapshot, so between two
-/// checkpoints only the guest pages written in those 5 s are kept.
-struct Checkpoint {
-	at: Instant,
+/// A VDS1 snapshot split into its parts (src/dos/snapshot.ts): the metadata JSON, then three
+/// sparse page sections (RAM, SVGA VRAM, VGA planes), each a map of page index to 4 KiB.
+#[derive(Clone, Default)]
+struct Vds {
+	meta: Vec<u8>,
+	pages: [std::collections::BTreeMap<u32, Box<[u8]>>; 3],
+}
+
+impl Vds {
+	fn parse(b: &[u8]) -> Result<Vds, String> {
+		if b.len() < 12 || &b[0..4] != b"VDS1" {
+			return Err("not a VDS1 snapshot".into());
+		}
+		let u32_at = |o: usize| -> Result<u32, String> { b.get(o..o + 4).map(|x| u32::from_le_bytes(x.try_into().unwrap())).ok_or_else(|| "truncated snapshot".to_string()) };
+		let meta_len = u32_at(8)? as usize;
+		let mut v = Vds { meta: b.get(12..12 + meta_len).ok_or("truncated snapshot")?.to_vec(), ..Default::default() };
+		let mut pos = 12 + meta_len;
+		for sec in 0..3 {
+			let n = u32_at(pos)?;
+			pos += 4;
+			for _ in 0..n {
+				let idx = u32_at(pos)?;
+				let page = b.get(pos + 4..pos + 4 + PAGE).ok_or("truncated snapshot page")?;
+				v.pages[sec].insert(idx, page.into());
+				pos += 4 + PAGE;
+			}
+		}
+		Ok(v)
+	}
+
+	fn encode(&self) -> Vec<u8> {
+		let n: usize = self.pages.iter().map(|p| p.len()).sum();
+		let mut out = Vec::with_capacity(12 + self.meta.len() + 12 + n * (4 + PAGE));
+		out.extend_from_slice(b"VDS1");
+		out.extend_from_slice(&1u32.to_le_bytes());
+		out.extend_from_slice(&(self.meta.len() as u32).to_le_bytes());
+		out.extend_from_slice(&self.meta);
+		for sec in &self.pages {
+			out.extend_from_slice(&(sec.len() as u32).to_le_bytes());
+			for (idx, page) in sec {
+				out.extend_from_slice(&idx.to_le_bytes());
+				out.extend_from_slice(page);
+			}
+		}
+		out
+	}
+}
+
+/// What changed between two checkpoints: the metadata (device state, kilobytes) in full, plus
+/// only the 4 KiB pages written or zeroed since the previous checkpoint.
+struct Delta {
 	instructions: u64,
-	len: usize,
-	pages: Vec<(u32, Box<[u8]>)>,
+	meta: Vec<u8>,
+	changed: Vec<(u8, u32, Box<[u8]>)>,
+	removed: Vec<(u8, u32)>,
+}
+
+impl Delta {
+	fn bytes(&self) -> usize {
+		self.meta.len() + self.changed.len() * PAGE
+	}
+
+	fn apply(&self, v: &mut Vds) {
+		v.meta.clone_from(&self.meta);
+		for (sec, idx) in &self.removed {
+			v.pages[*sec as usize].remove(idx);
+		}
+		for (sec, idx, page) in &self.changed {
+			v.pages[*sec as usize].insert(*idx, page.clone());
+		}
+	}
 }
 
 pub struct Rewind {
-	base: Vec<u8>,
-	current: Vec<u8>,
-	deltas: Vec<Checkpoint>,
+	base: Vds,
+	base_instructions: u64,
+	current: Vds,
+	deltas: Vec<Delta>,
 	last: Instant,
+	started: bool,
 	pub stored_bytes: usize,
 }
 
 impl Rewind {
 	fn new() -> Rewind {
-		Rewind { base: Vec::new(), current: Vec::new(), deltas: Vec::new(), last: Instant::now(), stored_bytes: 0 }
+		Rewind { base: Vds::default(), base_instructions: 0, current: Vds::default(), deltas: Vec::new(), last: Instant::now(), started: false, stored_bytes: 0 }
+	}
+
+	fn count(&self) -> usize {
+		self.deltas.len() + usize::from(self.started)
 	}
 
 	fn take(&mut self, e: &mut dyn Engine, instructions: u64) -> Result<(usize, f64), String> {
 		let t = Instant::now();
 		let snap = e.save().ok_or_else(|| format!("--rewind: the {} engine cannot save snapshots yet", e.name()))?;
+		let v = Vds::parse(&snap)?;
 		self.last = Instant::now();
-		if self.base.is_empty() {
+		if !self.started {
+			self.started = true;
 			self.stored_bytes = snap.len();
-			self.base = snap.clone();
-			self.current = snap;
-			self.deltas.push(Checkpoint { at: self.last, instructions, len: self.base.len(), pages: Vec::new() });
-			return Ok((self.base.len(), t.elapsed().as_secs_f64() * 1e3));
+			self.base = v.clone();
+			self.base_instructions = instructions;
+			self.current = v;
+			return Ok((snap.len(), t.elapsed().as_secs_f64() * 1e3));
 		}
-		let mut pages = Vec::new();
-		for (i, chunk) in snap.chunks(PAGE).enumerate() {
-			let old = self.current.get(i * PAGE..(i * PAGE + chunk.len()).min(self.current.len()));
-			if old != Some(chunk) {
-				pages.push((i as u32, chunk.to_vec().into_boxed_slice()));
+		let mut d = Delta { instructions, meta: v.meta.clone(), changed: Vec::new(), removed: Vec::new() };
+		for sec in 0..3 {
+			for (idx, page) in &v.pages[sec] {
+				if self.current.pages[sec].get(idx) != Some(page) {
+					d.changed.push((sec as u8, *idx, page.clone()));
+				}
+			}
+			for idx in self.current.pages[sec].keys() {
+				if !v.pages[sec].contains_key(idx) {
+					d.removed.push((sec as u8, *idx));
+				}
 			}
 		}
-		let bytes: usize = pages.iter().map(|(_, p)| p.len()).sum();
+		let bytes = d.bytes();
 		self.stored_bytes += bytes;
-		self.current = snap;
-		self.deltas.push(Checkpoint { at: self.last, instructions, len: self.current.len(), pages });
+		self.current = v;
+		self.deltas.push(d);
 		// fold the oldest delta into the base so memory stays bounded
 		if self.deltas.len() > KEEP_CHECKPOINTS {
-			let old = self.deltas.remove(1);
-			apply(&mut self.base, &old);
-			self.deltas[0].at = old.at;
-			self.deltas[0].instructions = old.instructions;
-			self.stored_bytes -= old.pages.iter().map(|(_, p)| p.len()).sum::<usize>();
+			let old = self.deltas.remove(0);
+			old.apply(&mut self.base);
+			self.base_instructions = old.instructions;
+			self.stored_bytes -= old.bytes();
 		}
 		Ok((bytes, t.elapsed().as_secs_f64() * 1e3))
 	}
 
 	/// The snapshot `back` checkpoints before the newest (0 is the newest).
-	fn state(&self, back: usize) -> Option<(Vec<u8>, u64)> {
-		let n = self.deltas.len().checked_sub(back + 1)?;
-		let mut s = self.base.clone();
-		for d in &self.deltas[1..=n] {
-			apply(&mut s, d);
+	fn state(&self, back: usize) -> Option<(Vds, u64)> {
+		let keep = self.deltas.len().checked_sub(back)?;
+		if !self.started {
+			return None;
 		}
-		Some((s, self.deltas[n].instructions))
+		let mut v = self.base.clone();
+		let mut at = self.base_instructions;
+		for d in &self.deltas[..keep] {
+			d.apply(&mut v);
+			at = d.instructions;
+		}
+		Some((v, at))
 	}
 
 	fn rewind(&mut self, e: &mut dyn Engine, back: usize) -> Result<u64, String> {
-		let (s, at) = self.state(back).ok_or("no checkpoint that far back")?;
-		e.load(&s)?;
-		self.deltas.truncate(self.deltas.len() - back);
-		self.current = s;
+		let (v, at) = self.state(back).ok_or("no checkpoint that far back")?;
+		e.load(&v.encode())?;
+		let keep = self.deltas.len() - back;
+		self.deltas.truncate(keep);
+		self.current = v;
+		self.last = Instant::now();
 		Ok(at)
-	}
-}
-
-fn apply(s: &mut Vec<u8>, d: &Checkpoint) {
-	s.resize(d.len, 0);
-	for (i, p) in &d.pages {
-		let o = *i as usize * PAGE;
-		s[o..o + p.len()].copy_from_slice(p);
 	}
 }
 
@@ -136,9 +211,9 @@ impl Tools {
 	fn maybe_checkpoint(&mut self, e: &mut dyn Engine) -> Result<(), String> {
 		let total = self.total;
 		if let Some(r) = &mut self.rewind {
-			if r.base.is_empty() || r.last.elapsed() >= CHECKPOINT_EVERY {
+			if !r.started || r.last.elapsed() >= CHECKPOINT_EVERY {
 				let (bytes, ms) = r.take(e, total)?;
-				println!("[rewind] checkpoint {} at {} instructions: {:.2} MB stored ({:.1} MB total) in {:.1} ms", r.deltas.len(), total, bytes as f64 / 1e6, r.stored_bytes as f64 / 1e6, ms);
+				println!("[rewind] checkpoint {} at {} instructions: {:.2} MB stored ({:.1} MB total) in {:.1} ms", r.count(), total, bytes as f64 / 1e6, r.stored_bytes as f64 / 1e6, ms);
 			}
 		}
 		Ok(())

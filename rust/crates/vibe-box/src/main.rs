@@ -445,6 +445,9 @@ fn run_steps(e: &mut dyn Engine, o: &RunOpts, tools: &mut devtools::Tools) -> Re
 		}
 	}
 	println!("[{tag}] {}", e.cpu_state());
+	if o.perf || !o.trace_dll.is_empty() {
+		println!("[{tag}] {}", e.extra_stats().replace('\n', &format!("\n[{tag}] ")));
+	}
 	let text = e.text_screen();
 	if !text.trim().is_empty() {
 		print!("{text}");
