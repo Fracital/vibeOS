@@ -330,7 +330,7 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 
 	relocateLfb(memory: DosMemory, newBase: number): void {
 		const nextBase = newBase >>> 0;
-		if (nextBase === this.lfbBase) return;
+		if (nextBase < 0x100000 || nextBase === this.lfbBase) return;
 		memory.unregisterMmio(this.lfbBase);
 		this.lfbBase = nextBase;
 		memory.registerMmio(this.lfbBase, this.vramSize, this);
@@ -338,7 +338,8 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 
 	relocateMmio(memory: DosMemory, newBase: number): void {
 		const nextBase = (newBase & ~0xFFF) >>> 0;
-		if (nextBase === this.mmioBase) return;
+		// Never map MMIO over low RAM / IVT (e.g. BAR2 === 0 restored from older snapshots).
+		if (nextBase < 0x100000 || nextBase === this.mmioBase) return;
 		memory.unregisterMmio(this.mmioBase);
 		this.mmioBase = nextBase;
 		memory.registerMmio(this.mmioBase, SVGA_MMIO_SIZE, this.mmioHandler);

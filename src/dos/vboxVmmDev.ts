@@ -97,7 +97,7 @@ export class VBoxVmmDev implements IoPortHandler {
 
 	relocateIoBase(memory: DosMemory, newBase: number): void {
 		const aligned = newBase & 0xFFE0;
-		if (aligned === this.ioBase) return;
+		if (aligned < 0x100 || aligned === this.ioBase) return;
 		memory.unregisterIoPortRange(this.ioBase, this.ioBase + VBOX_VMMDEV_IO_SIZE - 1);
 		this.ioBase = aligned;
 		memory.registerIoPortRange(this.ioBase, this.ioBase + VBOX_VMMDEV_IO_SIZE - 1, this);
@@ -105,7 +105,8 @@ export class VBoxVmmDev implements IoPortHandler {
 
 	relocateMmioBase(memory: DosMemory, newBase: number): void {
 		const aligned = (newBase & ~0xFFF) >>> 0;
-		if (aligned === this.mmioBase) return;
+		// Never map MMIO over low RAM / IVT (e.g. BAR1 === 0 restored from older snapshots).
+		if (aligned < 0x100000 || aligned === this.mmioBase) return;
 		memory.unregisterMmio(this.mmioBase);
 		this.mmioBase = aligned;
 		memory.registerMmio(this.mmioBase, VBOX_VMMDEV_MMIO_SIZE, this.mmioHandler);
