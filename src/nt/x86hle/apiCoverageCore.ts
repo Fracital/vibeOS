@@ -92,6 +92,11 @@ export function defCdecl(
 	register(dll, fn, { argc: 0, cdecl: true, handler });
 }
 
+// export with the same arguments as another one (a wrapper or an ordinal alias)
+export function defForward(dll: string, fn: string, toDll: string, toFn: string): void {
+	register(dll, fn, { argc: 0, cdecl: false, handler: (c) => c.tailCall(toDll, toFn) });
+}
+
 // stdcall export that only returns a constant
 export function defConst(
 	dll: string | readonly string[],
@@ -294,6 +299,15 @@ export class CoverageCall {
 			cpu.eip = savedEip;
 		}
 		return cpu.eax >>> 0;
+	}
+
+	// hands the untouched frame to another export with the same arguments. The
+	// target pops its own frame and may yield (GetMessage, modal loops) by leaving
+	// EIP on this thunk, in which case the call is simply re-entered later.
+	async tailCall(dll: string, fn: string): Promise<void> {
+		this.returned = true;
+		const thunk = this.host.imports.register(dll, fn).thunkAddr;
+		if (!this.host.tryDispatchSync(this.cpu, thunk)) await this.host.dispatch(this.cpu, thunk);
 	}
 
 	// a scratch guest buffer, freed by the caller with mem.heapFree

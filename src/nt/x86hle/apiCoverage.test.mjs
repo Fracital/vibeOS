@@ -266,3 +266,51 @@ test('kernel32 coverage: calendar and geo queries follow the buffer protocol', a
 	await call('kernel32.dll', 'GetGeoInfoW', [244, 4, buf, 8, 0]);
 	assert.equal(mem.readWString(buf), 'US');
 });
+
+test('shlwapi coverage: path, string and URL helpers', async () => {
+	const sh = await import('./coverageShlwapi.ts');
+	assert.equal(sh.pathIsRoot('C:\\'), true);
+	assert.equal(sh.pathIsRoot('\\\\server\\share'), true);
+	assert.equal(sh.pathIsRoot('\\\\server\\share\\dir'), false);
+	assert.equal(sh.pathIsRoot('C:\\dir'), false);
+	assert.equal(sh.canonicalizePath('C:\\a\\.\\b\\..\\c'), 'C:\\a\\c');
+	assert.equal(sh.canonicalizePath('C:\\..'), 'C:\\');
+	assert.equal(sh.matchSpec('readme.TXT', '*.doc;*.txt'), true);
+	assert.equal(sh.matchSpec('a.exe', '?.ex'), false);
+	assert.equal(sh.compactPath('C:\\Program Files\\Some App\\file.txt', 20), 'C:\\Progr...\\file.txt');
+	assert.equal(sh.formatByteSize(532n), '532 bytes');
+	assert.equal(sh.formatByteSize(1536n), '1.50 KB');
+	assert.equal(sh.formatByteSize(123456n), '120 KB');
+	assert.equal(sh.formatByteSize(5_000_000_000n), '4.65 GB');
+	assert.equal(sh.formatTimeInterval(61000, 3), ' 1 min 1 sec');
+	assert.equal(sh.compareLogical('file2.txt', 'file10.txt'), -1);
+	assert.equal(sh.urlUnescape('a%20b?c%20d', true), 'a b?c%20d');
+	assert.equal(sh.urlEscape('http://x/a b?q r', 0), 'http://x/a%20b?q r');
+	assert.equal(sh.fileUrlFromPath('C:\\a b\\c.txt'), 'file:///C:/a%20b/c.txt');
+	assert.equal(sh.pathFromFileUrl('file:///C:/a%20b/c.txt'), 'C:\\a b\\c.txt');
+	assert.equal(sh.urlPart('http://user:pw@Host.com:8080/p?q=1', 2, false), 'Host.com');
+	assert.equal(sh.urlPart('http://user:pw@Host.com:8080/p?q=1', 5, false), '8080');
+	assert.equal(sh.urlPart('http://host/p?q=1', 6, false), 'q=1');
+});
+
+test('shlwapi coverage: in-place path calls through the dispatcher', async () => {
+	const { call, mem, strW, strA } = await createSubsystem();
+	const buf = mem.heapAlloc(520, true);
+	mem.writeWString(buf, 'C:\\dir\\file', 260);
+	assert.equal((await call('shlwapi.dll', 'PathAddExtensionW', [buf, strW('.txt')])).eax, 1);
+	assert.equal(mem.readWString(buf), 'C:\\dir\\file.txt');
+	assert.equal((await call('shlwapi.dll', 'PathAddExtensionW', [buf, 0])).eax, 0);
+	assert.equal((await call('shlwapi.dll', 'PathGetDriveNumberW', [strW('d:\\x')])).eax, 3);
+	assert.equal((await call('shlwapi.dll', 'PathGetDriveNumberW', [strW('x')])).eax, 0xffff_ffff);
+	const a = strA('"C:\\Program Files\\app.exe" -x');
+	assert.equal((await call('shlwapi.dll', 'PathGetArgsA', [a])).eax, a + 27);
+	mem.writeWString(buf, 'C:\\Program Files', 260);
+	assert.equal((await call('shlwapi.dll', 'PathQuoteSpacesW', [buf])).eax, 1);
+	assert.equal(mem.readWString(buf), '"C:\\Program Files"');
+	assert.equal((await call('shlwapi.dll', 'PathUnquoteSpacesW', [buf])).eax, 1);
+	assert.equal(mem.readWString(buf), 'C:\\Program Files');
+	// an ordinal import reaches the named wrapper target: shlwapi #83 is GetModuleHandleWrapW
+	const r = await call('shlwapi.dll', 'Ordinal#83', [0]);
+	assert.equal(r.popped, 4);
+	assert.ok(r.eax !== 0);
+});
