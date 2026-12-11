@@ -8,7 +8,12 @@
 use iced_x86::{Code, ConditionCode, Decoder, DecoderError, DecoderOptions, Instruction, InstructionInfoFactory, Mnemonic, OpAccess, OpKind, Register};
 
 use crate::flags::*;
+use crate::system::{Access, CR0_PG};
 use crate::{vector, Bus, Cpu, Fault, Mode, CS, DS, ES, FS, GS, SS};
+
+#[path = "sysexec.rs"]
+mod sysexec;
+pub(crate) use sysexec::{deliver, describe, load_segment, Event};
 
 const RAX: usize = 0;
 const RCX: usize = 1;
@@ -96,24 +101,56 @@ pub(crate) fn step<B: Bus>(cpu: &mut Cpu, bus: &mut B) -> Result<(), Fault> {
 	}
 	let mut buf = [0u8; 15];
 	let mut n = 0usize;
+	// with paging on, the first untranslatable page of the fetch window (raised only if the
+	// instruction actually extends into it)
+	let mut fetch_fault: Option<u64> = None;
 	while n < 15 {
 		let a = lin.wrapping_add(n as u64);
 		let chunk = (15 - n).min(0x1000 - (a & 0xFFF) as usize);
-		if !bus.read(a, &mut buf[n..n + chunk]) {
+		let pa = if cpu.sys.cr0 & CR0_PG != 0 {
+			let cpl = cpu.sys.cpl;
+			match cpu.sys.translate(bus, a, Access::Fetch, cpl) {
+				Ok(p) => p,
+				Err(f) => {
+					if n == 0 {
+						return Err(f);
+					}
+					fetch_fault = Some(a);
+					break;
+				}
+			}
+		} else {
+			a
+		};
+		if !bus.read(pa, &mut buf[n..n + chunk]) {
 			// the tail may sit on an unmapped page; fetch byte by byte up to it
-			while n < 15 && bus.read(lin.wrapping_add(n as u64), &mut buf[n..n + 1]) {
+			while n < 15 && bus.read(pa.wrapping_add(n as u64), &mut buf[n..n + 1]) {
 				n += 1;
 			}
 			break;
 		}
 		n += chunk;
 	}
+	// the HLE callback trap FE 38 id (FE /7 is otherwise undefined)
+	if n >= 3 && buf[0] == 0xFE && buf[1] == 0x38 {
+		cpu.rip = ip.wrapping_add(3) & ip_mask(cpu.mode);
+		return if bus.callback(cpu, buf[2]) { Ok(()) } else { Err(fault(vector::UD)) };
+	}
 	// AMD decodes 0x66-prefixed near branches in 64-bit mode with a 16-bit operand size
 	let opts = if cpu.amd { DecoderOptions::AMD } else { DecoderOptions::NONE };
 	let mut dec = Decoder::with_ip(cpu.mode.bitness(), &buf[..n], ip, opts);
 	let ins = dec.decode();
 	if ins.is_invalid() {
-		return Err(fault(if dec.last_error() == DecoderError::NoMoreBytes { vector::PF } else { vector::UD }));
+		if dec.last_error() == DecoderError::NoMoreBytes {
+			if let Some(a) = fetch_fault {
+				let cpl = cpu.sys.cpl;
+				if let Err(f) = cpu.sys.translate(bus, a, Access::Fetch, cpl) {
+					return Err(f);
+				}
+			}
+			return Err(fault(vector::PF));
+		}
+		return Err(fault(vector::UD));
 	}
 	let asz = address_size(&buf[..ins.len()], cpu.mode);
 	let next = ip.wrapping_add(ins.len() as u64) & ip_mask(cpu.mode);
@@ -253,17 +290,26 @@ impl<'a, B: Bus> Ctx<'a, B> {
 	}
 
 	fn read_bytes(&mut self, lin: u64, out: &mut [u8]) -> Result<(), Fault> {
+		if self.cpu.sys.cr0 & CR0_PG != 0 {
+			return self.read_paged(lin, out);
+		}
 		if self.bus.read(lin, out) { Ok(()) } else { Err(fault(vector::PF)) }
 	}
 
 	fn write_bytes(&mut self, lin: u64, data: &[u8]) -> Result<(), Fault> {
+		if self.cpu.sys.cr0 & CR0_PG != 0 {
+			return self.write_paged(lin, data);
+		}
 		let mut old = [0u8; 16];
 		let old = &mut old[..data.len()];
-		if !self.bus.read(lin, old) || !self.bus.write(lin, data) {
+		let journaled = self.bus.peek(lin, old);
+		if !self.bus.write(lin, data) {
 			return Err(fault(vector::PF));
 		}
-		for (i, b) in old.iter().enumerate() {
-			self.cpu.journal.push((lin.wrapping_add(i as u64), *b));
+		if journaled {
+			for (i, b) in old.iter().enumerate() {
+				self.cpu.journal.push((lin.wrapping_add(i as u64), *b));
+			}
 		}
 		Ok(())
 	}
@@ -404,10 +450,14 @@ impl<'a, B: Bus> Ctx<'a, B> {
 	// ---- dispatch ----
 
 	fn exec(&mut self) -> Result<(), Fault> {
+		if let Some(r) = self.sys_exec() {
+			return r;
+		}
 		let code = self.ins.code();
 		// code segments are never writable: a CS override on a stored operand is #GP, raised
-		// before any memory access (and so before a page fault)
-		if !self.is64() && self.ins.segment_prefix() == Register::CS {
+		// before any memory access (and so before a page fault); real and V86 mode segments
+		// have no type, so DOS code storing through CS: works there
+		if !self.is64() && self.ins.segment_prefix() == Register::CS && self.cpu.sys.protected() && self.cpu.rflags & crate::system::FLAG_VM == 0 {
 			let info = InstructionInfoFactory::new().info(&self.ins).used_memory().to_vec();
 			if info.iter().any(|m| m.segment() == Register::CS && matches!(m.access(), OpAccess::Write | OpAccess::ReadWrite | OpAccess::CondWrite | OpAccess::ReadCondWrite)) {
 				return Err(fault(vector::GP));
@@ -731,7 +781,7 @@ impl<'a, B: Bus> Ctx<'a, B> {
 				self.gset(RBP, size as u32 * 8, v);
 				Ok(())
 			}
-			_ => Err(unimplemented()),
+			_ => self.fp_or_unimplemented(),
 		}
 	}
 

@@ -1,0 +1,1070 @@
+//! The chipset devices of src/dos/memory.ts: the 8259 PIC pair, the 8253/8254 PIT, the 8042
+//! keyboard and PS/2 aux controller, port 0x61, the MC146818 CMOS/RTC, the 82077AA floppy
+//! controller stub and the A20 gate. Guest RAM itself lives in the machine.
+
+use std::collections::VecDeque;
+
+use serde_json::Value;
+
+use crate::snapshot::{bytes, flag, num};
+
+#[derive(Clone, Debug, Default)]
+pub struct Pic {
+	pub imr: u8,
+	pub irr: u8,
+	pub isr: u8,
+	pub vector_base: u8,
+	icw_step: u8,
+	icw4_needed: bool,
+	read_isr: bool,
+}
+
+impl Pic {
+	pub fn new(vector_base: u8) -> Pic {
+		Pic { vector_base, ..Default::default() }
+	}
+
+	pub fn raise(&mut self, irq: u8) {
+		self.irr |= 1 << irq;
+	}
+
+	pub fn lower(&mut self, irq: u8) {
+		self.irr &= !(1 << irq);
+	}
+
+	/// Acknowledges the highest-priority pending IRQ: moves it from IRR to ISR.
+	pub fn ack(&mut self) -> Option<u8> {
+		let pending = self.irr & !self.imr;
+		if pending == 0 {
+			return None;
+		}
+		for i in 0..8 {
+			let bit = 1u8 << i;
+			if self.isr & bit != 0 {
+				return None;
+			}
+			if pending & bit != 0 {
+				self.irr &= !bit;
+				self.isr |= bit;
+				return Some(i);
+			}
+		}
+		None
+	}
+
+	pub fn write_command(&mut self, v: u8) {
+		if v & 0x10 != 0 {
+			self.icw_step = 1;
+			self.icw4_needed = v & 1 != 0;
+			self.imr = 0;
+			self.isr = 0;
+			return;
+		}
+		if v & 0x18 == 0 {
+			match (v >> 5) & 7 {
+				1 => {
+					for i in 0..8 {
+						if self.isr & (1 << i) != 0 {
+							self.isr &= !(1 << i);
+							break;
+						}
+					}
+				}
+				3 => self.isr &= !(1 << (v & 7)),
+				_ => {}
+			}
+			return;
+		}
+		if v & 0x18 == 0x08 && v & 2 != 0 {
+			self.read_isr = v & 1 != 0;
+		}
+	}
+
+	pub fn write_data(&mut self, v: u8) {
+		match self.icw_step {
+			1 => {
+				self.vector_base = v & 0xF8;
+				self.icw_step = 2;
+			}
+			2 => self.icw_step = if self.icw4_needed { 3 } else { 0 },
+			3 => self.icw_step = 0,
+			_ => self.imr = v,
+		}
+	}
+
+	pub fn read_command(&self) -> u8 {
+		if self.read_isr { self.isr } else { self.irr }
+	}
+
+	pub fn import(&mut self, v: &Value) {
+		self.imr = num(v, "imr") as u8;
+		self.irr = num(v, "irr") as u8;
+		self.isr = num(v, "isr") as u8;
+		self.vector_base = num(v, "vectorBase") as u8;
+		self.icw_step = num(v, "icwStep") as u8;
+		self.icw4_needed = flag(v, "icw4Needed");
+		self.read_isr = flag(v, "readIsr");
+	}
+}
+
+#[derive(Clone, Debug)]
+pub struct PitChannel {
+	pub reload: u32,
+	pub count: i64,
+	pub mode: u8,
+	pub access: u8,
+	pub latched: Option<u16>,
+	pub read_high: bool,
+	pub write_high: bool,
+}
+
+impl Default for PitChannel {
+	fn default() -> Self {
+		PitChannel { reload: 0x10000, count: 0xFFFF, mode: 3, access: 3, latched: None, read_high: false, write_high: false }
+	}
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Pit {
+	pub ch: [PitChannel; 3],
+}
+
+impl Pit {
+	fn advance(&mut self, i: usize, cycles: i64) -> bool {
+		let c = &mut self.ch[i];
+		let reload = if c.reload > 0 { c.reload as i64 } else { 0x10000 };
+		c.count -= cycles;
+		if c.count <= 0 {
+			c.count = reload + (c.count % reload);
+			if c.count <= 0 {
+				c.count = reload;
+			}
+			return true;
+		}
+		false
+	}
+
+	/// Advances all channels by `ticks` PIT clocks (1.193182 MHz); true if channel 0 fired.
+	pub fn tick(&mut self, ticks: i64) -> bool {
+		self.advance(1, ticks);
+		self.advance(2, ticks);
+		self.advance(0, ticks)
+	}
+
+	/// PIT clocks until channel 0 fires next.
+	pub fn ticks_to_fire(&self) -> i64 {
+		let c = &self.ch[0];
+		if c.count > 0 { c.count } else if c.reload > 0 { c.reload as i64 } else { 0x10000 }
+	}
+
+	pub fn write_control(&mut self, v: u8) {
+		let i = (v >> 6) as usize & 3;
+		if i == 3 {
+			if v & 0x20 == 0 {
+				for j in 0..3 {
+					if v & (2 << j) != 0 {
+						self.advance(j, 17);
+						self.ch[j].latched = Some(self.ch[j].count as u16);
+						self.ch[j].read_high = false;
+					}
+				}
+			}
+			return;
+		}
+		let access = (v >> 4) & 3;
+		if access == 0 {
+			self.advance(i, 17);
+			let c = &mut self.ch[i];
+			c.latched = Some(c.count as u16);
+			c.read_high = false;
+			return;
+		}
+		let c = &mut self.ch[i];
+		c.access = access;
+		c.mode = (v >> 1) & 7;
+		c.read_high = false;
+		c.write_high = false;
+	}
+
+	pub fn write_channel(&mut self, i: usize, v: u8) {
+		let c = &mut self.ch[i];
+		let v = v as u32;
+		let load = |c: &mut PitChannel| c.count = if c.reload == 0 { 0x10000 } else { c.reload as i64 };
+		match c.access {
+			1 => {
+				c.reload = (c.reload & 0xFF00) | v;
+				load(c);
+			}
+			2 => {
+				c.reload = (c.reload & 0x00FF) | (v << 8);
+				load(c);
+			}
+			_ => {
+				if !c.write_high {
+					c.reload = (c.reload & 0xFF00) | v;
+					c.write_high = true;
+				} else {
+					c.reload = (c.reload & 0x00FF) | (v << 8);
+					load(c);
+					c.write_high = false;
+				}
+			}
+		}
+	}
+
+	pub fn read_channel(&mut self, i: usize) -> u8 {
+		if self.ch[i].latched.is_none() && !self.ch[i].read_high {
+			self.advance(i, 17);
+		}
+		let c = &mut self.ch[i];
+		let val = c.latched.unwrap_or(c.count as u16);
+		match c.access {
+			1 => {
+				c.latched = None;
+				val as u8
+			}
+			2 => {
+				c.latched = None;
+				(val >> 8) as u8
+			}
+			_ => {
+				if !c.read_high {
+					c.read_high = true;
+					val as u8
+				} else {
+					c.read_high = false;
+					c.latched = None;
+					(val >> 8) as u8
+				}
+			}
+		}
+	}
+
+	pub fn import(&mut self, v: &Value) {
+		if let Some(chs) = v["channels"].as_array() {
+			for (i, s) in chs.iter().enumerate().take(3) {
+				let c = &mut self.ch[i];
+				c.reload = num(s, "reload") as u32;
+				c.count = s["count"].as_f64().unwrap_or(0.0) as i64;
+				c.mode = num(s, "mode") as u8;
+				c.access = num(s, "accessMode") as u8;
+				c.latched = s["latched"].as_u64().map(|x| x as u16);
+				c.read_high = flag(s, "readHigh");
+				c.write_high = flag(s, "writeHigh");
+			}
+		}
+	}
+}
+
+/// Interrupt lines raised by the chipset during a port access, for the machine to route.
+#[derive(Default)]
+pub struct IrqOut {
+	pub raise: u16,
+	pub reset: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct KbdEntry {
+	byte: u8,
+	aux: bool,
+}
+
+pub struct Chipset {
+	pub pic: [Pic; 2],
+	pub pit: Pit,
+	pub a20: bool,
+	kbd_queue: VecDeque<KbdEntry>,
+	kbd_last: u8,
+	kbd_last_aux: bool,
+	kbd_pending: u8,
+	kbd_expect: u8,
+	pub kbd_command: u8,
+	aux_enabled: bool,
+	aux_reporting: bool,
+	aux_sample_rate: u8,
+	aux_resolution: u8,
+	aux_scaling21: bool,
+	aux_remote: bool,
+	aux_expect: u8,
+	aux_buttons: u8,
+	port61: u8,
+	refresh: u8,
+	cmos_index: u8,
+	pub cmos: [u8; 128],
+	fdc_dor: u8,
+	fdc_ccr: u8,
+	fdc_cmd: u8,
+	fdc_param_expected: usize,
+	fdc_params: Vec<u8>,
+	fdc_result: VecDeque<u8>,
+	fdc_sense: VecDeque<(u8, u8)>,
+	fdc_cyl: [u8; 4],
+	/// IRQ lines asserted since the machine last collected them.
+	pub irq_out: IrqOut,
+}
+
+fn to_bcd(n: u32) -> u8 {
+	((((n / 10) % 10) << 4) | (n % 10)) as u8
+}
+
+/// Local wall clock (seconds, minutes, hours, weekday 0=Sunday, day, month, year).
+pub fn local_time_pub() -> (u32, u32, u32, u32, u32, u32, u32) {
+	let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+	let off = utc_offset_secs();
+	let t = secs + off;
+	let days = t.div_euclid(86400);
+	let sod = t.rem_euclid(86400);
+	let (h, m, s) = (sod / 3600, (sod / 60) % 60, sod % 60);
+	let wd = (days + 4).rem_euclid(7);
+	// civil from days (Howard Hinnant)
+	let z = days + 719468;
+	let era = z.div_euclid(146097);
+	let doe = z - era * 146097;
+	let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+	let y = yoe + era * 400;
+	let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+	let mp = (5 * doy + 2) / 153;
+	let d = doy - (153 * mp + 2) / 5 + 1;
+	let mo = if mp < 10 { mp + 3 } else { mp - 9 };
+	let y = if mo <= 2 { y + 1 } else { y };
+	(s as u32, m as u32, h as u32, wd as u32, d as u32, mo as u32, y as u32)
+}
+
+fn utc_offset_secs() -> i64 {
+	// TZ offset from /etc/localtime is not worth a dependency; honor a plain TZ like "UTC-2"
+	// is rare, so the host clock is treated as UTC unless VIBEBOX_UTC_OFFSET is set
+	std::env::var("VIBEBOX_UTC_OFFSET").ok().and_then(|s| s.parse::<i64>().ok()).map(|h| h * 3600).unwrap_or(0)
+}
+
+impl Default for Chipset {
+	fn default() -> Self {
+		Self::new(16 << 20)
+	}
+}
+
+impl Chipset {
+	pub fn new(ram_size: usize) -> Chipset {
+		let mut c = Chipset {
+			pic: [Pic::new(0x08), Pic::new(0x70)],
+			pit: Pit::default(),
+			a20: true,
+			kbd_queue: VecDeque::new(),
+			kbd_last: 0,
+			kbd_last_aux: false,
+			kbd_pending: 0,
+			kbd_expect: 0,
+			kbd_command: 0x45,
+			aux_enabled: false,
+			aux_reporting: false,
+			aux_sample_rate: 100,
+			aux_resolution: 2,
+			aux_scaling21: false,
+			aux_remote: false,
+			aux_expect: 0,
+			aux_buttons: 0,
+			port61: 0,
+			refresh: 0,
+			cmos_index: 0,
+			cmos: [0; 128],
+			fdc_dor: 0x0C,
+			fdc_ccr: 0,
+			fdc_cmd: 0,
+			fdc_param_expected: 0,
+			fdc_params: Vec::new(),
+			fdc_result: VecDeque::new(),
+			fdc_sense: VecDeque::new(),
+			fdc_cyl: [0; 4],
+			irq_out: IrqOut::default(),
+		};
+		c.cmos[0x0A] = 0x26;
+		c.cmos[0x0B] = 0x02;
+		c.cmos[0x0D] = 0x80;
+		c.cmos[0x10] = 0x40;
+		c.cmos[0x14] = 0x25;
+		c.cmos[0x15] = 0x80;
+		c.cmos[0x16] = 0x02;
+		let ext_kb = (ram_size.saturating_sub(0x100000) / 1024).min(0xFFFF);
+		c.cmos[0x17] = ext_kb as u8;
+		c.cmos[0x18] = (ext_kb >> 8) as u8;
+		c.cmos[0x30] = ext_kb as u8;
+		c.cmos[0x31] = (ext_kb >> 8) as u8;
+		let blocks = (ram_size.saturating_sub(16 << 20) / 65536).min(0xFFFF);
+		c.cmos[0x34] = blocks as u8;
+		c.cmos[0x35] = (blocks >> 8) as u8;
+		c
+	}
+
+	pub fn raise_irq(&mut self, irq: u8) {
+		if irq < 8 {
+			self.pic[0].raise(irq);
+		} else if irq < 16 {
+			self.pic[1].raise(irq - 8);
+			self.pic[0].raise(2);
+		}
+	}
+
+	pub fn lower_irq(&mut self, irq: u8) {
+		if irq < 8 {
+			self.pic[0].lower(irq);
+		} else if irq < 16 {
+			self.pic[1].lower(irq - 8);
+			if self.pic[1].irr == 0 {
+				self.pic[0].lower(2);
+			}
+		}
+	}
+
+	/// An unmasked IRQ of higher priority than anything in service is waiting.
+	pub fn has_pending_irq(&self) -> bool {
+		let m = &self.pic[0];
+		let mut pending = m.irr & !m.imr;
+		if m.imr & 4 == 0 && self.pic[1].irr & !self.pic[1].imr != 0 {
+			pending |= 4;
+		}
+		if pending == 0 {
+			return false;
+		}
+		if m.isr == 0 {
+			return true;
+		}
+		(pending & pending.wrapping_neg()) < (m.isr & m.isr.wrapping_neg())
+	}
+
+	/// INTA cycle: the vector of the highest-priority pending IRQ, cascading through IRQ 2.
+	pub fn ack_irq(&mut self) -> Option<u8> {
+		let irq = self.pic[0].ack()?;
+		if irq == 2 {
+			match self.pic[1].ack() {
+				Some(s) => {
+					if self.pic[1].irr & !self.pic[1].imr == 0 {
+						self.pic[0].irr &= !4;
+					}
+					return Some(self.pic[1].vector_base.wrapping_add(s));
+				}
+				None => {
+					// spurious slave interrupt: IRQ 15 vector without setting ISR
+					self.pic[0].isr &= !4;
+					return Some(self.pic[1].vector_base.wrapping_add(7));
+				}
+			}
+		}
+		Some(self.pic[0].vector_base.wrapping_add(irq))
+	}
+
+	fn fully_masked(&self) -> bool {
+		self.pic[0].imr == 0xFF && self.pic[1].imr == 0xFF
+	}
+
+	fn kbd_irq_deliverable(&self) -> bool {
+		self.kbd_command & 1 != 0 && (self.fully_masked() || self.pic[0].imr & 2 == 0)
+	}
+
+	fn aux_irq_deliverable(&self) -> bool {
+		self.kbd_command & 2 != 0 && (self.fully_masked() || (self.pic[0].imr & 4 == 0 && self.pic[1].imr & 0x10 == 0))
+	}
+
+	fn raise_8042(&mut self, aux: bool) {
+		if aux {
+			if self.kbd_command & 2 != 0 {
+				self.raise_irq(12);
+			}
+		} else if self.kbd_command & 1 != 0 {
+			self.raise_irq(1);
+		}
+	}
+
+	fn enqueue(&mut self, byte: u8, aux: bool) {
+		let e = KbdEntry { byte, aux };
+		if self.kbd_queue.is_empty() {
+			self.kbd_queue.push_back(e);
+			self.raise_8042(aux);
+			return;
+		}
+		if !aux && !self.aux_irq_deliverable() {
+			// keyboard bytes must not starve behind aux bytes nobody reads
+			let idx = self.kbd_queue.iter().position(|q| q.aux).unwrap_or(self.kbd_queue.len());
+			self.kbd_queue.insert(idx, e);
+			if idx == 0 || (self.pic[0].irr & 2 == 0 && self.pic[0].isr & 2 == 0) {
+				self.raise_8042(false);
+			}
+			return;
+		}
+		if aux && !self.kbd_irq_deliverable() {
+			let idx = self.kbd_queue.iter().position(|q| !q.aux).unwrap_or(self.kbd_queue.len());
+			self.kbd_queue.insert(idx, e);
+			if idx == 0 || (self.pic[1].irr & 0x10 == 0 && self.pic[1].isr & 0x10 == 0) {
+				self.raise_8042(true);
+			}
+			return;
+		}
+		self.kbd_queue.push_back(e);
+		let head_aux = self.kbd_queue[0].aux;
+		if !aux && !head_aux && self.pic[0].irr & 2 == 0 && self.pic[0].isr & 2 == 0 {
+			self.raise_8042(false);
+		} else if aux && head_aux && self.pic[1].irr & 0x10 == 0 && self.pic[1].isr & 0x10 == 0 {
+			self.raise_8042(true);
+		}
+	}
+
+	/// A make or break scancode from the host keyboard (set 1).
+	pub fn push_scancode(&mut self, sc: u8) {
+		self.enqueue(sc, false);
+	}
+
+	/// A PS/2 mouse movement packet (dx right, dy up), split into steps of at most 255.
+	pub fn push_mouse(&mut self, dx: i32, dy: i32, buttons: u8) {
+		let prev = self.aux_buttons;
+		self.aux_buttons = buttons & 7;
+		if !self.aux_enabled || !self.aux_reporting {
+			return;
+		}
+		let (mut rx, mut ry) = (dx, dy);
+		loop {
+			let sx = rx.clamp(-255, 255);
+			let sy = ry.clamp(-255, 255);
+			rx -= sx;
+			ry -= sy;
+			let last = rx == 0 && ry == 0;
+			let b = if last { self.aux_buttons } else { prev };
+			let b0 = 0x08 | (b & 7) | if sx < 0 { 0x10 } else { 0 } | if sy < 0 { 0x20 } else { 0 };
+			self.enqueue(b0, true);
+			self.enqueue(sx as u8, true);
+			self.enqueue(sy as u8, true);
+			if last {
+				break;
+			}
+		}
+	}
+
+	pub fn aux_reporting(&self) -> bool {
+		self.aux_enabled && self.aux_reporting
+	}
+
+	pub fn set_aux_state(&mut self, enabled: bool, reporting: bool, irq12: Option<bool>) {
+		self.aux_enabled = enabled;
+		self.aux_reporting = reporting;
+		if enabled {
+			self.kbd_command &= !0x20;
+		} else {
+			self.kbd_command |= 0x20;
+		}
+		match irq12 {
+			Some(true) => self.kbd_command |= 2,
+			Some(false) => self.kbd_command &= !2,
+			None => {}
+		}
+	}
+
+	pub fn aux_enabled(&self) -> bool {
+		self.aux_enabled
+	}
+
+	/// See repairInterruptStateAfterRestore in memory.ts: drop stale in-service bits when the
+	/// CPU was idle at capture, and re-raise IRQ 1/12 for a byte already waiting.
+	pub fn repair_after_restore(&mut self, cpu_idle: bool) {
+		if cpu_idle {
+			self.pic[0].isr = 0;
+			self.pic[1].isr = 0;
+		}
+		if self.kbd_pending >= 0xF0 {
+			self.kbd_pending = 0;
+		}
+		if let Some(h) = self.kbd_queue.front().copied() {
+			if h.aux {
+				if self.pic[1].irr & 0x10 == 0 && self.pic[1].isr & 0x10 == 0 {
+					self.raise_8042(true);
+				}
+			} else if self.pic[0].irr & 2 == 0 && self.pic[0].isr & 2 == 0 {
+				self.raise_8042(false);
+			}
+		}
+	}
+
+	fn aux_byte(&mut self, v: u8) {
+		if self.aux_expect != 0 {
+			let cmd = self.aux_expect;
+			self.aux_expect = 0;
+			if cmd == 0xF3 {
+				self.aux_sample_rate = v;
+			} else if cmd == 0xE8 {
+				self.aux_resolution = v & 3;
+			}
+			self.enqueue(0xFA, true);
+			return;
+		}
+		match v {
+			0xFF => {
+				self.aux_reporting = false;
+				self.aux_sample_rate = 100;
+				self.aux_resolution = 2;
+				self.aux_scaling21 = false;
+				self.aux_remote = false;
+				self.enqueue(0xFA, true);
+				self.enqueue(0xAA, true);
+				self.enqueue(0x00, true);
+			}
+			0xF6 => {
+				self.aux_reporting = false;
+				self.aux_sample_rate = 100;
+				self.aux_resolution = 2;
+				self.aux_scaling21 = false;
+				self.aux_remote = false;
+				self.enqueue(0xFA, true);
+			}
+			0xF5 => {
+				self.aux_reporting = false;
+				self.enqueue(0xFA, true);
+			}
+			0xF4 => {
+				self.aux_reporting = true;
+				self.enqueue(0xFA, true);
+			}
+			0xF3 | 0xE8 => {
+				self.aux_expect = v;
+				self.enqueue(0xFA, true);
+			}
+			0xF2 => {
+				self.enqueue(0xFA, true);
+				self.enqueue(0x00, true);
+			}
+			0xF0 => {
+				self.aux_remote = true;
+				self.enqueue(0xFA, true);
+			}
+			0xEA => {
+				self.aux_remote = false;
+				self.enqueue(0xFA, true);
+			}
+			0xEB => {
+				self.enqueue(0xFA, true);
+				self.enqueue(0x08 | (self.aux_buttons & 7), true);
+				self.enqueue(0, true);
+				self.enqueue(0, true);
+			}
+			0xE9 => {
+				let st = if self.aux_remote { 0x40 } else { 0 } | if self.aux_reporting { 0x20 } else { 0 } | if self.aux_scaling21 { 0x10 } else { 0 } | (self.aux_buttons & 7);
+				self.enqueue(0xFA, true);
+				self.enqueue(st, true);
+				self.enqueue(self.aux_resolution, true);
+				self.enqueue(self.aux_sample_rate, true);
+			}
+			0xE7 => {
+				self.aux_scaling21 = true;
+				self.enqueue(0xFA, true);
+			}
+			0xE6 => {
+				self.aux_scaling21 = false;
+				self.enqueue(0xFA, true);
+			}
+			_ => self.enqueue(0xFA, true),
+		}
+	}
+
+	/// Ports this chipset decodes.
+	pub fn owns_port(port: u16) -> bool {
+		matches!(port, 0x20 | 0x21 | 0xA0 | 0xA1 | 0x40..=0x43 | 0x60 | 0x61 | 0x64 | 0x70 | 0x71 | 0x92 | 0x3F0..=0x3F5 | 0x3F7)
+	}
+
+	pub fn in8(&mut self, port: u16) -> u8 {
+		match port {
+			0x20 => self.pic[0].read_command(),
+			0x21 => self.pic[0].imr,
+			0xA0 => self.pic[1].read_command(),
+			0xA1 => self.pic[1].imr,
+			0x40..=0x42 => self.pit.read_channel((port - 0x40) as usize),
+			0x60 => {
+				if let Some(e) = self.kbd_queue.pop_front() {
+					self.kbd_last = e.byte;
+					self.kbd_last_aux = e.aux;
+					if !self.kbd_queue.is_empty() {
+						if self.kbd_queue[0].aux && !self.aux_irq_deliverable() {
+							if let Some(k) = self.kbd_queue.iter().position(|q| !q.aux) {
+								if k > 0 {
+									let e = self.kbd_queue.remove(k).unwrap();
+									self.kbd_queue.push_front(e);
+								}
+							}
+						} else if !self.kbd_queue[0].aux && !self.kbd_irq_deliverable() {
+							if let Some(k) = self.kbd_queue.iter().position(|q| q.aux) {
+								if k > 0 {
+									let e = self.kbd_queue.remove(k).unwrap();
+									self.kbd_queue.push_front(e);
+								}
+							}
+						}
+						let a = self.kbd_queue[0].aux;
+						self.raise_8042(a);
+					}
+				}
+				self.kbd_last
+			}
+			0x61 => {
+				self.refresh ^= 0x10;
+				(self.port61 & !0x10) | self.refresh
+			}
+			0x64 => {
+				let has = !self.kbd_queue.is_empty();
+				let aux = if has { self.kbd_queue[0].aux } else { self.kbd_last_aux };
+				(has as u8) | if aux { 0x20 } else { 0 } | 0x14
+			}
+			0x71 => self.read_cmos(self.cmos_index),
+			0x92 => {
+				if self.a20 {
+					2
+				} else {
+					0
+				}
+			}
+			0x3F0..=0x3F7 => self.fdc_read(port),
+			_ => 0xFF,
+		}
+	}
+
+	pub fn out8(&mut self, port: u16, v: u8) {
+		match port {
+			0x20 => self.pic[0].write_command(v),
+			0x21 => self.pic[0].write_data(v),
+			0xA0 => self.pic[1].write_command(v),
+			0xA1 => self.pic[1].write_data(v),
+			0x40..=0x42 => self.pit.write_channel((port - 0x40) as usize, v),
+			0x43 => self.pit.write_control(v),
+			0x60 => self.kbd_data_write(v),
+			0x61 => self.port61 = v,
+			0x64 => self.kbd_command_write(v),
+			0x70 => self.cmos_index = v & 0x7F,
+			0x71 => self.cmos[self.cmos_index as usize] = v,
+			0x92 => {
+				self.a20 = v & 2 != 0;
+				if v & 1 != 0 {
+					self.irq_out.reset = true;
+				}
+			}
+			0x3F0..=0x3F7 => self.fdc_write(port, v),
+			_ => {}
+		}
+	}
+
+	fn kbd_data_write(&mut self, v: u8) {
+		let cmd = self.kbd_pending;
+		self.kbd_pending = 0;
+		match cmd {
+			0x60 => {
+				self.kbd_command = v;
+				self.aux_enabled = v & 0x20 == 0;
+				if let Some(h) = self.kbd_queue.front().copied() {
+					self.raise_8042(h.aux);
+				}
+				return;
+			}
+			0xD1 => {
+				self.a20 = v & 2 != 0;
+				return;
+			}
+			0xD2 => {
+				self.enqueue(v, false);
+				return;
+			}
+			0xD3 => {
+				self.enqueue(v, true);
+				return;
+			}
+			0xD4 => {
+				self.aux_byte(v);
+				return;
+			}
+			_ => {}
+		}
+		if self.kbd_expect != 0 {
+			let p = self.kbd_expect;
+			self.kbd_expect = 0;
+			self.enqueue(0xFA, false);
+			if p == 0xF0 && v == 0 {
+				self.enqueue(0x02, false);
+			}
+			return;
+		}
+		match v {
+			0xFF => {
+				self.enqueue(0xFA, false);
+				self.enqueue(0xAA, false);
+			}
+			0xF2 => {
+				self.enqueue(0xFA, false);
+				self.enqueue(0xAB, false);
+				let id = if self.kbd_command & 0x40 != 0 { 0x41 } else { 0x83 };
+				self.enqueue(id, false);
+			}
+			0xEE => self.enqueue(0xEE, false),
+			0xED | 0xF0 | 0xF3 => {
+				self.kbd_expect = v;
+				self.enqueue(0xFA, false);
+			}
+			_ => self.enqueue(0xFA, false),
+		}
+	}
+
+	fn kbd_command_write(&mut self, v: u8) {
+		self.kbd_pending = 0;
+		if v & 0xF0 == 0xF0 && v & 1 == 0 {
+			self.irq_out.reset = true;
+			return;
+		}
+		match v {
+			0x20 => {
+				let c = self.kbd_command;
+				self.enqueue(c, false);
+			}
+			0xC0 => self.enqueue(0x80, false),
+			0xD0 => {
+				let o = 1 | if self.a20 { 2 } else { 0 };
+				self.enqueue(o, false);
+			}
+			0x60 | 0xD1 | 0xD2 | 0xD3 | 0xD4 => self.kbd_pending = v,
+			0xA7 => {
+				self.aux_enabled = false;
+				self.kbd_command |= 0x20;
+			}
+			0xA8 => {
+				self.aux_enabled = true;
+				self.kbd_command &= !0x20;
+				if self.kbd_queue.front().is_some_and(|q| q.aux) {
+					self.raise_8042(true);
+				}
+			}
+			0xA9 | 0xAB => self.enqueue(0, false),
+			0xAA => self.enqueue(0x55, false),
+			0xAD => self.kbd_command |= 0x10,
+			0xAE => {
+				self.kbd_command &= !0x10;
+				if self.kbd_queue.front().is_some_and(|q| !q.aux) {
+					self.raise_8042(false);
+				}
+			}
+			0xDD => self.a20 = false,
+			0xDF => self.a20 = true,
+			_ => {
+				if v < 0xF0 {
+					self.kbd_pending = v;
+				}
+			}
+		}
+	}
+
+	fn fdc_irq(&mut self) {
+		if self.fdc_dor & 8 != 0 {
+			self.raise_irq(6);
+		}
+	}
+
+	fn fdc_reset(&mut self) {
+		self.fdc_cmd = 0;
+		self.fdc_param_expected = 0;
+		self.fdc_params.clear();
+		self.fdc_result.clear();
+		self.fdc_sense.clear();
+		self.fdc_cyl = [0; 4];
+		for d in 0..4 {
+			self.fdc_sense.push_back((0xC0 | d, 0));
+		}
+		self.fdc_irq();
+	}
+
+	fn fdc_read(&mut self, port: u16) -> u8 {
+		match port {
+			0x3F2 => self.fdc_dor,
+			0x3F4 => {
+				if !self.fdc_result.is_empty() {
+					0xD0
+				} else if self.fdc_param_expected > 0 {
+					0x90
+				} else {
+					0x80
+				}
+			}
+			0x3F5 => self.fdc_result.pop_front().unwrap_or(0),
+			0x3F7 => 0x80,
+			_ => 0,
+		}
+	}
+
+	fn fdc_write(&mut self, port: u16, v: u8) {
+		match port {
+			0x3F2 => {
+				let prev = self.fdc_dor & 4 != 0;
+				let next = v & 4 != 0;
+				self.fdc_dor = v;
+				if !prev && next {
+					self.fdc_reset();
+				} else if !next {
+					self.fdc_cmd = 0;
+					self.fdc_param_expected = 0;
+					self.fdc_params.clear();
+					self.fdc_result.clear();
+				}
+			}
+			0x3F4 => {
+				if v & 0x80 != 0 {
+					self.fdc_reset();
+				}
+			}
+			0x3F5 => self.fdc_data(v),
+			0x3F7 => self.fdc_ccr = v,
+			_ => {}
+		}
+	}
+
+	fn fdc_data(&mut self, v: u8) {
+		if self.fdc_param_expected > 0 {
+			self.fdc_params.push(v);
+			if self.fdc_params.len() >= self.fdc_param_expected {
+				let cmd = self.fdc_cmd;
+				let params = std::mem::take(&mut self.fdc_params);
+				self.fdc_param_expected = 0;
+				self.fdc_exec(cmd, &params);
+			}
+			return;
+		}
+		self.fdc_result.clear();
+		self.fdc_params.clear();
+		self.fdc_cmd = v;
+		match v & 0x1F {
+			0x03 | 0x0F => self.fdc_param_expected = 2,
+			0x04 | 0x07 => self.fdc_param_expected = 1,
+			0x13 => self.fdc_param_expected = 3,
+			_ => self.fdc_exec(v, &[]),
+		}
+	}
+
+	fn fdc_exec(&mut self, cmd: u8, p: &[u8]) {
+		match cmd & 0x1F {
+			0x08 => match self.fdc_sense.pop_front() {
+				Some((st0, pcn)) => {
+					self.fdc_result.push_back(st0);
+					self.fdc_result.push_back(pcn);
+				}
+				None => self.fdc_result.push_back(0x80),
+			},
+			0x10 => self.fdc_result.push_back(0x90),
+			0x03 | 0x13 => {}
+			0x07 => {
+				let d = p[0] & 3;
+				self.fdc_cyl[d as usize] = 0;
+				self.fdc_sense.push_back((0x20 | d, 0));
+				self.fdc_irq();
+			}
+			0x0F => {
+				let d = p[0] & 3;
+				self.fdc_cyl[d as usize] = p[1];
+				self.fdc_sense.push_back((0x20 | d, p[1]));
+				self.fdc_irq();
+			}
+			0x04 => {
+				let d = p[0] & 3;
+				let trk0 = if d == 0 && self.fdc_cyl[0] == 0 { 0x10 } else { 0 };
+				self.fdc_result.push_back(0x28 | trk0 | (p[0] & 7));
+			}
+			0x0E => {
+				for _ in 0..10 {
+					self.fdc_result.push_back(0);
+				}
+			}
+			0x14 => self.fdc_result.push_back(if cmd & 0x80 != 0 { 0x10 } else { 0 }),
+			_ => self.fdc_result.push_back(0x80),
+		}
+	}
+
+	/// Periodic or update-ended RTC interrupt (IRQ 8) when enabled in status register B.
+	pub fn tick_rtc(&mut self) -> bool {
+		let b = self.cmos[0x0B];
+		let mut f = 0;
+		if b & 0x40 != 0 {
+			f |= 0x40;
+		}
+		if b & 0x10 != 0 {
+			f |= 0x10;
+		}
+		if f != 0 {
+			self.cmos[0x0C] |= 0x80 | f;
+			self.raise_irq(8);
+			return true;
+		}
+		false
+	}
+
+	fn read_cmos(&mut self, reg: u8) -> u8 {
+		let (s, m, h, wd, d, mo, y) = local_time_pub();
+		match reg {
+			0x00 => to_bcd(s),
+			0x02 => to_bcd(m),
+			0x04 => to_bcd(h),
+			0x06 => wd as u8 + 1,
+			0x07 => to_bcd(d),
+			0x08 => to_bcd(mo),
+			0x09 => to_bcd(y % 100),
+			0x0A => {
+				let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_millis()).unwrap_or(0);
+				(self.cmos[0x0A] & 0x7F) | if ms >= 985 { 0x80 } else { 0 }
+			}
+			0x0C => {
+				let v = self.cmos[0x0C];
+				self.cmos[0x0C] = 0;
+				v
+			}
+			0x32 | 0x37 => to_bcd(y / 100),
+			_ => self.cmos[reg as usize & 0x7F],
+		}
+	}
+
+	pub fn import(&mut self, v: &Value) {
+		self.a20 = flag(v, "a20Enabled");
+		self.pic[0].import(&v["picMaster"]);
+		self.pic[1].import(&v["picSlave"]);
+		self.pit.import(&v["pit"]);
+		let k = &v["kbd"];
+		self.kbd_queue.clear();
+		if let Some(q) = k["queue"].as_array() {
+			for e in q {
+				self.kbd_queue.push_back(KbdEntry { byte: num(e, "byte") as u8, aux: flag(e, "isAux") });
+			}
+		}
+		self.kbd_last = num(k, "lastByte") as u8;
+		self.kbd_last_aux = flag(k, "lastIsAux");
+		self.kbd_pending = num(k, "pendingCommand") as u8;
+		self.kbd_expect = num(k, "expectParam") as u8;
+		self.kbd_command = num(k, "commandByte") as u8;
+		self.aux_enabled = flag(k, "auxEnabled");
+		self.aux_reporting = flag(k, "auxReporting");
+		self.aux_sample_rate = num(k, "auxSampleRate") as u8;
+		self.aux_resolution = num(k, "auxResolution") as u8;
+		self.aux_scaling21 = flag(k, "auxScaling21");
+		self.aux_remote = flag(k, "auxRemoteMode");
+		self.aux_expect = num(k, "auxExpectParam") as u8;
+		self.aux_buttons = num(k, "auxButtons") as u8;
+		self.port61 = num(v, "port61") as u8;
+		self.refresh = num(v, "refreshToggle") as u8;
+		self.cmos_index = num(v, "cmosIndex") as u8 & 0x7F;
+		let cm = bytes(v, "cmosRam");
+		for (i, b) in cm.iter().enumerate().take(128) {
+			self.cmos[i] = *b;
+		}
+		let f = &v["fdc"];
+		self.fdc_dor = num(f, "dor") as u8;
+		self.fdc_ccr = num(f, "ccr") as u8;
+		self.fdc_cmd = num(f, "cmd") as u8;
+		self.fdc_param_expected = num(f, "paramExpected") as usize;
+		self.fdc_params = bytes(f, "params");
+		self.fdc_result = bytes(f, "result").into();
+		self.fdc_sense.clear();
+		if let Some(s) = f["senseQueue"].as_array() {
+			for e in s {
+				let a = e[0].as_u64().unwrap_or(0) as u8;
+				let b = e[1].as_u64().unwrap_or(0) as u8;
+				self.fdc_sense.push_back((a, b));
+			}
+		}
+		let cyl = bytes(f, "cyl");
+		for i in 0..4 {
+			self.fdc_cyl[i] = *cyl.get(i).unwrap_or(&0);
+		}
+	}
+}

@@ -1,0 +1,448 @@
+//! System state for a full machine: control registers, descriptor table registers, the
+//! hidden attributes of each segment register, CPL, halt and interrupt-shadow state, and
+//! the paging unit (two-level 32-bit, PAE and four-level long mode walks behind one TLB).
+//!
+//! A [`Cpu`](crate::Cpu) built with [`Cpu::new`](crate::Cpu::new) starts with paging off and
+//! protection off, so the user-mode differential tests see flat linear memory exactly as
+//! before; the machine (vibe-dev) loads these fields from a snapshot.
+
+use crate::{Bus, Fault};
+
+pub const CR0_PE: u64 = 1 << 0;
+pub const CR0_MP: u64 = 1 << 1;
+pub const CR0_EM: u64 = 1 << 2;
+pub const CR0_TS: u64 = 1 << 3;
+pub const CR0_ET: u64 = 1 << 4;
+pub const CR0_NE: u64 = 1 << 5;
+pub const CR0_WP: u64 = 1 << 16;
+pub const CR0_AM: u64 = 1 << 18;
+pub const CR0_PG: u64 = 1 << 31;
+
+pub const CR4_VME: u64 = 1 << 0;
+pub const CR4_PVI: u64 = 1 << 1;
+pub const CR4_TSD: u64 = 1 << 2;
+pub const CR4_PSE: u64 = 1 << 4;
+pub const CR4_PAE: u64 = 1 << 5;
+pub const CR4_PGE: u64 = 1 << 7;
+pub const CR4_OSFXSR: u64 = 1 << 9;
+
+pub const EFER_SCE: u64 = 1 << 0;
+pub const EFER_LME: u64 = 1 << 8;
+pub const EFER_LMA: u64 = 1 << 10;
+pub const EFER_NXE: u64 = 1 << 11;
+
+pub const FLAG_NT: u64 = 1 << 14;
+pub const FLAG_RF: u64 = 1 << 16;
+pub const FLAG_VM: u64 = 1 << 17;
+pub const FLAG_AC: u64 = 1 << 18;
+pub const FLAG_VIF: u64 = 1 << 19;
+pub const FLAG_VIP: u64 = 1 << 20;
+pub const FLAG_ID: u64 = 1 << 21;
+pub const IOPL_MASK: u64 = 3 << 12;
+
+/// Access byte bits of a descriptor, as kept in [`System::seg_attr`]: bits 0-7 are the
+/// descriptor access byte (type, S, DPL, P) and bits 8-11 the AVL, L, D/B and G flags.
+pub const ATTR_P: u16 = 0x80;
+pub const ATTR_S: u16 = 0x10;
+pub const ATTR_CODE: u16 = 0x08;
+pub const ATTR_L: u16 = 0x200;
+pub const ATTR_DB: u16 = 0x400;
+pub const ATTR_G: u16 = 0x800;
+
+/// A system segment register (LDTR, TR) or descriptor table register (GDTR, IDTR).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SysSeg {
+	pub selector: u16,
+	pub base: u64,
+	pub limit: u32,
+	pub attr: u16,
+}
+
+/// Why the run loop should look at the machine after a step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Exit {
+	/// The guest asked for a reset (triple fault).
+	Reset,
+	/// The instruction is not implemented; the CPU raised #UD for it.
+	Unimplemented,
+}
+
+#[derive(Clone, Copy, Default)]
+struct TlbEntry {
+	/// virtual page number + 1, 0 when empty
+	tag: u64,
+	phys: u64,
+	/// bit 0: user access allowed, bit 1: write allowed and dirty bit already set, bit 2: no execute
+	flags: u8,
+}
+
+const TLB_SIZE: usize = 2048;
+
+#[derive(Clone)]
+pub struct System {
+	pub cr0: u64,
+	pub cr2: u64,
+	pub cr3: u64,
+	pub cr4: u64,
+	pub cr8: u64,
+	pub efer: u64,
+	pub xcr0: u64,
+	pub gdtr: SysSeg,
+	pub idtr: SysSeg,
+	pub ldtr: SysSeg,
+	pub tr: SysSeg,
+	/// Hidden attributes of ES, CS, SS, DS, FS, GS (see [`ATTR_P`]).
+	pub seg_attr: [u16; 6],
+	pub cpl: u8,
+	pub halted: bool,
+	/// Interrupts are blocked for one instruction after STI, MOV SS and POP SS.
+	pub inhibit: bool,
+	pub dr: [u64; 8],
+	pub tsc: u64,
+	pub sysenter_cs: u64,
+	pub sysenter_esp: u64,
+	pub sysenter_eip: u64,
+	pub star: u64,
+	pub lstar: u64,
+	pub cstar: u64,
+	pub sfmask: u64,
+	pub kernel_gs_base: u64,
+	pub apic_base: u64,
+	pub pat: u64,
+	/// Other MSRs written by the guest and read back unchanged.
+	pub msrs: std::collections::BTreeMap<u32, u64>,
+	/// Error code of the fault being raised by the current instruction.
+	pub error: Option<u32>,
+	/// Implicit supervisor accesses (descriptor tables, TSS, ring 0 stack pushes).
+	pub(crate) supervisor: bool,
+	pub exit: Option<Exit>,
+	/// The last instruction that hit [`Exit::Unimplemented`], for the run loop to report.
+	pub unimplemented: Option<String>,
+	/// Instructions retired.
+	pub icount: u64,
+	/// Local APIC id and the number of CPUs in the package, for CPUID.
+	pub apic_id: u32,
+	pub cpu_count: u32,
+	tlb: Vec<TlbEntry>,
+}
+
+impl Default for System {
+	fn default() -> System {
+		System {
+			cr0: CR0_ET,
+			cr2: 0,
+			cr3: 0,
+			cr4: 0,
+			cr8: 0,
+			efer: 0,
+			xcr0: 1,
+			gdtr: SysSeg { limit: 0xFFFF, ..Default::default() },
+			idtr: SysSeg { limit: 0x3FF, ..Default::default() },
+			ldtr: SysSeg::default(),
+			tr: SysSeg::default(),
+			seg_attr: [0x93, 0x9B, 0x93, 0x93, 0x93, 0x93],
+			cpl: 0,
+			halted: false,
+			inhibit: false,
+			dr: [0, 0, 0, 0, 0, 0, 0xFFFF0FF0, 0x400],
+			tsc: 0,
+			sysenter_cs: 0,
+			sysenter_esp: 0,
+			sysenter_eip: 0,
+			star: 0,
+			lstar: 0,
+			cstar: 0,
+			sfmask: 0,
+			kernel_gs_base: 0,
+			apic_base: 0xFEE0_0900,
+			pat: 0x0007_0406_0007_0406,
+			msrs: Default::default(),
+			error: None,
+			supervisor: false,
+			exit: None,
+			unimplemented: None,
+			icount: 0,
+			apic_id: 0,
+			cpu_count: 1,
+			tlb: vec![TlbEntry::default(); TLB_SIZE],
+		}
+	}
+}
+
+/// What a memory access does, for the page walk's permission check.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Access {
+	Read,
+	Write,
+	Fetch,
+}
+
+impl System {
+	pub fn protected(&self) -> bool {
+		self.cr0 & CR0_PE != 0
+	}
+
+	pub fn paging(&self) -> bool {
+		self.cr0 & CR0_PG != 0
+	}
+
+	pub fn long_mode(&self) -> bool {
+		self.efer & EFER_LMA != 0
+	}
+
+	pub fn flush_tlb(&mut self) {
+		for e in self.tlb.iter_mut() {
+			e.tag = 0;
+		}
+	}
+
+	pub fn flush_page(&mut self, lin: u64) {
+		let vpn = lin >> 12;
+		let e = &mut self.tlb[(vpn as usize) & (TLB_SIZE - 1)];
+		if e.tag == vpn + 1 {
+			e.tag = 0;
+		}
+	}
+
+	/// Translates a linear address to a physical one, walking the page tables on a TLB miss
+	/// and setting accessed and dirty bits. On a fault CR2 and the error code are set.
+	pub fn translate<B: Bus>(&mut self, bus: &mut B, lin: u64, acc: Access, cpl: u8) -> Result<u64, Fault> {
+		if !self.paging() {
+			return Ok(lin);
+		}
+		let user = cpl == 3 && !self.supervisor;
+		let vpn = lin >> 12;
+		let slot = (vpn as usize) & (TLB_SIZE - 1);
+		let e = self.tlb[slot];
+		if e.tag == vpn + 1 {
+			let ok = (!user || e.flags & 1 != 0) && (acc != Access::Write || e.flags & 2 != 0) && (acc != Access::Fetch || e.flags & 4 == 0);
+			if ok {
+				return Ok(e.phys | (lin & 0xFFF));
+			}
+		}
+		self.walk(bus, lin, acc, user, slot)
+	}
+
+	fn page_fault(&mut self, lin: u64, present: bool, acc: Access, user: bool) -> Fault {
+		self.cr2 = lin;
+		let mut code = present as u32;
+		if acc == Access::Write {
+			code |= 2;
+		}
+		if user {
+			code |= 4;
+		}
+		if acc == Access::Fetch && self.efer & EFER_NXE != 0 {
+			code |= 0x10;
+		}
+		self.error = Some(code);
+		Fault::new(crate::vector::PF)
+	}
+
+	fn walk<B: Bus>(&mut self, bus: &mut B, lin: u64, acc: Access, user: bool, slot: usize) -> Result<u64, Fault> {
+		let wp = self.cr0 & CR0_WP != 0;
+		let nxe = self.efer & EFER_NXE != 0;
+		// (table entry physical addresses visited, so A and D bits can be set after the checks)
+		let mut entries: [(u64, u64, bool); 4] = [(0, 0, false); 4];
+		let mut n = 0usize;
+		let mut writable = true;
+		let mut usr = true;
+		let mut nx = false;
+		let phys_page;
+		let page_size: u64;
+
+		if self.cr4 & CR4_PAE == 0 {
+			let pde_a = (self.cr3 & 0xFFFF_F000) | ((lin >> 20) & 0xFFC);
+			let pde = read_u32(bus, pde_a) as u64;
+			if pde & 1 == 0 {
+				return Err(self.page_fault(lin, false, acc, user));
+			}
+			writable &= pde & 2 != 0;
+			usr &= pde & 4 != 0;
+			entries[n] = (pde_a, pde, false);
+			n += 1;
+			if pde & 0x80 != 0 && self.cr4 & CR4_PSE != 0 {
+				// 4 MiB page; PSE-36 bits 13-20 give physical address bits 32-39
+				phys_page = (pde & 0xFFC0_0000) | ((pde & 0x1F_E000) << 19);
+				page_size = 1 << 22;
+				entries[n - 1].2 = true;
+			} else {
+				let pte_a = (pde & 0xFFFF_F000) | ((lin >> 10) & 0xFFC);
+				let pte = read_u32(bus, pte_a) as u64;
+				if pte & 1 == 0 {
+					return Err(self.page_fault(lin, false, acc, user));
+				}
+				writable &= pte & 2 != 0;
+				usr &= pte & 4 != 0;
+				entries[n] = (pte_a, pte, true);
+				n += 1;
+				phys_page = pte & 0xFFFF_F000;
+				page_size = 1 << 12;
+			}
+		} else {
+			let addr_mask = 0x000F_FFFF_FFFF_F000u64;
+			let (mut table, levels) = if self.long_mode() {
+				(self.cr3 & addr_mask, 4)
+			} else {
+				let pdpte_a = (self.cr3 & 0xFFFF_FFE0) | (((lin >> 30) & 3) << 3);
+				let pdpte = read_u64(bus, pdpte_a);
+				if pdpte & 1 == 0 {
+					return Err(self.page_fault(lin, false, acc, user));
+				}
+				(pdpte & addr_mask, 2)
+			};
+			let mut level = levels;
+			loop {
+				let shift = 12 + 9 * (level - 1);
+				let ea = table | (((lin >> shift) & 0x1FF) << 3);
+				let ent = read_u64(bus, ea);
+				if ent & 1 == 0 {
+					return Err(self.page_fault(lin, false, acc, user));
+				}
+				// in legacy PAE the PDPTE has no R/W or U/S bits; only the walked levels count
+				writable &= ent & 2 != 0;
+				usr &= ent & 4 != 0;
+				nx |= nxe && ent & (1 << 63) != 0;
+				let large = level > 1 && level <= 3 && ent & 0x80 != 0;
+				entries[n] = (ea, ent, large || level == 1);
+				n += 1;
+				if large || level == 1 {
+					let size = 1u64 << shift;
+					phys_page = ent & addr_mask & !(size - 1);
+					page_size = size;
+					break;
+				}
+				table = ent & addr_mask;
+				level -= 1;
+			}
+		}
+
+		let present = true;
+		if user && !usr {
+			return Err(self.page_fault(lin, present, acc, user));
+		}
+		if acc == Access::Write && !writable && (user || wp) {
+			return Err(self.page_fault(lin, present, acc, user));
+		}
+		if acc == Access::Fetch && nx {
+			return Err(self.page_fault(lin, present, acc, user));
+		}
+
+		// accessed bits on every level, dirty on the leaf for a write
+		let pae = self.cr4 & CR4_PAE != 0;
+		for &(ea, ent, leaf) in entries[..n].iter() {
+			let mut v = ent | 0x20;
+			if leaf && acc == Access::Write {
+				v |= 0x40;
+			}
+			if v != ent {
+				if pae {
+					bus.write(ea, &v.to_le_bytes());
+				} else {
+					bus.write(ea, &(v as u32).to_le_bytes());
+				}
+			}
+		}
+		let leaf_dirty = acc == Access::Write || entries[n - 1].1 & 0x40 != 0;
+
+		let phys = phys_page | (lin & (page_size - 1) & !0xFFF);
+		let mut flags = 0u8;
+		if usr {
+			flags |= 1;
+		}
+		// writes hit the TLB only once the dirty bit is set and a write is allowed for any CPL
+		if writable && leaf_dirty {
+			flags |= 2;
+		} else if !wp && leaf_dirty && !user {
+			// supervisor writes to read-only pages with CR0.WP clear: do not cache, recheck
+		}
+		if nx {
+			flags |= 4;
+		}
+		let vpn = lin >> 12;
+		self.tlb[slot] = TlbEntry { tag: vpn + 1, phys, flags };
+		Ok(phys | (lin & 0xFFF))
+	}
+}
+
+pub(crate) fn read_u32<B: Bus>(bus: &mut B, a: u64) -> u32 {
+	let mut b = [0u8; 4];
+	bus.read(a, &mut b);
+	u32::from_le_bytes(b)
+}
+
+pub(crate) fn read_u64<B: Bus>(bus: &mut B, a: u64) -> u64 {
+	let mut b = [0u8; 8];
+	bus.read(a, &mut b);
+	u64::from_le_bytes(b)
+}
+
+/// A decoded segment descriptor.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Descriptor {
+	pub raw: u64,
+	pub base: u64,
+	pub limit: u32,
+	/// access byte in bits 0-7, AVL/L/DB/G in bits 8-11
+	pub attr: u16,
+}
+
+impl Descriptor {
+	pub fn parse(raw: u64) -> Descriptor {
+		let lo = raw as u32;
+		let hi = (raw >> 32) as u32;
+		let base = ((lo >> 16) | ((hi & 0xFF) << 16) | (hi & 0xFF00_0000)) as u64;
+		let mut limit = (lo & 0xFFFF) | (hi & 0xF_0000);
+		let attr = (((hi >> 8) & 0xFF) | (((hi >> 20) & 0xF) << 8)) as u16;
+		if attr & ATTR_G != 0 {
+			limit = (limit << 12) | 0xFFF;
+		}
+		Descriptor { raw, base, limit, attr }
+	}
+
+	pub fn present(&self) -> bool {
+		self.attr & ATTR_P != 0
+	}
+
+	pub fn dpl(&self) -> u8 {
+		((self.attr >> 5) & 3) as u8
+	}
+
+	/// Code or data (S=1) rather than a system descriptor.
+	pub fn is_segment(&self) -> bool {
+		self.attr & ATTR_S != 0
+	}
+
+	pub fn is_code(&self) -> bool {
+		self.is_segment() && self.attr & ATTR_CODE != 0
+	}
+
+	pub fn typ(&self) -> u8 {
+		(self.attr & 0xF) as u8
+	}
+
+	pub fn conforming(&self) -> bool {
+		self.is_code() && self.attr & 4 != 0
+	}
+
+	pub fn readable(&self) -> bool {
+		!self.is_code() || self.attr & 2 != 0
+	}
+
+	pub fn writable_data(&self) -> bool {
+		self.is_segment() && !self.is_code() && self.attr & 2 != 0
+	}
+
+	/// Gate fields: target selector, offset and parameter count.
+	pub fn gate_selector(&self) -> u16 {
+		(self.raw >> 16) as u16
+	}
+
+	pub fn gate_offset(&self) -> u64 {
+		(self.raw & 0xFFFF) | ((self.raw >> 32) & 0xFFFF_0000)
+	}
+
+	pub fn gate_params(&self) -> u32 {
+		((self.raw >> 32) & 0x1F) as u32
+	}
+}

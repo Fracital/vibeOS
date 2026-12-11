@@ -1,0 +1,1321 @@
+//! The HLE PC BIOS of src/dos/bios.ts: interrupt services reached through the `FE 38 id`
+//! trap in the ROM stubs that the snapshot's RAM already holds (INT 08h/09h/10h/11h/12h/
+//! 13h/15h/16h/1Ah/1Ch/33h/74h and the default IRET). Each handler reads and writes the
+//! guest registers directly; results that the stub's IRET would overwrite (CF, ZF) are
+//! patched into the stacked FLAGS, as DOSBox callbacks do.
+
+use serde_json::Value;
+use vibe_cpu::{Cpu, ES, SS};
+
+use crate::machine::Hw;
+use crate::snapshot::num;
+
+pub const CB_INT08: u8 = 0x08;
+pub const CB_INT09: u8 = 0x09;
+pub const CB_INT10: u8 = 0x10;
+pub const CB_INT11: u8 = 0x11;
+pub const CB_INT12: u8 = 0x12;
+pub const CB_INT13: u8 = 0x13;
+pub const CB_INT15: u8 = 0x15;
+pub const CB_INT16: u8 = 0x16;
+pub const CB_INT1A: u8 = 0x1A;
+pub const CB_INT1C: u8 = 0x1C;
+pub const CB_INT33: u8 = 0x33;
+pub const CB_INT74: u8 = 0x34;
+pub const CB_RETF_SENTINEL: u8 = 0x3E;
+pub const CB_DEFAULT_IRET: u8 = 0x3F;
+
+const BIOS_ROM_SEG: u32 = 0xF000;
+const INT10_PORT_TABLE_OFF: u32 = 0xF100;
+const INT74_CB_PTR_OFF: u32 = 0xEF80;
+
+const BDA_EQUIPMENT: usize = 0x410;
+const BDA_MEM_KB: usize = 0x413;
+const BDA_KBD_SHIFT1: usize = 0x417;
+const BDA_KBD_SHIFT2: usize = 0x418;
+const BDA_KBD_HEAD: usize = 0x41A;
+const BDA_KBD_TAIL: usize = 0x41C;
+const BDA_VIDEO_MODE: usize = 0x449;
+const BDA_VIDEO_COLS: usize = 0x44A;
+const BDA_CURSOR_POS: usize = 0x450;
+const BDA_CURSOR_SHAPE: usize = 0x460;
+const BDA_ACTIVE_PAGE: usize = 0x462;
+const BDA_TIMER_TICKS: usize = 0x46C;
+const BDA_TIMER_MIDNIGHT: usize = 0x470;
+const BDA_EBDA_SEG: usize = 0x40E;
+const BDA_KBD_BUF_PTR_START: usize = 0x480;
+const BDA_KBD_BUF_PTR_END: usize = 0x482;
+
+const SCANCODE_TO_ASCII: [u8; 0x59] = {
+	let mut t = [0u8; 0x59];
+	let pairs: [(usize, u8); 56] = [
+		(0x01, 0x1B), (0x02, b'1'), (0x03, b'2'), (0x04, b'3'), (0x05, b'4'), (0x06, b'5'), (0x07, b'6'), (0x08, b'7'),
+		(0x09, b'8'), (0x0A, b'9'), (0x0B, b'0'), (0x0C, b'-'), (0x0D, b'='), (0x0E, 0x08), (0x0F, 0x09), (0x10, b'q'),
+		(0x11, b'w'), (0x12, b'e'), (0x13, b'r'), (0x14, b't'), (0x15, b'y'), (0x16, b'u'), (0x17, b'i'), (0x18, b'o'),
+		(0x19, b'p'), (0x1A, b'['), (0x1B, b']'), (0x1C, 0x0D), (0x1E, b'a'), (0x1F, b's'), (0x20, b'd'), (0x21, b'f'),
+		(0x22, b'g'), (0x23, b'h'), (0x24, b'j'), (0x25, b'k'), (0x26, b'l'), (0x27, b';'), (0x28, b'\''), (0x29, b'`'),
+		(0x2B, b'\\'), (0x2C, b'z'), (0x2D, b'x'), (0x2E, b'c'), (0x2F, b'v'), (0x30, b'b'), (0x31, b'n'), (0x32, b'm'),
+		(0x33, b','), (0x34, b'.'), (0x35, b'/'), (0x37, b'*'), (0x39, b' '), (0x4A, b'-'), (0x4E, b'+'), (0x00, 0),
+	];
+	let mut i = 0;
+	while i < pairs.len() {
+		t[pairs[i].0] = pairs[i].1;
+		i += 1;
+	}
+	t
+};
+
+const SCANCODE_TO_ASCII_SHIFTED: [u8; 0x59] = {
+	let mut t = [0u8; 0x59];
+	let pairs: [(usize, u8); 56] = [
+		(0x01, 0x1B), (0x02, b'!'), (0x03, b'@'), (0x04, b'#'), (0x05, b'$'), (0x06, b'%'), (0x07, b'^'), (0x08, b'&'),
+		(0x09, b'*'), (0x0A, b'('), (0x0B, b')'), (0x0C, b'_'), (0x0D, b'+'), (0x0E, 0x08), (0x0F, 0x00), (0x10, b'Q'),
+		(0x11, b'W'), (0x12, b'E'), (0x13, b'R'), (0x14, b'T'), (0x15, b'Y'), (0x16, b'U'), (0x17, b'I'), (0x18, b'O'),
+		(0x19, b'P'), (0x1A, b'{'), (0x1B, b'}'), (0x1C, 0x0D), (0x1E, b'A'), (0x1F, b'S'), (0x20, b'D'), (0x21, b'F'),
+		(0x22, b'G'), (0x23, b'H'), (0x24, b'J'), (0x25, b'K'), (0x26, b'L'), (0x27, b':'), (0x28, b'"'), (0x29, b'~'),
+		(0x2B, b'|'), (0x2C, b'Z'), (0x2D, b'X'), (0x2E, b'C'), (0x2F, b'V'), (0x30, b'B'), (0x31, b'N'), (0x32, b'M'),
+		(0x33, b'<'), (0x34, b'>'), (0x35, b'?'), (0x37, b'*'), (0x39, b' '), (0x4A, b'-'), (0x4E, b'+'), (0x00, 0),
+	];
+	let mut i = 0;
+	while i < pairs.len() {
+		t[pairs[i].0] = pairs[i].1;
+		i += 1;
+	}
+	t
+};
+
+fn to_bcd(n: u32) -> u8 {
+	((((n / 10) % 10) << 4) | (n % 10)) as u8
+}
+
+// ---- register access in the Cpu16 style of bios.ts ----
+
+fn r16(c: &Cpu, i: usize) -> u16 {
+	c.gpr[i] as u16
+}
+fn set16(c: &mut Cpu, i: usize, v: u16) {
+	c.gpr[i] = (c.gpr[i] & !0xFFFF) | v as u64;
+}
+fn lo(c: &Cpu, i: usize) -> u8 {
+	c.gpr[i] as u8
+}
+fn hi(c: &Cpu, i: usize) -> u8 {
+	(c.gpr[i] >> 8) as u8
+}
+fn set_lo(c: &mut Cpu, i: usize, v: u8) {
+	c.gpr[i] = (c.gpr[i] & !0xFF) | v as u64;
+}
+fn set_hi(c: &mut Cpu, i: usize, v: u8) {
+	c.gpr[i] = (c.gpr[i] & !0xFF00) | ((v as u64) << 8);
+}
+const AX: usize = 0;
+const CX: usize = 1;
+const DX: usize = 2;
+const BX: usize = 3;
+const SP: usize = 4;
+const BP: usize = 5;
+const SI: usize = 6;
+const DI: usize = 7;
+
+#[derive(Clone, Debug, Default)]
+pub struct MouseState {
+	pub x: i32,
+	pub y: i32,
+	pub buttons: u8,
+	pub min_x: i32,
+	pub max_x: i32,
+	pub min_y: i32,
+	pub max_y: i32,
+}
+
+pub struct Bios {
+	pub last_disk_status: u8,
+	pub current_vbe_mode: u16,
+	pub console_output: String,
+	pub mouse: MouseState,
+	pub ps2_handler_seg: u16,
+	pub ps2_handler_off: u16,
+	pub ps2_packet_size: usize,
+	pub ps2_packet_buf: Vec<u8>,
+	/// Callback ids that hit no handler, for diagnostics.
+	pub unknown_callbacks: Vec<u8>,
+}
+
+impl Default for Bios {
+	fn default() -> Self {
+		Bios {
+			last_disk_status: 0,
+			current_vbe_mode: 3,
+			console_output: String::new(),
+			mouse: MouseState { max_x: 639, max_y: 199, ..Default::default() },
+			ps2_handler_seg: 0,
+			ps2_handler_off: 0,
+			ps2_packet_size: 3,
+			ps2_packet_buf: Vec::new(),
+			unknown_callbacks: Vec::new(),
+		}
+	}
+}
+
+impl Bios {
+	pub fn import_state(&mut self, v: &Value) {
+		self.last_disk_status = num(v, "lastDiskStatus") as u8;
+		self.current_vbe_mode = num(v, "currentVbeMode") as u16;
+		self.console_output = v["consoleOutput"].as_str().unwrap_or("").to_string();
+		self.ps2_handler_seg = num(v, "ps2HandlerSeg") as u16;
+		self.ps2_handler_off = num(v, "ps2HandlerOff") as u16;
+		self.ps2_packet_size = (num(v, "ps2PacketSize") as usize).clamp(1, 8);
+		if v["ps2PacketSize"].is_null() {
+			self.ps2_packet_size = 3;
+		}
+		self.ps2_packet_buf = crate::snapshot::bytes(v, "ps2PacketBuf");
+		let m = &v["mouse"];
+		if m.is_object() {
+			self.mouse = MouseState {
+				x: num(m, "x") as i32,
+				y: num(m, "y") as i32,
+				buttons: num(m, "buttons") as u8,
+				min_x: num(m, "minX") as i32,
+				max_x: num(m, "maxX") as i32,
+				min_y: num(m, "minY") as i32,
+				max_y: num(m, "maxY") as i32,
+			};
+		}
+	}
+
+	/// Dispatches a `FE 38 id` trap. Unknown ids are recorded and treated as no-ops so a
+	/// snapshot with an HLE service this port lacks keeps running.
+	pub fn callback(&mut self, cpu: &mut Cpu, hw: &mut Hw, id: u8) -> bool {
+		match id {
+			CB_INT08 => self.int08(hw),
+			CB_INT09 => self.int09(hw),
+			CB_INT10 => self.int10(cpu, hw),
+			CB_INT11 => set16(cpu, AX, hw.r16(BDA_EQUIPMENT)),
+			CB_INT12 => set16(cpu, AX, hw.r16(BDA_MEM_KB)),
+			CB_INT13 => self.int13(cpu, hw),
+			CB_INT15 => self.int15(cpu, hw),
+			CB_INT16 => self.int16(cpu, hw),
+			CB_INT1A => self.int1a(cpu, hw),
+			CB_INT1C | CB_DEFAULT_IRET | CB_RETF_SENTINEL => {}
+			CB_INT33 => self.int33(cpu, hw),
+			CB_INT74 => self.int74(cpu, hw),
+			_ => {
+				if !self.unknown_callbacks.contains(&id) {
+					self.unknown_callbacks.push(id);
+				}
+			}
+		}
+		true
+	}
+
+	// ---- flags of the interrupted code, on the IRET frame at SS:SP ----
+
+	fn stacked_flag(cpu: &mut Cpu, hw: &mut Hw, bit: u64, on: bool) {
+		if on {
+			cpu.rflags |= bit;
+		} else {
+			cpu.rflags &= !bit;
+		}
+		let sp = (cpu.gpr[SP] as u16).wrapping_add(4) as u64;
+		let lin = cpu.seg[SS].base.wrapping_add(sp);
+		let mut b = [0u8; 2];
+		cpu.read_linear(hw, lin, &mut b);
+		let mut f = u16::from_le_bytes(b);
+		if on {
+			f |= bit as u16;
+		} else {
+			f &= !(bit as u16);
+		}
+		cpu.write_linear(hw, lin, &f.to_le_bytes());
+	}
+
+	fn set_cf(cpu: &mut Cpu, hw: &mut Hw, cf: bool) {
+		Self::stacked_flag(cpu, hw, 1, cf);
+	}
+
+	fn set_zf(cpu: &mut Cpu, hw: &mut Hw, zf: bool) {
+		Self::stacked_flag(cpu, hw, 0x40, zf);
+	}
+
+	fn es_lin(cpu: &Cpu, off: u16) -> u64 {
+		cpu.seg[ES].base.wrapping_add(off as u64)
+	}
+
+	// ---- INT 08h / 09h ----
+
+	fn int08(&mut self, hw: &mut Hw) {
+		let mut t = hw.r32(BDA_TIMER_TICKS).wrapping_add(1);
+		if t >= 0x18_00B0 {
+			t = 0;
+			hw.ram[BDA_TIMER_MIDNIGHT] = 1;
+		}
+		hw.w32(BDA_TIMER_TICKS, t);
+	}
+
+	fn int09(&mut self, hw: &mut Hw) {
+		let sc = hw.chip.in8(0x60);
+		if sc == 0xE0 || sc == 0xE1 {
+			return;
+		}
+		let mut s1 = hw.ram[BDA_KBD_SHIFT1];
+		let mut s2 = hw.ram[BDA_KBD_SHIFT2];
+		match sc {
+			0x2A => s1 |= 0x02,
+			0xAA => s1 &= !0x02,
+			0x36 => s1 |= 0x01,
+			0xB6 => s1 &= !0x01,
+			0x1D => {
+				s1 |= 0x04;
+				s2 |= 0x01;
+			}
+			0x9D => {
+				s1 &= !0x04;
+				s2 &= !0x01;
+			}
+			0x38 => {
+				s1 |= 0x08;
+				s2 |= 0x02;
+			}
+			0xB8 => {
+				s1 &= !0x08;
+				s2 &= !0x02;
+			}
+			0x3A => {
+				if s2 & 0x40 == 0 {
+					s1 ^= 0x40;
+				}
+				s2 |= 0x40;
+			}
+			0xBA => s2 &= !0x40,
+			0x45 => {
+				if s2 & 0x20 == 0 {
+					s1 ^= 0x20;
+				}
+				s2 |= 0x20;
+			}
+			0xC5 => s2 &= !0x20,
+			0x46 => {
+				if s2 & 0x10 == 0 {
+					s1 ^= 0x10;
+				}
+				s2 |= 0x10;
+			}
+			0xC6 => s2 &= !0x10,
+			0xD2 => s2 &= !0x80,
+			_ if sc & 0x80 == 0 => {
+				if sc == 0x52 {
+					if s2 & 0x80 == 0 {
+						s1 ^= 0x80;
+					}
+					s2 |= 0x80;
+				}
+				let shifted = s1 & 3 != 0;
+				let ctrl = s1 & 4 != 0;
+				let alt = s1 & 8 != 0;
+				let caps = s1 & 0x40 != 0;
+				let un = *SCANCODE_TO_ASCII.get(sc as usize).unwrap_or(&0);
+				let ascii = if alt {
+					0
+				} else if ctrl {
+					match (un, sc) {
+						(b'a'..=b'z', _) => un - 0x60,
+						(_, 0x1C) => 0x0A,
+						(_, 0x0E) => 0x7F,
+						(_, 0x1A) => 0x1B,
+						(_, 0x2B) => 0x1C,
+						(_, 0x1B) => 0x1D,
+						_ => 0,
+					}
+				} else {
+					let letter = un.is_ascii_lowercase();
+					let use_shift = if letter { shifted != caps } else { shifted };
+					if use_shift {
+						let s = *SCANCODE_TO_ASCII_SHIFTED.get(sc as usize).unwrap_or(&0);
+						if s != 0 || sc == 0x0F { s } else { un }
+					} else {
+						un
+					}
+				};
+				self.enqueue_key(hw, sc, ascii);
+			}
+			_ => {}
+		}
+		hw.ram[BDA_KBD_SHIFT1] = s1;
+		hw.ram[BDA_KBD_SHIFT2] = s2;
+	}
+
+	pub fn enqueue_key(&mut self, hw: &mut Hw, sc: u8, ascii: u8) -> bool {
+		let start = hw.r16(BDA_KBD_BUF_PTR_START);
+		let end = hw.r16(BDA_KBD_BUF_PTR_END);
+		let head = hw.r16(BDA_KBD_HEAD);
+		let tail = hw.r16(BDA_KBD_TAIL);
+		let mut next = tail + 2;
+		if next >= end {
+			next = start;
+		}
+		if next == head {
+			return false;
+		}
+		hw.w16(0x400 + tail as usize, ((sc as u16) << 8) | ascii as u16);
+		hw.w16(BDA_KBD_TAIL, next);
+		true
+	}
+
+	fn peek_key(&self, hw: &Hw) -> Option<u16> {
+		let head = hw.r16(BDA_KBD_HEAD);
+		let tail = hw.r16(BDA_KBD_TAIL);
+		if head == tail { None } else { Some(hw.r16(0x400 + head as usize)) }
+	}
+
+	fn pop_key(&self, hw: &mut Hw) -> Option<u16> {
+		let k = self.peek_key(hw)?;
+		let start = hw.r16(BDA_KBD_BUF_PTR_START);
+		let end = hw.r16(BDA_KBD_BUF_PTR_END);
+		let mut head = hw.r16(BDA_KBD_HEAD) + 2;
+		if head >= end {
+			head = start;
+		}
+		hw.w16(BDA_KBD_HEAD, head);
+		Some(k)
+	}
+
+	// ---- INT 10h ----
+
+	fn int10(&mut self, cpu: &mut Cpu, hw: &mut Hw) {
+		let ah = hi(cpu, AX);
+		let cols = hw.vga.text_cols as usize;
+		let rows = hw.vga.text_rows as usize;
+		let tbl = ((BIOS_ROM_SEG << 4) + INT10_PORT_TABLE_OFF) as usize;
+		hw.ram[tbl] = 0;
+		hw.ram[tbl + 1] = 0;
+		hw.vga.dirty = true;
+		match ah {
+			0x00 => {
+				if hw.svga.is_enabled() {
+					hw.svga.io_write(0x1CE, 2, 4);
+					hw.svga.io_write(0x1CF, 2, 0);
+				}
+				let al = lo(cpu, AX);
+				hw.vga.set_mode(&mut hw.ram, al);
+				self.current_vbe_mode = (al & 0x7F) as u16;
+				let mut off = tbl;
+				let mut emit = |ram: &mut [u8], port: u16, idx: u8, val: u8| {
+					ram[off] = port as u8;
+					ram[off + 1] = (port >> 8) as u8;
+					ram[off + 2] = idx;
+					ram[off + 3] = val;
+					off += 4;
+				};
+				let (seq, gc, crtc) = (hw.vga.seq_regs, hw.vga.gc_regs, hw.vga.crtc_regs);
+				for (i, v) in seq.iter().enumerate().take(5) {
+					emit(&mut hw.ram, 0x3C4, i as u8, *v);
+				}
+				for (i, v) in gc.iter().enumerate().take(9) {
+					emit(&mut hw.ram, 0x3CE, i as u8, *v);
+				}
+				for (i, v) in crtc.iter().enumerate().take(25) {
+					emit(&mut hw.ram, 0x3D4, i as u8, *v);
+				}
+				hw.ram[off] = 0;
+				hw.ram[off + 1] = 0;
+			}
+			0x01 => {
+				hw.ram[BDA_CURSOR_SHAPE] = lo(cpu, CX);
+				hw.ram[BDA_CURSOR_SHAPE + 1] = hi(cpu, CX);
+			}
+			0x02 => {
+				let p = (hi(cpu, BX) & 7) as usize;
+				hw.ram[BDA_CURSOR_POS + p * 2] = lo(cpu, DX);
+				hw.ram[BDA_CURSOR_POS + p * 2 + 1] = hi(cpu, DX);
+			}
+			0x03 => {
+				let p = (hi(cpu, BX) & 7) as usize;
+				set_lo(cpu, DX, hw.ram[BDA_CURSOR_POS + p * 2]);
+				set_hi(cpu, DX, hw.ram[BDA_CURSOR_POS + p * 2 + 1]);
+				set_lo(cpu, CX, hw.ram[BDA_CURSOR_SHAPE]);
+				set_hi(cpu, CX, hw.ram[BDA_CURSOR_SHAPE + 1]);
+			}
+			0x05 => hw.ram[BDA_ACTIVE_PAGE] = lo(cpu, AX) & 7,
+			0x06 | 0x07 => {
+				let top = (hi(cpu, CX) as usize).min(rows - 1);
+				let left = (lo(cpu, CX) as usize).min(cols - 1);
+				let bottom = (hi(cpu, DX) as usize).min(rows - 1);
+				let right = (lo(cpu, DX) as usize).min(cols - 1);
+				scroll_window(hw, cols, ah == 6, lo(cpu, AX) as usize, hi(cpu, BX), top, left, bottom, right);
+			}
+			0x08 => {
+				let p = (hi(cpu, BX) & 7) as usize;
+				let col = hw.ram[BDA_CURSOR_POS + p * 2] as usize;
+				let row = hw.ram[BDA_CURSOR_POS + p * 2 + 1] as usize;
+				let a = 0xB8000 + (row * cols + col) * 2;
+				set_lo(cpu, AX, hw.ram[a]);
+				set_hi(cpu, AX, hw.ram[a + 1]);
+			}
+			0x09 | 0x0A => {
+				let p = (hi(cpu, BX) & 7) as usize;
+				let col = hw.ram[BDA_CURSOR_POS + p * 2] as usize;
+				let row = hw.ram[BDA_CURSOR_POS + p * 2 + 1] as usize;
+				let (ch, attr) = (lo(cpu, AX), lo(cpu, BX));
+				for i in 0..r16(cpu, CX) as usize {
+					let idx = row * cols + col + i;
+					if idx >= cols * rows {
+						break;
+					}
+					let a = 0xB8000 + idx * 2;
+					hw.ram[a] = ch;
+					if ah == 9 {
+						hw.ram[a + 1] = attr;
+					}
+				}
+			}
+			0x0B => hw.vga.set_cga_palette(hi(cpu, BX), lo(cpu, BX)),
+			0x0C => {
+				let (x, y, c) = (r16(cpu, CX) as u32, r16(cpu, DX) as u32, lo(cpu, AX));
+				hw.vga.plot_pixel(&mut hw.ram, x, y, c);
+			}
+			0x0D => {
+				let v = hw.vga.read_pixel(&hw.ram, r16(cpu, CX) as u32, r16(cpu, DX) as u32);
+				set_lo(cpu, AX, v);
+			}
+			0x0E => self.teletype(hw, lo(cpu, AX)),
+			0x0F => {
+				set_lo(cpu, AX, hw.ram[BDA_VIDEO_MODE]);
+				set_hi(cpu, AX, hw.ram[BDA_VIDEO_COLS]);
+				set_hi(cpu, BX, hw.ram[BDA_ACTIVE_PAGE]);
+			}
+			0x10 => self.int10_palette(cpu, hw),
+			0x11 => {
+				if lo(cpu, AX) == 0x30 {
+					set16(cpu, CX, 16);
+					set_lo(cpu, DX, (rows - 1) as u8);
+					cpu.load_segment(hw, ES, BIOS_ROM_SEG as u16);
+					set16(cpu, BP, 0xFA6E);
+				}
+			}
+			0x12 => {
+				if lo(cpu, BX) == 0x10 {
+					set_hi(cpu, BX, 0);
+					set_lo(cpu, BX, 3);
+					set_hi(cpu, CX, 0);
+					set_lo(cpu, CX, 9);
+				}
+			}
+			0x13 => {
+				let p = (hi(cpu, BX) & 7) as usize;
+				let mode = lo(cpu, AX);
+				let saved = (hw.ram[BDA_CURSOR_POS + p * 2], hw.ram[BDA_CURSOR_POS + p * 2 + 1]);
+				hw.ram[BDA_CURSOR_POS + p * 2] = lo(cpu, DX);
+				hw.ram[BDA_CURSOR_POS + p * 2 + 1] = hi(cpu, DX);
+				let mut off = r16(cpu, BP);
+				for _ in 0..r16(cpu, CX) {
+					let mut b = [0u8];
+					cpu.read_linear(hw, Self::es_lin(cpu, off), &mut b);
+					off = off.wrapping_add(if mode & 2 != 0 { 2 } else { 1 });
+					self.teletype(hw, b[0]);
+				}
+				if mode & 1 == 0 {
+					hw.ram[BDA_CURSOR_POS + p * 2] = saved.0;
+					hw.ram[BDA_CURSOR_POS + p * 2 + 1] = saved.1;
+				}
+			}
+			0x1A => {
+				if lo(cpu, AX) == 0 {
+					set_lo(cpu, AX, 0x1A);
+					set_lo(cpu, BX, 0x08);
+					set_hi(cpu, BX, 0);
+				}
+			}
+			0x4F => self.vbe(cpu, hw),
+			_ => {}
+		}
+	}
+
+	fn int10_palette(&mut self, cpu: &mut Cpu, hw: &mut Hw) {
+		let al = lo(cpu, AX);
+		let dx = r16(cpu, DX);
+		match al {
+			0x00 => hw.vga.set_attr_palette(lo(cpu, BX) & 0xF, hi(cpu, BX) & 0x3F),
+			0x01 => hw.vga.set_overscan(hi(cpu, BX)),
+			0x02 => {
+				let mut b = [0u8; 17];
+				for (i, x) in b.iter_mut().enumerate() {
+					let mut t = [0u8];
+					cpu.read_linear(hw, Self::es_lin(cpu, dx.wrapping_add(i as u16)), &mut t);
+					*x = t[0];
+				}
+				for (i, v) in b.iter().enumerate().take(16) {
+					hw.vga.set_attr_palette(i as u8, *v);
+				}
+				hw.vga.set_overscan(b[16]);
+			}
+			0x07 => {
+				let v = hw.vga.get_attr_palette(lo(cpu, BX) & 0xF);
+				set_hi(cpu, BX, v);
+			}
+			0x08 => {
+				let v = hw.vga.get_overscan();
+				set_hi(cpu, BX, v);
+			}
+			0x09 => {
+				for i in 0..17u16 {
+					let v = if i < 16 { hw.vga.get_attr_palette(i as u8) } else { hw.vga.get_overscan() };
+					cpu.write_linear(hw, Self::es_lin(cpu, dx.wrapping_add(i)), &[v]);
+				}
+			}
+			0x10 => {
+				let i = lo(cpu, BX) as usize;
+				hw.vga.dac[i * 3] = hi(cpu, DX) & 0x3F;
+				hw.vga.dac[i * 3 + 1] = hi(cpu, CX) & 0x3F;
+				hw.vga.dac[i * 3 + 2] = lo(cpu, CX) & 0x3F;
+				hw.vga.dac_dirty = true;
+			}
+			0x12 => {
+				let start = lo(cpu, BX) as usize;
+				for i in 0..r16(cpu, CX) as usize {
+					let idx = (start + i) & 0xFF;
+					let mut rgb = [0u8; 3];
+					for (k, c) in rgb.iter_mut().enumerate() {
+						let mut t = [0u8];
+						cpu.read_linear(hw, Self::es_lin(cpu, dx.wrapping_add((i * 3 + k) as u16)), &mut t);
+						*c = t[0] & 0x3F;
+					}
+					hw.vga.dac[idx * 3..idx * 3 + 3].copy_from_slice(&rgb);
+				}
+				hw.vga.dac_dirty = true;
+			}
+			0x15 => {
+				let i = lo(cpu, BX) as usize;
+				let (r, g, b) = (hw.vga.dac[i * 3], hw.vga.dac[i * 3 + 1], hw.vga.dac[i * 3 + 2]);
+				set_hi(cpu, DX, r);
+				set_hi(cpu, CX, g);
+				set_lo(cpu, CX, b);
+			}
+			0x17 => {
+				let start = lo(cpu, BX) as usize;
+				for i in 0..r16(cpu, CX) as usize {
+					let idx = (start + i) & 0xFF;
+					let rgb = [hw.vga.dac[idx * 3], hw.vga.dac[idx * 3 + 1], hw.vga.dac[idx * 3 + 2]];
+					for (k, c) in rgb.iter().enumerate() {
+						cpu.write_linear(hw, Self::es_lin(cpu, dx.wrapping_add((i * 3 + k) as u16)), &[*c]);
+					}
+				}
+			}
+			_ => {}
+		}
+	}
+
+	fn vbe(&mut self, cpu: &mut Cpu, hw: &mut Hw) {
+		use crate::svga::*;
+		let al = lo(cpu, AX);
+		let di = r16(cpu, DI);
+		let buf = Self::es_lin(cpu, di);
+		let dispi = |hw: &mut Hw, idx: u16, v: u16| {
+			hw.svga.io_write(DISPI_INDEX_PORT, 2, idx as u32);
+			hw.svga.io_write(DISPI_DATA_PORT, 2, v as u32);
+			if let Some(m) = hw.svga.take_legacy_mode() {
+				hw.vga.set_mode(&mut hw.ram, m);
+			}
+		};
+		match al {
+			0x00 => {
+				let mut sig = [0u8; 4];
+				cpu.read_linear(hw, buf, &mut sig);
+				let vbe2 = &sig == b"VBE2";
+				let len = if vbe2 { 512 } else { 256 };
+				let mut b = vec![0u8; len];
+				b[0..4].copy_from_slice(b"VESA");
+				b[4..6].copy_from_slice(&0x0200u16.to_le_bytes());
+				b[6..10].copy_from_slice(&0xC000_0100u32.to_le_bytes());
+				b[14..18].copy_from_slice(&0xC000_0140u32.to_le_bytes());
+				b[18..20].copy_from_slice(&((hw.svga.vram.len() >> 16) as u16).to_le_bytes());
+				if vbe2 {
+					b[0x14..0x16].copy_from_slice(&0x0200u16.to_le_bytes());
+					for o in [0x16, 0x1A, 0x1E] {
+						b[o..o + 4].copy_from_slice(&0xC000_0100u32.to_le_bytes());
+					}
+				}
+				cpu.write_linear(hw, buf, &b);
+				set16(cpu, AX, 0x004F);
+			}
+			0x01 => {
+				let mode = r16(cpu, CX) & 0x3FFF;
+				let Some((w, h, bpp)) = vbe_mode(hw, mode) else {
+					set16(cpu, AX, 0x014F);
+					return;
+				};
+				let bypp = bpp / 8;
+				let pitch = w * bypp;
+				let frame = pitch * h;
+				let pages = if frame > 0 { ((hw.svga.vram.len() as u32 / frame).saturating_sub(1)).min(255) } else { 0 };
+				let mut b = [0u8; 256];
+				b[0..2].copy_from_slice(&0x009Bu16.to_le_bytes());
+				b[2] = 7;
+				b[4..6].copy_from_slice(&64u16.to_le_bytes());
+				b[6..8].copy_from_slice(&64u16.to_le_bytes());
+				b[8..10].copy_from_slice(&0xA000u16.to_le_bytes());
+				b[0x10..0x12].copy_from_slice(&(pitch as u16).to_le_bytes());
+				b[0x12..0x14].copy_from_slice(&(w as u16).to_le_bytes());
+				b[0x14..0x16].copy_from_slice(&(h as u16).to_le_bytes());
+				b[0x16] = 8;
+				b[0x17] = 16;
+				b[0x18] = 1;
+				b[0x19] = bpp as u8;
+				b[0x1A] = 1;
+				b[0x1B] = if bpp == 8 { 4 } else { 6 };
+				b[0x1D] = pages as u8;
+				b[0x1E] = 1;
+				if bpp == 16 {
+					b[0x1F..0x27].copy_from_slice(&[5, 11, 6, 5, 5, 0, 0, 0]);
+				} else if bpp == 24 || bpp == 32 {
+					let r = if bpp == 32 { [8, 24] } else { [0, 0] };
+					b[0x1F..0x27].copy_from_slice(&[8, 16, 8, 8, 8, 0, r[0], r[1]]);
+				}
+				b[0x28..0x2C].copy_from_slice(&hw.svga.lfb_base.to_le_bytes());
+				cpu.write_linear(hw, buf, &b);
+				set16(cpu, AX, 0x004F);
+			}
+			0x02 => {
+				let bx = r16(cpu, BX);
+				let mode = bx & 0x3FFF;
+				let no_clear = bx & 0x8000 != 0;
+				if mode == 3 {
+					dispi(hw, DISPI_INDEX_ENABLE, 0);
+					hw.vga.set_mode(&mut hw.ram, if no_clear { 0x83 } else { 3 });
+					self.current_vbe_mode = 3;
+					set16(cpu, AX, 0x004F);
+					return;
+				}
+				let Some((w, h, bpp)) = vbe_mode(hw, mode) else {
+					set16(cpu, AX, 0x014F);
+					return;
+				};
+				dispi(hw, DISPI_INDEX_ENABLE, 0);
+				dispi(hw, DISPI_INDEX_XRES, w as u16);
+				dispi(hw, DISPI_INDEX_YRES, h as u16);
+				dispi(hw, DISPI_INDEX_BPP, bpp as u16);
+				dispi(hw, DISPI_INDEX_ENABLE, DISPI_ENABLED | DISPI_LFB_ENABLED | if no_clear { DISPI_NOCLEARMEM } else { 0 });
+				self.current_vbe_mode = mode;
+				set16(cpu, AX, 0x004F);
+			}
+			0x03 => {
+				set16(cpu, BX, self.current_vbe_mode);
+				set16(cpu, AX, 0x004F);
+			}
+			0x05 => {
+				let (bh, bl) = (hi(cpu, BX), lo(cpu, BX));
+				if bl != 0 {
+					set16(cpu, AX, 0x014F);
+				} else if bh == 0 {
+					let d = r16(cpu, DX);
+					dispi(hw, DISPI_INDEX_BANK, d);
+					set16(cpu, AX, 0x004F);
+				} else if bh == 1 {
+					hw.svga.io_write(DISPI_INDEX_PORT, 2, DISPI_INDEX_BANK as u32);
+					let v = hw.svga.io_read(DISPI_DATA_PORT, 2) as u16;
+					set16(cpu, DX, v);
+					set16(cpu, AX, 0x004F);
+				} else {
+					set16(cpu, AX, 0x014F);
+				}
+			}
+			0x09 => {
+				let bl = lo(cpu, BX);
+				let count = r16(cpu, CX) as usize;
+				let start = r16(cpu, DX) as usize;
+				if bl == 0 || bl == 0x80 {
+					for i in 0..count {
+						if start + i >= 256 {
+							break;
+						}
+						let mut e = [0u8; 4];
+						cpu.read_linear(hw, buf + i as u64 * 4, &mut e);
+						let (b6, g6, r6) = (e[0] & 0x3F, e[1] & 0x3F, e[2] & 0x3F);
+						let idx = start + i;
+						hw.vga.dac[idx * 3] = r6;
+						hw.vga.dac[idx * 3 + 1] = g6;
+						hw.vga.dac[idx * 3 + 2] = b6;
+						hw.svga.set_palette_entry(idx as u8, (r6 << 2) | (r6 >> 4), (g6 << 2) | (g6 >> 4), (b6 << 2) | (b6 >> 4));
+					}
+					hw.vga.dac_dirty = false;
+					set16(cpu, AX, 0x004F);
+				} else if bl == 1 {
+					for i in 0..count {
+						if start + i >= 256 {
+							break;
+						}
+						let idx = start + i;
+						let e = [hw.vga.dac[idx * 3 + 2] & 0x3F, hw.vga.dac[idx * 3 + 1] & 0x3F, hw.vga.dac[idx * 3] & 0x3F, 0];
+						cpu.write_linear(hw, buf + i as u64 * 4, &e);
+					}
+					set16(cpu, AX, 0x004F);
+				} else {
+					set16(cpu, AX, 0x014F);
+				}
+			}
+			0x15 => {
+				let bl = lo(cpu, BX);
+				if bl == 0 {
+					set16(cpu, BX, 0x0101);
+					set16(cpu, AX, 0x004F);
+				} else if bl == 1 && r16(cpu, DX) == 0 {
+					let e = *hw.svga.edid();
+					cpu.write_linear(hw, buf, &e);
+					set16(cpu, AX, 0x004F);
+				} else {
+					set16(cpu, AX, 0x014F);
+				}
+			}
+			_ => set16(cpu, AX, 0x014F),
+		}
+	}
+
+	pub fn teletype(&mut self, hw: &mut Hw, ch: u8) {
+		self.console_output.push(ch as char);
+		if self.console_output.len() > 65536 {
+			self.console_output.drain(..32768);
+		}
+		hw.vga.dirty = true;
+		let cols = hw.vga.text_cols as usize;
+		let rows = hw.vga.text_rows as usize;
+		let p = (hw.ram[BDA_ACTIVE_PAGE] & 7) as usize;
+		let mut col = hw.ram[BDA_CURSOR_POS + p * 2] as usize;
+		let mut row = hw.ram[BDA_CURSOR_POS + p * 2 + 1] as usize;
+		match ch {
+			0x0D => col = 0,
+			0x0A => row += 1,
+			0x08 => col = col.saturating_sub(1),
+			0x07 => {}
+			_ => {
+				if hw.vga.mode <= 3 || hw.vga.mode == 7 {
+					hw.ram[0xB8000 + (row * cols + col) * 2] = ch;
+				}
+				col += 1;
+				if col >= cols {
+					col = 0;
+					row += 1;
+				}
+			}
+		}
+		if row >= rows {
+			scroll_window(hw, cols, true, 1, 0x07, 0, 0, rows - 1, cols - 1);
+			row = rows - 1;
+		}
+		hw.ram[BDA_CURSOR_POS + p * 2] = col as u8;
+		hw.ram[BDA_CURSOR_POS + p * 2 + 1] = row as u8;
+	}
+
+	// ---- INT 13h ----
+
+	fn disk_fail(&mut self, cpu: &mut Cpu, hw: &mut Hw, code: u8) {
+		self.last_disk_status = code;
+		set_hi(cpu, AX, code);
+		Self::set_cf(cpu, hw, true);
+	}
+
+	fn disk_ok(&mut self, cpu: &mut Cpu, hw: &mut Hw) {
+		self.last_disk_status = 0;
+		set_hi(cpu, AX, 0);
+		Self::set_cf(cpu, hw, false);
+	}
+
+	fn int13(&mut self, cpu: &mut Cpu, hw: &mut Hw) {
+		let ah = hi(cpu, AX);
+		let drive = lo(cpu, DX);
+		if ah == 0 {
+			self.disk_ok(cpu, hw);
+			return;
+		}
+		if ah == 1 {
+			set_lo(cpu, AX, self.last_disk_status);
+			set_hi(cpu, AX, 0);
+			let f = self.last_disk_status != 0;
+			Self::set_cf(cpu, hw, f);
+			return;
+		}
+		if !hw.disks.contains_key(&drive) {
+			if drive == 0 {
+				if ah == 8 {
+					set_hi(cpu, AX, 0);
+					set_lo(cpu, BX, 4);
+					set_hi(cpu, CX, 79);
+					set_lo(cpu, CX, 18);
+					set_hi(cpu, DX, 1);
+					set_lo(cpu, DX, 1);
+					self.last_disk_status = 0;
+					Self::set_cf(cpu, hw, false);
+					return;
+				}
+				if ah == 0x15 {
+					set_hi(cpu, AX, 2);
+					Self::set_cf(cpu, hw, false);
+					return;
+				}
+				self.disk_fail(cpu, hw, 0x80);
+				return;
+			}
+			self.disk_fail(cpu, hw, 0x01);
+			return;
+		}
+		match ah {
+			0x02..=0x04 => {
+				let count = lo(cpu, AX) as u32;
+				let cl = lo(cpu, CX) as u32;
+				let cyl = hi(cpu, CX) as u32 | ((cl & 0xC0) << 2);
+				let sector = cl & 0x3F;
+				let head = hi(cpu, DX) as u32;
+				let disk = hw.disks.get_mut(&drive).unwrap();
+				let g = disk.geometry;
+				if sector < 1 || sector > g.sectors_per_track || head >= g.heads || cyl >= g.cylinders {
+					set_lo(cpu, AX, 0);
+					self.disk_fail(cpu, hw, 4);
+					return;
+				}
+				let lba = ((cyl * g.heads + head) * g.sectors_per_track + sector - 1) as u64;
+				let len = count as usize * 512;
+				if lba * 512 + len as u64 > disk.size_bytes() {
+					set_lo(cpu, AX, 0);
+					self.disk_fail(cpu, hw, 4);
+					return;
+				}
+				let dst = ((cpu.seg[ES].selector as u64) << 4).wrapping_add(r16(cpu, BX) as u64);
+				if ah == 2 {
+					let mut buf = vec![0u8; len];
+					disk.read_sectors(lba, count, &mut buf);
+					cpu.write_linear(hw, dst, &buf);
+				} else if ah == 3 {
+					if disk.read_only {
+						set_lo(cpu, AX, 0);
+						self.disk_fail(cpu, hw, 3);
+						return;
+					}
+					let mut buf = vec![0u8; len];
+					cpu.read_linear(hw, dst, &mut buf);
+					hw.disks.get_mut(&drive).unwrap().write_sectors(lba, &buf);
+				}
+				set_lo(cpu, AX, count as u8);
+				self.disk_ok(cpu, hw);
+			}
+			0x08 => {
+				let g = hw.disks[&drive].geometry;
+				let max_cyl = g.cylinders.saturating_sub(1);
+				set_hi(cpu, AX, 0);
+				set_lo(cpu, BX, g.drive_type);
+				set_hi(cpu, CX, max_cyl as u8);
+				set_lo(cpu, CX, ((g.sectors_per_track & 0x3F) | ((max_cyl >> 2) & 0xC0)) as u8);
+				set_hi(cpu, DX, g.heads.saturating_sub(1) as u8);
+				let n = hw.disks.keys().filter(|&&d| (drive < 0x80 && d < 0x80) || ((0x80..0x90).contains(&drive) && (0x80..0x90).contains(&d))).count();
+				set_lo(cpu, DX, n.max(1) as u8);
+				self.last_disk_status = 0;
+				Self::set_cf(cpu, hw, false);
+			}
+			0x15 => {
+				if drive < 0x80 {
+					set_hi(cpu, AX, 2);
+				} else {
+					let total = hw.disks[&drive].size_bytes() / 512;
+					set_hi(cpu, AX, 3);
+					set16(cpu, CX, (total >> 16) as u16);
+					set16(cpu, DX, total as u16);
+				}
+				Self::set_cf(cpu, hw, false);
+			}
+			0x41 if drive >= 0x80 => {
+				if r16(cpu, BX) != 0x55AA {
+					self.disk_fail(cpu, hw, 1);
+					return;
+				}
+				set16(cpu, BX, 0xAA55);
+				set_hi(cpu, AX, 0x21);
+				set16(cpu, CX, 1);
+				self.last_disk_status = 0;
+				Self::set_cf(cpu, hw, false);
+			}
+			0x42 | 0x43 if drive >= 0x80 => {
+				let dap = ((cpu.seg[crate::machine::DS].selector as u64) << 4).wrapping_add(r16(cpu, SI) as u64);
+				let mut d = [0u8; 24];
+				cpu.read_linear(hw, dap, &mut d);
+				if d[0] < 16 {
+					self.disk_fail(cpu, hw, 1);
+					return;
+				}
+				let count = u16::from_le_bytes([d[2], d[3]]) as u32;
+				let off = u16::from_le_bytes([d[4], d[5]]) as u64;
+				let seg = u16::from_le_bytes([d[6], d[7]]) as u64;
+				let lba = u64::from_le_bytes(d[8..16].try_into().unwrap());
+				if count == 0 {
+					self.disk_ok(cpu, hw);
+					return;
+				}
+				let total = hw.disks[&drive].size_bytes().div_ceil(512);
+				if lba + count as u64 > total {
+					self.disk_fail(cpu, hw, 4);
+					return;
+				}
+				let mut lin = (seg << 4) + off;
+				if seg == 0xFFFF && off == 0xFFFF && d[0] >= 24 {
+					lin = u64::from_le_bytes(d[16..24].try_into().unwrap()) & 0xFFFF_FFFF;
+				}
+				let len = count as usize * 512;
+				if ah == 0x42 {
+					let mut buf = vec![0u8; len];
+					hw.disks.get_mut(&drive).unwrap().read_sectors(lba, count, &mut buf);
+					cpu.write_linear(hw, lin, &buf);
+				} else {
+					if hw.disks[&drive].read_only {
+						self.disk_fail(cpu, hw, 3);
+						return;
+					}
+					let mut buf = vec![0u8; len];
+					cpu.read_linear(hw, lin, &mut buf);
+					hw.disks.get_mut(&drive).unwrap().write_sectors(lba, &buf);
+				}
+				self.disk_ok(cpu, hw);
+			}
+			0x48 if drive >= 0x80 => {
+				let base = ((cpu.seg[crate::machine::DS].selector as u64) << 4).wrapping_add(r16(cpu, SI) as u64);
+				let mut s = [0u8; 2];
+				cpu.read_linear(hw, base, &mut s);
+				if u16::from_le_bytes(s) < 0x1A {
+					self.disk_fail(cpu, hw, 1);
+					return;
+				}
+				let disk = &hw.disks[&drive];
+				let g = disk.geometry;
+				let total = disk.size_bytes() / 512;
+				let mut b = [0u8; 26];
+				b[0..2].copy_from_slice(&0x1Au16.to_le_bytes());
+				b[2..4].copy_from_slice(&2u16.to_le_bytes());
+				b[4..8].copy_from_slice(&g.cylinders.to_le_bytes());
+				b[8..12].copy_from_slice(&g.heads.to_le_bytes());
+				b[12..16].copy_from_slice(&g.sectors_per_track.to_le_bytes());
+				b[16..24].copy_from_slice(&total.to_le_bytes());
+				b[24..26].copy_from_slice(&512u16.to_le_bytes());
+				cpu.write_linear(hw, base, &b);
+				self.disk_ok(cpu, hw);
+			}
+			_ => self.disk_fail(cpu, hw, 1),
+		}
+	}
+
+	// ---- INT 15h ----
+
+	fn int15(&mut self, cpu: &mut Cpu, hw: &mut Hw) {
+		let ax = r16(cpu, AX);
+		let ah = hi(cpu, AX);
+		let ram_size = hw.ram.len() as u64;
+		if ah == 0x88 {
+			set16(cpu, AX, ((ram_size.saturating_sub(0x100000)) / 1024).min(0xFC00) as u16);
+			Self::set_cf(cpu, hw, false);
+			return;
+		}
+		if ax == 0xE801 {
+			let ext = ram_size.saturating_sub(0x100000) / 1024;
+			let a = ext.min(15 * 1024) as u16;
+			let b = (ram_size.saturating_sub(16 << 20) / 65536).min(0xFFFF) as u16;
+			set16(cpu, AX, a);
+			set16(cpu, BX, b);
+			set16(cpu, CX, a);
+			set16(cpu, DX, b);
+			Self::set_cf(cpu, hw, false);
+			return;
+		}
+		if ax == 0xE820 {
+			if cpu.gpr[DX] as u32 != 0x534D_4150 || (cpu.gpr[CX] as u32) < 20 {
+				set_hi(cpu, AX, 0x86);
+				Self::set_cf(cpu, hw, true);
+				return;
+			}
+			let high_end = ram_size.min(0xE000_0000);
+			let mut e: Vec<(u64, u64, u32)> = vec![(0, 0x9FC00, 1), (0x9FC00, 1024, 2), (0xA0000, 0x60000, 2)];
+			if high_end > 0x100000 {
+				e.push((0x100000, high_end - 0x100000, 1));
+			}
+			e.push((0xE000_0000, 0x2000_0000, 2));
+			let idx = cpu.gpr[BX] as u32 as usize;
+			if idx >= e.len() {
+				Self::set_cf(cpu, hw, true);
+				return;
+			}
+			let (base, len, typ) = e[idx];
+			let dst = (((cpu.seg[ES].selector as u64) << 4) + r16(cpu, DI) as u64) as usize;
+			let mut b = [0u8; 20];
+			b[0..8].copy_from_slice(&base.to_le_bytes());
+			b[8..16].copy_from_slice(&len.to_le_bytes());
+			b[16..20].copy_from_slice(&typ.to_le_bytes());
+			hw.ram[dst..dst + 20].copy_from_slice(&b);
+			cpu.gpr[AX] = 0x534D_4150;
+			cpu.gpr[CX] = 20;
+			cpu.gpr[BX] = if idx + 1 < e.len() { idx as u64 + 1 } else { 0 };
+			Self::set_cf(cpu, hw, false);
+			return;
+		}
+		match ah {
+			0xC0 => {
+				cpu.load_segment(hw, ES, BIOS_ROM_SEG as u16);
+				// the system configuration table bios.ts writes at F000:E6F5
+				set16(cpu, BX, 0xE6F5);
+				set_hi(cpu, AX, 0);
+				Self::set_cf(cpu, hw, false);
+			}
+			0xC1 => {
+				let seg = match hw.r16(BDA_EBDA_SEG) {
+					0 => 0x9FC0,
+					s => s,
+				};
+				cpu.load_segment(hw, ES, seg);
+				set_hi(cpu, AX, 0);
+				Self::set_cf(cpu, hw, false);
+			}
+			0xC2 => {
+				let al = lo(cpu, AX);
+				let bh = hi(cpu, BX);
+				match al {
+					0x00 => {
+						self.ps2_packet_buf.clear();
+						if bh == 1 {
+							hw.chip.set_aux_state(true, true, Some(true));
+						} else if bh == 0 {
+							let en = hw.chip.aux_enabled();
+							hw.chip.set_aux_state(en, false, None);
+						}
+					}
+					0x01 => {
+						self.ps2_packet_buf.clear();
+						self.ps2_handler_seg = 0;
+						self.ps2_handler_off = 0;
+						self.ps2_packet_size = 3;
+						hw.chip.set_aux_state(true, false, None);
+						set_hi(cpu, BX, 0xAA);
+						set_lo(cpu, BX, 0);
+					}
+					0x04 => set_hi(cpu, BX, 0),
+					0x05 => {
+						self.ps2_packet_size = if bh == 0 { 3 } else { (bh as usize).clamp(1, 8) };
+						self.ps2_packet_buf.clear();
+						let rep = hw.chip.aux_reporting();
+						hw.chip.set_aux_state(true, rep, Some(true));
+					}
+					0x07 => {
+						self.ps2_handler_seg = cpu.seg[ES].selector;
+						self.ps2_handler_off = r16(cpu, BX);
+						self.ps2_packet_buf.clear();
+						let rep = hw.chip.aux_reporting();
+						hw.chip.set_aux_state(true, rep, Some(true));
+					}
+					_ => {}
+				}
+				set_hi(cpu, AX, 0);
+				Self::set_cf(cpu, hw, false);
+			}
+			0x86 => {
+				set_hi(cpu, AX, 0);
+				Self::set_cf(cpu, hw, false);
+			}
+			_ => {
+				set_hi(cpu, AX, 0x86);
+				Self::set_cf(cpu, hw, true);
+			}
+		}
+	}
+
+	// ---- INT 16h / 1Ah / 33h / 74h ----
+
+	fn int16(&mut self, cpu: &mut Cpu, hw: &mut Hw) {
+		let ah = hi(cpu, AX);
+		match ah {
+			0x00 | 0x10 => match self.pop_key(hw) {
+				Some(k) => set16(cpu, AX, k),
+				None => {
+					// back to the trap, IF on so IRQ 1 can deliver a key, and wait
+					cpu.rip = (cpu.rip.wrapping_sub(3)) & 0xFFFF;
+					cpu.rflags |= 0x200;
+					cpu.sys.halted = true;
+				}
+			},
+			0x01 | 0x11 => match self.peek_key(hw) {
+				Some(k) => {
+					set16(cpu, AX, k);
+					Self::set_zf(cpu, hw, false);
+				}
+				None => Self::set_zf(cpu, hw, true),
+			},
+			0x02 | 0x12 => {
+				set_lo(cpu, AX, hw.ram[BDA_KBD_SHIFT1]);
+				if ah == 0x12 {
+					set_hi(cpu, AX, hw.ram[BDA_KBD_SHIFT1 + 1]);
+				}
+			}
+			0x05 => {
+				let ok = self.enqueue_key(hw, hi(cpu, CX), lo(cpu, CX));
+				set_lo(cpu, AX, if ok { 0 } else { 1 });
+			}
+			_ => {}
+		}
+	}
+
+	fn int1a(&mut self, cpu: &mut Cpu, hw: &mut Hw) {
+		let ah = hi(cpu, AX);
+		match ah {
+			0x00 => {
+				let t = hw.r32(BDA_TIMER_TICKS);
+				set16(cpu, CX, (t >> 16) as u16);
+				set16(cpu, DX, t as u16);
+				set_lo(cpu, AX, hw.ram[BDA_TIMER_MIDNIGHT]);
+				hw.ram[BDA_TIMER_MIDNIGHT] = 0;
+			}
+			0x01 => {
+				let t = ((r16(cpu, CX) as u32) << 16) | r16(cpu, DX) as u32;
+				hw.w32(BDA_TIMER_TICKS, t);
+			}
+			0x02 | 0x04 => {
+				let (s, m, h, _wd, d, mo, y) = crate::memory::local_time_pub();
+				if ah == 2 {
+					set_hi(cpu, CX, to_bcd(h));
+					set_lo(cpu, CX, to_bcd(m));
+					set_hi(cpu, DX, to_bcd(s));
+					set_lo(cpu, DX, 0);
+				} else {
+					set_hi(cpu, CX, to_bcd(y / 100));
+					set_lo(cpu, CX, to_bcd(y % 100));
+					set_hi(cpu, DX, to_bcd(mo));
+					set_lo(cpu, DX, to_bcd(d));
+				}
+				Self::set_cf(cpu, hw, false);
+			}
+			_ => Self::set_cf(cpu, hw, true),
+		}
+	}
+
+	fn int33(&mut self, cpu: &mut Cpu, _hw: &mut Hw) {
+		// minimal Microsoft mouse driver: reset reports a two-button mouse; the full driver
+		// (cursor drawing, user handlers) arrives with the bios.ts handleInt33 port
+		match r16(cpu, AX) {
+			0x0000 => {
+				set16(cpu, AX, 0xFFFF);
+				set16(cpu, BX, 2);
+			}
+			0x0003 => {
+				let m = &self.mouse;
+				set16(cpu, BX, m.buttons as u16);
+				set16(cpu, CX, m.x as u16);
+				set16(cpu, DX, m.y as u16);
+			}
+			_ => {}
+		}
+	}
+
+	fn int74(&mut self, cpu: &mut Cpu, hw: &mut Hw) {
+		let byte = lo(cpu, AX);
+		if self.ps2_packet_buf.is_empty() && byte & 0x08 == 0 {
+			cpu.rflags &= !1;
+			return;
+		}
+		self.ps2_packet_buf.push(byte);
+		if self.ps2_packet_buf.len() < self.ps2_packet_size {
+			cpu.rflags &= !1;
+			return;
+		}
+		let b: Vec<u8> = std::mem::take(&mut self.ps2_packet_buf);
+		if self.ps2_handler_seg == 0 && self.ps2_handler_off == 0 {
+			cpu.rflags &= !1;
+			return;
+		}
+		let p = ((BIOS_ROM_SEG << 4) + INT74_CB_PTR_OFF) as usize;
+		hw.ram[p..p + 2].copy_from_slice(&self.ps2_handler_off.to_le_bytes());
+		hw.ram[p + 2..p + 4].copy_from_slice(&self.ps2_handler_seg.to_le_bytes());
+		set16(cpu, AX, b[0] as u16);
+		set16(cpu, BX, *b.get(1).unwrap_or(&0) as u16);
+		set16(cpu, CX, *b.get(2).unwrap_or(&0) as u16);
+		set16(cpu, DX, *b.get(3).unwrap_or(&0) as u16);
+		cpu.rflags |= 1;
+	}
+}
+
+fn vbe_mode(hw: &Hw, mode: u16) -> Option<(u32, u32, u32)> {
+	use crate::svga::*;
+	if mode == VBE_DYNAMIC_MODE_16BPP || mode == VBE_DYNAMIC_MODE_32BPP {
+		let (w, h) = hw.svga.preferred_display_size();
+		return Some((w, h, if mode == VBE_DYNAMIC_MODE_16BPP { 16 } else { 32 }));
+	}
+	VBE_MODES.iter().find(|m| m.0 == mode).map(|m| (m.1, m.2, m.3))
+}
+
+/// The VBE_MODES table of bios.ts: (mode, width, height, bpp).
+pub const VBE_MODES: &[(u16, u32, u32, u32)] = &[
+	(0x0101, 640, 480, 8),
+	(0x0103, 800, 600, 8),
+	(0x0105, 1024, 768, 8),
+	(0x0107, 1280, 1024, 8),
+	(0x0111, 640, 480, 16),
+	(0x0112, 640, 480, 24),
+	(0x0114, 800, 600, 16),
+	(0x0115, 800, 600, 24),
+	(0x0117, 1024, 768, 16),
+	(0x0118, 1024, 768, 24),
+	(0x011A, 1280, 1024, 16),
+	(0x011B, 1280, 1024, 24),
+	(0x0140, 640, 480, 32),
+	(0x0141, 800, 600, 32),
+	(0x0142, 1024, 768, 32),
+	(0x0143, 1280, 1024, 32),
+	(0x0144, 1280, 720, 16),
+	(0x0145, 1280, 720, 32),
+	(0x0146, 1280, 800, 16),
+	(0x0147, 1280, 800, 32),
+	(0x0148, 1366, 768, 16),
+	(0x0149, 1366, 768, 32),
+	(0x014A, 1440, 900, 16),
+	(0x014B, 1440, 900, 32),
+	(0x014C, 1600, 900, 16),
+	(0x014D, 1600, 900, 32),
+	(0x014E, 1680, 1050, 16),
+	(0x014F, 1680, 1050, 32),
+	(0x0150, 1920, 1080, 16),
+	(0x0151, 1920, 1080, 32),
+	(0x0152, 2560, 1440, 32),
+];
+
+#[allow(clippy::too_many_arguments)]
+fn scroll_window(hw: &mut Hw, cols: usize, up: bool, lines: usize, attr: u8, top: usize, left: usize, bottom: usize, right: usize) {
+	let height = bottom + 1 - top.min(bottom + 1);
+	let cell = |r: usize, c: usize| 0xB8000 + (r * cols + c) * 2;
+	let ram = &mut hw.ram;
+	if lines == 0 || lines >= height {
+		for r in top..=bottom {
+			for c in left..=right {
+				ram[cell(r, c)] = 0x20;
+				ram[cell(r, c) + 1] = attr;
+			}
+		}
+		return;
+	}
+	if up {
+		for r in top..=bottom - lines {
+			for c in left..=right {
+				let (d, s) = (cell(r, c), cell(r + lines, c));
+				ram[d] = ram[s];
+				ram[d + 1] = ram[s + 1];
+			}
+		}
+		for r in bottom - lines + 1..=bottom {
+			for c in left..=right {
+				ram[cell(r, c)] = 0x20;
+				ram[cell(r, c) + 1] = attr;
+			}
+		}
+	} else {
+		for r in (top + lines..=bottom).rev() {
+			for c in left..=right {
+				let (d, s) = (cell(r, c), cell(r - lines, c));
+				ram[d] = ram[s];
+				ram[d + 1] = ram[s + 1];
+			}
+		}
+		for r in top..top + lines {
+			for c in left..=right {
+				ram[cell(r, c)] = 0x20;
+				ram[cell(r, c) + 1] = attr;
+			}
+		}
+	}
+}

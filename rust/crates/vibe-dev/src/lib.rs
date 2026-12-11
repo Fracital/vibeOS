@@ -1,0 +1,14 @@
+//! vibe-dev: the vibeDOS PC as a native machine. Each device is a port of the TypeScript
+//! model in src/dos/ with the same register behavior and the same snapshot state, so a
+//! VDS1 snapshot saved in the browser resumes here.
+
+pub mod bios;
+pub mod disk;
+pub mod machine;
+pub mod memory;
+pub mod pci;
+pub mod snapshot;
+pub mod svga;
+pub mod vga;
+
+pub use machine::Machine;

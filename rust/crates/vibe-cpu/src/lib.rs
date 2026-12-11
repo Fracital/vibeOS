@@ -14,8 +14,11 @@
 //! flow, BMI1, BMI2, ADX, LZCNT, POPCNT, MOVBE, CRC32). Anything else raises #UD with
 //! [`Fault::unimplemented`] set.
 
+mod cpuid;
 mod exec;
 pub mod flags;
+pub mod fpu;
+pub mod system;
 
 pub const ES: usize = 0;
 pub const CS: usize = 1;
@@ -27,8 +30,18 @@ pub const GS: usize = 5;
 /// Exception vectors.
 pub mod vector {
 	pub const DE: u8 = 0;
+	pub const DB: u8 = 1;
+	pub const BP: u8 = 3;
+	pub const OF: u8 = 4;
+	pub const BR: u8 = 5;
 	pub const UD: u8 = 6;
+	pub const NM: u8 = 7;
+	pub const DF: u8 = 8;
+	pub const TS: u8 = 10;
+	pub const NP: u8 = 11;
 	pub const SS: u8 = 12;
+	pub const MF: u8 = 16;
+	pub const XM: u8 = 19;
 	pub const GP: u8 = 13;
 	pub const PF: u8 = 14;
 	pub const AC: u8 = 17;
@@ -65,10 +78,30 @@ pub struct Segment {
 	pub big: bool,
 }
 
-/// Linear memory. A false return is a page fault; nothing may have been written then.
+/// Memory, linear while paging is off and physical once CR0.PG is set. A false return is a
+/// page fault; nothing may have been written then. The provided methods are the machine
+/// side (ports, HLE callbacks) and default to an empty bus.
 pub trait Bus {
 	fn read(&mut self, addr: u64, buf: &mut [u8]) -> bool;
 	fn write(&mut self, addr: u64, data: &[u8]) -> bool;
+
+	/// Reads memory without device side effects, for the undo journal; false skips journaling
+	/// (MMIO, whose writes cannot be undone anyway).
+	fn peek(&mut self, addr: u64, buf: &mut [u8]) -> bool {
+		self.read(addr, buf)
+	}
+
+	/// IN of `size` bytes (1, 2 or 4).
+	fn io_read(&mut self, _port: u16, _size: u8) -> u32 {
+		u32::MAX
+	}
+
+	fn io_write(&mut self, _port: u16, _size: u8, _value: u32) {}
+
+	/// The HLE trap `FE 38 id`: RIP already points past it. False raises #UD.
+	fn callback(&mut self, _cpu: &mut Cpu, _id: u8) -> bool {
+		false
+	}
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -96,21 +129,56 @@ pub struct Cpu {
 	/// Follow AMD where vendors differ: 0x66 on 64-bit near branches gives a 16-bit operand
 	/// size, and an F2/F3 prefix picks the LOOPE/LOOPNE condition.
 	pub amd: bool,
+	/// Control registers, descriptor tables, paging and halt state for a full machine.
+	pub sys: system::System,
+	/// x87, MMX and SSE registers.
+	pub fpu: fpu::Fpu,
 	journal: Vec<(u64, u8)>,
 	/// State after the last completed iteration of a REP string instruction.
 	checkpoint: Option<([u64; 16], u64, u64)>,
 }
 
 impl Cpu {
+	/// A flat protected-mode CPU at CPL 3 in `mode` (the user-mode world vibe-cpu-diff tests
+	/// against). A machine overwrites `sys` from its snapshot or reset state.
 	pub fn new(mode: Mode) -> Cpu {
-		Cpu { gpr: [0; 16], rip: 0, rflags: 0x202, mode, seg: [Segment::default(); 6], amd: false, journal: Vec::new(), checkpoint: None }
+		let mut sys = system::System::default();
+		sys.cr0 = system::CR0_PE | system::CR0_ET;
+		sys.cpl = 3;
+		sys.seg_attr = [0xF3, 0xFB, 0xF3, 0xF3, 0xF3, 0xF3];
+		match mode {
+			Mode::Bits64 => {
+				sys.efer = system::EFER_LME | system::EFER_LMA;
+				sys.seg_attr[CS] |= system::ATTR_L;
+			}
+			Mode::Bits32 => {
+				for a in sys.seg_attr.iter_mut() {
+					*a |= system::ATTR_DB;
+				}
+			}
+			Mode::Bits16 => {}
+		}
+		Cpu {
+			gpr: [0; 16],
+			rip: 0,
+			rflags: 0x202,
+			mode,
+			seg: [Segment::default(); 6],
+			amd: false,
+			sys,
+			fpu: fpu::Fpu::default(),
+			journal: Vec::new(),
+			checkpoint: None,
+		}
 	}
 
 	/// Executes one instruction (a whole REP string instruction counts as one).
 	pub fn step<B: Bus>(&mut self, bus: &mut B) -> Result<(), Fault> {
 		let saved = (self.gpr, self.rip, self.rflags);
+		let saved_seg = (self.seg, self.sys.seg_attr, self.mode, self.sys.cpl);
 		self.journal.clear();
 		self.checkpoint = None;
+		self.sys.error = None;
 		let r = exec::step(self, bus);
 		if r.is_err() {
 			self.undo(bus);
@@ -120,9 +188,120 @@ impl Cpu {
 			self.gpr = c.0;
 			self.rip = c.1;
 			self.rflags = c.2;
+			(self.seg, self.sys.seg_attr, self.mode, self.sys.cpl) = saved_seg;
 		}
 		self.journal.clear();
 		r
+	}
+
+	/// Executes one instruction with machine semantics: a fault is delivered through the
+	/// IVT or IDT instead of being returned, and the interrupt shadow of STI and MOV SS lasts
+	/// exactly one instruction. Returns false if the instruction was not implemented.
+	pub fn run_step<B: Bus>(&mut self, bus: &mut B) -> bool {
+		self.sys.inhibit = false;
+		self.sys.icount += 1;
+		match self.step(bus) {
+			Ok(()) => true,
+			Err(f) => {
+				let ok = !f.unimplemented;
+				if f.unimplemented {
+					self.sys.exit = Some(system::Exit::Unimplemented);
+					self.sys.unimplemented = Some(exec::describe(self, bus));
+				}
+				let err = self.sys.error.take();
+				exec::deliver(self, bus, f.vector, exec::Event::Exception(err));
+				ok
+			}
+		}
+	}
+
+	/// The instruction at CS:RIP as `CS:IP code [bytes]`, for traces and logs.
+	pub fn describe<B: Bus>(&mut self, bus: &mut B) -> String {
+		exec::describe(self, bus)
+	}
+
+	/// True when a maskable interrupt can be taken before the next instruction.
+	pub fn interruptible(&self) -> bool {
+		self.rflags & flags::IF != 0 && !self.sys.inhibit
+	}
+
+	/// Delivers an external (hardware) interrupt and wakes the CPU from HLT.
+	pub fn interrupt<B: Bus>(&mut self, bus: &mut B, vector: u8) {
+		self.sys.halted = false;
+		self.journal.clear();
+		exec::deliver(self, bus, vector, exec::Event::External);
+		self.journal.clear();
+	}
+
+	/// Reads guest memory at a linear address, through paging, as a supervisor access.
+	/// Unmapped bytes read as zero; returns false if any byte was unmapped.
+	pub fn read_linear<B: Bus>(&mut self, bus: &mut B, lin: u64, buf: &mut [u8]) -> bool {
+		let mut ok = true;
+		let mut i = 0;
+		while i < buf.len() {
+			let a = lin.wrapping_add(i as u64);
+			let n = (buf.len() - i).min(0x1000 - (a & 0xFFF) as usize);
+			self.sys.supervisor = true;
+			let p = self.sys.translate(bus, a, system::Access::Read, 0);
+			self.sys.supervisor = false;
+			match p {
+				Ok(p) => {
+					bus.read(p, &mut buf[i..i + n]);
+				}
+				Err(_) => {
+					buf[i..i + n].fill(0);
+					ok = false;
+				}
+			}
+			i += n;
+		}
+		ok
+	}
+
+	/// Writes guest memory at a linear address, through paging, as a supervisor access.
+	pub fn write_linear<B: Bus>(&mut self, bus: &mut B, lin: u64, data: &[u8]) -> bool {
+		let mut ok = true;
+		let mut i = 0;
+		while i < data.len() {
+			let a = lin.wrapping_add(i as u64);
+			let n = (data.len() - i).min(0x1000 - (a & 0xFFF) as usize);
+			self.sys.supervisor = true;
+			let p = self.sys.translate(bus, a, system::Access::Write, 0);
+			self.sys.supervisor = false;
+			match p {
+				Ok(p) => {
+					bus.write(p, &data[i..i + n]);
+				}
+				Err(_) => ok = false,
+			}
+			i += n;
+		}
+		ok
+	}
+
+	/// Loads a segment register the way the current mode does (real and V86 mode: base =
+	/// selector * 16), for HLE code that sets ES or DS on return.
+	pub fn load_segment<B: Bus>(&mut self, bus: &mut B, sreg: usize, selector: u16) -> bool {
+		exec::load_segment(self, bus, sreg, selector).is_ok()
+	}
+
+	/// Recomputes [`Cpu::mode`] and CPL from CR0, EFLAGS.VM, EFER.LMA and the CS attributes.
+	pub fn update_mode(&mut self) {
+		let s = &self.sys;
+		self.mode = if !s.protected() || self.rflags & system::FLAG_VM != 0 {
+			Mode::Bits16
+		} else if s.long_mode() && s.seg_attr[CS] & system::ATTR_L != 0 {
+			Mode::Bits64
+		} else if s.seg_attr[CS] & system::ATTR_DB != 0 {
+			Mode::Bits32
+		} else {
+			Mode::Bits16
+		};
+		if !self.sys.protected() {
+			self.sys.cpl = 0;
+		} else if self.rflags & system::FLAG_VM != 0 {
+			self.sys.cpl = 3;
+		}
 	}
 
 	fn undo<B: Bus>(&mut self, bus: &mut B) {

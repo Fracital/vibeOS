@@ -1,0 +1,826 @@
+//! Bochs VBE / DISPI SVGA adapter (port of src/dos/svga.ts): the DISPI registers on ports
+//! 0x1CE/0x1CF, the banked 64 KiB window at 0xA0000, the linear framebuffer, the QEMU stdvga
+//! BAR2 MMIO block (EDID and DISPI registers), the 8 bpp palette and the RGBA renderer for
+//! 8/15/16/24/32 bpp.
+
+use base64::Engine;
+use serde_json::{Value, json};
+
+use crate::snapshot::{b64, num};
+
+pub const LFB_BASE_DEFAULT: u32 = 0xE000_0000;
+pub const MMIO_BASE_DEFAULT: u32 = 0xFEBD_0000;
+/// QEMU stdvga BAR2: EDID at 0x000, DISPI registers at 0x500, extended register at 0x600.
+pub const MMIO_SIZE: u32 = 0x1000;
+
+pub const DISPI_INDEX_PORT: u16 = 0x01CE;
+pub const DISPI_DATA_PORT: u16 = 0x01CF;
+
+pub const DISPI_INDEX_ID: u16 = 0x00;
+pub const DISPI_INDEX_XRES: u16 = 0x01;
+pub const DISPI_INDEX_YRES: u16 = 0x02;
+pub const DISPI_INDEX_BPP: u16 = 0x03;
+pub const DISPI_INDEX_ENABLE: u16 = 0x04;
+pub const DISPI_INDEX_BANK: u16 = 0x05;
+pub const DISPI_INDEX_VIRT_WIDTH: u16 = 0x06;
+pub const DISPI_INDEX_VIRT_HEIGHT: u16 = 0x07;
+pub const DISPI_INDEX_X_OFFSET: u16 = 0x08;
+pub const DISPI_INDEX_Y_OFFSET: u16 = 0x09;
+pub const DISPI_INDEX_VIDEO_MEMORY_64K: u16 = 0x0A;
+pub const DISPI_INDEX_LEGACY_MODE: u16 = 0x0B;
+pub const DISPI_INDEX_CURRENT_VBE_MODE: u16 = 0x0C;
+pub const DISPI_INDEX_LFB_LO: u16 = 0x0D;
+pub const DISPI_INDEX_LFB_HI: u16 = 0x0E;
+
+pub const DISPI_ID0: u16 = 0xB0C0;
+pub const DISPI_ID5: u16 = 0xB0C5;
+
+pub const DISPI_ENABLED: u16 = 0x01;
+pub const DISPI_GETCAPS: u16 = 0x02;
+pub const DISPI_8BIT_DAC: u16 = 0x20;
+pub const DISPI_LFB_ENABLED: u16 = 0x40;
+pub const DISPI_NOCLEARMEM: u16 = 0x80;
+
+pub const DISPI_MAX_XRES: u32 = 2560;
+pub const DISPI_MAX_YRES: u32 = 1600;
+pub const DISPI_MAX_BPP: u32 = 32;
+
+/// Mode numbers in the C000:0200 VBE mode table whose size follows the host display.
+pub const VBE_DYNAMIC_MODE_16BPP: u16 = 0x0160;
+pub const VBE_DYNAMIC_MODE_32BPP: u16 = 0x0161;
+pub const VBE_DEFAULT_PREFERRED_WIDTH: u32 = 1280;
+pub const VBE_DEFAULT_PREFERRED_HEIGHT: u32 = 720;
+
+const OPAQUE_BLACK: u32 = 0xFF00_0000;
+
+const EGA_PALETTE_16: [[u8; 3]; 16] = [
+	[0x00, 0x00, 0x00],
+	[0x00, 0x00, 0xAA],
+	[0x00, 0xAA, 0x00],
+	[0x00, 0xAA, 0xAA],
+	[0xAA, 0x00, 0x00],
+	[0xAA, 0x00, 0xAA],
+	[0xAA, 0x55, 0x00],
+	[0xAA, 0xAA, 0xAA],
+	[0x55, 0x55, 0x55],
+	[0x55, 0x55, 0xFF],
+	[0x55, 0xFF, 0x55],
+	[0x55, 0xFF, 0xFF],
+	[0xFF, 0x55, 0x55],
+	[0xFF, 0x55, 0xFF],
+	[0xFF, 0xFF, 0x55],
+	[0xFF, 0xFF, 0xFF],
+];
+
+fn rgba(r: u8, g: u8, b: u8) -> u32 {
+	OPAQUE_BLACK | ((b as u32) << 16) | ((g as u32) << 8) | r as u32
+}
+
+/// JS Math.round for non-negative values.
+fn js_round(x: f64) -> f64 {
+	(x + 0.5).floor()
+}
+
+fn default_palette() -> [u8; 768] {
+	let mut pal = [0u8; 768];
+	for i in 0..16 {
+		pal[i * 3..i * 3 + 3].copy_from_slice(&EGA_PALETTE_16[i]);
+	}
+	for i in 0..16 {
+		let g = js_round((i * 255) as f64 / 15.0) as u8;
+		pal[(16 + i) * 3..(16 + i) * 3 + 3].fill(g);
+	}
+	let mut idx = 32;
+	for r in 0..6 {
+		for g in 0..6 {
+			for b in 0..6 {
+				pal[idx * 3] = js_round((r * 255) as f64 / 5.0) as u8;
+				pal[idx * 3 + 1] = js_round((g * 255) as f64 / 5.0) as u8;
+				pal[idx * 3 + 2] = js_round((b * 255) as f64 / 5.0) as u8;
+				idx += 1;
+			}
+		}
+	}
+	pal
+}
+
+/// A 128-byte EDID 1.3 block whose preferred timing is `width` x `height` at 60 Hz, so the
+/// guest's DDC probe (INT 10h AX=4F15h, BAR2 offset 0) picks the host display size.
+pub fn build_synthetic_edid(width: u32, height: u32) -> [u8; 128] {
+	let w = width.clamp(320, 4095);
+	let h = height.clamp(200, 4095);
+	let (wf, hf) = (w as f64, h as f64);
+	let mut e = [0u8; 128];
+	e[1..7].fill(0xFF);
+	// manufacturer "VBE", product 1, serial 1, week 1 of 2026, EDID 1.3
+	e[8..20].copy_from_slice(&[0x58, 0x45, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 1, 36, 1, 3]);
+	// digital input, physical size in cm at 96 DPI, gamma 2.20, RGB with preferred timing
+	e[20] = 0x80;
+	e[21] = js_round(wf * 2.54 / 96.0).clamp(1.0, 255.0) as u8;
+	e[22] = js_round(hf * 2.54 / 96.0).clamp(1.0, 255.0) as u8;
+	e[23] = 120;
+	e[24] = 0x0A;
+	// sRGB chromaticity
+	e[25..35].copy_from_slice(&[0xEE, 0x91, 0xA3, 0x54, 0x4C, 0x99, 0x26, 0x0F, 0x50, 0x54]);
+	// established timings 640x480, 800x600, 1024x768, 1280x1024
+	e[35] = 0xBF;
+	e[36] = 0xEF;
+	e[37] = 0x00;
+	// standard timings: 1920x1080, 1600x900, 1440x900, 1280x1024, 1280x800, 1280x720,
+	// 1024x768, 800x600, all at 60 Hz
+	e[38..54].copy_from_slice(&[0xD1, 0xC0, 0xA9, 0xC0, 0x95, 0x00, 0x81, 0x80, 0x81, 0x00, 0x81, 0xC0, 0x61, 0x40, 0x45, 0x40]);
+
+	// descriptor 1: preferred detailed timing
+	let (h_blank, v_blank) = (160u32, 30u32);
+	let (h_sync_off, h_sync_w, v_sync_off, v_sync_w) = (48u32, 32u32, 3u32, 6u32);
+	let clock = js_round(((w + h_blank) * (h + v_blank) * 60) as f64 / 10000.0).clamp(1.0, 65535.0) as u32;
+	let h_mm = js_round(wf * 25.4 / 96.0).clamp(1.0, 4095.0) as u32;
+	let v_mm = js_round(hf * 25.4 / 96.0).clamp(1.0, 4095.0) as u32;
+	e[54] = clock as u8;
+	e[55] = (clock >> 8) as u8;
+	e[56] = w as u8;
+	e[57] = h_blank as u8;
+	e[58] = ((((w >> 8) & 0x0F) << 4) | ((h_blank >> 8) & 0x0F)) as u8;
+	e[59] = h as u8;
+	e[60] = v_blank as u8;
+	e[61] = ((((h >> 8) & 0x0F) << 4) | ((v_blank >> 8) & 0x0F)) as u8;
+	e[62] = h_sync_off as u8;
+	e[63] = h_sync_w as u8;
+	e[64] = (((v_sync_off & 0x0F) << 4) | (v_sync_w & 0x0F)) as u8;
+	e[65] = ((((h_sync_off >> 8) & 3) << 6) | (((h_sync_w >> 8) & 3) << 4) | (((v_sync_off >> 4) & 3) << 2) | ((v_sync_w >> 4) & 3)) as u8;
+	e[66] = h_mm as u8;
+	e[67] = v_mm as u8;
+	e[68] = ((((h_mm >> 8) & 0x0F) << 4) | ((v_mm >> 8) & 0x0F)) as u8;
+	e[71] = 0x1E;
+
+	// descriptor 2: range limits 50-75 Hz, 30-120 kHz, 300 MHz
+	e[72..90].copy_from_slice(&[0x00, 0x00, 0x00, 0xFD, 0x00, 50, 75, 30, 120, 30, 0x00, 0x0A, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20]);
+
+	// descriptor 3: monitor name, 13 bytes padded with LF then spaces
+	e[93] = 0xFC;
+	let name = b"vibeBox Display";
+	for i in 0..13 {
+		e[95 + i] = if i < name.len() {
+			name[i] & 0x7F
+		} else if i == name.len() {
+			0x0A
+		} else {
+			0x20
+		};
+	}
+
+	// descriptor 4: dummy
+	e[111] = 0x10;
+
+	let sum = e[..127].iter().fold(0u8, |a, &b| a.wrapping_add(b));
+	e[127] = 0u8.wrapping_sub(sum);
+	e
+}
+
+/// One entry of the 16-byte real-mode VBE mode table at C000:0200.
+#[derive(Clone, Copy, Debug)]
+pub struct VbeModeDesc {
+	pub mode: u16,
+	pub width: u32,
+	pub height: u32,
+	pub bpp: u32,
+}
+
+/// Writes one mode table entry at `phys` (ROM bytes are plain RAM here, as writeRom8 does).
+pub fn write_vbe_mode_desc(ram: &mut [u8], phys: usize, m: VbeModeDesc) {
+	let bpp = m.bpp;
+	let pitch = m.width * bpp.div_ceil(8);
+	let mem_model: u8 = if bpp == 8 { 4 } else { 6 };
+	let masks: [u8; 6] = match bpp {
+		15 => [5, 10, 5, 5, 5, 0],
+		16 => [5, 11, 6, 5, 5, 0],
+		24 | 32 => [8, 16, 8, 8, 8, 0],
+		_ => [0; 6],
+	};
+	let w16 = |ram: &mut [u8], at: usize, v: u32| {
+		ram[at] = v as u8;
+		ram[at + 1] = (v >> 8) as u8;
+	};
+	w16(ram, phys, m.mode as u32);
+	w16(ram, phys + 2, m.width);
+	w16(ram, phys + 4, m.height);
+	ram[phys + 6] = bpp as u8;
+	ram[phys + 7] = mem_model;
+	w16(ram, phys + 8, pitch);
+	ram[phys + 10..phys + 16].copy_from_slice(&masks);
+}
+
+pub struct Svga {
+	pub vram: Vec<u8>,
+	pub lfb_base: u32,
+	/// Base of the 4 KiB BAR2 block (EDID and DISPI registers).
+	pub mmio_base: u32,
+	pub xres: u32,
+	pub yres: u32,
+	pub bpp: u32,
+	pub enable: u16,
+	pub bank: u32,
+	pub virt_width: u32,
+	pub virt_height: u32,
+	pub x_offset: u32,
+	pub y_offset: u32,
+	pub dirty: bool,
+	/// Scanline band [dirty_y0, dirty_y1) touched since the last render.
+	pub dirty_y0: u32,
+	pub dirty_y1: u32,
+	/// Set by a write to DISPI register 0x0B (the C000 VBE ROM's AH=00h path). The machine
+	/// takes it with take_legacy_mode and runs Vga::set_mode, as vibeDos.ts onLegacyVgaMode does.
+	pub pending_legacy_mode: Option<u8>,
+
+	index_reg: u16,
+	dispi_id: u16,
+	current_vbe_mode: u16,
+	palette: [u8; 768],
+	palette32: [u32; 256],
+	preferred_width: u32,
+	preferred_height: u32,
+	edid: [u8; 128],
+}
+
+impl Svga {
+	pub fn new(vram_bytes: usize) -> Svga {
+		let palette = default_palette();
+		let mut s = Svga {
+			vram: vec![0; vram_bytes],
+			lfb_base: LFB_BASE_DEFAULT,
+			mmio_base: MMIO_BASE_DEFAULT,
+			xres: 640,
+			yres: 480,
+			bpp: 32,
+			enable: 0,
+			bank: 0,
+			virt_width: 640,
+			virt_height: 480,
+			x_offset: 0,
+			y_offset: 0,
+			dirty: true,
+			dirty_y0: 0,
+			dirty_y1: 480,
+			pending_legacy_mode: None,
+			index_reg: 0,
+			dispi_id: DISPI_ID5,
+			current_vbe_mode: 0x0003,
+			palette,
+			palette32: [0; 256],
+			preferred_width: VBE_DEFAULT_PREFERRED_WIDTH,
+			preferred_height: VBE_DEFAULT_PREFERRED_HEIGHT,
+			edid: build_synthetic_edid(VBE_DEFAULT_PREFERRED_WIDTH, VBE_DEFAULT_PREFERRED_HEIGHT),
+		};
+		s.rebuild_palette32();
+		s.recompute_virt_height();
+		s
+	}
+
+	fn rebuild_palette32(&mut self) {
+		for i in 0..256 {
+			self.palette32[i] = rgba(self.palette[i * 3], self.palette[i * 3 + 1], self.palette[i * 3 + 2]);
+		}
+	}
+
+	pub fn is_enabled(&self) -> bool {
+		self.enable & DISPI_ENABLED != 0
+	}
+
+	pub fn is_lfb_enabled(&self) -> bool {
+		self.enable & (DISPI_ENABLED | DISPI_LFB_ENABLED) == DISPI_ENABLED | DISPI_LFB_ENABLED
+	}
+
+	/// True if the 0xA0000 window is banked SVGA memory instead of VGA (memory.ts routes
+	/// 0xA0000..0xAFFFF here whenever DISPI is enabled).
+	pub fn banked_enabled(&self) -> bool {
+		self.is_enabled()
+	}
+
+	pub fn bank_offset(&self) -> usize {
+		self.bank as usize * 65536
+	}
+
+	pub fn read_banked(&mut self, off: u32) -> u8 {
+		let a = self.bank_offset() + (off & 0xFFFF) as usize;
+		self.vram.get(a).copied().unwrap_or(0xFF)
+	}
+
+	pub fn write_banked(&mut self, off: u32, v: u8) {
+		let a = self.bank_offset() + (off & 0xFFFF) as usize;
+		if a < self.vram.len() && self.vram[a] != v {
+			self.vram[a] = v;
+			self.mark_dirty_range(a, 1);
+		}
+	}
+
+	pub fn take_legacy_mode(&mut self) -> Option<u8> {
+		self.pending_legacy_mode.take()
+	}
+
+	pub fn bytes_per_pixel(&self) -> u32 {
+		match self.bpp {
+			15 | 16 => 2,
+			24 => 3,
+			32 => 4,
+			_ => 1,
+		}
+	}
+
+	fn recompute_virt_height(&mut self) {
+		let pitch = (self.virt_width * self.bytes_per_pixel()).max(1) as usize;
+		self.virt_height = self.yres.max((self.vram.len() / pitch) as u32);
+	}
+
+	fn mark_full_dirty(&mut self) {
+		self.dirty = true;
+		self.dirty_y0 = 0;
+		self.dirty_y1 = self.yres;
+	}
+
+	fn mark_dirty_range(&mut self, off: usize, len: usize) {
+		self.dirty = true;
+		let bpp = self.bytes_per_pixel() as i64;
+		let stride = self.xres.max(self.virt_width) as i64 * bpp;
+		if stride <= 0 {
+			self.dirty_y0 = 0;
+			self.dirty_y1 = self.yres;
+			return;
+		}
+		let x_off = self.x_offset as i64 * bpp;
+		let yres = self.yres as i64;
+		let y_start = (off as i64 - x_off).div_euclid(stride) - self.y_offset as i64;
+		let y_end = (off as i64 + len as i64 - 1 - x_off).div_euclid(stride) - self.y_offset as i64 + 1;
+		if y_end <= 0 || y_start >= yres {
+			return;
+		}
+		let cy0 = y_start.max(0) as u32;
+		let cy1 = y_end.min(yres) as u32;
+		self.dirty_y0 = self.dirty_y0.min(cy0);
+		self.dirty_y1 = self.dirty_y1.max(cy1);
+	}
+
+	pub fn edid(&self) -> &[u8; 128] {
+		&self.edid
+	}
+
+	pub fn preferred_display_size(&self) -> (u32, u32) {
+		(
+			if self.preferred_width == 0 { VBE_DEFAULT_PREFERRED_WIDTH } else { self.preferred_width },
+			if self.preferred_height == 0 { VBE_DEFAULT_PREFERRED_HEIGHT } else { self.preferred_height },
+		)
+	}
+
+	/// Sets the host display size the EDID and the dynamic VBE modes report. Call
+	/// sync_dynamic_vbe_rom_modes afterwards to update the mode table in the C000 ROM.
+	pub fn set_preferred_display_size(&mut self, width: u32, height: u32) -> (u32, u32) {
+		let w = ((js_round(width as f64 / 2.0) * 2.0) as u32).clamp(320, DISPI_MAX_XRES);
+		let h = ((js_round(height as f64 / 2.0) * 2.0) as u32).clamp(200, DISPI_MAX_YRES);
+		self.preferred_width = w;
+		self.preferred_height = h;
+		self.edid = build_synthetic_edid(w, h);
+		(w, h)
+	}
+
+	/// Rewrites the 0x160/0x161 entries of the VBE mode table at C000:0200 to the preferred size.
+	pub fn sync_dynamic_vbe_rom_modes(&self, ram: &mut [u8]) {
+		let (width, height) = self.preferred_display_size();
+		let base = 0xC0000 + 0x0200;
+		for i in 0..64 {
+			let phys = base + i * 16;
+			let mode = u16::from_le_bytes([ram[phys], ram[phys + 1]]);
+			if mode == 0 {
+				break;
+			}
+			if mode == VBE_DYNAMIC_MODE_16BPP || mode == VBE_DYNAMIC_MODE_32BPP {
+				let bpp = if mode == VBE_DYNAMIC_MODE_16BPP { 16 } else { 32 };
+				write_vbe_mode_desc(ram, phys, VbeModeDesc { mode, width, height, bpp });
+			}
+		}
+	}
+
+	/// BAR0 moved by the guest's PCI configuration; bases under 1 MiB are ignored.
+	pub fn relocate_lfb(&mut self, base: u32) {
+		if base >= 0x100000 {
+			self.lfb_base = base;
+		}
+	}
+
+	/// BAR2 moved; never maps over low RAM (an older snapshot can restore BAR2 as 0).
+	pub fn relocate_mmio(&mut self, base: u32) {
+		let b = base & !0xFFF;
+		if b >= 0x100000 {
+			self.mmio_base = b;
+		}
+	}
+
+	fn read_dispi(&self, index: u16) -> u16 {
+		let caps = self.enable & DISPI_GETCAPS != 0;
+		match index {
+			DISPI_INDEX_ID => self.dispi_id,
+			DISPI_INDEX_XRES => (if caps { DISPI_MAX_XRES } else { self.xres }) as u16,
+			DISPI_INDEX_YRES => (if caps { DISPI_MAX_YRES } else { self.yres }) as u16,
+			DISPI_INDEX_BPP => (if caps { DISPI_MAX_BPP } else { self.bpp }) as u16,
+			DISPI_INDEX_ENABLE => self.enable,
+			DISPI_INDEX_BANK => self.bank as u16,
+			DISPI_INDEX_VIRT_WIDTH => self.virt_width as u16,
+			DISPI_INDEX_VIRT_HEIGHT => self.virt_height as u16,
+			DISPI_INDEX_X_OFFSET => self.x_offset as u16,
+			DISPI_INDEX_Y_OFFSET => self.y_offset as u16,
+			DISPI_INDEX_VIDEO_MEMORY_64K => (self.vram.len() / 65536) as u16,
+			DISPI_INDEX_CURRENT_VBE_MODE => self.current_vbe_mode,
+			DISPI_INDEX_LFB_LO => self.lfb_base as u16,
+			DISPI_INDEX_LFB_HI => (self.lfb_base >> 16) as u16,
+			_ => 0,
+		}
+	}
+
+	fn write_dispi(&mut self, index: u16, v: u16) {
+		let v32 = v as u32;
+		match index {
+			DISPI_INDEX_ID => {
+				if (DISPI_ID0..=DISPI_ID5).contains(&v) {
+					self.dispi_id = v;
+				}
+			}
+			DISPI_INDEX_XRES => {
+				if !self.is_enabled() && v32 > 0 && v32 <= DISPI_MAX_XRES {
+					self.xres = v32;
+					self.virt_width = v32;
+					self.recompute_virt_height();
+				}
+			}
+			DISPI_INDEX_YRES => {
+				if !self.is_enabled() && v32 > 0 && v32 <= DISPI_MAX_YRES {
+					self.yres = v32;
+					self.recompute_virt_height();
+				}
+			}
+			DISPI_INDEX_BPP => {
+				if !self.is_enabled() && matches!(v, 4 | 8 | 15 | 16 | 24 | 32) {
+					self.bpp = v32;
+					self.recompute_virt_height();
+				}
+			}
+			DISPI_INDEX_ENABLE => {
+				let was_enabled = self.is_enabled();
+				self.enable = v;
+				if !was_enabled && v & DISPI_ENABLED != 0 {
+					self.virt_width = self.virt_width.max(self.xres);
+					self.x_offset = 0;
+					self.y_offset = 0;
+					self.bank = 0;
+					self.recompute_virt_height();
+					if v & DISPI_NOCLEARMEM == 0 {
+						let visible = ((self.virt_width * self.yres * self.bytes_per_pixel()) as usize).min(self.vram.len());
+						self.vram[..visible].fill(0);
+					}
+					self.mark_full_dirty();
+				}
+			}
+			DISPI_INDEX_BANK => {
+				let banks = (self.vram.len() / 65536).max(1) as u32;
+				self.bank = v32 % banks;
+			}
+			DISPI_INDEX_VIRT_WIDTH => {
+				let max_w = ((self.vram.len() / self.bytes_per_pixel().max(1) as usize) as u32).min(0xFFFF);
+				self.virt_width = self.xres.max(max_w.min(v32));
+				self.recompute_virt_height();
+				self.mark_full_dirty();
+			}
+			DISPI_INDEX_VIRT_HEIGHT => {
+				self.recompute_virt_height();
+				if v32 >= self.yres && v32 <= self.virt_height {
+					self.virt_height = v32;
+				}
+			}
+			DISPI_INDEX_X_OFFSET => {
+				self.x_offset = v32;
+				self.mark_full_dirty();
+			}
+			DISPI_INDEX_Y_OFFSET => {
+				self.y_offset = v32;
+				self.mark_full_dirty();
+			}
+			DISPI_INDEX_LEGACY_MODE => self.pending_legacy_mode = Some(v as u8),
+			DISPI_INDEX_CURRENT_VBE_MODE => self.current_vbe_mode = v,
+			_ => {}
+		}
+	}
+
+	/// Port read of `size` bytes (1, 2 or 4). A 4-byte read takes its high half from port + 2,
+	/// which no device decodes for 0x1CE/0x1CF, as memory.ts in32 composes it.
+	pub fn io_read(&mut self, port: u16, size: u8) -> u32 {
+		let r16 = |s: &Svga, p: u16| -> u32 {
+			match p {
+				DISPI_INDEX_PORT => s.index_reg as u32,
+				DISPI_DATA_PORT => s.read_dispi(s.index_reg) as u32,
+				_ => 0xFFFF,
+			}
+		};
+		match size {
+			1 => match port {
+				DISPI_INDEX_PORT => (self.index_reg & 0xFF) as u32,
+				DISPI_DATA_PORT => (self.read_dispi(self.index_reg) & 0xFF) as u32,
+				_ => 0xFF,
+			},
+			2 => r16(self, port),
+			_ => r16(self, port) | (r16(self, port.wrapping_add(2)) << 16),
+		}
+	}
+
+	pub fn io_write(&mut self, port: u16, size: u8, v: u32) {
+		let mask = if size == 1 { 0xFF } else { 0xFFFF };
+		let w = (v & mask) as u16;
+		match port {
+			DISPI_INDEX_PORT => self.index_reg = w,
+			DISPI_DATA_PORT => self.write_dispi(self.index_reg, w),
+			_ => {}
+		}
+		if size == 4 && Self::owns_port(port.wrapping_add(2)) {
+			self.io_write(port.wrapping_add(2), 2, v >> 16);
+		}
+	}
+
+	/// True if the port belongs to this adapter.
+	pub fn owns_port(port: u16) -> bool {
+		matches!(port, DISPI_INDEX_PORT | DISPI_DATA_PORT)
+	}
+
+	fn mmio_read8(&self, off: u32) -> u8 {
+		let off = off & 0xFFF;
+		if off < 0x400 {
+			return self.edid.get(off as usize).copied().unwrap_or(0);
+		}
+		if (0x500..0x520).contains(&off) {
+			let val = self.read_dispi(((off - 0x500) >> 1) as u16);
+			return if off & 1 == 0 { val as u8 } else { (val >> 8) as u8 };
+		}
+		if (0x600..0x604).contains(&off) {
+			return 0x1E;
+		}
+		0
+	}
+
+	fn mmio_write8(&mut self, off: u32, v: u8) {
+		let off = off & 0xFFF;
+		if (0x500..0x520).contains(&off) {
+			let idx = ((off - 0x500) >> 1) as u16;
+			let cur = self.read_dispi(idx);
+			let next = if off & 1 == 0 { (cur & 0xFF00) | v as u16 } else { (cur & 0x00FF) | ((v as u16) << 8) };
+			self.write_dispi(idx, next);
+		}
+	}
+
+	fn mmio_read16(&self, off: u32) -> u32 {
+		let off = off & 0xFFF;
+		if (0x500..0x520).contains(&off) && off & 1 == 0 {
+			return self.read_dispi(((off - 0x500) >> 1) as u16) as u32;
+		}
+		self.mmio_read8(off) as u32 | ((self.mmio_read8((off + 1) & 0xFFF) as u32) << 8)
+	}
+
+	fn mmio_write16(&mut self, off: u32, v: u32) {
+		let off = off & 0xFFF;
+		if (0x500..0x520).contains(&off) && off & 1 == 0 {
+			self.write_dispi(((off - 0x500) >> 1) as u16, v as u16);
+			return;
+		}
+		self.mmio_write8(off, v as u8);
+		self.mmio_write8((off + 1) & 0xFFF, (v >> 8) as u8);
+	}
+
+	/// Read of `size` bytes at `off` inside the BAR2 block.
+	pub fn mmio_read(&mut self, off: u32, size: u8) -> u32 {
+		let off = off & 0xFFF;
+		match size {
+			1 => self.mmio_read8(off) as u32,
+			2 => self.mmio_read16(off),
+			_ => {
+				if off == 0x600 {
+					return 0x1E1E_1E1E;
+				}
+				self.mmio_read16(off) | (self.mmio_read16((off + 2) & 0xFFF) << 16)
+			}
+		}
+	}
+
+	pub fn mmio_write(&mut self, off: u32, size: u8, v: u32) {
+		let off = off & 0xFFF;
+		match size {
+			1 => self.mmio_write8(off, v as u8),
+			2 => self.mmio_write16(off, v),
+			_ => {
+				self.mmio_write16(off, v & 0xFFFF);
+				self.mmio_write16((off + 2) & 0xFFF, v >> 16);
+			}
+		}
+	}
+
+	/// LFB read at `off`. An access that runs past VRAM reads all 0xFF, as svga.ts does.
+	pub fn lfb_read(&mut self, off: u32, buf: &mut [u8]) {
+		let o = off as usize;
+		match self.vram.get(o..o + buf.len()) {
+			Some(src) => buf.copy_from_slice(src),
+			None => buf.fill(0xFF),
+		}
+	}
+
+	/// LFB write at `off`. An access that runs past VRAM is dropped, as svga.ts does.
+	pub fn lfb_write(&mut self, off: u32, data: &[u8]) {
+		let o = off as usize;
+		let Some(dst) = self.vram.get_mut(o..o + data.len()) else {
+			return;
+		};
+		if dst != data {
+			dst.copy_from_slice(data);
+			self.mark_dirty_range(o, data.len());
+		}
+	}
+
+	pub fn set_palette_entry(&mut self, i: u8, r: u8, g: u8, b: u8) {
+		let i = i as usize;
+		self.palette[i * 3] = r;
+		self.palette[i * 3 + 1] = g;
+		self.palette[i * 3 + 2] = b;
+		self.palette32[i] = rgba(r, g, b);
+		self.mark_full_dirty();
+	}
+
+	/// Replaces the palette with 8-bit RGB triplets.
+	pub fn set_palette(&mut self, rgb: &[u8]) {
+		let n = rgb.len().min(768);
+		self.palette[..n].copy_from_slice(&rgb[..n]);
+		self.rebuild_palette32();
+		self.mark_full_dirty();
+	}
+
+	/// Copies the 6-bit VGA DAC into the 8 bpp palette, as vibeDos.ts does before rendering
+	/// an 8 bpp DISPI mode whenever Vga::dac_dirty is set.
+	pub fn load_vga_dac(&mut self, dac: &[u8]) {
+		let x = |v: u8| {
+			let c = v & 0x3F;
+			(c << 2) | (c >> 4)
+		};
+		for i in 0..256.min(dac.len() / 3) {
+			self.set_palette_entry(i as u8, x(dac[i * 3]), x(dac[i * 3 + 1]), x(dac[i * 3 + 2]));
+		}
+	}
+
+	pub fn palette(&self) -> &[u8; 768] {
+		&self.palette
+	}
+
+	/// Renders the enabled mode into `out` (bytes R, G, B, A per pixel) and returns (w, h).
+	pub fn render(&mut self, out: &mut Vec<u32>) -> (u32, u32) {
+		self.render_rows(out, 0, self.yres)
+	}
+
+	/// Renders only scanlines [y0, y1) of the frame into `out`, which keeps its other rows.
+	/// Pass dirty_y0/dirty_y1 to redraw what the guest changed since the last render.
+	pub fn render_rows(&mut self, out: &mut Vec<u32>, y0: u32, y1: u32) -> (u32, u32) {
+		let (w, h) = (self.xres, self.yres);
+		let n = (w * h) as usize;
+		if out.len() != n {
+			out.clear();
+			out.resize(n, OPAQUE_BLACK);
+		}
+		let y0 = y0.min(h) as usize;
+		let y1 = y1.clamp(y0 as u32, h) as usize;
+		let width = w as usize;
+		let bpp = self.bytes_per_pixel() as usize;
+		let stride = w.max(self.virt_width) as usize * bpp;
+		let x_off = self.x_offset as usize * bpp;
+		let vram = &self.vram[..];
+		let size = vram.len();
+		let pal32 = &self.palette32;
+
+		for y in y0..y1 {
+			let row_src = (y + self.y_offset as usize) * stride + x_off;
+			let line = &mut out[y * width..(y + 1) * width];
+			// rows fully inside VRAM take the unchecked loop; a row that runs off the end
+			// gets black past the last whole pixel
+			let whole = row_src + width * bpp <= size;
+			let px_ok = |src: usize| whole || src + bpp <= size;
+			match self.bpp {
+				32 => {
+					for (x, p) in line.iter_mut().enumerate() {
+						let s = row_src + x * 4;
+						*p = if px_ok(s) { rgba(vram[s + 2], vram[s + 1], vram[s]) } else { OPAQUE_BLACK };
+					}
+				}
+				24 => {
+					for (x, p) in line.iter_mut().enumerate() {
+						let s = row_src + x * 3;
+						*p = if px_ok(s) { rgba(vram[s + 2], vram[s + 1], vram[s]) } else { OPAQUE_BLACK };
+					}
+				}
+				16 => {
+					for (x, p) in line.iter_mut().enumerate() {
+						let s = row_src + x * 2;
+						*p = if px_ok(s) {
+							let px = vram[s] as u32 | ((vram[s + 1] as u32) << 8);
+							let (r5, g6, b5) = ((px >> 11) & 0x1F, (px >> 5) & 0x3F, px & 0x1F);
+							rgba(((r5 << 3) | (r5 >> 2)) as u8, ((g6 << 2) | (g6 >> 4)) as u8, ((b5 << 3) | (b5 >> 2)) as u8)
+						} else {
+							OPAQUE_BLACK
+						};
+					}
+				}
+				15 => {
+					for (x, p) in line.iter_mut().enumerate() {
+						let s = row_src + x * 2;
+						*p = if px_ok(s) {
+							let px = vram[s] as u32 | ((vram[s + 1] as u32) << 8);
+							let (r5, g5, b5) = ((px >> 10) & 0x1F, (px >> 5) & 0x1F, px & 0x1F);
+							rgba(((r5 << 3) | (r5 >> 2)) as u8, ((g5 << 3) | (g5 >> 2)) as u8, ((b5 << 3) | (b5 >> 2)) as u8)
+						} else {
+							OPAQUE_BLACK
+						};
+					}
+				}
+				_ => {
+					// 8 bpp (and 4 bpp, which svga.ts also draws one byte per pixel) through the palette
+					for (x, p) in line.iter_mut().enumerate() {
+						let s = row_src + x;
+						*p = if s < size { pal32[vram[s] as usize] } else { OPAQUE_BLACK };
+					}
+				}
+			}
+		}
+		self.dirty = false;
+		self.dirty_y0 = h;
+		self.dirty_y1 = 0;
+		(w, h)
+	}
+
+	/// Restores `meta.svga` (palette base64 in the JSON).
+	pub fn import_state(&mut self, v: &Value) {
+		self.relocate_lfb(num(v, "lfbBase") as u32);
+		self.index_reg = num(v, "indexReg") as u16;
+		self.dispi_id = num(v, "dispiId") as u16;
+		self.xres = num(v, "xres") as u32;
+		self.yres = num(v, "yres") as u32;
+		self.bpp = num(v, "bpp") as u32;
+		self.enable = num(v, "enableFlags") as u16;
+		self.bank = num(v, "bank") as u32 & 0xFFFF;
+		self.virt_width = num(v, "virtWidth") as u32;
+		self.virt_height = num(v, "virtHeight") as u32;
+		self.x_offset = num(v, "xOffset") as u32;
+		self.y_offset = num(v, "yOffset") as u32;
+		let pal = b64(&v["palette"]);
+		let n = pal.len().min(768);
+		self.palette[..n].copy_from_slice(&pal[..n]);
+		self.rebuild_palette32();
+		self.mark_full_dirty();
+	}
+
+	/// The `meta.svga` object of a VDS1 snapshot, as BochsSvga.exportState writes it.
+	pub fn export_state(&self) -> Value {
+		json!({
+			"lfbBase": self.lfb_base,
+			"indexReg": self.index_reg,
+			"dispiId": self.dispi_id,
+			"xres": self.xres,
+			"yres": self.yres,
+			"bpp": self.bpp,
+			"enableFlags": self.enable,
+			"bank": self.bank,
+			"virtWidth": self.virt_width,
+			"virtHeight": self.virt_height,
+			"xOffset": self.x_offset,
+			"yOffset": self.y_offset,
+			"palette": base64::engine::general_purpose::STANDARD.encode(self.palette),
+		})
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn edid_checksum_and_preferred_timing() {
+		let e = build_synthetic_edid(1920, 1080);
+		assert_eq!(e.iter().fold(0u8, |a, &b| a.wrapping_add(b)), 0);
+		assert_eq!(&e[0..8], &[0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0]);
+		assert_eq!(e[56] as u32 | ((e[58] as u32 >> 4) << 8), 1920);
+		assert_eq!(e[59] as u32 | ((e[61] as u32 >> 4) << 8), 1080);
+	}
+
+	#[test]
+	fn dispi_mode_set_renders_lfb() {
+		let mut s = Svga::new(16 << 20);
+		for (i, v) in [(4u32, 0u32), (1, 800), (2, 600), (3, 32), (4, 0x41)] {
+			s.io_write(DISPI_INDEX_PORT, 2, i);
+			s.io_write(DISPI_DATA_PORT, 2, v);
+		}
+		assert!(s.is_lfb_enabled() && s.banked_enabled());
+		s.lfb_write(4 * 801, &[0x10, 0x20, 0x30, 0x00]);
+		let mut out = Vec::new();
+		assert_eq!(s.render(&mut out), (800, 600));
+		assert_eq!(out[801], 0xFF10_2030);
+		s.io_write(DISPI_INDEX_PORT, 2, DISPI_INDEX_LEGACY_MODE as u32);
+		s.io_write(DISPI_DATA_PORT, 2, 0x13);
+		assert_eq!(s.take_legacy_mode(), Some(0x13));
+	}
+}
