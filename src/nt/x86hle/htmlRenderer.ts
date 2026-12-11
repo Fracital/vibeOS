@@ -2799,7 +2799,8 @@ const RENDERER_CSS = `
 .w32-sb-btn:hover {
 	background: linear-gradient(180deg, #edf4ff 0%, #d5e6fe 50%, #b8d3fb 100%);
 }
-.w32-sb-btn:active {
+.w32-sb-btn:active,
+.w32-sb-btn.w32-sb-pressed {
 	background: linear-gradient(180deg, #88b0f0 0%, #a2c3f6 100%);
 }
 .w32-sb-btn::after {
@@ -2834,6 +2835,24 @@ const RENDERER_CSS = `
 	min-width: 0;
 	min-height: 0;
 }
+/* the part of the track between the thumb and a held page click: classic draws it in
+   COLOR_3DDKSHADOW, themed scrollbars in the pressed track color */
+.w32-sb-track-press {
+	position: absolute;
+	display: none;
+	pointer-events: none;
+	background: rgba(77, 97, 133, 0.35);
+}
+.w32-sb-track-press.w32-sb-pressed {
+	display: block;
+}
+.w32-desktop[data-win-theme="classic"] .w32-sb-track-press {
+	background: #000000;
+}
+.w32-desktop[data-win-theme="fluent10"] .w32-sb-track-press,
+.w32-desktop[data-win-theme="mica11"] .w32-sb-track-press {
+	background: rgba(0, 0, 0, 0.18);
+}
 .w32-sb-thumb {
 	position: absolute;
 	box-sizing: border-box;
@@ -2863,7 +2882,8 @@ const RENDERER_CSS = `
 		url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='9' height='9'%3E%3Cpath d='M1 2h7M1 5h7M1 8h7' stroke='%235b7db8' stroke-width='1'/%3E%3Cpath d='M1 1h7M1 4h7M1 7h7' stroke='%23ffffff' stroke-width='1'/%3E%3C/svg%3E"),
 		linear-gradient(90deg, #e7f0ff 0%, #d5e6fe 45%, #b5d2fc 100%);
 }
-.w32-sb-thumb:active {
+.w32-sb-thumb:active,
+.w32-sb-thumb.w32-sb-pressed {
 	background-image:
 		url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='9' height='9'%3E%3Cpath d='M1 2h7M1 5h7M1 8h7' stroke='%234d6185' stroke-width='1'/%3E%3Cpath d='M1 1h7M1 4h7M1 7h7' stroke='%23d5e6fe' stroke-width='1'/%3E%3C/svg%3E"),
 		linear-gradient(90deg, #88b0f0 0%, #a0c2f7 100%);
@@ -2889,7 +2909,8 @@ const RENDERER_CSS = `
 	background: #d4d0c8;
 	box-shadow: inset -1px -1px 0 #808080, inset 1px 1px 0 #dfdfdf;
 }
-.w32-desktop[data-win-theme="classic"] .w32-sb-btn:active {
+.w32-desktop[data-win-theme="classic"] .w32-sb-btn:active,
+.w32-desktop[data-win-theme="classic"] .w32-sb-btn.w32-sb-pressed {
 	border: 1px solid #808080;
 	box-shadow: none;
 }
@@ -2945,7 +2966,8 @@ const RENDERER_CSS = `
 	background: #f0f0f0;
 }
 .w32-desktop[data-win-theme="fluent10"] .w32-sb-btn:hover { background: #dadada; }
-.w32-desktop[data-win-theme="fluent10"] .w32-sb-btn:active { background: #606060; }
+.w32-desktop[data-win-theme="fluent10"] .w32-sb-btn:active,
+.w32-desktop[data-win-theme="fluent10"] .w32-sb-btn.w32-sb-pressed { background: #606060; }
 .w32-desktop[data-win-theme="fluent10"] .w32-sb-thumb {
 	border: none;
 	border-radius: 0;
@@ -2953,7 +2975,8 @@ const RENDERER_CSS = `
 	background: #cdcdcd;
 }
 .w32-desktop[data-win-theme="fluent10"] .w32-sb-thumb:hover { background: #a6a6a6; }
-.w32-desktop[data-win-theme="fluent10"] .w32-sb-thumb:active { background: #606060; }
+.w32-desktop[data-win-theme="fluent10"] .w32-sb-thumb:active,
+.w32-desktop[data-win-theme="fluent10"] .w32-sb-thumb.w32-sb-pressed { background: #606060; }
 
 /* Windows 11 Mica scrollbar controls */
 .w32-desktop[data-win-theme="mica11"] .w32-scrollbar {
@@ -8328,80 +8351,7 @@ export class Win32HtmlRenderer {
 			sb.appendChild(track);
 			sb.appendChild(incBtn);
 
-			const readState = () => ({
-				isVert: sb.dataset.sbVert === '1',
-				min: Number(sb.dataset.sbMin ?? '0'),
-				max: Number(sb.dataset.sbMax ?? '100'),
-				page: Number(sb.dataset.sbPage ?? '10'),
-				pos: Number(sb.dataset.sbPos ?? '0'),
-			});
-			decBtn.addEventListener('pointerdown', (ev) => {
-				ev.preventDefault();
-				ev.stopPropagation();
-				const st = readState();
-				this.attachedKernel?.win32.handleScrollBarAction(snap.hwnd, st.isVert, 0 /* SB_LINEUP */, Math.max(st.min, st.pos - 1), true);
-			});
-			incBtn.addEventListener('pointerdown', (ev) => {
-				ev.preventDefault();
-				ev.stopPropagation();
-				const st = readState();
-				this.attachedKernel?.win32.handleScrollBarAction(snap.hwnd, st.isVert, 1 /* SB_LINEDOWN */, Math.min(st.max, st.pos + 1), true);
-			});
-			track.addEventListener('pointerdown', (ev) => {
-				if (ev.target === thumb) return;
-				ev.preventDefault();
-				ev.stopPropagation();
-				const st = readState();
-				const tr = track.getBoundingClientRect();
-				const th = thumb.getBoundingClientRect();
-				const before = st.isVert ? ev.clientY < th.top : ev.clientX < th.left;
-				const step = Math.max(1, st.page || 10);
-				const nextPos = before ? Math.max(st.min, st.pos - step) : Math.min(st.max, st.pos + step);
-				this.attachedKernel?.win32.handleScrollBarAction(snap.hwnd, st.isVert, before ? 2 /* SB_PAGEUP */ : 3 /* SB_PAGEDOWN */, nextPos, true);
-				void tr;
-			});
-			thumb.addEventListener('pointerdown', (ev: PointerEvent) => {
-				if (ev.button !== 0) return;
-				ev.preventDefault();
-				ev.stopPropagation();
-				try {
-					thumb.setPointerCapture(ev.pointerId);
-				} catch {
-					// Ignore
-				}
-				const st = readState();
-				const tr = track.getBoundingClientRect();
-				const th = thumb.getBoundingClientRect();
-				const startCoord = st.isVert ? ev.clientY : ev.clientX;
-				const startPos = st.pos;
-				const trackLen = Math.max(1, (st.isVert ? tr.height - th.height : tr.width - th.width));
-				const maxThumbPos = st.page > 0 ? Math.max(st.min, st.max - st.page + 1) : st.max;
-				const span = Math.max(1, maxThumbPos - st.min);
-				let lastPos = startPos;
-				const computePos = (curCoord: number) => {
-					const delta = curCoord - startCoord;
-					return Math.max(st.min, Math.min(maxThumbPos, Math.round(startPos + (delta / trackLen) * span)));
-				};
-				const onMove = (mEv: PointerEvent) => {
-					lastPos = computePos(st.isVert ? mEv.clientY : mEv.clientX);
-					this.attachedKernel?.win32.handleScrollBarAction(snap.hwnd, st.isVert, 5 /* SB_THUMBTRACK */, lastPos, true);
-				};
-				const onUp = (uEv: PointerEvent) => {
-					try {
-						if (thumb.hasPointerCapture(uEv.pointerId)) thumb.releasePointerCapture(uEv.pointerId);
-					} catch {
-						// Ignore
-					}
-					thumb.removeEventListener('pointermove', onMove);
-					thumb.removeEventListener('pointerup', onUp);
-					thumb.removeEventListener('pointercancel', onUp);
-					this.attachedKernel?.win32.handleScrollBarAction(snap.hwnd, st.isVert, 4 /* SB_THUMBPOSITION */, lastPos, true);
-					this.attachedKernel?.win32.handleScrollBarAction(snap.hwnd, st.isVert, 8 /* SB_ENDSCROLL */, lastPos, true);
-				};
-				thumb.addEventListener('pointermove', onMove);
-				thumb.addEventListener('pointerup', onUp);
-				thumb.addEventListener('pointercancel', onUp);
-			});
+			this.bindScrollBarBehavior(sb, decBtn, track, thumb, incBtn, snap.hwnd, (snap.style & 0x0001_0000 /* WS_TABSTOP */) !== 0);
 			return sb;
 		}
 
@@ -8539,6 +8489,232 @@ export class Win32HtmlRenderer {
 			div.style.pointerEvents = 'none';
 		}
 		return div;
+	}
+
+	// Scrollbar input as user32's scrollbar control does it: an arrow sends SB_LINEUP or
+	// SB_LINEDOWN at once, repeats after 200 ms every 50 ms while the pointer stays on the
+	// arrow, and ends with SB_ENDSCROLL; a track click pages the same way until the thumb
+	// reaches the pointer; dragging the thumb moves it locally at pointer rate, sends
+	// SB_THUMBTRACK on each position change and SB_THUMBPOSITION then SB_ENDSCROLL on
+	// release. The control never moves its own position: the owner calls SetScrollPos.
+	private bindScrollBarBehavior(
+		sb: HTMLElement,
+		decBtn: HTMLElement,
+		track: HTMLElement,
+		thumb: HTMLElement,
+		incBtn: HTMLElement,
+		hwnd: number,
+		tabStop: boolean,
+	): void {
+		const FIRST_DELAY_MS = 200;
+		const REPEAT_MS = 50;
+		const press = this.doc.createElement('div');
+		press.className = 'w32-sb-track-press';
+		track.insertBefore(press, thumb);
+		const readState = () => ({
+			isVert: sb.dataset.sbVert === '1',
+			min: Number(sb.dataset.sbMin ?? '0'),
+			max: Number(sb.dataset.sbMax ?? '100'),
+			page: Number(sb.dataset.sbPage ?? '10'),
+			pos: Number(sb.dataset.sbPos ?? '0'),
+			enabled: !sb.classList.contains('w32-sb-disabled'),
+		});
+		const send = (code: number, pos = 0) => {
+			this.attachedKernel?.win32.handleScrollBarAction(hwnd, readState().isVert, code, pos, true);
+		};
+
+		// press-and-hold with Windows' repeat timing; `step` returns false to stop repeating
+		const holdRepeat = (target: HTMLElement, ev: PointerEvent, step: () => boolean, onEnd: () => void) => {
+			let inside = true;
+			let timer: number | null = null;
+			const schedule = (ms: number) => {
+				timer = window.setTimeout(() => {
+					timer = null;
+					if (inside && !step()) return;
+					schedule(REPEAT_MS);
+				}, ms);
+			};
+			try {
+				target.setPointerCapture(ev.pointerId);
+			} catch {
+				// pointer capture is unavailable for synthetic events
+			}
+			const onMove = (mEv: PointerEvent) => {
+				const r = target.getBoundingClientRect();
+				inside = mEv.clientX >= r.left && mEv.clientX < r.right && mEv.clientY >= r.top && mEv.clientY < r.bottom;
+				target.classList.toggle('w32-sb-pressed', inside);
+			};
+			const onUp = () => {
+				if (timer !== null) window.clearTimeout(timer);
+				target.removeEventListener('pointermove', onMove);
+				target.removeEventListener('pointerup', onUp);
+				target.removeEventListener('pointercancel', onUp);
+				target.classList.remove('w32-sb-pressed');
+				onEnd();
+				send(8 /* SB_ENDSCROLL */);
+			};
+			target.addEventListener('pointermove', onMove);
+			target.addEventListener('pointerup', onUp);
+			target.addEventListener('pointercancel', onUp);
+			target.classList.add('w32-sb-pressed');
+			if (step()) schedule(FIRST_DELAY_MS);
+		};
+
+		for (const [btn, code] of [
+			[decBtn, 0 /* SB_LINEUP */],
+			[incBtn, 1 /* SB_LINEDOWN */],
+		] as const) {
+			btn.addEventListener('pointerdown', (ev: PointerEvent) => {
+				if (ev.button !== 0 || !readState().enabled) return;
+				ev.preventDefault();
+				ev.stopPropagation();
+				holdRepeat(
+					btn,
+					ev,
+					() => {
+						send(code);
+						return true;
+					},
+					() => {},
+				);
+			});
+		}
+
+		track.addEventListener('pointerdown', (ev: PointerEvent) => {
+			if (ev.button !== 0 || ev.target === thumb || !readState().enabled) return;
+			ev.preventDefault();
+			ev.stopPropagation();
+			let px = ev.clientX;
+			let py = ev.clientY;
+			const startSide = (() => {
+				const th = thumb.getBoundingClientRect();
+				return readState().isVert ? (py < th.top ? -1 : 1) : px < th.left ? -1 : 1;
+			})();
+			const trackMove = (mEv: PointerEvent) => {
+				px = mEv.clientX;
+				py = mEv.clientY;
+			};
+			track.addEventListener('pointermove', trackMove);
+			const paintPress = (): boolean => {
+				const st = readState();
+				const tr = track.getBoundingClientRect();
+				const th = thumb.getBoundingClientRect();
+				const coord = st.isVert ? py : px;
+				const thStart = st.isVert ? th.top : th.left;
+				const thEnd = st.isVert ? th.bottom : th.right;
+				// stop once the thumb has reached the pointer, as user32 does
+				const reached = startSide < 0 ? coord >= thStart : coord < thEnd;
+				const from = startSide < 0 ? (st.isVert ? tr.top : tr.left) : thEnd;
+				const to = startSide < 0 ? thStart : st.isVert ? tr.bottom : tr.right;
+				const origin = st.isVert ? tr.top : tr.left;
+				const len = Math.max(0, to - from);
+				if (st.isVert) {
+					press.style.left = '0';
+					press.style.right = '0';
+					press.style.top = `${from - origin}px`;
+					press.style.height = `${len}px`;
+				} else {
+					press.style.top = '0';
+					press.style.bottom = '0';
+					press.style.left = `${from - origin}px`;
+					press.style.width = `${len}px`;
+				}
+				return !reached;
+			};
+			holdRepeat(
+				track,
+				ev,
+				() => {
+					if (!paintPress()) {
+						press.classList.remove('w32-sb-pressed');
+						return false;
+					}
+					press.classList.add('w32-sb-pressed');
+					send(startSide < 0 ? 2 /* SB_PAGEUP */ : 3 /* SB_PAGEDOWN */);
+					return true;
+				},
+				() => {
+					track.removeEventListener('pointermove', trackMove);
+					press.classList.remove('w32-sb-pressed');
+				},
+			);
+		});
+
+		thumb.addEventListener('pointerdown', (ev: PointerEvent) => {
+			if (ev.button !== 0 || !readState().enabled) return;
+			ev.preventDefault();
+			ev.stopPropagation();
+			try {
+				thumb.setPointerCapture(ev.pointerId);
+			} catch {
+				// pointer capture is unavailable for synthetic events
+			}
+			const st = readState();
+			const tr = track.getBoundingClientRect();
+			const th = thumb.getBoundingClientRect();
+			const startCoord = st.isVert ? ev.clientY : ev.clientX;
+			const startOffset = st.isVert ? th.top - tr.top : th.left - tr.left;
+			const trackLen = Math.max(1, st.isVert ? tr.height - th.height : tr.width - th.width);
+			const maxThumbPos = st.page > 0 ? Math.max(st.min, st.max - st.page + 1) : st.max;
+			const span = Math.max(1, maxThumbPos - st.min);
+			let lastPos = st.pos;
+			sb.dataset.sbDragging = '1';
+			thumb.classList.add('w32-sb-pressed');
+			const onMove = (mEv: PointerEvent) => {
+				const delta = (st.isVert ? mEv.clientY : mEv.clientX) - startCoord;
+				const offset = Math.max(0, Math.min(trackLen, startOffset + delta));
+				// the thumb follows the pointer every frame, independent of the guest
+				thumb.style.setProperty(st.isVert ? 'top' : 'left', `${offset}px`);
+				const next = Math.max(st.min, Math.min(maxThumbPos, Math.round(st.min + (offset / trackLen) * span)));
+				if (next !== lastPos) {
+					lastPos = next;
+					send(5 /* SB_THUMBTRACK */, lastPos);
+				}
+			};
+			const onUp = (uEv: PointerEvent) => {
+				try {
+					if (thumb.hasPointerCapture(uEv.pointerId)) thumb.releasePointerCapture(uEv.pointerId);
+				} catch {
+					// already released
+				}
+				thumb.removeEventListener('pointermove', onMove);
+				thumb.removeEventListener('pointerup', onUp);
+				thumb.removeEventListener('pointercancel', onUp);
+				thumb.classList.remove('w32-sb-pressed');
+				delete sb.dataset.sbDragging;
+				send(4 /* SB_THUMBPOSITION */, lastPos);
+				send(8 /* SB_ENDSCROLL */, lastPos);
+			};
+			thumb.addEventListener('pointermove', onMove);
+			thumb.addEventListener('pointerup', onUp);
+			thumb.addEventListener('pointercancel', onUp);
+		});
+
+		// a focused scrollbar control takes the keyboard (WS_TABSTOP makes it focusable)
+		if (tabStop) sb.tabIndex = 0;
+		sb.addEventListener('keydown', (ev: KeyboardEvent) => {
+			if (!readState().enabled) return;
+			const st = readState();
+			const back = st.isVert ? ev.key === 'ArrowUp' : ev.key === 'ArrowLeft';
+			const fwd = st.isVert ? ev.key === 'ArrowDown' : ev.key === 'ArrowRight';
+			let code = -1;
+			if (back) code = 0;
+			else if (fwd) code = 1;
+			else if (ev.key === 'PageUp') code = 2;
+			else if (ev.key === 'PageDown') code = 3;
+			else if (ev.key === 'Home') code = 6 /* SB_TOP */;
+			else if (ev.key === 'End') code = 7 /* SB_BOTTOM */;
+			if (code < 0) return;
+			ev.preventDefault();
+			ev.stopPropagation();
+			send(code);
+		});
+		sb.addEventListener('keyup', (ev: KeyboardEvent) => {
+			if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown', 'Home', 'End'].includes(ev.key)) {
+				ev.stopPropagation();
+				send(8 /* SB_ENDSCROLL */);
+			}
+		});
 	}
 
 	private updateControlElement(
@@ -9097,7 +9273,7 @@ export class Win32HtmlRenderer {
 			el.classList.toggle('w32-sb-horz', !isVert);
 			el.classList.toggle('w32-sb-disabled', !sbState.enabled);
 			const thumb = el.querySelector<HTMLElement>('.w32-sb-thumb');
-			if (thumb) {
+			if (thumb && el.dataset.sbDragging !== '1') {
 				const range = Math.max(1, sbState.max - sbState.min + 1);
 				const page = sbState.page > 0 ? Math.min(range, sbState.page) : Math.max(1, Math.round(range * 0.2));
 				const sizePct = Math.max(12, Math.min(100, (page / range) * 100));

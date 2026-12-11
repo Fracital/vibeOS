@@ -2675,13 +2675,16 @@ export class Win32HleSubsystem {
 		const win = this.windows.get(hwnd);
 		if (!win) return;
 		const sb = this.getScrollBarState(win, isControl ? 2 : isVertical ? 1 : 0);
-		sb.trackPos = this.clampScrollPos(sb, pos);
-		if (scrollCode === 4 /* SB_THUMBPOSITION */) {
-			sb.pos = sb.trackPos;
+		// Only the thumb codes carry a position (HIWORD, and SIF_TRACKPOS while dragging).
+		// The scrollbar never moves its own position: the owner answers with SetScrollPos
+		// or SetScrollInfo, and a thumb the owner ignores snaps back on release.
+		const isThumbCode = scrollCode === 4 /* SB_THUMBPOSITION */ || scrollCode === 5 /* SB_THUMBTRACK */;
+		if (isThumbCode) {
+			sb.trackPos = this.clampScrollPos(sb, pos);
 		}
 		const targetHwnd = isControl && win.parentHwnd !== 0 ? win.parentHwnd : hwnd;
 		const msgId = isVertical ? 0x0115 /* WM_VSCROLL */ : 0x0114 /* WM_HSCROLL */;
-		const wParam = (((sb.trackPos & 0xffff) << 16) | (scrollCode & 0xffff)) >>> 0;
+		const wParam = ((isThumbCode ? (sb.trackPos & 0xffff) << 16 : 0) | (scrollCode & 0xffff)) >>> 0;
 		const lParam = isControl ? hwnd >>> 0 : 0;
 		this.postMessage({
 			hwnd: targetHwnd,

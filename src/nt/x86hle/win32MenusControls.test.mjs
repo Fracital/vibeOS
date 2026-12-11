@@ -732,3 +732,39 @@ test('ChooseFontW, CreateFontIndirectW, WM_SETFONT, and ChooseColorW', async () 
 	assert.equal(await callApi('comdlg32.dll', 'ChooseColorW', [lpcc]), 0);
 	assert.equal(mem.readU32(lpcc + 12), 0x00112233);
 });
+
+test('SCROLLBAR control notifications: position only on thumb codes, owner sets the position', async () => {
+	const { hle, callApi, allocWStr } = createHarness();
+	const parent = await callApi('user32.dll', 'CreateWindowExW', [
+		0, allocWStr('STATIC'), allocWStr('owner'), 0x10cf_0000, 0, 0, 300, 200, 0, 0, 0, 0,
+	]);
+	const sb = await callApi('user32.dll', 'CreateWindowExW', [
+		0, allocWStr('SCROLLBAR'), 0, 0x5000_0001 /* WS_CHILD | WS_VISIBLE | SBS_VERT */, 10, 10, 17, 150, parent, 0, 0, 0,
+	]);
+	assert.ok(sb > 0);
+	await callApi('user32.dll', 'SetScrollRange', [sb, 2 /* SB_CTL */, 0, 100, 0]);
+	await callApi('user32.dll', 'SetScrollPos', [sb, 2, 40, 0]);
+
+	const posted = [];
+	const realPost = hle.postMessage.bind(hle);
+	hle.postMessage = (msg) => {
+		if (msg.message === 0x0115) posted.push(msg);
+		realPost(msg);
+	};
+	hle.handleScrollBarAction(sb, true, 1 /* SB_LINEDOWN */, 0, true);
+	hle.handleScrollBarAction(sb, true, 5 /* SB_THUMBTRACK */, 73, true);
+	hle.handleScrollBarAction(sb, true, 4 /* SB_THUMBPOSITION */, 73, true);
+	hle.handleScrollBarAction(sb, true, 8 /* SB_ENDSCROLL */, 0, true);
+
+	assert.deepEqual(
+		posted.map((m) => [m.hwnd, m.wParam & 0xffff, m.wParam >>> 16, m.lParam]),
+		[
+			[parent, 1, 0, sb],
+			[parent, 5, 73, sb],
+			[parent, 4, 73, sb],
+			[parent, 8, 0, sb],
+		],
+	);
+	// nobody called SetScrollPos, so the thumb is still where the owner left it
+	assert.equal(await callApi('user32.dll', 'GetScrollPos', [sb, 2]), 40);
+});
