@@ -63,6 +63,7 @@ import { StartupApiPack, resolveHleExportAlias } from './startupApis';
 import { WinSecurityDllPack } from './winSecurityDlls';
 import { getWin32FallbackBehavior, type Win32FallbackBehavior, Win32FallbackWarningTracker } from './win32ApiCatalog';
 import { tryDispatchBulkApiCompat } from './bulkApiCompat';
+import { InprocServerActivator } from '../com/inprocServer';
 import { Win32PipeManager, resolveWinDevicePath } from './winPipes';
 import { MsvcrtStdio } from './msvcrtStdio';
 import { UnifiedWindowsCrt, isCrtDll } from '../crt/index';
@@ -1914,6 +1915,21 @@ export class Win32HleSubsystem {
 			}
 			return Promise.resolve(0);
 		});
+		this.libernt.setInprocServerActivator(
+			new InprocServerActivator({
+				mem: this.mem,
+				queryString: (path, name) => {
+					const v = this.kernel.registry.queryValue(path, name);
+					return v && typeof v.data === 'string' ? v.data : null;
+				},
+				expandEnv: (text) => text.replace(/%([^%]+)%/g, (whole, name: string) => this.env.get(name.toUpperCase()) ?? this.env.get(name) ?? whole),
+				loadLibrary: (path) => this.loadLibraryHandle(path.toLowerCase()),
+				realProcAddress: (hModule, name) => this.moduleLookup?.getProcAddress?.(hModule, name) ?? 0,
+				invokeStdcall: (fnAddr, args) => (this.callbacks.onInvokeStdcall ? this.callbacks.onInvokeStdcall(fnAddr, args) : Promise.resolve(0)),
+				// once per CLSID (results are cached), so the console shows which servers an app pulls in
+				onActivate: (clsid, server, hr) => console.info(`[com-inproc] ${clsid} ${server || '(not registered)'} hr=0x${(hr >>> 0).toString(16)}`),
+			}),
+		);
 		this.pipes = new Win32PipeManager({
 			onConsoleRead: (maxBytes) => {
 				const avail = Math.max(0, this.stdinBuffer.length - this.stdinPos);

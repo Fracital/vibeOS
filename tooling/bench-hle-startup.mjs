@@ -388,7 +388,11 @@ async function runWorkerTarget(target, budgetMs) {
 		if (typeof a[0] === 'string' && a[0].startsWith('[win32-fallback]')) fallbackWarnings++;
 	};
 	console.log = quiet;
-	console.info = quiet;
+	// [com-inproc] lines (src/nt/com/inprocServer.ts) say which InprocServer32 each CLSID hit
+	const comInproc = [];
+	console.info = (...a) => {
+		if (typeof a[0] === 'string' && a[0].startsWith('[com-inproc]') && comInproc.length < 40) comInproc.push(a[0].slice(13));
+	};
 	console.debug = quiet;
 
 	const tModStart = performance.now();
@@ -517,6 +521,7 @@ async function runWorkerTarget(target, budgetMs) {
 		result.error = msg.slice(0, 240);
 		result.cause = crashCause(msg);
 		result.loadMs = +(performance.now() - tLoad).toFixed(1);
+		result.comInproc = comInproc;
 		finishProfile(result, prof, hle, msgBoxes, catalogDllMisses, fallbackWarnings);
 		return result;
 	}
@@ -594,6 +599,7 @@ async function runWorkerTarget(target, budgetMs) {
 		result.lastCalls = prof.lastCalls.slice(-Math.max(8, TRACE_TAIL));
 		result.eip = '0x' + ((hle.cpu?.eip ?? 0) >>> 0).toString(16);
 	}
+	result.comInproc = comInproc;
 	finishProfile(result, prof, hle, msgBoxes, catalogDllMisses, fallbackWarnings);
 	console.warn = realWarn;
 	return result;

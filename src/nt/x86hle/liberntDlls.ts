@@ -6,6 +6,7 @@
 // d2d1, dwrite, dwmapi, shcore, vulkan-1).
 
 import type { NtKernel } from '../ntoskrnl';
+import type { InprocServerActivator } from '../com/inprocServer';
 import {
 	FileAttributes,
 	NtAccessMask,
@@ -954,6 +955,14 @@ export class LiberNtDllPack {
 
 	setInvokeStdcallCallback(cb: ((fnAddr: number, args: number[]) => Promise<number>) | null): void {
 		this.invokeStdcallCb = cb;
+	}
+
+	// registry-driven InprocServer32 activation (src/nt/com/inprocServer.ts) for CLSIDs no HLE
+	// class covers; win32Hle.ts wires it to its LoadLibrary and registry
+	private inprocActivator: InprocServerActivator | null = null;
+
+	setInprocServerActivator(activator: InprocServerActivator | null): void {
+		this.inprocActivator = activator;
 	}
 
 	setDrawThemeBackgroundCallback(
@@ -3016,6 +3025,10 @@ export class LiberNtDllPack {
 					returnStdcall(cpu, S_OK, 5);
 					return true;
 				}
+				if (this.inprocActivator && rclsid !== 0 && (readArg(cpu, 2) & 0x1) !== 0) { // CLSCTX_INPROC_SERVER
+					returnStdcall(cpu, await this.inprocActivator.createInstance(rclsid, pUnkOuterArg, riidArg, ppv), 5);
+					return true;
+				}
 				if (ppv !== 0) mem.writeU32(ppv, 0);
 				returnStdcall(cpu, REGDB_E_CLASSNOTREG, 5);
 				return true;
@@ -4071,6 +4084,11 @@ export class LiberNtDllPack {
 
 			case 'CoGetClassObject': {
 				const ppv = readArg(cpu, 4);
+				const rclsid = readArg(cpu, 0);
+				if (this.inprocActivator && rclsid !== 0 && (readArg(cpu, 1) & 0x1) !== 0) { // CLSCTX_INPROC_SERVER
+					returnStdcall(cpu, await this.inprocActivator.getClassObject(rclsid, readArg(cpu, 3), ppv), 5);
+					return true;
+				}
 				if (ppv !== 0) mem.writeU32(ppv, 0);
 				returnStdcall(cpu, CLASS_E_CLASSNOTAVAILABLE, 5);
 				return true;

@@ -253,6 +253,10 @@ export interface X86HleRunOptions {
 	maxMemoryMb?: number;
 	sharedMemory?: boolean;
 	enableJit?: boolean;
+	// 'first-window' (default) interprets until the guest has a visible top-level window and
+	// blocks for messages (or keeps busy 500 ms past it, or retires 50M instructions), then
+	// turns the JS and wasm JITs on; 'eager' compiles from the first instruction
+	jitTiering?: 'first-window' | 'eager';
 	jitThreshold?: number;
 	maxSteps?: number;
 	loadOptions?: LoadPeOptions;
@@ -337,7 +341,9 @@ export class X86HleKernel {
 	readonly threads: Win32ThreadManager;
 	readonly cpu: X86Cpu;
 	x64Cpu: X64HleCpu | null = null;
-	readonly jit: WasmJitCache | null;
+	jit: WasmJitCache | null;
+	// set while JIT tiering waits for the first window (see X86HleRunOptions.jitTiering)
+	private jitTierPending: { threshold: number; firstVisibleAt: number } | null = null;
 
 	get is64Bit(): boolean {
 		return this.x64Cpu !== null;
@@ -417,11 +423,16 @@ export class X86HleKernel {
 		});
 		this.cpu = new X86Cpu(this.mem);
 		const jitEnabled = options.enableJit ?? true;
-		this.cpu.jitEnabled = jitEnabled;
 		if (options.jitThreshold !== undefined) {
 			this.cpu.jit.hotThreshold = options.jitThreshold;
 		}
-		this.jit = jitEnabled ? new WasmJitCache(options.jitThreshold ?? 2) : null;
+		// start-up code runs once: on the 2026-12-11 catalog bench (193 targets reaching a
+		// window) compiling it made time to first window 1.3x slower at the median and 1.8x on
+		// targets over 1 s, so the JITs wait until the message loop is reached
+		const deferJit = jitEnabled && (options.jitTiering ?? 'first-window') === 'first-window';
+		this.cpu.jitEnabled = jitEnabled && !deferJit;
+		this.jit = jitEnabled && !deferJit ? new WasmJitCache(options.jitThreshold ?? 2) : null;
+		if (deferJit) this.jitTierPending = { threshold: options.jitThreshold ?? 2, firstVisibleAt: 0 };
 		this.maxSteps = options.maxSteps ?? 10_000_000;
 		this.callbacks = options.callbacks ?? {};
 		this.customDllResolver = options.resolveDllBytes;
@@ -1019,7 +1030,13 @@ export class X86HleKernel {
 		}
 		const onSyncHle = this.getSyncHleHook();
 		let steps = 0;
+		// batch runs (console tools) have no frames to promote the JITs from
+		let nextTierCheck = this.jitTierPending ? 1_000_000 : Number.POSITIVE_INFINITY;
 		while (!this.cpu.halted && !this.win32.exited && !this.win32.waitingForConsoleInput && steps < maxSteps) {
+			if (steps >= nextTierCheck) {
+				this.maybePromoteJit();
+				nextTierCheck = this.jitTierPending ? steps + 1_000_000 : Number.POSITIVE_INFINITY;
+			}
 			if (this.mem.isHleThunk(this.cpu.eip)) {
 				steps++;
 				if (!this.win32.tryDispatchSync(this.cpu, this.cpu.eip)) {
@@ -1068,6 +1085,25 @@ export class X86HleKernel {
 		return this.enqueueCpuTask(() => this.runFrameInternal(maxInstructions, maxWallMs));
 	}
 
+	// promotes to the JITs once start-up is over; checked once per frame, before the frame
+	// clears waitingForMessage, so it sees whether the previous frame ended blocked
+	private maybePromoteJit(): void {
+		const pending = this.jitTierPending;
+		if (!pending || this.x64Cpu) return;
+		const now = performance.now();
+		if (pending.firstVisibleAt === 0 && this.win32.getAllWindows().some((w) => w.visible && w.parentHwnd === 0)) {
+			pending.firstVisibleAt = now;
+		}
+		const windowUp = pending.firstVisibleAt !== 0;
+		const promote =
+			(windowUp && (this.win32.waitingForMessage || now - pending.firstVisibleAt > 500)) ||
+			this.cpu.instructionCount > 50_000_000;
+		if (!promote) return;
+		this.jitTierPending = null;
+		this.cpu.jitEnabled = true;
+		this.jit = new WasmJitCache(pending.threshold);
+	}
+
 	private async runFrameInternal(maxInstructions = 50_000, maxWallMs = 10): Promise<X86HleFrameResult> {
 		if (!this.loadedImage) {
 			throw new Error('No PE32 image loaded into X86HleKernel');
@@ -1076,6 +1112,7 @@ export class X86HleKernel {
 			await this.flushPendingDllMains();
 		}
 
+		this.maybePromoteJit();
 		this.win32.interactiveMode = true;
 		this.win32.waitingForMessage = false;
 		this.win32.waitingForConsoleInput = false;
