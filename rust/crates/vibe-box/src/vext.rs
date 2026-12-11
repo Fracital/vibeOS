@@ -1,0 +1,132 @@
+//! Streamed hard disks for the Rust engine: a VEXT extent map (the format of
+//! src/dos/catalogExtentBlockDevice.ts) whose sectors live in brotli packs, loaded on first read
+//! from the shared pack cache (legacy::load_pack). The XP, NT 4 and 9x presets boot from these.
+
+use std::io::Read;
+
+use vibe_dev::disk::SectorSource;
+
+struct Extent {
+	lba: u64,
+	count: u64,
+	pack: usize,
+	off: u64,
+}
+
+pub struct VextSource {
+	total_sectors: u64,
+	sector: u64,
+	urls: Vec<String>,
+	extents: Vec<Extent>,
+	packs: Vec<Option<Vec<u8>>>,
+}
+
+fn varint(raw: &[u8], pos: &mut usize) -> Result<u64, String> {
+	let mut v = 0u64;
+	let mut shift = 0;
+	loop {
+		let b = *raw.get(*pos).ok_or("truncated VEXT extent stream")?;
+		*pos += 1;
+		v |= ((b & 0x7F) as u64) << shift;
+		if b & 0x80 == 0 {
+			return Ok(v);
+		}
+		shift += 7;
+	}
+}
+
+impl VextSource {
+	/// `bytes` is the .vext map, brotli compressed or not.
+	pub fn parse(bytes: &[u8]) -> Result<VextSource, String> {
+		let raw = if bytes.starts_with(b"VEXT") {
+			bytes.to_vec()
+		} else {
+			let mut out = Vec::new();
+			brotli_decompressor::Decompressor::new(bytes, 1 << 16).read_to_end(&mut out).map_err(|e| format!("vext brotli: {e}"))?;
+			out
+		};
+		if raw.len() < 28 || !raw.starts_with(b"VEXT") {
+			return Err("not a VEXT extent map".into());
+		}
+		let u16_at = |o: usize| u16::from_le_bytes([raw[o], raw[o + 1]]);
+		let u32_at = |o: usize| u32::from_le_bytes(raw[o..o + 4].try_into().unwrap());
+		if u16_at(4) != 1 {
+			return Err(format!("VEXT version {} is not 1", u16_at(4)));
+		}
+		let total_sectors = u64::from_le_bytes(raw[8..16].try_into().unwrap());
+		let sector = u32_at(16) as u64;
+		let packs = u32_at(20) as usize;
+		let count = u32_at(24) as usize;
+		let mut pos = 28;
+		let mut urls = Vec::with_capacity(packs);
+		for _ in 0..packs {
+			let n = u16_at(pos) as usize;
+			pos += 2;
+			urls.push(String::from_utf8_lossy(raw.get(pos..pos + n).ok_or("truncated VEXT pack URL")?).into_owned());
+			pos += n;
+		}
+		let mut extents = Vec::with_capacity(count);
+		let (mut prev_end, mut prev_pack, mut prev_pack_end) = (0u64, 0usize, 0i64);
+		for _ in 0..count {
+			let gap = varint(&raw, &mut pos)?;
+			let n = varint(&raw, &mut pos)?;
+			let pack = varint(&raw, &mut pos)? as usize;
+			let zz = varint(&raw, &mut pos)? as i64;
+			let delta = if zz % 2 == 0 { zz / 2 } else { -(zz + 1) / 2 };
+			let lba = prev_end + gap;
+			let expected = if pack == prev_pack { prev_pack_end } else { 0 };
+			let off = (expected + delta) as u64;
+			extents.push(Extent { lba, count: n, pack, off });
+			prev_end = lba + n;
+			prev_pack = pack;
+			prev_pack_end = (off + n * sector) as i64;
+		}
+		Ok(VextSource { total_sectors, sector, packs: (0..urls.len()).map(|_| None).collect(), urls, extents })
+	}
+
+	fn pack(&mut self, id: usize) -> Option<&[u8]> {
+		if self.packs[id].is_none() {
+			self.packs[id] = Some(crate::legacy::load_pack(&self.urls[id]).unwrap_or_default());
+		}
+		self.packs[id].as_deref()
+	}
+
+	fn read_sector(&mut self, lba: u64, out: &mut [u8]) {
+		let idx = self.extents.partition_point(|e| e.lba + e.count <= lba);
+		let Some(e) = self.extents.get(idx).filter(|e| e.lba <= lba) else {
+			out.fill(0);
+			return;
+		};
+		let off = (e.off + (lba - e.lba) * self.sector) as usize;
+		let pack_id = e.pack;
+		let s = self.sector as usize;
+		match self.pack(pack_id) {
+			Some(p) if off < p.len() => {
+				let n = s.min(p.len() - off);
+				out[..n].copy_from_slice(&p[off..off + n]);
+				out[n..].fill(0);
+			}
+			_ => out.fill(0),
+		}
+	}
+}
+
+impl SectorSource for VextSource {
+	fn size_bytes(&self) -> u64 {
+		self.total_sectors * self.sector
+	}
+
+	fn read_at(&mut self, off: u64, buf: &mut [u8]) {
+		let s = self.sector as usize;
+		for (i, chunk) in buf.chunks_mut(s).enumerate() {
+			let lba = off / self.sector + i as u64;
+			if chunk.len() == s {
+				self.read_sector(lba, chunk);
+			} else {
+				let mut tmp = vec![0u8; s];
+				self.read_sector(lba, &mut tmp);
+				chunk.copy_from_slice(&tmp[..chunk.len()]);
+			}
+		}
+	}
+}

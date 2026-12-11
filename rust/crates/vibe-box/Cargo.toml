@@ -14,3 +14,4 @@ path = "src/main.rs"
 vibe-dev = { path = "../vibe-dev" }
 brotli-decompressor = "5"
 png = "0.17"
+v8 = "152.2.0"

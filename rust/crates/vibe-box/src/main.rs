@@ -1,22 +1,34 @@
-//! vibebox: runs vibeDOS machines headless on the Rust engine (vibe-dev on vibe-cpu).
+//! vibebox: runs vibeDOS machines on two engines in one binary.
 //!
 //! ```text
 //! vibebox list
 //! vibebox run msdos --run 2000000 --type 'dir\r' --run 20000000 --png out.png
-//! vibebox run --legacy msdos --run 2000000 --type 'dir\r' --run 20000000 --png legacy.png
-//! vibebox run public/vibedos-states/msdos.vds.br --disk 0=scripts/v86/images/msdos4.img --ms 500
+//! vibebox run --engine=legacy msdos --run 2000000 --type 'dir\r' --run 20000000 --png legacy.png
+//! vibebox run --window winxp
+//! vibebox run --diff msdos --frames 120
 //! ```
 //!
+//! `--engine=rust` (the default) is vibe-dev on vibe-cpu. `--engine=legacy` is the TypeScript
+//! engine of vibeBox (Legacy), src/dos, running in an embedded V8 isolate (legacy.rs).
+//! `--engine=node` runs the same steps through node (legacy/run.mjs) for comparison.
+//!
 //! `run` takes a preset name from `list` or a snapshot path. Steps run in order: `--run N`
-//! executes N instructions, `--ms N` runs N milliseconds of real time, `--type TEXT` types keys
-//! (\r is Enter), `--png PATH` writes the screen. `--legacy` runs the same steps on the
-//! TypeScript engine of vibeBox (Legacy) through node (legacy/run.mjs), for comparison.
+//! executes N instructions, `--ms N` runs N milliseconds of real time, `--frames N` runs N
+//! frames of 1/60 s guest time and renders each, `--type TEXT` types keys (\r is Enter),
+//! `--png PATH` writes the screen. Options are listed in USAGE.
+
+mod devtools;
+mod engine;
+mod legacy;
+mod vext;
+mod window;
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::{Duration, Instant};
 
+use engine::{Engine, RustEngine};
 use vibe_dev::disk::{Disk, MemSource};
 use vibe_dev::machine::{Machine, MachineConfig};
 
@@ -26,33 +38,81 @@ struct Preset {
 	state: &'static str,
 	/// BIOS drive and image the state was saved with, when the image is in the repository
 	disk: Option<(u8, &'static str)>,
+	/// streamed hard disk (edgeExtentUrl in src/dom/vibebox/model.ts), attached as drive 0x80
+	vext: Option<&'static str>,
 	cpus: u32,
 }
 
 // the states shipped in public/vibedos-states; cpus follow src/dom/vibebox/model.ts, since a state
 // restores only on the CPU count it was saved with
 const PRESETS: &[Preset] = &[
-	Preset { name: "msdos", label: "MS-DOS 4.0", state: "public/vibedos-states/msdos.vds.br", disk: Some((0, "scripts/v86/images/msdos4.img")), cpus: 2 },
-	Preset { name: "msdos622", label: "MS-DOS 6.22", state: "public/vibedos-states/msdos622.vds.br", disk: None, cpus: 2 },
-	Preset { name: "freedos", label: "FreeDOS", state: "public/vibedos-states/freedos.vds.br", disk: Some((0, "scripts/v86/images/freedos722.img")), cpus: 2 },
-	Preset { name: "freegem", label: "FreeGEM", state: "public/vibedos-states/freegem.vds.br", disk: None, cpus: 2 },
-	Preset { name: "drdos", label: "DR-DOS", state: "public/vibedos-states/drdos.vds.br", disk: None, cpus: 2 },
-	Preset { name: "win101", label: "Windows 1.01", state: "public/vibedos-states/win101.vds.br", disk: Some((0, "scripts/v86/images/windows101.img")), cpus: 2 },
-	Preset { name: "win203", label: "Windows 2.03", state: "public/vibedos-states/win203.vds.br", disk: None, cpus: 2 },
-	Preset { name: "win30", label: "Windows 3.0", state: "public/vibedos-states/win30.vds.br", disk: None, cpus: 2 },
-	Preset { name: "win31", label: "Windows 3.1", state: "public/vibedos-states/win31.vds.br", disk: None, cpus: 2 },
-	Preset { name: "win95", label: "Windows 95", state: "public/vibedos-states/win95.vds.br", disk: None, cpus: 2 },
-	Preset { name: "win98", label: "Windows 98", state: "public/vibedos-states/win98.vds.br", disk: None, cpus: 2 },
-	Preset { name: "winme", label: "Windows Me", state: "public/vibedos-states/winme.vds.br", disk: None, cpus: 2 },
-	Preset { name: "winnt4", label: "Windows NT 4.0", state: "public/vibedos-states/winnt4.vds.br", disk: None, cpus: 2 },
-	Preset { name: "winxp", label: "Windows XP", state: "public/vibedos-states/winxp.vds.br", disk: None, cpus: 2 },
+	Preset { name: "msdos", label: "MS-DOS 4.0", state: "public/vibedos-states/msdos.vds.br", disk: Some((0, "scripts/v86/images/msdos4.img")), vext: None, cpus: 2 },
+	Preset { name: "msdos622", label: "MS-DOS 6.22", state: "public/vibedos-states/msdos622.vds.br", disk: None, vext: Some("msdos"), cpus: 2 },
+	Preset { name: "freedos", label: "FreeDOS", state: "public/vibedos-states/freedos.vds.br", disk: Some((0, "scripts/v86/images/freedos722.img")), vext: None, cpus: 2 },
+	Preset { name: "freegem", label: "FreeGEM", state: "public/vibedos-states/freegem.vds.br", disk: None, vext: Some("freegem"), cpus: 2 },
+	Preset { name: "drdos", label: "DR-DOS", state: "public/vibedos-states/drdos.vds.br", disk: None, vext: Some("drdos9"), cpus: 2 },
+	Preset { name: "win101", label: "Windows 1.01", state: "public/vibedos-states/win101.vds.br", disk: Some((0, "scripts/v86/images/windows101.img")), vext: None, cpus: 2 },
+	Preset { name: "win203", label: "Windows 2.03", state: "public/vibedos-states/win203.vds.br", disk: None, vext: Some("win2"), cpus: 2 },
+	Preset { name: "win30", label: "Windows 3.0", state: "public/vibedos-states/win30.vds.br", disk: None, vext: Some("win30"), cpus: 2 },
+	Preset { name: "win31", label: "Windows 3.1", state: "public/vibedos-states/win31.vds.br", disk: None, vext: Some("win31"), cpus: 2 },
+	Preset { name: "win95", label: "Windows 95", state: "public/vibedos-states/win95.vds.br", disk: None, vext: Some("win95"), cpus: 2 },
+	Preset { name: "win98", label: "Windows 98", state: "public/vibedos-states/win98.vds.br", disk: None, vext: Some("win98"), cpus: 2 },
+	Preset { name: "winme", label: "Windows Me", state: "public/vibedos-states/winme.vds.br", disk: None, vext: Some("winme"), cpus: 2 },
+	Preset { name: "winnt4", label: "Windows NT 4.0", state: "public/vibedos-states/winnt4.vds.br", disk: None, vext: Some("winnt4"), cpus: 2 },
+	Preset { name: "winxp", label: "Windows XP", state: "public/vibedos-states/winxp.vds.br", disk: None, vext: Some("winxp"), cpus: 2 },
 ];
 
 const USAGE: &str = "usage:
   vibebox list
-  vibebox run [--legacy] <preset|snapshot.vds[.br]> [--disk N=img] [--run N] [--ms N] [--type TEXT] [--png out.png]";
+  vibebox run [options] <preset|snapshot.vds[.br]> [steps]
 
-fn repo_root() -> PathBuf {
+engines:
+  --engine=rust            vibe-dev on vibe-cpu (default)
+  --engine=legacy          the TypeScript vibeDOS engine (src/dos) in embedded V8 (--legacy is short)
+  --engine=node            the TypeScript engine through node, for comparison
+
+options:
+  --window                 open a GTK4 window: framebuffer, keyboard and mouse, perf overlay (F12)
+  --cpus N                 CPU count (presets set it)
+  --disk N=img             attach an image as BIOS drive N (0 floppy, 0x80 hard disk)
+  --vext PATH|URL|none     streamed hard disk extent map for drive 0x80 (presets set it)
+  --breakpoint 0xADDR      pause when ip reaches ADDR, print state, then continue/rewind/save
+  --trace-dll NAME         log every guest kernel HLE call whose DLL or function matches NAME (legacy)
+  --diff                   run the rust and legacy engines in lockstep, report CPU and frame divergence
+  --screenshot-diff DIR    compare each --png against DIR/<same name> and print the diff percentage
+  --hot                    hot reload: rebuild src/dos into V8 on change, keeping the machine (legacy)
+  --rewind                 checkpoint every 5 s (changed 4 KiB pages only); rewinds on a crash
+  --perf                   print FPS, MIPS, frame time and RSS once a second
+
+steps (run in order):
+  --run N  --ms N  --frames N  --type TEXT  --png PATH  --save PATH";
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum EngineKind {
+	Rust,
+	Legacy,
+	Node,
+}
+
+/// Everything `run` parsed from the command line.
+pub struct RunOpts {
+	pub engine: EngineKind,
+	pub snapshot: String,
+	pub cpus: u32,
+	pub disks: Vec<(u8, String)>,
+	pub vext: Option<String>,
+	pub window: bool,
+	pub breakpoints: Vec<u64>,
+	pub trace_dll: Vec<String>,
+	pub diff: bool,
+	pub screenshot_diff: Option<PathBuf>,
+	pub hot: bool,
+	pub rewind: bool,
+	pub perf: bool,
+	pub steps: Vec<(String, String)>,
+}
+
+pub fn repo_root() -> PathBuf {
 	match std::env::var_os("VIBEOS_ROOT") {
 		Some(p) => PathBuf::from(p),
 		None => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.."),
@@ -60,7 +120,7 @@ fn repo_root() -> PathBuf {
 }
 
 /// Set 1 make codes for the characters `--type` knows, and whether Shift is needed.
-fn scancode(c: char) -> Option<(u8, bool)> {
+pub fn scancode(c: char) -> Option<(u8, bool)> {
 	const ROW: &[(char, u8)] = &[
 		('1', 0x02), ('2', 0x03), ('3', 0x04), ('4', 0x05), ('5', 0x06), ('6', 0x07), ('7', 0x08), ('8', 0x09), ('9', 0x0A), ('0', 0x0B),
 		('-', 0x0C), ('=', 0x0D), ('q', 0x10), ('w', 0x11), ('e', 0x12), ('r', 0x13), ('t', 0x14), ('y', 0x15), ('u', 0x16), ('i', 0x17),
@@ -78,12 +138,12 @@ fn scancode(c: char) -> Option<(u8, bool)> {
 	ROW.iter().find(|(ch, _)| *ch == c).map(|(_, s)| (*s, false))
 }
 
-fn type_text(m: &mut Machine, text: &str) {
+pub fn type_text(e: &mut dyn Engine, text: &str) {
 	for c in text.chars() {
 		let Some((sc, shift)) = scancode(c) else { continue };
 		let mut press = |code: u8| {
-			m.key(code);
-			m.run_instructions(20_000);
+			e.key(code);
+			e.run(20_000);
 		};
 		if shift {
 			press(0x2A);
@@ -96,13 +156,13 @@ fn type_text(m: &mut Machine, text: &str) {
 	}
 }
 
-fn write_png(path: &str, w: u32, h: u32, px: &[u32]) -> Result<(), String> {
+pub fn write_png(path: &str, w: u32, h: u32, px: &[u32]) -> Result<(), String> {
 	let f = std::fs::File::create(path).map_err(|e| format!("{path}: {e}"))?;
 	let mut enc = png::Encoder::new(std::io::BufWriter::new(f), w, h);
 	enc.set_color(png::ColorType::Rgba);
 	enc.set_depth(png::BitDepth::Eight);
 	let mut wr = enc.write_header().map_err(|e| e.to_string())?;
-	let bytes: Vec<u8> = px.iter().flat_map(|p| p.to_le_bytes()).collect();
+	let bytes: Vec<u8> = px.iter().flat_map(|p| (p | 0xFF00_0000).to_le_bytes()).collect();
 	wr.write_image_data(&bytes).map_err(|e| e.to_string())
 }
 
@@ -114,149 +174,318 @@ fn parse_drive(d: &str) -> Result<u8, String> {
 	.map_err(|_| format!("bad drive number {d}"))
 }
 
+fn parse_u64(s: &str) -> Result<u64, String> {
+	match s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+		Some(h) => u64::from_str_radix(h, 16),
+		None => s.parse(),
+	}
+	.map_err(|_| format!("bad number {s}"))
+}
+
 fn list() -> ExitCode {
 	let root = repo_root();
 	println!("{:<10} {:<16} {:>10}  disk", "preset", "system", "state");
 	for p in PRESETS {
 		let size = std::fs::metadata(root.join(p.state)).map(|m| format!("{:.1} MB", m.len() as f64 / 1e6)).unwrap_or_else(|_| "missing".into());
-		let disk = match p.disk {
-			Some((d, img)) => format!("{d}={img}"),
-			None => "(not in the repository)".into(),
+		let disk = match (p.disk, p.vext) {
+			(Some((d, img)), _) => format!("{d}={img}"),
+			(None, Some(v)) => format!("0x80=streamed {v}.vext.br"),
+			(None, None) => "(none)".into(),
 		};
 		println!("{:<10} {:<16} {:>10}  {}", p.name, p.label, size, disk);
 	}
 	ExitCode::SUCCESS
 }
 
-/// Resolves a preset name into its snapshot path plus the --disk and --cpus arguments it needs,
-/// ahead of the user's own steps.
-fn expand_target(target: &str, rest: &[String]) -> (String, Vec<String>, u32) {
-	let root = repo_root();
-	let Some(p) = PRESETS.iter().find(|p| p.name == target) else {
-		return (target.to_string(), rest.to_vec(), 2);
+const STEP_FLAGS: &[&str] = &["--run", "--ms", "--frames", "--type", "--png", "--save"];
+
+fn parse_run(args: &[String]) -> Result<RunOpts, String> {
+	let mut o = RunOpts {
+		engine: EngineKind::Rust,
+		snapshot: String::new(),
+		cpus: 0,
+		disks: Vec::new(),
+		vext: None,
+		window: false,
+		breakpoints: Vec::new(),
+		trace_dll: Vec::new(),
+		diff: false,
+		screenshot_diff: None,
+		hot: false,
+		rewind: false,
+		perf: false,
+		steps: Vec::new(),
 	};
-	let mut args = Vec::new();
-	if let Some((d, img)) = p.disk {
-		if !rest.iter().any(|a| a == "--disk") {
-			args.push("--disk".into());
-			args.push(format!("{d}={}", root.join(img).display()));
+	let mut target = None;
+	let mut i = 0;
+	while i < args.len() {
+		let a = args[i].as_str();
+		let (flag, inline) = match a.split_once('=') {
+			Some((f, v)) if f.starts_with("--") => (f, Some(v.to_string())),
+			_ => (a, None),
+		};
+		let mut val = || -> Result<String, String> {
+			if let Some(v) = inline.clone() {
+				return Ok(v);
+			}
+			i += 1;
+			args.get(i).cloned().ok_or_else(|| format!("{flag} needs a value"))
+		};
+		match flag {
+			"--engine" => {
+				o.engine = match val()?.as_str() {
+					"rust" => EngineKind::Rust,
+					"legacy" | "v8" => EngineKind::Legacy,
+					"node" => EngineKind::Node,
+					e => return Err(format!("unknown engine {e}: rust, legacy or node")),
+				}
+			}
+			"--legacy" => o.engine = EngineKind::Legacy,
+			"--window" => o.window = true,
+			"--headless" => o.window = false,
+			"--cpus" => o.cpus = val()?.parse().map_err(|_| "--cpus needs a number")?,
+			"--disk" => {
+				let spec = val()?;
+				let (d, p) = spec.split_once('=').ok_or("--disk needs N=path")?;
+				o.disks.push((parse_drive(d)?, p.to_string()));
+			}
+			"--vext" => o.vext = Some(val()?),
+			"--breakpoint" | "--bp" => o.breakpoints.push(parse_u64(&val()?)?),
+			"--trace-dll" => o.trace_dll.push(val()?),
+			"--diff" => o.diff = true,
+			"--screenshot-diff" => o.screenshot_diff = Some(PathBuf::from(val()?)),
+			"--hot" => o.hot = true,
+			"--rewind" => o.rewind = true,
+			"--perf" => o.perf = true,
+			f if STEP_FLAGS.contains(&f) => {
+				let v = val()?;
+				o.steps.push((f.to_string(), v));
+			}
+			f if f.starts_with("--") => return Err(format!("unknown option {f}\n{USAGE}")),
+			_ => {
+				if target.is_some() {
+					return Err(format!("more than one snapshot: {a}"));
+				}
+				target = Some(a.to_string());
+			}
 		}
+		i += 1;
 	}
-	args.extend_from_slice(rest);
-	(root.join(p.state).display().to_string(), args, p.cpus)
+	let target = target.ok_or_else(|| USAGE.to_string())?;
+	let root = repo_root();
+	match PRESETS.iter().find(|p| p.name == target) {
+		Some(p) => {
+			o.snapshot = root.join(p.state).display().to_string();
+			if o.cpus == 0 {
+				o.cpus = p.cpus;
+			}
+			if o.disks.is_empty() {
+				if let Some((d, img)) = p.disk {
+					o.disks.push((d, root.join(img).display().to_string()));
+				}
+			}
+			if o.vext.is_none() {
+				o.vext = p.vext.map(|v| format!("https://pages.eli.gift/vibedos/catalogs/extents/{v}.vext.br"));
+			}
+		}
+		None => o.snapshot = target,
+	}
+	if o.cpus == 0 {
+		o.cpus = 2;
+	}
+	if o.vext.as_deref() == Some("none") {
+		o.vext = None;
+	}
+	Ok(o)
 }
 
-fn run_legacy(snapshot: &str, steps: &[String], cpus: u32) -> ExitCode {
+pub fn read_snapshot(path: &str) -> Result<Vec<u8>, String> {
+	let raw = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+	if !path.ends_with(".br") {
+		return Ok(raw);
+	}
+	let mut out = Vec::with_capacity(raw.len() * 8);
+	brotli_decompressor::Decompressor::new(&raw[..], 1 << 16).read_to_end(&mut out).map_err(|e| format!("brotli: {e}"))?;
+	Ok(out)
+}
+
+/// The extent map bytes for --vext: a local file, or a URL fetched through the pack cache.
+fn read_vext(spec: &str) -> Result<Vec<u8>, String> {
+	if spec.starts_with("http://") || spec.starts_with("https://") {
+		// the map itself goes through load_pack, which decompresses .br; re-wrap is not needed
+		// because both parsers accept raw VEXT bytes
+		legacy::load_pack(spec).ok_or_else(|| format!("cannot load extent map {spec}"))
+	} else {
+		std::fs::read(spec).map_err(|e| format!("{spec}: {e}"))
+	}
+}
+
+/// Builds and restores an engine of `kind` from the parsed options. Prints the restore timing.
+pub fn open_engine(kind: EngineKind, o: &RunOpts, vds: &[u8]) -> Result<Box<dyn Engine>, String> {
+	let t0 = Instant::now();
+	match kind {
+		EngineKind::Rust => {
+			let mut cfg = MachineConfig::default();
+			for (drive, p) in &o.disks {
+				let img = std::fs::read(p).map_err(|e| format!("{p}: {e}"))?;
+				cfg.disks.push((*drive, Disk::new(Box::new(MemSource(img)), *drive, false)));
+			}
+			if let Some(v) = &o.vext {
+				let src = vext::VextSource::parse(&read_vext(v)?)?;
+				cfg.disks.push((0x80, Disk::new(Box::new(src), 0x80, false)));
+			}
+			let m = Machine::restore(vds, cfg).map_err(|e| format!("restore: {e:?}"))?;
+			println!("[rust] restore {:.1} ms", t0.elapsed().as_secs_f64() * 1e3);
+			Ok(Box::new(RustEngine::new(m)))
+		}
+		EngineKind::Legacy => {
+			let mut l = legacy::Legacy::new()?;
+			let t_load = t0.elapsed();
+			for (drive, p) in &o.disks {
+				let img = std::fs::read(p).map_err(|e| format!("{p}: {e}"))?;
+				l.attach_disk(*drive, &img)?;
+			}
+			if let Some(v) = &o.vext {
+				l.attach_extent_hda(&read_vext(v)?)?;
+			}
+			if !o.trace_dll.is_empty() {
+				l.set_trace(&o.trace_dll)?;
+			}
+			l.restore(vds, o.cpus)?;
+			println!(
+				"[legacy] bundle check {:.1} ms, V8 isolate + module load {:.1} ms, restore {:.1} ms",
+				l.bundle_ms,
+				l.load_ms,
+				(t0.elapsed() - t_load).as_secs_f64() * 1e3
+			);
+			Ok(Box::new(l))
+		}
+		EngineKind::Node => Err("the node engine runs as a separate process; use run_node".into()),
+	}
+}
+
+fn run_node(o: &RunOpts) -> ExitCode {
 	let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("legacy/run.mjs");
-	let status = Command::new("node")
-		.arg("--experimental-transform-types")
-		.arg("--no-warnings")
-		.arg(&script)
-		.arg(snapshot)
-		.arg("--cpus")
-		.arg(cpus.to_string())
-		.args(steps)
-		.env("VIBEOS_ROOT", repo_root())
-		.status();
-	match status {
+	let mut cmd = Command::new("node");
+	cmd.arg("--experimental-transform-types").arg("--no-warnings").arg(&script).arg(&o.snapshot).arg("--cpus").arg(o.cpus.to_string());
+	for (d, p) in &o.disks {
+		cmd.arg("--disk").arg(format!("{d}={p}"));
+	}
+	for (f, v) in &o.steps {
+		cmd.arg(f).arg(v);
+	}
+	match cmd.env("VIBEOS_ROOT", repo_root()).status() {
 		Ok(s) if s.success() => ExitCode::SUCCESS,
 		Ok(s) => {
-			eprintln!("vibebox: legacy engine exited with {s}");
+			eprintln!("vibebox: node engine exited with {s}");
 			ExitCode::FAILURE
 		}
 		Err(e) => {
-			eprintln!("vibebox: cannot start node for --legacy (node 22.6 or newer is needed): {e}");
+			eprintln!("vibebox: cannot start node (22.6 or newer is needed): {e}");
 			ExitCode::FAILURE
 		}
 	}
 }
 
-fn run_native(snapshot: &str, steps: &[String]) -> Result<(), String> {
-	let t0 = Instant::now();
-	let raw = std::fs::read(snapshot).map_err(|e| format!("{snapshot}: {e}"))?;
-	let vds = if snapshot.ends_with(".br") {
-		let mut out = Vec::new();
-		brotli_decompressor::Decompressor::new(&raw[..], 1 << 16).read_to_end(&mut out).map_err(|e| format!("brotli: {e}"))?;
-		out
-	} else {
-		raw
-	};
-	let t_decode = t0.elapsed();
-	let mut cfg = MachineConfig::default();
-	let mut i = 0;
-	while i < steps.len() {
-		if steps[i] == "--disk" {
-			let spec = steps.get(i + 1).ok_or("--disk needs N=path")?;
-			let (d, p) = spec.split_once('=').ok_or("--disk needs N=path")?;
-			let drive = parse_drive(d)?;
-			let img = std::fs::read(p).map_err(|e| format!("{p}: {e}"))?;
-			cfg.disks.push((drive, Disk::new(Box::new(MemSource(img)), drive, false)));
-			i += 1;
-		}
-		i += 1;
-	}
-	let mut m = Machine::restore(&vds, cfg).map_err(|e| format!("restore: {e:?}"))?;
-	let t_restore = t0.elapsed();
-	println!("decode {:.1} ms, restore {:.1} ms", t_decode.as_secs_f64() * 1e3, (t_restore - t_decode).as_secs_f64() * 1e3);
+fn mips(st: &engine::RunStats) -> f64 {
+	st.instructions as f64 / st.elapsed.as_secs_f64().max(1e-9) / 1e6
+}
+
+/// Runs the steps headless on one engine.
+fn run_steps(e: &mut dyn Engine, o: &RunOpts, tools: &mut devtools::Tools) -> Result<(), String> {
+	let tag = e.name();
 	let mut px = Vec::new();
-	let mut i = 0;
-	while i < steps.len() {
-		let val = steps.get(i + 1).map(String::as_str).unwrap_or("");
-		match steps[i].as_str() {
-			"--disk" => i += 1,
+	for (flag, val) in &o.steps {
+		match flag.as_str() {
 			"--run" => {
-				let n: u64 = val.parse().map_err(|_| format!("--run needs a count, got {val:?}"))?;
-				let st = m.run_instructions(n);
-				let mips = st.instructions as f64 / st.elapsed.as_secs_f64() / 1e6;
-				println!("ran {} instructions in {:.1} ms ({:.1} MIPS), halted={}", st.instructions, st.elapsed.as_secs_f64() * 1e3, mips, st.halted);
-				i += 1;
+				let n = parse_u64(val)?;
+				let st = tools.run(e, n)?;
+				println!("[{tag}] ran {} instructions in {:.1} ms ({:.1} MIPS), halted={}", st.instructions, st.elapsed.as_secs_f64() * 1e3, mips(&st), st.halted);
 			}
 			"--ms" => {
-				let ms: u64 = val.parse().map_err(|_| format!("--ms needs milliseconds, got {val:?}"))?;
-				let st = m.run_until(Instant::now() + Duration::from_millis(ms));
-				println!("ran {} instructions in {} ms real time", st.instructions, ms);
-				i += 1;
+				let ms = parse_u64(val)?;
+				let st = tools.run_until(e, Instant::now() + Duration::from_millis(ms))?;
+				println!("[{tag}] ran {} instructions in {} ms real time ({:.1} MIPS)", st.instructions, ms, mips(&st));
 			}
-			"--type" => {
-				type_text(&mut m, &val.replace("\\r", "\r"));
-				i += 1;
+			"--frames" => {
+				let n = parse_u64(val)?;
+				tools.frames(e, n, &mut px)?;
 			}
+			"--type" => type_text(e, &val.replace("\\r", "\r")),
 			"--png" => {
-				let (w, h) = m.render(&mut px);
+				let t = Instant::now();
+				let (w, h) = e.render(&mut px);
+				let render_ms = t.elapsed().as_secs_f64() * 1e3;
 				write_png(val, w, h, &px)?;
-				println!("wrote {val} ({w}x{h})");
-				i += 1;
+				println!("[{tag}] wrote {val} ({w}x{h}, render {render_ms:.2} ms)");
+				if let Some(dir) = &o.screenshot_diff {
+					devtools::screenshot_diff(val, dir)?;
+				}
 			}
-			other => return Err(format!("unknown step {other}\n{USAGE}")),
+			"--save" => {
+				let bytes = e.save().ok_or_else(|| format!("the {tag} engine cannot save snapshots yet"))?;
+				std::fs::write(val, &bytes).map_err(|err| format!("{val}: {err}"))?;
+				println!("[{tag}] saved {val} ({:.1} MB)", bytes.len() as f64 / 1e6);
+			}
+			_ => unreachable!(),
 		}
-		i += 1;
 	}
-	println!("cs:ip {:04X}:{:08X} mode {:?} cpl {} halted {}", m.cpu.seg[1].selector, m.cpu.rip, m.cpu.mode, m.cpu.sys.cpl, m.cpu.sys.halted);
-	for u in &m.unimplemented {
-		println!("unimplemented: {u}");
-	}
-	if m.board.hw.vga.is_text_mode() && !m.board.hw.svga.is_enabled() {
-		print!("{}", m.text_screen());
+	println!("[{tag}] {}", e.cpu_state());
+	let text = e.text_screen();
+	if !text.trim().is_empty() {
+		print!("{text}");
 	}
 	Ok(())
+}
+
+fn run(o: RunOpts) -> Result<(), String> {
+	let t0 = Instant::now();
+	let vds = read_snapshot(&o.snapshot)?;
+	println!("decode {:.1} ms ({:.1} MB state)", t0.elapsed().as_secs_f64() * 1e3, vds.len() as f64 / 1e6);
+	if o.diff {
+		return devtools::diff(&o, &vds);
+	}
+	let mut e = open_engine(o.engine, &o, &vds)?;
+	let mut tools = devtools::Tools::new(&o);
+	if o.window {
+		return window::run(e, &o, tools, &vds, t0);
+	}
+	if o.hot && o.engine == EngineKind::Legacy {
+		run_steps(e.as_mut(), &o, &mut tools)?;
+		return devtools::hot_loop(e, &o, &mut tools);
+	}
+	run_steps(e.as_mut(), &o, &mut tools)
 }
 
 fn main() -> ExitCode {
 	let args: Vec<String> = std::env::args().skip(1).collect();
 	match args.first().map(String::as_str) {
 		Some("list") => list(),
-		Some("run") => {
-			let legacy = args.iter().any(|a| a == "--legacy");
-			let rest: Vec<String> = args[1..].iter().filter(|a| *a != "--legacy").cloned().collect();
-			let Some(target) = rest.first() else {
-				eprintln!("{USAGE}");
-				return ExitCode::from(2);
-			};
-			let (snapshot, steps, cpus) = expand_target(target, &rest[1..]);
-			if legacy {
-				return run_legacy(&snapshot, &steps, cpus);
+		Some("bundle") => match legacy::ensure_bundle(true) {
+			Ok(p) => {
+				println!("{}", p.display());
+				ExitCode::SUCCESS
 			}
-			match run_native(&snapshot, &steps) {
+			Err(e) => {
+				eprintln!("vibebox: {e}");
+				ExitCode::FAILURE
+			}
+		},
+		Some("run") => {
+			let o = match parse_run(&args[1..]) {
+				Ok(o) => o,
+				Err(e) => {
+					eprintln!("{e}");
+					return ExitCode::from(2);
+				}
+			};
+			if o.engine == EngineKind::Node {
+				return run_node(&o);
+			}
+			let t0 = Instant::now();
+			let res = run(o);
+			println!("[vibebox] wall {:.1} ms, peak RSS {:.0} MB", t0.elapsed().as_secs_f64() * 1e3, devtools::peak_rss_mb());
+			match res {
 				Ok(()) => ExitCode::SUCCESS,
 				Err(e) => {
 					eprintln!("vibebox: {e}");

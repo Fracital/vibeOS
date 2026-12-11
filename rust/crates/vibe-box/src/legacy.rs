@@ -1,0 +1,476 @@
+//! `--engine=legacy`: the TypeScript vibeDOS engine (src/dos) running in an embedded V8 isolate.
+//!
+//! legacy/bundle.mjs bundles legacy/engine.ts with src/dos into one ES module, cached under
+//! `~/.cache/vibebox/legacy`. This module loads it through V8's ES module loader, gives it the few
+//! host functions the engine needs (clock, console, TextEncoder/TextDecoder, the extent pack
+//! cache) and calls the module's exports once per step, so the instruction loop stays in V8.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::time::{Instant, SystemTime};
+
+use crate::engine::{CpuState, Engine, RunStats};
+
+static START: OnceLock<Instant> = OnceLock::new();
+static PACK_CACHE: OnceLock<PathBuf> = OnceLock::new();
+static V8_INIT: OnceLock<()> = OnceLock::new();
+
+thread_local! {
+	// identity hash of a compiled module -> its file, so a nested import resolves against
+	// the importing file; and file -> module, so each file compiles once per isolate
+	static MODULE_PATHS: RefCell<HashMap<i32, PathBuf>> = RefCell::new(HashMap::new());
+	static MODULES: RefCell<HashMap<PathBuf, v8::Global<v8::Module>>> = RefCell::new(HashMap::new());
+}
+
+/// Exports of legacy/engine.ts that vibebox calls.
+const EXPORTS: &[&str] = &[
+	"attachDisk", "attachExtentHda", "restore", "save", "run", "halted", "key", "mouseAbs", "mouseRel", "frame", "frameSize", "videoDirty", "cpuState", "textScreen", "setTrace", "hleStats",
+];
+
+// browser globals the engine touches (bundle grep: performance, TextEncoder, TextDecoder,
+// console), backed by __vibebox host functions
+const PRELUDE: &str = r#"
+globalThis.performance = { now: () => __vibebox.now() };
+globalThis.console = {
+	log: (...a) => __vibebox.print(a.join(' ')),
+	info: (...a) => __vibebox.print(a.join(' ')),
+	warn: (...a) => __vibebox.print('warn: ' + a.join(' ')),
+	error: (...a) => __vibebox.print('error: ' + a.join(' ')),
+	debug: () => {},
+};
+globalThis.TextEncoder = class { encode(s) { return __vibebox.utf8Encode(String(s ?? '')); } };
+globalThis.TextDecoder = class {
+	constructor(label) { this.latin1 = /^(latin1|iso-8859-1|ascii|us-ascii|windows-1252)$/i.test(label ?? ''); }
+	decode(b) {
+		if (b == null) return '';
+		const u = b instanceof Uint8Array ? b : new Uint8Array(b.buffer ?? b, b.byteOffset ?? 0, b.byteLength);
+		return this.latin1 ? __vibebox.latin1Decode(u) : __vibebox.utf8Decode(u);
+	}
+};
+"#;
+
+pub fn bundle_dir() -> PathBuf {
+	let base = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cache"));
+	base.join("vibebox/legacy")
+}
+
+fn mtime(p: &Path) -> Option<SystemTime> {
+	std::fs::metadata(p).and_then(|m| m.modified()).ok()
+}
+
+/// The source files the current bundle was built from (legacy/bundle.mjs writes inputs.txt).
+pub fn bundle_inputs() -> Vec<PathBuf> {
+	std::fs::read_to_string(bundle_dir().join("inputs.txt")).map(|s| s.lines().filter(|l| !l.is_empty()).map(PathBuf::from).collect()).unwrap_or_default()
+}
+
+/// Newest mtime over the bundle's inputs; a change means the bundle is stale.
+pub fn inputs_stamp(inputs: &[PathBuf]) -> Option<SystemTime> {
+	inputs.iter().filter_map(|p| mtime(p)).max()
+}
+
+/// Rebuilds the bundle when it is missing or older than any input. Stat-ing the 47 inputs costs
+/// well under a millisecond, so a warm start pays nothing.
+pub fn ensure_bundle(force: bool) -> Result<PathBuf, String> {
+	let dir = bundle_dir();
+	let bundle = dir.join("vibedos.mjs");
+	let stale = force
+		|| match (mtime(&bundle), inputs_stamp(&bundle_inputs())) {
+			(Some(b), Some(i)) => i > b,
+			_ => true,
+		};
+	if stale {
+		let script = crate::repo_root().join("rust/crates/vibe-box/legacy/bundle.mjs");
+		let out = std::process::Command::new("node").arg(&script).arg(&dir).output().map_err(|e| format!("cannot run node to bundle the legacy engine: {e}"))?;
+		if !out.status.success() {
+			return Err(format!("legacy bundle failed:\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)));
+		}
+		eprint!("vibebox: {}", String::from_utf8_lossy(&out.stdout));
+	}
+	Ok(bundle)
+}
+
+fn init_v8() {
+	V8_INIT.get_or_init(|| {
+		START.get_or_init(Instant::now);
+		let platform = v8::new_default_platform(0, false).make_shared();
+		v8::V8::initialize_platform(platform);
+		v8::V8::initialize();
+	});
+}
+
+fn arg_bytes(args: &v8::FunctionCallbackArguments, i: i32) -> Vec<u8> {
+	match v8::Local::<v8::ArrayBufferView>::try_from(args.get(i)) {
+		Ok(view) => {
+			let mut v = vec![0u8; view.byte_length()];
+			view.copy_contents(&mut v);
+			v
+		}
+		Err(_) => Vec::new(),
+	}
+}
+
+fn new_u8array<'s>(scope: &mut v8::PinScope<'s, '_>, bytes: Vec<u8>) -> v8::Local<'s, v8::Uint8Array> {
+	let len = bytes.len();
+	let store = v8::ArrayBuffer::new_backing_store_from_vec(bytes).make_shared();
+	let ab = v8::ArrayBuffer::with_backing_store(scope, &store);
+	v8::Uint8Array::new(scope, ab, 0, len).unwrap()
+}
+
+fn host_now(scope: &mut v8::PinScope, _args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+	let ms = START.get().unwrap().elapsed().as_secs_f64() * 1e3;
+	rv.set(v8::Number::new(scope, ms).into());
+}
+
+fn host_print(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _rv: v8::ReturnValue<v8::Value>) {
+	let s = args.get(0).to_rust_string_lossy(scope);
+	if !s.is_empty() {
+		println!("[legacy] {s}");
+	}
+}
+
+fn host_utf8_encode(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+	let s = args.get(0).to_rust_string_lossy(scope);
+	let a = new_u8array(scope, s.into_bytes());
+	rv.set(a.into());
+}
+
+fn host_utf8_decode(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+	let b = arg_bytes(&args, 0);
+	let s = v8::String::new_from_utf8(scope, &b, v8::NewStringType::Normal).unwrap_or_else(|| v8::String::empty(scope));
+	rv.set(s.into());
+}
+
+fn host_latin1_decode(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+	let b = arg_bytes(&args, 0);
+	let s = v8::String::new_from_one_byte(scope, &b, v8::NewStringType::Normal).unwrap_or_else(|| v8::String::empty(scope));
+	rv.set(s.into());
+}
+
+/// Extent packs: read from the shared pack cache (the same file names as
+/// tooling/record-vm-boot-manifest.mjs uses), downloading a missing pack with curl, and
+/// decompressed here so the JS side never runs its brotli decoder.
+pub fn load_pack(url: &str) -> Option<Vec<u8>> {
+	let dir = PACK_CACHE.get_or_init(default_pack_cache);
+	let name: String = url.trim_start_matches("https://").trim_start_matches("http://").chars().map(|c| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '_' }).collect();
+	let mut collapsed = String::with_capacity(name.len());
+	for c in name.chars() {
+		if c == '_' && collapsed.ends_with('_') {
+			continue;
+		}
+		collapsed.push(c);
+	}
+	let file = dir.join(&collapsed);
+	if !file.exists() {
+		let _ = std::fs::create_dir_all(dir);
+		let tmp = file.with_extension(format!("{}.tmp", std::process::id()));
+		let ok = std::process::Command::new("curl").args(["-fsSL", "--retry", "3", "--connect-timeout", "15", "--max-time", "300", "-o"]).arg(&tmp).arg(url).status().map(|s| s.success()).unwrap_or(false);
+		if !ok || std::fs::rename(&tmp, &file).is_err() {
+			eprintln!("vibebox: cannot fetch pack {url}");
+			return None;
+		}
+	}
+	let raw = std::fs::read(&file).ok()?;
+	if !url.ends_with(".br") {
+		return Some(raw);
+	}
+	let mut out = Vec::with_capacity(raw.len() * 4);
+	brotli_decompressor::Decompressor::new(&raw[..], 1 << 16).read_to_end(&mut out).ok()?;
+	Some(out)
+}
+
+pub fn default_pack_cache() -> PathBuf {
+	PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cache/vibeos-vpack")
+}
+
+fn host_pack_load(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+	let url = args.get(0).to_rust_string_lossy(scope);
+	match load_pack(&url) {
+		Some(b) => {
+			let a = new_u8array(scope, b);
+			rv.set(a.into());
+		}
+		None => rv.set(v8::null(scope).into()),
+	}
+}
+
+fn resolve_module<'s>(context: v8::Local<'s, v8::Context>, specifier: v8::Local<'s, v8::String>, _attrs: v8::Local<'s, v8::FixedArray>, referrer: v8::Local<'s, v8::Module>) -> Option<v8::Local<'s, v8::Module>> {
+	v8::callback_scope!(unsafe scope, context);
+	let spec = specifier.to_rust_string_lossy(scope);
+	let base = MODULE_PATHS.with(|m| m.borrow().get(&referrer.get_identity_hash().get()).cloned())?;
+	let path = base.parent()?.join(&spec);
+	let path = std::fs::canonicalize(&path).unwrap_or(path);
+	compile_module_file(scope, &path).ok()
+}
+
+fn compile_module_file<'s>(scope: &mut v8::PinScope<'s, '_>, path: &Path) -> Result<v8::Local<'s, v8::Module>, String> {
+	if let Some(g) = MODULES.with(|m| m.borrow().get(path).cloned()) {
+		return Ok(v8::Local::new(scope, &g));
+	}
+	let code = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+	let src = v8::String::new(scope, &code).ok_or("module source too large")?;
+	let name = v8::String::new(scope, &path.display().to_string()).unwrap();
+	let origin = v8::ScriptOrigin::new(scope, name.into(), 0, 0, false, 0, None, false, false, true, None);
+	let mut source = v8::script_compiler::Source::new(src, Some(&origin));
+	let module = v8::script_compiler::compile_module(scope, &mut source).ok_or_else(|| format!("{}: syntax error", path.display()))?;
+	MODULE_PATHS.with(|m| m.borrow_mut().insert(module.get_identity_hash().get(), path.to_path_buf()));
+	let g = v8::Global::new(scope, module);
+	MODULES.with(|m| m.borrow_mut().insert(path.to_path_buf(), g));
+	Ok(module)
+}
+
+fn exception_text(tc: &mut v8::PinnedRef<'_, v8::TryCatch<v8::HandleScope>>) -> String {
+	let Some(exc) = tc.exception() else { return "unknown exception".into() };
+	let mut s = exc.to_rust_string_lossy(tc);
+	if let Some(stack) = tc.stack_trace() {
+		let st = stack.to_rust_string_lossy(tc);
+		if !st.is_empty() {
+			s = st;
+		}
+	}
+	s
+}
+
+pub struct Legacy {
+	exports: HashMap<&'static str, v8::Global<v8::Function>>,
+	context: v8::Global<v8::Context>,
+	// dropped last: the globals above belong to this isolate
+	isolate: v8::OwnedIsolate,
+	pub bundle_ms: f64,
+	pub load_ms: f64,
+	cpus: u32,
+}
+
+/// A JS argument for `Legacy::call`.
+pub enum Arg<'a> {
+	Num(f64),
+	Bytes(&'a [u8]),
+	Str(&'a str),
+}
+
+impl Legacy {
+	pub fn new() -> Result<Legacy, String> {
+		let t0 = Instant::now();
+		let bundle = ensure_bundle(false)?;
+		let bundle_ms = t0.elapsed().as_secs_f64() * 1e3;
+		init_v8();
+		let mut isolate = v8::Isolate::new(v8::CreateParams::default());
+		MODULE_PATHS.with(|m| m.borrow_mut().clear());
+		MODULES.with(|m| m.borrow_mut().clear());
+		let (context, exports) = {
+			v8::scope!(let hs, &mut isolate);
+			let context = v8::Context::new(hs, Default::default());
+			let cs = &mut v8::ContextScope::new(hs, context);
+			v8::tc_scope!(let tc, cs);
+			let global = context.global(tc);
+			let host = v8::Object::new(tc);
+			let fns: &[(&str, v8::Local<v8::Function>)] = &[
+				("now", v8::Function::new(tc, host_now).unwrap()),
+				("print", v8::Function::new(tc, host_print).unwrap()),
+				("utf8Encode", v8::Function::new(tc, host_utf8_encode).unwrap()),
+				("utf8Decode", v8::Function::new(tc, host_utf8_decode).unwrap()),
+				("latin1Decode", v8::Function::new(tc, host_latin1_decode).unwrap()),
+				("packLoad", v8::Function::new(tc, host_pack_load).unwrap()),
+			];
+			for (name, f) in fns {
+				let k = v8::String::new(tc, name).unwrap();
+				host.set(tc, k.into(), (*f).into());
+			}
+			let k = v8::String::new(tc, "__vibebox").unwrap();
+			global.set(tc, k.into(), host.into());
+			let src = v8::String::new(tc, PRELUDE).unwrap();
+			let script = v8::Script::compile(tc, src, None).ok_or("prelude does not compile")?;
+			if script.run(tc).is_none() {
+				return Err(format!("prelude: {}", exception_text(tc)));
+			}
+			let module = match compile_module_file(tc, &bundle) {
+				Ok(m) => m,
+				Err(e) => return Err(format!("{e}: {}", exception_text(tc))),
+			};
+			if module.instantiate_module(tc, resolve_module) != Some(true) {
+				return Err(format!("instantiate: {}", exception_text(tc)));
+			}
+			if module.evaluate(tc).is_none() || module.get_status() == v8::ModuleStatus::Errored {
+				let e = if tc.has_caught() { exception_text(tc) } else { module.get_exception().to_rust_string_lossy(tc) };
+				return Err(format!("evaluate: {e}"));
+			}
+			let ns: v8::Local<v8::Object> = module.get_module_namespace().try_into().map_err(|_| "module namespace is not an object")?;
+			let mut exports = HashMap::new();
+			for name in EXPORTS {
+				let k = v8::String::new(tc, name).unwrap();
+				let v = ns.get(tc, k.into()).ok_or_else(|| format!("export {name} missing"))?;
+				let f: v8::Local<v8::Function> = v.try_into().map_err(|_| format!("export {name} is not a function"))?;
+				exports.insert(*name, v8::Global::new(tc, f));
+			}
+			(v8::Global::new(tc, context), exports)
+		};
+		Ok(Legacy { exports, context, isolate, bundle_ms, load_ms: t0.elapsed().as_secs_f64() * 1e3 - bundle_ms, cpus: 2 })
+	}
+
+	/// Calls an export and hands the result to `read` inside the same scope.
+	pub fn call<R>(&mut self, name: &str, args: &[Arg], read: impl for<'s, 'i> FnOnce(&mut v8::PinScope<'s, 'i>, v8::Local<'s, v8::Value>) -> R) -> Result<R, String> {
+		let f = self.exports.get(name).ok_or_else(|| format!("no export {name}"))?;
+		v8::scope!(let hs, &mut self.isolate);
+		let ctx = v8::Local::new(hs, &self.context);
+		let cs = &mut v8::ContextScope::new(hs, ctx);
+		v8::tc_scope!(let tc, cs);
+		let f = v8::Local::new(tc, f);
+		let mut argv: Vec<v8::Local<v8::Value>> = Vec::with_capacity(args.len());
+		for a in args {
+			argv.push(match a {
+				Arg::Num(n) => v8::Number::new(tc, *n).into(),
+				Arg::Bytes(b) => new_u8array(tc, b.to_vec()).into(),
+				Arg::Str(t) => v8::String::new(tc, t).unwrap().into(),
+			});
+		}
+		let recv = v8::undefined(tc).into();
+		match f.call(tc, recv, &argv) {
+			Some(v) => Ok(read(tc, v)),
+			None => Err(format!("{name}: {}", exception_text(tc))),
+		}
+	}
+
+	fn call_num(&mut self, name: &str, args: &[Arg]) -> Result<f64, String> {
+		self.call(name, args, |s, v| v.number_value(s).unwrap_or(0.0))
+	}
+
+	fn call_string(&mut self, name: &str, args: &[Arg]) -> Result<String, String> {
+		self.call(name, args, |s, v| v.to_rust_string_lossy(s))
+	}
+
+	fn call_bytes(&mut self, name: &str, args: &[Arg]) -> Result<Vec<u8>, String> {
+		self.call(name, args, |_s, v| match v8::Local::<v8::ArrayBufferView>::try_from(v) {
+			Ok(view) => {
+				let mut out = vec![0u8; view.byte_length()];
+				view.copy_contents(&mut out);
+				out
+			}
+			Err(_) => Vec::new(),
+		})
+	}
+
+	fn call_nums(&mut self, name: &str, args: &[Arg]) -> Result<Vec<f64>, String> {
+		self.call(name, args, |s, v| match v8::Local::<v8::Array>::try_from(v) {
+			Ok(a) => (0..a.length()).map(|i| a.get_index(s, i).and_then(|x| x.number_value(s)).unwrap_or(0.0)).collect(),
+			Err(_) => Vec::new(),
+		})
+	}
+
+	pub fn attach_disk(&mut self, drive: u8, bytes: &[u8]) -> Result<(), String> {
+		self.call("attachDisk", &[Arg::Num(drive as f64), Arg::Bytes(bytes)], |_, _| ())
+	}
+
+	pub fn attach_extent_hda(&mut self, map: &[u8]) -> Result<usize, String> {
+		Ok(self.call_num("attachExtentHda", &[Arg::Bytes(map)])? as usize)
+	}
+
+	pub fn set_trace(&mut self, filters: &[String]) -> Result<(), String> {
+		let joined = filters.join(",");
+		self.call("setTrace", &[Arg::Str(&joined)], |_, _| ())
+	}
+
+	pub fn hle_stats(&mut self) -> String {
+		self.call_string("hleStats", &[]).unwrap_or_default()
+	}
+
+	/// V8 heap in use, for the perf overlay.
+	pub fn heap_bytes(&mut self) -> usize {
+		let s = self.isolate.get_heap_statistics();
+		s.used_heap_size()
+	}
+
+	pub fn restore(&mut self, vds: &[u8], cpus: u32) -> Result<String, String> {
+		self.cpus = cpus;
+		self.call_string("restore", &[Arg::Bytes(vds), Arg::Num(cpus as f64)])
+	}
+
+	fn run_js(&mut self, budget: u64, deadline_ms: f64) -> RunStats {
+		let t = Instant::now();
+		let n = match self.call_num("run", &[Arg::Num(budget as f64), Arg::Num(deadline_ms)]) {
+			Ok(n) => n as u64,
+			Err(e) => {
+				eprintln!("vibebox: legacy run: {e}");
+				0
+			}
+		};
+		let halted = self.call("halted", &[], |_, v| v.is_true()).unwrap_or(false);
+		RunStats { instructions: n, elapsed: t.elapsed(), halted }
+	}
+}
+
+impl Engine for Legacy {
+	fn name(&self) -> &'static str {
+		"legacy (V8)"
+	}
+
+	fn run(&mut self, n: u64) -> RunStats {
+		self.run_js(n, 0.0)
+	}
+
+	fn run_until(&mut self, deadline: Instant) -> RunStats {
+		let now_ms = START.get().unwrap().elapsed().as_secs_f64() * 1e3;
+		let left = deadline.saturating_duration_since(Instant::now()).as_secs_f64() * 1e3;
+		self.run_js(0, now_ms + left)
+	}
+
+	fn key(&mut self, scancode: u8) {
+		let _ = self.call("key", &[Arg::Num(scancode as f64)], |_, _| ());
+	}
+
+	fn mouse_rel(&mut self, dx: i32, dy: i32, buttons: u8) {
+		let _ = self.call("mouseRel", &[Arg::Num(dx as f64), Arg::Num(dy as f64), Arg::Num(buttons as f64)], |_, _| ());
+	}
+
+	fn mouse_abs(&mut self, x: i32, y: i32, buttons: u8) {
+		let _ = self.call("mouseAbs", &[Arg::Num(x as f64), Arg::Num(y as f64), Arg::Num(buttons as f64)], |_, _| ());
+	}
+
+	fn render(&mut self, out: &mut Vec<u32>) -> (u32, u32) {
+		// the frame buffer lives in V8; copy it straight out of the typed array's backing store
+		let res = self.call("frame", &[], |_s, v| {
+			if let Ok(view) = v8::Local::<v8::ArrayBufferView>::try_from(v) {
+				let n = view.byte_length() / 4;
+				out.resize(n, 0);
+				let bytes = unsafe { std::slice::from_raw_parts_mut(out.as_mut_ptr() as *mut u8, n * 4) };
+				view.copy_contents(bytes);
+			}
+		});
+		if res.is_err() {
+			return (0, 0);
+		}
+		let wh = self.call_nums("frameSize", &[]).unwrap_or_default();
+		let (w, h) = (wh.first().copied().unwrap_or(0.0) as u32, wh.get(1).copied().unwrap_or(0.0) as u32);
+		out.truncate((w * h) as usize);
+		(w, h)
+	}
+
+	fn cpu_state(&mut self) -> CpuState {
+		let v = self.call_nums("cpuState", &[]).unwrap_or_default();
+		let g = |i: usize| v.get(i).copied().unwrap_or(0.0) as u64;
+		CpuState { ip: g(0), regs: std::array::from_fn(|i| g(1 + i)), sregs: std::array::from_fn(|i| g(9 + i) as u16) }
+	}
+
+	fn text_screen(&mut self) -> String {
+		self.call_string("textScreen", &[]).unwrap_or_default()
+	}
+
+	fn save(&mut self) -> Option<Vec<u8>> {
+		self.call_bytes("save", &[]).ok()
+	}
+
+	fn load(&mut self, vds: &[u8]) -> Result<(), String> {
+		self.restore(vds, self.cpus).map(|_| ())
+	}
+
+	fn extra_stats(&mut self) -> String {
+		let mut s = format!("V8 heap {:.1} MB", self.heap_bytes() as f64 / 1e6);
+		let hle = self.hle_stats();
+		if !hle.is_empty() {
+			s.push_str("\nHLE calls:\n");
+			s.push_str(&hle);
+		}
+		s
+	}
+}
