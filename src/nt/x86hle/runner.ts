@@ -904,6 +904,7 @@ export class X86HleKernel {
 		loaded: LoadedPeImage;
 	}> {
 		const mounted = await this.mountBundle(bundle);
+		await this.win32.gdi.fontsReady();
 		const exeBytes = await this.kernel.fs.readFileBytes(mounted.exePosixPath);
 		if (this.customDllResolver) {
 			const prefetched = await prefetchImportClosure(

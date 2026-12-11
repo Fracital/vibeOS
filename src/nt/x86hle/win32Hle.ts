@@ -33,6 +33,14 @@ import {
 	type GdiRect,
 	type GdiSurface,
 } from './gdi';
+import {
+	encodeEnumLogFontEx,
+	encodeKerningPairs,
+	encodeLogFont,
+	encodeNewTextMetricEx,
+	encodeTextMetric,
+	fontEngineReady,
+} from '../fontEngine';
 import { Win32AudioEngine, type OnAudioPlayCallback } from './audio';
 import {
 	KEY_EVENT,
@@ -19265,6 +19273,33 @@ export class Win32HleSubsystem {
 		lParam: number,
 		isWide: boolean,
 	): Promise<number> {
+		if (fontEngineReady()) {
+			// enumerate the era's installed families from the native font engine
+			const entries = this.gdi.fonts.enumerate(filterName);
+			let ret = 1;
+			if (lpProc === 0 || entries.length === 0) return entries.length === 0 && filterName ? 0 : ret;
+			const elfAddr = this.mem.heapAlloc(348, true);
+			const ntmAddr = this.mem.heapAlloc(100, true);
+			try {
+				for (const e of entries) {
+					this.mem.writeBytes(elfAddr, encodeEnumLogFontEx(e, isWide));
+					this.mem.writeBytes(ntmAddr, encodeNewTextMetricEx(e.font, isWide));
+					ret = await cpu.callGuestStdcallAsync(
+						lpProc,
+						[elfAddr, ntmAddr, e.fontType, lParam],
+						async (addr) => {
+							await this.dispatch(cpu, addr);
+						},
+						200_000,
+					);
+					if (ret === 0) break;
+				}
+			} finally {
+				this.mem.heapFree(elfAddr);
+				this.mem.heapFree(ntmAddr);
+			}
+			return ret;
+		}
 		const fonts = this.getEnumeratedFonts();
 		const matched = filterName
 			? fonts.filter((f) => f.name.toLowerCase() === filterName)
@@ -19633,8 +19668,17 @@ export class Win32HleSubsystem {
 					this.readArg(cpu, 4) | 0,
 					this.readArg(cpu, 5) !== 0,
 					this.readArg(cpu, 6) !== 0,
-					this.readStr(this.readArg(cpu, 13), isWide),
+					this.readStr(this.readArg(cpu, 13), isWide, 32),
 					this.readArg(cpu, 7) !== 0,
+					{
+						escapement: this.readArg(cpu, 2) | 0,
+						orientation: this.readArg(cpu, 3) | 0,
+						charSet: this.readArg(cpu, 8) & 0xff,
+						outPrecision: this.readArg(cpu, 9) & 0xff,
+						clipPrecision: this.readArg(cpu, 10) & 0xff,
+						quality: this.readArg(cpu, 11) & 0xff,
+						pitchAndFamily: this.readArg(cpu, 12) & 0xff,
+					},
 				);
 				this.returnStdcall(cpu, h, 14);
 				return;
@@ -19651,7 +19695,19 @@ export class Win32HleSubsystem {
 				const underline = this.mem.readU8(lplf + 21) !== 0;
 				const strikeOut = this.mem.readU8(lplf + 22) !== 0;
 				const face = this.readStr(lplf + 28, isWide, 32);
-				this.returnStdcall(cpu, this.gdi.createFont(height, width, weight, italic, underline, face, strikeOut), 1);
+				this.returnStdcall(
+					cpu,
+					this.gdi.createFont(height, width, weight, italic, underline, face, strikeOut, {
+						escapement: this.mem.readI32(lplf + 8),
+						orientation: this.mem.readI32(lplf + 12),
+						charSet: this.mem.readU8(lplf + 23),
+						outPrecision: this.mem.readU8(lplf + 24),
+						clipPrecision: this.mem.readU8(lplf + 25),
+						quality: this.mem.readU8(lplf + 26),
+						pitchAndFamily: this.mem.readU8(lplf + 27),
+					}),
+					1,
+				);
 				return;
 			}
 
@@ -19678,10 +19734,8 @@ export class Win32HleSubsystem {
 				const last = this.readArg(cpu, 2) >>> 0;
 				const lpBuf = this.readArg(cpu, 3);
 				if (lpBuf !== 0 && last >= first && last - first < 65536) {
-					for (let c = first; c <= last; c++) {
-						const w = Math.max(1, this.gdi.getTextExtent(hdc, String.fromCharCode(c)).cx);
-						this.mem.writeU32((lpBuf + (c - first) * 4) >>> 0, w >>> 0);
-					}
+					const widths = this.gdi.getCharWidths(hdc, first, last);
+					for (let i = 0; i < widths.length; i++) this.mem.writeU32((lpBuf + i * 4) >>> 0, widths[i] >>> 0);
 				}
 				this.returnStdcall(cpu, 1, 4);
 				return;
@@ -19702,25 +19756,28 @@ export class Win32HleSubsystem {
 					const pgi = this.readArg(cpu, 3);
 					const lpAbcI = this.readArg(cpu, 4);
 					if (lpAbcI !== 0) {
-						for (let i = 0; i < cgi; i++) {
-							const ch = pgi !== 0 ? this.mem.readU16((pgi + i * 2) >>> 0) : (first + i) & 0xffff;
-							const w = Math.max(1, this.gdi.getTextExtent(hdc, String.fromCharCode(ch)).cx);
+						const gids: number[] = [];
+						for (let i = 0; i < cgi; i++) gids.push(pgi !== 0 ? this.mem.readU16((pgi + i * 2) >>> 0) : (first + i) & 0xffff);
+						const abcs = this.gdi.getCharAbcWidths(hdc, gids, true);
+						for (let i = 0; i < abcs.length; i++) {
 							const off = (lpAbcI + i * 12) >>> 0;
-							this.mem.writeU32(off, 0); // abcA
-							this.mem.writeU32(off + 4, w >>> 0); // abcB
-							this.mem.writeU32(off + 8, 0); // abcC
+							this.mem.writeU32(off, abcs[i].a >>> 0);
+							this.mem.writeU32(off + 4, abcs[i].b >>> 0);
+							this.mem.writeU32(off + 8, abcs[i].c >>> 0);
 						}
 					}
 					this.returnStdcall(cpu, 1, 5);
 					return;
 				}
 				if (lpAbc !== 0 && last >= first && last - first < 65536) {
-					for (let c = first; c <= last; c++) {
-						const w = Math.max(1, this.gdi.getTextExtent(hdc, String.fromCharCode(c)).cx);
-						const off = (lpAbc + (c - first) * 12) >>> 0;
-						this.mem.writeU32(off, 0); // abcA
-						this.mem.writeU32(off + 4, w >>> 0); // abcB
-						this.mem.writeU32(off + 8, 0); // abcC
+					const codes: number[] = [];
+					for (let c = first; c <= last; c++) codes.push(c);
+					const abcs = this.gdi.getCharAbcWidths(hdc, codes, false);
+					for (let i = 0; i < abcs.length; i++) {
+						const off = (lpAbc + i * 12) >>> 0;
+						this.mem.writeU32(off, abcs[i].a >>> 0);
+						this.mem.writeU32(off + 4, abcs[i].b >>> 0);
+						this.mem.writeU32(off + 8, abcs[i].c >>> 0);
 					}
 				}
 				this.returnStdcall(cpu, 1, 4);
@@ -19737,14 +19794,16 @@ export class Win32HleSubsystem {
 				if (lpAbcf !== 0 && last >= first && last - first < 65536) {
 					const f32 = new Float32Array(1);
 					const u32 = new Uint32Array(f32.buffer);
-					for (let c = first; c <= last; c++) {
-						const w = Math.max(1, this.gdi.getTextExtent(hdc, String.fromCharCode(c)).cx);
-						const off = (lpAbcf + (c - first) * 12) >>> 0;
-						f32[0] = 0;
+					const codes: number[] = [];
+					for (let c = first; c <= last; c++) codes.push(c);
+					const abcs = this.gdi.getCharAbcWidths(hdc, codes, false);
+					for (let i = 0; i < abcs.length; i++) {
+						const off = (lpAbcf + i * 12) >>> 0;
+						f32[0] = abcs[i].a;
 						this.mem.writeU32(off, u32[0]);
-						f32[0] = w;
+						f32[0] = abcs[i].b;
 						this.mem.writeU32(off + 4, u32[0]);
-						f32[0] = 0;
+						f32[0] = abcs[i].c;
 						this.mem.writeU32(off + 8, u32[0]);
 					}
 				}
@@ -19802,9 +19861,239 @@ export class Win32HleSubsystem {
 				return;
 			}
 
+			case 'GetOutlineTextMetricsA':
+			case 'GetOutlineTextMetricsW': {
+				// (hdc, cbData, lpOTM): TrueType only, 0 for raster fonts
+				const otm = this.gdi.getOutlineTextMetricsBytes(this.readArg(cpu, 0), fn.endsWith('W'));
+				const cb = this.readArg(cpu, 1) >>> 0;
+				const lpOtm = this.readArg(cpu, 2);
+				if (!otm) {
+					this.returnStdcall(cpu, 0, 3);
+					return;
+				}
+				if (lpOtm === 0) {
+					this.returnStdcall(cpu, otm.length, 3);
+					return;
+				}
+				this.mem.writeBytes(lpOtm, otm.subarray(0, Math.min(cb, otm.length)));
+				this.returnStdcall(cpu, cb >= otm.length ? otm.length : 0, 3);
+				return;
+			}
+
+			case 'GetGlyphOutline':
+			case 'GetGlyphOutlineA':
+			case 'GetGlyphOutlineW': {
+				// (hdc, uChar, fuFormat, lpgm, cjBuffer, pvBuffer, lpmat2)
+				const hdc = this.readArg(cpu, 0);
+				const uChar = this.readArg(cpu, 1) >>> 0;
+				const format = this.readArg(cpu, 2) >>> 0;
+				const lpgm = this.readArg(cpu, 3);
+				const cjBuffer = this.readArg(cpu, 4) >>> 0;
+				const pvBuffer = this.readArg(cpu, 5);
+				const lpmat = this.readArg(cpu, 6);
+				const fixed = (off: number) => this.mem.readI32((lpmat + off) >>> 0) / 65536;
+				const matrix = lpmat !== 0 ? { xx: fixed(0), xy: fixed(8), yx: fixed(4), yy: fixed(12) } : null;
+				const isIndex = (format & 0x80) !== 0; // GGO_GLYPH_INDEX
+				const code = isIndex || fn === 'GetGlyphOutlineW' ? uChar & 0xffff : uChar & 0xff;
+				const res = this.gdi.getGlyphOutline(hdc, code, format & ~0x180, isIndex, matrix);
+				if (!res) {
+					this.returnStdcall(cpu, 0xffff_ffff, 7);
+					return;
+				}
+				if (lpgm !== 0) {
+					this.mem.writeU32(lpgm, res.blackBoxX >>> 0);
+					this.mem.writeU32(lpgm + 4, res.blackBoxY >>> 0);
+					this.mem.writeU32(lpgm + 8, res.originX >>> 0);
+					this.mem.writeU32(lpgm + 12, res.originY >>> 0);
+					this.mem.writeU16(lpgm + 16, res.cellIncX & 0xffff);
+					this.mem.writeU16(lpgm + 18, res.cellIncY & 0xffff);
+				}
+				if ((format & 0x0f) === 0) {
+					this.returnStdcall(cpu, 1, 7);
+					return;
+				}
+				if (pvBuffer === 0 || cjBuffer === 0) {
+					this.returnStdcall(cpu, res.data.length, 7);
+					return;
+				}
+				if (cjBuffer < res.data.length) {
+					this.returnStdcall(cpu, 0xffff_ffff, 7);
+					return;
+				}
+				this.mem.writeBytes(pvBuffer, res.data);
+				this.returnStdcall(cpu, res.data.length, 7);
+				return;
+			}
+
+			case 'GetKerningPairs':
+			case 'GetKerningPairsA':
+			case 'GetKerningPairsW': {
+				// (hdc, nPairs, lpkrnpair): KERNINGPAIR is {WORD first, WORD second, int amount}
+				const pairs = this.gdi.getKerningPairs(this.readArg(cpu, 0));
+				const nPairs = this.readArg(cpu, 1) >>> 0;
+				const lpPairs = this.readArg(cpu, 2);
+				if (lpPairs === 0) {
+					this.returnStdcall(cpu, pairs.length, 3);
+					return;
+				}
+				const bytes = encodeKerningPairs(pairs.slice(0, nPairs));
+				this.mem.writeBytes(lpPairs, bytes);
+				this.returnStdcall(cpu, Math.min(nPairs, pairs.length), 3);
+				return;
+			}
+
+			case 'AddFontResourceA':
+			case 'AddFontResourceW':
+			case 'AddFontResourceExA':
+			case 'AddFontResourceExW':
+			case 'RemoveFontResourceA':
+			case 'RemoveFontResourceW':
+			case 'RemoveFontResourceExA':
+			case 'RemoveFontResourceExW': {
+				const isEx = fn.includes('Ex');
+				const argc = isEx ? 3 : 1;
+				const raw = this.readStr(this.readArg(cpu, 0), fn.endsWith('W'), 1024);
+				const name = raw.split('|')[0].trim();
+				if (fn.startsWith('Remove')) {
+					this.returnStdcall(cpu, this.gdi.fonts.removeFontResource(name) ? 1 : 0, argc);
+					return;
+				}
+				const winDir = this.compatProfile === 'win2k' || this.compatProfile === 'winnt4' ? 'C:\WINNT' : 'C:\WINDOWS';
+				const candidates = /^[a-z]:\\|^\\\\/i.test(name)
+					? [name]
+					: [`${this.currentDir.replace(/\\+$/, '')}\\${name}`, `${winDir}\\Fonts\\${name}`, `${winDir}\\System\\${name}`];
+				let added = 0;
+				for (const winPath of candidates) {
+					try {
+						const bytes = await this.kernel.fs.readFileBytes(this.kernel.objectManager.windowsToPosix(winPath));
+						added = this.gdi.fonts.addFontBytes(bytes, name);
+						if (added > 0) break;
+					} catch {
+						// try the next search location
+					}
+				}
+				this.returnStdcall(cpu, added, argc);
+				return;
+			}
+
+			case 'AddFontMemResourceEx': {
+				// (pFileView, cjSize, pvResrved, pNumFonts)
+				const view = this.readArg(cpu, 0);
+				const size = this.readArg(cpu, 1) >>> 0;
+				const pNum = this.readArg(cpu, 3);
+				let handle = 0;
+				let count = 0;
+				if (view !== 0 && size > 12 && size < 64 * 1024 * 1024) {
+					const res = this.gdi.fonts.addFontMemResource(this.mem.readBytes(view, size).slice());
+					handle = res.handle;
+					count = res.count;
+				}
+				if (pNum !== 0) this.mem.writeU32(pNum, count >>> 0);
+				this.returnStdcall(cpu, handle, 4);
+				return;
+			}
+
+			case 'RemoveFontMemResourceEx': {
+				this.returnStdcall(cpu, this.gdi.fonts.removeFontMemResource(this.readArg(cpu, 0)) ? 1 : 0, 1);
+				return;
+			}
+
+			case 'GetFontData': {
+				// (hdc, dwTable, dwOffset, pvBuffer, cjBuffer)
+				const data = this.gdi.getFontData(this.readArg(cpu, 0));
+				const table = this.readArg(cpu, 1) >>> 0;
+				const offset = this.readArg(cpu, 2) >>> 0;
+				const pv = this.readArg(cpu, 3);
+				const cj = this.readArg(cpu, 4) >>> 0;
+				let slice: Uint8Array | null = null;
+				if (data) {
+					if (table === 0) {
+						slice = data;
+					} else {
+						const dv = new DataView(data.buffer, data.byteOffset, data.byteLength);
+						const n = dv.getUint16(4);
+						for (let i = 0; i < n; i++) {
+							if (dv.getUint32(12 + i * 16) === table) {
+								const off = dv.getUint32(12 + i * 16 + 8);
+								slice = data.subarray(off, off + dv.getUint32(12 + i * 16 + 12));
+								break;
+							}
+						}
+					}
+				}
+				if (!slice || offset > slice.length) {
+					this.returnStdcall(cpu, 0xffff_ffff, 5);
+					return;
+				}
+				const part = slice.subarray(offset);
+				if (pv === 0 || cj === 0) {
+					this.returnStdcall(cpu, part.length, 5);
+					return;
+				}
+				const n = Math.min(cj, part.length);
+				this.mem.writeBytes(pv, part.subarray(0, n));
+				this.returnStdcall(cpu, n, 5);
+				return;
+			}
+
+			case 'GetTextExtentPointI':
+			case 'GetTextExtentExPointI':
+			case 'GetCharWidthI': {
+				const hdc = this.readArg(cpu, 0);
+				const rf = this.gdi.getRealizedFont(hdc);
+				const adv = (gid: number) => (rf ? rf.glyphAdvance(gid) : 8);
+				if (fn === 'GetCharWidthI') {
+					// (hdc, giFirst, cgi, pgi, piWidths)
+					const giFirst = this.readArg(cpu, 1) >>> 0;
+					const cgi = Math.min(65536, this.readArg(cpu, 2) >>> 0);
+					const pgi = this.readArg(cpu, 3);
+					const out = this.readArg(cpu, 4);
+					for (let i = 0; i < cgi && out !== 0; i++) {
+						const gid = pgi !== 0 ? this.mem.readU16((pgi + i * 2) >>> 0) : giFirst + i;
+						this.mem.writeU32((out + i * 4) >>> 0, adv(gid) >>> 0);
+					}
+					this.returnStdcall(cpu, 1, 5);
+					return;
+				}
+				const pgi = this.readArg(cpu, 1);
+				const cgi = Math.min(65536, Math.max(0, this.readArg(cpu, 2) | 0));
+				let total = 0;
+				const cum: number[] = [];
+				for (let i = 0; i < cgi && pgi !== 0; i++) {
+					total += adv(this.mem.readU16((pgi + i * 2) >>> 0));
+					cum.push(total);
+				}
+				const height = rf ? rf.tm.tmHeight : 16;
+				if (fn === 'GetTextExtentPointI') {
+					const lpSize = this.readArg(cpu, 3);
+					if (lpSize !== 0) {
+						this.mem.writeU32(lpSize, total >>> 0);
+						this.mem.writeU32(lpSize + 4, height >>> 0);
+					}
+					this.returnStdcall(cpu, 1, 4);
+					return;
+				}
+				// (hdc, pgiIn, cgi, nMaxExtent, lpnFit, lpnDx, lpSize)
+				const maxExtent = this.readArg(cpu, 3) | 0;
+				const lpnFit = this.readArg(cpu, 4);
+				const lpnDx = this.readArg(cpu, 5);
+				const lpSize = this.readArg(cpu, 6);
+				let fit = 0;
+				for (let i = 0; i < cum.length; i++) if (maxExtent < 0 || cum[i] <= maxExtent) fit = i + 1;
+				if (lpnFit !== 0) this.mem.writeU32(lpnFit, fit >>> 0);
+				for (let i = 0; i < cum.length && lpnDx !== 0; i++) this.mem.writeU32((lpnDx + i * 4) >>> 0, cum[i] >>> 0);
+				if (lpSize !== 0) {
+					this.mem.writeU32(lpSize, total >>> 0);
+					this.mem.writeU32(lpSize + 4, height >>> 0);
+				}
+				this.returnStdcall(cpu, 1, 7);
+				return;
+			}
+
 			case 'GetGlyphIndicesA':
 			case 'GetGlyphIndicesW': {
 				// (hdc, lpstr, c, pgi, fl)
+				const hdc = this.readArg(cpu, 0);
 				const isWide = fn === 'GetGlyphIndicesW';
 				const lpstr = this.readArg(cpu, 1);
 				const count = Math.max(0, Math.min(65536, this.readArg(cpu, 2) | 0));
@@ -19812,13 +20101,12 @@ export class Win32HleSubsystem {
 				const flags = this.readArg(cpu, 4) >>> 0;
 				const missingGlyph = (flags & 0x0001) !== 0 ? 0xffff : 0; // GGI_MARK_NONEXISTING_GLYPHS
 				if (lpstr !== 0 && pgi !== 0) {
+					let text = '';
 					for (let i = 0; i < count; i++) {
-						const ch = isWide
-							? this.mem.readU16((lpstr + i * 2) >>> 0)
-							: this.mem.readU8((lpstr + i) >>> 0);
-						const valid = ch >= 0x20 && ch !== 0x7f && (ch < 0x80 || ch > 0x9f);
-						this.mem.writeU16((pgi + i * 2) >>> 0, valid ? ch : missingGlyph);
+						text += String.fromCharCode(isWide ? this.mem.readU16((lpstr + i * 2) >>> 0) : this.mem.readU8((lpstr + i) >>> 0));
 					}
+					const gids = this.gdi.getGlyphIndices(hdc, text);
+					for (let i = 0; i < gids.length; i++) this.mem.writeU16((pgi + i * 2) >>> 0, gids[i] !== 0 ? gids[i] : missingGlyph);
 				}
 				this.returnStdcall(cpu, count, 5);
 				return;
@@ -20320,14 +20608,8 @@ export class Win32HleSubsystem {
 				if (obj.kind === 'font') {
 					const size = fn === 'GetObjectW' ? 92 : 60;
 					if (lpvObject !== 0 && cbBuffer >= size) {
-						this.mem.zero(lpvObject, size);
-						this.mem.writeU32(lpvObject + 0, (-obj.height) >>> 0);
-						this.mem.writeU32(lpvObject + 4, obj.width);
-						this.mem.writeU32(lpvObject + 16, obj.weight);
-						this.mem.writeU8(lpvObject + 20, obj.italic ? 1 : 0);
-						this.mem.writeU8(lpvObject + 21, obj.underline ? 1 : 0);
-						this.mem.writeU8(lpvObject + 22, obj.strikeOut ? 1 : 0);
-						this.writeStr(lpvObject + 28, obj.faceName, fn === 'GetObjectW', 32);
+						const lf = this.gdi.fontToLogFont(obj);
+						this.mem.writeBytes(lpvObject, encodeLogFont({ ...lf, width: lf.width ?? 0 }, fn === 'GetObjectW'));
 					}
 					this.returnStdcall(cpu, size, 3);
 					return;
@@ -20876,9 +21158,25 @@ export class Win32HleSubsystem {
 						bottom: this.mem.readI32(lprc + 12),
 					}
 					: null;
-				const text = lpStr !== 0 && count > 0 ? this.readStr(lpStr, fn === 'ExtTextOutW', count).slice(0, count) : '';
+				const lpDx = this.readArg(cpu, 7);
+				const glyphIndex = (options & 0x0010) !== 0; // ETO_GLYPH_INDEX
+				let text = '';
+				if (lpStr !== 0 && count > 0) {
+					if (glyphIndex) {
+						for (let i = 0; i < count; i++) text += String.fromCharCode(this.mem.readU16((lpStr + i * 2) >>> 0));
+					} else {
+						text = this.readStr(lpStr, fn === 'ExtTextOutW', count).slice(0, count);
+					}
+				}
+				let dx: number[] | null = null;
+				if (lpDx !== 0 && text.length > 0) {
+					// ETO_PDY (0x2000) interleaves x and y advances
+					const step = (options & 0x2000) !== 0 ? 8 : 4;
+					dx = [];
+					for (let i = 0; i < text.length; i++) dx.push(this.mem.readI32((lpDx + i * step) >>> 0));
+				}
 				this.syncDibDc(hdc);
-				const ok = this.gdi.extTextOut(hdc, x, y, options, rect, text);
+				const ok = this.gdi.extTextOut(hdc, x, y, options, rect, text, dx);
 				if (ok) this.markDcDirty(hdc);
 				this.returnStdcall(cpu, ok ? 1 : 0, 8);
 				return;
@@ -20907,7 +21205,10 @@ export class Win32HleSubsystem {
 				const hdc = this.readArg(cpu, 0);
 				const lptm = this.readArg(cpu, 1);
 				const isWide = fn === 'GetTextMetricsW';
-				if (lptm !== 0) {
+				const realized = lptm !== 0 ? this.gdi.getRealizedFont(hdc) : null;
+				if (realized) {
+					this.mem.writeBytes(lptm, encodeTextMetric(realized.tm, isWide));
+				} else if (lptm !== 0) {
 					const tm = this.gdi.getTextMetrics(hdc);
 					const faceLower = (tm.faceName || '').toLowerCase();
 					const isSymbol =
@@ -21269,7 +21570,7 @@ export class Win32HleSubsystem {
 				const isWide = fn === 'GetTextFaceW';
 				const c = this.readArg(cpu, 1);
 				const lpName = this.readArg(cpu, 2);
-				const face = 'MS Sans Serif';
+				const face = this.gdi.getTextFaceName(this.readArg(cpu, 0));
 				if (lpName === 0 || c === 0) {
 					this.returnStdcall(cpu, face.length + 1, 3);
 					return;
