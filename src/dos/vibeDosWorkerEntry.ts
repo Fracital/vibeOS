@@ -28,7 +28,7 @@ import {
 	type ApWorkerInitMessage,
 } from './vibeDosApWorker';
 import { IDE_SECTOR_SIZE } from './ide';
-import { DEFAULT_WISP_URL, WispNetworkStack, type ProxyHttpRequest, type ProxyHttpResponse } from './wispNet';
+import { DEFAULT_WISP_URL, WispNetworkStack, type ProxyHttpRequest, type ProxyHttpResponse, type WispNetStats } from './wispNet';
 import {
 	CTRL_KEY_HEAD,
 	CTRL_KEY_RING_BASE,
@@ -488,6 +488,7 @@ export type VibeDosWorkerHostMessage =
 
 export type VibeDosWorkerOutMessage =
 	| { type: 'booted'; isShared: boolean; width: number; height: number; mode: number }
+	| { type: 'net-stats'; net: WispNetStats }
 	| { type: 'disk-read-chunk'; chunkIndex: number; prefetch?: number[] }
 	| {
 		type: 'http-proxy-request';
@@ -590,6 +591,9 @@ const isWorkerScope =
 export class VibeDosDedicatedWorker {
 	private machine: VibeDosMachine | null = null;
 	private wispNet: WispNetworkStack | null = null;
+	// guest network counters for the FPS / MIPS overlay, posted once a second while they move
+	private netStatsTimer: ReturnType<typeof setInterval> | null = null;
+	private lastNetStatsKey = '';
 	private bridge: SharedControlBridge | null = null;
 	private legacyRuntime: VibeDosWorkerRuntime | null = null;
 	private apWorkers: Worker[] = [];
@@ -1334,6 +1338,14 @@ export class VibeDosDedicatedWorker {
 					}),
 			});
 			machine.nic.onRxIrq = () => this.wakeNow();
+			this.netStatsTimer ??= setInterval(() => {
+				const net = this.wispNet?.getStats();
+				if (!net) return;
+				const key = `${net.framesFromGuest}:${net.framesToGuest}:${net.tcpActive}:${net.udpActive}`;
+				if (key === this.lastNetStatsKey) return;
+				this.lastNetStatsKey = key;
+				this.post({ type: 'net-stats', net });
+			}, 1000);
 			this.bridge = bridge;
 			this.lastMouseSeq = bridge.isShared
 				? Atomics.load(bridge.ctrl, 9)

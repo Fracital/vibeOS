@@ -332,6 +332,7 @@ export function openQemuWindow(api: DesktopAPI, options: QemuWindowOptions): Qem
 					hostFps: session.getGpuInfo()?.uploadsPerSec ?? null,
 					guestFrames: session.getGuestFrameCounter(),
 					instructions: session.getInstructionCounter(),
+					net: session.getNetCounters(),
 				};
 			});
 			perfOverlay.setEnabled(isPerfOverlayEnabled());

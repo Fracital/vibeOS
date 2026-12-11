@@ -1982,6 +1982,7 @@ export function launchVmRuntime(
 						hostFps: session.getGpuInfo()?.uploadsPerSec ?? null,
 						guestFrames: session.getGuestFrameCounter(),
 						instructions: session.getInstructionCounter(),
+						net: session.getNetCounters(),
 					};
 				}
 				return null;

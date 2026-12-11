@@ -62,6 +62,10 @@ export const WISP_STREAM_UDP = 0x02;
 const WISP_CLOSE_VOLUNTARY = 0x02;
 const DEFAULT_WISP_BUFFER_SIZE = 127;
 const MAX_PENDING_WISP_CHUNKS = 256;
+// guest bytes a TCP stream may queue past the relay's CONTINUE credit. The queue used to stop at
+// MAX_PENDING_WISP_CHUNKS and drop what the guest had already been ACKed for; now nothing is
+// dropped and the advertised window closes only over the last 64 KiB before this limit
+const WISP_TCP_BACKLOG_LIMIT = 4 * 1024 * 1024;
 const MAX_DNS_CACHE_ENTRIES = 512;
 const MAX_DNS_TTL_SEC = 300;
 const MAX_UDP_FLOWS = 128;
@@ -91,6 +95,22 @@ export interface ProxyHttpResponse {
 	body: Uint8Array;
 	// final URL after host-side redirects, when the fetcher reports it
 	url?: string;
+}
+
+// cumulative counters; callers take two samples to get rates
+export interface WispNetStats {
+	framesFromGuest: number;
+	framesToGuest: number;
+	bytesFromGuest: number;
+	bytesToGuest: number;
+	bytesToRelay: number;
+	bytesFromRelay: number;
+	tcpActive: number;
+	udpActive: number;
+	connectsTotal: number;
+	// CONNECT to the relay's first DATA on a guest TCP stream, smoothed (ms); 0 until one answers
+	relayLatencyMs: number;
+	framesDroppedRxFull: number;
 }
 
 export interface WispNetworkStackOptions {
@@ -131,6 +151,9 @@ interface TcpConn {
 	state: 'SYN_RCVD' | 'ESTABLISHED' | 'CLOSED';
 	wispCredit: number;
 	wispPending: Uint8Array[];
+	wispPendingBytes?: number;
+	connectAtMs?: number;
+	answered?: boolean;
 	// Host to guest send buffer: every byte from sndUna on, kept until the guest ACKs it so
 	// lost segments can be resent and the guest's receive window is never overrun.
 	sndUna: number;
@@ -464,6 +487,33 @@ export class WispNetworkStack {
 		return this.fixedWispUrl ?? this.connectedWispUrl ?? getRelayUrl();
 	}
 
+	private readonly st: WispNetStats = {
+		framesFromGuest: 0, framesToGuest: 0, bytesFromGuest: 0, bytesToGuest: 0, bytesToRelay: 0,
+		bytesFromRelay: 0, tcpActive: 0, udpActive: 0, connectsTotal: 0, relayLatencyMs: 0, framesDroppedRxFull: 0,
+	};
+
+	getStats(): WispNetStats {
+		return { ...this.st, tcpActive: this.tcpByKey.size, udpActive: this.udpByKey.size };
+	}
+
+	private toGuest(frame: Uint8Array, deferIrq = false): boolean {
+		const ok = this.nic.receiveFrame(frame, deferIrq);
+		if (ok) {
+			this.st.framesToGuest++;
+			this.st.bytesToGuest += frame.length;
+		} else {
+			this.st.framesDroppedRxFull++;
+		}
+		return ok;
+	}
+
+	// the full window unless the relay has stopped draining this stream for a few MiB
+	private guestRxWindow(guestPort: number, remoteIp: number, remotePort: number): number {
+		const conn = this.tcpByKey.get(`${guestPort}:${remoteIp}:${remotePort}`);
+		const backlog = conn?.wispPendingBytes ?? 0;
+		return Math.max(0, Math.min(TCP_WINDOW, WISP_TCP_BACKLOG_LIMIT - backlog));
+	}
+
 	get dnsCacheSize(): number {
 		return this.dnsCache.size;
 	}
@@ -682,6 +732,7 @@ export class WispNetworkStack {
 	private sendWispData(stream: TcpConn | UdpFlow, payload: Uint8Array, offset: number, length: number): void {
 		if (length <= 0) return;
 		this.ensureWebSocket();
+		this.st.bytesToRelay += length;
 		if (this.ws && this.wsOpen && stream.wispCredit > 0 && stream.wispPending.length === 0) {
 			const pktLen = 5 + length;
 			if (pktLen <= this.wispBuf.length) {
@@ -693,15 +744,21 @@ export class WispNetworkStack {
 				return;
 			}
 		}
-		if (stream.wispPending.length < MAX_PENDING_WISP_CHUNKS) {
+		if (stream.kind === 'tcp') {
+			// the guest already has its ACK for these bytes, so they must reach the relay
+			stream.wispPending.push(payload.slice(offset, offset + length));
+			stream.wispPendingBytes = (stream.wispPendingBytes ?? 0) + length;
+		} else if (stream.wispPending.length < MAX_PENDING_WISP_CHUNKS) {
 			stream.wispPending.push(payload.slice(offset, offset + length));
 		}
 	}
 
 	private flushStreamPending(stream: TcpConn | UdpFlow): void {
 		if (!this.ws || !this.wsOpen) return;
+		const wasClosed = stream.kind === 'tcp' && this.guestRxWindow(stream.guestPort, stream.remoteIp, stream.remotePort) < TCP_MSS;
 		while (stream.wispCredit > 0 && stream.wispPending.length > 0) {
 			const chunk = stream.wispPending.shift()!;
+			if (stream.kind === 'tcp') stream.wispPendingBytes = Math.max(0, (stream.wispPendingBytes ?? 0) - chunk.length);
 			const pktLen = 5 + chunk.length;
 			if (pktLen <= this.wispBuf.length) {
 				this.wispBuf[0] = WISP_DATA;
@@ -710,6 +767,11 @@ export class WispNetworkStack {
 				this.ws.send(this.wispBuf.subarray(0, pktLen));
 				stream.wispCredit--;
 			}
+		}
+		// a guest that saw a closed window waits for a window update before it sends again
+		if (wasClosed && stream.kind === 'tcp' && stream.state !== 'CLOSED' &&
+			this.guestRxWindow(stream.guestPort, stream.remoteIp, stream.remotePort) >= TCP_MSS) {
+			this.sendTcpAck(stream);
 		}
 	}
 
@@ -751,8 +813,14 @@ export class WispNetworkStack {
 			if (!stream || pkt.length <= 5) return;
 			const payloadOff = 5;
 			const payloadLen = pkt.length - 5;
+			this.st.bytesFromRelay += payloadLen;
 
 			if (stream.kind === 'tcp') {
+				if (!stream.answered && stream.connectAtMs !== undefined) {
+					stream.answered = true;
+					const ms = Math.max(0, this.now() - stream.connectAtMs);
+					this.st.relayLatencyMs = this.st.relayLatencyMs === 0 ? ms : this.st.relayLatencyMs * 0.8 + ms * 0.2;
+				}
 				this.deliverTcpPayloadFromWisp(stream, pkt, payloadOff, payloadLen);
 			} else {
 				this.deliverUdpPayloadFromWisp(stream, pkt, payloadOff, payloadLen);
@@ -1027,6 +1095,8 @@ export class WispNetworkStack {
 	// Entry point for outbound Ethernet frames transmitted by the guest NIC.
 	handleGuestFrame(frame: Uint8Array): void {
 		if (frame.length < ETH_HDR_LEN) return;
+		this.st.framesFromGuest++;
+		this.st.bytesFromGuest += frame.length;
 		// Learn guest MAC from source address.
 		for (let i = 0; i < 6; i++) {
 			this.guestMac[i] = frame[6 + i];
@@ -1073,7 +1143,7 @@ export class WispNetworkStack {
 		out.set(frame.subarray(off + 8, off + 14), 32); // THA
 		out.set(frame.subarray(off + 14, off + 18), 38); // TPA
 
-		this.nic.receiveFrame(out.subarray(0, 42));
+		this.toGuest(out.subarray(0, 42));
 	}
 
 	private handleIpv4(frame: Uint8Array): void {
@@ -1152,7 +1222,7 @@ export class WispNetworkStack {
 		const sum = checksumFinish(checksumAccum(this.txBuf, icmpOff, copyLen, 0));
 		this.txView.setUint16(icmpOff + 2, sum, false);
 
-		this.nic.receiveFrame(this.txBuf.subarray(0, icmpOff + copyLen));
+		this.toGuest(this.txBuf.subarray(0, icmpOff + copyLen));
 	}
 
 	private sendUdpPacket(
@@ -1181,7 +1251,7 @@ export class WispNetworkStack {
 		if (sum === 0) sum = 0xFFFF;
 		this.txView.setUint16(udpOff + 6, sum, false);
 
-		this.nic.receiveFrame(this.txBuf.subarray(0, totalLen));
+		this.toGuest(this.txBuf.subarray(0, totalLen));
 	}
 
 	private handleUdp(frame: Uint8Array, srcIp: number, dstIp: number, l4Off: number, l4Len: number): void {
@@ -1292,7 +1362,7 @@ export class WispNetworkStack {
 		if (sum === 0) sum = 0xFFFF;
 		this.txView.setUint16(udpOff + 6, sum, false);
 
-		this.nic.receiveFrame(this.txBuf.subarray(0, totalLen));
+		this.toGuest(this.txBuf.subarray(0, totalLen));
 	}
 
 	private handleDns(
@@ -1331,7 +1401,7 @@ export class WispNetworkStack {
 					let sum = transportChecksum(this.txBuf, dstIp, srcIp, IP_PROTO_UDP, udpOff, udpLen);
 					if (sum === 0) sum = 0xFFFF;
 					this.txView.setUint16(udpOff + 6, sum, false);
-					this.nic.receiveFrame(this.txBuf.subarray(0, totalLen));
+					this.toGuest(this.txBuf.subarray(0, totalLen));
 					return;
 				}
 			}
@@ -1391,7 +1461,7 @@ export class WispNetworkStack {
 		let sum = transportChecksum(out, dstIp, srcIp, IP_PROTO_UDP, udpOff, udpLen);
 		if (sum === 0) sum = 0xFFFF;
 		this.txView.setUint16(udpOff + 6, sum, false);
-		this.nic.receiveFrame(out.subarray(0, totalLen));
+		this.toGuest(out.subarray(0, totalLen));
 	}
 
 	private forwardUdpOverWisp(
@@ -1665,6 +1735,8 @@ export class WispNetworkStack {
 		this.tcpByKey.set(key, conn);
 		if (!isLocalProxy && relayHost !== null) {
 			this.streamsById.set(streamId, conn);
+			conn.connectAtMs = this.now();
+			this.st.connectsTotal++;
 			this.sendWispConnect(streamId, WISP_STREAM_TCP, dstPort, relayHost);
 		}
 		this.sendTcpSegment(
@@ -1871,7 +1943,7 @@ export class WispNetworkStack {
 		this.txView.setUint32(tcpOff + 8, ack >>> 0, false);
 		this.txBuf[tcpOff + 12] = (tcpHdrLen >>> 2) << 4;
 		this.txBuf[tcpOff + 13] = flags & 0xFF;
-		this.txView.setUint16(tcpOff + 14, TCP_WINDOW, false);
+		this.txView.setUint16(tcpOff + 14, this.guestRxWindow(dstPort, srcIp, srcPort), false);
 		this.txView.setUint16(tcpOff + 16, 0, false); // checksum placeholder
 		this.txView.setUint16(tcpOff + 18, 0, false); // urgent pointer
 
@@ -1888,6 +1960,6 @@ export class WispNetworkStack {
 		const sum = transportChecksum(this.txBuf, srcIp, dstIp, IP_PROTO_TCP, tcpOff, tcpTotalLen);
 		this.txView.setUint16(tcpOff + 16, sum, false);
 
-		return this.nic.receiveFrame(this.txBuf.subarray(0, frameLen), deferIrq);
+		return this.toGuest(this.txBuf.subarray(0, frameLen), deferIrq);
 	}
 }

@@ -2,6 +2,7 @@
 // Runs inside /vibedos-host, owns the dedicated CPU Web Worker, GPU OffscreenCanvas
 // render worker, and SharedArrayBuffer framebuffer/control/disk-sync rings, and bridges
 // control, telemetry, and streamed disk chunks over a MessagePort to the parent.
+import type { WispNetStats } from '../../dos/wispNet';
 import {
 	CTRL_FRAME_SEQ,
 	CTRL_KEY_HEAD,
@@ -654,6 +655,7 @@ class VibeDosHostApp {
 	private containerResizeObserver: ResizeObserver | null = null;
 
 	private instructionCount = 0;
+	private netStats: WispNetStats | undefined;
 	private cpuUserMicros = 0;
 	private cpuSystemMicros = 0;
 
@@ -1845,6 +1847,11 @@ class VibeDosHostApp {
 				return;
 			}
 
+			case 'net-stats': {
+				this.netStats = msg.net;
+				return;
+			}
+
 			case 'frame': {
 				this.workerFrameSeq = msg.seq;
 				if ('instructionCount' in msg && typeof msg.instructionCount === 'number') {
@@ -2170,6 +2177,7 @@ class VibeDosHostApp {
 			userMicros: this.cpuUserMicros,
 			sysMicros: this.cpuSystemMicros,
 			threadCount: this.worker ? (this.gpuActive ? 3 : 2) : 1,
+			net: this.netStats,
 			frameSeq: this.sharedBridge?.isShared
 				? Atomics.load(this.sharedBridge.ctrl, CTRL_FRAME_SEQ)
 				: this.workerFrameSeq,

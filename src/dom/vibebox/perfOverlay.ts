@@ -12,6 +12,15 @@ export interface PerfCounters {
 	guestFrames: number;
 	// cumulative guest instructions
 	instructions: number;
+	// guest NIC and Wisp relay counters, null until the guest has a network stack
+	net?: {
+		framesFromGuest: number;
+		framesToGuest: number;
+		bytesFromGuest: number;
+		bytesToGuest: number;
+		tcpActive: number;
+		relayLatencyMs: number;
+	} | null;
 }
 
 export function isPerfOverlayEnabled(): boolean {
@@ -29,6 +38,11 @@ export function setPerfOverlayEnabled(enabled: boolean): void {
 	} catch {
 		// private mode or quota: the toggle still applies to this window
 	}
+}
+
+function formatRate(bytesPerSec: number): string {
+	if (bytesPerSec >= 1024 * 1024) return `${(bytesPerSec / (1024 * 1024)).toFixed(1)} MB/s`;
+	return `${(bytesPerSec / 1024).toFixed(0)} KB/s`;
 }
 
 function formatIps(ips: number): string {
@@ -52,7 +66,7 @@ export function createPerfOverlay(host: HTMLElement, read: () => PerfCounters | 
 	host.appendChild(el);
 
 	let timer = 0;
-	let last: { at: number; guestFrames: number; instructions: number } | null = null;
+	let last: { at: number; guestFrames: number; instructions: number; packets: number; bytes: number } | null = null;
 
 	const sample = (): void => {
 		const counters = read();
@@ -63,14 +77,24 @@ export function createPerfOverlay(host: HTMLElement, read: () => PerfCounters | 
 			return;
 		}
 		const prev = last;
-		last = { at: now, guestFrames: counters.guestFrames, instructions: counters.instructions };
+		const net = counters.net ?? null;
+		const packets = net ? net.framesFromGuest + net.framesToGuest : 0;
+		const bytes = net ? net.bytesFromGuest + net.bytesToGuest : 0;
+		last = { at: now, guestFrames: counters.guestFrames, instructions: counters.instructions, packets, bytes };
 		if (!prev || now <= prev.at) return;
 		const dt = (now - prev.at) / 1000;
 		// a reset or restore starts the counters over: show zero rather than a negative rate
 		const guestFps = Math.max(0, (counters.guestFrames - prev.guestFrames) / dt);
 		const ips = Math.max(0, (counters.instructions - prev.instructions) / dt);
 		const hostFps = counters.hostFps === null ? '--' : String(Math.round(counters.hostFps));
-		el.textContent = `Host ${hostFps} fps | Guest ${Math.round(guestFps)} fps | ${formatIps(ips)}`;
+		let text = `Host ${hostFps} fps | Guest ${Math.round(guestFps)} fps | ${formatIps(ips)}`;
+		if (net) {
+			const pps = Math.max(0, (packets - prev.packets) / dt);
+			const bps = Math.max(0, (bytes - prev.bytes) / dt);
+			const rtt = net.relayLatencyMs > 0 ? ` | relay ${Math.round(net.relayLatencyMs)} ms` : '';
+			text += ` | Net ${Math.round(pps)} pkt/s ${formatRate(bps)} ${net.tcpActive} conn${rtt}`;
+		}
+		el.textContent = text;
 	};
 
 	const setEnabled = (enabled: boolean): void => {

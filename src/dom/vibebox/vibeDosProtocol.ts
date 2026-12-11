@@ -1,5 +1,6 @@
 // Typed MessagePort protocol between the parent vibeBox VibeDosSession and the isolated vibedos-host iframe.
 import type { VibeDosCpuRegs } from '../../dos/vibeDosWorkerEntry';
+import type { WispNetStats } from '../../dos/wispNet';
 
 export type { VibeDosCpuRegs };
 
@@ -159,6 +160,8 @@ export type RunnerToHostMsg =
 		threadCount?: number;
 		// count of framebuffer updates the guest published, for the FPS / MIPS overlay
 		frameSeq?: number;
+		// guest NIC and relay counters, once the worker has a network stack
+		net?: WispNetStats;
 	}
 	| {
 		type: 'boot-progress';

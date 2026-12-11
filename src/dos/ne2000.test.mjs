@@ -840,3 +840,58 @@ test('WispNetworkStack: 10.0.2.2:8080 HTTP/1.1 TLS-Offloading Proxy (GET upgrade
 
 	stack.close();
 });
+
+test('WispNetworkStack: guest TCP data past the relay credit is queued, never dropped, and counted', () => {
+	const mem = new DosMemory({ memoryMb: 4 });
+	const nic = new Ne2000Nic();
+	nic.attachToMemory(mem);
+	initNe2000(mem, NE2000_PCI_IO_BASE);
+	let mockWs = null;
+	const stack = new WispNetworkStack(nic, {
+		webSocketFactory: (url) => {
+			mockWs = new MockWebSocket(url);
+			return mockWs;
+		},
+		interceptHttp: false,
+	});
+	const remoteIp = 0x5DB8D822;
+	const frame = (seq, ack, flags, payload = new Uint8Array(0)) => {
+		const tcp = new Uint8Array(20 + payload.length);
+		const tv = new DataView(tcp.buffer);
+		tv.setUint16(0, 49200, false);
+		tv.setUint16(2, 443, false);
+		tv.setUint32(4, seq >>> 0, false);
+		tv.setUint32(8, ack >>> 0, false);
+		tcp[12] = 0x50;
+		tcp[13] = flags;
+		tv.setUint16(14, 65535, false);
+		tcp.set(payload, 20);
+		return buildIpv4Frame(nic.mac, GATEWAY_MAC, GUEST_IP, remoteIp, 6, tcp);
+	};
+	stack.handleGuestFrame(frame(5000, 0, 0x02));
+	const streamId = new DataView(mockWs.sent[0].buffer).getUint32(1, true);
+	const synAck = readRxFrameFromNic(nic);
+	const hostAck = (new DataView(synAck.frame.buffer, synAck.frame.byteOffset).getUint32(34 + 4, false) + 1) >>> 0;
+	const cont = (credit) => {
+		const c = new Uint8Array(9);
+		c[0] = WISP_CONTINUE;
+		new DataView(c.buffer).setUint32(1, streamId, true);
+		new DataView(c.buffer).setUint32(5, credit, true);
+		mockWs.emitMessage(c);
+	};
+	cont(0);
+	const seg = new Uint8Array(1000).fill(0x41);
+	for (let i = 0; i < 300; i++) {
+		stack.handleGuestFrame(frame(5001 + i * 1000, hostAck, 0x18, seg));
+		while (readRxFrameFromNic(nic)) { /* drain the guest ACKs */ }
+	}
+	assert.equal(mockWs.sent.length, 1, 'no DATA goes out without relay credit');
+	cont(1000);
+	const data = mockWs.sent.filter((p) => p[0] === WISP_DATA);
+	assert.equal(data.length, 300, 'all 300 segments reach the relay, none dropped at 256');
+	const st = stack.getStats();
+	assert.equal(st.bytesToRelay, 300_000);
+	assert.equal(st.tcpActive, 1);
+	assert.equal(st.connectsTotal, 1);
+	assert.ok(st.framesFromGuest >= 301 && st.framesToGuest >= 301);
+});

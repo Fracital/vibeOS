@@ -2,6 +2,7 @@
 // Runs VibeDosMachine inside an isolated cross-origin /vibedos-host iframe
 // (with SharedArrayBuffer + Web Worker inside that origin) and bridges control,
 // telemetry, and streamed remote disk chunks over a MessagePort.
+import type { WispNetStats } from '../../dos/wispNet';
 import { CatalogExtentBlockDevice } from '../../dos/catalogExtentBlockDevice';
 import { assetUrl } from '../types';
 import { stompFetch } from '../browser';
@@ -887,6 +888,7 @@ export class VibeDosSession implements VmSession {
 	private cableConnected = false;
 	private startedAt: number | null = null;
 	private instructionCount = 0;
+	private netStats: WispNetStats | null = null;
 	private guestFrameSeq = 0;
 	private diskReads = 0;
 	private diskWrites = 0;
@@ -937,6 +939,11 @@ export class VibeDosSession implements VmSession {
 
 	getInstructionCounter(): number {
 		return this.instructionCount;
+	}
+
+	// guest NIC and Wisp relay counters (FPS / MIPS overlay), null before the guest has a network
+	getNetCounters(): WispNetStats | null {
+		return this.netStats;
 	}
 
 	// framebuffer updates the guest has published so far (FPS / MIPS overlay)
@@ -1947,6 +1954,7 @@ export class VibeDosSession implements VmSession {
 					this.threadCount = msg.threadCount;
 				}
 				if (typeof msg.frameSeq === 'number') this.guestFrameSeq = msg.frameSeq;
+				if (msg.net) this.netStats = msg.net;
 				return;
 			}
 
