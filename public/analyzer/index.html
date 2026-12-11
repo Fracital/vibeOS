@@ -1,0 +1,2712 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>System Analyzer</title>
+<style>
+@font-face {
+	font-family: 'Open Sans';
+	font-style: normal;
+	font-weight: 400;
+	font-display: swap;
+	src: url('../fonts/open-sans/open-sans-latin-400-normal.woff2') format('woff2');
+}
+@font-face {
+	font-family: 'Open Sans';
+	font-style: normal;
+	font-weight: 600;
+	font-display: swap;
+	src: url('../fonts/open-sans/open-sans-latin-600-normal.woff2') format('woff2');
+}
+@font-face {
+	font-family: 'Inconsolata';
+	font-style: normal;
+	font-weight: 400;
+	font-display: swap;
+	src: url('../fonts/inconsolata/inconsolata-latin-400-normal.woff2') format('woff2');
+}
+:root {
+	--bg: #f4f5f7;
+	--panel: #ffffff;
+	--fg: #1d2330;
+	--muted: #667085;
+	--line: #d5d9e0;
+	--accent: #3b7dd8;
+	--ok: #2f9b5f;
+	--stub: #d39a1f;
+	--miss: #d0493b;
+	--else: #5b8fd0;
+	--hover: rgba(59, 125, 216, 0.12);
+	color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+	:root:not([data-theme='light']) {
+		--bg: #15181e;
+		--panel: #1d2129;
+		--fg: #e4e7ec;
+		--muted: #98a2b3;
+		--line: #343a46;
+		--accent: #6aa0e8;
+		--ok: #4cbb7c;
+		--stub: #e5b143;
+		--miss: #ec6b5d;
+		--else: #79a8e3;
+		--hover: rgba(106, 160, 232, 0.16);
+		color-scheme: dark;
+	}
+}
+* {
+	box-sizing: border-box;
+}
+html,
+body {
+	margin: 0;
+	height: 100%;
+	background: var(--bg);
+	color: var(--fg);
+	font: 13px/1.4 'Open Sans', system-ui, sans-serif;
+	overflow: hidden;
+}
+button,
+input {
+	font: inherit;
+	color: inherit;
+}
+#app {
+	display: grid;
+	grid-template-rows: auto auto 1fr;
+	height: 100%;
+}
+header {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 6px 10px;
+	background: var(--panel);
+	border-bottom: 1px solid var(--line);
+	flex-wrap: wrap;
+}
+header h1 {
+	font-size: 14px;
+	font-weight: 600;
+	margin: 0 8px 0 0;
+	white-space: nowrap;
+}
+.tabs {
+	display: flex;
+	gap: 2px;
+	flex-wrap: wrap;
+}
+.tabs button {
+	border: 1px solid var(--line);
+	background: transparent;
+	padding: 3px 10px;
+	border-radius: 3px;
+	cursor: pointer;
+}
+.tabs button[aria-selected='true'] {
+	background: var(--accent);
+	border-color: var(--accent);
+	color: #fff;
+}
+#search {
+	flex: 1 1 160px;
+	min-width: 120px;
+	max-width: 320px;
+	padding: 3px 8px;
+	border: 1px solid var(--line);
+	border-radius: 3px;
+	background: var(--bg);
+}
+header label {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	white-space: nowrap;
+}
+#stats {
+	color: var(--muted);
+	font-size: 12px;
+	margin-left: auto;
+	white-space: nowrap;
+}
+#crumbs {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 2px;
+	padding: 4px 10px;
+	border-bottom: 1px solid var(--line);
+	background: var(--panel);
+	min-height: 27px;
+	font-size: 12px;
+}
+#crumbs button {
+	border: 0;
+	background: transparent;
+	padding: 1px 4px;
+	cursor: pointer;
+	color: var(--accent);
+	border-radius: 2px;
+}
+#crumbs button:hover {
+	background: var(--hover);
+}
+#crumbs span {
+	color: var(--muted);
+}
+main {
+	display: grid;
+	grid-template-columns: 1fr 340px;
+	min-height: 0;
+}
+#stage {
+	position: relative;
+	min-width: 0;
+	min-height: 0;
+	overflow: hidden;
+}
+#view {
+	position: absolute;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+	cursor: default;
+	touch-action: none;
+}
+#view.drag {
+	cursor: grabbing;
+}
+.page {
+	position: absolute;
+	inset: 0;
+	overflow: auto;
+	padding: 12px;
+	background: var(--bg);
+}
+.page[hidden],
+#view[hidden] {
+	display: none;
+}
+aside {
+	border-left: 1px solid var(--line);
+	background: var(--panel);
+	overflow: auto;
+	padding: 10px 12px;
+	min-width: 0;
+}
+aside h2 {
+	font-size: 14px;
+	margin: 0 0 4px;
+	word-break: break-all;
+}
+aside h3 {
+	font-size: 12px;
+	margin: 12px 0 4px;
+	text-transform: uppercase;
+	letter-spacing: 0.04em;
+	color: var(--muted);
+}
+.kv {
+	display: grid;
+	grid-template-columns: auto 1fr;
+	gap: 1px 10px;
+	font-size: 12px;
+}
+.kv b {
+	font-weight: 400;
+	color: var(--muted);
+}
+.kv span {
+	word-break: break-all;
+}
+.mono {
+	font-family: 'Inconsolata', 'Roboto Mono', monospace;
+	font-size: 12.5px;
+}
+.list {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	font-size: 12px;
+}
+.list li {
+	padding: 1px 4px;
+	border-radius: 2px;
+	cursor: pointer;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.list li:hover {
+	background: var(--hover);
+}
+.list li.static {
+	cursor: default;
+}
+.list li.static:hover {
+	background: transparent;
+}
+.muted {
+	color: var(--muted);
+}
+.dot {
+	display: inline-block;
+	width: 8px;
+	height: 8px;
+	border-radius: 50%;
+	margin-right: 5px;
+	vertical-align: 0;
+}
+.btn {
+	border: 1px solid var(--line);
+	background: var(--bg);
+	padding: 3px 10px;
+	border-radius: 3px;
+	cursor: pointer;
+	margin: 4px 4px 0 0;
+}
+.btn:hover {
+	border-color: var(--accent);
+}
+#tip {
+	position: fixed;
+	pointer-events: none;
+	background: var(--panel);
+	border: 1px solid var(--line);
+	box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18);
+	padding: 5px 8px;
+	border-radius: 3px;
+	font-size: 12px;
+	max-width: 420px;
+	z-index: 10;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+#tip[hidden] {
+	display: none;
+}
+#loading {
+	position: absolute;
+	inset: 0;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	color: var(--muted);
+	pointer-events: none;
+}
+.cols {
+	display: grid;
+	grid-template-columns: 1fr 1fr;
+	gap: 14px;
+}
+.col h2 {
+	font-size: 15px;
+	margin: 0 0 6px;
+}
+.card {
+	background: var(--panel);
+	border: 1px solid var(--line);
+	border-left: 4px solid var(--line);
+	border-radius: 3px;
+	padding: 6px 9px;
+	margin-bottom: 6px;
+	cursor: pointer;
+}
+.card.used {
+	border-left-color: var(--accent);
+}
+.card.shared {
+	border-left-color: var(--ok);
+	box-shadow: 0 0 0 1px var(--ok) inset;
+}
+.card.unneeded {
+	opacity: 0.45;
+}
+.card .row {
+	display: flex;
+	justify-content: space-between;
+	gap: 8px;
+	flex-wrap: wrap;
+}
+.card .bar {
+	height: 4px;
+	background: var(--accent);
+	border-radius: 2px;
+	margin: 4px 0;
+	opacity: 0.7;
+}
+.badge {
+	font-size: 11px;
+	padding: 0 6px;
+	border-radius: 8px;
+	border: 1px solid var(--line);
+	white-space: nowrap;
+}
+table {
+	border-collapse: collapse;
+	width: 100%;
+	font-size: 12px;
+}
+th,
+td {
+	text-align: left;
+	padding: 2px 6px;
+	border-bottom: 1px solid var(--line);
+	white-space: nowrap;
+}
+td.num,
+th.num {
+	text-align: right;
+	font-variant-numeric: tabular-nums;
+}
+.pe-grid {
+	display: grid;
+	grid-template-columns: 280px 1fr;
+	gap: 12px;
+	height: 100%;
+}
+.pe-list {
+	background: var(--panel);
+	border: 1px solid var(--line);
+	border-radius: 3px;
+	display: flex;
+	flex-direction: column;
+	min-height: 0;
+}
+.pe-list input {
+	margin: 6px;
+	padding: 3px 8px;
+	border: 1px solid var(--line);
+	border-radius: 3px;
+	background: var(--bg);
+}
+.pe-list .list {
+	overflow: auto;
+	flex: 1;
+	padding: 0 4px 6px;
+}
+.pe-list .group {
+	font-weight: 600;
+	color: var(--muted);
+	cursor: default;
+	margin-top: 6px;
+}
+.pe-detail {
+	overflow: auto;
+	min-width: 0;
+}
+.pe-detail section {
+	background: var(--panel);
+	border: 1px solid var(--line);
+	border-radius: 3px;
+	padding: 8px 10px;
+	margin-bottom: 10px;
+	overflow-x: auto;
+}
+.pe-detail h2 {
+	font-size: 15px;
+	margin: 0 0 4px;
+}
+.pe-detail h3 {
+	font-size: 13px;
+	margin: 0 0 6px;
+}
+.secbar {
+	display: flex;
+	height: 22px;
+	border: 1px solid var(--line);
+	border-radius: 2px;
+	overflow: hidden;
+	margin: 4px 0 8px;
+}
+.secbar div {
+	border-right: 1px solid var(--panel);
+	font-size: 11px;
+	color: #fff;
+	padding: 2px 4px;
+	overflow: hidden;
+	white-space: nowrap;
+}
+.apis {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 2px 10px;
+	font-size: 12px;
+	margin: 2px 0 8px;
+}
+.legend {
+	display: flex;
+	gap: 12px;
+	flex-wrap: wrap;
+	font-size: 12px;
+	color: var(--muted);
+	margin: 4px 0;
+}
+details summary {
+	cursor: pointer;
+}
+@media (max-width: 760px) {
+	main {
+		grid-template-columns: 1fr;
+		grid-template-rows: 1fr 38%;
+	}
+	aside {
+		border-left: 0;
+		border-top: 1px solid var(--line);
+	}
+	.cols,
+	.pe-grid {
+		grid-template-columns: 1fr;
+	}
+	.pe-grid {
+		height: auto;
+	}
+	.pe-list {
+		max-height: 260px;
+	}
+	#stats {
+		display: none;
+	}
+}
+</style>
+</head>
+<body>
+<div id="app">
+	<header>
+		<h1>System Analyzer</h1>
+		<div class="tabs" role="tablist">
+			<button role="tab" data-view="fs" aria-selected="true">Filesystem</button>
+			<button role="tab" data-view="arch" aria-selected="false">Kernel architecture</button>
+			<button role="tab" data-view="targets" aria-selected="false">Compilation targets</button>
+			<button role="tab" data-view="pe" aria-selected="false">PE inspector</button>
+		</div>
+		<input id="search" type="search" placeholder="Search names" autocomplete="off" spellcheck="false">
+		<label id="edgesLabel"><input id="edges" type="checkbox" checked> Dependencies</label>
+		<label><input id="brMode" type="checkbox"> Size by Brotli</label>
+		<span id="stats"></span>
+	</header>
+	<nav id="crumbs"></nav>
+	<main>
+		<div id="stage">
+			<canvas id="view"></canvas>
+			<div id="targets" class="page" hidden></div>
+			<div id="pe" class="page" hidden></div>
+			<div id="loading">Loading graph.json.br</div>
+		</div>
+		<aside id="side"></aside>
+	</main>
+</div>
+<div id="tip" hidden></div>
+<script type="module">
+// vibeOS system analyzer: data from tooling/build-analyzer.mjs (graph.json.br),
+// rendered with Canvas 2D because the filesystem view alone has 170,000 boxes.
+
+// ---------------------------------------------------------------------------
+// utilities
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const fmtBytes = (n) => {
+	if (n == null || isNaN(n)) return '?';
+	if (n < 1024) return n + ' B';
+	const u = ['KB', 'MB', 'GB', 'TB'];
+	let i = -1;
+	do {
+		n /= 1024;
+		i++;
+	} while (n >= 1024 && i < u.length - 1);
+	return n.toFixed(n < 10 ? 2 : n < 100 ? 1 : 0) + ' ' + u[i];
+};
+const fmtNum = (n) => (n == null ? '?' : Number(n).toLocaleString('en-US'));
+const hex = (n, w = 8) => '0x' + (n >>> 0).toString(16).padStart(w, '0');
+const extOf = (name) => {
+	const i = name.lastIndexOf('.');
+	return i > 0 ? name.slice(i + 1).toLowerCase() : '';
+};
+const prefersDark = () => matchMedia('(prefers-color-scheme: dark)').matches;
+const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+
+// Brotli: the browser's DecompressionStream when it knows the format, else the
+// vendored reference decoder (brotli-decode.js, copied from src/dos/brotliDecodeVendor.js)
+let fallbackDecoder = null;
+async function brotliDecode(buf) {
+	// a dev server may already have decoded it (Content-Encoding: br)
+	if (buf[0] === 0x7b || buf[0] === 0x5b) return buf;
+	if (typeof DecompressionStream !== 'undefined') {
+		try {
+			const ds = new DecompressionStream('brotli');
+			const out = await new Response(new Blob([buf]).stream().pipeThrough(ds)).arrayBuffer();
+			return new Uint8Array(out);
+		} catch {
+			// format not supported here
+		}
+	}
+	if (!fallbackDecoder) fallbackDecoder = (await import('./brotli-decode.js')).BrotliDecode;
+	const out = fallbackDecoder(new Int8Array(buf.buffer, buf.byteOffset, buf.byteLength));
+	return new Uint8Array(out.buffer, out.byteOffset, out.byteLength);
+}
+async function fetchBytes(url) {
+	const res = await fetch(url);
+	if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
+	return new Uint8Array(await res.arrayBuffer());
+}
+async function fetchBrJson(url) {
+	const raw = await fetchBytes(url);
+	const dec = await brotliDecode(raw);
+	return JSON.parse(new TextDecoder().decode(dec));
+}
+
+// ---------------------------------------------------------------------------
+// colors
+const PAL = {
+	exe: '#d0493b',
+	dll: '#3b7dd8',
+	image: '#3f9e5a',
+	wasm: '#e08a2c',
+	text: '#8a919c',
+	config: '#d6b52e',
+	code: '#7a68c8',
+	font: '#b06aa6',
+	archive: '#5f8f8f',
+	data: '#9b8466',
+	other: '#a3a9b3',
+	dir: '#c9ced6',
+	dirDark: '#2c313b',
+};
+const EXT_TYPE = {};
+for (const e of 'exe com scr'.split(' ')) EXT_TYPE[e] = 'exe';
+for (const e of 'dll ocx drv sys cpl acm ax tlb mui vxd 386'.split(' ')) EXT_TYPE[e] = 'dll';
+for (const e of 'png jpg jpeg gif bmp ico cur ani webp avif svg tga dib'.split(' ')) EXT_TYPE[e] = 'image';
+for (const e of 'wasm'.split(' ')) EXT_TYPE[e] = 'wasm';
+for (const e of 'txt md log htm html hlp chm nfo rtf doc pdf css'.split(' ')) EXT_TYPE[e] = 'text';
+for (const e of 'ini inf json xml toml yaml yml cfg conf reg desktop theme manifest mof pnf dat'.split(' ')) EXT_TYPE[e] = 'config';
+for (const e of 'js mjs cjs ts py c h rs bat cmd vbs ps1 sh'.split(' ')) EXT_TYPE[e] = 'code';
+for (const e of 'ttf otf fon fnt woff woff2 pcf'.split(' ')) EXT_TYPE[e] = 'font';
+for (const e of 'br gz zip cab 7z xz zst vpack vapp jar'.split(' ')) EXT_TYPE[e] = 'archive';
+const fileType = (name) => {
+	let n = name.toLowerCase();
+	if (/^(pagefile|hiberfil|swapfile)\.sys$/.test(n)) return 'data';
+	if (n.endsWith('.br') || n.endsWith('.gz')) {
+		const inner = extOf(n.slice(0, n.lastIndexOf('.')));
+		if (inner === 'wasm') return 'wasm';
+		if (inner === 'vapp' || inner === 'vpack') return 'archive';
+	}
+	return EXT_TYPE[extOf(n)] ?? 'other';
+};
+const KIND_COLORS = {
+	function: '#4c8bd6',
+	method: '#5aa6c9',
+	class: '#a865c9',
+	interface: '#3fa36b',
+	type: '#7bbf6a',
+	enum: '#d9973b',
+	const: '#8a919c',
+	let: '#9b8466',
+	namespace: '#c75b8f',
+	getter: '#6fb7b0',
+	setter: '#6fb7b0',
+	constructor: '#d65a4c',
+	property: '#a3a9b3',
+	module: '#c9ced6',
+};
+const STATUS_COLORS = () => ({ 1: css('--ok'), 2: css('--stub'), 3: css('--ok'), 0: css('--miss'), 4: css('--else') });
+const shade = (hexColor, amt) => {
+	const n = parseInt(hexColor.slice(1), 16);
+	let r = (n >> 16) & 255;
+	let g = (n >> 8) & 255;
+	let b = n & 255;
+	if (amt > 0) {
+		r += (255 - r) * amt;
+		g += (255 - g) * amt;
+		b += (255 - b) * amt;
+	} else {
+		r *= 1 + amt;
+		g *= 1 + amt;
+		b *= 1 + amt;
+	}
+	return `rgb(${r | 0},${g | 0},${b | 0})`;
+};
+
+// ---------------------------------------------------------------------------
+// treemap nodes
+//   kids: undefined = not expanded yet, null = leaf, [] = container
+class TNode {
+	constructor(name, size, parent, opt = {}) {
+		this.name = name;
+		this.size = size > 0 ? size : 0;
+		this.parent = parent;
+		this.kids = opt.leaf ? null : undefined;
+		this.expand = opt.expand ?? null;
+		this.type = opt.type ?? 'dir';
+		this.color = opt.color ?? null;
+		this.br = opt.br;
+		this.ref = opt.ref;
+		this.x = 0;
+		this.y = 0;
+		this.w = 0;
+		this.h = 0;
+		this.laid = false;
+		this.loading = false;
+		this._path = null;
+	}
+	get path() {
+		if (this._path === null) this._path = this.parent ? this.parent.path + '/' + this.name : this.name;
+		return this._path;
+	}
+	get depth() {
+		let d = 0;
+		for (let n = this.parent; n; n = n.parent) d++;
+		return d;
+	}
+	children() {
+		if (this.kids !== undefined) return this.kids;
+		if (this.loading) return null;
+		if (!this.expand) {
+			this.kids = null;
+			return null;
+		}
+		const r = this.expand(this);
+		if (r && typeof r.then === 'function') {
+			this.loading = true;
+			r.then(
+				(list) => {
+					this.loading = false;
+					this.kids = list && list.length ? list : null;
+					this.laid = false;
+					scheduleDraw();
+					if (selected === this) showDetails(this);
+				},
+				(err) => {
+					this.loading = false;
+					this.kids = null;
+					this.error = String(err && err.message ? err.message : err);
+					scheduleDraw();
+					if (selected === this) showDetails(this);
+				},
+			);
+			return null;
+		}
+		this.kids = r && r.length ? r : null;
+		return this.kids;
+	}
+	weight() {
+		return state.byBr && this.br != null ? this.br : this.size;
+	}
+}
+
+// squarified treemap of `kids` into the rectangle; kids carry .size
+function squarify(kids, x, y, w, h) {
+	const items = kids.filter((k) => k.weight() > 0).sort((a, b) => b.weight() - a.weight());
+	for (const k of kids) if (k.weight() <= 0) k.w = k.h = 0;
+	let total = 0;
+	for (const k of items) total += k.weight();
+	if (total <= 0 || w <= 0 || h <= 0) return;
+	const scale = (w * h) / total;
+	const area = (k) => k.weight() * scale;
+	const worst = (s, max, min, side) => Math.max((side * side * max) / (s * s), (s * s) / (side * side * min));
+	let i = 0;
+	while (i < items.length) {
+		const side = Math.min(w, h);
+		let rowSum = area(items[i]);
+		let best = worst(rowSum, rowSum, rowSum, side);
+		let j = i + 1;
+		while (j < items.length) {
+			const a = area(items[j]);
+			const s = rowSum + a;
+			const wr = worst(s, area(items[i]), a, side);
+			if (wr > best) break;
+			best = wr;
+			rowSum = s;
+			j++;
+		}
+		if (j === items.length) rowSum = w * h; // the last row takes what is left, so rounding never leaves a gap
+		if (w >= h) {
+			const cw = Math.min(w, rowSum / h);
+			let cy = y;
+			const rowTotal = items.slice(i, j).reduce((a, k) => a + area(k), 0);
+			for (let k = i; k < j; k++) {
+				const ch = (area(items[k]) / rowTotal) * h;
+				Object.assign(items[k], { x, y: cy, w: cw, h: ch });
+				cy += ch;
+			}
+			x += cw;
+			w -= cw;
+		} else {
+			const ch = Math.min(h, rowSum / w);
+			let cx = x;
+			const rowTotal = items.slice(i, j).reduce((a, k) => a + area(k), 0);
+			for (let k = i; k < j; k++) {
+				const cw = (area(items[k]) / rowTotal) * w;
+				Object.assign(items[k], { x: cx, y, w: cw, h: ch });
+				cx += cw;
+			}
+			y += ch;
+			h -= ch;
+		}
+		i = j;
+	}
+}
+
+// a container keeps a header strip for its label and a thin frame
+function innerRect(n) {
+	const pad = Math.min(n.w, n.h) * 0.006;
+	const head = Math.min(n.h * 0.1, Math.max(n.w, n.h) * 0.034, n.h * 0.25);
+	return [n.x + pad, n.y + head, n.w - 2 * pad, n.h - head - pad, head];
+}
+function layout(n) {
+	const kids = n.children();
+	if (!kids) return null;
+	if (!n.laid) {
+		const [x, y, w, h] = innerRect(n);
+		squarify(kids, x, y, w, h);
+		for (const k of kids) k.laid = false;
+		n.laid = true;
+	}
+	return kids;
+}
+function relayoutAll(root) {
+	const walk = (n) => {
+		if (!n.laid) return;
+		n.laid = false;
+		if (n.kids) for (const k of n.kids) walk(k);
+	};
+	walk(root);
+}
+
+// ---------------------------------------------------------------------------
+// state, camera and drawing
+const canvas = $('view');
+const ctx = canvas.getContext('2d');
+const state = {
+	view: 'fs',
+	byBr: false,
+	edges: true,
+	query: '',
+	match: null, // Set of node paths that matched
+	ancestors: null, // Set of node paths on the way to a match
+};
+const views = {}; // fs, arch: { root, cam, focus }
+let G = null; // the graph
+let selected = null;
+let hovered = null;
+let drawn = []; // [node, sx, sy, sw, sh] in draw order, parents first
+let drawPending = false;
+let cssW = 0;
+let cssH = 0;
+const scheduleDraw = () => {
+	if (drawPending) return;
+	drawPending = true;
+	requestAnimationFrame(() => {
+		drawPending = false;
+		draw();
+	});
+};
+const cur = () => views[state.view];
+
+function resize() {
+	const r = canvas.getBoundingClientRect();
+	const dpr = Math.min(window.devicePixelRatio || 1, 2);
+	cssW = Math.max(1, r.width);
+	cssH = Math.max(1, r.height);
+	canvas.width = Math.round(cssW * dpr);
+	canvas.height = Math.round(cssH * dpr);
+	ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+	const v = cur();
+	if (v && v.root) fitTo(v, v.focus ?? v.root, false);
+	scheduleDraw();
+}
+
+// camera: screen = (world - cam.x) * cam.k
+function fitTo(v, node, animate = true) {
+	const m = 0.01;
+	const k = Math.min(cssW / (node.w * (1 + 2 * m)), cssH / (node.h * (1 + 2 * m)));
+	const target = { k, x: node.x + node.w / 2 - cssW / 2 / k, y: node.y + node.h / 2 - cssH / 2 / k };
+	v.focus = node;
+	if (!animate) {
+		v.cam = target;
+		scheduleDraw();
+		renderCrumbs();
+		return;
+	}
+	const from = { ...v.cam };
+	const t0 = performance.now();
+	const dur = 260;
+	const step = (t) => {
+		const p = Math.min(1, (t - t0) / dur);
+		const e = p < 0.5 ? 2 * p * p : 1 - Math.pow(-2 * p + 2, 2) / 2;
+		// interpolate the visible world rectangle, so zooming feels linear at any depth
+		const lk = Math.log(from.k) + (Math.log(target.k) - Math.log(from.k)) * e;
+		const k = Math.exp(lk);
+		const cxFrom = from.x + cssW / 2 / from.k;
+		const cyFrom = from.y + cssH / 2 / from.k;
+		const cxTo = target.x + cssW / 2 / target.k;
+		const cyTo = target.y + cssH / 2 / target.k;
+		const cx = cxFrom + (cxTo - cxFrom) * e;
+		const cy = cyFrom + (cyTo - cyFrom) * e;
+		v.cam = { k, x: cx - cssW / 2 / k, y: cy - cssH / 2 / k };
+		draw();
+		if (p < 1) requestAnimationFrame(step);
+	};
+	requestAnimationFrame(step);
+	renderCrumbs();
+}
+
+const MAX_DRAWN = 40000;
+let palette = null;
+function readPalette() {
+	const dark = prefersDark();
+	palette = {
+		dark,
+		bg: css('--bg'),
+		fg: css('--fg'),
+		muted: css('--muted'),
+		line: css('--line'),
+		accent: css('--accent'),
+		dirFill: dark ? '#252a33' : '#e7eaef',
+		dirFill2: dark ? '#2b313b' : '#dde1e8',
+		frame: dark ? 'rgba(0,0,0,0.55)' : 'rgba(30,35,45,0.35)',
+		text: dark ? '#e8ebf0' : '#1d2330',
+		leafText: '#ffffff',
+		status: STATUS_COLORS(),
+	};
+}
+
+function nodeFill(n, depth) {
+	if (n.color) return n.type === 'dir' || n.kids ? shade(n.color, palette.dark ? -0.45 + depth * 0.04 : 0.55 - depth * 0.03) : n.color;
+	if (n.type === 'dir' || n.type === 'volume') return depth % 2 ? palette.dirFill2 : palette.dirFill;
+	return PAL[n.type] ?? PAL.other;
+}
+
+function draw() {
+	const v = cur();
+	ctx.clearRect(0, 0, cssW, cssH);
+	if (!v || !v.root || !palette) return;
+	ctx.fillStyle = palette.bg;
+	ctx.fillRect(0, 0, cssW, cssH);
+	drawn = [];
+	const { k, x: camX, y: camY } = v.cam;
+	ctx.textBaseline = 'middle';
+	const searching = state.match !== null;
+	const edgeLevels = [];
+	const visit = (n, depth) => {
+		if (drawn.length > MAX_DRAWN) return;
+		const sx = (n.x - camX) * k;
+		const sy = (n.y - camY) * k;
+		const sw = n.w * k;
+		const sh = n.h * k;
+		if (sw < 0.6 || sh < 0.6) return;
+		if (sx > cssW || sy > cssH || sx + sw < 0 || sy + sh < 0) return;
+		// snap to device pixels so neighbours share an edge
+		const x0 = Math.round(sx);
+		const y0 = Math.round(sy);
+		const x1 = Math.round(sx + sw);
+		const y1 = Math.round(sy + sh);
+		const w = Math.max(1, x1 - x0);
+		const h = Math.max(1, y1 - y0);
+		drawn.push([n, x0, y0, w, h]);
+		let dim = false;
+		if (searching) {
+			const p = n.path;
+			dim = !state.match.has(p) && !state.ancestors.has(p) && !isUnderMatch(n);
+		}
+		ctx.globalAlpha = dim ? 0.25 : 1;
+		ctx.fillStyle = nodeFill(n, depth);
+		ctx.fillRect(x0, y0, w, h);
+		if (w >= 3 && h >= 3) {
+			ctx.strokeStyle = palette.frame;
+			ctx.lineWidth = 1;
+			ctx.strokeRect(x0 + 0.5, y0 + 0.5, w - 1, h - 1);
+		}
+		const canOpen = n.kids !== null && (n.kids !== undefined || n.expand);
+		const big = w * h > 2500 && w > 36 && h > 26;
+		if (canOpen && big) {
+			const kids = layout(n);
+			const head = innerRect(n)[4] * k;
+			if (head >= 9 && w > 30) label(n, x0 + 4, y0 + head / 2 + 1, w - 8, Math.min(13, head * 0.72), palette.text, true);
+			if (n.loading && h > 30) {
+				ctx.fillStyle = palette.muted;
+				ctx.font = '12px "Open Sans", sans-serif';
+				ctx.fillText('loading...', x0 + 6, y0 + head + 12);
+			}
+			if (kids) {
+				for (const c of kids) visit(c, depth + 1);
+				// only the level being looked at: every level at once is unreadable
+				if (state.edges && n.edgeData && (n === v.focus || (v.focus && v.focus.kids === null && n === v.focus.parent))) edgeLevels.push(n);
+			}
+		} else if (w > 34 && h > 13) {
+			const leafLike = n.kids === null || !canOpen;
+			const color = leafLike && !(n.type === 'dir' && !n.color) ? palette.leafText : palette.text;
+			label(n, x0 + 3, y0 + Math.min(h / 2, 9), w - 6, Math.min(12, h * 0.5), color, false, h);
+		}
+		if (n === selected || (searching && state.match.has(n.path))) {
+			ctx.globalAlpha = 1;
+			ctx.strokeStyle = n === selected ? palette.accent : '#f0c419';
+			ctx.lineWidth = 2;
+			ctx.strokeRect(x0 + 1, y0 + 1, w - 2, h - 2);
+		}
+	};
+	visit(v.root, 0);
+	ctx.globalAlpha = 1;
+	for (const n of edgeLevels) drawEdges(n);
+	if (hovered && drawn.some((d) => d[0] === hovered)) {
+		const d = drawn.find((e) => e[0] === hovered);
+		ctx.strokeStyle = palette.accent;
+		ctx.lineWidth = 1;
+		ctx.strokeRect(d[1] + 0.5, d[2] + 0.5, d[3] - 1, d[4] - 1);
+	}
+	if (drawn.length > MAX_DRAWN) {
+		ctx.fillStyle = palette.muted;
+		ctx.font = '11px "Open Sans", sans-serif';
+		ctx.fillText(`${MAX_DRAWN} boxes drawn, zoom in for more`, 8, cssH - 10);
+	}
+	updateFocusFromView();
+}
+
+function isUnderMatch(n) {
+	for (let p = n.parent; p; p = p.parent) if (state.match.has(p.path)) return true;
+	return false;
+}
+
+const sizeLabel = (n) => fmtBytes(n.weight());
+function label(n, x, y, maxW, size, color, header, boxH = 0) {
+	if (size < 7) return;
+	ctx.font = `${header ? 600 : 400} ${size.toFixed(1)}px "Open Sans", sans-serif`;
+	ctx.fillStyle = color;
+	let text = n.name;
+	const extra = header || boxH > size * 2.6 ? '  ' + (n.sizeText ? n.sizeText(n) : sizeLabel(n)) : '';
+	if (header) text += extra;
+	let w = ctx.measureText(text).width;
+	if (w > maxW) {
+		// trim from the middle, file names differ at both ends
+		let lo = 0;
+		let hi = text.length;
+		while (lo < hi) {
+			const mid = (lo + hi + 1) >> 1;
+			const t = text.slice(0, Math.ceil(mid / 2)) + '...' + text.slice(text.length - Math.floor(mid / 2));
+			if (ctx.measureText(t).width <= maxW) lo = mid;
+			else hi = mid - 1;
+		}
+		if (lo < 3) return;
+		text = text.slice(0, Math.ceil(lo / 2)) + '...' + text.slice(text.length - Math.floor(lo / 2));
+	}
+	ctx.fillText(text, x, y);
+	if (!header && extra && boxH > size * 2.6) {
+		ctx.globalAlpha *= 0.8;
+		ctx.font = `${Math.max(7, size - 1).toFixed(1)}px "Open Sans", sans-serif`;
+		const t2 = extra.trim();
+		if (ctx.measureText(t2).width <= maxW) ctx.fillText(t2, x, y + size + 2);
+		ctx.globalAlpha = 1;
+	}
+}
+
+// import edges between the children of an architecture container
+function drawEdges(n) {
+	const data = n.edgeData();
+	if (!data || !data.length) return;
+	const rects = new Map();
+	for (const d of drawn) if (d[0].parent === n) rects.set(d[0], d);
+	let max = 1;
+	for (const e of data) max = Math.max(max, e[2]);
+	ctx.save();
+	for (const [a, b, count] of data) {
+		const ra = rects.get(a);
+		const rb = rects.get(b);
+		if (!ra || !rb) continue;
+		const ax = ra[1] + ra[3] / 2;
+		const ay = ra[2] + ra[4] / 2;
+		const bx = rb[1] + rb[3] / 2;
+		const by = rb[2] + rb[4] / 2;
+		const mx = (ax + bx) / 2 - (by - ay) * 0.15;
+		const my = (ay + by) / 2 + (bx - ax) * 0.15;
+		const t = Math.log(1 + count) / Math.log(1 + max);
+		const focusEdge = hovered && (hovered === a || hovered === b);
+		ctx.strokeStyle = focusEdge ? palette.accent : palette.dark ? 'rgba(255,255,255,0.8)' : 'rgba(20,25,35,0.8)';
+		ctx.globalAlpha = focusEdge ? 0.95 : 0.12 + 0.45 * t;
+		ctx.lineWidth = 0.6 + 3.4 * t;
+		ctx.beginPath();
+		ctx.moveTo(ax, ay);
+		ctx.quadraticCurveTo(mx, my, bx, by);
+		ctx.stroke();
+		// arrow head at the imported end
+		const ang = Math.atan2(by - my, bx - mx);
+		const ah = 5 + 4 * t;
+		ctx.beginPath();
+		ctx.moveTo(bx, by);
+		ctx.lineTo(bx - ah * Math.cos(ang - 0.4), by - ah * Math.sin(ang - 0.4));
+		ctx.lineTo(bx - ah * Math.cos(ang + 0.4), by - ah * Math.sin(ang + 0.4));
+		ctx.closePath();
+		ctx.fillStyle = ctx.strokeStyle;
+		ctx.fill();
+	}
+	ctx.restore();
+}
+
+// the breadcrumb follows free zooming: the deepest container that fills most of the view
+function updateFocusFromView() {
+	const v = cur();
+	if (!v || animatingZoom) return;
+	let best = v.root;
+	const cx = cssW / 2;
+	const cy = cssH / 2;
+	for (const [n, x, y, w, h] of drawn) {
+		if (!n.kids || !n.laid) continue;
+		if (x <= cx && y <= cy && x + w >= cx && y + h >= cy && w * h >= cssW * cssH * 0.45 && n.depth >= best.depth) best = n;
+	}
+	if (best !== v.focus) {
+		v.focus = best;
+		renderCrumbs();
+	}
+}
+let animatingZoom = false;
+
+function renderCrumbs() {
+	const v = cur();
+	const el = $('crumbs');
+	el.textContent = '';
+	if (!v || !v.root) return;
+	const chain = [];
+	for (let n = v.focus ?? v.root; n; n = n.parent) chain.unshift(n);
+	chain.forEach((n, i) => {
+		if (i) {
+			const s = document.createElement('span');
+			s.textContent = '/';
+			el.append(s);
+		}
+		const b = document.createElement('button');
+		b.textContent = n.name;
+		b.title = n.path;
+		b.onclick = () => zoomTo(n);
+		el.append(b);
+	});
+}
+
+function zoomTo(n) {
+	const v = cur();
+	if (!v) return;
+	// make sure every ancestor is laid out so the node has world coordinates
+	const chain = [];
+	for (let p = n; p; p = p.parent) chain.unshift(p);
+	for (const p of chain) if (p.kids !== null) layout(p);
+	animatingZoom = true;
+	fitTo(v, n, true);
+	setTimeout(() => {
+		animatingZoom = false;
+		v.focus = n;
+		renderCrumbs();
+	}, 300);
+}
+
+function hit(x, y) {
+	for (let i = drawn.length - 1; i >= 0; i--) {
+		const d = drawn[i];
+		if (x >= d[1] && y >= d[2] && x < d[1] + d[3] && y < d[2] + d[4]) return d[0];
+	}
+	return null;
+}
+
+// ---------------------------------------------------------------------------
+// pointer input: wheel zooms around the cursor, drag pans, click zooms in
+let dragging = null;
+canvas.addEventListener(
+	'wheel',
+	(e) => {
+		e.preventDefault();
+		const v = cur();
+		if (!v) return;
+		const r = canvas.getBoundingClientRect();
+		const mx = e.clientX - r.left;
+		const my = e.clientY - r.top;
+		const dy = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
+		const f = Math.exp(-dy * 0.0016);
+		const minK = Math.min(cssW / v.root.w, cssH / v.root.h) * 0.5;
+		const k = Math.min(1e13, Math.max(minK, v.cam.k * f));
+		const wx = v.cam.x + mx / v.cam.k;
+		const wy = v.cam.y + my / v.cam.k;
+		v.cam = { k, x: wx - mx / k, y: wy - my / k };
+		scheduleDraw();
+	},
+	{ passive: false },
+);
+canvas.addEventListener('pointerdown', (e) => {
+	const v = cur();
+	if (!v || e.button !== 0) return;
+	canvas.setPointerCapture(e.pointerId);
+	dragging = { x: e.clientX, y: e.clientY, cam: { ...v.cam }, moved: false };
+});
+canvas.addEventListener('pointermove', (e) => {
+	const r = canvas.getBoundingClientRect();
+	const v = cur();
+	if (dragging && v) {
+		const dx = e.clientX - dragging.x;
+		const dy = e.clientY - dragging.y;
+		if (Math.abs(dx) + Math.abs(dy) > 4) dragging.moved = true;
+		if (dragging.moved) {
+			canvas.classList.add('drag');
+			v.cam = { k: dragging.cam.k, x: dragging.cam.x - dx / dragging.cam.k, y: dragging.cam.y - dy / dragging.cam.k };
+			scheduleDraw();
+		}
+		$('tip').hidden = true;
+		return;
+	}
+	const n = hit(e.clientX - r.left, e.clientY - r.top);
+	if (n !== hovered) {
+		hovered = n;
+		scheduleDraw();
+	}
+	showTip(n, e.clientX, e.clientY);
+});
+canvas.addEventListener('pointerleave', () => {
+	hovered = null;
+	$('tip').hidden = true;
+	scheduleDraw();
+});
+canvas.addEventListener('pointerup', (e) => {
+	const d = dragging;
+	dragging = null;
+	canvas.classList.remove('drag');
+	if (!d || d.moved) return;
+	const r = canvas.getBoundingClientRect();
+	const n = hit(e.clientX - r.left, e.clientY - r.top);
+	if (!n) return;
+	select(n);
+	const canOpen = n.kids !== null && (n.kids !== undefined || n.expand);
+	if (canOpen) zoomTo(n);
+});
+canvas.addEventListener('contextmenu', (e) => {
+	e.preventDefault();
+	zoomOut();
+});
+function zoomOut() {
+	const v = cur();
+	if (v && v.focus && v.focus.parent) zoomTo(v.focus.parent);
+}
+window.addEventListener('keydown', (e) => {
+	if (e.target instanceof HTMLInputElement) return;
+	if (e.key === 'Escape' || e.key === 'Backspace') zoomOut();
+});
+
+function showTip(n, cx, cy) {
+	const tip = $('tip');
+	if (!n) {
+		tip.hidden = true;
+		return;
+	}
+	const lines = [`<b>${esc(n.name)}</b>`];
+	lines.push(esc(n.tipText ? n.tipText(n) : defaultTip(n)));
+	tip.innerHTML = lines.join('<br>');
+	tip.hidden = false;
+	const tw = tip.offsetWidth;
+	const th = tip.offsetHeight;
+	tip.style.left = Math.min(window.innerWidth - tw - 6, cx + 14) + 'px';
+	tip.style.top = Math.min(window.innerHeight - th - 6, cy + 14) + 'px';
+}
+function defaultTip(n) {
+	const parts = [fmtBytes(n.size)];
+	if (n.br != null) parts.push('br ' + fmtBytes(n.br));
+	if (n.kids) parts.push(fmtNum(n.kids.length) + ' items');
+	return parts.join(' | ');
+}
+
+// ---------------------------------------------------------------------------
+// graph indexes
+const IDX = {};
+function csr(count, pairs, stride, fromOff, toOff) {
+	const start = new Int32Array(count + 1);
+	for (let i = 0; i < pairs.length; i += stride) start[pairs[i + fromOff] + 1]++;
+	for (let i = 0; i < count; i++) start[i + 1] += start[i];
+	const fill = start.slice(0, count);
+	const list = new Int32Array(pairs.length / stride);
+	const flags = new Uint8Array(pairs.length / stride);
+	for (let i = 0; i < pairs.length; i += stride) {
+		const p = fill[pairs[i + fromOff]]++;
+		list[p] = pairs[i + toOff];
+		flags[p] = stride > 2 ? pairs[i + 2] : 0;
+	}
+	return { start, list, flags };
+}
+const csrGet = (c, i) => {
+	const out = [];
+	for (let p = c.start[i]; p < c.start[i + 1]; p++) out.push([c.list[p], c.flags[p]]);
+	return out;
+};
+function buildIndexes() {
+	const S = G.symbols;
+	const nSym = S.name.length;
+	const nFile = G.files.path.length;
+	IDX.callsOut = csr(nSym, G.calls, 3, 0, 1);
+	IDX.callsIn = csr(nSym, G.calls, 3, 1, 0);
+	IDX.impOut = csr(nFile, G.imports, 3, 0, 1);
+	IDX.impIn = csr(nFile, G.imports, 3, 1, 0);
+	// symbols by parent and top-level symbols by file
+	const kidPairs = [];
+	const topPairs = [];
+	for (let i = 0; i < nSym; i++) {
+		if (S.parent[i] >= 0) kidPairs.push(S.parent[i], i);
+		else if (S.kind[i] !== 0) topPairs.push(S.file[i], i);
+	}
+	IDX.symKids = csr(nSym, kidPairs, 2, 0, 1);
+	IDX.fileSyms = csr(nFile, topPairs, 2, 0, 1);
+	IDX.moduleSym = new Int32Array(nFile).fill(-1);
+	for (let i = 0; i < nSym; i++) if (S.kind[i] === 0) IDX.moduleSym[S.file[i]] = i;
+	IDX.dyn = new Map();
+	for (let i = 0; i < G.dynamic.length; i += 2) {
+		const list = IDX.dyn.get(G.dynamic[i]) ?? [];
+		list.push(G.dynamic[i + 1]);
+		IDX.dyn.set(G.dynamic[i], list);
+	}
+	// HLE dispatch: dll -> fn -> [status, sym]; fn -> [dll...]
+	IDX.api = new Map();
+	IDX.apiAny = new Map();
+	for (const [dll, list] of Object.entries(G.dispatch ?? {})) {
+		const m = new Map();
+		for (const [fn, st, sym] of list) {
+			m.set(fn, [st, sym]);
+			const any = IDX.apiAny.get(fn) ?? [];
+			any.push(dll);
+			IDX.apiAny.set(fn, any);
+		}
+		IDX.api.set(dll, m);
+	}
+	IDX.guessed = new Set(G.dispatchGuessed ?? []);
+	IDX.fileByPath = new Map(G.files.path.map((p, i) => [p, i]));
+}
+const symQual = (i) => {
+	const p = G.symbols.parent[i];
+	return (p >= 0 ? G.symbols.name[p] + '.' : '') + G.symbols.name[i];
+};
+const kindName = (i) => G.kinds[G.symbols.kind[i]];
+
+// status of one import against the HLE: 1 implemented, 2 stub, 4 handled under another DLL, 0 missing
+const CRT_ALIASES = /^(msvcr\d*d?|msvcrt\d*|ucrtbase\w*|api-ms-win-crt-[\w-]+|vcruntime\d+(_\d)?|crtdll|msvcp\d+)\.dll$/;
+function apiStatus(dll, fn) {
+	dll = dll.toLowerCase();
+	const tryDll = (d) => {
+		const m = IDX.api.get(d);
+		return m ? m.get(fn) : undefined;
+	};
+	let hitv = tryDll(dll);
+	if (hitv) return { st: hitv[0], sym: hitv[1], dll };
+	const aliases = [];
+	if (/^(kernelbase|api-ms-win-core-[\w-]+|api-ms-win-downlevel-[\w-]+)\.dll$/.test(dll)) aliases.push('kernel32.dll', 'kernelbase.dll', 'advapi32.dll', 'user32.dll', 'ntdll.dll');
+	if (CRT_ALIASES.test(dll)) aliases.push('msvcrt.dll', 'ucrtapiset.dll', 'crtstring.dll', 'crtmath.dll', 'crttimelocale.dll', 'runtime.dll', 'vcruntime.dll', 'msvcp.dll');
+	if (dll === 'msimg32.dll') aliases.push('gdi32.dll');
+	for (const a of aliases) {
+		hitv = tryDll(a);
+		if (hitv) return { st: hitv[0] === 2 ? 2 : 1, sym: hitv[1], dll: a };
+	}
+	const any = IDX.apiAny.get(fn);
+	if (any && any.length) {
+		const h = tryDll(any[0]);
+		return { st: 4, sym: h ? h[1] : -1, dll: any[0] };
+	}
+	return { st: 0, sym: -1, dll: null };
+}
+const STATUS_TEXT = { 0: 'missing (fallback returns 0 with ERROR_CALL_NOT_IMPLEMENTED)', 1: 'implemented', 2: 'stub', 3: 'forwarded', 4: 'handled under another DLL' };
+
+// ---------------------------------------------------------------------------
+// filesystem view
+let vmIndex = null;
+let vmIndexPromise = null;
+const loadVmIndex = () => {
+	if (!vmIndexPromise) {
+		vmIndexPromise = fetchBrJson('../catalogs/vm-dir-index.json.br').then((j) => {
+			vmIndex = j;
+			return j;
+		});
+	}
+	return vmIndexPromise;
+};
+let peStubs = null;
+let peStubsPromise = null;
+const loadPeStubs = () => {
+	if (!peStubsPromise) {
+		peStubsPromise = fetchBrJson('../catalogs/pe-stubs.json.br').then((j) => {
+			peStubs = j.stubs;
+			IDX.stubByKey = new Map();
+			peStubs.forEach((s, i) => {
+				IDX.stubByKey.set(s.osId + ':' + s.name.toLowerCase(), i);
+				if (!IDX.stubByKey.has('*:' + s.name.toLowerCase())) IDX.stubByKey.set('*:' + s.name.toLowerCase(), i);
+			});
+			return peStubs;
+		});
+	}
+	return peStubsPromise;
+};
+const PE_EXT = /\.(exe|dll|ocx|drv|sys|cpl|scr|acm|ax|tlb)$/i;
+
+// encoded tree entry: [name, size, children|0, br?, meta?]
+function encNode(e, parent, ctxInfo) {
+	const [name, size, kids, br, meta] = e;
+	const isDir = Array.isArray(kids);
+	const n = new TNode(name, size, parent, { type: isDir ? 'dir' : fileType(name), br: br ?? undefined, leaf: !isDir });
+	n.meta = meta ?? null;
+	n.ctx = ctxInfo;
+	if (isDir) n.expand = (self) => kids.map((k) => encNode(k, self, ctxInfo));
+	else attachLeafExpand(n);
+	return n;
+}
+
+function attachLeafExpand(n) {
+	const m = n.meta;
+	if (m && m.app) {
+		n.kids = undefined;
+		n.expand = (self) => loadVapp(self);
+		n.type = 'archive';
+		return;
+	}
+	if (PE_EXT.test(n.name) && !(m && m.prog)) {
+		n.kids = undefined;
+		n.expand = (self) => peStubChildren(self);
+	}
+}
+
+// a PE file opens into its sections when the catalog has a stub for it
+async function peStubChildren(n) {
+	await loadPeStubs();
+	const os = n.ctx && n.ctx.os ? n.ctx.os : 'local';
+	const key = os + ':' + n.name.toLowerCase();
+	let si = IDX.stubByKey.get(key);
+	if (si === undefined) si = IDX.stubByKey.get('*:' + n.name.toLowerCase());
+	if (si === undefined) return null;
+	n.stub = si;
+	const s = peStubs[si];
+	const kids = s.sections.map(([name, va, vsize, rawPtr, rawSize, chars]) => {
+		const c = new TNode(name || '(unnamed)', Math.max(rawSize, 1), n, { leaf: true, type: chars & 0x20000000 ? 'exe' : chars & 0x80 ? 'data' : 'config' });
+		c.tipText = () => `section ${name} | VA ${hex(va)} | virtual ${fmtBytes(vsize)} | raw ${fmtBytes(rawSize)} | ${secFlags(chars)}`;
+		c.section = [name, va, vsize, rawPtr, rawSize, chars];
+		return c;
+	});
+	return kids;
+}
+function secFlags(ch) {
+	const f = [];
+	if (ch & 0x20) f.push('code');
+	if (ch & 0x40) f.push('init data');
+	if (ch & 0x80) f.push('bss');
+	if (ch & 0x20000000) f.push('X');
+	if (ch & 0x40000000) f.push('R');
+	if (ch & 0x80000000) f.push('W');
+	if (ch & 0x02000000) f.push('discardable');
+	return f.join(' ');
+}
+
+// .vapp.br bundles: the manifest lists every file and its role, code vs data
+const CODE_EXT = /\.(exe|dll|ocx|drv|sys|cpl|com|wasm|js|mjs|vxd|386|acm|ax|scr|bat|cmd)$/i;
+async function loadVapp(n) {
+	const j = await fetchBrJson(n.meta.manifest);
+	n.manifest = j;
+	const kids = [];
+	for (const v of j.versions) {
+		const vn = new TNode(`${v.versionLabel} (${v.osName})`, v.rawBytes, n, { type: 'dir' });
+		const code = new TNode('code', 0, vn, { type: 'dir', color: PAL.exe });
+		const data = new TNode('data', 0, vn, { type: 'dir', color: PAL.data });
+		const codeFiles = [];
+		const dataFiles = [];
+		for (const f of v.files) {
+			const base = f.relPath.split('/').pop();
+			const isCode = f.role === 'exe' || f.role === 'dll' || f.role === 'code' || CODE_EXT.test(base);
+			const leaf = new TNode(f.relPath, f.size, isCode ? code : data, { leaf: true, type: fileType(base) });
+			leaf.ctx = { os: v.osId };
+			leaf.vappFile = f;
+			attachLeafExpand(leaf);
+			(isCode ? codeFiles : dataFiles).push(leaf);
+		}
+		code.size = codeFiles.reduce((a, f) => a + f.size, 0);
+		data.size = dataFiles.reduce((a, f) => a + f.size, 0);
+		code.kids = codeFiles.length ? codeFiles : null;
+		data.kids = dataFiles.length ? dataFiles : null;
+		vn.kids = [code, data].filter((x) => x.size > 0);
+		vn.split = [code.size, data.size, codeFiles.length, dataFiles.length];
+		kids.push(vn);
+	}
+	return kids;
+}
+
+// VM disks: children come from vm-dir-index.json.br, dir sizes summed once per disk
+// the index keys directories by lowercased path; entries keep their case
+const vmKey = (rel, name) => (rel ? rel + '/' + name : name).toLowerCase();
+const vmTotals = new Map();
+function vmDirTotals(osId) {
+	if (vmTotals.has(osId)) return vmTotals.get(osId);
+	const dirs = vmIndex.oses[osId].dirs;
+	const totals = new Map();
+	const sum = (rel) => {
+		if (totals.has(rel)) return totals.get(rel);
+		totals.set(rel, 0);
+		let s = 0;
+		for (const e of dirs[rel] ?? []) s += e[2] === 1 ? sum(vmKey(rel, e[0])) : e[1];
+		totals.set(rel, s);
+		return s;
+	};
+	sum('');
+	vmTotals.set(osId, totals);
+	return totals;
+}
+function vmDirChildren(parent, osId, rel) {
+	const dirs = vmIndex.oses[osId].dirs;
+	const totals = vmDirTotals(osId);
+	const ctxInfo = { os: osId };
+	return (dirs[rel] ?? []).map((e) => {
+		if (e[2] === 1) {
+			const sub = vmKey(rel, e[0]);
+			const d = new TNode(e[0], totals.get(sub) ?? 0, parent, { type: 'dir' });
+			d.ctx = ctxInfo;
+			d.expand = (self) => vmDirChildren(self, osId, sub);
+			return d;
+		}
+		const f = new TNode(e[0], e[1], parent, { leaf: true, type: fileType(e[0]) });
+		f.ctx = ctxInfo;
+		f.mtime = e[3];
+		attachLeafExpand(f);
+		return f;
+	});
+}
+
+function buildFsView() {
+	const vols = G.views?.fs?.volumes ?? [];
+	const root = new TNode('vibeOS filesystem', vols.reduce((a, v) => a + v.size, 0), null, { type: 'volume' });
+	root.kids = vols.map((v) => {
+		let n;
+		if (v.tree) {
+			n = encNode(v.tree, root, { os: v.kind === 'web' ? 'local' : null });
+			n.name = v.name;
+		} else {
+			n = new TNode(v.name, v.size, root, { type: 'dir' });
+			n.ctx = { os: v.os };
+			n.expand = async (self) => {
+				await loadVmIndex();
+				return vmDirChildren(self, v.os, '');
+			};
+		}
+		n.size = v.size;
+		n.type = 'volume';
+		n.volume = v;
+		n.sizeText = () => `${fmtBytes(n.weight())}  ${v.label}`;
+		n.color = v.kind === 'vm' ? '#5d7fa8' : v.kind === 'web' ? '#3f9e5a' : v.kind === 'catalog' ? '#b0743c' : '#7a68c8';
+		return n;
+	});
+	root.x = 0;
+	root.y = 0;
+	root.w = 1000 * Math.max(0.5, cssW / cssH);
+	root.h = 1000;
+	return root;
+}
+
+// ---------------------------------------------------------------------------
+// architecture view: block -> subsystem -> folders -> file -> class -> method
+const fileSize = (fi) => (state.byBr ? G.files.br?.[fi] ?? G.files.bytes[fi] : G.files.bytes[fi]);
+function containerOf(name, parent, files, color, type = 'dir') {
+	const n = new TNode(name, 0, parent, { type, color });
+	n.files = files;
+	n.size = files.reduce((a, fi) => a + G.files.bytes[fi], 0);
+	n.br = files.reduce((a, fi) => a + (G.files.br?.[fi] ?? G.files.bytes[fi]), 0);
+	n.lines = files.reduce((a, fi) => a + G.files.lines[fi], 0);
+	n.edgeData = () => archEdges(n);
+	n.tipText = archTip;
+	return n;
+}
+function archTip(n) {
+	if (n.fileIdx !== undefined) {
+		const fi = n.fileIdx;
+		const imp = IDX.impOut.start[fi + 1] - IDX.impOut.start[fi];
+		const by = IDX.impIn.start[fi + 1] - IDX.impIn.start[fi];
+		const syms = IDX.fileSyms.start[fi + 1] - IDX.fileSyms.start[fi];
+		return `${fmtBytes(G.files.bytes[fi])} | br ${fmtBytes(G.files.br?.[fi])} | ${fmtNum(G.files.lines[fi])} lines | imports ${imp} | imported by ${by} | ${syms} symbols`;
+	}
+	if (n.sym !== undefined) {
+		const s = n.sym;
+		const out = IDX.callsOut.start[s + 1] - IDX.callsOut.start[s];
+		const inn = IDX.callsIn.start[s + 1] - IDX.callsIn.start[s];
+		return `${kindName(s)} | ${fmtNum(G.symbols.lines[s])} lines | line ${G.symbols.line[s]} | calls ${out} | called by ${inn}${G.symbols.flags[s] & 1 ? ' | exported' : ''}`;
+	}
+	if (n.api) return `${n.api.dll} ${n.name}: ${STATUS_TEXT[n.api.st]}`;
+	if (n.dll) return `${n.dll[0]} | ${fmtNum(n.dll[2])} APIs | ${fmtNum(n.dll[3])} implemented | ${fmtNum(n.dll[4])} stubs | ~${fmtBytes(n.dll[1])} of dispatch code`;
+	if (n.files) return `${fmtNum(n.files.length)} files | ${fmtNum(n.lines)} lines | ${fmtBytes(n.size)} | br ${fmtBytes(n.br)}`;
+	return defaultTip(n);
+}
+
+// folders below a subsystem, relative to the files' common prefix
+function folderTree(parent, files, color) {
+	const paths = files.map((fi) => G.files.path[fi]);
+	let prefix = paths[0] ? paths[0].slice(0, paths[0].lastIndexOf('/') + 1) : '';
+	for (const p of paths) while (prefix && !p.startsWith(prefix)) prefix = prefix.slice(0, prefix.lastIndexOf('/', prefix.length - 2) + 1);
+	const build = (node, list, pre) => {
+		const dirs = new Map();
+		const direct = [];
+		for (const fi of list) {
+			const rest = G.files.path[fi].slice(pre.length);
+			const slash = rest.indexOf('/');
+			if (slash < 0) direct.push(fi);
+			else {
+				const d = rest.slice(0, slash);
+				if (!dirs.has(d)) dirs.set(d, []);
+				dirs.get(d).push(fi);
+			}
+		}
+		const kids = [];
+		for (const [d, sub] of dirs) {
+			const c = containerOf(d + '/', node, sub, color);
+			c.expand = (self) => build(self, sub, pre + d + '/');
+			kids.push(c);
+		}
+		for (const fi of direct) kids.push(fileNode(fi, node, color));
+		return kids;
+	};
+	return build(parent, files, prefix);
+}
+
+function fileNode(fi, parent, color) {
+	const name = G.files.path[fi].split('/').pop();
+	const n = new TNode(name, G.files.bytes[fi], parent, { type: 'file', color: shade(color, palette && palette.dark ? -0.15 : 0.15) });
+	n.br = G.files.br?.[fi];
+	n.fileIdx = fi;
+	n.lines = G.files.lines[fi];
+	n.tipText = archTip;
+	const syms = IDX.fileSyms.start[fi + 1] - IDX.fileSyms.start[fi];
+	if (syms > 0) n.expand = (self) => symbolNodes(self, csrGet(IDX.fileSyms, fi).map((x) => x[0]), fi, color);
+	else n.kids = null;
+	return n;
+}
+
+// symbols are sized by lines times the file's bytes per line, so they fill the file box
+function symbolNodes(parent, ids, fi, color) {
+	const perLine = G.files.lines[fi] ? G.files.bytes[fi] / G.files.lines[fi] : 40;
+	return ids.map((s) => {
+		const k = kindName(s);
+		const n = new TNode(G.symbols.name[s], G.symbols.lines[s] * perLine, parent, { type: 'symbol', color: KIND_COLORS[k] ?? '#8a919c' });
+		n.sym = s;
+		n.tipText = archTip;
+		n.sizeText = () => fmtNum(G.symbols.lines[s]) + ' lines';
+		const kids = IDX.symKids.start[s + 1] - IDX.symKids.start[s];
+		if (kids > 0) n.expand = (self) => symbolNodes(self, csrGet(IDX.symKids, s).map((x) => x[0]), fi, color);
+		else n.kids = null;
+		return n;
+	});
+}
+
+// the Win32 HLE's DLLs: boxes sized by their share of dispatch code, APIs colored by status
+function dllTableNode(parent) {
+	const dlls = G.views.arch.dlls ?? [];
+	const n = new TNode('DLL dispatch table', dlls.reduce((a, d) => a + d[1], 0), parent, { type: 'dir', color: '#2f9b5f' });
+	n.tipText = () => `${dlls.length} modules | ${fmtNum(dlls.reduce((a, d) => a + d[2], 0))} API names (virtual view over the HLE files)`;
+	n.expand = (self) =>
+		dlls.map((d) => {
+			const c = new TNode(d[0], Math.max(d[1], 200), self, { type: 'dir', color: '#3b7dd8' });
+			c.dll = d;
+			c.tipText = archTip;
+			c.sizeText = () => `${fmtNum(d[3])} impl / ${fmtNum(d[4])} stub`;
+			c.expand = (me) =>
+				(G.dispatch[d[0]] ?? []).map(([fn, st, sym]) => {
+					const a = new TNode(fn, 1, me, { leaf: true, type: 'symbol', color: st === 2 ? palette.status[2] : palette.status[1] });
+					a.api = { dll: d[0], st, sym };
+					a.tipText = archTip;
+					a.sizeText = () => (st === 2 ? 'stub' : 'implemented');
+					return a;
+				});
+			return c;
+		});
+	return n;
+}
+
+function buildArchView() {
+	const arch = G.views?.arch;
+	const root = new TNode('vibeOS', 0, null, { type: 'volume' });
+	if (!arch) return root;
+	root.kids = arch.blocks.map((b) => {
+		const all = b.subs.flatMap((s) => s.files);
+		const bn = containerOf(b.name, root, all, b.color, 'volume');
+		bn.blockId = b.id;
+		bn.kids = b.subs.map((s) => {
+			const sn = containerOf(s.name, bn, s.files, b.color);
+			sn.expand = (self) => {
+				const kids = folderTree(self, s.files, b.color);
+				if (s.name === 'Win32 HLE') kids.unshift(dllTableNode(self));
+				return kids;
+			};
+			return sn;
+		});
+		return bn;
+	});
+	root.files = root.kids.flatMap((b) => b.files);
+	root.size = root.kids.reduce((a, b) => a + b.size, 0);
+	root.edgeData = () => archEdges(root);
+	root.tipText = archTip;
+	root.lines = root.kids.reduce((a, b) => a + b.lines, 0);
+	root.x = 0;
+	root.y = 0;
+	root.w = 1000 * Math.max(0.5, cssW / cssH);
+	root.h = 1000;
+	return root;
+}
+
+// aggregated import edges among the children of `n`
+function archEdges(n) {
+	if (n._edges) return n._edges;
+	const kids = n.kids;
+	if (!kids) return null;
+	const owner = new Map();
+	for (const c of kids) if (c.files) for (const fi of c.files) owner.set(fi, c);
+	if (!owner.size) return (n._edges = []);
+	const agg = new Map();
+	for (let i = 0; i < G.imports.length; i += 3) {
+		const a = owner.get(G.imports[i]);
+		if (!a) continue;
+		const b = owner.get(G.imports[i + 1]);
+		if (!b || a === b) continue;
+		let m = agg.get(a);
+		if (!m) agg.set(a, (m = new Map()));
+		m.set(b, (m.get(b) ?? 0) + 1);
+	}
+	const out = [];
+	for (const [a, m] of agg) for (const [b, c] of m) out.push([a, b, c]);
+	return (n._edges = out);
+}
+
+// find the arch node for a file index (expanding folders on the way)
+function archNodeForFile(fi) {
+	const root = views.arch.root;
+	for (const b of root.kids) {
+		if (!b.files.includes(fi)) continue;
+		for (const s of b.kids) {
+			if (!s.files.includes(fi)) continue;
+			let node = s;
+			for (let guard = 0; guard < 40; guard++) {
+				const kids = node.children();
+				if (!kids) return node;
+				const next = kids.find((k) => k.fileIdx === fi || (k.files && k.files.includes(fi)));
+				if (!next) return node;
+				if (next.fileIdx === fi) return next;
+				node = next;
+			}
+			return node;
+		}
+	}
+	return null;
+}
+function archNodeForSymbol(s) {
+	const chain = [];
+	for (let p = s; p >= 0; p = G.symbols.parent[p]) chain.unshift(p);
+	let node = archNodeForFile(G.symbols.file[s]);
+	for (const id of chain) {
+		if (!node) return null;
+		const kids = node.children();
+		const next = kids && kids.find((k) => k.sym === id);
+		if (!next) return node;
+		node = next;
+	}
+	return node;
+}
+function gotoSymbol(s) {
+	switchView('arch');
+	const n = archNodeForSymbol(s);
+	if (n) {
+		select(n);
+		zoomTo(n.kids === null ? n.parent : n);
+	}
+}
+function gotoFile(fi) {
+	switchView('arch');
+	const n = archNodeForFile(fi);
+	if (n) {
+		select(n);
+		zoomTo(n);
+	}
+}
+
+// ---------------------------------------------------------------------------
+// details panel
+function select(n) {
+	selected = n;
+	showDetails(n);
+	scheduleDraw();
+}
+const kv = (rows) => '<div class="kv">' + rows.filter(Boolean).map(([k, v]) => `<b>${esc(k)}</b><span>${v}</span>`).join('') + '</div>';
+function listHtml(items, limit = 200) {
+	const shown = items.slice(0, limit);
+	let html = '<ul class="list">' + shown.map((it) => `<li data-act="${esc(it.act ?? '')}" title="${esc(it.title ?? it.text)}" class="${it.act ? '' : 'static'}">${it.html ?? esc(it.text)}</li>`).join('') + '</ul>';
+	if (items.length > limit) html += `<div class="muted">and ${fmtNum(items.length - limit)} more</div>`;
+	return html;
+}
+$('side').addEventListener('click', (e) => {
+	const t = e.target.closest('[data-act]');
+	if (!t || !t.dataset.act) return;
+	const [kind, arg, arg2] = t.dataset.act.split(':');
+	if (kind === 'file') gotoFile(Number(arg));
+	else if (kind === 'sym') gotoSymbol(Number(arg));
+	else if (kind === 'stub') openPe({ type: 'stub', index: Number(arg) });
+	else if (kind === 'prog') openPe({ type: 'prog', id: arg, v: Number(arg2) });
+	else if (kind === 'local') openPe({ type: 'local', url: decodeURIComponent(arg) });
+	else if (kind === 'search') {
+		const r = searchResults[Number(arg)];
+		if (r) r.go();
+	} else if (kind === 'expand' && selected) {
+		selected.children();
+		zoomTo(selected);
+	}
+});
+
+function symbolList(ids) {
+	return ids.map(([s, f]) => ({
+		html: `<span class="dot" style="background:${KIND_COLORS[kindName(s)]}"></span>${esc(symQual(s))} <span class="muted">${esc(G.files.path[G.symbols.file[s]].split('/').pop())}:${G.symbols.line[s]}${f & 2 ? ' (guessed)' : ''}</span>`,
+		title: `${symQual(s)} ${G.files.path[G.symbols.file[s]]}:${G.symbols.line[s]}`,
+		act: 'sym:' + s,
+	}));
+}
+
+function showDetails(n) {
+	const side = $('side');
+	if (!n) {
+		side.innerHTML = defaultSide();
+		return;
+	}
+	const h = [`<h2>${esc(n.name)}</h2><div class="muted mono">${esc(n.path)}</div>`];
+	if (n.error) h.push(`<p style="color:var(--miss)">${esc(n.error)}</p>`);
+	if (n.sym !== undefined) {
+		const s = n.sym;
+		const fi = G.symbols.file[s];
+		h.push(
+			kv([
+				['kind', esc(kindName(s))],
+				['file', `<a href="#" data-act="file:${fi}">${esc(G.files.path[fi])}</a>:${G.symbols.line[s]}`],
+				['lines', fmtNum(G.symbols.lines[s])],
+				['exported', G.symbols.flags[s] & 1 ? 'yes' : 'no'],
+				G.symbols.flags[s] & 2 ? ['async', 'yes'] : null,
+				G.symbols.flags[s] & 4 ? ['static', 'yes'] : null,
+				G.symbols.params[s] ? ['params', `<span class="mono">${esc(G.symbols.params[s])}</span>`] : null,
+				G.symbols.ret[s] ? ['returns', `<span class="mono">${esc(G.symbols.ret[s])}</span>`] : null,
+			]),
+		);
+		const out = csrGet(IDX.callsOut, s);
+		const inn = csrGet(IDX.callsIn, s);
+		h.push(`<h3>Calls (${out.length})</h3>` + listHtml(symbolList(out)));
+		h.push(`<h3>Called by (${inn.length})</h3>` + listHtml(symbolList(inn)));
+		const dyn = IDX.dyn.get(s);
+		if (dyn) h.push(`<h3>Dynamic imports</h3>` + listHtml(dyn.map((f) => ({ text: G.files.path[f], act: 'file:' + f }))));
+		const apis = [];
+		for (const [dll, m] of IDX.api) for (const [fn, [st, sym]] of m) if (sym === s) apis.push([dll, fn, st]);
+		if (apis.length) h.push(`<h3>HLE exports handled here (${apis.length})</h3>` + listHtml(apis.map(([d, f, st]) => ({ html: `<span class="dot" style="background:${palette.status[st]}"></span>${esc(d)}!${esc(f)}` }))));
+	} else if (n.fileIdx !== undefined) {
+		const fi = n.fileIdx;
+		h.push(
+			kv([
+				['bytes', fmtBytes(G.files.bytes[fi])],
+				['Brotli', fmtBytes(G.files.br?.[fi])],
+				['lines', fmtNum(G.files.lines[fi])],
+			]),
+		);
+		const fileLink = ([f, flags]) => ({ text: G.files.path[f] + (flags & 2 && !(flags & 1) ? ' (type)' : '') + (flags & 4 ? ' (dynamic)' : '') + (flags & 8 ? ' (re-export)' : ''), act: G.files.kind[f] <= 1 || G.files.kind[f] === 4 ? 'file:' + f : '' });
+		const out = csrGet(IDX.impOut, fi);
+		const inn = csrGet(IDX.impIn, fi);
+		h.push(`<h3>Imports (${out.length})</h3>` + listHtml(out.map(fileLink)));
+		h.push(`<h3>Imported by (${inn.length})</h3>` + listHtml(inn.map(fileLink)));
+		const syms = csrGet(IDX.fileSyms, fi).sort((a, b) => G.symbols.lines[b[0]] - G.symbols.lines[a[0]]);
+		h.push(`<h3>Symbols (${syms.length})</h3>` + listHtml(symbolList(syms)));
+	} else if (n.api) {
+		h.push(kv([['module', esc(n.api.dll)], ['status', STATUS_TEXT[n.api.st]], IDX.guessed.has(n.api.dll) ? ['note', 'module named after its dispatch function, no router compares this DLL name'] : null]));
+		if (n.api.sym >= 0) h.push(`<h3>Handler</h3>` + listHtml(symbolList([[n.api.sym, 0]])));
+	} else if (n.dll) {
+		const list = G.dispatch[n.dll[0]] ?? [];
+		h.push(kv([['APIs', fmtNum(n.dll[2])], ['implemented', fmtNum(n.dll[3])], ['stubs', fmtNum(n.dll[4])], ['dispatch code', '~' + fmtBytes(n.dll[1])]]));
+		const handlers = [...new Set(list.map((e) => e[2]))];
+		h.push(`<h3>Dispatch functions (${handlers.length})</h3>` + listHtml(symbolList(handlers.map((s) => [s, 0]))));
+	} else if (n.files) {
+		h.push(kv([['files', fmtNum(n.files.length)], ['lines', fmtNum(n.lines)], ['bytes', fmtBytes(n.size)], ['Brotli', fmtBytes(n.br)]]));
+		const edges = n.parent ? (archEdges(n.parent) ?? []) : [];
+		const outE = edges.filter((e) => e[0] === n).sort((a, b) => b[2] - a[2]);
+		const inE = edges.filter((e) => e[1] === n).sort((a, b) => b[2] - a[2]);
+		if (outE.length) h.push(`<h3>Depends on (imports)</h3>` + listHtml(outE.map((e) => ({ text: `${e[1].name}  ${e[2]}` }))));
+		if (inE.length) h.push(`<h3>Used by</h3>` + listHtml(inE.map((e) => ({ text: `${e[0].name}  ${e[2]}` }))));
+		const top = [...n.files].sort((a, b) => G.files.bytes[b] - G.files.bytes[a]).slice(0, 30);
+		h.push(`<h3>Largest files</h3>` + listHtml(top.map((f) => ({ text: `${G.files.path[f]}  ${fmtBytes(G.files.bytes[f])}`, act: 'file:' + f }))));
+	} else {
+		fsDetails(n, h);
+	}
+	side.innerHTML = h.join('');
+}
+
+function fsDetails(n, h) {
+	const rows = [['size', fmtBytes(n.size)]];
+	if (n.br != null) rows.push(['Brotli', fmtBytes(n.br) + (n.size ? ` (${((n.br / n.size) * 100).toFixed(1)}%)` : '')]);
+	if (n.volume) rows.push(['volume', esc(n.volume.label)], ['files', fmtNum(n.volume.files)]);
+	if (n.kids) rows.push(['items', fmtNum(n.kids.length)]);
+	if (n.mtime) rows.push(['modified', new Date(n.mtime * 1000).toISOString().slice(0, 10)]);
+	if (n.ctx && n.ctx.os) rows.push(['disk', esc(n.ctx.os)]);
+	const m = n.meta;
+	if (m && m.app) rows.push(['app', esc(m.title)], ['files', fmtNum(m.files)], ['systems', esc((m.os ?? []).join(', '))]);
+	if (m && m.aot) rows.push(['AOT blocks', fmtNum(m.blocks)], ['x86 instructions', fmtNum(m.insns)]);
+	if (n.section) rows.push(['virtual address', hex(n.section[1])], ['virtual size', fmtBytes(n.section[2])], ['flags', secFlags(n.section[5])]);
+	if (n.split) rows.push(['code', `${fmtBytes(n.split[0])} in ${fmtNum(n.split[2])} files`], ['data', `${fmtBytes(n.split[1])} in ${fmtNum(n.split[3])} files`]);
+	h.push(kv(rows));
+	if (n.manifest) {
+		const totals = n.manifest.versions.map((v) => {
+			let code = 0;
+			for (const f of v.files) if (f.role === 'exe' || f.role === 'dll' || CODE_EXT.test(f.relPath)) code += f.size;
+			return `${v.versionLabel}: code ${fmtBytes(code)}, data ${fmtBytes(v.rawBytes - code)}`;
+		});
+		h.push('<h3>Code and data</h3>' + listHtml(totals.map((t) => ({ text: t }))));
+	}
+	if (m && m.app && !n.manifest && !n.loading) h.push(`<button class="btn" data-act="expand">Load manifest</button>`);
+	if (m && m.prog !== undefined) h.push(`<button class="btn" data-act="prog:${esc(m.prog)}:${m.v}">Open in PE inspector</button>`);
+	if (n.stub !== undefined) {
+		const s = peStubs[n.stub];
+		const imports = Object.entries(s.imports ?? {});
+		let impl = 0;
+		let stub = 0;
+		let miss = 0;
+		for (const [dll, fns] of imports) for (const fn of fns) {
+			const st = apiStatus(dll, fn).st;
+			if (st === 0) miss++;
+			else if (st === 2) stub++;
+			else impl++;
+		}
+		h.push(`<h3>PE</h3>` + kv([['machine', s.machine === 0x8664 ? 'x64' : s.machine === 0x14c ? 'x86' : hex(s.machine, 4)], ['sections', s.sections.length], ['imports', `${imports.length} DLLs`], ['exports', fmtNum(s.exports.length)], ['HLE coverage', `<span style="color:var(--ok)">${impl}</span> / <span style="color:var(--stub)">${stub}</span> / <span style="color:var(--miss)">${miss}</span>`]]));
+		h.push(`<button class="btn" data-act="stub:${n.stub}">Open in PE inspector</button>`);
+	} else if (PE_EXT.test(n.name) && n.kids === null && !n.loading) {
+		h.push('<p class="muted">No PE stub in pe-stubs.json.br for this file.</p>');
+	}
+	if (n.name.toLowerCase().endsWith('.exe') && n.ctx && n.ctx.os === 'local') {
+		const url = '/' + n.path.split('/').slice(2).join('/');
+		h.push(`<button class="btn" data-act="local:${encodeURIComponent(url)}">Open file in PE inspector</button>`);
+	}
+}
+
+function defaultSide() {
+	if (!G) return '';
+	const s = G.stats;
+	const help = {
+		fs: 'Volumes of the running system: the session root image, every VM disk (as its guest sees C:\\), the deployed site and the vibeDOS catalog. Click a box to zoom in, scroll to zoom, drag to pan, right-click or Esc to zoom out. PE files open into their sections, .vapp.br bundles into code and data.',
+		arch: 'Source grouped into blocks and subsystems, down to classes and methods. Lines between boxes are import dependencies among the boxes of the level you are looking at (arrow at the imported side).',
+	}[state.view] ?? '';
+	return `<h2>vibeOS ${esc(G.commit || '')}</h2><p class="muted">${esc(help)}</p>` +
+		kv([
+			['source files', fmtNum(s.sourceFiles)],
+			['lines', fmtNum(s.sourceLines)],
+			['symbols', fmtNum(s.symbols)],
+			['call edges', fmtNum(s.callEdges)],
+			['import edges', fmtNum(s.importEdges)],
+			['HLE APIs', `${fmtNum(s.dispatchApis)} in ${fmtNum(s.dispatchModules)} modules`],
+			['generated', esc(G.generatedAt.slice(0, 19).replace('T', ' '))],
+		]) +
+		`<div class="legend" style="margin-top:10px">${Object.entries({ exe: 'executable', dll: 'DLL', image: 'image', wasm: 'WASM', text: 'text', config: 'config', code: 'source', archive: 'archive' })
+			.map(([k, v]) => `<span><span class="dot" style="background:${PAL[k]}"></span>${v}</span>`)
+			.join('')}</div>`;
+}
+
+// ---------------------------------------------------------------------------
+// search
+let searchResults = [];
+let searchTimer = 0;
+$('search').addEventListener('input', () => {
+	clearTimeout(searchTimer);
+	searchTimer = setTimeout(runSearch, 160);
+});
+function setMatches(paths) {
+	if (!paths) {
+		state.match = null;
+		state.ancestors = null;
+		return;
+	}
+	state.match = new Set(paths);
+	state.ancestors = new Set();
+	for (const p of paths) {
+		let i = p.lastIndexOf('/');
+		while (i > 0) {
+			state.ancestors.add(p.slice(0, i));
+			i = p.lastIndexOf('/', i - 1);
+		}
+	}
+}
+function runSearch() {
+	const q = $('search').value.trim().toLowerCase();
+	state.query = q;
+	searchResults = [];
+	if (q.length < 2) {
+		setMatches(null);
+		scheduleDraw();
+		if (state.view === 'pe') renderPeList();
+		else showDetails(selected);
+		return;
+	}
+	if (state.view === 'pe') {
+		renderPeList();
+		return;
+	}
+	if (state.view === 'targets') {
+		renderTargets();
+		return;
+	}
+	const LIMIT = 400;
+	if (state.view === 'fs') {
+		const root = views.fs.root;
+		for (const vol of root.kids) {
+			if (searchResults.length >= LIMIT) break;
+			const v = vol.volume;
+			if (v.tree) {
+				const walk = (e, names) => {
+					if (searchResults.length >= LIMIT) return;
+					const kids = e[2];
+					if (!Array.isArray(kids)) return;
+					for (const k of kids) {
+						const nm = [...names, k[0]];
+						if (k[0].toLowerCase().includes(q)) addFsResult(vol, nm);
+						if (Array.isArray(k[2])) walk(k, nm);
+					}
+				};
+				walk(v.tree, []);
+			} else if (vmIndex) {
+				const dirs = vmIndex.oses[v.os].dirs;
+				// rebuild case-preserving paths: the keys are lowercase
+				const walkVm = (rel, names) => {
+					for (const e of dirs[rel] ?? []) {
+						if (searchResults.length >= LIMIT) return;
+						const nm = [...names, e[0]];
+						if (e[0].toLowerCase().includes(q)) addFsResult(vol, nm);
+						if (e[2] === 1) walkVm(vmKey(rel, e[0]), nm);
+					}
+				};
+				walkVm('', []);
+			}
+		}
+	} else if (state.view === 'arch') {
+		G.files.path.forEach((p, fi) => {
+			if (searchResults.length >= LIMIT || (G.files.kind[fi] > 1 && G.files.kind[fi] !== 4)) return;
+			if (p.toLowerCase().split('/').pop().includes(q)) {
+				searchResults.push({ text: p, go: () => gotoFile(fi), path: () => archNodeForFile(fi)?.path });
+			}
+		});
+		const S = G.symbols;
+		for (let s = 0; s < S.name.length && searchResults.length < LIMIT; s++) {
+			if (S.kind[s] === 0) continue;
+			if (S.name[s].toLowerCase().includes(q)) searchResults.push({ text: symQual(s) + '  ' + G.files.path[S.file[s]].split('/').pop(), sym: s, go: () => gotoSymbol(s), path: () => null });
+		}
+		for (const [dll, m] of IDX.api) {
+			for (const fn of m.keys()) if (searchResults.length < LIMIT && fn.toLowerCase().includes(q)) {
+				const sym = m.get(fn)[1];
+				searchResults.push({ text: `${dll}!${fn}`, go: () => gotoSymbol(sym), path: () => null });
+			}
+		}
+	}
+	// highlight what is already materialized in the tree
+	const paths = [];
+	for (const r of searchResults) {
+		const p = r.path ? r.path() : null;
+		if (p) paths.push(p);
+	}
+	setMatches(paths.length ? paths : []);
+	scheduleDraw();
+	const side = $('side');
+	side.innerHTML = `<h2>Search: ${esc(q)}</h2><div class="muted">${fmtNum(searchResults.length)}${searchResults.length >= LIMIT ? '+' : ''} results${state.view === 'fs' && !vmIndex ? ' (VM disks still loading)' : ''}</div>` + listHtml(searchResults.map((r, i) => ({ text: r.text, act: 'search:' + i })), LIMIT);
+}
+async function childrenAsync(node) {
+	let kids = node.children();
+	for (let i = 0; !kids && node.loading && i < 300; i++) {
+		await new Promise((r) => setTimeout(r, 50));
+		kids = node.kids ?? null;
+	}
+	return kids;
+}
+function addFsResult(vol, names) {
+	const path = vol.path + '/' + names.join('/');
+	searchResults.push({
+		text: vol.name + '/' + names.join('/'),
+		path: () => path,
+		go: async () => {
+			let node = vol;
+			for (const nm of names) {
+				const kids = await childrenAsync(node);
+				const next = kids && kids.find((k) => k.name === nm);
+				if (!next) break;
+				node = next;
+			}
+			select(node);
+			zoomTo(node.kids === null ? node.parent : node);
+		},
+	});
+}
+
+// ---------------------------------------------------------------------------
+// compilation targets
+const STATUS_LABEL = {
+	used: 'in this target',
+	shared: 'shared by both targets',
+	unneeded: 'not needed',
+	'unneeded-web': 'not needed in the web build',
+	'unneeded-native': 'not needed natively',
+};
+function renderTargets() {
+	const t = G.views?.targets;
+	const el = $('targets');
+	if (!t) {
+		el.innerHTML = '<p>No targets data in graph.json.br. Run node tooling/build-analyzer.mjs.</p>';
+		return;
+	}
+	const q = state.query;
+	const max = Math.max(...t.browser.concat(t.native).map((m) => m.bytes || 1));
+	const card = (m, col, i) => {
+		const cls = m.status.startsWith('unneeded') ? 'unneeded' : m.status;
+		const hidden = q && !m.name.toLowerCase().includes(q) && !(m.note ?? '').toLowerCase().includes(q);
+		if (hidden) return '';
+		const pct = Math.max(1, (Math.log(1 + m.bytes) / Math.log(1 + max)) * 100);
+		return `<div class="card ${cls}" data-col="${col}" data-i="${i}">
+			<div class="row"><b class="mono">${esc(m.name)}</b><span class="badge">${esc(STATUS_LABEL[m.status] ?? m.status)}</span></div>
+			<div class="bar" style="width:${pct.toFixed(1)}%"></div>
+			<div class="row muted"><span>${fmtNum(m.files)} files${m.lines ? ', ' + fmtNum(m.lines) + ' lines' : ''}</span><span>${fmtBytes(m.bytes)}${m.br != null ? ' | br ' + fmtBytes(m.br) : ''}</span></div>
+			<div class="muted" style="font-size:12px">${esc(m.note ?? '')}${m.deps && m.deps.length ? '<br>depends on: ' + esc(m.deps.join(', ')) : ''}</div>
+		</div>`;
+	};
+	const sum = (list, pred) => list.filter(pred).reduce((a, m) => a + m.bytes, 0);
+	const chunks = G.views.chunks ?? [];
+	el.innerHTML = `<div class="legend"><span><span class="dot" style="background:var(--accent)"></span>in the target</span><span><span class="dot" style="background:var(--ok)"></span>shared by both</span><span style="opacity:.5"><span class="dot" style="background:var(--muted)"></span>greyed: not needed by that target</span></div>
+	<div class="cols">
+		<div class="col"><h2>Browser (vibeOS web)</h2><div class="muted" style="margin-bottom:6px">${fmtBytes(sum(t.browser, (m) => !m.status.startsWith('unneeded') && !m.name.startsWith('dist/')))} of sources and wasm, compiled by Astro to dist/_astro</div>${t.browser.map((m, i) => card(m, 'browser', i)).join('')}
+			<h2 style="margin-top:14px">dist/_astro chunks</h2>
+			<table><thead><tr><th>chunk</th><th>origin</th><th class="num">raw</th><th class="num">Brotli</th></tr></thead><tbody>${chunks.map((c) => `<tr><td class="mono">${esc(c.name)}</td><td class="muted">${esc(c.group)}</td><td class="num">${fmtBytes(c.bytes)}</td><td class="num">${fmtBytes(c.br)}</td></tr>`).join('')}</tbody></table>
+		</div>
+		<div class="col"><h2>Native (vibeNative)</h2><div class="muted" style="margin-bottom:6px">${fmtBytes(sum(t.native, (m) => !m.status.startsWith('unneeded')))} of Rust and C in the native build</div>${t.native.map((m, i) => card(m, 'native', i)).join('')}</div>
+	</div>`;
+}
+$('targets').addEventListener('click', (e) => {
+	const c = e.target.closest('.card');
+	if (!c) return;
+	const m = G.views.targets[c.dataset.col][Number(c.dataset.i)];
+	switchView('arch');
+	const root = views.arch.root;
+	let target = null;
+	const name = m.name.replace(/ TypeScript$/, '');
+	const wanted = (fi) => G.files.path[fi].startsWith(name.replace(/\/\*.*$/, '').replace(/ \(.*$/, '') + '/');
+	for (const b of root.kids) {
+		for (const s of b.kids) if (s.files.length && s.files.every(wanted)) target = target && target.files.length >= s.files.length ? target : s;
+		if (b.files.length && b.files.every(wanted)) target = b;
+	}
+	if (!target) for (const b of root.kids) if (b.files.some(wanted)) target = b;
+	if (target) {
+		select(target);
+		zoomTo(target);
+	}
+});
+
+// ---------------------------------------------------------------------------
+// PE and NE parsing (headers, sections, imports, exports, resources, TLS, .pdata)
+const RT_NAMES = { 1: 'CURSOR', 2: 'BITMAP', 3: 'ICON', 4: 'MENU', 5: 'DIALOG', 6: 'STRING', 7: 'FONTDIR', 8: 'FONT', 9: 'ACCELERATOR', 10: 'RCDATA', 11: 'MESSAGETABLE', 12: 'GROUP_CURSOR', 14: 'GROUP_ICON', 16: 'VERSION', 17: 'DLGINCLUDE', 19: 'PLUGPLAY', 20: 'VXD', 21: 'ANICURSOR', 22: 'ANIICON', 23: 'HTML', 24: 'MANIFEST' };
+const DIR_NAMES = ['Export', 'Import', 'Resource', 'Exception (.pdata)', 'Security', 'Base relocation', 'Debug', 'Architecture', 'Global ptr', 'TLS', 'Load config', 'Bound import', 'IAT', 'Delay import', 'CLR runtime', 'Reserved'];
+const MACHINES = { 0x14c: 'i386', 0x8664: 'x64 (AMD64)', 0x1c0: 'ARM', 0xaa64: 'ARM64', 0x200: 'IA-64', 0x1c4: 'ARMv7 Thumb-2' };
+const SUBSYSTEMS = { 1: 'native', 2: 'Windows GUI', 3: 'Windows console', 5: 'OS/2 console', 7: 'POSIX console', 9: 'Windows CE GUI', 10: 'EFI application', 14: 'Xbox', 16: 'boot application' };
+
+function parseBinary(bytes, opts = {}) {
+	const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+	const len = bytes.byteLength;
+	const u8 = (o) => (o >= 0 && o < len ? bytes[o] : 0);
+	const u16 = (o) => (o >= 0 && o + 2 <= len ? dv.getUint16(o, true) : 0);
+	const u32 = (o) => (o >= 0 && o + 4 <= len ? dv.getUint32(o, true) : 0);
+	const u64 = (o) => (o >= 0 && o + 8 <= len ? Number(dv.getBigUint64(o, true)) : 0);
+	const cstr = (o, max = 256) => {
+		let s = '';
+		for (let i = 0; i < max && o + i < len; i++) {
+			const c = bytes[o + i];
+			if (!c) break;
+			s += String.fromCharCode(c);
+		}
+		return s;
+	};
+	const out = { format: 'unknown', warnings: [], size: opts.fileSize ?? len };
+	if (u16(0) !== 0x5a4d) {
+		out.warnings.push('no MZ header');
+		return out;
+	}
+	const lfanew = u32(0x3c);
+	const sig = u16(lfanew);
+	if (sig === 0x454e) return parseNe(bytes, lfanew, out, { u8, u16, u32, cstr });
+	if (u32(lfanew) !== 0x4550) {
+		out.format = 'MZ (DOS)';
+		return out;
+	}
+	out.format = 'PE';
+	const coff = lfanew + 4;
+	const h = (out.headers = {
+		machine: u16(coff),
+		sections: u16(coff + 2),
+		timeDateStamp: u32(coff + 4),
+		optSize: u16(coff + 16),
+		characteristics: u16(coff + 18),
+	});
+	const opt = coff + 20;
+	h.magic = u16(opt);
+	const pe64 = h.magic === 0x20b;
+	out.pe64 = pe64;
+	h.linker = u8(opt + 2) + '.' + u8(opt + 3);
+	h.sizeOfCode = u32(opt + 4);
+	h.entry = u32(opt + 16);
+	h.imageBase = pe64 ? u64(opt + 24) : u32(opt + 28);
+	h.sectionAlign = u32(opt + 32);
+	h.fileAlign = u32(opt + 36);
+	h.osVersion = u16(opt + 40) + '.' + u16(opt + 42);
+	h.subsystemVersion = u16(opt + 48) + '.' + u16(opt + 50);
+	h.sizeOfImage = u32(opt + 56);
+	h.sizeOfHeaders = u32(opt + 60);
+	h.checksum = u32(opt + 64);
+	h.subsystem = u16(opt + 68);
+	h.dllCharacteristics = u16(opt + 70);
+	const ddOff = opt + (pe64 ? 112 : 96);
+	const nDirs = Math.min(16, u32(opt + (pe64 ? 108 : 92)));
+	out.dirs = [];
+	for (let i = 0; i < nDirs; i++) out.dirs.push([u32(ddOff + i * 8), u32(ddOff + i * 8 + 4)]);
+	const secOff = opt + h.optSize;
+	out.sections = [];
+	for (let i = 0; i < h.sections && i < 96; i++) {
+		const o = secOff + i * 40;
+		out.sections.push([cstr(o, 8), u32(o + 12), u32(o + 8), u32(o + 20), u32(o + 16), u32(o + 36)]);
+	}
+	if (opts.headersOnly) return out;
+	const rva2off = (rva) => {
+		for (const [, va, vs, ptr, raw] of out.sections) {
+			const span = Math.max(vs, raw);
+			if (rva >= va && rva < va + span) return rva - va + ptr;
+		}
+		return rva < h.sizeOfHeaders ? rva : -1;
+	};
+	const dir = (i) => (out.dirs[i] && out.dirs[i][0] ? out.dirs[i] : null);
+	const ptrSize = pe64 ? 8 : 4;
+	const readThunk = (o) => (pe64 ? [u32(o), u32(o + 4)] : [u32(o), 0]);
+	const thunkList = (rva) => {
+		const fns = [];
+		let o = rva2off(rva);
+		for (let i = 0; o >= 0 && i < 20000; i++, o += ptrSize) {
+			const [lo, hi] = readThunk(o);
+			if (!lo && !hi) break;
+			const byOrdinal = pe64 ? (hi & 0x80000000) !== 0 : (lo & 0x80000000) !== 0;
+			if (byOrdinal) fns.push('Ordinal#' + (lo & 0xffff));
+			else {
+				const no = rva2off(lo & 0x7fffffff);
+				fns.push(no >= 0 ? cstr(no + 2) : '?');
+			}
+		}
+		return fns;
+	};
+	try {
+		out.imports = {};
+		const d = dir(1);
+		if (d) {
+			let o = rva2off(d[0]);
+			for (let i = 0; o >= 0 && i < 512; i++, o += 20) {
+				const oft = u32(o);
+				const nameRva = u32(o + 12);
+				const ft = u32(o + 16);
+				if (!nameRva && !ft) break;
+				const no = rva2off(nameRva);
+				const name = no >= 0 ? cstr(no) : '?';
+				out.imports[name] = thunkList(oft || ft);
+			}
+		}
+		const dd = dir(13);
+		if (dd) {
+			out.delayImports = {};
+			let o = rva2off(dd[0]);
+			for (let i = 0; o >= 0 && i < 256; i++, o += 32) {
+				const nameRva = u32(o + 4);
+				const intRva = u32(o + 16);
+				if (!nameRva) break;
+				const no = rva2off(nameRva);
+				out.delayImports[no >= 0 ? cstr(no) : '?'] = thunkList(intRva);
+			}
+		}
+	} catch (err) {
+		out.warnings.push('import table: ' + err.message);
+	}
+	try {
+		out.exports = [];
+		const d = dir(0);
+		if (d) {
+			const o = rva2off(d[0]);
+			const nameOff = rva2off(u32(o + 12));
+			out.exportName = nameOff >= 0 ? cstr(nameOff) : '';
+			const base = u32(o + 16);
+			const nFuncs = Math.min(u32(o + 20), 65536);
+			const nNames = Math.min(u32(o + 24), 65536);
+			const funcs = rva2off(u32(o + 28));
+			const names = rva2off(u32(o + 32));
+			const ords = rva2off(u32(o + 36));
+			const named = new Map();
+			for (let i = 0; i < nNames; i++) {
+				const no = rva2off(u32(names + i * 4));
+				named.set(u16(ords + i * 2), no >= 0 ? cstr(no) : '?');
+			}
+			for (let i = 0; i < nFuncs; i++) {
+				const rva = u32(funcs + i * 4);
+				if (!rva) continue;
+				const fwd = rva >= d[0] && rva < d[0] + d[1] ? cstr(rva2off(rva)) : '';
+				out.exports.push([named.get(i) ?? '', base + i, rva, fwd]);
+			}
+		}
+	} catch (err) {
+		out.warnings.push('export table: ' + err.message);
+	}
+	try {
+		const d = dir(2);
+		if (d) {
+			const baseOff = rva2off(d[0]);
+			const res = (out.resources = []);
+			const nameAt = (o) => {
+				const n = u16(baseOff + o);
+				let s = '';
+				for (let i = 0; i < n && i < 128; i++) s += String.fromCharCode(u16(baseOff + o + 2 + i * 2));
+				return s;
+			};
+			const entries = (o) => {
+				const list = [];
+				const count = u16(baseOff + o + 12) + u16(baseOff + o + 14);
+				for (let i = 0; i < count && i < 4096; i++) {
+					const e = baseOff + o + 16 + i * 8;
+					const id = u32(e);
+					const off = u32(e + 4);
+					list.push({ name: id & 0x80000000 ? nameAt(id & 0x7fffffff) : id, dir: (off & 0x80000000) !== 0, off: off & 0x7fffffff });
+				}
+				return list;
+			};
+			for (const t of entries(0)) {
+				const type = { type: typeof t.name === 'number' ? (RT_NAMES[t.name] ?? 'type ' + t.name) : t.name, id: t.name, items: [] };
+				if (t.dir) {
+					for (const nm of entries(t.off)) {
+						const langs = nm.dir ? entries(nm.off) : [nm];
+						for (const lg of langs) {
+							const leaf = baseOff + lg.off;
+							type.items.push({ name: nm.name, lang: lg.name, rva: u32(leaf), size: u32(leaf + 4) });
+						}
+					}
+				}
+				type.bytes = type.items.reduce((a, it) => a + it.size, 0);
+				res.push(type);
+			}
+			const ver = res.find((r) => r.id === 16);
+			if (ver && ver.items[0]) out.version = parseVersion(bytes, rva2off(ver.items[0].rva), ver.items[0].size, u16);
+			const str = res.find((r) => r.id === 6);
+			if (str) {
+				let n = 0;
+				for (const it of str.items) {
+					let o = rva2off(it.rva);
+					for (let i = 0; i < 16 && o >= 0; i++) {
+						const l = u16(o);
+						if (l) n++;
+						o += 2 + l * 2;
+					}
+				}
+				out.stringCount = n;
+			}
+		}
+	} catch (err) {
+		out.warnings.push('resources: ' + err.message);
+	}
+	try {
+		const d = dir(9);
+		if (d) {
+			const o = rva2off(d[0]);
+			const cbVa = pe64 ? u64(o + 24) : u32(o + 12);
+			const callbacks = [];
+			if (cbVa) {
+				let co = rva2off(cbVa - h.imageBase);
+				for (let i = 0; co >= 0 && i < 64; i++, co += ptrSize) {
+					const cb = pe64 ? u64(co) : u32(co);
+					if (!cb) break;
+					callbacks.push(cb);
+				}
+			}
+			out.tls = { start: pe64 ? u64(o) : u32(o), end: pe64 ? u64(o + 8) : u32(o + 4), index: pe64 ? u64(o + 16) : u32(o + 8), callbacks };
+		}
+		const ex = dir(3);
+		if (ex) out.pdata = { entries: Math.floor(ex[1] / (h.machine === 0x8664 || h.machine === 0xaa64 ? (h.machine === 0xaa64 ? 8 : 12) : 8)), bytes: ex[1] };
+		const dbg = dir(6);
+		if (dbg) {
+			const o = rva2off(dbg[0]);
+			for (let i = 0; i < dbg[1] / 28 && i < 16; i++) {
+				const e = o + i * 28;
+				if (u32(e + 12) === 2) {
+					const p = u32(e + 24);
+					if (u32(p) === 0x53445352) out.pdb = cstr(p + 24);
+				}
+			}
+		}
+		const rel = dir(5);
+		if (rel) {
+			let o = rva2off(rel[0]);
+			const end = o + rel[1];
+			let count = 0;
+			for (let i = 0; o >= 0 && o < end && i < 100000; i++) {
+				const sz = u32(o + 4);
+				if (sz < 8) break;
+				count += (sz - 8) / 2;
+				o += sz;
+			}
+			out.relocations = count;
+		}
+		if (dir(14)) out.clr = true;
+	} catch (err) {
+		out.warnings.push('directories: ' + err.message);
+	}
+	return out;
+}
+
+function parseVersion(bytes, off, size, u16) {
+	if (off < 0) return null;
+	const text = [];
+	for (let i = 0; i + 1 < size; i += 2) text.push(u16(off + i));
+	// StringFileInfo pairs are UTF-16 key\0 padding value\0; pull the well-known keys
+	const s = String.fromCharCode(...text.slice(0, 8192));
+	const keys = ['CompanyName', 'FileDescription', 'FileVersion', 'InternalName', 'LegalCopyright', 'OriginalFilename', 'ProductName', 'ProductVersion'];
+	const out = {};
+	for (const k of keys) {
+		const i = s.indexOf(k + '\0');
+		if (i < 0) continue;
+		let j = i + k.length + 1;
+		while (j < s.length && s.charCodeAt(j) === 0) j++;
+		const end = s.indexOf('\0', j);
+		out[k] = s.slice(j, end < 0 ? j + 128 : end);
+	}
+	return out;
+}
+
+function parseNe(bytes, ne, out, { u8, u16, cstr }) {
+	out.format = 'NE (16-bit)';
+	const segCount = u16(ne + 0x1c);
+	const modCount = u16(ne + 0x1e);
+	const segTab = ne + u16(ne + 0x22);
+	const resTab = ne + u16(ne + 0x24);
+	const resNames = ne + u16(ne + 0x26);
+	const modTab = ne + u16(ne + 0x28);
+	const impTab = ne + u16(ne + 0x2a);
+	const shift = u16(ne + 0x32) || 9;
+	out.ne = { linker: u8(ne + 2) + '.' + u8(ne + 3), flags: u16(ne + 0x0c), targetOs: u8(ne + 0x36), expectedWin: u8(ne + 0x3f) + '.' + u8(ne + 0x3e), shift };
+	const pstr = (o) => {
+		const n = u8(o);
+		let s = '';
+		for (let i = 0; i < n; i++) s += String.fromCharCode(u8(o + 1 + i));
+		return s;
+	};
+	out.sections = [];
+	for (let i = 0; i < segCount && i < 512; i++) {
+		const o = segTab + i * 8;
+		const flags = u16(o + 4);
+		out.sections.push([(flags & 1 ? 'DATA' : 'CODE') + ' ' + (i + 1), 0, u16(o + 6) || 65536, u16(o) << shift, u16(o + 2) || (u16(o) ? 65536 : 0), flags & 1 ? 0xc0000040 : 0x60000020]);
+	}
+	out.neModules = [];
+	for (let i = 0; i < modCount && i < 256; i++) out.neModules.push(pstr(impTab + u16(modTab + i * 2)));
+	out.moduleName = pstr(resNames);
+	out.neResident = [];
+	for (let o = resNames + 1 + u8(resNames) + 2, i = 0; u8(o) && i < 4000; i++) {
+		const nm = pstr(o);
+		out.neResident.push([nm, u16(o + 1 + u8(o))]);
+		o += 1 + u8(o) + 2;
+	}
+	out.resources = [];
+	if (u16(ne + 0x24) !== u16(ne + 0x26)) {
+		const rshift = u16(resTab);
+		let o = resTab + 2;
+		for (let i = 0; u16(o) && i < 64; i++) {
+			const typeId = u16(o);
+			const count = u16(o + 2);
+			const items = [];
+			for (let j = 0; j < count && j < 2000; j++) {
+				const e = o + 8 + j * 12;
+				items.push({ name: u16(e + 6) & 0x8000 ? u16(e + 6) & 0x7fff : 'named', size: u16(e + 2) << rshift });
+			}
+			out.resources.push({ type: typeId & 0x8000 ? (RT_NAMES[typeId & 0x7fff] ?? 'type ' + (typeId & 0x7fff)) : 'named type', id: typeId & 0x7fff, items, bytes: items.reduce((a, it) => a + it.size, 0) });
+			o += 8 + count * 12;
+		}
+	}
+	out.imports = {};
+	for (const m of out.neModules) out.imports[m] = [];
+	return out;
+}
+
+// ---------------------------------------------------------------------------
+// PE inspector
+const pe = { current: null, list: [] };
+function peShell() {
+	const el = $('pe');
+	if (el.dataset.ready) return;
+	el.dataset.ready = '1';
+	el.innerHTML = `<div class="pe-grid"><div class="pe-list"><input id="peFilter" type="search" placeholder="Filter executables and DLLs"><ul class="list" id="peItems"></ul></div><div class="pe-detail" id="peDetail"><section><h2>PE inspector</h2><p class="muted">Pick a program from the catalog (the full binary is fetched from its .vpack.br and parsed here), a PE stub from public/catalogs/pe-stubs.json.br (headers, sections, imports and exports only) or a file served by this site. Imports are matched against the HLE dispatch tables.</p><div class="legend"><span><span class="dot" style="background:var(--ok)"></span>implemented</span><span><span class="dot" style="background:var(--stub)"></span>stub</span><span><span class="dot" style="background:var(--else)"></span>handled under another DLL</span><span><span class="dot" style="background:var(--miss)"></span>missing</span></div></section></div></div>`;
+	$('peFilter').addEventListener('input', renderPeList);
+	$('peItems').addEventListener('click', (e) => {
+		const li = e.target.closest('li[data-i]');
+		if (li) openPe(pe.list[Number(li.dataset.i)]);
+	});
+	loadPeStubs().then(renderPeList, (err) => {
+		$('peItems').innerHTML = `<li class="static">pe-stubs.json.br: ${esc(err.message)}</li>`;
+	});
+	renderPeList();
+}
+function renderPeList() {
+	const ul = $('peItems');
+	if (!ul) return;
+	const q = (($('peFilter') && $('peFilter').value) || state.query || '').trim().toLowerCase();
+	const items = [];
+	const groups = [];
+	const add = (group, item) => {
+		if (q && !item.label.toLowerCase().includes(q)) return;
+		if (!groups.includes(group)) {
+			groups.push(group);
+			items.push({ group });
+		}
+		items.push(item);
+	};
+	for (const l of G.views?.pe?.local ?? []) add('Files on this site', { type: 'local', url: l.url, label: l.name + '  ' + l.url, br: l.br, bytes: l.bytes });
+	for (const p of G.views?.pe?.programs ?? []) p.versions.forEach((v, vi) => add('Catalog programs (full binary)', { type: 'prog', id: p.id, v: vi, label: `${p.name} [${v[0].join(', ')}]${v[4] ? ' ' + v[4] : ''}` }));
+	if (peStubs) peStubs.forEach((s, i) => add('PE stubs (headers only)', { type: 'stub', index: i, label: `${s.name} [${s.osId}]` }));
+	else items.push({ group: 'PE stubs loading...' });
+	pe.list = [];
+	const html = [];
+	let shown = 0;
+	for (const it of items) {
+		if (it.group) {
+			html.push(`<li class="group static">${esc(it.group)}</li>`);
+			continue;
+		}
+		if (shown++ > 1500) continue;
+		pe.list.push(it);
+		html.push(`<li data-i="${pe.list.length - 1}" title="${esc(it.label)}">${esc(it.label)}</li>`);
+	}
+	if (shown > 1500) html.push(`<li class="static muted">${fmtNum(shown - 1500)} more, refine the filter</li>`);
+	ul.innerHTML = html.join('');
+}
+
+async function openPe(item) {
+	switchView('pe');
+	const det = $('peDetail');
+	det.innerHTML = '<section>Loading...</section>';
+	try {
+		let parsed;
+		let title;
+		let source;
+		let raw;
+		let br;
+		let brNote = '';
+		if (item.type === 'stub') {
+			await loadPeStubs();
+			const s = peStubs[item.index];
+			const hdr = Uint8Array.from(atob(s.headersB64), (c) => c.charCodeAt(0));
+			parsed = parseBinary(hdr, { headersOnly: true, fileSize: s.fileSize });
+			parsed.sections = s.sections;
+			parsed.imports = s.imports ?? {};
+			parsed.exports = (s.exports ?? []).map(([n, o, rva]) => [n, o, rva, '']);
+			title = s.name;
+			source = `pe-stubs.json.br, ${s.osId}, ${s.path}`;
+			raw = s.fileSize;
+			const prog = (G.views?.pe?.programs ?? []).find((p) => p.name.toLowerCase() === s.name.toLowerCase());
+			if (prog) {
+				br = Math.round(s.fileSize / prog.ratio);
+				brNote = `estimate from ${prog.id}.vpack.br (ratio ${prog.ratio})`;
+			}
+			parsed.stubOnly = true;
+		} else if (item.type === 'prog') {
+			const p = G.views.pe.programs.find((x) => x.id === item.id);
+			const v = p.versions[item.v];
+			det.innerHTML = `<section>Fetching ${esc(p.packUrl)} (${fmtBytes(p.packBr)} Brotli)...</section>`;
+			const pack = await brotliDecode(await fetchBytes(p.packUrl));
+			const bin = pack.subarray(v[1], v[1] + v[2]);
+			parsed = parseBinary(bin);
+			title = `${p.name} [${v[0].join(', ')}]`;
+			source = `${p.packUrl} at offset ${fmtNum(v[1])}`;
+			raw = v[2];
+			br = Math.round(v[2] / p.ratio);
+			brNote = `estimate: the pack holds ${p.versions.length} versions, ${fmtBytes(p.packBr)} Brotli in total (ratio ${p.ratio})`;
+		} else {
+			const bin = await fetchBytes(item.url);
+			parsed = parseBinary(bin);
+			title = item.url.split('/').pop();
+			source = item.url;
+			raw = bin.byteLength;
+			const local = (G.views?.pe?.local ?? []).find((l) => l.url === item.url);
+			if (local) {
+				br = local.br;
+				brNote = 'Brotli quality 5, measured by tooling/build-analyzer.mjs';
+			}
+		}
+		pe.current = { item, parsed, title };
+		renderPeDetail(parsed, title, source, raw, br, brNote);
+	} catch (err) {
+		det.innerHTML = `<section><h2>Could not open</h2><p style="color:var(--miss)">${esc(err.message)}</p></section>`;
+	}
+}
+
+function renderPeDetail(p, title, source, raw, br, brNote) {
+	const det = $('peDetail');
+	const h = [];
+	const hd = p.headers ?? {};
+	const sum = [
+		['format', esc(p.format + (p.pe64 ? ' (PE32+)' : p.format === 'PE' ? ' (PE32)' : ''))],
+		['source', `<span class="mono">${esc(source)}</span>`],
+		['raw size', fmtBytes(raw) + ` (${fmtNum(raw)} bytes)`],
+		['Brotli', br != null ? `${fmtBytes(br)} (${((br / raw) * 100).toFixed(1)}%) <span class="muted">${esc(brNote)}</span>` : '<span class="muted">unknown</span>'],
+	];
+	if (p.version) for (const [k, v] of Object.entries(p.version)) sum.push([k, esc(v)]);
+	if (p.pdb) sum.push(['PDB', `<span class="mono">${esc(p.pdb)}</span>`]);
+	if (p.clr) sum.push(['CLR', '.NET assembly (CLR header present)']);
+	if (p.warnings.length) sum.push(['warnings', esc(p.warnings.join('; '))]);
+	h.push(`<section><h2>${esc(title)}</h2>${kv(sum)}</section>`);
+	if (p.format === 'PE') {
+		h.push(
+			`<section><h3>Headers</h3>${kv([
+				['machine', esc(MACHINES[hd.machine] ?? hex(hd.machine, 4))],
+				['time stamp', hd.timeDateStamp ? new Date(hd.timeDateStamp * 1000).toISOString().slice(0, 19).replace('T', ' ') + ' (' + hex(hd.timeDateStamp) + ')' : '0'],
+				['characteristics', hex(hd.characteristics, 4) + (hd.characteristics & 0x2000 ? ' DLL' : ' EXE') + (hd.characteristics & 0x20 ? ', large address aware' : '')],
+				['linker', esc(hd.linker)],
+				['image base', hex(hd.imageBase)],
+				['entry point', hex(hd.entry)],
+				['size of image', fmtBytes(hd.sizeOfImage)],
+				['headers', fmtBytes(hd.sizeOfHeaders)],
+				['alignment', `section ${hex(hd.sectionAlign, 4)}, file ${hex(hd.fileAlign, 4)}`],
+				['subsystem', esc((SUBSYSTEMS[hd.subsystem] ?? hd.subsystem) + ' ' + hd.subsystemVersion)],
+				['OS version', esc(hd.osVersion)],
+				['DLL characteristics', hex(hd.dllCharacteristics, 4) + ' ' + [hd.dllCharacteristics & 0x40 ? 'ASLR' : '', hd.dllCharacteristics & 0x100 ? 'NX' : '', hd.dllCharacteristics & 0x4000 ? 'CFG' : '', hd.dllCharacteristics & 0x20 ? 'high entropy VA' : ''].filter(Boolean).join(' ')],
+				['checksum', hex(hd.checksum)],
+			])}</section>`,
+		);
+		if (p.dirs) h.push(`<section><h3>Data directories</h3><table><thead><tr><th>directory</th><th class="num">RVA</th><th class="num">size</th></tr></thead><tbody>${p.dirs.map(([rva, size], i) => (rva ? `<tr><td>${DIR_NAMES[i]}</td><td class="num mono">${hex(rva)}</td><td class="num">${fmtBytes(size)}</td></tr>` : '')).join('')}</tbody></table></section>`);
+	}
+	if (p.ne) h.push(`<section><h3>NE header</h3>${kv([['module', esc(p.moduleName)], ['linker', esc(p.ne.linker)], ['expected Windows', esc(p.ne.expectedWin)], ['flags', hex(p.ne.flags, 4)], ['alignment shift', p.ne.shift]])}</section>`);
+	// sections, as a bar and a table
+	if (p.sections && p.sections.length) {
+		const total = p.sections.reduce((a, s) => a + Math.max(s[4], 1), 0);
+		const colors = ['#3b7dd8', '#d0493b', '#3f9e5a', '#e08a2c', '#7a68c8', '#b06aa6', '#5f8f8f', '#9b8466'];
+		h.push(`<section><h3>Sections (${p.sections.length})</h3><div class="secbar">${p.sections.map((s, i) => `<div style="width:${((Math.max(s[4], 1) / total) * 100).toFixed(2)}%;background:${colors[i % colors.length]}" title="${esc(s[0])} ${fmtBytes(s[4])}">${esc(s[0])}</div>`).join('')}</div>
+		<table><thead><tr><th>name</th><th class="num">virtual address</th><th class="num">virtual size</th><th class="num">raw offset</th><th class="num">raw size</th><th>flags</th></tr></thead><tbody>${p.sections.map((s) => `<tr><td class="mono">${esc(s[0])}</td><td class="num mono">${hex(s[1])}</td><td class="num">${fmtBytes(s[2])}</td><td class="num mono">${hex(s[3])}</td><td class="num">${fmtBytes(s[4])}</td><td>${esc(secFlags(s[5]))}</td></tr>`).join('')}</tbody></table></section>`);
+	}
+	// imports against the HLE
+	const imports = Object.entries(p.imports ?? {});
+	if (imports.length) {
+		let tot = [0, 0, 0, 0, 0];
+		const blocks = imports.map(([dll, fns]) => {
+			const counts = [0, 0, 0, 0, 0];
+			const spans = fns.map((fn) => {
+				const r = apiStatus(dll, fn);
+				counts[r.st]++;
+				const note = r.st === 4 || (r.dll && r.dll !== dll.toLowerCase()) ? ` (${r.dll})` : '';
+				return `<span title="${esc(STATUS_TEXT[r.st] + note)}" ${r.sym >= 0 ? `data-sym="${r.sym}" style="cursor:pointer"` : ''}><span class="dot" style="background:${palette.status[r.st]}"></span>${esc(fn)}</span>`;
+			});
+			counts.forEach((c, i) => (tot[i] += c));
+			const hasHle = IDX.api.has(dll.toLowerCase());
+			const pct = fns.length ? Math.round(((counts[1] + counts[3] + counts[4]) / fns.length) * 100) : 0;
+			return `<details ${imports.length <= 6 ? 'open' : ''}><summary><b class="mono">${esc(dll)}</b> <span class="muted">${fns.length} functions, ${pct}% handled, ${counts[2]} stubs, ${counts[0]} missing${hasHle ? '' : p.ne ? '' : ', no dispatch table for this DLL'}</span></summary><div class="apis">${spans.join('') || `<span class="muted">module reference (16-bit imports are by ordinal in relocations)${IDX.api.has(dll.toLowerCase()) ? `; the Win16 HLE dispatches ${fmtNum(IDX.api.get(dll.toLowerCase()).size)} ${esc(dll)} names` : ''}</span>`}</div></details>`;
+		});
+		const n = tot.reduce((a, b) => a + b, 0);
+		h.push(`<section><h3>Imports: ${imports.length} DLLs, ${fmtNum(n)} functions</h3><div class="legend"><span style="color:var(--ok)">${fmtNum(tot[1] + tot[3])} implemented</span><span style="color:var(--stub)">${fmtNum(tot[2])} stubs</span><span style="color:var(--else)">${fmtNum(tot[4])} under another DLL</span><span style="color:var(--miss)">${fmtNum(tot[0])} missing</span></div>${blocks.join('')}</section>`);
+	}
+	if (p.delayImports && Object.keys(p.delayImports).length) h.push(`<section><h3>Delay imports</h3>${Object.entries(p.delayImports).map(([d, f]) => `<div><b class="mono">${esc(d)}</b> <span class="muted">${f.length} functions: ${esc(f.slice(0, 40).join(', '))}${f.length > 40 ? '...' : ''}</span></div>`).join('')}</section>`);
+	// exports, and the HLE status of each when this DLL has a dispatch table
+	if (p.exports && p.exports.length) {
+		const dll = title.split(' ')[0].toLowerCase();
+		const table = IDX.api.get(dll);
+		const rows = p.exports.slice(0, 3000).map(([name, ord, rva, fwd]) => {
+			const st = table ? (table.get(name || 'Ordinal#' + ord)?.[0] ?? 0) : null;
+			return `<tr><td class="num">${ord}</td><td class="mono">${st != null ? `<span class="dot" style="background:${palette.status[st]}"></span>` : ''}${esc(name || '(by ordinal)')}</td><td class="num mono">${hex(rva)}</td><td class="mono muted">${esc(fwd)}</td></tr>`;
+		});
+		let cover = '';
+		if (table) {
+			let impl = 0;
+			let stub = 0;
+			for (const [name, ord] of p.exports) {
+				const e = table.get(name || 'Ordinal#' + ord);
+				if (e && e[0] === 2) stub++;
+				else if (e) impl++;
+			}
+			cover = ` <span class="muted">HLE: ${impl} implemented, ${stub} stubs, ${p.exports.length - impl - stub} missing</span>`;
+		}
+		h.push(`<section><h3>Exports (${fmtNum(p.exports.length)})${p.exportName ? ' ' + esc(p.exportName) : ''}${cover}</h3><table><thead><tr><th class="num">ordinal</th><th>name</th><th class="num">RVA</th><th>forwarder</th></tr></thead><tbody>${rows.join('')}</tbody></table>${p.exports.length > 3000 ? `<div class="muted">first 3000 of ${fmtNum(p.exports.length)}</div>` : ''}</section>`);
+	}
+	if (p.neResident && p.neResident.length > 1) h.push(`<section><h3>Resident names (${p.neResident.length})</h3><div class="apis mono">${p.neResident.map(([n, o]) => `<span>${esc(n)} @${o}</span>`).join('')}</div></section>`);
+	if (p.resources && p.resources.length) {
+		h.push(`<section><h3>Resources</h3><table><thead><tr><th>type</th><th class="num">items</th><th class="num">bytes</th><th>names</th></tr></thead><tbody>${p.resources.map((r) => `<tr><td>${esc(r.type)}</td><td class="num">${r.items.length}</td><td class="num">${fmtBytes(r.bytes)}</td><td class="muted mono">${esc(r.items.slice(0, 12).map((i) => i.name).join(', '))}${r.items.length > 12 ? '...' : ''}</td></tr>`).join('')}</tbody></table>${p.stringCount ? `<div class="muted">${fmtNum(p.stringCount)} strings in the string table</div>` : ''}</section>`);
+	} else if (p.stubOnly && p.dirs && p.dirs[2] && p.dirs[2][0]) {
+		h.push(`<section><h3>Resources</h3><p class="muted">${fmtBytes(p.dirs[2][1])} of resources at ${hex(p.dirs[2][0])}. The stub carries headers only: open the catalog program for icons, dialogs, strings and version data.</p></section>`);
+	}
+	if (p.tls) h.push(`<section><h3>TLS</h3>${kv([['raw data', `${hex(p.tls.start)} to ${hex(p.tls.end)}`], ['index slot', hex(p.tls.index)], ['callbacks', p.tls.callbacks.length ? p.tls.callbacks.map((c) => hex(c)).join(', ') : 'none']])}</section>`);
+	else if (p.dirs && p.dirs[9] && p.dirs[9][0]) h.push(`<section><h3>TLS</h3><p class="muted">TLS directory at ${hex(p.dirs[9][0])}, ${p.dirs[9][1]} bytes.</p></section>`);
+	if (p.pdata) h.push(`<section><h3>.pdata</h3>${kv([['runtime functions', fmtNum(p.pdata.entries)], ['bytes', fmtBytes(p.pdata.bytes)]])}</section>`);
+	else if (p.dirs && p.dirs[3] && p.dirs[3][0]) h.push(`<section><h3>.pdata</h3>${kv([['exception directory', fmtBytes(p.dirs[3][1])]])}</section>`);
+	if (p.relocations != null) h.push(`<section><h3>Base relocations</h3>${kv([['entries', fmtNum(p.relocations)]])}</section>`);
+	det.innerHTML = h.join('');
+	det.querySelectorAll('[data-sym]').forEach((el) => el.addEventListener('click', () => gotoSymbol(Number(el.dataset.sym))));
+}
+
+// ---------------------------------------------------------------------------
+// views and startup
+function switchView(name) {
+	if (!['fs', 'arch', 'targets', 'pe'].includes(name)) name = 'fs';
+	const changed = state.view !== name;
+	state.view = name;
+	for (const b of document.querySelectorAll('.tabs button')) b.setAttribute('aria-selected', String(b.dataset.view === name));
+	const canvasView = name === 'fs' || name === 'arch';
+	canvas.hidden = !canvasView;
+	$('targets').hidden = name !== 'targets';
+	$('pe').hidden = name !== 'pe';
+	$('edgesLabel').hidden = name !== 'arch';
+	$('crumbs').style.visibility = canvasView ? 'visible' : 'hidden';
+	if (location.hash.slice(1) !== name) history.replaceState(null, '', '#' + name);
+	if (!G) return;
+	if (canvasView && !views[name]) {
+		// measure first: the root box takes the canvas aspect ratio
+		resize();
+		const root = name === 'fs' ? buildFsView() : buildArchView();
+		views[name] = { root, cam: { k: 1, x: 0, y: 0 }, focus: root };
+		layout(root);
+	}
+	if (name === 'targets') renderTargets();
+	if (name === 'pe') peShell();
+	if (changed) {
+		selected = null;
+		hovered = null;
+		setMatches(null);
+		$('search').value = state.query = '';
+		showDetails(null);
+	}
+	$('tip').hidden = true;
+	if (canvasView) resize();
+}
+for (const b of document.querySelectorAll('.tabs button')) b.addEventListener('click', () => switchView(b.dataset.view));
+$('edges').addEventListener('change', (e) => {
+	state.edges = e.target.checked;
+	scheduleDraw();
+});
+$('brMode').addEventListener('change', (e) => {
+	state.byBr = e.target.checked;
+	for (const v of Object.values(views)) if (v && v.root) relayoutAll(v.root);
+	scheduleDraw();
+});
+window.addEventListener('resize', resize);
+window.addEventListener('hashchange', () => switchView(location.hash.slice(1)));
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
+	readPalette();
+	scheduleDraw();
+});
+
+async function main() {
+	readPalette();
+	const t0 = performance.now();
+	try {
+		G = await fetchBrJson('graph.json.br');
+	} catch (err) {
+		$('loading').textContent = 'Could not load graph.json.br: ' + err.message + '. Run node tooling/build-analyzer.mjs.';
+		return;
+	}
+	const tLoad = performance.now();
+	buildIndexes();
+	$('loading').remove();
+	const s = G.stats;
+	$('stats').textContent = `${fmtNum(s.sourceFiles)} files | ${fmtNum(s.symbols)} symbols | ${fmtNum(s.callEdges)} calls | ${fmtNum(s.importEdges)} imports | ${G.commit}`;
+	switchView(location.hash.slice(1) || 'fs');
+	showDetails(null);
+	const tReady = performance.now();
+	window.analyzerTiming = { loadMs: Math.round(tLoad - t0), indexAndFirstDrawMs: Math.round(tReady - tLoad), totalMs: Math.round(tReady - t0) };
+	document.fonts?.ready.then(() => scheduleDraw());
+	// VM disks are drawn as soon as their directory index arrives
+	setTimeout(() => loadVmIndex().then(() => {
+		if (views.fs) {
+			for (const v of views.fs.root.kids) if (v.volume && v.volume.lazy && v.kids === undefined) v.children();
+			scheduleDraw();
+		}
+	}).catch(() => {}), 50);
+}
+main();
+</script>
+</body>
+</html>

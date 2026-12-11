@@ -16,7 +16,7 @@
 //     router sends there, plus the def()/defConst() coverage packs
 //
 // Usage: node tooling/compile-symbols.mjs [--out public/analyzer/graph.json.br]
-//   [--summary public/analyzer/summary.txt] [--json]
+//   [--summary tooling/data/analyzer-summary.txt] [--json]
 // tooling/build-analyzer.mjs imports compileSymbols() and adds the views.
 
 import fs from 'node:fs';
@@ -1211,14 +1211,65 @@ export function summarize(g, extraLines = []) {
 	return out.join('\n') + '\n';
 }
 
+// The graph is served from public/analyzer/, so every `canaries` and `watch`
+// value of estrogen.canaries.json is masked in it: Brotli would otherwise hide
+// them from tooling/leak-gate.mjs, which only scans plain and encoded text.
+export function redactCanaries(g, root = ROOT) {
+	let values = [];
+	try {
+		const j = JSON.parse(fs.readFileSync(path.join(root, 'estrogen.canaries.json'), 'utf8'));
+		for (const list of [j.canaries ?? [], j.watch ?? []]) for (const e of list) if (typeof e.value === 'string' && e.value.replace(/\0/g, '').length >= 3) values.push(e.value.replace(/\0/g, ''));
+	} catch {
+		return 0;
+	}
+	values = [...new Set(values)].sort((a, b) => b.length - a.length);
+	if (!values.length) return 0;
+	const re = new RegExp(values.map((v) => v.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')).join('|'), 'gi');
+	let hits = 0;
+	const mask = (str) => {
+		re.lastIndex = 0;
+		if (!re.test(str)) return str;
+		re.lastIndex = 0;
+		return str.replace(re, (m) => {
+			hits++;
+			return '#'.repeat(m.length);
+		});
+	};
+	const walk = (v) => {
+		if (typeof v === 'string') return mask(v);
+		if (Array.isArray(v)) {
+			for (let i = 0; i < v.length; i++) {
+				const x = v[i];
+				if (typeof x === 'string') v[i] = mask(x);
+				else if (x && typeof x === 'object') walk(x);
+			}
+			return v;
+		}
+		if (v && typeof v === 'object') {
+			for (const k of Object.keys(v)) {
+				const nk = mask(k);
+				const nv = walk(v[k]);
+				if (nk !== k) {
+					delete v[k];
+					v[nk] = nv;
+				} else v[k] = nv;
+			}
+		}
+		return v;
+	};
+	walk(g);
+	return hits;
+}
+
 export function writeGraph(g, outPath) {
+	const redacted = redactCanaries(g);
 	const json = JSON.stringify(g);
 	const br = zlib.brotliCompressSync(Buffer.from(json), {
 		params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 9, [zlib.constants.BROTLI_PARAM_LGWIN]: 24, [zlib.constants.BROTLI_PARAM_SIZE_HINT]: json.length },
 	});
 	fs.mkdirSync(path.dirname(outPath), { recursive: true });
 	fs.writeFileSync(outPath, br);
-	return { raw: json.length, br: br.length };
+	return { raw: json.length, br: br.length, redacted };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -1228,7 +1279,8 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
 		return i >= 0 && args[i + 1] ? args[i + 1] : def;
 	};
 	const outPath = path.resolve(ROOT, opt('--out', 'public/analyzer/graph.json.br'));
-	const summaryPath = path.resolve(ROOT, opt('--summary', 'public/analyzer/summary.txt'));
+	// the summary names files in full, so it stays out of the served public/ tree
+	const summaryPath = path.resolve(ROOT, opt('--summary', 'tooling/data/analyzer-summary.txt'));
 	const g = compileSymbols({ log: (m) => console.error('[compile-symbols] ' + m) });
 	if (args.includes('--json')) {
 		process.stdout.write(JSON.stringify(g));

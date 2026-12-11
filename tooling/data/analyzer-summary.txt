@@ -1,0 +1,218 @@
+vibeOS symbol graph, commit 24e359975, generated 2026-12-11T23:02:48.488Z
+
+source files      1,867 (822,067 lines, 34,667,988 bytes)
+file nodes        1,928 (sources, imported assets and packages)
+symbols           51,283 (29,298 exported)
+                  method 16,668, function 13,026, const 10,567, interface 4,165, module 1,867, type 1,337, class 1,321, constructor 1,127, let 502, getter 419, setter 136, enum 133, namespace 15
+call edges        64,932 (3,500 guessed from a unique method name), 161,843 call sites left unresolved (builtins, locals, untyped receivers)
+import edges      7,638, 90 dynamic import sites
+HLE dispatch      9,843 API names in 174 modules (2,780 stubs), 147 dispatch functions, 63 attributed by name only
+
+areas (files, lines, bytes)
+  src/nt                149    254955    11176023
+  src/xfce             1041    235509    11094385
+  src/dom               149    111860     4067339
+  src/dos                63     80610     2523235
+  src/vgtk              230     51455     2463479
+  src/userland          169     36994     1760231
+  src/electron           21     33306     1041096
+  src/desktop            21      8115      241460
+  src/storage            16      6757      221846
+  src/gvfs                5      1444       43765
+  src/vqt                 3      1062       35129
+
+largest files (lines)
+    29659  src/nt/x86hle/win32Hle.ts
+    10593  src/dom/win32Runner.ts
+     9416  src/nt/x86hle/htmlRenderer.ts
+     8309  src/dos/dosWasmJit.ts
+     6690  src/nt/x86hle/winGraphics.ts
+     6188  src/nt/x86hle/gdi.ts
+     6099  src/nt/x86hle/kernelDesktop.ts
+     6085  src/nt/win16/win16Hle.ts
+     5984  src/nt/x86hle/liberntDlls.ts
+     5856  src/nt/x86hle/cpu.ts
+     5826  src/dos/cpu16.ts
+     5693  src/nt/java/jvm.ts
+     5275  src/xfce/fastfetch/modules/moduleInfoData.ts
+     5158  src/nt/x86hle/webview2.ts
+     5110  src/dos/x64WasmJit.ts
+
+most imported files
+    186  src/xfce/fastfetch/common/ff.ts
+    166  src/xfce/fastfetch/common/FFstrbuf.ts
+    127  src/vgtk/platform/index.ts
+    124  src/vgtk/platform/types.ts
+     97  src/xfce/fastfetch/common/option.ts
+     91  src/xfce/fastfetch/3rdparty/yyjson.ts
+     90  src/xfce/fastfetch/common/libc.ts
+     81  src/dom/types.ts
+     81  src/vgtk/object.ts
+     79  src/vgtk/index.ts
+     79  src/vgtk/shell.ts
+     79  src/xfce/fastfetch/modules/module.ts
+     79  src/xfce/fastfetch/common/impl/printing.ts
+     79  src/xfce/fastfetch/common/impl/jsonconfig.ts
+     77  src/xfce/fastfetch/modules/defineModule.ts
+
+most called symbols (distinct callers)
+    470  GObject.getProperty  (src/vgtk/object.ts:25)
+    324  GObject.setProperty  (src/vgtk/object.ts:29)
+    319  GObject.emit  (src/vgtk/object.ts:53)
+    300  GtkWidget.connect  (src/vgtk/widgets/widget.ts:510)
+    286  GuestMemory.writeU32  (src/nt/x86hle/memory.ts:356)
+    170  ffModuleDisplayName  (src/xfce/fastfetch/modules/module.ts:34)
+    160  GuestMemory.readU32  (src/nt/x86hle/memory.ts:304)
+    150  ffPrintError  (src/xfce/fastfetch/common/impl/printing.ts:75)
+    142  GuestMemory.heapAlloc  (src/nt/x86hle/memory.ts:1128)
+    141  ffStrbufAppendS  (src/xfce/fastfetch/common/FFstrbuf.ts:38)
+    139  SimdUnit.loadSrc  (src/dos/sse2.ts:322)
+    138  GtkBox.packStart  (src/vgtk/widgets/box.ts:141)
+    129  GObject.notify  (src/vgtk/object.ts:79)
+     90  GtkDialog.destroy  (src/vgtk/widgets/window.ts:305)
+     87  yyjson_mut_obj_add_str  (src/xfce/fastfetch/3rdparty/yyjson.ts:650)
+     86  GtkContainer.destroy  (src/vgtk/widgets/container.ts:61)
+     86  GObject.connect  (src/vgtk/object.ts:38)
+     84  sprintf  (src/xfce/fastfetch/common/libc.ts:206)
+     83  GtkToggleButton.getActive  (src/vgtk/widgets/toggleButton.ts:43)
+     82  GtkWidget.addCssClass  (src/vgtk/widgets/widget.ts:553)
+
+largest functions and methods (lines)
+    5326  Win32HleSubsystem.dispatchUser32  (src/nt/x86hle/win32Hle.ts:11711)
+    5269  ffModuleMeta  (src/xfce/fastfetch/modules/moduleInfoData.ts:6)
+    5076  Win32HleSubsystem.dispatchKernel32  (src/nt/x86hle/win32Hle.ts:6527)
+    4319  RENDERER_CSS  (src/nt/x86hle/htmlRenderer.ts:339)
+    4296  DosWasmJit.emitBlockBody  (src/dos/dosWasmJit.ts:4013)
+    4055  launchVmRuntime  (src/dom/vibebox/runtime.ts:833)
+    3591  ranges  (src/vgtk/theme/pango/lineBreakData.ts:4)
+    2975  MsvcrtStdio.dispatch  (src/nt/x86hle/msvcrtStdio.ts:1242)
+    2819  bootDesktop  (src/dom/desktop.ts:209)
+    2792  CONTROL_PANEL_ERA_ITEMS  (src/nt/controlPanelEraItems.ts:21)
+    2777  X64WasmJit.compileBlock  (src/dos/x64WasmJit.ts:2333)
+    2686  JavaVm.registerCoreNatives  (src/nt/java/jvm.ts:3007)
+    2668  runNvim  (src/userland/editors/nvim.ts:857)
+    2495  openVibeBoxManager  (src/dom/vibebox/manager.ts:511)
+    2356  Win32HleSubsystem.dispatchGdi32  (src/nt/x86hle/win32Hle.ts:20054)
+
+HLE modules by API count (implemented / stub)
+  kernel32.dll               765 / 145
+  kernelbase.dll             747 / 130
+  user32.dll                 469 / 103
+  msvcrt.dll                 404 / 34
+  shlwapi.dll                185 / 136
+  shcore.dll                 142 / 151
+  api-ms-win-core-path-l1-1-0.dll   126 / 138
+  api-ms-win-core-registryuserspecific-l1-1-0.dll   126 / 138
+  api-ms-win-core-shlwapi-legacy-l1-1-0.dll   126 / 138
+  api-ms-win-core-shlwapi-obsolete-l1-1-0.dll   126 / 138
+  api-ms-win-core-string-l2-1-1.dll   126 / 138
+  api-ms-win-core-url-l1-1-0.dll   126 / 138
+  api-ms-win-shell-shdirectory-l1-1-0.dll   126 / 138
+  api-ms-win-shlwapi-winrt-storage-l1-1-1.dll   126 / 138
+  ntdll.dll                  258 / 6
+  user                       134 / 87
+  shell32.dll                120 / 98
+  gdi32.dll                  174 / 28
+  msimg32.dll                173 / 23
+  crtstring.dll              183 / 0
+  ucrtapiset.dll             144 / 39
+  crtmath.dll                165 / 2
+  advapi32.dll                85 / 27
+  comctl32.dll                82 / 29
+  kernel                      73 / 28
+  runtime.dll                 81 / 16
+  gdi                         66 / 29
+  crttimelocale.dll           76 / 6
+  crypt32.dll                 73 / 3
+  shfolder.dll                52 / 17
+  bcrypt.dll                  65 / 3
+  opengl32.dll                60 / 4
+  wintrust.dll                57 / 5
+  netapi32.dll                55 / 4
+  vaultcli.dll                55 / 3
+  browseui.dll                 7 / 49
+  cryptnet.dll                50 / 5
+  dpapi.dll                   51 / 3
+  winmm.dll                   25 / 29
+  credui.dll                  47 / 3
+
+filesystem volumes
+  /                        15,033 files      39,501,064 bytes  session root image (rootfs.json)
+  /mnt/vm/win11            34,858 files   8,006,415,652 bytes  C:\ Windows 11 (ntfs)
+  /mnt/vm/win7             10,917 files   3,496,160,974 bytes  C:\ Windows 7 (ntfs)
+  /mnt/vm/win81             9,921 files   3,274,245,443 bytes  C:\ Windows 8.1 (ntfs)
+  /mnt/vm/win10             7,871 files   3,003,960,816 bytes  C:\ Windows 10 (ntfs)
+  /mnt/vm/win2k            31,223 files   1,795,090,566 bytes  C:\ Windows 2000 (ntfs)
+  /mnt/vm/winxp             3,217 files   1,263,512,828 bytes  C:\ Windows XP (ntfs)
+  /mnt/vm/winme             6,347 files     575,528,211 bytes  C:\ Windows ME (fat32)
+  /mnt/vm/winnt4            1,705 files     374,805,015 bytes  C:\ Windows NT 4.0 (ntfs)
+  /mnt/vm/win95             4,552 files     344,084,005 bytes  C:\ Windows 95 (fat32)
+  /mnt/vm/win98             3,698 files     251,553,561 bytes  C:\ Windows 98 (fat32)
+  /mnt/vm/winnt351          1,630 files      90,744,470 bytes  C:\ Windows NT 3.51 (ntfs)
+  /mnt/vm/winnt31             692 files      79,578,502 bytes  C:\ Windows NT 3.1 (ntfs)
+  /mnt/vm/win31               814 files      22,913,977 bytes  C:\ Windows 3.1 (fat32)
+  /mnt/vm/win30               728 files      18,337,650 bytes  C:\ Windows 3.0 (fat32)
+  /mnt/vm/msdos               157 files       6,429,773 bytes  A:\ MS-DOS 6.22 (fat32)
+  /mnt/vm/win2                123 files       2,088,981 bytes  C:\ Windows 2.0 (fat32)
+  /mnt/vm/kolibri             272 files       1,351,174 bytes  A:\ KolibriOS (fat12)
+  /mnt/vm/win101               42 files       1,192,238 bytes  C:\ Windows 1.01 (fat12)
+  /mnt/vm/msdos4               62 files       1,164,323 bytes  A:\ MS-DOS 4.01 (fat12)
+  /mnt/vm/freedos              37 files         658,663 bytes  A:\ FreeDOS 7.22 (fat12)
+  /mnt/vm/drdos9               23 files         240,190 bytes  A:\ DR-DOS 9 (fat32)
+  /srv/www                  5,921 files     997,296,332 bytes  deployed site (dist/)
+  catalog://vibedos         1,676 files   2,869,276,490 bytes  vibeDOS catalog (pages.eli.gift)
+
+dist/_astro chunks (raw / Brotli 5)
+  d.js                                   10,820,451   4,247,929  desktop entry chunk (src/dom/desktop.ts)
+  vibeDosWorkerEntry.js                   1,898,691     667,972  src/dos worker
+  vh.js                                   1,806,668     570,806  vibeDOS host page (src/pages/vibedos-host.astro)
+  c.js                                    1,672,668     828,780  shared chunk
+  vibeDosGpuWorker.js                     1,623,487     506,474  src/dos worker
+  xfce-panel.js                           1,385,740     451,163  src/xfce
+  c.js                                    1,306,666     513,858  shared chunk
+  c.js                                    1,194,310     478,953  shared chunk
+  c.js                                    1,093,260     424,565  shared chunk
+  vibeDosApWorker.js                        970,547     280,550  src/dos worker
+  xfce-xfdesktop.js                         954,685     348,993  src/xfce
+  c.js                                      834,434     303,983  shared chunk
+  c.js                                      751,022     340,334  shared chunk
+  vgtk-text.js                              698,038     296,656  src/vgtk
+  c.js                                      478,252     161,961  shared chunk
+  javaWorker.js                             353,945     134,587  src/nt/java
+  a.css                                     342,527      50,892  asset
+  c.js                                      297,876     113,989  shared chunk
+  xfce-session.js                           295,827     127,117  src/xfce
+  e.js                                      258,721     110,850  page entry (src/pages/index.astro)
+
+compilation targets
+  browser  unneeded         src/desktop                            21 files      241,460 bytes
+  browser  shared           src/dom                               149 files    4,067,339 bytes
+  browser  used             src/dos                                63 files    2,523,235 bytes
+  browser  used             src/electron                           21 files    1,041,096 bytes
+  browser  used             src/gvfs                                5 files       43,765 bytes
+  browser  used             src/nt                                149 files   11,176,023 bytes
+  browser  used             src/storage                            16 files      221,846 bytes
+  browser  used             src/userland                          169 files    1,760,231 bytes
+  browser  used             src/vgtk                              230 files    2,463,479 bytes
+  browser  used             src/vqt                                 3 files       35,129 bytes
+  browser  used             src/xfce                            1,041 files   11,094,385 bytes
+  browser  used             public/native/session/*.wasm           26 files  201,051,362 bytes
+  browser  used             wasm/vibeos-kernel (C kernel)          17 files      159,472 bytes
+  browser  used             dist/_astro (bundle output)            40 files   30,570,778 bytes
+  native   used             rust/crates/vibe-box                    7 files       80,628 bytes
+  native   used             rust/crates/vibe-census                 6 files       50,366 bytes
+  native   shared           rust/crates/vibe-cpu                   18 files      258,394 bytes
+  native   unneeded-web     rust/crates/vibe-cpu-diff              13 files      108,251 bytes
+  native   used             rust/crates/vibe-dev                   33 files      461,814 bytes
+  native   unneeded-web     rust/crates/vibe-jit                    6 files      121,924 bytes
+  native   unneeded-web     rust/crates/vibe-kernel                24 files      125,619 bytes
+  native   used             rust/crates/vibe-mc-core                8 files       49,252 bytes
+  native   used             rust/crates/vibe-mc-launcher           15 files      123,966 bytes
+  native   used             rust/crates/vibe-mc-net                 9 files       67,026 bytes
+  native   shared           rust/crates/vibe-pe                    22 files      209,530 bytes
+  native   shared           native/vibe-html                       70 files    2,313,338 bytes
+  native   unneeded-web     native/vibe-html/third_party          505 files   11,955,079 bytes
+  native   unneeded-native  src/dom TypeScript                    149 files    4,067,339 bytes
+
+graph.json.br: 5,755,469 bytes JSON, 1,022,959 bytes Brotli, 165 leak canary matches masked
+
