@@ -16,7 +16,10 @@ firejail-style CLI for running Windows programs in isolation.
    Windows, or as an isolation layer).
 4. A command line tool in the spirit of firejail: `vjail run app.exe` with a profile that decides what
    the program can see (files, network, registry, clipboard, display).
-5. Keep the TypeScript desktop (src/dom/) as the UI. Rust takes the parts that are hot, parse
+5. x64 is first-class from day one: PE32+ parsing, 64-bit long mode and compatibility mode (WOW64),
+   x64 calling conventions in the HLE, and 64-bit programs in every census and differential run.
+   The CPU core is 64-bit native with 32-bit and 16-bit as modes of it.
+6. Keep the TypeScript desktop (src/dom/) as the UI. Rust takes the parts that are hot, parse
    untrusted input, or must also run outside the browser.
 
 ## Language decision: Rust, C, or stay in TypeScript
