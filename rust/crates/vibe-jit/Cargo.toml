@@ -1,0 +1,25 @@
+[package]
+name = "vibe-jit"
+version = "0.1.0"
+description = "Cranelift block compiler for the vibeOS x86 runtime: guest basic blocks straight to host x86_64 code, lazy flags, tail-call block linking"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+default = []
+# conversions between JitState and vibe_cpu::Cpu (vibe-cpu is a separate stream; off so a
+# vibe-cpu mid-edit never breaks this crate)
+vibe-cpu = ["dep:vibe-cpu"]
+
+[dependencies]
+cranelift-codegen = "0.138"
+cranelift-frontend = "0.138"
+cranelift-jit = "0.138"
+cranelift-module = "0.138"
+cranelift-native = "0.138"
+iced-x86 = { version = "1.21", default-features = false, features = ["std", "decoder", "instr_info"] }
+vibe-cpu = { path = "../vibe-cpu", optional = true }
+
+[dev-dependencies]
+serde_json = "1"

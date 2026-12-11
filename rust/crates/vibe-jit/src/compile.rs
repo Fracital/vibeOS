@@ -1,0 +1,1793 @@
+//! Block planning (decode and support checks) and translation to Cranelift IR.
+
+use std::mem::offset_of;
+use std::sync::atomic::AtomicUsize;
+
+use cranelift_codegen::ir::condcodes::IntCC;
+use cranelift_codegen::ir::{types, AbiParam, Function, InstBuilder, MemFlagsData, SigRef, Signature, Type, Value};
+use cranelift_codegen::isa::CallConv;
+use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
+use iced_x86::{
+	Code, ConditionCode, Decoder, DecoderError, DecoderOptions, Instruction, InstructionInfoFactory, Mnemonic, OpAccess, OpKind,
+	Register,
+};
+
+use crate::{lazy_op, JitState, MemoryModel, Options, Slot, ARITH, CF, CS, DF, FS, GS, OF, SS, ZF};
+
+const RAX: usize = 0;
+const RCX: usize = 1;
+const RDX: usize = 2;
+const RSP: usize = 4;
+const RBP: usize = 5;
+
+const UD: u8 = 6;
+const DE: u8 = 0;
+const SSF: u8 = 12;
+const GP: u8 = 13;
+const PF_VEC: u8 = 14;
+
+/// EFLAGS bits POPF may change at CPL 3 with IOPL 0.
+const POPF_MASK16: u64 = 0x0001 | 0x0004 | 0x0010 | 0x0040 | 0x0080 | 0x0100 | 0x0400 | 0x0800 | 0x4000;
+const POPF_MASK32: u64 = POPF_MASK16 | 0x4_0000 | 0x20_0000;
+
+pub(crate) struct Insn {
+	pub ins: Instruction,
+	pub ip: u64,
+	pub next: u64,
+	pub asz: u32,
+	/// raise this exception instead of executing (invalid opcode, UD2, fetch fault)
+	pub fault: Option<u8>,
+}
+
+pub(crate) struct Plan {
+	pub insns: Vec<Insn>,
+	pub start: u64,
+	/// the last instruction branches back to `start`
+	pub self_loop: bool,
+	/// general registers read or written by any instruction (bit per register number)
+	pub touched: u16,
+	pub written: u16,
+}
+
+fn ip_mask(mode: u32) -> u64 {
+	match mode {
+		16 => 0xFFFF,
+		32 => 0xFFFF_FFFF,
+		_ => u64::MAX,
+	}
+}
+
+fn mask(bits: u32) -> u64 {
+	if bits >= 64 { u64::MAX } else { (1u64 << bits) - 1 }
+}
+
+/// Address size from the prefixes: the mode's default, toggled by 0x67.
+fn address_size(bytes: &[u8], mode: u32) -> (u32, u8) {
+	let mut toggled = false;
+	let mut rex = 0;
+	for &b in bytes {
+		match b {
+			0x67 => toggled = true,
+			0x66 | 0xF0 | 0xF2 | 0xF3 | 0x2E | 0x36 | 0x3E | 0x26 | 0x64 | 0x65 => rex = 0,
+			0x40..=0x4F if mode == 64 => rex = b,
+			_ => break,
+		}
+	}
+	let asz = match (mode, toggled) {
+		(16, false) | (32, true) => 16,
+		(64, false) => 64,
+		_ => 32,
+	};
+	(asz, rex & 0xF)
+}
+
+fn is_gpr_op(ins: &Instruction, i: u32) -> bool {
+	match ins.op_kind(i) {
+		OpKind::Register => ins.op_register(i).is_gpr(),
+		OpKind::Memory => true,
+		OpKind::Immediate8
+		| OpKind::Immediate16
+		| OpKind::Immediate32
+		| OpKind::Immediate64
+		| OpKind::Immediate8to16
+		| OpKind::Immediate8to32
+		| OpKind::Immediate8to64
+		| OpKind::Immediate32to64 => true,
+		_ => false,
+	}
+}
+
+fn gpr_ops(ins: &Instruction) -> bool {
+	(0..ins.op_count()).all(|i| is_gpr_op(ins, i))
+}
+
+fn is_near_rel(ins: &Instruction) -> bool {
+	matches!(ins.op0_kind(), OpKind::NearBranch16 | OpKind::NearBranch32 | OpKind::NearBranch64)
+}
+
+fn writes_memory(ins: &Instruction) -> bool {
+	let info = InstructionInfoFactory::new().info(ins).used_memory().to_vec();
+	info.iter().any(|m| matches!(m.access(), OpAccess::Write | OpAccess::ReadWrite | OpAccess::CondWrite | OpAccess::ReadCondWrite))
+}
+
+/// Whether translate() handles this instruction.
+fn supported(ins: &Instruction, rex: u8) -> bool {
+	use Mnemonic::*;
+	if ins.has_rep_prefix() || ins.has_repne_prefix() {
+		// F2/F3 on these opcodes are ignored by the CPU, except where noted below
+		if !matches!(ins.mnemonic(), Nop | Pause) && ins.code().is_string_instruction() {
+			return false;
+		}
+	}
+	match ins.mnemonic() {
+		Add | Adc | Sub | Sbb | Cmp | And | Or | Xor | Test | Inc | Dec | Neg | Not | Mov | Movzx | Movsx | Movsxd | Lea | Xchg | Imul | Mul
+		| Div | Idiv => gpr_ops(ins),
+		Bswap => ins.op_register(0).size() >= 4,
+		Cbw | Cwde | Cdqe | Cwd | Cdq | Cqo | Clc | Stc | Cmc | Cld | Std | Lahf | Sahf => true,
+		Cmova | Cmovae | Cmovb | Cmovbe | Cmove | Cmovne | Cmovg | Cmovge | Cmovl | Cmovle | Cmovo | Cmovno | Cmovp | Cmovnp | Cmovs
+		| Cmovns => true,
+		Seta | Setae | Setb | Setbe | Sete | Setne | Setg | Setge | Setl | Setle | Seto | Setno | Setp | Setnp | Sets | Setns => true,
+		Nop | Endbr32 | Endbr64 | Lfence | Mfence | Sfence | Prefetchnta | Prefetcht0 | Prefetcht1 | Prefetcht2 | Reservednop => true,
+		// F3 REX.B 90 runs as XCHG r8, rAX on the CPU
+		Pause => rex & 1 == 0,
+		Rol | Ror | Shl | Sal | Shr | Sar => {
+			gpr_ops(ins) && (ins.op1_kind() == OpKind::Immediate8 || (ins.op1_kind() == OpKind::Register && ins.op1_register() == Register::CL))
+		}
+		Jo | Jno | Jb | Jae | Je | Jne | Jbe | Ja | Js | Jns | Jp | Jnp | Jl | Jge | Jle | Jg => is_near_rel(ins),
+		Loop | Loope | Loopne | Jcxz | Jecxz | Jrcxz => true,
+		Jmp | Call => {
+			is_near_rel(ins)
+				|| matches!(ins.code(), Code::Jmp_rm16 | Code::Jmp_rm32 | Code::Jmp_rm64 | Code::Call_rm16 | Code::Call_rm32 | Code::Call_rm64)
+		}
+		Ret => matches!(ins.code(), Code::Retnw | Code::Retnd | Code::Retnq | Code::Retnw_imm16 | Code::Retnd_imm16 | Code::Retnq_imm16),
+		Push | Pop => gpr_ops(ins),
+		Pushf | Pushfd | Pushfq | Popf | Popfd | Popfq | Leave => true,
+		Ud2 => true,
+		_ => false,
+	}
+}
+
+fn is_terminator(ins: &Instruction) -> bool {
+	use Mnemonic::*;
+	matches!(
+		ins.mnemonic(),
+		Jo | Jno | Jb | Jae | Je | Jne | Jbe | Ja | Js | Jns | Jp | Jnp | Jl | Jge | Jle | Jg | Jmp | Call | Ret | Loop | Loope | Loopne | Jcxz | Jecxz | Jrcxz
+			// POPF can set TF; ending the block keeps the next instruction at a boundary
+			| Popf | Popfd | Popfq
+	)
+}
+
+fn fetch(st: &JitState, model: MemoryModel, lin: u64, buf: &mut [u8; 15]) -> usize {
+	let mut n = 0usize;
+	while n < 15 {
+		let a = lin.wrapping_add(n as u64);
+		let chunk = (15 - n).min(0x1000 - (a & 0xFFF) as usize);
+		if !st.read(model, a, &mut buf[n..n + chunk]) {
+			while n < 15 && st.read(model, lin.wrapping_add(n as u64), &mut buf[n..n + 1]) {
+				n += 1;
+			}
+			break;
+		}
+		n += chunk;
+	}
+	n
+}
+
+/// Decodes the block at `st.rip`. None: its first instruction is not supported.
+pub(crate) fn plan(st: &JitState, opts: &Options) -> Option<Plan> {
+	let mode = st.mode;
+	let im = ip_mask(mode);
+	let start = st.rip & im;
+	let mut ip = start;
+	let mut insns = Vec::new();
+	let mut info = InstructionInfoFactory::new();
+	let (mut touched, mut written) = (0u16, 0u16);
+	let dopts = if opts.amd { DecoderOptions::AMD } else { DecoderOptions::NONE };
+	let mut self_loop = false;
+	while insns.len() < opts.max_insns.max(1) {
+		let mut lin = st.seg_base[CS].wrapping_add(ip);
+		if mode != 64 {
+			lin &= 0xFFFF_FFFF;
+		}
+		let mut buf = [0u8; 15];
+		let n = fetch(st, opts.memory, lin, &mut buf);
+		let mut dec = Decoder::with_ip(mode, &buf[..n], ip, dopts);
+		let ins = dec.decode();
+		let (asz, rex) = address_size(&buf[..ins.len().min(n)], mode);
+		let next = ip.wrapping_add(ins.len() as u64) & im;
+		let mut fault = None;
+		if ins.is_invalid() {
+			fault = Some(if dec.last_error() == DecoderError::NoMoreBytes { PF_VEC } else { UD });
+		} else if ins.mnemonic() == Mnemonic::Ud2 {
+			fault = Some(UD);
+		} else if ins.mnemonic() == Mnemonic::Reservednop
+			&& matches!(ins.code(), Code::Reservednop_rm16_r16_0F0D | Code::Reservednop_rm32_r32_0F0D | Code::Reservednop_rm64_r64_0F0D)
+			&& ins.op0_kind() == OpKind::Register
+		{
+			// the 0F 0D prefetch group needs a memory operand
+			fault = Some(UD);
+		} else if !supported(&ins, rex) {
+			if insns.is_empty() {
+				return None;
+			}
+			break;
+		} else if mode != 64 && ins.memory_segment() == Register::CS && ins.op_count() > 0 && writes_memory(&ins) {
+			// code segments are never writable
+			fault = Some(GP);
+		}
+		if fault.is_some() {
+			if !insns.is_empty() {
+				break;
+			}
+			insns.push(Insn { ins, ip, next, asz, fault });
+			break;
+		}
+		for r in info.info(&ins).used_registers() {
+			let reg = r.register();
+			if !reg.is_gpr() {
+				continue;
+			}
+			let num = reg.full_register().number();
+			if num >= 16 {
+				continue;
+			}
+			touched |= 1 << num;
+			if matches!(r.access(), OpAccess::Write | OpAccess::ReadWrite | OpAccess::CondWrite | OpAccess::ReadCondWrite) {
+				written |= 1 << num;
+			}
+		}
+		// 32-bit CMOVcc writes its destination either way; info marks it conditional
+		let term = is_terminator(&ins);
+		if term && opts.loops && is_near_rel(&ins) && ins.near_branch_target() == start && ins.mnemonic() != Mnemonic::Call {
+			self_loop = true;
+		}
+		insns.push(Insn { ins, ip, next, asz, fault: None });
+		if term {
+			break;
+		}
+		ip = next;
+	}
+	Some(Plan { insns, start, self_loop, touched, written })
+}
+
+// ---- translation ------------------------------------------------------------------
+
+#[derive(Clone, Copy)]
+struct Pend {
+	op: u32,
+	w: u32,
+	a: Value,
+	b: Value,
+	res: Value,
+	aux: Value,
+}
+
+#[derive(Clone, Copy)]
+enum Flags {
+	/// arithmetic flags as the state holds them: RFLAGS plus possibly a lazy record
+	Dynamic,
+	/// the rflags variable is exact
+	Known,
+	Pending(Pend),
+}
+
+struct Tr<'a, 'b> {
+	b: &'a mut FunctionBuilder<'b>,
+	st: Value,
+	mode: u32,
+	opts: Options,
+	regs: [Variable; 16],
+	rflags: Variable,
+	lazy: [Variable; 6],
+	budget: Variable,
+	flags: Flags,
+	plan: &'a Plan,
+	tail_sig: SigRef,
+	bus_sig: SigRef,
+	helper_sig: SigRef,
+	div_sig: SigRef,
+	mem_base: Option<Value>,
+	mem_size: Option<Value>,
+	cs_limit: u64,
+	ss_big: bool,
+	// per instruction
+	idx: usize,
+	ins: Instruction,
+	ip: u64,
+	next: u64,
+	asz: u32,
+	ea: Option<Value>,
+	slots: &'a mut Vec<(u64, Box<Slot>)>,
+	header: Option<cranelift_codegen::ir::Block>,
+}
+
+const fn off_gpr(i: usize) -> i32 {
+	(offset_of!(JitState, gpr) + i * 8) as i32
+}
+const OFF_RIP: i32 = offset_of!(JitState, rip) as i32;
+const OFF_RFLAGS: i32 = offset_of!(JitState, rflags) as i32;
+const OFF_LOP: i32 = (offset_of!(JitState, lazy) + offset_of!(crate::LazyFlags, op)) as i32;
+const OFF_LW: i32 = (offset_of!(JitState, lazy) + offset_of!(crate::LazyFlags, width)) as i32;
+const OFF_LA: i32 = (offset_of!(JitState, lazy) + offset_of!(crate::LazyFlags, a)) as i32;
+const OFF_LB: i32 = (offset_of!(JitState, lazy) + offset_of!(crate::LazyFlags, b)) as i32;
+const OFF_LRES: i32 = (offset_of!(JitState, lazy) + offset_of!(crate::LazyFlags, res)) as i32;
+const OFF_LAUX: i32 = (offset_of!(JitState, lazy) + offset_of!(crate::LazyFlags, aux)) as i32;
+const fn off_seg_base(i: usize) -> i32 {
+	(offset_of!(JitState, seg_base) + i * 8) as i32
+}
+const fn off_seg_limit(i: usize) -> i32 {
+	(offset_of!(JitState, seg_limit) + i * 4) as i32
+}
+const OFF_FAULT: i32 = offset_of!(JitState, fault) as i32;
+const OFF_BUDGET: i32 = offset_of!(JitState, budget) as i32;
+const OFF_MEM_BASE: i32 = offset_of!(JitState, mem_base) as i32;
+const OFF_MEM_SIZE: i32 = offset_of!(JitState, mem_size) as i32;
+const OFF_BUS_CTX: i32 = offset_of!(JitState, bus_ctx) as i32;
+const OFF_BUS_READ: i32 = offset_of!(JitState, bus_read) as i32;
+const OFF_BUS_WRITE: i32 = offset_of!(JitState, bus_write) as i32;
+const OFF_SCRATCH: i32 = offset_of!(JitState, scratch) as i32;
+
+fn mf() -> MemFlagsData {
+	MemFlagsData::trusted()
+}
+
+fn seg_index(r: Register) -> usize {
+	match r {
+		Register::ES => 0,
+		Register::CS => 1,
+		Register::SS => 2,
+		Register::FS => 4,
+		Register::GS => 5,
+		_ => 3,
+	}
+}
+
+fn reg_loc(r: Register) -> (usize, bool) {
+	match r {
+		Register::AH | Register::CH | Register::DH | Register::BH => (r as usize - Register::AH as usize, true),
+		_ => (r.full_register().number(), false),
+	}
+}
+
+fn int_ty(bytes: usize) -> Type {
+	match bytes {
+		1 => types::I8,
+		2 => types::I16,
+		4 => types::I32,
+		_ => types::I64,
+	}
+}
+
+pub(crate) fn translate(
+	func: &mut Function,
+	fctx: &mut FunctionBuilderContext,
+	frontend: cranelift_codegen::isa::TargetFrontendConfig,
+	plan: &Plan,
+	st: &JitState,
+	opts: &Options,
+	slots: &mut Vec<(u64, Box<Slot>)>,
+) {
+	let mut b = FunctionBuilder::new(func, fctx);
+	let mut tail = Signature::new(CallConv::Tail);
+	tail.params.push(AbiParam::new(types::I64));
+	tail.returns.push(AbiParam::new(types::I32));
+	let tail_sig = b.import_signature(tail);
+	let mut bus = Signature::new(CallConv::SystemV);
+	for t in [types::I64, types::I64, types::I64, types::I32] {
+		bus.params.push(AbiParam::new(t));
+	}
+	bus.returns.push(AbiParam::new(types::I32));
+	let bus_sig = b.import_signature(bus);
+	let mut helper = Signature::new(CallConv::SystemV);
+	helper.params.push(AbiParam::new(types::I64));
+	let helper_sig = b.import_signature(helper);
+	let mut div = Signature::new(CallConv::SystemV);
+	div.params.push(AbiParam::new(types::I64));
+	div.params.push(AbiParam::new(types::I32));
+	div.returns.push(AbiParam::new(types::I32));
+	let div_sig = b.import_signature(div);
+
+	let entry = b.create_block();
+	b.append_block_params_for_function_params(entry);
+	b.switch_to_block(entry);
+	let stv = b.block_params(entry)[0];
+	let regs: [Variable; 16] = std::array::from_fn(|_| b.declare_var(types::I64));
+	let rflags = b.declare_var(types::I64);
+	let lazy: [Variable; 6] = std::array::from_fn(|_| b.declare_var(types::I64));
+	let budget = b.declare_var(types::I64);
+	for (i, r) in regs.iter().enumerate() {
+		let v = if plan.touched & (1 << i) != 0 { b.ins().load(types::I64, mf(), stv, off_gpr(i)) } else { b.ins().iconst(types::I64, 0) };
+		b.def_var(*r, v);
+	}
+	let v = b.ins().load(types::I64, mf(), stv, OFF_RFLAGS);
+	b.def_var(rflags, v);
+	if plan.self_loop {
+		let lop = b.ins().uload32(mf(), stv, OFF_LOP);
+		let lw = b.ins().uload32(mf(), stv, OFF_LW);
+		b.def_var(lazy[0], lop);
+		b.def_var(lazy[1], lw);
+		for (i, off) in [OFF_LA, OFF_LB, OFF_LRES, OFF_LAUX].into_iter().enumerate() {
+			let v = b.ins().load(types::I64, mf(), stv, off);
+			b.def_var(lazy[2 + i], v);
+		}
+	}
+	let v = b.ins().load(types::I64, mf(), stv, OFF_BUDGET);
+	b.def_var(budget, v);
+	let (mem_base, mem_size) = if opts.memory == MemoryModel::Flat {
+		(Some(b.ins().load(types::I64, mf(), stv, OFF_MEM_BASE)), Some(b.ins().load(types::I64, mf(), stv, OFF_MEM_SIZE)))
+	} else {
+		(None, None)
+	};
+	let header = if plan.self_loop {
+		let h = b.create_block();
+		b.ins().jump(h, &[]);
+		b.switch_to_block(h);
+		Some(h)
+	} else {
+		None
+	};
+	let mut t = Tr {
+		b: &mut b,
+		st: stv,
+		mode: st.mode,
+		opts: *opts,
+		regs,
+		rflags,
+		lazy,
+		budget,
+		flags: Flags::Dynamic,
+		plan,
+		tail_sig,
+		bus_sig,
+		helper_sig,
+		div_sig,
+		mem_base,
+		mem_size,
+		cs_limit: st.seg_limit[CS] as u64,
+		ss_big: st.ss_big != 0,
+		idx: 0,
+		ins: Instruction::default(),
+		ip: 0,
+		next: 0,
+		asz: 32,
+		ea: None,
+		slots,
+		header,
+	};
+	let n = plan.insns.len() as i64;
+	let bv = t.b.use_var(budget);
+	let bv = t.b.ins().iadd_imm_s(bv, -n);
+	t.b.def_var(budget, bv);
+	let mut ended = false;
+	for (i, insn) in plan.insns.iter().enumerate() {
+		t.idx = i;
+		t.ins = insn.ins;
+		t.ip = insn.ip;
+		t.next = insn.next;
+		t.asz = insn.asz;
+		t.ea = None;
+		if let Some(v) = insn.fault {
+			t.fault_now(v);
+			ended = true;
+			break;
+		}
+		if t.insn() {
+			ended = true;
+			break;
+		}
+	}
+	if !ended {
+		let next = plan.insns.last().unwrap().next;
+		let nv = t.b.ins().iconst(types::I64, next as i64);
+		t.exit_to(nv, Some(next));
+	}
+	b.seal_all_blocks();
+	b.finalize(frontend);
+}
+
+impl Tr<'_, '_> {
+	fn c(&mut self, v: u64) -> Value {
+		self.b.ins().iconst(types::I64, v as i64)
+	}
+
+	fn is64(&self) -> bool {
+		self.mode == 64
+	}
+
+	// ---- registers ----
+
+	fn gget(&mut self, i: usize, bits: u32) -> Value {
+		let v = self.b.use_var(self.regs[i]);
+		if bits >= 64 { v } else { self.b.ins().band_imm_s(v, mask(bits) as i64) }
+	}
+
+	fn gset(&mut self, i: usize, bits: u32, v: Value) {
+		let nv = match bits {
+			8 | 16 => {
+				let old = self.b.use_var(self.regs[i]);
+				let hi = self.b.ins().band_imm_s(old, !mask(bits) as i64);
+				let lo = self.b.ins().band_imm_s(v, mask(bits) as i64);
+				self.b.ins().bor(hi, lo)
+			}
+			32 => self.b.ins().band_imm_s(v, 0xFFFF_FFFF),
+			_ => v,
+		};
+		self.b.def_var(self.regs[i], nv);
+	}
+
+	fn reg_get(&mut self, r: Register) -> Value {
+		let (i, hi) = reg_loc(r);
+		if hi {
+			let v = self.b.use_var(self.regs[i]);
+			let s = self.b.ins().ushr_imm_s(v, 8);
+			return self.b.ins().band_imm_s(s, 0xFF);
+		}
+		self.gget(i, r.size() as u32 * 8)
+	}
+
+	fn reg_set(&mut self, r: Register, v: Value) {
+		let (i, hi) = reg_loc(r);
+		if hi {
+			let old = self.b.use_var(self.regs[i]);
+			let keep = self.b.ins().band_imm_s(old, !0xFF00i64);
+			let lo = self.b.ins().band_imm_s(v, 0xFF);
+			let sh = self.b.ins().ishl_imm_s(lo, 8);
+			let nv = self.b.ins().bor(keep, sh);
+			self.b.def_var(self.regs[i], nv);
+			return;
+		}
+		self.gset(i, r.size() as u32 * 8, v);
+	}
+
+	// ---- exits ----
+
+	/// Stores the guest state (as of the current point) with `rip`.
+	fn store_state(&mut self, rip: Value) {
+		for i in 0..16 {
+			if self.plan.written & (1 << i) != 0 {
+				let v = self.b.use_var(self.regs[i]);
+				self.b.ins().store(mf(), v, self.st, off_gpr(i));
+			}
+		}
+		self.b.ins().store(mf(), rip, self.st, OFF_RIP);
+		let rf = self.b.use_var(self.rflags);
+		self.b.ins().store(mf(), rf, self.st, OFF_RFLAGS);
+		match self.flags {
+			Flags::Known => {
+				let z = self.b.ins().iconst(types::I32, 0);
+				self.b.ins().store(mf(), z, self.st, OFF_LOP);
+			}
+			Flags::Pending(p) => {
+				let op = self.b.ins().iconst(types::I32, p.op as i64);
+				let w = self.b.ins().iconst(types::I32, p.w as i64);
+				self.b.ins().store(mf(), op, self.st, OFF_LOP);
+				self.b.ins().store(mf(), w, self.st, OFF_LW);
+				self.b.ins().store(mf(), p.a, self.st, OFF_LA);
+				self.b.ins().store(mf(), p.b, self.st, OFF_LB);
+				self.b.ins().store(mf(), p.res, self.st, OFF_LRES);
+				self.b.ins().store(mf(), p.aux, self.st, OFF_LAUX);
+			}
+			Flags::Dynamic => {
+				if self.plan.self_loop {
+					self.store_lazy_vars();
+				}
+			}
+		}
+		let bv = self.b.use_var(self.budget);
+		self.b.ins().store(mf(), bv, self.st, OFF_BUDGET);
+	}
+
+	fn store_lazy_vars(&mut self) {
+		let lop = self.b.use_var(self.lazy[0]);
+		let lop = self.b.ins().ireduce(types::I32, lop);
+		self.b.ins().store(mf(), lop, self.st, OFF_LOP);
+		let lw = self.b.use_var(self.lazy[1]);
+		let lw = self.b.ins().ireduce(types::I32, lw);
+		self.b.ins().store(mf(), lw, self.st, OFF_LW);
+		for (i, off) in [OFF_LA, OFF_LB, OFF_LRES, OFF_LAUX].into_iter().enumerate() {
+			let v = self.b.use_var(self.lazy[2 + i]);
+			self.b.ins().store(mf(), v, self.st, off);
+		}
+	}
+
+	/// Leaves the block for the current instruction with exception `vector`, unconditionally.
+	fn fault_now(&mut self, vector: u8) {
+		let back = (self.plan.insns.len() - self.idx) as i64;
+		let bv = self.b.use_var(self.budget);
+		let bv = self.b.ins().iadd_imm_s(bv, back);
+		self.b.def_var(self.budget, bv);
+		let ip = self.c(self.ip);
+		self.store_state(ip);
+		let v = self.b.ins().iconst(types::I32, vector as i64);
+		self.b.ins().store(mf(), v, self.st, OFF_FAULT);
+		let one = self.b.ins().iconst(types::I32, 1);
+		self.b.ins().return_(&[one]);
+	}
+
+	/// Side exit with `vector` unless `ok` (an icmp result) holds.
+	fn check(&mut self, ok: Value, vector: u8) {
+		let cont = self.b.create_block();
+		let exit = self.b.create_block();
+		self.b.ins().brif(ok, cont, &[], exit, &[]);
+		self.b.switch_to_block(exit);
+		let saved = self.flags;
+		self.fault_now(vector);
+		self.flags = saved;
+		self.b.switch_to_block(cont);
+	}
+
+	/// Ends the block with the guest at `target`; a static target is linked through a slot.
+	fn exit_to(&mut self, target: Value, static_target: Option<u64>) {
+		self.store_state(target);
+		let zero = self.b.ins().iconst(types::I32, 0);
+		let Some(t) = static_target.filter(|_| self.opts.link) else {
+			self.b.ins().return_(&[zero]);
+			return;
+		};
+		let slot = Box::new(Slot(AtomicUsize::new(0)));
+		let addr = &*slot as *const Slot as u64;
+		self.slots.push((t, slot));
+		let sa = self.c(addr);
+		let f = self.b.ins().load(types::I64, MemFlagsData::trusted(), sa, 0);
+		let bv = self.b.use_var(self.budget);
+		let has_budget = self.b.ins().icmp_imm_s(IntCC::SignedGreaterThan, bv, 0);
+		let linked = self.b.ins().icmp_imm_s(IntCC::NotEqual, f, 0);
+		let go = self.b.ins().band(has_budget, linked);
+		let chain = self.b.create_block();
+		let ret = self.b.create_block();
+		self.b.ins().brif(go, chain, &[], ret, &[]);
+		self.b.switch_to_block(chain);
+		self.b.ins().return_call_indirect(self.tail_sig, f, &[self.st]);
+		self.b.switch_to_block(ret);
+		self.b.ins().return_(&[zero]);
+	}
+
+	/// The branch back to the block start: loop while budget lasts.
+	fn back_edge(&mut self) {
+		let h = self.header.unwrap();
+		// the header expects the flags in the state's form: put a pending record in the
+		// lazy variables
+		match self.flags {
+			Flags::Pending(p) => {
+				let op = self.c(p.op as u64);
+				let w = self.c(p.w as u64);
+				self.b.def_var(self.lazy[0], op);
+				self.b.def_var(self.lazy[1], w);
+				self.b.def_var(self.lazy[2], p.a);
+				self.b.def_var(self.lazy[3], p.b);
+				self.b.def_var(self.lazy[4], p.res);
+				self.b.def_var(self.lazy[5], p.aux);
+			}
+			Flags::Known => {
+				let z = self.c(0);
+				self.b.def_var(self.lazy[0], z);
+			}
+			Flags::Dynamic => {}
+		}
+		self.flags = Flags::Dynamic;
+		let bv = self.b.use_var(self.budget);
+		let more = self.b.ins().icmp_imm_s(IntCC::SignedGreaterThan, bv, 0);
+		let out = self.b.create_block();
+		self.b.ins().brif(more, h, &[], out, &[]);
+		self.b.switch_to_block(out);
+		let s = self.c(self.plan.start);
+		self.exit_to(s, None);
+	}
+
+	/// Control transfer to a static target: loop, linked exit or fault.
+	fn goto_static(&mut self, target: u64) {
+		if !self.is64() && target > self.cs_limit {
+			self.fault_now(GP);
+			return;
+		}
+		if self.is64() && !canonical(target) {
+			self.fault_now(GP);
+			return;
+		}
+		if self.header.is_some() && target == self.plan.start && self.idx + 1 == self.plan.insns.len() {
+			self.back_edge();
+			return;
+		}
+		let t = self.c(target);
+		self.exit_to(t, Some(target));
+	}
+
+	/// Checks a dynamic branch target (limit or canonical form) and exits to it.
+	fn goto_dynamic(&mut self, target: Value) {
+		self.check_target(target);
+		self.exit_to(target, None);
+	}
+
+	fn check_target(&mut self, target: Value) {
+		if self.is64() {
+			let ok = self.canonical_ok(target);
+			self.check(ok, GP);
+		} else {
+			let ok = self.b.ins().icmp_imm_s(IntCC::UnsignedLessThanOrEqual, target, self.cs_limit as i64);
+			self.check(ok, GP);
+		}
+	}
+
+	fn canonical_ok(&mut self, a: Value) -> Value {
+		let top = self.b.ins().sshr_imm_s(a, 47);
+		let t1 = self.b.ins().iadd_imm_s(top, 1);
+		self.b.ins().icmp_imm_s(IntCC::UnsignedLessThanOrEqual, t1, 1)
+	}
+
+	// ---- memory ----
+
+	/// Effective address (segment offset) of the memory operand, wrapped to the address size.
+	fn ea(&mut self, rsp_override: Option<Value>) -> Value {
+		if let Some(v) = self.ea {
+			return v;
+		}
+		let ins = self.ins;
+		let base = ins.memory_base();
+		let a = if base == Register::RIP || base == Register::EIP {
+			self.c(ins.memory_displacement64())
+		} else {
+			let mut a = self.c(ins.memory_displacement64());
+			if base != Register::None {
+				let bv = match rsp_override {
+					Some(v) if base.full_register() == Register::RSP => {
+						let m = mask(base.size() as u32 * 8);
+						self.b.ins().band_imm_s(v, m as i64)
+					}
+					_ => self.reg_get(base),
+				};
+				a = self.b.ins().iadd(a, bv);
+			}
+			let idx = ins.memory_index();
+			if idx != Register::None {
+				let iv = self.reg_get(idx);
+				let s = ins.memory_index_scale();
+				let iv = if s > 1 { self.b.ins().ishl_imm_s(iv, s.trailing_zeros() as i64) } else { iv };
+				a = self.b.ins().iadd(a, iv);
+			}
+			a
+		};
+		let a = if self.asz < 64 { self.b.ins().band_imm_s(a, mask(self.asz) as i64) } else { a };
+		self.ea = Some(a);
+		a
+	}
+
+	/// Linear address of `size` bytes at `off` in `seg`, with limit or canonical checks.
+	fn linear(&mut self, seg: usize, off: Value, size: u64) -> Value {
+		let vector = if seg == SS { SSF } else { GP };
+		if self.is64() {
+			let a = if seg == FS || seg == GS {
+				let base = self.b.ins().load(types::I64, mf(), self.st, off_seg_base(seg));
+				self.b.ins().iadd(base, off)
+			} else {
+				off
+			};
+			let ok1 = self.canonical_ok(a);
+			let end = self.b.ins().iadd_imm_s(a, size as i64 - 1);
+			let ok2 = self.canonical_ok(end);
+			let ok = self.b.ins().band(ok1, ok2);
+			self.check(ok, vector);
+			return a;
+		}
+		let limit = self.b.ins().uload32(mf(), self.st, off_seg_limit(seg));
+		let end = self.b.ins().iadd_imm_s(off, size as i64 - 1);
+		let ok = self.b.ins().icmp(IntCC::UnsignedLessThanOrEqual, end, limit);
+		self.check(ok, vector);
+		let base = self.b.ins().load(types::I64, mf(), self.st, off_seg_base(seg));
+		let a = self.b.ins().iadd(base, off);
+		self.b.ins().band_imm_s(a, 0xFFFF_FFFF)
+	}
+
+	fn mem_read(&mut self, lin: Value, size: usize) -> Value {
+		let ty = int_ty(size);
+		match self.opts.memory {
+			MemoryModel::Flat => {
+				let p = self.flat_ptr(lin, size);
+				let v = self.b.ins().load(ty, MemFlagsData::new().with_notrap(), p, 0);
+				if size == 8 { v } else { self.b.ins().uextend(types::I64, v) }
+			}
+			MemoryModel::Callback => {
+				let f = self.b.ins().load(types::I64, mf(), self.st, OFF_BUS_READ);
+				let ctx = self.b.ins().load(types::I64, mf(), self.st, OFF_BUS_CTX);
+				let buf = self.b.ins().iadd_imm_s(self.st, OFF_SCRATCH as i64);
+				let len = self.b.ins().iconst(types::I32, size as i64);
+				let call = self.b.ins().call_indirect(self.bus_sig, f, &[ctx, lin, buf, len]);
+				let r = self.b.inst_results(call)[0];
+				let ok = self.b.ins().icmp_imm_s(IntCC::Equal, r, 0);
+				self.check(ok, PF_VEC);
+				let v = self.b.ins().load(ty, mf(), self.st, OFF_SCRATCH);
+				if size == 8 { v } else { self.b.ins().uextend(types::I64, v) }
+			}
+		}
+	}
+
+	fn mem_write(&mut self, lin: Value, size: usize, v: Value) {
+		let ty = int_ty(size);
+		let nv = if size == 8 { v } else { self.b.ins().ireduce(ty, v) };
+		match self.opts.memory {
+			MemoryModel::Flat => {
+				let p = self.flat_ptr(lin, size);
+				self.b.ins().store(MemFlagsData::new().with_notrap(), nv, p, 0);
+			}
+			MemoryModel::Callback => {
+				self.b.ins().store(mf(), v, self.st, OFF_SCRATCH);
+				let f = self.b.ins().load(types::I64, mf(), self.st, OFF_BUS_WRITE);
+				let ctx = self.b.ins().load(types::I64, mf(), self.st, OFF_BUS_CTX);
+				let buf = self.b.ins().iadd_imm_s(self.st, OFF_SCRATCH as i64);
+				let len = self.b.ins().iconst(types::I32, size as i64);
+				let call = self.b.ins().call_indirect(self.bus_sig, f, &[ctx, lin, buf, len]);
+				let r = self.b.inst_results(call)[0];
+				let ok = self.b.ins().icmp_imm_s(IntCC::Equal, r, 0);
+				self.check(ok, PF_VEC);
+			}
+		}
+	}
+
+	fn flat_ptr(&mut self, lin: Value, size: usize) -> Value {
+		let msize = self.mem_size.unwrap();
+		let lim = self.b.ins().iadd_imm_s(msize, -(size as i64));
+		// a buffer smaller than the access makes lim wrap; the second compare catches it
+		let ok1 = self.b.ins().icmp(IntCC::UnsignedLessThanOrEqual, lin, lim);
+		let ok2 = self.b.ins().icmp_imm_s(IntCC::UnsignedGreaterThanOrEqual, msize, size as i64);
+		let ok = self.b.ins().band(ok1, ok2);
+		self.check(ok, PF_VEC);
+		let base = self.mem_base.unwrap();
+		self.b.ins().iadd(base, lin)
+	}
+
+	/// Linear address of the memory operand of `size` bytes.
+	fn mem_lin(&mut self, size: u64, rsp_override: Option<Value>) -> Value {
+		let off = self.ea(rsp_override);
+		let seg = seg_index(self.ins.memory_segment());
+		self.linear(seg, off, size)
+	}
+
+	// ---- operands ----
+
+	fn op_bits(&self, i: u32) -> u32 {
+		match self.ins.op_kind(i) {
+			OpKind::Register => self.ins.op_register(i).size() as u32 * 8,
+			OpKind::Memory => self.ins.memory_size().size() as u32 * 8,
+			OpKind::Immediate8 | OpKind::Immediate8_2nd => 8,
+			OpKind::Immediate16 | OpKind::Immediate8to16 => 16,
+			OpKind::Immediate32 | OpKind::Immediate8to32 => 32,
+			_ => 64,
+		}
+	}
+
+	fn read_op(&mut self, i: u32) -> Value {
+		match self.ins.op_kind(i) {
+			OpKind::Register => self.reg_get(self.ins.op_register(i)),
+			OpKind::Memory => {
+				let n = self.ins.memory_size().size();
+				let a = self.mem_lin(n as u64, None);
+				self.mem_read(a, n)
+			}
+			_ => {
+				let bits = self.op_bits(i);
+				let v = self.ins.immediate(i) & mask(bits);
+				self.c(v)
+			}
+		}
+	}
+
+	/// Writes operand `i`. A memory write may fault, so callers write memory before
+	/// committing registers or flags.
+	fn write_op(&mut self, i: u32, v: Value) {
+		match self.ins.op_kind(i) {
+			OpKind::Register => self.reg_set(self.ins.op_register(i), v),
+			_ => {
+				let n = self.ins.memory_size().size();
+				let a = self.mem_lin(n as u64, None);
+				self.mem_write(a, n, v);
+			}
+		}
+	}
+
+	// ---- stack ----
+
+	fn stack_bits(&self) -> u32 {
+		if self.is64() {
+			64
+		} else if self.ss_big {
+			32
+		} else {
+			16
+		}
+	}
+
+
+	/// Pushes `v` (size bytes); returns the new stack pointer value (not yet committed).
+	fn push_val(&mut self, v: Value, size: u64) -> Value {
+		let sb = self.stack_bits();
+		let sp = self.gget(RSP, sb);
+		let sp = self.b.ins().iadd_imm_s(sp, -(size as i64));
+		let sp = if sb < 64 { self.b.ins().band_imm_s(sp, mask(sb) as i64) } else { sp };
+		let a = self.linear(SS, sp, size);
+		self.mem_write(a, size as usize, v);
+		sp
+	}
+
+	fn commit_sp(&mut self, sp: Value) {
+		let sb = self.stack_bits();
+		self.gset(RSP, sb, sp);
+	}
+
+	/// Reads `size` bytes at the top of the stack; returns (value, new stack pointer).
+	fn pop_val(&mut self, size: u64) -> (Value, Value) {
+		let sb = self.stack_bits();
+		let sp = self.gget(RSP, sb);
+		let a = self.linear(SS, sp, size);
+		let v = self.mem_read(a, size as usize);
+		let nsp = self.b.ins().iadd_imm_s(sp, size as i64);
+		let nsp = if sb < 64 { self.b.ins().band_imm_s(nsp, mask(sb) as i64) } else { nsp };
+		(v, nsp)
+	}
+
+	// ---- flags ----
+
+	fn bit(&mut self, v: Value, n: u32) -> Value {
+		let s = if n > 0 { self.b.ins().ushr_imm_s(v, n as i64) } else { v };
+		self.b.ins().band_imm_s(s, 1)
+	}
+
+	fn b2i(&mut self, c: Value) -> Value {
+		self.b.ins().uextend(types::I64, c)
+	}
+
+	fn zf_of(&mut self, res: Value) -> Value {
+		let c = self.b.ins().icmp_imm_s(IntCC::Equal, res, 0);
+		self.b2i(c)
+	}
+
+	fn sf_of(&mut self, res: Value, w: u32) -> Value {
+		self.bit(res, w - 1)
+	}
+
+	fn pf_of(&mut self, res: Value) -> Value {
+		let lo = self.b.ins().band_imm_s(res, 0xFF);
+		let p = self.b.ins().popcnt(lo);
+		let p = self.b.ins().band_imm_s(p, 1);
+		self.b.ins().bxor_imm_s(p, 1)
+	}
+
+	fn pend_cf(&mut self, p: Pend) -> Value {
+		use lazy_op::*;
+		match p.op {
+			INC | DEC => p.aux,
+			LOGIC => self.c(0),
+			ADD | ADC => {
+				if p.w < 64 {
+					let s = self.b.ins().iadd(p.a, p.b);
+					let s = if p.op == ADC { self.b.ins().iadd(s, p.aux) } else { s };
+					self.bit(s, p.w)
+				} else {
+					let lt = self.b.ins().icmp(IntCC::UnsignedLessThan, p.res, p.a);
+					let lt = self.b2i(lt);
+					if p.op == ADC {
+						let eq = self.b.ins().icmp(IntCC::Equal, p.res, p.a);
+						let eq = self.b2i(eq);
+						let e = self.b.ins().band(eq, p.aux);
+						self.b.ins().bor(lt, e)
+					} else {
+						lt
+					}
+				}
+			}
+			_ => {
+				// SUB, SBB: borrow when b + borrow-in > a
+				let lt = self.b.ins().icmp(IntCC::UnsignedLessThan, p.a, p.b);
+				let lt = self.b2i(lt);
+				if p.op == SBB {
+					let eq = self.b.ins().icmp(IntCC::Equal, p.a, p.b);
+					let eq = self.b2i(eq);
+					let e = self.b.ins().band(eq, p.aux);
+					self.b.ins().bor(lt, e)
+				} else {
+					lt
+				}
+			}
+		}
+	}
+
+	fn pend_of(&mut self, p: Pend) -> Value {
+		use lazy_op::*;
+		match p.op {
+			LOGIC => self.c(0),
+			ADD | ADC | INC => {
+				let x = self.b.ins().bxor(p.a, p.res);
+				let y = self.b.ins().bxor(p.b, p.res);
+				let z = self.b.ins().band(x, y);
+				self.bit(z, p.w - 1)
+			}
+			_ => {
+				let x = self.b.ins().bxor(p.a, p.b);
+				let y = self.b.ins().bxor(p.a, p.res);
+				let z = self.b.ins().band(x, y);
+				self.bit(z, p.w - 1)
+			}
+		}
+	}
+
+	fn pend_af(&mut self, p: Pend) -> Value {
+		if p.op == lazy_op::LOGIC {
+			return self.c(0);
+		}
+		let x = self.b.ins().bxor(p.a, p.b);
+		let x = self.b.ins().bxor(x, p.res);
+		self.bit(x, 4)
+	}
+
+	/// Folds pending or dynamic flags into the rflags variable.
+	fn materialize(&mut self) {
+		match self.flags {
+			Flags::Known => {}
+			Flags::Pending(p) => {
+				let cf = self.pend_cf(p);
+				let pf = self.pf_of(p.res);
+				let af = self.pend_af(p);
+				let zf = self.zf_of(p.res);
+				let sf = self.sf_of(p.res, p.w);
+				let of = self.pend_of(p);
+				let bits = self.pack(cf, pf, af, zf, sf, of);
+				let rf = self.b.use_var(self.rflags);
+				let rf = self.b.ins().band_imm_s(rf, !ARITH as i64);
+				let rf = self.b.ins().bor(rf, bits);
+				self.b.def_var(self.rflags, rf);
+				self.flags = Flags::Known;
+			}
+			Flags::Dynamic => {
+				let rf = self.b.use_var(self.rflags);
+				self.b.ins().store(mf(), rf, self.st, OFF_RFLAGS);
+				if self.plan.self_loop {
+					self.store_lazy_vars();
+				}
+				let f = self.c(crate::helper_materialize as *const () as u64);
+				self.b.ins().call_indirect(self.helper_sig, f, &[self.st]);
+				let rf = self.b.ins().load(types::I64, mf(), self.st, OFF_RFLAGS);
+				self.b.def_var(self.rflags, rf);
+				if self.plan.self_loop {
+					let z = self.c(0);
+					self.b.def_var(self.lazy[0], z);
+				}
+				self.flags = Flags::Known;
+			}
+		}
+	}
+
+	fn pack(&mut self, cf: Value, pf: Value, af: Value, zf: Value, sf: Value, of: Value) -> Value {
+		let mut acc = cf;
+		for (v, sh) in [(pf, 2), (af, 4), (zf, 6), (sf, 7), (of, 11)] {
+			let s = self.b.ins().ishl_imm_s(v, sh);
+			acc = self.b.ins().bor(acc, s);
+		}
+		acc
+	}
+
+	/// Flag bit `f` (CF, ZF, ...) as 0/1.
+	fn flag(&mut self, f: u64) -> Value {
+		if let Flags::Pending(p) = self.flags {
+			return match f {
+				CF => self.pend_cf(p),
+				ZF => self.zf_of(p.res),
+				crate::SF => self.sf_of(p.res, p.w),
+				OF => self.pend_of(p),
+				crate::PF => self.pf_of(p.res),
+				_ => self.pend_af(p),
+			};
+		}
+		self.materialize();
+		let rf = self.b.use_var(self.rflags);
+		self.bit(rf, f.trailing_zeros())
+	}
+
+	/// Sets the arithmetic flags to exact values (all six), discarding pending state.
+	fn set_arith(&mut self, bits: Value) {
+		if !matches!(self.flags, Flags::Known) {
+			// non-arithmetic bits may be stale in the state only for Dynamic, where the
+			// rflags variable already holds them
+		}
+		let rf = self.b.use_var(self.rflags);
+		let rf = self.b.ins().band_imm_s(rf, !ARITH as i64);
+		let rf = self.b.ins().bor(rf, bits);
+		self.b.def_var(self.rflags, rf);
+		self.flags = Flags::Known;
+	}
+
+	fn sext(&mut self, v: Value, w: u32) -> Value {
+		if w >= 64 {
+			return v;
+		}
+		let s = self.b.ins().ishl_imm_s(v, (64 - w) as i64);
+		self.b.ins().sshr_imm_s(s, (64 - w) as i64)
+	}
+
+	/// The condition as an icmp result (I8).
+	fn cond(&mut self, cc: ConditionCode) -> Value {
+		use ConditionCode as C;
+		if let Flags::Pending(p) = self.flags
+			&& p.op == lazy_op::SUB
+		{
+			let signed = matches!(cc, C::l | C::ge | C::le | C::g);
+			let (a, b) = if signed { (self.sext(p.a, p.w), self.sext(p.b, p.w)) } else { (p.a, p.b) };
+			let icc = match cc {
+				C::b => Some(IntCC::UnsignedLessThan),
+				C::ae => Some(IntCC::UnsignedGreaterThanOrEqual),
+				C::e => Some(IntCC::Equal),
+				C::ne => Some(IntCC::NotEqual),
+				C::be => Some(IntCC::UnsignedLessThanOrEqual),
+				C::a => Some(IntCC::UnsignedGreaterThan),
+				C::l => Some(IntCC::SignedLessThan),
+				C::ge => Some(IntCC::SignedGreaterThanOrEqual),
+				C::le => Some(IntCC::SignedLessThanOrEqual),
+				C::g => Some(IntCC::SignedGreaterThan),
+				_ => None,
+			};
+			if let Some(icc) = icc {
+				return self.b.ins().icmp(icc, a, b);
+			}
+		}
+		if let Flags::Pending(p) = self.flags
+			&& matches!(cc, C::e | C::ne)
+		{
+			let icc = if cc == C::e { IntCC::Equal } else { IntCC::NotEqual };
+			return self.b.ins().icmp_imm_s(icc, p.res, 0);
+		}
+		let v = match cc {
+			C::o | C::no => self.flag(OF),
+			C::b | C::ae => self.flag(CF),
+			C::e | C::ne => self.flag(ZF),
+			C::be | C::a => {
+				let c = self.flag(CF);
+				let z = self.flag(ZF);
+				self.b.ins().bor(c, z)
+			}
+			C::s | C::ns => self.flag(crate::SF),
+			C::p | C::np => self.flag(crate::PF),
+			C::l | C::ge => {
+				let s = self.flag(crate::SF);
+				let o = self.flag(OF);
+				self.b.ins().bxor(s, o)
+			}
+			_ => {
+				let s = self.flag(crate::SF);
+				let o = self.flag(OF);
+				let x = self.b.ins().bxor(s, o);
+				let z = self.flag(ZF);
+				self.b.ins().bor(x, z)
+			}
+		};
+		let negate = matches!(cc, C::no | C::ae | C::ne | C::a | C::ns | C::np | C::ge | C::g);
+		self.b.ins().icmp_imm_s(if negate { IntCC::Equal } else { IntCC::NotEqual }, v, 0)
+	}
+
+	// ---- instructions ----
+
+	/// Translates the current instruction. True when it ended the block.
+	fn insn(&mut self) -> bool {
+		use Mnemonic::*;
+		let ins = self.ins;
+		let m = ins.mnemonic();
+		match m {
+			Add | Adc | Sub | Sbb | Cmp | And | Or | Xor | Test => self.alu2(),
+			Inc | Dec | Neg | Not => self.alu1(),
+			Mov | Movzx => {
+				let v = self.read_op(1);
+				self.write_op(0, v);
+			}
+			Movsx | Movsxd => {
+				let bits = self.op_bits(1);
+				let v = self.read_op(1);
+				let v = self.sext(v, bits);
+				self.write_op(0, v);
+			}
+			Lea => {
+				let v = self.ea(None);
+				self.write_op(0, v);
+			}
+			Xchg => {
+				let a = self.read_op(0);
+				let b = self.read_op(1);
+				self.write_op(0, b);
+				self.write_op(1, a);
+			}
+			Bswap => {
+				let bits = self.op_bits(0);
+				let v = self.read_op(0);
+				let r = if bits == 64 {
+					self.b.ins().bswap(v)
+				} else {
+					let t = self.b.ins().ireduce(types::I32, v);
+					let t = self.b.ins().bswap(t);
+					self.b.ins().uextend(types::I64, t)
+				};
+				self.write_op(0, r);
+			}
+			Cbw | Cwde | Cdqe => {
+				let (from, to) = match m {
+					Cbw => (8, 16),
+					Cwde => (16, 32),
+					_ => (32, 64),
+				};
+				let v = self.gget(RAX, from);
+				let v = self.sext(v, from);
+				self.gset(RAX, to, v);
+			}
+			Cwd | Cdq | Cqo => {
+				let bits = match m {
+					Cwd => 16,
+					Cdq => 32,
+					_ => 64,
+				};
+				let v = self.gget(RAX, bits);
+				let s = self.sext(v, bits);
+				let s = self.b.ins().sshr_imm_s(s, 63);
+				self.gset(RDX, bits, s);
+			}
+			Clc | Stc | Cmc => {
+				self.materialize();
+				let rf = self.b.use_var(self.rflags);
+				let rf = match m {
+					Clc => self.b.ins().band_imm_s(rf, !CF as i64),
+					Stc => self.b.ins().bor_imm_s(rf, CF as i64),
+					_ => self.b.ins().bxor_imm_s(rf, CF as i64),
+				};
+				self.b.def_var(self.rflags, rf);
+			}
+			Cld | Std => {
+				// DF is not an arithmetic flag: the rflags variable holds it in every state
+				let rf = self.b.use_var(self.rflags);
+				let rf = if m == Cld { self.b.ins().band_imm_s(rf, !DF as i64) } else { self.b.ins().bor_imm_s(rf, DF as i64) };
+				self.b.def_var(self.rflags, rf);
+			}
+			Lahf => {
+				self.materialize();
+				let rf = self.b.use_var(self.rflags);
+				let v = self.b.ins().band_imm_s(rf, 0xD5);
+				let v = self.b.ins().bor_imm_s(v, 2);
+				self.reg_set(Register::AH, v);
+			}
+			Sahf => {
+				self.materialize();
+				let ah = self.reg_get(Register::AH);
+				let ah = self.b.ins().band_imm_s(ah, 0xD5);
+				let rf = self.b.use_var(self.rflags);
+				let rf = self.b.ins().band_imm_s(rf, !0xD5i64);
+				let rf = self.b.ins().bor(rf, ah);
+				self.b.def_var(self.rflags, rf);
+			}
+			Cmova | Cmovae | Cmovb | Cmovbe | Cmove | Cmovne | Cmovg | Cmovge | Cmovl | Cmovle | Cmovo | Cmovno | Cmovp | Cmovnp | Cmovs
+			| Cmovns => {
+				// the source is read (and can fault) whether or not the move happens
+				let v = self.read_op(1);
+				let c = self.cond(ins.condition_code());
+				let old = self.read_op(0);
+				let nv = self.b.ins().select(c, v, old);
+				// a 32-bit destination is written (zero-extended) either way
+				self.write_op(0, nv);
+			}
+			Seta | Setae | Setb | Setbe | Sete | Setne | Setg | Setge | Setl | Setle | Seto | Setno | Setp | Setnp | Sets | Setns => {
+				let c = self.cond(ins.condition_code());
+				let v = self.b2i(c);
+				self.write_op(0, v);
+			}
+			Nop | Endbr32 | Endbr64 | Lfence | Mfence | Sfence | Prefetchnta | Prefetcht0 | Prefetcht1 | Prefetcht2 | Reservednop | Pause => {}
+			Rol | Ror | Shl | Sal | Shr | Sar => self.shift(),
+			Imul | Mul => self.mul(),
+			Div | Idiv => self.div(),
+			Jo | Jno | Jb | Jae | Je | Jne | Jbe | Ja | Js | Jns | Jp | Jnp | Jl | Jge | Jle | Jg => {
+				let c = self.cond(ins.condition_code());
+				self.branch2(c, ins.near_branch_target());
+				return true;
+			}
+			Loop | Loope | Loopne => {
+				let a = self.asz;
+				let c = self.gget(RCX, a);
+				let c = self.b.ins().iadd_imm_s(c, -1);
+				let c = if a < 64 { self.b.ins().band_imm_s(c, mask(a) as i64) } else { c };
+				let mut mm = m;
+				if self.opts.amd && mm != Loop {
+					// AMD: the last F2 or F3 prefix picks the condition
+					if ins.has_repne_prefix() && !ins.has_repe_prefix() {
+						mm = Loopne;
+					} else if ins.has_repe_prefix() && !ins.has_repne_prefix() {
+						mm = Loope;
+					} else if ins.has_repe_prefix() && ins.has_repne_prefix() {
+						// both present: no way to tell their order from iced; keep the opcode
+					}
+				}
+				let nz = self.b.ins().icmp_imm_s(IntCC::NotEqual, c, 0);
+				let take = match mm {
+					Loope => {
+						let z = self.flag(ZF);
+						let z = self.b.ins().icmp_imm_s(IntCC::NotEqual, z, 0);
+						self.b.ins().band(nz, z)
+					}
+					Loopne => {
+						let z = self.flag(ZF);
+						let z = self.b.ins().icmp_imm_s(IntCC::Equal, z, 0);
+						self.b.ins().band(nz, z)
+					}
+					_ => nz,
+				};
+				self.gset(RCX, a, c);
+				self.branch2(take, ins.near_branch_target());
+				return true;
+			}
+			Jcxz | Jecxz | Jrcxz => {
+				let c = self.gget(RCX, self.asz);
+				let z = self.b.ins().icmp_imm_s(IntCC::Equal, c, 0);
+				self.branch2(z, ins.near_branch_target());
+				return true;
+			}
+			Jmp => {
+				if is_near_rel(&ins) {
+					self.goto_static(ins.near_branch_target());
+				} else {
+					let t = self.read_op(0);
+					self.goto_dynamic(t);
+				}
+				return true;
+			}
+			Call => {
+				let size = (-ins.stack_pointer_increment()) as u64;
+				let ret = self.c(self.next);
+				if is_near_rel(&ins) {
+					let t = ins.near_branch_target();
+					if (!self.is64() && t > self.cs_limit) || (self.is64() && !canonical(t)) {
+						self.fault_now(GP);
+						return true;
+					}
+					let sp = self.push_val(ret, size);
+					self.commit_sp(sp);
+					let tv = self.c(t);
+					self.exit_to(tv, Some(t));
+				} else {
+					let t = self.read_op(0);
+					self.check_target(t);
+					let sp = self.push_val(ret, size);
+					self.commit_sp(sp);
+					self.exit_to(t, None);
+				}
+				return true;
+			}
+			Ret => {
+				let code = ins.code();
+				let size = match code {
+					Code::Retnw | Code::Retnw_imm16 => 2,
+					Code::Retnd | Code::Retnd_imm16 => 4,
+					_ => 8,
+				};
+				let (t, sp) = self.pop_val(size);
+				self.check_target(t);
+				let sp = if matches!(code, Code::Retnw_imm16 | Code::Retnd_imm16 | Code::Retnq_imm16) {
+					let sb = self.stack_bits();
+					let s = self.b.ins().iadd_imm_s(sp, ins.immediate16() as i64);
+					if sb < 64 { self.b.ins().band_imm_s(s, mask(sb) as i64) } else { s }
+				} else {
+					sp
+				};
+				self.commit_sp(sp);
+				self.exit_to(t, None);
+				return true;
+			}
+			Push => {
+				let size = (-ins.stack_pointer_increment()) as u64;
+				let v = self.read_op(0);
+				let sp = self.push_val(v, size);
+				self.commit_sp(sp);
+			}
+			Pop => {
+				let size = ins.stack_pointer_increment() as u64;
+				let (v, sp) = self.pop_val(size);
+				if ins.op0_kind() == OpKind::Memory {
+					// the destination address uses the incremented stack pointer
+					let n = ins.memory_size().size();
+					let a = self.mem_lin(n as u64, Some(sp));
+					self.mem_write(a, n, v);
+					self.commit_sp(sp);
+				} else {
+					self.commit_sp(sp);
+					self.write_op(0, v);
+				}
+			}
+			Pushf | Pushfd | Pushfq => {
+				let size = (-ins.stack_pointer_increment()) as u64;
+				self.materialize();
+				let rf = self.b.use_var(self.rflags);
+				let v = self.b.ins().band_imm_s(rf, 0x00FC_FFFF);
+				let sp = self.push_val(v, size);
+				self.commit_sp(sp);
+			}
+			Popf | Popfd | Popfq => {
+				let size = ins.stack_pointer_increment() as u64;
+				let (v, sp) = self.pop_val(size);
+				self.materialize();
+				let mk = if size == 2 { POPF_MASK16 } else { POPF_MASK32 };
+				let rf = self.b.use_var(self.rflags);
+				let keep = self.b.ins().band_imm_s(rf, !mk as i64);
+				let nv = self.b.ins().band_imm_s(v, mk as i64);
+				let rf = self.b.ins().bor(keep, nv);
+				self.b.def_var(self.rflags, rf);
+				self.commit_sp(sp);
+			}
+			Leave => {
+				let size = match ins.code() {
+					Code::Leavew => 2,
+					Code::Leaved => 4,
+					_ => 8,
+				};
+				let sb = self.stack_bits();
+				let bp = self.gget(RBP, sb);
+				let a = self.linear(SS, bp, size);
+				let v = self.mem_read(a, size as usize);
+				let nsp = self.b.ins().iadd_imm_s(bp, size as i64);
+				let nsp = if sb < 64 { self.b.ins().band_imm_s(nsp, mask(sb) as i64) } else { nsp };
+				self.gset(RSP, sb, nsp);
+				self.gset(RBP, size as u32 * 8, v);
+			}
+			_ => unreachable!("vibe-jit: planned an unsupported instruction {m:?}"),
+		}
+		false
+	}
+
+	/// Conditional branch at the end of the block.
+	fn branch2(&mut self, take: Value, target: u64) {
+		let tb = self.b.create_block();
+		let fb = self.b.create_block();
+		self.b.ins().brif(take, tb, &[], fb, &[]);
+		let saved = self.flags;
+		self.b.switch_to_block(tb);
+		self.goto_static(target);
+		self.flags = saved;
+		self.b.switch_to_block(fb);
+		let next = self.next;
+		if self.header.is_some() && next == self.plan.start {
+			self.back_edge();
+		} else {
+			let nv = self.c(next);
+			self.exit_to(nv, Some(next));
+		}
+	}
+
+	fn alu2(&mut self) {
+		use Mnemonic::*;
+		let m = self.ins.mnemonic();
+		let w = self.op_bits(0);
+		let a = self.read_op(0);
+		let b = self.read_op(1);
+		let b = if w < 64 { self.b.ins().band_imm_s(b, mask(w) as i64) } else { b };
+		let cin = if matches!(m, Adc | Sbb) { self.flag(CF) } else { self.c(0) };
+		let raw = match m {
+			Add | Adc => {
+				let s = self.b.ins().iadd(a, b);
+				if m == Adc { self.b.ins().iadd(s, cin) } else { s }
+			}
+			Sub | Sbb | Cmp => {
+				let s = self.b.ins().isub(a, b);
+				if m == Sbb { self.b.ins().isub(s, cin) } else { s }
+			}
+			And | Test => self.b.ins().band(a, b),
+			Or => self.b.ins().bor(a, b),
+			_ => self.b.ins().bxor(a, b),
+		};
+		let res = if w < 64 { self.b.ins().band_imm_s(raw, mask(w) as i64) } else { raw };
+		if !matches!(m, Cmp | Test) {
+			self.write_op(0, res);
+		}
+		let op = match m {
+			Add => lazy_op::ADD,
+			Adc => lazy_op::ADC,
+			Sub | Cmp => lazy_op::SUB,
+			Sbb => lazy_op::SBB,
+			_ => lazy_op::LOGIC,
+		};
+		self.flags = Flags::Pending(Pend { op, w, a, b, res, aux: cin });
+	}
+
+	fn alu1(&mut self) {
+		use Mnemonic::*;
+		let m = self.ins.mnemonic();
+		let w = self.op_bits(0);
+		let a = self.read_op(0);
+		match m {
+			Inc | Dec => {
+				let cf = self.flag(CF);
+				let one = self.c(1);
+				let raw = if m == Inc { self.b.ins().iadd_imm_s(a, 1) } else { self.b.ins().iadd_imm_s(a, -1) };
+				let res = if w < 64 { self.b.ins().band_imm_s(raw, mask(w) as i64) } else { raw };
+				self.write_op(0, res);
+				let op = if m == Inc { lazy_op::INC } else { lazy_op::DEC };
+				self.flags = Flags::Pending(Pend { op, w, a, b: one, res, aux: cf });
+			}
+			Neg => {
+				let z = self.c(0);
+				let raw = self.b.ins().ineg(a);
+				let res = if w < 64 { self.b.ins().band_imm_s(raw, mask(w) as i64) } else { raw };
+				self.write_op(0, res);
+				self.flags = Flags::Pending(Pend { op: lazy_op::SUB, w, a: z, b: a, res, aux: z });
+			}
+			_ => {
+				let r = self.b.ins().bnot(a);
+				let r = if w < 64 { self.b.ins().band_imm_s(r, mask(w) as i64) } else { r };
+				self.write_op(0, r);
+			}
+		}
+	}
+
+	fn shift(&mut self) {
+		use Mnemonic::*;
+		let m = self.ins.mnemonic();
+		let w = self.op_bits(0);
+		let cmask = if w == 64 { 0x3F } else { 0x1F };
+		let static_cnt = if self.ins.op1_kind() == OpKind::Immediate8 { Some(self.ins.immediate8() as u64 & cmask) } else { None };
+		if static_cnt == Some(0) {
+			// a count of zero changes nothing, but a 32-bit register is still written
+			if self.ins.op0_kind() == OpKind::Register && w == 32 {
+				let v = self.read_op(0);
+				self.write_op(0, v);
+			}
+			return;
+		}
+		let v = self.read_op(0);
+		let cnt = match static_cnt {
+			Some(c) => self.c(c),
+			None => {
+				let c = self.gget(RCX, 8);
+				self.b.ins().band_imm_s(c, cmask as i64)
+			}
+		};
+		// old flags are needed for ROL/ROR (CF/OF only) and for a zero count from CL
+		if matches!(m, Rol | Ror) || static_cnt.is_none() {
+			self.materialize();
+		}
+		let mk = mask(w);
+		let wv = self.c(w as u64);
+		let (res, newf, fmask) = match m {
+			Rol | Ror => {
+				let c = self.b.ins().band_imm_s(cnt, (w - 1) as i64);
+				let r = if w == 64 {
+					if m == Rol { self.b.ins().rotl(v, c) } else { self.b.ins().rotr(v, c) }
+				} else {
+					let back = self.b.ins().isub(wv, c);
+					let (x, y) = if m == Rol {
+						(self.b.ins().ishl(v, c), self.b.ins().ushr(v, back))
+					} else {
+						(self.b.ins().ushr(v, c), self.b.ins().ishl(v, back))
+					};
+					let r = self.b.ins().bor(x, y);
+					self.b.ins().band_imm_s(r, mk as i64)
+				};
+				let msb = self.bit(r, w - 1);
+				let (cf, of) = if m == Rol {
+					let cf = self.b.ins().band_imm_s(r, 1);
+					(cf, self.b.ins().bxor(msb, cf))
+				} else {
+					let nb = self.bit(r, w - 2);
+					(msb, self.b.ins().bxor(msb, nb))
+				};
+				let ofs = self.b.ins().ishl_imm_s(of, 11);
+				let f = self.b.ins().bor(cf, ofs);
+				(r, f, CF | OF)
+			}
+			Shl | Sal => {
+				let r0 = self.b.ins().ishl(v, cnt);
+				let r = self.b.ins().band_imm_s(r0, mk as i64);
+				let cf = if w < 64 {
+					self.bit(r0, w)
+				} else {
+					let back = self.b.ins().isub(wv, cnt);
+					let s = self.b.ins().ushr(v, back);
+					self.b.ins().band_imm_s(s, 1)
+				};
+				let msb = self.bit(r, w - 1);
+				let of = self.b.ins().bxor(msb, cf);
+				let (pf, zf) = (self.pf_of(r), self.zf_of(r));
+				let z = self.c(0);
+				let f = self.pack(cf, pf, z, zf, msb, of);
+				(r, f, ARITH)
+			}
+			Shr => {
+				let r = self.b.ins().ushr(v, cnt);
+				let c1 = self.b.ins().iadd_imm_s(cnt, -1);
+				let s = self.b.ins().ushr(v, c1);
+				let cf = self.b.ins().band_imm_s(s, 1);
+				let of = self.bit(v, w - 1);
+				let (pf, zf, sf) = (self.pf_of(r), self.zf_of(r), self.sf_of(r, w));
+				let z = self.c(0);
+				let f = self.pack(cf, pf, z, zf, sf, of);
+				(r, f, ARITH)
+			}
+			_ => {
+				let sv = self.sext(v, w);
+				let r = self.b.ins().sshr(sv, cnt);
+				let r = self.b.ins().band_imm_s(r, mk as i64);
+				let c1 = self.b.ins().iadd_imm_s(cnt, -1);
+				let s = self.b.ins().sshr(sv, c1);
+				let cf = self.b.ins().band_imm_s(s, 1);
+				let (pf, zf, sf) = (self.pf_of(r), self.zf_of(r), self.sf_of(r, w));
+				let z = self.c(0);
+				let f = self.pack(cf, pf, z, zf, sf, z);
+				(r, f, ARITH)
+			}
+		};
+		match static_cnt {
+			Some(_) => {
+				self.write_op(0, res);
+				if fmask == ARITH {
+					self.set_arith(newf);
+				} else {
+					let rf = self.b.use_var(self.rflags);
+					let rf = self.b.ins().band_imm_s(rf, !fmask as i64);
+					let rf = self.b.ins().bor(rf, newf);
+					self.b.def_var(self.rflags, rf);
+				}
+			}
+			None => {
+				let zero = self.b.ins().icmp_imm_s(IntCC::Equal, cnt, 0);
+				let r = self.b.ins().select(zero, v, res);
+				self.write_op(0, r);
+				let rf = self.b.use_var(self.rflags);
+				let keep = self.b.ins().band_imm_s(rf, !fmask as i64);
+				let merged = self.b.ins().bor(keep, newf);
+				let rf = self.b.ins().select(zero, rf, merged);
+				self.b.def_var(self.rflags, rf);
+				self.flags = Flags::Known;
+			}
+		}
+	}
+
+	fn mul(&mut self) {
+		let ins = self.ins;
+		let signed = ins.mnemonic() == Mnemonic::Imul;
+		if signed && ins.op_count() > 1 {
+			let w = self.op_bits(0);
+			let (a, b) = if ins.op_count() == 2 {
+				(self.read_op(0), self.read_op(1))
+			} else {
+				let a = self.read_op(1);
+				let b = self.c(ins.immediate(2) & mask(w));
+				(a, b)
+			};
+			let (r, ov) = self.smul(a, b, w);
+			self.write_op(0, r);
+			let (pf, zf, sf) = (self.pf_of(r), self.zf_of(r), self.sf_of(r, w));
+			let z = self.c(0);
+			let f = self.pack(ov, pf, z, zf, sf, ov);
+			self.set_arith(f);
+			return;
+		}
+		let w = self.op_bits(0);
+		let src = self.read_op(0);
+		let a = self.gget(RAX, w);
+		let mk = mask(w);
+		let (lo, hi, ov) = if w == 64 {
+			let lo = self.b.ins().imul(a, src);
+			let hi = if signed { self.b.ins().smulhi(a, src) } else { self.b.ins().umulhi(a, src) };
+			let ov = if signed {
+				let s = self.b.ins().sshr_imm_s(lo, 63);
+				self.b.ins().icmp(IntCC::NotEqual, hi, s)
+			} else {
+				self.b.ins().icmp_imm_s(IntCC::NotEqual, hi, 0)
+			};
+			(lo, hi, self.b2i(ov))
+		} else {
+			let (x, y) = if signed { (self.sext(a, w), self.sext(src, w)) } else { (a, src) };
+			let p = self.b.ins().imul(x, y);
+			let lo = self.b.ins().band_imm_s(p, mk as i64);
+			let h = if signed { self.b.ins().sshr_imm_s(p, w as i64) } else { self.b.ins().ushr_imm_s(p, w as i64) };
+			let hi = self.b.ins().band_imm_s(h, mk as i64);
+			let ov = if signed {
+				let sl = self.sext(lo, w);
+				self.b.ins().icmp(IntCC::NotEqual, p, sl)
+			} else {
+				self.b.ins().icmp_imm_s(IntCC::NotEqual, hi, 0)
+			};
+			(lo, hi, self.b2i(ov))
+		};
+		if w == 8 {
+			let h = self.b.ins().ishl_imm_s(hi, 8);
+			let ax = self.b.ins().bor(h, lo);
+			self.gset(RAX, 16, ax);
+		} else {
+			self.gset(RAX, w, lo);
+			self.gset(RDX, w, hi);
+		}
+		let (pf, zf, sf) = (self.pf_of(lo), self.zf_of(lo), self.sf_of(lo, w));
+		let z = self.c(0);
+		let f = self.pack(ov, pf, z, zf, sf, ov);
+		self.set_arith(f);
+	}
+
+	/// Signed w-bit multiply: (low w bits, overflow 0/1).
+	fn smul(&mut self, a: Value, b: Value, w: u32) -> (Value, Value) {
+		if w == 64 {
+			let lo = self.b.ins().imul(a, b);
+			let hi = self.b.ins().smulhi(a, b);
+			let s = self.b.ins().sshr_imm_s(lo, 63);
+			let ov = self.b.ins().icmp(IntCC::NotEqual, hi, s);
+			return (lo, self.b2i(ov));
+		}
+		let (x, y) = (self.sext(a, w), self.sext(b, w));
+		let p = self.b.ins().imul(x, y);
+		let lo = self.b.ins().band_imm_s(p, mask(w) as i64);
+		let sl = self.sext(lo, w);
+		let ov = self.b.ins().icmp(IntCC::NotEqual, p, sl);
+		(lo, self.b2i(ov))
+	}
+
+	fn div(&mut self) {
+		let signed = self.ins.mnemonic() == Mnemonic::Idiv;
+		let w = self.op_bits(0);
+		let src = self.read_op(0);
+		if w == 64 {
+			let a = self.gget(RAX, 64);
+			let d = self.gget(RDX, 64);
+			self.b.ins().store(mf(), a, self.st, OFF_SCRATCH);
+			self.b.ins().store(mf(), d, self.st, OFF_SCRATCH + 8);
+			self.b.ins().store(mf(), src, self.st, OFF_SCRATCH + 16);
+			let f = self.c(crate::helper_div64 as *const () as u64);
+			let s = self.b.ins().iconst(types::I32, signed as i64);
+			let call = self.b.ins().call_indirect(self.div_sig, f, &[self.st, s]);
+			let r = self.b.inst_results(call)[0];
+			let ok = self.b.ins().icmp_imm_s(IntCC::Equal, r, 0);
+			self.check(ok, DE);
+			let q = self.b.ins().load(types::I64, mf(), self.st, OFF_SCRATCH);
+			let rem = self.b.ins().load(types::I64, mf(), self.st, OFF_SCRATCH + 8);
+			self.gset(RAX, 64, q);
+			self.gset(RDX, 64, rem);
+			return;
+		}
+		let nz = self.b.ins().icmp_imm_s(IntCC::NotEqual, src, 0);
+		self.check(nz, DE);
+		let mk = mask(w);
+		let (nlo, nhi) = if w == 8 {
+			let ax = self.gget(RAX, 16);
+			let lo = self.b.ins().band_imm_s(ax, 0xFF);
+			let hi = self.b.ins().ushr_imm_s(ax, 8);
+			(lo, hi)
+		} else {
+			(self.gget(RAX, w), self.gget(RDX, w))
+		};
+		let h = self.b.ins().ishl_imm_s(nhi, w as i64);
+		let n = self.b.ins().bor(h, nlo);
+		let (q, r) = if !signed {
+			let q = self.b.ins().udiv(n, src);
+			let r = self.b.ins().urem(n, src);
+			let ok = self.b.ins().icmp_imm_s(IntCC::UnsignedLessThanOrEqual, q, mk as i64);
+			self.check(ok, DE);
+			(q, r)
+		} else {
+			let sn = self.sext(n, 2 * w);
+			let sd = self.sext(src, w);
+			// sdiv traps on i64::MIN / -1; divide by 1 there and negate instead
+			let m1 = self.b.ins().icmp_imm_s(IntCC::Equal, sd, -1);
+			let one = self.c(1);
+			let safe = self.b.ins().select(m1, one, sd);
+			let q0 = self.b.ins().sdiv(sn, safe);
+			let r0 = self.b.ins().srem(sn, safe);
+			let neg = self.b.ins().ineg(sn);
+			let q = self.b.ins().select(m1, neg, q0);
+			let z = self.c(0);
+			let r = self.b.ins().select(m1, z, r0);
+			let lim = 1i64 << (w - 1);
+			let lo_ok = self.b.ins().icmp_imm_s(IntCC::SignedGreaterThanOrEqual, q, -lim);
+			let hi_ok = self.b.ins().icmp_imm_s(IntCC::SignedLessThan, q, lim);
+			let ok = self.b.ins().band(lo_ok, hi_ok);
+			self.check(ok, DE);
+			(self.b.ins().band_imm_s(q, mk as i64), self.b.ins().band_imm_s(r, mk as i64))
+		};
+		if w == 8 {
+			let rh = self.b.ins().ishl_imm_s(r, 8);
+			let ax = self.b.ins().bor(rh, q);
+			self.gset(RAX, 16, ax);
+		} else {
+			self.gset(RAX, w, q);
+			self.gset(RDX, w, r);
+		}
+	}
+}
+
+fn canonical(a: u64) -> bool {
+	let top = (a as i64) >> 47;
+	top == 0 || top == -1
+}
