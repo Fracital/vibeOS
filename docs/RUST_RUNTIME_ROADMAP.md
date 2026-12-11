@@ -47,20 +47,12 @@ delusional for this project as long as the move is incremental (one subsystem at
 differential test against the TypeScript version) and nothing is rewritten that is not hot, unsafe
 or needed natively.
 
-### On legal exposure
+### References
 
-Writing in Rust does not by itself make code clean. A line-by-line translation of leaked Windows
-source, or of LGPL/GPL code from ReactOS or Wine, into Rust is still a derivative of that code. What
-keeps the project clear is process:
-
-- Implement from public documentation (Microsoft Learn/MSDN, the PE/COFF specification, the
-  published NT structures in the Windows SDK and DDK headers) and observed behavior of real
-  binaries under our own tests.
-- Never open leaked Microsoft source while working on vibeOS.
-- Treat ReactOS and Wine as license-bound sources: porting their code brings LGPL/GPL obligations.
-  src/nt/ntdll/ is described as a ReactOS/LibreNT port, so its license terms apply to it and to its
-  Rust successor; docs/LICENSE_AUDIT.md should record that. New Rust code is written fresh, not
-  translated from those files, unless we accept the license.
+Implement from the Windows SDK and DDK headers, MSDN/Microsoft Learn, the PE/COFF specification,
+ReactOS and Wine source (both open-source projects), and observed behavior of real binaries under
+our own tests. src/nt/ntdll/ is a ReactOS/LibreNT port; its LGPL terms apply to it and to any Rust
+successor derived from it.
 
 ## Architecture
 
