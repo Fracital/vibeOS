@@ -11,10 +11,12 @@ pub mod dma;
 pub mod ide;
 pub mod machine;
 pub mod memory;
+pub mod ne2000;
 pub mod pci;
 pub mod serial_mouse;
 pub mod snapshot;
 pub mod svga;
+pub mod usb_tablet;
 pub mod vga;
 
 pub use machine::Machine;

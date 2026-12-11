@@ -1,0 +1,1056 @@
+//! The USB 1.1 UHCI controller of src/dos/usbTablet.ts (Intel 82371SB PIIX3, 8086:7020, BAR4
+//! I/O 0xC200, IRQ 10) with a QEMU-compatible HID absolute tablet on port 1 (0627:0001,
+//! coordinates 0-32767) and a HID boot keyboard on port 2 (0627:0002, 8-byte boot report).
+//!
+//! The controller has no clock of its own: the machine calls `tick` (processFrame) at the same
+//! points vibeDos.ts does, and host input (`set_absolute_position`, `inject_usb_key_scancode`)
+//! walks a frame at once when the schedule is running, as the TS does.
+
+use serde_json::{Value, json};
+
+use crate::device::{DevCtx, Device, IrqSink};
+use crate::snapshot::{flag, num};
+
+pub const IO_BASE: u16 = 0xC200;
+pub const IO_SIZE: u16 = 0x20;
+pub const DEFAULT_IRQ: u8 = 10;
+pub const TABLET_MAX_COORD: i32 = 32767;
+const KEYBOARD_MAX_QUEUE: usize = 64;
+
+const REG_USBCMD: u16 = 0x00;
+const REG_USBSTS: u16 = 0x02;
+const REG_USBINTR: u16 = 0x04;
+const REG_FRNUM: u16 = 0x06;
+const REG_FRBASEADD: u16 = 0x08;
+const REG_SOFMOD: u16 = 0x0C;
+const REG_PORTSC1: u16 = 0x10;
+const REG_PORTSC2: u16 = 0x12;
+
+const CMD_RS: u16 = 0x0001;
+const CMD_HCRESET: u16 = 0x0002;
+const CMD_GRESET: u16 = 0x0004;
+
+const STS_USBINT: u16 = 0x0001;
+const STS_USBERRINT: u16 = 0x0002;
+const STS_RD: u16 = 0x0004;
+const STS_HCHALTED: u16 = 0x0020;
+
+const INTR_TIMEOUT: u16 = 0x0001;
+const INTR_RESUME: u16 = 0x0002;
+const INTR_IOC: u16 = 0x0004;
+const INTR_SP: u16 = 0x0008;
+
+const PORT_CCS: u16 = 0x0001;
+const PORT_CSC: u16 = 0x0002;
+const PORT_PE: u16 = 0x0004;
+const PORT_PEC: u16 = 0x0008;
+const PORT_LINE_DPLUS: u16 = 0x0010;
+const PORT_ALWAYS_ONE: u16 = 0x0080;
+const PORT_PR: u16 = 0x0200;
+const PORT_SUSP: u16 = 0x1000;
+const PORT_ATTACHED: u16 = PORT_CCS | PORT_CSC | PORT_LINE_DPLUS | PORT_ALWAYS_ONE;
+
+const TD_CRC_TIMEOUT: u32 = 0x0004_0000;
+const TD_NAK: u32 = 0x0008_0000;
+const TD_STALLED: u32 = 0x0040_0000;
+const TD_ACTIVE: u32 = 0x0080_0000;
+const TD_IOC: u32 = 0x0100_0000;
+const TD_SPD: u32 = 0x2000_0000;
+
+const PID_SETUP: u32 = 0x2D;
+const PID_IN: u32 = 0x69;
+const PID_OUT: u32 = 0xE1;
+
+pub const TABLET_HID_REPORT_DESC: [u8; 74] = [
+	0x05, 0x01, 0x09, 0x02, 0xA1, 0x01, 0x09, 0x01, 0xA1, 0x00, 0x05, 0x09, 0x19, 0x01, 0x29, 0x03, 0x15, 0x00, 0x25, 0x01, 0x95, 0x03, 0x75, 0x01, 0x81, 0x02, 0x95, 0x01, 0x75, 0x05, 0x81, 0x01, 0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x15, 0x00, 0x26, 0xFF, 0x7F, 0x35, 0x00, 0x46, 0xFF, 0x7F, 0x75, 0x10, 0x95, 0x02, 0x81, 0x02, 0x05, 0x01, 0x09, 0x38, 0x15, 0x81, 0x25, 0x7F, 0x35, 0x00, 0x45, 0x00, 0x75, 0x08, 0x95, 0x01, 0x81, 0x06, 0xC0, 0xC0,
+];
+
+pub const TABLET_DEVICE_DESC: [u8; 18] = [18, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x08, 0x27, 0x06, 0x01, 0x00, 0x00, 0x00, 0x01, 0x02, 0x03, 0x01];
+
+pub const TABLET_HID_DESC: [u8; 9] = [9, 0x21, 0x00, 0x01, 0x00, 0x01, 0x22, TABLET_HID_REPORT_DESC.len() as u8, 0];
+
+pub const TABLET_CONFIG_DESC: [u8; 34] = [
+	9, 0x02, 34, 0, 1, 1, 0, 0xA0, 50, // configuration
+	9, 0x04, 0, 0, 1, 0x03, 0x00, 0x00, 0, // interface: subclass 0 keeps Windows off the relative boot mouse path
+	9, 0x21, 0x00, 0x01, 0x00, 0x01, 0x22, 74, 0, // HID
+	7, 0x05, 0x81, 0x03, 8, 0, 10, // endpoint 1 IN, interrupt, 10 ms
+];
+
+pub const KEYBOARD_HID_REPORT_DESC: [u8; 63] = [
+	0x05, 0x01, 0x09, 0x06, 0xA1, 0x01, 0x05, 0x07, 0x19, 0xE0, 0x29, 0xE7, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x08, 0x81, 0x02, 0x95, 0x01, 0x75, 0x08, 0x81, 0x01, 0x95, 0x05, 0x75, 0x01, 0x05, 0x08, 0x19, 0x01, 0x29, 0x05, 0x91, 0x02, 0x95, 0x01, 0x75, 0x03, 0x91, 0x01, 0x95, 0x06, 0x75, 0x08, 0x15, 0x00, 0x25, 0x65, 0x05, 0x07, 0x19, 0x00, 0x29, 0x65, 0x81, 0x00, 0xC0,
+];
+
+pub const KEYBOARD_DEVICE_DESC: [u8; 18] = [18, 0x01, 0x10, 0x01, 0x00, 0x00, 0x00, 0x08, 0x27, 0x06, 0x02, 0x00, 0x00, 0x00, 0x01, 0x02, 0x03, 0x01];
+
+pub const KEYBOARD_HID_DESC: [u8; 9] = [9, 0x21, 0x11, 0x01, 0x00, 0x01, 0x22, KEYBOARD_HID_REPORT_DESC.len() as u8, 0];
+
+pub const KEYBOARD_CONFIG_DESC: [u8; 34] = [
+	9, 0x02, 34, 0, 1, 1, 0, 0xA0, 50, // configuration
+	9, 0x04, 0, 0, 1, 0x03, 0x01, 0x01, 0, // interface: boot keyboard
+	9, 0x21, 0x11, 0x01, 0x00, 0x01, 0x22, 63, 0, // HID
+	7, 0x05, 0x81, 0x03, 8, 0, 10, // endpoint 1 IN, interrupt, 10 ms
+];
+
+const STRING_LANG: [u8; 4] = [4, 0x03, 0x09, 0x04];
+
+fn string_desc(text: &str) -> Vec<u8> {
+	let mut out = vec![(2 + text.len() * 2) as u8, 0x03];
+	for c in text.encode_utf16() {
+		out.push(c as u8);
+		out.push((c >> 8) as u8);
+	}
+	out
+}
+
+/// PS/2 set 1 make code to HID usage (page 0x07), plain and 0xE0-extended.
+fn ps2_to_hid(code: u8, extended: bool) -> u8 {
+	let c = code & 0x7F;
+	if extended {
+		return match c {
+			0x1C => 0x58,
+			0x1D => 0xE4,
+			0x35 => 0x54,
+			0x37 => 0x46,
+			0x38 => 0xE6,
+			0x46 => 0x48,
+			0x47 => 0x4A,
+			0x48 => 0x52,
+			0x49 => 0x4B,
+			0x4B => 0x50,
+			0x4D => 0x4F,
+			0x4F => 0x4D,
+			0x50 => 0x51,
+			0x51 => 0x4E,
+			0x52 => 0x49,
+			0x53 => 0x4C,
+			0x5B => 0xE3,
+			0x5C => 0xE7,
+			0x5D => 0x65,
+			_ => 0,
+		};
+	}
+	const NORMAL: [u8; 0x59] = [
+		0x00, 0x29, 0x1E, 0x1F, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x2D, 0x2E, 0x2A, 0x2B, // 00-0F
+		0x14, 0x1A, 0x08, 0x15, 0x17, 0x1C, 0x18, 0x0C, 0x12, 0x13, 0x2F, 0x30, 0x28, 0xE0, 0x04, 0x16, // 10-1F
+		0x07, 0x09, 0x0A, 0x0B, 0x0D, 0x0E, 0x0F, 0x33, 0x34, 0x35, 0xE1, 0x31, 0x1D, 0x1B, 0x06, 0x19, // 20-2F
+		0x05, 0x11, 0x10, 0x36, 0x37, 0x38, 0xE5, 0x55, 0xE2, 0x2C, 0x39, 0x3A, 0x3B, 0x3C, 0x3D, 0x3E, // 30-3F
+		0x3F, 0x40, 0x41, 0x42, 0x43, 0x53, 0x47, 0x5F, 0x60, 0x61, 0x56, 0x5C, 0x5D, 0x5E, 0x57, 0x59, // 40-4F
+		0x5A, 0x5B, 0x62, 0x63, 0x46, 0x00, 0x64, 0x44, 0x45, // 50-58
+	];
+	*NORMAL.get(c as usize).unwrap_or(&0)
+}
+
+/// JS Math.round: halves round toward positive infinity.
+fn js_round(x: f64) -> f64 {
+	let r = x.round();
+	if x - r == 0.5 { r + 1.0 } else { r }
+}
+
+/// Windows normalizes the HID value to 0-65535 and takes floor(n * size / 65536) as the pixel,
+/// so only a value at the pixel's center survives both truncations.
+pub fn scale_to_tablet_coord(coord: f64, screen: f64) -> i32 {
+	let size = screen.trunc();
+	if size <= 1.0 {
+		return 0;
+	}
+	let clamped = js_round(coord).clamp(0.0, size - 1.0);
+	js_round(((clamped + 0.5) * TABLET_MAX_COORD as f64) / size).clamp(0.0, TABLET_MAX_COORD as f64) as i32
+}
+
+/// Per-port HID function state shared by the tablet and keyboard control pipes.
+#[derive(Clone, Debug, Default)]
+struct Ctrl {
+	data: Vec<u8>,
+	offset: usize,
+}
+
+pub struct UsbTablet {
+	pub irq: u8,
+	io_base: u16,
+	remapped: bool,
+
+	usb_cmd: u16,
+	usb_sts: u16,
+	usb_intr: u16,
+	fr_num: u16,
+	fr_base_add: u32,
+	sof_mod: u8,
+	port_sc1: u16,
+	keyboard_enabled: bool,
+	port_sc2: u16,
+
+	dev_address: u8,
+	pending_address: i32,
+	configuration: u8,
+	idle_rate: u8,
+	protocol: u8,
+	ctrl: Ctrl,
+
+	kb_dev_address: u8,
+	kb_pending_address: i32,
+	kb_configuration: u8,
+	kb_idle_rate: u8,
+	kb_protocol: u8,
+	kb_leds: u8,
+	kb_modifiers: u8,
+	kb_pressed: Vec<u8>,
+	kb_queue: std::collections::VecDeque<[u8; 8]>,
+	kb_pending_e0: bool,
+	kb_pending_set_report: bool,
+	kb_ctrl: Ctrl,
+
+	abs_x: i32,
+	abs_y: i32,
+	buttons: u8,
+	wheel: i32,
+	report_pending: bool,
+	// a restored position is often not where the guest cursor is (Tiny 7 saved 0, 0 with its
+	// cursor at 400, 300), so the first host move after a reset or restore always reports
+	resync_pending: bool,
+	irq_asserted: bool,
+}
+
+impl Default for UsbTablet {
+	fn default() -> Self {
+		Self::new(IO_BASE, DEFAULT_IRQ)
+	}
+}
+
+struct TdResult {
+	completed: bool,
+	link: u32,
+}
+
+fn rd32(ram: &[u8], a: u64) -> u32 {
+	let a = a as usize;
+	if a + 4 > ram.len() {
+		return 0xFFFF_FFFF;
+	}
+	u32::from_le_bytes(ram[a..a + 4].try_into().unwrap())
+}
+
+fn wr32(ram: &mut [u8], a: u64, v: u32) {
+	let a = a as usize;
+	if a + 4 > ram.len() {
+		return;
+	}
+	ram[a..a + 4].copy_from_slice(&v.to_le_bytes());
+}
+
+fn copy_out(ram: &mut [u8], buf: u32, src: &[u8]) {
+	let b = buf as usize;
+	if !src.is_empty() && b + src.len() <= ram.len() {
+		ram[b..b + src.len()].copy_from_slice(src);
+	}
+}
+
+impl UsbTablet {
+	pub fn new(io_base: u16, irq: u8) -> UsbTablet {
+		UsbTablet {
+			irq,
+			io_base: io_base & 0xFFE0,
+			remapped: false,
+			usb_cmd: 0,
+			usb_sts: STS_HCHALTED,
+			usb_intr: 0,
+			fr_num: 0,
+			fr_base_add: 0,
+			sof_mod: 0x40,
+			port_sc1: PORT_ATTACHED,
+			keyboard_enabled: true,
+			port_sc2: PORT_ATTACHED,
+			dev_address: 0,
+			pending_address: -1,
+			configuration: 0,
+			idle_rate: 0,
+			protocol: 1,
+			ctrl: Ctrl::default(),
+			kb_dev_address: 0,
+			kb_pending_address: -1,
+			kb_configuration: 0,
+			kb_idle_rate: 0,
+			kb_protocol: 1,
+			kb_leds: 0,
+			kb_modifiers: 0,
+			kb_pressed: Vec::new(),
+			kb_queue: Default::default(),
+			kb_pending_e0: false,
+			kb_pending_set_report: false,
+			kb_ctrl: Ctrl::default(),
+			abs_x: 0,
+			abs_y: 0,
+			buttons: 0,
+			wheel: 0,
+			report_pending: false,
+			resync_pending: true,
+			irq_asserted: false,
+		}
+	}
+
+	pub fn io_base(&self) -> u16 {
+		self.io_base
+	}
+
+	/// BAR4 moved. Bases under 0x100 would shadow the legacy chipset ports, so they are ignored.
+	pub fn relocate_io_base(&mut self, new_base: u16) {
+		let aligned = new_base & 0xFFE0;
+		if aligned < 0x100 || aligned == self.io_base {
+			return;
+		}
+		self.io_base = aligned;
+		self.remapped = true;
+	}
+
+	pub fn reset_device(&mut self) {
+		self.dev_address = 0;
+		self.pending_address = -1;
+		self.configuration = 0;
+		self.idle_rate = 0;
+		self.protocol = 1;
+		self.ctrl = Ctrl::default();
+		self.report_pending = false;
+		self.resync_pending = true;
+	}
+
+	pub fn reset_keyboard_device(&mut self) {
+		self.kb_dev_address = 0;
+		self.kb_pending_address = -1;
+		self.kb_configuration = 0;
+		self.kb_idle_rate = 0;
+		self.kb_protocol = 1;
+		self.kb_leds = 0;
+		self.kb_modifiers = 0;
+		self.kb_pressed.clear();
+		self.kb_queue.clear();
+		self.kb_pending_e0 = false;
+		self.kb_pending_set_report = false;
+		self.kb_ctrl = Ctrl::default();
+	}
+
+	fn port2_default(&self) -> u16 {
+		if self.keyboard_enabled { PORT_ATTACHED } else { PORT_ALWAYS_ONE }
+	}
+
+	pub fn reset(&mut self) {
+		self.usb_cmd = 0;
+		self.usb_sts = STS_HCHALTED;
+		self.usb_intr = 0;
+		self.fr_num = 0;
+		self.fr_base_add = 0;
+		self.sof_mod = 0x40;
+		self.port_sc1 = PORT_ATTACHED;
+		self.port_sc2 = self.port2_default();
+		self.irq_asserted = false;
+		self.reset_device();
+		self.reset_keyboard_device();
+	}
+
+	pub fn set_keyboard_enabled(&mut self, enabled: bool) {
+		if enabled == self.keyboard_enabled {
+			return;
+		}
+		self.keyboard_enabled = enabled;
+		self.reset_keyboard_device();
+		self.port_sc2 = if enabled { PORT_ATTACHED } else { PORT_CSC | PORT_ALWAYS_ONE };
+	}
+
+	pub fn is_keyboard_enabled(&self) -> bool {
+		self.keyboard_enabled
+	}
+
+	pub fn is_keyboard_configured(&self) -> bool {
+		self.keyboard_enabled && self.kb_configuration != 0 && self.port_sc2 & PORT_PE != 0
+	}
+
+	pub fn is_keyboard_active(&self) -> bool {
+		self.is_running() && self.is_keyboard_configured()
+	}
+
+	pub fn keyboard_device_address(&self) -> u8 {
+		self.kb_dev_address
+	}
+
+	pub fn keyboard_leds(&self) -> u8 {
+		self.kb_leds & 0x1F
+	}
+
+	pub fn keyboard_report_bytes(&self) -> [u8; 8] {
+		let mut out = [0u8; 8];
+		out[0] = self.kb_modifiers;
+		if self.kb_pressed.len() > 6 {
+			// boot keyboard rule: more than six keys fill every slot with ErrorRollOver
+			out[2..].fill(0x01);
+		} else {
+			out[2..2 + self.kb_pressed.len()].copy_from_slice(&self.kb_pressed);
+		}
+		out
+	}
+
+	/// A PS/2 set 1 scancode byte from the host keyboard (0xE0 prefixes as separate bytes).
+	pub fn inject_usb_key_scancode(&mut self, ctx: &mut DevCtx, scancode: u8, extended: bool) {
+		if !self.keyboard_enabled {
+			return;
+		}
+		if !extended && scancode == 0xE0 {
+			self.kb_pending_e0 = true;
+			return;
+		}
+		let ext = extended || self.kb_pending_e0;
+		self.kb_pending_e0 = false;
+		if scancode == 0xE1 {
+			return;
+		}
+		let brk = scancode & 0x80 != 0;
+		let usage = ps2_to_hid(scancode, ext);
+		if usage == 0 {
+			return;
+		}
+		let mut changed = false;
+		if (0xE0..=0xE7).contains(&usage) {
+			let bit = 1u8 << (usage - 0xE0);
+			let next = if brk { self.kb_modifiers & !bit } else { self.kb_modifiers | bit };
+			if next != self.kb_modifiers {
+				self.kb_modifiers = next;
+				changed = true;
+			}
+		} else if brk {
+			if let Some(i) = self.kb_pressed.iter().position(|&k| k == usage) {
+				self.kb_pressed.remove(i);
+				changed = true;
+			}
+		} else if !self.kb_pressed.contains(&usage) {
+			self.kb_pressed.push(usage);
+			changed = true;
+		}
+		if changed {
+			if self.kb_queue.len() >= KEYBOARD_MAX_QUEUE {
+				self.kb_queue.pop_front();
+			}
+			let r = self.keyboard_report_bytes();
+			self.kb_queue.push_back(r);
+			if self.is_running() && self.fr_base_add != 0 {
+				self.process_frame(ctx);
+			}
+		}
+	}
+
+	pub fn is_running(&self) -> bool {
+		self.usb_cmd & CMD_RS != 0
+	}
+
+	pub fn is_configured(&self) -> bool {
+		self.configuration != 0 && self.port_sc1 & PORT_PE != 0
+	}
+
+	/// The guest enumerated and configured the tablet and the schedule runs.
+	pub fn is_active(&self) -> bool {
+		self.is_running() && self.is_configured()
+	}
+
+	pub fn device_address(&self) -> u8 {
+		self.dev_address
+	}
+
+	pub fn report_bytes(&self) -> [u8; 6] {
+		[self.buttons & 7, self.abs_x as u8, (self.abs_x >> 8) as u8, self.abs_y as u8, (self.abs_y >> 8) as u8, self.wheel as u8]
+	}
+
+	/// Host pointer at (x, y) on a screen of the given size, buttons bit 0 left, 1 right, 2 middle.
+	pub fn set_absolute_position(&mut self, ctx: &mut DevCtx, x: f64, y: f64, screen_w: f64, screen_h: f64, buttons: u8, wheel: f64) {
+		let nx = scale_to_tablet_coord(x, screen_w);
+		let ny = scale_to_tablet_coord(y, screen_h);
+		let btn = buttons & 7;
+		let wh = wheel.trunc().clamp(-127.0, 127.0) as i32;
+		let changed = self.resync_pending || nx != self.abs_x || ny != self.abs_y || btn != self.buttons || wh != 0;
+		self.resync_pending = false;
+		self.abs_x = nx;
+		self.abs_y = ny;
+		self.buttons = btn;
+		self.wheel = wh;
+		if changed {
+			self.report_pending = true;
+			if self.is_running() && self.fr_base_add != 0 {
+				self.process_frame(ctx);
+			}
+		}
+	}
+
+	fn update_irq(&mut self, irq: &mut IrqSink) {
+		let mut want = self.usb_sts & STS_USBINT != 0 && self.usb_intr & (INTR_IOC | INTR_SP) != 0;
+		want |= self.usb_sts & STS_USBERRINT != 0 && self.usb_intr & INTR_TIMEOUT != 0;
+		want |= self.usb_sts & STS_RD != 0 && self.usb_intr & INTR_RESUME != 0;
+		if want && !self.irq_asserted {
+			self.irq_asserted = true;
+			irq.raise(self.irq);
+		} else if !want {
+			self.irq_asserted = false;
+		}
+	}
+
+	/// Decodes an 8-byte SETUP packet into the reply staged on the control pipe; false stalls.
+	fn setup(&mut self, ram: &[u8], buf: u32, keyboard: bool) -> bool {
+		let b = buf as usize;
+		if b + 8 > ram.len() {
+			return false;
+		}
+		let req_type = (ram[b] >> 5) & 3;
+		let req = ram[b + 1];
+		let w_value = ram[b + 2] as u16 | (ram[b + 3] as u16) << 8;
+		let w_length = (ram[b + 6] as usize) | (ram[b + 7] as usize) << 8;
+		if keyboard {
+			self.kb_ctrl = Ctrl::default();
+			self.kb_pending_set_report = false;
+		} else {
+			self.ctrl = Ctrl::default();
+		}
+		let reply = |d: &[u8]| -> Vec<u8> { d[..d.len().min(w_length)].to_vec() };
+		let mut out: Option<Vec<u8>> = None;
+		let ok = match req_type {
+			0 => match req {
+				0x00 => {
+					out = Some(reply(&[0, 0]));
+					true
+				}
+				0x01 | 0x03 | 0x0B => true,
+				0x05 => {
+					if keyboard {
+						self.kb_pending_address = (w_value & 0x7F) as i32;
+					} else {
+						self.pending_address = (w_value & 0x7F) as i32;
+					}
+					true
+				}
+				0x06 => {
+					let ty = (w_value >> 8) as u8;
+					let idx = w_value as u8;
+					let src: Option<Vec<u8>> = match (ty, keyboard) {
+						(0x01, false) => Some(TABLET_DEVICE_DESC.to_vec()),
+						(0x01, true) => Some(KEYBOARD_DEVICE_DESC.to_vec()),
+						(0x02, false) => Some(TABLET_CONFIG_DESC.to_vec()),
+						(0x02, true) => Some(KEYBOARD_CONFIG_DESC.to_vec()),
+						(0x03, _) => match idx {
+							0 => Some(STRING_LANG.to_vec()),
+							1 => Some(string_desc("vibeDOS")),
+							2 => Some(string_desc(if keyboard { "vibeDOS USB Keyboard" } else { "QEMU USB Tablet" })),
+							3 => Some(string_desc(if keyboard { "43" } else { "42" })),
+							_ => None,
+						},
+						(0x21, false) => Some(TABLET_HID_DESC.to_vec()),
+						(0x21, true) => Some(KEYBOARD_HID_DESC.to_vec()),
+						(0x22, false) => Some(TABLET_HID_REPORT_DESC.to_vec()),
+						(0x22, true) => Some(KEYBOARD_HID_REPORT_DESC.to_vec()),
+						_ => None,
+					};
+					match src {
+						Some(s) => {
+							out = Some(reply(&s));
+							true
+						}
+						None => false,
+					}
+				}
+				0x08 => {
+					out = Some(reply(&[if keyboard { self.kb_configuration } else { self.configuration }]));
+					true
+				}
+				0x09 => {
+					if keyboard {
+						self.kb_configuration = w_value as u8;
+					} else {
+						self.configuration = w_value as u8;
+						if self.configuration != 0 {
+							self.report_pending = true;
+						}
+					}
+					true
+				}
+				0x0A => {
+					out = Some(reply(&[0]));
+					true
+				}
+				_ => false,
+			},
+			1 => match req {
+				0x01 => {
+					out = Some(if keyboard { reply(&self.keyboard_report_bytes()) } else { reply(&self.report_bytes()) });
+					true
+				}
+				0x02 => {
+					out = Some(reply(&[if keyboard { self.kb_idle_rate } else { self.idle_rate }]));
+					true
+				}
+				0x03 => {
+					out = Some(reply(&[if keyboard { self.kb_protocol } else { self.protocol }]));
+					true
+				}
+				0x09 => {
+					// the keyboard's LED output report follows in the OUT data stage
+					if keyboard {
+						self.kb_pending_set_report = true;
+					}
+					true
+				}
+				0x0A => {
+					if keyboard {
+						self.kb_idle_rate = (w_value >> 8) as u8;
+					} else {
+						self.idle_rate = (w_value >> 8) as u8;
+					}
+					true
+				}
+				0x0B => {
+					if keyboard {
+						self.kb_protocol = w_value as u8;
+					} else {
+						self.protocol = w_value as u8;
+					}
+					true
+				}
+				_ => false,
+			},
+			_ => false,
+		};
+		if let Some(d) = out {
+			if keyboard {
+				self.kb_ctrl.data = d;
+			} else {
+				self.ctrl.data = d;
+			}
+		}
+		ok
+	}
+
+	fn execute_td(&mut self, ram: &mut [u8], td: u64) -> TdResult {
+		let link = rd32(ram, td);
+		let ctrl = rd32(ram, td + 4);
+		if ctrl & TD_ACTIVE == 0 {
+			return TdResult { completed: true, link };
+		}
+		let token = rd32(ram, td + 8);
+		let buf = rd32(ram, td + 12);
+		let pid = token & 0xFF;
+		let dev = ((token >> 8) & 0x7F) as u8;
+		let endpt = (token >> 15) & 0x0F;
+		let raw_max = (token >> 21) & 0x7FF;
+		let max_len = if raw_max == 0x7FF { 0 } else { raw_max as usize + 1 };
+
+		let p1 = self.port_sc1 & PORT_PE != 0;
+		let p2 = self.keyboard_enabled && self.port_sc2 & PORT_PE != 0;
+		let keyboard = if p1 && dev == self.dev_address {
+			false
+		} else if p2 && dev == self.kb_dev_address {
+			true
+		} else {
+			// nobody answers: CRC/timeout error
+			wr32(ram, td + 4, (ctrl & !(TD_ACTIVE | 0x7FF)) | TD_CRC_TIMEOUT | 0x7FF);
+			self.usb_sts |= STS_USBERRINT;
+			if ctrl & TD_IOC != 0 {
+				self.usb_sts |= STS_USBINT;
+			}
+			return TdResult { completed: true, link };
+		};
+
+		let mut act = 0usize;
+		let mut stalled = false;
+		let mut nak = false;
+		if endpt == 0 {
+			if pid == PID_SETUP {
+				if self.setup(ram, buf, keyboard) {
+					act = 8.min(max_len);
+				} else {
+					stalled = true;
+				}
+			} else if pid == PID_IN {
+				let pending = if keyboard { self.kb_pending_address } else { self.pending_address };
+				if pending >= 0 && max_len == 0 {
+					// status stage of SET_ADDRESS
+					if keyboard {
+						self.kb_dev_address = pending as u8;
+						self.kb_pending_address = -1;
+					} else {
+						self.dev_address = pending as u8;
+						self.pending_address = -1;
+					}
+				} else {
+					let c = if keyboard { &mut self.kb_ctrl } else { &mut self.ctrl };
+					let avail = c.data.len().saturating_sub(c.offset);
+					let n = avail.min(max_len);
+					if n > 0 {
+						copy_out(ram, buf, &c.data[c.offset..c.offset + n]);
+					}
+					c.offset += n;
+					act = n;
+				}
+			} else if pid == PID_OUT {
+				if keyboard && self.kb_pending_set_report && max_len > 0 && (buf as usize) < ram.len() {
+					self.kb_leds = ram[buf as usize] & 0x1F;
+					self.kb_pending_set_report = false;
+				}
+				act = max_len;
+			} else {
+				stalled = true;
+			}
+		} else if endpt == 1 && pid == PID_IN {
+			if keyboard {
+				if self.kb_configuration == 0 || self.kb_queue.is_empty() {
+					nak = true;
+				} else {
+					let r = self.kb_queue.pop_front().unwrap();
+					let n = r.len().min(max_len);
+					copy_out(ram, buf, &r[..n]);
+					act = n;
+				}
+			} else if self.configuration == 0 || !self.report_pending {
+				nak = true;
+			} else {
+				let r = self.report_bytes();
+				let n = r.len().min(max_len);
+				copy_out(ram, buf, &r[..n]);
+				self.wheel = 0;
+				self.report_pending = false;
+				act = n;
+			}
+		} else {
+			stalled = true;
+		}
+
+		if nak {
+			wr32(ram, td + 4, ctrl | TD_NAK);
+			return TdResult { completed: false, link };
+		}
+		let enc = if act > 0 { ((act - 1) & 0x7FF) as u32 } else { 0x7FF };
+		let mut next = (ctrl & !(TD_ACTIVE | TD_NAK | 0x7FF)) | enc;
+		if stalled {
+			next |= TD_STALLED;
+			self.usb_sts |= STS_USBERRINT;
+		}
+		wr32(ram, td + 4, next);
+		let short = pid == PID_IN && act < max_len && ctrl & TD_SPD != 0;
+		if ctrl & TD_IOC != 0 || short {
+			self.usb_sts |= STS_USBINT;
+		}
+		TdResult { completed: true, link }
+	}
+
+	/// Walks the frame list entry for FRNUM (one 1 ms frame) and advances FRNUM.
+	pub fn process_frame(&mut self, ctx: &mut DevCtx) {
+		if !self.is_running() || self.fr_base_add == 0 {
+			return;
+		}
+		let ram = &mut *ctx.mem.ram;
+		let idx = (self.fr_num & 0x3FF) as u64;
+		let mut ptr = rd32(ram, self.fr_base_add as u64 + idx * 4);
+		let mut steps = 0;
+		while ptr & 1 == 0 && steps < 256 {
+			steps += 1;
+			let addr = (ptr & 0xFFFF_FFF0) as u64;
+			if ptr & 2 != 0 {
+				let horiz = rd32(ram, addr);
+				let mut elem = rd32(ram, addr + 4);
+				let mut qh_steps = 0;
+				while elem & 1 == 0 && qh_steps < 64 {
+					qh_steps += 1;
+					if elem & 2 != 0 {
+						elem = rd32(ram, (elem & 0xFFFF_FFF0) as u64 + 4);
+						continue;
+					}
+					let r = self.execute_td(ram, (elem & 0xFFFF_FFF0) as u64);
+					if !r.completed {
+						break;
+					}
+					elem = r.link;
+					wr32(ram, addr + 4, elem);
+				}
+				ptr = horiz;
+			} else {
+				ptr = self.execute_td(ram, addr).link;
+			}
+		}
+		self.fr_num = (self.fr_num + 1) & 0x7FF;
+		self.update_irq(ctx.irq);
+	}
+
+	fn reg_offset(&self, port: u16) -> u16 {
+		port.wrapping_sub(self.io_base) & 0x1F
+	}
+
+	pub fn in8(&mut self, port: u16) -> u8 {
+		let off = self.reg_offset(port);
+		if off == REG_SOFMOD {
+			return self.sof_mod;
+		}
+		let w = self.in16(port & !1);
+		if off & 1 == 0 { w as u8 } else { (w >> 8) as u8 }
+	}
+
+	/// Byte writes go through a 16-bit read-modify-write, as in the TS (so a byte write to
+	/// USBSTS writes back the other byte's set bits and clears them too).
+	pub fn out8(&mut self, irq: &mut IrqSink, port: u16, v: u8) {
+		let off = self.reg_offset(port);
+		if off == REG_SOFMOD {
+			self.sof_mod = v;
+			return;
+		}
+		let aligned = port & !1;
+		let cur = self.in16(aligned);
+		let next = if off & 1 == 0 { (cur & 0xFF00) | v as u16 } else { (cur & 0x00FF) | (v as u16) << 8 };
+		self.out16(irq, aligned, next);
+	}
+
+	pub fn in16(&mut self, port: u16) -> u16 {
+		match self.reg_offset(port) {
+			REG_USBCMD => self.usb_cmd,
+			REG_USBSTS => self.usb_sts,
+			REG_USBINTR => self.usb_intr,
+			REG_FRNUM => self.fr_num & 0x7FF,
+			REG_FRBASEADD => self.fr_base_add as u16,
+			0x0A => (self.fr_base_add >> 16) as u16,
+			REG_SOFMOD => self.sof_mod as u16,
+			REG_PORTSC1 => self.port_sc1 | PORT_ALWAYS_ONE,
+			REG_PORTSC2 => self.port_sc2 | PORT_ALWAYS_ONE,
+			_ => 0xFFFF,
+		}
+	}
+
+	/// PORTSC write: CSC/PEC are write-one-to-clear, PE/PR/SUSP read-write, and the falling
+	/// edge of PR resets the attached function to address 0. Returns the new value and whether
+	/// the reset edge happened.
+	fn port_write(cur: u16, v: u16) -> (u16, bool) {
+		let prev_reset = cur & PORT_PR != 0;
+		let next_reset = v & PORT_PR != 0;
+		let mut next = cur & !(v & (PORT_CSC | PORT_PEC));
+		let prev_pe = next & PORT_PE != 0;
+		let want_pe = v & PORT_PE != 0 && !next_reset;
+		if want_pe {
+			next |= PORT_PE;
+		} else {
+			next &= !PORT_PE;
+		}
+		if prev_pe != want_pe {
+			next |= PORT_PEC;
+		}
+		if next_reset {
+			next |= PORT_PR;
+			next &= !PORT_PE;
+		} else {
+			next &= !PORT_PR;
+		}
+		if v & PORT_SUSP != 0 {
+			next |= PORT_SUSP;
+		} else {
+			next &= !PORT_SUSP;
+		}
+		(next | PORT_CCS | PORT_LINE_DPLUS | PORT_ALWAYS_ONE, prev_reset && !next_reset)
+	}
+
+	pub fn out16(&mut self, irq: &mut IrqSink, port: u16, v: u16) {
+		match self.reg_offset(port) {
+			REG_USBCMD => {
+				if v & CMD_HCRESET != 0 {
+					self.reset();
+					return;
+				}
+				if v & CMD_GRESET != 0 {
+					self.reset_device();
+					self.reset_keyboard_device();
+					self.port_sc1 = PORT_ATTACHED;
+					self.port_sc2 = self.port2_default();
+				}
+				self.usb_cmd = v & !CMD_HCRESET;
+				if self.usb_cmd & CMD_RS != 0 {
+					self.usb_sts &= !STS_HCHALTED;
+				} else {
+					self.usb_sts |= STS_HCHALTED;
+				}
+			}
+			REG_USBSTS => {
+				self.usb_sts &= !(v & 0x1F);
+				self.update_irq(irq);
+			}
+			REG_USBINTR => {
+				self.usb_intr = v & 0x0F;
+				self.update_irq(irq);
+			}
+			REG_FRNUM => self.fr_num = v & 0x7FF,
+			REG_FRBASEADD => self.fr_base_add = (self.fr_base_add & 0xFFFF_0000) | (v as u32 & 0xF000),
+			0x0A => self.fr_base_add = (self.fr_base_add & 0x0000_F000) | (v as u32) << 16,
+			REG_SOFMOD => self.sof_mod = v as u8,
+			REG_PORTSC1 => {
+				let (next, edge) = Self::port_write(self.port_sc1, v);
+				if edge {
+					self.reset_device();
+				}
+				self.port_sc1 = next;
+			}
+			REG_PORTSC2 => {
+				if !self.keyboard_enabled {
+					// nothing attached on port 2: only the change bits clear
+					self.port_sc2 = (self.port_sc2 & !(v & (PORT_CSC | PORT_PEC))) | PORT_ALWAYS_ONE;
+					return;
+				}
+				let (next, edge) = Self::port_write(self.port_sc2, v);
+				if edge {
+					self.reset_keyboard_device();
+				}
+				self.port_sc2 = next;
+			}
+			_ => {}
+		}
+	}
+
+	pub fn in32(&mut self, port: u16) -> u32 {
+		if self.reg_offset(port) == REG_FRBASEADD {
+			return self.fr_base_add;
+		}
+		self.in16(port) as u32 | (self.in16(port.wrapping_add(2)) as u32) << 16
+	}
+
+	pub fn out32(&mut self, irq: &mut IrqSink, port: u16, v: u32) {
+		if self.reg_offset(port) == REG_FRBASEADD {
+			self.fr_base_add = v & 0xFFFF_F000;
+			return;
+		}
+		self.out16(irq, port, v as u16);
+		self.out16(irq, port.wrapping_add(2), (v >> 16) as u16);
+	}
+
+	pub fn export(&self) -> Value {
+		json!({
+			"ioBase": self.io_base,
+			"usbCmd": self.usb_cmd,
+			"usbSts": self.usb_sts,
+			"usbIntr": self.usb_intr,
+			"frNum": self.fr_num & 0x7FF,
+			"frBaseAdd": self.fr_base_add,
+			"sofMod": self.sof_mod,
+			"portSc1": self.port_sc1,
+			"devAddress": self.dev_address & 0x7F,
+			"pendingAddress": self.pending_address,
+			"configuration": self.configuration,
+			"idleRate": self.idle_rate,
+			"protocol": self.protocol,
+			"absX": self.abs_x & 0x7FFF,
+			"absY": self.abs_y & 0x7FFF,
+			"buttons": self.buttons & 7,
+			"wheel": self.wheel,
+			"reportPending": self.report_pending,
+			"keyboardEnabled": self.keyboard_enabled,
+			"portSc2": self.port_sc2,
+			"kbDevAddress": self.kb_dev_address & 0x7F,
+			"kbPendingAddress": self.kb_pending_address,
+			"kbConfiguration": self.kb_configuration,
+			"kbIdleRate": self.kb_idle_rate,
+			"kbProtocol": self.kb_protocol,
+			"kbLeds": self.kb_leds & 0x1F,
+			"kbModifiers": self.kb_modifiers,
+			"kbPressedKeys": self.kb_pressed,
+			"kbReportQueue": self.kb_queue.iter().map(|r| r.to_vec()).collect::<Vec<_>>(),
+		})
+	}
+
+	/// importState: missing fields take the TS defaults, null resets the controller.
+	pub fn import(&mut self, v: &Value) {
+		if !v.is_object() {
+			self.reset();
+			return;
+		}
+		let or = |k: &str, d: u64| if v[k].is_null() { d } else { num(v, k) };
+		let target = or("ioBase", IO_BASE as u64) as u16 & 0xFFE0;
+		if target >= 0x100 && target != self.io_base {
+			self.io_base = target;
+			self.remapped = true;
+		}
+		self.usb_cmd = or("usbCmd", 0) as u16;
+		self.usb_sts = or("usbSts", STS_HCHALTED as u64) as u16;
+		self.usb_intr = or("usbIntr", 0) as u16;
+		self.fr_num = or("frNum", 0) as u16 & 0x7FF;
+		self.fr_base_add = or("frBaseAdd", 0) as u32;
+		self.sof_mod = or("sofMod", 0x40) as u8;
+		self.port_sc1 = or("portSc1", PORT_ATTACHED as u64) as u16;
+		self.dev_address = or("devAddress", 0) as u8 & 0x7F;
+		let signed = |k: &str| v[k].as_i64().or_else(|| v[k].as_f64().map(|f| f as i64)).map(|x| x as i32).unwrap_or(-1);
+		self.pending_address = signed("pendingAddress");
+		self.configuration = or("configuration", 0) as u8;
+		self.idle_rate = or("idleRate", 0) as u8;
+		self.protocol = or("protocol", 1) as u8;
+		self.abs_x = or("absX", 0) as i32 & 0x7FFF;
+		self.abs_y = or("absY", 0) as i32 & 0x7FFF;
+		self.buttons = or("buttons", 0) as u8 & 7;
+		self.wheel = v["wheel"].as_i64().unwrap_or(0) as i32;
+		self.report_pending = flag(v, "reportPending");
+		self.resync_pending = true;
+		self.ctrl = Ctrl::default();
+		self.keyboard_enabled = v["keyboardEnabled"].as_bool().unwrap_or(true);
+		self.port_sc2 = or("portSc2", self.port2_default() as u64) as u16;
+		self.kb_dev_address = or("kbDevAddress", 0) as u8 & 0x7F;
+		self.kb_pending_address = signed("kbPendingAddress");
+		self.kb_configuration = or("kbConfiguration", 0) as u8;
+		self.kb_idle_rate = or("kbIdleRate", 0) as u8;
+		self.kb_protocol = or("kbProtocol", 1) as u8;
+		self.kb_leds = or("kbLeds", 0) as u8 & 0x1F;
+		self.kb_modifiers = or("kbModifiers", 0) as u8;
+		self.kb_pressed = v["kbPressedKeys"].as_array().map(|a| a.iter().map(|x| x.as_u64().unwrap_or(0) as u8).collect()).unwrap_or_default();
+		self.kb_queue.clear();
+		if let Some(a) = v["kbReportQueue"].as_array() {
+			for r in a.iter().skip(a.len().saturating_sub(KEYBOARD_MAX_QUEUE)) {
+				let mut buf = [0u8; 8];
+				if let Some(b) = r.as_array() {
+					for (d, s) in buf.iter_mut().zip(b) {
+						*d = s.as_u64().unwrap_or(0) as u8;
+					}
+				}
+				self.kb_queue.push_back(buf);
+			}
+		}
+		self.kb_pending_e0 = false;
+		self.kb_pending_set_report = false;
+		self.kb_ctrl = Ctrl::default();
+		self.irq_asserted = false;
+	}
+}
+
+impl Device for UsbTablet {
+	fn name(&self) -> &'static str {
+		"usbTablet"
+	}
+
+	fn ports(&self) -> Vec<(u16, u16)> {
+		if self.io_base == 0 { Vec::new() } else { vec![(self.io_base, self.io_base + IO_SIZE - 1)] }
+	}
+
+	fn port_in(&mut self, _ctx: &mut DevCtx, port: u16, size: u8) -> Option<u32> {
+		Some(match size {
+			1 => self.in8(port) as u32,
+			2 => self.in16(port) as u32,
+			_ => self.in32(port),
+		})
+	}
+
+	fn port_out(&mut self, ctx: &mut DevCtx, port: u16, size: u8, value: u32) -> bool {
+		match size {
+			1 => self.out8(ctx.irq, port, value as u8),
+			2 => self.out16(ctx.irq, port, value as u16),
+			_ => self.out32(ctx.irq, port, value),
+		}
+		true
+	}
+
+	/// processFrame, which vibeDos.ts runs once per run slice and per PIT interrupt.
+	fn tick(&mut self, ctx: &mut DevCtx) {
+		if self.is_running() {
+			self.process_frame(ctx);
+		}
+	}
+
+	fn export_state(&self) -> Value {
+		self.export()
+	}
+
+	fn import_state(&mut self, v: &Value) {
+		self.import(v);
+	}
+
+	fn take_remap(&mut self) -> bool {
+		std::mem::take(&mut self.remapped)
+	}
+}
