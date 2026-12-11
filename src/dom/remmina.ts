@@ -3,6 +3,7 @@
 // Wisp binary TCP transport, RFB 3.8 VNC client (with DES VNC Auth and Canvas rendering),
 // SSH session launcher, and RDP/SPICE handshake probes.
 import type { DesktopAPI, DesktopWindow } from './types';
+import { PRIMARY_RELAY } from './relayEndpoints';
 
 let resolveIconUrl = (name: string): string => (name.startsWith('/') ? name : `/tango/${name}`);
 if (typeof document !== 'undefined') {
@@ -70,7 +71,7 @@ export interface QuickConnectTarget {
 	rawUrl?: string;
 }
 
-export const DEFAULT_WISP_RELAY = 'wss://holywisp.fracit.al/';
+export const DEFAULT_WISP_RELAY = PRIMARY_RELAY;
 export const REMMINA_PROFILES_DIR = '/home/user/.local/share/remmina';
 export const REMMINA_PICTURES_DIR = '/home/user/Pictures';
 const STORAGE_PROFILES_KEY = 'vibeos:remmina:profiles:v1';

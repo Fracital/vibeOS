@@ -1,5 +1,6 @@
 // vibeBox data model, preset catalog, persistent store and inline SVG icon set.
 import { TINY_WINDOWS_PRESETS } from './tinyPresets';
+import { PRIMARY_RELAY } from '../relayEndpoints';
 
 export type VmState = 'powered-off' | 'running' | 'paused' | 'saved' | 'aborted';
 
@@ -221,7 +222,7 @@ export interface VirtualNetwork {
 	portForwarding: PortForwardRule[];
 }
 
-export const DEFAULT_WISP_RELAY = 'wss://holywisp.fracit.al/';
+export const DEFAULT_WISP_RELAY = PRIMARY_RELAY;
 export const VIBEDOS_NET_TOOLS_SLOT: VmStorageSlot = {
 	kind: 'cdrom',
 	source: 'remote',

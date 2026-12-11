@@ -1,6 +1,7 @@
 // Desktop spotlight widget powered by vendored zero-SW Stomp DirectLoader in scripts/stomp/.
 import './desktopSpotlight.css';
 import { assetUrl } from './types';
+import { resolveRelayUrl } from './relayEndpoints';
 
 interface DirectTransportResponse {
 	body: ReadableStream<Uint8Array> | ArrayBuffer | Uint8Array | string | null;
@@ -72,7 +73,6 @@ export interface DesktopSpotlightHandle {
 }
 
 const STOMP_DIR = '/scripts/stomp/';
-const RELAY_URL = 'wss://holywisp.fracit.al/';
 const CANONICAL_HOST = 'fracit.al';
 const FRAME_PATH = '/_/v';
 const FRAME_BRIDGE = '__frAdBridge';
@@ -419,7 +419,7 @@ async function createWorkerTransport(workerUrl: string, epoxyUrl: string): Promi
 		await withTimeout(
 			workerRpc.call('init', {
 				module: resolvedEpoxyUrl,
-				options: [{ wisp: RELAY_URL }],
+				options: [{ wisp: await resolveRelayUrl() }],
 				webTransport: true,
 				transparentDomains: AD_TRANSPARENT_DOMAINS,
 			}),

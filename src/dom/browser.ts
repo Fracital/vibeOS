@@ -20,6 +20,7 @@ import type { InstalledSite } from './catalog';
 import { openVibeosApp } from './appRegistry';
 import { defaultStompBookmarks, loadBrowserBookmarks, saveBrowserBookmarks } from './bookmarks';
 import type { BrowserBookmark } from './bookmarks';
+import { getRelayUrl, resolveRelayUrl } from './relayEndpoints';
 
 interface StompConstructor {
 	new (options: {
@@ -36,7 +37,6 @@ const stompDirectory = '/scripts/stomp/';
 // vibeOS's wrapper around Stomp's unmodified serviceWorker.js: it adds COEP to
 // the proxied pages and workers so they can load inside the isolated desktop
 const stompServiceWorker = 'vibeos-isolation-sw.js';
-const stompRelay = 'wss://holywisp.fracit.al/';
 const sandboxRunnerOrigin = 'https://vibeos.yeetahyeetah.workers.dev';
 const sandboxRunnerUrl = `${sandboxRunnerOrigin}/proxy-runner`;
 const sandboxRunnerChannel = 'vibeos-proxy-runner';
@@ -246,7 +246,7 @@ function getController(): Promise<StompControllerInstance> {
 		const registration = await Constructor.register(stompDirectory, { assets: { serviceWorker: stompServiceWorker } });
 		const controller = new Constructor({
 			serviceworker: registration,
-			transport: { module: `${stompDirectory}epoxy/index.mjs`, options: [{ wisp: stompRelay }] },
+			transport: { module: `${stompDirectory}epoxy/index.mjs`, options: [{ wisp: await resolveRelayUrl() }] },
 			directory: stompDirectory,
 			codec: 'xor',
 			onOpen: (url, source) => openFromProxy(url, source),
@@ -350,7 +350,7 @@ async function ensureLibcurlFallback(): Promise<LibcurlGlobal> {
 			if (!lc.ready) {
 				await lc.load_wasm(assetUrl('/scripts/net/libcurl.wasm'));
 			}
-			lc.set_websocket(stompRelay);
+			lc.set_websocket(await resolveRelayUrl());
 			return lc;
 		})().catch((err: unknown) => {
 			libcurlReadyPromise = null;
@@ -1463,7 +1463,7 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 						if (!tab.runner.initialized) {
 							tab.runner.initialized = true;
 							tab.runner.pendingUrl = null;
-							tab.runner.post({ type: 'init', relay: stompRelay, url: target });
+							tab.runner.post({ type: 'init', relay: getRelayUrl(), url: target });
 						} else {
 							tab.runner.post({ type: 'navigate', url: target });
 						}
@@ -1518,7 +1518,7 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 							runner.initialized = true;
 							const initialUrl = runner.pendingUrl;
 							runner.pendingUrl = null;
-							runner.post({ type: 'init', relay: stompRelay, url: initialUrl ?? undefined });
+							runner.post({ type: 'init', relay: getRelayUrl(), url: initialUrl ?? undefined });
 						}
 						while (runner.queue.length) {
 							const next = runner.queue.shift();

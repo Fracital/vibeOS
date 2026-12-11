@@ -30,7 +30,8 @@ html, body {
 	var CHANNEL = 'vibeos-proxy-runner';
 	var STOMP_DIR = '/scripts/stomp/';
 	var STOMP_SW = 'vibeos-isolation-sw.js';
-	var DEFAULT_RELAY = 'wss://holywisp.fracit.al/';
+	// the parent posts the relay it selected (src/dom/relayEndpoints.ts); this is the primary
+	var DEFAULT_RELAY = 'wss://wisp.baby/';
 	var PROD_PARENT_ORIGIN = 'https://vibeos.fracit.al';
 	var isDedicatedSandboxHost =
 		location.hostname === 'vibeos.yeetahyeetah.workers.dev' ||

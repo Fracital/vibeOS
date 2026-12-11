@@ -5,13 +5,13 @@ import * as vfs from './fsPromises';
 import {Buffer} from 'buffer';
 import {assetUrl} from './types';
 import {installGuestWispFactory} from './guestNetworkCounters';
+import { resolveRelayUrl } from './relayEndpoints';
 
 type Git = typeof import('isomorphic-git');
 type GitFS = Parameters<Git['init']>[0]['fs'];
 type GitHTTP = Parameters<Git['clone']>[0]['http'];
 const gitFS = {promises: vfs.fsPromises} as unknown as GitFS;
 const encoder = new TextEncoder();
-const wispUrl = 'wss://holywisp.fracit.al/';
 type Writer = (chunk: Uint8Array) => Promise<void>;
 
 let httpLoading: Promise<GitHTTP> | undefined;
@@ -29,7 +29,7 @@ const httpClient = (): Promise<GitHTTP> => {
 		installGuestWispFactory(nova);
 		await nova.default();
 		const curl = new nova.LibCurl();
-		curl.set_websocket(wispUrl);
+		curl.set_websocket(await resolveRelayUrl());
 		return {
 			async request({url: resource, method = 'GET', headers = {}, body, signal}) {
 				let payload: Uint8Array | undefined;

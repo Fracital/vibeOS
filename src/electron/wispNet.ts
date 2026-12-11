@@ -1,9 +1,10 @@
 // Real Wisp/libcurl HTTP/HTTPS transport for vibeOS Electron apps.
 // Routes cross-origin http(s):// requests through vendored /scripts/net/libcurl.js
 // and the vibeOS Wisp relay so Electron apps can reach external APIs without CORS blocks.
+import { getRelayUrl, PRIMARY_RELAY } from '../dom/relayEndpoints';
 import { assetUrl } from '../dom/types';
 
-export const WISP_ENDPOINT = 'wss://holywisp.fracit.al/';
+export const WISP_ENDPOINT = PRIMARY_RELAY;
 export const LIBCURL_WASM_PATH = '/scripts/net/libcurl.wasm';
 
 declare const libcurl: LibcurlGlobal | undefined;
@@ -160,7 +161,7 @@ async function normalizeResponse(raw: Response, requestUrl: string, method: stri
 	return normalized;
 }
 
-export function ensureWispTransport(wispUrl = WISP_ENDPOINT): Promise<LibcurlGlobal> {
+export function ensureWispTransport(wispUrl = getRelayUrl()): Promise<LibcurlGlobal> {
 	if (readyPromise && readyEndpoint === wispUrl) {
 		return readyPromise;
 	}

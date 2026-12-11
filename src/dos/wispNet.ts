@@ -4,8 +4,9 @@
 // Wisp CONTINUE flow-control credit tracking, and coalesced RX interrupt delivery.
 
 import type { Ne2000Nic } from './ne2000';
+import { getRelayUrl, isKnownRelay, PRIMARY_RELAY, RELAY_ENDPOINTS, RELAY_PROBE_TIMEOUT_MS, reportRelayFailure } from '../dom/relayEndpoints';
 
-export const DEFAULT_WISP_URL = 'wss://holywisp.fracit.al/';
+export const DEFAULT_WISP_URL = PRIMARY_RELAY;
 
 export const GUEST_IP = 0x0A00020F; // 10.0.2.15
 export const GATEWAY_IP = 0x0A000202; // 10.0.2.2
@@ -375,7 +376,10 @@ function buildProxyLandingHtml(wispUrl: string): string {
 
 export class WispNetworkStack {
 	readonly nic: Ne2000Nic;
-	readonly wispUrl: string;
+	// a custom relay URL sticks; the public endpoints fail over through src/dom/relayEndpoints.ts
+	private readonly fixedWispUrl: string | null;
+	private connectedWispUrl: string | null = null;
+	private failoverAttempts = 0;
 
 	private readonly wsFactory: (url: string) => WebSocketLike;
 	private readonly httpFetcher: (req: ProxyHttpRequest) => Promise<ProxyHttpResponse>;
@@ -403,7 +407,8 @@ export class WispNetworkStack {
 
 	constructor(nic: Ne2000Nic, options?: WispNetworkStackOptions) {
 		this.nic = nic;
-		this.wispUrl = options?.wispUrl || DEFAULT_WISP_URL;
+		const requested = options?.wispUrl || null;
+		this.fixedWispUrl = requested && !isKnownRelay(requested) ? requested : null;
 		this.now = options?.now ?? (() => Date.now());
 		this.wsFactory =
 			options?.webSocketFactory ??
@@ -412,6 +417,10 @@ export class WispNetworkStack {
 		this.guestMac.set(nic.mac);
 		nic.onTxFrame = (frame) => this.handleGuestFrame(frame);
 		nic.onRxRingFreed = () => this.drainAllTcpRx();
+	}
+
+	get wispUrl(): string {
+		return this.fixedWispUrl ?? this.connectedWispUrl ?? getRelayUrl();
 	}
 
 	get dnsCacheSize(): number {
@@ -452,15 +461,35 @@ export class WispNetworkStack {
 		if (this.ws && (this.ws.readyState === 0 || this.ws.readyState === 1)) {
 			return;
 		}
+		const url = this.fixedWispUrl ?? getRelayUrl();
 		try {
-			const ws = this.wsFactory(this.wispUrl);
+			const ws = this.wsFactory(url);
 			ws.binaryType = 'arraybuffer';
 			this.ws = ws;
+			this.connectedWispUrl = url;
 			this.wsOpen = ws.readyState === 1;
+			let opened = this.wsOpen;
+			// a relay that is down can leave the handshake hanging for the browser's full timeout
+			const openTimer =
+				!opened && this.fixedWispUrl === null && typeof setTimeout === 'function'
+					? setTimeout(() => {
+							if (this.ws === ws && !opened) {
+								try {
+									ws.close();
+								} catch {
+									// the close handler below runs either way
+								}
+								ws.onclose?.();
+							}
+						}, RELAY_PROBE_TIMEOUT_MS)
+					: null;
 
 			ws.onopen = () => {
+				if (openTimer !== null) clearTimeout(openTimer);
 				if (this.ws !== ws || this.closed) return;
+				opened = true;
 				this.wsOpen = true;
+				this.failoverAttempts = 0;
 				this.flushPendingWireFrames();
 			};
 
@@ -479,9 +508,20 @@ export class WispNetworkStack {
 			};
 
 			ws.onclose = () => {
+				if (openTimer !== null) clearTimeout(openTimer);
 				if (this.ws !== ws) return;
 				this.ws = null;
 				this.wsOpen = false;
+				if (this.fixedWispUrl === null && !this.closed) {
+					const next = reportRelayFailure(url);
+					// never opened: retry queued CONNECTs on the next endpoint instead of failing them
+					if (!opened && next !== url && this.failoverAttempts < RELAY_ENDPOINTS.length - 1) {
+						this.failoverAttempts++;
+						this.ensureWebSocket();
+						return;
+					}
+				}
+				this.failoverAttempts = 0;
 				this.pendingWireFrames.length = 0;
 				this.teardownStreams(true);
 			};

@@ -4,9 +4,10 @@
 // so X-Frame-Options, CSP frame-ancestors, and CORS do not block embedded browsers,
 // and exposes window.__vibeosWebviewAgent for programmatic agentic control.
 
+import { getRelayUrl } from '../dom/relayEndpoints';
+
 const PROXY_RUNNER_CHANNEL = 'vibeos-proxy-runner';
 const PROXY_RUNNER_PATH = '/proxy-runner.html';
-const DEFAULT_WISP_RELAY = 'wss://holywisp.fracit.al/';
 
 const INTERNAL_HOST_EXACT = new Set([
 	'localhost',
@@ -885,7 +886,7 @@ export function installIdeWebviewBridge(targetWindow: Window): () => void {
 					matched.pendingUrl = null;
 					matched.post({
 						type: 'init',
-						relay: DEFAULT_WISP_RELAY,
+						relay: getRelayUrl(),
 						url: initialUrl ?? undefined,
 					});
 				}

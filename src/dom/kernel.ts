@@ -28,6 +28,7 @@ import { installPythonStreaming } from './pythonStream';
 import { assetUrl } from './types';
 import { DEFAULT_EXEC_PATH, envInvocation, executablePath, resolveShellExecutable, shebangScript } from './guestExec';
 import { createJsRewriterBridge, prewarmJsRewriter, type JsRewriterBridge } from './jsRewriter';
+import { getRelayUrl, startRelayProbe } from './relayEndpoints';
 // build variant constants (astro.config.mjs, src/dom/variant.ts)
 declare const __VIBEOS_NATIVE__: boolean | undefined;
 declare const __VIBEOS_EMBED__: boolean | undefined;
@@ -286,7 +287,8 @@ const loadDusk = (): Promise<Dusk> => {
 	return loading;
 };
 
-const relayUrl = 'wss://holywisp.fracit.al/';
+// pick the reachable Wisp relay in the background so the first SSH or curl connection uses it
+startRelayProbe();
 // LunaSSH's Dusk command is served with the Dusk runtime (tooling/stage-dusk.mjs), as Nova is,
 // and imported from there: its module also carries a Node-only socket transport (node:net)
 // that a host page's bundler of src/dom/embed.ts cannot resolve (docs/EMBED.md)
@@ -336,7 +338,9 @@ const makeNetworking = () => ({
 		await nova.default();
 		return new nova.LibCurl();
 	},
-	proxyUrl: relayUrl,
+	get proxyUrl(): string {
+		return getRelayUrl();
+	},
 });
 
 const drain = async (stream: ReadableStream<Uint8Array>, limit: number): Promise<string> => {
@@ -891,7 +895,7 @@ const bootstrap = async (): Promise<VibeKernel> => {
 	});
 	const { registerSSHCommand } = await sshModule;
 	registerSSHCommand(manager, {
-		wispUrl: relayUrl,
+		wispUrl: getRelayUrl(),
 		initializationOptions: {
 			wasmPath: assetUrl('/dusk/ssh/lunassh.wasm'),
 			wasmExecPath: assetUrl('/dusk/ssh/wasm_exec.js'),
