@@ -373,7 +373,7 @@ const syncNativeMenuConfig = async (): Promise<void> => {
 		const { fs } = await getKernel();
 		const menuDir = '/home/user/.config/menus';
 		const menuPath = menuDir + '/xfce-applications.menu';
-		const customDirectories = ['xfce-wine.directory', 'xfce-windows-desktops.directory'];
+		const customDirectories = ['xfce-wine.directory', 'xfce-windows-desktops.directory', 'xfce-windows-hle.directory'];
 		const directoryDirs = [
 			'/home/user/.local/share/vibeos/desktop-directories',
 			'/home/user/.local/share/desktop-directories',

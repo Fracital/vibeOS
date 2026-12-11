@@ -1177,6 +1177,26 @@ export function openNtMsiInstaller(
 	return openNtMsiPackage(createNtUtilityContext(api, profile ?? activeWin32CompatOverride), source);
 }
 
+// the folder an explorer.exe command line asks for (/e, /n, /root, /select switches
+// dropped), null for none; shell namespace CLSIDs other than a path open the C: drive
+function explorerFolderArgument(commandArgs: string): string | null {
+	const parts = commandArgs
+		.split(',')
+		.map((p) => p.trim().replace(/^"|"$/g, ''))
+		.filter((p) => p && !/^\/(e|n|root|select|separate|idlist)$/i.test(p));
+	const path = parts.find((p) => /^[a-z]:/i.test(p) || p.startsWith('::'));
+	if (path === undefined) return parts.length > 0 && !parts[0].startsWith('/') ? parts[0] : null;
+	return path.startsWith('::') ? 'C:\\' : path;
+}
+
+function explorerFolderToPrefixPath(profile: Win32CompatProfile, winPath: string): string {
+	const m = /^([a-z]):\\?(.*)$/i.exec(winPath.trim());
+	const root = getPrefixPath(profile);
+	if (!m) return `${root}/drive_c`;
+	const rest = m[2].replace(/\\+/g, '/').replace(/\/+$/, '');
+	return `${root}/drive_${m[1].toLowerCase()}${rest ? `/${rest}` : ''}`;
+}
+
 export function launchWin32Command(
 	api: DesktopAPI,
 	rawCommand: string,
@@ -1220,6 +1240,19 @@ export function launchWin32Command(
 		if (/\{21ec2020-3aea-1069-a2dd-08002b30309d\}|\{26ee0668-a00a-44d7-9371-beb064c98683\}/i.test(joinedArgs)) {
 			return openVibeosApp('settings-manager') || openVibeosApp('settings');
 		}
+		// a lone explorer.exe always makes itself the shell (Progman plus Shell_TrayWnd), so
+		// running it inside an app window showed a "Program Manager" text list and a titled
+		// taskbar; with no folder and no running session it starts the desktop session, and
+		// a folder request opens that folder of the profile's prefix
+		const profile = effectiveProfile ?? 'winxp';
+		const folder = explorerFolderArgument(joinedArgs);
+		if (folder === null && activeWin32SessionDesktopApi === undefined) {
+			openRealExplorerDesktop(api, profile, getWindowsEraIcon(resolveWin32IconEra(profile), 'computer'));
+			return true;
+		}
+		const posix = explorerFolderToPrefixPath(profile, folder ?? 'C:\\');
+		void import('./fileManager').then(({ openFileManager }) => openFileManager(api, posix));
+		return true;
 	}
 
 	const inboxKey = WIN32_COMMAND_TO_INBOX_KEY[rawBase] ?? WIN32_COMMAND_TO_INBOX_KEY[base];

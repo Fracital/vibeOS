@@ -13,7 +13,7 @@
 //   thunar     a Thunar window (thunar.desktop)
 //   terminal   an xfce4-terminal window
 //   vibebox    the vibeBox Manager
-//   winxp      the Windows XP explorer.exe desktop session (winxp-desktop)
+//   winxp      the Windows XP explorer.exe desktop session (winxp-hle-desktop)
 //   ristretto, disks: DOM apps from the first round (Image Viewer with its File menu, Disks)
 //
 // Usage (needs a dev server, for example `npx astro dev --port 4483 --ignore-lock`, and a
@@ -217,7 +217,7 @@ const setups = {
 	},
 	winxp: async (page) => {
 		await closeWelcome(page);
-		await openWindow(page, `vibeosApps.open('winxp-desktop')`, 1000);
+		await openWindow(page, `vibeosApps.open('winxp-hle-desktop')`, 1000);
 		// explorer.exe boots in the Win32 HLE: wait for the taskbar's GDI surface, then idle
 		await page.waitFor(`[...document.querySelectorAll('canvas.w32-gdi-canvas')].some((c) => c.getBoundingClientRect().width > 0)`, 'explorer taskbar', 150000);
 		await pause(6000);
