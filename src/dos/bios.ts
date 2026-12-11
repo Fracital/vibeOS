@@ -2431,6 +2431,12 @@ export class PcBios {
 				length: 0x20000000,
 				type: 2, // 0xE0000000..0xFFFFFFFF reserved PCI MMIO / APIC / BIOS ROM hole
 			});
+			// RAM past the 3584 MB that fits below the hole is remapped to 4 GiB and up; PAE and
+			// x64 guests find it only here, since INT 15h E801h and 88h stop below 4 GiB by design
+			const highRam = Math.max(0, Math.floor(this.memory.highRamSize / 4096) * 4096);
+			if (highRam > 0) {
+				entries.push({ base: 0x100000000, length: highRam, type: 1 });
+			}
 			const idx = cpu.ebx >>> 0;
 			if (idx >= entries.length) {
 				cpu.setInterruptCarry(true);

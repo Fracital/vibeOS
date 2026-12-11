@@ -288,6 +288,50 @@ test('DosMemory supports 512 MB / 1024 MB (up to 3584 MB) and BIOS INT 15h E820/
 		assert.ok(highUsable.base + highUsable.length <= 0xE0000000, 'Usable RAM must stay below 0xE0000000');
 	}
 
-	// Range validation rejects > 3584 MB
-	assert.throws(() => new DosMemory({ memoryMb: 3585 }), /out of range/);
+	// requests above 3584 MB clamp (f8d37aa10); only non-positive sizes are rejected
+	assert.throws(() => new DosMemory({ memoryMb: 0 }), /out of range/);
+});
+
+test('INT 15h E820h reports RAM remapped above 4 GiB as a usable entry at 0x100000000', () => {
+	const vm = new VibeDosMachine({ memoryMb: 64 });
+	const codeAddr = 0x2000;
+	vm.memory.write8(codeAddr + 0, 0xCD);
+	vm.memory.write8(codeAddr + 1, 0x15);
+	vm.memory.write8(codeAddr + 2, 0xF4);
+	const walk = () => {
+		const out = [];
+		let cont = 0;
+		for (let i = 0; i < 16; i++) {
+			vm.cpu.halted = false;
+			vm.cpu.eax = 0xE820;
+			vm.cpu.ebx = cont;
+			vm.cpu.ecx = 20;
+			vm.cpu.edx = 0x534D4150;
+			vm.cpu.es = 0;
+			vm.cpu.di = 0x3000;
+			vm.cpu.cs = 0;
+			vm.cpu.ip = codeAddr;
+			vm.cpu.run(20);
+			const r = (o) => vm.memory.readPhys32(0x3000 + o);
+			out.push({ base: r(4) * 0x100000000 + r(0), length: r(12) * 0x100000000 + r(8), type: r(16) });
+			cont = vm.cpu.ebx >>> 0;
+			if (cont === 0) break;
+		}
+		return out;
+	};
+	assert.equal(walk().some((e) => e.base >= 0x100000000), false);
+
+	vm.memory.highRamSize = 512 * 1024 * 1024;
+	const entries = walk();
+	const high = entries[entries.length - 1];
+	assert.deepEqual(high, { base: 0x100000000, length: 512 * 1024 * 1024, type: 1 });
+
+	// E801h and 88h stay below 4 GiB
+	vm.cpu.halted = false;
+	vm.cpu.eax = 0xE801;
+	vm.cpu.cs = 0;
+	vm.cpu.ip = codeAddr;
+	vm.cpu.run(20);
+	assert.equal(vm.cpu.ax, 15 * 1024);
+	assert.equal(vm.cpu.bx, (64 - 16) * 16);
 });

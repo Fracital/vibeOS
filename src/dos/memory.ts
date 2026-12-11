@@ -427,6 +427,9 @@ export class DosMemory {
 	readonly ramSizeMinus1: number;
 	readonly ramSizeMinus3: number;
 	readonly memoryMb: number;
+	// guest RAM remapped above the 4 GiB line (physical 0x100000000 up), reported by E820 so a
+	// backing store larger than the 3584 MB below the PCI hole is usable; zero until that store exists
+	highRamSize = 0;
 	readonly ram: Uint8Array;
 	readonly ramView: DataView;
 	readonly ram16: Uint16Array;
