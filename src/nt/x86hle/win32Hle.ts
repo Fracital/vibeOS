@@ -1518,6 +1518,11 @@ export class Win32HleSubsystem {
 				returnCdecl: this.boundReturnCdecl,
 				crtDataExport: (name) => this.msvcrt.getDataExportAddress(name),
 				ansiCodePage: () => 1252,
+				isX64: (cpu) => this.isX64Cpu(cpu),
+				setLastError: (code) => this.mem.setLastError(code),
+				currentTid: () => this.threads.getCurrentTid(),
+				threadHandleForTid: (tid) => this.threads.getThreadByTid(tid)?.handle ?? 0,
+				screenSize: () => ({ width: this.screenWidth, height: this.screenHeight }),
 			});
 		}
 		return this.startupApisImpl;
@@ -12404,6 +12409,10 @@ export class Win32HleSubsystem {
 				else if (nIndex === -20) val = win.exStyle;
 				else if (nIndex === -21) val = win.userData;
 				else if (nIndex === -12) val = win.controlId;
+				// GWL_HINSTANCE and GWL_HWNDPARENT; GetWindowWord(GWW_HINSTANCE) of Windows 3.x era
+				// code (NT 3.1 sndrec32, sndvol32) lands here through the alias in startupApis.ts
+				else if (nIndex === -6) val = this.mainModuleBase;
+				else if (nIndex === -8) val = win.parentHwnd;
 				else val = win.extraBytes.get(nIndex) ?? 0;
 				this.returnStdcall(cpu, val, 2);
 				return;
@@ -12421,6 +12430,13 @@ export class Win32HleSubsystem {
 					else if (nIndex === -12) val = cls.hCursor; // GCL_HCURSOR
 					else if (nIndex === -14) val = cls.hIcon; // GCL_HICON
 					else if (nIndex === -26) val = cls.style; // GCL_STYLE
+					else if (nIndex === -24) val = cls.wndProc; // GCL_WNDPROC
+					else if (nIndex === -20) val = cls.cbClsExtra; // GCL_CBCLSEXTRA
+					else if (nIndex === -18) val = cls.cbWndExtra; // GCL_CBWNDEXTRA
+					else if (nIndex === -16) val = this.mainModuleBase; // GCL_HMODULE
+					else if (nIndex === -8) val = typeof cls.menuName === 'number' ? cls.menuName : 0; // GCL_MENUNAME
+					// GCW_ATOM: the Windows 7 calculator and explorer read it through GetClassWord
+					else if (nIndex === -32) val = this.classNameToAtom.get(cls.className.toLowerCase()) ?? 0;
 				}
 				this.returnStdcall(cpu, val, 2);
 				return;
@@ -24648,9 +24664,63 @@ export class Win32HleSubsystem {
 				return;
 			}
 
+			// the Windows 3.1 registry calls: the value is the unnamed default of hKey\lpSubKey.
+			// NT 3.1 sndrec32 and mplay32 read their MCI and file type settings this way, and
+			// MFC 4.x mspaint registers its document types with RegSetValue
 			case 'RegSetValueA':
 			case 'RegSetValueW': {
-				this.returnStdcall(cpu, 0, 5);
+				const isWide = fn === 'RegSetValueW';
+				const lpSubKey = this.readArg(cpu, 1);
+				const dwType = this.readArg(cpu, 2) >>> 0;
+				const lpData = this.readArg(cpu, 3);
+				const basePath = this.resolveHkeyPrefix(this.readArg(cpu, 0));
+				if (!basePath) {
+					this.returnStdcall(cpu, 6, 5); // ERROR_INVALID_HANDLE
+					return;
+				}
+				if (dwType !== RegValueType.REG_SZ || lpData === 0) {
+					this.returnStdcall(cpu, 87, 5); // ERROR_INVALID_PARAMETER
+					return;
+				}
+				const subKey = lpSubKey !== 0 ? this.readStr(lpSubKey, isWide) : '';
+				const fullPath = subKey ? `${basePath}\\${subKey}` : basePath;
+				if (subKey) this.kernel.registry.createKey(fullPath);
+				const ok = this.kernel.registry.setValue(fullPath, '', { type: RegValueType.REG_SZ, data: this.readStr(lpData, isWide) });
+				this.returnStdcall(cpu, ok ? 0 : 5, 5); // ERROR_ACCESS_DENIED
+				return;
+			}
+
+			case 'RegQueryValueA':
+			case 'RegQueryValueW': {
+				const isWide = fn === 'RegQueryValueW';
+				const lpSubKey = this.readArg(cpu, 1);
+				const lpData = this.readArg(cpu, 2);
+				const lpcbData = this.readArg(cpu, 3);
+				const basePath = this.resolveHkeyPrefix(this.readArg(cpu, 0));
+				if (!basePath) {
+					this.returnStdcall(cpu, 6, 4);
+					return;
+				}
+				const subKey = lpSubKey !== 0 ? this.readStr(lpSubKey, isWide) : '';
+				const fullPath = subKey ? `${basePath}\\${subKey}` : basePath;
+				if (subKey && !this.kernel.registry.hasKey(fullPath)) {
+					this.returnStdcall(cpu, 2, 4); // ERROR_FILE_NOT_FOUND
+					return;
+				}
+				// a key without a default value reads as the empty string, not as a failure
+				const val = this.kernel.registry.queryValue(fullPath, '');
+				const text = val && typeof val.data === 'string' ? val.data : '';
+				const encoded = this.encodeRegValue({ type: RegValueType.REG_SZ, data: text }, isWide);
+				const cb = lpcbData !== 0 ? this.mem.readU32(lpcbData) >>> 0 : 0;
+				if (lpcbData !== 0) this.mem.writeU32(lpcbData, encoded.length);
+				if (lpData !== 0) {
+					if (cb < encoded.length) {
+						this.returnStdcall(cpu, 234, 4); // ERROR_MORE_DATA
+						return;
+					}
+					this.mem.writeBytes(lpData, encoded);
+				}
+				this.returnStdcall(cpu, 0, 4);
 				return;
 			}
 

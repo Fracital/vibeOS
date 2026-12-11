@@ -14,6 +14,7 @@ export const SEC_E_UNSUPPORTED_FUNCTION = 0x80090302;
 export const NTE_NOT_SUPPORTED = 0x80090029;
 export const CR_CALL_NOT_IMPLEMENTED = 0x00000033;
 export const MMSYSERR_NOTSUPPORTED = 8;
+export const MMSYSERR_BADDEVICEID = 2;
 export const GDIPLUS_NOT_IMPLEMENTED = 6;
 export const LINEERR_OPERATIONUNAVAIL = 0x80000048;
 
@@ -1918,6 +1919,11 @@ export function getWin32FallbackBehavior(
 		return { argCount, returnValue: GDIPLUS_NOT_IMPLEMENTED, category: 'winerror-notimpl' };
 	}
 	if (primaryDll === 'winmm' || primaryDll === 'msacm32') {
+		// device counts are not error codes: MMSYSERR_NOTSUPPORTED (8) read as eight wave input
+		// devices sent NetMeeting, Sound Recorder and mplay32 probing each one, so a device
+		// class without a driver reports none, and asking about one of them gets BADDEVICEID
+		if (fn.endsWith('GetNumDevs')) return { argCount, returnValue: 0, category: 'noop-false' };
+		if (/GetDevCaps[AW]?$/.test(fn)) return { argCount, returnValue: MMSYSERR_BADDEVICEID, category: 'winerror-notimpl' };
 		return { argCount, returnValue: MMSYSERR_NOTSUPPORTED, category: 'winerror-notimpl' };
 	}
 	if (primaryDll === 'tapi32') {

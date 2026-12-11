@@ -156,7 +156,7 @@ test('export aliases map LongPtr, x64 operator new and comctl32 string ordinals'
 // stack-based stdcall/cdecl harness over GuestMemory
 function harness() {
 	const mem = new GuestMemory(16);
-	const cpu = { esp: 0x80000, eax: 0, popped: 0 };
+	const cpu = { esp: 0x80000, eax: 0, popped: 0, lastError: 0, regs: new Uint32Array(8) };
 	const pack = new StartupApiPack({
 		mem,
 		readArg: (c, i) => mem.readU32(c.esp + 4 + i * 4),
@@ -170,6 +170,13 @@ function harness() {
 		},
 		crtDataExport: () => null,
 		ansiCodePage: () => 1252,
+		isX64: () => false,
+		setLastError: (code) => {
+			cpu.lastError = code;
+		},
+		currentTid: () => 1204,
+		threadHandleForTid: (tid) => (tid === 1300 ? 0x5c : 0),
+		screenSize: () => ({ width: 1024, height: 768 }),
 	});
 	const call = (dll, fn, args) => {
 		args.forEach((a, i) => mem.writeU32(cpu.esp + 4 + i * 4, a >>> 0));
@@ -236,4 +243,71 @@ test('shlwapi StrCmpNA, StrCSpnA and StrRStrIW', () => {
 	mem.writeWString(0x2100, 'ABC', 8);
 	assert.equal(call('shlwapi.dll', 'StrRStrIW', [0x2000, 0, 0x2100]), 0x2000 + 12);
 	assert.equal(call('shlwapi.dll', 'StrRStrIW', [0x2000, 0x2000 + 12, 0x2100]), 0x2000 + 6);
+});
+
+test('word accessors and TranslateAccelerator alias the long and ANSI exports', () => {
+	assert.deepEqual(resolveHleExportAlias('user32.dll', 'GetWindowWord'), { dll: 'user32.dll', fn: 'GetWindowLongA' });
+	assert.deepEqual(resolveHleExportAlias('user32.dll', 'GetClassWord'), { dll: 'user32.dll', fn: 'GetClassLongA' });
+	assert.deepEqual(resolveHleExportAlias('user32.dll', 'TranslateAccelerator'), { dll: 'user32.dll', fn: 'TranslateAcceleratorA' });
+});
+
+test('kernel32 startup gaps: OpenThread, VerSetConditionMask, FindStringOrdinal', () => {
+	const { mem, cpu, call } = harness();
+	assert.equal(call('kernel32.dll', 'OpenThread', [0x1f03ff, 0, 1204]), 0xfffffffe);
+	assert.equal(call('kernel32.dll', 'OpenThread', [0x1f03ff, 0, 1300]), 0x5c);
+	assert.equal(call('kernel32.dll', 'OpenThread', [0x1f03ff, 0, 999]), 0);
+	assert.equal(cpu.lastError, 87);
+	// VER_MAJORVERSION (bit 1) with VER_GREATER_EQUAL (3) sets bits 3..5
+	assert.equal(call('kernel32.dll', 'VerSetConditionMask', [0, 0, 2, 3]), 3 << 3);
+	assert.equal(cpu.regs[2], 0);
+	assert.equal(call('kernelbase.dll', 'VerSetConditionMask', [3 << 3, 0, 1, 3]), (3 << 3) | 3);
+	const src = 0x20000;
+	const val = 0x20100;
+	mem.writeWString(src, 'Hello World', 12);
+	mem.writeWString(val, 'world', 6);
+	assert.equal(call('kernel32.dll', 'FindStringOrdinal', [0x00100000, src, -1, val, -1, 1]), 6);
+	assert.equal(call('kernel32.dll', 'FindStringOrdinal', [0x00100000, src, -1, val, -1, 0]), 0xffffffff);
+	assert.equal(cpu.lastError, 0);
+	assert.equal(call('kernel32.dll', 'FindStringOrdinal', [0x00200000, src, 5, val, 5, 1]), 0xffffffff);
+});
+
+test('user32 startup gaps: VkKeyScan, keyboard layouts, popup position', () => {
+	const { mem, call } = harness();
+	assert.equal(call('user32.dll', 'VkKeyScanW', [0x61]), 0x41);
+	assert.equal(call('user32.dll', 'VkKeyScanW', [0x41]), 0x141);
+	assert.equal(call('user32.dll', 'VkKeyScanA', [0x3f]), 0x1bf);
+	assert.equal(call('user32.dll', 'VkKeyScanW', [0x0d]), 0x0d);
+	assert.equal(call('user32.dll', 'VkKeyScanW', [0x01]), 0x241);
+	assert.equal(call('user32.dll', 'VkKeyScanW', [0x263a]), 0xffffffff);
+	assert.equal(call('user32.dll', 'GetKeyboardLayoutList', [4, 0x20000]), 1);
+	assert.equal(mem.readU32(0x20000), 0x04090409);
+	assert.equal(call('user32.dll', 'InSendMessage', []), 0);
+	mem.writeU32(0x20100, 1000);
+	mem.writeU32(0x20104, 700);
+	mem.writeU32(0x20108, 100);
+	mem.writeU32(0x2010c, 200);
+	assert.equal(call('user32.dll', 'CalculatePopupWindowPosition', [0x20100, 0x20108, 0, 0, 0x20200]), 1);
+	assert.deepEqual([0, 4, 8, 12].map((o) => mem.readU32(0x20200 + o)), [924, 568, 1024, 768]);
+});
+
+test('advapi32 SID accessors and ntdll token probes', () => {
+	const { mem, call } = harness();
+	const sid = 0x20000;
+	assert.equal(call('advapi32.dll', 'GetSidSubAuthorityCount', [sid]), sid + 1);
+	assert.equal(call('advapi32.dll', 'GetSidSubAuthority', [sid, 2]), sid + 16);
+	mem.writeU32(0x20100, 0x1234);
+	assert.equal(call('ntdll.dll', 'NtOpenThreadToken', [0xfffffffe, 8, 0, 0x20100]), 0xc000007c);
+	assert.equal(mem.readU32(0x20100), 0);
+});
+
+test('shlwapi ANSI argument helpers', () => {
+	const { mem, call } = harness();
+	const p = 0x20000;
+	mem.writeCString(p, '"C:\\Program Files\\a.exe" -x y', 64);
+	assert.equal(mem.readCString(call('shlwapi.dll', 'PathGetArgsA', [p]), 64), '-x y');
+	call('shlwapi.dll', 'PathRemoveArgsA', [p]);
+	assert.equal(mem.readCString(p, 64), '"C:\\Program Files\\a.exe"');
+	mem.writeCString(p, '  padded  ', 64);
+	call('shlwapi.dll', 'PathRemoveBlanksA', [p]);
+	assert.equal(mem.readCString(p, 64), 'padded');
 });
