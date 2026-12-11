@@ -898,3 +898,54 @@ test('8. WOW64 far call and far jmp from cs 0x23 to cs 0x33 and back (retf, jmp 
 	assert.equal(vm.cpu.esp >>> 0, COMPAT_USER_ESP, 'stack balanced after the round trip');
 	assert.equal(vm.cpu.x64.gdtr.base, HI + 0x17000n, 'high GDT base survived the mode switches');
 });
+
+test('9. compatibility mode: exact CR2 for an instruction fetch #PF, and #GP from int n to a DPL 0 gate reports the int instruction', () => {
+	const vm = new VibeDosMachine({ memoryMb: 16 });
+	const mem = vm.memory;
+	const PF_HANDLER = 0x8500;
+	const GP_HANDLER = 0x8580;
+	const INT_AT = COMPAT_USER_EIP + 5;
+	setupCompatWorld(vm, {
+		gates: [
+			{ vector: 13, handler: GP_HANDLER },
+			{ vector: 14, handler: PF_HANDLER },
+			{ vector: 0x42, handler: 0x8600, dpl: 0 },
+		],
+		userCode: [
+			0xE9, ...u32le(0x600123 - (COMPAT_USER_EIP + 5)), // jmp 0x600123 (unmapped)
+			0xCD, 0x42, // int 0x42 (gate dpl 0) -> #GP(0x42*8+2)
+			0xEB, 0xFE, // jmp $
+		],
+	});
+
+	// #PF handler: record cr2 and saved rip, resume at INT_AT
+	writeBytes(mem, PF_HANDLER, [
+		0x58, // pop rax (error code)
+		0x48, 0xA3, ...u64le(0x9F80n),
+		0x0F, 0x20, 0xD0, // mov rax, cr2
+		0x48, 0xA3, ...u64le(0x9F88n),
+		0x48, 0x8B, 0x04, 0x24, // mov rax, [rsp]
+		0x48, 0xA3, ...u64le(0x9F90n),
+		0x48, 0xC7, 0x04, 0x24, ...u32le(INT_AT), // mov qword [rsp], INT_AT
+		0x48, 0xCF,
+	]);
+
+	// #GP handler: record error code and saved rip, skip the 2-byte int
+	writeBytes(mem, GP_HANDLER, [
+		0x58, // pop rax (error code)
+		0x48, 0xA3, ...u64le(0x9F98n),
+		0x48, 0x8B, 0x04, 0x24, // mov rax, [rsp]
+		0x48, 0xA3, ...u64le(0x9FA0n),
+		0x48, 0x83, 0x04, 0x24, 0x02, // add qword [rsp], 2
+		0x48, 0xCF,
+	]);
+
+	assert.ok(runToCompatEip(vm, INT_AT + 2), 'reached the spin loop after both faults');
+	assert.equal(readU64(mem, 0x9F80), 0x14n, 'fetch #PF error code: user instruction fetch, not present');
+	assert.equal(readU64(mem, 0x9F88), 0x600123n, 'CR2 holds the exact fetch address, not the page base');
+	assert.equal(readU64(mem, 0x9F90), 0x600123n, 'saved rip is the faulting target');
+	assert.equal(readU64(mem, 0x9F98), BigInt(0x42 * 8 + 2), '#GP error code names the IDT gate');
+	assert.equal(readU64(mem, 0x9FA0), BigInt(INT_AT), '#GP frame points at the int instruction');
+	assert.equal(vm.cpu.isLongMode64(), false);
+	assert.equal(vm.cpu.halted, false);
+});

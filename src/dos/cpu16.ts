@@ -271,6 +271,9 @@ export class Cpu16 {
 
 	// Cached current 4 KiB code page for 1-array-lookup instruction fetch.
 	private codePageLinear = -1;
+
+	// full cr2 of a #PF taken while delivering a compatibility mode int n, see dispatchCompatInterrupt
+	private compatFaultCr2: bigint | null = null;
 	private codePagePhys = 0;
 	private codePageTlbEpoch = -1;
 	private codePageCsSel = -1;
@@ -798,10 +801,27 @@ export class Cpu16 {
 			}
 		};
 
+		if (isException && this.compatFaultCr2 !== null) {
+			if ((vec & 0xFF) === EXC_PF) x.cr2 = this.compatFaultCr2;
+			this.compatFaultCr2 = null;
+		}
 		let fault = attempt(vec, errorCode, isSoftwareInt);
+		if (fault !== null && isSoftwareInt) {
+			// int n delivery faults (dpl violations become #GP) must report the int instruction
+			// itself, so undo the switch and let step() raise the fault at its start eip. the
+			// full 64-bit cr2 rides along because CpuException only carries 32 bits.
+			this.longMode64Active = false;
+			this.codePageLinear = -1;
+			this.compatFaultCr2 = fault.vector === EXC_PF && fault.cr2 !== undefined ? fault.cr2 : null;
+			throw new CpuException(
+				fault.vector,
+				fault.errorCode ?? null,
+				fault.cr2 !== undefined ? Number(fault.cr2 & 0xFFFFFFFFn) >>> 0 : null,
+			);
+		}
 		if (fault !== null && !isException) {
-			// a software int or irq whose delivery faults raises that fault instead (int n dpl
-			// violations become #GP), and only a second failure escalates to #DF
+			// an irq whose delivery faults raises that fault instead, and only a second failure
+			// escalates to #DF
 			fault = attempt(fault.vector, fault.errorCode, false);
 		}
 		if (fault !== null && (vec & 0xFF) !== EXC_DF) {
@@ -1884,7 +1904,16 @@ export class Cpu16 {
 		const effIp = csIs32 ? (curIp >>> 0) : (curIp & 0xFFFF);
 		const lin = (csBase + effIp) >>> 0;
 		const linPage = (lin & 0xFFFFF000) >>> 0;
-		const physPage = this.mmu.translateCodePage(linPage, isUser);
+		let physPage: number;
+		try {
+			physPage = this.mmu.translateCodePage(linPage, isUser);
+		} catch (err) {
+			// the walk ran on the page base, but cr2 must hold the faulting fetch address
+			if (err instanceof CpuException && err.vector === EXC_PF) {
+				throw new CpuException(EXC_PF, err.errorCode, lin);
+			}
+			throw err;
+		}
 		if (physPage >= 0) {
 			this.codePageLinear = linPage;
 			this.codePagePhys = physPage;
