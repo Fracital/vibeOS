@@ -1,7 +1,8 @@
 //! Replays the host CPU fixtures in tests/fixtures (written by `vibe-cpu-diff fixtures`) on
 //! vibe-cpu. Each line holds one case: the instruction bytes, the input registers and
 //! pages, the flags iced-x86 marks undefined for the instruction, and the host CPU's state
-//! after each step (registers, changed memory bytes, fault vector).
+//! after each step (registers, changed memory bytes, fault vector, and for the x87, MMX and
+//! SSE classes the vector, x87 and MMX registers).
 //!
 //! The pages are rebuilt from their seeds with the same mulberry32 generator vibe-cpu-diff
 //! and src/dos/cpuDiffHarness.ts use.
@@ -9,6 +10,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use serde_json::Value;
+use vibe_cpu::fpu::{float, Reg};
 use vibe_cpu::{Bus, Cpu, Mode, Segment, CS, DS, ES, FS, GS, SS};
 
 const SEG16_BASE: u64 = 0x0002_0000;
@@ -114,7 +116,107 @@ fn setup(c: &Value) -> (Cpu, Mem) {
 		}
 		_ => {}
 	}
+	if c.get("cmp").is_some() {
+		load_vector_state(&mut cpu, c);
+	}
 	(cpu, Mem { pages, touched: BTreeMap::new() })
+}
+
+fn f80_of_f64(bits: u64) -> Reg {
+	let (m, se) = float::exact80(&float::unpack64(bits).0);
+	Reg { m, se }
+}
+
+/// The reference ran under Linux (FXSR, XSAVE and SIMD exceptions enabled, XCR0 = 7) and
+/// loaded the case's XMM, x87 and MMX inputs through XRSTOR.
+fn load_vector_state(cpu: &mut Cpu, c: &Value) {
+	cpu.sys.cr4 |= vibe_cpu::system::CR4_OSFXSR | (1 << 10) | (1 << 18);
+	cpu.sys.xcr0 = 7;
+	let f = &mut cpu.fpu;
+	f.mxcsr = h(&c["mx"]) as u32;
+	if let Some(v) = c.get("v") {
+		let b = unhex(v.as_str().unwrap());
+		for r in 0..16.min(b.len() / 32) {
+			f.xmm[r] = u128::from_le_bytes(b[r * 32..r * 32 + 16].try_into().unwrap());
+			f.ymmh[r] = u128::from_le_bytes(b[r * 32 + 16..r * 32 + 32].try_into().unwrap());
+		}
+	}
+	if let Some(fi) = c.get("f") {
+		let sw = fi["sw"].as_u64().unwrap() as u16;
+		f.cw = fi["cw"].as_u64().unwrap() as u16;
+		f.sw = sw & !0x3800;
+		f.top = ((sw >> 11) & 7) as u8;
+		for (i, x) in fi["st"].as_array().unwrap().iter().enumerate() {
+			let p = (f.top as usize + i) & 7;
+			f.st[p] = f80_of_f64(h(x));
+		}
+		f.set_abridged_tag(fi["tw"].as_u64().unwrap() as u8);
+	}
+	if let Some(mm) = c.get("mm") {
+		f.sw &= !0x3800;
+		f.top = 0;
+		for (i, x) in mm.as_array().unwrap().iter().enumerate() {
+			f.st[i] = Reg { m: h(x), se: 0xFFFF };
+		}
+		f.set_abridged_tag(0xFF);
+	}
+}
+
+/// Compares the vector, x87 and MMX state the way vibe-cpu-diff does: C1 and the busy bit
+/// are not compared, and only registers the reference tags as valid.
+fn compare_vector_state(cpu: &Cpu, mode: u64, st: &Value) -> Result<(), String> {
+	let f = &cpu.fpu;
+	if let Some(v) = st.get("v") {
+		let b = unhex(v.as_str().unwrap());
+		let n = if mode == 64 { 16 } else { 8 };
+		for r in 0..n.min(b.len() / 32) {
+			let want = u128::from_le_bytes(b[r * 32..r * 32 + 16].try_into().unwrap());
+			let hi = u128::from_le_bytes(b[r * 32 + 16..r * 32 + 32].try_into().unwrap());
+			if want != f.xmm[r] {
+				return Err(format!("xmm{r}: ref={want:032x} vibe-cpu={:032x}", f.xmm[r]));
+			}
+			if hi != f.ymmh[r] {
+				return Err(format!("ymm{r}h: ref={hi:032x} vibe-cpu={:032x}", f.ymmh[r]));
+			}
+		}
+	}
+	if let Some(m) = st.get("mx") {
+		if h(m) as u32 != f.mxcsr {
+			return Err(format!("mxcsr: ref={:x} vibe-cpu={:x}", h(m), f.mxcsr));
+		}
+	}
+	if let Some(fo) = st.get("f") {
+		let (cw, sw, tw) = (fo["cw"].as_u64().unwrap() as u16, fo["sw"].as_u64().unwrap() as u16, fo["tw"].as_u64().unwrap() as u8);
+		if cw != f.cw {
+			return Err(format!("fcw: ref={cw:x} vibe-cpu={:x}", f.cw));
+		}
+		if (sw ^ f.status()) & 0x7FFF & !0x0200 != 0 {
+			return Err(format!("fsw: ref={sw:x} vibe-cpu={:x}", f.status()));
+		}
+		if tw != f.abridged_tag() {
+			return Err(format!("ftw: ref={tw:x} vibe-cpu={:x}", f.abridged_tag()));
+		}
+		let top = ((sw >> 11) & 7) as usize;
+		for (i, x) in fo["st"].as_array().unwrap().iter().enumerate() {
+			if tw & (1 << ((top + i) & 7)) == 0 {
+				continue;
+			}
+			let b = unhex(x.as_str().unwrap());
+			let r = f.get(i);
+			let want = Reg { m: u64::from_le_bytes(b[..8].try_into().unwrap()), se: u16::from_le_bytes([b[8], b[9]]) };
+			if want != r {
+				return Err(format!("st{i}: ref={:04x}{:016x} vibe-cpu={:04x}{:016x}", want.se, want.m, r.se, r.m));
+			}
+		}
+	}
+	if let Some(mm) = st.get("mm") {
+		for (p, x) in mm.as_array().unwrap().iter().enumerate() {
+			if h(x) != f.st[p].m {
+				return Err(format!("mm{p}: ref={:x} vibe-cpu={:x}", h(x), f.st[p].m));
+			}
+		}
+	}
+	Ok(())
 }
 
 /// Runs one fixture case; returns the first difference, if any.
@@ -164,6 +266,7 @@ fn run_case(c: &Value) -> Result<(), String> {
 		if want != got {
 			return Err(format!("memory: ref={want:x?} vibe-cpu={got:x?}"));
 		}
+		compare_vector_state(&cpu, mode, st)?;
 		if fault.is_some() {
 			break;
 		}
@@ -233,4 +336,19 @@ fn flow() {
 #[test]
 fn bmi() {
 	run_file("bmi");
+}
+
+#[test]
+fn x87() {
+	run_file("x87");
+}
+
+#[test]
+fn mmx() {
+	run_file("mmx");
+}
+
+#[test]
+fn sse() {
+	run_file("sse");
 }

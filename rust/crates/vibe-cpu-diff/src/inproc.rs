@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use vibe_cpu::{Bus, Cpu, Mode, Segment, CS, DS, ES, FS, GS, SS};
 
-use crate::case::{Case, State};
+use crate::case::{f64_to_f80, Case, FpuOut, State};
 use crate::layout::*;
 
 /// (name, modes)
@@ -82,7 +82,70 @@ fn setup(c: &Case) -> (Cpu, Mem) {
 			cpu.seg[GS].base = c.gs_base;
 		}
 	}
+	load_vector_state(&mut cpu, c);
 	(cpu, Mem { pages, touched: BTreeMap::new() })
+}
+
+/// The reference child runs under Linux, which enables FXSR, XSAVE and SIMD exceptions and
+/// sets XCR0 to x87 | SSE | AVX; the case's XMM, x87 and MMX inputs are loaded the way the
+/// reference loads them through XRSTOR.
+pub fn load_vector_state(cpu: &mut Cpu, c: &Case) {
+	cpu.sys.cr4 |= vibe_cpu::system::CR4_OSFXSR | (1 << 10) | (1 << 18);
+	cpu.sys.xcr0 = 7;
+	let f = &mut cpu.fpu;
+	f.mxcsr = c.mxcsr;
+	if let Some(v) = &c.vec {
+		for r in 0..16.min(v.len() / 32) {
+			f.xmm[r] = u128::from_le_bytes(v[r * 32..r * 32 + 16].try_into().unwrap());
+			f.ymmh[r] = u128::from_le_bytes(v[r * 32 + 16..r * 32 + 32].try_into().unwrap());
+		}
+	}
+	if let Some(fi) = &c.fpu {
+		f.cw = fi.cw;
+		f.sw = fi.sw & !0x3800;
+		f.top = ((fi.sw >> 11) & 7) as u8;
+		for i in 0..8 {
+			let b = f64_to_f80(fi.st[i]);
+			let p = (f.top as usize + i) & 7;
+			f.st[p] = vibe_cpu::fpu::Reg { m: u64::from_le_bytes(b[..8].try_into().unwrap()), se: u16::from_le_bytes([b[8], b[9]]) };
+		}
+		f.set_abridged_tag(fi.tw);
+	}
+	if let Some(mm) = &c.mm {
+		f.sw &= !0x3800;
+		f.top = 0;
+		for (i, v) in mm.iter().enumerate() {
+			f.st[i] = vibe_cpu::fpu::Reg { m: *v, se: 0xFFFF };
+		}
+		f.set_abridged_tag(0xFF);
+	}
+}
+
+/// Vector, x87 and MMX state in the shapes the reference captures.
+pub fn save_vector_state(cpu: &Cpu, c: &Case, st: &mut State) {
+	let f = &cpu.fpu;
+	let nvec = if c.mode == 64 { 16 } else { 8 };
+	let mut v = vec![0u8; nvec * 32];
+	for r in 0..nvec {
+		v[r * 32..r * 32 + 16].copy_from_slice(&f.xmm[r].to_le_bytes());
+		v[r * 32 + 16..r * 32 + 32].copy_from_slice(&f.ymmh[r].to_le_bytes());
+	}
+	st.vec = Some(v);
+	st.mxcsr = Some(f.mxcsr);
+	let mut out = FpuOut { cw: f.cw, sw: f.status(), tw: f.abridged_tag(), st: Vec::with_capacity(8) };
+	for i in 0..8 {
+		let r = f.get(i);
+		let mut b = [0u8; 10];
+		b[..8].copy_from_slice(&r.m.to_le_bytes());
+		b[8..].copy_from_slice(&r.se.to_le_bytes());
+		out.st.push(b);
+	}
+	st.fpu = Some(out);
+	let mut mm = [0u64; 8];
+	for (p, m) in mm.iter_mut().enumerate() {
+		*m = f.st[p].m;
+	}
+	st.mm = Some(mm);
 }
 
 pub fn run(name: &str, c: &Case) -> (Vec<State>, Option<String>) {
@@ -104,6 +167,7 @@ pub fn run(name: &str, c: &Case) -> (Vec<State>, Option<String>) {
 		for (i, s) in cpu.seg.iter().enumerate() {
 			st.sreg[i] = s.selector;
 		}
+		save_vector_state(&cpu, c, &mut st);
 		for (a, old) in std::mem::take(&mut mem.touched) {
 			let mut b = [0u8];
 			mem.read(a, &mut b);

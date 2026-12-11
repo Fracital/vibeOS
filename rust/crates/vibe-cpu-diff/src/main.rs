@@ -294,6 +294,55 @@ fn cmd_probes(a: &Args) {
 	eprintln!("wrote {output}");
 }
 
+/// Instructions whose results differ between x86 implementations (or that the vibe-cpu
+/// Intel model lacks), kept out of the fixtures: the x87 transcendentals (vibe-cpu
+/// computes them through f64), the RCP/RSQRT approximation tables, the MASKMOV fault
+/// behaviour with an all-zero mask, and the AMD-only SSE4A and the SHA extensions.
+fn implementation_specific(code: &str) -> bool {
+	["F2xm1", "Fsin", "Fcos", "Fptan", "Fpatan", "Fyl2x", "Rcpps", "Rcpss", "Rsqrtps", "Rsqrtss", "Maskmov", "Extrq", "Insertq", "Movntss", "Movntsd", "Sha"]
+		.iter()
+		.any(|p| code.starts_with(p))
+}
+
+/// Vector, x87 and MMX inputs of a case, for the classes that carry them.
+fn vector_in(c: &Case, j: &mut serde_json::Value) {
+	if c.cmp.is_empty() {
+		return;
+	}
+	j["cmp"] = json!(c.cmp);
+	j["mx"] = json!(format!("{:x}", c.mxcsr));
+	if let Some(v) = &c.vec {
+		j["v"] = json!(hex(v));
+	}
+	if let Some(f) = &c.fpu {
+		j["f"] = json!({"cw": f.cw, "sw": f.sw, "tw": f.tw, "st": f.st.iter().map(|x| format!("{x:x}")).collect::<Vec<_>>()});
+	}
+	if let Some(mm) = &c.mm {
+		j["mm"] = json!(mm.iter().map(|x| format!("{x:x}")).collect::<Vec<_>>());
+	}
+}
+
+fn vector_out(c: &Case, s: &State, j: &mut serde_json::Value) {
+	if c.cmp.contains('v') {
+		if let Some(v) = &s.vec {
+			j["v"] = json!(hex(v));
+		}
+		if let Some(m) = s.mxcsr {
+			j["mx"] = json!(format!("{m:x}"));
+		}
+	}
+	if c.cmp.contains('f') || c.cmp.contains('m') {
+		if let Some(f) = &s.fpu {
+			j["f"] = json!({"cw": f.cw, "sw": f.sw, "tw": f.tw, "st": f.st.iter().map(|x| hex(x)).collect::<Vec<_>>()});
+		}
+	}
+	if c.cmp.contains('m') {
+		if let Some(mm) = &s.mm {
+			j["mm"] = json!(mm.iter().map(|x| format!("{x:x}")).collect::<Vec<_>>());
+		}
+	}
+}
+
 /// Reference fixtures for vibe-cpu's tests: one JSON line per case with the input state and
 /// the host CPU's state after each instruction, one file per instruction class.
 fn cmd_fixtures(a: &Args) {
@@ -311,6 +360,9 @@ fn cmd_fixtures(a: &Args) {
 			let refs: Vec<RefOutput> = cases.par_iter().map(|b| reference::run_on_thread(&b.case)).collect();
 			for (b, r) in cases.iter().zip(refs) {
 				if r.err.is_some() || r.states.is_empty() {
+					continue;
+				}
+				if b.case.codes.first().is_some_and(|c| implementation_specific(c)) {
 					continue;
 				}
 				let ins = decode_case(&b.case);
@@ -336,11 +388,11 @@ fn cmd_fixtures(a: &Args) {
 						if let Some(e) = s.fault {
 							j["e"] = json!(e);
 						}
+						vector_out(&b.case, s, &mut j);
 						j
 					})
 					.collect();
-				lines.push(
-					json!({
+				let mut line = json!({
 						"id": c.id,
 						"code": c.codes.first(),
 						"text": b.text,
@@ -353,9 +405,9 @@ fn cmd_fixtures(a: &Args) {
 						"p": c.pages.iter().map(|p| json!({"a": format!("{:x}", p.addr), "s": p.seed, "w": p.overlays.iter().map(|(o, d)| json!([o, hex(d)])).collect::<Vec<_>>()})).collect::<Vec<_>>(),
 						"undef": format!("{undef:x}"),
 						"ref": states,
-					})
-					.to_string(),
-				);
+				});
+				vector_in(c, &mut line);
+				lines.push(line.to_string());
 			}
 		}
 		let path = out.join(format!("{class}.jsonl"));

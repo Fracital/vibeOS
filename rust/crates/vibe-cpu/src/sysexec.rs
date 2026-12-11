@@ -496,4 +496,16 @@ impl<'a, B: Bus> FpCtx for Ctx<'a, B> {
 	fn register_set(&mut self, r: Register, v: u64) {
 		self.reg_set(r, v)
 	}
+	fn raw_bytes(&self) -> &[u8] {
+		&self.raw[..self.ins.len()]
+	}
+	fn ip(&self) -> u64 {
+		self.ip
+	}
+	fn address_bits(&self) -> u32 {
+		self.asz
+	}
+	fn linear_address(&mut self, seg: usize, off: u64, size: u64) -> Result<u64, Fault> {
+		self.linear(seg, off, size)
+	}
 }
