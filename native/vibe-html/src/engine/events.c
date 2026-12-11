@@ -854,6 +854,15 @@ void events_fire_input_change(EventSystem *es, HtmlElem control)
 /* Focus                                                                      */
 /* ------------------------------------------------------------------------- */
 
+/* :focus-within is rewritten to [kn-focus-within] (css_sheet.c): the focused element and
+ * every ancestor carry it. */
+static void focus_within_mark(EventSystem *es, HtmlElem e, int on)
+{
+    for (; e; e = dom_parent(es->dom, e)) {
+        dom_set_pseudo_state(es->dom, e, DOM_PSEUDO_FOCUS_WITHIN, on);
+    }
+}
+
 static void focus_set(EventSystem *es, HtmlElem e)
 {
     if (e && !events_is_focusable(es, e)) return;
@@ -863,6 +872,7 @@ static void focus_set(EventSystem *es, HtmlElem e)
         es->focus = 0;
         if (alive(es, old)) {
             dom_set_pseudo_state(es->dom, old, DOM_PSEUDO_FOCUS, 0);
+            focus_within_mark(es, old, 0);
             if (es->widgets.blur) es->widgets.blur(es->widgets.user, old);
             fire_ex(es, old, "blur", 0, 0, 0);
         }
@@ -870,6 +880,7 @@ static void focus_set(EventSystem *es, HtmlElem e)
     if (e && alive(es, e)) {
         es->focus = e;
         dom_set_pseudo_state(es->dom, e, DOM_PSEUDO_FOCUS, 1);
+        focus_within_mark(es, e, 1);
         if (es->widgets.focus) es->widgets.focus(es->widgets.user, e);
         fire_ex(es, e, "focus", 0, 0, 0);
     }

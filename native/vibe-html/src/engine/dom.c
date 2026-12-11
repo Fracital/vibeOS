@@ -2197,6 +2197,7 @@ static const struct {
     { DOM_PSEUDO_CHECKED, "checked" },
     { DOM_PSEUDO_DISABLED, "disabled" },
     { DOM_PSEUDO_PLACEHOLDER_SHOWN, "kn-placeholder-shown" },
+    { DOM_PSEUDO_FOCUS_WITHIN, "kn-focus-within" },
 };
 
 void dom_set_pseudo_state(Dom *dom, HtmlElem e, uint32_t bits, int on)

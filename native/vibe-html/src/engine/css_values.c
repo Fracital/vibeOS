@@ -1338,6 +1338,10 @@ const CssKeyword css_kw_display[] = {
     { "inline-table", CSS_DISPLAY_INLINE_TABLE }, { "table-row", CSS_DISPLAY_TABLE_ROW }, { "table-cell", CSS_DISPLAY_TABLE_CELL },
     { "table-row-group", CSS_DISPLAY_TABLE_ROW_GROUP }, { "list-item", CSS_DISPLAY_LIST_ITEM }, { "contents", CSS_DISPLAY_CONTENTS },
     { "flow-root", CSS_DISPLAY_FLOW_ROOT },
+    /* header and footer groups lay out as row groups in source order; columns make no
+     * boxes (layout_table.c reads <col> widths from the DOM) */
+    { "table-header-group", CSS_DISPLAY_TABLE_ROW_GROUP }, { "table-footer-group", CSS_DISPLAY_TABLE_ROW_GROUP },
+    { "table-column", CSS_DISPLAY_NONE }, { "table-column-group", CSS_DISPLAY_NONE },
     { "-webkit-box", CSS_DISPLAY_FLEX }, { "-webkit-flex", CSS_DISPLAY_FLEX }, { "-webkit-inline-box", CSS_DISPLAY_INLINE_FLEX },
     { NULL, 0 }
 };
@@ -3650,6 +3654,20 @@ static int shorthand_longhands(int id, int *out)
     case CSS_PROP_LIST_STYLE: P(LIST_STYLE_TYPE); break;
     case CSS_PROP_FONT: P(FONT_STYLE); P(FONT_WEIGHT); P(FONT_SIZE); P(LINE_HEIGHT); P(FONT_FAMILY); break;
     case CSS_PROP_CONTAINER: P(CONTAINER_NAME); P(CONTAINER_TYPE); break;
+    case CSS_PROP_MARGIN_INLINE: P(MARGIN_LEFT); P(MARGIN_RIGHT); break;
+    case CSS_PROP_MARGIN_BLOCK: P(MARGIN_TOP); P(MARGIN_BOTTOM); break;
+    case CSS_PROP_PADDING_INLINE: P(PADDING_LEFT); P(PADDING_RIGHT); break;
+    case CSS_PROP_PADDING_BLOCK: P(PADDING_TOP); P(PADDING_BOTTOM); break;
+    case CSS_PROP_INSET_INLINE: P(LEFT); P(RIGHT); break;
+    case CSS_PROP_INSET_BLOCK: P(TOP); P(BOTTOM); break;
+    case CSS_PROP_BORDER_INLINE:
+        P(BORDER_LEFT_WIDTH); P(BORDER_RIGHT_WIDTH); P(BORDER_LEFT_STYLE); P(BORDER_RIGHT_STYLE);
+        P(BORDER_LEFT_COLOR); P(BORDER_RIGHT_COLOR); break;
+    case CSS_PROP_BORDER_BLOCK:
+        P(BORDER_TOP_WIDTH); P(BORDER_BOTTOM_WIDTH); P(BORDER_TOP_STYLE); P(BORDER_BOTTOM_STYLE);
+        P(BORDER_TOP_COLOR); P(BORDER_BOTTOM_COLOR); break;
+    case CSS_PROP_PLACE_ITEMS: P(ALIGN_ITEMS); P(JUSTIFY_ITEMS); break;
+    case CSS_PROP_PLACE_CONTENT: P(ALIGN_CONTENT); P(JUSTIFY_CONTENT); break;
     default: break;
     }
 #undef P
@@ -3686,6 +3704,23 @@ static int expand_sides(Emit *e, const int *props, const CssToken *t, int m, Ite
     default: map[0] = 0; map[1] = 1; map[2] = 2; map[3] = 3; break;
     }
     for (int k = 0; k < 4; k++) emit(e, props[k], t + s[map[k]], l[map[k]]);
+    return 1;
+}
+
+/* 1-2 component values -> start/end of one axis (margin-inline, padding-block, ...) */
+static int expand_pair(Emit *e, const int *props, const CssToken *t, int m, ItemValidator valid)
+{
+    int s[2], l[2], c = 0, i = 0;
+    while (i < m) {
+        if (c >= 2) return 0;
+        int len = css_component_len(t, m, i);
+        s[c] = i; l[c] = len; c++;
+        i += len;
+    }
+    if (c == 0) return 0;
+    for (int k = 0; k < c; k++) if (valid && !valid(t + s[k], l[k])) return 0;
+    emit(e, props[0], t + s[0], l[0]);
+    emit(e, props[1], t + s[c - 1], l[c - 1]);
     return 1;
 }
 
@@ -4190,6 +4225,18 @@ int css_expand_shorthand(int id, const CssToken *tokens, int n, int important, C
         break;
     }
     case CSS_PROP_GRID_TEMPLATE: ok = expand_grid_template(&e, lh, t, m); break;
+    case CSS_PROP_MARGIN_INLINE: case CSS_PROP_MARGIN_BLOCK: case CSS_PROP_INSET_INLINE: case CSS_PROP_INSET_BLOCK:
+        ok = expand_pair(&e, lh, t, m, valid_margin); break;
+    case CSS_PROP_PADDING_INLINE: case CSS_PROP_PADDING_BLOCK: ok = expand_pair(&e, lh, t, m, valid_padding); break;
+    case CSS_PROP_PLACE_ITEMS: case CSS_PROP_PLACE_CONTENT: ok = expand_pair(&e, lh, t, m, NULL); break;
+    case CSS_PROP_BORDER_INLINE: case CSS_PROP_BORDER_BLOCK: {
+        /* one border value for both sides: expand it as border-left, then copy each
+         * longhand to the other side */
+        int side[3] = { lh[0], lh[2], lh[4] };
+        int other[3] = { lh[1], lh[3], lh[5] };
+        ok = expand_border_like(&e, side, 1, t, m, 0) && expand_border_like(&e, other, 1, t, m, 0);
+        break;
+    }
     case CSS_PROP_GRID: ok = expand_grid(&e, lh, t, m); break;
     case CSS_PROP_PLACE_SELF: {
         int v0, v1;

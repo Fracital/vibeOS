@@ -54,7 +54,8 @@ enum DomPseudoState {
     DOM_PSEUDO_FOCUS             = 1u << 2,
     DOM_PSEUDO_CHECKED           = 1u << 3,
     DOM_PSEUDO_DISABLED          = 1u << 4,
-    DOM_PSEUDO_PLACEHOLDER_SHOWN = 1u << 5
+    DOM_PSEUDO_PLACEHOLDER_SHOWN = 1u << 5,
+    DOM_PSEUDO_FOCUS_WITHIN      = 1u << 6
 };
 
 /* Where dom_insert_html() puts the fragment (insertAdjacentHTML names). */

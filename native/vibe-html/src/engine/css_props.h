@@ -228,7 +228,17 @@ extern "C" {
     X(GRID_TEMPLATE,        "grid-template") \
     X(GRID,                 "grid") \
     X(MASK,                 "mask") \
-    X(CONTAINER,            "container")
+    X(CONTAINER,            "container") \
+    X(MARGIN_INLINE,        "margin-inline") \
+    X(MARGIN_BLOCK,         "margin-block") \
+    X(PADDING_INLINE,       "padding-inline") \
+    X(PADDING_BLOCK,        "padding-block") \
+    X(INSET_INLINE,         "inset-inline") \
+    X(INSET_BLOCK,          "inset-block") \
+    X(BORDER_INLINE,        "border-inline") \
+    X(BORDER_BLOCK,         "border-block") \
+    X(PLACE_ITEMS,          "place-items") \
+    X(PLACE_CONTENT,        "place-content")
 
 /* X(name, canonical_id) ------------------------------------------------- */
 #define CSS_ALIAS_LIST(X) \
@@ -280,7 +290,48 @@ extern "C" {
     X("-webkit-mask-repeat",                MASK_REPEAT) \
     X("-webkit-mask-mode",                  MASK_MODE) \
     X("-webkit-background-clip",            BACKGROUND_CLIP) \
-    X("-webkit-background-origin",          BACKGROUND_ORIGIN)
+    X("-webkit-background-origin",          BACKGROUND_ORIGIN) \
+    /* flow-relative properties for horizontal-tb ltr, the only writing mode and direction \
+     * the pages use (Logical Properties 1); a logical and a physical name share one id, so \
+     * they cascade together in source order as in Chrome */ \
+    X("margin-inline-start",                MARGIN_LEFT) \
+    X("margin-inline-end",                  MARGIN_RIGHT) \
+    X("margin-block-start",                 MARGIN_TOP) \
+    X("margin-block-end",                   MARGIN_BOTTOM) \
+    X("padding-inline-start",               PADDING_LEFT) \
+    X("padding-inline-end",                 PADDING_RIGHT) \
+    X("padding-block-start",                PADDING_TOP) \
+    X("padding-block-end",                  PADDING_BOTTOM) \
+    X("inset-inline-start",                 LEFT) \
+    X("inset-inline-end",                   RIGHT) \
+    X("inset-block-start",                  TOP) \
+    X("inset-block-end",                    BOTTOM) \
+    X("inline-size",                        WIDTH) \
+    X("block-size",                         HEIGHT) \
+    X("min-inline-size",                    MIN_WIDTH) \
+    X("min-block-size",                     MIN_HEIGHT) \
+    X("max-inline-size",                    MAX_WIDTH) \
+    X("max-block-size",                     MAX_HEIGHT) \
+    X("border-inline-start",                BORDER_LEFT) \
+    X("border-inline-end",                  BORDER_RIGHT) \
+    X("border-block-start",                 BORDER_TOP) \
+    X("border-block-end",                   BORDER_BOTTOM) \
+    X("border-inline-start-width",          BORDER_LEFT_WIDTH) \
+    X("border-inline-end-width",            BORDER_RIGHT_WIDTH) \
+    X("border-block-start-width",           BORDER_TOP_WIDTH) \
+    X("border-block-end-width",             BORDER_BOTTOM_WIDTH) \
+    X("border-inline-start-color",          BORDER_LEFT_COLOR) \
+    X("border-inline-end-color",            BORDER_RIGHT_COLOR) \
+    X("border-block-start-color",           BORDER_TOP_COLOR) \
+    X("border-block-end-color",             BORDER_BOTTOM_COLOR) \
+    X("border-inline-start-style",          BORDER_LEFT_STYLE) \
+    X("border-inline-end-style",            BORDER_RIGHT_STYLE) \
+    X("border-block-start-style",           BORDER_TOP_STYLE) \
+    X("border-block-end-style",             BORDER_BOTTOM_STYLE) \
+    X("border-start-start-radius",          BORDER_TOP_LEFT_RADIUS) \
+    X("border-start-end-radius",            BORDER_TOP_RIGHT_RADIUS) \
+    X("border-end-start-radius",            BORDER_BOTTOM_LEFT_RADIUS) \
+    X("border-end-end-radius",              BORDER_BOTTOM_RIGHT_RADIUS)
 
 typedef enum CssPropId {
 #define X(id, name, inh, init) CSS_PROP_##id,

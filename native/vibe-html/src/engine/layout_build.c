@@ -215,6 +215,7 @@ static uint8_t replaced_type_for_tag(int tag)
 {
     switch (tag) {
     case LXB_TAG_IMG: return BOX_IMAGE;
+    case LXB_TAG_SVG: return BOX_IMAGE;       /* inline <svg>: its markup as an image (inline_svg_url) */
     case LXB_TAG_CANVAS: return BOX_CANVAS;
     case LXB_TAG_VIDEO: return BOX_VIDEO;
     case LXB_TAG_IFRAME: return BOX_VIDEO;     /* no nested browsing context: an empty 300x150 box */
@@ -265,6 +266,83 @@ static void replaced_intrinsics(LayoutTree *t, Box *b)
     if (b->attr_h > 0) b->attr_h *= z;
 }
 
+typedef struct SvgBuf { char *p; size_t len, cap; } SvgBuf;
+
+static lxb_status_t svg_buf_put(const lxb_char_t *data, size_t len, void *ctx)
+{
+    SvgBuf *s = (SvgBuf *)ctx;
+    if (s->len + len + 1 > s->cap) {
+        size_t cap = s->cap ? s->cap * 2 : 1024;
+        while (cap < s->len + len + 1) cap *= 2;
+        char *p = realloc(s->p, cap);
+        if (!p) return LXB_STATUS_ERROR_MEMORY_ALLOCATION;
+        s->p = p;
+        s->cap = cap;
+    }
+    memcpy(s->p + s->len, data, len);
+    s->len += len;
+    s->p[s->len] = 0;
+    return LXB_STATUS_OK;
+}
+
+/* An inline <svg> as a data: URL of its own markup, which the image cache decodes like an
+ * SVG file (nanosvg): the panel's pointer lock button and the spotlight close button draw
+ * their icons this way. currentColor (in attributes, where the icons use it) is the
+ * element's computed color, and the root gets the SVG namespace nanosvg's parser expects.
+ * The caller frees the result. */
+static char *inline_svg_url(Box *b)
+{
+    SvgBuf s = { 0 };
+    if (lxb_html_serialize_tree_cb(b->node, svg_buf_put, &s) != LXB_STATUS_OK || !s.p) {
+        free(s.p);
+        return NULL;
+    }
+    char color[32];
+    const CssColor c = b->style ? b->style->color : (CssColor){ 0, 0, 0, 255, 0, 0 };
+    if (c.a == 255) snprintf(color, sizeof color, "#%02x%02x%02x", c.r, c.g, c.b);
+    else snprintf(color, sizeof color, "rgba(%d,%d,%d,%.3f)", c.r, c.g, c.b, c.a / 255.0);
+    static const char cur[] = "currentcolor";
+    const size_t clen = sizeof(cur) - 1, collen = strlen(color);
+    SvgBuf o = { 0 };
+    static const char ns[] = " xmlns=\"http://www.w3.org/2000/svg\"";
+    for (size_t i = 0; i < s.len;) {
+        if (i + clen <= s.len && kn_str_ieq(s.p + i, clen, cur)) {
+            svg_buf_put((const lxb_char_t *)color, collen, &o);
+            i += clen;
+        } else if (i == 0 && s.len >= 4 && !strncmp(s.p, "<svg", 4) && !strstr(s.p, "xmlns=")) {
+            svg_buf_put((const lxb_char_t *)"<svg", 4, &o);
+            svg_buf_put((const lxb_char_t *)ns, sizeof(ns) - 1, &o);
+            i = 4;
+        } else {
+            svg_buf_put((const lxb_char_t *)s.p + i, 1, &o);
+            i++;
+        }
+    }
+    free(s.p);
+    if (!o.p) return NULL;
+    static const char b64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    static const char head[] = "data:image/svg+xml;base64,";
+    const size_t hl = sizeof(head) - 1;
+    char *url = malloc(hl + (o.len + 2) / 3 * 4 + 1);
+    if (!url) {
+        free(o.p);
+        return NULL;
+    }
+    memcpy(url, head, hl);
+    size_t w = hl;
+    const unsigned char *in = (const unsigned char *)o.p;
+    for (size_t i = 0; i < o.len; i += 3) {
+        const unsigned v = (unsigned)in[i] << 16 | (i + 1 < o.len ? (unsigned)in[i + 1] << 8 : 0) | (i + 2 < o.len ? in[i + 2] : 0);
+        url[w++] = b64[v >> 18 & 63];
+        url[w++] = b64[v >> 12 & 63];
+        url[w++] = i + 1 < o.len ? b64[v >> 6 & 63] : '=';
+        url[w++] = i + 2 < o.len ? b64[v & 63] : '=';
+    }
+    url[w] = 0;
+    free(o.p);
+    return url;
+}
+
 /* Returns 1 when intrinsic_w/h came from widget_size (already zoomed). */
 static int replaced_intrinsics_unzoomed(LayoutTree *t, Box *b)
 {
@@ -282,7 +360,9 @@ static int replaced_intrinsics_unzoomed(LayoutTree *t, Box *b)
             key[0] = '/';
             if (image_resolve_url(b->style->content.str, b->style->content.base, key + 1, sizeof(key) - 1)) { src = key; len = strlen(key); }
         }
-        if (src && len) {
+        if (tag == LXB_TAG_SVG) {
+            b->src = inline_svg_url(b);
+        } else if (src && len) {
             char *s = malloc(len + 1);
             if (s) { memcpy(s, src, len); s[len] = 0; }
             b->src = s;
@@ -296,7 +376,11 @@ static int replaced_intrinsics_unzoomed(LayoutTree *t, Box *b)
             elem_attr(b->node, "onerror", &on_len) && on_len)
             ctx->image_error(ctx->user, b->node, b->src ? b->src : "", ctx->base_url);
         b->intrinsic_w = w; b->intrinsic_h = h;
-        if (w <= 0 && h <= 0) {
+        if (tag == LXB_TAG_SVG && b->attr_w <= 0 && b->attr_h <= 0 && w <= 0 && h <= 0) {
+            /* an inline <svg> with no size of its own is 300 x 150, like a canvas */
+            b->intrinsic_w = ctx->ua_canvas_w;
+            b->intrinsic_h = ctx->ua_canvas_h;
+        } else if (w <= 0 && h <= 0) {
             /* missing image: Chrome lays out 0x0 (no alt) unless attributes give a size */
             b->intrinsic_w = b->attr_w > 0 ? b->attr_w : 0;
             b->intrinsic_h = b->attr_h > 0 ? b->attr_h : 0;
@@ -580,7 +664,9 @@ static int tag_is_skipped(int tag)
 {
     return tag == LXB_TAG_HEAD || tag == LXB_TAG_SCRIPT || tag == LXB_TAG_STYLE || tag == LXB_TAG_TITLE
         || tag == LXB_TAG_META || tag == LXB_TAG_LINK || tag == LXB_TAG_TEMPLATE || tag == LXB_TAG_NOSCRIPT
-        || tag == LXB_TAG_OPTION || tag == LXB_TAG_OPTGROUP;
+        || tag == LXB_TAG_OPTION || tag == LXB_TAG_OPTGROUP
+        /* <col>/<colgroup> make no boxes; layout_table.c reads their widths from the DOM */
+        || tag == LXB_TAG_COL || tag == LXB_TAG_COLGROUP;
 }
 
 /* `style` is the text's own (inherited) style: the parent box's, or a display:contents

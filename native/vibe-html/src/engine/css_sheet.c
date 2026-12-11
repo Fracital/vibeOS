@@ -341,17 +341,46 @@ static int contains_pseudo(const char *s, size_t len, const char *name)
     return 0;
 }
 
-/* Replaces every ":placeholder-shown" with "[kn-placeholder-shown]". */
-static size_t rewrite_placeholder_shown(const char *s, size_t len, char *out, size_t cap)
+/* Selector text rewrites ahead of Lexbor, which rejects these pseudo-classes (the whole
+ * rule would be dropped) or matches them differently from Chrome:
+ *   :placeholder-shown  Lexbor matches "has a placeholder attribute"; dom.c maintains
+ *                       [kn-placeholder-shown] for an empty control with a placeholder.
+ *   :focus-within       not parsed; events.c puts [kn-focus-within] on the focused element
+ *                       and its ancestors.
+ *   :focus-visible      not parsed; Chrome shows it for a focused text control (and for
+ *                       keyboard focus, [kn-focus-visible]), not for a clicked button. The
+ *                       extra condition sits in :where() so the specificity stays (0,1,0).
+ *   :dir(ltr|rtl)       not parsed; GTK themes use it on most directional rules. The HTML
+ *                       directionality is the nearest dir attribute, ltr by default. */
+static const struct {
+    const char *from;
+    const char *to;
+} k_selector_rewrites[] = {
+    { ":placeholder-shown", "[kn-placeholder-shown]" },
+    { ":focus-within", "[kn-focus-within]" },
+    { ":focus-visible", ":focus:where(input,textarea,select,[contenteditable],[kn-focus-visible])" },
+    { ":dir(ltr)", ":not([dir=rtl],[dir=rtl] *)" },
+    { ":dir(rtl)", ":is([dir=rtl],[dir=rtl] *)" },
+};
+
+static size_t rewrite_selector(const char *s, size_t len, char *out, size_t cap)
 {
-    static const char from[] = ":placeholder-shown";
-    static const char to[] = "[kn-placeholder-shown]";
-    size_t flen = sizeof(from) - 1;
-    size_t tlen = sizeof(to) - 1;
     size_t o = 0;
     for (size_t i = 0; i < len;) {
-        if (i + flen <= len && kn_str_ieq(s + i, flen, from)
-            && (i + flen == len || !is_ident_char((unsigned char)s[i + flen]))) {
+        size_t r = 0, flen = 0;
+        if (s[i] == ':') {
+            for (r = 0; r < sizeof(k_selector_rewrites) / sizeof(k_selector_rewrites[0]); r++) {
+                flen = strlen(k_selector_rewrites[r].from);
+                if (i + flen <= len && kn_str_ieq(s + i, flen, k_selector_rewrites[r].from)
+                    && (k_selector_rewrites[r].from[flen - 1] == ')' || i + flen == len
+                        || !is_ident_char((unsigned char)s[i + flen]))) {
+                    break;
+                }
+            }
+        }
+        if (s[i] == ':' && r < sizeof(k_selector_rewrites) / sizeof(k_selector_rewrites[0])) {
+            const char *to = k_selector_rewrites[r].to;
+            size_t tlen = strlen(to);
             if (o + tlen >= cap) {
                 break;
             }
@@ -572,6 +601,8 @@ static void inv_compound(DomInvalidation *inv, const lxb_css_selector_t *first, 
             dom_inv_add_attr(inv, nm, nl, flags);
             if (kn_str_ieq(nm, nl, "kn-placeholder-shown")) {
                 dom_inv_add_state(inv, DOM_PSEUDO_PLACEHOLDER_SHOWN, key_kind, key, key_len, flags);
+            } else if (kn_str_ieq(nm, nl, "kn-focus-within")) {
+                dom_inv_add_state(inv, DOM_PSEUDO_FOCUS_WITHIN, key_kind, key, key_len, flags);
             }
             break;
         case LXB_CSS_SELECTOR_TYPE_PSEUDO_CLASS: {
@@ -892,7 +923,7 @@ static void add_selector(CssSheet *sheet, const char *text, size_t len, void *ct
 {
     SelCtx *sc = (SelCtx *)ctx;
     char stripped[1024];
-    char rewritten[1100];
+    char rewritten[4096];
     size_t slen = 0, rlen;
     int pe;
     lxb_css_selector_list_t *list;
@@ -909,7 +940,7 @@ static void add_selector(CssSheet *sheet, const char *text, size_t len, void *ct
     if (pe < 0) {
         return;
     }
-    rlen = rewrite_placeholder_shown(stripped, slen, rewritten, sizeof(rewritten));
+    rlen = rewrite_selector(stripped, slen, rewritten, sizeof(rewritten));
     list = lxb_css_selectors_parse(sheet->parser, (const lxb_char_t *)rewritten, rlen);
     if (list == NULL) {
         if (getenv("KRUNKNATIVE_HTML_VERBOSE") != NULL) {

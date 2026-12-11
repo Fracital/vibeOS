@@ -253,6 +253,25 @@ static int table_fixed(const Box *b)
     return b->style->table_layout == CSS_TABLE_LAYOUT_FIXED && b->style->width.kind == CSS_LEN_VALUE;
 }
 
+/* One <col>'s px width (span columns from ci) for the fixed layout; returns the next column. */
+static int col_width_at(lxb_dom_node_t *col, ColInfo *cols, int nc, int ci)
+{
+    ElemData *ed = layout_elem_data(col);
+    long span = 1;
+    size_t len = 0;
+    const lxb_char_t *v = lxb_dom_element_get_attribute(lxb_dom_interface_element(col), (const lxb_char_t *)"span", 4, &len);
+    if (v && len) {
+        span = strtol((const char *)v, NULL, 10);
+        if (span < 1) span = 1;
+    }
+    for (long k = 0; k < span && ci < nc; k++, ci++) {
+        if (ed && ed->computed && ed->computed->width.kind == CSS_LEN_VALUE && !ed->computed->width.calc
+            && ed->computed->width.pct == 0)
+            cols[ci].w = ed->computed->width.px;
+    }
+    return ci;
+}
+
 static void distribute_fixed(LayoutTree *t, Box *b, ColInfo *cols, int nc, float avail, float hs)
 {
     (void)t;
@@ -261,6 +280,18 @@ static void distribute_fixed(LayoutTree *t, Box *b, ColInfo *cols, int nc, float
     float used = 0;
     int autos = 0, ci = 0;
     for (int i = 0; i < nc; i++) cols[i].w = -1;
+    /* Chrome's FixedTableLayout: <col> widths first (a <colgroup>'s own <col>s), the first
+     * row's cells fill the columns left without one */
+    {
+        int k = 0;
+        for (lxb_dom_node_t *c = b->node ? b->node->first_child : NULL; c && k < nc; c = c->next) {
+            if (c->type != LXB_DOM_NODE_TYPE_ELEMENT) continue;
+            if (c->local_name == LXB_TAG_COL) k = col_width_at(c, cols, nc, k);
+            else if (c->local_name == LXB_TAG_COLGROUP)
+                for (lxb_dom_node_t *g = c->first_child; g && k < nc; g = g->next)
+                    if (g->type == LXB_DOM_NODE_TYPE_ELEMENT && g->local_name == LXB_TAG_COL) k = col_width_at(g, cols, nc, k);
+        }
+    }
     for (Box *c = row ? row->first_child : NULL; c && ci < nc; c = c->next) {
         if (c->type != BOX_TABLE_CELL) continue;
         const int span = cell_span_at(c, ci);
@@ -270,7 +301,7 @@ static void distribute_fixed(LayoutTree *t, Box *b, ColInfo *cols, int nc, float
         else if (w->kind == CSS_LEN_VALUE && w->pct > 0) cw = w->pct * avail / 100.0f;
         else if (w->kind == CSS_LEN_VALUE) cw = layout_box_sizing_w(c, w->px);
         /* a spanning cell's width (less the spacing) is split evenly over its columns */
-        if (cw >= 0) for (int k = 0; k < span; k++) cols[ci + k].w = kn_maxf(0, cw - hs * (float)(span - 1)) / (float)span;
+        if (cw >= 0) for (int k = 0; k < span; k++) if (cols[ci + k].w < 0) cols[ci + k].w = kn_maxf(0, cw - hs * (float)(span - 1)) / (float)span;
         ci += span;
     }
     for (int i = 0; i < nc; i++) { if (cols[i].w < 0) autos++; else used += cols[i].w; }
