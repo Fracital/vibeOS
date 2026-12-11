@@ -123,6 +123,37 @@ export class NtKernel {
 			.sort((a, b) => a.pid - b.pid);
 	}
 
+	// Resolve a POSIX path case-insensitively segment by segment (Windows semantics).
+	// Only called when an exact-case lookup misses so exact-case hits pay zero overhead.
+	private async resolveCaseInsensitivePath(posixPath: string): Promise<string> {
+		const parts = posixPath.split('/').filter(Boolean);
+		if (parts.length === 0) return '/';
+		let current = '';
+		for (let i = 0; i < parts.length; i++) {
+			const seg = parts[i];
+			const direct = `${current}/${seg}`;
+			if (await this.fs.exists(direct)) {
+				current = direct;
+				continue;
+			}
+			const dirToScan = current || '/';
+			try {
+				const entries = await this.fs.readdir(dirToScan);
+				const segLower = seg.toLowerCase();
+				const match = entries.find((e) => e.toLowerCase() === segLower);
+				if (match) {
+					current = `${current}/${match}`;
+					continue;
+				}
+			} catch {
+				// Directory does not exist or cannot be read
+			}
+			// No match for this segment; append remaining segments as-is
+			return `${current}/${parts.slice(i).join('/')}`;
+		}
+		return current || '/';
+	}
+
 	async NtCreateFile(
 		winOrNtPath: string,
 		accessMask: number = NtAccessMask.GENERIC_READ,
@@ -130,9 +161,16 @@ export class NtKernel {
 		isDirectory = false,
 		cwdPosix?: string,
 	): Promise<{ status: NtStatusCode; handle: NtHandle }> {
-		const posixPath = this.objectManager.windowsToPosix(winOrNtPath, cwdPosix);
+		let posixPath = this.objectManager.windowsToPosix(winOrNtPath, cwdPosix);
+		let exists = await this.fs.exists(posixPath);
+		if (!exists) {
+			const resolved = await this.resolveCaseInsensitivePath(posixPath);
+			if (resolved !== posixPath && (await this.fs.exists(resolved))) {
+				posixPath = resolved;
+				exists = true;
+			}
+		}
 		const winPath = this.objectManager.posixToWindows(posixPath);
-		const exists = await this.fs.exists(posixPath);
 
 		if (exists) {
 			const st = await this.fs.stat(posixPath);

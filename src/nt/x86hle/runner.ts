@@ -1074,6 +1074,14 @@ export class X86HleKernel {
 				await this.pumpSuspendedGuiThread(maxInstructions, deadline);
 			}
 
+			if (!this.win32.exited && !this.win32.inCooperativeThread) {
+				const coopThreads = this.threads.getRunnableCooperativeThreads(this.threads.getCurrentTid());
+				for (const ct of coopThreads) {
+					if (this.suspendedGuiThread?.thread === ct) continue;
+					await this.threads.runThreadCooperative(ct);
+				}
+			}
+
 			if (this.x64Cpu) {
 				const x64 = this.x64Cpu;
 				const cpuProxy = x64 as unknown as X86Cpu;
@@ -1426,29 +1434,47 @@ export class X86HleKernel {
 		const savedFsBase = this.cpu.fsBase;
 		const savedHalted = this.cpu.halted;
 
-		this.initializeThreadStaticTls(thread.tebAddr);
-		this.cpu.regs.fill(0);
-		this.cpu.esp = thread.stackBase;
-		this.cpu.fsBase = thread.tebAddr;
-		this.cpu.halted = false;
+		if (thread.savedContext) {
+			this.cpu.regs.set(thread.savedContext.regs);
+			this.cpu.eip = thread.savedContext.eip;
+			this.cpu.eflags = thread.savedContext.eflags;
+			this.cpu.fsBase = thread.savedContext.fsBase;
+			this.cpu.halted = false;
+			thread.savedContext = undefined;
+		} else {
+			this.initializeThreadStaticTls(thread.tebAddr);
+			this.cpu.regs.fill(0);
+			this.cpu.esp = thread.stackBase;
+			this.cpu.fsBase = thread.tebAddr;
+			this.cpu.halted = false;
 
-		// Win32 ThreadProc is stdcall: DWORD WINAPI ThreadProc(LPVOID lpParameter)
-		this.cpu.push32(thread.param);
-		this.cpu.push32(WNDPROC_RETURN_SENTINEL);
-		this.cpu.eip = thread.startAddr;
+			// Win32 ThreadProc is stdcall: DWORD WINAPI ThreadProc(LPVOID lpParameter)
+			this.cpu.push32(thread.param);
+			this.cpu.push32(WNDPROC_RETURN_SENTINEL);
+			this.cpu.eip = thread.startAddr;
+		}
 
 		this.win32.callbackDepth++;
 		const prevInThread = this.win32.inCooperativeThread;
+		const prevYield = this.win32.yieldCooperativeThread;
 		this.win32.inCooperativeThread = true;
-		const maxGuard = 1_000_000;
-		const onSyncHle = this.getSyncHleHook(() => thread.terminated || (stopWhen !== undefined && stopWhen()));
+		this.win32.yieldCooperativeThread = false;
+		const maxGuard = 2_000_000;
+		const onSyncHle = this.getSyncHleHook(
+			() =>
+				thread.terminated ||
+				this.win32.yieldCooperativeThread ||
+				(stopWhen !== undefined && stopWhen()),
+		);
 		let guard = 0;
+		let yielded = false;
 		try {
 			while (
 				!this.cpu.halted &&
 				!thread.terminated &&
 				!this.win32.exited &&
 				!this.win32.waitingForMessage &&
+				!this.win32.yieldCooperativeThread &&
 				!(stopWhen !== undefined && stopWhen()) &&
 				this.cpu.eip !== WNDPROC_RETURN_SENTINEL &&
 				guard < maxGuard
@@ -1502,15 +1528,31 @@ export class X86HleKernel {
 				this.win32.hasSuspendedGuiThread = true;
 				// Only the child GUI thread yielded; let the main thread continue running.
 				this.win32.waitingForMessage = false;
+				yielded = true;
+			} else if (
+				!thread.terminated &&
+				!this.win32.exited &&
+				!this.cpu.halted &&
+				this.cpu.eip !== WNDPROC_RETURN_SENTINEL
+			) {
+				// Save cooperative thread state so it can resume from here on the next slice
+				// (whether yielded by stopWhen, a blocking WaitForSingleObject, or quantum limit).
+				thread.savedContext = {
+					regs: new Uint32Array(this.cpu.regs),
+					eip: this.cpu.eip,
+					eflags: this.cpu.eflags,
+					fsBase: this.cpu.fsBase,
+				};
+				yielded = true;
 			}
 		} finally {
 			this.win32.inCooperativeThread = prevInThread;
+			this.win32.yieldCooperativeThread = prevYield;
 			this.win32.callbackDepth--;
 		}
 
-		const yieldedForCondition = stopWhen !== undefined && stopWhen();
 		const retVal =
-			this.suspendedGuiThread?.thread === thread || yieldedForCondition
+			yielded || this.suspendedGuiThread?.thread === thread
 				? 259 /* STILL_ACTIVE */
 				: thread.terminated
 					? thread.exitCode

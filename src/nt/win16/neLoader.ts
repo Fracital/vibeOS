@@ -692,3 +692,284 @@ function applySinglePatch(
 			break;
 	}
 }
+
+export interface NeMenuItemTemplate {
+	id: number;
+	text: string;
+	flags: number;
+	children?: NeMenuItemTemplate[];
+}
+
+export interface NeDialogItemTemplate {
+	x: number;
+	y: number;
+	cx: number;
+	cy: number;
+	id: number;
+	style: number;
+	className: string;
+	text: string;
+}
+
+export interface NeDialogTemplate {
+	style: number;
+	x: number;
+	y: number;
+	cx: number;
+	cy: number;
+	menuName: string | number;
+	className: string;
+	caption: string;
+	fontPointSize: number;
+	fontFaceName: string;
+	items: NeDialogItemTemplate[];
+}
+
+export interface NeAcceleratorEntry {
+	flags: number;
+	key: number;
+	cmd: number;
+}
+
+const PREDEFINED_DIALOG_CLASSES: Readonly<Record<number, string>> = {
+	0x80: 'BUTTON',
+	0x81: 'EDIT',
+	0x82: 'STATIC',
+	0x83: 'LISTBOX',
+	0x84: 'SCROLLBAR',
+	0x85: 'COMBOBOX',
+};
+
+function readCString(bytes: Uint8Array, offset: number): { text: string; nextOffset: number } {
+	let pos = offset;
+	let out = '';
+	while (pos < bytes.byteLength && bytes[pos] !== 0) {
+		out += String.fromCharCode(bytes[pos]);
+		pos++;
+	}
+	if (pos < bytes.byteLength && bytes[pos] === 0) pos++;
+	return { text: out, nextOffset: pos };
+}
+
+export function findNeResource(
+	image: NeImage,
+	typeId: number | string,
+	resId: number | string,
+): NeResourceEntry | null {
+	let wantType: number | string = typeId;
+	if (typeof wantType === 'string' && wantType.startsWith('#')) {
+		const n = Number.parseInt(wantType.slice(1), 10);
+		if (!Number.isNaN(n)) wantType = n;
+	}
+	let wantId: number | string = resId;
+	if (typeof wantId === 'string' && wantId.startsWith('#')) {
+		const n = Number.parseInt(wantId.slice(1), 10);
+		if (!Number.isNaN(n)) wantId = n;
+	}
+
+	const group = image.resources.find((g) => {
+		if (typeof wantType === 'number') return g.typeId === wantType;
+		return (
+			typeof g.typeId === 'string' && g.typeId.toUpperCase() === wantType.toUpperCase()
+		) || g.typeName.toUpperCase() === wantType.toUpperCase();
+	});
+	if (!group) return null;
+
+	const entry = group.entries.find((e) => {
+		if (typeof wantId === 'number') return e.id === wantId;
+		return typeof e.id === 'string' && e.id.toUpperCase() === wantId.toUpperCase();
+	});
+	return entry ?? null;
+}
+
+export function loadNeStringResource(image: NeImage, stringId: number): string | null {
+	const blockId = ((stringId >>> 4) + 1) & 0xffff;
+	const indexInBlock = stringId & 0x0f;
+	const entry = findNeResource(image, NeResourceTypeId.RT_STRING, blockId);
+	if (!entry) return null;
+
+	let pos = 0;
+	for (let i = 0; i <= indexInBlock && pos < entry.data.byteLength; i++) {
+		const len = entry.data[pos++];
+		if (pos + len > entry.data.byteLength) return null;
+		if (i === indexInBlock) {
+			return readAscii(entry.data, pos, len);
+		}
+		pos += len;
+	}
+	return null;
+}
+
+export function parseNeMenuResource(data: Uint8Array): NeMenuItemTemplate[] {
+	if (data.byteLength < 4) return [];
+	const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+	const headerSize = view.getUint16(2, true);
+	let pos = 4 + headerSize;
+
+	const parseList = (): NeMenuItemTemplate[] => {
+		const items: NeMenuItemTemplate[] = [];
+		while (pos + 2 <= data.byteLength) {
+			const rawFlags = view.getUint16(pos, true);
+			pos += 2;
+			const isPopup = (rawFlags & 0x0010) !== 0;
+			const isEnd = (rawFlags & 0x0080) !== 0;
+			const flags = rawFlags & ~0x0080;
+
+			let id = 0;
+			if (!isPopup) {
+				if (pos + 2 > data.byteLength) break;
+				id = view.getUint16(pos, true);
+				pos += 2;
+			}
+			const { text, nextOffset } = readCString(data, pos);
+			pos = nextOffset;
+
+			const item: NeMenuItemTemplate = {
+				id,
+				text,
+				flags: text === '' && id === 0 && !isPopup ? flags | 0x0800 : flags,
+			};
+			if (isPopup) {
+				item.children = parseList();
+			}
+			items.push(item);
+			if (isEnd) break;
+		}
+		return items;
+	};
+
+	return parseList();
+}
+
+export function parseNeDialogResource(data: Uint8Array): NeDialogTemplate | null {
+	if (data.byteLength < 13) return null;
+	const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+	const style = view.getUint32(0, true);
+	const itemCount = data[4];
+	const x = view.getInt16(5, true);
+	const y = view.getInt16(7, true);
+	const cx = view.getInt16(9, true);
+	const cy = view.getInt16(11, true);
+	let pos = 13;
+
+	let menuName: string | number = '';
+	if (pos < data.byteLength) {
+		if (data[pos] === 0) {
+			pos++;
+		} else if (data[pos] === 0xff && pos + 3 <= data.byteLength) {
+			menuName = view.getUint16(pos + 1, true);
+			pos += 3;
+		} else {
+			const r = readCString(data, pos);
+			menuName = r.text;
+			pos = r.nextOffset;
+		}
+	}
+
+	let className = '#32770';
+	if (pos < data.byteLength) {
+		if (data[pos] === 0) {
+			pos++;
+		} else {
+			const r = readCString(data, pos);
+			if (r.text) className = r.text;
+			pos = r.nextOffset;
+		}
+	}
+
+	const cap = readCString(data, pos);
+	const caption = cap.text;
+	pos = cap.nextOffset;
+
+	let fontPointSize = 8;
+	let fontFaceName = 'MS Sans Serif';
+	if ((style & 0x0000_0040) !== 0 && pos + 2 <= data.byteLength) {
+		fontPointSize = view.getUint16(pos, true);
+		pos += 2;
+		const f = readCString(data, pos);
+		if (f.text) fontFaceName = f.text;
+		pos = f.nextOffset;
+	}
+
+	const items: NeDialogItemTemplate[] = [];
+	for (let i = 0; i < itemCount && pos + 14 <= data.byteLength; i++) {
+		const ix = view.getInt16(pos, true);
+		const iy = view.getInt16(pos + 2, true);
+		const icx = view.getInt16(pos + 4, true);
+		const icy = view.getInt16(pos + 6, true);
+		const id = view.getUint16(pos + 8, true);
+		const istyle = view.getUint32(pos + 10, true);
+		pos += 14;
+
+		let itemClass = 'STATIC';
+		if (pos < data.byteLength) {
+			const b = data[pos];
+			if ((b & 0x80) !== 0) {
+				itemClass = PREDEFINED_DIALOG_CLASSES[b] ?? `CLASS_${b.toString(16)}`;
+				pos++;
+			} else {
+				const r = readCString(data, pos);
+				itemClass = r.text || 'STATIC';
+				pos = r.nextOffset;
+			}
+		}
+
+		let text = '';
+		if (pos < data.byteLength) {
+			if (data[pos] === 0xff && pos + 3 <= data.byteLength) {
+				text = `#${view.getUint16(pos + 1, true)}`;
+				pos += 3;
+			} else {
+				const r = readCString(data, pos);
+				text = r.text;
+				pos = r.nextOffset;
+			}
+		}
+
+		if (pos < data.byteLength) {
+			const extraLen = data[pos++];
+			pos += extraLen;
+		}
+
+		items.push({
+			x: ix,
+			y: iy,
+			cx: icx,
+			cy: icy,
+			id,
+			style: istyle,
+			className: itemClass,
+			text,
+		});
+	}
+
+	return {
+		style,
+		x,
+		y,
+		cx,
+		cy,
+		menuName,
+		className,
+		caption,
+		fontPointSize,
+		fontFaceName,
+		items,
+	};
+}
+
+export function parseNeAcceleratorResource(data: Uint8Array): NeAcceleratorEntry[] {
+	const entries: NeAcceleratorEntry[] = [];
+	const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+	let pos = 0;
+	while (pos + 5 <= data.byteLength) {
+		const flags = data[pos];
+		const key = view.getUint16(pos + 1, true);
+		const cmd = view.getUint16(pos + 3, true);
+		entries.push({ flags: flags & ~0x80, key, cmd });
+		pos += 5;
+		if ((flags & 0x80) !== 0) break;
+	}
+	return entries;
+}
+

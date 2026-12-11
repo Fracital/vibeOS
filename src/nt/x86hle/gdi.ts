@@ -1302,6 +1302,32 @@ export class GdiEngine {
 		return obj.entries.slice(start, start + count);
 	}
 
+	getNearestPaletteIndex(hpal: number, colorRef: number): number {
+		const obj = this.getObject(hpal);
+		if (!obj || obj.kind !== 'palette' || obj.entries.length === 0) {
+			return 0xffff_ffff; // CLR_INVALID
+		}
+		const r = colorRef & 0xff;
+		const g = (colorRef >>> 8) & 0xff;
+		const b = (colorRef >>> 16) & 0xff;
+		let bestIdx = 0;
+		let bestDist = 0x7fff_ffff;
+		const entries = obj.entries;
+		for (let i = 0; i < entries.length; i++) {
+			const e = entries[i];
+			const dr = r - (e & 0xff);
+			const dg = g - ((e >>> 8) & 0xff);
+			const db = b - ((e >>> 16) & 0xff);
+			const dist = dr * dr + dg * dg + db * db;
+			if (dist < bestDist) {
+				bestDist = dist;
+				bestIdx = i;
+				if (dist === 0) break;
+			}
+		}
+		return bestIdx;
+	}
+
 	resizePalette(hpal: number, cEntries: number): boolean {
 		const obj = this.getObject(hpal);
 		if (!obj || obj.kind !== 'palette') return false;

@@ -18,10 +18,18 @@ const {
 	NeResourceTypeId,
 	NeSegmentFlag,
 	NeTargetOs,
+	findNeResource,
 	isNeBinary,
 	loadNeImage,
+	loadNeStringResource,
+	parseNeAcceleratorResource,
+	parseNeDialogResource,
 	parseNeImage,
+	parseNeMenuResource,
 } = await import('./neLoader.ts');
+
+const { resolveWin16OrdinalName } = await import('./win16Hle.ts');
+const { Win16NeRunner } = await import('./win16Runner.ts');
 
 const {
 	DisplayOutputStyle,
@@ -398,3 +406,347 @@ test('Win16 USER, GDI, DISPLAY, MOUSE, KEYBOARD, and SYSTEM HLE ordinal dispatch
 	assert.ok(timerId > 0);
 	assert.equal(kernel.dispatchOrdinal('SYSTEM', 3, [timerId]).returnValue, 0);
 });
+
+test('neLoader resource parsers decode strings, menus, dialogs, and accelerators', () => {
+	const raw = buildSyntheticNeBinary();
+	const img = parseNeImage(raw);
+	assert.equal(loadNeStringResource(img, 0), 'Hello Win16!');
+	assert.ok(findNeResource(img, NeResourceTypeId.RT_BITMAP, 101));
+
+	// Synthetic 16-bit RT_MENU: popup "&File" with item "E&xit" (id=100).
+	const menuBytes = new Uint8Array([
+		0x00, 0x00, 0x00, 0x00, // version=0, headerSize=0
+		0x90, 0x00, // MF_POPUP | MF_END
+		0x26, 0x46, 0x69, 0x6c, 0x65, 0x00, // "&File\0"
+		0x80, 0x00, // MF_END
+		0x64, 0x00, // id=100
+		0x45, 0x26, 0x78, 0x69, 0x74, 0x00, // "E&xit\0"
+	]);
+	const menu = parseNeMenuResource(menuBytes);
+	assert.equal(menu.length, 1);
+	assert.equal(menu[0].text, '&File');
+	assert.equal(menu[0].children?.length, 1);
+	assert.equal(menu[0].children?.[0].id, 100);
+	assert.equal(menu[0].children?.[0].text, 'E&xit');
+
+	// Synthetic 16-bit RT_DIALOG with 1 BUTTON child.
+	const dlg = new Uint8Array(64);
+	const dv = new DataView(dlg.buffer);
+	dv.setUint32(0, 0x10c80000, true); // style
+	dlg[4] = 1; // 1 item
+	dv.setInt16(5, 10, true);
+	dv.setInt16(7, 10, true);
+	dv.setInt16(9, 100, true);
+	dv.setInt16(11, 50, true);
+	dlg[13] = 0; // no menu
+	dlg[14] = 0; // default class
+	dlg.set([0x54, 0x65, 0x73, 0x74, 0x00], 15); // "Test\0"
+	let p = 20;
+	dv.setInt16(p + 0, 5, true);
+	dv.setInt16(p + 2, 5, true);
+	dv.setInt16(p + 4, 40, true);
+	dv.setInt16(p + 6, 14, true);
+	dv.setUint16(p + 8, 1, true); // IDOK
+	dv.setUint32(p + 10, 0x50010001, true);
+	p += 14;
+	dlg[p++] = 0x80; // BUTTON
+	dlg.set([0x4f, 0x4b, 0x00], p); // "OK\0"
+	p += 3;
+	dlg[p++] = 0; // extraLen
+	const parsedDlg = parseNeDialogResource(dlg.slice(0, p));
+	assert.ok(parsedDlg);
+	assert.equal(parsedDlg.caption, 'Test');
+	assert.equal(parsedDlg.items.length, 1);
+	assert.equal(parsedDlg.items[0].className, 'BUTTON');
+	assert.equal(parsedDlg.items[0].text, 'OK');
+
+	// Synthetic 16-bit RT_ACCELERATOR.
+	const acc = parseNeAcceleratorResource(new Uint8Array([0x81, 0x41, 0x00, 0x0a, 0x00]));
+	assert.equal(acc.length, 1);
+	assert.equal(acc[0].key, 0x41);
+	assert.equal(acc[0].cmd, 10);
+});
+
+test('Win16 ordinal tables map standard KERNEL, USER, GDI, KEYBOARD, SHELL, and COMMDLG ordinals', () => {
+	assert.equal(resolveWin16OrdinalName('KERNEL', 91), 'InitTask');
+	assert.equal(resolveWin16OrdinalName('KERNEL', 30), 'WaitEvent');
+	assert.equal(resolveWin16OrdinalName('KERNEL', 88), 'lstrcpy');
+	assert.equal(resolveWin16OrdinalName('KERNEL', 90), 'lstrlen');
+	assert.equal(resolveWin16OrdinalName('KERNEL', 102), 'Dos3Call');
+	assert.equal(resolveWin16OrdinalName('USER', 5), 'InitApp');
+	assert.equal(resolveWin16OrdinalName('USER', 41), 'CreateWindow');
+	assert.equal(resolveWin16OrdinalName('USER', 57), 'RegisterClass');
+	assert.equal(resolveWin16OrdinalName('USER', 64), 'SetScrollRange');
+	assert.equal(resolveWin16OrdinalName('USER', 108), 'GetMessage');
+	assert.equal(resolveWin16OrdinalName('USER', 420), '_wsprintf');
+	assert.equal(resolveWin16OrdinalName('GDI', 33), 'TextOut');
+	assert.equal(resolveWin16OrdinalName('GDI', 80), 'GetDeviceCaps');
+	assert.equal(resolveWin16OrdinalName('GDI', 128), 'MulDiv');
+	assert.equal(resolveWin16OrdinalName('KEYBOARD', 5), 'AnsiToOem');
+	assert.equal(resolveWin16OrdinalName('SHELL', 22), 'ShellAbout');
+	assert.equal(resolveWin16OrdinalName('COMMDLG', 1), 'GetOpenFileName');
+});
+
+test('Win16NeRunner executes a 16-bit NE app in protected mode, creates a window, paints GDI pixels, and exits cleanly', () => {
+	// Build a minimal real 16-bit x86 NE binary that:
+	// 1. Calls KERNEL!InitTask (#91), USER!InitApp (#5)
+	// 2. Registers a window class with a 16-bit WndProc (at seg1:0x0080)
+	// 3. Calls USER!CreateWindow (#41), ShowWindow (#42), UpdateWindow (#124)
+	// 4. Enters USER!GetMessage (#108) -> DispatchMessage (#114) loop
+	// 5. WndProc handles WM_PAINT (0x000F) with BeginPaint + GDI!Rectangle + EndPaint,
+	//    and WM_CLOSE (0x0010) with PostQuitMessage(0), else DefWindowProc.
+	const alignShift = 4;
+	const sectorSize = 1 << alignShift;
+	const buf = new Uint8Array(2048);
+	const view = new DataView(buf.buffer);
+
+	// MZ header
+	view.setUint16(0x00, 0x5a4d, true);
+	const neOffset = 0x0080;
+	view.setUint32(0x3c, neOffset, true);
+
+	const segTableOff = 0x40;
+	const resTableOff = 0x50;
+	const resNameOff = 0x52;
+	const modRefOff = 0x64;
+	const impNamesOff = 0x6c;
+	const entryTableOff = 0x88;
+
+	// NE header
+	view.setUint16(neOffset + 0x00, 0x454e, true);
+	buf[neOffset + 0x0c] = 0x02;
+	buf[neOffset + 0x0d] = 0x02;
+	view.setUint16(neOffset + 0x0e, 2, true); // DGROUP = seg 2
+	view.setUint16(neOffset + 0x10, 0x0400, true); // heap
+	view.setUint16(neOffset + 0x12, 0x0800, true); // stack
+	view.setUint16(neOffset + 0x14, 0x0000, true); // IP = 0
+	view.setUint16(neOffset + 0x16, 1, true); // CS = seg 1
+	view.setUint16(neOffset + 0x18, 0x0000, true); // SP = 0 (auto in DGROUP)
+	view.setUint16(neOffset + 0x1a, 2, true); // SS = seg 2
+	view.setUint16(neOffset + 0x1c, 2, true); // 2 segments
+	view.setUint16(neOffset + 0x1e, 3, true); // 3 module refs
+	view.setUint16(neOffset + 0x22, segTableOff, true);
+	view.setUint16(neOffset + 0x24, resTableOff, true);
+	view.setUint16(neOffset + 0x26, resNameOff, true);
+	view.setUint16(neOffset + 0x28, modRefOff, true);
+	view.setUint16(neOffset + 0x2a, impNamesOff, true);
+	view.setUint16(neOffset + 0x32, alignShift, true);
+	buf[neOffset + 0x36] = NeTargetOs.WINDOWS;
+	buf[neOffset + 0x3e] = 10;
+	buf[neOffset + 0x3f] = 3;
+
+	// Resident name table
+	let np = neOffset + resNameOff;
+	np = writeLenString(buf, np, 'MINI16');
+	view.setUint16(np, 0, true);
+	buf[np + 2] = 0;
+
+	// Imported names: 1=KERNEL, 2=USER, 3=GDI
+	const impBase = neOffset + impNamesOff;
+	buf[impBase] = 0;
+	const offK = 1;
+	const p1 = writeLenString(buf, impBase + offK, 'KERNEL');
+	const offU = p1 - impBase;
+	const p2 = writeLenString(buf, p1, 'USER');
+	const offG = p2 - impBase;
+	writeLenString(buf, p2, 'GDI');
+	view.setUint16(neOffset + modRefOff + 0, offK, true);
+	view.setUint16(neOffset + modRefOff + 2, offU, true);
+	view.setUint16(neOffset + modRefOff + 4, offG, true);
+
+	// Build segment 1 (CODE) + relocations
+	const code = [];
+	const relocs = [];
+	const emit = (...bytes) => {
+		for (const b of bytes) code.push(b & 0xff);
+	};
+	const emit16 = (v) => emit(v & 0xff, (v >>> 8) & 0xff);
+	const emitFarCallImport = (modIdx, ord) => {
+		emit(0x9a); // CALL FAR ptr16:16
+		const patchOff = code.length;
+		emit16(0xffff);
+		emit16(0x0000);
+		relocs.push({
+			sourceType: NeRelocSourceType.POINTER32,
+			flags: NeRelocTargetType.IMPORTORDINAL,
+			offset: patchOff,
+			field1: modIdx,
+			field2: ord,
+		});
+	};
+
+	// --- Entry point at 0x0000 ---
+	// CALL KERNEL!InitTask (#91) -> DI = hInstance
+	emitFarCallImport(1, 91);
+	// PUSH DI; CALL USER!InitApp (#5)
+	emit(0x57);
+	emitFarCallImport(2, 5);
+
+	// Fill WNDCLASS at DS:0x0020 (26 bytes):
+	// [0x22..0x25] = lpfnWndProc (seg1 : 0x0090)
+	emit(0xc7, 0x06); emit16(0x0022); emit16(0x0090); // mov word [0x22], 0x0090
+	emit(0x8c, 0x0e); emit16(0x0024); // mov [0x24], cs
+	// [0x2a] = hInstance (di)
+	emit(0x89, 0x3e); emit16(0x002a);
+	// [0x36..0x39] = lpszClassName = DS:0x0060 ("Mini16")
+	emit(0xc7, 0x06); emit16(0x0036); emit16(0x0060);
+	emit(0x8c, 0x1e); emit16(0x0038); // mov [0x38], ds
+	// RegisterClass(DS:0x0020)
+	emit(0x1e); // push ds
+	emit(0x68); emit16(0x0020); // push 0x0020
+	emitFarCallImport(2, 57);
+
+	// CreateWindow("Mini16", "Win16 Native", WS_OVERLAPPEDWINDOW|WS_VISIBLE, 10, 10, 200, 140, 0, 0, hInst, 0)
+	emit(0x1e, 0x68); emit16(0x0060); // lpClassName = DS:0x0060
+	emit(0x1e, 0x68); emit16(0x0070); // lpWindowName = DS:0x0070
+	emit(0x68); emit16(0x10cf); emit(0x68); emit16(0x0000); // dwStyle = 0x10CF0000
+	emit(0x6a, 10, 0x6a, 10); // x=10, y=10
+	emit(0x68); emit16(200); emit(0x68); emit16(140); // w=200, h=140
+	emit(0x6a, 0, 0x6a, 0, 0x57, 0x6a, 0, 0x6a, 0); // parent=0, menu=0, hInst=DI, lpParam=0
+	emitFarCallImport(2, 41);
+	emit(0x89, 0xc6); // mov si, ax (hwnd)
+
+	// ShowWindow(hwnd, 1)
+	emit(0x56, 0x6a, 1);
+	emitFarCallImport(2, 42);
+	// UpdateWindow(hwnd)
+	emit(0x56);
+	emitFarCallImport(2, 124);
+
+	// Message loop: while (GetMessage(DS:0x0090, 0, 0, 0)) DispatchMessage(DS:0x0090)
+	const loopTop = code.length;
+	emit(0x1e, 0x68); emit16(0x0090); // lpMsg = DS:0x0090
+	emit(0x6a, 0, 0x6a, 0, 0x6a, 0);
+	emitFarCallImport(2, 108); // GetMessage
+	emit(0x09, 0xc0); // or ax, ax
+	const jzExitPos = code.length;
+	emit(0x74, 0x00); // jz exit
+	emit(0x1e, 0x68); emit16(0x0090);
+	emitFarCallImport(2, 114); // DispatchMessage
+	const jmpBackRel = loopTop - (code.length + 2);
+	emit(0xeb, jmpBackRel & 0xff);
+	const exitLabel = code.length;
+	code[jzExitPos + 1] = (exitLabel - (jzExitPos + 2)) & 0xff;
+	// INT 21h AH=4Ch (exit)
+	emit(0xb8); emit16(0x4c00);
+	emit(0xcd, 0x21);
+
+	// Pad up to WndProc at 0x0090
+	while (code.length < 0x0090) emit(0x90);
+
+	// --- WndProc(hwnd [bp+14], msg [bp+12], wParam [bp+10], lParam [bp+6]) ---
+	emit(0x55, 0x89, 0xe5); // push bp; mov bp, sp
+	// cmp word [bp+12], 0x000F (WM_PAINT)
+	emit(0x83, 0x7e, 12, 0x0f);
+	const jneClosePos = code.length;
+	emit(0x75, 0x00); // jne check_close
+	// BeginPaint(hwnd, DS:0x00B0)
+	emit(0xff, 0x76, 14);
+	emit(0x1e, 0x68); emit16(0x00b0);
+	emitFarCallImport(2, 39);
+	// GDI!Rectangle(hdc=ax, 10, 10, 90, 60)
+	emit(0x50, 0x6a, 10, 0x6a, 10, 0x6a, 90, 0x6a, 60);
+	emitFarCallImport(3, 27);
+	// EndPaint(hwnd, DS:0x00B0)
+	emit(0xff, 0x76, 14);
+	emit(0x1e, 0x68); emit16(0x00b0);
+	emitFarCallImport(2, 40);
+	emit(0x31, 0xc0, 0x31, 0xd2); // xor ax, ax; xor dx, dx
+	emit(0x5d, 0xca); emit16(10); // pop bp; retf 10
+
+	// check_close:
+	const checkClose = code.length;
+	code[jneClosePos + 1] = (checkClose - (jneClosePos + 2)) & 0xff;
+	emit(0x83, 0x7e, 12, 0x10); // cmp word [bp+12], 0x0010 (WM_CLOSE)
+	const jneDefPos = code.length;
+	emit(0x75, 0x00);
+	emit(0x6a, 0);
+	emitFarCallImport(2, 6); // PostQuitMessage(0)
+	emit(0x31, 0xc0, 0x31, 0xd2);
+	emit(0x5d, 0xca); emit16(10);
+
+	// default: DefWindowProc(hwnd, msg, wParam, lParam)
+	const defLabel = code.length;
+	code[jneDefPos + 1] = (defLabel - (jneDefPos + 2)) & 0xff;
+	emit(0xff, 0x76, 14); // hwnd
+	emit(0xff, 0x76, 12); // msg
+	emit(0xff, 0x76, 10); // wParam
+	emit(0xff, 0x76, 8); // hi(lParam)
+	emit(0xff, 0x76, 6); // lo(lParam)
+	emitFarCallImport(2, 107);
+	emit(0x5d, 0xca); emit16(10);
+
+	const seg1Sector = 0x20;
+	const seg1FileOff = seg1Sector * sectorSize;
+	const seg1Len = code.length;
+	buf.set(code, seg1FileOff);
+
+	// Write relocations immediately after seg1 data
+	let rpos = seg1FileOff + seg1Len;
+	view.setUint16(rpos, relocs.length, true);
+	rpos += 2;
+	for (const r of relocs) {
+		buf[rpos + 0] = r.sourceType;
+		buf[rpos + 1] = r.flags;
+		view.setUint16(rpos + 2, r.offset, true);
+		view.setUint16(rpos + 4, r.field1, true);
+		view.setUint16(rpos + 6, r.field2, true);
+		rpos += 8;
+	}
+
+	// Segment 2 (DATA) at sector 0x50
+	const seg2Sector = 0x50;
+	const seg2FileOff = seg2Sector * sectorSize;
+	const writeC = (off, str) => {
+		for (let i = 0; i < str.length; i++) buf[seg2FileOff + off + i] = str.charCodeAt(i);
+		buf[seg2FileOff + off + str.length] = 0;
+	};
+	writeC(0x0060, 'Mini16');
+	writeC(0x0070, 'Win16 Native');
+
+	// Segment table entries
+	view.setUint16(neOffset + segTableOff + 0, seg1Sector, true);
+	view.setUint16(neOffset + segTableOff + 2, seg1Len, true);
+	view.setUint16(neOffset + segTableOff + 4, NeSegmentFlag.PRELOAD | NeSegmentFlag.RELOCINFO, true);
+	view.setUint16(neOffset + segTableOff + 6, Math.max(seg1Len, 0x200), true);
+
+	view.setUint16(neOffset + segTableOff + 8, seg2Sector, true);
+	view.setUint16(neOffset + segTableOff + 10, 0x0100, true);
+	view.setUint16(neOffset + segTableOff + 12, NeSegmentFlag.DATA | NeSegmentFlag.PRELOAD, true);
+	view.setUint16(neOffset + segTableOff + 14, 0x0200, true);
+
+	// Run in Win16NeRunner!
+	let paintedPixels = 0;
+	let treeEvents = 0;
+	const runner = new Win16NeRunner(buf, {
+		exeName: 'MINI16.EXE',
+		onWorkerMessage: (msg) => {
+			if (msg.type === 'window-tree') treeEvents++;
+			if (msg.type === 'framebuffer') {
+				const u8 = new Uint8Array(msg.rgba);
+				for (let i = 0; i < u8.length; i += 4) {
+					if (u8[i] !== 255 || u8[i + 1] !== 255 || u8[i + 2] !== 255) paintedPixels++;
+				}
+			}
+		},
+	});
+
+	const step1 = runner.stepFrame(50_000);
+	assert.equal(step1.exited, false);
+	assert.equal(step1.waitingForMessage, true);
+	assert.ok(treeEvents >= 1);
+	assert.ok(paintedPixels > 0, `expected GDI Rectangle to paint non-white pixels, got ${paintedPixels}`);
+
+	const tree = runner.getWindowTreeSnapshot();
+	assert.equal(tree.windows.length, 1);
+	assert.equal(tree.windows[0].className, 'Mini16');
+	assert.equal(tree.windows[0].text, 'Win16 Native');
+	assert.equal(tree.windows[0].visible, true);
+
+	// Send close-window and verify clean exit!
+	runner.handleHostMessage({ type: 'close-window', hwnd: tree.windows[0].hwnd });
+	const step2 = runner.stepFrame(50_000);
+	assert.equal(step2.exited, true);
+	assert.equal(step2.exitCode, 0);
+});
+

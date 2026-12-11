@@ -3964,13 +3964,59 @@ export function openWin32ExeFromVmDisk(
 						win.setIcon(iconDataUrl);
 					}
 
-					// Launching WIN.COM or a 16-bit Win16 NE executable from a mounted VM disk
-					// boots that OS's instant vibeDOS desktop instead of failing in the PE32 loader.
+					// Launching WIN.COM from a mounted VM disk boots that OS's instant vibeDOS desktop.
+					// Standalone 16-bit Win16 NE executables run natively via Win16NeRunner + Win32HtmlRenderer.
 					const vmBinKind = detectPortableBinaryKind(exeBytes, exeName);
-					if (vmBinKind === 'ne' || exeName.toLowerCase() === 'win.com') {
+					if (exeName.toLowerCase() === 'win.com') {
 						const targetVm = mount.vmId || 'vibedos-win31';
 						win.close();
 						api.openEmulator(targetVm);
+						return;
+					}
+					if (vmBinKind === 'ne') {
+						const { Win16NeRunner } = await import('../nt/win16/win16Runner');
+						if (disposed || !renderer) return;
+						const activeRenderer = renderer;
+						let win16Raf: number | null = null;
+						const win16Runner = new Win16NeRunner(exeBytes, {
+							exeName,
+							commandLine: '',
+							onWorkerMessage: (msg) => {
+								if (disposed) return;
+								if (msg.type === 'window-tree') {
+									const primary = selectPrimaryWin32Window(msg.tree.windows);
+									if (primary && isCleanWin32Title(primary.text)) {
+										const clean = primary.text.trim();
+										win.setTitle(clean);
+										dwmTitle.textContent = clean;
+									}
+									activeRenderer.handleWorkerMessage(msg);
+									return;
+								}
+								activeRenderer.handleWorkerMessage(msg);
+							},
+						});
+						activeRenderer.setHostMessageHandler((msg) => {
+							if (disposed) return;
+							win16Runner.handleHostMessage(msg);
+						});
+						const tickWin16 = (): void => {
+							if (disposed) return;
+							const stepRes = win16Runner.stepFrame(150_000);
+							if (stepRes.exited) return;
+							win16Raf = requestAnimationFrame(tickWin16);
+						};
+						const origStop = stopRuntime;
+						stopRuntime = () => {
+							if (win16Raf !== null) {
+								cancelAnimationFrame(win16Raf);
+								win16Raf = null;
+							}
+							win16Runner.stop();
+							origStop();
+						};
+						win16Runner.stepFrame(300_000);
+						win16Raf = requestAnimationFrame(tickWin16);
 						return;
 					}
 					// Route 16-bit MS-DOS MZ/COM binaries (e.g. DOSREP.EXE, COMMAND.COM) to vibeDOS
@@ -5578,9 +5624,71 @@ export function openPortableVapp(
 					}
 
 					if (kind === 'ne') {
-						const targetVm = installOsId === 'win30' ? 'vibedos-win30' : installOsId === 'win2' ? 'vibedos-win203' : 'vibedos-win31';
-						closeImmediately();
-						api.openEmulator(targetVm);
+						const { Win16NeRunner } = await import('../nt/win16/win16Runner');
+						if (disposed) return;
+
+						processHandle = registerLiveWin32Process({
+							imageName: exeBasename,
+							windowTitle,
+							workingSetBytes: 8 * 1024 * 1024,
+							terminate: () => win.close(),
+						});
+
+						renderer = new Win32HtmlRenderer(stage, {
+							theme: 'win2k',
+							osProfile: resolvedCompatProfile,
+							embedded: true,
+							autoInjectStyles: true,
+							enableAudio: false,
+							onTitleChange: (title) => {
+								if (!disposed && isCleanWin32Title(title)) {
+									const clean = title.trim();
+									win.setTitle(clean);
+									processHandle?.updateTitle(clean);
+								}
+							},
+						});
+						const activeRenderer = renderer;
+
+						const hostSync = createHostWindowSync(win, stage, () => renderer, {
+							onAllWindowsClosed: closeImmediately,
+						});
+						hostSyncCleanup = () => hostSync.dispose();
+
+						const launchArgStr = (options?.args ?? []).join(' ');
+						const win16Runner = new Win16NeRunner(exeBytes, {
+							exeName: exeBasename,
+							commandLine: launchArgStr,
+							onWorkerMessage: (msg) => {
+								if (disposed) return;
+								if (msg.type === 'window-tree') {
+									hostSync.onWindowTree(msg.tree);
+								}
+								activeRenderer.handleWorkerMessage(msg);
+							},
+						});
+						activeRenderer.setHostMessageHandler((msg) => {
+							if (disposed) return;
+							win16Runner.handleHostMessage(msg);
+						});
+						stage.addEventListener('pointerdown', () => {
+							activeRenderer.focusPrimaryWindow();
+						});
+
+						const tickWin16 = (): void => {
+							if (disposed) {
+								win16Runner.stop();
+								return;
+							}
+							const stepRes = win16Runner.stepFrame(150_000);
+							if (stepRes.exited) {
+								closeImmediately();
+								return;
+							}
+							dosRafId = requestAnimationFrame(tickWin16);
+						};
+						win16Runner.stepFrame(300_000);
+						dosRafId = requestAnimationFrame(tickWin16);
 						return;
 					}
 

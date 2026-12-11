@@ -307,6 +307,13 @@ export interface ManagedThread {
 	suspended: boolean;
 	futexSlot: number;
 	workerBacked: boolean;
+	running?: boolean;
+	savedContext?: {
+		regs: Uint32Array;
+		eip: number;
+		eflags: number;
+		fsBase: number;
+	};
 }
 
 interface ManagedEvent {
@@ -699,12 +706,13 @@ export class Win32ThreadManager {
 
 	async runThreadCooperative(thread: ManagedThread, stopWhen?: () => boolean): Promise<number> {
 		if (thread.terminated) return thread.exitCode;
-		if (thread.suspended) return STILL_ACTIVE;
+		if (thread.suspended || thread.running) return STILL_ACTIVE;
 		if (!this.cooperativeRunner) {
 			this.exitThread(thread.tid, 0);
 			return 0;
 		}
 		thread.started = true;
+		thread.running = true;
 		const prevTid = this.currentTid;
 		this.currentTid = thread.tid;
 		try {
@@ -714,8 +722,20 @@ export class Win32ThreadManager {
 			}
 			return thread.exitCode;
 		} finally {
+			thread.running = false;
 			this.currentTid = prevTid;
 		}
+	}
+
+	getRunnableCooperativeThreads(excludeTid?: number): ManagedThread[] {
+		return [...this.threadsByHandle.values()].filter(
+			(t) =>
+				!t.workerBacked &&
+				!t.suspended &&
+				!t.terminated &&
+				!t.running &&
+				t.tid !== excludeTid,
+		);
 	}
 
 	exitThread(tid: number, exitCode: number): void {
@@ -861,23 +881,22 @@ export class Win32ThreadManager {
 			};
 
 			if (tryAcquireEvent()) return WAIT_OBJECT_0;
-			if (timeoutMs === 0) return WAIT_TIMEOUT;
-			// Run unstarted cooperative threads (e.g. Chromium base::Thread::StartWithOptions
-			// waiting on start_event_) so they can initialize and signal this event.
+			// Run cooperative threads (unstarted or previously yielded) so they can
+			// process work and signal this event. Allow this even on timeoutMs === 0
+			// when called from the main thread (no cooperative thread currently running)
+			// so main-thread WaitForSingleObject(hEvent, 0) + PeekMessage poll loops
+			// (such as Hover!'s render-thread handshake) make progress.
 			if (this.cooperativeRunner) {
-				const pendingThreads = [...this.threadsByHandle.values()].filter(
-					(t) =>
-						!t.workerBacked &&
-						!t.suspended &&
-						!t.started &&
-						!t.terminated &&
-						t.tid !== callerTid,
-				);
-				for (const t of pendingThreads) {
-					await this.runThreadCooperative(t, () => this.futexLoad(obj.futexSlot) === 1);
-					if (tryAcquireEvent()) return WAIT_OBJECT_0;
+				const anyRunning = [...this.threadsByHandle.values()].some((t) => t.running);
+				if (timeoutMs > 0 || !anyRunning) {
+					const pendingThreads = this.getRunnableCooperativeThreads(callerTid);
+					for (const t of pendingThreads) {
+						await this.runThreadCooperative(t, () => this.futexLoad(obj.futexSlot) === 1);
+						if (tryAcquireEvent()) return WAIT_OBJECT_0;
+					}
 				}
 			}
+			if (timeoutMs === 0) return WAIT_TIMEOUT;
 			// Without a worker-backed peer thread nothing can signal this event while we block.
 			const hasWorker = [...this.threadsByHandle.values()].some((t) => t.workerBacked && !t.terminated);
 			if (!hasWorker) return WAIT_TIMEOUT;
