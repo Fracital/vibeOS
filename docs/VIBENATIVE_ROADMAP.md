@@ -2,7 +2,7 @@
 
 Drafted 2026-12-11 from vida's direction. vibeNative is vibeOS as a real operating system: a Rust
 kernel and Rust userland that boot on a modern PC and inside vibeBox/vibeDOS, render the XFCE desktop
-with pixel parity, run JavaScript on V8 and run Electron apps smoothly, without carrying Chromium.
+with pixel parity and run Electron apps smoothly, without carrying Chromium or any JS engine.
 It shares its crates with the Windows runtime in docs/RUST_RUNTIME_ROADMAP.md.
 
 ## What vibeNative is
@@ -10,12 +10,12 @@ It shares its crates with the Windows runtime in docs/RUST_RUNTIME_ROADMAP.md.
 ```
                   apps: XFCE desktop (src/dom), Electron apps, Win32 apps (vibe-win32), Linux apps
                                               |
-        vibe-shell: Node-like runtime on V8 (modules, fs, net, child_process, timers, IPC)
+        vibe-shell: Rust runtime (modules, fs, net, child_process, timers, IPC)
                     + Electron API layer (BrowserWindow, ipcMain/ipcRenderer, menus, dialogs, tray)
                                               |
         vibe-html: HTML/CSS engine (KrunkNative design: Lexbor DOM, cascade, block/inline/flex/grid/
                    table layout, FreeType text, display lists, GL or software compositing)
-                   + WebIDL DOM bindings for V8
+                   + Rust UI logic through html_dom.h (no JS engine)
                                               |
         vibe-kernel (Rust): processes, threads, virtual memory, VFS, sockets, POSIX-shaped syscalls
                    + drivers: virtio (gpu, blk, net, input, sound), vibeDOS devices, UEFI GOP, NVMe,
@@ -44,25 +44,16 @@ Plan:
    bare metal with only a framebuffer, and for the canvas variant on the web).
 2. Phase B: grow it from "Krunker's menu" to "the vibeOS desktop": the CSS and DOM features that
    src/dom/*.css and the XFCE ports use, measured by a feature census of those files and pixel diffs.
-3. Phase C: JavaScript. KrunkNative runs no JavaScript; vibeOS's desktop is TypeScript. vibeNative
-   adds V8 with WebIDL-generated DOM bindings (Document, Element, events, CSSOM, timers, fetch,
-   canvas 2D, WebGL later) so the existing src/dom code runs unchanged.
+3. Phase C: port the vibeOS desktop UI logic from TypeScript to Rust, driven by vibe-html through the
+   same DOM-operations API that KrunkNative uses (html_dom.h). No JavaScript engine is embedded: the
+   desktop, window manager, panel, apps menu, settings, file manager and every other UI component
+   becomes Rust code that calls html_dom_create, html_dom_set_style, html_dom_set_text and friends,
+   exactly as KrunkNative's C UI logic does for Krunker's menu. On the web build, those calls go
+   through the browser's DOM (the same thin JS shim KrunkNative uses for its web build).
 4. Phase D: port the engine to Rust module by module behind pixel-diff gates (vida: "rust
    everything"); C stays only until each Rust module matches it.
-
-## JavaScript: V8
-
-- Native builds (bare metal and Linux-hosted) embed V8 through the rusty_v8 crate (the binding Deno
-  uses). V8 needs threads, mmap with executable pages, signals for its JIT and GC, and a monotonic
-  clock, so vibe-kernel must offer those (a POSIX-shaped syscall layer, a libc for it such as
-  relibc or our own) before V8 can run on the Rust kernel. Until then V8 runs in the Linux-hosted
-  build.
-- The web builds do not embed V8: V8 cannot JIT inside wasm. They use the host browser's JS engine,
-  which is V8 in Chromium anyway.
-- vibe-shell is a Node-like runtime (modules, fs, net, child_process, worker threads) built on V8
-  and vibe-kernel syscalls, plus an Electron API layer so Electron apps (VSCodium, Vesktop, the
-  catalog in public/electron-apps/) run on vibe-html instead of Chromium. Coverage is driven by a
-  census of the Electron and Node APIs those apps call, the same method as the Win32 binding census.
+5. Electron apps (VSCodium, Vesktop): run them through the Win32 HLE or as native Linux processes
+   under vjail, not through an embedded JS engine. The HTML engine renders their UI.
 
 ## The kernel
 
@@ -125,8 +116,8 @@ vibeBox inside vibeBox, to any depth, through three mechanisms:
 ## vibeBox Native: the native vibeDOS application
 
 vibeBox Native is a standalone desktop application (Linux first, Windows and macOS later) that runs
-vibeDOS at near-native speed with a GUI, using the KrunkNative HTML engine for the UI and V8 for the
-JavaScript desktop code.
+vibeDOS at near-native speed with a GUI, using the KrunkNative HTML engine for the UI. No JavaScript
+engine is embedded: all UI logic is Rust driving the HTML engine through the DOM-operations API.
 
 ### Why not just Node
 
@@ -147,9 +138,8 @@ vibeBox Native (one binary)
   +-- vibe-dev (Rust): device models (VGA/SVGA, IDE/AHCI, PIC, PIT, APIC,
   |     PS/2, USB, NE2000, SB16, DMA, PCI), ported from src/dos/*.ts
   +-- vibe-html (C/Rust): KrunkNative HTML engine for the vibeBox UI
-  |     (VM manager, settings, boot splash, status bar)
-  +-- V8 (via rusty_v8): runs the vibeOS desktop JS (src/dom/) when a
-  |     Windows HLE session is opened inside a VM
+  |     (VM manager, settings, boot splash, status bar); Rust UI logic
+  |     drives it through html_dom.h, no JS engine embedded
   +-- GTK4 (via gtk4-rs): native windows on Wayland/X11
   +-- PipeWire: audio
   +-- Wisp: guest networking
@@ -188,9 +178,9 @@ vibebox snapshot save winxp running.vds   # save state
 | N0 | rust/crates/vibe-kernel boots via Multiboot2 and UEFI in QEMU: serial log, GOP framebuffer, memory map, paging, interrupts, a timer | boots in QEMU and in vibeDOS (vibeBox preset) to a framebuffer console |
 | N1 | KrunkNative engine extracted behind a C ABI with a software raster backend; renders the vibeOS desktop's static HTML/CSS headless to PNG | pixel diff against Chromium's rendering of the same page under an agreed threshold |
 | N2 | kernel: processes, threads, VFS, virtio and vibeDOS drivers, a syscall layer | a userland ELF runs and draws to the framebuffer |
-| N3 | Linux-hosted vibeNative: vibe-html + V8 (rusty_v8) + vibe-shell running the src/dom desktop natively in a window | the XFCE desktop runs on V8 natively with pixel parity against the browser build |
+| N3 | Linux-hosted vibeNative: vibe-html + Rust vibe-shell running the vibeOS desktop natively in a window | the XFCE desktop runs natively with pixel parity against the browser build |
 | N4 | web: host-DOM build and canvas build of vibeNative booting inside vibeBox | both boot in vibeBox on vibeos.fracit.al; canvas build pixel-matches host-DOM build |
-| N5 | V8 on vibe-kernel (libc, mmap exec, signals, threads) | the desktop runs on vibe-kernel in QEMU and on a real PC via GOP |
+| N5 | vibe-shell on vibe-kernel (syscalls, threads, VFS) | the desktop runs on vibe-kernel in QEMU and on a real PC via GOP |
 | N6 | Electron API layer | VSCodium and Vesktop run on vibe-shell |
 | N7 | paravirtual nested vibeBox (vibe-hv) | vibeBox inside vibeBox inside vibeBox at near full speed |
 | N8 | engine and remaining C modules ported to Rust | no C left in vibeNative outside vendored libraries |
