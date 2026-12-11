@@ -7,6 +7,14 @@ import './coverageUser32';
 import './coverageGdi32';
 import './coverageOle32';
 import './coverageAdvapi32';
+import './coverageNtdll';
+import './coverageRpcrt4';
+import './coverageWinmm';
+import './coverageSetupapi';
+import './coverageOleaut32';
+import './coverageComctl32';
+import './coverageMsvcrt';
+import './coverageShell32';
 import './coverageForwards';
 
 export { listCoverage, lookupCoverage, runCoverage, setCoverageEnabled } from './apiCoverageCore';
