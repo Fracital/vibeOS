@@ -61,7 +61,7 @@ import { ModernWin32DllPack, resolveApiSetDll } from './modernWin32Dlls';
 import { GuestFileReadCache } from './fileReadCache';
 import { StartupApiPack, resolveHleExportAlias } from './startupApis';
 import { WinSecurityDllPack } from './winSecurityDlls';
-import { getWin32FallbackBehavior, Win32FallbackWarningTracker } from './win32ApiCatalog';
+import { getWin32FallbackBehavior, type Win32FallbackBehavior, Win32FallbackWarningTracker } from './win32ApiCatalog';
 import { tryDispatchBulkApiCompat } from './bulkApiCompat';
 import { Win32PipeManager, resolveWinDevicePath } from './winPipes';
 import { MsvcrtStdio } from './msvcrtStdio';
@@ -104,6 +104,8 @@ const HKEY_CLASSES_ROOT = 0x8000_0000;
 const HKEY_CURRENT_USER = 0x8000_0001;
 const HKEY_LOCAL_MACHINE = 0x8000_0002;
 const HKEY_USERS = 0x8000_0003;
+const HKEY_CURRENT_CONFIG = 0x8000_0005;
+const HKEY_DYN_DATA = 0x8000_0006;
 
 // CreateFile dwCreationDisposition
 const CREATE_NEW = 1;
@@ -4168,6 +4170,22 @@ export class Win32HleSubsystem {
 		return true;
 	}
 
+	// last stop for an import no handler took. It used to throw "Unimplemented dll!fn", which killed
+	// the whole process on the first call (mspaint died on imm32!CtfImmIsCiceroEnabled) where real
+	// Windows would have run the export. The catalog fallback gives the documented failure value when
+	// win32ApiCatalog knows the arity. Otherwise the call fails like a missing feature: EAX 0 and
+	// ERROR_CALL_NOT_IMPLEMENTED, popping nothing, which EBP-framed 32-bit callers and every x64 or
+	// cdecl caller survive.
+	private unresolvedImport(cpu: X86Cpu, dll: string, fn: string, cdecl = false): void {
+		if (!cdecl && this.tryCatalogFallback(cpu, dll, fn)) return;
+		const behavior: Win32FallbackBehavior = { argCount: 0, returnValue: 0, lastError: 120, category: cdecl ? 'cdecl-unknown' : 'arity-unknown' };
+		const warning = this.fallbackWarnings.recordOnce(dll, fn, behavior);
+		if (warning !== null) console.warn(warning);
+		this.mem.setLastError(120); // ERROR_CALL_NOT_IMPLEMENTED
+		if (cdecl) this.returnCdecl(cpu, 0);
+		else this.returnStdcall(cpu, 0, 0);
+	}
+
 	private dispatchChromeElf(cpu: X86Cpu, fn: string): boolean {
 		switch (fn) {
 			case 'SignalChromeElf':
@@ -5017,22 +5035,22 @@ export class Win32HleSubsystem {
 			});
 			if (handled) return;
 			if (this.tryCatalogFallback(cpu, dll, fn)) return;
-			throw new Error(`Unimplemented winmm.dll!${fn}`);
+			return this.unresolvedImport(cpu, 'winmm.dll', fn);
 		}
 		if (dll === 'dsound.dll') {
 			if (this.audio.dispatchDsound(cpu, fn)) return;
 			if (this.tryCatalogFallback(cpu, dll, fn)) return;
-			throw new Error(`Unimplemented dsound.dll!${fn}`);
+			return this.unresolvedImport(cpu, 'dsound.dll', fn);
 		}
 		if (dll === 'avrt.dll') {
 			if (this.audio.dispatchAvrt(cpu, fn)) return;
 			if (this.tryCatalogFallback(cpu, dll, fn)) return;
-			throw new Error(`Unimplemented avrt.dll!${fn}`);
+			return this.unresolvedImport(cpu, 'avrt.dll', fn);
 		}
 		if (dll === 'mmdevapi.dll') {
 			if (this.audio.dispatchMmdevapi(cpu, fn)) return;
 			if (this.tryCatalogFallback(cpu, dll, fn)) return;
-			throw new Error(`Unimplemented mmdevapi.dll!${fn}`);
+			return this.unresolvedImport(cpu, 'mmdevapi.dll', fn);
 		}
 		if (dll === '__vibeos_cxx_eh__.dll' && fn === '__CxxCatchReturn') {
 			const frame = this.cxxCatchStack.pop();
@@ -5208,7 +5226,7 @@ export class Win32HleSubsystem {
 				return;
 			}
 			if (this.tryCatalogFallback(cpu, dll, fn)) return;
-			throw new Error(`Unimplemented ${dll}!${fn}`);
+			return this.unresolvedImport(cpu, dll, fn);
 		}
 		if (
 			dll === 'dpapi.dll' ||
@@ -5231,7 +5249,7 @@ export class Win32HleSubsystem {
 				return;
 			}
 			if (this.tryCatalogFallback(cpu, dll, fn)) return;
-			throw new Error(`Unimplemented ${dll}!${fn}`);
+			return this.unresolvedImport(cpu, dll, fn);
 		}
 		if (dll === 'bcrypt.dll') {
 			if (this.securityDlls.dispatch(cpu, dll, fn)) return;
@@ -5262,7 +5280,7 @@ export class Win32HleSubsystem {
 				return;
 			}
 			if (this.tryCatalogFallback(cpu, dll, fn)) return;
-			throw new Error(`Unimplemented ${dll}!${fn}`);
+			return this.unresolvedImport(cpu, dll, fn);
 		}
 		if (dll === 'crypt32.dll') {
 			if (this.securityDlls.dispatch(cpu, dll, fn)) return;
@@ -5294,7 +5312,7 @@ export class Win32HleSubsystem {
 				return;
 			}
 			if (this.tryCatalogFallback(cpu, dll, fn)) return;
-			throw new Error(`Unimplemented ${dll}!${fn}`);
+			return this.unresolvedImport(cpu, dll, fn);
 		}
 		if (
 			dll === 'winhttp.dll' ||
@@ -5334,7 +5352,7 @@ export class Win32HleSubsystem {
 				return;
 			}
 			if (this.tryCatalogFallback(cpu, dll, fn)) return;
-			throw new Error(`Unimplemented ${dll}!${fn}`);
+			return this.unresolvedImport(cpu, dll, fn);
 		}
 		if (
 			(dll === 'shlwapi.dll' || dll === 'api-ms-win-core-shlwapi-legacy-l1-1-0.dll') &&
@@ -5560,7 +5578,7 @@ export class Win32HleSubsystem {
 				return;
 			}
 			if (this.tryCatalogFallback(cpu, dll, fn)) return;
-			throw new Error(`Unimplemented ${dll}!${fn}`);
+			return this.unresolvedImport(cpu, dll, fn);
 		}
 		if (
 			dll === 'libegl.dll' ||
@@ -5600,7 +5618,7 @@ export class Win32HleSubsystem {
 				return;
 			}
 			if (this.tryCatalogFallback(cpu, targetDll, fn)) return;
-			throw new Error(`Unimplemented ${dll}!${fn}`);
+			return this.unresolvedImport(cpu, dll, fn);
 		}
 		if (dll === 'dxcore.dll') {
 			if (fn === 'DXCoreCreateAdapterFactory') {
@@ -5610,7 +5628,7 @@ export class Win32HleSubsystem {
 				return;
 			}
 			if (this.tryCatalogFallback(cpu, dll, fn)) return;
-			throw new Error(`Unimplemented ${dll}!${fn}`);
+			return this.unresolvedImport(cpu, dll, fn);
 		}
 		if (dll === 'mdmregistration.dll') {
 			if (fn === 'IsDeviceRegisteredWithManagement') {
@@ -5626,7 +5644,7 @@ export class Win32HleSubsystem {
 				return;
 			}
 			if (this.tryCatalogFallback(cpu, dll, fn)) return;
-			throw new Error(`Unimplemented ${dll}!${fn}`);
+			return this.unresolvedImport(cpu, dll, fn);
 		}
 		if (
 			dll === 'opengl32.dll' ||
@@ -5665,7 +5683,7 @@ export class Win32HleSubsystem {
 				return;
 			}
 			if (this.tryCatalogFallback(cpu, dll, fn)) return;
-			throw new Error(`Unimplemented ${dll}!${fn}`);
+			return this.unresolvedImport(cpu, dll, fn);
 		}
 
 		if (dll === '__vibeos_com__') {
@@ -5862,16 +5880,16 @@ export class Win32HleSubsystem {
 				return;
 			}
 			if (this.tryCatalogFallback(cpu, dll, fn)) return;
-			throw new Error(`Unimplemented ${dll}!${fn}`);
+			return this.unresolvedImport(cpu, dll, fn);
 		}
 		if (dll === 'progwrp.dll') {
 			if (await this.dispatchProgwrp(cpu, fn)) return;
-			throw new Error(`Unimplemented progwrp.dll!${fn}`);
+			return this.unresolvedImport(cpu, 'progwrp.dll', fn);
 		}
 		if (dll === 'chrome_elf.dll') {
 			if (this.dispatchChromeElf(cpu, fn)) return;
 			if (this.tryCatalogFallback(cpu, dll, fn)) return;
-			throw new Error(`Unimplemented chrome_elf.dll!${fn}`);
+			return this.unresolvedImport(cpu, 'chrome_elf.dll', fn);
 		}
 		if (dll === 'bcryptprimitives.dll') {
 			if (this.tryDispatchSync(cpu, thunkAddr)) return;
@@ -5888,12 +5906,12 @@ export class Win32HleSubsystem {
 				return;
 			}
 			if (this.tryCatalogFallback(cpu, dll, fn)) return;
-			throw new Error(`Unimplemented ${dll}!${fn}`);
+			return this.unresolvedImport(cpu, dll, fn);
 		}
 		if (dll === 'd3dcompiler_47.dll') {
 			if (this.dispatchD3dCompiler(cpu, fn)) return;
 			if (this.tryCatalogFallback(cpu, dll, fn)) return;
-			throw new Error(`Unimplemented d3dcompiler_47.dll!${fn}`);
+			return this.unresolvedImport(cpu, 'd3dcompiler_47.dll', fn);
 		}
 		if (dll === 'webview2loader.dll' || dll === 'embeddedbrowserwebview.dll') {
 			if (
@@ -5922,7 +5940,7 @@ export class Win32HleSubsystem {
 				return;
 			}
 			if (this.tryCatalogFallback(cpu, dll, fn)) return;
-			throw new Error(`Unimplemented ${dll}!${fn}`);
+			return this.unresolvedImport(cpu, dll, fn);
 		}
 		if (dll === 'advapi32.dll') {
 			await this.dispatchAdvapi32(cpu, fn);
@@ -6019,7 +6037,7 @@ export class Win32HleSubsystem {
 				return;
 			}
 			if (this.tryCatalogFallback(cpu, dll, fn)) return;
-			throw new Error(`Unimplemented netapi32.dll!${fn}`);
+			return this.unresolvedImport(cpu, 'netapi32.dll', fn);
 		}
 
 		if (dll === 'svrapi.dll') {
@@ -6125,7 +6143,7 @@ export class Win32HleSubsystem {
 			return;
 		}
 		if (this.tryCatalogFallback(cpu, dll, fn)) return;
-		throw new Error(`Unimplemented Win32 HLE import ${dll}!${fn}`);
+		return this.unresolvedImport(cpu, dll, fn);
 	}
 
 	private getUwpHost(): UwpRuntimeHost {
@@ -11255,7 +11273,7 @@ export class Win32HleSubsystem {
 					return;
 				}
 				if (this.tryCatalogFallback(cpu, 'kernel32.dll', fn)) return;
-				throw new Error(`Unimplemented kernel32.dll!${fn}`);
+				return this.unresolvedImport(cpu, 'kernel32.dll', fn);
 			}
 
 			case 'WinExec': {
@@ -11326,7 +11344,7 @@ export class Win32HleSubsystem {
 					return;
 				}
 				if (this.tryCatalogFallback(cpu, 'kernel32.dll', fn)) return;
-				throw new Error(`Unimplemented kernel32.dll!${fn}`);
+				return this.unresolvedImport(cpu, 'kernel32.dll', fn);
 		}
 	}
 
@@ -16592,7 +16610,7 @@ export class Win32HleSubsystem {
 					return;
 				}
 				if (this.tryCatalogFallback(cpu, 'user32.dll', fn)) return;
-				throw new Error(`Unimplemented user32.dll!${fn}`);
+				return this.unresolvedImport(cpu, 'user32.dll', fn);
 		}
 	}
 
@@ -21818,7 +21836,7 @@ export class Win32HleSubsystem {
 
 			default:
 				if (this.tryCatalogFallback(cpu, 'gdi32.dll', fn)) return;
-				throw new Error(`Unimplemented gdi32.dll!${fn}`);
+				return this.unresolvedImport(cpu, 'gdi32.dll', fn);
 		}
 	}
 
@@ -23013,7 +23031,7 @@ export class Win32HleSubsystem {
 			default:
 				if (this.modernDlls.dispatch(cpu, 'vcruntime140.dll', fn)) return;
 				if (this.tryCatalogFallback(cpu, 'msvcrt.dll', fn)) return;
-				throw new Error(`Unimplemented msvcrt.dll!${fn}`);
+				return this.unresolvedImport(cpu, 'msvcrt.dll', fn, true);
 		}
 	}
 
@@ -23369,8 +23387,18 @@ export class Win32HleSubsystem {
 		if (u === HKEY_CURRENT_USER) return 'HKCU';
 		if (u === HKEY_LOCAL_MACHINE) return 'HKLM';
 		if (u === HKEY_USERS) return 'HKU';
+		if (u === HKEY_CURRENT_CONFIG) return 'HKLM\\System\\CurrentControlSet\\Hardware Profiles\\Current';
 		const opened = this.regHandles.get(u);
 		return opened ? opened.keyPath : null;
+	}
+
+	// advapi32 never closes a predefined root (HKEY_CLASSES_ROOT to HKEY_DYN_DATA, plus the two
+	// HKEY_PERFORMANCE_TEXT keys): RegCloseKey on one returns ERROR_SUCCESS, and RegOpenKey with an
+	// empty subkey hands the root straight back. wxWidgets (Audacity 1.0) opens HKCR that way, closes
+	// it, and shows "Can't close registry key 'HKCR'" when the close fails.
+	private isPredefinedHkey(hKey: number): boolean {
+		const u = hKey >>> 0;
+		return (u >= HKEY_CLASSES_ROOT && u <= HKEY_DYN_DATA) || u === 0x8000_0050 || u === 0x8000_0060;
 	}
 
 	private encodeRegValue(val: RegValue, isWide: boolean): Uint8Array {
@@ -23800,16 +23828,31 @@ export class Win32HleSubsystem {
 				const hKey = this.readArg(cpu, 0);
 				const lpSubKey = this.readArg(cpu, 1);
 				const phkResult = isEx ? this.readArg(cpu, 4) : this.readArg(cpu, 2);
+				if (phkResult === 0) {
+					this.returnStdcall(cpu, 87, argc); // ERROR_INVALID_PARAMETER
+					return;
+				}
+				// the Ex form clears *phkResult before any failure path, like advapi32
+				if (isEx) this.mem.writeU32(phkResult, 0);
 
 				const basePath = this.resolveHkeyPrefix(hKey);
 				if (!basePath) {
 					this.returnStdcall(cpu, 6, argc); // ERROR_INVALID_HANDLE
 					return;
 				}
-				const subKey = lpSubKey !== 0 ? this.readStr(lpSubKey, isWide) : '';
+				let subKey = lpSubKey !== 0 ? this.readStr(lpSubKey, isWide) : '';
+				// RegOpenKey (not Ex) with a NULL or empty subkey returns the handle it was given
+				if (!isEx && !subKey) {
+					this.mem.writeU32(phkResult, hKey >>> 0);
+					this.returnStdcall(cpu, 0, argc);
+					return;
+				}
+				// NT accepts one leading backslash under HKEY_CLASSES_ROOT
+				if (hKey >>> 0 === HKEY_CLASSES_ROOT && subKey.startsWith('\\')) subKey = subKey.slice(1);
 				const fullPath = subKey ? `${basePath}\\${subKey}` : basePath;
 				const res = this.kernel.NtOpenKey(fullPath);
 				if (!ntSuccess(res.status)) {
+					if (!isEx) this.mem.writeU32(phkResult, 0);
 					this.returnStdcall(cpu, 2, argc); // ERROR_FILE_NOT_FOUND
 					return;
 				}
@@ -23839,6 +23882,12 @@ export class Win32HleSubsystem {
 					return;
 				}
 				const subKey = lpSubKey !== 0 ? this.readStr(lpSubKey, isWide) : '';
+				// RegCreateKey (not Ex) with a NULL or empty subkey returns the handle it was given
+				if (!isEx && !subKey) {
+					if (phkResult !== 0) this.mem.writeU32(phkResult, hKey >>> 0);
+					this.returnStdcall(cpu, 0, argc);
+					return;
+				}
 				const fullPath = subKey ? `${basePath}\\${subKey}` : basePath;
 				const res = this.kernel.NtCreateKey(fullPath);
 				if (!ntSuccess(res.status)) {
@@ -24006,6 +24055,8 @@ export class Win32HleSubsystem {
 				if (rec) {
 					this.kernel.NtClose(rec.ntHandle);
 					this.regHandles.delete(hKey);
+					this.returnStdcall(cpu, 0, 1);
+				} else if (this.isPredefinedHkey(hKey)) {
 					this.returnStdcall(cpu, 0, 1);
 				} else {
 					this.returnStdcall(cpu, 6, 1);
@@ -24613,7 +24664,7 @@ export class Win32HleSubsystem {
 			default:
 				if (this.securityDlls.dispatch(cpu, 'advapi32.dll', fn)) return;
 				if (this.tryCatalogFallback(cpu, 'advapi32.dll', fn)) return;
-				throw new Error(`Unimplemented advapi32.dll!${fn}`);
+				return this.unresolvedImport(cpu, 'advapi32.dll', fn);
 		}
 	}
 
@@ -25441,7 +25492,7 @@ export class Win32HleSubsystem {
 					return;
 				}
 				if (this.tryCatalogFallback(cpu, 'shell32.dll', fn)) return;
-				throw new Error(`Unimplemented shell32.dll!${fn}`);
+				return this.unresolvedImport(cpu, 'shell32.dll', fn);
 		}
 	}
 
@@ -27006,7 +27057,7 @@ export class Win32HleSubsystem {
 					return;
 				}
 				if (this.tryCatalogFallback(cpu, 'comctl32.dll', fn)) return;
-				throw new Error(`Unimplemented comctl32.dll!${fn}`);
+				return this.unresolvedImport(cpu, 'comctl32.dll', fn);
 		}
 	}
 
@@ -27601,7 +27652,7 @@ export class Win32HleSubsystem {
 					return;
 				}
 				if (this.tryCatalogFallback(cpu, 'ddraw.dll', fn)) return;
-				throw new Error(`Unimplemented ddraw.dll!${fn}`);
+				return this.unresolvedImport(cpu, 'ddraw.dll', fn);
 			}
 		}
 	}
@@ -27759,7 +27810,7 @@ export class Win32HleSubsystem {
 			}
 			default:
 				if (this.tryCatalogFallback(cpu, 'gdiplus.dll', fn)) return;
-				throw new Error(`Unimplemented gdiplus.dll!${fn}`);
+				return this.unresolvedImport(cpu, 'gdiplus.dll', fn);
 		}
 	}
 
@@ -27816,7 +27867,7 @@ export class Win32HleSubsystem {
 
 			default:
 				if (this.tryCatalogFallback(cpu, 'cards.dll', fn)) return;
-				throw new Error(`Unimplemented cards.dll!${fn}`);
+				return this.unresolvedImport(cpu, 'cards.dll', fn);
 		}
 	}
 
@@ -28787,7 +28838,7 @@ export class Win32HleSubsystem {
 					return;
 				}
 				if (this.tryCatalogFallback(cpu, 'ntdll.dll', fn)) return;
-				throw new Error(`Unimplemented ntdll.dll!${fn}`);
+				return this.unresolvedImport(cpu, 'ntdll.dll', fn);
 			}
 		}
 	}
@@ -29231,7 +29282,7 @@ export class Win32HleSubsystem {
 
 			default:
 				if (this.tryCatalogFallback(cpu, 'comdlg32.dll', fn)) return;
-				throw new Error(`Unimplemented comdlg32.dll!${fn}`);
+				return this.unresolvedImport(cpu, 'comdlg32.dll', fn);
 		}
 	}
 
@@ -29261,7 +29312,7 @@ export class Win32HleSubsystem {
 
 			default:
 				if (this.tryCatalogFallback(cpu, 'winspool.drv', fn)) return;
-				throw new Error(`Unimplemented winspool.drv!${fn}`);
+				return this.unresolvedImport(cpu, 'winspool.drv', fn);
 		}
 	}
 
@@ -29282,7 +29333,7 @@ export class Win32HleSubsystem {
 
 			default:
 				if (this.tryCatalogFallback(cpu, 'vdmdbg.dll', fn)) return;
-				throw new Error(`Unimplemented vdmdbg.dll!${fn}`);
+				return this.unresolvedImport(cpu, 'vdmdbg.dll', fn);
 		}
 	}
 
@@ -29325,7 +29376,7 @@ export class Win32HleSubsystem {
 
 			default:
 				if (this.tryCatalogFallback(cpu, 'winsta.dll', fn)) return;
-				throw new Error(`Unimplemented winsta.dll!${fn}`);
+				return this.unresolvedImport(cpu, 'winsta.dll', fn);
 		}
 	}
 

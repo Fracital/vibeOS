@@ -535,6 +535,35 @@ function dispatchImm32(cpu: X86Cpu, mem: GuestMemory, fn: string): boolean {
 		case 'ImmIsIME':
 			returnStdcall(cpu, mem, 0, 1);
 			return true;
+
+		// Cicero (Text Services Framework) queries. The HLE has no TSF, which is a Windows install
+		// with CUAS off: Cicero is not enabled or started in any thread, the text frame service
+		// counts as disabled, and the toolbar and CoInit skip-mode calls have nothing to act on.
+		// mspaint (XP and later) calls CtfImmIsCiceroEnabled at startup.
+		case 'CtfImmIsCiceroEnabled':
+		case 'CtfImmIsCiceroStartedInThread':
+		case 'CtfImmEnterCoInitCountSkipMode':
+		case 'CtfImmLeaveCoInitCountSkipMode':
+		case 'CtfImmHideToolbarWnd':
+			returnStdcall(cpu, mem, 0, 0);
+			return true;
+		case 'CtfImmIsTextFrameServiceDisabled':
+		case 'ImmDisableLegacyIME':
+			returnStdcall(cpu, mem, 1, 0);
+			return true;
+		case 'CtfImmCoUninitialize':
+			returnStdcall(cpu, mem, 0, 0);
+			return true;
+		case 'CtfImmRestoreToolbarWnd':
+		case 'CtfImmSetCiceroStartInThread':
+		case 'CtfImmSetAppCompatFlags':
+		case 'CtfImmLastEnabledWndDestroy':
+			returnStdcall(cpu, mem, 0, 1);
+			return true;
+		case 'ImmDisableTextFrameService':
+			// BOOL ImmDisableTextFrameService(DWORD idThread)
+			returnStdcall(cpu, mem, 1, 1);
+			return true;
 		default:
 			return false;
 	}

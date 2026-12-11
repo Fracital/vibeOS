@@ -24,7 +24,10 @@ export type Win32FallbackCategory =
 	| 'not-implemented'
 	| 'hresult-notimpl'
 	| 'ntstatus-notimpl'
-	| 'winerror-notimpl';
+	| 'winerror-notimpl'
+	// no arity known: nothing popped (Win32HleSubsystem.unresolvedImport)
+	| 'arity-unknown'
+	| 'cdecl-unknown';
 
 export interface Win32FallbackBehavior {
 	argCount: number;
@@ -326,7 +329,7 @@ export const WIN32_STDCALL_CATALOG_PACKED: Readonly<Record<string, Readonly<Reco
 		9: 'WinHttpGetProxyForUrlHvsi',
 	},
 	imm32: {
-		0: 'ImmCreateContext',
+		0: 'CtfImmCoUninitialize CtfImmEnterCoInitCountSkipMode CtfImmHideToolbarWnd CtfImmIsCiceroEnabled CtfImmIsCiceroStartedInThread CtfImmIsTextFrameServiceDisabled CtfImmLeaveCoInitCountSkipMode ImmCreateContext ImmDisableLegacyIME',
 		1: 'CtfImmGetCompatibleKeyboardLayout CtfImmIsGuidMapEnable CtfImmLastEnabledWndDestroy CtfImmRestoreToolbarWnd CtfImmSetAppCompatFlags CtfImmSetCiceroStartInThread GetKeyboardLayoutCP ImmActivateLayout ImmCreateIMCC ImmDestroyContext ImmDestroyIMCC ImmDestroySoftKeyboard ImmDisableIME ImmDisableIme ImmDisableTextFrameService ImmFreeLayout ImmGenerateMessage ImmGetAppCompatFlags ImmGetContext ImmGetDefaultIMEWnd ImmGetIMCCLockCount ImmGetIMCCSize ImmGetIMCLockCount ImmGetOpenStatus ImmGetVirtualKey ImmIMPQueryIMEA ImmIMPQueryIMEW ImmIsIME ImmLoadIME ImmLockClientImc ImmLockIMC ImmLockIMCC ImmLockImeDpi ImmPutImeMenuItemsIntoMappedFile ImmUnlockClientImc ImmUnlockIMC ImmUnlockIMCC ImmUnlockImeDpi ImmWINNLSGetEnableStatus ImmWINNLSGetIMEHotkey',
 		2: 'CtfImmGenerateMessage CtfImmGetIMEFileName CtfImmSetDefaultRemoteKeyboardLayout CtfImmTIMActivate ImmAssociateContext ImmGetCandidateListCountA ImmGetCandidateListCountW ImmGetCompositionFontA ImmGetCompositionFontW ImmGetCompositionWindow ImmGetProperty ImmGetStatusWindowPos ImmIMPGetIMEA ImmIMPGetIMEW ImmIMPSetIMEA ImmIMPSetIMEW ImmInstallIMEA ImmInstallIMEW ImmLoadLayout ImmReSizeIMCC ImmRegisterClient ImmReleaseContext ImmSendIMEMessageExA ImmSendIMEMessageExW ImmSetActiveContextConsoleIME ImmSetCandidateWindow ImmSetCompositionFontA ImmSetCompositionFontW ImmSetCompositionWindow ImmSetOpenStatus ImmSetStatusWindowPos ImmShowSoftKeyboard ImmSimulateHotKey ImmWINNLSEnableIME',
 		3: 'CtfImmGetGuidAtom CtfImmNotify ImmAssociateContextEx ImmEnumInputContext ImmGetCandidateWindow ImmGetConversionStatus ImmGetDescriptionA ImmGetDescriptionW ImmGetIMEFileNameA ImmGetIMEFileNameW ImmGetImeInfoEx ImmGetRegisterWordStyleA ImmGetRegisterWordStyleW ImmRequestMessageA ImmRequestMessageW ImmSetActiveContext ImmSetConversionStatus ImmSystemHandler',

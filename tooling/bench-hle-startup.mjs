@@ -93,10 +93,11 @@ function enumerateTargets(mode, onlyApps) {
 	const index = JSON.parse(brotliDecompressSync(readFileSync(join(repoRoot, 'public/catalogs/apps-index.json.br'))).toString('utf8'));
 	const targets = [];
 	for (const [appId, entry] of Object.entries(index.apps)) {
-		if (onlyApps && !onlyApps.has(appId)) continue;
-		const versions = (entry.versions || []).filter(isWin32Version);
+		// --apps takes app ids (every version) or target ids like mspaint@winxp (that one version)
+		const wholeApp = !onlyApps || onlyApps.has(appId);
+		const versions = (entry.versions || []).filter(isWin32Version).filter((v) => wholeApp || onlyApps.has(`${appId}@${v.versionId}`));
 		if (versions.length === 0) continue;
-		const picked = mode === 'best' ? [...versions].sort((a, b) => rankVersion(a) - rankVersion(b)).slice(0, 1) : versions;
+		const picked = mode === 'best' && wholeApp ? [...versions].sort((a, b) => rankVersion(a) - rankVersion(b)).slice(0, 1) : versions;
 		for (const v of picked) {
 			targets.push({
 				kind: 'portable',
@@ -368,6 +369,9 @@ function crashCause(message) {
 	return { kind: 'error', detail: message.slice(0, 160) };
 }
 
+// --hle-opts='{"enableJit":false}' merges extra X86HleKernel options, for A/B runs
+const hleOptions = JSON.parse(argValue('hle-opts', '{}'));
+
 async function runWorkerTarget(target, budgetMs) {
 	const { registerHooks } = await import('node:module');
 	registerHooks({
@@ -468,6 +472,7 @@ async function runWorkerTarget(target, budgetMs) {
 		compatProfile,
 		memoryMb: 64,
 		maxMemoryMb: 256,
+		...hleOptions,
 		resolveDllBytes: async (dllName) => {
 			const lower = dllName.replace(/^.*[/\\]/, '').toLowerCase();
 			if (KNOWN_COMPANIONS.has(lower)) {
@@ -830,7 +835,7 @@ async function runParent() {
 	const t0 = Date.now();
 	const runOne = (target) =>
 		new Promise((done) => {
-			const child = fork(import.meta.filename, ['--worker', `--cache=${cacheDir}`, `--budget-ms=${budgetMs}`, `--src-root=${srcRoot}`], {
+			const child = fork(import.meta.filename, ['--worker', `--cache=${cacheDir}`, `--budget-ms=${budgetMs}`, `--src-root=${srcRoot}`, `--hle-opts=${JSON.stringify(hleOptions)}`], {
 				execArgv: [`--max-old-space-size=${heapMb}`, '--no-warnings', '--stack-size=4000'],
 				stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
 			});
@@ -868,7 +873,7 @@ async function runParent() {
 	const out = {
 		generatedAt: new Date().toISOString(),
 		wallSeconds: Math.round((Date.now() - t0) / 1000),
-		host: { load1Start: load0, load1End: loadavg()[0], jobs, budgetMs, mode },
+		host: { load1Start: load0, load1End: loadavg()[0], jobs, budgetMs, mode, hleOptions },
 		aggregate: agg,
 		results,
 	};
