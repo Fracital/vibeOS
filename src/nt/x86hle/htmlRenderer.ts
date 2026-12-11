@@ -7932,10 +7932,14 @@ export class Win32HtmlRenderer {
 			km.rows = [];
 			if (reopened) this.kbdOpenTop(reopened);
 		}
+		const clearRows = () => {
+			bar.querySelectorAll('.w32-menu-item.w32-kbd-hot').forEach((el) => el.classList.remove('w32-kbd-hot'));
+		};
 		const moveTop = (delta: number) => {
 			const i = tops.indexOf(km.top);
 			const next = tops[(i + delta + tops.length) % tops.length];
 			const wasOpen = km.rows.length > 0;
+			clearRows();
 			if (wasOpen) this.closeOpenMenu();
 			km.top = next;
 			this.setKbdHot(tops, next);
@@ -7968,6 +7972,7 @@ export class Win32HtmlRenderer {
 					const popped = km.rows.pop();
 					popped?.classList.remove('w32-kbd-hot');
 				} else if (level === 1) {
+					clearRows();
 					this.closeOpenMenu();
 					km.rows = [];
 				} else {
