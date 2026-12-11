@@ -118,9 +118,14 @@ export function openNtUtilityRoute(ctx: NtUtilityContext, route: NtUtilityRoute)
 function mountControlPanel(ctx: NtUtilityContext, handle: ControlPanelWindowHandle): DesktopWindow {
 	const cpEra = controlPanelEraFor(ctx.era);
 	const titleFor = (): string => {
-		const active = handle.getState().activeAppletId;
-		const applet = active ? handle.registry.getApplet(active) : undefined;
-		return applet ? handle.registry.getAppletDisplayName(applet, cpEra) : 'Control Panel';
+		const state = handle.getState();
+		const applet = state.activeAppletId ? handle.registry.getApplet(state.activeAppletId) : undefined;
+		if (!applet) return 'Control Panel';
+
+		// main.cpl holds two applets (@0 Mouse, @1 Keyboard); the title names the one asked for
+		const subApplets = applet.subApplets ?? [];
+		if (subApplets.length > 1 && subApplets[state.activeSubIndex]) return subApplets[state.activeSubIndex];
+		return handle.registry.getAppletDisplayName(applet, cpEra);
 	};
 	return ctx.api.openWindow({
 		title: titleFor(),
