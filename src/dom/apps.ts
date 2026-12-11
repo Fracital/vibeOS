@@ -28,6 +28,7 @@ import {
 	launchWin32Command,
 	openBundledWin32App,
 	openEmulatedWinXpApp,
+	openNtMsiInstaller,
 	openPortableAppCatalog,
 	openPortableVapp,
 	openProfileWin32App,
@@ -1799,6 +1800,16 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			}
 
 			const ext = extractWindowsExtension(vmParsed.relPath);
+
+			// an installer package is data for msiexec, not a PE image to run
+			if (mount && ext === '.msi') {
+				openNtMsiInstaller(
+					desktopApi,
+					{ path: targetWinPath, readBytes: () => mount.readFile(vmParsed.relPath) },
+					vmProfile,
+				);
+				return;
+			}
 			if (mount && WINDOWS_DIRECT_EXEC_EXTENSIONS.has(ext)) {
 				openWin32ExeFromVmDisk(desktopApi, mount, vmParsed.relPath, extraArgs);
 				return;
@@ -1825,6 +1836,10 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 		}
 
 		const activeProfile = getActiveWin32CompatProfile();
+		if (/\.msi$/i.test(targetPath)) {
+			openNtMsiInstaller(desktopApi, { path: targetPath }, activeProfile);
+			return;
+		}
 		const driveCtx = parseWindowsDriveContext(targetPath);
 		const winTarget = driveCtx ? driveCtx.winPath : `Z:${targetPath.replace(/\//g, '\\')}`;
 		if (vmAppExe) {

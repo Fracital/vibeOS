@@ -97,6 +97,16 @@ import {
 	SUPERMIUM_VERSION,
 	SupermiumProfiler,
 } from '../nt/x86hle/supermiumRunner';
+import { routeControlArgs, routeNtUtilityCommand } from './ntUtilityRoute';
+import {
+	openNtAdminTools,
+	openNtControlPanel,
+	openNtMmc,
+	openNtMsiPackage,
+	openNtUtilityRoute,
+	type NtMsiPackageSource,
+	type NtUtilityContext,
+} from './ntUtilityHost';
 
 export interface BundledWin32AppExtraFile {
 	url: string;
@@ -945,6 +955,16 @@ export function openProfileWin32App(
 	args: readonly string[] = [],
 	overrides?: { title?: string; icon?: string; id?: string },
 ): DesktopWindow {
+	// the real control.exe is a launcher stub that exits with code 1 after a few hundred
+	// instructions (the "Control Panel exited" error), so every path that would run
+	// Windows/System32/control.exe opens the era Control Panel host instead
+	if (key === 'control') {
+		const route = routeControlArgs(args.join(' '));
+		const ctx = createNtUtilityContext(api, profile);
+		if (route.kind === 'control-panel') return openNtControlPanel(ctx, route.applet, route.subIndex, route.tab);
+		if (route.kind === 'mmc') return openNtMmc(ctx, route.snapIn);
+		return openNtAdminTools(ctx);
+	}
 	const tmpl = PROFILE_INBOX_APPS[key];
 	const modern = isModernWin32CompatProfile(profile);
 	const exeName = modern && tmpl.modernExeName ? tmpl.modernExeName : tmpl.exeName;
@@ -1109,6 +1129,53 @@ function splitCommandLine(raw: string): { target: string; args: string[] } {
 	return { target: tokens[0] ?? '', args: tokens.slice(1) };
 }
 
+const ntUtilityKernels = new Map<string, Promise<NtKernel>>();
+
+function ntUtilityKernelFor(profile: Win32CompatProfile | undefined): Promise<NtKernel> {
+	const key = profile ?? 'default';
+	let pending = ntUtilityKernels.get(key);
+	if (!pending) {
+		pending = getKernel().then((vibeKernel) => initNtKernelForProfile(vibeKernel.fs, profile));
+		// a failed init must not stick: the next utility window retries
+		pending.catch(() => ntUtilityKernels.delete(key));
+		ntUtilityKernels.set(key, pending);
+	}
+	return pending;
+}
+
+// captures the session the request came from, since the utility windows call back
+// (cmd's start, rundll32 url.dll) after the session's synchronous launch scope has ended
+function createNtUtilityContext(api: DesktopAPI, profile: Win32CompatProfile | undefined): NtUtilityContext {
+	const sessionApi = activeWin32SessionDesktopApi;
+	const sessionEra = activeWin32SessionEra;
+	const era = resolveWin32IconEra(profile);
+	const hostApi = resolveWin32HostApi(api);
+	const relaunch = (command: string, parameters = ''): boolean => {
+		const run = (): boolean =>
+			profile
+				? withWin32CompatProfile(profile, () => launchWin32Command(api, command, parameters, profile))
+				: launchWin32Command(api, command, parameters);
+		return sessionApi && sessionEra ? withWin32SessionDesktopApi(sessionApi, sessionEra, run) : run();
+	};
+	return {
+		api: hostApi,
+		era,
+		profileKey: profile ?? era,
+		getNtKernel: () => ntUtilityKernelFor(profile),
+		launch: relaunch,
+		openUrl: (url) => api.openBrowser(url),
+	};
+}
+
+// a .msi opened from Thunar or a mounted VM disk, outside any Windows session
+export function openNtMsiInstaller(
+	api: DesktopAPI,
+	source: NtMsiPackageSource,
+	profile?: Win32CompatProfile,
+): DesktopWindow {
+	return openNtMsiPackage(createNtUtilityContext(api, profile ?? activeWin32CompatOverride), source);
+}
+
 export function launchWin32Command(
 	api: DesktopAPI,
 	rawCommand: string,
@@ -1132,6 +1199,17 @@ export function launchWin32Command(
 	if (!target) return false;
 
 	const effectiveProfile = explicitProfile ?? activeWin32CompatOverride;
+
+	// control.exe, rundll32, cmd.exe, msiexec and the MMC snap-ins run on the TS NT utility
+	// hosts inside a Windows session; outside one only .msi packages do, so XFCE keeps its own
+	// settings manager for "control"
+	const ntRoute = routeNtUtilityCommand(trimmed, rawParameters, {
+		windowsSession: effectiveProfile !== undefined || activeWin32SessionDesktopApi !== undefined,
+	});
+	if (ntRoute) {
+		return openNtUtilityRoute(createNtUtilityContext(api, effectiveProfile), ntRoute);
+	}
+
 	const rawBase = basenameOf(target).toLowerCase();
 	const base = rawBase.replace(/\.exe$/i, '');
 
@@ -1144,7 +1222,9 @@ export function launchWin32Command(
 	}
 
 	const inboxKey = WIN32_COMMAND_TO_INBOX_KEY[rawBase] ?? WIN32_COMMAND_TO_INBOX_KEY[base];
-	if (inboxKey) {
+
+	// outside a Windows session "control" is the XFCE settings manager (WIN32_COMMAND_ALIASES)
+	if (inboxKey && !(inboxKey === 'control' && !effectiveProfile)) {
 		const tmpl = PROFILE_INBOX_APPS[inboxKey];
 		if (isModernWin32CompatProfile(effectiveProfile) || !tmpl.legacyAppId) {
 			const launchProfile = effectiveProfile ?? tmpl.defaultProfile ?? 'win10';

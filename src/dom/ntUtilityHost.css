@@ -1,0 +1,221 @@
+/* client areas of the pure TS NT utility windows (src/dom/ntUtilityHost.ts) */
+
+.ntu-client {
+	padding: 0;
+	overflow: hidden;
+	display: flex;
+	flex-direction: column;
+}
+
+.ntu-client > .vcp-root,
+.ntu-client > .ntu-mmc,
+.ntu-client > .ntu-cmd,
+.ntu-client > .ntu-msi,
+.ntu-client > .ntu-admin {
+	flex: 1;
+	min-height: 0;
+}
+
+/* cmd.exe console: conhost's black buffer and 16 color gray */
+.ntu-cmd {
+	overflow: auto;
+	background: #000000;
+	color: #c0c0c0;
+	font-family: 'Inconsolata', 'Roboto Mono', monospace;
+	font-size: 14px;
+	line-height: 1.2;
+	padding: 2px 4px;
+	cursor: text;
+}
+
+.ntu-cmd-terminal {
+	background: #0c0c0c;
+	color: #cccccc;
+	padding: 8px 10px;
+}
+
+.ntu-cmd-output {
+	margin: 0;
+	font: inherit;
+	white-space: pre-wrap;
+	word-break: break-all;
+}
+
+.ntu-cmd-line {
+	display: flex;
+	white-space: pre;
+}
+
+.ntu-cmd-line[hidden] {
+	display: none;
+}
+
+.ntu-cmd-input {
+	flex: 1;
+	min-width: 0;
+	border: none;
+	outline: none;
+	padding: 0;
+	margin: 0;
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	caret-color: currentColor;
+}
+
+/* Windows Installer wizard */
+.ntu-msi {
+	display: flex;
+	flex-direction: column;
+	font-family: Tahoma, 'Open Sans', sans-serif;
+	font-size: 12px;
+	color: #000000;
+	background: #d4d0c8;
+}
+
+.ntu-msi-xp {
+	background: #ece9d8;
+}
+
+.ntu-msi-modern {
+	background: #f0f0f0;
+	font-family: 'Segoe UI', 'Open Sans', sans-serif;
+}
+
+.ntu-msi-banner {
+	background: #ffffff;
+	border-bottom: 1px solid #808080;
+	padding: 12px 16px;
+}
+
+.ntu-msi-heading {
+	margin: 0 0 6px;
+	font-size: 14px;
+	font-weight: bold;
+}
+
+.ntu-msi-modern .ntu-msi-heading {
+	font-weight: normal;
+	font-size: 16px;
+	color: #003399;
+}
+
+.ntu-msi-sub {
+	margin: 0;
+}
+
+.ntu-msi-body {
+	flex: 1;
+	min-height: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	padding: 12px 16px;
+}
+
+.ntu-msi-progress {
+	width: 100%;
+}
+
+.ntu-msi-progress[hidden],
+.ntu-msi-log[hidden],
+.ntu-msi-btn[hidden] {
+	display: none;
+}
+
+.ntu-msi-log {
+	flex: 1;
+	min-height: 0;
+	overflow: auto;
+	margin: 0;
+	padding: 4px;
+	background: #ffffff;
+	border: 1px solid #808080;
+	font-family: 'Inconsolata', 'Roboto Mono', monospace;
+	font-size: 11px;
+	white-space: pre-wrap;
+}
+
+.ntu-msi-buttons {
+	display: flex;
+	justify-content: flex-end;
+	gap: 8px;
+	padding: 10px 16px;
+	border-top: 1px solid #808080;
+}
+
+.ntu-msi-btn {
+	min-width: 75px;
+	padding: 3px 10px;
+	font: inherit;
+}
+
+/* MMC row selection; the snap-in theme css (getMmcThemeCss) only styles the tree selection */
+.ntu-mmc {
+	display: flex;
+	flex-direction: column;
+}
+
+.ntu-mmc .mmc-root {
+	flex: 1;
+	min-height: 0;
+}
+
+.ntu-mmc .mmc-row {
+	cursor: default;
+}
+
+.ntu-mmc .mmc-row.is-selected td {
+	background: #316ac5;
+	color: #ffffff;
+}
+
+/* Administrative Tools folder */
+.ntu-admin {
+	overflow: auto;
+	background: #ffffff;
+	font-family: Tahoma, 'Open Sans', sans-serif;
+	font-size: 12px;
+}
+
+.ntu-admin-win7,
+.ntu-admin-win10 {
+	font-family: 'Segoe UI', 'Open Sans', sans-serif;
+}
+
+.ntu-admin-list {
+	list-style: none;
+	margin: 0;
+	padding: 6px;
+}
+
+.ntu-admin-item {
+	display: grid;
+	grid-template-columns: 32px 1fr;
+	grid-template-rows: auto auto;
+	column-gap: 8px;
+	width: 100%;
+	padding: 4px 6px;
+	border: 1px solid transparent;
+	background: transparent;
+	text-align: left;
+	font: inherit;
+	color: inherit;
+	cursor: default;
+}
+
+.ntu-admin-item:focus {
+	outline: 1px dotted #000000;
+	background: #316ac5;
+	color: #ffffff;
+}
+
+.ntu-admin-item img {
+	grid-row: 1 / span 2;
+	width: 32px;
+	height: 32px;
+}
+
+.ntu-admin-desc {
+	opacity: 0.75;
+}
