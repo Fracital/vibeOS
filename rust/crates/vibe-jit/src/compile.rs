@@ -18,6 +18,8 @@ const RCX: usize = 1;
 const RDX: usize = 2;
 const RSP: usize = 4;
 const RBP: usize = 5;
+const RSI: usize = 6;
+const RDI: usize = 7;
 
 const UD: u8 = 6;
 const DE: u8 = 0;
@@ -112,12 +114,6 @@ fn writes_memory(ins: &Instruction) -> bool {
 /// Whether translate() handles this instruction.
 fn supported(ins: &Instruction, rex: u8) -> bool {
 	use Mnemonic::*;
-	if ins.has_rep_prefix() || ins.has_repne_prefix() {
-		// F2/F3 on these opcodes are ignored by the CPU, except where noted below
-		if !matches!(ins.mnemonic(), Nop | Pause) && ins.code().is_string_instruction() {
-			return false;
-		}
-	}
 	match ins.mnemonic() {
 		Add | Adc | Sub | Sbb | Cmp | And | Or | Xor | Test | Inc | Dec | Neg | Not | Mov | Movzx | Movsx | Movsxd | Lea | Xchg | Imul | Mul
 		| Div | Idiv => gpr_ops(ins),
@@ -142,6 +138,12 @@ fn supported(ins: &Instruction, rex: u8) -> bool {
 		Push | Pop => gpr_ops(ins),
 		Pushf | Pushfd | Pushfq | Popf | Popfd | Popfq | Leave => true,
 		Ud2 => true,
+		Bt | Bts | Btr | Btc | Bsf | Bsr | Tzcnt | Lzcnt | Popcnt | Xadd | Cmpxchg | Movbe => gpr_ops(ins),
+		Shld | Shrd => gpr_ops(ins) || ins.op2_kind() == OpKind::Register,
+		Salc => true,
+		Pusha | Pushad | Popa | Popad => true,
+		Movsb | Movsw | Movsd | Movsq | Stosb | Stosw | Stosd | Stosq | Lodsb | Lodsw | Lodsd | Lodsq | Cmpsb | Cmpsw | Cmpsd | Cmpsq | Scasb
+		| Scasw | Scasd | Scasq => ins.code().is_string_instruction(),
 		_ => false,
 	}
 }
@@ -829,6 +831,35 @@ impl Tr<'_, '_> {
 		}
 	}
 
+	/// Writes `vals` (each `size` bytes, lowest address first) as one access.
+	fn mem_write_block(&mut self, lin: Value, size: usize, vals: &[Value]) {
+		let total = size * vals.len();
+		let ty = int_ty(size);
+		match self.opts.memory {
+			MemoryModel::Flat => {
+				let p = self.flat_ptr(lin, total);
+				for (k, v) in vals.iter().enumerate() {
+					let nv = self.b.ins().ireduce(ty, *v);
+					self.b.ins().store(MemFlagsData::new().with_notrap(), nv, p, (k * size) as i32);
+				}
+			}
+			MemoryModel::Callback => {
+				for (k, v) in vals.iter().enumerate() {
+					let nv = self.b.ins().ireduce(ty, *v);
+					self.b.ins().store(mf(), nv, self.st, OFF_SCRATCH + (k * size) as i32);
+				}
+				let f = self.b.ins().load(types::I64, mf(), self.st, OFF_BUS_WRITE);
+				let ctx = self.b.ins().load(types::I64, mf(), self.st, OFF_BUS_CTX);
+				let buf = self.b.ins().iadd_imm_s(self.st, OFF_SCRATCH as i64);
+				let len = self.b.ins().iconst(types::I32, total as i64);
+				let call = self.b.ins().call_indirect(self.bus_sig, f, &[ctx, lin, buf, len]);
+				let r = self.b.inst_results(call)[0];
+				let ok = self.b.ins().icmp_imm_s(IntCC::Equal, r, 0);
+				self.check(ok, PF_VEC);
+			}
+		}
+	}
+
 	fn mem_write(&mut self, lin: Value, size: usize, v: Value) {
 		let ty = int_ty(size);
 		let nv = if size == 8 { v } else { self.b.ins().ireduce(ty, v) };
@@ -1122,6 +1153,303 @@ impl Tr<'_, '_> {
 		self.flags = Flags::Known;
 	}
 
+	/// Sets one flag bit (0/1 value) in the rflags variable; flags must be Known.
+	fn set_flag_bits(&mut self, f: u64, v: Value) {
+		let rf = self.b.use_var(self.rflags);
+		let rf = self.b.ins().band_imm_s(rf, !f as i64);
+		let s = self.b.ins().ishl_imm_s(v, f.trailing_zeros() as i64);
+		let rf = self.b.ins().bor(rf, s);
+		self.b.def_var(self.rflags, rf);
+	}
+
+	fn bit_test(&mut self) {
+		use Mnemonic::*;
+		let m = self.ins.mnemonic();
+		let w = self.op_bits(0);
+		let n = (w / 8) as u64;
+		let off = self.read_op(1);
+		let bit = self.b.ins().band_imm_s(off, (w - 1) as i64);
+		let mem = if self.ins.op0_kind() == OpKind::Memory {
+			let ea = self.ea(None);
+			let ea = if self.ins.op1_kind() == OpKind::Register {
+				// a register bit offset is signed and reaches outside the addressed operand
+				let so = self.sext(off, w);
+				let so = self.b.ins().sshr_imm_s(so, w.trailing_zeros() as i64);
+				let so = self.b.ins().imul_imm_s(so, n as i64);
+				let a = self.b.ins().iadd(ea, so);
+				if self.asz < 64 { self.b.ins().band_imm_s(a, mask(self.asz) as i64) } else { a }
+			} else {
+				ea
+			};
+			let seg = seg_index(self.ins.memory_segment());
+			Some(self.linear(seg, ea, n))
+		} else {
+			None
+		};
+		let v = match mem {
+			Some(a) => self.mem_read(a, n as usize),
+			None => self.read_op(0),
+		};
+		let cf = self.b.ins().ushr(v, bit);
+		let cf = self.b.ins().band_imm_s(cf, 1);
+		if m != Bt {
+			let one = self.c(1);
+			let bm = self.b.ins().ishl(one, bit);
+			let r = match m {
+				Bts => self.b.ins().bor(v, bm),
+				Btr => {
+					let nb = self.b.ins().bnot(bm);
+					self.b.ins().band(v, nb)
+				}
+				_ => self.b.ins().bxor(v, bm),
+			};
+			match mem {
+				Some(a) => self.mem_write(a, n as usize, r),
+				None => self.write_op(0, r),
+			}
+		}
+		self.materialize();
+		self.set_flag_bits(CF, cf);
+	}
+
+	fn shift_double(&mut self) {
+		let left = self.ins.mnemonic() == Mnemonic::Shld;
+		let w = self.op_bits(0);
+		let cmask = if w == 64 { 0x3F } else { 0x1F };
+		let static_cnt = if self.ins.op2_kind() == OpKind::Immediate8 { Some(self.ins.immediate8() as u64 & cmask) } else { None };
+		if static_cnt == Some(0) {
+			let v = self.read_op(0);
+			if self.ins.op0_kind() == OpKind::Register && w == 32 {
+				self.write_op(0, v);
+			}
+			return;
+		}
+		let d = self.read_op(0);
+		let sv = self.read_op(1);
+		let c = match static_cnt {
+			Some(c) => self.c(c),
+			None => {
+				let c = self.gget(RCX, 8);
+				self.b.ins().band_imm_s(c, cmask as i64)
+			}
+		};
+		if static_cnt.is_none() {
+			self.materialize();
+		}
+		let mk = mask(w);
+		let (r, cf) = if w == 16 {
+			// counts 17..31 are undefined; the host CPU (AMD Zen 4) shifts the source joined
+			// with itself and clears CF
+			let s16 = self.b.ins().ishl_imm_s(sv, 16);
+			let t2 = self.b.ins().bor(s16, sv);
+			let c16 = self.b.ins().iadd_imm_s(c, -16);
+			let r_big = if left {
+				let x = self.b.ins().ishl(t2, c16);
+				let x = self.b.ins().ushr_imm_s(x, 16);
+				self.b.ins().band_imm_s(x, 0xFFFF)
+			} else {
+				let x = self.b.ins().ushr(t2, c16);
+				self.b.ins().band_imm_s(x, 0xFFFF)
+			};
+			let (r_small, cf_small) = if left {
+				let d16 = self.b.ins().ishl_imm_s(d, 16);
+				let t = self.b.ins().bor(d16, sv);
+				let x = self.b.ins().ishl(t, c);
+				let x = self.b.ins().ushr_imm_s(x, 16);
+				let r = self.b.ins().band_imm_s(x, 0xFFFF);
+				let c32 = self.c(32);
+				let back = self.b.ins().isub(c32, c);
+				let y = self.b.ins().ushr(t, back);
+				(r, self.b.ins().band_imm_s(y, 1))
+			} else {
+				let t = self.b.ins().bor(s16, d);
+				let x = self.b.ins().ushr(t, c);
+				let r = self.b.ins().band_imm_s(x, 0xFFFF);
+				let c1 = self.b.ins().iadd_imm_s(c, -1);
+				let y = self.b.ins().ushr(t, c1);
+				(r, self.b.ins().band_imm_s(y, 1))
+			};
+			let big = self.b.ins().icmp_imm_s(IntCC::UnsignedGreaterThan, c, 16);
+			let z = self.c(0);
+			(self.b.ins().select(big, r_big, r_small), self.b.ins().select(big, z, cf_small))
+		} else {
+			let wv = self.c(w as u64);
+			let back = self.b.ins().isub(wv, c);
+			if left {
+				let x = self.b.ins().ishl(d, c);
+				let y = self.b.ins().ushr(sv, back);
+				let r = self.b.ins().bor(x, y);
+				let r = self.b.ins().band_imm_s(r, mk as i64);
+				let cfv = self.b.ins().ushr(d, back);
+				(r, self.b.ins().band_imm_s(cfv, 1))
+			} else {
+				let x = self.b.ins().ushr(d, c);
+				let y = self.b.ins().ishl(sv, back);
+				let r = self.b.ins().bor(x, y);
+				let r = self.b.ins().band_imm_s(r, mk as i64);
+				let c1 = self.b.ins().iadd_imm_s(c, -1);
+				let cfv = self.b.ins().ushr(d, c1);
+				(r, self.b.ins().band_imm_s(cfv, 1))
+			}
+		};
+		let x = self.b.ins().bxor(r, d);
+		let of = self.bit(x, w - 1);
+		let (pf, zf, sf) = (self.pf_of(r), self.zf_of(r), self.sf_of(r, w));
+		let z = self.c(0);
+		let f = self.pack(cf, pf, z, zf, sf, of);
+		match static_cnt {
+			Some(_) => {
+				self.write_op(0, r);
+				self.set_arith(f);
+			}
+			None => {
+				let zero = self.b.ins().icmp_imm_s(IntCC::Equal, c, 0);
+				if self.ins.op0_kind() == OpKind::Memory {
+					let wr = self.b.create_block();
+					let done = self.b.create_block();
+					self.b.ins().brif(zero, done, &[], wr, &[]);
+					self.b.switch_to_block(wr);
+					self.write_op(0, r);
+					self.b.ins().jump(done, &[]);
+					self.b.switch_to_block(done);
+				} else {
+					let nr = self.b.ins().select(zero, d, r);
+					self.write_op(0, nr);
+				}
+				let rf = self.b.use_var(self.rflags);
+				let keep = self.b.ins().band_imm_s(rf, !ARITH as i64);
+				let merged = self.b.ins().bor(keep, f);
+				let rf = self.b.ins().select(zero, rf, merged);
+				self.b.def_var(self.rflags, rf);
+				self.flags = Flags::Known;
+			}
+		}
+	}
+
+	/// MOVS, STOS, LODS, CMPS, SCAS with or without REP: an in-function loop, one iteration
+	/// committed at a time, so a fault keeps the iterations before it (as on hardware).
+	fn string(&mut self) {
+		use Mnemonic::*;
+		let m = self.ins.mnemonic();
+		let size = self.ins.memory_size().size() as u64;
+		let bits = size as u32 * 8;
+		let a = self.asz;
+		let f3 = self.ins.has_repe_prefix();
+		let f2 = self.ins.has_repne_prefix();
+		let rep = f3 || f2;
+		let compares = matches!(m, Cmpsb | Cmpsw | Cmpsd | Cmpsq | Scasb | Scasw | Scasd | Scasq);
+		let src_seg = seg_index(self.ins.memory_segment());
+		if compares {
+			// the loop header must see one flag form on entry and on the back edge
+			self.materialize();
+		}
+		let rf = self.b.use_var(self.rflags);
+		let df = self.bit(rf, 10);
+		let pos = self.c(size);
+		let neg = self.c(size.wrapping_neg());
+		let step = self.b.ins().select(df, neg, pos);
+		let head = self.b.create_block();
+		let body = self.b.create_block();
+		let done = self.b.create_block();
+		self.b.ins().jump(head, &[]);
+		self.b.switch_to_block(head);
+		if rep {
+			let cx = self.gget(RCX, a);
+			let z = self.b.ins().icmp_imm_s(IntCC::Equal, cx, 0);
+			self.b.ins().brif(z, done, &[], body, &[]);
+		} else {
+			self.b.ins().jump(body, &[]);
+		}
+		self.b.switch_to_block(body);
+		let si = self.gget(RSI, a);
+		let di = self.gget(RDI, a);
+		let (uses_si, uses_di) = match m {
+			Movsb | Movsw | Movsd | Movsq => {
+				let sa = self.linear(src_seg, si, size);
+				let v = self.mem_read(sa, size as usize);
+				let da = self.linear(crate::ES, di, size);
+				self.mem_write(da, size as usize, v);
+				(true, true)
+			}
+			Stosb | Stosw | Stosd | Stosq => {
+				let da = self.linear(crate::ES, di, size);
+				let v = self.gget(RAX, bits);
+				self.mem_write(da, size as usize, v);
+				(false, true)
+			}
+			Lodsb | Lodsw | Lodsd | Lodsq => {
+				let sa = self.linear(src_seg, si, size);
+				let v = self.mem_read(sa, size as usize);
+				self.gset(RAX, bits, v);
+				(true, false)
+			}
+			Cmpsb | Cmpsw | Cmpsd | Cmpsq => {
+				let sa = self.linear(src_seg, si, size);
+				let x = self.mem_read(sa, size as usize);
+				let da = self.linear(crate::ES, di, size);
+				let y = self.mem_read(da, size as usize);
+				self.sub_flags(x, y, bits);
+				(true, true)
+			}
+			_ => {
+				let da = self.linear(crate::ES, di, size);
+				let y = self.mem_read(da, size as usize);
+				let x = self.gget(RAX, bits);
+				self.sub_flags(x, y, bits);
+				(false, true)
+			}
+		};
+		// a 32-bit address size in 64-bit mode writes the index registers zero-extended
+		if uses_si {
+			let n = self.b.ins().iadd(si, step);
+			self.gset(RSI, a, n);
+		}
+		if uses_di {
+			let n = self.b.ins().iadd(di, step);
+			self.gset(RDI, a, n);
+		}
+		if !rep {
+			self.b.ins().jump(done, &[]);
+		} else {
+			let cx = self.gget(RCX, a);
+			let cx = self.b.ins().iadd_imm_s(cx, -1);
+			self.gset(RCX, a, cx);
+			let cx = self.gget(RCX, a);
+			let mut more = self.b.ins().icmp_imm_s(IntCC::NotEqual, cx, 0);
+			if compares {
+				let rf = self.b.use_var(self.rflags);
+				let zf = self.bit(rf, 6);
+				let stop3 = self.b.ins().icmp_imm_s(IntCC::Equal, zf, 0);
+				let stop2 = self.b.ins().icmp_imm_s(IntCC::NotEqual, zf, 0);
+				let f3v = self.b.ins().iconst(types::I8, f3 as i64);
+				let f2v = self.b.ins().iconst(types::I8, f2 as i64);
+				let s3 = self.b.ins().band(stop3, f3v);
+				let s2 = self.b.ins().band(stop2, f2v);
+				let stop = self.b.ins().bor(s3, s2);
+				let go = self.b.ins().bxor_imm_s(stop, 1);
+				more = self.b.ins().band(more, go);
+			}
+			self.b.ins().brif(more, head, &[], done, &[]);
+		}
+		self.b.switch_to_block(done);
+	}
+
+	/// Exact SUB flags into the rflags variable (string compares).
+	fn sub_flags(&mut self, x: Value, y: Value, w: u32) {
+		let raw = self.b.ins().isub(x, y);
+		let res = if w < 64 { self.b.ins().band_imm_s(raw, mask(w) as i64) } else { raw };
+		let z = self.c(0);
+		let p = Pend { op: lazy_op::SUB, w, a: x, b: y, res, aux: z };
+		let cf = self.pend_cf(p);
+		let pf = self.pf_of(res);
+		let af = self.pend_af(p);
+		let zf = self.zf_of(res);
+		let sf = self.sf_of(res, w);
+		let of = self.pend_of(p);
+		let f = self.pack(cf, pf, af, zf, sf, of);
+		self.set_arith(f);
+	}
+
 	fn sext(&mut self, v: Value, w: u32) -> Value {
 		if w >= 64 {
 			return v;
@@ -1302,6 +1630,193 @@ impl Tr<'_, '_> {
 			Nop | Endbr32 | Endbr64 | Lfence | Mfence | Sfence | Prefetchnta | Prefetcht0 | Prefetcht1 | Prefetcht2 | Reservednop | Pause => {}
 			Rol | Ror | Shl | Sal | Shr | Sar => self.shift(),
 			Imul | Mul => self.mul(),
+			Bt | Bts | Btr | Btc => self.bit_test(),
+			Bsf | Bsr => {
+				let w = self.op_bits(0);
+				let src = self.read_op(1);
+				self.materialize();
+				let z = self.b.ins().icmp_imm_s(IntCC::Equal, src, 0);
+				let r = if m == Bsf {
+					self.b.ins().ctz(src)
+				} else {
+					let l = self.b.ins().clz(src);
+					let c63 = self.c(63);
+					self.b.ins().isub(c63, l)
+				};
+				// a zero source leaves the destination alone
+				let old = self.read_op(0);
+				let full_old = self.b.use_var(self.regs[reg_loc(ins.op_register(0)).0]);
+				self.write_op(0, r);
+				let full_new = self.b.use_var(self.regs[reg_loc(ins.op_register(0)).0]);
+				let keep = self.b.ins().select(z, full_old, full_new);
+				self.b.def_var(self.regs[reg_loc(ins.op_register(0)).0], keep);
+				let _ = (old, w);
+				let zf = self.b2i(z);
+				self.set_flag_bits(ZF, zf);
+			}
+			Tzcnt | Lzcnt | Popcnt => {
+				let w = self.op_bits(0);
+				let src = self.read_op(1);
+				let r = match m {
+					Tzcnt => {
+						let v = if w < 64 { self.b.ins().bor_imm_s(src, (1u64 << w) as i64) } else { src };
+						self.b.ins().ctz(v)
+					}
+					Lzcnt => {
+						let l = self.b.ins().clz(src);
+						self.b.ins().iadd_imm_s(l, -((64 - w) as i64))
+					}
+					_ => self.b.ins().popcnt(src),
+				};
+				self.write_op(0, r);
+				let sz = self.zf_of(src);
+				if m == Popcnt {
+					let zs = self.b.ins().ishl_imm_s(sz, 6);
+					self.set_arith(zs);
+				} else {
+					let rz = self.zf_of(r);
+					self.materialize();
+					self.set_flag_bits(CF, sz);
+					self.set_flag_bits(ZF, rz);
+				}
+			}
+			Xadd => {
+				let w = self.op_bits(0);
+				let d = self.read_op(0);
+				let sv = self.read_op(1);
+				let raw = self.b.ins().iadd(d, sv);
+				let res = if w < 64 { self.b.ins().band_imm_s(raw, mask(w) as i64) } else { raw };
+				if ins.op0_kind() == OpKind::Memory {
+					self.write_op(0, res);
+					self.write_op(1, d);
+				} else {
+					self.write_op(1, d);
+					self.write_op(0, res);
+				}
+				let z = self.c(0);
+				self.flags = Flags::Pending(Pend { op: lazy_op::ADD, w, a: d, b: sv, res, aux: z });
+			}
+			Cmpxchg => {
+				let w = self.op_bits(0);
+				let acc = self.gget(RAX, w);
+				let d = self.read_op(0);
+				let sv = self.read_op(1);
+				let eq = self.b.ins().icmp(IntCC::Equal, acc, d);
+				let raw = self.b.ins().isub(acc, d);
+				let res = if w < 64 { self.b.ins().band_imm_s(raw, mask(w) as i64) } else { raw };
+				if ins.op0_kind() == OpKind::Memory {
+					// the locked cycle always writes: the old value back on a mismatch
+					let nv = self.b.ins().select(eq, sv, d);
+					self.write_op(0, nv);
+				} else {
+					let i = reg_loc(ins.op_register(0)).0;
+					let old = self.b.use_var(self.regs[i]);
+					self.write_op(0, sv);
+					let new = self.b.use_var(self.regs[i]);
+					let keep = self.b.ins().select(eq, new, old);
+					self.b.def_var(self.regs[i], keep);
+				}
+				// on a mismatch the accumulator receives the destination
+				let old = self.b.use_var(self.regs[RAX]);
+				let ar = match w {
+					8 => Register::AL,
+					16 => Register::AX,
+					32 => Register::EAX,
+					_ => Register::RAX,
+				};
+				self.reg_set(ar, d);
+				let new = self.b.use_var(self.regs[RAX]);
+				let keep = self.b.ins().select(eq, old, new);
+				self.b.def_var(self.regs[RAX], keep);
+				let z = self.c(0);
+				self.flags = Flags::Pending(Pend { op: lazy_op::SUB, w, a: acc, b: d, res, aux: z });
+			}
+			Movbe => {
+				let w = self.op_bits(0).max(self.op_bits(1));
+				let v = self.read_op(1);
+				let r = match w {
+					16 => {
+						let t = self.b.ins().ireduce(types::I16, v);
+						let t = self.b.ins().bswap(t);
+						self.b.ins().uextend(types::I64, t)
+					}
+					32 => {
+						let t = self.b.ins().ireduce(types::I32, v);
+						let t = self.b.ins().bswap(t);
+						self.b.ins().uextend(types::I64, t)
+					}
+					_ => self.b.ins().bswap(v),
+				};
+				self.write_op(0, r);
+			}
+			Salc => {
+				let cf = self.flag(CF);
+				let v = self.b.ins().ineg(cf);
+				self.gset(RAX, 8, v);
+			}
+			Shld | Shrd => self.shift_double(),
+			Pusha | Pushad => {
+				let (bits, size) = if m == Pusha { (16u32, 2u64) } else { (32, 4) };
+				let sb = self.stack_bits();
+				let sp = self.gget(RSP, sb);
+				let nsp = self.b.ins().iadd_imm_s(sp, -(8 * size as i64));
+				let nsp = if sb < 64 { self.b.ins().band_imm_s(nsp, mask(sb) as i64) } else { nsp };
+				let osp = self.gget(RSP, bits);
+				// EDI is lowest, EAX highest
+				let mut vals = Vec::new();
+				for i in (0..8).rev() {
+					let v = if i == RSP { osp } else { self.gget(i, bits) };
+					vals.push(v);
+				}
+				let total = 8 * size;
+				let wraps = self.b.ins().icmp_imm_s(IntCC::UnsignedGreaterThan, nsp, (mask(sb) - (total - 1)) as i64);
+				let one = self.b.create_block();
+				let each = self.b.create_block();
+				let done = self.b.create_block();
+				self.b.ins().brif(wraps, each, &[], one, &[]);
+				// one block write, so a fault writes nothing
+				self.b.switch_to_block(one);
+				let a = self.linear(SS, nsp, total);
+				self.mem_write_block(a, size as usize, &vals);
+				self.b.ins().jump(done, &[]);
+				// the stack pointer wraps inside the block: element by element
+				self.b.switch_to_block(each);
+				// every limit check before the first write, so a limit fault writes nothing
+				let mut addrs = Vec::new();
+				for k in 0..vals.len() {
+					let o = self.b.ins().iadd_imm_s(nsp, (k as u64 * size) as i64);
+					let o = self.b.ins().band_imm_s(o, mask(sb) as i64);
+					addrs.push(self.linear(SS, o, size));
+				}
+				for (a, v) in addrs.into_iter().zip(vals.iter()) {
+					self.mem_write(a, size as usize, *v);
+				}
+				self.b.ins().jump(done, &[]);
+				self.b.switch_to_block(done);
+				self.gset(RSP, sb, nsp);
+			}
+			Popa | Popad => {
+				let (bits, size) = if m == Popa { (16u32, 2u64) } else { (32, 4) };
+				let sb = self.stack_bits();
+				let sp = self.gget(RSP, sb);
+				let mut vals = Vec::new();
+				for k in 0..8u64 {
+					let o = self.b.ins().iadd_imm_s(sp, (k * size) as i64);
+					let o = if sb < 64 { self.b.ins().band_imm_s(o, mask(sb) as i64) } else { o };
+					let a = self.linear(SS, o, size);
+					vals.push(self.mem_read(a, size as usize));
+				}
+				for (k, i) in (0..8).rev().enumerate() {
+					if i != RSP {
+						self.gset(i, bits, vals[k]);
+					}
+				}
+				let nsp = self.b.ins().iadd_imm_s(sp, 8 * size as i64);
+				let nsp = if sb < 64 { self.b.ins().band_imm_s(nsp, mask(sb) as i64) } else { nsp };
+				self.gset(RSP, sb, nsp);
+			}
+			Movsb | Movsw | Movsd | Movsq | Stosb | Stosw | Stosd | Stosq | Lodsb | Lodsw | Lodsd | Lodsq | Cmpsb | Cmpsw | Cmpsd | Cmpsq | Scasb
+			| Scasw | Scasd | Scasq => self.string(),
 			Div | Idiv => self.div(),
 			Jo | Jno | Jb | Jae | Je | Jne | Jbe | Ja | Js | Jns | Jp | Jnp | Jl | Jge | Jle | Jg => {
 				let c = self.cond(ins.condition_code());

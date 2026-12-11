@@ -4,7 +4,8 @@
 //! across a block, loops inside a block, exits and links between blocks.
 //!
 //! Each program is 6 to 24 instructions drawn from the fixture instruction bytes (alu,
-//! shift, muldiv, stack) of one mode, followed by `dec cx` / `jnz start` and UD2. It runs
+//! shift, muldiv, stack, bit, string, bmi; only encodings vibe-jit compiles, no DIV/IDIV) of
+//! one mode, followed by `dec cx` / `jnz start` and UD2. It runs
 //! three ways from the same state, over demand-paged memory (every page exists, filled
 //! from a seed of its address, so random addresses rarely fault):
 //! - vibe-jit with blocks of up to 64 instructions, loops and linking (the subject);
@@ -366,7 +367,7 @@ fn one(block_jit: &mut Jit, step_jit: &mut Jit, insns: &[Vec<u8>], cases: &[Case
 
 #[test]
 fn random_sequences() {
-	let (insns, cases) = load(&["alu", "shift", "muldiv", "stack"]);
+	let (insns, cases) = load(&["alu", "shift", "muldiv", "stack", "bit", "string", "bmi"]);
 	let mut block_jit = Jit::new(Options { memory: MemoryModel::Callback, ..Options::default() });
 	let mut step_jit = Jit::new(Options { memory: MemoryModel::Callback, max_insns: 1, ..Options::default() });
 	let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
