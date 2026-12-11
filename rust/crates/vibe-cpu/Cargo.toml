@@ -1,0 +1,13 @@
+[package]
+name = "vibe-cpu"
+version = "0.1.0"
+description = "x86 interpreter for the vibeOS runtime: 64-bit state with 32-bit and 16-bit code as modes of it, checked against the host CPU by vibe-cpu-diff"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+iced-x86 = { version = "1.21", default-features = false, features = ["std", "decoder", "instr_info"] }
+
+[dev-dependencies]
+serde_json = "1"

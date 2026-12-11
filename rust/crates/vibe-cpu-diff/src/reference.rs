@@ -498,6 +498,7 @@ impl Reference {
 			let mut x87 = false;
 			let mut rep = false;
 			let mut pushf = false;
+			let mut pushf_size = 0i32;
 			if off < c.code.len() {
 				let mut d = Decoder::with_ip(bitness, &c.code[off..], ip, DecoderOptions::NONE);
 				let ins = d.decode();
@@ -511,6 +512,7 @@ impl Reference {
 				x87 = ins.cpuid_features().contains(&CpuidFeature::FPU);
 				rep = ins.has_rep_prefix() || ins.has_repne_prefix();
 				pushf = matches!(m, Mnemonic::Pushf | Mnemonic::Pushfd | Mnemonic::Pushfq);
+				pushf_size = (-ins.stack_pointer_increment()).max(0);
 			}
 			let mut guard = 0;
 			loop {
@@ -532,14 +534,21 @@ impl Reference {
 						if pushf {
 							// single-stepping sets TF, and pushf stores it; the program never sees that
 							let sp = if c.mode == 16 { SEG16_BASE + (regs.rsp & 0xFFFF) } else if c.mode == 32 { regs.rsp & 0xFFFF_FFFF } else { regs.rsp };
-							let a = sp + 1;
-							if let Some(b) = st.mem.get(&a).copied() {
-								let fixed = b & !1;
-								tryx!(self.write_mem(a, &[fixed]));
+							// ptrace cannot set or clear ID (bit 21) either, so the child keeps whatever an
+							// earlier case's POPF left there; store the case's own ID instead
+							let mut fixes = vec![(sp + 1, 0xFEu8, 0u8)];
+							if pushf_size >= 4 {
+								fixes.push((sp + 2, 0xDF, (((c.rflags >> 21) & 1) as u8) << 5));
+							}
+							for (a, keep, set) in fixes {
 								if let Some(pi) = pages.iter().position(|&p| p == a & !0xFFF) {
 									let o = pi * PAGE as usize + (a & 0xFFF) as usize;
-									prev[o] = fixed;
-									if prev[o] == cur_initial_byte(c, a) {
+									let fixed = (prev[o] & keep) | set;
+									if fixed != prev[o] {
+										tryx!(self.write_mem(a, &[fixed]));
+										prev[o] = fixed;
+									}
+									if fixed == cur_initial_byte(c, a) {
 										st.mem.remove(&a);
 									} else {
 										st.mem.insert(a, fixed);

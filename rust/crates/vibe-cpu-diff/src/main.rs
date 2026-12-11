@@ -4,6 +4,7 @@
 //!                     [--engines all|cpu16,cpu16-jit,x64,x64-jit,vibe-cpu] [--seed S]
 //!                     [--jobs J reference threads] [--workers W node processes] [--out DIR]
 //!   vibe-cpu-diff probes [FILE] [--out FILE] [--engines ..] [--jobs J] [--workers W]
+//!   vibe-cpu-diff fixtures [--out DIR] [--count N] [--classes ..]   reference fixtures for vibe-cpu
 //!   vibe-cpu-diff codes                 eligible iced-x86 Codes per mode and class
 //!   vibe-cpu-diff selftest              one case per mode on the reference
 //!
@@ -293,6 +294,76 @@ fn cmd_probes(a: &Args) {
 	eprintln!("wrote {output}");
 }
 
+/// Reference fixtures for vibe-cpu's tests: one JSON line per case with the input state and
+/// the host CPU's state after each instruction, one file per instruction class.
+fn cmd_fixtures(a: &Args) {
+	let out = PathBuf::from(a.get("out", &harness::repo_root().join("rust/crates/vibe-cpu/tests/fixtures").to_string_lossy()));
+	let count = a.num("count", 100) as usize;
+	let seed = a.num("seed", 7);
+	let classes_s = a.get("classes", "alu,shift,muldiv,bit,string,stack,flow,bmi");
+	std::fs::create_dir_all(&out).unwrap();
+	for class in classes_s.split(',') {
+		let mut lines = Vec::new();
+		let mut id = 0u64;
+		for (mi, m) in [16u8, 32, 64].into_iter().enumerate() {
+			let cases = casegen::generate(m, &[class], count, seed.wrapping_add(mi as u64 * 7919), id);
+			id += cases.len() as u64;
+			let refs: Vec<RefOutput> = cases.par_iter().map(|b| reference::run_on_thread(&b.case)).collect();
+			for (b, r) in cases.iter().zip(refs) {
+				if r.err.is_some() || r.states.is_empty() {
+					continue;
+				}
+				let ins = decode_case(&b.case);
+				let undef: u64 = ins.iter().map(|i| vibe_cpu_diff::compare::iced_flags(i.rflags_undefined())).fold(0, |x, y| x | y);
+				let c = &b.case;
+				let states: Vec<serde_json::Value> = r
+					.states
+					.iter()
+					.map(|s| {
+						let mut runs: Vec<(u64, Vec<u8>)> = Vec::new();
+						for (a, v) in &s.mem {
+							match runs.last_mut() {
+								Some((start, bytes)) if *start + bytes.len() as u64 == *a => bytes.push(*v),
+								_ => runs.push((*a, vec![*v])),
+							}
+						}
+						let mut j = json!({
+							"rip": format!("{:x}", s.rip),
+							"fl": format!("{:x}", s.rflags),
+							"g": s.gpr.iter().map(|g| format!("{g:x}")).collect::<Vec<_>>(),
+							"m": runs.iter().map(|(a, b)| json!([format!("{a:x}"), hex(b)])).collect::<Vec<_>>(),
+						});
+						if let Some(e) = s.fault {
+							j["e"] = json!(e);
+						}
+						j
+					})
+					.collect();
+				lines.push(
+					json!({
+						"id": c.id,
+						"code": c.codes.first(),
+						"text": b.text,
+						"mode": c.mode,
+						"bytes": hex(&c.code),
+						"n": c.n,
+						"rip": format!("{:x}", c.rip),
+						"fl": format!("{:x}", c.rflags),
+						"g": c.gpr.iter().map(|g| format!("{g:x}")).collect::<Vec<_>>(),
+						"p": c.pages.iter().map(|p| json!({"a": format!("{:x}", p.addr), "s": p.seed, "w": p.overlays.iter().map(|(o, d)| json!([o, hex(d)])).collect::<Vec<_>>()})).collect::<Vec<_>>(),
+						"undef": format!("{undef:x}"),
+						"ref": states,
+					})
+					.to_string(),
+				);
+			}
+		}
+		let path = out.join(format!("{class}.jsonl"));
+		std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+		eprintln!("{}: {} cases", path.display(), lines.len());
+	}
+}
+
 fn cmd_codes() {
 	for m in [16u8, 32, 64] {
 		let t = casegen::code_table(m);
@@ -348,9 +419,10 @@ fn main() {
 		Some("run") => cmd_run(&a),
 		Some("probes") => cmd_probes(&a),
 		Some("codes") => cmd_codes(),
+		Some("fixtures") => cmd_fixtures(&a),
 		Some("selftest") => cmd_selftest(),
 		_ => {
-			eprintln!("usage: vibe-cpu-diff run|probes|codes|selftest (see src/main.rs)");
+			eprintln!("usage: vibe-cpu-diff run|probes|codes|fixtures|selftest (see src/main.rs)");
 			std::process::exit(2);
 		}
 	}

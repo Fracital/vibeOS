@@ -571,7 +571,6 @@ pub fn materialize(id: u64, mode: u8, rip: u64, mut ins: Instruction, mut bytes:
 	// div/idiv: a small high half keeps most cases from #DE
 	if matches!(m, Mnemonic::Div | Mnemonic::Idiv) && !fixed[2] && rng.chance(3, 4) {
 		gpr[2] = if rng.chance(1, 2) { 0 } else { rng.below(4) };
-		fixed[2] = true;
 	}
 
 	// branch targets inside the ud2 block
