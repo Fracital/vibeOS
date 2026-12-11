@@ -15,6 +15,7 @@ import './coverageOleaut32';
 import './coverageComctl32';
 import './coverageMsvcrt';
 import './coverageShell32';
+import './coverageAtl';
 import './coverageForwards';
 
 export { listCoverage, lookupCoverage, runCoverage, setCoverageEnabled } from './apiCoverageCore';
