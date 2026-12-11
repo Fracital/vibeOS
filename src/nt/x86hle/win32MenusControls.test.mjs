@@ -768,3 +768,31 @@ test('SCROLLBAR control notifications: position only on thumb codes, owner sets 
 	// nobody called SetScrollPos, so the thumb is still where the owner left it
 	assert.equal(await callApi('user32.dll', 'GetScrollPos', [sb, 2]), 40);
 });
+
+test('DefWindowProc: Alt+F4 and Alt+mnemonic become WM_SYSCOMMAND, SC_KEYMENU reaches the menu loop', async () => {
+	const { hle, callApi, allocWStr } = createHarness();
+	const hwnd = await callApi('user32.dll', 'CreateWindowExW', [
+		0, allocWStr('STATIC'), allocWStr('app'), 0x10cf_0000 /* WS_OVERLAPPEDWINDOW | WS_VISIBLE */, 0, 0, 300, 200, 0, 0, 0, 0,
+	]);
+	const posted = [];
+	const realPost = hle.postMessage.bind(hle);
+	hle.postMessage = (msg) => {
+		posted.push(msg);
+		realPost(msg);
+	};
+	const ALT = 0x2000_0000;
+	await callApi('user32.dll', 'DefWindowProcW', [hwnd, 0x0104 /* WM_SYSKEYDOWN */, 0x73 /* VK_F4 */, ALT | 1]);
+	await callApi('user32.dll', 'DefWindowProcW', [hwnd, 0x0106 /* WM_SYSCHAR */, 0x66 /* 'f' */, ALT | 1]);
+	const sys = posted.filter((m) => m.message === 0x0112).map((m) => [m.hwnd, m.wParam, m.lParam]);
+	assert.deepEqual(sys, [
+		[hwnd, 0xf060, 0],
+		[hwnd, 0xf100, 0x66],
+	]);
+
+	// SC_CLOSE posts WM_CLOSE; SC_KEYMENU records the request for the renderer's menu loop
+	await callApi('user32.dll', 'DefWindowProcW', [hwnd, 0x0112, 0xf060, 0]);
+	assert.ok(posted.some((m) => m.message === 0x0010 /* WM_CLOSE */ && m.hwnd === hwnd));
+	await callApi('user32.dll', 'DefWindowProcW', [hwnd, 0x0112, 0xf100, 0x66]);
+	const snap = hle.getWindowTreeSnapshot().windows.find((w) => w.hwnd === hwnd);
+	assert.deepEqual(snap.keyMenu, { seq: 1, ch: 0x66 });
+});

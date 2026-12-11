@@ -1739,7 +1739,24 @@ export class X86HleKernel {
 	}
 
 	injectKeyEvent(hwnd: number, kind: 'down' | 'up' | 'char', keyCode: number, lParam = 0): void {
-		const message = kind === 'down' ? WM_KEYDOWN : kind === 'up' ? WM_KEYUP : WM_CHAR;
+		// Keys pressed with Alt held (context code, lParam bit 29), Alt itself and F10
+		// arrive as WM_SYSKEYDOWN/WM_SYSKEYUP, and Alt+character as WM_SYSCHAR; DefWindowProc
+		// turns those into WM_SYSCOMMAND (Alt+F4, menu mnemonics) and FALT accelerators
+		// match only the SYS messages
+		const altContext = (lParam & 0x2000_0000) !== 0;
+		const sys = altContext || keyCode === 0x12 /* VK_MENU */ || keyCode === 0x79 /* VK_F10 */;
+		const message =
+			kind === 'down'
+				? sys
+					? 0x0104 /* WM_SYSKEYDOWN */
+					: WM_KEYDOWN
+				: kind === 'up'
+					? sys
+						? 0x0105 /* WM_SYSKEYUP */
+						: WM_KEYUP
+					: altContext
+						? 0x0106 /* WM_SYSCHAR */
+						: WM_CHAR;
 		this.win32.postMessage({
 			hwnd,
 			message,

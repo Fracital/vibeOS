@@ -318,6 +318,8 @@ interface WindowDomRecord {
 	dragOffsetY: number;
 	userMoved: boolean;
 	menuSignature: string;
+	// SC_KEYMENU requests already acted on (Win32WindowSnapshot.keyMenu.seq)
+	keyMenuSeq: number;
 }
 
 // Every snapshot pass revisits every control. Writing an unchanged inline style, data
@@ -2249,6 +2251,7 @@ const RENDERER_CSS = `
 	cursor: default;
 	white-space: nowrap;
 }
+.w32-menu-top.w32-kbd-hot:not(.w32-disabled),
 .w32-menu-top:hover:not(.w32-disabled),
 .w32-menu-top.w32-open {
 	background: var(--w32-sel-bg);
@@ -2299,6 +2302,7 @@ const RENDERER_CSS = `
 	font-size: 11px;
 	opacity: 0.85;
 }
+.w32-menu-item.w32-kbd-hot:not(.w32-disabled),
 .w32-menu-item:hover:not(.w32-disabled) {
 	background: var(--w32-sel-bg);
 	color: var(--w32-sel-fg);
@@ -2322,6 +2326,7 @@ const RENDERER_CSS = `
 	z-index: 130;
 	display: none;
 }
+.w32-menu-item.w32-kbd-hot:not(.w32-disabled) > .w32-menu-subpopup,
 .w32-menu-item:hover:not(.w32-disabled) > .w32-menu-subpopup {
 	display: block;
 }
@@ -3709,9 +3714,13 @@ const RENDERER_CSS = `
 	box-shadow: 2px 2px 3px rgba(0, 0, 0, 0.25);
 	padding: 2px;
 }
+.w32-desktop[data-w32-os="winxp"] .w32-menu-item.w32-kbd-hot:not(.w32-disabled),
 .w32-desktop[data-w32-os="winxp"] .w32-menu-item:hover:not(.w32-disabled),
+.w32-window[data-w32-os="winxp"] .w32-menu-item.w32-kbd-hot:not(.w32-disabled),
 .w32-window[data-w32-os="winxp"] .w32-menu-item:hover:not(.w32-disabled),
+.w32-desktop[data-w32-os="winxp"] .w32-menu-top.w32-kbd-hot:not(.w32-disabled),
 .w32-desktop[data-w32-os="winxp"] .w32-menu-top:hover:not(.w32-disabled),
+.w32-window[data-w32-os="winxp"] .w32-menu-top.w32-kbd-hot:not(.w32-disabled),
 .w32-window[data-w32-os="winxp"] .w32-menu-top:hover:not(.w32-disabled),
 .w32-desktop[data-w32-os="winxp"] .w32-menu-top.w32-open,
 .w32-window[data-w32-os="winxp"] .w32-menu-top.w32-open {
@@ -3892,7 +3901,9 @@ const RENDERER_CSS = `
 	font-size: 12px;
 	border-radius: 2px;
 }
+.w32-desktop[data-w32-os="win7"] .w32-menu-top.w32-kbd-hot:not(.w32-disabled),
 .w32-desktop[data-w32-os="win7"] .w32-menu-top:hover:not(.w32-disabled),
+.w32-window[data-w32-os="win7"] .w32-menu-top.w32-kbd-hot:not(.w32-disabled),
 .w32-window[data-w32-os="win7"] .w32-menu-top:hover:not(.w32-disabled),
 .w32-desktop[data-w32-os="win7"] .w32-menu-top.w32-open,
 .w32-window[data-w32-os="win7"] .w32-menu-top.w32-open {
@@ -3924,7 +3935,9 @@ const RENDERER_CSS = `
 	width: 22px;
 	margin-right: 4px;
 }
+.w32-desktop[data-w32-os="win7"] .w32-menu-item.w32-kbd-hot:not(.w32-disabled),
 .w32-desktop[data-w32-os="win7"] .w32-menu-item:hover:not(.w32-disabled),
+.w32-window[data-w32-os="win7"] .w32-menu-item.w32-kbd-hot:not(.w32-disabled),
 .w32-window[data-w32-os="win7"] .w32-menu-item:hover:not(.w32-disabled) {
 	background: linear-gradient(180deg, #eef5fd 0%, #dcebfa 100%);
 	color: #000000;
@@ -4131,11 +4144,15 @@ const RENDERER_CSS = `
 	padding: 0 7px;
 	font-size: 12px;
 }
+.w32-desktop[data-w32-os="win81"] .w32-menu-top.w32-kbd-hot:not(.w32-disabled),
 .w32-desktop[data-w32-os="win81"] .w32-menu-top:hover:not(.w32-disabled),
+.w32-window[data-w32-os="win81"] .w32-menu-top.w32-kbd-hot:not(.w32-disabled),
 .w32-window[data-w32-os="win81"] .w32-menu-top:hover:not(.w32-disabled),
 .w32-desktop[data-w32-os="win81"] .w32-menu-top.w32-open,
 .w32-window[data-w32-os="win81"] .w32-menu-top.w32-open,
+.w32-desktop[data-w32-os="win10"] .w32-menu-top.w32-kbd-hot:not(.w32-disabled),
 .w32-desktop[data-w32-os="win10"] .w32-menu-top:hover:not(.w32-disabled),
+.w32-window[data-w32-os="win10"] .w32-menu-top.w32-kbd-hot:not(.w32-disabled),
 .w32-window[data-w32-os="win10"] .w32-menu-top:hover:not(.w32-disabled),
 .w32-desktop[data-w32-os="win10"] .w32-menu-top.w32-open,
 .w32-window[data-w32-os="win10"] .w32-menu-top.w32-open {
@@ -4168,9 +4185,13 @@ const RENDERER_CSS = `
 	padding: 4px 18px 4px 8px;
 	color: #000000;
 }
+.w32-desktop[data-w32-os="win81"] .w32-menu-item.w32-kbd-hot:not(.w32-disabled),
 .w32-desktop[data-w32-os="win81"] .w32-menu-item:hover:not(.w32-disabled),
+.w32-window[data-w32-os="win81"] .w32-menu-item.w32-kbd-hot:not(.w32-disabled),
 .w32-window[data-w32-os="win81"] .w32-menu-item:hover:not(.w32-disabled),
+.w32-desktop[data-w32-os="win10"] .w32-menu-item.w32-kbd-hot:not(.w32-disabled),
 .w32-desktop[data-w32-os="win10"] .w32-menu-item:hover:not(.w32-disabled),
+.w32-window[data-w32-os="win10"] .w32-menu-item.w32-kbd-hot:not(.w32-disabled),
 .w32-window[data-w32-os="win10"] .w32-menu-item:hover:not(.w32-disabled) {
 	background: #d9d9d9;
 	color: #000000;
@@ -4434,7 +4455,9 @@ const RENDERER_CSS = `
 	border-radius: 4px;
 	transition: background-color 80ms ease;
 }
+.w32-desktop[data-w32-os="win11"] .w32-menu-top.w32-kbd-hot:not(.w32-disabled),
 .w32-desktop[data-w32-os="win11"] .w32-menu-top:hover:not(.w32-disabled),
+.w32-window[data-w32-os="win11"] .w32-menu-top.w32-kbd-hot:not(.w32-disabled),
 .w32-window[data-w32-os="win11"] .w32-menu-top:hover:not(.w32-disabled),
 .w32-desktop[data-w32-os="win11"] .w32-menu-top.w32-open,
 .w32-window[data-w32-os="win11"] .w32-menu-top.w32-open {
@@ -4479,7 +4502,9 @@ const RENDERER_CSS = `
 	font-size: 10px;
 	color: rgba(0, 0, 0, 0.6);
 }
+.w32-desktop[data-w32-os="win11"] .w32-menu-item.w32-kbd-hot:not(.w32-disabled),
 .w32-desktop[data-w32-os="win11"] .w32-menu-item:hover:not(.w32-disabled),
+.w32-window[data-w32-os="win11"] .w32-menu-item.w32-kbd-hot:not(.w32-disabled),
 .w32-window[data-w32-os="win11"] .w32-menu-item:hover:not(.w32-disabled) {
 	background: rgba(0, 0, 0, 0.045);
 	color: #1a1a1a;
@@ -4929,13 +4954,20 @@ const VK_TO_SCANCODE: Record<number, number> = {
 	0x5a: 0x2c,
 };
 
-function makeWin32KeyLParam(vk: number, isUp: boolean): number {
+function makeWin32KeyLParam(vk: number, isUp: boolean, altDown = false): number {
 	const scan = VK_TO_SCANCODE[vk & 0xff] ?? 0;
 	const isExtended = vk === 0x25 || vk === 0x26 || vk === 0x27 || vk === 0x28 || vk === 0x2d || vk === 0x2e;
 	let lParam = 1 | ((scan & 0xff) << 16);
 	if (isExtended) lParam |= 1 << 24;
+	// context code: Alt is held, which makes the message WM_SYSKEYDOWN/UP or WM_SYSCHAR
+	if (altDown) lParam |= 1 << 29;
 	if (isUp) lParam |= (1 << 30) | (1 << 31);
 	return lParam >>> 0;
+}
+
+// Alt with Ctrl is AltGr on international layouts, which Windows reports as plain keys
+function isAltContext(ev: KeyboardEvent): boolean {
+	return ev.altKey && !ev.ctrlKey && !ev.metaKey;
 }
 
 function shouldPreventGameKeyDefault(ev: KeyboardEvent): boolean {
@@ -4956,7 +4988,12 @@ function shouldPreventGameKeyDefault(ev: KeyboardEvent): boolean {
 }
 
 function isWin32AppShortcut(ev: KeyboardEvent): boolean {
-	if (ev.key === 'F1' || ev.key === 'F3' || ev.key === 'F5') {
+	if (ev.key === 'F1' || ev.key === 'F3' || ev.key === 'F5' || ev.key === 'F10') {
+		return true;
+	}
+	// Alt+key belongs to the guest (menu mnemonics, Alt+F4, FALT accelerators), not to
+	// the browser's own menu; Alt+Tab stays with the host
+	if (ev.altKey && !ev.ctrlKey && !ev.metaKey && ev.key !== 'Alt' && ev.key !== 'Tab') {
 		return true;
 	}
 	if (ev.ctrlKey && !ev.altKey && !ev.metaKey) {
@@ -5120,6 +5157,10 @@ export class Win32HtmlRenderer {
 	private activeHwnd = 0;
 	private zCounter = 100;
 	private openMenuEl: HTMLElement | null = null;
+	// keyboard menu loop entered by SC_KEYMENU: the hot top-level item, and the stack of
+	// popups opened from the keyboard with the hot row of each
+	private kbdMenu: { rec: WindowDomRecord; hwnd: number; top: HTMLElement; rows: HTMLElement[] } | null = null;
+	private kbdMenuKeyHandler: ((ev: KeyboardEvent) => void) | null = null;
 	private openMenuViaHover = false;
 	private openMenuHwnd = 0;
 	private openMenuIndex = -1;
@@ -7397,6 +7438,7 @@ export class Win32HtmlRenderer {
 			dragOffsetY: 0,
 			userMoved: false,
 			menuSignature: '',
+			keyMenuSeq: snap.keyMenu?.seq ?? 0,
 		};
 
 		this.bindWindowEvents(rec);
@@ -7616,7 +7658,7 @@ export class Win32HtmlRenderer {
 				hwnd: rec.hwnd,
 				kind: 'down',
 				keyCode: vk,
-				lParam: makeWin32KeyLParam(vk, false),
+				lParam: makeWin32KeyLParam(vk, false, isAltContext(ev)),
 			});
 			if (!inInput && !appShortcut && ev.key.length === 1 && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
 				this.emitHostMessage({
@@ -7626,6 +7668,25 @@ export class Win32HtmlRenderer {
 					keyCode: ev.key.charCodeAt(0),
 					lParam: makeWin32KeyLParam(vk, false),
 				});
+			} else if (isAltContext(ev) && vk !== 0x12) {
+				// WM_SYSCHAR carries the unshifted character of the key (Alt+F gives 'f')
+				const code =
+					vk >= 0x41 && vk <= 0x5a
+						? vk + 0x20
+						: (vk >= 0x30 && vk <= 0x39) || vk === 0x20
+							? vk
+							: ev.key.length === 1
+								? ev.key.charCodeAt(0)
+								: 0;
+				if (code !== 0) {
+					this.emitHostMessage({
+						type: 'key-event',
+						hwnd: rec.hwnd,
+						kind: 'char',
+						keyCode: code,
+						lParam: makeWin32KeyLParam(vk, false, true),
+					});
+				}
 			}
 		});
 
@@ -7646,7 +7707,7 @@ export class Win32HtmlRenderer {
 				hwnd: rec.hwnd,
 				kind: 'up',
 				keyCode: vk,
-				lParam: makeWin32KeyLParam(vk, true),
+				lParam: makeWin32KeyLParam(vk, true, isAltContext(ev)),
 			});
 		});
 	}
@@ -7775,7 +7836,203 @@ export class Win32HtmlRenderer {
 		}
 
 		this.syncMenuBar(rec, snap.hwnd, snap.menu);
+		if (snap.keyMenu && snap.keyMenu.seq !== rec.keyMenuSeq) {
+			rec.keyMenuSeq = snap.keyMenu.seq;
+			this.enterKeyboardMenu(rec, snap.hwnd, snap.keyMenu.ch);
+		}
 		this.syncChildControls(rec, snap.hwnd, snap.children, checkedStateByHwnd);
+	}
+
+	private menuMnemonic(el: HTMLElement): string {
+		return el.querySelector('u')?.textContent?.toLowerCase() ?? '';
+	}
+
+	private enabledMenuChildren(container: Element, selector: string): HTMLElement[] {
+		return Array.from(container.children).filter(
+			(c): c is HTMLElement => c instanceof HTMLElement && c.matches(selector) && !c.classList.contains('w32-disabled'),
+		);
+	}
+
+	private setKbdHot(list: HTMLElement[], hot: HTMLElement | null): void {
+		for (const el of list) el.classList.toggle('w32-kbd-hot', el === hot);
+	}
+
+	// Menu loop driven from the keyboard, as user32's MenuLoop does after SC_KEYMENU:
+	// Alt or F10 alone highlights the first menu, Alt+mnemonic opens that menu; arrows
+	// move, Enter or a mnemonic chooses, Esc backs out one level, Alt leaves.
+	private enterKeyboardMenu(rec: WindowDomRecord, hwnd: number, ch: number): void {
+		const bar = rec.menuBar;
+		if (!bar) return;
+		const tops = this.enabledMenuChildren(bar, '.w32-menu-top');
+		if (tops.length === 0) return;
+		this.exitKeyboardMenu();
+		let top = tops[0];
+		let open = false;
+		if (ch !== 0) {
+			const key = String.fromCharCode(ch).toLowerCase();
+			const hit = tops.find((t) => this.menuMnemonic(t) === key);
+			// no menu with that mnemonic: user32 beeps and stays out of the menu loop
+			if (!hit) return;
+			top = hit;
+			open = true;
+		}
+		this.kbdMenu = { rec, hwnd, top, rows: [] };
+		this.setKbdHot(tops, top);
+		if (open) this.kbdOpenTop(top);
+		const handler = (ev: KeyboardEvent) => this.onKeyboardMenuKey(ev);
+		this.kbdMenuKeyHandler = handler;
+		this.doc.addEventListener('keydown', handler, true);
+		this.doc.addEventListener('mousedown', this.exitKeyboardMenuOnMouse, true);
+	}
+
+	// the loop's own synthetic mousedown (opening a menu) must not end it
+	private readonly exitKeyboardMenuOnMouse = (ev: MouseEvent): void => {
+		if (ev.isTrusted) this.exitKeyboardMenu();
+	};
+
+	private exitKeyboardMenu(): void {
+		if (!this.kbdMenu) return;
+		const bar = this.kbdMenu.rec.menuBar;
+		bar?.querySelectorAll('.w32-kbd-hot').forEach((el) => el.classList.remove('w32-kbd-hot'));
+		this.kbdMenu = null;
+		if (this.kbdMenuKeyHandler) this.doc.removeEventListener('keydown', this.kbdMenuKeyHandler, true);
+		this.doc.removeEventListener('mousedown', this.exitKeyboardMenuOnMouse, true);
+		this.kbdMenuKeyHandler = null;
+	}
+
+	private kbdOpenTop(top: HTMLElement): void {
+		const km = this.kbdMenu;
+		if (!km) return;
+		if (!top.classList.contains('w32-open')) {
+			// reuse the mouse path so WM_INITMENUPOPUP and positioning stay identical
+			top.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+		}
+		const popup = top.querySelector<HTMLElement>(':scope > .w32-menu-popup');
+		const rows = popup ? this.enabledMenuChildren(popup, '.w32-menu-item') : [];
+		km.rows = rows.length > 0 ? [rows[0]] : [];
+		if (popup) this.setKbdHot(this.enabledMenuChildren(popup, '.w32-menu-item'), rows[0] ?? null);
+	}
+
+	private onKeyboardMenuKey(ev: KeyboardEvent): void {
+		const km = this.kbdMenu;
+		if (!km) return;
+		ev.preventDefault();
+		ev.stopPropagation();
+		const bar = km.rec.menuBar;
+		if (!bar || !bar.isConnected) {
+			this.exitKeyboardMenu();
+			return;
+		}
+		const tops = this.enabledMenuChildren(bar, '.w32-menu-top');
+		if (!km.top.isConnected) {
+			// WM_INITMENUPOPUP changed the menu and the bar was rebuilt: find the same menu again
+			const reopened = tops.find((t) => t.classList.contains('w32-open'));
+			km.top = reopened ?? tops[0];
+			this.setKbdHot(tops, km.top);
+			km.rows = [];
+			if (reopened) this.kbdOpenTop(reopened);
+		}
+		const moveTop = (delta: number) => {
+			const i = tops.indexOf(km.top);
+			const next = tops[(i + delta + tops.length) % tops.length];
+			const wasOpen = km.rows.length > 0;
+			if (wasOpen) this.closeOpenMenu();
+			km.top = next;
+			this.setKbdHot(tops, next);
+			km.rows = [];
+			if (wasOpen) this.kbdOpenTop(next);
+		};
+		const level = km.rows.length;
+		const hotRow = level > 0 ? km.rows[level - 1] : null;
+		const container = hotRow?.parentElement ?? null;
+		const siblings = container ? this.enabledMenuChildren(container, '.w32-menu-item') : [];
+		const subPopupOf = (row: HTMLElement) => row.querySelector<HTMLElement>(':scope > .w32-menu-subpopup');
+		const openSub = (row: HTMLElement): boolean => {
+			const sub = subPopupOf(row);
+			if (!sub) return false;
+			row.dispatchEvent(new MouseEvent('mouseenter'));
+			const subRows = this.enabledMenuChildren(sub, '.w32-menu-item');
+			if (subRows.length === 0) return true;
+			km.rows.push(subRows[0]);
+			this.setKbdHot(subRows, subRows[0]);
+			return true;
+		};
+		const choose = (row: HTMLElement) => {
+			if (openSub(row)) return;
+			this.exitKeyboardMenu();
+			row.click();
+		};
+		switch (ev.key) {
+			case 'Escape':
+				if (level > 1) {
+					const popped = km.rows.pop();
+					popped?.classList.remove('w32-kbd-hot');
+				} else if (level === 1) {
+					this.closeOpenMenu();
+					km.rows = [];
+				} else {
+					this.exitKeyboardMenu();
+				}
+				return;
+			case 'Alt':
+			case 'F10':
+				this.closeOpenMenu();
+				this.exitKeyboardMenu();
+				return;
+			case 'ArrowLeft':
+				if (level > 1) {
+					km.rows.pop()?.classList.remove('w32-kbd-hot');
+				} else {
+					moveTop(-1);
+				}
+				return;
+			case 'ArrowRight':
+				if (hotRow && subPopupOf(hotRow)) {
+					openSub(hotRow);
+				} else {
+					moveTop(1);
+				}
+				return;
+			case 'ArrowDown':
+			case 'ArrowUp': {
+				if (level === 0) {
+					this.kbdOpenTop(km.top);
+					return;
+				}
+				const i = siblings.indexOf(hotRow!);
+				const next = siblings[(i + (ev.key === 'ArrowDown' ? 1 : -1) + siblings.length) % siblings.length];
+				km.rows[level - 1] = next;
+				this.setKbdHot(siblings, next);
+				return;
+			}
+			case 'Enter':
+				if (level === 0) this.kbdOpenTop(km.top);
+				else if (hotRow) choose(hotRow);
+				return;
+			default:
+				break;
+		}
+		if (ev.key.length !== 1) return;
+		const key = ev.key.toLowerCase();
+		if (level === 0) {
+			const hit = tops.find((t) => this.menuMnemonic(t) === key);
+			if (hit) {
+				km.top = hit;
+				this.setKbdHot(tops, hit);
+				this.kbdOpenTop(hit);
+			}
+			return;
+		}
+		const matches = siblings.filter((r) => this.menuMnemonic(r) === key);
+		if (matches.length === 1) {
+			choose(matches[0]);
+		} else if (matches.length > 1) {
+			// several items share the mnemonic: each press moves to the next one
+			const i = matches.indexOf(hotRow!);
+			const next = matches[(i + 1) % matches.length];
+			km.rows[level - 1] = next;
+			this.setKbdHot(siblings, next);
+		}
 	}
 
 	private buildMenuPopup(

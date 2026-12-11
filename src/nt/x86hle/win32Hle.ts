@@ -710,6 +710,7 @@ export interface Win32WindowSnapshot {
 	progress?: Win32ProgressSnapshot;
 	updown?: Win32UpDownSnapshot;
 	headerItems?: Win32HeaderItemSnapshot[];
+	keyMenu?: { seq: number; ch: number };
 	minWidth?: number;
 	minHeight?: number;
 	hasExplicitSize?: boolean;
@@ -959,6 +960,8 @@ export interface GuestWindow {
 	progress?: Win32ProgressSnapshot;
 	updown?: Win32UpDownSnapshot;
 	headerItems?: Win32HeaderItemSnapshot[];
+	// last SC_KEYMENU request (Alt, F10 or Alt+mnemonic); the renderer runs the menu loop
+	keyMenu?: { seq: number; ch: number };
 	tooltipState?: {
 		active: boolean;
 		tools: Array<{ hwnd: number; id: number; text: string; rect: Win32Rect }>;
@@ -1662,6 +1665,8 @@ export class Win32HleSubsystem {
 	private readonly timers = new Map<string, GuestTimer>();
 	private readonly messageQueue: Win32QueuedMessage[] = [];
 	private readonly keyState = new Uint8Array(256);
+	// VK_MENU or VK_F10 while it is the only key pressed since it went down
+	private altTapVk = 0;
 	private readonly clipboard = new Map<number, number>();
 	private clipboardOpen = false;
 	private captureHwnd = 0;
@@ -2197,9 +2202,16 @@ export class Win32HleSubsystem {
 			this.destroyWindowTree(msg.hwnd);
 			return;
 		}
-		if (msg.message === WM_KEYDOWN || msg.message === WM_KEYUP) {
+		if (
+			msg.message === WM_KEYDOWN ||
+			msg.message === WM_KEYUP ||
+			msg.message === 0x0104 /* WM_SYSKEYDOWN */ ||
+			msg.message === 0x0105 /* WM_SYSKEYUP */
+		) {
 			const vk = msg.wParam & 0xff;
-			const state = msg.message === WM_KEYDOWN ? 0x81 : 0x00;
+			const state = msg.message === WM_KEYDOWN || msg.message === 0x0104 ? 0x81 : 0x00;
+			// a lone Alt (or F10) press and release enters the menu bar; any key in between cancels it
+			if (state !== 0) this.altTapVk = vk === 0x12 || vk === 0x79 ? vk : 0;
 			this.keyState[vk] = state;
 			// Mirror generic modifier VKs to left/right variants for games polling VK_LCONTROL/VK_LSHIFT/VK_LMENU.
 			if (vk === 0x10) {
@@ -3404,6 +3416,7 @@ export class Win32HleSubsystem {
 					: {}),
 				...(w.progress ? { progress: { ...w.progress } } : {}),
 				...(w.updown ? { updown: { ...w.updown } } : {}),
+				...(w.keyMenu ? { keyMenu: { ...w.keyMenu } } : {}),
 				...(w.headerItems ? { headerItems: w.headerItems.map((h) => ({ ...h })) } : {}),
 				...(w.minTrackWidth !== undefined ? { minWidth: w.minTrackWidth } : {}),
 				...(w.minTrackHeight !== undefined ? { minHeight: w.minTrackHeight } : {}),
@@ -17042,6 +17055,26 @@ export class Win32HleSubsystem {
 		let ret = 0;
 		if (msg === WM_CLOSE) {
 			this.destroyWindowTree(hwnd);
+		} else if (msg === 0x0104 /* WM_SYSKEYDOWN */) {
+			// Alt+F4 closes the top-level window through WM_SYSCOMMAND, so apps that
+			// filter SC_CLOSE see it as they do for the caption button
+			if ((wParam & 0xff) === 0x73 /* VK_F4 */ && (lParam & 0x2000_0000) !== 0) {
+				this.postSysCommand(this.getTopLevelAncestor(hwnd), 0xf060 /* SC_CLOSE */, 0);
+			}
+		} else if (msg === 0x0105 /* WM_SYSKEYUP */) {
+			const vk = wParam & 0xff;
+			if ((vk === 0x12 /* VK_MENU */ || vk === 0x79 /* VK_F10 */) && this.altTapVk === vk) {
+				this.altTapVk = 0;
+				this.postSysCommand(this.getTopLevelAncestor(hwnd), 0xf100 /* SC_KEYMENU */, 0);
+			}
+		} else if (msg === 0x0106 /* WM_SYSCHAR */) {
+			// Alt+letter opens the menu with that mnemonic, Alt+Space the window menu
+			this.altTapVk = 0;
+			if ((wParam & 0xffff) !== 0x0d) {
+				this.postSysCommand(this.getTopLevelAncestor(hwnd), 0xf100 /* SC_KEYMENU */, wParam & 0xffff);
+			}
+		} else if (msg === WM_SYSCOMMAND) {
+			ret = this.defaultSysCommand(hwnd, wParam, lParam);
 		} else if (msg === WM_RBUTTONUP) {
 			const win = this.windows.get(hwnd);
 			if (win) {
@@ -17126,6 +17159,57 @@ export class Win32HleSubsystem {
 			ret = 1;
 		}
 		return ret;
+	}
+
+	private getTopLevelAncestor(hwnd: number): number {
+		let cur = this.windows.get(hwnd);
+		for (let depth = 0; cur && cur.parentHwnd !== 0 && depth < 64; depth++) {
+			const parent = this.windows.get(cur.parentHwnd);
+			if (!parent) break;
+			cur = parent;
+		}
+		return cur ? cur.hwnd : hwnd;
+	}
+
+	private postSysCommand(hwnd: number, sc: number, lParam: number): void {
+		this.postMessage({
+			hwnd,
+			message: WM_SYSCOMMAND,
+			wParam: sc >>> 0,
+			lParam: lParam >>> 0,
+			time: (Date.now() - this.startTimeMs) >>> 0,
+			ptX: this.cursorX,
+			ptY: this.cursorY,
+		});
+	}
+
+	// DefWindowProc(WM_SYSCOMMAND): the low four bits of wParam are reserved by the
+	// system and masked off before comparing
+	private defaultSysCommand(hwnd: number, wParam: number, lParam: number): number {
+		const win = this.windows.get(hwnd);
+		if (!win) return 0;
+		switch (wParam & 0xfff0) {
+			case 0xf060 /* SC_CLOSE */:
+				this.postMessage({
+					hwnd,
+					message: WM_CLOSE,
+					wParam: 0,
+					lParam: 0,
+					time: (Date.now() - this.startTimeMs) >>> 0,
+					ptX: this.cursorX,
+					ptY: this.cursorY,
+				});
+				return 0;
+			case 0xf100 /* SC_KEYMENU */: {
+				// a window without a menu bar and without a window menu ignores the key
+				if (win.hMenu === 0 && (win.style & 0x0008_0000) /* WS_SYSMENU */ === 0) return 0;
+				win.keyMenu = { seq: (win.keyMenu?.seq ?? 0) + 1, ch: lParam & 0xffff };
+				this.emitWindowTree();
+				return 0;
+			}
+			default:
+				return 0;
+		}
 	}
 
 	private deleteWindowAndChildren(hwnd: number): void {
