@@ -26,11 +26,11 @@ import {
 } from './model';
 
 export function vbIconUrl(filename: string): string {
-	return filename.startsWith('/') ? filename : `/vibebox-icons/${filename}`;
+	return `/vibebox-icons/${filename}`;
 }
 
 export function vbIconHtml(filename: string, size: number): string {
-	return `<img class="vb-icon" src="${vbIconUrl(filename)}" width="${size}" height="${size}" alt="" draggable="false" />`;
+	return `<img class="vb-icon" src="/vibebox-icons/${filename}" width="${size}" height="${size}" alt="" draggable="false" />`;
 }
 
 export function vbIconEl(filename: string, size: number): HTMLImageElement {
@@ -44,7 +44,11 @@ export function vbIconEl(filename: string, size: number): HTMLImageElement {
 	return img;
 }
 
-export function vbOsIconFile(osFamily: VmOsFamily): string {
+export function vbOsIconFile(osFamily: VmOsFamily, vmId?: string): string {
+	const id = (vmId ?? '').toLowerCase();
+	if (id.includes('winxp')) return 'os_winxp.png';
+	if (id.includes('winme')) return 'os_winme.png';
+	if (id.includes('winnt')) return 'os_winnt4.png';
 	switch (osFamily) {
 		case 'dos':
 			return 'os_dos.png';
@@ -57,15 +61,15 @@ export function vbOsIconFile(osFamily: VmOsFamily): string {
 		case 'win2k':
 			return 'os_win2k.png';
 		case 'win7':
-			return '/icons/windows-modern/brand/win7-orb.svg';
+			return 'os_win7.png';
 		case 'win81':
-			return '/icons/windows-modern/brand/win8-flag.svg';
+			return 'os_win81.png';
 		case 'win10':
-			return '/icons/windows-modern/brand/win10-flag.svg';
+			return 'os_win10.png';
 		case 'win11':
-			return '/icons/windows-modern/brand/win11-logo.svg';
+			return 'os_win11.png';
 		case 'reactos':
-			return 'os_win2k.png';
+			return 'os_win_other.png';
 		case 'archlinux':
 			return 'os_archlinux.png';
 		case 'debian':
