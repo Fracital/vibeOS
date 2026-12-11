@@ -1,0 +1,30 @@
+[package]
+name = "vibe-jvm"
+version = "0.1.0"
+description = "Java 8 virtual machine for vibeOS: class file and JAR parsers, bytecode interpreter, JDK 8 native intrinsics and a Cranelift method JIT"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+# rlib for vibe-box and the tests, cdylib for the wasm32 module the browser worker loads
+crate-type = ["rlib", "cdylib"]
+
+[features]
+default = ["jit"]
+# Cranelift method compiler for hot Java methods (native hosts only; wasm32 builds ignore it)
+jit = ["dep:cranelift-codegen", "dep:cranelift-frontend", "dep:cranelift-jit", "dep:cranelift-module", "dep:cranelift-native"]
+
+[dependencies]
+miniz_oxide = "0.8"
+rustc-hash = "2"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+cranelift-codegen = { version = "0.138", optional = true }
+cranelift-frontend = { version = "0.138", optional = true }
+cranelift-jit = { version = "0.138", optional = true }
+cranelift-module = { version = "0.138", optional = true }
+cranelift-native = { version = "0.138", optional = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2.105"
