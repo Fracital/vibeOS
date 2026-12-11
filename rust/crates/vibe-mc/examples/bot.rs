@@ -1,0 +1,337 @@
+//! Headless protocol 340 client for testing servers: server list ping, offline login, chunk
+//! reception, walking, and block breaking and placing.
+//!
+//! ```text
+//! cargo run --release -p vibe-mc --example bot -- ping tcp://127.0.0.1:25565
+//! cargo run --release -p vibe-mc --example bot -- join ws://127.0.0.1:25565 --name Alice --walk 40 --build
+//! cargo run --release -p vibe-mc --example bot -- ping wisp+wss://wisp.baby/play.example.net:25565
+//! ```
+//!
+//! Transports: `tcp://host:port`, `ws://host:port` (raw stream bytes in binary WebSocket
+//! messages, what vibe-mc accepts) and `wisp+wss://relay/host:port` (a TCP stream opened through
+//! a Wisp v1 relay). `join` prints how many of each packet arrived; `--stay N` keeps the bot in
+//! the world N seconds to watch other players.
+
+use std::collections::BTreeMap;
+use std::io::{self, Read};
+use std::time::{Duration, Instant};
+
+use flate2::read::ZlibDecoder;
+use futures_util::{SinkExt, StreamExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio_tungstenite::tungstenite::Message;
+use vibe_mc::proto::{BlockPos, Packet, Reader, peek_varint, put_varint};
+
+type BoxR = Box<dyn AsyncRead + Unpin + Send>;
+type BoxW = Box<dyn AsyncWrite + Unpin + Send>;
+
+fn split_host_port(s: &str) -> (String, u16) {
+	match s.rsplit_once(':') {
+		Some((h, p)) => (h.to_string(), p.parse().unwrap_or(25565)),
+		None => (s.to_string(), 25565),
+	}
+}
+
+/// Bridges a WebSocket into a byte stream through a duplex pipe; `wisp` wraps each direction in
+/// Wisp v1 frames for stream 1.
+async fn websocket_stream(url: &str, wisp_target: Option<(String, u16)>) -> io::Result<(BoxR, BoxW)> {
+	let (ws, _) = tokio_tungstenite::connect_async(url).await.map_err(|e| io::Error::other(format!("{url}: {e}")))?;
+	let (mut sink, mut source) = ws.split();
+	if let Some((host, port)) = &wisp_target {
+		// CONNECT: type 1, stream 1, TCP, port (LE), host
+		let mut f = vec![0x01, 1, 0, 0, 0, 0x01];
+		f.extend_from_slice(&port.to_le_bytes());
+		f.extend_from_slice(host.as_bytes());
+		sink.send(Message::Binary(f.into())).await.map_err(io::Error::other)?;
+	}
+	let wisp = wisp_target.is_some();
+	let (mine, theirs) = tokio::io::duplex(1 << 20);
+	let (mut tr, mut tw) = tokio::io::split(theirs);
+	tokio::spawn(async move {
+		while let Some(Ok(msg)) = source.next().await {
+			let Message::Binary(b) = msg else { continue };
+			let data: &[u8] = if wisp {
+				if b.len() < 5 {
+					continue;
+				}
+				match b[0] {
+					0x02 => &b[5..],
+					0x04 => {
+						eprintln!("wisp: stream closed, reason 0x{:02X}", b.get(5).copied().unwrap_or(0));
+						break;
+					}
+					_ => continue,
+				}
+			} else {
+				&b
+			};
+			if tw.write_all(data).await.is_err() {
+				break;
+			}
+		}
+		let _ = tw.shutdown().await;
+	});
+	tokio::spawn(async move {
+		let mut buf = vec![0u8; 1 << 15];
+		loop {
+			let n = match tr.read(&mut buf).await {
+				Ok(0) | Err(_) => break,
+				Ok(n) => n,
+			};
+			let frame = if wisp {
+				let mut f = vec![0x02, 1, 0, 0, 0];
+				f.extend_from_slice(&buf[..n]);
+				f
+			} else {
+				buf[..n].to_vec()
+			};
+			if sink.send(Message::Binary(frame.into())).await.is_err() {
+				break;
+			}
+		}
+	});
+	let (r, w) = tokio::io::split(mine);
+	Ok((Box::new(r), Box::new(w)))
+}
+
+async fn open(target: &str) -> io::Result<(BoxR, BoxW, String, u16)> {
+	if let Some(rest) = target.strip_prefix("tcp://") {
+		let (h, p) = split_host_port(rest);
+		let s = tokio::net::TcpStream::connect((h.as_str(), p)).await?;
+		s.set_nodelay(true)?;
+		let (r, w) = s.into_split();
+		return Ok((Box::new(r), Box::new(w), h, p));
+	}
+	if target.starts_with("ws://") || target.starts_with("wss://") {
+		let hp = target.split("://").nth(1).unwrap().split('/').next().unwrap();
+		let (h, p) = split_host_port(hp);
+		let (r, w) = websocket_stream(target, None).await?;
+		return Ok((r, w, h, p));
+	}
+	if let Some(rest) = target.strip_prefix("wisp+") {
+		// wisp+wss://relay/host:port
+		let scheme_end = rest.find("://").ok_or_else(|| io::Error::other("bad wisp URL"))? + 3;
+		let path_at = rest[scheme_end..].find('/').ok_or_else(|| io::Error::other("wisp URL needs /host:port"))? + scheme_end;
+		let relay = format!("{}/", &rest[..path_at]);
+		let (h, p) = split_host_port(&rest[path_at + 1..]);
+		let (r, w) = websocket_stream(&relay, Some((h.clone(), p))).await?;
+		return Ok((r, w, h, p));
+	}
+	Err(io::Error::other(format!("unknown transport in {target}")))
+}
+
+struct Conn {
+	r: BoxR,
+	w: BoxW,
+	buf: Vec<u8>,
+	threshold: Option<usize>,
+}
+
+impl Conn {
+	async fn send(&mut self, payload: Vec<u8>) -> io::Result<()> {
+		let mut out = Vec::new();
+		match self.threshold {
+			None => {
+				put_varint(&mut out, payload.len() as i32);
+				out.extend_from_slice(&payload);
+			}
+			Some(_) => {
+				// below-threshold form for every packet: always valid for the receiver
+				put_varint(&mut out, payload.len() as i32 + 1);
+				out.push(0);
+				out.extend_from_slice(&payload);
+			}
+		}
+		self.w.write_all(&out).await
+	}
+
+	async fn recv(&mut self) -> io::Result<Vec<u8>> {
+		loop {
+			if let Some((len, n)) = peek_varint(&self.buf).map_err(io::Error::other)? {
+				let len = len as usize;
+				if self.buf.len() >= n + len {
+					let body: Vec<u8> = self.buf[n..n + len].to_vec();
+					self.buf.drain(..n + len);
+					if self.threshold.is_none() {
+						return Ok(body);
+					}
+					let (dl, m) = peek_varint(&body).map_err(io::Error::other)?.unwrap();
+					if dl == 0 {
+						return Ok(body[m..].to_vec());
+					}
+					let mut out = Vec::with_capacity(dl as usize);
+					ZlibDecoder::new(&body[m..]).read_to_end(&mut out)?;
+					return Ok(out);
+				}
+			}
+			let mut tmp = [0u8; 1 << 15];
+			let n = self.r.read(&mut tmp).await?;
+			if n == 0 {
+				return Err(io::ErrorKind::UnexpectedEof.into());
+			}
+			self.buf.extend_from_slice(&tmp[..n]);
+		}
+	}
+}
+
+async fn connect(target: &str, next_state: i32, protocol: i32) -> io::Result<Conn> {
+	let (r, w, host, port) = open(target).await?;
+	let mut c = Conn { r, w, buf: Vec::new(), threshold: None };
+	c.send(Packet::new(0x00).varint(protocol).string(&host).u16(port).varint(next_state).build()).await?;
+	Ok(c)
+}
+
+async fn ping(target: &str, protocol: i32) -> io::Result<()> {
+	let t0 = Instant::now();
+	let mut c = connect(target, 1, protocol).await?;
+	c.send(Packet::new(0x00).build()).await?;
+	let p = c.recv().await?;
+	let mut r = Reader::new(&p);
+	r.varint().map_err(io::Error::other)?;
+	let json = r.string(1 << 16).map_err(io::Error::other)?;
+	let t1 = Instant::now();
+	c.send(Packet::new(0x01).i64(42).build()).await?;
+	let p = c.recv().await?;
+	let rtt = t1.elapsed();
+	let v: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
+	println!(
+		"status: version {} (protocol {}), players {}/{}, ping {} ms, total {} ms, pong ok {}",
+		v["version"]["name"],
+		v["version"]["protocol"],
+		v["players"]["online"],
+		v["players"]["max"],
+		rtt.as_millis(),
+		t0.elapsed().as_millis(),
+		p.len() == 9
+	);
+	println!("description: {}", v["description"]);
+	Ok(())
+}
+
+async fn join(target: &str, name: &str, protocol: i32, walk: u32, build: bool, stay: u64) -> io::Result<()> {
+	let t0 = Instant::now();
+	let mut c = connect(target, 2, protocol).await?;
+	c.send(Packet::new(0x00).string(name).build()).await?;
+	loop {
+		let p = c.recv().await?;
+		let mut r = Reader::new(&p);
+		match r.varint().map_err(io::Error::other)? {
+			0x00 => return Err(io::Error::other(format!("disconnected during login: {}", r.string(1 << 16).unwrap_or_default()))),
+			0x01 => return Err(io::Error::other("server is in online mode (Encryption Request); this bot logs in offline only")),
+			0x02 => {
+				let uuid = r.string(36).map_err(io::Error::other)?;
+				println!("login success as {} ({uuid}) after {} ms", r.string(16).unwrap_or_default(), t0.elapsed().as_millis());
+				break;
+			}
+			0x03 => c.threshold = Some(r.varint().map_err(io::Error::other)? as usize),
+			id => println!("login: unexpected packet 0x{id:02X}"),
+		}
+	}
+	c.send(Packet::new(0x04).string("en_us").i8(8).varint(0).bool(true).u8(0x7F).varint(1).build()).await?;
+	let mut counts: BTreeMap<u8, u32> = BTreeMap::new();
+	let (mut x, mut y, mut z) = (0.0f64, 0.0f64, 0.0f64);
+	let mut have_pos = false;
+	let mut first_chunk_ms = None;
+	let mut walked = 0u32;
+	let mut built = !build;
+	let mut last_step = Instant::now();
+	let deadline = Instant::now() + Duration::from_secs(stay.max(5) + 10);
+	let mut stay_until: Option<Instant> = None;
+	while Instant::now() < deadline {
+		let p = match tokio::time::timeout(Duration::from_millis(50), c.recv()).await {
+			Ok(r) => r?,
+			Err(_) => Vec::new(),
+		};
+		if !p.is_empty() {
+			let mut r = Reader::new(&p);
+			let id = r.varint().map_err(io::Error::other)?;
+			*counts.entry(id as u8).or_default() += 1;
+			match id {
+				0x1A => return Err(io::Error::other(format!("kicked: {}", r.string(1 << 16).unwrap_or_default()))),
+				0x1F => {
+					let k = r.i64().map_err(io::Error::other)?;
+					c.send(Packet::new(0x0B).i64(k).build()).await?;
+				}
+				0x20 if first_chunk_ms.is_none() => first_chunk_ms = Some(t0.elapsed().as_millis()),
+				0x2F => {
+					x = r.f64().unwrap();
+					y = r.f64().unwrap();
+					z = r.f64().unwrap();
+					let (yaw, pitch) = (r.f32().unwrap(), r.f32().unwrap());
+					let _flags = r.u8().unwrap();
+					let tid = r.varint().unwrap();
+					c.send(Packet::new(0x00).varint(tid).build()).await?;
+					c.send(Packet::new(0x0E).f64(x).f64(y).f64(z).f32(yaw).f32(pitch).bool(true).build()).await?;
+					println!("position ({x:.2}, {y:.2}, {z:.2}) teleport {tid}");
+					have_pos = true;
+				}
+				0x0B => {
+					let pos = r.pos().unwrap();
+					println!("block change at ({}, {}, {}) to state {}", pos.x, pos.y, pos.z, r.varint().unwrap());
+				}
+				0x0F => println!("chat: {}", r.string(1 << 16).unwrap_or_default()),
+				0x05 => println!("player entity {} spawned", r.varint().unwrap()),
+				_ => {}
+			}
+		}
+		if !have_pos || last_step.elapsed() < Duration::from_millis(50) {
+			continue;
+		}
+		last_step = Instant::now();
+		if walked < walk {
+			x += 0.2;
+			walked += 1;
+			c.send(Packet::new(0x0D).f64(x).f64(y).f64(z).bool(true).build()).await?;
+			if walked == walk {
+				println!("walked to ({x:.2}, {y:.2}, {z:.2})");
+			}
+			continue;
+		}
+		if !built {
+			built = true;
+			let below = BlockPos::new(x.floor() as i32 + 2, y as i32 - 1, z.floor() as i32);
+			// creative: status 0 breaks at once; then place the held block back on the block under it
+			c.send(Packet::new(0x14).varint(0).pos(below).i8(1).build()).await?;
+			let under = BlockPos::new(below.x, below.y - 1, below.z);
+			c.send(Packet::new(0x1F).pos(under).varint(1).varint(0).f32(0.5).f32(1.0).f32(0.5).build()).await?;
+			let tower = BlockPos::new(below.x + 1, below.y, below.z);
+			c.send(Packet::new(0x1F).pos(tower).varint(1).varint(0).f32(0.5).f32(1.0).f32(0.5).build()).await?;
+			c.send(Packet::new(0x02).string("built a block").build()).await?;
+			println!("broke ({}, {}, {}), placed it back and placed one on ({}, {}, {})", below.x, below.y, below.z, tower.x, tower.y, tower.z);
+			continue;
+		}
+		let until = *stay_until.get_or_insert_with(|| Instant::now() + Duration::from_secs(stay));
+		if Instant::now() >= until {
+			break;
+		}
+	}
+	println!("first chunk after {} ms", first_chunk_ms.map(|m| m.to_string()).unwrap_or("-".into()));
+	let summary: Vec<String> = counts.iter().map(|(k, v)| format!("0x{k:02X}x{v}")).collect();
+	println!("packets: {}", summary.join(" "));
+	println!("chunks received: {}", counts.get(&0x20).copied().unwrap_or(0));
+	Ok(())
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() {
+	let args: Vec<String> = std::env::args().skip(1).collect();
+	let opt = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).cloned();
+	let protocol: i32 = opt("--protocol").and_then(|v| v.parse().ok()).unwrap_or(340);
+	let res = match (args.first().map(String::as_str), args.get(1)) {
+		(Some("ping"), Some(t)) => ping(t, protocol).await,
+		(Some("join"), Some(t)) => {
+			let name = opt("--name").unwrap_or_else(|| "vibebot".into());
+			let walk = opt("--walk").and_then(|v| v.parse().ok()).unwrap_or(20);
+			let stay = opt("--stay").and_then(|v| v.parse().ok()).unwrap_or(0);
+			join(t, &name, protocol, walk, args.iter().any(|a| a == "--build"), stay).await
+		}
+		_ => {
+			eprintln!("usage: bot ping|join <tcp://host:port | ws://host:port | wisp+wss://relay/host:port> [--name N] [--walk STEPS] [--build] [--stay SECS] [--protocol N]");
+			std::process::exit(2);
+		}
+	};
+	if let Err(e) = res {
+		eprintln!("bot: {e}");
+		std::process::exit(1);
+	}
+}
