@@ -56,6 +56,7 @@ import { NtdllHleBridge, isNtdllBridgeName } from '../ntdll/hleBridge';
 import { Win32ThreadManager } from './threading';
 import { Win32NetEngine, type WinNetTransport } from './winNet';
 import { Win32GraphicsEngine } from './winGraphics';
+import { DirectDrawRuntime } from './directDraw';
 import { LiberNtDllPack, type LiberNtSystemProvider, type LiveWin32ProcessInfo } from './liberntDlls';
 import { ModernWin32DllPack, resolveApiSetDll } from './modernWin32Dlls';
 import { GuestFileReadCache } from './fileReadCache';
@@ -532,10 +533,6 @@ const RT_DIALOG = 5;
 const RT_STRING = 6;
 const RT_ACCELERATOR = 9;
 
-// DirectDraw return codes
-const DD_OK = 0;
-const DDERR_INVALIDPARAMS = 0x8007_0057;
-
 const STANDARD_WIN32_CONTROL_CLASSES = new Set([
 	'button',
 	'edit',
@@ -982,29 +979,6 @@ interface GuestResourceHandle {
 	handle: number;
 	data: Uint8Array;
 	guestAddr: number;
-}
-
-interface DirectDrawObject {
-	objAddr: number;
-	refCount: number;
-	hwnd: number;
-	width: number;
-	height: number;
-	bpp: number;
-}
-
-interface DirectDrawSurfaceObject {
-	objAddr: number;
-	refCount: number;
-	dd: DirectDrawObject;
-	width: number;
-	height: number;
-	bpp: number;
-	pitch: number;
-	pixelAddr: number;
-	isPrimary: boolean;
-	backBuffer: DirectDrawSurfaceObject | null;
-	colorKey: number;
 }
 
 export interface Win32HelpRequest {
@@ -1699,13 +1673,7 @@ export class Win32HleSubsystem {
 	private nextImageList = 0x0009_0010;
 
 	// DirectDraw COM state
-	private ddVtableAddr = 0;
-	private ddsVtableAddr = 0;
-	private ddClipperVtableAddr = 0;
-	private readonly ddClippers = new Map<number, { refCount: number; hwnd: number }>();
 	private shMallocObjAddr = 0;
-	private readonly ddObjects = new Map<number, DirectDrawObject>();
-	private readonly ddsObjects = new Map<number, DirectDrawSurfaceObject>();
 
 	// MSVCRT state
 	private randSeed = 1;
@@ -6143,7 +6111,8 @@ export class Win32HleSubsystem {
 			return;
 		}
 		if (dll === 'ddraw.dll') {
-			this.dispatchDirectDraw(cpu, fn);
+			const pending = this.getDirectDraw().dispatch(cpu, fn);
+			if (pending) await pending;
 			return;
 		}
 		if (dll === 'cards.dll') {
@@ -12148,6 +12117,7 @@ export class Win32HleSubsystem {
 				return;
 			}
 
+				if (!isChild && win.visible) await this.sendTopLevelActivation(hwnd);
 			case 'ShowWindow': {
 				const hwnd = this.readArg(cpu, 0);
 				const nCmdShow = this.readArg(cpu, 1);
@@ -12189,6 +12159,10 @@ export class Win32HleSubsystem {
 				const hwnd = this.readArg(cpu, 0);
 				const win = this.windows.get(hwnd);
 				if (win) {
+					// SW_SHOWNORMAL, SW_SHOWMINIMIZED, SW_SHOWMAXIMIZED, SW_SHOW, SW_RESTORE and
+					// SW_SHOWDEFAULT activate; SW_SHOWNOACTIVATE, SW_MINIMIZE, SW_SHOWMINNOACTIVE
+					// and SW_SHOWNA do not
+					if (win.visible && [1, 2, 3, 5, 9, 10].includes(nCmdShow)) await this.sendTopLevelActivation(hwnd);
 					if (this.isOwnerDrawControl(win) && this.isWindowChainVisible(win)) {
 						await this.paintOwnerDrawControl(win);
 					} else {
@@ -12331,6 +12305,7 @@ export class Win32HleSubsystem {
 				return;
 			}
 
+				if (this.windows.get(this.activeHwnd)?.visible) await this.sendTopLevelActivation(this.activeHwnd);
 			case 'GetParent': {
 				const win = this.windows.get(this.readArg(cpu, 0));
 				this.returnStdcall(cpu, win ? win.parentHwnd : 0, 1);
@@ -12338,6 +12313,7 @@ export class Win32HleSubsystem {
 			}
 
 			case 'GetDesktopWindow': {
+				if (this.windows.get(this.activeHwnd)?.visible) await this.sendTopLevelActivation(this.activeHwnd);
 				this.returnStdcall(cpu, 0x0001_0000, 0);
 				return;
 			}
@@ -13844,6 +13820,28 @@ export class Win32HleSubsystem {
 							if (map3d || transparent) {
 								const u32 = new Uint32Array(surface.rgba.buffer, surface.rgba.byteOffset, surface.width * surface.height);
 								const transparentKey = transparent && u32.length > 0 ? u32[0] & 0x00ff_ffff : -1;
+				if (uType === 0 && (fuLoad & 0x0010) !== 0 /* LR_LOADFROMFILE */ && lpszName >>> 16 !== 0) {
+					// a .bmp on disk (Cave Story keeps its sprite sheets as data\*.pbm): skip the
+					// 14-byte BITMAPFILEHEADER and decode the DIB behind it
+					const path = this.readStr(lpszName, fn === 'LoadImageW');
+					let surface: GdiSurface | null = null;
+					try {
+						const posix = this.kernel.objectManager.windowsToPosix(path);
+						if (await this.kernel.fs.exists(posix)) {
+							const bytes = await this.kernel.fs.readFileBytes(posix);
+							if (bytes.length > 54 && bytes[0] === 0x42 && bytes[1] === 0x4d) surface = this.gdi.decodeDibBytes(bytes.subarray(14));
+						}
+					} catch {
+						surface = null;
+					}
+					if (!surface) {
+						this.mem.setLastError(2); // ERROR_FILE_NOT_FOUND
+						this.returnStdcall(cpu, 0, 6);
+						return;
+					}
+					this.returnStdcall(cpu, this.gdi.createBitmapFromSurface(surface, 32), 6);
+					return;
+				}
 								const transparentRepl = ((this.gdi.getSysColor(map3d ? 15 : 5) & 0x00ff_ffff) | 0xff00_0000) >>> 0;
 								const cShadow = ((this.gdi.getSysColor(16) & 0x00ff_ffff) | 0xff00_0000) >>> 0;
 								const cFace = ((this.gdi.getSysColor(15) & 0x00ff_ffff) | 0xff00_0000) >>> 0;
@@ -19498,6 +19496,41 @@ export class Win32HleSubsystem {
 		const baseFonts: Array<{ name: string; pitchAndFamily: number; charSet: number }> = [
 			{ name: 'Arial', pitchAndFamily: 0x22, charSet: 0 },
 			{ name: 'Arial Black', pitchAndFamily: 0x22, charSet: 0 },
+	// the activation messages USER sends when a top-level window is shown or made active;
+	// games such as Cave Story spin in GetMessage until WM_ACTIVATE(WA_ACTIVE) marks them
+	// active, and others pause on WA_INACTIVE
+	private notifiedActiveHwnd = 0;
+
+	private async sendTopLevelActivation(hwnd: number): Promise<void> {
+		const win = this.windows.get(hwnd);
+		if (!win || win.parentHwnd !== 0 || (win.style & WS_CHILD) !== 0) return;
+		if ((win.exStyle & 0x0800_0000) !== 0 /* WS_EX_NOACTIVATE */ || !win.enabled) return;
+		this.activeHwnd = hwnd;
+		if (this.notifiedActiveHwnd === hwnd) return;
+		const invoke = this.callbacks.onInvokeWndProc;
+		if (!invoke) return;
+		const prevHwnd = this.windows.has(this.notifiedActiveHwnd) ? this.notifiedActiveHwnd : 0;
+		this.notifiedActiveHwnd = hwnd;
+		const prev = prevHwnd !== 0 ? this.windows.get(prevHwnd) : undefined;
+		if (prev && prev.wndProc !== 0) {
+			const prevMin = (prev.style & WS_MINIMIZE) !== 0 ? 0x1_0000 : 0;
+			await invoke(prev.wndProc, prevHwnd, 0x0086 /* WM_NCACTIVATE */, 0, 0);
+			await invoke(prev.wndProc, prevHwnd, WM_ACTIVATE, prevMin /* WA_INACTIVE */, hwnd);
+		}
+		if (win.wndProc === 0) return;
+		if (!prev) await invoke(win.wndProc, hwnd, 0x001c /* WM_ACTIVATEAPP */, 1, 0);
+		const minimized = (win.style & WS_MINIMIZE) !== 0 ? 0x1_0000 : 0;
+		await invoke(win.wndProc, hwnd, 0x0086 /* WM_NCACTIVATE */, 1, 0);
+		await invoke(win.wndProc, hwnd, WM_ACTIVATE, (minimized | 1) /* WA_ACTIVE */ >>> 0, prevHwnd);
+		let focusOwner = this.windows.get(this.focusHwnd);
+		let guard = 0;
+		while (focusOwner && focusOwner.parentHwnd !== 0 && guard++ < 32) focusOwner = this.windows.get(focusOwner.parentHwnd);
+		if (focusOwner?.hwnd === hwnd && this.focusHwnd !== hwnd) return;
+		const prevFocus = this.focusHwnd !== hwnd ? this.focusHwnd : prevHwnd;
+		this.focusHwnd = hwnd;
+		await invoke(win.wndProc, hwnd, WM_SETFOCUS, prevFocus, 0);
+	}
+
 			{ name: 'Calibri', pitchAndFamily: 0x22, charSet: 0 },
 			{ name: 'Cambria', pitchAndFamily: 0x12, charSet: 0 },
 			{ name: 'Comic Sans MS', pitchAndFamily: 0x42, charSet: 0 },
@@ -27508,599 +27541,45 @@ export class Win32HleSubsystem {
 	}
 
 	// =========================================================================
-	// ddraw.dll (DirectDrawCreate + IDirectDraw & IDirectDrawSurface COM vtables)
+	// ddraw.dll (src/nt/x86hle/directDraw.ts)
 	// =========================================================================
-	private ensureDirectDrawVtables(): void {
-		if (this.ddVtableAddr === 0) {
-			const ddMethods = [
-				'IDirectDraw::QueryInterface',
-				'IDirectDraw::AddRef',
-				'IDirectDraw::Release',
-				'IDirectDraw::Compact',
-				'IDirectDraw::CreateClipper',
-				'IDirectDraw::CreatePalette',
-				'IDirectDraw::CreateSurface',
-				'IDirectDraw::DuplicateSurface',
-				'IDirectDraw::EnumDisplayModes',
-				'IDirectDraw::EnumSurfaces',
-				'IDirectDraw::FlipToGDISurface',
-				'IDirectDraw::GetCaps',
-				'IDirectDraw::GetDisplayMode',
-				'IDirectDraw::GetFourCCCodes',
-				'IDirectDraw::GetGDISurface',
-				'IDirectDraw::GetMonitorFrequency',
-				'IDirectDraw::GetScanLine',
-				'IDirectDraw::GetVerticalBlankStatus',
-				'IDirectDraw::Initialize',
-				'IDirectDraw::RestoreDisplayMode',
-				'IDirectDraw::SetCooperativeLevel',
-				'IDirectDraw::SetDisplayMode',
-				'IDirectDraw::WaitForVerticalBlank',
-			];
-			this.ddVtableAddr = this.mem.heapAlloc(ddMethods.length * 4, true);
-			for (let i = 0; i < ddMethods.length; i++) {
-				const entry = this.imports.register('ddraw.dll', ddMethods[i]);
-				this.mem.writeU32(this.ddVtableAddr + i * 4, entry.thunkAddr);
-			}
-		}
+	private directDrawRuntime: DirectDrawRuntime | null = null;
 
-		if (this.ddsVtableAddr === 0) {
-			const ddsMethods = [
-				'IDirectDrawSurface::QueryInterface',
-				'IDirectDrawSurface::AddRef',
-				'IDirectDrawSurface::Release',
-				'IDirectDrawSurface::AddAttachedSurface',
-				'IDirectDrawSurface::AddOverlayDirtyRect',
-				'IDirectDrawSurface::Blt',
-				'IDirectDrawSurface::BltBatch',
-				'IDirectDrawSurface::BltFast',
-				'IDirectDrawSurface::DeleteAttachedSurface',
-				'IDirectDrawSurface::EnumAttachedSurfaces',
-				'IDirectDrawSurface::EnumOverlayZOrders',
-				'IDirectDrawSurface::Flip',
-				'IDirectDrawSurface::GetAttachedSurface',
-				'IDirectDrawSurface::GetBltStatus',
-				'IDirectDrawSurface::GetCaps',
-				'IDirectDrawSurface::GetClipper',
-				'IDirectDrawSurface::GetColorKey',
-				'IDirectDrawSurface::GetDC',
-				'IDirectDrawSurface::GetFlipStatus',
-				'IDirectDrawSurface::GetOverlayPosition',
-				'IDirectDrawSurface::GetPalette',
-				'IDirectDrawSurface::GetPixelFormat',
-				'IDirectDrawSurface::GetSurfaceDesc',
-				'IDirectDrawSurface::Initialize',
-				'IDirectDrawSurface::IsLost',
-				'IDirectDrawSurface::Lock',
-				'IDirectDrawSurface::ReleaseDC',
-				'IDirectDrawSurface::Restore',
-				'IDirectDrawSurface::SetClipper',
-				'IDirectDrawSurface::SetColorKey',
-				'IDirectDrawSurface::SetOverlayPosition',
-				'IDirectDrawSurface::SetPalette',
-				'IDirectDrawSurface::Unlock',
-				'IDirectDrawSurface::UpdateOverlay',
-				'IDirectDrawSurface::UpdateOverlayDisplay',
-				'IDirectDrawSurface::UpdateOverlayZOrder',
-			];
-			this.ddsVtableAddr = this.mem.heapAlloc(ddsMethods.length * 4, true);
-			for (let i = 0; i < ddsMethods.length; i++) {
-				const entry = this.imports.register('ddraw.dll', ddsMethods[i]);
-				this.mem.writeU32(this.ddsVtableAddr + i * 4, entry.thunkAddr);
-			}
-		}
-
-		if (this.ddClipperVtableAddr === 0) {
-			const clipMethods = [
-				'IDirectDrawClipper::QueryInterface',
-				'IDirectDrawClipper::AddRef',
-				'IDirectDrawClipper::Release',
-				'IDirectDrawClipper::GetClipList',
-				'IDirectDrawClipper::GetHWnd',
-				'IDirectDrawClipper::Initialize',
-				'IDirectDrawClipper::IsClipListChanged',
-				'IDirectDrawClipper::SetClipList',
-				'IDirectDrawClipper::SetHWnd',
-			];
-			this.ddClipperVtableAddr = this.mem.heapAlloc(clipMethods.length * 4, true);
-			for (let i = 0; i < clipMethods.length; i++) {
-				const entry = this.imports.register('ddraw.dll', clipMethods[i]);
-				this.mem.writeU32(this.ddClipperVtableAddr + i * 4, entry.thunkAddr);
-			}
-		}
-	}
-
-	private presentDirectDrawSurface(surf: DirectDrawSurfaceObject): void {
-		const win = surf.dd.hwnd !== 0
-			? this.windows.get(surf.dd.hwnd)
-			: this.windows.values().next().value;
-		if (!win) return;
-		if (win.width !== surf.width || win.height !== surf.height) {
-			this.resizeWindowSurface(win, win.x, win.y, surf.width, surf.height);
-		}
-		const bpp = surf.bpp;
-		const dst = win.framebuffer;
-		for (let y = 0; y < surf.height; y++) {
-			const rowAddr = surf.pixelAddr + y * surf.pitch;
-			for (let x = 0; x < surf.width; x++) {
-				let r = 0;
-				let g = 0;
-				let b = 0;
-				if (bpp === 32) {
-					const off = rowAddr + x * 4;
-					b = this.mem.readU8(off);
-					g = this.mem.readU8(off + 1);
-					r = this.mem.readU8(off + 2);
-				} else if (bpp === 24) {
-					const off = rowAddr + x * 3;
-					b = this.mem.readU8(off);
-					g = this.mem.readU8(off + 1);
-					r = this.mem.readU8(off + 2);
-				} else if (bpp === 16) {
-					const px = this.mem.readU16(rowAddr + x * 2);
-					r = ((px >>> 11) & 0x1f) * 8;
-					g = ((px >>> 5) & 0x3f) * 4;
-					b = (px & 0x1f) * 8;
-				} else {
-					const idx = this.mem.readU8(rowAddr + x);
-					r = g = b = idx;
-				}
-				const dOff = (y * surf.width + x) * 4;
-				dst[dOff] = r;
-				dst[dOff + 1] = g;
-				dst[dOff + 2] = b;
-				dst[dOff + 3] = 255;
-			}
-		}
-		this.emitFramebuffer(win);
-	}
-
-	private dispatchDirectDraw(cpu: X86Cpu, fn: string): void {
-		switch (fn) {
-			case 'DirectDrawCreate':
-			case 'DirectDrawCreateEx': {
-				const argc = fn === 'DirectDrawCreateEx' ? 4 : 3;
-				const ppDD = this.readArg(cpu, 1);
-				if (ppDD === 0) {
-					this.returnStdcall(cpu, DDERR_INVALIDPARAMS, argc);
-					return;
-				}
-				this.ensureDirectDrawVtables();
-				const objAddr = this.mem.heapAlloc(8, true);
-				this.mem.writeU32(objAddr, this.ddVtableAddr);
-				this.ddObjects.set(objAddr, {
-					objAddr,
-					refCount: 1,
-					hwnd: 0,
-					width: 640,
-					height: 480,
-					bpp: 32,
-				});
-				this.mem.writeU32(ppDD, objAddr);
-				this.returnStdcall(cpu, DD_OK, argc);
-				return;
-			}
-
-			case 'IDirectDraw::QueryInterface': {
-				const self = this.readArg(cpu, 0);
-				const ppv = this.readArg(cpu, 2);
-				const dd = this.ddObjects.get(self);
-				if (dd && ppv !== 0) {
-					dd.refCount++;
-					this.mem.writeU32(ppv, self);
-					this.returnStdcall(cpu, DD_OK, 3);
-				} else {
-					this.returnStdcall(cpu, DDERR_INVALIDPARAMS, 3);
-				}
-				return;
-			}
-
-			case 'IDirectDraw::AddRef': {
-				const dd = this.ddObjects.get(this.readArg(cpu, 0));
-				this.returnStdcall(cpu, dd ? ++dd.refCount : 1, 1);
-				return;
-			}
-
-			case 'IDirectDraw::Release': {
-				const self = this.readArg(cpu, 0);
-				const dd = this.ddObjects.get(self);
-				if (!dd) {
-					this.returnStdcall(cpu, 0, 1);
-					return;
-				}
-				dd.refCount = Math.max(0, dd.refCount - 1);
-				if (dd.refCount === 0) {
-					this.ddObjects.delete(self);
-					this.mem.heapFree(self);
-				}
-				this.returnStdcall(cpu, dd.refCount, 1);
-				return;
-			}
-
-			case 'IDirectDraw::SetCooperativeLevel': {
-				const dd = this.ddObjects.get(this.readArg(cpu, 0));
-				const hwnd = this.readArg(cpu, 1);
-				if (dd) dd.hwnd = hwnd;
-				this.returnStdcall(cpu, DD_OK, 3);
-				return;
-			}
-
-			case 'IDirectDraw::SetDisplayMode': {
-				const dd = this.ddObjects.get(this.readArg(cpu, 0));
-				const w = this.readArg(cpu, 1);
-				const h = this.readArg(cpu, 2);
-				const bpp = this.readArg(cpu, 3);
-				if (dd) {
-					if (w > 0) dd.width = w;
-					if (h > 0) dd.height = h;
-					if (bpp > 0) dd.bpp = bpp;
-				}
-				this.returnStdcall(cpu, DD_OK, 4);
-				return;
-			}
-
-			case 'IDirectDraw::RestoreDisplayMode':
-			case 'IDirectDraw::Compact':
-			case 'IDirectDraw::FlipToGDISurface': {
-				this.returnStdcall(cpu, DD_OK, 1);
-				return;
-			}
-
-			case 'IDirectDraw::WaitForVerticalBlank': {
-				this.returnStdcall(cpu, DD_OK, 3);
-				return;
-			}
-
-			case 'DirectDrawCreateClipper':
-			case 'IDirectDraw::CreateClipper': {
-				// DirectDrawCreateClipper(dwFlags, lplpDDClipper, pUnkOuter) = 3 args
-				// IDirectDraw::CreateClipper(this, dwFlags, lplpDDClipper, pUnkOuter) = 4 args
-				const isMethod = fn === 'IDirectDraw::CreateClipper';
-				const argc = isMethod ? 4 : 3;
-				const ppClipper = this.readArg(cpu, isMethod ? 2 : 1);
-				if (ppClipper === 0) {
-					this.returnStdcall(cpu, DDERR_INVALIDPARAMS, argc);
-					return;
-				}
-				this.ensureDirectDrawVtables();
-				const objAddr = this.mem.heapAlloc(8, true);
-				this.mem.writeU32(objAddr, this.ddClipperVtableAddr);
-				this.ddClippers.set(objAddr, { refCount: 1, hwnd: 0 });
-				this.mem.writeU32(ppClipper, objAddr);
-				this.returnStdcall(cpu, DD_OK, argc);
-				return;
-			}
-
-			case 'IDirectDrawClipper::QueryInterface': {
-				const self = this.readArg(cpu, 0);
-				const ppv = this.readArg(cpu, 2);
-				const clip = this.ddClippers.get(self);
-				if (clip && ppv !== 0) {
-					clip.refCount++;
-					this.mem.writeU32(ppv, self);
-					this.returnStdcall(cpu, DD_OK, 3);
-				} else {
-					this.returnStdcall(cpu, DDERR_INVALIDPARAMS, 3);
-				}
-				return;
-			}
-
-			case 'IDirectDrawClipper::AddRef': {
-				const clip = this.ddClippers.get(this.readArg(cpu, 0));
-				this.returnStdcall(cpu, clip ? ++clip.refCount : 1, 1);
-				return;
-			}
-
-			case 'IDirectDrawClipper::Release': {
-				const self = this.readArg(cpu, 0);
-				const clip = this.ddClippers.get(self);
-				if (!clip) {
-					this.returnStdcall(cpu, 0, 1);
-					return;
-				}
-				clip.refCount = Math.max(0, clip.refCount - 1);
-				if (clip.refCount === 0) {
-					this.ddClippers.delete(self);
-					this.mem.heapFree(self);
-				}
-				this.returnStdcall(cpu, clip.refCount, 1);
-				return;
-			}
-
-			case 'IDirectDrawClipper::SetHWnd': {
-				const clip = this.ddClippers.get(this.readArg(cpu, 0));
-				const hwnd = this.readArg(cpu, 2);
-				if (clip) clip.hwnd = hwnd;
-				this.returnStdcall(cpu, DD_OK, 3);
-				return;
-			}
-
-			case 'IDirectDrawClipper::GetHWnd': {
-				const clip = this.ddClippers.get(this.readArg(cpu, 0));
-				const pHwnd = this.readArg(cpu, 1);
-				if (pHwnd !== 0) this.mem.writeU32(pHwnd, clip ? clip.hwnd : 0);
-				this.returnStdcall(cpu, DD_OK, 2);
-				return;
-			}
-
-			case 'IDirectDrawClipper::Initialize':
-			case 'IDirectDrawClipper::SetClipList': {
-				this.returnStdcall(cpu, DD_OK, 3);
-				return;
-			}
-
-			case 'IDirectDrawClipper::IsClipListChanged': {
-				const pChanged = this.readArg(cpu, 1);
-				if (pChanged !== 0) this.mem.writeU32(pChanged, 0);
-				this.returnStdcall(cpu, DD_OK, 2);
-				return;
-			}
-
-			case 'IDirectDrawClipper::GetClipList': {
-				this.returnStdcall(cpu, DD_OK, 4);
-				return;
-			}
-
-			case 'IDirectDraw::CreateSurface': {
-				// (this, lpDDSurfaceDesc, lplpDDSurface, pUnkOuter)
-				const dd = this.ddObjects.get(this.readArg(cpu, 0));
-				const lpDesc = this.readArg(cpu, 1);
-				const ppSurf = this.readArg(cpu, 2);
-				if (!dd || lpDesc === 0 || ppSurf === 0) {
-					this.returnStdcall(cpu, DDERR_INVALIDPARAMS, 4);
-					return;
-				}
-				this.ensureDirectDrawVtables();
-				// DDSURFACEDESC: dwSize(0), dwFlags(4), dwHeight(8), dwWidth(12), lPitch(16), dwBackBufferCount(20), ddsCaps(104)
-				const dwFlags = this.mem.readU32(lpDesc + 4);
-				const h = (dwFlags & 0x0002) !== 0 ? (this.mem.readU32(lpDesc + 8) || dd.height) : dd.height;
-				const w = (dwFlags & 0x0004) !== 0 ? (this.mem.readU32(lpDesc + 12) || dd.width) : dd.width;
-				const caps = this.mem.readU32(lpDesc + 104);
-				const isPrimary = (caps & 0x0000_0200) !== 0; // DDSCAPS_PRIMARYSURFACE
-				const bytesPerPx = Math.max(1, dd.bpp >>> 3);
-				const pitch = w * bytesPerPx;
-				const pixelAddr = this.mem.heapAlloc(Math.max(4, pitch * h), true);
-				const objAddr = this.mem.heapAlloc(8, true);
-				this.mem.writeU32(objAddr, this.ddsVtableAddr);
-
-				let backBuffer: DirectDrawSurfaceObject | null = null;
-				if (isPrimary && (dwFlags & 0x0020) !== 0) { // DDSD_BACKBUFFERCOUNT
-					const bbPixelAddr = this.mem.heapAlloc(Math.max(4, pitch * h), true);
-					const bbObjAddr = this.mem.heapAlloc(8, true);
-					this.mem.writeU32(bbObjAddr, this.ddsVtableAddr);
-					backBuffer = {
-						objAddr: bbObjAddr,
-						refCount: 1,
-						dd,
-						width: w,
-						height: h,
-						bpp: dd.bpp,
-						pitch,
-						pixelAddr: bbPixelAddr,
-						isPrimary: false,
-						backBuffer: null,
-						colorKey: 0,
-					};
-					this.ddsObjects.set(bbObjAddr, backBuffer);
-				}
-
-				const surf: DirectDrawSurfaceObject = {
-					objAddr,
-					refCount: 1,
-					dd,
-					width: w,
-					height: h,
-					bpp: dd.bpp,
-					pitch,
-					pixelAddr,
-					isPrimary,
-					backBuffer,
-					colorKey: 0,
-				};
-				this.ddsObjects.set(objAddr, surf);
-				this.mem.writeU32(ppSurf, objAddr);
-				this.returnStdcall(cpu, DD_OK, 4);
-				return;
-			}
-
-			// IDirectDrawSurface methods
-			case 'IDirectDrawSurface::QueryInterface': {
-				const self = this.readArg(cpu, 0);
-				const ppv = this.readArg(cpu, 2);
-				const s = this.ddsObjects.get(self);
-				if (s && ppv !== 0) {
-					s.refCount++;
-					this.mem.writeU32(ppv, self);
-					this.returnStdcall(cpu, DD_OK, 3);
-				} else {
-					this.returnStdcall(cpu, DDERR_INVALIDPARAMS, 3);
-				}
-				return;
-			}
-
-			case 'IDirectDrawSurface::AddRef': {
-				const s = this.ddsObjects.get(this.readArg(cpu, 0));
-				this.returnStdcall(cpu, s ? ++s.refCount : 1, 1);
-				return;
-			}
-
-			case 'IDirectDrawSurface::Release': {
-				const self = this.readArg(cpu, 0);
-				const s = this.ddsObjects.get(self);
-				if (!s) {
-					this.returnStdcall(cpu, 0, 1);
-					return;
-				}
-				s.refCount = Math.max(0, s.refCount - 1);
-				if (s.refCount === 0) {
-					this.ddsObjects.delete(self);
-					this.mem.heapFree(s.pixelAddr);
-					this.mem.heapFree(self);
-				}
-				this.returnStdcall(cpu, s.refCount, 1);
-				return;
-			}
-
-			case 'IDirectDrawSurface::Lock': {
-				// (this, lpDestRect, lpDDSurfaceDesc, dwFlags, hEvent)
-				const s = this.ddsObjects.get(this.readArg(cpu, 0));
-				const lpDesc = this.readArg(cpu, 2);
-				if (!s || lpDesc === 0) {
-					this.returnStdcall(cpu, DDERR_INVALIDPARAMS, 5);
-					return;
-				}
-				this.mem.writeU32(lpDesc + 8, s.height);
-				this.mem.writeU32(lpDesc + 12, s.width);
-				this.mem.writeU32(lpDesc + 16, s.pitch);
-				this.mem.writeU32(lpDesc + 36, s.pixelAddr); // lpSurface
-				this.returnStdcall(cpu, DD_OK, 5);
-				return;
-			}
-
-			case 'IDirectDrawSurface::Unlock': {
-				const s = this.ddsObjects.get(this.readArg(cpu, 0));
-				if (s && s.isPrimary) {
-					this.presentDirectDrawSurface(s);
-				}
-				this.returnStdcall(cpu, DD_OK, 2);
-				return;
-			}
-
-			case 'IDirectDrawSurface::Flip': {
-				const s = this.ddsObjects.get(this.readArg(cpu, 0));
-				if (s && s.backBuffer) {
-					const tmp = s.pixelAddr;
-					s.pixelAddr = s.backBuffer.pixelAddr;
-					s.backBuffer.pixelAddr = tmp;
-					this.presentDirectDrawSurface(s);
-				} else if (s) {
-					this.presentDirectDrawSurface(s);
-				}
-				this.returnStdcall(cpu, DD_OK, 3);
-				return;
-			}
-
-			case 'IDirectDrawSurface::GetAttachedSurface': {
-				const s = this.ddsObjects.get(this.readArg(cpu, 0));
-				const ppOut = this.readArg(cpu, 2);
-				if (s && s.backBuffer && ppOut !== 0) {
-					this.mem.writeU32(ppOut, s.backBuffer.objAddr);
-					this.returnStdcall(cpu, DD_OK, 3);
-				} else {
-					this.returnStdcall(cpu, DDERR_INVALIDPARAMS, 3);
-				}
-				return;
-			}
-
-			case 'IDirectDrawSurface::Blt': {
-				// (this, lpDestRect, lpDDSrcSurface, lpSrcRect, dwFlags, lpDDBltFx)
-				const dst = this.ddsObjects.get(this.readArg(cpu, 0));
-				const lpDstRect = this.readArg(cpu, 1);
-				const src = this.ddsObjects.get(this.readArg(cpu, 2));
-				const lpSrcRect = this.readArg(cpu, 3);
-				const dwFlags = this.readArg(cpu, 4);
-				const lpBltFx = this.readArg(cpu, 5);
-				if (dst) {
-					const dx0 = lpDstRect !== 0 ? Math.max(0, this.mem.readI32(lpDstRect + 0)) : 0;
-					const dy0 = lpDstRect !== 0 ? Math.max(0, this.mem.readI32(lpDstRect + 4)) : 0;
-					const dx1 = lpDstRect !== 0 ? Math.min(dst.width, this.mem.readI32(lpDstRect + 8)) : dst.width;
-					const dy1 = lpDstRect !== 0 ? Math.min(dst.height, this.mem.readI32(lpDstRect + 12)) : dst.height;
-					const bytesPerPx = Math.max(1, dst.bpp >>> 3);
-					if ((dwFlags & 0x0000_0400) !== 0 && lpBltFx !== 0) { // DDBLT_COLORFILL
-						const fillColor = this.mem.readU32(lpBltFx + 80); // dwFillColor
-						for (let y = dy0; y < dy1; y++) {
-							for (let x = dx0; x < dx1; x++) {
-								const off = dst.pixelAddr + y * dst.pitch + x * bytesPerPx;
-								if (bytesPerPx === 4) this.mem.writeU32(off, fillColor);
-								else if (bytesPerPx === 2) this.mem.writeU16(off, fillColor & 0xffff);
-								else this.mem.writeU8(off, fillColor & 0xff);
-							}
-						}
-					} else if (src) {
-						const sx0 = lpSrcRect !== 0 ? Math.max(0, this.mem.readI32(lpSrcRect + 0)) : 0;
-						const sy0 = lpSrcRect !== 0 ? Math.max(0, this.mem.readI32(lpSrcRect + 4)) : 0;
-						const copyW = Math.min(dx1 - dx0, src.width - sx0);
-						const copyH = Math.min(dy1 - dy0, src.height - sy0);
-						for (let row = 0; row < copyH; row++) {
-							const srcBytes = this.mem.readBytes(src.pixelAddr + (sy0 + row) * src.pitch + sx0 * bytesPerPx, copyW * bytesPerPx);
-							this.mem.writeBytes(dst.pixelAddr + (dy0 + row) * dst.pitch + dx0 * bytesPerPx, srcBytes);
-						}
-					}
-					if (dst.isPrimary) this.presentDirectDrawSurface(dst);
-				}
-				this.returnStdcall(cpu, DD_OK, 6);
-				return;
-			}
-
-			case 'IDirectDrawSurface::BltFast': {
-				// (this, dwX, dwY, lpDDSrcSurface, lpSrcRect, dwTrans)
-				const dst = this.ddsObjects.get(this.readArg(cpu, 0));
-				const dx0 = this.readArg(cpu, 1) | 0;
-				const dy0 = this.readArg(cpu, 2) | 0;
-				const src = this.ddsObjects.get(this.readArg(cpu, 3));
-				const lpSrcRect = this.readArg(cpu, 4);
-				if (dst && src) {
-					const sx0 = lpSrcRect !== 0 ? Math.max(0, this.mem.readI32(lpSrcRect + 0)) : 0;
-					const sy0 = lpSrcRect !== 0 ? Math.max(0, this.mem.readI32(lpSrcRect + 4)) : 0;
-					const sx1 = lpSrcRect !== 0 ? Math.min(src.width, this.mem.readI32(lpSrcRect + 8)) : src.width;
-					const sy1 = lpSrcRect !== 0 ? Math.min(src.height, this.mem.readI32(lpSrcRect + 12)) : src.height;
-					const copyW = Math.min(sx1 - sx0, dst.width - dx0);
-					const copyH = Math.min(sy1 - sy0, dst.height - dy0);
-					const bytesPerPx = Math.max(1, dst.bpp >>> 3);
-					if (copyW > 0 && copyH > 0) {
-						for (let row = 0; row < copyH; row++) {
-							const srcBytes = this.mem.readBytes(src.pixelAddr + (sy0 + row) * src.pitch + sx0 * bytesPerPx, copyW * bytesPerPx);
-							this.mem.writeBytes(dst.pixelAddr + (dy0 + row) * dst.pitch + dx0 * bytesPerPx, srcBytes);
-						}
-					}
-					if (dst.isPrimary) this.presentDirectDrawSurface(dst);
-				}
-				this.returnStdcall(cpu, DD_OK, 6);
-				return;
-			}
-
-			case 'IDirectDrawSurface::IsLost':
-			case 'IDirectDrawSurface::Restore': {
-				this.returnStdcall(cpu, DD_OK, 1);
-				return;
-			}
-
-			case 'IDirectDrawSurface::SetColorKey': {
-				const s = this.ddsObjects.get(this.readArg(cpu, 0));
-				const lpCK = this.readArg(cpu, 2);
-				if (s && lpCK !== 0) s.colorKey = this.mem.readU32(lpCK);
-				this.returnStdcall(cpu, DD_OK, 3);
-				return;
-			}
-
-			case 'IDirectDrawSurface::GetDC': {
-				const s = this.ddsObjects.get(this.readArg(cpu, 0));
-				const phdc = this.readArg(cpu, 1);
-				if (s && phdc !== 0) {
-					const win = s.dd.hwnd !== 0 ? this.windows.get(s.dd.hwnd) : this.windows.values().next().value;
-					const hdc = win ? this.gdi.createWindowDc(win.hwnd, win.surface) : this.gdi.createCompatibleDc(0);
-					this.mem.writeU32(phdc, hdc);
-				}
-				this.returnStdcall(cpu, DD_OK, 2);
-				return;
-			}
-
-			case 'IDirectDrawSurface::ReleaseDC': {
-				this.gdi.deleteDc(this.readArg(cpu, 1));
-				this.returnStdcall(cpu, DD_OK, 2);
-				return;
-			}
-
-			default: {
-				// Graceful COM fallback for rarely used DD/DDS query methods
-				if (fn.startsWith('IDirectDraw::') || fn.startsWith('IDirectDrawSurface::')) {
-					this.returnStdcall(cpu, DD_OK, 2);
-					return;
-				}
-				if (this.tryCatalogFallback(cpu, 'ddraw.dll', fn)) return;
-				return this.unresolvedImport(cpu, 'ddraw.dll', fn);
-			}
-		}
+	private getDirectDraw(): DirectDrawRuntime {
+		if (this.directDrawRuntime) return this.directDrawRuntime;
+		const topLevel = (hwnd: number): GuestWindow | undefined => {
+			const win = hwnd !== 0 ? this.windows.get(hwnd) : undefined;
+			if (win) return win;
+			for (const w of this.windows.values()) if (w.parentHwnd === 0 && w.visible) return w;
+			return undefined;
+		};
+		this.directDrawRuntime = new DirectDrawRuntime({
+			mem: this.mem,
+			gdi: this.gdi,
+			readArg: (cpu, i) => this.readArg(cpu, i),
+			returnStdcall: (cpu, v, argc) => this.returnStdcall(cpu, v, argc),
+			registerThunk: (name) => this.imports.register('ddraw.dll', name).thunkAddr,
+			desktopMode: () => ({ width: this.screenWidth, height: this.screenHeight, bpp: 32 }),
+			windowTarget: (hwnd) => {
+				const win = topLevel(hwnd);
+				if (!win) return null;
+				const origin = this.getClientScreenOrigin(win);
+				return { hwnd: win.hwnd, width: win.width, height: win.height, framebuffer: win.framebuffer, clientX: origin.x, clientY: origin.y };
+			},
+			resizeWindowClient: (hwnd, width, height, toOrigin) => {
+				const win = topLevel(hwnd);
+				if (win) this.resizeWindowSurface(win, toOrigin ? 0 : win.x, toOrigin ? 0 : win.y, width, height);
+			},
+			markWindowDirty: (hwnd) => {
+				const win = this.windows.get(hwnd);
+				if (win) win.dirty = true;
+			},
+			callGuestStdcall: (cpu, proc, args) =>
+				cpu.callGuestStdcallAsync(proc, args, async (addr) => {
+					await this.dispatch(cpu, addr);
+				}),
+		});
+		return this.directDrawRuntime;
 	}
 
 	// =========================================================================
