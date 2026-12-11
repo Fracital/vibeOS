@@ -1,0 +1,499 @@
+{
+	"sources": {
+		"power-options-32.png": {
+			"module": "windows/systemresources/powercpl.dll.mun",
+			"groupId": 1,
+			"groupIndex": 0,
+			"iconId": 9,
+			"bitCount": 32
+		},
+		"power-options-16.png": {
+			"module": "windows/systemresources/powercpl.dll.mun",
+			"groupId": 1,
+			"groupIndex": 0,
+			"iconId": 10,
+			"bitCount": 32
+		},
+		"taskbar-and-navigation-32.png": {
+			"module": "windows/systemresources/imageres.dll.mun",
+			"groupId": 80,
+			"groupIndex": 75,
+			"iconId": 165,
+			"bitCount": 32
+		},
+		"taskbar-and-navigation-16.png": {
+			"module": "windows/systemresources/imageres.dll.mun",
+			"groupId": 80,
+			"groupIndex": 75,
+			"iconId": 168,
+			"bitCount": 32
+		},
+		"credential-manager-32.png": {
+			"module": "windows/systemresources/vault.dll.mun",
+			"groupId": 1,
+			"groupIndex": 0,
+			"iconId": 11,
+			"bitCount": 32
+		},
+		"credential-manager-16.png": {
+			"module": "windows/systemresources/vault.dll.mun",
+			"groupId": 1,
+			"groupIndex": 0,
+			"iconId": 13,
+			"bitCount": 32
+		},
+		"default-programs-32.png": {
+			"module": "windows/systemresources/imageres.dll.mun",
+			"groupId": 24,
+			"groupIndex": 19,
+			"iconId": 133,
+			"bitCount": 32
+		},
+		"default-programs-16.png": {
+			"module": "windows/systemresources/imageres.dll.mun",
+			"groupId": 24,
+			"groupIndex": 19,
+			"iconId": 136,
+			"bitCount": 32
+		},
+		"remoteapp-and-desktop-connections-32.png": {
+			"module": "windows/system32/tsworkspace.dll",
+			"groupId": 300,
+			"groupIndex": 0,
+			"iconId": 3,
+			"bitCount": 32
+		},
+		"remoteapp-and-desktop-connections-16.png": {
+			"module": "windows/system32/tsworkspace.dll",
+			"groupId": 300,
+			"groupIndex": 0,
+			"iconId": 4,
+			"bitCount": 32
+		},
+		"windows-defender-firewall-32.png": {
+			"module": "windows/systemresources/firewallcontrolpanel.dll.mun",
+			"groupId": 1,
+			"groupIndex": 0,
+			"iconId": 5,
+			"bitCount": 32
+		},
+		"windows-defender-firewall-16.png": {
+			"module": "windows/systemresources/firewallcontrolpanel.dll.mun",
+			"groupId": 1,
+			"groupIndex": 0,
+			"iconId": 8,
+			"bitCount": 32
+		},
+		"phone-and-modem-32.png": {
+			"module": "windows/system32/telephon.cpl",
+			"groupId": 100,
+			"groupIndex": 0,
+			"iconId": 11,
+			"bitCount": 32
+		},
+		"phone-and-modem-16.png": {
+			"module": "windows/system32/telephon.cpl",
+			"groupId": 100,
+			"groupIndex": 0,
+			"iconId": 13,
+			"bitCount": 32
+		},
+		"speech-recognition-32.png": {
+			"module": "windows/system32/speech/speechux/speechuxcpl.dll",
+			"groupId": 1,
+			"groupIndex": 0,
+			"iconId": 9,
+			"bitCount": 32
+		},
+		"speech-recognition-16.png": {
+			"module": "windows/system32/speech/speechux/speechuxcpl.dll",
+			"groupId": 1,
+			"groupIndex": 0,
+			"iconId": 10,
+			"bitCount": 32
+		},
+		"user-accounts-32.png": {
+			"module": "windows/systemresources/usercpl.dll.mun",
+			"groupId": 1,
+			"groupIndex": 0,
+			"iconId": 11,
+			"bitCount": 32
+		},
+		"user-accounts-16.png": {
+			"module": "windows/systemresources/usercpl.dll.mun",
+			"groupId": 1,
+			"groupIndex": 0,
+			"iconId": 13,
+			"bitCount": 32
+		},
+		"region-32.png": {
+			"module": "windows/systemresources/intl.cpl.mun",
+			"groupId": 200,
+			"groupIndex": 0,
+			"iconId": 19,
+			"bitCount": 32
+		},
+		"region-16.png": {
+			"module": "windows/systemresources/intl.cpl.mun",
+			"groupId": 200,
+			"groupIndex": 0,
+			"iconId": 22,
+			"bitCount": 32
+		},
+		"mouse-32.png": {
+			"module": "windows/systemresources/main.cpl.mun",
+			"groupId": 100,
+			"groupIndex": 0,
+			"iconId": 5,
+			"bitCount": 32
+		},
+		"mouse-16.png": {
+			"module": "windows/systemresources/main.cpl.mun",
+			"groupId": 100,
+			"groupIndex": 0,
+			"iconId": 8,
+			"bitCount": 32
+		},
+		"file-explorer-options-32.png": {
+			"module": "windows/systemresources/imageres.dll.mun",
+			"groupId": 166,
+			"groupIndex": 157,
+			"iconId": 1347,
+			"bitCount": 32
+		},
+		"file-explorer-options-16.png": {
+			"module": "windows/systemresources/imageres.dll.mun",
+			"groupId": 166,
+			"groupIndex": 157,
+			"iconId": 1350,
+			"bitCount": 32
+		},
+		"keyboard-32.png": {
+			"module": "windows/systemresources/main.cpl.mun",
+			"groupId": 200,
+			"groupIndex": 5,
+			"iconId": 13,
+			"bitCount": 32
+		},
+		"keyboard-16.png": {
+			"module": "windows/systemresources/main.cpl.mun",
+			"groupId": 200,
+			"groupIndex": 5,
+			"iconId": 16,
+			"bitCount": 32
+		},
+		"device-manager-32.png": {
+			"module": "windows/system32/devmgr.dll",
+			"groupId": 201,
+			"groupIndex": 5,
+			"iconId": 5,
+			"bitCount": 32
+		},
+		"device-manager-16.png": {
+			"module": "windows/system32/devmgr.dll",
+			"groupId": 201,
+			"groupIndex": 5,
+			"iconId": 8,
+			"bitCount": 32
+		},
+		"programs-and-features-32.png": {
+			"module": "windows/systemresources/imageres.dll.mun",
+			"groupId": 87,
+			"groupIndex": 82,
+			"iconId": 750,
+			"bitCount": 32
+		},
+		"programs-and-features-16.png": {
+			"module": "windows/systemresources/imageres.dll.mun",
+			"groupId": 87,
+			"groupIndex": 82,
+			"iconId": 753,
+			"bitCount": 32
+		},
+		"indexing-options-32.png": {
+			"module": "windows/systemresources/srchadmin.dll.mun",
+			"groupId": 201,
+			"groupIndex": 0,
+			"iconId": 11,
+			"bitCount": 32
+		},
+		"indexing-options-16.png": {
+			"module": "windows/systemresources/srchadmin.dll.mun",
+			"groupId": 201,
+			"groupIndex": 0,
+			"iconId": 13,
+			"bitCount": 32
+		},
+		"network-and-sharing-center-32.png": {
+			"module": "windows/systemresources/netcenter.dll.mun",
+			"groupId": 1,
+			"groupIndex": 0,
+			"iconId": 9,
+			"bitCount": 32
+		},
+		"network-and-sharing-center-16.png": {
+			"module": "windows/systemresources/netcenter.dll.mun",
+			"groupId": 1,
+			"groupIndex": 0,
+			"iconId": 10,
+			"bitCount": 32
+		},
+		"autoplay-32.png": {
+			"module": "windows/system32/autoplay.dll",
+			"groupId": 1,
+			"groupIndex": 0,
+			"iconId": 11,
+			"bitCount": 32
+		},
+		"autoplay-16.png": {
+			"module": "windows/system32/autoplay.dll",
+			"groupId": 1,
+			"groupIndex": 0,
+			"iconId": 13,
+			"bitCount": 32
+		},
+		"sync-center-32.png": {
+			"module": "windows/systemresources/synccenter.dll.mun",
+			"groupId": 1000,
+			"groupIndex": 0,
+			"iconId": 5,
+			"bitCount": 32
+		},
+		"sync-center-16.png": {
+			"module": "windows/systemresources/synccenter.dll.mun",
+			"groupId": 1000,
+			"groupIndex": 0,
+			"iconId": 8,
+			"bitCount": 32
+		},
+		"recovery-32.png": {
+			"module": "windows/systemresources/imageres.dll.mun",
+			"groupId": 1022,
+			"groupIndex": 202,
+			"iconId": 1640,
+			"bitCount": 32
+		},
+		"recovery-16.png": {
+			"module": "windows/systemresources/imageres.dll.mun",
+			"groupId": 1022,
+			"groupIndex": 202,
+			"iconId": 1643,
+			"bitCount": 32
+		},
+		"devices-and-printers-32.png": {
+			"module": "windows/systemresources/devicecenter.dll.mun",
+			"groupId": 1,
+			"groupIndex": 0,
+			"iconId": 5,
+			"bitCount": 32
+		},
+		"devices-and-printers-16.png": {
+			"module": "windows/systemresources/devicecenter.dll.mun",
+			"groupId": 1,
+			"groupIndex": 0,
+			"iconId": 8,
+			"bitCount": 32
+		},
+		"color-management-32.png": {
+			"module": "windows/system32/colorcpl.exe",
+			"groupId": 5,
+			"groupIndex": 0,
+			"iconId": 11,
+			"bitCount": 32
+		},
+		"color-management-16.png": {
+			"module": "windows/system32/colorcpl.exe",
+			"groupId": 5,
+			"groupIndex": 0,
+			"iconId": 13,
+			"bitCount": 32
+		},
+		"backup-and-restore-windows-7-32.png": {
+			"module": "windows/system32/sdcpl.dll",
+			"groupId": 1,
+			"groupIndex": 0,
+			"iconId": 12,
+			"bitCount": 32
+		},
+		"backup-and-restore-windows-7-16.png": {
+			"module": "windows/system32/sdcpl.dll",
+			"groupId": 1,
+			"groupIndex": 0,
+			"iconId": 13,
+			"bitCount": 32
+		},
+		"system-32.png": {
+			"module": "windows/systemresources/imageres.dll.mun",
+			"groupId": 149,
+			"groupIndex": 143,
+			"iconId": 1234,
+			"bitCount": 32
+		},
+		"system-16.png": {
+			"module": "windows/systemresources/imageres.dll.mun",
+			"groupId": 149,
+			"groupIndex": 143,
+			"iconId": 1237,
+			"bitCount": 32
+		},
+		"security-and-maintenance-32.png": {
+			"module": "windows/systemresources/actioncentercpl.dll.mun",
+			"groupId": 1,
+			"groupIndex": 0,
+			"iconId": 13,
+			"bitCount": 32
+		},
+		"security-and-maintenance-16.png": {
+			"module": "windows/systemresources/actioncentercpl.dll.mun",
+			"groupId": 1,
+			"groupIndex": 0,
+			"iconId": 15,
+			"bitCount": 32
+		},
+		"fonts-32.png": {
+			"module": "windows/system32/fontext.dll",
+			"groupId": 410,
+			"groupIndex": 0,
+			"iconId": 5,
+			"bitCount": 32
+		},
+		"fonts-16.png": {
+			"module": "windows/system32/fontext.dll",
+			"groupId": 410,
+			"groupIndex": 0,
+			"iconId": 8,
+			"bitCount": 32
+		},
+		"troubleshooting-32.png": {
+			"module": "windows/system32/diagcpl.dll",
+			"groupId": 1,
+			"groupIndex": 0,
+			"iconId": 11,
+			"bitCount": 32
+		},
+		"troubleshooting-16.png": {
+			"module": "windows/system32/diagcpl.dll",
+			"groupId": 1,
+			"groupIndex": 0,
+			"iconId": 13,
+			"bitCount": 32
+		},
+		"text-to-speech-32.png": {
+			"module": "windows/system32/speech/speechux/sapi.cpl",
+			"groupId": 138,
+			"groupIndex": 4,
+			"iconId": 16,
+			"bitCount": 32
+		},
+		"text-to-speech-16.png": {
+			"module": "windows/system32/speech/speechux/sapi.cpl",
+			"groupId": 138,
+			"groupIndex": 4,
+			"iconId": 17,
+			"bitCount": 32
+		},
+		"windows-tools-32.png": {
+			"module": "windows/systemresources/imageres.dll.mun",
+			"groupId": 114,
+			"groupIndex": 109,
+			"iconId": 968,
+			"bitCount": 32
+		},
+		"windows-tools-16.png": {
+			"module": "windows/systemresources/imageres.dll.mun",
+			"groupId": 114,
+			"groupIndex": 109,
+			"iconId": 971,
+			"bitCount": 32
+		},
+		"ease-of-access-center-32.png": {
+			"module": "windows/systemresources/accessibilitycpl.dll.mun",
+			"groupId": 1,
+			"groupIndex": 0,
+			"iconId": 17,
+			"bitCount": 32
+		},
+		"ease-of-access-center-16.png": {
+			"module": "windows/systemresources/accessibilitycpl.dll.mun",
+			"groupId": 1,
+			"groupIndex": 0,
+			"iconId": 19,
+			"bitCount": 32
+		},
+		"bitlocker-drive-encryption-32.png": {
+			"module": "windows/system32/fvecpl.dll",
+			"groupId": 1,
+			"groupIndex": 0,
+			"iconId": 11,
+			"bitCount": 32
+		},
+		"bitlocker-drive-encryption-16.png": {
+			"module": "windows/system32/fvecpl.dll",
+			"groupId": 1,
+			"groupIndex": 0,
+			"iconId": 13,
+			"bitCount": 32
+		},
+		"date-and-time-32.png": {
+			"module": "windows/systemresources/timedate.cpl.mun",
+			"groupId": 50,
+			"groupIndex": 0,
+			"iconId": 9,
+			"bitCount": 32
+		},
+		"date-and-time-16.png": {
+			"module": "windows/systemresources/timedate.cpl.mun",
+			"groupId": 50,
+			"groupIndex": 0,
+			"iconId": 10,
+			"bitCount": 32
+		},
+		"work-folders-32.png": {
+			"module": "windows/system32/workfolderscontrol.dll",
+			"groupId": 2,
+			"groupIndex": 1,
+			"iconId": 37,
+			"bitCount": 32
+		},
+		"work-folders-16.png": {
+			"module": "windows/system32/workfolderscontrol.dll",
+			"groupId": 2,
+			"groupIndex": 1,
+			"iconId": 38,
+			"bitCount": 32
+		},
+		"personalization-32.png": {
+			"module": "windows/systemresources/themecpl.dll.mun",
+			"groupId": 1,
+			"groupIndex": 0,
+			"iconId": 5,
+			"bitCount": 32
+		},
+		"personalization-16.png": {
+			"module": "windows/systemresources/themecpl.dll.mun",
+			"groupId": 1,
+			"groupIndex": 0,
+			"iconId": 8,
+			"bitCount": 32
+		},
+		"sound-32.png": {
+			"module": "windows/systemresources/mmsys.cpl.mun",
+			"groupId": 100,
+			"groupIndex": 0,
+			"iconId": 5,
+			"bitCount": 32
+		},
+		"sound-16.png": {
+			"module": "windows/systemresources/mmsys.cpl.mun",
+			"groupId": 100,
+			"groupIndex": 0,
+			"iconId": 8,
+			"bitCount": 32
+		}
+	},
+	"skipped": [
+		"{5ea4f148-308c-46d7-98a9-49041b1dd468} Microsoft.MobilityCenter: needs hardware the VM lacks",
+		"{80F3F1D5-FECA-45F3-BC32-752C152E456E} Microsoft.TabletPCSettings: needs hardware the VM lacks",
+		"{F82DF8F7-8B9F-442E-A48C-818EA735FF9B} Microsoft.PenAndTouch: needs hardware the VM lacks"
+	]
+}

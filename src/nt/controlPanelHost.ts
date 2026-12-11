@@ -3,6 +3,8 @@
 // Win7 Aero Category + Icons view, and Win8.1/10/11 Control Panel views, plus a
 // CPlApplet plugin registration API for built-in and custom .cpl applets.
 
+import { CONTROL_PANEL_CATEGORY_ICONS, CONTROL_PANEL_ERA_ITEMS, type ControlPanelEraItem } from './controlPanelEraItems';
+
 // ============================================================================
 // Win32 CPlApplet Message Constants (cpl.h)
 // ============================================================================
@@ -80,12 +82,22 @@ export type ControlPanelCategoryId =
 	| 'programs'
 	| 'user-accounts'
 	| 'appearance'
-	| 'clock-region';
+	| 'clock-region'
+	| 'printers-hardware'
+	| 'sounds'
+	| 'accessibility'
+	| 'security-center'
+	| 'ease-of-access'
+	| 'other';
 
 export interface ControlPanelCategoryMeta {
 	id: ControlPanelCategoryId;
 	label: string;
 	xpLabel: string;
+	// labels that differ from `label` in a given era (Windows 7 "User Accounts and Family Safety")
+	eraLabels?: Partial<Record<ControlPanelEra, string>>;
+	// eras whose category view shows this category; unset means every era with a category view
+	eras?: readonly ControlPanelEra[];
 	description: string;
 	iconSvg: string;
 }
@@ -187,7 +199,13 @@ export interface CPlAppletDefinition {
 	eraNames?: Partial<Record<ControlPanelEra, string>>;
 	description: string;
 	category: ControlPanelCategoryId;
+	// every category the item is filed under (System.ControlPanel.Category can list several)
+	categories?: readonly ControlPanelCategoryId[];
 	iconSvg: string;
+	// icons extracted from the era's own module, 32x32 and 16x16
+	iconUrl?: string;
+	iconUrlSmall?: string;
+	eraItem?: ControlPanelEraItem;
 	aliases?: readonly string[];
 	subApplets?: readonly string[];
 	tabs: readonly CPlAppletTab[];
@@ -569,8 +587,25 @@ export const CONTROL_PANEL_CATEGORIES: readonly ControlPanelCategoryMeta[] = [
 	{
 		id: 'hardware-sound',
 		label: 'Hardware and Sound',
-		xpLabel: 'Sounds, Speech, and Audio Devices',
+		xpLabel: 'Hardware and Sound',
+		eras: ['win7', 'win81', 'win10', 'win11'],
 		description: 'Adjust system volume, audio devices, mouse, and keyboard settings.',
+		iconSvg: ICONS.sound,
+	},
+	{
+		id: 'printers-hardware',
+		label: 'Printers and Other Hardware',
+		xpLabel: 'Printers and Other Hardware',
+		eras: ['winxp'],
+		description: 'Printers, scanners, cameras, mouse, keyboard and other hardware.',
+		iconSvg: ICONS.mouse,
+	},
+	{
+		id: 'sounds',
+		label: 'Sounds, Speech, and Audio Devices',
+		xpLabel: 'Sounds, Speech, and Audio Devices',
+		eras: ['winxp'],
+		description: 'Sound schemes, speakers and recording devices.',
 		iconSvg: ICONS.sound,
 	},
 	{
@@ -584,6 +619,7 @@ export const CONTROL_PANEL_CATEGORIES: readonly ControlPanelCategoryMeta[] = [
 		id: 'user-accounts',
 		label: 'User Accounts',
 		xpLabel: 'User Accounts',
+		eraLabels: { win7: 'User Accounts and Family Safety' },
 		description: 'Change user account settings, account type, and passwords.',
 		iconSvg: ICONS.users,
 	},
@@ -596,12 +632,156 @@ export const CONTROL_PANEL_CATEGORIES: readonly ControlPanelCategoryMeta[] = [
 	},
 	{
 		id: 'clock-region',
-		label: 'Clock and Region',
+		label: 'Clock, Language, and Region',
 		xpLabel: 'Date, Time, Language, and Regional Options',
+		eraLabels: { win10: 'Clock and Region', win11: 'Clock and Region' },
 		description: 'Change date, time, time zone, region formats, and keyboard layout.',
 		iconSvg: ICONS.timedate,
 	},
+	{
+		id: 'accessibility',
+		label: 'Accessibility Options',
+		xpLabel: 'Accessibility Options',
+		eras: ['winxp'],
+		description: 'Settings for vision, hearing and mobility.',
+		iconSvg: ICONS.users,
+	},
+	{
+		id: 'security-center',
+		label: 'Security Center',
+		xpLabel: 'Security Center',
+		eras: ['winxp'],
+		description: 'Security settings and Automatic Updates.',
+		iconSvg: ICONS.system,
+	},
+	{
+		id: 'ease-of-access',
+		label: 'Ease of Access',
+		xpLabel: 'Ease of Access',
+		eras: ['win7', 'win81', 'win10', 'win11'],
+		description: 'Let Windows suggest settings and optimize visual display.',
+		iconSvg: ICONS.users,
+	},
+	{
+		id: 'other',
+		label: 'Other Control Panel Options',
+		xpLabel: 'Other Control Panel Options',
+		eras: [],
+		description: 'Items the category view does not file under a category.',
+		iconSvg: ICONS.system,
+	},
 ];
+
+// category view order: XP lists its nine categories top to bottom, Vista and later
+// read left to right across two columns
+const CATEGORY_ORDER_XP: readonly ControlPanelCategoryId[] = [
+	'appearance',
+	'printers-hardware',
+	'network-internet',
+	'user-accounts',
+	'programs',
+	'clock-region',
+	'sounds',
+	'accessibility',
+	'system-security',
+	'security-center',
+];
+const CATEGORY_ORDER_MODERN: readonly ControlPanelCategoryId[] = [
+	'system-security',
+	'user-accounts',
+	'network-internet',
+	'appearance',
+	'hardware-sound',
+	'clock-region',
+	'programs',
+	'ease-of-access',
+];
+
+export function getControlPanelCategoriesForEra(era: ControlPanelEraInput): ControlPanelCategoryMeta[] {
+	const norm = normalizeControlPanelEra(era);
+	const order = norm === 'winxp' ? CATEGORY_ORDER_XP : CATEGORY_ORDER_MODERN;
+	return order
+		.map((id) => CONTROL_PANEL_CATEGORIES.find((c) => c.id === id))
+		.filter((c): c is ControlPanelCategoryMeta => c != null && (!c.eras || c.eras.includes(norm)));
+}
+
+export function getControlPanelCategoryLabel(cat: ControlPanelCategoryMeta, era: ControlPanelEraInput): string {
+	const norm = normalizeControlPanelEra(era);
+	if (norm === 'winxp') return cat.xpLabel;
+	return cat.eraLabels?.[norm] ?? cat.label;
+}
+
+// System.ControlPanel.Category values: XP files items into its own nine categories plus
+// Security Center; Vista and later use 1 to 10 with 4 and 10 folded into their parents
+const XP_CATEGORY_IDS: Record<number, ControlPanelCategoryId> = {
+	1: 'appearance',
+	2: 'printers-hardware',
+	3: 'network-internet',
+	4: 'sounds',
+	5: 'system-security',
+	6: 'clock-region',
+	7: 'accessibility',
+	8: 'programs',
+	9: 'user-accounts',
+	10: 'security-center',
+};
+const MODERN_CATEGORY_IDS: Record<number, ControlPanelCategoryId> = {
+	1: 'appearance',
+	2: 'hardware-sound',
+	3: 'network-internet',
+	4: 'hardware-sound',
+	5: 'system-security',
+	6: 'clock-region',
+	7: 'ease-of-access',
+	8: 'programs',
+	9: 'user-accounts',
+	10: 'system-security',
+};
+
+function eraItemCategories(era: ControlPanelEra, item: ControlPanelEraItem): ControlPanelCategoryId[] {
+	const table = era === 'winxp' ? XP_CATEGORY_IDS : MODERN_CATEGORY_IDS;
+	const out: ControlPanelCategoryId[] = [];
+	for (const n of item.category) {
+		const id = table[n];
+		if (id && !out.includes(id)) out.push(id);
+	}
+	return out.length > 0 ? out : ['other'];
+}
+
+// built-in applet whose pages an era item opens, and the page it starts on
+const ERA_ITEM_BUILT_IN: Record<string, readonly [string, number]> = {
+	'desk.cpl': ['desk.cpl', 0],
+	'Microsoft.Display': ['desk.cpl', 0],
+	'Microsoft.Personalization': ['desk.cpl', 0],
+	'timedate.cpl': ['timedate.cpl', 0],
+	'Microsoft.DateAndTime': ['timedate.cpl', 0],
+	'sysdm.cpl': ['sysdm.cpl', 0],
+	'Microsoft.System': ['sysdm.cpl', 0],
+	'appwiz.cpl': ['appwiz.cpl', 0],
+	'Microsoft.ProgramsAndFeatures': ['appwiz.cpl', 0],
+	'mmsys.cpl': ['mmsys.cpl', 0],
+	'Microsoft.Sound': ['mmsys.cpl', 0],
+	'main.cpl': ['main.cpl', 0],
+	'main.cpl,@1': ['main.cpl', 1],
+	'Microsoft.Mouse': ['main.cpl', 0],
+	'Microsoft.Keyboard': ['main.cpl', 1],
+	'ncpa.cpl': ['ncpa.cpl', 0],
+	'netcpl.cpl': ['ncpa.cpl', 0],
+	'{7007ACC7-3202-11D1-AAD2-00805FC1270E}': ['ncpa.cpl', 0],
+	'Microsoft.NetworkAndSharingCenter': ['ncpa.cpl', 0],
+	'intl.cpl': ['intl.cpl', 0],
+	'Microsoft.RegionAndLanguage': ['intl.cpl', 0],
+	'powercfg.cpl': ['powercfg.cpl', 0],
+	'Microsoft.PowerOptions': ['powercfg.cpl', 0],
+	'password.cpl': ['useraccounts', 0],
+	'{7A9D77BD-5403-11d2-8785-2E0420524153}': ['useraccounts', 0],
+	'Microsoft.UserAccounts': ['useraccounts', 0],
+};
+
+export function eraItemAppletId(item: ControlPanelEraItem): string {
+	if (item.module) return item.applet ? `${item.module},@${item.applet}` : item.module;
+	return item.canonicalName ?? item.clsid ?? item.id;
+}
 
 // ============================================================================
 // DOM Helper Utilities for Built-In Applet UIs
@@ -1254,13 +1434,92 @@ export function createBuiltInApplets(): CPlAppletDefinition[] {
 export class ControlPanelRegistry {
 	private readonly applets = new Map<string, CPlAppletDefinition>();
 	private readonly lookupIndex = new Map<string, string>();
+	private readonly builtInIds = new Set<string>();
+	private readonly eraApplets = new Map<ControlPanelEra, CPlAppletDefinition[]>();
+	private readonly includeEraItems: boolean;
 
 	constructor(includeBuiltIns = true) {
+		this.includeEraItems = includeBuiltIns;
 		if (includeBuiltIns) {
 			for (const applet of createBuiltInApplets()) {
 				this.registerApplet(applet);
+				this.builtInIds.add(this.normalizeKey(applet.id));
 			}
 		}
+	}
+
+	// The folder of an era lists the applets and namespace items found on that era's disk
+	// (CONTROL_PANEL_ERA_ITEMS). Items vibeOS has pages for open the built-in applet's
+	// tabs under the era's own name and icon; the rest open a General page with the
+	// module's own description.
+	listEraApplets(eraInput: ControlPanelEraInput): CPlAppletDefinition[] {
+		const era = normalizeControlPanelEra(eraInput);
+		if (!this.includeEraItems) return [];
+		const cached = this.eraApplets.get(era);
+		if (cached) return cached;
+		const list: CPlAppletDefinition[] = [];
+		for (const item of CONTROL_PANEL_ERA_ITEMS[era] ?? []) {
+			const id = eraItemAppletId(item);
+			const target =
+				ERA_ITEM_BUILT_IN[id] ??
+				(item.canonicalName ? ERA_ITEM_BUILT_IN[item.canonicalName] : undefined) ??
+				(item.clsid ? ERA_ITEM_BUILT_IN[item.clsid] : undefined);
+			const builtIn = target ? this.applets.get(this.normalizeKey(target[0])) : undefined;
+			const categories = eraItemCategories(era, item);
+			const tabs: CPlAppletTab[] = builtIn
+				? builtIn.id === 'main.cpl'
+					? [builtIn.tabs[target![1]] ?? builtIn.tabs[0]]
+					: [...builtIn.tabs]
+				: [
+						{
+							id: 'general',
+							label: 'General',
+							render: (ctx) => {
+								const wrap = el(ctx.doc, 'div', 'vcp-applet-pane');
+								wrap.appendChild(el(ctx.doc, 'p', 'vcp-list-meta', item.description));
+								return wrap;
+							},
+						},
+					];
+			list.push({
+				id,
+				cplFile: item.module ?? id,
+				canonicalName: item.canonicalName ?? builtIn?.canonicalName ?? id,
+				name: item.name,
+				description: item.description,
+				category: categories[0],
+				categories,
+				iconSvg: builtIn?.iconSvg ?? '',
+				iconUrl: item.icon32,
+				iconUrlSmall: item.icon16,
+				eraItem: item,
+				aliases: [item.name, ...(item.module && !item.applet ? [item.module] : [])],
+				subApplets: [item.name],
+				tabs,
+				eras: [era],
+				onCPlMessage: builtIn?.onCPlMessage,
+			});
+		}
+		this.eraApplets.set(era, list);
+		return list;
+	}
+
+	private findEraApplet(query: string, era: ControlPanelEraInput, subIndex = 0): CPlAppletDefinition | undefined {
+		const list = this.listEraApplets(era);
+		if (list.length === 0) return undefined;
+		const key = this.normalizeKey(query);
+		const stem = key.endsWith('.cpl') ? key : `${key}.cpl`;
+		// "main.cpl" with an applet index picks that CPlApplet entry of the module
+		const byModule = list.filter((a) => a.eraItem?.module?.toLowerCase() === stem);
+		if (byModule.length > 0) return byModule.find((a) => (a.eraItem?.applet ?? 0) === subIndex) ?? byModule[0];
+		return list.find(
+			(a) =>
+				a.id.toLowerCase() === key ||
+				a.name.toLowerCase() === key ||
+				a.canonicalName.toLowerCase() === key ||
+				a.eraItem?.id === key ||
+				a.eraItem?.clsid?.toLowerCase() === key,
+		);
 	}
 
 	private normalizeKey(raw: string): string {
@@ -1303,7 +1562,11 @@ export class ControlPanelRegistry {
 		return true;
 	}
 
-	getApplet(query: string): CPlAppletDefinition | undefined {
+	getApplet(query: string, era?: ControlPanelEraInput, subIndex = 0): CPlAppletDefinition | undefined {
+		if (era !== undefined) {
+			const eraHit = this.findEraApplet(query, era, subIndex);
+			if (eraHit) return eraHit;
+		}
 		const key = this.normalizeKey(query);
 		const directId = this.lookupIndex.get(key);
 		if (directId) return this.applets.get(directId);
@@ -1324,8 +1587,12 @@ export class ControlPanelRegistry {
 
 	listApplets(era?: ControlPanelEraInput): CPlAppletDefinition[] {
 		const norm = era !== undefined ? normalizeControlPanelEra(era) : null;
-		const out: CPlAppletDefinition[] = [];
-		for (const applet of this.applets.values()) {
+		const eraList = norm ? this.listEraApplets(norm) : [];
+		const out: CPlAppletDefinition[] = [...eraList];
+		for (const [key, applet] of this.applets) {
+			// with an era item list, the built-ins are reached through its items; custom
+			// registered applets still show beside them
+			if (eraList.length > 0 && this.builtInIds.has(key)) continue;
 			if (norm && applet.eras && !applet.eras.includes(norm)) continue;
 			out.push(applet);
 		}
@@ -1338,8 +1605,9 @@ export class ControlPanelRegistry {
 			grouped.set(cat.id, []);
 		}
 		for (const applet of this.listApplets(era)) {
-			const bucket = grouped.get(applet.category);
-			if (bucket) bucket.push(applet);
+			for (const cat of applet.categories ?? [applet.category]) {
+				grouped.get(cat)?.push(applet);
+			}
 		}
 		return grouped;
 	}
@@ -1362,7 +1630,7 @@ export class ControlPanelRegistry {
 	}
 
 	invokeCPlApplet(query: string, options: CPlInvokeOptions = {}): CPlInvokeResult {
-		const applet = this.getApplet(query);
+		const applet = this.getApplet(query, options.era, options.subIndex ?? 0);
 		if (!applet) {
 			return {
 				ok: false,
@@ -1573,8 +1841,8 @@ export function getControlPanelStylesheet(): string {
 	background: #eef5fd;
 }
 .vcp-cat-icon {
-	width: 36px;
-	height: 36px;
+	width: 48px;
+	height: 48px;
 	flex-shrink: 0;
 }
 .vcp-cat-title {
@@ -1645,10 +1913,11 @@ export function getControlPanelStylesheet(): string {
 	width: 32px;
 	height: 32px;
 	flex-shrink: 0;
+	image-rendering: pixelated;
 }
 .vcp-icon-grid.vcp-small-icons .vcp-icon-img {
-	width: 18px;
-	height: 18px;
+	width: 16px;
+	height: 16px;
 }
 .vcp-statusbar {
 	display: flex;
@@ -1875,6 +2144,10 @@ export function getControlPanelStylesheet(): string {
 `;
 }
 
+function appletIconSrc(applet: CPlAppletDefinition, small: boolean): string {
+	return (small ? applet.iconUrlSmall : applet.iconUrl) ?? applet.iconUrl ?? applet.iconSvg;
+}
+
 function ensureStylesheetInjected(doc: Document): void {
 	if (!doc.head) return;
 	if (doc.head.querySelector(`style[${STYLE_ATTR}="1"]`)) return;
@@ -1941,7 +2214,8 @@ export function createControlPanelWindow(
 			? registry.searchApplets(state.searchQuery, era)
 			: registry.listApplets(era);
 		if (state.activeCategory && !state.searchQuery) {
-			items = items.filter((a) => a.category === state.activeCategory);
+			const cat = state.activeCategory;
+			items = items.filter((a) => (a.categories ?? [a.category]).includes(cat));
 		}
 		return items;
 	};
@@ -1973,16 +2247,11 @@ export function createControlPanelWindow(
 		cpCrumb.addEventListener('click', () => openHome());
 		breadcrumb.appendChild(cpCrumb);
 
-		if (state.activeCategory) {
+		if (state.activeCategory && state.viewMode === 'category') {
 			const catMeta = CONTROL_PANEL_CATEGORIES.find((c) => c.id === state.activeCategory);
 			if (catMeta) {
 				breadcrumb.appendChild(el(doc, 'span', undefined, '>'));
-				const catBtn = el(
-					doc,
-					'button',
-					'vcp-crumb-btn',
-					styleMode === 'xp-luna' ? catMeta.xpLabel : catMeta.label,
-				);
+				const catBtn = el(doc, 'button', 'vcp-crumb-btn', getControlPanelCategoryLabel(catMeta, era));
 				catBtn.type = 'button';
 				catBtn.addEventListener('click', () => selectCategory(catMeta.id));
 				breadcrumb.appendChild(catBtn);
@@ -1990,7 +2259,7 @@ export function createControlPanelWindow(
 		}
 
 		if (state.activeAppletId) {
-			const activeApplet = registry.getApplet(state.activeAppletId);
+			const activeApplet = registry.getApplet(state.activeAppletId, era);
 			if (activeApplet) {
 				breadcrumb.appendChild(el(doc, 'span', undefined, '>'));
 				breadcrumb.appendChild(el(doc, 'span', undefined, registry.getAppletDisplayName(activeApplet, era)));
@@ -2032,30 +2301,29 @@ export function createControlPanelWindow(
 			card.appendChild(cardBody);
 			sidebar.appendChild(card);
 
-			const seeAlso = el(doc, 'div', 'vcp-xp-card');
-			seeAlso.appendChild(el(doc, 'div', 'vcp-xp-card-title', 'See Also'));
-			const seeBody = el(doc, 'div', 'vcp-xp-card-body');
-			for (const quick of ['sysdm.cpl', 'desk.cpl', 'appwiz.cpl']) {
-				const ap = registry.getApplet(quick);
-				if (!ap) continue;
-				const link = el(doc, 'button', 'vcp-xp-link', registry.getAppletDisplayName(ap, era));
-				link.type = 'button';
-				link.addEventListener('click', () => openApplet(ap.cplFile));
-				seeBody.appendChild(link);
+			// category view files items with no category (Add Hardware, Fonts) under this link
+			if (state.viewMode === 'category') {
+				const seeAlso = el(doc, 'div', 'vcp-xp-card');
+				seeAlso.appendChild(el(doc, 'div', 'vcp-xp-card-title', 'See Also'));
+				const seeBody = el(doc, 'div', 'vcp-xp-card-body');
+				const other = el(doc, 'button', 'vcp-xp-link', 'Other Control Panel Options');
+				other.type = 'button';
+				other.addEventListener('click', () => selectCategory('other'));
+				seeBody.appendChild(other);
+				seeAlso.appendChild(seeBody);
+				sidebar.appendChild(seeAlso);
 			}
-			seeAlso.appendChild(seeBody);
-			sidebar.appendChild(seeAlso);
 			body.appendChild(sidebar);
 		}
 
 		const main = el(doc, 'main', 'vcp-main');
 
 		if (state.activeAppletId) {
-			const applet = registry.getApplet(state.activeAppletId);
+			const applet = registry.getApplet(state.activeAppletId, era);
 			if (applet) {
 				const header = el(doc, 'div', 'vcp-applet-header');
 				const icon = el(doc, 'img', 'vcp-icon-img');
-				icon.src = applet.iconSvg;
+				icon.src = appletIconSrc(applet, false);
 				icon.alt = applet.name;
 				header.appendChild(icon);
 				const titleWrap = el(doc, 'div');
@@ -2146,22 +2414,17 @@ export function createControlPanelWindow(
 			if (state.viewMode === 'category' && !state.searchQuery && !state.activeCategory) {
 				const grid = el(doc, 'div', 'vcp-category-grid');
 				const grouped = registry.listByCategory(era);
-				for (const cat of CONTROL_PANEL_CATEGORIES) {
+				for (const cat of getControlPanelCategoriesForEra(era)) {
 					const appletsInCat = grouped.get(cat.id) ?? [];
 					if (appletsInCat.length === 0) continue;
 					const card = el(doc, 'div', 'vcp-category-card');
 					const icon = el(doc, 'img', 'vcp-cat-icon');
-					icon.src = cat.iconSvg;
+					icon.src = CONTROL_PANEL_CATEGORY_ICONS[era]?.[cat.id]?.icon48 ?? cat.iconSvg;
 					icon.alt = cat.label;
 					card.appendChild(icon);
 
 					const infoCol = el(doc, 'div');
-					const titleBtn = el(
-						doc,
-						'button',
-						'vcp-cat-title',
-						styleMode === 'xp-luna' ? cat.xpLabel : cat.label,
-					);
+					const titleBtn = el(doc, 'button', 'vcp-cat-title', getControlPanelCategoryLabel(cat, era));
 					titleBtn.type = 'button';
 					titleBtn.addEventListener('click', () => selectCategory(cat.id));
 					infoCol.appendChild(titleBtn);
@@ -2170,7 +2433,7 @@ export function createControlPanelWindow(
 					for (const ap of appletsInCat) {
 						const link = el(doc, 'button', 'vcp-cat-link', registry.getAppletDisplayName(ap, era));
 						link.type = 'button';
-						link.addEventListener('click', () => openApplet(ap.cplFile));
+						link.addEventListener('click', () => openApplet(ap.id));
 						links.appendChild(link);
 					}
 					infoCol.appendChild(links);
@@ -2188,11 +2451,12 @@ export function createControlPanelWindow(
 					tile.type = 'button';
 					tile.title = ap.description;
 					const img = el(doc, 'img', 'vcp-icon-img');
-					img.src = ap.iconSvg;
-					img.alt = ap.name;
+					img.src = appletIconSrc(ap, state.viewMode === 'small-icons');
+					img.alt = '';
+					img.draggable = false;
 					tile.appendChild(img);
 					tile.appendChild(el(doc, 'span', undefined, registry.getAppletDisplayName(ap, era)));
-					tile.addEventListener('click', () => openApplet(ap.cplFile));
+					tile.addEventListener('click', () => openApplet(ap.id));
 					grid.appendChild(tile);
 				}
 				main.appendChild(grid);
@@ -2234,7 +2498,7 @@ export function createControlPanelWindow(
 		const result = registry.invokeCPlApplet(query, { era, subIndex, tab });
 		if (result.ok && result.applet) {
 			state.activeAppletId = result.applet.id;
-			state.activeCategory = result.applet.category;
+			state.activeCategory = state.viewMode === 'category' ? result.applet.category : null;
 			state.activeSubIndex = result.subIndex;
 			state.activeTabIndex = result.tabIndex;
 			state.statusText = `Opened ${result.applet.cplFile}`;

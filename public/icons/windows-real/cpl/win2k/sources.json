@@ -1,0 +1,361 @@
+{
+	"sources": {
+		"accessibility-options-32.png": {
+			"module": "winnt/system32/access.cpl",
+			"groupId": 110,
+			"groupIndex": 0,
+			"iconId": 1,
+			"bitCount": 4
+		},
+		"accessibility-options-16.png": {
+			"module": "winnt/system32/access.cpl",
+			"groupId": 110,
+			"groupIndex": 0,
+			"iconId": 2,
+			"bitCount": 4
+		},
+		"add-remove-programs-32.png": {
+			"module": "winnt/system32/appwiz.cpl",
+			"groupId": 1500,
+			"groupIndex": 0,
+			"iconId": 1,
+			"bitCount": 4
+		},
+		"add-remove-programs-16.png": {
+			"module": "winnt/system32/appwiz.cpl",
+			"groupId": 1500,
+			"groupIndex": 0,
+			"iconId": 2,
+			"bitCount": 4
+		},
+		"bde-administrator-32.png": {
+			"module": "winnt/system32/bdeadmin.cpl",
+			"groupId": "MAINICON",
+			"groupIndex": 0,
+			"iconId": 1,
+			"bitCount": 4
+		},
+		"bde-administrator-16.png": {
+			"module": "winnt/system32/bdeadmin.cpl",
+			"groupId": "MAINICON",
+			"groupIndex": 0,
+			"iconId": 2,
+			"bitCount": 4
+		},
+		"display-32.png": {
+			"module": "winnt/system32/desk.cpl",
+			"groupId": 40,
+			"groupIndex": 0,
+			"iconId": 1,
+			"bitCount": 4
+		},
+		"display-16.png": {
+			"module": "winnt/system32/desk.cpl",
+			"groupId": 40,
+			"groupIndex": 0,
+			"iconId": 2,
+			"bitCount": 4
+		},
+		"add-remove-hardware-32.png": {
+			"module": "winnt/system32/hdwwiz.cpl",
+			"groupId": 100,
+			"groupIndex": 0,
+			"iconId": 1,
+			"bitCount": 4
+		},
+		"add-remove-hardware-16.png": {
+			"module": "winnt/system32/hdwwiz.cpl",
+			"groupId": 100,
+			"groupIndex": 0,
+			"iconId": 2,
+			"bitCount": 4
+		},
+		"internet-options-32.png": {
+			"module": "winnt/system32/inetcpl.cpl",
+			"groupId": 1313,
+			"groupIndex": 7,
+			"iconId": 46,
+			"bitCount": 4
+		},
+		"internet-options-16.png": {
+			"module": "winnt/system32/inetcpl.cpl",
+			"groupId": 1313,
+			"groupIndex": 7,
+			"iconId": 47,
+			"bitCount": 4
+		},
+		"regional-options-32.png": {
+			"module": "winnt/system32/intl.cpl",
+			"groupId": 200,
+			"groupIndex": 0,
+			"iconId": 1,
+			"bitCount": 4
+		},
+		"regional-options-16.png": {
+			"module": "winnt/system32/intl.cpl",
+			"groupId": 200,
+			"groupIndex": 0,
+			"iconId": 2,
+			"bitCount": 4
+		},
+		"game-controllers-32.png": {
+			"module": "winnt/system32/joy.cpl",
+			"groupId": 102,
+			"groupIndex": 0,
+			"iconId": 1,
+			"bitCount": 4
+		},
+		"game-controllers-16.png": {
+			"module": "winnt/system32/joy.cpl",
+			"groupId": 102,
+			"groupIndex": 0,
+			"iconId": 3,
+			"bitCount": 4
+		},
+		"mouse-32.png": {
+			"module": "winnt/system32/main.cpl",
+			"groupId": 100,
+			"groupIndex": 0,
+			"iconId": 2,
+			"bitCount": 4
+		},
+		"mouse-16.png": {
+			"module": "winnt/system32/main.cpl",
+			"groupId": 100,
+			"groupIndex": 0,
+			"iconId": 3,
+			"bitCount": 4
+		},
+		"keyboard-32.png": {
+			"module": "winnt/system32/main.cpl",
+			"groupId": 200,
+			"groupIndex": 7,
+			"iconId": 8,
+			"bitCount": 4
+		},
+		"keyboard-16.png": {
+			"module": "winnt/system32/main.cpl",
+			"groupId": 200,
+			"groupIndex": 7,
+			"iconId": 9,
+			"bitCount": 4
+		},
+		"sounds-and-multimedia-32.png": {
+			"module": "winnt/system32/mmsys.cpl",
+			"groupId": 3004,
+			"groupIndex": 0,
+			"iconId": 1,
+			"bitCount": 4
+		},
+		"sounds-and-multimedia-16.png": {
+			"module": "winnt/system32/mmsys.cpl",
+			"groupId": 3004,
+			"groupIndex": 0,
+			"iconId": 2,
+			"bitCount": 4
+		},
+		"java-plug-in-1-3-1-01-32.png": {
+			"module": "winnt/system32/plugincpl131_01.cpl",
+			"groupId": 5,
+			"groupIndex": 0,
+			"iconId": 1,
+			"bitCount": 4
+		},
+		"java-plug-in-1-3-1-01-16.png": {
+			"module": "winnt/system32/plugincpl131_01.cpl",
+			"groupId": 5,
+			"groupIndex": 0,
+			"iconId": 1,
+			"bitCount": 4,
+			"derived": "every 2th pixel of the 32x32 image"
+		},
+		"power-options-32.png": {
+			"module": "winnt/system32/powercfg.cpl",
+			"groupId": 200,
+			"groupIndex": 0,
+			"iconId": 2,
+			"bitCount": 4
+		},
+		"power-options-16.png": {
+			"module": "winnt/system32/powercfg.cpl",
+			"groupId": 200,
+			"groupIndex": 0,
+			"iconId": 3,
+			"bitCount": 4
+		},
+		"scanners-and-cameras-32.png": {
+			"module": "winnt/system32/sticpl.cpl",
+			"groupId": 101,
+			"groupIndex": 0,
+			"iconId": 1,
+			"bitCount": 4
+		},
+		"scanners-and-cameras-16.png": {
+			"module": "winnt/system32/sticpl.cpl",
+			"groupId": 101,
+			"groupIndex": 0,
+			"iconId": 2,
+			"bitCount": 4
+		},
+		"system-32.png": {
+			"module": "winnt/system32/sysdm.cpl",
+			"groupId": 1,
+			"groupIndex": 0,
+			"iconId": 1,
+			"bitCount": 4
+		},
+		"system-16.png": {
+			"module": "winnt/system32/sysdm.cpl",
+			"groupId": 1,
+			"groupIndex": 0,
+			"iconId": 2,
+			"bitCount": 4
+		},
+		"phone-and-modem-options-32.png": {
+			"module": "winnt/system32/telephon.cpl",
+			"groupId": 100,
+			"groupIndex": 0,
+			"iconId": 2,
+			"bitCount": 4
+		},
+		"phone-and-modem-options-16.png": {
+			"module": "winnt/system32/telephon.cpl",
+			"groupId": 100,
+			"groupIndex": 0,
+			"iconId": 1,
+			"bitCount": 4
+		},
+		"date-time-32.png": {
+			"module": "winnt/system32/timedate.cpl",
+			"groupId": 200,
+			"groupIndex": 0,
+			"iconId": 1,
+			"bitCount": 4
+		},
+		"date-time-16.png": {
+			"module": "winnt/system32/timedate.cpl",
+			"groupId": 200,
+			"groupIndex": 0,
+			"iconId": 2,
+			"bitCount": 4
+		},
+		"automatic-updates-32.png": {
+			"module": "winnt/system32/wuaucpl.cpl",
+			"groupId": 102,
+			"groupIndex": 0,
+			"iconId": 2,
+			"bitCount": 4
+		},
+		"automatic-updates-16.png": {
+			"module": "winnt/system32/wuaucpl.cpl",
+			"groupId": 102,
+			"groupIndex": 0,
+			"iconId": 3,
+			"bitCount": 4
+		},
+		"folder-options-32.png": {
+			"module": "winnt/system32/appwiz.cpl",
+			"groupId": 1504,
+			"groupIndex": 4,
+			"iconId": 12,
+			"bitCount": 4
+		},
+		"folder-options-16.png": {
+			"module": "winnt/system32/appwiz.cpl",
+			"groupId": 1504,
+			"groupIndex": 4,
+			"iconId": 13,
+			"bitCount": 4
+		},
+		"printers-32.png": {
+			"module": "winnt/system32/shell32.dll",
+			"groupId": 138,
+			"groupIndex": 58,
+			"iconId": 275,
+			"bitCount": 4
+		},
+		"printers-16.png": {
+			"module": "winnt/system32/shell32.dll",
+			"groupId": 138,
+			"groupIndex": 58,
+			"iconId": 274,
+			"bitCount": 4
+		},
+		"network-and-dial-up-connections-32.png": {
+			"module": "winnt/system32/netshell.dll",
+			"groupId": "0",
+			"groupIndex": 0,
+			"iconId": 66,
+			"bitCount": 4
+		},
+		"network-and-dial-up-connections-16.png": {
+			"module": "winnt/system32/netshell.dll",
+			"groupId": "0",
+			"groupIndex": 0,
+			"iconId": 64,
+			"bitCount": 4
+		},
+		"users-and-passwords-32.png": {
+			"module": "winnt/system32/netplwiz.dll",
+			"groupId": 102,
+			"groupIndex": 0,
+			"iconId": 1,
+			"bitCount": 4
+		},
+		"users-and-passwords-16.png": {
+			"module": "winnt/system32/netplwiz.dll",
+			"groupId": 102,
+			"groupIndex": 0,
+			"iconId": 2,
+			"bitCount": 4
+		},
+		"fonts-32.png": {
+			"module": "winnt/system32/main.cpl",
+			"groupId": 400,
+			"groupIndex": 9,
+			"iconId": 20,
+			"bitCount": 4
+		},
+		"fonts-16.png": {
+			"module": "winnt/system32/main.cpl",
+			"groupId": 400,
+			"groupIndex": 9,
+			"iconId": 21,
+			"bitCount": 4
+		},
+		"administrative-tools-32.png": {
+			"module": "winnt/system32/main.cpl",
+			"groupId": 500,
+			"groupIndex": 10,
+			"iconId": 28,
+			"bitCount": 4
+		},
+		"administrative-tools-16.png": {
+			"module": "winnt/system32/main.cpl",
+			"groupId": 500,
+			"groupIndex": 10,
+			"iconId": 26,
+			"bitCount": 4
+		},
+		"scheduled-tasks-32.png": {
+			"module": "winnt/system32/mstask.dll",
+			"groupId": 100,
+			"groupIndex": 0,
+			"iconId": 5,
+			"bitCount": 4
+		},
+		"scheduled-tasks-16.png": {
+			"module": "winnt/system32/mstask.dll",
+			"groupId": 100,
+			"groupIndex": 0,
+			"iconId": 6,
+			"bitCount": 4
+		}
+	},
+	"skipped": [
+		"irprops.cpl: Wireless Link needs an infrared port",
+		"nwc.cpl: Client Service for NetWare is not installed",
+		"ncpa.cpl: Network and Dial-up Connections is the namespace folder",
+		"odbccp32.cpl: Data Sources (ODBC) lives in Administrative Tools on 2000"
+	]
+}

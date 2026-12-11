@@ -1,0 +1,273 @@
+{
+	"sources": {
+		"accessibility-options-32.png": {
+			"module": "windows/system32/access.cpl",
+			"groupId": 110,
+			"groupIndex": 0,
+			"iconId": 8,
+			"bitCount": 32
+		},
+		"accessibility-options-16.png": {
+			"module": "windows/system32/access.cpl",
+			"groupId": 110,
+			"groupIndex": 0,
+			"iconId": 9,
+			"bitCount": 32
+		},
+		"add-or-remove-programs-32.png": {
+			"module": "windows/system32/appwiz.cpl",
+			"groupId": 1500,
+			"groupIndex": 0,
+			"iconId": 8,
+			"bitCount": 32
+		},
+		"add-or-remove-programs-16.png": {
+			"module": "windows/system32/appwiz.cpl",
+			"groupId": 1500,
+			"groupIndex": 0,
+			"iconId": 9,
+			"bitCount": 32
+		},
+		"display-32.png": {
+			"module": "windows/system32/desk.cpl",
+			"groupId": 40,
+			"groupIndex": 0,
+			"iconId": 8,
+			"bitCount": 32
+		},
+		"display-16.png": {
+			"module": "windows/system32/desk.cpl",
+			"groupId": 40,
+			"groupIndex": 0,
+			"iconId": 9,
+			"bitCount": 32
+		},
+		"add-hardware-32.png": {
+			"module": "windows/system32/hdwwiz.cpl",
+			"groupId": 100,
+			"groupIndex": 0,
+			"iconId": 7,
+			"bitCount": 32
+		},
+		"add-hardware-16.png": {
+			"module": "windows/system32/hdwwiz.cpl",
+			"groupId": 100,
+			"groupIndex": 0,
+			"iconId": 8,
+			"bitCount": 32
+		},
+		"regional-and-language-options-32.png": {
+			"module": "windows/system32/intl.cpl",
+			"groupId": 200,
+			"groupIndex": 0,
+			"iconId": 8,
+			"bitCount": 32
+		},
+		"regional-and-language-options-16.png": {
+			"module": "windows/system32/intl.cpl",
+			"groupId": 200,
+			"groupIndex": 0,
+			"iconId": 9,
+			"bitCount": 32
+		},
+		"mouse-32.png": {
+			"module": "windows/system32/main.cpl",
+			"groupId": 100,
+			"groupIndex": 0,
+			"iconId": 8,
+			"bitCount": 32
+		},
+		"mouse-16.png": {
+			"module": "windows/system32/main.cpl",
+			"groupId": 100,
+			"groupIndex": 0,
+			"iconId": 9,
+			"bitCount": 32
+		},
+		"keyboard-32.png": {
+			"module": "windows/system32/main.cpl",
+			"groupId": 200,
+			"groupIndex": 7,
+			"iconId": 18,
+			"bitCount": 32
+		},
+		"keyboard-16.png": {
+			"module": "windows/system32/main.cpl",
+			"groupId": 200,
+			"groupIndex": 7,
+			"iconId": 19,
+			"bitCount": 32
+		},
+		"sounds-and-audio-devices-32.png": {
+			"module": "windows/system32/mmsys.cpl",
+			"groupId": 3004,
+			"groupIndex": 0,
+			"iconId": 7,
+			"bitCount": 32
+		},
+		"sounds-and-audio-devices-16.png": {
+			"module": "windows/system32/mmsys.cpl",
+			"groupId": 3004,
+			"groupIndex": 0,
+			"iconId": 8,
+			"bitCount": 32
+		},
+		"power-options-32.png": {
+			"module": "windows/system32/powercfg.cpl",
+			"groupId": 200,
+			"groupIndex": 0,
+			"iconId": 2,
+			"bitCount": 4
+		},
+		"power-options-16.png": {
+			"module": "windows/system32/powercfg.cpl",
+			"groupId": 200,
+			"groupIndex": 0,
+			"iconId": 3,
+			"bitCount": 4
+		},
+		"system-32.png": {
+			"module": "windows/system32/sysdm.cpl",
+			"groupId": 1,
+			"groupIndex": 0,
+			"iconId": 8,
+			"bitCount": 32
+		},
+		"system-16.png": {
+			"module": "windows/system32/sysdm.cpl",
+			"groupId": 1,
+			"groupIndex": 0,
+			"iconId": 9,
+			"bitCount": 32
+		},
+		"date-and-time-32.png": {
+			"module": "windows/system32/timedate.cpl",
+			"groupId": 200,
+			"groupIndex": 0,
+			"iconId": 8,
+			"bitCount": 32
+		},
+		"date-and-time-16.png": {
+			"module": "windows/system32/timedate.cpl",
+			"groupId": 200,
+			"groupIndex": 0,
+			"iconId": 9,
+			"bitCount": 32
+		},
+		"automatic-updates-32.png": {
+			"module": "windows/system32/wuaucpl.cpl",
+			"groupId": 1,
+			"groupIndex": 0,
+			"iconId": 8,
+			"bitCount": 32
+		},
+		"automatic-updates-16.png": {
+			"module": "windows/system32/wuaucpl.cpl",
+			"groupId": 1,
+			"groupIndex": 0,
+			"iconId": 9,
+			"bitCount": 32
+		},
+		"printers-and-faxes-32.png": {
+			"module": "windows/system32/shell32.dll",
+			"groupId": 138,
+			"groupIndex": 58,
+			"iconId": 437,
+			"bitCount": 32
+		},
+		"printers-and-faxes-16.png": {
+			"module": "windows/system32/shell32.dll",
+			"groupId": 138,
+			"groupIndex": 58,
+			"iconId": 439,
+			"bitCount": 32
+		},
+		"taskbar-and-start-menu-32.png": {
+			"module": "windows/system32/shell32.dll",
+			"groupId": 40,
+			"groupIndex": 39,
+			"iconId": 302,
+			"bitCount": 32
+		},
+		"taskbar-and-start-menu-16.png": {
+			"module": "windows/system32/shell32.dll",
+			"groupId": 40,
+			"groupIndex": 39,
+			"iconId": 303,
+			"bitCount": 32
+		},
+		"folder-options-32.png": {
+			"module": "windows/system32/shell32.dll",
+			"groupId": 210,
+			"groupIndex": 110,
+			"iconId": 1479,
+			"bitCount": 32
+		},
+		"folder-options-16.png": {
+			"module": "windows/system32/shell32.dll",
+			"groupId": 210,
+			"groupIndex": 110,
+			"iconId": 1480,
+			"bitCount": 32
+		},
+		"network-connections-32.png": {
+			"module": "windows/system32/netshell.dll",
+			"groupId": "0",
+			"groupIndex": 0,
+			"iconId": 368,
+			"bitCount": 32
+		},
+		"network-connections-16.png": {
+			"module": "windows/system32/netshell.dll",
+			"groupId": "0",
+			"groupIndex": 0,
+			"iconId": 370,
+			"bitCount": 32
+		},
+		"fonts-32.png": {
+			"module": "windows/system32/main.cpl",
+			"groupId": 400,
+			"groupIndex": 9,
+			"iconId": 33,
+			"bitCount": 32
+		},
+		"fonts-16.png": {
+			"module": "windows/system32/main.cpl",
+			"groupId": 400,
+			"groupIndex": 9,
+			"iconId": 34,
+			"bitCount": 32
+		},
+		"administrative-tools-32.png": {
+			"module": "windows/system32/main.cpl",
+			"groupId": 500,
+			"groupIndex": 10,
+			"iconId": 44,
+			"bitCount": 32
+		},
+		"administrative-tools-16.png": {
+			"module": "windows/system32/main.cpl",
+			"groupId": 500,
+			"groupIndex": 10,
+			"iconId": 46,
+			"bitCount": 32
+		},
+		"scanners-and-cameras-32.png": {
+			"module": "windows/system32/wiashext.dll",
+			"groupId": 100,
+			"groupIndex": 0,
+			"iconId": 8,
+			"bitCount": 32
+		},
+		"scanners-and-cameras-16.png": {
+			"module": "windows/system32/wiashext.dll",
+			"groupId": 100,
+			"groupIndex": 0,
+			"iconId": 9,
+			"bitCount": 32
+		}
+	},
+	"skipped": [
+		"ncpa.cpl: Network Connections is the namespace folder"
+	]
+}

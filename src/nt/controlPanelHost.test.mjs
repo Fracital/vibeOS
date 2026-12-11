@@ -397,7 +397,7 @@ test('ControlPanelWindow search, settings callbacks, and pure CSS stylesheet', (
 	});
 
 	const hits = host.setSearchQuery('network');
-	assert.ok(hits.some((a) => a.id === 'ncpa.cpl'));
+	assert.ok(hits.some((a) => a.id === 'Microsoft.NetworkAndSharingCenter'));
 
 	host.updateSetting('wallpaper', 'Harmony (Aero)');
 	host.updateSetting('volume', 42);
@@ -416,4 +416,34 @@ test('ControlPanelWindow search, settings callbacks, and pure CSS stylesheet', (
 	assert.equal(printParsed.action, 'install-local');
 	assert.equal(printParsed.infPath, 'C:\\inf\\prn.inf');
 	assert.equal(printParsed.printerName, 'Office Laser');
+});
+
+test('Control Panel lists the items found on each era disk, with icons from their modules', () => {
+	const expected = { win95: 20, win98: 23, winme: 24, winnt4: 28, win2k: 25, winxp: 19, win7: 40, win81: 21, win10: 18, win11: 35 };
+	const reg = new ControlPanelRegistry(true);
+	for (const era of CONTROL_PANEL_ERAS) {
+		const listed = reg.listApplets(era);
+		assert.equal(listed.length, expected[era], `${era} item count`);
+		for (const ap of listed) {
+			assert.ok(ap.iconUrl?.startsWith(`/icons/windows-real/cpl/${era}/`), `${era}/${ap.name} icon`);
+			assert.ok(ap.iconUrlSmall?.endsWith('-16.png'), `${era}/${ap.name} small icon`);
+		}
+	}
+	const xp = reg.listApplets('winxp').map((a) => a.name);
+	assert.ok(xp.includes('Printers and Faxes'));
+	assert.ok(xp.includes('Taskbar and Start Menu'));
+	assert.ok(reg.listApplets('win95').some((a) => a.name === 'Add New Hardware'));
+
+	// main.cpl,@1 is Keyboard; the era item opens the built-in Keyboard page
+	const kbd = reg.invokeCPlApplet('main.cpl', { era: 'winxp', subIndex: 1 });
+	assert.equal(kbd.ok, true);
+	assert.equal(kbd.applet.name, 'Keyboard');
+	assert.equal(kbd.tabId, 'keyboard');
+
+	// XP category view files Fonts and Add Hardware under Other Control Panel Options
+	const xpHost = createControlPanelWindow('winxp');
+	xpHost.selectCategory('other');
+	const other = xpHost.listVisibleApplets().map((a) => a.name);
+	assert.ok(other.includes('Fonts'));
+	assert.ok(other.includes('Add Hardware'));
 });

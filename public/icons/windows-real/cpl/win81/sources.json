@@ -1,0 +1,299 @@
+{
+	"sources": {
+		"power-options-32.png": {
+			"module": "windows/system32/powercpl.dll",
+			"groupId": 1,
+			"groupIndex": 0,
+			"iconId": 9,
+			"bitCount": 32
+		},
+		"power-options-16.png": {
+			"module": "windows/system32/powercpl.dll",
+			"groupId": 1,
+			"groupIndex": 0,
+			"iconId": 10,
+			"bitCount": 32
+		},
+		"notification-area-icons-32.png": {
+			"module": "windows/system32/taskbarcpl.dll",
+			"groupId": 1,
+			"groupIndex": 0,
+			"iconId": 11,
+			"bitCount": 32
+		},
+		"notification-area-icons-16.png": {
+			"module": "windows/system32/taskbarcpl.dll",
+			"groupId": 1,
+			"groupIndex": 0,
+			"iconId": 13,
+			"bitCount": 32
+		},
+		"taskbar-and-navigation-32.png": {
+			"module": "windows/system32/imageres.dll",
+			"groupId": 80,
+			"groupIndex": 75,
+			"iconId": 233,
+			"bitCount": 32
+		},
+		"taskbar-and-navigation-16.png": {
+			"module": "windows/system32/imageres.dll",
+			"groupId": 80,
+			"groupIndex": 75,
+			"iconId": 236,
+			"bitCount": 32
+		},
+		"default-programs-32.png": {
+			"module": "windows/system32/imageres.dll",
+			"groupId": 24,
+			"groupIndex": 19,
+			"iconId": 176,
+			"bitCount": 32
+		},
+		"default-programs-16.png": {
+			"module": "windows/system32/imageres.dll",
+			"groupId": 24,
+			"groupIndex": 19,
+			"iconId": 178,
+			"bitCount": 32
+		},
+		"user-accounts-32.png": {
+			"module": "windows/system32/usercpl.dll",
+			"groupId": 1,
+			"groupIndex": 0,
+			"iconId": 11,
+			"bitCount": 32
+		},
+		"user-accounts-16.png": {
+			"module": "windows/system32/usercpl.dll",
+			"groupId": 1,
+			"groupIndex": 0,
+			"iconId": 13,
+			"bitCount": 32
+		},
+		"region-32.png": {
+			"module": "windows/system32/intl.cpl",
+			"groupId": 200,
+			"groupIndex": 0,
+			"iconId": 19,
+			"bitCount": 32
+		},
+		"region-16.png": {
+			"module": "windows/system32/intl.cpl",
+			"groupId": 200,
+			"groupIndex": 0,
+			"iconId": 22,
+			"bitCount": 32
+		},
+		"mouse-32.png": {
+			"module": "windows/system32/main.cpl",
+			"groupId": 100,
+			"groupIndex": 0,
+			"iconId": 9,
+			"bitCount": 32
+		},
+		"mouse-16.png": {
+			"module": "windows/system32/main.cpl",
+			"groupId": 100,
+			"groupIndex": 0,
+			"iconId": 10,
+			"bitCount": 32
+		},
+		"folder-options-32.png": {
+			"module": "windows/system32/imageres.dll",
+			"groupId": 166,
+			"groupIndex": 157,
+			"iconId": 1865,
+			"bitCount": 32
+		},
+		"folder-options-16.png": {
+			"module": "windows/system32/imageres.dll",
+			"groupId": 166,
+			"groupIndex": 157,
+			"iconId": 1867,
+			"bitCount": 32
+		},
+		"keyboard-32.png": {
+			"module": "windows/system32/main.cpl",
+			"groupId": 200,
+			"groupIndex": 5,
+			"iconId": 21,
+			"bitCount": 32
+		},
+		"keyboard-16.png": {
+			"module": "windows/system32/main.cpl",
+			"groupId": 200,
+			"groupIndex": 5,
+			"iconId": 23,
+			"bitCount": 32
+		},
+		"device-manager-32.png": {
+			"module": "windows/system32/devmgr.dll",
+			"groupId": 201,
+			"groupIndex": 4,
+			"iconId": 9,
+			"bitCount": 32
+		},
+		"device-manager-16.png": {
+			"module": "windows/system32/devmgr.dll",
+			"groupId": 201,
+			"groupIndex": 4,
+			"iconId": 10,
+			"bitCount": 32
+		},
+		"programs-and-features-32.png": {
+			"module": "windows/system32/imageres.dll",
+			"groupId": 87,
+			"groupIndex": 82,
+			"iconId": 1019,
+			"bitCount": 32
+		},
+		"programs-and-features-16.png": {
+			"module": "windows/system32/imageres.dll",
+			"groupId": 87,
+			"groupIndex": 82,
+			"iconId": 1020,
+			"bitCount": 32
+		},
+		"devices-and-printers-32.png": {
+			"module": "windows/system32/devicecenter.dll",
+			"groupId": 1,
+			"groupIndex": 0,
+			"iconId": 12,
+			"bitCount": 32
+		},
+		"devices-and-printers-16.png": {
+			"module": "windows/system32/devicecenter.dll",
+			"groupId": 1,
+			"groupIndex": 0,
+			"iconId": 13,
+			"bitCount": 32
+		},
+		"color-management-32.png": {
+			"module": "windows/system32/colorcpl.exe",
+			"groupId": 5,
+			"groupIndex": 0,
+			"iconId": 11,
+			"bitCount": 32
+		},
+		"color-management-16.png": {
+			"module": "windows/system32/colorcpl.exe",
+			"groupId": 5,
+			"groupIndex": 0,
+			"iconId": 13,
+			"bitCount": 32
+		},
+		"system-32.png": {
+			"module": "windows/system32/imageres.dll",
+			"groupId": 149,
+			"groupIndex": 143,
+			"iconId": 1705,
+			"bitCount": 32
+		},
+		"system-16.png": {
+			"module": "windows/system32/imageres.dll",
+			"groupId": 149,
+			"groupIndex": 143,
+			"iconId": 1706,
+			"bitCount": 32
+		},
+		"fonts-32.png": {
+			"module": "windows/system32/fontext.dll",
+			"groupId": 410,
+			"groupIndex": 0,
+			"iconId": 8,
+			"bitCount": 32
+		},
+		"fonts-16.png": {
+			"module": "windows/system32/fontext.dll",
+			"groupId": 410,
+			"groupIndex": 0,
+			"iconId": 9,
+			"bitCount": 32
+		},
+		"add-features-to-windows-8-1-32.png": {
+			"module": "windows/system32/windowsanytimeupgradeui.exe",
+			"groupId": 1,
+			"groupIndex": 0,
+			"iconId": 11,
+			"bitCount": 32
+		},
+		"add-features-to-windows-8-1-16.png": {
+			"module": "windows/system32/windowsanytimeupgradeui.exe",
+			"groupId": 1,
+			"groupIndex": 0,
+			"iconId": 13,
+			"bitCount": 32
+		},
+		"display-32.png": {
+			"module": "windows/system32/display.dll",
+			"groupId": 1,
+			"groupIndex": 0,
+			"iconId": 14,
+			"bitCount": 32
+		},
+		"display-16.png": {
+			"module": "windows/system32/display.dll",
+			"groupId": 1,
+			"groupIndex": 0,
+			"iconId": 16,
+			"bitCount": 32
+		},
+		"administrative-tools-32.png": {
+			"module": "windows/system32/imageres.dll",
+			"groupId": 114,
+			"groupIndex": 109,
+			"iconId": 1345,
+			"bitCount": 32
+		},
+		"administrative-tools-16.png": {
+			"module": "windows/system32/imageres.dll",
+			"groupId": 114,
+			"groupIndex": 109,
+			"iconId": 1346,
+			"bitCount": 32
+		},
+		"date-and-time-32.png": {
+			"module": "windows/system32/timedate.cpl",
+			"groupId": 50,
+			"groupIndex": 0,
+			"iconId": 9,
+			"bitCount": 32
+		},
+		"date-and-time-16.png": {
+			"module": "windows/system32/timedate.cpl",
+			"groupId": 50,
+			"groupIndex": 0,
+			"iconId": 10,
+			"bitCount": 32
+		},
+		"personalization-32.png": {
+			"module": "windows/system32/themecpl.dll",
+			"groupId": 1,
+			"groupIndex": 0,
+			"iconId": 9,
+			"bitCount": 32
+		},
+		"personalization-16.png": {
+			"module": "windows/system32/themecpl.dll",
+			"groupId": 1,
+			"groupIndex": 0,
+			"iconId": 10,
+			"bitCount": 32
+		},
+		"sound-32.png": {
+			"module": "windows/system32/mmsys.cpl",
+			"groupId": 100,
+			"groupIndex": 0,
+			"iconId": 11,
+			"bitCount": 32
+		},
+		"sound-16.png": {
+			"module": "windows/system32/mmsys.cpl",
+			"groupId": 100,
+			"groupIndex": 0,
+			"iconId": 13,
+			"bitCount": 32
+		}
+	},
+	"skipped": []
+}

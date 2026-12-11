@@ -1,0 +1,410 @@
+{
+	"sources": {
+		"accessibility-options-32.png": {
+			"module": "winnt/system32/access.cpl",
+			"groupId": 110,
+			"groupIndex": 0,
+			"iconId": 1,
+			"bitCount": 4
+		},
+		"accessibility-options-16.png": {
+			"module": "winnt/system32/access.cpl",
+			"groupId": 110,
+			"groupIndex": 0,
+			"iconId": 2,
+			"bitCount": 4
+		},
+		"add-remove-programs-32.png": {
+			"module": "winnt/system32/appwiz.cpl",
+			"groupId": 1500,
+			"groupIndex": 0,
+			"iconId": 1,
+			"bitCount": 4
+		},
+		"add-remove-programs-16.png": {
+			"module": "winnt/system32/appwiz.cpl",
+			"groupId": 1500,
+			"groupIndex": 0,
+			"iconId": 2,
+			"bitCount": 4
+		},
+		"console-32.png": {
+			"module": "winnt/system32/console.cpl",
+			"groupId": 1,
+			"groupIndex": 0,
+			"iconId": 2,
+			"bitCount": 4
+		},
+		"console-16.png": {
+			"module": "winnt/system32/console.cpl",
+			"groupId": 1,
+			"groupIndex": 0,
+			"iconId": 2,
+			"bitCount": 4,
+			"derived": "every 2th pixel of the 32x32 image"
+		},
+		"display-32.png": {
+			"module": "winnt/system32/desk.cpl",
+			"groupId": 40,
+			"groupIndex": 1,
+			"iconId": 1,
+			"bitCount": 4
+		},
+		"display-16.png": {
+			"module": "winnt/system32/desk.cpl",
+			"groupId": 40,
+			"groupIndex": 1,
+			"iconId": 2,
+			"bitCount": 4
+		},
+		"pc-card-pcmcia-32.png": {
+			"module": "winnt/system32/devapps.cpl",
+			"groupId": 168,
+			"groupIndex": 5,
+			"iconId": 4,
+			"bitCount": 4
+		},
+		"pc-card-pcmcia-16.png": {
+			"module": "winnt/system32/devapps.cpl",
+			"groupId": 168,
+			"groupIndex": 5,
+			"iconId": 5,
+			"bitCount": 4
+		},
+		"scsi-adapters-32.png": {
+			"module": "winnt/system32/devapps.cpl",
+			"groupId": 105,
+			"groupIndex": 0,
+			"iconId": 13,
+			"bitCount": 4
+		},
+		"scsi-adapters-16.png": {
+			"module": "winnt/system32/devapps.cpl",
+			"groupId": 105,
+			"groupIndex": 0,
+			"iconId": 14,
+			"bitCount": 4
+		},
+		"tape-devices-32.png": {
+			"module": "winnt/system32/devapps.cpl",
+			"groupId": 108,
+			"groupIndex": 1,
+			"iconId": 15,
+			"bitCount": 4
+		},
+		"tape-devices-16.png": {
+			"module": "winnt/system32/devapps.cpl",
+			"groupId": 108,
+			"groupIndex": 1,
+			"iconId": 15,
+			"bitCount": 4,
+			"derived": "every 2th pixel of the 32x32 image"
+		},
+		"internet-32.png": {
+			"module": "winnt/system32/inetcpl.cpl",
+			"groupId": 400,
+			"groupIndex": 0,
+			"iconId": 1,
+			"bitCount": 4
+		},
+		"internet-16.png": {
+			"module": "winnt/system32/inetcpl.cpl",
+			"groupId": 400,
+			"groupIndex": 0,
+			"iconId": 2,
+			"bitCount": 4
+		},
+		"regional-settings-32.png": {
+			"module": "winnt/system32/intl.cpl",
+			"groupId": 101,
+			"groupIndex": 0,
+			"iconId": 1,
+			"bitCount": 4
+		},
+		"regional-settings-16.png": {
+			"module": "winnt/system32/intl.cpl",
+			"groupId": 101,
+			"groupIndex": 0,
+			"iconId": 2,
+			"bitCount": 4
+		},
+		"joystick-32.png": {
+			"module": "winnt/system32/joy.cpl",
+			"groupId": 100,
+			"groupIndex": 0,
+			"iconId": 1,
+			"bitCount": 4
+		},
+		"joystick-16.png": {
+			"module": "winnt/system32/joy.cpl",
+			"groupId": 100,
+			"groupIndex": 0,
+			"iconId": 2,
+			"bitCount": 4
+		},
+		"mouse-32.png": {
+			"module": "winnt/system32/main.cpl",
+			"groupId": 100,
+			"groupIndex": 0,
+			"iconId": 1,
+			"bitCount": 4
+		},
+		"mouse-16.png": {
+			"module": "winnt/system32/main.cpl",
+			"groupId": 100,
+			"groupIndex": 0,
+			"iconId": 1,
+			"bitCount": 4,
+			"derived": "every 2th pixel of the 32x32 image"
+		},
+		"keyboard-32.png": {
+			"module": "winnt/system32/main.cpl",
+			"groupId": 200,
+			"groupIndex": 6,
+			"iconId": 3,
+			"bitCount": 4
+		},
+		"keyboard-16.png": {
+			"module": "winnt/system32/main.cpl",
+			"groupId": 200,
+			"groupIndex": 6,
+			"iconId": 3,
+			"bitCount": 4,
+			"derived": "every 2th pixel of the 32x32 image"
+		},
+		"printers-32.png": {
+			"module": "winnt/system32/main.cpl",
+			"groupId": 300,
+			"groupIndex": 7,
+			"iconId": 4,
+			"bitCount": 4
+		},
+		"printers-16.png": {
+			"module": "winnt/system32/main.cpl",
+			"groupId": 300,
+			"groupIndex": 7,
+			"iconId": 5,
+			"bitCount": 4
+		},
+		"fonts-32.png": {
+			"module": "winnt/system32/main.cpl",
+			"groupId": 400,
+			"groupIndex": 8,
+			"iconId": 6,
+			"bitCount": 4
+		},
+		"fonts-16.png": {
+			"module": "winnt/system32/main.cpl",
+			"groupId": 400,
+			"groupIndex": 8,
+			"iconId": 7,
+			"bitCount": 4
+		},
+		"mail-32.png": {
+			"module": "winnt/system32/mlcfg32.cpl",
+			"groupId": 129,
+			"groupIndex": 0,
+			"iconId": 1,
+			"bitCount": 4
+		},
+		"mail-16.png": {
+			"module": "winnt/system32/mlcfg32.cpl",
+			"groupId": 129,
+			"groupIndex": 0,
+			"iconId": 2,
+			"bitCount": 4
+		},
+		"multimedia-32.png": {
+			"module": "winnt/system32/mmsys.cpl",
+			"groupId": 100,
+			"groupIndex": 1,
+			"iconId": 4,
+			"bitCount": 4
+		},
+		"multimedia-16.png": {
+			"module": "winnt/system32/mmsys.cpl",
+			"groupId": 100,
+			"groupIndex": 1,
+			"iconId": 5,
+			"bitCount": 4
+		},
+		"sounds-32.png": {
+			"module": "winnt/system32/mmsys.cpl",
+			"groupId": 101,
+			"groupIndex": 2,
+			"iconId": 6,
+			"bitCount": 4
+		},
+		"sounds-16.png": {
+			"module": "winnt/system32/mmsys.cpl",
+			"groupId": 101,
+			"groupIndex": 2,
+			"iconId": 7,
+			"bitCount": 4
+		},
+		"modems-32.png": {
+			"module": "winnt/system32/modem.cpl",
+			"groupId": 5100,
+			"groupIndex": 0,
+			"iconId": 1,
+			"bitCount": 4
+		},
+		"modems-16.png": {
+			"module": "winnt/system32/modem.cpl",
+			"groupId": 5100,
+			"groupIndex": 0,
+			"iconId": 1,
+			"bitCount": 4,
+			"derived": "every 2th pixel of the 32x32 image"
+		},
+		"network-32.png": {
+			"module": "winnt/system32/ncpa.cpl",
+			"groupId": 1001,
+			"groupIndex": 3,
+			"iconId": 1,
+			"bitCount": 4
+		},
+		"network-16.png": {
+			"module": "winnt/system32/ncpa.cpl",
+			"groupId": 1001,
+			"groupIndex": 3,
+			"iconId": 1,
+			"bitCount": 4,
+			"derived": "every 2th pixel of the 32x32 image"
+		},
+		"ports-32.png": {
+			"module": "winnt/system32/ports.cpl",
+			"groupId": 2,
+			"groupIndex": 0,
+			"iconId": 2,
+			"bitCount": 4
+		},
+		"ports-16.png": {
+			"module": "winnt/system32/ports.cpl",
+			"groupId": 2,
+			"groupIndex": 0,
+			"iconId": 2,
+			"bitCount": 4,
+			"derived": "every 2th pixel of the 32x32 image"
+		},
+		"server-32.png": {
+			"module": "winnt/system32/srvmgr.cpl",
+			"groupId": 150,
+			"groupIndex": 0,
+			"iconId": 2,
+			"bitCount": 4
+		},
+		"server-16.png": {
+			"module": "winnt/system32/srvmgr.cpl",
+			"groupId": 150,
+			"groupIndex": 0,
+			"iconId": 2,
+			"bitCount": 4,
+			"derived": "every 2th pixel of the 32x32 image"
+		},
+		"services-32.png": {
+			"module": "winnt/system32/srvmgr.cpl",
+			"groupId": 151,
+			"groupIndex": 1,
+			"iconId": 3,
+			"bitCount": 4
+		},
+		"services-16.png": {
+			"module": "winnt/system32/srvmgr.cpl",
+			"groupId": 151,
+			"groupIndex": 1,
+			"iconId": 3,
+			"bitCount": 4,
+			"derived": "every 2th pixel of the 32x32 image"
+		},
+		"devices-32.png": {
+			"module": "winnt/system32/srvmgr.cpl",
+			"groupId": 152,
+			"groupIndex": 2,
+			"iconId": 1,
+			"bitCount": 4
+		},
+		"devices-16.png": {
+			"module": "winnt/system32/srvmgr.cpl",
+			"groupId": 152,
+			"groupIndex": 2,
+			"iconId": 1,
+			"bitCount": 4,
+			"derived": "every 2th pixel of the 32x32 image"
+		},
+		"system-32.png": {
+			"module": "winnt/system32/sysdm.cpl",
+			"groupId": 1,
+			"groupIndex": 0,
+			"iconId": 1,
+			"bitCount": 4
+		},
+		"system-16.png": {
+			"module": "winnt/system32/sysdm.cpl",
+			"groupId": 1,
+			"groupIndex": 0,
+			"iconId": 2,
+			"bitCount": 4
+		},
+		"telephony-32.png": {
+			"module": "winnt/system32/telephon.cpl",
+			"groupId": 514,
+			"groupIndex": 0,
+			"iconId": 1,
+			"bitCount": 4
+		},
+		"telephony-16.png": {
+			"module": "winnt/system32/telephon.cpl",
+			"groupId": 514,
+			"groupIndex": 0,
+			"iconId": 1,
+			"bitCount": 4,
+			"derived": "every 2th pixel of the 32x32 image"
+		},
+		"date-time-32.png": {
+			"module": "winnt/system32/timedate.cpl",
+			"groupId": 200,
+			"groupIndex": 0,
+			"iconId": 1,
+			"bitCount": 4
+		},
+		"date-time-16.png": {
+			"module": "winnt/system32/timedate.cpl",
+			"groupId": 200,
+			"groupIndex": 0,
+			"iconId": 2,
+			"bitCount": 4
+		},
+		"ups-32.png": {
+			"module": "winnt/system32/ups.cpl",
+			"groupId": 100,
+			"groupIndex": 0,
+			"iconId": 1,
+			"bitCount": 4
+		},
+		"ups-16.png": {
+			"module": "winnt/system32/ups.cpl",
+			"groupId": 100,
+			"groupIndex": 0,
+			"iconId": 1,
+			"bitCount": 4,
+			"derived": "every 2th pixel of the 32x32 image"
+		},
+		"microsoft-mail-postoffice-32.png": {
+			"module": "winnt/system32/wgpocpl.cpl",
+			"groupId": 128,
+			"groupIndex": 0,
+			"iconId": 1,
+			"bitCount": 4
+		},
+		"microsoft-mail-postoffice-16.png": {
+			"module": "winnt/system32/wgpocpl.cpl",
+			"groupId": 128,
+			"groupIndex": 0,
+			"iconId": 1,
+			"bitCount": 4,
+			"derived": "every 2th pixel of the 32x32 image"
+		}
+	},
+	"skipped": []
+}

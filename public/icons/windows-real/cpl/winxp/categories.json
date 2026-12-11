@@ -1,0 +1,130 @@
+{
+	"sources": {
+		"category-appearance-48.png": {
+			"module": "windows/system32/shell32.dll",
+			"groupId": 270,
+			"groupIndex": 161,
+			"iconId": 1018,
+			"bitCount": 32
+		},
+		"category-appearance-32.png": {
+			"module": "windows/system32/shell32.dll",
+			"groupId": 270,
+			"groupIndex": 161,
+			"iconId": 1019,
+			"bitCount": 32
+		},
+		"category-printers-hardware-48.png": {
+			"module": "windows/system32/shell32.dll",
+			"groupId": 272,
+			"groupIndex": 163,
+			"iconId": 1033,
+			"bitCount": 32
+		},
+		"category-printers-hardware-32.png": {
+			"module": "windows/system32/shell32.dll",
+			"groupId": 272,
+			"groupIndex": 163,
+			"iconId": 1034,
+			"bitCount": 32
+		},
+		"category-network-internet-48.png": {
+			"module": "windows/system32/shell32.dll",
+			"groupId": 273,
+			"groupIndex": 164,
+			"iconId": 1039,
+			"bitCount": 32
+		},
+		"category-network-internet-32.png": {
+			"module": "windows/system32/shell32.dll",
+			"groupId": 273,
+			"groupIndex": 164,
+			"iconId": 1040,
+			"bitCount": 32
+		},
+		"category-user-accounts-48.png": {
+			"module": "windows/system32/shell32.dll",
+			"groupId": 279,
+			"groupIndex": 170,
+			"iconId": 1111,
+			"bitCount": 32
+		},
+		"category-user-accounts-32.png": {
+			"module": "windows/system32/shell32.dll",
+			"groupId": 279,
+			"groupIndex": 170,
+			"iconId": 1112,
+			"bitCount": 32
+		},
+		"category-programs-48.png": {
+			"module": "windows/system32/shell32.dll",
+			"groupId": 271,
+			"groupIndex": 162,
+			"iconId": 1027,
+			"bitCount": 32
+		},
+		"category-programs-32.png": {
+			"module": "windows/system32/shell32.dll",
+			"groupId": 271,
+			"groupIndex": 162,
+			"iconId": 1028,
+			"bitCount": 32
+		},
+		"category-clock-region-48.png": {
+			"module": "windows/system32/shell32.dll",
+			"groupId": 276,
+			"groupIndex": 167,
+			"iconId": 1057,
+			"bitCount": 32
+		},
+		"category-clock-region-32.png": {
+			"module": "windows/system32/shell32.dll",
+			"groupId": 276,
+			"groupIndex": 167,
+			"iconId": 1058,
+			"bitCount": 32
+		},
+		"category-sounds-48.png": {
+			"module": "windows/system32/shell32.dll",
+			"groupId": 277,
+			"groupIndex": 168,
+			"iconId": 1063,
+			"bitCount": 32
+		},
+		"category-sounds-32.png": {
+			"module": "windows/system32/shell32.dll",
+			"groupId": 277,
+			"groupIndex": 168,
+			"iconId": 1064,
+			"bitCount": 32
+		},
+		"category-accessibility-48.png": {
+			"module": "windows/system32/shell32.dll",
+			"groupId": 268,
+			"groupIndex": 159,
+			"iconId": 1003,
+			"bitCount": 32
+		},
+		"category-accessibility-32.png": {
+			"module": "windows/system32/shell32.dll",
+			"groupId": 268,
+			"groupIndex": 159,
+			"iconId": 1004,
+			"bitCount": 32
+		},
+		"category-system-security-48.png": {
+			"module": "windows/system32/shell32.dll",
+			"groupId": 275,
+			"groupIndex": 166,
+			"iconId": 1051,
+			"bitCount": 32
+		},
+		"category-system-security-32.png": {
+			"module": "windows/system32/shell32.dll",
+			"groupId": 275,
+			"groupIndex": 166,
+			"iconId": 1052,
+			"bitCount": 32
+		}
+	}
+}

@@ -1,0 +1,342 @@
+{
+	"sources": {
+		"accessibility-options-32.png": {
+			"module": "windows/system/access.cpl",
+			"groupId": 110,
+			"groupIndex": 0,
+			"iconId": 1,
+			"bitCount": 4
+		},
+		"accessibility-options-16.png": {
+			"module": "windows/system/access.cpl",
+			"groupId": 110,
+			"groupIndex": 0,
+			"iconId": 2,
+			"bitCount": 4
+		},
+		"add-remove-programs-32.png": {
+			"module": "windows/system/appwiz.cpl",
+			"groupId": 1500,
+			"groupIndex": 0,
+			"iconId": 1,
+			"bitCount": 4
+		},
+		"add-remove-programs-16.png": {
+			"module": "windows/system/appwiz.cpl",
+			"groupId": 1500,
+			"groupIndex": 0,
+			"iconId": 2,
+			"bitCount": 4
+		},
+		"display-32.png": {
+			"module": "windows/system/desk.cpl",
+			"groupId": 40,
+			"groupIndex": 1,
+			"iconId": 1,
+			"bitCount": 4
+		},
+		"display-16.png": {
+			"module": "windows/system/desk.cpl",
+			"groupId": 40,
+			"groupIndex": 1,
+			"iconId": 2,
+			"bitCount": 4
+		},
+		"find-fast-32.png": {
+			"module": "windows/system/findfast.cpl",
+			"groupId": 102,
+			"groupIndex": 0,
+			"iconId": 1,
+			"bitCount": 4
+		},
+		"find-fast-16.png": {
+			"module": "windows/system/findfast.cpl",
+			"groupId": 102,
+			"groupIndex": 0,
+			"iconId": 2,
+			"bitCount": 4
+		},
+		"internet-options-32.png": {
+			"module": "windows/system/inetcpl.cpl",
+			"groupId": 1313,
+			"groupIndex": 7,
+			"iconId": 44,
+			"bitCount": 4
+		},
+		"internet-options-16.png": {
+			"module": "windows/system/inetcpl.cpl",
+			"groupId": 1313,
+			"groupIndex": 7,
+			"iconId": 45,
+			"bitCount": 4
+		},
+		"regional-settings-32.png": {
+			"module": "windows/system/intl.cpl",
+			"groupId": 101,
+			"groupIndex": 0,
+			"iconId": 1,
+			"bitCount": 4
+		},
+		"regional-settings-16.png": {
+			"module": "windows/system/intl.cpl",
+			"groupId": 101,
+			"groupIndex": 0,
+			"iconId": 2,
+			"bitCount": 4
+		},
+		"game-controllers-32.png": {
+			"module": "windows/system/joy.cpl",
+			"groupId": 102,
+			"groupIndex": 0,
+			"iconId": 1,
+			"bitCount": 4
+		},
+		"game-controllers-16.png": {
+			"module": "windows/system/joy.cpl",
+			"groupId": 102,
+			"groupIndex": 0,
+			"iconId": 3,
+			"bitCount": 4
+		},
+		"mouse-32.png": {
+			"module": "windows/system/main.cpl",
+			"groupId": 100,
+			"groupIndex": 0,
+			"iconId": 1,
+			"bitCount": 4
+		},
+		"mouse-16.png": {
+			"module": "windows/system/main.cpl",
+			"groupId": 100,
+			"groupIndex": 0,
+			"iconId": 2,
+			"bitCount": 4
+		},
+		"keyboard-32.png": {
+			"module": "windows/system/main.cpl",
+			"groupId": 200,
+			"groupIndex": 10,
+			"iconId": 8,
+			"bitCount": 4
+		},
+		"keyboard-16.png": {
+			"module": "windows/system/main.cpl",
+			"groupId": 200,
+			"groupIndex": 10,
+			"iconId": 9,
+			"bitCount": 4
+		},
+		"printers-32.png": {
+			"module": "windows/system/main.cpl",
+			"groupId": 300,
+			"groupIndex": 11,
+			"iconId": 14,
+			"bitCount": 4
+		},
+		"printers-16.png": {
+			"module": "windows/system/main.cpl",
+			"groupId": 300,
+			"groupIndex": 11,
+			"iconId": 15,
+			"bitCount": 4
+		},
+		"fonts-32.png": {
+			"module": "windows/system/main.cpl",
+			"groupId": 400,
+			"groupIndex": 12,
+			"iconId": 20,
+			"bitCount": 4
+		},
+		"fonts-16.png": {
+			"module": "windows/system/main.cpl",
+			"groupId": 400,
+			"groupIndex": 12,
+			"iconId": 21,
+			"bitCount": 4
+		},
+		"sounds-and-multimedia-32.png": {
+			"module": "windows/system/mmsys.cpl",
+			"groupId": 99,
+			"groupIndex": 1,
+			"iconId": 1,
+			"bitCount": 4
+		},
+		"sounds-and-multimedia-16.png": {
+			"module": "windows/system/mmsys.cpl",
+			"groupId": 99,
+			"groupIndex": 1,
+			"iconId": 2,
+			"bitCount": 4
+		},
+		"modems-32.png": {
+			"module": "windows/system/modem.cpl",
+			"groupId": 1000,
+			"groupIndex": 0,
+			"iconId": 1,
+			"bitCount": 4
+		},
+		"modems-16.png": {
+			"module": "windows/system/modem.cpl",
+			"groupId": 1000,
+			"groupIndex": 0,
+			"iconId": 2,
+			"bitCount": 4
+		},
+		"personal-web-server-32.png": {
+			"module": "windows/system/mswebcpl.cpl",
+			"groupId": 103,
+			"groupIndex": 1,
+			"iconId": 2,
+			"bitCount": 4
+		},
+		"personal-web-server-16.png": {
+			"module": "windows/system/mswebcpl.cpl",
+			"groupId": 103,
+			"groupIndex": 1,
+			"iconId": 3,
+			"bitCount": 4
+		},
+		"network-32.png": {
+			"module": "windows/system/netcpl.cpl",
+			"groupId": 100,
+			"groupIndex": 0,
+			"iconId": 1,
+			"bitCount": 4
+		},
+		"network-16.png": {
+			"module": "windows/system/netcpl.cpl",
+			"groupId": 100,
+			"groupIndex": 0,
+			"iconId": 3,
+			"bitCount": 4
+		},
+		"data-sources-odbc-32.png": {
+			"module": "windows/system/odbccp32.cpl",
+			"groupId": 1439,
+			"groupIndex": 0,
+			"iconId": 3,
+			"bitCount": 4
+		},
+		"data-sources-odbc-16.png": {
+			"module": "windows/system/odbccp32.cpl",
+			"groupId": 1439,
+			"groupIndex": 0,
+			"iconId": 1,
+			"bitCount": 4
+		},
+		"passwords-32.png": {
+			"module": "windows/system/password.cpl",
+			"groupId": 100,
+			"groupIndex": 0,
+			"iconId": 7,
+			"bitCount": 4
+		},
+		"passwords-16.png": {
+			"module": "windows/system/password.cpl",
+			"groupId": 100,
+			"groupIndex": 0,
+			"iconId": 7,
+			"bitCount": 4,
+			"derived": "every 2th pixel of the 32x32 image"
+		},
+		"power-options-32.png": {
+			"module": "windows/system/powercfg.cpl",
+			"groupId": 200,
+			"groupIndex": 0,
+			"iconId": 2,
+			"bitCount": 4
+		},
+		"power-options-16.png": {
+			"module": "windows/system/powercfg.cpl",
+			"groupId": 200,
+			"groupIndex": 0,
+			"iconId": 3,
+			"bitCount": 4
+		},
+		"system-32.png": {
+			"module": "windows/system/sysdm.cpl",
+			"groupId": 600,
+			"groupIndex": 0,
+			"iconId": 1,
+			"bitCount": 4
+		},
+		"system-16.png": {
+			"module": "windows/system/sysdm.cpl",
+			"groupId": 600,
+			"groupIndex": 0,
+			"iconId": 2,
+			"bitCount": 4
+		},
+		"add-new-hardware-32.png": {
+			"module": "windows/system/sysdm.cpl",
+			"groupId": 602,
+			"groupIndex": 2,
+			"iconId": 8,
+			"bitCount": 4
+		},
+		"add-new-hardware-16.png": {
+			"module": "windows/system/sysdm.cpl",
+			"groupId": 602,
+			"groupIndex": 2,
+			"iconId": 9,
+			"bitCount": 4
+		},
+		"telephony-32.png": {
+			"module": "windows/system/telephon.cpl",
+			"groupId": 514,
+			"groupIndex": 0,
+			"iconId": 1,
+			"bitCount": 4
+		},
+		"telephony-16.png": {
+			"module": "windows/system/telephon.cpl",
+			"groupId": 514,
+			"groupIndex": 0,
+			"iconId": 2,
+			"bitCount": 4
+		},
+		"desktop-themes-32.png": {
+			"module": "windows/system/themes.cpl",
+			"groupId": 101,
+			"groupIndex": 0,
+			"iconId": 1,
+			"bitCount": 4
+		},
+		"desktop-themes-16.png": {
+			"module": "windows/system/themes.cpl",
+			"groupId": 101,
+			"groupIndex": 0,
+			"iconId": 2,
+			"bitCount": 4
+		},
+		"date-time-32.png": {
+			"module": "windows/system/timedate.cpl",
+			"groupId": 200,
+			"groupIndex": 0,
+			"iconId": 1,
+			"bitCount": 4
+		},
+		"date-time-16.png": {
+			"module": "windows/system/timedate.cpl",
+			"groupId": 200,
+			"groupIndex": 0,
+			"iconId": 2,
+			"bitCount": 4
+		},
+		"automatic-updates-32.png": {
+			"module": "windows/system/wuaucpl.cpl",
+			"groupId": 200,
+			"groupIndex": 0,
+			"iconId": 1,
+			"bitCount": 4
+		},
+		"automatic-updates-16.png": {
+			"module": "windows/system/wuaucpl.cpl",
+			"groupId": 200,
+			"groupIndex": 0,
+			"iconId": 2,
+			"bitCount": 4
+		}
+	},
+	"skipped": []
+}
