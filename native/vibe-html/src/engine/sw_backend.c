@@ -616,6 +616,34 @@ static void raster_tri(SwBackend *b, Prim *pr, SwVert a, SwVert bb, SwVert c) {
         ec[i] = -(ex[i] * p.x + ey[i] * p.y);
         tl[i] = edge_top_left(q.x, q.y, p.x, p.y);
     }
+    // Span fast paths, exact against shade(): the interior of an axis-aligned rounded rect,
+    // where the coverage clamps to 1 (window, panel and menu backgrounds), and an RGBA image
+    // drawn 1:1 on texel centres (the desktop backdrop), where bilinear and nearest sampling
+    // both return the texel.
+    const int axis = pr->dudy == 0.0f && pr->dvdx == 0.0f && !pr->aniso && pr->dudx > 0.0f && pr->dvdy > 0.0f;
+    int solid = 0;
+    float solid_u = 0.0f, solid_v = 0.0f;
+    uint8_t solid_px[4] = {0, 0, 0, 0};
+    if (axis && pr->mode == MODE_RRECT) {
+        const float hx = pr->p1[0], hy = pr->p1[1];
+        float rmax = maxf(maxf(pr->p0[0], pr->p0[1]), maxf(pr->p0[2], pr->p0[3]));
+        rmax = minf(rmax, minf(hx, hy));
+        solid_u = hx - rmax - pr->lpx;
+        solid_v = hy - rmax - pr->lpx;
+        solid = solid_u > 0.0f && solid_v > 0.0f;
+        for (int c = 0; c < 4; c++) {
+            const float q = pr->col[c] * 255.0f;
+            solid_px[c] = (uint8_t) (q >= 255.0f ? 255 : q <= 0.0f ? 0 : (int) (q + 0.5f));
+        }
+    }
+    int copy = 0;
+    // (the image parametrisation is normalised 0..1 per axis, so `aniso` says nothing here)
+    if (pr->dudy == 0.0f && pr->dvdx == 0.0f && pr->dudx > 0.0f && pr->dvdy > 0.0f && pr->mode == MODE_IMAGE
+        && pr->lod == 0 && pr->tex && pr->tex->fmt == 4
+        && fabsf(pr->dudx * (float) pr->tex->w - 1.0f) < 1e-5f && fabsf(pr->dvdy * (float) pr->tex->h - 1.0f) < 1e-5f)
+        copy = 1;
+    const int plain_col = pr->col[0] >= 1.0f && pr->col[1] >= 1.0f && pr->col[2] >= 1.0f && pr->col[3] >= 1.0f;
+
     // per row, the span of pixel centres inside all three edges
     for (int y = y0; y < y1; y++) {
         const float py = (float) y + 0.5f;
@@ -638,6 +666,66 @@ static void raster_tri(SwBackend *b, Prim *pr, SwVert a, SwVert bb, SwVert c) {
         if (lo >= hi) continue;
         float u = a.u + pr->dudx * ((float) lo + 0.5f - a.x) + pr->dudy * (py - a.y);
         float vv = a.v + pr->dvdx * ((float) lo + 0.5f - a.x) + pr->dvdy * (py - a.y);
+        if (solid && fabsf(vv) <= solid_v) {
+            // x range whose centre has |u| <= solid_u, pixels on either side go through shade()
+            int s0 = lo + (int) ceilf((-solid_u - u) / pr->dudx), s1 = lo + (int) floorf((solid_u - u) / pr->dudx) + 1;
+            if (s0 < lo) s0 = lo;
+            if (s1 > hi) s1 = hi;
+            if (s0 < s1) {
+                for (int x = lo; x < s0; x++) {
+                    float sp[4];
+                    shade(pr, (float) x + 0.5f, py, u, vv, sp);
+                    put_px(b, x, y, sp);
+                    u += pr->dudx;
+                }
+                uint8_t *row = b->target.px + (size_t) y * (size_t) b->target.stride;
+                if (solid_px[3] == 255 && pr->col[3] >= 1.0f && !b->clip.mask) {
+                    for (int x = s0; x < s1; x++) memcpy(row + (size_t) x * 4, solid_px, 4);
+                    b->frame.pixels += (unsigned) (s1 - s0);
+                } else {
+                    for (int x = s0; x < s1; x++) {
+                        float sp[4] = {pr->col[0], pr->col[1], pr->col[2], pr->col[3]};
+                        put_px(b, x, y, sp);
+                    }
+                }
+                u = a.u + pr->dudx * ((float) s1 + 0.5f - a.x);
+                for (int x = s1; x < hi; x++) {
+                    float sp[4];
+                    shade(pr, (float) x + 0.5f, py, u, vv, sp);
+                    put_px(b, x, y, sp);
+                    u += pr->dudx;
+                }
+                continue;
+            }
+        }
+        if (copy) {
+            const VhTexData *t = pr->tex;
+            const float fx = u * (float) t->w - 0.5f, fy = vv * (float) t->h - 0.5f;
+            const float rx = roundf(fx), ry = roundf(fy);
+            if (fabsf(fx - rx) < 1e-3f && fabsf(fy - ry) < 1e-3f) {
+                int ty = (int) ry;
+                ty = ty < 0 ? 0 : ty >= t->h ? t->h - 1 : ty;
+                const uint8_t *src = t->level[0] + (size_t) ty * (size_t) t->w * 4;
+                uint8_t *row = b->target.px + (size_t) y * (size_t) b->target.stride;
+                const int premul = pr->p0[0] > 0.5f, rect_cov = pr->p0[1] > 0.5f;
+                for (int x = lo, tx = (int) rx; x < hi; x++, tx++) {
+                    const uint8_t *q = src + (size_t) (tx < 0 ? 0 : tx >= t->w ? t->w - 1 : tx) * 4;
+                    const float cov = rect_cov ? rect_coverage(pr->p2, (float) x + 0.5f, py) : 1.0f;
+                    if (plain_col && q[3] == 255 && !b->clip.mask && cov == 1.0f) {
+                        memcpy(row + (size_t) x * 4, q, 4);
+                        b->frame.pixels++;
+                        continue;
+                    }
+                    float sp[4];
+                    for (int c = 0; c < 4; c++) sp[c] = (float) q[c] / 255.0f;
+                    if (premul) { sp[0] *= sp[3]; sp[1] *= sp[3]; sp[2] *= sp[3]; }
+                    for (int c = 0; c < 4; c++) sp[c] *= pr->col[c];
+                    if (cov != 1.0f) for (int c = 0; c < 4; c++) sp[c] *= cov;
+                    put_px(b, x, y, sp);
+                }
+                continue;
+            }
+        }
         for (int x = lo; x < hi; x++) {
             float s[4];
             shade(pr, (float) x + 0.5f, py, u, vv, s);
