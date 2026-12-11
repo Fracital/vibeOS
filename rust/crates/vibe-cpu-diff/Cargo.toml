@@ -1,0 +1,16 @@
+[package]
+name = "vibe-cpu-diff"
+version = "0.1.0"
+description = "Differential tester: runs x86 instruction streams on the host CPU (ptrace reference) and on the vibeOS TypeScript CPUs, and ranks every state mismatch"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+iced-x86 = { version = "1.21", default-features = false, features = ["std", "decoder", "instr_info", "intel", "op_code_info"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rayon = "1.11"
+
+[target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]
+libc = "0.2"
