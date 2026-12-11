@@ -710,6 +710,55 @@ impl Svga {
 		});
 	}
 
+	/// Converts the rectangle (x, y, w, h) of the visible frame into `out` (w pixels per row)
+	/// without touching device state: one dirty tile for the browser display.
+	pub fn convert_rect(&self, x: u32, y: u32, w: u32, h: u32, out: &mut [u32]) {
+		let bpp = self.bytes_per_pixel() as usize;
+		let stride = self.xres.max(self.virt_width) as usize * bpp;
+		let x_off = (self.x_offset + x) as usize * bpp;
+		let w = w as usize;
+		for r in 0..h as usize {
+			let row = y as usize + r + self.y_offset as usize;
+			convert_line(self.bpp, bpp, &self.vram, &self.palette32, row * stride + x_off, &mut out[r * w..(r + 1) * w]);
+		}
+	}
+
+	/// A 64-bit hash of the VRAM bytes convert_rect reads for this rectangle, so a display
+	/// can tell which tiles changed without converting them or keeping a previous frame.
+	pub fn rect_hash(&self, x: u32, y: u32, w: u32, h: u32) -> u64 {
+		let bpp = self.bytes_per_pixel() as usize;
+		let stride = self.xres.max(self.virt_width) as usize * bpp;
+		let x_off = (self.x_offset + x) as usize * bpp;
+		let len = w as usize * bpp;
+		let mut hash = 0xCBF2_9CE4_8422_2325u64;
+		for r in 0..h as usize {
+			let s = (y as usize + r + self.y_offset as usize) * stride + x_off;
+			let row = self.vram.get(s..(s + len).min(self.vram.len())).unwrap_or(&[]);
+			hash = hash_bytes(hash ^ row.len() as u64, row);
+		}
+		hash
+	}
+
+	/// Everything besides VRAM bytes and the palette that decides where pixels come from;
+	/// a change repaints every tile.
+	pub fn layout_key(&self) -> [u32; 6] {
+		[self.xres, self.yres, self.bpp, self.xres.max(self.virt_width), self.x_offset, self.y_offset]
+	}
+
+	pub fn palette32(&self) -> &[u32; 256] {
+		&self.palette32
+	}
+
+	/// The scanline band [y0, y1) written since the last call (None when nothing was), and
+	/// clears it, as render_rows does after a redraw.
+	pub fn take_dirty_band(&mut self) -> Option<(u32, u32)> {
+		let band = if self.dirty { Some((self.dirty_y0.min(self.yres), self.dirty_y1.min(self.yres))) } else { None };
+		self.dirty = false;
+		self.dirty_y0 = self.yres;
+		self.dirty_y1 = 0;
+		band.filter(|b| b.0 < b.1)
+	}
+
 	/// Restores `meta.svga` (palette base64 in the JSON).
 	pub fn import_state(&mut self, v: &Value) {
 		self.relocate_lfb(num(v, "lfbBase") as u32);
@@ -842,6 +891,20 @@ fn convert_line(depth: u32, bpp: usize, vram: &[u8], pal32: &[u32; 256], row_src
 			}
 		}
 	}
+}
+
+
+/// Word-at-a-time mixing hash for tile change detection (not cryptographic; a collision
+/// costs one stale tile until its next write).
+pub fn hash_bytes(mut h: u64, b: &[u8]) -> u64 {
+	let mut chunks = b.chunks_exact(8);
+	for c in &mut chunks {
+		h = (h ^ u64::from_le_bytes(c.try_into().unwrap())).wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(29);
+	}
+	for &x in chunks.remainder() {
+		h = (h ^ x as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(29);
+	}
+	h
 }
 
 #[cfg(test)]

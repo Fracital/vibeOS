@@ -1,49 +1,52 @@
-//! The VM display for a browser worker: the RGBA frame and the list of rectangles that
-//! changed since the reader last drew, both in linear memory behind one fixed header, so a
-//! worker can draw them on an OffscreenCanvas straight out of the wasm memory and the main
-//! thread does no work for the VM screen.
+//! The VM display for a browser worker, tile by tile. No full RGBA frame exists: present()
+//! finds the 64x64 tiles whose source changed and lists them in a fixed header in linear
+//! memory; the browser then calls convert_tile() for each listed tile, which converts that
+//! tile from guest VRAM into one small scratch buffer, and puts it straight on the VM
+//! window's canvas. capture() assembles a whole frame for screenshots only.
 //!
-//! Layout. [`Display::header_addr`] is the address of a [`FrameHeader`] that never moves for
+//! Layout. [`Display::header_addr`] is the address of a [`TileHeader`] that never moves for
 //! the life of the [`Display`]. On wasm32 it is a byte offset into the module's memory:
 //!
-//! | offset | field        | meaning                                                      |
-//! |--------|--------------|--------------------------------------------------------------|
-//! | 0      | magic        | `VFB1` (0x31424656)                                          |
-//! | 4      | seq          | odd while [`Display::present`] writes, even once complete     |
-//! | 8      | consumed     | written by the reader: the even `seq` it finished drawing     |
-//! | 12     | width        | frame width in pixels                                         |
-//! | 16     | height       | frame height in pixels                                        |
-//! | 20     | pixels       | address of pixel (0, 0); rows are `width` pixels, no padding  |
-//! | 24     | rect_count   | rectangles in `rects` (0 on an idle frame)                    |
-//! | 28     | rects        | [`MAX_RECTS`] x {x, y, w, h} as u32                           |
+//! | offset | field      | meaning                                                         |
+//! |--------|------------|-----------------------------------------------------------------|
+//! | 0      | magic      | `VTL1` (0x314C5456)                                              |
+//! | 4      | seq        | odd while [`Display::present`] writes, even once complete        |
+//! | 8      | consumed   | written by the reader: the even `seq` it finished drawing        |
+//! | 12     | width      | frame width in pixels                                            |
+//! | 16     | height     | frame height in pixels                                           |
+//! | 20     | tile       | tile edge in pixels (64)                                         |
+//! | 24     | scratch    | address of the tile scratch buffer (tile * tile u32 pixels)      |
+//! | 28     | tile_count | entries in `tiles` (0 on an idle frame)                          |
+//! | 32     | tiles      | [`MAX_TILES`] x u32, each `(ty << 16) \| tx`                       |
 //!
-//! Each pixel is one u32 holding R, G, B, A in memory order, the byte order ImageData
-//! wants, so `new Uint8ClampedArray(memory.buffer, pixels, width * height * 4)` is the
-//! frame and `putImageData(img, 0, 0, x, y, w, h)` uploads one rectangle. `pixels` changes
-//! only when the frame grows (the buffer is reallocated); re-read it from the header on
-//! every frame, and re-create typed-array views when `memory.buffer` changes after the
-//! module's memory grows.
+//! A tile covers x = tx * 64 .. min(x + 64, width), y likewise, so edge tiles are smaller.
+//! convert_tile(tx, ty) writes that tile's w * h pixels at `scratch`, w pixels per row, one
+//! u32 each holding R, G, B, A in memory order (the byte order ImageData wants), and returns
+//! (w, h): `new ImageData(new Uint8ClampedArray(memory.buffer, scratch, w * h * 4), w, h)`
+//! then `putImageData(img, tx * 64, ty * 64)`. `scratch` never moves; re-create typed-array
+//! views when `memory.buffer` changes after the module's memory grows.
 //!
-//! Rectangles accumulate until the reader acknowledges them: present() keeps the previous
-//! frame's rectangles while `consumed != seq`, so a reader that skips a frame still
+//! Tiles accumulate until the reader acknowledges them: while `consumed != seq` a present()
+//! keeps listing the tiles of earlier frames too, so a reader that skips a frame still
 //! repaints everything that changed. The reader reads `seq`, skips the frame if it is odd,
-//! copies the rectangles, draws, checks `seq` is unchanged, then stores it to `consumed`.
+//! converts and draws the listed tiles, checks `seq` is unchanged, then stores it to
+//! `consumed`.
 //!
-//! Dirty tracking follows the vibeDOS DirtyTileTracker (src/dos/hypervisorWasm.ts): the
-//! frame is compared against the previous one in 64x64 tiles, dirty tiles in a tile row are
-//! joined into runs, and runs with the same x span in adjacent tile rows are merged. With
-//! Bochs SVGA active only the scanline band the guest wrote since the last frame is
-//! rendered and compared, and a frame with no SVGA writes costs nothing.
+//! Change detection keeps one 64-bit hash per tile instead of a previous frame. With Bochs
+//! SVGA active only the tile rows inside the scanline band the guest wrote since the last
+//! present are hashed, straight from VRAM, so an idle frame costs nothing and no pixel is
+//! converted until the browser asks for a tile. VGA modes (720x480 at most) hash each tile
+//! of the converted frame through the same scratch buffer.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::machine::Machine;
 
-/// Tile edge in pixels, as in DirtyTileTracker.
+/// Tile edge in pixels, as in DirtyTileTracker (src/dos/hypervisorWasm.ts).
 pub const TILE: u32 = 64;
-/// Rectangles the header holds; more than this collapses to their bounding box.
-pub const MAX_RECTS: usize = 256;
-pub const MAGIC: u32 = u32::from_le_bytes(*b"VFB1");
+/// Tiles one header lists (4096 x 4096 pixels); more stay pending for the next frame.
+pub const MAX_TILES: usize = 4096;
+pub const MAGIC: u32 = u32::from_le_bytes(*b"VTL1");
 
 /// Byte offsets of the header fields, for the TypeScript reader.
 pub const OFF_MAGIC: usize = 0;
@@ -51,51 +54,47 @@ pub const OFF_SEQ: usize = 4;
 pub const OFF_CONSUMED: usize = 8;
 pub const OFF_WIDTH: usize = 12;
 pub const OFF_HEIGHT: usize = 16;
-pub const OFF_PIXELS: usize = 20;
-pub const OFF_RECT_COUNT: usize = 24;
-pub const OFF_RECTS: usize = 28;
+pub const OFF_TILE: usize = 20;
+pub const OFF_SCRATCH: usize = 24;
+pub const OFF_TILE_COUNT: usize = 28;
+pub const OFF_TILES: usize = 32;
 
-const OPAQUE_BLACK: u32 = 0xFF00_0000;
-
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Rect {
-	pub x: u32,
-	pub y: u32,
-	pub w: u32,
-	pub h: u32,
-}
+const SCRATCH_PX: usize = (TILE * TILE) as usize;
 
 #[repr(C)]
-pub struct FrameHeader {
+pub struct TileHeader {
 	pub magic: u32,
 	pub seq: AtomicU32,
 	pub consumed: AtomicU32,
 	pub width: u32,
 	pub height: u32,
-	/// Address of the first pixel (wasm32 linear memory offset; the low 32 bits elsewhere).
-	pub pixels: u32,
-	pub rect_count: u32,
-	pub rects: [Rect; MAX_RECTS],
+	pub tile: u32,
+	/// Address of the scratch buffer (wasm32 linear memory offset; the low 32 bits elsewhere).
+	pub scratch: u32,
+	pub tile_count: u32,
+	pub tiles: [u32; MAX_TILES],
 }
 
-/// What the last frame was drawn from: a change of source forces a full repaint even at
-/// the same size.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Source {
+/// What decides where pixels come from, besides their bytes: a change repaints every tile.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Layout {
 	None,
-	Vga,
-	Svga,
+	Vga(u32, u32),
+	Svga([u32; 6]),
 }
 
 pub struct Display {
-	header: Box<FrameHeader>,
-	frame: Vec<u32>,
-	/// The frame as the reader last saw it, for the tile comparison.
-	prev: Vec<u32>,
-	pending: Vec<Rect>,
-	source: Source,
-	/// prev matches frame's size and holds the last presented frame.
+	header: Box<TileHeader>,
+	scratch: Box<[u32; SCRATCH_PX]>,
+	layout: Layout,
+	tiles_x: u32,
+	tiles_y: u32,
+	/// Per tile: the hash of its source at the last present.
+	hashes: Vec<u64>,
+	/// Per tile: changed and not yet acknowledged by the reader.
+	pending: Vec<bool>,
+	/// The 8 bpp palette the hashes were taken under (pixels change without VRAM writes).
+	palette: Box<[u32; 256]>,
 	valid: bool,
 }
 
@@ -107,197 +106,207 @@ impl Default for Display {
 
 impl Display {
 	pub fn new() -> Display {
-		let header = Box::new(FrameHeader {
-			magic: MAGIC,
-			seq: AtomicU32::new(0),
-			consumed: AtomicU32::new(0),
-			width: 0,
-			height: 0,
-			pixels: 0,
-			rect_count: 0,
-			rects: [Rect::default(); MAX_RECTS],
-		});
-		Display { header, frame: Vec::new(), prev: Vec::new(), pending: Vec::new(), source: Source::None, valid: false }
+		let mut d = Display {
+			header: Box::new(TileHeader {
+				magic: MAGIC,
+				seq: AtomicU32::new(0),
+				consumed: AtomicU32::new(0),
+				width: 0,
+				height: 0,
+				tile: TILE,
+				scratch: 0,
+				tile_count: 0,
+				tiles: [0; MAX_TILES],
+			}),
+			scratch: Box::new([0; SCRATCH_PX]),
+			layout: Layout::None,
+			tiles_x: 0,
+			tiles_y: 0,
+			hashes: Vec::new(),
+			pending: Vec::new(),
+			palette: Box::new([0; 256]),
+			valid: false,
+		};
+		d.header.scratch = d.scratch.as_ptr() as usize as u32;
+		d
 	}
 
-	/// Address of the [`FrameHeader`]; stable for the life of this Display.
+	/// Address of the [`TileHeader`]; stable for the life of this Display.
 	pub fn header_addr(&self) -> usize {
-		&*self.header as *const FrameHeader as usize
+		&*self.header as *const TileHeader as usize
 	}
 
-	pub fn header(&self) -> &FrameHeader {
+	pub fn header(&self) -> &TileHeader {
 		&self.header
 	}
 
-	/// The current frame: pixels, width, height.
-	pub fn frame(&self) -> (&[u32], u32, u32) {
-		(&self.frame, self.header.width, self.header.height)
+	/// The tiles published by the last present(), as (tx, ty).
+	pub fn tiles(&self) -> Vec<(u32, u32)> {
+		self.header.tiles[..self.header.tile_count as usize].iter().map(|t| (t & 0xFFFF, t >> 16)).collect()
 	}
 
-	/// The rectangles published by the last present().
-	pub fn rects(&self) -> &[Rect] {
-		&self.header.rects[..self.header.rect_count as usize]
-	}
-
-	/// The next present() reports the whole frame (after a canvas resize or context loss).
+	/// The next present() lists every tile (after a canvas resize or context loss).
 	pub fn invalidate(&mut self) {
 		self.valid = false;
 	}
 
-	/// Renders the machine's screen into the frame buffer and publishes the rectangles that
-	/// changed since the reader last acknowledged a frame. Returns the rectangle count.
+	/// Finds the tiles that changed since the reader last acknowledged a frame and lists
+	/// them in the header. Converts no pixels for SVGA. Returns the tile count.
 	pub fn present(&mut self, m: &mut Machine) -> usize {
 		let seq = self.header.seq.load(Ordering::Relaxed);
 		let acked = self.header.consumed.load(Ordering::Acquire) == seq;
 		self.header.seq.store(seq.wrapping_add(1), Ordering::Release);
 		if acked {
-			self.pending.clear();
+			for t in &self.header.tiles[..self.header.tile_count as usize] {
+				let i = ((t >> 16) * self.tiles_x + (t & 0xFFFF)) as usize;
+				if let Some(p) = self.pending.get_mut(i) {
+					*p = false;
+				}
+			}
 		}
 
+		let now_ms = m.elapsed().as_secs_f64() * 1000.0;
 		let hw = &mut m.board.hw;
-		let (w, h, band) = if hw.svga.is_enabled() {
-			// as Machine::render: an 8 bpp DISPI mode takes its palette from the VGA DAC,
-			// and loading it marks the whole frame dirty
+		let (layout, w, h) = if hw.svga.is_enabled() {
+			// as Machine::render: an 8 bpp DISPI mode takes its palette from the VGA DAC
 			if hw.vga.dac_dirty && hw.svga.bpp == 8 {
 				hw.svga.load_vga_dac(&hw.vga.dac);
 				hw.vga.dac_dirty = false;
 			}
-			let (w, h) = (hw.svga.xres, hw.svga.yres);
-			let same = self.valid && self.source == Source::Svga && (w, h) == (self.header.width, self.header.height);
-			let band = if !same {
-				(0, h)
-			} else if hw.svga.dirty {
-				(hw.svga.dirty_y0.min(h), hw.svga.dirty_y1.min(h))
-			} else {
-				(0, 0)
-			};
-			if band.0 < band.1 || !same {
-				self.ensure_frame(w, h);
-				hw.svga.render_rows(&mut self.frame, band.0, band.1);
-			}
-			self.source = Source::Svga;
-			(w, h, band)
+			(Layout::Svga(hw.svga.layout_key()), hw.svga.xres, hw.svga.yres)
 		} else {
-			let (w, h) = m.render(&mut self.frame);
-			if self.source != Source::Vga {
-				self.valid = false;
-			}
-			self.source = Source::Vga;
-			(w, h, (0, h))
+			let (w, h) = hw.vga.prepare(&hw.ram, now_ms);
+			(Layout::Vga(w, h), w, h)
 		};
-
-		self.header.pixels = self.frame.as_ptr() as usize as u32;
-		if !self.valid || (w, h) != (self.header.width, self.header.height) || self.prev.len() != self.frame.len() {
-			self.prev.clear();
-			self.prev.extend_from_slice(&self.frame);
-			self.pending.clear();
-			if w > 0 && h > 0 {
-				self.pending.push(Rect { x: 0, y: 0, w, h });
-			}
-			self.valid = true;
-		} else if band.0 < band.1 {
-			let mut found = Vec::new();
-			diff_tiles(&self.frame, &mut self.prev, w, h, band, &mut found);
-			self.pending.extend_from_slice(&found);
-			if !acked {
-				self.pending = merge_vertical(std::mem::take(&mut self.pending));
-			}
-			// a reader that stopped acknowledging must not grow the list without bound
-			if self.pending.len() > MAX_RECTS {
-				self.pending = vec![bounding(&self.pending)];
+		let palette_changed = matches!(layout, Layout::Svga(k) if k[2] <= 8) && hw.svga.palette32() != &*self.palette;
+		if !self.valid || layout != self.layout || palette_changed {
+			self.reset_tiles(layout, w, h);
+			if let Layout::Svga(_) = layout {
+				self.palette.copy_from_slice(hw.svga.palette32());
+				// seed every hash, so a later write that restores old bytes reads as unchanged
+				for ty in 0..self.tiles_y {
+					for tx in 0..self.tiles_x {
+						let (x, y, tw, th) = self.tile_rect(tx, ty);
+						let i = (ty * self.tiles_x + tx) as usize;
+						self.hashes[i] = hw.svga.rect_hash(x, y, tw, th);
+					}
+				}
+				hw.svga.take_dirty_band();
 			}
 		}
+
+		match layout {
+			Layout::Svga(_) => {
+				if let Some((y0, y1)) = hw.svga.take_dirty_band() {
+					for ty in y0 / TILE..y1.div_ceil(TILE).min(self.tiles_y) {
+						for tx in 0..self.tiles_x {
+							let (x, y, tw, th) = self.tile_rect(tx, ty);
+							let hash = hw.svga.rect_hash(x, y, tw, th);
+							self.note(tx, ty, hash);
+						}
+					}
+				}
+			}
+			Layout::Vga(..) => {
+				for ty in 0..self.tiles_y {
+					for tx in 0..self.tiles_x {
+						let (x, y, tw, th) = self.tile_rect(tx, ty);
+						let px = &mut self.scratch[..(tw * th) as usize];
+						hw.vga.render_rect(&hw.ram, x, y, tw, th, px);
+						let hash = px.iter().fold(0xCBF2_9CE4_8422_2325u64, |h, &p| (h ^ p as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(29));
+						self.note(tx, ty, hash);
+					}
+				}
+			}
+			Layout::None => {}
+		}
+
 		self.header.width = w;
 		self.header.height = h;
 		self.publish();
 		self.header.seq.store(seq.wrapping_add(2), Ordering::Release);
-		self.header.rect_count as usize
+		self.header.tile_count as usize
 	}
 
-	fn ensure_frame(&mut self, w: u32, h: u32) {
-		let n = (w * h) as usize;
-		if self.frame.len() != n {
-			self.frame.clear();
-			self.frame.resize(n, OPAQUE_BLACK);
+	/// Converts tile (tx, ty) of the frame present() last described into the scratch buffer
+	/// (see the module comment) and returns its (w, h); (0, 0) for a tile outside the frame.
+	pub fn convert_tile(&mut self, m: &Machine, tx: u32, ty: u32) -> (u32, u32) {
+		if tx >= self.tiles_x || ty >= self.tiles_y {
+			return (0, 0);
+		}
+		let (x, y, w, h) = self.tile_rect(tx, ty);
+		let px = &mut self.scratch[..(w * h) as usize];
+		let hw = &m.board.hw;
+		match self.layout {
+			Layout::Svga(_) => hw.svga.convert_rect(x, y, w, h, px),
+			Layout::Vga(..) => hw.vga.render_rect(&hw.ram, x, y, w, h, px),
+			Layout::None => return (0, 0),
+		}
+		(w, h)
+	}
+
+	/// The tile pixels convert_tile() last wrote, w * h of them.
+	pub fn scratch(&self) -> &[u32] {
+		&self.scratch[..]
+	}
+
+	/// The whole screen as one RGBA frame, for screenshots and captures only.
+	pub fn capture(m: &mut Machine, out: &mut Vec<u32>) -> (u32, u32) {
+		m.render(out)
+	}
+
+	fn tile_rect(&self, tx: u32, ty: u32) -> (u32, u32, u32, u32) {
+		let (x, y) = (tx * TILE, ty * TILE);
+		(x, y, TILE.min(self.frame_w() - x), TILE.min(self.frame_h() - y))
+	}
+
+	fn frame_w(&self) -> u32 {
+		match self.layout {
+			Layout::Svga(k) => k[0],
+			Layout::Vga(w, _) => w,
+			Layout::None => 0,
+		}
+	}
+
+	fn frame_h(&self) -> u32 {
+		match self.layout {
+			Layout::Svga(k) => k[1],
+			Layout::Vga(_, h) => h,
+			Layout::None => 0,
+		}
+	}
+
+	fn reset_tiles(&mut self, layout: Layout, w: u32, h: u32) {
+		self.layout = layout;
+		self.tiles_x = w.div_ceil(TILE);
+		self.tiles_y = h.div_ceil(TILE);
+		let n = (self.tiles_x * self.tiles_y) as usize;
+		self.hashes.clear();
+		self.hashes.resize(n, 0);
+		self.pending.clear();
+		self.pending.resize(n, true);
+		self.valid = true;
+	}
+
+	fn note(&mut self, tx: u32, ty: u32, hash: u64) {
+		let i = (ty * self.tiles_x + tx) as usize;
+		if self.hashes[i] != hash {
+			self.hashes[i] = hash;
+			self.pending[i] = true;
 		}
 	}
 
 	fn publish(&mut self) {
-		let rects = if self.pending.len() > MAX_RECTS { vec![bounding(&self.pending)] } else { self.pending.clone() };
-		self.header.rects[..rects.len()].copy_from_slice(&rects);
-		self.header.rect_count = rects.len() as u32;
+		let mut n = 0;
+		for (i, &p) in self.pending.iter().enumerate() {
+			if p && n < MAX_TILES {
+				let (tx, ty) = (i as u32 % self.tiles_x, i as u32 / self.tiles_x);
+				self.header.tiles[n] = (ty << 16) | tx;
+				n += 1;
+			}
+		}
+		self.header.tile_count = n as u32;
 	}
-}
-
-fn bounding(r: &[Rect]) -> Rect {
-	let x0 = r.iter().map(|r| r.x).min().unwrap_or(0);
-	let y0 = r.iter().map(|r| r.y).min().unwrap_or(0);
-	let x1 = r.iter().map(|r| r.x + r.w).max().unwrap_or(0);
-	let y1 = r.iter().map(|r| r.y + r.h).max().unwrap_or(0);
-	Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
-}
-
-/// Compares `cur` against `prev` over the tile rows covering scanlines [band.0, band.1),
-/// copies the changed tiles into `prev`, and appends the dirty rectangles: runs of dirty
-/// tiles per tile row, merged with the run of the same span in the tile row above.
-fn diff_tiles(cur: &[u32], prev: &mut [u32], w: u32, h: u32, band: (u32, u32), out: &mut Vec<Rect>) {
-	let (w, h) = (w as usize, h as usize);
-	let t = TILE as usize;
-	let tiles_x = w.div_ceil(t);
-	let ty0 = band.0 as usize / t;
-	let ty1 = (band.1 as usize).div_ceil(t).min(h.div_ceil(t));
-	let mut dirty = vec![false; tiles_x];
-	let mut rows = Vec::new();
-	for ty in ty0..ty1 {
-		let y0 = ty * t;
-		let y1 = (y0 + t).min(h);
-		dirty.fill(false);
-		for y in y0..y1 {
-			let row = y * w;
-			for (tx, d) in dirty.iter_mut().enumerate() {
-				let x0 = tx * t;
-				let x1 = (x0 + t).min(w);
-				let (a, b) = (&cur[row + x0..row + x1], &mut prev[row + x0..row + x1]);
-				if a != b {
-					b.copy_from_slice(a);
-					*d = true;
-				}
-			}
-		}
-		let mut tx = 0;
-		while tx < tiles_x {
-			if !dirty[tx] {
-				tx += 1;
-				continue;
-			}
-			let start = tx;
-			while tx < tiles_x && dirty[tx] {
-				tx += 1;
-			}
-			let x = start * t;
-			rows.push(Rect { x: x as u32, y: y0 as u32, w: ((tx * t).min(w) - x) as u32, h: (y1 - y0) as u32 });
-		}
-	}
-	out.extend(merge_vertical(rows));
-}
-
-/// Joins rectangles with the same x span that touch vertically (rows come in y order).
-fn merge_vertical(rows: Vec<Rect>) -> Vec<Rect> {
-	let mut merged: Vec<Rect> = Vec::with_capacity(rows.len());
-	for r in rows {
-		let mut joined = false;
-		for p in merged.iter_mut().rev() {
-			if p.x == r.x && p.w == r.w && p.y + p.h == r.y {
-				p.h += r.h;
-				joined = true;
-				break;
-			}
-		}
-		if !joined {
-			merged.push(r);
-		}
-	}
-	merged
 }
 
 #[cfg(test)]
@@ -306,47 +315,14 @@ mod tests {
 
 	#[test]
 	fn header_offsets_match_the_documented_layout() {
-		assert_eq!(std::mem::offset_of!(FrameHeader, magic), OFF_MAGIC);
-		assert_eq!(std::mem::offset_of!(FrameHeader, seq), OFF_SEQ);
-		assert_eq!(std::mem::offset_of!(FrameHeader, consumed), OFF_CONSUMED);
-		assert_eq!(std::mem::offset_of!(FrameHeader, width), OFF_WIDTH);
-		assert_eq!(std::mem::offset_of!(FrameHeader, height), OFF_HEIGHT);
-		assert_eq!(std::mem::offset_of!(FrameHeader, pixels), OFF_PIXELS);
-		assert_eq!(std::mem::offset_of!(FrameHeader, rect_count), OFF_RECT_COUNT);
-		assert_eq!(std::mem::offset_of!(FrameHeader, rects), OFF_RECTS);
-		assert_eq!(std::mem::size_of::<Rect>(), 16);
-	}
-
-	#[test]
-	fn tiles_join_into_runs_and_merge_down() {
-		let (w, h) = (200u32, 130u32);
-		let prev0 = vec![0u32; (w * h) as usize];
-		let mut cur = prev0.clone();
-		// tiles (0,0), (1,0), (0,1), (1,1): one 128x128 rect; tile (3,2) at the right edge
-		cur[5 * w as usize + 10] = 1;
-		cur[5 * w as usize + 70] = 1;
-		cur[100 * w as usize + 10] = 1;
-		cur[100 * w as usize + 120] = 1;
-		cur[129 * w as usize + 199] = 1;
-		let mut prev = prev0.clone();
-		let mut out = Vec::new();
-		diff_tiles(&cur, &mut prev, w, h, (0, h), &mut out);
-		assert_eq!(out, vec![Rect { x: 0, y: 0, w: 128, h: 128 }, Rect { x: 192, y: 128, w: 8, h: 2 }]);
-		assert_eq!(prev, cur, "changed tiles are copied into prev");
-		out.clear();
-		diff_tiles(&cur, &mut prev, w, h, (0, h), &mut out);
-		assert!(out.is_empty(), "an unchanged frame has no rects");
-	}
-
-	#[test]
-	fn band_limits_the_comparison() {
-		let (w, h) = (64u32, 256u32);
-		let mut cur = vec![0u32; (w * h) as usize];
-		let mut prev = cur.clone();
-		cur[10 * w as usize] = 1;
-		cur[200 * w as usize] = 1;
-		let mut out = Vec::new();
-		diff_tiles(&cur, &mut prev, w, h, (190, 210), &mut out);
-		assert_eq!(out, vec![Rect { x: 0, y: 192, w: 64, h: 64 }]);
+		assert_eq!(std::mem::offset_of!(TileHeader, magic), OFF_MAGIC);
+		assert_eq!(std::mem::offset_of!(TileHeader, seq), OFF_SEQ);
+		assert_eq!(std::mem::offset_of!(TileHeader, consumed), OFF_CONSUMED);
+		assert_eq!(std::mem::offset_of!(TileHeader, width), OFF_WIDTH);
+		assert_eq!(std::mem::offset_of!(TileHeader, height), OFF_HEIGHT);
+		assert_eq!(std::mem::offset_of!(TileHeader, tile), OFF_TILE);
+		assert_eq!(std::mem::offset_of!(TileHeader, scratch), OFF_SCRATCH);
+		assert_eq!(std::mem::offset_of!(TileHeader, tile_count), OFF_TILE_COUNT);
+		assert_eq!(std::mem::offset_of!(TileHeader, tiles), OFF_TILES);
 	}
 }

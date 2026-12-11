@@ -584,6 +584,52 @@ fn size_frame(out: &mut Vec<u32>, n: usize) {
 	}
 }
 
+/// Mode 13h parameters latched by Vga::prepare.
+#[derive(Clone)]
+pub struct Mode13 {
+	dac32: Box<[u32; 256]>,
+	mask: u8,
+	start: usize,
+	split_row: usize,
+	pel_pan: usize,
+	ppm: bool,
+	row_stride: usize,
+}
+
+/// Text mode parameters latched by Vga::prepare.
+#[derive(Clone)]
+pub struct TextFrame {
+	cols: usize,
+	rows: usize,
+	cw: usize,
+	chh: usize,
+	pal16: [u32; 16],
+	start: usize,
+	cur_cell: usize,
+	cur_start: usize,
+	cur_end: usize,
+	lge: bool,
+	blink_enabled: bool,
+	blink_on: bool,
+	vram_base: usize,
+	use_plane2: bool,
+	map_base_a: usize,
+	map_base_b: usize,
+}
+
+/// What the current frame draws, fixed by Vga::prepare so any row span (a whole frame in
+/// bands, or one dirty tile) converts from read-only state.
+#[derive(Clone)]
+pub enum FrameKind {
+	Black,
+	Chain4(Mode13),
+	ModeX(Mode13),
+	Text(Box<TextFrame>),
+	Cga2 { fg: u32, bg: u32 },
+	Cga4 { colors: [u32; 4] },
+	Planar { pal16: [u32; 16], stride: usize, row_stride: usize, start: usize, split_row: usize, pel_pan: u32, ppm: bool },
+}
+
 pub struct Vga {
 	pub mode: u8,
 	pub width: u32,
@@ -623,6 +669,8 @@ pub struct Vga {
 	cga_background: u8,
 	status_toggle: u8,
 	custom_font_loaded: bool,
+	/// The frame the last prepare() latched.
+	pub frame: FrameKind,
 
 	// BDA cursor values seen at the last CRTC cursor write. render() copies the BDA cursor into
 	// the CRTC only when the BDA moved since then, so a program that drives the CRTC cursor
@@ -683,6 +731,7 @@ impl Vga {
 			cga_background: 0,
 			status_toggle: 0,
 			custom_font_loaded: false,
+			frame: FrameKind::Black,
 			last_bda_cursor_col: 0,
 			last_bda_cursor_row: 0,
 			last_bda_cursor_start: 0x0D,
@@ -1372,8 +1421,30 @@ impl Vga {
 	}
 
 	/// Renders the current mode into `out` (one u32 per pixel, bytes R, G, B, A in memory
-	/// order) and returns (width, height). `now_ms` drives cursor and attribute blink.
+	/// order) and returns (width, height). `now_ms` drives cursor and attribute blink. Rows
+	/// convert in parallel bands (src/raster.rs).
 	pub fn render(&mut self, ram: &[u8], now_ms: f64, out: &mut Vec<u32>) -> (u32, u32) {
+		let (w, h) = self.prepare(ram, now_ms);
+		size_frame(out, (w * h) as usize);
+		let me = &*self;
+		crate::raster::rows(out, w as usize, 0, h as usize, |y, line| me.span(ram, y, 0, line));
+		(w, h)
+	}
+
+	/// Converts the rectangle (x, y, w, h) of the frame fixed by the last prepare() into
+	/// `out` (w pixels per row), without touching device state. The browser display calls
+	/// this per dirty tile, so no full frame is ever built.
+	pub fn render_rect(&self, ram: &[u8], x: u32, y: u32, w: u32, h: u32, out: &mut [u32]) {
+		let w = w as usize;
+		for r in 0..h as usize {
+			self.span(ram, y as usize + r, x as usize, &mut out[r * w..(r + 1) * w]);
+		}
+	}
+
+	/// Latches everything one frame draws from (vga.ts renderFrame up to its pixel loops):
+	/// the BDA sync, blink counter, cursor mirroring, frame size and palettes. Returns the
+	/// frame size; span() and render_rect() then convert any part of it.
+	pub fn prepare(&mut self, ram: &[u8], now_ms: f64) -> (u32, u32) {
 		self.sync_bda(ram);
 		self.blink_tick += 1;
 		self.dirty = false;
@@ -1383,16 +1454,14 @@ impl Vga {
 			if self.is_text_mode() {
 				self.sync_text_dimensions();
 			}
-			let n = (self.width * self.height) as usize;
-			size_frame(out, n);
-			out.fill(OPAQUE_BLACK);
+			self.frame = FrameKind::Black;
 			return (self.width, self.height);
 		}
 		if self.mode == 0x13 {
-			return self.render_mode13(ram, out);
+			return self.prepare_mode13();
 		}
 		if self.is_text_mode() {
-			return self.render_text(ram, now_ms, out);
+			return self.prepare_text(ram, now_ms);
 		}
 		// the CGA renderers draw fixed 200-line frames; a snapshot with other dimensions for
 		// these modes would otherwise index past the frame
@@ -1401,25 +1470,51 @@ impl Vga {
 			0x06 => (self.width, self.height) = (640, 200),
 			_ => {}
 		}
-		let (w, h) = (self.width, self.height);
-		size_frame(out, (w * h) as usize);
-		match self.mode {
-			0x06 => self.render_cga2(ram, out),
-			0x04 | 0x05 => self.render_cga4(ram, out),
-			_ if self.is_planar_mode() => self.render_planar(out),
-			_ => out.fill(OPAQUE_BLACK),
-		}
-		(w, h)
+		self.frame = match self.mode {
+			0x06 => {
+				// 640x200 two colors: black background, foreground from 0x3D9 bits 0..3
+				FrameKind::Cga2 { fg: EGA_PALETTE_16_U32[(self.cga_background & 0x0F) as usize], bg: EGA_PALETTE_16_U32[0] }
+			}
+			0x04 | 0x05 => {
+				// 320x200 four colors from 0x3D9: background, intensity (bit 4), palette (bit 5)
+				let hi = if self.cga_intensity != 0 { 8 } else { 0 };
+				let pal = if self.mode == 0x05 {
+					[self.cga_background, 3 | hi, 4 | hi, 7 | hi]
+				} else if self.cga_palette == 1 {
+					[self.cga_background, 3 | hi, 5 | hi, 7 | hi]
+				} else {
+					[self.cga_background, 2 | hi, 4 | hi, 6 | hi]
+				};
+				FrameKind::Cga4 { colors: pal.map(|c| EGA_PALETTE_16_U32[(c & 0x0F) as usize]) }
+			}
+			_ if self.is_planar_mode() => {
+				// EGA/VGA 16-color planar (0Dh/0Eh/10h/12h)
+				let stride = self.width as usize >> 3;
+				FrameKind::Planar {
+					pal16: self.pal16(&self.dac32()),
+					stride,
+					row_stride: if self.crtc_regs[0x13] > 0 { self.crtc_regs[0x13] as usize * 2 } else { stride },
+					start: self.start_addr() as usize,
+					split_row: self.split_row() as usize,
+					pel_pan: (self.attr_regs[0x13] & 0x07) as u32,
+					ppm: self.attr_regs[0x10] & 0x20 != 0,
+				}
+			}
+			_ => FrameKind::Black,
+		};
+		(self.width, self.height)
 	}
 
-	fn render_mode13(&mut self, ram: &[u8], out: &mut Vec<u32>) -> (u32, u32) {
-		let mask = self.dac_mask;
-		let dac32 = self.dac32();
-		let start = self.start_addr() as usize;
-		let split_row = self.split_row() as usize;
-		let pel_pan = ((self.attr_regs[0x13] & 0x07) >> 1) as usize;
-		let ppm = self.attr_regs[0x10] & 0x20 != 0;
-
+	fn prepare_mode13(&mut self) -> (u32, u32) {
+		let p = Mode13 {
+			dac32: Box::new(self.dac32()),
+			mask: self.dac_mask,
+			start: self.start_addr() as usize,
+			split_row: self.split_row() as usize,
+			pel_pan: ((self.attr_regs[0x13] & 0x07) >> 1) as usize,
+			ppm: self.attr_regs[0x10] & 0x20 != 0,
+			row_stride: 0,
+		};
 		if self.is_unchained256() {
 			// mode X: unchained 256-color planar (320x200, 320x240, 320x400, 320x480)
 			let v_disp_end = (self.crtc_regs[0x12] as u32 | ((self.crtc_regs[0x07] as u32 & 0x02) << 7) | ((self.crtc_regs[0x07] as u32 & 0x40) << 3)) + 1;
@@ -1434,43 +1529,19 @@ impl Vga {
 			let row_stride = if self.crtc_regs[0x13] > 0 { self.crtc_regs[0x13] as usize * 2 } else { 80 };
 			self.width = 320;
 			self.height = target_h;
-			size_frame(out, 320 * target_h as usize);
-			let planes = &self.planes;
-			crate::raster::rows(out, 320, 0, target_h as usize, |y, line| {
-				let in_split = y >= split_row;
-				let row_base = if in_split { (y - split_row) * row_stride } else { start + y * row_stride };
-				let pan = if in_split && ppm { 0 } else { pel_pan };
-				for (x, px) in line.iter_mut().enumerate() {
-					let sx = x + pan;
-					let off = (row_base + (sx >> 2)) & 0xFFFF;
-					*px = dac32[(planes[sx & 3][off] & mask) as usize];
-				}
-			});
+			self.frame = FrameKind::ModeX(Mode13 { row_stride, ..p });
 			return (320, target_h);
 		}
-
 		// 320x200 chained (chain-4): pixels are bytes of RAM at 0xA0000
 		let row_stride = if self.crtc_regs[0x13] > 0 { self.crtc_regs[0x13] as usize * 8 } else { 320 };
 		self.width = 320;
 		self.height = 200;
-		size_frame(out, 64000);
-		let vram = &ram[0xA0000..0xB0000];
-		let base = start * 4;
-		crate::raster::rows(out, 320, 0, 200, |y, line| {
-			let in_split = y >= split_row;
-			let row_base = if in_split { (y - split_row) * row_stride } else { base + y * row_stride };
-			let pan = if in_split && ppm { 0 } else { pel_pan };
-			for (x, px) in line.iter_mut().enumerate() {
-				*px = dac32[(vram[(row_base + x + pan) & 0xFFFF] & mask) as usize];
-			}
-		});
+		self.frame = FrameKind::Chain4(Mode13 { row_stride, start: p.start * 4, ..p });
 		(320, 200)
 	}
 
-	fn render_text(&mut self, ram: &[u8], now_ms: f64, out: &mut Vec<u32>) -> (u32, u32) {
+	fn prepare_text(&mut self, ram: &[u8], now_ms: f64) -> (u32, u32) {
 		let (cols, rows, cw, chh) = self.sync_text_dimensions();
-		let tw = self.width as usize;
-		size_frame(out, tw * self.height as usize);
 		let dac32 = self.dac32();
 		let pal16 = self.pal16(&dac32);
 
@@ -1512,131 +1583,162 @@ impl Vga {
 		let total = (cols * rows) as i64;
 		let cur_cell = cur_pos - start as i64;
 		let cur_visible = !cur_hidden && blink_on && cur_start <= cur_end && cur_cell >= 0 && cur_cell < total;
-		let cur_cell = if cur_visible { cur_cell as usize } else { usize::MAX };
 
-		let lge = self.attr_regs[0x10] & 0x04 != 0;
-		let blink_enabled = self.attr_regs[0x10] & 0x08 != 0;
-		let vram_base = if self.mode == 0x07 || (self.gc_regs[6] >> 2) & 3 == 2 { 0xB0000 } else { 0xB8000 };
-		let cells = &ram[vram_base..vram_base + 0x8000];
-
-		let use_plane2 = self.custom_font_loaded;
-		let font_plane = &self.planes[2];
 		let seq3 = self.seq_regs[3] as usize;
 		let slot_b = ((seq3 & 0x03) << 1) | ((seq3 & 0x10) >> 4);
 		let slot_a = ((seq3 & 0x0C) >> 1) | ((seq3 & 0x20) >> 5);
-		let map_base_b = (slot_b & 3) * 0x4000 + if slot_b & 4 != 0 { 0x2000 } else { 0 };
-		let map_base_a = (slot_a & 3) * 0x4000 + if slot_a & 4 != 0 { 0x2000 } else { 0 };
-		let font: &[u8] = if chh == 16 { &FONT_8X16 } else { &FONT_8X8 };
-		let font_shift = if chh == 16 { 4 } else { 3 };
-		let (cols, rows, cw, chh) = (cols as usize, rows as usize, cw as usize, chh as usize);
-
-		// one unit is a text row: chh scanlines of the whole frame width
-		crate::raster::units(out, tw, chh, 0, rows, |row, block| {
-			for col in 0..cols {
-				let cell = row * cols + col;
-				let ca = ((start + cell) * 2) & 0x7FFF;
-				let ch = cells[ca] as usize;
-				let attr = cells[ca + 1];
-				let blinks = blink_enabled && attr & 0x80 != 0;
-				let fg = pal16[(attr & 0x0F) as usize];
-				let bg = pal16[(if blink_enabled { (attr >> 4) & 0x07 } else { attr >> 4 }) as usize];
-				let gfg = if blinks && !blink_on { bg } else { fg };
-				let glyph = if use_plane2 { (if attr & 0x08 != 0 { map_base_a } else { map_base_b }) + (ch << 5) } else { ch << font_shift };
-				let is_cursor = cell == cur_cell;
-				let dup9 = cw == 9 && lge && (0xC0..=0xDF).contains(&ch);
-				let mut dst = col * cw;
-				for gy in 0..chh {
-					let px = &mut block[dst..dst + cw];
-					dst += tw;
-					if is_cursor && gy >= cur_start && gy <= cur_end {
-						px.fill(fg);
-						continue;
-					}
-					let bits = if use_plane2 { font_plane[(glyph + gy) & 0xFFFF] } else { font[glyph + gy] };
-					for (i, p) in px[..8].iter_mut().enumerate() {
-						*p = if bits & (0x80 >> i) != 0 { gfg } else { bg };
-					}
-					if cw == 9 {
-						px[8] = if dup9 && bits & 1 != 0 { gfg } else { bg };
-					}
-				}
-			}
-		});
+		self.frame = FrameKind::Text(Box::new(TextFrame {
+			cols: cols as usize,
+			rows: rows as usize,
+			cw: cw as usize,
+			chh: chh as usize,
+			pal16,
+			start,
+			cur_cell: if cur_visible { cur_cell as usize } else { usize::MAX },
+			cur_start,
+			cur_end,
+			lge: self.attr_regs[0x10] & 0x04 != 0,
+			blink_enabled: self.attr_regs[0x10] & 0x08 != 0,
+			blink_on,
+			vram_base: if self.mode == 0x07 || (self.gc_regs[6] >> 2) & 3 == 2 { 0xB0000 } else { 0xB8000 },
+			use_plane2: self.custom_font_loaded,
+			map_base_a: (slot_a & 3) * 0x4000 + if slot_a & 4 != 0 { 0x2000 } else { 0 },
+			map_base_b: (slot_b & 3) * 0x4000 + if slot_b & 4 != 0 { 0x2000 } else { 0 },
+		}));
 		(self.width, self.height)
 	}
 
-	fn render_cga2(&self, ram: &[u8], out: &mut [u32]) {
-		// 640x200 two colors: black background, foreground from 0x3D9 bits 0..3 (white at reset)
-		let fg = EGA_PALETTE_16_U32[(self.cga_background & 0x0F) as usize];
-		let bg = EGA_PALETTE_16_U32[0];
-		crate::raster::rows(out, 640, 0, 200, |y, line| {
-			let row = 0xB8000 + if y & 1 != 0 { 0x2000 } else { 0 } + (y >> 1) * 80;
-			for bx in 0..80 {
-				let b = ram[row + bx];
-				for i in 0..8 {
-					line[bx * 8 + i] = if b & (0x80 >> i) != 0 { fg } else { bg };
+	/// Pixels x0.. of scanline y of the prepared frame into `out` (out.len() pixels). Pixels
+	/// outside what the mode draws are black.
+	pub fn span(&self, ram: &[u8], y: usize, x0: usize, out: &mut [u32]) {
+		match &self.frame {
+			FrameKind::Black => out.fill(OPAQUE_BLACK),
+			FrameKind::Chain4(p) => {
+				let vram = &ram[0xA0000..0xB0000];
+				let in_split = y >= p.split_row;
+				let row_base = if in_split { (y - p.split_row) * p.row_stride } else { p.start + y * p.row_stride };
+				let pan = if in_split && p.ppm { 0 } else { p.pel_pan };
+				for (i, px) in out.iter_mut().enumerate() {
+					*px = p.dac32[(vram[(row_base + x0 + i + pan) & 0xFFFF] & p.mask) as usize];
 				}
 			}
-		});
-	}
-
-	fn render_cga4(&self, ram: &[u8], out: &mut [u32]) {
-		// 320x200 four colors from 0x3D9: background, intensity (bit 4) and palette (bit 5)
-		let hi = if self.cga_intensity != 0 { 8 } else { 0 };
-		let pal = if self.mode == 0x05 {
-			[self.cga_background, 3 | hi, 4 | hi, 7 | hi]
-		} else if self.cga_palette == 1 {
-			[self.cga_background, 3 | hi, 5 | hi, 7 | hi]
-		} else {
-			[self.cga_background, 2 | hi, 4 | hi, 6 | hi]
-		};
-		let colors = pal.map(|c| EGA_PALETTE_16_U32[(c & 0x0F) as usize]);
-		crate::raster::rows(out, 320, 0, 200, |y, line| {
-			let row = 0xB8000 + if y & 1 != 0 { 0x2000 } else { 0 } + (y >> 1) * 80;
-			for bx in 0..80 {
-				let b = ram[row + bx];
-				line[bx * 4] = colors[((b >> 6) & 3) as usize];
-				line[bx * 4 + 1] = colors[((b >> 4) & 3) as usize];
-				line[bx * 4 + 2] = colors[((b >> 2) & 3) as usize];
-				line[bx * 4 + 3] = colors[(b & 3) as usize];
+			FrameKind::ModeX(p) => {
+				let in_split = y >= p.split_row;
+				let row_base = if in_split { (y - p.split_row) * p.row_stride } else { p.start + y * p.row_stride };
+				let pan = if in_split && p.ppm { 0 } else { p.pel_pan };
+				for (i, px) in out.iter_mut().enumerate() {
+					let sx = x0 + i + pan;
+					let off = (row_base + (sx >> 2)) & 0xFFFF;
+					*px = p.dac32[(self.planes[sx & 3][off] & p.mask) as usize];
+				}
 			}
-		});
+			FrameKind::Cga2 { fg, bg } => {
+				let row = 0xB8000 + if y & 1 != 0 { 0x2000 } else { 0 } + (y >> 1) * 80;
+				for (i, px) in out.iter_mut().enumerate() {
+					let x = x0 + i;
+					*px = if x >= 640 || y >= 200 {
+						OPAQUE_BLACK
+					} else if ram[row + (x >> 3)] & (0x80 >> (x & 7)) != 0 {
+						*fg
+					} else {
+						*bg
+					};
+				}
+			}
+			FrameKind::Cga4 { colors } => {
+				let row = 0xB8000 + if y & 1 != 0 { 0x2000 } else { 0 } + (y >> 1) * 80;
+				for (i, px) in out.iter_mut().enumerate() {
+					let x = x0 + i;
+					*px = if x >= 320 || y >= 200 { OPAQUE_BLACK } else { colors[((ram[row + (x >> 2)] >> (6 - 2 * (x & 3))) & 3) as usize] };
+				}
+			}
+			FrameKind::Planar { pal16, stride, row_stride, start, split_row, pel_pan, ppm } => {
+				let in_split = y >= *split_row;
+				let row_off = (if in_split { (y - split_row) * row_stride } else { start + y * row_stride }) & 0xFFFF;
+				let pan = if in_split && *ppm { 0 } else { *pel_pan };
+				let [p0, p1, p2, p3] = &self.planes;
+				let end = x0 + out.len();
+				let mut x = x0;
+				let mut o = 0;
+				while x < end {
+					let bx = x >> 3;
+					if bx >= *stride {
+						out[o..].fill(OPAQUE_BLACK);
+						break;
+					}
+					let o0 = (row_off + bx) & 0xFFFF;
+					let (b0, b1, b2, b3) = if pan == 0 {
+						(p0[o0], p1[o0], p2[o0], p3[o0])
+					} else {
+						// a pel pan shifts in the high bits of the next byte
+						let o1 = (row_off + bx + 1) & 0xFFFF;
+						let sh = |p: &Vec<u8>| ((p[o0] as u32) << pan | (p[o1] as u32) >> (8 - pan)) as u8;
+						(sh(p0), sh(p1), sh(p2), sh(p3))
+					};
+					let last = 8.min(end - bx * 8);
+					for i in (x & 7)..last {
+						let s = 7 - i;
+						let c = ((b0 >> s) & 1) | (((b1 >> s) & 1) << 1) | (((b2 >> s) & 1) << 2) | (((b3 >> s) & 1) << 3);
+						out[o] = pal16[c as usize];
+						o += 1;
+					}
+					x = bx * 8 + last;
+				}
+			}
+			FrameKind::Text(t) => self.text_span(ram, t, y, x0, out),
+		}
 	}
 
-	fn render_planar(&self, out: &mut [u32]) {
-		// EGA/VGA 16-color planar (0Dh/0Eh/10h/12h)
-		let w = self.width as usize;
-		let h = self.height as usize;
-		let stride = w >> 3;
-		let row_stride = if self.crtc_regs[0x13] > 0 { self.crtc_regs[0x13] as usize * 2 } else { stride };
-		let start = self.start_addr() as usize;
-		let split_row = self.split_row() as usize;
-		let pel_pan = (self.attr_regs[0x13] & 0x07) as u32;
-		let ppm = self.attr_regs[0x10] & 0x20 != 0;
-		let pal16 = self.pal16(&self.dac32());
-		let [p0, p1, p2, p3] = &self.planes;
-		crate::raster::rows(out, w, 0, h, |y, row| {
-			let in_split = y >= split_row;
-			let row_off = (if in_split { (y - split_row) * row_stride } else { start + y * row_stride }) & 0xFFFF;
-			let pan = if in_split && ppm { 0 } else { pel_pan };
-			let line = &mut row[..stride * 8];
-			for bx in 0..stride {
-				let o0 = (row_off + bx) & 0xFFFF;
-				let (b0, b1, b2, b3) = if pan == 0 {
-					(p0[o0], p1[o0], p2[o0], p3[o0])
+	fn text_span(&self, ram: &[u8], t: &TextFrame, y: usize, x0: usize, out: &mut [u32]) {
+		let row = y / t.chh;
+		let gy = y % t.chh;
+		if row >= t.rows {
+			out.fill(OPAQUE_BLACK);
+			return;
+		}
+		let cells = &ram[t.vram_base..t.vram_base + 0x8000];
+		let font: &[u8] = if t.chh == 16 { &FONT_8X16 } else { &FONT_8X8 };
+		let font_shift = if t.chh == 16 { 4 } else { 3 };
+		let end = x0 + out.len();
+		let mut x = x0;
+		let mut o = 0;
+		while x < end {
+			let col = x / t.cw;
+			if col >= t.cols {
+				out[o..].fill(OPAQUE_BLACK);
+				break;
+			}
+			let cell = row * t.cols + col;
+			let ca = ((t.start + cell) * 2) & 0x7FFF;
+			let ch = cells[ca] as usize;
+			let attr = cells[ca + 1];
+			let blinks = t.blink_enabled && attr & 0x80 != 0;
+			let fg = t.pal16[(attr & 0x0F) as usize];
+			let bg = t.pal16[(if t.blink_enabled { (attr >> 4) & 0x07 } else { attr >> 4 }) as usize];
+			let gfg = if blinks && !t.blink_on { bg } else { fg };
+			let cursor = cell == t.cur_cell && gy >= t.cur_start && gy <= t.cur_end;
+			let bits = if t.use_plane2 {
+				let glyph = (if attr & 0x08 != 0 { t.map_base_a } else { t.map_base_b }) + (ch << 5);
+				self.planes[2][(glyph + gy) & 0xFFFF]
+			} else {
+				font[(ch << font_shift) + gy]
+			};
+			let dup9 = t.cw == 9 && t.lge && (0xC0..=0xDF).contains(&ch);
+			let last = t.cw.min(end - col * t.cw);
+			for p in (x - col * t.cw)..last {
+				out[o] = if cursor {
+					fg
+				} else if p < 8 {
+					if bits & (0x80 >> p) != 0 { gfg } else { bg }
+				} else if dup9 && bits & 1 != 0 {
+					gfg
 				} else {
-					// a pel pan shifts in the high bits of the next byte
-					let o1 = (row_off + bx + 1) & 0xFFFF;
-					let sh = |p: &Vec<u8>| ((p[o0] as u32) << pan | (p[o1] as u32) >> (8 - pan)) as u8;
-					(sh(p0), sh(p1), sh(p2), sh(p3))
+					bg
 				};
-				for i in 0..8 {
-					let s = 7 - i;
-					let c = ((b0 >> s) & 1) | (((b1 >> s) & 1) << 1) | (((b2 >> s) & 1) << 2) | (((b3 >> s) & 1) << 3);
-					line[bx * 8 + i] = pal16[c as usize];
-				}
+				o += 1;
 			}
-		});
+			x = col * t.cw + last;
+		}
 	}
 
 	/// Restores `meta.vga` (the DAC is base64 in the JSON).

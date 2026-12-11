@@ -10,6 +10,7 @@ pub mod bios;
 pub mod clock;
 pub mod device;
 pub mod disk;
+pub mod display;
 pub mod dma;
 pub mod dos_extenders;
 pub mod dos_kernel;

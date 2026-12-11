@@ -1,13 +1,14 @@
-//! The worker display path: Display::present on a resumed MS-DOS machine (VGA text), then
-//! a Bochs SVGA mode set through the DISPI ports and linear framebuffer writes, checking the
-//! frame header, the dirty rectangles and the acknowledge protocol.
+//! The worker display path, tile by tile: Display::present on a resumed MS-DOS machine (VGA
+//! text), then a Bochs SVGA mode set through the DISPI ports and linear framebuffer writes,
+//! checking the header, the dirty tile list, the acknowledge protocol, and that tiles
+//! converted one by one put together equal the full-frame capture.
 
 use std::io::Read;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
 use vibe_dev::disk::{Disk, MemSource};
-use vibe_dev::display::{Display, Rect, MAGIC};
+use vibe_dev::display::{Display, MAGIC, TILE};
 use vibe_dev::machine::{Machine, MachineConfig};
 
 fn repo() -> PathBuf {
@@ -38,35 +39,61 @@ fn dispi(m: &mut Machine, index: u16, v: u16) {
 	m.board.hw.svga.io_write(0x1CF, 2, v as u32);
 }
 
+/// Converts every listed tile and pastes it into `frame` (the reader's canvas).
+fn draw(d: &mut Display, m: &Machine, frame: &mut Vec<u32>) {
+	let (w, h) = (d.header().width as usize, d.header().height as usize);
+	frame.resize(w * h, 0);
+	for (tx, ty) in d.tiles() {
+		let (tw, th) = d.convert_tile(m, tx, ty);
+		let px = d.scratch();
+		for r in 0..th as usize {
+			let dst = (ty * TILE) as usize * w + r * w + (tx * TILE) as usize;
+			frame[dst..dst + tw as usize].copy_from_slice(&px[r * tw as usize..(r + 1) * tw as usize]);
+		}
+	}
+}
+
 #[test]
 fn present_vga_then_svga() {
 	let Some(mut m) = machine() else { return };
 	m.run_instructions(1_000_000);
 	let mut d = Display::new();
 	let addr = d.header_addr();
+	let scratch = d.header().scratch;
+	let mut canvas = Vec::new();
+	let mut full = Vec::new();
 
-	// first frame: the whole text screen
-	assert_eq!(d.present(&mut m), 1);
-	let (px, w, h) = d.frame();
+	// first frame: every tile of the text screen, and tiles assemble the captured frame
+	let n = d.present(&mut m);
+	let (w, h) = (d.header().width, d.header().height);
+	assert_eq!(n as u32, w.div_ceil(TILE) * h.div_ceil(TILE));
 	assert_eq!(d.header().magic, MAGIC);
 	assert_eq!(d.header().seq.load(Ordering::Relaxed), 2, "even once complete");
-	assert_eq!(d.rects(), &[Rect { x: 0, y: 0, w, h }]);
-	assert_eq!(d.header().pixels as usize, px.as_ptr() as usize & 0xFFFF_FFFF);
-	assert_eq!(px.len(), (w * h) as usize);
+	draw(&mut d, &m, &mut canvas);
+	// capture re-prepares the frame; the text screen is static, so it must match
+	assert_eq!(Display::capture(&mut m, &mut full), (w, h));
+	assert!(canvas == full, "VGA tiles differ from the full frame");
 	ack(&d);
 
-	// 640x480x32 Bochs SVGA with the linear framebuffer: a full repaint at the new size
+	// 640x480x32 Bochs SVGA with the linear framebuffer: all 80 tiles at the new size
 	dispi(&mut m, 4, 0);
 	dispi(&mut m, 1, 640);
 	dispi(&mut m, 2, 480);
 	dispi(&mut m, 3, 32);
 	dispi(&mut m, 4, 0x41);
-	assert_eq!(d.present(&mut m), 1);
-	assert_eq!(d.rects(), &[Rect { x: 0, y: 0, w: 640, h: 480 }]);
+	for i in 0..640 * 480 {
+		let v = (i as u32).wrapping_mul(2_654_435_761);
+		m.board.hw.svga.vram[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+	}
+	assert_eq!(d.present(&mut m), 80);
 	assert_eq!(d.header_addr(), addr, "the header never moves");
+	assert_eq!(d.header().scratch, scratch, "the scratch buffer never moves");
+	draw(&mut d, &m, &mut canvas);
+	Display::capture(&mut m, &mut full);
+	assert!(canvas == full, "SVGA tiles differ from the full frame");
 	ack(&d);
 
-	// nothing written: an idle frame with no rectangles and no rendering
+	// nothing written: an idle frame with no tiles
 	assert_eq!(d.present(&mut m), 0);
 	ack(&d);
 
@@ -74,22 +101,23 @@ fn present_vga_then_svga() {
 	let off = (300 * 640 + 130) * 4;
 	m.board.hw.svga.lfb_write(off, &[0xFF, 0xFF, 0xFF, 0x00]);
 	assert_eq!(d.present(&mut m), 1);
-	assert_eq!(d.rects(), &[Rect { x: 128, y: 256, w: 64, h: 64 }]);
-	let (px, _, _) = d.frame();
-	assert_eq!(px[300 * 640 + 130], 0xFFFF_FFFF);
+	assert_eq!(d.tiles(), vec![(2, 4)]);
+	assert_eq!(d.convert_tile(&m, 2, 4), (64, 64));
+	assert_eq!(d.scratch()[(300 - 256) * 64 + 2], 0xFFFF_FFFF);
 
-	// not acknowledged: the next frame still carries the first rectangle
+	// not acknowledged: the next frame still carries the first tile
 	m.board.hw.svga.lfb_write(10 * 4, &[0x00, 0x00, 0xFF, 0x00]);
 	assert_eq!(d.present(&mut m), 2);
-	assert_eq!(d.rects(), &[Rect { x: 128, y: 256, w: 64, h: 64 }, Rect { x: 0, y: 0, w: 64, h: 64 }]);
+	assert_eq!(d.tiles(), vec![(0, 0), (2, 4)]);
 	ack(&d);
 	assert_eq!(d.present(&mut m), 0);
+	ack(&d);
 
-	// writing the same bytes again marks the band dirty but changes no pixel
+	// writing the same bytes again marks the band dirty but changes no tile
 	m.board.hw.svga.lfb_write(off, &[0xFF, 0xFF, 0xFF, 0x00]);
 	assert_eq!(d.present(&mut m), 0);
 
-	// panning repaints every tile that changed
+	// panning repaints everything
 	dispi(&mut m, 9, 1);
-	assert!(d.present(&mut m) >= 1);
+	assert_eq!(d.present(&mut m), 80);
 }

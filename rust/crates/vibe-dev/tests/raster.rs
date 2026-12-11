@@ -86,3 +86,27 @@ fn vga_modes_match_across_thread_counts() {
 	ram[0x449] = 0x13;
 	check("vga mode X", |out| v.render(&ram, 0.0, out));
 }
+
+/// What the tile display pays at 1920x1080x32: hashing every tile of a fully dirty frame
+/// from VRAM, and converting one 64x64 tile into the scratch buffer.
+#[test]
+fn svga_tile_costs() {
+	let s = svga(1920, 1080, 32);
+	let (tx, ty) = (1920u32.div_ceil(64), 1080u32.div_ceil(64));
+	let t = Instant::now();
+	let mut acc = 0u64;
+	for y in 0..ty {
+		for x in 0..tx {
+			acc ^= s.rect_hash(x * 64, y * 64, 64.min(1920 - x * 64), 64.min(1080 - y * 64));
+		}
+	}
+	let hash_us = t.elapsed().as_secs_f64() * 1e6;
+	let mut px = vec![0u32; 64 * 64];
+	let iters = 2000;
+	let t = Instant::now();
+	for i in 0..iters {
+		s.convert_rect((i % tx) * 64, (i / tx % 16) * 64, 64, 64, &mut px);
+	}
+	let tile_us = t.elapsed().as_secs_f64() * 1e6 / iters as f64;
+	eprintln!("1920x1080x32: hash all {} tiles {:.0} us, convert one 64x64 tile {:.2} us ({})", tx * ty, hash_us, tile_us, acc & 1);
+}
