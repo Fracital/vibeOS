@@ -34,6 +34,7 @@ import {
 	type UwpReturnStdcallFn,
 } from './winrtCore';
 import {
+	IID_ICoreWindowStatic,
 	registerUwpAppModelClasses,
 	UwpAppModel,
 	type AppThemeMode,
@@ -74,6 +75,7 @@ export interface UwpRuntimeHostOptions {
 	kernel?: NtKernel;
 	imports?: HleImportRegistry;
 	theme?: AppThemeMode;
+	xamlContainer?: HTMLElement | null;
 }
 
 export class UwpRuntimeHost {
@@ -95,6 +97,67 @@ export class UwpRuntimeHost {
 		this.crt = new UwpCrtRuntime();
 		registerUwpAppModelClasses(this.winrt, this.appModel);
 		registerXamlClasses(this.winrt, this.xaml);
+
+		// Bridge CoreWindow activation into XamlHost live DOM sync.
+		this.appModel.coreWindow.activated.add(() => {
+			if (!this.xaml.currentWindow.visible) {
+				this.xaml.currentWindow.activate();
+			} else {
+				this.xaml.syncDom();
+			}
+		});
+
+		// Upgrade Windows.UI.Core.CoreWindow COM instances with Activate/Close slots
+		// so native UWP apps invoking CoreWindow::Activate trigger XamlHost rendering.
+		const createCoreWindowInspectable = (mem: GuestMemory, rt: WinRtRuntime) =>
+			rt.com.createInspectable(mem, {
+				className: 'Windows.UI.Core.CoreWindow',
+				payload: this.appModel.coreWindow,
+				extraMethods: [
+					{
+						name: 'Activate',
+						handler: (_self, cpu, _m, _readArg, returnStdcall) => {
+							this.appModel.coreWindow.activate();
+							returnStdcall(cpu, S_OK, 1);
+						},
+					},
+					{
+						name: 'Close',
+						handler: (_self, cpu, _m, _readArg, returnStdcall) => {
+							this.appModel.coreWindow.close();
+							this.xaml.currentWindow.close();
+							returnStdcall(cpu, S_OK, 1);
+						},
+					},
+				],
+			});
+
+		this.winrt.registerClass({
+			className: 'Windows.UI.Core.CoreWindow',
+			factoryIids: [IID_ICoreWindowStatic],
+			trustLevel: TrustLevel.BaseTrust,
+			createFactoryPayload: () => this.appModel.coreWindow,
+			factoryMethods: [
+				{
+					name: 'GetForCurrentThread',
+					handler: (_self, cpu, mem, readArg, returnStdcall) => {
+						const outPtr = readArg(cpu, 1);
+						if (!outPtr) {
+							returnStdcall(cpu, E_POINTER, 2);
+							return;
+						}
+						const winObj = createCoreWindowInspectable(mem, this.winrt);
+						mem.writeU32(outPtr, winObj.addr);
+						returnStdcall(cpu, S_OK, 2);
+					},
+				},
+			],
+			activateInstance: (mem, rt) => createCoreWindowInspectable(mem, rt),
+		});
+
+		if (options.xamlContainer) {
+			this.xaml.mountToContainer(options.xamlContainer);
+		}
 		// Windows 11 Explorer queries WindowsUdk.ApplicationModel.AppExtensions.XamlExtensions
 		// during shell startup to probe for optional XAML shell extensions.
 		const IID_IXamlExtensions = '34a95314-ca5c-5fad-ae7c-1a90181166c1';
@@ -142,6 +205,10 @@ export class UwpRuntimeHost {
 
 	allocPsmHandle(): number {
 		return this.nextPsmHandle++;
+	}
+
+	mountXamlToContainer(container: HTMLElement): () => void {
+		return this.xaml.mountToContainer(container);
 	}
 }
 

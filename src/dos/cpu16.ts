@@ -2597,6 +2597,26 @@ export class Cpu16 {
 						continue;
 					}
 					x.tsc = BigInt(this.cycles);
+					if (x.jit.enabled) {
+						try {
+							const burst = x.jit.tryExecuteBurst(Math.min(maxInstructions - count, 4096));
+							if (burst > 0) {
+								this.cycles += burst;
+								count += burst;
+								ran += burst;
+								continue;
+							}
+						} catch (err) {
+							if (err instanceof X64Fault) {
+								this.lastX64Fault = err;
+								this.halted = true;
+								x.halted = true;
+								this.mirrorX64State();
+								return count;
+							}
+							throw err;
+						}
+					}
 					const prevCs = x.cs;
 					try {
 						x.step();

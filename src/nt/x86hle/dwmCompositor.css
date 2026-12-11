@@ -1232,10 +1232,119 @@
 	border-color: #7cd6ff;
 }
 
+/* ========================================================================== */
+/* Edition-Accurate Shell Taskbar & Tray Flyout Surfaces                      */
+/* ========================================================================== */
+
+.w32-desktop[data-w32-os='win7'] .w32-window.w32-shell-taskbar {
+	background: linear-gradient(
+		180deg,
+		rgba(168, 212, 248, 0.42) 0%,
+		rgba(32, 72, 118, 0.72) 48%,
+		rgba(16, 44, 80, 0.84) 100%
+	);
+	backdrop-filter: blur(14px) saturate(1.6);
+	-webkit-backdrop-filter: blur(14px) saturate(1.6);
+	border-top: 1px solid rgba(255, 255, 255, 0.62);
+	box-shadow:
+		inset 0 1px 0 rgba(255, 255, 255, 0.55),
+		0 -2px 10px rgba(0, 0, 0, 0.42);
+}
+
+.w32-desktop[data-w32-os='win7'] .w32-win7-orb-img {
+	transition: filter 120ms ease, transform 90ms ease;
+}
+
+.w32-desktop[data-w32-os='win7'] .w32-custom-child:hover .w32-win7-orb-img {
+	filter: drop-shadow(0 0 8px rgba(102, 204, 255, 0.85));
+}
+
+.w32-desktop[data-w32-os='win7'] .w32-custom-child:active .w32-win7-orb-img {
+	filter: brightness(0.92);
+	transform: scale(0.97);
+}
+
+.w32-desktop[data-w32-os='win81'] .w32-window.w32-shell-taskbar {
+	background: rgba(24, 52, 84, 0.84);
+	backdrop-filter: blur(10px) saturate(1.25);
+	-webkit-backdrop-filter: blur(10px) saturate(1.25);
+	border-top: 1px solid rgba(255, 255, 255, 0.22);
+	box-shadow: 0 -1px 6px rgba(0, 0, 0, 0.32);
+}
+
+.w32-desktop[data-w32-os='win10'] .w32-window.w32-shell-taskbar {
+	background: rgba(18, 18, 22, 0.86);
+	backdrop-filter: blur(22px) saturate(1.35);
+	-webkit-backdrop-filter: blur(22px) saturate(1.35);
+	border-top: 1px solid rgba(255, 255, 255, 0.1);
+	box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+.w32-desktop[data-w32-os='win11'] .w32-window.w32-shell-taskbar {
+	background: rgba(243, 246, 250, 0.84);
+	backdrop-filter: blur(28px) saturate(1.5);
+	-webkit-backdrop-filter: blur(28px) saturate(1.5);
+	border-top: 1px solid rgba(0, 0, 0, 0.08);
+	box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.72);
+}
+
+.w32-tray-flyout {
+	position: absolute;
+	z-index: 99998;
+	box-sizing: border-box;
+	user-select: none;
+	font-family: 'Segoe UI Variable', 'Segoe UI', Tahoma, sans-serif;
+	font-size: 12px;
+}
+
+.w32-tray-flyout[data-w32-os='win7'] {
+	background: rgba(22, 54, 92, 0.86);
+	backdrop-filter: blur(16px) saturate(1.55);
+	-webkit-backdrop-filter: blur(16px) saturate(1.55);
+	border: 1px solid rgba(255, 255, 255, 0.62);
+	border-radius: 6px;
+	box-shadow: 0 8px 26px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.55);
+	color: #ffffff;
+}
+
+.w32-tray-flyout[data-w32-os='win81'] {
+	background: rgba(24, 46, 74, 0.94);
+	backdrop-filter: blur(12px);
+	-webkit-backdrop-filter: blur(12px);
+	border: 1px solid rgba(255, 255, 255, 0.24);
+	border-radius: 0;
+	box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+	color: #ffffff;
+}
+
+.w32-tray-flyout[data-w32-os='win10'] {
+	background: rgba(28, 28, 32, 0.92);
+	backdrop-filter: blur(24px) saturate(1.3);
+	-webkit-backdrop-filter: blur(24px) saturate(1.3);
+	border: 1px solid rgba(255, 255, 255, 0.14);
+	border-radius: 0;
+	box-shadow: 0 10px 32px rgba(0, 0, 0, 0.56);
+	color: #f3f4f6;
+}
+
+.w32-tray-flyout[data-w32-os='win11'] {
+	background: rgba(243, 246, 250, 0.9);
+	backdrop-filter: blur(32px) saturate(1.5);
+	-webkit-backdrop-filter: blur(32px) saturate(1.5);
+	border: 1px solid rgba(0, 0, 0, 0.1);
+	border-radius: 12px;
+	box-shadow:
+		0 16px 40px rgba(0, 0, 0, 0.24),
+		0 2px 8px rgba(0, 0, 0, 0.12),
+		inset 0 1px 0 rgba(255, 255, 255, 0.8);
+	color: #1a1a1a;
+}
+
 @media (prefers-reduced-motion: reduce) {
 	.w32-dwm-win,
 	.w32-dwm-snap-preview,
-	.w32-dwm-snap-layouts {
+	.w32-dwm-snap-layouts,
+	.w32-tray-flyout {
 		transition: none !important;
 		animation: none !important;
 	}

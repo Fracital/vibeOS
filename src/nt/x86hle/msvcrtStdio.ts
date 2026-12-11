@@ -168,6 +168,8 @@ export class MsvcrtStdio {
 	private mbCurMaxAddr = 0;
 	private initenvAddr = 0;
 	private environAddr = 0;
+	private winitenvAddr = 0;
+	private wenvironAddr = 0;
 	private acmdlnAddr = 0;
 	private wcmdlnAddr = 0;
 	private wargvAddr = 0;
@@ -293,6 +295,20 @@ export class MsvcrtStdio {
 		return arr;
 	}
 
+	private buildWideEnvpArray(): number {
+		const entries: string[] = [];
+		for (const [k, v] of this.env.entries()) {
+			entries.push(`${k}=${v}`);
+		}
+		const arr = this.mem.heapAlloc((entries.length + 1) * 4, true);
+		for (let i = 0; i < entries.length; i++) {
+			const sPtr = this.mem.allocStaticStringW(entries[i]);
+			this.mem.writeU32(arr + i * 4, sPtr);
+		}
+		this.mem.writeU32(arr + entries.length * 4, 0);
+		return arr;
+	}
+
 	private ensureInitenv(): number {
 		if (this.initenvAddr === 0) {
 			this.initenvAddr = this.mem.heapAlloc(4, true);
@@ -307,6 +323,22 @@ export class MsvcrtStdio {
 			this.mem.writeU32(this.environAddr, this.buildEnvpArray());
 		}
 		return this.environAddr;
+	}
+
+	private ensureWinitenv(): number {
+		if (this.winitenvAddr === 0) {
+			this.winitenvAddr = this.mem.heapAlloc(4, true);
+			this.mem.writeU32(this.winitenvAddr, this.buildWideEnvpArray());
+		}
+		return this.winitenvAddr;
+	}
+
+	private ensureWenviron(): number {
+		if (this.wenvironAddr === 0) {
+			this.wenvironAddr = this.mem.heapAlloc(4, true);
+			this.mem.writeU32(this.wenvironAddr, this.buildWideEnvpArray());
+		}
+		return this.wenvironAddr;
 	}
 
 	private ensureAcmdln(): number {
@@ -397,6 +429,10 @@ export class MsvcrtStdio {
 				return this.ensureInitenv();
 			case '_environ':
 				return this.ensureEnviron();
+			case '__winitenv':
+				return this.ensureWinitenv();
+			case '_wenviron':
+				return this.ensureWenviron();
 			case '_acmdln':
 				return this.ensureAcmdln();
 			case '_wcmdln':
@@ -1259,6 +1295,121 @@ export class MsvcrtStdio {
 
 			case '__p__environ': {
 				this.returnCdecl(cpu, this.ensureEnviron());
+				return true;
+			}
+
+			case '__p___winitenv': {
+				this.returnCdecl(cpu, this.ensureWinitenv());
+				return true;
+			}
+
+			case '__p__wenviron': {
+				this.returnCdecl(cpu, this.ensureWenviron());
+				return true;
+			}
+
+			case '_get_initial_narrow_environment': {
+				const envPtrSlot = this.ensureInitenv();
+				this.returnCdecl(cpu, this.mem.readU32(envPtrSlot));
+				return true;
+			}
+
+			case '_get_initial_wide_environment': {
+				const wenvPtrSlot = this.ensureWinitenv();
+				this.returnCdecl(cpu, this.mem.readU32(wenvPtrSlot));
+				return true;
+			}
+
+			case '_initialize_narrow_environment': {
+				this.ensureInitenv();
+				this.ensureEnviron();
+				this.returnCdecl(cpu, 0);
+				return true;
+			}
+
+			case '_initialize_wide_environment': {
+				this.ensureWinitenv();
+				this.ensureWenviron();
+				this.returnCdecl(cpu, 0);
+				return true;
+			}
+
+			case '_get_narrow_winmain_command_line': {
+				const slot = this.ensureAcmdln();
+				this.returnCdecl(cpu, this.mem.readU32(slot));
+				return true;
+			}
+
+			case '_get_wide_winmain_command_line': {
+				const slot = this.ensureWcmdln();
+				this.returnCdecl(cpu, this.mem.readU32(slot));
+				return true;
+			}
+
+			case '_local_unwind4': {
+				// void __cdecl _local_unwind4(uint32_t *CookiePointer, EH4_REGISTRATION *RN, int StopState)
+				const cookiePtr = this.readArg(cpu, 0) >>> 0;
+				const rnPtr = this.readArg(cpu, 1) >>> 0;
+				const stopState = this.readArg(cpu, 2) | 0;
+				const retAddr = this.mem.readU32(cpu.esp);
+				cpu.esp = (cpu.esp + 4) >>> 0;
+				if (rnPtr !== 0 && this.mem.isMapped(rnPtr, 16)) {
+					const cookie = cookiePtr !== 0 && this.mem.isMapped(cookiePtr, 4) ? this.mem.readU32(cookiePtr) : 0;
+					const encodedScope = this.mem.readU32((rnPtr + 8) >>> 0);
+					const scopeTable = (encodedScope ^ cookie) >>> 0;
+					let tryLevel = this.mem.readU32((rnPtr + 12) >>> 0) | 0;
+					const savedEbp = cpu.ebp >>> 0;
+					const frameEbp = (rnPtr + 16) >>> 0;
+					for (let guard = 0; guard < 64 && tryLevel !== -2 && tryLevel !== stopState; guard++) {
+						if (tryLevel < 0 || scopeTable === 0) break;
+						const recAddr = (scopeTable + 16 + tryLevel * 12) >>> 0;
+						if (!this.mem.isMapped(recAddr, 12)) break;
+						const enclosing = this.mem.readU32(recAddr) | 0;
+						const filterFn = this.mem.readU32((recAddr + 4) >>> 0);
+						const handlerFn = this.mem.readU32((recAddr + 8) >>> 0);
+						this.mem.writeU32((rnPtr + 12) >>> 0, enclosing >>> 0);
+						tryLevel = enclosing;
+						if (filterFn === 0 && handlerFn !== 0 && handlerFn < this.mem.byteLength) {
+							cpu.ebp = frameEbp;
+							await cpu.callGuestCdeclAsync(handlerFn, [], this.onHleThunk);
+						}
+					}
+					cpu.ebp = savedEbp;
+				}
+				cpu.eax = 0;
+				cpu.eip = retAddr >>> 0;
+				return true;
+			}
+
+			case '_local_unwind2': {
+				// void __cdecl _local_unwind2(EH3_REGISTRATION *RN, int StopState)
+				const rnPtr = this.readArg(cpu, 0) >>> 0;
+				const stopState = this.readArg(cpu, 1) | 0;
+				const retAddr = this.mem.readU32(cpu.esp);
+				cpu.esp = (cpu.esp + 4) >>> 0;
+				if (rnPtr !== 0 && this.mem.isMapped(rnPtr, 16)) {
+					const scopeTable = this.mem.readU32((rnPtr + 8) >>> 0);
+					let tryLevel = this.mem.readU32((rnPtr + 12) >>> 0) | 0;
+					const savedEbp = cpu.ebp >>> 0;
+					const frameEbp = (rnPtr + 16) >>> 0;
+					for (let guard = 0; guard < 64 && tryLevel !== -1 && tryLevel !== stopState; guard++) {
+						if (tryLevel < 0 || scopeTable === 0) break;
+						const recAddr = (scopeTable + tryLevel * 12) >>> 0;
+						if (!this.mem.isMapped(recAddr, 12)) break;
+						const enclosing = this.mem.readU32(recAddr) | 0;
+						const filterFn = this.mem.readU32((recAddr + 4) >>> 0);
+						const handlerFn = this.mem.readU32((recAddr + 8) >>> 0);
+						this.mem.writeU32((rnPtr + 12) >>> 0, enclosing >>> 0);
+						tryLevel = enclosing;
+						if (filterFn === 0 && handlerFn !== 0 && handlerFn < this.mem.byteLength) {
+							cpu.ebp = frameEbp;
+							await cpu.callGuestCdeclAsync(handlerFn, [], this.onHleThunk);
+						}
+					}
+					cpu.ebp = savedEbp;
+				}
+				cpu.eax = 0;
+				cpu.eip = retAddr >>> 0;
 				return true;
 			}
 
@@ -2742,6 +2893,103 @@ export class MsvcrtStdio {
 					: this.formatPrintfArgs(cpu, fmt, 2);
 				this.mem.writeCString(dstPtr, out);
 				this.returnCdecl(cpu, out.length >>> 0);
+				return true;
+			}
+
+			case 'sprintf_s':
+			case 'vsprintf_s': {
+				const dstPtr = this.readArg(cpu, 0);
+				const bufSize = this.readArg(cpu, 1);
+				const fmtPtr = this.readArg(cpu, 2);
+				if (dstPtr === 0 || bufSize === 0 || fmtPtr === 0) {
+					this.setErrno(EINVAL);
+					this.returnCdecl(cpu, -1 >>> 0);
+					return true;
+				}
+				const fmt = this.mem.readCString(fmtPtr);
+				const out = fn === 'vsprintf_s'
+					? this.formatPrintfVaList(fmt, this.readArg(cpu, 3))
+					: this.formatPrintfArgs(cpu, fmt, 3);
+				if (out.length >= bufSize) {
+					this.mem.writeCString(dstPtr, out, bufSize);
+					this.returnCdecl(cpu, -1 >>> 0);
+				} else {
+					this.mem.writeCString(dstPtr, out, bufSize);
+					this.returnCdecl(cpu, out.length >>> 0);
+				}
+				return true;
+			}
+
+			case '_snprintf_s':
+			case '_vsnprintf_s': {
+				const dstPtr = this.readArg(cpu, 0);
+				const bufSize = this.readArg(cpu, 1);
+				const count = this.readArg(cpu, 2);
+				const fmtPtr = this.readArg(cpu, 3);
+				if (dstPtr === 0 || bufSize === 0 || fmtPtr === 0) {
+					this.setErrno(EINVAL);
+					this.returnCdecl(cpu, -1 >>> 0);
+					return true;
+				}
+				const fmt = this.mem.readCString(fmtPtr);
+				const out = fn === '_vsnprintf_s'
+					? this.formatPrintfVaList(fmt, this.readArg(cpu, 4))
+					: this.formatPrintfArgs(cpu, fmt, 4);
+				const limit = count === 0xffff_ffff ? bufSize : Math.min(bufSize, count + 1);
+				this.mem.writeCString(dstPtr, out, limit);
+				if (out.length >= limit) {
+					this.returnCdecl(cpu, -1 >>> 0);
+				} else {
+					this.returnCdecl(cpu, out.length >>> 0);
+				}
+				return true;
+			}
+
+			case 'swprintf_s':
+			case 'vswprintf_s': {
+				const dstPtr = this.readArg(cpu, 0);
+				const bufCount = this.readArg(cpu, 1);
+				const fmtPtr = this.readArg(cpu, 2);
+				if (dstPtr === 0 || bufCount === 0 || fmtPtr === 0) {
+					this.setErrno(EINVAL);
+					this.returnCdecl(cpu, -1 >>> 0);
+					return true;
+				}
+				const fmt = this.mem.readWString(fmtPtr);
+				const out = fn === 'vswprintf_s'
+					? this.formatPrintfVaList(fmt, this.readArg(cpu, 3), true)
+					: this.formatPrintfArgs(cpu, fmt, 3, true);
+				this.mem.writeWString(dstPtr, out, bufCount);
+				if (out.length >= bufCount) {
+					this.returnCdecl(cpu, -1 >>> 0);
+				} else {
+					this.returnCdecl(cpu, out.length >>> 0);
+				}
+				return true;
+			}
+
+			case '_snwprintf_s':
+			case '_vsnwprintf_s': {
+				const dstPtr = this.readArg(cpu, 0);
+				const bufCount = this.readArg(cpu, 1);
+				const count = this.readArg(cpu, 2);
+				const fmtPtr = this.readArg(cpu, 3);
+				if (dstPtr === 0 || bufCount === 0 || fmtPtr === 0) {
+					this.setErrno(EINVAL);
+					this.returnCdecl(cpu, -1 >>> 0);
+					return true;
+				}
+				const fmt = this.mem.readWString(fmtPtr);
+				const out = fn === '_vsnwprintf_s'
+					? this.formatPrintfVaList(fmt, this.readArg(cpu, 4), true)
+					: this.formatPrintfArgs(cpu, fmt, 4, true);
+				const limit = count === 0xffff_ffff ? bufCount : Math.min(bufCount, count + 1);
+				this.mem.writeWString(dstPtr, out, limit);
+				if (out.length >= limit) {
+					this.returnCdecl(cpu, -1 >>> 0);
+				} else {
+					this.returnCdecl(cpu, out.length >>> 0);
+				}
 				return true;
 			}
 

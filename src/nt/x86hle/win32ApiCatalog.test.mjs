@@ -28,14 +28,21 @@ const {
 	GDIPLUS_NOT_IMPLEMENTED,
 } = await import('./win32ApiCatalog.ts');
 
-test('catalog covers all 43 core Windows DLLs with 14,000+ stdcall exports', () => {
+test('catalog covers 120+ Windows DLLs with 19,000+ stdcall exports', () => {
 	const stats = getWin32CatalogStats();
-	assert.equal(stats.dllCount, 43);
-	assert.ok(stats.exportCount >= 14000, `expected >= 14000 exports, got ${stats.exportCount}`);
+	assert.ok(stats.dllCount >= 120, `expected >= 120 DLLs, got ${stats.dllCount}`);
+	assert.ok(stats.exportCount >= 19000, `expected >= 19000 exports, got ${stats.exportCount}`);
 	assert.ok(stats.perDll.kernel32 >= 1500);
 	assert.ok(stats.perDll.user32 >= 900);
 	assert.ok(stats.perDll.gdi32 >= 800);
 	assert.ok(stats.perDll.ntdll >= 2000);
+	assert.ok(stats.perDll.opengl32 >= 300);
+	assert.ok(stats.perDll.mpr >= 50);
+	assert.ok(stats.perDll.msacm32 >= 30);
+	assert.ok(stats.perDll.avifil32 >= 50);
+	assert.ok(stats.perDll.msvfw32 >= 30);
+	assert.ok(stats.perDll.tapi32 >= 200);
+	assert.ok(stats.perDll.odbc32 >= 150);
 });
 
 test('exact stdcall arg counts for known Win32 APIs across core DLLs', () => {
@@ -162,6 +169,24 @@ test('DLL name normalization, API sets, aliases, and Nt/Zw equivalence', () => {
 		lookupWin32StdcallArgCount('ntdll', 'ZwQuerySystemInformation'),
 		lookupWin32StdcallArgCount('ntdll', 'NtQuerySystemInformation'),
 	);
+
+	// Newly added DLLs and ordinal imports
+	assert.equal(lookupWin32StdcallArgCount('mpr.dll', 'WNetGetConnectionA'), 3);
+	assert.equal(lookupWin32StdcallArgCount('msacm32.dll', 'acmStreamOpen'), 8);
+	assert.equal(lookupWin32StdcallArgCount('avifil32.dll', 'AVIFileInit'), 0);
+	assert.equal(lookupWin32StdcallArgCount('msvfw32.dll', 'ICOpen'), 3);
+	assert.equal(lookupWin32StdcallArgCount('vfw32.dll', 'ICOpen'), 3);
+	assert.equal(lookupWin32StdcallArgCount('lz32.dll', 'LZOpenFileA'), 3);
+	assert.equal(lookupWin32StdcallArgCount('opengl32.dll', 'glLineWidth'), 1);
+	assert.equal(lookupWin32StdcallArgCount('glu32.dll', 'gluPerspective'), 8);
+	assert.equal(lookupWin32StdcallArgCount('tapi32.dll', 'lineInitialize'), 5);
+	assert.equal(lookupWin32StdcallArgCount('api-ms-win-core-path-l1-1-0.dll', 'PathCchAddBackslash'), 2);
+	assert.equal(lookupWin32StdcallArgCount('comctl32.dll', 'Ordinal#17'), 0);
+	assert.equal(lookupWin32StdcallArgCount('comctl32.dll', '#17'), 0);
+	assert.equal(lookupWin32StdcallArgCount('wsock32.dll', 'Ordinal#115'), 2);
+	assert.equal(lookupWin32StdcallArgCount('ws2_32.dll', 'Ordinal#23'), 3);
+	assert.equal(lookupWin32StdcallArgCount('oleaut32.dll', 'Ordinal#2'), 1);
+	assert.equal(lookupWin32StdcallArgCount('shlwapi.dll', 'Ordinal#437'), 1);
 
 	// cdecl varargs and unknown exports must return undefined (never guess stack pops).
 	assert.equal(lookupWin32StdcallArgCount('user32', 'wsprintfA'), undefined);

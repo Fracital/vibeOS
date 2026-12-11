@@ -145,7 +145,7 @@ self.onmessage = async (ev: MessageEvent<JavaWorkerBootMsg>) => {
 		bridge.onGrabChange = (grabbed) => workerScope.postMessage({ type: 'grab', grabbed });
 		bridge.onFrame = () => {
 			drainSharedInput(sab, bridge, offscreen);
-			bridge.gl?.finish();
+			bridge.gl?.flush();
 			const bitmap = offscreen.transferToImageBitmap();
 			workerScope.postMessage(
 				{

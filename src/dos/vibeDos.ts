@@ -303,7 +303,7 @@ export class VibeDosMachine {
 		this.hvRefTscPage = new HyperVReferenceTscPage(3_000_000_000);
 		this.hvApicAssistPage = new HyperVApicAssistPage();
 		this.apic.attachApicAssist(this.hvApicAssistPage, this.memory.ram);
-		this.hltWarper = new HltIdleWarper({ cpuHz: 1_000_000_000 });
+		this.hltWarper = new HltIdleWarper({ cpuHz: 1_000_000_000, maxWarpNs: 20_000_000 });
 
 		this.hyperv = new HyperVEnlightenments({
 			maxVcpus: this.cpuCount,
@@ -647,50 +647,67 @@ export class VibeDosMachine {
 		}
 		this.inPortMouse.tick();
 		if (this.cpu.halted) {
-			// Compute nearest PIT / APIC / HPET deadline and warp immediately via HltIdleWarper.
-			const ch0 = this.memory.pit.channels[0];
-			const ticksToFire = ch0.count > 0 ? ch0.count : (ch0.reload > 0 ? ch0.reload : 0x10000);
-			const pitNs = Math.max(1_000, Math.ceil((ticksToFire * 1_000_000_000) / 1_193_182));
-			const lapicCycles = this.apic.getNextTimerDeadlineCycles();
-			const lapicNs = lapicCycles !== null ? Math.max(1_000, lapicCycles) : null;
-			const hpetNs = this.hpet.isEnabled() ? 1_000_000 : null;
-			const pendingIrq = this.memory.hasPendingIrq() || this.apic.hasPendingInterrupt();
-			const decision = this.hltWarper.computeWarp(
-				(this.cpu.eflags & FLAG_IF) !== 0,
-				{ pitNs, lapicNs, hpetNs },
-				pendingIrq,
-				this.guestTimeNs,
-			);
+			// Warp directly to the nearest PIT / APIC / HPET interrupt deadline and, if an IRQ
+			// wakes the CPU with remaining frame budget, resume execution inside the same frame
+			// so KiIdleLoop / HalProcessorIdle waits do not stall a full host frame per HLT.
+			for (let warpRound = 0; warpRound < 4 && this.cpu.halted && !this.cpu.terminated; warpRound++) {
+				const ch0 = this.memory.pit.channels[0];
+				const ticksToFire = ch0.count > 0 ? ch0.count : (ch0.reload > 0 ? ch0.reload : 0x10000);
+				const pitNs = Math.max(1_000, Math.ceil((ticksToFire * 1_000_000_000) / 1_193_182));
+				const lapicCycles = this.apic.getNextTimerDeadlineCycles();
+				const lapicNs = lapicCycles !== null ? Math.max(1_000, lapicCycles) : null;
+				const hpetNs = this.hpet.isEnabled() ? 1_000_000 : null;
+				const pendingIrq = this.memory.hasPendingIrq() || this.apic.hasPendingInterrupt();
+				const ifEnabled = this.cpu.isLongMode64()
+					? (this.cpu.x64.rflags & 0x200n) !== 0n
+					: (this.cpu.eflags & FLAG_IF) !== 0;
+				const decision = this.hltWarper.computeWarp(
+					ifEnabled,
+					{ pitNs, lapicNs, hpetNs },
+					pendingIrq,
+					this.guestTimeNs,
+				);
 
-			const warpNs = decision.canWarp ? decision.warpNs : Math.max(1_000, Math.min(pitNs, 8_000_000));
-			this.guestTimeNs += warpNs;
-			if (decision.canWarp && decision.warpCycles > 0) {
-				this.cpu.cycles += decision.warpCycles;
-			}
-
-			this.pitInsnAccum = 0;
-			const pitAdvanceTicks =
-				!decision.canWarp || decision.source === 'pit'
-					? ticksToFire
-					: Math.max(1, Math.min(ticksToFire, Math.ceil((warpNs * 1_193_182) / 1_000_000_000)));
-			if (this.memory.pit.tick(pitAdvanceTicks)) {
-				this.memory.raiseIrq(0);
-			}
-			this.memory.tickRtc();
-			this.hpet.tick(warpNs);
-			this.acpiPm.advanceNs(warpNs);
-			const apicCycles = decision.canWarp
-				? Math.max(lapicCycles ?? 0, decision.warpCycles, Math.max(10000, cycles))
-				: Math.max(10000, cycles);
-			this.apic.tick(apicCycles);
-			for (let i = 0; i < this.apApics.length; i++) {
-				this.apApics[i].tick(apicCycles);
-				if (this.apApics[i].hasPendingInterrupt()) {
-					this.apCpus[i].halted = false;
+				const warpNs = decision.canWarp ? decision.warpNs : Math.max(1_000, Math.min(pitNs, 20_000_000));
+				this.guestTimeNs += warpNs;
+				if (decision.canWarp && decision.warpCycles > 0) {
+					this.cpu.cycles += decision.warpCycles;
 				}
-			}
-			if (this.usbTablet.isRunning()) {
-				this.usbTablet.processFrame();
+
+				this.pitInsnAccum = 0;
+				const pitAdvanceTicks =
+					!decision.canWarp || decision.source === 'pit'
+						? ticksToFire
+						: Math.max(1, Math.min(ticksToFire, Math.ceil((warpNs * 1_193_182) / 1_000_000_000)));
+				if (this.memory.pit.tick(pitAdvanceTicks)) {
+					this.memory.raiseIrq(0);
+				}
+				this.memory.tickRtc();
+				this.hpet.tick(warpNs);
+				this.acpiPm.advanceNs(warpNs);
+				const apicCycles = decision.canWarp
+					? Math.max(lapicCycles ?? 0, decision.warpCycles, Math.max(10000, cycles))
+					: Math.max(10000, cycles);
+				this.apic.tick(apicCycles);
+				for (let i = 0; i < this.apApics.length; i++) {
+					this.apApics[i].tick(apicCycles);
+					if (this.apApics[i].hasPendingInterrupt()) {
+						this.apCpus[i].halted = false;
+					}
+				}
+				if (this.usbTablet.isRunning()) {
+					this.usbTablet.processFrame();
+				}
+
+				// In Protected/Long Mode (Windows KiIdleLoop / HalProcessorIdle), if an interrupt is now
+				// pending and IF=1, resume immediately within remaining budget instead of stalling a frame.
+				const inOsMode = (this.cpu.mmu.cr0 & 1) !== 0 || this.cpu.isLongMode64();
+				const woke = inOsMode && ifEnabled && (this.memory.hasPendingIrq() || this.apic.hasPendingInterrupt());
+				if (!woke || executed >= cycles) break;
+				const rem = cycles - executed;
+				const resumed = this.cpu.run(rem);
+				executed += resumed;
+				if (resumed === 0) break;
 			}
 		} else {
 			// Default 18.2 Hz DOS timer (reload 0 / 65536) ticks quickly so real-mode boot

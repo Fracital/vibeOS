@@ -340,3 +340,85 @@ test('explorerDlls: Win11 and Win8.1 explorer.exe imports (shell32, shcore, desk
 	assert.equal(dgaf.eax, 0x8004_0111);
 	assert.equal(dgaf.poppedArgs, 2);
 });
+
+test('explorerDlls: Aero IsCompositionActive, SHSetValueW/SHDeleteValueW, WNF/ntdll, SLIST, ninput, and per-process state isolation', () => {
+	const h1 = createHarness();
+	const h2 = createHarness();
+
+	// uxtheme!IsCompositionActive returns 1 (Aero Glass enabled)
+	const comp = h1.call('uxtheme.dll', 'IsCompositionActive', []);
+	assert.equal(comp.handled, true);
+	assert.equal(comp.eax, 1);
+	assert.equal(comp.poppedArgs, 0);
+
+	// shcore!SHSetValueW / SHGetValueW / SHDeleteValueW round-trip
+	const subKey = h1.mem.allocStaticStringW('Software\\Microsoft\\Windows\\CurrentVersion\\Explorer');
+	const valName = h1.mem.allocStaticStringW('TestFlag');
+	const inBuf = h1.mem.heapAlloc(4, true);
+	h1.mem.writeU32(inBuf, 0x1234_5678);
+	assert.equal(h1.call('shcore.dll', 'SHSetValueW', [0x8000_0001, subKey, valName, 4, inBuf, 4]).eax, 0);
+
+	const outType = h1.mem.heapAlloc(4, true);
+	const outBuf = h1.mem.heapAlloc(4, true);
+	const outSize = h1.mem.heapAlloc(4, true);
+	h1.mem.writeU32(outSize, 4);
+	assert.equal(h1.call('shcore.dll', 'SHGetValueW', [0x8000_0001, subKey, valName, outType, outBuf, outSize]).eax, 0);
+	assert.equal(h1.mem.readU32(outType), 4);
+	assert.equal(h1.mem.readU32(outBuf), 0x1234_5678);
+
+	assert.equal(h1.call('shcore.dll', 'SHDeleteValueW', [0x8000_0001, subKey, valName]).eax, 0);
+	assert.equal(h1.call('shcore.dll', 'SHGetValueW', [0x8000_0001, subKey, valName, outType, outBuf, outSize]).eax, 2);
+
+	// Per-process isolation: SHSetThreadRef in h1 must NOT leak into h2
+	const pcRef = h1.mem.heapAlloc(4, true);
+	const ppunk1 = h1.mem.heapAlloc(4, true);
+	assert.equal(h1.call('shlwapi.dll', 'SHCreateThreadRef', [pcRef, ppunk1]).eax, 0);
+	assert.equal(h1.call('shlwapi.dll', 'SHSetThreadRef', [h1.mem.readU32(ppunk1)]).eax, 0);
+	const ppunk2 = h2.mem.heapAlloc(4, true);
+	const get2 = h2.call('shlwapi.dll', 'SHGetThreadRef', [ppunk2]);
+	assert.equal(get2.eax, 0x8000_4002); // E_NOINTERFACE in h2
+	assert.equal(h2.mem.readU32(ppunk2), 0);
+
+	// ntdll WNF, state separation, power, resource policy
+	assert.equal(h1.call('ntdll.dll', 'RtlIsStateSeparationEnabled', []).eax, 0);
+	const pStamp = h1.mem.heapAlloc(4, true);
+	const pSize = h1.mem.heapAlloc(4, true);
+	h1.mem.writeU32(pSize, 64);
+	assert.equal(h1.call('ntdll.dll', 'NtQueryWnfStateData', [0, 0, 0, pStamp, 0, pSize]).eax, 0);
+	assert.equal(h1.mem.readU32(pStamp), 1);
+	assert.equal(h1.mem.readU32(pSize), 0);
+	const pSub = h1.mem.heapAlloc(4, true);
+	assert.equal(h1.call('ntdll.dll', 'RtlSubscribeWnfStateChangeNotification', [pSub, 0, 0, 0, 0, 0, 0, 0, 0]).eax, 0);
+	assert.notEqual(h1.mem.readU32(pSub), 0);
+	const pPrev = h1.mem.heapAlloc(4, true);
+	assert.equal(h1.call('ntdll.dll', 'NtSetThreadExecutionState', [0x8000_0000, pPrev]).eax, 0);
+	assert.equal(h1.mem.readU32(pPrev), 0x8000_0000);
+	assert.equal(h1.call('ntdll.dll', 'NtPowerInformation', [0, 0, 0, 0, 0]).eax, 0);
+	assert.equal(h1.call('ntdll.dll', 'RtlQueryResourcePolicy', [0, 0, 0, 0]).eax, 0);
+
+	// kernel32 InterlockedPushEntrySList / InterlockedPopEntrySList / QueryDepthSList
+	const slistHead = h1.mem.heapAlloc(8, true);
+	const e1 = h1.mem.heapAlloc(8, true);
+	const e2 = h1.mem.heapAlloc(8, true);
+	assert.equal(h1.call('kernel32.dll', 'InterlockedPushEntrySList', [slistHead, e1]).eax, 0);
+	assert.equal(h1.call('kernel32.dll', 'InterlockedPushEntrySList', [slistHead, e2]).eax, e1);
+	assert.equal(h1.call('kernel32.dll', 'QueryDepthSList', [slistHead]).eax, 2);
+	assert.equal(h1.call('kernel32.dll', 'InterlockedPopEntrySList', [slistHead]).eax, e2);
+	assert.equal(h1.call('kernel32.dll', 'InterlockedPopEntrySList', [slistHead]).eax, e1);
+	assert.equal(h1.call('kernel32.dll', 'QueryDepthSList', [slistHead]).eax, 0);
+
+	// ninput.dll interaction context and empty/ordinal fallback
+	const pCtx = h1.mem.heapAlloc(4, true);
+	assert.equal(h1.call('ninput.dll', 'CreateInteractionContext', [pCtx]).eax, 0);
+	assert.notEqual(h1.mem.readU32(pCtx), 0);
+	assert.equal(h1.call('ninput.dll', 'DestroyInteractionContext', [h1.mem.readU32(pCtx)]).eax, 0);
+	assert.equal(h1.call('ninput.dll', '', [0]).eax, 0);
+
+	// user32 / dwmapi / shell32 explorer helpers
+	assert.equal(h1.call('user32.dll', 'GetCaretBlinkTime', []).eax, 530);
+	assert.equal(h1.call('user32.dll', 'IsProcessDPIAware', []).eax, 1);
+	assert.equal(h1.call('dwmapi.dll', 'DwmEnableBlurBehindWindow', [0x100, 0]).eax, 0);
+	const ppidl = h1.mem.heapAlloc(4, true);
+	assert.equal(h1.call('shell32.dll', 'SHGetFolderLocation', [0, 0, 0, 0, ppidl]).eax, 0);
+	assert.notEqual(h1.mem.readU32(ppidl), 0);
+});

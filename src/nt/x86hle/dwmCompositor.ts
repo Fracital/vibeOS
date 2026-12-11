@@ -537,6 +537,30 @@ export function getDefaultDwmProfileForOs(osProfile: string): DwmStyleProfile {
 	}
 }
 
+export interface DwmTaskbarMetrics {
+	heightPx: number;
+	backdropBlurPx: number;
+	alignment: 'left' | 'center';
+	surface: 'classic' | 'luna' | 'aero' | 'metro81' | 'fluent10' | 'mica11';
+}
+
+export function getDwmTaskbarMetrics(osProfile: string): DwmTaskbarMetrics {
+	switch (osProfile.toLowerCase()) {
+		case 'win11':
+			return { heightPx: 48, backdropBlurPx: 28, alignment: 'center', surface: 'mica11' };
+		case 'win10':
+			return { heightPx: 40, backdropBlurPx: 22, alignment: 'left', surface: 'fluent10' };
+		case 'win81':
+			return { heightPx: 40, backdropBlurPx: 10, alignment: 'left', surface: 'metro81' };
+		case 'win7':
+			return { heightPx: 40, backdropBlurPx: 14, alignment: 'left', surface: 'aero' };
+		case 'winxp':
+			return { heightPx: 30, backdropBlurPx: 0, alignment: 'left', surface: 'luna' };
+		default:
+			return { heightPx: 28, backdropBlurPx: 0, alignment: 'left', surface: 'classic' };
+	}
+}
+
 const THEME_METRICS_TABLE: Record<DwmStyleProfile, UxThemeMetrics> = {
 	classic95: {
 		profile: 'classic95',
@@ -876,7 +900,7 @@ const THEME_METRICS_TABLE: Record<DwmStyleProfile, UxThemeMetrics> = {
 		fontFamily: "'Segoe UI', 'Open Sans', Tahoma, sans-serif",
 		fontSizePx: 12,
 		fontWeight: 400,
-		backdropBlurPx: 12,
+		backdropBlurPx: 14,
 		defaultColorizationArgb: 0xcc74_b8fc,
 		palette: {
 			COLOR_ACTIVECAPTION: '#74B8FC',
@@ -1965,6 +1989,8 @@ export class DwmCompositor {
 	private snapLayoutsHwnd: number | null = null;
 	private snapLayoutsHoverTimer: ReturnType<typeof setTimeout> | null = null;
 	private snapLayoutsHideTimer: ReturnType<typeof setTimeout> | null = null;
+	private activePointerHwnd: number | null = null;
+	private activePointerCleanup: (() => void) | null = null;
 
 	public readonly uxTheme: UxThemeRenderer;
 
@@ -2174,6 +2200,13 @@ export class DwmCompositor {
 		if (!surface) {
 			return false;
 		}
+		if (this.activePointerHwnd === hwnd && this.activePointerCleanup) {
+			this.activePointerCleanup();
+		}
+		if (this.snapLayoutsHoverTimer) {
+			clearTimeout(this.snapLayoutsHoverTimer);
+			this.snapLayoutsHoverTimer = null;
+		}
 		if (this.snapLayoutsHwnd === hwnd) {
 			this.hideSnapLayouts();
 		}
@@ -2194,9 +2227,14 @@ export class DwmCompositor {
 				Boolean(frame.isConnected);
 			if (canAnimateClose) {
 				let removed = false;
+				let closeTimer: ReturnType<typeof setTimeout> | null = null;
 				const removeNow = (): void => {
 					if (removed) return;
 					removed = true;
+					if (closeTimer) {
+						clearTimeout(closeTimer);
+						closeTimer = null;
+					}
 					if (frame.parentNode) {
 						frame.parentNode.removeChild(frame);
 					}
@@ -2204,7 +2242,7 @@ export class DwmCompositor {
 				frame.dataset.anim = 'closing';
 				frame.style.pointerEvents = 'none';
 				frame.addEventListener('animationend', removeNow, { once: true });
-				setTimeout(removeNow, 130);
+				closeTimer = setTimeout(removeNow, 130);
 			} else {
 				frame.parentNode.removeChild(frame);
 			}
@@ -3436,6 +3474,7 @@ export class DwmCompositor {
 				typeof frame.getBoundingClientRect === 'function'
 					? frame.getBoundingClientRect()
 					: { left: win.x, top: win.y, width: win.width, height: win.height };
+			const bounds = this.getContainerBounds();
 
 			const onMove = (moveEv: Event): void => {
 				const me = moveEv as PointerEvent;
@@ -3444,7 +3483,6 @@ export class DwmCompositor {
 				if (!didDrag && Math.hypot(dx, dy) < 4) {
 					return;
 				}
-				const bounds = this.getContainerBounds();
 
 				if (!didDrag) {
 					didDrag = true;
@@ -3501,17 +3539,28 @@ export class DwmCompositor {
 			const onUp = (): void => {
 				this.documentRef?.removeEventListener('pointermove', onMove);
 				this.documentRef?.removeEventListener('pointerup', onUp);
+				this.documentRef?.removeEventListener('pointercancel', onUp);
+				this.documentRef?.defaultView?.removeEventListener('blur', onUp);
+				if (this.activePointerCleanup === onUp) {
+					this.activePointerCleanup = null;
+					this.activePointerHwnd = null;
+				}
 				delete frame.dataset.dragging;
 				this.hideSnapPreview();
-				if (didDrag && activeSnapZone) {
+				if (didDrag && activeSnapZone && this.windows.has(hwnd)) {
 					if (!win.preSnapBounds) {
 						win.preSnapBounds = preDragBounds;
 					}
 					this.snapWindow(hwnd, activeSnapZone);
 				}
 			};
+			this.activePointerCleanup?.();
+			this.activePointerHwnd = hwnd;
+			this.activePointerCleanup = onUp;
 			this.documentRef?.addEventListener('pointermove', onMove);
 			this.documentRef?.addEventListener('pointerup', onUp);
+			this.documentRef?.addEventListener('pointercancel', onUp);
+			this.documentRef?.defaultView?.addEventListener('blur', onUp);
 		});
 
 		// 8-direction resize handles
@@ -3578,9 +3627,20 @@ export class DwmCompositor {
 				delete frame.dataset.resizing;
 				this.documentRef?.removeEventListener('pointermove', onMove);
 				this.documentRef?.removeEventListener('pointerup', onUp);
+				this.documentRef?.removeEventListener('pointercancel', onUp);
+				this.documentRef?.defaultView?.removeEventListener('blur', onUp);
+				if (this.activePointerCleanup === onUp) {
+					this.activePointerCleanup = null;
+					this.activePointerHwnd = null;
+				}
 			};
+			this.activePointerCleanup?.();
+			this.activePointerHwnd = hwnd;
+			this.activePointerCleanup = onUp;
 			this.documentRef?.addEventListener('pointermove', onMove);
 			this.documentRef?.addEventListener('pointerup', onUp);
+			this.documentRef?.addEventListener('pointercancel', onUp);
+			this.documentRef?.defaultView?.addEventListener('blur', onUp);
 		});
 	}
 }

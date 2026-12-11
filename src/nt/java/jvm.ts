@@ -18,8 +18,42 @@ import {
 	type MethodInfo,
 	type ParsedMethodDescriptor,
 } from './classFile';
-import { JarClassPath, inflateRawSync } from './jarLoader';
+import { JarClassPath, deflateStored, inflateRawSync, inflateRawWithConsumed } from './jarLoader';
 import type { LwjglBridge, LwjglNativeTarget } from './lwjglBridge';
+
+const CRC32_TABLE = new Uint32Array(256);
+for (let i = 0; i < 256; i++) {
+	let c = i;
+	for (let k = 0; k < 8; k++) c = (c & 1) !== 0 ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+	CRC32_TABLE[i] = c >>> 0;
+}
+
+function crc32UpdateBytes(crc: number, bytes: Int8Array | Uint8Array, off: number, len: number): number {
+	let c = (~crc) >>> 0;
+	const end = Math.min(bytes.length, off + len);
+	for (let i = Math.max(0, off); i < end; i++) {
+		c = CRC32_TABLE[(c ^ (bytes[i] & 0xff)) & 0xff] ^ (c >>> 8);
+	}
+	return (~c) | 0;
+}
+
+function adler32UpdateBytes(adler: number, bytes: Int8Array | Uint8Array, off: number, len: number): number {
+	let s1 = adler & 0xffff;
+	let s2 = (adler >>> 16) & 0xffff;
+	const end = Math.min(bytes.length, off + len);
+	for (let i = Math.max(0, off); i < end; i++) {
+		s1 = (s1 + (bytes[i] & 0xff)) % 65521;
+		s2 = (s2 + s1) % 65521;
+	}
+	return ((s2 << 16) | s1) | 0;
+}
+
+interface CooperativeThread {
+	threadObj: JObject;
+	name: string;
+	alive: boolean;
+	step: () => boolean;
+}
 
 export type JArrayStorage =
 	| Int8Array
@@ -51,6 +85,17 @@ export interface RuntimeMethod {
 	jitFailed: boolean;
 }
 
+export interface CachedMemberRef {
+	readonly className: string;
+	readonly name: string;
+	readonly descriptor: string;
+	readonly fieldKey: string;
+	readonly vkey: string;
+	readonly paramCount: number;
+	readonly returnType: string;
+	readonly defaultVal: JValue;
+}
+
 export interface RuntimeClass {
 	readonly name: string;
 	readonly superClass: RuntimeClass | null;
@@ -63,6 +108,11 @@ export interface RuntimeClass {
 	readonly staticFields: Map<string, JValue>;
 	readonly methods: Map<string, RuntimeMethod>;
 	readonly vtableCache: Map<string, NativeMethodFn | RuntimeMethod | null>;
+	readonly staticMethodCache: Map<string, NativeMethodFn | RuntimeMethod | null>;
+	readonly specialMethodCache: Map<string, NativeMethodFn | RuntimeMethod | null>;
+	readonly assignableCache: Map<string, boolean>;
+	readonly cpCache: Array<unknown>;
+	readonly cpLdcCache: Array<unknown>;
 	initialized: boolean;
 	initializing: boolean;
 	classObject: JObject | null;
@@ -96,6 +146,7 @@ export interface JvmStats {
 type NativeMethodFn = (args: JValue[], vm: JavaVm) => JValue | void;
 
 const I64_MASK = 0xffffffffffffffffn;
+const EMPTY_ARGS: JValue[] = [];
 const f32Buf = new ArrayBuffer(8);
 const f32View = new DataView(f32Buf);
 
@@ -289,6 +340,54 @@ export class JavaVm implements LwjglNativeTarget {
 	private readonly fieldOffsetReverse = new Map<string, number>();
 	private nextFieldOffset = 16;
 	private readonly callFrameStack: RuntimeMethod[] = [];
+	private currentThreadObj: JObject | null = null;
+	private readonly coopThreads: CooperativeThread[] = [];
+	private readonly activePumpingThreads = new Set<CooperativeThread>();
+	onThreadStart?: (name: string, targetClass: string) => void;
+
+	pumpCooperativeThreads(): void {
+		if (this.coopThreads.length === 0) return;
+		const prevThread = this.currentThreadObj;
+		const snapshot = this.coopThreads.slice();
+		try {
+			for (let i = 0; i < snapshot.length; i++) {
+				const ct = snapshot[i];
+				if (!ct.alive || this.activePumpingThreads.has(ct)) continue;
+				this.activePumpingThreads.add(ct);
+				this.currentThreadObj = ct.threadObj;
+				try {
+					const keepAlive = ct.step();
+					if (!keepAlive) {
+						ct.alive = false;
+						ct.threadObj.fields.set('threadStatus:I', 2);
+					}
+				} catch (err) {
+					let extra = '';
+					if (err instanceof JavaThrowable) {
+						const msg = this.extractString(err.throwable.fields.get('detailMessage:Ljava/lang/String;'));
+						const frames = ((err.throwable.nativeData as { frames?: RuntimeMethod[] } | undefined)?.frames ?? [])
+							.slice(0, 12)
+							.map((f) => `${f.cls.name}.${f.info.name}${f.info.descriptor}`)
+							.join('\n    at ');
+						extra = ` [${err.throwable.cls.name}: ${msg}]${frames ? `\n    at ${frames}` : ''}`;
+					}
+					this.stderr(`[JVM Thread "${ct.name}"] Uncaught exception: ${err instanceof Error ? err.message : String(err)}${extra}`);
+					ct.alive = false;
+					ct.threadObj.fields.set('threadStatus:I', 2);
+				} finally {
+					this.activePumpingThreads.delete(ct);
+				}
+			}
+			// Prune dead threads only at outermost pump
+			if (this.activePumpingThreads.size === 0) {
+				for (let i = this.coopThreads.length - 1; i >= 0; i--) {
+					if (!this.coopThreads[i].alive) this.coopThreads.splice(i, 1);
+				}
+			}
+		} finally {
+			this.currentThreadObj = prevThread;
+		}
+	}
 
 	constructor(classPath: JarClassPath, options: JvmOptions = {}) {
 		this.classPath = classPath;
@@ -336,6 +435,7 @@ export class JavaVm implements LwjglNativeTarget {
 
 	attachLwjgl(bridge: LwjglBridge): void {
 		bridge.registerNatives(this);
+		bridge.onTick = () => this.pumpCooperativeThreads();
 	}
 
 	registerNative(
@@ -344,10 +444,12 @@ export class JavaVm implements LwjglNativeTarget {
 		descriptor: string | '*',
 		fn: (args: JValue[], vm: JavaVm) => JValue | void
 	): void {
-		const norm = className.replace(/\./g, '/');
+		const norm = className.includes('.') ? className.replace(/\./g, '/') : className;
 		this.natives.set(`${norm}.${methodName}${descriptor}`, fn);
 		for (const cls of this.classes.values()) {
 			cls.vtableCache.clear();
+			cls.staticMethodCache.clear();
+			cls.specialMethodCache.clear();
 		}
 	}
 
@@ -359,9 +461,13 @@ export class JavaVm implements LwjglNativeTarget {
 	}
 
 	loadClass(name: string): RuntimeClass {
-		const norm = name.replace(/\./g, '/');
-		const existing = this.classes.get(norm);
+		let existing = this.classes.get(name);
 		if (existing) return existing;
+		const norm = name.includes('.') ? name.replace(/\./g, '/') : name;
+		if (norm !== name) {
+			existing = this.classes.get(norm);
+			if (existing) return existing;
+		}
 
 		// Primitive pseudo-classes
 		if (norm.length === 1 && 'BCDFIJSZV'.includes(norm)) {
@@ -377,6 +483,11 @@ export class JavaVm implements LwjglNativeTarget {
 				staticFields: new Map(),
 				methods: new Map(),
 				vtableCache: new Map(),
+				staticMethodCache: new Map(),
+				specialMethodCache: new Map(),
+				assignableCache: new Map(),
+				cpCache: [],
+				cpLdcCache: [],
 				initialized: true,
 				initializing: false,
 				classObject: null,
@@ -400,6 +511,11 @@ export class JavaVm implements LwjglNativeTarget {
 				staticFields: new Map(),
 				methods: new Map(),
 				vtableCache: new Map(),
+				staticMethodCache: new Map(),
+				specialMethodCache: new Map(),
+				assignableCache: new Map(),
+				cpCache: [],
+				cpLdcCache: [],
 				initialized: true,
 				initializing: false,
 				classObject: null,
@@ -425,6 +541,11 @@ export class JavaVm implements LwjglNativeTarget {
 				staticFields: new Map(),
 				methods: new Map(),
 				vtableCache: new Map(),
+				staticMethodCache: new Map(),
+				specialMethodCache: new Map(),
+				assignableCache: new Map(),
+				cpCache: [],
+				cpLdcCache: [],
 				initialized: false,
 				initializing: false,
 				classObject: null,
@@ -449,6 +570,11 @@ export class JavaVm implements LwjglNativeTarget {
 			staticFields: new Map(),
 			methods: new Map(),
 			vtableCache: new Map(),
+			staticMethodCache: new Map(),
+			specialMethodCache: new Map(),
+			assignableCache: new Map(),
+			cpCache: new Array(cf.constantPool.length),
+			cpLdcCache: new Array(cf.constantPool.length),
 			initialized: false,
 			initializing: false,
 			classObject: null,
@@ -764,7 +890,10 @@ export class JavaVm implements LwjglNativeTarget {
 	}
 
 	createThrowable(className: string, message?: string): JavaThrowable {
-		const obj = this.createObject(className, { message: message ?? '' });
+		const obj = this.createObject(className, {
+			message: message ?? '',
+			frames: this.callFrameStack.slice().reverse(),
+		});
 		if (message !== undefined) {
 			obj.fields.set('detailMessage:Ljava/lang/String;', this.createString(message));
 		}
@@ -774,23 +903,36 @@ export class JavaVm implements LwjglNativeTarget {
 	isAssignableFrom(targetName: string, sourceCls: RuntimeClass): boolean {
 		if (targetName === 'java/lang/Object') return true;
 		if (sourceCls.name === targetName) return true;
+		const cached = sourceCls.assignableCache.get(targetName);
+		if (cached !== undefined) return cached;
+		let result = false;
 		if (sourceCls.isArray && targetName.startsWith('[')) {
 			const tComp = targetName.slice(1);
 			const sComp = sourceCls.componentType ?? '';
-			if (tComp === sComp) return true;
-			if (tComp.startsWith('L') && sComp.startsWith('L')) {
-				return this.isAssignableFrom(tComp.slice(1, -1), this.loadClass(sComp.slice(1, -1)));
+			if (tComp === sComp) {
+				result = true;
+			} else if (tComp.startsWith('L') && sComp.startsWith('L')) {
+				result = this.isAssignableFrom(tComp.slice(1, -1), this.loadClass(sComp.slice(1, -1)));
 			}
 		}
-		let cur: RuntimeClass | null = sourceCls;
-		while (cur) {
-			if (cur.name === targetName) return true;
-			for (const iface of cur.interfaces) {
-				if (this.isAssignableFrom(targetName, iface)) return true;
+		if (!result) {
+			let cur: RuntimeClass | null = sourceCls;
+			outer: while (cur) {
+				if (cur.name === targetName) {
+					result = true;
+					break;
+				}
+				for (const iface of cur.interfaces) {
+					if (this.isAssignableFrom(targetName, iface)) {
+						result = true;
+						break outer;
+					}
+				}
+				cur = cur.superClass;
 			}
-			cur = cur.superClass;
 		}
-		return false;
+		sourceCls.assignableCache.set(targetName, result);
+		return result;
 	}
 
 	resolveMethod(cls: RuntimeClass, name: string, descriptor: string): RuntimeMethod | null {
@@ -815,13 +957,29 @@ export class JavaVm implements LwjglNativeTarget {
 		return null;
 	}
 
+	private findInterfaceStaticField(iface: RuntimeClass, key: string): JValue | undefined {
+		if (!iface.initialized) this.ensureInitialized(iface);
+		const v = iface.staticFields.get(key);
+		if (v !== undefined) return v;
+		for (const parent of iface.interfaces) {
+			const pv = this.findInterfaceStaticField(parent, key);
+			if (pv !== undefined) return pv;
+		}
+		return undefined;
+	}
+
 	getStaticField(className: string, name: string, descriptor: string): JValue {
 		const cls = this.loadClass(className);
-		this.ensureInitialized(cls);
+		if (!cls.initialized) this.ensureInitialized(cls);
 		const key = `${name}:${descriptor}`;
 		let cur: RuntimeClass | null = cls;
 		while (cur) {
-			if (cur.staticFields.has(key)) return cur.staticFields.get(key);
+			const v = cur.staticFields.get(key);
+			if (v !== undefined) return v;
+			for (const iface of cur.interfaces) {
+				const iv = this.findInterfaceStaticField(iface, key);
+				if (iv !== undefined) return iv;
+			}
 			cur = cur.superClass;
 		}
 		return defaultFieldValue(descriptor);
@@ -829,7 +987,7 @@ export class JavaVm implements LwjglNativeTarget {
 
 	putStaticField(className: string, name: string, descriptor: string, value: JValue): void {
 		const cls = this.loadClass(className);
-		this.ensureInitialized(cls);
+		if (!cls.initialized) this.ensureInitialized(cls);
 		cls.staticFields.set(`${name}:${descriptor}`, value);
 	}
 
@@ -837,10 +995,8 @@ export class JavaVm implements LwjglNativeTarget {
 		if (!obj || typeof obj !== 'object') {
 			throw this.createThrowable('java/lang/NullPointerException', `getfield ${name}`);
 		}
-		const jo = obj as JObject;
-		const key = `${name}:${descriptor}`;
-		if (jo.fields.has(key)) return jo.fields.get(key);
-		return defaultFieldValue(descriptor);
+		const v = (obj as JObject).fields.get(`${name}:${descriptor}`);
+		return v !== undefined ? v : defaultFieldValue(descriptor);
 	}
 
 	putInstanceField(obj: JValue, name: string, descriptor: string, value: JValue): void {
@@ -852,11 +1008,34 @@ export class JavaVm implements LwjglNativeTarget {
 
 	invokeStatic(className: string, name: string, descriptor: string, args: JValue[]): JValue {
 		const cls = this.loadClass(className);
-		this.ensureInitialized(cls);
+		if (!cls.initialized) this.ensureInitialized(cls);
+		const key = `${name}${descriptor}`;
+		const cached = cls.staticMethodCache.get(key);
+		if (cached !== undefined) {
+			if (cached === null) return defaultFieldValue(parseMethodDescriptor(descriptor).returnType);
+			if (typeof cached === 'function') return cached(args, this) as JValue;
+			if (cached.jitFn) {
+				this.stats.jitInvocations++;
+				this.callFrameStack.push(cached);
+				try {
+					return cached.jitFn(this, cached.cls, cached.cls.classFile!.constantPool, args);
+				} finally {
+					this.callFrameStack.pop();
+				}
+			}
+			return this.executeMethod(cached, args);
+		}
 		const nativeFn = this.findNative(cls.name, name, descriptor);
-		if (nativeFn) return nativeFn(args, this) as JValue;
+		if (nativeFn) {
+			cls.staticMethodCache.set(key, nativeFn);
+			return nativeFn(args, this) as JValue;
+		}
 		const method = this.resolveMethod(cls, name, descriptor);
-		if (method) return this.executeMethod(method, args);
+		if (method) {
+			cls.staticMethodCache.set(key, method);
+			return this.executeMethod(method, args);
+		}
+		cls.staticMethodCache.set(key, null);
 		// Fallback stub for missing optional library static methods
 		return defaultFieldValue(parseMethodDescriptor(descriptor).returnType);
 	}
@@ -867,10 +1046,36 @@ export class JavaVm implements LwjglNativeTarget {
 			throw this.createThrowable('java/lang/NullPointerException', `invokespecial ${className}.${name}`);
 		}
 		const cls = this.loadClass(className);
+		const key = `${name}${descriptor}`;
+		const cached = cls.specialMethodCache.get(key);
+		if (cached !== undefined) {
+			if (cached === null) {
+				if (name === '<init>') return undefined;
+				return defaultFieldValue(parseMethodDescriptor(descriptor).returnType);
+			}
+			if (typeof cached === 'function') return cached(args, this) as JValue;
+			if (cached.jitFn) {
+				this.stats.jitInvocations++;
+				this.callFrameStack.push(cached);
+				try {
+					return cached.jitFn(this, cached.cls, cached.cls.classFile!.constantPool, args);
+				} finally {
+					this.callFrameStack.pop();
+				}
+			}
+			return this.executeMethod(cached, args);
+		}
 		const nativeFn = this.findNative(cls.name, name, descriptor);
-		if (nativeFn) return nativeFn(args, this) as JValue;
+		if (nativeFn) {
+			cls.specialMethodCache.set(key, nativeFn);
+			return nativeFn(args, this) as JValue;
+		}
 		const method = this.resolveMethod(cls, name, descriptor);
-		if (method) return this.executeMethod(method, args);
+		if (method) {
+			cls.specialMethodCache.set(key, method);
+			return this.executeMethod(method, args);
+		}
+		cls.specialMethodCache.set(key, null);
 		if (name === '<init>') return undefined;
 		return defaultFieldValue(parseMethodDescriptor(descriptor).returnType);
 	}
@@ -1032,6 +1237,74 @@ export class JavaVm implements LwjglNativeTarget {
 		}
 	}
 
+	resolveLdcCached(cls: RuntimeClass, cp: Array<ConstantPoolEntry | null>, index: number): JValue {
+		const cached = cls.cpLdcCache[index];
+		if (cached !== undefined) return cached as JValue;
+		const val = this.resolveLdc(cp, index);
+		cls.cpLdcCache[index] = val;
+		return val;
+	}
+
+	resolveInstanceFieldKey(ownerClassName: string, name: string, descriptor: string): string {
+		const baseKey = `${name}:${descriptor}`;
+		let cur: RuntimeClass | null = this.loadClass(ownerClassName);
+		let declCls: RuntimeClass | null = null;
+		while (cur) {
+			if (cur.classFile) {
+				for (const f of cur.classFile.fields) {
+					if ((f.accessFlags & ACC_STATIC) === 0 && f.name === name && f.descriptor === descriptor) {
+						declCls = cur;
+						break;
+					}
+				}
+			}
+			if (declCls) break;
+			cur = cur.superClass;
+		}
+		if (!declCls) return baseKey;
+		// Check if any superclass of declCls also declares this instance field (shadowing)
+		let sup = declCls.superClass;
+		while (sup) {
+			if (sup.classFile) {
+				for (const f of sup.classFile.fields) {
+					if ((f.accessFlags & ACC_STATIC) === 0 && f.name === name && f.descriptor === descriptor) {
+						return `${declCls.name}#${baseKey}`;
+					}
+				}
+			}
+			sup = sup.superClass;
+		}
+		return baseKey;
+	}
+
+	private resolveMemberRefCached(cls: RuntimeClass, cp: Array<ConstantPoolEntry | null>, index: number): CachedMemberRef {
+		const cached = cls.cpCache[index];
+		if (cached !== undefined) return cached as CachedMemberRef;
+		const ref = cpMemberRef(cp, index);
+		const isMethod = ref.descriptor.startsWith('(');
+		const pd = isMethod ? parseMethodDescriptor(ref.descriptor) : null;
+		const entry: CachedMemberRef = {
+			className: ref.className,
+			name: ref.name,
+			descriptor: ref.descriptor,
+			fieldKey: isMethod ? '' : this.resolveInstanceFieldKey(ref.className, ref.name, ref.descriptor),
+			vkey: isMethod ? `${ref.name}${ref.descriptor}` : '',
+			paramCount: pd ? pd.params.length : 0,
+			returnType: pd ? pd.returnType : ref.descriptor,
+			defaultVal: isMethod ? undefined : defaultFieldValue(ref.descriptor),
+		};
+		cls.cpCache[index] = entry;
+		return entry;
+	}
+
+	private resolveClassNameCached(cls: RuntimeClass, cp: Array<ConstantPoolEntry | null>, index: number): string {
+		const cached = cls.cpCache[index];
+		if (cached !== undefined) return cached as string;
+		const cn = cpClassName(cp, index);
+		cls.cpCache[index] = cn;
+		return cn;
+	}
+
 	executeMethod(method: RuntimeMethod, args: JValue[]): JValue {
 		if ((method.info.accessFlags & ACC_NATIVE) !== 0) {
 			const nat = this.findNative(method.cls.name, method.info.name, method.info.descriptor);
@@ -1061,6 +1334,8 @@ export class JavaVm implements LwjglNativeTarget {
 			this.callFrameStack.pop();
 		}
 	}
+
+	readonly emptyArgs: JValue[] = EMPTY_ARGS;
 
 	// V8 Hot-Method JS JIT Compiler: compiles JVM bytecode to a native JS function for V8 TurboFan
 	private tryCompileMethod(method: RuntimeMethod): void {
@@ -1110,7 +1385,36 @@ export class JavaVm implements LwjglNativeTarget {
 		if (hasEx) lines.push(`try {`);
 		lines.push(`switch (pc) {`);
 
-		const emitInvoke = (op: number, pc: number, nextPc: number) => {
+		const emitArgsPop = (n: number): { popCode: string; argExpr: string } => {
+			if (n === 0) return { popCode: '', argExpr: 'vm.emptyArgs' };
+			if (n === 1) return { popCode: 'a = s[--sp];', argExpr: '[a]' };
+			if (n === 2) return { popCode: 'b = s[--sp]; a = s[--sp];', argExpr: '[a, b]' };
+			if (n === 3) return { popCode: 'c = s[--sp]; b = s[--sp]; a = s[--sp];', argExpr: '[a, b, c]' };
+			if (n === 4) return { popCode: 'd = s[--sp]; c = s[--sp]; b = s[--sp]; a = s[--sp];', argExpr: '[a, b, c, d]' };
+			return {
+				popCode: `const ia = new Array(${n}); for (let i = ${n - 1}; i >= 0; i--) ia[i] = s[--sp];`,
+				argExpr: 'ia',
+			};
+		};
+
+		const emitLdcExpr = (idx: number): string => {
+			const entry = cp[idx];
+			if (entry) {
+				if (entry.tag === ConstantTag.Integer) return String(entry.value);
+				if (entry.tag === ConstantTag.Long) return `${entry.value}n`;
+				if (entry.tag === ConstantTag.Float || entry.tag === ConstantTag.Double) {
+					const v = entry.value;
+					if (Object.is(v, -0)) return '-0';
+					if (Number.isNaN(v)) return 'NaN';
+					if (v === Infinity) return 'Infinity';
+					if (v === -Infinity) return '-Infinity';
+					return String(v);
+				}
+			}
+			return `vm.resolveLdcCached(cls, cp, ${idx})`;
+		};
+
+		const emitInvoke = (op: number, pc: number, fall: string) => {
 			const refIdx = readU16(code, pc + 1);
 			if (op === 0xba) {
 				// invokedynamic
@@ -1120,37 +1424,38 @@ export class JavaVm implements LwjglNativeTarget {
 				}
 				const nat = cpNameAndType(cp, indy.nameAndTypeIndex);
 				const pd = parseMethodDescriptor(nat.descriptor);
-				const nArgs = pd.params.length;
-				lines.push(`{ const ia = new Array(${nArgs}); for (let i = ${nArgs - 1}; i >= 0; i--) ia[i] = s[--sp];`);
-				lines.push(`const rv = vm.invokeDynamic(cls, ${refIdx}, ia);`);
+				const { popCode, argExpr } = emitArgsPop(pd.params.length);
+				lines.push(`{ ${popCode} const rv = vm.invokeDynamic(cls, ${refIdx}, ${argExpr});`);
 				if (pd.returnType !== 'V') lines.push(`s[sp++] = rv;`);
-				lines.push(`} pc = ${nextPc}; break;`);
+				lines.push(`}${fall}`);
 				return;
 			}
 			const ref = cpMemberRef(cp, refIdx);
 			const pd = parseMethodDescriptor(ref.descriptor);
 			const totalArgs = pd.params.length + (op === 0xb8 ? 0 : 1);
 			const fnName = op === 0xb8 ? 'invokeStatic' : op === 0xb7 ? 'invokeSpecial' : 'invokeVirtual';
-			lines.push(`{ const ia = new Array(${totalArgs}); for (let i = ${totalArgs - 1}; i >= 0; i--) ia[i] = s[--sp];`);
+			const { popCode, argExpr } = emitArgsPop(totalArgs);
 			lines.push(
-				`const rv = vm.${fnName}(${JSON.stringify(ref.className)}, ${JSON.stringify(ref.name)}, ${JSON.stringify(ref.descriptor)}, ia);`
+				`{ ${popCode} const rv = vm.${fnName}(${JSON.stringify(ref.className)}, ${JSON.stringify(ref.name)}, ${JSON.stringify(ref.descriptor)}, ${argExpr});`
 			);
 			if (pd.returnType !== 'V') lines.push(`s[sp++] = rv;`);
-			lines.push(`} pc = ${nextPc}; break;`);
+			lines.push(`}${fall}`);
 		};
 
 		for (let i = 0; i < pcs.length; i++) {
 			const pc = pcs[i];
-			const nextPc = i + 1 < pcs.length ? pcs[i + 1] : code.length;
+			const isLast = i + 1 >= pcs.length;
+			const nextPc = isLast ? code.length : pcs[i + 1];
+			const fall = isLast ? ` pc = ${nextPc}; break;` : hasEx ? ` pc = ${nextPc};` : '';
 			const op = code[pc];
 			lines.push(`case ${pc}:`);
 
 			switch (op) {
 				case 0x00:
-					lines.push(`pc = ${nextPc}; break;`);
+					if (fall) lines.push(fall);
 					break;
 				case 0x01:
-					lines.push(`s[sp++] = null; pc = ${nextPc}; break;`);
+					lines.push(`s[sp++] = null;${fall}`);
 					break;
 				case 0x02:
 				case 0x03:
@@ -1159,72 +1464,72 @@ export class JavaVm implements LwjglNativeTarget {
 				case 0x06:
 				case 0x07:
 				case 0x08:
-					lines.push(`s[sp++] = ${op - 3}; pc = ${nextPc}; break;`);
+					lines.push(`s[sp++] = ${op - 3};${fall}`);
 					break;
 				case 0x09:
-					lines.push(`s[sp++] = 0n; pc = ${nextPc}; break;`);
+					lines.push(`s[sp++] = 0n;${fall}`);
 					break;
 				case 0x0a:
-					lines.push(`s[sp++] = 1n; pc = ${nextPc}; break;`);
+					lines.push(`s[sp++] = 1n;${fall}`);
 					break;
 				case 0x0b:
 				case 0x0c:
 				case 0x0d:
-					lines.push(`s[sp++] = ${op - 0x0b}; pc = ${nextPc}; break;`);
+					lines.push(`s[sp++] = ${op - 0x0b};${fall}`);
 					break;
 				case 0x0e:
 				case 0x0f:
-					lines.push(`s[sp++] = ${op - 0x0e}; pc = ${nextPc}; break;`);
+					lines.push(`s[sp++] = ${op - 0x0e};${fall}`);
 					break;
 				case 0x10:
-					lines.push(`s[sp++] = ${readS8(code, pc + 1)}; pc = ${nextPc}; break;`);
+					lines.push(`s[sp++] = ${readS8(code, pc + 1)};${fall}`);
 					break;
 				case 0x11:
-					lines.push(`s[sp++] = ${readI16(code, pc + 1)}; pc = ${nextPc}; break;`);
+					lines.push(`s[sp++] = ${readI16(code, pc + 1)};${fall}`);
 					break;
 				case 0x12:
-					lines.push(`s[sp++] = vm.resolveLdc(cp, ${code[pc + 1]}); pc = ${nextPc}; break;`);
+					lines.push(`s[sp++] = ${emitLdcExpr(code[pc + 1])};${fall}`);
 					break;
 				case 0x13:
 				case 0x14:
-					lines.push(`s[sp++] = vm.resolveLdc(cp, ${readU16(code, pc + 1)}); pc = ${nextPc}; break;`);
+					lines.push(`s[sp++] = ${emitLdcExpr(readU16(code, pc + 1))};${fall}`);
 					break;
 				case 0x15:
 				case 0x16:
 				case 0x17:
 				case 0x18:
 				case 0x19:
-					lines.push(`s[sp++] = l[${code[pc + 1]}]; pc = ${nextPc}; break;`);
+					lines.push(`s[sp++] = l[${code[pc + 1]}];${fall}`);
 					break;
 				case 0x1a:
 				case 0x1b:
 				case 0x1c:
 				case 0x1d:
-					lines.push(`s[sp++] = l[${op - 0x1a}]; pc = ${nextPc}; break;`);
+					lines.push(`s[sp++] = l[${op - 0x1a}];${fall}`);
 					break;
 				case 0x1e:
 				case 0x1f:
 				case 0x20:
 				case 0x21:
-					lines.push(`s[sp++] = l[${op - 0x1e}]; pc = ${nextPc}; break;`);
+					lines.push(`s[sp++] = l[${op - 0x1e}];${fall}`);
 					break;
 				case 0x22:
 				case 0x23:
 				case 0x24:
 				case 0x25:
-					lines.push(`s[sp++] = l[${op - 0x22}]; pc = ${nextPc}; break;`);
+					lines.push(`s[sp++] = l[${op - 0x22}];${fall}`);
 					break;
 				case 0x26:
 				case 0x27:
 				case 0x28:
 				case 0x29:
-					lines.push(`s[sp++] = l[${op - 0x26}]; pc = ${nextPc}; break;`);
+					lines.push(`s[sp++] = l[${op - 0x26}];${fall}`);
 					break;
 				case 0x2a:
 				case 0x2b:
 				case 0x2c:
 				case 0x2d:
-					lines.push(`s[sp++] = l[${op - 0x2a}]; pc = ${nextPc}; break;`);
+					lines.push(`s[sp++] = l[${op - 0x2a}];${fall}`);
 					break;
 				case 0x2e:
 				case 0x2f:
@@ -1234,278 +1539,280 @@ export class JavaVm implements LwjglNativeTarget {
 				case 0x33:
 				case 0x34:
 				case 0x35:
-					lines.push(`idx = s[--sp]; arr = s[--sp]; s[sp++] = vm.arrayGet(arr, idx); pc = ${nextPc}; break;`);
+					lines.push(`idx = s[--sp]; arr = s[--sp]; s[sp++] = (arr && arr.array && idx >= 0 && idx < arr.array.length) ? arr.array[idx] : vm.arrayGet(arr, idx);${fall}`);
 					break;
 				case 0x36:
 				case 0x37:
 				case 0x38:
 				case 0x39:
 				case 0x3a:
-					lines.push(`l[${code[pc + 1]}] = s[--sp]; pc = ${nextPc}; break;`);
+					lines.push(`l[${code[pc + 1]}] = s[--sp];${fall}`);
 					break;
 				case 0x3b:
 				case 0x3c:
 				case 0x3d:
 				case 0x3e:
-					lines.push(`l[${op - 0x3b}] = s[--sp]; pc = ${nextPc}; break;`);
+					lines.push(`l[${op - 0x3b}] = s[--sp];${fall}`);
 					break;
 				case 0x3f:
 				case 0x40:
 				case 0x41:
 				case 0x42:
-					lines.push(`l[${op - 0x3f}] = s[--sp]; pc = ${nextPc}; break;`);
+					lines.push(`l[${op - 0x3f}] = s[--sp];${fall}`);
 					break;
 				case 0x43:
 				case 0x44:
 				case 0x45:
 				case 0x46:
-					lines.push(`l[${op - 0x43}] = s[--sp]; pc = ${nextPc}; break;`);
+					lines.push(`l[${op - 0x43}] = s[--sp];${fall}`);
 					break;
 				case 0x47:
 				case 0x48:
 				case 0x49:
 				case 0x4a:
-					lines.push(`l[${op - 0x47}] = s[--sp]; pc = ${nextPc}; break;`);
+					lines.push(`l[${op - 0x47}] = s[--sp];${fall}`);
 					break;
 				case 0x4b:
 				case 0x4c:
 				case 0x4d:
 				case 0x4e:
-					lines.push(`l[${op - 0x4b}] = s[--sp]; pc = ${nextPc}; break;`);
+					lines.push(`l[${op - 0x4b}] = s[--sp];${fall}`);
 					break;
 				case 0x4f:
-				case 0x50:
 				case 0x51:
 				case 0x52:
 				case 0x53:
 				case 0x54:
 				case 0x55:
 				case 0x56:
-					lines.push(`val = s[--sp]; idx = s[--sp]; arr = s[--sp]; vm.arraySet(arr, idx, val); pc = ${nextPc}; break;`);
+					lines.push(`val = s[--sp]; idx = s[--sp]; arr = s[--sp]; if (arr && arr.array && idx >= 0 && idx < arr.array.length) arr.array[idx] = val; else vm.arraySet(arr, idx, val);${fall}`);
+					break;
+				case 0x50: // lastore
+					lines.push(`val = s[--sp]; idx = s[--sp]; arr = s[--sp]; if (arr && arr.array && idx >= 0 && idx < arr.array.length && typeof val === 'bigint') arr.array[idx] = val; else vm.arraySet(arr, idx, val);${fall}`);
 					break;
 				case 0x57:
-					lines.push(`sp--; pc = ${nextPc}; break;`);
+					lines.push(`sp--;${fall}`);
 					break;
 				case 0x58: // pop2 (bigint is 1 JS slot)
-					lines.push(`a = s[--sp]; if (typeof a !== 'bigint') sp--; pc = ${nextPc}; break;`);
+					lines.push(`a = s[--sp]; if (typeof a !== 'bigint') sp--;${fall}`);
 					break;
 				case 0x59: // dup
-					lines.push(`s[sp] = s[sp - 1]; sp++; pc = ${nextPc}; break;`);
+					lines.push(`s[sp] = s[sp - 1]; sp++;${fall}`);
 					break;
 				case 0x5a: // dup_x1
-					lines.push(`a = s[--sp]; b = s[--sp]; s[sp++] = a; s[sp++] = b; s[sp++] = a; pc = ${nextPc}; break;`);
+					lines.push(`a = s[--sp]; b = s[--sp]; s[sp++] = a; s[sp++] = b; s[sp++] = a;${fall}`);
 					break;
 				case 0x5b: // dup_x2
-					lines.push(`a = s[--sp]; b = s[--sp]; if (typeof b === 'bigint') { s[sp++] = a; s[sp++] = b; s[sp++] = a; } else { c = s[--sp]; s[sp++] = a; s[sp++] = c; s[sp++] = b; s[sp++] = a; } pc = ${nextPc}; break;`);
+					lines.push(`a = s[--sp]; b = s[--sp]; if (typeof b === 'bigint') { s[sp++] = a; s[sp++] = b; s[sp++] = a; } else { c = s[--sp]; s[sp++] = a; s[sp++] = c; s[sp++] = b; s[sp++] = a; }${fall}`);
 					break;
 				case 0x5c: // dup2
-					lines.push(`a = s[sp - 1]; if (typeof a === 'bigint') { s[sp++] = a; } else { b = s[sp - 2]; s[sp++] = b; s[sp++] = a; } pc = ${nextPc}; break;`);
+					lines.push(`a = s[sp - 1]; if (typeof a === 'bigint') { s[sp++] = a; } else { b = s[sp - 2]; s[sp++] = b; s[sp++] = a; }${fall}`);
 					break;
 				case 0x5f: // swap
-					lines.push(`a = s[sp - 1]; s[sp - 1] = s[sp - 2]; s[sp - 2] = a; pc = ${nextPc}; break;`);
+					lines.push(`a = s[sp - 1]; s[sp - 1] = s[sp - 2]; s[sp - 2] = a;${fall}`);
 					break;
 				case 0x60: // iadd
-					lines.push(`b = s[--sp]; a = s[--sp]; s[sp++] = (a + b) | 0; pc = ${nextPc}; break;`);
+					lines.push(`b = s[--sp]; a = s[--sp]; s[sp++] = (a + b) | 0;${fall}`);
 					break;
 				case 0x61: // ladd
-					lines.push(`b = s[--sp]; a = s[--sp]; s[sp++] = BigInt.asIntN(64, a + b); pc = ${nextPc}; break;`);
+					lines.push(`b = s[--sp]; a = s[--sp]; s[sp++] = BigInt.asIntN(64, a + b);${fall}`);
 					break;
 				case 0x62: // fadd
-					lines.push(`b = s[--sp]; a = s[--sp]; s[sp++] = Math.fround(a + b); pc = ${nextPc}; break;`);
+					lines.push(`b = s[--sp]; a = s[--sp]; s[sp++] = Math.fround(a + b);${fall}`);
 					break;
 				case 0x63: // dadd
-					lines.push(`b = s[--sp]; a = s[--sp]; s[sp++] = a + b; pc = ${nextPc}; break;`);
+					lines.push(`b = s[--sp]; a = s[--sp]; s[sp++] = a + b;${fall}`);
 					break;
 				case 0x64: // isub
-					lines.push(`b = s[--sp]; a = s[--sp]; s[sp++] = (a - b) | 0; pc = ${nextPc}; break;`);
+					lines.push(`b = s[--sp]; a = s[--sp]; s[sp++] = (a - b) | 0;${fall}`);
 					break;
 				case 0x65: // lsub
-					lines.push(`b = s[--sp]; a = s[--sp]; s[sp++] = BigInt.asIntN(64, a - b); pc = ${nextPc}; break;`);
+					lines.push(`b = s[--sp]; a = s[--sp]; s[sp++] = BigInt.asIntN(64, a - b);${fall}`);
 					break;
 				case 0x66: // fsub
-					lines.push(`b = s[--sp]; a = s[--sp]; s[sp++] = Math.fround(a - b); pc = ${nextPc}; break;`);
+					lines.push(`b = s[--sp]; a = s[--sp]; s[sp++] = Math.fround(a - b);${fall}`);
 					break;
 				case 0x67: // dsub
-					lines.push(`b = s[--sp]; a = s[--sp]; s[sp++] = a - b; pc = ${nextPc}; break;`);
+					lines.push(`b = s[--sp]; a = s[--sp]; s[sp++] = a - b;${fall}`);
 					break;
 				case 0x68: // imul
-					lines.push(`b = s[--sp]; a = s[--sp]; s[sp++] = Math.imul(a, b); pc = ${nextPc}; break;`);
+					lines.push(`b = s[--sp]; a = s[--sp]; s[sp++] = Math.imul(a, b);${fall}`);
 					break;
 				case 0x69: // lmul
-					lines.push(`b = s[--sp]; a = s[--sp]; s[sp++] = BigInt.asIntN(64, a * b); pc = ${nextPc}; break;`);
+					lines.push(`b = s[--sp]; a = s[--sp]; s[sp++] = BigInt.asIntN(64, a * b);${fall}`);
 					break;
 				case 0x6a: // fmul
-					lines.push(`b = s[--sp]; a = s[--sp]; s[sp++] = Math.fround(a * b); pc = ${nextPc}; break;`);
+					lines.push(`b = s[--sp]; a = s[--sp]; s[sp++] = Math.fround(a * b);${fall}`);
 					break;
 				case 0x6b: // dmul
-					lines.push(`b = s[--sp]; a = s[--sp]; s[sp++] = a * b; pc = ${nextPc}; break;`);
+					lines.push(`b = s[--sp]; a = s[--sp]; s[sp++] = a * b;${fall}`);
 					break;
 				case 0x6c: // idiv
-					lines.push(`b = s[--sp]; a = s[--sp]; s[sp++] = vm.i32Div(a, b); pc = ${nextPc}; break;`);
+					lines.push(`b = s[--sp]; a = s[--sp]; s[sp++] = vm.i32Div(a, b);${fall}`);
 					break;
 				case 0x6d: // ldiv
-					lines.push(`b = s[--sp]; a = s[--sp]; s[sp++] = vm.i64Div(a, b); pc = ${nextPc}; break;`);
+					lines.push(`b = s[--sp]; a = s[--sp]; s[sp++] = vm.i64Div(a, b);${fall}`);
 					break;
 				case 0x6e: // fdiv
-					lines.push(`b = s[--sp]; a = s[--sp]; s[sp++] = Math.fround(a / b); pc = ${nextPc}; break;`);
+					lines.push(`b = s[--sp]; a = s[--sp]; s[sp++] = Math.fround(a / b);${fall}`);
 					break;
 				case 0x6f: // ddiv
-					lines.push(`b = s[--sp]; a = s[--sp]; s[sp++] = a / b; pc = ${nextPc}; break;`);
+					lines.push(`b = s[--sp]; a = s[--sp]; s[sp++] = a / b;${fall}`);
 					break;
 				case 0x70: // irem
-					lines.push(`b = s[--sp]; a = s[--sp]; s[sp++] = vm.i32Rem(a, b); pc = ${nextPc}; break;`);
+					lines.push(`b = s[--sp]; a = s[--sp]; s[sp++] = vm.i32Rem(a, b);${fall}`);
 					break;
 				case 0x71: // lrem
-					lines.push(`b = s[--sp]; a = s[--sp]; s[sp++] = vm.i64Rem(a, b); pc = ${nextPc}; break;`);
+					lines.push(`b = s[--sp]; a = s[--sp]; s[sp++] = vm.i64Rem(a, b);${fall}`);
 					break;
 				case 0x72: // frem
-					lines.push(`b = s[--sp]; a = s[--sp]; s[sp++] = Math.fround(a % b); pc = ${nextPc}; break;`);
+					lines.push(`b = s[--sp]; a = s[--sp]; s[sp++] = Math.fround(a % b);${fall}`);
 					break;
 				case 0x73: // drem
-					lines.push(`b = s[--sp]; a = s[--sp]; s[sp++] = a % b; pc = ${nextPc}; break;`);
+					lines.push(`b = s[--sp]; a = s[--sp]; s[sp++] = a % b;${fall}`);
 					break;
 				case 0x74: // ineg
-					lines.push(`s[sp - 1] = (-s[sp - 1]) | 0; pc = ${nextPc}; break;`);
+					lines.push(`s[sp - 1] = (-s[sp - 1]) | 0;${fall}`);
 					break;
 				case 0x75: // lneg
-					lines.push(`s[sp - 1] = BigInt.asIntN(64, -s[sp - 1]); pc = ${nextPc}; break;`);
+					lines.push(`s[sp - 1] = BigInt.asIntN(64, -s[sp - 1]);${fall}`);
 					break;
 				case 0x76: // fneg
 				case 0x77: // dneg
-					lines.push(`s[sp - 1] = -s[sp - 1]; pc = ${nextPc}; break;`);
+					lines.push(`s[sp - 1] = -s[sp - 1];${fall}`);
 					break;
 				case 0x78: // ishl
-					lines.push(`b = s[--sp]; a = s[--sp]; s[sp++] = a << (b & 31); pc = ${nextPc}; break;`);
+					lines.push(`b = s[--sp]; a = s[--sp]; s[sp++] = a << (b & 31);${fall}`);
 					break;
 				case 0x79: // lshl
-					lines.push(`b = s[--sp]; a = s[--sp]; s[sp++] = BigInt.asIntN(64, a << BigInt(b & 63)); pc = ${nextPc}; break;`);
+					lines.push(`b = s[--sp]; a = s[--sp]; s[sp++] = BigInt.asIntN(64, a << BigInt(b & 63));${fall}`);
 					break;
 				case 0x7a: // ishr
-					lines.push(`b = s[--sp]; a = s[--sp]; s[sp++] = a >> (b & 31); pc = ${nextPc}; break;`);
+					lines.push(`b = s[--sp]; a = s[--sp]; s[sp++] = a >> (b & 31);${fall}`);
 					break;
 				case 0x7b: // lshr
-					lines.push(`b = s[--sp]; a = s[--sp]; s[sp++] = BigInt.asIntN(64, a >> BigInt(b & 63)); pc = ${nextPc}; break;`);
+					lines.push(`b = s[--sp]; a = s[--sp]; s[sp++] = BigInt.asIntN(64, a >> BigInt(b & 63));${fall}`);
 					break;
 				case 0x7c: // iushr
-					lines.push(`b = s[--sp]; a = s[--sp]; s[sp++] = (a >>> (b & 31)) | 0; pc = ${nextPc}; break;`);
+					lines.push(`b = s[--sp]; a = s[--sp]; s[sp++] = (a >>> (b & 31)) | 0;${fall}`);
 					break;
 				case 0x7d: // lushr
-					lines.push(`b = s[--sp]; a = s[--sp]; s[sp++] = vm.i64Ushr(a, b); pc = ${nextPc}; break;`);
+					lines.push(`b = s[--sp]; a = s[--sp]; s[sp++] = vm.i64Ushr(a, b);${fall}`);
 					break;
 				case 0x7e: // iand
-					lines.push(`b = s[--sp]; a = s[--sp]; s[sp++] = a & b; pc = ${nextPc}; break;`);
+					lines.push(`b = s[--sp]; a = s[--sp]; s[sp++] = a & b;${fall}`);
 					break;
 				case 0x7f: // land
-					lines.push(`b = s[--sp]; a = s[--sp]; s[sp++] = BigInt.asIntN(64, a & b); pc = ${nextPc}; break;`);
+					lines.push(`b = s[--sp]; a = s[--sp]; s[sp++] = BigInt.asIntN(64, a & b);${fall}`);
 					break;
 				case 0x80: // ior
-					lines.push(`b = s[--sp]; a = s[--sp]; s[sp++] = a | b; pc = ${nextPc}; break;`);
+					lines.push(`b = s[--sp]; a = s[--sp]; s[sp++] = a | b;${fall}`);
 					break;
 				case 0x81: // lor
-					lines.push(`b = s[--sp]; a = s[--sp]; s[sp++] = BigInt.asIntN(64, a | b); pc = ${nextPc}; break;`);
+					lines.push(`b = s[--sp]; a = s[--sp]; s[sp++] = BigInt.asIntN(64, a | b);${fall}`);
 					break;
 				case 0x82: // ixor
-					lines.push(`b = s[--sp]; a = s[--sp]; s[sp++] = a ^ b; pc = ${nextPc}; break;`);
+					lines.push(`b = s[--sp]; a = s[--sp]; s[sp++] = a ^ b;${fall}`);
 					break;
 				case 0x83: // lxor
-					lines.push(`b = s[--sp]; a = s[--sp]; s[sp++] = BigInt.asIntN(64, a ^ b); pc = ${nextPc}; break;`);
+					lines.push(`b = s[--sp]; a = s[--sp]; s[sp++] = BigInt.asIntN(64, a ^ b);${fall}`);
 					break;
 				case 0x84: // iinc
-					lines.push(`l[${code[pc + 1]}] = (l[${code[pc + 1]}] + ${readS8(code, pc + 2)}) | 0; pc = ${nextPc}; break;`);
+					lines.push(`l[${code[pc + 1]}] = (l[${code[pc + 1]}] + ${readS8(code, pc + 2)}) | 0;${fall}`);
 					break;
 				case 0x85: // i2l
-					lines.push(`s[sp - 1] = BigInt(s[sp - 1] | 0); pc = ${nextPc}; break;`);
+					lines.push(`s[sp - 1] = BigInt(s[sp - 1] | 0);${fall}`);
 					break;
 				case 0x86: // i2f
-					lines.push(`s[sp - 1] = Math.fround(s[sp - 1] | 0); pc = ${nextPc}; break;`);
+					lines.push(`s[sp - 1] = Math.fround(s[sp - 1] | 0);${fall}`);
 					break;
 				case 0x87: // i2d
-					lines.push(`s[sp - 1] = Number(s[sp - 1] | 0); pc = ${nextPc}; break;`);
+					lines.push(`s[sp - 1] = Number(s[sp - 1] | 0);${fall}`);
 					break;
 				case 0x88: // l2i
-					lines.push(`s[sp - 1] = Number(BigInt.asIntN(32, s[sp - 1])); pc = ${nextPc}; break;`);
+					lines.push(`s[sp - 1] = Number(BigInt.asIntN(32, s[sp - 1]));${fall}`);
 					break;
 				case 0x89: // l2f
-					lines.push(`s[sp - 1] = Math.fround(Number(s[sp - 1])); pc = ${nextPc}; break;`);
+					lines.push(`s[sp - 1] = Math.fround(Number(s[sp - 1]));${fall}`);
 					break;
 				case 0x8a: // l2d
-					lines.push(`s[sp - 1] = Number(s[sp - 1]); pc = ${nextPc}; break;`);
+					lines.push(`s[sp - 1] = Number(s[sp - 1]);${fall}`);
 					break;
 				case 0x8b: // f2i
 				case 0x8e: // d2i
-					lines.push(`a = s[sp - 1]; s[sp - 1] = Number.isNaN(a) ? 0 : a >= 2147483647 ? 2147483647 : a <= -2147483648 ? -2147483648 : Math.trunc(a) | 0; pc = ${nextPc}; break;`);
+					lines.push(`a = s[sp - 1]; s[sp - 1] = Number.isNaN(a) ? 0 : a >= 2147483647 ? 2147483647 : a <= -2147483648 ? -2147483648 : Math.trunc(a) | 0;${fall}`);
 					break;
 				case 0x8c: // f2l
 				case 0x8f: // d2l
-					lines.push(`a = s[sp - 1]; s[sp - 1] = Number.isNaN(a) ? 0n : BigInt.asIntN(64, BigInt(Math.trunc(a))); pc = ${nextPc}; break;`);
+					lines.push(`a = s[sp - 1]; s[sp - 1] = Number.isNaN(a) ? 0n : BigInt.asIntN(64, BigInt(Math.trunc(a)));${fall}`);
 					break;
 				case 0x8d: // f2d
-					lines.push(`pc = ${nextPc}; break;`);
+					if (fall) lines.push(fall);
 					break;
 				case 0x90: // d2f
-					lines.push(`s[sp - 1] = Math.fround(s[sp - 1]); pc = ${nextPc}; break;`);
+					lines.push(`s[sp - 1] = Math.fround(s[sp - 1]);${fall}`);
 					break;
 				case 0x91: // i2b
-					lines.push(`s[sp - 1] = (s[sp - 1] << 24) >> 24; pc = ${nextPc}; break;`);
+					lines.push(`s[sp - 1] = (s[sp - 1] << 24) >> 24;${fall}`);
 					break;
 				case 0x92: // i2c
-					lines.push(`s[sp - 1] = s[sp - 1] & 0xffff; pc = ${nextPc}; break;`);
+					lines.push(`s[sp - 1] = s[sp - 1] & 0xffff;${fall}`);
 					break;
 				case 0x93: // i2s
-					lines.push(`s[sp - 1] = (s[sp - 1] << 16) >> 16; pc = ${nextPc}; break;`);
+					lines.push(`s[sp - 1] = (s[sp - 1] << 16) >> 16;${fall}`);
 					break;
 				case 0x94: // lcmp
-					lines.push(`b = s[--sp]; a = s[--sp]; s[sp++] = a > b ? 1 : a < b ? -1 : 0; pc = ${nextPc}; break;`);
+					lines.push(`b = s[--sp]; a = s[--sp]; s[sp++] = a > b ? 1 : a < b ? -1 : 0;${fall}`);
 					break;
 				case 0x95: // fcmpl
 				case 0x97: // dcmpl
-					lines.push(`b = s[--sp]; a = s[--sp]; s[sp++] = (Number.isNaN(a) || Number.isNaN(b)) ? -1 : a > b ? 1 : a < b ? -1 : 0; pc = ${nextPc}; break;`);
+					lines.push(`b = s[--sp]; a = s[--sp]; s[sp++] = (Number.isNaN(a) || Number.isNaN(b)) ? -1 : a > b ? 1 : a < b ? -1 : 0;${fall}`);
 					break;
 				case 0x96: // fcmpg
 				case 0x98: // dcmpg
-					lines.push(`b = s[--sp]; a = s[--sp]; s[sp++] = (Number.isNaN(a) || Number.isNaN(b)) ? 1 : a > b ? 1 : a < b ? -1 : 0; pc = ${nextPc}; break;`);
+					lines.push(`b = s[--sp]; a = s[--sp]; s[sp++] = (Number.isNaN(a) || Number.isNaN(b)) ? 1 : a > b ? 1 : a < b ? -1 : 0;${fall}`);
 					break;
 				case 0x99:
-					lines.push(`pc = s[--sp] === 0 ? ${pc + readI16(code, pc + 1)} : ${nextPc}; break;`);
+					lines.push(`if (s[--sp] === 0) { pc = ${pc + readI16(code, pc + 1)}; break; }${fall}`);
 					break;
 				case 0x9a:
-					lines.push(`pc = s[--sp] !== 0 ? ${pc + readI16(code, pc + 1)} : ${nextPc}; break;`);
+					lines.push(`if (s[--sp] !== 0) { pc = ${pc + readI16(code, pc + 1)}; break; }${fall}`);
 					break;
 				case 0x9b:
-					lines.push(`pc = s[--sp] < 0 ? ${pc + readI16(code, pc + 1)} : ${nextPc}; break;`);
+					lines.push(`if (s[--sp] < 0) { pc = ${pc + readI16(code, pc + 1)}; break; }${fall}`);
 					break;
 				case 0x9c:
-					lines.push(`pc = s[--sp] >= 0 ? ${pc + readI16(code, pc + 1)} : ${nextPc}; break;`);
+					lines.push(`if (s[--sp] >= 0) { pc = ${pc + readI16(code, pc + 1)}; break; }${fall}`);
 					break;
 				case 0x9d:
-					lines.push(`pc = s[--sp] > 0 ? ${pc + readI16(code, pc + 1)} : ${nextPc}; break;`);
+					lines.push(`if (s[--sp] > 0) { pc = ${pc + readI16(code, pc + 1)}; break; }${fall}`);
 					break;
 				case 0x9e:
-					lines.push(`pc = s[--sp] <= 0 ? ${pc + readI16(code, pc + 1)} : ${nextPc}; break;`);
+					lines.push(`if (s[--sp] <= 0) { pc = ${pc + readI16(code, pc + 1)}; break; }${fall}`);
 					break;
 				case 0x9f:
-					lines.push(`b = s[--sp]; a = s[--sp]; pc = a === b ? ${pc + readI16(code, pc + 1)} : ${nextPc}; break;`);
+					lines.push(`b = s[--sp]; a = s[--sp]; if (a === b) { pc = ${pc + readI16(code, pc + 1)}; break; }${fall}`);
 					break;
 				case 0xa0:
-					lines.push(`b = s[--sp]; a = s[--sp]; pc = a !== b ? ${pc + readI16(code, pc + 1)} : ${nextPc}; break;`);
+					lines.push(`b = s[--sp]; a = s[--sp]; if (a !== b) { pc = ${pc + readI16(code, pc + 1)}; break; }${fall}`);
 					break;
 				case 0xa1:
-					lines.push(`b = s[--sp]; a = s[--sp]; pc = a < b ? ${pc + readI16(code, pc + 1)} : ${nextPc}; break;`);
+					lines.push(`b = s[--sp]; a = s[--sp]; if (a < b) { pc = ${pc + readI16(code, pc + 1)}; break; }${fall}`);
 					break;
 				case 0xa2:
-					lines.push(`b = s[--sp]; a = s[--sp]; pc = a >= b ? ${pc + readI16(code, pc + 1)} : ${nextPc}; break;`);
+					lines.push(`b = s[--sp]; a = s[--sp]; if (a >= b) { pc = ${pc + readI16(code, pc + 1)}; break; }${fall}`);
 					break;
 				case 0xa3:
-					lines.push(`b = s[--sp]; a = s[--sp]; pc = a > b ? ${pc + readI16(code, pc + 1)} : ${nextPc}; break;`);
+					lines.push(`b = s[--sp]; a = s[--sp]; if (a > b) { pc = ${pc + readI16(code, pc + 1)}; break; }${fall}`);
 					break;
 				case 0xa4:
-					lines.push(`b = s[--sp]; a = s[--sp]; pc = a <= b ? ${pc + readI16(code, pc + 1)} : ${nextPc}; break;`);
+					lines.push(`b = s[--sp]; a = s[--sp]; if (a <= b) { pc = ${pc + readI16(code, pc + 1)}; break; }${fall}`);
 					break;
 				case 0xa5:
-					lines.push(`b = s[--sp]; a = s[--sp]; pc = a === b ? ${pc + readI16(code, pc + 1)} : ${nextPc}; break;`);
+					lines.push(`b = s[--sp]; a = s[--sp]; if (a === b) { pc = ${pc + readI16(code, pc + 1)}; break; }${fall}`);
 					break;
 				case 0xa6:
-					lines.push(`b = s[--sp]; a = s[--sp]; pc = a !== b ? ${pc + readI16(code, pc + 1)} : ${nextPc}; break;`);
+					lines.push(`b = s[--sp]; a = s[--sp]; if (a !== b) { pc = ${pc + readI16(code, pc + 1)}; break; }${fall}`);
 					break;
 				case 0xa7:
 					lines.push(`pc = ${pc + readI16(code, pc + 1)}; break;`);
@@ -1516,11 +1823,12 @@ export class JavaVm implements LwjglNativeTarget {
 					const def = pc + readI32(code, base);
 					const low = readI32(code, base + 4);
 					const high = readI32(code, base + 8);
-					const targets: number[] = [];
+					lines.push(`a = s[--sp]; switch (a) {`);
 					for (let k = 0; k <= high - low; k++) {
-						targets.push(pc + readI32(code, base + 12 + k * 4));
+						const target = pc + readI32(code, base + 12 + k * 4);
+						lines.push(`case ${low + k}: pc = ${target}; break;`);
 					}
-					lines.push(`a = s[--sp]; pc = (a >= ${low} && a <= ${high}) ? ${JSON.stringify(targets)}[a - ${low}] : ${def}; break;`);
+					lines.push(`default: pc = ${def}; } break;`);
 					break;
 				}
 				case 0xab: {
@@ -1550,32 +1858,32 @@ export class JavaVm implements LwjglNativeTarget {
 				case 0xb2: {
 					const ref = cpMemberRef(cp, readU16(code, pc + 1));
 					lines.push(
-						`s[sp++] = vm.getStaticField(${JSON.stringify(ref.className)}, ${JSON.stringify(ref.name)}, ${JSON.stringify(ref.descriptor)}); pc = ${nextPc}; break;`
+						`s[sp++] = vm.getStaticField(${JSON.stringify(ref.className)}, ${JSON.stringify(ref.name)}, ${JSON.stringify(ref.descriptor)});${fall}`
 					);
 					break;
 				}
 				case 0xb3: {
 					const ref = cpMemberRef(cp, readU16(code, pc + 1));
 					lines.push(
-						`vm.putStaticField(${JSON.stringify(ref.className)}, ${JSON.stringify(ref.name)}, ${JSON.stringify(ref.descriptor)}, s[--sp]); pc = ${nextPc}; break;`
+						`vm.putStaticField(${JSON.stringify(ref.className)}, ${JSON.stringify(ref.name)}, ${JSON.stringify(ref.descriptor)}, s[--sp]);${fall}`
 					);
 					break;
 				}
 				case 0xb4: {
 					const ref = cpMemberRef(cp, readU16(code, pc + 1));
-					const fkey = JSON.stringify(`${ref.name}:${ref.descriptor}`);
+					const fkey = JSON.stringify(this.resolveInstanceFieldKey(ref.className, ref.name, ref.descriptor));
 					const defVal = defaultFieldValue(ref.descriptor);
 					const defExpr = typeof defVal === 'bigint' ? '0n' : defVal === null ? 'null' : '0';
 					lines.push(
-						`a = s[--sp]; if (!a) vm.getInstanceField(a, ${JSON.stringify(ref.name)}, ${JSON.stringify(ref.descriptor)}); val = a.fields.get(${fkey}); s[sp++] = val !== undefined ? val : ${defExpr}; pc = ${nextPc}; break;`
+						`a = s[--sp]; if (!a) vm.getInstanceField(a, ${JSON.stringify(ref.name)}, ${JSON.stringify(ref.descriptor)}); val = a.fields.get(${fkey}); s[sp++] = val !== undefined ? val : ${defExpr};${fall}`
 					);
 					break;
 				}
 				case 0xb5: {
 					const ref = cpMemberRef(cp, readU16(code, pc + 1));
-					const fkey = JSON.stringify(`${ref.name}:${ref.descriptor}`);
+					const fkey = JSON.stringify(this.resolveInstanceFieldKey(ref.className, ref.name, ref.descriptor));
 					lines.push(
-						`val = s[--sp]; a = s[--sp]; if (!a) vm.putInstanceField(a, ${JSON.stringify(ref.name)}, ${JSON.stringify(ref.descriptor)}, val); a.fields.set(${fkey}, val); pc = ${nextPc}; break;`
+						`val = s[--sp]; a = s[--sp]; if (!a) vm.putInstanceField(a, ${JSON.stringify(ref.name)}, ${JSON.stringify(ref.descriptor)}, val); a.fields.set(${fkey}, val);${fall}`
 					);
 					break;
 				}
@@ -1584,52 +1892,52 @@ export class JavaVm implements LwjglNativeTarget {
 				case 0xb8:
 				case 0xb9:
 				case 0xba:
-					emitInvoke(op, pc, nextPc);
+					emitInvoke(op, pc, fall);
 					break;
 				case 0xbb: {
 					const cn = cpClassName(cp, readU16(code, pc + 1));
-					lines.push(`s[sp++] = vm.createObject(${JSON.stringify(cn)}); pc = ${nextPc}; break;`);
+					lines.push(`s[sp++] = vm.createObject(${JSON.stringify(cn)});${fall}`);
 					break;
 				}
 				case 0xbc:
-					lines.push(`s[sp - 1] = vm.createPrimitiveArray(${code[pc + 1]}, s[sp - 1]); pc = ${nextPc}; break;`);
+					lines.push(`s[sp - 1] = vm.createPrimitiveArray(${code[pc + 1]}, s[sp - 1]);${fall}`);
 					break;
 				case 0xbd: {
 					const cn = cpClassName(cp, readU16(code, pc + 1));
-					lines.push(`s[sp - 1] = vm.createObjectArray(${JSON.stringify(cn)}, s[sp - 1]); pc = ${nextPc}; break;`);
+					lines.push(`s[sp - 1] = vm.createObjectArray(${JSON.stringify(cn)}, s[sp - 1]);${fall}`);
 					break;
 				}
 				case 0xbe:
-					lines.push(`s[sp - 1] = vm.arrayLength(s[sp - 1]); pc = ${nextPc}; break;`);
+					lines.push(`arr = s[sp - 1]; s[sp - 1] = arr && arr.array ? arr.array.length : vm.arrayLength(arr);${fall}`);
 					break;
 				case 0xbf:
 					lines.push(`vm.throwObject(s[--sp]);`);
 					break;
 				case 0xc0: {
 					const cn = cpClassName(cp, readU16(code, pc + 1));
-					lines.push(`vm.checkCast(s[sp - 1], ${JSON.stringify(cn)}); pc = ${nextPc}; break;`);
+					lines.push(`vm.checkCast(s[sp - 1], ${JSON.stringify(cn)});${fall}`);
 					break;
 				}
 				case 0xc1: {
 					const cn = cpClassName(cp, readU16(code, pc + 1));
-					lines.push(`s[sp - 1] = vm.instanceOf(s[sp - 1], ${JSON.stringify(cn)}); pc = ${nextPc}; break;`);
+					lines.push(`s[sp - 1] = vm.instanceOf(s[sp - 1], ${JSON.stringify(cn)});${fall}`);
 					break;
 				}
 				case 0xc2:
 				case 0xc3:
-					lines.push(`sp--; pc = ${nextPc}; break;`);
+					lines.push(`sp--;${fall}`);
 					break;
 				case 0xc5: {
 					const cn = cpClassName(cp, readU16(code, pc + 1));
 					const dims = code[pc + 3];
-					lines.push(`{ const da = new Array(${dims}); for (let i = ${dims - 1}; i >= 0; i--) da[i] = s[--sp]; s[sp++] = vm.createMultiArray(${JSON.stringify(cn)}, da); } pc = ${nextPc}; break;`);
+					lines.push(`{ const da = new Array(${dims}); for (let i = ${dims - 1}; i >= 0; i--) da[i] = s[--sp]; s[sp++] = vm.createMultiArray(${JSON.stringify(cn)}, da); }${fall}`);
 					break;
 				}
 				case 0xc6:
-					lines.push(`pc = s[--sp] == null ? ${pc + readI16(code, pc + 1)} : ${nextPc}; break;`);
+					lines.push(`if (s[--sp] == null) { pc = ${pc + readI16(code, pc + 1)}; break; }${fall}`);
 					break;
 				case 0xc7:
-					lines.push(`pc = s[--sp] != null ? ${pc + readI16(code, pc + 1)} : ${nextPc}; break;`);
+					lines.push(`if (s[--sp] != null) { pc = ${pc + readI16(code, pc + 1)}; break; }${fall}`);
 					break;
 				case 0xc8:
 					lines.push(`pc = ${pc + readI32(code, pc + 1)}; break;`);
@@ -1771,16 +2079,21 @@ export class JavaVm implements LwjglNativeTarget {
 		}
 
 		const stack: JValue[] = [];
+		const cls = method.cls;
+		const exTable = codeAttr.exceptionTable;
+		const hasEx = exTable.length > 0;
 		let pc = 0;
+		let opPc = 0;
 
-		while (pc < code.length) {
-			if (++this.stats.instructionsExecuted > this.maxInstructions) {
-				throw new Error(`JVM instruction budget exceeded (${this.maxInstructions})`);
-			}
-			const opPc = pc;
+		for (;;) {
 			try {
-				const op = code[pc++];
-				switch (op) {
+				while (pc < code.length) {
+					if (++this.stats.instructionsExecuted > this.maxInstructions) {
+						throw new Error(`JVM instruction budget exceeded (${this.maxInstructions})`);
+					}
+					opPc = pc;
+					const op = code[pc++];
+					switch (op) {
 					case 0x00: // nop
 						break;
 					case 0x01:
@@ -1818,11 +2131,11 @@ export class JavaVm implements LwjglNativeTarget {
 						pc += 2;
 						break;
 					case 0x12:
-						stack.push(this.resolveLdc(cp, code[pc++]));
+						stack.push(this.resolveLdcCached(cls, cp, code[pc++]));
 						break;
 					case 0x13:
 					case 0x14:
-						stack.push(this.resolveLdc(cp, readU16(code, pc)));
+						stack.push(this.resolveLdcCached(cls, cp, readU16(code, pc)));
 						pc += 2;
 						break;
 					case 0x15:
@@ -2402,65 +2715,87 @@ export class JavaVm implements LwjglNativeTarget {
 					case 0xb1:
 						return undefined;
 					case 0xb2: {
-						const ref = cpMemberRef(cp, readU16(code, pc));
+						const ref = this.resolveMemberRefCached(cls, cp, readU16(code, pc));
 						pc += 2;
 						stack.push(this.getStaticField(ref.className, ref.name, ref.descriptor));
 						break;
 					}
 					case 0xb3: {
-						const ref = cpMemberRef(cp, readU16(code, pc));
+						const ref = this.resolveMemberRefCached(cls, cp, readU16(code, pc));
 						pc += 2;
 						this.putStaticField(ref.className, ref.name, ref.descriptor, stack.pop());
 						break;
 					}
 					case 0xb4: {
-						const ref = cpMemberRef(cp, readU16(code, pc));
+						const ref = this.resolveMemberRefCached(cls, cp, readU16(code, pc));
 						pc += 2;
-						stack.push(this.getInstanceField(stack.pop(), ref.name, ref.descriptor));
+						const obj = stack.pop();
+						if (!obj || typeof obj !== 'object') {
+							throw this.createThrowable('java/lang/NullPointerException', `getfield ${ref.name}`);
+						}
+						const fv = (obj as JObject).fields.get(ref.fieldKey);
+						stack.push(fv !== undefined ? fv : ref.defaultVal);
 						break;
 					}
 					case 0xb5: {
-						const ref = cpMemberRef(cp, readU16(code, pc));
+						const ref = this.resolveMemberRefCached(cls, cp, readU16(code, pc));
 						pc += 2;
 						const val = stack.pop();
 						const obj = stack.pop();
-						this.putInstanceField(obj, ref.name, ref.descriptor, val);
+						if (!obj || typeof obj !== 'object') {
+							throw this.createThrowable('java/lang/NullPointerException', `putfield ${ref.name}`);
+						}
+						(obj as JObject).fields.set(ref.fieldKey, val);
 						break;
 					}
 					case 0xb6:
 					case 0xb7:
 					case 0xb8:
 					case 0xb9: {
-						const ref = cpMemberRef(cp, readU16(code, pc));
+						const ref = this.resolveMemberRefCached(cls, cp, readU16(code, pc));
 						pc += op === 0xb9 ? 4 : 2;
-						const pd = parseMethodDescriptor(ref.descriptor);
-						const total = pd.params.length + (op === 0xb8 ? 0 : 1);
-						const callArgs: JValue[] = new Array(total);
-						for (let i = total - 1; i >= 0; i--) callArgs[i] = stack.pop();
+						const total = ref.paramCount + (op === 0xb8 ? 0 : 1);
+						let callArgs: JValue[];
+						if (total === 0) {
+							callArgs = EMPTY_ARGS;
+						} else {
+							callArgs = new Array(total);
+							for (let i = total - 1; i >= 0; i--) callArgs[i] = stack.pop();
+						}
 						const rv =
 							op === 0xb8
 								? this.invokeStatic(ref.className, ref.name, ref.descriptor, callArgs)
 								: op === 0xb7
 									? this.invokeSpecial(ref.className, ref.name, ref.descriptor, callArgs)
 									: this.invokeVirtual(ref.className, ref.name, ref.descriptor, callArgs);
-						if (pd.returnType !== 'V') stack.push(rv);
+						if (ref.returnType !== 'V') stack.push(rv);
 						break;
 					}
 					case 0xba: {
 						const idx = readU16(code, pc);
 						pc += 4;
-						const indy = cp[idx];
-						if (!indy || indy.tag !== ConstantTag.InvokeDynamic) throw new Error('Invalid invokedynamic');
-						const nat = cpNameAndType(cp, indy.nameAndTypeIndex);
-						const pd = parseMethodDescriptor(nat.descriptor);
-						const callArgs: JValue[] = new Array(pd.params.length);
-						for (let i = pd.params.length - 1; i >= 0; i--) callArgs[i] = stack.pop();
-						const rv = this.invokeDynamic(method.cls, idx, callArgs);
-						if (pd.returnType !== 'V') stack.push(rv);
+						let indyDesc = cls.cpCache[idx] as { paramCount: number; returnType: string } | undefined;
+						if (!indyDesc) {
+							const indy = cp[idx];
+							if (!indy || indy.tag !== ConstantTag.InvokeDynamic) throw new Error('Invalid invokedynamic');
+							const nat = cpNameAndType(cp, indy.nameAndTypeIndex);
+							const pd = parseMethodDescriptor(nat.descriptor);
+							indyDesc = { paramCount: pd.params.length, returnType: pd.returnType };
+							cls.cpCache[idx] = indyDesc;
+						}
+						let callArgs: JValue[];
+						if (indyDesc.paramCount === 0) {
+							callArgs = EMPTY_ARGS;
+						} else {
+							callArgs = new Array(indyDesc.paramCount);
+							for (let i = indyDesc.paramCount - 1; i >= 0; i--) callArgs[i] = stack.pop();
+						}
+						const rv = this.invokeDynamic(cls, idx, callArgs);
+						if (indyDesc.returnType !== 'V') stack.push(rv);
 						break;
 					}
 					case 0xbb: {
-						const cn = cpClassName(cp, readU16(code, pc));
+						const cn = this.resolveClassNameCached(cls, cp, readU16(code, pc));
 						pc += 2;
 						stack.push(this.createObject(cn));
 						break;
@@ -2471,7 +2806,7 @@ export class JavaVm implements LwjglNativeTarget {
 						break;
 					}
 					case 0xbd: {
-						const cn = cpClassName(cp, readU16(code, pc));
+						const cn = this.resolveClassNameCached(cls, cp, readU16(code, pc));
 						pc += 2;
 						stack.push(this.createObjectArray(cn, Number(stack.pop())));
 						break;
@@ -2483,13 +2818,13 @@ export class JavaVm implements LwjglNativeTarget {
 						this.throwObject(stack.pop());
 						break;
 					case 0xc0: {
-						const cn = cpClassName(cp, readU16(code, pc));
+						const cn = this.resolveClassNameCached(cls, cp, readU16(code, pc));
 						pc += 2;
 						this.checkCast(stack[stack.length - 1], cn);
 						break;
 					}
 					case 0xc1: {
-						const cn = cpClassName(cp, readU16(code, pc));
+						const cn = this.resolveClassNameCached(cls, cp, readU16(code, pc));
 						pc += 2;
 						stack.push(this.instanceOf(stack.pop(), cn));
 						break;
@@ -2517,7 +2852,7 @@ export class JavaVm implements LwjglNativeTarget {
 						break;
 					}
 					case 0xc5: {
-						const cn = cpClassName(cp, readU16(code, pc));
+						const cn = this.resolveClassNameCached(cls, cp, readU16(code, pc));
 						pc += 2;
 						const dims = code[pc++];
 						const dimLens: number[] = new Array(dims);
@@ -2550,9 +2885,12 @@ export class JavaVm implements LwjglNativeTarget {
 					}
 					default:
 						throw new Error(`Unsupported JVM opcode 0x${op.toString(16)} at pc=${opPc} in ${method.cls.name}.${method.info.name}`);
+					}
 				}
+				return undefined;
 			} catch (err) {
-				const handler = this.matchException(err, method.cls, codeAttr.exceptionTable, opPc);
+				if (!hasEx) throw err;
+				const handler = this.matchException(err, cls, exTable, opPc);
 				if (handler >= 0) {
 					stack.length = 0;
 					stack.push((err as JavaThrowable).throwable);
@@ -2562,8 +2900,6 @@ export class JavaVm implements LwjglNativeTarget {
 				}
 			}
 		}
-
-		return undefined;
 	}
 
 	runMain(mainClassName: string, args: readonly string[] = []): void {
@@ -2618,7 +2954,9 @@ export class JavaVm implements LwjglNativeTarget {
 		});
 		reg('java/lang/Object', 'notify', '()V', () => undefined);
 		reg('java/lang/Object', 'notifyAll', '()V', () => undefined);
-		reg('java/lang/Object', 'wait', '*', () => undefined);
+		reg('java/lang/Object', 'wait', '*', () => {
+			this.pumpCooperativeThreads();
+		});
 		reg('java/lang/Object', 'registerNatives', '()V', () => undefined);
 
 		// Helper: convert a JVM field/type descriptor (I, Ljava/lang/String;, [B, etc.) to a java.lang.Class object
@@ -2719,11 +3057,15 @@ export class JavaVm implements LwjglNativeTarget {
 			const cls = (a[0] as JObject).nativeData as RuntimeClass;
 			const publicOnly = Number(a[1]) !== 0;
 			const cfFields = cls.classFile?.fields ?? [];
-			const filtered = publicOnly ? cfFields.filter((f) => (f.accessFlags & ACC_PUBLIC) !== 0) : cfFields;
-			const arr = this.createObjectArray('java/lang/reflect/Field', filtered.length);
+			const filteredEntries: Array<{ idx: number; f: (typeof cfFields)[number] }> = [];
+			for (let idx = 0; idx < cfFields.length; idx++) {
+				const f = cfFields[idx];
+				if (!publicOnly || (f.accessFlags & ACC_PUBLIC) !== 0) filteredEntries.push({ idx, f });
+			}
+			const arr = this.createObjectArray('java/lang/reflect/Field', filteredEntries.length);
 			const dst = arr.array as JValue[];
-			for (let i = 0; i < filtered.length; i++) {
-				const f = filtered[i];
+			for (let i = 0; i < filteredEntries.length; i++) {
+				const { idx, f } = filteredEntries[i];
 				const fieldObj = this.createObject('java/lang/reflect/Field', {
 					cls: cls.name,
 					field: `${f.name}:${f.descriptor}`,
@@ -2735,7 +3077,7 @@ export class JavaVm implements LwjglNativeTarget {
 				fieldObj.fields.set('name:Ljava/lang/String;', this.internString(f.name));
 				fieldObj.fields.set('type:Ljava/lang/Class;', descToClass(f.descriptor));
 				fieldObj.fields.set('modifiers:I', f.accessFlags);
-				fieldObj.fields.set('slot:I', i);
+				fieldObj.fields.set('slot:I', idx);
 				if (f.signature) {
 					fieldObj.fields.set('signature:Ljava/lang/String;', this.createString(f.signature));
 				}
@@ -2747,11 +3089,15 @@ export class JavaVm implements LwjglNativeTarget {
 			const cls = (a[0] as JObject).nativeData as RuntimeClass;
 			const publicOnly = Number(a[1]) !== 0;
 			const cfMethods = (cls.classFile?.methods ?? []).filter((m) => m.name !== '<init>' && m.name !== '<clinit>');
-			const filtered = publicOnly ? cfMethods.filter((m) => (m.accessFlags & ACC_PUBLIC) !== 0) : cfMethods;
-			const arr = this.createObjectArray('java/lang/reflect/Method', filtered.length);
+			const filteredEntries: Array<{ idx: number; m: (typeof cfMethods)[number] }> = [];
+			for (let idx = 0; idx < cfMethods.length; idx++) {
+				const m = cfMethods[idx];
+				if (!publicOnly || (m.accessFlags & ACC_PUBLIC) !== 0) filteredEntries.push({ idx, m });
+			}
+			const arr = this.createObjectArray('java/lang/reflect/Method', filteredEntries.length);
 			const dst = arr.array as JValue[];
-			for (let i = 0; i < filtered.length; i++) {
-				const m = filtered[i];
+			for (let i = 0; i < filteredEntries.length; i++) {
+				const { idx, m } = filteredEntries[i];
 				const parsed = parseMethodDescriptor(m.descriptor);
 				const paramArr = this.createObjectArray('java/lang/Class', parsed.params.length);
 				const pDst = paramArr.array as JValue[];
@@ -2767,7 +3113,7 @@ export class JavaVm implements LwjglNativeTarget {
 				mObj.fields.set('parameterTypes:[Ljava/lang/Class;', paramArr);
 				mObj.fields.set('exceptionTypes:[Ljava/lang/Class;', this.createObjectArray('java/lang/Class', 0));
 				mObj.fields.set('modifiers:I', m.accessFlags);
-				mObj.fields.set('slot:I', i);
+				mObj.fields.set('slot:I', idx);
 				if (m.signature) {
 					mObj.fields.set('signature:Ljava/lang/String;', this.createString(m.signature));
 				}
@@ -2779,11 +3125,15 @@ export class JavaVm implements LwjglNativeTarget {
 			const cls = (a[0] as JObject).nativeData as RuntimeClass;
 			const publicOnly = Number(a[1]) !== 0;
 			const cfCtors = (cls.classFile?.methods ?? []).filter((m) => m.name === '<init>');
-			const filtered = publicOnly ? cfCtors.filter((m) => (m.accessFlags & ACC_PUBLIC) !== 0) : cfCtors;
-			const arr = this.createObjectArray('java/lang/reflect/Constructor', filtered.length);
+			const filteredEntries: Array<{ idx: number; m: (typeof cfCtors)[number] }> = [];
+			for (let idx = 0; idx < cfCtors.length; idx++) {
+				const m = cfCtors[idx];
+				if (!publicOnly || (m.accessFlags & ACC_PUBLIC) !== 0) filteredEntries.push({ idx, m });
+			}
+			const arr = this.createObjectArray('java/lang/reflect/Constructor', filteredEntries.length);
 			const dst = arr.array as JValue[];
-			for (let i = 0; i < filtered.length; i++) {
-				const m = filtered[i];
+			for (let i = 0; i < filteredEntries.length; i++) {
+				const { idx, m } = filteredEntries[i];
 				const parsed = parseMethodDescriptor(m.descriptor);
 				const paramArr = this.createObjectArray('java/lang/Class', parsed.params.length);
 				const pDst = paramArr.array as JValue[];
@@ -2797,7 +3147,7 @@ export class JavaVm implements LwjglNativeTarget {
 				cObj.fields.set('parameterTypes:[Ljava/lang/Class;', paramArr);
 				cObj.fields.set('exceptionTypes:[Ljava/lang/Class;', this.createObjectArray('java/lang/Class', 0));
 				cObj.fields.set('modifiers:I', m.accessFlags);
-				cObj.fields.set('slot:I', i);
+				cObj.fields.set('slot:I', idx);
 				if (m.signature) {
 					cObj.fields.set('signature:Ljava/lang/String;', this.createString(m.signature));
 				}
@@ -2839,8 +3189,7 @@ export class JavaVm implements LwjglNativeTarget {
 				const pkg = cls.name.includes('/') ? cls.name.slice(0, cls.name.lastIndexOf('/') + 1) : '';
 				path = pkg + path;
 			}
-			const data = this.classPath.getResourceSync(path);
-			if (!data) return null;
+			if (!this.classPath.hasResourceOrDirSync(path)) return null;
 			return makeResourceUrl(path);
 		});
 		reg('java/lang/Class', 'getResourceAsStream', '(Ljava/lang/String;)Ljava/io/InputStream;', (a) => {
@@ -2880,8 +3229,7 @@ export class JavaVm implements LwjglNativeTarget {
 		});
 		reg('java/lang/ClassLoader', 'getResource', '(Ljava/lang/String;)Ljava/net/URL;', (a) => {
 			const p = this.extractString(a[1]);
-			const data = this.classPath.getResourceSync(p);
-			if (!data) return null;
+			if (!this.classPath.hasResourceOrDirSync(p)) return null;
 			return makeResourceUrl(p);
 		});
 		reg('java/lang/ClassLoader', 'getResourceAsStream', '(Ljava/lang/String;)Ljava/io/InputStream;', (a) => {
@@ -2889,6 +3237,133 @@ export class JavaVm implements LwjglNativeTarget {
 			if (!data) return null;
 			return makeByteArrayInputStream(data);
 		});
+		reg('java/net/URL', 'toExternalForm', '()Ljava/lang/String;', (a) => {
+			const self = a[0] as JObject;
+			const nd = self.nativeData as { urlStr?: string } | undefined;
+			if (nd?.urlStr) return this.createString(nd.urlStr);
+			const proto = this.extractString(self.fields.get('protocol:Ljava/lang/String;'));
+			const auth = this.extractString(self.fields.get('authority:Ljava/lang/String;'));
+			const file = this.extractString(self.fields.get('file:Ljava/lang/String;'));
+			return this.createString(auth ? `${proto}://${auth}${file}` : `${proto}:${file}`);
+		});
+		reg('java/net/URL', 'toURI', '()Ljava/net/URI;', (a) => {
+			const ext = this.invokeVirtual('java/net/URL', 'toExternalForm', '()Ljava/lang/String;', [a[0]]);
+			const uri = this.createObject('java/net/URI');
+			this.invokeSpecial('java/net/URI', '<init>', '(Ljava/lang/String;)V', [uri, ext]);
+			return uri;
+		});
+
+		// Virtual jar: FileSystem / Path / Files support (used by CraftingManager, AdvancementManager, etc.)
+		const makeJarPath = (p: string): JObject => {
+			const norm = '/' + p.replace(/^\/+/, '').replace(/\/+$/, '');
+			return this.createObject('java/nio/file/Path', { kind: 'jarpath', path: norm });
+		};
+		reg('java/nio/file/FileSystems', 'newFileSystem', '(Ljava/net/URI;Ljava/util/Map;Ljava/lang/ClassLoader;)Ljava/nio/file/FileSystem;', (a) => {
+			const uriStr = this.extractString(this.invokeVirtual('java/net/URI', 'toString', '()Ljava/lang/String;', [a[0]]));
+			if (uriStr.startsWith('jar:')) {
+				return this.createObject('java/nio/file/FileSystem', { kind: 'jarfs', uri: uriStr });
+			}
+			throw this.createThrowable('java/nio/file/ProviderNotFoundException', `Provider not found for ${uriStr}`);
+		});
+		reg('java/nio/file/FileSystem', 'getPath', '(Ljava/lang/String;[Ljava/lang/String;)Ljava/nio/file/Path;', (a) => {
+			let p = this.extractString(a[1]);
+			const more = ((a[2] as JObject | null)?.array as JValue[] | undefined) ?? [];
+			for (const seg of more) {
+				const s = this.extractString(seg);
+				if (s) p = p.endsWith('/') ? p + s : `${p}/${s}`;
+			}
+			return makeJarPath(p);
+		});
+		reg('java/nio/file/FileSystem', 'close', '()V', () => undefined);
+		reg('java/nio/file/Path', 'toString', '()Ljava/lang/String;', (a) => {
+			const nd = (a[0] as JObject).nativeData as { kind?: string; path?: string } | undefined;
+			return this.createString(nd?.path ?? '');
+		});
+		reg('java/nio/file/Path', 'relativize', '(Ljava/nio/file/Path;)Ljava/nio/file/Path;', (a) => {
+			const base = ((a[0] as JObject).nativeData as { path?: string } | undefined)?.path ?? '';
+			const other = ((a[1] as JObject).nativeData as { path?: string } | undefined)?.path ?? '';
+			const prefix = base.endsWith('/') ? base : `${base}/`;
+			const rel = other.startsWith(prefix) ? other.slice(prefix.length) : other.replace(/^\/+/, '');
+			return this.createObject('java/nio/file/Path', { kind: 'jarpath', path: rel });
+		});
+		reg('java/nio/file/Path', 'getFileName', '()Ljava/nio/file/Path;', (a) => {
+			const p = ((a[0] as JObject).nativeData as { path?: string } | undefined)?.path ?? '';
+			const idx = p.lastIndexOf('/');
+			return this.createObject('java/nio/file/Path', { kind: 'jarpath', path: idx >= 0 ? p.slice(idx + 1) : p });
+		});
+		const jarWalk = (pathObj: JObject): JObject => {
+			const nd = pathObj.nativeData as { kind?: string; path?: string } | undefined;
+			const startPath = nd?.path ?? '';
+			const entries = this.classPath.listResourcesSync(startPath);
+			const list = this.createObject('java/util/ArrayList');
+			this.invokeSpecial('java/util/ArrayList', '<init>', '(I)V', [list, entries.length]);
+			for (const entry of entries) {
+				this.invokeVirtual('java/util/ArrayList', 'add', '(Ljava/lang/Object;)Z', [list, makeJarPath(entry)]);
+			}
+			return this.invokeVirtual('java/util/Collection', 'stream', '()Ljava/util/stream/Stream;', [list]) as JObject;
+		};
+		reg('java/nio/file/Files', 'walk', '(Ljava/nio/file/Path;[Ljava/nio/file/FileVisitOption;)Ljava/util/stream/Stream;', (a) => jarWalk(a[0] as JObject));
+		reg('java/nio/file/Files', 'walk', '(Ljava/nio/file/Path;I[Ljava/nio/file/FileVisitOption;)Ljava/util/stream/Stream;', (a) => jarWalk(a[0] as JObject));
+		const openJarPathStream = (pathObj: JObject): JObject => {
+			const nd = pathObj.nativeData as { kind?: string; path?: string } | undefined;
+			const clean = (nd?.path ?? '').replace(/^\/+/, '');
+			const bytes = this.classPath.getResourceSync(clean);
+			if (!bytes) throw this.createThrowable('java/nio/file/NoSuchFileException', clean);
+			return makeByteArrayInputStream(bytes);
+		};
+		reg('java/nio/file/Files', 'newInputStream', '(Ljava/nio/file/Path;[Ljava/nio/file/OpenOption;)Ljava/io/InputStream;', (a) =>
+			openJarPathStream(a[0] as JObject)
+		);
+		const makeJarBufferedReader = (pathObj: JObject): JObject => {
+			const bis = openJarPathStream(pathObj);
+			const isr = this.createObject('java/io/InputStreamReader');
+			this.invokeSpecial('java/io/InputStreamReader', '<init>', '(Ljava/io/InputStream;Ljava/lang/String;)V', [
+				isr,
+				bis,
+				this.createString('UTF-8'),
+			]);
+			const br = this.createObject('java/io/BufferedReader');
+			this.invokeSpecial('java/io/BufferedReader', '<init>', '(Ljava/io/Reader;)V', [br, isr]);
+			return br;
+		};
+		reg('java/nio/file/Files', 'newBufferedReader', '(Ljava/nio/file/Path;)Ljava/io/BufferedReader;', (a) =>
+			makeJarBufferedReader(a[0] as JObject)
+		);
+		reg('java/nio/file/Files', 'newBufferedReader', '(Ljava/nio/file/Path;Ljava/nio/charset/Charset;)Ljava/io/BufferedReader;', (a) =>
+			makeJarBufferedReader(a[0] as JObject)
+		);
+		reg('java/nio/file/Files', 'exists', '(Ljava/nio/file/Path;[Ljava/nio/file/LinkOption;)Z', (a) => {
+			const nd = (a[0] as JObject)?.nativeData as { kind?: string; path?: string } | undefined;
+			if (nd?.kind === 'jarpath') {
+				return this.classPath.hasResourceOrDirSync(nd.path ?? '') ? 1 : 0;
+			}
+			return 0;
+		});
+
+		// Lightweight in-memory Selector for Netty NioEventLoopGroup (LocalServerChannel / LocalChannel)
+		reg('sun/nio/ch/WindowsSelectorProvider', 'openSelector', '()Ljava/nio/channels/spi/AbstractSelector;', (a) => {
+			const sel = this.createObject('java/nio/channels/spi/AbstractSelector', { open: true });
+			sel.fields.set('provider:Ljava/nio/channels/spi/SelectorProvider;', a[0]);
+			const openAtom = this.createObject('java/util/concurrent/atomic/AtomicBoolean');
+			openAtom.fields.set('value:I', 1);
+			sel.fields.set('selectorOpen:Ljava/util/concurrent/atomic/AtomicBoolean;', openAtom);
+			return sel;
+		});
+		reg('java/nio/channels/spi/AbstractSelector', 'selectedKeys', '()Ljava/util/Set;', () => {
+			const s = this.createObject('java/util/HashSet');
+			this.invokeSpecial('java/util/HashSet', '<init>', '()V', [s]);
+			return s;
+		});
+		reg('java/nio/channels/spi/AbstractSelector', 'keys', '()Ljava/util/Set;', () => {
+			const s = this.createObject('java/util/HashSet');
+			this.invokeSpecial('java/util/HashSet', '<init>', '()V', [s]);
+			return s;
+		});
+		reg('java/nio/channels/spi/AbstractSelector', 'select', '()I', () => 0);
+		reg('java/nio/channels/spi/AbstractSelector', 'select', '(J)I', () => 0);
+		reg('java/nio/channels/spi/AbstractSelector', 'selectNow', '()I', () => 0);
+		reg('java/nio/channels/spi/AbstractSelector', 'wakeup', '()Ljava/nio/channels/Selector;', (a) => a[0]);
+		reg('java/nio/channels/spi/AbstractSelector', 'implCloseSelector', '()V', () => undefined);
 		reg('java/net/URL', 'openStream', '()Ljava/io/InputStream;', (a) => {
 			const nd = (a[0] as JObject).nativeData as { resourcePath?: string } | undefined;
 			if (nd?.resourcePath) {
@@ -2969,6 +3444,7 @@ export class JavaVm implements LwjglNativeTarget {
 			return val !== undefined ? this.createString(val) : null;
 		});
 		reg('sun/misc/VM', 'isBooted', '()Z', () => 1);
+		reg('sun/misc/VM', 'maxDirectMemory', '()J', () => 536870912n);
 		reg('sun/misc/URLClassPath', 'getLookupCacheURLs', '(Ljava/lang/ClassLoader;)[Ljava/net/URL;', () => null);
 		reg('java/lang/System', 'lineSeparator', '()Ljava/lang/String;', () => this.createString('\n'));
 		reg('java/lang/System', 'setIn0', '(Ljava/io/InputStream;)V', (a) => {
@@ -2993,7 +3469,10 @@ export class JavaVm implements LwjglNativeTarget {
 			const dstPos = Number(a[3]);
 			const len = Number(a[4]);
 			if (!src || !dst) throw this.createThrowable('java/lang/NullPointerException', 'arraycopy');
-			if (src === dst && dstPos > srcPos) {
+			if (len <= 0) return undefined;
+			if (!Array.isArray(src) && !Array.isArray(dst) && src.constructor === dst.constructor) {
+				(dst as Int32Array).set((src as Int32Array).subarray(srcPos, srcPos + len), dstPos);
+			} else if (src === dst && dstPos > srcPos) {
 				for (let i = len - 1; i >= 0; i--) (dst as JValue[])[dstPos + i] = (src as JValue[])[srcPos + i];
 			} else {
 				for (let i = 0; i < len; i++) (dst as JValue[])[dstPos + i] = (src as JValue[])[srcPos + i];
@@ -3482,9 +3961,7 @@ export class JavaVm implements LwjglNativeTarget {
 			if (!rtObj) rtObj = this.createObject('java/lang/Runtime');
 			return rtObj;
 		});
-		reg('java/lang/Runtime', 'availableProcessors', '()I', () =>
-			typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 4 : 4
-		);
+		reg('java/lang/Runtime', 'availableProcessors', '()I', () => 2);
 		reg('java/lang/Runtime', 'maxMemory', '()J', () => 2147483648n);
 		reg('java/lang/Runtime', 'totalMemory', '()J', () => 536870912n);
 		reg('java/lang/Runtime', 'freeMemory', '()J', () => 402653184n);
@@ -3515,8 +3992,160 @@ export class JavaVm implements LwjglNativeTarget {
 			mainThreadGroup.fields.set('threads:[Ljava/lang/Thread;', threadsArr);
 			return mainThread;
 		};
+		const getThreadName = (self: JObject): string => {
+			const ndName = (self.nativeData as { name?: string } | undefined)?.name;
+			if (ndName) return ndName;
+			const nameArr = self.fields.get('name:[C') as JObject | undefined;
+			if (nameArr?.array instanceof Uint16Array) {
+				let s = '';
+				for (let i = 0; i < nameArr.array.length; i++) s += String.fromCharCode(nameArr.array[i]);
+				return s;
+			}
+			return 'Thread';
+		};
+		const startJavaThread = (t: JObject): void => {
+			const target = (t.fields.get('target:Ljava/lang/Runnable;') as JObject | null | undefined) ?? t;
+			const name = getThreadName(t);
+			const targetClsName = target.cls.name;
+			this.onThreadStart?.(name, targetClsName);
+			t.fields.set('threadStatus:I', 5);
+
+			// 1. MinecraftServer / IntegratedServer ("Server thread")
+			if (this.isAssignableFrom('net/minecraft/server/MinecraftServer', target.cls)) {
+				let phase = 0; // 0 = init, 1 = ticking, 2 = done
+				this.coopThreads.push({
+					threadObj: t,
+					name,
+					alive: true,
+					step: () => {
+						if (phase === 0) {
+							target.fields.set('aa:Ljava/lang/Thread;', t);
+							const ok = Number(this.invokeVirtual(targetClsName, 'j', '()Z', [target]) ?? 0);
+							if (ok !== 0) {
+								target.fields.set('ab:J', BigInt(Date.now()));
+								target.fields.set('Q:Z', 1);
+								phase = 1;
+								return true;
+							}
+							phase = 2;
+							target.fields.set('x:Z', 1);
+							return false;
+						}
+						if (phase === 1) {
+							if (Number(target.fields.get('w:Z') ?? 0) === 0) {
+								try {
+									this.invokeVirtual(targetClsName, 'u', '()V', [target]);
+								} finally {
+									target.fields.set('x:Z', 1);
+									phase = 2;
+								}
+								return false;
+							}
+							target.fields.set('ab:J', BigInt(Date.now()));
+							this.invokeVirtual(targetClsName, 'C', '()V', [target]);
+							return true;
+						}
+						return false;
+					},
+				});
+				return;
+			}
+
+			// 2. ThreadedFileIOBase (bgx in MC 1.12.2): pump processQueue() (c()V)
+			if (targetClsName === 'bgx') {
+				this.coopThreads.push({
+					threadObj: t,
+					name,
+					alive: true,
+					step: () => {
+						this.invokeVirtual('bgx', 'c', '()V', [target]);
+						return true;
+					},
+				});
+				return;
+			}
+
+			// 3. ChunkRenderWorker (bxn in MC 1.12.2): pump pending chunk compile tasks without blocking
+			if (targetClsName === 'bxn') {
+				this.coopThreads.push({
+					threadObj: t,
+					name,
+					alive: true,
+					step: () => {
+						if (Number(target.fields.get('d:Z') ?? 1) === 0) return false;
+						const dispatcher = target.fields.get('b:Lbxm;') as JObject | null | undefined;
+						if (!dispatcher) return false;
+						const queue = dispatcher.fields.get('f:Ljava/util/concurrent/PriorityBlockingQueue;') as JObject | null | undefined;
+						if (!queue) return true;
+						for (let k = 0; k < 4; k++) {
+							const task = this.invokeVirtual(queue.cls.name, 'poll', '()Ljava/lang/Object;', [queue]) as JObject | null;
+							if (!task) break;
+							this.invokeVirtual('bxn', 'a', '(Lbxk;)V', [target, task]);
+						}
+						return true;
+					},
+				});
+				return;
+			}
+
+			// 4. Netty SingleThreadEventExecutor worker threads (possibly wrapped in DefaultRunnableDecorator)
+			let unwrappedTarget = target;
+			if (unwrappedTarget.cls.name.includes('DefaultRunnableDecorator')) {
+				const inner = unwrappedTarget.fields.get('r:Ljava/lang/Runnable;') as JObject | null | undefined;
+				if (inner) unwrappedTarget = inner;
+			}
+			if (unwrappedTarget.cls.name.startsWith('io/netty/util/concurrent/SingleThreadEventExecutor')) {
+				const exec = (unwrappedTarget.fields.get('this$0:Lio/netty/util/concurrent/SingleThreadEventExecutor;') ??
+					Array.from(unwrappedTarget.fields.values()).find(
+						(v) => v && typeof v === 'object' && this.isAssignableFrom('io/netty/util/concurrent/SingleThreadEventExecutor', (v as JObject).cls)
+					)) as JObject | undefined;
+				if (exec) {
+					exec.fields.set('thread:Ljava/lang/Thread;', t);
+					this.coopThreads.push({
+						threadObj: t,
+						name,
+						alive: true,
+						step: () => {
+							const state = Number(exec.fields.get('state:I') ?? 2);
+							if (state >= 3) return false;
+							this.invokeVirtual(exec.cls.name, 'runAllTasks', '()Z', [exec]);
+							return true;
+						},
+					});
+					const prev = this.currentThreadObj;
+					this.currentThreadObj = t;
+					try {
+						this.invokeVirtual(exec.cls.name, 'runAllTasks', '()Z', [exec]);
+					} finally {
+						this.currentThreadObj = prev;
+					}
+					return;
+				}
+			}
+		};
+
+		// Fast 5x5 (25 chunks) spawn area preload instead of 25x25 (625 chunks) so world creation
+		// finishes in seconds instead of stalling for minutes; surrounding chunks stream dynamically.
+		reg('net/minecraft/server/MinecraftServer', 'l', '()V', (a) => {
+			const server = a[0] as JObject;
+			const worldsArr = (server.fields.get('d:[Loo;') as JObject | null | undefined)?.array as JValue[] | undefined;
+			const overworld = worldsArr?.[0] as JObject | null | undefined;
+			if (!overworld) return;
+			const spawn = this.invokeVirtual('oo', 'T', '()Let;', [overworld]) as JObject | null;
+			const chunkProvider = this.invokeVirtual('oo', 'r', '()Lon;', [overworld]) as JObject | null;
+			if (!spawn || !chunkProvider) return;
+			const sx = Number(this.invokeVirtual('et', 'p', '()I', [spawn]) ?? 0) | 0;
+			const sz = Number(this.invokeVirtual('et', 'r', '()I', [spawn]) ?? 0) | 0;
+			for (let dx = -32; dx <= 32; dx += 16) {
+				for (let dz = -32; dz <= 32; dz += 16) {
+					this.invokeVirtual('on', 'c', '(II)Laxw;', [chunkProvider, (sx + dx) >> 4, (sz + dz) >> 4]);
+				}
+			}
+			this.invokeVirtual('net/minecraft/server/MinecraftServer', 't', '()V', [server]);
+		});
+
 		reg('java/lang/Thread', 'registerNatives', '()V', () => undefined);
-		reg('java/lang/Thread', 'currentThread', '()Ljava/lang/Thread;', () => getMainThread());
+		reg('java/lang/Thread', 'currentThread', '()Ljava/lang/Thread;', () => this.currentThreadObj ?? getMainThread());
 		reg('java/lang/Thread', 'setName', '(Ljava/lang/String;)V', (a) => {
 			const self = a[0] as JObject;
 			const s = this.extractString(a[1]);
@@ -3527,30 +4156,29 @@ export class JavaVm implements LwjglNativeTarget {
 			for (let i = 0; i < s.length; i++) dst[i] = s.charCodeAt(i);
 			self.fields.set('name:[C', chars);
 		});
-		reg('java/lang/Thread', 'getName', '()Ljava/lang/String;', (a) => {
-			const self = a[0] as JObject;
-			const ndName = (self.nativeData as { name?: string } | undefined)?.name;
-			if (ndName) return this.createString(ndName);
-			const nameArr = self.fields.get('name:[C') as JObject | undefined;
-			if (nameArr?.array instanceof Uint16Array) {
-				let s = '';
-				for (let i = 0; i < nameArr.array.length; i++) s += String.fromCharCode(nameArr.array[i]);
-				return this.createString(s);
-			}
-			return this.createString('Thread');
+		reg('java/lang/Thread', 'getName', '()Ljava/lang/String;', (a) => this.createString(getThreadName(a[0] as JObject)));
+		reg('java/lang/Thread', 'sleep', '(J)V', () => {
+			this.pumpCooperativeThreads();
 		});
-		reg('java/lang/Thread', 'sleep', '(J)V', () => undefined);
-		reg('java/lang/Thread', 'yield', '()V', () => undefined);
-		reg('java/lang/Thread', 'start', '()V', () => undefined);
-		reg('java/lang/Thread', 'start0', '()V', () => undefined);
+		reg('java/lang/Thread', 'yield', '()V', () => {
+			this.pumpCooperativeThreads();
+		});
+		reg('java/lang/Thread', 'start', '()V', (a) => startJavaThread(a[0] as JObject));
+		reg('java/lang/Thread', 'start0', '()V', (a) => startJavaThread(a[0] as JObject));
 		reg('java/lang/Thread', 'setPriority0', '(I)V', () => undefined);
-		reg('java/lang/Thread', 'isAlive', '()Z', (a) => (a[0] === mainThread ? 1 : 0));
+		reg('java/lang/Thread', 'isAlive', '()Z', (a) => {
+			const self = a[0] as JObject;
+			if (self === mainThread) return 1;
+			return this.coopThreads.some((ct) => ct.threadObj === self && ct.alive) ? 1 : 0;
+		});
 		reg('java/lang/Thread', 'isInterrupted', '(Z)Z', () => 0);
 		reg('java/lang/Thread', 'interrupt0', '()V', () => undefined);
 		reg('java/lang/Thread', 'holdsLock', '(Ljava/lang/Object;)Z', () => 1);
 		reg('java/lang/Thread', 'getThreads', '()[Ljava/lang/Thread;', () => {
-			const arr = this.createObjectArray('java/lang/Thread', 1);
-			(arr.array as JValue[])[0] = getMainThread();
+			const alive = [getMainThread(), ...this.coopThreads.filter((ct) => ct.alive).map((ct) => ct.threadObj)];
+			const arr = this.createObjectArray('java/lang/Thread', alive.length);
+			const dst = arr.array as JValue[];
+			for (let i = 0; i < alive.length; i++) dst[i] = alive[i];
 			return arr;
 		});
 
@@ -3756,7 +4384,9 @@ export class JavaVm implements LwjglNativeTarget {
 				if (found) fDesc = found.descriptor;
 			}
 			const mods = Number(fieldObj.fields.get('modifiers:I') ?? 0);
-			return { cls: clsName, field: `${fName}:${fDesc}`, isStatic: (mods & ACC_STATIC) !== 0 };
+			const isStatic = (mods & ACC_STATIC) !== 0;
+			const fieldKey = isStatic ? `${fName}:${fDesc}` : this.resolveInstanceFieldKey(clsName, fName, fDesc);
+			return { cls: clsName, field: fieldKey, isStatic };
 		};
 		const fieldOffsetOf = (fieldObj: JObject): bigint => {
 			const meta = getFieldMeta(fieldObj);
@@ -3895,6 +4525,11 @@ export class JavaVm implements LwjglNativeTarget {
 			'C:\\Temp',
 		]);
 		const vfsFiles = new Map<string, Uint8Array>();
+		// Default low renderDistance (3 chunks) so integrated server + chunk meshing stay responsive
+		vfsFiles.set(
+			'C:\\Users\\Player\\.minecraft\\options.txt',
+			new TextEncoder().encode('renderDistance:3\nmaxFps:60\nuseVbo:true\nsnooperEnabled:false\n')
+		);
 		// Synthesize minimal valid OpenJDK 8 currency.data (format version 3) so java.util.Currency & DecimalFormatSymbols initialize cleanly
 		{
 			const curBuf = new Uint8Array(12 + 26 * 26 * 4 + 32);
@@ -3967,6 +4602,146 @@ export class JavaVm implements LwjglNativeTarget {
 			if (vfsFiles.has(p)) return 0;
 			vfsFiles.set(p, new Uint8Array(0));
 			return 1;
+		});
+		reg('java/io/WinNTFileSystem', 'rename0', '(Ljava/io/File;Ljava/io/File;)Z', (a) => {
+			const src = normVfsPath(a[1]);
+			const dst = normVfsPath(a[2]);
+			if (vfsFiles.has(src)) {
+				const data = vfsFiles.get(src)!;
+				vfsFiles.delete(src);
+				vfsFiles.set(dst, data);
+				return 1;
+			}
+			if (vfsDirs.has(src)) {
+				vfsDirs.delete(src);
+				vfsDirs.add(dst);
+				const prefix = src + '\\';
+				const toMoveFiles: Array<[string, Uint8Array]> = [];
+				for (const [k, v] of vfsFiles) {
+					if (k.startsWith(prefix)) toMoveFiles.push([k, v]);
+				}
+				for (const [k, v] of toMoveFiles) {
+					vfsFiles.delete(k);
+					vfsFiles.set(dst + k.slice(src.length), v);
+				}
+				const toMoveDirs: string[] = [];
+				for (const d of vfsDirs) {
+					if (d.startsWith(prefix)) toMoveDirs.push(d);
+				}
+				for (const d of toMoveDirs) {
+					vfsDirs.delete(d);
+					vfsDirs.add(dst + d.slice(src.length));
+				}
+				return 1;
+			}
+			return 0;
+		});
+		reg('java/io/WinNTFileSystem', 'getLastModifiedTime', '(Ljava/io/File;)J', (a) => {
+			const p = normVfsPath(a[1]);
+			return vfsFiles.has(p) || vfsDirs.has(p) ? BigInt(Date.now()) : 0n;
+		});
+		reg('java/io/WinNTFileSystem', 'setLastModifiedTime', '(Ljava/io/File;J)Z', () => 1);
+		reg('java/io/WinNTFileSystem', 'setPermission', '(Ljava/io/File;IZZ)Z', () => 1);
+		reg('java/io/WinNTFileSystem', 'setReadOnly', '(Ljava/io/File;)Z', () => 1);
+		reg('java/io/WinNTFileSystem', 'getSpace0', '(Ljava/io/File;I)J', () => 1073741824n);
+		reg('java/io/WinNTFileSystem', 'listRoots0', '()I', () => 1 << 2); // C:\
+		reg('java/io/WinNTFileSystem', 'getDriveDirectory', '(I)Ljava/lang/String;', () => this.createString('C:\\'));
+
+		// java.io.RandomAccessFile (backed by vfsFiles, used by Anvil .mca RegionFile)
+		interface RafState {
+			path: string;
+			buf: Uint8Array;
+			len: number;
+			pos: number;
+			writable: boolean;
+		}
+		const rafSync = (st: RafState): void => {
+			vfsFiles.set(st.path, st.buf.subarray(0, st.len).slice());
+		};
+		const rafEnsureCap = (st: RafState, needed: number): void => {
+			if (needed <= st.buf.length) return;
+			let cap = Math.max(4096, st.buf.length * 2);
+			while (cap < needed) cap *= 2;
+			const next = new Uint8Array(cap);
+			next.set(st.buf.subarray(0, st.len));
+			st.buf = next;
+		};
+		reg('java/io/RandomAccessFile', 'initIDs', '()V', () => undefined);
+		reg('java/io/RandomAccessFile', 'open0', '(Ljava/lang/String;I)V', (a) => {
+			const self = a[0] as JObject;
+			const p = this.extractString(a[1]).replace(/\//g, '\\').replace(/\\+$/, '');
+			const mode = Number(a[2]) | 0;
+			const writable = (mode & 2) !== 0; // O_RDWR
+			const existing = vfsFiles.get(p);
+			if (!existing && !writable) {
+				throw this.createThrowable('java/io/FileNotFoundException', `${p} (The system cannot find the file specified)`);
+			}
+			const initBytes = existing ? existing.slice() : new Uint8Array(0);
+			const st: RafState = { path: p, buf: initBytes, len: initBytes.length, pos: 0, writable };
+			self.nativeData = st;
+			if (!existing && writable) vfsFiles.set(p, new Uint8Array(0));
+		});
+		reg('java/io/RandomAccessFile', 'read0', '()I', (a) => {
+			const st = (a[0] as JObject).nativeData as RafState | undefined;
+			if (!st || st.pos >= st.len) return -1;
+			return st.buf[st.pos++];
+		});
+		reg('java/io/RandomAccessFile', 'readBytes', '([BII)I', (a) => {
+			const st = (a[0] as JObject).nativeData as RafState | undefined;
+			const dst = (a[1] as JObject)?.array as Int8Array | undefined;
+			const off = Number(a[2]) | 0;
+			const len = Number(a[3]) | 0;
+			if (!st || !dst || st.pos >= st.len) return -1;
+			const n = Math.min(len, st.len - st.pos, dst.length - off);
+			if (n <= 0) return -1;
+			for (let i = 0; i < n; i++) dst[off + i] = st.buf[st.pos++];
+			return n;
+		});
+		reg('java/io/RandomAccessFile', 'write0', '(I)V', (a) => {
+			const st = (a[0] as JObject).nativeData as RafState | undefined;
+			if (!st) return;
+			rafEnsureCap(st, st.pos + 1);
+			st.buf[st.pos++] = Number(a[1]) & 0xff;
+			if (st.pos > st.len) st.len = st.pos;
+			rafSync(st);
+		});
+		reg('java/io/RandomAccessFile', 'writeBytes', '([BII)V', (a) => {
+			const st = (a[0] as JObject).nativeData as RafState | undefined;
+			const src = (a[1] as JObject)?.array as Int8Array | undefined;
+			const off = Number(a[2]) | 0;
+			const len = Number(a[3]) | 0;
+			if (!st || !src || len <= 0) return;
+			const n = Math.min(len, src.length - off);
+			rafEnsureCap(st, st.pos + n);
+			for (let i = 0; i < n; i++) st.buf[st.pos++] = src[off + i] & 0xff;
+			if (st.pos > st.len) st.len = st.pos;
+			rafSync(st);
+		});
+		reg('java/io/RandomAccessFile', 'getFilePointer', '()J', (a) => {
+			const st = (a[0] as JObject).nativeData as RafState | undefined;
+			return BigInt(st?.pos ?? 0);
+		});
+		reg('java/io/RandomAccessFile', 'seek0', '(J)V', (a) => {
+			const st = (a[0] as JObject).nativeData as RafState | undefined;
+			if (st) st.pos = Math.max(0, Number(a[1]));
+		});
+		reg('java/io/RandomAccessFile', 'length', '()J', (a) => {
+			const st = (a[0] as JObject).nativeData as RafState | undefined;
+			return BigInt(st?.len ?? 0);
+		});
+		reg('java/io/RandomAccessFile', 'setLength', '(J)V', (a) => {
+			const st = (a[0] as JObject).nativeData as RafState | undefined;
+			if (!st) return;
+			const newLen = Math.max(0, Number(a[1]));
+			rafEnsureCap(st, newLen);
+			if (newLen > st.len) st.buf.fill(0, st.len, newLen);
+			st.len = newLen;
+			if (st.pos > st.len) st.pos = st.len;
+			rafSync(st);
+		});
+		reg('java/io/RandomAccessFile', 'close0', '()V', (a) => {
+			const st = (a[0] as JObject).nativeData as RafState | undefined;
+			if (st && st.writable) rafSync(st);
 		});
 
 		// java.io.FileDescriptor, FileInputStream, FileOutputStream (backed by vfsFiles)
@@ -4145,7 +4920,9 @@ export class JavaVm implements LwjglNativeTarget {
 		reg('sun/misc/Unsafe', 'loadFence', '()V', () => undefined);
 		reg('sun/misc/Unsafe', 'storeFence', '()V', () => undefined);
 		reg('sun/misc/Unsafe', 'fullFence', '()V', () => undefined);
-		reg('sun/misc/Unsafe', 'park', '(ZJ)V', () => undefined);
+		reg('sun/misc/Unsafe', 'park', '(ZJ)V', () => {
+			this.pumpCooperativeThreads();
+		});
 		reg('sun/misc/Unsafe', 'unpark', '(Ljava/lang/Object;)V', () => undefined);
 		reg('sun/misc/Unsafe', 'allocateMemory', '(J)J', (a) => {
 			const size = Number(a[1]);
@@ -4427,8 +5204,260 @@ export class JavaVm implements LwjglNativeTarget {
 			return nd.ints[Number(a[1])];
 		});
 
-		// java.util.zip.Inflater & CRC32
-		reg('java/util/zip/Inflater', 'inflate', '([B)I', (a) => {
+		// java.util.zip.CRC32, Adler32, Inflater, Deflater (JDK 8 native implementation)
+		reg('java/util/zip/CRC32', 'update', '(II)I', (a) => {
+			const tmp = new Uint8Array([Number(a[1]) & 0xff]);
+			return crc32UpdateBytes(Number(a[0]) | 0, tmp, 0, 1);
+		});
+		reg('java/util/zip/CRC32', 'updateBytes', '(I[BII)I', (a) => {
+			const arr = (a[1] as JObject)?.array as Int8Array | undefined;
+			if (!arr) return Number(a[0]) | 0;
+			return crc32UpdateBytes(Number(a[0]) | 0, arr, Number(a[2]) | 0, Number(a[3]) | 0);
+		});
+		reg('java/util/zip/CRC32', 'updateByteBuffer', '(IJII)I', (a) => {
+			const slice = this.findUnsafeSlice(Number(a[1]), Number(a[2]) + Number(a[3]));
+			if (!slice) return Number(a[0]) | 0;
+			return crc32UpdateBytes(Number(a[0]) | 0, slice, Number(a[2]) | 0, Number(a[3]) | 0);
+		});
+		reg('java/util/zip/Adler32', 'update', '(II)I', (a) => {
+			const tmp = new Uint8Array([Number(a[1]) & 0xff]);
+			return adler32UpdateBytes(Number(a[0]) | 0, tmp, 0, 1);
+		});
+		reg('java/util/zip/Adler32', 'updateBytes', '(I[BII)I', (a) => {
+			const arr = (a[1] as JObject)?.array as Int8Array | undefined;
+			if (!arr) return Number(a[0]) | 0;
+			return adler32UpdateBytes(Number(a[0]) | 0, arr, Number(a[2]) | 0, Number(a[3]) | 0);
+		});
+		reg('java/util/zip/Adler32', 'updateByteBuffer', '(IJII)I', (a) => {
+			const slice = this.findUnsafeSlice(Number(a[1]), Number(a[2]) + Number(a[3]));
+			if (!slice) return Number(a[0]) | 0;
+			return adler32UpdateBytes(Number(a[0]) | 0, slice, Number(a[2]) | 0, Number(a[3]) | 0);
+		});
+
+		interface InflateStreamState {
+			nowrap: boolean;
+			inChunks: Uint8Array[];
+			outBuf: Uint8Array | null;
+			outPos: number;
+			adler: number;
+			finished: boolean;
+		}
+		interface DeflateStreamState {
+			nowrap: boolean;
+			inChunks: Uint8Array[];
+			outBuf: Uint8Array | null;
+			outPos: number;
+			adler: number;
+			wroteHeader: boolean;
+			finished: boolean;
+		}
+		let nextZStreamId = 1;
+		const inflateStreams = new Map<number, InflateStreamState>();
+		const deflateStreams = new Map<number, DeflateStreamState>();
+
+		reg('java/util/zip/Inflater', 'initIDs', '()V', () => undefined);
+		reg('java/util/zip/Inflater', 'init', '(Z)J', (a) => {
+			const id = nextZStreamId++;
+			inflateStreams.set(id, {
+				nowrap: Number(a[0]) !== 0,
+				inChunks: [],
+				outBuf: null,
+				outPos: 0,
+				adler: 1,
+				finished: false,
+			});
+			return BigInt(id);
+		});
+		reg('java/util/zip/Inflater', 'setDictionary', '(J[BII)V', () => undefined);
+		reg('java/util/zip/Inflater', 'getAdler', '(J)I', (a) => inflateStreams.get(Number(a[0]))?.adler ?? 1);
+		reg('java/util/zip/Inflater', 'reset', '(J)V', (a) => {
+			const st = inflateStreams.get(Number(a[0]));
+			if (st) {
+				st.inChunks = [];
+				st.outBuf = null;
+				st.outPos = 0;
+				st.adler = 1;
+				st.finished = false;
+			}
+		});
+		reg('java/util/zip/Inflater', 'end', '(J)V', (a) => {
+			inflateStreams.delete(Number(a[0]));
+		});
+		reg('java/util/zip/Inflater', 'inflateBytes', '(J[BII)I', (a) => {
+			const self = a[0] as JObject;
+			const st = inflateStreams.get(Number(a[1]));
+			const dst = (a[2] as JObject)?.array as Int8Array | undefined;
+			const dstOff = Number(a[3]) | 0;
+			const dstLen = Number(a[4]) | 0;
+			if (!st || !dst || dstLen <= 0) return 0;
+
+			if (!st.outBuf) {
+				const inArr = (self.fields.get('buf:[B') as JObject | undefined)?.array as Int8Array | undefined;
+				const inOff = Number(self.fields.get('off:I') ?? 0) | 0;
+				const inLen = Number(self.fields.get('len:I') ?? 0) | 0;
+				if (inArr && inLen > 0) {
+					const chunk = new Uint8Array(inLen);
+					for (let i = 0; i < inLen; i++) chunk[i] = inArr[inOff + i] & 0xff;
+					st.inChunks.push(chunk);
+				}
+				let totalIn = 0;
+				for (const c of st.inChunks) totalIn += c.length;
+				if (totalIn === 0) return 0;
+				const combined = new Uint8Array(totalIn);
+				let p = 0;
+				for (const c of st.inChunks) {
+					combined.set(c, p);
+					p += c.length;
+				}
+				const headerLen = st.nowrap ? 0 : 2;
+				if (combined.length <= headerLen) {
+					if (inLen > 0) {
+						self.fields.set('off:I', inOff + inLen);
+						self.fields.set('len:I', 0);
+						self.fields.set('bytesRead:J', BigInt(self.fields.get('bytesRead:J') as bigint ?? 0n) + BigInt(inLen));
+					}
+					return 0;
+				}
+				try {
+					const res = inflateRawWithConsumed(combined.subarray(headerLen));
+					const consumedTotal = headerLen + res.bytesConsumed + (st.nowrap ? 0 : 4);
+					const prevChunksBytes = totalIn - inLen;
+					const consumedFromCurrent = Math.max(0, Math.min(inLen, consumedTotal - prevChunksBytes));
+					if (inLen > 0) {
+						self.fields.set('off:I', inOff + consumedFromCurrent);
+						self.fields.set('len:I', inLen - consumedFromCurrent);
+						self.fields.set('bytesRead:J', BigInt(self.fields.get('bytesRead:J') as bigint ?? 0n) + BigInt(consumedFromCurrent));
+					}
+					st.inChunks = [];
+					st.outBuf = res.output;
+					st.outPos = 0;
+					st.adler = adler32UpdateBytes(1, res.output, 0, res.output.length);
+				} catch {
+					// Stream incomplete: consume current input chunk and wait for more bytes
+					if (inLen > 0) {
+						self.fields.set('off:I', inOff + inLen);
+						self.fields.set('len:I', 0);
+						self.fields.set('bytesRead:J', BigInt(self.fields.get('bytesRead:J') as bigint ?? 0n) + BigInt(inLen));
+					}
+					return 0;
+				}
+			}
+
+			const rem = st.outBuf.length - st.outPos;
+			const n = Math.min(dstLen, rem, dst.length - dstOff);
+			for (let i = 0; i < n; i++) dst[dstOff + i] = st.outBuf[st.outPos++];
+			self.fields.set('bytesWritten:J', BigInt(self.fields.get('bytesWritten:J') as bigint ?? 0n) + BigInt(n));
+			if (st.outPos >= st.outBuf.length) {
+				st.finished = true;
+				self.fields.set('finished:Z', 1);
+			}
+			return n;
+		});
+
+		reg('java/util/zip/Deflater', 'initIDs', '()V', () => undefined);
+		reg('java/util/zip/Deflater', 'init', '(IIZ)J', (a) => {
+			const id = nextZStreamId++;
+			deflateStreams.set(id, {
+				nowrap: Number(a[2]) !== 0,
+				inChunks: [],
+				outBuf: null,
+				outPos: 0,
+				adler: 1,
+				wroteHeader: false,
+				finished: false,
+			});
+			return BigInt(id);
+		});
+		reg('java/util/zip/Deflater', 'setDictionary', '(J[BII)V', () => undefined);
+		reg('java/util/zip/Deflater', 'getAdler', '(J)I', (a) => deflateStreams.get(Number(a[0]))?.adler ?? 1);
+		reg('java/util/zip/Deflater', 'reset', '(J)V', (a) => {
+			const st = deflateStreams.get(Number(a[0]));
+			if (st) {
+				st.inChunks = [];
+				st.outBuf = null;
+				st.outPos = 0;
+				st.adler = 1;
+				st.wroteHeader = false;
+				st.finished = false;
+			}
+		});
+		reg('java/util/zip/Deflater', 'end', '(J)V', (a) => {
+			deflateStreams.delete(Number(a[0]));
+		});
+		reg('java/util/zip/Deflater', 'deflateBytes', '(J[BIII)I', (a) => {
+			const self = a[0] as JObject;
+			const st = deflateStreams.get(Number(a[1]));
+			const dst = (a[2] as JObject)?.array as Int8Array | undefined;
+			const dstOff = Number(a[3]) | 0;
+			const dstLen = Number(a[4]) | 0;
+			const flush = Number(a[5]) | 0;
+			if (!st || !dst || dstLen <= 0) return 0;
+
+			const inArr = (self.fields.get('buf:[B') as JObject | undefined)?.array as Int8Array | undefined;
+			const inOff = Number(self.fields.get('off:I') ?? 0) | 0;
+			const inLen = Number(self.fields.get('len:I') ?? 0) | 0;
+			const finish = Number(self.fields.get('finish:Z') ?? 0) !== 0;
+
+			if (inArr && inLen > 0) {
+				const chunk = new Uint8Array(inLen);
+				for (let i = 0; i < inLen; i++) chunk[i] = inArr[inOff + i] & 0xff;
+				st.adler = adler32UpdateBytes(st.adler, chunk, 0, chunk.length);
+				st.inChunks.push(chunk);
+				self.fields.set('off:I', inOff + inLen);
+				self.fields.set('len:I', 0);
+				self.fields.set('bytesRead:J', BigInt(self.fields.get('bytesRead:J') as bigint ?? 0n) + BigInt(inLen));
+			}
+
+			if (!st.outBuf || st.outPos >= st.outBuf.length) {
+				if (finish || flush === 2 || flush === 3) {
+					let totalIn = 0;
+					for (const c of st.inChunks) totalIn += c.length;
+					const raw = new Uint8Array(totalIn);
+					let p = 0;
+					for (const c of st.inChunks) {
+						raw.set(c, p);
+						p += c.length;
+					}
+					st.inChunks = [];
+					const deflated = deflateStored(raw);
+					const parts: Uint8Array[] = [];
+					if (!st.nowrap && !st.wroteHeader) {
+						parts.push(new Uint8Array([0x78, 0x01]));
+						st.wroteHeader = true;
+					}
+					parts.push(deflated);
+					if (!st.nowrap && finish) {
+						const ad = st.adler >>> 0;
+						parts.push(new Uint8Array([(ad >>> 24) & 0xff, (ad >>> 16) & 0xff, (ad >>> 8) & 0xff, ad & 0xff]));
+					}
+					let outTotal = 0;
+					for (const pt of parts) outTotal += pt.length;
+					const out = new Uint8Array(outTotal);
+					let op = 0;
+					for (const pt of parts) {
+						out.set(pt, op);
+						op += pt.length;
+					}
+					st.outBuf = out;
+					st.outPos = 0;
+				} else {
+					return 0;
+				}
+			}
+
+			const rem = st.outBuf.length - st.outPos;
+			const n = Math.min(dstLen, rem, dst.length - dstOff);
+			for (let i = 0; i < n; i++) dst[dstOff + i] = st.outBuf[st.outPos++];
+			self.fields.set('bytesWritten:J', BigInt(self.fields.get('bytesWritten:J') as bigint ?? 0n) + BigInt(n));
+			if (finish && st.outPos >= st.outBuf.length) {
+				st.finished = true;
+				self.fields.set('finished:Z', 1);
+			}
+			return n;
+		});
+
+		// Fallback stubs when rt.jar is absent
+		regStub('java/util/zip/Inflater', 'inflate', '([B)I', (a) => {
 			const self = a[0] as JObject;
 			const src = (self.nativeData as { input?: Uint8Array })?.input;
 			const dst = (a[1] as JObject)?.array as Int8Array | undefined;
@@ -4438,7 +5467,7 @@ export class JavaVm implements LwjglNativeTarget {
 			for (let i = 0; i < n; i++) dst[i] = out[i];
 			return n;
 		});
-		reg('java/util/zip/Inflater', 'setInput', '([B)V', (a) => {
+		regStub('java/util/zip/Inflater', 'setInput', '([B)V', (a) => {
 			const arr = (a[1] as JObject)?.array as Int8Array | undefined;
 			if (arr) {
 				(a[0] as JObject).nativeData = { input: new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength) };

@@ -2168,3 +2168,265 @@
 		display: none;
 	}
 }
+
+/* =========================================================================
+   Authentic 1:1 Windows Boot Splash Overlays (Real Extracted MSFT Assets)
+   ========================================================================= */
+
+@font-face {
+	font-family: "VibeOsWin81BootSpinner";
+	src: url("/vibedos-boot/win81-slboot.ttf") format("truetype");
+	font-display: block;
+}
+
+@font-face {
+	font-family: "VibeOsWin11BootSpinner";
+	src: url("/vibedos-boot/win11-slboot.ttf") format("truetype");
+	font-display: block;
+}
+
+.vb-os-boot-splash {
+	position: absolute;
+	inset: 0;
+	z-index: 9;
+	background: #000000;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	user-select: none;
+	overflow: hidden;
+	opacity: 1;
+	transition: opacity 240ms ease-out;
+	pointer-events: none;
+	font-family: "Segoe UI", "Open Sans", sans-serif;
+}
+
+.vb-os-boot-splash[hidden] {
+	display: none !important;
+}
+
+.vb-os-boot-splash.is-fading-out {
+	opacity: 0;
+}
+
+.vb-os-boot-splash-error {
+	position: absolute;
+	bottom: 24px;
+	left: 24px;
+	right: 24px;
+	text-align: center;
+	color: #ff7b7b;
+	font-size: 12px;
+	font-family: "JetBrains Mono", monospace;
+}
+
+.vb-splash-stage {
+	position: relative;
+	width: 100%;
+	height: 100%;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+}
+
+/* --- Real 4:3 640x480 stage container (XP, Win2k, Win9x, Win3.0) --- */
+
+.vb-splash-4x3-frame {
+	position: relative;
+	width: min(100%, calc(100vh * 4 / 3));
+	max-width: 100%;
+	max-height: 100%;
+	aspect-ratio: 4 / 3;
+	background: #000000;
+	overflow: hidden;
+}
+
+.vb-splash-4x3-img {
+	display: block;
+	width: 100%;
+	height: 100%;
+	object-fit: fill;
+	image-rendering: pixelated;
+}
+
+/* --- Windows 11, 10, 8.1: Real bootres.dll logo + segoe_slboot.ttf spinner --- */
+
+.vb-splash-real-logo {
+	display: block;
+	margin-bottom: 92px;
+	image-rendering: auto;
+}
+
+.vb-splash-win11-logo {
+	width: 115px;
+	height: 115px;
+}
+
+.vb-splash-metro-logo {
+	width: 129px;
+	height: 115px;
+}
+
+.vb-splash-spinner-slot {
+	position: absolute;
+	bottom: 18%;
+	left: 50%;
+	transform: translateX(-50%);
+	display: flex;
+	align-items: center;
+	justify-content: center;
+}
+
+.vb-splash-slboot-glyph {
+	color: #ffffff;
+	font-size: 38px;
+	line-height: 1;
+	text-align: center;
+	font-weight: 400;
+	-webkit-font-smoothing: antialiased;
+}
+
+.vb-slboot-win81 {
+	font-family: "VibeOsWin81BootSpinner", sans-serif;
+}
+
+.vb-slboot-win11 {
+	font-family: "VibeOsWin11BootSpinner", sans-serif;
+}
+
+/* --- Windows 7: Real 105-frame 200x200 bootres.dll/activity.bmp WebP --- */
+
+.vb-splash-win7-sprite {
+	width: 200px;
+	height: 200px;
+	background-image: url("/vibedos-boot/win7-activity.webp");
+	background-repeat: no-repeat;
+	background-size: 3000px 1400px;
+	background-position: 0px 0px;
+	margin-bottom: 16px;
+	will-change: background-position;
+}
+
+.vb-splash-win7-label {
+	color: #e6e6e6;
+	font-size: 21px;
+	font-weight: 400;
+	letter-spacing: 0.015em;
+}
+
+.vb-splash-win7-copy {
+	position: absolute;
+	bottom: 22px;
+	color: #7d7d7d;
+	font-size: 11.5px;
+	letter-spacing: 0.02em;
+}
+
+/* --- Windows XP: Real ntoskrnl.exe BITMAP #1 + #8 at exact (258, 354) --- */
+
+.vb-splash-xp-real-track {
+	position: absolute;
+	left: 40.3125%;
+	top: 73.75%;
+	width: 18.75%;
+	height: 1.875%;
+	overflow: hidden;
+	background: #000000;
+}
+
+/* 22px strip inside 120px track (18.3333% width) stepping 8px per 80ms tick
+   across 18 ticks (1440ms cycle, tick 17 clipped blank at +120px = +545.45% of strip width). */
+.vb-splash-xp-real-strip {
+	position: absolute;
+	top: 0;
+	left: 0;
+	width: 18.3333%;
+	height: 100%;
+	image-rendering: pixelated;
+	animation: vb-xp-real-inbv 1440ms steps(18, end) infinite;
+	will-change: transform;
+}
+
+@keyframes vb-xp-real-inbv {
+	0% { transform: translateX(-72.7273%); }
+	100% { transform: translateX(581.8182%); }
+}
+
+/* --- Windows 2000: Real ntoskrnl.exe BITMAP #1 + shimmer ribbon + progress --- */
+
+.vb-splash-win2k-ribbon {
+	position: absolute;
+	left: 0;
+	top: 86.67%;
+	width: 100%;
+	height: 1.875%;
+	background: linear-gradient(90deg, #003399 0%, #2a6be0 25%, #8ec2ff 50%, #2a6be0 75%, #003399 100%);
+	background-size: 200% 100%;
+	opacity: 0.72;
+	mix-blend-mode: screen;
+	animation: vb-win2k-shimmer 2.2s linear infinite;
+}
+
+@keyframes vb-win2k-shimmer {
+	0% { background-position: 0% 0; }
+	100% { background-position: 200% 0; }
+}
+
+.vb-splash-win2k-progress {
+	position: absolute;
+	left: 40.9375%;
+	top: 91.25%;
+	width: 27.1875%;
+	height: 1.25%;
+	overflow: hidden;
+}
+
+.vb-splash-win2k-progress-fill {
+	height: 100%;
+	width: 0%;
+	background: repeating-linear-gradient(90deg, #000080 0px, #000080 6px, transparent 6px, transparent 8px);
+	animation: vb-win2k-fill 6s steps(22, end) forwards;
+}
+
+@keyframes vb-win2k-fill {
+	0% { width: 8%; }
+	100% { width: 92%; }
+}
+
+/* --- Windows 95/98/ME: Real cloud splash + bottom palette-cycling wave bar --- */
+
+.vb-splash-win9x-wave {
+	position: absolute;
+	left: 0;
+	bottom: 0;
+	width: 100%;
+	height: 3.75%;
+	background: linear-gradient(90deg, #4b8fe8 0%, #8bc6ff 25%, #d6eeff 50%, #8bc6ff 75%, #4b8fe8 100%);
+	background-size: 200% 100%;
+	animation: vb-win9x-wave 1.8s linear infinite;
+}
+
+@keyframes vb-win9x-wave {
+	0% { background-position: 0% 0; }
+	100% { background-position: 200% 0; }
+}
+
+/* --- Windows 3.1 / 3.11: Real VGALOGO.RLE on authentic 1992 teal --- */
+
+.vb-os-boot-splash-win31 {
+	background: #3c94b8;
+}
+
+.vb-splash-win31-img {
+	max-width: 82%;
+	max-height: 88%;
+	object-fit: contain;
+	image-rendering: pixelated;
+}
+
+/* --- Windows 3.0: Real VGALOGO.RLE on authentic 1990 navy --- */
+
+.vb-os-boot-splash-win30 {
+	background: #000055;
+}

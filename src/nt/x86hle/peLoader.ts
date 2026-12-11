@@ -368,9 +368,12 @@ function mapPeSections(
 			}
 			mem.zero(dest, span);
 		}
-		if (sec.sizeOfRawData > 0 && sec.pointerToRawData < bytes.length) {
-			const copyLen = Math.min(sec.sizeOfRawData, bytes.length - sec.pointerToRawData);
-			mem.writeBytes(dest, bytes.subarray(sec.pointerToRawData, sec.pointerToRawData + copyLen));
+		if (sec.pointerToRawData > 0 && sec.sizeOfRawData > 0 && sec.pointerToRawData < bytes.length) {
+			const maxRaw = sec.virtualSize > 0 ? Math.min(sec.sizeOfRawData, sec.virtualSize) : sec.sizeOfRawData;
+			const copyLen = Math.min(maxRaw, bytes.length - sec.pointerToRawData);
+			if (copyLen > 0) {
+				mem.writeBytes(dest, bytes.subarray(sec.pointerToRawData, sec.pointerToRawData + copyLen));
+			}
 		}
 	}
 }
@@ -446,6 +449,12 @@ const CRT_DATA_EXPORT_SIZES: Readonly<Record<string, number>> = {
 	_fmode: 4,
 	_commode: 4,
 	__mb_cur_max: 4,
+	__lc_codepage: 4,
+	__lc_collate_cp: 4,
+	__lc_clike: 4,
+	__lc_handle: 24,
+	__setlc_active: 4,
+	__unguarded_readlc_active: 4,
 	_acmdln: 4,
 	_wcmdln: 4,
 	_environ: 4,
@@ -457,21 +466,57 @@ const CRT_DATA_EXPORT_SIZES: Readonly<Record<string, number>> = {
 	__wargv: 4,
 	__initenv: 4,
 	__winitenv: 4,
+	_osplatform: 4,
 	_osver: 4,
 	_winmajor: 4,
 	_winminor: 4,
 	_winver: 4,
 	_daylight: 4,
+	_dstbias: 4,
 	_timezone: 4,
 	_tzname: 8,
+	_fileinfo: 4,
+	_aexit_rtn: 4,
 	_HUGE: 8,
 	_iob: 640,
 	_pctype: 4,
 	_pwctype: 4,
+	_ctype: 514,
+	_wctype: 514,
 	_mbctype: 260,
+	_mbcasemap: 260,
 	_sys_nerr: 4,
 	_sys_errlist: 4,
+	__badioinfo: 64,
+	__pioinfo: 256,
 };
+
+function initCrtCtypeTable(mem: GuestMemory, tableAddr: number): void {
+	// Standard MSVC ctype bitmasks:
+	// _UPPER=0x01, _LOWER=0x02, _DIGIT=0x04, _SPACE=0x08,
+	// _PUNCT=0x10, _CONTROL=0x20, _BLANK=0x40, _HEX=0x80
+	// Table has 257 uint16 entries; index 0 is EOF (-1), index 1..256 are 0..255.
+	mem.writeU16(tableAddr, 0);
+	for (let c = 0; c < 256; c++) {
+		let mask = 0;
+		if (c >= 0x41 && c <= 0x5a) mask |= 0x01; // A-Z
+		if (c >= 0x61 && c <= 0x7a) mask |= 0x02; // a-z
+		if (c >= 0x30 && c <= 0x39) mask |= 0x04 | 0x80; // 0-9 + hex
+		if ((c >= 0x41 && c <= 0x46) || (c >= 0x61 && c <= 0x66)) mask |= 0x80; // A-F, a-f
+		if (c === 0x20 || (c >= 0x09 && c <= 0x0d)) mask |= 0x08; // whitespace
+		if (c === 0x20 || c === 0x09) mask |= 0x40; // blank
+		if (c <= 0x1f || c === 0x7f) mask |= 0x20; // control
+		if (
+			(c >= 0x21 && c <= 0x2f) ||
+			(c >= 0x3a && c <= 0x40) ||
+			(c >= 0x5b && c <= 0x60) ||
+			(c >= 0x7b && c <= 0x7e)
+		) {
+			mask |= 0x10; // punct
+		}
+		mem.writeU16(tableAddr + (c + 1) * 2, mask);
+	}
+}
 
 export class ModuleLoader {
 	readonly mem: GuestMemory;
@@ -812,7 +857,28 @@ export class ModuleLoader {
 					let dataAddr = this.crtDataAddrs.get(funcName);
 					if (dataAddr === undefined) {
 						dataAddr = this.mem.heapAlloc(dataSize, true);
-						if (funcName === '__mb_cur_max') this.mem.writeU32(dataAddr, 1);
+						if (funcName === '__mb_cur_max') {
+							this.mem.writeU32(dataAddr, 1);
+						} else if (funcName === '_osplatform') {
+							this.mem.writeU32(dataAddr, 2); // VER_PLATFORM_WIN32_NT
+						} else if (funcName === '_winmajor') {
+							this.mem.writeU32(dataAddr, 5);
+						} else if (funcName === '_winminor') {
+							this.mem.writeU32(dataAddr, 1);
+						} else if (funcName === '_winver') {
+							this.mem.writeU32(dataAddr, 0x0501);
+						} else if (funcName === '_osver') {
+							this.mem.writeU32(dataAddr, 2600);
+						} else if (funcName === '_HUGE') {
+							this.mem.writeF64(dataAddr, Number.POSITIVE_INFINITY);
+						} else if (funcName === '_ctype' || funcName === '_wctype') {
+							initCrtCtypeTable(this.mem, dataAddr);
+						} else if (funcName === '_pctype' || funcName === '_pwctype') {
+							const tableAddr = this.mem.heapAlloc(514, true);
+							initCrtCtypeTable(this.mem, tableAddr);
+							// _pctype points to entry for char 0 (tableAddr + 2) so _pctype[-1] is EOF.
+							this.mem.writeU32(dataAddr, (tableAddr + 2) >>> 0);
+						}
 						this.crtDataAddrs.set(funcName, dataAddr);
 					}
 					resolvedAddr = dataAddr;

@@ -10,6 +10,7 @@ export interface LwjglNativeTarget {
 	createString(value: string): unknown;
 	extractString(obj: unknown): string;
 	createObject(className: string, nativeData?: unknown): unknown;
+	createObjectArray?(elementClassName: string, length: number): unknown;
 	extractByteBuffer(obj: unknown): Uint8Array | null;
 	extractFloatBuffer(obj: unknown): Float32Array | null;
 	extractIntBuffer(obj: unknown): Int32Array | null;
@@ -140,6 +141,29 @@ export const DOM_CODE_TO_LWJGL_KEY: Record<string, number> = {
 	Delete: 211,
 };
 
+const LWJGL_KEY_NAMES: Record<number, string> = {
+	0: 'NONE', 1: 'ESCAPE',
+	2: '1', 3: '2', 4: '3', 5: '4', 6: '5', 7: '6', 8: '7', 9: '8', 10: '9', 11: '0',
+	12: 'MINUS', 13: 'EQUALS', 14: 'BACK', 15: 'TAB',
+	16: 'Q', 17: 'W', 18: 'E', 19: 'R', 20: 'T', 21: 'Y', 22: 'U', 23: 'I', 24: 'O', 25: 'P',
+	26: 'LBRACKET', 27: 'RBRACKET', 28: 'RETURN', 29: 'LCONTROL',
+	30: 'A', 31: 'S', 32: 'D', 33: 'F', 34: 'G', 35: 'H', 36: 'J', 37: 'K', 38: 'L',
+	39: 'SEMICOLON', 40: 'APOSTROPHE', 41: 'GRAVE', 42: 'LSHIFT', 43: 'BACKSLASH',
+	44: 'Z', 45: 'X', 46: 'C', 47: 'V', 48: 'B', 49: 'N', 50: 'M',
+	51: 'COMMA', 52: 'PERIOD', 53: 'SLASH', 54: 'RSHIFT', 56: 'LMENU', 57: 'SPACE', 58: 'CAPITAL',
+	59: 'F1', 60: 'F2', 61: 'F3', 62: 'F4', 63: 'F5', 64: 'F6', 65: 'F7', 66: 'F8', 67: 'F9', 68: 'F10',
+	87: 'F11', 88: 'F12', 157: 'RCONTROL', 184: 'RMENU',
+	200: 'UP', 203: 'LEFT', 205: 'RIGHT', 208: 'DOWN', 211: 'DELETE',
+};
+const LWJGL_NAME_TO_KEY: Record<string, number> = {};
+for (const [k, v] of Object.entries(LWJGL_KEY_NAMES)) {
+	LWJGL_NAME_TO_KEY[v] = Number(k);
+}
+
+const MAT4_TMP = new Float32Array(16);
+const MAT4_WORK = new Float32Array(16);
+const QUAD_TRI_OFFSETS = [0, 1, 2, 0, 2, 3];
+
 function mat4Identity(): Float32Array {
 	const m = new Float32Array(16);
 	m[0] = 1;
@@ -149,17 +173,26 @@ function mat4Identity(): Float32Array {
 	return m;
 }
 
+function mat4SetIdentity(m: Float32Array): void {
+	m.fill(0);
+	m[0] = 1;
+	m[5] = 1;
+	m[10] = 1;
+	m[15] = 1;
+}
+
 function mat4Multiply(a: Float32Array, b: Float32Array, out: Float32Array): Float32Array {
-	const r = new Float32Array(16);
+	const r = MAT4_TMP;
 	for (let c = 0; c < 4; c++) {
 		const c4 = c * 4;
-		for (let row = 0; row < 4; row++) {
-			r[c4 + row] =
-				a[row] * b[c4] +
-				a[4 + row] * b[c4 + 1] +
-				a[8 + row] * b[c4 + 2] +
-				a[12 + row] * b[c4 + 3];
-		}
+		const b0 = b[c4];
+		const b1 = b[c4 + 1];
+		const b2 = b[c4 + 2];
+		const b3 = b[c4 + 3];
+		r[c4] = a[0] * b0 + a[4] * b1 + a[8] * b2 + a[12] * b3;
+		r[c4 + 1] = a[1] * b0 + a[5] * b1 + a[9] * b2 + a[13] * b3;
+		r[c4 + 2] = a[2] * b0 + a[6] * b1 + a[10] * b2 + a[14] * b3;
+		r[c4 + 3] = a[3] * b0 + a[7] * b1 + a[11] * b2 + a[15] * b3;
 	}
 	out.set(r);
 	return out;
@@ -170,25 +203,32 @@ precision highp float;
 layout(location = 0) in vec3 aPos;
 layout(location = 1) in vec2 aUv;
 layout(location = 2) in vec4 aColor;
+layout(location = 3) in vec2 aUv1;
 uniform mat4 uMvp;
+uniform mat4 uTexMat1;
 out vec2 vUv;
+out vec2 vUv1;
 out vec4 vColor;
 out float vDepth;
 void main() {
 	vec4 pos = uMvp * vec4(aPos, 1.0);
 	gl_Position = pos;
 	vUv = aUv;
+	vUv1 = (uTexMat1 * vec4(aUv1, 0.0, 1.0)).xy;
 	vColor = aColor;
-	vDepth = abs(pos.z);
+	vDepth = abs(pos.w);
 }`;
 
 const FIXED_FUNC_FRAG = `#version 300 es
 precision highp float;
 in vec2 vUv;
+in vec2 vUv1;
 in vec4 vColor;
 in float vDepth;
 uniform sampler2D uTex;
 uniform int uUseTex;
+uniform sampler2D uTex1;
+uniform int uUseTex1;
 uniform int uAlphaTest;
 uniform float uAlphaRef;
 uniform int uFogEnabled;
@@ -200,6 +240,9 @@ void main() {
 	vec4 col = vColor;
 	if (uUseTex != 0) {
 		col *= texture(uTex, vUv);
+	}
+	if (uUseTex1 != 0) {
+		col.rgb *= texture(uTex1, clamp(vUv1, 0.0, 1.0)).rgb;
 	}
 	if (uAlphaTest != 0 && col.a <= uAlphaRef) {
 		discard;
@@ -236,6 +279,7 @@ export class LwjglBridge {
 	readonly modelviewStack: Float32Array[] = [mat4Identity()];
 	readonly projectionStack: Float32Array[] = [mat4Identity()];
 	readonly textureStack: Float32Array[] = [mat4Identity()];
+	readonly textureStack1: Float32Array[] = [mat4Identity()];
 
 	// Fixed-function state
 	readonly caps = new Map<number, boolean>();
@@ -246,6 +290,7 @@ export class LwjglBridge {
 	readonly fogColor = new Float32Array([0.7, 0.8, 1.0, 1.0]);
 	clearColor = [0, 0, 0, 1];
 	boundTexture = 0;
+	private readonly boundTextures = [0, 0];
 	private proxyTexWidth = 0;
 	private proxyTexHeight = 0;
 	activeTextureUnit = 0x84c0; // GL_TEXTURE0
@@ -255,26 +300,36 @@ export class LwjglBridge {
 	boundFramebuffer = 0;
 	boundProgram = 0;
 
-	// Client-side vertex array pointers (for Minecraft BufferBuilder / glDrawArrays)
+	// Client-side vertex array pointers (for Minecraft BufferBuilder / VBO glDrawArrays)
 	private readonly clientStates = new Set<number>();
+	private clientTex1Enabled = false;
 	private vertexPtr: { size: number; type: number; stride: number; data: Uint8Array } | null = null;
 	private texCoordPtr: { size: number; type: number; stride: number; data: Uint8Array } | null = null;
+	private texCoordPtr1: { size: number; type: number; stride: number; data: Uint8Array } | null = null;
 	private colorPtr: { size: number; type: number; stride: number; data: Uint8Array } | null = null;
 
-	// Immediate-mode vertex buffer (9 floats per vertex: x, y, z, u, v, r, g, b, a)
+	// Immediate-mode vertex buffer (11 floats per vertex: x, y, z, u, v, r, g, b, a, u1, v1)
 	private immMode = -1;
 	private immFloats: number[] = [];
 	private curU = 0;
 	private curV = 0;
+	private curU1 = 240;
+	private curV1 = 240;
 	private curR = 1;
 	private curG = 1;
 	private curB = 1;
 	private curA = 1;
 
+	// Display lists (recorded fixed-function vertex batches for sky, stars, and non-VBO chunks)
+	private recordingListId = 0;
+	private recordingListExec = false;
+	private readonly displayLists = new Map<number, Array<{ mode: number; data: Float32Array }>>();
+
 	// WebGL2 resource handle maps (integer OpenGL handles -> WebGL2 objects)
 	private nextId = 1;
 	private readonly textures = new Map<number, WebGLTexture | null>();
 	private readonly buffers = new Map<number, WebGLBuffer | null>();
+	private readonly bufferBytes = new Map<number, Uint8Array>();
 	private readonly shaders = new Map<number, WebGLShader | null>();
 	private readonly programs = new Map<number, WebGLProgram | null>();
 	private readonly framebuffers = new Map<number, WebGLFramebuffer | null>();
@@ -285,15 +340,32 @@ export class LwjglBridge {
 	private ffProgram: WebGLProgram | null = null;
 	private ffVao: WebGLVertexArrayObject | null = null;
 	private ffVbo: WebGLBuffer | null = null;
+	private ffVboByteCapacity = 0;
+	private ffScratch = new Float32Array(4096 * 11);
+	private readonly mvpScratch = new Float32Array(16);
 	private ffMvpLoc: WebGLUniformLocation | null = null;
+	private ffTexMat1Loc: WebGLUniformLocation | null = null;
 	private ffTexLoc: WebGLUniformLocation | null = null;
 	private ffUseTexLoc: WebGLUniformLocation | null = null;
+	private ffTex1Loc: WebGLUniformLocation | null = null;
+	private ffUseTex1Loc: WebGLUniformLocation | null = null;
 	private ffAlphaTestLoc: WebGLUniformLocation | null = null;
 	private ffAlphaRefLoc: WebGLUniformLocation | null = null;
 	private ffFogEnabledLoc: WebGLUniformLocation | null = null;
 	private ffFogColorLoc: WebGLUniformLocation | null = null;
 	private ffFogStartLoc: WebGLUniformLocation | null = null;
 	private ffFogEndLoc: WebGLUniformLocation | null = null;
+
+	// Cached fixed-function uniform state to avoid redundant WebGL2 driver calls
+	private lastUsedProgram: WebGLProgram | null = null;
+	private lastUseTex = -1;
+	private lastUseTex1 = -1;
+	private lastAlphaTest = -1;
+	private lastAlphaRef = Number.NaN;
+	private lastFogEnabled = -1;
+	private lastFogStart = Number.NaN;
+	private lastFogEnd = Number.NaN;
+	private readonly lastFogColor = new Float32Array([Number.NaN, Number.NaN, Number.NaN, Number.NaN]);
 
 	// Input state
 	readonly keysDown = new Uint8Array(256);
@@ -316,9 +388,10 @@ export class LwjglBridge {
 	private readonly alBuffers = new Map<number, { format: number; data: Uint8Array; freq: number }>();
 	private readonly alSources = new Map<number, { buffer: number; gain: number; pitch: number; playing: boolean }>();
 
-	// Optional callbacks for UI
+	// Optional callbacks for UI and VM scheduler
 	onTitleChange?: (title: string) => void;
 	onFrame?: () => void;
+	onTick?: () => void;
 	onGrabChange?: (grabbed: boolean) => void;
 
 	attachCanvas(canvas: HTMLCanvasElement | OffscreenCanvas): void {
@@ -354,8 +427,11 @@ export class LwjglBridge {
 		gl.linkProgram(prog);
 		this.ffProgram = prog;
 		this.ffMvpLoc = gl.getUniformLocation(prog, 'uMvp');
+		this.ffTexMat1Loc = gl.getUniformLocation(prog, 'uTexMat1');
 		this.ffTexLoc = gl.getUniformLocation(prog, 'uTex');
 		this.ffUseTexLoc = gl.getUniformLocation(prog, 'uUseTex');
+		this.ffTex1Loc = gl.getUniformLocation(prog, 'uTex1');
+		this.ffUseTex1Loc = gl.getUniformLocation(prog, 'uUseTex1');
 		this.ffAlphaTestLoc = gl.getUniformLocation(prog, 'uAlphaTest');
 		this.ffAlphaRefLoc = gl.getUniformLocation(prog, 'uAlphaRef');
 		this.ffFogEnabledLoc = gl.getUniformLocation(prog, 'uFogEnabled');
@@ -365,22 +441,125 @@ export class LwjglBridge {
 
 		this.ffVao = gl.createVertexArray();
 		this.ffVbo = gl.createBuffer();
+		this.ffVboByteCapacity = 0;
+		gl.useProgram(prog);
+		gl.uniform1i(this.ffTexLoc, 0);
+		gl.uniform1i(this.ffTex1Loc, 1);
+		this.lastUsedProgram = prog;
 		gl.bindVertexArray(this.ffVao);
 		gl.bindBuffer(gl.ARRAY_BUFFER, this.ffVbo);
-		const stride = 9 * 4;
+		const stride = 11 * 4;
 		gl.enableVertexAttribArray(0);
 		gl.vertexAttribPointer(0, 3, gl.FLOAT, false, stride, 0);
 		gl.enableVertexAttribArray(1);
 		gl.vertexAttribPointer(1, 2, gl.FLOAT, false, stride, 3 * 4);
 		gl.enableVertexAttribArray(2);
 		gl.vertexAttribPointer(2, 4, gl.FLOAT, false, stride, 5 * 4);
+		gl.enableVertexAttribArray(3);
+		gl.vertexAttribPointer(3, 2, gl.FLOAT, false, stride, 9 * 4);
+		gl.bindVertexArray(null);
+	}
+
+	private ensureScratchFloats(neededFloats: number): Float32Array {
+		if (neededFloats <= this.ffScratch.length) return this.ffScratch;
+		let next = this.ffScratch.length;
+		while (next < neededFloats) next *= 2;
+		this.ffScratch = new Float32Array(next);
+		return this.ffScratch;
+	}
+
+	private submitFixedFunctionVerts(drawMode: number, data: Float32Array, floatCount: number): void {
+		if (this.recordingListId !== 0) {
+			const list = this.displayLists.get(this.recordingListId);
+			if (list && floatCount > 0) {
+				list.push({ mode: drawMode, data: data.subarray(0, floatCount).slice() });
+			}
+			if (!this.recordingListExec) return;
+		}
+		const vertCount = (floatCount / 11) | 0;
+		this.drawCalls++;
+		this.verticesSubmitted += vertCount;
+
+		const gl = this.gl;
+		if (!gl || !this.ffProgram || !this.ffVao || !this.ffVbo || vertCount <= 0) return;
+
+		const prog = this.boundProgram > 0 ? (this.programs.get(this.boundProgram) ?? this.ffProgram) : this.ffProgram;
+		const progChanged = prog !== this.lastUsedProgram;
+		if (progChanged) {
+			gl.useProgram(prog);
+			this.lastUsedProgram = prog;
+		}
+
+		const mvp = this.getMvpMatrix();
+		gl.uniformMatrix4fv(this.ffMvpLoc, false, mvp);
+
+		if (prog === this.ffProgram) {
+			const useTex = this.tex2DEnabled[0] && this.boundTextures[0] > 0 ? 1 : 0;
+			if (progChanged || useTex !== this.lastUseTex) {
+				gl.uniform1i(this.ffUseTexLoc, useTex);
+				this.lastUseTex = useTex;
+			}
+			const useTex1 = this.tex2DEnabled[1] && this.boundTextures[1] > 0 ? 1 : 0;
+			if (progChanged || useTex1 !== this.lastUseTex1) {
+				gl.uniform1i(this.ffUseTex1Loc, useTex1);
+				this.lastUseTex1 = useTex1;
+			}
+			if (useTex1 !== 0) {
+				gl.uniformMatrix4fv(this.ffTexMat1Loc, false, this.textureStack1[this.textureStack1.length - 1]);
+			}
+			const alphaTest = this.caps.get(GL_ALPHA_TEST) ? 1 : 0;
+			if (progChanged || alphaTest !== this.lastAlphaTest) {
+				gl.uniform1i(this.ffAlphaTestLoc, alphaTest);
+				this.lastAlphaTest = alphaTest;
+			}
+			if (progChanged || this.alphaRef !== this.lastAlphaRef) {
+				gl.uniform1f(this.ffAlphaRefLoc, this.alphaRef);
+				this.lastAlphaRef = this.alphaRef;
+			}
+			const fogEnabled = this.caps.get(GL_FOG) ? 1 : 0;
+			if (progChanged || fogEnabled !== this.lastFogEnabled) {
+				gl.uniform1i(this.ffFogEnabledLoc, fogEnabled);
+				this.lastFogEnabled = fogEnabled;
+			}
+			if (
+				progChanged ||
+				this.fogColor[0] !== this.lastFogColor[0] ||
+				this.fogColor[1] !== this.lastFogColor[1] ||
+				this.fogColor[2] !== this.lastFogColor[2] ||
+				this.fogColor[3] !== this.lastFogColor[3]
+			) {
+				gl.uniform4fv(this.ffFogColorLoc, this.fogColor);
+				this.lastFogColor.set(this.fogColor);
+			}
+			if (progChanged || this.fogStart !== this.lastFogStart) {
+				gl.uniform1f(this.ffFogStartLoc, this.fogStart);
+				this.lastFogStart = this.fogStart;
+			}
+			if (progChanged || this.fogEnd !== this.lastFogEnd) {
+				gl.uniform1f(this.ffFogEndLoc, this.fogEnd);
+				this.lastFogEnd = this.fogEnd;
+			}
+		}
+
+		const view = data.subarray(0, floatCount);
+		gl.bindVertexArray(this.ffVao);
+		gl.bindBuffer(gl.ARRAY_BUFFER, this.ffVbo);
+		if (view.byteLength > this.ffVboByteCapacity) {
+			const allocBytes = Math.max(view.byteLength, this.ffVboByteCapacity * 2, 65536);
+			gl.bufferData(gl.ARRAY_BUFFER, allocBytes, gl.DYNAMIC_DRAW);
+			this.ffVboByteCapacity = allocBytes;
+		}
+		gl.bufferSubData(gl.ARRAY_BUFFER, 0, view);
+		gl.drawArrays(drawMode, 0, vertCount);
 		gl.bindVertexArray(null);
 	}
 
 	// Matrix stack helpers
 	currentMatrixStack(): Float32Array[] {
 		if (this.matrixMode === GL_PROJECTION) return this.projectionStack;
-		if (this.matrixMode === GL_TEXTURE) return this.textureStack;
+		if (this.matrixMode === GL_TEXTURE) {
+			return this.activeTextureUnit === 0x84c1 ? this.textureStack1 : this.textureStack;
+		}
 		return this.modelviewStack;
 	}
 
@@ -394,7 +573,7 @@ export class LwjglBridge {
 	}
 
 	glLoadIdentity(): void {
-		this.currentMatrix().set(mat4Identity());
+		mat4SetIdentity(this.currentMatrix());
 	}
 
 	glPushMatrix(): void {
@@ -408,19 +587,18 @@ export class LwjglBridge {
 	}
 
 	glTranslatef(x: number, y: number, z: number): void {
-		const t = mat4Identity();
-		t[12] = x;
-		t[13] = y;
-		t[14] = z;
-		mat4Multiply(this.currentMatrix(), t, this.currentMatrix());
+		const m = this.currentMatrix();
+		m[12] += m[0] * x + m[4] * y + m[8] * z;
+		m[13] += m[1] * x + m[5] * y + m[9] * z;
+		m[14] += m[2] * x + m[6] * y + m[10] * z;
+		m[15] += m[3] * x + m[7] * y + m[11] * z;
 	}
 
 	glScalef(x: number, y: number, z: number): void {
-		const s = mat4Identity();
-		s[0] = x;
-		s[5] = y;
-		s[10] = z;
-		mat4Multiply(this.currentMatrix(), s, this.currentMatrix());
+		const m = this.currentMatrix();
+		m[0] *= x; m[1] *= x; m[2] *= x; m[3] *= x;
+		m[4] *= y; m[5] *= y; m[6] *= y; m[7] *= y;
+		m[8] *= z; m[9] *= z; m[10] *= z; m[11] *= z;
 	}
 
 	glRotatef(angleDeg: number, x: number, y: number, z: number): void {
@@ -433,7 +611,8 @@ export class LwjglBridge {
 		const c = Math.cos(rad);
 		const s = Math.sin(rad);
 		const t = 1 - c;
-		const r = mat4Identity();
+		const r = MAT4_WORK;
+		mat4SetIdentity(r);
 		r[0] = nx * nx * t + c;
 		r[1] = ny * nx * t + nz * s;
 		r[2] = nz * nx * t - ny * s;
@@ -447,7 +626,8 @@ export class LwjglBridge {
 	}
 
 	glOrtho(left: number, right: number, bottom: number, top: number, zNear: number, zFar: number): void {
-		const m = mat4Identity();
+		const m = MAT4_WORK;
+		mat4SetIdentity(m);
 		const rl = right - left || 1;
 		const tb = top - bottom || 1;
 		const fn = zFar - zNear || 1;
@@ -461,7 +641,8 @@ export class LwjglBridge {
 	}
 
 	glFrustum(left: number, right: number, bottom: number, top: number, zNear: number, zFar: number): void {
-		const m = new Float32Array(16);
+		const m = MAT4_WORK;
+		m.fill(0);
 		const rl = right - left || 1;
 		const tb = top - bottom || 1;
 		const fn = zFar - zNear || 1;
@@ -476,13 +657,11 @@ export class LwjglBridge {
 	}
 
 	getMvpMatrix(): Float32Array {
-		const mvp = new Float32Array(16);
-		mat4Multiply(
+		return mat4Multiply(
 			this.projectionStack[this.projectionStack.length - 1],
 			this.modelviewStack[this.modelviewStack.length - 1],
-			mvp
+			this.mvpScratch
 		);
-		return mvp;
 	}
 
 	// Immediate-mode vertex submission
@@ -504,7 +683,7 @@ export class LwjglBridge {
 	}
 
 	glVertex3f(x: number, y: number, z: number): void {
-		this.immFloats.push(x, y, z, this.curU, this.curV, this.curR, this.curG, this.curB, this.curA);
+		this.immFloats.push(x, y, z, this.curU, this.curV, this.curR, this.curG, this.curB, this.curA, this.curU1, this.curV1);
 	}
 
 	glEnd(): void {
@@ -512,21 +691,22 @@ export class LwjglBridge {
 			this.immMode = -1;
 			return;
 		}
-		const stride = 9;
+		const stride = 11;
 		let drawMode = this.immMode;
+		const rawVerts = (this.immFloats.length / stride) | 0;
+		let outFloats = 0;
 		let data: Float32Array;
-		const rawVerts = this.immFloats.length / stride;
 
 		if (this.immMode === GL_QUADS) {
-			// Triangulate quads: (0,1,2) and (0,2,3)
-			const quadCount = Math.floor(rawVerts / 4);
-			data = new Float32Array(quadCount * 6 * stride);
+			// Triangulate quads: (0,1,2) and (0,2,3) directly into reusable scratch buffer
+			const quadCount = (rawVerts / 4) | 0;
+			outFloats = quadCount * 6 * stride;
+			data = this.ensureScratchFloats(outFloats);
 			let dst = 0;
 			for (let q = 0; q < quadCount; q++) {
 				const base = q * 4 * stride;
-				const idx = [0, 1, 2, 0, 2, 3];
-				for (const vi of idx) {
-					const src = base + vi * stride;
+				for (let oi = 0; oi < 6; oi++) {
+					const src = base + QUAD_TRI_OFFSETS[oi] * stride;
 					for (let k = 0; k < stride; k++) {
 						data[dst++] = this.immFloats[src + k];
 					}
@@ -534,33 +714,12 @@ export class LwjglBridge {
 			}
 			drawMode = GL_TRIANGLES;
 		} else {
-			data = new Float32Array(this.immFloats);
+			outFloats = this.immFloats.length;
+			data = this.ensureScratchFloats(outFloats);
+			for (let i = 0; i < outFloats; i++) data[i] = this.immFloats[i];
 		}
 
-		const vertCount = data.length / stride;
-		this.drawCalls++;
-		this.verticesSubmitted += vertCount;
-
-		const gl = this.gl;
-		if (gl && this.ffProgram && this.ffVao && this.ffVbo && vertCount > 0) {
-			const mvp = this.getMvpMatrix();
-			gl.useProgram(this.boundProgram > 0 ? (this.programs.get(this.boundProgram) ?? this.ffProgram) : this.ffProgram);
-			gl.uniformMatrix4fv(this.ffMvpLoc, false, mvp);
-			gl.uniform1i(this.ffTexLoc, 0);
-			gl.uniform1i(this.ffUseTexLoc, this.tex2DEnabled[0] && this.boundTexture > 0 ? 1 : 0);
-			gl.uniform1i(this.ffAlphaTestLoc, this.caps.get(GL_ALPHA_TEST) ? 1 : 0);
-			gl.uniform1f(this.ffAlphaRefLoc, this.alphaRef);
-			gl.uniform1i(this.ffFogEnabledLoc, this.caps.get(GL_FOG) ? 1 : 0);
-			gl.uniform4fv(this.ffFogColorLoc, this.fogColor);
-			gl.uniform1f(this.ffFogStartLoc, this.fogStart);
-			gl.uniform1f(this.ffFogEndLoc, this.fogEnd);
-
-			gl.bindVertexArray(this.ffVao);
-			gl.bindBuffer(gl.ARRAY_BUFFER, this.ffVbo);
-			gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW);
-			gl.drawArrays(drawMode, 0, vertCount);
-			gl.bindVertexArray(null);
-		}
+		this.submitFixedFunctionVerts(drawMode, data, outFloats);
 
 		this.immMode = -1;
 		this.immFloats.length = 0;
@@ -653,6 +812,16 @@ export class LwjglBridge {
 
 	pushMouseWheel(delta: number): void {
 		this.mouseDWheel += delta;
+		this.mouseEvents.push({
+			button: -1,
+			state: false,
+			x: this.mouseX,
+			y: this.mouseY,
+			dx: 0,
+			dy: 0,
+			dwheel: delta,
+			nanos: BigInt(Math.floor(performance.now() * 1e6)),
+		});
 	}
 
 	resize(width: number, height: number): void {
@@ -684,6 +853,7 @@ export class LwjglBridge {
 		});
 		reg(disp, 'update', () => {
 			this.frameCount++;
+			this.onTick?.();
 			this.onFrame?.();
 			return undefined;
 		});
@@ -712,6 +882,14 @@ export class LwjglBridge {
 			vm.createObject('org/lwjgl/opengl/DisplayMode', { width: this.width, height: this.height, bpp: 32, freq: 60 });
 		reg(disp, 'getDesktopDisplayMode', () => makeCurrentDisplayMode());
 		reg(disp, 'getDisplayMode', () => makeCurrentDisplayMode());
+		reg(disp, 'getAvailableDisplayModes', () => {
+			if (vm.createObjectArray) {
+				const arr = vm.createObjectArray('org/lwjgl/opengl/DisplayMode', 1) as { array?: unknown[] };
+				if (arr?.array) arr.array[0] = makeCurrentDisplayMode();
+				return arr;
+			}
+			return null;
+		});
 		reg(disp, 'setIcon', () => 1);
 		reg(disp, 'setVSyncEnabled', (args) => {
 			this.vsync = Boolean(args[0]);
@@ -931,8 +1109,26 @@ export class LwjglBridge {
 		reg(gl11, 'glGetError', () => (this.gl ? this.gl.getError() : 0));
 		reg(gl11, 'glGetInteger', (a) => {
 			const pname = Number(a[0]);
-			if (pname === GL_MAX_TEXTURE_SIZE) return this.gl ? this.gl.getParameter(this.gl.MAX_TEXTURE_SIZE) : 4096;
-			return 0;
+			let val = 0;
+			if (pname === GL_MAX_TEXTURE_SIZE) {
+				val = this.gl ? Number(this.gl.getParameter(this.gl.MAX_TEXTURE_SIZE)) || 4096 : 4096;
+			}
+			if (a.length >= 2) {
+				const ib = vm.extractIntBuffer(a[1]);
+				if (ib && ib.length > 0) {
+					if (pname === 0x0ba2 && ib.length >= 4) {
+						// GL_VIEWPORT
+						ib[0] = 0;
+						ib[1] = 0;
+						ib[2] = this.width;
+						ib[3] = this.height;
+					} else {
+						ib[0] = val;
+					}
+				}
+				return undefined;
+			}
+			return val;
 		});
 		reg(gl11, 'glGetString', (a) => {
 			const name = Number(a[0]);
@@ -974,10 +1170,22 @@ export class LwjglBridge {
 		reg(gl11, 'glBindTexture', (a) => {
 			const target = Number(a[0]);
 			const id = Number(a[1]);
-			if (this.activeTextureUnit === 0x84c0) this.boundTexture = id;
+			const unit = this.activeTextureUnit === 0x84c1 ? 1 : 0;
+			this.boundTextures[unit] = id;
+			if (unit === 0) this.boundTexture = id;
 			this.gl?.bindTexture(target, id === 0 ? null : (this.textures.get(id) ?? null));
 		});
 		reg(gl11, 'glDeleteTextures', (a) => {
+			const ib = vm.extractIntBuffer(a[0]);
+			if (ib) {
+				for (let i = 0; i < ib.length; i++) {
+					const id = ib[i];
+					const tex = this.textures.get(id);
+					if (tex) this.gl?.deleteTexture(tex);
+					this.textures.delete(id);
+				}
+				return;
+			}
 			const id = Number(a[0]);
 			const tex = this.textures.get(id);
 			if (tex) this.gl?.deleteTexture(tex);
@@ -1076,10 +1284,30 @@ export class LwjglBridge {
 			this.nextId += Math.max(1, Number(a[0]) | 0);
 			return base;
 		});
-		reg(gl11, 'glNewList', () => undefined);
-		reg(gl11, 'glEndList', () => undefined);
-		reg(gl11, 'glCallList', () => undefined);
-		reg(gl11, 'glDeleteLists', () => undefined);
+		reg(gl11, 'glNewList', (a) => {
+			const id = Number(a[0]) | 0;
+			const mode = Number(a[1]) | 0;
+			this.recordingListId = id;
+			this.recordingListExec = mode === 0x1301; // GL_COMPILE_AND_EXECUTE
+			this.displayLists.set(id, []);
+		});
+		reg(gl11, 'glEndList', () => {
+			this.recordingListId = 0;
+			this.recordingListExec = false;
+		});
+		reg(gl11, 'glCallList', (a) => {
+			const list = this.displayLists.get(Number(a[0]) | 0);
+			if (!list || list.length === 0) return;
+			for (let i = 0; i < list.length; i++) {
+				const chunk = list[i];
+				this.submitFixedFunctionVerts(chunk.mode, chunk.data, chunk.data.length);
+			}
+		});
+		reg(gl11, 'glDeleteLists', (a) => {
+			const base = Number(a[0]) | 0;
+			const range = Math.max(1, Number(a[1]) | 0);
+			for (let i = 0; i < range; i++) this.displayLists.delete(base + i);
+		});
 		reg(gl11, 'glPushAttrib', () => undefined);
 		reg(gl11, 'glPopAttrib', () => undefined);
 		reg(gl11, 'glFlush', () => {
@@ -1150,65 +1378,120 @@ export class LwjglBridge {
 				const tDv = tp ? new DataView(tp.data.buffer, tp.data.byteOffset, tp.data.byteLength) : null;
 				const tCompBytes = tp ? glTypeSize(tp.type) : 4;
 				const tStride = tp ? (tp.stride > 0 ? tp.stride : tp.size * tCompBytes) : 0;
+				const tp1 = this.clientTex1Enabled ? this.texCoordPtr1 : null;
+				const t1Dv = tp1 ? new DataView(tp1.data.buffer, tp1.data.byteOffset, tp1.data.byteLength) : null;
+				const t1CompBytes = tp1 ? glTypeSize(tp1.type) : 2;
+				const t1Stride = tp1 ? (tp1.stride > 0 ? tp1.stride : tp1.size * t1CompBytes) : 0;
 				const cp = this.clientStates.has(0x8076) ? this.colorPtr : null;
 				const cDv = cp ? new DataView(cp.data.buffer, cp.data.byteOffset, cp.data.byteLength) : null;
 				const cCompBytes = cp ? glTypeSize(cp.type) : 1;
 				const cStride = cp ? (cp.stride > 0 ? cp.stride : cp.size * cCompBytes) : 0;
+				const cNorm = cp ? cp.type !== 0x1406 : false;
 
-				const savedU = this.curU;
-				const savedV = this.curV;
-				const savedR = this.curR;
-				const savedG = this.curG;
-				const savedB = this.curB;
-				const savedA = this.curA;
-				this.glBegin(mode);
-				for (let i = first; i < first + count; i++) {
+				const defU = this.curU;
+				const defV = this.curV;
+				const defU1 = this.curU1;
+				const defV1 = this.curV1;
+				const defR = this.curR;
+				const defG = this.curG;
+				const defB = this.curB;
+				const defA = this.curA;
+
+				const isQuads = mode === GL_QUADS;
+				const drawMode = isQuads ? GL_TRIANGLES : mode;
+				const outVerts = isQuads ? ((count / 4) | 0) * 6 : count;
+				if (outVerts <= 0) return;
+				const outFloats = outVerts * 11;
+				const dstBuf = this.ensureScratchFloats(outFloats);
+				let dst = 0;
+
+				const writeVertex = (i: number) => {
+					const vo = i * vStride;
+					dstBuf[dst++] = readPtrComp(vDv, vo, vp.type, false);
+					dstBuf[dst++] = vp.size > 1 ? readPtrComp(vDv, vo + vCompBytes, vp.type, false) : 0;
+					dstBuf[dst++] = vp.size > 2 ? readPtrComp(vDv, vo + vCompBytes * 2, vp.type, false) : 0;
 					if (tp && tDv) {
 						const to = i * tStride;
-						const u = readPtrComp(tDv, to, tp.type, false);
-						const v = tp.size > 1 ? readPtrComp(tDv, to + tCompBytes, tp.type, false) : 0;
-						this.glTexCoord2f(u, v);
+						dstBuf[dst++] = readPtrComp(tDv, to, tp.type, false);
+						dstBuf[dst++] = tp.size > 1 ? readPtrComp(tDv, to + tCompBytes, tp.type, false) : 0;
+					} else {
+						dstBuf[dst++] = defU;
+						dstBuf[dst++] = defV;
 					}
 					if (cp && cDv) {
 						const co = i * cStride;
-						const norm = cp.type !== 0x1406;
-						const r = readPtrComp(cDv, co, cp.type, norm);
-						const g = cp.size > 1 ? readPtrComp(cDv, co + cCompBytes, cp.type, norm) : 1;
-						const b = cp.size > 2 ? readPtrComp(cDv, co + cCompBytes * 2, cp.type, norm) : 1;
-						const al = cp.size > 3 ? readPtrComp(cDv, co + cCompBytes * 3, cp.type, norm) : 1;
-						this.glColor4f(r, g, b, al);
+						dstBuf[dst++] = readPtrComp(cDv, co, cp.type, cNorm);
+						dstBuf[dst++] = cp.size > 1 ? readPtrComp(cDv, co + cCompBytes, cp.type, cNorm) : 1;
+						dstBuf[dst++] = cp.size > 2 ? readPtrComp(cDv, co + cCompBytes * 2, cp.type, cNorm) : 1;
+						dstBuf[dst++] = cp.size > 3 ? readPtrComp(cDv, co + cCompBytes * 3, cp.type, cNorm) : 1;
+					} else {
+						dstBuf[dst++] = defR;
+						dstBuf[dst++] = defG;
+						dstBuf[dst++] = defB;
+						dstBuf[dst++] = defA;
 					}
-					const vo = i * vStride;
-					const x = readPtrComp(vDv, vo, vp.type, false);
-					const y = vp.size > 1 ? readPtrComp(vDv, vo + vCompBytes, vp.type, false) : 0;
-					const z = vp.size > 2 ? readPtrComp(vDv, vo + vCompBytes * 2, vp.type, false) : 0;
-					this.glVertex3f(x, y, z);
+					if (tp1 && t1Dv) {
+						const t1o = i * t1Stride;
+						dstBuf[dst++] = readPtrComp(t1Dv, t1o, tp1.type, false);
+						dstBuf[dst++] = tp1.size > 1 ? readPtrComp(t1Dv, t1o + t1CompBytes, tp1.type, false) : 0;
+					} else {
+						dstBuf[dst++] = defU1;
+						dstBuf[dst++] = defV1;
+					}
+				};
+
+				if (isQuads) {
+					const quads = (count / 4) | 0;
+					for (let q = 0; q < quads; q++) {
+						const base = first + q * 4;
+						writeVertex(base);
+						writeVertex(base + 1);
+						writeVertex(base + 2);
+						writeVertex(base);
+						writeVertex(base + 2);
+						writeVertex(base + 3);
+					}
+				} else {
+					const end = first + count;
+					for (let i = first; i < end; i++) {
+						writeVertex(i);
+					}
 				}
-				this.glEnd();
-				this.curU = savedU;
-				this.curV = savedV;
-				this.curR = savedR;
-				this.curG = savedG;
-				this.curB = savedB;
-				this.curA = savedA;
+
+				this.submitFixedFunctionVerts(drawMode, dstBuf, outFloats);
 				return;
 			}
 			this.drawCalls++;
 			this.verticesSubmitted += count;
 			this.gl?.drawArrays(mode, first, count);
 		});
+		const resolveClientPtrData = (arg: unknown): Uint8Array | null => {
+			if (this.boundBuffer !== 0 && (typeof arg === 'number' || typeof arg === 'bigint')) {
+				const vbo = this.bufferBytes.get(this.boundBuffer);
+				if (!vbo) return null;
+				const off = Number(arg);
+				return off > 0 ? vbo.subarray(Math.min(off, vbo.length)) : vbo;
+			}
+			return vm.extractByteBuffer(arg);
+		};
 		reg(gl11, 'glEnableClientState', (a) => {
 			const cap = Number(a[0]);
-			if (cap === 0x8078 && this.clientActiveTexture !== 0x84c0) return;
+			if (cap === 0x8078 && this.clientActiveTexture === 0x84c1) {
+				this.clientTex1Enabled = true;
+				return;
+			}
 			this.clientStates.add(cap);
 		});
 		reg(gl11, 'glDisableClientState', (a) => {
 			const cap = Number(a[0]);
-			if (cap === 0x8078 && this.clientActiveTexture !== 0x84c0) return;
+			if (cap === 0x8078 && this.clientActiveTexture === 0x84c1) {
+				this.clientTex1Enabled = false;
+				return;
+			}
 			this.clientStates.delete(cap);
 		});
 		reg(gl11, 'glVertexPointer', (a) => {
-			const data = a.length >= 4 ? vm.extractByteBuffer(a[3]) : vm.extractByteBuffer(a[2]);
+			const data = resolveClientPtrData(a.length >= 4 ? a[3] : a[2]);
 			if (!data) return;
 			const size = Number(a[0]);
 			const type = a.length >= 4 ? Number(a[1]) : 0x1406;
@@ -1216,16 +1499,19 @@ export class LwjglBridge {
 			this.vertexPtr = { size, type, stride, data };
 		});
 		reg(gl11, 'glTexCoordPointer', (a) => {
-			if (this.clientActiveTexture !== 0x84c0) return;
-			const data = a.length >= 4 ? vm.extractByteBuffer(a[3]) : vm.extractByteBuffer(a[2]);
+			const data = resolveClientPtrData(a.length >= 4 ? a[3] : a[2]);
 			if (!data) return;
 			const size = Number(a[0]);
 			const type = a.length >= 4 ? Number(a[1]) : 0x1406;
 			const stride = a.length >= 4 ? Number(a[2]) : Number(a[1]);
-			this.texCoordPtr = { size, type, stride, data };
+			if (this.clientActiveTexture === 0x84c1) {
+				this.texCoordPtr1 = { size, type, stride, data };
+			} else {
+				this.texCoordPtr = { size, type, stride, data };
+			}
 		});
 		reg(gl11, 'glColorPointer', (a) => {
-			const data = a.length >= 4 ? vm.extractByteBuffer(a[3]) : vm.extractByteBuffer(a[2]);
+			const data = resolveClientPtrData(a.length >= 4 ? a[3] : a[2]);
 			if (!data) return;
 			const size = Number(a[0]);
 			const type = a.length >= 4 ? Number(a[1]) : 0x1401;
@@ -1242,7 +1528,15 @@ export class LwjglBridge {
 		reg('org/lwjgl/opengl/GL13', 'glClientActiveTexture', (a) => {
 			this.clientActiveTexture = Number(a[0]);
 		});
-		reg('org/lwjgl/opengl/GL13', 'glMultiTexCoord2f', () => undefined);
+		reg('org/lwjgl/opengl/GL13', 'glMultiTexCoord2f', (a) => {
+			if (Number(a[0]) === 0x84c1) {
+				this.curU1 = Number(a[1]);
+				this.curV1 = Number(a[2]);
+			} else {
+				this.curU = Number(a[1]);
+				this.curV = Number(a[2]);
+			}
+		});
 		reg('org/lwjgl/opengl/ARBMultitexture', 'glActiveTextureARB', (a) => {
 			this.activeTextureUnit = Number(a[0]);
 			this.gl?.activeTexture(this.activeTextureUnit);
@@ -1250,7 +1544,15 @@ export class LwjglBridge {
 		reg('org/lwjgl/opengl/ARBMultitexture', 'glClientActiveTextureARB', (a) => {
 			this.clientActiveTexture = Number(a[0]);
 		});
-		reg('org/lwjgl/opengl/ARBMultitexture', 'glMultiTexCoord2fARB', () => undefined);
+		reg('org/lwjgl/opengl/ARBMultitexture', 'glMultiTexCoord2fARB', (a) => {
+			if (Number(a[0]) === 0x84c1) {
+				this.curU1 = Number(a[1]);
+				this.curV1 = Number(a[2]);
+			} else {
+				this.curU = Number(a[1]);
+				this.curV = Number(a[2]);
+			}
+		});
 		reg('org/lwjgl/opengl/GL14', 'glBlendFuncSeparate', (a) => {
 			this.gl?.blendFuncSeparate(Number(a[0]), Number(a[1]), Number(a[2]), Number(a[3]));
 		});
@@ -1270,13 +1572,19 @@ export class LwjglBridge {
 			});
 			reg(cls, `glBufferData${suffix}`, (a) => {
 				const data = vm.extractByteBuffer(a[1]);
-				if (data) this.gl?.bufferData(Number(a[0]), data, Number(a[2]));
+				if (data) {
+					if (this.boundBuffer !== 0) {
+						this.bufferBytes.set(this.boundBuffer, data.slice());
+					}
+					this.gl?.bufferData(Number(a[0]), data, Number(a[2]));
+				}
 			});
 			reg(cls, `glDeleteBuffers${suffix}`, (a) => {
 				const id = Number(a[0]);
 				const buf = this.buffers.get(id);
 				if (buf) this.gl?.deleteBuffer(buf);
 				this.buffers.delete(id);
+				this.bufferBytes.delete(id);
 			});
 		};
 		bindVboClass('org/lwjgl/opengl/GL15', '');
@@ -1313,7 +1621,9 @@ export class LwjglBridge {
 		});
 		reg(gl20, 'glUseProgram', (a) => {
 			this.boundProgram = Number(a[0]);
-			this.gl?.useProgram(this.boundProgram === 0 ? null : (this.programs.get(this.boundProgram) ?? null));
+			const p = this.boundProgram === 0 ? null : (this.programs.get(this.boundProgram) ?? null);
+			this.lastUsedProgram = p;
+			this.gl?.useProgram(p);
 		});
 		reg(gl20, 'glGetUniformLocation', (a) => {
 			const p = this.programs.get(Number(a[0]));
@@ -1406,7 +1716,18 @@ export class LwjglBridge {
 		reg(kb, 'getEventKey', () => this.currentKeyEvent?.key ?? 0);
 		reg(kb, 'getEventKeyState', () => (this.currentKeyEvent?.state ? 1 : 0));
 		reg(kb, 'getEventCharacter', () => this.currentKeyEvent?.char ?? 0);
+		reg(kb, 'getEventNanoseconds', () => this.currentKeyEvent?.nanos ?? 0n);
+		reg(kb, 'isRepeatEvent', () => 0);
 		reg(kb, 'isKeyDown', (a) => this.keysDown[Number(a[0]) & 0xff] ?? 0);
+		reg(kb, 'getKeyName', (a) => {
+			const code = Number(a[0]) | 0;
+			return vm.createString(LWJGL_KEY_NAMES[code] ?? `KEY_${code}`);
+		});
+		reg(kb, 'getKeyIndex', (a) => {
+			const name = vm.extractString(a[0]).toUpperCase();
+			return LWJGL_NAME_TO_KEY[name] ?? 0;
+		});
+		reg(kb, 'getKeyCount', () => 256);
 
 		// org.lwjgl.input.Mouse
 		const mouse = 'org/lwjgl/input/Mouse';
@@ -1424,6 +1745,9 @@ export class LwjglBridge {
 		reg(mouse, 'getEventDX', () => this.currentMouseEvent?.dx ?? 0);
 		reg(mouse, 'getEventDY', () => this.currentMouseEvent?.dy ?? 0);
 		reg(mouse, 'getEventDWheel', () => this.currentMouseEvent?.dwheel ?? 0);
+		reg(mouse, 'getEventNanoseconds', () => this.currentMouseEvent?.nanos ?? 0n);
+		reg(mouse, 'getButtonName', (a) => vm.createString(`BUTTON${Number(a[0]) | 0}`));
+		reg(mouse, 'getButtonCount', () => 3);
 		reg(mouse, 'getX', () => this.mouseX);
 		reg(mouse, 'getY', () => this.mouseY);
 		reg(mouse, 'getDX', () => {

@@ -481,3 +481,106 @@ test('msvcp140.dll and vcruntime140.dll concurrency, perf counter, mutex, and ex
 	const curExcSlot = callCdecl('vcruntime140.dll', '__current_exception');
 	assert.equal(mem.readU32(curExcSlot), 0x1234);
 });
+
+test('resolveApiSetDll routes localregistry, winbrand, and appmodel-shellexecute; oleacc!GetRoleTextW/A works', () => {
+	assert.equal(resolveApiSetDll('api-ms-win-core-localregistry-l1-1-0.dll'), 'advapi32.dll');
+	assert.equal(resolveApiSetDll('API-MS-Win-Core-LocalRegistry-L1-1-1.dll'), 'advapi32.dll');
+	assert.equal(resolveApiSetDll('api-ms-win-core-registry-l1-1-0.dll'), 'advapi32.dll');
+	assert.equal(resolveApiSetDll('ext-ms-win-branding-winbrand-l1-1-0.dll'), 'winbrand.dll');
+	assert.equal(resolveApiSetDll('ext-ms-win-appmodel-shellexecute-l1-1-0.dll'), 'shell32.dll');
+
+	const { mem, callStdcall } = createHarness();
+	const lenW = callStdcall('oleacc.dll', 'GetRoleTextW', [43, 0, 0]);
+	assert.equal(lenW, 'push button'.length);
+	const bufW = mem.heapAlloc(64, true);
+	const writtenW = callStdcall('oleacc.dll', 'GetRoleTextW', [43, bufW, 32]);
+	assert.equal(writtenW, 'push button'.length);
+	assert.equal(mem.readWString(bufW, 32), 'push button');
+
+	const bufA = mem.heapAlloc(64, true);
+	const writtenA = callStdcall('oleacc.dll', 'GetRoleTextA', [22, bufA, 32]);
+	assert.equal(writtenA, 'tool bar'.length);
+	assert.equal(mem.readCString(bufA, 32), 'tool bar');
+});
+
+test('msvcrtStdio: swprintf_s, _snwprintf_s, sprintf_s, _snprintf_s, _local_unwind4, and initial environment exports', async () => {
+	const { MsvcrtStdio } = await import('./msvcrtStdio.ts');
+	const { NtKernel } = await import('../ntoskrnl.ts');
+	const mem = new GuestMemory();
+	const cpu = new X86Cpu(mem);
+	const stackBase = mem.virtualAlloc(0x0040_0000, 0x10000);
+	const initialEsp = (stackBase + 0x8000) >>> 0;
+	const retAddr = 0x0012_3456;
+
+	const env = new Map([['PATH', 'C:\\Windows\\System32'], ['OS', 'Windows_NT']]);
+	const crt = new MsvcrtStdio({
+		kernel: new NtKernel({
+			async readFile() { throw new Error('ENOENT'); },
+			async readFileBytes() { throw new Error('ENOENT'); },
+			async writeFile() {},
+			async writeFileBytes() {},
+			async exists() { return false; },
+			async mkdir() {},
+			async readdir() { return []; },
+			async stat() { throw new Error('ENOENT'); },
+			async unlink() {},
+			async rmdir() {},
+		}),
+		mem,
+		env,
+	});
+
+	async function callCrt(fn, args = []) {
+		cpu.esp = initialEsp;
+		cpu.eip = 0;
+		cpu.eax = 0xdead_beef;
+		mem.writeU32(cpu.esp, retAddr);
+		for (let i = 0; i < args.length; i++) {
+			mem.writeU32((cpu.esp + 4 + i * 4) >>> 0, args[i] >>> 0);
+		}
+		const ok = await crt.dispatch(cpu, fn);
+		assert.equal(ok, true, `${fn} should be handled`);
+		assert.equal(cpu.eip >>> 0, retAddr);
+		return cpu.eax >>> 0;
+	}
+
+	// swprintf_s & _snwprintf_s
+	const wbuf = mem.heapAlloc(128, true);
+	const wfmt = mem.allocStaticStringW('Val=%d');
+	assert.equal(await callCrt('swprintf_s', [wbuf, 64, wfmt, 42]), 6);
+	assert.equal(mem.readWString(wbuf, 64), 'Val=42');
+
+	assert.equal(await callCrt('_snwprintf_s', [wbuf, 64, 0xffff_ffff, wfmt, 7]), 5);
+	assert.equal(mem.readWString(wbuf, 64), 'Val=7');
+
+	// sprintf_s & _snprintf_s
+	const abuf = mem.heapAlloc(128, true);
+	const afmt = mem.allocStaticStringA('N=%u');
+	assert.equal(await callCrt('sprintf_s', [abuf, 64, afmt, 99]), 4);
+	assert.equal(mem.readCString(abuf, 64), 'N=99');
+
+	assert.equal(await callCrt('_snprintf_s', [abuf, 64, 0xffff_ffff, afmt, 5]), 3);
+	assert.equal(mem.readCString(abuf, 64), 'N=5');
+
+	// _get_initial_narrow_environment & _get_initial_wide_environment
+	const nEnv = await callCrt('_get_initial_narrow_environment');
+	assert.notEqual(nEnv, 0);
+	assert.equal(mem.readCString(mem.readU32(nEnv), 64), 'PATH=C:\\Windows\\System32');
+
+	const wEnv = await callCrt('_get_initial_wide_environment');
+	assert.notEqual(wEnv, 0);
+	assert.equal(mem.readWString(mem.readU32(wEnv), 64), 'PATH=C:\\Windows\\System32');
+
+	// _local_unwind4 updates TryLevel to -2 cleanly without crashing
+	const cookiePtr = mem.heapAlloc(4, true);
+	mem.writeU32(cookiePtr, 0x1234_5678);
+	const scopeTable = mem.heapAlloc(64, true);
+	mem.writeU32(scopeTable + 16 + 0, (-2) >>> 0); // EnclosingLevel = -2
+	mem.writeU32(scopeTable + 16 + 4, 1); // non-zero filter (catch, not finally)
+	mem.writeU32(scopeTable + 16 + 8, 0);
+	const rn = mem.heapAlloc(24, true);
+	mem.writeU32(rn + 8, (scopeTable ^ 0x1234_5678) >>> 0);
+	mem.writeU32(rn + 12, 0); // TryLevel = 0
+	assert.equal(await callCrt('_local_unwind4', [cookiePtr, rn, (-2) >>> 0]), 0);
+	assert.equal(mem.readU32(rn + 12) | 0, -2);
+});

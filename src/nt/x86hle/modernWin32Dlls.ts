@@ -177,9 +177,13 @@ export function resolveApiSetDll(dllName: string): string {
 		lower.startsWith('ext-ms-win-shell-') ||
 		lower.startsWith('ext-ms-win-shell32-') ||
 		lower.startsWith('ext-ms-win-storage-') ||
+		lower.startsWith('ext-ms-win-appmodel-shellexecute-') ||
 		lower === 'windows.storage.dll'
 	) {
 		return 'shell32.dll';
+	}
+	if (lower.startsWith('ext-ms-win-branding-winbrand-') || lower.startsWith('api-ms-win-branding-')) {
+		return 'winbrand.dll';
 	}
 	if (
 		lower.startsWith('api-ms-win-downlevel-user32-') ||
@@ -234,6 +238,7 @@ export function resolveApiSetDll(dllName: string): string {
 	}
 	if (
 		lower.startsWith('api-ms-win-core-registry') ||
+		lower.startsWith('api-ms-win-core-localregistry') ||
 		lower.startsWith('api-ms-win-security-') ||
 		lower.startsWith('api-ms-win-eventing-') ||
 		lower.startsWith('api-ms-win-service-') ||
@@ -2638,6 +2643,92 @@ export class ModernWin32DllPack {
 			case 'GetProcessHandleFromHwnd': {
 				const hwnd = this.readArg(cpu, 0);
 				this.returnStdcall(cpu, hwnd !== 0 ? 0xffff_ffff : 0, 1);
+				return true;
+			}
+			case 'GetRoleTextW':
+			case 'GetRoleTextA': {
+				const lRole = this.readArg(cpu, 0) >>> 0;
+				const lpszRole = this.readArg(cpu, 1) >>> 0;
+				const cchRoleMax = this.readArg(cpu, 2) >>> 0;
+				const isWide = fn === 'GetRoleTextW';
+				const roleNames: Record<number, string> = {
+					1: 'title bar',
+					2: 'menu bar',
+					3: 'scroll bar',
+					4: 'grip',
+					5: 'sound',
+					6: 'cursor',
+					7: 'caret',
+					8: 'alert',
+					9: 'window',
+					10: 'client',
+					11: 'popup menu',
+					12: 'menu item',
+					13: 'tool tip',
+					14: 'application',
+					15: 'document',
+					16: 'pane',
+					17: 'chart',
+					18: 'dialog',
+					19: 'border',
+					20: 'grouping',
+					21: 'separator',
+					22: 'tool bar',
+					23: 'status bar',
+					24: 'table',
+					25: 'column header',
+					26: 'row header',
+					27: 'column',
+					28: 'row',
+					29: 'cell',
+					30: 'link',
+					31: 'help balloon',
+					32: 'character',
+					33: 'list',
+					34: 'list item',
+					35: 'outline',
+					36: 'outline item',
+					37: 'page tab',
+					38: 'property page',
+					39: 'indicator',
+					40: 'graphic',
+					41: 'text',
+					42: 'editable text',
+					43: 'push button',
+					44: 'check box',
+					45: 'radio button',
+					46: 'combo box',
+					47: 'drop list',
+					48: 'progress bar',
+					49: 'dial',
+					50: 'hot key field',
+					51: 'slider',
+					52: 'spin box',
+					53: 'diagram',
+					54: 'animation',
+					55: 'equation',
+					56: 'drop down button',
+					57: 'menu button',
+					58: 'grid drop down button',
+					59: 'white space',
+					60: 'page tab list',
+					61: 'clock',
+					62: 'split button',
+					63: 'IP address',
+					64: 'outline button',
+				};
+				const text = roleNames[lRole] ?? 'window';
+				if (lpszRole === 0 || cchRoleMax === 0) {
+					this.returnStdcall(cpu, text.length >>> 0, 3);
+					return true;
+				}
+				const written = Math.min(text.length, Math.max(0, cchRoleMax - 1));
+				if (isWide) {
+					mem.writeWString(lpszRole, text, cchRoleMax);
+				} else {
+					mem.writeCString(lpszRole, text, cchRoleMax);
+				}
+				this.returnStdcall(cpu, written >>> 0, 3);
 				return true;
 			}
 			case 'AccessibleChildren': {

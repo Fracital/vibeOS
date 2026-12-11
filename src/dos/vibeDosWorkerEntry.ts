@@ -61,7 +61,9 @@ export const DISK_SYNC_CTRL_INTS = 8;
 const DEFAULT_CYCLES_PER_SLICE = 16_000_000;
 const CHUNK_CYCLES = 100_000;
 const MAX_SLICE_BUDGET_MS = 14;
+const BOOT_TURBO_SLICE_BUDGET_MS = 48;
 const FRAME_PUBLISH_INTERVAL_MS = 12;
+const BOOT_TURBO_FRAME_INTERVAL_MS = 160;
 const TEXT_BLINK_INTERVAL_MS = 250;
 const HALT_SLEEP_FAST_MS = 2;
 const HALT_SLEEP_IDLE_MS = 4;
@@ -1703,6 +1705,19 @@ export class VibeDosDedicatedWorker {
 		this.scheduleNextSlice(0);
 	}
 
+	private isBootTurboActive(): boolean {
+		const machine = this.machine;
+		if (!machine) return false;
+		// While booting in text mode or low-res VGA splash (before SVGA desktop),
+		// run larger CPU slices, skip 60fps text/splash blits, and fast-forward HLT waits
+		// because the host renders the 1:1 GPU-composited OS boot splash overlay.
+		const inSvga = machine.svga.isEnabled();
+		if (inSvga) return false;
+		const isText = machine.vga.isTextMode();
+		if (isText && this.instructionCount < 2_000_000_000) return true;
+		return false;
+	}
+
 	private maybePublishVideoFrame(
 		now: number,
 		force: boolean,
@@ -1714,9 +1729,10 @@ export class VibeDosDedicatedWorker {
 		const bridge = this.bridge;
 		if (!machine || !bridge) return;
 
+		const bootTurbo = this.isBootTurboActive();
 		const elapsedSinceFrame = now - this.lastFramePublishMs;
 		const isTextMode = !machine.svga.isEnabled() && machine.vga.isTextMode();
-		const textBlinkDue = isTextMode && elapsedSinceFrame >= TEXT_BLINK_INTERVAL_MS;
+		const textBlinkDue = !bootTurbo && isTextMode && elapsedSinceFrame >= TEXT_BLINK_INTERVAL_MS;
 		const screen = machine.getScreenSize();
 		const currentMode = machine.svga.isEnabled()
 			? 0x100 | (machine.svga.getMode().bpp & 0xff)
@@ -1729,7 +1745,8 @@ export class VibeDosDedicatedWorker {
 		if (!force && !modeChanged && !textBlinkDue && !machine.isVideoDirty()) {
 			return;
 		}
-		if (!force && !modeChanged && !halted && !terminated && elapsedSinceFrame < FRAME_PUBLISH_INTERVAL_MS) {
+		const minFrameInterval = bootTurbo ? BOOT_TURBO_FRAME_INTERVAL_MS : FRAME_PUBLISH_INTERVAL_MS;
+		if (!force && !modeChanged && !halted && !terminated && elapsedSinceFrame < minFrameInterval) {
 			return;
 		}
 		if (!bridge.isShared && this.frameInFlight && !terminated) {
@@ -1763,7 +1780,9 @@ export class VibeDosDedicatedWorker {
 
 		this.inSlice = true;
 		const t0 = performance.now();
-		let remaining = this.cyclesPerSlice;
+		const bootTurbo = this.isBootTurboActive();
+		const sliceBudgetMs = bootTurbo ? BOOT_TURBO_SLICE_BUDGET_MS : MAX_SLICE_BUDGET_MS;
+		let remaining = bootTurbo ? Math.max(this.cyclesPerSlice, 32_000_000) : this.cyclesPerSlice;
 		let executed = 0;
 		let halted = false;
 		let terminated = false;
@@ -1780,7 +1799,7 @@ export class VibeDosDedicatedWorker {
 				terminated = res.terminated;
 				exitCode = res.exitCode;
 				if (terminated || halted) break;
-				if (performance.now() - t0 >= MAX_SLICE_BUDGET_MS) break;
+				if (performance.now() - t0 >= sliceBudgetMs) break;
 			}
 
 			this.instructionCount += executed;
@@ -1823,9 +1842,11 @@ export class VibeDosDedicatedWorker {
 					}
 				}
 				const ch0Reload = this.machine.memory.pit.channels[0].reload;
-				const haltDelay = ch0Reload > 0 && ch0Reload < 20_000
-					? HALT_SLEEP_FAST_MS
-					: HALT_SLEEP_IDLE_MS;
+				const haltDelay = bootTurbo
+					? 0
+					: ch0Reload > 0 && ch0Reload < 20_000
+						? HALT_SLEEP_FAST_MS
+						: HALT_SLEEP_IDLE_MS;
 				this.scheduleNextSlice(haltDelay);
 			}
 		} finally {

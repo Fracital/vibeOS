@@ -1767,3 +1767,82 @@ test('E2E: cards.dll + winmm.dll WAV PlaySoundA + ddraw.dll DirectDrawCreate + C
 	// Verify WAIT_OBJECT_0 constant exported cleanly
 	assert.equal(WAIT_OBJECT_0, 0);
 });
+
+test('wasmJit: high-mapped KUSER_SHARED_DATA read, FS: override, LEAVE, FF /2, ADC/SBB, 8-bit ALU, BSWAP, NOT/NEG, and SMC invalidation', async () => {
+	const { WasmJitCache } = await import('./wasmJit.ts');
+	const memInterp = new GuestMemory(16, 64);
+	const memJit = new GuestMemory(16, 64);
+	for (const m of [memInterp, memJit]) {
+		m.initTebPeb(DEFAULT_IMAGE_BASE, 100, 101);
+	}
+
+	const codeAddr = 0x0040_2000;
+	const subAddr = 0x0040_2100;
+	const iatSlot = 0x0040_3000;
+	const code = [
+		// Read KUSER_SHARED_DATA.NtMajorVersion at 0x7FFE026C (high-mapped, would OOB without bounds fallback)
+		0xa1, 0x6c, 0x02, 0xfe, 0x7f,             // mov eax, [0x7ffe026c] -> 5
+		// FS:[0x18] reads TEB self-pointer
+		0x64, 0x8b, 0x1d, 0x18, 0x00, 0x00, 0x00, // mov ebx, fs:[0x18]
+		// 8-bit ALU + MOV r8, imm8 + TEST AL, imm8
+		0xb1, 0x12,                               // mov cl, 0x12
+		0x80, 0xc1, 0x0e,                         // add cl, 0x0e -> 0x20
+		0xa8, 0x01,                               // test al, 1
+		// ADC / SBB + NOT / NEG + BSWAP + XCHG
+		0xba, 0xff, 0xff, 0xff, 0xff,             // mov edx, 0xffffffff
+		0x83, 0xc2, 0x01,                         // add edx, 1 (sets CF=1)
+		0x13, 0xc2,                               // adc eax, edx -> 5 + 0 + 1 = 6
+		0xf7, 0xd8,                               // neg eax -> -6
+		0xf7, 0xd0,                               // not eax -> 5
+		0x0f, 0xc8,                               // bswap eax -> 0x05000000
+		0x91,                                     // xchg eax, ecx
+		// Indirect CALL [iatSlot] -> subAddr
+		0xff, 0x15, iatSlot & 0xff, (iatSlot >>> 8) & 0xff, (iatSlot >>> 16) & 0xff, (iatSlot >>> 24) & 0xff,
+		0xf4,                                     // hlt
+	];
+	const subCode = [
+		0x55,                                     // push ebp
+		0x89, 0xe5,                               // mov ebp, esp
+		0x83, 0xc0, 0x07,                         // add eax, 7
+		0xc9,                                     // leave
+		0xc3,                                     // ret
+	];
+
+	for (const m of [memInterp, memJit]) {
+		m.writeBytes(codeAddr, new Uint8Array(code));
+		m.writeBytes(subAddr, new Uint8Array(subCode));
+		m.writeU32(iatSlot, subAddr);
+	}
+
+	const cpuInterp = new X86Cpu(memInterp);
+	const cpuJit = new X86Cpu(memJit);
+	for (const c of [cpuInterp, cpuJit]) {
+		c.eip = codeAddr;
+		c.regs[REG.ESP] = STACK_TOP;
+		c.fsBase = 0x0000_2000;
+	}
+
+	while (!cpuInterp.halted) cpuInterp.step();
+
+	const jit = new WasmJitCache(1);
+	while (!cpuJit.halted) {
+		const ran = jit.tryExecuteBurst(cpuJit, 100);
+		if (ran === 0) cpuJit.step();
+	}
+
+	for (let r = 0; r < 8; r++) {
+		assert.equal(cpuJit.regs[r] >>> 0, cpuInterp.regs[r] >>> 0, `GPR ${r} mismatch`);
+	}
+	assert.equal(cpuJit.eflags >>> 0, cpuInterp.eflags >>> 0, 'EFLAGS mismatch');
+	assert.ok(jit.getStats().jitInstructionsExecuted >= 14, 'Expected wasmJit to execute full sequence');
+
+	// Verify SMC range invalidation evicts modified block automatically
+	memJit.writeBytes(subAddr, new Uint8Array([0x55, 0x89, 0xe5, 0x83, 0xc0, 0x0a, 0xc9, 0xc3]));
+	cpuJit.eip = subAddr;
+	cpuJit.regs[REG.EAX] = 10;
+	cpuJit.regs[REG.ESP] = STACK_TOP - 4;
+	memJit.writeU32(STACK_TOP - 4, codeAddr + code.length - 1); // return to HLT
+	cpuJit.halted = false;
+	jit.tryExecuteBurst(cpuJit, 20);
+	assert.equal(cpuJit.regs[REG.EAX] >>> 0, 20, 'SMC write must invalidate stale compiled block');
+});

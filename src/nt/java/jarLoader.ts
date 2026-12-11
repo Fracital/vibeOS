@@ -92,6 +92,10 @@ const FIXED_DIST_TABLE = (() => {
 })();
 
 export function inflateRawSync(src: Uint8Array, expectedSize = 0): Uint8Array {
+	return inflateRawWithConsumed(src, expectedSize).output;
+}
+
+export function inflateRawWithConsumed(src: Uint8Array, expectedSize = 0): { output: Uint8Array; bytesConsumed: number } {
 	let out = new Uint8Array(expectedSize > 0 ? expectedSize : Math.max(64, src.length * 2));
 	let outPos = 0;
 	let bitPos = 0;
@@ -214,7 +218,32 @@ export function inflateRawSync(src: Uint8Array, expectedSize = 0): Uint8Array {
 		}
 	}
 
-	return outPos === out.length ? out : out.subarray(0, outPos);
+	const output = outPos === out.length ? out : out.subarray(0, outPos);
+	return { output, bytesConsumed: (bitPos + 7) >>> 3 };
+}
+
+export function deflateStored(src: Uint8Array): Uint8Array {
+	const maxBlock = 65535;
+	const numBlocks = Math.max(1, Math.ceil(src.length / maxBlock));
+	const out = new Uint8Array(src.length + numBlocks * 5);
+	let srcPos = 0;
+	let dstPos = 0;
+	for (let b = 0; b < numBlocks; b++) {
+		const isFinal = b === numBlocks - 1 ? 1 : 0;
+		const chunkLen = Math.min(maxBlock, src.length - srcPos);
+		const nlen = chunkLen ^ 0xffff;
+		out[dstPos++] = isFinal;
+		out[dstPos++] = chunkLen & 0xff;
+		out[dstPos++] = (chunkLen >>> 8) & 0xff;
+		out[dstPos++] = nlen & 0xff;
+		out[dstPos++] = (nlen >>> 8) & 0xff;
+		if (chunkLen > 0) {
+			out.set(src.subarray(srcPos, srcPos + chunkLen), dstPos);
+			srcPos += chunkLen;
+			dstPos += chunkLen;
+		}
+	}
+	return out;
 }
 
 export async function inflateRawAsync(src: Uint8Array, expectedSize = 0): Promise<Uint8Array> {
@@ -440,6 +469,38 @@ export class JarClassPath {
 			if (data) return data;
 		}
 		return null;
+	}
+
+	hasResourceOrDirSync(path: string): boolean {
+		const clean = path.replace(/^\/+/, '').replace(/\/+$/, '');
+		if (!clean) return true;
+		if (this.looseResources.has(clean)) return true;
+		const dirPrefix = `${clean}/`;
+		for (const k of this.looseResources.keys()) {
+			if (k.startsWith(dirPrefix)) return true;
+		}
+		for (const jar of this.archives) {
+			if (jar.entries.has(clean) || jar.entries.has(dirPrefix)) return true;
+			for (const k of jar.entries.keys()) {
+				if (k.startsWith(dirPrefix)) return true;
+			}
+		}
+		return false;
+	}
+
+	listResourcesSync(prefix: string): string[] {
+		const clean = prefix.replace(/^\/+/, '').replace(/\/+$/, '');
+		const dirPrefix = clean ? `${clean}/` : '';
+		const found = new Set<string>();
+		for (const k of this.looseResources.keys()) {
+			if (!dirPrefix || k === clean || k.startsWith(dirPrefix)) found.add(k);
+		}
+		for (const jar of this.archives) {
+			for (const k of jar.entries.keys()) {
+				if (!dirPrefix || k === clean || k.startsWith(dirPrefix)) found.add(k);
+			}
+		}
+		return Array.from(found);
 	}
 
 	async getResource(path: string): Promise<Uint8Array | null> {

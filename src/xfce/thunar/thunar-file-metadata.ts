@@ -133,7 +133,9 @@ export class ThunarFileMetadata {
 	private users=new Map<number,{name:string;real:string}>();
 	private groups=new Map<number,string>();
 	private descriptions=new Map<string,Promise<string>>();
-	private peIconCache=new Map<string,string|null>();
+	private peIconCache=new Map<string,Promise<string|null>>();
+	private peIconInflight=0;
+	private peIconQueue:Array<()=>void>=[];
 	constructor(fs:Pick<FileSystem,'readFile'|'readDir'> & Partial<Pick<FileSystem,'stat'>>,icons:IconLookup,env:Readonly<Record<string,string>>) {
 		this.fs=fs;this.icons=icons;this.home=env.HOME??'/home/user';
 		const dataHome=env.XDG_DATA_HOME??this.home+'/.local/share';
@@ -250,24 +252,38 @@ export class ThunarFileMetadata {
 		this.userDirs=parseUserDirs(await this.text(this.configHome+'/user-dirs.dirs'),this.home);
 		return new Map(this.userDirs);
 	}
+	private async readPeIcon(path:string,size:number):Promise<string|null> {
+		let pending=this.peIconCache.get(path);
+		if(!pending){
+			pending=(async()=>{
+				if(this.peIconInflight>=6){
+					await new Promise<void>(resolve=>this.peIconQueue.push(resolve));
+				}
+				this.peIconInflight++;
+				try{
+					const bytes=await this.fs.readFile(path);
+					return extractPePrimaryIconDataUrl(bytes,{size:Math.max(16,Math.min(48,size))})??null;
+				}catch{
+					return null;
+				}finally{
+					this.peIconInflight--;
+					const next=this.peIconQueue.shift();
+					if(next)next();
+				}
+			})();
+			this.peIconCache.set(path,pending);
+		}
+		return pending;
+	}
 	async icon(file:ThunarFile,size:number,scale:number,state:'default'|'drop'|'open'='default'):Promise<string|undefined> {
 		const mime=await this.contentType(file);
 		if(!file.isDirectory()&&file.path!==null){
 			const lowerPath=file.path.toLowerCase();
 			if(lowerPath.endsWith('.exe')||lowerPath.endsWith('.scr')){
-				const cacheKey=`${file.path}:${size}`;
-				if(this.peIconCache.has(cacheKey)){
-					const cached=this.peIconCache.get(cacheKey);
-					if(cached)return cached;
-				}else if(file.getSize()>64&&file.getSize()<=16*1024*1024){
-					try{
-						const bytes=await this.fs.readFile(file.path);
-						const dataUrl=extractPePrimaryIconDataUrl(bytes,{size:Math.max(16,Math.min(48,size))});
-						this.peIconCache.set(cacheKey,dataUrl??null);
-						if(dataUrl)return dataUrl;
-					}catch{
-						this.peIconCache.set(cacheKey,null);
-					}
+				const fileSize=file.getSize();
+				if(fileSize>64&&fileSize<=8*1024*1024){
+					const dataUrl=await this.readPeIcon(file.path,size);
+					if(dataUrl)return dataUrl;
 				}
 			}
 		}

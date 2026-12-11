@@ -541,3 +541,161 @@ test('boots real net.minecraft.client.main.Main from /home/dev/1.12.2.jar and re
 		`[1.12.2.jar boot probe] classesLoaded=${vm.stats.classesLoaded}, instructions=${vm.stats.instructionsExecuted}, jitCompiled=${vm.stats.compiledMethods}, status=${bootNote}`
 	);
 });
+
+test('field shadowing keeps superclass and subclass fields with identical name:descriptor isolated', () => {
+	const cp = new JarClassPath();
+
+	// Base { Object value; }
+	const base = new ClassBuilder('Base', 'java/lang/Object');
+	base.addField(ACC_PUBLIC, 'value', 'Ljava/lang/Object;');
+	const baseInit = base.addMethodref('java/lang/Object', '<init>', '()V');
+	base.addMethod(ACC_PUBLIC, '<init>', '()V', [0x2a, 0xb7, baseInit >> 8, baseInit & 0xff, 0xb1], 1, 1);
+	const baseValRef = base.addFieldref('Base', 'value', 'Ljava/lang/Object;');
+	base.addMethod(ACC_PUBLIC, 'setBase', '(Ljava/lang/Object;)V', [0x2a, 0x2b, 0xb5, baseValRef >> 8, baseValRef & 0xff, 0xb1], 2, 2);
+	base.addMethod(ACC_PUBLIC, 'getBase', '()Ljava/lang/Object;', [0x2a, 0xb4, baseValRef >> 8, baseValRef & 0xff, 0xb0], 1, 1);
+	cp.addClassBytes(base.build());
+
+	// Sub extends Base { Object value; }
+	const sub = new ClassBuilder('Sub', 'Base');
+	sub.addField(ACC_PUBLIC, 'value', 'Ljava/lang/Object;');
+	const subSuperInit = sub.addMethodref('Base', '<init>', '()V');
+	sub.addMethod(ACC_PUBLIC, '<init>', '()V', [0x2a, 0xb7, subSuperInit >> 8, subSuperInit & 0xff, 0xb1], 1, 1);
+	const subValRef = sub.addFieldref('Sub', 'value', 'Ljava/lang/Object;');
+	sub.addMethod(ACC_PUBLIC, 'setSub', '(Ljava/lang/Object;)V', [0x2a, 0x2b, 0xb5, subValRef >> 8, subValRef & 0xff, 0xb1], 2, 2);
+	sub.addMethod(ACC_PUBLIC, 'getSub', '()Ljava/lang/Object;', [0x2a, 0xb4, subValRef >> 8, subValRef & 0xff, 0xb0], 1, 1);
+	cp.addClassBytes(sub.build());
+
+	const vm = new JavaVm(cp, { jitThreshold: 2 });
+	const inst = vm.createObject('Sub');
+	vm.invokeSpecial('Sub', '<init>', '()V', [inst]);
+
+	// Run multiple times so both interpreter and V8 JIT paths are verified
+	for (let i = 0; i < 4; i++) {
+		const sBase = vm.createString(`base-${i}`);
+		const sSub = vm.createString(`sub-${i}`);
+		vm.invokeVirtual('Sub', 'setBase', '(Ljava/lang/Object;)V', [inst, sBase]);
+		vm.invokeVirtual('Sub', 'setSub', '(Ljava/lang/Object;)V', [inst, sSub]);
+		assert.equal(vm.extractString(vm.invokeVirtual('Sub', 'getBase', '()Ljava/lang/Object;', [inst])), `base-${i}`);
+		assert.equal(vm.extractString(vm.invokeVirtual('Sub', 'getSub', '()Ljava/lang/Object;', [inst])), `sub-${i}`);
+	}
+});
+
+test('CRC32, Adler32, Deflater/Inflater zlib round-trip, and RandomAccessFile + WinNTFileSystem rename', () => {
+	const cp = new JarClassPath();
+	const vm = new JavaVm(cp);
+
+	// CRC32 and Adler32
+	const payload = new TextEncoder().encode('Hello Minecraft 1.12.2 Anvil Region File!');
+	const byteArr = vm.createPrimitiveArray(8, payload.length);
+	for (let i = 0; i < payload.length; i++) byteArr.array[i] = payload[i];
+	const crc = vm.invokeStatic('java/util/zip/CRC32', 'updateBytes', '(I[BII)I', [0, byteArr, 0, payload.length]);
+	assert.notEqual(crc, 0);
+	const adler = vm.invokeStatic('java/util/zip/Adler32', 'updateBytes', '(I[BII)I', [1, byteArr, 0, payload.length]);
+	assert.notEqual(adler, 1);
+
+	// Deflater -> Inflater zlib round-trip
+	const def = vm.createObject('java/util/zip/Deflater');
+	const defAddr = vm.invokeStatic('java/util/zip/Deflater', 'init', '(IIZ)J', [6, 0, 0]);
+	def.fields.set('buf:[B', byteArr);
+	def.fields.set('off:I', 0);
+	def.fields.set('len:I', payload.length);
+	def.fields.set('finish:Z', 1);
+	const compArr = vm.createPrimitiveArray(8, 256);
+	const compLen = vm.invokeVirtual('java/util/zip/Deflater', 'deflateBytes', '(J[BIII)I', [def, defAddr, compArr, 0, 256, 0]);
+	assert.ok(compLen > payload.length, `expected zlib stored output > payload, got ${compLen}`);
+	assert.equal(def.fields.get('finished:Z'), 1);
+
+	const inf = vm.createObject('java/util/zip/Inflater');
+	const infAddr = vm.invokeStatic('java/util/zip/Inflater', 'init', '(Z)J', [0]);
+	inf.fields.set('buf:[B', compArr);
+	inf.fields.set('off:I', 0);
+	inf.fields.set('len:I', compLen);
+	const outArr = vm.createPrimitiveArray(8, 256);
+	const outLen = vm.invokeVirtual('java/util/zip/Inflater', 'inflateBytes', '(J[BII)I', [inf, infAddr, outArr, 0, 256]);
+	assert.equal(outLen, payload.length);
+	assert.equal(inf.fields.get('finished:Z'), 1);
+	const decoded = new TextDecoder().decode(new Uint8Array(outArr.array.buffer, 0, outLen));
+	assert.equal(decoded, 'Hello Minecraft 1.12.2 Anvil Region File!');
+
+	// RandomAccessFile write, seek, read, setLength, and WinNTFileSystem rename0
+	const raf = vm.createObject('java/io/RandomAccessFile');
+	vm.invokeVirtual('java/io/RandomAccessFile', 'open0', '(Ljava/lang/String;I)V', [raf, vm.createString('C:\\test\\r.0.0.mca'), 2]);
+	vm.invokeVirtual('java/io/RandomAccessFile', 'writeBytes', '([BII)V', [raf, byteArr, 0, payload.length]);
+	assert.equal(vm.invokeVirtual('java/io/RandomAccessFile', 'length', '()J', [raf]), BigInt(payload.length));
+	vm.invokeVirtual('java/io/RandomAccessFile', 'seek0', '(J)V', [raf, 6n]);
+	const readBuf = vm.createPrimitiveArray(8, 9);
+	const nRead = vm.invokeVirtual('java/io/RandomAccessFile', 'readBytes', '([BII)I', [raf, readBuf, 0, 9]);
+	assert.equal(nRead, 9);
+	assert.equal(new TextDecoder().decode(new Uint8Array(readBuf.array.buffer, 0, 9)), 'Minecraft');
+	vm.invokeVirtual('java/io/RandomAccessFile', 'close0', '()V', [raf]);
+
+	const fsObj = vm.createObject('java/io/WinNTFileSystem');
+	const f1 = vm.createObject('java/io/File', { path: 'C:\\test\\r.0.0.mca' });
+	f1.fields.set('path:Ljava/lang/String;', vm.createString('C:\\test\\r.0.0.mca'));
+	const f2 = vm.createObject('java/io/File', { path: 'C:\\test\\r.0.0.bak' });
+	f2.fields.set('path:Ljava/lang/String;', vm.createString('C:\\test\\r.0.0.bak'));
+	assert.equal(vm.invokeVirtual('java/io/WinNTFileSystem', 'rename0', '(Ljava/io/File;Ljava/io/File;)Z', [fsObj, f1, f2]), 1);
+	assert.equal(vm.invokeVirtual('java/io/WinNTFileSystem', 'getLength', '(Ljava/io/File;)J', [fsObj, f2]), BigInt(payload.length));
+	assert.equal(vm.invokeVirtual('java/io/WinNTFileSystem', 'getLength', '(Ljava/io/File;)J', [fsObj, f1]), 0n);
+});
+
+test('LwjglBridge VBO byte offsets, lightmap GL_TEXTURE1, display lists, and Mouse grabbed dx/dy', () => {
+	const cp = new JarClassPath();
+	const vm = new JavaVm(cp);
+	const bridge = new LwjglBridge();
+	vm.attachLwjgl(bridge);
+
+	// VBO upload with interleaved 28-byte Minecraft chunk vertex format:
+	// [float x, y, z (12B)] [ubyte r, g, b, a (4B)] [float u, v (8B)] [short u1, v1 (4B)]
+	const vboId = vm.invokeStatic('org/lwjgl/opengl/GL15', 'glGenBuffers', '()I', []);
+	vm.invokeStatic('org/lwjgl/opengl/GL15', 'glBindBuffer', '(II)V', [0x8892, vboId]);
+	const bb = vm.invokeStatic('java/nio/ByteBuffer', 'allocateDirect', '(I)Ljava/nio/ByteBuffer;', [28 * 4]);
+	const raw = vm.extractByteBuffer(bb);
+	const dv = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
+	for (let i = 0; i < 4; i++) {
+		const o = i * 28;
+		dv.setFloat32(o, i & 1, true);
+		dv.setFloat32(o + 4, i >> 1, true);
+		dv.setFloat32(o + 8, 0, true);
+		dv.setUint32(o + 12, 0xffffffff, true);
+		dv.setFloat32(o + 16, 0.5, true);
+		dv.setFloat32(o + 20, 0.5, true);
+		dv.setInt16(o + 24, 240, true);
+		dv.setInt16(o + 26, 240, true);
+	}
+	vm.invokeStatic('org/lwjgl/opengl/GL15', 'glBufferData', '(ILjava/nio/ByteBuffer;I)V', [0x8892, bb, 0x88e4]);
+	vm.invokeStatic('org/lwjgl/opengl/GL11', 'glEnableClientState', '(I)V', [0x8074]);
+	vm.invokeStatic('org/lwjgl/opengl/GL11', 'glEnableClientState', '(I)V', [0x8076]);
+	vm.invokeStatic('org/lwjgl/opengl/GL11', 'glEnableClientState', '(I)V', [0x8078]);
+	vm.invokeStatic('org/lwjgl/opengl/GL11', 'glVertexPointer', '(IIIJ)V', [3, 0x1406, 28, 0n]);
+	vm.invokeStatic('org/lwjgl/opengl/GL11', 'glColorPointer', '(IIIJ)V', [4, 0x1401, 28, 12n]);
+	vm.invokeStatic('org/lwjgl/opengl/GL11', 'glTexCoordPointer', '(IIIJ)V', [2, 0x1406, 28, 16n]);
+	vm.invokeStatic('org/lwjgl/opengl/GL13', 'glClientActiveTexture', '(I)V', [0x84c1]);
+	vm.invokeStatic('org/lwjgl/opengl/GL11', 'glEnableClientState', '(I)V', [0x8078]);
+	vm.invokeStatic('org/lwjgl/opengl/GL11', 'glTexCoordPointer', '(IIIJ)V', [2, 0x1402, 28, 24n]);
+	vm.invokeStatic('org/lwjgl/opengl/GL11', 'glDrawArrays', '(III)V', [GL_QUADS, 0, 4]);
+	assert.equal(bridge.drawCalls, 1);
+	assert.equal(bridge.verticesSubmitted, 6);
+
+	// Display list record + replay
+	const listId = vm.invokeStatic('org/lwjgl/opengl/GL11', 'glGenLists', '(I)I', [1]);
+	vm.invokeStatic('org/lwjgl/opengl/GL11', 'glNewList', '(II)V', [listId, 0x1300]); // GL_COMPILE
+	vm.invokeStatic('org/lwjgl/opengl/GL11', 'glDrawArrays', '(III)V', [GL_QUADS, 0, 4]);
+	vm.invokeStatic('org/lwjgl/opengl/GL11', 'glEndList', '()V', []);
+	assert.equal(bridge.drawCalls, 1); // compile only did not draw
+	vm.invokeStatic('org/lwjgl/opengl/GL11', 'glCallList', '(I)V', [listId]);
+	assert.equal(bridge.drawCalls, 2);
+	assert.equal(bridge.verticesSubmitted, 12);
+
+	// Mouse grabbed + dx/dy delta accumulation
+	let grabNotified = false;
+	bridge.onGrabChange = (g) => {
+		grabNotified = g;
+	};
+	vm.invokeStatic('org/lwjgl/input/Mouse', 'setGrabbed', '(Z)V', [1]);
+	assert.equal(grabNotified, true);
+	assert.equal(vm.invokeStatic('org/lwjgl/input/Mouse', 'isGrabbed', '()Z', []), 1);
+	bridge.pushMouseMove(427, 240, 25, -10);
+	assert.equal(vm.invokeStatic('org/lwjgl/input/Mouse', 'getDX', '()I', []), 25);
+	assert.equal(vm.invokeStatic('org/lwjgl/input/Mouse', 'getDY', '()I', []), 10);
+});

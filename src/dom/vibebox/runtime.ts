@@ -19,6 +19,12 @@ import type { VmConfig, VmState } from './model';
 import { VibeDosSession } from './vibeDosBridge';
 import { activeVmSessions, type VmSession } from './session';
 import { notifyVmDiskWrite, registerRunningVmDisk, unregisterRunningVmDisk } from '../vmDiskMount';
+import {
+	createWindowsBootSplash,
+	detectWindowsBootSplashKind,
+	isCanvasShowingGraphicalDesktop,
+	type WindowsBootSplashController,
+} from './osBootSplash';
 
 function createVmSession(vm: VmConfig): VmSession {
 	return new VibeDosSession(vm);
@@ -878,9 +884,9 @@ export function launchVmRuntime(
 			let pausedByCloseDialog = false;
 			let previewTickCounter = 0;
 
-			// Pure-black 640x480 Dell-style VGA BIOS splash state
-			const SPLASH_DURATION_MS = 3200;
-			const BLINK_DURATION_MS = 120;
+			// Pure-black 640x480 Dell-style VGA BIOS splash state (streamlined: no 3.2s wait, no blink cursor)
+			const SPLASH_DURATION_MS = 450;
+			const BLINK_DURATION_MS = 0;
 			let splashPhase: 'splash' | 'bootmenu' | 'blink' | 'hidden' = 'splash';
 			let splashMinElapsed = false;
 			let emulatorReady = false;
@@ -1037,12 +1043,48 @@ export function launchVmRuntime(
 			restoreOverlay.hidden = true;
 			restoreOverlay.style.position = 'absolute';
 			restoreOverlay.style.inset = '0';
-			restoreOverlay.style.zIndex = '9';
+			restoreOverlay.style.zIndex = '10';
 			restoreOverlay.style.background = '#000000';
 			restoreOverlay.style.display = 'flex';
 			restoreOverlay.style.alignItems = 'center';
 			restoreOverlay.style.justifyContent = 'center';
 			restoreOverlay.style.userSelect = 'none';
+
+			// Streamlined 1:1 GPU-composited Windows boot splash (XP/7/8.1/10/11):
+			// prevents blinking cursor and CLI OS-loader screens while booting.
+			const osSplashKind = detectWindowsBootSplashKind(vm);
+			const osBootSplash: WindowsBootSplashController | null = osSplashKind
+				? createWindowsBootSplash(osSplashKind)
+				: null;
+			let osSplashRevealTimer = 0;
+
+			const stopOsSplashRevealTimer = (): void => {
+				if (osSplashRevealTimer) {
+					window.clearInterval(osSplashRevealTimer);
+					osSplashRevealTimer = 0;
+				}
+			};
+
+			const checkOsSplashReveal = (): void => {
+				if (closed || !osBootSplash || !osBootSplash.isVisible()) {
+					stopOsSplashRevealTimer();
+					return;
+				}
+				const native = session.getNativeDisplaySize();
+				if (native.isGraphical && isCanvasShowingGraphicalDesktop(canvasScreen, false)) {
+					stopOsSplashRevealTimer();
+					osBootSplash.fadeOutAndHide();
+					if (!scaledMode && autoResizeGuest) adjustWindowSize(true);
+					applyDisplayScale();
+					focusVmDisplay();
+				}
+			};
+
+			const startOsSplashRevealTimer = (): void => {
+				stopOsSplashRevealTimer();
+				if (!osBootSplash) return;
+				osSplashRevealTimer = window.setInterval(checkOsSplashReveal, 140);
+			};
 			restoreOverlay.style.overflow = 'hidden';
 
 			const restorePreviewImg = document.createElement('img');
@@ -1122,6 +1164,8 @@ export function launchVmRuntime(
 					splashBlinkTimer = 0;
 				}
 				stopSplashAnim();
+				stopOsSplashRevealTimer();
+				osBootSplash?.hideImmediate();
 				restoreOverlayActive = true;
 				splashPhase = 'splash';
 				splashMinElapsed = true;
@@ -1414,6 +1458,18 @@ export function launchVmRuntime(
 				if (splashBlinkTimer) window.clearTimeout(splashBlinkTimer);
 				stopSplashAnim();
 				hideRestoreOverlay();
+				if (osBootSplash) {
+					splashPhase = 'hidden';
+					splashMinElapsed = true;
+					emulatorReady = false;
+					splashStatusText = '';
+					splashErrorText = '';
+					splashDownloadPct = -1;
+					biosOverlay.hidden = true;
+					osBootSplash.show();
+					startOsSplashRevealTimer();
+					return;
+				}
 				splashPhase = 'splash';
 				splashMinElapsed = false;
 				emulatorReady = false;
@@ -1454,6 +1510,8 @@ export function launchVmRuntime(
 					splashBlinkTimer = 0;
 				}
 				stopSplashAnim();
+				stopOsSplashRevealTimer();
+				osBootSplash?.hideImmediate();
 				splashPhase = 'bootmenu';
 				bootMenuSelectedIndex = 0;
 				bootMenuNotice = '';
@@ -1657,7 +1715,13 @@ export function launchVmRuntime(
 			fsToolbar.append(miniPinBtn, miniMenuHost, fsVmName, miniWinActions);
 			fsToolbarWrap.appendChild(fsToolbar);
 
-			viewport.append(screenEl, biosOverlay, restoreOverlay, fsToolbarWrap);
+			viewport.append(
+				screenEl,
+				biosOverlay,
+				...(osBootSplash ? [osBootSplash.element] : []),
+				restoreOverlay,
+				fsToolbarWrap
+			);
 
 			// Keyboard Input Bar (Soft Keyboard)
 			const keybarEl = document.createElement('div');
@@ -4282,6 +4346,8 @@ export function launchVmRuntime(
 										if (!closed) {
 											if (session.isPaused()) session.resume();
 											hideRestoreOverlay();
+											stopOsSplashRevealTimer();
+											osBootSplash?.hideImmediate();
 											splashPhase = 'hidden';
 											biosOverlay.hidden = true;
 											showStatus('Running');
@@ -4318,6 +4384,8 @@ export function launchVmRuntime(
 								hideRestoreOverlay();
 								biosOverlay.hidden = false;
 								renderBiosCanvas();
+							} else if (osBootSplash?.isVisible()) {
+								osBootSplash.setError(splashErrorText);
 							} else if (splashPhase === 'splash') {
 								renderBiosCanvas();
 							}
@@ -4353,6 +4421,7 @@ export function launchVmRuntime(
 						},
 						onScreenSize: () => {
 							if (closed) return;
+							checkOsSplashReveal();
 							if (!scaledMode && autoResizeGuest) adjustWindowSize(true);
 							applyDisplayScale();
 						},
@@ -4438,6 +4507,8 @@ export function launchVmRuntime(
 				if (guestResizeHintTimer) window.clearTimeout(guestResizeHintTimer);
 				if (splashBlinkTimer) window.clearTimeout(splashBlinkTimer);
 				stopSplashAnim();
+				stopOsSplashRevealTimer();
+				osBootSplash?.dispose();
 				for (const item of leds.values()) {
 					if (item.timer) window.clearTimeout(item.timer);
 				}

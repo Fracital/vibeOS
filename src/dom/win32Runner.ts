@@ -34,6 +34,7 @@ import {
 	Win32HtmlRenderer,
 	type Win32HtmlTheme,
 	type Win32SecondaryWindowHost,
+	type Win32WindowsTheme,
 } from '../nt/x86hle/htmlRenderer';
 import { openWin32HtmlHelp } from '../nt/x86hle/htmlHelpViewer';
 import {
@@ -105,6 +106,73 @@ export interface BundledWin32AppSpec {
 
 let activeWin32CompatOverride: Win32CompatProfile | undefined;
 let activeWin32SessionShutdown: ((flags: number) => void) | undefined;
+
+export function getActiveWin32CompatProfile(): Win32CompatProfile | undefined {
+	return activeWin32CompatOverride;
+}
+
+export function isModernWin32CompatProfile(profile?: Win32CompatProfile): boolean {
+	return profile === 'win7' || profile === 'win81' || profile === 'win10' || profile === 'win11';
+}
+
+export function winThemeForProfile(profile?: Win32CompatProfile): Win32WindowsTheme {
+	switch (profile) {
+		case 'win11':
+			return 'mica11';
+		case 'win10':
+		case 'win81':
+			return 'fluent10';
+		case 'win7':
+			return 'aero';
+		case 'winxp':
+			return 'luna-blue';
+		case 'win95':
+		case 'win98':
+		case 'winme':
+		case 'winnt4':
+		case 'win2k':
+			return 'classic';
+		default:
+			return 'luna-blue';
+	}
+}
+
+function catalogFallbackProfilesFor(
+	targetProfile: Win32CompatProfile,
+	defaultFallback: Win32CompatProfile,
+): Win32CompatProfile[] {
+	let ordered: Win32CompatProfile[];
+	switch (targetProfile) {
+		case 'win11':
+			ordered = ['win10', 'win7', 'winxp', 'win2k'];
+			break;
+		case 'win10':
+			ordered = ['win11', 'win7', 'winxp', 'win2k'];
+			break;
+		case 'win81':
+			ordered = ['win10', 'win7', 'win11', 'winxp', 'win2k'];
+			break;
+		case 'win7':
+			ordered = ['win10', 'win11', 'winxp', 'win2k'];
+			break;
+		case 'win2k':
+		case 'winnt4':
+			ordered = ['win2k', 'winxp'];
+			break;
+		default:
+			ordered = [defaultFallback, defaultFallback === 'win2k' ? 'winxp' : 'win2k'];
+			break;
+	}
+	const seen = new Set<Win32CompatProfile>([targetProfile]);
+	const result: Win32CompatProfile[] = [];
+	for (const p of ordered) {
+		if (!seen.has(p)) {
+			seen.add(p);
+			result.push(p);
+		}
+	}
+	return result;
+}
 
 export function withWin32CompatProfile<T>(profile: Win32CompatProfile, fn: () => T): T {
 	const prev = activeWin32CompatOverride;
@@ -363,6 +431,265 @@ async function handleWin32BrowseFolder(
 	return ntKernel.objectManager.posixToWindows(res.filePaths[0]);
 }
 
+export type ProfileInboxAppKey =
+	| 'notepad'
+	| 'calc'
+	| 'mspaint'
+	| 'wordpad'
+	| 'cmd'
+	| 'powershell'
+	| 'taskmgr'
+	| 'regedit'
+	| 'explorer'
+	| 'winver'
+	| 'control'
+	| 'snippingtool'
+	| 'charmap'
+	| 'sndvol'
+	| 'dxdiag'
+	| 'osk';
+
+interface ProfileInboxAppTemplate {
+	exeName: string;
+	modernExeName?: string;
+	exePath: string;
+	title: string;
+	modernTitle?: string;
+	icon: string;
+	width: number;
+	height: number;
+	minWidth?: number;
+	minHeight?: number;
+	cwd?: string;
+	companionPaths?: readonly string[];
+	defaultProfile?: Win32CompatProfile;
+	legacyAppId?: string;
+	supportsWin11Terminal?: boolean;
+}
+
+const PROFILE_INBOX_APPS: Readonly<Record<ProfileInboxAppKey, ProfileInboxAppTemplate>> = {
+	notepad: {
+		exeName: 'notepad.exe',
+		exePath: 'Windows/System32/notepad.exe',
+		title: 'Notepad',
+		icon: `${WINXP_ICON_BASE_URL}/accessories-text-editor.png`,
+		width: 640,
+		height: 460,
+		legacyAppId: 'win2k-notepad',
+	},
+	calc: {
+		exeName: 'calc.exe',
+		exePath: 'Windows/System32/calc.exe',
+		title: 'Calculator',
+		icon: `${WINXP_ICON_BASE_URL}/accessories-calculator.png`,
+		width: 340,
+		height: 410,
+		minWidth: 260,
+		minHeight: 260,
+		legacyAppId: 'win2k-calc',
+	},
+	mspaint: {
+		exeName: 'mspaint.exe',
+		exePath: 'Windows/System32/mspaint.exe',
+		companionPaths: ['WINDOWS/system32/MFC42u.DLL'],
+		title: 'Paint',
+		icon: `${WINXP_ICON_BASE_URL}/applications-graphics.png`,
+		width: 760,
+		height: 540,
+		legacyAppId: 'winxp-mspaint',
+	},
+	wordpad: {
+		exeName: 'wordpad.exe',
+		exePath: 'Program Files/Windows NT/Accessories/wordpad.exe',
+		companionPaths: ['WINDOWS/system32/MFC42u.DLL'],
+		title: 'WordPad',
+		icon: `${WINXP_ICON_BASE_URL}/application-rtf.png`,
+		width: 680,
+		height: 500,
+		cwd: 'C:\\Program Files\\Windows NT\\Accessories',
+		legacyAppId: 'winxp-wordpad',
+	},
+	cmd: {
+		exeName: 'cmd.exe',
+		exePath: 'Windows/System32/cmd.exe',
+		title: 'Command Prompt',
+		icon: `${WINXP_ICON_BASE_URL}/utilities-terminal.png`,
+		width: 720,
+		height: 460,
+		cwd: 'C:\\',
+		legacyAppId: 'winxp-cmd',
+		supportsWin11Terminal: true,
+	},
+	powershell: {
+		exeName: 'powershell.exe',
+		exePath: 'Windows/System32/WindowsPowerShell/v1.0/powershell.exe',
+		title: 'Windows PowerShell',
+		icon: `${WINXP_ICON_BASE_URL}/utilities-terminal.png`,
+		width: 760,
+		height: 480,
+		cwd: 'C:\\',
+		defaultProfile: 'win11',
+		supportsWin11Terminal: true,
+	},
+	taskmgr: {
+		exeName: 'taskmgr.exe',
+		exePath: 'Windows/System32/taskmgr.exe',
+		title: 'Task Manager',
+		icon: `${WINXP_ICON_BASE_URL}/utilities-system-monitor.png`,
+		width: 620,
+		height: 540,
+		legacyAppId: 'win2k-taskmgr',
+	},
+	regedit: {
+		exeName: 'regedit.exe',
+		exePath: 'Windows/regedit.exe',
+		title: 'Registry Editor',
+		icon: `${WINXP_ICON_BASE_URL}/applications-system.png`,
+		width: 700,
+		height: 520,
+		cwd: 'C:\\Windows',
+		legacyAppId: 'win2k-regedit',
+	},
+	explorer: {
+		exeName: 'explorer.exe',
+		exePath: 'Windows/explorer.exe',
+		title: 'Windows Explorer',
+		modernTitle: 'File Explorer',
+		icon: `${WINXP_ICON_BASE_URL}/system-file-manager.png`,
+		width: 820,
+		height: 560,
+		legacyAppId: 'winxp-explorer',
+	},
+	winver: {
+		exeName: 'winver.exe',
+		exePath: 'Windows/System32/winver.exe',
+		title: 'About Windows',
+		icon: `${WINXP_ICON_BASE_URL}/dialog-information.png`,
+		width: 460,
+		height: 360,
+		legacyAppId: 'winxp-winver',
+	},
+	control: {
+		exeName: 'control.exe',
+		exePath: 'Windows/System32/control.exe',
+		title: 'Control Panel',
+		icon: `${WINXP_ICON_BASE_URL}/applications-system.png`,
+		width: 720,
+		height: 520,
+		defaultProfile: 'win7',
+	},
+	snippingtool: {
+		exeName: 'SnippingTool.exe',
+		exePath: 'Windows/System32/SnippingTool.exe',
+		title: 'Snipping Tool',
+		icon: `${WINXP_ICON_BASE_URL}/applications-graphics.png`,
+		width: 520,
+		height: 360,
+		defaultProfile: 'win7',
+	},
+	charmap: {
+		exeName: 'charmap.exe',
+		exePath: 'Windows/System32/charmap.exe',
+		companionPaths: ['WINDOWS/system32/GetUName.dll'],
+		title: 'Character Map',
+		icon: `${WINXP_ICON_BASE_URL}/accessories-character-map.png`,
+		width: 540,
+		height: 440,
+		legacyAppId: 'winxp-charmap',
+	},
+	sndvol: {
+		exeName: 'sndvol32.exe',
+		modernExeName: 'SndVol.exe',
+		exePath: 'Windows/System32/SndVol.exe',
+		title: 'Volume Control',
+		modernTitle: 'Volume Mixer',
+		icon: `${WINXP_ICON_BASE_URL}/audio-volume-high.png`,
+		width: 480,
+		height: 320,
+		legacyAppId: 'winxp-sndvol32',
+	},
+	dxdiag: {
+		exeName: 'dxdiag.exe',
+		exePath: 'Windows/System32/dxdiag.exe',
+		title: 'DirectX Diagnostic Tool',
+		icon: `${WINXP_ICON_BASE_URL}/applications-system.png`,
+		width: 660,
+		height: 480,
+		legacyAppId: 'winxp-dxdiag',
+	},
+	osk: {
+		exeName: 'osk.exe',
+		exePath: 'Windows/System32/osk.exe',
+		title: 'On-Screen Keyboard',
+		icon: `${WINXP_ICON_BASE_URL}/applications-system.png`,
+		width: 640,
+		height: 260,
+		legacyAppId: 'winxp-osk',
+	},
+};
+
+const WIN32_COMMAND_TO_INBOX_KEY: Readonly<Record<string, ProfileInboxAppKey>> = {
+	notepad: 'notepad',
+	calc: 'calc',
+	calculator: 'calc',
+	mspaint: 'mspaint',
+	paint: 'mspaint',
+	pbrush: 'mspaint',
+	wordpad: 'wordpad',
+	write: 'wordpad',
+	cmd: 'cmd',
+	powershell: 'powershell',
+	pwsh: 'powershell',
+	taskmgr: 'taskmgr',
+	regedit: 'regedit',
+	regedt32: 'regedit',
+	explorer: 'explorer',
+	winver: 'winver',
+	control: 'control',
+	snippingtool: 'snippingtool',
+	charmap: 'charmap',
+	sndvol: 'sndvol',
+	sndvol32: 'sndvol',
+	dxdiag: 'dxdiag',
+	osk: 'osk',
+};
+
+export function openProfileWin32App(
+	api: DesktopAPI,
+	key: ProfileInboxAppKey,
+	profile: Win32CompatProfile,
+	args: readonly string[] = [],
+	overrides?: { title?: string; icon?: string; id?: string },
+): DesktopWindow {
+	const tmpl = PROFILE_INBOX_APPS[key];
+	const modern = isModernWin32CompatProfile(profile);
+	const exeName = modern && tmpl.modernExeName ? tmpl.modernExeName : tmpl.exeName;
+	const exeDir = tmpl.exePath.includes('/')
+		? tmpl.exePath.slice(0, tmpl.exePath.lastIndexOf('/') + 1)
+		: 'Windows/System32/';
+	const useModernTitle =
+		tmpl.modernTitle && (profile === 'win81' || profile === 'win10' || profile === 'win11' || (key === 'sndvol' && profile === 'win7'));
+	return openEmulatedWin2kApp(
+		api,
+		{
+			id: overrides?.id ?? `${profile}-${key}`,
+			title: overrides?.title ?? (useModernTitle ? tmpl.modernTitle! : tmpl.title),
+			exePath: `${exeDir}${exeName}`,
+			companionPaths: tmpl.companionPaths,
+			source: profile === 'win2k' || profile === 'winnt4' ? 'win2k' : 'winxp',
+			icon: overrides?.icon ?? tmpl.icon,
+			width: tmpl.width,
+			height: tmpl.height,
+			minWidth: tmpl.minWidth,
+			minHeight: tmpl.minHeight,
+			cwd: tmpl.cwd,
+			consoleStyle: tmpl.supportsWin11Terminal && profile === 'win11' ? 'win11-terminal' : undefined,
+			compatProfile: profile,
+		},
+		args,
+	);
+}
+
 const WIN32_COMMAND_ALIASES: Readonly<Record<string, string>> = {
 	notepad: 'win2k-notepad',
 	calc: 'win2k-calc',
@@ -393,6 +720,15 @@ const WIN32_COMMAND_ALIASES: Readonly<Record<string, string>> = {
 	pinball: 'winxp-pinball',
 	doom: 'game-doom-win32',
 	explorer: 'winxp-explorer',
+	control: 'settings-manager',
+	'control.exe': 'settings-manager',
+	powershell: 'win11-powershell',
+	'powershell.exe': 'win11-powershell',
+	snippingtool: 'win7-snippingtool',
+	'snippingtool.exe': 'win7-snippingtool',
+	mstsc: 'remmina',
+	'mstsc.exe': 'remmina',
+	'ms-settings:': 'settings-manager',
 	supermium: 'winxp-supermium',
 	chrome: 'winxp-supermium',
 	chromium: 'winxp-supermium',
@@ -447,16 +783,22 @@ const RUN_DIALOG_SUGGESTIONS: readonly string[] = [
 	'calc',
 	'mspaint',
 	'wordpad',
-	'doom',
 	'cmd',
-	'regedit',
-	'dxdiag',
+	'powershell',
 	'explorer',
+	'taskmgr',
+	'regedit',
+	'control',
+	'snippingtool',
+	'winver',
+	'ms-settings:',
+	'mstsc',
+	'dxdiag',
+	'doom',
 	'supermium',
 	'winmine',
 	'sol',
 	'pinball',
-	'taskmgr',
 ];
 
 function splitCommandLine(raw: string): { target: string; args: string[] } {
@@ -482,12 +824,20 @@ function splitCommandLine(raw: string): { target: string; args: string[] } {
 	return { target: tokens[0] ?? '', args: tokens.slice(1) };
 }
 
-export function launchWin32Command(api: DesktopAPI, rawCommand: string, rawParameters = ''): boolean {
+export function launchWin32Command(
+	api: DesktopAPI,
+	rawCommand: string,
+	rawParameters = '',
+	explicitProfile?: Win32CompatProfile,
+): boolean {
 	const trimmed = rawCommand.trim();
 	if (!trimmed) return false;
 	if (/^https?:\/\//i.test(trimmed)) {
 		api.openBrowser(trimmed);
 		return true;
+	}
+	if (/^ms-settings:/i.test(trimmed)) {
+		return openVibeosApp('settings-manager') || openVibeosApp('settings');
 	}
 
 	const parsed = splitCommandLine(trimmed);
@@ -496,15 +846,36 @@ export function launchWin32Command(api: DesktopAPI, rawCommand: string, rawParam
 	const target = parsed.target;
 	if (!target) return false;
 
+	const effectiveProfile = explicitProfile ?? activeWin32CompatOverride;
 	const rawBase = basenameOf(target).toLowerCase();
 	const base = rawBase.replace(/\.exe$/i, '');
+
+	const inboxKey = WIN32_COMMAND_TO_INBOX_KEY[rawBase] ?? WIN32_COMMAND_TO_INBOX_KEY[base];
+	if (inboxKey) {
+		const tmpl = PROFILE_INBOX_APPS[inboxKey];
+		if (isModernWin32CompatProfile(effectiveProfile) || !tmpl.legacyAppId) {
+			const launchProfile = effectiveProfile ?? tmpl.defaultProfile ?? 'win10';
+			openProfileWin32App(api, inboxKey, launchProfile, args);
+			return true;
+		}
+		if (effectiveProfile && tmpl.legacyAppId) {
+			const launched = withWin32CompatProfile(effectiveProfile, () =>
+				openVibeosApp(tmpl.legacyAppId!, args),
+			);
+			if (launched) return true;
+		}
+	}
+
 	const mappedId = WIN32_COMMAND_ALIASES[rawBase] ?? WIN32_COMMAND_ALIASES[base];
 	if (mappedId === 'winxp-supermium') {
 		openSupermiumWin32App(api, args);
 		return true;
 	}
-	if (mappedId && openVibeosApp(mappedId, args)) {
-		return true;
+	if (mappedId) {
+		const launched = effectiveProfile
+			? withWin32CompatProfile(effectiveProfile, () => openVibeosApp(mappedId, args))
+			: openVibeosApp(mappedId, args);
+		if (launched) return true;
 	}
 
 	if (/^www\./i.test(trimmed) || (!/\s/.test(trimmed) && /\.(com|org|net|io|dev|edu|gov)(\/|$)/i.test(trimmed))) {
@@ -518,9 +889,13 @@ export function launchWin32Command(api: DesktopAPI, rawCommand: string, rawParam
 	return false;
 }
 
-function handleWin32ShellExecute(api: DesktopAPI, req: Win32ShellExecuteRequest): boolean {
+function handleWin32ShellExecute(
+	api: DesktopAPI,
+	req: Win32ShellExecuteRequest,
+	compatProfile?: Win32CompatProfile,
+): boolean {
 	if (!req.file.trim()) return false;
-	return launchWin32Command(api, req.file, req.parameters);
+	return launchWin32Command(api, req.file, req.parameters, compatProfile ?? activeWin32CompatOverride);
 }
 
 function openWin32RunDialog(
@@ -528,7 +903,10 @@ function openWin32RunDialog(
 	ntKernel: NtKernel,
 	req: Win32RunFileDialogRequest,
 	parentWin?: DesktopWindow,
+	osProfile?: Win32CompatProfile,
 ): Promise<string | null> {
+	const resolvedProfile = osProfile ?? activeWin32CompatOverride;
+	const palette = getWin32DialogPalette(resolvedProfile);
 	return new Promise<string | null>((resolve) => {
 		let settled = false;
 		const finish = (value: string | null): void => {
@@ -538,13 +916,13 @@ function openWin32RunDialog(
 		};
 
 		const dlgWin = api.openWindow({
-			title: req.title || 'Create New Task',
+			title: req.title || 'Run',
 			appId: 'win32-run-dialog',
 			icon: `${WINXP_ICON_BASE_URL}/system-run.png`,
-			width: 386,
-			height: 176,
+			width: 396,
+			height: 184,
 			minWidth: 340,
-			minHeight: 164,
+			minHeight: 168,
 			position: 'center',
 			resizable: false,
 			render: (win: DesktopWindow) => {
@@ -554,10 +932,10 @@ function openWin32RunDialog(
 				root.style.height = '100%';
 				root.style.display = 'flex';
 				root.style.flexDirection = 'column';
-				root.style.background = '#ece9d8';
-				root.style.color = '#000000';
-				root.style.fontFamily = '"Tahoma", "Noto Sans", sans-serif';
-				root.style.fontSize = '11px';
+				root.style.background = palette.bg;
+				root.style.color = palette.text;
+				root.style.fontFamily = palette.fontFamily;
+				root.style.fontSize = palette.fontSize;
 				root.style.boxSizing = 'border-box';
 				root.style.padding = '12px 14px 10px 14px';
 				root.style.gap = '10px';
@@ -602,22 +980,23 @@ function openWin32RunDialog(
 				const input = document.createElement('input');
 				input.type = 'text';
 				input.setAttribute('list', listId);
-				input.placeholder = 'notepad, calc, doom, cmd, explorer, supermium...';
+				input.placeholder = 'notepad, calc, cmd, powershell, explorer...';
 				input.style.flex = '1';
-				input.style.height = '22px';
-				input.style.padding = '0 5px';
-				input.style.border = '1px solid #7f9db9';
-				input.style.background = '#ffffff';
-				input.style.color = '#000000';
-				input.style.fontFamily = '"Tahoma", "Noto Sans", sans-serif';
-				input.style.fontSize = '11px';
+				input.style.height = '24px';
+				input.style.padding = '0 6px';
+				input.style.border = `1px solid ${palette.border}`;
+				input.style.borderRadius = palette.radius;
+				input.style.background = palette.surface;
+				input.style.color = palette.text;
+				input.style.fontFamily = palette.fontFamily;
+				input.style.fontSize = palette.fontSize;
 				input.style.boxSizing = 'border-box';
 				inputRow.append(label, input, datalist);
 
 				const errorEl = document.createElement('div');
 				errorEl.style.color = '#a40000';
 				errorEl.style.minHeight = '14px';
-				errorEl.style.fontSize = '11px';
+				errorEl.style.fontSize = palette.fontSize;
 
 				const footer = document.createElement('div');
 				footer.style.display = 'flex';
@@ -626,23 +1005,6 @@ function openWin32RunDialog(
 				footer.style.gap = '8px';
 				footer.style.marginTop = 'auto';
 
-				const makeXpButton = (text: string, primary = false): HTMLButtonElement => {
-					const btn = document.createElement('button');
-					btn.type = 'button';
-					btn.textContent = text;
-					btn.style.minWidth = '74px';
-					btn.style.height = '23px';
-					btn.style.padding = '0 10px';
-					btn.style.fontFamily = '"Tahoma", "Noto Sans", sans-serif';
-					btn.style.fontSize = '11px';
-					btn.style.color = '#000000';
-					btn.style.background = 'linear-gradient(180deg, #ffffff 0%, #ece9d8 85%, #dcd6c2 100%)';
-					btn.style.border = primary ? '1px solid #003c74' : '1px solid #7f9db9';
-					btn.style.borderRadius = '3px';
-					btn.style.cursor = 'pointer';
-					return btn;
-				};
-
 				const submit = (): void => {
 					const value = input.value.trim();
 					if (!value) {
@@ -650,7 +1012,12 @@ function openWin32RunDialog(
 						input.focus();
 						return;
 					}
-					if (launchWin32Command(api, value)) {
+					const launched = resolvedProfile
+						? withWin32CompatProfile(resolvedProfile, () =>
+								launchWin32Command(api, value, '', resolvedProfile),
+							)
+						: launchWin32Command(api, value);
+					if (launched) {
 						finish(value);
 						win.close();
 					} else {
@@ -660,16 +1027,16 @@ function openWin32RunDialog(
 					}
 				};
 
-				const okBtn = makeXpButton('OK', true);
+				const okBtn = makeWin32DialogButton('OK', palette, true);
 				okBtn.addEventListener('click', submit);
 
-				const cancelBtn = makeXpButton('Cancel');
+				const cancelBtn = makeWin32DialogButton('Cancel', palette);
 				cancelBtn.addEventListener('click', () => {
 					finish(null);
 					win.close();
 				});
 
-				const browseBtn = makeXpButton('Browse...');
+				const browseBtn = makeWin32DialogButton('Browse...', palette);
 				browseBtn.addEventListener('click', () => {
 					void (async () => {
 						const chosen = await handleWin32FileDialog(ntKernel, {
@@ -1775,6 +2142,7 @@ function createSecondaryDesktopWindowHost(
 
 	const hostContainer = document.createElement('div');
 	hostContainer.className = `w32-desktop w32-theme-${theme} w32-embedded`;
+	hostContainer.dataset.winTheme = winThemeForProfile(osProfile);
 	if (osProfile) {
 		hostContainer.dataset.w32Os = osProfile;
 	}
@@ -2516,6 +2884,7 @@ export function openEmulatedWin2kApp(
 			});
 			let renderer: Win32HtmlRenderer | null = new Win32HtmlRenderer(stage, {
 				theme: 'win2k',
+				winTheme: winThemeForProfile(resolvedCompatProfile),
 				osProfile: resolvedCompatProfile,
 				embedded: true,
 				autoInjectStyles: true,
@@ -2704,33 +3073,42 @@ export function openEmulatedWin2kApp(
 
 					const fallbackCatalogProfile: Win32CompatProfile =
 						source === 'win2k' ? 'win2k' : 'winxp';
+					const fallbackProfiles = catalogFallbackProfilesFor(targetProfile, fallbackCatalogProfile);
 					let resolvedExeBytes = catalogExeBytes;
-					if (!resolvedExeBytes && targetProfile !== fallbackCatalogProfile) {
-						resolvedExeBytes = await tryLoadCatalogBinaryForProfile(
-							ntKernel.fs,
-							fallbackCatalogProfile,
-							exeBasename,
-							abortController.signal,
-						);
-						if (disposed || !renderer) return;
+					if (!resolvedExeBytes) {
+						for (const fbProfile of fallbackProfiles) {
+							resolvedExeBytes = await tryLoadCatalogBinaryForProfile(
+								ntKernel.fs,
+								fbProfile,
+								exeBasename,
+								abortController.signal,
+							);
+							if (disposed || !renderer) return;
+							if (resolvedExeBytes) break;
+						}
 					}
 					if (!resolvedExeBytes) {
 						throw new Error(
-							`Binary "${exeBasename}" was not found in the ${targetProfile} or ${fallbackCatalogProfile} Brotli software catalog.`,
+							`Binary "${exeBasename}" was not found in the ${targetProfile} or fallback (${fallbackProfiles.join(', ')}) Brotli software catalog.`,
 						);
 					}
 					const files: Record<string, Uint8Array> = { [exeBasename]: resolvedExeBytes };
 					for (const [name, data] of catalogCompanions) {
 						if (data) {
 							files[name] = data;
-						} else if (targetProfile !== fallbackCatalogProfile) {
-							const fb = await tryLoadCatalogBinaryForProfile(
-								ntKernel.fs,
-								fallbackCatalogProfile,
-								name,
-								abortController.signal,
-							);
-							if (fb) files[name] = fb;
+						} else {
+							for (const fbProfile of fallbackProfiles) {
+								const fb = await tryLoadCatalogBinaryForProfile(
+									ntKernel.fs,
+									fbProfile,
+									name,
+									abortController.signal,
+								);
+								if (fb) {
+									files[name] = fb;
+									break;
+								}
+							}
 						}
 					}
 					const extracted = { exeName: exeBasename, files };
@@ -2809,11 +3187,11 @@ export function openEmulatedWin2kApp(
 							},
 							onShellExecute: (req) => {
 								if (disposed) return false;
-								return handleWin32ShellExecute(api, req);
+								return handleWin32ShellExecute(api, req, resolvedCompatProfile);
 							},
 							onRunFileDialog: (req) => {
 								if (disposed) return Promise.resolve(null);
-								return openWin32RunDialog(api, ntKernel, req, win);
+								return openWin32RunDialog(api, ntKernel, req, win, resolvedCompatProfile);
 							},
 							onBrowseFolder: (req) => {
 								if (disposed) return Promise.resolve(null);
@@ -3001,6 +3379,7 @@ export function openBundledWin32App(
 			});
 			let renderer: Win32HtmlRenderer | null = new Win32HtmlRenderer(stage, {
 				theme: 'win2k',
+				winTheme: winThemeForProfile(resolvedCompatProfile),
 				osProfile: resolvedCompatProfile,
 				embedded: true,
 				autoInjectStyles: true,
@@ -3246,11 +3625,11 @@ export function openBundledWin32App(
 							},
 							onShellExecute: (req) => {
 								if (disposed) return false;
-								return handleWin32ShellExecute(api, req);
+								return handleWin32ShellExecute(api, req, resolvedCompatProfile);
 							},
 							onRunFileDialog: (req) => {
 								if (disposed) return Promise.resolve(null);
-								return openWin32RunDialog(api, ntKernel, req, win);
+								return openWin32RunDialog(api, ntKernel, req, win, resolvedCompatProfile);
 							},
 							onBrowseFolder: (req) => {
 								if (disposed) return Promise.resolve(null);
@@ -3439,6 +3818,7 @@ export function openSupermiumWin32App(
 
 			let renderer: Win32HtmlRenderer | null = new Win32HtmlRenderer(stage, {
 				theme: 'win2k',
+				winTheme: winThemeForProfile(resolvedCompatProfile),
 				osProfile: resolvedCompatProfile,
 				embedded: true,
 				autoInjectStyles: true,
@@ -4199,11 +4579,11 @@ export function openWin32ExeFromVmDisk(
 							},
 							onShellExecute: (req) => {
 								if (disposed) return false;
-								return handleWin32ShellExecute(api, req);
+								return handleWin32ShellExecute(api, req, resolvedCompatProfile);
 							},
 							onRunFileDialog: (req) => {
 								if (disposed) return Promise.resolve(null);
-								return openWin32RunDialog(api, ntKernel, req, win);
+								return openWin32RunDialog(api, ntKernel, req, win, resolvedCompatProfile);
 							},
 							onBrowseFolder: (req) => {
 								if (disposed) return Promise.resolve(null);
@@ -4464,6 +4844,7 @@ export function openRealProgmanDesktop(
 
 			let renderer: Win32HtmlRenderer | null = new Win32HtmlRenderer(stage, {
 				theme: 'win2k',
+				winTheme: winThemeForProfile(profile),
 				osProfile: profile,
 				embedded: false,
 				desktopShell: true,
@@ -4586,13 +4967,13 @@ export function openRealProgmanDesktop(
 											stopRuntime();
 											win.close();
 										}
-									}, () => handleWin32ShellExecute(api, req)),
+									}, () => handleWin32ShellExecute(api, req, profile)),
 								);
 							},
 							onRunFileDialog: (req) => {
 								if (disposed) return Promise.resolve(null);
 								return withWin32CompatProfile(profile, () =>
-									openWin32RunDialog(api, ntKernel, req, win),
+									openWin32RunDialog(api, ntKernel, req, win, profile),
 								);
 							},
 							onAudioPcm: (packet) => {
@@ -4766,15 +5147,21 @@ export function openRealExplorerDesktop(
 			let resizeObserver: ResizeObserver | null = null;
 			let activeHleKernel: X86HleKernel | null = null;
 			let processHandle: LiveWin32ProcessHandle | null = null;
+			let explorerTreeSink: ReturnType<typeof createCoalescedTreeSink> | null = null;
 
 			let renderer: Win32HtmlRenderer | null = new Win32HtmlRenderer(stage, {
 				theme: 'win2k',
+				winTheme: winThemeForProfile(profile),
 				osProfile: profile,
 				embedded: false,
 				desktopShell: true,
 			});
 
 			const stopRuntime = (): void => {
+				if (explorerTreeSink) {
+					explorerTreeSink.dispose();
+					explorerTreeSink = null;
+				}
 				if (resizeObserver) {
 					resizeObserver.disconnect();
 					resizeObserver = null;
@@ -4871,7 +5258,7 @@ export function openRealExplorerDesktop(
 					const initialHeight = Math.max(240, Math.round(stage.clientHeight || 670));
 					const exeFullPath = `${cfg.windowsDir}\\explorer.exe`;
 					let sawShellWindow = false;
-					const explorerTreeSink = createCoalescedTreeSink((tree) => {
+					explorerTreeSink = createCoalescedTreeSink((tree) => {
 						if (disposed || !renderer) return;
 						renderer.renderWindowTree(tree);
 					});
@@ -4896,11 +5283,11 @@ export function openRealExplorerDesktop(
 							},
 							onWindowTreeUpdate: (tree) => {
 								if (disposed || !renderer) return;
-								renderer.renderWindowTree(tree);
 								if (tree.windows.length > 0 && !sawShellWindow) {
 									sawShellWindow = true;
 									hideStatus();
 								}
+								explorerTreeSink?.push(tree);
 							},
 							onFramebufferUpdate: (hwnd, width, height, rgba) => {
 								if (disposed || !renderer) return;
@@ -4937,13 +5324,13 @@ export function openRealExplorerDesktop(
 											stopRuntime();
 											win.close();
 										}
-									}, () => handleWin32ShellExecute(api, req)),
+									}, () => handleWin32ShellExecute(api, req, profile)),
 								);
 							},
 							onRunFileDialog: (req) => {
 								if (disposed) return Promise.resolve(null);
 								return withWin32CompatProfile(profile, () =>
-									openWin32RunDialog(api, ntKernel, req, win),
+									openWin32RunDialog(api, ntKernel, req, win, profile),
 								);
 							},
 							onBrowseFolder: (req) => {
@@ -5636,6 +6023,7 @@ export function openPortableVapp(
 
 						renderer = new Win32HtmlRenderer(stage, {
 							theme: 'win2k',
+							winTheme: winThemeForProfile(resolvedCompatProfile),
 							osProfile: resolvedCompatProfile,
 							embedded: true,
 							autoInjectStyles: true,
@@ -5730,6 +6118,7 @@ export function openPortableVapp(
 
 					renderer = new Win32HtmlRenderer(stage, {
 						theme: 'win2k',
+						winTheme: winThemeForProfile(resolvedCompatProfile),
 						osProfile: resolvedCompatProfile,
 						embedded: true,
 						autoInjectStyles: true,
@@ -5863,11 +6252,11 @@ export function openPortableVapp(
 							},
 							onShellExecute: (req) => {
 								if (disposed) return false;
-								return handleWin32ShellExecute(api, req);
+								return handleWin32ShellExecute(api, req, resolvedCompatProfile);
 							},
 							onRunFileDialog: (req) => {
 								if (disposed) return Promise.resolve(null);
-								return openWin32RunDialog(api, ntKernel, req, win);
+								return openWin32RunDialog(api, ntKernel, req, win, resolvedCompatProfile);
 							},
 							onBrowseFolder: (req) => {
 								if (disposed) return Promise.resolve(null);

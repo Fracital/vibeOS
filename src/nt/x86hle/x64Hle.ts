@@ -232,7 +232,7 @@ export class X64HleCpu {
 	push64(val: bigint | number): void {
 		const sp = (this.engine.getReg64(REG_RSP) - 8n) & MASK64;
 		this.engine.setReg64(REG_RSP, sp);
-		const v = typeof val === 'bigint' ? (val & MASK64) : BigInt(val >>> 0);
+		const v = typeof val === 'bigint' ? (val & MASK64) : (Number.isFinite(val) ? BigInt(val >>> 0) : 0n);
 		this.mem.writeU64(Number(sp & 0xffff_ffffn) >>> 0, v);
 	}
 
@@ -270,7 +270,7 @@ export class X64HleCpu {
 	// Windows x64 return: RAX = val, pop 8-byte return RIP from [RSP], no callee stack pop.
 	returnX64(val: bigint | number): void {
 		const retAddr = this.pop64();
-		const v = typeof val === 'bigint' ? (val & MASK64) : BigInt(val >>> 0);
+		const v = typeof val === 'bigint' ? (val & MASK64) : (Number.isFinite(val) ? BigInt(val >>> 0) : 0n);
 		this.engine.setReg64(REG_RAX, v);
 		this.engine.rip = retAddr;
 	}
@@ -290,8 +290,16 @@ export class X64HleCpu {
 		try {
 			this.engine.step();
 		} catch (err) {
-			if (err instanceof X64Fault && err.vector === VEC_BP) {
-				return { kind: 'int3', eip: curRip };
+			if (err instanceof X64Fault) {
+				if (err.vector === VEC_BP) {
+					return { kind: 'int3', eip: curRip };
+				}
+				// Windows x64 __fastfail (INT 0x29 / vector 41) raises a non-continuable
+				// user-mode termination; halt cleanly instead of faulting on missing IDT.
+				if (err.message.includes('vector 41')) {
+					this.engine.halted = true;
+					return STEP_HALTED;
+				}
 			}
 			throw err;
 		}
@@ -316,7 +324,7 @@ export class X64HleCpu {
 		this.engine.setReg64(REG_RSP, alignedSp);
 
 		const toU64 = (v: number | bigint): bigint =>
-			typeof v === 'bigint' ? (v & MASK64) : BigInt(v >>> 0);
+			typeof v === 'bigint' ? (v & MASK64) : (Number.isFinite(v) ? BigInt(v >>> 0) : 0n);
 
 		this.engine.setReg64(REG_RCX, args.length > 0 ? toU64(args[0]) : 0n);
 		this.engine.setReg64(REG_RDX, args.length > 1 ? toU64(args[1]) : 0n);

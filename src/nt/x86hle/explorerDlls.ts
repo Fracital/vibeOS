@@ -28,33 +28,106 @@ const ERROR_INSUFFICIENT_BUFFER = 122;
 const PLATFORM_INTEGRATED = 2;
 const DRIVE_FIXED = 3;
 
-// Per-process state for counters, synthetic handles, and HSTRING table
-const globalCounters = new Map<number, number>();
-let nextWorkerHwnd = 0x0003_8000;
-let nextChangeNotifyId = 1;
-let nextHStringId = 0x5000_0001;
-const hstringTable = new Map<number, { text: string; bufAddr: number; owned: boolean }>();
-let currentThreadRefPtr = 0;
+interface ExplorerProcessState {
+	globalCounters: Map<number, number>;
+	nextWorkerHwnd: number;
+	nextChangeNotifyId: number;
+	nextHStringId: number;
+	hstringTable: Map<number, { text: string; bufAddr: number; owned: boolean }>;
+	currentThreadRefPtr: number;
+	nextDwmSyntheticHandle: number;
+	nextInteractionCtxHandle: number;
+	nextPowerNotifyHandle: number;
+	nextWnfSubHandle: number;
+	shRegValues: Map<string, { type: number; data: Uint8Array }>;
+}
 
-export function resetExplorerDllState(): void {
-	globalCounters.clear();
-	nextWorkerHwnd = 0x0003_8000;
-	nextChangeNotifyId = 1;
-	nextHStringId = 0x5000_0001;
-	hstringTable.clear();
-	currentThreadRefPtr = 0;
+let processStateByMem = new WeakMap<GuestMemory, ExplorerProcessState>();
+
+function getExplorerState(mem: GuestMemory): ExplorerProcessState {
+	let st = processStateByMem.get(mem);
+	if (!st) {
+		st = {
+			globalCounters: new Map<number, number>(),
+			nextWorkerHwnd: 0x0003_8000,
+			nextChangeNotifyId: 1,
+			nextHStringId: 0x5000_0001,
+			hstringTable: new Map<number, { text: string; bufAddr: number; owned: boolean }>(),
+			currentThreadRefPtr: 0,
+			nextDwmSyntheticHandle: 0x0007_1000,
+			nextInteractionCtxHandle: 0x0007_4000,
+			nextPowerNotifyHandle: 0x0007_8000,
+			nextWnfSubHandle: 0x0007_c000,
+			shRegValues: new Map<string, { type: number; data: Uint8Array }>(),
+		};
+		processStateByMem.set(mem, st);
+	}
+	return st;
+}
+
+export function resetExplorerDllState(mem?: GuestMemory): void {
+	if (mem) {
+		processStateByMem.delete(mem);
+		return;
+	}
+	processStateByMem = new WeakMap<GuestMemory, ExplorerProcessState>();
 }
 
 export function addRefExplorerThreadRef(mem: GuestMemory): void {
-	if (currentThreadRefPtr === 0) return;
-	const pcRef = mem.readU32((currentThreadRefPtr + 4) >>> 0);
-	if (pcRef !== 0) {
+	const st = getExplorerState(mem);
+	if (st.currentThreadRefPtr === 0 || !mem.isMapped(st.currentThreadRefPtr, 8)) return;
+	const pcRef = mem.readU32((st.currentThreadRefPtr + 4) >>> 0);
+	if (pcRef !== 0 && mem.isMapped(pcRef, 4)) {
 		mem.writeU32(pcRef, (mem.readU32(pcRef) + 1) >>> 0);
 	}
 }
 
-function allocThreadRefIUnknown(mem: GuestMemory, pcRef: number): number {
-	// Layout: [0..7] object (vtablePtr, pcRef), [8..19] vtable (QI, AddRef, Release), [20..68] x86 stubs
+function allocThreadRefIUnknown(cpu: X86Cpu, mem: GuestMemory, pcRef: number): number {
+	const isX64 = Boolean((cpu as unknown as { isX64?: boolean }).isX64);
+	if (isX64) {
+		// x86-64 Windows ABI: rcx=this, rdx=riid, r8=ppv.
+		// Layout: [0..15] object (vtablePtr64, pcRef64), [16..39] vtable (QI, AddRef, Release), [40..111] x64 stubs
+		const base = mem.heapAlloc(128, true);
+		const vtable = (base + 16) >>> 0;
+		const qiAddr = (base + 40) >>> 0;
+		const addRefAddr = (base + 72) >>> 0;
+		const releaseAddr = (base + 96) >>> 0;
+
+		const qiCode = [
+			0x4d, 0x85, 0xc0, // test r8, r8
+			0x74, 0x07, // jz +7
+			0x49, 0xc7, 0x00, 0x00, 0x00, 0x00, 0x00, // mov qword ptr [r8], 0
+			0xb8, 0x02, 0x40, 0x00, 0x80, // mov eax, E_NOINTERFACE
+			0xc3, // ret
+		];
+		const addRefCode = [
+			0x48, 0x8b, 0x49, 0x08, // mov rcx, [rcx+8] ; pcRef
+			0x8b, 0x01, // mov eax, [rcx]
+			0xff, 0xc0, // inc eax
+			0x89, 0x01, // mov [rcx], eax
+			0xc3, // ret
+		];
+		const releaseCode = [
+			0x48, 0x8b, 0x49, 0x08, // mov rcx, [rcx+8] ; pcRef
+			0x8b, 0x01, // mov eax, [rcx]
+			0xff, 0xc8, // dec eax
+			0x89, 0x01, // mov [rcx], eax
+			0xc3, // ret
+		];
+		for (let i = 0; i < qiCode.length; i++) mem.writeU8(qiAddr + i, qiCode[i]!);
+		for (let i = 0; i < addRefCode.length; i++) mem.writeU8(addRefAddr + i, addRefCode[i]!);
+		for (let i = 0; i < releaseCode.length; i++) mem.writeU8(releaseAddr + i, releaseCode[i]!);
+
+		mem.writeU64(vtable, BigInt(qiAddr));
+		mem.writeU64(vtable + 8, BigInt(addRefAddr));
+		mem.writeU64(vtable + 16, BigInt(releaseAddr));
+
+		mem.writeU64(base, BigInt(vtable));
+		mem.writeU64(base + 8, BigInt(pcRef >>> 0));
+		return base;
+	}
+
+	// 32-bit x86 stdcall layout: [0..7] object (vtablePtr, pcRef), [8..19] vtable (QI, AddRef, Release), [20..68] x86 stubs
 	const base = mem.heapAlloc(80, true);
 	const vtable = (base + 8) >>> 0;
 	const qiAddr = (base + 20) >>> 0;
@@ -704,22 +777,24 @@ function dispatchShlwapiExplorer(
 		case 'Ordinal#222':
 		case 'SHGlobalCounterGetValue': {
 			const id = readArg(cpu, 0);
-			returnStdcall(cpu, globalCounters.get(id) ?? 0, 1);
+			returnStdcall(cpu, getExplorerState(mem).globalCounters.get(id) ?? 0, 1);
 			return true;
 		}
 		case 'Ordinal#223':
 		case 'SHGlobalCounterIncrement': {
 			const id = readArg(cpu, 0);
-			const next = ((globalCounters.get(id) ?? 0) + 1) | 0;
-			globalCounters.set(id, next);
+			const counters = getExplorerState(mem).globalCounters;
+			const next = ((counters.get(id) ?? 0) + 1) | 0;
+			counters.set(id, next);
 			returnStdcall(cpu, next, 1);
 			return true;
 		}
 		case 'Ordinal#224':
 		case 'SHGlobalCounterDecrement': {
 			const id = readArg(cpu, 0);
-			const next = ((globalCounters.get(id) ?? 0) - 1) | 0;
-			globalCounters.set(id, next);
+			const counters = getExplorerState(mem).globalCounters;
+			const next = ((counters.get(id) ?? 0) - 1) | 0;
+			counters.set(id, next);
 			returnStdcall(cpu, next, 1);
 			return true;
 		}
@@ -758,7 +833,7 @@ function dispatchShlwapiExplorer(
 		case 'SHCreateWorkerWindowA':
 		case 'Ordinal#278':
 		case 'SHCreateWorkerWindowW': {
-			const hwnd = nextWorkerHwnd++;
+			const hwnd = getExplorerState(mem).nextWorkerHwnd++;
 			returnStdcall(cpu, hwnd, 6);
 			return true;
 		}
@@ -1108,30 +1183,87 @@ function dispatchShlwapiExplorer(
 			const pcRef = readArg(cpu, 0);
 			const ppunk = readArg(cpu, 1);
 			if (pcRef === 0 || ppunk === 0) {
-				if (ppunk !== 0) mem.writeU32(ppunk, 0);
+				if (ppunk !== 0) writePtrValue(cpu, mem, ppunk, 0);
 				returnStdcall(cpu, E_INVALIDARG, 2);
 				return true;
 			}
 			mem.writeU32(pcRef, 1);
-			const punk = allocThreadRefIUnknown(mem, pcRef);
-			mem.writeU32(ppunk, punk);
+			const punk = allocThreadRefIUnknown(cpu, mem, pcRef);
+			writePtrValue(cpu, mem, ppunk, punk);
 			returnStdcall(cpu, S_OK, 2);
 			return true;
 		}
 		case 'SHSetThreadRef': {
-			currentThreadRefPtr = readArg(cpu, 0) >>> 0;
+			getExplorerState(mem).currentThreadRefPtr = readArg(cpu, 0) >>> 0;
 			returnStdcall(cpu, S_OK, 1);
 			return true;
 		}
 		case 'SHGetThreadRef': {
 			const ppunk = readArg(cpu, 0);
-			if (ppunk !== 0) mem.writeU32(ppunk, currentThreadRefPtr);
-			returnStdcall(cpu, currentThreadRefPtr !== 0 ? S_OK : E_NOINTERFACE, 1);
+			const cur = getExplorerState(mem).currentThreadRefPtr;
+			if (ppunk !== 0) writePtrValue(cpu, mem, ppunk, cur);
+			returnStdcall(cpu, cur !== 0 ? S_OK : E_NOINTERFACE, 1);
 			return true;
 		}
 		case 'SHReleaseThreadRef': {
-			currentThreadRefPtr = 0;
+			getExplorerState(mem).currentThreadRefPtr = 0;
 			returnStdcall(cpu, S_OK, 0);
+			return true;
+		}
+		case 'PathCommonPrefixW':
+		case 'PathCommonPrefixA': {
+			const isWide = fn === 'PathCommonPrefixW';
+			const p1 = readArg(cpu, 0);
+			const p2 = readArg(cpu, 1);
+			const pOut = readArg(cpu, 2);
+			const s1 = p1 !== 0 ? (isWide ? mem.readWString(p1) : mem.readCString(p1)) : '';
+			const s2 = p2 !== 0 ? (isWide ? mem.readWString(p2) : mem.readCString(p2)) : '';
+			const parts1 = s1.replace(/\//g, '\\').split('\\').filter((x, i) => x.length > 0 || i === 0);
+			const parts2 = s2.replace(/\//g, '\\').split('\\').filter((x, i) => x.length > 0 || i === 0);
+			const common: string[] = [];
+			for (let i = 0; i < Math.min(parts1.length, parts2.length); i++) {
+				if (parts1[i].toLowerCase() !== parts2[i].toLowerCase()) break;
+				common.push(parts1[i]);
+			}
+			let prefix = common.join('\\');
+			if (common.length === 1 && prefix.endsWith(':')) prefix += '\\';
+			if (pOut !== 0) {
+				if (isWide) mem.writeWString(pOut, prefix);
+				else mem.writeCString(pOut, prefix);
+			}
+			returnStdcall(cpu, prefix.length >>> 0, 3);
+			return true;
+		}
+		case 'SHDeleteValueW':
+		case 'SHDeleteValueA': {
+			const isWide = fn === 'SHDeleteValueW';
+			const hkey = readArg(cpu, 0) >>> 0;
+			const subKeyPtr = readArg(cpu, 1);
+			const valPtr = readArg(cpu, 2);
+			const subKey = subKeyPtr !== 0 ? (isWide ? mem.readWString(subKeyPtr) : mem.readCString(subKeyPtr)) : '';
+			const valName = valPtr !== 0 ? (isWide ? mem.readWString(valPtr) : mem.readCString(valPtr)) : '';
+			const key = `${hkey}|${subKey.toLowerCase()}|${valName.toLowerCase()}`;
+			getExplorerState(mem).shRegValues.delete(key);
+			returnStdcall(cpu, ERROR_SUCCESS, 3);
+			return true;
+		}
+		case 'SHSetValueW':
+		case 'SHSetValueA': {
+			const isWide = fn === 'SHSetValueW';
+			const hkey = readArg(cpu, 0) >>> 0;
+			const subKeyPtr = readArg(cpu, 1);
+			const valPtr = readArg(cpu, 2);
+			const dwType = readArg(cpu, 3) >>> 0;
+			const pvData = readArg(cpu, 4) >>> 0;
+			const cbData = readArg(cpu, 5) >>> 0;
+			const subKey = subKeyPtr !== 0 ? (isWide ? mem.readWString(subKeyPtr) : mem.readCString(subKeyPtr)) : '';
+			const valName = valPtr !== 0 ? (isWide ? mem.readWString(valPtr) : mem.readCString(valPtr)) : '';
+			const key = `${hkey}|${subKey.toLowerCase()}|${valName.toLowerCase()}`;
+			const data = pvData !== 0 && cbData > 0 && cbData <= 65536 && mem.isMapped(pvData, cbData)
+				? new Uint8Array(mem.readBytes(pvData, cbData))
+				: new Uint8Array(0);
+			getExplorerState(mem).shRegValues.set(key, { type: dwType, data });
+			returnStdcall(cpu, ERROR_SUCCESS, 6);
 			return true;
 		}
 		case 'PathGetArgsW': {
@@ -1476,7 +1608,7 @@ function dispatchShell32Ordinals(
 	switch (fn) {
 		case 'Ordinal#2':
 		case 'SHChangeNotifyRegister':
-			returnStdcall(cpu, nextChangeNotifyId++, 6);
+			returnStdcall(cpu, getExplorerState(mem).nextChangeNotifyId++, 6);
 			return true;
 		case 'Ordinal#34': {
 			// PathFindFileNameW(LPCWSTR pszPath) -> 1 stdcall arg
@@ -1942,6 +2074,13 @@ function dispatchShell32Ordinals(
 			returnStdcall(cpu, S_OK, 4);
 			return true;
 		}
+		case 'SHGetFolderLocation': {
+			// HRESULT SHGetFolderLocation(HWND hwnd, int csidl, HANDLE hToken, DWORD dwFlags, PIDLIST_ABSOLUTE *ppidl)
+			const ppidl = readArg(cpu, 4);
+			if (ppidl !== 0) writePtrValue(cpu, mem, ppidl, createEmptyPidl(mem));
+			returnStdcall(cpu, S_OK, 5);
+			return true;
+		}
 		case 'SHGetFolderPathEx': {
 			const pszPath = readArg(cpu, 3);
 			const cchPath = readArg(cpu, 4) | 0;
@@ -1966,6 +2105,27 @@ function dispatchUxthemeExplorer(
 	returnStdcall: ExplorerReturnStdcallFn,
 ): boolean {
 	switch (fn) {
+		case 'IsCompositionActive':
+			// Report DWM / Aero Glass composition active for Win7/8.1/10/11 shells.
+			returnStdcall(cpu, 1, 0);
+			return true;
+		case 'GetThemeRect': {
+			const pRect = readArg(cpu, 4) >>> 0;
+			if (pRect !== 0 && mem.isMapped(pRect, 16)) {
+				mem.zero(pRect, 16);
+			}
+			returnStdcall(cpu, S_OK, 5);
+			return true;
+		}
+		case 'GetThemeBackgroundExtent': {
+			const pContentRect = readArg(cpu, 4) >>> 0;
+			const pExtentRect = readArg(cpu, 5) >>> 0;
+			if (pContentRect !== 0 && pExtentRect !== 0 && mem.isMapped(pContentRect, 16) && mem.isMapped(pExtentRect, 16)) {
+				mem.writeBytes(pExtentRect, mem.readBytes(pContentRect, 16));
+			}
+			returnStdcall(cpu, S_OK, 6);
+			return true;
+		}
 		case 'BufferedPaintInit':
 		case 'BufferedPaintUnInit':
 			returnStdcall(cpu, S_OK, 0);
@@ -2042,6 +2202,7 @@ function dispatchWinRtString(
 	readArg: ExplorerReadArgFn,
 	returnStdcall: ExplorerReturnStdcallFn,
 ): boolean {
+	const st = getExplorerState(mem);
 	switch (fn) {
 		case 'WindowsCreateString': {
 			const srcPtr = readArg(cpu, 0);
@@ -2054,8 +2215,8 @@ function dispatchWinRtString(
 			const text = srcPtr !== 0 && len > 0 ? mem.readWString(srcPtr, len).slice(0, len) : '';
 			const bufAddr = mem.heapAlloc((text.length + 1) * 2, true);
 			mem.writeWString(bufAddr, text);
-			const handle = nextHStringId++;
-			hstringTable.set(handle, { text, bufAddr, owned: true });
+			const handle = st.nextHStringId++;
+			st.hstringTable.set(handle, { text, bufAddr, owned: true });
 			mem.writeU32(outPtr, handle >>> 0);
 			returnStdcall(cpu, S_OK, 3);
 			return true;
@@ -2069,18 +2230,18 @@ function dispatchWinRtString(
 				return true;
 			}
 			const text = srcPtr !== 0 && len > 0 ? mem.readWString(srcPtr, len).slice(0, len) : '';
-			const handle = nextHStringId++;
-			hstringTable.set(handle, { text, bufAddr: srcPtr, owned: false });
+			const handle = st.nextHStringId++;
+			st.hstringTable.set(handle, { text, bufAddr: srcPtr, owned: false });
 			mem.writeU32(outPtr, handle >>> 0);
 			returnStdcall(cpu, S_OK, 4);
 			return true;
 		}
 		case 'WindowsDeleteString': {
 			const hstr = readArg(cpu, 0);
-			const entry = hstringTable.get(hstr);
+			const entry = st.hstringTable.get(hstr);
 			if (entry) {
 				if (entry.owned && entry.bufAddr !== 0) mem.heapFree(entry.bufAddr);
-				hstringTable.delete(hstr);
+				st.hstringTable.delete(hstr);
 			}
 			returnStdcall(cpu, S_OK, 1);
 			return true;
@@ -2092,12 +2253,12 @@ function dispatchWinRtString(
 				returnStdcall(cpu, E_INVALIDARG, 2);
 				return true;
 			}
-			const entry = hstringTable.get(hstr);
+			const entry = st.hstringTable.get(hstr);
 			const text = entry ? entry.text : '';
 			const bufAddr = mem.heapAlloc((text.length + 1) * 2, true);
 			mem.writeWString(bufAddr, text);
-			const handle = nextHStringId++;
-			hstringTable.set(handle, { text, bufAddr, owned: true });
+			const handle = st.nextHStringId++;
+			st.hstringTable.set(handle, { text, bufAddr, owned: true });
 			mem.writeU32(outPtr, handle >>> 0);
 			returnStdcall(cpu, S_OK, 2);
 			return true;
@@ -2105,7 +2266,7 @@ function dispatchWinRtString(
 		case 'WindowsGetStringRawBuffer': {
 			const hstr = readArg(cpu, 0);
 			const lenPtr = readArg(cpu, 1);
-			const entry = hstringTable.get(hstr);
+			const entry = st.hstringTable.get(hstr);
 			if (lenPtr !== 0) mem.writeU32(lenPtr, entry ? entry.text.length : 0);
 			returnStdcall(cpu, entry ? entry.bufAddr : 0, 2);
 			return true;
@@ -2114,8 +2275,8 @@ function dispatchWinRtString(
 			const h1 = readArg(cpu, 0);
 			const h2 = readArg(cpu, 1);
 			const resPtr = readArg(cpu, 2);
-			const s1 = hstringTable.get(h1)?.text ?? '';
-			const s2 = hstringTable.get(h2)?.text ?? '';
+			const s1 = st.hstringTable.get(h1)?.text ?? '';
+			const s2 = st.hstringTable.get(h2)?.text ?? '';
 			if (resPtr !== 0) mem.writeU32(resPtr, cmpStrings(s1, s2, false) >>> 0);
 			returnStdcall(cpu, S_OK, 3);
 			return true;
@@ -2129,11 +2290,11 @@ function dispatchWinRtString(
 				returnStdcall(cpu, E_INVALIDARG, 4);
 				return true;
 			}
-			const sub = (hstringTable.get(hstr)?.text ?? '').slice(start, start + len);
+			const sub = (st.hstringTable.get(hstr)?.text ?? '').slice(start, start + len);
 			const bufAddr = mem.heapAlloc((sub.length + 1) * 2, true);
 			mem.writeWString(bufAddr, sub);
-			const handle = nextHStringId++;
-			hstringTable.set(handle, { text: sub, bufAddr, owned: true });
+			const handle = st.nextHStringId++;
+			st.hstringTable.set(handle, { text: sub, bufAddr, owned: true });
 			mem.writeU32(outPtr, handle >>> 0);
 			returnStdcall(cpu, S_OK, 4);
 			return true;
@@ -2243,6 +2404,9 @@ export function tryDispatchExplorerDll(
 	// 7. dwmapi.dll ordinals
 	if (d === 'dwmapi.dll') {
 		switch (fn) {
+			case 'DwmEnableBlurBehindWindow':
+				returnStdcall(cpu, S_OK, 2);
+				return true;
 			case 'Ordinal#105':
 				returnStdcall(cpu, S_OK, 1);
 				return true;
@@ -2422,11 +2586,20 @@ export function tryDispatchExplorerDll(
 				returnStdcall(cpu, S_OK, 6);
 				return true;
 			}
+			case 'SetCurrentProcessExplicitAppUserModelID':
+				returnStdcall(cpu, S_OK, 1);
+				return true;
+			case 'SHSetValueW':
+			case 'SHSetValueA':
+			case 'SHDeleteValueW':
+			case 'SHDeleteValueA':
+				return dispatchShlwapiExplorer(fn, cpu, mem, readArg, returnStdcall);
 			case 'SHGetValueW':
 			case 'SHGetValueA': {
 				// LSTATUS SHGetValueW(HKEY hkey, LPCWSTR pszSubKey, LPCWSTR pszValue,
 				//   LPDWORD pdwType, void* pvData, LPDWORD pcbData)
 				const isWide = fn === 'SHGetValueW';
+				const hkey = readArg(cpu, 0) >>> 0;
 				const subKeyPtr = readArg(cpu, 1);
 				const valPtr = readArg(cpu, 2);
 				const pdwType = readArg(cpu, 3);
@@ -2434,6 +2607,25 @@ export function tryDispatchExplorerDll(
 				const pcbData = readArg(cpu, 5);
 				const subKey = subKeyPtr !== 0 ? (isWide ? mem.readWString(subKeyPtr) : mem.readCString(subKeyPtr)) : '';
 				const valName = valPtr !== 0 ? (isWide ? mem.readWString(valPtr) : mem.readCString(valPtr)) : '';
+				const stored = getExplorerState(mem).shRegValues.get(`${hkey}|${subKey.toLowerCase()}|${valName.toLowerCase()}`);
+				if (stored) {
+					if (pdwType !== 0) mem.writeU32(pdwType, stored.type >>> 0);
+					if (pcbData !== 0) {
+						const avail = mem.readU32(pcbData);
+						mem.writeU32(pcbData, stored.data.byteLength >>> 0);
+						if (pvData !== 0) {
+							if (avail < stored.data.byteLength) {
+								returnStdcall(cpu, 234, 6); // ERROR_MORE_DATA
+								return true;
+							}
+							if (stored.data.byteLength > 0) mem.writeBytes(pvData, stored.data);
+						}
+					} else if (pvData !== 0 && stored.data.byteLength > 0) {
+						mem.writeBytes(pvData, stored.data);
+					}
+					returnStdcall(cpu, ERROR_SUCCESS, 6);
+					return true;
+				}
 				if (subKey.toLowerCase().endsWith('windows nt\\currentversion\\winlogon') && valName.toLowerCase() === 'shell') {
 					const shellVal = 'explorer.exe';
 					const neededBytes = isWide ? (shellVal.length + 1) * 2 : shellVal.length + 1;
@@ -2793,11 +2985,109 @@ export function tryDispatchExplorerDll(
 		return false;
 	}
 	if (d === 'ninput.dll') {
-		if (fn === 'Ordinal#2506') {
-			returnStdcall(cpu, S_OK, 1);
-			return true;
+		switch (fn) {
+			case 'CreateInteractionContext': {
+				const pCtx = readArg(cpu, 0) >>> 0;
+				const st = getExplorerState(mem);
+				const handle = st.nextInteractionCtxHandle;
+				st.nextInteractionCtxHandle = (st.nextInteractionCtxHandle + 4) >>> 0;
+				writePtrValue(cpu, mem, pCtx, handle);
+				returnStdcall(cpu, S_OK, 1);
+				return true;
+			}
+			case 'DestroyInteractionContext':
+			case 'ResetInteractionContext':
+			case 'StopInteractionContext':
+			case 'ProcessBufferedPacketsInteractionContext':
+			case 'Ordinal#2506':
+				returnStdcall(cpu, S_OK, 1);
+				return true;
+			case 'AddPointerInteractionContext':
+			case 'RemovePointerInteractionContext':
+				returnStdcall(cpu, S_OK, 2);
+				return true;
+			case 'SetInteractionConfigurationInteractionContext':
+			case 'RegisterOutputCallbackInteractionContext':
+			case 'RegisterOutputCallbackInteractionContext2':
+			case 'SetPropertyInteractionContext':
+			case 'GetPropertyInteractionContext':
+				returnStdcall(cpu, S_OK, 3);
+				return true;
+			case 'SetPivotInteractionContext':
+			case 'ProcessPointerFramesInteractionContext':
+				returnStdcall(cpu, S_OK, 4);
+				return true;
+			default:
+				if (fn === '' || fn.startsWith('Ordinal#')) {
+					returnStdcall(cpu, S_OK, 1);
+					return true;
+				}
+				return false;
 		}
-		return false;
+	}
+
+	if (d === 'ntdll.dll') {
+		const st = getExplorerState(mem);
+		switch (fn) {
+			case 'RtlIsStateSeparationEnabled':
+				returnStdcall(cpu, 0, 0);
+				return true;
+			case 'NtQueryWnfStateData':
+			case 'ZwQueryWnfStateData':
+			case 'RtlQueryWnfStateData': {
+				// NTSTATUS NtQueryWnfStateData(StateName, TypeId, ExplicitScope, ChangeStamp, Buffer, BufferSize)
+				const pChangeStamp = readArg(cpu, 3) >>> 0;
+				const pBufferSize = readArg(cpu, 5) >>> 0;
+				if (pChangeStamp !== 0 && mem.isMapped(pChangeStamp, 4)) {
+					mem.writeU32(pChangeStamp, 1);
+				}
+				if (pBufferSize !== 0 && mem.isMapped(pBufferSize, 4)) {
+					mem.writeU32(pBufferSize, 0);
+				}
+				returnStdcall(cpu, 0, 6); // STATUS_SUCCESS
+				return true;
+			}
+			case 'RtlSubscribeWnfStateChangeNotification': {
+				const pSub = readArg(cpu, 0) >>> 0;
+				const handle = st.nextWnfSubHandle;
+				st.nextWnfSubHandle = (st.nextWnfSubHandle + 4) >>> 0;
+				writePtrValue(cpu, mem, pSub, handle);
+				returnStdcall(cpu, 0, 9); // STATUS_SUCCESS
+				return true;
+			}
+			case 'RtlUnsubscribeWnfNotificationWaitForCompletion':
+				returnStdcall(cpu, 0, 1);
+				return true;
+			case 'NtSetThreadExecutionState':
+			case 'ZwSetThreadExecutionState': {
+				const pPrev = readArg(cpu, 1) >>> 0;
+				if (pPrev !== 0 && mem.isMapped(pPrev, 4)) {
+					mem.writeU32(pPrev, 0x8000_0000); // ES_CONTINUOUS
+				}
+				returnStdcall(cpu, 0, 2); // STATUS_SUCCESS
+				return true;
+			}
+			case 'NtPowerInformation':
+			case 'ZwPowerInformation': {
+				const outBuf = readArg(cpu, 3) >>> 0;
+				const outLen = readArg(cpu, 4) >>> 0;
+				if (outBuf !== 0 && outLen > 0 && outLen <= 65536 && mem.isMapped(outBuf, outLen)) {
+					mem.zero(outBuf, outLen);
+				}
+				returnStdcall(cpu, 0, 5); // STATUS_SUCCESS
+				return true;
+			}
+			case 'RtlQueryResourcePolicy': {
+				const pOut = readArg(cpu, 2) >>> 0;
+				if (pOut !== 0 && mem.isMapped(pOut, 4)) {
+					mem.writeU32(pOut, 0);
+				}
+				returnStdcall(cpu, 0, 4); // STATUS_SUCCESS
+				return true;
+			}
+			default:
+				return false;
+		}
 	}
 
 	if (fn === 'DllGetActivationFactory') {
@@ -3242,8 +3532,6 @@ function dispatchComctl32Explorer(
 	}
 }
 
-let nextDwmSyntheticHandle = 0x0007_1000;
-
 function writePtrValue(cpu: X86Cpu, mem: GuestMemory, addr: number, val: number): void {
 	if (addr === 0) return;
 	if ((cpu as unknown as { isX64?: boolean }).isX64) {
@@ -3261,6 +3549,7 @@ function dispatchDwmRuntimeDll(
 	readArg: ExplorerReadArgFn,
 	returnStdcall: ExplorerReturnStdcallFn,
 ): boolean {
+	const st = getExplorerState(mem);
 	// dwmcore.dll / milcore.dll
 	if (d === 'dwmcore.dll' || d === 'milcore.dll') {
 		switch (fn) {
@@ -3277,8 +3566,8 @@ function dispatchDwmRuntimeDll(
 				return true;
 			case 'MilConnection_CreateChannel': {
 				const phChannel = readArg(cpu, 1);
-				const handle = nextDwmSyntheticHandle;
-				nextDwmSyntheticHandle = (nextDwmSyntheticHandle + 4) >>> 0;
+				const handle = st.nextDwmSyntheticHandle;
+				st.nextDwmSyntheticHandle = (st.nextDwmSyntheticHandle + 4) >>> 0;
 				writePtrValue(cpu, mem, phChannel, handle);
 				returnStdcall(cpu, S_OK, 2);
 				return true;
@@ -3299,8 +3588,8 @@ function dispatchDwmRuntimeDll(
 			case 'DwmInitializeTransport': {
 				const pOut = readArg(cpu, 0);
 				if (pOut !== 0 && mem.isMapped(pOut, 8)) {
-					const handle = nextDwmSyntheticHandle;
-					nextDwmSyntheticHandle = (nextDwmSyntheticHandle + 4) >>> 0;
+					const handle = st.nextDwmSyntheticHandle;
+					st.nextDwmSyntheticHandle = (st.nextDwmSyntheticHandle + 4) >>> 0;
 					writePtrValue(cpu, mem, pOut, handle);
 				}
 				returnStdcall(cpu, S_OK, 2);
@@ -3422,12 +3711,46 @@ function dispatchDwmRuntimeDll(
 			case 'UnregisterSessionPort':
 				returnStdcall(cpu, 1, 2);
 				return true;
+			case 'GetCaretBlinkTime':
+				returnStdcall(cpu, 530, 0);
+				return true;
+			case 'IsProcessDPIAware':
+				returnStdcall(cpu, 1, 0);
+				return true;
+			case 'GetPointerDevices': {
+				const pCount = readArg(cpu, 0) >>> 0;
+				if (pCount !== 0 && mem.isMapped(pCount, 4)) mem.writeU32(pCount, 0);
+				returnStdcall(cpu, 1, 2);
+				return true;
+			}
+			case 'SetGestureConfig':
+				returnStdcall(cpu, 1, 5);
+				return true;
+			case 'RegisterPowerSettingNotification': {
+				const handle = st.nextPowerNotifyHandle;
+				st.nextPowerNotifyHandle = (st.nextPowerNotifyHandle + 4) >>> 0;
+				returnStdcall(cpu, handle, 3);
+				return true;
+			}
+			case 'UnregisterPowerSettingNotification':
+			case 'RegisterShellHookWindow':
+			case 'DeregisterShellHookWindow':
+				returnStdcall(cpu, 1, 1);
+				return true;
+			case 'GetLastInputInfo': {
+				const plii = readArg(cpu, 0) >>> 0;
+				if (plii !== 0 && mem.isMapped(plii, 8)) {
+					mem.writeU32((plii + 4) >>> 0, (Date.now() & 0xffff_ffff) >>> 0);
+				}
+				returnStdcall(cpu, 1, 1);
+				return true;
+			}
 			default:
 				return false;
 		}
 	}
 
-	// kernel32.dll WER & ApiSet helpers imported by Win10/11 dwm.exe
+	// kernel32.dll WER, ApiSet, SLIST, and Win7/10/11 explorer/cmd helpers
 	if (d === 'kernel32.dll') {
 		switch (fn) {
 			case 'WerSetFlags':
@@ -3447,6 +3770,95 @@ function dispatchDwmRuntimeDll(
 				returnStdcall(cpu, 1, 2);
 				return true;
 			}
+			case 'SetProcessDEPPolicy':
+				returnStdcall(cpu, 1, 1);
+				return true;
+			case 'SetProcessInformation':
+				returnStdcall(cpu, 1, 4);
+				return true;
+			case 'OpenFileMappingW':
+			case 'OpenFileMappingA':
+				returnStdcall(cpu, 0, 3);
+				return true;
+			case 'InterlockedPushEntrySList': {
+				// PSLIST_ENTRY InterlockedPushEntrySList(PSLIST_HEADER ListHead, PSLIST_ENTRY ListEntry)
+				const head = readArg(cpu, 0) >>> 0;
+				const entry = readArg(cpu, 1) >>> 0;
+				if (head === 0 || entry === 0 || !mem.isMapped(head, 8) || !mem.isMapped(entry, 4)) {
+					returnStdcall(cpu, 0, 2);
+					return true;
+				}
+				const prevFirst = mem.readU32(head);
+				mem.writeU32(entry, prevFirst);
+				mem.writeU32(head, entry);
+				const depth = (mem.readU16((head + 4) >>> 0) + 1) & 0xffff;
+				const seq = (mem.readU16((head + 6) >>> 0) + 1) & 0xffff;
+				mem.writeU16((head + 4) >>> 0, depth);
+				mem.writeU16((head + 6) >>> 0, seq);
+				returnStdcall(cpu, prevFirst, 2);
+				return true;
+			}
+			case 'InterlockedPopEntrySList': {
+				const head = readArg(cpu, 0) >>> 0;
+				if (head === 0 || !mem.isMapped(head, 8)) {
+					returnStdcall(cpu, 0, 1);
+					return true;
+				}
+				const first = mem.readU32(head);
+				if (first !== 0 && mem.isMapped(first, 4)) {
+					const next = mem.readU32(first);
+					mem.writeU32(head, next);
+					const depth = Math.max(0, mem.readU16((head + 4) >>> 0) - 1) & 0xffff;
+					const seq = (mem.readU16((head + 6) >>> 0) + 1) & 0xffff;
+					mem.writeU16((head + 4) >>> 0, depth);
+					mem.writeU16((head + 6) >>> 0, seq);
+				}
+				returnStdcall(cpu, first, 1);
+				return true;
+			}
+			case 'InterlockedFlushSList': {
+				const head = readArg(cpu, 0) >>> 0;
+				if (head === 0 || !mem.isMapped(head, 8)) {
+					returnStdcall(cpu, 0, 1);
+					return true;
+				}
+				const first = mem.readU32(head);
+				mem.writeU32(head, 0);
+				mem.writeU16((head + 4) >>> 0, 0);
+				returnStdcall(cpu, first, 1);
+				return true;
+			}
+			case 'QueryDepthSList': {
+				const head = readArg(cpu, 0) >>> 0;
+				const depth = head !== 0 && mem.isMapped(head, 6) ? mem.readU16((head + 4) >>> 0) : 0;
+				returnStdcall(cpu, depth, 1);
+				return true;
+			}
+			case 'GetLocaleInfoEx': {
+				// int GetLocaleInfoEx(LPCWSTR lpLocaleName, LCTYPE LCType, LPWSTR lpLCData, int cchData)
+				const lpLCData = readArg(cpu, 2) >>> 0;
+				const cchData = readArg(cpu, 3) | 0;
+				const val = 'en-US';
+				if (lpLCData !== 0 && cchData > 0) {
+					mem.writeWString(lpLCData, val, cchData);
+				}
+				returnStdcall(cpu, (val.length + 1) >>> 0, 4);
+				return true;
+			}
+			case 'RegOpenKeyExW':
+			case 'RegOpenKeyExA': {
+				const phkResult = readArg(cpu, 4) >>> 0;
+				if (phkResult !== 0 && mem.isMapped(phkResult, 4)) mem.writeU32(phkResult, 0);
+				returnStdcall(cpu, ERROR_FILE_NOT_FOUND, 5);
+				return true;
+			}
+			case 'RegQueryValueExW':
+			case 'RegQueryValueExA':
+				returnStdcall(cpu, ERROR_FILE_NOT_FOUND, 6);
+				return true;
+			case 'RegCloseKey':
+				returnStdcall(cpu, ERROR_SUCCESS, 1);
+				return true;
 			default:
 				return false;
 		}

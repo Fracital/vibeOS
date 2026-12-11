@@ -590,8 +590,11 @@ const KERNEL_ORDINALS: Readonly<Record<number, string>> = {
 	23: 'LockSegment',
 	24: 'UnlockSegment',
 	25: 'GlobalCompact',
+	29: 'Yield',
 	30: 'WaitEvent',
 	36: 'GetCurrentTask',
+	45: 'LoadModule',
+	46: 'FreeModule',
 	47: 'GetModuleHandle',
 	48: 'GetModuleUsage',
 	49: 'GetModuleFileName',
@@ -608,10 +611,16 @@ const KERNEL_ORDINALS: Readonly<Record<number, string>> = {
 	63: 'FreeResource',
 	64: 'AccessResource',
 	65: 'SizeofResource',
+	68: 'InitAtomTable',
+	69: 'FindAtom',
+	70: 'AddAtom',
+	71: 'DeleteAtom',
+	72: 'GetAtomName',
 	74: 'OpenFile',
 	77: 'AnsiNext',
 	78: 'AnsiPrev',
 	79: 'AnsiUpper',
+	80: 'AnsiLower',
 	81: '_lclose',
 	82: '_lread',
 	83: '_lcreat',
@@ -625,25 +634,36 @@ const KERNEL_ORDINALS: Readonly<Record<number, string>> = {
 	91: 'InitTask',
 	92: 'GetTempDrive',
 	93: 'GetCodeHandle',
+	94: 'DefineHandleTable',
 	95: 'LoadLibrary',
 	96: 'FreeLibrary',
 	97: 'GetTempFileName',
 	102: 'Dos3Call',
+	107: 'SetErrorMode',
+	111: 'GlobalWire',
+	112: 'GlobalUnWire',
 	113: '__AHSHIFT',
 	114: '__AHINCR',
 	115: 'OutputDebugString',
+	121: 'LocalShrink',
 	127: 'GetPrivateProfileInt',
 	128: 'GetPrivateProfileString',
 	129: 'WritePrivateProfileString',
 	131: 'GetDOSEnvironment',
 	132: 'GetWinFlags',
+	133: 'GetExePtr',
 	134: 'GetWindowsDirectory',
 	135: 'GetSystemDirectory',
 	136: 'GetDriveType',
 	137: 'FatalAppExit',
 	166: 'WinExec',
+	169: 'GetFreeSpace',
 	178: '__WINFLAGS',
+	191: 'GlobalPageLock',
+	192: 'GlobalPageUnlock',
+	199: 'SetHandleCount',
 	207: 'IsDBCSLeadByte',
+	348: 'hmemcpy',
 	353: 'lstrcpyn',
 	371: 'lstrcmpi',
 };
@@ -660,9 +680,13 @@ const USER_ORDINALS: Readonly<Record<number, string>> = {
 	15: 'GetCurrentTime',
 	18: 'SetCapture',
 	19: 'ReleaseCapture',
+	20: 'SetDoubleClickTime',
+	21: 'GetDoubleClickTime',
 	22: 'SetFocus',
 	23: 'GetFocus',
-	24: 'GetActiveWindow',
+	24: 'RemoveProp',
+	25: 'GetProp',
+	26: 'SetProp',
 	28: 'ClientToScreen',
 	29: 'ScreenToClient',
 	30: 'WindowFromPoint',
@@ -804,24 +828,37 @@ const USER_ORDINALS: Readonly<Record<number, string>> = {
 	178: 'TranslateAccelerator',
 	179: 'GetSystemMetrics',
 	180: 'GetSysColor',
+	183: 'GetCaretPos',
+	186: 'SwapMouseButton',
 	190: 'GetUpdateRect',
 	193: 'IsClipboardFormatAvailable',
 	196: 'TabbedTextOut',
+	224: 'GetWindowTask',
+	228: 'GetTopWindow',
 	232: 'SetWindowPos',
+	236: 'GetCapture',
+	241: 'GetCursorPos',
 	243: 'GetDialogBaseUnits',
+	246: 'GetCursor',
 	249: 'GetAsyncKeyState',
+	250: 'GetMenuState',
+	258: 'MapWindowPoints',
 	262: 'GetWindow',
 	263: 'GetMenuItemCount',
 	264: 'GetMenuItemID',
 	267: 'ShowScrollBar',
+	268: 'GetMenuCheckMarkDimensions',
 	272: 'IsIconic',
+	284: 'GetFreeSystemResources',
 	286: 'GetDesktopWindow',
 	287: 'GetLastActivePopup',
+	308: 'DefDlgProc',
 	411: 'AppendMenu',
 	412: 'InsertMenu',
 	413: 'DeleteMenu',
 	414: 'ModifyMenu',
 	415: 'CreatePopupMenu',
+	416: 'TrackPopupMenu',
 	420: '_wsprintf',
 	421: 'wvsprintf',
 	430: 'lstrcmp',
@@ -829,6 +866,8 @@ const USER_ORDINALS: Readonly<Record<number, string>> = {
 	432: 'AnsiLower',
 	433: 'AnsiUpperBuff',
 	434: 'AnsiLowerBuff',
+	452: 'CreateWindowEx',
+	454: 'AdjustWindowRectEx',
 	471: 'lstrcmpi',
 	472: 'AnsiNext',
 	473: 'AnsiPrev',
@@ -839,6 +878,9 @@ const GDI_ORDINALS: Readonly<Record<number, string>> = {
 	2: 'SetBkMode',
 	3: 'SetMapMode',
 	4: 'SetROP2',
+	6: 'SetPolyFillMode',
+	7: 'SetStretchBltMode',
+	8: 'SetTextCharacterExtra',
 	9: 'SetTextColor',
 	11: 'SetWindowOrg',
 	12: 'SetWindowExt',
@@ -846,6 +888,8 @@ const GDI_ORDINALS: Readonly<Record<number, string>> = {
 	14: 'SetViewportExt',
 	19: 'LineTo',
 	20: 'MoveTo',
+	21: 'ExcludeClipRect',
+	22: 'IntersectClipRect',
 	24: 'Ellipse',
 	27: 'Rectangle',
 	28: 'RoundRect',
@@ -859,7 +903,9 @@ const GDI_ORDINALS: Readonly<Record<number, string>> = {
 	37: 'Polyline',
 	38: 'Escape',
 	39: 'RestoreDC',
+	44: 'SelectClipRgn',
 	45: 'SelectObject',
+	47: 'CombineRgn',
 	48: 'CreateBitmap',
 	50: 'CreateBrushIndirect',
 	51: 'CreateCompatibleBitmap',
@@ -867,18 +913,27 @@ const GDI_ORDINALS: Readonly<Record<number, string>> = {
 	53: 'CreateDC',
 	56: 'CreateFont',
 	57: 'CreateFontIndirect',
+	58: 'CreateHatchBrush',
 	60: 'CreatePatternBrush',
 	61: 'CreatePen',
 	62: 'CreatePenIndirect',
+	64: 'CreateRectRgn',
+	65: 'CreateRectRgnIndirect',
 	66: 'CreateSolidBrush',
 	67: 'DPtoLP',
 	68: 'DeleteDC',
 	69: 'DeleteObject',
+	75: 'GetBkColor',
+	76: 'GetBkMode',
+	77: 'GetClipBox',
 	80: 'GetDeviceCaps',
+	81: 'GetMapMode',
 	82: 'GetObject',
 	83: 'GetPixel',
+	85: 'GetROP2',
 	87: 'GetStockObject',
-	88: 'GetDeviceCaps',
+	88: 'GetStretchBltMode',
+	90: 'GetTextColor',
 	91: 'GetTextExtent',
 	93: 'GetTextMetrics',
 	99: 'LPtoDP',
@@ -887,14 +942,23 @@ const GDI_ORDINALS: Readonly<Record<number, string>> = {
 	150: 'UnrealizeObject',
 	153: 'CreateIC',
 	154: 'GetNearestColor',
+	155: 'SelectPalette',
 	156: 'CreateDiscardableBitmap',
+	345: 'GetTextAlign',
 	346: 'SetTextAlign',
 	351: 'ExtTextOut',
+	360: 'CreatePalette',
+	361: 'SelectPalette',
+	362: 'RealizePalette',
+	439: 'StretchDIBits',
+	440: 'SetDIBitsToDevice',
 };
 
 const KEYBOARD_ORDINALS: Readonly<Record<number, string>> = {
 	5: 'AnsiToOem',
 	6: 'OemToAnsi',
+	130: 'GetKeyboardType',
+	131: 'MapVirtualKey',
 };
 
 const SHELL_ORDINALS: Readonly<Record<number, string>> = {
@@ -1060,6 +1124,12 @@ export class Win16Hle {
 	private readonly dirtyFramebuffers = new Set<number>();
 	private nextAtom = 0xc000;
 	private readonly atoms = new Map<string, number>();
+	private readonly atomNames = new Map<number, string>();
+	private readonly windowProps = new Map<number, Map<string, number>>();
+	private errorMode = 0;
+	private doubleClickTime = 500;
+	private stretchBltMode = 1;
+	private nextDummyRgn = 0x5000;
 
 	constructor(cpu: Cpu16, mem: Win16MemoryManager, image: NeImage, callbacks: Win16HleCallbacks = {}) {
 		this.cpu = cpu;
@@ -2237,6 +2307,89 @@ export class Win16Hle {
 				return { argBytes: 6, retVal: 32 };
 			case 'IsDBCSLeadByte':
 				return { argBytes: 2, retVal: 0 };
+			case 'Yield':
+				return { argBytes: 0, retVal: 0 };
+			case 'LoadModule':
+				return { argBytes: 8, retVal: 0 };
+			case 'FreeModule':
+				return { argBytes: 2, retVal: 0 };
+			case 'InitAtomTable':
+				return { argBytes: 2, retVal: 1 };
+			case 'FindAtom': {
+				const lpStr = this.pPtr(ss, argBase, 4, 0);
+				const key = this.mem.readCString(lpStr.selector, lpStr.offset).toLowerCase();
+				return { argBytes: 4, retVal: this.atoms.get(key) ?? 0 };
+			}
+			case 'AddAtom': {
+				const lpStr = this.pPtr(ss, argBase, 4, 0);
+				const raw = this.mem.readCString(lpStr.selector, lpStr.offset);
+				const key = raw.toLowerCase();
+				let atom = this.atoms.get(key);
+				if (atom === undefined) {
+					atom = this.nextAtom++;
+					this.atoms.set(key, atom);
+					this.atomNames.set(atom, raw);
+				}
+				return { argBytes: 4, retVal: atom & 0xffff };
+			}
+			case 'DeleteAtom': {
+				return { argBytes: 2, retVal: 0 };
+			}
+			case 'GetAtomName': {
+				const atom = this.pU16(ss, argBase, 8, 0);
+				const lpBuf = this.pPtr(ss, argBase, 8, 2);
+				const nSize = this.pU16(ss, argBase, 8, 6);
+				const text = this.atomNames.get(atom) ?? '';
+				return { argBytes: 8, retVal: this.mem.writeCString(lpBuf.selector, lpBuf.offset, text, nSize) };
+			}
+			case 'AnsiLower': {
+				const p = this.pPtr(ss, argBase, 4, 0);
+				if (p.selector === 0) {
+					return { argBytes: 4, retVal: String.fromCharCode(p.offset & 0xff).toLowerCase().charCodeAt(0), is32: true };
+				}
+				const text = this.mem.readCString(p.selector, p.offset).toLowerCase();
+				this.mem.writeCString(p.selector, p.offset, text, 65535);
+				return { argBytes: 4, retVal: ((p.selector << 16) | p.offset) >>> 0, is32: true };
+			}
+			case 'DefineHandleTable':
+				return { argBytes: 2, retVal: 1 };
+			case 'SetErrorMode': {
+				const prev = this.errorMode;
+				this.errorMode = this.pU16(ss, argBase, 2, 0);
+				return { argBytes: 2, retVal: prev };
+			}
+			case 'GlobalWire': {
+				const hMem = this.pU16(ss, argBase, 2, 0);
+				return { argBytes: 2, retVal: (hMem << 16) >>> 0, is32: true };
+			}
+			case 'GlobalUnWire':
+				return { argBytes: 2, retVal: 1 };
+			case 'LocalShrink':
+				return { argBytes: 4, retVal: 0 };
+			case 'GetExePtr':
+				return { argBytes: 2, retVal: this.hModule };
+			case 'GetFreeSpace':
+				return { argBytes: 2, retVal: 0x0040_0000, is32: true };
+			case 'GlobalPageLock':
+				return { argBytes: 2, retVal: 1 };
+			case 'GlobalPageUnlock':
+				return { argBytes: 2, retVal: 0 };
+			case 'SetHandleCount':
+				return { argBytes: 2, retVal: this.pU16(ss, argBase, 2, 0) };
+			case 'hmemcpy': {
+				const dst = this.pPtr(ss, argBase, 12, 0);
+				const src = this.pPtr(ss, argBase, 12, 4);
+				const count = this.pU32(ss, argBase, 12, 8);
+				const dstInfo = this.mem.selectors.get(dst.selector);
+				const srcInfo = this.mem.selectors.get(src.selector);
+				if (dstInfo && srcInfo && count > 0) {
+					const maxBytes = Math.min(count, Math.max(0, dstInfo.size - dst.offset), Math.max(0, srcInfo.size - src.offset));
+					const srcAddr = srcInfo.base + src.offset;
+					const dstAddr = dstInfo.base + dst.offset;
+					this.mem.memory.ram.copyWithin(dstAddr, srcAddr, srcAddr + maxBytes);
+				}
+				return { argBytes: 12, retVal: 0 };
+			}
 			default:
 				this.recordUnresolved(`KERNEL!${name}`);
 				return { argBytes: 0, retVal: 0 };
@@ -3656,6 +3809,105 @@ export class Win16Hle {
 				const prevOff = cur.offset > start.offset ? (cur.offset - 1) & 0xffff : start.offset;
 				return { argBytes: 8, retVal: ((cur.selector << 16) | prevOff) >>> 0, is32: true };
 			}
+			case 'SetDoubleClickTime': {
+				const ms = this.pU16(ss, argBase, 2, 0);
+				this.doubleClickTime = ms > 0 ? ms : 500;
+				return { argBytes: 2, retVal: 0 };
+			}
+			case 'GetDoubleClickTime':
+				return { argBytes: 0, retVal: this.doubleClickTime };
+			case 'SetProp': {
+				const hwnd = this.pU16(ss, argBase, 8, 0);
+				const lpStr = this.pPtr(ss, argBase, 8, 2);
+				const hData = this.pU16(ss, argBase, 8, 6);
+				const key = lpStr.selector === 0 ? `#${lpStr.offset}` : this.mem.readCString(lpStr.selector, lpStr.offset).toLowerCase();
+				let map = this.windowProps.get(hwnd);
+				if (!map) {
+					map = new Map();
+					this.windowProps.set(hwnd, map);
+				}
+				map.set(key, hData);
+				return { argBytes: 8, retVal: 1 };
+			}
+			case 'GetProp': {
+				const hwnd = this.pU16(ss, argBase, 6, 0);
+				const lpStr = this.pPtr(ss, argBase, 6, 2);
+				const key = lpStr.selector === 0 ? `#${lpStr.offset}` : this.mem.readCString(lpStr.selector, lpStr.offset).toLowerCase();
+				return { argBytes: 6, retVal: this.windowProps.get(hwnd)?.get(key) ?? 0 };
+			}
+			case 'RemoveProp': {
+				const hwnd = this.pU16(ss, argBase, 6, 0);
+				const lpStr = this.pPtr(ss, argBase, 6, 2);
+				const key = lpStr.selector === 0 ? `#${lpStr.offset}` : this.mem.readCString(lpStr.selector, lpStr.offset).toLowerCase();
+				const map = this.windowProps.get(hwnd);
+				const prev = map?.get(key) ?? 0;
+				map?.delete(key);
+				return { argBytes: 6, retVal: prev };
+			}
+			case 'GetCaretPos': {
+				const lpPt = this.pPtr(ss, argBase, 4, 0);
+				this.mem.writeU16(lpPt.selector, lpPt.offset, 0);
+				this.mem.writeU16(lpPt.selector, lpPt.offset + 2, 0);
+				return { argBytes: 4, retVal: 0 };
+			}
+			case 'SwapMouseButton':
+				return { argBytes: 2, retVal: 0 };
+			case 'GetWindowTask':
+				return { argBytes: 2, retVal: this.hInstance };
+			case 'GetTopWindow': {
+				const hwndParent = this.pU16(ss, argBase, 2, 0);
+				if (hwndParent === 0) return { argBytes: 2, retVal: this.getPrimaryWindow()?.hwnd ?? 0 };
+				for (const w of this.windows.values()) {
+					if (w.parentHwnd === hwndParent) return { argBytes: 2, retVal: w.hwnd };
+				}
+				return { argBytes: 2, retVal: 0 };
+			}
+			case 'GetCapture':
+				return { argBytes: 0, retVal: this.captureHwnd };
+			case 'GetCursorPos': {
+				const lpPt = this.pPtr(ss, argBase, 4, 0);
+				this.mem.writeU16(lpPt.selector, lpPt.offset, 0);
+				this.mem.writeU16(lpPt.selector, lpPt.offset + 2, 0);
+				return { argBytes: 4, retVal: 0 };
+			}
+			case 'GetCursor':
+				return { argBytes: 0, retVal: 1 };
+			case 'GetMenuState':
+				return { argBytes: 6, retVal: 0 };
+			case 'MapWindowPoints':
+				return { argBytes: 10, retVal: 0, is32: true };
+			case 'GetMenuCheckMarkDimensions':
+				return { argBytes: 0, retVal: ((13 << 16) | 13) >>> 0, is32: true };
+			case 'GetFreeSystemResources':
+				return { argBytes: 2, retVal: 85 };
+			case 'DefDlgProc': {
+				return this.dispatchUser('DefWindowProc', ss, argBase, retCs, retIp, sp);
+			}
+			case 'TrackPopupMenu':
+				return { argBytes: 20, retVal: 0 };
+			case 'CreateWindowEx': {
+				// PASCAL: dwExStyle (4 bytes) pushed first (highest address), followed by CreateWindow's 26 bytes at argBase..argBase+25.
+				const res = this.dispatchUser('CreateWindow', ss, argBase, retCs, retIp, sp);
+				return { ...res, argBytes: 30 };
+			}
+			case 'AdjustWindowRectEx': {
+				// PASCAL: LPRECT(4), DWORD dwStyle(4), BOOL bMenu(2), DWORD dwExStyle(4) -> 14 bytes total
+				const lpRect = this.pPtr(ss, argBase, 14, 0);
+				const style = this.pU32(ss, argBase, 14, 4);
+				const hasMenu = this.pU16(ss, argBase, 14, 8) !== 0;
+				const left = this.mem.readI16(lpRect.selector, lpRect.offset);
+				const top = this.mem.readI16(lpRect.selector, lpRect.offset + 2);
+				const right = this.mem.readI16(lpRect.selector, lpRect.offset + 4);
+				const bottom = this.mem.readI16(lpRect.selector, lpRect.offset + 6);
+				const hasCaption = (style & 0x00c0_0000) === 0x00c0_0000;
+				const border = (style & 0x0004_0000) !== 0 ? 4 : (style & 0x0080_0000) !== 0 ? 1 : 0;
+				const topPad = border + (hasCaption ? 19 : 0) + (hasMenu ? 19 : 0);
+				this.mem.writeU16(lpRect.selector, lpRect.offset, (left - border) & 0xffff);
+				this.mem.writeU16(lpRect.selector, lpRect.offset + 2, (top - topPad) & 0xffff);
+				this.mem.writeU16(lpRect.selector, lpRect.offset + 4, (right + border) & 0xffff);
+				this.mem.writeU16(lpRect.selector, lpRect.offset + 6, (bottom + border) & 0xffff);
+				return { argBytes: 14, retVal: 1 };
+			}
 			default:
 				this.recordUnresolved(`USER!${name}`);
 				return { argBytes: 0, retVal: 0 };
@@ -4124,6 +4376,77 @@ export class Win16Hle {
 			}
 			case 'Escape':
 				return { argBytes: 14, retVal: 0 };
+			case 'SetPolyFillMode':
+				return { argBytes: 4, retVal: 1 };
+			case 'SetStretchBltMode': {
+				const prev = this.stretchBltMode;
+				this.stretchBltMode = this.pU16(ss, argBase, 4, 2);
+				return { argBytes: 4, retVal: prev };
+			}
+			case 'GetStretchBltMode':
+				return { argBytes: 2, retVal: this.stretchBltMode };
+			case 'SetTextCharacterExtra':
+				return { argBytes: 4, retVal: 0 };
+			case 'ExcludeClipRect':
+			case 'IntersectClipRect':
+				return { argBytes: 10, retVal: 2 }; // SIMPLEREGION
+			case 'SelectClipRgn':
+				return { argBytes: 4, retVal: 2 };
+			case 'CombineRgn':
+				return { argBytes: 8, retVal: 2 };
+			case 'CreateHatchBrush': {
+				const color = this.pU32(ss, argBase, 6, 2);
+				const h32 = this.gdi.createSolidBrush(color);
+				return { argBytes: 6, retVal: this.toGdi16(h32) };
+			}
+			case 'CreateRectRgn':
+				return { argBytes: 8, retVal: (this.nextDummyRgn++) & 0xffff };
+			case 'CreateRectRgnIndirect':
+				return { argBytes: 4, retVal: (this.nextDummyRgn++) & 0xffff };
+			case 'GetBkColor': {
+				const hdc32 = this.toGdi32(this.pU16(ss, argBase, 2, 0));
+				const dc = this.gdi.getDc(hdc32);
+				return { argBytes: 2, retVal: (dc?.bkColor ?? 0x00ff_ffff) & 0x00ff_ffff, is32: true };
+			}
+			case 'GetBkMode': {
+				const hdc32 = this.toGdi32(this.pU16(ss, argBase, 2, 0));
+				const dc = this.gdi.getDc(hdc32);
+				return { argBytes: 2, retVal: dc?.bkMode ?? 2 };
+			}
+			case 'GetTextColor': {
+				const hdc32 = this.toGdi32(this.pU16(ss, argBase, 2, 0));
+				const dc = this.gdi.getDc(hdc32);
+				return { argBytes: 2, retVal: (dc?.textColor ?? 0) & 0x00ff_ffff, is32: true };
+			}
+			case 'GetClipBox': {
+				const hdc32 = this.toGdi32(this.pU16(ss, argBase, 6, 0));
+				const lpRect = this.pPtr(ss, argBase, 6, 2);
+				const dc = this.gdi.getDc(hdc32);
+				const win = dc ? this.windows.get(dc.hwnd) : undefined;
+				const w = win?.clientWidth ?? 640;
+				const h = win?.clientHeight ?? 480;
+				this.mem.writeU16(lpRect.selector, lpRect.offset, 0);
+				this.mem.writeU16(lpRect.selector, lpRect.offset + 2, 0);
+				this.mem.writeU16(lpRect.selector, lpRect.offset + 4, w & 0xffff);
+				this.mem.writeU16(lpRect.selector, lpRect.offset + 6, h & 0xffff);
+				return { argBytes: 6, retVal: 2 };
+			}
+			case 'GetMapMode':
+				return { argBytes: 2, retVal: 1 }; // MM_TEXT
+			case 'GetROP2':
+				return { argBytes: 2, retVal: 13 }; // R2_COPYPEN
+			case 'GetTextAlign':
+				return { argBytes: 2, retVal: 0 };
+			case 'CreatePalette':
+				return { argBytes: 4, retVal: (this.nextDummyRgn++) & 0xffff };
+			case 'SelectPalette':
+				return { argBytes: 6, retVal: 0 };
+			case 'RealizePalette':
+				return { argBytes: 2, retVal: 0 };
+			case 'StretchDIBits':
+				return { argBytes: 28, retVal: 0 };
+			case 'SetDIBitsToDevice':
+				return { argBytes: 24, retVal: 0 };
 			default:
 				this.recordUnresolved(`GDI!${name}`);
 				return { argBytes: 0, retVal: 0 };
@@ -4137,6 +4460,16 @@ export class Win16Hle {
 			const s = this.mem.readCString(src.selector, src.offset);
 			this.mem.writeCString(dst.selector, dst.offset, s, 65535);
 			return { argBytes: 8, retVal: 1 };
+		}
+		if (name === 'GetKeyboardType') {
+			const nType = this.pU16(ss, argBase, 2, 0);
+			if (nType === 0) return { argBytes: 2, retVal: 4 }; // Enhanced 101/102-key
+			if (nType === 2) return { argBytes: 2, retVal: 12 }; // 12 function keys
+			return { argBytes: 2, retVal: 0 };
+		}
+		if (name === 'MapVirtualKey') {
+			const code = this.pU16(ss, argBase, 4, 0);
+			return { argBytes: 4, retVal: code };
 		}
 		return { argBytes: 0, retVal: 0 };
 	}

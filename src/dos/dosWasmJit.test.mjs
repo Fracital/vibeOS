@@ -841,3 +841,186 @@ test('9. V86 mode (EFLAGS.VM=1) paged JIT + 16-bit REPNE SCASB & REP MOVSB + PM1
 	assert.equal(ran, 1000);
 	assert.ok(cpuRm.jit.getStats().jitInstructions >= 999, 'Expected RM16 EB FE self-loop to run in WASM JIT');
 });
+
+test('10. PM32 kernel optimizations: CLI/STI/POPFD, CMPXCHG8B, SSE XORPS/MOVNTPS/SFENCE self-loop, and cross-page bridge match interpreter', () => {
+	// Program at 0x20FFE (crosses 0x21000 page boundary on 3-byte instruction at 0x20FFF):
+	//   0x20FFE: 90                 NOP
+	//   0x20FFF: 83 C0 05           ADD EAX, 5 (crosses 0x20FFF -> 0x21002!)
+	//   0x21002: FA                 CLI
+	//   0x21003: 9C                 PUSHFD
+	//   0x21004: FB                 STI
+	//   0x21005: 9D                 POPFD (restores IF=0)
+	//   0x21006: FB                 STI   (sets IF=1)
+	//   0x21007: F0 0F C7 4D 00     LOCK CMPXCHG8B [EBP+0] (matches EAX:EDX -> writes EBX:ECX, ZF=1)
+	//   0x2100C: 0F 57 C0           XORPS XMM0, XMM0
+	//   0x2100F: B9 04 00 00 00     MOV ECX, 4
+	//   0x21014: 0F 2B 07           MOVNTPS [EDI], XMM0   (loop head)
+	//   0x21017: 83 C7 10           ADD EDI, 16
+	//   0x2101A: 49                 DEC ECX
+	//   0x2101B: 75 F7              JNZ 0x21014
+	//   0x2101D: 0F AE F8           SFENCE
+	//   0x21020: F4                 HLT
+	const code = [
+		0x90,
+		0x83, 0xC0, 0x05,
+		0xFA,
+		0x9C,
+		0xFB,
+		0x9D,
+		0xFB,
+		0xF0, 0x0F, 0xC7, 0x4D, 0x00,
+		0x0F, 0x57, 0xC0,
+		0xB9, 0x04, 0x00, 0x00, 0x00,
+		0x0F, 0x2B, 0x07,
+		0x83, 0xC7, 0x10,
+		0x49,
+		0x75, 0xF7,
+		0x0F, 0xAE, 0xF8,
+		0xF4,
+	];
+
+	const runCase = (enableJit) => {
+		const mem = new DosMemory({ memoryMb: 4 });
+		const cpu = new Cpu16(mem);
+		cpu.jit.enabled = enableJit;
+		cpu.jit.hotThreshold = 1;
+		setupFlatPmode(mem, cpu, true);
+		writeBytes(mem, 0x20FFE, code);
+		// Set up CMPXCHG8B target at 0x30000 = { lo=0x15, hi=0x22222222 }
+		mem.write32(0x30000, 0x00000015);
+		mem.write32(0x30004, 0x22222222);
+		// Fill 64-byte zero target at 0x30100 with 0xAA
+		for (let i = 0; i < 64; i++) mem.write8(0x30100 + i, 0xAA);
+		// Put non-zero data in XMM0 so XORPS must actually zero it
+		cpu.xsaveState.xmm.fill(0x55, 0, 16);
+
+		cpu.eip = 0x20FFE;
+		cpu.regs[0] = 0x10;        // EAX -> +5 = 0x15 (matches [0x30000])
+		cpu.regs[2] = 0x22222222;  // EDX (matches [0x30004])
+		cpu.regs[3] = 0xCAFEBABE;  // EBX (new lo)
+		cpu.regs[1] = 0xDEADBEEF;  // ECX (new hi)
+		cpu.regs[4] = 0x00040000;  // ESP
+		cpu.regs[5] = 0x00030000;  // EBP
+		cpu.regs[7] = 0x00030100;  // EDI
+		cpu.eflags = 0x00000202;   // IF=1
+		cpu.run(200);
+		return { mem, cpu };
+	};
+
+	const interp = runCase(false);
+	const jit = runCase(true);
+	assertCpuEqual(interp.cpu, jit.cpu, 'PM32 kernel ops JIT vs Interpreter');
+	assert.equal(jit.mem.read32(0x30000), 0xCAFEBABE);
+	assert.equal(jit.mem.read32(0x30004), 0xDEADBEEF);
+	for (let i = 0; i < 64; i++) {
+		assert.equal(jit.mem.read8(0x30100 + i), 0, `Zero-page byte ${i} should be 0`);
+	}
+	assert.ok(jit.cpu.jit.getStats().jitInstructions >= 20, 'Expected kernel ops + SSE self-loop to execute in WASM JIT');
+});
+
+test('11. PM32 superblock chaining (multi-Jcc loop) + WASM SIMD v128 REP MOVSD/STOSD match interpreter', () => {
+	// Multi-branch superblock loop at 0x20000:
+	//   loop_head:
+	//     cmp eax, 0x000003E8   ; 3D E8 03 00 00 (5 bytes) -> exit early when EAX == 1000
+	//     je early_exit         ; 74 0B          (2 bytes) -> +11 -> 0x20012
+	//     add ebx, eax          ; 01 C3          (2 bytes)
+	//     inc eax               ; 40             (1 byte)
+	//     cmp eax, ecx          ; 39 C8          (2 bytes)
+	//     jl loop_head          ; 7C F2          (2 bytes) -> -14 -> 0x20000
+	//     mov edx, 0x11111111   ; BA 11 11 11 11 (5 bytes) -> fallthrough
+	//     hlt                   ; F4             (1 byte)
+	//   early_exit (0x20012):
+	//     mov edx, 0x22222222   ; BA 22 22 22 22 (5 bytes)
+	//     hlt                   ; F4             (1 byte)
+	const superCode = [
+		0x3D, 0xE8, 0x03, 0x00, 0x00,
+		0x74, 0x0D, // +13 -> skips 01 C3 (2) + 40 (1) + 39 C8 (2) + 7C F2 (2) + BA .. (5) + F4 (1) = 13
+		0x01, 0xC3,
+		0x40,
+		0x39, 0xC8,
+		0x7C, 0xF2,
+		0xBA, 0x11, 0x11, 0x11, 0x11,
+		0xF4,
+		0xBA, 0x22, 0x22, 0x22, 0x22,
+		0xF4,
+	];
+
+	const runSuper = (enableJit, limit) => {
+		const mem = new DosMemory({ memoryMb: 4 });
+		const cpu = new Cpu16(mem);
+		cpu.jit.enabled = enableJit;
+		cpu.jit.hotThreshold = 1;
+		setupFlatPmode(mem, cpu, true);
+		writeBytes(mem, 0x20000, superCode);
+		cpu.eip = 0x20000;
+		cpu.regs[0] = 0;     // EAX = 0
+		cpu.regs[1] = limit; // ECX = limit
+		cpu.regs[3] = 0;     // EBX = 0
+		cpu.regs[2] = 0;     // EDX = 0
+		cpu.run(50000);
+		return cpu;
+	};
+
+	// Case A: hits early_exit at EAX == 1000
+	const interpEarly = runSuper(false, 2000);
+	const jitEarly = runSuper(true, 2000);
+	assertCpuEqual(interpEarly, jitEarly, 'Superblock early-exit JIT vs Interpreter');
+	assert.equal(jitEarly.regs[2], 0x22222222);
+	assert.equal(jitEarly.regs[0], 1000);
+	// Superblock loop must execute in a small number of WASM calls (not 1000+ bounces!)
+	assert.ok(jitEarly.jit.getStats().jitExecutions <= 5, `Expected superblock to stay inside WASM, got ${jitEarly.jit.getStats().jitExecutions} executions`);
+
+	// Case B: completes full loop without taking early_exit (limit = 500)
+	const interpFull = runSuper(false, 500);
+	const jitFull = runSuper(true, 500);
+	assertCpuEqual(interpFull, jitFull, 'Superblock normal-exit JIT vs Interpreter');
+	assert.equal(jitFull.regs[2], 0x11111111);
+	assert.equal(jitFull.regs[0], 500);
+
+	// Case C: WASM SIMD v128 REP STOSD + REP MOVSD (non-overlapping + overlapping + tail) in paged mode
+	//   cld               ; FC
+	//   rep stosd         ; F3 AB (fills 103 dwords = 412 bytes at 0x30000 with 0xA55A1234)
+	//   mov esi, 0x30000  ; BE 00 00 03 00
+	//   mov edi, 0x31000  ; BF 00 10 03 00
+	//   mov ecx, 103      ; B9 67 00 00 00
+	//   rep movsd         ; F3 A5 (non-overlapping bulk SIMD copy + 3-dword scalar tail)
+	//   mov esi, 0x31000  ; BE 00 10 03 00
+	//   mov edi, 0x31004  ; BF 04 10 03 00 (overlapping forward by 4 bytes -> must fall back to scalar!)
+	//   mov ecx, 10       ; B9 0A 00 00 00
+	//   rep movsd         ; F3 A5
+	//   hlt               ; F4
+	const simdCode = [
+		0xFC,
+		0xF3, 0xAB,
+		0xBE, 0x00, 0x00, 0x03, 0x00,
+		0xBF, 0x00, 0x10, 0x03, 0x00,
+		0xB9, 0x67, 0x00, 0x00, 0x00,
+		0xF3, 0xA5,
+		0xBE, 0x00, 0x10, 0x03, 0x00,
+		0xBF, 0x04, 0x10, 0x03, 0x00,
+		0xB9, 0x0A, 0x00, 0x00, 0x00,
+		0xF3, 0xA5,
+		0xF4,
+	];
+	const runSimd = (enableJit) => {
+		const mem = new DosMemory({ memoryMb: 4 });
+		const cpu = new Cpu16(mem);
+		cpu.jit.enabled = enableJit;
+		cpu.jit.hotThreshold = 1;
+		setupFlatPmode(mem, cpu, true);
+		writeBytes(mem, 0x20000, simdCode);
+		cpu.eip = 0x20000;
+		cpu.regs[0] = 0xA55A1234; // EAX
+		cpu.regs[1] = 103;        // ECX (25*4 + 3 tail)
+		cpu.regs[7] = 0x30000;    // EDI
+		cpu.run(500);
+		return { mem, cpu };
+	};
+	const interpSimd = runSimd(false);
+	const jitSimd = runSimd(true);
+	assertCpuEqual(interpSimd.cpu, jitSimd.cpu, 'SIMD REP STOSD/MOVSD JIT vs Interpreter');
+	for (let i = 0; i < 103 * 4; i += 4) {
+		assert.equal(jitSimd.mem.read32(0x30000 + i), interpSimd.mem.read32(0x30000 + i), `STOSD mismatch at +${i}`);
+		assert.equal(jitSimd.mem.read32(0x31000 + i), interpSimd.mem.read32(0x31000 + i), `MOVSD mismatch at +${i}`);
+	}
+});

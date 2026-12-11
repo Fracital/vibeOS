@@ -23,16 +23,21 @@ import { openGnomeDisks } from './gnomeDisks';
 import { openRistrettoWindow } from './ristretto';
 import { openRemminaWindow } from './remmina';
 import {
+	getActiveWin32CompatProfile,
+	isModernWin32CompatProfile,
 	launchWin32Command,
 	openBundledWin32App,
 	openEmulatedWinXpApp,
 	openPortableAppCatalog,
 	openPortableVapp,
+	openProfileWin32App,
 	openRealExplorerDesktop,
 	openRealProgmanDesktop,
 	openSupermiumWin32App,
 	openWin32ExeFromVmDisk,
+	withWin32CompatProfile,
 } from './win32Runner';
+import type { Win32CompatProfile } from '../nt/x86hle/win32Hle';
 import { getKernel } from './kernel';
 import { seedPortableAppIndexToRootfs } from '../nt/appPackageManager';
 import {
@@ -1658,13 +1663,61 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 		'wordpad.exe': 'winxp-wordpad',
 		'write.exe': 'winxp-wordpad',
 		'regedit.exe': 'win2k-regedit',
-		'cmd.exe': 'win2k-cmd',
-		'command.com': 'win2k-cmd',
+		'cmd.exe': 'winxp-cmd',
+		'command.com': 'winxp-cmd',
 		'wmplayer.exe': 'winxp-mplay32',
 		'mplayer2.exe': 'winxp-mplay32',
 		'mplay32.exe': 'winxp-mplay32',
-		'explorer.exe': 'win2k-explorer',
+		'explorer.exe': 'winxp-explorer',
 		'calc.exe': 'win2k-calc',
+	};
+	const inferCompatProfileFromVmMount = (
+		mount?: MountedVmDisk | null,
+		vmId?: string,
+	): Win32CompatProfile | undefined => {
+		const hint = `${vmId ?? ''} ${mount?.vmId ?? ''} ${mount?.name ?? ''} ${mount?.osLabel ?? ''}`.toLowerCase();
+		if (/\b(tiny11|win11|windows\s*11)\b/.test(hint)) return 'win11';
+		if (/\b(tiny10|win10|windows\s*10)\b/.test(hint)) return 'win10';
+		if (/\b(tiny81|win81|windows\s*8\.?1?)\b/.test(hint)) return 'win81';
+		if (/\b(tiny7|win7|windows\s*7)\b/.test(hint)) return 'win7';
+		if (/\b(winxp|windows\s*xp)\b/.test(hint)) return 'winxp';
+		if (/\b(win2k|windows\s*2000)\b/.test(hint)) return 'win2k';
+		if (/\b(winnt4|windows\s*nt\s*4)\b/.test(hint)) return 'winnt4';
+		if (/\b(winme|windows\s*me)\b/.test(hint)) return 'winme';
+		if (/\b(win98|windows\s*98)\b/.test(hint)) return 'win98';
+		if (/\b(win95|windows\s*95)\b/.test(hint)) return 'win95';
+		switch (mount?.winTheme) {
+			case 'mica11':
+				return 'win11';
+			case 'fluent10':
+				return 'win10';
+			case 'aero':
+				return 'win7';
+			case 'luna-blue':
+				return 'winxp';
+			default:
+				return getActiveWin32CompatProfile();
+		}
+	};
+	const launchFallbackExeForProfile = (
+		desktopApi: DesktopAPI,
+		exeName: string,
+		targetArg: string,
+		profile?: Win32CompatProfile,
+	): boolean => {
+		if (isModernWin32CompatProfile(profile)) {
+			if (launchWin32Command(desktopApi, exeName, targetArg, profile)) {
+				return true;
+			}
+		}
+		const fallbackId = FALLBACK_VIBEDOS_APP_BY_EXE[exeName.toLowerCase()];
+		if (fallbackId) {
+			const launched = profile
+				? withWin32CompatProfile(profile, () => openVibeosApp(fallbackId, [targetArg]))
+				: openVibeosApp(fallbackId, [targetArg]);
+			if (launched) return true;
+		}
+		return launchWin32Command(desktopApi, exeName, targetArg, profile);
 	};
 	const findNativeExeOnMount = async (
 		mount: MountedVmDisk,
@@ -1708,13 +1761,19 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 		const targetPath = firstPath(positional);
 		const extraArgs = positional.slice(1);
 		if (!targetPath) {
-			openVibeosApp('win2k-cmd');
+			const activeProfile = getActiveWin32CompatProfile();
+			if (isModernWin32CompatProfile(activeProfile)) {
+				openProfileWin32App(desktopApi, 'cmd', activeProfile!);
+				return;
+			}
+			openVibeosApp('winxp-cmd');
 			return;
 		}
 
 		const vmParsed = parseVmMountPath(targetPath);
 		if (vmParsed) {
 			const mount = vmParsed.mount ?? getMountedVmDisk(vmParsed.vmId);
+			const vmProfile = inferCompatProfileFromVmMount(mount, vmParsed.vmId);
 			const targetWinPath = vmMountPathToWinPath(vmParsed.vmId, vmParsed.relPath);
 			if (vmAppExe) {
 				if (mount) {
@@ -1724,9 +1783,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 						return;
 					}
 				}
-				const fallbackId = FALLBACK_VIBEDOS_APP_BY_EXE[vmAppExe.toLowerCase()];
-				if (fallbackId && openVibeosApp(fallbackId, [targetWinPath])) return;
-				launchWin32Command(desktopApi, vmAppExe, targetWinPath);
+				launchFallbackExeForProfile(desktopApi, vmAppExe, targetWinPath, vmProfile);
 				return;
 			}
 
@@ -1746,8 +1803,9 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 						return;
 					}
 				}
-				const fallbackId = FALLBACK_VIBEDOS_APP_BY_EXE[primary.exeName.toLowerCase()];
-				if (fallbackId && openVibeosApp(fallbackId, [targetWinPath])) return;
+				if (launchFallbackExeForProfile(desktopApi, primary.exeName, targetWinPath, vmProfile)) {
+					return;
+				}
 			}
 			if (mount) {
 				openWin32ExeFromVmDisk(desktopApi, mount, vmParsed.relPath, extraArgs);
@@ -1755,15 +1813,14 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			return;
 		}
 
+		const activeProfile = getActiveWin32CompatProfile();
 		const driveCtx = parseWindowsDriveContext(targetPath);
 		const winTarget = driveCtx ? driveCtx.winPath : `Z:${targetPath.replace(/\//g, '\\')}`;
 		if (vmAppExe) {
-			const fallbackId = FALLBACK_VIBEDOS_APP_BY_EXE[vmAppExe.toLowerCase()];
-			if (fallbackId && openVibeosApp(fallbackId, [winTarget])) return;
-			launchWin32Command(desktopApi, vmAppExe, winTarget);
+			launchFallbackExeForProfile(desktopApi, vmAppExe, winTarget, activeProfile);
 			return;
 		}
-		launchWin32Command(desktopApi, targetPath, extraArgs.join(' '));
+		launchWin32Command(desktopApi, targetPath, extraArgs.join(' '), activeProfile);
 	};
 	const apps: VibeosApp[] = [
 		settings('settings-manager', 'Settings Manager', 'categories/24/xfce4-settings.png', 'manager', 'Graphical Settings Manager for vibeOS'),
@@ -2957,6 +3014,170 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			launch: () => openRealProgmanDesktop(api, 'win20', winxpIcon('computer.png')),
 		},
 		{
+			id: 'win101-desktop',
+			name: 'Windows 1.01 Desktop',
+			genericName: 'Windows 1.01 VM',
+			comment: 'Instant-boot Windows 1.01 (1985) snapshot in vibeBox',
+			icon: winxpIcon('computer.png'),
+			categories: ['Wine', 'System'],
+			keywords: ['windows', 'win1', 'win101', 'windows 1.01', '1.01', 'vibebox', 'desktop'],
+			launch: () => api.openEmulator('vibedos-win101'),
+		},
+		{
+			id: 'reactos-desktop',
+			name: 'ReactOS Desktop',
+			genericName: 'ReactOS VM',
+			comment: 'Open-source Windows NT-compatible ReactOS in vibeBox',
+			icon: winxpIcon('computer.png'),
+			categories: ['Wine', 'System'],
+			keywords: ['reactos', 'windows', 'nt', 'vibebox', 'desktop'],
+			launch: () => api.openEmulator('vibedos-reactos'),
+		},
+		{
+			id: 'win11-notepad',
+			name: 'Windows 11 Notepad',
+			genericName: 'Text Editor',
+			comment: 'Windows 11 inbox Notepad (notepad.exe) with Mica theme',
+			icon: winModernIcon('fluent/notepad.svg'),
+			categories: ['Wine', 'Utility'],
+			keywords: ['windows', 'win11', 'windows 11', 'notepad', 'text', 'editor'],
+			accepts: 'files',
+			launch: (args) => {
+				const path = firstPath(args);
+				openProfileWin32App(api, 'notepad', 'win11', path !== undefined ? [path] : [], {
+					id: 'win11-notepad',
+					title: 'Windows 11 Notepad',
+					icon: winModernIcon('fluent/notepad.svg'),
+				});
+			},
+		},
+		{
+			id: 'win11-cmd',
+			name: 'Windows 11 Command Prompt',
+			genericName: 'Win32 Command Prompt',
+			comment: 'Windows 11 inbox cmd.exe in Windows 11 Terminal host',
+			icon: winModernIcon('fluent/terminal.svg'),
+			categories: ['Wine', 'System'],
+			keywords: ['windows', 'win11', 'windows 11', 'cmd', 'command', 'prompt', 'terminal'],
+			launch: (args) =>
+				openProfileWin32App(api, 'cmd', 'win11', args, {
+					id: 'win11-cmd',
+					title: 'Windows 11 Command Prompt',
+					icon: winModernIcon('fluent/terminal.svg'),
+				}),
+		},
+		{
+			id: 'win11-powershell',
+			name: 'Windows 11 PowerShell',
+			genericName: 'Windows PowerShell',
+			comment: 'Windows 11 inbox powershell.exe in Windows 11 Terminal host',
+			icon: winModernIcon('fluent/terminal.svg'),
+			categories: ['Wine', 'System'],
+			keywords: ['windows', 'win11', 'windows 11', 'powershell', 'pwsh', 'shell', 'terminal'],
+			launch: (args) =>
+				openProfileWin32App(api, 'powershell', 'win11', args, {
+					id: 'win11-powershell',
+					title: 'Windows PowerShell',
+					icon: winModernIcon('fluent/terminal.svg'),
+				}),
+		},
+		{
+			id: 'win10-notepad',
+			name: 'Windows 10 Notepad',
+			genericName: 'Text Editor',
+			comment: 'Windows 10 inbox Notepad (notepad.exe) with Fluent theme',
+			icon: winModernIcon('fluent/notepad.svg'),
+			categories: ['Wine', 'Utility'],
+			keywords: ['windows', 'win10', 'windows 10', 'notepad', 'text', 'editor'],
+			accepts: 'files',
+			launch: (args) => {
+				const path = firstPath(args);
+				openProfileWin32App(api, 'notepad', 'win10', path !== undefined ? [path] : [], {
+					id: 'win10-notepad',
+					title: 'Windows 10 Notepad',
+					icon: winModernIcon('fluent/notepad.svg'),
+				});
+			},
+		},
+		{
+			id: 'win10-cmd',
+			name: 'Windows 10 Command Prompt',
+			genericName: 'Win32 Command Prompt',
+			comment: 'Windows 10 inbox cmd.exe running in Win32 Console Host',
+			icon: winModernIcon('fluent/terminal.svg'),
+			categories: ['Wine', 'System'],
+			keywords: ['windows', 'win10', 'windows 10', 'cmd', 'command', 'prompt', 'terminal'],
+			launch: (args) =>
+				openProfileWin32App(api, 'cmd', 'win10', args, {
+					id: 'win10-cmd',
+					title: 'Windows 10 Command Prompt',
+					icon: winModernIcon('fluent/terminal.svg'),
+				}),
+		},
+		{
+			id: 'win7-notepad',
+			name: 'Windows 7 Notepad',
+			genericName: 'Text Editor',
+			comment: 'Windows 7 inbox Notepad (notepad.exe) with Aero theme',
+			icon: winModernIcon('fluent/notepad.svg'),
+			categories: ['Wine', 'Utility'],
+			keywords: ['windows', 'win7', 'windows 7', 'notepad', 'text', 'editor', 'aero'],
+			accepts: 'files',
+			launch: (args) => {
+				const path = firstPath(args);
+				openProfileWin32App(api, 'notepad', 'win7', path !== undefined ? [path] : [], {
+					id: 'win7-notepad',
+					title: 'Windows 7 Notepad',
+					icon: winModernIcon('fluent/notepad.svg'),
+				});
+			},
+		},
+		{
+			id: 'win7-cmd',
+			name: 'Windows 7 Command Prompt',
+			genericName: 'Win32 Command Prompt',
+			comment: 'Windows 7 inbox cmd.exe running in Win32 Console Host',
+			icon: winModernIcon('fluent/terminal.svg'),
+			categories: ['Wine', 'System'],
+			keywords: ['windows', 'win7', 'windows 7', 'cmd', 'command', 'prompt', 'aero'],
+			launch: (args) =>
+				openProfileWin32App(api, 'cmd', 'win7', args, {
+					id: 'win7-cmd',
+					title: 'Windows 7 Command Prompt',
+					icon: winModernIcon('fluent/terminal.svg'),
+				}),
+		},
+		{
+			id: 'win7-calc',
+			name: 'Windows 7 Calculator',
+			genericName: 'Calculator',
+			comment: 'Windows 7 inbox Calculator (calc.exe) with Aero theme',
+			icon: winModernIcon('fluent/calculator.svg'),
+			categories: ['Wine', 'Utility'],
+			keywords: ['windows', 'win7', 'windows 7', 'calc', 'calculator', 'aero'],
+			launch: (args) =>
+				openProfileWin32App(api, 'calc', 'win7', args, {
+					id: 'win7-calc',
+					title: 'Windows 7 Calculator',
+					icon: winModernIcon('fluent/calculator.svg'),
+				}),
+		},
+		{
+			id: 'win7-snippingtool',
+			name: 'Windows 7 Snipping Tool',
+			genericName: 'Screenshot Tool',
+			comment: 'Windows 7 inbox Snipping Tool (SnippingTool.exe)',
+			icon: winModernIcon('fluent/paint.svg'),
+			categories: ['Wine', 'Utility'],
+			keywords: ['windows', 'win7', 'windows 7', 'snipping', 'snippingtool', 'screenshot'],
+			launch: (args) =>
+				openProfileWin32App(api, 'snippingtool', 'win7', args, {
+					id: 'win7-snippingtool',
+					title: 'Snipping Tool',
+					icon: winModernIcon('fluent/paint.svg'),
+				}),
+		},
+		{
 			id: 'portable-windows-catalog',
 			name: 'Portable Windows Catalog (104 Apps)',
 			genericName: 'Portable Windows Apps',
@@ -3426,6 +3647,17 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 		'win31-desktop',
 		'win30-desktop',
 		'win20-desktop',
+		'win101-desktop',
+		'reactos-desktop',
+		'win11-notepad',
+		'win11-cmd',
+		'win11-powershell',
+		'win10-notepad',
+		'win10-cmd',
+		'win7-notepad',
+		'win7-cmd',
+		'win7-calc',
+		'win7-snippingtool',
 		'portable-windows-catalog',
 		'vapp-skifree',
 		'vapp-blender-204',

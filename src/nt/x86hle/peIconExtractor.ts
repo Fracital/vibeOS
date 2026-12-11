@@ -272,6 +272,118 @@ function bytesToBase64(bytes: Uint8Array): string {
 	return btoa(binary);
 }
 
+let crc32Table: Uint32Array | null = null;
+function getCrc32Table(): Uint32Array {
+	if (crc32Table) return crc32Table;
+	const table = new Uint32Array(256);
+	for (let i = 0; i < 256; i++) {
+		let c = i;
+		for (let k = 0; k < 8; k++) {
+			c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+		}
+		table[i] = c >>> 0;
+	}
+	crc32Table = table;
+	return table;
+}
+
+function pngCrc32(bytes: Uint8Array, start: number, length: number): number {
+	const table = getCrc32Table();
+	let crc = 0xffffffff;
+	const end = start + length;
+	for (let i = start; i < end; i++) {
+		crc = table[(crc ^ bytes[i]) & 0xff] ^ (crc >>> 8);
+	}
+	return (crc ^ 0xffffffff) >>> 0;
+}
+
+function pngAdler32(bytes: Uint8Array): number {
+	let s1 = 1;
+	let s2 = 0;
+	for (let i = 0; i < bytes.length; i++) {
+		s1 = (s1 + bytes[i]) % 65521;
+		s2 = (s2 + s1) % 65521;
+	}
+	return ((s2 << 16) | s1) >>> 0;
+}
+
+// Pure-JS stored-DEFLATE PNG encoder so PE icon extraction works synchronously
+// inside Web Workers (like Thunar) and Node.js where document is undefined.
+export function encodeRgbaToPngBytes(width: number, height: number, rgba: Uint8ClampedArray): Uint8Array {
+	const rowBytes = width * 4;
+	const rawLen = height * (1 + rowBytes);
+	const raw = new Uint8Array(rawLen);
+	for (let y = 0; y < height; y++) {
+		const dst = y * (1 + rowBytes);
+		raw[dst] = 0; // filter type 0 (None)
+		raw.set(rgba.subarray(y * rowBytes, (y + 1) * rowBytes), dst + 1);
+	}
+
+	const maxBlock = 65535;
+	const blockCount = Math.max(1, Math.ceil(rawLen / maxBlock));
+	const zlibLen = 2 + rawLen + blockCount * 5 + 4;
+	const zlib = new Uint8Array(zlibLen);
+	zlib[0] = 0x78;
+	zlib[1] = 0x01;
+	let zOff = 2;
+	let rOff = 0;
+	for (let b = 0; b < blockCount; b++) {
+		const len = Math.min(maxBlock, rawLen - rOff);
+		const isFinal = b === blockCount - 1 ? 1 : 0;
+		const nlen = (~len) & 0xffff;
+		zlib[zOff++] = isFinal;
+		zlib[zOff++] = len & 0xff;
+		zlib[zOff++] = (len >>> 8) & 0xff;
+		zlib[zOff++] = nlen & 0xff;
+		zlib[zOff++] = (nlen >>> 8) & 0xff;
+		if (len > 0) {
+			zlib.set(raw.subarray(rOff, rOff + len), zOff);
+			zOff += len;
+			rOff += len;
+		}
+	}
+	const adler = pngAdler32(raw);
+	zlib[zOff++] = (adler >>> 24) & 0xff;
+	zlib[zOff++] = (adler >>> 16) & 0xff;
+	zlib[zOff++] = (adler >>> 8) & 0xff;
+	zlib[zOff++] = adler & 0xff;
+
+	const out = new Uint8Array(8 + (12 + 13) + (12 + zlibLen) + 12);
+	const view = new DataView(out.buffer);
+	out.set(PNG_MAGIC, 0);
+	let off = 8;
+
+	const writeChunk = (type: string, data: Uint8Array | null): void => {
+		const len = data ? data.byteLength : 0;
+		view.setUint32(off, len, false);
+		out[off + 4] = type.charCodeAt(0);
+		out[off + 5] = type.charCodeAt(1);
+		out[off + 6] = type.charCodeAt(2);
+		out[off + 7] = type.charCodeAt(3);
+		if (data && len > 0) {
+			out.set(data, off + 8);
+		}
+		const crc = pngCrc32(out, off + 4, 4 + len);
+		view.setUint32(off + 8 + len, crc, false);
+		off += 12 + len;
+	};
+
+	const ihdr = new Uint8Array(13);
+	const ihdrView = new DataView(ihdr.buffer);
+	ihdrView.setUint32(0, width, false);
+	ihdrView.setUint32(4, height, false);
+	ihdr[8] = 8; // bit depth
+	ihdr[9] = 6; // RGBA
+	ihdr[10] = 0; // compression
+	ihdr[11] = 0; // filter
+	ihdr[12] = 0; // interlace
+	writeChunk('IHDR', ihdr);
+	writeChunk('IDAT', zlib);
+	writeChunk('IEND', null);
+
+	return out;
+}
+
 function drawDosBadgeOverlay(ctx: CanvasRenderingContext2D, size: number): void {
 	const badgeH = Math.max(9, Math.round(size * 0.3));
 	const badgeW = Math.max(20, Math.round(size * 0.62));
@@ -314,7 +426,10 @@ function renderRgbaToPngDataUrl(
 	rgba: Uint8ClampedArray,
 	options?: PeIconExtractOptions
 ): string | null {
-	if (typeof document === 'undefined') return null;
+	if (typeof document === 'undefined') {
+		const pngBytes = encodeRgbaToPngBytes(width, height, rgba);
+		return `data:image/png;base64,${bytesToBase64(pngBytes)}`;
+	}
 
 	const srcCanvas = document.createElement('canvas');
 	srcCanvas.width = width;

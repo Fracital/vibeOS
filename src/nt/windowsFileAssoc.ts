@@ -262,20 +262,25 @@ export function extractWindowsExtension(filePathOrExt: string): string {
 
 export function inferOsIdFromVmId(vmId: string): string | undefined {
 	const low = vmId.toLowerCase();
+	if (low.includes('winnt351') || low.includes('nt351') || low.includes('nt3.51')) return 'winnt351';
+	if (low.includes('winnt31') || low.includes('nt31') || low.includes('nt3.1')) return 'winnt31';
 	if (low.includes('winnt4') || low.includes('nt4')) return 'winnt4';
+	if (low.includes('win101') || low.includes('win1.0') || low.includes('windows101')) return 'win101';
+	if (low.includes('win203') || low.includes('win20') || low.includes('win2.0')) return 'win20';
 	if (low.includes('win2k') || low.includes('win2000') || low.includes('2000')) return 'win2k';
-	if (low.includes('winxp') || low.includes('xp')) return 'winxp';
-	if (low.includes('win95') || low.includes('95')) return 'win95';
-	if (low.includes('win98') || low.includes('98')) return 'win98';
+	if (low.includes('winxp') || /\bxp\b/.test(low)) return 'winxp';
+	if (low.includes('win95') || /(?:^|[-_])95(?:$|[-_])/.test(low)) return 'win95';
+	if (low.includes('win98') || /(?:^|[-_])98(?:$|[-_])/.test(low)) return 'win98';
 	if (low.includes('winme')) return 'winme';
 	if (low.includes('win31') || low.includes('3.1')) return 'win31';
 	if (low.includes('win30') || low.includes('3.0')) return 'win30';
-	if (low.includes('win7') || low.includes('windows7')) return 'win7';
-	if (low.includes('win81') || low.includes('win8')) return 'win81';
-	if (low.includes('win10') || low.includes('tiny10')) return 'win10';
+	if (low.includes('win7') || low.includes('windows7') || low.includes('tiny7')) return 'win7';
+	if (low.includes('win81') || low.includes('tiny81') || /win8(?!\d)/.test(low)) return 'win81';
+	if (/win10(?!\d)/.test(low) || low.includes('tiny10')) return 'win10';
 	if (low.includes('win11') || low.includes('tiny11')) return 'win11';
+	if (low.includes('reactos')) return 'reactos';
 	if (low.includes('freedos')) return 'freedos';
-	if (low.includes('msdos') || low.includes('dos')) return 'msdos';
+	if (low.includes('msdos') || /(?:^|[-_])dos(?:$|[-_0-9])/.test(low)) return 'msdos';
 	return undefined;
 }
 

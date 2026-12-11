@@ -137,6 +137,7 @@ export interface WebView2HostAdapter {
 	setVirtualHostMapping?(controllerId: number, hostName: string, folderPath: string, accessKind: number): void;
 	clearVirtualHostMapping?(controllerId: number, hostName: string): void;
 	onResourceSwap?(controllerId: number, uri: string, response: WebView2ResourceResponseData): void;
+	getSurfaceIframe?(controllerId: number): HTMLIFrameElement | null;
 	close(controllerId: number): void;
 }
 
@@ -144,6 +145,8 @@ export interface WebView2EngineOptions {
 	browserVersion?: string;
 	userDataFolder?: string;
 	hostAdapter?: WebView2HostAdapter;
+	hostContainer?: HTMLElement | null;
+	getHostContainer?: (hwnd: number) => HTMLElement | null;
 	invokeGuestStdcall?: (funcAddr: number, args: number[]) => number;
 	readStreamBytes?: (streamPtr: number, mem: GuestMemory) => Uint8Array | null;
 	getWindowBounds?: (hwnd: number) => WebView2Rect | null;
@@ -1360,6 +1363,10 @@ export class WebView2Engine {
 		this.browserVersion = options.browserVersion ?? DEFAULT_WEBVIEW2_VERSION;
 		this.defaultUserDataFolder = options.userDataFolder ?? 'C:\\Users\\Default\\AppData\\Local\\WebView2\\UserData';
 		this.hostAdapter = options.hostAdapter;
+		if (!this.hostAdapter && (options.getHostContainer || options.hostContainer)) {
+			const resolver = options.getHostContainer ?? (() => options.hostContainer ?? null);
+			this.hostAdapter = createStompWebView2Host({ getHostContainer: resolver });
+		}
 		this.invokeGuestStdcall = options.invokeGuestStdcall;
 		this.readStreamBytesFn = options.readStreamBytes;
 		this.getWindowBounds = options.getWindowBounds;
@@ -1371,6 +1378,37 @@ export class WebView2Engine {
 
 	setHostAdapter(adapter: WebView2HostAdapter | undefined): void {
 		this.hostAdapter = adapter;
+	}
+
+	mountToContainer(
+		container: HTMLElement | ((hwnd: number) => HTMLElement | null),
+		options: Omit<StompWebView2HostOptions, 'getHostContainer'> = {},
+	): void {
+		const resolver = typeof container === 'function' ? container : () => container;
+		const adapter = createStompWebView2Host({
+			...options,
+			getHostContainer: resolver,
+		});
+		this.hostAdapter = adapter;
+		for (const ctrl of this.controllers.values()) {
+			if (ctrl.closed) continue;
+			adapter.createSurface(ctrl.id, ctrl.parentWindow, ctrl.bounds, ctrl.isVisible);
+			adapter.updateBounds(ctrl.id, ctrl.bounds, ctrl.zoomFactor);
+			adapter.setBackgroundColor?.(ctrl.id, ctrl.defaultBackgroundColor);
+			const wv = this.webviews.get(ctrl.webviewAddr);
+			if (wv) {
+				for (const [scriptId, script] of wv.documentScripts.entries()) {
+					adapter.addDocumentCreatedScript(ctrl.id, scriptId, script);
+				}
+				if (wv.source && wv.source !== 'about:blank') {
+					adapter.navigate(ctrl.id, wv.source, wv.virtualHosts);
+				}
+			}
+		}
+	}
+
+	getControllerIframe(controllerId: number): HTMLIFrameElement | null {
+		return this.hostAdapter?.getSurfaceIframe?.(controllerId) ?? null;
 	}
 
 	setGuestStdcallInvoker(invoker: ((funcAddr: number, args: number[]) => number) | undefined): void {
@@ -4919,8 +4957,9 @@ export function createStompWebView2Host(options: StompWebView2HostOptions): WebV
 				resourceSwaps: new Map(),
 			};
 
-			if (container && typeof document !== 'undefined') {
-				iframe = document.createElement('iframe');
+			const doc = container?.ownerDocument ?? (typeof document !== 'undefined' ? document : null);
+			if (container && doc) {
+				iframe = doc.createElement('iframe');
 				iframe.setAttribute('data-webview2-controller', String(controllerId));
 				iframe.setAttribute('allow', 'autoplay; fullscreen; pointer-lock; clipboard-read; clipboard-write');
 				rec.iframe = iframe;
@@ -5100,6 +5139,10 @@ export function createStompWebView2Host(options: StompWebView2HostOptions): WebV
 			const rec = surfaces.get(controllerId);
 			if (!rec) return;
 			rec.resourceSwaps.set(uri, response);
+		},
+
+		getSurfaceIframe(controllerId: number): HTMLIFrameElement | null {
+			return surfaces.get(controllerId)?.iframe ?? null;
 		},
 
 		close(controllerId: number): void {

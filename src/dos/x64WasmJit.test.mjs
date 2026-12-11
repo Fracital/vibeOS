@@ -1,0 +1,371 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import {
+	X64Engine,
+	SimplePhysMemory,
+	CR0_PE,
+	CR0_PG,
+	CR4_PAE,
+	EFER_LME,
+	EFER_LMA,
+	EFER_NXE,
+	PTE_P,
+	PTE_RW,
+	PTE_US,
+	PTE_PS,
+	REG_RAX,
+	REG_RCX,
+	REG_RDX,
+	REG_RBX,
+	REG_RSP,
+	REG_RBP,
+	REG_RSI,
+	REG_RDI,
+	REG_R8,
+	REG_R9,
+	REG_R10,
+	REG_R11,
+	REG_R12,
+	REG_R13,
+	REG_R14,
+	REG_R15,
+	VEC_PF,
+} from './x64.ts';
+
+function u32le(v) {
+	return [v & 0xFF, (v >>> 8) & 0xFF, (v >>> 16) & 0xFF, (v >>> 24) & 0xFF];
+}
+
+function u64le(v) {
+	const lo = Number(v & 0xFFFFFFFFn);
+	const hi = Number((v >> 32n) & 0xFFFFFFFFn);
+	return [...u32le(lo), ...u32le(hi)];
+}
+
+// Identity-map first 16 MiB via 2 MiB huge pages (PML4 @ 0x1000, PDPT @ 0x2000, PD @ 0x3000)
+function setupIdentity4LevelPaging(phys, cpu) {
+	const pml4 = 0x1000n;
+	const pdpt = 0x2000n;
+	const pd = 0x3000n;
+	phys.writeU64(pml4, pdpt | PTE_P | PTE_RW | PTE_US);
+	phys.writeU64(pdpt, pd | PTE_P | PTE_RW | PTE_US);
+	for (let i = 0; i < 8; i++) {
+		phys.writeU64(pd + BigInt(i * 8), BigInt(i * 0x200000) | PTE_P | PTE_RW | PTE_US | PTE_PS);
+	}
+	cpu.cr3 = pml4;
+	cpu.cr0 = CR0_PE | CR0_PG;
+	cpu.cr4 = CR4_PAE;
+	cpu.msr.efer = EFER_LME | EFER_LMA | EFER_NXE;
+	cpu.syncMmu();
+}
+
+function assertX64Equal(a, b, label) {
+	for (let r = 0; r < 16; r++) {
+		assert.equal(
+			a.regs[r],
+			b.regs[r],
+			`${label}: reg[${r}] mismatch: interp=0x${a.regs[r].toString(16)} jit=0x${b.regs[r].toString(16)}`,
+		);
+	}
+	assert.equal(a.rip, b.rip, `${label}: RIP mismatch: interp=0x${a.rip.toString(16)} jit=0x${b.rip.toString(16)}`);
+	assert.equal(
+		a.rflags & 0xDD5n,
+		b.rflags & 0xDD5n,
+		`${label}: RFLAGS mismatch: interp=0x${a.rflags.toString(16)} jit=0x${b.rflags.toString(16)}`,
+	);
+}
+
+test('1. X64WasmJit matches interpreter on REX.W/R/X/B ALU, 32-bit zero-ext, RIP-rel, SIB, LEA, MOVSXD, CALL/RET, REP MOVSQ/STOSQ', () => {
+	// Code at 0x10000:
+	//   mov rax, 0x1122334455667788      ; 48 B8 <u64>
+	//   mov r8d, 0x89ABCDEF              ; 41 B8 <u32> (zero-extends R8)
+	//   movsxd r9, r8d                   ; 4D 63 C8    (sign-extends -> 0xFFFFFFFF89ABCDEF)
+	//   lea r10, [rip + 0x100]           ; 4C 8D 15 00 01 00 00
+	//   add rax, r9                      ; 4C 01 C8
+	//   sub rax, 0x42                    ; 48 83 E8 42
+	//   shl r8, 5                        ; 49 C1 E0 05
+	//   sar r9, 4                        ; 49 C1 F9 04
+	//   imul r11, r8, 7                  ; 4D 6B D8 07
+	//   push r11                         ; 41 53
+	//   pop r12                          ; 41 5C
+	//   mov qword ptr [r10], rax         ; 49 89 02
+	//   mov r13, qword ptr [r10 + rbx*8] ; 4B 8B 2C DA (RBX=0 -> reads [r10])
+	//   call helper (+8)                 ; E8 08 00 00 00
+	//   mov rdi, 0x20000                 ; 48 C7 C7 00 00 02 00
+	//   mov rcx, 8                       ; 48 C7 C1 08 00 00 00
+	//   rep stosq                        ; F3 48 AB
+	//   mov rsi, 0x20000                 ; 48 C7 C6 00 00 02 00
+	//   mov rdi, 0x21000                 ; 48 C7 C7 00 10 02 00
+	//   mov rcx, 8                       ; 48 C7 C1 08 00 00 00
+	//   rep movsq                        ; F3 48 A5
+	//   hlt                              ; F4
+	const mainCode = [
+		0x48, 0xB8, ...u64le(0x1122334455667788n),
+		0x41, 0xB8, ...u32le(0x89ABCDEF),
+		0x4D, 0x63, 0xC8,
+		0x4C, 0x8D, 0x15, ...u32le(0x2000),
+		0x4C, 0x01, 0xC8,
+		0x48, 0x83, 0xE8, 0x42,
+		0x49, 0xC1, 0xE0, 0x05,
+		0x49, 0xC1, 0xF9, 0x04,
+		0x4D, 0x6B, 0xD8, 0x07,
+		0x41, 0x53,
+		0x41, 0x5C,
+		0x49, 0x89, 0x02,
+		0x4D, 0x8B, 0x2C, 0xDA,
+		// CALL helper at +42 bytes (past stosq+movsq+hlt)
+		0xE8, ...u32le(42),
+		0x48, 0xC7, 0xC7, ...u32le(0x20000),
+		0x48, 0xC7, 0xC1, ...u32le(8),
+		0xF3, 0x48, 0xAB,
+		0x48, 0xC7, 0xC6, ...u32le(0x20000),
+		0x48, 0xC7, 0xC7, ...u32le(0x21000),
+		0x48, 0xC7, 0xC1, ...u32le(8),
+		0xF3, 0x48, 0xA5,
+		0xF4,
+		// helper: add rax, 0x1234; mov r14, gs:[0x10]; ret
+		0x48, 0x05, ...u32le(0x1234),
+		0x65, 0x4C, 0x8B, 0x34, 0x25, ...u32le(0x10),
+		0xC3,
+	];
+
+	const runCase = (enableJit) => {
+		const phys = new SimplePhysMemory(16 * 1024 * 1024);
+		const cpu = new X64Engine(phys);
+		setupIdentity4LevelPaging(phys, cpu);
+		cpu.jit.enabled = enableJit;
+		cpu.jit.hotThreshold = 1;
+		phys.loadBytes(0x10000n, mainCode);
+		cpu.msr.gsBase = 0x30000n;
+		phys.writeU64(0x30010n, 0xCAFEBABEDEADBEEFn);
+		cpu.rip = 0x10000n;
+		cpu.regs[REG_RSP] = 0x50000n;
+		cpu.regs[REG_RBX] = 0n;
+		cpu.run(500);
+		return { phys, cpu };
+	};
+
+	const interp = runCase(false);
+	const jit = runCase(true);
+	assertX64Equal(interp.cpu, jit.cpu, 'x64 core instructions');
+	assert.equal(jit.cpu.regs[REG_R14], 0xCAFEBABEDEADBEEFn);
+	assert.equal(jit.cpu.regs[REG_R12], jit.cpu.regs[REG_R11]);
+	assert.equal(jit.cpu.regs[REG_R13], interp.cpu.regs[REG_R13]);
+	for (let i = 0; i < 8; i++) {
+		assert.equal(jit.phys.readU64(0x21000n + BigInt(i * 8)), interp.phys.readU64(0x21000n + BigInt(i * 8)));
+	}
+	assert.ok(jit.cpu.jit.getStats().jitInstructions >= 20, 'Expected x64 instructions to execute in WASM JIT');
+});
+
+test('2. X64WasmJit superblock chaining (multi-Jcc loop), SMC invalidation, and exact #PF fault rollback', () => {
+	// Multi-branch 64-bit superblock loop at 0x10000:
+	//   loop_head:
+	//     cmp r8, 500          ; 49 81 F8 F4 01 00 00 (7)
+	//     je early_exit        ; 74 0F                (2) -> skips 15 bytes to early_exit
+	//     add rax, r8          ; 4C 01 C0             (3)
+	//     inc r8               ; 49 FF C0             (3)
+	//     cmp r8, rcx          ; 49 39 C8             (3)
+	//     jl loop_head         ; 7C EC                (2) -> -20 -> 0x10000
+	//     mov rdx, 0x1111      ; 48 C7 C2 11 11 00 00 (7? wait: let's compute exact rel8!)
+	// Let's use exact offsets:
+	//   0x00: 49 81 F8 F4 01 00 00  (7)
+	//   0x07: 74 13                 (2) -> next=0x09, target=0x1C
+	//   0x09: 4C 01 C0              (3)
+	//   0x0C: 49 FF C0              (3)
+	//   0x0F: 49 39 C8              (3)
+	//   0x12: 7C EC                 (2) -> next=0x14, target=0x00 (-20 = 0xEC)
+	//   0x14: 48 C7 C2 11 11 00 00  (7)
+	//   0x1B: F4                    (1)
+	//   0x1C: 48 C7 C2 22 22 00 00  (7)
+	//   0x23: F4                    (1)
+	const superCode = [
+		0x49, 0x81, 0xF8, ...u32le(500),
+		0x74, 0x13,
+		0x4C, 0x01, 0xC0,
+		0x49, 0xFF, 0xC0,
+		0x49, 0x39, 0xC8,
+		0x7C, 0xEC,
+		0x48, 0xC7, 0xC2, ...u32le(0x1111),
+		0xF4,
+		0x48, 0xC7, 0xC2, ...u32le(0x2222),
+		0xF4,
+	];
+
+	const runSuper = (enableJit, limit) => {
+		const phys = new SimplePhysMemory(16 * 1024 * 1024);
+		const cpu = new X64Engine(phys);
+		setupIdentity4LevelPaging(phys, cpu);
+		cpu.jit.enabled = enableJit;
+		cpu.jit.hotThreshold = 1;
+		phys.loadBytes(0x10000n, superCode);
+		cpu.rip = 0x10000n;
+		cpu.regs[REG_RAX] = 0n;
+		cpu.regs[REG_R8] = 0n;
+		cpu.regs[REG_RCX] = BigInt(limit);
+		cpu.run(50000);
+		return cpu;
+	};
+
+	const interpEarly = runSuper(false, 1000);
+	const jitEarly = runSuper(true, 1000);
+	assertX64Equal(interpEarly, jitEarly, 'x64 superblock early-exit');
+	assert.equal(jitEarly.regs[REG_RDX], 0x2222n);
+	assert.ok(jitEarly.jit.getStats().jitExecutions <= 5, 'Superblock loop should stay inside WASM');
+
+	const interpFull = runSuper(false, 250);
+	const jitFull = runSuper(true, 250);
+	assertX64Equal(interpFull, jitFull, 'x64 superblock full');
+	assert.equal(jitFull.regs[REG_RDX], 0x1111n);
+
+	// SMC test: patch immediate in `mov eax, 0x11111111` at 0x10010 to `0x22222222`
+	//   0x10000: mov rdi, 0x10011       ; 48 C7 C7 11 00 01 00 (7)
+	//   0x10007: mov dword ptr [rdi], 0x22222222 ; C7 07 22 22 22 22 (6)
+	//   0x1000D: nop; nop; nop          ; 90 90 90 (3)
+	//   0x10010: mov eax, 0x11111111    ; B8 11 11 11 11 (5)
+	//   0x10015: hlt                    ; F4
+	const smcCode = [
+		0x48, 0xC7, 0xC7, ...u32le(0x10011),
+		0xC7, 0x07, ...u32le(0x22222222),
+		0x90, 0x90, 0x90,
+		0xB8, ...u32le(0x11111111),
+		0xF4,
+	];
+	const physSmc = new SimplePhysMemory(16 * 1024 * 1024);
+	const cpuSmc = new X64Engine(physSmc);
+	setupIdentity4LevelPaging(physSmc, cpuSmc);
+	cpuSmc.jit.enabled = true;
+	cpuSmc.jit.hotThreshold = 1;
+	physSmc.loadBytes(0x10000n, smcCode);
+	cpuSmc.rip = 0x10000n;
+	cpuSmc.run(100);
+	assert.equal(cpuSmc.regs[REG_RAX], 0x22222222n, 'SMC write must invalidate compiled code page');
+	assert.ok(cpuSmc.jit.getStats().smcInvalidations >= 1, 'Expected SMC invalidation counter >= 1');
+
+	// #PF fault rollback test: unmapped virtual address 0x40000000n (above 16 MiB mapped)
+	//   0x10000: mov rax, 0x1234        ; 48 C7 C0 34 12 00 00 (7)
+	//   0x10007: mov rbx, [0x40000000]  ; 48 8B 1C 25 00 00 00 40 (8) -> #PF!
+	//   0x1000F: mov rax, 0x9999        ; 48 C7 C0 99 99 00 00 (7) -> must NOT run!
+	const pfCode = [
+		0x48, 0xC7, 0xC0, ...u32le(0x1234),
+		0x48, 0x8B, 0x1C, 0x25, ...u32le(0x40000000),
+		0x48, 0xC7, 0xC0, ...u32le(0x9999),
+	];
+	const physPf = new SimplePhysMemory(16 * 1024 * 1024);
+	const cpuPf = new X64Engine(physPf);
+	setupIdentity4LevelPaging(physPf, cpuPf);
+	cpuPf.jit.enabled = true;
+	cpuPf.jit.hotThreshold = 1;
+	physPf.loadBytes(0x10000n, pfCode);
+	cpuPf.rip = 0x10000n;
+	let caught = null;
+	try {
+		cpuPf.run(50);
+	} catch (err) {
+		caught = err;
+	}
+	assert.ok(caught && caught.vector === VEC_PF, 'Expected #PF fault on unmapped address');
+	assert.equal(caught.cr2, 0x40000000n, 'CR2 must equal faulting address');
+	assert.equal(cpuPf.rip, 0x10007n, 'RIP must roll back to exact faulting instruction');
+	assert.equal(cpuPf.regs[REG_RAX], 0x1234n, 'Prior instruction result must be preserved');
+});
+
+test('3. Benchmark: X64WasmJit vs BigInt interpreter MIPS on hot 64-bit loops', () => {
+	// Tight 64-bit ALU + shift + branch self-loop (5 instructions per iteration):
+	//   0x10000: add rax, r8       ; 4C 01 C0 (3)
+	//   0x10003: xor r8, r9        ; 4D 31 C8 (3)
+	//   0x10006: add r8, 1         ; 49 83 C0 01 (4)
+	//   0x1000A: dec rcx           ; 48 FF C9 (3)
+	//   0x1000D: jne 0x10000       ; 75 F1 (2) -> -15
+	//   0x1000F: hlt               ; F4 (1)
+	const aluLoop = [
+		0x4C, 0x01, 0xC0,
+		0x4D, 0x31, 0xC8,
+		0x49, 0x83, 0xC0, 0x01,
+		0x48, 0xFF, 0xC9,
+		0x75, 0xF1,
+		0xF4,
+	];
+
+	const runBench = (enableJit, iters) => {
+		const phys = new SimplePhysMemory(16 * 1024 * 1024);
+		const cpu = new X64Engine(phys);
+		setupIdentity4LevelPaging(phys, cpu);
+		cpu.jit.enabled = enableJit;
+		cpu.jit.hotThreshold = 1;
+		phys.loadBytes(0x10000n, aluLoop);
+		cpu.rip = 0x10000n;
+		cpu.regs[REG_RAX] = 0n;
+		cpu.regs[REG_R8] = 1n;
+		cpu.regs[REG_R9] = 0x9E3779B97F4A7C15n;
+		cpu.regs[REG_RCX] = BigInt(iters);
+
+		const t0 = performance.now();
+		const ran = cpu.run(iters * 5 + 10);
+		const elapsedMs = Math.max(0.001, performance.now() - t0);
+		return { cpu, ran, elapsedMs, mips: (ran / (elapsedMs / 1000)) / 1e6 };
+	};
+
+	const interp = runBench(false, 40_000); // 200k insns
+	const jitWarm = runBench(true, 40_000); // verify exact match on same iter count
+	assertX64Equal(interp.cpu, jitWarm.cpu, 'x64 ALU benchmark parity');
+
+	const jitFast = runBench(true, 400_000); // 2M insns
+	console.log(
+		`[x64 Bench] ALU loop: interp=${interp.mips.toFixed(2)} MIPS (${interp.elapsedMs.toFixed(1)}ms), ` +
+		`WASM i64 JIT=${jitFast.mips.toFixed(2)} MIPS (${jitFast.elapsedMs.toFixed(1)}ms), ` +
+		`speedup=${(jitFast.mips / interp.mips).toFixed(1)}x`,
+	);
+	assert.ok(jitFast.mips > interp.mips * 10, `Expected >10x speedup, got ${(jitFast.mips / interp.mips).toFixed(1)}x`);
+
+	// Memory + SIB + superblock loop benchmark (64-bit array sum with conditional guard, 6 insns/iter):
+	//   0x10000: mov r10, [rdi + rcx*8]  ; 4A 8B 14 CF (4)
+	//   0x10004: test r10, r10           ; 4D 85 D2    (3)
+	//   0x10007: je +12                  ; 74 0C       (2) -> 0x10015
+	//   0x10009: add rax, r10            ; 4C 01 D0    (3)
+	//   0x1000C: inc rcx                 ; 48 FF C1    (3)
+	//   0x1000F: cmp rcx, rdx            ; 48 39 D1    (3)
+	//   0x10012: jl -20                  ; 7C EC       (2) -> 0x10000
+	//   0x10014: hlt                     ; F4          (1)
+	//   0x10015: hlt                     ; F4          (1)
+	const memLoop = [
+		0x4C, 0x8B, 0x14, 0xCF,
+		0x4D, 0x85, 0xD2,
+		0x74, 0x0C,
+		0x4C, 0x01, 0xD0,
+		0x48, 0xFF, 0xC1,
+		0x48, 0x39, 0xD1,
+		0x7C, 0xEC,
+		0xF4,
+		0xF4,
+	];
+	const runMemBench = (enableJit, count) => {
+		const phys = new SimplePhysMemory(16 * 1024 * 1024);
+		const cpu = new X64Engine(phys);
+		setupIdentity4LevelPaging(phys, cpu);
+		cpu.jit.enabled = enableJit;
+		cpu.jit.hotThreshold = 1;
+		phys.loadBytes(0x10000n, memLoop);
+		for (let i = 0; i < count; i++) {
+			phys.writeU64(0x100000n + BigInt(i * 8), BigInt(i + 1));
+		}
+		cpu.rip = 0x10000n;
+		cpu.regs[REG_RDI] = 0x100000n;
+		cpu.regs[REG_RCX] = 0n;
+		cpu.regs[REG_RDX] = BigInt(count);
+		cpu.regs[REG_RAX] = 0n;
+		const t0 = performance.now();
+		const ran = cpu.run(count * 7 + 10);
+		const elapsedMs = Math.max(0.001, performance.now() - t0);
+		return { cpu, ran, elapsedMs, mips: (ran / (elapsedMs / 1000)) / 1e6 };
+	};
+	const memInterp = runMemBench(false, 20_000);
+	const memJitCheck = runMemBench(true, 20_000);
+	assertX64Equal(memInterp.cpu, memJitCheck.cpu, 'x64 memory+superblock benchmark parity');
+	const memJit = runMemBench(true, 200_000);
+	console.log(
+		`[x64 Bench] Mem+Superblock loop: interp=${memInterp.mips.toFixed(2)} MIPS (${memInterp.elapsedMs.toFixed(1)}ms), ` +
+		`WASM i64 JIT=${memJit.mips.toFixed(2)} MIPS (${memJit.elapsedMs.toFixed(1)}ms), ` +
+		`speedup=${(memJit.mips / memInterp.mips).toFixed(1)}x`,
+	);
+	assert.ok(memJit.mips > memInterp.mips * 10, `Expected >10x memory loop speedup, got ${(memJit.mips / memInterp.mips).toFixed(1)}x`);
+});

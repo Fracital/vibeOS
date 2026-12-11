@@ -9,6 +9,8 @@
 //   - Real DOM mounting (in browser) + deterministic HTML rendering (for headless/tests)
 
 import {
+	E_POINTER,
+	S_OK,
 	TrustLevel,
 	type WinRtRuntime,
 } from './winrtCore';
@@ -134,6 +136,7 @@ export class DependencyObject {
 		}
 
 		dp.onChanged?.(this, key, oldVal, value);
+		this.onDependencyPropertyChanged(key, oldVal, value);
 		const list = this.callbacks.get(key);
 		if (list) {
 			for (const cb of list.values()) {
@@ -149,12 +152,21 @@ export class DependencyObject {
 		this.values.delete(key);
 		const newVal = dp.defaultValue;
 		dp.onChanged?.(this, key, oldVal, newVal);
+		this.onDependencyPropertyChanged(key, oldVal, newVal);
 		const list = this.callbacks.get(key);
 		if (list) {
 			for (const cb of list.values()) {
 				cb(this, key, oldVal, newVal);
 			}
 		}
+	}
+
+	protected onDependencyPropertyChanged(
+		_dp: DependencyProperty<unknown>,
+		_oldValue: unknown,
+		_newValue: unknown,
+	): void {
+		// Overridden by UIElement subclasses to synchronize live DOM state.
 	}
 
 	registerPropertyChangedCallback<T>(dp: DependencyProperty<T>, callback: PropertyChangedCallback): number {
@@ -464,6 +476,25 @@ export class UIElement extends DependencyObject {
 		return style;
 	}
 
+	getDomElement(): HTMLElement | null {
+		return this.domElement;
+	}
+
+	protected syncDomElement(): void {
+		if (!this.domElement) return;
+		Object.assign(this.domElement.style, this.getBaseStyle());
+	}
+
+	protected override onDependencyPropertyChanged(
+		_dp: DependencyProperty<unknown>,
+		_oldValue: unknown,
+		_newValue: unknown,
+	): void {
+		if (this.domElement) {
+			this.syncDomElement();
+		}
+	}
+
 	renderToHtml(): string {
 		const style = styleObjToCss(this.getBaseStyle());
 		return `<div data-xaml="${this.xamlType}"${style ? ` style="${escapeHtml(style)}"` : ''}></div>`;
@@ -605,6 +636,9 @@ export class Panel extends FrameworkElement {
 	addChild(child: UIElement): void {
 		child.parent = this;
 		this.children.push(child);
+		if (this.domElement?.ownerDocument) {
+			this.domElement.appendChild(child.mountDom(this.domElement.ownerDocument));
+		}
 	}
 
 	removeChild(child: UIElement): boolean {
@@ -612,12 +646,19 @@ export class Panel extends FrameworkElement {
 		if (idx < 0) return false;
 		this.children.splice(idx, 1);
 		child.parent = null;
+		const childDom = child.getDomElement();
+		if (childDom && childDom.parentElement === this.domElement) {
+			this.domElement?.removeChild(childDom);
+		}
 		return true;
 	}
 
 	clearChildren(): void {
 		for (const c of this.children) c.parent = null;
 		this.children.length = 0;
+		if (this.domElement) {
+			this.domElement.innerHTML = '';
+		}
 	}
 
 	override getVisualChildren(): UIElement[] {
@@ -786,6 +827,75 @@ export class Border extends FrameworkElement {
 	}
 }
 
+export class Page extends FrameworkElement {
+	static readonly BackgroundProperty = DependencyProperty.register<Brush | null>('Background', 'Page', null);
+	static readonly ContentProperty = DependencyProperty.register<UIElement | null>('Content', 'Page', null);
+	static readonly PaddingProperty = DependencyProperty.register<Thickness>('Padding', 'Page', thickness(0));
+
+	get background(): Brush | null {
+		return this.getValue(Page.BackgroundProperty);
+	}
+	set background(v: Brush | null) {
+		this.setValue(Page.BackgroundProperty, v);
+	}
+
+	get content(): UIElement | null {
+		return this.getValue(Page.ContentProperty);
+	}
+	set content(v: UIElement | null) {
+		const prev = this.content;
+		if (prev) prev.parent = null;
+		if (v) v.parent = this;
+		this.setValue(Page.ContentProperty, v);
+	}
+
+	get padding(): Thickness {
+		return this.getValue(Page.PaddingProperty);
+	}
+	set padding(v: Thickness) {
+		this.setValue(Page.PaddingProperty, v);
+	}
+
+	override getVisualChildren(): UIElement[] {
+		return this.content ? [this.content] : [];
+	}
+
+	protected override getBaseStyle(): Record<string, string> {
+		const style = super.getBaseStyle();
+		style.display = this.visibility === 'Collapsed' ? 'none' : 'flex';
+		style.flexDirection = 'column';
+		if (this.width === null) style.width = '100%';
+		if (this.height === null) style.height = '100%';
+		if (this.background) Object.assign(style, this.background.toCssStyle());
+		const p = this.padding;
+		if (p.left || p.top || p.right || p.bottom) style.padding = thicknessToCss(p);
+		return style;
+	}
+
+	protected override syncDomElement(): void {
+		super.syncDomElement();
+		if (!this.domElement) return;
+		this.domElement.innerHTML = '';
+		if (this.content && this.domElement.ownerDocument) {
+			this.domElement.appendChild(this.content.mountDom(this.domElement.ownerDocument));
+		}
+	}
+
+	override renderToHtml(): string {
+		const style = styleObjToCss(this.getBaseStyle());
+		const nameAttr = this.name ? ` data-name="${escapeHtml(this.name)}"` : '';
+		const inner = this.content ? this.content.renderToHtml() : '';
+		return `<div data-xaml="Page"${nameAttr}${style ? ` style="${escapeHtml(style)}"` : ''}>${inner}</div>`;
+	}
+
+	override mountDom(doc: Document): HTMLElement {
+		const el = super.mountDom(doc);
+		if (this.name) el.dataset.name = this.name;
+		if (this.content) el.appendChild(this.content.mountDom(doc));
+		return el;
+	}
+}
+
 export type ScrollBarVisibility = 'Disabled' | 'Auto' | 'Hidden' | 'Visible';
 
 export class ScrollViewer extends FrameworkElement {
@@ -881,6 +991,13 @@ export class TextBlock extends FrameworkElement {
 		return style;
 	}
 
+	protected override syncDomElement(): void {
+		super.syncDomElement();
+		if (this.domElement) {
+			this.domElement.textContent = this.text;
+		}
+	}
+
 	override renderToHtml(): string {
 		const style = styleObjToCss(this.getBaseStyle());
 		const nameAttr = this.name ? ` data-name="${escapeHtml(this.name)}"` : '';
@@ -925,9 +1042,26 @@ export class FontIcon extends FrameworkElement {
 		return style;
 	}
 
+	protected override syncDomElement(): void {
+		super.syncDomElement();
+		if (this.domElement) {
+			this.domElement.textContent = this.glyph;
+		}
+	}
+
 	override renderToHtml(): string {
 		const style = styleObjToCss(this.getBaseStyle());
 		return `<span data-xaml="FontIcon"${style ? ` style="${escapeHtml(style)}"` : ''}>${escapeHtml(this.glyph)}</span>`;
+	}
+
+	override mountDom(doc: Document): HTMLElement {
+		const el = doc.createElement('span');
+		el.dataset.xaml = 'FontIcon';
+		if (this.name) el.dataset.name = this.name;
+		Object.assign(el.style, this.getBaseStyle());
+		el.textContent = this.glyph;
+		this.domElement = el;
+		return el;
 	}
 }
 
@@ -964,16 +1098,38 @@ export class TextBox extends FrameworkElement {
 		this.setValue(TextBox.IsReadOnlyProperty, v);
 	}
 
+	protected override getBaseStyle(): Record<string, string> {
+		const style = super.getBaseStyle();
+		style.padding = '5px 10px';
+		style.borderRadius = '4px';
+		style.border = '1px solid rgba(255, 255, 255, 0.14)';
+		style.fontFamily = 'Segoe UI Variable, Segoe UI, sans-serif';
+		style.fontSize = '14px';
+		return style;
+	}
+
+	protected override syncDomElement(): void {
+		super.syncDomElement();
+		if (this.domElement && 'value' in this.domElement) {
+			const input = this.domElement as HTMLInputElement;
+			if (input.value !== this.text) input.value = this.text;
+			input.placeholder = this.placeholderText;
+			input.readOnly = this.isReadOnly;
+		}
+	}
+
 	override renderToHtml(): string {
 		const style = styleObjToCss(this.getBaseStyle());
+		const nameAttr = this.name ? ` data-name="${escapeHtml(this.name)}"` : '';
 		const ro = this.isReadOnly ? ' readonly' : '';
-		return `<input data-xaml="TextBox" type="text" value="${escapeHtml(this.text)}" placeholder="${escapeHtml(this.placeholderText)}"${ro}${style ? ` style="${escapeHtml(style)}"` : ''} />`;
+		return `<input data-xaml="TextBox"${nameAttr} type="text" value="${escapeHtml(this.text)}" placeholder="${escapeHtml(this.placeholderText)}"${ro}${style ? ` style="${escapeHtml(style)}"` : ''} />`;
 	}
 
 	override mountDom(doc: Document): HTMLElement {
 		const input = doc.createElement('input');
 		input.type = 'text';
 		input.dataset.xaml = 'TextBox';
+		if (this.name) input.dataset.name = this.name;
 		input.value = this.text;
 		input.placeholder = this.placeholderText;
 		input.readOnly = this.isReadOnly;
@@ -1039,10 +1195,27 @@ export class Button extends FrameworkElement {
 	protected override getBaseStyle(): Record<string, string> {
 		const style = super.getBaseStyle();
 		style.borderRadius = '4px';
+		style.border = '1px solid rgba(255, 255, 255, 0.1)';
+		style.padding = '5px 12px';
+		style.fontFamily = 'Segoe UI Variable, Segoe UI, sans-serif';
+		style.fontSize = '14px';
 		style.cursor = this.isEnabled ? 'pointer' : 'default';
 		if (this.background) Object.assign(style, this.background.toCssStyle());
 		if (this.foreground) style.color = this.foreground.toCssColor();
 		return style;
+	}
+
+	protected override syncDomElement(): void {
+		super.syncDomElement();
+		if (!this.domElement) return;
+		const btn = this.domElement as HTMLButtonElement;
+		btn.disabled = !this.isEnabled;
+		if (this.content instanceof UIElement) {
+			btn.innerHTML = '';
+			if (btn.ownerDocument) btn.appendChild(this.content.mountDom(btn.ownerDocument));
+		} else {
+			btn.textContent = String(this.content);
+		}
 	}
 
 	override renderToHtml(): string {
@@ -1091,9 +1264,274 @@ export class ToggleButton extends Button {
 		this.isChecked = !this.isChecked;
 		super.invokeClick();
 	}
+
+	protected override syncDomElement(): void {
+		super.syncDomElement();
+		if (this.domElement) {
+			this.domElement.dataset.checked = String(this.isChecked);
+			this.domElement.setAttribute('aria-pressed', String(this.isChecked));
+		}
+	}
+
+	override mountDom(doc: Document): HTMLElement {
+		const el = super.mountDom(doc);
+		el.dataset.checked = String(this.isChecked);
+		el.setAttribute('aria-pressed', String(this.isChecked));
+		return el;
+	}
 }
 
 export class CheckBox extends ToggleButton {}
+
+export class ToggleSwitch extends FrameworkElement {
+	static readonly IsOnProperty = DependencyProperty.register<boolean>('IsOn', 'ToggleSwitch', false);
+	static readonly HeaderProperty = DependencyProperty.register<string>('Header', 'ToggleSwitch', '');
+	static readonly OnContentProperty = DependencyProperty.register<string>('OnContent', 'ToggleSwitch', 'On');
+	static readonly OffContentProperty = DependencyProperty.register<string>('OffContent', 'ToggleSwitch', 'Off');
+	static readonly IsEnabledProperty = DependencyProperty.register<boolean>('IsEnabled', 'ToggleSwitch', true);
+
+	readonly toggled = new WinRtEvent<{ sender: ToggleSwitch; isOn: boolean }>();
+	private inputEl: HTMLInputElement | null = null;
+	private stateLabelEl: HTMLElement | null = null;
+
+	constructor(header = '', isOn = false) {
+		super();
+		if (header) this.header = header;
+		if (isOn) this.setValue(ToggleSwitch.IsOnProperty, true);
+	}
+
+	get isOn(): boolean {
+		return this.getValue(ToggleSwitch.IsOnProperty);
+	}
+	set isOn(v: boolean) {
+		if (this.isOn === v) return;
+		this.setValue(ToggleSwitch.IsOnProperty, v);
+		this.toggled.emit({ sender: this, isOn: v });
+	}
+
+	get header(): string {
+		return this.getValue(ToggleSwitch.HeaderProperty);
+	}
+	set header(v: string) {
+		this.setValue(ToggleSwitch.HeaderProperty, v);
+	}
+
+	get onContent(): string {
+		return this.getValue(ToggleSwitch.OnContentProperty);
+	}
+	set onContent(v: string) {
+		this.setValue(ToggleSwitch.OnContentProperty, v);
+	}
+
+	get offContent(): string {
+		return this.getValue(ToggleSwitch.OffContentProperty);
+	}
+	set offContent(v: string) {
+		this.setValue(ToggleSwitch.OffContentProperty, v);
+	}
+
+	get isEnabled(): boolean {
+		return this.getValue(ToggleSwitch.IsEnabledProperty);
+	}
+	set isEnabled(v: boolean) {
+		this.setValue(ToggleSwitch.IsEnabledProperty, v);
+	}
+
+	toggle(): void {
+		if (!this.isEnabled) return;
+		this.isOn = !this.isOn;
+	}
+
+	protected override getBaseStyle(): Record<string, string> {
+		const style = super.getBaseStyle();
+		style.display = this.visibility === 'Collapsed' ? 'none' : 'inline-flex';
+		style.alignItems = 'center';
+		style.gap = '8px';
+		style.fontFamily = 'Segoe UI Variable, Segoe UI, sans-serif';
+		style.fontSize = '14px';
+		style.cursor = this.isEnabled ? 'pointer' : 'default';
+		return style;
+	}
+
+	protected override syncDomElement(): void {
+		super.syncDomElement();
+		if (this.domElement) {
+			this.domElement.dataset.isOn = String(this.isOn);
+		}
+		if (this.inputEl) {
+			this.inputEl.checked = this.isOn;
+			this.inputEl.disabled = !this.isEnabled;
+		}
+		if (this.stateLabelEl) {
+			this.stateLabelEl.textContent = this.isOn ? this.onContent : this.offContent;
+		}
+	}
+
+	override renderToHtml(): string {
+		const style = styleObjToCss(this.getBaseStyle());
+		const nameAttr = this.name ? ` data-name="${escapeHtml(this.name)}"` : '';
+		const checked = this.isOn ? ' checked' : '';
+		const disabled = this.isEnabled ? '' : ' disabled';
+		const hdr = this.header ? `<span data-role="header">${escapeHtml(this.header)}</span>` : '';
+		const stateText = escapeHtml(this.isOn ? this.onContent : this.offContent);
+		return `<label data-xaml="ToggleSwitch"${nameAttr} data-is-on="${this.isOn}"${style ? ` style="${escapeHtml(style)}"` : ''}>${hdr}<input type="checkbox" role="switch"${checked}${disabled} /><span data-role="state">${stateText}</span></label>`;
+	}
+
+	override mountDom(doc: Document): HTMLElement {
+		const label = doc.createElement('label');
+		label.dataset.xaml = 'ToggleSwitch';
+		if (this.name) label.dataset.name = this.name;
+		label.dataset.isOn = String(this.isOn);
+		Object.assign(label.style, this.getBaseStyle());
+		if (this.header) {
+			const hdr = doc.createElement('span');
+			hdr.dataset.role = 'header';
+			hdr.textContent = this.header;
+			label.appendChild(hdr);
+		}
+		const input = doc.createElement('input');
+		input.type = 'checkbox';
+		input.setAttribute('role', 'switch');
+		input.checked = this.isOn;
+		input.disabled = !this.isEnabled;
+		input.addEventListener('change', () => {
+			if (!this.isEnabled) return;
+			this.isOn = input.checked;
+		});
+		label.appendChild(input);
+		const stateSpan = doc.createElement('span');
+		stateSpan.dataset.role = 'state';
+		stateSpan.textContent = this.isOn ? this.onContent : this.offContent;
+		label.appendChild(stateSpan);
+		this.inputEl = input;
+		this.stateLabelEl = stateSpan;
+		this.domElement = label;
+		return label;
+	}
+}
+
+export class Slider extends FrameworkElement {
+	static readonly ValueProperty = DependencyProperty.register<number>('Value', 'Slider', 0);
+	static readonly MinimumProperty = DependencyProperty.register<number>('Minimum', 'Slider', 0);
+	static readonly MaximumProperty = DependencyProperty.register<number>('Maximum', 'Slider', 100);
+	static readonly StepFrequencyProperty = DependencyProperty.register<number>('StepFrequency', 'Slider', 1);
+	static readonly HeaderProperty = DependencyProperty.register<string>('Header', 'Slider', '');
+	static readonly IsEnabledProperty = DependencyProperty.register<boolean>('IsEnabled', 'Slider', true);
+
+	readonly valueChanged = new WinRtEvent<{ sender: Slider; oldValue: number; newValue: number }>();
+	private rangeEl: HTMLInputElement | null = null;
+
+	constructor(minimum = 0, maximum = 100, value = 0) {
+		super();
+		this.setValue(Slider.MinimumProperty, minimum);
+		this.setValue(Slider.MaximumProperty, maximum);
+		this.setValue(Slider.ValueProperty, Math.min(maximum, Math.max(minimum, value)));
+	}
+
+	get value(): number {
+		return this.getValue(Slider.ValueProperty);
+	}
+	set value(v: number) {
+		const clamped = Math.min(this.maximum, Math.max(this.minimum, v));
+		const prev = this.value;
+		if (Object.is(prev, clamped)) return;
+		this.setValue(Slider.ValueProperty, clamped);
+		this.valueChanged.emit({ sender: this, oldValue: prev, newValue: clamped });
+	}
+
+	get minimum(): number {
+		return this.getValue(Slider.MinimumProperty);
+	}
+	set minimum(v: number) {
+		this.setValue(Slider.MinimumProperty, v);
+	}
+
+	get maximum(): number {
+		return this.getValue(Slider.MaximumProperty);
+	}
+	set maximum(v: number) {
+		this.setValue(Slider.MaximumProperty, v);
+	}
+
+	get stepFrequency(): number {
+		return this.getValue(Slider.StepFrequencyProperty);
+	}
+	set stepFrequency(v: number) {
+		this.setValue(Slider.StepFrequencyProperty, v);
+	}
+
+	get header(): string {
+		return this.getValue(Slider.HeaderProperty);
+	}
+	set header(v: string) {
+		this.setValue(Slider.HeaderProperty, v);
+	}
+
+	get isEnabled(): boolean {
+		return this.getValue(Slider.IsEnabledProperty);
+	}
+	set isEnabled(v: boolean) {
+		this.setValue(Slider.IsEnabledProperty, v);
+	}
+
+	protected override getBaseStyle(): Record<string, string> {
+		const style = super.getBaseStyle();
+		style.display = this.visibility === 'Collapsed' ? 'none' : 'flex';
+		style.flexDirection = 'column';
+		style.gap = '4px';
+		style.fontFamily = 'Segoe UI Variable, Segoe UI, sans-serif';
+		style.fontSize = '14px';
+		return style;
+	}
+
+	protected override syncDomElement(): void {
+		super.syncDomElement();
+		if (this.rangeEl) {
+			this.rangeEl.min = String(this.minimum);
+			this.rangeEl.max = String(this.maximum);
+			this.rangeEl.step = String(this.stepFrequency);
+			this.rangeEl.value = String(this.value);
+			this.rangeEl.disabled = !this.isEnabled;
+		}
+	}
+
+	override renderToHtml(): string {
+		const style = styleObjToCss(this.getBaseStyle());
+		const nameAttr = this.name ? ` data-name="${escapeHtml(this.name)}"` : '';
+		const disabled = this.isEnabled ? '' : ' disabled';
+		const hdr = this.header ? `<span data-role="header">${escapeHtml(this.header)}</span>` : '';
+		return `<div data-xaml="Slider"${nameAttr}${style ? ` style="${escapeHtml(style)}"` : ''}>${hdr}<input type="range" min="${this.minimum}" max="${this.maximum}" step="${this.stepFrequency}" value="${this.value}"${disabled} /></div>`;
+	}
+
+	override mountDom(doc: Document): HTMLElement {
+		const wrap = doc.createElement('div');
+		wrap.dataset.xaml = 'Slider';
+		if (this.name) wrap.dataset.name = this.name;
+		Object.assign(wrap.style, this.getBaseStyle());
+		if (this.header) {
+			const hdr = doc.createElement('span');
+			hdr.dataset.role = 'header';
+			hdr.textContent = this.header;
+			wrap.appendChild(hdr);
+		}
+		const range = doc.createElement('input');
+		range.type = 'range';
+		range.min = String(this.minimum);
+		range.max = String(this.maximum);
+		range.step = String(this.stepFrequency);
+		range.value = String(this.value);
+		range.disabled = !this.isEnabled;
+		range.style.accentColor = '#60cdff';
+		range.addEventListener('input', () => {
+			if (!this.isEnabled) return;
+			this.value = Number(range.value);
+		});
+		wrap.appendChild(range);
+		this.rangeEl = range;
+		this.domElement = wrap;
+		return wrap;
+	}
+}
 
 export class ComboBox extends FrameworkElement {
 	readonly items: string[] = [];
@@ -1119,6 +1557,25 @@ export class ComboBox extends FrameworkElement {
 			.join('');
 		return `<select data-xaml="ComboBox"${style ? ` style="${escapeHtml(style)}"` : ''}>${opts}</select>`;
 	}
+
+	override mountDom(doc: Document): HTMLElement {
+		const sel = doc.createElement('select');
+		sel.dataset.xaml = 'ComboBox';
+		if (this.name) sel.dataset.name = this.name;
+		Object.assign(sel.style, this.getBaseStyle());
+		this.items.forEach((item, i) => {
+			const opt = doc.createElement('option');
+			opt.value = String(i);
+			opt.textContent = item;
+			if (i === this.selectedIndex) opt.selected = true;
+			sel.appendChild(opt);
+		});
+		sel.addEventListener('change', () => {
+			this.select(Number(sel.value));
+		});
+		this.domElement = sel;
+		return sel;
+	}
 }
 
 export class ListView extends FrameworkElement {
@@ -1130,6 +1587,12 @@ export class ListView extends FrameworkElement {
 	select(index: number): void {
 		if (index < -1 || index >= this.items.length) return;
 		this.selectedIndex = index;
+		if (this.domElement) {
+			const rows = Array.from(this.domElement.children) as HTMLElement[];
+			for (let i = 0; i < rows.length; i++) {
+				rows[i].dataset.selected = String(i === this.selectedIndex);
+			}
+		}
 		this.selectionChanged.emit({ sender: this, selectedIndex: index });
 	}
 
@@ -1148,6 +1611,34 @@ export class ListView extends FrameworkElement {
 			})
 			.join('');
 		return `<ul data-xaml="ListView"${style ? ` style="${escapeHtml(style)}"` : ''}>${rows}</ul>`;
+	}
+
+	override mountDom(doc: Document): HTMLElement {
+		const ul = doc.createElement('ul');
+		ul.dataset.xaml = 'ListView';
+		if (this.name) ul.dataset.name = this.name;
+		Object.assign(ul.style, {
+			listStyle: 'none',
+			margin: '0',
+			padding: '0',
+			...this.getBaseStyle(),
+		});
+		this.items.forEach((item, i) => {
+			const li = doc.createElement('li');
+			li.dataset.index = String(i);
+			if (i === this.selectedIndex) li.dataset.selected = 'true';
+			li.style.padding = '6px 10px';
+			li.style.cursor = 'pointer';
+			if (item instanceof UIElement) {
+				li.appendChild(item.mountDom(doc));
+			} else {
+				li.textContent = String(item);
+			}
+			li.addEventListener('click', () => this.clickItem(i));
+			ul.appendChild(li);
+		});
+		this.domElement = ul;
+		return ul;
 	}
 }
 
@@ -1183,6 +1674,43 @@ export class NavigationView extends FrameworkElement {
 			.join('');
 		const body = this.content ? this.content.renderToHtml() : '';
 		return `<div data-xaml="NavigationView" data-pane-open="${this.isPaneOpen}"${style ? ` style="${escapeHtml(style)}"` : ''}><nav>${navItems}</nav><main>${body}</main></div>`;
+	}
+
+	override mountDom(doc: Document): HTMLElement {
+		const root = doc.createElement('div');
+		root.dataset.xaml = 'NavigationView';
+		root.dataset.paneOpen = String(this.isPaneOpen);
+		if (this.name) root.dataset.name = this.name;
+		Object.assign(root.style, {
+			display: 'flex',
+			flexDirection: 'row',
+			width: '100%',
+			height: '100%',
+			...this.getBaseStyle(),
+		});
+		const nav = doc.createElement('nav');
+		nav.style.display = 'flex';
+		nav.style.flexDirection = 'column';
+		nav.style.gap = '4px';
+		nav.style.padding = '8px';
+		for (const item of this.menuItems) {
+			const navBtn = doc.createElement('div');
+			navBtn.dataset.navTag = item.tag;
+			navBtn.style.padding = '6px 10px';
+			navBtn.style.cursor = 'pointer';
+			navBtn.textContent = item.content;
+			navBtn.addEventListener('click', () => this.invokeItem(item.tag));
+			nav.appendChild(navBtn);
+		}
+		const main = doc.createElement('main');
+		main.style.flex = '1';
+		if (this.content) {
+			main.appendChild(this.content.mountDom(doc));
+		}
+		root.appendChild(nav);
+		root.appendChild(main);
+		this.domElement = root;
+		return root;
 	}
 }
 
@@ -1236,13 +1764,36 @@ export class ContentDialog extends FrameworkElement {
 // Windows.UI.Xaml.Window & Windows.UI.Xaml.Application
 // ============================================================================
 
+export const IID_IApplicationStatics = '06499997-F7B4-45FE-B763-7577D1D3CB4A';
+export const IID_IWindowStatics = '93328409-4EA1-4AFA-83DC-0C4E73E88BB1';
+export const IID_IWindow = '3276167D-C9F6-462D-9DE2-AE4C1FD8C2E5';
+
+export interface XamlVisualTreeEvent {
+	window: XamlWindow;
+	content: UIElement | null;
+	html: string;
+}
+
 export class XamlWindow {
-	content: UIElement | null = null;
+	private _content: UIElement | null = null;
 	titleBarElement: UIElement | null = null;
 	bounds: Rect = { x: 0, y: 0, width: 320, height: 500 };
 	visible = false;
 	readonly activated = new WinRtEvent<void>();
 	readonly closed = new WinRtEvent<void>();
+	readonly contentChanged = new WinRtEvent<UIElement | null>();
+
+	get content(): UIElement | null {
+		return this._content;
+	}
+	set content(value: UIElement | null) {
+		this._content = value;
+		this.contentChanged.emit(value);
+	}
+
+	setContent(value: UIElement | null): void {
+		this.content = value;
+	}
 
 	activate(): void {
 		this.visible = true;
@@ -1259,15 +1810,35 @@ export class XamlWindow {
 	}
 
 	renderToHtml(): string {
-		const inner = this.content ? this.content.renderToHtml() : '';
+		const inner = this._content ? this._content.renderToHtml() : '';
 		return `<div data-xaml="Window" style="width:${this.bounds.width}px;height:${this.bounds.height}px">${inner}</div>`;
 	}
 
-	mount(container: HTMLElement): void {
+	mount(container: HTMLElement, theme: AppThemeMode = 'dark'): void {
 		container.innerHTML = '';
-		if (this.content && container.ownerDocument) {
-			container.appendChild(this.content.mountDom(container.ownerDocument));
+		const doc = container.ownerDocument ?? (typeof document !== 'undefined' ? document : null);
+		if (!doc) return;
+		const root = doc.createElement('div');
+		root.dataset.xaml = 'Window';
+		root.dataset.theme = theme;
+		const dark = theme === 'dark';
+		Object.assign(root.style, {
+			width: '100%',
+			height: '100%',
+			minWidth: `${this.bounds.width}px`,
+			minHeight: `${this.bounds.height}px`,
+			boxSizing: 'border-box',
+			display: 'flex',
+			flexDirection: 'column',
+			fontFamily: 'Segoe UI Variable, Segoe UI, sans-serif',
+			fontSize: '14px',
+			backgroundColor: dark ? '#202020' : '#f3f3f3',
+			color: dark ? '#ffffff' : '#1b1b1b',
+		});
+		if (this._content) {
+			root.appendChild(this._content.mountDom(doc));
 		}
+		container.appendChild(root);
 	}
 }
 
@@ -1275,6 +1846,8 @@ export class XamlApplication {
 	requestedTheme: AppThemeMode = 'dark';
 	resources: ResourceDictionary;
 	readonly window = new XamlWindow();
+	readonly startedEvent = new WinRtEvent<XamlApplication>();
+	readonly themeChanged = new WinRtEvent<AppThemeMode>();
 	private started = false;
 
 	constructor(theme: AppThemeMode = 'dark') {
@@ -1289,11 +1862,13 @@ export class XamlApplication {
 	setTheme(theme: AppThemeMode): void {
 		this.requestedTheme = theme;
 		this.resources = ResourceDictionary.createWinUiThemeResources(theme);
+		this.themeChanged.emit(theme);
 	}
 
 	start(callback?: (app: XamlApplication) => void): void {
 		this.started = true;
 		callback?.(this);
+		this.startedEvent.emit(this);
 	}
 
 	exit(): void {
@@ -1304,13 +1879,51 @@ export class XamlApplication {
 
 export class XamlHost {
 	readonly application: XamlApplication;
+	readonly visualTreeChanged = new WinRtEvent<XamlVisualTreeEvent>();
+	private mountedContainerEl: HTMLElement | null = null;
 
 	constructor(theme: AppThemeMode = 'dark') {
 		this.application = new XamlApplication(theme);
+		this.application.window.contentChanged.add(() => this.syncDom());
+		this.application.window.activated.add(() => this.syncDom());
+		this.application.startedEvent.add(() => this.syncDom());
+		this.application.themeChanged.add(() => this.syncDom());
 	}
 
 	get currentWindow(): XamlWindow {
 		return this.application.window;
+	}
+
+	get mountedContainer(): HTMLElement | null {
+		return this.mountedContainerEl;
+	}
+
+	mountToContainer(container: HTMLElement): () => void {
+		this.mountedContainerEl = container;
+		this.syncDom();
+		return () => {
+			if (this.mountedContainerEl === container) {
+				this.unmount();
+			}
+		};
+	}
+
+	unmount(): void {
+		if (this.mountedContainerEl) {
+			this.mountedContainerEl.innerHTML = '';
+			this.mountedContainerEl = null;
+		}
+	}
+
+	syncDom(): void {
+		if (this.mountedContainerEl) {
+			this.currentWindow.mount(this.mountedContainerEl, this.application.requestedTheme);
+		}
+		this.visualTreeChanged.emit({
+			window: this.currentWindow,
+			content: this.currentWindow.content,
+			html: this.currentWindow.renderToHtml(),
+		});
 	}
 }
 
@@ -1331,10 +1944,154 @@ export function registerXamlClasses(runtime: WinRtRuntime, host: XamlHost): void
 		});
 	};
 
+	const createWindowInspectable = (mem: import('../x86hle/memory').GuestMemory, rt: WinRtRuntime) => {
+		let contentComAddr = 0;
+		return rt.com.createInspectable(mem, {
+			className: 'Windows.UI.Xaml.Window',
+			iids: [IID_IWindow],
+			payload: host.currentWindow,
+			extraMethods: [
+				{
+					name: 'get_Bounds',
+					handler: (_self, cpu, m, readArg, returnStdcall) => {
+						const outRect = readArg(cpu, 1);
+						if (!outRect) {
+							returnStdcall(cpu, E_POINTER, 2);
+							return;
+						}
+						const b = host.currentWindow.bounds;
+						m.writeF32(outRect, b.x);
+						m.writeF32(outRect + 4, b.y);
+						m.writeF32(outRect + 8, b.width);
+						m.writeF32(outRect + 12, b.height);
+						returnStdcall(cpu, S_OK, 2);
+					},
+				},
+				{
+					name: 'get_Visible',
+					handler: (_self, cpu, m, readArg, returnStdcall) => {
+						const outBool = readArg(cpu, 1);
+						if (!outBool) {
+							returnStdcall(cpu, E_POINTER, 2);
+							return;
+						}
+						m.writeU8(outBool, host.currentWindow.visible ? 1 : 0);
+						returnStdcall(cpu, S_OK, 2);
+					},
+				},
+				{
+					name: 'get_Content',
+					handler: (_self, cpu, m, readArg, returnStdcall) => {
+						const outPtr = readArg(cpu, 1);
+						if (!outPtr) {
+							returnStdcall(cpu, E_POINTER, 2);
+							return;
+						}
+						m.writeU32(outPtr, contentComAddr >>> 0);
+						returnStdcall(cpu, S_OK, 2);
+					},
+				},
+				{
+					name: 'put_Content',
+					handler: (_self, cpu, _m, readArg, returnStdcall) => {
+						const elAddr = readArg(cpu, 1) >>> 0;
+						contentComAddr = elAddr;
+						const comObj = elAddr ? rt.com.getObject(elAddr) : undefined;
+						if (comObj?.payload instanceof UIElement) {
+							host.currentWindow.setContent(comObj.payload);
+						} else if (elAddr === 0) {
+							host.currentWindow.setContent(null);
+						} else {
+							host.syncDom();
+						}
+						returnStdcall(cpu, S_OK, 2);
+					},
+				},
+				{
+					name: 'get_CoreWindow',
+					handler: (_self, cpu, m, readArg, returnStdcall) => {
+						const outPtr = readArg(cpu, 1);
+						if (!outPtr) {
+							returnStdcall(cpu, E_POINTER, 2);
+							return;
+						}
+						const cw = rt.createInstance(m, 'Windows.UI.Core.CoreWindow');
+						m.writeU32(outPtr, cw ? cw.addr : 0);
+						returnStdcall(cpu, S_OK, 2);
+					},
+				},
+				{
+					name: 'get_Dispatcher',
+					handler: (_self, cpu, m, readArg, returnStdcall) => {
+						const outPtr = readArg(cpu, 1);
+						if (!outPtr) {
+							returnStdcall(cpu, E_POINTER, 2);
+							return;
+						}
+						const disp = rt.com.createInspectable(m, {
+							className: 'Windows.UI.Core.CoreDispatcher',
+						});
+						m.writeU32(outPtr, disp.addr);
+						returnStdcall(cpu, S_OK, 2);
+					},
+				},
+				{
+					name: 'Activate',
+					handler: (_self, cpu, _m, _readArg, returnStdcall) => {
+						host.currentWindow.activate();
+						returnStdcall(cpu, S_OK, 1);
+					},
+				},
+				{
+					name: 'Close',
+					handler: (_self, cpu, _m, _readArg, returnStdcall) => {
+						host.currentWindow.close();
+						returnStdcall(cpu, S_OK, 1);
+					},
+				},
+				{
+					name: 'SetTitleBar',
+					handler: (_self, cpu, _m, readArg, returnStdcall) => {
+						const elAddr = readArg(cpu, 1) >>> 0;
+						const comObj = elAddr ? rt.com.getObject(elAddr) : undefined;
+						host.currentWindow.setTitleBar(comObj?.payload instanceof UIElement ? comObj.payload : null);
+						returnStdcall(cpu, S_OK, 2);
+					},
+				},
+			],
+		});
+	};
+
 	runtime.registerClass({
 		className: 'Windows.UI.Xaml.Application',
+		factoryIids: [IID_IApplicationStatics],
 		trustLevel: TrustLevel.BaseTrust,
 		createFactoryPayload: () => host.application,
+		factoryMethods: [
+			{
+				name: 'get_Current',
+				handler: (_self, cpu, mem, readArg, returnStdcall) => {
+					const outPtr = readArg(cpu, 1);
+					if (!outPtr) {
+						returnStdcall(cpu, E_POINTER, 2);
+						return;
+					}
+					const appObj = runtime.com.createInspectable(mem, {
+						className: 'Windows.UI.Xaml.Application',
+						payload: host.application,
+					});
+					mem.writeU32(outPtr, appObj.addr);
+					returnStdcall(cpu, S_OK, 2);
+				},
+			},
+			{
+				name: 'Start',
+				handler: (_self, cpu, _mem, _readArg, returnStdcall) => {
+					host.application.start();
+					returnStdcall(cpu, S_OK, 2);
+				},
+			},
+		],
 		activateInstance: (mem, rt) =>
 			rt.com.createInspectable(mem, {
 				className: 'Windows.UI.Xaml.Application',
@@ -1344,15 +2101,29 @@ export function registerXamlClasses(runtime: WinRtRuntime, host: XamlHost): void
 
 	runtime.registerClass({
 		className: 'Windows.UI.Xaml.Window',
+		factoryIids: [IID_IWindowStatics],
+		instanceIids: [IID_IWindow],
 		trustLevel: TrustLevel.BaseTrust,
 		createFactoryPayload: () => host.currentWindow,
-		activateInstance: (mem, rt) =>
-			rt.com.createInspectable(mem, {
-				className: 'Windows.UI.Xaml.Window',
-				payload: host.currentWindow,
-			}),
+		factoryMethods: [
+			{
+				name: 'get_Current',
+				handler: (_self, cpu, mem, readArg, returnStdcall) => {
+					const outPtr = readArg(cpu, 1);
+					if (!outPtr) {
+						returnStdcall(cpu, E_POINTER, 2);
+						return;
+					}
+					const winObj = createWindowInspectable(mem, runtime);
+					mem.writeU32(outPtr, winObj.addr);
+					returnStdcall(cpu, S_OK, 2);
+				},
+			},
+		],
+		activateInstance: (mem, rt) => createWindowInspectable(mem, rt),
 	});
 
+	registerControl('Windows.UI.Xaml.Controls.Page', () => new Page());
 	registerControl('Windows.UI.Xaml.Controls.Grid', () => new Grid());
 	registerControl('Windows.UI.Xaml.Controls.StackPanel', () => new StackPanel());
 	registerControl('Windows.UI.Xaml.Controls.RelativePanel', () => new RelativePanel());
@@ -1363,6 +2134,8 @@ export function registerXamlClasses(runtime: WinRtRuntime, host: XamlHost): void
 	registerControl('Windows.UI.Xaml.Controls.Button', () => new Button());
 	registerControl('Windows.UI.Xaml.Controls.Primitives.ToggleButton', () => new ToggleButton());
 	registerControl('Windows.UI.Xaml.Controls.CheckBox', () => new CheckBox());
+	registerControl('Windows.UI.Xaml.Controls.ToggleSwitch', () => new ToggleSwitch());
+	registerControl('Windows.UI.Xaml.Controls.Slider', () => new Slider());
 	registerControl('Windows.UI.Xaml.Controls.ComboBox', () => new ComboBox());
 	registerControl('Windows.UI.Xaml.Controls.ListView', () => new ListView());
 	registerControl('Windows.UI.Xaml.Controls.NavigationView', () => new NavigationView());

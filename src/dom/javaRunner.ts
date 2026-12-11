@@ -141,18 +141,50 @@ function createJavaWindow(
 				overlay.textContent = `Worker error: ${err.message || 'Failed to start JVM worker'}`;
 			};
 
+			const toLwjglMouseButton = (domButton: number): number => {
+				if (domButton === 2) return 1; // right-click -> LWJGL button 1 (place/use)
+				if (domButton === 1) return 2; // middle-click -> LWJGL button 2 (pick block)
+				return domButton;
+			};
+
+			let lastMouseX = -1;
+			let lastMouseY = -1;
+			let wasPointerLocked = false;
+
 			const onCanvasClick = (): void => {
 				canvas.focus();
 				if (document.pointerLockElement !== canvas && mouseGrabbed) {
-					canvas.requestPointerLock?.();
+					try {
+						const p = canvas.requestPointerLock?.() as unknown as Promise<void> | undefined;
+						p?.catch?.(() => undefined);
+					} catch {
+						// Fallback to relative mouse-move tracking when pointer lock is unavailable
+					}
 				}
+			};
+			const onPointerLockChange = (): void => {
+				const locked = document.pointerLockElement === canvas;
+				if (wasPointerLocked && !locked && mouseGrabbed) {
+					// User exited pointer lock via Escape: forward Escape to pause the game
+					const escIdx = KEY_CODE_TO_INDEX.get('Escape');
+					if (escIdx !== undefined) {
+						pushSabEvent(sab, 1, escIdx, 1, 27, 0);
+						pushSabEvent(sab, 1, escIdx, 0, 27, 0);
+					}
+				}
+				wasPointerLocked = locked;
+			};
+			const onContextMenu = (e: MouseEvent): void => {
+				e.preventDefault();
 			};
 			const onKeyDown = (e: KeyboardEvent): void => {
 				const idx = KEY_CODE_TO_INDEX.get(e.code);
 				if (idx !== undefined) {
 					pushSabEvent(sab, 1, idx, 1, e.key.length === 1 ? e.key.charCodeAt(0) : 0, 0);
 				}
-				if (e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault();
+				if (e.code === 'Space' || e.code === 'Tab' || e.code === 'Backspace' || e.code.startsWith('Arrow')) {
+					e.preventDefault();
+				}
 			};
 			const onKeyUp = (e: KeyboardEvent): void => {
 				const idx = KEY_CODE_TO_INDEX.get(e.code);
@@ -162,25 +194,40 @@ function createJavaWindow(
 			};
 			const onMouseMove = (e: MouseEvent): void => {
 				const rect = canvas.getBoundingClientRect();
-				pushSabEvent(sab, 2, Math.round(e.clientX - rect.left), Math.round(e.clientY - rect.top), Math.round(e.movementX), Math.round(e.movementY));
+				const scaleX = rect.width > 0 ? canvas.width / rect.width : 1;
+				const scaleY = rect.height > 0 ? canvas.height / rect.height : 1;
+				const x = Math.round((e.clientX - rect.left) * scaleX);
+				const y = Math.round((e.clientY - rect.top) * scaleY);
+				let dx = Math.round(e.movementX);
+				let dy = Math.round(e.movementY);
+				if (document.pointerLockElement !== canvas && dx === 0 && dy === 0 && lastMouseX >= 0) {
+					dx = x - lastMouseX;
+					dy = y - lastMouseY;
+				}
+				lastMouseX = x;
+				lastMouseY = y;
+				pushSabEvent(sab, 2, x, y, dx, dy);
 			};
 			const onMouseDown = (e: MouseEvent): void => {
-				pushSabEvent(sab, 3, e.button, 1, 0, 0);
+				canvas.focus();
+				pushSabEvent(sab, 3, toLwjglMouseButton(e.button), 1, 0, 0);
 			};
 			const onMouseUp = (e: MouseEvent): void => {
-				pushSabEvent(sab, 3, e.button, 0, 0, 0);
+				pushSabEvent(sab, 3, toLwjglMouseButton(e.button), 0, 0, 0);
 			};
 			const onWheel = (e: WheelEvent): void => {
 				pushSabEvent(sab, 4, e.deltaY > 0 ? -120 : 120, 0, 0, 0);
 			};
 
 			canvas.addEventListener('click', onCanvasClick);
+			canvas.addEventListener('contextmenu', onContextMenu);
 			canvas.addEventListener('keydown', onKeyDown);
 			canvas.addEventListener('keyup', onKeyUp);
 			canvas.addEventListener('mousemove', onMouseMove);
 			canvas.addEventListener('mousedown', onMouseDown);
 			canvas.addEventListener('mouseup', onMouseUp);
 			canvas.addEventListener('wheel', onWheel, { passive: true });
+			document.addEventListener('pointerlockchange', onPointerLockChange);
 
 			const resizeObserver = new ResizeObserver((entries) => {
 				for (const entry of entries) {
@@ -208,12 +255,14 @@ function createJavaWindow(
 				worker.terminate();
 				resizeObserver.disconnect();
 				canvas.removeEventListener('click', onCanvasClick);
+				canvas.removeEventListener('contextmenu', onContextMenu);
 				canvas.removeEventListener('keydown', onKeyDown);
 				canvas.removeEventListener('keyup', onKeyUp);
 				canvas.removeEventListener('mousemove', onMouseMove);
 				canvas.removeEventListener('mousedown', onMouseDown);
 				canvas.removeEventListener('mouseup', onMouseUp);
 				canvas.removeEventListener('wheel', onWheel);
+				document.removeEventListener('pointerlockchange', onPointerLockChange);
 			};
 		},
 	});

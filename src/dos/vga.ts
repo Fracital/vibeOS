@@ -576,9 +576,22 @@ export class VgaController implements VideoMemoryDevice {
 	// 256-entry 6-bit VGA DAC palette (R, G, B in 0..63)
 	readonly dac = buildDefaultDac();
 	dacDirty = true;
+	private dac32Dirty = true;
 	dirty = true;
 	private readonly dac32 = new Uint32Array(256);
 	private readonly pal16 = new Uint32Array(16);
+
+	// Dirty-region tracking for incremental planar mode (0Dh/0Eh/10h/12h) rendering
+	private planarDirtyMinOff = 0;
+	private planarDirtyMaxOff = 0xFFFF;
+	private prevPlanarMode = -1;
+	private prevPlanarStartAddr = -1;
+	private prevPlanarRowStride = -1;
+	private prevPlanarPaletteGen = -1;
+	private prevPlanarTargetBuffer: ArrayBufferLike | null = null;
+	private prevPlanarTargetOffset = -1;
+	lastPlanarDirtyY0 = 0;
+	lastPlanarDirtyY1 = 0;
 	private dacWriteIndex = 0;
 	private dacWriteComp = 0;
 	private dacReadIndex = 0;
@@ -824,8 +837,12 @@ export class VgaController implements VideoMemoryDevice {
 			for (let i = 0; i < 16; i++) this.attrPalette[i] = DEFAULT_EGA_ATTR_PALETTE[i];
 		}
 		this.dacDirty = true;
+		this.dac32Dirty = true;
 		this.paletteGen++;
 		this.dirty = true;
+		this.planarDirtyMinOff = 0;
+		this.planarDirtyMaxOff = 0xFFFF;
+		this.prevPlanarMode = -1;
 		this.invalidateTextCache();
 
 		// CGA Color Select defaults: bright white foreground (15) in mode 06h, palette 1 high-intensity in 04h/05h
@@ -909,40 +926,111 @@ export class VgaController implements VideoMemoryDevice {
 		this.dirty = true;
 		if (physAddr >= 0xA0000 && physAddr < 0xB0000 && (this.isPlanarMode() || this.isUnchained256())) {
 			const off = physAddr - 0xA0000;
+			if (off < this.planarDirtyMinOff) this.planarDirtyMinOff = off;
+			if (off > this.planarDirtyMaxOff) this.planarDirtyMaxOff = off;
+
 			const mapMask = this.seqRegs[2] & 0x0F;
+			if (mapMask === 0) return;
+
 			const writeMode = this.gcRegs[5] & 3;
+			const p0 = this.planes[0];
+			const p1 = this.planes[1];
+			const p2 = this.planes[2];
+			const p3 = this.planes[3];
+			const latch = this.latch;
+			const bitMask = this.gcRegs[8];
+
+			// Fast path 1: Write Mode 1 (latch copy) or Write Mode 0/2 with bitMask == 0 (pure latch writeback).
+			if (writeMode === 1 || (writeMode !== 3 && bitMask === 0)) {
+				if (mapMask === 0x0F) {
+					p0[off] = latch[0];
+					p1[off] = latch[1];
+					p2[off] = latch[2];
+					p3[off] = latch[3];
+				} else {
+					if ((mapMask & 1) !== 0) p0[off] = latch[0];
+					if ((mapMask & 2) !== 0) p1[off] = latch[1];
+					if ((mapMask & 4) !== 0) p2[off] = latch[2];
+					if ((mapMask & 8) !== 0) p3[off] = latch[3];
+				}
+				return;
+			}
+
 			const setReset = this.gcRegs[0] & 0x0F;
 			const enableSetReset = this.gcRegs[1] & 0x0F;
 			const rotateCount = this.gcRegs[3] & 7;
 			const aluOp = (this.gcRegs[3] >> 3) & 3;
-			const bitMask = this.gcRegs[8];
+
+			// Fast path 2: Write Mode 0 with no rotate, no set/reset, full bitMask (common direct/AND/OR/XOR blits).
+			if (writeMode === 0 && rotateCount === 0 && enableSetReset === 0 && bitMask === 0xFF) {
+				if (aluOp === 0) {
+					if (mapMask === 0x0F) {
+						p0[off] = v;
+						p1[off] = v;
+						p2[off] = v;
+						p3[off] = v;
+					} else {
+						if ((mapMask & 1) !== 0) p0[off] = v;
+						if ((mapMask & 2) !== 0) p1[off] = v;
+						if ((mapMask & 4) !== 0) p2[off] = v;
+						if ((mapMask & 8) !== 0) p3[off] = v;
+					}
+					return;
+				}
+				if (aluOp === 1) {
+					if ((mapMask & 1) !== 0) p0[off] = v & latch[0];
+					if ((mapMask & 2) !== 0) p1[off] = v & latch[1];
+					if ((mapMask & 4) !== 0) p2[off] = v & latch[2];
+					if ((mapMask & 8) !== 0) p3[off] = v & latch[3];
+					return;
+				}
+				if (aluOp === 2) {
+					if ((mapMask & 1) !== 0) p0[off] = v | latch[0];
+					if ((mapMask & 2) !== 0) p1[off] = v | latch[1];
+					if ((mapMask & 4) !== 0) p2[off] = v | latch[2];
+					if ((mapMask & 8) !== 0) p3[off] = v | latch[3];
+					return;
+				}
+				// aluOp === 3 (XOR)
+				if ((mapMask & 1) !== 0) p0[off] = v ^ latch[0];
+				if ((mapMask & 2) !== 0) p1[off] = v ^ latch[1];
+				if ((mapMask & 4) !== 0) p2[off] = v ^ latch[2];
+				if ((mapMask & 8) !== 0) p3[off] = v ^ latch[3];
+				return;
+			}
 
 			const rotated = rotateCount === 0
 				? v
 				: (((v >>> rotateCount) | (v << (8 - rotateCount))) & 0xFF);
 
+			// Write Mode 3: rotated CPU byte ANDed with bitMask forms effective mask;
+			// Set/Reset is forced for all planes and ALU logical op is NOT applied on VGA hardware.
+			if (writeMode === 3) {
+				const mask = rotated & bitMask;
+				const invMask = (~mask) & 0xFF;
+				if ((mapMask & 1) !== 0) p0[off] = (((setReset & 1) !== 0 ? mask : 0) | (latch[0] & invMask));
+				if ((mapMask & 2) !== 0) p1[off] = (((setReset & 2) !== 0 ? mask : 0) | (latch[1] & invMask));
+				if ((mapMask & 4) !== 0) p2[off] = (((setReset & 4) !== 0 ? mask : 0) | (latch[2] & invMask));
+				if ((mapMask & 8) !== 0) p3[off] = (((setReset & 8) !== 0 ? mask : 0) | (latch[3] & invMask));
+				return;
+			}
+
+			const invMask = (~bitMask) & 0xFF;
 			for (let p = 0; p < 4; p++) {
-				if ((mapMask & (1 << p)) === 0) continue;
-				const latchByte = this.latch[p];
-				if (writeMode === 1) {
-					this.planes[p][off] = latchByte;
-					continue;
-				}
+				const bit = 1 << p;
+				if ((mapMask & bit) === 0) continue;
+				const latchByte = latch[p];
 
 				let dataByte: number;
-				let mask = bitMask;
 				if (writeMode === 0) {
-					if ((enableSetReset & (1 << p)) !== 0) {
-						dataByte = (setReset & (1 << p)) ? 0xFF : 0x00;
+					if ((enableSetReset & bit) !== 0) {
+						dataByte = (setReset & bit) !== 0 ? 0xFF : 0x00;
 					} else {
 						dataByte = rotated;
 					}
-				} else if (writeMode === 2) {
-					dataByte = (v & (1 << p)) ? 0xFF : 0x00;
 				} else {
-					// Write mode 3: rotated CPU byte ANDed with bitMask forms effective mask
-					mask = rotated & bitMask;
-					dataByte = (setReset & (1 << p)) ? 0xFF : 0x00;
+					// Write Mode 2: CPU bit p expanded to 8 bits (no rotation, no set/reset)
+					dataByte = (v & bit) !== 0 ? 0xFF : 0x00;
 				}
 
 				// Apply logical operation between dataByte and latchByte
@@ -950,7 +1038,7 @@ export class VgaController implements VideoMemoryDevice {
 				else if (aluOp === 2) dataByte |= latchByte;
 				else if (aluOp === 3) dataByte ^= latchByte;
 
-				this.planes[p][off] = ((dataByte & mask) | (latchByte & ~mask)) & 0xFF;
+				this.planes[p][off] = (dataByte & bitMask) | (latchByte & invMask);
 			}
 			return;
 		}
@@ -975,6 +1063,7 @@ export class VgaController implements VideoMemoryDevice {
 			case 0x3C4: return this.seqIndex;
 			case 0x3C5: return this.seqRegs[this.seqIndex & 7];
 			case 0x3C6: return this.dacMask;
+			case 0x3C8: return this.dacWriteIndex & 0xFF;
 			case 0x3C9: {
 				const val = this.dac[this.dacReadIndex * 3 + this.dacReadComp];
 				this.dacReadComp++;
@@ -1031,6 +1120,7 @@ export class VgaController implements VideoMemoryDevice {
 			case 0x3C9: {
 				this.dac[this.dacWriteIndex * 3 + this.dacWriteComp] = v & 0x3F;
 				this.dacDirty = true;
+				this.dac32Dirty = true;
 				this.paletteGen++;
 				this.dirty = true;
 				this.dacWriteComp++;
@@ -1115,6 +1205,8 @@ export class VgaController implements VideoMemoryDevice {
 		if (this.isPlanarMode()) {
 			const stride = this.width >> 3;
 			const off = y * stride + (x >> 3);
+			if (off < this.planarDirtyMinOff) this.planarDirtyMinOff = off;
+			if (off > this.planarDirtyMaxOff) this.planarDirtyMaxOff = off;
 			const bit = 0x80 >> (x & 7);
 			for (let p = 0; p < 4; p++) {
 				const pOn = (c & (1 << p)) !== 0;
@@ -1149,6 +1241,8 @@ export class VgaController implements VideoMemoryDevice {
 		if (this.isPlanarMode()) {
 			const stride = this.width >> 3;
 			const off = y * stride + (x >> 3);
+			if (off < this.planarDirtyMinOff) this.planarDirtyMinOff = off;
+			if (off > this.planarDirtyMaxOff) this.planarDirtyMaxOff = off;
 			const bit = 0x80 >> (x & 7);
 			let color = 0;
 			for (let p = 0; p < 4; p++) {
@@ -1160,6 +1254,8 @@ export class VgaController implements VideoMemoryDevice {
 	}
 
 	private refreshDac32(): Uint32Array {
+		if (!this.dac32Dirty) return this.dac32;
+		this.dac32Dirty = false;
 		const dac = this.dac;
 		const dac32 = this.dac32;
 		for (let i = 0; i < 256; i++) {
@@ -1514,44 +1610,91 @@ export class VgaController implements VideoMemoryDevice {
 		if (this.isPlanarMode()) {
 			// EGA/VGA 16-color planar (0Dh/0Eh/10h/12h)
 			const stride = w >> 3;
+			const crtcOffset = this.crtcRegs[0x13];
+			const rowStride = crtcOffset > 0 ? crtcOffset * 2 : stride;
 			const startAddr = ((this.crtcRegs[0x0C] << 8) | this.crtcRegs[0x0D]) & 0xFFFF;
 			const planeEnable = this.attrRegs[0x12] & 0x0F;
-			const colorSelect = (this.attrRegs[0x14] & 0x0C) << 4;
+			const p54s = (this.attrRegs[0x10] & 0x80) !== 0;
+			const colorSelectHi = (this.attrRegs[0x14] & 0x0C) << 4;
+			const colorSelectFull = (this.attrRegs[0x14] & 0x0F) << 4;
 			const mask = this.dacMask;
 			const pal16 = this.pal16;
 			for (let c = 0; c < 16; c++) {
-				const dacIdx = ((this.attrPalette[c & planeEnable] & 0x3F) | colorSelect) & mask;
+				const rawAttr = this.attrPalette[c & planeEnable] & 0x3F;
+				const dacIdx = (p54s ? ((rawAttr & 0x0F) | colorSelectFull) : (rawAttr | colorSelectHi)) & mask;
 				pal16[c] = dac32[dacIdx];
 			}
-			const wasm = getDriverWasm();
-			if (wasm !== null) {
-				wasm.blitVgaPlanar4Frame(this.planes, startAddr, h * stride, pal16, out32);
-			} else {
-				const plane0 = this.planes[0];
-				const plane1 = this.planes[1];
-				const plane2 = this.planes[2];
-				const plane3 = this.planes[3];
-				for (let y = 0; y < h; y++) {
-					const rowOff = (startAddr + y * stride) & 0xFFFF;
-					let dst = y * w;
-					for (let bx = 0; bx < stride; bx++) {
-						const off = (rowOff + bx) & 0xFFFF;
-						const p0 = plane0[off];
-						const p1 = plane1[off];
-						const p2 = plane2[off];
-						const p3 = plane3[off];
-						for (let bit = 7; bit >= 0; bit--) {
-							const colorIdx =
-								((p0 >> bit) & 1) |
-								(((p1 >> bit) & 1) << 1) |
-								(((p2 >> bit) & 1) << 2) |
-								(((p3 >> bit) & 1) << 3);
-							out32[dst++] = pal16[colorIdx];
+
+			const targetBuf = copyToUnaligned !== null ? this.rgbaBuffer.buffer : out.buffer;
+			const targetOff = copyToUnaligned !== null ? 0 : out.byteOffset;
+			const fullRedraw =
+				this.prevPlanarMode !== this.mode ||
+				this.prevPlanarStartAddr !== startAddr ||
+				this.prevPlanarRowStride !== rowStride ||
+				this.prevPlanarPaletteGen !== this.paletteGen ||
+				this.prevPlanarTargetBuffer !== targetBuf ||
+				this.prevPlanarTargetOffset !== targetOff;
+
+			let y0 = 0;
+			let y1 = h;
+			if (!fullRedraw) {
+				if (this.planarDirtyMinOff > this.planarDirtyMaxOff) {
+					this.lastPlanarDirtyY0 = 0;
+					this.lastPlanarDirtyY1 = 0;
+					return { width: w, height: h, mode: this.mode, rgba: out };
+				}
+				// Convert dirty VRAM byte range to scanline bounds (handles 64 KiB wrap-around safely).
+				if (startAddr === 0 && rowStride > 0) {
+					y0 = Math.max(0, Math.min(h, Math.floor(this.planarDirtyMinOff / rowStride)));
+					y1 = Math.max(y0, Math.min(h, Math.floor(this.planarDirtyMaxOff / rowStride) + 1));
+				}
+			}
+
+			this.planarDirtyMinOff = 0x10000;
+			this.planarDirtyMaxOff = -1;
+			this.prevPlanarMode = this.mode;
+			this.prevPlanarStartAddr = startAddr;
+			this.prevPlanarRowStride = rowStride;
+			this.prevPlanarPaletteGen = this.paletteGen;
+			this.prevPlanarTargetBuffer = targetBuf;
+			this.prevPlanarTargetOffset = targetOff;
+			this.lastPlanarDirtyY0 = y0;
+			this.lastPlanarDirtyY1 = y1;
+
+			if (y1 > y0) {
+				const rowsToBlit = y1 - y0;
+				const wasm = getDriverWasm();
+				if (wasm !== null && rowStride === stride) {
+					const sliceStartAddr = (startAddr + y0 * stride) & 0xFFFF;
+					const sliceOut = y0 === 0 && y1 === h ? out32 : out32.subarray(y0 * w, y1 * w);
+					wasm.blitVgaPlanar4Frame(this.planes, sliceStartAddr, rowsToBlit * stride, pal16, sliceOut);
+				} else {
+					const plane0 = this.planes[0];
+					const plane1 = this.planes[1];
+					const plane2 = this.planes[2];
+					const plane3 = this.planes[3];
+					for (let y = y0; y < y1; y++) {
+						const rowOff = (startAddr + y * rowStride) & 0xFFFF;
+						let dst = y * w;
+						for (let bx = 0; bx < stride; bx++) {
+							const off = (rowOff + bx) & 0xFFFF;
+							const p0 = plane0[off];
+							const p1 = plane1[off];
+							const p2 = plane2[off];
+							const p3 = plane3[off];
+							out32[dst++] = pal16[((p0 >> 7) & 1) | (((p1 >> 7) & 1) << 1) | (((p2 >> 7) & 1) << 2) | (((p3 >> 7) & 1) << 3)];
+							out32[dst++] = pal16[((p0 >> 6) & 1) | (((p1 >> 6) & 1) << 1) | (((p2 >> 6) & 1) << 2) | (((p3 >> 6) & 1) << 3)];
+							out32[dst++] = pal16[((p0 >> 5) & 1) | (((p1 >> 5) & 1) << 1) | (((p2 >> 5) & 1) << 2) | (((p3 >> 5) & 1) << 3)];
+							out32[dst++] = pal16[((p0 >> 4) & 1) | (((p1 >> 4) & 1) << 1) | (((p2 >> 4) & 1) << 2) | (((p3 >> 4) & 1) << 3)];
+							out32[dst++] = pal16[((p0 >> 3) & 1) | (((p1 >> 3) & 1) << 1) | (((p2 >> 3) & 1) << 2) | (((p3 >> 3) & 1) << 3)];
+							out32[dst++] = pal16[((p0 >> 2) & 1) | (((p1 >> 2) & 1) << 1) | (((p2 >> 2) & 1) << 2) | (((p3 >> 2) & 1) << 3)];
+							out32[dst++] = pal16[((p0 >> 1) & 1) | (((p1 >> 1) & 1) << 1) | (((p2 >> 1) & 1) << 2) | (((p3 >> 1) & 1) << 3)];
+							out32[dst++] = pal16[(p0 & 1) | ((p1 & 1) << 1) | ((p2 & 1) << 2) | ((p3 & 1) << 3)];
 						}
 					}
 				}
 			}
-			if (copyToUnaligned !== null) copyToUnaligned.set(this.rgbaBuffer);
+			if (copyToUnaligned !== null && y1 > y0) copyToUnaligned.set(this.rgbaBuffer);
 			return { width: w, height: h, mode: this.mode, rgba: out };
 		}
 
@@ -1651,8 +1794,12 @@ export class VgaController implements VideoMemoryDevice {
 		this.statusToggle = state.statusToggle;
 		this.blinkTick = state.blinkTick;
 		this.dacDirty = true;
+		this.dac32Dirty = true;
 		this.paletteGen++;
 		this.dirty = true;
+		this.planarDirtyMinOff = 0;
+		this.planarDirtyMaxOff = 0xFFFF;
+		this.prevPlanarMode = -1;
 		this.invalidateTextCache();
 		const page = this.memory.ram[BDA_ACTIVE_PAGE] & 7;
 		this.lastBdaCursorCol = this.memory.ram[BDA_CURSOR_POS + page * 2];

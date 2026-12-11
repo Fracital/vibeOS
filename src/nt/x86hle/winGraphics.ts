@@ -18,7 +18,7 @@ export interface PresentedFrame {
 	width: number;
 	height: number;
 	hwnd: number;
-	api: 'opengl' | 'd3d9' | 'd3d8' | 'd3d11';
+	api: 'opengl' | 'd3d9' | 'd3d8' | 'd3d11' | 'd2d1';
 }
 
 export interface Win32GraphicsOptions {
@@ -26,6 +26,7 @@ export interface Win32GraphicsOptions {
 	defaultHeight?: number;
 	onPresent?: (frame: PresentedFrame) => void;
 	getWindowSize?: (hwnd: number) => { width: number; height: number } | null;
+	readFileBytes?: (path: string) => Uint8Array | null;
 }
 
 export interface XInputGamepadState {
@@ -893,6 +894,666 @@ interface DirectInputEvent {
 }
 
 // ---------------------------------------------------------------------------
+// WIC (windowscodecs.dll), Direct2D (d2d1.dll), and DirectWrite (dwrite.dll)
+// ---------------------------------------------------------------------------
+const E_POINTER = 0x8000_4003;
+const E_FAIL = 0x8000_4005;
+const WINCODEC_ERR_BADIMAGE = 0x8898_2f60;
+
+interface WicStreamObj {
+	addr: number;
+	refCount: number;
+	bytes: Uint8Array;
+	pos: number;
+}
+
+interface WicBitmapSourceObj {
+	addr: number;
+	refCount: number;
+	width: number;
+	height: number;
+	rgba: Uint8Array;
+	pixelFormat: 'rgba' | 'bgra';
+}
+
+interface WicDecoderObj {
+	addr: number;
+	refCount: number;
+	width: number;
+	height: number;
+	rgba: Uint8Array;
+	containerFormat: 'png' | 'bmp' | 'jpeg';
+	frameAddr: number;
+}
+
+interface D2D1RenderTargetObj {
+	addr: number;
+	refCount: number;
+	factoryAddr: number;
+	hwnd: number;
+	width: number;
+	height: number;
+	rgba: Uint8Array;
+	inDraw: boolean;
+	dpiX: number;
+	dpiY: number;
+}
+
+interface D2D1BrushObj {
+	addr: number;
+	refCount: number;
+	factoryAddr: number;
+	r: number;
+	g: number;
+	b: number;
+	a: number;
+	opacity: number;
+}
+
+interface D2D1BitmapObj {
+	addr: number;
+	refCount: number;
+	factoryAddr: number;
+	width: number;
+	height: number;
+	rgba: Uint8Array;
+}
+
+interface DWriteTextFormatObj {
+	addr: number;
+	refCount: number;
+	fontFamily: string;
+	fontSize: number;
+	fontWeight: number;
+}
+
+interface DWriteTextLayoutObj {
+	addr: number;
+	refCount: number;
+	text: string;
+	fontSize: number;
+	maxWidth: number;
+	maxHeight: number;
+}
+
+// WIC pixel format GUIDs (first DWORD data1 is sufficient to distinguish 32bpp RGBA vs BGRA)
+const WIC_GUID_32BPP_BGRA_BYTES = new Uint8Array([
+	0x24, 0xc3, 0xdd, 0x6f, 0x03, 0x4e, 0xfe, 0x4b, 0xb1, 0x85, 0x3d, 0x77, 0x76, 0x8d, 0xc9, 0x0f,
+]);
+const WIC_GUID_32BPP_RGBA_BYTES = new Uint8Array([
+	0x2d, 0xad, 0xc7, 0xf5, 0x8d, 0x6a, 0xdd, 0x43, 0xa7, 0xa8, 0xa2, 0x99, 0x35, 0x26, 0x1a, 0xe9,
+]);
+
+function detectWicPixelFormat(mem: GuestMemory, guidPtr: number): 'rgba' | 'bgra' {
+	if (!guidPtr) return 'rgba';
+	const d1 = mem.readU32(guidPtr) >>> 0;
+	// GUID_WICPixelFormat32bppBGRA (0x6fddc324) or 32bppPBGRA (0x6fddc324)
+	if (d1 === 0x6fdd_c324) return 'bgra';
+	return 'rgba';
+}
+
+// Compact RFC 1951 raw DEFLATE decompressor for pure-TS PNG decoding
+function inflateRawDeflate(src: Uint8Array): Uint8Array | null {
+	let bitPos = 0;
+	const totalBits = src.length * 8;
+	const out: number[] = [];
+
+	const readBits = (n: number): number => {
+		let val = 0;
+		for (let i = 0; i < n; i++) {
+			if (bitPos >= totalBits) return -1;
+			const byteIdx = bitPos >> 3;
+			const bitIdx = bitPos & 7;
+			val |= ((src[byteIdx] >> bitIdx) & 1) << i;
+			bitPos++;
+		}
+		return val;
+	};
+
+	const buildHuffman = (lengths: number[]): { counts: number[]; symbols: number[]; maxLen: number } => {
+		let maxLen = 0;
+		for (const l of lengths) if (l > maxLen) maxLen = l;
+		const counts = new Array<number>(maxLen + 1).fill(0);
+		for (const l of lengths) if (l > 0) counts[l]++;
+		const offsets = new Array<number>(maxLen + 1).fill(0);
+		for (let i = 1; i <= maxLen; i++) offsets[i] = offsets[i - 1] + counts[i - 1];
+		const symbols = new Array<number>(lengths.length).fill(0);
+		for (let sym = 0; sym < lengths.length; sym++) {
+			const l = lengths[sym];
+			if (l > 0) symbols[offsets[l]++] = sym;
+		}
+		return { counts, symbols, maxLen };
+	};
+
+	const decodeSymbol = (tree: { counts: number[]; symbols: number[]; maxLen: number }): number => {
+		let code = 0;
+		let first = 0;
+		let index = 0;
+		for (let len = 1; len <= tree.maxLen; len++) {
+			const bit = readBits(1);
+			if (bit < 0) return -1;
+			code |= bit;
+			const count = tree.counts[len];
+			if (code - count < first) {
+				return tree.symbols[index + (code - first)];
+			}
+			index += count;
+			first = (first + count) << 1;
+			code <<= 1;
+		}
+		return -1;
+	};
+
+	const LEN_BASE = [
+		3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195,
+		227, 258,
+	];
+	const LEN_EXTRA = [
+		0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
+	];
+	const DIST_BASE = [
+		1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073,
+		4097, 6145, 8193, 12289, 16385, 24577,
+	];
+	const DIST_EXTRA = [
+		0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13,
+	];
+	const CL_ORDER = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+
+	let bfinal = 0;
+	while (!bfinal) {
+		bfinal = readBits(1);
+		const btype = readBits(2);
+		if (bfinal < 0 || btype < 0) return null;
+		if (btype === 0) {
+			bitPos = (bitPos + 7) & ~7;
+			const byteIdx = bitPos >> 3;
+			if (byteIdx + 4 > src.length) return null;
+			const len = src[byteIdx] | (src[byteIdx + 1] << 8);
+			const start = byteIdx + 4;
+			if (start + len > src.length) return null;
+			for (let i = 0; i < len; i++) out.push(src[start + i]);
+			bitPos = (start + len) * 8;
+		} else if (btype === 1 || btype === 2) {
+			let litTree: { counts: number[]; symbols: number[]; maxLen: number };
+			let distTree: { counts: number[]; symbols: number[]; maxLen: number };
+			if (btype === 1) {
+				const litLens = new Array<number>(288);
+				for (let i = 0; i <= 143; i++) litLens[i] = 8;
+				for (let i = 144; i <= 255; i++) litLens[i] = 9;
+				for (let i = 256; i <= 279; i++) litLens[i] = 7;
+				for (let i = 280; i <= 287; i++) litLens[i] = 8;
+				const distLens = new Array<number>(32).fill(5);
+				litTree = buildHuffman(litLens);
+				distTree = buildHuffman(distLens);
+			} else {
+				const hlit = readBits(5) + 257;
+				const hdist = readBits(5) + 1;
+				const hclen = readBits(4) + 4;
+				const clLens = new Array<number>(19).fill(0);
+				for (let i = 0; i < hclen; i++) clLens[CL_ORDER[i]] = readBits(3);
+				const clTree = buildHuffman(clLens);
+				const allLens: number[] = [];
+				while (allLens.length < hlit + hdist) {
+					const sym = decodeSymbol(clTree);
+					if (sym < 0) return null;
+					if (sym < 16) {
+						allLens.push(sym);
+					} else if (sym === 16) {
+						const rep = readBits(2) + 3;
+						const prev = allLens[allLens.length - 1] ?? 0;
+						for (let r = 0; r < rep; r++) allLens.push(prev);
+					} else if (sym === 17) {
+						const rep = readBits(3) + 3;
+						for (let r = 0; r < rep; r++) allLens.push(0);
+					} else if (sym === 18) {
+						const rep = readBits(7) + 11;
+						for (let r = 0; r < rep; r++) allLens.push(0);
+					}
+				}
+				litTree = buildHuffman(allLens.slice(0, hlit));
+				distTree = buildHuffman(allLens.slice(hlit, hlit + hdist));
+			}
+
+			for (;;) {
+				const sym = decodeSymbol(litTree);
+				if (sym < 0) return null;
+				if (sym < 256) {
+					out.push(sym);
+				} else if (sym === 256) {
+					break;
+				} else {
+					const lenIdx = sym - 257;
+					if (lenIdx >= LEN_BASE.length) return null;
+					const length = LEN_BASE[lenIdx] + readBits(LEN_EXTRA[lenIdx]);
+					const distSym = decodeSymbol(distTree);
+					if (distSym < 0 || distSym >= DIST_BASE.length) return null;
+					const dist = DIST_BASE[distSym] + readBits(DIST_EXTRA[distSym]);
+					for (let i = 0; i < length; i++) {
+						out.push(out[out.length - dist] ?? 0);
+					}
+				}
+			}
+		} else {
+			return null;
+		}
+	}
+	return new Uint8Array(out);
+}
+
+function paethPredictor(a: number, b: number, c: number): number {
+	const p = a + b - c;
+	const pa = Math.abs(p - a);
+	const pb = Math.abs(p - b);
+	const pc = Math.abs(p - c);
+	if (pa <= pb && pa <= pc) return a;
+	if (pb <= pc) return b;
+	return c;
+}
+
+function decodePngToRgba(bytes: Uint8Array): { width: number; height: number; rgba: Uint8Array } | null {
+	if (bytes.length < 33) return null;
+	if (
+		bytes[0] !== 0x89 ||
+		bytes[1] !== 0x50 ||
+		bytes[2] !== 0x4e ||
+		bytes[3] !== 0x47 ||
+		bytes[4] !== 0x0d ||
+		bytes[5] !== 0x0a ||
+		bytes[6] !== 0x1a ||
+		bytes[7] !== 0x0a
+	) {
+		return null;
+	}
+	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+	let offset = 8;
+	let width = 0;
+	let height = 0;
+	let bitDepth = 8;
+	let colorType = 6;
+	let palette: Uint8Array | null = null;
+	const idatChunks: Uint8Array[] = [];
+
+	while (offset + 12 <= bytes.length) {
+		const chunkLen = view.getUint32(offset, false);
+		const type =
+			String.fromCharCode(bytes[offset + 4], bytes[offset + 5], bytes[offset + 6], bytes[offset + 7]);
+		const dataStart = offset + 8;
+		if (dataStart + chunkLen + 4 > bytes.length) break;
+		if (type === 'IHDR' && chunkLen >= 13) {
+			width = view.getUint32(dataStart, false);
+			height = view.getUint32(dataStart + 4, false);
+			bitDepth = bytes[dataStart + 8];
+			colorType = bytes[dataStart + 9];
+		} else if (type === 'PLTE') {
+			palette = bytes.subarray(dataStart, dataStart + chunkLen);
+		} else if (type === 'IDAT') {
+			idatChunks.push(bytes.subarray(dataStart, dataStart + chunkLen));
+		} else if (type === 'IEND') {
+			break;
+		}
+		offset = dataStart + chunkLen + 4;
+	}
+
+	if (width <= 0 || height <= 0 || bitDepth !== 8 || idatChunks.length === 0) return null;
+	let totalIdat = 0;
+	for (const c of idatChunks) totalIdat += c.length;
+	const zlib = new Uint8Array(totalIdat);
+	let pos = 0;
+	for (const c of idatChunks) {
+		zlib.set(c, pos);
+		pos += c.length;
+	}
+	if (zlib.length < 6) return null;
+	// Skip 2-byte zlib header (and optional 4-byte FDICT)
+	const fdict = (zlib[1] & 0x20) !== 0;
+	const rawStart = fdict ? 6 : 2;
+	const inflated = inflateRawDeflate(zlib.subarray(rawStart, Math.max(rawStart, zlib.length - 4)));
+	if (!inflated) return null;
+
+	const channels = colorType === 6 ? 4 : colorType === 2 ? 3 : colorType === 4 ? 2 : 1;
+	const stride = width * channels;
+	const unfilt = new Uint8Array(height * stride);
+	for (let y = 0; y < height; y++) {
+		const rowStart = y * (stride + 1);
+		if (rowStart >= inflated.length) break;
+		const filter = inflated[rowStart];
+		const outRow = y * stride;
+		const prevRow = (y - 1) * stride;
+		for (let x = 0; x < stride; x++) {
+			const raw = inflated[rowStart + 1 + x] ?? 0;
+			const a = x >= channels ? unfilt[outRow + x - channels] : 0;
+			const b = y > 0 ? unfilt[prevRow + x] : 0;
+			const c = x >= channels && y > 0 ? unfilt[prevRow + x - channels] : 0;
+			let val = raw;
+			if (filter === 1) val = (raw + a) & 0xff;
+			else if (filter === 2) val = (raw + b) & 0xff;
+			else if (filter === 3) val = (raw + ((a + b) >> 1)) & 0xff;
+			else if (filter === 4) val = (raw + paethPredictor(a, b, c)) & 0xff;
+			unfilt[outRow + x] = val;
+		}
+	}
+
+	const rgba = new Uint8Array(width * height * 4);
+	for (let y = 0; y < height; y++) {
+		for (let x = 0; x < width; x++) {
+			const dst = (y * width + x) * 4;
+			const srcIdx = y * stride + x * channels;
+			if (colorType === 6) {
+				rgba[dst] = unfilt[srcIdx];
+				rgba[dst + 1] = unfilt[srcIdx + 1];
+				rgba[dst + 2] = unfilt[srcIdx + 2];
+				rgba[dst + 3] = unfilt[srcIdx + 3];
+			} else if (colorType === 2) {
+				rgba[dst] = unfilt[srcIdx];
+				rgba[dst + 1] = unfilt[srcIdx + 1];
+				rgba[dst + 2] = unfilt[srcIdx + 2];
+				rgba[dst + 3] = 255;
+			} else if (colorType === 4) {
+				const g = unfilt[srcIdx];
+				rgba[dst] = g;
+				rgba[dst + 1] = g;
+				rgba[dst + 2] = g;
+				rgba[dst + 3] = unfilt[srcIdx + 1];
+			} else if (colorType === 3 && palette) {
+				const idx = unfilt[srcIdx] * 3;
+				rgba[dst] = palette[idx] ?? 0;
+				rgba[dst + 1] = palette[idx + 1] ?? 0;
+				rgba[dst + 2] = palette[idx + 2] ?? 0;
+				rgba[dst + 3] = 255;
+			} else {
+				const g = unfilt[srcIdx];
+				rgba[dst] = g;
+				rgba[dst + 1] = g;
+				rgba[dst + 2] = g;
+				rgba[dst + 3] = 255;
+			}
+		}
+	}
+	return { width, height, rgba };
+}
+
+function decodeBmpToRgba(bytes: Uint8Array): { width: number; height: number; rgba: Uint8Array } | null {
+	if (bytes.length < 54 || bytes[0] !== 0x42 || bytes[1] !== 0x4d) return null;
+	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+	const pixelOffset = view.getUint32(10, true);
+	const width = view.getInt32(18, true);
+	const rawHeight = view.getInt32(22, true);
+	const bpp = view.getUint16(28, true);
+	const topDown = rawHeight < 0;
+	const height = Math.abs(rawHeight);
+	if (width <= 0 || height <= 0 || (bpp !== 24 && bpp !== 32)) return null;
+
+	const bytesPerPixel = bpp >> 3;
+	const rowStride = (width * bytesPerPixel + 3) & ~3;
+	const rgba = new Uint8Array(width * height * 4);
+	for (let y = 0; y < height; y++) {
+		const srcY = topDown ? y : height - 1 - y;
+		const srcRow = pixelOffset + srcY * rowStride;
+		for (let x = 0; x < width; x++) {
+			const sp = srcRow + x * bytesPerPixel;
+			if (sp + bytesPerPixel > bytes.length) continue;
+			const dp = (y * width + x) * 4;
+			rgba[dp] = bytes[sp + 2];
+			rgba[dp + 1] = bytes[sp + 1];
+			rgba[dp + 2] = bytes[sp];
+			rgba[dp + 3] = bytesPerPixel === 4 ? bytes[sp + 3] : 255;
+		}
+	}
+	return { width, height, rgba };
+}
+
+function decodeJpegToRgba(bytes: Uint8Array): { width: number; height: number; rgba: Uint8Array } | null {
+	if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return null;
+	let pos = 2;
+	let width = 1;
+	let height = 1;
+	while (pos + 4 < bytes.length) {
+		if (bytes[pos] !== 0xff) {
+			pos++;
+			continue;
+		}
+		const marker = bytes[pos + 1];
+		pos += 2;
+		if (marker === 0xd9 || marker === 0xda) break;
+		if (pos + 2 > bytes.length) break;
+		const segLen = (bytes[pos] << 8) | bytes[pos + 1];
+		if ((marker === 0xc0 || marker === 0xc2) && pos + 7 < bytes.length) {
+			height = (bytes[pos + 3] << 8) | bytes[pos + 4];
+			width = (bytes[pos + 5] << 8) | bytes[pos + 6];
+			break;
+		}
+		pos += Math.max(2, segLen);
+	}
+	width = Math.max(1, width);
+	height = Math.max(1, height);
+	const rgba = new Uint8Array(width * height * 4);
+	for (let i = 0; i < rgba.length; i += 4) {
+		rgba[i] = 192;
+		rgba[i + 1] = 192;
+		rgba[i + 2] = 192;
+		rgba[i + 3] = 255;
+	}
+	return { width, height, rgba };
+}
+
+function decodeImageBytesToRgba(
+	bytes: Uint8Array,
+): { width: number; height: number; rgba: Uint8Array; format: 'png' | 'bmp' | 'jpeg' } | null {
+	if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+		const res = decodePngToRgba(bytes);
+		return res ? { ...res, format: 'png' } : null;
+	}
+	if (bytes.length >= 2 && bytes[0] === 0x42 && bytes[1] === 0x4d) {
+		const res = decodeBmpToRgba(bytes);
+		return res ? { ...res, format: 'bmp' } : null;
+	}
+	if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xd8) {
+		const res = decodeJpegToRgba(bytes);
+		return res ? { ...res, format: 'jpeg' } : null;
+	}
+	return null;
+}
+
+// Compact 5x7 ASCII bitmap font for Direct2D DrawText / DrawTextLayout pixel rendering.
+// Each glyph has 7 rows of 5-bit masks (MSB = leftmost pixel).
+const D2D_FONT_5X7: Record<string, number[]> = {
+	' ': [0, 0, 0, 0, 0, 0, 0],
+	'!': [4, 4, 4, 4, 4, 0, 4],
+	'.': [0, 0, 0, 0, 0, 12, 12],
+	',': [0, 0, 0, 0, 4, 4, 8],
+	':': [0, 4, 4, 0, 4, 4, 0],
+	'-': [0, 0, 0, 31, 0, 0, 0],
+	'+': [0, 4, 4, 31, 4, 4, 0],
+	'/': [1, 2, 2, 4, 8, 8, 16],
+	'0': [14, 17, 19, 21, 25, 17, 14],
+	'1': [4, 12, 4, 4, 4, 4, 14],
+	'2': [14, 17, 1, 6, 8, 16, 31],
+	'3': [14, 17, 1, 6, 1, 17, 14],
+	'4': [2, 6, 10, 18, 31, 2, 2],
+	'5': [31, 16, 30, 1, 1, 17, 14],
+	'6': [6, 8, 16, 30, 17, 17, 14],
+	'7': [31, 1, 2, 4, 8, 8, 8],
+	'8': [14, 17, 17, 14, 17, 17, 14],
+	'9': [14, 17, 17, 15, 1, 2, 12],
+	A: [14, 17, 17, 31, 17, 17, 17],
+	B: [30, 17, 17, 30, 17, 17, 30],
+	C: [14, 17, 16, 16, 16, 17, 14],
+	D: [28, 18, 17, 17, 17, 18, 28],
+	E: [31, 16, 16, 30, 16, 16, 31],
+	F: [31, 16, 16, 30, 16, 16, 16],
+	G: [14, 17, 16, 23, 17, 17, 15],
+	H: [17, 17, 17, 31, 17, 17, 17],
+	I: [14, 4, 4, 4, 4, 4, 14],
+	J: [7, 2, 2, 2, 2, 18, 12],
+	K: [17, 18, 20, 24, 20, 18, 17],
+	L: [16, 16, 16, 16, 16, 16, 31],
+	M: [17, 27, 21, 21, 17, 17, 17],
+	N: [17, 25, 21, 19, 17, 17, 17],
+	O: [14, 17, 17, 17, 17, 17, 14],
+	P: [30, 17, 17, 30, 16, 16, 16],
+	Q: [14, 17, 17, 17, 21, 18, 13],
+	R: [30, 17, 17, 30, 20, 18, 17],
+	S: [15, 16, 16, 14, 1, 1, 30],
+	T: [31, 4, 4, 4, 4, 4, 4],
+	U: [17, 17, 17, 17, 17, 17, 14],
+	V: [17, 17, 17, 17, 17, 10, 4],
+	W: [17, 17, 17, 21, 21, 27, 17],
+	X: [17, 17, 10, 4, 10, 17, 17],
+	Y: [17, 17, 10, 4, 4, 4, 4],
+	Z: [31, 1, 2, 4, 8, 16, 31],
+};
+
+function d2dBlendPixel(
+	rgba: Uint8Array,
+	width: number,
+	height: number,
+	x: number,
+	y: number,
+	r: number,
+	g: number,
+	b: number,
+	a: number,
+): void {
+	const px = x | 0;
+	const py = y | 0;
+	if (px < 0 || py < 0 || px >= width || py >= height) return;
+	const idx = (py * width + px) * 4;
+	const sa = clamp01(a);
+	if (sa <= 0) return;
+	if (sa >= 0.999) {
+		rgba[idx] = clampByte(Math.round(clamp01(r) * 255));
+		rgba[idx + 1] = clampByte(Math.round(clamp01(g) * 255));
+		rgba[idx + 2] = clampByte(Math.round(clamp01(b) * 255));
+		rgba[idx + 3] = 255;
+		return;
+	}
+	const inv = 1 - sa;
+	const dr = rgba[idx] / 255;
+	const dg = rgba[idx + 1] / 255;
+	const db = rgba[idx + 2] / 255;
+	const da = rgba[idx + 3] / 255;
+	rgba[idx] = clampByte(Math.round((clamp01(r) * sa + dr * inv) * 255));
+	rgba[idx + 1] = clampByte(Math.round((clamp01(g) * sa + dg * inv) * 255));
+	rgba[idx + 2] = clampByte(Math.round((clamp01(b) * sa + db * inv) * 255));
+	rgba[idx + 3] = clampByte(Math.round(clamp01(sa + da * inv) * 255));
+}
+
+function d2dFillRect(
+	rt: D2D1RenderTargetObj,
+	left: number,
+	top: number,
+	right: number,
+	bottom: number,
+	brush: D2D1BrushObj,
+): void {
+	const x0 = Math.max(0, Math.floor(Math.min(left, right)));
+	const y0 = Math.max(0, Math.floor(Math.min(top, bottom)));
+	const x1 = Math.min(rt.width, Math.ceil(Math.max(left, right)));
+	const y1 = Math.min(rt.height, Math.ceil(Math.max(top, bottom)));
+	const alpha = brush.a * brush.opacity;
+	for (let y = y0; y < y1; y++) {
+		for (let x = x0; x < x1; x++) {
+			d2dBlendPixel(rt.rgba, rt.width, rt.height, x, y, brush.r, brush.g, brush.b, alpha);
+		}
+	}
+}
+
+function d2dDrawLine(
+	rt: D2D1RenderTargetObj,
+	x0f: number,
+	y0f: number,
+	x1f: number,
+	y1f: number,
+	brush: D2D1BrushObj,
+	strokeWidth: number,
+): void {
+	let x0 = Math.round(x0f);
+	let y0 = Math.round(y0f);
+	const x1 = Math.round(x1f);
+	const y1 = Math.round(y1f);
+	const dx = Math.abs(x1 - x0);
+	const dy = Math.abs(y1 - y0);
+	const sx = x0 < x1 ? 1 : -1;
+	const sy = y0 < y1 ? 1 : -1;
+	let err = dx - dy;
+	const half = Math.max(0, Math.floor((Math.max(1, strokeWidth) - 1) / 2));
+	const alpha = brush.a * brush.opacity;
+	for (;;) {
+		for (let oy = -half; oy <= half; oy++) {
+			for (let ox = -half; ox <= half; ox++) {
+				d2dBlendPixel(rt.rgba, rt.width, rt.height, x0 + ox, y0 + oy, brush.r, brush.g, brush.b, alpha);
+			}
+		}
+		if (x0 === x1 && y0 === y1) break;
+		const e2 = err * 2;
+		if (e2 > -dy) {
+			err -= dy;
+			x0 += sx;
+		}
+		if (e2 < dx) {
+			err += dx;
+			y0 += sy;
+		}
+	}
+}
+
+function d2dDrawTextPixels(
+	rt: D2D1RenderTargetObj,
+	text: string,
+	left: number,
+	top: number,
+	right: number,
+	bottom: number,
+	brush: D2D1BrushObj,
+	fontSize: number,
+): void {
+	const scale = Math.max(1, Math.round(fontSize / 10));
+	const glyphAdvance = 6 * scale;
+	const lineAdvance = 9 * scale;
+	const alpha = brush.a * brush.opacity;
+	let cx = Math.floor(left);
+	let cy = Math.floor(top);
+	for (let i = 0; i < text.length; i++) {
+		const ch = text[i];
+		if (ch === '\n') {
+			cx = Math.floor(left);
+			cy += lineAdvance;
+			continue;
+		}
+		if (cx + 5 * scale > right && cx > left) {
+			cx = Math.floor(left);
+			cy += lineAdvance;
+		}
+		if (cy + 7 * scale > bottom) break;
+		const glyph = D2D_FONT_5X7[ch.toUpperCase()] ?? D2D_FONT_5X7['?'] ?? [14, 17, 17, 17, 17, 17, 14];
+		for (let row = 0; row < 7; row++) {
+			const mask = glyph[row];
+			for (let col = 0; col < 5; col++) {
+				if ((mask & (1 << (4 - col))) !== 0) {
+					for (let sy = 0; sy < scale; sy++) {
+						for (let sx = 0; sx < scale; sx++) {
+							d2dBlendPixel(
+								rt.rgba,
+								rt.width,
+								rt.height,
+								cx + col * scale + sx,
+								cy + row * scale + sy,
+								brush.r,
+								brush.g,
+								brush.b,
+								alpha,
+							);
+						}
+					}
+				}
+			}
+		}
+		cx += glyphAdvance;
+	}
+}
+
+// ---------------------------------------------------------------------------
 // Win32GraphicsEngine
 // ---------------------------------------------------------------------------
 export class Win32GraphicsEngine {
@@ -901,6 +1562,23 @@ export class Win32GraphicsEngine {
 	private readonly defaultHeight: number;
 	private readonly onPresent?: (frame: PresentedFrame) => void;
 	private readonly getWindowSize?: (hwnd: number) => { width: number; height: number } | null;
+	private readonly readFileBytes?: (path: string) => Uint8Array | null;
+
+	// WIC (windowscodecs.dll) state
+	private readonly wicFactories = new Map<number, { addr: number; refCount: number }>();
+	private readonly wicStreams = new Map<number, WicStreamObj>();
+	private readonly wicDecoders = new Map<number, WicDecoderObj>();
+	private readonly wicBitmapSources = new Map<number, WicBitmapSourceObj>();
+	private readonly wicFiles = new Map<string, Uint8Array>();
+
+	// D2D1 (d2d1.dll) & DirectWrite (dwrite.dll) state
+	private readonly d2dFactories = new Map<number, { addr: number; refCount: number }>();
+	private readonly d2dRenderTargets = new Map<number, D2D1RenderTargetObj>();
+	private readonly d2dBrushes = new Map<number, D2D1BrushObj>();
+	private readonly d2dBitmaps = new Map<number, D2D1BitmapObj>();
+	private readonly dwriteFactories = new Map<number, { addr: number; refCount: number }>();
+	private readonly dwriteTextFormats = new Map<number, DWriteTextFormatObj>();
+	private readonly dwriteTextLayouts = new Map<number, DWriteTextLayoutObj>();
 
 	// Latest presented or active framebuffer
 	private lastFrame: PresentedFrame;
@@ -1005,6 +1683,7 @@ export class Win32GraphicsEngine {
 		this.defaultHeight = options.defaultHeight ?? 480;
 		this.onPresent = options.onPresent;
 		this.getWindowSize = options.getWindowSize;
+		this.readFileBytes = options.readFileBytes;
 		this.lastFrame = {
 			rgba: new Uint8Array(this.defaultWidth * this.defaultHeight * 4),
 			width: this.defaultWidth,
@@ -1152,6 +1831,12 @@ export class Win32GraphicsEngine {
 			case 'xinput1_4.dll':
 			case 'xinput9_1_0.dll':
 				return this.dispatchXInput(fn, cpu, mem, readArg, returnStdcall);
+			case 'windowscodecs.dll':
+				return this.dispatchWic(fn, cpu, mem, readArg, returnStdcall);
+			case 'd2d1.dll':
+				return this.dispatchD2D1(fn, cpu, mem, readArg, returnStdcall);
+			case 'dwrite.dll':
+				return this.dispatchDWrite(fn, cpu, mem, readArg, returnStdcall);
 			default:
 				void returnCdecl;
 				return false;
@@ -4595,6 +5280,1399 @@ export class Win32GraphicsEngine {
 			case 'XInputEnable': {
 				this.xinputEnabled = readArg(cpu, 0) !== 0;
 				returnStdcall(cpu, 0, 1);
+				return true;
+			}
+			default:
+				return false;
+		}
+	}
+
+	// =======================================================================
+	// 5. windowscodecs.dll (WIC: PNG/BMP/JPEG decode -> RGBA/BGRA)
+	// =======================================================================
+	registerWicFile(filename: string, bytes: Uint8Array): void {
+		this.wicFiles.set(filename.toLowerCase(), new Uint8Array(bytes));
+	}
+
+	getD2D1RenderTarget(addr: number): D2D1RenderTargetObj | undefined {
+		return this.d2dRenderTargets.get(addr >>> 0);
+	}
+
+	private createWicFactory(mem: GuestMemory): number {
+		const vt = this.registerComVtable(mem, 'windowscodecs.dll', 'IWICImagingFactory', [
+			'QueryInterface',
+			'AddRef',
+			'Release',
+			'CreateDecoderFromFilename',
+			'CreateDecoderFromStream',
+			'CreateDecoderFromFileHandle',
+			'CreateComponentInfo',
+			'CreateDecoder',
+			'CreateEncoder',
+			'CreatePalette',
+			'CreateFormatConverter',
+			'CreateBitmapScaler',
+			'CreateBitmapClipper',
+			'CreateBitmapFlipRotator',
+			'CreateStream',
+			'CreateColorContext',
+			'CreateColorTransformer',
+			'CreateBitmap',
+			'CreateBitmapFromSource',
+			'CreateBitmapFromSourceRect',
+			'CreateBitmapFromMemory',
+		]);
+		const addr = this.allocComObject(mem, vt);
+		this.wicFactories.set(addr, { addr, refCount: 1 });
+		return addr;
+	}
+
+	private createWicStream(mem: GuestMemory, bytes: Uint8Array = new Uint8Array(0)): number {
+		const vt = this.registerComVtable(mem, 'windowscodecs.dll', 'IWICStream', [
+			'QueryInterface',
+			'AddRef',
+			'Release',
+			'Read',
+			'Write',
+			'Seek',
+			'SetSize',
+			'CopyTo',
+			'Commit',
+			'Revert',
+			'LockRegion',
+			'UnlockRegion',
+			'Stat',
+			'Clone',
+			'InitializeFromIStream',
+			'InitializeFromFilename',
+			'InitializeFromMemory',
+			'InitializeFromIStreamRegion',
+		]);
+		const addr = this.allocComObject(mem, vt);
+		this.wicStreams.set(addr, { addr, refCount: 1, bytes, pos: 0 });
+		return addr;
+	}
+
+	private createWicDecoder(
+		mem: GuestMemory,
+		decoded: { width: number; height: number; rgba: Uint8Array; format: 'png' | 'bmp' | 'jpeg' },
+	): number {
+		const vt = this.registerComVtable(mem, 'windowscodecs.dll', 'IWICBitmapDecoder', [
+			'QueryInterface',
+			'AddRef',
+			'Release',
+			'QueryCapability',
+			'Initialize',
+			'GetContainerFormat',
+			'GetDecoderInfo',
+			'CopyPalette',
+			'GetMetadataQueryReader',
+			'GetPreview',
+			'GetColorContexts',
+			'GetThumbnail',
+			'GetFrameCount',
+			'GetFrame',
+		]);
+		const addr = this.allocComObject(mem, vt);
+		const frameAddr = this.createWicFrame(mem, decoded.width, decoded.height, decoded.rgba, 'rgba');
+		this.wicDecoders.set(addr, {
+			addr,
+			refCount: 1,
+			width: decoded.width,
+			height: decoded.height,
+			rgba: decoded.rgba,
+			containerFormat: decoded.format,
+			frameAddr,
+		});
+		return addr;
+	}
+
+	private createWicFrame(
+		mem: GuestMemory,
+		width: number,
+		height: number,
+		rgba: Uint8Array,
+		pixelFormat: 'rgba' | 'bgra',
+	): number {
+		const vt = this.registerComVtable(mem, 'windowscodecs.dll', 'IWICBitmapFrameDecode', [
+			'QueryInterface',
+			'AddRef',
+			'Release',
+			'GetSize',
+			'GetPixelFormat',
+			'GetResolution',
+			'CopyPalette',
+			'CopyPixels',
+			'GetMetadataQueryReader',
+			'GetColorContexts',
+			'GetThumbnail',
+		]);
+		const addr = this.allocComObject(mem, vt);
+		this.wicBitmapSources.set(addr, {
+			addr,
+			refCount: 1,
+			width,
+			height,
+			rgba: new Uint8Array(rgba),
+			pixelFormat,
+		});
+		return addr;
+	}
+
+	private createWicFormatConverter(
+		mem: GuestMemory,
+		width = 0,
+		height = 0,
+		rgba: Uint8Array = new Uint8Array(0),
+		pixelFormat: 'rgba' | 'bgra' = 'rgba',
+	): number {
+		const vt = this.registerComVtable(mem, 'windowscodecs.dll', 'IWICFormatConverter', [
+			'QueryInterface',
+			'AddRef',
+			'Release',
+			'GetSize',
+			'GetPixelFormat',
+			'GetResolution',
+			'CopyPalette',
+			'CopyPixels',
+			'Initialize',
+			'CanConvert',
+		]);
+		const addr = this.allocComObject(mem, vt);
+		this.wicBitmapSources.set(addr, {
+			addr,
+			refCount: 1,
+			width,
+			height,
+			rgba: new Uint8Array(rgba),
+			pixelFormat,
+		});
+		return addr;
+	}
+
+	private copyWicPixelsToGuest(
+		mem: GuestMemory,
+		src: WicBitmapSourceObj,
+		prc: number,
+		cbStride: number,
+		cbBufferSize: number,
+		pbBuffer: number,
+	): number {
+		if (!pbBuffer) return E_POINTER;
+		let rx = 0;
+		let ry = 0;
+		let rw = src.width;
+		let rh = src.height;
+		if (prc !== 0) {
+			rx = Math.max(0, mem.readI32(prc));
+			ry = Math.max(0, mem.readI32(prc + 4));
+			rw = Math.max(0, Math.min(src.width - rx, mem.readI32(prc + 8)));
+			rh = Math.max(0, Math.min(src.height - ry, mem.readI32(prc + 12)));
+		}
+		const stride = cbStride > 0 ? cbStride : rw * 4;
+		if (rh > 0 && stride * (rh - 1) + rw * 4 > cbBufferSize) {
+			return E_INVALIDARG;
+		}
+		for (let y = 0; y < rh; y++) {
+			const dstRow = (pbBuffer + y * stride) >>> 0;
+			for (let x = 0; x < rw; x++) {
+				const sIdx = ((ry + y) * src.width + (rx + x)) * 4;
+				const r = src.rgba[sIdx] ?? 0;
+				const g = src.rgba[sIdx + 1] ?? 0;
+				const b = src.rgba[sIdx + 2] ?? 0;
+				const a = src.rgba[sIdx + 3] ?? 255;
+				const dPtr = (dstRow + x * 4) >>> 0;
+				if (src.pixelFormat === 'bgra') {
+					mem.writeU8(dPtr, b);
+					mem.writeU8(dPtr + 1, g);
+					mem.writeU8(dPtr + 2, r);
+					mem.writeU8(dPtr + 3, a);
+				} else {
+					mem.writeU8(dPtr, r);
+					mem.writeU8(dPtr + 1, g);
+					mem.writeU8(dPtr + 2, b);
+					mem.writeU8(dPtr + 3, a);
+				}
+			}
+		}
+		return S_OK;
+	}
+
+	private dispatchWic(
+		fn: string,
+		cpu: X86Cpu,
+		mem: GuestMemory,
+		readArg: ReadArgFn,
+		returnStdcall: ReturnStdcallFn,
+	): boolean {
+		switch (fn) {
+			case 'WICCreateImagingFactory_Proxy': {
+				// (UINT SDKVersion, IWICImagingFactory **ppIImagingFactory)
+				const ppFactory = readArg(cpu, 1);
+				if (!ppFactory) {
+					returnStdcall(cpu, E_POINTER, 2);
+					return true;
+				}
+				const addr = this.createWicFactory(mem);
+				mem.writeU32(ppFactory, addr);
+				returnStdcall(cpu, S_OK, 2);
+				return true;
+			}
+			case 'WICConvertBitmapSource': {
+				// (REFWICPixelFormatGUID dstFormat, IWICBitmapSource *pISrc, IWICBitmapSource **ppIDst)
+				const dstFmtPtr = readArg(cpu, 0);
+				const srcAddr = readArg(cpu, 1) >>> 0;
+				const ppDst = readArg(cpu, 2);
+				const src = this.wicBitmapSources.get(srcAddr);
+				if (!ppDst || !src) {
+					returnStdcall(cpu, E_INVALIDARG, 3);
+					return true;
+				}
+				const fmt = detectWicPixelFormat(mem, dstFmtPtr);
+				const convAddr = this.createWicFormatConverter(mem, src.width, src.height, src.rgba, fmt);
+				mem.writeU32(ppDst, convAddr);
+				returnStdcall(cpu, S_OK, 3);
+				return true;
+			}
+			// ---- IWICImagingFactory ----
+			case 'IWICImagingFactory::QueryInterface': {
+				const self = readArg(cpu, 0);
+				const ppv = readArg(cpu, 2);
+				if (ppv) mem.writeU32(ppv, self);
+				const obj = this.wicFactories.get(self >>> 0);
+				if (obj) obj.refCount++;
+				returnStdcall(cpu, S_OK, 3);
+				return true;
+			}
+			case 'IWICImagingFactory::AddRef': {
+				const obj = this.wicFactories.get(readArg(cpu, 0) >>> 0);
+				returnStdcall(cpu, obj ? ++obj.refCount : 1, 1);
+				return true;
+			}
+			case 'IWICImagingFactory::Release': {
+				const self = readArg(cpu, 0) >>> 0;
+				const obj = this.wicFactories.get(self);
+				const rc = obj ? Math.max(0, --obj.refCount) : 0;
+				if (rc === 0) this.wicFactories.delete(self);
+				returnStdcall(cpu, rc, 1);
+				return true;
+			}
+			case 'IWICImagingFactory::CreateStream': {
+				const ppStream = readArg(cpu, 1);
+				if (!ppStream) {
+					returnStdcall(cpu, E_POINTER, 2);
+					return true;
+				}
+				mem.writeU32(ppStream, this.createWicStream(mem));
+				returnStdcall(cpu, S_OK, 2);
+				return true;
+			}
+			case 'IWICImagingFactory::CreateDecoderFromFilename': {
+				// (this, wzFilename, pguidVendor, dwDesiredAccess, metadataOptions, ppIDecoder)
+				const namePtr = readArg(cpu, 1);
+				const ppDecoder = readArg(cpu, 5);
+				if (!ppDecoder) {
+					returnStdcall(cpu, E_POINTER, 6);
+					return true;
+				}
+				const name = namePtr ? mem.readWString(namePtr) : '';
+				const bytes = this.wicFiles.get(name.toLowerCase()) ?? this.readFileBytes?.(name) ?? null;
+				if (!bytes) {
+					mem.writeU32(ppDecoder, 0);
+					returnStdcall(cpu, WINCODEC_ERR_BADIMAGE, 6);
+					return true;
+				}
+				const decoded = decodeImageBytesToRgba(bytes);
+				if (!decoded) {
+					mem.writeU32(ppDecoder, 0);
+					returnStdcall(cpu, WINCODEC_ERR_BADIMAGE, 6);
+					return true;
+				}
+				mem.writeU32(ppDecoder, this.createWicDecoder(mem, decoded));
+				returnStdcall(cpu, S_OK, 6);
+				return true;
+			}
+			case 'IWICImagingFactory::CreateDecoderFromStream': {
+				// (this, pIStream, pguidVendor, metadataOptions, ppIDecoder)
+				const streamAddr = readArg(cpu, 1) >>> 0;
+				const ppDecoder = readArg(cpu, 4);
+				if (!ppDecoder) {
+					returnStdcall(cpu, E_POINTER, 5);
+					return true;
+				}
+				const stream = this.wicStreams.get(streamAddr);
+				const decoded = stream ? decodeImageBytesToRgba(stream.bytes) : null;
+				if (!decoded) {
+					mem.writeU32(ppDecoder, 0);
+					returnStdcall(cpu, WINCODEC_ERR_BADIMAGE, 5);
+					return true;
+				}
+				mem.writeU32(ppDecoder, this.createWicDecoder(mem, decoded));
+				returnStdcall(cpu, S_OK, 5);
+				return true;
+			}
+			case 'IWICImagingFactory::CreateFormatConverter': {
+				const ppConv = readArg(cpu, 1);
+				if (!ppConv) {
+					returnStdcall(cpu, E_POINTER, 2);
+					return true;
+				}
+				mem.writeU32(ppConv, this.createWicFormatConverter(mem));
+				returnStdcall(cpu, S_OK, 2);
+				return true;
+			}
+			case 'IWICImagingFactory::CreateBitmapFromMemory': {
+				// (this, uiWidth, uiHeight, pixelFormat, cbStride, cbBufferSize, pbBuffer, ppIBitmap)
+				const w = readArg(cpu, 1) >>> 0;
+				const h = readArg(cpu, 2) >>> 0;
+				const fmtPtr = readArg(cpu, 3);
+				const stride = readArg(cpu, 4) >>> 0;
+				const pbBuf = readArg(cpu, 6);
+				const ppBmp = readArg(cpu, 7);
+				if (!ppBmp || !pbBuf || w === 0 || h === 0) {
+					returnStdcall(cpu, E_INVALIDARG, 8);
+					return true;
+				}
+				const fmt = detectWicPixelFormat(mem, fmtPtr);
+				const rgba = new Uint8Array(w * h * 4);
+				for (let y = 0; y < h; y++) {
+					for (let x = 0; x < w; x++) {
+						const sp = (pbBuf + y * stride + x * 4) >>> 0;
+						const dp = (y * w + x) * 4;
+						if (fmt === 'bgra') {
+							rgba[dp] = mem.readU8(sp + 2);
+							rgba[dp + 1] = mem.readU8(sp + 1);
+							rgba[dp + 2] = mem.readU8(sp);
+							rgba[dp + 3] = mem.readU8(sp + 3);
+						} else {
+							rgba[dp] = mem.readU8(sp);
+							rgba[dp + 1] = mem.readU8(sp + 1);
+							rgba[dp + 2] = mem.readU8(sp + 2);
+							rgba[dp + 3] = mem.readU8(sp + 3);
+						}
+					}
+				}
+				mem.writeU32(ppBmp, this.createWicFrame(mem, w, h, rgba, 'rgba'));
+				returnStdcall(cpu, S_OK, 8);
+				return true;
+			}
+			// ---- IWICStream ----
+			case 'IWICStream::QueryInterface': {
+				const self = readArg(cpu, 0);
+				const ppv = readArg(cpu, 2);
+				if (ppv) mem.writeU32(ppv, self);
+				const s = this.wicStreams.get(self >>> 0);
+				if (s) s.refCount++;
+				returnStdcall(cpu, S_OK, 3);
+				return true;
+			}
+			case 'IWICStream::AddRef': {
+				const s = this.wicStreams.get(readArg(cpu, 0) >>> 0);
+				returnStdcall(cpu, s ? ++s.refCount : 1, 1);
+				return true;
+			}
+			case 'IWICStream::Release': {
+				const self = readArg(cpu, 0) >>> 0;
+				const s = this.wicStreams.get(self);
+				const rc = s ? Math.max(0, --s.refCount) : 0;
+				if (rc === 0) this.wicStreams.delete(self);
+				returnStdcall(cpu, rc, 1);
+				return true;
+			}
+			case 'IWICStream::InitializeFromMemory': {
+				// (this, pbBuffer, cbBufferSize)
+				const self = readArg(cpu, 0) >>> 0;
+				const pbBuf = readArg(cpu, 1) >>> 0;
+				const cbSize = readArg(cpu, 2) >>> 0;
+				const s = this.wicStreams.get(self);
+				if (!s || !pbBuf) {
+					returnStdcall(cpu, E_INVALIDARG, 3);
+					return true;
+				}
+				const copy = new Uint8Array(cbSize);
+				for (let i = 0; i < cbSize; i++) {
+					copy[i] = mem.readU8((pbBuf + i) >>> 0);
+				}
+				s.bytes = copy;
+				s.pos = 0;
+				returnStdcall(cpu, S_OK, 3);
+				return true;
+			}
+			case 'IWICStream::InitializeFromFilename': {
+				const self = readArg(cpu, 0) >>> 0;
+				const namePtr = readArg(cpu, 1);
+				const s = this.wicStreams.get(self);
+				const name = namePtr ? mem.readWString(namePtr) : '';
+				const bytes = this.wicFiles.get(name.toLowerCase()) ?? this.readFileBytes?.(name) ?? null;
+				if (!s || !bytes) {
+					returnStdcall(cpu, E_FAIL, 3);
+					return true;
+				}
+				s.bytes = new Uint8Array(bytes);
+				s.pos = 0;
+				returnStdcall(cpu, S_OK, 3);
+				return true;
+			}
+			// ---- IWICBitmapDecoder ----
+			case 'IWICBitmapDecoder::QueryInterface': {
+				const self = readArg(cpu, 0);
+				const ppv = readArg(cpu, 2);
+				if (ppv) mem.writeU32(ppv, self);
+				const d = this.wicDecoders.get(self >>> 0);
+				if (d) d.refCount++;
+				returnStdcall(cpu, S_OK, 3);
+				return true;
+			}
+			case 'IWICBitmapDecoder::AddRef': {
+				const d = this.wicDecoders.get(readArg(cpu, 0) >>> 0);
+				returnStdcall(cpu, d ? ++d.refCount : 1, 1);
+				return true;
+			}
+			case 'IWICBitmapDecoder::Release': {
+				const self = readArg(cpu, 0) >>> 0;
+				const d = this.wicDecoders.get(self);
+				const rc = d ? Math.max(0, --d.refCount) : 0;
+				if (rc === 0) this.wicDecoders.delete(self);
+				returnStdcall(cpu, rc, 1);
+				return true;
+			}
+			case 'IWICBitmapDecoder::GetFrameCount': {
+				const pCount = readArg(cpu, 1);
+				if (pCount) mem.writeU32(pCount, 1);
+				returnStdcall(cpu, S_OK, 2);
+				return true;
+			}
+			case 'IWICBitmapDecoder::GetFrame': {
+				// (this, index, ppIBitmapFrame)
+				const self = readArg(cpu, 0) >>> 0;
+				const ppFrame = readArg(cpu, 2);
+				const d = this.wicDecoders.get(self);
+				if (!ppFrame || !d) {
+					returnStdcall(cpu, E_INVALIDARG, 3);
+					return true;
+				}
+				mem.writeU32(ppFrame, d.frameAddr);
+				const frame = this.wicBitmapSources.get(d.frameAddr);
+				if (frame) frame.refCount++;
+				returnStdcall(cpu, S_OK, 3);
+				return true;
+			}
+			// ---- IWICBitmapFrameDecode & IWICFormatConverter (IWICBitmapSource) ----
+			case 'IWICBitmapFrameDecode::QueryInterface':
+			case 'IWICFormatConverter::QueryInterface': {
+				const self = readArg(cpu, 0);
+				const ppv = readArg(cpu, 2);
+				if (ppv) mem.writeU32(ppv, self);
+				const s = this.wicBitmapSources.get(self >>> 0);
+				if (s) s.refCount++;
+				returnStdcall(cpu, S_OK, 3);
+				return true;
+			}
+			case 'IWICBitmapFrameDecode::AddRef':
+			case 'IWICFormatConverter::AddRef': {
+				const s = this.wicBitmapSources.get(readArg(cpu, 0) >>> 0);
+				returnStdcall(cpu, s ? ++s.refCount : 1, 1);
+				return true;
+			}
+			case 'IWICBitmapFrameDecode::Release':
+			case 'IWICFormatConverter::Release': {
+				const self = readArg(cpu, 0) >>> 0;
+				const s = this.wicBitmapSources.get(self);
+				const rc = s ? Math.max(0, --s.refCount) : 0;
+				if (rc === 0) this.wicBitmapSources.delete(self);
+				returnStdcall(cpu, rc, 1);
+				return true;
+			}
+			case 'IWICBitmapFrameDecode::GetSize':
+			case 'IWICFormatConverter::GetSize': {
+				const self = readArg(cpu, 0) >>> 0;
+				const pW = readArg(cpu, 1);
+				const pH = readArg(cpu, 2);
+				const s = this.wicBitmapSources.get(self);
+				if (!s) {
+					returnStdcall(cpu, E_INVALIDARG, 3);
+					return true;
+				}
+				if (pW) mem.writeU32(pW, s.width >>> 0);
+				if (pH) mem.writeU32(pH, s.height >>> 0);
+				returnStdcall(cpu, S_OK, 3);
+				return true;
+			}
+			case 'IWICBitmapFrameDecode::GetPixelFormat':
+			case 'IWICFormatConverter::GetPixelFormat': {
+				const self = readArg(cpu, 0) >>> 0;
+				const pGuid = readArg(cpu, 1);
+				const s = this.wicBitmapSources.get(self);
+				if (pGuid && s) {
+					const bytes = s.pixelFormat === 'bgra' ? WIC_GUID_32BPP_BGRA_BYTES : WIC_GUID_32BPP_RGBA_BYTES;
+					for (let i = 0; i < 16; i++) mem.writeU8(pGuid + i, bytes[i]);
+				}
+				returnStdcall(cpu, S_OK, 2);
+				return true;
+			}
+			case 'IWICBitmapFrameDecode::GetResolution':
+			case 'IWICFormatConverter::GetResolution': {
+				const pX = readArg(cpu, 1);
+				const pY = readArg(cpu, 2);
+				if (pX) mem.writeF64(pX, 96.0);
+				if (pY) mem.writeF64(pY, 96.0);
+				returnStdcall(cpu, S_OK, 3);
+				return true;
+			}
+			case 'IWICBitmapFrameDecode::CopyPixels':
+			case 'IWICFormatConverter::CopyPixels': {
+				// (this, prc, cbStride, cbBufferSize, pbBuffer)
+				const self = readArg(cpu, 0) >>> 0;
+				const s = this.wicBitmapSources.get(self);
+				if (!s) {
+					returnStdcall(cpu, E_INVALIDARG, 5);
+					return true;
+				}
+				const hr = this.copyWicPixelsToGuest(
+					mem,
+					s,
+					readArg(cpu, 1),
+					readArg(cpu, 2) >>> 0,
+					readArg(cpu, 3) >>> 0,
+					readArg(cpu, 4),
+				);
+				returnStdcall(cpu, hr, 5);
+				return true;
+			}
+			case 'IWICFormatConverter::Initialize': {
+				// (this, pISource, dstFormat, dither, pIPalette, alphaThreshold_lo, alphaThreshold_hi, paletteTranslate)
+				const self = readArg(cpu, 0) >>> 0;
+				const srcAddr = readArg(cpu, 1) >>> 0;
+				const dstFmtPtr = readArg(cpu, 2);
+				const conv = this.wicBitmapSources.get(self);
+				const src = this.wicBitmapSources.get(srcAddr);
+				if (!conv || !src) {
+					returnStdcall(cpu, E_INVALIDARG, 8);
+					return true;
+				}
+				conv.width = src.width;
+				conv.height = src.height;
+				conv.rgba = new Uint8Array(src.rgba);
+				conv.pixelFormat = detectWicPixelFormat(mem, dstFmtPtr);
+				returnStdcall(cpu, S_OK, 8);
+				return true;
+			}
+			case 'IWICFormatConverter::CanConvert': {
+				const pfCan = readArg(cpu, 3);
+				if (pfCan) mem.writeU32(pfCan, 1);
+				returnStdcall(cpu, S_OK, 4);
+				return true;
+			}
+			default:
+				return false;
+		}
+	}
+
+	// =======================================================================
+	// 6. d2d1.dll (Direct2D real RGBA software framebuffer renderer)
+	// =======================================================================
+	private createD2D1Factory(mem: GuestMemory): number {
+		const vt = this.registerComVtable(mem, 'd2d1.dll', 'ID2D1Factory', [
+			'QueryInterface',
+			'AddRef',
+			'Release',
+			'ReloadSystemMetrics',
+			'GetDesktopDpi',
+			'CreateRectangleGeometry',
+			'CreateRoundedRectangleGeometry',
+			'CreateEllipseGeometry',
+			'CreateGeometryGroup',
+			'CreateTransformedGeometry',
+			'CreatePathGeometry',
+			'CreateStrokeStyle',
+			'CreateDrawingStateBlock',
+			'CreateWicBitmapRenderTarget',
+			'CreateHwndRenderTarget',
+			'CreateDxgiSurfaceRenderTarget',
+			'CreateDCRenderTarget',
+		]);
+		const addr = this.allocComObject(mem, vt);
+		this.d2dFactories.set(addr, { addr, refCount: 1 });
+		return addr;
+	}
+
+	private createD2D1RenderTarget(
+		mem: GuestMemory,
+		factoryAddr: number,
+		hwnd: number,
+		width: number,
+		height: number,
+	): number {
+		const vt = this.registerComVtable(mem, 'd2d1.dll', 'ID2D1HwndRenderTarget', [
+			'QueryInterface',
+			'AddRef',
+			'Release',
+			'GetFactory',
+			'CreateBitmap',
+			'CreateBitmapFromWicBitmap',
+			'CreateSharedBitmap',
+			'CreateBitmapBrush',
+			'CreateSolidColorBrush',
+			'CreateGradientStopCollection',
+			'CreateLinearGradientBrush',
+			'CreateRadialGradientBrush',
+			'CreateCompatibleRenderTarget',
+			'CreateLayer',
+			'CreateMesh',
+			'DrawLine',
+			'DrawRectangle',
+			'FillRectangle',
+			'DrawRoundedRectangle',
+			'FillRoundedRectangle',
+			'DrawEllipse',
+			'FillEllipse',
+			'DrawGeometry',
+			'FillGeometry',
+			'FillMesh',
+			'FillOpacityMask',
+			'DrawBitmap',
+			'DrawText',
+			'DrawTextLayout',
+			'DrawGlyphRun',
+			'SetTransform',
+			'GetTransform',
+			'SetAntialiasMode',
+			'GetAntialiasMode',
+			'SetTextAntialiasMode',
+			'GetTextAntialiasMode',
+			'SetTextRenderingParams',
+			'GetTextRenderingParams',
+			'SetTags',
+			'GetTags',
+			'PushLayer',
+			'PopLayer',
+			'Flush',
+			'SaveDrawingState',
+			'RestoreDrawingState',
+			'PushAxisAlignedClip',
+			'PopAxisAlignedClip',
+			'Clear',
+			'BeginDraw',
+			'EndDraw',
+			'GetPixelFormat',
+			'SetDpi',
+			'GetDpi',
+			'GetSize',
+			'GetPixelSize',
+			'GetMaximumBitmapSize',
+			'IsSupported',
+			'CheckWindowState',
+			'Resize',
+			'GetHwnd',
+		]);
+		const addr = this.allocComObject(mem, vt);
+		const w = Math.max(1, width | 0);
+		const h = Math.max(1, height | 0);
+		this.d2dRenderTargets.set(addr, {
+			addr,
+			refCount: 1,
+			factoryAddr,
+			hwnd,
+			width: w,
+			height: h,
+			rgba: new Uint8Array(w * h * 4),
+			inDraw: false,
+			dpiX: 96,
+			dpiY: 96,
+		});
+		return addr;
+	}
+
+	private createD2D1SolidColorBrush(
+		mem: GuestMemory,
+		factoryAddr: number,
+		r: number,
+		g: number,
+		b: number,
+		a: number,
+	): number {
+		const vt = this.registerComVtable(mem, 'd2d1.dll', 'ID2D1SolidColorBrush', [
+			'QueryInterface',
+			'AddRef',
+			'Release',
+			'GetFactory',
+			'SetOpacity',
+			'SetTransform',
+			'GetOpacity',
+			'GetTransform',
+			'SetColor',
+			'GetColor',
+		]);
+		const addr = this.allocComObject(mem, vt);
+		this.d2dBrushes.set(addr, { addr, refCount: 1, factoryAddr, r, g, b, a, opacity: 1 });
+		return addr;
+	}
+
+	private createD2D1Bitmap(
+		mem: GuestMemory,
+		factoryAddr: number,
+		width: number,
+		height: number,
+		rgba: Uint8Array,
+	): number {
+		const vt = this.registerComVtable(mem, 'd2d1.dll', 'ID2D1Bitmap', [
+			'QueryInterface',
+			'AddRef',
+			'Release',
+			'GetFactory',
+			'GetSize',
+			'GetPixelSize',
+			'GetPixelFormat',
+			'GetDpi',
+			'CopyFromBitmap',
+			'CopyFromRenderTarget',
+			'CopyFromMemory',
+		]);
+		const addr = this.allocComObject(mem, vt);
+		this.d2dBitmaps.set(addr, {
+			addr,
+			refCount: 1,
+			factoryAddr,
+			width,
+			height,
+			rgba: new Uint8Array(rgba),
+		});
+		return addr;
+	}
+
+	private dispatchD2D1(
+		fn: string,
+		cpu: X86Cpu,
+		mem: GuestMemory,
+		readArg: ReadArgFn,
+		returnStdcall: ReturnStdcallFn,
+	): boolean {
+		switch (fn) {
+			case 'D2D1CreateFactory': {
+				// (factoryType, riid, pFactoryOptions, ppIFactory)
+				const ppFactory = readArg(cpu, 3);
+				if (!ppFactory) {
+					returnStdcall(cpu, E_POINTER, 4);
+					return true;
+				}
+				mem.writeU32(ppFactory, this.createD2D1Factory(mem));
+				returnStdcall(cpu, S_OK, 4);
+				return true;
+			}
+			// ---- ID2D1Factory ----
+			case 'ID2D1Factory::QueryInterface': {
+				const self = readArg(cpu, 0);
+				const ppv = readArg(cpu, 2);
+				if (ppv) mem.writeU32(ppv, self);
+				const f = this.d2dFactories.get(self >>> 0);
+				if (f) f.refCount++;
+				returnStdcall(cpu, S_OK, 3);
+				return true;
+			}
+			case 'ID2D1Factory::AddRef': {
+				const f = this.d2dFactories.get(readArg(cpu, 0) >>> 0);
+				returnStdcall(cpu, f ? ++f.refCount : 1, 1);
+				return true;
+			}
+			case 'ID2D1Factory::Release': {
+				const self = readArg(cpu, 0) >>> 0;
+				const f = this.d2dFactories.get(self);
+				const rc = f ? Math.max(0, --f.refCount) : 0;
+				if (rc === 0) this.d2dFactories.delete(self);
+				returnStdcall(cpu, rc, 1);
+				return true;
+			}
+			case 'ID2D1Factory::GetDesktopDpi': {
+				const pX = readArg(cpu, 1);
+				const pY = readArg(cpu, 2);
+				if (pX) mem.writeF32(pX, 96.0);
+				if (pY) mem.writeF32(pY, 96.0);
+				returnStdcall(cpu, 0, 3);
+				return true;
+			}
+			case 'ID2D1Factory::CreateHwndRenderTarget': {
+				// (this, renderTargetProperties, hwndRenderTargetProperties, hwndRenderTarget)
+				const self = readArg(cpu, 0) >>> 0;
+				const hwndPropsPtr = readArg(cpu, 2);
+				const ppRt = readArg(cpu, 3);
+				if (!ppRt) {
+					returnStdcall(cpu, E_POINTER, 4);
+					return true;
+				}
+				let hwnd = 0;
+				let w = this.defaultWidth;
+				let h = this.defaultHeight;
+				if (hwndPropsPtr) {
+					hwnd = mem.readU32(hwndPropsPtr) >>> 0;
+					const pw = mem.readU32(hwndPropsPtr + 4) >>> 0;
+					const ph = mem.readU32(hwndPropsPtr + 8) >>> 0;
+					if (pw > 0 && ph > 0) {
+						w = pw;
+						h = ph;
+					} else if (hwnd && this.getWindowSize) {
+						const sz = this.getWindowSize(hwnd);
+						if (sz && sz.width > 0 && sz.height > 0) {
+							w = sz.width;
+							h = sz.height;
+						}
+					}
+				}
+				mem.writeU32(ppRt, this.createD2D1RenderTarget(mem, self, hwnd, w, h));
+				returnStdcall(cpu, S_OK, 4);
+				return true;
+			}
+			case 'ID2D1Factory::CreateDCRenderTarget': {
+				const self = readArg(cpu, 0) >>> 0;
+				const ppRt = readArg(cpu, 2);
+				if (!ppRt) {
+					returnStdcall(cpu, E_POINTER, 3);
+					return true;
+				}
+				mem.writeU32(ppRt, this.createD2D1RenderTarget(mem, self, 0, this.defaultWidth, this.defaultHeight));
+				returnStdcall(cpu, S_OK, 3);
+				return true;
+			}
+			// ---- ID2D1HwndRenderTarget / ID2D1RenderTarget ----
+			case 'ID2D1HwndRenderTarget::QueryInterface': {
+				const self = readArg(cpu, 0);
+				const ppv = readArg(cpu, 2);
+				if (ppv) mem.writeU32(ppv, self);
+				const rt = this.d2dRenderTargets.get(self >>> 0);
+				if (rt) rt.refCount++;
+				returnStdcall(cpu, S_OK, 3);
+				return true;
+			}
+			case 'ID2D1HwndRenderTarget::AddRef': {
+				const rt = this.d2dRenderTargets.get(readArg(cpu, 0) >>> 0);
+				returnStdcall(cpu, rt ? ++rt.refCount : 1, 1);
+				return true;
+			}
+			case 'ID2D1HwndRenderTarget::Release': {
+				const self = readArg(cpu, 0) >>> 0;
+				const rt = this.d2dRenderTargets.get(self);
+				const rc = rt ? Math.max(0, --rt.refCount) : 0;
+				if (rc === 0) this.d2dRenderTargets.delete(self);
+				returnStdcall(cpu, rc, 1);
+				return true;
+			}
+			case 'ID2D1HwndRenderTarget::GetFactory': {
+				const rt = this.d2dRenderTargets.get(readArg(cpu, 0) >>> 0);
+				const ppF = readArg(cpu, 1);
+				if (ppF && rt) mem.writeU32(ppF, rt.factoryAddr);
+				returnStdcall(cpu, 0, 2);
+				return true;
+			}
+			case 'ID2D1HwndRenderTarget::CreateSolidColorBrush': {
+				// (this, colorPtr, brushPropertiesPtr, solidColorBrushOut)
+				const rt = this.d2dRenderTargets.get(readArg(cpu, 0) >>> 0);
+				const colorPtr = readArg(cpu, 1);
+				const ppBrush = readArg(cpu, 3);
+				if (!rt || !ppBrush) {
+					returnStdcall(cpu, E_POINTER, 4);
+					return true;
+				}
+				const r = colorPtr ? mem.readF32(colorPtr) : 0;
+				const g = colorPtr ? mem.readF32(colorPtr + 4) : 0;
+				const b = colorPtr ? mem.readF32(colorPtr + 8) : 0;
+				const a = colorPtr ? mem.readF32(colorPtr + 12) : 1;
+				mem.writeU32(ppBrush, this.createD2D1SolidColorBrush(mem, rt.factoryAddr, r, g, b, a));
+				returnStdcall(cpu, S_OK, 4);
+				return true;
+			}
+			case 'ID2D1HwndRenderTarget::CreateBitmap': {
+				// (this, sizeW, sizeH, srcData, pitch, bitmapProperties, bitmapOut)
+				const rt = this.d2dRenderTargets.get(readArg(cpu, 0) >>> 0);
+				const w = readArg(cpu, 1) >>> 0;
+				const h = readArg(cpu, 2) >>> 0;
+				const srcData = readArg(cpu, 3);
+				const pitch = readArg(cpu, 4) >>> 0;
+				const ppBmp = readArg(cpu, 6);
+				if (!rt || !ppBmp || w === 0 || h === 0) {
+					returnStdcall(cpu, E_INVALIDARG, 7);
+					return true;
+				}
+				const rgba = new Uint8Array(w * h * 4);
+				if (srcData) {
+					const rowStride = pitch > 0 ? pitch : w * 4;
+					for (let y = 0; y < h; y++) {
+						for (let x = 0; x < w; x++) {
+							const sp = (srcData + y * rowStride + x * 4) >>> 0;
+							const dp = (y * w + x) * 4;
+							rgba[dp] = mem.readU8(sp);
+							rgba[dp + 1] = mem.readU8(sp + 1);
+							rgba[dp + 2] = mem.readU8(sp + 2);
+							rgba[dp + 3] = mem.readU8(sp + 3);
+						}
+					}
+				}
+				mem.writeU32(ppBmp, this.createD2D1Bitmap(mem, rt.factoryAddr, w, h, rgba));
+				returnStdcall(cpu, S_OK, 7);
+				return true;
+			}
+			case 'ID2D1HwndRenderTarget::CreateBitmapFromWicBitmap': {
+				// (this, wicBitmapSource, bitmapProperties, bitmapOut)
+				const rt = this.d2dRenderTargets.get(readArg(cpu, 0) >>> 0);
+				const wicSrc = this.wicBitmapSources.get(readArg(cpu, 1) >>> 0);
+				const ppBmp = readArg(cpu, 3);
+				if (!rt || !wicSrc || !ppBmp) {
+					returnStdcall(cpu, E_INVALIDARG, 4);
+					return true;
+				}
+				mem.writeU32(
+					ppBmp,
+					this.createD2D1Bitmap(mem, rt.factoryAddr, wicSrc.width, wicSrc.height, wicSrc.rgba),
+				);
+				returnStdcall(cpu, S_OK, 4);
+				return true;
+			}
+			case 'ID2D1HwndRenderTarget::BeginDraw': {
+				const rt = this.d2dRenderTargets.get(readArg(cpu, 0) >>> 0);
+				if (rt) rt.inDraw = true;
+				returnStdcall(cpu, 0, 1);
+				return true;
+			}
+			case 'ID2D1HwndRenderTarget::EndDraw': {
+				const rt = this.d2dRenderTargets.get(readArg(cpu, 0) >>> 0);
+				const tag1Ptr = readArg(cpu, 1);
+				const tag2Ptr = readArg(cpu, 2);
+				if (tag1Ptr) {
+					mem.writeU32(tag1Ptr, 0);
+					mem.writeU32(tag1Ptr + 4, 0);
+				}
+				if (tag2Ptr) {
+					mem.writeU32(tag2Ptr, 0);
+					mem.writeU32(tag2Ptr + 4, 0);
+				}
+				if (rt) {
+					rt.inDraw = false;
+					this.emitPresent({
+						rgba: rt.rgba,
+						width: rt.width,
+						height: rt.height,
+						hwnd: rt.hwnd,
+						api: 'd2d1',
+					});
+				}
+				returnStdcall(cpu, S_OK, 3);
+				return true;
+			}
+			case 'ID2D1HwndRenderTarget::Clear': {
+				// (this, clearColorPtr)
+				const rt = this.d2dRenderTargets.get(readArg(cpu, 0) >>> 0);
+				const colorPtr = readArg(cpu, 1);
+				if (rt) {
+					const r = colorPtr ? clampByte(Math.round(clamp01(mem.readF32(colorPtr)) * 255)) : 0;
+					const g = colorPtr ? clampByte(Math.round(clamp01(mem.readF32(colorPtr + 4)) * 255)) : 0;
+					const b = colorPtr ? clampByte(Math.round(clamp01(mem.readF32(colorPtr + 8)) * 255)) : 0;
+					const a = colorPtr ? clampByte(Math.round(clamp01(mem.readF32(colorPtr + 12)) * 255)) : 255;
+					for (let i = 0; i < rt.rgba.length; i += 4) {
+						rt.rgba[i] = r;
+						rt.rgba[i + 1] = g;
+						rt.rgba[i + 2] = b;
+						rt.rgba[i + 3] = a;
+					}
+				}
+				returnStdcall(cpu, 0, 2);
+				return true;
+			}
+			case 'ID2D1HwndRenderTarget::FillRectangle': {
+				// (this, rectPtr, brush)
+				const rt = this.d2dRenderTargets.get(readArg(cpu, 0) >>> 0);
+				const rectPtr = readArg(cpu, 1);
+				const brush = this.d2dBrushes.get(readArg(cpu, 2) >>> 0);
+				if (rt && rectPtr && brush) {
+					const left = mem.readF32(rectPtr);
+					const top = mem.readF32(rectPtr + 4);
+					const right = mem.readF32(rectPtr + 8);
+					const bottom = mem.readF32(rectPtr + 12);
+					d2dFillRect(rt, left, top, right, bottom, brush);
+				}
+				returnStdcall(cpu, 0, 3);
+				return true;
+			}
+			case 'ID2D1HwndRenderTarget::DrawRectangle': {
+				// (this, rectPtr, brush, strokeWidth, strokeStyle)
+				const rt = this.d2dRenderTargets.get(readArg(cpu, 0) >>> 0);
+				const rectPtr = readArg(cpu, 1);
+				const brush = this.d2dBrushes.get(readArg(cpu, 2) >>> 0);
+				const strokeWidth = u32ToF32(readArg(cpu, 3)) || 1;
+				if (rt && rectPtr && brush) {
+					const left = mem.readF32(rectPtr);
+					const top = mem.readF32(rectPtr + 4);
+					const right = mem.readF32(rectPtr + 8);
+					const bottom = mem.readF32(rectPtr + 12);
+					d2dDrawLine(rt, left, top, right, top, brush, strokeWidth);
+					d2dDrawLine(rt, right, top, right, bottom, brush, strokeWidth);
+					d2dDrawLine(rt, right, bottom, left, bottom, brush, strokeWidth);
+					d2dDrawLine(rt, left, bottom, left, top, brush, strokeWidth);
+				}
+				returnStdcall(cpu, 0, 5);
+				return true;
+			}
+			case 'ID2D1HwndRenderTarget::DrawLine': {
+				// (this, p0x, p0y, p1x, p1y, brush, strokeWidth, strokeStyle)
+				const rt = this.d2dRenderTargets.get(readArg(cpu, 0) >>> 0);
+				const p0x = u32ToF32(readArg(cpu, 1));
+				const p0y = u32ToF32(readArg(cpu, 2));
+				const p1x = u32ToF32(readArg(cpu, 3));
+				const p1y = u32ToF32(readArg(cpu, 4));
+				const brush = this.d2dBrushes.get(readArg(cpu, 5) >>> 0);
+				const strokeWidth = u32ToF32(readArg(cpu, 6)) || 1;
+				if (rt && brush) {
+					d2dDrawLine(rt, p0x, p0y, p1x, p1y, brush, strokeWidth);
+				}
+				returnStdcall(cpu, 0, 8);
+				return true;
+			}
+			case 'ID2D1HwndRenderTarget::DrawBitmap': {
+				// (this, bitmap, destRectPtr, opacity, interpolationMode, srcRectPtr)
+				const rt = this.d2dRenderTargets.get(readArg(cpu, 0) >>> 0);
+				const bmp = this.d2dBitmaps.get(readArg(cpu, 1) >>> 0);
+				const destRectPtr = readArg(cpu, 2);
+				const opacity = clamp01(u32ToF32(readArg(cpu, 3)) || 1);
+				const srcRectPtr = readArg(cpu, 5);
+				if (rt && bmp && bmp.width > 0 && bmp.height > 0) {
+					const dl = destRectPtr ? mem.readF32(destRectPtr) : 0;
+					const dt = destRectPtr ? mem.readF32(destRectPtr + 4) : 0;
+					const dr = destRectPtr ? mem.readF32(destRectPtr + 8) : bmp.width;
+					const db = destRectPtr ? mem.readF32(destRectPtr + 12) : bmp.height;
+					const sl = srcRectPtr ? mem.readF32(srcRectPtr) : 0;
+					const st = srcRectPtr ? mem.readF32(srcRectPtr + 4) : 0;
+					const sr = srcRectPtr ? mem.readF32(srcRectPtr + 8) : bmp.width;
+					const sb = srcRectPtr ? mem.readF32(srcRectPtr + 12) : bmp.height;
+					const dw = Math.max(1, dr - dl);
+					const dh = Math.max(1, db - dt);
+					const sw = Math.max(1, sr - sl);
+					const sh = Math.max(1, sb - st);
+					const x0 = Math.max(0, Math.floor(dl));
+					const y0 = Math.max(0, Math.floor(dt));
+					const x1 = Math.min(rt.width, Math.ceil(dr));
+					const y1 = Math.min(rt.height, Math.ceil(db));
+					for (let y = y0; y < y1; y++) {
+						const sy = Math.min(bmp.height - 1, Math.max(0, Math.floor(st + ((y - dt) / dh) * sh)));
+						for (let x = x0; x < x1; x++) {
+							const sx = Math.min(bmp.width - 1, Math.max(0, Math.floor(sl + ((x - dl) / dw) * sw)));
+							const si = (sy * bmp.width + sx) * 4;
+							d2dBlendPixel(
+								rt.rgba,
+								rt.width,
+								rt.height,
+								x,
+								y,
+								bmp.rgba[si] / 255,
+								bmp.rgba[si + 1] / 255,
+								bmp.rgba[si + 2] / 255,
+								(bmp.rgba[si + 3] / 255) * opacity,
+							);
+						}
+					}
+				}
+				returnStdcall(cpu, 0, 6);
+				return true;
+			}
+			case 'ID2D1HwndRenderTarget::DrawText': {
+				// (this, stringPtr, stringLength, textFormat, layoutRectPtr, defaultFillBrush, options, measuringMode)
+				const rt = this.d2dRenderTargets.get(readArg(cpu, 0) >>> 0);
+				const strPtr = readArg(cpu, 1);
+				const strLen = readArg(cpu, 2) >>> 0;
+				const fmt = this.dwriteTextFormats.get(readArg(cpu, 3) >>> 0);
+				const rectPtr = readArg(cpu, 4);
+				const brush = this.d2dBrushes.get(readArg(cpu, 5) >>> 0);
+				if (rt && strPtr && rectPtr && brush) {
+					let text = mem.readWString(strPtr);
+					if (strLen > 0 && strLen < text.length) text = text.slice(0, strLen);
+					const left = mem.readF32(rectPtr);
+					const top = mem.readF32(rectPtr + 4);
+					const right = mem.readF32(rectPtr + 8);
+					const bottom = mem.readF32(rectPtr + 12);
+					d2dDrawTextPixels(rt, text, left, top, right, bottom, brush, fmt?.fontSize ?? 12);
+				}
+				returnStdcall(cpu, 0, 8);
+				return true;
+			}
+			case 'ID2D1HwndRenderTarget::DrawTextLayout': {
+				// (this, originX, originY, textLayout, defaultFillBrush, options)
+				const rt = this.d2dRenderTargets.get(readArg(cpu, 0) >>> 0);
+				const ox = u32ToF32(readArg(cpu, 1));
+				const oy = u32ToF32(readArg(cpu, 2));
+				const layout = this.dwriteTextLayouts.get(readArg(cpu, 3) >>> 0);
+				const brush = this.d2dBrushes.get(readArg(cpu, 4) >>> 0);
+				if (rt && layout && brush) {
+					d2dDrawTextPixels(
+						rt,
+						layout.text,
+						ox,
+						oy,
+						ox + layout.maxWidth,
+						oy + layout.maxHeight,
+						brush,
+						layout.fontSize,
+					);
+				}
+				returnStdcall(cpu, 0, 6);
+				return true;
+			}
+			case 'ID2D1HwndRenderTarget::Resize': {
+				const rt = this.d2dRenderTargets.get(readArg(cpu, 0) >>> 0);
+				const sizePtr = readArg(cpu, 1);
+				if (rt && sizePtr) {
+					const nw = Math.max(1, mem.readU32(sizePtr) >>> 0);
+					const nh = Math.max(1, mem.readU32(sizePtr + 4) >>> 0);
+					rt.width = nw;
+					rt.height = nh;
+					rt.rgba = new Uint8Array(nw * nh * 4);
+				}
+				returnStdcall(cpu, S_OK, 2);
+				return true;
+			}
+			case 'ID2D1HwndRenderTarget::GetHwnd': {
+				const rt = this.d2dRenderTargets.get(readArg(cpu, 0) >>> 0);
+				returnStdcall(cpu, rt ? rt.hwnd : 0, 1);
+				return true;
+			}
+			case 'ID2D1HwndRenderTarget::SetDpi': {
+				const rt = this.d2dRenderTargets.get(readArg(cpu, 0) >>> 0);
+				if (rt) {
+					rt.dpiX = u32ToF32(readArg(cpu, 1)) || 96;
+					rt.dpiY = u32ToF32(readArg(cpu, 2)) || 96;
+				}
+				returnStdcall(cpu, 0, 3);
+				return true;
+			}
+			case 'ID2D1HwndRenderTarget::GetDpi': {
+				const rt = this.d2dRenderTargets.get(readArg(cpu, 0) >>> 0);
+				const pX = readArg(cpu, 1);
+				const pY = readArg(cpu, 2);
+				if (pX) mem.writeF32(pX, rt?.dpiX ?? 96);
+				if (pY) mem.writeF32(pY, rt?.dpiY ?? 96);
+				returnStdcall(cpu, 0, 3);
+				return true;
+			}
+			case 'ID2D1HwndRenderTarget::Flush': {
+				returnStdcall(cpu, S_OK, 3);
+				return true;
+			}
+			// ---- ID2D1SolidColorBrush ----
+			case 'ID2D1SolidColorBrush::QueryInterface': {
+				const self = readArg(cpu, 0);
+				const ppv = readArg(cpu, 2);
+				if (ppv) mem.writeU32(ppv, self);
+				const b = this.d2dBrushes.get(self >>> 0);
+				if (b) b.refCount++;
+				returnStdcall(cpu, S_OK, 3);
+				return true;
+			}
+			case 'ID2D1SolidColorBrush::AddRef': {
+				const b = this.d2dBrushes.get(readArg(cpu, 0) >>> 0);
+				returnStdcall(cpu, b ? ++b.refCount : 1, 1);
+				return true;
+			}
+			case 'ID2D1SolidColorBrush::Release': {
+				const self = readArg(cpu, 0) >>> 0;
+				const b = this.d2dBrushes.get(self);
+				const rc = b ? Math.max(0, --b.refCount) : 0;
+				if (rc === 0) this.d2dBrushes.delete(self);
+				returnStdcall(cpu, rc, 1);
+				return true;
+			}
+			case 'ID2D1SolidColorBrush::SetOpacity': {
+				const b = this.d2dBrushes.get(readArg(cpu, 0) >>> 0);
+				if (b) b.opacity = clamp01(u32ToF32(readArg(cpu, 1)));
+				returnStdcall(cpu, 0, 2);
+				return true;
+			}
+			case 'ID2D1SolidColorBrush::SetColor': {
+				const b = this.d2dBrushes.get(readArg(cpu, 0) >>> 0);
+				const colorPtr = readArg(cpu, 1);
+				if (b && colorPtr) {
+					b.r = mem.readF32(colorPtr);
+					b.g = mem.readF32(colorPtr + 4);
+					b.b = mem.readF32(colorPtr + 8);
+					b.a = mem.readF32(colorPtr + 12);
+				}
+				returnStdcall(cpu, 0, 2);
+				return true;
+			}
+			// ---- ID2D1Bitmap ----
+			case 'ID2D1Bitmap::QueryInterface': {
+				const self = readArg(cpu, 0);
+				const ppv = readArg(cpu, 2);
+				if (ppv) mem.writeU32(ppv, self);
+				const bmp = this.d2dBitmaps.get(self >>> 0);
+				if (bmp) bmp.refCount++;
+				returnStdcall(cpu, S_OK, 3);
+				return true;
+			}
+			case 'ID2D1Bitmap::AddRef': {
+				const bmp = this.d2dBitmaps.get(readArg(cpu, 0) >>> 0);
+				returnStdcall(cpu, bmp ? ++bmp.refCount : 1, 1);
+				return true;
+			}
+			case 'ID2D1Bitmap::Release': {
+				const self = readArg(cpu, 0) >>> 0;
+				const bmp = this.d2dBitmaps.get(self);
+				const rc = bmp ? Math.max(0, --bmp.refCount) : 0;
+				if (rc === 0) this.d2dBitmaps.delete(self);
+				returnStdcall(cpu, rc, 1);
+				return true;
+			}
+			default:
+				return false;
+		}
+	}
+
+	// =======================================================================
+	// 7. dwrite.dll (DirectWrite factory, TextFormat, TextLayout)
+	// =======================================================================
+	private createDWriteFactory(mem: GuestMemory): number {
+		const vt = this.registerComVtable(mem, 'dwrite.dll', 'IDWriteFactory', [
+			'QueryInterface',
+			'AddRef',
+			'Release',
+			'GetSystemFontCollection',
+			'CreateCustomFontCollection',
+			'RegisterFontCollectionLoader',
+			'UnregisterFontCollectionLoader',
+			'CreateFontFileReference',
+			'CreateCustomFontFileReference',
+			'CreateFontFace',
+			'CreateRenderingParams',
+			'CreateMonitorRenderingParams',
+			'CreateCustomRenderingParams',
+			'RegisterFontFileLoader',
+			'UnregisterFontFileLoader',
+			'CreateTextFormat',
+			'CreateTypography',
+			'GetGdiInterop',
+			'CreateTextLayout',
+			'CreateGdiCompatibleTextLayout',
+		]);
+		const addr = this.allocComObject(mem, vt);
+		this.dwriteFactories.set(addr, { addr, refCount: 1 });
+		return addr;
+	}
+
+	private createDWriteTextFormat(
+		mem: GuestMemory,
+		fontFamily: string,
+		fontSize: number,
+		fontWeight: number,
+	): number {
+		const vt = this.registerComVtable(mem, 'dwrite.dll', 'IDWriteTextFormat', [
+			'QueryInterface',
+			'AddRef',
+			'Release',
+		]);
+		const addr = this.allocComObject(mem, vt);
+		this.dwriteTextFormats.set(addr, { addr, refCount: 1, fontFamily, fontSize, fontWeight });
+		return addr;
+	}
+
+	private createDWriteTextLayout(
+		mem: GuestMemory,
+		text: string,
+		fontSize: number,
+		maxWidth: number,
+		maxHeight: number,
+	): number {
+		const vt = this.registerComVtable(mem, 'dwrite.dll', 'IDWriteTextLayout', [
+			'QueryInterface',
+			'AddRef',
+			'Release',
+		]);
+		const addr = this.allocComObject(mem, vt);
+		this.dwriteTextLayouts.set(addr, { addr, refCount: 1, text, fontSize, maxWidth, maxHeight });
+		return addr;
+	}
+
+	private dispatchDWrite(
+		fn: string,
+		cpu: X86Cpu,
+		mem: GuestMemory,
+		readArg: ReadArgFn,
+		returnStdcall: ReturnStdcallFn,
+	): boolean {
+		switch (fn) {
+			case 'DWriteCreateFactory': {
+				// (factoryType, iid, factoryOut)
+				const ppFactory = readArg(cpu, 2);
+				if (!ppFactory) {
+					returnStdcall(cpu, E_POINTER, 3);
+					return true;
+				}
+				mem.writeU32(ppFactory, this.createDWriteFactory(mem));
+				returnStdcall(cpu, S_OK, 3);
+				return true;
+			}
+			case 'IDWriteFactory::QueryInterface': {
+				const self = readArg(cpu, 0);
+				const ppv = readArg(cpu, 2);
+				if (ppv) mem.writeU32(ppv, self);
+				const f = this.dwriteFactories.get(self >>> 0);
+				if (f) f.refCount++;
+				returnStdcall(cpu, S_OK, 3);
+				return true;
+			}
+			case 'IDWriteFactory::AddRef': {
+				const f = this.dwriteFactories.get(readArg(cpu, 0) >>> 0);
+				returnStdcall(cpu, f ? ++f.refCount : 1, 1);
+				return true;
+			}
+			case 'IDWriteFactory::Release': {
+				const self = readArg(cpu, 0) >>> 0;
+				const f = this.dwriteFactories.get(self);
+				const rc = f ? Math.max(0, --f.refCount) : 0;
+				if (rc === 0) this.dwriteFactories.delete(self);
+				returnStdcall(cpu, rc, 1);
+				return true;
+			}
+			case 'IDWriteFactory::CreateTextFormat': {
+				// (this, fontFamilyName, fontCollection, fontWeight, fontStyle, fontStretch, fontSize, localeName, textFormatOut)
+				const familyPtr = readArg(cpu, 1);
+				const weight = readArg(cpu, 3) >>> 0;
+				const fontSize = u32ToF32(readArg(cpu, 6)) || 12;
+				const ppFmt = readArg(cpu, 8);
+				if (!ppFmt) {
+					returnStdcall(cpu, E_POINTER, 9);
+					return true;
+				}
+				const family = familyPtr ? mem.readWString(familyPtr) : 'Segoe UI';
+				mem.writeU32(ppFmt, this.createDWriteTextFormat(mem, family, fontSize, weight));
+				returnStdcall(cpu, S_OK, 9);
+				return true;
+			}
+			case 'IDWriteFactory::CreateTextLayout': {
+				// (this, stringPtr, stringLength, textFormat, maxWidth, maxHeight, textLayoutOut)
+				const strPtr = readArg(cpu, 1);
+				const strLen = readArg(cpu, 2) >>> 0;
+				const fmt = this.dwriteTextFormats.get(readArg(cpu, 3) >>> 0);
+				const maxW = u32ToF32(readArg(cpu, 4)) || 1000;
+				const maxH = u32ToF32(readArg(cpu, 5)) || 1000;
+				const ppLayout = readArg(cpu, 6);
+				if (!ppLayout) {
+					returnStdcall(cpu, E_POINTER, 7);
+					return true;
+				}
+				let text = strPtr ? mem.readWString(strPtr) : '';
+				if (strLen > 0 && strLen < text.length) text = text.slice(0, strLen);
+				mem.writeU32(ppLayout, this.createDWriteTextLayout(mem, text, fmt?.fontSize ?? 12, maxW, maxH));
+				returnStdcall(cpu, S_OK, 7);
+				return true;
+			}
+			case 'IDWriteTextFormat::Release': {
+				const self = readArg(cpu, 0) >>> 0;
+				const f = this.dwriteTextFormats.get(self);
+				const rc = f ? Math.max(0, --f.refCount) : 0;
+				if (rc === 0) this.dwriteTextFormats.delete(self);
+				returnStdcall(cpu, rc, 1);
+				return true;
+			}
+			case 'IDWriteTextLayout::Release': {
+				const self = readArg(cpu, 0) >>> 0;
+				const l = this.dwriteTextLayouts.get(self);
+				const rc = l ? Math.max(0, --l.refCount) : 0;
+				if (rc === 0) this.dwriteTextLayouts.delete(self);
+				returnStdcall(cpu, rc, 1);
 				return true;
 			}
 			default:

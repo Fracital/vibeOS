@@ -170,3 +170,50 @@ test('Hardware CRTC cursor renders accurately and toggles at ~533 ms blink caden
 	assert.equal(vga.lastTextRedrawnCells, 1);
 	assert.deepEqual(getPixel(fHidden, pxX, pxY + 13), [0x00, 0x00, 0xAA, 0xFF]);
 });
+
+test('Planar mode 0x12: Write Mode 3 ignores leftover ALU op and incremental dirty-scanline blit tracks exact rows', () => {
+	const mem = new DosMemory({ memoryMb: 2 });
+	const vga = new VgaController(mem);
+	mem.video = vga;
+	vga.setMode(0x12);
+	assert.equal(vga.width, 640);
+	assert.equal(vga.height, 480);
+
+	// Fill byte 0 with color 15 (white: all 4 planes 0xFF) via Write Mode 0
+	mem.out8(0x3C4, 0x02); mem.out8(0x3C5, 0x0F); // Map Mask: all planes
+	mem.out8(0x3CE, 0x05); mem.out8(0x3CF, 0x00); // Write Mode 0
+	mem.out8(0x3CE, 0x03); mem.out8(0x3CF, 0x00); // ALU = None, Rotate = 0
+	mem.out8(0x3CE, 0x01); mem.out8(0x3CF, 0x00); // Enable Set/Reset = 0
+	mem.out8(0x3CE, 0x08); mem.out8(0x3CF, 0xFF); // Bit Mask = 0xFF
+	vga.writeMem(0xA0000, 0xFF);
+
+	// Latch byte 0 (all planes 0xFF), leave ALU=XOR (0x18), switch to Write Mode 3 with Set/Reset=4 (Red)
+	vga.readMem(0xA0000);
+	mem.out8(0x3CE, 0x03); mem.out8(0x3CF, 0x18); // Leftover XOR ALU op (must be ignored by WM3)
+	mem.out8(0x3CE, 0x00); mem.out8(0x3CF, 0x04); // Set/Reset = 4 (plane 2 only)
+	mem.out8(0x3CE, 0x05); mem.out8(0x3CF, 0x03); // Write Mode 3
+	vga.writeMem(0xA0000, 0xF0); // Top 4 pixels -> red (4), bottom 4 pixels -> preserved latch white (15)
+
+	assert.equal(vga.planes[0][0], 0x0F);
+	assert.equal(vga.planes[1][0], 0x0F);
+	assert.equal(vga.planes[2][0], 0xFF);
+	assert.equal(vga.planes[3][0], 0x0F);
+
+	const target = new Uint8ClampedArray(640 * 480 * 4);
+	const f0 = vga.renderRgba(target);
+	assert.deepEqual(getPixel(f0, 0, 0), [0xAA, 0x00, 0x00, 0xFF]); // Red
+	assert.deepEqual(getPixel(f0, 4, 0), [0xFF, 0xFF, 0xFF, 0xFF]); // White
+
+	// Incremental write to scanlines 100..103 only redraws those scanlines
+	mem.out8(0x3CE, 0x05); mem.out8(0x3CF, 0x00);
+	mem.out8(0x3CE, 0x03); mem.out8(0x3CF, 0x00);
+	mem.out8(0x3C4, 0x02); mem.out8(0x3C5, 0x02); // Plane 1 (Green)
+	for (let y = 100; y < 104; y++) {
+		vga.writeMem(0xA0000 + y * 80, 0xFF);
+	}
+	const f1 = vga.renderRgba(target);
+	assert.equal(vga.lastPlanarDirtyY0, 100);
+	assert.equal(vga.lastPlanarDirtyY1, 104);
+	assert.deepEqual(getPixel(f1, 0, 100), [0x00, 0xAA, 0x00, 0xFF]);
+	assert.deepEqual(getPixel(f1, 0, 0), [0xAA, 0x00, 0x00, 0xFF]); // Earlier pixel untouched
+});
