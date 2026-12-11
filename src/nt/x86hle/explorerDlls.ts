@@ -3036,10 +3036,13 @@ export function tryDispatchExplorerDll(
 			case 'ZwQueryWnfStateData':
 			case 'RtlQueryWnfStateData': {
 				// NTSTATUS NtQueryWnfStateData(StateName, TypeId, ExplicitScope, ChangeStamp, Buffer, BufferSize)
+				// no state is ever published here, so report change stamp 0 with an empty buffer:
+				// a nonzero stamp with size 0 makes wil's wnf_query see a published state of the
+				// wrong size and fail fast with E_UNEXPECTED (Windows 11 explorer.exe, logontasks)
 				const pChangeStamp = readArg(cpu, 3) >>> 0;
 				const pBufferSize = readArg(cpu, 5) >>> 0;
 				if (pChangeStamp !== 0 && mem.isMapped(pChangeStamp, 4)) {
-					mem.writeU32(pChangeStamp, 1);
+					mem.writeU32(pChangeStamp, 0);
 				}
 				if (pBufferSize !== 0 && mem.isMapped(pBufferSize, 4)) {
 					mem.writeU32(pBufferSize, 0);
