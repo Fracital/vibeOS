@@ -126,6 +126,10 @@ fn is_fp(ins: &Instruction) -> bool {
 				| CpuidFeature::SSE4_2
 				| CpuidFeature::FXSR
 				| CpuidFeature::XSAVE
+				| CpuidFeature::XSAVEOPT
+				| CpuidFeature::XSAVEC
+				| CpuidFeature::XSAVES
+				| CpuidFeature::SHA
 				| CpuidFeature::AES
 				| CpuidFeature::PCLMULQDQ
 				| CpuidFeature::AVX
@@ -447,7 +451,9 @@ impl<'a, B: Bus> Ctx<'a, B> {
 	/// The FPU, MMX and SSE units live in fpu_exec; until a group is implemented it is #UD.
 	fn fp_exec(&mut self) -> Result<(), Fault> {
 		if self.cpu.sys.cr0 & CR0_EM != 0 && !matches!(self.ins.mnemonic(), Mnemonic::Wait) {
-			return Err(fault(vector::NM));
+			// with EM set x87 traps to a software emulator, while MMX and SSE simply do not exist
+			let x87 = self.ins.cpuid_features().iter().any(|f| matches!(f, CpuidFeature::FPU | CpuidFeature::FPU287 | CpuidFeature::FPU387));
+			return Err(fault(if x87 { vector::NM } else { vector::UD }));
 		}
 		crate::fpu::exec(self)
 	}

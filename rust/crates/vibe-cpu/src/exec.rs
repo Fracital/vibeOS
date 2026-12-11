@@ -638,7 +638,18 @@ impl<'a, B: Bus> Ctx<'a, B> {
 				self.gset(8, bits, a);
 				Ok(())
 			}
-			Wait | Nop | Pause | Reservednop | Fnop | Endbr32 | Endbr64 | Prefetchnta | Prefetcht0 | Prefetcht1 | Prefetcht2 | Lfence
+			Wait => {
+				let (cr0, sw) = (self.cpu.sys.cr0, self.cpu.fpu.sw);
+				if cr0 & crate::system::CR0_TS != 0 && cr0 & crate::system::CR0_MP != 0 {
+					return Err(fault(vector::NM));
+				}
+				// a pending unmasked x87 exception is reported at the next WAIT
+				if sw & 0x80 != 0 && cr0 & crate::system::CR0_NE != 0 {
+					return Err(fault(vector::MF));
+				}
+				Ok(())
+			}
+			Nop | Pause | Reservednop | Fnop | Endbr32 | Endbr64 | Prefetchnta | Prefetcht0 | Prefetcht1 | Prefetcht2 | Lfence
 			| Mfence | Sfence => Ok(()),
 			Rol | Ror | Rcl | Rcr | Shl | Sal | Shr | Sar => self.shift(),
 			Shld | Shrd => self.shift_double(),

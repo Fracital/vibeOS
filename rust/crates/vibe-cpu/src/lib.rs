@@ -146,6 +146,9 @@ impl Cpu {
 		sys.cr0 = system::CR0_PE | system::CR0_ET;
 		sys.cpl = 3;
 		sys.seg_attr = [0xF3, 0xFB, 0xF3, 0xF3, 0xF3, 0xF3];
+		// an OS that enabled SSE and AVX state (what user code on Windows and Linux sees)
+		sys.cr4 |= system::CR4_OSFXSR | (1 << 10) | (1 << 18);
+		sys.xcr0 = 7;
 		match mode {
 			Mode::Bits64 => {
 				sys.efer = system::EFER_LME | system::EFER_LMA;
