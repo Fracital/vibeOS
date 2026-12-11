@@ -108,6 +108,12 @@ const HKEY_USERS = 0x8000_0003;
 const HKEY_CURRENT_CONFIG = 0x8000_0005;
 const HKEY_DYN_DATA = 0x8000_0006;
 
+// SystemParametersInfo GET actions whose pvParam is a structure or buffer the caller reads
+// back; an unmodelled one fails instead of reporting success over uninitialised memory
+const SPI_GET_ACTIONS_WITH_OUT_STRUCT = new Set([
+	0x0032, 0x0034, 0x0036, 0x003a, 0x003c, 0x003e, 0x0040, // FILTERKEYS, TOGGLEKEYS, MOUSEKEYS, STICKYKEYS, ACCESSTIMEOUT, SERIALKEYS, SOUNDSENTRY
+]);
+
 // bounding box of a GDI region's rect list; an empty region reports all zeros like GetRgnBox
 function regionBounds(rects: ReadonlyArray<{ left: number; top: number; right: number; bottom: number }>): { left: number; top: number; right: number; bottom: number } {
 	if (rects.length === 0) return { left: 0, top: 0, right: 0, bottom: 0 };
@@ -3844,6 +3850,115 @@ export class Win32HleSubsystem {
 	private readStr(addr: number, isWide: boolean, maxLen = 4096): string {
 		if (addr === 0) return '';
 		return isWide ? this.mem.readWString(addr, maxLen) : this.mem.readCString(addr, maxLen);
+	}
+
+	// SystemParametersInfo GET actions with the values a fresh install of the era reports.
+	// Returns false when the action is not one of them; the caller decides between TRUE
+	// (SET actions and plain flags) and failure (SPI_GET_ACTIONS_WITH_OUT_STRUCT).
+	private writeSpiGetValue(uiAction: number, pv: number, isWide: boolean): boolean {
+		const era9x = this.compatProfile === 'win95' || this.compatProfile === 'win98' || this.compatProfile === 'winme';
+		const modern = this.compatProfile === 'win7' || this.compatProfile === 'win81' || this.compatProfile === 'win10' || this.compatProfile === 'win11';
+		const iconFace = this.compatProfile === 'win95' || this.compatProfile === 'win98' || this.compatProfile === 'winnt4'
+			? 'MS Sans Serif'
+			: modern
+				? 'Segoe UI'
+				: 'Tahoma';
+		const lfSize = isWide ? 92 : 60;
+		const iconTitleFont = (base: number): void => {
+			for (let i = 0; i < lfSize; i += 4) this.mem.writeU32(base + i, 0);
+			this.mem.writeU32(base, (modern ? -12 : -11) >>> 0); // lfHeight, 8 pt (9 pt Segoe UI) at 96 dpi
+			this.mem.writeU32(base + 16, 400); // lfWeight FW_NORMAL
+			this.mem.writeU8(base + 23, 0); // ANSI_CHARSET
+			this.writeStr(base + 28, iconFace, isWide, 32);
+		};
+		const dword = (v: number): boolean => {
+			this.mem.writeU32(pv, v >>> 0);
+			return true;
+		};
+		switch (uiAction) {
+			case 0x0001: return dword(1); // SPI_GETBEEP
+			case 0x0003: // SPI_GETMOUSE: threshold1, threshold2, acceleration
+				this.mem.writeU32(pv, 6);
+				this.mem.writeU32(pv + 4, 10);
+				this.mem.writeU32(pv + 8, 1);
+				return true;
+			case 0x0005: return dword(1); // SPI_GETBORDER
+			case 0x000a: return dword(31); // SPI_GETKEYBOARDSPEED
+			case 0x000d: return dword(75); // SPI_ICONHORIZONTALSPACING (pvParam set: query)
+			case 0x000e: return dword(900); // SPI_GETSCREENSAVETIMEOUT
+			case 0x0010: return dword(0); // SPI_GETSCREENSAVEACTIVE
+			case 0x0012: return dword(0); // SPI_GETGRIDGRANULARITY
+			case 0x0016: return dword(1); // SPI_GETKEYBOARDDELAY
+			case 0x0018: return dword(75); // SPI_ICONVERTICALSPACING
+			case 0x0019: return dword(1); // SPI_GETICONTITLEWRAP
+			case 0x001b: return dword(0); // SPI_GETMENUDROPALIGNMENT
+			case 0x001f: // SPI_GETICONTITLELOGFONT
+				iconTitleFont(pv);
+				return true;
+			case 0x0023: return dword(1); // SPI_GETFASTTASKSWITCH
+			case 0x0026: return dword(era9x || this.compatProfile === 'winnt4' ? 0 : 1); // SPI_GETDRAGFULLWINDOWS
+			case 0x002b: // SPI_GETMINIMIZEDMETRICS: cbSize, iWidth, iHorzGap, iVertGap, iArrange
+				this.mem.writeU32(pv + 4, 154);
+				this.mem.writeU32(pv + 8, 0);
+				this.mem.writeU32(pv + 12, 0);
+				this.mem.writeU32(pv + 16, 8); // ARW_HIDE
+				return true;
+			case 0x002d: // SPI_GETICONMETRICS: cbSize, iHorzSpacing, iVertSpacing, iTitleWrap, lfFont
+				this.mem.writeU32(pv + 4, 75);
+				this.mem.writeU32(pv + 8, 75);
+				this.mem.writeU32(pv + 12, 1);
+				iconTitleFont(pv + 16);
+				return true;
+			case 0x0038: return dword(0); // SPI_GETSHOWSOUNDS
+			case 0x0042: // SPI_GETHIGHCONTRAST: cbSize, dwFlags, lpszDefaultScheme
+				this.mem.writeU32(pv + 4, 0);
+				this.mem.writeU32(pv + 8, 0);
+				return true;
+			case 0x0044: return dword(0); // SPI_GETKEYBOARDPREF
+			case 0x0046: return dword(0); // SPI_GETSCREENREADER
+			case 0x0048: // SPI_GETANIMATION: cbSize, iMinAnimate
+				this.mem.writeU32(pv + 4, 0);
+				return true;
+			case 0x004a: return dword(era9x ? 0 : 1); // SPI_GETFONTSMOOTHING
+			case 0x004f: case 0x0050: return dword(0); // SPI_GETLOWPOWERTIMEOUT, SPI_GETPOWEROFFTIMEOUT
+			case 0x0053: case 0x0054: return dword(0); // SPI_GETLOWPOWERACTIVE, SPI_GETPOWEROFFACTIVE
+			case 0x0059: return dword(0x0409_0409); // SPI_GETDEFAULTINPUTLANG, en-US keyboard layout
+			case 0x005e: return dword(0); // SPI_GETMOUSETRAILS
+			case 0x005f: return dword(0); // SPI_GETSNAPTODEFBUTTON
+			case 0x0062: case 0x0064: return dword(4); // SPI_GETMOUSEHOVERWIDTH / HEIGHT
+			case 0x0066: return dword(400); // SPI_GETMOUSEHOVERTIME
+			case 0x0068: return dword(3); // SPI_GETWHEELSCROLLLINES
+			case 0x006a: return dword(400); // SPI_GETMENUSHOWDELAY
+			case 0x006c: return dword(3); // SPI_GETWHEELSCROLLCHARS
+			case 0x006e: return dword(1); // SPI_GETSHOWIMEUI
+			case 0x0070: return dword(10); // SPI_GETMOUSESPEED
+			case 0x0072: return dword(0); // SPI_GETSCREENSAVERRUNNING
+			case 0x0073: // SPI_GETDESKWALLPAPER: no wallpaper is an empty path
+				if (isWide) this.mem.writeU16(pv, 0);
+				else this.mem.writeU8(pv, 0);
+				return true;
+			case 0x1000: case 0x100c: return dword(0); // SPI_GETACTIVEWINDOWTRACKING, SPI_GETACTIVEWNDTRKZORDER
+			case 0x1002: case 0x1004: case 0x1006: return dword(era9x ? 0 : 1); // menu, combo box and list box animation
+			case 0x1008: return dword(this.compatProfile === 'win95' || this.compatProfile === 'winnt4' ? 0 : 1); // SPI_GETGRADIENTCAPTIONS
+			case 0x100a: return dword(0); // SPI_GETKEYBOARDCUES: underlines only after Alt
+			case 0x100e: return dword(1); // SPI_GETHOTTRACKING
+			case 0x1012: case 0x1014: case 0x1016: case 0x1018: return dword(era9x ? 0 : 1); // menu, selection and tooltip fades
+			case 0x101a: return dword(era9x ? 0 : 1); // SPI_GETCURSORSHADOW
+			case 0x101c: case 0x101e: case 0x1020: return dword(0); // mouse sonar, click lock, vanish
+			case 0x1022: return dword(this.compatProfile === 'winxp' || modern ? 1 : 0); // SPI_GETFLATMENU
+			case 0x1024: return dword(this.compatProfile === 'winxp' || modern ? 1 : 0); // SPI_GETDROPSHADOW
+			case 0x103e: return dword(1); // SPI_GETUIEFFECTS
+			case 0x2000: return dword(200_000); // SPI_GETFOREGROUNDLOCKTIMEOUT
+			case 0x2002: return dword(0); // SPI_GETACTIVEWNDTRKTIMEOUT
+			case 0x2004: return dword(3); // SPI_GETFOREGROUNDFLASHCOUNT
+			case 0x2006: return dword(1); // SPI_GETCARETWIDTH
+			case 0x2008: return dword(1200); // SPI_GETMOUSECLICKLOCKTIME
+			case 0x200a: return dword(this.compatProfile === 'winxp' ? 1 : modern ? 2 : 1); // SPI_GETFONTSMOOTHINGTYPE: standard, ClearType on 7+
+			case 0x200c: return dword(1200); // SPI_GETFONTSMOOTHINGCONTRAST
+			case 0x200e: case 0x2010: return dword(1); // SPI_GETFOCUSBORDERWIDTH / HEIGHT
+			default:
+				return false;
+		}
 	}
 
 	private writeStr(addr: number, text: string, isWide: boolean, maxChars?: number): number {
@@ -14438,6 +14553,15 @@ export class Win32HleSubsystem {
 					writeLogFont(pvParam + off, -11, 400, fontFace); // lfStatusFont
 					off += lfSize;
 					writeLogFont(pvParam + off, -11, 400, fontFace); // lfMessageFont
+				} else if (pvParam !== 0 && !this.writeSpiGetValue(uiAction, pvParam, isWide)) {
+					// an SPI_GET* with an out structure this HLE does not model: fail it like a
+					// user32 that lacks the action (Desktop Themes of Windows 98 built a font from
+					// the uninitialised SPI_GETICONTITLELOGFONT LOGFONT, 2 million pixels wide)
+					if (SPI_GET_ACTIONS_WITH_OUT_STRUCT.has(uiAction)) {
+						this.mem.setLastError(87); // ERROR_INVALID_PARAMETER
+						this.returnStdcall(cpu, 0, 4);
+						return;
+					}
 				}
 				this.returnStdcall(cpu, 1, 4);
 				return;
