@@ -675,3 +675,226 @@ test('5. CMPXCHG16B (match, mismatch, unaligned #GP) and 4-level PML4 NX executi
 	assert.equal(pfCr2, BigInt(NX_PAGE), 'CR2 holds faulting NX RIP');
 	assert.equal(pfErr & 0x11n, 0x11n, '#PF error code has P=1 (bit 0) and I/D=1 (bit 4) for NX exec fault');
 });
+
+// IA-32e compatibility mode world modeled on windows wow64: after the trampoline boots into
+// 64-bit mode, the kernel moves its gdt, idt, tss and rsp0 to a high canonical alias (the
+// truncated 32-bit copies in Cpu16 are wrong there) and irets to cpl 3 code at cs 0x23.
+//   kernel gdt: 0x10 kernel cs64, 0x18 kernel ds, 0x20 user cs32 (0x23), 0x28 user ds (0x2b),
+//   0x30 user cs64 (0x33), 0x40 tss64
+const HI = 0xFFFF800000000000n;
+const COMPAT_USER_EIP = 0x9800;
+const COMPAT_USER_ESP = 0x30000;
+const COMPAT_RSP0 = HI + 0x1C000n;
+
+function setupCompatWorld(vm, { userCode, userEflags = 0x002, gates = [] }) {
+	const mem = vm.memory;
+	const ENTRY64 = 0x8000;
+	const IDT = 0x15000;
+	const TSS = 0x16000;
+	const KGDT = 0x17000;
+	const PDPT_HI = 0x14000;
+	const GDTR_PTR = 0x15FE0;
+	const IDTR_PTR = 0x15FF0;
+	const { PML4 } = setupLongModeBoot(vm, ENTRY64);
+
+	// PML4[256] -> 1 GiB supervisor page aliasing phys 0 at 0xffff800000000000
+	writeU64(mem, PML4 + 256 * 8, BigInt(PDPT_HI) | PTE_P | PTE_RW);
+	writeU64(mem, PDPT_HI, 0n | PTE_P | PTE_RW | PTE_PS);
+
+	writeU64(mem, KGDT + 0x10, 0x00209A0000000000n);
+	writeU64(mem, KGDT + 0x18, 0x00CF92000000FFFFn);
+	writeU64(mem, KGDT + 0x20, 0x00CFFA000000FFFFn);
+	writeU64(mem, KGDT + 0x28, 0x00CFF2000000FFFFn);
+	writeU64(mem, KGDT + 0x30, 0x0020FA0000000000n);
+	writeTss64Desc(mem, KGDT, 0x40, HI + BigInt(TSS), 0x67);
+	writeU64(mem, TSS + 4, COMPAT_RSP0);
+
+	mem.write16(GDTR_PTR, 0x4F);
+	writeU64(mem, GDTR_PTR + 2, HI + BigInt(KGDT));
+	mem.write16(IDTR_PTR, 0x0FFF);
+	writeU64(mem, IDTR_PTR + 2, HI + BigInt(IDT));
+	for (const g of gates) {
+		writeIdt64Gate(mem, IDT, g.vector, 0x10, BigInt(g.handler), 0, g.dpl ?? 0, g.type ?? 0xE);
+	}
+
+	// kernel: lgdt, lidt, ltr 0x40, ds = es = 0x2b, then iretq to 0x23:COMPAT_USER_EIP at cpl 3
+	writeBytes(mem, ENTRY64, [
+		0x48, 0xB8, ...u64le(BigInt(GDTR_PTR)), // mov rax, GDTR_PTR
+		0x0F, 0x01, 0x10, // lgdt [rax]
+		0x48, 0xB8, ...u64le(BigInt(IDTR_PTR)), // mov rax, IDTR_PTR
+		0x0F, 0x01, 0x18, // lidt [rax]
+		0x66, 0xB8, 0x40, 0x00, // mov ax, 0x40
+		0x0F, 0x00, 0xD8, // ltr ax
+		0x66, 0xB8, 0x2B, 0x00, // mov ax, 0x2b
+		0x8E, 0xD8, // mov ds, ax
+		0x8E, 0xC0, // mov es, ax
+		0x6A, 0x2B, // push 0x2b (ss)
+		0x68, ...u32le(COMPAT_USER_ESP), // push esp
+		0x68, ...u32le(userEflags), // push rflags
+		0x6A, 0x23, // push 0x23 (cs)
+		0x68, ...u32le(COMPAT_USER_EIP), // push rip
+		0x48, 0xCF, // iretq
+	]);
+	writeBytes(mem, COMPAT_USER_EIP, userCode);
+}
+
+// run until compatibility mode user code reaches `eip`
+function runToCompatEip(vm, eip, budget = 400) {
+	for (let i = 0; i < budget; i++) {
+		if (!vm.cpu.isLongMode64() && vm.cpu.cs === 0x23 && vm.cpu.eip === eip) return true;
+		if (!vm.cpu.step()) return false;
+	}
+	return false;
+}
+
+test('6. #PF in IA-32e compatibility mode dispatches through the 64-bit IDT with an RSP0 switch and IRETQ back to cs 0x23', () => {
+	const vm = new VibeDosMachine({ memoryMb: 16 });
+	const mem = vm.memory;
+	const PF_HANDLER = 0x8500;
+	const SPIN = COMPAT_USER_EIP + 15;
+	setupCompatWorld(vm, {
+		gates: [{ vector: 14, handler: PF_HANDLER }],
+		userCode: [
+			0xA1, ...u32le(0x00600000), // mov eax, [0x600000] (unmapped) -> #PF
+			0xC7, 0x05, ...u32le(0x9F30), ...u32le(0x600DF00D), // mov dword [0x9f30], 0x600df00d
+			0xEB, 0xFE, // jmp $
+		],
+	});
+
+	// 64-bit #PF handler: record the frame, skip the 5-byte faulting load, iretq
+	writeBytes(mem, PF_HANDLER, [
+		0x58, // pop rax (error code)
+		0x48, 0xA3, ...u64le(0x9F00n),
+		0x0F, 0x20, 0xD0, // mov rax, cr2
+		0x48, 0xA3, ...u64le(0x9F08n),
+		0x48, 0x8B, 0x44, 0x24, 0x08, // mov rax, [rsp + 8] (cs)
+		0x48, 0xA3, ...u64le(0x9F10n),
+		0x48, 0x8B, 0x44, 0x24, 0x20, // mov rax, [rsp + 32] (ss)
+		0x48, 0xA3, ...u64le(0x9F18n),
+		0x48, 0x8B, 0x44, 0x24, 0x18, // mov rax, [rsp + 24] (rsp)
+		0x48, 0xA3, ...u64le(0x9F20n),
+		0x48, 0x89, 0xE0, // mov rax, rsp
+		0x48, 0xA3, ...u64le(0x9F28n),
+		0x48, 0x83, 0x04, 0x24, 0x05, // add qword [rsp], 5
+		0x48, 0xCF, // iretq
+	]);
+
+	assert.ok(runToCompatEip(vm, SPIN), 'compatibility mode code resumed after the #PF handler');
+	assert.equal(vm.cpu.halted, false, 'no triple fault');
+	assert.equal(vm.cpu.isLongModeActive(), true);
+	assert.equal(vm.cpu.isLongMode64(), false, 'IRETQ to cs 0x23 hands execution back to Cpu16');
+	assert.equal(vm.cpu.cpl, 3);
+	assert.equal(mem.read32(0x9F30) >>> 0, 0x600DF00D, 'user code continued after the faulting load');
+	assert.equal(readU64(mem, 0x9F00), 0x4n, 'error code: user read of a not-present page');
+	assert.equal(readU64(mem, 0x9F08), 0x600000n, 'CR2 holds the faulting compatibility mode address');
+	assert.equal(readU64(mem, 0x9F10), 0x23n, '64-bit frame saved cs 0x23');
+	assert.equal(readU64(mem, 0x9F18), 0x2Bn, '64-bit frame saved ss 0x2b');
+	assert.equal(readU64(mem, 0x9F20), BigInt(COMPAT_USER_ESP), '64-bit frame saved the user esp');
+	assert.equal(readU64(mem, 0x9F28), COMPAT_RSP0 - 40n, 'handler ran on the 64-bit TSS RSP0 stack');
+	assert.equal(vm.cpu.x64.gdtr.base, HI + 0x17000n, 'high GDT base survived the mode switches');
+	assert.equal(vm.cpu.x64.tr.base, HI + 0x16000n, 'high TSS base survived the mode switches');
+});
+
+test('7. INT n and an APIC IRQ in IA-32e compatibility mode use 64-bit IDT gates and return to cs 0x23', () => {
+	const vm = new VibeDosMachine({ memoryMb: 16 });
+	const mem = vm.memory;
+	const INT41_HANDLER = 0x8600;
+	const IRQ50_HANDLER = 0x8680;
+	const SPIN = COMPAT_USER_EIP + 12;
+	setupCompatWorld(vm, {
+		userEflags: 0x202,
+		gates: [
+			{ vector: 0x41, handler: INT41_HANDLER, dpl: 3, type: 0xF },
+			{ vector: 0x50, handler: IRQ50_HANDLER },
+		],
+		userCode: [
+			0xCD, 0x41, // int 0x41
+			0xC7, 0x05, ...u32le(0x9F40), ...u32le(0x11111111), // mov dword [0x9f40], 0x11111111
+			0xEB, 0xFE, // jmp $
+		],
+	});
+
+	// int 0x41 (dpl 3 trap gate): record saved cs and return rip
+	writeBytes(mem, INT41_HANDLER, [
+		0x48, 0x8B, 0x44, 0x24, 0x08, // mov rax, [rsp + 8]
+		0x48, 0xA3, ...u64le(0x9F48n),
+		0x48, 0x8B, 0x04, 0x24, // mov rax, [rsp]
+		0x48, 0xA3, ...u64le(0x9F50n),
+		0x48, 0xCF,
+	]);
+
+	// irq 0x50: record saved cs and rflags
+	writeBytes(mem, IRQ50_HANDLER, [
+		0x48, 0x8B, 0x44, 0x24, 0x08, // mov rax, [rsp + 8]
+		0x48, 0xA3, ...u64le(0x9F58n),
+		0x48, 0x8B, 0x44, 0x24, 0x10, // mov rax, [rsp + 16]
+		0x48, 0xA3, ...u64le(0x9F60n),
+		0x48, 0xCF,
+	]);
+
+	assert.ok(runToCompatEip(vm, SPIN), 'user code reached its spin loop after int 0x41');
+	assert.equal(readU64(mem, 0x9F48), 0x23n, 'int 0x41 frame saved cs 0x23');
+	assert.equal(readU64(mem, 0x9F50), BigInt(COMPAT_USER_EIP + 2), 'int 0x41 frame saved the next eip');
+	assert.equal(mem.read32(0x9F40) >>> 0, 0x11111111);
+
+	mem.write32(0xFEE000F0, 0x1FF);
+	vm.apic.raiseVector(0x50, false);
+	vm.cpu.step();
+	assert.equal(vm.cpu.isLongMode64(), true, 'IRQ moved execution into the 64-bit handler');
+	vm.cpu.run(50);
+	assert.equal(readU64(mem, 0x9F58), 0x23n, 'IRQ frame saved cs 0x23');
+	assert.notEqual(readU64(mem, 0x9F60) & 0x200n, 0n, 'IRQ frame saved IF=1');
+	assert.equal(vm.cpu.halted, false, 'no triple fault');
+	assert.equal(vm.cpu.isLongMode64(), false, 'IRETQ returned to compatibility mode');
+	assert.equal(vm.cpu.cs, 0x23);
+	assert.equal(vm.cpu.eip, SPIN);
+});
+
+test('8. WOW64 far call and far jmp from cs 0x23 to cs 0x33 and back (retf, jmp far m16:32)', () => {
+	const vm = new VibeDosMachine({ memoryMb: 16 });
+	const mem = vm.memory;
+	const FAR64_A = 0x8700;
+	const FAR64_B = 0x8780;
+	const BACK32 = COMPAT_USER_EIP + 0x40;
+	const FAR_PTR = 0x9E00;
+	setupCompatWorld(vm, {
+		userCode: [
+			0x9A, ...u32le(FAR64_A), ...u16le(0x33), // call far 0x33:FAR64_A
+			0xC7, 0x05, ...u32le(0x9F70), ...u32le(0xC0FFEE00), // mov dword [0x9f70], 0xc0ffee00
+			0xEA, ...u32le(FAR64_B), ...u16le(0x33), // jmp far 0x33:FAR64_B
+		],
+	});
+	writeBytes(mem, BACK32, [
+		0xC7, 0x05, ...u32le(0x9F78), ...u32le(0x32323232), // mov dword [0x9f78], 0x32323232
+		0xEB, 0xFE, // jmp $
+	]);
+	writeBytes(mem, FAR_PTR, [...u32le(BACK32), ...u16le(0x23)]);
+
+	// 64-bit side of the call: a real 64-bit store, record rsp, then a 32-bit retf
+	writeBytes(mem, FAR64_A, [
+		0x48, 0xB8, ...u64le(0x1122334455667788n), // mov rax, imm64
+		0x48, 0xA3, ...u64le(0x9F60n),
+		0x48, 0x89, 0xE0, // mov rax, rsp
+		0x48, 0xA3, ...u64le(0x9F68n),
+		0xCB, // retf (32-bit operands)
+	]);
+
+	// 64-bit side of the jmp: mark it, then jmp far [FAR_PTR] (m16:32) back to 0x23:BACK32
+	writeBytes(mem, FAR64_B, [
+		0x48, 0xC7, 0x04, 0x25, ...u32le(0x9F74), ...u32le(0xBEEF), // mov qword [0x9f74], 0xbeef
+		0xFF, 0x2C, 0x25, ...u32le(FAR_PTR), // jmp far [FAR_PTR]
+	]);
+
+	assert.ok(runToCompatEip(vm, BACK32 + 10), 'reached the compatibility mode spin loop');
+	assert.equal(vm.cpu.halted, false);
+	assert.equal(readU64(mem, 0x9F60), 0x1122334455667788n, 'cs 0x33 code ran as 64-bit code');
+	assert.equal(readU64(mem, 0x9F68), BigInt(COMPAT_USER_ESP - 8), 'call far from cs 0x23 pushed a 32-bit cs:eip');
+	assert.equal(mem.read32(0x9F70) >>> 0, 0xC0FFEE00, 'retf returned to the 32-bit caller');
+	assert.equal(mem.read32(0x9F74) >>> 0, 0xBEEF, 'jmp far reached cs 0x33');
+	assert.equal(mem.read32(0x9F78) >>> 0, 0x32323232, 'jmp far m16:32 returned to cs 0x23');
+	assert.equal(vm.cpu.isLongMode64(), false);
+	assert.equal(vm.cpu.cs, 0x23);
+	assert.equal(vm.cpu.cpl, 3);
+	assert.equal(vm.cpu.esp >>> 0, COMPAT_USER_ESP, 'stack balanced after the round trip');
+	assert.equal(vm.cpu.x64.gdtr.base, HI + 0x17000n, 'high GDT base survived the mode switches');
+});

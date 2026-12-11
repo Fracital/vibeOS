@@ -1325,6 +1325,28 @@ export class X64Engine {
 		return val;
 	}
 
+	private pushSized(size: number, val: bigint): void {
+		if (size === 8) {
+			this.push64(val);
+			return;
+		}
+		if (size === 2) {
+			this.push16(Number(val & 0xFFFFn));
+			return;
+		}
+		const nextRsp = (this.regs[REG_RSP] - 4n) & MASK64;
+		this.writeV32(nextRsp, Number(val & 0xFFFFFFFFn), this.cpl, true);
+		this.regs[REG_RSP] = nextRsp;
+	}
+
+	private popSized(size: number): bigint {
+		if (size === 8) return this.pop64();
+		if (size === 2) return BigInt(this.pop16());
+		const val = BigInt(this.readV32(this.regs[REG_RSP], 'read', this.cpl, true) >>> 0);
+		this.regs[REG_RSP] = (this.regs[REG_RSP] + 4n) & MASK64;
+		return val;
+	}
+
 	private push16(val: number): void {
 		const nextRsp = (this.regs[REG_RSP] - 2n) & MASK64;
 		this.writeV16(nextRsp, val, this.cpl, true);
@@ -2106,8 +2128,12 @@ export class X64Engine {
 			case 0xCB: {
 				// RETF [imm16]
 				const imm = op === 0xCA ? BigInt(this.fetchU16()) : 0n;
-				const newRip = this.pop64();
-				const newCs = Number(this.pop64() & 0xFFFFn);
+
+				// far ret defaults to 32-bit operands in 64-bit mode: wow64 code reached by a
+				// compatibility mode call far 0x33 returns with a plain retf popping 4 + 4 bytes
+				const sz = p.rexW ? 8 : p.p66 ? 2 : 4;
+				const newRip = this.popSized(sz);
+				const newCs = Number(this.popSized(sz) & 0xFFFFn);
 				this.rip = newRip;
 				this.cs = newCs;
 				this.cpl = newCs & 3;
@@ -2141,16 +2167,22 @@ export class X64Engine {
 					this.regs[REG_RSP] = newRsp;
 					this.ss = newSs;
 				} else {
-					const newRip = BigInt(this.readV32(this.regs[REG_RSP], 'read', this.cpl, true));
-					this.regs[REG_RSP] = (this.regs[REG_RSP] + 4n) & MASK64;
-					const newCs = this.readV32(this.regs[REG_RSP], 'read', this.cpl, true) & 0xFFFF;
-					this.regs[REG_RSP] = (this.regs[REG_RSP] + 4n) & MASK64;
-					const newRflags = BigInt(this.readV32(this.regs[REG_RSP], 'read', this.cpl, true));
-					this.regs[REG_RSP] = (this.regs[REG_RSP] + 4n) & MASK64;
+					// iretd/iretw in 64-bit mode still pop ss:esp, which wow64 uses to return
+					// to a compatibility mode frame built with 32-bit slots
+					const sz = p.p66 ? 2 : 4;
+					const newRip = this.popSized(sz);
+					const newCs = Number(this.popSized(sz) & 0xFFFFn);
+					const newRflags = this.popSized(sz);
+					const newRsp = this.popSized(sz);
+					const newSs = Number(this.popSized(sz) & 0xFFFFn);
 					this.rip = newRip;
 					this.cs = newCs;
 					this.cpl = newCs & 3;
-					this.rflags = (newRflags & 0x3F7FD7n) | 0x2n;
+					this.rflags = sz === 2
+						? (this.rflags & ~0xFFFFn) | (newRflags & 0x7FD7n) | 0x2n
+						: (newRflags & 0x3F7FD7n) | 0x2n;
+					this.regs[REG_RSP] = newRsp;
+					this.ss = newSs;
 				}
 				return;
 			}
@@ -2481,8 +2513,10 @@ export class X64Engine {
 			const sz = p.rexW ? 8 : 4;
 			const targetRip = this.readV(addr, sz, m.isStack);
 			const targetCs = this.readV16((addr + BigInt(sz)) & MASK64, 'read', this.cpl, m.isStack);
-			this.push64(BigInt(this.cs));
-			this.push64(this.rip);
+
+			// the return frame uses the operand size, so a 32-bit far call pairs with a 32-bit retf
+			this.pushSized(sz, BigInt(this.cs));
+			this.pushSized(sz, this.rip);
 			this.cs = targetCs;
 			this.rip = targetRip;
 			return;
@@ -2873,7 +2907,8 @@ export class X64Engine {
 				if (p.rexW && !isCanonicalAddress(targetRip)) {
 					throw new X64Fault(VEC_GP, 0, undefined, 'Non-canonical SYSRETQ RIP');
 				}
-				this.rip = targetRip;
+				// sysretl returns to compatibility mode, where only ecx is the return eip
+				this.rip = p.rexW ? targetRip : targetRip & 0xFFFFFFFFn;
 				this.rflags = (this.regs[REG_R11] & 0x3C7FD7n) | 0x2n;
 				const base = Number((this.msr.star >> 48n) & 0xFFFFn);
 				if (p.rexW) {

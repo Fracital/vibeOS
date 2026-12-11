@@ -16,6 +16,7 @@ import {
 	CpuIdController,
 	EFER_LMA,
 	EFER_NXE,
+	EFER_SCE,
 	MSR_IA32_CSTAR,
 	MSR_IA32_EFER,
 	MSR_IA32_FS_BASE,
@@ -56,6 +57,7 @@ import {
 	EXC_DF,
 	EXC_GP,
 	EXC_NP,
+	EXC_PF,
 	EXC_UD,
 	type SegmentReg,
 	type SystemSegReg,
@@ -144,6 +146,28 @@ function sign16(v: number): number {
 
 function sign32(v: number): number {
 	return v | 0;
+}
+
+const MASK64 = 0xFFFFFFFFFFFFFFFFn;
+
+// cpu16 keeps only the low 32 bits of the gdt, idt, ldt and tss bases, while a 64-bit kernel
+// (windows 11: gdt at 0xfffff8020d361fb0) places them above 4 GiB. x64 holds the full base, so
+// it wins whenever cpu16 has not loaded a different table since.
+function widenTableBase(full: bigint, low32: number): bigint {
+	return (Number(full & 0xFFFFFFFFn) >>> 0) === (low32 >>> 0) ? full : BigInt(low32 >>> 0);
+}
+
+// map a 32-bit linear address that cpu16 derived from a truncated table base back onto the
+// full 64-bit table address, or null when the address is not inside that table.
+function widenTableLinear(full: bigint, limit: number, low32: number, addr: number): bigint | null {
+	if ((full >> 32n) === 0n) return null;
+	const lo = Number(full & 0xFFFFFFFFn) >>> 0;
+	if (lo !== (low32 >>> 0)) return null;
+	const delta = ((addr >>> 0) - lo) >>> 0;
+
+	// the 16 spare bytes cover the upper half of 16-byte long mode tss and gate descriptors
+	if (delta > (limit >>> 0) + 16) return null;
+	return (full + BigInt(delta)) & MASK64;
 }
 
 interface ModRmResult {
@@ -273,10 +297,28 @@ export class Cpu16 {
 			memory.onSmcWrite = prevOnSmcWrite;
 		}
 		this.descMem = {
-			read8: (addr: number) => this.mmu.readLinear8(addr, false),
-			read16: (addr: number) => this.mmu.readLinear16(addr, false),
-			read32: (addr: number) => this.mmu.readLinear32(addr, false),
-			write8: (addr: number, val: number) => this.mmu.writeLinear8(addr, val, false),
+			read8: (addr: number) =>
+				this.mmu.eferLma && !this.longMode64Active
+					? this.readCompatSystemLinear(addr, 1)
+					: this.mmu.readLinear8(addr, false),
+			read16: (addr: number) =>
+				this.mmu.eferLma && !this.longMode64Active
+					? this.readCompatSystemLinear(addr, 2)
+					: this.mmu.readLinear16(addr, false),
+			read32: (addr: number) =>
+				this.mmu.eferLma && !this.longMode64Active
+					? this.readCompatSystemLinear(addr, 4)
+					: this.mmu.readLinear32(addr, false),
+			write8: (addr: number, val: number) => {
+				if (this.mmu.eferLma && !this.longMode64Active) {
+					const lin = this.widenCompatSystemLinear(addr);
+					if (lin !== null) {
+						this.x64.phys.writeU8(this.translateCompatSystemLinear(lin, 'write'), val & 0xFF);
+						return;
+					}
+				}
+				this.mmu.writeLinear8(addr, val, false);
+			},
 		};
 		this.hvWasm =
 			!isAp && memory.wasmMemory !== null && !memory.isShared
@@ -538,16 +580,18 @@ export class Cpu16 {
 		x.cr2 = BigInt(this.mmu.cr2 >>> 0);
 		x.cr3 = BigInt(this.mmu.cr3 >>> 0);
 		x.cr4 = BigInt(this.mmu.cr4 >>> 0);
-		x.gdtr = { base: BigInt(this.gdtr.base >>> 0), limit: this.gdtr.limit & 0xFFFF };
-		x.idtr = { base: BigInt(this.idtr.base >>> 0), limit: this.idtr.limit & 0xFFFF };
+		// compatibility mode code re-enters here on every interrupt and heaven's gate far jump, so
+		// keep the 64-bit table bases instead of truncating them to cpu16's 32-bit copies.
+		x.gdtr = { base: widenTableBase(x.gdtr.base, this.gdtr.base), limit: this.gdtr.limit & 0xFFFF };
+		x.idtr = { base: widenTableBase(x.idtr.base, this.idtr.base), limit: this.idtr.limit & 0xFFFF };
 		x.ldtr = {
 			selector: this.ldtr.selector & 0xFFFF,
-			base: BigInt(this.ldtr.base >>> 0),
+			base: widenTableBase(x.ldtr.base, this.ldtr.base),
 			limit: this.ldtr.limit >>> 0,
 		};
 		x.tr = {
 			selector: this.tr.selector & 0xFFFF,
-			base: BigInt(this.tr.base >>> 0),
+			base: widenTableBase(x.tr.base, this.tr.base),
 			limit: this.tr.limit >>> 0,
 		};
 		x.es = this.sregs[SREG_ES] & 0xFFFF;
@@ -661,6 +705,137 @@ export class Cpu16 {
 		}
 		this.longMode64Active = false;
 		this.codePageLinear = -1;
+	}
+
+	// ia-32e compatibility mode: long mode is active but cs is a 32-bit or 16-bit segment
+	// (wow64 user code at cs 0x23). events here must use the 64-bit idt, not the legacy walker.
+	isCompatibilityMode(): boolean {
+		return this.mmu.eferLma && !this.longMode64Active && this.pmode && !this.v86;
+	}
+
+	private widenCompatSystemLinear(addr: number): bigint | null {
+		const x = this.x64;
+		return (
+			widenTableLinear(x.gdtr.base, x.gdtr.limit, this.gdtr.base, addr) ??
+			widenTableLinear(x.idtr.base, x.idtr.limit, this.idtr.base, addr) ??
+			widenTableLinear(x.tr.base, x.tr.limit, this.tr.base, addr) ??
+			widenTableLinear(x.ldtr.base, x.ldtr.limit, this.ldtr.base, addr)
+		);
+	}
+
+	private translateCompatSystemLinear(lin: bigint, access: 'read' | 'write'): bigint {
+		const x = this.x64;
+
+		// compatibility mode cpl 0 code may have reloaded cr3 since x64 last ran
+		if ((Number(x.cr3 & 0xFFFFFFFFn) >>> 0) !== (this.mmu.cr3 >>> 0)) {
+			x.cr3 = BigInt(this.mmu.cr3 >>> 0);
+			x.syncMmu();
+			x.mmu.flushTlb(true);
+		}
+		try {
+			return x.mmu.translate(lin, access, 0);
+		} catch (err) {
+			if (err instanceof X64Fault) {
+				throw new CpuException(err.vector, err.errorCode ?? 0, Number(lin & 0xFFFFFFFFn) >>> 0);
+			}
+			throw err;
+		}
+	}
+
+	private readCompatSystemLinear(addr: number, size: 1 | 2 | 4): number {
+		const lin = this.widenCompatSystemLinear(addr);
+		if (lin === null) {
+			if (size === 1) return this.mmu.readLinear8(addr, false);
+			if (size === 2) return this.mmu.readLinear16(addr, false);
+			return this.mmu.readLinear32(addr, false);
+		}
+		let val = 0;
+		for (let i = 0; i < size; i++) {
+			const paddr = this.translateCompatSystemLinear((lin + BigInt(i)) & MASK64, 'read');
+			val |= (this.x64.phys.readU8(paddr) & 0xFF) << (i * 8);
+		}
+		return val >>> 0;
+	}
+
+	// deliver an exception, irq or int n raised in compatibility mode through the 64-bit idt
+	// with X64Engine.deliverInterrupt, then hand execution to whichever engine owns the new cs.
+	private dispatchCompatInterrupt(
+		vec: number,
+		errorCode: number | undefined,
+		isSoftwareInt: boolean,
+		isException: boolean,
+	): void {
+		this.halted = false;
+		this.enterLongMode64();
+		const x = this.x64;
+		const saved = {
+			cpl: x.cpl,
+			cs: x.cs,
+			ss: x.ss,
+			rsp: x.regs[4],
+			rflags: x.rflags,
+			rip: x.rip,
+		};
+		const restore = (): void => {
+			x.cpl = saved.cpl;
+			x.cs = saved.cs;
+			x.ss = saved.ss;
+			x.regs[4] = saved.rsp;
+			x.rflags = saved.rflags;
+			x.rip = saved.rip;
+		};
+		const attempt = (v: number, ec: number | undefined, soft: boolean): X64Fault | null => {
+			try {
+				x.deliverInterrupt(v, ec, soft);
+				return null;
+			} catch (err) {
+				if (!(err instanceof X64Fault)) throw err;
+				restore();
+				if (err.vector === EXC_PF && err.cr2 !== undefined) {
+					x.cr2 = err.cr2;
+				}
+				return err;
+			}
+		};
+
+		let fault = attempt(vec, errorCode, isSoftwareInt);
+		if (fault !== null && !isException) {
+			// a software int or irq whose delivery faults raises that fault instead (int n dpl
+			// violations become #GP), and only a second failure escalates to #DF
+			fault = attempt(fault.vector, fault.errorCode, false);
+		}
+		if (fault !== null && (vec & 0xFF) !== EXC_DF) {
+			fault = attempt(EXC_DF, 0, false);
+		}
+		if (fault !== null) {
+			// triple fault: stop like the legacy path does, but report the 64-bit cause
+			this.lastX64Fault = fault;
+			x.halted = true;
+		}
+		this.mirrorX64State();
+
+		// -1 forces a cs descriptor reload, so a failed delivery drops back to compatibility mode
+		this.syncX64CsAndCheckExit(-1);
+	}
+
+	// syscall from compatibility mode enters the 64-bit kernel at IA32_CSTAR
+	private compatSyscall(): void {
+		if ((this.msrBank.efer & EFER_SCE) === 0n) {
+			throw new CpuException(EXC_UD);
+		}
+		const nextEip = this.eip >>> 0;
+		this.enterLongMode64();
+		const x = this.x64;
+		const kernelCs = Number((x.msr.star >> 32n) & 0xFFFCn);
+		x.regs[1] = BigInt(nextEip);
+		x.regs[11] = x.rflags & ~0x10000n;
+		x.cs = kernelCs;
+		x.ss = (kernelCs + 8) & 0xFFFF;
+		x.cpl = 0;
+		x.rip = x.msr.cstar;
+		x.rflags = ((x.rflags & ~x.msr.fmask) & ~0x10000n) | 0x2n;
+		this.mirrorX64State();
+		this.syncX64CsAndCheckExit(-1);
 	}
 
 	private mirrorX64State(): void {
@@ -818,6 +993,12 @@ export class Cpu16 {
 		this.x64.cr3 = 0n;
 		this.x64.cr4 = 0n;
 		this.x64.cr8 = 0n;
+
+		// stale 64-bit table bases would otherwise be widened onto the next boot's tables
+		this.x64.gdtr = { base: 0n, limit: 0xFFFF };
+		this.x64.idtr = { base: 0n, limit: 0x03FF };
+		this.x64.ldtr = { selector: 0, base: 0n, limit: 0 };
+		this.x64.tr = { selector: 0, base: 0n, limit: 0 };
 		this.x64.msr.reset();
 		this.x64.xcr0 = 1n;
 		this.x64.halted = false;
@@ -2499,6 +2680,10 @@ export class Cpu16 {
 			this.ip = ivt.off;
 			return;
 		}
+		if (this.isCompatibilityMode()) {
+			this.dispatchCompatInterrupt(vec, undefined, isSoftwareInt, false);
+			return;
+		}
 		dispatchProtectedInterrupt(this, vec, isSoftwareInt, null);
 	}
 
@@ -2509,6 +2694,10 @@ export class Cpu16 {
 		this.eip = faultEip >>> 0;
 		if (!this.pmode) {
 			this.softwareInterrupt(err.vector, false);
+			return;
+		}
+		if (this.isCompatibilityMode()) {
+			this.dispatchCompatInterrupt(err.vector, err.errorCode ?? undefined, false, true);
 			return;
 		}
 		if (this.inDoubleFault) {
@@ -4350,6 +4539,9 @@ export class Cpu16 {
 						let base = this.readMem32(m.segIdx, (m.off + 2) >>> 0);
 						if (!this.op32) base &= 0x00FFFFFF;
 						this.gdtr = { base: base >>> 0, limit };
+
+						// a 32-bit lgdt replaces the whole base, so x64 must not keep old high bits
+						this.x64.gdtr = { base: BigInt(base >>> 0), limit };
 						return;
 					}
 					case 3: { // LIDT m
@@ -4359,6 +4551,7 @@ export class Cpu16 {
 						let base = this.readMem32(m.segIdx, (m.off + 2) >>> 0);
 						if (!this.op32) base &= 0x00FFFFFF;
 						this.idtr = { base: base >>> 0, limit };
+						this.x64.idtr = { base: BigInt(base >>> 0), limit };
 						return;
 					}
 					case 4: { // SMSW rm16/32
@@ -4457,6 +4650,12 @@ export class Cpu16 {
 				}
 				return;
 			}
+
+			// SYSCALL: cpu16 only sees it in compatibility mode, legacy modes raise #UD
+			case 0x05:
+				if (!this.isCompatibilityMode()) throw new CpuException(EXC_UD);
+				this.compatSyscall();
+				return;
 
 			// CLTS
 			case 0x06:
