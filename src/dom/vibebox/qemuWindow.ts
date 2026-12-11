@@ -7,6 +7,7 @@ import { getHostProcess } from '../hostProcessRegistry';
 import { VIBEDOS_NET_TOOLS_SLOT, getDefaultVms, vibeBoxStore } from './model';
 import type { VmConfig } from './model';
 import { VibeDosSession, type VibeDosGpuInfo, type VibeDosShaderMode } from './vibeDosBridge';
+import { createPerfOverlay, isPerfOverlayEnabled, setPerfOverlayEnabled } from './perfOverlay';
 import type { VmProcessMeta, VmSession } from './session';
 
 export type StandaloneEngine = 'vibedos';
@@ -324,6 +325,16 @@ export function openQemuWindow(api: DesktopAPI, options: QemuWindowOptions): Qem
 			picker.hidden = Boolean(activeConfig && options.autoStart !== false);
 
 			vgaPage.append(vgaStage, overlay, picker);
+
+			const perfOverlay = createPerfOverlay(vgaPage, () => {
+				if (!(session instanceof VibeDosSession)) return null;
+				return {
+					hostFps: session.getGpuInfo()?.uploadsPerSec ?? null,
+					guestFrames: session.getGuestFrameCounter(),
+					instructions: session.getInstructionCounter(),
+				};
+			});
+			perfOverlay.setEnabled(isPerfOverlayEnabled());
 
 			// Page 2: serial0
 			const serialPage = document.createElement('div');
@@ -1259,6 +1270,16 @@ export function openQemuWindow(api: DesktopAPI, options: QemuWindowOptions): Qem
 									applyViewportScale();
 								},
 							},
+							{
+								label: 'FPS / MIPS _Overlay',
+								kind: 'check',
+								checked: perfOverlay.isEnabled(),
+								activate: () => {
+									const next = !perfOverlay.isEnabled();
+									setPerfOverlayEnabled(next);
+									perfOverlay.setEnabled(next);
+								},
+							},
 							'separator',
 							{
 								label: '_Mouse Integration',
@@ -1407,16 +1428,8 @@ export function openQemuWindow(api: DesktopAPI, options: QemuWindowOptions): Qem
 			});
 			resizeObserver.observe(vgaPage);
 
-			// Live IPS and FPS telemetry loop
-			let rafFrames = 0;
-			let rafId = 0;
-			const tickFrame = (): void => {
-				if (disposed) return;
-				if (running && !paused && activeTab === 'vga') rafFrames++;
-				rafId = requestAnimationFrame(tickFrame);
-			};
-			rafId = requestAnimationFrame(tickFrame);
-
+			// Live IPS and FPS telemetry: FPS is the frames the runner presented (GPU worker
+			// uploads per second), read once a second instead of counting animation frames here
 			let lastInsns = 0;
 			let lastSampleMs = performance.now();
 			const perfTimer = window.setInterval(() => {
@@ -1424,8 +1437,7 @@ export function openQemuWindow(api: DesktopAPI, options: QemuWindowOptions): Qem
 				const now = performance.now();
 				const dtSec = Math.max(0.1, (now - lastSampleMs) / 1000);
 				lastSampleMs = now;
-				const fps = Math.round(rafFrames / dtSec);
-				rafFrames = 0;
+				const fps = session instanceof VibeDosSession ? (session.getGpuInfo()?.uploadsPerSec ?? 0) : 0;
 
 				if (!running || paused) {
 					statusPerf.textContent = '0 FPS';
@@ -1467,7 +1479,7 @@ export function openQemuWindow(api: DesktopAPI, options: QemuWindowOptions): Qem
 				window.removeEventListener('keydown', onKeyDown, true);
 				document.removeEventListener('pointerlockchange', onPointerLockChange);
 				resizeObserver.disconnect();
-				cancelAnimationFrame(rafId);
+				perfOverlay.destroy();
 				clearInterval(perfTimer);
 				unsubFocus?.();
 				unsubGpuInfo?.();

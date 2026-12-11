@@ -817,6 +817,7 @@ export class VibeDosSession implements VmSession {
 	private cableConnected = false;
 	private startedAt: number | null = null;
 	private instructionCount = 0;
+	private guestFrameSeq = 0;
 	private diskReads = 0;
 	private diskWrites = 0;
 	private nativeWidth = 720;
@@ -866,6 +867,11 @@ export class VibeDosSession implements VmSession {
 
 	getInstructionCounter(): number {
 		return this.instructionCount;
+	}
+
+	// framebuffer updates the guest has published so far (FPS / MIPS overlay)
+	getGuestFrameCounter(): number {
+		return this.guestFrameSeq;
 	}
 
 	getGpuInfo(): VibeDosGpuInfo | null {
@@ -1832,6 +1838,7 @@ export class VibeDosSession implements VmSession {
 				if (typeof msg.threadCount === 'number' && msg.threadCount > 0) {
 					this.threadCount = msg.threadCount;
 				}
+				if (typeof msg.frameSeq === 'number') this.guestFrameSeq = msg.frameSeq;
 				return;
 			}
 

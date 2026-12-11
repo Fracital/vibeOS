@@ -2199,6 +2199,56 @@
 	display: none !important;
 }
 
+/* 640x480 BIOS splash canvas in its 4:3 contain box (the overlay is a size container) */
+.vb-bios-stage {
+	position: relative;
+	width: min(100cqw, calc(100cqh * 4 / 3));
+	aspect-ratio: 4 / 3;
+	flex: none;
+}
+
+.vb-bios-stage > canvas {
+	position: absolute;
+	inset: 0;
+}
+
+/* POST bar fill over the track drawn at (196, 264) 248x4 on the 640x480 canvas */
+.vb-bios-bar-fill {
+	position: absolute;
+	left: 30.625%;
+	top: 55%;
+	width: 38.75%;
+	height: 0.8334%;
+	background: #007db8;
+	transform-origin: 0 50%;
+	transform: scaleX(0);
+	will-change: transform;
+}
+
+.vb-bios-bar-fill[hidden] {
+	display: none;
+}
+
+/* View > FPS / MIPS Overlay: top-right corner of the VM display, above the runner frame */
+.vb-perf-overlay {
+	position: absolute;
+	top: 4px;
+	right: 4px;
+	z-index: 12;
+	padding: 2px 6px;
+	border-radius: 3px;
+	background: rgba(0, 0, 0, 0.62);
+	color: #b8f5b0;
+	font: 11px/1.35 'Roboto Mono', 'Inconsolata', monospace;
+	white-space: nowrap;
+	pointer-events: none;
+	user-select: none;
+}
+
+.vb-perf-overlay[hidden] {
+	display: none;
+}
+
 .vb-os-boot-splash {
 	position: absolute;
 	inset: 0;

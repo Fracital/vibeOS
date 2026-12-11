@@ -17,6 +17,7 @@ import {
 } from './model';
 import type { VmConfig, VmState } from './model';
 import { VibeDosSession } from './vibeDosBridge';
+import { createPerfOverlay, isPerfOverlayEnabled, setPerfOverlayEnabled } from './perfOverlay';
 import { activeVmSessions, type VmSession } from './session';
 import { notifyVmDiskWrite, registerRunningVmDisk, unregisterRunningVmDisk } from '../vmDiskMount';
 import {
@@ -911,7 +912,6 @@ export function launchVmRuntime(
 			let splashErrorText = '';
 			let splashDownloadPct = -1;
 			let splashStartMs = 0;
-			let splashAnimRaf = 0;
 			let bootMenuSelectedIndex = 0;
 			let bootMenuNotice = '';
 			let splashMinTimer = 0;
@@ -1058,7 +1058,16 @@ export function launchVmRuntime(
 			biosCanvas.style.objectFit = 'contain';
 			biosCanvas.style.display = 'block';
 			biosCanvas.style.background = '#000000';
-			biosOverlay.appendChild(biosCanvas);
+			// The POST bar fill is a DOM element animated by a CSS transition over the static canvas,
+			// so the splash never redraws the 1280x960 canvas on every animation frame. The stage keeps
+			// the canvas's 4:3 contain box so the fill lines up with the track drawn on the canvas.
+			biosOverlay.style.containerType = 'size';
+			const biosStage = document.createElement('div');
+			biosStage.className = 'vb-bios-stage';
+			const biosBarFill = document.createElement('div');
+			biosBarFill.className = 'vb-bios-bar-fill';
+			biosStage.append(biosCanvas, biosBarFill);
+			biosOverlay.appendChild(biosStage);
 
 			// VirtualBox-style dimmed saved-state preview overlay shown when restoring a suspended/saved VM
 			const restoreOverlay = document.createElement('div');
@@ -1406,14 +1415,34 @@ export function launchVmRuntime(
 				{ key: 'b', label: 'Continue Booting' },
 			];
 
-			const stopSplashAnim = (): void => {
-				if (splashAnimRaf) {
-					window.cancelAnimationFrame(splashAnimRaf);
-					splashAnimRaf = 0;
+			const setBiosBar = (frac: number, durationMs: number, easing = 'linear'): void => {
+				biosBarFill.style.transition = durationMs > 0 ? `transform ${durationMs}ms ${easing}` : 'none';
+				biosBarFill.style.transform = `scaleX(${Math.max(0, Math.min(1, frac)).toFixed(4)})`;
+			};
+
+			// the fill follows the download percentage while a disk image streams, then eases out to
+			// full over what is left of SPLASH_DURATION_MS (the curve the canvas loop used to draw)
+			const syncBiosBar = (): void => {
+				biosBarFill.hidden = splashPhase !== 'splash';
+				if (biosBarFill.hidden) return;
+				if (splashDownloadPct >= 0 && splashDownloadPct < 100) {
+					setBiosBar(Math.max(0.04, splashDownloadPct / 100), 120);
+					return;
 				}
+				if (splashStartMs <= 0) {
+					setBiosBar(1, 0);
+					return;
+				}
+				const remaining = Math.max(0, SPLASH_DURATION_MS - (performance.now() - splashStartMs));
+				setBiosBar(1, remaining, 'cubic-bezier(0.5, 1, 0.89, 1)');
+			};
+
+			const stopSplashAnim = (): void => {
+				biosBarFill.style.transition = 'none';
 			};
 
 			const renderBiosCanvas = (): void => {
+				syncBiosBar();
 				if (!biosCtx) return;
 				const W = BIOS_W;
 				const H = BIOS_H;
@@ -1548,19 +1577,6 @@ export function launchVmRuntime(
 				biosCtx.fillStyle = '#1b242c';
 				biosCtx.fillRect(barX, barY, barW, barH);
 
-				let progressFrac = 0;
-				if (splashDownloadPct >= 0 && splashDownloadPct < 100) {
-					progressFrac = Math.max(0.04, Math.min(1, splashDownloadPct / 100));
-				} else if (splashStartMs > 0) {
-					const elapsed = Math.max(0, performance.now() - splashStartMs);
-					const linear = Math.min(1, elapsed / SPLASH_DURATION_MS);
-					progressFrac = 0.08 + 0.92 * (1 - Math.pow(1 - linear, 2));
-				} else {
-					progressFrac = 1;
-				}
-				biosCtx.fillStyle = '#007db8';
-				biosCtx.fillRect(barX, barY, Math.round(barW * progressFrac), barH);
-
 				// Only show error or streaming download text cleanly below the progress bar
 				biosCtx.font = '12px "DejaVu Sans Mono", "Liberation Mono", monospace';
 				biosCtx.textAlign = 'center';
@@ -1665,19 +1681,10 @@ export function launchVmRuntime(
 				splashStartMs = performance.now();
 				bootMenuNotice = '';
 				biosOverlay.hidden = false;
+				// start the fill at the old 8% floor, then let the transition run from there
+				setBiosBar(0.08, 0);
+				void biosBarFill.offsetWidth;
 				renderBiosCanvas();
-
-				const stepProgress = (): void => {
-					splashAnimRaf = 0;
-					if (closed || splashPhase !== 'splash') return;
-					renderBiosCanvas();
-					if (performance.now() - splashStartMs < SPLASH_DURATION_MS + 100 || splashDownloadPct >= 0) {
-						splashAnimRaf = window.requestAnimationFrame(stepProgress);
-					}
-				};
-				if (typeof window.requestAnimationFrame === 'function') {
-					splashAnimRaf = window.requestAnimationFrame(stepProgress);
-				}
 
 				splashMinTimer = window.setTimeout(() => {
 					splashMinTimer = 0;
@@ -1969,6 +1976,23 @@ export function launchVmRuntime(
 
 			centralWrap.append(viewport, keybarEl);
 
+			const perfOverlay = createPerfOverlay(viewport, () => {
+				if (session instanceof VibeDosSession) {
+					return {
+						hostFps: session.getGpuInfo()?.uploadsPerSec ?? null,
+						guestFrames: session.getGuestFrameCounter(),
+						instructions: session.getInstructionCounter(),
+					};
+				}
+				return null;
+			});
+			perfOverlay.setEnabled(isPerfOverlayEnabled());
+			const togglePerfOverlay = (): void => {
+				const next = !perfOverlay.isEnabled();
+				setPerfOverlayEnabled(next);
+				perfOverlay.setEnabled(next);
+			};
+
 			// Keep 720x400 and 640x400 DOS text/VGA modes at their native un-stretched aspect ratio.
 			// Only aspect-correct ultra-wide 200-line CGA modes (640x200 -> 640x400, 320x200 -> 640x400).
 			const getCrtDisplaySize = (nativeW: number, nativeH: number): { width: number; height: number } => {
@@ -2149,12 +2173,11 @@ export function launchVmRuntime(
 			viewportResizeObserver.observe(viewport);
 			viewportResizeObserver.observe(windowHandle.content);
 
+			// a maximize or restore that changes the viewport size reaches applyDisplayScale again
+			// through viewportResizeObserver, so no follow-up animation frame is needed here
 			const unsubWindowState = windowHandle.onStateChange?.(() => {
 				if (closed) return;
 				applyDisplayScale();
-				requestAnimationFrame(() => {
-					if (!closed) applyDisplayScale();
-				});
 			});
 
 			// Adjust Window Size (Host+A): resize host DesktopWindow to fit guest display + chrome
@@ -2322,11 +2345,12 @@ export function launchVmRuntime(
 				height: string;
 				wasMaximized: boolean;
 			} | null = null;
-			let seamlessRaf = 0;
-			let seamlessLastCompositeMs = 0;
+			// composite at 25 fps on a timer, and only when the runner sent a new frame
+			const SEAMLESS_COMPOSITE_MS = 40;
+			let seamlessTimer = 0;
+			let seamlessLastFrame: object | null = null;
 			let seamlessScratchCanvas: HTMLCanvasElement | null = null;
 			let seamlessScratchCtx: CanvasRenderingContext2D | null = null;
-			let seamlessRgbaScratch: Uint8ClampedArray<ArrayBuffer> | null = null;
 			let seamlessOutImageData: ImageData | null = null;
 			let seamlessToolbarPeekTimer = 0;
 			const seamlessOutCtx = seamlessCanvas.getContext('2d');
@@ -2410,11 +2434,17 @@ export function launchVmRuntime(
 				}
 			};
 
-			const compositeSeamlessFrame = (now: number): void => {
+			const scheduleSeamlessComposite = (): void => {
+				if (seamlessTimer || !seamlessMode || closed) return;
+				seamlessTimer = window.setTimeout(() => {
+					seamlessTimer = 0;
+					compositeSeamlessFrame();
+				}, SEAMLESS_COMPOSITE_MS);
+			};
+
+			const compositeSeamlessFrame = (): void => {
 				if (!seamlessMode || closed) return;
-				seamlessRaf = window.requestAnimationFrame(compositeSeamlessFrame);
-				if (now - seamlessLastCompositeMs < 40) return;
-				seamlessLastCompositeMs = now;
+				scheduleSeamlessComposite();
 
 				const runnerFrame = findActiveRunnerFrame();
 
@@ -2433,32 +2463,32 @@ export function launchVmRuntime(
 						if (runnerFrame) runnerFrame.style.opacity = '';
 						return;
 					}
+					// the runner answers an unchanged screen without a new frame object
+					if (frame === seamlessLastFrame) return;
 					const w = frame.width;
 					const h = frame.height;
 					const byteLen = w * h * 4;
 					if (frame.rgba.length < byteLen) return;
+					seamlessLastFrame = frame;
 
-					if (!seamlessRgbaScratch || seamlessRgbaScratch.length !== byteLen) {
-						seamlessRgbaScratch = new Uint8ClampedArray(new ArrayBuffer(byteLen));
-					}
-					seamlessRgbaScratch.set(frame.rgba.subarray(0, byteLen));
-
-					if (seamlessCanvas.width !== w || seamlessCanvas.height !== h) {
+					const resized = seamlessCanvas.width !== w || seamlessCanvas.height !== h;
+					if (resized) {
 						seamlessCanvas.width = w;
 						seamlessCanvas.height = h;
-						seamlessOutImageData = null;
 					}
 					if (!seamlessOutImageData || seamlessOutImageData.width !== w || seamlessOutImageData.height !== h) {
 						seamlessOutImageData = seamlessOutCtx.createImageData(w, h);
 					}
 
+					// one copy: the compositor keys the wallpaper out in place in the ImageData buffer
+					const out = seamlessOutImageData.data;
+					out.set(frame.rgba.subarray(0, byteLen));
 					const adaptiveTaskbarPx = Math.max(28, Math.min(44, Math.round(h * 0.06)));
 					seamlessCompositor.setTaskbarHeightPx(adaptiveTaskbarPx);
-					seamlessCompositor.processFrame(seamlessRgbaScratch, w, h);
-
-					seamlessOutImageData.data.set(seamlessRgbaScratch);
+					seamlessCompositor.processFrame(out, w, h);
 					seamlessOutCtx.putImageData(seamlessOutImageData, 0, 0);
-					syncSeamlessCanvasRect();
+					// the ResizeObserver keeps the rect current; only a new guest size moves it here
+					if (resized || seamlessCanvas.hidden) syncSeamlessCanvasRect();
 					seamlessCanvas.style.display = '';
 					seamlessCanvas.hidden = false;
 					if (runnerFrame) runnerFrame.style.opacity = '0';
@@ -2551,10 +2581,11 @@ export function launchVmRuntime(
 			};
 
 			const stopSeamlessCompositor = (): void => {
-				if (seamlessRaf) {
-					window.cancelAnimationFrame(seamlessRaf);
-					seamlessRaf = 0;
+				if (seamlessTimer) {
+					window.clearTimeout(seamlessTimer);
+					seamlessTimer = 0;
 				}
+				seamlessLastFrame = null;
 				if (seamlessToolbarPeekTimer) {
 					window.clearTimeout(seamlessToolbarPeekTimer);
 					seamlessToolbarPeekTimer = 0;
@@ -2617,9 +2648,9 @@ export function launchVmRuntime(
 						);
 					});
 
-					seamlessLastCompositeMs = 0;
+					seamlessLastFrame = null;
 					window.addEventListener('pointermove', onSeamlessPointerMove, { passive: true });
-					seamlessRaf = window.requestAnimationFrame(compositeSeamlessFrame);
+					scheduleSeamlessComposite();
 					scheduleGuestResizeHint(viewport.clientWidth, viewport.clientHeight, true);
 
 					// Briefly reveal the mini-toolbar so the user sees its top-edge hover location.
@@ -3879,6 +3910,12 @@ export function launchVmRuntime(
 								checked: autoResizeGuest,
 								activate: toggleAutoResizeGuest,
 							},
+							{
+								label: 'FPS / MIPS _Overlay',
+								kind: 'check',
+								checked: perfOverlay.isEnabled(),
+								activate: togglePerfOverlay,
+							},
 							'separator',
 							{
 								label: 'Take Screensh_ot...',
@@ -4804,6 +4841,7 @@ export function launchVmRuntime(
 				window.removeEventListener('keyup', onWindowKeyUp, true);
 				window.removeEventListener('blur', onWindowBlur);
 				viewportResizeObserver.disconnect();
+				perfOverlay.destroy();
 				unsubWindowState?.();
 				window.clearInterval(previewInterval);
 				if (splashMinTimer) window.clearTimeout(splashMinTimer);
