@@ -4,6 +4,7 @@
 // Wisp CONTINUE flow-control credit tracking, and coalesced RX interrupt delivery.
 
 import type { Ne2000Nic } from './ne2000';
+import { fetchForGuest } from './retroProxy';
 import { getRelayUrl, isKnownRelay, PRIMARY_RELAY, RELAY_ENDPOINTS, RELAY_PROBE_TIMEOUT_MS, reportRelayFailure } from '../dom/relayEndpoints';
 
 export const DEFAULT_WISP_URL = PRIMARY_RELAY;
@@ -14,6 +15,12 @@ export const DNS_IP = 0x0A000203; // 10.0.2.3
 export const HTTP_PROXY_PORT = 8080; // 10.0.2.2:8080 HTTP/1.1 TLS-offloading proxy
 export const SUBNET_MASK = 0xFFFFFF00; // 255.255.255.0
 export const UPSTREAM_DNS_IP_STR = '1.1.1.1';
+// Synthetic DNS answers come from 198.18.0.0/15 (the benchmarking range, never routed on the
+// internet) so the stack can map an address back to the name the guest looked up.
+export const SYNTHETIC_IP_BASE = 0xC6120000; // 198.18.0.0
+const SYNTHETIC_IP_MASK = 0xFFFE0000;
+const SYNTHETIC_IP_COUNT = 0x20000;
+const SYNTHETIC_DNS_TTL_SEC = 600;
 export const GATEWAY_MAC = new Uint8Array([0x52, 0x55, 0x0A, 0x00, 0x02, 0x02]);
 const BROADCAST_MAC = new Uint8Array([0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]);
 
@@ -31,6 +38,11 @@ const UDP_HDR_LEN = 8;
 const TCP_HDR_LEN = 20;
 const TCP_MSS = 1460;
 const TCP_WINDOW = 65535;
+// Retransmission timeouts are wall clock while the guest runs in an emulator that can stall
+// for hundreds of milliseconds, so the floor is generous.
+const TCP_RTO_MIN_MS = 1000;
+const TCP_RTO_MAX_MS = 8000;
+const TCP_LINGER_MS = 60_000;
 
 const TCP_FLAG_FIN = 0x01;
 const TCP_FLAG_SYN = 0x02;
@@ -77,6 +89,8 @@ export interface ProxyHttpResponse {
 	statusText: string;
 	headers: Record<string, string>;
 	body: Uint8Array;
+	// final URL after host-side redirects, when the fetcher reports it
+	url?: string;
 }
 
 export interface WispNetworkStackOptions {
@@ -84,6 +98,11 @@ export interface WispNetworkStackOptions {
 	webSocketFactory?: (url: string) => WebSocketLike;
 	httpFetcher?: (req: ProxyHttpRequest) => Promise<ProxyHttpResponse>;
 	now?: () => number;
+	// Route guest TCP port 80 to the built-in proxy so browsers need no proxy setting (default on).
+	interceptHttp?: boolean;
+	// Answer A queries locally with synthetic addresses mapped back to hostnames, so TCP and
+	// UDP go to the relay by name and no relay UDP or direct-IP support is needed (default on).
+	syntheticDns?: boolean;
 }
 
 interface HttpProxyState {
@@ -95,6 +114,8 @@ interface HttpProxyState {
 	method: string;
 	target: string;
 	headers: Record<string, string>;
+	// host name the guest connected to when port 80 was intercepted
+	interceptHost: string | null;
 }
 
 interface TcpConn {
@@ -106,13 +127,26 @@ interface TcpConn {
 	remoteIp: number;
 	remotePort: number;
 	guestSeq: number; // Next expected sequence number from guest
-	hostSeq: number; // Next sequence number we will send to guest
-	state: 'SYN_RCVD' | 'ESTABLISHED' | 'FIN_WAIT' | 'CLOSED';
+	hostSeq: number; // Next sequence number we will send to guest (SND.NXT)
+	state: 'SYN_RCVD' | 'ESTABLISHED' | 'CLOSED';
 	wispCredit: number;
 	wispPending: Uint8Array[];
-	rxQueue: Uint8Array[];
-	rxOffset: number;
-	rxCloseFlags: number;
+	// Host to guest send buffer: every byte from sndUna on, kept until the guest ACKs it so
+	// lost segments can be resent and the guest's receive window is never overrun.
+	sndUna: number;
+	sndBuf: Uint8Array[];
+	sndBufBytes: number;
+	sndSent: number; // bytes of sndBuf already transmitted (SND.NXT - SND.UNA, minus FIN)
+	sndWnd: number;
+	mss: number;
+	queuedAnyData: boolean;
+	finQueued: boolean;
+	finSent: boolean;
+	guestFin: boolean;
+	dupAcks: number;
+	rtoMs: number;
+	rtoTimer: ReturnType<typeof setTimeout> | null;
+	closedAtMs: number;
 	proxy?: HttpProxyState;
 }
 
@@ -404,6 +438,11 @@ export class WispNetworkStack {
 	private readonly udpByKey = new Map<string, UdpFlow>();
 	private readonly streamsById = new Map<number, TcpConn | UdpFlow>();
 	private readonly dnsCache = new Map<string, DnsCacheEntry>();
+	private readonly interceptHttp: boolean;
+	private readonly syntheticDns: boolean;
+	private readonly syntheticIpByName = new Map<string, number>();
+	private readonly syntheticNameByIp = new Map<number, string>();
+	private nextSyntheticIndex = 1;
 
 	constructor(nic: Ne2000Nic, options?: WispNetworkStackOptions) {
 		this.nic = nic;
@@ -414,6 +453,8 @@ export class WispNetworkStack {
 			options?.webSocketFactory ??
 			((url: string) => new WebSocket(url) as unknown as WebSocketLike);
 		this.httpFetcher = options?.httpFetcher ?? defaultProxyHttpFetcher;
+		this.interceptHttp = options?.interceptHttp ?? true;
+		this.syntheticDns = options?.syntheticDns ?? true;
 		this.guestMac.set(nic.mac);
 		nic.onTxFrame = (frame) => this.handleGuestFrame(frame);
 		nic.onRxRingFreed = () => this.drainAllTcpRx();
@@ -429,6 +470,34 @@ export class WispNetworkStack {
 
 	clearDnsCache(): void {
 		this.dnsCache.clear();
+	}
+
+	// Returns the host name behind a synthetic DNS address, or null for any other address.
+	syntheticHostForIp(ip: number): string | null {
+		return this.syntheticNameByIp.get(ip >>> 0) ?? null;
+	}
+
+	private syntheticIpFor(name: string): number {
+		const known = this.syntheticIpByName.get(name);
+		if (known !== undefined) return known;
+		const index = this.nextSyntheticIndex;
+		this.nextSyntheticIndex = index + 1 >= SYNTHETIC_IP_COUNT - 1 ? 1 : index + 1;
+		const ip = (SYNTHETIC_IP_BASE + index) >>> 0;
+		const previous = this.syntheticNameByIp.get(ip);
+		if (previous !== undefined) this.syntheticIpByName.delete(previous);
+		this.syntheticIpByName.set(name, ip);
+		this.syntheticNameByIp.set(ip, name);
+		return ip;
+	}
+
+	private isSyntheticIp(ip: number): boolean {
+		return ((ip & SYNTHETIC_IP_MASK) >>> 0) === SYNTHETIC_IP_BASE;
+	}
+
+	// Relay target for a guest destination: the looked-up name for synthetic addresses.
+	private relayHostFor(ip: number): string | null {
+		if (this.isSyntheticIp(ip)) return this.syntheticNameByIp.get(ip >>> 0) ?? null;
+		return formatIpv4(ip);
 	}
 
 	close(): void {
@@ -536,8 +605,16 @@ export class WispNetworkStack {
 	}
 
 	private teardownStreams(notifyGuestRst: boolean): void {
+		for (const conn of this.tcpByKey.values()) {
+			if (conn.rtoTimer !== null) {
+				clearTimeout(conn.rtoTimer);
+				conn.rtoTimer = null;
+			}
+		}
 		if (notifyGuestRst) {
 			for (const conn of this.tcpByKey.values()) {
+				// connections answered by the in-worker proxy do not depend on the relay
+				if (conn.proxy && conn.proxy.mode !== 'tunnel') continue;
 				this.sendTcpSegment(
 					conn.remoteIp,
 					conn.remotePort,
@@ -554,7 +631,16 @@ export class WispNetworkStack {
 				);
 			}
 		}
-		this.tcpByKey.clear();
+		if (notifyGuestRst) {
+			for (const [key, conn] of this.tcpByKey) {
+				if (!conn.proxy || conn.proxy.mode === 'tunnel') {
+					conn.state = 'CLOSED';
+					this.tcpByKey.delete(key);
+				}
+			}
+		} else {
+			this.tcpByKey.clear();
+		}
 		this.udpByKey.clear();
 		this.streamsById.clear();
 	}
@@ -681,9 +767,7 @@ export class WispNetworkStack {
 			if (stream.kind === 'tcp') {
 				if (stream.state !== 'CLOSED') {
 					const reason = pkt.length >= 6 ? pkt[5] : WISP_CLOSE_VOLUNTARY;
-					const flags = reason === WISP_CLOSE_VOLUNTARY ? (TCP_FLAG_FIN | TCP_FLAG_ACK) : (TCP_FLAG_RST | TCP_FLAG_ACK);
-					stream.rxCloseFlags = flags;
-					this.drainTcpRx(stream);
+					this.closeTcpToGuest(stream, reason !== WISP_CLOSE_VOLUNTARY);
 				} else {
 					this.tcpByKey.delete(stream.key);
 				}
@@ -694,125 +778,207 @@ export class WispNetworkStack {
 	}
 
 	private deliverTcpPayloadFromWisp(conn: TcpConn, buf: Uint8Array, offset: number, length: number): void {
-		if (conn.state === 'CLOSED' || length <= 0) return;
-		// Queue payload and pace delivery into the 16 KiB DP8390 RX ring so large web pages
-		// never overflow the NIC SRAM or advance hostSeq past dropped segments.
-		if (conn.rxQueue.length === 0) {
-			// Fast path: try to deliver directly into the ring without allocating when space allows.
-			let pos = 0;
-			let queuedAny = false;
-			while (pos < length) {
-				const segLen = Math.min(TCP_MSS, length - pos);
-				const isLast = pos + segLen >= length;
-				const flags = isLast ? (TCP_FLAG_PSH | TCP_FLAG_ACK) : TCP_FLAG_ACK;
-				const ok = this.sendTcpSegment(
-					conn.remoteIp,
-					conn.remotePort,
-					conn.guestIp,
-					conn.guestPort,
-					conn.hostSeq,
-					conn.guestSeq,
-					flags,
-					buf,
-					offset + pos,
-					segLen,
-					false,
-					true
-				);
-				if (!ok) {
-					conn.rxQueue.push(buf.slice(offset + pos, offset + length));
-					conn.rxOffset = 0;
-					break;
-				}
-				conn.hostSeq = (conn.hostSeq + segLen) >>> 0;
-				pos += segLen;
-				queuedAny = true;
+		this.queueTcpToGuest(conn, buf, offset, length);
+	}
+
+	private queueTcpToGuest(conn: TcpConn, buf: Uint8Array, offset: number, length: number): void {
+		if (conn.state === 'CLOSED' || conn.finQueued || length <= 0) return;
+		conn.sndBuf.push(buf.slice(offset, offset + length));
+		conn.sndBufBytes += length;
+		conn.queuedAnyData = true;
+		this.pumpTcp(conn);
+	}
+
+	// Ends the host to guest direction once queued data is out. A relay refusal before any data
+	// becomes RST so the guest reports "connection refused" instead of an empty page.
+	private closeTcpToGuest(conn: TcpConn, reset: boolean): void {
+		if (conn.state === 'CLOSED' || conn.finQueued) return;
+		if (reset && !conn.queuedAnyData) {
+			this.sendTcpSegment(
+				conn.remoteIp, conn.remotePort, conn.guestIp, conn.guestPort,
+				conn.hostSeq, conn.guestSeq, TCP_FLAG_RST | TCP_FLAG_ACK, null, 0, 0, false, false
+			);
+			this.destroyTcp(conn);
+			return;
+		}
+		conn.finQueued = true;
+		this.pumpTcp(conn);
+	}
+
+	private destroyTcp(conn: TcpConn): void {
+		conn.state = 'CLOSED';
+		if (conn.rtoTimer !== null) {
+			clearTimeout(conn.rtoTimer);
+			conn.rtoTimer = null;
+		}
+		conn.sndBuf.length = 0;
+		conn.sndBufBytes = 0;
+		if (this.tcpByKey.get(conn.key) === conn) this.tcpByKey.delete(conn.key);
+		if (this.streamsById.get(conn.streamId) === conn) {
+			this.streamsById.delete(conn.streamId);
+			this.sendWispClose(conn.streamId);
+		}
+	}
+
+	private readSndBuf(conn: TcpConn, offset: number, length: number): Uint8Array {
+		let idx = 0;
+		let off = offset;
+		while (idx < conn.sndBuf.length && off >= conn.sndBuf[idx].length) {
+			off -= conn.sndBuf[idx].length;
+			idx++;
+		}
+		const head = conn.sndBuf[idx];
+		if (head && off + length <= head.length) return head.subarray(off, off + length);
+		const out = new Uint8Array(length);
+		let filled = 0;
+		while (filled < length && idx < conn.sndBuf.length) {
+			const chunk = conn.sndBuf[idx];
+			const take = Math.min(length - filled, chunk.length - off);
+			out.set(chunk.subarray(off, off + take), filled);
+			filled += take;
+			off = 0;
+			idx++;
+		}
+		return out;
+	}
+
+	// Sends as much buffered data as the guest window and the NIC RX ring allow.
+	private pumpTcp(conn: TcpConn): void {
+		if (conn.state === 'CLOSED' || this.closed) return;
+		let queuedAny = false;
+		while (conn.sndSent < conn.sndBufBytes) {
+			const inFlight = (conn.hostSeq - conn.sndUna) >>> 0;
+			const room = conn.sndWnd - inFlight;
+			if (room <= 0) break;
+			const segLen = Math.min(conn.mss, room, conn.sndBufBytes - conn.sndSent);
+			const isLast = conn.sndSent + segLen >= conn.sndBufBytes;
+			const seg = this.readSndBuf(conn, conn.sndSent, segLen);
+			const ok = this.sendTcpSegment(
+				conn.remoteIp, conn.remotePort, conn.guestIp, conn.guestPort,
+				conn.hostSeq, conn.guestSeq, isLast ? (TCP_FLAG_PSH | TCP_FLAG_ACK) : TCP_FLAG_ACK,
+				seg, 0, segLen, false, true
+			);
+			if (!ok) break;
+			conn.hostSeq = (conn.hostSeq + segLen) >>> 0;
+			conn.sndSent += segLen;
+			queuedAny = true;
+		}
+		if (queuedAny) this.nic.flushRxIrq();
+		if (conn.finQueued && !conn.finSent && conn.sndSent >= conn.sndBufBytes) {
+			const ok = this.sendTcpSegment(
+				conn.remoteIp, conn.remotePort, conn.guestIp, conn.guestPort,
+				conn.hostSeq, conn.guestSeq, TCP_FLAG_FIN | TCP_FLAG_ACK, null, 0, 0, false, false
+			);
+			if (ok) {
+				conn.finSent = true;
+				conn.hostSeq = (conn.hostSeq + 1) >>> 0;
 			}
-			if (queuedAny) {
-				this.nic.flushRxIrq();
+		}
+		this.armTcpTimer(conn);
+	}
+
+	private armTcpTimer(conn: TcpConn): void {
+		const inFlight = (conn.hostSeq - conn.sndUna) >>> 0;
+		const blocked = conn.sndSent < conn.sndBufBytes || (conn.finQueued && !conn.finSent);
+		if (inFlight === 0 && !blocked) {
+			if (conn.rtoTimer !== null) {
+				clearTimeout(conn.rtoTimer);
+				conn.rtoTimer = null;
 			}
 			return;
 		}
-		conn.rxQueue.push(buf.slice(offset, offset + length));
-		this.drainTcpRx(conn);
+		if (conn.rtoTimer !== null || typeof setTimeout !== 'function') return;
+		conn.rtoTimer = setTimeout(() => {
+			conn.rtoTimer = null;
+			this.onTcpTimeout(conn);
+		}, conn.rtoMs);
+	}
+
+	private onTcpTimeout(conn: TcpConn): void {
+		if (conn.state === 'CLOSED' || this.closed) return;
+		const inFlight = (conn.hostSeq - conn.sndUna) >>> 0;
+		if (inFlight > 0) {
+			this.rewindTcp(conn);
+			conn.rtoMs = Math.min(TCP_RTO_MAX_MS, conn.rtoMs * 2);
+		} else if (conn.sndWnd === 0 && conn.sndSent < conn.sndBufBytes) {
+			// zero window probe: one byte past the window makes the guest re-advertise. SND.NXT
+			// stays put, since a guest with a closed window drops the byte and would otherwise
+			// see every later segment one byte ahead of what it expects.
+			const seg = this.readSndBuf(conn, conn.sndSent, 1);
+			this.sendTcpSegment(
+				conn.remoteIp, conn.remotePort, conn.guestIp, conn.guestPort,
+				conn.hostSeq, conn.guestSeq, TCP_FLAG_ACK, seg, 0, 1, false, false
+			);
+			conn.rtoMs = Math.min(TCP_RTO_MAX_MS, conn.rtoMs * 2);
+			this.armTcpTimer(conn);
+			return;
+		}
+		this.pumpTcp(conn);
+	}
+
+	// Go-back-N: resend everything from the oldest unacknowledged byte.
+	private rewindTcp(conn: TcpConn): void {
+		conn.hostSeq = conn.sndUna;
+		conn.sndSent = 0;
+		conn.finSent = false;
+		conn.dupAcks = 0;
+	}
+
+	private onGuestAck(conn: TcpConn, ack: number, window: number, payloadLen: number): void {
+		let inFlight = (conn.hostSeq - conn.sndUna) >>> 0;
+		const acked = (ack - conn.sndUna) | 0;
+		const prevWnd = conn.sndWnd;
+		if (acked > inFlight && !conn.finSent && acked - inFlight <= conn.sndBufBytes - conn.sndSent) {
+			// the guest kept a zero window probe byte that SND.NXT did not count
+			conn.sndSent += acked - inFlight;
+			conn.hostSeq = ack >>> 0;
+			inFlight = acked;
+		}
+		conn.sndWnd = window;
+		if (acked > 0 && acked <= inFlight) {
+			const dataAcked = Math.min(acked, conn.sndBufBytes);
+			let drop = dataAcked;
+			while (drop > 0 && conn.sndBuf.length > 0) {
+				const head = conn.sndBuf[0];
+				if (head.length <= drop) {
+					conn.sndBuf.shift();
+					drop -= head.length;
+				} else {
+					conn.sndBuf[0] = head.subarray(drop);
+					drop = 0;
+				}
+			}
+			conn.sndBufBytes -= dataAcked;
+			conn.sndSent = Math.max(0, conn.sndSent - dataAcked);
+			conn.sndUna = ack >>> 0;
+			conn.dupAcks = 0;
+			conn.rtoMs = TCP_RTO_MIN_MS;
+			if (conn.rtoTimer !== null) {
+				clearTimeout(conn.rtoTimer);
+				conn.rtoTimer = null;
+			}
+			if (conn.finSent && conn.sndUna === conn.hostSeq) {
+				if (conn.guestFin) {
+					this.destroyTcp(conn);
+				} else {
+					// our side is done; keep the entry briefly so the guest's FIN gets an ACK
+					conn.closedAtMs = this.now();
+				}
+				return;
+			}
+		} else if (acked === 0 && inFlight > 0 && payloadLen === 0 && window === prevWnd) {
+			conn.dupAcks++;
+			if (conn.dupAcks === 3) this.rewindTcp(conn);
+		}
+		this.pumpTcp(conn);
 	}
 
 	private drainAllTcpRx(): void {
 		if (this.closed) return;
 		for (const conn of this.tcpByKey.values()) {
-			if (conn.rxQueue.length > 0 || conn.rxCloseFlags !== 0) {
-				this.drainTcpRx(conn);
+			if (conn.sndSent < conn.sndBufBytes || (conn.finQueued && !conn.finSent)) {
+				this.pumpTcp(conn);
 			}
-		}
-	}
-
-	private drainTcpRx(conn: TcpConn): void {
-		if (conn.state === 'CLOSED') return;
-		let queuedAny = false;
-		while (conn.rxQueue.length > 0) {
-			const head = conn.rxQueue[0];
-			const remaining = head.length - conn.rxOffset;
-			if (remaining <= 0) {
-				conn.rxQueue.shift();
-				conn.rxOffset = 0;
-				continue;
-			}
-			const segLen = Math.min(TCP_MSS, remaining);
-			const isLast = conn.rxQueue.length === 1 && conn.rxOffset + segLen >= head.length;
-			const flags = isLast ? (TCP_FLAG_PSH | TCP_FLAG_ACK) : TCP_FLAG_ACK;
-			const ok = this.sendTcpSegment(
-				conn.remoteIp,
-				conn.remotePort,
-				conn.guestIp,
-				conn.guestPort,
-				conn.hostSeq,
-				conn.guestSeq,
-				flags,
-				head,
-				conn.rxOffset,
-				segLen,
-				false,
-				true
-			);
-			if (!ok) {
-				break;
-			}
-			conn.hostSeq = (conn.hostSeq + segLen) >>> 0;
-			conn.rxOffset += segLen;
-			if (conn.rxOffset >= head.length) {
-				conn.rxQueue.shift();
-				conn.rxOffset = 0;
-			}
-			queuedAny = true;
-		}
-		if (queuedAny) {
-			this.nic.flushRxIrq();
-		}
-		if (conn.rxQueue.length === 0 && conn.rxCloseFlags !== 0) {
-			const closeFlags = conn.rxCloseFlags;
-			const ok = this.sendTcpSegment(
-				conn.remoteIp,
-				conn.remotePort,
-				conn.guestIp,
-				conn.guestPort,
-				conn.hostSeq,
-				conn.guestSeq,
-				closeFlags,
-				null,
-				0,
-				0,
-				false,
-				false
-			);
-			if (!ok) {
-				return;
-			}
-			conn.rxCloseFlags = 0;
-			if (closeFlags & TCP_FLAG_FIN) {
-				conn.hostSeq = (conn.hostSeq + 1) >>> 0;
-			}
-			conn.state = 'CLOSED';
-			this.tcpByKey.delete(conn.key);
 		}
 	}
 
@@ -1038,7 +1204,9 @@ export class WispNetworkStack {
 		}
 
 		// General UDP flow over Wisp UDP stream (streamType = 2)
-		this.forwardUdpOverWisp(frame, srcIp, srcPort, dstIp, dstPort, formatIpv4(dstIp), dataOff, dataLen, false, null);
+		const relayHost = this.relayHostFor(dstIp);
+		if (relayHost === null || dstIp === GATEWAY_IP || dstIp === DNS_IP) return;
+		this.forwardUdpOverWisp(frame, srcIp, srcPort, dstIp, dstPort, relayHost, dataOff, dataLen, false, null);
 	}
 
 	private handleDhcp(frame: Uint8Array, off: number, len: number): void {
@@ -1137,6 +1305,10 @@ export class WispNetworkStack {
 	): void {
 		if (dataLen < 12) return;
 		const q = parseDnsQuestion(frame, dataOff, dataLen);
+		if (this.syntheticDns && q && q.qclass === 1 && (q.qtype === 1 || q.qtype === 28) && (frame[dataOff + 2] & 0x80) === 0) {
+			this.answerSyntheticDns(frame, srcIp, srcPort, dstIp, dataOff, q.name, q.qtype, q.endOff);
+			return;
+		}
 		let cacheKey: string | null = null;
 		if (q && q.qclass === 1 && (q.qtype === 1 || q.qtype === 28 || q.qtype === 5)) {
 			cacheKey = `${q.name}:${q.qtype}`;
@@ -1167,6 +1339,59 @@ export class WispNetworkStack {
 
 		const upstreamHost = dstIp === DNS_IP || dstIp === GATEWAY_IP ? UPSTREAM_DNS_IP_STR : formatIpv4(dstIp);
 		this.forwardUdpOverWisp(frame, srcIp, srcPort, dstIp, 53, upstreamHost, dataOff, dataLen, true, cacheKey);
+	}
+
+	// Answers A queries with a synthetic address and AAAA with no records (the guest stacks are
+	// IPv4 only). Single-label names get NXDOMAIN so IE falls back to its www.<name>.com search.
+	private answerSyntheticDns(
+		frame: Uint8Array,
+		srcIp: number,
+		srcPort: number,
+		dstIp: number,
+		dataOff: number,
+		name: string,
+		qtype: number,
+		questionEnd: number
+	): void {
+		const questionLen = questionEnd - (dataOff + 12);
+		const nxdomain = name === '' || !name.includes('.') || name.endsWith('.local');
+		const withAnswer = !nxdomain && qtype === 1;
+		const dnsLen = 12 + questionLen + (withAnswer ? 16 : 0);
+		const udpOff = ETH_HDR_LEN + IP_HDR_LEN;
+		const payloadOff = udpOff + UDP_HDR_LEN;
+		const udpLen = UDP_HDR_LEN + dnsLen;
+		const totalLen = ETH_HDR_LEN + IP_HDR_LEN + udpLen;
+		if (totalLen > this.txBuf.length) return;
+		const ip = withAnswer ? this.syntheticIpFor(name) : 0;
+
+		this.writeEthIpHeader(this.guestMac, dstIp, srcIp, IP_PROTO_UDP, udpLen);
+		const out = this.txBuf;
+		out[payloadOff] = frame[dataOff];
+		out[payloadOff + 1] = frame[dataOff + 1];
+		out[payloadOff + 2] = 0x80 | (frame[dataOff + 2] & 0x01); // QR, echo RD
+		out[payloadOff + 3] = 0x80 | (nxdomain ? 3 : 0); // RA, RCODE
+		this.txView.setUint16(payloadOff + 4, 1, false);
+		this.txView.setUint16(payloadOff + 6, withAnswer ? 1 : 0, false);
+		this.txView.setUint32(payloadOff + 8, 0, false);
+		out.set(frame.subarray(dataOff + 12, questionEnd), payloadOff + 12);
+		if (withAnswer) {
+			let a = payloadOff + 12 + questionLen;
+			out[a++] = 0xC0;
+			out[a++] = 0x0C;
+			this.txView.setUint16(a, 1, false); a += 2;
+			this.txView.setUint16(a, 1, false); a += 2;
+			this.txView.setUint32(a, SYNTHETIC_DNS_TTL_SEC, false); a += 4;
+			this.txView.setUint16(a, 4, false); a += 2;
+			this.txView.setUint32(a, ip, false);
+		}
+		this.txView.setUint16(udpOff, 53, false);
+		this.txView.setUint16(udpOff + 2, srcPort & 0xFFFF, false);
+		this.txView.setUint16(udpOff + 4, udpLen, false);
+		this.txView.setUint16(udpOff + 6, 0, false);
+		let sum = transportChecksum(out, dstIp, srcIp, IP_PROTO_UDP, udpOff, udpLen);
+		if (sum === 0) sum = 0xFFFF;
+		this.txView.setUint16(udpOff + 6, sum, false);
+		this.nic.receiveFrame(out.subarray(0, totalLen));
 	}
 
 	private forwardUdpOverWisp(
@@ -1235,108 +1460,39 @@ export class WispNetworkStack {
 		const dstPort = (frame[l4Off + 2] << 8) | frame[l4Off + 3];
 		const seq =
 			((frame[l4Off + 4] << 24) | (frame[l4Off + 5] << 16) | (frame[l4Off + 6] << 8) | frame[l4Off + 7]) >>> 0;
+		const ackNum =
+			((frame[l4Off + 8] << 24) | (frame[l4Off + 9] << 16) | (frame[l4Off + 10] << 8) | frame[l4Off + 11]) >>> 0;
 		const dataOffset = ((frame[l4Off + 12] >>> 4) & 0x0F) * 4;
 		if (dataOffset < TCP_HDR_LEN || dataOffset > l4Len) return;
 		const flags = frame[l4Off + 13];
+		const window = (frame[l4Off + 14] << 8) | frame[l4Off + 15];
 		const payloadOff = l4Off + dataOffset;
 		const payloadLen = l4Len - dataOffset;
 		const key = `${srcPort}:${dstIp}:${dstPort}`;
 
 		if ((flags & TCP_FLAG_RST) !== 0) {
 			const existing = this.tcpByKey.get(key);
-			if (existing) {
-				this.tcpByKey.delete(key);
-				const hadWisp = this.streamsById.delete(existing.streamId);
-				existing.state = 'CLOSED';
-				if (hadWisp) {
-					this.sendWispClose(existing.streamId);
-				}
-			}
+			if (existing) this.destroyTcp(existing);
 			return;
 		}
 
 		if ((flags & TCP_FLAG_SYN) !== 0 && (flags & TCP_FLAG_ACK) === 0) {
-			const old = this.tcpByKey.get(key);
-			if (old) {
-				this.tcpByKey.delete(key);
-				this.streamsById.delete(old.streamId);
-				this.sendWispClose(old.streamId);
-			}
-			const streamId = this.nextStreamId++;
-			const initHostSeq = (0x10000000 + streamId * 0x10000) >>> 0;
-			const isLocalProxy = dstIp === GATEWAY_IP && dstPort === HTTP_PROXY_PORT;
-			const conn: TcpConn = {
-				kind: 'tcp',
-				key,
-				streamId,
-				guestIp: srcIp,
-				guestPort: srcPort,
-				remoteIp: dstIp,
-				remotePort: dstPort,
-				guestSeq: (seq + 1) >>> 0,
-				hostSeq: initHostSeq,
-				state: 'SYN_RCVD',
-				wispCredit: this.initialBufferSize,
-				wispPending: [],
-				rxQueue: [],
-				rxOffset: 0,
-				rxCloseFlags: 0,
-				...(isLocalProxy
-					? {
-							proxy: {
-								mode: 'reading',
-								chunks: [],
-								bufferedBytes: 0,
-								headerEnd: -1,
-								contentLength: 0,
-								method: '',
-								target: '',
-								headers: {},
-							},
-						}
-					: {}),
-			};
-			this.tcpByKey.set(key, conn);
-			if (!isLocalProxy) {
-				this.streamsById.set(streamId, conn);
-				this.sendWispConnect(streamId, WISP_STREAM_TCP, dstPort, formatIpv4(dstIp));
-			}
-			this.sendTcpSegment(
-				dstIp,
-				dstPort,
-				srcIp,
-				srcPort,
-				conn.hostSeq,
-				conn.guestSeq,
-				TCP_FLAG_SYN | TCP_FLAG_ACK,
-				null,
-				0,
-				0,
-				true,
-				false
-			);
-			conn.hostSeq = (conn.hostSeq + 1) >>> 0;
+			this.handleTcpSyn(frame, srcIp, srcPort, dstIp, dstPort, seq, window, l4Off, dataOffset, key);
 			return;
 		}
 
 		const conn = this.tcpByKey.get(key);
 		if (!conn) {
-			if ((flags & TCP_FLAG_ACK) !== 0) {
-				const ackNum =
-					((frame[l4Off + 8] << 24) | (frame[l4Off + 9] << 16) | (frame[l4Off + 10] << 8) | frame[l4Off + 11]) >>> 0;
+			if ((flags & TCP_FLAG_FIN) !== 0) {
+				// late FIN for a connection we already finished: ACK it so the guest closes cleanly
 				this.sendTcpSegment(
-					dstIp,
-					dstPort,
-					srcIp,
-					srcPort,
-					ackNum,
-					(seq + payloadLen) >>> 0,
-					TCP_FLAG_RST,
-					null,
-					0,
-					0,
-					false,
-					false
+					dstIp, dstPort, srcIp, srcPort, ackNum, (seq + payloadLen + 1) >>> 0,
+					TCP_FLAG_ACK, null, 0, 0, false, false
+				);
+			} else if ((flags & TCP_FLAG_ACK) !== 0) {
+				this.sendTcpSegment(
+					dstIp, dstPort, srcIp, srcPort, ackNum, (seq + payloadLen) >>> 0,
+					TCP_FLAG_RST, null, 0, 0, false, false
 				);
 			}
 			return;
@@ -1346,82 +1502,176 @@ export class WispNetworkStack {
 			conn.state = 'ESTABLISHED';
 		}
 
-		if ((flags & TCP_FLAG_ACK) !== 0 && (conn.rxQueue.length > 0 || conn.rxCloseFlags !== 0)) {
-			this.drainTcpRx(conn);
-		}
-
 		let needAck = false;
 		if (payloadLen > 0) {
 			const seqDiff = (seq - conn.guestSeq) | 0;
-			if (seqDiff === 0) {
-				conn.guestSeq = (conn.guestSeq + payloadLen) >>> 0;
-				if (conn.proxy && conn.proxy.mode !== 'tunnel') {
-					this.handleHttpProxyPayload(conn, frame, payloadOff, payloadLen);
-				} else {
-					this.sendWispData(conn, frame, payloadOff, payloadLen);
-				}
-				needAck = true;
-			} else if (seqDiff < 0) {
-				// Retransmitted or partially overlapping segment
+			if (seqDiff <= 0 && -seqDiff < payloadLen) {
 				const overlap = -seqDiff;
-				if (overlap < payloadLen) {
-					const freshLen = payloadLen - overlap;
-					conn.guestSeq = (conn.guestSeq + freshLen) >>> 0;
-					if (conn.proxy && conn.proxy.mode !== 'tunnel') {
-						this.handleHttpProxyPayload(conn, frame, payloadOff + overlap, freshLen);
-					} else {
-						this.sendWispData(conn, frame, payloadOff + overlap, freshLen);
-					}
+				const freshLen = payloadLen - overlap;
+				conn.guestSeq = (conn.guestSeq + freshLen) >>> 0;
+				if (conn.proxy && conn.proxy.mode !== 'tunnel') {
+					this.handleHttpProxyPayload(conn, frame, payloadOff + overlap, freshLen);
+				} else {
+					this.sendWispData(conn, frame, payloadOff + overlap, freshLen);
 				}
-				needAck = true;
-			} else {
-				// Out-of-order segment: re-ACK expected seq so guest retransmits cleanly
-				needAck = true;
+			}
+			// duplicates and out-of-order segments get a re-ACK of the expected sequence
+			needAck = true;
+		}
+		if (conn.state === 'CLOSED') return;
+
+		if ((flags & TCP_FLAG_ACK) !== 0) {
+			this.onGuestAck(conn, ackNum, window, payloadLen);
+			if (this.tcpByKey.get(key) !== conn) return;
+		}
+
+		if ((flags & TCP_FLAG_FIN) !== 0 && ((seq + payloadLen) >>> 0) === conn.guestSeq && !conn.guestFin) {
+			conn.guestFin = true;
+			conn.guestSeq = (conn.guestSeq + 1) >>> 0;
+			needAck = true;
+			const proxyIdle = conn.proxy !== undefined && conn.proxy.mode === 'reading';
+			if (conn.finSent && conn.sndUna === conn.hostSeq) {
+				this.sendTcpAck(conn);
+				this.destroyTcp(conn);
+				return;
+			}
+			if (proxyIdle || (!conn.proxy && !this.streamsById.has(conn.streamId))) {
+				// nothing more can arrive for the guest: close our side too
+				this.closeTcpToGuest(conn, false);
 			}
 		}
 
-		if ((flags & TCP_FLAG_FIN) !== 0) {
-			conn.guestSeq = (conn.guestSeq + 1) >>> 0;
-			this.sendTcpSegment(
-				conn.remoteIp,
-				conn.remotePort,
-				conn.guestIp,
-				conn.guestPort,
-				conn.hostSeq,
-				conn.guestSeq,
-				TCP_FLAG_FIN | TCP_FLAG_ACK,
-				null,
-				0,
-				0,
-				false,
-				false
-			);
-			conn.hostSeq = (conn.hostSeq + 1) >>> 0;
-			conn.state = 'CLOSED';
-			this.tcpByKey.delete(key);
-			const hadWisp = this.streamsById.delete(conn.streamId);
-			if (hadWisp) {
-				this.sendWispClose(conn.streamId);
+		// closeTcpToGuest above may have destroyed the connection
+		if (needAck && this.tcpByKey.get(key) === conn) {
+			this.sendTcpAck(conn);
+		}
+	}
+
+	private sendTcpAck(conn: TcpConn): void {
+		this.sendTcpSegment(
+			conn.remoteIp, conn.remotePort, conn.guestIp, conn.guestPort,
+			conn.hostSeq, conn.guestSeq, TCP_FLAG_ACK, null, 0, 0, false, false
+		);
+	}
+
+	private sweepLingeringTcp(): void {
+		const cutoff = this.now() - TCP_LINGER_MS;
+		for (const conn of this.tcpByKey.values()) {
+			if (conn.closedAtMs > 0 && conn.closedAtMs < cutoff) this.destroyTcp(conn);
+		}
+	}
+
+	private handleTcpSyn(
+		frame: Uint8Array,
+		srcIp: number,
+		srcPort: number,
+		dstIp: number,
+		dstPort: number,
+		seq: number,
+		window: number,
+		l4Off: number,
+		dataOffset: number,
+		key: string
+	): void {
+		const old = this.tcpByKey.get(key);
+		if (old) {
+			if (old.state === 'SYN_RCVD' && ((old.guestSeq - 1) >>> 0) === seq) {
+				// retransmitted SYN: our SYN|ACK was lost, so send it again
+				this.sendTcpSegment(
+					dstIp, dstPort, srcIp, srcPort, (old.hostSeq - 1) >>> 0, old.guestSeq,
+					TCP_FLAG_SYN | TCP_FLAG_ACK, null, 0, 0, true, false
+				);
+				return;
 			}
+			this.destroyTcp(old);
+		}
+		this.sweepLingeringTcp();
+
+		let mss = TCP_MSS;
+		for (let p = l4Off + TCP_HDR_LEN; p < l4Off + dataOffset; ) {
+			const kind = frame[p];
+			if (kind === 0) break;
+			if (kind === 1) {
+				p++;
+				continue;
+			}
+			const len = frame[p + 1];
+			if (len < 2) break;
+			if (kind === 2 && len === 4) mss = Math.max(64, Math.min(TCP_MSS, (frame[p + 2] << 8) | frame[p + 3]));
+			p += len;
+		}
+
+		const isGateway = dstIp === GATEWAY_IP || dstIp === DNS_IP;
+		const isExplicitProxy = dstIp === GATEWAY_IP && dstPort === HTTP_PROXY_PORT;
+		const isIntercepted = this.interceptHttp && dstPort === 80 && !isGateway;
+		const isLocalProxy = isExplicitProxy || isIntercepted || (isGateway && dstPort === 80);
+		const relayHost = isLocalProxy ? null : this.relayHostFor(dstIp);
+		const streamId = this.nextStreamId++;
+		const initHostSeq = (0x10000000 + streamId * 0x10000) >>> 0;
+
+		if (!isLocalProxy && (isGateway || relayHost === null)) {
+			// nothing listens on the gateway, and a synthetic address from before a restore has
+			// no name behind it any more
+			this.sendTcpSegment(
+				dstIp, dstPort, srcIp, srcPort, 0, (seq + 1) >>> 0,
+				TCP_FLAG_RST | TCP_FLAG_ACK, null, 0, 0, false, false
+			);
 			return;
 		}
 
-		if (needAck && conn.state !== 'CLOSED') {
-			this.sendTcpSegment(
-				conn.remoteIp,
-				conn.remotePort,
-				conn.guestIp,
-				conn.guestPort,
-				conn.hostSeq,
-				conn.guestSeq,
-				TCP_FLAG_ACK,
-				null,
-				0,
-				0,
-				false,
-				false
-			);
+		const conn: TcpConn = {
+			kind: 'tcp',
+			key,
+			streamId,
+			guestIp: srcIp,
+			guestPort: srcPort,
+			remoteIp: dstIp,
+			remotePort: dstPort,
+			guestSeq: (seq + 1) >>> 0,
+			hostSeq: initHostSeq,
+			state: 'SYN_RCVD',
+			wispCredit: this.initialBufferSize,
+			wispPending: [],
+			sndUna: (initHostSeq + 1) >>> 0,
+			sndBuf: [],
+			sndBufBytes: 0,
+			sndSent: 0,
+			sndWnd: window,
+			mss,
+			queuedAnyData: false,
+			finQueued: false,
+			finSent: false,
+			guestFin: false,
+			dupAcks: 0,
+			rtoMs: TCP_RTO_MIN_MS,
+			rtoTimer: null,
+			closedAtMs: 0,
+			...(isLocalProxy
+				? {
+						proxy: {
+							mode: 'reading' as const,
+							chunks: [],
+							bufferedBytes: 0,
+							headerEnd: -1,
+							contentLength: 0,
+							method: '',
+							target: '',
+							headers: {},
+							interceptHost: isIntercepted ? this.relayHostFor(dstIp) : null,
+						},
+					}
+				: {}),
+		};
+		this.tcpByKey.set(key, conn);
+		if (!isLocalProxy && relayHost !== null) {
+			this.streamsById.set(streamId, conn);
+			this.sendWispConnect(streamId, WISP_STREAM_TCP, dstPort, relayHost);
 		}
+		this.sendTcpSegment(
+			dstIp, dstPort, srcIp, srcPort, conn.hostSeq, conn.guestSeq,
+			TCP_FLAG_SYN | TCP_FLAG_ACK, null, 0, 0, true, false
+		);
+		conn.hostSeq = (conn.hostSeq + 1) >>> 0;
 	}
 
 	private handleHttpProxyPayload(conn: TcpConn, frame: Uint8Array, payloadOff: number, payloadLen: number): void {
@@ -1502,7 +1752,9 @@ export class WispNetworkStack {
 
 		let resolvedUrl = proxy.target;
 		if (!/^https?:\/\//i.test(resolvedUrl)) {
-			const host = proxy.headers['host'] || '10.0.2.2:8080';
+			// HTTP/1.0 browsers such as IE 2 send no Host header; intercepted connections still
+			// know the name from the synthetic DNS address they were opened to
+			const host = proxy.headers['host'] || proxy.interceptHost || '10.0.2.2:8080';
 			const path = resolvedUrl.startsWith('/') ? resolvedUrl : '/' + resolvedUrl;
 			resolvedUrl = `http://${host}${path}`;
 		}
@@ -1526,34 +1778,10 @@ export class WispNetworkStack {
 			return;
 		}
 
-		const fetchWithTlsUpgrade = async (): Promise<ProxyHttpResponse> => {
-			if (/^http:\/\//i.test(resolvedUrl)) {
-				const upgradedUrl = 'https://' + resolvedUrl.slice(7);
-				try {
-					return await this.httpFetcher({
-						method: proxy.method,
-						url: upgradedUrl,
-						headers: proxy.headers,
-						body,
-					});
-				} catch {
-					return await this.httpFetcher({
-						method: proxy.method,
-						url: resolvedUrl,
-						headers: proxy.headers,
-						body,
-					});
-				}
-			}
-			return await this.httpFetcher({
-				method: proxy.method,
-				url: resolvedUrl,
-				headers: proxy.headers,
-				body,
-			});
-		};
-
-		void fetchWithTlsUpgrade()
+		void fetchForGuest(
+			{ method: proxy.method, url: resolvedUrl, headers: proxy.headers, body },
+			this.httpFetcher
+		)
 			.then((resp) => {
 				if (this.closed || conn.state === 'CLOSED') return;
 				this.sendHttpProxyResponse(conn, resp);
@@ -1580,6 +1808,11 @@ export class WispNetworkStack {
 			if (key === 'location' && /^https:\/\//i.test(val)) {
 				val = 'http://' + val.slice(8);
 			}
+			if (key === 'set-cookie') {
+				// fetch joins repeated Set-Cookie headers with ", "; split them back apart
+				for (const cookie of val.split(/,\s*(?=[^;,=\s]+=)/)) lines.push(`${rawKey}: ${cookie}`);
+				continue;
+			}
 			lines.push(`${rawKey}: ${val}`);
 		}
 		if (!hasContentType) {
@@ -1596,9 +1829,9 @@ export class WispNetworkStack {
 		if (resp.body.length > 0) {
 			full.set(resp.body, headerBytes.length);
 		}
-		this.deliverTcpPayloadFromWisp(conn, full, 0, full.length);
-		conn.rxCloseFlags = TCP_FLAG_FIN | TCP_FLAG_ACK;
-		this.drainTcpRx(conn);
+		if (conn.proxy) conn.proxy.mode = 'fetching';
+		this.queueTcpToGuest(conn, full, 0, full.length);
+		this.closeTcpToGuest(conn, false);
 	}
 
 	private sendHttpProxyError(conn: TcpConn, status: number, statusText: string, detail: string): void {

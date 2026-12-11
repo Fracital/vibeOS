@@ -399,6 +399,7 @@ test('WispNetworkStack: DNS over Wisp UDP + TTL cache hit avoids second Wisp rou
 			mockWs = new MockWebSocket(url);
 			return mockWs;
 		},
+		syntheticDns: false,
 	});
 
 	function makeDnsQueryFrame(txid, srcPort) {
@@ -478,6 +479,7 @@ test('WispNetworkStack: TCP SYN -> Wisp CONNECT, CONTINUE flow control, and coal
 			mockWs = new MockWebSocket(url);
 			return mockWs;
 		},
+		interceptHttp: false,
 	});
 
 	const remoteIp = 0x5DB8D822; // 93.184.216.34
