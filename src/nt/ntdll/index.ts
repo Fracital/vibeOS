@@ -5,6 +5,7 @@
 export * from './rtl';
 export * from './syscalls';
 export * from './ldrCrt';
+export * from './hleBridge';
 
 import { NtdllRtlRuntime, type NtdllMemoryView, type RtlRuntimeOptions } from './rtl';
 import { NtdllSyscallTable, type NtdllSyscallOptions } from './syscalls';

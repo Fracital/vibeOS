@@ -14,7 +14,7 @@ import {
 	type NtFileDispositionValue,
 	type RegValue,
 } from '../types';
-import { GuestMemory } from './memory';
+import { GuestMemory, PEB_ADDR, TEB_ADDR } from './memory';
 import { HleImportRegistry } from './peLoader';
 import { X86Cpu } from './cpu';
 import {
@@ -44,6 +44,7 @@ import {
 import { addRefExplorerThreadRef, tryDispatchExplorerDll } from './explorerDlls';
 import { UwpRuntimeHost, tryDispatchUwpDll } from '../uwp/uwpDlls';
 import { NtdllRtlRuntime, tryDispatchRtl } from '../ntdll/rtl';
+import { NtdllHleBridge, isNtdllBridgeName } from '../ntdll/hleBridge';
 import { Win32ThreadManager } from './threading';
 import { Win32NetEngine, type WinNetTransport } from './winNet';
 import { Win32GraphicsEngine } from './winGraphics';
@@ -1404,6 +1405,7 @@ export class Win32HleSubsystem {
 	readonly graphics: Win32GraphicsEngine;
 	readonly libernt: LiberNtDllPack;
 	readonly ntdllRtl: NtdllRtlRuntime;
+	private ntdllBridgeImpl: NtdllHleBridge | null = null;
 	readonly modernDlls: ModernWin32DllPack;
 	readonly securityDlls: WinSecurityDllPack;
 	readonly webview2: WebView2Engine;
@@ -7144,19 +7146,8 @@ export class Win32HleSubsystem {
 					return;
 				}
 				const name = this.readStr(lpName, fn === 'GetModuleHandleW').toLowerCase();
-				const found = this.moduleLookup?.findModule?.(name);
-				if (found) {
-					this.returnStdcall(cpu, found, 1);
-					return;
-				}
-				const norm = name.endsWith('.dll') || name.endsWith('.exe') ? name : `${name}.dll`;
-				const baseName = norm.slice(Math.max(norm.lastIndexOf('\\'), norm.lastIndexOf('/')) + 1);
-				if (baseName.startsWith('libgcc_s')) {
-					this.mem.setLastError(126); // ERROR_MOD_NOT_FOUND
-					this.returnStdcall(cpu, 0, 1);
-					return;
-				}
-				const handle = this.ensureModuleHandle(norm);
+				const handle = this.moduleHandleForName(name);
+				if (handle === 0) this.mem.setLastError(126); // ERROR_MOD_NOT_FOUND
 				this.returnStdcall(cpu, handle, 1);
 				return;
 			}
@@ -7441,28 +7432,8 @@ export class Win32HleSubsystem {
 				const argc = isEx ? 3 : 1;
 				const lpName = this.readArg(cpu, 0);
 				const name = this.readStr(lpName, isWide).toLowerCase();
-				if (this.moduleLookup?.loadModule) {
-					const loaded = await this.moduleLookup.loadModule(name);
-					if (loaded) {
-						this.returnStdcall(cpu, loaded, argc);
-						return;
-					}
-				}
-				const norm = name.endsWith('.dll') || name.endsWith('.ocx') ? name : `${name}.dll`;
-				const baseName = norm.slice(Math.max(norm.lastIndexOf('\\'), norm.lastIndexOf('/')) + 1);
-				if (
-					baseName.startsWith('libgcc_s') ||
-					name.endsWith('.qts') ||
-					name.endsWith('.fmt') ||
-					name.endsWith('.plg') ||
-					name.endsWith('.flt') ||
-					name.endsWith('.asi')
-				) {
-					this.mem.setLastError(126); // ERROR_MOD_NOT_FOUND
-					this.returnStdcall(cpu, 0, argc);
-					return;
-				}
-				const handle = this.ensureModuleHandle(norm);
+				const handle = await this.loadLibraryHandle(name);
+				if (handle === 0) this.mem.setLastError(126); // ERROR_MOD_NOT_FOUND
 				this.returnStdcall(cpu, handle, argc);
 				return;
 			}
@@ -7515,37 +7486,9 @@ export class Win32HleSubsystem {
 				}
 				const isOrd = (lpProcName >>> 0) < 0x10000;
 				const nameOrOrd = isOrd ? (lpProcName & 0xffff) : this.mem.readCString(lpProcName);
-				if (this.moduleLookup?.getProcAddress) {
-					const resolved = this.moduleLookup.getProcAddress(hModule, nameOrOrd);
-					if (resolved !== null && resolved !== undefined) {
-						if (resolved === 0) {
-							this.mem.setLastError(127); // ERROR_PROC_NOT_FOUND
-						}
-						this.returnStdcall(cpu, resolved, 2);
-						return;
-					}
-				}
-				const dllName = this.moduleNamesByHandle.get(hModule) ?? 'kernel32.dll';
-				const funcName = isOrd ? `Ordinal#${lpProcName & 0xffff}` : String(nameOrOrd);
-				// On real Windows, advapi32.dll does not export Netapi32 Net* functions.
-				// Apps like Foxit Reader probe advapi32!NetUserGetLocalGroups expecting NULL
-				// to skip a broken legacy code path.
-				if (
-					!isOrd &&
-					dllName.toLowerCase() === 'advapi32.dll' &&
-					(funcName.startsWith('NetUser') ||
-						funcName.startsWith('NetLocalGroup') ||
-						funcName.startsWith('NetApiBuffer') ||
-						funcName.startsWith('NetGroup') ||
-						funcName.startsWith('NetShare') ||
-						funcName.startsWith('NetServer'))
-				) {
-					this.mem.setLastError(127); // ERROR_PROC_NOT_FOUND
-					this.returnStdcall(cpu, 0, 2);
-					return;
-				}
-				const entry = this.imports.register(dllName, funcName, isOrd ? (lpProcName & 0xffff) : null);
-				this.returnStdcall(cpu, entry.thunkAddr, 2);
+				const addr = this.procAddressFor(hModule, nameOrOrd);
+				if (addr === 0) this.mem.setLastError(127); // ERROR_PROC_NOT_FOUND
+				this.returnStdcall(cpu, addr, 2);
 				return;
 			}
 
@@ -11301,6 +11244,99 @@ export class Win32HleSubsystem {
 			this.moduleNamesByHandle.set(h, dllLower);
 		}
 		return h;
+	}
+
+	// GetModuleHandle resolution shared with ntdll!LdrGetDllHandle; 0 means not found
+	private moduleHandleForName(nameLower: string): number {
+		const found = this.moduleLookup?.findModule?.(nameLower);
+		if (found) return found;
+		const norm = nameLower.endsWith('.dll') || nameLower.endsWith('.exe') ? nameLower : `${nameLower}.dll`;
+		const baseName = norm.slice(Math.max(norm.lastIndexOf('\\'), norm.lastIndexOf('/')) + 1);
+		if (baseName.startsWith('libgcc_s')) return 0;
+		return this.ensureModuleHandle(norm);
+	}
+
+	// LoadLibrary resolution shared with ntdll!LdrLoadDll; 0 means not found
+	private async loadLibraryHandle(nameLower: string): Promise<number> {
+		if (this.moduleLookup?.loadModule) {
+			const loaded = await this.moduleLookup.loadModule(nameLower);
+			if (loaded) return loaded;
+		}
+		const norm = nameLower.endsWith('.dll') || nameLower.endsWith('.ocx') ? nameLower : `${nameLower}.dll`;
+		const baseName = norm.slice(Math.max(norm.lastIndexOf('\\'), norm.lastIndexOf('/')) + 1);
+		if (
+			baseName.startsWith('libgcc_s') ||
+			nameLower.endsWith('.qts') ||
+			nameLower.endsWith('.fmt') ||
+			nameLower.endsWith('.plg') ||
+			nameLower.endsWith('.flt') ||
+			nameLower.endsWith('.asi')
+		) {
+			return 0;
+		}
+		return this.ensureModuleHandle(norm);
+	}
+
+	// GetProcAddress resolution shared with ntdll!LdrGetProcedureAddress; 0 means not found
+	private procAddressFor(hModule: number, nameOrOrd: string | number): number {
+		const isOrd = typeof nameOrOrd === 'number';
+		if (this.moduleLookup?.getProcAddress) {
+			const resolved = this.moduleLookup.getProcAddress(hModule, nameOrOrd);
+			if (resolved !== null && resolved !== undefined) return resolved;
+		}
+		const dllName = this.moduleNamesByHandle.get(hModule) ?? 'kernel32.dll';
+		const funcName = isOrd ? `Ordinal#${nameOrOrd & 0xffff}` : nameOrOrd;
+		// On real Windows, advapi32.dll does not export Netapi32 Net* functions.
+		// Apps like Foxit Reader probe advapi32!NetUserGetLocalGroups expecting NULL
+		// to skip a broken legacy code path.
+		if (
+			!isOrd &&
+			dllName.toLowerCase() === 'advapi32.dll' &&
+			(funcName.startsWith('NetUser') ||
+				funcName.startsWith('NetLocalGroup') ||
+				funcName.startsWith('NetApiBuffer') ||
+				funcName.startsWith('NetGroup') ||
+				funcName.startsWith('NetShare') ||
+				funcName.startsWith('NetServer'))
+		) {
+			return 0;
+		}
+		return this.imports.register(dllName, funcName, isOrd ? nameOrOrd & 0xffff : null).thunkAddr;
+	}
+
+	private moduleNameForHandle(hModule: number): string | null {
+		const h = hModule >>> 0;
+		const pseudo = this.moduleNamesByHandle.get(h);
+		if (pseudo) return pseudo;
+		const path = h === this.mainModuleBase ? this.mainModulePath : this.moduleLookup?.getModuleFileName?.(h);
+		if (!path) return null;
+		return path.slice(Math.max(path.lastIndexOf('\\'), path.lastIndexOf('/')) + 1).toLowerCase();
+	}
+
+	// ported ntdll layers (syscalls.ts, ldrCrt.ts) fill gaps behind the hand-written
+	// handlers; built on first use so processes that never reach them pay nothing
+	private get ntdllBridge(): NtdllHleBridge {
+		if (this.ntdllBridgeImpl) return this.ntdllBridgeImpl;
+		const moduleOf = (base: number) => (base ? { base, size: 0x0001_0000 } : null);
+		this.ntdllBridgeImpl = new NtdllHleBridge(this.mem, {
+			syscallOptions: () => ({
+				objectManager: this.kernel.objectManager,
+				registry: this.kernel.registry,
+				fs: this.kernel.fs,
+				pid: this.mem.readU32(TEB_ADDR + 0x20) || 1200,
+				tid: this.mem.readU32(TEB_ADDR + 0x24) || 1204,
+				imageName: this.mainModulePath.slice(this.mainModulePath.lastIndexOf('\\') + 1),
+				commandLine: this.mainModulePath,
+			}),
+			pebAddress: PEB_ADDR,
+			tebAddress: TEB_ADDR,
+			cwdPosix: () => this.kernel.objectManager.windowsToPosix(this.currentDir),
+			loadModule: async (name) => moduleOf(await this.loadLibraryHandle(name.toLowerCase())),
+			findModule: (name) => moduleOf(this.moduleHandleForName(name.toLowerCase())),
+			moduleName: (base) => this.moduleNameForHandle(base),
+			getProcAddress: (base, nameOrOrd) => this.procAddressFor(base, nameOrOrd),
+		});
+		return this.ntdllBridgeImpl;
 	}
 
 	// =========================================================================
@@ -27936,6 +27972,8 @@ export class Win32HleSubsystem {
 			}
 
 			case 'NtClose': {
+				// objects made by the ported syscall table must be released there too
+				if (this.ntdllBridgeImpl) await this.ntdllBridgeImpl.closeHandle(this.readArg(cpu, 0));
 				this.returnStdcall(cpu, 0, 1);
 				return;
 			}
@@ -28339,6 +28377,20 @@ export class Win32HleSubsystem {
 					const rtlRes = tryDispatchRtl(fn, rtlArgs, this.ntdllRtl);
 					if (rtlRes) {
 						this.returnStdcall(cpu, rtlRes.returnValue, rtlRes.stackBytes >>> 2);
+						return;
+					}
+				}
+
+				// the bridge marshals PE32 structure layouts only, so x64 callers keep the catalog path
+				if (isNtdllBridgeName(fn) && !(cpu as unknown as { isX64?: boolean }).isX64) {
+					const bridgeArgs: number[] = [];
+					for (let i = 0; i < 7; i++) bridgeArgs.push(this.readArg(cpu, i));
+					const res = await this.ntdllBridge.tryDispatch(fn, bridgeArgs);
+					if (res) {
+						if (res.edx !== undefined) cpu.edx = res.edx >>> 0;
+						if (res.ecx !== undefined) cpu.ecx = res.ecx >>> 0;
+						if (res.ebx !== undefined) cpu.ebx = res.ebx >>> 0;
+						this.returnStdcall(cpu, res.returnValue, res.stackBytes >>> 2);
 						return;
 					}
 				}

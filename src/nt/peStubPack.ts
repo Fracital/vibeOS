@@ -584,6 +584,15 @@ export class PeStubRegistry {
 	}
 
 	/**
+	 * Exact-case export name table for one DLL (with or without .dll), so a caller
+	 * resolving many imports from the same DLL normalizes the DLL name once.
+	 */
+	getExportNameTable(dllName: string): ReadonlyMap<string, PeExportMatch> | undefined {
+		const normDll = normalizeModuleName(dllName);
+		return this.exportByName.get(normDll) ?? this.exportByName.get(stripDllSuffix(normDll));
+	}
+
+	/**
 	 * O(1) import table lookup for a given executable or DLL name.
 	 */
 	getImports(imageName: string, osId?: string): Record<string, string[]> {

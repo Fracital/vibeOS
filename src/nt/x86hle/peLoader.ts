@@ -19,6 +19,7 @@ import {
 	STACK_TOP,
 } from './memory';
 import { ResourceTable } from './resources';
+import { getLoadedPeStubRegistry, getPeStubRegistry, type PeStubRegistry } from '../peStubPack';
 
 const IMAGE_DIRECTORY_ENTRY_EXPORT = 0;
 const IMAGE_DIRECTORY_ENTRY_IMPORT = 1;
@@ -148,6 +149,34 @@ export interface ResolvedImportRecord {
 	ordinal: number | null;
 	iatAddr: number;
 	thunkAddr: number;
+	// set when no guest DLL file supplied the import and PeStubRegistry lists the export
+	stub?: boolean;
+}
+
+// how ModuleLoader satisfied each IAT slot it patched
+export interface ImportResolutionStats {
+	// export of a guest DLL loaded from a real file, or a CRT data export
+	guest: number;
+	// HLE thunk for a system DLL export that PeStubRegistry lists
+	stub: number;
+	// HLE thunk with no stub evidence: pack not loaded yet, ordinal import, API set,
+	// or an export the pack's partial export list does not carry
+	hle: number;
+	// HLE thunk for a DLL that is neither on disk nor in PeStubRegistry
+	unknownDll: number;
+	// DLL loaded from a file, but the export was missing, so it fell back to an HLE thunk
+	guestMissing: number;
+}
+
+let stubWarmRequested = false;
+
+// starts the one shared pack download in a browser; Node callers (tests, tooling)
+// install the registry themselves with setPeStubRegistry, so nothing is fetched there
+function warmPeStubRegistry(): void {
+	if (stubWarmRequested || getLoadedPeStubRegistry()) return;
+	stubWarmRequested = true;
+	if (typeof window === 'undefined' || typeof fetch !== 'function') return;
+	void getPeStubRegistry().catch(() => null);
 }
 
 export interface ParsedTlsDirectory {
@@ -524,10 +553,54 @@ export class ModuleLoader {
 	readonly modulesByName = new Map<string, LoadedModule>();
 	readonly modulesByHandle = new Map<number, LoadedModule>();
 	private readonly crtDataAddrs = new Map<string, number>();
+	readonly importStats: ImportResolutionStats = { guest: 0, stub: 0, hle: 0, unknownDll: 0, guestMissing: 0 };
+	// DLL names imported by some module that are neither on disk nor in PeStubRegistry
+	readonly unknownImportDlls = new Set<string>();
+	private stubRegistryOverride: PeStubRegistry | null | undefined = undefined;
 
 	constructor(mem: GuestMemory, imports: HleImportRegistry) {
 		this.mem = mem;
 		this.imports = imports;
+		warmPeStubRegistry();
+	}
+
+	// pins the registry for this loader (tests); undefined goes back to the shared singleton
+	setPeStubRegistry(registry: PeStubRegistry | null | undefined): void {
+		this.stubRegistryOverride = registry;
+	}
+
+	private stubRegistry(): PeStubRegistry | null {
+		return this.stubRegistryOverride !== undefined ? this.stubRegistryOverride : getLoadedPeStubRegistry();
+	}
+
+	// classifies an HLE thunk import of a DLL that no guest file supplied; reads the
+	// registry only when it is already in memory so the load path never waits on it
+	private classifyHleImport(
+		registry: PeStubRegistry | null,
+		dllKnown: boolean,
+		exportNames: ReadonlyMap<string, unknown> | undefined,
+		normDll: string,
+		funcName: string,
+		ordinal: number | null,
+	): boolean {
+		if (!registry || normDll.startsWith('api-ms-') || normDll.startsWith('ext-ms-')) {
+			this.importStats.hle++;
+			return false;
+		}
+		if (!dllKnown) {
+			this.importStats.unknownDll++;
+			this.unknownImportDlls.add(normDll);
+			return false;
+		}
+
+		// pack ordinals are positions in its sorted export list, not real ordinals
+		// (comctl32 #17 there is DPA_Clone, not InitCommonControls), so ordinal imports get no stub evidence
+		if (ordinal === null && exportNames !== undefined && exportNames.has(funcName)) {
+			this.importStats.stub++;
+			return true;
+		}
+		this.importStats.hle++;
+		return false;
 	}
 
 	private overlapsLoadedModule(base: number, size: number): boolean {
@@ -824,6 +897,11 @@ export class ModuleLoader {
 			const isPe32Plus = mod.info.isPe32Plus;
 			const thunkStride = isPe32Plus ? 8 : 4;
 
+			// one registry lookup per descriptor; only DLLs with no guest file consult it
+			const stubRegistry = guestTarget || forceHle ? null : this.stubRegistry();
+			const stubDllKnown = stubRegistry !== null && stubRegistry.getEntry(normImportDll) !== undefined;
+			const stubExports = stubDllKnown ? stubRegistry.getExportNameTable(normImportDll) : undefined;
+
 			for (let t = 0; t < 65536; t++, lookupAddr += thunkStride, iatAddr += thunkStride) {
 				let funcName: string;
 				let ordinal: number | null = null;
@@ -913,6 +991,7 @@ export class ModuleLoader {
 						iatAddr,
 						thunkAddr: resolvedAddr,
 					});
+					this.importStats.guest++;
 				} else {
 					const entry = this.imports.register(dllName, funcName, ordinal);
 					if (isPe32Plus) {
@@ -920,13 +999,22 @@ export class ModuleLoader {
 					} else {
 						this.mem.writeU32(iatAddr, entry.thunkAddr);
 					}
-					mod.resolvedImports.push({
+					let stub = false;
+					if (guestTarget) {
+						if (!interposeCrtLeaf) this.importStats.guestMissing++;
+						else this.importStats.hle++;
+					} else {
+						stub = this.classifyHleImport(stubRegistry, stubDllKnown, stubExports, normImportDll, funcName, ordinal);
+					}
+					const record: ResolvedImportRecord = {
 						dllName: entry.dllName,
 						funcName: entry.funcName,
 						ordinal: entry.ordinal,
 						iatAddr,
 						thunkAddr: entry.thunkAddr,
-					});
+					};
+					if (stub) record.stub = true;
+					mod.resolvedImports.push(record);
 				}
 			}
 		}
