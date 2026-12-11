@@ -11,6 +11,7 @@ import {
 import type { FileSystem, IconLookup } from '../../vgtk/platform/types';
 import { localLocation, type ThunarFile } from './thunar-file';
 import type { FileRowMetadata } from './thunar-tree-view-model';
+import { extractPePrimaryIconDataUrl } from '../../nt/x86hle/peIconExtractor';
 
 const specialDirs = [
 	['DESKTOP','user-desktop'],['DOCUMENTS','folder-documents'],['DOWNLOAD','folder-download'],
@@ -79,6 +80,8 @@ export function sniffMagicContentType(bytes: Uint8Array): string | null {
 		if (bytes[0] === 0x7f && bytes[1] === 0x45 && bytes[2] === 0x4c && bytes[3] === 0x46) return 'application/x-executable';
 		// WebAssembly binary module (\0asm)
 		if (bytes[0] === 0x00 && bytes[1] === 0x61 && bytes[2] === 0x73 && bytes[3] === 0x6d) return 'application/x-executable';
+		// Windows / MS-DOS MZ executable (PE/NE/LE/MZ)
+		if (bytes[0] === 0x4d && bytes[1] === 0x5a) return 'application/x-ms-dos-executable';
 	}
 	if (bytes.length >= 2 && bytes[0] === 0x23 && bytes[1] === 0x21) {
 		const limit = Math.min(bytes.length, 256);
@@ -130,6 +133,7 @@ export class ThunarFileMetadata {
 	private users=new Map<number,{name:string;real:string}>();
 	private groups=new Map<number,string>();
 	private descriptions=new Map<string,Promise<string>>();
+	private peIconCache=new Map<string,string|null>();
 	constructor(fs:Pick<FileSystem,'readFile'|'readDir'> & Partial<Pick<FileSystem,'stat'>>,icons:IconLookup,env:Readonly<Record<string,string>>) {
 		this.fs=fs;this.icons=icons;this.home=env.HOME??'/home/user';
 		const dataHome=env.XDG_DATA_HOME??this.home+'/.local/share';
@@ -248,6 +252,25 @@ export class ThunarFileMetadata {
 	}
 	async icon(file:ThunarFile,size:number,scale:number,state:'default'|'drop'|'open'='default'):Promise<string|undefined> {
 		const mime=await this.contentType(file);
+		if(!file.isDirectory()&&file.path!==null){
+			const lowerPath=file.path.toLowerCase();
+			if(lowerPath.endsWith('.exe')||lowerPath.endsWith('.scr')){
+				const cacheKey=`${file.path}:${size}`;
+				if(this.peIconCache.has(cacheKey)){
+					const cached=this.peIconCache.get(cacheKey);
+					if(cached)return cached;
+				}else if(file.getSize()>64&&file.getSize()<=16*1024*1024){
+					try{
+						const bytes=await this.fs.readFile(file.path);
+						const dataUrl=extractPePrimaryIconDataUrl(bytes,{size:Math.max(16,Math.min(48,size))});
+						this.peIconCache.set(cacheKey,dataUrl??null);
+						if(dataUrl)return dataUrl;
+					}catch{
+						this.peIconCache.set(cacheKey,null);
+					}
+				}
+			}
+		}
 		const names:string[]=[];
 		let custom=file.getCustomIcon();
 		// The wasm reference has no GVfs. An executable desktop file (or one
@@ -277,6 +300,9 @@ export class ThunarFileMetadata {
 		names.push(mime.replace('/','-'));
 		if(mime==='text/x-python3')names.push('text-x-python');
 		else if(mime==='application/x-shellscript')names.push('text-x-script');
+		else if(mime==='application/x-ms-dos-executable'||mime==='application/vnd.microsoft.portable-executable'||(file.path!==null&&/\.(exe|com|msi|scr)$/i.test(file.path))){
+			names.push('application-x-ms-dos-executable','application-x-executable','exec','application-x-sharedlib');
+		}
 		const generic=this.genericIcons.get(mime);if(generic)names.push(generic);
 		names.push(mime.split('/')[0]+'-x-generic','text-x-generic');
 		for(const name of new Set(names)){

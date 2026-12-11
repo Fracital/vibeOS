@@ -26,10 +26,14 @@ import {
 	launchWin32Command,
 	openBundledWin32App,
 	openEmulatedWinXpApp,
+	openPortableAppCatalog,
+	openPortableVapp,
 	openRealExplorerDesktop,
 	openSupermiumWin32App,
 	openWin32ExeFromVmDisk,
 } from './win32Runner';
+import { getKernel } from './kernel';
+import { seedPortableAppIndexToRootfs } from '../nt/appPackageManager';
 import {
 	getMountedVmDisk,
 	parseVmMountPath,
@@ -2879,6 +2883,442 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			launch: () => openKernelWindowsDesktop(api, 'win95', winxpIcon('computer.png')),
 		},
 		{
+			id: 'winnt351-desktop',
+			name: 'Windows NT 3.51 Desktop',
+			genericName: 'Windows NT 3.51 Workstation',
+			comment: 'Instant-boot Windows NT 3.51 Program Manager desktop via vibeDOS snapshot',
+			icon: winxpIcon('computer.png'),
+			categories: ['Wine', 'System'],
+			keywords: ['windows', 'nt351', 'nt 3.51', 'windows nt', 'program manager', 'desktop'],
+			launch: () => api.openEmulator('vibedos-winnt351'),
+		},
+		{
+			id: 'winnt31-desktop',
+			name: 'Windows NT 3.1 Desktop',
+			genericName: 'Windows NT 3.1 Workstation',
+			comment: 'Instant-boot Windows NT 3.1 Program Manager desktop via vibeDOS snapshot',
+			icon: winxpIcon('computer.png'),
+			categories: ['Wine', 'System'],
+			keywords: ['windows', 'nt31', 'nt 3.1', 'windows nt', 'program manager', 'desktop'],
+			launch: () => api.openEmulator('vibedos-winnt31'),
+		},
+		{
+			id: 'win31-desktop',
+			name: 'Windows 3.1 Desktop',
+			genericName: 'Windows 3.1 Program Manager',
+			comment: 'Instant-boot Windows 3.1 desktop with Program Manager, File Manager, Paintbrush, Minesweeper and Solitaire',
+			icon: winxpIcon('computer.png'),
+			categories: ['Wine', 'System'],
+			keywords: ['windows', 'win31', 'windows 3.1', '3.1', 'program manager', 'progman', 'desktop'],
+			launch: () => api.openEmulator('vibedos-win31'),
+		},
+		{
+			id: 'win30-desktop',
+			name: 'Windows 3.0 Desktop',
+			genericName: 'Windows 3.0 Program Manager',
+			comment: 'Instant-boot Windows 3.0 desktop via vibeDOS snapshot',
+			icon: winxpIcon('computer.png'),
+			categories: ['Wine', 'System'],
+			keywords: ['windows', 'win30', 'windows 3.0', '3.0', 'program manager', 'desktop'],
+			launch: () => api.openEmulator('vibedos-win30'),
+		},
+		{
+			id: 'win20-desktop',
+			name: 'Windows 2.0 Desktop',
+			genericName: 'Windows 2.0 MS-DOS Executive',
+			comment: 'Instant-boot Windows 2.03 desktop via vibeDOS snapshot',
+			icon: winxpIcon('computer.png'),
+			categories: ['Wine', 'System'],
+			keywords: ['windows', 'win2', 'win20', 'windows 2.0', '2.0', 'desktop'],
+			launch: () => api.openEmulator('vibedos-win2'),
+		},
+		{
+			id: 'portable-windows-catalog',
+			name: 'Portable Windows Catalog (104 Apps)',
+			genericName: 'Portable Windows Apps',
+			comment: 'Browse and launch 104 portable multi-version Windows and MS-DOS apps (440 OS versions)',
+			icon: winxpIcon('applications-system.png'),
+			categories: ['Wine', 'System'],
+			keywords: ['windows', 'portable', 'vapp', 'catalog', 'dos', 'blender', 'skifree', 'winrar', 'gimp', 'vlc', 'apps'],
+			launch: () => openPortableAppCatalog(api),
+		},
+		{
+			id: 'vapp-skifree',
+			name: 'SkiFree',
+			genericName: 'Classic Windows Game',
+			comment: 'Official freeware 32-bit SkiFree (ski32.exe, portable .vapp.br)',
+			icon: winxpIcon('applications-games.png'),
+			categories: ['Wine', 'Game'],
+			keywords: ['skifree', 'ski', 'ski32', 'win31', 'entertainment pack', 'game', 'yeti', 'vapp'],
+			launch: (args) =>
+				openPortableVapp(api, 'skifree', {
+					osId: 'win31',
+					versionId: 'win32-freeware',
+					title: 'SkiFree',
+					icon: winxpIcon('applications-games.png'),
+					args,
+				}),
+		},
+		{
+			id: 'vapp-blender-204',
+			name: 'Blender 2.04',
+			genericName: '3D Graphics',
+			comment: 'Blender 2.04 (Windows 2000 portable .vapp.br with BBkey and Python15.dll)',
+			icon: winxpIcon('applications-graphics.png'),
+			categories: ['Wine', 'Graphics'],
+			keywords: ['blender', '3d', 'graphics', 'modeling', 'win2k', 'vapp'],
+			launch: (args) =>
+				openPortableVapp(api, 'blender', {
+					osId: 'win2k',
+					versionId: 'win2k-2.04',
+					title: 'Blender 2.04',
+					icon: winxpIcon('applications-graphics.png'),
+					args,
+				}),
+		},
+		{
+			id: 'vapp-blender-160',
+			name: 'Blender 1.60',
+			genericName: '3D Graphics',
+			comment: 'Blender 1.60 (Windows 2000 portable .vapp.br with BBkey)',
+			icon: winxpIcon('applications-graphics.png'),
+			categories: ['Wine', 'Graphics'],
+			keywords: ['blender', '1.60', '3d', 'graphics', 'win2k', 'vapp'],
+			launch: (args) =>
+				openPortableVapp(api, 'blender', {
+					osId: 'win2k',
+					versionId: 'win2k-1.60',
+					title: 'Blender 1.60',
+					icon: winxpIcon('applications-graphics.png'),
+					args,
+				}),
+		},
+		{
+			id: 'vapp-dos-command',
+			name: 'COMMAND.COM (DOS Shell)',
+			genericName: 'MS-DOS Shell',
+			comment: 'MS-DOS 6.22 COMMAND.COM running in vibeDOS 16-bit machine',
+			icon: winxpIcon('utilities-terminal.png'),
+			categories: ['Wine', 'System'],
+			keywords: ['dos', 'msdos', 'command.com', 'shell', 'prompt', '16-bit'],
+			launch: (args) =>
+				openPortableVapp(api, 'dos-shell', {
+					osId: 'msdos',
+					versionId: 'msdos',
+					title: 'MS-DOS COMMAND.COM',
+					icon: winxpIcon('utilities-terminal.png'),
+					args,
+				}),
+		},
+		{
+			id: 'vapp-gimp',
+			name: 'GIMP 2.0',
+			genericName: 'Image Editor',
+			comment: 'GIMP 2.0 portable Windows package in vibeDOS Suite',
+			icon: winxpIcon('applications-graphics.png'),
+			categories: ['Wine', 'Graphics'],
+			keywords: ['gimp', 'image', 'photo', 'graphics', 'editor'],
+			launch: (args) =>
+				openPortableVapp(api, 'gimp', {
+					osId: 'win2k',
+					versionId: 'win2k-2.0',
+					title: 'GIMP 2.0',
+					icon: winxpIcon('applications-graphics.png'),
+					args,
+				}),
+		},
+		{
+			id: 'vapp-audacity',
+			name: 'Audacity',
+			genericName: 'Audio Editor',
+			comment: 'Audacity audio editor in vibeDOS Suite',
+			icon: winxpIcon('applications-multimedia.png'),
+			categories: ['Wine', 'AudioVideo'],
+			keywords: ['audacity', 'audio', 'sound', 'recorder', 'editor'],
+			launch: (args) =>
+				openPortableVapp(api, 'audacity', {
+					osId: 'win2k',
+					title: 'Audacity',
+					icon: winxpIcon('applications-multimedia.png'),
+					args,
+				}),
+		},
+		{
+			id: 'vapp-cavestory',
+			name: 'Cave Story',
+			genericName: 'Platform Game',
+			comment: 'Cave Story (Doukutsu Monogatari) in vibeDOS Suite',
+			icon: winxpIcon('applications-games.png'),
+			categories: ['Wine', 'Game'],
+			keywords: ['cavestory', 'cave story', 'doukutsu', 'game', 'platformer'],
+			launch: (args) =>
+				openPortableVapp(api, 'cavestory', {
+					osId: 'win2k',
+					title: 'Cave Story',
+					icon: winxpIcon('applications-games.png'),
+					args,
+				}),
+		},
+		{
+			id: 'vapp-vlc',
+			name: 'VLC Media Player',
+			genericName: 'Media Player',
+			comment: 'VLC Media Player portable Windows package in vibeDOS Suite',
+			icon: winxpIcon('applications-multimedia.png'),
+			categories: ['Wine', 'AudioVideo'],
+			keywords: ['vlc', 'video', 'media', 'player', 'audio'],
+			launch: (args) =>
+				openPortableVapp(api, 'vlc', {
+					osId: 'win2k',
+					title: 'VLC Media Player',
+					icon: winxpIcon('applications-multimedia.png'),
+					args,
+				}),
+		},
+		{
+			id: 'vapp-winamp',
+			name: 'Winamp',
+			genericName: 'Music Player',
+			comment: 'Classic Winamp media player in vibeDOS Suite',
+			icon: winxpIcon('applications-multimedia.png'),
+			categories: ['Wine', 'AudioVideo'],
+			keywords: ['winamp', 'mp3', 'music', 'audio', 'player'],
+			launch: (args) =>
+				openPortableVapp(api, 'winamp', {
+					osId: 'win2k',
+					title: 'Winamp',
+					icon: winxpIcon('applications-multimedia.png'),
+					args,
+				}),
+		},
+		{
+			id: 'vapp-notepadpp',
+			name: 'Notepad++',
+			genericName: 'Code Editor',
+			comment: 'Notepad++ source code editor in vibeDOS Suite',
+			icon: winxpIcon('accessories-text-editor.png'),
+			categories: ['Wine', 'Utility', 'Development'],
+			keywords: ['notepad++', 'notepadpp', 'editor', 'code', 'text'],
+			launch: (args) =>
+				openPortableVapp(api, 'notepadpp', {
+					osId: 'win2k',
+					title: 'Notepad++',
+					icon: winxpIcon('accessories-text-editor.png'),
+					args,
+				}),
+		},
+		{
+			id: 'vapp-inkscape',
+			name: 'Inkscape',
+			genericName: 'Vector Graphics',
+			comment: 'Inkscape vector graphics editor in vibeDOS Suite',
+			icon: winxpIcon('applications-graphics.png'),
+			categories: ['Wine', 'Graphics'],
+			keywords: ['inkscape', 'svg', 'vector', 'graphics', 'draw'],
+			launch: (args) =>
+				openPortableVapp(api, 'inkscape', {
+					osId: 'win2k',
+					title: 'Inkscape',
+					icon: winxpIcon('applications-graphics.png'),
+					args,
+				}),
+		},
+		{
+			id: 'vapp-povray',
+			name: 'POV-Ray 3.5',
+			genericName: 'Ray Tracer',
+			comment: 'POV-Ray 3.5 for Windows in vibeDOS Suite',
+			icon: winxpIcon('applications-graphics.png'),
+			categories: ['Wine', 'Graphics'],
+			keywords: ['povray', 'pov-ray', '3d', 'raytracer', 'render'],
+			launch: (args) =>
+				openPortableVapp(api, 'povray', {
+					osId: 'win95',
+					versionId: 'win95-3.5',
+					title: 'POV-Ray 3.5',
+					icon: winxpIcon('applications-graphics.png'),
+					args,
+				}),
+		},
+		{
+			id: 'vapp-hover',
+			name: 'Hover!',
+			genericName: '3D Game',
+			comment: 'Microsoft Hover! (Windows 95) in vibeDOS Suite',
+			icon: winxpIcon('applications-games.png'),
+			categories: ['Wine', 'Game'],
+			keywords: ['hover', 'win95', 'microsoft', 'game', '3d'],
+			launch: (args) =>
+				openPortableVapp(api, 'hover', {
+					osId: 'win95',
+					title: 'Hover!',
+					icon: winxpIcon('applications-games.png'),
+					args,
+				}),
+		},
+		{
+			id: 'vapp-winrar',
+			name: 'WinRAR',
+			genericName: 'Archive Manager',
+			comment: 'WinRAR archiver (Windows 7 portable) in vibeDOS Suite',
+			icon: winxpIcon('system-file-manager.png'),
+			categories: ['Wine', 'Utility'],
+			keywords: ['winrar', 'rar', 'zip', 'archive', 'compress'],
+			launch: (args) =>
+				openPortableVapp(api, 'winrar', {
+					osId: 'win7',
+					title: 'WinRAR',
+					icon: winxpIcon('system-file-manager.png'),
+					args,
+				}),
+		},
+		{
+			id: 'vapp-everything',
+			name: 'Everything Search',
+			genericName: 'File Search',
+			comment: 'Everything instant file search (Windows 7 portable) in vibeDOS Suite',
+			icon: winxpIcon('system-search.png'),
+			categories: ['Wine', 'Utility'],
+			keywords: ['everything', 'search', 'files', 'index', 'win7'],
+			launch: (args) =>
+				openPortableVapp(api, 'everything', {
+					osId: 'win7',
+					title: 'Everything Search',
+					icon: winxpIcon('system-search.png'),
+					args,
+				}),
+		},
+		{
+			id: 'vapp-foxit',
+			name: 'Foxit Reader',
+			genericName: 'PDF Viewer',
+			comment: 'Foxit Reader PDF viewer (Windows 7 portable) in vibeDOS Suite',
+			icon: winxpIcon('applications-office.png'),
+			categories: ['Wine', 'Office'],
+			keywords: ['foxit', 'pdf', 'reader', 'document', 'win7'],
+			launch: (args) =>
+				openPortableVapp(api, 'foxit', {
+					osId: 'win7',
+					title: 'Foxit Reader',
+					icon: winxpIcon('applications-office.png'),
+					args,
+				}),
+		},
+		{
+			id: 'vapp-idafree',
+			name: 'IDA Free',
+			genericName: 'Disassembler',
+			comment: 'IDA Free interactive disassembler in vibeDOS Suite',
+			icon: winxpIcon('applications-development.png'),
+			categories: ['Wine', 'Development'],
+			keywords: ['ida', 'idafree', 'disassembler', 'reverse', 'debugger'],
+			launch: (args) =>
+				openPortableVapp(api, 'idafree', {
+					osId: 'win2k',
+					title: 'IDA Free',
+					icon: winxpIcon('applications-development.png'),
+					args,
+				}),
+		},
+		{
+			id: 'vapp-milkytracker',
+			name: 'MilkyTracker',
+			genericName: 'Music Tracker',
+			comment: 'MilkyTracker XM/MOD chiptune tracker in vibeDOS Suite',
+			icon: winxpIcon('applications-multimedia.png'),
+			categories: ['Wine', 'AudioVideo'],
+			keywords: ['milkytracker', 'tracker', 'xm', 'mod', 'music'],
+			launch: (args) =>
+				openPortableVapp(api, 'milkytracker', {
+					osId: 'win2k',
+					title: 'MilkyTracker',
+					icon: winxpIcon('applications-multimedia.png'),
+					args,
+				}),
+		},
+		{
+			id: 'vapp-nethack',
+			name: 'NetHack',
+			genericName: 'Roguelike Game',
+			comment: 'NetHack for Windows in vibeDOS Suite',
+			icon: winxpIcon('applications-games.png'),
+			categories: ['Wine', 'Game'],
+			keywords: ['nethack', 'roguelike', 'dungeon', 'game'],
+			launch: (args) =>
+				openPortableVapp(api, 'nethack', {
+					osId: 'win2k',
+					title: 'NetHack',
+					icon: winxpIcon('applications-games.png'),
+					args,
+				}),
+		},
+		{
+			id: 'vapp-freeciv',
+			name: 'Freeciv',
+			genericName: 'Strategy Game',
+			comment: 'Freeciv 2.1.11 turn-based strategy game in vibeDOS Suite',
+			icon: winxpIcon('applications-games.png'),
+			categories: ['Wine', 'Game'],
+			keywords: ['freeciv', 'civilization', 'strategy', 'game'],
+			launch: (args) =>
+				openPortableVapp(api, 'freeciv', {
+					osId: 'win2k',
+					versionId: 'win2k-2.1.11',
+					title: 'Freeciv',
+					icon: winxpIcon('applications-games.png'),
+					args,
+				}),
+		},
+		{
+			id: 'vapp-xaos',
+			name: 'XaoS',
+			genericName: 'Fractal Zoomer',
+			comment: 'XaoS 3.1 real-time interactive fractal zoomer in vibeDOS Suite',
+			icon: winxpIcon('applications-graphics.png'),
+			categories: ['Wine', 'Graphics'],
+			keywords: ['xaos', 'fractal', 'mandelbrot', 'graphics'],
+			launch: (args) =>
+				openPortableVapp(api, 'xaos', {
+					osId: 'win2k',
+					versionId: 'win2k-3.1',
+					title: 'XaoS',
+					icon: winxpIcon('applications-graphics.png'),
+					args,
+				}),
+		},
+		{
+			id: 'vapp-moviemaker',
+			name: 'Windows Movie Maker',
+			genericName: 'Video Editor',
+			comment: 'Windows Movie Maker in vibeDOS Suite',
+			icon: winxpIcon('applications-multimedia.png'),
+			categories: ['Wine', 'AudioVideo'],
+			keywords: ['movie maker', 'moviemaker', 'video', 'editor', 'winxp'],
+			launch: (args) =>
+				openPortableVapp(api, 'movie-maker', {
+					osId: 'winxp',
+					title: 'Windows Movie Maker',
+					icon: winxpIcon('applications-multimedia.png'),
+					args,
+				}),
+		},
+		{
+			id: 'vapp-retrozilla',
+			name: 'RetroZilla',
+			genericName: 'Web Browser',
+			comment: 'RetroZilla (ProtoWeb) web browser in vibeDOS Suite',
+			icon: winxpIcon('applications-internet.png'),
+			categories: ['Wine', 'Network'],
+			keywords: ['retrozilla', 'mozilla', 'protoweb', 'browser', 'internet'],
+			launch: (args) =>
+				openPortableVapp(api, 'retrozilla', {
+					osId: 'win2k',
+					title: 'RetroZilla',
+					icon: winxpIcon('applications-internet.png'),
+					args,
+				}),
+		},
+		{
 			id: 'doc-licence',
 			name: 'vibeOS Licence',
 			comment: 'The vibeOS licence',
@@ -2956,6 +3396,35 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 		'win98-desktop',
 		'winnt4-desktop',
 		'win95-desktop',
+		'winnt351-desktop',
+		'winnt31-desktop',
+		'win31-desktop',
+		'win30-desktop',
+		'win20-desktop',
+		'portable-windows-catalog',
+		'vapp-skifree',
+		'vapp-blender-204',
+		'vapp-blender-160',
+		'vapp-dos-command',
+		'vapp-gimp',
+		'vapp-audacity',
+		'vapp-cavestory',
+		'vapp-vlc',
+		'vapp-winamp',
+		'vapp-notepadpp',
+		'vapp-inkscape',
+		'vapp-povray',
+		'vapp-hover',
+		'vapp-winrar',
+		'vapp-everything',
+		'vapp-foxit',
+		'vapp-idafree',
+		'vapp-milkytracker',
+		'vapp-nethack',
+		'vapp-freeciv',
+		'vapp-xaos',
+		'vapp-moviemaker',
+		'vapp-retrozilla',
 	]);
 	if (nativeEnabled) for (const app of apps) if (!menuApps.has(app.id)) app.noDisplay = true;
 	return apps;
@@ -2979,10 +3448,26 @@ export function registerApplications(api: DesktopAPI): void {
 			if (!app) return null;
 			return { id: appId, name: app.title, icon: app.icon, categories: [], launch: () => openWasmApp(api, app.manifestUrl) };
 		}
+		if (appId.startsWith('vapp-')) {
+			const raw = appId.slice('vapp-'.length);
+			const [pkgId, verId] = raw.split('@');
+			if (!pkgId) return null;
+			return {
+				id: appId,
+				name: pkgId,
+				icon: winxpIcon('applications-system.png'),
+				categories: ['Wine'],
+				launch: (args) => openPortableVapp(api, pkgId, { versionId: verId, args }),
+			};
+		}
 		return null;
 	});
 	setUserApplicationSeed(() => [...installedSites().map(siteDesktopFile), ...installedWasmApps().map(wasmDesktopFile)]);
 	setVibeosApplications(vibeosApplications(api));
 	window.addEventListener('vibeos:apps-changed', refresh);
 	if (nativeEnabled) void installNativeApplications(api);
+	// Index the 103-app portable catalog into the vibeOS rootfs asynchronously on startup.
+	void getKernel()
+		.then((k) => seedPortableAppIndexToRootfs(k.fs))
+		.catch(() => {});
 }

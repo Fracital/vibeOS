@@ -85,6 +85,7 @@ const BS_3STATE = 0x0005;
 const BS_AUTO3STATE = 0x0006;
 const BS_GROUPBOX = 0x0007;
 const BS_AUTORADIOBUTTON = 0x0009;
+const BS_OWNERDRAW = 0x000b;
 
 // Win32 edit styles
 const ES_CENTER = 0x0001;
@@ -4461,6 +4462,32 @@ export class Win32HtmlRenderer {
 
 		if (cls === 'button') {
 			const btnType = snap.style & BS_TYPEMASK;
+			if (btnType === BS_OWNERDRAW) {
+				const wrap = this.doc.createElement('div');
+				wrap.className = 'w32-ctrl w32-custom-child w32-ownerdraw-btn';
+				const childCanvas = this.doc.createElement('canvas');
+				childCanvas.className = 'w32-child-canvas';
+				wrap.appendChild(childCanvas);
+				const childRec: ChildCanvasRecord = { canvas: childCanvas, ctx: null, imageData: null };
+				this.childCanvases.set(snap.hwnd, childRec);
+				this.bindChildCanvasMouseEvents(childCanvas, snap.hwnd);
+				wrap.addEventListener('click', (ev) => {
+					ev.stopPropagation();
+					const ctrlId = Number(wrap.dataset.controlId) || snap.controlId;
+					this.emitHostMessage({
+						type: 'command',
+						hwnd: parentHwnd,
+						id: ctrlId,
+						notifyCode: BN_CLICKED,
+						controlHwnd: snap.hwnd,
+					});
+				});
+				const cached = this.fbCache.get(snap.hwnd);
+				if (cached) {
+					this.blitToChildCanvas(childRec, cached.width, cached.height, cached.rgba);
+				}
+				return wrap;
+			}
 			if (btnType === BS_GROUPBOX) {
 				const fs = this.doc.createElement('fieldset');
 				fs.className = 'w32-ctrl w32-groupbox';
@@ -4969,6 +4996,14 @@ export class Win32HtmlRenderer {
 		el.style.display = effectiveVisible ? '' : 'none';
 		if (cls === 'button') {
 			const btnType = snap.style & BS_TYPEMASK;
+			if (btnType === BS_OWNERDRAW || el.classList.contains('w32-ownerdraw-btn')) {
+				const childRec = this.childCanvases.get(snap.hwnd);
+				const cached = this.fbCache.get(snap.hwnd);
+				if (childRec && cached) {
+					this.blitToChildCanvas(childRec, cached.width, cached.height, cached.rgba);
+				}
+				return;
+			}
 			if (btnType === BS_GROUPBOX) {
 				const legend = el.querySelector('legend');
 				if (legend && el.dataset.lastText !== snap.text) {

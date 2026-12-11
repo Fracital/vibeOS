@@ -745,7 +745,18 @@ export class GuestMemory {
 
 		// PEB fields (32-bit)
 		this.writeU32(PEB_ADDR + 0x08, imageBase >>> 0); // ImageBaseAddress
+		const ldrAddr = (PEB_ADDR + 0x400) >>> 0;
+		this.writeU32(PEB_ADDR + 0x0c, ldrAddr); // Ldr (PEB_LDR_DATA*)
 		this.writeU32(PEB_ADDR + 0x18, this.defaultHeapHandle); // ProcessHeap
+		// Initialize empty circular PEB_LDR_DATA module lists so guest PEB walkers terminate cleanly.
+		this.writeU32(ldrAddr + 0x00, 0x30); // Length
+		this.writeU32(ldrAddr + 0x04, 1); // Initialized = TRUE
+		this.writeU32(ldrAddr + 0x0c, (ldrAddr + 0x0c) >>> 0); // InLoadOrderModuleList.Flink
+		this.writeU32(ldrAddr + 0x10, (ldrAddr + 0x0c) >>> 0); // InLoadOrderModuleList.Blink
+		this.writeU32(ldrAddr + 0x14, (ldrAddr + 0x14) >>> 0); // InMemoryOrderModuleList.Flink
+		this.writeU32(ldrAddr + 0x18, (ldrAddr + 0x14) >>> 0); // InMemoryOrderModuleList.Blink
+		this.writeU32(ldrAddr + 0x1c, (ldrAddr + 0x1c) >>> 0); // InInitializationOrderModuleList.Flink
+		this.writeU32(ldrAddr + 0x20, (ldrAddr + 0x1c) >>> 0); // InInitializationOrderModuleList.Blink
 	}
 
 	initTebPeb64(imageBase: number, pid = 1200, tid = 1204): void {

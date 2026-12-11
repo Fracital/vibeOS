@@ -3,6 +3,7 @@
 import {
 	ACC_INTERFACE,
 	ACC_NATIVE,
+	ACC_PUBLIC,
 	ACC_STATIC,
 	ConstantTag,
 	MethodHandleKind,
@@ -61,6 +62,7 @@ export interface RuntimeClass {
 	readonly componentType: string | null;
 	readonly staticFields: Map<string, JValue>;
 	readonly methods: Map<string, RuntimeMethod>;
+	readonly vtableCache: Map<string, NativeMethodFn | RuntimeMethod | null>;
 	initialized: boolean;
 	initializing: boolean;
 	classObject: JObject | null;
@@ -283,9 +285,10 @@ export class JavaVm implements LwjglNativeTarget {
 	private nextObjectId = 1;
 	private nextUnsafeAddr = 0x10000;
 	private readonly unsafeHeap = new Map<number, Uint8Array>();
-	private readonly fieldOffsetMap = new Map<number, { cls: string; field: string }>();
+	private readonly fieldOffsetMap = new Map<number, { cls: string; field: string; isStatic?: boolean }>();
 	private readonly fieldOffsetReverse = new Map<string, number>();
 	private nextFieldOffset = 16;
+	private readonly callFrameStack: RuntimeMethod[] = [];
 
 	constructor(classPath: JarClassPath, options: JvmOptions = {}) {
 		this.classPath = classPath;
@@ -298,15 +301,29 @@ export class JavaVm implements LwjglNativeTarget {
 			'java.version': '1.8.0_472-vibeDOS',
 			'java.vendor': 'vibeDOS Temurin 8',
 			'java.home': 'C:\\jre',
+			'java.specification.version': '1.8',
+			'java.vm.version': '25.472-b01',
+			'java.vm.name': 'vibeDOS HotSpot(TM) 64-Bit Server VM',
+			'java.class.version': '52.0',
 			'os.name': 'Windows 10',
-			'os.arch': 'x86',
+			'os.arch': 'amd64',
 			'os.version': '10.0',
 			'file.separator': '\\',
 			'path.separator': ';',
 			'line.separator': '\r\n',
+			'file.encoding': 'UTF-8',
+			'sun.jnu.encoding': 'UTF-8',
+			'sun.stdout.encoding': 'UTF-8',
+			'sun.stderr.encoding': 'UTF-8',
+			'sun.io.unicode.encoding': 'UnicodeLittle',
+			'sun.cpu.endian': 'little',
+			'sun.arch.data.model': '64',
 			'user.name': 'Player',
 			'user.home': 'C:\\Users\\Player',
 			'user.dir': 'C:\\Users\\Player\\.minecraft',
+			'user.language': 'en',
+			'user.country': 'US',
+			'user.timezone': 'UTC',
 			'java.io.tmpdir': 'C:\\Temp',
 			...options.systemProperties,
 		};
@@ -329,6 +346,9 @@ export class JavaVm implements LwjglNativeTarget {
 	): void {
 		const norm = className.replace(/\./g, '/');
 		this.natives.set(`${norm}.${methodName}${descriptor}`, fn);
+		for (const cls of this.classes.values()) {
+			cls.vtableCache.clear();
+		}
 	}
 
 	findNative(className: string, methodName: string, descriptor: string): NativeMethodFn | null {
@@ -356,6 +376,7 @@ export class JavaVm implements LwjglNativeTarget {
 				componentType: null,
 				staticFields: new Map(),
 				methods: new Map(),
+				vtableCache: new Map(),
 				initialized: true,
 				initializing: false,
 				classObject: null,
@@ -378,6 +399,7 @@ export class JavaVm implements LwjglNativeTarget {
 				componentType: norm.slice(1),
 				staticFields: new Map(),
 				methods: new Map(),
+				vtableCache: new Map(),
 				initialized: true,
 				initializing: false,
 				classObject: null,
@@ -402,6 +424,7 @@ export class JavaVm implements LwjglNativeTarget {
 				componentType: null,
 				staticFields: new Map(),
 				methods: new Map(),
+				vtableCache: new Map(),
 				initialized: false,
 				initializing: false,
 				classObject: null,
@@ -425,6 +448,7 @@ export class JavaVm implements LwjglNativeTarget {
 			componentType: null,
 			staticFields: new Map(),
 			methods: new Map(),
+			vtableCache: new Map(),
 			initialized: false,
 			initializing: false,
 			classObject: null,
@@ -501,6 +525,20 @@ export class JavaVm implements LwjglNativeTarget {
 		}
 		cls.initialized = true;
 		cls.initializing = false;
+		if (cls.name === 'java/lang/System') {
+			if (!cls.staticFields.get('out:Ljava/io/PrintStream;')) {
+				cls.staticFields.set('out:Ljava/io/PrintStream;', this.createObject('java/io/PrintStream', { err: false }));
+			}
+			if (!cls.staticFields.get('err:Ljava/io/PrintStream;')) {
+				cls.staticFields.set('err:Ljava/io/PrintStream;', this.createObject('java/io/PrintStream', { err: true }));
+			}
+			if (!cls.staticFields.get('in:Ljava/io/InputStream;')) {
+				cls.staticFields.set('in:Ljava/io/InputStream;', this.createObject('java/io/InputStream'));
+			}
+			if (!cls.staticFields.get('lineSeparator:Ljava/lang/String;')) {
+				cls.staticFields.set('lineSeparator:Ljava/lang/String;', this.createString('\n'));
+			}
+		}
 	}
 
 	createObject(className: string, nativeData?: unknown): JObject {
@@ -635,37 +673,86 @@ export class JavaVm implements LwjglNativeTarget {
 		return `${jo.cls?.name ?? 'Object'}@${jo.id ?? 0}`;
 	}
 
+	private findUnsafeSlice(addr: number, byteLen?: number): Uint8Array | null {
+		for (const [base, buf] of this.unsafeHeap) {
+			if (addr >= base && addr < base + buf.length) {
+				const off = addr - base;
+				const end = byteLen !== undefined ? Math.min(buf.length, off + byteLen) : buf.length;
+				return buf.subarray(off, end);
+			}
+		}
+		return null;
+	}
+
 	extractByteBuffer(obj: unknown): Uint8Array | null {
 		if (!obj || typeof obj !== 'object') return null;
-		const nd = (obj as JObject).nativeData as { bytes?: Uint8Array; view?: ArrayBufferView } | undefined;
+		const jo = obj as JObject;
+		const nd = jo.nativeData as { bytes?: Uint8Array; view?: ArrayBufferView } | undefined;
 		if (nd?.bytes instanceof Uint8Array) return nd.bytes;
 		if (nd?.view) return new Uint8Array(nd.view.buffer, nd.view.byteOffset, nd.view.byteLength);
-		if ((obj as JObject).array instanceof Int8Array) {
-			const a = (obj as JObject).array as Int8Array;
-			return new Uint8Array(a.buffer, a.byteOffset, a.byteLength);
+		if (jo.array instanceof Int8Array) {
+			return new Uint8Array(jo.array.buffer, jo.array.byteOffset, jo.array.byteLength);
+		}
+		const addr = jo.fields?.get('address:J');
+		if (typeof addr === 'bigint' && addr !== 0n) {
+			const pos = Number(jo.fields.get('position:I') ?? 0) | 0;
+			const cap = Number(jo.fields.get('capacity:I') ?? 0) | 0;
+			const slice = this.findUnsafeSlice(Number(addr) + pos, cap > pos ? cap - pos : undefined);
+			if (slice) return slice;
+		}
+		const hb = jo.fields?.get('hb:[B') as JObject | undefined;
+		if (hb?.array instanceof Int8Array) {
+			const pos = (Number(jo.fields.get('offset:I') ?? 0) | 0) + (Number(jo.fields.get('position:I') ?? 0) | 0);
+			return new Uint8Array(hb.array.buffer, hb.array.byteOffset + pos, Math.max(0, hb.array.byteLength - pos));
 		}
 		return null;
 	}
 
 	extractFloatBuffer(obj: unknown): Float32Array | null {
 		if (!obj || typeof obj !== 'object') return null;
-		const nd = (obj as JObject).nativeData as { floats?: Float32Array; bytes?: Uint8Array } | undefined;
+		const jo = obj as JObject;
+		const nd = jo.nativeData as { floats?: Float32Array; bytes?: Uint8Array } | undefined;
 		if (nd?.floats instanceof Float32Array) return nd.floats;
 		if (nd?.bytes instanceof Uint8Array) {
 			return new Float32Array(nd.bytes.buffer, nd.bytes.byteOffset, Math.floor(nd.bytes.byteLength / 4));
 		}
-		if ((obj as JObject).array instanceof Float32Array) return (obj as JObject).array as Float32Array;
+		if (jo.array instanceof Float32Array) return jo.array;
+		const addr = jo.fields?.get('address:J');
+		if (typeof addr === 'bigint' && addr !== 0n) {
+			const pos = Number(jo.fields.get('position:I') ?? 0) | 0;
+			const cap = Number(jo.fields.get('capacity:I') ?? 0) | 0;
+			const slice = this.findUnsafeSlice(Number(addr) + pos * 4, cap > pos ? (cap - pos) * 4 : undefined);
+			if (slice) return new Float32Array(slice.buffer, slice.byteOffset, Math.floor(slice.byteLength / 4));
+		}
+		const hb = jo.fields?.get('hb:[F') as JObject | undefined;
+		if (hb?.array instanceof Float32Array) {
+			const pos = (Number(jo.fields.get('offset:I') ?? 0) | 0) + (Number(jo.fields.get('position:I') ?? 0) | 0);
+			return hb.array.subarray(pos);
+		}
 		return null;
 	}
 
 	extractIntBuffer(obj: unknown): Int32Array | null {
 		if (!obj || typeof obj !== 'object') return null;
-		const nd = (obj as JObject).nativeData as { ints?: Int32Array; bytes?: Uint8Array } | undefined;
+		const jo = obj as JObject;
+		const nd = jo.nativeData as { ints?: Int32Array; bytes?: Uint8Array } | undefined;
 		if (nd?.ints instanceof Int32Array) return nd.ints;
 		if (nd?.bytes instanceof Uint8Array) {
 			return new Int32Array(nd.bytes.buffer, nd.bytes.byteOffset, Math.floor(nd.bytes.byteLength / 4));
 		}
-		if ((obj as JObject).array instanceof Int32Array) return (obj as JObject).array as Int32Array;
+		if (jo.array instanceof Int32Array) return jo.array;
+		const addr = jo.fields?.get('address:J');
+		if (typeof addr === 'bigint' && addr !== 0n) {
+			const pos = Number(jo.fields.get('position:I') ?? 0) | 0;
+			const cap = Number(jo.fields.get('capacity:I') ?? 0) | 0;
+			const slice = this.findUnsafeSlice(Number(addr) + pos * 4, cap > pos ? (cap - pos) * 4 : undefined);
+			if (slice) return new Int32Array(slice.buffer, slice.byteOffset, Math.floor(slice.byteLength / 4));
+		}
+		const hb = jo.fields?.get('hb:[I') as JObject | undefined;
+		if (hb?.array instanceof Int32Array) {
+			const pos = (Number(jo.fields.get('offset:I') ?? 0) | 0) + (Number(jo.fields.get('position:I') ?? 0) | 0);
+			return hb.array.subarray(pos);
+		}
 		return null;
 	}
 
@@ -806,19 +893,50 @@ export class JavaVm implements LwjglNativeTarget {
 			}
 		}
 
+		const vkey = `${name}${descriptor}`;
+		const cached = jo.cls.vtableCache.get(vkey);
+		if (cached !== undefined) {
+			if (cached === null) {
+				const fallbackNat = this.findNative(className, name, descriptor);
+				if (fallbackNat) return fallbackNat(args, this) as JValue;
+				return defaultFieldValue(parseMethodDescriptor(descriptor).returnType);
+			}
+			if (typeof cached === 'function') return cached(args, this) as JValue;
+			if (cached.jitFn) {
+				this.stats.jitInvocations++;
+				this.callFrameStack.push(cached);
+				try {
+					return cached.jitFn(this, cached.cls, cached.cls.classFile!.constantPool, args);
+				} finally {
+					this.callFrameStack.pop();
+				}
+			}
+			return this.executeMethod(cached, args);
+		}
+
 		// Walk receiver class hierarchy for native override or bytecode method
 		let cur: RuntimeClass | null = jo.cls;
 		while (cur) {
 			const nat = this.findNative(cur.name, name, descriptor);
-			if (nat) return nat(args, this) as JValue;
-			const m = cur.methods.get(`${name}${descriptor}`);
-			if (m) return this.executeMethod(m, args);
+			if (nat) {
+				jo.cls.vtableCache.set(vkey, nat);
+				return nat(args, this) as JValue;
+			}
+			const m = cur.methods.get(vkey);
+			if (m) {
+				jo.cls.vtableCache.set(vkey, m);
+				return this.executeMethod(m, args);
+			}
 			cur = cur.superClass;
 		}
 		// Check interfaces for Java 8 default methods
 		const ifaceMethod = this.resolveMethod(jo.cls, name, descriptor);
-		if (ifaceMethod) return this.executeMethod(ifaceMethod, args);
+		if (ifaceMethod) {
+			jo.cls.vtableCache.set(vkey, ifaceMethod);
+			return this.executeMethod(ifaceMethod, args);
+		}
 
+		jo.cls.vtableCache.set(vkey, null);
 		// Check declared target class native fallback
 		const fallbackNat = this.findNative(className, name, descriptor);
 		if (fallbackNat) return fallbackNat(args, this) as JValue;
@@ -930,13 +1048,18 @@ export class JavaVm implements LwjglNativeTarget {
 		}
 
 		const cp = method.cls.classFile!.constantPool;
-		if (method.jitFn) {
-			this.stats.jitInvocations++;
-			return method.jitFn(this, method.cls, cp, args);
-		}
+		this.callFrameStack.push(method);
+		try {
+			if (method.jitFn) {
+				this.stats.jitInvocations++;
+				return method.jitFn(this, method.cls, cp, args);
+			}
 
-		this.stats.interpreterInvocations++;
-		return this.interpretMethod(method, cp, args);
+			this.stats.interpreterInvocations++;
+			return this.interpretMethod(method, cp, args);
+		} finally {
+			this.callFrameStack.pop();
+		}
 	}
 
 	// V8 Hot-Method JS JIT Compiler: compiles JVM bytecode to a native JS function for V8 TurboFan
@@ -1440,15 +1563,19 @@ export class JavaVm implements LwjglNativeTarget {
 				}
 				case 0xb4: {
 					const ref = cpMemberRef(cp, readU16(code, pc + 1));
+					const fkey = JSON.stringify(`${ref.name}:${ref.descriptor}`);
+					const defVal = defaultFieldValue(ref.descriptor);
+					const defExpr = typeof defVal === 'bigint' ? '0n' : defVal === null ? 'null' : '0';
 					lines.push(
-						`a = s[--sp]; s[sp++] = vm.getInstanceField(a, ${JSON.stringify(ref.name)}, ${JSON.stringify(ref.descriptor)}); pc = ${nextPc}; break;`
+						`a = s[--sp]; if (!a) vm.getInstanceField(a, ${JSON.stringify(ref.name)}, ${JSON.stringify(ref.descriptor)}); val = a.fields.get(${fkey}); s[sp++] = val !== undefined ? val : ${defExpr}; pc = ${nextPc}; break;`
 					);
 					break;
 				}
 				case 0xb5: {
 					const ref = cpMemberRef(cp, readU16(code, pc + 1));
+					const fkey = JSON.stringify(`${ref.name}:${ref.descriptor}`);
 					lines.push(
-						`val = s[--sp]; a = s[--sp]; vm.putInstanceField(a, ${JSON.stringify(ref.name)}, ${JSON.stringify(ref.descriptor)}, val); pc = ${nextPc}; break;`
+						`val = s[--sp]; a = s[--sp]; if (!a) vm.putInstanceField(a, ${JSON.stringify(ref.name)}, ${JSON.stringify(ref.descriptor)}, val); a.fields.set(${fkey}, val); pc = ${nextPc}; break;`
 					);
 					break;
 				}
@@ -2452,6 +2579,20 @@ export class JavaVm implements LwjglNativeTarget {
 		const reg = (cls: string, name: string, desc: string | '*', fn: NativeMethodFn) => {
 			this.registerNative(cls, name, desc, fn);
 		};
+		const hasClass = (cls: string): boolean => Boolean(this.classPath.loadClassSync(cls));
+		const regStub = (cls: string, name: string, desc: string | '*', fn: NativeMethodFn) => {
+			if (!hasClass(cls)) this.registerNative(cls, name, desc, fn);
+		};
+		const makeByteArrayInputStream = (data: Uint8Array): JObject => {
+			const bais = this.createObject('java/io/ByteArrayInputStream', { bytes: data, pos: 0 });
+			const bufArr = this.createPrimitiveArray(8, data.length);
+			(bufArr.array as Int8Array).set(new Int8Array(data.buffer, data.byteOffset, data.byteLength));
+			bais.fields.set('buf:[B', bufArr);
+			bais.fields.set('pos:I', 0);
+			bais.fields.set('mark:I', 0);
+			bais.fields.set('count:I', data.length);
+			return bais;
+		};
 
 		// java.lang.Object
 		reg('java/lang/Object', '<init>', '()V', () => undefined);
@@ -2480,15 +2621,37 @@ export class JavaVm implements LwjglNativeTarget {
 		reg('java/lang/Object', 'wait', '*', () => undefined);
 		reg('java/lang/Object', 'registerNatives', '()V', () => undefined);
 
+		// Helper: convert a JVM field/type descriptor (I, Ljava/lang/String;, [B, etc.) to a java.lang.Class object
+		const descToClass = (desc: string): JObject => {
+			if (desc.startsWith('L') && desc.endsWith(';')) {
+				return this.getClassObject(this.loadClass(desc.slice(1, -1)));
+			}
+			return this.getClassObject(this.loadClass(desc));
+		};
+
 		// java.lang.Class
 		reg('java/lang/Class', 'registerNatives', '()V', () => undefined);
 		reg('java/lang/Class', 'forName', '*', (a) => {
 			const name = this.extractString(a[0]).replace(/\./g, '/');
 			const cls = this.loadClass(name);
-			this.ensureInitialized(cls);
+			if (a.length < 2 || Number(a[1]) !== 0) {
+				this.ensureInitialized(cls);
+			}
+			return this.getClassObject(cls);
+		});
+		reg('java/lang/Class', 'forName0', '(Ljava/lang/String;ZLjava/lang/ClassLoader;Ljava/lang/Class;)Ljava/lang/Class;', (a) => {
+			const name = this.extractString(a[0]).replace(/\./g, '/');
+			const cls = this.loadClass(name);
+			if (Number(a[1]) !== 0) {
+				this.ensureInitialized(cls);
+			}
 			return this.getClassObject(cls);
 		});
 		reg('java/lang/Class', 'getName', '()Ljava/lang/String;', (a) => {
+			const cls = (a[0] as JObject).nativeData as RuntimeClass;
+			return this.createString(cls.name.replace(/\//g, '.'));
+		});
+		reg('java/lang/Class', 'getName0', '()Ljava/lang/String;', (a) => {
 			const cls = (a[0] as JObject).nativeData as RuntimeClass;
 			return this.createString(cls.name.replace(/\//g, '.'));
 		});
@@ -2496,6 +2659,10 @@ export class JavaVm implements LwjglNativeTarget {
 			const cls = (a[0] as JObject).nativeData as RuntimeClass;
 			const idx = cls.name.lastIndexOf('/');
 			return this.createString(idx >= 0 ? cls.name.slice(idx + 1) : cls.name);
+		});
+		reg('java/lang/Class', 'getModifiers', '()I', (a) => {
+			const cls = (a[0] as JObject).nativeData as RuntimeClass;
+			return cls.accessFlags;
 		});
 		reg('java/lang/Class', 'isInterface', '()Z', (a) => {
 			const cls = (a[0] as JObject).nativeData as RuntimeClass;
@@ -2509,11 +2676,19 @@ export class JavaVm implements LwjglNativeTarget {
 			const cls = (a[0] as JObject).nativeData as RuntimeClass;
 			return cls.superClass ? this.getClassObject(cls.superClass) : null;
 		});
+		reg('java/lang/Class', 'getInterfaces0', '()[Ljava/lang/Class;', (a) => {
+			const cls = (a[0] as JObject).nativeData as RuntimeClass;
+			const arr = this.createObjectArray('java/lang/Class', cls.interfaces.length);
+			const dst = arr.array as JValue[];
+			for (let i = 0; i < cls.interfaces.length; i++) {
+				dst[i] = this.getClassObject(cls.interfaces[i]);
+			}
+			return arr;
+		});
 		reg('java/lang/Class', 'getComponentType', '()Ljava/lang/Class;', (a) => {
 			const cls = (a[0] as JObject).nativeData as RuntimeClass;
 			if (!cls.componentType) return null;
-			const ct = cls.componentType.startsWith('L') ? cls.componentType.slice(1, -1) : cls.componentType;
-			return this.getClassObject(this.loadClass(ct));
+			return descToClass(cls.componentType);
 		});
 		reg('java/lang/Class', 'isAssignableFrom', '(Ljava/lang/Class;)Z', (a) => {
 			const target = (a[0] as JObject).nativeData as RuntimeClass;
@@ -2532,6 +2707,104 @@ export class JavaVm implements LwjglNativeTarget {
 		});
 		reg('java/lang/Class', 'desiredAssertionStatus', '()Z', () => 0);
 		reg('java/lang/Class', 'desiredAssertionStatus0', '(Ljava/lang/Class;)Z', () => 0);
+		reg('java/lang/Class', 'getDeclaringClass0', '()Ljava/lang/Class;', () => null);
+		reg('java/lang/Class', 'getEnclosingMethod0', '()[Ljava/lang/Object;', () => null);
+		reg('java/lang/Class', 'getGenericSignature0', '()Ljava/lang/String;', (a) => {
+			const cls = (a[0] as JObject).nativeData as RuntimeClass;
+			return cls.classFile?.signature ? this.createString(cls.classFile.signature) : null;
+		});
+		reg('java/lang/Class', 'getRawAnnotations', '()[B', () => null);
+		reg('java/lang/Class', 'getRawTypeAnnotations', '()[B', () => null);
+		reg('java/lang/Class', 'getDeclaredFields0', '(Z)[Ljava/lang/reflect/Field;', (a) => {
+			const cls = (a[0] as JObject).nativeData as RuntimeClass;
+			const publicOnly = Number(a[1]) !== 0;
+			const cfFields = cls.classFile?.fields ?? [];
+			const filtered = publicOnly ? cfFields.filter((f) => (f.accessFlags & ACC_PUBLIC) !== 0) : cfFields;
+			const arr = this.createObjectArray('java/lang/reflect/Field', filtered.length);
+			const dst = arr.array as JValue[];
+			for (let i = 0; i < filtered.length; i++) {
+				const f = filtered[i];
+				const fieldObj = this.createObject('java/lang/reflect/Field', {
+					cls: cls.name,
+					field: `${f.name}:${f.descriptor}`,
+					name: f.name,
+					descriptor: f.descriptor,
+					isStatic: (f.accessFlags & ACC_STATIC) !== 0,
+				});
+				fieldObj.fields.set('clazz:Ljava/lang/Class;', this.getClassObject(cls));
+				fieldObj.fields.set('name:Ljava/lang/String;', this.internString(f.name));
+				fieldObj.fields.set('type:Ljava/lang/Class;', descToClass(f.descriptor));
+				fieldObj.fields.set('modifiers:I', f.accessFlags);
+				fieldObj.fields.set('slot:I', i);
+				if (f.signature) {
+					fieldObj.fields.set('signature:Ljava/lang/String;', this.createString(f.signature));
+				}
+				dst[i] = fieldObj;
+			}
+			return arr;
+		});
+		reg('java/lang/Class', 'getDeclaredMethods0', '(Z)[Ljava/lang/reflect/Method;', (a) => {
+			const cls = (a[0] as JObject).nativeData as RuntimeClass;
+			const publicOnly = Number(a[1]) !== 0;
+			const cfMethods = (cls.classFile?.methods ?? []).filter((m) => m.name !== '<init>' && m.name !== '<clinit>');
+			const filtered = publicOnly ? cfMethods.filter((m) => (m.accessFlags & ACC_PUBLIC) !== 0) : cfMethods;
+			const arr = this.createObjectArray('java/lang/reflect/Method', filtered.length);
+			const dst = arr.array as JValue[];
+			for (let i = 0; i < filtered.length; i++) {
+				const m = filtered[i];
+				const parsed = parseMethodDescriptor(m.descriptor);
+				const paramArr = this.createObjectArray('java/lang/Class', parsed.params.length);
+				const pDst = paramArr.array as JValue[];
+				for (let j = 0; j < parsed.params.length; j++) pDst[j] = descToClass(parsed.params[j]);
+				const mObj = this.createObject('java/lang/reflect/Method', {
+					cls: cls.name,
+					name: m.name,
+					descriptor: m.descriptor,
+				});
+				mObj.fields.set('clazz:Ljava/lang/Class;', this.getClassObject(cls));
+				mObj.fields.set('name:Ljava/lang/String;', this.internString(m.name));
+				mObj.fields.set('returnType:Ljava/lang/Class;', descToClass(parsed.returnType));
+				mObj.fields.set('parameterTypes:[Ljava/lang/Class;', paramArr);
+				mObj.fields.set('exceptionTypes:[Ljava/lang/Class;', this.createObjectArray('java/lang/Class', 0));
+				mObj.fields.set('modifiers:I', m.accessFlags);
+				mObj.fields.set('slot:I', i);
+				if (m.signature) {
+					mObj.fields.set('signature:Ljava/lang/String;', this.createString(m.signature));
+				}
+				dst[i] = mObj;
+			}
+			return arr;
+		});
+		reg('java/lang/Class', 'getDeclaredConstructors0', '(Z)[Ljava/lang/reflect/Constructor;', (a) => {
+			const cls = (a[0] as JObject).nativeData as RuntimeClass;
+			const publicOnly = Number(a[1]) !== 0;
+			const cfCtors = (cls.classFile?.methods ?? []).filter((m) => m.name === '<init>');
+			const filtered = publicOnly ? cfCtors.filter((m) => (m.accessFlags & ACC_PUBLIC) !== 0) : cfCtors;
+			const arr = this.createObjectArray('java/lang/reflect/Constructor', filtered.length);
+			const dst = arr.array as JValue[];
+			for (let i = 0; i < filtered.length; i++) {
+				const m = filtered[i];
+				const parsed = parseMethodDescriptor(m.descriptor);
+				const paramArr = this.createObjectArray('java/lang/Class', parsed.params.length);
+				const pDst = paramArr.array as JValue[];
+				for (let j = 0; j < parsed.params.length; j++) pDst[j] = descToClass(parsed.params[j]);
+				const cObj = this.createObject('java/lang/reflect/Constructor', {
+					cls: cls.name,
+					name: '<init>',
+					descriptor: m.descriptor,
+				});
+				cObj.fields.set('clazz:Ljava/lang/Class;', this.getClassObject(cls));
+				cObj.fields.set('parameterTypes:[Ljava/lang/Class;', paramArr);
+				cObj.fields.set('exceptionTypes:[Ljava/lang/Class;', this.createObjectArray('java/lang/Class', 0));
+				cObj.fields.set('modifiers:I', m.accessFlags);
+				cObj.fields.set('slot:I', i);
+				if (m.signature) {
+					cObj.fields.set('signature:Ljava/lang/String;', this.createString(m.signature));
+				}
+				dst[i] = cObj;
+			}
+			return arr;
+		});
 		reg('java/lang/Class', 'getPrimitiveClass', '(Ljava/lang/String;)Ljava/lang/Class;', (a) => {
 			const map: Record<string, string> = {
 				boolean: 'Z',
@@ -2547,6 +2820,29 @@ export class JavaVm implements LwjglNativeTarget {
 			const code = map[this.extractString(a[0])] ?? 'V';
 			return this.getClassObject(this.loadClass(code));
 		});
+		const makeResourceUrl = (cleanPath: string): JObject => {
+			const clean = cleanPath.startsWith('/') ? cleanPath.slice(1) : cleanPath;
+			const urlStr = `jar:file:/1.12.2.jar!/${clean}`;
+			const urlObj = this.createObject('java/net/URL', { resourcePath: clean, urlStr });
+			urlObj.fields.set('protocol:Ljava/lang/String;', this.createString('jar'));
+			urlObj.fields.set('host:Ljava/lang/String;', this.createString(''));
+			urlObj.fields.set('port:I', -1);
+			urlObj.fields.set('file:Ljava/lang/String;', this.createString(`file:/1.12.2.jar!/${clean}`));
+			urlObj.fields.set('path:Ljava/lang/String;', this.createString(`file:/1.12.2.jar!/${clean}`));
+			urlObj.fields.set('authority:Ljava/lang/String;', this.createString(''));
+			return urlObj;
+		};
+		reg('java/lang/Class', 'getResource', '(Ljava/lang/String;)Ljava/net/URL;', (a) => {
+			const cls = (a[0] as JObject).nativeData as RuntimeClass;
+			let path = this.extractString(a[1]);
+			if (!path.startsWith('/')) {
+				const pkg = cls.name.includes('/') ? cls.name.slice(0, cls.name.lastIndexOf('/') + 1) : '';
+				path = pkg + path;
+			}
+			const data = this.classPath.getResourceSync(path);
+			if (!data) return null;
+			return makeResourceUrl(path);
+		});
 		reg('java/lang/Class', 'getResourceAsStream', '(Ljava/lang/String;)Ljava/io/InputStream;', (a) => {
 			const cls = (a[0] as JObject).nativeData as RuntimeClass;
 			let path = this.extractString(a[1]);
@@ -2556,21 +2852,137 @@ export class JavaVm implements LwjglNativeTarget {
 			}
 			const data = this.classPath.getResourceSync(path);
 			if (!data) return null;
-			return this.createObject('java/io/ByteArrayInputStream', { bytes: data, pos: 0 });
+			return makeByteArrayInputStream(data);
 		});
-		reg('java/lang/Class', 'getClassLoader', '()Ljava/lang/ClassLoader;', () =>
-			this.createObject('java/lang/ClassLoader')
-		);
+		let defaultClassLoader: JObject | null = null;
+		const getDefaultClassLoader = (): JObject => {
+			if (!defaultClassLoader) defaultClassLoader = this.createObject('java/lang/ClassLoader');
+			return defaultClassLoader;
+		};
+		reg('java/lang/Class', 'getClassLoader', '()Ljava/lang/ClassLoader;', () => getDefaultClassLoader());
+		reg('java/lang/Class', 'getClassLoader0', '()Ljava/lang/ClassLoader;', () => getDefaultClassLoader());
 
 		// java.lang.ClassLoader
+		reg('java/lang/ClassLoader', 'registerNatives', '()V', () => undefined);
+		reg('java/lang/ClassLoader', 'findLoadedClass0', '(Ljava/lang/String;)Ljava/lang/Class;', (a) => {
+			if (!a[1]) return null;
+			const norm = this.extractString(a[1]).replace(/\./g, '/');
+			const existing = this.classes.get(norm);
+			return existing ? this.getClassObject(existing) : null;
+		});
+		reg('java/lang/ClassLoader', 'findBootstrapClass', '(Ljava/lang/String;)Ljava/lang/Class;', (a) => {
+			if (!a[1]) return null;
+			const norm = this.extractString(a[1]).replace(/\./g, '/');
+			if (this.classes.has(norm) || this.classPath.loadClassSync(norm)) {
+				return this.getClassObject(this.loadClass(norm));
+			}
+			return null;
+		});
+		reg('java/lang/ClassLoader', 'getResource', '(Ljava/lang/String;)Ljava/net/URL;', (a) => {
+			const p = this.extractString(a[1]);
+			const data = this.classPath.getResourceSync(p);
+			if (!data) return null;
+			return makeResourceUrl(p);
+		});
 		reg('java/lang/ClassLoader', 'getResourceAsStream', '(Ljava/lang/String;)Ljava/io/InputStream;', (a) => {
 			const data = this.classPath.getResourceSync(this.extractString(a[1]));
 			if (!data) return null;
-			return this.createObject('java/io/ByteArrayInputStream', { bytes: data, pos: 0 });
+			return makeByteArrayInputStream(data);
+		});
+		reg('java/net/URL', 'openStream', '()Ljava/io/InputStream;', (a) => {
+			const nd = (a[0] as JObject).nativeData as { resourcePath?: string } | undefined;
+			if (nd?.resourcePath) {
+				const data = this.classPath.getResourceSync(nd.resourcePath);
+				if (data) return makeByteArrayInputStream(data);
+			}
+			const fileField = (a[0] as JObject).fields.get('file:Ljava/lang/String;');
+			if (fileField) {
+				const fStr = this.extractString(fileField);
+				const bang = fStr.indexOf('!/');
+				if (bang >= 0) {
+					const data = this.classPath.getResourceSync(fStr.slice(bang + 2));
+					if (data) return makeByteArrayInputStream(data);
+				}
+			}
+			throw this.createThrowable('java/io/FileNotFoundException', 'URL.openStream');
 		});
 
 		// java.lang.System
-		reg('java/lang/System', 'registerNatives', '()V', () => undefined);
+		let javaLangAccessInit = false;
+		const ensureJavaLangAccess = (): void => {
+			if (javaLangAccessInit) return;
+			javaLangAccessInit = true;
+			const sysCls = this.loadClass('java/lang/System');
+			const setJla = sysCls.methods.get('setJavaLangAccess()V');
+			if (setJla) {
+				this.executeMethod(setJla, []);
+			}
+		};
+		reg('java/lang/System', 'registerNatives', '()V', () => {
+			const sysCls = this.loadClass('java/lang/System');
+			if (!sysCls.staticFields.get('out:Ljava/io/PrintStream;')) {
+				sysCls.staticFields.set('out:Ljava/io/PrintStream;', this.createObject('java/io/PrintStream', { err: false }));
+			}
+			if (!sysCls.staticFields.get('err:Ljava/io/PrintStream;')) {
+				sysCls.staticFields.set('err:Ljava/io/PrintStream;', this.createObject('java/io/PrintStream', { err: true }));
+			}
+			if (!sysCls.staticFields.get('in:Ljava/io/InputStream;')) {
+				sysCls.staticFields.set('in:Ljava/io/InputStream;', this.createObject('java/io/InputStream'));
+			}
+			sysCls.staticFields.set('lineSeparator:Ljava/lang/String;', this.createString('\n'));
+			return undefined;
+		});
+		reg('java/lang/System', 'initProperties', '(Ljava/util/Properties;)Ljava/util/Properties;', (a) => {
+			const props = a[0] as JObject;
+			for (const [k, v] of this.systemProps) {
+				this.invokeVirtual('java/util/Properties', 'setProperty', '(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/Object;', [
+					props,
+					this.createString(k),
+					this.createString(v),
+				]);
+			}
+			return props;
+		});
+		let sysPropsObj: JObject | null = null;
+		reg('java/lang/System', 'getProperties', '()Ljava/util/Properties;', () => {
+			if (!sysPropsObj) {
+				sysPropsObj = this.createObject('java/util/Properties');
+				this.invokeSpecial('java/util/Properties', '<init>', '()V', [sysPropsObj]);
+				for (const [k, v] of this.systemProps) {
+					this.invokeVirtual('java/util/Properties', 'setProperty', '(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/Object;', [
+						sysPropsObj,
+						this.createString(k),
+						this.createString(v),
+					]);
+				}
+			}
+			return sysPropsObj;
+		});
+		reg('sun/misc/SharedSecrets', 'getJavaLangAccess', '()Lsun/misc/JavaLangAccess;', () => {
+			ensureJavaLangAccess();
+			const ssCls = this.loadClass('sun/misc/SharedSecrets');
+			return ssCls.staticFields.get('javaLangAccess:Lsun/misc/JavaLangAccess;') ?? null;
+		});
+		reg('sun/misc/VM', 'getSavedProperty', '(Ljava/lang/String;)Ljava/lang/String;', (a) => {
+			const key = this.extractString(a[0]);
+			const val = this.systemProps.get(key);
+			return val !== undefined ? this.createString(val) : null;
+		});
+		reg('sun/misc/VM', 'isBooted', '()Z', () => 1);
+		reg('sun/misc/URLClassPath', 'getLookupCacheURLs', '(Ljava/lang/ClassLoader;)[Ljava/net/URL;', () => null);
+		reg('java/lang/System', 'lineSeparator', '()Ljava/lang/String;', () => this.createString('\n'));
+		reg('java/lang/System', 'setIn0', '(Ljava/io/InputStream;)V', (a) => {
+			this.loadClass('java/lang/System').staticFields.set('in:Ljava/io/InputStream;', a[0]);
+		});
+		reg('java/lang/System', 'setOut0', '(Ljava/io/PrintStream;)V', (a) => {
+			this.loadClass('java/lang/System').staticFields.set('out:Ljava/io/PrintStream;', a[0]);
+		});
+		reg('java/lang/System', 'setErr0', '(Ljava/io/PrintStream;)V', (a) => {
+			this.loadClass('java/lang/System').staticFields.set('err:Ljava/io/PrintStream;', a[0]);
+		});
+		reg('java/lang/System', 'mapLibraryName', '(Ljava/lang/String;)Ljava/lang/String;', (a) =>
+			this.createString(`${this.extractString(a[0])}.dll`)
+		);
 		reg('java/lang/System', 'currentTimeMillis', '()J', () => BigInt(Date.now()));
 		reg('java/lang/System', 'nanoTime', '()J', () => BigInt(Math.floor(performance.now() * 1e6)));
 		reg('java/lang/System', 'identityHashCode', '(Ljava/lang/Object;)I', (a) => (a[0] ? (a[0] as JObject).id : 0));
@@ -2608,84 +3020,84 @@ export class JavaVm implements LwjglNativeTarget {
 			throw new Error(`System.exit(${Number(a[0])})`);
 		});
 
-		// java.lang.String
-		reg('java/lang/String', '<init>', '()V', (a) => {
+		// java.lang.String (keep intern native; stub other methods only when rt.jar is absent)
+		reg('java/lang/String', 'intern', '()Ljava/lang/String;', (a) => this.internString(this.extractString(a[0])));
+		regStub('java/lang/String', '<init>', '()V', (a) => {
 			(a[0] as JObject).nativeData = '';
 		});
-		reg('java/lang/String', '<init>', '([C)V', (a) => {
+		regStub('java/lang/String', '<init>', '([C)V', (a) => {
 			const arr = (a[1] as JObject)?.array as Uint16Array | undefined;
 			let s = '';
 			if (arr) for (let i = 0; i < arr.length; i++) s += String.fromCharCode(arr[i]);
 			(a[0] as JObject).nativeData = s;
 		});
-		reg('java/lang/String', '<init>', '([B)V', (a) => {
+		regStub('java/lang/String', '<init>', '([B)V', (a) => {
 			const arr = (a[1] as JObject)?.array as Int8Array | undefined;
 			(a[0] as JObject).nativeData = arr ? new TextDecoder().decode(new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength)) : '';
 		});
-		reg('java/lang/String', 'length', '()I', (a) => this.extractString(a[0]).length);
-		reg('java/lang/String', 'isEmpty', '()Z', (a) => (this.extractString(a[0]).length === 0 ? 1 : 0));
-		reg('java/lang/String', 'charAt', '(I)C', (a) => this.extractString(a[0]).charCodeAt(Number(a[1])));
-		reg('java/lang/String', 'equals', '(Ljava/lang/Object;)Z', (a) => {
+		regStub('java/lang/String', 'length', '()I', (a) => this.extractString(a[0]).length);
+		regStub('java/lang/String', 'isEmpty', '()Z', (a) => (this.extractString(a[0]).length === 0 ? 1 : 0));
+		regStub('java/lang/String', 'charAt', '(I)C', (a) => this.extractString(a[0]).charCodeAt(Number(a[1])));
+		regStub('java/lang/String', 'equals', '(Ljava/lang/Object;)Z', (a) => {
 			if (!a[1] || typeof a[1] !== 'object' || (a[1] as JObject).cls.name !== 'java/lang/String') return 0;
 			return this.extractString(a[0]) === this.extractString(a[1]) ? 1 : 0;
 		});
-		reg('java/lang/String', 'equalsIgnoreCase', '(Ljava/lang/String;)Z', (a) =>
+		regStub('java/lang/String', 'equalsIgnoreCase', '(Ljava/lang/String;)Z', (a) =>
 			a[1] != null && this.extractString(a[0]).toLowerCase() === this.extractString(a[1]).toLowerCase() ? 1 : 0
 		);
-		reg('java/lang/String', 'hashCode', '()I', (a) => {
+		regStub('java/lang/String', 'hashCode', '()I', (a) => {
 			const s = this.extractString(a[0]);
 			let h = 0;
 			for (let i = 0; i < s.length; i++) h = (Math.imul(31, h) + s.charCodeAt(i)) | 0;
 			return h;
 		});
-		reg('java/lang/String', 'intern', '()Ljava/lang/String;', (a) => this.internString(this.extractString(a[0])));
-		reg('java/lang/String', 'concat', '(Ljava/lang/String;)Ljava/lang/String;', (a) =>
+		regStub('java/lang/String', 'concat', '(Ljava/lang/String;)Ljava/lang/String;', (a) =>
 			this.createString(this.extractString(a[0]) + this.extractString(a[1]))
 		);
-		reg('java/lang/String', 'substring', '(I)Ljava/lang/String;', (a) =>
+		regStub('java/lang/String', 'substring', '(I)Ljava/lang/String;', (a) =>
 			this.createString(this.extractString(a[0]).slice(Number(a[1])))
 		);
-		reg('java/lang/String', 'substring', '(II)Ljava/lang/String;', (a) =>
+		regStub('java/lang/String', 'substring', '(II)Ljava/lang/String;', (a) =>
 			this.createString(this.extractString(a[0]).slice(Number(a[1]), Number(a[2])))
 		);
-		reg('java/lang/String', 'indexOf', '(I)I', (a) =>
+		regStub('java/lang/String', 'indexOf', '(I)I', (a) =>
 			this.extractString(a[0]).indexOf(String.fromCharCode(Number(a[1])))
 		);
-		reg('java/lang/String', 'indexOf', '(Ljava/lang/String;)I', (a) =>
+		regStub('java/lang/String', 'indexOf', '(Ljava/lang/String;)I', (a) =>
 			this.extractString(a[0]).indexOf(this.extractString(a[1]))
 		);
-		reg('java/lang/String', 'startsWith', '(Ljava/lang/String;)Z', (a) =>
+		regStub('java/lang/String', 'startsWith', '(Ljava/lang/String;)Z', (a) =>
 			this.extractString(a[0]).startsWith(this.extractString(a[1])) ? 1 : 0
 		);
-		reg('java/lang/String', 'endsWith', '(Ljava/lang/String;)Z', (a) =>
+		regStub('java/lang/String', 'endsWith', '(Ljava/lang/String;)Z', (a) =>
 			this.extractString(a[0]).endsWith(this.extractString(a[1])) ? 1 : 0
 		);
-		reg('java/lang/String', 'toLowerCase', '*', (a) => this.createString(this.extractString(a[0]).toLowerCase()));
-		reg('java/lang/String', 'toUpperCase', '*', (a) => this.createString(this.extractString(a[0]).toUpperCase()));
-		reg('java/lang/String', 'trim', '()Ljava/lang/String;', (a) => this.createString(this.extractString(a[0]).trim()));
-		reg('java/lang/String', 'replace', '(CC)Ljava/lang/String;', (a) =>
+		regStub('java/lang/String', 'toLowerCase', '*', (a) => this.createString(this.extractString(a[0]).toLowerCase()));
+		regStub('java/lang/String', 'toUpperCase', '*', (a) => this.createString(this.extractString(a[0]).toUpperCase()));
+		regStub('java/lang/String', 'trim', '()Ljava/lang/String;', (a) => this.createString(this.extractString(a[0]).trim()));
+		regStub('java/lang/String', 'replace', '(CC)Ljava/lang/String;', (a) =>
 			this.createString(this.extractString(a[0]).split(String.fromCharCode(Number(a[1]))).join(String.fromCharCode(Number(a[2]))))
 		);
-		reg('java/lang/String', 'toCharArray', '()[C', (a) => {
+		regStub('java/lang/String', 'toCharArray', '()[C', (a) => {
 			const s = this.extractString(a[0]);
 			const arr = this.createPrimitiveArray(5, s.length);
 			const dst = arr.array as Uint16Array;
 			for (let i = 0; i < s.length; i++) dst[i] = s.charCodeAt(i);
 			return arr;
 		});
-		reg('java/lang/String', 'getBytes', '*', (a) => {
+		regStub('java/lang/String', 'getBytes', '*', (a) => {
 			const enc = new TextEncoder().encode(this.extractString(a[0]));
 			const arr = this.createPrimitiveArray(8, enc.length);
 			(arr.array as Int8Array).set(new Int8Array(enc.buffer, enc.byteOffset, enc.byteLength));
 			return arr;
 		});
-		reg('java/lang/String', 'toString', '()Ljava/lang/String;', (a) => a[0]);
-		reg('java/lang/String', 'valueOf', '*', (a) => {
+		regStub('java/lang/String', 'toString', '()Ljava/lang/String;', (a) => a[0]);
+		regStub('java/lang/String', 'valueOf', '*', (a) => {
 			const v = a[0];
 			if (typeof v === 'object' && v && (v as JObject).cls.name === 'java/lang/String') return v;
 			return this.createString(v == null ? 'null' : this.extractString(v));
 		});
-		reg('java/lang/String', 'format', '*', (a) => {
+		regStub('java/lang/String', 'format', '*', (a) => {
 			const fmt = this.extractString(a[0]);
 			const varargs = (a[1] as JObject)?.array as JValue[] | undefined;
 			let idx = 0;
@@ -2696,13 +3108,13 @@ export class JavaVm implements LwjglNativeTarget {
 			return this.createString(out);
 		});
 
-		// java.lang.StringBuilder & StringBuffer
+		// java.lang.StringBuilder & StringBuffer (stub only when rt.jar is absent)
 		for (const sb of ['java/lang/StringBuilder', 'java/lang/StringBuffer']) {
-			reg(sb, '<init>', '*', (a) => {
+			regStub(sb, '<init>', '*', (a) => {
 				const self = a[0] as JObject;
 				self.nativeData = a.length > 1 && typeof a[1] === 'object' ? this.extractString(a[1]) : '';
 			});
-			reg(sb, 'append', '*', (a) => {
+			regStub(sb, 'append', '*', (a) => {
 				const self = a[0] as JObject;
 				const v = a[1];
 				const piece =
@@ -2714,65 +3126,362 @@ export class JavaVm implements LwjglNativeTarget {
 				self.nativeData = String(self.nativeData ?? '') + piece;
 				return self;
 			});
-			reg(sb, 'append', '(C)Ljava/lang/StringBuilder;', (a) => {
+			regStub(sb, 'append', '(C)Ljava/lang/StringBuilder;', (a) => {
 				const self = a[0] as JObject;
 				self.nativeData = String(self.nativeData ?? '') + String.fromCharCode(Number(a[1]));
 				return self;
 			});
-			reg(sb, 'append', '(Z)Ljava/lang/StringBuilder;', (a) => {
+			regStub(sb, 'append', '(Z)Ljava/lang/StringBuilder;', (a) => {
 				const self = a[0] as JObject;
 				self.nativeData = String(self.nativeData ?? '') + (Number(a[1]) !== 0 ? 'true' : 'false');
 				return self;
 			});
-			reg(sb, 'length', '()I', (a) => String((a[0] as JObject).nativeData ?? '').length);
-			reg(sb, 'toString', '()Ljava/lang/String;', (a) => this.createString(String((a[0] as JObject).nativeData ?? '')));
+			regStub(sb, 'length', '()I', (a) => String((a[0] as JObject).nativeData ?? '').length);
+			regStub(sb, 'toString', '()Ljava/lang/String;', (a) => this.createString(String((a[0] as JObject).nativeData ?? '')));
 		}
 
-		// Primitive wrappers & Math
-		reg('java/lang/Integer', 'valueOf', '(I)Ljava/lang/Integer;', (a) => this.createObject('java/lang/Integer', Number(a[0]) | 0));
-		reg('java/lang/Integer', 'intValue', '()I', (a) => Number((a[0] as JObject).nativeData ?? 0) | 0);
-		reg('java/lang/Integer', 'parseInt', '(Ljava/lang/String;)I', (a) => Number.parseInt(this.extractString(a[0]), 10) | 0);
-		reg('java/lang/Integer', 'toString', '(I)Ljava/lang/String;', (a) => this.createString(String(Number(a[0]) | 0)));
-		reg('java/lang/Integer', 'toHexString', '(I)Ljava/lang/String;', (a) => this.createString((Number(a[0]) >>> 0).toString(16)));
-		reg('java/lang/Long', 'valueOf', '(J)Ljava/lang/Long;', (a) => this.createObject('java/lang/Long', a[0] as bigint));
-		reg('java/lang/Long', 'longValue', '()J', (a) => ((a[0] as JObject).nativeData as bigint) ?? 0n);
-		reg('java/lang/Float', 'valueOf', '(F)Ljava/lang/Float;', (a) => this.createObject('java/lang/Float', Math.fround(Number(a[0]))));
-		reg('java/lang/Float', 'floatValue', '()F', (a) => Math.fround(Number((a[0] as JObject).nativeData ?? 0)));
+		// Primitive wrappers (keep IEEE-754 bit-conversion natives; stub wrapper methods only when rt.jar is absent)
+		regStub('java/lang/Integer', 'valueOf', '(I)Ljava/lang/Integer;', (a) => {
+			const v = Number(a[0]) | 0;
+			const o = this.createObject('java/lang/Integer', v);
+			o.fields.set('value:I', v);
+			return o;
+		});
+		regStub('java/lang/Integer', 'intValue', '()I', (a) => {
+			const o = a[0] as JObject;
+			return Number(o.fields.get('value:I') ?? o.nativeData ?? 0) | 0;
+		});
+		regStub('java/lang/Integer', 'parseInt', '(Ljava/lang/String;)I', (a) => Number.parseInt(this.extractString(a[0]), 10) | 0);
+		regStub('java/lang/Integer', 'toString', '(I)Ljava/lang/String;', (a) => this.createString(String(Number(a[0]) | 0)));
+		regStub('java/lang/Integer', 'toHexString', '(I)Ljava/lang/String;', (a) => this.createString((Number(a[0]) >>> 0).toString(16)));
+		regStub('java/lang/Long', 'valueOf', '(J)Ljava/lang/Long;', (a) => {
+			const v = a[0] as bigint;
+			const o = this.createObject('java/lang/Long', v);
+			o.fields.set('value:J', v);
+			return o;
+		});
+		regStub('java/lang/Long', 'longValue', '()J', (a) => {
+			const o = a[0] as JObject;
+			return (o.fields.get('value:J') as bigint | undefined) ?? (o.nativeData as bigint | undefined) ?? 0n;
+		});
+		regStub('java/lang/Float', 'valueOf', '(F)Ljava/lang/Float;', (a) => {
+			const v = Math.fround(Number(a[0]));
+			const o = this.createObject('java/lang/Float', v);
+			o.fields.set('value:F', v);
+			return o;
+		});
+		regStub('java/lang/Float', 'floatValue', '()F', (a) => {
+			const o = a[0] as JObject;
+			return Math.fround(Number(o.fields.get('value:F') ?? o.nativeData ?? 0));
+		});
 		reg('java/lang/Float', 'floatToRawIntBits', '(F)I', (a) => floatToIntBits(Number(a[0])));
 		reg('java/lang/Float', 'floatToIntBits', '(F)I', (a) => (Number.isNaN(Number(a[0])) ? 0x7fc00000 : floatToIntBits(Number(a[0]))));
 		reg('java/lang/Float', 'intBitsToFloat', '(I)F', (a) => intBitsToFloat(Number(a[0])));
-		reg('java/lang/Double', 'valueOf', '(D)Ljava/lang/Double;', (a) => this.createObject('java/lang/Double', Number(a[0])));
-		reg('java/lang/Double', 'doubleValue', '()D', (a) => Number((a[0] as JObject).nativeData ?? 0));
+		regStub('java/lang/Double', 'valueOf', '(D)Ljava/lang/Double;', (a) => {
+			const v = Number(a[0]);
+			const o = this.createObject('java/lang/Double', v);
+			o.fields.set('value:D', v);
+			return o;
+		});
+		regStub('java/lang/Double', 'doubleValue', '()D', (a) => {
+			const o = a[0] as JObject;
+			return Number(o.fields.get('value:D') ?? o.nativeData ?? 0);
+		});
 		reg('java/lang/Double', 'doubleToRawLongBits', '(D)J', (a) => doubleToLongBits(Number(a[0])));
 		reg('java/lang/Double', 'doubleToLongBits', '(D)J', (a) => (Number.isNaN(Number(a[0])) ? 0x7ff8000000000000n : doubleToLongBits(Number(a[0]))));
 		reg('java/lang/Double', 'longBitsToDouble', '(J)D', (a) => longBitsToDouble(a[0] as bigint));
-		reg('java/lang/Boolean', 'valueOf', '(Z)Ljava/lang/Boolean;', (a) => this.createObject('java/lang/Boolean', Number(a[0]) ? 1 : 0));
-		reg('java/lang/Boolean', 'booleanValue', '()Z', (a) => (Number((a[0] as JObject).nativeData ?? 0) ? 1 : 0));
+		regStub('java/lang/Boolean', 'valueOf', '(Z)Ljava/lang/Boolean;', (a) => {
+			const v = Number(a[0]) ? 1 : 0;
+			const o = this.createObject('java/lang/Boolean', v);
+			o.fields.set('value:Z', v);
+			return o;
+		});
+		regStub('java/lang/Boolean', 'booleanValue', '()Z', (a) => {
+			const o = a[0] as JObject;
+			return Number(o.fields.get('value:Z') ?? o.nativeData ?? 0) ? 1 : 0;
+		});
 
 		for (const mCls of ['java/lang/Math', 'java/lang/StrictMath']) {
 			reg(mCls, 'sin', '(D)D', (a) => Math.sin(Number(a[0])));
 			reg(mCls, 'cos', '(D)D', (a) => Math.cos(Number(a[0])));
 			reg(mCls, 'tan', '(D)D', (a) => Math.tan(Number(a[0])));
+			reg(mCls, 'asin', '(D)D', (a) => Math.asin(Number(a[0])));
+			reg(mCls, 'acos', '(D)D', (a) => Math.acos(Number(a[0])));
+			reg(mCls, 'atan', '(D)D', (a) => Math.atan(Number(a[0])));
+			reg(mCls, 'sinh', '(D)D', (a) => Math.sinh(Number(a[0])));
+			reg(mCls, 'cosh', '(D)D', (a) => Math.cosh(Number(a[0])));
+			reg(mCls, 'tanh', '(D)D', (a) => Math.tanh(Number(a[0])));
 			reg(mCls, 'sqrt', '(D)D', (a) => Math.sqrt(Number(a[0])));
+			reg(mCls, 'cbrt', '(D)D', (a) => Math.cbrt(Number(a[0])));
 			reg(mCls, 'pow', '(DD)D', (a) => Math.pow(Number(a[0]), Number(a[1])));
 			reg(mCls, 'floor', '(D)D', (a) => Math.floor(Number(a[0])));
 			reg(mCls, 'ceil', '(D)D', (a) => Math.ceil(Number(a[0])));
 			reg(mCls, 'abs', '(I)I', (a) => Math.abs(Number(a[0]) | 0) | 0);
+			reg(mCls, 'abs', '(J)J', (a) => ((a[0] as bigint) < 0n ? -(a[0] as bigint) : (a[0] as bigint)));
 			reg(mCls, 'abs', '(D)D', (a) => Math.abs(Number(a[0])));
 			reg(mCls, 'abs', '(F)F', (a) => Math.fround(Math.abs(Number(a[0]))));
 			reg(mCls, 'max', '(II)I', (a) => Math.max(Number(a[0]) | 0, Number(a[1]) | 0));
 			reg(mCls, 'min', '(II)I', (a) => Math.min(Number(a[0]) | 0, Number(a[1]) | 0));
 			reg(mCls, 'max', '(DD)D', (a) => Math.max(Number(a[0]), Number(a[1])));
 			reg(mCls, 'min', '(DD)D', (a) => Math.min(Number(a[0]), Number(a[1])));
+			reg(mCls, 'max', '(FF)F', (a) => Math.fround(Math.max(Number(a[0]), Number(a[1]))));
+			reg(mCls, 'min', '(FF)F', (a) => Math.fround(Math.min(Number(a[0]), Number(a[1]))));
 			reg(mCls, 'atan2', '(DD)D', (a) => Math.atan2(Number(a[0]), Number(a[1])));
+			reg(mCls, 'hypot', '(DD)D', (a) => Math.hypot(Number(a[0]), Number(a[1])));
 			reg(mCls, 'log', '(D)D', (a) => Math.log(Number(a[0])));
+			reg(mCls, 'log10', '(D)D', (a) => Math.log10(Number(a[0])));
+			reg(mCls, 'log1p', '(D)D', (a) => Math.log1p(Number(a[0])));
 			reg(mCls, 'exp', '(D)D', (a) => Math.exp(Number(a[0])));
+			reg(mCls, 'expm1', '(D)D', (a) => Math.expm1(Number(a[0])));
+			reg(mCls, 'IEEEremainder', '(DD)D', (a) => {
+				const x = Number(a[0]);
+				const y = Number(a[1]);
+				return x - Math.round(x / y) * y;
+			});
 			reg(mCls, 'random', '()D', () => Math.random());
 		}
+		reg('java/awt/Toolkit', 'initIDs', '()V', () => undefined);
+
+		// Fast native PNG decoder for javax.imageio.ImageIO & java.awt.image.BufferedImage (used by Minecraft TextureUtil)
+		const decodePngToArgb = (png: Uint8Array): { width: number; height: number; argb: Int32Array } | null => {
+			if (png.length < 33) return null;
+			if (png[0] !== 0x89 || png[1] !== 0x50 || png[2] !== 0x4e || png[3] !== 0x47) return null;
+			const dv = new DataView(png.buffer, png.byteOffset, png.byteLength);
+			let pos = 8;
+			let width = 0;
+			let height = 0;
+			let bitDepth = 8;
+			let colorType = 6;
+			let palette: Uint8Array | null = null;
+			let trns: Uint8Array | null = null;
+			const idatParts: Uint8Array[] = [];
+			let idatLen = 0;
+			while (pos + 12 <= png.length) {
+				const len = dv.getUint32(pos, false);
+				const type =
+					String.fromCharCode(png[pos + 4], png[pos + 5], png[pos + 6], png[pos + 7]);
+				const dataStart = pos + 8;
+				if (dataStart + len > png.length) break;
+				if (type === 'IHDR' && len >= 13) {
+					width = dv.getUint32(dataStart, false);
+					height = dv.getUint32(dataStart + 4, false);
+					bitDepth = png[dataStart + 8];
+					colorType = png[dataStart + 9];
+				} else if (type === 'PLTE') {
+					palette = png.subarray(dataStart, dataStart + len);
+				} else if (type === 'tRNS') {
+					trns = png.subarray(dataStart, dataStart + len);
+				} else if (type === 'IDAT') {
+					const chunk = png.subarray(dataStart, dataStart + len);
+					idatParts.push(chunk);
+					idatLen += len;
+				} else if (type === 'IEND') {
+					break;
+				}
+				pos = dataStart + len + 4;
+			}
+			if (width <= 0 || height <= 0 || idatLen < 6) return null;
+			const zlib = new Uint8Array(idatLen);
+			let zOff = 0;
+			for (const p of idatParts) {
+				zlib.set(p, zOff);
+				zOff += p.length;
+			}
+			const fdict = (zlib[1] & 0x20) !== 0 ? 4 : 0;
+			const raw = inflateRawSync(zlib.subarray(2 + fdict, zlib.length - 4));
+			const samplesPerPixel =
+				colorType === 0 ? 1 : colorType === 2 ? 3 : colorType === 3 ? 1 : colorType === 4 ? 2 : 4;
+			const bpp = Math.max(1, Math.ceil((samplesPerPixel * bitDepth) / 8));
+			const stride = Math.ceil((width * samplesPerPixel * bitDepth) / 8);
+			const recon = new Uint8Array(height * stride);
+			const paeth = (a: number, b: number, c: number): number => {
+				const p = a + b - c;
+				const pa = Math.abs(p - a);
+				const pb = Math.abs(p - b);
+				const pc = Math.abs(p - c);
+				if (pa <= pb && pa <= pc) return a;
+				if (pb <= pc) return b;
+				return c;
+			};
+			let inPos = 0;
+			for (let y = 0; y < height; y++) {
+				if (inPos >= raw.length) break;
+				const filter = raw[inPos++];
+				const rowOff = y * stride;
+				const prevOff = (y - 1) * stride;
+				for (let x = 0; x < stride; x++) {
+					const xVal = raw[inPos++] ?? 0;
+					const a = x >= bpp ? recon[rowOff + x - bpp] : 0;
+					const b = y > 0 ? recon[prevOff + x] : 0;
+					const c = x >= bpp && y > 0 ? recon[prevOff + x - bpp] : 0;
+					let out = xVal;
+					if (filter === 1) out = (xVal + a) & 0xff;
+					else if (filter === 2) out = (xVal + b) & 0xff;
+					else if (filter === 3) out = (xVal + ((a + b) >> 1)) & 0xff;
+					else if (filter === 4) out = (xVal + paeth(a, b, c)) & 0xff;
+					recon[rowOff + x] = out;
+				}
+			}
+			const argb = new Int32Array(width * height);
+			for (let y = 0; y < height; y++) {
+				const rowOff = y * stride;
+				for (let x = 0; x < width; x++) {
+					let r = 255;
+					let g = 255;
+					let b = 255;
+					let a = 255;
+					if (colorType === 6 && bitDepth === 8) {
+						const o = rowOff + x * 4;
+						r = recon[o];
+						g = recon[o + 1];
+						b = recon[o + 2];
+						a = recon[o + 3];
+					} else if (colorType === 2 && bitDepth === 8) {
+						const o = rowOff + x * 3;
+						r = recon[o];
+						g = recon[o + 1];
+						b = recon[o + 2];
+					} else if (colorType === 4 && bitDepth === 8) {
+						const o = rowOff + x * 2;
+						r = g = b = recon[o];
+						a = recon[o + 1];
+					} else if (colorType === 0 && bitDepth === 8) {
+						r = g = b = recon[rowOff + x];
+					} else if (colorType === 3 && palette) {
+						let idx = 0;
+						if (bitDepth === 8) idx = recon[rowOff + x];
+						else if (bitDepth === 4) idx = (recon[rowOff + (x >> 1)] >> ((1 - (x & 1)) * 4)) & 0x0f;
+						else if (bitDepth === 2) idx = (recon[rowOff + (x >> 2)] >> ((3 - (x & 3)) * 2)) & 0x03;
+						else if (bitDepth === 1) idx = (recon[rowOff + (x >> 3)] >> (7 - (x & 7))) & 0x01;
+						r = palette[idx * 3] ?? 0;
+						g = palette[idx * 3 + 1] ?? 0;
+						b = palette[idx * 3 + 2] ?? 0;
+						a = trns && idx < trns.length ? trns[idx] : 255;
+					} else if (colorType === 6 && bitDepth === 16) {
+						const o = rowOff + x * 8;
+						r = recon[o];
+						g = recon[o + 2];
+						b = recon[o + 4];
+						a = recon[o + 6];
+					} else if (colorType === 2 && bitDepth === 16) {
+						const o = rowOff + x * 6;
+						r = recon[o];
+						g = recon[o + 2];
+						b = recon[o + 4];
+					}
+					argb[y * width + x] = ((a << 24) | (r << 16) | (g << 8) | b) | 0;
+				}
+			}
+			return { width, height, argb };
+		};
+		const readAllStreamBytes = (streamObj: JObject): Uint8Array => {
+			const nd = streamObj.nativeData as { bytes?: Uint8Array; pos?: number } | undefined;
+			if (nd?.bytes instanceof Uint8Array) {
+				const start = nd.pos ?? 0;
+				nd.pos = nd.bytes.length;
+				return nd.bytes.subarray(start);
+			}
+			const bufArr = streamObj.fields.get('buf:[B') as JObject | undefined;
+			if (bufArr?.array instanceof Int8Array) {
+				const pos = Number(streamObj.fields.get('pos:I') ?? 0) | 0;
+				const count = Number(streamObj.fields.get('count:I') ?? bufArr.array.length) | 0;
+				streamObj.fields.set('pos:I', count);
+				return new Uint8Array(bufArr.array.buffer, bufArr.array.byteOffset + pos, Math.max(0, count - pos));
+			}
+			const chunks: number[] = [];
+			const tmpArr = this.createPrimitiveArray(8, 4096);
+			const tmp = tmpArr.array as Int8Array;
+			for (;;) {
+				const n = Number(this.invokeVirtual('java/io/InputStream', 'read', '([BII)I', [streamObj, tmpArr, 0, 4096])) | 0;
+				if (n <= 0) break;
+				for (let i = 0; i < n; i++) chunks.push(tmp[i] & 0xff);
+			}
+			return new Uint8Array(chunks);
+		};
+		reg('javax/imageio/ImageIO', 'read', '(Ljava/io/InputStream;)Ljava/awt/image/BufferedImage;', (a) => {
+			if (!a[0] || typeof a[0] !== 'object') {
+				throw this.createThrowable('java/lang/IllegalArgumentException', 'input == null!');
+			}
+			const bytes = readAllStreamBytes(a[0] as JObject);
+			const decoded = decodePngToArgb(bytes);
+			if (!decoded) {
+				throw this.createThrowable('java/io/IOException', 'Unsupported image format');
+			}
+			const img = this.createObject('java/awt/image/BufferedImage', decoded);
+			img.fields.set('imageType:I', 2); // TYPE_INT_ARGB
+			return img;
+		});
+		reg('java/awt/image/BufferedImage', '<init>', '(III)V', (a) => {
+			const self = a[0] as JObject;
+			const width = Math.max(1, Number(a[1]) | 0);
+			const height = Math.max(1, Number(a[2]) | 0);
+			self.nativeData = { width, height, argb: new Int32Array(width * height) };
+			self.fields.set('imageType:I', Number(a[3]) | 0);
+		});
+		reg('java/awt/image/BufferedImage', 'getWidth', '()I', (a) => {
+			const nd = (a[0] as JObject).nativeData as { width?: number } | undefined;
+			return nd?.width ?? 0;
+		});
+		reg('java/awt/image/BufferedImage', 'getHeight', '()I', (a) => {
+			const nd = (a[0] as JObject).nativeData as { height?: number } | undefined;
+			return nd?.height ?? 0;
+		});
+		reg('java/awt/image/BufferedImage', 'getType', '()I', (a) => Number((a[0] as JObject).fields.get('imageType:I') ?? 2) | 0);
+		reg('java/awt/image/BufferedImage', 'getRGB', '(II)I', (a) => {
+			const nd = (a[0] as JObject).nativeData as { width: number; height: number; argb: Int32Array } | undefined;
+			if (!nd) return 0;
+			const x = Number(a[1]) | 0;
+			const y = Number(a[2]) | 0;
+			return nd.argb[y * nd.width + x] ?? 0;
+		});
+		reg('java/awt/image/BufferedImage', 'getRGB', '(IIII[III)[I', (a) => {
+			const nd = (a[0] as JObject).nativeData as { width: number; height: number; argb: Int32Array } | undefined;
+			const startX = Number(a[1]) | 0;
+			const startY = Number(a[2]) | 0;
+			const w = Number(a[3]) | 0;
+			const h = Number(a[4]) | 0;
+			let rgbObj = a[5] as JObject | null;
+			const offset = Number(a[6]) | 0;
+			const scansize = Number(a[7]) | 0;
+			if (!rgbObj) rgbObj = this.createPrimitiveArray(10, offset + h * scansize);
+			const dst = rgbObj.array as Int32Array;
+			if (nd && dst) {
+				for (let row = 0; row < h; row++) {
+					const srcRow = (startY + row) * nd.width + startX;
+					const dstRow = offset + row * scansize;
+					for (let col = 0; col < w; col++) {
+						dst[dstRow + col] = nd.argb[srcRow + col] ?? 0;
+					}
+				}
+			}
+			return rgbObj;
+		});
+		reg('java/awt/image/BufferedImage', 'setRGB', '(III)V', (a) => {
+			const nd = (a[0] as JObject).nativeData as { width: number; height: number; argb: Int32Array } | undefined;
+			if (!nd) return;
+			const x = Number(a[1]) | 0;
+			const y = Number(a[2]) | 0;
+			nd.argb[y * nd.width + x] = Number(a[3]) | 0;
+		});
+		// java.util.TimeZone & sun.util.calendar.ZoneInfo (avoids needing tzdb.dat on disk)
+		reg('java/util/TimeZone', 'getSystemTimeZoneID', '*', () => this.createString('UTC'));
+		reg('java/util/TimeZone', 'getSystemGMTOffsetID', '()Ljava/lang/String;', () => this.createString('GMT+00:00'));
+		let utcZone: JObject | null = null;
+		reg('sun/util/calendar/ZoneInfo', 'getTimeZone', '(Ljava/lang/String;)Ljava/util/TimeZone;', (a) => {
+			const id = a[0] ? this.extractString(a[0]) : 'UTC';
+			if (id === 'UTC' && utcZone) return utcZone;
+			const tz = this.createObject('java/util/SimpleTimeZone');
+			this.invokeSpecial('java/util/SimpleTimeZone', '<init>', '(ILjava/lang/String;)V', [tz, 0, this.createString(id)]);
+			if (id === 'UTC') utcZone = tz;
+			return tz;
+		});
 
 		// java.lang.Runtime & Thread & Throwable
-		const rtObj = this.createObject('java/lang/Runtime');
-		reg('java/lang/Runtime', 'getRuntime', '()Ljava/lang/Runtime;', () => rtObj);
+		let rtObj: JObject | null = null;
+		reg('java/lang/Runtime', 'getRuntime', '()Ljava/lang/Runtime;', () => {
+			if (!rtObj) rtObj = this.createObject('java/lang/Runtime');
+			return rtObj;
+		});
 		reg('java/lang/Runtime', 'availableProcessors', '()I', () =>
 			typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 4 : 4
 		);
@@ -2781,30 +3490,112 @@ export class JavaVm implements LwjglNativeTarget {
 		reg('java/lang/Runtime', 'freeMemory', '()J', () => 402653184n);
 		reg('java/lang/Runtime', 'addShutdownHook', '(Ljava/lang/Thread;)V', () => undefined);
 
-		const mainThread = this.createObject('java/lang/Thread', { name: 'Client thread' });
+		let mainThreadGroup: JObject | null = null;
+		let mainThread: JObject | null = null;
+		const getMainThread = (): JObject => {
+			if (mainThread) return mainThread;
+			mainThreadGroup = this.createObject('java/lang/ThreadGroup', { name: 'main' });
+			mainThreadGroup.fields.set('name:Ljava/lang/String;', this.createString('main'));
+			mainThreadGroup.fields.set('maxPriority:I', 10);
+			mainThreadGroup.fields.set('parent:Ljava/lang/ThreadGroup;', null);
+			mainThreadGroup.fields.set('nthreads:I', 1);
+			mainThread = this.createObject('java/lang/Thread', { name: 'Client thread' });
+			const nameStr = 'Client thread';
+			const nameChars = this.createPrimitiveArray(5, nameStr.length);
+			const dst = nameChars.array as Uint16Array;
+			for (let i = 0; i < nameStr.length; i++) dst[i] = nameStr.charCodeAt(i);
+			mainThread.fields.set('name:[C', nameChars);
+			mainThread.fields.set('group:Ljava/lang/ThreadGroup;', mainThreadGroup);
+			mainThread.fields.set('priority:I', 5);
+			mainThread.fields.set('tid:J', 1n);
+			mainThread.fields.set('threadStatus:I', 5);
+			mainThread.fields.set('contextClassLoader:Ljava/lang/ClassLoader;', getDefaultClassLoader());
+			const threadsArr = this.createObjectArray('java/lang/Thread', 4);
+			(threadsArr.array as JValue[])[0] = mainThread;
+			mainThreadGroup.fields.set('threads:[Ljava/lang/Thread;', threadsArr);
+			return mainThread;
+		};
 		reg('java/lang/Thread', 'registerNatives', '()V', () => undefined);
-		reg('java/lang/Thread', 'currentThread', '()Ljava/lang/Thread;', () => mainThread);
+		reg('java/lang/Thread', 'currentThread', '()Ljava/lang/Thread;', () => getMainThread());
 		reg('java/lang/Thread', 'setName', '(Ljava/lang/String;)V', (a) => {
-			((a[0] as JObject).nativeData as { name: string }).name = this.extractString(a[1]);
+			const self = a[0] as JObject;
+			const s = this.extractString(a[1]);
+			if (!self.nativeData || typeof self.nativeData !== 'object') self.nativeData = { name: s };
+			else (self.nativeData as { name: string }).name = s;
+			const chars = this.createPrimitiveArray(5, s.length);
+			const dst = chars.array as Uint16Array;
+			for (let i = 0; i < s.length; i++) dst[i] = s.charCodeAt(i);
+			self.fields.set('name:[C', chars);
 		});
-		reg('java/lang/Thread', 'getName', '()Ljava/lang/String;', (a) =>
-			this.createString(((a[0] as JObject).nativeData as { name?: string })?.name ?? 'Thread')
-		);
+		reg('java/lang/Thread', 'getName', '()Ljava/lang/String;', (a) => {
+			const self = a[0] as JObject;
+			const ndName = (self.nativeData as { name?: string } | undefined)?.name;
+			if (ndName) return this.createString(ndName);
+			const nameArr = self.fields.get('name:[C') as JObject | undefined;
+			if (nameArr?.array instanceof Uint16Array) {
+				let s = '';
+				for (let i = 0; i < nameArr.array.length; i++) s += String.fromCharCode(nameArr.array[i]);
+				return this.createString(s);
+			}
+			return this.createString('Thread');
+		});
 		reg('java/lang/Thread', 'sleep', '(J)V', () => undefined);
 		reg('java/lang/Thread', 'yield', '()V', () => undefined);
 		reg('java/lang/Thread', 'start', '()V', () => undefined);
+		reg('java/lang/Thread', 'start0', '()V', () => undefined);
+		reg('java/lang/Thread', 'setPriority0', '(I)V', () => undefined);
+		reg('java/lang/Thread', 'isAlive', '()Z', (a) => (a[0] === mainThread ? 1 : 0));
+		reg('java/lang/Thread', 'isInterrupted', '(Z)Z', () => 0);
+		reg('java/lang/Thread', 'interrupt0', '()V', () => undefined);
+		reg('java/lang/Thread', 'holdsLock', '(Ljava/lang/Object;)Z', () => 1);
+		reg('java/lang/Thread', 'getThreads', '()[Ljava/lang/Thread;', () => {
+			const arr = this.createObjectArray('java/lang/Thread', 1);
+			(arr.array as JValue[])[0] = getMainThread();
+			return arr;
+		});
 
-		reg('java/lang/Throwable', '<init>', '*', (a) => {
+		regStub('java/lang/Throwable', '<init>', '*', (a) => {
 			const self = a[0] as JObject;
 			if (a.length > 1 && typeof a[1] === 'object' && a[1] !== null) {
-				self.fields.set('detailMessage:Ljava/lang/String;', a[1]);
+				const arg1 = a[1] as JObject;
+				if (arg1.cls.name === 'java/lang/String') {
+					self.fields.set('detailMessage:Ljava/lang/String;', arg1);
+				} else {
+					self.fields.set('cause:Ljava/lang/Throwable;', arg1);
+				}
+			}
+			if (a.length > 2 && typeof a[2] === 'object' && a[2] !== null) {
+				self.fields.set('cause:Ljava/lang/Throwable;', a[2]);
 			}
 		});
-		reg('java/lang/Throwable', 'fillInStackTrace', '*', (a) => a[0]);
-		reg('java/lang/Throwable', 'getMessage', '()Ljava/lang/String;', (a) =>
+		reg('java/lang/Throwable', 'fillInStackTrace', '*', (a) => {
+			const self = a[0] as JObject;
+			const frames = this.callFrameStack.slice().reverse();
+			self.nativeData = { ...(typeof self.nativeData === 'object' && self.nativeData ? (self.nativeData as Record<string, unknown>) : {}), frames };
+			self.fields.set('backtrace:Ljava/lang/Object;', self);
+			return self;
+		});
+		reg('java/lang/Throwable', 'getStackTraceDepth', '()I', (a) => {
+			const frames = ((a[0] as JObject).nativeData as { frames?: RuntimeMethod[] } | undefined)?.frames;
+			return frames ? frames.length : 0;
+		});
+		reg('java/lang/Throwable', 'getStackTraceElement', '(I)Ljava/lang/StackTraceElement;', (a) => {
+			const frames = ((a[0] as JObject).nativeData as { frames?: RuntimeMethod[] } | undefined)?.frames ?? [];
+			const f = frames[Number(a[1]) | 0];
+			const ste = this.createObject('java/lang/StackTraceElement');
+			const clsName = f ? f.cls.name.replace(/\//g, '.') : 'Unknown';
+			const methodName = f ? f.info.name : 'unknown';
+			const simple = clsName.includes('.') ? clsName.slice(clsName.lastIndexOf('.') + 1) : clsName;
+			ste.fields.set('declaringClass:Ljava/lang/String;', this.createString(clsName));
+			ste.fields.set('methodName:Ljava/lang/String;', this.createString(methodName));
+			ste.fields.set('fileName:Ljava/lang/String;', this.createString(`${simple}.java`));
+			ste.fields.set('lineNumber:I', 1);
+			return ste;
+		});
+		regStub('java/lang/Throwable', 'getMessage', '()Ljava/lang/String;', (a) =>
 			(a[0] as JObject).fields.get('detailMessage:Ljava/lang/String;') ?? null
 		);
-		reg('java/lang/Throwable', 'printStackTrace', '*', (a) => {
+		regStub('java/lang/Throwable', 'printStackTrace', '*', (a) => {
 			const jo = a[0] as JObject;
 			const msg = jo.fields.get('detailMessage:Ljava/lang/String;');
 			this.stderr(`${jo.cls.name}: ${msg ? this.extractString(msg) : ''}`);
@@ -2815,21 +3606,160 @@ export class JavaVm implements LwjglNativeTarget {
 			const action = a[0] as JObject;
 			return this.invokeVirtual('java/security/PrivilegedAction', 'run', '()Ljava/lang/Object;', [action]);
 		});
+		reg('java/security/AccessController', 'getStackAccessControlContext', '()Ljava/security/AccessControlContext;', () => null);
+		reg('java/security/AccessController', 'getInheritedAccessControlContext', '()Ljava/security/AccessControlContext;', () => null);
+
+		// sun.reflect.Reflection
+		reg('sun/reflect/Reflection', 'getCallerClass', '()Ljava/lang/Class;', () => {
+			const idx = this.callFrameStack.length - 2;
+			const cls = idx >= 0 ? this.callFrameStack[idx].cls : this.loadClass('java/lang/Object');
+			return this.getClassObject(cls);
+		});
+		reg('sun/reflect/Reflection', 'getCallerClass', '(I)Ljava/lang/Class;', (a) => {
+			const depth = Number(a[0]) | 0;
+			const idx = this.callFrameStack.length - depth;
+			const cls = idx >= 0 && idx < this.callFrameStack.length ? this.callFrameStack[idx].cls : this.loadClass('java/lang/Object');
+			return this.getClassObject(cls);
+		});
+		reg('sun/reflect/Reflection', 'getClassAccessFlags', '(Ljava/lang/Class;)I', (a) => {
+			const cls = (a[0] as JObject)?.nativeData as RuntimeClass | undefined;
+			return cls ? cls.accessFlags : 0x0001;
+		});
+		const unboxArg = (val: JValue, desc: string): JValue => {
+			if (val == null || typeof val !== 'object') return val;
+			const jo = val as JObject;
+			switch (desc) {
+				case 'Z':
+					return Number(jo.fields.get('value:Z') ?? jo.nativeData ?? 0) ? 1 : 0;
+				case 'B':
+					return (Number(jo.fields.get('value:B') ?? jo.nativeData ?? 0) << 24) >> 24;
+				case 'C':
+					return Number(jo.fields.get('value:C') ?? jo.nativeData ?? 0) & 0xffff;
+				case 'S':
+					return (Number(jo.fields.get('value:S') ?? jo.nativeData ?? 0) << 16) >> 16;
+				case 'I':
+					return Number(jo.fields.get('value:I') ?? jo.nativeData ?? 0) | 0;
+				case 'J':
+					return (jo.fields.get('value:J') as bigint | undefined) ?? (jo.nativeData as bigint | undefined) ?? 0n;
+				case 'F':
+					return Math.fround(Number(jo.fields.get('value:F') ?? jo.nativeData ?? 0));
+				case 'D':
+					return Number(jo.fields.get('value:D') ?? jo.nativeData ?? 0);
+				default:
+					return val;
+			}
+		};
+		const boxReturn = (val: JValue, desc: string): JValue => {
+			switch (desc) {
+				case 'V':
+					return null;
+				case 'Z':
+					return this.invokeStatic('java/lang/Boolean', 'valueOf', '(Z)Ljava/lang/Boolean;', [val]);
+				case 'B':
+					return this.invokeStatic('java/lang/Byte', 'valueOf', '(B)Ljava/lang/Byte;', [val]);
+				case 'C':
+					return this.invokeStatic('java/lang/Character', 'valueOf', '(C)Ljava/lang/Character;', [val]);
+				case 'S':
+					return this.invokeStatic('java/lang/Short', 'valueOf', '(S)Ljava/lang/Short;', [val]);
+				case 'I':
+					return this.invokeStatic('java/lang/Integer', 'valueOf', '(I)Ljava/lang/Integer;', [val]);
+				case 'J':
+					return this.invokeStatic('java/lang/Long', 'valueOf', '(J)Ljava/lang/Long;', [val]);
+				case 'F':
+					return this.invokeStatic('java/lang/Float', 'valueOf', '(F)Ljava/lang/Float;', [val]);
+				case 'D':
+					return this.invokeStatic('java/lang/Double', 'valueOf', '(D)Ljava/lang/Double;', [val]);
+				default:
+					return val;
+			}
+		};
+		reg(
+			'sun/reflect/NativeMethodAccessorImpl',
+			'invoke0',
+			'(Ljava/lang/reflect/Method;Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;',
+			(a) => {
+				const mObj = a[0] as JObject;
+				const target = a[1];
+				const argsArr = ((a[2] as JObject | null)?.array as JValue[] | undefined) ?? [];
+				const nd = mObj.nativeData as { cls: string; name: string; descriptor: string } | undefined;
+				let clsName = nd?.cls;
+				let mName = nd?.name;
+				let mDesc = nd?.descriptor;
+				if (!clsName || !mName || !mDesc) {
+					const clazzObj = mObj.fields.get('clazz:Ljava/lang/Class;') as JObject;
+					const cls = clazzObj.nativeData as RuntimeClass;
+					clsName = cls.name;
+					mName = this.extractString(mObj.fields.get('name:Ljava/lang/String;'));
+					const slot = Number(mObj.fields.get('slot:I') ?? 0);
+					const cfMethods = (cls.classFile?.methods ?? []).filter((m) => m.name !== '<init>' && m.name !== '<clinit>');
+					mDesc = cfMethods[slot]?.descriptor ?? '()Ljava/lang/Object;';
+				}
+				const parsed = parseMethodDescriptor(mDesc);
+				const unboxed = parsed.params.map((p, idx) => unboxArg(argsArr[idx], p));
+				const mods = Number(mObj.fields.get('modifiers:I') ?? 0);
+				let res: JValue;
+				if ((mods & ACC_STATIC) !== 0) {
+					res = this.invokeStatic(clsName, mName, mDesc, unboxed);
+				} else {
+					res = this.invokeVirtual(clsName, mName, mDesc, [target, ...unboxed]);
+				}
+				return boxReturn(res, parsed.returnType);
+			}
+		);
+		reg(
+			'sun/reflect/NativeConstructorAccessorImpl',
+			'newInstance0',
+			'(Ljava/lang/reflect/Constructor;[Ljava/lang/Object;)Ljava/lang/Object;',
+			(a) => {
+				const cObj = a[0] as JObject;
+				const argsArr = ((a[1] as JObject | null)?.array as JValue[] | undefined) ?? [];
+				const nd = cObj.nativeData as { cls: string; descriptor: string } | undefined;
+				let clsName = nd?.cls;
+				let cDesc = nd?.descriptor;
+				if (!clsName || !cDesc) {
+					const clazzObj = cObj.fields.get('clazz:Ljava/lang/Class;') as JObject;
+					const cls = clazzObj.nativeData as RuntimeClass;
+					clsName = cls.name;
+					const slot = Number(cObj.fields.get('slot:I') ?? 0);
+					const cfCtors = (cls.classFile?.methods ?? []).filter((m) => m.name === '<init>');
+					cDesc = cfCtors[slot]?.descriptor ?? '()V';
+				}
+				const parsed = parseMethodDescriptor(cDesc);
+				const unboxed = parsed.params.map((p, idx) => unboxArg(argsArr[idx], p));
+				const inst = this.createObject(clsName);
+				this.invokeSpecial(clsName, '<init>', cDesc, [inst, ...unboxed]);
+				return inst;
+			}
+		);
 
 		// sun.misc.Unsafe
-		const unsafeObj = this.createObject('sun/misc/Unsafe');
-		reg('sun/misc/Unsafe', 'registerNatives', '()V', () => undefined);
-		reg('sun/misc/Unsafe', 'getUnsafe', '()Lsun/misc/Unsafe;', () => unsafeObj);
-		reg('sun/misc/Unsafe', 'arrayBaseOffset', '(Ljava/lang/Class;)I', () => 16);
-		reg('sun/misc/Unsafe', 'arrayIndexScale', '(Ljava/lang/Class;)I', () => 4);
-		reg('sun/misc/Unsafe', 'addressSize', '()I', () => 8);
-		reg('sun/misc/Unsafe', 'allocateInstance', '(Ljava/lang/Class;)Ljava/lang/Object;', (a) => {
-			const cls = (a[1] as JObject).nativeData as RuntimeClass;
-			return this.createObject(cls.name);
-		});
-		reg('sun/misc/Unsafe', 'objectFieldOffset', '(Ljava/lang/reflect/Field;)J', (a) => {
-			const fieldObj = a[1] as JObject;
-			const meta = (fieldObj.nativeData as { cls: string; field: string }) ?? { cls: 'unknown', field: 'unknown' };
+		let unsafeObj: JObject | null = null;
+		const getUnsafeObj = (): JObject => {
+			if (!unsafeObj) unsafeObj = this.createObject('sun/misc/Unsafe');
+			return unsafeObj;
+		};
+		const getFieldMeta = (fieldObj: JObject): { cls: string; field: string; isStatic?: boolean } => {
+			const nd = fieldObj.nativeData as { cls?: string; field?: string; isStatic?: boolean } | undefined;
+			if (nd?.cls && nd?.field) return { cls: nd.cls, field: nd.field, isStatic: nd.isStatic };
+			const clazzObj = fieldObj.fields.get('clazz:Ljava/lang/Class;') as JObject | undefined;
+			const ownerCls = clazzObj?.nativeData as RuntimeClass | undefined;
+			const nameObj = fieldObj.fields.get('name:Ljava/lang/String;');
+			const typeObj = fieldObj.fields.get('type:Ljava/lang/Class;') as JObject | undefined;
+			const typeCls = typeObj?.nativeData as RuntimeClass | undefined;
+			const fName = nameObj ? this.extractString(nameObj) : 'unknown';
+			const clsName = ownerCls?.name ?? 'unknown';
+			let fDesc = 'Ljava/lang/Object;';
+			if (typeCls) {
+				fDesc = typeCls.isPrimitive || typeCls.isArray ? typeCls.name : `L${typeCls.name};`;
+			} else if (ownerCls?.classFile) {
+				const found = ownerCls.classFile.fields.find((f) => f.name === fName);
+				if (found) fDesc = found.descriptor;
+			}
+			const mods = Number(fieldObj.fields.get('modifiers:I') ?? 0);
+			return { cls: clsName, field: `${fName}:${fDesc}`, isStatic: (mods & ACC_STATIC) !== 0 };
+		};
+		const fieldOffsetOf = (fieldObj: JObject): bigint => {
+			const meta = getFieldMeta(fieldObj);
 			const key = `${meta.cls}.${meta.field}`;
 			let off = this.fieldOffsetReverse.get(key);
 			if (off === undefined) {
@@ -2839,77 +3769,377 @@ export class JavaVm implements LwjglNativeTarget {
 				this.fieldOffsetMap.set(off, meta);
 			}
 			return BigInt(off);
-		});
-		reg('sun/misc/Unsafe', 'getInt', '(Ljava/lang/Object;J)I', (a) => {
-			const obj = a[1] as JObject;
-			const off = Number(a[2]);
+		};
+		const unsafeReadSlot = (obj: JObject | null, off: number): JValue => {
+			if (!obj) return null;
+			if (obj.array) {
+				const idx = (off - 16) >> 2;
+				if (idx >= 0 && idx < obj.array.length) return (obj.array as JValue[])[idx];
+				return null;
+			}
 			const meta = this.fieldOffsetMap.get(off);
-			if (meta) return Number(obj.fields.get(meta.field) ?? 0) | 0;
-			return Number(obj.fields.get(`__off_${off}`) ?? 0) | 0;
-		});
-		reg('sun/misc/Unsafe', 'putInt', '(Ljava/lang/Object;JI)V', (a) => {
-			const obj = a[1] as JObject;
-			const off = Number(a[2]);
+			if (meta) {
+				if (meta.isStatic && obj.cls.name === 'java/lang/Class' && obj.nativeData) {
+					return (obj.nativeData as RuntimeClass).staticFields.get(meta.field) ?? null;
+				}
+				return obj.fields.get(meta.field) ?? null;
+			}
+			return obj.fields.get(`__off_${off}`) ?? null;
+		};
+		const unsafeWriteSlot = (obj: JObject | null, off: number, val: JValue): void => {
+			if (!obj) return;
+			if (obj.array) {
+				const idx = (off - 16) >> 2;
+				if (idx >= 0 && idx < obj.array.length) (obj.array as JValue[])[idx] = val;
+				return;
+			}
 			const meta = this.fieldOffsetMap.get(off);
-			obj.fields.set(meta ? meta.field : `__off_${off}`, Number(a[3]) | 0);
+			if (meta) {
+				if (meta.isStatic && obj.cls.name === 'java/lang/Class' && obj.nativeData) {
+					(obj.nativeData as RuntimeClass).staticFields.set(meta.field, val);
+					return;
+				}
+				obj.fields.set(meta.field, val);
+				return;
+			}
+			obj.fields.set(`__off_${off}`, val);
+		};
+		reg('sun/misc/VM', 'initialize', '()V', () => undefined);
+		reg('sun/management/VMManagementImpl', 'getVersion0', '()Ljava/lang/String;', () => this.createString('1.2'));
+		reg('sun/management/VMManagementImpl', 'initOptionalSupportFields', '()V', () => undefined);
+		reg('sun/management/VMManagementImpl', 'getStartupTime', '()J', () => BigInt(Date.now()));
+		reg('sun/management/VMManagementImpl', 'getVmArguments0', '()[Ljava/lang/String;', () =>
+			this.createObjectArray('java/lang/String', 0)
+		);
+		reg('sun/management/VMManagementImpl', 'getAvailableProcessors', '()I', () =>
+			typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 4 : 4
+		);
+
+		// java.security.SecureRandom (backed by Web Crypto / Math.random so UUID.randomUUID & crypto work without JCA disk configs)
+		const fillRandomBytes = (dst: Int8Array): void => {
+			if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+				const u8 = new Uint8Array(dst.buffer, dst.byteOffset, dst.byteLength);
+				crypto.getRandomValues(u8);
+			} else {
+				for (let i = 0; i < dst.length; i++) dst[i] = ((Math.random() * 256) | 0) - 128;
+			}
+		};
+		reg('java/security/SecureRandom', '<init>', '()V', () => undefined);
+		reg('java/security/SecureRandom', '<init>', '([B)V', () => undefined);
+		reg('java/security/SecureRandom', 'nextBytes', '([B)V', (a) => {
+			const arr = (a[1] as JObject | null)?.array as Int8Array | undefined;
+			if (arr) fillRandomBytes(arr);
 		});
-		reg('sun/misc/Unsafe', 'getLong', '(Ljava/lang/Object;J)J', (a) => {
-			const obj = a[1] as JObject;
-			const off = Number(a[2]);
-			const meta = this.fieldOffsetMap.get(off);
-			return (obj.fields.get(meta ? meta.field : `__off_${off}`) as bigint) ?? 0n;
+		reg('java/security/SecureRandom', 'generateSeed', '(I)[B', (a) => {
+			const arr = this.createPrimitiveArray(8, Math.max(0, Number(a[1]) | 0));
+			fillRandomBytes(arr.array as Int8Array);
+			return arr;
 		});
-		reg('sun/misc/Unsafe', 'putLong', '(Ljava/lang/Object;JJ)V', (a) => {
-			const obj = a[1] as JObject;
-			const off = Number(a[2]);
-			const meta = this.fieldOffsetMap.get(off);
-			obj.fields.set(meta ? meta.field : `__off_${off}`, a[3] as bigint);
+		reg('java/security/KeyFactory', 'getInstance', '*', (a) =>
+			this.createObject('java/security/KeyFactory', { algorithm: this.extractString(a[0]) })
+		);
+		reg('java/security/KeyFactory', 'generatePublic', '(Ljava/security/spec/KeySpec;)Ljava/security/PublicKey;', (a) =>
+			this.createObject('java/security/PublicKey', { spec: a[1] })
+		);
+		reg('java/security/MessageDigest', 'getInstance', '*', (a) =>
+			this.createObject('java/security/MessageDigest', { algorithm: this.extractString(a[0]), chunks: [] as number[] })
+		);
+		reg('java/security/MessageDigest', 'update', '([B)V', (a) => {
+			const nd = (a[0] as JObject).nativeData as { chunks: number[] } | undefined;
+			const arr = (a[1] as JObject | null)?.array as Int8Array | undefined;
+			if (nd && arr) for (let i = 0; i < arr.length; i++) nd.chunks.push(arr[i] & 0xff);
 		});
-		reg('sun/misc/Unsafe', 'getObject', '(Ljava/lang/Object;J)Ljava/lang/Object;', (a) => {
-			const obj = a[1] as JObject;
-			const off = Number(a[2]);
-			const meta = this.fieldOffsetMap.get(off);
-			return obj.fields.get(meta ? meta.field : `__off_${off}`) ?? null;
+		reg('java/security/MessageDigest', 'update', '([BII)V', (a) => {
+			const nd = (a[0] as JObject).nativeData as { chunks: number[] } | undefined;
+			const arr = (a[1] as JObject | null)?.array as Int8Array | undefined;
+			const off = Number(a[2]) | 0;
+			const len = Number(a[3]) | 0;
+			if (nd && arr) for (let i = 0; i < len && off + i < arr.length; i++) nd.chunks.push(arr[off + i] & 0xff);
 		});
-		reg('sun/misc/Unsafe', 'putObject', '(Ljava/lang/Object;JLjava/lang/Object;)V', (a) => {
-			const obj = a[1] as JObject;
-			const off = Number(a[2]);
-			const meta = this.fieldOffsetMap.get(off);
-			obj.fields.set(meta ? meta.field : `__off_${off}`, a[3]);
+		reg('java/security/MessageDigest', 'digest', '*', (a) => {
+			const nd = (a[0] as JObject).nativeData as { algorithm?: string; chunks?: number[] } | undefined;
+			const chunks = nd?.chunks ?? [];
+			if (a.length > 1 && a[1] && typeof a[1] === 'object') {
+				const arr = (a[1] as JObject).array as Int8Array | undefined;
+				if (arr) for (let i = 0; i < arr.length; i++) chunks.push(arr[i] & 0xff);
+			}
+			const algo = (nd?.algorithm ?? 'SHA-1').toUpperCase();
+			const outLen = algo.includes('256') ? 32 : algo.includes('MD5') ? 16 : 20;
+			const out = this.createPrimitiveArray(8, outLen);
+			const dst = out.array as Int8Array;
+			let h = 0x811c9dc5;
+			for (let i = 0; i < chunks.length; i++) {
+				h = Math.imul(h ^ chunks[i], 0x01000193);
+			}
+			for (let i = 0; i < outLen; i++) {
+				h = Math.imul(h ^ (i * 31 + 17), 0x01000193);
+				dst[i] = (h >>> ((i & 3) * 8)) & 0xff;
+			}
+			if (nd) nd.chunks = [];
+			return out;
+		});
+
+		// java.io.WinNTFileSystem (in-memory virtual FS for vibeDOS)
+		const vfsDirs = new Set<string>([
+			'C:',
+			'C:\\',
+			'C:\\Users',
+			'C:\\Users\\Player',
+			'C:\\Users\\Player\\.minecraft',
+			'C:\\Users\\Player\\.minecraft\\assets',
+			'C:\\Users\\Player\\.minecraft\\assets\\indexes',
+			'C:\\Users\\Player\\.minecraft\\assets\\objects',
+			'C:\\Users\\Player\\.minecraft\\resourcepacks',
+			'C:\\Users\\Player\\.minecraft\\saves',
+			'C:\\Users\\Player\\.minecraft\\logs',
+			'C:\\Temp',
+		]);
+		const vfsFiles = new Map<string, Uint8Array>();
+		// Synthesize minimal valid OpenJDK 8 currency.data (format version 3) so java.util.Currency & DecimalFormatSymbols initialize cleanly
+		{
+			const curBuf = new Uint8Array(12 + 26 * 26 * 4 + 32);
+			const dv = new DataView(curBuf.buffer);
+			dv.setInt32(0, 0x43757244, false); // MAGIC_NUMBER "CurD"
+			dv.setInt32(4, 3, false); // VALID_FORMAT_VERSION (OpenJDK 8u202+)
+			dv.setInt32(8, 1, false); // dataVersion
+			// mainTable: 26*26 ints = 0x7f (INVALID_COUNTRY_ENTRY)
+			for (let i = 0; i < 26 * 26; i++) dv.setInt32(12 + i * 4, 0x7f, false);
+			vfsFiles.set('C:\\jre\\lib\\currency.data', curBuf);
+		}
+		const normVfsPath = (fileObj: JValue): string => {
+			if (!fileObj || typeof fileObj !== 'object') return '';
+			const jo = fileObj as JObject;
+			const pField = jo.fields.get('path:Ljava/lang/String;');
+			const raw = pField ? this.extractString(pField) : ((jo.nativeData as { path?: string } | undefined)?.path ?? '');
+			return raw.replace(/\//g, '\\').replace(/\\+$/, '') || 'C:\\';
+		};
+		reg('java/io/WinNTFileSystem', 'initIDs', '()V', () => undefined);
+		reg('java/io/WinNTFileSystem', 'getBooleanAttributes', '(Ljava/io/File;)I', (a) => {
+			const p = normVfsPath(a[1]);
+			if (vfsDirs.has(p)) return 0x01 | 0x04; // BA_EXISTS | BA_DIRECTORY
+			if (vfsFiles.has(p)) return 0x01 | 0x02; // BA_EXISTS | BA_REGULAR
+			return 0;
+		});
+		reg('java/io/WinNTFileSystem', 'checkAccess', '(Ljava/io/File;I)Z', (a) => {
+			const p = normVfsPath(a[1]);
+			return vfsDirs.has(p) || vfsFiles.has(p) ? 1 : 0;
+		});
+		reg('java/io/WinNTFileSystem', 'createDirectory', '(Ljava/io/File;)Z', (a) => {
+			const p = normVfsPath(a[1]);
+			if (!p) return 0;
+			vfsDirs.add(p);
+			return 1;
+		});
+		reg('java/io/WinNTFileSystem', 'getLength', '(Ljava/io/File;)J', (a) => {
+			const p = normVfsPath(a[1]);
+			return BigInt(vfsFiles.get(p)?.length ?? 0);
+		});
+		reg('java/io/WinNTFileSystem', 'list', '(Ljava/io/File;)[Ljava/lang/String;', (a) => {
+			const dir = normVfsPath(a[1]);
+			const prefix = dir.endsWith('\\') ? dir : dir + '\\';
+			const children = new Set<string>();
+			for (const d of vfsDirs) {
+				if (d.startsWith(prefix)) {
+					const rest = d.slice(prefix.length);
+					if (rest && !rest.includes('\\')) children.add(rest);
+				}
+			}
+			for (const f of vfsFiles.keys()) {
+				if (f.startsWith(prefix)) {
+					const rest = f.slice(prefix.length);
+					if (rest && !rest.includes('\\')) children.add(rest);
+				}
+			}
+			const list = Array.from(children);
+			const arr = this.createObjectArray('java/lang/String', list.length);
+			const dst = arr.array as JValue[];
+			for (let i = 0; i < list.length; i++) dst[i] = this.createString(list[i]);
+			return arr;
+		});
+		reg('java/io/WinNTFileSystem', 'canonicalize0', '(Ljava/lang/String;)Ljava/lang/String;', (a) => a[1]);
+		reg('java/io/WinNTFileSystem', 'canonicalizeWithPrefix0', '(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;', (a) => a[2]);
+		reg('java/io/WinNTFileSystem', 'delete0', '(Ljava/io/File;)Z', (a) => {
+			const p = normVfsPath(a[1]);
+			return vfsFiles.delete(p) || vfsDirs.delete(p) ? 1 : 0;
+		});
+		reg('java/io/WinNTFileSystem', 'createFileExclusively', '(Ljava/lang/String;)Z', (a) => {
+			const p = this.extractString(a[1]).replace(/\//g, '\\');
+			if (vfsFiles.has(p)) return 0;
+			vfsFiles.set(p, new Uint8Array(0));
+			return 1;
+		});
+
+		// java.io.FileDescriptor, FileInputStream, FileOutputStream (backed by vfsFiles)
+		reg('java/io/FileDescriptor', 'initIDs', '()V', () => undefined);
+		reg('java/io/FileDescriptor', 'set', '(I)J', (a) => BigInt(Number(a[0]) | 0));
+		reg('java/io/FileInputStream', 'initIDs', '()V', () => undefined);
+		reg('java/io/FileInputStream', 'open0', '(Ljava/lang/String;)V', (a) => {
+			const self = a[0] as JObject;
+			const p = this.extractString(a[1]).replace(/\//g, '\\');
+			const data = vfsFiles.get(p);
+			if (!data) {
+				throw this.createThrowable('java/io/FileNotFoundException', `${p} (The system cannot find the file specified)`);
+			}
+			self.nativeData = { bytes: data, pos: 0 };
+		});
+		reg('java/io/FileInputStream', 'read0', '()I', (a) => {
+			const st = (a[0] as JObject).nativeData as { bytes: Uint8Array; pos: number } | undefined;
+			if (!st || st.pos >= st.bytes.length) return -1;
+			return st.bytes[st.pos++];
+		});
+		reg('java/io/FileInputStream', 'readBytes', '([BII)I', (a) => {
+			const st = (a[0] as JObject).nativeData as { bytes: Uint8Array; pos: number } | undefined;
+			const dst = (a[1] as JObject)?.array as Int8Array | undefined;
+			const off = Number(a[2]) | 0;
+			const len = Number(a[3]) | 0;
+			if (!st || !dst || st.pos >= st.bytes.length) return -1;
+			const n = Math.min(len, st.bytes.length - st.pos, dst.length - off);
+			if (n <= 0) return -1;
+			for (let i = 0; i < n; i++) dst[off + i] = st.bytes[st.pos++];
+			return n;
+		});
+		reg('java/io/FileInputStream', 'available0', '()I', (a) => {
+			const st = (a[0] as JObject).nativeData as { bytes: Uint8Array; pos: number } | undefined;
+			return st ? Math.max(0, st.bytes.length - st.pos) : 0;
+		});
+		reg('java/io/FileInputStream', 'skip0', '(J)J', (a) => {
+			const st = (a[0] as JObject).nativeData as { bytes: Uint8Array; pos: number } | undefined;
+			if (!st) return 0n;
+			const n = Math.max(0, Math.min(Number(a[1]), st.bytes.length - st.pos));
+			st.pos += n;
+			return BigInt(n);
+		});
+		reg('java/io/FileInputStream', 'close0', '()V', () => undefined);
+
+		reg('java/io/FileOutputStream', 'initIDs', '()V', () => undefined);
+		reg('java/io/FileOutputStream', 'open0', '(Ljava/lang/String;Z)V', (a) => {
+			const self = a[0] as JObject;
+			const p = this.extractString(a[1]).replace(/\//g, '\\');
+			const append = Number(a[2]) !== 0;
+			const chunks: number[] = append && vfsFiles.has(p) ? Array.from(vfsFiles.get(p)!) : [];
+			self.nativeData = { path: p, chunks };
+			vfsFiles.set(p, new Uint8Array(chunks));
+		});
+		reg('java/io/FileOutputStream', 'write', '(IZ)V', (a) => {
+			const st = (a[0] as JObject).nativeData as { path: string; chunks: number[] } | undefined;
+			if (!st) return;
+			st.chunks.push(Number(a[1]) & 0xff);
+			vfsFiles.set(st.path, new Uint8Array(st.chunks));
+		});
+		reg('java/io/FileOutputStream', 'writeBytes', '([BIIZ)V', (a) => {
+			const st = (a[0] as JObject).nativeData as { path: string; chunks: number[] } | undefined;
+			const src = (a[1] as JObject)?.array as Int8Array | undefined;
+			const off = Number(a[2]) | 0;
+			const len = Number(a[3]) | 0;
+			if (!st || !src) return;
+			for (let i = 0; i < len && off + i < src.length; i++) st.chunks.push(src[off + i] & 0xff);
+			vfsFiles.set(st.path, new Uint8Array(st.chunks));
+		});
+		reg('java/io/FileOutputStream', 'close0', '()V', () => undefined);
+		reg('sun/misc/Unsafe', 'registerNatives', '()V', () => undefined);
+		reg('sun/misc/Unsafe', 'getUnsafe', '()Lsun/misc/Unsafe;', () => getUnsafeObj());
+		reg('sun/misc/Unsafe', 'arrayBaseOffset', '(Ljava/lang/Class;)I', () => 16);
+		reg('sun/misc/Unsafe', 'arrayIndexScale', '(Ljava/lang/Class;)I', () => 4);
+		reg('sun/misc/Unsafe', 'addressSize', '()I', () => 8);
+		reg('sun/misc/Unsafe', 'pageSize', '()I', () => 4096);
+		reg('sun/misc/Unsafe', 'allocateInstance', '(Ljava/lang/Class;)Ljava/lang/Object;', (a) => {
+			const cls = (a[1] as JObject).nativeData as RuntimeClass;
+			return this.createObject(cls.name);
+		});
+		reg('sun/misc/Unsafe', 'objectFieldOffset', '(Ljava/lang/reflect/Field;)J', (a) => fieldOffsetOf(a[1] as JObject));
+		reg('sun/misc/Unsafe', 'staticFieldOffset', '(Ljava/lang/reflect/Field;)J', (a) => fieldOffsetOf(a[1] as JObject));
+		reg('sun/misc/Unsafe', 'staticFieldBase', '(Ljava/lang/reflect/Field;)Ljava/lang/Object;', (a) => {
+			const meta = getFieldMeta(a[1] as JObject);
+			return this.getClassObject(this.loadClass(meta.cls));
+		});
+		reg('sun/misc/Unsafe', 'ensureClassInitialized', '(Ljava/lang/Class;)V', (a) => {
+			const cls = (a[1] as JObject)?.nativeData as RuntimeClass | undefined;
+			if (cls) this.ensureInitialized(cls);
+		});
+		reg('sun/misc/Unsafe', 'shouldBeInitialized', '(Ljava/lang/Class;)Z', (a) => {
+			const cls = (a[1] as JObject)?.nativeData as RuntimeClass | undefined;
+			return cls && !cls.initialized ? 1 : 0;
+		});
+		const unsafeGetInt = (a: JValue[]) => Number(unsafeReadSlot(a[1] as JObject | null, Number(a[2])) ?? 0) | 0;
+		const unsafePutInt = (a: JValue[]) => {
+			unsafeWriteSlot(a[1] as JObject | null, Number(a[2]), Number(a[3]) | 0);
+		};
+		const unsafeGetLong = (a: JValue[]) => (unsafeReadSlot(a[1] as JObject | null, Number(a[2])) as bigint | null) ?? 0n;
+		const unsafePutLong = (a: JValue[]) => {
+			unsafeWriteSlot(a[1] as JObject | null, Number(a[2]), a[3] as bigint);
+		};
+		const unsafeGetObj = (a: JValue[]) => unsafeReadSlot(a[1] as JObject | null, Number(a[2])) ?? null;
+		const unsafePutObj = (a: JValue[]) => {
+			unsafeWriteSlot(a[1] as JObject | null, Number(a[2]), a[3]);
+		};
+		reg('sun/misc/Unsafe', 'getInt', '(Ljava/lang/Object;J)I', unsafeGetInt);
+		reg('sun/misc/Unsafe', 'getIntVolatile', '(Ljava/lang/Object;J)I', unsafeGetInt);
+		reg('sun/misc/Unsafe', 'putInt', '(Ljava/lang/Object;JI)V', unsafePutInt);
+		reg('sun/misc/Unsafe', 'putIntVolatile', '(Ljava/lang/Object;JI)V', unsafePutInt);
+		reg('sun/misc/Unsafe', 'putOrderedInt', '(Ljava/lang/Object;JI)V', unsafePutInt);
+		reg('sun/misc/Unsafe', 'getLong', '(Ljava/lang/Object;J)J', unsafeGetLong);
+		reg('sun/misc/Unsafe', 'getLongVolatile', '(Ljava/lang/Object;J)J', unsafeGetLong);
+		reg('sun/misc/Unsafe', 'putLong', '(Ljava/lang/Object;JJ)V', unsafePutLong);
+		reg('sun/misc/Unsafe', 'putLongVolatile', '(Ljava/lang/Object;JJ)V', unsafePutLong);
+		reg('sun/misc/Unsafe', 'putOrderedLong', '(Ljava/lang/Object;JJ)V', unsafePutLong);
+		reg('sun/misc/Unsafe', 'getObject', '(Ljava/lang/Object;J)Ljava/lang/Object;', unsafeGetObj);
+		reg('sun/misc/Unsafe', 'getObjectVolatile', '(Ljava/lang/Object;J)Ljava/lang/Object;', unsafeGetObj);
+		reg('sun/misc/Unsafe', 'putObject', '(Ljava/lang/Object;JLjava/lang/Object;)V', unsafePutObj);
+		reg('sun/misc/Unsafe', 'putObjectVolatile', '(Ljava/lang/Object;JLjava/lang/Object;)V', unsafePutObj);
+		reg('sun/misc/Unsafe', 'putOrderedObject', '(Ljava/lang/Object;JLjava/lang/Object;)V', unsafePutObj);
+		reg('sun/misc/Unsafe', 'getBoolean', '(Ljava/lang/Object;J)Z', (a) => (unsafeGetInt(a) !== 0 ? 1 : 0));
+		reg('sun/misc/Unsafe', 'getBooleanVolatile', '(Ljava/lang/Object;J)Z', (a) => (unsafeGetInt(a) !== 0 ? 1 : 0));
+		reg('sun/misc/Unsafe', 'putBoolean', '(Ljava/lang/Object;JZ)V', unsafePutInt);
+		reg('sun/misc/Unsafe', 'putBooleanVolatile', '(Ljava/lang/Object;JZ)V', unsafePutInt);
+		reg('sun/misc/Unsafe', 'getByte', '(Ljava/lang/Object;J)B', unsafeGetInt);
+		reg('sun/misc/Unsafe', 'putByte', '(Ljava/lang/Object;JB)V', unsafePutInt);
+		reg('sun/misc/Unsafe', 'getShort', '(Ljava/lang/Object;J)S', unsafeGetInt);
+		reg('sun/misc/Unsafe', 'putShort', '(Ljava/lang/Object;JS)V', unsafePutInt);
+		reg('sun/misc/Unsafe', 'getChar', '(Ljava/lang/Object;J)C', unsafeGetInt);
+		reg('sun/misc/Unsafe', 'putChar', '(Ljava/lang/Object;JC)V', unsafePutInt);
+		reg('sun/misc/Unsafe', 'getFloat', '(Ljava/lang/Object;J)F', (a) => Number(unsafeReadSlot(a[1] as JObject | null, Number(a[2])) ?? 0));
+		reg('sun/misc/Unsafe', 'putFloat', '(Ljava/lang/Object;JF)V', (a) => {
+			unsafeWriteSlot(a[1] as JObject | null, Number(a[2]), Math.fround(Number(a[3])));
+		});
+		reg('sun/misc/Unsafe', 'getDouble', '(Ljava/lang/Object;J)D', (a) => Number(unsafeReadSlot(a[1] as JObject | null, Number(a[2])) ?? 0));
+		reg('sun/misc/Unsafe', 'putDouble', '(Ljava/lang/Object;JD)V', (a) => {
+			unsafeWriteSlot(a[1] as JObject | null, Number(a[2]), Number(a[3]));
 		});
 		reg('sun/misc/Unsafe', 'compareAndSwapInt', '(Ljava/lang/Object;JII)Z', (a) => {
-			const obj = a[1] as JObject;
+			const obj = a[1] as JObject | null;
 			const off = Number(a[2]);
-			const key = this.fieldOffsetMap.get(off)?.field ?? `__off_${off}`;
-			const cur = Number(obj.fields.get(key) ?? 0) | 0;
+			const cur = Number(unsafeReadSlot(obj, off) ?? 0) | 0;
 			if (cur === (Number(a[3]) | 0)) {
-				obj.fields.set(key, Number(a[4]) | 0);
+				unsafeWriteSlot(obj, off, Number(a[4]) | 0);
 				return 1;
 			}
 			return 0;
 		});
 		reg('sun/misc/Unsafe', 'compareAndSwapLong', '(Ljava/lang/Object;JJJ)Z', (a) => {
-			const obj = a[1] as JObject;
+			const obj = a[1] as JObject | null;
 			const off = Number(a[2]);
-			const key = this.fieldOffsetMap.get(off)?.field ?? `__off_${off}`;
-			const cur = (obj.fields.get(key) as bigint) ?? 0n;
+			const cur = (unsafeReadSlot(obj, off) as bigint | null) ?? 0n;
 			if (cur === (a[3] as bigint)) {
-				obj.fields.set(key, a[4] as bigint);
+				unsafeWriteSlot(obj, off, a[4] as bigint);
 				return 1;
 			}
 			return 0;
 		});
 		reg('sun/misc/Unsafe', 'compareAndSwapObject', '(Ljava/lang/Object;JLjava/lang/Object;Ljava/lang/Object;)Z', (a) => {
-			const obj = a[1] as JObject;
+			const obj = a[1] as JObject | null;
 			const off = Number(a[2]);
-			const key = this.fieldOffsetMap.get(off)?.field ?? `__off_${off}`;
-			const cur = obj.fields.get(key) ?? null;
+			const cur = unsafeReadSlot(obj, off) ?? null;
 			if (cur === a[3]) {
-				obj.fields.set(key, a[4]);
+				unsafeWriteSlot(obj, off, a[4]);
 				return 1;
 			}
 			return 0;
 		});
+		reg('sun/misc/Unsafe', 'loadFence', '()V', () => undefined);
+		reg('sun/misc/Unsafe', 'storeFence', '()V', () => undefined);
+		reg('sun/misc/Unsafe', 'fullFence', '()V', () => undefined);
+		reg('sun/misc/Unsafe', 'park', '(ZJ)V', () => undefined);
+		reg('sun/misc/Unsafe', 'unpark', '(Ljava/lang/Object;)V', () => undefined);
 		reg('sun/misc/Unsafe', 'allocateMemory', '(J)J', (a) => {
 			const size = Number(a[1]);
 			const addr = this.nextUnsafeAddr;
@@ -2917,28 +4147,108 @@ export class JavaVm implements LwjglNativeTarget {
 			this.unsafeHeap.set(addr, new Uint8Array(size));
 			return BigInt(addr);
 		});
+		reg('sun/misc/Unsafe', 'reallocateMemory', '(JJ)J', (a) => {
+			const oldAddr = Number(a[1]);
+			const newSize = Number(a[2]);
+			const oldBuf = this.unsafeHeap.get(oldAddr);
+			const nextBuf = new Uint8Array(newSize);
+			if (oldBuf) {
+				nextBuf.set(oldBuf.subarray(0, Math.min(oldBuf.length, newSize)));
+				this.unsafeHeap.delete(oldAddr);
+			}
+			const addr = this.nextUnsafeAddr;
+			this.nextUnsafeAddr += Math.max(16, (newSize + 15) & ~15);
+			this.unsafeHeap.set(addr, nextBuf);
+			return BigInt(addr);
+		});
 		reg('sun/misc/Unsafe', 'freeMemory', '(J)V', (a) => {
 			this.unsafeHeap.delete(Number(a[1]));
 		});
-		reg('sun/misc/Unsafe', 'putByte', '(JB)V', (a) => {
-			const addr = Number(a[1]);
+		const findUnsafeView = (addr: number): { buf: Uint8Array; off: number; view: DataView } | null => {
 			for (const [base, buf] of this.unsafeHeap) {
 				if (addr >= base && addr < base + buf.length) {
-					buf[addr - base] = Number(a[2]) & 0xff;
-					return;
+					return { buf, off: addr - base, view: new DataView(buf.buffer, buf.byteOffset, buf.byteLength) };
 				}
 			}
+			return null;
+		};
+		reg('sun/misc/Unsafe', 'putByte', '(JB)V', (a) => {
+			const loc = findUnsafeView(Number(a[1]));
+			if (loc) loc.buf[loc.off] = Number(a[2]) & 0xff;
 		});
 		reg('sun/misc/Unsafe', 'getByte', '(J)B', (a) => {
-			const addr = Number(a[1]);
-			for (const [base, buf] of this.unsafeHeap) {
-				if (addr >= base && addr < base + buf.length) {
-					const b = buf[addr - base];
-					return b >= 128 ? b - 256 : b;
-				}
-			}
-			return 0;
+			const loc = findUnsafeView(Number(a[1]));
+			if (!loc) return 0;
+			const b = loc.buf[loc.off];
+			return b >= 128 ? b - 256 : b;
 		});
+		reg('sun/misc/Unsafe', 'putShort', '(JS)V', (a) => {
+			const loc = findUnsafeView(Number(a[1]));
+			if (loc) loc.view.setInt16(loc.off, Number(a[2]), true);
+		});
+		reg('sun/misc/Unsafe', 'getShort', '(J)S', (a) => {
+			const loc = findUnsafeView(Number(a[1]));
+			return loc ? loc.view.getInt16(loc.off, true) : 0;
+		});
+		reg('sun/misc/Unsafe', 'putChar', '(JC)V', (a) => {
+			const loc = findUnsafeView(Number(a[1]));
+			if (loc) loc.view.setUint16(loc.off, Number(a[2]), true);
+		});
+		reg('sun/misc/Unsafe', 'getChar', '(J)C', (a) => {
+			const loc = findUnsafeView(Number(a[1]));
+			return loc ? loc.view.getUint16(loc.off, true) : 0;
+		});
+		reg('sun/misc/Unsafe', 'putInt', '(JI)V', (a) => {
+			const loc = findUnsafeView(Number(a[1]));
+			if (loc) loc.view.setInt32(loc.off, Number(a[2]), true);
+		});
+		reg('sun/misc/Unsafe', 'getInt', '(J)I', (a) => {
+			const loc = findUnsafeView(Number(a[1]));
+			return loc ? loc.view.getInt32(loc.off, true) : 0;
+		});
+		reg('sun/misc/Unsafe', 'putLong', '(JJ)V', (a) => {
+			const loc = findUnsafeView(Number(a[1]));
+			if (loc) loc.view.setBigInt64(loc.off, a[2] as bigint, true);
+		});
+		reg('sun/misc/Unsafe', 'getLong', '(J)J', (a) => {
+			const loc = findUnsafeView(Number(a[1]));
+			return loc ? loc.view.getBigInt64(loc.off, true) : 0n;
+		});
+		reg('sun/misc/Unsafe', 'putFloat', '(JF)V', (a) => {
+			const loc = findUnsafeView(Number(a[1]));
+			if (loc) loc.view.setFloat32(loc.off, Number(a[2]), true);
+		});
+		reg('sun/misc/Unsafe', 'getFloat', '(J)F', (a) => {
+			const loc = findUnsafeView(Number(a[1]));
+			return loc ? loc.view.getFloat32(loc.off, true) : 0;
+		});
+		reg('sun/misc/Unsafe', 'putDouble', '(JD)V', (a) => {
+			const loc = findUnsafeView(Number(a[1]));
+			if (loc) loc.view.setFloat64(loc.off, Number(a[2]), true);
+		});
+		reg('sun/misc/Unsafe', 'getDouble', '(J)D', (a) => {
+			const loc = findUnsafeView(Number(a[1]));
+			return loc ? loc.view.getFloat64(loc.off, true) : 0;
+		});
+		reg('sun/misc/Unsafe', 'setMemory', '(Ljava/lang/Object;JJB)V', (a) => {
+			const loc = findUnsafeView(Number(a[2]));
+			const bytes = Number(a[3]);
+			const val = Number(a[4]) & 0xff;
+			if (loc) loc.buf.fill(val, loc.off, Math.min(loc.buf.length, loc.off + bytes));
+		});
+		reg('sun/misc/Unsafe', 'copyMemory', '(Ljava/lang/Object;JLjava/lang/Object;JJ)V', (a) => {
+			const srcObj = a[1] as JObject | null;
+			const srcOff = Number(a[2]);
+			const dstObj = a[3] as JObject | null;
+			const dstOff = Number(a[4]);
+			const len = Number(a[5]);
+			const srcLoc = srcObj ? null : findUnsafeView(srcOff);
+			const dstLoc = dstObj ? null : findUnsafeView(dstOff);
+			if (srcLoc && dstLoc) {
+				dstLoc.buf.set(srcLoc.buf.subarray(srcLoc.off, srcLoc.off + len), dstLoc.off);
+			}
+		});
+		reg('java/util/concurrent/atomic/AtomicLong', 'VMSupportsCS8', '()Z', () => 1);
 
 		// java.io.PrintStream & ByteArrayInputStream
 		reg('java/io/PrintStream', 'println', '*', (a) => {
@@ -2953,17 +4263,39 @@ export class JavaVm implements LwjglNativeTarget {
 			if (isErr) this.stderr(msg);
 			else this.stdout(msg);
 		});
-		reg('java/io/ByteArrayInputStream', 'read', '()I', (a) => {
+		regStub('java/io/ByteArrayInputStream', 'read', '()I', (a) => {
 			const st = (a[0] as JObject).nativeData as { bytes: Uint8Array; pos: number };
 			if (!st || st.pos >= st.bytes.length) return -1;
 			return st.bytes[st.pos++];
 		});
-		reg('java/io/ByteArrayInputStream', 'available', '()I', (a) => {
+		regStub('java/io/ByteArrayInputStream', 'available', '()I', (a) => {
 			const st = (a[0] as JObject).nativeData as { bytes: Uint8Array; pos: number };
 			return st ? Math.max(0, st.bytes.length - st.pos) : 0;
 		});
 
-		// java.nio.ByteBuffer / FloatBuffer / IntBuffer (essential for LWJGL2)
+		// java.lang.reflect.Array
+		const newReflectArray = (compCls: RuntimeClass, len: number): JObject => {
+			if (compCls.isPrimitive) {
+				const map: Record<string, number> = { Z: 4, C: 5, F: 6, D: 7, B: 8, S: 9, I: 10, J: 11 };
+				return this.createPrimitiveArray(map[compCls.name] ?? 10, len);
+			}
+			return this.createObjectArray(compCls.name, len);
+		};
+		reg('java/lang/reflect/Array', 'newArray', '(Ljava/lang/Class;I)Ljava/lang/Object;', (a) => {
+			const compCls = (a[0] as JObject).nativeData as RuntimeClass;
+			return newReflectArray(compCls, Number(a[1]) | 0);
+		});
+		reg('java/lang/reflect/Array', 'multiNewArray', '(Ljava/lang/Class;[I)Ljava/lang/Object;', (a) => {
+			const compCls = (a[0] as JObject).nativeData as RuntimeClass;
+			const dimsArr = (a[1] as JObject).array as Int32Array;
+			const dims = Array.from(dimsArr);
+			let desc = compCls.isPrimitive || compCls.isArray ? compCls.name : `L${compCls.name};`;
+			for (let i = 0; i < dims.length; i++) desc = '[' + desc;
+			return this.createMultiArray(desc, dims);
+		});
+		reg('java/lang/reflect/Array', 'getLength', '(Ljava/lang/Object;)I', (a) => this.arrayLength(a[0]));
+
+		// java.nio.ByteBuffer / FloatBuffer / IntBuffer (stub only when rt.jar is absent)
 		const makeByteBuffer = (size: number): JObject => {
 			const bytes = new Uint8Array(size);
 			return this.createObject('java/nio/ByteBuffer', {
@@ -2975,40 +4307,40 @@ export class JavaVm implements LwjglNativeTarget {
 				littleEndian: true,
 			});
 		};
-		reg('java/nio/ByteBuffer', 'allocateDirect', '(I)Ljava/nio/ByteBuffer;', (a) => makeByteBuffer(Number(a[0])));
-		reg('java/nio/ByteBuffer', 'allocate', '(I)Ljava/nio/ByteBuffer;', (a) => makeByteBuffer(Number(a[0])));
-		reg('java/nio/ByteBuffer', 'order', '(Ljava/nio/ByteOrder;)Ljava/nio/ByteBuffer;', (a) => {
+		regStub('java/nio/ByteBuffer', 'allocateDirect', '(I)Ljava/nio/ByteBuffer;', (a) => makeByteBuffer(Number(a[0])));
+		regStub('java/nio/ByteBuffer', 'allocate', '(I)Ljava/nio/ByteBuffer;', (a) => makeByteBuffer(Number(a[0])));
+		regStub('java/nio/ByteBuffer', 'order', '(Ljava/nio/ByteOrder;)Ljava/nio/ByteBuffer;', (a) => {
 			const self = a[0] as JObject;
 			const nd = self.nativeData as { littleEndian: boolean };
 			nd.littleEndian = (a[1] as JObject)?.nativeData === 'LITTLE';
 			return self;
 		});
-		reg('java/nio/ByteBuffer', 'asFloatBuffer', '()Ljava/nio/FloatBuffer;', (a) => {
+		regStub('java/nio/ByteBuffer', 'asFloatBuffer', '()Ljava/nio/FloatBuffer;', (a) => {
 			const nd = (a[0] as JObject).nativeData as { bytes: Uint8Array };
 			const floats = new Float32Array(nd.bytes.buffer, nd.bytes.byteOffset, Math.floor(nd.bytes.byteLength / 4));
 			return this.createObject('java/nio/FloatBuffer', { floats, pos: 0, limit: floats.length });
 		});
-		reg('java/nio/ByteBuffer', 'asIntBuffer', '()Ljava/nio/IntBuffer;', (a) => {
+		regStub('java/nio/ByteBuffer', 'asIntBuffer', '()Ljava/nio/IntBuffer;', (a) => {
 			const nd = (a[0] as JObject).nativeData as { bytes: Uint8Array };
 			const ints = new Int32Array(nd.bytes.buffer, nd.bytes.byteOffset, Math.floor(nd.bytes.byteLength / 4));
 			return this.createObject('java/nio/IntBuffer', { ints, pos: 0, limit: ints.length });
 		});
-		reg('java/nio/FloatBuffer', 'put', '(F)Ljava/nio/FloatBuffer;', (a) => {
+		regStub('java/nio/FloatBuffer', 'put', '(F)Ljava/nio/FloatBuffer;', (a) => {
 			const nd = (a[0] as JObject).nativeData as { floats: Float32Array; pos: number };
 			nd.floats[nd.pos++] = Number(a[1]);
 			return a[0];
 		});
-		reg('java/nio/FloatBuffer', 'get', '(I)F', (a) => {
+		regStub('java/nio/FloatBuffer', 'get', '(I)F', (a) => {
 			const nd = (a[0] as JObject).nativeData as { floats: Float32Array };
 			return nd.floats[Number(a[1])];
 		});
-		reg('java/nio/FloatBuffer', 'flip', '()Ljava/nio/Buffer;', (a) => {
+		regStub('java/nio/FloatBuffer', 'flip', '()Ljava/nio/Buffer;', (a) => {
 			const nd = (a[0] as JObject).nativeData as { pos: number; limit: number };
 			nd.limit = nd.pos;
 			nd.pos = 0;
 			return a[0];
 		});
-		reg('java/nio/IntBuffer', 'get', '(I)I', (a) => {
+		regStub('java/nio/IntBuffer', 'get', '(I)I', (a) => {
 			const nd = (a[0] as JObject).nativeData as { ints: Int32Array };
 			return nd.ints[Number(a[1])];
 		});
@@ -3031,8 +4363,8 @@ export class JavaVm implements LwjglNativeTarget {
 			}
 		});
 
-		// java.util.Arrays
-		reg('java/util/Arrays', 'copyOf', '*', (a) => {
+		// java.util.Arrays (stub only when rt.jar is absent)
+		regStub('java/util/Arrays', 'copyOf', '*', (a) => {
 			const src = a[0] as JObject;
 			const newLen = Number(a[1]);
 			if (Array.isArray(src.array)) {
@@ -3049,20 +4381,20 @@ export class JavaVm implements LwjglNativeTarget {
 		});
 
 		// joptsimple CLI parser shim (allows Minecraft 1.12.2 Main.main to parse args when jopt-simple JAR is absent)
-		reg('joptsimple/OptionParser', '<init>', '*', (a) => {
+		regStub('joptsimple/OptionParser', '<init>', '*', (a) => {
 			(a[0] as JObject).nativeData = { specs: new Map<string, JObject>() };
 		});
-		reg('joptsimple/OptionParser', 'allowsUnrecognizedOptions', '()V', () => undefined);
-		reg('joptsimple/OptionParser', 'accepts', '(Ljava/lang/String;)Ljoptsimple/OptionSpecBuilder;', (a) => {
+		regStub('joptsimple/OptionParser', 'allowsUnrecognizedOptions', '()V', () => undefined);
+		regStub('joptsimple/OptionParser', 'accepts', '(Ljava/lang/String;)Ljoptsimple/OptionSpecBuilder;', (a) => {
 			const name = this.extractString(a[1]);
 			const spec = this.createObject('joptsimple/OptionSpecBuilder', { name, defaultValue: null, type: 'string' });
 			((a[0] as JObject).nativeData as { specs: Map<string, JObject> })?.specs.set(name, spec);
 			return spec;
 		});
-		reg('joptsimple/OptionParser', 'nonOptions', '()Ljoptsimple/NonOptionArgumentSpec;', () =>
+		regStub('joptsimple/OptionParser', 'nonOptions', '()Ljoptsimple/NonOptionArgumentSpec;', () =>
 			this.createObject('joptsimple/NonOptionArgumentSpec')
 		);
-		reg('joptsimple/OptionParser', 'parse', '([Ljava/lang/String;)Ljoptsimple/OptionSet;', (a) => {
+		regStub('joptsimple/OptionParser', 'parse', '([Ljava/lang/String;)Ljoptsimple/OptionSet;', (a) => {
 			const arr = ((a[1] as JObject)?.array as JValue[] | undefined) ?? [];
 			const parsed = new Map<string, string>();
 			const nonOpts: string[] = [];
@@ -3082,20 +4414,20 @@ export class JavaVm implements LwjglNativeTarget {
 			return this.createObject('joptsimple/OptionSet', { parsed, nonOpts });
 		});
 		for (const specCls of ['joptsimple/OptionSpecBuilder', 'joptsimple/ArgumentAcceptingOptionSpec']) {
-			reg(specCls, 'withRequiredArg', '()Ljoptsimple/ArgumentAcceptingOptionSpec;', (a) => a[0]);
-			reg(specCls, 'withOptionalArg', '()Ljoptsimple/ArgumentAcceptingOptionSpec;', (a) => a[0]);
-			reg(specCls, 'ofType', '(Ljava/lang/Class;)Ljoptsimple/ArgumentAcceptingOptionSpec;', (a) => {
+			regStub(specCls, 'withRequiredArg', '()Ljoptsimple/ArgumentAcceptingOptionSpec;', (a) => a[0]);
+			regStub(specCls, 'withOptionalArg', '()Ljoptsimple/ArgumentAcceptingOptionSpec;', (a) => a[0]);
+			regStub(specCls, 'ofType', '(Ljava/lang/Class;)Ljoptsimple/ArgumentAcceptingOptionSpec;', (a) => {
 				const nd = (a[0] as JObject).nativeData as { type?: string };
 				const target = (a[1] as JObject)?.nativeData as RuntimeClass | undefined;
 				if (nd && target) nd.type = target.name;
 				return a[0];
 			});
-			reg(specCls, 'defaultsTo', '*', (a) => {
+			regStub(specCls, 'defaultsTo', '*', (a) => {
 				const nd = (a[0] as JObject).nativeData as { defaultValue?: JValue };
 				if (nd) nd.defaultValue = a[1];
 				return a[0];
 			});
-			reg(specCls, 'value', '(Ljoptsimple/OptionSet;)Ljava/lang/Object;', (a) => {
+			regStub(specCls, 'value', '(Ljoptsimple/OptionSet;)Ljava/lang/Object;', (a) => {
 				const nd = (a[0] as JObject).nativeData as { name: string; defaultValue?: JValue; type?: string };
 				const os = (a[1] as JObject)?.nativeData as { parsed: Map<string, string> } | undefined;
 				const raw = os?.parsed.get(nd.name);
@@ -3107,34 +4439,45 @@ export class JavaVm implements LwjglNativeTarget {
 				return nd.defaultValue ?? null;
 			});
 		}
-		reg('joptsimple/OptionSet', 'has', '*', (a) => {
+		regStub('joptsimple/OptionSet', 'has', '*', (a) => {
 			const os = (a[0] as JObject).nativeData as { parsed: Map<string, string> };
 			const key = typeof a[1] === 'object' && a[1] && (a[1] as JObject).cls.name === 'java/lang/String'
 				? this.extractString(a[1])
 				: ((a[1] as JObject)?.nativeData as { name?: string })?.name ?? '';
 			return os?.parsed.has(key) ? 1 : 0;
 		});
-		reg('joptsimple/OptionSet', 'valueOf', '*', (a) => {
+		regStub('joptsimple/OptionSet', 'valueOf', '*', (a) => {
 			const os = (a[0] as JObject).nativeData as { parsed: Map<string, string> };
 			const spec = a[1] as JObject;
 			const nd = spec?.nativeData as { name?: string; defaultValue?: JValue; type?: string } | undefined;
 			const key = spec?.cls.name === 'java/lang/String' ? this.extractString(spec) : nd?.name ?? '';
 			const raw = os?.parsed.get(key);
 			if (raw !== undefined) {
-				if (nd?.type === 'java/lang/Integer') return this.createObject('java/lang/Integer', Number.parseInt(raw, 10) | 0);
-				if (nd?.type === 'java/io/File') return this.createObject('java/io/File', { path: raw });
+				if (nd?.type === 'java/lang/Integer') {
+					const v = Number.parseInt(raw, 10) | 0;
+					const o = this.createObject('java/lang/Integer', v);
+					o.fields.set('value:I', v);
+					return o;
+				}
+				if (nd?.type === 'java/io/File') {
+					const f = this.createObject('java/io/File', { path: raw });
+					f.fields.set('path:Ljava/lang/String;', this.createString(raw));
+					return f;
+				}
 				return this.createString(raw);
 			}
 			return nd?.defaultValue ?? null;
 		});
-		reg('joptsimple/OptionSet', 'valuesOf', '*', () => this.createObject('java/util/ArrayList', []));
-		reg('java/util/List', 'isEmpty', '()Z', (a) => {
-			const arr = (a[0] as JObject)?.nativeData as unknown[] | undefined;
-			return !arr || arr.length === 0 ? 1 : 0;
+		regStub('joptsimple/OptionSet', 'valuesOf', '*', () => this.createObject('java/util/ArrayList', []));
+		regStub('java/util/List', 'isEmpty', '()Z', (a) => {
+			const jo = a[0] as JObject;
+			if (Array.isArray(jo?.nativeData)) return jo.nativeData.length === 0 ? 1 : 0;
+			return Number(jo?.fields.get('size:I') ?? 0) === 0 ? 1 : 0;
 		});
-		reg('java/util/ArrayList', 'isEmpty', '()Z', (a) => {
-			const arr = (a[0] as JObject)?.nativeData as unknown[] | undefined;
-			return !arr || arr.length === 0 ? 1 : 0;
+		regStub('java/util/ArrayList', 'isEmpty', '()Z', (a) => {
+			const jo = a[0] as JObject;
+			if (Array.isArray(jo?.nativeData)) return jo.nativeData.length === 0 ? 1 : 0;
+			return Number(jo?.fields.get('size:I') ?? 0) === 0 ? 1 : 0;
 		});
 	}
 }

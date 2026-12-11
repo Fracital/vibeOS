@@ -356,13 +356,16 @@ function dispatchShlwapiExplorer(
 			returnStdcall(cpu, hData, 2);
 			return true;
 		}
-		case 'Ordinal#509':
-		case 'Ordinal#511':
-			returnStdcall(cpu, 0, 4);
+		case 'Ordinal#94': {
+			// SHGetWindowLong / GetWindowLong wrapper (HWND, int nIndex) -> 2 stdcall args
+			returnStdcall(cpu, 0, 2);
 			return true;
-		case 'FixupOptionalComponents':
-			returnStdcall(cpu, 0, 1);
+		}
+		case 'Ordinal#356': {
+			// CreateAllAccessSecurityAttributes(psa, psd, pacl) -> 3 stdcall args
+			returnStdcall(cpu, 0, 3);
 			return true;
+		}
 		case 'Ordinal#510':
 		case 'SHLockSharedEx': {
 			const hData = readArg(cpu, 0);
@@ -518,7 +521,13 @@ function dispatchShlwapiExplorer(
 		}
 		case 'Ordinal#172':
 		case 'IUnknown_GetWindow': {
+			const punk = readArg(cpu, 0);
 			const phwnd = readArg(cpu, 1);
+			if (punk !== 0) {
+				if (phwnd !== 0) mem.writeU32(phwnd, 0x0001_f001);
+				returnStdcall(cpu, S_OK, 2);
+				return true;
+			}
 			if (phwnd !== 0) mem.writeU32(phwnd, 0);
 			returnStdcall(cpu, E_FAIL, 2);
 			return true;
@@ -919,6 +928,9 @@ function dispatchShlwapiExplorer(
 			returnStdcall(cpu, 0, 1);
 			return true;
 		case 'Ordinal#629':
+			// SHRegGetValueFromHKCUHKLM(pszKey, pszValue, srrf, pdwType, pvData, pcbData) -> 6 stdcall args
+			returnStdcall(cpu, ERROR_FILE_NOT_FOUND, 6);
+			return true;
 		case 'Ordinal#630':
 		case 'Ordinal#631':
 		case 'Ordinal#632':
@@ -1415,11 +1427,13 @@ function dispatchShdocvw(
 		case 'CreateFromDesktop':
 		case 'Ordinal#116':
 		case 'DDECreatePostNotify':
-		case 'Ordinal#119':
-		case 'SHCreateDesktop':
 		case 'Ordinal#130':
 		case 'RunInstallUninstallStubs2':
 			returnStdcall(cpu, 0, 1);
+			return true;
+		case 'Ordinal#119':
+		case 'SHCreateDesktop':
+			returnStdcall(cpu, 0x5000_0001, 1);
 			return true;
 		case 'Ordinal#118':
 		case 'ShellDDEInit':
@@ -1463,6 +1477,111 @@ function dispatchShell32Ordinals(
 		case 'Ordinal#2':
 		case 'SHChangeNotifyRegister':
 			returnStdcall(cpu, nextChangeNotifyId++, 6);
+			return true;
+		case 'Ordinal#34': {
+			// PathFindFileNameW(LPCWSTR pszPath) -> 1 stdcall arg
+			const p = readArg(cpu, 0);
+			if (p === 0) {
+				returnStdcall(cpu, 0, 1);
+				return true;
+			}
+			const s = mem.readWString(p);
+			let lastSep = -1;
+			for (let i = 0; i < s.length; i++) {
+				const ch = s.charCodeAt(i);
+				if (ch === 0x5c || ch === 0x2f || ch === 0x3a) lastSep = i;
+			}
+			returnStdcall(cpu, (p + (lastSep + 1) * 2) >>> 0, 1);
+			return true;
+		}
+		case 'Ordinal#52': {
+			// PathGetArgsW(LPCWSTR pszPath) -> 1 stdcall arg
+			const p = readArg(cpu, 0);
+			if (p === 0) {
+				returnStdcall(cpu, 0, 1);
+				return true;
+			}
+			const s = mem.readWString(p);
+			let i = 0;
+			let inQuotes = false;
+			while (i < s.length) {
+				const ch = s.charCodeAt(i);
+				if (ch === 0x22) inQuotes = !inQuotes;
+				else if (!inQuotes && (ch === 0x20 || ch === 0x09)) break;
+				i++;
+			}
+			while (i < s.length && (s.charCodeAt(i) === 0x20 || s.charCodeAt(i) === 0x09)) i++;
+			returnStdcall(cpu, (p + i * 2) >>> 0, 1);
+			return true;
+		}
+		case 'Ordinal#71':
+		case 'Shell_GetImageLists': {
+			// BOOL Shell_GetImageLists(HIMAGELIST *phiml, HIMAGELIST *phimlSmall) -> 2 stdcall args
+			const phiml = readArg(cpu, 0);
+			const phimlSmall = readArg(cpu, 1);
+			if (phiml !== 0) mem.writeU32(phiml, 0);
+			if (phimlSmall !== 0) mem.writeU32(phimlSmall, 0);
+			returnStdcall(cpu, 0, 2);
+			return true;
+		}
+		case 'Ordinal#72':
+		case 'Shell_GetCachedImageIndex':
+		case 'Shell_GetCachedImageIndexW':
+		case 'Shell_GetCachedImageIndexA': {
+			// int Shell_GetCachedImageIndex(LPCWSTR pszIconPath, int iIconIndex, UINT uIconFlags) -> 3 stdcall args
+			returnStdcall(cpu, 0, 3);
+			return true;
+		}
+		case 'Ordinal#77':
+		case 'SHMapPIDLToSystemImageListIndex': {
+			// int SHMapPIDLToSystemImageListIndex(IShellFolder*, LPCITEMIDLIST, int* piIndexSel) -> 3 stdcall args
+			const piSel = readArg(cpu, 2);
+			if (piSel !== 0) mem.writeU32(piSel, 0);
+			returnStdcall(cpu, 0, 3);
+			return true;
+		}
+		case 'Ordinal#82': {
+			// Win95/98 shell32 ordinal #82 (0 stdcall args)
+			returnStdcall(cpu, 0, 0);
+			return true;
+		}
+		case 'Ordinal#86':
+		case 'SHRegisterDragDrop': {
+			// HRESULT SHRegisterDragDrop(HWND hwnd, IDropTarget *pDropTarget) -> 2 stdcall args
+			returnStdcall(cpu, S_OK, 2);
+			return true;
+		}
+		case 'Ordinal#114': {
+			// NT4 shell32 ordinal #114 (5 stdcall args)
+			returnStdcall(cpu, 0, 5);
+			return true;
+		}
+		case 'Ordinal#123':
+		case 'SHFreeUnusedLibraries': {
+			// void SHFreeUnusedLibraries(void) -> 0 stdcall args
+			returnStdcall(cpu, 0, 0);
+			return true;
+		}
+		case 'Ordinal#505': {
+			// SHRegCloseKey(HKEY hkey) -> 1 stdcall arg
+			returnStdcall(cpu, 0, 1);
+			return true;
+		}
+		case 'Ordinal#506':
+		case 'Ordinal#507': {
+			// SHRegOpenKeyA / SHRegOpenKeyW(HKEY, LPCSTR/LPCWSTR, PHKEY) -> 3 stdcall args, ERROR_FILE_NOT_FOUND (2)
+			const phk = readArg(cpu, 2);
+			if (phk !== 0) mem.writeU32(phk, 0);
+			returnStdcall(cpu, 2, 3);
+			return true;
+		}
+		case 'Ordinal#509':
+		case 'Ordinal#511':
+			// SHRegQueryValueExA / SHRegQueryValueExW -> 6 stdcall args, ERROR_FILE_NOT_FOUND (2)
+			returnStdcall(cpu, 2, 6);
+			return true;
+		case 'FixupOptionalComponents':
+			returnStdcall(cpu, 0, 1);
 			return true;
 		case 'Ordinal#292':
 		case 'SHCreateDirectory':
@@ -1663,13 +1782,30 @@ function dispatchShell32Ordinals(
 		case 'SHHandleUpdateImage':
 			returnStdcall(cpu, 0xffff_ffff, 1);
 			return true;
+		case 'Ordinal#196':
+		case 'SHAlloc': {
+			// void* SHAlloc(SIZE_T cb) -> 1 stdcall arg
+			const cb = Math.max(1, readArg(cpu, 0));
+			returnStdcall(cpu, mem.heapAlloc(cb, true), 1);
+			return true;
+		}
 		case 'Ordinal#200':
+		case 'SHCreateDesktop': {
+			// HANDLE SHCreateDesktop(IShellDesktopTray *pShellDesk) -> 1 stdcall arg
+			returnStdcall(cpu, 0x5000_0001, 1);
+			return true;
+		}
+		case 'Ordinal#201':
+		case 'SHDesktopMessageLoop': {
+			// BOOL SHDesktopMessageLoop(HANDLE hDesktop) -> 1 stdcall arg
+			returnStdcall(cpu, 1, 1);
+			return true;
+		}
 		case 'SHLocalAlloc': {
 			const cb = Math.max(1, readArg(cpu, 1));
 			returnStdcall(cpu, mem.heapAlloc(cb, true), 2);
 			return true;
 		}
-		case 'Ordinal#201':
 		case 'SHLocalFree': {
 			const p = readArg(cpu, 0);
 			if (p !== 0) mem.heapFree(p);
@@ -1725,11 +1861,26 @@ function dispatchShell32Ordinals(
 		case 'SHLimitInputEdit':
 			returnStdcall(cpu, S_OK, 2);
 			return true;
+		case 'Ordinal#651':
+		case 'Ordinal#654':
+		case 'ReadCabinetState': {
+			const pcs = readArg(cpu, 0);
+			const cLen = readArg(cpu, 1);
+			if (pcs !== 0 && cLen >= 4) {
+				mem.writeU16(pcs, cLen & 0xffff);
+			}
+			returnStdcall(cpu, 1, 2);
+			return true;
+		}
+		case 'Ordinal#753': {
+			// CheckStagingArea() -> 0 stdcall args, returns 0
+			returnStdcall(cpu, 0, 0);
+			return true;
+		}
 		// Win7 / Win10 high-range shell32 ordinals (#711..#907)
 		case 'Ordinal#711':
 		case 'Ordinal#731':
 		case 'Ordinal#733':
-		case 'Ordinal#753':
 		case 'Ordinal#764':
 		case 'Ordinal#787':
 		case 'Ordinal#790':
@@ -1746,8 +1897,31 @@ function dispatchShell32Ordinals(
 		case 'Ordinal#894':
 		case 'Ordinal#895':
 		case 'Ordinal#896':
+		case 'SHCreateAssociationRegistration': {
+			const ppv = readArg(cpu, 1);
+			if (ppv !== 0) mem.writeU32(ppv, 0);
+			returnStdcall(cpu, E_NOTIMPL, 2);
+			return true;
+		}
+		case 'SHParseDisplayName': {
+			// HRESULT SHParseDisplayName(pszName, pbc, ppidl, sfgaoIn, psfgaoOut) -> 5 stdcall args
+			const ppidl = readArg(cpu, 2);
+			if (ppidl !== 0) mem.writeU32(ppidl, 0);
+			returnStdcall(cpu, E_NOTIMPL, 5);
+			return true;
+		}
+		case 'SHCreateShellItemArrayFromIDLists': {
+			// HRESULT SHCreateShellItemArrayFromIDLists(cidl, rgpidl, ppsiItemArray) -> 3 stdcall args
+			const ppsi = readArg(cpu, 2);
+			if (ppsi !== 0) mem.writeU32(ppsi, 0);
+			returnStdcall(cpu, E_NOTIMPL, 3);
+			return true;
+		}
 		case 'Ordinal#902':
 		case 'Ordinal#906':
+			// Win7/10 shell32 ordinals #902 / #906 (0 stdcall args)
+			returnStdcall(cpu, 0, 0);
+			return true;
 		case 'Ordinal#907':
 			returnStdcall(cpu, E_NOTIMPL, 2);
 			return true;
@@ -1817,7 +1991,6 @@ function dispatchUxthemeExplorer(
 		case 'Ordinal#86':
 		case 'Ordinal#98':
 		case 'GetImmersiveUserColorSetPreference':
-		case 'Ordinal#106':
 		case 'OpenNcThemeData':
 		case 'Ordinal#118':
 		case 'Ordinal#121':
@@ -1828,6 +2001,7 @@ function dispatchUxthemeExplorer(
 		case 'RefreshImmersiveColorPolicyState':
 			returnStdcall(cpu, 0, 0);
 			return true;
+		case 'Ordinal#106': // GetImmersiveColorNamedTypeByIndex / IsThemeActive helper (1 arg)
 		case 'Ordinal#120':
 			returnStdcall(cpu, 0, 1);
 			return true;
@@ -1836,6 +2010,19 @@ function dispatchUxthemeExplorer(
 			return true;
 		case 'OpenThemeDataForDpi':
 			returnStdcall(cpu, 0, 3);
+			return true;
+		case 'Ordinal#132': // ShouldAppsUseDarkMode()
+		case 'Ordinal#136': // FlushMenuThemes()
+		case 'Ordinal#138': // ShouldSystemUseDarkMode()
+		case 'Ordinal#139': // IsDarkModeAllowedForApp()
+			returnStdcall(cpu, 0, 0);
+			return true;
+		case 'Ordinal#135': // SetPreferredAppMode(mode)
+		case 'Ordinal#137': // IsDarkModeAllowedForWindow(hwnd)
+			returnStdcall(cpu, 0, 1);
+			return true;
+		case 'Ordinal#133': // AllowDarkModeForWindow(hwnd, allow)
+			returnStdcall(cpu, 0, 2);
 			return true;
 		default:
 			return false;
@@ -2158,6 +2345,10 @@ export function tryDispatchExplorerDll(
 			case 'Ordinal#121':
 				returnStdcall(cpu, ERROR_SUCCESS, 6);
 				return true;
+			case 'Ordinal#122':
+				// SHRegGetValueFromHKCUHKLM(pszKey, pszValue, srrfFlags, pdwType, pvData, pcbData) -> 6 stdcall args
+				returnStdcall(cpu, 2 /* ERROR_FILE_NOT_FOUND */, 6);
+				return true;
 			case 'Ordinal#123':
 				// SHRegGetBoolValueFromHKCUHKLM(pszKey, pszValue, fDefault) -> 3 stdcall args
 				returnStdcall(cpu, readArg(cpu, 2) ? 1 : 0, 3);
@@ -2200,7 +2391,7 @@ export function tryDispatchExplorerDll(
 			case 'Ordinal#192':
 				returnStdcall(cpu, 0, 1);
 				return true;
-			case 'Ordinal#200': {
+				case 'Ordinal#200': {
 				const psz = readArg(cpu, 0);
 				const pguid = readArg(cpu, 1);
 				const ok = psz !== 0 && parseGuidString(mem.readWString(psz), mem, pguid);
@@ -2221,12 +2412,10 @@ export function tryDispatchExplorerDll(
 			case 'SetProcessReference':
 				returnStdcall(cpu, 0, 1);
 				return true;
-			case 'SHTaskPoolGetUniqueContext': {
-				const out = readArg(cpu, 1);
-				if (out !== 0) mem.writeU32(out, 1);
-				returnStdcall(cpu, S_OK, 2);
+			case 'SHTaskPoolGetUniqueContext':
+				// DWORD SHTaskPoolGetUniqueContext(void) -> 0 stdcall args, returns unique context id
+				returnStdcall(cpu, 1, 0);
 				return true;
-			}
 			case 'SHTaskPoolQueueTask': {
 				const ppToken = readArg(cpu, 5);
 				if (ppToken !== 0) mem.writeU32(ppToken, 0);
@@ -3167,6 +3356,10 @@ function dispatchDwmRuntimeDll(
 	if (d === 'win32u.dll') {
 		if (fn === 'NtDesktopCaptureBits') {
 			returnStdcall(cpu, 0, 8);
+			return true;
+		}
+		if (fn === 'NtDCompositionGetFrameStatistics') {
+			returnStdcall(cpu, 0, 2);
 			return true;
 		}
 		return false;

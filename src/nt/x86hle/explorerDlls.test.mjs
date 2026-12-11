@@ -176,9 +176,13 @@ test('browseui.dll, shdocvw.dll, and shell32.dll ordinals work with exact stdcal
 	assert.equal(call('shell32.dll', 'Ordinal#152', [pidl.eax]).eax, 2);
 	assert.equal(call('shell32.dll', 'Ordinal#155', [pidl.eax]).poppedArgs, 1);
 
-	const loc = call('shell32.dll', 'Ordinal#200', [0, 32]);
+	const desk = call('shell32.dll', 'Ordinal#200', [0]);
+	assert.notEqual(desk.eax, 0);
+	assert.equal(desk.poppedArgs, 1);
+	assert.equal(call('shell32.dll', 'Ordinal#201', [desk.eax]).eax, 1);
+	const loc = call('shell32.dll', 'SHLocalAlloc', [0, 32]);
 	assert.notEqual(loc.eax, 0);
-	assert.equal(call('shell32.dll', 'Ordinal#201', [loc.eax]).eax, 0);
+	assert.equal(call('shell32.dll', 'SHLocalFree', [loc.eax]).eax, 0);
 	assert.equal(call('shell32.dll', 'Ordinal#894', [0, 0]).handled, true);
 });
 

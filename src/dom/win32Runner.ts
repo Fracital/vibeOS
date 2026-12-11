@@ -18,6 +18,14 @@ import {
 	loadPrefixHivesIntoRegistry,
 	provisionWindowsPrefix,
 } from '../nt/prefixManager';
+import {
+	fetchPortableAppIndex,
+	installPortableAppPackage,
+	seedPortableAppIndexToRootfs,
+	type PortableAppClientOptions,
+	type PortableAppIndex,
+	type PortableAppKind,
+} from '../nt/appPackageManager';
 import { resetExplorerDllState } from '../nt/x86hle/explorerDlls';
 import { X86HleKernel, type X86HleRunResult, type X86HleStepLoopHandle } from '../nt/x86hle/runner';
 import {
@@ -390,7 +398,33 @@ const WIN32_COMMAND_ALIASES: Readonly<Record<string, string>> = {
 	chromium: 'winxp-supermium',
 	iexplore: 'winxp-supermium',
 	cmd: 'winxp-cmd',
-	command: 'winxp-cmd',
+	command: 'vapp-dos-command',
+	'command.com': 'vapp-dos-command',
+	blender: 'vapp-blender-204',
+	'blender160': 'vapp-blender-160',
+	skifree: 'vapp-skifree',
+	ski32: 'vapp-skifree',
+	gimp: 'vapp-gimp',
+	audacity: 'vapp-audacity',
+	cavestory: 'vapp-cavestory',
+	doukutsu: 'vapp-cavestory',
+	vlc: 'vapp-vlc',
+	winamp: 'vapp-winamp',
+	notepadpp: 'vapp-notepadpp',
+	'notepad++': 'vapp-notepadpp',
+	inkscape: 'vapp-inkscape',
+	povray: 'vapp-povray',
+	hover: 'vapp-hover',
+	winrar: 'vapp-winrar',
+	everything: 'vapp-everything',
+	foxit: 'vapp-foxit',
+	idafree: 'vapp-idafree',
+	milkytracker: 'vapp-milkytracker',
+	nethack: 'vapp-nethack',
+	freeciv: 'vapp-freeciv',
+	xaos: 'vapp-xaos',
+	moviemaker: 'vapp-moviemaker',
+	retrozilla: 'vapp-retrozilla',
 	terminal: 'terminal',
 	bash: 'terminal',
 	sh: 'terminal',
@@ -454,10 +488,6 @@ export function launchWin32Command(api: DesktopAPI, rawCommand: string, rawParam
 		api.openBrowser(trimmed);
 		return true;
 	}
-	if (/^www\./i.test(trimmed) || (!/\s/.test(trimmed) && /\.(com|org|net|io|dev|edu|gov)(\/|$)/i.test(trimmed))) {
-		api.openBrowser(`https://${trimmed}`);
-		return true;
-	}
 
 	const parsed = splitCommandLine(trimmed);
 	const extraArgs = rawParameters.trim() ? splitCommandLine(rawParameters) : null;
@@ -465,8 +495,9 @@ export function launchWin32Command(api: DesktopAPI, rawCommand: string, rawParam
 	const target = parsed.target;
 	if (!target) return false;
 
-	const base = basenameOf(target).toLowerCase().replace(/\.exe$/i, '');
-	const mappedId = WIN32_COMMAND_ALIASES[base];
+	const rawBase = basenameOf(target).toLowerCase();
+	const base = rawBase.replace(/\.exe$/i, '');
+	const mappedId = WIN32_COMMAND_ALIASES[rawBase] ?? WIN32_COMMAND_ALIASES[base];
 	if (mappedId === 'winxp-supermium') {
 		openSupermiumWin32App(api, args);
 		return true;
@@ -474,6 +505,12 @@ export function launchWin32Command(api: DesktopAPI, rawCommand: string, rawParam
 	if (mappedId && openVibeosApp(mappedId, args)) {
 		return true;
 	}
+
+	if (/^www\./i.test(trimmed) || (!/\s/.test(trimmed) && /\.(com|org|net|io|dev|edu|gov)(\/|$)/i.test(trimmed))) {
+		api.openBrowser(`https://${trimmed}`);
+		return true;
+	}
+
 	if (openVibeosApp(base, args)) {
 		return true;
 	}
@@ -3926,6 +3963,85 @@ export function openWin32ExeFromVmDisk(
 						win.setIcon(iconDataUrl);
 					}
 
+					// Launching WIN.COM or a 16-bit Win16 NE executable from a mounted VM disk
+					// boots that OS's instant vibeDOS desktop instead of failing in the PE32 loader.
+					const vmBinKind = detectPortableBinaryKind(exeBytes, exeName);
+					if (vmBinKind === 'ne' || exeName.toLowerCase() === 'win.com') {
+						const targetVm = mount.vmId || 'vibedos-win31';
+						win.close();
+						api.openEmulator(targetVm);
+						return;
+					}
+					// Route 16-bit MS-DOS MZ/COM binaries (e.g. DOSREP.EXE, COMMAND.COM) to vibeDOS
+					// instead of failing in the 32/64-bit PE loader.
+					if (vmBinKind === 'mz' || vmBinKind === 'com') {
+						const { VibeDosMachine, MemoryDosFs } = await import('../dos/vibeDos');
+						if (disposed) return;
+						const dosFs = new MemoryDosFs();
+						dosFs.writeFile(exeName, exeBytes);
+						const vm = new VibeDosMachine({ memoryMb: 16 });
+						vm.mountDrive('C', dosFs);
+						const loaded = vm.runProgram(`C:\\${exeName}`, '');
+						if (!loaded.ok) {
+							throw new Error(`DOS loader failed for ${exeName} (DOS error ${loaded.errorCode})`);
+						}
+						const canvas = document.createElement('canvas');
+						canvas.width = 720;
+						canvas.height = 400;
+						canvas.tabIndex = 0;
+						canvas.style.width = '100%';
+						canvas.style.height = '100%';
+						canvas.style.objectFit = 'contain';
+						canvas.style.imageRendering = 'pixelated';
+						canvas.style.background = '#000000';
+						canvas.style.outline = 'none';
+						canvas.style.display = 'block';
+						stage.replaceChildren(canvas);
+						canvas.focus();
+						const ctx = canvas.getContext('2d');
+						const onKeyDown = (ev: KeyboardEvent): void => {
+							const mapped = domKeyToBiosKey(ev);
+							if (!mapped) return;
+							ev.preventDefault();
+							ev.stopPropagation();
+							vm.injectKey(mapped[0], mapped[1]);
+						};
+						const onPointerDown = (): void => {
+							canvas.focus();
+						};
+						canvas.addEventListener('keydown', onKeyDown);
+						canvas.addEventListener('pointerdown', onPointerDown);
+						let dosRaf: number | null = null;
+						const tickDos = (): void => {
+							if (disposed) return;
+							const stepRes = vm.stepFrame(40_000);
+							const frame = vm.renderFrame();
+							if (ctx && frame.width > 0 && frame.height > 0) {
+								if (canvas.width !== frame.width || canvas.height !== frame.height) {
+									canvas.width = frame.width;
+									canvas.height = frame.height;
+								}
+								const img = ctx.createImageData(frame.width, frame.height);
+								img.data.set(frame.rgba);
+								ctx.putImageData(img, 0, 0);
+							}
+							if (stepRes.terminated) return;
+							dosRaf = requestAnimationFrame(tickDos);
+						};
+						const origStop = stopRuntime;
+						stopRuntime = () => {
+							if (dosRaf !== null) {
+								cancelAnimationFrame(dosRaf);
+								dosRaf = null;
+							}
+							canvas.removeEventListener('keydown', onKeyDown);
+							canvas.removeEventListener('pointerdown', onPointerDown);
+							origStop();
+						};
+						dosRaf = requestAnimationFrame(tickDos);
+						return;
+					}
+
 					const vmFs = createVmMountedNtFs(vibeKernel.fs, mount);
 					const ntKernel = new NtKernel(vmFs);
 					await ntKernel.init();
@@ -4541,6 +4657,1277 @@ export function openRealExplorerDesktop(
 				disposed = true;
 				abortController.abort();
 				stopRuntime();
+			};
+		},
+	});
+}
+
+// ---------------------------------------------------------------------------
+// Portable multi-version .vapp.br app runner, DOS runner, Start Menu tree,
+// and Portable Windows Catalog browser (103 apps / 439 OS versions).
+// ---------------------------------------------------------------------------
+
+export interface PortableStartMenuItem {
+	appId: string;
+	displayName: string;
+	category: string;
+	kind: PortableAppKind;
+	versionId: string;
+	osId: string;
+	osName: string;
+	versionLabel: string;
+	arch: string;
+	entrypoint: string;
+	installDir: string;
+	fileCount: number;
+	rawBytes: number;
+	registryKeyCount: number;
+	startMenuPath: string[];
+}
+
+export interface PortableStartMenuFolder {
+	name: string;
+	path: string[];
+	folders: PortableStartMenuFolder[];
+	items: PortableStartMenuItem[];
+	totalItems: number;
+}
+
+export interface OpenPortableVappOptions {
+	osId?: string;
+	versionId?: string;
+	compatProfile?: Win32CompatProfile;
+	title?: string;
+	icon?: string;
+	args?: readonly string[];
+	width?: number;
+	height?: number;
+}
+
+const PORTABLE_START_MENU_ROOT_ORDER: readonly string[] = [
+	'MS-DOS',
+	'DR-DOS 9',
+	'Windows 2.0 Apps',
+	'Windows 3.0 Apps',
+	'Windows 3.1 Apps',
+	'Windows NT 3.1 Apps',
+	'Windows NT 3.51 Apps',
+	'Windows 95 Apps',
+	'Windows 98 Apps',
+	'Windows ME Apps',
+	'Windows NT 4.0 Apps',
+	'Windows 2000 Apps',
+	'Windows XP Apps',
+	'Windows 7 Apps',
+	'Windows 8.1 Apps',
+	'Windows 10 Apps',
+	'Windows 11 Apps',
+];
+
+function buildPortableStartMenuTreeFromIndex(index: PortableAppIndex): PortableStartMenuFolder {
+	const root: PortableStartMenuFolder = {
+		name: 'Portable Windows Apps',
+		path: [],
+		folders: [],
+		items: [],
+		totalItems: 0,
+	};
+	const folderMap = new Map<string, PortableStartMenuFolder>();
+	folderMap.set('', root);
+
+	const getOrCreateFolder = (segments: readonly string[]): PortableStartMenuFolder => {
+		let parent = root;
+		const acc: string[] = [];
+		for (const rawSeg of segments) {
+			const seg = rawSeg.trim();
+			if (!seg) continue;
+			acc.push(seg);
+			const key = acc.join('\u0000');
+			let folder = folderMap.get(key);
+			if (!folder) {
+				folder = {
+					name: seg,
+					path: [...acc],
+					folders: [],
+					items: [],
+					totalItems: 0,
+				};
+				folderMap.set(key, folder);
+				parent.folders.push(folder);
+			}
+			parent = folder;
+		}
+		return parent;
+	};
+
+	for (const app of Object.values(index.apps)) {
+		for (const ver of app.versions) {
+			const rawPath =
+				ver.startMenuPath && ver.startMenuPath.length > 0
+					? ver.startMenuPath
+					: app.startMenuPath && app.startMenuPath.length > 0
+						? app.startMenuPath
+						: [ver.osName || ver.osId || 'Windows Apps', app.category || 'Apps'];
+			const folder = getOrCreateFolder(rawPath);
+			folder.items.push({
+				appId: app.appId,
+				displayName: app.displayName,
+				category: app.category,
+				kind: app.kind,
+				versionId: ver.versionId,
+				osId: ver.osId,
+				osName: ver.osName,
+				versionLabel: ver.versionLabel,
+				arch: ver.arch,
+				entrypoint: ver.entrypoint,
+				installDir: ver.installDir,
+				fileCount: ver.fileCount,
+				rawBytes: ver.rawBytes,
+				registryKeyCount: ver.registryKeyCount,
+				startMenuPath: [...rawPath],
+			});
+		}
+	}
+
+	const rootOrderIndex = (name: string): number => {
+		const idx = PORTABLE_START_MENU_ROOT_ORDER.indexOf(name);
+		return idx >= 0 ? idx : PORTABLE_START_MENU_ROOT_ORDER.length;
+	};
+
+	const sortAndCount = (node: PortableStartMenuFolder, depth: number): number => {
+		node.folders.sort((a, b) => {
+			if (depth === 0) {
+				const ra = rootOrderIndex(a.name);
+				const rb = rootOrderIndex(b.name);
+				if (ra !== rb) return ra - rb;
+			}
+			return a.name.localeCompare(b.name);
+		});
+		node.items.sort((a, b) => {
+			const byName = a.displayName.localeCompare(b.displayName);
+			if (byName !== 0) return byName;
+			return a.versionLabel.localeCompare(b.versionLabel);
+		});
+		let total = node.items.length;
+		for (const child of node.folders) {
+			total += sortAndCount(child, depth + 1);
+		}
+		node.totalItems = total;
+		return total;
+	};
+
+	sortAndCount(root, 0);
+	return root;
+}
+
+export async function getPortableStartMenuTree(
+	options?: PortableAppClientOptions,
+): Promise<PortableStartMenuFolder> {
+	const index = await fetchPortableAppIndex(options);
+	return buildPortableStartMenuTreeFromIndex(index);
+}
+
+const VALID_WIN32_COMPAT_PROFILES = new Set<Win32CompatProfile>([
+	'win95',
+	'win98',
+	'winme',
+	'winnt4',
+	'win2k',
+	'winxp',
+	'win7',
+	'win81',
+	'win10',
+	'win11',
+]);
+
+function mapOsIdToCompatProfile(osId?: string): Win32CompatProfile {
+	const norm = (osId ?? '').trim().toLowerCase();
+	if (VALID_WIN32_COMPAT_PROFILES.has(norm as Win32CompatProfile)) {
+		return norm as Win32CompatProfile;
+	}
+	return 'win2k';
+}
+
+type PortableBinaryKind = 'pe' | 'mz' | 'com' | 'ne';
+
+function detectPortableBinaryKind(bytes: Uint8Array, entrypoint: string): PortableBinaryKind {
+	if (bytes.byteLength >= 2 && bytes[0] === 0x4d && bytes[1] === 0x5a) {
+		if (bytes.byteLength >= 0x40) {
+			const peOff =
+				(bytes[0x3c] | (bytes[0x3d] << 8) | (bytes[0x3e] << 16) | (bytes[0x3f] << 24)) >>> 0;
+			if (peOff >= 0x40 && peOff + 4 <= bytes.byteLength) {
+				if (
+					bytes[peOff] === 0x50 &&
+					bytes[peOff + 1] === 0x45 &&
+					bytes[peOff + 2] === 0x00 &&
+					bytes[peOff + 3] === 0x00
+				) {
+					return 'pe';
+				}
+				if (bytes[peOff] === 0x4e && bytes[peOff + 1] === 0x45) {
+					return 'ne';
+				}
+			}
+		}
+		return 'mz';
+	}
+	if (/\.com$/i.test(entrypoint)) {
+		return 'com';
+	}
+	return 'mz';
+}
+
+function domKeyToBiosKey(ev: KeyboardEvent): [number, number] | null {
+	if (ev.ctrlKey && !ev.altKey && ev.key.length === 1) {
+		const ch = ev.key.toUpperCase().charCodeAt(0);
+		if (ch >= 0x41 && ch <= 0x5a) {
+			return [0x2e, ch - 0x40];
+		}
+	}
+	switch (ev.key) {
+		case 'Enter':
+			return [0x1c, 0x0d];
+		case 'Backspace':
+			return [0x0e, 0x08];
+		case 'Tab':
+			return [0x0f, 0x09];
+		case 'Escape':
+			return [0x01, 0x1b];
+		case 'ArrowUp':
+			return [0x48, 0x00];
+		case 'ArrowDown':
+			return [0x50, 0x00];
+		case 'ArrowLeft':
+			return [0x4b, 0x00];
+		case 'ArrowRight':
+			return [0x4d, 0x00];
+		case 'Home':
+			return [0x47, 0x00];
+		case 'End':
+			return [0x4f, 0x00];
+		case 'PageUp':
+			return [0x49, 0x00];
+		case 'PageDown':
+			return [0x51, 0x00];
+		case 'Delete':
+			return [0x53, 0x00];
+		case 'Insert':
+			return [0x52, 0x00];
+		case 'F1':
+			return [0x3b, 0x00];
+		case 'F2':
+			return [0x3c, 0x00];
+		case 'F3':
+			return [0x3d, 0x00];
+		case 'F4':
+			return [0x3e, 0x00];
+		case 'F5':
+			return [0x3f, 0x00];
+		case 'F6':
+			return [0x40, 0x00];
+		case 'F7':
+			return [0x41, 0x00];
+		case 'F8':
+			return [0x42, 0x00];
+		case 'F9':
+			return [0x43, 0x00];
+		case 'F10':
+			return [0x44, 0x00];
+		default:
+			break;
+	}
+	if (ev.key.length === 1 && !ev.ctrlKey && !ev.metaKey) {
+		const code = ev.key.charCodeAt(0);
+		if (code >= 0x20 && code <= 0x7e) {
+			return [0x00, code];
+		}
+	}
+	return null;
+}
+
+export function openPortableVapp(
+	api: DesktopAPI,
+	appId: string,
+	options?: OpenPortableVappOptions,
+): DesktopWindow {
+	const resolvedCompatProfile =
+		options?.compatProfile ?? activeWin32CompatOverride ?? mapOsIdToCompatProfile(options?.osId);
+	const sessionShutdown = activeWin32SessionShutdown;
+	const installOsId = options?.osId ?? resolvedCompatProfile;
+	const windowTitle = options?.title ?? appId;
+	const windowAppId = options?.versionId
+		? `vapp-${appId}-${options.versionId}`
+		: `vapp-${appId}`;
+
+	return api.openWindow({
+		title: windowTitle,
+		appId: windowAppId,
+		icon: iconUrl(options?.icon ?? 'mimetypes/24/application-x-executable.png'),
+		width: options?.width ?? 760,
+		height: options?.height ?? 520,
+		minWidth: 320,
+		minHeight: 240,
+		resizable: true,
+		render: (win: DesktopWindow) => {
+			const root = document.createElement('div');
+			root.className = 'vo-app-root vo-win32-runner';
+			root.style.position = 'relative';
+			root.style.width = '100%';
+			root.style.height = '100%';
+			root.style.display = 'flex';
+			root.style.flexDirection = 'column';
+			root.style.overflow = 'hidden';
+			root.style.background = '#000000';
+			root.style.color = '#f0f0f0';
+			root.style.fontFamily = '"Tahoma", "Noto Sans", sans-serif';
+			root.style.fontSize = '12px';
+
+			const stage = document.createElement('div');
+			stage.style.flex = '1';
+			stage.style.width = '100%';
+			stage.style.height = '100%';
+			stage.style.position = 'relative';
+			stage.style.overflow = 'hidden';
+			stage.style.display = 'block';
+			stage.style.background = '#000000';
+
+			const statusOverlay = document.createElement('div');
+			statusOverlay.style.position = 'absolute';
+			statusOverlay.style.inset = '0';
+			statusOverlay.style.display = 'flex';
+			statusOverlay.style.flexDirection = 'column';
+			statusOverlay.style.alignItems = 'center';
+			statusOverlay.style.justifyContent = 'center';
+			statusOverlay.style.gap = '8px';
+			statusOverlay.style.background = '#111827';
+			statusOverlay.style.color = '#e5e7eb';
+			statusOverlay.style.padding = '16px';
+			statusOverlay.style.textAlign = 'center';
+			statusOverlay.style.zIndex = '20';
+
+			const statusHeadline = document.createElement('div');
+			statusHeadline.style.fontWeight = '700';
+			statusHeadline.style.fontSize = '13px';
+			statusHeadline.textContent = `Installing ${windowTitle}...`;
+
+			const statusDetail = document.createElement('div');
+			statusDetail.style.fontSize = '11px';
+			statusDetail.style.color = '#9ca3af';
+			statusDetail.textContent = `Fetching ${appId}.vapp.br (${options?.versionId ?? installOsId})`;
+
+			statusOverlay.append(statusHeadline, statusDetail);
+			root.append(stage, statusOverlay);
+			win.content.replaceChildren(root);
+
+			const hideOverlay = (): void => {
+				if (statusOverlay.parentNode) {
+					statusOverlay.remove();
+				}
+			};
+
+			const abortController = new AbortController();
+			let disposed = false;
+			let isConsoleApp = false;
+			let renderer: Win32HtmlRenderer | null = null;
+			let detachRenderer: (() => void) | null = null;
+			let conhostView: MountedConhostView | null = null;
+			let stepLoopHandle: X86HleStepLoopHandle | null = null;
+			let dosRafId = 0;
+			let dosKeyCleanup: (() => void) | null = null;
+			let processHandle: LiveWin32ProcessHandle | null = null;
+			let hostSyncCleanup: (() => void) | null = null;
+			const stderrChunks: string[] = [];
+
+			const stopRuntime = (): void => {
+				if (dosRafId !== 0) {
+					cancelAnimationFrame(dosRafId);
+					dosRafId = 0;
+				}
+				if (dosKeyCleanup) {
+					dosKeyCleanup();
+					dosKeyCleanup = null;
+				}
+				if (processHandle) {
+					processHandle.unregister();
+					processHandle = null;
+				}
+				if (hostSyncCleanup) {
+					hostSyncCleanup();
+					hostSyncCleanup = null;
+				}
+				if (stepLoopHandle) {
+					stepLoopHandle.stop();
+					stepLoopHandle = null;
+				}
+				if (conhostView) {
+					conhostView.dispose();
+					conhostView = null;
+				}
+				if (detachRenderer) {
+					detachRenderer();
+					detachRenderer = null;
+				}
+				if (renderer) {
+					renderer.destroy();
+					renderer = null;
+				}
+			};
+
+			const closeImmediately = (): void => {
+				if (disposed) return;
+				disposed = true;
+				abortController.abort();
+				stopRuntime();
+				win.close();
+			};
+
+			const showError = (heading: string, err: unknown): void => {
+				if (disposed) return;
+				hideOverlay();
+				stopRuntime();
+				const { summary, detail } = formatError(err);
+
+				const errorPane = document.createElement('div');
+				errorPane.style.flex = '1';
+				errorPane.style.display = 'flex';
+				errorPane.style.flexDirection = 'column';
+				errorPane.style.padding = '16px';
+				errorPane.style.gap = '8px';
+				errorPane.style.overflow = 'auto';
+				errorPane.style.background = '#d4d0c8';
+				errorPane.style.color = '#000000';
+				errorPane.style.userSelect = 'text';
+
+				const titleEl = document.createElement('div');
+				titleEl.style.fontWeight = '700';
+				titleEl.style.color = '#800000';
+				titleEl.textContent = heading;
+
+				const msgEl = document.createElement('pre');
+				msgEl.style.margin = '0';
+				msgEl.style.padding = '8px';
+				msgEl.style.background = '#ffffff';
+				msgEl.style.borderTop = '1px solid #808080';
+				msgEl.style.borderLeft = '1px solid #808080';
+				msgEl.style.borderRight = '1px solid #ffffff';
+				msgEl.style.borderBottom = '1px solid #ffffff';
+				msgEl.style.whiteSpace = 'pre-wrap';
+				msgEl.style.wordBreak = 'break-word';
+				msgEl.style.fontFamily = 'monospace';
+				msgEl.style.fontSize = '11px';
+				const lines = [summary];
+				if (stderrChunks.length > 0) {
+					lines.push('', 'stderr:', stderrChunks.join(''));
+				}
+				if (detail) {
+					lines.push('', detail);
+				}
+				msgEl.textContent = lines.join('\n');
+
+				errorPane.append(titleEl, msgEl);
+				root.replaceChildren(errorPane);
+			};
+
+			const boot = async (): Promise<void> => {
+				try {
+					const vibeKernel = await getKernel();
+					if (disposed) return;
+
+					const ntKernel = await initNtKernelForProfile(vibeKernel.fs, resolvedCompatProfile);
+					if (disposed) return;
+
+					const installResult = await installPortableAppPackage(
+						appId,
+						installOsId,
+						ntKernel.fs,
+						ntKernel.registry,
+						{
+							versionId: options?.versionId,
+							prefixPath: ntKernel.objectManager.prefix,
+							signal: abortController.signal,
+						},
+					);
+					if (disposed) return;
+
+					statusDetail.textContent = `Installed ${installResult.filesWritten.length} files, ${installResult.registryKeysApplied} registry keys`;
+
+					const exeBytes = await ntKernel.fs.readFileBytes(installResult.entrypointVfsPath);
+					if (disposed) return;
+
+					const exeBasename = basenameOf(installResult.entrypointWinPath) || `${appId}.exe`;
+					const kind = detectPortableBinaryKind(exeBytes, exeBasename);
+
+					// 16-bit DOS MZ / COM path: run natively in a lightweight VibeDosMachine VGA console.
+					if (kind === 'mz' || kind === 'com') {
+						const { VibeDosMachine, MemoryDosFs } = await import('../dos/vibeDos');
+						if (disposed) return;
+
+						const dosFs = new MemoryDosFs();
+						const driveCRoot = `${ntKernel.objectManager.prefix.replace(/\/+$/, '')}/drive_c/`;
+						for (const writtenPath of installResult.filesWritten) {
+							const rel = writtenPath.startsWith(driveCRoot)
+								? writtenPath.slice(driveCRoot.length)
+								: writtenPath.replace(/^\/+/, '');
+							if (!rel) continue;
+							try {
+								const data = await ntKernel.fs.readFileBytes(writtenPath);
+								dosFs.writeFile(rel, data);
+							} catch {
+								// Skip unreadable auxiliary files.
+							}
+						}
+						if (disposed) return;
+
+						const vm = new VibeDosMachine({ memoryMb: 16 });
+						vm.mountDrive('C', dosFs);
+						const launchArgStr = (options?.args ?? []).join(' ');
+						const loaded = vm.runProgram(installResult.entrypointWinPath, launchArgStr);
+						if (!loaded.ok) {
+							throw new Error(
+								`DOS loader failed for ${installResult.entrypointWinPath} (DOS error ${loaded.errorCode})`,
+							);
+						}
+
+						processHandle = registerLiveWin32Process({
+							imageName: exeBasename,
+							windowTitle,
+							workingSetBytes: 16 * 1024 * 1024,
+							terminate: () => win.close(),
+						});
+
+						const canvas = document.createElement('canvas');
+						canvas.width = 720;
+						canvas.height = 400;
+						canvas.tabIndex = 0;
+						canvas.style.width = '100%';
+						canvas.style.height = '100%';
+						canvas.style.objectFit = 'contain';
+						canvas.style.imageRendering = 'pixelated';
+						canvas.style.background = '#000000';
+						canvas.style.outline = 'none';
+						canvas.style.display = 'block';
+						stage.replaceChildren(canvas);
+						hideOverlay();
+						canvas.focus();
+
+						const ctx = canvas.getContext('2d');
+						const onKeyDown = (ev: KeyboardEvent): void => {
+							const mapped = domKeyToBiosKey(ev);
+							if (!mapped) return;
+							ev.preventDefault();
+							ev.stopPropagation();
+							vm.injectKey(mapped[0], mapped[1]);
+						};
+						const onPointerDown = (): void => {
+							canvas.focus();
+						};
+						canvas.addEventListener('keydown', onKeyDown);
+						canvas.addEventListener('pointerdown', onPointerDown);
+						dosKeyCleanup = () => {
+							canvas.removeEventListener('keydown', onKeyDown);
+							canvas.removeEventListener('pointerdown', onPointerDown);
+						};
+
+						const tickDos = (): void => {
+							if (disposed) return;
+							const stepRes = vm.stepFrame(40_000);
+							const frame = vm.renderFrame();
+							if (ctx && frame.width > 0 && frame.height > 0) {
+								if (canvas.width !== frame.width || canvas.height !== frame.height) {
+									canvas.width = frame.width;
+									canvas.height = frame.height;
+								}
+								const imgData = ctx.createImageData(frame.width, frame.height);
+								imgData.data.set(frame.rgba);
+								ctx.putImageData(imgData, 0, 0);
+							}
+							if (stepRes.terminated) {
+								closeImmediately();
+								return;
+							}
+							dosRafId = requestAnimationFrame(tickDos);
+						};
+						dosRafId = requestAnimationFrame(tickDos);
+						return;
+					}
+
+					if (kind === 'ne') {
+						const targetVm = installOsId === 'win30' ? 'vibedos-win30' : installOsId === 'win2' ? 'vibedos-win2' : 'vibedos-win31';
+						closeImmediately();
+						api.openEmulator(targetVm);
+						return;
+					}
+
+					// 32-bit PE32 or 64-bit PE32+ path: run in X86HleKernel + Win32HtmlRenderer.
+					const lastBackslash = installResult.entrypointWinPath.lastIndexOf('\\');
+					const cwdWin =
+						lastBackslash > 2
+							? installResult.entrypointWinPath.slice(0, lastBackslash)
+							: 'C:\\';
+					const cwdPosix = ntKernel.objectManager.windowsToPosix(cwdWin).replace(/\/+$/, '');
+
+					const bundleFiles: Record<string, Uint8Array> = {
+						[exeBasename]: exeBytes,
+					};
+					const dllVfsMap = new Map<string, string>();
+					for (const writtenPath of installResult.filesWritten) {
+						if (!/\.dll$/i.test(writtenPath)) continue;
+						const dllBase = basenameOf(writtenPath).toLowerCase();
+						if (HLE_OVERRIDE_DLLS.has(dllBase)) continue;
+						dllVfsMap.set(dllBase, writtenPath);
+						try {
+							const dllBytes = await ntKernel.fs.readFileBytes(writtenPath);
+							const relKey = writtenPath.startsWith(`${cwdPosix}/`)
+								? writtenPath.slice(cwdPosix.length + 1)
+								: basenameOf(writtenPath);
+							bundleFiles[relKey] = dllBytes;
+						} catch {
+							// Ignore unreadable DLLs.
+						}
+					}
+					if (disposed) return;
+
+					processHandle = registerLiveWin32Process({
+						imageName: exeBasename,
+						windowTitle,
+						workingSetBytes: 32 * 1024 * 1024,
+						terminate: () => win.close(),
+					});
+
+					renderer = new Win32HtmlRenderer(stage, {
+						theme: 'win2k',
+						osProfile: resolvedCompatProfile,
+						embedded: true,
+						autoInjectStyles: true,
+						enableAudio: true,
+						onTitleChange: (title) => {
+							if (!disposed && isCleanWin32Title(title)) {
+								const clean = title.trim();
+								win.setTitle(clean);
+								processHandle?.updateTitle(clean);
+							}
+						},
+						createSecondaryWindowHost: (snap, onUserClose) => {
+							if (disposed) return null;
+							return createSecondaryDesktopWindowHost(
+								api,
+								win,
+								{ id: windowAppId },
+								'win2k',
+								snap,
+								onUserClose,
+								resolvedCompatProfile,
+							);
+						},
+					});
+
+					stage.addEventListener('pointerdown', (ev) => {
+						const target = ev.target as HTMLElement | null;
+						if (target?.closest('.w32-window:not(.w32-embedded-primary), .w32-msgbox-backdrop')) {
+							return;
+						}
+						renderer?.focusPrimaryWindow();
+					});
+
+					const hostSync = createHostWindowSync(win, stage, () => renderer, {
+						onAllWindowsClosed: closeImmediately,
+					});
+					hostSyncCleanup = () => hostSync.dispose();
+
+					const launchArgs = (options?.args ?? []).filter((a) => a.length > 0);
+					const commandLine =
+						launchArgs.length > 0
+							? [quoteWinArg(installResult.entrypointWinPath), ...launchArgs.map(quoteWinArg)].join(' ')
+							: quoteWinArg(installResult.entrypointWinPath);
+
+					let revealedOnce = false;
+					const treeSink = createCoalescedTreeSink(
+						(tree) => {
+							if (disposed || !renderer) return;
+							renderer.renderWindowTree(tree);
+							hostSync.onWindowTree(tree);
+							if (tree.windows.some((w) => w.visible && w.parentHwnd === 0)) {
+								hideOverlay();
+							}
+						},
+						(tree) => {
+							if (!revealedOnce && tree.windows.some((w) => w.visible && w.parentHwnd === 0)) {
+								revealedOnce = true;
+								return true;
+							}
+							return false;
+						},
+					);
+
+					const hleKernel = new X86HleKernel({
+						kernel: ntKernel,
+						commandLine,
+						pid: processHandle.pid,
+						compatProfile: resolvedCompatProfile,
+						systemProvider: win32SystemProvider,
+						memoryMb: 64,
+						maxMemoryMb: 192,
+						resolveDllBytes: async (dllName) => {
+							const lower = basenameOf(dllName).toLowerCase();
+							const localPath = dllVfsMap.get(lower) ?? dllVfsMap.get(`${lower}.dll`);
+							if (localPath) {
+								try {
+									return await ntKernel.fs.readFileBytes(localPath);
+								} catch {
+									// Fall through to catalog.
+								}
+							}
+							return tryLoadCatalogBinaryForProfile(
+								ntKernel.fs,
+								resolvedCompatProfile,
+								dllName,
+								abortController.signal,
+							);
+						},
+						netTransport: createFetchWinNetTransport((url, init) =>
+							stompFetch(url, init as Parameters<typeof stompFetch>[1]),
+						),
+						callbacks: {
+							onStderr: (text) => {
+								if (stderrChunks.length < 64) stderrChunks.push(text);
+							},
+							onShutdown: (flags) => {
+								if (!disposed) sessionShutdown?.(flags);
+							},
+							onWindowTreeUpdate: (tree) => {
+								if (disposed || !renderer) return;
+								treeSink.push(tree);
+							},
+							onFramebufferUpdate: (hwnd, width, height, rgba) => {
+								if (disposed || !renderer) return;
+								hideOverlay();
+								renderer.updateFramebuffer(hwnd, width, height, rgba);
+							},
+							onMessageBox: (event) => {
+								if (!disposed) {
+									hideOverlay();
+									openWin32MessageBox(api, event, win);
+								}
+								return 1;
+							},
+							onOpenHelp: ({ helpFile, command }) => {
+								if (!disposed) {
+									openWin32HtmlHelp(api, helpFile, command);
+								}
+							},
+							onFileDialog: (req) => {
+								if (disposed) return Promise.resolve(null);
+								return handleWin32FileDialog(ntKernel, req);
+							},
+							onFontDialog: (req) => {
+								if (disposed) return Promise.resolve(null);
+								return openWin32FontDialog(api, req, win, resolvedCompatProfile);
+							},
+							onColorDialog: (req) => {
+								if (disposed) return Promise.resolve(null);
+								return openWin32ColorDialog(api, req, win, resolvedCompatProfile);
+							},
+							onShellExecute: (req) => {
+								if (disposed) return false;
+								return handleWin32ShellExecute(api, req);
+							},
+							onRunFileDialog: (req) => {
+								if (disposed) return Promise.resolve(null);
+								return openWin32RunDialog(api, ntKernel, req, win);
+							},
+							onBrowseFolder: (req) => {
+								if (disposed) return Promise.resolve(null);
+								return handleWin32BrowseFolder(ntKernel, req);
+							},
+							onAudioPcm: (packet) => {
+								if (disposed || !renderer) return;
+								renderer.playAudioPcm(packet.sampleRate, packet.channels, packet.format, packet.pcm);
+							},
+							onExit: (exitCode, reason) => {
+								if (disposed) return;
+								if (isConsoleApp || (exitCode === 0 && (hostSync.sawPrimaryWindow() || reason === 'post-quit'))) {
+									closeImmediately();
+								}
+							},
+						},
+					});
+
+					await hleKernel.loadBundle({
+						exeName: exeBasename,
+						files: bundleFiles,
+						args: launchArgs.length > 0 ? launchArgs : undefined,
+						cwd: cwdWin,
+					});
+					if (disposed || !renderer) return;
+
+					isConsoleApp = hleKernel.loadedImage?.info.subsystem === 3;
+					const promoteToGui = (tree?: ReturnType<X86HleKernel['getWindowTreeSnapshot']>): void => {
+						if (!isConsoleApp || !renderer) return;
+						isConsoleApp = false;
+						if (conhostView) {
+							conhostView.dispose();
+							conhostView = null;
+						}
+						detachRenderer = renderer.attachToKernel(hleKernel);
+						hostSync.attachKernel(hleKernel);
+						const snap = tree ?? hleKernel.getWindowTreeSnapshot();
+						renderer.renderWindowTree(snap);
+						hostSync.onWindowTree(snap);
+						hideOverlay();
+						renderer.focusPrimaryWindow();
+					};
+
+					if (isConsoleApp) {
+						const resolvedConsoleStyle: 'classic' | 'win11-terminal' =
+							win.content.closest('.kd-profile-win11') ? 'win11-terminal' : 'classic';
+						conhostView = mountWin32ConhostView({
+							hostEl: stage,
+							win,
+							hleKernel,
+							style: resolvedConsoleStyle,
+							initialTitle: windowTitle,
+							onTitleChange: (title) => processHandle?.updateTitle(title),
+						});
+						hideOverlay();
+						detachRenderer = () => {
+							conhostView?.dispose();
+							conhostView = null;
+						};
+						const prevOnTree = hleKernel.win32.callbacks.onWindowTreeUpdate;
+						hleKernel.win32.callbacks.onWindowTreeUpdate = (tree) => {
+							if (isConsoleApp && tree.windows.some((w) => w.visible && w.parentHwnd === 0)) {
+								promoteToGui(tree);
+								return;
+							}
+							prevOnTree?.(tree);
+						};
+					} else {
+						detachRenderer = renderer.attachToKernel(hleKernel);
+						hostSync.attachKernel(hleKernel);
+						hostSync.onWindowTree(hleKernel.getWindowTreeSnapshot());
+						renderer.focusPrimaryWindow();
+					}
+
+					stepLoopHandle = hleKernel.stepLoop({
+						maxInstructionsPerFrame: 8_000_000,
+						maxWallMs: 14,
+						frameIntervalMs: 16,
+						onExit: (result: X86HleRunResult) => {
+							if (disposed) return;
+							if (isConsoleApp || (result.exitCode === 0 && hostSync.sawPrimaryWindow())) {
+								closeImmediately();
+								return;
+							}
+							const extra = result.stderr.trim() || result.stdout.trim();
+							const msg = extra
+								? `${exeBasename} exited with code ${result.exitCode}\n\n${extra}`
+								: `${exeBasename} exited with code ${result.exitCode} after ${result.instructions} instructions.`;
+							showError(`${windowTitle} exited`, new Error(msg));
+						},
+						onError: (err: unknown) => {
+							if (disposed || isAbortError(err)) return;
+							showError(`Win32 runtime error in ${exeBasename}`, err);
+						},
+					});
+				} catch (err) {
+					if (disposed || isAbortError(err)) return;
+					showError(`Failed to launch ${windowTitle}`, err);
+				}
+			};
+
+			void boot();
+
+			return () => {
+				disposed = true;
+				abortController.abort();
+				stopRuntime();
+			};
+		},
+	});
+}
+
+const CATALOG_QUICK_LAUNCH: ReadonlyArray<{
+	label: string;
+	appId: string;
+	osId: string;
+	versionId?: string;
+}> = [
+	{ label: 'Blender 1.60', appId: 'blender', osId: 'win2k', versionId: 'win2k-1.60' },
+	{ label: 'Blender 2.04', appId: 'blender', osId: 'win2k', versionId: 'win2k-2.04' },
+	{ label: 'SkiFree', appId: 'skifree', osId: 'win31', versionId: 'win32-freeware' },
+	{ label: 'COMMAND.COM', appId: 'dos-shell', osId: 'msdos', versionId: 'msdos' },
+	{ label: 'GIMP 2.0', appId: 'gimp', osId: 'win2k', versionId: 'win2k-2.0' },
+	{ label: 'WinRAR', appId: 'winrar', osId: 'win7', versionId: 'win7' },
+	{ label: 'Everything', appId: 'everything', osId: 'win7', versionId: 'win7' },
+	{ label: 'Foxit Reader', appId: 'foxit', osId: 'win7', versionId: 'win7' },
+	{ label: 'Notepad++', appId: 'notepadpp', osId: 'win2k', versionId: 'win2k' },
+	{ label: 'Cave Story', appId: 'cavestory', osId: 'win2k', versionId: 'win2k' },
+	{ label: 'VLC', appId: 'vlc', osId: 'win2k', versionId: 'win2k' },
+	{ label: 'Winamp', appId: 'winamp', osId: 'win2k', versionId: 'win2k' },
+	{ label: 'POV-Ray 3.5', appId: 'povray', osId: 'win95', versionId: 'win95-3.5' },
+	{ label: 'Hover!', appId: 'hover', osId: 'win95', versionId: 'win95' },
+];
+
+function formatBytesShort(bytes: number): string {
+	if (bytes < 1024) return `${bytes} B`;
+	if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+	return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export function openPortableAppCatalog(
+	api: DesktopAPI,
+	options?: { compatProfile?: Win32CompatProfile; initialFolder?: string },
+): DesktopWindow {
+	return api.openWindow({
+		title: 'Portable Windows Catalog (103 Apps)',
+		appId: 'portable-windows-catalog',
+		icon: iconUrl('categories/24/applications-system.png'),
+		width: 960,
+		height: 620,
+		minWidth: 600,
+		minHeight: 400,
+		resizable: true,
+		render: (win: DesktopWindow) => {
+			const root = document.createElement('div');
+			root.className = 'vo-app-root vo-portable-catalog';
+			root.style.display = 'flex';
+			root.style.flexDirection = 'column';
+			root.style.width = '100%';
+			root.style.height = '100%';
+			root.style.background = '#f3f4f6';
+			root.style.color = '#111827';
+			root.style.fontFamily = '"Tahoma", "Segoe UI", "Noto Sans", sans-serif';
+			root.style.fontSize = '12px';
+
+			const header = document.createElement('div');
+			header.style.display = 'flex';
+			header.style.flexDirection = 'column';
+			header.style.gap = '6px';
+			header.style.padding = '10px 12px';
+			header.style.background = '#1f2937';
+			header.style.color = '#f9fafb';
+			header.style.borderBottom = '1px solid #374151';
+
+			const topRow = document.createElement('div');
+			topRow.style.display = 'flex';
+			topRow.style.alignItems = 'center';
+			topRow.style.justifyContent = 'space-between';
+			topRow.style.gap = '10px';
+
+			const heading = document.createElement('div');
+			heading.style.fontWeight = '700';
+			heading.style.fontSize = '13px';
+			heading.textContent = 'Portable Windows Catalog (103 Apps / 439 OS Versions)';
+
+			const searchInput = document.createElement('input');
+			searchInput.type = 'search';
+			searchInput.placeholder = 'Search apps, OS, category, or executable...';
+			searchInput.style.width = '280px';
+			searchInput.style.padding = '4px 8px';
+			searchInput.style.borderRadius = '4px';
+			searchInput.style.border = '1px solid #4b5563';
+			searchInput.style.background = '#111827';
+			searchInput.style.color = '#f9fafb';
+			searchInput.style.fontSize = '12px';
+
+			topRow.append(heading, searchInput);
+
+			const quickBar = document.createElement('div');
+			quickBar.style.display = 'flex';
+			quickBar.style.flexWrap = 'wrap';
+			quickBar.style.gap = '5px';
+			for (const entry of CATALOG_QUICK_LAUNCH) {
+				const btn = document.createElement('button');
+				btn.type = 'button';
+				btn.textContent = entry.label;
+				btn.style.padding = '3px 8px';
+				btn.style.border = '1px solid #4b5563';
+				btn.style.borderRadius = '3px';
+				btn.style.background = '#374151';
+				btn.style.color = '#f9fafb';
+				btn.style.cursor = 'pointer';
+				btn.style.fontSize = '11px';
+				btn.addEventListener('click', () => {
+					openPortableVapp(api, entry.appId, {
+						osId: entry.osId,
+						versionId: entry.versionId,
+						compatProfile: options?.compatProfile,
+						title: entry.label,
+					});
+				});
+				quickBar.append(btn);
+			}
+			header.append(topRow, quickBar);
+
+			const body = document.createElement('div');
+			body.style.flex = '1';
+			body.style.display = 'flex';
+			body.style.minHeight = '0';
+			body.style.overflow = 'hidden';
+
+			const sidebar = document.createElement('div');
+			sidebar.style.width = '250px';
+			sidebar.style.flexShrink = '0';
+			sidebar.style.overflowY = 'auto';
+			sidebar.style.background = '#e5e7eb';
+			sidebar.style.borderRight = '1px solid #d1d5db';
+			sidebar.style.padding = '6px';
+
+			const mainPane = document.createElement('div');
+			mainPane.style.flex = '1';
+			mainPane.style.overflowY = 'auto';
+			mainPane.style.padding = '10px 12px';
+
+			const statusLine = document.createElement('div');
+			statusLine.style.padding = '16px';
+			statusLine.style.color = '#4b5563';
+			statusLine.textContent = 'Loading portable app index...';
+			mainPane.append(statusLine);
+
+			body.append(sidebar, mainPane);
+			root.append(header, body);
+			win.content.replaceChildren(root);
+
+			let disposed = false;
+			let selectedPathKey = options?.initialFolder ?? '';
+			const expandedFolders = new Set<string>(['']);
+			let treeRoot: PortableStartMenuFolder | null = null;
+			let allItems: PortableStartMenuItem[] = [];
+
+			const collectItems = (node: PortableStartMenuFolder, out: PortableStartMenuItem[]): void => {
+				out.push(...node.items);
+				for (const child of node.folders) {
+					collectItems(child, out);
+				}
+			};
+
+			const findFolderByKey = (
+				node: PortableStartMenuFolder,
+				key: string,
+			): PortableStartMenuFolder | null => {
+				if (node.path.join(' / ') === key) return node;
+				for (const child of node.folders) {
+					const found = findFolderByKey(child, key);
+					if (found) return found;
+				}
+				return null;
+			};
+
+			const renderItems = (): void => {
+				if (!treeRoot) return;
+				const q = searchInput.value.trim().toLowerCase();
+				let items: PortableStartMenuItem[];
+				let breadcrumb = 'All Portable Apps';
+				if (q) {
+					items = allItems.filter(
+						(item) =>
+							item.displayName.toLowerCase().includes(q) ||
+							item.appId.toLowerCase().includes(q) ||
+							item.osName.toLowerCase().includes(q) ||
+							item.category.toLowerCase().includes(q) ||
+							item.entrypoint.toLowerCase().includes(q) ||
+							item.versionLabel.toLowerCase().includes(q),
+					);
+					breadcrumb = `Search results for "${searchInput.value.trim()}" (${items.length})`;
+				} else {
+					const activeFolder = findFolderByKey(treeRoot, selectedPathKey) ?? treeRoot;
+					items = [];
+					collectItems(activeFolder, items);
+					breadcrumb =
+						activeFolder.path.length > 0
+							? `${activeFolder.path.join(' > ')} (${items.length})`
+							: `All Portable Apps (${items.length})`;
+				}
+
+				mainPane.replaceChildren();
+				const crumbEl = document.createElement('div');
+				crumbEl.style.fontWeight = '700';
+				crumbEl.style.marginBottom = '8px';
+				crumbEl.style.color = '#1f2937';
+				crumbEl.textContent = breadcrumb;
+				mainPane.append(crumbEl);
+
+				if (items.length === 0) {
+					const empty = document.createElement('div');
+					empty.style.color = '#6b7280';
+					empty.textContent = 'No matching portable applications.';
+					mainPane.append(empty);
+					return;
+				}
+
+				const list = document.createElement('div');
+				list.style.display = 'grid';
+				list.style.gridTemplateColumns = 'repeat(auto-fill, minmax(260px, 1fr))';
+				list.style.gap = '8px';
+
+				for (const item of items) {
+					const card = document.createElement('div');
+					card.style.display = 'flex';
+					card.style.flexDirection = 'column';
+					card.style.justifyContent = 'space-between';
+					card.style.gap = '6px';
+					card.style.padding = '8px 10px';
+					card.style.background = '#ffffff';
+					card.style.border = '1px solid #d1d5db';
+					card.style.borderRadius = '4px';
+
+					const top = document.createElement('div');
+					top.style.display = 'flex';
+					top.style.justifyContent = 'space-between';
+					top.style.alignItems = 'flex-start';
+					top.style.gap = '6px';
+
+					const nameWrap = document.createElement('div');
+					const nameEl = document.createElement('div');
+					nameEl.style.fontWeight = '700';
+					nameEl.style.fontSize = '12px';
+					nameEl.textContent = `${item.displayName}${item.versionLabel && item.versionLabel !== item.osName ? ` (${item.versionLabel})` : ''}`;
+
+					const metaEl = document.createElement('div');
+					metaEl.style.fontSize = '11px';
+					metaEl.style.color = '#4b5563';
+					metaEl.textContent = `${item.osName} | ${item.entrypoint} | ${item.arch.toUpperCase()}`;
+
+					nameWrap.append(nameEl, metaEl);
+
+					const badge = document.createElement('span');
+					badge.style.fontSize = '10px';
+					badge.style.padding = '2px 5px';
+					badge.style.borderRadius = '3px';
+					badge.style.background = item.arch === 'mz' ? '#fef3c7' : item.arch === 'x64' ? '#dbeafe' : '#e0e7ff';
+					badge.style.color = '#1e3a8a';
+					badge.style.whiteSpace = 'nowrap';
+					badge.textContent = item.arch.toUpperCase();
+
+					top.append(nameWrap, badge);
+
+					const footer = document.createElement('div');
+					footer.style.display = 'flex';
+					footer.style.justifyContent = 'space-between';
+					footer.style.alignItems = 'center';
+					footer.style.gap = '6px';
+
+					const statsEl = document.createElement('div');
+					statsEl.style.fontSize = '10px';
+					statsEl.style.color = '#6b7280';
+					statsEl.textContent = `${item.fileCount} files, ${formatBytesShort(item.rawBytes)}`;
+
+					const launchBtn = document.createElement('button');
+					launchBtn.type = 'button';
+					launchBtn.textContent = 'Launch';
+					launchBtn.style.padding = '3px 10px';
+					launchBtn.style.border = '1px solid #2563eb';
+					launchBtn.style.borderRadius = '3px';
+					launchBtn.style.background = '#2563eb';
+					launchBtn.style.color = '#ffffff';
+					launchBtn.style.cursor = 'pointer';
+					launchBtn.style.fontSize = '11px';
+					launchBtn.addEventListener('click', () => {
+						openPortableVapp(api, item.appId, {
+							osId: item.osId,
+							versionId: item.versionId,
+							compatProfile: options?.compatProfile,
+							title: `${item.displayName} (${item.versionLabel || item.osName})`,
+						});
+					});
+
+					footer.append(statsEl, launchBtn);
+					card.append(top, footer);
+					list.append(card);
+				}
+
+				mainPane.append(list);
+			};
+
+			const renderTree = (): void => {
+				if (!treeRoot) return;
+				sidebar.replaceChildren();
+
+				const renderNode = (node: PortableStartMenuFolder, depth: number): void => {
+					const key = node.path.join(' / ');
+					const hasChildren = node.folders.length > 0;
+					const expanded = expandedFolders.has(key);
+					const isSelected = selectedPathKey === key && !searchInput.value.trim();
+
+					const row = document.createElement('button');
+					row.type = 'button';
+					row.style.display = 'flex';
+					row.style.alignItems = 'center';
+					row.style.justifyContent = 'space-between';
+					row.style.width = '100%';
+					row.style.textAlign = 'left';
+					row.style.padding = `4px 6px 4px ${6 + depth * 12}px`;
+					row.style.border = 'none';
+					row.style.borderRadius = '3px';
+					row.style.background = isSelected ? '#2563eb' : 'transparent';
+					row.style.color = isSelected ? '#ffffff' : '#111827';
+					row.style.cursor = 'pointer';
+					row.style.fontSize = '11px';
+
+					const label = document.createElement('span');
+					label.style.overflow = 'hidden';
+					label.style.textOverflow = 'ellipsis';
+					label.style.whiteSpace = 'nowrap';
+					const twisty = hasChildren ? (expanded ? 'v ' : '> ') : '  ';
+					label.textContent = `${twisty}${depth === 0 ? 'All OS Editions' : node.name}`;
+
+					const count = document.createElement('span');
+					count.style.fontSize = '10px';
+					count.style.opacity = '0.75';
+					count.textContent = String(node.totalItems);
+
+					row.append(label, count);
+					row.addEventListener('click', () => {
+						if (hasChildren) {
+							if (expanded && selectedPathKey === key) {
+								expandedFolders.delete(key);
+							} else {
+								expandedFolders.add(key);
+							}
+						}
+						selectedPathKey = key;
+						if (searchInput.value) searchInput.value = '';
+						renderTree();
+						renderItems();
+					});
+					sidebar.append(row);
+
+					if (hasChildren && expanded) {
+						for (const child of node.folders) {
+							renderNode(child, depth + 1);
+						}
+					}
+				};
+
+				renderNode(treeRoot, 0);
+			};
+
+			searchInput.addEventListener('input', () => {
+				renderItems();
+			});
+
+			void (async () => {
+				try {
+					const tree = await getPortableStartMenuTree();
+					if (disposed) return;
+					treeRoot = tree;
+					allItems = [];
+					collectItems(tree, allItems);
+					renderTree();
+					renderItems();
+					// Seed the full index into rootfs in the background for offline / CLI inspection.
+					void getKernel()
+						.then((k) => seedPortableAppIndexToRootfs(k.fs))
+						.catch(() => {});
+				} catch (err) {
+					if (disposed) return;
+					statusLine.style.color = '#991b1b';
+					statusLine.textContent = `Failed to load portable app catalog: ${err instanceof Error ? err.message : String(err)}`;
+				}
+			})();
+
+			return () => {
+				disposed = true;
 			};
 		},
 	});

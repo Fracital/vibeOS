@@ -1325,6 +1325,7 @@ export class MsvcrtStdio {
 				return true;
 			}
 
+			case '__GetMainArgs':
 			case '__getmainargs':
 			case '__wgetmainargs': {
 				const pArgc = this.readArg(cpu, 0);

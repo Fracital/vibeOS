@@ -1726,6 +1726,12 @@ export class Win32HleSubsystem {
 			}
 			if (ok) this.markDcDirty(hdc);
 		});
+		this.libernt.setInvokeStdcallCallback((fnAddr, args) => {
+			if (this.callbacks.onInvokeStdcall) {
+				return this.callbacks.onInvokeStdcall(fnAddr, args);
+			}
+			return Promise.resolve(0);
+		});
 		this.pipes = new Win32PipeManager({
 			onConsoleRead: (maxBytes) => {
 				const avail = Math.max(0, this.stdinBuffer.length - this.stdinPos);
@@ -2669,6 +2675,76 @@ export class Win32HleSubsystem {
 		if (changed) {
 			this.windowTreeVersion++;
 			this.emitWindowTree();
+		}
+		await this.paintPendingOwnerDrawControls();
+	}
+
+	private isOwnerDrawControl(w: GuestWindow): boolean {
+		if (w.parentHwnd === 0) return false;
+		const cls = w.className.toLowerCase();
+		if (cls === 'button' && (w.style & 0x0f) === 0x0b /* BS_OWNERDRAW */) return true;
+		if (cls === 'static' && (w.style & 0x1f) === 0x0d /* SS_OWNERDRAW */) return true;
+		return false;
+	}
+
+	private isWindowChainVisible(w: GuestWindow): boolean {
+		let cur: GuestWindow | undefined = w;
+		let guard = 0;
+		while (cur && guard++ < 32) {
+			if (!cur.visible) return false;
+			if (cur.parentHwnd === 0) return true;
+			cur = this.windows.get(cur.parentHwnd);
+		}
+		return false;
+	}
+
+	private async paintOwnerDrawControl(w: GuestWindow): Promise<void> {
+		if (!this.callbacks.onInvokeWndProc) return;
+		const parent = this.windows.get(w.parentHwnd);
+		if (!parent) return;
+		const parentDlgProc = parent.extraBytes.get(4) ?? 0;
+		const proc = parentDlgProc !== 0 ? parentDlgProc : parent.wndProc;
+		if (proc === 0) return;
+		w.needsPaint = false;
+		const sw = Math.max(1, w.width);
+		const sh = Math.max(1, w.height);
+		if (w.surface.width !== sw || w.surface.height !== sh) {
+			this.resizeWindowSurface(w, w.x, w.y, sw, sh);
+			w.needsPaint = false;
+		}
+		const hdc = this.gdi.createWindowDc(w.hwnd, w.surface);
+		const disPtr = this.mem.heapAlloc(48, true);
+		if (disPtr !== 0) {
+			const cls = w.className.toLowerCase();
+			// DRAWITEMSTRUCT (x86-32, 48 bytes)
+			this.mem.writeU32(disPtr + 0, cls === 'static' ? 5 /* ODT_STATIC */ : 4 /* ODT_BUTTON */);
+			this.mem.writeU32(disPtr + 4, w.controlId >>> 0);
+			this.mem.writeU32(disPtr + 8, 0);
+			this.mem.writeU32(disPtr + 12, 1 /* ODA_DRAWENTIRE */);
+			this.mem.writeU32(disPtr + 16, w.enabled ? 0 : 4 /* ODS_DISABLED */);
+			this.mem.writeU32(disPtr + 20, w.hwnd >>> 0);
+			this.mem.writeU32(disPtr + 24, hdc >>> 0);
+			this.mem.writeU32(disPtr + 28, 0);
+			this.mem.writeU32(disPtr + 32, 0);
+			this.mem.writeU32(disPtr + 36, sw >>> 0);
+			this.mem.writeU32(disPtr + 40, sh >>> 0);
+			this.mem.writeU32(disPtr + 44, 0);
+			await this.callbacks.onInvokeWndProc(proc, parent.hwnd, 0x002b /* WM_DRAWITEM */, w.controlId >>> 0, disPtr);
+			this.mem.heapFree(disPtr);
+		}
+		this.syncDibDc(hdc);
+		this.gdi.deleteDc(hdc);
+		w.dirty = true;
+		this.emitFramebuffer(w);
+	}
+
+	private async paintPendingOwnerDrawControls(): Promise<void> {
+		if (!this.callbacks.onInvokeWndProc) return;
+		for (const w of this.windows.values()) {
+			if (!w.needsPaint) continue;
+			if (!this.isOwnerDrawControl(w)) continue;
+			if (!this.isWindowChainVisible(w)) continue;
+			await this.paintOwnerDrawControl(w);
 		}
 	}
 
@@ -4384,7 +4460,141 @@ export class Win32HleSubsystem {
 			throw new Error(`Unimplemented ${dll}!${fn}`);
 		}
 		if (
-			(dll === 'shlwapi.dll' || dll === 'shcore.dll') &&
+			(dll === 'shlwapi.dll' || dll === 'api-ms-win-core-shlwapi-legacy-l1-1-0.dll') &&
+			(fn === 'QISearch' || (dll === 'shlwapi.dll' && fn === 'Ordinal#219'))
+		) {
+			// HRESULT QISearch(void *that, LPCQITAB pqit, REFIID riid, void **ppv)
+			const that = this.readArg(cpu, 0) >>> 0;
+			const pqit = this.readArg(cpu, 1) >>> 0;
+			const riid = this.readArg(cpu, 2) >>> 0;
+			const ppv = this.readArg(cpu, 3) >>> 0;
+			if (ppv === 0) {
+				this.returnStdcall(cpu, 0x8007_0057, 4); // E_INVALIDARG
+				return;
+			}
+			this.mem.writeU32(ppv, 0);
+			if (that === 0 || pqit === 0 || riid === 0) {
+				this.returnStdcall(cpu, 0x8000_4002, 4); // E_NOINTERFACE
+				return;
+			}
+			// Check IID_IUnknown ({00000000-0000-0000-C000-000000000046}) -> first QITAB entry
+			const isIUnknown =
+				(this.mem.readU32(riid) >>> 0) === 0 &&
+				(this.mem.readU32((riid + 4) >>> 0) >>> 0) === 0 &&
+				(this.mem.readU32((riid + 8) >>> 0) >>> 0) === 0x0000_00c0 &&
+				(this.mem.readU32((riid + 12) >>> 0) >>> 0) === 0x4600_0000;
+			let matchedPtr = 0;
+			if (isIUnknown) {
+				const firstPiid = this.mem.readU32(pqit) >>> 0;
+				if (firstPiid !== 0) {
+					const dwOffset = this.mem.readU32((pqit + 4) >>> 0) >>> 0;
+					matchedPtr = (that + dwOffset) >>> 0;
+				}
+			} else {
+				for (let i = 0; i < 64; i++) {
+					const entry = (pqit + i * 8) >>> 0;
+					const piid = this.mem.readU32(entry) >>> 0;
+					const dwOffset = this.mem.readU32((entry + 4) >>> 0) >>> 0;
+					if (piid === 0) break;
+					if (
+						(this.mem.readU32(piid) >>> 0) === (this.mem.readU32(riid) >>> 0) &&
+						(this.mem.readU32((piid + 4) >>> 0) >>> 0) === (this.mem.readU32((riid + 4) >>> 0) >>> 0) &&
+						(this.mem.readU32((piid + 8) >>> 0) >>> 0) === (this.mem.readU32((riid + 8) >>> 0) >>> 0) &&
+						(this.mem.readU32((piid + 12) >>> 0) >>> 0) === (this.mem.readU32((riid + 12) >>> 0) >>> 0)
+					) {
+						matchedPtr = (that + dwOffset) >>> 0;
+						break;
+					}
+				}
+			}
+			if (matchedPtr !== 0) {
+				this.mem.writeU32(ppv, matchedPtr);
+				if (this.callbacks.onInvokeStdcall) {
+					const vtable = this.mem.readU32(matchedPtr) >>> 0;
+					const addRef = vtable !== 0 ? (this.mem.readU32((vtable + 4) >>> 0) >>> 0) : 0;
+					if (addRef !== 0) {
+						await this.callbacks.onInvokeStdcall(addRef, [matchedPtr]);
+					}
+				}
+				this.returnStdcall(cpu, 0, 4); // S_OK
+				return;
+			}
+			this.returnStdcall(cpu, 0x8000_4002, 4); // E_NOINTERFACE
+			return;
+		}
+		if (
+			(dll === 'shlwapi.dll' || dll === 'shcore.dll' || dll === 'api-ms-win-shcore-comhelpers-l1-1-0.dll') &&
+			(fn === 'IUnknown_Set' || (dll === 'shlwapi.dll' && fn === 'Ordinal#199'))
+		) {
+			const ppunk = this.readArg(cpu, 0) >>> 0;
+			const punk = this.readArg(cpu, 1) >>> 0;
+			if (ppunk !== 0) {
+				const old = this.mem.readU32(ppunk) >>> 0;
+				if (punk !== 0 && this.callbacks.onInvokeStdcall) {
+					const vt = this.mem.readU32(punk) >>> 0;
+					const addRef = vt !== 0 ? (this.mem.readU32((vt + 4) >>> 0) >>> 0) : 0;
+					if (addRef !== 0) {
+						await this.callbacks.onInvokeStdcall(addRef, [punk]);
+					}
+				}
+				this.mem.writeU32(ppunk, punk >>> 0);
+				if (old !== 0 && this.callbacks.onInvokeStdcall) {
+					const vt = this.mem.readU32(old) >>> 0;
+					const rel = vt !== 0 ? (this.mem.readU32((vt + 8) >>> 0) >>> 0) : 0;
+					if (rel !== 0) {
+						await this.callbacks.onInvokeStdcall(rel, [old]);
+					}
+				}
+			}
+			this.returnStdcall(cpu, 0, 2);
+			return;
+		}
+		if (
+			(dll === 'shlwapi.dll' || dll === 'shcore.dll' || dll === 'api-ms-win-shcore-comhelpers-l1-1-0.dll') &&
+			(fn === 'IUnknown_SetSite' || (dll === 'shlwapi.dll' && fn === 'Ordinal#174'))
+		) {
+			const punk = this.readArg(cpu, 0) >>> 0;
+			const punkSite = this.readArg(cpu, 1) >>> 0;
+			let hr = 0x8000_4005; // E_FAIL
+			if (punk !== 0 && this.callbacks.onInvokeStdcall) {
+				const vt = this.mem.readU32(punk) >>> 0;
+				const qi = vt !== 0 ? (this.mem.readU32(vt) >>> 0) : 0;
+				if (qi !== 0) {
+					// Allocate temporary IID_IObjectWithSite ({FC4801A3-2BA9-11CF-A229-00AA003D7352}) + outPtr
+					const buf = this.mem.heapAlloc(24, true);
+					this.mem.writeU32(buf + 0, 0xfc48_01a3);
+					this.mem.writeU16(buf + 4, 0x2ba9);
+					this.mem.writeU16(buf + 6, 0x11cf);
+					this.mem.writeU8(buf + 8, 0xa2);
+					this.mem.writeU8(buf + 9, 0x29);
+					this.mem.writeU8(buf + 10, 0x00);
+					this.mem.writeU8(buf + 11, 0xaa);
+					this.mem.writeU8(buf + 12, 0x00);
+					this.mem.writeU8(buf + 13, 0x3d);
+					this.mem.writeU8(buf + 14, 0x73);
+					this.mem.writeU8(buf + 15, 0x52);
+					const outPtr = buf + 16;
+					hr = (await this.callbacks.onInvokeStdcall(qi, [punk, buf, outPtr])) >>> 0;
+					const pows = this.mem.readU32(outPtr) >>> 0;
+					this.mem.heapFree(buf);
+					if ((hr & 0x8000_0000) === 0 && pows !== 0) {
+						const owsVt = this.mem.readU32(pows) >>> 0;
+						const setSite = owsVt !== 0 ? (this.mem.readU32((owsVt + 12) >>> 0) >>> 0) : 0;
+						const release = owsVt !== 0 ? (this.mem.readU32((owsVt + 8) >>> 0) >>> 0) : 0;
+						if (setSite !== 0) {
+							hr = (await this.callbacks.onInvokeStdcall(setSite, [pows, punkSite])) >>> 0;
+						}
+						if (release !== 0) {
+							await this.callbacks.onInvokeStdcall(release, [pows]);
+						}
+					}
+				}
+			}
+			this.returnStdcall(cpu, hr >>> 0, 2);
+			return;
+		}
+		if (
+			(dll === 'shlwapi.dll' || dll === 'shcore.dll' || dll === 'api-ms-win-shcore-thread-l1-1-0.dll') &&
 			(fn === 'SHCreateThread' || fn === 'SHCreateThreadWithHandle' || (dll === 'shlwapi.dll' && fn === 'Ordinal#16'))
 		) {
 			// BOOL SHCreateThread(pfnThreadProc, pData, dwFlags, pfnCallback[, phThread])
@@ -4405,6 +4615,7 @@ export class Win32HleSubsystem {
 			if (pfnThreadProc !== 0) {
 				const created = this.threads.createThread(pfnThreadProc, pData, 0, 0);
 				hThread = created.handle;
+				await this.threads.runThreadCooperative(created);
 			} else if (pfnCallback !== 0 && !this.callbacks.onInvokeStdcall) {
 				const created = this.threads.createThread(pfnCallback, pData, 0, 0);
 				hThread = created.handle;
@@ -4414,6 +4625,22 @@ export class Win32HleSubsystem {
 			}
 			this.returnStdcall(cpu, 1, isWithHandle ? 5 : 4);
 			return;
+		}
+		if (dll === 'dcomp.dll' || (dll === 'combase.dll' && fn === 'RoGetActivationFactory')) {
+			if (
+				await this.libernt.dispatch(
+					dll === 'combase.dll' ? 'ole32.dll' : dll,
+					fn,
+					cpu,
+					this.mem,
+					this.kernel,
+					this.boundReadArg,
+					this.boundReturnStdcall,
+					this.boundReturnCdecl,
+				)
+			) {
+				return;
+			}
 		}
 		if (dll === 'dxgi.dll') {
 			if (
@@ -4826,6 +5053,10 @@ export class Win32HleSubsystem {
 				this.getUwpHost(),
 			)
 		) {
+			return;
+		}
+		if (dll === 'shdocvw.dll' && (fn === 'Ordinal#120' || fn === 'SHDesktopMessageLoop')) {
+			await this.pumpDesktopMessageLoop(cpu);
 			return;
 		}
 		if (
@@ -7154,6 +7385,26 @@ export class Win32HleSubsystem {
 				const type = this.readResIdOrName(typeArg, isWide);
 				const found = this.moduleLookup?.findResource?.(hModule, type, name);
 				if (!found) {
+					if (type === 6 && typeof name === 'number' && name > 0) {
+						// MUI-split binaries (Win10/11 explorer.exe) keep RT_STRING tables in .mui.
+						// Synthesize a valid 16-entry RT_STRING block (16 single-space UTF-16LE strings).
+						const synth = new Uint8Array(64);
+						for (let i = 0; i < 16; i++) {
+							synth[i * 4] = 1;
+							synth[i * 4 + 1] = 0;
+							synth[i * 4 + 2] = 0x20;
+							synth[i * 4 + 3] = 0;
+						}
+						const handle = this.nextResourceHandle;
+						this.nextResourceHandle += 4;
+						this.resources.set(handle, {
+							handle,
+							data: synth,
+							guestAddr: 0,
+						});
+						this.returnStdcall(cpu, handle, argc);
+						return;
+					}
 					this.mem.setLastError(1813); // ERROR_RESOURCE_TYPE_NOT_FOUND
 					this.returnStdcall(cpu, 0, argc);
 					return;
@@ -7655,6 +7906,29 @@ export class Win32HleSubsystem {
 				// HANDLE OpenSemaphoreW(DWORD dwDesiredAccess, BOOL bInheritHandle, LPCWSTR lpName)
 				this.mem.setLastError(2); // ERROR_FILE_NOT_FOUND
 				this.returnStdcall(cpu, 0, 3);
+				return;
+			}
+
+			case 'CreateSemaphoreA':
+			case 'CreateSemaphoreW':
+			case 'CreateSemaphoreExA':
+			case 'CreateSemaphoreExW': {
+				const isEx = fn === 'CreateSemaphoreExA' || fn === 'CreateSemaphoreExW';
+				const isWide = fn === 'CreateSemaphoreW' || fn === 'CreateSemaphoreExW';
+				const initialCount = this.readArg(cpu, 1) | 0;
+				const lpName = this.readArg(cpu, 3);
+				const name = lpName !== 0 ? this.readStr(lpName, isWide) : null;
+				const h = this.threads.createEvent(true, initialCount > 0, name);
+				this.mem.setLastError(0);
+				this.returnStdcall(cpu, h, isEx ? 6 : 4);
+				return;
+			}
+
+			case 'ReleaseSemaphore': {
+				// BOOL ReleaseSemaphore(HANDLE hSemaphore, LONG lReleaseCount, LPLONG lpPreviousCount)
+				const lpPrev = this.readArg(cpu, 2);
+				if (lpPrev !== 0) this.mem.writeU32(lpPrev, 1);
+				this.returnStdcall(cpu, 1, 3);
 				return;
 			}
 
@@ -9797,7 +10071,7 @@ export class Win32HleSubsystem {
 				const x = rawX === CW_USEDEFAULT ? 64 : rawX;
 				const y = rawY === CW_USEDEFAULT ? 64 : rawY;
 				const hasExplicitSize =
-					rawW !== CW_USEDEFAULT && rawW > 0 && rawW <= 4096 && rawH !== CW_USEDEFAULT && rawH > 0 && rawH <= 4096;
+					rawW !== CW_USEDEFAULT && rawW >= 0 && rawW <= 4096 && rawH !== CW_USEDEFAULT && rawH >= 0 && rawH <= 4096;
 				const isChild = (style & WS_CHILD) !== 0;
 				const hMenu = isChild
 					? 0
@@ -9805,21 +10079,21 @@ export class Win32HleSubsystem {
 						? hMenuOrId
 						: (cls && cls.menuName !== 0 ? this.loadMenuFromResource(this.mainModuleBase, cls.menuName) : 0));
 
-				const defaultW = !isChild && hWndParent === 0 ? 540 : 320;
-				const defaultH = !isChild && hWndParent === 0 ? 380 : 240;
-				const outerW = Math.max(1, rawW === CW_USEDEFAULT || rawW <= 0 || rawW > 4096 ? defaultW : rawW);
-				const outerH = Math.max(1, rawH === CW_USEDEFAULT || rawH <= 0 || rawH > 4096 ? defaultH : rawH);
+				const defaultW = !isChild && hWndParent === 0 ? 540 : 0;
+				const defaultH = !isChild && hWndParent === 0 ? 380 : 0;
+				const outerW = rawW === CW_USEDEFAULT || rawW < 0 || rawW > 4096 ? defaultW : rawW;
+				const outerH = rawH === CW_USEDEFAULT || rawH < 0 || rawH > 4096 ? defaultH : rawH;
 				const nc = this.computeNonClientInsets(style, hMenu !== 0, isChild || hWndParent !== 0);
 				const ncW = nc.left + nc.right;
 				const ncH = nc.top + nc.bottom;
-				const width = Math.max(
-					1,
-					hasExplicitSize && !isChild && hWndParent === 0 && outerW > ncW ? outerW - ncW : outerW,
-				);
-				const height = Math.max(
-					1,
-					hasExplicitSize && !isChild && hWndParent === 0 && outerH > ncH ? outerH - ncH : outerH,
-				);
+				const width =
+					outerW === 0
+						? 0
+						: Math.max(1, hasExplicitSize && !isChild && hWndParent === 0 && outerW > ncW ? outerW - ncW : outerW);
+				const height =
+					outerH === 0
+						? 0
+						: Math.max(1, hasExplicitSize && !isChild && hWndParent === 0 && outerH > ncH ? outerH - ncH : outerH);
 
 				const hwnd = this.nextHwnd;
 				this.nextHwnd += 4;
@@ -9831,7 +10105,7 @@ export class Win32HleSubsystem {
 						bgColor = brushObj.colorRef;
 					}
 				}
-				const surface = createSurface(width, height, bgColor);
+				const surface = createSurface(Math.max(1, width), Math.max(1, height), bgColor);
 
 				const win: GuestWindow = {
 					hwnd,
@@ -9970,6 +10244,11 @@ export class Win32HleSubsystem {
 					if (win.visible && !wasVisible) {
 						win.needsPaint = true;
 						win.dirty = true;
+						for (const ch of this.windows.values()) {
+							if (ch.parentHwnd === hwnd && this.isOwnerDrawControl(ch)) {
+								ch.needsPaint = true;
+							}
+						}
 						if (win.wndProc !== 0 && this.callbacks.onInvokeWndProc) {
 							const lParam = ((win.height & 0xffff) << 16) | (win.width & 0xffff);
 							await this.callbacks.onInvokeWndProc(win.wndProc, hwnd, WM_SIZE, 0, lParam >>> 0);
@@ -9987,11 +10266,15 @@ export class Win32HleSubsystem {
 				const hwnd = this.readArg(cpu, 0);
 				const win = this.windows.get(hwnd);
 				if (win) {
-					if (win.visible && win.needsPaint && win.wndProc !== 0 && this.callbacks.onInvokeWndProc) {
-						win.needsPaint = false;
-						await this.callbacks.onInvokeWndProc(win.wndProc, hwnd, WM_PAINT, 0, 0);
+					if (this.isOwnerDrawControl(win) && this.isWindowChainVisible(win)) {
+						await this.paintOwnerDrawControl(win);
+					} else {
+						if (win.visible && win.needsPaint && win.wndProc !== 0 && this.callbacks.onInvokeWndProc) {
+							win.needsPaint = false;
+							await this.callbacks.onInvokeWndProc(win.wndProc, hwnd, WM_PAINT, 0, 0);
+						}
+						this.emitFramebuffer(win);
 					}
-					this.emitFramebuffer(win);
 				}
 				this.returnStdcall(cpu, win ? 1 : 0, 1);
 				return;
@@ -10769,6 +11052,11 @@ export class Win32HleSubsystem {
 				const wParam = this.mem.readU32(lpMsg + 8);
 				const lParam = this.mem.readU32(lpMsg + 12);
 				const win = this.windows.get(hwnd);
+				if (win && message === WM_PAINT && this.isOwnerDrawControl(win) && this.isWindowChainVisible(win)) {
+					await this.paintOwnerDrawControl(win);
+					this.returnStdcall(cpu, 0, 1);
+					return;
+				}
 				if (this.callbackDepth === 0) {
 					// Tail-call WndProc/TimerProc directly onto the guest stack so modal
 					// dialogs (DialogBoxParam) opened from WM_COMMAND run at callbackDepth === 0
@@ -10819,6 +11107,14 @@ export class Win32HleSubsystem {
 			}
 
 			case 'WaitMessage': {
+				this.pumpExpiredTimers();
+				if (this.messageQueue.length === 0 && this.interactiveMode && this.callbackDepth === 0) {
+					const hasPendingPaint = [...this.windows.values()].some((w) => w.visible && w.needsPaint && w.wndProc !== 0);
+					if (!hasPendingPaint) {
+						this.waitingForMessage = true;
+						return;
+					}
+				}
 				this.returnStdcall(cpu, 1, 0);
 				return;
 			}
@@ -10939,11 +11235,16 @@ export class Win32HleSubsystem {
 
 			case 'RedrawWindow': {
 				const hwnd = this.readArg(cpu, 0);
+				const flags = this.readArg(cpu, 3);
 				const win = this.windows.get(hwnd);
 				if (win) {
 					win.needsPaint = true;
 					win.dirty = true;
-					this.emitFramebuffer(win);
+					if ((flags & 0x0100 /* RDW_UPDATENOW */) !== 0 && this.isOwnerDrawControl(win) && this.isWindowChainVisible(win)) {
+						await this.paintOwnerDrawControl(win);
+					} else {
+						this.emitFramebuffer(win);
+					}
 				}
 				this.returnStdcall(cpu, 1, 4);
 				return;
@@ -12694,11 +12995,13 @@ export class Win32HleSubsystem {
 				return;
 			}
 
-			case 'MsgWaitForMultipleObjects': {
+			case 'MsgWaitForMultipleObjects':
+			case 'MsgWaitForMultipleObjectsEx': {
+				const isEx = fn === 'MsgWaitForMultipleObjectsEx';
 				const nCount = this.readArg(cpu, 0) >>> 0;
 				const pHandles = this.readArg(cpu, 1);
-				const dwMilliseconds = this.readArg(cpu, 3) >>> 0;
-				const dwWakeMask = this.readArg(cpu, 4) >>> 0;
+				const dwMilliseconds = this.readArg(cpu, isEx ? 2 : 3) >>> 0;
+				const dwWakeMask = this.readArg(cpu, isEx ? 3 : 4) >>> 0;
 				this.pumpExpiredTimers();
 				if (this.messageQueue.length > 0) {
 					this.returnStdcall(cpu, nCount, 5);
@@ -12729,8 +13032,8 @@ export class Win32HleSubsystem {
 					this.interactiveMode &&
 					(this.callbackDepth === 0 || (this.inCooperativeThread && this.callbackDepth === 1))
 				) {
-					const hasVisible = [...this.windows.values()].some((w) => w.parentHwnd === 0 && w.visible);
-					if (hasVisible) {
+					const hasWin = [...this.windows.values()].some((w) => w.parentHwnd === 0 && (w.visible || dwMilliseconds === 0xffff_ffff));
+					if (hasWin) {
 						// Yield this frame with EIP still at the thunk so it re-enters on the next message/timer.
 						this.waitingForMessage = true;
 						return;
@@ -13384,14 +13687,16 @@ export class Win32HleSubsystem {
 						if (w.parentHwnd === 0) topLevels.push(w.hwnd);
 					}
 					for (const hwnd of topLevels) {
-						const cont = await cpu.callGuestStdcallAsync(
-							lpEnumFunc,
-							[hwnd, lParam],
-							async (addr) => {
-								await this.dispatch(cpu, addr);
-							},
-							200_000,
-						);
+						const cont = this.callbacks.onInvokeStdcall
+							? await this.callbacks.onInvokeStdcall(lpEnumFunc, [hwnd, lParam])
+							: await cpu.callGuestStdcallAsync(
+								lpEnumFunc,
+								[hwnd, lParam],
+								async (addr) => {
+									await this.dispatch(cpu, addr);
+								},
+								200_000,
+							);
 						if (cont === 0) break;
 					}
 				}
@@ -13842,9 +14147,59 @@ export class Win32HleSubsystem {
 				return;
 			}
 
+			case 'Ordinal#2530': {
+				// Windows 8.1 user32!WaitMessageEx(dwWakeMask, dwFlags) -> 2 stdcall args
+				this.pumpExpiredTimers();
+				if (this.messageQueue.length === 0) {
+					const hasPendingPaint = [...this.windows.values()].some((w) => w.visible && w.needsPaint && w.wndProc !== 0);
+					if (
+						!hasPendingPaint &&
+						this.interactiveMode &&
+						(this.callbackDepth === 0 || (this.inCooperativeThread && this.callbackDepth === 1))
+					) {
+						this.waitingForMessage = true;
+						return;
+					}
+				}
+				this.returnStdcall(cpu, 1, 2);
+				return;
+			}
+
+			case 'Ordinal#2574': {
+				// Windows 10 user32 private window check (1 stdcall arg: HWND) -> FALSE
+				this.returnStdcall(cpu, 0, 1);
+				return;
+			}
+
 			case 'Ordinal#2611': {
-				// Windows 10 user32 private shell registration (4 stdcall args) -> TRUE
-				this.returnStdcall(cpu, 1, 4);
+				// Windows 10 user32 private shell registration (3 stdcall args) -> TRUE
+				this.returnStdcall(cpu, 1, 3);
+				return;
+			}
+
+			case 'EnableMouseInPointer': {
+				// BOOL EnableMouseInPointer(BOOL fEnable) -> TRUE
+				this.returnStdcall(cpu, 1, 1);
+				return;
+			}
+
+			case 'SetWindowCompositionAttribute': {
+				// BOOL SetWindowCompositionAttribute(HWND hwnd, WINDOWCOMPOSITIONATTRIBDATA *pAttrData) -> TRUE
+				this.returnStdcall(cpu, 1, 2);
+				return;
+			}
+
+			case 'GetDpiForWindow': {
+				// UINT GetDpiForWindow(HWND hwnd) -> 96 DPI
+				this.returnStdcall(cpu, 96, 1);
+				return;
+			}
+
+			case 'GetWindowBand': {
+				// BOOL GetWindowBand(HWND hwnd, PDWORD pdwBand) -> TRUE, ZBID_DESKTOP (1)
+				const pdwBand = this.readArg(cpu, 1);
+				if (pdwBand !== 0) this.mem.writeU32(pdwBand, 1);
+				this.returnStdcall(cpu, 1, 2);
 				return;
 			}
 
@@ -18583,6 +18938,30 @@ export class Win32HleSubsystem {
 	// =========================================================================
 	private dispatchMsvcrt(cpu: X86Cpu, fn: string): void {
 		switch (fn) {
+			case '_EH_prolog': {
+				// MSVC6/Win98 SEH function prologue:
+				// EAX = __ehhandler, [ESP] = return address to caller.
+				// Pushes SEH frame { next=fs:[0], handler=EAX, trylevel=-1 },
+				// replaces caller return slot with saved EBP, sets EBP = &saved_ebp,
+				// links fs:[0] = ESP, and returns to caller.
+				const retAddr = this.mem.readU32(cpu.esp);
+				const handler = cpu.eax >>> 0;
+				const fsBase = cpu.fsBase >>> 0;
+				const oldFs0 = fsBase !== 0 ? this.mem.readU32(fsBase) : 0xffff_ffff;
+				this.mem.writeU32(cpu.esp, cpu.ebp >>> 0);
+				const newEbp = cpu.esp >>> 0;
+				cpu.push32(0xffff_ffff);
+				cpu.push32(handler);
+				cpu.push32(oldFs0);
+				if (fsBase !== 0) {
+					this.mem.writeU32(fsBase, cpu.esp >>> 0);
+				}
+				cpu.ebp = newEbp;
+				cpu.eax = oldFs0;
+				cpu.eip = retAddr >>> 0;
+				return;
+			}
+
 			case 'malloc': {
 				this.returnCdecl(cpu, this.mem.heapAlloc(this.readArg(cpu, 0), false));
 				return;
@@ -19335,6 +19714,7 @@ export class Win32HleSubsystem {
 				return;
 			}
 
+			case '__GetMainArgs':
 			case '__getmainargs':
 			case '__wgetmainargs': {
 				const pArgc = this.readArg(cpu, 0);
@@ -21269,11 +21649,50 @@ export class Win32HleSubsystem {
 				return;
 			}
 
+			case 'Ordinal#102':
+			case 'SHCoCreateInstance': {
+				// HRESULT SHCoCreateInstance(pszCLSID, pclsid, pUnkOuter, riid, ppv) -> 5 stdcall args
+				const pclsid = this.readArg(cpu, 1);
+				const pUnkOuter = this.readArg(cpu, 2);
+				const riid = this.readArg(cpu, 3);
+				const ppv = this.readArg(cpu, 4);
+				if (pclsid !== 0) {
+					// Forward to ole32!CoCreateInstance(pclsid, pUnkOuter, CLSCTX_INPROC_SERVER, riid, ppv)
+					const coArgs = [pclsid, pUnkOuter, 1, riid, ppv];
+					const handled = await this.libernt.dispatch(
+						'ole32.dll',
+						'CoCreateInstance',
+						cpu,
+						this.mem,
+						this.kernel,
+						(_c, i) => coArgs[i] ?? 0,
+						this.boundReturnStdcall,
+						this.boundReturnCdecl,
+					);
+					if (handled) return;
+				}
+				if (ppv !== 0) this.mem.writeU32(ppv, 0);
+				this.returnStdcall(cpu, 0x8004_0154, 5);
+				return;
+			}
+
+			case 'Ordinal#149': {
+				// NT4 shell32!Ordinal#149: CreateWindowExW wrapper (12 stdcall args)
+				await this.dispatchUser32(cpu, 'CreateWindowExW');
+				return;
+			}
+
 			case 'Ordinal#195': {
 				// SHFree
 				const ptr = this.readArg(cpu, 0);
 				if (ptr !== 0) this.mem.heapFree(ptr);
 				this.returnStdcall(cpu, 0, 1);
+				return;
+			}
+
+			case 'Ordinal#201':
+			case 'SHDesktopMessageLoop': {
+				await this.pumpDesktopMessageLoop(cpu);
 				return;
 			}
 
@@ -21293,6 +21712,43 @@ export class Win32HleSubsystem {
 				if (this.tryCatalogFallback(cpu, 'shell32.dll', fn)) return;
 				throw new Error(`Unimplemented shell32.dll!${fn}`);
 		}
+	}
+
+	private async pumpDesktopMessageLoop(cpu: X86Cpu): Promise<void> {
+		// BOOL SHDesktopMessageLoop(HANDLE hDesktop) -> 1 stdcall arg
+		// Pumps the Win32 message loop until WM_QUIT; yields in interactiveMode.
+		this.pumpExpiredTimers();
+		if (this.messageQueue.length === 0) {
+			await this.queryPendingControlColors();
+			for (const w of this.windows.values()) {
+				if (w.visible && w.needsPaint && w.wndProc !== 0) {
+					w.needsPaint = false;
+					if (this.callbacks.onInvokeWndProc) {
+						await this.callbacks.onInvokeWndProc(w.wndProc, w.hwnd, WM_PAINT, 0, 0);
+					}
+					return;
+				}
+			}
+		}
+		if (this.messageQueue.length > 0) {
+			const msg = this.messageQueue.shift()!;
+			if (msg.message === WM_QUIT) {
+				this.returnStdcall(cpu, 1, 1);
+				return;
+			}
+			const win = this.windows.get(msg.hwnd);
+			if (msg.message === WM_TIMER && msg.lParam !== 0 && this.callbacks.onInvokeWndProc) {
+				await this.callbacks.onInvokeWndProc(msg.lParam, msg.hwnd, msg.message, msg.wParam, msg.time);
+			} else if (win && win.wndProc !== 0 && this.callbacks.onInvokeWndProc) {
+				await this.callbacks.onInvokeWndProc(win.wndProc, msg.hwnd, msg.message, msg.wParam, msg.lParam);
+			}
+			return;
+		}
+		if (this.interactiveMode && this.callbackDepth === 0) {
+			this.waitingForMessage = true;
+			return;
+		}
+		this.returnStdcall(cpu, 1, 1);
 	}
 
 	// =========================================================================
@@ -21684,6 +22140,13 @@ export class Win32HleSubsystem {
 					this.mem.writeU32(lprc + 12, bottom >>> 0);
 				}
 				this.returnStdcall(cpu, 0, 3);
+				return;
+			}
+
+			case 'ImageList_CoCreateInstance': {
+				const ppv = this.readArg(cpu, 3) >>> 0;
+				if (ppv !== 0) this.mem.writeU32(ppv, 0);
+				this.returnStdcall(cpu, 0x8000_4002, 4); // E_NOINTERFACE
 				return;
 			}
 

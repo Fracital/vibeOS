@@ -73,6 +73,8 @@ const STATUS_BUFFER_TOO_SMALL = 0xc000_0023;
 const STATUS_OBJECT_NAME_NOT_FOUND = NtStatus.STATUS_OBJECT_NAME_NOT_FOUND;
 
 const S_OK = 0x0000_0000;
+const S_FALSE = 0x0000_0001;
+const E_FAIL = 0x8000_4005;
 const E_NOINTERFACE = 0x8000_4002;
 const E_INVALIDARG = 0x8007_0057;
 const E_OUTOFMEMORY = 0x8007_000e;
@@ -432,6 +434,60 @@ function isClsidDxDiagProvider(mem: GuestMemory, ptr: number): boolean {
 		mem.readU8(ptr + 13) === 0x46 &&
 		mem.readU8(ptr + 14) === 0x1c &&
 		mem.readU8(ptr + 15) === 0xa7
+	);
+}
+
+function isClsidRebarBandSite(mem: GuestMemory, ptr: number): boolean {
+	if (ptr === 0) return false;
+	// CLSID_RebarBandSite = {ECD4FC4D-521C-11D0-B792-00A0C90312E1}
+	return (
+		(mem.readU32(ptr) >>> 0) === 0xecd4_fc4d &&
+		mem.readU16(ptr + 4) === 0x521c &&
+		mem.readU16(ptr + 6) === 0x11d0 &&
+		mem.readU8(ptr + 8) === 0xb7 &&
+		mem.readU8(ptr + 9) === 0x92 &&
+		mem.readU8(ptr + 10) === 0x00 &&
+		mem.readU8(ptr + 11) === 0xa0 &&
+		mem.readU8(ptr + 12) === 0xc9 &&
+		mem.readU8(ptr + 13) === 0x03 &&
+		mem.readU8(ptr + 14) === 0x12 &&
+		mem.readU8(ptr + 15) === 0xe1
+	);
+}
+
+function isClsidBandSiteMenu(mem: GuestMemory, ptr: number): boolean {
+	if (ptr === 0) return false;
+	// CLSID_BandSiteMenu = {ECD4FC4E-521C-11D0-B792-00A0C90312E1}
+	return (
+		(mem.readU32(ptr) >>> 0) === 0xecd4_fc4e &&
+		mem.readU16(ptr + 4) === 0x521c &&
+		mem.readU16(ptr + 6) === 0x11d0 &&
+		mem.readU8(ptr + 8) === 0xb7 &&
+		mem.readU8(ptr + 9) === 0x92 &&
+		mem.readU8(ptr + 10) === 0x00 &&
+		mem.readU8(ptr + 11) === 0xa0 &&
+		mem.readU8(ptr + 12) === 0xc9 &&
+		mem.readU8(ptr + 13) === 0x03 &&
+		mem.readU8(ptr + 14) === 0x12 &&
+		mem.readU8(ptr + 15) === 0xe1
+	);
+}
+
+function isClsidShellDesktop(mem: GuestMemory, ptr: number): boolean {
+	if (ptr === 0) return false;
+	// CLSID_ShellDesktop = {00021400-0000-0000-C000-000000000046}
+	return (
+		(mem.readU32(ptr) >>> 0) === 0x0002_1400 &&
+		mem.readU16(ptr + 4) === 0x0000 &&
+		mem.readU16(ptr + 6) === 0x0000 &&
+		mem.readU8(ptr + 8) === 0xc0 &&
+		mem.readU8(ptr + 9) === 0x00 &&
+		mem.readU8(ptr + 10) === 0x00 &&
+		mem.readU8(ptr + 11) === 0x00 &&
+		mem.readU8(ptr + 12) === 0x00 &&
+		mem.readU8(ptr + 13) === 0x00 &&
+		mem.readU8(ptr + 14) === 0x00 &&
+		mem.readU8(ptr + 15) === 0x46
 	);
 }
 
@@ -891,6 +947,15 @@ export class LiberNtDllPack {
 		this.win3d = new Win3dEngine(this.imports, win3dOptions);
 	}
 
+	private invokeStdcallCb: ((fnAddr: number, args: number[]) => Promise<number>) | null = null;
+	private readonly bandSiteBands = new Map<number, number[]>();
+	private readonly registeredClassFactories = new Map<string, { factory: number; cookie: number }>();
+	private nextComClassCookie = 1;
+
+	setInvokeStdcallCallback(cb: ((fnAddr: number, args: number[]) => Promise<number>) | null): void {
+		this.invokeStdcallCb = cb;
+	}
+
 	setDrawThemeBackgroundCallback(
 		cb:
 			| ((
@@ -1027,8 +1092,10 @@ export class LiberNtDllPack {
 		switch (d) {
 			case 'ntdll':
 				return this.dispatchNtdll(fn, cpu, mem, kernel, readArg, returnStdcall, returnCdecl);
+			case 'dcomp':
+				return this.dispatchDcomp(fn, cpu, mem, readArg, returnStdcall);
 			case 'ole32':
-				return this.dispatchOle32(fn, cpu, mem, readArg, returnStdcall);
+				return await this.dispatchOle32(fn, cpu, mem, readArg, returnStdcall);
 			case 'oleaut32':
 				return this.dispatchOleaut32(fn, cpu, mem, readArg, returnStdcall);
 			case 'shlwapi':
@@ -2563,16 +2630,61 @@ export class LiberNtDllPack {
 		}
 	}
 
-	// =========================================================================
-	// 2a. ole32.dll
-	// =========================================================================
-	private dispatchOle32(
+	private dispatchDcomp(
 		fn: string,
 		cpu: X86Cpu,
 		mem: GuestMemory,
 		readArg: ReadArgFn,
 		returnStdcall: ReturnStdcallFn,
 	): boolean {
+		switch (fn) {
+			case 'Ordinal#1046':
+				// Win11 dcomp!Ordinal#1046(inPtr, outPtr) -> 2 stdcall args
+				returnStdcall(cpu, S_OK, 2);
+				return true;
+			case 'Ordinal#1017':
+			case 'DCompositionCreateDevice':
+			case 'DCompositionCreateDevice2':
+			case 'DCompositionCreateDevice3': {
+				// HRESULT DCompositionCreateDevice(IDXGIDevice *dxgiDevice, REFIID iid, void **dcompositionDevice)
+				const ppv = readArg(cpu, 2);
+				if (this.imports && ppv !== 0) {
+					const vt = this.getOrCreateComVtable(mem, 'IDCompositionDevice', [
+						'QueryInterface',
+						'AddRef',
+						'Release',
+						'Commit',
+						'WaitForCommitCompletion',
+						'GetFrameStatistics',
+						'CreateTargetForHwnd',
+						'CreateVisual',
+					]);
+					const obj = mem.heapAlloc(16, true);
+					mem.writeU32(obj, vt);
+					mem.writeU32(obj + 4, 1);
+					mem.writeU32(ppv, obj);
+					returnStdcall(cpu, S_OK, 3);
+					return true;
+				}
+				if (ppv !== 0) mem.writeU32(ppv, 0);
+				returnStdcall(cpu, 0x8000_4002, 3);
+				return true;
+			}
+			default:
+				return false;
+		}
+	}
+
+	// =========================================================================
+	// 2a. ole32.dll
+	// =========================================================================
+	private async dispatchOle32(
+		fn: string,
+		cpu: X86Cpu,
+		mem: GuestMemory,
+		readArg: ReadArgFn,
+		returnStdcall: ReturnStdcallFn,
+	): Promise<boolean> {
 		switch (fn) {
 			case 'CoInitialize':
 			case 'OleInitialize':
@@ -2642,9 +2754,168 @@ export class LiberNtDllPack {
 				returnStdcall(cpu, 0, 0);
 				return true;
 
+			case 'CoRegisterClassObject': {
+				// HRESULT CoRegisterClassObject(REFCLSID rclsid, LPUNKNOWN pUnk, DWORD dwClsContext, DWORD flags, LPDWORD lpdwRegister)
+				const rclsid = readArg(cpu, 0);
+				const pUnk = readArg(cpu, 1) >>> 0;
+				const lpdwRegister = readArg(cpu, 4);
+				if (rclsid !== 0 && pUnk !== 0) {
+					const key = [
+						(mem.readU32(rclsid) >>> 0).toString(16).padStart(8, '0'),
+						(mem.readU32(rclsid + 4) >>> 0).toString(16).padStart(8, '0'),
+						(mem.readU32(rclsid + 8) >>> 0).toString(16).padStart(8, '0'),
+						(mem.readU32(rclsid + 12) >>> 0).toString(16).padStart(8, '0'),
+					].join('-');
+					const cookie = this.nextComClassCookie++;
+					this.registeredClassFactories.set(key, { factory: pUnk, cookie });
+					if (this.invokeStdcallCb) {
+						const vt = mem.readU32(pUnk) >>> 0;
+						const addRef = vt !== 0 ? (mem.readU32(vt + 4) >>> 0) : 0;
+						if (addRef !== 0) await this.invokeStdcallCb(addRef, [pUnk]);
+					}
+					if (lpdwRegister !== 0) mem.writeU32(lpdwRegister, cookie);
+					returnStdcall(cpu, S_OK, 5);
+					return true;
+				}
+				if (lpdwRegister !== 0) mem.writeU32(lpdwRegister, 0);
+				returnStdcall(cpu, 0x8007_0057, 5); // E_INVALIDARG
+				return true;
+			}
+
+			case 'RoGetActivationFactory': {
+				const hstr = readArg(cpu, 0) >>> 0;
+				const ppFactory = readArg(cpu, 2) >>> 0;
+				let className = '';
+				if (hstr !== 0) {
+					const len = mem.readU32((hstr + 4) >>> 0) >>> 0;
+					const ptr = mem.readU32((hstr + 16) >>> 0) >>> 0;
+					if (ptr !== 0 && len > 0 && len < 256) {
+						className = mem.readWString(ptr, len);
+					}
+				}
+				if (this.imports && ppFactory !== 0 && className === 'WindowsUdk.UI.Themes.SystemVisualTheme') {
+					const vt = this.getOrCreateComVtable(mem, 'IWin11VisualTheme', [
+						'QueryInterface', 'AddRef', 'Release',
+						'GetIids', 'GetRuntimeClassName', 'GetTrustLevel',
+						'Slot6', 'Slot7', 'Slot8', 'Slot9', 'Slot10', 'Slot11',
+					]);
+					const obj = mem.heapAlloc(16, true);
+					mem.writeU32(obj, vt);
+					mem.writeU32(obj + 4, 1);
+					mem.writeU32(ppFactory, obj);
+					returnStdcall(cpu, S_OK, 3);
+					return true;
+				}
+				return false;
+			}
+
+			case 'RoGetAgileReference': {
+				// HRESULT RoGetAgileReference(AgileReferenceOptions options, REFIID riid, IUnknown *pUnk, IAgileReference **ppAgileReference)
+				const pUnk = readArg(cpu, 2) >>> 0;
+				const ppAgile = readArg(cpu, 3);
+				if (this.imports && pUnk !== 0 && ppAgile !== 0) {
+					const vt = this.getOrCreateComVtable(mem, 'IAgileReference', [
+						'QueryInterface',
+						'AddRef',
+						'Release',
+						'Resolve',
+					]);
+					const obj = mem.heapAlloc(16, true);
+					mem.writeU32(obj, vt);
+					mem.writeU32(obj + 4, 1);
+					mem.writeU32(obj + 8, pUnk);
+					if (this.invokeStdcallCb) {
+						const pvt = mem.readU32(pUnk) >>> 0;
+						const addRef = pvt !== 0 ? (mem.readU32(pvt + 4) >>> 0) : 0;
+						if (addRef !== 0) await this.invokeStdcallCb(addRef, [pUnk]);
+					}
+					mem.writeU32(ppAgile, obj);
+					returnStdcall(cpu, S_OK, 4);
+					return true;
+				}
+				if (ppAgile !== 0) mem.writeU32(ppAgile, 0);
+				returnStdcall(cpu, 0x8007_0057, 4);
+				return true;
+			}
+
+			case 'IAgileReference::QueryInterface': {
+				const self = readArg(cpu, 0);
+				const ppv = readArg(cpu, 2);
+				if (ppv !== 0) mem.writeU32(ppv, self);
+				const next = self !== 0 ? ((mem.readU32(self + 4) + 1) >>> 0) : 1;
+				if (self !== 0) mem.writeU32(self + 4, next);
+				returnStdcall(cpu, S_OK, 3);
+				return true;
+			}
+			case 'IAgileReference::AddRef': {
+				const self = readArg(cpu, 0);
+				const next = self !== 0 ? ((mem.readU32(self + 4) + 1) >>> 0) : 1;
+				if (self !== 0) mem.writeU32(self + 4, next);
+				returnStdcall(cpu, next, 1);
+				return true;
+			}
+			case 'IAgileReference::Release': {
+				const self = readArg(cpu, 0);
+				const cur = self !== 0 ? mem.readU32(self + 4) : 1;
+				const next = cur > 0 ? cur - 1 : 0;
+				if (self !== 0) mem.writeU32(self + 4, next);
+				returnStdcall(cpu, next, 1);
+				return true;
+			}
+			case 'IAgileReference::Resolve': {
+				const self = readArg(cpu, 0);
+				const riid = readArg(cpu, 1);
+				const ppv = readArg(cpu, 2);
+				const pUnk = self !== 0 ? (mem.readU32(self + 8) >>> 0) : 0;
+				if (pUnk !== 0 && ppv !== 0 && this.invokeStdcallCb) {
+					const pvt = mem.readU32(pUnk) >>> 0;
+					const qi = pvt !== 0 ? (mem.readU32(pvt) >>> 0) : 0;
+					if (qi !== 0) {
+						const hr = await this.invokeStdcallCb(qi, [pUnk, riid, ppv]);
+						returnStdcall(cpu, hr, 3);
+						return true;
+					}
+				}
+				if (ppv !== 0) mem.writeU32(ppv, 0);
+				returnStdcall(cpu, E_FAIL, 3);
+				return true;
+			}
+
+			case 'CoRevokeClassObject': {
+				const cookie = readArg(cpu, 0) >>> 0;
+				for (const [k, v] of this.registeredClassFactories) {
+					if (v.cookie === cookie) {
+						this.registeredClassFactories.delete(k);
+						break;
+					}
+				}
+				returnStdcall(cpu, S_OK, 1);
+				return true;
+			}
+
 			case 'CoCreateInstance': {
 				const rclsid = readArg(cpu, 0);
+				const pUnkOuterArg = readArg(cpu, 1) >>> 0;
+				const riidArg = readArg(cpu, 3);
 				const ppv = readArg(cpu, 4);
+				if (rclsid !== 0 && this.invokeStdcallCb) {
+					const key = [
+						(mem.readU32(rclsid) >>> 0).toString(16).padStart(8, '0'),
+						(mem.readU32(rclsid + 4) >>> 0).toString(16).padStart(8, '0'),
+						(mem.readU32(rclsid + 8) >>> 0).toString(16).padStart(8, '0'),
+						(mem.readU32(rclsid + 12) >>> 0).toString(16).padStart(8, '0'),
+					].join('-');
+					const reg = this.registeredClassFactories.get(key);
+					if (reg && reg.factory !== 0) {
+						const vt = mem.readU32(reg.factory) >>> 0;
+						const createInstance = vt !== 0 ? (mem.readU32(vt + 12) >>> 0) : 0; // IClassFactory::CreateInstance (slot 3)
+						if (createInstance !== 0) {
+							const hr = await this.invokeStdcallCb(createInstance, [reg.factory, pUnkOuterArg, riidArg, ppv]);
+							returnStdcall(cpu, hr, 5);
+							return true;
+						}
+					}
+				}
 				if (this.imports && isClsidDxDiagProvider(mem, rclsid)) {
 					const vtable = this.getOrCreateComVtable(mem, 'IDxDiagProvider', [
 						'QueryInterface',
@@ -2660,8 +2931,830 @@ export class LiberNtDllPack {
 					returnStdcall(cpu, S_OK, 5);
 					return true;
 				}
+				if (this.imports && isClsidRebarBandSite(mem, rclsid)) {
+					const pUnkOuter = readArg(cpu, 1);
+					const vtable = this.getOrCreateComVtable(mem, 'IRebarBandSiteUnk', [
+						'QueryInterface',
+						'AddRef',
+						'Release',
+					]);
+					const obj = mem.heapAlloc(16, true);
+					mem.writeU32(obj, vtable);
+					mem.writeU32(obj + 4, 1);
+					mem.writeU32(obj + 8, pUnkOuter >>> 0);
+					if (ppv !== 0) mem.writeU32(ppv, obj);
+					returnStdcall(cpu, S_OK, 5);
+					return true;
+				}
+				if (this.imports && isClsidBandSiteMenu(mem, rclsid)) {
+					const vtable = this.getOrCreateComVtable(mem, 'IShellService', [
+						'QueryInterface',
+						'AddRef',
+						'Release',
+						'SetOwner',
+						'Slot4',
+						'Slot5',
+						'Slot6',
+						'Slot7',
+					]);
+					const obj = mem.heapAlloc(16, true);
+					mem.writeU32(obj, vtable);
+					mem.writeU32(obj + 4, 1);
+					if (ppv !== 0) mem.writeU32(ppv, obj);
+					returnStdcall(cpu, S_OK, 5);
+					return true;
+				}
+				if (this.imports && rclsid !== 0 && (mem.readU32(rclsid) >>> 0) === 0x6162_5667) {
+					// Win8.1 CTray immersive shell helper ({61625667-893E-4707-B925-A82B528C00B8})
+					const vt = this.getOrCreateComVtable(mem, 'IWin81TrayHelper', [
+						'QueryInterface', 'AddRef', 'Release',
+						'Slot3', 'Slot4', 'Slot5', 'Slot6', 'Slot7', 'Slot8', 'Slot9', 'Slot10',
+					]);
+					const obj = mem.heapAlloc(16, true);
+					mem.writeU32(obj, vt);
+					mem.writeU32(obj + 4, 1);
+					if (ppv !== 0) mem.writeU32(ppv, obj);
+					returnStdcall(cpu, S_OK, 5);
+					return true;
+				}
+				if (this.imports && rclsid !== 0 && (mem.readU32(rclsid) >>> 0) === 0x90aa_3a4e) {
+					// CLSID_StartMenuPin / TaskbarPinnedList ({90AA3A4E-1CBA-4233-B8BB-535773D48449})
+					const vt = this.getOrCreateComVtable(mem, 'IWin11StartPin', [
+						'QueryInterface', 'AddRef', 'Release',
+						'Slot3', 'Slot4', 'Slot5', 'Slot6', 'Slot7', 'Slot8',
+						'Slot9', 'Slot10', 'Slot11', 'Slot12', 'Slot13', 'Slot14',
+						'Slot15', 'Slot16', 'Slot17', 'Slot18', 'Slot19',
+					]);
+					const obj = mem.heapAlloc(16, true);
+					mem.writeU32(obj, vt);
+					mem.writeU32(obj + 4, 1);
+					if (ppv !== 0) mem.writeU32(ppv, obj);
+					returnStdcall(cpu, S_OK, 5);
+					return true;
+				}
+				if (this.imports && isClsidShellDesktop(mem, rclsid)) {
+					const vtable = this.getOrCreateComVtable(mem, 'IShellFolder', [
+						'QueryInterface',
+						'AddRef',
+						'Release',
+						'ParseDisplayName',
+						'EnumObjects',
+						'BindToObject',
+						'BindToStorage',
+						'CompareIDs',
+						'CreateViewObject',
+						'GetAttributesOf',
+						'GetUIObjectOf',
+						'GetDisplayNameOf',
+						'SetNameOf',
+					]);
+					const obj = mem.heapAlloc(16, true);
+					mem.writeU32(obj, vtable);
+					mem.writeU32(obj + 4, 1);
+					if (ppv !== 0) mem.writeU32(ppv, obj);
+					returnStdcall(cpu, S_OK, 5);
+					return true;
+				}
 				if (ppv !== 0) mem.writeU32(ppv, 0);
 				returnStdcall(cpu, REGDB_E_CLASSNOTREG, 5);
+				return true;
+			}
+
+			case 'IDCompositionDevice::QueryInterface':
+			case 'IDCompositionTarget::QueryInterface':
+			case 'IDCompositionVisual::QueryInterface': {
+				const self = readArg(cpu, 0);
+				const ppv = readArg(cpu, 2);
+				if (ppv !== 0) mem.writeU32(ppv, self);
+				const next = self !== 0 ? ((mem.readU32(self + 4) + 1) >>> 0) : 1;
+				if (self !== 0) mem.writeU32(self + 4, next);
+				returnStdcall(cpu, S_OK, 3);
+				return true;
+			}
+			case 'IDCompositionDevice::AddRef':
+			case 'IDCompositionTarget::AddRef':
+			case 'IDCompositionVisual::AddRef': {
+				const self = readArg(cpu, 0);
+				const next = self !== 0 ? ((mem.readU32(self + 4) + 1) >>> 0) : 1;
+				if (self !== 0) mem.writeU32(self + 4, next);
+				returnStdcall(cpu, next, 1);
+				return true;
+			}
+			case 'IDCompositionDevice::Release':
+			case 'IDCompositionTarget::Release':
+			case 'IDCompositionVisual::Release': {
+				const self = readArg(cpu, 0);
+				const cur = self !== 0 ? mem.readU32(self + 4) : 1;
+				const next = cur > 0 ? cur - 1 : 0;
+				if (self !== 0) mem.writeU32(self + 4, next);
+				returnStdcall(cpu, next, 1);
+				return true;
+			}
+			case 'IDCompositionDevice::Commit':
+			case 'IDCompositionDevice::WaitForCommitCompletion':
+				returnStdcall(cpu, S_OK, 1);
+				return true;
+			case 'IDCompositionDevice::GetFrameStatistics':
+				returnStdcall(cpu, S_OK, 2);
+				return true;
+			case 'IDCompositionDevice::CreateTargetForHwnd': {
+				const ppTarget = readArg(cpu, 3);
+				if (this.imports && ppTarget !== 0) {
+					const vt = this.getOrCreateComVtable(mem, 'IDCompositionTarget', [
+						'QueryInterface', 'AddRef', 'Release', 'SetRoot',
+					]);
+					const o = mem.heapAlloc(16, true);
+					mem.writeU32(o, vt);
+					mem.writeU32(o + 4, 1);
+					mem.writeU32(ppTarget, o);
+				}
+				returnStdcall(cpu, S_OK, 4);
+				return true;
+			}
+			case 'IDCompositionDevice::CreateVisual': {
+				const ppVis = readArg(cpu, 1);
+				if (this.imports && ppVis !== 0) {
+					const vt = this.getOrCreateComVtable(mem, 'IDCompositionVisual', [
+						'QueryInterface', 'AddRef', 'Release',
+						'SetOffsetX', 'SetOffsetXAnim', 'SetOffsetY', 'SetOffsetYAnim',
+						'SetTransform', 'SetTransformMat', 'SetTransformParent',
+						'SetEffect', 'SetBitmapInterpolationMode', 'SetBorderMode',
+						'SetClip', 'SetClipRect', 'SetContent', 'AddVisual', 'RemoveVisual', 'RemoveAllVisuals',
+					]);
+					const o = mem.heapAlloc(16, true);
+					mem.writeU32(o, vt);
+					mem.writeU32(o + 4, 1);
+					mem.writeU32(ppVis, o);
+				}
+				returnStdcall(cpu, S_OK, 2);
+				return true;
+			}
+			case 'IDCompositionTarget::SetRoot':
+			case 'IDCompositionVisual::SetOffsetX':
+			case 'IDCompositionVisual::SetOffsetXAnim':
+			case 'IDCompositionVisual::SetOffsetY':
+			case 'IDCompositionVisual::SetOffsetYAnim':
+			case 'IDCompositionVisual::SetTransform':
+			case 'IDCompositionVisual::SetTransformMat':
+			case 'IDCompositionVisual::SetTransformParent':
+			case 'IDCompositionVisual::SetEffect':
+			case 'IDCompositionVisual::SetBitmapInterpolationMode':
+			case 'IDCompositionVisual::SetBorderMode':
+			case 'IDCompositionVisual::SetClip':
+			case 'IDCompositionVisual::SetClipRect':
+			case 'IDCompositionVisual::SetContent':
+			case 'IDCompositionVisual::RemoveVisual':
+				returnStdcall(cpu, S_OK, 2);
+				return true;
+			case 'IDCompositionVisual::AddVisual':
+				returnStdcall(cpu, S_OK, 4);
+				return true;
+			case 'IDCompositionVisual::RemoveAllVisuals':
+				returnStdcall(cpu, S_OK, 1);
+				return true;
+
+			case 'IWin11VisualTheme::QueryInterface': {
+				const self = readArg(cpu, 0);
+				const ppv = readArg(cpu, 2);
+				if (ppv !== 0) mem.writeU32(ppv, self);
+				const next = self !== 0 ? ((mem.readU32(self + 4) + 1) >>> 0) : 1;
+				if (self !== 0) mem.writeU32(self + 4, next);
+				returnStdcall(cpu, S_OK, 3);
+				return true;
+			}
+			case 'IWin11VisualTheme::AddRef': {
+				const self = readArg(cpu, 0);
+				const next = self !== 0 ? ((mem.readU32(self + 4) + 1) >>> 0) : 1;
+				if (self !== 0) mem.writeU32(self + 4, next);
+				returnStdcall(cpu, next, 1);
+				return true;
+			}
+			case 'IWin11VisualTheme::Release': {
+				const self = readArg(cpu, 0);
+				const cur = self !== 0 ? mem.readU32(self + 4) : 1;
+				const next = cur > 0 ? cur - 1 : 0;
+				if (self !== 0) mem.writeU32(self + 4, next);
+				returnStdcall(cpu, next, 1);
+				return true;
+			}
+			case 'IWin11VisualTheme::GetIids':
+				returnStdcall(cpu, 0x8000_4001, 3);
+				return true;
+			case 'IWin11VisualTheme::GetRuntimeClassName':
+			case 'IWin11VisualTheme::GetTrustLevel':
+				returnStdcall(cpu, 0x8000_4001, 2);
+				return true;
+			case 'IWin11VisualTheme::Slot6':
+			case 'IWin11VisualTheme::Slot7':
+			case 'IWin11VisualTheme::Slot8':
+			case 'IWin11VisualTheme::Slot9':
+			case 'IWin11VisualTheme::Slot10':
+			case 'IWin11VisualTheme::Slot11': {
+				const outPtr = readArg(cpu, 1);
+				if (outPtr !== 0) mem.writeU32(outPtr, 0);
+				returnStdcall(cpu, S_OK, 2);
+				return true;
+			}
+
+			case 'IWin81TrayHelper::QueryInterface': {
+				const self = readArg(cpu, 0);
+				const ppv = readArg(cpu, 2);
+				if (ppv !== 0) mem.writeU32(ppv, self);
+				const next = self !== 0 ? ((mem.readU32(self + 4) + 1) >>> 0) : 1;
+				if (self !== 0) mem.writeU32(self + 4, next);
+				returnStdcall(cpu, S_OK, 3);
+				return true;
+			}
+			case 'IWin81TrayHelper::AddRef': {
+				const self = readArg(cpu, 0);
+				const next = self !== 0 ? ((mem.readU32(self + 4) + 1) >>> 0) : 1;
+				if (self !== 0) mem.writeU32(self + 4, next);
+				returnStdcall(cpu, next, 1);
+				return true;
+			}
+			case 'IWin81TrayHelper::Release': {
+				const self = readArg(cpu, 0);
+				const cur = self !== 0 ? mem.readU32(self + 4) : 1;
+				const next = cur > 0 ? cur - 1 : 0;
+				if (self !== 0) mem.writeU32(self + 4, next);
+				returnStdcall(cpu, next, 1);
+				return true;
+			}
+			case 'IWin81TrayHelper::Slot3':
+			case 'IWin81TrayHelper::Slot7':
+				returnStdcall(cpu, S_OK, 4);
+				return true;
+			case 'IWin81TrayHelper::Slot4':
+			case 'IWin81TrayHelper::Slot5':
+			case 'IWin81TrayHelper::Slot6':
+			case 'IWin81TrayHelper::Slot8':
+			case 'IWin81TrayHelper::Slot9':
+			case 'IWin81TrayHelper::Slot10':
+				returnStdcall(cpu, S_OK, 2);
+				return true;
+
+			case 'IWin11StartPin::QueryInterface': {
+				const self = readArg(cpu, 0);
+				const ppv = readArg(cpu, 2);
+				if (ppv !== 0) mem.writeU32(ppv, self);
+				const next = self !== 0 ? ((mem.readU32(self + 4) + 1) >>> 0) : 1;
+				if (self !== 0) mem.writeU32(self + 4, next);
+				returnStdcall(cpu, S_OK, 3);
+				return true;
+			}
+			case 'IWin11StartPin::AddRef': {
+				const self = readArg(cpu, 0);
+				const next = self !== 0 ? ((mem.readU32(self + 4) + 1) >>> 0) : 1;
+				if (self !== 0) mem.writeU32(self + 4, next);
+				returnStdcall(cpu, next, 1);
+				return true;
+			}
+			case 'IWin11StartPin::Release': {
+				const self = readArg(cpu, 0);
+				const cur = self !== 0 ? mem.readU32(self + 4) : 1;
+				const next = cur > 0 ? cur - 1 : 0;
+				if (self !== 0) mem.writeU32(self + 4, next);
+				returnStdcall(cpu, next, 1);
+				return true;
+			}
+			case 'IWin11StartPin::Slot15': {
+				const outPtr = readArg(cpu, 2);
+				if (outPtr !== 0) mem.writeU32(outPtr, 0);
+				returnStdcall(cpu, S_OK, 3);
+				return true;
+			}
+			case 'IWin11StartPin::Slot16':
+				// IPinnedList3::Modify(this, unpin, pin, caller) -> 4 args
+				returnStdcall(cpu, S_OK, 4);
+				return true;
+			case 'IWin11StartPin::Slot18':
+				returnStdcall(cpu, S_OK, 3);
+				return true;
+			case 'IWin11StartPin::Slot19': {
+				const outPtr = readArg(cpu, 1);
+				if (outPtr !== 0) mem.writeU32(outPtr, 0);
+				returnStdcall(cpu, S_OK, 2);
+				return true;
+			}
+			case 'IWin11StartPin::Slot3': {
+				// IPinnedList3::EnumObjects(this, ppenum) -> empty IEnumFullIDList
+				const ppenum = readArg(cpu, 1);
+				if (this.imports && ppenum !== 0) {
+					const vt = this.getOrCreateComVtable(mem, 'IEnumFullIDList', [
+						'QueryInterface', 'AddRef', 'Release',
+						'Next', 'Skip', 'Reset', 'Clone',
+					]);
+					const obj = mem.heapAlloc(16, true);
+					mem.writeU32(obj, vt);
+					mem.writeU32(obj + 4, 1);
+					mem.writeU32(ppenum, obj);
+				}
+				returnStdcall(cpu, S_OK, 2);
+				return true;
+			}
+			case 'IEnumFullIDList::QueryInterface': {
+				const self = readArg(cpu, 0);
+				const ppv = readArg(cpu, 2);
+				if (ppv !== 0) mem.writeU32(ppv, self);
+				const next = self !== 0 ? ((mem.readU32(self + 4) + 1) >>> 0) : 1;
+				if (self !== 0) mem.writeU32(self + 4, next);
+				returnStdcall(cpu, S_OK, 3);
+				return true;
+			}
+			case 'IEnumFullIDList::AddRef': {
+				const self = readArg(cpu, 0);
+				const next = self !== 0 ? ((mem.readU32(self + 4) + 1) >>> 0) : 1;
+				if (self !== 0) mem.writeU32(self + 4, next);
+				returnStdcall(cpu, next, 1);
+				return true;
+			}
+			case 'IEnumFullIDList::Release': {
+				const self = readArg(cpu, 0);
+				const cur = self !== 0 ? mem.readU32(self + 4) : 1;
+				const next = cur > 0 ? cur - 1 : 0;
+				if (self !== 0) mem.writeU32(self + 4, next);
+				returnStdcall(cpu, next, 1);
+				return true;
+			}
+			case 'IEnumFullIDList::Next': {
+				const pceltFetched = readArg(cpu, 3);
+				if (pceltFetched !== 0) mem.writeU32(pceltFetched, 0);
+				returnStdcall(cpu, S_FALSE, 4);
+				return true;
+			}
+			case 'IEnumFullIDList::Skip':
+				returnStdcall(cpu, S_FALSE, 2);
+				return true;
+			case 'IEnumFullIDList::Reset':
+				returnStdcall(cpu, S_OK, 1);
+				return true;
+			case 'IEnumFullIDList::Clone': {
+				const pp = readArg(cpu, 1);
+				if (pp !== 0) mem.writeU32(pp, 0);
+				returnStdcall(cpu, 0x8000_4001, 2); // E_NOTIMPL
+				return true;
+			}
+			case 'IWin11StartPin::Slot4':
+			case 'IWin11StartPin::Slot5':
+			case 'IWin11StartPin::Slot6':
+			case 'IWin11StartPin::Slot7':
+			case 'IWin11StartPin::Slot8':
+			case 'IWin11StartPin::Slot9':
+			case 'IWin11StartPin::Slot10':
+			case 'IWin11StartPin::Slot11':
+			case 'IWin11StartPin::Slot12':
+			case 'IWin11StartPin::Slot13':
+			case 'IWin11StartPin::Slot14':
+			case 'IWin11StartPin::Slot17':
+				returnStdcall(cpu, S_OK, 2);
+				return true;
+
+			case 'IShellService::QueryInterface': {
+				const self = readArg(cpu, 0);
+				const riid = readArg(cpu, 1);
+				const ppv = readArg(cpu, 2);
+				const d1 = riid !== 0 ? (mem.readU32(riid) >>> 0) : 0;
+				if (d1 === 0x0000_0000 || d1 === 0xbcfc_e0a0 || d1 === 0x5836_fb00 || d1 === 0x8d79_a7d3) {
+					if (ppv !== 0) mem.writeU32(ppv, self);
+					const next = self !== 0 ? ((mem.readU32(self + 4) + 1) >>> 0) : 1;
+					if (self !== 0) mem.writeU32(self + 4, next);
+					returnStdcall(cpu, S_OK, 3);
+					return true;
+				}
+				if (ppv !== 0) mem.writeU32(ppv, 0);
+				returnStdcall(cpu, 0x8000_4002, 3); // E_NOINTERFACE
+				return true;
+			}
+			case 'IShellService::AddRef':
+			case 'IShellFolder::AddRef':
+			case 'IShellView::AddRef': {
+				const self = readArg(cpu, 0);
+				const next = self !== 0 ? ((mem.readU32(self + 4) + 1) >>> 0) : 1;
+				if (self !== 0) mem.writeU32(self + 4, next);
+				returnStdcall(cpu, next, 1);
+				return true;
+			}
+			case 'IShellService::Release':
+			case 'IShellFolder::Release':
+			case 'IShellView::Release': {
+				const self = readArg(cpu, 0);
+				const cur = self !== 0 ? mem.readU32(self + 4) : 1;
+				const next = cur > 0 ? cur - 1 : 0;
+				if (self !== 0) mem.writeU32(self + 4, next);
+				returnStdcall(cpu, next, 1);
+				return true;
+			}
+			case 'IShellService::SetOwner':
+				returnStdcall(cpu, S_OK, 2);
+				return true;
+			case 'IShellService::Slot4':
+			case 'IShellService::Slot5':
+			case 'IShellService::Slot6':
+				returnStdcall(cpu, S_OK, 2);
+				return true;
+			case 'IShellService::Slot7':
+				returnStdcall(cpu, S_OK, 4);
+				return true;
+
+			case 'IShellFolder::QueryInterface': {
+				const self = readArg(cpu, 0);
+				const ppv = readArg(cpu, 2);
+				if (ppv !== 0) mem.writeU32(ppv, self);
+				returnStdcall(cpu, S_OK, 3);
+				return true;
+			}
+			case 'IShellFolder::ParseDisplayName':
+				returnStdcall(cpu, E_FAIL, 7);
+				return true;
+			case 'IShellFolder::EnumObjects': {
+				const ppenum = readArg(cpu, 3);
+				if (ppenum !== 0) mem.writeU32(ppenum, 0);
+				returnStdcall(cpu, S_FALSE, 4);
+				return true;
+			}
+			case 'IShellFolder::BindToObject':
+			case 'IShellFolder::BindToStorage': {
+				const ppv = readArg(cpu, 4);
+				if (ppv !== 0) mem.writeU32(ppv, 0);
+				returnStdcall(cpu, E_FAIL, 5);
+				return true;
+			}
+			case 'IShellFolder::CompareIDs':
+				returnStdcall(cpu, S_OK, 4);
+				return true;
+			case 'IShellFolder::CreateViewObject': {
+				const ppv = readArg(cpu, 3);
+				if (this.imports && ppv !== 0) {
+					const vt = this.getOrCreateComVtable(mem, 'IShellView', [
+						'QueryInterface', 'AddRef', 'Release',
+						'GetWindow', 'ContextSensitiveHelp',
+						'TranslateAccelerator', 'EnableModeless', 'UIActivate',
+						'Refresh', 'CreateViewWindow', 'DestroyViewWindow',
+						'GetCurrentInfo', 'AddPropertySheetPages', 'SaveViewState',
+						'SelectItem', 'GetItemObject',
+					]);
+					const sv = mem.heapAlloc(16, true);
+					mem.writeU32(sv, vt);
+					mem.writeU32(sv + 4, 1);
+					mem.writeU32(ppv, sv);
+					returnStdcall(cpu, S_OK, 4);
+					return true;
+				}
+				if (ppv !== 0) mem.writeU32(ppv, 0);
+				returnStdcall(cpu, E_FAIL, 4);
+				return true;
+			}
+			case 'IShellFolder::GetAttributesOf':
+				returnStdcall(cpu, S_OK, 4);
+				return true;
+			case 'IShellFolder::GetUIObjectOf': {
+				const ppv = readArg(cpu, 6);
+				if (ppv !== 0) mem.writeU32(ppv, 0);
+				returnStdcall(cpu, E_FAIL, 7);
+				return true;
+			}
+			case 'IShellFolder::GetDisplayNameOf':
+				returnStdcall(cpu, E_FAIL, 4);
+				return true;
+			case 'IShellFolder::SetNameOf':
+				returnStdcall(cpu, E_FAIL, 6);
+				return true;
+
+			case 'IShellView::QueryInterface': {
+				const self = readArg(cpu, 0);
+				const ppv = readArg(cpu, 2);
+				if (ppv !== 0) mem.writeU32(ppv, self);
+				returnStdcall(cpu, S_OK, 3);
+				return true;
+			}
+			case 'IShellView::GetWindow': {
+				const phwnd = readArg(cpu, 1);
+				if (phwnd !== 0) mem.writeU32(phwnd, 0);
+				returnStdcall(cpu, S_OK, 2);
+				return true;
+			}
+			case 'IShellView::ContextSensitiveHelp':
+			case 'IShellView::TranslateAccelerator':
+			case 'IShellView::EnableModeless':
+			case 'IShellView::UIActivate':
+			case 'IShellView::GetCurrentInfo':
+				returnStdcall(cpu, S_OK, 2);
+				return true;
+			case 'IShellView::Refresh':
+			case 'IShellView::DestroyViewWindow':
+			case 'IShellView::SaveViewState':
+				returnStdcall(cpu, S_OK, 1);
+				return true;
+			case 'IShellView::CreateViewWindow': {
+				const phwnd = readArg(cpu, 5);
+				if (phwnd !== 0) mem.writeU32(phwnd, 0x0001_0010);
+				returnStdcall(cpu, S_OK, 6);
+				return true;
+			}
+			case 'IShellView::AddPropertySheetPages':
+				returnStdcall(cpu, S_OK, 4);
+				return true;
+			case 'IShellView::SelectItem':
+				returnStdcall(cpu, S_OK, 3);
+				return true;
+			case 'IShellView::GetItemObject': {
+				const ppv = readArg(cpu, 3);
+				if (ppv !== 0) mem.writeU32(ppv, 0);
+				returnStdcall(cpu, E_FAIL, 4);
+				return true;
+			}
+
+			case 'IRebarBandSiteUnk::QueryInterface':
+			case 'IBandSite::QueryInterface':
+			case 'IObjectWithSite::QueryInterface':
+			case 'IWinEventHandler::QueryInterface':
+			case 'IDeskBarClient::QueryInterface':
+			case 'IOleCommandTarget::QueryInterface':
+			case 'IServiceProvider::QueryInterface': {
+				const self = readArg(cpu, 0);
+				const riid = readArg(cpu, 1);
+				const ppv = readArg(cpu, 2);
+				const pUnkOuter = self !== 0 ? (mem.readU32(self + 8) >>> 0) : 0;
+				const d1 = riid !== 0 ? (mem.readU32(riid) >>> 0) : 0;
+				if (!this.imports || ppv === 0) {
+					if (ppv !== 0) mem.writeU32(ppv, 0);
+					returnStdcall(cpu, 0x8000_4002, 3); // E_NOINTERFACE
+					return true;
+				}
+				const makeStub = (iface: string, methods: string[]): number => {
+					const vt = this.getOrCreateComVtable(mem, iface, ['QueryInterface', 'AddRef', 'Release', ...methods]);
+					const o = mem.heapAlloc(16, true);
+					mem.writeU32(o, vt);
+					mem.writeU32(o + 4, 1);
+					mem.writeU32(o + 8, pUnkOuter >>> 0);
+					return o;
+				};
+				let outObj = 0;
+				let isDelegatingIface = false;
+				if (d1 === 0x0000_0000) {
+					// IID_IUnknown
+					outObj = self;
+				} else if (d1 === 0x4cf5_04b0) {
+					// IID_IBandSite
+					isDelegatingIface = true;
+					outObj = makeStub('IBandSite', [
+						'AddBand', 'EnumBands', 'QueryBand', 'SetBandState',
+						'RemoveBand', 'GetBandObject', 'SetBandSiteInfo', 'GetBandSiteInfo',
+					]);
+				} else if (d1 === 0xfc48_01a3) {
+					// IID_IObjectWithSite
+					isDelegatingIface = true;
+					outObj = makeStub('IObjectWithSite', ['SetSite', 'GetSite']);
+				} else if (d1 === 0xea5f_2d61) {
+					// IID_IWinEventHandler
+					isDelegatingIface = true;
+					outObj = makeStub('IWinEventHandler', ['OnWinEvent', 'IsWindowOwner']);
+				} else if (d1 === 0xeb0f_e175 || d1 === 0x0000_0114) {
+					// IID_IDeskBarClient or IID_IOleWindow
+					isDelegatingIface = true;
+					outObj = makeStub('IDeskBarClient', [
+						'GetWindow', 'ContextSensitiveHelp', 'SetDeskBarSite',
+						'SetModeDBC', 'UIActivateDBC', 'GetSize',
+					]);
+				} else if (d1 === 0xb722_bccb) {
+					// IID_IOleCommandTarget
+					isDelegatingIface = true;
+					outObj = makeStub('IOleCommandTarget', ['QueryStatus', 'Exec']);
+				} else if (d1 === 0x6d51_40c1) {
+					// IID_IServiceProvider
+					isDelegatingIface = true;
+					outObj = makeStub('IServiceProvider', ['QueryService']);
+				}
+				if (outObj !== 0) {
+					if (isDelegatingIface && pUnkOuter !== 0 && this.invokeStdcallCb) {
+						// COM aggregation rule: non-IUnknown QI on inner object AddRefs pUnkOuter
+						const outerVt = mem.readU32(pUnkOuter) >>> 0;
+						const outerAddRef = outerVt !== 0 ? (mem.readU32(outerVt + 4) >>> 0) : 0;
+						if (outerAddRef !== 0) {
+							await this.invokeStdcallCb(outerAddRef, [pUnkOuter]);
+						}
+					}
+					mem.writeU32(ppv, outObj);
+					returnStdcall(cpu, S_OK, 3);
+					return true;
+				}
+				mem.writeU32(ppv, 0);
+				returnStdcall(cpu, 0x8000_4002, 3); // E_NOINTERFACE
+				return true;
+			}
+
+			case 'IRebarBandSiteUnk::AddRef': {
+				const self = readArg(cpu, 0);
+				const next = self !== 0 ? ((mem.readU32(self + 4) + 1) >>> 0) : 1;
+				if (self !== 0) mem.writeU32(self + 4, next);
+				returnStdcall(cpu, next, 1);
+				return true;
+			}
+
+			case 'IBandSite::AddRef':
+			case 'IObjectWithSite::AddRef':
+			case 'IWinEventHandler::AddRef':
+			case 'IDeskBarClient::AddRef':
+			case 'IOleCommandTarget::AddRef':
+			case 'IServiceProvider::AddRef': {
+				const self = readArg(cpu, 0);
+				const pUnkOuter = self !== 0 ? (mem.readU32(self + 8) >>> 0) : 0;
+				if (pUnkOuter !== 0 && this.invokeStdcallCb) {
+					const outerVt = mem.readU32(pUnkOuter) >>> 0;
+					const outerAddRef = outerVt !== 0 ? (mem.readU32(outerVt + 4) >>> 0) : 0;
+					if (outerAddRef !== 0) {
+						const res = await this.invokeStdcallCb(outerAddRef, [pUnkOuter]);
+						returnStdcall(cpu, res, 1);
+						return true;
+					}
+				}
+				const next = self !== 0 ? ((mem.readU32(self + 4) + 1) >>> 0) : 1;
+				if (self !== 0) mem.writeU32(self + 4, next);
+				returnStdcall(cpu, next, 1);
+				return true;
+			}
+
+			case 'IRebarBandSiteUnk::Release': {
+				const self = readArg(cpu, 0);
+				const cur = self !== 0 ? mem.readU32(self + 4) : 1;
+				const next = cur > 0 ? cur - 1 : 0;
+				if (self !== 0) mem.writeU32(self + 4, next);
+				returnStdcall(cpu, next, 1);
+				return true;
+			}
+
+			case 'IBandSite::Release':
+			case 'IObjectWithSite::Release':
+			case 'IWinEventHandler::Release':
+			case 'IDeskBarClient::Release':
+			case 'IOleCommandTarget::Release':
+			case 'IServiceProvider::Release': {
+				const self = readArg(cpu, 0);
+				const pUnkOuter = self !== 0 ? (mem.readU32(self + 8) >>> 0) : 0;
+				if (pUnkOuter !== 0 && this.invokeStdcallCb) {
+					const outerVt = mem.readU32(pUnkOuter) >>> 0;
+					const outerRelease = outerVt !== 0 ? (mem.readU32(outerVt + 8) >>> 0) : 0;
+					if (outerRelease !== 0) {
+						const res = await this.invokeStdcallCb(outerRelease, [pUnkOuter]);
+						returnStdcall(cpu, res, 1);
+						return true;
+					}
+				}
+				const cur = self !== 0 ? mem.readU32(self + 4) : 1;
+				const next = cur > 0 ? cur - 1 : 0;
+				if (self !== 0) mem.writeU32(self + 4, next);
+				returnStdcall(cpu, next, 1);
+				return true;
+			}
+
+			case 'IBandSite::AddBand': {
+				const self = readArg(cpu, 0);
+				const punk = readArg(cpu, 1) >>> 0;
+				const key = (self !== 0 ? (mem.readU32(self + 8) >>> 0) : 0) || self;
+				let bands = this.bandSiteBands.get(key);
+				if (!bands) {
+					bands = [];
+					this.bandSiteBands.set(key, bands);
+				}
+				bands.push(punk);
+				if (punk !== 0 && this.invokeStdcallCb) {
+					const vt = mem.readU32(punk) >>> 0;
+					const qi = vt !== 0 ? (mem.readU32(vt) >>> 0) : 0;
+					const addRef = vt !== 0 ? (mem.readU32(vt + 4) >>> 0) : 0;
+					if (addRef !== 0) await this.invokeStdcallCb(addRef, [punk]);
+					if (qi !== 0) {
+						// Real CRebarBandSite::AddBand calls IObjectWithSite::SetSite(pBandSite) on the band
+						const scratch = mem.heapAlloc(24, true);
+						// IID_IObjectWithSite = {FC4801A3-2BA9-11CF-A229-00AA003D7352}
+						mem.writeU32(scratch + 0, 0xfc48_01a3);
+						mem.writeU16(scratch + 4, 0x2ba9);
+						mem.writeU16(scratch + 6, 0x11cf);
+						mem.writeU8(scratch + 8, 0xa2);
+						mem.writeU8(scratch + 9, 0x29);
+						mem.writeU8(scratch + 10, 0x00);
+						mem.writeU8(scratch + 11, 0xaa);
+						mem.writeU8(scratch + 12, 0x00);
+						mem.writeU8(scratch + 13, 0x3d);
+						mem.writeU8(scratch + 14, 0x73);
+						mem.writeU8(scratch + 15, 0x52);
+						const hrQi = await this.invokeStdcallCb(qi, [punk, scratch, scratch + 16]);
+						const pows = hrQi === 0 ? (mem.readU32(scratch + 16) >>> 0) : 0;
+						mem.heapFree(scratch);
+						if (pows !== 0) {
+							const owsVt = mem.readU32(pows) >>> 0;
+							const setSite = owsVt !== 0 ? (mem.readU32(owsVt + 12) >>> 0) : 0;
+							const rel = owsVt !== 0 ? (mem.readU32(owsVt + 8) >>> 0) : 0;
+							if (setSite !== 0) await this.invokeStdcallCb(setSite, [pows, key]);
+							if (rel !== 0) await this.invokeStdcallCb(rel, [pows]);
+						}
+					}
+				}
+				returnStdcall(cpu, bands.length, 2);
+				return true;
+			}
+			case 'IBandSite::EnumBands': {
+				const self = readArg(cpu, 0);
+				const uBand = readArg(cpu, 1) >>> 0;
+				const pdwBandID = readArg(cpu, 2);
+				const key = (self !== 0 ? (mem.readU32(self + 8) >>> 0) : 0) || self;
+				const bands = this.bandSiteBands.get(key) ?? [];
+				if (uBand === 0xffff_ffff) {
+					returnStdcall(cpu, bands.length, 3);
+					return true;
+				}
+				if (uBand < bands.length && bands[uBand] !== 0) {
+					if (pdwBandID !== 0) mem.writeU32(pdwBandID, uBand + 1);
+					returnStdcall(cpu, S_OK, 3);
+					return true;
+				}
+				returnStdcall(cpu, E_FAIL, 3);
+				return true;
+			}
+			case 'IBandSite::QueryBand':
+				returnStdcall(cpu, E_FAIL, 6);
+				return true;
+			case 'IBandSite::SetBandState':
+				returnStdcall(cpu, S_OK, 4);
+				return true;
+			case 'IBandSite::RemoveBand': {
+				const self = readArg(cpu, 0);
+				const dwBandID = readArg(cpu, 1) >>> 0;
+				const key = (self !== 0 ? (mem.readU32(self + 8) >>> 0) : 0) || self;
+				const bands = this.bandSiteBands.get(key);
+				if (bands && dwBandID >= 1 && dwBandID <= bands.length) {
+					bands[dwBandID - 1] = 0;
+				}
+				returnStdcall(cpu, S_OK, 2);
+				return true;
+			}
+			case 'IBandSite::SetBandSiteInfo':
+			case 'IBandSite::GetBandSiteInfo':
+				returnStdcall(cpu, S_OK, 2);
+				return true;
+			case 'IBandSite::GetBandObject': {
+				const self = readArg(cpu, 0);
+				const dwBandID = readArg(cpu, 1) >>> 0;
+				const riid = readArg(cpu, 2);
+				const ppv = readArg(cpu, 3);
+				if (ppv !== 0) mem.writeU32(ppv, 0);
+				const key = (self !== 0 ? (mem.readU32(self + 8) >>> 0) : 0) || self;
+				const bands = this.bandSiteBands.get(key);
+				const punk = bands && dwBandID >= 1 && dwBandID <= bands.length ? bands[dwBandID - 1] : 0;
+				if (punk !== 0 && this.invokeStdcallCb) {
+					const vt = mem.readU32(punk) >>> 0;
+					const qi = vt !== 0 ? (mem.readU32(vt) >>> 0) : 0;
+					if (qi !== 0) {
+						const hr = await this.invokeStdcallCb(qi, [punk, riid, ppv]);
+						returnStdcall(cpu, hr, 4);
+						return true;
+					}
+				}
+				returnStdcall(cpu, E_FAIL, 4);
+				return true;
+			}
+			case 'IObjectWithSite::SetSite':
+				returnStdcall(cpu, S_OK, 2);
+				return true;
+			case 'IObjectWithSite::GetSite': {
+				const ppv = readArg(cpu, 2);
+				if (ppv !== 0) mem.writeU32(ppv, 0);
+				returnStdcall(cpu, E_FAIL, 3);
+				return true;
+			}
+			case 'IWinEventHandler::OnWinEvent': {
+				const plRes = readArg(cpu, 5);
+				if (plRes !== 0) mem.writeU32(plRes, 0);
+				returnStdcall(cpu, S_OK, 6);
+				return true;
+			}
+			case 'IWinEventHandler::IsWindowOwner':
+				returnStdcall(cpu, S_FALSE, 2);
+				return true;
+			case 'IDeskBarClient::GetWindow': {
+				const phwnd = readArg(cpu, 1);
+				if (phwnd !== 0) mem.writeU32(phwnd, 0x0001_f001);
+				returnStdcall(cpu, S_OK, 2);
+				return true;
+			}
+			case 'IDeskBarClient::ContextSensitiveHelp':
+			case 'IDeskBarClient::SetDeskBarSite':
+			case 'IDeskBarClient::SetModeDBC':
+			case 'IDeskBarClient::UIActivateDBC':
+				returnStdcall(cpu, S_OK, 2);
+				return true;
+			case 'IDeskBarClient::GetSize':
+				returnStdcall(cpu, S_OK, 3);
+				return true;
+			case 'IOleCommandTarget::QueryStatus':
+				returnStdcall(cpu, E_FAIL, 5);
+				return true;
+			case 'IOleCommandTarget::Exec':
+				returnStdcall(cpu, S_OK, 6);
+				return true;
+			case 'IServiceProvider::QueryService': {
+				const ppv = readArg(cpu, 3);
+				if (ppv !== 0) mem.writeU32(ppv, 0);
+				returnStdcall(cpu, 0x8000_4002, 4);
 				return true;
 			}
 
@@ -4176,6 +5269,27 @@ export class LiberNtDllPack {
 				mem.writeU32(pModInfo + 0, base);
 				mem.writeU32(pModInfo + 4, 0x0001_0000);
 				mem.writeU32(pModInfo + 8, base + 0x1000);
+				returnStdcall(cpu, 1, 4);
+				return true;
+			}
+
+			case 'QueryFullProcessImageNameA':
+			case 'QueryFullProcessImageNameW': {
+				const lpExeName = readArg(cpu, 2);
+				const lpdwSize = readArg(cpu, 3);
+				const maxChars = lpdwSize !== 0 ? mem.readU32(lpdwSize) >>> 0 : 0;
+				const path = 'C:\\Windows\\explorer.exe';
+				if (lpExeName === 0 || lpdwSize === 0 || maxChars === 0) {
+					returnStdcall(cpu, 0, 4);
+					return true;
+				}
+				const out = path.slice(0, Math.max(0, maxChars - 1));
+				if (isWide) {
+					mem.writeWString(lpExeName, out);
+				} else {
+					mem.writeCString(lpExeName, out);
+				}
+				mem.writeU32(lpdwSize, out.length >>> 0);
 				returnStdcall(cpu, 1, 4);
 				return true;
 			}

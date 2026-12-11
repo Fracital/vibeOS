@@ -246,10 +246,18 @@ export class LwjglBridge {
 	readonly fogColor = new Float32Array([0.7, 0.8, 1.0, 1.0]);
 	clearColor = [0, 0, 0, 1];
 	boundTexture = 0;
+	private proxyTexWidth = 0;
+	private proxyTexHeight = 0;
 	activeTextureUnit = 0;
 	boundBuffer = 0;
 	boundFramebuffer = 0;
 	boundProgram = 0;
+
+	// Client-side vertex array pointers (for Minecraft BufferBuilder / glDrawArrays)
+	private readonly clientStates = new Set<number>();
+	private vertexPtr: { size: number; type: number; stride: number; data: Uint8Array } | null = null;
+	private texCoordPtr: { size: number; type: number; stride: number; data: Uint8Array } | null = null;
+	private colorPtr: { size: number; type: number; stride: number; data: Uint8Array } | null = null;
 
 	// Immediate-mode vertex buffer (9 floats per vertex: x, y, z, u, v, r, g, b, a)
 	private immMode = -1;
@@ -690,9 +698,11 @@ export class LwjglBridge {
 			if (dm?.nativeData) this.resize(dm.nativeData.width, dm.nativeData.height);
 			return undefined;
 		});
-		reg(disp, 'getDesktopDisplayMode', () =>
-			vm.createObject('org/lwjgl/opengl/DisplayMode', { width: this.width, height: this.height, bpp: 32, freq: 60 })
-		);
+		const makeCurrentDisplayMode = () =>
+			vm.createObject('org/lwjgl/opengl/DisplayMode', { width: this.width, height: this.height, bpp: 32, freq: 60 });
+		reg(disp, 'getDesktopDisplayMode', () => makeCurrentDisplayMode());
+		reg(disp, 'getDisplayMode', () => makeCurrentDisplayMode());
+		reg(disp, 'setIcon', () => 1);
 		reg(disp, 'setVSyncEnabled', (args) => {
 			this.vsync = Boolean(args[0]);
 			return undefined;
@@ -725,9 +735,40 @@ export class LwjglBridge {
 		reg(dmCls, 'getFrequency', () => 60);
 
 		// org.lwjgl.opengl.GLContext & ContextCapabilities
-		reg('org/lwjgl/opengl/GLContext', 'getCapabilities', () =>
-			vm.createObject('org/lwjgl/opengl/ContextCapabilities')
-		);
+		let cachedCaps: unknown = null;
+		reg('org/lwjgl/opengl/GLContext', 'getCapabilities', () => {
+			if (!cachedCaps) {
+				const caps = vm.createObject('org/lwjgl/opengl/ContextCapabilities') as { fields?: Map<string, unknown> };
+				if (caps?.fields) {
+					for (const flag of [
+						'OpenGL11',
+						'OpenGL12',
+						'OpenGL13',
+						'OpenGL14',
+						'OpenGL15',
+						'OpenGL20',
+						'OpenGL21',
+						'OpenGL30',
+						'GL_ARB_multitexture',
+						'GL_ARB_vertex_buffer_object',
+						'GL_ARB_framebuffer_object',
+						'GL_EXT_framebuffer_object',
+						'GL_ARB_shader_objects',
+						'GL_ARB_vertex_shader',
+						'GL_ARB_fragment_shader',
+						'GL_EXT_blend_func_separate',
+						'GL_ARB_texture_non_power_of_two',
+					]) {
+						caps.fields.set(`${flag}:Z`, 1);
+					}
+				}
+				cachedCaps = caps;
+			}
+			return cachedCaps;
+		});
+
+		// org.lwjgl.BufferChecks safety net
+		reg('org/lwjgl/BufferChecks', 'checkFunctionAddress', () => undefined);
 
 		// org.lwjgl.opengl.GL11
 		const gl11 = 'org/lwjgl/opengl/GL11';
@@ -926,37 +967,203 @@ export class LwjglBridge {
 			this.gl?.texParameterf(Number(a[0]), Number(a[1]), Number(a[2]));
 		});
 		reg(gl11, 'glTexImage2D', (a) => {
-			const gl = this.gl;
-			if (!gl) return;
 			const target = Number(a[0]);
 			const level = Number(a[1]);
-			const internalFormat = Number(a[2]) === 0x1908 ? gl.RGBA : gl.RGBA;
 			const w = Number(a[3]);
 			const h = Number(a[4]);
 			const border = Number(a[5]);
+			if (target === 0x8064) {
+				// GL_PROXY_TEXTURE_2D probe (used by Minecraft.getGLMaximumTextureSize)
+				const maxSize = this.gl ? Number(this.gl.getParameter(this.gl.MAX_TEXTURE_SIZE)) || 4096 : 4096;
+				if (w > 0 && h > 0 && w <= maxSize && h <= maxSize) {
+					this.proxyTexWidth = w;
+					this.proxyTexHeight = h;
+				} else {
+					this.proxyTexWidth = 0;
+					this.proxyTexHeight = 0;
+				}
+				return;
+			}
+			const gl = this.gl;
+			if (!gl) return;
+			const internalFormat = gl.RGBA;
 			const format = gl.RGBA;
 			const type = gl.UNSIGNED_BYTE;
-			const pixels = vm.extractByteBuffer(a[8]);
+			let pixels = vm.extractByteBuffer(a[8]);
+			if (!pixels) {
+				const ib = vm.extractIntBuffer(a[8]);
+				if (ib) pixels = new Uint8Array(ib.buffer, ib.byteOffset, ib.byteLength);
+			}
 			gl.texImage2D(target, level, internalFormat, w, h, border, format, type, pixels);
 		});
 		reg(gl11, 'glTexSubImage2D', (a) => {
 			const gl = this.gl;
 			if (!gl) return;
-			const pixels = vm.extractByteBuffer(a[8]);
+			let pixels = vm.extractByteBuffer(a[8]);
+			if (!pixels) {
+				const ib = vm.extractIntBuffer(a[8]);
+				if (ib) pixels = new Uint8Array(ib.buffer, ib.byteOffset, ib.byteLength);
+			}
 			if (pixels) {
 				gl.texSubImage2D(Number(a[0]), Number(a[1]), Number(a[2]), Number(a[3]), Number(a[4]), Number(a[5]), gl.RGBA, gl.UNSIGNED_BYTE, pixels);
 			}
 		});
-		reg(gl11, 'glDrawArrays', (a) => {
-			this.drawCalls++;
-			this.verticesSubmitted += Number(a[2]);
-			this.gl?.drawArrays(Number(a[0]), Number(a[1]), Number(a[2]));
+		reg(gl11, 'glPixelStorei', () => undefined);
+		reg(gl11, 'glTexEnvi', () => undefined);
+		reg(gl11, 'glTexEnvf', () => undefined);
+		reg(gl11, 'glTexEnv', () => undefined);
+		reg(gl11, 'glTexGeni', () => undefined);
+		reg(gl11, 'glTexGen', () => undefined);
+		reg(gl11, 'glLight', () => undefined);
+		reg(gl11, 'glLightModel', () => undefined);
+		reg(gl11, 'glLightModelf', () => undefined);
+		reg(gl11, 'glColorMaterial', () => undefined);
+		reg(gl11, 'glPolygonMode', () => undefined);
+		reg(gl11, 'glLogicOp', () => undefined);
+		reg(gl11, 'glGenLists', (a) => {
+			const base = this.nextId;
+			this.nextId += Math.max(1, Number(a[0]) | 0);
+			return base;
 		});
-		reg(gl11, 'glEnableClientState', () => undefined);
-		reg(gl11, 'glDisableClientState', () => undefined);
-		reg(gl11, 'glVertexPointer', () => undefined);
-		reg(gl11, 'glTexCoordPointer', () => undefined);
-		reg(gl11, 'glColorPointer', () => undefined);
+		reg(gl11, 'glNewList', () => undefined);
+		reg(gl11, 'glEndList', () => undefined);
+		reg(gl11, 'glCallList', () => undefined);
+		reg(gl11, 'glDeleteLists', () => undefined);
+		reg(gl11, 'glPushAttrib', () => undefined);
+		reg(gl11, 'glPopAttrib', () => undefined);
+		reg(gl11, 'glFlush', () => {
+			this.gl?.flush();
+		});
+		reg(gl11, 'glFinish', () => {
+			this.gl?.finish();
+		});
+		reg(gl11, 'glReadPixels', () => undefined);
+		reg(gl11, 'glCopyTexSubImage2D', () => undefined);
+		reg(gl11, 'glGetTexLevelParameteri', (a) => {
+			const pname = Number(a[2]);
+			if (pname === 0x1000) return this.proxyTexWidth; // GL_TEXTURE_WIDTH
+			if (pname === 0x1001) return this.proxyTexHeight; // GL_TEXTURE_HEIGHT
+			return 0;
+		});
+		reg(gl11, 'glGetTexImage', () => undefined);
+		reg(gl11, 'glIsEnabled', (a) => (this.caps.get(Number(a[0])) ? 1 : 0));
+		reg(gl11, 'glStencilFunc', (a) => {
+			this.gl?.stencilFunc(Number(a[0]), Number(a[1]), Number(a[2]));
+		});
+		reg(gl11, 'glStencilOp', (a) => {
+			this.gl?.stencilOp(Number(a[0]), Number(a[1]), Number(a[2]));
+		});
+		reg(gl11, 'glStencilMask', (a) => {
+			this.gl?.stencilMask(Number(a[0]));
+		});
+		reg(gl11, 'glClearStencil', (a) => {
+			this.gl?.clearStencil(Number(a[0]));
+		});
+		const readPtrComp = (dv: DataView, byteOff: number, type: number, normalized: boolean): number => {
+			if (byteOff < 0 || byteOff + 1 > dv.byteLength) return 0;
+			switch (type) {
+				case 0x1406: // GL_FLOAT
+					return byteOff + 4 <= dv.byteLength ? dv.getFloat32(byteOff, true) : 0;
+				case 0x1401: // GL_UNSIGNED_BYTE
+					return normalized ? dv.getUint8(byteOff) / 255 : dv.getUint8(byteOff);
+				case 0x1400: // GL_BYTE
+					return normalized ? Math.max(-1, dv.getInt8(byteOff) / 127) : dv.getInt8(byteOff);
+				case 0x1402: // GL_SHORT
+					return byteOff + 2 <= dv.byteLength ? dv.getInt16(byteOff, true) : 0;
+				case 0x1403: // GL_UNSIGNED_SHORT
+					return byteOff + 2 <= dv.byteLength ? dv.getUint16(byteOff, true) : 0;
+				case 0x1404: // GL_INT
+					return byteOff + 4 <= dv.byteLength ? dv.getInt32(byteOff, true) : 0;
+				case 0x1405: // GL_UNSIGNED_INT
+					return byteOff + 4 <= dv.byteLength ? dv.getUint32(byteOff, true) : 0;
+				default:
+					return byteOff + 4 <= dv.byteLength ? dv.getFloat32(byteOff, true) : 0;
+			}
+		};
+		const glTypeSize = (type: number): number => {
+			if (type === 0x1400 || type === 0x1401) return 1;
+			if (type === 0x1402 || type === 0x1403) return 2;
+			return 4;
+		};
+		reg(gl11, 'glDrawArrays', (a) => {
+			const mode = Number(a[0]);
+			const first = Number(a[1]);
+			const count = Number(a[2]);
+			if (count <= 0) return;
+			if (this.clientStates.has(0x8074) && this.vertexPtr) {
+				const vp = this.vertexPtr;
+				const vDv = new DataView(vp.data.buffer, vp.data.byteOffset, vp.data.byteLength);
+				const vCompBytes = glTypeSize(vp.type);
+				const vStride = vp.stride > 0 ? vp.stride : vp.size * vCompBytes;
+				const tp = this.clientStates.has(0x8078) ? this.texCoordPtr : null;
+				const tDv = tp ? new DataView(tp.data.buffer, tp.data.byteOffset, tp.data.byteLength) : null;
+				const tCompBytes = tp ? glTypeSize(tp.type) : 4;
+				const tStride = tp ? (tp.stride > 0 ? tp.stride : tp.size * tCompBytes) : 0;
+				const cp = this.clientStates.has(0x8076) ? this.colorPtr : null;
+				const cDv = cp ? new DataView(cp.data.buffer, cp.data.byteOffset, cp.data.byteLength) : null;
+				const cCompBytes = cp ? glTypeSize(cp.type) : 1;
+				const cStride = cp ? (cp.stride > 0 ? cp.stride : cp.size * cCompBytes) : 0;
+
+				this.glBegin(mode);
+				for (let i = first; i < first + count; i++) {
+					if (tp && tDv) {
+						const to = i * tStride;
+						const u = readPtrComp(tDv, to, tp.type, false);
+						const v = tp.size > 1 ? readPtrComp(tDv, to + tCompBytes, tp.type, false) : 0;
+						this.glTexCoord2f(u, v);
+					}
+					if (cp && cDv) {
+						const co = i * cStride;
+						const norm = cp.type !== 0x1406;
+						const r = readPtrComp(cDv, co, cp.type, norm);
+						const g = cp.size > 1 ? readPtrComp(cDv, co + cCompBytes, cp.type, norm) : 1;
+						const b = cp.size > 2 ? readPtrComp(cDv, co + cCompBytes * 2, cp.type, norm) : 1;
+						const al = cp.size > 3 ? readPtrComp(cDv, co + cCompBytes * 3, cp.type, norm) : 1;
+						this.glColor4f(r, g, b, al);
+					}
+					const vo = i * vStride;
+					const x = readPtrComp(vDv, vo, vp.type, false);
+					const y = vp.size > 1 ? readPtrComp(vDv, vo + vCompBytes, vp.type, false) : 0;
+					const z = vp.size > 2 ? readPtrComp(vDv, vo + vCompBytes * 2, vp.type, false) : 0;
+					this.glVertex3f(x, y, z);
+				}
+				this.glEnd();
+				return;
+			}
+			this.drawCalls++;
+			this.verticesSubmitted += count;
+			this.gl?.drawArrays(mode, first, count);
+		});
+		reg(gl11, 'glEnableClientState', (a) => {
+			this.clientStates.add(Number(a[0]));
+		});
+		reg(gl11, 'glDisableClientState', (a) => {
+			this.clientStates.delete(Number(a[0]));
+		});
+		reg(gl11, 'glVertexPointer', (a) => {
+			const data = a.length >= 4 ? vm.extractByteBuffer(a[3]) : vm.extractByteBuffer(a[2]);
+			if (!data) return;
+			const size = Number(a[0]);
+			const type = a.length >= 4 ? Number(a[1]) : 0x1406;
+			const stride = a.length >= 4 ? Number(a[2]) : Number(a[1]);
+			this.vertexPtr = { size, type, stride, data };
+		});
+		reg(gl11, 'glTexCoordPointer', (a) => {
+			const data = a.length >= 4 ? vm.extractByteBuffer(a[3]) : vm.extractByteBuffer(a[2]);
+			if (!data) return;
+			const size = Number(a[0]);
+			const type = a.length >= 4 ? Number(a[1]) : 0x1406;
+			const stride = a.length >= 4 ? Number(a[2]) : Number(a[1]);
+			this.texCoordPtr = { size, type, stride, data };
+		});
+		reg(gl11, 'glColorPointer', (a) => {
+			const data = a.length >= 4 ? vm.extractByteBuffer(a[3]) : vm.extractByteBuffer(a[2]);
+			if (!data) return;
+			const size = Number(a[0]);
+			const type = a.length >= 4 ? Number(a[1]) : 0x1401;
+			const stride = a.length >= 4 ? Number(a[2]) : Number(a[1]);
+			this.colorPtr = { size, type, stride, data };
+		});
 		reg(gl11, 'glNormalPointer', () => undefined);
 
 		// GL13 / GL14 / GL15 / ARBVertexBufferObject
@@ -964,7 +1171,18 @@ export class LwjglBridge {
 			this.activeTextureUnit = Number(a[0]);
 			this.gl?.activeTexture(this.activeTextureUnit);
 		});
+		reg('org/lwjgl/opengl/GL13', 'glClientActiveTexture', () => undefined);
+		reg('org/lwjgl/opengl/GL13', 'glMultiTexCoord2f', () => undefined);
+		reg('org/lwjgl/opengl/ARBMultitexture', 'glActiveTextureARB', (a) => {
+			this.activeTextureUnit = Number(a[0]);
+			this.gl?.activeTexture(this.activeTextureUnit);
+		});
+		reg('org/lwjgl/opengl/ARBMultitexture', 'glClientActiveTextureARB', () => undefined);
+		reg('org/lwjgl/opengl/ARBMultitexture', 'glMultiTexCoord2fARB', () => undefined);
 		reg('org/lwjgl/opengl/GL14', 'glBlendFuncSeparate', (a) => {
+			this.gl?.blendFuncSeparate(Number(a[0]), Number(a[1]), Number(a[2]), Number(a[3]));
+		});
+		reg('org/lwjgl/opengl/EXTBlendFuncSeparate', 'glBlendFuncSeparateEXT', (a) => {
 			this.gl?.blendFuncSeparate(Number(a[0]), Number(a[1]), Number(a[2]), Number(a[3]));
 		});
 
@@ -1073,9 +1291,32 @@ export class LwjglBridge {
 				const id = Number(a[1]);
 				this.gl?.bindRenderbuffer(Number(a[0]), id === 0 ? null : (this.renderbuffers.get(id) ?? null));
 			});
+			reg(cls, `glRenderbufferStorage${suffix}`, (a) => {
+				this.gl?.renderbufferStorage(Number(a[0]), Number(a[1]), Number(a[2]), Number(a[3]));
+			});
+			reg(cls, `glFramebufferRenderbuffer${suffix}`, (a) => {
+				const rb = this.renderbuffers.get(Number(a[3])) ?? null;
+				this.gl?.framebufferRenderbuffer(Number(a[0]), Number(a[1]), Number(a[2]), rb);
+			});
+			reg(cls, `glDeleteFramebuffers${suffix}`, (a) => {
+				const id = Number(a[0]);
+				const fb = this.framebuffers.get(id);
+				if (fb) this.gl?.deleteFramebuffer(fb);
+				this.framebuffers.delete(id);
+			});
+			reg(cls, `glDeleteRenderbuffers${suffix}`, (a) => {
+				const id = Number(a[0]);
+				const rb = this.renderbuffers.get(id);
+				if (rb) this.gl?.deleteRenderbuffer(rb);
+				this.renderbuffers.delete(id);
+			});
+			reg(cls, `glGenerateMipmap${suffix}`, (a) => {
+				this.gl?.generateMipmap(Number(a[0]));
+			});
 		};
 		bindFboClass('org/lwjgl/opengl/GL30', '');
 		bindFboClass('org/lwjgl/opengl/EXTFramebufferObject', 'EXT');
+		bindFboClass('org/lwjgl/opengl/ARBFramebufferObject', '');
 
 		// org.lwjgl.input.Keyboard
 		const kb = 'org/lwjgl/input/Keyboard';
@@ -1136,13 +1377,20 @@ export class LwjglBridge {
 			this.mouseY = Number(a[1]);
 		});
 
-		// org.lwjgl.Sys
+		// org.lwjgl.Sys & SysImplementation
 		const sys = 'org/lwjgl/Sys';
 		reg(sys, 'getTimerResolution', () => 1000n);
 		reg(sys, 'getTime', () => BigInt(Math.floor(performance.now())));
 		reg(sys, 'getVersion', () => vm.createString('2.9.4-vibeDOS'));
 		reg(sys, 'getClipboard', () => vm.createString(''));
 		reg(sys, 'openURL', () => 1);
+		for (const sysImpl of ['org/lwjgl/DefaultSysImplementation', 'org/lwjgl/WindowsSysImplementation', 'org/lwjgl/LinuxSysImplementation']) {
+			reg(sysImpl, 'getJNIVersion', () => 24);
+			reg(sysImpl, 'getPointerSize', () => 8);
+			reg(sysImpl, 'getTimerResolution', () => 1000n);
+			reg(sysImpl, 'getTime', () => BigInt(Math.floor(performance.now())));
+			reg(sysImpl, 'setDebug', () => undefined);
+		}
 
 		// org.lwjgl.openal.AL / AL10 / AL11 / ALC10
 		reg('org/lwjgl/openal/AL', 'create', () => {

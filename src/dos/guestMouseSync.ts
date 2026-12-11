@@ -25,6 +25,10 @@ const KNOWN_WINNT_WIN32K_OFFSETS: readonly number[] = [
 	0x039c39e8, // Windows 2000
 ];
 
+const KNOWN_WINXP_WIN32K_OFFSETS: readonly number[] = [
+	0x0387ba38, // Windows XP SP3 (gptCursorAsync)
+];
+
 // 10-byte constant header immediately preceding USER.EXE ptCursor across Win 1.01..Win ME.
 const WIN16_USER_PREFIX = [0x01, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00] as const;
 
@@ -34,7 +38,7 @@ const WIN32K_BITMASK_HI = 0xfefcf8f0 | 0; // f0 f8 fc fe
 
 const DEFAULT_SCAN_INTERVAL_MS = 500;
 
-export type GuestKernelMouseKind = 'sandboxp' | 'win16-user' | 'winnt-win32k';
+export type GuestKernelMouseKind = 'sandboxp' | 'win16-user' | 'winnt-win32k' | 'winxp-win32k';
 
 export interface GuestKernelMouseTarget {
 	kind: GuestKernelMouseKind;
@@ -214,6 +218,51 @@ function scanWin16User(ram: Uint8Array, w: number, h: number): number {
 	return -1;
 }
 
+function validateWinXpWin32kAt(ram: Uint8Array, addr: number, w: number, h: number): boolean {
+	if (addr < 16 || addr + 56 > ram.length || (addr & 3) !== 0) return false;
+	// Windows XP win32k!gptCursorAsync layout:
+	// -16..-4: four zero dwords
+	// +0: x (0 <= x < w), +4: y (0 <= y < h), +8: gtimeCursorAsync (> 0)
+	// +12..+44: nine zero dwords (including grcCursorClip.left=0, top=0 at +40/+44)
+	// +48: grcCursorClip.right === w, +52: grcCursorClip.bottom === h
+	if (readI32(ram, addr + 48) !== w || readI32(ram, addr + 52) !== h) return false;
+	if (readI32(ram, addr + 40) !== 0 || readI32(ram, addr + 44) !== 0) return false;
+	const x = readI32(ram, addr);
+	const y = readI32(ram, addr + 4);
+	if (x < 0 || x >= w || y < 0 || y >= h) return false;
+	if (readI32(ram, addr + 8) === 0) return false;
+	for (let off = -16; off <= -4; off += 4) {
+		if (readI32(ram, addr + off) !== 0) return false;
+	}
+	for (let off = 12; off <= 36; off += 4) {
+		if (readI32(ram, addr + off) !== 0) return false;
+	}
+	return true;
+}
+
+function scanWinXpWin32k(ram: Uint8Array, w: number, h: number): number {
+	if (ram.length < 72) return -1;
+	if ((ram.byteOffset & 3) === 0) {
+		const i32 = new Int32Array(ram.buffer, ram.byteOffset, ram.byteLength >>> 2);
+		const limit = i32.length - 1;
+		for (let idx = 16; idx < limit; idx++) {
+			if (i32[idx] === w && i32[idx + 1] === h && i32[idx - 1] === 0 && i32[idx - 2] === 0) {
+				const addr = (idx - 12) << 2;
+				if (validateWinXpWin32kAt(ram, addr, w, h)) {
+					return addr;
+				}
+			}
+		}
+		return -1;
+	}
+	for (let addr = 16; addr + 56 <= ram.length; addr += 4) {
+		if (validateWinXpWin32kAt(ram, addr, w, h)) {
+			return addr;
+		}
+	}
+	return -1;
+}
+
 function scanWinNtWin32k(ram: Uint8Array, w: number, h: number): number {
 	if (ram.length < 48) return -1;
 	// Use a 32-bit view when aligned so scanning 256 MB takes only a few milliseconds.
@@ -274,6 +323,13 @@ export function detectGuestKernelMouse(
 		}
 	}
 
+	for (let i = 0; i < KNOWN_WINXP_WIN32K_OFFSETS.length; i++) {
+		const off = KNOWN_WINXP_WIN32K_OFFSETS[i];
+		if (validateWinXpWin32kAt(ram, off, w, h)) {
+			return { kind: 'winxp-win32k', addr: off, screenWidth: w, screenHeight: h };
+		}
+	}
+
 	const win16Addr = scanWin16User(ram, w, h);
 	if (win16Addr >= 0) {
 		return { kind: 'win16-user', addr: win16Addr, screenWidth: w, screenHeight: h };
@@ -282,6 +338,11 @@ export function detectGuestKernelMouse(
 	const winNtAddr = scanWinNtWin32k(ram, w, h);
 	if (winNtAddr >= 0) {
 		return { kind: 'winnt-win32k', addr: winNtAddr, screenWidth: w, screenHeight: h };
+	}
+
+	const winXpAddr = scanWinXpWin32k(ram, w, h);
+	if (winXpAddr >= 0) {
+		return { kind: 'winxp-win32k', addr: winXpAddr, screenWidth: w, screenHeight: h };
 	}
 
 	return null;
@@ -347,6 +408,8 @@ export class GuestKernelMouseSync {
 				return validateWin16UserAt(ram, target.addr, w, h, false);
 			case 'winnt-win32k':
 				return validateWinNtWin32kAt(ram, target.addr, w, h);
+			case 'winxp-win32k':
+				return validateWinXpWin32kAt(ram, target.addr, w, h);
 		}
 	}
 
@@ -404,6 +467,7 @@ export class GuestKernelMouseSync {
 				if (t.addr + 4 > ram.length) return null;
 				return { x: readI16(ram, t.addr), y: readI16(ram, t.addr + 2) };
 			case 'winnt-win32k':
+			case 'winxp-win32k':
 				if (t.addr + 8 > ram.length) return null;
 				return { x: readI32(ram, t.addr), y: readI32(ram, t.addr + 4) };
 		}
@@ -413,7 +477,7 @@ export class GuestKernelMouseSync {
 		if (target.kind === 'win16-user') {
 			writeI16(ram, target.addr, x);
 			writeI16(ram, target.addr + 2, y);
-		} else if (target.kind === 'winnt-win32k') {
+		} else if (target.kind === 'winnt-win32k' || target.kind === 'winxp-win32k') {
 			writeI32(ram, target.addr, x);
 			writeI32(ram, target.addr + 4, y);
 		}
@@ -458,10 +522,10 @@ export class GuestKernelMouseSync {
 		}
 
 		// Pre-offset kernel cursor by -nudgeX and send a single-pixel nudgeX hardware delta.
-		// The guest OS mouse ISR adds nudgeX to land on exact (tx, ty) while running its
-		// native cursor redraw, WM_MOUSEMOVE, WM_NCHITTEST, and hover state pipeline.
+		// On Windows XP (winxp-win32k), Enhance Pointer Precision scales a 1px delta to 0px while
+		// still firing the cursor redraw / WM_MOUSEMOVE pipeline, so write exact (tx, ty) directly!
 		const nudgeX = tx > 0 ? 1 : -1;
-		const preX = tx - nudgeX;
+		const preX = target.kind === 'winxp-win32k' ? tx : tx - nudgeX;
 
 		// If the guest has not yet consumed an already-queued nudge of the same sign,
 		// update kernel RAM in place without queuing another delta packet so fast host
