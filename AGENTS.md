@@ -89,3 +89,57 @@ STYLE.md before changing anything. When a rule here conflicts with a tool defaul
 - After changing anything in `src/dom/`, open at least one window, one game and the
   emulator and check the browser console. Validate a narrow and a wide viewport.
 - Do not add further dependencies, build tooling, or test frameworks without asking first.
+
+## vibeBox Native as the test harness
+
+Agents run vibeDOS machines with `vibebox run` (rust/crates/vibe-box) instead of the Node
+scripts. One binary runs both engines on the same snapshot and steps: `--engine=rust` (vibe-dev
+on vibe-cpu, the default) and `--engine=legacy` (the TypeScript engine in src/dos, bundled by
+rolldown and run in an embedded V8 isolate). `--engine=node` keeps the old Node path for
+comparison only.
+
+Build: `CARGO_TARGET_DIR=/home/dev/.cache/vibeos-cargo-target cargo build --release -p vibe-box`
+in `rust/`; the binary is `/home/dev/.cache/vibeos-cargo-target/release/vibebox`. The first
+legacy run bundles src/dos into `~/.cache/vibebox/legacy/vibedos.mjs` (about 0.6 s); later
+runs rebuild only when a bundled source is newer.
+
+Measured on devbox 2026-12-11 (load average 5 to 8, three rotated rounds), command to first
+PNG: msdos 14 ms rust, 95 ms legacy, 446 ms node; winxp 46 ms rust, 328 ms legacy, 1073 ms node.
+The legacy engine runs the TypeScript code 5 to 25 percent faster than node (msdos 19.9 against
+16.0 MIPS, winxp 10.6 against 10.1).
+
+```
+vibebox list                                  # presets, states and disks
+vibebox run msdos --run 2000000 --type 'dir\r' --run 20000000 --png out.png
+vibebox run --engine=legacy winxp --ms 5000 --png xp.png
+vibebox run --window winxp                    # GTK4 window, keyboard and mouse, F12 perf overlay
+vibebox run --window --html-ui winxp          # the VM window chrome drawn by vibe-html
+vibebox ui all --diff                         # vibeBox UI scenes against browser references
+```
+
+Steps run in order: `--run N` (instructions), `--ms N` (real time), `--frames N` (60 Hz frames
+with render timing), `--type TEXT` (`\r` is Enter), `--png PATH`, `--save PATH` (VDS1 snapshot,
+legacy engine). Options:
+
+- `--disk N=img`, `--vext PATH|URL|none`, `--cpus N`: presets set these; streamed disks read
+  packs from `~/.cache/vibeos-vpack`.
+- `--breakpoint 0xADDR`: stop when ip reaches ADDR and print the registers; on a terminal,
+  `c` continue, `s` step, `r [N]` rewind, `w PATH` save, `p PATH` png, `d` delete, `q` stop.
+- `--rewind`: a checkpoint every 5 s that keeps only the changed 4 KiB pages of the snapshot
+  (18.9 MB against a 111 MB base on Windows XP); a crash rewinds to the newest one. Legacy
+  engine only until vibe-dev can save a running machine.
+- `--trace-dll NAME`: log every guest kernel HLE call (src/dos/guestKernelHle.ts) whose
+  `module.dll!Export` name contains NAME, with its arguments, and the per-trap counts at the end.
+- `--diff`: restore the snapshot on both engines, run them in 100,000-instruction slices and
+  report the first CPU state and frame divergence, with MIPS for each.
+- `--screenshot-diff DIR`: compare every `--png` with `DIR/<same name>` (the first run saves it).
+- `--perf`: FPS, MIPS, render time and RSS once a second, the V8 heap for the legacy engine.
+
+### Hot reload
+
+`vibebox run --engine=legacy --hot <preset>` (headless) or with `--window` watches every file
+in the legacy bundle (src/dos and legacy/engine.ts, about 50 files, polled every 300 ms). On a
+change it saves the running machine, rebuilds the bundle, starts a fresh V8 isolate on it and
+restores the machine there, so the guest keeps running with the edited code: 340 ms save,
+350 ms bundle and 280 ms restore on Windows XP. A bundle or load error keeps the old engine
+running and prints the error. The Rust engine has no hot reload yet; rebuild with cargo.

@@ -202,6 +202,13 @@ the Rust interpreter restores in 0.9 ms and runs 18.2 MIPS; with `--legacy` the 
 restores in 70.8 ms and runs 14.5 MIPS. Both reach the `A>` prompt after the directory listing.
 The Cranelift JIT (vibe-jit) is not in this path yet.
 
+Since 2026-12-11 `--legacy` (`--engine=legacy`) no longer starts node: rust/crates/vibe-box/src/legacy.rs
+embeds V8 (the `v8` crate, 152.2) and loads src/dos bundled by legacy/bundle.mjs as an ES module, in
+the same process and the same GTK4 window as the Rust engine (`--window`). AGENTS.md lists the flags
+and the measurements. vibeBox Native's own UI (manager, settings, VM window, status bar, Windows XP
+boot screen, About) is Rust in rust/crates/vibe-box/src/ui driving vibe-html; `vibebox ui all --diff`
+compares each scene with Chromium's rendering of the browser vibeBox.
+
 ## Phases
 
 | Phase | Work | Gate |
