@@ -6164,6 +6164,41 @@ export class Win32HleSubsystem {
 			return;
 		}
 		if (dll === 'mscoree.dll') {
+			if (fn === '_CorExeMain') {
+				// the image is a .NET assembly: run it on the TypeScript CLR, then exit the process
+				const base = this.mainModuleBase;
+				const sizeOfImage = this.mem.readU32(base + this.mem.readU32(base + 0x3C) + 0x50);
+				const image = this.mem.readBytes(base, sizeOfImage);
+				const { runManagedProcess, splitCommandLine } = await import('../clr/host');
+				const argv = splitCommandLine(this.commandLineStr);
+				const path = this.moduleLookup?.getModuleFileName?.(base) ?? this.mainModulePath;
+				const res = await runManagedProcess(image, {
+					path,
+					args: argv.slice(1),
+					write: (_stream, text) => this.writeStdout(text),
+					readAssembly: async (name, dir) => {
+						for (const ext of ['.dll', '.exe']) {
+							try {
+								const posix = this.kernel.objectManager.windowsToPosix(`${dir}${name}${ext}`);
+								if (await this.kernel.fs.exists(posix)) return await this.kernel.fs.readFileBytes(posix);
+							} catch {
+								// unreadable candidates fall through to the next extension
+							}
+						}
+						return null;
+					},
+				});
+				this.exitCode = res.exitCode;
+				this.exited = true;
+				cpu.halted = true;
+				this.notifyProcessExit(res.exitCode, 'exit-process');
+				return;
+			}
+			if (fn === '_CorDllMain') {
+				// managed DLLs are loaded by the CLR host from their files; DllMain only has to succeed
+				this.returnStdcall(cpu, 1, 3);
+				return;
+			}
 			if (fn === 'CorExitProcess') {
 				const code = this.readArg(cpu, 0) | 0;
 				this.exitCode = code;
