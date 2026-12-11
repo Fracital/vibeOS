@@ -2,7 +2,7 @@
 // Parses real regf base blocks, hbin cells, nk keys, lf/lh/li/ri subkey lists,
 // vk values (inline, normal, and db big-data segments), and mounts them into NtRegistry.
 
-import type { NtRegistry } from './registry';
+import type { NtRegistry, RegLazySource } from './registry';
 import { RegValueType, type RegValue } from './types';
 
 const REGF_SIGNATURE = 0x66676572; // 'regf' LE
@@ -197,6 +197,137 @@ function readBigDataBytes(
 	return written === expectedSize ? out : out.subarray(0, written);
 }
 
+interface RegfNkHeader {
+	name: string;
+	lastWrittenFiletime: bigint;
+	subkeysCount: number;
+	subkeysListOffset: number;
+	valuesCount: number;
+	valuesListOffset: number;
+}
+
+function readNkHeader(bytes: Uint8Array, view: DataView, cellOffset: number): RegfNkHeader | null {
+	const cell = getCellPayload(bytes, view, cellOffset);
+	if (!cell || cell.length < 0x4c) return null;
+	if (view.getUint16(cell.offset, true) !== SIG_NK) return null;
+	const flags = view.getUint16(cell.offset + 0x02, true);
+	const nameLen = view.getUint16(cell.offset + 0x48, true);
+	let name = '';
+	if (nameLen > 0 && cell.offset + 0x4c + nameLen <= cell.offset + cell.length) {
+		name =
+			(flags & NK_FLAG_COMP_NAME) !== 0
+				? readAscii(bytes, cell.offset + 0x4c, nameLen)
+				: readUtf16Le(bytes, cell.offset + 0x4c, nameLen, false);
+	}
+	return {
+		name,
+		lastWrittenFiletime: view.getBigUint64(cell.offset + 0x04, true),
+		subkeysCount: view.getUint32(cell.offset + 0x14, true),
+		subkeysListOffset: view.getUint32(cell.offset + 0x1c, true),
+		valuesCount: view.getUint32(cell.offset + 0x24, true),
+		valuesListOffset: view.getUint32(cell.offset + 0x28, true),
+	};
+}
+
+function parseVkCell(bytes: Uint8Array, view: DataView, cellOffset: number, skip: () => void): ParsedRegfValue | null {
+	const cell = getCellPayload(bytes, view, cellOffset);
+	if (!cell || cell.length < 20 || view.getUint16(cell.offset, true) !== SIG_VK) {
+		skip();
+		return null;
+	}
+
+	const nameLen = view.getUint16(cell.offset + 0x02, true);
+	const rawDataSize = view.getUint32(cell.offset + 0x04, true);
+	const dataOffset = view.getUint32(cell.offset + 0x08, true);
+	const rawType = view.getUint32(cell.offset + 0x0c, true);
+	const flags = view.getUint16(cell.offset + 0x10, true);
+
+	let name = '';
+	if (nameLen > 0 && cell.offset + 0x14 + nameLen <= cell.offset + cell.length) {
+		name =
+			(flags & VK_FLAG_COMP_NAME) !== 0
+				? readAscii(bytes, cell.offset + 0x14, nameLen)
+				: readUtf16Le(bytes, cell.offset + 0x14, nameLen, false);
+	}
+
+	const isInline = (rawDataSize & VK_DATA_INLINE_MASK) !== 0;
+	const dataSize = rawDataSize & 0x7fffffff;
+
+	let rawBytes: Uint8Array;
+	if (dataSize === 0) {
+		rawBytes = new Uint8Array(0);
+	} else if (isInline) {
+		const inlineLen = Math.min(dataSize, 4);
+		rawBytes = bytes.slice(cell.offset + 0x08, cell.offset + 0x08 + inlineLen);
+	} else {
+		const dataCell = getCellPayload(bytes, view, dataOffset);
+		if (!dataCell) {
+			skip();
+			rawBytes = new Uint8Array(0);
+		} else if (dataSize > 16344 && dataCell.length >= 8 && view.getUint16(dataCell.offset, true) === SIG_DB) {
+			rawBytes = readBigDataBytes(bytes, view, dataCell.offset, dataCell.length, dataSize) ?? new Uint8Array(0);
+		} else {
+			const copyLen = Math.min(dataSize, dataCell.length);
+			rawBytes = bytes.slice(dataCell.offset, dataCell.offset + copyLen);
+		}
+	}
+
+	return {
+		name,
+		rawType,
+		value: decodeRegValue(rawType, rawBytes),
+	};
+}
+
+function readNkValues(bytes: Uint8Array, view: DataView, nk: RegfNkHeader, skip: () => void): ParsedRegfValue[] {
+	const values: ParsedRegfValue[] = [];
+	if (nk.valuesCount === 0 || nk.valuesListOffset === INVALID_CELL_OFFSET) return values;
+	const valListCell = getCellPayload(bytes, view, nk.valuesListOffset);
+	if (!valListCell) {
+		skip();
+		return values;
+	}
+	const maxVals = Math.min(nk.valuesCount, Math.floor(valListCell.length / 4));
+	for (let i = 0; i < maxVals; i++) {
+		const parsed = parseVkCell(bytes, view, view.getUint32(valListCell.offset + i * 4, true), skip);
+		if (parsed) values.push(parsed);
+	}
+	return values;
+}
+
+function collectSubkeyOffsets(bytes: Uint8Array, view: DataView, listCellOffset: number, depth: number, skip: () => void): number[] {
+	if (depth > 8) return [];
+	const cell = getCellPayload(bytes, view, listCellOffset);
+	if (!cell || cell.length < 4) {
+		skip();
+		return [];
+	}
+	const sig = view.getUint16(cell.offset, true);
+	const count = view.getUint16(cell.offset + 2, true);
+	const offsets: number[] = [];
+
+	if (sig === SIG_LF || sig === SIG_LH) {
+		const maxEntries = Math.min(count, Math.floor((cell.length - 4) / 8));
+		for (let i = 0; i < maxEntries; i++) {
+			offsets.push(view.getUint32(cell.offset + 4 + i * 8, true));
+		}
+	} else if (sig === SIG_LI) {
+		const maxEntries = Math.min(count, Math.floor((cell.length - 4) / 4));
+		for (let i = 0; i < maxEntries; i++) {
+			offsets.push(view.getUint32(cell.offset + 4 + i * 4, true));
+		}
+	} else if (sig === SIG_RI) {
+		const maxEntries = Math.min(count, Math.floor((cell.length - 4) / 4));
+		for (let i = 0; i < maxEntries; i++) {
+			const childListOffset = view.getUint32(cell.offset + 4 + i * 4, true);
+			for (const off of collectSubkeyOffsets(bytes, view, childListOffset, depth + 1, skip)) offsets.push(off);
+		}
+	} else {
+		skip();
+	}
+	return offsets;
+}
+
 export function parseRegfHive(bytes: Uint8Array, options: ParseRegfOptions = {}): ParsedRegfHive {
 	if (!isRegfHive(bytes)) {
 		throw new Error('Invalid Windows registry hive: missing regf header signature');
@@ -227,148 +358,27 @@ export function parseRegfHive(bytes: Uint8Array, options: ParseRegfOptions = {})
 	};
 	const visitedKeys = new Set<number>();
 
-	const parseVkCell = (cellOffset: number): ParsedRegfValue | null => {
-		const cell = getCellPayload(bytes, view, cellOffset);
-		if (!cell || cell.length < 20) {
-			stats.skippedCells++;
-			return null;
-		}
-		if (view.getUint16(cell.offset, true) !== SIG_VK) {
-			stats.skippedCells++;
-			return null;
-		}
-
-		const nameLen = view.getUint16(cell.offset + 0x02, true);
-		const rawDataSize = view.getUint32(cell.offset + 0x04, true);
-		const dataOffset = view.getUint32(cell.offset + 0x08, true);
-		const rawType = view.getUint32(cell.offset + 0x0c, true);
-		const flags = view.getUint16(cell.offset + 0x10, true);
-
-		let name = '';
-		if (nameLen > 0 && cell.offset + 0x14 + nameLen <= cell.offset + cell.length) {
-			name =
-				(flags & VK_FLAG_COMP_NAME) !== 0
-					? readAscii(bytes, cell.offset + 0x14, nameLen)
-					: readUtf16Le(bytes, cell.offset + 0x14, nameLen, false);
-		}
-
-		const isInline = (rawDataSize & VK_DATA_INLINE_MASK) !== 0;
-		const dataSize = rawDataSize & 0x7fffffff;
-
-		let rawBytes: Uint8Array;
-		if (dataSize === 0) {
-			rawBytes = new Uint8Array(0);
-		} else if (isInline) {
-			const inlineLen = Math.min(dataSize, 4);
-			rawBytes = bytes.slice(cell.offset + 0x08, cell.offset + 0x08 + inlineLen);
-		} else {
-			const dataCell = getCellPayload(bytes, view, dataOffset);
-			if (!dataCell) {
-				stats.skippedCells++;
-				rawBytes = new Uint8Array(0);
-			} else if (dataSize > 16344 && dataCell.length >= 8 && view.getUint16(dataCell.offset, true) === SIG_DB) {
-				rawBytes = readBigDataBytes(bytes, view, dataCell.offset, dataCell.length, dataSize) ?? new Uint8Array(0);
-			} else {
-				const copyLen = Math.min(dataSize, dataCell.length);
-				rawBytes = bytes.slice(dataCell.offset, dataCell.offset + copyLen);
-			}
-		}
-
-		stats.valueCount++;
-		return {
-			name,
-			rawType,
-			value: decodeRegValue(rawType, rawBytes),
-		};
-	};
-
-	const collectSubkeyOffsets = (listCellOffset: number, depth: number): number[] => {
-		if (depth > 8) return [];
-		const cell = getCellPayload(bytes, view, listCellOffset);
-		if (!cell || cell.length < 4) {
-			stats.skippedCells++;
-			return [];
-		}
-		const sig = view.getUint16(cell.offset, true);
-		const count = view.getUint16(cell.offset + 2, true);
-		const offsets: number[] = [];
-
-		if (sig === SIG_LF || sig === SIG_LH) {
-			const maxEntries = Math.min(count, Math.floor((cell.length - 4) / 8));
-			for (let i = 0; i < maxEntries; i++) {
-				offsets.push(view.getUint32(cell.offset + 4 + i * 8, true));
-			}
-		} else if (sig === SIG_LI) {
-			const maxEntries = Math.min(count, Math.floor((cell.length - 4) / 4));
-			for (let i = 0; i < maxEntries; i++) {
-				offsets.push(view.getUint32(cell.offset + 4 + i * 4, true));
-			}
-		} else if (sig === SIG_RI) {
-			const maxEntries = Math.min(count, Math.floor((cell.length - 4) / 4));
-			for (let i = 0; i < maxEntries; i++) {
-				const childListOffset = view.getUint32(cell.offset + 4 + i * 4, true);
-				const childOffsets = collectSubkeyOffsets(childListOffset, depth + 1);
-				for (const off of childOffsets) {
-					offsets.push(off);
-				}
-			}
-		} else {
-			stats.skippedCells++;
-		}
-		return offsets;
+	const skip = (): void => {
+		stats.skippedCells++;
 	};
 
 	const parseNkCell = (cellOffset: number, depth: number): ParsedRegfKey | null => {
 		if (depth > maxDepth || stats.keyCount >= maxKeys) return null;
 		if (visitedKeys.has(cellOffset)) return null;
-
-		const cell = getCellPayload(bytes, view, cellOffset);
-		if (!cell || cell.length < 0x4c) {
-			stats.skippedCells++;
+		const nk = readNkHeader(bytes, view, cellOffset);
+		if (!nk) {
+			skip();
 			return null;
 		}
-		if (view.getUint16(cell.offset, true) !== SIG_NK) {
-			stats.skippedCells++;
-			return null;
-		}
-
 		visitedKeys.add(cellOffset);
 		stats.keyCount++;
 
-		const flags = view.getUint16(cell.offset + 0x02, true);
-		const lastWrittenFiletime = view.getBigUint64(cell.offset + 0x04, true);
-		const subkeysCount = view.getUint32(cell.offset + 0x14, true);
-		const subkeysListOffset = view.getUint32(cell.offset + 0x1c, true);
-		const valuesCount = view.getUint32(cell.offset + 0x24, true);
-		const valuesListOffset = view.getUint32(cell.offset + 0x28, true);
-		const nameLen = view.getUint16(cell.offset + 0x48, true);
-
-		let name = '';
-		if (nameLen > 0 && cell.offset + 0x4c + nameLen <= cell.offset + cell.length) {
-			name =
-				(flags & NK_FLAG_COMP_NAME) !== 0
-					? readAscii(bytes, cell.offset + 0x4c, nameLen)
-					: readUtf16Le(bytes, cell.offset + 0x4c, nameLen, false);
-		}
-
-		const values: ParsedRegfValue[] = [];
-		if (valuesCount > 0 && valuesListOffset !== INVALID_CELL_OFFSET) {
-			const valListCell = getCellPayload(bytes, view, valuesListOffset);
-			if (valListCell) {
-				const maxVals = Math.min(valuesCount, Math.floor(valListCell.length / 4));
-				for (let i = 0; i < maxVals; i++) {
-					const vkOffset = view.getUint32(valListCell.offset + i * 4, true);
-					const parsedVal = parseVkCell(vkOffset);
-					if (parsedVal) values.push(parsedVal);
-				}
-			} else {
-				stats.skippedCells++;
-			}
-		}
+		const values = readNkValues(bytes, view, nk, skip);
+		stats.valueCount += values.length;
 
 		const subkeys: ParsedRegfKey[] = [];
-		if (subkeysCount > 0 && subkeysListOffset !== INVALID_CELL_OFFSET) {
-			const childOffsets = collectSubkeyOffsets(subkeysListOffset, 0);
+		if (nk.subkeysCount > 0 && nk.subkeysListOffset !== INVALID_CELL_OFFSET) {
+			const childOffsets = collectSubkeyOffsets(bytes, view, nk.subkeysListOffset, 0, skip);
 			for (const childOffset of childOffsets) {
 				if (stats.keyCount >= maxKeys) break;
 				const child = parseNkCell(childOffset, depth + 1);
@@ -377,8 +387,8 @@ export function parseRegfHive(bytes: Uint8Array, options: ParseRegfOptions = {})
 		}
 
 		return {
-			name,
-			lastWrittenFiletime,
+			name: nk.name,
+			lastWrittenFiletime: nk.lastWrittenFiletime,
 			subkeys,
 			values,
 		};
@@ -486,4 +496,84 @@ export function mountRegfHive(
 		keysMounted,
 		valuesMounted,
 	};
+}
+
+// A regf hive read one key at a time, for mountRegfHiveLazy.
+export class RegfLazyHive {
+	readonly bytes: Uint8Array;
+	readonly rootOffset: number;
+	private readonly view: DataView;
+	private readonly noop = (): void => {};
+
+	constructor(bytes: Uint8Array) {
+		if (!isRegfHive(bytes)) throw new Error('Invalid Windows registry hive: missing regf header signature');
+		this.bytes = bytes;
+		this.view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+		this.rootOffset = this.view.getUint32(0x24, true);
+	}
+
+	private header(offset: number): RegfNkHeader | null {
+		return readNkHeader(this.bytes, this.view, offset);
+	}
+
+	// subkeys of the key at offset by name, with their cell offsets
+	children(offset: number): Array<{ name: string; offset: number }> {
+		const nk = this.header(offset);
+		if (!nk || nk.subkeysCount === 0 || nk.subkeysListOffset === INVALID_CELL_OFFSET) return [];
+		const out: Array<{ name: string; offset: number }> = [];
+		for (const off of collectSubkeyOffsets(this.bytes, this.view, nk.subkeysListOffset, 0, this.noop)) {
+			const child = this.header(off);
+			if (child && child.name) out.push({ name: child.name, offset: off });
+		}
+		return out;
+	}
+
+	child(offset: number, name: string): number | null {
+		const want = name.toLowerCase();
+		return this.children(offset).find((c) => c.name.toLowerCase() === want)?.offset ?? null;
+	}
+
+	values(offset: number): ParsedRegfValue[] {
+		const nk = this.header(offset);
+		return nk ? readNkValues(this.bytes, this.view, nk, this.noop) : [];
+	}
+
+	source(offset: number): RegLazySource {
+		return {
+			load: () => ({
+				values: this.values(offset).map((v) => ({ name: v.name, value: v.value })),
+				subkeys: this.children(offset).map((c) => ({ name: c.name, source: this.source(c.offset) })),
+			}),
+		};
+	}
+}
+
+// mountRegfHive without the up-front parse: keys are read when a lookup reaches them. Also
+// gives HKEY_CLASSES_ROOT the SOFTWARE hive's Classes key (the view advapi32 merges in for
+// HKCR\CLSID, file types and ProgIDs) and a SYSTEM hive's active ControlSet00N as
+// CurrentControlSet, as the eager mount does.
+export function mountRegfHiveLazy(
+	registry: NtRegistry,
+	mountPoint: string,
+	bytes: Uint8Array,
+	options: MountRegfOptions = {},
+): MountRegfResult {
+	const hive = new RegfLazyHive(bytes);
+	const baseMount = mountPoint.replace(/\\+$/, '');
+	const upper = baseMount.toUpperCase();
+	registry.attachLazySource(baseMount, hive.source(hive.rootOffset));
+	const top = hive.children(hive.rootOffset);
+	if (upper === 'HKLM\\SOFTWARE') {
+		const classes = top.find((c) => c.name.toLowerCase() === 'classes');
+		if (classes) registry.attachLazySource('HKCR', hive.source(classes.offset));
+	}
+	if ((options.aliasCurrentControlSet ?? true) && upper === 'HKLM\\SYSTEM' && !top.some((c) => c.name.toLowerCase() === 'currentcontrolset')) {
+		const select = top.find((c) => c.name.toLowerCase() === 'select');
+		const current = select ? hive.values(select.offset).find((v) => v.name.toLowerCase() === 'current') : undefined;
+		const activeNum = current && current.value.type === RegValueType.REG_DWORD && current.value.data > 0 ? current.value.data : 1;
+		const expected = `controlset${String(activeNum).padStart(3, '0')}`;
+		const set = top.find((c) => c.name.toLowerCase() === expected) ?? top.find((c) => /^controlset\d{3}$/i.test(c.name));
+		if (set) registry.attachLazySource(`${baseMount}\\CurrentControlSet`, hive.source(set.offset));
+	}
+	return { mountPoint: baseMount, keysMounted: top.length, valuesMounted: 0 };
 }

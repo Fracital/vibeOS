@@ -9,7 +9,7 @@ import {
 	type MountedVmDisk,
 	type VmDiskWriteEvent,
 } from '../dom/vmDiskMount';
-import { isRegfHive, mountRegfHive, parseRegfHive, resolveStandardHiveMountPoint } from './regfParser';
+import { isRegfHive, mountRegfHiveLazy, resolveStandardHiveMountPoint } from './regfParser';
 import { NtRegistry } from './registry';
 import type { NtFsLike, NtFsStat, WindowsVersionKey } from './types';
 import {
@@ -1399,8 +1399,7 @@ export class WindowsPrefixManager {
 
 				if (hiveBytes && isRegfHive(hiveBytes)) {
 					try {
-						const parsed = parseRegfHive(hiveBytes);
-						const mountRes = mountRegfHive(registry, mountPoint, parsed);
+						const mountRes = mountRegfHiveLazy(registry, mountPoint, hiveBytes);
 						mountedHiveBlobs.push({ mountPoint, bytes: hiveBytes });
 						installedHives.push({
 							name: hiveEntry.name,
@@ -1580,7 +1579,7 @@ export class WindowsPrefixManager {
 		const memHives = this.memoryHives.get(id);
 		if (memHives && memHives.length > 0) {
 			for (const h of memHives) {
-				const res = mountRegfHive(registry, h.mountPoint, h.bytes);
+				const res = mountRegfHiveLazy(registry, h.mountPoint, h.bytes);
 				hivesLoaded++;
 				keysMounted += res.keysMounted;
 				valuesMounted += res.valuesMounted;
@@ -1602,8 +1601,10 @@ export class WindowsPrefixManager {
 			try {
 				const bytes = await fs.readFileBytes(fullPath);
 				if (!isRegfHive(bytes)) continue;
-				const mountPoint = resolveStandardHiveMountPoint(name);
-				const res = mountRegfHive(registry, mountPoint, bytes);
+				// the account's NTUSER is HKCU; a default profile copy is only a template
+				if (/^ntuser/i.test(name) && /default/i.test(name)) continue;
+				const mountPoint = /^ntuser/i.test(name) ? 'HKCU' : resolveStandardHiveMountPoint(name);
+				const res = mountRegfHiveLazy(registry, mountPoint, bytes);
 				loadedBlobs.push({ mountPoint, bytes });
 				hivesLoaded++;
 				keysMounted += res.keysMounted;

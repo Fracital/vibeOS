@@ -15,7 +15,7 @@ registerHooks({
 
 const { NtRegistry } = await import('./registry.ts');
 const { RegValueType } = await import('./types.ts');
-const { isRegfHive, parseRegfHive, mountRegfHive, resolveStandardHiveMountPoint } = await import('./regfParser.ts');
+const { isRegfHive, parseRegfHive, mountRegfHive, mountRegfHiveLazy, resolveStandardHiveMountPoint } = await import('./regfParser.ts');
 const {
 	CatalogMetadataIndex,
 	clearWindowsCatalogCache,
@@ -434,6 +434,63 @@ test('regfParser parses real binary regf hives (nk, lf/lh/li/ri, vk inline/norma
 	});
 	mountRegfHive(reg, 'HKLM\\SYSTEM', systemHive);
 	assert.equal(reg.queryString('HKLM\\SYSTEM\\CurrentControlSet\\Control', 'SystemStartOptions'), 'NOEXECUTE=OPTIN');
+});
+
+test('lazy hive mount reads keys on first access, merges SOFTWARE\\Classes into HKCR and aliases CurrentControlSet', () => {
+	const softwareHive = buildTestRegfHive({
+		name: 'ROOT',
+		listType: 'lh',
+		subkeys: [
+			{
+				name: 'Classes',
+				listType: 'lf',
+				subkeys: [
+					{ name: '.txt', values: [{ name: '', type: RegValueType.REG_SZ, data: 'txtfile' }] },
+					{
+						name: 'CLSID',
+						subkeys: [
+							{
+								name: '{00000000-0000-0000-0000-000000000001}',
+								subkeys: [{ name: 'InprocServer32', values: [{ name: '', type: RegValueType.REG_EXPAND_SZ, data: '%SystemRoot%\\system32\\x.dll' }] }],
+							},
+						],
+					},
+				],
+			},
+			{
+				name: 'Microsoft',
+				subkeys: [{ name: 'Windows NT', subkeys: [{ name: 'CurrentVersion', values: [{ name: 'ProductName', type: RegValueType.REG_SZ, data: 'Windows 7 Ultimate' }] }] }],
+			},
+		],
+	});
+	const reg = new NtRegistry('/home/user/.vibedos/prefixes/win7');
+	const res = mountRegfHiveLazy(reg, 'HKLM\\SOFTWARE', softwareHive);
+	assert.equal(res.keysMounted, 2);
+	const cv = 'HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion';
+	// the hive overrides the seeded default product name
+	assert.equal(reg.queryString(cv, 'ProductName'), 'Windows 7 Ultimate');
+	// a write after the mount wins over the hive
+	reg.setValue(cv, 'ProductName', { type: RegValueType.REG_SZ, data: 'Changed' });
+	assert.equal(reg.queryString(cv, 'ProductName'), 'Changed');
+	assert.equal(reg.queryString('HKCR\\CLSID\\{00000000-0000-0000-0000-000000000001}\\InprocServer32', ''), '%SystemRoot%\\system32\\x.dll');
+	assert.equal(reg.queryString('HKLM\\SOFTWARE\\Classes\\.txt', ''), 'txtfile');
+	assert.ok(reg.enumSubKeys('HKCR').includes('CLSID'));
+	assert.equal(reg.hasKey('HKCR\\CLSID\\{missing}'), false);
+	// save() leaves keys nobody opened in the hive
+	assert.ok(!reg.serializeWineRegFile('HKLM').toLowerCase().includes('inprocserver32'));
+	assert.ok(reg.exportRegText('HKLM\\SOFTWARE\\Classes\\CLSID').includes('InprocServer32'));
+
+	const systemHive = buildTestRegfHive({
+		name: 'ROOT',
+		listType: 'lf',
+		subkeys: [
+			{ name: 'Select', values: [{ name: 'Current', type: RegValueType.REG_DWORD, data: 2, inline: true }] },
+			{ name: 'ControlSet001', subkeys: [{ name: 'Control', values: [{ name: 'Which', type: RegValueType.REG_SZ, data: 'one' }] }] },
+			{ name: 'ControlSet002', subkeys: [{ name: 'Control', values: [{ name: 'Which', type: RegValueType.REG_SZ, data: 'two' }] }] },
+		],
+	});
+	mountRegfHiveLazy(reg, 'HKLM\\SYSTEM', systemHive);
+	assert.equal(reg.queryString('HKLM\\SYSTEM\\CurrentControlSet\\Control', 'Which'), 'two');
 });
 
 test('windowsCatalog fetches Brotli catalogs, resolves SysWOW64 x86 binaries, and falls back across editions', async () => {

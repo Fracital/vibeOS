@@ -14,6 +14,17 @@ interface RegKeyNode {
 	name: string;
 	subkeys: Map<string, RegKeyNode>; // lowercased key -> node
 	values: Map<string, { name: string; value: RegValue }>; // lowercased name -> entry
+	// content of a mounted hive that nobody has looked at yet; run once on first access
+	lazy?: () => void;
+}
+
+// One key of a hive mounted with attachLazySource: its values and its subkeys, each of which
+// is again a source read only when something opens it.
+export interface RegLazySource {
+	load(): {
+		values: Array<{ name: string; value: RegValue }>;
+		subkeys: Array<{ name: string; source: RegLazySource }>;
+	};
 }
 
 const HIVE_ALIASES: Record<string, RegHiveName> = {
@@ -359,15 +370,57 @@ export class NtRegistry {
 		this.dirty = false;
 	}
 
+	private materialize(node: RegKeyNode): void {
+		const load = node.lazy;
+		if (load === undefined) return;
+		node.lazy = undefined;
+		load();
+	}
+
+	// Mounts a hive (or one key of it) at rawPath without reading it: each key's values and
+	// subkeys are read from the source the first time a lookup passes through that key. A Windows
+	// 7 SOFTWARE hive has 79,000 keys and 119,000 values; parsing all of them took 635 ms in Node
+	// on every launch, while an app reads a few hundred.
+	attachLazySource(rawPath: string, source: RegLazySource): boolean {
+		const wasDirty = this.dirty;
+		const res = this.ensureNode(rawPath);
+		this.dirty = wasDirty;
+		if (!res) return false;
+		this.chainLazy(res.node, source);
+		return true;
+	}
+
+	// sources stack: an earlier mount (or the seeded defaults) applies first, a later one overrides
+	private chainLazy(node: RegKeyNode, source: RegLazySource): void {
+		const prev = node.lazy;
+		node.lazy = () => {
+			if (prev) prev();
+			const data = source.load();
+			for (const v of data.values) node.values.set(v.name.toLowerCase(), { name: v.name, value: v.value });
+			for (const sk of data.subkeys) {
+				if (!sk.name) continue;
+				const key = sk.name.toLowerCase();
+				let child = node.subkeys.get(key);
+				if (!child) {
+					child = makeNode(sk.name);
+					node.subkeys.set(key, child);
+				}
+				this.chainLazy(child, sk.source);
+			}
+		};
+	}
+
 	private findNode(rawPath: string): RegKeyNode | null {
 		const parsed = normalizeRegistryPath(rawPath);
 		if (!parsed) return null;
 		let node = this.hives[parsed.hive];
 		for (const seg of parsed.segments) {
+			this.materialize(node);
 			const next = node.subkeys.get(seg.toLowerCase());
 			if (!next) return null;
 			node = next;
 		}
+		this.materialize(node);
 		return node;
 	}
 
@@ -377,6 +430,7 @@ export class NtRegistry {
 		let node = this.hives[parsed.hive];
 		let created = false;
 		for (const seg of parsed.segments) {
+			this.materialize(node);
 			const key = seg.toLowerCase();
 			let next = node.subkeys.get(key);
 			if (!next) {
@@ -387,6 +441,7 @@ export class NtRegistry {
 			}
 			node = next;
 		}
+		this.materialize(node);
 		return { node, created };
 	}
 
@@ -404,10 +459,12 @@ export class NtRegistry {
 		if (!parsed || parsed.segments.length === 0) return false;
 		let parent = this.hives[parsed.hive];
 		for (let i = 0; i < parsed.segments.length - 1; i++) {
+			this.materialize(parent);
 			const next = parent.subkeys.get(parsed.segments[i].toLowerCase());
 			if (!next) return false;
 			parent = next;
 		}
+		this.materialize(parent);
 		const target = parsed.segments[parsed.segments.length - 1].toLowerCase();
 		const deleted = parent.subkeys.delete(target);
 		if (deleted) this.dirty = true;
@@ -494,6 +551,9 @@ export class NtRegistry {
 		lines: string[],
 		wineFormat: boolean,
 	): void {
+		// save() writes only what was read or changed: keys still pending in a mounted hive are
+		// in the hive already. A reg export asks for everything, so it reads them in.
+		if (!wineFormat) this.materialize(node);
 		if (prefixSegments.length > 0) {
 			const section = wineFormat
 				? `[${prefixSegments.join('\\\\')}] ${Math.floor(Date.now() / 1000)}`

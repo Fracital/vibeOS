@@ -545,6 +545,36 @@ function classifyBinaryPackage(entry: CatalogPeEntry): CatalogPackageCategory {
 	return 'system-files';
 }
 
+// The per-OS catalogs list their registry hives as binaries of kind nt-hive and nt-user-hive
+// (Windows/System32/config/SOFTWARE and friends) and leave `hives` empty, so no prefix ever
+// mounted a real registry and every CLSID, file type and service lookup missed. The NTUSER of
+// the installed account is HKCU; the default profile's copy is only a template for new users.
+// Windows 9x SYSTEM.DAT and USER.DAT (kind win9x-hive) are CREG files, not regf.
+function hivesFromBinaries(binaries: unknown): CatalogHiveEntry[] {
+	if (!Array.isArray(binaries)) return [];
+	const out: CatalogHiveEntry[] = [];
+	for (const b of binaries as Array<CatalogPeEntry & { kind?: string }>) {
+		if (b?.kind !== 'nt-hive' && b?.kind !== 'nt-user-hive') continue;
+		let mountPoint: string | undefined;
+		if (b.kind === 'nt-user-hive') {
+			if (/default/i.test(b.name)) continue;
+			mountPoint = 'HKCU';
+		}
+		out.push({
+			name: b.name,
+			mountPoint,
+			path: b.path,
+			packUrl: b.packUrl,
+			packOffset: b.packOffset,
+			sha256: b.sha256,
+			size: b.size,
+			compressedSize: b.compressedSize,
+			encoding: b.encoding,
+		});
+	}
+	return out;
+}
+
 function normalizePackagesForCatalog(raw: Partial<OsCatalog>, osId: string): {
 	binaries: CatalogPeEntry[];
 	packages: CatalogPackage[];
@@ -827,7 +857,7 @@ export function fetchOsCatalog(osId: CatalogOsId, options: CatalogClientOptions 
 			buildNumber: raw.buildNumber,
 			arch: raw.arch,
 			generatedAt: raw.generatedAt,
-			hives: Array.isArray(raw.hives) ? raw.hives : [],
+			hives: Array.isArray(raw.hives) && raw.hives.length > 0 ? raw.hives : hivesFromBinaries(binaries),
 			fsTreeUrl: raw.fsTreeUrl,
 			icons: raw.icons && typeof raw.icons === 'object' ? raw.icons : undefined,
 			binaries,
