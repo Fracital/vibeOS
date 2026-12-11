@@ -1,0 +1,18 @@
+# vibeOS Rust workspace. Each crate lives under crates/ and builds for x86_64 and
+# wasm32-unknown-unknown. docs/RUST_RUNTIME_ROADMAP.md describes the crates and phases.
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+edition = "2024"
+license = "MIT"
+publish = false
+
+[profile.release]
+# thin LTO keeps release builds fast enough to iterate on; switch to fat LTO for shipped wasm only
+lto = "thin"
+codegen-units = 16
+
+[profile.dev]
+opt-level = 1

@@ -1,0 +1,3 @@
+# devbox is shared by many sessions; 8 rustc jobs keeps a build near 8-24G RSS instead of one per core
+[build]
+jobs = 8
