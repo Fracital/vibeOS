@@ -790,7 +790,8 @@ export class X86HleKernel {
 			getProcAddress: (hModule: number, nameOrOrdinal: string | number) => {
 				const mod = this.moduleLoader.getModule(hModule);
 				if (!mod) return null;
-				return this.moduleLoader.resolveExport(hModule, nameOrOrdinal, (dep) => this.resolveDllBytesSync(dep));
+				const resolved = this.moduleLoader.resolveExport(hModule, nameOrOrdinal, (dep) => this.resolveDllBytesSync(dep));
+				return resolved ?? 0;
 			},
 			getModuleFileName: (hModule: number) => {
 				const recorded = this.modulePaths.get(hModule >>> 0);

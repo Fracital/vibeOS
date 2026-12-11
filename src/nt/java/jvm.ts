@@ -4039,7 +4039,14 @@ export class JavaVm implements LwjglNativeTarget {
 		reg('sun/misc/Unsafe', 'registerNatives', '()V', () => undefined);
 		reg('sun/misc/Unsafe', 'getUnsafe', '()Lsun/misc/Unsafe;', () => getUnsafeObj());
 		reg('sun/misc/Unsafe', 'arrayBaseOffset', '(Ljava/lang/Class;)I', () => 16);
-		reg('sun/misc/Unsafe', 'arrayIndexScale', '(Ljava/lang/Class;)I', () => 4);
+		reg('sun/misc/Unsafe', 'arrayIndexScale', '(Ljava/lang/Class;)I', (a) => {
+			const cls = (a[1] as JObject | null)?.nativeData as RuntimeClass | undefined;
+			const comp = cls?.componentType;
+			if (comp === 'B' || comp === 'Z') return 1;
+			if (comp === 'S' || comp === 'C') return 2;
+			if (comp === 'J' || comp === 'D') return 8;
+			return 4;
+		});
 		reg('sun/misc/Unsafe', 'addressSize', '()I', () => 8);
 		reg('sun/misc/Unsafe', 'pageSize', '()I', () => 4096);
 		reg('sun/misc/Unsafe', 'allocateInstance', '(Ljava/lang/Class;)Ljava/lang/Object;', (a) => {
@@ -4236,19 +4243,94 @@ export class JavaVm implements LwjglNativeTarget {
 			const val = Number(a[4]) & 0xff;
 			if (loc) loc.buf.fill(val, loc.off, Math.min(loc.buf.length, loc.off + bytes));
 		});
+		const arrayRawBytes = (arrObj: JObject | null): Uint8Array | null => {
+			if (!arrObj?.array || Array.isArray(arrObj.array)) return null;
+			const ta = arrObj.array as ArrayBufferView;
+			return new Uint8Array(ta.buffer, ta.byteOffset, ta.byteLength);
+		};
 		reg('sun/misc/Unsafe', 'copyMemory', '(Ljava/lang/Object;JLjava/lang/Object;JJ)V', (a) => {
 			const srcObj = a[1] as JObject | null;
 			const srcOff = Number(a[2]);
 			const dstObj = a[3] as JObject | null;
 			const dstOff = Number(a[4]);
 			const len = Number(a[5]);
-			const srcLoc = srcObj ? null : findUnsafeView(srcOff);
-			const dstLoc = dstObj ? null : findUnsafeView(dstOff);
-			if (srcLoc && dstLoc) {
-				dstLoc.buf.set(srcLoc.buf.subarray(srcLoc.off, srcLoc.off + len), dstLoc.off);
+			if (len <= 0) return;
+			let srcBytes: Uint8Array | null = null;
+			let srcStart = 0;
+			if (srcObj) {
+				const raw = arrayRawBytes(srcObj);
+				if (raw) {
+					srcBytes = raw;
+					srcStart = Math.max(0, srcOff - 16);
+				}
+			} else {
+				const loc = findUnsafeView(srcOff);
+				if (loc) {
+					srcBytes = loc.buf;
+					srcStart = loc.off;
+				}
+			}
+			let dstBytes: Uint8Array | null = null;
+			let dstStart = 0;
+			if (dstObj) {
+				const raw = arrayRawBytes(dstObj);
+				if (raw) {
+					dstBytes = raw;
+					dstStart = Math.max(0, dstOff - 16);
+				}
+			} else {
+				const loc = findUnsafeView(dstOff);
+				if (loc) {
+					dstBytes = loc.buf;
+					dstStart = loc.off;
+				}
+			}
+			if (srcBytes && dstBytes) {
+				const n = Math.min(len, srcBytes.length - srcStart, dstBytes.length - dstStart);
+				if (n > 0) dstBytes.set(srcBytes.subarray(srcStart, srcStart + n), dstStart);
 			}
 		});
 		reg('java/util/concurrent/atomic/AtomicLong', 'VMSupportsCS8', '()Z', () => 1);
+
+		// java.nio.Bits bulk array <-> DirectBuffer native memory copy (used by IntBuffer.put(int[]) / TextureUtil!)
+		const bitsCopyFrom = (srcObj: JObject | null, srcByteOff: number, dstAddr: number, byteLen: number): void => {
+			const src = arrayRawBytes(srcObj);
+			const dst = findUnsafeView(dstAddr);
+			if (!src || !dst || byteLen <= 0) return;
+			const n = Math.min(byteLen, src.length - srcByteOff, dst.buf.length - dst.off);
+			if (n > 0) dst.buf.set(src.subarray(srcByteOff, srcByteOff + n), dst.off);
+		};
+		const bitsCopyTo = (srcAddr: number, dstObj: JObject | null, dstByteOff: number, byteLen: number): void => {
+			const src = findUnsafeView(srcAddr);
+			const dst = arrayRawBytes(dstObj);
+			if (!src || !dst || byteLen <= 0) return;
+			const n = Math.min(byteLen, src.buf.length - src.off, dst.length - dstByteOff);
+			if (n > 0) dst.set(src.buf.subarray(src.off, src.off + n), dstByteOff);
+		};
+		reg('java/nio/Bits', 'copyFromArray', '(Ljava/lang/Object;JJJJ)V', (a) => {
+			bitsCopyFrom(a[0] as JObject | null, Number(a[2]), Number(a[3]), Number(a[4]));
+		});
+		reg('java/nio/Bits', 'copyToArray', '(JLjava/lang/Object;JJJ)V', (a) => {
+			bitsCopyTo(Number(a[0]), a[1] as JObject | null, Number(a[3]), Number(a[4]));
+		});
+		reg('java/nio/Bits', 'copyFromShortArray', '(Ljava/lang/Object;JJJ)V', (a) => {
+			bitsCopyFrom(a[0] as JObject | null, Number(a[1]), Number(a[2]), Number(a[3]));
+		});
+		reg('java/nio/Bits', 'copyToShortArray', '(JLjava/lang/Object;JJ)V', (a) => {
+			bitsCopyTo(Number(a[0]), a[1] as JObject | null, Number(a[2]), Number(a[3]));
+		});
+		reg('java/nio/Bits', 'copyFromIntArray', '(Ljava/lang/Object;JJJ)V', (a) => {
+			bitsCopyFrom(a[0] as JObject | null, Number(a[1]), Number(a[2]), Number(a[3]));
+		});
+		reg('java/nio/Bits', 'copyToIntArray', '(JLjava/lang/Object;JJ)V', (a) => {
+			bitsCopyTo(Number(a[0]), a[1] as JObject | null, Number(a[2]), Number(a[3]));
+		});
+		reg('java/nio/Bits', 'copyFromLongArray', '(Ljava/lang/Object;JJJ)V', (a) => {
+			bitsCopyFrom(a[0] as JObject | null, Number(a[1]), Number(a[2]), Number(a[3]));
+		});
+		reg('java/nio/Bits', 'copyToLongArray', '(JLjava/lang/Object;JJ)V', (a) => {
+			bitsCopyTo(Number(a[0]), a[1] as JObject | null, Number(a[2]), Number(a[3]));
+		});
 
 		// java.io.PrintStream & ByteArrayInputStream
 		reg('java/io/PrintStream', 'println', '*', (a) => {

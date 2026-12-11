@@ -1576,6 +1576,9 @@ export class Win32HleSubsystem {
 	// DirectDraw COM state
 	private ddVtableAddr = 0;
 	private ddsVtableAddr = 0;
+	private ddClipperVtableAddr = 0;
+	private readonly ddClippers = new Map<number, { refCount: number; hwnd: number }>();
+	private shMallocObjAddr = 0;
 	private readonly ddObjects = new Map<number, DirectDrawObject>();
 	private readonly ddsObjects = new Map<number, DirectDrawSurfaceObject>();
 
@@ -4338,6 +4341,8 @@ export class Win32HleSubsystem {
 		}
 		if (
 			dll === 'msvcrt.dll' ||
+			dll === 'crtdll.dll' ||
+			dll === 'pncrt.dll' ||
 			dll.startsWith('ucrtbase') ||
 			dll.startsWith('msvcr') ||
 			dll.startsWith('api-ms-win-crt-')
@@ -4356,6 +4361,48 @@ export class Win32HleSubsystem {
 			}
 			this.dispatchMsvcrt(cpu, crtFn);
 			return;
+		}
+		if (dll === 'mingwm10.dll') {
+			if (fn === '__mingwthr_key_dtor' || fn === '__mingwthr_remove_key_dtor') {
+				this.returnCdecl(cpu, 0);
+				return;
+			}
+			this.returnCdecl(cpu, 0);
+			return;
+		}
+		if (dll === 'msvfw32.dll') {
+			if (fn === 'DrawDibOpen') {
+				this.returnStdcall(cpu, 0x000d_d001, 0);
+				return;
+			}
+			if (fn === 'DrawDibClose') {
+				this.returnStdcall(cpu, 1, 1);
+				return;
+			}
+			if (fn === 'DrawDibBegin') {
+				this.returnStdcall(cpu, 1, 8);
+				return;
+			}
+			if (fn === 'DrawDibDraw') {
+				this.returnStdcall(cpu, 1, 13);
+				return;
+			}
+			if (fn === 'DrawDibEnd' || fn === 'DrawDibStart' || fn === 'DrawDibStop') {
+				this.returnStdcall(cpu, 1, fn === 'DrawDibStart' ? 2 : 1);
+				return;
+			}
+			if (fn === 'DrawDibRealize') {
+				this.returnStdcall(cpu, 0, 3);
+				return;
+			}
+			if (fn === 'DrawDibSetPalette') {
+				this.returnStdcall(cpu, 1, 2);
+				return;
+			}
+			if (fn === 'DrawDibProfileDisplay') {
+				this.returnStdcall(cpu, 0, 1);
+				return;
+			}
 		}
 		if (
 			dll === 'rpcrt4.dll' ||
@@ -4857,6 +4904,7 @@ export class Win32HleSubsystem {
 		if (
 			dll === 'ole32.dll' ||
 			dll === 'oleaut32.dll' ||
+			dll === 'olepro32.dll' ||
 			dll === 'shlwapi.dll' ||
 			dll === 'version.dll' ||
 			dll === 'uxtheme.dll' ||
@@ -6430,7 +6478,14 @@ export class Win32HleSubsystem {
 				}
 				const norm = name.endsWith('.dll') || name.endsWith('.ocx') ? name : `${name}.dll`;
 				const baseName = norm.slice(Math.max(norm.lastIndexOf('\\'), norm.lastIndexOf('/')) + 1);
-				if (baseName.startsWith('libgcc_s')) {
+				if (
+					baseName.startsWith('libgcc_s') ||
+					name.endsWith('.qts') ||
+					name.endsWith('.fmt') ||
+					name.endsWith('.plg') ||
+					name.endsWith('.flt') ||
+					name.endsWith('.asi')
+				) {
 					this.mem.setLastError(126); // ERROR_MOD_NOT_FOUND
 					this.returnStdcall(cpu, 0, argc);
 					return;
@@ -6481,17 +6536,42 @@ export class Win32HleSubsystem {
 			case 'GetProcAddress': {
 				const hModule = this.readArg(cpu, 0);
 				const lpProcName = this.readArg(cpu, 1);
+				if (hModule === 0 || lpProcName === 0) {
+					this.mem.setLastError(127); // ERROR_PROC_NOT_FOUND
+					this.returnStdcall(cpu, 0, 2);
+					return;
+				}
 				const isOrd = (lpProcName >>> 0) < 0x10000;
 				const nameOrOrd = isOrd ? (lpProcName & 0xffff) : this.mem.readCString(lpProcName);
 				if (this.moduleLookup?.getProcAddress) {
 					const resolved = this.moduleLookup.getProcAddress(hModule, nameOrOrd);
-					if (resolved) {
+					if (resolved !== null && resolved !== undefined) {
+						if (resolved === 0) {
+							this.mem.setLastError(127); // ERROR_PROC_NOT_FOUND
+						}
 						this.returnStdcall(cpu, resolved, 2);
 						return;
 					}
 				}
 				const dllName = this.moduleNamesByHandle.get(hModule) ?? 'kernel32.dll';
 				const funcName = isOrd ? `Ordinal#${lpProcName & 0xffff}` : String(nameOrOrd);
+				// On real Windows, advapi32.dll does not export Netapi32 Net* functions.
+				// Apps like Foxit Reader probe advapi32!NetUserGetLocalGroups expecting NULL
+				// to skip a broken legacy code path.
+				if (
+					!isOrd &&
+					dllName.toLowerCase() === 'advapi32.dll' &&
+					(funcName.startsWith('NetUser') ||
+						funcName.startsWith('NetLocalGroup') ||
+						funcName.startsWith('NetApiBuffer') ||
+						funcName.startsWith('NetGroup') ||
+						funcName.startsWith('NetShare') ||
+						funcName.startsWith('NetServer'))
+				) {
+					this.mem.setLastError(127); // ERROR_PROC_NOT_FOUND
+					this.returnStdcall(cpu, 0, 2);
+					return;
+				}
 				const entry = this.imports.register(dllName, funcName, isOrd ? (lpProcName & 0xffff) : null);
 				this.returnStdcall(cpu, entry.thunkAddr, 2);
 				return;
@@ -10557,7 +10637,13 @@ export class Win32HleSubsystem {
 				}
 				let prev = 0;
 				if (nIndex === -4) { // GWL_WNDPROC
-					prev = win.wndProc;
+					prev =
+						win.wndProc !== 0
+							? win.wndProc
+							: this.imports.register(
+									'user32.dll',
+									fn.endsWith('W') ? 'DefWindowProcW' : 'DefWindowProcA',
+								).thunkAddr;
 					win.wndProc = dwNewLong;
 				} else if (nIndex === -16) { // GWL_STYLE
 					prev = win.style;
@@ -10594,8 +10680,15 @@ export class Win32HleSubsystem {
 					return;
 				}
 				let val = 0;
-				if (nIndex === -4) val = win.wndProc;
-				else if (nIndex === -16) val = win.style;
+				if (nIndex === -4) {
+					val =
+						win.wndProc !== 0
+							? win.wndProc
+							: this.imports.register(
+									'user32.dll',
+									fn.endsWith('W') ? 'DefWindowProcW' : 'DefWindowProcA',
+								).thunkAddr;
+				} else if (nIndex === -16) val = win.style;
 				else if (nIndex === -20) val = win.exStyle;
 				else if (nIndex === -21) val = win.userData;
 				else if (nIndex === -12) val = win.controlId;
@@ -10944,11 +11037,19 @@ export class Win32HleSubsystem {
 			// Message loop & dispatch
 			case 'DefWindowProcA':
 			case 'DefWindowProcW': {
+				const isWide = fn === 'DefWindowProcW';
 				const hwnd = this.readArg(cpu, 0);
 				const msg = this.readArg(cpu, 1);
 				const wParam = this.readArg(cpu, 2);
 				const lParam = this.readArg(cpu, 3);
-				const ret = this.defaultWindowProc(hwnd, msg, wParam, lParam, fn === 'DefWindowProcW');
+				const win = this.windows.get(hwnd);
+				let ret: number | null = null;
+				if (win) {
+					ret = await this.handleStandardControlMessage(win, msg, wParam, lParam, isWide);
+				}
+				if (ret === null) {
+					ret = this.defaultWindowProc(hwnd, msg, wParam, lParam, isWide);
+				}
 				this.returnStdcall(cpu, ret, 4);
 				return;
 			}
@@ -10983,6 +11084,7 @@ export class Win32HleSubsystem {
 
 			case 'CallWindowProcA':
 			case 'CallWindowProcW': {
+				const isWide = fn === 'CallWindowProcW';
 				const prevProc = this.readArg(cpu, 0);
 				const hwnd = this.readArg(cpu, 1);
 				const msg = this.readArg(cpu, 2);
@@ -10991,6 +11093,13 @@ export class Win32HleSubsystem {
 				let res = 0;
 				if (prevProc !== 0 && this.callbacks.onInvokeWndProc) {
 					res = await this.callbacks.onInvokeWndProc(prevProc, hwnd, msg, wParam, lParam);
+				} else {
+					const win = this.windows.get(hwnd);
+					let handled: number | null = null;
+					if (win) {
+						handled = await this.handleStandardControlMessage(win, msg, wParam, lParam, isWide);
+					}
+					res = handled !== null ? handled : this.defaultWindowProc(hwnd, msg, wParam, lParam, isWide);
 				}
 				this.returnStdcall(cpu, res, 5);
 				return;
@@ -14880,6 +14989,9 @@ export class Win32HleSubsystem {
 		lParam: number,
 		isWide: boolean,
 	): Promise<number | null> {
+		if (msg === 0x0081 /* WM_NCCREATE */ || msg === 0x0001 /* WM_CREATE */ || msg === 0x0082 /* WM_NCDESTROY */ || msg === 0x0002 /* WM_DESTROY */) {
+			return null;
+		}
 		if (msg === 0x0030 /* WM_SETFONT */) {
 			const hFont = wParam >>> 0;
 			win.fontHandle = hFont;
@@ -20422,10 +20534,10 @@ export class Win32HleSubsystem {
 			}
 
 			case 'AllocateAndInitializeSid': {
-				// (pIdentifierAuthority, nSubAuthorityCount, nSubAuth0..7, pSid) = 12 args
+				// (pIdentifierAuthority, nSubAuthorityCount, nSubAuth0..7, pSid) = 11 args
 				const pAuth = this.readArg(cpu, 0);
 				const count = Math.min(8, this.readArg(cpu, 1) & 0xff);
-				const pSidOut = this.readArg(cpu, 11);
+				const pSidOut = this.readArg(cpu, 10);
 				const sidLen = 8 + count * 4;
 				const sidPtr = this.mem.heapAlloc(sidLen, true);
 				this.mem.writeU8(sidPtr, 1); // Revision = 1
@@ -20439,7 +20551,7 @@ export class Win32HleSubsystem {
 					this.mem.writeU32(sidPtr + 8 + i * 4, this.readArg(cpu, 2 + i));
 				}
 				if (pSidOut !== 0) this.mem.writeU32(pSidOut, sidPtr);
-				this.returnStdcall(cpu, 1, 12);
+				this.returnStdcall(cpu, 1, 11);
 				return;
 			}
 
@@ -20779,18 +20891,6 @@ export class Win32HleSubsystem {
 					this.mem.writeU32(sidAddr + 12, 544); // DOMAIN_ALIAS_RID_ADMINS
 				}
 				this.returnStdcall(cpu, 1, 5);
-				return;
-			}
-
-			case 'AllocateAndInitializeSid': {
-				const pSidPtr = this.readArg(cpu, 10);
-				if (pSidPtr !== 0) {
-					const sid = this.mem.heapAlloc(32, true);
-					this.mem.writeU8(sid, 1); // revision
-					this.mem.writeU8(sid + 1, this.readArg(cpu, 1) & 0xff); // subauth count
-					this.mem.writeU32(pSidPtr, sid);
-				}
-				this.returnStdcall(cpu, 1, 11);
 				return;
 			}
 
@@ -21827,6 +21927,96 @@ export class Win32HleSubsystem {
 					this.pidlPaths.set(pidl, chosen);
 				}
 				this.returnStdcall(cpu, pidl, 1);
+				return;
+			}
+
+			case 'SHGetMalloc': {
+				const ppMalloc = this.readArg(cpu, 0);
+				if (ppMalloc === 0) {
+					this.returnStdcall(cpu, 0x8007_0057, 1); // E_INVALIDARG
+					return;
+				}
+				if (this.shMallocObjAddr === 0) {
+					const methods = [
+						'IMalloc::QueryInterface',
+						'IMalloc::AddRef',
+						'IMalloc::Release',
+						'IMalloc::Alloc',
+						'IMalloc::Realloc',
+						'IMalloc::Free',
+						'IMalloc::GetSize',
+						'IMalloc::DidAlloc',
+						'IMalloc::HeapMinimize',
+					];
+					const vtable = this.mem.heapAlloc(methods.length * 4, true);
+					for (let i = 0; i < methods.length; i++) {
+						const entry = this.imports.register('shell32.dll', methods[i]);
+						this.mem.writeU32(vtable + i * 4, entry.thunkAddr);
+					}
+					this.shMallocObjAddr = this.mem.heapAlloc(8, true);
+					this.mem.writeU32(this.shMallocObjAddr, vtable);
+				}
+				this.mem.writeU32(ppMalloc, this.shMallocObjAddr);
+				this.returnStdcall(cpu, 0, 1); // S_OK
+				return;
+			}
+
+			case 'IMalloc::QueryInterface': {
+				const self = this.readArg(cpu, 0);
+				const ppv = this.readArg(cpu, 2);
+				if (ppv !== 0) this.mem.writeU32(ppv, self);
+				this.returnStdcall(cpu, 0, 3);
+				return;
+			}
+			case 'IMalloc::AddRef':
+			case 'IMalloc::Release': {
+				this.returnStdcall(cpu, 1, 1);
+				return;
+			}
+			case 'IMalloc::Alloc': {
+				const cb = this.readArg(cpu, 1) >>> 0;
+				const ptr = this.mem.heapAlloc(Math.max(1, cb), true);
+				this.returnStdcall(cpu, ptr, 2);
+				return;
+			}
+			case 'IMalloc::Realloc': {
+				const pv = this.readArg(cpu, 1);
+				const cb = this.readArg(cpu, 2) >>> 0;
+				const ptr = pv !== 0 ? this.mem.heapRealloc(pv, Math.max(1, cb), true) : this.mem.heapAlloc(Math.max(1, cb), true);
+				this.returnStdcall(cpu, ptr, 3);
+				return;
+			}
+			case 'IMalloc::Free': {
+				const pv = this.readArg(cpu, 1);
+				if (pv !== 0) this.mem.heapFree(pv);
+				this.returnStdcall(cpu, 0, 2);
+				return;
+			}
+			case 'IMalloc::GetSize': {
+				this.returnStdcall(cpu, 0xffff_ffff, 2);
+				return;
+			}
+			case 'IMalloc::DidAlloc': {
+				this.returnStdcall(cpu, 1, 2);
+				return;
+			}
+			case 'IMalloc::HeapMinimize': {
+				this.returnStdcall(cpu, 0, 1);
+				return;
+			}
+
+			case 'SHGetSpecialFolderLocation': {
+				// (hwndOwner, nFolder, ppidl) -> HRESULT
+				const ppidl = this.readArg(cpu, 2);
+				if (ppidl !== 0) this.mem.writeU32(ppidl, 0);
+				this.returnStdcall(cpu, 0x8000_4005, 3); // E_FAIL
+				return;
+			}
+
+			case 'SHGetDesktopFolder': {
+				const ppshf = this.readArg(cpu, 0);
+				if (ppshf !== 0) this.mem.writeU32(ppshf, 0);
+				this.returnStdcall(cpu, 0x8000_4001, 1); // E_NOTIMPL
 				return;
 			}
 
@@ -23649,6 +23839,25 @@ export class Win32HleSubsystem {
 				this.mem.writeU32(this.ddsVtableAddr + i * 4, entry.thunkAddr);
 			}
 		}
+
+		if (this.ddClipperVtableAddr === 0) {
+			const clipMethods = [
+				'IDirectDrawClipper::QueryInterface',
+				'IDirectDrawClipper::AddRef',
+				'IDirectDrawClipper::Release',
+				'IDirectDrawClipper::GetClipList',
+				'IDirectDrawClipper::GetHWnd',
+				'IDirectDrawClipper::Initialize',
+				'IDirectDrawClipper::IsClipListChanged',
+				'IDirectDrawClipper::SetClipList',
+				'IDirectDrawClipper::SetHWnd',
+			];
+			this.ddClipperVtableAddr = this.mem.heapAlloc(clipMethods.length * 4, true);
+			for (let i = 0; i < clipMethods.length; i++) {
+				const entry = this.imports.register('ddraw.dll', clipMethods[i]);
+				this.mem.writeU32(this.ddClipperVtableAddr + i * 4, entry.thunkAddr);
+			}
+		}
 	}
 
 	private presentDirectDrawSurface(surf: DirectDrawSurfaceObject): void {
@@ -23789,6 +23998,96 @@ export class Win32HleSubsystem {
 
 			case 'IDirectDraw::WaitForVerticalBlank': {
 				this.returnStdcall(cpu, DD_OK, 3);
+				return;
+			}
+
+			case 'DirectDrawCreateClipper':
+			case 'IDirectDraw::CreateClipper': {
+				// DirectDrawCreateClipper(dwFlags, lplpDDClipper, pUnkOuter) = 3 args
+				// IDirectDraw::CreateClipper(this, dwFlags, lplpDDClipper, pUnkOuter) = 4 args
+				const isMethod = fn === 'IDirectDraw::CreateClipper';
+				const argc = isMethod ? 4 : 3;
+				const ppClipper = this.readArg(cpu, isMethod ? 2 : 1);
+				if (ppClipper === 0) {
+					this.returnStdcall(cpu, DDERR_INVALIDPARAMS, argc);
+					return;
+				}
+				this.ensureDirectDrawVtables();
+				const objAddr = this.mem.heapAlloc(8, true);
+				this.mem.writeU32(objAddr, this.ddClipperVtableAddr);
+				this.ddClippers.set(objAddr, { refCount: 1, hwnd: 0 });
+				this.mem.writeU32(ppClipper, objAddr);
+				this.returnStdcall(cpu, DD_OK, argc);
+				return;
+			}
+
+			case 'IDirectDrawClipper::QueryInterface': {
+				const self = this.readArg(cpu, 0);
+				const ppv = this.readArg(cpu, 2);
+				const clip = this.ddClippers.get(self);
+				if (clip && ppv !== 0) {
+					clip.refCount++;
+					this.mem.writeU32(ppv, self);
+					this.returnStdcall(cpu, DD_OK, 3);
+				} else {
+					this.returnStdcall(cpu, DDERR_INVALIDPARAMS, 3);
+				}
+				return;
+			}
+
+			case 'IDirectDrawClipper::AddRef': {
+				const clip = this.ddClippers.get(this.readArg(cpu, 0));
+				this.returnStdcall(cpu, clip ? ++clip.refCount : 1, 1);
+				return;
+			}
+
+			case 'IDirectDrawClipper::Release': {
+				const self = this.readArg(cpu, 0);
+				const clip = this.ddClippers.get(self);
+				if (!clip) {
+					this.returnStdcall(cpu, 0, 1);
+					return;
+				}
+				clip.refCount = Math.max(0, clip.refCount - 1);
+				if (clip.refCount === 0) {
+					this.ddClippers.delete(self);
+					this.mem.heapFree(self);
+				}
+				this.returnStdcall(cpu, clip.refCount, 1);
+				return;
+			}
+
+			case 'IDirectDrawClipper::SetHWnd': {
+				const clip = this.ddClippers.get(this.readArg(cpu, 0));
+				const hwnd = this.readArg(cpu, 2);
+				if (clip) clip.hwnd = hwnd;
+				this.returnStdcall(cpu, DD_OK, 3);
+				return;
+			}
+
+			case 'IDirectDrawClipper::GetHWnd': {
+				const clip = this.ddClippers.get(this.readArg(cpu, 0));
+				const pHwnd = this.readArg(cpu, 1);
+				if (pHwnd !== 0) this.mem.writeU32(pHwnd, clip ? clip.hwnd : 0);
+				this.returnStdcall(cpu, DD_OK, 2);
+				return;
+			}
+
+			case 'IDirectDrawClipper::Initialize':
+			case 'IDirectDrawClipper::SetClipList': {
+				this.returnStdcall(cpu, DD_OK, 3);
+				return;
+			}
+
+			case 'IDirectDrawClipper::IsClipListChanged': {
+				const pChanged = this.readArg(cpu, 1);
+				if (pChanged !== 0) this.mem.writeU32(pChanged, 0);
+				this.returnStdcall(cpu, DD_OK, 2);
+				return;
+			}
+
+			case 'IDirectDrawClipper::GetClipList': {
+				this.returnStdcall(cpu, DD_OK, 4);
 				return;
 			}
 

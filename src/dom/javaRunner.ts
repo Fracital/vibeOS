@@ -1,8 +1,16 @@
 // vibeDOS Java 8 Runtime & Minecraft 1.12.2 WebGL2 runner for vibeOS.
+// Executes the JVM inside a dedicated Web Worker with an OffscreenCanvas WebGL2 context and
+// transfers rendered ImageBitmap frames on every Display.update() so the browser UI thread
+// never blocks and frames composite immediately.
 
-import { JarClassPath } from '../nt/java/jarLoader';
-import { JavaVm } from '../nt/java/jvm';
-import { LwjglBridge } from '../nt/java/lwjglBridge';
+import {
+	SAB_BYTE_LENGTH,
+	SAB_EVENT_STRIDE,
+	SAB_HEADER_INTS,
+	SAB_KEY_CODES,
+	SAB_RING_CAPACITY,
+	type JavaWorkerBootMsg,
+} from '../nt/java/javaWorker';
 import type { DesktopAPI, DesktopWindow } from './types';
 
 export const MINECRAFT_1122_MANIFEST_URL = 'https://pages.eli.gift/vibedos/minecraft/1.12.2/manifest.json';
@@ -12,57 +20,39 @@ export const JAVA8_RT_JAR_URL = 'https://pages.eli.gift/vibedos/java8/lib/rt.jar
 export const MINECRAFT_1122_ICON = '/icons/minecraft-1.12.2.png';
 export const MINECRAFT_1122_FALLBACK_ICON = '/tango/categories/24/applications-games.png';
 
-interface ManifestArtifact {
-	url?: string;
-	filename?: string;
-	name?: string;
-	size?: number;
-	sha1?: string;
+const KEY_CODE_TO_INDEX = new Map<string, number>(SAB_KEY_CODES.map((code, i) => [code, i]));
+
+function pushSabEvent(sab: Int32Array | null, kind: number, a: number, b: number, c: number, d: number): void {
+	if (!sab) return;
+	const w = Atomics.load(sab, 3);
+	const r = Atomics.load(sab, 4);
+	if (w - r >= SAB_RING_CAPACITY - 1) return;
+	const slot = SAB_HEADER_INTS + (w % SAB_RING_CAPACITY) * SAB_EVENT_STRIDE;
+	sab[slot] = kind;
+	sab[slot + 1] = a | 0;
+	sab[slot + 2] = b | 0;
+	sab[slot + 3] = c | 0;
+	sab[slot + 4] = d | 0;
+	Atomics.store(sab, 3, (w + 1) & 0x7fffffff);
 }
 
-interface MinecraftManifest {
-	mainClass?: string;
-	clientJar?: string | ManifestArtifact;
-	rtJar?: string | ManifestArtifact;
-	libraries?: Array<string | ManifestArtifact>;
-}
-
-function resolveArtifactUrl(
-	entry: string | ManifestArtifact | undefined,
-	fallbackUrl: string,
-	baseUrl?: string
-): string {
-	if (!entry) return fallbackUrl;
-	const raw = typeof entry === 'string' ? entry : entry.url ?? entry.filename ?? '';
-	if (!raw) return fallbackUrl;
-	if (raw.startsWith('http://') || raw.startsWith('https://') || raw.startsWith('/')) {
-		return raw;
-	}
-	return baseUrl ? `${baseUrl}${raw}` : raw;
-}
-
-function resolveArtifactName(entry: string | ManifestArtifact, fallbackName: string): string {
-	if (typeof entry === 'string') return entry.split('/').pop() || fallbackName;
-	return entry.filename ?? entry.name ?? entry.url?.split('/').pop() ?? fallbackName;
-}
-
-async function fetchBytes(url: string): Promise<Uint8Array> {
-	const res = await fetch(url, { mode: 'cors' });
-	if (!res.ok) {
-		throw new Error(`HTTP ${res.status} fetching ${url}`);
-	}
-	return new Uint8Array(await res.arrayBuffer());
+interface WorkerOutMsg {
+	type: 'status' | 'title' | 'grab' | 'frame' | 'error';
+	text?: string;
+	title?: string;
+	grabbed?: boolean;
+	bitmap?: ImageBitmap;
+	frameCount?: number;
+	drawCalls?: number;
+	vertices?: number;
+	message?: string;
 }
 
 function createJavaWindow(
 	api: DesktopAPI,
 	title: string,
 	icon: string,
-	onLaunch: (ctx: {
-		win: DesktopWindow;
-		canvas: HTMLCanvasElement;
-		bridge: LwjglBridge;
-	}) => Promise<void>
+	bootConfig: Omit<JavaWorkerBootMsg, 'type' | 'width' | 'height' | 'sharedInput'>
 ): DesktopWindow {
 	return api.openWindow({
 		title,
@@ -76,6 +66,7 @@ function createJavaWindow(
 			win.content.style.padding = '0';
 			win.content.style.overflow = 'hidden';
 			win.content.style.background = '#000';
+			win.content.style.position = 'relative';
 
 			const canvas = document.createElement('canvas');
 			canvas.width = 854;
@@ -86,44 +77,101 @@ function createJavaWindow(
 			canvas.style.display = 'block';
 			canvas.style.outline = 'none';
 			canvas.style.background = '#000';
-			win.content.append(canvas);
 
-			const bridge = new LwjglBridge();
-			bridge.attachCanvas(canvas);
-			bridge.onTitleChange = (nextTitle) => win.setTitle(nextTitle);
-			bridge.onGrabChange = (grabbed) => {
-				if (grabbed && document.pointerLockElement !== canvas) {
-					canvas.requestPointerLock?.();
-				} else if (!grabbed && document.pointerLockElement === canvas) {
-					document.exitPointerLock?.();
+			const overlay = document.createElement('div');
+			overlay.style.position = 'absolute';
+			overlay.style.inset = '0';
+			overlay.style.display = 'flex';
+			overlay.style.flexDirection = 'column';
+			overlay.style.alignItems = 'center';
+			overlay.style.justifyContent = 'center';
+			overlay.style.gap = '8px';
+			overlay.style.background = '#111';
+			overlay.style.color = '#eee';
+			overlay.style.fontFamily = 'monospace';
+			overlay.style.fontSize = '13px';
+			overlay.style.padding = '16px';
+			overlay.style.textAlign = 'center';
+			overlay.style.pointerEvents = 'none';
+			overlay.textContent = `Starting ${title}...`;
+
+			win.content.append(canvas, overlay);
+
+			const ctx2d = canvas.getContext('2d');
+			let mouseGrabbed = false;
+
+			const sharedBuf = typeof SharedArrayBuffer !== 'undefined' ? new SharedArrayBuffer(SAB_BYTE_LENGTH) : null;
+			const sab = sharedBuf ? new Int32Array(sharedBuf) : null;
+
+			const worker = new Worker(new URL('../nt/java/javaWorker.ts', import.meta.url), { type: 'module' });
+			worker.onmessage = (ev: MessageEvent<WorkerOutMsg>) => {
+				const msg = ev.data;
+				if (!msg) return;
+				if (msg.type === 'status' && msg.text) {
+					overlay.textContent = msg.text;
+				} else if (msg.type === 'title' && msg.title) {
+					win.setTitle(msg.title);
+				} else if (msg.type === 'grab') {
+					mouseGrabbed = Boolean(msg.grabbed);
+					if (mouseGrabbed && document.pointerLockElement !== canvas) {
+						canvas.requestPointerLock?.();
+					} else if (!mouseGrabbed && document.pointerLockElement === canvas) {
+						document.exitPointerLock?.();
+					}
+				} else if (msg.type === 'frame' && msg.bitmap) {
+					if (overlay.style.display !== 'none') {
+						overlay.style.display = 'none';
+					}
+					if (canvas.width !== msg.bitmap.width || canvas.height !== msg.bitmap.height) {
+						canvas.width = msg.bitmap.width;
+						canvas.height = msg.bitmap.height;
+					}
+					ctx2d?.drawImage(msg.bitmap, 0, 0);
+					msg.bitmap.close();
+				} else if (msg.type === 'error') {
+					overlay.style.display = 'flex';
+					overlay.style.color = '#ff8080';
+					overlay.textContent = `Boot failed: ${msg.message ?? 'Unknown error'}`;
 				}
+			};
+			worker.onerror = (err) => {
+				console.error('[vibeDOS JVM] Worker error:', err);
+				overlay.style.display = 'flex';
+				overlay.style.color = '#ff8080';
+				overlay.textContent = `Worker error: ${err.message || 'Failed to start JVM worker'}`;
 			};
 
 			const onCanvasClick = (): void => {
 				canvas.focus();
-				if (document.pointerLockElement !== canvas && bridge.mouseGrabbed) {
+				if (document.pointerLockElement !== canvas && mouseGrabbed) {
 					canvas.requestPointerLock?.();
 				}
 			};
 			const onKeyDown = (e: KeyboardEvent): void => {
-				bridge.pushKeyEvent(e.code, true, e.key);
+				const idx = KEY_CODE_TO_INDEX.get(e.code);
+				if (idx !== undefined) {
+					pushSabEvent(sab, 1, idx, 1, e.key.length === 1 ? e.key.charCodeAt(0) : 0, 0);
+				}
 				if (e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault();
 			};
 			const onKeyUp = (e: KeyboardEvent): void => {
-				bridge.pushKeyEvent(e.code, false, e.key);
+				const idx = KEY_CODE_TO_INDEX.get(e.code);
+				if (idx !== undefined) {
+					pushSabEvent(sab, 1, idx, 0, e.key.length === 1 ? e.key.charCodeAt(0) : 0, 0);
+				}
 			};
 			const onMouseMove = (e: MouseEvent): void => {
 				const rect = canvas.getBoundingClientRect();
-				bridge.pushMouseMove(e.clientX - rect.left, e.clientY - rect.top, e.movementX, e.movementY);
+				pushSabEvent(sab, 2, Math.round(e.clientX - rect.left), Math.round(e.clientY - rect.top), Math.round(e.movementX), Math.round(e.movementY));
 			};
 			const onMouseDown = (e: MouseEvent): void => {
-				bridge.pushMouseButton(e.button, true);
+				pushSabEvent(sab, 3, e.button, 1, 0, 0);
 			};
 			const onMouseUp = (e: MouseEvent): void => {
-				bridge.pushMouseButton(e.button, false);
+				pushSabEvent(sab, 3, e.button, 0, 0, 0);
 			};
 			const onWheel = (e: WheelEvent): void => {
-				bridge.pushMouseWheel(e.deltaY > 0 ? -120 : 120);
+				pushSabEvent(sab, 4, e.deltaY > 0 ? -120 : 120, 0, 0, 0);
 			};
 
 			canvas.addEventListener('click', onCanvasClick);
@@ -138,15 +186,26 @@ function createJavaWindow(
 				for (const entry of entries) {
 					const w = Math.max(1, Math.floor(entry.contentRect.width));
 					const h = Math.max(1, Math.floor(entry.contentRect.height));
-					bridge.resize(w, h);
+					if (sab) {
+						Atomics.store(sab, 1, w);
+						Atomics.store(sab, 2, h);
+					}
 				}
 			});
 			resizeObserver.observe(win.content);
 
-			void onLaunch({ win, canvas, bridge });
+			const bootMsg: JavaWorkerBootMsg = {
+				type: 'boot',
+				...bootConfig,
+				width: canvas.width,
+				height: canvas.height,
+				sharedInput: sharedBuf,
+			};
+			worker.postMessage(bootMsg);
 
 			return () => {
-				bridge.closeRequested = true;
+				if (sab) Atomics.store(sab, 0, 1);
+				worker.terminate();
 				resizeObserver.disconnect();
 				canvas.removeEventListener('click', onCanvasClick);
 				canvas.removeEventListener('keydown', onKeyDown);
@@ -170,127 +229,18 @@ export function runJavaJar(
 		api,
 		mainClass ?? jarUrl.split('/').pop() ?? 'Java Application',
 		MINECRAFT_1122_FALLBACK_ICON,
-		async ({ bridge }) => {
-			try {
-				const cp = new JarClassPath();
-				try {
-					const rtBytes = await fetchBytes(JAVA8_RT_JAR_URL);
-					cp.addJar(rtBytes, 'rt.jar');
-				} catch {
-					// Continue with built-in JDK 8 core intrinsics.
-				}
-
-				const jarBytes = await fetchBytes(jarUrl);
-				const jar = cp.addJar(jarBytes, jarUrl.split('/').pop() ?? 'app.jar');
-				const manifest = jar.readManifest();
-				const entryClass = mainClass ?? manifest['Main-Class'];
-				if (!entryClass) {
-					throw new Error('No mainClass specified and no Main-Class in META-INF/MANIFEST.MF');
-				}
-
-				const vm = new JavaVm(cp, {
-					jitThreshold: 12,
-					stdout: (t) => console.debug('[vibeDOS JVM]', t),
-					stderr: (t) => console.warn('[vibeDOS JVM]', t),
-				});
-				vm.attachLwjgl(bridge);
-				vm.runMain(entryClass, args);
-			} catch (err) {
-				console.error('[vibeDOS JVM] Failed to run JAR:', err);
-			}
+		{
+			mode: 'jar',
+			jarUrl,
+			mainClass,
+			args: [...args],
 		}
 	);
 }
 
 export function openMinecraft1122(api: DesktopAPI, extraArgs: readonly string[] = []): DesktopWindow {
-	return createJavaWindow(
-		api,
-		'Minecraft 1.12.2',
-		MINECRAFT_1122_ICON,
-		async ({ bridge }) => {
-			try {
-				const cp = new JarClassPath();
-				let manifest: MinecraftManifest = {};
-				try {
-					const res = await fetch(MINECRAFT_1122_MANIFEST_URL, { mode: 'cors' });
-					if (res.ok) {
-						manifest = (await res.json()) as MinecraftManifest;
-					}
-				} catch {
-					// Fall back to direct hosted JAR URLs.
-				}
-
-				const rtUrl = resolveArtifactUrl(manifest.rtJar, JAVA8_RT_JAR_URL);
-				const clientUrl = resolveArtifactUrl(manifest.clientJar, MINECRAFT_1122_JAR_URL);
-
-				const [rtBytes, clientBytes] = await Promise.all([
-					fetchBytes(rtUrl).catch(() => null),
-					fetchBytes(clientUrl),
-				]);
-				if (rtBytes) {
-					cp.addJar(rtBytes, 'rt.jar');
-				}
-				cp.addJar(clientBytes, '1.12.2.jar');
-
-				if (Array.isArray(manifest.libraries) && manifest.libraries.length > 0) {
-					const fetched = await Promise.all(
-						manifest.libraries.map(async (lib, idx) => {
-							const libUrl = resolveArtifactUrl(lib, '', MINECRAFT_1122_LIBS_BASE);
-							const libName = resolveArtifactName(lib, `lib-${idx}.jar`);
-							if (!libUrl) return null;
-							try {
-								const bytes = await fetchBytes(libUrl);
-								return { bytes, name: libName };
-							} catch {
-								return null;
-							}
-						})
-					);
-					for (const item of fetched) {
-						if (item) cp.addJar(item.bytes, item.name);
-					}
-				}
-
-				const vm = new JavaVm(cp, {
-					jitThreshold: 8,
-					stdout: (t) => console.debug('[Minecraft]', t),
-					stderr: (t) => console.warn('[Minecraft]', t),
-					systemProperties: {
-						'user.name': 'Player',
-						'org.lwjgl.opengl.Display.allowSoftwareOpenGL': 'false',
-					},
-				});
-				vm.attachLwjgl(bridge);
-
-				const mainClass = manifest.mainClass ?? 'net.minecraft.client.main.Main';
-				const launchArgs = [
-					'--username',
-					'Player',
-					'--version',
-					'1.12.2',
-					'--gameDir',
-					'C:\\Users\\Player\\.minecraft',
-					'--assetsDir',
-					'C:\\Users\\Player\\.minecraft\\assets',
-					'--assetIndex',
-					'1.12',
-					'--uuid',
-					'00000000-0000-0000-0000-000000000000',
-					'--accessToken',
-					'offline',
-					'--userType',
-					'legacy',
-					'--width',
-					String(bridge.width),
-					'--height',
-					String(bridge.height),
-					...extraArgs,
-				];
-
-				vm.runMain(mainClass, launchArgs);
-			} catch (err) {
-				console.error('[Minecraft] Boot failed:', err);
-			}
-		}
-	);
+	return createJavaWindow(api, 'Minecraft 1.12.2', MINECRAFT_1122_ICON, {
+		mode: 'minecraft',
+		extraArgs: [...extraArgs],
+	});
 }

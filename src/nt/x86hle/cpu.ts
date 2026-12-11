@@ -122,6 +122,7 @@ export class X86Cpu {
 
 	// Reusable scratch buffers to avoid per-instruction heap allocations in hot loops
 	private readonly modRm: ModRmDecoded = { mod: 0, reg: 0, rm: 0, isMem: false, addr: 0 };
+	private addr16 = false;
 	private readonly xmmTmpBuf = new ArrayBuffer(16);
 	private readonly xmmTmpU32 = new Uint32Array(this.xmmTmpBuf);
 	private readonly xmmTmpI32 = new Int32Array(this.xmmTmpBuf);
@@ -440,6 +441,33 @@ export class X86Cpu {
 			return out;
 		}
 
+		if (this.addr16) {
+			let ea = 0;
+			if (mod === 0 && rm === 6) {
+				ea = this.fetchU16();
+			} else {
+				const bx = this.regs[REG.EBX] & 0xffff;
+				const bp = this.regs[REG.EBP] & 0xffff;
+				const si = this.regs[REG.ESI] & 0xffff;
+				const di = this.regs[REG.EDI] & 0xffff;
+				switch (rm) {
+					case 0: ea = bx + si; break;
+					case 1: ea = bx + di; break;
+					case 2: ea = bp + si; break;
+					case 3: ea = bp + di; break;
+					case 4: ea = si; break;
+					case 5: ea = di; break;
+					case 6: ea = bp; break;
+					case 7: ea = bx; break;
+				}
+				if (mod === 1) ea += this.fetchI8();
+				else if (mod === 2) ea += this.fetchU16();
+			}
+			out.isMem = true;
+			out.addr = ((ea & 0xffff) + segBase) >>> 0;
+			return out;
+		}
+
 		let addr = 0;
 		if (rm === 4) {
 			// SIB byte
@@ -755,6 +783,7 @@ export class X86Cpu {
 		const startEip = this.eip;
 		let segBase = 0;
 		let op16 = false;
+		this.addr16 = false;
 		let rep: 0 | 0xf2 | 0xf3 = 0;
 
 		// Parse legacy prefixes
@@ -765,6 +794,9 @@ export class X86Cpu {
 				op = this.fetchU8();
 			} else if (op === 0x66) {
 				op16 = true;
+				op = this.fetchU8();
+			} else if (op === 0x67) {
+				this.addr16 = true;
 				op = this.fetchU8();
 			} else if (op === 0xf2 || op === 0xf3) {
 				rep = op;
@@ -1270,27 +1302,27 @@ export class X86Cpu {
 				return STEP_OK;
 			}
 
-			case 0xa0: { // MOV AL, [moffs32]
-				const addr = (this.fetchU32() + segBase) >>> 0;
+			case 0xa0: { // MOV AL, [moffs32/16]
+				const addr = ((this.addr16 ? this.fetchU16() : this.fetchU32()) + segBase) >>> 0;
 				this.setReg8(REG.EAX, this.mem.readU8(addr));
 				return STEP_OK;
 			}
 
-			case 0xa1: { // MOV EAX, [moffs32]
-				const addr = (this.fetchU32() + segBase) >>> 0;
+			case 0xa1: { // MOV EAX, [moffs32/16]
+				const addr = ((this.addr16 ? this.fetchU16() : this.fetchU32()) + segBase) >>> 0;
 				if (op16) this.setReg16(REG.EAX, this.mem.readU16(addr));
 				else this.regs[REG.EAX] = this.mem.readU32(addr);
 				return STEP_OK;
 			}
 
-			case 0xa2: { // MOV [moffs32], AL
-				const addr = (this.fetchU32() + segBase) >>> 0;
+			case 0xa2: { // MOV [moffs32/16], AL
+				const addr = ((this.addr16 ? this.fetchU16() : this.fetchU32()) + segBase) >>> 0;
 				this.mem.writeU8(addr, this.getReg8(REG.EAX));
 				return STEP_OK;
 			}
 
-			case 0xa3: { // MOV [moffs32], EAX
-				const addr = (this.fetchU32() + segBase) >>> 0;
+			case 0xa3: { // MOV [moffs32/16], EAX
+				const addr = ((this.addr16 ? this.fetchU16() : this.fetchU32()) + segBase) >>> 0;
 				if (op16) this.mem.writeU16(addr, this.getReg16(REG.EAX));
 				else this.mem.writeU32(addr, this.regs[REG.EAX]);
 				return STEP_OK;

@@ -2714,6 +2714,18 @@ export class X64Engine {
 				this.cpl = 3;
 				return;
 			}
+			case 0x06: {
+				// CLTS (clear CR0.TS)
+				if (this.cpl !== 0) throw new X64Fault(VEC_GP, 0);
+				this.cr0 &= ~8n;
+				return;
+			}
+			case 0x08: // INVD
+			case 0x09: {
+				// WBINVD
+				if (this.cpl !== 0) throw new X64Fault(VEC_GP, 0);
+				return;
+			}
 			case 0x0B: throw new X64Fault(VEC_UD); // UD2
 			case 0x0D: // PREFETCHW / NOP
 			case 0x18: // PREFETCHNTA / PREFETCHT0 / PREFETCHT1 / PREFETCHT2
@@ -2891,6 +2903,12 @@ export class X64Engine {
 					this.mxcsr = this.readV32(addr, 'read', this.cpl, m.isStack);
 				} else if (sub === 3) {
 					this.writeV32(addr, this.mxcsr, this.cpl, m.isStack);
+				} else if (sub === 4 || sub === 6) {
+					// XSAVE / XSAVEOPT
+					this.execXsave(addr, m.isStack, false);
+				} else if (sub === 5) {
+					// XRSTOR
+					this.execXrstor(addr, m.isStack);
 				}
 				return;
 			}
@@ -3035,6 +3053,14 @@ export class X64Engine {
 				this.writeRm(m, sz, sum, p);
 				return;
 			}
+			case 0xC3: {
+				// MOVNTI m32/m64, r32/r64
+				const sz = p.rexW ? 8 : 4;
+				const m = this.decodeModRm(p);
+				if (!m.isMem) throw new X64Fault(VEC_UD);
+				this.writeRm(m, sz, this.getReg(m.reg, sz, p.hasRex), p);
+				return;
+			}
 			case 0xC7: {
 				// Group 9: CMPXCHG8B (0F C7 /1), CMPXCHG16B (REX.W + 0F C7 /1), RDRAND (/6), RDSEED (/7)
 				const m = this.decodeModRm(p);
@@ -3091,6 +3117,18 @@ export class X64Engine {
 					}
 					return;
 				}
+				if (sub === 4 || sub === 5) {
+					// XSAVEC (0F C7 /4) / XSAVES (0F C7 /5)
+					const addr = this.resolveAddr(m, p);
+					this.execXsave(addr, m.isStack, true);
+					return;
+				}
+				if (sub === 3) {
+					// XRSTORS (0F C7 /3)
+					const addr = this.resolveAddr(m, p);
+					this.execXrstor(addr, m.isStack);
+					return;
+				}
 				throw new X64Fault(VEC_UD);
 			}
 			// SSE / SSE2 instructions
@@ -3144,14 +3182,22 @@ export class X64Engine {
 			case 0x7E:
 			case 0x7F:
 			case 0xC6:
+			case 0xD1:
+			case 0xD2:
+			case 0xD3:
 			case 0xD4:
 			case 0xD6:
 			case 0xD7:
 			case 0xDB:
 			case 0xDF:
+			case 0xE1:
+			case 0xE2:
 			case 0xE7:
 			case 0xEB:
 			case 0xEF:
+			case 0xF1:
+			case 0xF2:
+			case 0xF3:
 			case 0xF8:
 			case 0xF9:
 			case 0xFA:
@@ -3870,7 +3916,101 @@ export class X64Engine {
 			return;
 		}
 
+		// PSRLW/D/Q (66 0F D1/D2/D3), PSRAW/D (66 0F E1/E2), PSLLW/D/Q (66 0F F1/F2/F3)
+		if (
+			op === 0xD1 || op === 0xD2 || op === 0xD3 ||
+			op === 0xE1 || op === 0xE2 ||
+			op === 0xF1 || op === 0xF2 || op === 0xF3
+		) {
+			const [sLo] = this.readSse128(m, p);
+			const dLo = this.getXmmU64(m.reg, 0);
+			const dHi = this.getXmmU64(m.reg, 1);
+			const dstBuf = new DataView(new ArrayBuffer(16));
+			dstBuf.setBigUint64(0, dLo, true);
+			dstBuf.setBigUint64(8, dHi, true);
+			if (op === 0xD1 || op === 0xE1 || op === 0xF1) {
+				const cnt = sLo >= 16n ? 16 : Number(sLo);
+				for (let i = 0; i < 8; i++) {
+					if (op === 0xD1) {
+						dstBuf.setUint16(i * 2, cnt >= 16 ? 0 : (dstBuf.getUint16(i * 2, true) >>> cnt), true);
+					} else if (op === 0xE1) {
+						dstBuf.setInt16(i * 2, dstBuf.getInt16(i * 2, true) >> Math.min(cnt, 15), true);
+					} else {
+						dstBuf.setUint16(i * 2, cnt >= 16 ? 0 : ((dstBuf.getUint16(i * 2, true) << cnt) & 0xFFFF), true);
+					}
+				}
+			} else if (op === 0xD2 || op === 0xE2 || op === 0xF2) {
+				const cnt = sLo >= 32n ? 32 : Number(sLo);
+				for (let i = 0; i < 4; i++) {
+					if (op === 0xD2) {
+						dstBuf.setUint32(i * 4, cnt >= 32 ? 0 : (dstBuf.getUint32(i * 4, true) >>> cnt), true);
+					} else if (op === 0xE2) {
+						dstBuf.setInt32(i * 4, dstBuf.getInt32(i * 4, true) >> Math.min(cnt, 31), true);
+					} else {
+						dstBuf.setUint32(i * 4, cnt >= 32 ? 0 : ((dstBuf.getUint32(i * 4, true) << cnt) >>> 0), true);
+					}
+				}
+			} else {
+				const cnt = sLo >= 64n ? 64n : sLo;
+				for (let i = 0; i < 2; i++) {
+					const v = dstBuf.getBigUint64(i * 8, true);
+					const res = cnt >= 64n ? 0n : (op === 0xD3 ? (v >> cnt) : ((v << cnt) & MASK64));
+					dstBuf.setBigUint64(i * 8, res, true);
+				}
+			}
+			this.setXmmU64(m.reg, 0, dstBuf.getBigUint64(0, true));
+			this.setXmmU64(m.reg, 1, dstBuf.getBigUint64(8, true));
+			return;
+		}
+
 		throw new X64Fault(VEC_UD, undefined, undefined, `Unsupported SSE opcode 0F ${op.toString(16)}`);
+	}
+
+	private execXsave(addr: bigint, isStack: boolean, compacted: boolean): void {
+		const reqMask = (BigInt(this.getReg32(REG_RDX)) << 32n) | BigInt(this.getReg32(REG_RAX));
+		const activeMask = reqMask & this.xcr0 & 3n;
+		if ((activeMask & 1n) !== 0n) {
+			this.writeV16(addr, this.fpuControlWord, this.cpl, isStack);
+			this.writeV16(addr + 2n, this.fpuStatusWord, this.cpl, isStack);
+		}
+		if ((activeMask & 2n) !== 0n) {
+			this.writeV32(addr + 24n, this.mxcsr, this.cpl, isStack);
+			this.writeV32(addr + 28n, 0xFFFF, this.cpl, isStack);
+			for (let i = 0; i < 16; i++) {
+				const off = BigInt(160 + i * 16);
+				this.writeV64(addr + off, this.xmmView.getBigUint64(i * 16, true), this.cpl, isStack);
+				this.writeV64(addr + off + 8n, this.xmmView.getBigUint64(i * 16 + 8, true), this.cpl, isStack);
+			}
+		}
+		this.writeV64(addr + 512n, activeMask, this.cpl, isStack);
+		this.writeV64(addr + 520n, compacted ? ((1n << 63n) | activeMask) : 0n, this.cpl, isStack);
+	}
+
+	private execXrstor(addr: bigint, isStack: boolean): void {
+		const reqMask = (BigInt(this.getReg32(REG_RDX)) << 32n) | BigInt(this.getReg32(REG_RAX));
+		const xstateBv = this.readV64(addr + 512n, 'read', this.cpl, isStack);
+		const activeMask = reqMask & this.xcr0 & 3n;
+		if ((activeMask & 1n) !== 0n) {
+			if ((xstateBv & 1n) !== 0n) {
+				this.fpuControlWord = this.readV16(addr, 'read', this.cpl, isStack);
+				this.fpuStatusWord = this.readV16(addr + 2n, 'read', this.cpl, isStack);
+			} else {
+				this.fpuControlWord = 0x037F;
+				this.fpuStatusWord = 0x0000;
+			}
+		}
+		if ((activeMask & 2n) !== 0n) {
+			if ((xstateBv & 2n) !== 0n) {
+				this.mxcsr = this.readV32(addr + 24n, 'read', this.cpl, isStack);
+				for (let i = 0; i < 16; i++) {
+					const off = BigInt(160 + i * 16);
+					this.xmmView.setBigUint64(i * 16, this.readV64(addr + off, 'read', this.cpl, isStack), true);
+					this.xmmView.setBigUint64(i * 16 + 8, this.readV64(addr + off + 8n, 'read', this.cpl, isStack), true);
+				}
+			} else {
+				this.xmm.fill(0);
+			}
+		}
 	}
 
 	private readCr(cr: number): bigint {

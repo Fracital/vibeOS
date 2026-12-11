@@ -5705,7 +5705,7 @@ export function openPortableVapp(
 					};
 					const dllVfsMap = new Map<string, string>();
 					for (const writtenPath of installResult.filesWritten) {
-						if (!/\.dll$/i.test(writtenPath)) continue;
+						if (!/\.(dll|bpl|ocx|fmt|drv|cpl|asi|flt|plg|wll|qts)$/i.test(writtenPath)) continue;
 						const dllBase = basenameOf(writtenPath).toLowerCase();
 						if (HLE_OVERRIDE_DLLS.has(dllBase)) continue;
 						dllVfsMap.set(dllBase, writtenPath);

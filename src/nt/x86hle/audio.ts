@@ -805,6 +805,13 @@ export class Win32AudioEngine {
 
 	dispatchDsound(cpu: X86Cpu, fn: string, onHleThunk?: (thunkAddr: number) => void): boolean {
 		switch (fn) {
+			case 'DllGetClassObject': {
+				const ppv = this.readArg(cpu, 2);
+				if (ppv !== 0) this.mem.writeU32(ppv, 0);
+				this.returnStdcall(cpu, 0x8004_0111, 3); // CLASS_E_CLASSNOTAVAILABLE
+				return true;
+			}
+
 			case 'DirectSoundCreate':
 			case 'DirectSoundCreate8': {
 				// arg 0 = lpcGuidDevice, arg 1 = ppDS, arg 2 = pUnkOuter

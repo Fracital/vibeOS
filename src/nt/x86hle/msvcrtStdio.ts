@@ -381,7 +381,8 @@ export class MsvcrtStdio {
 	}
 
 	getDataExportAddress(funcName: string): number | null {
-		switch (funcName) {
+		const norm = funcName.endsWith('_dll') ? funcName.slice(0, -4) : funcName;
+		switch (norm) {
 			case '_iob':
 				return this.ensureIob();
 			case '__mb_cur_max':
@@ -438,7 +439,13 @@ export class MsvcrtStdio {
 		let patched = 0;
 		for (const imp of resolvedImports) {
 			const dll = imp.dllName.toLowerCase();
-			if (dll !== 'msvcrt.dll' && !dll.startsWith('msvcr') && !dll.startsWith('ucrtbase')) {
+			if (
+				dll !== 'msvcrt.dll' &&
+				dll !== 'crtdll.dll' &&
+				dll !== 'pncrt.dll' &&
+				!dll.startsWith('msvcr') &&
+				!dll.startsWith('ucrtbase')
+			) {
 				continue;
 			}
 			const dataAddr = this.getDataExportAddress(imp.funcName);
@@ -1636,16 +1643,22 @@ export class MsvcrtStdio {
 			}
 
 			// ---- File I/O (stdio) ----
-			case 'fopen': {
+			case 'fopen':
+			case '_wfopen':
+			case 'freopen':
+			case '_wfreopen': {
+				const isWide = fn === '_wfopen' || fn === '_wfreopen';
+				const isReopen = fn === 'freopen' || fn === '_wfreopen';
 				const pathPtr = this.readArg(cpu, 0);
 				const modePtr = this.readArg(cpu, 1);
+				const existingFilePtr = isReopen ? this.readArg(cpu, 2) : 0;
 				if (pathPtr === 0 || modePtr === 0) {
 					this.setErrno(EINVAL);
 					this.returnCdecl(cpu, 0);
 					return true;
 				}
-				const rawPath = this.mem.readCString(pathPtr);
-				const modeStr = this.mem.readCString(modePtr);
+				const rawPath = isWide ? this.mem.readWString(pathPtr) : this.mem.readCString(pathPtr);
+				const modeStr = isWide ? this.mem.readWString(modePtr) : this.mem.readCString(modePtr);
 				const posixPath = await this.resolvePosixPath(rawPath);
 
 				const baseMode = modeStr.replace(/[bt]/g, '');
@@ -1701,9 +1714,17 @@ export class MsvcrtStdio {
 				}
 
 				this.ensureIob();
-				const filePtr = this.mem.heapAlloc(FILE_STRUCT_SIZE, true);
-				const fd = this.nextFd++;
-				this.mem.writeU32(filePtr + 16, fd);
+				let filePtr = existingFilePtr;
+				let fd: number;
+				if (isReopen && existingFilePtr !== 0 && this.streamsByPtr.has(existingFilePtr)) {
+					const oldStream = this.streamsByPtr.get(existingFilePtr)!;
+					await this.flushStream(oldStream);
+					fd = oldStream.fd;
+				} else {
+					filePtr = this.mem.heapAlloc(FILE_STRUCT_SIZE, true);
+					fd = this.nextFd++;
+					this.mem.writeU32(filePtr + 16, fd);
+				}
 
 				const stream: MsvcrtFileStream = {
 					filePtr,
@@ -1725,6 +1746,621 @@ export class MsvcrtStdio {
 				this.streamsByPtr.set(filePtr, stream);
 				this.streamsByFd.set(fd, stream);
 				this.returnCdecl(cpu, filePtr);
+				return true;
+			}
+
+			case '_open':
+			case 'open':
+			case '_wopen':
+			case '_sopen':
+			case '_wsopen': {
+				const isWide = fn === '_wopen' || fn === '_wsopen';
+				const pathPtr = this.readArg(cpu, 0);
+				const oflag = this.readArg(cpu, 1) | 0;
+				if (pathPtr === 0) {
+					this.setErrno(EINVAL);
+					this.returnCdecl(cpu, -1 >>> 0);
+					return true;
+				}
+				const rawPath = isWide ? this.mem.readWString(pathPtr) : this.mem.readCString(pathPtr);
+				const posixPath = await this.resolvePosixPath(rawPath);
+				const accMode = oflag & 3; // 0=O_RDONLY, 1=O_WRONLY, 2=O_RDWR
+				const isCreat = (oflag & 0x0100) !== 0;
+				const isTrunc = (oflag & 0x0200) !== 0;
+				const isExcl = (oflag & 0x0400) !== 0;
+				const isAppend = (oflag & 0x0008) !== 0;
+				const exists = await this.kernel.fs.exists(posixPath);
+
+				if (exists && isCreat && isExcl) {
+					this.setErrno(EEXIST);
+					this.returnCdecl(cpu, -1 >>> 0);
+					return true;
+				}
+				if (!exists && !isCreat) {
+					this.setErrno(ENOENT);
+					this.returnCdecl(cpu, -1 >>> 0);
+					return true;
+				}
+
+				let data = new Uint8Array(4096);
+				let size = 0;
+				let pos = 0;
+				let dirty = false;
+
+				if (exists && !isTrunc) {
+					const st = await this.kernel.fs.stat(posixPath);
+					if (st.isDirectory) {
+						this.setErrno(EACCES);
+						this.returnCdecl(cpu, -1 >>> 0);
+						return true;
+					}
+					const bytes = await this.kernel.fs.readFileBytes(posixPath);
+					data = new Uint8Array(Math.max(4096, bytes.byteLength));
+					data.set(bytes);
+					size = bytes.byteLength;
+					pos = isAppend ? size : 0;
+				} else {
+					dirty = true;
+				}
+
+				this.ensureIob();
+				const filePtr = this.mem.heapAlloc(FILE_STRUCT_SIZE, true);
+				const fd = this.nextFd++;
+				this.mem.writeU32(filePtr + 16, fd);
+				const stream: MsvcrtFileStream = {
+					filePtr,
+					fd,
+					kind: 'file',
+					posixPath,
+					readable: accMode === 0 || accMode === 2,
+					writable: accMode === 1 || accMode === 2,
+					append: isAppend,
+					data,
+					size,
+					pos,
+					eof: false,
+					error: false,
+					dirty,
+					ungetByte: -1,
+					mode: (oflag & 0x8000) !== 0 ? 0x8000 : 0x4000,
+				};
+				this.streamsByPtr.set(filePtr, stream);
+				this.streamsByFd.set(fd, stream);
+				this.returnCdecl(cpu, fd >>> 0);
+				return true;
+			}
+
+			case '_close':
+			case 'close': {
+				const fd = this.readArg(cpu, 0) | 0;
+				const stream = this.streamsByFd.get(fd);
+				if (!stream) {
+					this.setErrno(EBADF);
+					this.returnCdecl(cpu, -1 >>> 0);
+					return true;
+				}
+				await this.flushStream(stream);
+				if (stream.kind === 'file') {
+					this.streamsByFd.delete(fd);
+					this.streamsByPtr.delete(stream.filePtr);
+					this.mem.heapFree(stream.filePtr);
+				}
+				this.returnCdecl(cpu, 0);
+				return true;
+			}
+
+			case '_read':
+			case 'read': {
+				const fd = this.readArg(cpu, 0) | 0;
+				const dstPtr = this.readArg(cpu, 1);
+				const count = this.readArg(cpu, 2) >>> 0;
+				const stream = this.streamsByFd.get(fd);
+				if (!stream || dstPtr === 0) {
+					this.setErrno(EBADF);
+					this.returnCdecl(cpu, -1 >>> 0);
+					return true;
+				}
+				if (stream.kind === 'stdin') {
+					this.returnCdecl(cpu, 0);
+					return true;
+				}
+				const avail = Math.max(0, stream.size - stream.pos);
+				const toRead = Math.min(count, avail);
+				if (toRead > 0) {
+					this.mem.writeBytes(dstPtr, stream.data.subarray(stream.pos, stream.pos + toRead));
+					stream.pos += toRead;
+				}
+				if (toRead < count) stream.eof = true;
+				this.returnCdecl(cpu, toRead >>> 0);
+				return true;
+			}
+
+			case '_write':
+			case 'write': {
+				const fd = this.readArg(cpu, 0) | 0;
+				const srcPtr = this.readArg(cpu, 1);
+				const count = this.readArg(cpu, 2) >>> 0;
+				const stream = this.streamsByFd.get(fd);
+				if (!stream || srcPtr === 0) {
+					this.setErrno(EBADF);
+					this.returnCdecl(cpu, -1 >>> 0);
+					return true;
+				}
+				const bytes = this.mem.readBytes(srcPtr, count);
+				if (stream.kind === 'stdout') {
+					this.onStdout?.(textDecoder.decode(bytes));
+					this.returnCdecl(cpu, count >>> 0);
+					return true;
+				}
+				if (stream.kind === 'stderr') {
+					this.onStderr?.(textDecoder.decode(bytes));
+					this.returnCdecl(cpu, count >>> 0);
+					return true;
+				}
+				if (stream.append) stream.pos = stream.size;
+				const end = stream.pos + count;
+				if (end > stream.data.byteLength) {
+					const grown = new Uint8Array(Math.max(end, stream.data.byteLength * 2));
+					grown.set(stream.data.subarray(0, stream.size));
+					stream.data = grown;
+				}
+				stream.data.set(bytes, stream.pos);
+				stream.pos = end;
+				if (end > stream.size) stream.size = end;
+				stream.dirty = true;
+				this.returnCdecl(cpu, count >>> 0);
+				return true;
+			}
+
+			case '_lseek':
+			case 'lseek': {
+				const fd = this.readArg(cpu, 0) | 0;
+				const offset = this.readArg(cpu, 1) | 0;
+				const origin = this.readArg(cpu, 2) | 0;
+				const stream = this.streamsByFd.get(fd);
+				if (!stream) {
+					this.setErrno(EBADF);
+					this.returnCdecl(cpu, -1 >>> 0);
+					return true;
+				}
+				let next = stream.pos;
+				if (origin === SEEK_SET) next = offset;
+				else if (origin === SEEK_CUR) next = stream.pos + offset;
+				else if (origin === SEEK_END) next = stream.size + offset;
+				if (next < 0) {
+					this.setErrno(EINVAL);
+					this.returnCdecl(cpu, -1 >>> 0);
+					return true;
+				}
+				stream.pos = next;
+				stream.eof = false;
+				this.returnCdecl(cpu, next >>> 0);
+				return true;
+			}
+
+			case '_lseeki64': {
+				const fd = this.readArg(cpu, 0) | 0;
+				const offLo = this.readArg(cpu, 1) | 0;
+				const origin = this.readArg(cpu, 3) | 0;
+				const stream = this.streamsByFd.get(fd);
+				if (!stream) {
+					this.setErrno(EBADF);
+					cpu.regs[2] = -1 >>> 0; // EDX
+					this.returnCdecl(cpu, -1 >>> 0);
+					return true;
+				}
+				let next = stream.pos;
+				if (origin === SEEK_SET) next = offLo;
+				else if (origin === SEEK_CUR) next = stream.pos + offLo;
+				else if (origin === SEEK_END) next = stream.size + offLo;
+				if (next < 0) {
+					this.setErrno(EINVAL);
+					cpu.regs[2] = -1 >>> 0;
+					this.returnCdecl(cpu, -1 >>> 0);
+					return true;
+				}
+				stream.pos = next;
+				stream.eof = false;
+				cpu.regs[2] = 0;
+				this.returnCdecl(cpu, next >>> 0);
+				return true;
+			}
+
+			case '_tell':
+			case 'tell': {
+				const stream = this.streamsByFd.get(this.readArg(cpu, 0) | 0);
+				this.returnCdecl(cpu, stream ? (stream.pos >>> 0) : (-1 >>> 0));
+				return true;
+			}
+
+			case '_filelength':
+			case 'filelength': {
+				const stream = this.streamsByFd.get(this.readArg(cpu, 0) | 0);
+				this.returnCdecl(cpu, stream ? (stream.size >>> 0) : (-1 >>> 0));
+				return true;
+			}
+
+			case '_filelengthi64': {
+				const stream = this.streamsByFd.get(this.readArg(cpu, 0) | 0);
+				if (!stream) {
+					cpu.regs[2] = -1 >>> 0;
+					this.returnCdecl(cpu, -1 >>> 0);
+				} else {
+					cpu.regs[2] = 0;
+					this.returnCdecl(cpu, stream.size >>> 0);
+				}
+				return true;
+			}
+
+			case '_eof':
+			case 'eof': {
+				const stream = this.streamsByFd.get(this.readArg(cpu, 0) | 0);
+				this.returnCdecl(cpu, !stream ? (-1 >>> 0) : stream.pos >= stream.size ? 1 : 0);
+				return true;
+			}
+
+			case '_fdopen':
+			case 'fdopen': {
+				const fd = this.readArg(cpu, 0) | 0;
+				const stream = this.streamsByFd.get(fd);
+				this.returnCdecl(cpu, stream ? stream.filePtr : 0);
+				return true;
+			}
+
+			case '_get_osfhandle': {
+				const fd = this.readArg(cpu, 0) | 0;
+				const stream = this.streamsByFd.get(fd);
+				this.returnCdecl(cpu, stream ? (0x1000 + fd) >>> 0 : (-1 >>> 0));
+				return true;
+			}
+
+			case '_open_osfhandle': {
+				const osf = this.readArg(cpu, 0) | 0;
+				if (osf === -1) {
+					this.returnCdecl(cpu, -1 >>> 0);
+					return true;
+				}
+				this.ensureIob();
+				const filePtr = this.mem.heapAlloc(FILE_STRUCT_SIZE, true);
+				const fd = this.nextFd++;
+				this.mem.writeU32(filePtr + 16, fd);
+				const stream: MsvcrtFileStream = {
+					filePtr,
+					fd,
+					kind: 'file',
+					posixPath: '',
+					readable: true,
+					writable: true,
+					append: false,
+					data: new Uint8Array(0),
+					size: 0,
+					pos: 0,
+					eof: false,
+					error: false,
+					dirty: false,
+					ungetByte: -1,
+					mode: 0x8000,
+				};
+				this.streamsByPtr.set(filePtr, stream);
+				this.streamsByFd.set(fd, stream);
+				this.returnCdecl(cpu, fd >>> 0);
+				return true;
+			}
+
+			case '_getcwd':
+			case 'getcwd':
+			case '_wgetcwd':
+			case '_getdcwd': {
+				const isWide = fn === '_wgetcwd';
+				const bufArgIdx = fn === '_getdcwd' ? 1 : 0;
+				const lenArgIdx = fn === '_getdcwd' ? 2 : 1;
+				let bufPtr = this.readArg(cpu, bufArgIdx);
+				const maxLen = this.readArg(cpu, lenArgIdx) >>> 0;
+				const winCwd = this.kernel.objectManager.posixToWindows(this.getCwdPosix());
+				const needed = winCwd.length + 1;
+				if (bufPtr === 0) {
+					const allocChars = Math.max(needed, maxLen || needed);
+					bufPtr = this.mem.heapAlloc(allocChars * (isWide ? 2 : 1), true);
+				} else if (maxLen > 0 && needed > maxLen) {
+					this.setErrno(34); // ERANGE
+					this.returnCdecl(cpu, 0);
+					return true;
+				}
+				if (isWide) {
+					this.mem.writeWString(bufPtr, winCwd, maxLen || needed);
+				} else {
+					this.mem.writeCString(bufPtr, winCwd, maxLen || needed);
+				}
+				this.returnCdecl(cpu, bufPtr);
+				return true;
+			}
+
+			case '_chdir':
+			case 'chdir':
+			case '_wchdir': {
+				this.returnCdecl(cpu, 0);
+				return true;
+			}
+
+			case '_mkdir':
+			case 'mkdir':
+			case '_wmkdir': {
+				const isWide = fn === '_wmkdir';
+				const p = this.readArg(cpu, 0);
+				if (p === 0) {
+					this.setErrno(EINVAL);
+					this.returnCdecl(cpu, -1 >>> 0);
+					return true;
+				}
+				const raw = isWide ? this.mem.readWString(p) : this.mem.readCString(p);
+				const posix = await this.resolvePosixPath(raw);
+				try {
+					if (await this.kernel.fs.exists(posix)) {
+						this.setErrno(EEXIST);
+						this.returnCdecl(cpu, -1 >>> 0);
+					} else {
+						await this.kernel.fs.mkdir(posix, { recursive: true });
+						this.returnCdecl(cpu, 0);
+					}
+				} catch {
+					this.setErrno(EACCES);
+					this.returnCdecl(cpu, -1 >>> 0);
+				}
+				return true;
+			}
+
+			case '_rmdir':
+			case 'rmdir':
+			case '_wrmdir':
+			case '_chmod':
+			case 'chmod':
+			case '_wchmod': {
+				this.returnCdecl(cpu, 0);
+				return true;
+			}
+
+			case '_unlink':
+			case 'unlink':
+			case '_wunlink': {
+				const isWide = fn === '_wunlink';
+				const p = this.readArg(cpu, 0);
+				if (p === 0) {
+					this.setErrno(EINVAL);
+					this.returnCdecl(cpu, -1 >>> 0);
+					return true;
+				}
+				const raw = isWide ? this.mem.readWString(p) : this.mem.readCString(p);
+				const posix = await this.resolvePosixPath(raw);
+				try {
+					await this.kernel.fs.rm(posix);
+					this.returnCdecl(cpu, 0);
+				} catch {
+					this.setErrno(ENOENT);
+					this.returnCdecl(cpu, -1 >>> 0);
+				}
+				return true;
+			}
+
+			case '_access':
+			case 'access':
+			case '_waccess': {
+				const isWide = fn === '_waccess';
+				const p = this.readArg(cpu, 0);
+				if (p === 0) {
+					this.setErrno(EINVAL);
+					this.returnCdecl(cpu, -1 >>> 0);
+					return true;
+				}
+				const raw = isWide ? this.mem.readWString(p) : this.mem.readCString(p);
+				const posix = await this.resolvePosixPath(raw);
+				const ok = await this.kernel.fs.exists(posix);
+				if (!ok) this.setErrno(ENOENT);
+				this.returnCdecl(cpu, ok ? 0 : (-1 >>> 0));
+				return true;
+			}
+
+			case 'setvbuf':
+			case 'setbuf': {
+				this.returnCdecl(cpu, 0);
+				return true;
+			}
+
+			case '_findfirst':
+			case '_findfirst32':
+			case '_findfirst64':
+			case '_findfirsti64':
+			case '_findfirst32i64':
+			case '_findfirst64i32':
+			case '_wfindfirst':
+			case '_wfindfirst32':
+			case '_wfindfirst64':
+			case '_wfindfirsti64':
+			case '_wfindfirst32i64':
+			case '_wfindfirst64i32': {
+				this.setErrno(ENOENT);
+				this.returnCdecl(cpu, -1 >>> 0);
+				return true;
+			}
+
+			case '_findnext':
+			case '_findnext32':
+			case '_findnext64':
+			case '_findnexti64':
+			case '_findnext32i64':
+			case '_findnext64i32':
+			case '_wfindnext':
+			case '_wfindnext32':
+			case '_wfindnext64':
+			case '_wfindnexti64':
+			case '_wfindnext32i64':
+			case '_wfindnext64i32': {
+				this.setErrno(ENOENT);
+				this.returnCdecl(cpu, -1 >>> 0);
+				return true;
+			}
+
+			case '_findclose': {
+				this.returnCdecl(cpu, 0);
+				return true;
+			}
+
+			// ---- Multibyte string helpers (_mbs* / _ismbb*) ----
+			case '_mbsstr': {
+				const haystackPtr = this.readArg(cpu, 0);
+				const needlePtr = this.readArg(cpu, 1);
+				if (haystackPtr === 0 || needlePtr === 0) {
+					this.returnCdecl(cpu, 0);
+					return true;
+				}
+				const hay = this.mem.readCString(haystackPtr);
+				const needle = this.mem.readCString(needlePtr);
+				const idx = hay.indexOf(needle);
+				this.returnCdecl(cpu, idx >= 0 ? (haystackPtr + idx) >>> 0 : 0);
+				return true;
+			}
+
+			case '_mbschr': {
+				const sPtr = this.readArg(cpu, 0);
+				const ch = this.readArg(cpu, 1) & 0xff;
+				if (sPtr === 0) {
+					this.returnCdecl(cpu, 0);
+					return true;
+				}
+				let off = 0;
+				while (true) {
+					const b = this.mem.readU8(sPtr + off);
+					if (b === ch) {
+						this.returnCdecl(cpu, (sPtr + off) >>> 0);
+						return true;
+					}
+					if (b === 0) break;
+					off++;
+				}
+				this.returnCdecl(cpu, 0);
+				return true;
+			}
+
+			case '_mbsrchr': {
+				const sPtr = this.readArg(cpu, 0);
+				const ch = this.readArg(cpu, 1) & 0xff;
+				if (sPtr === 0) {
+					this.returnCdecl(cpu, 0);
+					return true;
+				}
+				let last = 0;
+				let off = 0;
+				while (true) {
+					const b = this.mem.readU8(sPtr + off);
+					if (b === ch) last = (sPtr + off) >>> 0;
+					if (b === 0) break;
+					off++;
+				}
+				this.returnCdecl(cpu, last);
+				return true;
+			}
+
+			case '_mbscmp':
+			case '_mbsicmp': {
+				const s1 = this.mem.readCString(this.readArg(cpu, 0));
+				const s2 = this.mem.readCString(this.readArg(cpu, 1));
+				const a = fn === '_mbsicmp' ? s1.toLowerCase() : s1;
+				const b = fn === '_mbsicmp' ? s2.toLowerCase() : s2;
+				this.returnCdecl(cpu, a < b ? (-1 >>> 0) : a > b ? 1 : 0);
+				return true;
+			}
+
+			case '_mbsncmp':
+			case '_mbsnbcmp':
+			case '_mbsnicmp':
+			case '_mbsnbicmp': {
+				const n = this.readArg(cpu, 2) >>> 0;
+				const s1 = this.mem.readCString(this.readArg(cpu, 0)).slice(0, n);
+				const s2 = this.mem.readCString(this.readArg(cpu, 1)).slice(0, n);
+				const ci = fn === '_mbsnicmp' || fn === '_mbsnbicmp';
+				const a = ci ? s1.toLowerCase() : s1;
+				const b = ci ? s2.toLowerCase() : s2;
+				this.returnCdecl(cpu, a < b ? (-1 >>> 0) : a > b ? 1 : 0);
+				return true;
+			}
+
+			case '_mbslen': {
+				const sPtr = this.readArg(cpu, 0);
+				this.returnCdecl(cpu, sPtr !== 0 ? this.mem.readCString(sPtr).length : 0);
+				return true;
+			}
+
+			case '_mbscpy': {
+				const dst = this.readArg(cpu, 0);
+				const src = this.readArg(cpu, 1);
+				if (dst !== 0 && src !== 0) {
+					const s = this.mem.readCString(src);
+					this.mem.writeCString(dst, s, s.length + 1);
+				}
+				this.returnCdecl(cpu, dst);
+				return true;
+			}
+
+			case '_mbsncpy':
+			case '_mbsnbcpy': {
+				const dst = this.readArg(cpu, 0);
+				const src = this.readArg(cpu, 1);
+				const n = this.readArg(cpu, 2) >>> 0;
+				if (dst !== 0 && src !== 0) {
+					const s = this.mem.readCString(src);
+					for (let i = 0; i < n; i++) {
+						this.mem.writeU8(dst + i, i < s.length ? s.charCodeAt(i) & 0xff : 0);
+					}
+				}
+				this.returnCdecl(cpu, dst);
+				return true;
+			}
+
+			case '_mbscat': {
+				const dst = this.readArg(cpu, 0);
+				const src = this.readArg(cpu, 1);
+				if (dst !== 0 && src !== 0) {
+					const d = this.mem.readCString(dst);
+					const s = this.mem.readCString(src);
+					this.mem.writeCString(dst, d + s, d.length + s.length + 1);
+				}
+				this.returnCdecl(cpu, dst);
+				return true;
+			}
+
+			case '_mbsinc': {
+				const p = this.readArg(cpu, 0);
+				this.returnCdecl(cpu, p !== 0 ? (p + 1) >>> 0 : 0);
+				return true;
+			}
+
+			case '_mbsdec': {
+				const start = this.readArg(cpu, 0);
+				const cur = this.readArg(cpu, 1);
+				this.returnCdecl(cpu, cur > start ? (cur - 1) >>> 0 : 0);
+				return true;
+			}
+
+			case '_mbsnextc': {
+				const p = this.readArg(cpu, 0);
+				this.returnCdecl(cpu, p !== 0 ? this.mem.readU8(p) : 0);
+				return true;
+			}
+
+			case '_ismbblead':
+			case '_ismbbtrail': {
+				this.returnCdecl(cpu, 0);
+				return true;
+			}
+
+			case '_mbslwr':
+			case '_mbsupr': {
+				const p = this.readArg(cpu, 0);
+				if (p !== 0) {
+					const s = this.mem.readCString(p);
+					const out = fn === '_mbslwr' ? s.toLowerCase() : s.toUpperCase();
+					this.mem.writeCString(p, out, out.length + 1);
+				}
+				this.returnCdecl(cpu, p);
 				return true;
 			}
 

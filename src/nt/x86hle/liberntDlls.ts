@@ -1097,6 +1097,7 @@ export class LiberNtDllPack {
 			case 'ole32':
 				return await this.dispatchOle32(fn, cpu, mem, readArg, returnStdcall);
 			case 'oleaut32':
+			case 'olepro32':
 				return this.dispatchOleaut32(fn, cpu, mem, readArg, returnStdcall);
 			case 'shlwapi':
 				return this.dispatchShlwapi(fn, cpu, mem, kernel, readArg, returnStdcall);
@@ -3814,6 +3815,73 @@ export class LiberNtDllPack {
 				return true;
 			}
 
+			case 'IPicture::QueryInterface': {
+				const self = readArg(cpu, 0);
+				const ppv = readArg(cpu, 2);
+				if (ppv !== 0) mem.writeU32(ppv, self);
+				returnStdcall(cpu, 0, 3);
+				return true;
+			}
+			case 'IPicture::AddRef': {
+				returnStdcall(cpu, 2, 1);
+				return true;
+			}
+			case 'IPicture::Release': {
+				returnStdcall(cpu, 0, 1);
+				return true;
+			}
+			case 'IPicture::get_Handle':
+			case 'IPicture::get_hPal':
+			case 'IPicture::get_CurDC':
+			case 'IPicture::get_KeepOriginalFormat':
+			case 'IPicture::get_Attributes': {
+				const pOut = readArg(cpu, 1);
+				if (pOut !== 0) mem.writeU32(pOut, 0);
+				returnStdcall(cpu, 0, 2);
+				return true;
+			}
+			case 'IPicture::get_Type': {
+				const pOut = readArg(cpu, 1);
+				if (pOut !== 0) mem.writeU16(pOut, 1); // PICTYPE_BITMAP
+				returnStdcall(cpu, 0, 2);
+				return true;
+			}
+			case 'IPicture::get_Width':
+			case 'IPicture::get_Height': {
+				const pOut = readArg(cpu, 1);
+				if (pOut !== 0) mem.writeU32(pOut, 2540); // 1 inch in HIMETRIC
+				returnStdcall(cpu, 0, 2);
+				return true;
+			}
+			case 'IPicture::Render': {
+				// (this, hDC, x, y, cx, cy, xSrc, ySrc, cxSrc, cySrc, pRcWBounds) = 11 args
+				returnStdcall(cpu, 0, 11);
+				return true;
+			}
+			case 'IPicture::set_hPal':
+			case 'IPicture::put_KeepOriginalFormat': {
+				returnStdcall(cpu, 0, 2);
+				return true;
+			}
+			case 'IPicture::PictureChanged': {
+				returnStdcall(cpu, 0, 1);
+				return true;
+			}
+			case 'IPicture::SelectPicture': {
+				const phDCOut = readArg(cpu, 2);
+				const phBmpOut = readArg(cpu, 3);
+				if (phDCOut !== 0) mem.writeU32(phDCOut, 0);
+				if (phBmpOut !== 0) mem.writeU32(phBmpOut, 0);
+				returnStdcall(cpu, 0, 4);
+				return true;
+			}
+			case 'IPicture::SaveAsFile': {
+				const pCbSize = readArg(cpu, 3);
+				if (pCbSize !== 0) mem.writeU32(pCbSize, 0);
+				returnStdcall(cpu, 0, 4);
+				return true;
+			}
+
 			case 'IDxDiagContainer::QueryInterface': {
 				const self = readArg(cpu, 0);
 				const ppv = readArg(cpu, 2);
@@ -4119,8 +4187,122 @@ export class LiberNtDllPack {
 			fn === 'Ordinal#12' ? 'VariantChangeType' :
 			fn === 'Ordinal#149' ? 'SysStringByteLen' :
 			fn === 'Ordinal#150' ? 'SysAllocStringByteLen' :
+			fn === 'Ordinal#161' ? 'LoadTypeLib' :
+			fn === 'Ordinal#162' ? 'LoadRegTypeLib' :
+			fn === 'Ordinal#248' ? 'OleCreatePropertyFrame' :
+			fn === 'Ordinal#249' ? 'OleCreateFontIndirect' :
+			fn === 'Ordinal#250' ? 'OleCreatePictureIndirect' :
+			fn === 'Ordinal#251' ? 'OleLoadPicture' :
+			fn === 'Ordinal#252' ? 'OleIconToCursor' :
+			fn === 'Ordinal#253' ? 'OleCreatePropertyFrameIndirect' :
+			fn === 'Ordinal#254' ? 'OleTranslateColor' :
 			fn;
 		switch (resolved) {
+			case 'LoadTypeLib': {
+				const pptlib = readArg(cpu, 1);
+				if (pptlib !== 0) mem.writeU32(pptlib, 0);
+				returnStdcall(cpu, 0x8002_801d, 2); // TYPE_E_CANTLOADLIBRARY
+				return true;
+			}
+			case 'LoadRegTypeLib': {
+				const pptlib = readArg(cpu, 4);
+				if (pptlib !== 0) mem.writeU32(pptlib, 0);
+				returnStdcall(cpu, 0x8002_801d, 5); // TYPE_E_CANTLOADLIBRARY
+				return true;
+			}
+			case 'OleTranslateColor': {
+				const clr = readArg(cpu, 0) >>> 0;
+				const pColorRef = readArg(cpu, 2);
+				if (pColorRef !== 0) mem.writeU32(pColorRef, clr & 0x00ff_ffff);
+				returnStdcall(cpu, 0, 3); // S_OK
+				return true;
+			}
+			case 'OleCreateFontIndirect': {
+				const ppv = readArg(cpu, 2);
+				if (ppv !== 0) mem.writeU32(ppv, 0);
+				returnStdcall(cpu, 0x8000_4002, 3); // E_NOINTERFACE
+				return true;
+			}
+			case 'OleCreatePictureIndirect': {
+				const ppv = readArg(cpu, 3);
+				if (ppv !== 0) {
+					const vtable = this.getOrCreateComVtable(mem, 'IPicture', [
+						'QueryInterface',
+						'AddRef',
+						'Release',
+						'get_Handle',
+						'get_hPal',
+						'get_Type',
+						'get_Width',
+						'get_Height',
+						'Render',
+						'set_hPal',
+						'get_CurDC',
+						'SelectPicture',
+						'get_KeepOriginalFormat',
+						'put_KeepOriginalFormat',
+						'PictureChanged',
+						'SaveAsFile',
+						'get_Attributes',
+					]);
+					if (vtable !== 0) {
+						const obj = mem.heapAlloc(8, true);
+						mem.writeU32(obj, vtable);
+						mem.writeU32(ppv, obj);
+						returnStdcall(cpu, 0, 4); // S_OK
+						return true;
+					}
+					mem.writeU32(ppv, 0);
+				}
+				returnStdcall(cpu, 0x8000_4002, 4); // E_NOINTERFACE
+				return true;
+			}
+			case 'OleLoadPicture': {
+				const ppv = readArg(cpu, 4);
+				if (ppv !== 0) {
+					const vtable = this.getOrCreateComVtable(mem, 'IPicture', [
+						'QueryInterface',
+						'AddRef',
+						'Release',
+						'get_Handle',
+						'get_hPal',
+						'get_Type',
+						'get_Width',
+						'get_Height',
+						'Render',
+						'set_hPal',
+						'get_CurDC',
+						'SelectPicture',
+						'get_KeepOriginalFormat',
+						'put_KeepOriginalFormat',
+						'PictureChanged',
+						'SaveAsFile',
+						'get_Attributes',
+					]);
+					if (vtable !== 0) {
+						const obj = mem.heapAlloc(8, true);
+						mem.writeU32(obj, vtable);
+						mem.writeU32(ppv, obj);
+						returnStdcall(cpu, 0, 5); // S_OK
+						return true;
+					}
+					mem.writeU32(ppv, 0);
+				}
+				returnStdcall(cpu, 0x8000_4002, 5); // E_NOINTERFACE
+				return true;
+			}
+			case 'OleIconToCursor': {
+				returnStdcall(cpu, readArg(cpu, 1), 2);
+				return true;
+			}
+			case 'OleCreatePropertyFrame': {
+				returnStdcall(cpu, 0x8000_4001, 11); // E_NOTIMPL
+				return true;
+			}
+			case 'OleCreatePropertyFrameIndirect': {
+				returnStdcall(cpu, 0x8000_4001, 1); // E_NOTIMPL
+				return true;
+			}
 			case 'SysAllocString': {
 				const psz = readArg(cpu, 0);
 				if (psz === 0) {

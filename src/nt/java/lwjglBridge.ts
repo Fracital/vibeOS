@@ -212,7 +212,7 @@ void main() {
 }`;
 
 export class LwjglBridge {
-	canvas: HTMLCanvasElement | null = null;
+	canvas: HTMLCanvasElement | OffscreenCanvas | null = null;
 	gl: WebGL2RenderingContext | null = null;
 	audioCtx: AudioContext | null = null;
 
@@ -248,7 +248,9 @@ export class LwjglBridge {
 	boundTexture = 0;
 	private proxyTexWidth = 0;
 	private proxyTexHeight = 0;
-	activeTextureUnit = 0;
+	activeTextureUnit = 0x84c0; // GL_TEXTURE0
+	private clientActiveTexture = 0x84c0; // GL_TEXTURE0
+	private readonly tex2DEnabled = [false, false];
 	boundBuffer = 0;
 	boundFramebuffer = 0;
 	boundProgram = 0;
@@ -319,7 +321,7 @@ export class LwjglBridge {
 	onFrame?: () => void;
 	onGrabChange?: (grabbed: boolean) => void;
 
-	attachCanvas(canvas: HTMLCanvasElement): void {
+	attachCanvas(canvas: HTMLCanvasElement | OffscreenCanvas): void {
 		this.canvas = canvas;
 		this.width = canvas.width || 854;
 		this.height = canvas.height || 480;
@@ -327,11 +329,12 @@ export class LwjglBridge {
 			alpha: false,
 			antialias: false,
 			depth: true,
-			preserveDrawingBuffer: false,
+			preserveDrawingBuffer: true,
 			powerPreference: 'high-performance',
-		});
+		}) as WebGL2RenderingContext | null;
 		if (gl) {
 			this.gl = gl;
+			gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
 			this.initFixedFunctionPipeline(gl);
 		}
 	}
@@ -544,7 +547,7 @@ export class LwjglBridge {
 			gl.useProgram(this.boundProgram > 0 ? (this.programs.get(this.boundProgram) ?? this.ffProgram) : this.ffProgram);
 			gl.uniformMatrix4fv(this.ffMvpLoc, false, mvp);
 			gl.uniform1i(this.ffTexLoc, 0);
-			gl.uniform1i(this.ffUseTexLoc, this.caps.get(GL_TEXTURE_2D) ? 1 : 0);
+			gl.uniform1i(this.ffUseTexLoc, this.tex2DEnabled[0] && this.boundTexture > 0 ? 1 : 0);
 			gl.uniform1i(this.ffAlphaTestLoc, this.caps.get(GL_ALPHA_TEST) ? 1 : 0);
 			gl.uniform1f(this.ffAlphaRefLoc, this.alphaRef);
 			gl.uniform1i(this.ffFogEnabledLoc, this.caps.get(GL_FOG) ? 1 : 0);
@@ -565,6 +568,9 @@ export class LwjglBridge {
 
 	glEnable(cap: number): void {
 		this.caps.set(cap, true);
+		if (cap === GL_TEXTURE_2D) {
+			this.tex2DEnabled[this.activeTextureUnit === 0x84c1 ? 1 : 0] = true;
+		}
 		const gl = this.gl;
 		if (!gl) return;
 		if (cap === GL_DEPTH_TEST || cap === GL_BLEND || cap === GL_CULL_FACE || cap === GL_SCISSOR_TEST) {
@@ -574,6 +580,9 @@ export class LwjglBridge {
 
 	glDisable(cap: number): void {
 		this.caps.set(cap, false);
+		if (cap === GL_TEXTURE_2D) {
+			this.tex2DEnabled[this.activeTextureUnit === 0x84c1 ? 1 : 0] = false;
+		}
 		const gl = this.gl;
 		if (!gl) return;
 		if (cap === GL_DEPTH_TEST || cap === GL_BLEND || cap === GL_CULL_FACE || cap === GL_SCISSOR_TEST) {
@@ -587,7 +596,8 @@ export class LwjglBridge {
 	}
 
 	glClear(mask: number): void {
-		this.gl?.clear(mask);
+		const validMask = mask & (0x4000 | 0x0100 | 0x0400);
+		if (validMask !== 0) this.gl?.clear(validMask);
 	}
 
 	glViewport(x: number, y: number, w: number, h: number): void {
@@ -932,17 +942,30 @@ export class LwjglBridge {
 			if (name === GL_EXTENSIONS) return vm.createString('GL_ARB_vertex_buffer_object GL_EXT_framebuffer_object');
 			return vm.createString('');
 		});
+		const createConfiguredTexture = (): WebGLTexture | null => {
+			const gl = this.gl;
+			if (!gl) return null;
+			const tex = gl.createTexture();
+			if (tex) {
+				const prev = this.boundTexture;
+				gl.bindTexture(gl.TEXTURE_2D, tex);
+				gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+				gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+				gl.bindTexture(gl.TEXTURE_2D, prev === 0 ? null : (this.textures.get(prev) ?? null));
+			}
+			return tex;
+		};
 		reg(gl11, 'glGenTextures', (a) => {
 			if (a.length === 0) {
 				const id = this.nextId++;
-				this.textures.set(id, this.gl ? this.gl.createTexture() : null);
+				this.textures.set(id, createConfiguredTexture());
 				return id;
 			}
 			const ib = vm.extractIntBuffer(a[0]);
 			if (ib) {
 				for (let i = 0; i < ib.length; i++) {
 					const id = this.nextId++;
-					this.textures.set(id, this.gl ? this.gl.createTexture() : null);
+					this.textures.set(id, createConfiguredTexture());
 					ib[i] = id;
 				}
 			}
@@ -951,7 +974,7 @@ export class LwjglBridge {
 		reg(gl11, 'glBindTexture', (a) => {
 			const target = Number(a[0]);
 			const id = Number(a[1]);
-			this.boundTexture = id;
+			if (this.activeTextureUnit === 0x84c0) this.boundTexture = id;
 			this.gl?.bindTexture(target, id === 0 ? null : (this.textures.get(id) ?? null));
 		});
 		reg(gl11, 'glDeleteTextures', (a) => {
@@ -960,18 +983,53 @@ export class LwjglBridge {
 			if (tex) this.gl?.deleteTexture(tex);
 			this.textures.delete(id);
 		});
+		const WEBGL2_TEX_PNAMES = new Set([0x2800, 0x2801, 0x2802, 0x2803, 0x813a, 0x813b, 0x813c, 0x813d, 0x884c, 0x884d]);
+		const mapTexParam = (pname: number, param: number): number => {
+			// Desktop GL_CLAMP (0x2900) is invalid in WebGL2; map to GL_CLAMP_TO_EDGE (0x812F)
+			if ((pname === 0x2802 || pname === 0x2803) && param === 0x2900) return 0x812f;
+			return param;
+		};
 		reg(gl11, 'glTexParameteri', (a) => {
-			this.gl?.texParameteri(Number(a[0]), Number(a[1]), Number(a[2]));
+			const pname = Number(a[1]);
+			if (!WEBGL2_TEX_PNAMES.has(pname)) return;
+			this.gl?.texParameteri(Number(a[0]), pname, mapTexParam(pname, Number(a[2])));
 		});
 		reg(gl11, 'glTexParameterf', (a) => {
-			this.gl?.texParameterf(Number(a[0]), Number(a[1]), Number(a[2]));
+			const pname = Number(a[1]);
+			if (!WEBGL2_TEX_PNAMES.has(pname)) return;
+			this.gl?.texParameterf(Number(a[0]), pname, mapTexParam(pname, Number(a[2])));
 		});
+		const extractRgbaPixels = (bufObj: unknown, srcFormat: number, w: number, h: number): Uint8Array | null => {
+			let raw = vm.extractByteBuffer(bufObj);
+			if (!raw) {
+				const ib = vm.extractIntBuffer(bufObj);
+				if (ib) raw = new Uint8Array(ib.buffer, ib.byteOffset, ib.byteLength);
+			}
+			if (!raw) return null;
+			const expected = Math.max(0, w * h * 4);
+			if (expected === 0) return new Uint8Array(0);
+			const out = new Uint8Array(expected);
+			const n = Math.min(raw.length, expected);
+			if (srcFormat === 0x80e1) {
+				// GL_BGRA -> GL_RGBA (Minecraft TextureUtil uploads 0xAARRGGBB IntBuffers as BGRA)
+				for (let i = 0; i + 3 < n; i += 4) {
+					out[i] = raw[i + 2];
+					out[i + 1] = raw[i + 1];
+					out[i + 2] = raw[i];
+					out[i + 3] = raw[i + 3];
+				}
+			} else {
+				out.set(raw.subarray(0, n), 0);
+			}
+			return out;
+		};
 		reg(gl11, 'glTexImage2D', (a) => {
 			const target = Number(a[0]);
 			const level = Number(a[1]);
 			const w = Number(a[3]);
 			const h = Number(a[4]);
 			const border = Number(a[5]);
+			const srcFormat = Number(a[6]);
 			if (target === 0x8064) {
 				// GL_PROXY_TEXTURE_2D probe (used by Minecraft.getGLMaximumTextureSize)
 				const maxSize = this.gl ? Number(this.gl.getParameter(this.gl.MAX_TEXTURE_SIZE)) || 4096 : 4096;
@@ -985,27 +1043,20 @@ export class LwjglBridge {
 				return;
 			}
 			const gl = this.gl;
-			if (!gl) return;
-			const internalFormat = gl.RGBA;
-			const format = gl.RGBA;
-			const type = gl.UNSIGNED_BYTE;
-			let pixels = vm.extractByteBuffer(a[8]);
-			if (!pixels) {
-				const ib = vm.extractIntBuffer(a[8]);
-				if (ib) pixels = new Uint8Array(ib.buffer, ib.byteOffset, ib.byteLength);
-			}
-			gl.texImage2D(target, level, internalFormat, w, h, border, format, type, pixels);
+			if (!gl || w <= 0 || h <= 0) return;
+			const pixels = a[8] ? extractRgbaPixels(a[8], srcFormat, w, h) : null;
+			gl.texImage2D(target, level, gl.RGBA, w, h, border, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
 		});
 		reg(gl11, 'glTexSubImage2D', (a) => {
 			const gl = this.gl;
 			if (!gl) return;
-			let pixels = vm.extractByteBuffer(a[8]);
-			if (!pixels) {
-				const ib = vm.extractIntBuffer(a[8]);
-				if (ib) pixels = new Uint8Array(ib.buffer, ib.byteOffset, ib.byteLength);
-			}
+			const w = Number(a[4]);
+			const h = Number(a[5]);
+			const srcFormat = Number(a[6]);
+			if (w <= 0 || h <= 0) return;
+			const pixels = extractRgbaPixels(a[8], srcFormat, w, h);
 			if (pixels) {
-				gl.texSubImage2D(Number(a[0]), Number(a[1]), Number(a[2]), Number(a[3]), Number(a[4]), Number(a[5]), gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+				gl.texSubImage2D(Number(a[0]), Number(a[1]), Number(a[2]), Number(a[3]), w, h, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
 			}
 		});
 		reg(gl11, 'glPixelStorei', () => undefined);
@@ -1104,6 +1155,12 @@ export class LwjglBridge {
 				const cCompBytes = cp ? glTypeSize(cp.type) : 1;
 				const cStride = cp ? (cp.stride > 0 ? cp.stride : cp.size * cCompBytes) : 0;
 
+				const savedU = this.curU;
+				const savedV = this.curV;
+				const savedR = this.curR;
+				const savedG = this.curG;
+				const savedB = this.curB;
+				const savedA = this.curA;
 				this.glBegin(mode);
 				for (let i = first; i < first + count; i++) {
 					if (tp && tDv) {
@@ -1128,6 +1185,12 @@ export class LwjglBridge {
 					this.glVertex3f(x, y, z);
 				}
 				this.glEnd();
+				this.curU = savedU;
+				this.curV = savedV;
+				this.curR = savedR;
+				this.curG = savedG;
+				this.curB = savedB;
+				this.curA = savedA;
 				return;
 			}
 			this.drawCalls++;
@@ -1135,10 +1198,14 @@ export class LwjglBridge {
 			this.gl?.drawArrays(mode, first, count);
 		});
 		reg(gl11, 'glEnableClientState', (a) => {
-			this.clientStates.add(Number(a[0]));
+			const cap = Number(a[0]);
+			if (cap === 0x8078 && this.clientActiveTexture !== 0x84c0) return;
+			this.clientStates.add(cap);
 		});
 		reg(gl11, 'glDisableClientState', (a) => {
-			this.clientStates.delete(Number(a[0]));
+			const cap = Number(a[0]);
+			if (cap === 0x8078 && this.clientActiveTexture !== 0x84c0) return;
+			this.clientStates.delete(cap);
 		});
 		reg(gl11, 'glVertexPointer', (a) => {
 			const data = a.length >= 4 ? vm.extractByteBuffer(a[3]) : vm.extractByteBuffer(a[2]);
@@ -1149,6 +1216,7 @@ export class LwjglBridge {
 			this.vertexPtr = { size, type, stride, data };
 		});
 		reg(gl11, 'glTexCoordPointer', (a) => {
+			if (this.clientActiveTexture !== 0x84c0) return;
 			const data = a.length >= 4 ? vm.extractByteBuffer(a[3]) : vm.extractByteBuffer(a[2]);
 			if (!data) return;
 			const size = Number(a[0]);
@@ -1171,13 +1239,17 @@ export class LwjglBridge {
 			this.activeTextureUnit = Number(a[0]);
 			this.gl?.activeTexture(this.activeTextureUnit);
 		});
-		reg('org/lwjgl/opengl/GL13', 'glClientActiveTexture', () => undefined);
+		reg('org/lwjgl/opengl/GL13', 'glClientActiveTexture', (a) => {
+			this.clientActiveTexture = Number(a[0]);
+		});
 		reg('org/lwjgl/opengl/GL13', 'glMultiTexCoord2f', () => undefined);
 		reg('org/lwjgl/opengl/ARBMultitexture', 'glActiveTextureARB', (a) => {
 			this.activeTextureUnit = Number(a[0]);
 			this.gl?.activeTexture(this.activeTextureUnit);
 		});
-		reg('org/lwjgl/opengl/ARBMultitexture', 'glClientActiveTextureARB', () => undefined);
+		reg('org/lwjgl/opengl/ARBMultitexture', 'glClientActiveTextureARB', (a) => {
+			this.clientActiveTexture = Number(a[0]);
+		});
 		reg('org/lwjgl/opengl/ARBMultitexture', 'glMultiTexCoord2fARB', () => undefined);
 		reg('org/lwjgl/opengl/GL14', 'glBlendFuncSeparate', (a) => {
 			this.gl?.blendFuncSeparate(Number(a[0]), Number(a[1]), Number(a[2]), Number(a[3]));
@@ -1292,7 +1364,10 @@ export class LwjglBridge {
 				this.gl?.bindRenderbuffer(Number(a[0]), id === 0 ? null : (this.renderbuffers.get(id) ?? null));
 			});
 			reg(cls, `glRenderbufferStorage${suffix}`, (a) => {
-				this.gl?.renderbufferStorage(Number(a[0]), Number(a[1]), Number(a[2]), Number(a[3]));
+				let internalFmt = Number(a[1]);
+				if (internalFmt === 0x1902) internalFmt = 0x81a6; // GL_DEPTH_COMPONENT -> GL_DEPTH_COMPONENT24
+				else if (internalFmt === 0x84f9) internalFmt = 0x88f0; // GL_DEPTH_STENCIL -> GL_DEPTH24_STENCIL8
+				this.gl?.renderbufferStorage(Number(a[0]), internalFmt, Number(a[2]), Number(a[3]));
 			});
 			reg(cls, `glFramebufferRenderbuffer${suffix}`, (a) => {
 				const rb = this.renderbuffers.get(Number(a[3])) ?? null;

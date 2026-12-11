@@ -918,10 +918,19 @@ function generateOsSnapshot(osKey, opts) {
 	let stableCount = 0;
 	let reachedDesktop = false;
 	let lastReportInsns = 0;
+	let ckptSaved = false;
+
+	const effectiveMinInsns = opts.resume ? 0 : preset.minInsns;
 
 	while (totalInsns < maxInsns) {
 		const res = vm.stepFrame(frameChunk);
 		totalInsns += res.executed > 0 ? res.executed : frameChunk;
+
+		if (opts.saveCkptAt && opts.saveCkptPath && !ckptSaved && totalInsns >= opts.saveCkptAt) {
+			ckptSaved = true;
+			writeFileSync(opts.saveCkptPath, vm.saveState());
+			console.log(`  [${osKey}] Saved raw checkpoint at ${totalInsns.toLocaleString()} insns -> ${opts.saveCkptPath}`);
+		}
 
 		for (const ev of pendingKeys) {
 			if (!ev.fired && totalInsns >= ev.atInsns) {
@@ -957,7 +966,7 @@ function generateOsSnapshot(osKey, opts) {
 		}
 
 		// Check desktop stability every 1M insns (avoid per-HLT full RGBA render overhead)
-		if (totalInsns >= preset.minInsns && (totalInsns % 1_000_000) < frameChunk) {
+		if (totalInsns >= effectiveMinInsns && (totalInsns % 1_000_000) < frameChunk) {
 			const frame = vm.renderFrame();
 			const stats = computeFrameStats(frame);
 			if (isGraphicsDesktopCandidate(vm, stats, preset)) {
@@ -1119,6 +1128,8 @@ function parseArgs(argv) {
 		outDir: 'public/vibedos-states',
 		previewDir: null,
 		resume: null,
+		saveCkptAt: null,
+		saveCkptPath: null,
 		maxInsns: null,
 		skipVerify: false,
 		help: false,
@@ -1135,6 +1146,9 @@ function parseArgs(argv) {
 			opts.previewDir = argv[++i] || opts.previewDir;
 		} else if (arg === '--resume') {
 			opts.resume = argv[++i] || opts.resume;
+		} else if (arg === '--save-ckpt-at') {
+			opts.saveCkptAt = parseCount(argv[++i], null);
+			opts.saveCkptPath = argv[++i] || null;
 		} else if (arg === '--max-insns') {
 			opts.maxInsns = parseCount(argv[++i], null);
 		} else if (arg === '--skip-verify') {

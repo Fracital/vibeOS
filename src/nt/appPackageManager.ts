@@ -361,10 +361,11 @@ function jsonToRegValue(entry: PortableAppRegValueJson): RegValue {
 
 export function applyPortableAppRegistryOverlay(
 	registry: NtRegistry,
-	overlay: readonly PortableAppRegistryOverlayEntry[],
+	overlay: readonly PortableAppRegistryOverlayEntry[] | null | undefined,
 ): number {
+	if (!Array.isArray(overlay) || overlay.length === 0) return 0;
 	let keysApplied = 0;
-	for (const entry of overlay) {
+	for (const entry of overlay as readonly PortableAppRegistryOverlayEntry[]) {
 		const cleanKeyPath = entry.keyPath.replace(/^\\+/, '').replace(/\\+$/, '');
 		const fullPath = cleanKeyPath ? `${entry.hive}\\${cleanKeyPath}` : entry.hive;
 		registry.createKey(fullPath);

@@ -254,6 +254,13 @@ export class VibeDosMachine {
 		this.memory.onIrq = (irq: number) => {
 			this.ioApic.raiseIrq(irq);
 			this.ioApic.lowerIrq(irq);
+			// ACPI MADT Interrupt Source Override maps ISA IRQ 0 (PIT) to I/O APIC GSI 2.
+			// When HPET legacy replacement is off, PIT must also assert GSI 2 so APIC-mode
+			// ACPI OSes (Win7/8.1/10/11) receive HalpClockInterrupt.
+			if (irq === 0 && !this.hpet.isLegacyRoute()) {
+				this.ioApic.raiseIrq(2);
+				this.ioApic.lowerIrq(2);
+			}
 		};
 
 		this.hpet = new HpetDevice({
@@ -676,6 +683,12 @@ export class VibeDosMachine {
 				? Math.max(lapicCycles ?? 0, decision.warpCycles, Math.max(10000, cycles))
 				: Math.max(10000, cycles);
 			this.apic.tick(apicCycles);
+			for (let i = 0; i < this.apApics.length; i++) {
+				this.apApics[i].tick(apicCycles);
+				if (this.apApics[i].hasPendingInterrupt()) {
+					this.apCpus[i].halted = false;
+				}
+			}
 			if (this.usbTablet.isRunning()) {
 				this.usbTablet.processFrame();
 			}
@@ -697,7 +710,9 @@ export class VibeDosMachine {
 					}
 				}
 			}
-			const elapsedNs = Math.max(100, executed);
+			// Match PIT's ~10 ns/insn rate (84 insns per 838 ns PIT tick) so HPET and ACPI PM
+			// timers stay coherent with PIT-calibrated stall loops (e.g. Win11 HalpTimerInitSystem).
+			const elapsedNs = Math.max(100, executed * 10);
 			this.guestTimeNs += elapsedNs;
 			this.hpet.tick(elapsedNs);
 			this.acpiPm.advanceNs(elapsedNs);
