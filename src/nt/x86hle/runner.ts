@@ -17,6 +17,7 @@ import {
 import { X86Cpu } from './cpu';
 import { X64HleCpu } from './x64Hle';
 import { WasmJitCache, type WasmJitStats } from './wasmJit';
+import { prefetchImportClosure, wantsRealImportDll } from './importPrefetch';
 import { SharedGuestMemory, Win32ThreadManager, type ManagedThread } from './threading';
 import type { WinNetTransport } from './winNet';
 import type { LiberNtSystemProvider } from './liberntDlls';
@@ -363,6 +364,10 @@ export class X86HleKernel {
 	private readonly maxSteps: number;
 	private readonly callbacks: X86HleKernelCallbacks;
 	private readonly customDllResolver?: (dllName: string) => Promise<Uint8Array | null>;
+	// DLL names the VFS search and host resolver already failed to find; a miss
+	// costs a catalog lookup (a network fetch in the browser) and apps retry
+	// LoadLibrary on the same optional DLL (riched32, msftedit) many times
+	private readonly missingDlls = new Set<string>();
 	private readonly timers = new Map<string, RegisteredTimer>();
 	private lastRenderedTreeVersion = -1;
 	private suspendedGuiThread: {
@@ -493,6 +498,8 @@ export class X86HleKernel {
 		const base = (slashIdx >= 0 ? dllName.slice(slashIdx + 1) : dllName).trim();
 		if (!base) return null;
 		const names = base.includes('.') ? [base] : [base, `${base}.dll`];
+		const missKey = base.toLowerCase();
+		if (this.missingDlls.has(missKey)) return null;
 		const searchDirs: string[] = [];
 		if (this.mountedCwdPosix) searchDirs.push(this.mountedCwdPosix);
 		const driveC = this.kernel.objectManager.getDrive('C');
@@ -531,6 +538,7 @@ export class X86HleKernel {
 				// Fall through to null if custom DLL resolver fails.
 			}
 		}
+		this.missingDlls.add(missKey);
 		return null;
 	}
 
@@ -777,6 +785,12 @@ export class X86HleKernel {
 				}
 				const existing = this.moduleLoader.getModule(name);
 				if (existing) return existing.loadBase;
+				// LoadLibrary("kernel32.dll"), ("comctl32.dll") and the other
+				// HLE-native DLLs used to search the VFS and the OS catalog, map the
+				// real system image (2 s of catalog fetches across the catalog run)
+				// and hand GetProcAddress real code that bypasses the HLE; return
+				// null so the caller falls back to the HLE pseudo-module
+				if (!wantsRealImportDll(normWithExt)) return null;
 				const bytes = await this.resolveDllBytesAsync(name);
 				if (!bytes || bytes.byteLength < 0x40) return null;
 				const res = this.moduleLoader.loadDll(name, bytes, (dep) => this.resolveDllBytesSync(dep));
@@ -890,8 +904,15 @@ export class X86HleKernel {
 		loaded: LoadedPeImage;
 	}> {
 		const mounted = await this.mountBundle(bundle);
-		await this.win32.gdi.fontsReady();
 		const exeBytes = await this.kernel.fs.readFileBytes(mounted.exePosixPath);
+		if (this.customDllResolver) {
+			const prefetched = await prefetchImportClosure(
+				exeBytes,
+				(lowerBase) => this.resolveDllBytesSync(lowerBase) !== null,
+				(dllName) => this.resolveDllBytesAsync(dllName),
+			);
+			for (const [name, bytes] of prefetched.files) this.mountedBundleFiles.set(name, bytes);
+		}
 		const loaded = this.loadExe(bundle.exeName, exeBytes, loadOptions);
 		this.modulePaths.set(loaded.loadBase, mounted.exeWinPath);
 		await this.flushPendingDllMains();
