@@ -55,10 +55,34 @@ export interface DiskGeometry {
 	driveType: number; // CMOS/INT 13h/08h floppy type (4 = 1.44M, 0 = HDD)
 }
 
+export const EL_TORITO_SECTOR_SIZE = 2048;
+
+export interface ElToritoBootInfo {
+	bootCatalogLba: number;
+	platformId: number;
+	bootIndicator: number;
+	mediaType: number; // 0 = No Emulation, 1 = 1.2M, 2 = 1.44M, 3 = 2.88M, 4 = HDD
+	loadSegment: number; // Defaults to 0x07C0 when catalog entry has 0
+	systemType: number;
+	sectorCount: number; // Number of 512-byte virtual sectors to load
+	loadRba: number; // Starting 2048-byte ISO LBA of boot image
+}
+
+export interface ElToritoSpecPacket {
+	mediaType: number;
+	driveNumber: number;
+	controllerIndex: number;
+	bootCatalogLba: number;
+	loadRba: number;
+	loadSegment: number;
+	sectorCount: number;
+}
+
 export interface DiskImage {
 	data: Uint8Array;
 	blockDevice: IdeBlockDevice;
 	sizeBytes: number;
+	sectorSize: number;
 	geometry: DiskGeometry;
 	readOnly: boolean;
 }
@@ -129,6 +153,105 @@ const SCANCODE_TO_ASCII_SHIFTED: Record<number, number> = {
 
 function toBcd(n: number): number {
 	return (((Math.floor(n / 10) % 10) << 4) | (n % 10)) & 0xFF;
+}
+
+function readIsoSector(source: Uint8Array | IdeBlockDevice, isoLba: number): Uint8Array | null {
+	const byteOff = isoLba * EL_TORITO_SECTOR_SIZE;
+	if (source instanceof Uint8Array) {
+		if (byteOff < 0 || byteOff + EL_TORITO_SECTOR_SIZE > source.byteLength) return null;
+		return source.subarray(byteOff, byteOff + EL_TORITO_SECTOR_SIZE);
+	}
+	if (byteOff < 0 || byteOff + EL_TORITO_SECTOR_SIZE > source.sizeBytes) return null;
+	const sector = source.readSectors(isoLba * 4, 4);
+	return sector.byteLength >= EL_TORITO_SECTOR_SIZE ? sector : null;
+}
+
+function readU16Le(buf: Uint8Array, off: number): number {
+	return (buf[off] | (buf[off + 1] << 8)) & 0xFFFF;
+}
+
+function readU32Le(buf: Uint8Array, off: number): number {
+	return (
+		(buf[off] |
+			(buf[off + 1] << 8) |
+			(buf[off + 2] << 16) |
+			(buf[off + 3] << 24)) >>>
+		0
+	);
+}
+
+const EL_TORITO_SIG = 'EL TORITO SPECIFICATION';
+
+export function parseElToritoBootInfo(source: Uint8Array | IdeBlockDevice): ElToritoBootInfo | null {
+	const sizeBytes = source instanceof Uint8Array ? source.byteLength : source.sizeBytes;
+	if (sizeBytes < 18 * EL_TORITO_SECTOR_SIZE) return null;
+
+	// Scan ISO 9660 Volume Descriptors starting at LBA 17 for the El Torito Boot Record.
+	let bootCatalogLba = -1;
+	for (let lba = 17; lba < 32; lba++) {
+		const vd = readIsoSector(source, lba);
+		if (!vd) break;
+		// Verify "CD001" identifier at bytes 1..5
+		if (
+			vd[1] !== 0x43 ||
+			vd[2] !== 0x44 ||
+			vd[3] !== 0x30 ||
+			vd[4] !== 0x30 ||
+			vd[5] !== 0x31
+		) {
+			break;
+		}
+		const vdType = vd[0];
+		if (vdType === 0xFF) break; // Volume Descriptor Set Terminator
+		if (vdType !== 0x00 || vd[6] !== 0x01) continue;
+
+		let sigMatch = true;
+		for (let i = 0; i < EL_TORITO_SIG.length; i++) {
+			if (vd[7 + i] !== EL_TORITO_SIG.charCodeAt(i)) {
+				sigMatch = false;
+				break;
+			}
+		}
+		if (sigMatch) {
+			bootCatalogLba = readU32Le(vd, 71);
+			break;
+		}
+	}
+	if (bootCatalogLba <= 0) return null;
+
+	const catalog = readIsoSector(source, bootCatalogLba);
+	if (!catalog) return null;
+
+	// Validation Entry (bytes 0..31): Header ID = 0x01, key bytes = 0x55, 0xAA, 16-bit word sum = 0.
+	if (catalog[0] !== 0x01 || catalog[30] !== 0x55 || catalog[31] !== 0xAA) return null;
+	let wordSum = 0;
+	for (let i = 0; i < 32; i += 2) {
+		wordSum = (wordSum + readU16Le(catalog, i)) & 0xFFFF;
+	}
+	if (wordSum !== 0) return null;
+
+	// Initial/Default Entry (bytes 32..63)
+	const bootIndicator = catalog[32];
+	if (bootIndicator !== 0x88) return null;
+	const mediaType = catalog[33] & 0x0F;
+	const rawLoadSeg = readU16Le(catalog, 34);
+	const loadSegment = rawLoadSeg === 0 ? 0x07C0 : rawLoadSeg;
+	const systemType = catalog[36];
+	const rawSectorCount = readU16Le(catalog, 38);
+	const sectorCount = rawSectorCount === 0 ? (mediaType === 0 ? 4 : 1) : rawSectorCount;
+	const loadRba = readU32Le(catalog, 40);
+	if (loadRba * EL_TORITO_SECTOR_SIZE >= sizeBytes) return null;
+
+	return {
+		bootCatalogLba,
+		platformId: catalog[1],
+		bootIndicator,
+		mediaType,
+		loadSegment,
+		systemType,
+		sectorCount,
+		loadRba,
+	};
 }
 
 export function detectDiskGeometry(byteLength: number, drive: number): DiskGeometry {
@@ -260,6 +383,7 @@ export class PcBios {
 	private svga: BochsSvga | null = null;
 	private currentVbeMode = 0x0003;
 	private lastDiskStatus = 0;
+	private elToritoSpec: ElToritoSpecPacket | null = null;
 
 	consoleOutput = '';
 
@@ -958,7 +1082,22 @@ export class PcBios {
 		return this.disks.get(drive & 0xFF);
 	}
 
-	attachDisk(drive: number, imageBytes: Uint8Array, readOnly = false): DiskImage {
+	setElToritoSpec(spec: ElToritoSpecPacket | null): void {
+		this.elToritoSpec = spec ? { ...spec } : null;
+	}
+
+	getElToritoSpec(): ElToritoSpecPacket | null {
+		return this.elToritoSpec ? { ...this.elToritoSpec } : null;
+	}
+
+	attachDisk(
+		drive: number,
+		imageBytes: Uint8Array,
+		readOnly = false,
+		sectorSize?: number
+	): DiskImage {
+		const d = drive & 0xFF;
+		const resolvedSectorSize = sectorSize ?? (d === 0xE0 ? EL_TORITO_SECTOR_SIZE : 512);
 		const copy = new Uint8Array(imageBytes.length);
 		copy.set(imageBytes);
 		const blockDevice = new MemoryIdeBlockDevice(copy, readOnly);
@@ -966,24 +1105,33 @@ export class PcBios {
 			data: copy,
 			blockDevice,
 			sizeBytes: copy.byteLength,
-			geometry: detectDiskGeometry(copy.length, drive),
+			sectorSize: resolvedSectorSize,
+			geometry: detectDiskGeometry(copy.length, d),
 			readOnly,
 		};
-		this.disks.set(drive & 0xFF, disk);
+		this.disks.set(d, disk);
 		this.updateBdaHdCount();
 		return disk;
 	}
 
-	attachBlockDevice(drive: number, device: IdeBlockDevice, readOnly = false): DiskImage {
+	attachBlockDevice(
+		drive: number,
+		device: IdeBlockDevice,
+		readOnly = false,
+		sectorSize?: number
+	): DiskImage {
+		const d = drive & 0xFF;
+		const resolvedSectorSize = sectorSize ?? (d === 0xE0 ? EL_TORITO_SECTOR_SIZE : 512);
 		const ro = readOnly || (device.readOnly ?? false) || typeof device.writeSectors !== 'function';
 		const disk: DiskImage = {
 			data: device instanceof MemoryIdeBlockDevice ? device.data : new Uint8Array(0),
 			blockDevice: device,
 			sizeBytes: device.sizeBytes,
-			geometry: detectDiskGeometry(device.sizeBytes, drive),
+			sectorSize: resolvedSectorSize,
+			geometry: detectDiskGeometry(device.sizeBytes, d),
 			readOnly: ro,
 		};
-		this.disks.set(drive & 0xFF, disk);
+		this.disks.set(d, disk);
 		this.updateBdaHdCount();
 		return disk;
 	}
@@ -1876,6 +2024,40 @@ export class PcBios {
 			return;
 		}
 
+		// INT 13h AH=4Bh: El Torito Terminate Disk Emulation (AL=00h) / Get Status (AL=01h)
+		if (ah === 0x4B) {
+			const al = cpu.al;
+			const spec = this.elToritoSpec;
+			if (
+				(al === 0x00 || al === 0x01) &&
+				spec &&
+				(drive === 0x7F || drive === spec.driveNumber || drive === 0xE0)
+			) {
+				const pktBase = ((cpu.ds << 4) + cpu.si) >>> 0;
+				// 19-byte El Torito Specification Packet (El Torito 1.0 section 5.1)
+				cpu.mmu.writeLinear8((pktBase + 0) >>> 0, 0x13, false); // Packet size = 19 bytes
+				cpu.mmu.writeLinear8((pktBase + 1) >>> 0, spec.mediaType & 0x0F, false);
+				cpu.mmu.writeLinear8((pktBase + 2) >>> 0, spec.driveNumber & 0xFF, false);
+				cpu.mmu.writeLinear8((pktBase + 3) >>> 0, spec.controllerIndex & 0xFF, false);
+				cpu.mmu.writeLinear32((pktBase + 4) >>> 0, spec.loadRba >>> 0, false);
+				cpu.mmu.writeLinear16((pktBase + 8) >>> 0, 0x0000, false); // Device specification
+				cpu.mmu.writeLinear16((pktBase + 10) >>> 0, 0x0000, false); // User buffer segment
+				cpu.mmu.writeLinear16((pktBase + 12) >>> 0, spec.loadSegment & 0xFFFF, false);
+				cpu.mmu.writeLinear16((pktBase + 14) >>> 0, spec.sectorCount & 0xFFFF, false);
+				cpu.mmu.writeLinear8((pktBase + 16) >>> 0, 0, false); // Cylinders low
+				cpu.mmu.writeLinear8((pktBase + 17) >>> 0, 0, false); // Sector count / cyl high
+				cpu.mmu.writeLinear8((pktBase + 18) >>> 0, 0, false); // Head count
+				this.lastDiskStatus = 0;
+				cpu.ah = 0;
+				cpu.setInterruptCarry(false);
+				return;
+			}
+			this.lastDiskStatus = 0x01;
+			cpu.ah = 0x01;
+			cpu.setInterruptCarry(true);
+			return;
+		}
+
 		const disk = this.disks.get(drive);
 		if (!disk) {
 			// Advertised empty 1.44 MB floppy A: (matches CMOS 0x10=0x40 and BDA_EQUIPMENT)
@@ -1973,7 +2155,9 @@ export class PcBios {
 			cpu.dh = Math.max(0, g.heads - 1);
 			let driveCount = 0;
 			for (const d of this.disks.keys()) {
-				if ((drive < 0x80 && d < 0x80) || (drive >= 0x80 && d >= 0x80)) driveCount++;
+				if ((drive < 0x80 && d < 0x80) || (drive >= 0x80 && drive < 0x90 && d >= 0x80 && d < 0x90)) {
+					driveCount++;
+				}
 			}
 			cpu.dl = Math.max(1, driveCount);
 			this.lastDiskStatus = 0;
@@ -1994,7 +2178,7 @@ export class PcBios {
 			return;
 		}
 
-		// INT 13h LBA Extensions (HDD 0x80+)
+		// INT 13h LBA Extensions (HDD 0x80+ and El Torito CD-ROM 0xE0)
 		if (drive >= 0x80 && ah === 0x41) { // Check Extensions Present
 			if (cpu.bx !== 0x55AA) {
 				this.lastDiskStatus = 0x01;
@@ -2002,9 +2186,10 @@ export class PcBios {
 				cpu.setInterruptCarry(true);
 				return;
 			}
+			const isCdrom = drive === 0xE0 || disk.sectorSize === EL_TORITO_SECTOR_SIZE;
 			cpu.bx = 0xAA55;
-			cpu.ah = 0x21; // EDD 1.1 / 2.1
-			cpu.cx = 0x0001; // Fixed disk access subset (AH=42h-44h, 47h, 48h)
+			cpu.ah = isCdrom ? 0x30 : 0x21; // EDD 3.0 for CD-ROM, EDD 1.1 / 2.1 for HDD
+			cpu.cx = isCdrom ? 0x0007 : 0x0001; // Bit 0: DAP, Bit 1: lock/eject, Bit 2: EDD
 			this.lastDiskStatus = 0;
 			cpu.setInterruptCarry(false);
 			return;
@@ -2025,7 +2210,16 @@ export class PcBios {
 			const lbaLo = cpu.mmu.readLinear32((dapBase + 8) >>> 0, false) >>> 0;
 			const lbaHi = cpu.mmu.readLinear32((dapBase + 12) >>> 0, false) >>> 0;
 			const lba = lbaLo + lbaHi * 0x100000000;
-			const totalSectors = Math.floor(disk.sizeBytes / 512);
+			const sectorSize = disk.sectorSize || 512;
+			const subSectorsPerUnit = Math.max(1, Math.floor(sectorSize / 512));
+			const totalSectors = Math.ceil(disk.sizeBytes / sectorSize);
+
+			if (count === 0) {
+				this.lastDiskStatus = 0;
+				cpu.ah = 0;
+				cpu.setInterruptCarry(false);
+				return;
+			}
 
 			if (lba < 0 || lba + count > totalSectors) {
 				this.lastDiskStatus = 0x04;
@@ -2034,11 +2228,17 @@ export class PcBios {
 				return;
 			}
 
-			const linBase = ((bufSeg << 4) + bufOff) >>> 0;
-			const byteLen = count * 512;
+			let linBase = ((bufSeg << 4) + bufOff) >>> 0;
+			if (bufSeg === 0xFFFF && bufOff === 0xFFFF && dapSize >= 24) {
+				linBase = cpu.mmu.readLinear32((dapBase + 16) >>> 0, false) >>> 0;
+			}
+			const byteLen = count * sectorSize;
 
 			if (ah === 0x42) {
-				const sectors = disk.blockDevice.readSectors(lba, count);
+				const sectors = disk.blockDevice.readSectors(
+					lba * subSectorsPerUnit,
+					count * subSectorsPerUnit
+				);
 				for (let i = 0; i < byteLen; i++) {
 					cpu.mmu.writeLinear8((linBase + i) >>> 0, sectors[i] ?? 0, false);
 				}
@@ -2053,7 +2253,7 @@ export class PcBios {
 				for (let i = 0; i < byteLen; i++) {
 					buf[i] = cpu.mmu.readLinear8((linBase + i) >>> 0, false);
 				}
-				disk.blockDevice.writeSectors(lba, buf);
+				disk.blockDevice.writeSectors(lba * subSectorsPerUnit, buf);
 			}
 
 			this.lastDiskStatus = 0;
@@ -2072,17 +2272,19 @@ export class PcBios {
 				return;
 			}
 			const g = disk.geometry;
-			const totalSectors = Math.floor(disk.sizeBytes / 512);
+			const sectorSize = disk.sectorSize || 512;
+			const isCdrom = drive === 0xE0 || sectorSize === EL_TORITO_SECTOR_SIZE;
+			const totalSectors = Math.floor(disk.sizeBytes / sectorSize);
 			const totalLo = totalSectors >>> 0;
 			const totalHi = Math.floor(totalSectors / 0x100000000) >>> 0;
 			cpu.mmu.writeLinear16((base + 0) >>> 0, 0x001A, false);
-			cpu.mmu.writeLinear16((base + 2) >>> 0, 0x0002, false); // CHS geometry valid
-			cpu.mmu.writeLinear32((base + 4) >>> 0, g.cylinders >>> 0, false);
-			cpu.mmu.writeLinear32((base + 8) >>> 0, g.heads >>> 0, false);
-			cpu.mmu.writeLinear32((base + 12) >>> 0, g.sectorsPerTrack >>> 0, false);
+			cpu.mmu.writeLinear16((base + 2) >>> 0, isCdrom ? 0x0004 : 0x0002, false); // Removable for CD-ROM, CHS valid for HDD
+			cpu.mmu.writeLinear32((base + 4) >>> 0, isCdrom ? 0 : g.cylinders >>> 0, false);
+			cpu.mmu.writeLinear32((base + 8) >>> 0, isCdrom ? 0 : g.heads >>> 0, false);
+			cpu.mmu.writeLinear32((base + 12) >>> 0, isCdrom ? 0 : g.sectorsPerTrack >>> 0, false);
 			cpu.mmu.writeLinear32((base + 16) >>> 0, totalLo, false);
 			cpu.mmu.writeLinear32((base + 20) >>> 0, totalHi, false);
-			cpu.mmu.writeLinear16((base + 24) >>> 0, 512, false);
+			cpu.mmu.writeLinear16((base + 24) >>> 0, sectorSize & 0xFFFF, false);
 			this.lastDiskStatus = 0;
 			cpu.ah = 0;
 			cpu.setInterruptCarry(false);

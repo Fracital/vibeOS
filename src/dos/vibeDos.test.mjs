@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { test } from 'node:test';
 import { registerHooks } from 'node:module';
 
@@ -12,7 +14,7 @@ registerHooks({
 });
 
 const { VibeDosMachine, MemoryDosFs, parseNeHeader } = await import('./vibeDos.ts');
-const { VBE_MODES } = await import('./bios.ts');
+const { EL_TORITO_SECTOR_SIZE, VBE_MODES, parseElToritoBootInfo } = await import('./bios.ts');
 const {
 	VibeDosWorkerRuntime,
 	SharedControlBridge,
@@ -635,4 +637,255 @@ test('10. VBE 2.0 advertises 1080p & widescreen modes with 16 MiB VRAM and switc
 	assert.equal(frame.rgba[1], 0x22);
 	assert.equal(frame.rgba[2], 0x33);
 	assert.equal(frame.rgba[3], 0xFF);
+});
+
+function buildSyntheticElToritoIso({
+	totalSectors = 32,
+	catalogLba = 19,
+	loadRba = 20,
+	mediaType = 0,
+	loadSegment = 0,
+	sectorCount = 4,
+	bootCode = [],
+	dataSectors = {},
+} = {}) {
+	const iso = new Uint8Array(totalSectors * EL_TORITO_SECTOR_SIZE);
+	const writeU16 = (off, v) => {
+		iso[off] = v & 0xFF;
+		iso[off + 1] = (v >>> 8) & 0xFF;
+	};
+	const writeU32 = (off, v) => {
+		iso[off] = v & 0xFF;
+		iso[off + 1] = (v >>> 8) & 0xFF;
+		iso[off + 2] = (v >>> 16) & 0xFF;
+		iso[off + 3] = (v >>> 24) & 0xFF;
+	};
+	const writeAscii = (off, str) => {
+		for (let i = 0; i < str.length; i++) iso[off + i] = str.charCodeAt(i) & 0x7F;
+	};
+
+	// LBA 16: Primary Volume Descriptor
+	const pvd = 16 * EL_TORITO_SECTOR_SIZE;
+	iso[pvd] = 0x01;
+	writeAscii(pvd + 1, 'CD001');
+	iso[pvd + 6] = 0x01;
+
+	// LBA 17: El Torito Boot Record Volume Descriptor
+	const brvd = 17 * EL_TORITO_SECTOR_SIZE;
+	iso[brvd] = 0x00;
+	writeAscii(brvd + 1, 'CD001');
+	iso[brvd + 6] = 0x01;
+	writeAscii(brvd + 7, 'EL TORITO SPECIFICATION');
+	writeU32(brvd + 71, catalogLba);
+
+	// LBA 18: Volume Descriptor Set Terminator
+	const term = 18 * EL_TORITO_SECTOR_SIZE;
+	iso[term] = 0xFF;
+	writeAscii(term + 1, 'CD001');
+	iso[term + 6] = 0x01;
+
+	// Boot Catalog: Validation Entry (bytes 0..31) + Initial/Default Entry (bytes 32..63)
+	const cat = catalogLba * EL_TORITO_SECTOR_SIZE;
+	iso[cat + 0] = 0x01; // Header ID
+	iso[cat + 1] = 0x00; // Platform ID: 80x86
+	iso[cat + 30] = 0x55;
+	iso[cat + 31] = 0xAA;
+	let sum = 0;
+	for (let i = 0; i < 32; i += 2) {
+		if (i === 28) continue;
+		sum = (sum + (iso[cat + i] | (iso[cat + i + 1] << 8))) & 0xFFFF;
+	}
+	writeU16(cat + 28, (0x10000 - sum) & 0xFFFF);
+
+	iso[cat + 32] = 0x88; // Bootable
+	iso[cat + 33] = mediaType & 0x0F;
+	writeU16(cat + 34, loadSegment);
+	iso[cat + 36] = 0x00;
+	writeU16(cat + 38, sectorCount);
+	writeU32(cat + 40, loadRba);
+
+	// Boot image at loadRba
+	const bootOff = loadRba * EL_TORITO_SECTOR_SIZE;
+	for (let i = 0; i < bootCode.length; i++) {
+		iso[bootOff + i] = bootCode[i] & 0xFF;
+	}
+
+	for (const [lbaStr, bytes] of Object.entries(dataSectors)) {
+		const off = Number(lbaStr) * EL_TORITO_SECTOR_SIZE;
+		for (let i = 0; i < bytes.length; i++) {
+			iso[off + i] = bytes[i] & 0xFF;
+		}
+	}
+	return iso;
+}
+
+test('11. El Torito ISO No-Emulation boot and INT 13h drive 0xE0 (41h/42h/48h/4Bh)', () => {
+	// 16-bit real-mode boot code loaded at 0000:7C00 with DL=0xE0:
+	// - Calls INT 13h AX=4B01h (Get Status) -> 0000:0500
+	// - Calls INT 13h AH=41h BX=55AAh (Extensions Check) -> stores BX at 0520, CX at 0522
+	// - Calls INT 13h AH=48h (Drive Params, size=0x1A) -> 0000:0540
+	// - Calls INT 13h AH=42h (Extended Read LBA 21, 1 x 2048B sector) -> 0000:1000
+	// - HLT
+	const bootCode = [
+		// xor ax, ax; mov ds, ax; mov es, ax
+		0x31, 0xC0, 0x8E, 0xD8, 0x8E, 0xC0,
+		// Save initial DL to [0x04FC]
+		0x88, 0x16, ...u16le(0x04FC),
+
+		// INT 13h AX=4B01h, DS:SI=0500h (DL already 0xE0)
+		0xB8, ...u16le(0x4B01),
+		0xBE, ...u16le(0x0500),
+		0xCD, 0x13,
+
+		// INT 13h AH=41h, BX=55AAh, DL=0xE0
+		0xB4, 0x41,
+		0xBB, ...u16le(0x55AA),
+		0xB2, 0xE0,
+		0xCD, 0x13,
+		0x89, 0x1E, ...u16le(0x0520), // [0520] = BX (0xAA55)
+		0x89, 0x0E, ...u16le(0x0522), // [0522] = CX (0x0007)
+
+		// INT 13h AH=48h, DS:SI=0540h (buffer size = 0x001A)
+		0xC7, 0x06, ...u16le(0x0540), ...u16le(0x001A),
+		0xB4, 0x48,
+		0xBE, ...u16le(0x0540),
+		0xB2, 0xE0,
+		0xCD, 0x13,
+
+		// Build 16-byte DAP at 0000:0580: size=16, count=1, buf=0000:1000, lba=21
+		0xC7, 0x06, ...u16le(0x0580), ...u16le(0x0010), // size=16, reserved=0
+		0xC7, 0x06, ...u16le(0x0582), ...u16le(0x0001), // count=1 (2048-byte sector)
+		0xC7, 0x06, ...u16le(0x0584), ...u16le(0x1000), // offset=0x1000
+		0xC7, 0x06, ...u16le(0x0586), ...u16le(0x0000), // seg=0x0000
+		0xC7, 0x06, ...u16le(0x0588), ...u16le(21),     // lba lo = 21
+		0xC7, 0x06, ...u16le(0x058A), ...u16le(0),
+		0xC7, 0x06, ...u16le(0x058C), ...u16le(0),
+		0xC7, 0x06, ...u16le(0x058E), ...u16le(0),
+
+		// INT 13h AH=42h, DS:SI=0580h, DL=0xE0
+		0xB4, 0x42,
+		0xBE, ...u16le(0x0580),
+		0xB2, 0xE0,
+		0xCD, 0x13,
+
+		// HLT
+		0xF4,
+	];
+
+	const sector21 = new Uint8Array(EL_TORITO_SECTOR_SIZE);
+	sector21[0] = 0xDE;
+	sector21[1] = 0xAD;
+	sector21[2046] = 0xBE;
+	sector21[2047] = 0xEF;
+
+	const iso = buildSyntheticElToritoIso({
+		totalSectors: 32,
+		catalogLba: 19,
+		loadRba: 20,
+		mediaType: 0,
+		loadSegment: 0,
+		sectorCount: 4,
+		bootCode,
+		dataSectors: { 21: sector21 },
+	});
+
+	// Sector 0 has no 0x55AA MBR signature (pure El Torito ISO)
+	assert.equal(iso[510], 0);
+	assert.equal(iso[511], 0);
+
+	const parsed = parseElToritoBootInfo(iso);
+	assert.ok(parsed);
+	assert.equal(parsed.bootCatalogLba, 19);
+	assert.equal(parsed.mediaType, 0);
+	assert.equal(parsed.loadSegment, 0x07C0);
+	assert.equal(parsed.sectorCount, 4);
+	assert.equal(parsed.loadRba, 20);
+
+	const vm = new VibeDosMachine();
+	assert.equal(vm.bootDiskImage(iso, 0xE0), true);
+	assert.equal(vm.cpu.dx & 0xFF, 0xE0);
+
+	vm.runUntilExit(50_000);
+	assert.equal(vm.cpu.halted, true);
+
+	// Initial DL
+	assert.equal(vm.memory.read8(0x04FC), 0xE0);
+
+	// INT 13h AX=4B01h El Torito Specification Packet at 0000:0500
+	assert.equal(vm.memory.read8(0x0500), 0x13);
+	assert.equal(vm.memory.read8(0x0501), 0x00); // mediaType = No Emulation
+	assert.equal(vm.memory.read8(0x0502), 0xE0); // driveNumber
+	assert.equal(vm.memory.read32(0x0504) >>> 0, 20); // loadRba
+	assert.equal(vm.memory.read16(0x050C), 0x07C0); // loadSegment
+	assert.equal(vm.memory.read16(0x050E), 4); // sectorCount
+
+	// INT 13h AH=41h Extensions Check
+	assert.equal(vm.memory.read16(0x0520), 0xAA55);
+	assert.equal(vm.memory.read16(0x0522), 0x0007);
+
+	// INT 13h AH=48h Drive Parameters (2048-byte sectors, 32 total sectors)
+	assert.equal(vm.memory.read32(0x0540 + 16) >>> 0, 32);
+	assert.equal(vm.memory.read16(0x0540 + 24), 2048);
+
+	// INT 13h AH=42h 2048-byte Extended Read of LBA 21 -> 0000:1000
+	assert.equal(vm.memory.read8(0x1000), 0xDE);
+	assert.equal(vm.memory.read8(0x1001), 0xAD);
+	assert.equal(vm.memory.read8(0x1000 + 2046), 0xBE);
+	assert.equal(vm.memory.read8(0x1000 + 2047), 0xEF);
+});
+
+test('12. El Torito Floppy Emulation ISO boots embedded floppy on DL=0x00', () => {
+	// Embedded floppy boot code: save DL to [0500], query INT 13h AX=4B01h DL=7Fh -> 0510, HLT
+	const bootCode = [
+		0x31, 0xC0, 0x8E, 0xD8,
+		0x88, 0x16, ...u16le(0x0500),
+		0xB8, ...u16le(0x4B01),
+		0xBE, ...u16le(0x0510),
+		0xB2, 0x7F,
+		0xCD, 0x13,
+		0xF4,
+	];
+	const iso = buildSyntheticElToritoIso({
+		totalSectors: 40,
+		catalogLba: 19,
+		loadRba: 20,
+		mediaType: 2, // 1.44M floppy emulation
+		loadSegment: 0,
+		sectorCount: 1,
+		bootCode,
+	});
+	const vm = new VibeDosMachine();
+	assert.equal(vm.bootDiskImage(iso, 0xE0), true);
+	assert.equal(vm.cpu.dx & 0xFF, 0x00);
+
+	vm.runUntilExit(20_000);
+	assert.equal(vm.cpu.halted, true);
+	assert.equal(vm.memory.read8(0x0500), 0x00);
+	assert.equal(vm.memory.read8(0x0510), 0x13);
+	assert.equal(vm.memory.read8(0x0511), 0x02); // 1.44M floppy emulation
+	assert.equal(vm.memory.read8(0x0512), 0x00); // drive 0x00
+});
+
+test('13. Real linux.iso boots via El Torito into ISOLINUX and loads bzImage', () => {
+	const isoPath = path.resolve(import.meta.dirname, '../../public/scripts/v86/images/linux.iso');
+	if (!fs.existsSync(isoPath)) return;
+
+	const iso = new Uint8Array(fs.readFileSync(isoPath));
+	const vm = new VibeDosMachine({ memoryMb: 64, cpuCount: 1 });
+	assert.equal(vm.bootDiskImage(iso, 0xE0), true);
+
+	for (let i = 0; i < 16; i++) {
+		vm.runUntilExit(2_000_000);
+	}
+
+	let screenText = '';
+	for (let r = 0; r < 10; r++) {
+		for (let c = 0; c < 80; c++) {
+			const ch = vm.memory.ram[0xB8000 + (r * 80 + c) * 2];
+			screenText += ch >= 32 && ch < 127 ? String.fromCharCode(ch) : ' ';
+		}
+		screenText += '\n';
+	}
+	assert.match(screenText, /ISOLINUX 5\.10/);
+	assert.match(screenText, /Loading \/bzImage\.\.\. ok/);
 });

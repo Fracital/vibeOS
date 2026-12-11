@@ -51,6 +51,129 @@ export function detectWindowsBootSplashKind(vm: {
 	return null;
 }
 
+export type BootFrameClass =
+	| 'blank-or-cursor'
+	| 'boot-splash'
+	| 'bsod-or-error'
+	| 'desktop-or-ui'
+	| 'text-output';
+
+// Classifies a raw RGBA guest framebuffer sample without touching the GPU worker canvas.
+// Distinguishes idle blinking-cursor screens, Windows black-background boot splashes,
+// BSOD / STOP code / Boot Manager error screens, text console output, and live desktop/logon UI.
+export function classifyBootFrame(
+	frame: { width: number; height: number; rgba: Uint8ClampedArray },
+	isGraphical: boolean
+): BootFrameClass {
+	const w = frame.width | 0;
+	const h = frame.height | 0;
+	const rgba = frame.rgba;
+	if (w < 16 || h < 16 || rgba.length < w * h * 4) {
+		return 'blank-or-cursor';
+	}
+
+	const cols = 24;
+	const rows = 16;
+	const total = cols * rows;
+	let nonBlack = 0;
+	let nonBlackOutsideCursor = 0;
+	let edgeTotal = 0;
+	let edgeNonBlack = 0;
+	let colorful = 0;
+	let bsodBlue = 0;
+	let rsodRed = 0;
+
+	for (let r = 0; r < rows; r++) {
+		const y = Math.min(h - 1, Math.floor(((r + 0.5) / rows) * h));
+		const isEdgeRow = r === 0 || r === rows - 1;
+		for (let c = 0; c < cols; c++) {
+			const x = Math.min(w - 1, Math.floor(((c + 0.5) / cols) * w));
+			const isEdge = isEdgeRow || c === 0 || c === cols - 1;
+			if (isEdge) edgeTotal++;
+
+			const idx = (y * w + x) * 4;
+			const rr = rgba[idx];
+			const gg = rgba[idx + 1];
+			const bb = rgba[idx + 2];
+
+			if (rr > 16 || gg > 16 || bb > 16) {
+				nonBlack++;
+				if (isEdge) edgeNonBlack++;
+				if (x >= 32 || y >= 32) nonBlackOutsideCursor++;
+
+				const maxC = Math.max(rr, gg, bb);
+				const minC = Math.min(rr, gg, bb);
+				if (maxC - minC >= 20 || (rr > 180 && gg > 180 && bb > 180)) {
+					colorful++;
+				}
+
+				// Classic NT/XP/7 BSOD (#0000AA / #000080) and Win8/10/11 BSOD (#1071B0 / #2067B2 / #0078D7).
+				if (
+					(rr <= 45 && gg <= 45 && bb >= 110) ||
+					(rr <= 65 && gg >= 70 && gg <= 168 && bb >= 145 && bb >= gg + 25 && bb >= rr + 90)
+				) {
+					bsodBlue++;
+				} else if (rr >= 130 && gg <= 45 && bb <= 45) {
+					rsodRed++;
+				}
+			}
+		}
+	}
+
+	const nonBlackRatio = nonBlack / total;
+	const edgeNonBlackRatio = edgeTotal > 0 ? edgeNonBlack / edgeTotal : 0;
+	const colorfulRatio = colorful / total;
+
+	// Solid blue/cyan BSOD or red RSOD screen: reveal immediately so STOP codes are never hidden.
+	if (bsodBlue / total >= 0.45 || rsodRed / total >= 0.45) {
+		return 'bsod-or-error';
+	}
+
+	// Windows Boot Manager (bootmgr) error/recovery screen: light grey/white top banner over a dark body.
+	const bannerY = Math.min(h - 1, Math.max(2, Math.floor(h * 0.025)));
+	const bannerSamples = 16;
+	let bannerLight = 0;
+	for (let i = 0; i < bannerSamples; i++) {
+		const bx = Math.min(w - 1, Math.floor(w * (0.1 + (0.8 * i) / (bannerSamples - 1))));
+		const idx = (bannerY * w + bx) * 4;
+		const rr = rgba[idx];
+		const gg = rgba[idx + 1];
+		const bb = rgba[idx + 2];
+		if (rr >= 140 && gg >= 140 && bb >= 140 && Math.abs(rr - gg) <= 24 && Math.abs(gg - bb) <= 24) {
+			bannerLight++;
+		}
+	}
+	if (bannerLight >= 12 && nonBlackRatio < 0.35) {
+		return 'bsod-or-error';
+	}
+
+	// Pure black screen or single top-left blinking cursor cell.
+	if (nonBlack === 0 || (nonBlackOutsideCursor === 0 && nonBlack <= 3)) {
+		return 'blank-or-cursor';
+	}
+
+	if (!isGraphical) {
+		// Ignore a lone 1-cell blinking cursor anywhere on an otherwise blank text screen.
+		if (nonBlack <= 2) return 'blank-or-cursor';
+		return 'text-output';
+	}
+
+	// Black-background graphical boot splash (Windows XP/7/8/8.1/10/11 logo + spinner in center).
+	if (edgeNonBlackRatio < 0.15 && nonBlackRatio < 0.25) {
+		return 'boot-splash';
+	}
+
+	// Live logon screen, lock screen, OOBE, desktop, or full-screen graphical UI.
+	if (
+		(nonBlackRatio >= 0.35 && edgeNonBlackRatio >= 0.20) ||
+		(nonBlackRatio >= 0.30 && colorfulRatio >= 0.20)
+	) {
+		return 'desktop-or-ui';
+	}
+
+	return 'boot-splash';
+}
+
 // Inspects the live VM canvas to decide whether the guest has moved past BIOS/NTLDR/bootmgr
 // text mode and black-screen boot splash frames into a visible graphical desktop or logon UI.
 export function isCanvasShowingGraphicalDesktop(
@@ -368,25 +491,21 @@ export function createWindowsBootSplash(kind: WindowsBootSplashKind): WindowsBoo
 
 	element.append(built.node, errorEl);
 
-	let fadeTimer = 0;
 	let visible = false;
 
-	const clearFadeTimer = (): void => {
-		if (fadeTimer) {
-			window.clearTimeout(fadeTimer);
-			fadeTimer = 0;
-		}
+	const hideNow = (): void => {
+		built.stopAnim?.();
+		visible = false;
+		element.hidden = true;
 	};
 
 	return {
 		kind,
 		element,
 		show(_statusText?: string): void {
-			clearFadeTimer();
 			visible = true;
 			errorEl.hidden = true;
 			errorEl.textContent = '';
-			element.classList.remove('is-fading-out');
 			element.hidden = false;
 			built.startAnim?.();
 		},
@@ -398,31 +517,18 @@ export function createWindowsBootSplash(kind: WindowsBootSplashKind): WindowsBoo
 			errorEl.hidden = !errorText;
 		},
 		fadeOutAndHide(): void {
+			// Crisp instant cut like real hardware, no invented fade transition.
 			if (!visible) return;
-			visible = false;
-			clearFadeTimer();
-			element.classList.add('is-fading-out');
-			fadeTimer = window.setTimeout(() => {
-				fadeTimer = 0;
-				built.stopAnim?.();
-				element.hidden = true;
-				element.classList.remove('is-fading-out');
-			}, 260);
+			hideNow();
 		},
 		hideImmediate(): void {
-			clearFadeTimer();
-			built.stopAnim?.();
-			visible = false;
-			element.classList.remove('is-fading-out');
-			element.hidden = true;
+			hideNow();
 		},
 		isVisible(): boolean {
 			return visible;
 		},
 		dispose(): void {
-			clearFadeTimer();
-			built.stopAnim?.();
-			visible = false;
+			hideNow();
 			element.remove();
 		},
 	};

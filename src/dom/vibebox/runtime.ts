@@ -20,6 +20,7 @@ import { VibeDosSession } from './vibeDosBridge';
 import { activeVmSessions, type VmSession } from './session';
 import { notifyVmDiskWrite, registerRunningVmDisk, unregisterRunningVmDisk } from '../vmDiskMount';
 import {
+	classifyBootFrame,
 	createWindowsBootSplash,
 	detectWindowsBootSplashKind,
 	type WindowsBootSplashController,
@@ -1049,21 +1050,104 @@ export function launchVmRuntime(
 			restoreOverlay.style.justifyContent = 'center';
 			restoreOverlay.style.userSelect = 'none';
 
+			// Pure-black pre-boot cover for non-Windows VMs: hides idle VGA blinking cursor
+			// until real boot output or graphical mode appears.
+			const preBootCover = document.createElement('div');
+			preBootCover.className = 'vb-preboot-cover';
+			preBootCover.hidden = true;
+			let preBootCoverActive = false;
+			let preBootCoverTimer = 0;
+			let preBootCoverStartMs = 0;
+
+			const stopPreBootCoverTimer = (): void => {
+				if (preBootCoverTimer) {
+					window.clearInterval(preBootCoverTimer);
+					preBootCoverTimer = 0;
+				}
+			};
+
+			const hidePreBootCover = (): void => {
+				stopPreBootCoverTimer();
+				if (!preBootCoverActive && preBootCover.hidden) return;
+				preBootCoverActive = false;
+				preBootCover.hidden = true;
+				if (!closed) {
+					applyDisplayScale();
+					focusVmDisplay();
+				}
+			};
+
+			const checkPreBootCoverReveal = (): void => {
+				if (closed || !preBootCoverActive) {
+					stopPreBootCoverTimer();
+					return;
+				}
+				const native = session.getNativeDisplaySize();
+				if (native.isGraphical) {
+					hidePreBootCover();
+					return;
+				}
+				if (typeof session.requestSeamlessFrame === 'function') {
+					const frame = session.requestSeamlessFrame();
+					if (frame) {
+						const cls = classifyBootFrame(frame, false);
+						if (cls !== 'blank-or-cursor') {
+							hidePreBootCover();
+							return;
+						}
+					}
+				}
+				if (preBootCoverStartMs > 0 && performance.now() - preBootCoverStartMs >= 6000) {
+					hidePreBootCover();
+				}
+			};
+
+			const startPreBootCover = (): void => {
+				stopPreBootCoverTimer();
+				const native = session.getNativeDisplaySize();
+				if (native.isGraphical) {
+					preBootCoverActive = false;
+					preBootCover.hidden = true;
+					return;
+				}
+				preBootCoverActive = true;
+				preBootCoverStartMs = performance.now();
+				preBootCover.hidden = false;
+				if (typeof session.requestSeamlessFrame === 'function') {
+					session.requestSeamlessFrame();
+				}
+				preBootCoverTimer = window.setInterval(checkPreBootCoverReveal, 250);
+			};
+
 			// Streamlined 1:1 GPU-composited Windows boot splash (XP/7/8.1/10/11):
-			// prevents blinking cursor and CLI OS-loader screens while booting.
+			// prevents blinking cursor and CLI OS-loader screens while booting, stays up
+			// through the OS's own black boot splash, and cuts away immediately on logon/desktop
+			// or any BSOD / STOP code / Boot Manager error screen.
 			const osSplashKind = detectWindowsBootSplashKind(vm);
 			const osBootSplash: WindowsBootSplashController | null = osSplashKind
 				? createWindowsBootSplash(osSplashKind)
 				: null;
 			let osSplashRevealTimer = 0;
-			let osSplashGraphicalSinceMs = 0;
+			let osSplashDesktopConfirmCount = 0;
+			let osSplashTextOutputSinceMs = 0;
+			let osSplashFallbackGraphicalSinceMs = 0;
 
 			const stopOsSplashRevealTimer = (): void => {
 				if (osSplashRevealTimer) {
 					window.clearInterval(osSplashRevealTimer);
 					osSplashRevealTimer = 0;
 				}
-				osSplashGraphicalSinceMs = 0;
+				osSplashDesktopConfirmCount = 0;
+				osSplashTextOutputSinceMs = 0;
+				osSplashFallbackGraphicalSinceMs = 0;
+			};
+
+			const dismissOsSplashImmediate = (): void => {
+				stopOsSplashRevealTimer();
+				if (!osBootSplash || !osBootSplash.isVisible()) return;
+				osBootSplash.hideImmediate();
+				applyDisplayScale();
+				focusVmDisplay();
 			};
 
 			const checkOsSplashReveal = (): void => {
@@ -1072,29 +1156,60 @@ export function launchVmRuntime(
 					return;
 				}
 				const native = session.getNativeDisplaySize();
+				if (typeof session.requestSeamlessFrame === 'function') {
+					const frame = session.requestSeamlessFrame();
+					if (!frame) return;
+					const cls = classifyBootFrame(frame, native.isGraphical);
+					if (cls === 'bsod-or-error') {
+						// Always reveal BSODs, STOP codes, and Windows Boot Manager error screens immediately.
+						dismissOsSplashImmediate();
+						return;
+					}
+					if (cls === 'desktop-or-ui') {
+						osSplashTextOutputSinceMs = 0;
+						osSplashDesktopConfirmCount++;
+						if (osSplashDesktopConfirmCount >= 2) {
+							dismissOsSplashImmediate();
+						}
+						return;
+					}
+					if (cls === 'text-output') {
+						osSplashDesktopConfirmCount = 0;
+						const now = performance.now();
+						if (osSplashTextOutputSinceMs === 0) {
+							osSplashTextOutputSinceMs = now;
+						}
+						if (now - osSplashTextOutputSinceMs >= 2200) {
+							// Sustained text-mode output (e.g. BOOTMGR missing, Recovery menu, DOS prompt).
+							dismissOsSplashImmediate();
+						}
+						return;
+					}
+					osSplashDesktopConfirmCount = 0;
+					osSplashTextOutputSinceMs = 0;
+					return;
+				}
+
 				if (native.isGraphical && native.width >= 640 && native.height >= 400) {
 					const now = performance.now();
-					if (osSplashGraphicalSinceMs === 0) {
-						osSplashGraphicalSinceMs = now;
+					if (osSplashFallbackGraphicalSinceMs === 0) {
+						osSplashFallbackGraphicalSinceMs = now;
 					}
-					// Wait 450ms after entering graphical mode so mode-switch clear frames settle,
-					// without ever calling getContext('2d')/getImageData() on the GPU-worker canvas.
-					if (now - osSplashGraphicalSinceMs >= 450) {
-						stopOsSplashRevealTimer();
-						osBootSplash.fadeOutAndHide();
-						if (!scaledMode && autoResizeGuest) adjustWindowSize(true);
-						applyDisplayScale();
-						focusVmDisplay();
+					if (now - osSplashFallbackGraphicalSinceMs >= 1200) {
+						dismissOsSplashImmediate();
 					}
 				} else {
-					osSplashGraphicalSinceMs = 0;
+					osSplashFallbackGraphicalSinceMs = 0;
 				}
 			};
 
 			const startOsSplashRevealTimer = (): void => {
 				stopOsSplashRevealTimer();
 				if (!osBootSplash) return;
-				osSplashRevealTimer = window.setInterval(checkOsSplashReveal, 180);
+				if (typeof session.requestSeamlessFrame === 'function') {
+					session.requestSeamlessFrame();
+				}
+				osSplashRevealTimer = window.setInterval(checkOsSplashReveal, 350);
 			};
 			restoreOverlay.style.overflow = 'hidden';
 
@@ -1176,6 +1291,7 @@ export function launchVmRuntime(
 				}
 				stopSplashAnim();
 				stopOsSplashRevealTimer();
+				hidePreBootCover();
 				osBootSplash?.hideImmediate();
 				restoreOverlayActive = true;
 				splashPhase = 'splash';
@@ -1440,6 +1556,9 @@ export function launchVmRuntime(
 				splashBlinkTimer = window.setTimeout(() => {
 					splashBlinkTimer = 0;
 					if (closed || splashPhase !== 'blink') return;
+					if (!osBootSplash && !restoreOverlayActive) {
+						startPreBootCover();
+					}
 					splashPhase = 'hidden';
 					biosOverlay.hidden = true;
 					applyDisplayScale();
@@ -1470,6 +1589,7 @@ export function launchVmRuntime(
 				stopSplashAnim();
 				hideRestoreOverlay();
 				if (osBootSplash) {
+					hidePreBootCover();
 					splashPhase = 'hidden';
 					splashMinElapsed = true;
 					emulatorReady = false;
@@ -1481,6 +1601,7 @@ export function launchVmRuntime(
 					startOsSplashRevealTimer();
 					return;
 				}
+				hidePreBootCover();
 				splashPhase = 'splash';
 				splashMinElapsed = false;
 				emulatorReady = false;
@@ -1522,6 +1643,7 @@ export function launchVmRuntime(
 				}
 				stopSplashAnim();
 				stopOsSplashRevealTimer();
+				hidePreBootCover();
 				osBootSplash?.hideImmediate();
 				splashPhase = 'bootmenu';
 				bootMenuSelectedIndex = 0;
@@ -1728,6 +1850,7 @@ export function launchVmRuntime(
 
 			viewport.append(
 				screenEl,
+				preBootCover,
 				biosOverlay,
 				...(osBootSplash ? [osBootSplash.element] : []),
 				restoreOverlay,
@@ -3265,8 +3388,8 @@ export function launchVmRuntime(
 
 			// Authentic VirtualBox Reset Confirmation Dialog (toggleable via "Do not show this message again")
 			const performReset = (): void => {
-				startBiosSplash();
 				session.reset();
+				startBiosSplash();
 				emulatorReady = true;
 				syncPauseOverlay();
 				showStatus('Machine reset');
@@ -4157,6 +4280,36 @@ export function launchVmRuntime(
 
 				if (!activeNow) return;
 
+				// Windows boot splash manual inspection keys: F12 opens Boot Menu,
+				// Escape reveals raw boot console, F8 reveals console and forwards F8 for Safe Mode.
+				if (osBootSplash?.isVisible()) {
+					if (event.key === 'F12') {
+						event.preventDefault();
+						event.stopPropagation();
+						openBootMenu();
+						return;
+					}
+					if (event.key === 'Escape') {
+						event.preventDefault();
+						event.stopPropagation();
+						dismissOsSplashImmediate();
+						return;
+					}
+					if (event.key === 'F8') {
+						dismissOsSplashImmediate();
+					}
+				}
+
+				if (
+					preBootCoverActive &&
+					event.key !== 'Shift' &&
+					event.key !== 'Control' &&
+					event.key !== 'Alt' &&
+					event.key !== 'Meta'
+				) {
+					hidePreBootCover();
+				}
+
 				// BIOS Splash keyboard handling: F12 opens Boot Menu, Enter/Space skips immediately
 				if (splashPhase === 'splash') {
 					if (event.key === 'F12') {
@@ -4422,8 +4575,7 @@ export function launchVmRuntime(
 							updateWindowTitle();
 							syncPauseOverlay();
 							syncLeds();
-							if (!osBootSplash?.isVisible()) {
-								if (!scaledMode && autoResizeGuest) adjustWindowSize(true);
+							if (!osBootSplash?.isVisible() && !preBootCoverActive) {
 								applyDisplayScale();
 							}
 							focusVmDisplay();
@@ -4437,7 +4589,11 @@ export function launchVmRuntime(
 								biosOverlay.hidden = false;
 								renderBiosCanvas();
 							} else if (osBootSplash?.isVisible()) {
-								osBootSplash.setError(splashErrorText);
+								if (emulatorReady && session.isRunning()) {
+									dismissOsSplashImmediate();
+								} else {
+									osBootSplash.setError(splashErrorText);
+								}
 							} else if (splashPhase === 'splash') {
 								renderBiosCanvas();
 							}
@@ -4474,9 +4630,9 @@ export function launchVmRuntime(
 						onScreenSize: () => {
 							if (closed) return;
 							checkOsSplashReveal();
-							// Never resize the host window while the boot splash overlay is covering mode transitions.
-							if (osBootSplash?.isVisible()) return;
-							if (!scaledMode && autoResizeGuest) adjustWindowSize(true);
+							checkPreBootCoverReveal();
+							// Keep the host window locked at a steady size during boot and mode transitions.
+							if (osBootSplash?.isVisible() || preBootCoverActive || splashPhase !== 'hidden') return;
 							applyDisplayScale();
 						},
 						onStopped: () => {
@@ -4562,6 +4718,7 @@ export function launchVmRuntime(
 				if (splashBlinkTimer) window.clearTimeout(splashBlinkTimer);
 				stopSplashAnim();
 				stopOsSplashRevealTimer();
+				stopPreBootCoverTimer();
 				osBootSplash?.dispose();
 				for (const item of leds.values()) {
 					if (item.timer) window.clearTimeout(item.timer);

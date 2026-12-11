@@ -1972,6 +1972,13 @@ export class X64Engine {
 				}
 				return;
 			}
+			case 0x6C:
+			case 0x6D:
+			case 0x6E:
+			case 0x6F: {
+				this.execStringIoOp(op, p);
+				return;
+			}
 			case 0xA4:
 			case 0xA5:
 			case 0xA6:
@@ -2566,6 +2573,48 @@ export class X64Engine {
 			}
 		}
 		this.writeRm(m, sz, val, p);
+	}
+
+	private execStringIoOp(op: number, p: DecodedPrefixes): void {
+		// INSB (0x6C), INSW/INSD (0x6D), OUTSB (0x6E), OUTSW/OUTSD (0x6F).
+		// Operand size is 1 for byte variants, or 2 (0x66) / 4 (default); REX.W does not promote to 64-bit.
+		const sz = (op & 1) === 0 ? 1 : (p.p66 ? 2 : 4);
+		const step = this.getFlag(FLAG_DF) ? -BigInt(sz) : BigInt(sz);
+		const hasRep = p.rep === 0xF3 || p.rep === 0xF2;
+		const port = this.getReg16(REG_RDX);
+		const segBase = p.seg === 'fs' ? this.msr.fsBase : (p.seg === 'gs' ? this.msr.gsBase : 0n);
+
+		let count = 1n;
+		if (hasRep) {
+			count = p.p67 ? BigInt(this.getReg32(REG_RCX)) : this.regs[REG_RCX];
+			if (count === 0n) return;
+		}
+
+		const isIn = op === 0x6C || op === 0x6D;
+		while (count > 0n) {
+			if (isIn) {
+				const rdi = p.p67 ? BigInt(this.getReg32(REG_RDI)) : this.regs[REG_RDI];
+				const val = sz === 1
+					? BigInt(this.phys.readPort8(port))
+					: (sz === 2 ? BigInt(this.phys.readPort16(port)) : BigInt(this.phys.readPort32(port)));
+				this.writeV(rdi, sz, val);
+				this.advancePtr(REG_RDI, step, p.p67);
+			} else {
+				const rsi = p.p67 ? BigInt(this.getReg32(REG_RSI)) : this.regs[REG_RSI];
+				const srcAddr = (rsi + segBase) & MASK64;
+				const val = Number(this.readV(srcAddr, sz));
+				if (sz === 1) this.phys.writePort8(port, val & 0xFF);
+				else if (sz === 2) this.phys.writePort16(port, val & 0xFFFF);
+				else this.phys.writePort32(port, val >>> 0);
+				this.advancePtr(REG_RSI, step, p.p67);
+			}
+
+			count--;
+			if (hasRep) {
+				if (p.p67) this.setReg32(REG_RCX, Number(count & 0xFFFFFFFFn));
+				else this.regs[REG_RCX] = count;
+			}
+		}
 	}
 
 	private execStringOp(op: number, p: DecodedPrefixes): void {

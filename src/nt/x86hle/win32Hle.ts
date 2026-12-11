@@ -4400,7 +4400,30 @@ export class Win32HleSubsystem {
 			};
 			this.msvcrt.setHleThunkCallback(thunkCb);
 			this.crt.setHleThunkCallback(thunkCb);
+			if (crtFn === '_get_osfhandle') {
+				const fd = this.readArg(cpu, 0) | 0;
+				const realHandle = this.osfFdTable.get(fd);
+				if (realHandle !== undefined) {
+					this.returnCdecl(cpu, realHandle >>> 0);
+					return;
+				}
+			}
+			const osfHandleArg = crtFn === '_open_osfhandle' ? (this.readArg(cpu, 0) >>> 0) : 0;
+			const closeFdArg = (crtFn === '_close' || crtFn === 'close') ? (this.readArg(cpu, 0) | 0) : -1;
 			if (await this.msvcrt.dispatch(cpu, crtFn)) {
+				if (crtFn === '_open_osfhandle') {
+					const fd = cpu.eax | 0;
+					if (fd >= 0) {
+						this.osfFdTable.set(fd, osfHandleArg);
+						const rec = this.fileHandles.get(osfHandleArg);
+						const stream = this.getMsvcrtStreamsByFd()?.get(fd);
+						if (rec && stream && !stream.posixPath) {
+							stream.posixPath = rec.posixPath;
+						}
+					}
+				} else if (crtFn === '_close' || crtFn === 'close') {
+					this.osfFdTable.delete(closeFdArg);
+				}
 				return;
 			}
 			if (await this.crt.dispatch(cpu, dll, fn)) {
@@ -5847,6 +5870,32 @@ export class Win32HleSubsystem {
 
 				const rec = this.fileHandles.get(hFile);
 				if (!rec) {
+					const crtStream = hFile >= 0x1000 && hFile < 0x2000
+						? this.getMsvcrtStreamsByFd()?.get(hFile - 0x1000)
+						: undefined;
+					if (crtStream) {
+						if (!crtStream.writable) {
+							this.mem.setLastError(5); // ERROR_ACCESS_DENIED
+							if (lpWritten !== 0) this.mem.writeU32(lpWritten, 0);
+							this.returnStdcall(cpu, 0, 5);
+							return;
+						}
+						if (data.length > 0) {
+							const endPos = crtStream.pos + data.length;
+							if (endPos > crtStream.data.length) {
+								const next = new Uint8Array(Math.max(endPos, crtStream.data.length * 2 || 256));
+								next.set(crtStream.data.subarray(0, crtStream.size), 0);
+								crtStream.data = next;
+							}
+							crtStream.data.set(data, crtStream.pos);
+							crtStream.pos = endPos;
+							if (endPos > crtStream.size) crtStream.size = endPos;
+							crtStream.dirty = true;
+						}
+						if (lpWritten !== 0) this.mem.writeU32(lpWritten, data.length);
+						this.returnStdcall(cpu, 1, 5);
+						return;
+					}
 					this.mem.setLastError(6); // ERROR_INVALID_HANDLE
 					this.returnStdcall(cpu, 0, 5);
 					return;
@@ -5919,6 +5968,26 @@ export class Win32HleSubsystem {
 
 				const rec = this.fileHandles.get(hFile);
 				if (!rec) {
+					const crtStream = hFile >= 0x1000 && hFile < 0x2000
+						? this.getMsvcrtStreamsByFd()?.get(hFile - 0x1000)
+						: undefined;
+					if (crtStream) {
+						if (!crtStream.readable) {
+							this.mem.setLastError(5); // ERROR_ACCESS_DENIED
+							if (lpRead !== 0) this.mem.writeU32(lpRead, 0);
+							this.returnStdcall(cpu, 0, 5);
+							return;
+						}
+						const avail = Math.max(0, crtStream.size - crtStream.pos);
+						const take = Math.min(avail, nBytes);
+						if (take > 0) {
+							this.mem.writeBytes(lpBuffer, crtStream.data.subarray(crtStream.pos, crtStream.pos + take));
+							crtStream.pos += take;
+						}
+						if (lpRead !== 0) this.mem.writeU32(lpRead, take);
+						this.returnStdcall(cpu, 1, 5);
+						return;
+					}
 					this.mem.setLastError(6);
 					this.returnStdcall(cpu, 0, 5);
 					return;
@@ -6052,6 +6121,13 @@ export class Win32HleSubsystem {
 				if (this.fileHandles.has(hFile)) {
 					this.returnStdcall(cpu, 1, 1); // FILE_TYPE_DISK
 					return;
+				}
+				if (hFile >= 0x1000 && hFile < 0x2000) {
+					const crtStream = this.getMsvcrtStreamsByFd()?.get(hFile - 0x1000);
+					if (crtStream) {
+						this.returnStdcall(cpu, crtStream.kind === 'file' ? 1 : 2, 1);
+						return;
+					}
 				}
 				this.returnStdcall(cpu, 0, 1); // FILE_TYPE_UNKNOWN
 				return;
@@ -20247,6 +20323,32 @@ export class Win32HleSubsystem {
 	// =========================================================================
 	// msvcrt.dll (cdecl!)
 	// =========================================================================
+	private getMsvcrtStreamsByFd(): Map<number, {
+		posixPath: string;
+		size: number;
+		pos: number;
+		kind: string;
+		dirty: boolean;
+		readable: boolean;
+		writable: boolean;
+		data: Uint8Array;
+	}> | undefined {
+		// MsvcrtStdio owns _open/_wopen/_open_osfhandle fds in streamsByFd; bridge
+		// it here so _fstat/_dup/_dup2/_tell/_get_osfhandle and ReadFile/WriteFile/GetFileType share the same fd table.
+		return (this.msvcrt as unknown as {
+			streamsByFd?: Map<number, {
+				posixPath: string;
+				size: number;
+				pos: number;
+				kind: string;
+				dirty: boolean;
+				readable: boolean;
+				writable: boolean;
+				data: Uint8Array;
+			}>;
+		}).streamsByFd;
+	}
+
 	private async dispatchMsvcrt(cpu: X86Cpu, fn: string): Promise<void> {
 		switch (fn) {
 			case '_EH_prolog': {
@@ -21060,28 +21162,39 @@ export class Win32HleSubsystem {
 				return;
 			}
 
-			case '_dup': {
+			case '_dup':
+			case 'dup': {
 				const fd = this.readArg(cpu, 0) | 0;
 				const h = this.osfFdTable.get(fd);
-				if (h === undefined) {
+				const streams = this.getMsvcrtStreamsByFd();
+				const stream = streams?.get(fd);
+				if (h === undefined && !stream) {
 					this.returnCdecl(cpu, 0xffff_ffff);
 					return;
 				}
-				const newFd = this.nextOsfFd++;
-				this.osfFdTable.set(newFd, h);
+				let newFd = this.nextOsfFd++;
+				while (this.osfFdTable.has(newFd) || streams?.has(newFd)) {
+					newFd = this.nextOsfFd++;
+				}
+				if (h !== undefined) this.osfFdTable.set(newFd, h);
+				if (stream && streams) streams.set(newFd, stream);
 				this.returnCdecl(cpu, newFd >>> 0);
 				return;
 			}
 
-			case '_dup2': {
+			case '_dup2':
+			case 'dup2': {
 				const fd1 = this.readArg(cpu, 0) | 0;
 				const fd2 = this.readArg(cpu, 1) | 0;
 				const h = this.osfFdTable.get(fd1);
-				if (h === undefined) {
+				const streams = this.getMsvcrtStreamsByFd();
+				const stream = streams?.get(fd1);
+				if (h === undefined && !stream) {
 					this.returnCdecl(cpu, 0xffff_ffff);
 					return;
 				}
-				this.osfFdTable.set(fd2, h);
+				if (h !== undefined) this.osfFdTable.set(fd2, h);
+				if (stream && streams) streams.set(fd2, stream);
 				this.returnCdecl(cpu, 0);
 				return;
 			}
@@ -21097,11 +21210,17 @@ export class Win32HleSubsystem {
 				return;
 			}
 
-			case '_tell': {
+			case '_tell':
+			case 'tell': {
 				const fd = this.readArg(cpu, 0) | 0;
 				const h = this.osfFdTable.get(fd);
 				const rec = h !== undefined ? this.fileHandles.get(h) : undefined;
-				this.returnCdecl(cpu, rec ? (rec.position >>> 0) : 0);
+				if (rec) {
+					this.returnCdecl(cpu, rec.position >>> 0);
+					return;
+				}
+				const stream = this.getMsvcrtStreamsByFd()?.get(fd);
+				this.returnCdecl(cpu, stream ? (stream.pos >>> 0) : 0xffff_ffff);
 				return;
 			}
 
@@ -21205,6 +21324,7 @@ export class Win32HleSubsystem {
 				}
 			}
 
+			case 'fstat':
 			case '_fstat':
 			case '_fstat32':
 			case '_fstati64':
@@ -21225,17 +21345,36 @@ export class Win32HleSubsystem {
 				} else {
 					const h = this.osfFdTable.get(fd);
 					const rec = h !== undefined ? this.fileHandles.get(h) : undefined;
-					if (!rec) {
+					const stream = this.getMsvcrtStreamsByFd()?.get(fd);
+					if (rec) {
+						try {
+							const st = await this.kernel.fs.stat(rec.posixPath);
+							size = st.size >>> 0;
+							if (st.isDirectory) mode = 0x41ff;
+							if (st.mtimeMs) sec = Math.floor(st.mtimeMs / 1000) >>> 0;
+						} catch {
+							size = 0;
+						}
+					} else if (stream) {
+						size = stream.size >>> 0;
+						if (stream.kind !== 'file') {
+							mode = 0x21b6; // S_IFCHR | 0666
+						} else if (stream.posixPath) {
+							try {
+								const st = await this.kernel.fs.stat(stream.posixPath);
+								if (st.isDirectory) mode = 0x41ff;
+								if (st.mtimeMs) sec = Math.floor(st.mtimeMs / 1000) >>> 0;
+								if (!stream.dirty) size = st.size >>> 0;
+							} catch {
+								// Keep in-memory stream.size
+							}
+						}
+					} else if (h !== undefined) {
+						// Valid Win32 handle (e.g. pipe) registered via _open_osfhandle
+						mode = 0x11b6; // S_IFIFO | 0666
+					} else {
 						this.returnCdecl(cpu, 0xffff_ffff);
 						return;
-					}
-					try {
-						const st = await this.kernel.fs.stat(rec.posixPath);
-						size = st.size >>> 0;
-						if (st.isDirectory) mode = 0x41ff;
-						if (st.mtimeMs) sec = Math.floor(st.mtimeMs / 1000) >>> 0;
-					} catch {
-						size = 0;
 					}
 				}
 				const is64Time = fn.includes('stat64');

@@ -25,7 +25,13 @@ import {
 	LocalApic,
 } from './apic';
 import { AudioHardware } from './audioHardware';
-import { PcBios, VBE_MODES, type DiskImage } from './bios';
+import {
+	EL_TORITO_SECTOR_SIZE,
+	PcBios,
+	VBE_MODES,
+	parseElToritoBootInfo,
+	type DiskImage,
+} from './bios';
 import { Cpu16, FLAG_IF } from './cpu16';
 import { DualDmaController } from './dma';
 import { DosExtenders } from './dosExtenders';
@@ -411,31 +417,117 @@ export class VibeDosMachine {
 		return disk;
 	}
 
-	// Load a 512-byte boot sector (MBR / VBR) at 0000:7C00 with DL=drive and prepare real BIOS boot.
+	// Load a 512-byte boot sector (MBR / VBR) or El Torito CD-ROM boot image and prepare real BIOS boot.
 	bootDiskImage(imageBytes: Uint8Array | IdeBlockDevice, drive = 0x00): boolean {
-		let bootSector: Uint8Array;
-		if (imageBytes instanceof Uint8Array) {
-			if (imageBytes.length < 512) return false;
-			bootSector = imageBytes.subarray(0, 512);
-		} else {
-			if (imageBytes.sizeBytes < 512) return false;
-			bootSector = imageBytes.readSectors(0, 1);
-			if (bootSector.length < 512) return false;
-		}
-		if (bootSector[510] !== 0x55 || bootSector[511] !== 0xAA) return false;
+		const requestedDrive = drive & 0xFF;
+		this.bios.setElToritoSpec(null);
 
-		const d = drive & 0xFF;
-		if (imageBytes instanceof Uint8Array) {
-			const disk = this.bios.attachDisk(d, imageBytes, false);
-			if (d === 0x80 || d === 0x81) {
-				this.ide.attachDrive((d - 0x80) as 0 | 1, disk.blockDevice, { readOnly: false });
-				if (d === 0x80) this.ahci?.attachDrive(disk.blockDevice);
+		const readRange = (byteOff: number, byteLen: number): Uint8Array => {
+			if (imageBytes instanceof Uint8Array) {
+				const end = Math.min(imageBytes.byteLength, byteOff + byteLen);
+				if (byteOff < 0 || byteOff >= imageBytes.byteLength) return new Uint8Array(0);
+				return imageBytes.subarray(byteOff, end);
 			}
+			const startSector = Math.floor(byteOff / 512);
+			const endSector = Math.ceil((byteOff + byteLen) / 512);
+			const raw = imageBytes.readSectors(startSector, Math.max(0, endSector - startSector));
+			const innerOff = byteOff - startSector * 512;
+			return raw.subarray(innerOff, Math.min(raw.byteLength, innerOff + byteLen));
+		};
+
+		let payload: Uint8Array;
+		let loadPhys = 0x7C00;
+		let initCs = 0x0000;
+		let initIp = 0x7C00;
+		let bootDrive = requestedDrive;
+
+		const elTorito = requestedDrive === 0xE0 ? parseElToritoBootInfo(imageBytes) : null;
+		if (elTorito) {
+			const totalSize = imageBytes instanceof Uint8Array ? imageBytes.byteLength : imageBytes.sizeBytes;
+			const imageStartOff = elTorito.loadRba * EL_TORITO_SECTOR_SIZE;
+			if (imageStartOff >= totalSize) return false;
+
+			// Always expose the full ISO 9660 image on drive 0xE0 with 2048-byte sectors.
+			if (imageBytes instanceof Uint8Array) {
+				this.bios.attachDisk(0xE0, imageBytes, true, EL_TORITO_SECTOR_SIZE);
+			} else {
+				this.bios.attachBlockDevice(0xE0, imageBytes, true, EL_TORITO_SECTOR_SIZE);
+			}
+
+			const loadSegment = elTorito.loadSegment || 0x07C0;
+			loadPhys = (loadSegment << 4) >>> 0;
+			initCs = loadSegment === 0x07C0 ? 0x0000 : loadSegment;
+			initIp = loadSegment === 0x07C0 ? 0x7C00 : 0x0000;
+
+			if (elTorito.mediaType === 0) {
+				// No Emulation (ISOLINUX / Syslinux / GRUB / Windows bootmgr)
+				const loadBytes = Math.max(512, elTorito.sectorCount * 512);
+				payload = readRange(imageStartOff, loadBytes);
+				if (payload.byteLength === 0) return false;
+				bootDrive = 0xE0;
+			} else if (elTorito.mediaType >= 1 && elTorito.mediaType <= 3) {
+				// Floppy Emulation: 1 = 1.2M, 2 = 1.44M, 3 = 2.88M
+				const floppySize =
+					elTorito.mediaType === 1
+						? 1_228_800
+						: elTorito.mediaType === 2
+							? 1_474_560
+							: 2_949_120;
+				const floppyBytes = readRange(imageStartOff, Math.min(floppySize, totalSize - imageStartOff));
+				if (floppyBytes.byteLength < 512) return false;
+				this.bios.attachDisk(0x00, floppyBytes, true, 512);
+				payload = floppyBytes.subarray(0, Math.min(floppyBytes.byteLength, Math.max(512, elTorito.sectorCount * 512)));
+				bootDrive = 0x00;
+			} else if (elTorito.mediaType === 4) {
+				// Hard Disk Emulation
+				const hddBytes = readRange(imageStartOff, totalSize - imageStartOff);
+				if (hddBytes.byteLength < 512) return false;
+				const disk = this.bios.attachDisk(0x80, hddBytes, true, 512);
+				this.ide.attachDrive(0, disk.blockDevice, { readOnly: true });
+				this.ahci?.attachDrive(disk.blockDevice);
+				payload = hddBytes.subarray(0, Math.min(hddBytes.byteLength, Math.max(512, elTorito.sectorCount * 512)));
+				bootDrive = 0x80;
+			} else {
+				return false;
+			}
+
+			this.bios.setElToritoSpec({
+				mediaType: elTorito.mediaType,
+				driveNumber: bootDrive,
+				controllerIndex: 0,
+				bootCatalogLba: elTorito.bootCatalogLba,
+				loadRba: elTorito.loadRba,
+				loadSegment,
+				sectorCount: elTorito.sectorCount,
+			});
 		} else {
-			const disk = this.bios.attachBlockDevice(d, imageBytes, imageBytes.readOnly ?? false);
-			if (d === 0x80 || d === 0x81) {
-				this.ide.attachDrive((d - 0x80) as 0 | 1, disk.blockDevice, { readOnly: disk.readOnly });
-				if (d === 0x80) this.ahci?.attachDrive(disk.blockDevice);
+			let bootSector: Uint8Array;
+			if (imageBytes instanceof Uint8Array) {
+				if (imageBytes.length < 512) return false;
+				bootSector = imageBytes.subarray(0, 512);
+			} else {
+				if (imageBytes.sizeBytes < 512) return false;
+				bootSector = imageBytes.readSectors(0, 1);
+				if (bootSector.length < 512) return false;
+			}
+			if (bootSector[510] !== 0x55 || bootSector[511] !== 0xAA) return false;
+
+			// Hybrid ISO booted from CD-ROM slot falls back to HDD MBR boot on DL=0x80.
+			const d = requestedDrive === 0xE0 ? 0x80 : requestedDrive;
+			bootDrive = d;
+			payload = bootSector;
+			if (imageBytes instanceof Uint8Array) {
+				const disk = this.bios.attachDisk(d, imageBytes, false);
+				if (d === 0x80 || d === 0x81) {
+					this.ide.attachDrive((d - 0x80) as 0 | 1, disk.blockDevice, { readOnly: false });
+					if (d === 0x80) this.ahci?.attachDrive(disk.blockDevice);
+				}
+			} else {
+				const disk = this.bios.attachBlockDevice(d, imageBytes, imageBytes.readOnly ?? false);
+				if (d === 0x80 || d === 0x81) {
+					this.ide.attachDrive((d - 0x80) as 0 | 1, disk.blockDevice, { readOnly: disk.readOnly });
+					if (d === 0x80) this.ahci?.attachDrive(disk.blockDevice);
+				}
 			}
 		}
 
@@ -476,17 +568,17 @@ export class VibeDosMachine {
 			this.memory.setInterruptVector(vec, defaultIret.seg, defaultIret.off);
 		}
 
-		for (let i = 0; i < 512; i++) {
-			this.memory.write8(0x7C00 + i, bootSector[i]);
+		for (let i = 0; i < payload.byteLength; i++) {
+			this.memory.write8((loadPhys + i) >>> 0, payload[i]);
 		}
 
-		this.cpu.cs = 0x0000;
-		this.cpu.ip = 0x7C00;
+		this.cpu.cs = initCs;
+		this.cpu.ip = initIp;
 		this.cpu.ds = 0x0000;
 		this.cpu.es = 0x0000;
 		this.cpu.ss = 0x0000;
 		this.cpu.sp = 0x7C00;
-		this.cpu.dx = d;
+		this.cpu.dx = bootDrive;
 		this.cpu.halted = false;
 		this.cpu.terminated = false;
 		return true;

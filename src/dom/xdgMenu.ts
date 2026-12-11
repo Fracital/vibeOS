@@ -202,6 +202,14 @@ export const xfceApplicationsMenu = `<!DOCTYPE Menu PUBLIC "-//freedesktop//DTD 
     </Menu>
 
     <Menu>
+        <Name>Windows Desktops</Name>
+        <Directory>xfce-windows-desktops.directory</Directory>
+        <Include>
+            <Category>X-vibeOS-WindowsDesktops</Category>
+        </Include>
+    </Menu>
+
+    <Menu>
         <Name>Other</Name>
         <Directory>xfce-other.directory</Directory>
         <OnlyUnallocated/>
@@ -236,6 +244,7 @@ export const xfceDirectoryFiles: Readonly<Record<string, string>> = {
 	'xfce-settings.directory': directory('preferences-desktop', 'Settings', 'Desktop and system settings applications'),
 	'xfce-system.directory': directory('applications-system', 'System', 'System tools and utilities'),
 	'xfce-wine.directory': directory('preferences-desktop-remote-desktop', 'vibeDOS Suite', 'Windows applications in vibeDOS Suite'),
+	'xfce-windows-desktops.directory': directory('computer', 'Windows Desktops', 'Windows and ReactOS desktop environments'),
 };
 
 type MenuRule =

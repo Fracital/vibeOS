@@ -211,6 +211,7 @@ export const openFileManager = (api: DesktopAPI, startDirectory = workspace, pre
 					const img = node('img');
 					img.src = iconUrl(disk.icon);
 					img.alt = '';
+					img.style.imageRendering = 'pixelated';
 					devBtn.prepend(img);
 					devBtn.dataset.path = disk.mountPath;
 					if (location === disk.mountPath || location.startsWith(`${disk.mountPath}/`)) {
@@ -229,6 +230,8 @@ export const openFileManager = (api: DesktopAPI, startDirectory = workspace, pre
 					const parsed = parseVmMountPath(location);
 					if (parsed && !parsed.mount) {
 						void navigate(home);
+					} else if (parsed?.mount) {
+						void refresh();
 					}
 				}
 			});

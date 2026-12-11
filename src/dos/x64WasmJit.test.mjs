@@ -502,3 +502,89 @@ test('5. X64WasmJit matches interpreter on LOCK CMPXCHG, LOCK XADD, XCHG r/m, PR
 	assert.equal(jit.cpu.getXmmU64(1, 1), interp.cpu.getXmmU64(1, 1), 'XMM1.hi mismatch');
 	assert.equal(jit.cpu.jit.getStats().jitInstructions, 14, 'Expected all 14 non-HLT instructions to execute in JIT');
 });
+
+test('6. X64Engine executes INSB/INSW/INSD and OUTSB/OUTSW/OUTSD with REP, 0x66 in any order, and DF', () => {
+	const phys = new SimplePhysMemory(16 * 1024 * 1024);
+	const inBytes = [0x11, 0x22, 0x33, 0x44];
+	const inWords = [0xA101, 0xA202, 0xA303, 0xA404, 0xB105, 0xB206];
+	const inDwords = [0x11223344, 0x55667788];
+	const outLog = [];
+	let bi = 0;
+	let wi = 0;
+	let di = 0;
+	phys.readPort8 = (port) => (port === 0x1F0 ? inBytes[bi++] : 0);
+	phys.readPort16 = (port) => (port === 0x1F0 ? inWords[wi++] : 0);
+	phys.readPort32 = (port) => (port === 0x1F0 ? inDwords[di++] : 0);
+	phys.writePort8 = (port, val) => outLog.push(['b', port, val]);
+	phys.writePort16 = (port, val) => outLog.push(['w', port, val]);
+	phys.writePort32 = (port, val) => outLog.push(['d', port, val]);
+
+	const cpu = new X64Engine(phys);
+	setupIdentity4LevelPaging(phys, cpu);
+	cpu.jit.enabled = true;
+	cpu.jit.hotThreshold = 1;
+
+	// Test both 66 F3 6D (ataport.sys READ_PORT_BUFFER_USHORT) and F3 66 6D, plus INSB, INSD, DF=1, and OUTS*
+	const code = [
+		// 1. 66 F3 6D (rep insw, 3 words -> [0x20000..0x20005])
+		0x66, 0xF3, 0x6D,
+		// 2. F3 66 6D (rep insw, 1 word -> [0x20006..0x20007], rcx set to 1 first)
+		0x48, 0xC7, 0xC1, 0x01, 0x00, 0x00, 0x00, // mov rcx, 1
+		0xF3, 0x66, 0x6D,
+		// 3. F3 6C (rep insb, 4 bytes -> [0x20008..0x2000B])
+		0x48, 0xC7, 0xC1, 0x04, 0x00, 0x00, 0x00, // mov rcx, 4
+		0xF3, 0x6C,
+		// 4. F3 48 6D (rep insd with REX.W ignored -> 2 dwords -> [0x2000C..0x20013])
+		0x48, 0xC7, 0xC1, 0x02, 0x00, 0x00, 0x00, // mov rcx, 2
+		0xF3, 0x48, 0x6D,
+		// 5. STD + 66 F3 6D (reverse direction, 2 words -> [0x20022], [0x20020])
+		0xFD,                                     // std
+		0x48, 0xC7, 0xC7, 0x22, 0x00, 0x02, 0x00, // mov rdi, 0x20022
+		0x48, 0xC7, 0xC1, 0x02, 0x00, 0x00, 0x00, // mov rcx, 2
+		0x66, 0xF3, 0x6D,
+		0xFC,                                     // cld
+		// 6. OUTSW (66 F3 6F, 2 words from [0x20000..0x20003])
+		0x48, 0xC7, 0xC6, 0x00, 0x00, 0x02, 0x00, // mov rsi, 0x20000
+		0x48, 0xC7, 0xC1, 0x02, 0x00, 0x00, 0x00, // mov rcx, 2
+		0x66, 0xF3, 0x6F,
+		// 7. OUTSB (6E, 1 byte from [0x20008]) and OUTSD (6F, 1 dword from [0x2000C])
+		0x48, 0xC7, 0xC6, 0x08, 0x00, 0x02, 0x00, // mov rsi, 0x20008
+		0x6E,
+		0x48, 0xC7, 0xC6, 0x0C, 0x00, 0x02, 0x00, // mov rsi, 0x2000C
+		0x6F,
+		// 8. REP INSW with RCX=0 must be a no-op
+		0x48, 0x31, 0xC9,                         // xor rcx, rcx
+		0x66, 0xF3, 0x6D,
+		0xF4,                                     // hlt
+	];
+
+	phys.loadBytes(0x10000n, code);
+	cpu.rip = 0x10000n;
+	cpu.regs[REG_RDX] = 0x1F0n;
+	cpu.regs[REG_RDI] = 0x20000n;
+	cpu.regs[REG_RCX] = 3n;
+	cpu.run(200);
+
+	assert.equal(phys.readU16(0x20000n), 0xA101);
+	assert.equal(phys.readU16(0x20002n), 0xA202);
+	assert.equal(phys.readU16(0x20004n), 0xA303);
+	assert.equal(phys.readU16(0x20006n), 0xA404);
+	assert.equal(phys.readU8(0x20008n), 0x11);
+	assert.equal(phys.readU8(0x20009n), 0x22);
+	assert.equal(phys.readU8(0x2000An), 0x33);
+	assert.equal(phys.readU8(0x2000Bn), 0x44);
+	assert.equal(phys.readU32(0x2000Cn), 0x11223344);
+	assert.equal(phys.readU32(0x20010n), 0x55667788);
+	// Reverse direction (DF=1)
+	assert.equal(phys.readU16(0x20022n), 0xB105);
+	assert.equal(phys.readU16(0x20020n), 0xB206);
+	assert.equal(cpu.regs[REG_RDI], 0x2001En);
+	assert.equal(cpu.regs[REG_RCX], 0n);
+	// OUTS log
+	assert.deepEqual(outLog, [
+		['w', 0x1F0, 0xA101],
+		['w', 0x1F0, 0xA202],
+		['b', 0x1F0, 0x11],
+		['d', 0x1F0, 0x11223344],
+	]);
+});

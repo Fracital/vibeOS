@@ -142,8 +142,10 @@ export class ApplicationsMenuView extends GtkToggleButton {
 	// does neither
 	private popup(atPointer: boolean, pointer?: { clientX: number; clientY: number }): void {
 		if (this.menu.getProperty<boolean>('visible')) return;
-		if (!this.menuPopulated) {
+		if (!this.menuPopulated || this.needsRepopulate) {
+			if (this.menuPopulated) this.clearMenuChildren();
 			this.menuPopulated = true;
+			this.needsRepopulate = false;
 			let nodes = this.options.state.nodes;
 			if (!nodes.length) {
 				nodes = loadCachedMenuNodes();
@@ -167,16 +169,14 @@ export class ApplicationsMenuView extends GtkToggleButton {
 	}
 
 	// applications_menu_plugin_menu_popdown
+	// Do not destroy menu items here when needsRepopulate is set: GtkMenuItem.activate()
+	// deactivates the menu chain before emitting 'activate', so synchronous child.destroy()
+	// disconnects the clicked item's handler and drops the launch. Pending repopulation runs
+	// on the next popup() or non-visible update().
 	private menuPopdown(): void {
 		this.setActiveInternal(false);
 		if (this.shown) this.blockAutohide(false);
 		this.shown = false;
-		if (this.needsRepopulate) {
-			this.clearMenuChildren();
-			this.menuPopulated = false;
-			this.populatedNodesJson = '';
-			this.needsRepopulate = false;
-		}
 	}
 
 	private clearMenuChildren(): void {
@@ -203,7 +203,10 @@ export class ApplicationsMenuView extends GtkToggleButton {
 		this.setProperty('tooltip-text', state.tooltip);
 		if (this.menuPopulated) {
 			const nextNodesJson = state.nodes.length ? JSON.stringify(state.nodes) : '';
-			if (nextNodesJson === this.populatedNodesJson) return;
+			if (nextNodesJson === this.populatedNodesJson) {
+				this.needsRepopulate = false;
+				return;
+			}
 			if (this.menu.getProperty<boolean>('visible')) {
 				// Avoid tearing down an actively open menu and its submenus mid-hover.
 				// Only replace immediately when showing the initial loading placeholder.

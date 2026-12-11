@@ -57,6 +57,47 @@ function isEditableOrMenuElement(target: EventTarget | null): boolean {
 
 export type { VibeDosGpuInfo, VibeDosShaderMode };
 
+const EL_TORITO_SECTOR_SIZE = 2048;
+const EL_TORITO_SIG = 'EL TORITO SPECIFICATION';
+
+function hasValidMbrSignature(bytes: Uint8Array): boolean {
+	return bytes.length >= 512 && bytes[510] === 0x55 && bytes[511] === 0xaa;
+}
+
+function hasValidElToritoBootRecord(bytes: Uint8Array): boolean {
+	if (bytes.length < 18 * EL_TORITO_SECTOR_SIZE) return false;
+	for (let lba = 17; lba < 32; lba++) {
+		const off = lba * EL_TORITO_SECTOR_SIZE;
+		if (off + EL_TORITO_SECTOR_SIZE > bytes.length) break;
+		// ISO 9660 identifier "CD001" at bytes 1..5
+		if (
+			bytes[off + 1] !== 0x43 ||
+			bytes[off + 2] !== 0x44 ||
+			bytes[off + 3] !== 0x30 ||
+			bytes[off + 4] !== 0x30 ||
+			bytes[off + 5] !== 0x31
+		) {
+			break;
+		}
+		const vdType = bytes[off];
+		if (vdType === 0xff) break;
+		if (vdType !== 0x00 || bytes[off + 6] !== 0x01) continue;
+		let match = true;
+		for (let i = 0; i < EL_TORITO_SIG.length; i++) {
+			if (bytes[off + 7 + i] !== EL_TORITO_SIG.charCodeAt(i)) {
+				match = false;
+				break;
+			}
+		}
+		if (match) return true;
+	}
+	return false;
+}
+
+function isBootableCdromImage(bytes: Uint8Array): boolean {
+	return hasValidElToritoBootRecord(bytes) || hasValidMbrSignature(bytes);
+}
+
 const SANDBOX_ORIGIN = 'https://vibeos.yeetahyeetah.workers.dev';
 const RUNNER_HANDSHAKE_TIMEOUT_MS = 12000;
 const DEFAULT_REMOTE_CHUNK_SIZE = 262_144;
@@ -596,8 +637,9 @@ export class VibeDosSession implements VmSession {
 	private instructionCount = 0;
 	private diskReads = 0;
 	private diskWrites = 0;
-	private nativeWidth = 640;
+	private nativeWidth = 720;
 	private nativeHeight = 400;
+	private nativeMode = 0x03;
 	private gpuInfo: VibeDosGpuInfo | null = null;
 	private shaderMode: VibeDosShaderMode = 'nearest';
 	private gpuInfoListeners = new Set<(info: VibeDosGpuInfo | null) => void>();
@@ -846,11 +888,24 @@ export class VibeDosSession implements VmSession {
 
 			const fdaBytes = await fdaPromise;
 			let hdbBytes: Uint8Array | null = null;
+			let cdromLoadError: unknown = null;
 			if (this.config.storage.cdrom && this.config.storage.cdrom.source !== 'none') {
+				const cdromOnly = !fdaBytes && !hdaBytes && !hdaStream;
 				try {
-					hdbBytes = await loadDiskSlotBytes(this.config.storage.cdrom, abort.signal);
-				} catch {
-					// Secondary tools disk is optional; continue booting if fetch fails.
+					hdbBytes = await loadDiskSlotBytes(
+						this.config.storage.cdrom,
+						abort.signal,
+						cdromOnly
+							? (label, frac) => {
+									if (sequence === this.generation && !this.destroyed) {
+										this.callbacks.onProgress?.(label, frac * 0.8);
+									}
+								}
+							: undefined
+					);
+				} catch (err) {
+					cdromLoadError = err;
+					// Secondary tools disk is optional; continue booting if another boot disk exists.
 				}
 			}
 			if (this.destroyed || sequence !== this.generation || abort.signal.aborted) {
@@ -875,23 +930,41 @@ export class VibeDosSession implements VmSession {
 					bootDrive = 0x80;
 					break;
 				}
+				if (slotKind === 'cdrom' && hdbBytes && isBootableCdromImage(hdbBytes)) {
+					bootDrive = 0xe0;
+					break;
+				}
 			}
 			if (bootDrive === null) {
 				if (fdaBytes) bootDrive = 0x00;
 				else if (hasHda) bootDrive = 0x80;
+				else if (hdbBytes) bootDrive = 0xe0;
 			}
 			if (bootDrive === null) {
+				if (cdromLoadError) {
+					throw cdromLoadError instanceof Error ? cdromLoadError : new Error(String(cdromLoadError));
+				}
 				throw new Error(
-					'vibeDOS requires a bootable floppy (fda) or hard disk (hda) image. Attach an image or remote URL in Settings -> Storage.'
+					'vibeDOS requires a bootable floppy (fda), hard disk (hda), or CD-ROM (cdrom) image. Attach an image or remote URL in Settings -> Storage.'
 				);
 			}
 
 			const bootBytes =
-				bootDrive === 0x00 ? fdaBytes : (hdaBytes ?? hdaInitialChunks[0]?.data ?? null);
+				bootDrive === 0x00
+					? fdaBytes
+					: bootDrive === 0xe0
+						? hdbBytes
+						: (hdaBytes ?? hdaInitialChunks[0]?.data ?? null);
 			if (!bootBytes) {
 				throw new Error('Selected boot disk is missing.');
 			}
-			if (bootBytes.length < 512 || bootBytes[510] !== 0x55 || bootBytes[511] !== 0xaa) {
+			if (bootDrive === 0xe0) {
+				if (!isBootableCdromImage(bootBytes)) {
+					throw new Error(
+						'CD-ROM image does not contain a valid El Torito boot record or 0x55AA boot sector.'
+					);
+				}
+			} else if (!hasValidMbrSignature(bootBytes)) {
 				throw new Error('Disk image does not contain a valid 0x55AA boot sector.');
 			}
 
@@ -1002,7 +1075,10 @@ export class VibeDosSession implements VmSession {
 
 			const memoryMb = Math.max(
 				16,
-				Math.min(VIBEDOS_MAX_MEMORY_MB, this.config.memoryMb || (hdaBytes || hdaStream ? 64 : 16))
+				Math.min(
+					VIBEDOS_MAX_MEMORY_MB,
+					this.config.memoryMb || (hdaBytes || hdaStream || hdbBytes ? 64 : 16)
+				)
 			);
 			const cpuCount = Math.max(1, Math.min(32, Math.floor(this.config.cpuCount ?? 2)));
 			const vramMb = Math.max(
@@ -1477,10 +1553,13 @@ export class VibeDosSession implements VmSession {
 					this.shaderMode = msg.gpuInfo.shaderMode;
 					this.emitGpuInfo();
 				}
+				if (typeof msg.mode === 'number') {
+					this.nativeMode = msg.mode;
+				}
 				if (msg.width > 0 && msg.height > 0) {
 					this.nativeWidth = msg.width;
 					this.nativeHeight = msg.height;
-					this.callbacks.onScreenSize?.(msg.width, msg.height, true);
+					this.callbacks.onScreenSize?.(msg.width, msg.height, this.isNativeGraphical());
 				}
 				if (this.seamlessEnabled) {
 					const hostSize = this.getHostSeamlessDesktopSize();
@@ -1515,9 +1594,21 @@ export class VibeDosSession implements VmSession {
 
 			case 'screen-size': {
 				if (msg.width > 0 && msg.height > 0) {
+					const explicitMode = (msg as { mode?: number }).mode;
+					const prevWasText =
+						this.nativeMode === 0x03 || this.nativeMode === 0x02 || this.nativeMode === 0x07;
 					this.nativeWidth = msg.width;
 					this.nativeHeight = msg.height;
-					this.callbacks.onScreenSize?.(msg.width, msg.height, msg.isGraphical);
+					if (typeof explicitMode === 'number') {
+						this.nativeMode = explicitMode;
+					} else if (msg.width === 720 && msg.height === 400) {
+						this.nativeMode = 0x03;
+					} else if (!msg.isGraphical) {
+						this.nativeMode = 0x03;
+					} else if (!(prevWasText && msg.width === 640 && msg.height === 400)) {
+						this.nativeMode = 0x13;
+					}
+					this.callbacks.onScreenSize?.(msg.width, msg.height, this.isNativeGraphical());
 				}
 				return;
 			}
@@ -1586,7 +1677,8 @@ export class VibeDosSession implements VmSession {
 				if (msg.ok && msg.width && msg.height && msg.width > 0 && msg.height > 0) {
 					this.nativeWidth = msg.width;
 					this.nativeHeight = msg.height;
-					this.callbacks.onScreenSize?.(msg.width, msg.height, true);
+					this.nativeMode = msg.width === 720 && msg.height === 400 ? 0x03 : 0x13;
+					this.callbacks.onScreenSize?.(msg.width, msg.height, this.isNativeGraphical());
 				}
 				const pending = this.pendingRestoreStateRequests.get(msg.requestId);
 				if (pending) {
@@ -1742,6 +1834,10 @@ export class VibeDosSession implements VmSession {
 		this.instructionCount = 0;
 		this.paused = false;
 		this.running = true;
+		this.nativeWidth = 720;
+		this.nativeHeight = 400;
+		this.nativeMode = 0x03;
+		this.latestSeamlessFrame = null;
 		this.seamlessFrameInFlight = false;
 		this.seamlessFrameRequestedAt = 0;
 		this.lastSentGuestResize = null;
@@ -1990,11 +2086,20 @@ export class VibeDosSession implements VmSession {
 		return this.latestSeamlessFrame;
 	}
 
+	private isNativeGraphical(): boolean {
+		return (
+			this.nativeMode !== 0x03 &&
+			this.nativeMode !== 0x02 &&
+			this.nativeMode !== 0x07 &&
+			!(this.nativeWidth === 720 && this.nativeHeight === 400)
+		);
+	}
+
 	getNativeDisplaySize(): { width: number; height: number; isGraphical: boolean } {
 		return {
 			width: this.nativeWidth,
 			height: this.nativeHeight,
-			isGraphical: true,
+			isGraphical: this.isNativeGraphical(),
 		};
 	}
 

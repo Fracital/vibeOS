@@ -2185,6 +2185,18 @@
 	font-display: block;
 }
 
+.vb-preboot-cover {
+	position: absolute;
+	inset: 0;
+	z-index: 7;
+	background: #000000;
+	pointer-events: none;
+}
+
+.vb-preboot-cover[hidden] {
+	display: none !important;
+}
+
 .vb-os-boot-splash {
 	position: absolute;
 	inset: 0;
@@ -2195,18 +2207,12 @@
 	justify-content: center;
 	user-select: none;
 	overflow: hidden;
-	opacity: 1;
-	transition: opacity 240ms ease-out;
 	pointer-events: none;
 	font-family: "Segoe UI", "Open Sans", sans-serif;
 }
 
 .vb-os-boot-splash[hidden] {
 	display: none !important;
-}
-
-.vb-os-boot-splash.is-fading-out {
-	opacity: 0;
 }
 
 .vb-os-boot-splash-error {

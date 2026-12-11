@@ -364,16 +364,16 @@ const install = async (api: DesktopAPI): Promise<void> => {
 
 // Native Garcon reads /etc/xdg/menus/xfce-applications.menu and
 // /usr/share/desktop-directories from the packed read-only rootfs, which lacks
-// the Wine submenu. Mirror the menu and Wine directory entry into the writable
-// XDG_CONFIG_HOME and XDG_DATA_HOME/vibeos overlay paths that Garcon searches
-// first so Applications Menu, Whisker Menu, Appfinder and xfdesktop all keep
-// Wine apps in their own top-level Wine folder.
+// the custom vibeDOS Suite and Windows Desktops submenus. Mirror the menu and
+// custom directory entries into the writable XDG_CONFIG_HOME and
+// XDG_DATA_HOME/vibeos overlay paths that Garcon searches first so Applications
+// Menu, Whisker Menu, Appfinder and xfdesktop all show them cleanly.
 const syncNativeMenuConfig = async (): Promise<void> => {
 	try {
 		const { fs } = await getKernel();
 		const menuDir = '/home/user/.config/menus';
 		const menuPath = menuDir + '/xfce-applications.menu';
-		const wineDirEntry = xfceDirectoryFiles['xfce-wine.directory'];
+		const customDirectories = ['xfce-wine.directory', 'xfce-windows-desktops.directory'];
 		const directoryDirs = [
 			'/home/user/.local/share/vibeos/desktop-directories',
 			'/home/user/.local/share/desktop-directories',
@@ -383,15 +383,17 @@ const syncNativeMenuConfig = async (): Promise<void> => {
 		if (existingMenu !== xfceApplicationsMenu) {
 			await fs.writeFile(menuPath, xfceApplicationsMenu);
 		}
-		if (wineDirEntry) {
-			await Promise.all(
-				directoryDirs.map(async (dir) => {
-					const path = dir + '/xfce-wine.directory';
+		await Promise.all(
+			customDirectories.flatMap((name) => {
+				const content = xfceDirectoryFiles[name];
+				if (!content) return [];
+				return directoryDirs.map(async (dir) => {
+					const path = dir + '/' + name;
 					const existing = await fs.readFile(path).catch(() => null);
-					if (existing !== wineDirEntry) await fs.writeFile(path, wineDirEntry);
-				})
-			);
-		}
+					if (existing !== content) await fs.writeFile(path, content);
+				});
+			})
+		);
 	} catch {
 		// kernel filesystem unavailable: applicationsmenu still isolates Wine items
 	}

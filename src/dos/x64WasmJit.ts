@@ -3164,16 +3164,17 @@ export class X64WasmJit {
 					continue;
 				}
 
-				// SSE 128-bit moves: MOVDQU (F3 0F 6F/7F), MOVDQA (66 0F 6F/7F), MOVUPS (0F 10/11), MOVAPS (0F 28/29)
+				// SSE 128-bit moves: MOVDQU (F3 0F 6F/7F), MOVDQA (66 0F 6F/7F), MOVNTDQ (66 0F E7), MOVUPS (0F 10/11), MOVAPS (0F 28/29)
 				const isSse128Load =
 					((op2 === 0x10 || op2 === 0x28) && p.rep === 0 && !p.op16) ||
 					(op2 === 0x6F && (p.rep === 0xF3 || (p.rep === 0 && p.op16)));
 				const isSse128Store =
 					((op2 === 0x11 || op2 === 0x29) && p.rep === 0 && !p.op16) ||
-					(op2 === 0x7F && (p.rep === 0xF3 || (p.rep === 0 && p.op16)));
+					(op2 === 0x7F && (p.rep === 0xF3 || (p.rep === 0 && p.op16))) ||
+					(op2 === 0xE7 && p.rep === 0 && p.op16);
 				if (isSse128Load || isSse128Store) {
 					const m = decodeModRm(p);
-					if (!m) { cursor = instrStart; body.truncate(codeMark); break; }
+					if (!m || (op2 === 0xE7 && !m.isMem)) { cursor = instrStart; body.truncate(codeMark); break; }
 					const nextRip = (startRip + BigInt(cursor)) & MASK64;
 					const dstOff = STATE_OFF.XMM + m.reg * 16;
 					if (isSse128Load) {

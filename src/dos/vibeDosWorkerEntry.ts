@@ -1115,7 +1115,7 @@ export class VibeDosDedicatedWorker {
 			} else {
 				// Allocate a worker-private WebAssembly.Memory (shared when SMP AP workers are active)
 				// so DosWasmJit runs with inlineMem=true.
-				const defaultMb = this.lastHdaBytes || this.lastHdaRemote ? 64 : 16;
+				const defaultMb = this.lastHdaBytes || this.lastHdaRemote || this.lastHdbBytes ? 64 : 16;
 				const memoryMb = msg.memoryMb ?? defaultMb;
 				machine = new VibeDosMachine({
 					memoryMb,
@@ -1132,7 +1132,7 @@ export class VibeDosDedicatedWorker {
 			if (this.lastFdaBytes) {
 				machine.attachDiskImage(0x00, this.lastFdaBytes, false);
 			}
-			if (this.lastHdbBytes) {
+			if (this.lastHdbBytes && msg.bootDrive !== 0xE0) {
 				machine.attachDiskImage(0x81, this.lastHdbBytes, false);
 			}
 			if (this.lastHdaBytes) {
@@ -1159,9 +1159,11 @@ export class VibeDosDedicatedWorker {
 			}
 
 			const bootSource: Uint8Array | IdeBlockDevice | null =
-				msg.bootDrive === 0x80 && this.remoteHdaDevice
-					? this.remoteHdaDevice
-					: this.lastDiskBytes ?? (msg.bootDrive === 0x00 ? this.lastFdaBytes : this.lastHdaBytes);
+				msg.bootDrive === 0xE0
+					? this.lastHdbBytes
+					: msg.bootDrive === 0x80 && this.remoteHdaDevice
+						? this.remoteHdaDevice
+						: this.lastDiskBytes ?? (msg.bootDrive === 0x00 ? this.lastFdaBytes : this.lastHdaBytes);
 			if (!bootSource) {
 				this.post({
 					type: 'error',
@@ -1174,7 +1176,10 @@ export class VibeDosDedicatedWorker {
 			if (!ok) {
 				this.post({
 					type: 'error',
-					message: 'Disk image does not contain a valid 0x55AA boot sector.',
+					message:
+						msg.bootDrive === 0xE0
+							? 'CD-ROM image does not contain a valid El Torito boot record or 0x55AA boot sector.'
+							: 'Disk image does not contain a valid 0x55AA boot sector.',
 				});
 				return;
 			}

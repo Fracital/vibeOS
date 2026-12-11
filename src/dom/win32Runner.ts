@@ -2809,33 +2809,238 @@ function win32SurfaceBgForProfile(profile?: Win32CompatProfile): string {
 	return '#d4d0c8';
 }
 
-function createDeferredWin32Reveal(win: DesktopWindow, maxDelayMs = 1800): {
-	reveal: () => void;
-	dispose: () => void;
-} {
-	let revealed = false;
-	const el = win.element;
-	if (el) {
-		el.style.visibility = 'hidden';
-		el.style.opacity = '0';
-		el.style.pointerEvents = 'none';
+let cachedAppPreviewCatalog: AppPreviewCatalog | null = null;
+
+function ensureAppPreviewCatalogWarmed(): Promise<AppPreviewCatalog | null> {
+	if (cachedAppPreviewCatalog) {
+		return Promise.resolve(cachedAppPreviewCatalog);
 	}
-	const reveal = (): void => {
-		if (revealed) return;
-		revealed = true;
-		clearTimeout(safetyTimer);
-		if (el && el.style.display !== 'none') {
-			el.style.visibility = '';
-			el.style.opacity = '';
-			el.style.pointerEvents = '';
+	return fetchAppPreviewCatalog()
+		.then((cat) => {
+			if (cat) cachedAppPreviewCatalog = cat;
+			return cat;
+		})
+		.catch(() => null);
+}
+
+// Warm app-previews.json.br eagerly on startup so window launches resolve exact
+// real dimensions, titles, and captured PNG previews synchronously.
+if (typeof window !== 'undefined' && typeof fetch === 'function') {
+	void ensureAppPreviewCatalogWarmed();
+}
+
+const APP_PREVIEW_ID_ALIASES: Readonly<Record<string, string>> = {
+	moviemaker: 'movie-maker',
+	devcpp: 'dev-cpp',
+	sndvol: 'sndvol32',
+	'blender-204': 'blender',
+	'blender-160': 'blender',
+	ski32: 'skifree',
+	doukutsu: 'cavestory',
+	minesweeper: 'winmine',
+	solitaire: 'sol',
+	hearts: 'mshearts',
+	calculator: 'calc',
+	paint: 'mspaint',
+	pbrush: 'mspaint',
+	wmplayer: 'mplay32',
+	idag: 'idafree',
+};
+
+function normalizePreviewLookupKeys(raw: string): string[] {
+	const clean = raw.trim().toLowerCase();
+	if (!clean) return [];
+	const keys: string[] = [];
+	const push = (k: string): void => {
+		if (k && !keys.includes(k)) keys.push(k);
+	};
+	const base = basenameOf(clean);
+	const noExt = base.replace(/\.(exe|com)$/i, '');
+	push(clean);
+	push(base);
+	push(noExt);
+
+	const stripped = noExt.replace(
+		/^(vapp-|win95-|win98-|winme-|winnt4-|win2k-|winxp-|win7-|win81-|win10-|win11-|win31-|win32-|game-)/,
+		'',
+	);
+	push(stripped);
+	const alias = APP_PREVIEW_ID_ALIASES[stripped] ?? APP_PREVIEW_ID_ALIASES[noExt];
+	if (alias) push(alias);
+	return keys;
+}
+
+function lookupAppPreviewEntryFromCatalog(
+	catalog: AppPreviewCatalog | null,
+	candidates: readonly (string | undefined)[],
+): AppPreviewCatalogEntry | null {
+	if (!catalog?.entries) return null;
+	for (const candidate of candidates) {
+		if (!candidate) continue;
+		for (const key of normalizePreviewLookupKeys(candidate)) {
+			const entry = catalog.entries[key];
+			if (entry) return entry;
+		}
+	}
+	return null;
+}
+
+function lookupCachedAppPreview(
+	candidates: readonly (string | undefined)[],
+): AppPreviewCatalogEntry | null {
+	return lookupAppPreviewEntryFromCatalog(cachedAppPreviewCatalog, candidates);
+}
+
+function pickPreviewTitle(preview: AppPreviewCatalogEntry, fallbackTitle: string): string {
+	const rawTitle = preview.title?.trim() ?? '';
+	const hasUsableTitle =
+		rawTitle.length > 0 &&
+		isCleanWin32Title(rawTitle) &&
+		!/^loading\b/i.test(rawTitle) &&
+		rawTitle.toLowerCase() !== 'dialog';
+	if (hasUsableTitle) return rawTitle;
+	const displayName = preview.displayName?.trim() ?? '';
+	return displayName || fallbackTitle;
+}
+
+function resolvePreviewWindowMeta(
+	preview: AppPreviewCatalogEntry | null,
+	fallback: {
+		title: string;
+		width: number;
+		height: number;
+		minWidth: number;
+		minHeight: number;
+	},
+): {
+	title: string;
+	width: number;
+	height: number;
+	minWidth: number;
+	minHeight: number;
+} {
+	if (!preview) return fallback;
+	const title = pickPreviewTitle(preview, fallback.title);
+	const width =
+		typeof preview.width === 'number' && preview.width >= 64
+			? Math.round(preview.width)
+			: fallback.width;
+	const height =
+		typeof preview.height === 'number' && preview.height >= 48
+			? Math.round(preview.height)
+			: fallback.height;
+	return {
+		title,
+		width,
+		height,
+		minWidth: Math.min(fallback.minWidth, width),
+		minHeight: Math.min(fallback.minHeight, height),
+	};
+}
+
+interface Win32LaunchPreviewLayer {
+	element: HTMLDivElement;
+	dismiss: () => void;
+	isDismissed: () => boolean;
+}
+
+function createWin32LaunchPreviewLayer(options: {
+	win: DesktopWindow;
+	profile?: Win32CompatProfile;
+	preview: AppPreviewCatalogEntry | null;
+	lookupCandidates: readonly (string | undefined)[];
+	fallbackTitle: string;
+	onLateTitle?: (title: string) => void;
+}): Win32LaunchPreviewLayer {
+	const { win, profile, lookupCandidates, fallbackTitle, onLateTitle } = options;
+	const layer = document.createElement('div');
+	layer.className = 'vo-win32-launch-preview';
+	layer.style.position = 'absolute';
+	layer.style.inset = '0';
+	layer.style.overflow = 'hidden';
+	layer.style.background = win32SurfaceBgForProfile(profile);
+	layer.style.zIndex = '20';
+	layer.style.pointerEvents = 'none';
+	layer.style.userSelect = 'none';
+
+	let dismissed = false;
+	let appliedPreviewUrl = '';
+
+	const mountPreviewEntry = (entry: AppPreviewCatalogEntry, isLate: boolean): void => {
+		if (dismissed || !entry.previewUrl || appliedPreviewUrl === entry.previewUrl) return;
+		appliedPreviewUrl = entry.previewUrl;
+
+		if (isLate) {
+			const nextTitle = pickPreviewTitle(entry, fallbackTitle);
+			if (nextTitle) {
+				win.setTitle(nextTitle);
+				onLateTitle?.(nextTitle);
+			}
+		}
+
+		const img = document.createElement('img');
+		img.alt = '';
+		img.draggable = false;
+		img.decoding = 'sync';
+		img.style.position = 'absolute';
+		img.style.display = 'none';
+		img.style.imageRendering = 'pixelated';
+		img.style.pointerEvents = 'none';
+		img.style.userSelect = 'none';
+
+		img.onload = () => {
+			if (dismissed) return;
+			const nw = img.naturalWidth;
+			const nh = img.naturalHeight;
+			// Captured PNGs include a 3px bevel border on each side and a 21px classic
+			// titlebar (24px top total). Crop them out so the real menu bar and GDI
+			// client area fill the host window 1:1 with no double titlebar.
+			if (nw > 12 && nh > 32) {
+				const innerW = nw - 6;
+				const innerH = nh - 27;
+				img.style.width = `${(nw / innerW) * 100}%`;
+				img.style.height = `${(nh / innerH) * 100}%`;
+				img.style.left = `${(-3 / innerW) * 100}%`;
+				img.style.top = `${(-24 / innerH) * 100}%`;
+			} else {
+				img.style.left = '0';
+				img.style.top = '0';
+				img.style.width = '100%';
+				img.style.height = '100%';
+			}
+			img.style.display = 'block';
+		};
+		img.onerror = () => {
+			img.style.display = 'none';
+		};
+		img.src = entry.previewUrl;
+		layer.replaceChildren(img);
+	};
+
+	if (options.preview) {
+		mountPreviewEntry(options.preview, false);
+	} else if (!cachedAppPreviewCatalog && lookupCandidates.length > 0) {
+		void ensureAppPreviewCatalogWarmed().then((cat) => {
+			if (dismissed || !cat) return;
+			const lateEntry = lookupAppPreviewEntryFromCatalog(cat, lookupCandidates);
+			if (lateEntry) {
+				mountPreviewEntry(lateEntry, true);
+			}
+		});
+	}
+
+	const dismiss = (): void => {
+		if (dismissed) return;
+		dismissed = true;
+		if (layer.parentNode) {
+			layer.remove();
 		}
 	};
-	const safetyTimer = setTimeout(reveal, maxDelayMs);
+
 	return {
-		reveal,
-		dispose: () => {
-			clearTimeout(safetyTimer);
-		},
+		element: layer,
+		dismiss,
+		isDismissed: () => dismissed,
 	};
 }
 
@@ -2846,17 +3051,26 @@ export function openEmulatedWin2kApp(
 ): DesktopWindow {
 	const resolvedCompatProfile = spec.compatProfile ?? activeWin32CompatOverride;
 	const sessionShutdown = activeWin32SessionShutdown;
-	return api.openWindow({
+	const exeBasenameForPreview = basenameOf(spec.exePath);
+	const previewCandidates = [spec.id, exeBasenameForPreview, spec.title];
+	const initialPreview = lookupCachedAppPreview(previewCandidates);
+	const windowMeta = resolvePreviewWindowMeta(initialPreview, {
 		title: spec.title,
-		appId: spec.id,
-		icon: iconUrl(spec.icon ?? 'categories/16/applications-system.png'),
 		width: spec.width ?? 560,
 		height: spec.height ?? 420,
 		minWidth: spec.minWidth ?? Math.min(240, spec.width ?? 240),
 		minHeight: spec.minHeight ?? Math.min(200, spec.height ?? 200),
+	});
+	return api.openWindow({
+		title: windowMeta.title,
+		appId: spec.id,
+		icon: iconUrl(spec.icon ?? 'categories/16/applications-system.png'),
+		width: windowMeta.width,
+		height: windowMeta.height,
+		minWidth: windowMeta.minWidth,
+		minHeight: windowMeta.minHeight,
 		resizable: true,
 		render: (win: DesktopWindow) => {
-			const deferredReveal = createDeferredWin32Reveal(win);
 			const root = document.createElement('div');
 			root.className = 'vo-app-root vo-win32-runner';
 			root.style.position = 'relative';
@@ -2878,7 +3092,15 @@ export function openEmulatedWin2kApp(
 			stage.style.overflow = 'hidden';
 			stage.style.display = 'block';
 
-			root.append(stage);
+			const previewLayer = createWin32LaunchPreviewLayer({
+				win,
+				profile: resolvedCompatProfile,
+				preview: initialPreview,
+				lookupCandidates: previewCandidates,
+				fallbackTitle: windowMeta.title,
+			});
+
+			root.append(stage, previewLayer.element);
 			win.content.replaceChildren(root);
 
 			const abortController = new AbortController();
@@ -2968,6 +3190,7 @@ export function openEmulatedWin2kApp(
 
 			const showError = (heading: string, err: unknown): void => {
 				if (disposed) return;
+				previewLayer.dismiss();
 				stopRuntime();
 				const { summary, detail } = formatError(err);
 
@@ -3133,7 +3356,7 @@ export function openEmulatedWin2kApp(
 							renderer.renderWindowTree(tree);
 							hostSync.onWindowTree(tree);
 							if (tree.windows.some((w) => w.visible && w.parentHwnd === 0)) {
-								deferredReveal.reveal();
+								previewLayer.dismiss();
 							}
 						},
 						(tree) => {
@@ -3168,9 +3391,11 @@ export function openEmulatedWin2kApp(
 							onFramebufferUpdate: (hwnd, width, height, rgba) => {
 								if (disposed || !renderer) return;
 								renderer.updateFramebuffer(hwnd, width, height, rgba);
+								previewLayer.dismiss();
 							},
 							onMessageBox: (event) => {
 								if (!disposed) {
+									previewLayer.dismiss();
 									openWin32MessageBox(api, event, win);
 								}
 								return 1;
@@ -3252,7 +3477,7 @@ export function openEmulatedWin2kApp(
 							initialTitle: spec.title,
 							onTitleChange: (title) => processHandle.updateTitle(title),
 						});
-						deferredReveal.reveal();
+						previewLayer.dismiss();
 						const prevOnTree = hleKernel.win32.callbacks.onWindowTreeUpdate;
 						hleKernel.win32.callbacks.onWindowTreeUpdate = (tree) => {
 							if (isConsoleApp && tree.windows.some((w) => w.visible && w.parentHwnd === 0)) {
@@ -3339,18 +3564,27 @@ export function openBundledWin32App(
 	const exeBasename = basenameOf(spec.exeName);
 	const defaultDirName = exeBasename.replace(/\.exe$/i, '') || 'app';
 	const mountCwd = spec.cwd ?? `C:\\${defaultDirName}`;
-
-	return api.openWindow({
+	const previewCandidates = [spec.id, exeBasename, spec.title];
+	const initialPreview = lookupCachedAppPreview(previewCandidates);
+	const windowMeta = resolvePreviewWindowMeta(initialPreview, {
 		title: spec.title,
-		appId: spec.id,
-		icon: iconUrl(spec.icon ?? 'categories/24/applications-games.png'),
 		width: spec.width ?? 660,
 		height: spec.height ?? 470,
 		minWidth: spec.minWidth ?? 320,
 		minHeight: spec.minHeight ?? 240,
+	});
+
+	return api.openWindow({
+		title: windowMeta.title,
+		appId: spec.id,
+		icon: iconUrl(spec.icon ?? 'categories/24/applications-games.png'),
+		width: windowMeta.width,
+		height: windowMeta.height,
+		minWidth: windowMeta.minWidth,
+		minHeight: windowMeta.minHeight,
 		resizable: true,
 		render: (win: DesktopWindow) => {
-			const deferredReveal = createDeferredWin32Reveal(win);
+			const surfaceBg = win32SurfaceBgForProfile(resolvedCompatProfile);
 			const root = document.createElement('div');
 			root.className = 'vo-app-root vo-win32-runner';
 			root.style.position = 'relative';
@@ -3359,8 +3593,8 @@ export function openBundledWin32App(
 			root.style.display = 'flex';
 			root.style.flexDirection = 'column';
 			root.style.overflow = 'hidden';
-			root.style.background = '#000000';
-			root.style.color = '#f0f0f0';
+			root.style.background = surfaceBg;
+			root.style.color = '#000000';
 			root.style.fontFamily = '"Tahoma", "Noto Sans", sans-serif';
 			root.style.fontSize = '12px';
 
@@ -3371,9 +3605,17 @@ export function openBundledWin32App(
 			stage.style.position = 'relative';
 			stage.style.overflow = 'hidden';
 			stage.style.display = 'block';
-			stage.style.background = '#000000';
+			stage.style.background = surfaceBg;
 
-			root.append(stage);
+			const previewLayer = createWin32LaunchPreviewLayer({
+				win,
+				profile: resolvedCompatProfile,
+				preview: initialPreview,
+				lookupCandidates: previewCandidates,
+				fallbackTitle: windowMeta.title,
+			});
+
+			root.append(stage, previewLayer.element);
 			win.content.replaceChildren(root);
 
 			const abortController = new AbortController();
@@ -3463,6 +3705,7 @@ export function openBundledWin32App(
 
 			const showError = (heading: string, err: unknown): void => {
 				if (disposed) return;
+				previewLayer.dismiss();
 				stopRuntime();
 				const { summary, detail } = formatError(err);
 
@@ -3569,7 +3812,7 @@ export function openBundledWin32App(
 							renderer.renderWindowTree(tree);
 							hostSync.onWindowTree(tree);
 							if (tree.windows.some((w) => w.visible && w.parentHwnd === 0)) {
-								deferredReveal.reveal();
+								previewLayer.dismiss();
 							}
 						},
 						(tree) => {
@@ -3606,9 +3849,11 @@ export function openBundledWin32App(
 							onFramebufferUpdate: (hwnd, width, height, rgba) => {
 								if (disposed || !renderer) return;
 								renderer.updateFramebuffer(hwnd, width, height, rgba);
+								previewLayer.dismiss();
 							},
 							onMessageBox: (event) => {
 								if (!disposed) {
+									previewLayer.dismiss();
 									openWin32MessageBox(api, event, win);
 								}
 								return 1;
@@ -3691,7 +3936,7 @@ export function openBundledWin32App(
 							initialTitle: spec.title,
 							onTitleChange: (title) => processHandle.updateTitle(title),
 						});
-						deferredReveal.reveal();
+						previewLayer.dismiss();
 						detachRenderer = () => {
 							bundledConhostView?.dispose();
 							bundledConhostView = null;
@@ -3783,33 +4028,29 @@ export function openSupermiumWin32App(
 		minHeight: spec.minHeight ?? 360,
 		resizable: true,
 		render: (win: DesktopWindow) => {
+			const surfaceBg = win32SurfaceBgForProfile(resolvedCompatProfile);
 			const root = document.createElement('div');
 			root.className = 'vo-app-root vo-win32-runner';
 			root.style.position = 'relative';
 			root.style.width = '100%';
 			root.style.height = '100%';
 			root.style.overflow = 'hidden';
-			root.style.background = '#ffffff';
+			root.style.background = surfaceBg;
 
 			const stage = document.createElement('div');
 			stage.style.position = 'absolute';
 			stage.style.inset = '0';
 			stage.style.overflow = 'hidden';
 
-			const statusEl = document.createElement('div');
-			statusEl.style.position = 'absolute';
-			statusEl.style.inset = '0';
-			statusEl.style.display = 'flex';
-			statusEl.style.alignItems = 'center';
-			statusEl.style.justifyContent = 'center';
-			statusEl.style.padding = '16px';
-			statusEl.style.fontFamily = '"Tahoma", "Noto Sans", sans-serif';
-			statusEl.style.fontSize = '12px';
-			statusEl.style.color = '#333333';
-			statusEl.style.background = '#f0f0f0';
-			statusEl.textContent = 'Starting Supermium...';
+			const previewLayer = createWin32LaunchPreviewLayer({
+				win,
+				profile: resolvedCompatProfile,
+				preview: null,
+				lookupCandidates: [],
+				fallbackTitle: spec.title,
+			});
 
-			root.append(stage, statusEl);
+			root.append(stage, previewLayer.element);
 			win.content.replaceChildren(root);
 
 			const abortController = new AbortController();
@@ -3894,10 +4135,21 @@ export function openSupermiumWin32App(
 			};
 
 			const showFailure = (msg: string): void => {
-				statusEl.style.display = 'flex';
-				statusEl.style.color = '#8b0000';
-				statusEl.style.whiteSpace = 'pre-wrap';
-				statusEl.textContent = msg;
+				previewLayer.dismiss();
+				const errEl = document.createElement('div');
+				errEl.style.position = 'absolute';
+				errEl.style.inset = '0';
+				errEl.style.display = 'flex';
+				errEl.style.alignItems = 'center';
+				errEl.style.justifyContent = 'center';
+				errEl.style.padding = '16px';
+				errEl.style.fontFamily = '"Tahoma", "Noto Sans", sans-serif';
+				errEl.style.fontSize = '12px';
+				errEl.style.color = '#8b0000';
+				errEl.style.background = surfaceBg;
+				errEl.style.whiteSpace = 'pre-wrap';
+				errEl.textContent = msg;
+				root.replaceChildren(errEl);
 			};
 
 			const boot = async (): Promise<void> => {
@@ -3949,8 +4201,6 @@ export function openSupermiumWin32App(
 								(a) => a.relPath.replace(/.*[/\\]/, '').toLowerCase() === base,
 							);
 							if (!match) return null;
-							statusEl.style.display = 'flex';
-							statusEl.textContent = `Loading ${base} (${Math.round(match.approxBytes / (1024 * 1024))} MB)...`;
 							const bytes = await fetchAssetBytes(match.url);
 							supermiumDllCache.set(base, bytes);
 							return bytes;
@@ -3964,16 +4214,16 @@ export function openSupermiumWin32App(
 							},
 							onWindowTreeUpdate: (tree) => {
 								if (disposed || !renderer) return;
-								if (tree.windows.some((w) => w.visible)) {
-									statusEl.style.display = 'none';
-								}
 								renderer.renderWindowTree(tree);
 								hostSync.onWindowTree(tree);
+								if (tree.windows.some((w) => w.visible)) {
+									previewLayer.dismiss();
+								}
 							},
 							onFramebufferUpdate: (hwnd, width, height, rgba) => {
 								if (disposed || !renderer) return;
-								statusEl.style.display = 'none';
 								renderer.updateFramebuffer(hwnd, width, height, rgba);
+								previewLayer.dismiss();
 							},
 							onMessageBox: (event) => {
 								if (!disposed) {
@@ -4109,16 +4359,31 @@ export function openWin32ExeFromVmDisk(
 	const parentRel = parentSlash > 0 ? normRel.slice(0, parentSlash) : '/';
 	const cwdWin = vmMountPathToWinPath(mount.vmId, parentRel);
 	const appId = `vm-exe-${mount.vmId}-${exeName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
+	if (exeName.toLowerCase() === 'command.com') {
+		return openProfileWin32App(api, 'cmd', resolvedCompatProfile ?? 'win2k', extraArgs, {
+			title: 'MS-DOS Prompt (COMMAND.COM)',
+			id: appId,
+		});
+	}
 	const defaultIcon = iconUrl('mimetypes/24/application-x-executable.png');
-
-	return api.openWindow({
+	const previewCandidates = [exeName];
+	const initialPreview = lookupCachedAppPreview(previewCandidates);
+	const windowMeta = resolvePreviewWindowMeta(initialPreview, {
 		title: exeName,
-		appId,
-		icon: defaultIcon,
 		width: 640,
 		height: 460,
 		minWidth: 220,
 		minHeight: 160,
+	});
+
+	return api.openWindow({
+		title: windowMeta.title,
+		appId,
+		icon: defaultIcon,
+		width: windowMeta.width,
+		height: windowMeta.height,
+		minWidth: windowMeta.minWidth,
+		minHeight: windowMeta.minHeight,
 		resizable: true,
 		frameless: true,
 		render: (win: DesktopWindow) => {
@@ -4147,7 +4412,7 @@ export function openWin32ExeFromVmDisk(
 
 			const dwmTitle = document.createElement('span');
 			dwmTitle.className = 'w32-dwm-title';
-			dwmTitle.textContent = exeName;
+			dwmTitle.textContent = windowMeta.title;
 
 			const controls = document.createElement('div');
 			controls.className = 'w32-dwm-controls';
@@ -4187,10 +4452,10 @@ export function openWin32ExeFromVmDisk(
 			});
 
 			const clientWrap = document.createElement('div');
-			const deferredReveal = createDeferredWin32Reveal(win);
 			clientWrap.className = 'w32-dwm-client';
 			clientWrap.style.display = 'flex';
 			clientWrap.style.flexDirection = 'column';
+			clientWrap.style.position = 'relative';
 
 			const stage = document.createElement('div');
 			stage.style.flex = '1';
@@ -4200,7 +4465,18 @@ export function openWin32ExeFromVmDisk(
 			stage.style.overflow = 'hidden';
 			stage.style.display = 'block';
 
-			clientWrap.append(stage);
+			const previewLayer = createWin32LaunchPreviewLayer({
+				win,
+				profile: resolvedCompatProfile,
+				preview: initialPreview,
+				lookupCandidates: previewCandidates,
+				fallbackTitle: windowMeta.title,
+				onLateTitle: (title) => {
+					dwmTitle.textContent = title;
+				},
+			});
+
+			clientWrap.append(stage, previewLayer.element);
 			dwmWin.append(glassSheet, titlebar, clientWrap);
 			win.content.replaceChildren(dwmWin);
 
@@ -4295,6 +4571,7 @@ export function openWin32ExeFromVmDisk(
 
 			const showError = (heading: string, err: unknown): void => {
 				if (disposed) return;
+				previewLayer.dismiss();
 				stopRuntime();
 				const { summary, detail } = formatError(err);
 
@@ -4378,9 +4655,15 @@ export function openWin32ExeFromVmDisk(
 										dwmTitle.textContent = clean;
 									}
 									activeRenderer.handleWorkerMessage(msg);
+									if (msg.tree.windows.some((w) => w.visible && w.parentHwnd === 0)) {
+										previewLayer.dismiss();
+									}
 									return;
 								}
 								activeRenderer.handleWorkerMessage(msg);
+								if (msg.type === 'framebuffer') {
+									previewLayer.dismiss();
+								}
 							},
 						});
 						activeRenderer.setHostMessageHandler((msg) => {
@@ -4419,10 +4702,19 @@ export function openWin32ExeFromVmDisk(
 						if (!loaded.ok) {
 							throw new Error(`DOS loader failed for ${exeName} (DOS error ${loaded.errorCode})`);
 						}
+						const dosWrap = document.createElement('div');
+						dosWrap.style.width = '100%';
+						dosWrap.style.height = '100%';
+						dosWrap.style.display = 'flex';
+						dosWrap.style.flexDirection = 'column';
+						dosWrap.style.background = '#000000';
+
 						const canvas = document.createElement('canvas');
 						canvas.width = 720;
 						canvas.height = 400;
 						canvas.tabIndex = 0;
+						canvas.style.flex = '1';
+						canvas.style.minHeight = '0';
 						canvas.style.width = '100%';
 						canvas.style.height = '100%';
 						canvas.style.objectFit = 'contain';
@@ -4430,7 +4722,8 @@ export function openWin32ExeFromVmDisk(
 						canvas.style.background = '#000000';
 						canvas.style.outline = 'none';
 						canvas.style.display = 'block';
-						stage.replaceChildren(canvas);
+						dosWrap.appendChild(canvas);
+						stage.replaceChildren(dosWrap);
 						canvas.focus();
 						const ctx = canvas.getContext('2d');
 						const onKeyDown = (ev: KeyboardEvent): void => {
@@ -4446,6 +4739,7 @@ export function openWin32ExeFromVmDisk(
 						canvas.addEventListener('keydown', onKeyDown);
 						canvas.addEventListener('pointerdown', onPointerDown);
 						let dosRaf: number | null = null;
+						let exitBarShown = false;
 						const tickDos = (): void => {
 							if (disposed) return;
 							const stepRes = vm.stepFrame(40_000);
@@ -4458,8 +4752,26 @@ export function openWin32ExeFromVmDisk(
 								const img = ctx.createImageData(frame.width, frame.height);
 								img.data.set(frame.rgba);
 								ctx.putImageData(img, 0, 0);
+								previewLayer.dismiss();
 							}
-							if (stepRes.terminated) return;
+							if (stepRes.terminated) {
+								previewLayer.dismiss();
+								if (!exitBarShown) {
+									exitBarShown = true;
+									const exitBar = document.createElement('div');
+									exitBar.style.flexShrink = '0';
+									exitBar.style.padding = '3px 8px';
+									exitBar.style.background = '#1a1a1a';
+									exitBar.style.color = '#c0c0c0';
+									exitBar.style.borderTop = '1px solid #404040';
+									exitBar.style.fontFamily = '"Consolas", "Lucida Console", monospace';
+									exitBar.style.fontSize = '11px';
+									exitBar.textContent = `[Program exited with code ${stepRes.exitCode}]`;
+									dosWrap.appendChild(exitBar);
+									setWindowTitle(`Finished - ${windowMeta.title}`);
+								}
+								return;
+							}
 							dosRaf = requestAnimationFrame(tickDos);
 						};
 						const origStop = stopRuntime;
@@ -4525,7 +4837,7 @@ export function openWin32ExeFromVmDisk(
 							renderer.renderWindowTree(tree);
 							hostSync.onWindowTree(tree);
 							if (tree.windows.some((w) => w.visible && w.parentHwnd === 0)) {
-								deferredReveal.reveal();
+								previewLayer.dismiss();
 							}
 						},
 						(tree) => {
@@ -4560,9 +4872,11 @@ export function openWin32ExeFromVmDisk(
 							onFramebufferUpdate: (hwnd, width, height, rgba) => {
 								if (disposed || !renderer) return;
 								renderer.updateFramebuffer(hwnd, width, height, rgba);
+								previewLayer.dismiss();
 							},
 							onMessageBox: (event) => {
 								if (!disposed) {
+									previewLayer.dismiss();
 									openWin32MessageBox(api, event, win);
 								}
 								return 1;
@@ -5793,34 +6107,25 @@ export function openRealExplorerDesktop(
 			}
 			win.content.appendChild(stage);
 
-			const statusBadge = document.createElement('div');
-			statusBadge.style.position = 'absolute';
-			statusBadge.style.left = '14px';
-			statusBadge.style.bottom = '14px';
-			statusBadge.style.padding = '6px 11px';
-			statusBadge.style.borderRadius = '6px';
-			statusBadge.style.background = 'rgba(15, 23, 42, 0.78)';
-			statusBadge.style.color = '#f8fafc';
-			statusBadge.style.fontFamily = '"Segoe UI", "Tahoma", sans-serif';
-			statusBadge.style.fontSize = '12px';
-			statusBadge.style.pointerEvents = 'none';
-			statusBadge.style.zIndex = '99990';
-			statusBadge.textContent = `Starting ${cfg.title} explorer.exe...`;
-			stage.appendChild(statusBadge);
-
-			const hideStatus = (): void => {
-				if (statusBadge.parentNode) {
-					statusBadge.remove();
-				}
-			};
-
+			let errorBanner: HTMLDivElement | null = null;
 			const showError = (headline: string, err: unknown): void => {
 				const detail = err instanceof Error ? err.message : String(err);
-				statusBadge.style.pointerEvents = 'auto';
-				statusBadge.style.background = 'rgba(127, 29, 29, 0.92)';
-				statusBadge.textContent = `${headline}: ${detail}`;
-				if (!statusBadge.parentNode) {
-					stage.appendChild(statusBadge);
+				if (!errorBanner) {
+					errorBanner = document.createElement('div');
+					errorBanner.style.position = 'absolute';
+					errorBanner.style.left = '14px';
+					errorBanner.style.bottom = '14px';
+					errorBanner.style.padding = '6px 11px';
+					errorBanner.style.borderRadius = '2px';
+					errorBanner.style.background = 'rgba(127, 29, 29, 0.92)';
+					errorBanner.style.color = '#f8fafc';
+					errorBanner.style.fontFamily = '"Segoe UI", "Tahoma", sans-serif';
+					errorBanner.style.fontSize = '12px';
+					errorBanner.style.zIndex = '99990';
+				}
+				errorBanner.textContent = `${headline}: ${detail}`;
+				if (!errorBanner.parentNode) {
+					stage.appendChild(errorBanner);
 				}
 			};
 
@@ -5944,14 +6249,12 @@ export function openRealExplorerDesktop(
 					const vibeKernel = await getKernel();
 					if (disposed || !renderer) return;
 
-					statusBadge.textContent = `Provisioning ${cfg.title} registry & prefix...`;
 					await provisionWindowsPrefix(profile, vibeKernel.fs).catch(() => {});
 					if (disposed || !renderer) return;
 
 					const ntKernel = await initNtKernelForProfile(vibeKernel.fs, profile);
 					if (disposed || !renderer) return;
 
-					statusBadge.textContent = `Loading ${cfg.title} explorer.exe...`;
 					const exeBytes = await loadExplorerBinary(ntKernel.fs);
 					if (disposed || !renderer) return;
 
@@ -5988,7 +6291,6 @@ export function openRealExplorerDesktop(
 								if (disposed || !renderer) return;
 								if (tree.windows.length > 0 && !sawShellWindow) {
 									sawShellWindow = true;
-									hideStatus();
 								}
 								explorerTreeSink?.push(tree);
 							},
@@ -6078,17 +6380,10 @@ export function openRealExplorerDesktop(
 						resizeObserver.observe(stage);
 					}
 
-					statusBadge.textContent = `Running ${cfg.title} explorer.exe...`;
-
 					stepLoopHandle = hleKernel.stepLoop({
 						maxInstructionsPerFrame: 4_000_000,
 						maxWallMs: 12,
 						frameIntervalMs: 16,
-						onFrame: () => {
-							if (!disposed && sawShellWindow) {
-								hideStatus();
-							}
-						},
 						onExit: (result: X86HleRunResult) => {
 							if (disposed) return;
 							if (result.exitCode === 0 && sawShellWindow) {
@@ -6420,17 +6715,39 @@ export function openPortableVapp(
 	const windowAppId = options?.versionId
 		? `vapp-${appId}-${options.versionId}`
 		: `vapp-${appId}`;
-
-	return api.openWindow({
+	const normalizedAppId = appId.trim().toLowerCase();
+	if (
+		normalizedAppId === 'dos-shell' ||
+		normalizedAppId === 'command' ||
+		normalizedAppId === 'command.com'
+	) {
+		return openProfileWin32App(api, 'cmd', resolvedCompatProfile ?? 'win2k', options?.args ?? [], {
+			title: options?.title ?? 'MS-DOS Prompt (COMMAND.COM)',
+			icon: options?.icon,
+			id: windowAppId,
+		});
+	}
+	const previewCandidates = [appId, options?.title];
+	const initialPreview = lookupCachedAppPreview(previewCandidates);
+	const windowMeta = resolvePreviewWindowMeta(initialPreview, {
 		title: windowTitle,
-		appId: windowAppId,
-		icon: iconUrl(options?.icon ?? 'mimetypes/24/application-x-executable.png'),
 		width: options?.width ?? 760,
 		height: options?.height ?? 520,
 		minWidth: 320,
 		minHeight: 240,
+	});
+
+	return api.openWindow({
+		title: windowMeta.title,
+		appId: windowAppId,
+		icon: iconUrl(options?.icon ?? 'mimetypes/24/application-x-executable.png'),
+		width: windowMeta.width,
+		height: windowMeta.height,
+		minWidth: windowMeta.minWidth,
+		minHeight: windowMeta.minHeight,
 		resizable: true,
 		render: (win: DesktopWindow) => {
+			const surfaceBg = win32SurfaceBgForProfile(resolvedCompatProfile);
 			const root = document.createElement('div');
 			root.className = 'vo-app-root vo-win32-runner';
 			root.style.position = 'relative';
@@ -6439,8 +6756,8 @@ export function openPortableVapp(
 			root.style.display = 'flex';
 			root.style.flexDirection = 'column';
 			root.style.overflow = 'hidden';
-			root.style.background = '#000000';
-			root.style.color = '#f0f0f0';
+			root.style.background = surfaceBg;
+			root.style.color = '#000000';
 			root.style.fontFamily = '"Tahoma", "Noto Sans", sans-serif';
 			root.style.fontSize = '12px';
 
@@ -6451,40 +6768,21 @@ export function openPortableVapp(
 			stage.style.position = 'relative';
 			stage.style.overflow = 'hidden';
 			stage.style.display = 'block';
-			stage.style.background = '#000000';
+			stage.style.background = surfaceBg;
 
-			const statusOverlay = document.createElement('div');
-			statusOverlay.style.position = 'absolute';
-			statusOverlay.style.inset = '0';
-			statusOverlay.style.display = 'flex';
-			statusOverlay.style.flexDirection = 'column';
-			statusOverlay.style.alignItems = 'center';
-			statusOverlay.style.justifyContent = 'center';
-			statusOverlay.style.gap = '8px';
-			statusOverlay.style.background = '#111827';
-			statusOverlay.style.color = '#e5e7eb';
-			statusOverlay.style.padding = '16px';
-			statusOverlay.style.textAlign = 'center';
-			statusOverlay.style.zIndex = '20';
+			const previewLayer = createWin32LaunchPreviewLayer({
+				win,
+				profile: resolvedCompatProfile,
+				preview: initialPreview,
+				lookupCandidates: previewCandidates,
+				fallbackTitle: windowMeta.title,
+			});
 
-			const statusHeadline = document.createElement('div');
-			statusHeadline.style.fontWeight = '700';
-			statusHeadline.style.fontSize = '13px';
-			statusHeadline.textContent = `Installing ${windowTitle}...`;
-
-			const statusDetail = document.createElement('div');
-			statusDetail.style.fontSize = '11px';
-			statusDetail.style.color = '#9ca3af';
-			statusDetail.textContent = `Fetching ${appId}.vapp.br (${options?.versionId ?? installOsId})`;
-
-			statusOverlay.append(statusHeadline, statusDetail);
-			root.append(stage, statusOverlay);
+			root.append(stage, previewLayer.element);
 			win.content.replaceChildren(root);
 
 			const hideOverlay = (): void => {
-				if (statusOverlay.parentNode) {
-					statusOverlay.remove();
-				}
+				previewLayer.dismiss();
 			};
 
 			const abortController = new AbortController();
@@ -6611,8 +6909,6 @@ export function openPortableVapp(
 					);
 					if (disposed) return;
 
-					statusDetail.textContent = `Installed ${installResult.filesWritten.length} files, ${installResult.registryKeysApplied} registry keys`;
-
 					const exeBytes = await ntKernel.fs.readFileBytes(installResult.entrypointVfsPath);
 					if (disposed) return;
 
@@ -6657,10 +6953,19 @@ export function openPortableVapp(
 							terminate: () => win.close(),
 						});
 
+						const dosWrap = document.createElement('div');
+						dosWrap.style.width = '100%';
+						dosWrap.style.height = '100%';
+						dosWrap.style.display = 'flex';
+						dosWrap.style.flexDirection = 'column';
+						dosWrap.style.background = '#000000';
+
 						const canvas = document.createElement('canvas');
 						canvas.width = 720;
 						canvas.height = 400;
 						canvas.tabIndex = 0;
+						canvas.style.flex = '1';
+						canvas.style.minHeight = '0';
 						canvas.style.width = '100%';
 						canvas.style.height = '100%';
 						canvas.style.objectFit = 'contain';
@@ -6668,8 +6973,8 @@ export function openPortableVapp(
 						canvas.style.background = '#000000';
 						canvas.style.outline = 'none';
 						canvas.style.display = 'block';
-						stage.replaceChildren(canvas);
-						hideOverlay();
+						dosWrap.appendChild(canvas);
+						stage.replaceChildren(dosWrap);
 						canvas.focus();
 
 						const ctx = canvas.getContext('2d');
@@ -6690,6 +6995,7 @@ export function openPortableVapp(
 							canvas.removeEventListener('pointerdown', onPointerDown);
 						};
 
+						let exitBarShown = false;
 						const tickDos = (): void => {
 							if (disposed) return;
 							const stepRes = vm.stepFrame(40_000);
@@ -6702,9 +7008,24 @@ export function openPortableVapp(
 								const imgData = ctx.createImageData(frame.width, frame.height);
 								imgData.data.set(frame.rgba);
 								ctx.putImageData(imgData, 0, 0);
+								hideOverlay();
 							}
 							if (stepRes.terminated) {
-								closeImmediately();
+								hideOverlay();
+								if (!exitBarShown) {
+									exitBarShown = true;
+									const exitBar = document.createElement('div');
+									exitBar.style.flexShrink = '0';
+									exitBar.style.padding = '3px 8px';
+									exitBar.style.background = '#1a1a1a';
+									exitBar.style.color = '#c0c0c0';
+									exitBar.style.borderTop = '1px solid #404040';
+									exitBar.style.fontFamily = '"Consolas", "Lucida Console", monospace';
+									exitBar.style.fontSize = '11px';
+									exitBar.textContent = `[Program exited with code ${stepRes.exitCode}]`;
+									dosWrap.appendChild(exitBar);
+									win.setTitle(`Finished - ${windowMeta.title}`);
+								}
 								return;
 							}
 							dosRafId = requestAnimationFrame(tickDos);
@@ -6756,6 +7077,13 @@ export function openPortableVapp(
 									hostSync.onWindowTree(msg.tree);
 								}
 								activeRenderer.handleWorkerMessage(msg);
+								if (
+									(msg.type === 'window-tree' &&
+										msg.tree.windows.some((w) => w.visible && w.parentHwnd === 0)) ||
+									msg.type === 'framebuffer'
+								) {
+									hideOverlay();
+								}
 							},
 						});
 						activeRenderer.setHostMessageHandler((msg) => {
@@ -6926,8 +7254,8 @@ export function openPortableVapp(
 							},
 							onFramebufferUpdate: (hwnd, width, height, rgba) => {
 								if (disposed || !renderer) return;
-								hideOverlay();
 								renderer.updateFramebuffer(hwnd, width, height, rgba);
+								hideOverlay();
 							},
 							onMessageBox: (event) => {
 								if (!disposed) {
@@ -6991,8 +7319,11 @@ export function openPortableVapp(
 					let restoredFromSnapshot = false;
 					if (launchArgs.length === 0 && !hleKernel.is64Bit) {
 						try {
-							const previewCatalog = await fetchAppPreviewCatalog({ signal: abortController.signal });
-							const previewEntry = previewCatalog?.entries?.[appId.toLowerCase()];
+							const previewCatalog =
+								cachedAppPreviewCatalog ??
+								(await fetchAppPreviewCatalog({ signal: abortController.signal }));
+							if (previewCatalog) cachedAppPreviewCatalog = previewCatalog;
+							const previewEntry = lookupAppPreviewEntryFromCatalog(previewCatalog, [appId]);
 							const snapshotUrl = previewEntry?.vsnapUrl ?? previewEntry?.snapshotUrl;
 							if (snapshotUrl) {
 								const warmSnap = await fetchWarmAppSnapshot(appId, {
@@ -7133,9 +7464,8 @@ function formatBytesShort(bytes: number): string {
 export async function getPortableAppPreviewMetadata(
 	appId: string,
 ): Promise<AppPreviewCatalogEntry | null> {
-	const catalog = await fetchAppPreviewCatalog();
-	if (!catalog) return null;
-	return catalog.entries[appId.trim().toLowerCase()] ?? null;
+	const catalog = cachedAppPreviewCatalog ?? (await ensureAppPreviewCatalogWarmed());
+	return lookupAppPreviewEntryFromCatalog(catalog, [appId]);
 }
 
 export function openPortableAppCatalog(

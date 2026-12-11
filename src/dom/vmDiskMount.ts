@@ -7,7 +7,7 @@
 import type { DesktopAPI } from './types';
 import { vibeBoxStore, type VmConfig, type VmOsFamily, type VmStorageSlot } from './vibebox/model';
 import type { VmSession } from './vibebox/session';
-import type { BlockDevice, DiskFilesystem, DiskStatfs } from '../storage/fs/blockDevice';
+import type { BlockDevice, DiskFilesystem, DiskStat, DiskStatfs } from '../storage/fs/blockDevice';
 import type { CatalogExtentBlockDevice } from '../dos/catalogExtentBlockDevice';
 import type { DwmStyleProfile } from '../nt/x86hle/dwmCompositor';
 import type { Win32WindowsTheme } from '../nt/x86hle/htmlRenderer';
@@ -988,17 +988,418 @@ async function createBlockDeviceForSlot(slot: VmStorageSlot): Promise<BlockDevic
 	throw new Error(`VM disk slot "${slot.label}" has unsupported source "${slot.source}"`);
 }
 
-async function openVmFilesystemFromDevice(dev: BlockDevice): Promise<DiskFilesystem> {
+// ---------------------------------------------------------------------------
+// FAT12 filesystem reader (raw superfloppy and partitioned FAT12 volumes)
+// ---------------------------------------------------------------------------
+
+interface Fat12DirEntry {
+	name: string;
+	isDirectory: boolean;
+	firstCluster: number;
+	size: number;
+	mtimeMs: number;
+}
+
+const fat12Ascii = (bytes: Uint8Array, start: number, len: number): string => {
+	let out = '';
+	for (let i = 0; i < len; i++) {
+		const b = bytes[start + i];
+		if (b === 0) break;
+		out += String.fromCharCode(b);
+	}
+	return out.trim();
+};
+
+const decodeFat12DosDateTime = (date: number, time: number): number => {
+	if (date === 0) return 0;
+	const year = ((date >>> 9) & 0x7f) + 1980;
+	const month = Math.max(1, (date >>> 5) & 0x0f) - 1;
+	const day = Math.max(1, date & 0x1f);
+	const hour = (time >>> 11) & 0x1f;
+	const min = (time >>> 5) & 0x3f;
+	const sec = (time & 0x1f) * 2;
+	return Date.UTC(year, month, day, hour, min, sec);
+};
+
+const decodeFat12ShortName = (entry: Uint8Array, offset: number): string => {
+	const base = fat12Ascii(entry, offset, 8);
+	const ext = fat12Ascii(entry, offset + 8, 3);
+	const ntFlags = entry[offset + 12];
+	const baseOut = (ntFlags & 0x08) !== 0 ? base.toLowerCase() : base;
+	const extOut = (ntFlags & 0x10) !== 0 ? ext.toLowerCase() : ext;
+	return extOut ? `${baseOut}.${extOut}` : baseOut;
+};
+
+const fat12ShortNameChecksum = (entry: Uint8Array, offset: number): number => {
+	let sum = 0;
+	for (let i = 0; i < 11; i++) {
+		sum = (((sum & 1) << 7) + (sum >>> 1) + entry[offset + i]) & 0xff;
+	}
+	return sum;
+};
+
+const decodeFat12LfnSegment = (entry: Uint8Array, offset: number): string => {
+	const view = new DataView(entry.buffer, entry.byteOffset + offset, 32);
+	const positions = [1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30];
+	let out = '';
+	for (const pos of positions) {
+		const code = view.getUint16(pos, true);
+		if (code === 0x0000 || code === 0xffff) break;
+		out += String.fromCharCode(code);
+	}
+	return out;
+};
+
+export async function probeFat12(dev: BlockDevice): Promise<boolean> {
+	if (dev.size < 512) return false;
+	const bpb = await dev.read(0, 512);
+	if (bpb.length < 512 || bpb[510] !== 0x55 || bpb[511] !== 0xaa) return false;
+
+	const oem = fat12Ascii(bpb, 3, 8);
+	if (oem === 'NTFS' || oem === 'EXFAT') return false;
+
+	const view = new DataView(bpb.buffer, bpb.byteOffset, 512);
+	const bytesPerSector = view.getUint16(11, true);
+	const sectorsPerCluster = bpb[13];
+	const reservedSectors = view.getUint16(14, true);
+	const numFats = bpb[16];
+	const rootEntryCount = view.getUint16(17, true);
+	const totalSectors16 = view.getUint16(19, true);
+	const media = bpb[21];
+	const fatSize16 = view.getUint16(22, true);
+	const totalSectors32 = view.getUint32(32, true);
+	const totalSectors = totalSectors16 !== 0 ? totalSectors16 : totalSectors32;
+
+	if (
+		![512, 1024, 2048, 4096].includes(bytesPerSector) ||
+		sectorsPerCluster === 0 ||
+		(sectorsPerCluster & (sectorsPerCluster - 1)) !== 0 ||
+		reservedSectors === 0 ||
+		numFats === 0 ||
+		numFats > 4 ||
+		rootEntryCount === 0 ||
+		totalSectors === 0 ||
+		fatSize16 === 0 ||
+		media < 0xf0
+	) {
+		return false;
+	}
+
+	const fsType32 = fat12Ascii(bpb, 82, 8);
+	const fsType16 = fat12Ascii(bpb, 54, 8);
+	if (fsType32.startsWith('FAT32') || fsType16.startsWith('FAT16')) return false;
+
+	const rootDirSectors = Math.ceil((rootEntryCount * 32) / bytesPerSector);
+	const firstDataSector = reservedSectors + numFats * fatSize16 + rootDirSectors;
+	const dataSectors = totalSectors - firstDataSector;
+	if (dataSectors <= 0) return false;
+
+	const clusterCount = Math.floor(dataSectors / sectorsPerCluster);
+	if (clusterCount <= 0 || clusterCount >= 4085) return false;
+	return true;
+}
+
+class Fat12Filesystem implements DiskFilesystem {
+	// DiskFilesystem['fsType'] omits 'fat12' in blockDevice.ts; expose actualFsType for UI metadata.
+	readonly fsType = 'fat16' as const;
+	readonly actualFsType = 'fat12' as const;
+	readonly label: string;
+	private readonly dev: BlockDevice;
+	private readonly bytesPerCluster: number;
+	private readonly fatOffset: number;
+	private readonly fatBytes: number;
+	private readonly rootDirOffset: number;
+	private readonly rootDirBytes: number;
+	private readonly dataOffset: number;
+	private readonly totalClusters: number;
+	private fatCache: Uint8Array | null = null;
+
+	invalidateCache(): void {
+		this.fatCache = null;
+	}
+
+	private constructor(
+		dev: BlockDevice,
+		label: string,
+		params: {
+			bytesPerCluster: number;
+			fatOffset: number;
+			fatBytes: number;
+			rootDirOffset: number;
+			rootDirBytes: number;
+			dataOffset: number;
+			totalClusters: number;
+		},
+	) {
+		this.dev = dev;
+		this.label = label;
+		this.bytesPerCluster = params.bytesPerCluster;
+		this.fatOffset = params.fatOffset;
+		this.fatBytes = params.fatBytes;
+		this.rootDirOffset = params.rootDirOffset;
+		this.rootDirBytes = params.rootDirBytes;
+		this.dataOffset = params.dataOffset;
+		this.totalClusters = params.totalClusters;
+	}
+
+	static async open(dev: BlockDevice): Promise<Fat12Filesystem> {
+		if (!(await probeFat12(dev))) {
+			throw new Error('Not a valid FAT12 filesystem');
+		}
+		const bpb = await dev.read(0, 512);
+		const view = new DataView(bpb.buffer, bpb.byteOffset, 512);
+		const bytesPerSector = view.getUint16(11, true);
+		const sectorsPerCluster = bpb[13];
+		const reservedSectors = view.getUint16(14, true);
+		const numFats = bpb[16];
+		const rootEntryCount = view.getUint16(17, true);
+		const totalSectors = view.getUint16(19, true) || view.getUint32(32, true);
+		const fatSize = view.getUint16(22, true);
+		const rootDirSectors = Math.ceil((rootEntryCount * 32) / bytesPerSector);
+		const firstDataSector = reservedSectors + numFats * fatSize + rootDirSectors;
+		const dataSectors = Math.max(0, totalSectors - firstDataSector);
+		const totalClusters = Math.floor(dataSectors / sectorsPerCluster);
+		const rootDirOffset = (reservedSectors + numFats * fatSize) * bytesPerSector;
+		const rootDirBytes = rootDirSectors * bytesPerSector;
+
+		// DOS 3.3 and earlier lack the 0x29 Extended BPB signature at offset 38.
+		let label = bpb[38] === 0x29 ? fat12Ascii(bpb, 43, 11) : '';
+		if (!label || label === 'NO NAME') {
+			const rootBytes = await dev.read(rootDirOffset, rootDirBytes);
+			for (let off = 0; off + 32 <= rootBytes.length; off += 32) {
+				const first = rootBytes[off];
+				if (first === 0x00) break;
+				if (first === 0xe5) continue;
+				const attr = rootBytes[off + 11];
+				if ((attr & 0x0f) !== 0x0f && (attr & 0x08) !== 0) {
+					const vol = fat12Ascii(rootBytes, off, 11);
+					if (vol) {
+						label = vol;
+						break;
+					}
+				}
+			}
+		}
+
+		return new Fat12Filesystem(dev, label || 'FAT12 Volume', {
+			bytesPerCluster: bytesPerSector * sectorsPerCluster,
+			fatOffset: reservedSectors * bytesPerSector,
+			fatBytes: fatSize * bytesPerSector,
+			rootDirOffset,
+			rootDirBytes,
+			dataOffset: firstDataSector * bytesPerSector,
+			totalClusters,
+		});
+	}
+
+	private async loadFat(): Promise<Uint8Array> {
+		if (this.fatCache) return this.fatCache;
+		this.fatCache = await this.dev.read(this.fatOffset, this.fatBytes);
+		return this.fatCache;
+	}
+
+	private readFat12Entry(fat: Uint8Array, cluster: number): number {
+		const byteOff = Math.floor((cluster * 3) / 2);
+		if (byteOff + 1 >= fat.length) return 0x0fff;
+		const pair = fat[byteOff] | (fat[byteOff + 1] << 8);
+		return (cluster & 1) === 0 ? pair & 0x0fff : (pair >>> 4) & 0x0fff;
+	}
+
+	private async nextCluster(cluster: number): Promise<number | null> {
+		const fat = await this.loadFat();
+		const val = this.readFat12Entry(fat, cluster);
+		if (val < 2 || val >= 0x0ff8) return null;
+		return val;
+	}
+
+	private async readClusterChain(startCluster: number, maxBytes?: number): Promise<Uint8Array> {
+		if (startCluster < 2) return new Uint8Array(0);
+		const chunks: Uint8Array[] = [];
+		let total = 0;
+		let cluster: number | null = startCluster;
+		const visited = new Set<number>();
+		while (cluster !== null && !visited.has(cluster)) {
+			visited.add(cluster);
+			const offset = this.dataOffset + (cluster - 2) * this.bytesPerCluster;
+			const toRead =
+				maxBytes !== undefined
+					? Math.min(this.bytesPerCluster, Math.max(0, maxBytes - total))
+					: this.bytesPerCluster;
+			if (toRead === 0) break;
+			const chunk = await this.dev.read(offset, toRead);
+			chunks.push(chunk);
+			total += chunk.length;
+			if (maxBytes !== undefined && total >= maxBytes) break;
+			cluster = await this.nextCluster(cluster);
+		}
+		const out = new Uint8Array(total);
+		let pos = 0;
+		for (const c of chunks) {
+			out.set(c, pos);
+			pos += c.length;
+		}
+		return out;
+	}
+
+	private parseDirectoryBytes(buf: Uint8Array): Fat12DirEntry[] {
+		const entries: Fat12DirEntry[] = [];
+		let lfnParts: { seq: number; text: string; checksum: number }[] = [];
+
+		for (let off = 0; off + 32 <= buf.length; off += 32) {
+			const first = buf[off];
+			if (first === 0x00) break;
+			if (first === 0xe5) {
+				lfnParts = [];
+				continue;
+			}
+			const attr = buf[off + 11];
+			if ((attr & 0x0f) === 0x0f) {
+				const seq = first & 0x1f;
+				const checksum = buf[off + 13];
+				lfnParts.push({ seq, text: decodeFat12LfnSegment(buf, off), checksum });
+				continue;
+			}
+			if ((attr & 0x08) !== 0) {
+				lfnParts = [];
+				continue;
+			}
+
+			let name = decodeFat12ShortName(buf, off);
+			if (lfnParts.length > 0) {
+				const csum = fat12ShortNameChecksum(buf, off);
+				if (lfnParts.every((p) => p.checksum === csum)) {
+					lfnParts.sort((a, b) => a.seq - b.seq);
+					const joined = lfnParts.map((p) => p.text).join('').trim();
+					if (joined) name = joined;
+				}
+			}
+			lfnParts = [];
+			if (!name || name === '.' || name === '..') continue;
+
+			const view = new DataView(buf.buffer, buf.byteOffset + off, 32);
+			const firstCluster = view.getUint16(26, true);
+			const size = view.getUint32(28, true);
+			const mtime = view.getUint16(22, true);
+			const mdate = view.getUint16(24, true);
+
+			entries.push({
+				name,
+				isDirectory: (attr & 0x10) !== 0,
+				firstCluster,
+				size,
+				mtimeMs: decodeFat12DosDateTime(mdate, mtime),
+			});
+		}
+		return entries;
+	}
+
+	private async readDirectory(cluster: number): Promise<Fat12DirEntry[]> {
+		const raw =
+			cluster === 0
+				? await this.dev.read(this.rootDirOffset, this.rootDirBytes)
+				: await this.readClusterChain(cluster);
+		return this.parseDirectoryBytes(raw);
+	}
+
+	private async resolvePath(path: string): Promise<Fat12DirEntry | null> {
+		const norm = normalizeVmRelPath(path);
+		if (norm === '/') {
+			return { name: '/', isDirectory: true, firstCluster: 0, size: 0, mtimeMs: 0 };
+		}
+		const parts = norm.slice(1).split('/');
+		let cluster = 0;
+		let current: Fat12DirEntry | null = null;
+		for (const part of parts) {
+			const list = await this.readDirectory(cluster);
+			const needle = part.toLowerCase();
+			const match = list.find((e) => e.name.toLowerCase() === needle);
+			if (!match) return null;
+			current = match;
+			cluster = match.firstCluster;
+		}
+		return current;
+	}
+
+	async stat(path: string): Promise<DiskStat> {
+		const entry = await this.resolvePath(path);
+		if (!entry) {
+			throw Object.assign(new Error(`ENOENT: ${path}`), { code: 'ENOENT' });
+		}
+		return {
+			isFile: !entry.isDirectory,
+			isDirectory: entry.isDirectory,
+			size: entry.isDirectory ? 0 : entry.size,
+			mtimeMs: entry.mtimeMs,
+		};
+	}
+
+	async readdir(path: string): Promise<string[]> {
+		const entry = await this.resolvePath(path);
+		if (!entry) {
+			throw Object.assign(new Error(`ENOENT: ${path}`), { code: 'ENOENT' });
+		}
+		if (!entry.isDirectory) {
+			throw Object.assign(new Error(`ENOTDIR: ${path}`), { code: 'ENOTDIR' });
+		}
+		const list = await this.readDirectory(entry.firstCluster);
+		return list.map((e) => e.name);
+	}
+
+	async readFile(path: string): Promise<Uint8Array> {
+		const entry = await this.resolvePath(path);
+		if (!entry) {
+			throw Object.assign(new Error(`ENOENT: ${path}`), { code: 'ENOENT' });
+		}
+		if (entry.isDirectory) {
+			throw Object.assign(new Error(`EISDIR: ${path}`), { code: 'EISDIR' });
+		}
+		if (entry.size === 0 || entry.firstCluster < 2) return new Uint8Array(0);
+		return this.readClusterChain(entry.firstCluster, entry.size);
+	}
+
+	async statfs(): Promise<DiskStatfs> {
+		const fat = await this.loadFat();
+		let freeClusters = 0;
+		const limit = Math.min(this.totalClusters + 2, Math.floor((fat.length * 2) / 3));
+		for (let c = 2; c < limit; c++) {
+			if (this.readFat12Entry(fat, c) === 0) freeClusters++;
+		}
+		return {
+			fsType: 'fat16',
+			label: this.label,
+			totalBytes: this.totalClusters * this.bytesPerCluster,
+			freeBytes: freeClusters * this.bytesPerCluster,
+			blockSize: this.bytesPerCluster,
+		};
+	}
+}
+
+async function openSingleVolumeFilesystem(dev: BlockDevice): Promise<DiskFilesystem | null> {
+	// Check FAT12 before diskMountManager.openFilesystem because fat32.ts treats
+	// "FAT12   " headers as 16-bit FAT and rejects DOS 3.3 floppies without an Extended BPB.
+	if (await probeFat12(dev)) {
+		return Fat12Filesystem.open(dev);
+	}
+	const { openFilesystem } = await import('../storage/fs/diskMountManager');
+	return openFilesystem(dev);
+}
+
+export async function openVmFilesystemFromDevice(dev: BlockDevice): Promise<DiskFilesystem> {
 	const { SliceBlockDevice } = await import('../storage/fs/blockDevice');
 	const { parsePartitionTable } = await import('../storage/fs/partitionTable');
-	const { openFilesystem } = await import('../storage/fs/diskMountManager');
 
 	const table = await parsePartitionTable(dev);
 	if (table.partitions.length > 0) {
-		for (const part of table.partitions) {
+		// Prefer larger partitions first so multi-partition Windows disks mount the OS
+		// volume instead of a small System Reserved or EFI System Partition.
+		const ordered =
+			table.partitions.length > 1
+				? [...table.partitions].sort((a, b) => b.sizeBytes - a.sizeBytes)
+				: table.partitions;
+		for (const part of ordered) {
 			const slice = new SliceBlockDevice(dev, part.offsetBytes, part.sizeBytes);
 			try {
-				const fs = await openFilesystem(slice);
+				const fs = await openSingleVolumeFilesystem(slice);
 				if (fs) return fs;
 			} catch {
 				// Try next partition.
@@ -1006,12 +1407,22 @@ async function openVmFilesystemFromDevice(dev: BlockDevice): Promise<DiskFilesys
 		}
 	}
 
-	const rawFs = await openFilesystem(dev);
+	const rawFs = await openSingleVolumeFilesystem(dev);
 	if (rawFs) return rawFs;
-	throw new Error('Could not recognize a FAT/NTFS/ext filesystem on this VM disk');
+	throw new Error('Could not recognize a FAT12/FAT16/FAT32/NTFS/ext filesystem on this VM disk');
 }
 
-function selectPrimaryVmSlot(vm: VmConfig): VmStorageSlot | undefined {
+export function doesLiveDiskMatchSlot(
+	slot: VmStorageSlot | undefined,
+	info: { size: number; drive: number },
+): boolean {
+	if (!slot) return true;
+	if (slot.kind === 'fda') return info.drive === 0x00;
+	if (slot.kind === 'hda') return info.drive === 0x80;
+	return false;
+}
+
+export function selectPrimaryVmSlot(vm: VmConfig): VmStorageSlot | undefined {
 	const order: ReadonlyArray<'hda' | 'fda' | 'cdrom'> =
 		vm.bootOrder && vm.bootOrder.length > 0 ? vm.bootOrder : ['hda', 'fda', 'cdrom'];
 	for (const kind of order) {
@@ -1180,7 +1591,10 @@ export function registerRunningVmDisk(
 				if (!dev && session?.getLiveDiskInfo && session.readLiveDisk) {
 					try {
 						const info = await session.getLiveDiskInfo();
-						if (info && info.size > 0) {
+						// Only use the live worker disk bridge if its BIOS drive matches the VM's
+						// primary boot slot (e.g. Windows 1.01 boots fda=0x00, while the worker
+						// bridge reports hda=0x80 when an extras hard disk is also attached).
+						if (info && info.size > 0 && doesLiveDiskMatchSlot(slot, info)) {
 							liveBlockDevice = new LiveSessionBlockDevice(session, info.size, info.sectorSize || 512);
 							dev = liveBlockDevice;
 							usingLiveBridge = true;
@@ -1197,7 +1611,7 @@ export function registerRunningVmDisk(
 				}
 				const opened = await openVmFilesystemFromDevice(dev);
 				fsInstance = opened;
-				mount.fsType = opened.fsType;
+				mount.fsType = opened instanceof Fat12Filesystem ? opened.actualFsType : opened.fsType;
 				return opened;
 			})().catch((err) => {
 				fsPromise = null;
@@ -1224,10 +1638,11 @@ export function registerRunningVmDisk(
 		overlayDeleted.delete(relPath);
 	});
 
+	const driveLetter = slot?.kind === 'fda' ? 'A:' : 'C:';
 	const mount: MountedVmDisk = {
 		vmId: vm.id,
 		name: cleanName,
-		displayLabel: `${cleanName} (C:)`,
+		displayLabel: `${cleanName} (${driveLetter})`,
 		mountPath,
 		osFamily: vm.osFamily,
 		osLabel: vm.osLabel,
@@ -1280,7 +1695,7 @@ export function registerRunningVmDisk(
 						}
 					}
 				} catch (err) {
-					if (normRel !== '/' && !overlayDirs.has(normRel)) {
+					if (normRel !== '/' ? !overlayDirs.has(normRel) : overlayDirs.size === 0 && overlayFiles.size === 0) {
 						throw err;
 					}
 				}
