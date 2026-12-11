@@ -1024,3 +1024,75 @@ test('11. PM32 superblock chaining (multi-Jcc loop) + WASM SIMD v128 REP MOVSD/S
 		assert.equal(jitSimd.mem.read32(0x31000 + i), interpSimd.mem.read32(0x31000 + i), `MOVSD mismatch at +${i}`);
 	}
 });
+
+test('12. Paged SIMD REP STOSD/MOVSD to mapped MMIO/LFB falls back to scalar without WASM OOB', () => {
+	// Map linear 0x00080000 (slot 0x80) to physical 0xE0000000 (SVGA LFB MMIO, outside RAM).
+	// Also pre-populate TLB slot 0x200 (0x80 * 4) with a direct-RAM writable dirty page so that
+	// the old buggy tlbFlags[slot << 2] i32.load would falsely pass TLB_FLAG_DIRECT_RAM and
+	// execute v128.store at 0xE0000000 (RuntimeError: memory access out of bounds).
+	const runMmioRep = (enableJit) => {
+		const mem = new DosMemory({ memoryMb: 4 });
+		const lfb = new Uint8Array(0x2000);
+		const lfbView = new DataView(lfb.buffer);
+		mem.registerMmio(0xE0000000, 0xE0002000, {
+			read8: (off) => lfb[off],
+			write8: (off, val) => { lfb[off] = val & 0xFF; },
+			read16: (off) => lfbView.getUint16(off, true),
+			write16: (off, val) => { lfbView.setUint16(off, val & 0xFFFF, true); },
+			read32: (off) => lfbView.getUint32(off, true),
+			write32: (off, val) => { lfbView.setUint32(off, val >>> 0, true); },
+		});
+		const cpu = new Cpu16(mem);
+		cpu.jit.enabled = enableJit;
+		cpu.jit.hotThreshold = 1;
+		setupFlatPmode(mem, cpu, true);
+
+		// pt0Addr is 0x11000 in setupFlatPmode. Map linear 0x00080000 -> phys 0xE0000000 (Present|RW|Accessed|Dirty).
+		mem.write32(0x11000 + 0x80 * 4, 0xE0000063);
+		// Map linear 0x00200000 (slot 0x200 = 0x80 * 4) -> phys 0x00200000 (direct RAM, Present|RW|Accessed|Dirty).
+		mem.write32(0x11000 + 0x200 * 4, 0x00200063);
+		// Flush TLB so new PTEs take effect.
+		cpu.mmu.flushTlb(true);
+
+		// Prime TLB slot 0x200 (direct RAM) and slot 0x80 (MMIO LFB) via normal accesses, then run REP STOSD + REP MOVSD.
+		//   mov dword [0x00200000], 0x11223344  ; C7 05 00 00 20 00 44 33 22 11
+		//   mov dword [0x00080000], 0x55667788  ; C7 05 00 00 08 00 88 77 66 55
+		//   cld                                 ; FC
+		//   mov eax, 0xCAFEBABE                 ; B8 BE BA FE CA
+		//   mov edi, 0x00080000                 ; BF 00 00 08 00
+		//   mov ecx, 16                         ; B9 10 00 00 00
+		//   rep stosd                           ; F3 AB
+		//   mov esi, 0x00080000                 ; BE 00 00 08 00
+		//   mov edi, 0x00200000                 ; BF 00 00 20 00
+		//   mov ecx, 16                         ; B9 10 00 00 00
+		//   rep movsd                           ; F3 A5
+		//   hlt                                 ; F4
+		const code = [
+			0xC7, 0x05, 0x00, 0x00, 0x20, 0x00, 0x44, 0x33, 0x22, 0x11,
+			0xC7, 0x05, 0x00, 0x00, 0x08, 0x00, 0x88, 0x77, 0x66, 0x55,
+			0xFC,
+			0xB8, 0xBE, 0xBA, 0xFE, 0xCA,
+			0xBF, 0x00, 0x00, 0x08, 0x00,
+			0xB9, 0x10, 0x00, 0x00, 0x00,
+			0xF3, 0xAB,
+			0xBE, 0x00, 0x00, 0x08, 0x00,
+			0xBF, 0x00, 0x00, 0x20, 0x00,
+			0xB9, 0x10, 0x00, 0x00, 0x00,
+			0xF3, 0xA5,
+			0xF4,
+		];
+		writeBytes(mem, 0x20000, code);
+		cpu.eip = 0x20000;
+		cpu.run(500);
+		return { mem, cpu, lfbView };
+	};
+
+	const interp = runMmioRep(false);
+	const jit = runMmioRep(true);
+	assertCpuEqual(interp.cpu, jit.cpu, 'Paged MMIO REP STOSD/MOVSD JIT vs Interpreter');
+	assert.ok(jit.cpu.jit.getStats().jitExecutions > 0, 'Expected JIT to execute MMIO REP block');
+	for (let i = 0; i < 16 * 4; i += 4) {
+		assert.equal(jit.lfbView.getUint32(i, true), 0xCAFEBABE, `LFB dword mismatch at +${i}`);
+		assert.equal(jit.mem.read32(0x200000 + i), 0xCAFEBABE, `Copied RAM dword mismatch at +${i}`);
+	}
+});

@@ -17,6 +17,10 @@ export const VBE_DISPI_INDEX_VIRT_HEIGHT = 0x07;
 export const VBE_DISPI_INDEX_X_OFFSET = 0x08;
 export const VBE_DISPI_INDEX_Y_OFFSET = 0x09;
 export const VBE_DISPI_INDEX_VIDEO_MEMORY_64K = 0x0A;
+export const VBE_DISPI_INDEX_LEGACY_MODE = 0x0B;
+export const VBE_DISPI_INDEX_CURRENT_VBE_MODE = 0x0C;
+export const VBE_DISPI_INDEX_LFB_LO = 0x0D;
+export const VBE_DISPI_INDEX_LFB_HI = 0x0E;
 
 export const VBE_DISPI_ID0 = 0xB0C0;
 export const VBE_DISPI_ID5 = 0xB0C5;
@@ -108,6 +112,8 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 	private virtHeight = 480;
 	private xOffset = 0;
 	private yOffset = 0;
+	private currentVbeMode = 0x0003;
+	onLegacyVgaMode?: (mode: number) => void;
 
 	private readonly palette: Uint8Array;
 	private readonly palette32 = new Uint32Array(256);
@@ -424,6 +430,9 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 			case VBE_DISPI_INDEX_X_OFFSET: return this.xOffset;
 			case VBE_DISPI_INDEX_Y_OFFSET: return this.yOffset;
 			case VBE_DISPI_INDEX_VIDEO_MEMORY_64K: return Math.floor(this.vramSize / 65536);
+			case VBE_DISPI_INDEX_CURRENT_VBE_MODE: return this.currentVbeMode & 0xFFFF;
+			case VBE_DISPI_INDEX_LFB_LO: return this.lfbBase & 0xFFFF;
+			case VBE_DISPI_INDEX_LFB_HI: return (this.lfbBase >>> 16) & 0xFFFF;
 			default: return 0;
 		}
 	}
@@ -498,6 +507,12 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 			case VBE_DISPI_INDEX_Y_OFFSET:
 				this.yOffset = v;
 				this.markFullDirty();
+				break;
+			case VBE_DISPI_INDEX_LEGACY_MODE:
+				this.onLegacyVgaMode?.(v & 0xFF);
+				break;
+			case VBE_DISPI_INDEX_CURRENT_VBE_MODE:
+				this.currentVbeMode = v & 0xFFFF;
 				break;
 			default:
 				break;
@@ -906,4 +921,503 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 		this.rebuildPalette32();
 		this.markFullDirty();
 	}
+}
+
+export interface RealModeVbeModeDesc {
+	mode: number;
+	width: number;
+	height: number;
+	bpp: number;
+}
+
+// Install a pure 16-bit 8086 VBE 2.0 + legacy VGA mode-set INT 10h handler in the C000:0000
+// VGA Option ROM and point IVT[0x10] at it. Windows 7+ vgapnp.sys / videoprt.sys execute
+// INT 10h inside hal!x86BiosCall (a software real-mode x86 emulator) which rejects the custom
+// FE 38 HLE trap opcode. Handling VBE (AX=4F00..4F08) and core VGA calls in real 8086 code
+// via Bochs DISPI I/O ports (0x01CE/0x01CF) lets vgapnp.sys probe and set true-color VBE LFB
+// modes while delegating other INT 10h functions (teletype, cursor, fonts) to the prior vector.
+export function installRealModeVbeRom(
+	memory: DosMemory,
+	modes: ReadonlyArray<RealModeVbeModeDesc>,
+): void {
+	const ROM_SEG = 0xC000;
+	const ROM_PHYS = ROM_SEG << 4;
+	const MODE_TABLE_OFF = 0x0200;
+	const HANDLER_OFF = 0x0600;
+
+	// Save existing IVT[0x10] target for fallback delegation.
+	const origOff = memory.read16(0x10 * 4);
+	const origSeg = memory.read16(0x10 * 4 + 2);
+	// Avoid self-chaining if called more than once on the same memory instance.
+	const hasOrigFallback = !(origSeg === ROM_SEG && origOff === HANDLER_OFF);
+
+	// Write 16-byte mode descriptor table at C000:0200 (terminated by mode=0x0000).
+	let tblPhys = ROM_PHYS + MODE_TABLE_OFF;
+	const writeRomU16 = (phys: number, val: number): void => {
+		memory.writeRom8(phys, val & 0xFF);
+		memory.writeRom8(phys + 1, (val >>> 8) & 0xFF);
+	};
+	for (const m of modes) {
+		const bpp = m.bpp;
+		const bytesPerPixel = bpp >> 3;
+		const pitch = m.width * bytesPerPixel;
+		const memModel = bpp === 8 ? 4 : 6;
+		let rSz = 0, rPos = 0, gSz = 0, gPos = 0, bSz = 0, bPos = 0;
+		if (bpp === 16) {
+			rSz = 5; rPos = 11; gSz = 6; gPos = 5; bSz = 5; bPos = 0;
+		} else if (bpp === 24 || bpp === 32) {
+			rSz = 8; rPos = 16; gSz = 8; gPos = 8; bSz = 8; bPos = 0;
+		}
+		writeRomU16(tblPhys + 0, m.mode);
+		writeRomU16(tblPhys + 2, m.width);
+		writeRomU16(tblPhys + 4, m.height);
+		memory.writeRom8(tblPhys + 6, bpp & 0xFF);
+		memory.writeRom8(tblPhys + 7, memModel);
+		writeRomU16(tblPhys + 8, pitch);
+		memory.writeRom8(tblPhys + 10, rSz);
+		memory.writeRom8(tblPhys + 11, rPos);
+		memory.writeRom8(tblPhys + 12, gSz);
+		memory.writeRom8(tblPhys + 13, gPos);
+		memory.writeRom8(tblPhys + 14, bSz);
+		memory.writeRom8(tblPhys + 15, bPos);
+		tblPhys += 16;
+	}
+	writeRomU16(tblPhys, 0x0000);
+
+	// Minimal 16-bit 8086 emitter with automatic rel16 label resolution.
+	const code: number[] = [];
+	const labels = new Map<string, number>();
+	const fixups: Array<{ pos: number; target: string }> = [];
+
+	const emit = (...bytes: number[]): void => {
+		for (const b of bytes) code.push(b & 0xFF);
+	};
+	const emit16 = (v: number): void => {
+		code.push(v & 0xFF, (v >>> 8) & 0xFF);
+	};
+	const label = (name: string): void => {
+		labels.set(name, code.length);
+	};
+	const jmp = (target: string): void => {
+		emit(0xE9);
+		fixups.push({ pos: code.length, target });
+		emit16(0);
+	};
+	const jccLong = (invOpcode: number, target: string): void => {
+		// Emit inverted short branch over a 3-byte near JMP (pure 8086, unlimited range).
+		emit(invOpcode, 0x03, 0xE9);
+		fixups.push({ pos: code.length, target });
+		emit16(0);
+	};
+	const je = (target: string): void => jccLong(0x75, target);
+	const jne = (target: string): void => jccLong(0x74, target);
+	const jbe = (target: string): void => jccLong(0x77, target);
+
+	// Helper: emit OUT 0x01CE, idx; OUT 0x01CF, valImm16 (clobbers AX, DX).
+	const emitDispiWriteImm = (idx: number, val: number): void => {
+		emit(0xBA); emit16(VBE_DISPI_IOPORT_INDEX); // MOV DX, 0x01CE
+		emit(0xB8); emit16(idx);                    // MOV AX, idx
+		emit(0xEF);                                 // OUT DX, AX
+		emit(0xBA); emit16(VBE_DISPI_IOPORT_DATA);  // MOV DX, 0x01CF
+		emit(0xB8); emit16(val);                    // MOV AX, val
+		emit(0xEF);                                 // OUT DX, AX
+	};
+	// Helper: emit OUT 0x01CE, idx; IN AX, 0x01CF (clobbers AX, DX).
+	const emitDispiRead = (idx: number): void => {
+		emit(0xBA); emit16(VBE_DISPI_IOPORT_INDEX);
+		emit(0xB8); emit16(idx);
+		emit(0xEF);
+		emit(0xBA); emit16(VBE_DISPI_IOPORT_DATA);
+		emit(0xED); // IN AX, DX
+	};
+
+	// --- Entry point (C000:0600) ---
+	emit(0x80, 0xFC, 0x4F); je('vbe_dispatch');  // CMP AH, 0x4F
+	emit(0x80, 0xFC, 0x00); je('legacy_set');    // CMP AH, 0x00
+	emit(0x80, 0xFC, 0x0F); je('legacy_get');    // CMP AH, 0x0F
+	emit(0x80, 0xFC, 0x1A); je('dcc_func');      // CMP AH, 0x1A
+	emit(0x80, 0xFC, 0x12); je('alt_select');    // CMP AH, 0x12
+	emit(0x80, 0xFC, 0x10); je('palette_func');  // CMP AH, 0x10
+
+	label('fallback');
+	if (hasOrigFallback) {
+		emit(0xEA); emit16(origOff); emit16(origSeg); // JMP FAR origSeg:origOff
+	} else {
+		emit(0xCF); // IRET
+	}
+
+	// --- AH=0x00: Set legacy VGA mode (AL) ---
+	label('legacy_set');
+	emit(0x50, 0x53, 0x52); // PUSH AX, BX, DX
+	emit(0x89, 0xC3);       // MOV BX, AX (save AL in BL)
+	emitDispiWriteImm(VBE_DISPI_INDEX_ENABLE, VBE_DISPI_DISABLED);
+	// Update current VBE mode = AL & 0x7F
+	emit(0xBA); emit16(VBE_DISPI_IOPORT_INDEX);
+	emit(0xB8); emit16(VBE_DISPI_INDEX_CURRENT_VBE_MODE);
+	emit(0xEF);
+	emit(0xBA); emit16(VBE_DISPI_IOPORT_DATA);
+	emit(0x89, 0xD8);       // MOV AX, BX
+	emit(0x25); emit16(0x007F);
+	emit(0xEF);
+	// Trigger vga.setMode(AL) via DISPI extension register 0x0B
+	emit(0xBA); emit16(VBE_DISPI_IOPORT_INDEX);
+	emit(0xB8); emit16(VBE_DISPI_INDEX_LEGACY_MODE);
+	emit(0xEF);
+	emit(0xBA); emit16(VBE_DISPI_IOPORT_DATA);
+	emit(0x89, 0xD8);       // MOV AX, BX
+	emit(0x25); emit16(0x00FF);
+	emit(0xEF);
+	emit(0x5A, 0x5B, 0x58, 0xCF); // POP DX, BX, AX; IRET
+
+	// --- AH=0x0F: Get current video mode from BDA ---
+	label('legacy_get');
+	emit(0x1E);             // PUSH DS
+	emit(0xB8); emit16(0x0040);
+	emit(0x8E, 0xD8);       // MOV DS, AX
+	emit(0xA0); emit16(0x0049);       // MOV AL, [0049h]
+	emit(0x8A, 0x26); emit16(0x004A); // MOV AH, [004Ah]
+	emit(0x8A, 0x3E); emit16(0x0062); // MOV BH, [0062h]
+	emit(0x1F, 0xCF);       // POP DS; IRET
+
+	// --- AH=0x1A: Get Display Combination Code ---
+	label('dcc_func');
+	emit(0x3C, 0x00); jne('fallback'); // CMP AL, 0
+	emit(0xB0, 0x1A);                  // MOV AL, 0x1A
+	emit(0xBB); emit16(0x0008);        // MOV BX, 0x0008 (VGA color analog)
+	emit(0xCF);                        // IRET
+
+	// --- AH=0x12 / BL=0x10: Get EGA/VGA Info ---
+	label('alt_select');
+	emit(0x80, 0xFB, 0x10); jne('fallback'); // CMP BL, 0x10
+	emit(0xBB); emit16(0x0003);              // BH=0 (color), BL=3 (256 KiB)
+	emit(0xB9); emit16(0x0009);              // CH=0, CL=9
+	emit(0xCF);                              // IRET
+
+	// --- AH=0x10: Palette / DAC functions ---
+	label('palette_func');
+	emit(0x3C, 0x10); je('pal_set_one');
+	emit(0x3C, 0x12); je('pal_set_block');
+	emit(0x3C, 0x15); je('pal_get_one');
+	emit(0x3C, 0x03); jbe('pal_nop');
+	jmp('fallback');
+
+	label('pal_nop');
+	emit(0xCF); // IRET
+
+	label('pal_set_one'); // BX=reg, DH=R, CH=G, CL=B
+	emit(0x50, 0x52);                   // PUSH AX, DX
+	emit(0x88, 0xF4);                   // MOV AH, DH (save R in AH)
+	emit(0xBA); emit16(0x03C8);
+	emit(0x88, 0xD8); emit(0xEE);       // MOV AL, BL; OUT 0x3C8, AL
+	emit(0xBA); emit16(0x03C9);
+	emit(0x88, 0xE0); emit(0xEE);       // MOV AL, AH (R); OUT 0x3C9, AL
+	emit(0x88, 0xE8); emit(0xEE);       // MOV AL, CH (G); OUT 0x3C9, AL
+	emit(0x88, 0xC8); emit(0xEE);       // MOV AL, CL (B); OUT 0x3C9, AL
+	emit(0x5A, 0x58, 0xCF);             // POP DX, AX; IRET
+
+	label('pal_get_one'); // BX=reg -> DH=R, CH=G, CL=B
+	emit(0x50);                         // PUSH AX
+	emit(0x88, 0xD0);                   // MOV AL, DL (preserve DL in AH? save DX low)
+	emit(0x52);                         // PUSH DX
+	emit(0xBA); emit16(0x03C7);
+	emit(0x88, 0xD8); emit(0xEE);       // MOV AL, BL; OUT 0x3C7, AL
+	emit(0xBA); emit16(0x03C9);
+	emit(0xEC); emit(0x88, 0xC4);       // IN AL, 0x3C9; MOV AH, AL (R)
+	emit(0xEC); emit(0x88, 0xC5);       // IN AL, 0x3C9; MOV CH, AL (G)
+	emit(0xEC); emit(0x88, 0xC1);       // IN AL, 0x3C9; MOV CL, AL (B)
+	emit(0x5A);                         // POP DX (restore DL)
+	emit(0x88, 0xE6);                   // MOV DH, AH (R)
+	emit(0x58, 0xCF);                   // POP AX; IRET
+
+	label('pal_set_block'); // BX=start, CX=count, ES:DX=table
+	emit(0x50, 0x51, 0x52, 0x56);       // PUSH AX, CX, DX, SI
+	emit(0x89, 0xD6);                   // MOV SI, DX
+	emit(0xBA); emit16(0x03C8);
+	emit(0x88, 0xD8); emit(0xEE);       // MOV AL, BL; OUT 0x3C8, AL
+	emit(0xBA); emit16(0x03C9);
+	emit(0x85, 0xC9); je('pal_blk_done'); // TEST CX, CX; JZ done
+	label('pal_blk_loop');
+	emit(0x26, 0x8A, 0x04, 0xEE, 0x46); // MOV AL, ES:[SI]; OUT DX, AL; INC SI
+	emit(0x26, 0x8A, 0x04, 0xEE, 0x46); // MOV AL, ES:[SI]; OUT DX, AL; INC SI
+	emit(0x26, 0x8A, 0x04, 0xEE, 0x46); // MOV AL, ES:[SI]; OUT DX, AL; INC SI
+	emit(0x49);                         // DEC CX
+	jne('pal_blk_loop');
+	label('pal_blk_done');
+	emit(0x5E, 0x5A, 0x59, 0x58, 0xCF); // POP SI, DX, CX, AX; IRET
+
+	// --- AH=0x4F: VBE 2.0 dispatch ---
+	label('vbe_dispatch');
+	emit(0x3C, 0x00); je('vbe_4f00');
+	emit(0x3C, 0x01); je('vbe_4f01');
+	emit(0x3C, 0x02); je('vbe_4f02');
+	emit(0x3C, 0x03); je('vbe_4f03');
+	emit(0x3C, 0x05); je('vbe_4f05');
+	emit(0x3C, 0x07); je('vbe_4f07');
+	emit(0x3C, 0x08); je('vbe_4f08');
+	label('vbe_fail');
+	emit(0xB8); emit16(0x014F);
+	emit(0xCF);
+
+	// --- AX=0x4F00: Get VBE Controller Info -> ES:DI ---
+	label('vbe_4f00');
+	emit(0x51, 0x52, 0x57); // PUSH CX, DX, DI
+	// Check if ES:[DI] == "VBE2" -> zero 512 bytes (256 words), else 256 bytes (128 words).
+	emit(0xB9); emit16(128);
+	emit(0x26, 0x81, 0x3D); emit16(0x4256); jne('vbe_4f00_zero'); // "VB"
+	emit(0x26, 0x81, 0x7D, 0x02); emit16(0x3245); jne('vbe_4f00_zero'); // "E2"
+	emit(0xB9); emit16(256);
+	label('vbe_4f00_zero');
+	emit(0x57);             // PUSH DI
+	emit(0xFC);             // CLD
+	emit(0x31, 0xC0);       // XOR AX, AX
+	emit(0xF3, 0xAB);       // REP STOSW
+	emit(0x5F);             // POP DI
+	// Signature "VESA"
+	emit(0x26, 0xC7, 0x45, 0x00); emit16(0x4556); // "VE"
+	emit(0x26, 0xC7, 0x45, 0x02); emit16(0x4153); // "SA"
+	// VbeVersion = 0x0200
+	emit(0x26, 0xC7, 0x45, 0x04); emit16(0x0200);
+	// OemStringPtr = C000:0100
+	emit(0x26, 0xC7, 0x45, 0x06); emit16(0x0100);
+	emit(0x26, 0xC7, 0x45, 0x08); emit16(ROM_SEG);
+	// VideoModePtr = C000:0140
+	emit(0x26, 0xC7, 0x45, 0x0E); emit16(0x0140);
+	emit(0x26, 0xC7, 0x45, 0x10); emit16(ROM_SEG);
+	// TotalMemory (64 KiB blocks) from DISPI reg 0x0A
+	emitDispiRead(VBE_DISPI_INDEX_VIDEO_MEMORY_64K);
+	emit(0x26, 0x89, 0x45, 0x12);
+	// OemSoftwareRev + VBE 2.0 string pointers
+	emit(0x26, 0xC7, 0x45, 0x14); emit16(0x0200);
+	emit(0x26, 0xC7, 0x45, 0x16); emit16(0x0100);
+	emit(0x26, 0xC7, 0x45, 0x18); emit16(ROM_SEG);
+	emit(0x26, 0xC7, 0x45, 0x1A); emit16(0x0100);
+	emit(0x26, 0xC7, 0x45, 0x1C); emit16(ROM_SEG);
+	emit(0x26, 0xC7, 0x45, 0x1E); emit16(0x0100);
+	emit(0x26, 0xC7, 0x45, 0x20); emit16(ROM_SEG);
+	emit(0x5F, 0x5A, 0x59); // POP DI, DX, CX
+	emit(0xB8); emit16(0x004F);
+	emit(0xCF);
+
+	// --- AX=0x4F01: Get VBE Mode Info (CX=mode) -> ES:DI (256 bytes) ---
+	label('vbe_4f01');
+	emit(0x53, 0x51, 0x52, 0x56, 0x57); // PUSH BX, CX, DX, SI, DI
+	emit(0x89, 0xCB);                   // MOV BX, CX
+	emit(0x81, 0xE3); emit16(0x3FFF);   // AND BX, 0x3FFF
+	emit(0xBE); emit16(MODE_TABLE_OFF); // MOV SI, MODE_TABLE_OFF
+	label('vbe_4f01_scan');
+	emit(0x2E, 0x8B, 0x04);             // MOV AX, CS:[SI]
+	emit(0x85, 0xC0); je('vbe_4f01_nf');
+	emit(0x39, 0xD8); je('vbe_4f01_hit');
+	emit(0x83, 0xC6, 16);               // ADD SI, 16
+	jmp('vbe_4f01_scan');
+
+	label('vbe_4f01_nf');
+	emit(0x5F, 0x5E, 0x5A, 0x59, 0x5B);
+	emit(0xB8); emit16(0x014F);
+	emit(0xCF);
+
+	label('vbe_4f01_hit');
+	// Zero 256 bytes at ES:DI
+	emit(0x57, 0xFC, 0x31, 0xC0);       // PUSH DI; CLD; XOR AX, AX
+	emit(0xB9); emit16(128);
+	emit(0xF3, 0xAB, 0x5F);             // REP STOSW; POP DI
+	// Fixed attributes
+	emit(0x26, 0xC7, 0x45, 0x00); emit16(0x009B); // ModeAttributes (supported+color+gfx+LFB)
+	emit(0x26, 0xC7, 0x45, 0x02); emit16(0x0007); // WinAAttributes=7, WinBAttributes=0
+	emit(0x26, 0xC7, 0x45, 0x04); emit16(64);     // WinGranularity
+	emit(0x26, 0xC7, 0x45, 0x06); emit16(64);     // WinSize
+	emit(0x26, 0xC7, 0x45, 0x08); emit16(0xA000); // WinASegment
+	// BytesPerScanLine (+0x10 and +0x32)
+	emit(0x2E, 0x8B, 0x44, 0x08);       // MOV AX, CS:[SI+8]
+	emit(0x26, 0x89, 0x45, 0x10);
+	emit(0x26, 0x89, 0x45, 0x32);
+	// XResolution (+0x12), YResolution (+0x14)
+	emit(0x2E, 0x8B, 0x44, 0x02); emit(0x26, 0x89, 0x45, 0x12);
+	emit(0x2E, 0x8B, 0x44, 0x04); emit(0x26, 0x89, 0x45, 0x14);
+	// XCharSize=8, YCharSize=16
+	emit(0x26, 0xC7, 0x45, 0x16); emit16(0x1008);
+	// NumberOfPlanes=1, BitsPerPixel=CS:[SI+6]
+	emit(0xB0, 0x01, 0x2E, 0x8A, 0x64, 0x06);
+	emit(0x26, 0x89, 0x45, 0x18);
+	// NumberOfBanks=1, MemoryModel=CS:[SI+7]
+	emit(0xB0, 0x01, 0x2E, 0x8A, 0x64, 0x07);
+	emit(0x26, 0x89, 0x45, 0x1A);
+	// BankSize=0, NumberOfImagePages=1, Reserved_page=1
+	emit(0x26, 0xC7, 0x45, 0x1C); emit16(0x0100);
+	emit(0x26, 0xC6, 0x45, 0x1E, 0x01);
+	// Red/Green/Blue mask & pos (+0x1F..+0x24 and VBE 3.0 linear copies +0x36..+0x3B)
+	emit(0x2E, 0x8B, 0x44, 0x0A); emit(0x26, 0x89, 0x45, 0x1F); emit(0x26, 0x89, 0x45, 0x36);
+	emit(0x2E, 0x8B, 0x44, 0x0C); emit(0x26, 0x89, 0x45, 0x21); emit(0x26, 0x89, 0x45, 0x38);
+	emit(0x2E, 0x8B, 0x44, 0x0E); emit(0x26, 0x89, 0x45, 0x23); emit(0x26, 0x89, 0x45, 0x3A);
+	// RsvdMaskSize / RsvdFieldPosition for 32bpp
+	emit(0x2E, 0x80, 0x7C, 0x06, 32); jne('vbe_4f01_lfb');
+	emit(0x26, 0xC7, 0x45, 0x25); emit16(0x1808);
+	emit(0x26, 0xC7, 0x45, 0x3C); emit16(0x1808);
+	label('vbe_4f01_lfb');
+	emit(0x26, 0xC7, 0x45, 0x34); emit16(0x0101); // Bnk/LinNumberOfImagePages
+	// PhysBasePtr (+0x28..+0x2B) from DISPI LFB_LO / LFB_HI
+	emitDispiRead(VBE_DISPI_INDEX_LFB_LO);
+	emit(0x26, 0x89, 0x45, 0x28);
+	emitDispiRead(VBE_DISPI_INDEX_LFB_HI);
+	emit(0x26, 0x89, 0x45, 0x2A);
+	emit(0x5F, 0x5E, 0x5A, 0x59, 0x5B);
+	emit(0xB8); emit16(0x004F);
+	emit(0xCF);
+
+	// --- AX=0x4F02: Set VBE Mode (BX=mode|flags) ---
+	label('vbe_4f02');
+	emit(0x53, 0x51, 0x52, 0x56);       // PUSH BX, CX, DX, SI
+	emit(0x89, 0xD9);                   // MOV CX, BX (save flags)
+	emit(0x81, 0xE3); emit16(0x3FFF);   // AND BX, 0x3FFF
+	emit(0x81, 0xFB); emit16(0x0003); je('vbe_4f02_text');
+	emit(0xBE); emit16(MODE_TABLE_OFF);
+	label('vbe_4f02_scan');
+	emit(0x2E, 0x8B, 0x04);
+	emit(0x85, 0xC0); je('vbe_4f02_nf');
+	emit(0x39, 0xD8); je('vbe_4f02_hit');
+	emit(0x83, 0xC6, 16);
+	jmp('vbe_4f02_scan');
+
+	label('vbe_4f02_nf');
+	emit(0x5E, 0x5A, 0x59, 0x5B);
+	emit(0xB8); emit16(0x014F);
+	emit(0xCF);
+
+	label('vbe_4f02_text');
+	emitDispiWriteImm(VBE_DISPI_INDEX_ENABLE, VBE_DISPI_DISABLED);
+	emitDispiWriteImm(VBE_DISPI_INDEX_CURRENT_VBE_MODE, 0x0003);
+	emit(0xBA); emit16(VBE_DISPI_IOPORT_INDEX);
+	emit(0xB8); emit16(VBE_DISPI_INDEX_LEGACY_MODE);
+	emit(0xEF);
+	emit(0xBA); emit16(VBE_DISPI_IOPORT_DATA);
+	emit(0xB8); emit16(0x0003);
+	emit(0xF7, 0xC1); emit16(0x8000); je('vbe_4f02_text_out');
+	emit(0x0D); emit16(0x0080);
+	label('vbe_4f02_text_out');
+	emit(0xEF);
+	emit(0x5E, 0x5A, 0x59, 0x5B);
+	emit(0xB8); emit16(0x004F);
+	emit(0xCF);
+
+	label('vbe_4f02_hit');
+	emitDispiWriteImm(VBE_DISPI_INDEX_ENABLE, VBE_DISPI_DISABLED);
+	// XRES
+	emit(0xBA); emit16(VBE_DISPI_IOPORT_INDEX);
+	emit(0xB8); emit16(VBE_DISPI_INDEX_XRES); emit(0xEF);
+	emit(0xBA); emit16(VBE_DISPI_IOPORT_DATA);
+	emit(0x2E, 0x8B, 0x44, 0x02); emit(0xEF);
+	// YRES
+	emit(0xBA); emit16(VBE_DISPI_IOPORT_INDEX);
+	emit(0xB8); emit16(VBE_DISPI_INDEX_YRES); emit(0xEF);
+	emit(0xBA); emit16(VBE_DISPI_IOPORT_DATA);
+	emit(0x2E, 0x8B, 0x44, 0x04); emit(0xEF);
+	// BPP
+	emit(0xBA); emit16(VBE_DISPI_IOPORT_INDEX);
+	emit(0xB8); emit16(VBE_DISPI_INDEX_BPP); emit(0xEF);
+	emit(0xBA); emit16(VBE_DISPI_IOPORT_DATA);
+	emit(0x31, 0xC0, 0x2E, 0x8A, 0x44, 0x06); emit(0xEF);
+	// ENABLE | LFB_ENABLED | (noClear ? NOCLEARMEM : 0)
+	emit(0xBA); emit16(VBE_DISPI_IOPORT_INDEX);
+	emit(0xB8); emit16(VBE_DISPI_INDEX_ENABLE); emit(0xEF);
+	emit(0xBA); emit16(VBE_DISPI_IOPORT_DATA);
+	emit(0xB8); emit16(VBE_DISPI_ENABLED | VBE_DISPI_LFB_ENABLED);
+	emit(0xF7, 0xC1); emit16(0x8000); je('vbe_4f02_en_out');
+	emit(0x0D); emit16(VBE_DISPI_NOCLEARMEM);
+	label('vbe_4f02_en_out');
+	emit(0xEF);
+	// Store CURRENT_VBE_MODE = BX
+	emit(0xBA); emit16(VBE_DISPI_IOPORT_INDEX);
+	emit(0xB8); emit16(VBE_DISPI_INDEX_CURRENT_VBE_MODE); emit(0xEF);
+	emit(0xBA); emit16(VBE_DISPI_IOPORT_DATA);
+	emit(0x89, 0xD8); emit(0xEF);
+	emit(0x5E, 0x5A, 0x59, 0x5B);
+	emit(0xB8); emit16(0x004F);
+	emit(0xCF);
+
+	// --- AX=0x4F03: Get Current VBE Mode -> BX ---
+	label('vbe_4f03');
+	emit(0x52); // PUSH DX
+	emitDispiRead(VBE_DISPI_INDEX_CURRENT_VBE_MODE);
+	emit(0x89, 0xC3); // MOV BX, AX
+	emit(0x5A);       // POP DX
+	emit(0xB8); emit16(0x004F);
+	emit(0xCF);
+
+	// --- AX=0x4F05: Display Window Control (BL=0, BH=0 set / BH=1 get, DX=bank) ---
+	label('vbe_4f05');
+	emit(0x80, 0xFB, 0x00); jne('vbe_fail');
+	emit(0x80, 0xFF, 0x00); je('vbe_4f05_set');
+	emit(0x80, 0xFF, 0x01); je('vbe_4f05_get');
+	jmp('vbe_fail');
+
+	label('vbe_4f05_set');
+	emit(0x52, 0x51); // PUSH DX, CX
+	emit(0x89, 0xD1); // MOV CX, DX (bank)
+	emit(0xBA); emit16(VBE_DISPI_IOPORT_INDEX);
+	emit(0xB8); emit16(VBE_DISPI_INDEX_BANK); emit(0xEF);
+	emit(0xBA); emit16(VBE_DISPI_IOPORT_DATA);
+	emit(0x89, 0xC8); emit(0xEF);
+	emit(0x59, 0x5A);
+	emit(0xB8); emit16(0x004F);
+	emit(0xCF);
+
+	label('vbe_4f05_get');
+	emitDispiRead(VBE_DISPI_INDEX_BANK);
+	emit(0x89, 0xC2); // MOV DX, AX
+	emit(0xB8); emit16(0x004F);
+	emit(0xCF);
+
+	// --- AX=0x4F07: Get/Set Display Start (CX=x, DX=y) ---
+	label('vbe_4f07');
+	emit(0x80, 0xFB, 0x00); je('vbe_4f07_set');
+	emit(0x80, 0xFB, 0x80); je('vbe_4f07_set');
+	emit(0x80, 0xFB, 0x01); je('vbe_4f07_get');
+	jmp('vbe_fail');
+
+	label('vbe_4f07_set');
+	emit(0x52, 0x53); // PUSH DX, BX
+	emit(0x89, 0xD3); // MOV BX, DX (y)
+	emit(0xBA); emit16(VBE_DISPI_IOPORT_INDEX);
+	emit(0xB8); emit16(VBE_DISPI_INDEX_X_OFFSET); emit(0xEF);
+	emit(0xBA); emit16(VBE_DISPI_IOPORT_DATA);
+	emit(0x89, 0xC8); emit(0xEF); // AX = CX
+	emit(0xBA); emit16(VBE_DISPI_IOPORT_INDEX);
+	emit(0xB8); emit16(VBE_DISPI_INDEX_Y_OFFSET); emit(0xEF);
+	emit(0xBA); emit16(VBE_DISPI_IOPORT_DATA);
+	emit(0x89, 0xD8); emit(0xEF); // AX = BX (y)
+	emit(0x5B, 0x5A);
+	emit(0xB8); emit16(0x004F);
+	emit(0xCF);
+
+	label('vbe_4f07_get');
+	emitDispiRead(VBE_DISPI_INDEX_X_OFFSET);
+	emit(0x89, 0xC1); // MOV CX, AX
+	emitDispiRead(VBE_DISPI_INDEX_Y_OFFSET);
+	emit(0x89, 0xC2); // MOV DX, AX
+	emit(0xB8); emit16(0x004F);
+	emit(0xCF);
+
+	// --- AX=0x4F08: Get/Set DAC Palette Format ---
+	label('vbe_4f08');
+	emit(0xB7, 0x06); // MOV BH, 6 (6-bit DAC)
+	emit(0xB8); emit16(0x004F);
+	emit(0xCF);
+
+	// Resolve near jump fixups.
+	for (const f of fixups) {
+		const targetPos = labels.get(f.target);
+		if (targetPos === undefined) {
+			throw new Error(`Real-mode VBE ROM missing label: ${f.target}`);
+		}
+		const rel = (targetPos - (f.pos + 2)) & 0xFFFF;
+		code[f.pos] = rel & 0xFF;
+		code[f.pos + 1] = (rel >>> 8) & 0xFF;
+	}
+
+	// Copy code into VGA Option ROM at C000:0600 and update IVT[0x10].
+	const codePhys = ROM_PHYS + HANDLER_OFF;
+	for (let i = 0; i < code.length; i++) {
+		memory.writeRom8(codePhys + i, code[i]);
+	}
+	memory.setInterruptVector(0x10, ROM_SEG, HANDLER_OFF);
 }

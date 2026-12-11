@@ -536,8 +536,8 @@ async function warmAndSnapshotApp(appId, indexEntry, outDir) {
 	let totalInsns = 0;
 	let crashed = null;
 	let reachedIdle = false;
-	for (let frame = 0; frame < 45; frame++) {
-		if (Date.now() - startMs > 5000) break;
+	for (let frame = 0; frame < 90; frame++) {
+		if (Date.now() - startMs > 9000) break;
 		try {
 			const res = await hle.runFrame(2_000_000, 400);
 			totalInsns += res.instructions;
@@ -659,9 +659,14 @@ async function main() {
 
 	const indexBrPath = join(repoRoot, 'public/catalogs/apps-index.json.br');
 	const index = JSON.parse(brotliDecompressSync(readFileSync(indexBrPath)).toString('utf8'));
+	const flagshipSet = new Set(FLAGSHIP_APPS);
+	const allIndexApps = [
+		...FLAGSHIP_APPS.filter((id) => Boolean(index.apps[id])),
+		...Object.keys(index.apps).filter((id) => !flagshipSet.has(id)),
+	];
 	const targetApps = appsArg
 		? appsArg.slice('--apps='.length).split(',').map((s) => s.trim().toLowerCase()).filter(Boolean)
-		: FLAGSHIP_APPS.filter((id) => Boolean(index.apps[id]));
+		: allIndexApps;
 
 	console.log(`Building previews & warm snapshots for ${targetApps.length} apps into ${outDir}...`);
 

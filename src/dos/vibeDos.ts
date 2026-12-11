@@ -25,7 +25,7 @@ import {
 	LocalApic,
 } from './apic';
 import { AudioHardware } from './audioHardware';
-import { PcBios, type DiskImage } from './bios';
+import { PcBios, VBE_MODES, type DiskImage } from './bios';
 import { Cpu16, FLAG_IF } from './cpu16';
 import { DualDmaController } from './dma';
 import { DosExtenders } from './dosExtenders';
@@ -58,7 +58,7 @@ import {
 	saveVibeDosSnapshot,
 	type SnapshotSummary,
 } from './snapshot';
-import { BochsSvga, type SvgaFrame } from './svga';
+import { BochsSvga, installRealModeVbeRom, type SvgaFrame } from './svga';
 import { UsbHidTablet } from './usbTablet';
 import { VgaController, type VideoFrame } from './vga';
 import { VmMouse } from './vmmouse';
@@ -360,6 +360,8 @@ export class VibeDosMachine {
 		this.memory.registerIoPortRange(ACPI_SMI_CMD_PORT, ACPI_SMI_CMD_PORT, this.acpiPm);
 		this.memory.registerIoPortRange(ACPI_RESET_REG_PORT, ACPI_RESET_REG_PORT, this.acpiPm);
 		this.bios.setSvga(this.svga);
+		this.svga.onLegacyVgaMode = (mode: number) => this.vga.setMode(mode);
+		installRealModeVbeRom(this.memory, VBE_MODES);
 		this.dos = new DosKernel(this.memory, this.bios);
 		this.bios.attachDosExtenders(this.dosExtenders);
 

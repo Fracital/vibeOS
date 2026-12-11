@@ -72,7 +72,7 @@ export interface VibeosApp {
 const tangoPath =
 	/^(?:\/tango\/)?((?:actions|apps|categories|devices|emblems|emotes|mimetypes|places|status)\/(?:16|22|24|32)\/([A-Za-z0-9_.+-]+)\.png)$/;
 // local static app icons served from public/stomp-bookmarks/icons/, public/electron-apps/, or public/icons/windows-*/
-const webIconPath = /^\/((?:stomp-bookmarks\/icons|electron-apps|icons\/windows-xp|icons\/windows-modern)\/[A-Za-z0-9._/-]+\.(?:png|svg))$/;
+const webIconPath = /^\/((?:stomp-bookmarks\/icons|electron-apps|icons)\/[A-Za-z0-9._/-]+\.(?:png|svg))$/;
 const iconPaths = new Map<string, string>();
 // the XFCE icon names the upstream files use, by their Tango counterparts
 const xfceIcons: Readonly<Record<string, string>> = {
@@ -909,7 +909,7 @@ const untranslated = (text: string): string => {
 // GuestIconLookup and ApplicationsMenuPlugin can open them directly by absolute guest path.
 const stagedNativeIcons = new Set<string>();
 const nativeIconsVersionKey = 'vibeos.native-icons.version';
-const nativeIconsVersion = '3';
+const nativeIconsVersion = '4';
 const stageWinxpIconTheme = async (fs: KernelFs): Promise<void> => {
 	const themeDir = `${nativeIconsDir}/${WINXP_ICON_THEME}`;
 	const indexPath = `${themeDir}/index.theme`;

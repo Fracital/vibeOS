@@ -4359,20 +4359,34 @@ export class DosWasmJit {
 							body.code.push(WASM.BLOCK_VOID); // $simd_loop (depth 0)
 
 							if (!isPaged) {
-								// Check ECX >= 4 && EDI <= ramSize - 16
+								// Check ECX >= 4 && EDI in direct RAM (below 0xA0000 or in [0x100000, ramSize - 16])
 								body.regGet(1);
 								body.i32Const(4);
 								body.op(WASM.I32_LT_U);
 								body.brIfHint(1, 0);
 								body.regGet(7);
-								body.i32Const((ramSize - 16) | 0);
-								body.op(WASM.I32_GT_U);
+								body.i32Const(0xA0000 - 15);
+								body.op(WASM.I32_LT_U);
+								body.regGet(7);
+								body.i32Const(0x100000);
+								body.op(WASM.I32_SUB);
+								body.i32Const((ramSize - 15 - 0x100000) | 0);
+								body.op(WASM.I32_LT_U);
+								body.op(WASM.I32_OR);
+								body.op(WASM.I32_EQZ);
 								body.brIfHint(1, 0);
 								if (op === 0xA5) {
-									// Check ESI <= ramSize - 16 && (EDI - ESI) >= 16 (no forward overlap)
+									// Check ESI in direct RAM && (EDI - ESI) >= 16 (no forward overlap)
 									body.regGet(6);
-									body.i32Const((ramSize - 16) | 0);
-									body.op(WASM.I32_GT_U);
+									body.i32Const(0xA0000 - 15);
+									body.op(WASM.I32_LT_U);
+									body.regGet(6);
+									body.i32Const(0x100000);
+									body.op(WASM.I32_SUB);
+									body.i32Const((ramSize - 15 - 0x100000) | 0);
+									body.op(WASM.I32_LT_U);
+									body.op(WASM.I32_OR);
+									body.op(WASM.I32_EQZ);
 									body.brIfHint(1, 0);
 									body.regGet(7);
 									body.regGet(6);
@@ -4440,28 +4454,30 @@ export class DosWasmJit {
 								body.op(WASM.I32_GT_U);
 								body.brIfHint(1, 0);
 
-								// Translate EDI via inline TLB -> MEM_PHYS
+								// Translate EDI via inline TLB -> MEM_PHYS (tlbFlags is 1 byte per slot)
 								body.regGet(7);
 								body.i32Const(12);
 								body.op(WASM.I32_SHR_U);
 								body.localTee(LOC.MEM_VPN);
 								body.i32Const(0xFFF);
 								body.op(WASM.I32_AND);
+								body.localTee(LOC.TMP_SCRATCH);
 								body.i32Const(2);
 								body.op(WASM.I32_SHL);
-								body.localTee(LOC.TMP_SCRATCH);
 								body.i32LoadMem(WASM.I32_LOAD, 0x02, tlbTagBase);
 								body.localGet(LOC.MEM_VPN);
 								body.op(WASM.I32_NE);
 								body.brIfHint(1, 0);
 								body.localGet(LOC.TMP_SCRATCH);
-								body.i32LoadMem(WASM.I32_LOAD, 0x02, tlbFlagsBase);
+								body.i32LoadMem(WASM.I32_LOAD8_U, 0x00, tlbFlagsBase);
 								body.i32Const(reqW);
 								body.op(WASM.I32_AND);
 								body.i32Const(reqW);
 								body.op(WASM.I32_NE);
 								body.brIfHint(1, 0);
 								body.localGet(LOC.TMP_SCRATCH);
+								body.i32Const(2);
+								body.op(WASM.I32_SHL);
 								body.i32LoadMem(WASM.I32_LOAD, 0x02, tlbPhysBase);
 								body.localTee(LOC.MEM_PHYS);
 								body.i32Const(12);
@@ -4489,21 +4505,23 @@ export class DosWasmJit {
 									body.localTee(LOC.MEM_VPN);
 									body.i32Const(0xFFF);
 									body.op(WASM.I32_AND);
+									body.localTee(LOC.TMP_SCRATCH);
 									body.i32Const(2);
 									body.op(WASM.I32_SHL);
-									body.localTee(LOC.TMP_SCRATCH);
 									body.i32LoadMem(WASM.I32_LOAD, 0x02, tlbTagBase);
 									body.localGet(LOC.MEM_VPN);
 									body.op(WASM.I32_NE);
 									body.brIfHint(1, 0);
 									body.localGet(LOC.TMP_SCRATCH);
-									body.i32LoadMem(WASM.I32_LOAD, 0x02, tlbFlagsBase);
+									body.i32LoadMem(WASM.I32_LOAD8_U, 0x00, tlbFlagsBase);
 									body.i32Const(reqR);
 									body.op(WASM.I32_AND);
 									body.i32Const(reqR);
 									body.op(WASM.I32_NE);
 									body.brIfHint(1, 0);
 									body.localGet(LOC.TMP_SCRATCH);
+									body.i32Const(2);
+									body.op(WASM.I32_SHL);
 									body.i32LoadMem(WASM.I32_LOAD, 0x02, tlbPhysBase);
 									body.regGet(6);
 									body.i32Const(0xFFF);

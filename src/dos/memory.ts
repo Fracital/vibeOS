@@ -395,13 +395,15 @@ function toBcd(n: number): number {
 }
 
 // Unified WASM32 linear memory metadata layout (at metaBase = ramSize, 16 x 64 KiB pages = 1 MiB).
-export const WASM_META_PAGES = 16;
+export const WASM_META_PAGES = 24;
 export const WASM_META_CPU_STATE_OFF = 0x00000; // 4 KiB
 export const WASM_META_TLB_TAG_OFF = 0x01000;   // 16 KiB (4096 x u32)
 export const WASM_META_TLB_PHYS_OFF = 0x05000;  // 16 KiB (4096 x u32)
 export const WASM_META_TLB_FLAGS_OFF = 0x09000; // 4 KiB (4096 x u8)
 export const WASM_META_JIT_LINES_OFF = 0x0A000; // 8 KiB (8192 x u8)
-export const WASM_META_JIT_PAGES_OFF = 0x0C000; // 896 KiB (up to 917504 x 4 KiB pages = 3584 MiB)
+export const WASM_META_JIT_PAGES_OFF = 0x0C000; // 976 KiB (up to 16*65536 - 0xC000)
+export const WASM_META_X64_BASE_OFF = 0x100000; // 8 x 64 KiB per-CPU x64WasmJit metadata pages
+export const WASM_META_X64_SLOTS = 8;
 
 export interface DosMemoryOptions {
 	shared?: boolean;
@@ -413,6 +415,7 @@ export interface DosMemoryOptions {
 export class DosMemory {
 	readonly wasmMemory: WebAssembly.Memory | null;
 	readonly metaBase: number;
+	private nextX64MetaSlot = 0;
 	readonly backingBuffer: ArrayBuffer | SharedArrayBuffer;
 	readonly isShared: boolean;
 	readonly ramSize: number;
@@ -599,7 +602,7 @@ export class DosMemory {
 		this.ram32 = new Uint32Array(this.backingBuffer, 0, this.ramSize >>> 2);
 		const numPages = this.ramSize >>> 12;
 		if (this.wasmMemory !== null) {
-			const maxMetaJitPages = WASM_META_PAGES * 65536 - WASM_META_JIT_PAGES_OFF;
+			const maxMetaJitPages = WASM_META_X64_BASE_OFF - WASM_META_JIT_PAGES_OFF;
 			this.jitCodePages = new Uint8Array(
 				this.backingBuffer,
 				this.metaBase + WASM_META_JIT_PAGES_OFF,
@@ -616,6 +619,16 @@ export class DosMemory {
 		}
 		this.initBda();
 		this.initCmos();
+	}
+
+	/** Reserve a dedicated 64 KiB metadata page inside wasmMemory for a CPU's X64WasmJit. */
+	allocX64MetaBase(): number | null {
+		if (this.wasmMemory === null) return null;
+		if (this.nextX64MetaSlot >= WASM_META_X64_SLOTS) return null;
+		const base = this.metaBase + WASM_META_X64_BASE_OFF + this.nextX64MetaSlot * 65536;
+		if (base + 65536 > this.wasmMemory.buffer.byteLength) return null;
+		this.nextX64MetaSlot++;
+		return base;
 	}
 
 	markJitCodePage(physAddr: number, byteLen = 64): void {

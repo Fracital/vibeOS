@@ -72,6 +72,10 @@ const WASM = {
 	I32_SHL: 0x74,
 	I32_SHR_S: 0x75,
 	I32_SHR_U: 0x76,
+	I32_ROTL: 0x77,
+	I32_ROTR: 0x78,
+	I64_CLZ: 0x79,
+	I64_CTZ: 0x7A,
 	I64_ADD: 0x7C,
 	I64_SUB: 0x7D,
 	I64_MUL: 0x7E,
@@ -81,6 +85,8 @@ const WASM = {
 	I64_SHL: 0x86,
 	I64_SHR_S: 0x87,
 	I64_SHR_U: 0x88,
+	I64_ROTL: 0x89,
+	I64_ROTR: 0x8A,
 	I32_WRAP_I64: 0xA7,
 	I64_EXTEND_I32_S: 0xAC,
 	I64_EXTEND_I32_U: 0xAD,
@@ -108,6 +114,7 @@ const STATE_OFF = {
 	GS_BASE: 152,     // i64
 	MEM_VAL: 160,     // i64 (scratch for fallback R64/W64)
 	SMC_NEXT_RIP: 168, // i64 (next instruction RIP for intra-block SMC bailout)
+	XMM: 256,         // 16 * 16 = 256 bytes (XMM0..XMM15, 32 x i64)
 } as const;
 
 const SMC_BAILOUT = { isSmcBailout: true };
@@ -160,8 +167,8 @@ const F_OF = 0x0800;
 const F_ARITH_MASK = F_CF | F_PF | F_AF | F_ZF | F_SF | F_OF;
 const F_INC_MASK = F_PF | F_AF | F_ZF | F_SF | F_OF;
 
-const MAX_BLOCK_INSTRS = 64;
-const MAX_CACHE_BLOCKS = 4096;
+const MAX_BLOCK_INSTRS = 128;
+const MAX_CACHE_BLOCKS = 8192;
 const MAX_LOOP_INSTRS = 65536;
 
 function pushU32Leb(out: number[], val: number): void {
@@ -964,7 +971,7 @@ class X64WasmEmitter {
 		}
 	}
 
-	// Emit SHL (4), SHR (5), SAR (7) on TMP_A by count in TMP_B (i64), result in TMP_RES.
+	// Emit ROL (0), ROR (1), SHL (4), SHR (5), SAR (7) on TMP_A by count in TMP_B (i64), result in TMP_RES.
 	emitShift(mode: number, sz: 1 | 2 | 4 | 8): void {
 		const bits = sz * 8;
 		const mask = sz === 8 ? MASK64 : sz === 4 ? 0xFFFFFFFFn : sz === 2 ? 0xFFFFn : 0xFFn;
@@ -982,7 +989,92 @@ class X64WasmEmitter {
 		this.localSet(LOC.TMP_RES);
 		this.op(WASM.ELSE);
 
-		if (mode === 4) {
+		if (mode === 0 || mode === 1) {
+			// ROL (0) / ROR (1)
+			if (sz === 8) {
+				this.localGet(LOC.TMP_A);
+				this.localGet(LOC.TMP_C);
+				this.op(mode === 0 ? WASM.I64_ROTL : WASM.I64_ROTR);
+				this.localSet(LOC.TMP_RES);
+			} else if (sz === 4) {
+				this.localGet(LOC.TMP_A);
+				this.op(WASM.I32_WRAP_I64);
+				this.localGet(LOC.TMP_C);
+				this.op(WASM.I32_WRAP_I64);
+				this.op(mode === 0 ? WASM.I32_ROTL : WASM.I32_ROTR);
+				this.op(WASM.I64_EXTEND_I32_U);
+				this.localSet(LOC.TMP_RES);
+			} else {
+				// 8-bit or 16-bit rotate: r = cnt & (bits - 1)
+				this.localGet(LOC.TMP_C);
+				this.i64Const(BigInt(bits - 1));
+				this.op(WASM.I64_AND);
+				this.localTee(LOC.MEM_VPN); // r
+				this.op(WASM.I64_EQZ);
+				this.code.push(WASM.IF, WASM.TYPE_I64);
+				this.localGet(LOC.TMP_A);
+				this.op(WASM.ELSE);
+				this.localGet(LOC.TMP_A);
+				this.localGet(LOC.MEM_VPN);
+				this.op(mode === 0 ? WASM.I64_SHL : WASM.I64_SHR_U);
+				this.localGet(LOC.TMP_A);
+				this.i64Const(BigInt(bits));
+				this.localGet(LOC.MEM_VPN);
+				this.op(WASM.I64_SUB);
+				this.op(mode === 0 ? WASM.I64_SHR_U : WASM.I64_SHL);
+				this.op(WASM.I64_OR);
+				this.i64Const(mask);
+				this.op(WASM.I64_AND);
+				this.op(WASM.END);
+				this.localSet(LOC.TMP_RES);
+			}
+
+			// CF: ROL -> res & 1; ROR -> (res >> (bits - 1)) & 1
+			this.localGet(LOC.TMP_RES);
+			if (mode === 1) {
+				this.i64Const(BigInt(bits - 1));
+				this.op(WASM.I64_SHR_U);
+			}
+			this.op(WASM.I32_WRAP_I64);
+			this.i32Const(1);
+			this.op(WASM.I32_AND);
+			this.localSet(LOC.MEM_PHYS); // CF (0 or 1)
+
+			// If cnt == 1: OF = (ROL: MSB(res) ^ CF; ROR: MSB(res) ^ MSB2(res))
+			this.localGet(LOC.TMP_C);
+			this.i64Const(1n);
+			this.op(WASM.I64_EQ);
+			this.code.push(WASM.IF, WASM.BLOCK_VOID);
+			this.localGet(LOC.TMP_RES);
+			this.i64Const(BigInt(mode === 0 ? bits - 1 : bits - 2));
+			this.op(WASM.I64_SHR_U);
+			this.op(WASM.I32_WRAP_I64);
+			this.i32Const(1);
+			this.op(WASM.I32_AND);
+			this.localGet(LOC.MEM_PHYS);
+			this.op(WASM.I32_XOR);
+			this.i32Const(11);
+			this.op(WASM.I32_SHL);
+			this.localGet(LOC.MEM_PHYS);
+			this.op(WASM.I32_OR);
+			this.localSet(LOC.TMP_I32);
+			this.localGet(LOC.RFLAGS);
+			this.i64Const(BigInt(~(F_CF | F_OF)));
+			this.op(WASM.I64_AND);
+			this.localGet(LOC.TMP_I32);
+			this.op(WASM.I64_EXTEND_I32_U);
+			this.op(WASM.I64_OR);
+			this.localSet(LOC.RFLAGS);
+			this.op(WASM.ELSE);
+			this.localGet(LOC.RFLAGS);
+			this.i64Const(BigInt(~F_CF));
+			this.op(WASM.I64_AND);
+			this.localGet(LOC.MEM_PHYS);
+			this.op(WASM.I64_EXTEND_I32_U);
+			this.op(WASM.I64_OR);
+			this.localSet(LOC.RFLAGS);
+			this.op(WASM.END);
+		} else if (mode === 4) {
 			// SHL
 			this.localGet(LOC.TMP_A);
 			this.localGet(LOC.TMP_C);
@@ -1149,7 +1241,7 @@ class X64WasmEmitter {
 }
 
 // Build a single-function WASM module exporting `run(maxInstrs: i32) -> i32`.
-function buildX64WasmModuleBytes(bodyCode: number[], memPages: number): Uint8Array {
+function buildX64WasmModuleBytes(bodyCode: number[], memPages: number, sharedMem = false): Uint8Array {
 	const out: number[] = [0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00];
 
 	// Type section (id=1):
@@ -1172,8 +1264,14 @@ function buildX64WasmModuleBytes(bodyCode: number[], memPages: number): Uint8Arr
 	// memory "e"."m"
 	pushAscii(impSec, 'e');
 	pushAscii(impSec, 'm');
-	impSec.push(0x02, 0x00);
-	pushU32Leb(impSec, memPages);
+	if (sharedMem) {
+		impSec.push(0x02, 0x03);
+		pushU32Leb(impSec, memPages);
+		pushU32Leb(impSec, memPages);
+	} else {
+		impSec.push(0x02, 0x00);
+		pushU32Leb(impSec, memPages);
+	}
 
 	const fnImports: [string, number][] = [
 		['r8', 1],
@@ -1229,11 +1327,13 @@ export interface CompiledX64Block {
 	startRip: bigint;
 	endRip: bigint;
 	physPage: bigint;
+	secondPhysPage: bigint;
 	physStart: bigint;
 	physEnd: bigint;
 	instrCount: number;
 	isSelfLoop: boolean;
 	isUser: boolean;
+	usesXmm: boolean;
 	cacheGen: number;
 	targetRip: bigint;
 	fallthroughRip: bigint;
@@ -1257,14 +1357,21 @@ export class X64WasmJit {
 	private readonly engine: X64Engine;
 	private readonly wasmMem: WebAssembly.Memory;
 	private readonly memPages: number;
+	private readonly isShared: boolean;
 	private readonly metaBase: number;
 	private readonly inlineMem: boolean;
 	private readonly ramSize: number;
 
 	private readonly stateU64: BigUint64Array;
+	private readonly xmmStateU64: BigUint64Array;
 	private readonly tlbVpn: BigUint64Array;
 	private readonly tlbPhys: Uint32Array;
 	private readonly tlbFlags: Uint32Array;
+	// Fast JS TLB for !inlineMem (and fallback misses) to avoid BigInt joinAddr + mmu.translate on every access.
+	private readonly jsTlbLo = new Int32Array(2048);
+	private readonly jsTlbHi = new Int32Array(2048);
+	private readonly jsTlbPhys: bigint[] = new Array<bigint>(2048).fill(0n);
+	private readonly jsTlbFlags = new Uint8Array(2048);
 
 	private readonly kernelImports: WebAssembly.Imports;
 	private readonly userImports: WebAssembly.Imports;
@@ -1308,16 +1415,21 @@ export class X64WasmJit {
 			this.ramSize = host.ramSize;
 			this.metaBase = host.metaBase;
 			this.memPages = this.wasmMem.buffer.byteLength >>> 16;
+			this.isShared =
+				typeof SharedArrayBuffer !== 'undefined' &&
+				this.wasmMem.buffer instanceof SharedArrayBuffer;
 			this.inlineMem = true;
 		} else {
 			this.wasmMem = new WebAssembly.Memory({ initial: 1 });
 			this.ramSize = 0;
 			this.metaBase = 0;
 			this.memPages = 1;
+			this.isShared = false;
 			this.inlineMem = false;
 		}
 
 		this.stateU64 = new BigUint64Array(this.wasmMem.buffer, this.metaBase, 32);
+		this.xmmStateU64 = new BigUint64Array(this.wasmMem.buffer, this.metaBase + STATE_OFF.XMM, 32);
 		this.tlbVpn = new BigUint64Array(this.wasmMem.buffer, this.metaBase + TLB_VPN_OFF, TLB_SLOTS);
 		this.tlbPhys = new Uint32Array(this.wasmMem.buffer, this.metaBase + TLB_PHYS_OFF, TLB_SLOTS);
 		this.tlbFlags = new Uint32Array(this.wasmMem.buffer, this.metaBase + TLB_FLAGS_OFF, TLB_SLOTS);
@@ -1334,6 +1446,7 @@ export class X64WasmJit {
 	flushTlb(): void {
 		this.tlbVpn.fill(MASK64);
 		this.tlbFlags.fill(0);
+		this.jsTlbFlags.fill(0);
 	}
 
 	clearCache(): void {
@@ -1373,6 +1486,8 @@ export class X64WasmJit {
 		if (!this.inlineMem) return;
 		const pNum = Number(paddr);
 		if (pNum < 0 || pNum + 0x1000 > this.ramSize) return;
+		// Never bypass VGA/BIOS MMIO hole (0xA0000..0xFFFFF) with direct RAM loads/stores.
+		if (pNum >= 0xA0000 && pNum < 0x100000) return;
 		const vpn = vaddr >> 12n;
 		const slot = Number(vpn & BigInt(TLB_MASK));
 		const physPage = paddr & ~0xFFFn;
@@ -1387,6 +1502,11 @@ export class X64WasmJit {
 	}
 
 	private clearTlbWriteForPhysPage(physPage: bigint): void {
+		for (let i = 0; i < 2048; i++) {
+			if ((this.jsTlbFlags[i] & X64_TLB_WRITE) !== 0 && this.jsTlbPhys[i] === physPage) {
+				this.jsTlbFlags[i] &= ~X64_TLB_WRITE;
+			}
+		}
 		if (!this.inlineMem) return;
 		const p32 = Number(physPage) >>> 0;
 		for (let i = 0; i < TLB_SLOTS; i++) {
@@ -1398,21 +1518,41 @@ export class X64WasmJit {
 
 	private makeImports(cpl: number): WebAssembly.Imports {
 		const eng = this.engine;
-		const readBytes = (vaddr: bigint, sz: 1 | 2 | 4 | 8): bigint => {
-			if (sz === 1) {
-				const p = eng.mmu.translate(vaddr, 'read', cpl);
-				this.populateTlbSlot(vaddr, p, cpl, false);
-				return BigInt(eng.phys.readU8(p));
+		const reqR = X64_TLB_READ | (cpl === 3 ? X64_TLB_USER : 0);
+		const reqW = X64_TLB_WRITE | (cpl === 3 ? X64_TLB_USER : 0);
+		const jsLo = this.jsTlbLo;
+		const jsHi = this.jsTlbHi;
+		const jsPhys = this.jsTlbPhys;
+		const jsFlags = this.jsTlbFlags;
+
+		const fillJsTlb = (lo: number, hi: number, physPage: bigint, writable: boolean): void => {
+			const slot = (lo >>> 12) & 0x7FF;
+			let f = X64_TLB_READ;
+			if (writable && !this.jitCodePages.has(physPage)) f |= X64_TLB_WRITE;
+			if (cpl === 3) f |= X64_TLB_USER;
+			jsLo[slot] = lo & ~0xFFF;
+			jsHi[slot] = hi | 0;
+			jsPhys[slot] = physPage;
+			jsFlags[slot] = f;
+		};
+
+		const translateReadFast = (lo: number, hi: number): bigint => {
+			const off = lo & 0xFFF;
+			const pageLo = lo & ~0xFFF;
+			const slot = (lo >>> 12) & 0x7FF;
+			if (jsLo[slot] === pageLo && jsHi[slot] === (hi | 0) && (jsFlags[slot] & reqR) === reqR) {
+				return jsPhys[slot] | BigInt(off);
 			}
-			const off = Number(vaddr & 0xFFFn);
-			if (off + sz <= 0x1000) {
-				const p = eng.mmu.translate(vaddr, 'read', cpl);
-				this.populateTlbSlot(vaddr, p, cpl, false);
-				if (sz === 2) return BigInt(eng.phys.readU16(p));
-				if (sz === 4) return BigInt(eng.phys.readU32(p));
-				return eng.phys.readU64(p);
-			}
-			// Cross-page read
+			const vaddr = this.joinAddr(lo, hi);
+			const p = eng.mmu.translate(vaddr, 'read', cpl);
+			const physPage = p & ~0xFFFn;
+			fillJsTlb(lo, hi, physPage, false);
+			this.populateTlbSlot(vaddr, p, cpl, false);
+			return p;
+		};
+
+		const readCross = (lo: number, hi: number, sz: 2 | 4 | 8): bigint => {
+			const vaddr = this.joinAddr(lo, hi);
 			let out = 0n;
 			for (let i = 0; i < sz; i++) {
 				const p = eng.mmu.translate((vaddr + BigInt(i)) & MASK64, 'read', cpl);
@@ -1421,24 +1561,8 @@ export class X64WasmJit {
 			return out;
 		};
 
-		const writeBytes = (vaddr: bigint, sz: 1 | 2 | 4 | 8, val: bigint): void => {
-			const off = Number(vaddr & 0xFFFn);
-			if (off + sz <= 0x1000) {
-				const p = eng.mmu.translate(vaddr, 'write', cpl);
-				const physPage = p & ~0xFFFn;
-				const hitSmc = this.jitCodePages.has(physPage);
-				if (sz === 1) eng.phys.writeU8(p, Number(val & 0xFFn));
-				else if (sz === 2) eng.phys.writeU16(p, Number(val & 0xFFFFn));
-				else if (sz === 4) eng.phys.writeU32(p, Number(val & 0xFFFFFFFFn));
-				else eng.phys.writeU64(p, val & MASK64);
-				if (hitSmc) {
-					this.invalidateCodePage(physPage);
-					throw SMC_BAILOUT;
-				}
-				this.populateTlbSlot(vaddr, p, cpl, true);
-				return;
-			}
-			// Cross-page write: translate all pages first for fault atomicity
+		const writeCross = (lo: number, hi: number, sz: 2 | 4 | 8, val: bigint): void => {
+			const vaddr = this.joinAddr(lo, hi);
 			const paddrs: bigint[] = [];
 			for (let i = 0; i < sz; i++) {
 				paddrs.push(eng.mmu.translate((vaddr + BigInt(i)) & MASK64, 'write', cpl));
@@ -1456,20 +1580,91 @@ export class X64WasmJit {
 			if (hitSmc) throw SMC_BAILOUT;
 		};
 
+		const writeSlow = (lo: number, hi: number, sz: 1 | 2 | 4 | 8, valNum: number, valBig: bigint): void => {
+			const vaddr = this.joinAddr(lo, hi);
+			const p = eng.mmu.translate(vaddr, 'write', cpl);
+			const physPage = p & ~0xFFFn;
+			const hitSmc = this.jitCodePages.has(physPage);
+			if (sz === 1) eng.phys.writeU8(p, valNum & 0xFF);
+			else if (sz === 2) eng.phys.writeU16(p, valNum & 0xFFFF);
+			else if (sz === 4) eng.phys.writeU32(p, valNum >>> 0);
+			else eng.phys.writeU64(p, valBig & MASK64);
+			if (hitSmc) {
+				this.invalidateCodePage(physPage);
+				throw SMC_BAILOUT;
+			}
+			fillJsTlb(lo, hi, physPage, true);
+			this.populateTlbSlot(vaddr, p, cpl, true);
+		};
+
 		return {
 			e: {
 				m: this.wasmMem,
-				r8: (lo: number, hi: number): number => Number(readBytes(this.joinAddr(lo, hi), 1)),
-				r16: (lo: number, hi: number): number => Number(readBytes(this.joinAddr(lo, hi), 2)),
-				r32: (lo: number, hi: number): number => Number(readBytes(this.joinAddr(lo, hi), 4)) | 0,
-				r64: (lo: number, hi: number): void => {
-					this.stateU64[STATE_OFF.MEM_VAL >>> 3] = readBytes(this.joinAddr(lo, hi), 8);
+				r8: (lo: number, hi: number): number => eng.phys.readU8(translateReadFast(lo, hi)),
+				r16: (lo: number, hi: number): number => {
+					if ((lo & 0xFFF) <= 0xFFE) return eng.phys.readU16(translateReadFast(lo, hi));
+					return Number(readCross(lo, hi, 2));
 				},
-				w8: (lo: number, hi: number, v: number): void => writeBytes(this.joinAddr(lo, hi), 1, BigInt(v & 0xFF)),
-				w16: (lo: number, hi: number, v: number): void => writeBytes(this.joinAddr(lo, hi), 2, BigInt(v & 0xFFFF)),
-				w32: (lo: number, hi: number, v: number): void => writeBytes(this.joinAddr(lo, hi), 4, BigInt(v >>> 0)),
+				r32: (lo: number, hi: number): number => {
+					if ((lo & 0xFFF) <= 0xFFC) return eng.phys.readU32(translateReadFast(lo, hi)) | 0;
+					return Number(readCross(lo, hi, 4)) | 0;
+				},
+				r64: (lo: number, hi: number): void => {
+					this.stateU64[STATE_OFF.MEM_VAL >>> 3] = (lo & 0xFFF) <= 0xFF8
+						? eng.phys.readU64(translateReadFast(lo, hi))
+						: readCross(lo, hi, 8);
+				},
+				w8: (lo: number, hi: number, v: number): void => {
+					const pageLo = lo & ~0xFFF;
+					const slot = (lo >>> 12) & 0x7FF;
+					if (jsLo[slot] === pageLo && jsHi[slot] === (hi | 0) && (jsFlags[slot] & reqW) === reqW) {
+						eng.phys.writeU8(jsPhys[slot] | BigInt(lo & 0xFFF), v & 0xFF);
+						return;
+					}
+					writeSlow(lo, hi, 1, v, 0n);
+				},
+				w16: (lo: number, hi: number, v: number): void => {
+					const off = lo & 0xFFF;
+					if (off <= 0xFFE) {
+						const pageLo = lo & ~0xFFF;
+						const slot = (lo >>> 12) & 0x7FF;
+						if (jsLo[slot] === pageLo && jsHi[slot] === (hi | 0) && (jsFlags[slot] & reqW) === reqW) {
+							eng.phys.writeU16(jsPhys[slot] | BigInt(off), v & 0xFFFF);
+							return;
+						}
+						writeSlow(lo, hi, 2, v, 0n);
+						return;
+					}
+					writeCross(lo, hi, 2, BigInt(v & 0xFFFF));
+				},
+				w32: (lo: number, hi: number, v: number): void => {
+					const off = lo & 0xFFF;
+					if (off <= 0xFFC) {
+						const pageLo = lo & ~0xFFF;
+						const slot = (lo >>> 12) & 0x7FF;
+						if (jsLo[slot] === pageLo && jsHi[slot] === (hi | 0) && (jsFlags[slot] & reqW) === reqW) {
+							eng.phys.writeU32(jsPhys[slot] | BigInt(off), v >>> 0);
+							return;
+						}
+						writeSlow(lo, hi, 4, v, 0n);
+						return;
+					}
+					writeCross(lo, hi, 4, BigInt(v >>> 0));
+				},
 				w64: (lo: number, hi: number): void => {
-					writeBytes(this.joinAddr(lo, hi), 8, this.stateU64[STATE_OFF.MEM_VAL >>> 3]);
+					const val = this.stateU64[STATE_OFF.MEM_VAL >>> 3];
+					const off = lo & 0xFFF;
+					if (off <= 0xFF8) {
+						const pageLo = lo & ~0xFFF;
+						const slot = (lo >>> 12) & 0x7FF;
+						if (jsLo[slot] === pageLo && jsHi[slot] === (hi | 0) && (jsFlags[slot] & reqW) === reqW) {
+							eng.phys.writeU64(jsPhys[slot] | BigInt(off), val);
+							return;
+						}
+						writeSlow(lo, hi, 8, 0, val);
+						return;
+					}
+					writeCross(lo, hi, 8, val);
 				},
 			},
 		};
@@ -1509,6 +1704,25 @@ export class X64WasmJit {
 		let block = this.lookupOrCompile(eng.rip, isUser);
 		if (!block || block.instrCount > maxInstrs) return 0;
 
+		const sseAllowed = (eng.cr0 & 0x0Cn) === 0n; // CR0.EM=0 && CR0.TS=0
+		let xmmSynced = false;
+		let engXmmU64: BigUint64Array | null = null;
+		const ensureXmmSynced = (): boolean => {
+			if (!sseAllowed) return false;
+			if (!xmmSynced) {
+				engXmmU64 = new BigUint64Array(eng.xmm.buffer, eng.xmm.byteOffset, 32);
+				this.xmmStateU64.set(engXmmU64);
+				xmmSynced = true;
+			}
+			return true;
+		};
+		const flushXmmOut = (): void => {
+			if (xmmSynced && engXmmU64 !== null) {
+				engXmmU64.set(this.xmmStateU64);
+			}
+		};
+		if (block.usesXmm && !ensureXmmSynced()) return 0;
+
 		// Load CPU state into shared WASM linear memory once for the whole burst.
 		const s = this.stateU64;
 		for (let r = 0; r < 16; r++) s[r] = eng.regs[r];
@@ -1522,6 +1736,7 @@ export class X64WasmJit {
 
 		while (block !== null && remaining > 0) {
 			if (block.instrCount > remaining) break;
+			if (block.usesXmm && !ensureXmmSynced()) break;
 			const budget = block.isSelfLoop ? Math.min(remaining, MAX_LOOP_INSTRS) : remaining;
 			this.smcInvalidatedInRun = false;
 
@@ -1532,6 +1747,7 @@ export class X64WasmJit {
 				if (err === SMC_BAILOUT) {
 					// Intra-block SMC: store already committed; resume cleanly at nextRip.
 					for (let r = 0; r < 16; r++) eng.regs[r] = s[r];
+					flushXmmOut();
 					eng.rflags = s[STATE_OFF.RFLAGS >>> 3];
 					eng.rip = s[STATE_OFF.SMC_NEXT_RIP >>> 3];
 					const done = totalExecuted + 1;
@@ -1543,6 +1759,7 @@ export class X64WasmJit {
 				if (err instanceof Error && err.name === 'X64Fault') {
 					// Roll back CPU state from the spill emitted before the faulting helper call.
 					for (let r = 0; r < 16; r++) eng.regs[r] = s[r];
+					flushXmmOut();
 					eng.rflags = s[STATE_OFF.RFLAGS >>> 3];
 					eng.rip = s[STATE_OFF.RIP >>> 3];
 					eng.tsc = (eng.tsc + BigInt(totalExecuted)) & MASK64;
@@ -1571,11 +1788,20 @@ export class X64WasmJit {
 				chained = prev.nextFallthrough;
 			}
 
-			// Re-verify code page translation when crossing 4 KiB pages.
+			// Re-verify code page translation when crossing 4 KiB pages (and secondPhysPage if block spans 2 pages).
 			if (chained !== null && ((nextRip ^ prev.startRip) >> 12n) !== 0n) {
 				try {
 					const p = eng.mmu.translate(nextRip, 'exec', eng.cpl);
 					if ((p & ~0xFFFn) !== chained.physPage) chained = null;
+				} catch {
+					chained = null;
+				}
+			}
+			if (chained !== null && chained.secondPhysPage >= 0n) {
+				try {
+					const nextPageVaddr = ((chained.startRip & ~0xFFFn) + 0x1000n) & MASK64;
+					const p2 = eng.mmu.translate(nextPageVaddr, 'exec', eng.cpl);
+					if ((p2 & ~0xFFFn) !== chained.secondPhysPage) chained = null;
 				} catch {
 					chained = null;
 				}
@@ -1594,6 +1820,7 @@ export class X64WasmJit {
 
 		// Store CPU state back once after the entire burst.
 		for (let r = 0; r < 16; r++) eng.regs[r] = s[r];
+		flushXmmOut();
 		eng.rip = s[STATE_OFF.RIP >>> 3];
 		eng.rflags = s[STATE_OFF.RFLAGS >>> 3];
 		eng.tsc = (eng.tsc + BigInt(totalExecuted)) & MASK64;
@@ -1612,7 +1839,23 @@ export class X64WasmJit {
 		const physPage = paddr & ~0xFFFn;
 		const key = `${isUser ? 'u' : 'k'}:${startRip.toString(16)}:${paddr.toString(16)}`;
 		const cached = this.blocks.get(key);
-		if (cached) return cached;
+		if (cached) {
+			if (cached.secondPhysPage >= 0n) {
+				try {
+					const nextPageVaddr = ((startRip & ~0xFFFn) + 0x1000n) & MASK64;
+					const p2 = this.engine.mmu.translate(nextPageVaddr, 'exec', isUser ? 3 : 0);
+					if ((p2 & ~0xFFFn) !== cached.secondPhysPage) {
+						this.blocks.delete(key);
+					} else {
+						return cached;
+					}
+				} catch {
+					return null;
+				}
+			} else {
+				return cached;
+			}
+		}
 		if (this.uncompilable.has(key)) return null;
 
 		const hits = (this.hitCounts.get(key) ?? 0) + 1;
@@ -1642,6 +1885,18 @@ export class X64WasmJit {
 			this.jitCodePages.add(physPage);
 			this.clearTlbWriteForPhysPage(physPage);
 		}
+		if (compiled.secondPhysPage >= 0n) {
+			let pageSet2 = this.blocksByPage.get(compiled.secondPhysPage);
+			if (!pageSet2) {
+				pageSet2 = new Set();
+				this.blocksByPage.set(compiled.secondPhysPage, pageSet2);
+			}
+			pageSet2.add(compiled);
+			if (!this.jitCodePages.has(compiled.secondPhysPage)) {
+				this.jitCodePages.add(compiled.secondPhysPage);
+				this.clearTlbWriteForPhysPage(compiled.secondPhysPage);
+			}
+		}
 		this.stats.compiledBlocks++;
 		return compiled;
 	}
@@ -1654,12 +1909,29 @@ export class X64WasmJit {
 		isUser: boolean,
 	): CompiledX64Block | null {
 		const pageOff = Number(startRip & 0xFFFn);
-		const maxBytes = Math.min(0x1000 - pageOff, 256);
+		const firstPageBytes = Math.min(0x1000 - pageOff, 512);
+		let maxBytes = firstPageBytes;
+		let secondPhysPage = -1n;
+		if (firstPageBytes < 512) {
+			const nextPageVaddr = ((startRip & ~0xFFFn) + 0x1000n) & MASK64;
+			try {
+				const p2 = this.engine.mmu.translate(nextPageVaddr, 'exec', isUser ? 3 : 0);
+				secondPhysPage = p2 & ~0xFFFn;
+				maxBytes = 512;
+			} catch {
+				// Second page not mapped; stay within first page.
+			}
+		}
 		if (maxBytes <= 0) return null;
 
 		const codeBuf = new Uint8Array(maxBytes);
-		for (let i = 0; i < maxBytes; i++) {
+		for (let i = 0; i < firstPageBytes; i++) {
 			codeBuf[i] = this.engine.phys.readU8(physStart + BigInt(i));
+		}
+		if (secondPhysPage >= 0n) {
+			for (let i = firstPageBytes; i < maxBytes; i++) {
+				codeBuf[i] = this.engine.phys.readU8(secondPhysPage + BigInt(i - firstPageBytes));
+			}
 		}
 
 		const body = new X64WasmEmitter(this.metaBase);
@@ -1669,6 +1941,7 @@ export class X64WasmJit {
 		let sideExits = 0;
 		let terminated = false;
 		let hadInterruptOp = false;
+		let usesXmm = false;
 		let blockTargetRip = -1n;
 		let blockFallthroughRip = -1n;
 
@@ -1939,7 +2212,7 @@ export class X64WasmJit {
 				continue;
 			}
 
-			if (p.rep !== 0) { cursor = instrStart; body.truncate(codeMark); break; }
+			if (p.rep !== 0 && op !== 0x0F) { cursor = instrStart; body.truncate(codeMark); break; }
 
 			// Flag ops: CLD (FC), STD (FD), CLC (F8), STC (F9), CMC (F5), CLI (FA), STI (FB)
 			if (op === 0xFC || op === 0xFD || op === 0xF8 || op === 0xF9 || op === 0xF5) {
@@ -2086,6 +2359,27 @@ export class X64WasmJit {
 				body.op(WASM.I64_AND);
 				body.localSet(LOC.TMP_RES);
 				body.emitLogicFlags(LOC.TMP_RES, sz);
+				instrCount++;
+				continue;
+			}
+
+			// MOV AL/rAX, moffs64 (0xA0, 0xA1) & MOV moffs64, AL/rAX (0xA2, 0xA3)
+			if (op >= 0xA0 && op <= 0xA3 && !p.lock) {
+				if (cursor + 8 > maxBytes) { cursor = instrStart; body.truncate(codeMark); break; }
+				const sz: 1 | 2 | 4 | 8 = (op & 1) === 0 ? 1 : opSize(p);
+				const addr = readU64();
+				const nextRip = (startRip + BigInt(cursor)) & MASK64;
+				body.i64Const(addr);
+				if (p.seg === 0x64) { body.localGet(LOC.FS_BASE); body.op(WASM.I64_ADD); }
+				else if (p.seg === 0x65) { body.localGet(LOC.GS_BASE); body.op(WASM.I64_ADD); }
+				if (op === 0xA0 || op === 0xA1) {
+					body.emitMemLoad(sz, this.inlineMem, isUser, instrRip);
+					body.localSet(LOC.TMP_RES);
+					body.emitWriteRegFromLocal(0, sz, p.hasRex, LOC.TMP_RES);
+				} else {
+					body.emitReadReg(0, sz, p.hasRex);
+					body.emitMemStore(sz, this.inlineMem, isUser, instrRip, nextRip);
+				}
 				instrCount++;
 				continue;
 			}
@@ -2297,13 +2591,13 @@ export class X64WasmJit {
 				continue;
 			}
 
-			// Shifts: SHL/SHR/SAR (0xC0, 0xC1, 0xD0, 0xD1, 0xD2, 0xD3)
+			// Shifts & Rotates: ROL/ROR/SHL/SHR/SAR (0xC0, 0xC1, 0xD0, 0xD1, 0xD2, 0xD3)
 			if ((op === 0xC0 || op === 0xC1 || op === 0xD0 || op === 0xD1 || op === 0xD2 || op === 0xD3) && !p.lock) {
 				const isByte = op === 0xC0 || op === 0xD0 || op === 0xD2;
 				const sz: 1 | 2 | 4 | 8 = isByte ? 1 : opSize(p);
 				const m = decodeModRm(p);
 				const mode = m ? (m.reg & 7) : -1;
-				if (!m || (mode !== 4 && mode !== 5 && mode !== 7)) {
+				if (!m || (mode !== 0 && mode !== 1 && mode !== 4 && mode !== 5 && mode !== 7)) {
 					cursor = instrStart; body.truncate(codeMark); break;
 				}
 				let imm = 1;
@@ -2341,12 +2635,12 @@ export class X64WasmJit {
 				continue;
 			}
 
-			// Group 3: TEST (/0,/1), NOT (/2), NEG (/3) (0xF6, 0xF7)
+			// Group 3: TEST (/0,/1), NOT (/2), NEG (/3), MUL (/4) (0xF6, 0xF7)
 			if (op === 0xF6 || op === 0xF7) {
 				const sz: 1 | 2 | 4 | 8 = op === 0xF6 ? 1 : opSize(p);
 				const m = decodeModRm(p);
 				const sub = m ? (m.reg & 7) : -1;
-				if (!m || sub > 3 || (p.lock && (!m.isMem || sub < 2))) {
+				if (!m || sub > 4 || (sub === 4 && (op === 0xF6 || sz === 2 || p.lock)) || (p.lock && (!m.isMem || sub < 2))) {
 					cursor = instrStart; body.truncate(codeMark); break;
 				}
 				if (sub === 0 || sub === 1) {
@@ -2366,7 +2660,7 @@ export class X64WasmJit {
 					body.op(WASM.I64_XOR);
 					body.localSet(LOC.TMP_RES);
 					emitStoreRm(m, sz, p, LOC.TMP_RES, instrRip, true, nextRip);
-				} else {
+				} else if (sub === 3) {
 					const nextRip = (startRip + BigInt(cursor)) & MASK64;
 					body.i64Const(0n);
 					body.localSet(LOC.TMP_A);
@@ -2374,6 +2668,113 @@ export class X64WasmJit {
 					body.localSet(LOC.TMP_B);
 					body.emitAlu(5, sz); // 0 - val
 					emitStoreRm(m, sz, p, LOC.TMP_RES, instrRip, true, nextRip);
+				} else {
+					// MUL r/m32 or r/m64 -> RDX:RAX = RAX * src; CF = OF = (hi != 0)
+					const nextRip = (startRip + BigInt(cursor)) & MASK64;
+					emitLoadRm(m, sz, p, nextRip, instrRip);
+					body.localSet(LOC.TMP_B);
+					if (sz === 4) {
+						body.emitReadReg(0, 4, false);
+						body.localGet(LOC.TMP_B);
+						body.op(WASM.I64_MUL);
+						body.localTee(LOC.TMP_RES);
+						body.i64Const(0xFFFFFFFFn);
+						body.op(WASM.I64_AND);
+						body.regSet(0);
+						body.localGet(LOC.TMP_RES);
+						body.i64Const(32n);
+						body.op(WASM.I64_SHR_U);
+						body.localTee(LOC.TMP_A); // hi32
+						body.regSet(2);
+					} else {
+						// 64x64 -> 128-bit unsigned mul via 32-bit limbs:
+						// TMP_A = aLo, MEM_VPN = aHi, TMP_C = bLo, TMP_RES = bHi
+						body.regGet(0);
+						body.i64Const(0xFFFFFFFFn);
+						body.op(WASM.I64_AND);
+						body.localSet(LOC.TMP_A);
+						body.regGet(0);
+						body.i64Const(32n);
+						body.op(WASM.I64_SHR_U);
+						body.localSet(LOC.MEM_VPN);
+						body.localGet(LOC.TMP_B);
+						body.i64Const(0xFFFFFFFFn);
+						body.op(WASM.I64_AND);
+						body.localSet(LOC.TMP_C);
+						body.localGet(LOC.TMP_B);
+						body.i64Const(32n);
+						body.op(WASM.I64_SHR_U);
+						body.localSet(LOC.TMP_RES);
+
+						// p0 = aLo * bLo -> MEM_ADDR; p1 = aLo * bHi -> TMP_B; p2 = aHi * bLo -> MEM_VAL
+						body.localGet(LOC.TMP_A);
+						body.localGet(LOC.TMP_C);
+						body.op(WASM.I64_MUL);
+						body.localSet(LOC.MEM_ADDR);
+						body.localGet(LOC.TMP_A);
+						body.localGet(LOC.TMP_RES);
+						body.op(WASM.I64_MUL);
+						body.localSet(LOC.TMP_B);
+						body.localGet(LOC.MEM_VPN);
+						body.localGet(LOC.TMP_C);
+						body.op(WASM.I64_MUL);
+						body.localSet(LOC.MEM_VAL);
+
+						// mid = (p0 >> 32) + (p1 & 0xFFFFFFFF) + (p2 & 0xFFFFFFFF) -> TMP_C
+						body.localGet(LOC.MEM_ADDR);
+						body.i64Const(32n);
+						body.op(WASM.I64_SHR_U);
+						body.localGet(LOC.TMP_B);
+						body.i64Const(0xFFFFFFFFn);
+						body.op(WASM.I64_AND);
+						body.op(WASM.I64_ADD);
+						body.localGet(LOC.MEM_VAL);
+						body.i64Const(0xFFFFFFFFn);
+						body.op(WASM.I64_AND);
+						body.op(WASM.I64_ADD);
+						body.localSet(LOC.TMP_C);
+
+						// RAX = (p0 & 0xFFFFFFFF) | ((mid & 0xFFFFFFFF) << 32)
+						body.localGet(LOC.MEM_ADDR);
+						body.i64Const(0xFFFFFFFFn);
+						body.op(WASM.I64_AND);
+						body.localGet(LOC.TMP_C);
+						body.i64Const(32n);
+						body.op(WASM.I64_SHL);
+						body.op(WASM.I64_OR);
+						body.regSet(0);
+
+						// RDX = (aHi * bHi) + (p1 >> 32) + (p2 >> 32) + (mid >> 32) -> TMP_A
+						body.localGet(LOC.MEM_VPN);
+						body.localGet(LOC.TMP_RES);
+						body.op(WASM.I64_MUL);
+						body.localGet(LOC.TMP_B);
+						body.i64Const(32n);
+						body.op(WASM.I64_SHR_U);
+						body.op(WASM.I64_ADD);
+						body.localGet(LOC.MEM_VAL);
+						body.i64Const(32n);
+						body.op(WASM.I64_SHR_U);
+						body.op(WASM.I64_ADD);
+						body.localGet(LOC.TMP_C);
+						body.i64Const(32n);
+						body.op(WASM.I64_SHR_U);
+						body.op(WASM.I64_ADD);
+						body.localTee(LOC.TMP_A);
+						body.regSet(2);
+					}
+					// CF = OF = (TMP_A !== 0n)
+					body.localGet(LOC.RFLAGS);
+					body.i64Const(BigInt(~(F_CF | F_OF)));
+					body.op(WASM.I64_AND);
+					body.i64Const(BigInt(F_CF | F_OF));
+					body.i64Const(0n);
+					body.localGet(LOC.TMP_A);
+					body.i64Const(0n);
+					body.op(WASM.I64_NE);
+					body.op(WASM.SELECT);
+					body.op(WASM.I64_OR);
+					body.localSet(LOC.RFLAGS);
 				}
 				instrCount++;
 				continue;
@@ -2441,13 +2842,318 @@ export class X64WasmJit {
 
 			// Two-byte 0x0F opcodes
 			if (op === 0x0F) {
-				if (cursor >= maxBytes || p.lock) { cursor = instrStart; body.truncate(codeMark); break; }
+				if (cursor >= maxBytes) { cursor = instrStart; body.truncate(codeMark); break; }
 				const op2 = readU8();
+				const lockAllowed0F = op2 === 0xAB || op2 === 0xB3 || op2 === 0xBB || op2 === 0xBA;
+				if (p.lock && !lockAllowed0F) { cursor = instrStart; body.truncate(codeMark); break; }
 
-				// Multi-byte NOP (0F 1F /0)
-				if (op2 === 0x1F) {
+				// SSE 128-bit moves: MOVDQU (F3 0F 6F/7F), MOVDQA (66 0F 6F/7F), MOVUPS (0F 10/11), MOVAPS (0F 28/29)
+				const isSse128Load =
+					((op2 === 0x10 || op2 === 0x28) && p.rep === 0 && !p.op16) ||
+					(op2 === 0x6F && (p.rep === 0xF3 || (p.rep === 0 && p.op16)));
+				const isSse128Store =
+					((op2 === 0x11 || op2 === 0x29) && p.rep === 0 && !p.op16) ||
+					(op2 === 0x7F && (p.rep === 0xF3 || (p.rep === 0 && p.op16)));
+				if (isSse128Load || isSse128Store) {
 					const m = decodeModRm(p);
 					if (!m) { cursor = instrStart; body.truncate(codeMark); break; }
+					const nextRip = (startRip + BigInt(cursor)) & MASK64;
+					const dstOff = STATE_OFF.XMM + m.reg * 16;
+					if (isSse128Load) {
+						if (!m.isMem) {
+							const srcOff = STATE_OFF.XMM + m.rm * 16;
+							body.loadStateI64(srcOff);
+							body.localSet(LOC.TMP_A);
+							body.loadStateI64(srcOff + 8);
+							body.localSet(LOC.TMP_B);
+						} else {
+							body.emitEffAddr(m, nextRip, p.seg);
+							body.localGet(LOC.TMP_ADDR);
+							body.emitMemLoad(8, this.inlineMem, isUser, instrRip);
+							body.localSet(LOC.TMP_A);
+							body.localGet(LOC.TMP_ADDR);
+							body.i64Const(8n);
+							body.op(WASM.I64_ADD);
+							body.emitMemLoad(8, this.inlineMem, isUser, instrRip);
+							body.localSet(LOC.TMP_B);
+						}
+						body.storeStateI64(dstOff, LOC.TMP_A);
+						body.storeStateI64(dstOff + 8, LOC.TMP_B);
+					} else {
+						body.loadStateI64(dstOff);
+						body.localSet(LOC.TMP_A);
+						body.loadStateI64(dstOff + 8);
+						body.localSet(LOC.TMP_B);
+						if (!m.isMem) {
+							const rmOff = STATE_OFF.XMM + m.rm * 16;
+							body.storeStateI64(rmOff, LOC.TMP_A);
+							body.storeStateI64(rmOff + 8, LOC.TMP_B);
+						} else {
+							body.emitEffAddr(m, nextRip, p.seg);
+							body.localGet(LOC.TMP_ADDR);
+							body.localGet(LOC.TMP_A);
+							body.emitMemStore(8, this.inlineMem, isUser, instrRip, nextRip);
+							body.localGet(LOC.TMP_ADDR);
+							body.i64Const(8n);
+							body.op(WASM.I64_ADD);
+							body.localGet(LOC.TMP_B);
+							body.emitMemStore(8, this.inlineMem, isUser, instrRip, nextRip);
+						}
+					}
+					usesXmm = true;
+					instrCount++;
+					continue;
+				}
+
+				// Reject REP prefix for all other 0x0F opcodes.
+				if (p.rep !== 0) { cursor = instrStart; body.truncate(codeMark); break; }
+
+				// MOVD / MOVQ xmm, r/m32|64 (66 0F 6E) & MOVD / MOVQ r/m32|64, xmm (66 0F 7E)
+				if ((op2 === 0x6E || op2 === 0x7E) && p.op16) {
+					const m = decodeModRm(p);
+					if (!m) { cursor = instrStart; body.truncate(codeMark); break; }
+					const nextRip = (startRip + BigInt(cursor)) & MASK64;
+					const sz: 4 | 8 = p.rexW ? 8 : 4;
+					const xmmOff = STATE_OFF.XMM + m.reg * 16;
+					if (op2 === 0x6E) {
+						emitLoadRm(m, sz, p, nextRip, instrRip);
+						body.localSet(LOC.TMP_A);
+						body.storeStateI64(xmmOff, LOC.TMP_A);
+						body.storeStateI64Const(xmmOff + 8, 0n);
+					} else {
+						body.loadStateI64(xmmOff);
+						if (sz === 4) {
+							body.i64Const(0xFFFFFFFFn);
+							body.op(WASM.I64_AND);
+						}
+						body.localSet(LOC.TMP_RES);
+						emitStoreRm(m, sz, p, LOC.TMP_RES, instrRip, false, nextRip);
+					}
+					usesXmm = true;
+					instrCount++;
+					continue;
+				}
+
+				// MOVLHPS xmm, xmm (0F 16, reg-reg, !op16)
+				if (op2 === 0x16 && !p.op16) {
+					const m = decodeModRm(p);
+					if (!m || m.isMem) { cursor = instrStart; body.truncate(codeMark); break; }
+					body.loadStateI64(STATE_OFF.XMM + m.rm * 16);
+					body.localSet(LOC.TMP_A);
+					body.storeStateI64(STATE_OFF.XMM + m.reg * 16 + 8, LOC.TMP_A);
+					usesXmm = true;
+					instrCount++;
+					continue;
+				}
+
+				// XORPS/XORPD (0F 57) & PXOR (66 0F EF)
+				if (op2 === 0x57 || (op2 === 0xEF && p.op16)) {
+					const m = decodeModRm(p);
+					if (!m) { cursor = instrStart; body.truncate(codeMark); break; }
+					const nextRip = (startRip + BigInt(cursor)) & MASK64;
+					const dstOff = STATE_OFF.XMM + m.reg * 16;
+					if (!m.isMem && m.reg === m.rm) {
+						body.storeStateI64Const(dstOff, 0n);
+						body.storeStateI64Const(dstOff + 8, 0n);
+					} else {
+						if (!m.isMem) {
+							const srcOff = STATE_OFF.XMM + m.rm * 16;
+							body.loadStateI64(srcOff);
+							body.localSet(LOC.TMP_A);
+							body.loadStateI64(srcOff + 8);
+							body.localSet(LOC.TMP_B);
+						} else {
+							body.emitEffAddr(m, nextRip, p.seg);
+							body.localGet(LOC.TMP_ADDR);
+							body.emitMemLoad(8, this.inlineMem, isUser, instrRip);
+							body.localSet(LOC.TMP_A);
+							body.localGet(LOC.TMP_ADDR);
+							body.i64Const(8n);
+							body.op(WASM.I64_ADD);
+							body.emitMemLoad(8, this.inlineMem, isUser, instrRip);
+							body.localSet(LOC.TMP_B);
+						}
+						body.loadStateI64(dstOff);
+						body.localGet(LOC.TMP_A);
+						body.op(WASM.I64_XOR);
+						body.localSet(LOC.TMP_A);
+						body.loadStateI64(dstOff + 8);
+						body.localGet(LOC.TMP_B);
+						body.op(WASM.I64_XOR);
+						body.localSet(LOC.TMP_B);
+						body.storeStateI64(dstOff, LOC.TMP_A);
+						body.storeStateI64(dstOff + 8, LOC.TMP_B);
+					}
+					usesXmm = true;
+					instrCount++;
+					continue;
+				}
+
+				// PREFETCHh (0F 18 /0..3) & Multi-byte NOP (0F 1F /0)
+				if (op2 === 0x18 || op2 === 0x1F) {
+					const m = decodeModRm(p);
+					if (!m) { cursor = instrStart; body.truncate(codeMark); break; }
+					instrCount++;
+					continue;
+				}
+
+				// LFENCE (0F AE E8..EF), MFENCE (0F AE F0..F7), SFENCE (0F AE F8..FF)
+				if (op2 === 0xAE && !p.op16) {
+					if (cursor >= maxBytes) { cursor = instrStart; body.truncate(codeMark); break; }
+					const modrm = codeBuf[cursor];
+					if ((modrm & 0xC0) === 0xC0 && ((modrm >> 3) & 7) >= 5) {
+						cursor++;
+						instrCount++;
+						continue;
+					}
+					cursor = instrStart; body.truncate(codeMark); break;
+				}
+
+				// BT (0F A3), BTS (0F AB), BTR (0F B3), BTC (0F BB), and Group 8 (0F BA /4..7)
+				if (op2 === 0xA3 || op2 === 0xAB || op2 === 0xB3 || op2 === 0xBB || op2 === 0xBA) {
+					const sz = opSize(p);
+					const m = decodeModRm(p);
+					if (!m) { cursor = instrStart; body.truncate(codeMark); break; }
+					let btKind = op2;
+					let isImm = false;
+					let immVal = 0;
+					if (op2 === 0xBA) {
+						const sub = m.reg & 7;
+						if (sub < 4) { cursor = instrStart; body.truncate(codeMark); break; }
+						if (cursor + 1 > maxBytes) { cursor = instrStart; body.truncate(codeMark); break; }
+						immVal = readU8();
+						btKind = sub === 4 ? 0xA3 : sub === 5 ? 0xAB : sub === 6 ? 0xB3 : 0xBB;
+						isImm = true;
+					}
+					if (p.lock && (!m.isMem || btKind === 0xA3)) { cursor = instrStart; body.truncate(codeMark); break; }
+					const nextRip = (startRip + BigInt(cursor)) & MASK64;
+					const bits = sz * 8;
+					const bitShift = sz === 8 ? 6n : sz === 4 ? 5n : 4n;
+					const log2Sz = sz === 8 ? 3n : sz === 4 ? 2n : 1n;
+
+					if (isImm) {
+						const bitPos = BigInt(immVal & (bits - 1));
+						emitLoadRm(m, sz, p, nextRip, instrRip);
+						body.localTee(LOC.TMP_A);
+						body.i64Const(bitPos);
+						body.op(WASM.I64_SHR_U);
+						body.i64Const(1n);
+						body.op(WASM.I64_AND);
+						body.localSet(LOC.TMP_C); // CF (0 or 1)
+						if (btKind !== 0xA3) {
+							const bitMask = 1n << bitPos;
+							body.localGet(LOC.TMP_A);
+							if (btKind === 0xAB) { body.i64Const(bitMask); body.op(WASM.I64_OR); }
+							else if (btKind === 0xB3) { body.i64Const(~bitMask); body.op(WASM.I64_AND); }
+							else { body.i64Const(bitMask); body.op(WASM.I64_XOR); }
+							body.localSet(LOC.TMP_RES);
+							emitStoreRm(m, sz, p, LOC.TMP_RES, instrRip, true, nextRip);
+						}
+					} else {
+						// Sign-extend bit index from sz to i64 -> TMP_B
+						body.emitReadReg(m.reg, sz, p.hasRex);
+						if (sz === 4) {
+							body.op(WASM.I32_WRAP_I64);
+							body.op(WASM.I64_EXTEND_I32_S);
+						} else if (sz === 2) {
+							body.i64Const(48n);
+							body.op(WASM.I64_SHL);
+							body.i64Const(48n);
+							body.op(WASM.I64_SHR_S);
+						}
+						body.localSet(LOC.TMP_B);
+
+						if (!m.isMem) {
+							body.emitReadReg(m.rm, sz, p.hasRex);
+							body.localSet(LOC.TMP_A);
+						} else {
+							body.emitEffAddr(m, nextRip, p.seg);
+							// TMP_ADDR += (TMP_B >>s bitShift) << log2Sz
+							body.localGet(LOC.TMP_ADDR);
+							body.localGet(LOC.TMP_B);
+							body.i64Const(bitShift);
+							body.op(WASM.I64_SHR_S);
+							body.i64Const(log2Sz);
+							body.op(WASM.I64_SHL);
+							body.op(WASM.I64_ADD);
+							body.localTee(LOC.TMP_ADDR);
+							body.emitMemLoad(sz, this.inlineMem, isUser, instrRip);
+							body.localSet(LOC.TMP_A);
+						}
+
+						// bitPos = TMP_B & (bits - 1) -> TMP_B
+						body.localGet(LOC.TMP_B);
+						body.i64Const(BigInt(bits - 1));
+						body.op(WASM.I64_AND);
+						body.localTee(LOC.TMP_B);
+						body.localGet(LOC.TMP_A);
+						body.localGet(LOC.TMP_B);
+						body.op(WASM.I64_SHR_U);
+						body.i64Const(1n);
+						body.op(WASM.I64_AND);
+						body.localSet(LOC.TMP_C); // CF (0 or 1)
+						// Drop extra TMP_B from localTee: actually let's avoid extra stack item!
+						body.op(0x1A); // DROP
+
+						if (btKind !== 0xA3) {
+							// bitMask = 1n << TMP_B
+							body.i64Const(1n);
+							body.localGet(LOC.TMP_B);
+							body.op(WASM.I64_SHL);
+							body.localSet(LOC.TMP_B);
+							body.localGet(LOC.TMP_A);
+							if (btKind === 0xAB) { body.localGet(LOC.TMP_B); body.op(WASM.I64_OR); }
+							else if (btKind === 0xB3) { body.localGet(LOC.TMP_B); body.i64Const(-1n); body.op(WASM.I64_XOR); body.op(WASM.I64_AND); }
+							else { body.localGet(LOC.TMP_B); body.op(WASM.I64_XOR); }
+							body.localSet(LOC.TMP_RES);
+							emitStoreRm(m, sz, p, LOC.TMP_RES, instrRip, true, nextRip);
+						}
+					}
+
+					// Update CF in RFLAGS
+					body.localGet(LOC.RFLAGS);
+					body.i64Const(BigInt(~F_CF));
+					body.op(WASM.I64_AND);
+					body.localGet(LOC.TMP_C);
+					body.op(WASM.I64_OR);
+					body.localSet(LOC.RFLAGS);
+					instrCount++;
+					continue;
+				}
+
+				// BSF (0F BC) / BSR (0F BD) r, r/m
+				if (op2 === 0xBC || op2 === 0xBD) {
+					const sz = opSize(p);
+					const m = decodeModRm(p);
+					if (!m) { cursor = instrStart; body.truncate(codeMark); break; }
+					const nextRip = (startRip + BigInt(cursor)) & MASK64;
+					emitLoadRm(m, sz, p, nextRip, instrRip);
+					body.localTee(LOC.TMP_A);
+					body.op(WASM.I64_EQZ);
+					body.code.push(WASM.IF, WASM.BLOCK_VOID);
+					// src == 0: ZF = 1, dest unchanged
+					body.localGet(LOC.RFLAGS);
+					body.i64Const(BigInt(F_ZF));
+					body.op(WASM.I64_OR);
+					body.localSet(LOC.RFLAGS);
+					body.op(WASM.ELSE);
+					// src != 0: ZF = 0, dest = ctz(src) or (63 - clz(src))
+					body.localGet(LOC.RFLAGS);
+					body.i64Const(BigInt(~F_ZF));
+					body.op(WASM.I64_AND);
+					body.localSet(LOC.RFLAGS);
+					if (op2 === 0xBC) {
+						body.localGet(LOC.TMP_A);
+						body.op(WASM.I64_CTZ);
+					} else {
+						body.i64Const(63n);
+						body.localGet(LOC.TMP_A);
+						body.op(WASM.I64_CLZ);
+						body.op(WASM.I64_SUB);
+					}
+					body.localSet(LOC.TMP_RES);
+					body.emitWriteRegFromLocal(m.reg, sz, p.hasRex, LOC.TMP_RES);
+					body.op(WASM.END);
 					instrCount++;
 					continue;
 				}
@@ -2518,6 +3224,71 @@ export class X64WasmJit {
 					}
 					body.localSet(LOC.TMP_RES);
 					body.emitWriteRegFromLocal(m.reg, dstSz, p.hasRex, LOC.TMP_RES);
+					instrCount++;
+					continue;
+				}
+
+				// MOVNTI m32/m64, r32/r64 (0F C3 /r)
+				if (op2 === 0xC3 && !p.op16) {
+					const sz: 4 | 8 = p.rexW ? 8 : 4;
+					const m = decodeModRm(p);
+					if (!m || !m.isMem) { cursor = instrStart; body.truncate(codeMark); break; }
+					const nextRip = (startRip + BigInt(cursor)) & MASK64;
+					body.emitReadReg(m.reg, sz, p.hasRex);
+					body.localSet(LOC.TMP_RES);
+					emitStoreRm(m, sz, p, LOC.TMP_RES, instrRip, false, nextRip);
+					instrCount++;
+					continue;
+				}
+
+				// BSWAP r32/r64 (0F C8..CF)
+				if (op2 >= 0xC8 && op2 <= 0xCF && !p.op16) {
+					const r = (op2 & 7) | (p.rexB ? 8 : 0);
+					const emitBswap32 = (): void => {
+						// Expects i32 on stack -> leaves byte-swapped i32 on stack (uses TMP_I32).
+						body.localTee(LOC.TMP_I32);
+						body.i32Const(24);
+						body.op(WASM.I32_SHL);
+						body.localGet(LOC.TMP_I32);
+						body.i32Const(0xFF00);
+						body.op(WASM.I32_AND);
+						body.i32Const(8);
+						body.op(WASM.I32_SHL);
+						body.op(WASM.I32_OR);
+						body.localGet(LOC.TMP_I32);
+						body.i32Const(8);
+						body.op(WASM.I32_SHR_U);
+						body.i32Const(0xFF00);
+						body.op(WASM.I32_AND);
+						body.op(WASM.I32_OR);
+						body.localGet(LOC.TMP_I32);
+						body.i32Const(24);
+						body.op(WASM.I32_SHR_U);
+						body.op(WASM.I32_OR);
+					};
+					if (p.rexW) {
+						// 64-bit BSWAP: (bswap32(lo) << 32) | bswap32(hi)
+						body.regGet(r);
+						body.op(WASM.I32_WRAP_I64);
+						emitBswap32();
+						body.op(WASM.I64_EXTEND_I32_U);
+						body.i64Const(32n);
+						body.op(WASM.I64_SHL);
+						body.regGet(r);
+						body.i64Const(32n);
+						body.op(WASM.I64_SHR_U);
+						body.op(WASM.I32_WRAP_I64);
+						emitBswap32();
+						body.op(WASM.I64_EXTEND_I32_U);
+						body.op(WASM.I64_OR);
+						body.regSet(r);
+					} else {
+						body.regGet(r);
+						body.op(WASM.I32_WRAP_I64);
+						emitBswap32();
+						body.op(WASM.I64_EXTEND_I32_U);
+						body.regSet(r);
+					}
 					instrCount++;
 					continue;
 				}
@@ -2651,6 +3422,21 @@ export class X64WasmJit {
 				break;
 			}
 
+			// LEAVE (0xC9)
+			if (op === 0xC9 && !p.op16) {
+				body.regGet(5); // RBP
+				body.regSet(4); // RSP = RBP
+				body.regGet(4);
+				body.emitMemLoad(8, this.inlineMem, isUser, instrRip);
+				body.regSet(5); // RBP = [RSP]
+				body.regGet(4);
+				body.i64Const(8n);
+				body.op(WASM.I64_ADD);
+				body.regSet(4); // RSP += 8
+				instrCount++;
+				continue;
+			}
+
 			// RET (0xC3) / RET imm16 (0xC2)
 			if ((op === 0xC3 || op === 0xC2) && !p.op16) {
 				let popBytes = 8n;
@@ -2678,6 +3464,7 @@ export class X64WasmJit {
 
 		if (instrCount === 0) return null;
 		const endRip = (startRip + BigInt(cursor)) & MASK64;
+		if (cursor <= firstPageBytes) secondPhysPage = -1n;
 		if (!terminated) blockFallthroughRip = endRip;
 
 		// Assemble full function: prologue + loop/superblock wrapper + epilogue.
@@ -2752,7 +3539,7 @@ export class X64WasmJit {
 		full.localGet(LOC.ITERS);
 
 		try {
-			const bytes = buildX64WasmModuleBytes(full.code, this.memPages);
+			const bytes = buildX64WasmModuleBytes(full.code, this.memPages, this.isShared);
 			const mod = new WebAssembly.Module(bytes as unknown as BufferSource);
 			const inst = new WebAssembly.Instance(mod, isUser ? this.userImports : this.kernelImports);
 			const fn = inst.exports.run as (maxInstrs: number) => number;
@@ -2761,11 +3548,13 @@ export class X64WasmJit {
 				startRip,
 				endRip,
 				physPage,
+				secondPhysPage,
 				physStart,
 				physEnd: physStart + BigInt(cursor),
 				instrCount,
 				isSelfLoop,
 				isUser,
+				usesXmm,
 				cacheGen: this.cacheGen,
 				targetRip: blockTargetRip,
 				fallthroughRip: blockFallthroughRip,

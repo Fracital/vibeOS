@@ -356,6 +356,17 @@ export class Cpu16 {
 			writePort16: (port: number, val: number) => mem.out16(port, val),
 			writePort32: (port: number, val: number) => mem.out32(port, val),
 		};
+		const x64MetaBase = mem.allocX64MetaBase();
+		if (mem.wasmMemory !== null && x64MetaBase !== null) {
+			const host = phys as unknown as {
+				wasmMemory?: WebAssembly.Memory;
+				ramSize?: number;
+				metaBase?: number;
+			};
+			host.wasmMemory = mem.wasmMemory;
+			host.ramSize = mem.ramSize;
+			host.metaBase = x64MetaBase;
+		}
 		const eng = new X64Engine(phys);
 		eng.onCpuid = (leaf: number, subleaf: number) => this.queryCpuid(leaf, subleaf);
 		eng.onMsrRead = (msrId: number) => this.readMsrU64(msrId);

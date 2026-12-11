@@ -369,3 +369,85 @@ test('3. Benchmark: X64WasmJit vs BigInt interpreter MIPS on hot 64-bit loops', 
 	);
 	assert.ok(memJit.mips > memInterp.mips * 10, `Expected >10x memory loop speedup, got ${(memJit.mips / memInterp.mips).toFixed(1)}x`);
 });
+
+test('4. X64WasmJit matches interpreter on ROL/ROR, MOVNTI, BSWAP, MUL, BT/BTS/BTR/BTC, BSF/BSR, SSE moves, PREFETCH/LFENCE, cross-page', () => {
+	// Place code starting at 0x10FF8 so it spans the 0x10FFF -> 0x11000 page boundary!
+	const code = [
+		// ROL/ROR 32-bit & 64-bit & 8-bit & 16-bit + count=1 (OF) + CL
+		0xC1, 0xC8, 0x07,                   // ror eax, 7
+		0x48, 0xC1, 0xC0, 0x11,             // rol rax, 17
+		0x49, 0xD3, 0xC0,                   // rol r8, cl
+		0xD0, 0xC3,                         // rol bl, 1
+		0x66, 0xD1, 0xCB,                   // ror bx, 1
+		// BSWAP 32-bit & 64-bit
+		0x0F, 0xC8,                         // bswap eax
+		0x48, 0x0F, 0xCA,                   // bswap rdx
+		// MOVNTI 32-bit & 64-bit
+		0x0F, 0xC3, 0x07,                   // movnti [rdi], eax
+		0x48, 0x0F, 0xC3, 0x57, 0x08,       // movnti [rdi+8], rdx
+		// MUL 32-bit & 64-bit
+		0xF7, 0xE3,                         // mul ebx
+		0x48, 0xF7, 0xE1,                   // mul rcx
+		// BT / BTS / BTR / BTC (imm8 + reg + mem)
+		0x0F, 0xBA, 0xF0, 0x1F,             // btr eax, 31
+		0x48, 0x0F, 0xBA, 0xEB, 0x05,       // bts rbx, 5
+		0x48, 0x0F, 0xA3, 0x0F,             // bt [rdi], rcx
+		0x48, 0x0F, 0xBB, 0x57, 0x08,       // btc [rdi+8], rdx
+		// BSF / BSR
+		0x48, 0x0F, 0xBC, 0xF0,             // bsf rsi, rax
+		0x48, 0x0F, 0xBD, 0xD9,             // bsr rbx, rcx
+		// PREFETCH + LFENCE + MFENCE + SFENCE
+		0x0F, 0x18, 0x07,                   // prefetchnta [rdi]
+		0x0F, 0xAE, 0xE8,                   // lfence
+		0x0F, 0xAE, 0xF0,                   // mfence
+		0x0F, 0xAE, 0xF8,                   // sfence
+		// SSE: XORPS, MOVQ xmm, r64, MOVLHPS, MOVAPS/MOVUPS/MOVDQU/MOVDQA
+		0x0F, 0x57, 0xC0,                   // xorps xmm0, xmm0
+		0x66, 0x48, 0x0F, 0x6E, 0xC8,       // movq xmm1, rax
+		0x0F, 0x16, 0xC9,                   // movlhps xmm1, xmm1
+		0x0F, 0x11, 0x4F, 0x10,             // movups [rdi+0x10], xmm1
+		0xF3, 0x0F, 0x6F, 0x57, 0x10,       // movdqu xmm2, [rdi+0x10]
+		0x66, 0x0F, 0x7F, 0x57, 0x20,       // movdqa [rdi+0x20], xmm2
+		0x0F, 0x29, 0x47, 0x30,             // movaps [rdi+0x30], xmm0
+		0x66, 0x48, 0x0F, 0x7E, 0xD0,       // movq rax, xmm2
+		// MOV moffs64, RAX & MOV RAX, moffs64
+		0x48, 0xA3, 0x40, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, // mov [0x20040], rax
+		0x48, 0xA1, 0x40, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, // mov rax, [0x20040]
+		0xF4,                               // hlt
+	];
+
+	const runCase = (enableJit) => {
+		const phys = new SimplePhysMemory(16 * 1024 * 1024);
+		const cpu = new X64Engine(phys);
+		setupIdentity4LevelPaging(phys, cpu);
+		cpu.jit.enabled = enableJit;
+		cpu.jit.hotThreshold = 1;
+		phys.loadBytes(0x10FF8n, code);
+		cpu.rip = 0x10FF8n;
+		cpu.regs[REG_RAX] = 0xF123456789ABCDEFn;
+		cpu.regs[REG_RBX] = 0x0000000087654321n;
+		cpu.regs[REG_RCX] = 0x0000000000000013n;
+		cpu.regs[REG_RDX] = 0x0123456789ABCDEFn;
+		cpu.regs[REG_RDI] = 0x20000n;
+		cpu.regs[REG_R8] = 0xCAFEBABEDEADBEEFn;
+		cpu.run(200);
+		return { phys, cpu };
+	};
+
+	const interp = runCase(false);
+	const jit = runCase(true);
+	assertX64Equal(interp.cpu, jit.cpu, 'New x64 opcodes + cross-page JIT vs Interpreter');
+	assert.ok(jit.cpu.jit.getStats().jitExecutions >= 1, 'Expected JIT to execute cross-page block');
+	assert.equal(jit.cpu.jit.getStats().jitInstructions, 31, 'Expected all 31 non-HLT instructions to run in JIT');
+	for (let off = 0n; off < 0x50n; off += 8n) {
+		assert.equal(
+			jit.phys.readU64(0x20000n + off),
+			interp.phys.readU64(0x20000n + off),
+			`Memory mismatch at +0x${off.toString(16)}`,
+		);
+	}
+	for (let i = 0; i < 4; i++) {
+		assert.equal(jit.cpu.getXmmU64(i, 0), interp.cpu.getXmmU64(i, 0), `XMM${i}.lo mismatch`);
+		assert.equal(jit.cpu.getXmmU64(i, 1), interp.cpu.getXmmU64(i, 1), `XMM${i}.hi mismatch`);
+	}
+});

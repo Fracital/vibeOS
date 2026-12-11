@@ -525,6 +525,8 @@ export interface Win32MenuSnapshot {
 export interface Win32TabControlSnapshot {
 	items: string[];
 	selectedIndex: number;
+	itemParams?: number[];
+	itemImages?: number[];
 }
 
 export interface Win32ListViewColumnSnapshot {
@@ -4404,8 +4406,44 @@ export class Win32HleSubsystem {
 			if (await this.crt.dispatch(cpu, dll, fn)) {
 				return;
 			}
-			this.dispatchMsvcrt(cpu, crtFn);
+			await this.dispatchMsvcrt(cpu, crtFn);
 			return;
+		}
+		if (dll === 'atlthunk.dll') {
+			if (fn === 'AtlThunk_AllocateData') {
+				const ptr = this.mem.heapAlloc(16, true);
+				this.returnStdcall(cpu, ptr, 0);
+				return;
+			}
+			if (fn === 'AtlThunk_InitData') {
+				const thunk = this.readArg(cpu, 0) >>> 0;
+				const proc = this.readArg(cpu, 1) >>> 0;
+				const firstContext = this.readArg(cpu, 2) >>> 0;
+				if (thunk >= 0x1000 && thunk + 16 <= this.mem.byteLength) {
+					// mov dword ptr [esp+4], firstContext ; jmp rel32 proc
+					this.mem.writeU8(thunk + 0, 0xc7);
+					this.mem.writeU8(thunk + 1, 0x44);
+					this.mem.writeU8(thunk + 2, 0x24);
+					this.mem.writeU8(thunk + 3, 0x04);
+					this.mem.writeU32(thunk + 4, firstContext);
+					this.mem.writeU8(thunk + 8, 0xe9);
+					const rel = (proc - (thunk + 13)) | 0;
+					this.mem.writeU32(thunk + 9, rel >>> 0);
+				}
+				this.returnStdcall(cpu, 0, 3);
+				return;
+			}
+			if (fn === 'AtlThunk_DataToCode') {
+				const thunk = this.readArg(cpu, 0) >>> 0;
+				this.returnStdcall(cpu, thunk, 1);
+				return;
+			}
+			if (fn === 'AtlThunk_FreeData') {
+				const thunk = this.readArg(cpu, 0) >>> 0;
+				if (thunk !== 0) this.mem.heapFree(thunk);
+				this.returnStdcall(cpu, 0, 1);
+				return;
+			}
 		}
 		if (dll === 'mingwm10.dll') {
 			if (fn === '__mingwthr_key_dtor' || fn === '__mingwthr_remove_key_dtor') {
@@ -7875,11 +7913,26 @@ export class Win32HleSubsystem {
 				return;
 			}
 
+			case 'RaiseException': {
+				await this.handleRaiseException(cpu);
+				return;
+			}
+
+			case 'RtlUnwind': {
+				await this.handleRtlUnwind(cpu);
+				return;
+			}
+
 			case 'IsProcessorFeaturePresent': {
 				const feat = this.readArg(cpu, 0);
 				// PF_FLOATING_POINT_PRECISION_ERRATA(0)=0, PF_MMX(3)=1, PF_XMMI(6)=1, PF_RDTSC(8)=1
 				const supported = feat === 3 || feat === 6 || feat === 8 || feat === 10;
 				this.returnStdcall(cpu, supported ? 1 : 0, 1);
+				return;
+			}
+
+			case 'SleepEx': {
+				this.returnStdcall(cpu, 0, 2);
 				return;
 			}
 
@@ -16015,23 +16068,71 @@ export class Win32HleSubsystem {
 
 		// SysTabControl32 (TCM_* = 0x1300..0x133F)
 		if (cls === 'systabcontrol32' || (msg >= 0x1300 && msg <= 0x1345)) {
-			if (!win.tabs) win.tabs = { items: [], selectedIndex: 0 };
+			if (!win.tabs) win.tabs = { items: [], selectedIndex: 0, itemParams: [], itemImages: [] };
+			if (!win.tabs.itemParams) win.tabs.itemParams = win.tabs.items.map(() => 0);
+			if (!win.tabs.itemImages) win.tabs.itemImages = win.tabs.items.map(() => -1);
 			switch (msg) {
 				case 0x1304: // TCM_GETITEMCOUNT
 					return win.tabs.items.length;
+				case 0x1305: // TCM_GETITEMA
+				case 0x133c: { // TCM_GETITEMW
+					const wide = msg === 0x133c || isWide;
+					const idx = wParam | 0;
+					if (idx < 0 || idx >= win.tabs.items.length || lParam === 0) return 0;
+					const mask = this.mem.readU32(lParam);
+					if ((mask & 1) !== 0) { // TCIF_TEXT
+						const pszText = this.mem.readU32(lParam + 12);
+						const cchTextMax = this.mem.readI32(lParam + 16);
+						if (pszText !== 0 && cchTextMax > 0) {
+							this.writeStr(pszText, win.tabs.items[idx] ?? '', wide, cchTextMax);
+						}
+					}
+					if ((mask & 2) !== 0) { // TCIF_IMAGE
+						this.mem.writeU32(lParam + 20, (win.tabs.itemImages[idx] ?? -1) >>> 0);
+					}
+					if ((mask & 8) !== 0) { // TCIF_PARAM
+						this.mem.writeU32(lParam + 24, (win.tabs.itemParams[idx] ?? 0) >>> 0);
+					}
+					return 1;
+				}
+				case 0x1306: // TCM_SETITEMA
+				case 0x133d: { // TCM_SETITEMW
+					const wide = msg === 0x133d || isWide;
+					const idx = wParam | 0;
+					if (idx < 0 || idx >= win.tabs.items.length || lParam === 0) return 0;
+					const mask = this.mem.readU32(lParam);
+					if ((mask & 1) !== 0) { // TCIF_TEXT
+						const pszText = this.mem.readU32(lParam + 12);
+						if (pszText !== 0) win.tabs.items[idx] = this.readStr(pszText, wide);
+					}
+					if ((mask & 2) !== 0) { // TCIF_IMAGE
+						win.tabs.itemImages[idx] = this.mem.readI32(lParam + 20);
+					}
+					if ((mask & 8) !== 0) { // TCIF_PARAM
+						win.tabs.itemParams[idx] = this.mem.readU32(lParam + 24);
+					}
+					this.emitWindowTree();
+					return 1;
+				}
 				case 0x1307: // TCM_INSERTITEMA
 				case 0x133e: { // TCM_INSERTITEMW
 					const wide = msg === 0x133e || isWide;
 					const idx = Math.max(0, Math.min(wParam | 0, win.tabs.items.length));
 					let text = `Tab ${idx + 1}`;
+					let itemImg = -1;
+					let itemParam = 0;
 					if (lParam !== 0) {
 						const mask = this.mem.readU32(lParam);
 						const pszText = this.mem.readU32(lParam + 12);
 						if ((mask & 1) !== 0 && pszText !== 0) {
 							text = this.readStr(pszText, wide);
 						}
+						if ((mask & 2) !== 0) itemImg = this.mem.readI32(lParam + 20);
+						if ((mask & 8) !== 0) itemParam = this.mem.readU32(lParam + 24);
 					}
 					win.tabs.items.splice(idx, 0, text);
+					win.tabs.itemImages.splice(idx, 0, itemImg);
+					win.tabs.itemParams.splice(idx, 0, itemParam);
 					this.emitWindowTree();
 					return idx;
 				}
@@ -16039,6 +16140,8 @@ export class Win32HleSubsystem {
 					const idx = wParam | 0;
 					if (idx >= 0 && idx < win.tabs.items.length) {
 						win.tabs.items.splice(idx, 1);
+						win.tabs.itemImages.splice(idx, 1);
+						win.tabs.itemParams.splice(idx, 1);
 						if (win.tabs.selectedIndex >= win.tabs.items.length) {
 							win.tabs.selectedIndex = Math.max(0, win.tabs.items.length - 1);
 						}
@@ -16049,6 +16152,8 @@ export class Win32HleSubsystem {
 				}
 				case 0x1309: // TCM_DELETEALLITEMS
 					win.tabs.items = [];
+					win.tabs.itemImages = [];
+					win.tabs.itemParams = [];
 					win.tabs.selectedIndex = 0;
 					this.emitWindowTree();
 					return 1;
@@ -19781,6 +19886,42 @@ export class Win32HleSubsystem {
 				return;
 			}
 
+			case 'ChoosePixelFormat': {
+				this.returnStdcall(cpu, 1, 2);
+				return;
+			}
+
+			case 'SetPixelFormat': {
+				this.returnStdcall(cpu, 1, 3);
+				return;
+			}
+
+			case 'GetPixelFormat': {
+				this.returnStdcall(cpu, 1, 1);
+				return;
+			}
+
+			case 'DescribePixelFormat': {
+				const nBytes = this.readArg(cpu, 2) >>> 0;
+				const ppfd = this.readArg(cpu, 3) >>> 0;
+				if (ppfd !== 0 && nBytes >= 40) {
+					for (let i = 0; i < 40; i += 4) this.mem.writeU32((ppfd + i) >>> 0, 0);
+					this.mem.writeU16(ppfd + 0, 40); // nSize
+					this.mem.writeU16(ppfd + 2, 1); // nVersion
+					this.mem.writeU32(ppfd + 4, 0x25); // PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER
+					this.mem.writeU8(ppfd + 8, 0); // PFD_TYPE_RGBA
+					this.mem.writeU8(ppfd + 9, 32); // cColorBits
+					this.mem.writeU8(ppfd + 10, 8); // cRedBits
+					this.mem.writeU8(ppfd + 12, 8); // cGreenBits
+					this.mem.writeU8(ppfd + 14, 8); // cBlueBits
+					this.mem.writeU8(ppfd + 16, 8); // cAlphaBits
+					this.mem.writeU8(ppfd + 23, 24); // cDepthBits
+					this.mem.writeU8(ppfd + 24, 8); // cStencilBits
+				}
+				this.returnStdcall(cpu, 1, 4);
+				return;
+			}
+
 			case 'SwapBuffers': {
 				this.graphics.dispatch(
 					'opengl32.dll',
@@ -19803,7 +19944,7 @@ export class Win32HleSubsystem {
 	// =========================================================================
 	// msvcrt.dll (cdecl!)
 	// =========================================================================
-	private dispatchMsvcrt(cpu: X86Cpu, fn: string): void {
+	private async dispatchMsvcrt(cpu: X86Cpu, fn: string): Promise<void> {
 		switch (fn) {
 			case '_EH_prolog': {
 				// MSVC6/Win98 SEH function prologue:
@@ -20675,6 +20816,158 @@ export class Win32HleSubsystem {
 				return;
 			}
 
+			case '_getpid':
+			case 'getpid': {
+				this.returnCdecl(cpu, this.pid >>> 0);
+				return;
+			}
+
+			case '_setmbcp': {
+				this.returnCdecl(cpu, 0);
+				return;
+			}
+
+			case '_getmbcp': {
+				this.returnCdecl(cpu, 1252);
+				return;
+			}
+
+			case '_stat':
+			case '_stat32':
+			case '_stati64':
+			case '_stat32i64':
+			case '_stat64':
+			case '_stat64i32':
+			case '_wstat':
+			case '_wstat32':
+			case '_wstati64':
+			case '_wstat32i64':
+			case '_wstat64':
+			case '_wstat64i32': {
+				const pathPtr = this.readArg(cpu, 0) >>> 0;
+				const bufPtr = this.readArg(cpu, 1) >>> 0;
+				if (pathPtr === 0 || bufPtr === 0) {
+					this.returnCdecl(cpu, 0xffff_ffff);
+					return;
+				}
+				const isWide = fn.startsWith('_w');
+				const winPath = this.readStr(pathPtr, isWide);
+				const posix = this.kernel.objectManager.windowsToPosix(winPath);
+				try {
+					if (!(await this.kernel.fs.exists(posix))) {
+						this.returnCdecl(cpu, 0xffff_ffff);
+						return;
+					}
+					const st = await this.kernel.fs.stat(posix);
+					const is64Time = fn.includes('stat64');
+					const is64Size = fn.endsWith('i64') || fn.endsWith('stat64');
+					const structSize = is64Time ? 48 : is64Size ? 48 : 36;
+					for (let i = 0; i < structSize; i += 4) {
+						this.mem.writeU32((bufPtr + i) >>> 0, 0);
+					}
+					const mode = st.isDirectory ? 0x41ff : 0x81b6;
+					this.mem.writeU16((bufPtr + 6) >>> 0, mode); // st_mode
+					this.mem.writeU16((bufPtr + 8) >>> 0, 1); // st_nlink
+					const sec = Math.floor((st.mtimeMs || Date.now()) / 1000) >>> 0;
+					if (is64Time && is64Size) {
+						// struct __stat64: st_size(u64) at +16, atime(u64) at +24, mtime(u64) at +32, ctime(u64) at +40
+						this.mem.writeU64((bufPtr + 16) >>> 0, BigInt(st.size >>> 0));
+						this.mem.writeU64((bufPtr + 24) >>> 0, BigInt(sec));
+						this.mem.writeU64((bufPtr + 32) >>> 0, BigInt(sec));
+						this.mem.writeU64((bufPtr + 40) >>> 0, BigInt(sec));
+					} else if (is64Size) {
+						// struct _stati64 / _stat32i64: st_size(u64) at +24, atime(u32) at +32, mtime(u32) at +36, ctime(u32) at +40
+						this.mem.writeU64((bufPtr + 24) >>> 0, BigInt(st.size >>> 0));
+						this.mem.writeU32((bufPtr + 32) >>> 0, sec);
+						this.mem.writeU32((bufPtr + 36) >>> 0, sec);
+						this.mem.writeU32((bufPtr + 40) >>> 0, sec);
+					} else if (is64Time) {
+						// struct _stat64i32: st_size(u32) at +20, atime(u64) at +24, mtime(u64) at +32, ctime(u64) at +40
+						this.mem.writeU32((bufPtr + 20) >>> 0, st.size >>> 0);
+						this.mem.writeU64((bufPtr + 24) >>> 0, BigInt(sec));
+						this.mem.writeU64((bufPtr + 32) >>> 0, BigInt(sec));
+						this.mem.writeU64((bufPtr + 40) >>> 0, BigInt(sec));
+					} else {
+						// struct _stat / _stat32: st_size(u32) at +20, atime(u32) at +24, mtime(u32) at +28, ctime(u32) at +32
+						this.mem.writeU32((bufPtr + 20) >>> 0, st.size >>> 0);
+						this.mem.writeU32((bufPtr + 24) >>> 0, sec);
+						this.mem.writeU32((bufPtr + 28) >>> 0, sec);
+						this.mem.writeU32((bufPtr + 32) >>> 0, sec);
+					}
+					this.returnCdecl(cpu, 0);
+					return;
+				} catch {
+					this.returnCdecl(cpu, 0xffff_ffff);
+					return;
+				}
+			}
+
+			case '_fstat':
+			case '_fstat32':
+			case '_fstati64':
+			case '_fstat32i64':
+			case '_fstat64':
+			case '_fstat64i32': {
+				const fd = this.readArg(cpu, 0) | 0;
+				const bufPtr = this.readArg(cpu, 1) >>> 0;
+				if (bufPtr === 0) {
+					this.returnCdecl(cpu, 0xffff_ffff);
+					return;
+				}
+				let size = 0;
+				let mode = 0x81b6; // S_IFREG | 0666
+				let sec = Math.floor(Date.now() / 1000) >>> 0;
+				if (fd >= 0 && fd <= 2) {
+					mode = 0x21b6; // S_IFCHR | 0666
+				} else {
+					const h = this.osfFdTable.get(fd);
+					const rec = h !== undefined ? this.fileHandles.get(h) : undefined;
+					if (!rec) {
+						this.returnCdecl(cpu, 0xffff_ffff);
+						return;
+					}
+					try {
+						const st = await this.kernel.fs.stat(rec.posixPath);
+						size = st.size >>> 0;
+						if (st.isDirectory) mode = 0x41ff;
+						if (st.mtimeMs) sec = Math.floor(st.mtimeMs / 1000) >>> 0;
+					} catch {
+						size = 0;
+					}
+				}
+				const is64Time = fn.includes('stat64');
+				const is64Size = fn.endsWith('i64') || fn.endsWith('stat64');
+				const structSize = is64Time ? 48 : is64Size ? 48 : 36;
+				for (let i = 0; i < structSize; i += 4) {
+					this.mem.writeU32((bufPtr + i) >>> 0, 0);
+				}
+				this.mem.writeU16((bufPtr + 6) >>> 0, mode);
+				this.mem.writeU16((bufPtr + 8) >>> 0, 1);
+				if (is64Time && is64Size) {
+					this.mem.writeU64((bufPtr + 16) >>> 0, BigInt(size));
+					this.mem.writeU64((bufPtr + 24) >>> 0, BigInt(sec));
+					this.mem.writeU64((bufPtr + 32) >>> 0, BigInt(sec));
+					this.mem.writeU64((bufPtr + 40) >>> 0, BigInt(sec));
+				} else if (is64Size) {
+					this.mem.writeU64((bufPtr + 24) >>> 0, BigInt(size));
+					this.mem.writeU32((bufPtr + 32) >>> 0, sec);
+					this.mem.writeU32((bufPtr + 36) >>> 0, sec);
+					this.mem.writeU32((bufPtr + 40) >>> 0, sec);
+				} else if (is64Time) {
+					this.mem.writeU32((bufPtr + 20) >>> 0, size);
+					this.mem.writeU64((bufPtr + 24) >>> 0, BigInt(sec));
+					this.mem.writeU64((bufPtr + 32) >>> 0, BigInt(sec));
+					this.mem.writeU64((bufPtr + 40) >>> 0, BigInt(sec));
+				} else {
+					this.mem.writeU32((bufPtr + 20) >>> 0, size);
+					this.mem.writeU32((bufPtr + 24) >>> 0, sec);
+					this.mem.writeU32((bufPtr + 28) >>> 0, sec);
+					this.mem.writeU32((bufPtr + 32) >>> 0, sec);
+				}
+				this.returnCdecl(cpu, 0);
+				return;
+			}
+
 			case '_kbhit': {
 				this.returnCdecl(cpu, this.conhost.hasReadyInput() || this.conhost.inputEvents.length > 0 ? 1 : 0);
 				return;
@@ -20781,14 +21074,16 @@ export class Win32HleSubsystem {
 	}
 
 	/**
-	 * Minimal MSVC x86-32 C++ exception unwinding for _CxxThrowException(pObj, pThrowInfo).
+	 * Minimal MSVC x86-32 C++ exception unwinding for _CxxThrowException(pObj, pThrowInfo)
+	 * and RaiseException(0xe06d7363, ...).
 	 * Walks the TEB fs:[0] SEH registration chain, locates a __CxxFrameHandler3 FuncInfo
 	 * whose TryBlockMap covers the frame's current state, copies/binds the caught object,
 	 * and transfers execution to the matching catch funclet with a synthetic return thunk.
+	 * Returns true if a matching catch block was entered.
 	 */
-	private handleCxxThrowException(cpu: X86Cpu): void {
-		let pObj = this.readArg(cpu, 0) >>> 0;
-		let pThrowInfo = this.readArg(cpu, 1) >>> 0;
+	private tryUnwindCxxException(cpu: X86Cpu, pObjIn: number, pThrowInfoIn: number): boolean {
+		let pObj = pObjIn >>> 0;
+		let pThrowInfo = pThrowInfoIn >>> 0;
 		if (pObj !== 0 && pThrowInfo !== 0) {
 			this.lastCxxExceptionObj = pObj;
 			this.lastCxxThrowInfo = pThrowInfo;
@@ -20825,8 +21120,8 @@ export class Win32HleSubsystem {
 
 			// Scan __ehhandler stub for: B8 <u32 pFuncInfo> followed by E9 (jmp rel32) or FF 25 (jmp [iat])
 			let pFuncInfo = 0;
-			if (inBounds(handler, 40)) {
-				for (let off = 0; off < 32; off++) {
+			if (inBounds(handler, 56)) {
+				for (let off = 0; off < 48; off++) {
 					if (this.mem.readU8((handler + off) >>> 0) === 0xb8) {
 						const after = this.mem.readU8((handler + off + 5) >>> 0);
 						if (after === 0xe9 || (after === 0xff && this.mem.readU8((handler + off + 6) >>> 0) === 0x25)) {
@@ -20899,7 +21194,7 @@ export class Win32HleSubsystem {
 							cpu.esp = (savedEsp - 4) >>> 0;
 							this.mem.writeU32(cpu.esp, this.cxxCatchReturnThunk);
 							cpu.eip = addrHandler;
-							return;
+							return true;
 						}
 					}
 				}
@@ -20908,9 +21203,217 @@ export class Win32HleSubsystem {
 			if (next <= node) break;
 			node = next;
 		}
+		return false;
+	}
 
+	private handleCxxThrowException(cpu: X86Cpu): void {
+		const pObj = this.readArg(cpu, 0) >>> 0;
+		const pThrowInfo = this.readArg(cpu, 1) >>> 0;
+		if (this.tryUnwindCxxException(cpu, pObj, pThrowInfo)) return;
 		// No matching catch block found: unwind gracefully via stdcall return
 		this.returnStdcall(cpu, 0, 2);
+	}
+
+	/**
+	 * Win32 SEH dispatcher for kernel32!RaiseException(code, flags, nArgs, lpArgs).
+	 * Handles MSVC C++ exceptions (0xe06d7363) directly through tryUnwindCxxException,
+	 * then builds EXCEPTION_RECORD + CONTEXT on the guest stack and walks the FS:[0]
+	 * SEH registration chain.
+	 */
+	private async handleRaiseException(cpu: X86Cpu): Promise<void> {
+		const code = this.readArg(cpu, 0) >>> 0;
+		const flags = this.readArg(cpu, 1) >>> 0;
+		const nArgs = Math.min(this.readArg(cpu, 2) >>> 0, 15);
+		const lpArgs = this.readArg(cpu, 3) >>> 0;
+		const limit = this.mem.byteLength;
+		const inBounds = (addr: number, size = 4): boolean => addr >= 0x1000 && addr + size <= limit;
+
+		// MSVC C++ exception (0xe06d7363 = 'msc' | 0xe0000000): args = [magic, pObj, pThrowInfo]
+		if (code === 0xe06d_7363) {
+			let pObj = 0;
+			let pThrowInfo = 0;
+			if (nArgs >= 3 && lpArgs !== 0 && inBounds(lpArgs, 12)) {
+				pObj = this.mem.readU32((lpArgs + 4) >>> 0);
+				pThrowInfo = this.mem.readU32((lpArgs + 8) >>> 0);
+			}
+			if (this.tryUnwindCxxException(cpu, pObj, pThrowInfo)) return;
+		}
+
+		const origEsp = cpu.esp >>> 0;
+		const retAddr = inBounds(origEsp, 4) ? this.mem.readU32(origEsp) : 0;
+		const callerEsp = (origEsp + 20) >>> 0; // stdcall: retAddr + 4 args
+
+		// Allocate scratch space below current ESP for EXCEPTION_RECORD (80B),
+		// CONTEXT (716B), DispatcherContext (16B), and EXCEPTION_POINTERS (8B).
+		const scratchTop = origEsp > 0x2000 ? ((origEsp - 0x400) & ~0xf) >>> 0 : 0;
+		if (scratchTop === 0 || !inBounds(scratchTop, 0x380)) {
+			this.returnStdcall(cpu, 0, 4);
+			return;
+		}
+
+		const pExceptRec = scratchTop;
+		const pContext = (pExceptRec + 80) >>> 0;
+		const pDispCtx = (pContext + 716) >>> 0;
+		const pExceptPtrs = (pDispCtx + 16) >>> 0;
+
+		// Zero scratch structures
+		for (let i = 0; i < 0x340; i += 4) {
+			this.mem.writeU32((scratchTop + i) >>> 0, 0);
+		}
+
+		// Populate EXCEPTION_RECORD
+		this.mem.writeU32(pExceptRec, code);
+		this.mem.writeU32((pExceptRec + 4) >>> 0, flags);
+		this.mem.writeU32((pExceptRec + 8) >>> 0, 0);
+		this.mem.writeU32((pExceptRec + 12) >>> 0, retAddr);
+		this.mem.writeU32((pExceptRec + 16) >>> 0, nArgs);
+		if (lpArgs !== 0 && nArgs > 0 && inBounds(lpArgs, nArgs * 4)) {
+			for (let i = 0; i < nArgs; i++) {
+				this.mem.writeU32((pExceptRec + 20 + i * 4) >>> 0, this.mem.readU32((lpArgs + i * 4) >>> 0));
+			}
+		}
+
+		// Populate x86 CONTEXT (CONTEXT_FULL = 0x1003f)
+		this.mem.writeU32(pContext, 0x0001_003f);
+		this.mem.writeU32((pContext + 0x8c) >>> 0, 0x23); // SegGs
+		this.mem.writeU32((pContext + 0x90) >>> 0, 0x3b); // SegFs
+		this.mem.writeU32((pContext + 0x94) >>> 0, 0x23); // SegEs
+		this.mem.writeU32((pContext + 0x98) >>> 0, 0x23); // SegDs
+		this.mem.writeU32((pContext + 0x9c) >>> 0, cpu.edi >>> 0);
+		this.mem.writeU32((pContext + 0xa0) >>> 0, cpu.esi >>> 0);
+		this.mem.writeU32((pContext + 0xa4) >>> 0, cpu.ebx >>> 0);
+		this.mem.writeU32((pContext + 0xa8) >>> 0, cpu.edx >>> 0);
+		this.mem.writeU32((pContext + 0xac) >>> 0, cpu.ecx >>> 0);
+		this.mem.writeU32((pContext + 0xb0) >>> 0, cpu.eax >>> 0);
+		this.mem.writeU32((pContext + 0xb4) >>> 0, cpu.ebp >>> 0);
+		this.mem.writeU32((pContext + 0xb8) >>> 0, retAddr >>> 0);
+		this.mem.writeU32((pContext + 0xbc) >>> 0, 0x1b); // SegCs
+		this.mem.writeU32((pContext + 0xc0) >>> 0, cpu.eflags >>> 0);
+		this.mem.writeU32((pContext + 0xc4) >>> 0, callerEsp);
+		this.mem.writeU32((pContext + 0xc8) >>> 0, 0x23); // SegSs
+
+		this.mem.writeU32(pExceptPtrs, pExceptRec);
+		this.mem.writeU32((pExceptPtrs + 4) >>> 0, pContext);
+
+		const restoreContext = (): void => {
+			cpu.edi = this.mem.readU32((pContext + 0x9c) >>> 0);
+			cpu.esi = this.mem.readU32((pContext + 0xa0) >>> 0);
+			cpu.ebx = this.mem.readU32((pContext + 0xa4) >>> 0);
+			cpu.edx = this.mem.readU32((pContext + 0xa8) >>> 0);
+			cpu.ecx = this.mem.readU32((pContext + 0xac) >>> 0);
+			cpu.eax = this.mem.readU32((pContext + 0xb0) >>> 0);
+			cpu.ebp = this.mem.readU32((pContext + 0xb4) >>> 0);
+			cpu.eip = this.mem.readU32((pContext + 0xb8) >>> 0);
+			cpu.eflags = this.mem.readU32((pContext + 0xc0) >>> 0) | 0;
+			cpu.esp = this.mem.readU32((pContext + 0xc4) >>> 0);
+		};
+
+		// Walk FS:[0] EXCEPTION_REGISTRATION_RECORD chain
+		let node = this.mem.readU32(cpu.fsBase >>> 0);
+		for (let depth = 0; depth < 64 && node !== 0 && node !== 0xffff_ffff && inBounds(node, 8); depth++) {
+			const next = this.mem.readU32(node);
+			const handler = this.mem.readU32((node + 4) >>> 0);
+			if (handler !== 0 && inBounds(handler, 4)) {
+				// Skip MSVC __ehhandler stubs for 0xe06d7363 since tryUnwindCxxException already checked them
+				let isCxxEhStub = false;
+				if (code === 0xe06d_7363 && inBounds(handler, 56)) {
+					for (let off = 0; off < 48; off++) {
+						if (this.mem.readU8((handler + off) >>> 0) === 0xb8) {
+							const after = this.mem.readU8((handler + off + 5) >>> 0);
+							if (after === 0xe9 || (after === 0xff && this.mem.readU8((handler + off + 6) >>> 0) === 0x25)) {
+								const cand = this.mem.readU32((handler + off + 1) >>> 0);
+								if (inBounds(cand, 24) && ((this.mem.readU32(cand) & 0xffff_ffe0) === 0x1993_0520)) {
+									isCxxEhStub = true;
+									break;
+								}
+							}
+						}
+					}
+				}
+				if (!isCxxEhStub) {
+					cpu.esp = scratchTop;
+					try {
+						const disp = await cpu.callGuestCdeclAsync(
+							handler,
+							[pExceptRec, node, pContext, pDispCtx],
+							(t) => this.dispatch(cpu, t),
+							200_000,
+						);
+						if ((disp >>> 0) === 0) {
+							// ExceptionContinueExecution
+							restoreContext();
+							return;
+						}
+						if ((disp >>> 0) !== 1) {
+							// Stop walking on non-ExceptionContinueSearch disposition
+							break;
+						}
+					} catch {
+						break;
+					}
+				}
+			}
+			if (next <= node) break;
+			node = next;
+		}
+
+		// Fall back to registered UnhandledExceptionFilter if present
+		if (this.unhandledExceptionFilter !== 0 && inBounds(this.unhandledExceptionFilter, 4)) {
+			cpu.esp = scratchTop;
+			try {
+				const res = await cpu.callGuestStdcallAsync(
+					this.unhandledExceptionFilter,
+					[pExceptPtrs],
+					(t) => this.dispatch(cpu, t),
+					200_000,
+				);
+				if ((res | 0) === -1) {
+					// EXCEPTION_CONTINUE_EXECUTION
+					restoreContext();
+					return;
+				}
+			} catch {
+				// ignore filter faults
+			}
+		}
+
+		// Unhandled exception: return gracefully to caller instead of crashing the VM
+		cpu.esp = origEsp;
+		this.returnStdcall(cpu, 0, 4);
+	}
+
+	/**
+	 * Minimal x86 SEH RtlUnwind(TargetFrame, TargetIp, ExceptionRecord, ReturnValue).
+	 * Unlinks FS:[0] registration records up to TargetFrame and transfers to TargetIp if non-zero.
+	 */
+	private async handleRtlUnwind(cpu: X86Cpu): Promise<void> {
+		const targetFrame = this.readArg(cpu, 0) >>> 0;
+		const targetIp = this.readArg(cpu, 1) >>> 0;
+		const pExceptRec = this.readArg(cpu, 2) >>> 0;
+		const returnValue = this.readArg(cpu, 3) >>> 0;
+		const limit = this.mem.byteLength;
+		const inBounds = (addr: number, size = 4): boolean => addr >= 0x1000 && addr + size <= limit;
+
+		if (pExceptRec !== 0 && inBounds(pExceptRec, 8)) {
+			const curFlags = this.mem.readU32((pExceptRec + 4) >>> 0);
+			this.mem.writeU32((pExceptRec + 4) >>> 0, (curFlags | 0x02) >>> 0); // EXCEPTION_UNWINDING
+		}
+
+		let node = this.mem.readU32(cpu.fsBase >>> 0);
+		for (let depth = 0; depth < 64 && node !== 0 && node !== 0xffff_ffff && node !== targetFrame && inBounds(node, 8); depth++) {
+			const next = this.mem.readU32(node);
+			this.mem.writeU32(cpu.fsBase >>> 0, next);
+			if (next <= node) break;
+			node = next;
+		}
+
+		if (targetIp !== 0 && inBounds(targetIp, 1)) {
+			cpu.eax = returnValue;
+			cpu.esp = (cpu.esp + 20) >>> 0;
+			cpu.eip = targetIp;
+			return;
+		}
+		this.returnStdcall(cpu, returnValue, 4);
 	}
 
 	// =========================================================================
@@ -25606,7 +26109,23 @@ export class Win32HleSubsystem {
 			}
 
 			case 'RtlUnwind': {
-				this.returnStdcall(cpu, 0, 4);
+				await this.handleRtlUnwind(cpu);
+				return;
+			}
+
+			case 'RtlRaiseException': {
+				const pExceptRec = this.readArg(cpu, 0) >>> 0;
+				const limit = this.mem.byteLength;
+				if (pExceptRec >= 0x1000 && pExceptRec + 20 <= limit) {
+					const code = this.mem.readU32(pExceptRec);
+					const nArgs = Math.min(this.mem.readU32((pExceptRec + 16) >>> 0), 15);
+					if (code === 0xe06d_7363 && nArgs >= 3 && pExceptRec + 32 <= limit) {
+						const pObj = this.mem.readU32((pExceptRec + 24) >>> 0);
+						const pThrowInfo = this.mem.readU32((pExceptRec + 28) >>> 0);
+						if (this.tryUnwindCxxException(cpu, pObj, pThrowInfo)) return;
+					}
+				}
+				this.returnStdcall(cpu, 0, 1);
 				return;
 			}
 
@@ -25740,7 +26259,7 @@ export class Win32HleSubsystem {
 				if (await this.crt.dispatch(cpu, 'msvcrt.dll', fn)) {
 					return;
 				}
-				this.dispatchMsvcrt(cpu, fn);
+				await this.dispatchMsvcrt(cpu, fn);
 				return;
 			}
 

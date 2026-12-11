@@ -2285,7 +2285,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			genericName: 'Sandbox Game',
 			comment: 'Minecraft 1.12.2 on vibeDOS Java 8 WebGL2 + V8 JIT runtime',
 			icon: (() => {
-				provideIcon(MINECRAFT_1122_ICON, MINECRAFT_1122_FALLBACK_ICON);
+				provideIcon(MINECRAFT_1122_ICON, MINECRAFT_1122_ICON);
 				return MINECRAFT_1122_ICON;
 			})(),
 			categories: ['Game', 'Wine'],
