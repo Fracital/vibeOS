@@ -949,3 +949,43 @@ test('9. compatibility mode: exact CR2 for an instruction fetch #PF, and #GP fro
 	assert.equal(vm.cpu.isLongMode64(), false);
 	assert.equal(vm.cpu.halted, false);
 });
+
+test('10. cpl 3 popfq and iretq cannot clear IF (wow64cpu irets to cs 0x23 with a zero flags image)', () => {
+	const vm = new VibeDosMachine({ memoryMb: 16 });
+	const mem = vm.memory;
+	const USER64 = 0x9900;
+	const TARGET32 = 0x9A00;
+	setupCompatWorld(vm, {
+		userEflags: 0x202,
+		userCode: [
+			0xEA, ...u32le(USER64), ...u16le(0x33), // jmp far 0x33:USER64
+		],
+	});
+	writeBytes(mem, USER64, [
+		0x6A, 0x00, // push 0
+		0x9D, // popfq
+		0x9C, // pushfq
+		0x58, // pop rax
+		0x48, 0xA3, ...u64le(0x9FB8n), // mov [0x9fb8], rax
+		0x48, 0x89, 0xE0, // mov rax, rsp
+		0x6A, 0x2B, // push 0x2b (ss)
+		0x50, // push rax (rsp)
+		0x6A, 0x00, // push 0 (rflags image)
+		0x6A, 0x23, // push 0x23 (cs)
+		0x68, ...u32le(TARGET32), // push TARGET32
+		0x48, 0xCF, // iretq
+	]);
+	writeBytes(mem, TARGET32, [
+		0x9C, // pushfd
+		0x58, // pop eax
+		0xA3, ...u32le(0x9FB0), // mov [0x9fb0], eax
+		0xEB, 0xFE, // jmp $
+	]);
+
+	assert.ok(runToCompatEip(vm, TARGET32 + 7), 'iretq from cs 0x33 reached the cs 0x23 target');
+	assert.notEqual(readU64(mem, 0x9FB8) & 0x200n, 0n, 'popfq at cpl 3 with iopl 0 kept IF=1');
+	assert.equal(readU64(mem, 0x9FB8) & 0xFFn, 0x2n, 'popfq at cpl 3 still loaded the arithmetic flags');
+	assert.notEqual(mem.read32(0x9FB0) & 0x200, 0, 'iretq at cpl 3 with iopl 0 kept IF=1');
+	assert.equal(vm.cpu.cpl, 3);
+	assert.equal(vm.cpu.halted, false);
+});

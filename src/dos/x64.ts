@@ -1369,6 +1369,21 @@ export class X64Engine {
 		return (this.rflags & bit) !== 0n;
 	}
 
+	// rflags bits a popf or iret at this cpl may load: IF needs cpl <= iopl, IOPL needs cpl 0,
+	// and iret at cpl 0 also loads VIF and VIP. VM never loads in 64-bit mode.
+	private writableFlagsMask(cpl: number, isIret: boolean): bigint {
+		let mask = FLAG_CF | FLAG_PF | FLAG_AF | FLAG_ZF | FLAG_SF | FLAG_TF | FLAG_DF | FLAG_OF |
+			FLAG_NT | FLAG_AC | FLAG_ID;
+		if (isIret) mask |= FLAG_RF;
+		const iopl = Number((this.rflags >> 12n) & 3n);
+		if (cpl <= iopl) mask |= FLAG_IF;
+		if (cpl === 0) {
+			mask |= 0x3000n;
+			if (isIret) mask |= 0x180000n;
+		}
+		return mask;
+	}
+
 	private setZsp(val: bigint, size: number): void {
 		const mask = sizeMask(size);
 		const sign = sizeSignBit(size);
@@ -2001,11 +2016,12 @@ export class X64Engine {
 				// POPFQ / POPFW
 				if (p.p66 && !p.rexW) {
 					const v = BigInt(this.pop16());
-					this.rflags = (this.rflags & ~0xFFFFn) | (v & 0x7FD7n) | 0x2n;
+					const mask = this.writableFlagsMask(this.cpl, false) & 0xFFFFn;
+					this.rflags = (this.rflags & ~mask) | (v & mask) | 0x2n;
 				} else {
 					const v = this.pop64();
-					const mask = this.cpl === 0 ? 0x3F7FD7n : 0x3F4DD7n;
-					this.rflags = (this.rflags & ~mask) | (v & mask) | 0x2n;
+					const mask = this.writableFlagsMask(this.cpl, false);
+					this.rflags = ((this.rflags & ~mask) | (v & mask) | 0x2n) & ~FLAG_RF;
 				}
 				return;
 			}
@@ -2153,6 +2169,9 @@ export class X64Engine {
 			}
 			case 0xCF: {
 				// IRETQ / IRETD / IRETW
+				// the flags image only reaches IF when cpl <= iopl and IOPL, VIF and VIP at cpl 0, so a
+				// user mode iretq (wow64cpu enters 32-bit code this way) cannot turn interrupts off
+				const iretMask = this.writableFlagsMask(this.cpl, true);
 				if (p.rexW) {
 					const newRip = this.pop64();
 					const newCs = Number(this.pop64() & 0xFFFFn);
@@ -2163,7 +2182,7 @@ export class X64Engine {
 					this.rip = newRip;
 					this.cs = newCs;
 					this.cpl = newCs & 3;
-					this.rflags = (newRflags & 0x3F7FD7n) | 0x2n;
+					this.rflags = (this.rflags & ~iretMask) | (newRflags & iretMask) | 0x2n;
 					this.regs[REG_RSP] = newRsp;
 					this.ss = newSs;
 				} else {
@@ -2178,9 +2197,8 @@ export class X64Engine {
 					this.rip = newRip;
 					this.cs = newCs;
 					this.cpl = newCs & 3;
-					this.rflags = sz === 2
-						? (this.rflags & ~0xFFFFn) | (newRflags & 0x7FD7n) | 0x2n
-						: (newRflags & 0x3F7FD7n) | 0x2n;
+					const m = sz === 2 ? iretMask & 0xFFFFn : iretMask;
+					this.rflags = (this.rflags & ~m) | (newRflags & m) | 0x2n;
 					this.regs[REG_RSP] = newRsp;
 					this.ss = newSs;
 				}
