@@ -41,6 +41,7 @@ export const BDA_KBD_BUF_PTR_START = 0x0480;
 export const BDA_KBD_BUF_PTR_END = 0x0482;
 export const BDA_VIDEO_ROWS_MINUS1 = 0x0484;
 export const BDA_VIDEO_CHAR_HEIGHT = 0x0485;
+export const BDA_KBD_FLAGS3 = 0x0496; // Bit 4 (0x10) = 101/102-key enhanced keyboard installed
 
 export interface VideoMemoryDevice {
 	readMem(physAddr: number): number;
@@ -689,6 +690,8 @@ export class DosMemory {
 		this.write16(BDA_CRTC_PORT, 0x03D4);
 		this.write8(BDA_VIDEO_ROWS_MINUS1, 24);
 		this.write16(BDA_VIDEO_CHAR_HEIGHT, 16);
+		// Standard AT/PS2 BIOS marks bit 4 (101/102-key enhanced keyboard installed) at 0040:0096
+		this.write8(BDA_KBD_FLAGS3, 0x10);
 	}
 
 	private initCmos(): void {
@@ -1176,16 +1179,20 @@ export class DosMemory {
 		return (pending & -pending) < (master.isr & -master.isr);
 	}
 
+	private isLegacyPicFullyMasked(): boolean {
+		return (this.picMaster.imr & 0xFF) === 0xFF && (this.picSlave.imr & 0xFF) === 0xFF;
+	}
+
 	private isKbdIrqDeliverable(): boolean {
-		return (
-			(this.kbdCommandByte & 0x01) !== 0 &&
-			(this.picMaster.imr & 0x02) === 0
-		);
+		if ((this.kbdCommandByte & 0x01) === 0) return false;
+		if (this.isLegacyPicFullyMasked()) return true;
+		return (this.picMaster.imr & 0x02) === 0;
 	}
 
 	private isAuxIrqDeliverable(): boolean {
+		if ((this.kbdCommandByte & 0x02) === 0) return false;
+		if (this.isLegacyPicFullyMasked()) return true;
 		return (
-			(this.kbdCommandByte & 0x02) !== 0 &&
 			(this.picMaster.imr & 0x04) === 0 &&
 			(this.picSlave.imr & 0x10) === 0
 		);
@@ -1331,6 +1338,13 @@ export class DosMemory {
 
 	isAuxReporting(): boolean {
 		return this.auxReporting;
+	}
+
+	hasPendingAuxBytes(): boolean {
+		for (let i = 0; i < this.kbdQueue.length; i++) {
+			if (this.kbdQueue[i].isAux) return true;
+		}
+		return false;
 	}
 
 	getAuxReportingEpoch(): number {
@@ -1594,7 +1608,8 @@ export class DosMemory {
 			} else if (v === 0xF2) {
 				this.enqueue8042(0xFA, false);
 				this.enqueue8042(0xAB, false);
-				this.enqueue8042(0x83, false);
+				// When 8042 scancode translation (bit 6) is enabled, Set 2 ID byte 0x83 translates to 0x41
+				this.enqueue8042((this.kbdCommandByte & 0x40) !== 0 ? 0x41 : 0x83, false);
 			} else if (v === 0xEE) {
 				this.enqueue8042(0xEE, false);
 			} else if (v === 0xED || v === 0xF0 || v === 0xF3) {
@@ -1662,7 +1677,9 @@ export class DosMemory {
 					this.a20Enabled = true;
 					break;
 				default:
-					this.kbdPendingCommand = v;
+					if (v < 0xF0) {
+						this.kbdPendingCommand = v;
+					}
 					break;
 			}
 			return;

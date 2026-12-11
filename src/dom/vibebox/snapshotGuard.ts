@@ -70,17 +70,23 @@ export function inspectVdsSnapshotHeader(raw: ArrayBuffer | Uint8Array): VdsSnap
 		const metaText = new TextDecoder().decode(bytes.subarray(12, 12 + metaLen));
 		const meta = JSON.parse(metaText) as {
 			memory?: { ramSize?: number };
+			machine?: { cpuCount?: number };
+			apCpus?: unknown[];
 			cpuCount?: number;
 			cpus?: unknown[];
 		};
 		const ramBytes = typeof meta.memory?.ramSize === 'number' ? meta.memory.ramSize : 0;
 		const ramMb = ramBytes > 0 ? Math.round(ramBytes / (1024 * 1024)) : 0;
 		const cpuCount =
-			typeof meta.cpuCount === 'number' && meta.cpuCount >= 1
-				? Math.floor(meta.cpuCount)
-				: Array.isArray(meta.cpus) && meta.cpus.length >= 1
-					? meta.cpus.length
-					: 1;
+			typeof meta.machine?.cpuCount === 'number' && meta.machine.cpuCount >= 1
+				? Math.floor(meta.machine.cpuCount)
+				: Array.isArray(meta.apCpus)
+					? meta.apCpus.length + 1
+					: typeof meta.cpuCount === 'number' && meta.cpuCount >= 1
+						? Math.floor(meta.cpuCount)
+						: Array.isArray(meta.cpus) && meta.cpus.length >= 1
+							? meta.cpus.length
+							: 1;
 		return {
 			valid: true,
 			version,
@@ -117,15 +123,23 @@ export function checkSnapshotCompatibility(
 		};
 	}
 	const ramMismatch = meta.ramMb > 0 && Math.abs(meta.ramMb - vmRamMb) > 4;
-	if (ramMismatch) {
+	const normalizedVmCpus = Math.max(1, Math.floor(vmCpuCount || 1));
+	const cpuMismatch = meta.cpuCount >= 1 && Math.floor(meta.cpuCount) !== normalizedVmCpus;
+	if (ramMismatch || cpuMismatch) {
+		const reason =
+			ramMismatch && cpuMismatch
+				? `Snapshot was saved with ${meta.ramMb} MB RAM and ${meta.cpuCount} CPU${meta.cpuCount === 1 ? '' : 's'}, while this VM is configured for ${vmRamMb} MB RAM and ${normalizedVmCpus} CPU${normalizedVmCpus === 1 ? '' : 's'}.`
+				: ramMismatch
+					? `Snapshot was saved with ${meta.ramMb} MB RAM, while this VM is configured for ${vmRamMb} MB RAM.`
+					: `Snapshot was saved with ${meta.cpuCount} CPU${meta.cpuCount === 1 ? '' : 's'}, while this VM is configured for ${normalizedVmCpus} CPU${normalizedVmCpus === 1 ? '' : 's'}.`;
 		return {
 			compatible: false,
 			supported: true,
-			reason: `Snapshot was saved with ${meta.ramMb} MB RAM, while this VM is configured for ${vmRamMb} MB RAM.`,
+			reason,
 			snapshotRamMb: meta.ramMb,
 			snapshotCpuCount: meta.cpuCount,
 			vmRamMb,
-			vmCpuCount,
+			vmCpuCount: normalizedVmCpus,
 		};
 	}
 	return {

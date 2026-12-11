@@ -780,6 +780,15 @@ export interface AcpiPmOptions {
 	nowNs?: () => number;
 }
 
+export interface AcpiPmDeviceState {
+	smiCmd: number;
+	pm1Sts: number;
+	pm1En: number;
+	pm1Cnt: number;
+	manualNs: number;
+	lastPmTmr: number;
+}
+
 export class AcpiPmDevice implements IoPortHandler {
 	onPowerOff?: () => void;
 	onSleep?: (slpTyp: number) => void;
@@ -813,6 +822,34 @@ export class AcpiPmDevice implements IoPortHandler {
 		this.baseNs = this.nowNs();
 		this.manualNs = 0;
 		this.lastPmTmr = 0;
+	}
+
+	exportState(): AcpiPmDeviceState {
+		return {
+			smiCmd: this.smiCmd & 0xFF,
+			pm1Sts: this.pm1Sts & 0xFFFF,
+			pm1En: this.pm1En & 0xFFFF,
+			pm1Cnt: this.pm1Cnt & 0xFFFF,
+			manualNs: this.manualNs,
+			lastPmTmr: this.lastPmTmr >>> 0,
+		};
+	}
+
+	importState(state: Partial<AcpiPmDeviceState> | null | undefined): void {
+		if (!state) {
+			this.reset();
+			return;
+		}
+		this.smiCmd = (state.smiCmd ?? 0) & 0xFF;
+		this.pm1Sts = (state.pm1Sts ?? 0) & 0xFFFF;
+		this.pm1En = (state.pm1En ?? 0) & 0xFFFF;
+		this.pm1Cnt = (state.pm1Cnt ?? 0) & 0xFFFF;
+		this.baseNs = this.nowNs();
+		this.manualNs =
+			typeof state.manualNs === 'number' && Number.isFinite(state.manualNs)
+				? Math.max(0, state.manualNs)
+				: 0;
+		this.lastPmTmr = (state.lastPmTmr ?? 0) >>> 0;
 	}
 
 	isAcpiEnabled(): boolean {

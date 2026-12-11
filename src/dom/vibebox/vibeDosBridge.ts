@@ -28,6 +28,7 @@ import {
 	domCodeToPs2Scancodes,
 	type HostToRunnerMsg,
 	type RunnerToHostMsg,
+	type VibeDosBootProgress,
 	type VibeDosCpuRegs,
 	type VibeDosGpuInfo,
 	type VibeDosHandshakeMsg,
@@ -55,7 +56,7 @@ function isEditableOrMenuElement(target: EventTarget | null): boolean {
 	return false;
 }
 
-export type { VibeDosGpuInfo, VibeDosShaderMode };
+export type { VibeDosBootProgress, VibeDosGpuInfo, VibeDosShaderMode };
 
 const EL_TORITO_SECTOR_SIZE = 2048;
 const EL_TORITO_SIG = 'EL TORITO SPECIFICATION';
@@ -102,6 +103,137 @@ const SANDBOX_ORIGIN = 'https://vibeos.yeetahyeetah.workers.dev';
 const RUNNER_HANDSHAKE_TIMEOUT_MS = 12000;
 const DEFAULT_REMOTE_CHUNK_SIZE = 262_144;
 const REMOTE_MAIN_CACHE_MAX_CHUNKS = 256;
+const VEXT_NEIGHBOR_PREFETCH_COUNT = 2;
+const MAX_VEXT_PREFETCH_IN_FLIGHT = 4;
+const WIN2K_EARLY_BOOT_PACK_IDS: readonly number[] = [
+	0, 1, 7, 67, 86, 87, 143, 145, 164, 165, 222, 232, 236, 249, 250, 251, 252, 257, 263, 275, 277,
+];
+
+const SNAPSHOT_CACHE_NAME = 'vibebox-snapshots-v1';
+const snapshotPrefetchInFlight = new Map<string, Promise<void>>();
+const snapshotRevalidateInFlight = new Set<string>();
+
+async function openSnapshotCache(): Promise<Cache | null> {
+	if (typeof caches === 'undefined' || !caches || typeof caches.open !== 'function') {
+		return null;
+	}
+	try {
+		return await caches.open(SNAPSHOT_CACHE_NAME);
+	} catch {
+		return null;
+	}
+}
+
+function revalidateSnapshotInBackground(cache: Cache, url: string, cachedResponse: Response): void {
+	if (snapshotRevalidateInFlight.has(url)) return;
+	snapshotRevalidateInFlight.add(url);
+	void (async () => {
+		try {
+			const headers: Record<string, string> = {};
+			const etag = cachedResponse.headers.get('ETag');
+			if (etag) headers['If-None-Match'] = etag;
+			const lastModified = cachedResponse.headers.get('Last-Modified');
+			if (lastModified) headers['If-Modified-Since'] = lastModified;
+			const fetchOpts: RequestInit & { priority?: string } = {
+				headers,
+				cache: 'no-cache',
+				priority: 'low',
+			};
+			const res = await fetch(url, fetchOpts);
+			if (res.status === 304) return;
+			if (res.ok) {
+				await cache.put(url, res);
+			}
+		} catch {
+			// Ignore background revalidation failures (offline, transient network error, quota).
+		} finally {
+			snapshotRevalidateInFlight.delete(url);
+		}
+	})();
+}
+
+export async function fetchCachedSnapshotBytes(
+	stateImageUrl: string,
+	signal?: AbortSignal
+): Promise<ArrayBuffer | null> {
+	const url = assetUrl(stateImageUrl);
+	const cache = await openSnapshotCache();
+	if (cache) {
+		try {
+			const cached = await cache.match(url);
+			if (cached && cached.ok) {
+				revalidateSnapshotInBackground(cache, url, cached);
+				return await cached.arrayBuffer();
+			}
+		} catch {
+			// Fall through to network fetch if CacheStorage read fails.
+		}
+		const pendingPrefetch = snapshotPrefetchInFlight.get(url);
+		if (pendingPrefetch) {
+			if (signal) {
+				await Promise.race([
+					pendingPrefetch,
+					new Promise<void>((resolve) => {
+						if (signal.aborted) resolve();
+						else signal.addEventListener('abort', () => resolve(), { once: true });
+					}),
+				]);
+				if (signal.aborted) return null;
+			} else {
+				await pendingPrefetch;
+			}
+			try {
+				const afterPrefetch = await cache.match(url);
+				if (afterPrefetch && afterPrefetch.ok) {
+					return await afterPrefetch.arrayBuffer();
+				}
+			} catch {
+				// Fall through to network fetch.
+			}
+		}
+	}
+
+	const res = await fetch(url, signal ? { signal } : undefined);
+	if (!res.ok) return null;
+	if (cache) {
+		try {
+			const toCache = res.clone();
+			void cache.put(url, toCache).catch(() => {
+				// Ignore quota or storage errors.
+			});
+		} catch {
+			// Ignore clone or cache errors.
+		}
+	}
+	return await res.arrayBuffer();
+}
+
+export function prefetchSnapshot(stateImageUrl: string): void {
+	if (!stateImageUrl || !stateImageUrl.trim()) return;
+	const url = assetUrl(stateImageUrl);
+	if (snapshotPrefetchInFlight.has(url)) return;
+	const task = (async () => {
+		const cache = await openSnapshotCache();
+		if (!cache) return;
+		const cached = await cache.match(url);
+		if (cached && cached.ok) {
+			revalidateSnapshotInBackground(cache, url, cached);
+			return;
+		}
+		const fetchOpts: RequestInit & { priority?: string } = { priority: 'low' };
+		const res = await fetch(url, fetchOpts);
+		if (res.ok) {
+			await cache.put(url, res);
+		}
+	})()
+		.catch(() => {
+			// Ignore speculative prefetch errors.
+		})
+		.finally(() => {
+			snapshotPrefetchInFlight.delete(url);
+		});
+	snapshotPrefetchInFlight.set(url, task);
+}
 
 function hasVds1Magic(buf: ArrayBuffer): boolean {
 	if (buf.byteLength < 4) return false;
@@ -316,6 +448,7 @@ class RemoteDiskChunkStream {
 	private vextDevice: CatalogExtentBlockDevice | null = null;
 	private vextInitPromise: Promise<CatalogExtentBlockDevice> | null = null;
 	private readonly vextPackInFlight = new Map<number, Promise<void>>();
+	private vextPrefetchInFlight = 0;
 
 	constructor(slot: VmStorageSlot) {
 		if (!slot.url) {
@@ -364,18 +497,67 @@ class RemoteDiskChunkStream {
 	private prefetchNeighborVextPacks(
 		dev: CatalogExtentBlockDevice,
 		startPackId: number,
-		count = 16
+		count = VEXT_NEIGHBOR_PREFETCH_COUNT
 	): void {
-		// Fire neighboring .vpack.br packs in parallel over HTTP/2 multiplexing with no artificial
-		// concurrency cap so guest disk reads never stall on linear pack fetches.
+		// Prefetch only immediate sequential neighbors under a concurrency cap so scattered
+		// guest reads do not trigger a multi-megabyte .vpack.br download and brotli decode storm.
 		let launched = 0;
-		for (let offset = 1; offset <= count * 2 && launched < count; offset++) {
+		for (let offset = 1; offset <= count && launched < count; offset++) {
+			if (this.vextPrefetchInFlight >= MAX_VEXT_PREFETCH_IN_FLIGHT) break;
 			const nextId = startPackId + offset;
 			if (nextId >= dev.packUrls.length) break;
 			if (dev.isPackLoaded(nextId) || this.vextPackInFlight.has(nextId)) continue;
 			launched++;
-			void this.loadVextPack(dev, nextId, undefined, false).catch(() => {});
+			this.vextPrefetchInFlight++;
+			void this.loadVextPack(dev, nextId, undefined, false)
+				.catch(() => {})
+				.finally(() => {
+					this.vextPrefetchInFlight = Math.max(0, this.vextPrefetchInFlight - 1);
+				});
 		}
+	}
+
+	prewarmVextPacks(
+		packIds: readonly number[],
+		signal?: AbortSignal,
+		concurrency = MAX_VEXT_PREFETCH_IN_FLIGHT
+	): void {
+		if (!this.isVext || packIds.length === 0) return;
+		void (async () => {
+			let dev: CatalogExtentBlockDevice;
+			try {
+				dev = await this.ensureVextDevice(signal);
+			} catch {
+				return;
+			}
+			const queue: number[] = [];
+			const seen = new Set<number>();
+			for (const packId of packIds) {
+				if (packId < 0 || packId >= dev.packUrls.length || seen.has(packId)) continue;
+				seen.add(packId);
+				if (dev.isPackLoaded(packId) || this.vextPackInFlight.has(packId)) continue;
+				queue.push(packId);
+			}
+			if (queue.length === 0) return;
+			let cursor = 0;
+			const workerCount = Math.max(1, Math.min(concurrency, queue.length));
+			const runWorker = async (): Promise<void> => {
+				while (cursor < queue.length) {
+					if (signal?.aborted) return;
+					const packId = queue[cursor++];
+					if (dev.isPackLoaded(packId) || this.vextPackInFlight.has(packId)) continue;
+					this.vextPrefetchInFlight++;
+					try {
+						await this.loadVextPack(dev, packId, signal, false);
+					} catch {
+						// Ignore speculative pre-warm failures; demand reads will retry.
+					} finally {
+						this.vextPrefetchInFlight = Math.max(0, this.vextPrefetchInFlight - 1);
+					}
+				}
+			};
+			await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+		})();
 	}
 
 	private async loadVextPack(
@@ -402,7 +584,7 @@ class RemoteDiskChunkStream {
 		});
 		this.vextPackInFlight.set(packId, task);
 		if (prefetchNeighbors) {
-			this.prefetchNeighborVextPacks(dev, packId, 16);
+			this.prefetchNeighborVextPacks(dev, packId, VEXT_NEIGHBOR_PREFETCH_COUNT);
 		}
 		return task;
 	}
@@ -664,6 +846,8 @@ export class VibeDosSession implements VmSession {
 	private cpuSystemMicros = 0;
 	private threadCount = 2;
 	private readonly processMeta?: VmProcessMeta;
+	private bootTelemetryEnabled = false;
+	private bootProgressListener: ((progress: VibeDosBootProgress) => void) | null = null;
 
 	constructor(config: VmConfig, processMeta?: VmProcessMeta) {
 		this.vmId = config.id;
@@ -704,6 +888,17 @@ export class VibeDosSession implements VmSession {
 		return () => {
 			this.gpuInfoListeners.delete(listener);
 		};
+	}
+
+	setBootTelemetryEnabled(enabled: boolean): void {
+		const next = Boolean(enabled);
+		if (this.bootTelemetryEnabled === next) return;
+		this.bootTelemetryEnabled = next;
+		this.postToRunner({ type: 'set-boot-telemetry', enabled: next });
+	}
+
+	setBootProgressListener(listener: ((progress: VibeDosBootProgress) => void) | null): void {
+		this.bootProgressListener = listener;
 	}
 
 	private emitGpuInfo(): void {
@@ -845,6 +1040,14 @@ export class VibeDosSession implements VmSession {
 		this.callbacks.onProgress?.(`Loading ${displayName}...`, 0.05);
 
 		try {
+			const willRestoreState = Boolean(
+				!options?.cold && this.config.stateImageUrl && !this.config.bootMenu
+			);
+			const stateBytesPromise: Promise<ArrayBuffer | null> =
+				willRestoreState && this.config.stateImageUrl
+					? fetchCachedSnapshotBytes(this.config.stateImageUrl, abort.signal).catch(() => null)
+					: Promise.resolve(null);
+
 			const hdaIsStreamed = isStreamedRemoteSlot(this.config.storage.hda);
 			let hdaStream: RemoteDiskChunkStream | null = null;
 			const hdaInitialChunks: Array<{ index: number; data: Uint8Array }> = [];
@@ -861,18 +1064,23 @@ export class VibeDosSession implements VmSession {
 				this.callbacks.onProgress?.(`Streaming ${hdaStream.label} (boot sector)...`, 0.2);
 				const chunk0 = await hdaStream.fetchChunk(0, abort.signal);
 				hdaInitialChunks.push({ index: 0, data: chunk0 });
-				if (sequence === this.generation && !this.destroyed) {
-					this.callbacks.onProgress?.(`Warming ${hdaStream.label} cache...`, 0.55);
-				}
-				const warmIndices = [1, 2, 3, 4].filter((idx) => idx < hdaStream!.totalChunks);
-				const warmResults = await Promise.allSettled(
-					warmIndices.map((idx) =>
-						hdaStream!.fetchChunk(idx, abort.signal).then((data) => ({ index: idx, data }))
-					)
-				);
-				for (const res of warmResults) {
-					if (res.status === 'fulfilled') {
-						hdaInitialChunks.push(res.value);
+				if (!willRestoreState) {
+					if (hdaStream.isVext && /win2k/i.test(`${hdaStream.url} ${hdaStream.label}`)) {
+						hdaStream.prewarmVextPacks(WIN2K_EARLY_BOOT_PACK_IDS, abort.signal);
+					}
+					if (sequence === this.generation && !this.destroyed) {
+						this.callbacks.onProgress?.(`Warming ${hdaStream.label} cache...`, 0.55);
+					}
+					const warmIndices = [1, 2, 3, 4].filter((idx) => idx < hdaStream!.totalChunks);
+					const warmResults = await Promise.allSettled(
+						warmIndices.map((idx) =>
+							hdaStream!.fetchChunk(idx, abort.signal).then((data) => ({ index: idx, data }))
+						)
+					);
+					for (const res of warmResults) {
+						if (res.status === 'fulfilled') {
+							hdaInitialChunks.push(res.value);
+						}
 					}
 				}
 				if (sequence === this.generation && !this.destroyed) {
@@ -1094,32 +1302,35 @@ export class VibeDosSession implements VmSession {
 					: defaultEnable3d(this.config));
 
 			let stateBytes: ArrayBuffer | null = null;
-			if (!options?.cold && this.config.stateImageUrl && !this.config.bootMenu) {
+			if (willRestoreState) {
 				try {
-					const stateUrl = assetUrl(this.config.stateImageUrl);
-					const res = await fetch(stateUrl, { signal: abort.signal });
-					if (res.ok) {
-						const buf = await res.arrayBuffer();
-						const raw = await decompressVdsSnapshot(buf);
-						const meta = inspectVdsSnapshotHeader(raw);
-						const compat = checkSnapshotCompatibility(meta, memoryMb, cpuCount);
-						if (!compat.supported) {
-							this.callbacks.onProgress?.(
-								compat.reason ?? 'Unsupported snapshot format; cold booting.',
-								1,
-							);
-						} else if (!compat.compatible) {
-							this.callbacks.onProgress?.(
-								`${compat.reason} Cold booting with current settings.`,
-								1,
-							);
+					const buf = await stateBytesPromise;
+					if (buf && buf.byteLength >= 4) {
+						if (hasVds1Magic(buf)) {
+							const meta = inspectVdsSnapshotHeader(buf);
+							const compat = checkSnapshotCompatibility(meta, memoryMb, cpuCount);
+							if (!compat.supported) {
+								this.callbacks.onProgress?.(
+									compat.reason ?? 'Unsupported snapshot format; cold booting.',
+									1,
+								);
+							} else if (!compat.compatible) {
+								this.callbacks.onProgress?.(
+									`${compat.reason} Cold booting with current settings.`,
+									1,
+								);
+							} else {
+								stateBytes = buf;
+								transfer.push(buf);
+							}
 						} else {
-							stateBytes = raw;
-							transfer.push(raw);
+							// Transfer compressed .vds.br directly to worker for off-thread Brotli decode and validation.
+							stateBytes = buf;
+							transfer.push(buf);
 						}
 					}
 				} catch {
-					// Fall back silently to cold boot if snapshot fetch or decode fails.
+					// Fall back silently to cold boot if snapshot fetch fails.
 				}
 			}
 
@@ -1169,6 +1380,7 @@ export class VibeDosSession implements VmSession {
 					hdbBytes: hdbPayload,
 					hdaRemote,
 					stateBytes,
+					bootTelemetry: this.bootTelemetryEnabled,
 				},
 				transfer
 			);
@@ -1619,6 +1831,17 @@ export class VibeDosSession implements VmSession {
 				this.cpuSystemMicros = msg.sysMicros;
 				if (typeof msg.threadCount === 'number' && msg.threadCount > 0) {
 					this.threadCount = msg.threadCount;
+				}
+				return;
+			}
+
+			case 'boot-progress': {
+				if (this.bootTelemetryEnabled) {
+					this.bootProgressListener?.({
+						stage: msg.stage,
+						moduleName: msg.moduleName,
+						percent: msg.percent,
+					});
 				}
 				return;
 			}
@@ -2148,18 +2371,18 @@ export class VibeDosSession implements VmSession {
 		if (!this.port || this.destroyed) {
 			throw new Error('vibeDOS session is not running.');
 		}
-		const raw = await decompressVdsSnapshot(buf);
-		const meta = inspectVdsSnapshotHeader(raw);
-		const vmRamMb = Math.max(16, Math.min(VIBEDOS_MAX_MEMORY_MB, this.config.memoryMb || 64));
-		const vmCpuCount = Math.max(1, Math.min(32, Math.floor(this.config.cpuCount ?? 2)));
-		const compat = checkSnapshotCompatibility(meta, vmRamMb, vmCpuCount);
-		if (!compat.supported || !compat.compatible) {
-			throw new Error(compat.reason ?? 'Snapshot is incompatible with current VM settings.');
+		if (hasVds1Magic(buf)) {
+			const meta = inspectVdsSnapshotHeader(buf);
+			const vmRamMb = Math.max(16, Math.min(VIBEDOS_MAX_MEMORY_MB, this.config.memoryMb || 64));
+			const vmCpuCount = Math.max(1, Math.min(32, Math.floor(this.config.cpuCount ?? 2)));
+			const compat = checkSnapshotCompatibility(meta, vmRamMb, vmCpuCount);
+			if (!compat.supported || !compat.compatible) {
+				throw new Error(compat.reason ?? 'Snapshot is incompatible with current VM settings.');
+			}
 		}
 		if (!this.port || this.destroyed) {
 			throw new Error('vibeDOS session is not running.');
 		}
-		const payload = raw === buf ? buf.slice(0) : raw;
 		const requestId = this.reqIdCounter++;
 		await new Promise<void>((resolve, reject) => {
 			const timer = window.setTimeout(() => {
@@ -2178,8 +2401,8 @@ export class VibeDosSession implements VmSession {
 				},
 			});
 			this.postToRunner(
-				{ type: 'restore-state', requestId, stateBytes: payload },
-				[payload]
+				{ type: 'restore-state', requestId, stateBytes: buf },
+				[buf]
 			);
 		});
 	}

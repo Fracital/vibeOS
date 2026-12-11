@@ -18,6 +18,38 @@ import {
 	type ParsedWindowsTheme,
 } from './winThemeLoader';
 import { createStompWebView2Host, type WebView2HostAdapter } from './webview2';
+import {
+	WLX_SAS_ACTION_SHUTDOWN_POWER_OFF,
+	WLX_SAS_ACTION_SHUTDOWN_REBOOT,
+	WLX_SAS_TYPE_CTRL_ALT_DEL,
+	WinlogonSessionController,
+	createWinlogonController,
+	type WinlogonBootMetrics,
+	type WinlogonEra,
+} from './winlogon';
+import { NtObjectManager, normalizeNtPath } from '../objectManager';
+import { AlpcBus, WELL_KNOWN_ALPC_PORTS } from '../alpc';
+import {
+	InMemoryProcessTable,
+	SmssManager,
+	type SmssBootReport,
+	type SmssObjectManagerHook,
+	type SmssProcessRecord,
+	type WindowsBootEra,
+} from '../smss';
+import type { CsrAlpcHook, CsrssServer } from '../csrss';
+import {
+	BUGCHECK_CRITICAL_PROCESS_DIED,
+	eraUsesWininit,
+	isDefaultCriticalImageName,
+	type BugcheckPayload,
+	type WininitDaemon,
+} from '../wininit';
+import { ServiceControlManager, type ScmBootReport } from '../services';
+import { SvchostManager } from '../svchost';
+import { LocalSecurityAuthority } from '../lsass';
+import { runUserinit, type UserinitResult } from '../userinit';
+import type { NtProcessRecord } from '../types';
 
 export type Win32CompatProfileId = Win32CompatProfile;
 export type ModernKernelOsProfileId = 'win7' | 'win81' | 'win10' | 'win11';
@@ -96,7 +128,7 @@ export interface KernelQuickLaunchItem {
 	iconUrl: string;
 }
 
-export type KernelStartMenuAction = 'run' | 'help' | 'shutdown' | 'logoff' | 'about' | 'load-theme' | 'toggle-seamless';
+export type KernelStartMenuAction = 'run' | 'help' | 'shutdown' | 'logoff' | 'lock' | 'about' | 'load-theme' | 'toggle-seamless';
 
 export interface KernelStartMenuEntry {
 	id: string;
@@ -211,13 +243,37 @@ export interface KernelDesktopTaskItem {
 export interface KernelDesktopSessionOptions {
 	container: HTMLElement;
 	profile: KernelOsProfileId;
+	winlogonEra?: WinlogonEra;
+	winlogonAutoLogon?: boolean;
 	cpuCount?: number;
 	ramMb?: number;
 	userName?: string;
 	onLaunchApp?: (appId: string, compatProfile: Win32CompatProfileId, args?: string) => void;
 	onShutdown?: (profile: KernelOsProfileId) => void;
+	onBugcheck?: (payload: BugcheckPayload) => void;
 	listProcesses?: () => readonly LiveWin32ProcessInfo[];
 	onFocusProcess?: (pid: number) => void;
+}
+
+export interface NtBootDaemons {
+	era: WindowsBootEra;
+	objectManager: NtObjectManager;
+	alpc: AlpcBus;
+	processTable: InMemoryProcessTable;
+	smss: SmssManager;
+	smssReport: SmssBootReport;
+	csrssServers: Map<number, CsrssServer>;
+	wininit: WininitDaemon | null;
+	scm: ServiceControlManager;
+	scmBootReport: ScmBootReport;
+	svchost: SvchostManager;
+	lsass: LocalSecurityAuthority;
+	winlogon: WinlogonSessionController;
+	userinitPromise: Promise<UserinitResult>;
+	userinitResult: UserinitResult | null;
+	shellProcess: SmssProcessRecord | null;
+	lastBugcheck: BugcheckPayload | null;
+	ntBootDurationMs: number;
 }
 
 export const WIN_MODERN_ICON_BASE_URL = '/icons/windows-modern';
@@ -253,59 +309,464 @@ function modernBrandIcon(name: string): string {
 	return `${WIN_MODERN_ICON_BASE_URL}/brand/${name}.svg`;
 }
 
+export type WindowsIconEra =
+	| 'win31'
+	| 'win95'
+	| 'win98'
+	| 'winme'
+	| 'winnt4'
+	| 'win2k'
+	| 'winxp'
+	| 'win7'
+	| 'win81'
+	| 'win10'
+	| 'win11';
+
+export type WindowsEraIconRole =
+	| 'computer'
+	| 'network'
+	| 'recycle-bin'
+	| 'folder'
+	| 'folder-open'
+	| 'folder-documents'
+	| 'file-manager'
+	| 'progman'
+	| 'progman-group'
+	| 'control-panel'
+	| 'printer'
+	| 'clipboard'
+	| 'terminal'
+	| 'notepad'
+	| 'write'
+	| 'paint'
+	| 'calc'
+	| 'calendar'
+	| 'cardfile'
+	| 'clock'
+	| 'charmap'
+	| 'games'
+	| 'solitaire'
+	| 'minesweeper'
+	| 'hearts'
+	| 'skifree'
+	| 'regedit'
+	| 'taskmgr'
+	| 'setup'
+	| 'browser'
+	| 'media'
+	| 'volume'
+	| 'help'
+	| 'run'
+	| 'shutdown'
+	| 'info'
+	| 'executable'
+	| 'document'
+	| 'drive'
+	| 'start-flag'
+	| 'accessories'
+	| 'system-tools'
+	| 'theme'
+	| 'desktop';
+
+function svgDataUri(body: string): string {
+	const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32" shape-rendering="crispEdges">${body}</svg>`;
+	return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+}
+
+// Authentic 16-color Windows 3.1 pixel-art icon set.
+const WIN31_ICONS: Readonly<Record<WindowsEraIconRole, string>> = {
+	computer: svgDataUri(
+		'<rect x="5" y="3" width="22" height="16" fill="#c0c0c0" stroke="#000"/><rect x="7" y="5" width="18" height="12" fill="#008080" stroke="#000"/><rect x="8" y="6" width="5" height="3" fill="#00ffff"/><rect x="12" y="19" width="8" height="2" fill="#808080" stroke="#000"/><rect x="3" y="21" width="26" height="7" fill="#c0c0c0" stroke="#000"/><rect x="19" y="23" width="7" height="2" fill="#000"/><rect x="6" y="24" width="3" height="2" fill="#00ff00"/>',
+	),
+	network: svgDataUri(
+		'<rect x="2" y="3" width="13" height="10" fill="#c0c0c0" stroke="#000"/><rect x="4" y="5" width="9" height="6" fill="#008080" stroke="#000"/><rect x="17" y="14" width="13" height="10" fill="#c0c0c0" stroke="#000"/><rect x="19" y="16" width="9" height="6" fill="#008080" stroke="#000"/><path d="M8 14v11h16v-1" fill="none" stroke="#000" stroke-width="2"/><rect x="7" y="23" width="4" height="3" fill="#ffff00" stroke="#000"/>',
+	),
+	'recycle-bin': svgDataUri(
+		'<rect x="8" y="6" width="16" height="3" fill="#c0c0c0" stroke="#000"/><rect x="13" y="4" width="6" height="2" fill="#808080" stroke="#000"/><rect x="9" y="9" width="14" height="19" fill="#ffffff" stroke="#000"/><path d="M12 11v15M16 11v15M20 11v15" stroke="#808080" stroke-width="1"/>',
+	),
+	folder: svgDataUri(
+		'<path d="M3 8h9l2 3h15v15H3z" fill="#ffff00" stroke="#000"/><rect x="4" y="12" width="24" height="13" fill="#ffff00"/><rect x="4" y="11" width="24" height="1" fill="#808000"/>',
+	),
+	'folder-open': svgDataUri(
+		'<path d="M3 8h9l2 3h13v14H3z" fill="#808000" stroke="#000"/><path d="M5 13h24l-3 12H2z" fill="#ffff00" stroke="#000"/>',
+	),
+	'folder-documents': svgDataUri(
+		'<path d="M3 8h9l2 3h15v15H3z" fill="#ffff00" stroke="#000"/><rect x="11" y="13" width="11" height="10" fill="#ffffff" stroke="#000"/><path d="M13 16h7M13 18h7M13 20h5" stroke="#000"/>',
+	),
+	'file-manager': svgDataUri(
+		'<rect x="6" y="3" width="20" height="26" fill="#ffff00" stroke="#000"/><rect x="8" y="5" width="16" height="10" fill="#c0c0c0" stroke="#000"/><rect x="13" y="9" width="6" height="2" fill="#000"/><rect x="8" y="17" width="16" height="10" fill="#c0c0c0" stroke="#000"/><rect x="13" y="21" width="6" height="2" fill="#000"/>',
+	),
+	progman: svgDataUri(
+		'<rect x="3" y="4" width="26" height="24" fill="#ffffff" stroke="#000"/><rect x="4" y="5" width="24" height="5" fill="#000080"/><rect x="5" y="6" width="3" height="3" fill="#c0c0c0"/><rect x="7" y="13" width="7" height="5" fill="#008080" stroke="#000"/><rect x="18" y="13" width="7" height="5" fill="#ff0000" stroke="#000"/><rect x="7" y="21" width="7" height="5" fill="#ffff00" stroke="#000"/><rect x="18" y="21" width="7" height="5" fill="#0000ff" stroke="#000"/>',
+	),
+	'progman-group': svgDataUri(
+		'<rect x="3" y="5" width="26" height="22" fill="#ffffff" stroke="#000"/><rect x="4" y="6" width="24" height="5" fill="#000080"/><rect x="6" y="13" width="4" height="4" fill="#008080"/><rect x="14" y="13" width="4" height="4" fill="#800000"/><rect x="22" y="13" width="4" height="4" fill="#000080"/><rect x="6" y="20" width="4" height="4" fill="#808000"/><rect x="14" y="20" width="4" height="4" fill="#008000"/><rect x="22" y="20" width="4" height="4" fill="#800080"/>',
+	),
+	'control-panel': svgDataUri(
+		'<rect x="3" y="4" width="18" height="14" fill="#c0c0c0" stroke="#000"/><rect x="5" y="6" width="14" height="10" fill="#008080" stroke="#000"/><rect x="6" y="19" width="12" height="4" fill="#c0c0c0" stroke="#000"/><rect x="17" y="14" width="12" height="14" fill="#ffffff" stroke="#000"/><rect x="19" y="16" width="8" height="3" fill="#000080"/><rect x="20" y="21" width="2" height="5" fill="#ff0000"/><rect x="24" y="21" width="2" height="5" fill="#008000"/>',
+	),
+	printer: svgDataUri(
+		'<rect x="8" y="4" width="16" height="9" fill="#ffffff" stroke="#000"/><path d="M10 7h12M10 9h10" stroke="#000"/><rect x="4" y="12" width="24" height="11" fill="#c0c0c0" stroke="#000"/><rect x="7" y="15" width="18" height="3" fill="#808080"/><rect x="22" y="19" width="3" height="2" fill="#00ff00"/><rect x="9" y="23" width="14" height="5" fill="#ffffff" stroke="#000"/>',
+	),
+	clipboard: svgDataUri(
+		'<rect x="6" y="6" width="20" height="23" fill="#808000" stroke="#000"/><rect x="11" y="3" width="10" height="5" fill="#c0c0c0" stroke="#000"/><rect x="9" y="10" width="14" height="16" fill="#ffffff" stroke="#000"/><path d="M11 13h10M11 16h10M11 19h8M11 22h9" stroke="#000"/>',
+	),
+	terminal: svgDataUri(
+		'<rect x="3" y="4" width="26" height="24" fill="#ffffff" stroke="#000"/><rect x="4" y="5" width="24" height="4" fill="#000080"/><rect x="5" y="11" width="22" height="15" fill="#000000"/><text x="6" y="21" fill="#00ffff" font-family="monospace" font-size="9" font-weight="bold">DOS</text>',
+	),
+	notepad: svgDataUri(
+		'<rect x="6" y="4" width="20" height="25" fill="#008080" stroke="#000"/><rect x="8" y="7" width="16" height="20" fill="#ffffff" stroke="#000"/><path d="M9 4v3M13 4v3M17 4v3M21 4v3" stroke="#000" stroke-width="2"/><path d="M10 11h12M10 14h12M10 17h12M10 20h10M10 23h8" stroke="#000080"/>',
+	),
+	write: svgDataUri(
+		'<rect x="5" y="4" width="17" height="24" fill="#ffffff" stroke="#000"/><path d="M8 9h11M8 12h11M8 15h11M8 18h8M8 21h9" stroke="#000"/><path d="M17 22l9-12 3 2-9 12-4 1z" fill="#ffff00" stroke="#000"/><rect x="16" y="23" width="2" height="2" fill="#000"/>',
+	),
+	paint: svgDataUri(
+		'<ellipse cx="15" cy="18" rx="11" ry="9" fill="#c0c0c0" stroke="#000"/><circle cx="11" cy="15" r="2" fill="#ff0000"/><circle cx="16" cy="13" r="2" fill="#0000ff"/><circle cx="21" cy="16" r="2" fill="#ffff00"/><circle cx="13" cy="21" r="2" fill="#008000"/><path d="M19 19l9-12 2 2-9 12z" fill="#800000" stroke="#000"/>',
+	),
+	calc: svgDataUri(
+		'<rect x="6" y="3" width="20" height="26" fill="#c0c0c0" stroke="#000"/><rect x="9" y="6" width="14" height="5" fill="#008080" stroke="#000"/><rect x="9" y="14" width="3" height="3" fill="#ffffff" stroke="#000"/><rect x="14" y="14" width="3" height="3" fill="#ffffff" stroke="#000"/><rect x="19" y="14" width="4" height="3" fill="#ff0000" stroke="#000"/><rect x="9" y="19" width="3" height="3" fill="#ffffff" stroke="#000"/><rect x="14" y="19" width="3" height="3" fill="#ffffff" stroke="#000"/><rect x="19" y="19" width="4" height="3" fill="#000080" stroke="#000"/><rect x="9" y="24" width="8" height="3" fill="#ffffff" stroke="#000"/><rect x="19" y="24" width="4" height="3" fill="#000080" stroke="#000"/>',
+	),
+	calendar: svgDataUri(
+		'<rect x="5" y="5" width="22" height="23" fill="#ffffff" stroke="#000"/><rect x="5" y="5" width="22" height="6" fill="#ff0000" stroke="#000"/><rect x="9" y="3" width="2" height="4" fill="#000"/><rect x="21" y="3" width="2" height="4" fill="#000"/><text x="10" y="23" fill="#000" font-family="sans-serif" font-size="12" font-weight="bold">31</text>',
+	),
+	cardfile: svgDataUri(
+		'<rect x="4" y="10" width="24" height="17" fill="#c0c0c0" stroke="#000"/><rect x="6" y="6" width="10" height="5" fill="#ffff00" stroke="#000"/><rect x="7" y="12" width="18" height="12" fill="#ffffff" stroke="#000"/><path d="M9 15h14M9 18h14M9 21h10" stroke="#000080"/>',
+	),
+	clock: svgDataUri(
+		'<rect x="4" y="4" width="24" height="24" fill="#008080" stroke="#000"/><circle cx="16" cy="16" r="10" fill="#ffffff" stroke="#000"/><path d="M16 16V9M16 16l5 3" stroke="#000" stroke-width="2"/><rect x="15" y="15" width="2" height="2" fill="#ff0000"/>',
+	),
+	charmap: svgDataUri(
+		'<rect x="5" y="5" width="22" height="22" fill="#c0c0c0" stroke="#000"/><rect x="8" y="8" width="16" height="16" fill="#ffffff" stroke="#808080"/><text x="11" y="21" fill="#000" font-family="serif" font-size="14" font-weight="bold">A</text>',
+	),
+	games: svgDataUri(
+		'<rect x="4" y="7" width="14" height="18" fill="#ffffff" stroke="#000"/><rect x="14" y="9" width="14" height="18" fill="#ffffff" stroke="#000"/><rect x="19" y="15" width="4" height="4" fill="#ff0000"/><rect x="9" y="13" width="4" height="4" fill="#000"/>',
+	),
+	solitaire: svgDataUri(
+		'<rect x="4" y="5" width="14" height="19" fill="#008080" stroke="#000"/><rect x="13" y="8" width="15" height="20" fill="#ffffff" stroke="#000"/><path d="M20 13l-3 5h6zM19 18h2v3h-2z" fill="#000"/><rect x="15" y="10" width="2" height="3" fill="#ff0000"/>',
+	),
+	minesweeper: svgDataUri(
+		'<rect x="4" y="4" width="24" height="24" fill="#c0c0c0" stroke="#000"/><circle cx="16" cy="16" r="6" fill="#000"/><path d="M16 6v20M6 16h20M9 9l14 14M23 9L9 23" stroke="#000" stroke-width="2"/><rect x="13" y="13" width="3" height="3" fill="#ffffff"/>',
+	),
+	hearts: svgDataUri(
+		'<rect x="6" y="4" width="20" height="24" fill="#ffffff" stroke="#000"/><path d="M16 22l-6-6a4 4 0 0 1 6-5 4 4 0 0 1 6 5z" fill="#ff0000"/>',
+	),
+	skifree: svgDataUri(
+		'<rect x="3" y="3" width="26" height="26" fill="#ffffff" stroke="#000"/><path d="M10 19l6-11 6 11z" fill="#008000" stroke="#000"/><rect x="15" y="19" width="2" height="4" fill="#800000"/><rect x="7" y="23" width="18" height="2" fill="#0000ff"/>',
+	),
+	regedit: svgDataUri(
+		'<rect x="5" y="5" width="10" height="10" fill="#008080" stroke="#000"/><rect x="17" y="5" width="10" height="10" fill="#00ffff" stroke="#000"/><rect x="11" y="17" width="10" height="10" fill="#000080" stroke="#000"/>',
+	),
+	taskmgr: svgDataUri(
+		'<rect x="3" y="5" width="26" height="22" fill="#c0c0c0" stroke="#000"/><rect x="6" y="8" width="20" height="16" fill="#000000"/><path d="M7 20l4-6 4 3 4-7 6 8" fill="none" stroke="#00ff00" stroke-width="2"/>',
+	),
+	setup: svgDataUri(
+		'<rect x="5" y="4" width="22" height="24" fill="#000080" stroke="#000"/><rect x="9" y="4" width="14" height="9" fill="#c0c0c0" stroke="#000"/><rect x="17" y="6" width="4" height="5" fill="#000"/><rect x="8" y="17" width="16" height="9" fill="#ffffff" stroke="#000"/>',
+	),
+	browser: svgDataUri(
+		'<circle cx="16" cy="16" r="11" fill="#008080" stroke="#000"/><path d="M5 16h22M16 5v22M8 10h16M8 22h16" stroke="#ffffff"/>',
+	),
+	media: svgDataUri(
+		'<rect x="4" y="7" width="24" height="18" fill="#c0c0c0" stroke="#000"/><polygon points="13,11 23,16 13,21" fill="#000080"/>',
+	),
+	volume: svgDataUri(
+		'<polygon points="6,13 12,13 18,8 18,24 12,19 6,19" fill="#ffff00" stroke="#000"/><path d="M21 12v8M24 9v14" stroke="#000080" stroke-width="2"/>',
+	),
+	help: svgDataUri(
+		'<rect x="6" y="4" width="20" height="24" fill="#ffff00" stroke="#000"/><text x="11" y="23" fill="#000080" font-family="serif" font-size="18" font-weight="bold">?</text>',
+	),
+	run: svgDataUri(
+		'<rect x="4" y="6" width="24" height="20" fill="#ffffff" stroke="#000"/><rect x="5" y="7" width="22" height="5" fill="#000080"/><polygon points="12,15 21,19 12,23" fill="#008000"/>',
+	),
+	shutdown: svgDataUri(
+		'<rect x="5" y="5" width="22" height="22" fill="#c0c0c0" stroke="#000"/><circle cx="16" cy="16" r="7" fill="none" stroke="#ff0000" stroke-width="2"/><rect x="15" y="7" width="2" height="8" fill="#ff0000"/>',
+	),
+	info: svgDataUri(
+		'<circle cx="16" cy="16" r="12" fill="#000080" stroke="#000"/><text x="13" y="23" fill="#ffffff" font-family="serif" font-size="18" font-weight="bold">i</text>',
+	),
+	executable: svgDataUri(
+		'<rect x="4" y="5" width="24" height="22" fill="#ffffff" stroke="#000"/><rect x="5" y="6" width="22" height="5" fill="#000080"/><rect x="7" y="14" width="18" height="10" fill="#c0c0c0"/>',
+	),
+	document: svgDataUri(
+		'<path d="M7 4h12l6 6v18H7z" fill="#ffffff" stroke="#000"/><path d="M19 4v6h6" fill="#c0c0c0" stroke="#000"/><path d="M10 14h12M10 18h12M10 22h8" stroke="#000"/>',
+	),
+	drive: svgDataUri(
+		'<rect x="4" y="10" width="24" height="13" fill="#c0c0c0" stroke="#000"/><rect x="6" y="12" width="20" height="4" fill="#808080"/><rect x="21" y="18" width="4" height="2" fill="#00ff00"/>',
+	),
+	'start-flag': svgDataUri(
+		'<rect x="6" y="6" width="9" height="9" fill="#ff0000" stroke="#000"/><rect x="17" y="6" width="9" height="9" fill="#008000" stroke="#000"/><rect x="6" y="17" width="9" height="9" fill="#0000ff" stroke="#000"/><rect x="17" y="17" width="9" height="9" fill="#ffff00" stroke="#000"/>',
+	),
+	accessories: svgDataUri(
+		'<rect x="4" y="6" width="24" height="20" fill="#c0c0c0" stroke="#000"/><rect x="7" y="9" width="8" height="10" fill="#ffffff" stroke="#000"/><rect x="17" y="9" width="8" height="14" fill="#008080" stroke="#000"/>',
+	),
+	'system-tools': svgDataUri(
+		'<rect x="4" y="6" width="24" height="20" fill="#c0c0c0" stroke="#000"/><circle cx="16" cy="16" r="6" fill="#808080" stroke="#000"/><circle cx="16" cy="16" r="2" fill="#ffffff"/>',
+	),
+	theme: svgDataUri(
+		'<rect x="4" y="5" width="24" height="17" fill="#c0c0c0" stroke="#000"/><rect x="6" y="7" width="20" height="13" fill="#008080" stroke="#000"/><rect x="11" y="23" width="10" height="3" fill="#808080" stroke="#000"/>',
+	),
+	desktop: svgDataUri(
+		'<rect x="3" y="5" width="26" height="22" fill="#008080" stroke="#000"/><rect x="6" y="8" width="6" height="6" fill="#ffff00" stroke="#000"/><rect x="6" y="17" width="6" height="6" fill="#ffffff" stroke="#000"/>',
+	),
+};
+
+// Authentic Windows 95 / 98 / ME / NT 4.0 / 2000 classic pixel-art icon set.
+const WIN9X_ICONS: Readonly<Record<WindowsEraIconRole, string>> = {
+	...WIN31_ICONS,
+	computer: svgDataUri(
+		'<rect x="5" y="3" width="20" height="15" fill="#d4d0c8" stroke="#000"/><rect x="6" y="4" width="18" height="1" fill="#ffffff"/><rect x="7" y="5" width="16" height="11" fill="#008080" stroke="#404040"/><rect x="9" y="7" width="5" height="2" fill="#a6caf0"/><rect x="11" y="18" width="8" height="2" fill="#808080" stroke="#000"/><rect x="3" y="20" width="26" height="8" fill="#d4d0c8" stroke="#000"/><rect x="4" y="21" width="24" height="1" fill="#ffffff"/><rect x="18" y="23" width="8" height="2" fill="#404040"/><rect x="6" y="24" width="3" height="2" fill="#00cc00"/>',
+	),
+	network: svgDataUri(
+		'<circle cx="16" cy="11" r="7" fill="#008080" stroke="#000"/><path d="M10 11h12M16 4v14" stroke="#00ff00"/><rect x="3" y="16" width="11" height="9" fill="#d4d0c8" stroke="#000"/><rect x="5" y="18" width="7" height="5" fill="#000080"/><rect x="18" y="16" width="11" height="9" fill="#d4d0c8" stroke="#000"/><rect x="20" y="18" width="7" height="5" fill="#000080"/><path d="M8 26h16" stroke="#ffff00" stroke-width="2"/>',
+	),
+	'recycle-bin': svgDataUri(
+		'<rect x="7" y="5" width="18" height="3" fill="#d4d0c8" stroke="#000"/><rect x="12" y="3" width="8" height="2" fill="#808080" stroke="#000"/><path d="M8 8h16l-2 20H10z" fill="#ffffff" stroke="#000"/><path d="M13 13l3-3 3 3M19 18l-3 3-3-3" fill="none" stroke="#008000" stroke-width="2"/>',
+	),
+	folder: svgDataUri(
+		'<path d="M3 7h9l2 3h15v16H3z" fill="#f5d442" stroke="#000"/><rect x="4" y="11" width="24" height="1" fill="#ffffff"/><rect x="4" y="24" width="24" height="1" fill="#b8860b"/>',
+	),
+	'folder-documents': svgDataUri(
+		'<path d="M3 8h9l2 3h15v15H3z" fill="#f5d442" stroke="#000"/><rect x="10" y="6" width="12" height="14" fill="#ffffff" stroke="#000"/><path d="M12 10h8M12 13h8M12 16h6" stroke="#000080"/>',
+	),
+	'file-manager': svgDataUri(
+		'<path d="M3 7h9l2 3h14v15H3z" fill="#f5d442" stroke="#000"/><circle cx="20" cy="19" r="5" fill="#a6caf0" stroke="#000"/><path d="M24 23l5 5" stroke="#804000" stroke-width="3"/>',
+	),
+	browser: svgDataUri(
+		'<circle cx="16" cy="16" r="10" fill="#1084d0" stroke="#000"/><text x="10" y="22" fill="#ffffff" font-family="serif" font-size="18" font-weight="bold">e</text><ellipse cx="16" cy="16" rx="13" ry="5" transform="rotate(-25 16 16)" fill="none" stroke="#ffd700" stroke-width="2"/>',
+	),
+	terminal: svgDataUri(
+		'<rect x="3" y="4" width="26" height="24" fill="#d4d0c8" stroke="#000"/><rect x="4" y="5" width="24" height="4" fill="#000080"/><rect x="5" y="10" width="22" height="16" fill="#000000"/><text x="7" y="21" fill="#c0c0c0" font-family="monospace" font-size="9" font-weight="bold">C:\\</text>',
+	),
+	'start-flag': svgDataUri(
+		'<path d="M4 11h4v4H4zM4 17h4v4H4z" fill="#000"/><path d="M9 7l7-2v9l-7 2z" fill="#ff0000" stroke="#000"/><path d="M17 5l8 2v9l-8-2z" fill="#00aa00" stroke="#000"/><path d="M9 17l7-2v9l-7 2z" fill="#0066ff" stroke="#000"/><path d="M17 15l8 2v9l-8-2z" fill="#ffcc00" stroke="#000"/>',
+	),
+	'control-panel': svgDataUri(
+		'<path d="M3 7h9l2 3h15v16H3z" fill="#f5d442" stroke="#000"/><rect x="11" y="13" width="12" height="10" fill="#d4d0c8" stroke="#000"/><rect x="13" y="15" width="3" height="6" fill="#000080"/><rect x="18" y="15" width="3" height="6" fill="#008080"/>',
+	),
+	run: svgDataUri(
+		'<rect x="3" y="7" width="26" height="18" fill="#d4d0c8" stroke="#000"/><rect x="4" y="8" width="24" height="4" fill="#000080"/><rect x="6" y="15" width="14" height="6" fill="#ffffff" stroke="#808080"/><polygon points="22,14 27,18 22,22" fill="#008000"/>',
+	),
+	shutdown: svgDataUri(
+		'<rect x="5" y="4" width="22" height="16" fill="#d4d0c8" stroke="#000"/><rect x="7" y="6" width="18" height="12" fill="#000080"/><rect x="11" y="21" width="10" height="6" fill="#d4d0c8" stroke="#000"/><circle cx="16" cy="12" r="4" fill="none" stroke="#ffff00" stroke-width="2"/>',
+	),
+};
+
+function realModernIcon(ver: 'win7' | 'win81' | 'win10' | 'win11', role: WindowsEraIconRole): string {
+	switch (role) {
+		case 'computer':
+			return realIcon(ver, 'computer');
+		case 'network':
+			return realIcon(ver, 'network');
+		case 'recycle-bin':
+			return realIcon(ver, 'recycle-bin-empty');
+		case 'folder':
+		case 'folder-open':
+		case 'accessories':
+			return realIcon(ver, 'folder');
+		case 'folder-documents':
+			return realIcon(ver, 'user-folder');
+		case 'file-manager':
+			return realIcon(ver, 'explorer');
+		case 'control-panel':
+		case 'regedit':
+		case 'taskmgr':
+		case 'setup':
+		case 'system-tools':
+			return realIcon(ver, 'control-panel');
+		case 'terminal':
+			return realIcon(ver, 'cmd');
+		case 'notepad':
+		case 'write':
+		case 'document':
+			return realIcon(ver, 'notepad');
+		case 'paint':
+		case 'theme':
+			return realIcon(ver, 'mspaint');
+		case 'calc':
+			return realIcon(ver, 'calc');
+		case 'volume':
+			return realIcon(ver, 'volume-tray');
+		case 'browser':
+			return modernColorIcon('globe');
+		case 'games':
+		case 'solitaire':
+		case 'minesweeper':
+		case 'hearts':
+		case 'skifree':
+			return modernFluentIcon('gamepad');
+		case 'media':
+			return modernColorIcon('video');
+		case 'calendar':
+			return modernColorIcon('calendar');
+		case 'clock':
+			return modernColorIcon('clock');
+		case 'shutdown':
+			return modernFluentIcon('power');
+		case 'run':
+		case 'executable':
+		case 'progman':
+		case 'progman-group':
+			return modernFluentIcon('window');
+		case 'help':
+		case 'info':
+			return modernColorIcon('shield');
+		case 'desktop':
+			return modernColorIcon('computer');
+		case 'start-flag':
+			return ver === 'win7'
+				? modernBrandIcon('win7-orb')
+				: ver === 'win81'
+					? modernBrandIcon('win8-flag')
+					: ver === 'win10'
+						? modernBrandIcon('win10-flag')
+						: modernBrandIcon('win11-logo');
+		default:
+			return modernColorIcon('apps');
+	}
+}
+
+export function getWindowsEraIcon(era: WindowsIconEra, role: WindowsEraIconRole): string {
+	if (era === 'win31') {
+		return WIN31_ICONS[role];
+	}
+	if (era === 'win95' || era === 'win98' || era === 'winme' || era === 'winnt4' || era === 'win2k') {
+		return WIN9X_ICONS[role];
+	}
+	if (era === 'win7' || era === 'win81' || era === 'win10' || era === 'win11') {
+		return realModernIcon(era, role);
+	}
+	// Windows XP Luna icon set (real extracted XP icons + XP icon theme).
+	switch (role) {
+		case 'computer':
+			return realIcon('winxp', 'computer');
+		case 'network':
+			return realIcon('winxp', 'network');
+		case 'recycle-bin':
+			return realIcon('winxp', 'recycle-bin-empty');
+		case 'folder':
+		case 'folder-open':
+			return realIcon('winxp', 'folder');
+		case 'folder-documents':
+			return xpIcon('folder-documents.png');
+		case 'file-manager':
+			return xpIcon('system-file-manager.png');
+		case 'control-panel':
+		case 'regedit':
+		case 'setup':
+		case 'system-tools':
+			return realIcon('winxp', 'control-panel');
+		case 'terminal':
+			return realIcon('winxp', 'cmd');
+		case 'notepad':
+			return realIcon('winxp', 'notepad');
+		case 'write':
+			return xpIcon('x-office-document.png');
+		case 'paint':
+			return realIcon('winxp', 'mspaint');
+		case 'calc':
+			return realIcon('winxp', 'calc');
+		case 'taskmgr':
+			return xpIcon('utilities-system-monitor.png');
+		case 'browser':
+			return xpIcon('web-browser.png');
+		case 'games':
+		case 'solitaire':
+		case 'minesweeper':
+		case 'hearts':
+		case 'skifree':
+			return xpIcon('applications-games.png');
+		case 'media':
+			return xpIcon('applications-multimedia.png');
+		case 'volume':
+			return xpIcon('audio-volume-high.png');
+		case 'charmap':
+			return xpIcon('accessories-character-map.png');
+		case 'help':
+			return xpIcon('help-browser.png');
+		case 'run':
+			return xpIcon('system-run.png');
+		case 'shutdown':
+			return xpIcon('system-shutdown.png');
+		case 'info':
+			return xpIcon('dialog-information.png');
+		case 'start-flag':
+			return xpIcon('start-here.png');
+		case 'accessories':
+			return xpIcon('applications-accessories.png');
+		case 'theme':
+			return xpIcon('preferences-desktop-theme.png');
+		case 'desktop':
+			return xpIcon('preferences-desktop.png');
+		case 'printer':
+			return xpIcon('printer.png');
+		case 'clipboard':
+			return xpIcon('edit-paste.png');
+		case 'calendar':
+			return xpIcon('office-calendar.png');
+		case 'clock':
+			return xpIcon('preferences-system-time.png');
+		case 'document':
+			return xpIcon('text-plain.png');
+		case 'drive':
+			return xpIcon('drive-harddisk.png');
+		default:
+			return xpIcon('application-x-executable.png');
+	}
+}
+
 function buildProgramsSubmenu(profile: Win32CompatProfileId): KernelStartMenuEntry[] {
 	const isDosPrompt = profile === 'win95' || profile === 'win98' || profile === 'winme';
 	const hasSpider = profile === 'winme' || profile === 'win2k' || profile === 'winxp';
 	const hasPinball = profile !== 'win95' && profile !== 'win98';
+	const eraIcon = (role: WindowsEraIconRole): string => getWindowsEraIcon(profile, role);
 
 	const accessories: KernelStartMenuEntry[] = [
 		{
 			id: 'acc-notepad',
 			label: 'Notepad',
 			appId: 'win2k-notepad',
-			iconUrl: xpIcon('accessories-text-editor.png'),
+			iconUrl: eraIcon('notepad'),
 		},
 		{
 			id: 'acc-calc',
 			label: 'Calculator',
 			appId: 'win2k-calc',
-			iconUrl: xpIcon('accessories-calculator.png'),
+			iconUrl: eraIcon('calc'),
 		},
 		{
 			id: 'acc-paint',
 			label: 'Paint',
 			appId: 'winxp-mspaint',
-			iconUrl: xpIcon('applications-graphics.png'),
+			iconUrl: eraIcon('paint'),
 		},
 		{
 			id: 'acc-wordpad',
 			label: 'WordPad',
 			appId: 'winxp-wordpad',
-			iconUrl: xpIcon('x-office-document.png'),
+			iconUrl: eraIcon('write'),
 		},
 		{
 			id: 'acc-cmd',
 			label: isDosPrompt ? 'MS-DOS Prompt' : 'Command Prompt',
 			appId: 'terminal',
-			iconUrl: xpIcon('utilities-terminal.png'),
+			iconUrl: eraIcon('terminal'),
 		},
 		{
 			id: 'acc-charmap',
 			label: 'Character Map',
 			appId: 'winxp-charmap',
-			iconUrl: xpIcon('accessories-character-map.png'),
+			iconUrl: eraIcon('charmap'),
 		},
 		{
 			id: 'acc-media',
 			label: 'Media Player',
 			appId: 'winxp-mplay32',
-			iconUrl: xpIcon('applications-multimedia.png'),
+			iconUrl: eraIcon('media'),
 		},
 		{
 			id: 'acc-volume',
 			label: 'Volume Control',
 			appId: 'winxp-sndvol32',
-			iconUrl: xpIcon('audio-volume-high.png'),
+			iconUrl: eraIcon('volume'),
 		},
 	];
 
@@ -314,25 +775,25 @@ function buildProgramsSubmenu(profile: Win32CompatProfileId): KernelStartMenuEnt
 			id: 'game-sol',
 			label: 'Solitaire',
 			appId: 'win2k-sol',
-			iconUrl: xpIcon('applications-games.png'),
+			iconUrl: eraIcon('solitaire'),
 		},
 		{
 			id: 'game-winmine',
 			label: 'Minesweeper',
 			appId: 'win2k-winmine',
-			iconUrl: xpIcon('applications-games.png'),
+			iconUrl: eraIcon('minesweeper'),
 		},
 		{
 			id: 'game-freecell',
 			label: 'FreeCell',
 			appId: 'win2k-freecell',
-			iconUrl: xpIcon('applications-games.png'),
+			iconUrl: eraIcon('games'),
 		},
 		{
 			id: 'game-hearts',
 			label: 'Hearts',
 			appId: 'winxp-mshearts',
-			iconUrl: xpIcon('applications-games.png'),
+			iconUrl: eraIcon('hearts'),
 		},
 	];
 
@@ -341,7 +802,7 @@ function buildProgramsSubmenu(profile: Win32CompatProfileId): KernelStartMenuEnt
 			id: 'game-spider',
 			label: 'Spider Solitaire',
 			appId: 'winxp-spider',
-			iconUrl: xpIcon('applications-games.png'),
+			iconUrl: eraIcon('solitaire'),
 		});
 	}
 
@@ -350,7 +811,7 @@ function buildProgramsSubmenu(profile: Win32CompatProfileId): KernelStartMenuEnt
 			id: 'game-pinball',
 			label: '3D Pinball',
 			appId: 'winxp-pinball',
-			iconUrl: xpIcon('applications-games.png'),
+			iconUrl: eraIcon('games'),
 		});
 	}
 
@@ -359,25 +820,25 @@ function buildProgramsSubmenu(profile: Win32CompatProfileId): KernelStartMenuEnt
 			id: 'sys-taskmgr',
 			label: 'Task Manager',
 			appId: 'win2k-taskmgr',
-			iconUrl: xpIcon('utilities-system-monitor.png'),
+			iconUrl: eraIcon('taskmgr'),
 		},
 		{
 			id: 'sys-regedit',
 			label: 'Registry Editor',
 			appId: 'win2k-regedit',
-			iconUrl: xpIcon('preferences-system.png'),
+			iconUrl: eraIcon('regedit'),
 		},
 		{
 			id: 'sys-dxdiag',
 			label: 'DirectX Diagnostic',
 			appId: 'winxp-dxdiag',
-			iconUrl: xpIcon('applications-system.png'),
+			iconUrl: eraIcon('system-tools'),
 		},
 		{
 			id: 'sys-winver',
 			label: 'About Windows',
 			appId: 'winxp-winver',
-			iconUrl: xpIcon('dialog-information.png'),
+			iconUrl: eraIcon('info'),
 		},
 	];
 
@@ -385,88 +846,89 @@ function buildProgramsSubmenu(profile: Win32CompatProfileId): KernelStartMenuEnt
 		{
 			id: 'prog-accessories',
 			label: 'Accessories',
-			iconUrl: xpIcon('applications-accessories.png'),
+			iconUrl: eraIcon('accessories'),
 			children: accessories,
 		},
 		{
 			id: 'prog-games',
 			label: 'Games',
-			iconUrl: xpIcon('applications-games.png'),
+			iconUrl: eraIcon('games'),
 			children: games,
 		},
 		{
 			id: 'prog-systools',
 			label: 'System Tools',
-			iconUrl: xpIcon('applications-system.png'),
+			iconUrl: eraIcon('system-tools'),
 			children: systemTools,
 		},
 		{
 			id: 'prog-explorer',
 			label: 'Windows Explorer',
 			appId: 'winxp-explorer',
-			iconUrl: xpIcon('system-file-manager.png'),
+			iconUrl: eraIcon('file-manager'),
 			separatorBefore: true,
 		},
 		{
 			id: 'prog-iexplore',
 			label: 'Internet Explorer',
 			appId: 'winxp-supermium',
-			iconUrl: xpIcon('web-browser.png'),
+			iconUrl: eraIcon('browser'),
 		},
 	];
 }
 
 function buildClassicStartMenu(profile: Win32CompatProfileId): KernelStartMenuEntry[] {
 	const helpLabel = profile === 'winme' ? 'Help and Support' : 'Help';
+	const eraIcon = (role: WindowsEraIconRole): string => getWindowsEraIcon(profile, role);
 	return [
 		{
 			id: 'start-programs',
 			label: 'Programs',
-			iconUrl: xpIcon('applications-accessories.png'),
+			iconUrl: eraIcon('accessories'),
 			children: buildProgramsSubmenu(profile),
 		},
 		{
 			id: 'start-documents',
 			label: 'Documents',
 			appId: 'winxp-explorer',
-			iconUrl: xpIcon('folder-documents.png'),
+			iconUrl: eraIcon('folder-documents'),
 		},
 		{
 			id: 'start-settings',
 			label: 'Settings',
 			appId: 'win2k-regedit',
-			iconUrl: xpIcon('preferences-system.png'),
+			iconUrl: eraIcon('control-panel'),
 		},
 		{
 			id: 'start-load-theme',
 			label: 'Load Custom Theme (.theme / .msstyles)...',
 			action: 'load-theme',
-			iconUrl: xpIcon('preferences-desktop-theme.png'),
+			iconUrl: eraIcon('theme'),
 		},
 		{
 			id: 'start-toggle-seamless',
 			label: 'Seamless / Immersive Mode (Host+L)',
 			action: 'toggle-seamless',
-			iconUrl: xpIcon('preferences-desktop.png'),
+			iconUrl: eraIcon('desktop'),
 		},
 		{
 			id: 'start-help',
 			label: helpLabel,
 			action: 'help',
-			iconUrl: xpIcon('help-browser.png'),
+			iconUrl: eraIcon('help'),
 			separatorBefore: true,
 		},
 		{
 			id: 'start-run',
 			label: 'Run...',
 			action: 'run',
-			iconUrl: xpIcon('system-run.png'),
+			iconUrl: eraIcon('run'),
 		},
 		{
 			id: 'start-shutdown',
 			label: 'Shut Down...',
 			action: 'shutdown',
-			iconUrl: xpIcon('system-shutdown.png'),
+			iconUrl: eraIcon('shutdown'),
 			separatorBefore: true,
 		},
 	];
@@ -599,25 +1061,25 @@ function buildXpStartMenu(): {
 	return { startMenu, xpPinnedApps, xpPlaces };
 }
 
-function buildQuickLaunch(): KernelQuickLaunchItem[] {
+function buildQuickLaunch(profile: Win32CompatProfileId): KernelQuickLaunchItem[] {
 	return [
 		{
 			id: 'ql-ie',
 			label: 'Launch Internet Explorer Browser',
 			appId: 'winxp-supermium',
-			iconUrl: xpIcon('web-browser.png'),
+			iconUrl: getWindowsEraIcon(profile, 'browser'),
 		},
 		{
 			id: 'ql-explorer',
 			label: 'Windows Explorer',
 			appId: 'winxp-explorer',
-			iconUrl: xpIcon('system-file-manager.png'),
+			iconUrl: getWindowsEraIcon(profile, 'file-manager'),
 		},
 		{
 			id: 'ql-cmd',
 			label: 'Command Prompt',
 			appId: 'terminal',
-			iconUrl: xpIcon('utilities-terminal.png'),
+			iconUrl: getWindowsEraIcon(profile, 'terminal'),
 		},
 	];
 }
@@ -687,40 +1149,40 @@ const MODERN_VERSION_INFOS: Readonly<Record<ModernKernelOsProfileId, Win32Compat
 	},
 };
 
-function buildUnifiedModernStartMenu(): KernelStartMenuEntry[] {
-	const programsChildren = buildProgramsSubmenu('winxp');
+function buildUnifiedModernStartMenu(profile: ModernKernelOsProfileId): KernelStartMenuEntry[] {
+	const programsChildren = buildProgramsSubmenu(profile);
 	return [
 		{
 			id: 'start-programs',
 			label: 'Programs',
-			iconUrl: xpIcon('applications-accessories.png'),
+			iconUrl: getWindowsEraIcon(profile, 'accessories'),
 			children: programsChildren,
 		},
 		{
 			id: 'start-help',
 			label: 'Help and Support',
 			action: 'help',
-			iconUrl: xpIcon('help-browser.png'),
+			iconUrl: getWindowsEraIcon(profile, 'help'),
 			separatorBefore: true,
 		},
 		{
 			id: 'start-run',
 			label: 'Run...',
 			action: 'run',
-			iconUrl: xpIcon('system-run.png'),
+			iconUrl: getWindowsEraIcon(profile, 'run'),
 		},
 		{
 			id: 'start-shutdown',
 			label: 'Shut Down...',
 			action: 'shutdown',
-			iconUrl: xpIcon('system-shutdown.png'),
+			iconUrl: getWindowsEraIcon(profile, 'shutdown'),
 			separatorBefore: true,
 		},
 	];
 }
 
 function buildAero7Config(): KernelAero7Config {
-	const programsChildren = buildProgramsSubmenu('winxp');
+	const programsChildren = buildProgramsSubmenu('win7');
 	return {
 		pinnedApps: [
 			{
@@ -975,7 +1437,7 @@ function buildFluent10Config(): KernelFluent10Config {
 						appId: 'win2k-sol',
 						color: '#00A300',
 						size: 'medium',
-						iconUrl: xpIcon('applications-games.png'),
+						iconUrl: getWindowsEraIcon('win10', 'solitaire'),
 					},
 					{
 						id: 'f10-winmine',
@@ -983,7 +1445,7 @@ function buildFluent10Config(): KernelFluent10Config {
 						appId: 'win2k-winmine',
 						color: '#603CBA',
 						size: 'medium',
-						iconUrl: xpIcon('applications-games.png'),
+						iconUrl: getWindowsEraIcon('win10', 'minesweeper'),
 					},
 					{
 						id: 'f10-taskmgr',
@@ -1020,8 +1482,8 @@ function buildMica11Config(): KernelMica11Config {
 			{ id: 'w11-terminal', label: 'Terminal', appId: 'terminal', iconUrl: realIcon('win11', 'cmd') },
 			{ id: 'w11-regedit', label: 'Registry Editor', appId: 'win2k-regedit', iconUrl: realIcon('win11', 'control-panel') },
 			{ id: 'w11-control', label: 'Control Panel', appId: 'win2k-regedit', iconUrl: realIcon('win11', 'control-panel') },
-			{ id: 'w11-sol', label: 'Solitaire', appId: 'win2k-sol', iconUrl: xpIcon('applications-games.png') },
-			{ id: 'w11-mine', label: 'Minesweeper', appId: 'win2k-winmine', iconUrl: xpIcon('applications-games.png') },
+			{ id: 'w11-sol', label: 'Solitaire', appId: 'win2k-sol', iconUrl: getWindowsEraIcon('win11', 'solitaire') },
+			{ id: 'w11-mine', label: 'Minesweeper', appId: 'win2k-winmine', iconUrl: getWindowsEraIcon('win11', 'minesweeper') },
 		],
 		recommended: [
 			{
@@ -1142,25 +1604,25 @@ export function getKernelOsTheme(profile: KernelOsProfileId): KernelOsTheme {
 						id: 'icon-my-computer',
 						label: 'My Computer',
 						appId: 'winxp-explorer',
-						iconUrl: xpIcon('computer.png'),
+						iconUrl: getWindowsEraIcon('win95', 'computer'),
 					},
 					{
 						id: 'icon-network',
 						label: 'Network Neighborhood',
 						appId: 'winxp-supermium',
-						iconUrl: xpIcon('network-workgroup.png'),
+						iconUrl: getWindowsEraIcon('win95', 'network'),
 					},
 					{
 						id: 'icon-recycle',
 						label: 'Recycle Bin',
 						appId: 'winxp-explorer',
-						iconUrl: xpIcon('user-trash.png'),
+						iconUrl: getWindowsEraIcon('win95', 'recycle-bin'),
 					},
 					{
 						id: 'icon-dos',
 						label: 'MS-DOS Prompt',
 						appId: 'terminal',
-						iconUrl: xpIcon('utilities-terminal.png'),
+						iconUrl: getWindowsEraIcon('win95', 'terminal'),
 					},
 				],
 				quickLaunch: [],
@@ -1195,40 +1657,40 @@ export function getKernelOsTheme(profile: KernelOsProfileId): KernelOsTheme {
 						id: 'icon-my-computer',
 						label: 'My Computer',
 						appId: 'winxp-explorer',
-						iconUrl: xpIcon('computer.png'),
+						iconUrl: getWindowsEraIcon('win98', 'computer'),
 					},
 					{
 						id: 'icon-my-documents',
 						label: 'My Documents',
 						appId: 'winxp-explorer',
-						iconUrl: xpIcon('folder-documents.png'),
+						iconUrl: getWindowsEraIcon('win98', 'folder-documents'),
 					},
 					{
 						id: 'icon-network',
 						label: 'Network Neighborhood',
 						appId: 'winxp-supermium',
-						iconUrl: xpIcon('network-workgroup.png'),
+						iconUrl: getWindowsEraIcon('win98', 'network'),
 					},
 					{
 						id: 'icon-ie',
 						label: 'Internet Explorer',
 						appId: 'winxp-supermium',
-						iconUrl: xpIcon('web-browser.png'),
+						iconUrl: getWindowsEraIcon('win98', 'browser'),
 					},
 					{
 						id: 'icon-recycle',
 						label: 'Recycle Bin',
 						appId: 'winxp-explorer',
-						iconUrl: xpIcon('user-trash.png'),
+						iconUrl: getWindowsEraIcon('win98', 'recycle-bin'),
 					},
 					{
 						id: 'icon-dos',
 						label: 'MS-DOS Prompt',
 						appId: 'terminal',
-						iconUrl: xpIcon('utilities-terminal.png'),
+						iconUrl: getWindowsEraIcon('win98', 'terminal'),
 					},
 				],
-				quickLaunch: buildQuickLaunch(),
+				quickLaunch: buildQuickLaunch('win98'),
 				startMenu: buildClassicStartMenu('win98'),
 				defaultCpuCount: 1,
 				defaultRamMb: versionInfo.totalPhysMb,
@@ -1260,40 +1722,40 @@ export function getKernelOsTheme(profile: KernelOsProfileId): KernelOsTheme {
 						id: 'icon-my-documents',
 						label: 'My Documents',
 						appId: 'winxp-explorer',
-						iconUrl: xpIcon('folder-documents.png'),
+						iconUrl: getWindowsEraIcon('winme', 'folder-documents'),
 					},
 					{
 						id: 'icon-my-computer',
 						label: 'My Computer',
 						appId: 'winxp-explorer',
-						iconUrl: xpIcon('computer.png'),
+						iconUrl: getWindowsEraIcon('winme', 'computer'),
 					},
 					{
 						id: 'icon-network',
 						label: 'My Network Places',
 						appId: 'winxp-supermium',
-						iconUrl: xpIcon('network-workgroup.png'),
+						iconUrl: getWindowsEraIcon('winme', 'network'),
 					},
 					{
 						id: 'icon-ie',
 						label: 'Internet Explorer',
 						appId: 'winxp-supermium',
-						iconUrl: xpIcon('web-browser.png'),
+						iconUrl: getWindowsEraIcon('winme', 'browser'),
 					},
 					{
 						id: 'icon-recycle',
 						label: 'Recycle Bin',
 						appId: 'winxp-explorer',
-						iconUrl: xpIcon('user-trash.png'),
+						iconUrl: getWindowsEraIcon('winme', 'recycle-bin'),
 					},
 					{
 						id: 'icon-dos',
 						label: 'MS-DOS Prompt',
 						appId: 'terminal',
-						iconUrl: xpIcon('utilities-terminal.png'),
+						iconUrl: getWindowsEraIcon('winme', 'terminal'),
 					},
 				],
-				quickLaunch: buildQuickLaunch(),
+				quickLaunch: buildQuickLaunch('winme'),
 				startMenu: buildClassicStartMenu('winme'),
 				defaultCpuCount: 1,
 				defaultRamMb: versionInfo.totalPhysMb,
@@ -1325,25 +1787,25 @@ export function getKernelOsTheme(profile: KernelOsProfileId): KernelOsTheme {
 						id: 'icon-my-computer',
 						label: 'My Computer',
 						appId: 'winxp-explorer',
-						iconUrl: xpIcon('computer.png'),
+						iconUrl: getWindowsEraIcon('winnt4', 'computer'),
 					},
 					{
 						id: 'icon-network',
 						label: 'Network Neighborhood',
 						appId: 'winxp-supermium',
-						iconUrl: xpIcon('network-workgroup.png'),
+						iconUrl: getWindowsEraIcon('winnt4', 'network'),
 					},
 					{
 						id: 'icon-recycle',
 						label: 'Recycle Bin',
 						appId: 'winxp-explorer',
-						iconUrl: xpIcon('user-trash.png'),
+						iconUrl: getWindowsEraIcon('winnt4', 'recycle-bin'),
 					},
 					{
 						id: 'icon-cmd',
 						label: 'Command Prompt',
 						appId: 'terminal',
-						iconUrl: xpIcon('utilities-terminal.png'),
+						iconUrl: getWindowsEraIcon('winnt4', 'terminal'),
 					},
 				],
 				quickLaunch: [],
@@ -1378,34 +1840,34 @@ export function getKernelOsTheme(profile: KernelOsProfileId): KernelOsTheme {
 						id: 'icon-my-documents',
 						label: 'My Documents',
 						appId: 'winxp-explorer',
-						iconUrl: xpIcon('folder-documents.png'),
+						iconUrl: getWindowsEraIcon('win2k', 'folder-documents'),
 					},
 					{
 						id: 'icon-my-computer',
 						label: 'My Computer',
 						appId: 'winxp-explorer',
-						iconUrl: xpIcon('computer.png'),
+						iconUrl: getWindowsEraIcon('win2k', 'computer'),
 					},
 					{
 						id: 'icon-network',
 						label: 'My Network Places',
 						appId: 'winxp-supermium',
-						iconUrl: xpIcon('network-workgroup.png'),
+						iconUrl: getWindowsEraIcon('win2k', 'network'),
 					},
 					{
 						id: 'icon-recycle',
 						label: 'Recycle Bin',
 						appId: 'winxp-explorer',
-						iconUrl: xpIcon('user-trash.png'),
+						iconUrl: getWindowsEraIcon('win2k', 'recycle-bin'),
 					},
 					{
 						id: 'icon-cmd',
 						label: 'Command Prompt',
 						appId: 'terminal',
-						iconUrl: xpIcon('utilities-terminal.png'),
+						iconUrl: getWindowsEraIcon('win2k', 'terminal'),
 					},
 				],
-				quickLaunch: buildQuickLaunch(),
+				quickLaunch: buildQuickLaunch('win2k'),
 				startMenu: buildClassicStartMenu('win2k'),
 				defaultCpuCount: 2,
 				defaultRamMb: versionInfo.totalPhysMb,
@@ -1465,7 +1927,7 @@ export function getKernelOsTheme(profile: KernelOsProfileId): KernelOsTheme {
 						iconUrl: xpIcon('utilities-terminal.png'),
 					},
 				],
-				quickLaunch: buildQuickLaunch(),
+				quickLaunch: buildQuickLaunch('winxp'),
 				startMenu: xpMenu.startMenu,
 				xpPinnedApps: xpMenu.xpPinnedApps,
 				xpPlaces: xpMenu.xpPlaces,
@@ -1545,7 +2007,7 @@ export function getKernelOsTheme(profile: KernelOsProfileId): KernelOsTheme {
 						iconUrl: realIcon('win7', 'notepad'),
 					},
 				],
-				startMenu: buildUnifiedModernStartMenu(),
+				startMenu: buildUnifiedModernStartMenu('win7'),
 				aero7: buildAero7Config(),
 				defaultCpuCount: 2,
 				defaultRamMb: versionInfo.totalPhysMb,
@@ -1619,7 +2081,7 @@ export function getKernelOsTheme(profile: KernelOsProfileId): KernelOsTheme {
 						iconUrl: realIcon('win81', 'notepad'),
 					},
 				],
-				startMenu: buildUnifiedModernStartMenu(),
+				startMenu: buildUnifiedModernStartMenu('win81'),
 				metro81: buildMetro81Config(),
 				defaultCpuCount: 4,
 				defaultRamMb: versionInfo.totalPhysMb,
@@ -1687,7 +2149,7 @@ export function getKernelOsTheme(profile: KernelOsProfileId): KernelOsTheme {
 						iconUrl: realIcon('win10', 'cmd'),
 					},
 				],
-				startMenu: buildUnifiedModernStartMenu(),
+				startMenu: buildUnifiedModernStartMenu('win10'),
 				fluent10: buildFluent10Config(),
 				defaultCpuCount: 4,
 				defaultRamMb: versionInfo.totalPhysMb,
@@ -1755,7 +2217,7 @@ export function getKernelOsTheme(profile: KernelOsProfileId): KernelOsTheme {
 						iconUrl: realIcon('win11', 'cmd'),
 					},
 				],
-				startMenu: buildUnifiedModernStartMenu(),
+				startMenu: buildUnifiedModernStartMenu('win11'),
 				mica11: buildMica11Config(),
 				defaultCpuCount: 4,
 				defaultRamMb: versionInfo.totalPhysMb,
@@ -1817,6 +2279,97 @@ function createIconImg(src: string, className: string, alt = ''): HTMLImageEleme
 	return img;
 }
 
+function toSmssBootEra(era: KernelOsProfileId | WinlogonEra): WindowsBootEra {
+	switch (era) {
+		case 'win2k':
+			return 'Win2K';
+		case 'winxp':
+			return 'WinXP';
+		case 'win7':
+			return 'Win7';
+		case 'win81':
+			return 'Win8.1';
+		case 'win10':
+			return 'Win10';
+		case 'win11':
+			return 'Win11';
+		default:
+			return 'NT4';
+	}
+}
+
+function toScmEra(era: KernelOsProfileId | WinlogonEra): string {
+	switch (era) {
+		case 'win31':
+			return 'win31';
+		case 'win95':
+			return 'win95';
+		case 'win98':
+		case 'winme':
+			return 'win98';
+		case 'winnt4':
+		case 'win2k':
+			return 'win2k';
+		case 'winxp':
+			return 'winxp';
+		case 'win7':
+			return 'win7';
+		case 'win81':
+			return 'win8';
+		case 'win10':
+			return 'win10';
+		case 'win11':
+			return 'win11';
+	}
+}
+
+function ensureNtParentDirectories(objectManager: NtObjectManager, ntPath: string): void {
+	const norm = normalizeNtPath(ntPath);
+	const parts = norm.slice(1).split('\\');
+	if (parts.length <= 1) return;
+	let current = '';
+	for (let i = 0; i < parts.length - 1; i++) {
+		current += `\\${parts[i]}`;
+		objectManager.createObject({
+			type: 'Directory',
+			path: current,
+			permanent: true,
+			openIfExists: true,
+		});
+	}
+}
+
+function estimateDaemonWorkingSetBytes(imageName: string, svchostMemKb?: number): number {
+	if (svchostMemKb !== undefined) return svchostMemKb * 1024;
+	switch (imageName.toLowerCase()) {
+		case 'system idle process':
+			return 24 * 1024;
+		case 'system':
+			return 240 * 1024;
+		case 'smss.exe':
+			return 1024 * 1024;
+		case 'csrss.exe':
+			return 4096 * 1024;
+		case 'wininit.exe':
+			return 4352 * 1024;
+		case 'services.exe':
+			return 8192 * 1024;
+		case 'lsass.exe':
+			return 10240 * 1024;
+		case 'lsm.exe':
+		case 'fontdrvhost.exe':
+			return 3584 * 1024;
+		case 'winlogon.exe':
+			return 6144 * 1024;
+		case 'explorer.exe':
+			return 28672 * 1024;
+		case 'progman.exe':
+			return 6144 * 1024;
+		default:
+			return 4096 * 1024;
+	}
+}
+
 export class KernelDesktopSession {
 	private readonly container: HTMLElement;
 	private _profile: KernelOsProfileId;
@@ -1826,6 +2379,7 @@ export class KernelDesktopSession {
 	private userName: string;
 	private readonly onLaunchApp?: (appId: string, compatProfile: Win32CompatProfileId, args?: string) => void;
 	private readonly onShutdown?: (profile: KernelOsProfileId) => void;
+	private readonly onBugcheck?: (payload: BugcheckPayload) => void;
 	private readonly listProcesses?: () => readonly LiveWin32ProcessInfo[];
 	private readonly onFocusProcess?: (pid: number) => void;
 
@@ -1875,6 +2429,10 @@ export class KernelDesktopSession {
 	private disposed = false;
 
 	readonly dwm: DwmCompositor;
+	private readonly winlogon: WinlogonSessionController;
+	private winlogonBootMetrics: WinlogonBootMetrics | null = null;
+	private ntBootDaemons!: NtBootDaemons;
+	private ntBootUnsubscribe: (() => void) | null = null;
 	private windowLayerEl: HTMLDivElement | null = null;
 	private contextMenuEl: HTMLDivElement | null = null;
 	private toastEl: HTMLDivElement | null = null;
@@ -1909,6 +2467,7 @@ export class KernelDesktopSession {
 		this.userName = options.userName?.trim() || this._theme.userName;
 		this.onLaunchApp = options.onLaunchApp;
 		this.onShutdown = options.onShutdown;
+		this.onBugcheck = options.onBugcheck;
 		this.listProcesses = options.listProcesses;
 		this.onFocusProcess = options.onFocusProcess;
 		this.dwm = new DwmCompositor({
@@ -1924,6 +2483,38 @@ export class KernelDesktopSession {
 				}
 			},
 		});
+
+		const initialWinlogonEra: WinlogonEra = options.winlogonEra ?? options.profile;
+		this.winlogon = createWinlogonController({
+			era: initialWinlogonEra,
+			username: this.userName,
+			callbacks: {
+				onOpenTaskManager: () => {
+					this.launchApp('win2k-taskmgr');
+				},
+				onLock: () => {
+					this.closeAllFlyouts();
+				},
+				onLogoff: () => {
+					this.closeAllFlyouts();
+				},
+				onShutdown: (shutdownAction) => {
+					if (shutdownAction === WLX_SAS_ACTION_SHUTDOWN_REBOOT) {
+						this.winlogon.fastAutoLogon({ username: this.userName });
+						this.winlogonBootMetrics = this.winlogon.getBootMetrics();
+					} else {
+						this.onShutdown?.(this._profile);
+					}
+				},
+			},
+		});
+		if (options.winlogonAutoLogon === false) {
+			this.winlogon.WlxInitialize({ autoLogon: false, username: this.userName });
+		} else {
+			this.winlogon.fastAutoLogon({ username: this.userName });
+		}
+		this.winlogonBootMetrics = this.winlogon.getBootMetrics();
+		this.ntBootDaemons = this.bootNtDaemons(initialWinlogonEra);
 
 		this.handleDocumentMouseDown = (ev: MouseEvent) => {
 			if (this.disposed) return;
@@ -1998,6 +2589,12 @@ export class KernelDesktopSession {
 				return;
 			}
 			const keyLower = ev.key.toLowerCase();
+			if (ev.ctrlKey && ev.altKey && (ev.key === 'Delete' || ev.code === 'Delete' || ev.key === 'End' || ev.code === 'End')) {
+				ev.preventDefault();
+				ev.stopPropagation();
+				this.triggerSas();
+				return;
+			}
 			if (keyLower === 'l' && (this.rightCtrlHeld || (ev.altKey && ev.shiftKey))) {
 				ev.preventDefault();
 				ev.stopPropagation();
@@ -2096,11 +2693,355 @@ export class KernelDesktopSession {
 		return this._theme;
 	}
 
+	getWinlogonController(): WinlogonSessionController {
+		return this.winlogon;
+	}
+
+	getWinlogonBootMetrics(): WinlogonBootMetrics | null {
+		return this.winlogon.getBootMetrics() ?? this.winlogonBootMetrics;
+	}
+
+	get ntBootDurationMs(): number {
+		return this.ntBootDaemons.ntBootDurationMs;
+	}
+
+	getNtBootDaemons(): NtBootDaemons {
+		return this.ntBootDaemons;
+	}
+
+	getNtProcessList(): LiveWin32ProcessInfo[] {
+		const daemons = this.ntBootDaemons;
+		const svchostByPid = new Map<number, number>();
+		for (const host of daemons.svchost.listHosts()) {
+			svchostByPid.set(host.pid, host.memUsageKb);
+		}
+
+		const out: LiveWin32ProcessInfo[] = [];
+		const seenPids = new Set<number>();
+
+		for (const proc of daemons.processTable.listProcesses()) {
+			if (proc.exitCode !== null) continue;
+			seenPids.add(proc.pid);
+			const svchostMemKb = svchostByPid.get(proc.pid);
+			const lower = proc.imageName.toLowerCase();
+			out.push({
+				pid: proc.pid,
+				parentPid: proc.parentPid,
+				sessionId: proc.sessionId,
+				imageName: proc.imageName,
+				windowTitle:
+					lower === 'explorer.exe'
+						? 'Program Manager'
+						: lower === 'progman.exe'
+							? 'Program Manager'
+							: '',
+				workingSetBytes: estimateDaemonWorkingSetBytes(proc.imageName, svchostMemKb),
+				cpuMs: proc.pid === 0 ? 1000 : proc.pid === 4 ? 120 : 16,
+				startedAt: proc.startedAt,
+				handleCount: lower === 'system' ? 420 : lower === 'svchost.exe' ? 180 : 64,
+				threadCount: lower === 'system' ? 64 : lower === 'svchost.exe' ? 12 : 4,
+				basePriority: proc.pid === 0 ? 0 : proc.critical ? 13 : 8,
+			});
+		}
+
+		if (this.listProcesses) {
+			for (const p of this.listProcesses()) {
+				if (seenPids.has(p.pid)) continue;
+				seenPids.add(p.pid);
+				out.push(p);
+			}
+		}
+
+		return out;
+	}
+
+	private teardownNtDaemons(): void {
+		if (this.ntBootUnsubscribe) {
+			this.ntBootUnsubscribe();
+			this.ntBootUnsubscribe = null;
+		}
+		if (!this.ntBootDaemons) return;
+		this.ntBootDaemons.wininit?.stop();
+		for (const csrss of this.ntBootDaemons.csrssServers.values()) {
+			csrss.stop();
+		}
+	}
+
+	private bootNtDaemons(eraInput: KernelOsProfileId | WinlogonEra): NtBootDaemons {
+		this.teardownNtDaemons();
+
+		const t0 = performance.now();
+		const bootEra = toSmssBootEra(eraInput);
+		const scmEra = toScmEra(eraInput);
+		const objectManager = new NtObjectManager();
+		const alpc = new AlpcBus(objectManager);
+		const processTable = new InMemoryProcessTable();
+
+		let daemonsRef: NtBootDaemons | null = null;
+		let pendingBugcheck: BugcheckPayload | null = null;
+		const handleBugcheck = (payload: BugcheckPayload): void => {
+			pendingBugcheck = payload;
+			if (daemonsRef) {
+				daemonsRef.lastBugcheck = payload;
+			}
+			this.onBugcheck?.(payload);
+		};
+
+		const objectManagerHook: SmssObjectManagerHook = {
+			createDirectory: (path: string) => {
+				ensureNtParentDirectories(objectManager, path);
+				return objectManager.createObject({
+					type: 'Directory',
+					path,
+					permanent: true,
+					openIfExists: true,
+				}).status;
+			},
+			createSymbolicLink: (linkPath: string, targetPath: string) => {
+				ensureNtParentDirectories(objectManager, linkPath);
+				return objectManager.createSymbolicLink(linkPath, targetPath, {
+					permanent: true,
+					openIfExists: true,
+				}).status;
+			},
+			createSection: (sectionPath: string, imagePath: string) => {
+				ensureNtParentDirectories(objectManager, sectionPath);
+				return objectManager.createObject({
+					type: 'Section',
+					path: sectionPath,
+					body: { imagePath },
+					permanent: true,
+					openIfExists: true,
+				}).status;
+			},
+		};
+
+		const alpcHook: CsrAlpcHook = {
+			createPort: (portName, sessionId, ownerPid, handler) => {
+				ensureNtParentDirectories(objectManager, portName);
+				const created = alpc.createPort(
+					portName,
+					(msg) => handler(msg.payload),
+					{ serverPid: ownerPid, permanent: false },
+				);
+				return {
+					portName: created.portName,
+					sessionId,
+					ownerPid,
+					send: (message: unknown) => handler(message),
+					close: () => {
+						if (created.portHandle > 0) {
+							alpc.closeServerPort(created.portHandle, ownerPid);
+						}
+					},
+				};
+			},
+			closePort: (portName) => {
+				alpc.closeServerPort(portName);
+			},
+		};
+
+		const smss = new SmssManager({
+			era: bootEra,
+			processorCount: this.cpuCount,
+			processTable,
+			objectManager: objectManagerHook,
+			alpc: alpcHook,
+			onBugcheck: handleBugcheck,
+		});
+		const smssReport = smss.boot();
+
+		const sys32 = `${smss.systemRoot}\\System32`;
+		const csrss0 = smssReport.csrssServers.get(0) ?? null;
+		const csrss1 = smssReport.csrssServers.get(1) ?? csrss0;
+
+		let scmPid = smssReport.wininitBoot?.servicesProcess.pid ?? 0;
+		let lsassPid = smssReport.wininitBoot?.lsassProcess.pid ?? 0;
+
+		if (!eraUsesWininit(bootEra)) {
+			const winlogonPid = smssReport.winlogonProcess?.pid ?? smssReport.smssProcess.pid;
+			const servicesProc = processTable.spawnProcess({
+				parentPid: winlogonPid,
+				imageName: 'services.exe',
+				imagePath: `${sys32}\\services.exe`,
+				commandLine: `${sys32}\\services.exe`,
+				sessionId: 0,
+				sessionName: 'Services',
+				critical: true,
+			});
+			const lsassProc = processTable.spawnProcess({
+				parentPid: winlogonPid,
+				imageName: 'lsass.exe',
+				imagePath: `${sys32}\\lsass.exe`,
+				commandLine: `${sys32}\\lsass.exe`,
+				sessionId: 0,
+				sessionName: 'Services',
+				critical: true,
+			});
+			csrss0?.registerProcess(servicesProc.pid, servicesProc.imageName, winlogonPid);
+			csrss0?.registerProcess(lsassProc.pid, lsassProc.imageName, winlogonPid);
+			scmPid = servicesProc.pid;
+			lsassPid = lsassProc.pid;
+
+			// Mirror Wininit's critical-process bugcheck hook on pre-Vista NT eras.
+			this.ntBootUnsubscribe = processTable.onProcessTerminated((proc) => {
+				if (!proc.critical && !isDefaultCriticalImageName(proc.imageName)) return;
+				handleBugcheck({
+					code: BUGCHECK_CRITICAL_PROCESS_DIED,
+					codeName: 'CRITICAL_PROCESS_DIED',
+					parameters: [proc.pid >>> 0, 0, proc.sessionId >>> 0, (proc.exitCode ?? 1) >>> 0],
+					pid: proc.pid,
+					imageName: proc.imageName,
+					sessionId: proc.sessionId,
+					exitCode: proc.exitCode ?? 1,
+					timestamp: Date.now(),
+					era: bootEra,
+					message: `CRITICAL_PROCESS_DIED (0x000000EF): ${proc.imageName} (PID ${proc.pid}, Session ${proc.sessionId}) terminated unexpectedly with exit code 0x${((proc.exitCode ?? 1) >>> 0).toString(16).padStart(8, '0')}`,
+				});
+			});
+		}
+
+		const scm = new ServiceControlManager({
+			era: scmEra,
+			scmPid,
+			lsassPid,
+		});
+		const svchost = new SvchostManager({
+			systemRoot: smss.systemRoot,
+			scmPid,
+			pidAllocator: (_group, commandLine) => {
+				const hostProc = processTable.spawnProcess({
+					parentPid: scmPid,
+					imageName: 'svchost.exe',
+					imagePath: `${sys32}\\svchost.exe`,
+					commandLine,
+					sessionId: 0,
+					sessionName: 'Services',
+					critical: false,
+				});
+				csrss0?.registerProcess(hostProc.pid, hostProc.imageName, scmPid);
+				return hostProc.pid;
+			},
+		});
+		svchost.attachToScm(scm);
+		const scmBootReport = scm.bootAutoStartServices();
+
+		const machineName = `VIBEOS-${this._profile.toUpperCase()}`;
+		const lsass = new LocalSecurityAuthority({
+			machineName,
+			defaultUsername: this.userName,
+		});
+		alpc.createPort(
+			WELL_KNOWN_ALPC_PORTS.LSA_AUTH_PORT,
+			(msg) => ({ ok: true, opcode: msg.opcode, machineName: lsass.machineName }),
+			{ serverPid: lsassPid, permanent: false },
+		);
+
+		const interactiveSessionId = eraUsesWininit(bootEra) ? 1 : 0;
+		const winlogonPid = smssReport.winlogonProcess?.pid ?? smssReport.smssProcess.pid;
+		let shellProcess: SmssProcessRecord | null = null;
+
+		const userinitPromise = runUserinit({
+			era: scmEra,
+			username: this.userName,
+			domain: lsass.machineName,
+			userSid: lsass.interactiveUserSid,
+			parentPid: winlogonPid,
+			kernel: {
+				spawnProcessRecord: (imageName: string, commandLine: string, parentPid?: number): NtProcessRecord => {
+					const spawned = processTable.spawnProcess({
+						parentPid: parentPid ?? winlogonPid,
+						imageName,
+						imagePath: commandLine,
+						commandLine,
+						sessionId: interactiveSessionId,
+						sessionName: interactiveSessionId === 1 ? 'Console' : 'Services',
+						critical: false,
+					});
+					csrss1?.registerProcess(spawned.pid, spawned.imageName, spawned.parentPid);
+					const lower = imageName.toLowerCase();
+					if (lower === 'explorer.exe' || lower === 'progman.exe') {
+						shellProcess = spawned;
+					}
+					const ntRec: NtProcessRecord = {
+						pid: spawned.pid,
+						parentPid: spawned.parentPid,
+						imageName: spawned.imageName,
+						commandLine: spawned.commandLine,
+						sessionName: spawned.sessionName,
+						sessionId: spawned.sessionId,
+						memUsageKb: Math.round(estimateDaemonWorkingSetBytes(spawned.imageName) / 1024),
+						exitCode: null,
+						startedAt: spawned.startedAt,
+					};
+					Object.defineProperty(ntRec, 'exitCode', {
+						enumerable: true,
+						configurable: true,
+						get: () => spawned.exitCode,
+						set: (code: number | null) => {
+							spawned.exitCode = code;
+							if (code !== null) {
+								spawned.terminatedAt = Date.now();
+							}
+						},
+					});
+					return ntRec;
+				},
+			},
+		});
+
+		const ntBootDurationMs = Math.max(0, performance.now() - t0);
+		const daemons: NtBootDaemons = {
+			era: bootEra,
+			objectManager,
+			alpc,
+			processTable,
+			smss,
+			smssReport,
+			csrssServers: smssReport.csrssServers,
+			wininit: smssReport.wininit,
+			scm,
+			scmBootReport,
+			svchost,
+			lsass,
+			winlogon: this.winlogon,
+			userinitPromise,
+			userinitResult: null,
+			shellProcess,
+			lastBugcheck: pendingBugcheck,
+			ntBootDurationMs,
+		};
+		daemonsRef = daemons;
+		userinitPromise.then((res) => {
+			daemons.userinitResult = res;
+		});
+
+		return daemons;
+	}
+
+	triggerSas(): void {
+		if (this.disposed) return;
+		this.closeAllFlyouts();
+		if (this.winlogon.getState() === 'LOCKED') {
+			this.winlogon.WlxWkstaLockedSAS(WLX_SAS_TYPE_CTRL_ALT_DEL);
+			return;
+		}
+		this.winlogon.WlxLoggedOnSAS(WLX_SAS_TYPE_CTRL_ALT_DEL);
+	}
+
+	lockWorkstation(): void {
+		if (this.disposed) return;
+		this.closeAllFlyouts();
+		this.winlogon.WlxDisplayLockedNotice();
+	}
+
 	setProfile(profile: KernelOsProfileId): void {
 		if (this.disposed || this._profile === profile) return;
 		this._profile = profile;
 		this._theme = getKernelOsTheme(profile);
 		this.dwm.setProfile(resolveDwmStyleProfile(profile));
+		this.winlogon.setEra(profile);
+		this.ntBootDaemons = this.bootNtDaemons(profile);
 		this.startMenuOpen = false;
 		this.charmsOpen = false;
 		this.actionCenterOpen = false;
@@ -2380,6 +3321,8 @@ export class KernelDesktopSession {
 			entry.onClose?.();
 		}
 		this.dwm.setContainer(null);
+		this.teardownNtDaemons();
+		this.winlogon.dispose();
 		this.windowLayerEl = null;
 		this.contextMenuEl = null;
 		this.toastEl = null;
@@ -2614,7 +3557,7 @@ export class KernelDesktopSession {
 			startBtn.classList.add('w32-kdesk-startbtn--mica11');
 			startBtn.appendChild(createIconImg(modernBrandIcon('win11-logo'), 'w32-kdesk-brand-img', 'Start'));
 		} else {
-			const startIcon = createIconImg(xpIcon('start-here.png'), 'w32-kdesk-startbtn-icon');
+			const startIcon = createIconImg(getWindowsEraIcon(this.profile, 'start-flag'), 'w32-kdesk-startbtn-icon');
 			const startLabel = document.createElement('span');
 			startLabel.className = 'w32-kdesk-startbtn-label';
 			startLabel.textContent = theme.startButtonText;
@@ -2904,6 +3847,7 @@ export class KernelDesktopSession {
 		this.updateClock();
 		this.renderTasks();
 		this.applySeamlessVisualState();
+		this.winlogon.mountOverlay(root);
 	}
 
 	private preDecodeMenuIcons(root: HTMLElement): void {
@@ -3092,6 +4036,7 @@ export class KernelDesktopSession {
 		powerPopup.className = 'w32-kdesk-aero7-powermenu';
 		powerPopup.hidden = true;
 		for (const item of [
+			{ label: 'Lock', action: 'lock' as const },
 			{ label: 'Log off', action: 'logoff' as const },
 			{ label: 'Restart', action: 'shutdown' as const },
 			{ label: 'Shut down', action: 'shutdown' as const },
@@ -4449,6 +5394,8 @@ html, body {
 			this.showRunDialog();
 		} else if (action === 'help' || action === 'about') {
 			this.showHelpDialog();
+		} else if (action === 'lock') {
+			this.lockWorkstation();
 		} else if (action === 'shutdown' || action === 'logoff') {
 			this.showShutdownDialog(action);
 		} else if (action === 'load-theme') {
@@ -4856,6 +5803,15 @@ html, body {
 	}
 
 	private showToast(message: string): void {
+		// Pre-2000 classic Windows shells did not have modern toast pills or status balloons.
+		if (
+			this.profile === 'win95' ||
+			this.profile === 'win98' ||
+			this.profile === 'winme' ||
+			this.profile === 'winnt4'
+		) {
+			return;
+		}
 		if (!this.toastEl) return;
 		this.toastEl.textContent = message;
 		this.toastEl.hidden = false;
@@ -4997,7 +5953,11 @@ html, body {
 		okBtn.textContent = 'Yes';
 		okBtn.addEventListener('click', () => {
 			if (this.dialogHostEl) this.dialogHostEl.innerHTML = '';
-			this.onShutdown?.(this._profile);
+			if (action === 'logoff') {
+				this.winlogon.WlxLogoff();
+			} else {
+				this.winlogon.WlxShutdown(WLX_SAS_ACTION_SHUTDOWN_POWER_OFF);
+			}
 		});
 
 		const cancelBtn = document.createElement('button');
@@ -5045,6 +6005,8 @@ html, body {
 		}
 	}
 
+	private lastTasksSignature = '';
+
 	private renderTasks(): void {
 		if (!this.tasksEl) return;
 		const merged: KernelDesktopTaskItem[] = [...this.manualTasks];
@@ -5058,7 +6020,7 @@ html, body {
 			merged.push({
 				id: `hwnd-${hwnd}`,
 				title: s.title,
-				iconUrl: s.iconUrl || xpIcon('application-x-executable.png'),
+				iconUrl: s.iconUrl || getWindowsEraIcon(this.profile, 'executable'),
 				active: s.active && !s.minimized,
 				hwnd,
 				onFocus: () => {
@@ -5082,12 +6044,20 @@ html, body {
 				merged.push({
 					id: `pid-${p.pid}`,
 					title: p.windowTitle,
-					iconUrl: xpIcon('application-x-executable.png'),
+					iconUrl: getWindowsEraIcon(this.profile, 'executable'),
 					pid: p.pid,
 					onFocus: this.onFocusProcess ? () => this.onFocusProcess?.(p.pid) : undefined,
 				});
 			}
 		}
+
+		const sig = merged
+			.map((t) => `${t.id}\x1f${t.title}\x1f${t.iconUrl ?? ''}\x1f${t.active ? '1' : '0'}`)
+			.join('\x1e');
+		if (sig === this.lastTasksSignature && this.tasksEl.childElementCount === merged.length) {
+			return;
+		}
+		this.lastTasksSignature = sig;
 
 		this.tasksEl.innerHTML = '';
 		for (const task of merged) {

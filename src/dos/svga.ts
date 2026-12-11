@@ -496,14 +496,16 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 
 	private markDirtyRange(off: number, len: number): void {
 		this.dirty = true;
-		const stride = Math.max(this.xres, this.virtWidth) * this.bytesPerPixel();
+		const bytesPerPx = this.bytesPerPixel();
+		const stride = Math.max(this.xres, this.virtWidth) * bytesPerPx;
 		if (stride <= 0) {
 			this.dirtyY0 = 0;
 			this.dirtyY1 = this.yres;
 			return;
 		}
-		const yStart = Math.floor(off / stride) - this.yOffset;
-		const yEnd = Math.floor((off + len - 1) / stride) - this.yOffset + 1;
+		const xOffBytes = this.xOffset * bytesPerPx;
+		const yStart = Math.floor((off - xOffBytes) / stride) - this.yOffset;
+		const yEnd = Math.floor((off + len - 1 - xOffBytes) / stride) - this.yOffset + 1;
 		if (yEnd <= 0 || yStart >= this.yres) return;
 		const cy0 = yStart < 0 ? 0 : yStart;
 		const cy1 = yEnd > this.yres ? this.yres : yEnd;
@@ -756,11 +758,13 @@ export class BochsSvga implements IoPortHandler, MmioHandler {
 				this.bank = v % maxBanks;
 				break;
 			}
-			case VBE_DISPI_INDEX_VIRT_WIDTH:
-				this.virtWidth = Math.max(this.xres, Math.min(VBE_DISPI_MAX_XRES, v));
+			case VBE_DISPI_INDEX_VIRT_WIDTH: {
+				const maxVirtW = Math.min(0xFFFF, Math.floor(this.vramSize / Math.max(1, this.bytesPerPixel())));
+				this.virtWidth = Math.max(this.xres, Math.min(maxVirtW, v));
 				this.recomputeVirtHeight();
 				this.markFullDirty();
 				break;
+			}
 			case VBE_DISPI_INDEX_VIRT_HEIGHT:
 				this.recomputeVirtHeight();
 				if (v >= this.yres && v <= this.virtHeight) {
@@ -1207,11 +1211,13 @@ function writeRealModeVbeModeDesc(
 		memory.writeRom8(phys + 1, (val >>> 8) & 0xFF);
 	};
 	const bpp = m.bpp;
-	const bytesPerPixel = bpp >> 3;
+	const bytesPerPixel = (bpp + 7) >> 3;
 	const pitch = m.width * bytesPerPixel;
 	const memModel = bpp === 8 ? 4 : 6;
 	let rSz = 0, rPos = 0, gSz = 0, gPos = 0, bSz = 0, bPos = 0;
-	if (bpp === 16) {
+	if (bpp === 15) {
+		rSz = 5; rPos = 10; gSz = 5; gPos = 5; bSz = 5; bPos = 0;
+	} else if (bpp === 16) {
 		rSz = 5; rPos = 11; gSz = 6; gPos = 5; bSz = 5; bPos = 0;
 	} else if (bpp === 24 || bpp === 32) {
 		rSz = 8; rPos = 16; gSz = 8; gPos = 8; bSz = 8; bPos = 0;
@@ -1533,7 +1539,12 @@ export function installRealModeVbeRom(
 	emit(0x2E, 0x8B, 0x44, 0x0A); emit(0x26, 0x89, 0x45, 0x1F); emit(0x26, 0x89, 0x45, 0x36);
 	emit(0x2E, 0x8B, 0x44, 0x0C); emit(0x26, 0x89, 0x45, 0x21); emit(0x26, 0x89, 0x45, 0x38);
 	emit(0x2E, 0x8B, 0x44, 0x0E); emit(0x26, 0x89, 0x45, 0x23); emit(0x26, 0x89, 0x45, 0x3A);
-	// RsvdMaskSize / RsvdFieldPosition for 32bpp
+	// RsvdMaskSize / RsvdFieldPosition for 15bpp (1@15) and 32bpp (8@24)
+	emit(0x2E, 0x80, 0x7C, 0x06, 15); jne('vbe_4f01_rsvd32');
+	emit(0x26, 0xC7, 0x45, 0x25); emit16(0x0F01);
+	emit(0x26, 0xC7, 0x45, 0x3C); emit16(0x0F01);
+	jmp('vbe_4f01_lfb');
+	label('vbe_4f01_rsvd32');
 	emit(0x2E, 0x80, 0x7C, 0x06, 32); jne('vbe_4f01_lfb');
 	emit(0x26, 0xC7, 0x45, 0x25); emit16(0x1808);
 	emit(0x26, 0xC7, 0x45, 0x3C); emit16(0x1808);

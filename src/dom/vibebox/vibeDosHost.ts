@@ -35,6 +35,7 @@ import {
 	domCodeToPs2Scancodes,
 	type HostToRunnerMsg,
 	type RunnerToHostMsg,
+	type VibeDosBootStage,
 	type VibeDosGpuBackend,
 	type VibeDosGpuInfo,
 	type VibeDosGraphicsController,
@@ -50,9 +51,377 @@ import { alignGuestDisplaySize, computeSeamlessDisplayGeometry } from './seamles
 const PROD_PARENT_ORIGIN = 'https://vibeos.fracit.al';
 const WORKER_RUNNER_ORIGIN = 'https://vibeos.yeetahyeetah.workers.dev';
 const TELEMETRY_INTERVAL_MS = 250;
+const BOOT_PROGRESS_MIN_INTERVAL_MS = 120;
 const GPU_INIT_TIMEOUT_MS = 4000;
 const HELLO_RETRY_INTERVAL_MS = 400;
 const HELLO_MAX_RETRIES = 15;
+
+const KNOWN_BOOT_EXE_STEMS = new Set([
+	'ntoskrnl',
+	'ntkrnlpa',
+	'ntkrnlmp',
+	'ntkrpamp',
+	'smss',
+	'csrss',
+	'winlogon',
+	'services',
+	'lsass',
+	'svchost',
+	'autochk',
+	'explorer',
+	'userinit',
+	'spoolsv',
+	'wininit',
+	'logonui',
+]);
+
+const VALID_BOOT_MODULE_RE = /^[a-z0-9][a-z0-9_.-]{1,31}\.(exe|dll|sys|drv|vxd|cpl|ocx)$/;
+
+function readU16LE(buf: Uint8Array, off: number): number {
+	return buf[off] | (buf[off + 1] << 8);
+}
+
+function readU32LE(buf: Uint8Array, off: number): number {
+	return (buf[off] | (buf[off + 1] << 8) | (buf[off + 2] << 16) | (buf[off + 3] << 24)) >>> 0;
+}
+
+function readAsciiCString(buf: Uint8Array, off: number, maxLen: number): string {
+	const end = Math.min(buf.length, off + maxLen);
+	let out = '';
+	for (let i = off; i < end; i++) {
+		const b = buf[i];
+		if (b === 0) break;
+		if (b < 0x20 || b > 0x7e) return '';
+		out += String.fromCharCode(b);
+	}
+	return out;
+}
+
+function normalizeBootModuleName(
+	raw: string,
+	characteristics: number,
+	subsystem: number
+): string | null {
+	const trimmed = raw.trim();
+	if (!trimmed) return null;
+	const lowerFull = trimmed.toLowerCase();
+	const slashIdx = Math.max(lowerFull.lastIndexOf('\\'), lowerFull.lastIndexOf('/'));
+	let base = slashIdx >= 0 ? lowerFull.slice(slashIdx + 1) : lowerFull;
+	if (!base) return null;
+
+	if (base.endsWith('.pdb')) {
+		const stem = base.slice(0, -4);
+		if (!stem || !/[a-z]/.test(stem)) return null;
+		let ext: string;
+		if (KNOWN_BOOT_EXE_STEMS.has(stem)) {
+			ext = '.exe';
+		} else if (lowerFull.includes('\\sys\\') || lowerFull.includes('/sys/')) {
+			ext = '.sys';
+		} else if (lowerFull.includes('\\dll\\') || lowerFull.includes('/dll/')) {
+			ext = '.dll';
+		} else if (lowerFull.includes('\\exe\\') || lowerFull.includes('/exe/')) {
+			ext = '.exe';
+		} else if ((characteristics & 0x2000) !== 0) {
+			ext = '.dll';
+		} else if (subsystem === 1) {
+			ext = '.sys';
+		} else {
+			ext = '.exe';
+		}
+		base = `${stem}${ext}`;
+	}
+
+	if (!VALID_BOOT_MODULE_RE.test(base)) return null;
+	const dot = base.lastIndexOf('.');
+	const stem = base.slice(0, dot);
+	if (stem.length < 2 || !/[a-z]/.test(stem)) return null;
+	return base;
+}
+
+function isFilenameChar(b: number): boolean {
+	return (
+		(b >= 0x41 && b <= 0x5a) ||
+		(b >= 0x61 && b <= 0x7a) ||
+		(b >= 0x30 && b <= 0x39) ||
+		b === 0x5f ||
+		b === 0x2d
+	);
+}
+
+function extractPeModuleName(data: Uint8Array, mzOff: number, peOff: number): string | null {
+	if (peOff + 24 > data.length) return null;
+	const numSections = readU16LE(data, peOff + 6);
+	const sizeOfOpt = readU16LE(data, peOff + 20);
+	const characteristics = readU16LE(data, peOff + 22);
+	if (numSections < 1 || numSections > 96 || sizeOfOpt < 96) return null;
+
+	const optOff = peOff + 24;
+	if (optOff + 96 > data.length) return null;
+	const magic = readU16LE(data, optOff);
+	const isPe32Plus = magic === 0x020b;
+	if (magic !== 0x010b && !isPe32Plus) return null;
+
+	const subsystem = optOff + 70 <= data.length ? readU16LE(data, optOff + 68) : 0;
+	const numDdOff = isPe32Plus ? optOff + 108 : optOff + 92;
+	const ddOff = isPe32Plus ? optOff + 112 : optOff + 96;
+	if (numDdOff + 4 > data.length) return null;
+	const numDd = Math.min(16, readU32LE(data, numDdOff));
+	const secOff = optOff + sizeOfOpt;
+
+	const rvaToOff = (rva: number): number => {
+		if (rva === 0) return -1;
+		for (let s = 0; s < numSections; s++) {
+			const ent = secOff + s * 40;
+			if (ent + 40 > data.length) break;
+			const vSize = readU32LE(data, ent + 8);
+			const vAddr = readU32LE(data, ent + 12);
+			const rSize = readU32LE(data, ent + 16);
+			const rPtr = readU32LE(data, ent + 20);
+			const span = Math.max(vSize, rSize);
+			if (rva >= vAddr && rva < vAddr + span) {
+				const delta = rva - vAddr;
+				if (delta < rSize && mzOff + rPtr + delta < data.length) {
+					return mzOff + rPtr + delta;
+				}
+				return -1;
+			}
+		}
+		if (rva < 0x1000 && mzOff + rva < data.length) {
+			return mzOff + rva;
+		}
+		return -1;
+	};
+
+	// 1. Export Directory Name RVA (DataDirectory[0])
+	if (numDd > 0 && ddOff + 8 <= data.length) {
+		const expRva = readU32LE(data, ddOff);
+		const expSize = readU32LE(data, ddOff + 4);
+		if (expRva > 0 && expSize > 0) {
+			const expOff = rvaToOff(expRva);
+			if (expOff >= 0 && expOff + 16 <= data.length) {
+				const nameRva = readU32LE(data, expOff + 12);
+				const nameOff = rvaToOff(nameRva);
+				if (nameOff >= 0) {
+					const rawName = readAsciiCString(data, nameOff, 64);
+					const normalized = normalizeBootModuleName(rawName, characteristics, subsystem);
+					if (normalized) return normalized;
+				}
+			}
+		}
+	}
+
+	// 2. Debug Directory CodeView NB10/RSDS .pdb path (DataDirectory[6])
+	if (numDd > 6 && ddOff + 56 <= data.length) {
+		const dbgRva = readU32LE(data, ddOff + 48);
+		const dbgSize = readU32LE(data, ddOff + 52);
+		if (dbgRva > 0 && dbgSize >= 28) {
+			const dbgOff = rvaToOff(dbgRva);
+			if (dbgOff >= 0) {
+				const count = Math.min(8, Math.floor(dbgSize / 28));
+				for (let i = 0; i < count; i++) {
+					const ent = dbgOff + i * 28;
+					if (ent + 28 > data.length) break;
+					const dbgType = readU32LE(data, ent + 12);
+					const rawSize = readU32LE(data, ent + 16);
+					const rawPtr = readU32LE(data, ent + 24);
+					if (dbgType === 2 && rawSize >= 20 && rawPtr > 0 && mzOff + rawPtr + 20 <= data.length) {
+						const cv = mzOff + rawPtr;
+						let pathOff = -1;
+						// NB10 (Windows 2000 / NT4)
+						if (
+							data[cv] === 0x4e &&
+							data[cv + 1] === 0x42 &&
+							data[cv + 2] === 0x31 &&
+							data[cv + 3] === 0x30
+						) {
+							pathOff = cv + 16;
+						} else if (
+							// RSDS (Windows XP and newer)
+							data[cv] === 0x52 &&
+							data[cv + 1] === 0x53 &&
+							data[cv + 2] === 0x44 &&
+							data[cv + 3] === 0x53
+						) {
+							pathOff = cv + 24;
+						}
+						if (pathOff >= 0 && pathOff < data.length) {
+							const pdbPath = readAsciiCString(data, pathOff, 160);
+							const normalized = normalizeBootModuleName(pdbPath, characteristics, subsystem);
+							if (normalized) return normalized;
+						}
+					}
+				}
+			}
+		}
+	}
+
+	return null;
+}
+
+// Fast zero-extra-IO sniffer for PE/NE/LE headers and ASCII module names inside disk chunks.
+export function sniffBootModuleNames(data: Uint8Array): string[] {
+	const found: string[] = [];
+	const seen = new Set<string>();
+	const record = (name: string | null): void => {
+		if (!name || seen.has(name)) return;
+		seen.add(name);
+		found.push(name);
+	};
+
+	// Pass 1: sector-aligned MZ headers (512 iterations per 256 KiB chunk).
+	for (let off = 0; off + 0x40 <= data.length; off += 512) {
+		if (data[off] !== 0x4d || data[off + 1] !== 0x5a) continue;
+		const lfanew = readU32LE(data, off + 0x3c);
+		if (lfanew < 0x40 || lfanew > 0x1000) continue;
+		const hdr = off + lfanew;
+		if (hdr + 4 > data.length) continue;
+
+		if (
+			data[hdr] === 0x50 &&
+			data[hdr + 1] === 0x45 &&
+			data[hdr + 2] === 0x00 &&
+			data[hdr + 3] === 0x00
+		) {
+			record(extractPeModuleName(data, off, hdr));
+		} else if (data[hdr] === 0x4e && data[hdr + 1] === 0x45 && hdr + 0x28 <= data.length) {
+			// NE (16-bit Windows executable/DLL)
+			const neFlags = readU16LE(data, hdr + 0x0c);
+			const resNameOff = readU16LE(data, hdr + 0x26);
+			const namePos = hdr + resNameOff;
+			if (resNameOff > 0 && namePos + 2 < data.length) {
+				const len = data[namePos];
+				if (len >= 2 && len <= 32 && namePos + 1 + len <= data.length) {
+					let raw = '';
+					for (let i = 0; i < len; i++) {
+						const ch = data[namePos + 1 + i];
+						if (ch < 0x20 || ch > 0x7e) {
+							raw = '';
+							break;
+						}
+						raw += String.fromCharCode(ch);
+					}
+					if (raw) {
+						const ext = (neFlags & 0x8000) !== 0 ? '.dll' : '.exe';
+						record(normalizeBootModuleName(`${raw}${ext}`, neFlags & 0x8000 ? 0x2000 : 0, 0));
+					}
+				}
+			}
+		} else if (data[hdr] === 0x4c && data[hdr + 1] === 0x45 && hdr + 0x5c <= data.length) {
+			// LE (Win9x VxD)
+			const resNameOff = readU32LE(data, hdr + 0x58);
+			const namePos = hdr + resNameOff;
+			if (resNameOff > 0 && resNameOff < 0x4000 && namePos + 2 < data.length) {
+				const len = data[namePos];
+				if (len >= 2 && len <= 32 && namePos + 1 + len <= data.length) {
+					let raw = '';
+					for (let i = 0; i < len; i++) {
+						const ch = data[namePos + 1 + i];
+						if (ch < 0x20 || ch > 0x7e) {
+							raw = '';
+							break;
+						}
+						raw += String.fromCharCode(ch);
+					}
+					if (raw) {
+						record(normalizeBootModuleName(`${raw}.vxd`, 0, 1));
+					}
+				}
+			}
+		}
+	}
+
+	if (found.length > 0) return found;
+
+	// Pass 2: lightweight ASCII *.sys / *.dll / *.exe fallback for NTLDR / MFT / boot-list buffers.
+	const maxFallback = 4;
+	const limit = data.length - 4;
+	for (let i = 2; i < limit && found.length < maxFallback; i++) {
+		if (data[i] !== 0x2e) continue;
+		const c1 = data[i + 1] | 0x20;
+		const c2 = data[i + 2] | 0x20;
+		const c3 = data[i + 3] | 0x20;
+		let ext: string | null = null;
+		if (c1 === 0x73 && c2 === 0x79 && c3 === 0x73) ext = '.sys';
+		else if (c1 === 0x64 && c2 === 0x6c && c3 === 0x6c) ext = '.dll';
+		else if (c1 === 0x65 && c2 === 0x78 && c3 === 0x65) ext = '.exe';
+		if (!ext) continue;
+
+		// Ensure extension ends at a non-filename delimiter.
+		if (i + 4 < data.length) {
+			const next = data[i + 4];
+			if (isFilenameChar(next) || next === 0x2e) continue;
+		}
+
+		let start = i - 1;
+		const minStart = Math.max(0, i - 24);
+		while (start >= minStart && isFilenameChar(data[start])) {
+			start--;
+		}
+		start++;
+		const stemLen = i - start;
+		if (stemLen < 2 || stemLen > 24) continue;
+		if (start > 0) {
+			const prev = data[start - 1];
+			// Reject mid-word hits preceded by punctuation like '.'
+			if (prev === 0x2e) continue;
+		}
+		let stem = '';
+		for (let j = start; j < i; j++) {
+			stem += String.fromCharCode(data[j]);
+		}
+		record(normalizeBootModuleName(`${stem}${ext}`, 0, 0));
+		i += 4;
+	}
+
+	return found;
+}
+
+// Measures filled 0xDB full-block columns (0..80) on the bottom NTLDR text-mode progress bar row.
+export function measureNtldrProgressBarCols(
+	rgba: Uint8ClampedArray,
+	width: number,
+	height: number
+): number {
+	if (width !== 720 || height !== 400 || rgba.length < 720 * 400 * 4) return 0;
+	const cellW = 9;
+	const cellH = 16;
+	let bestCols = 0;
+
+	// Win2K / NT NTLDR draws the 0xDB progress bar near the bottom rows (rows 21..24).
+	for (let row = 21; row <= 24; row++) {
+		const baseY = row * cellH;
+		let solidCols = 0;
+		for (let col = 0; col < 80; col++) {
+			const baseX = col * cellW;
+			let isSolidBlock = true;
+			const sampleCoords = [
+				[baseX + 2, baseY + 2],
+				[baseX + 6, baseY + 2],
+				[baseX + 2, baseY + 13],
+				[baseX + 6, baseY + 13],
+			];
+			for (let s = 0; s < sampleCoords.length; s++) {
+				const idx = (sampleCoords[s][1] * width + sampleCoords[s][0]) * 4;
+				const r = rgba[idx];
+				const g = rgba[idx + 1];
+				const b = rgba[idx + 2];
+				if (
+					r < 160 ||
+					g < 160 ||
+					b < 160 ||
+					Math.abs(r - g) > 30 ||
+					Math.abs(g - b) > 30
+				) {
+					isSolidBlock = false;
+					break;
+				}
+			}
+			if (isSolidBlock) solidCols++;
+		}
+		if (solidCols > bestCols) bestCols = solidCols;
+	}
+	return bestCols;
+}
 
 const SHIFTED_CHARS = new Set('~!@#$%^&*()_+{}|:"<>?ABCDEFGHIJKLMNOPQRSTUVWXYZ');
 
@@ -624,6 +993,15 @@ class VibeDosHostApp {
 	private cpuUserMicros = 0;
 	private cpuSystemMicros = 0;
 
+	private bootTelemetryEnabled = false;
+	private bootStage: VibeDosBootStage = 'bios';
+	private bootPercent = 0;
+	private bootModuleName: string | null = null;
+	private bootSeenModules = new Set<string>();
+	private bootDiskChunksSeen = 0;
+	private lastBootProgressSentKey = '';
+	private lastBootProgressSentMs = 0;
+
 	private heldModifiers = new Set<string>();
 	private syntheticModifiers = new Set<string>();
 	private mouseSynced = false;
@@ -645,7 +1023,7 @@ class VibeDosHostApp {
 		this.canvas = canvas;
 		this.canvas.width = this.nativeWidth;
 		this.canvas.height = this.nativeHeight;
-		this.canvas.style.imageRendering = 'pixelated';
+		this.canvas.style.imageRendering = this.shaderMode === 'nearest' ? 'pixelated' : 'auto';
 		this.canvas.style.objectFit = 'contain';
 
 		this.updateCanvasCursor();
@@ -1040,7 +1418,20 @@ class VibeDosHostApp {
 
 		switch (msg.type) {
 			case 'boot': {
+				this.resetBootTelemetry(Boolean(msg.bootTelemetry));
 				this.bootWorker(msg);
+				return;
+			}
+
+			case 'set-boot-telemetry': {
+				if (msg.enabled) {
+					if (!this.bootTelemetryEnabled) {
+						this.resetBootTelemetry(true);
+					}
+				} else {
+					this.bootTelemetryEnabled = false;
+					this.bootSeenModules.clear();
+				}
 				return;
 			}
 
@@ -1065,6 +1456,9 @@ class VibeDosHostApp {
 
 			case 'disk-chunk-prefetch': {
 				if (!this.worker) return;
+				if (this.bootTelemetryEnabled && msg.data) {
+					this.sniffBootDiskChunk(msg.data);
+				}
 				this.postToWorker(
 					{ type: 'disk-chunk-prefetch', chunkIndex: msg.chunkIndex, data: msg.data },
 					[msg.data.buffer]
@@ -1099,6 +1493,9 @@ class VibeDosHostApp {
 				this.instructionCount = 0;
 				this.cpuUserMicros = 0;
 				this.cpuSystemMicros = 0;
+				if (this.bootTelemetryEnabled) {
+					this.resetBootTelemetry(true);
+				}
 				this.paused = false;
 				this.running = true;
 				this.guestMouseActive = false;
@@ -1673,6 +2070,9 @@ class VibeDosHostApp {
 			Atomics.store(ctrl, DISK_SYNC_CTRL_BYTES, copyLen);
 			Atomics.store(ctrl, DISK_SYNC_CTRL_STATE, 1);
 			Atomics.notify(ctrl, DISK_SYNC_CTRL_STATE, 1);
+			if (this.bootTelemetryEnabled) {
+				this.sniffBootDiskChunk(msg.data);
+			}
 			return;
 		}
 
@@ -1950,9 +2350,121 @@ class VibeDosHostApp {
 		this.cpuSystemMicros = Atomics.load(ctrl, CTRL_CPU_SYS_MICROS) >>> 0;
 	}
 
+	private resetBootTelemetry(enabled: boolean): void {
+		this.bootTelemetryEnabled = enabled;
+		this.bootStage = 'bios';
+		this.bootPercent = 0;
+		this.bootModuleName = null;
+		this.bootSeenModules.clear();
+		this.bootDiskChunksSeen = 0;
+		this.lastBootProgressSentKey = '';
+		this.lastBootProgressSentMs = 0;
+	}
+
+	private emitBootProgress(force = false): void {
+		if (!this.bootTelemetryEnabled) return;
+		const now = performance.now();
+		if (!force && now - this.lastBootProgressSentMs < BOOT_PROGRESS_MIN_INTERVAL_MS) return;
+		const key = `${this.bootStage}|${this.bootModuleName ?? ''}|${this.bootPercent}`;
+		if (key === this.lastBootProgressSentKey) return;
+		this.lastBootProgressSentKey = key;
+		this.lastBootProgressSentMs = now;
+		this.postToParent({
+			type: 'boot-progress',
+			stage: this.bootStage,
+			moduleName: this.bootModuleName,
+			percent: this.bootPercent,
+		});
+	}
+
+	private sniffBootDiskChunk(data: Uint8Array): void {
+		if (!this.bootTelemetryEnabled || data.byteLength < 64) return;
+		this.bootDiskChunksSeen++;
+		const names = sniffBootModuleNames(data);
+		if (names.length > 0) {
+			let picked: string | null = null;
+			for (const name of names) {
+				if (!this.bootSeenModules.has(name)) {
+					this.bootSeenModules.add(name);
+					picked = name;
+				}
+			}
+			if (!picked) {
+				picked = names[names.length - 1];
+			}
+			this.bootModuleName = picked;
+
+			const isKernelModule =
+				picked.endsWith('.sys') ||
+				picked === 'ntoskrnl.exe' ||
+				picked === 'ntkrnlpa.exe' ||
+				picked === 'hal.dll' ||
+				picked === 'bootvid.dll' ||
+				picked === 'kdcom.dll' ||
+				picked === 'smss.exe' ||
+				picked === 'winlogon.exe' ||
+				this.nativeWidth !== 720 ||
+				this.nativeHeight !== 400;
+			if (isKernelModule) {
+				this.bootStage = 'kernel';
+			} else if (this.bootStage === 'bios') {
+				this.bootStage = 'ntldr';
+			}
+
+			if (this.bootStage === 'kernel') {
+				const modPct = Math.min(
+					99,
+					35 + Math.round(64 * (1 - Math.exp(-this.bootSeenModules.size / 22)))
+				);
+				this.bootPercent = Math.max(this.bootPercent, modPct);
+			} else {
+				const earlyPct = Math.min(34, 10 + this.bootSeenModules.size * 3);
+				this.bootPercent = Math.max(this.bootPercent, earlyPct);
+			}
+			this.emitBootProgress(true);
+			return;
+		}
+
+		if (this.bootPercent < 10) {
+			this.bootPercent = Math.min(10, 4 + this.bootDiskChunksSeen);
+			this.emitBootProgress();
+		}
+	}
+
+	private sampleBootProgressFromScreen(): void {
+		if (!this.bootTelemetryEnabled) return;
+		if (this.nativeWidth === 720 && this.nativeHeight === 400) {
+			const rgba = this.sharedBridge?.isShared
+				? this.sharedBridge.videoBytes
+				: this.pendingWorkerFrame?.rgba;
+			if (!rgba) return;
+			const cols = measureNtldrProgressBarCols(rgba, 720, 400);
+			if (cols >= 2) {
+				if (this.bootStage === 'bios') {
+					this.bootStage = 'ntldr';
+				}
+				const ntldrPct = Math.min(35, Math.round(10 + (cols / 80) * 25));
+				if (ntldrPct > this.bootPercent) {
+					this.bootPercent = ntldrPct;
+					this.emitBootProgress();
+				}
+			}
+			return;
+		}
+
+		if (this.nativeWidth >= 640 && this.nativeHeight >= 480 && this.bootStage !== 'kernel') {
+			this.bootStage = 'kernel';
+			this.bootPercent = Math.max(this.bootPercent, 35);
+			this.emitBootProgress(true);
+		}
+	}
+
 	private maybeSendTelemetry(now: number): void {
 		if (now - this.lastTelemetrySentMs < TELEMETRY_INTERVAL_MS) return;
 		this.lastTelemetrySentMs = now;
+		if (this.bootTelemetryEnabled) {
+			this.sampleBootProgressFromScreen();
+		}
 		this.postToParent({
 			type: 'telemetry',
 			instructionCount: this.instructionCount,

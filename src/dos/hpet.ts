@@ -79,6 +79,32 @@ export interface HpetTimerState {
 	valSetPendingLo: boolean;
 }
 
+export interface HpetTimerSnapshot {
+	config: number;
+	comparator: string;
+	period: string;
+	fsbRoute: string;
+	valSetPendingLo: boolean;
+}
+
+export interface HpetDeviceState {
+	genConf: number;
+	intStatus: number;
+	mainCounter: string;
+	nsRemainder: number;
+	timers: HpetTimerSnapshot[];
+}
+
+function hex64(v: bigint): string {
+	return (v & MASK64).toString(16);
+}
+
+function parseHex64(s: string | undefined, fallback: bigint): bigint {
+	if (typeof s !== 'string' || s.length === 0) return fallback;
+	const prefixed = s.startsWith('0x') || s.startsWith('0X') ? s : '0x' + s;
+	return BigInt(prefixed) & MASK64;
+}
+
 export interface HpetOptions {
 	onIrq?: HpetIrqHandler;
 	onReadMainCounter?: () => void;
@@ -119,6 +145,50 @@ export class HpetDevice implements MmioHandler {
 		this.nsRemainder = 0;
 		for (let i = 0; i < this.timers.length; i++) {
 			this.timers[i] = this.createTimerState();
+		}
+	}
+
+	exportState(): HpetDeviceState {
+		return {
+			genConf: this.genConf >>> 0,
+			intStatus: this.intStatus >>> 0,
+			mainCounter: hex64(this.mainCounter),
+			nsRemainder: this.nsRemainder,
+			timers: this.timers.map((t) => ({
+				config: t.config >>> 0,
+				comparator: hex64(t.comparator),
+				period: hex64(t.period),
+				fsbRoute: hex64(t.fsbRoute),
+				valSetPendingLo: t.valSetPendingLo,
+			})),
+		};
+	}
+
+	importState(state: Partial<HpetDeviceState> | null | undefined): void {
+		if (!state) {
+			this.reset();
+			return;
+		}
+		this.genConf = (state.genConf ?? 0) & (HPET_GEN_CONF_ENABLE | HPET_GEN_CONF_LEGACY);
+		this.intStatus = (state.intStatus ?? 0) >>> 0;
+		this.mainCounter = parseHex64(state.mainCounter, 0n);
+		this.nsRemainder =
+			typeof state.nsRemainder === 'number' && Number.isFinite(state.nsRemainder)
+				? Math.max(0, state.nsRemainder)
+				: 0;
+		for (let i = 0; i < this.timers.length; i++) {
+			const src = state.timers?.[i];
+			if (src) {
+				this.timers[i] = {
+					config: (((src.config ?? 0) & TIMER_CONF_WRITABLE_MASK) | TIMER_CONF_RO_CAP) >>> 0,
+					comparator: parseHex64(src.comparator, MASK64),
+					period: parseHex64(src.period, 0n),
+					fsbRoute: parseHex64(src.fsbRoute, 0n),
+					valSetPendingLo: Boolean(src.valSetPendingLo),
+				};
+			} else {
+				this.timers[i] = this.createTimerState();
+			}
 		}
 	}
 

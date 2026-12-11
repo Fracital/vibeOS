@@ -946,3 +946,192 @@ test('drawThemeToolbarButton draws raised bevel, sunken pressed bevel, and check
 	assert.equal(gdi.getPixel(hdc, 52, 3), hilight);
 	assert.equal(gdi.getPixel(hdc, 53, 3), face);
 });
+
+test('alphaBlend with AC_SRC_ALPHA composites premultiplied 32bpp DIBSection without blacking out transparent pixels', () => {
+	const { gdi, hdc: hdcWin, surface: winSurf } = createTestDc(8, 8, rgbToColorRef(0, 100, 200));
+	const mem = new GuestMemory(2);
+	const bitsAddr = mem.heapAlloc(4 * 4 * 4, true);
+
+	// 4x4 top-down 32bpp premultiplied BGRA DIBSection:
+	// (0,0): transparent (B=0, G=0, R=0, A=0)
+	// (1,0): 50% red (B=0, G=0, R=128, A=128)
+	// (2,0): opaque green (B=0, G=255, R=0, A=255)
+	const writePx = (x, y, r, g, b, a) => {
+		const off = bitsAddr + (y * 4 + x) * 4;
+		mem.writeU8(off + 0, b);
+		mem.writeU8(off + 1, g);
+		mem.writeU8(off + 2, r);
+		mem.writeU8(off + 3, a);
+	};
+	writePx(0, 0, 0, 0, 0, 0);
+	writePx(1, 0, 128, 0, 0, 128);
+	writePx(2, 0, 0, 255, 0, 255);
+
+	const dibSurf = createSurface(4, 4, 0x0000_0000);
+	const hDib = gdi.createBitmapFromSurface(dibSurf, 32, bitsAddr, undefined, true);
+	const hdcSrc = gdi.createCompatibleDc(hdcWin);
+	gdi.selectObject(hdcSrc, hDib);
+	assert.equal(gdi.syncDibSection(hdcSrc, mem), true);
+
+	// AlphaBlend with SCA=255 and AC_SRC_ALPHA=1
+	assert.equal(gdi.alphaBlend(hdcWin, 0, 0, 4, 4, hdcSrc, 0, 0, 4, 4, 255, 1), true);
+	// (0,0) must keep original background (0, 100, 200), NOT black!
+	assert.equal(gdi.getPixel(hdcWin, 0, 0), rgbToColorRef(0, 100, 200));
+	// (1,0) must be ~ (128, 50, 100)
+	const blended = gdi.getPixel(hdcWin, 1, 0);
+	assert.equal(blended & 0xff, 128);
+	assert.equal((blended >>> 8) & 0xff, 50);
+	assert.equal((blended >>> 16) & 0xff, 100);
+	// (2,0) must be opaque green (0, 255, 0)
+	assert.equal(gdi.getPixel(hdcWin, 2, 0), rgbToColorRef(0, 255, 0));
+	// Window surface alpha must remain 255 everywhere
+	assert.equal(winSurf.rgba[3], 255);
+	assert.equal(winSurf.rgba[7], 255);
+
+	// Flush back to guest memory and verify alpha byte survived
+	assert.equal(gdi.flushDibSectionToMem(hdcSrc, mem), true);
+	assert.equal(mem.readU8(bitsAddr + 3), 0);
+	assert.equal(mem.readU8(bitsAddr + 4 + 3), 128);
+	assert.equal(mem.readU8(bitsAddr + 8 + 3), 255);
+});
+
+test('bitBlt SRCCOPY forces opaque alpha on window DC for 32bpp BGRX DIBSections while preserving alpha on memory DCs', () => {
+	const { gdi, hdc: hdcWin, surface: winSurf } = createTestDc(4, 4, rgbToColorRef(0, 0, 0));
+	const mem = new GuestMemory(2);
+	const bitsAddr = mem.heapAlloc(4 * 4 * 4, true);
+
+	// Write BGRX pixel (R=200, G=150, B=50, A=0) into guest DIBSection
+	mem.writeU8(bitsAddr + 0, 50);
+	mem.writeU8(bitsAddr + 1, 150);
+	mem.writeU8(bitsAddr + 2, 200);
+	mem.writeU8(bitsAddr + 3, 0);
+
+	const dibSurf = createSurface(4, 4, 0x0000_0000);
+	const hDib = gdi.createBitmapFromSurface(dibSurf, 32, bitsAddr, undefined, true);
+	const hdcDib = gdi.createCompatibleDc(hdcWin);
+	gdi.selectObject(hdcDib, hDib);
+	assert.equal(gdi.syncDibSection(hdcDib, mem), true);
+
+	// Memory-to-memory SRCCOPY preserves alpha=0
+	const hdcMem2 = gdi.createCompatibleDc(hdcWin);
+	const hBmp2 = gdi.createCompatibleBitmap(hdcWin, 4, 4);
+	gdi.selectObject(hdcMem2, hBmp2);
+	assert.equal(gdi.bitBlt(hdcMem2, 0, 0, 4, 4, hdcDib, 0, 0, SRCCOPY), true);
+	const bmp2Obj = gdi.getObject(hBmp2);
+	assert.equal(bmp2Obj.surface.rgba[0], 200);
+	assert.equal(bmp2Obj.surface.rgba[3], 0);
+
+	// Blit to window DC must force alpha=255 so canvas never turns invisible
+	assert.equal(gdi.bitBlt(hdcWin, 0, 0, 4, 4, hdcMem2, 0, 0, SRCCOPY), true);
+	assert.equal(winSurf.rgba[0], 200);
+	assert.equal(winSurf.rgba[1], 150);
+	assert.equal(winSurf.rgba[2], 50);
+	assert.equal(winSurf.rgba[3], 255);
+});
+
+test('16bpp BI_BITFIELDS (RGB565) DIBSection syncs and flushes accurately', () => {
+	const { gdi, hdc: hdcWin } = createTestDc(4, 4, rgbToColorRef(0, 0, 0));
+	const mem = new GuestMemory(2);
+	const bitsAddr = mem.heapAlloc(32, true);
+	// Pure green in RGB565: 0x07E0 (in RGB555 this would look like teal/dark cyan!)
+	mem.writeU16(bitsAddr, 0x07e0);
+	// Pure red in RGB565: 0xF800
+	mem.writeU16(bitsAddr + 2, 0xf800);
+
+	const surf = createSurface(2, 1, 0x0000_0000);
+	const hDib = gdi.createBitmapFromSurface(surf, 16, bitsAddr, undefined, true, {
+		rMask: 0xf800,
+		gMask: 0x07e0,
+		bMask: 0x001f,
+	});
+	const hdcDib = gdi.createCompatibleDc(hdcWin);
+	gdi.selectObject(hdcDib, hDib);
+	assert.equal(gdi.syncDibSection(hdcDib, mem), true);
+	assert.equal(gdi.getPixel(hdcDib, 0, 0), rgbToColorRef(0, 255, 0));
+	assert.equal(gdi.getPixel(hdcDib, 1, 0), rgbToColorRef(255, 0, 0));
+
+	// Flush back and verify RGB565 words match
+	assert.equal(gdi.flushDibSectionToMem(hdcDib, mem), true);
+	assert.equal(mem.readU16(bitsAddr), 0x07e0);
+	assert.equal(mem.readU16(bitsAddr + 2), 0xf800);
+});
+
+test('bitBlt PSDPxax/DSPDxax, maskBlt, and complex clipRects render accurately', () => {
+	const bg = rgbToColorRef(0x20, 0x40, 0x60);
+	const brushCol = rgbToColorRef(0x80, 0x80, 0x80);
+	const { gdi, hdc: hdcDst } = createTestDc(8, 8, bg);
+
+	// 1bpp mask: pixel (0,0)=0 (black), (1,0)=1 (white)
+	const maskBits = new Uint8Array([0x40, 0x00]); // bit 7 = 0, bit 6 = 1
+	const hMask = gdi.createBitmap(2, 1, 1, 1, maskBits);
+	const hdcMask = gdi.createCompatibleDc(hdcDst);
+	gdi.selectObject(hdcMask, hMask);
+
+	const hBrush = gdi.createSolidBrush(brushCol);
+	gdi.selectObject(hdcDst, hBrush);
+	const dstDc = gdi.getDc(hdcDst);
+	dstDc.textColor = rgbToColorRef(0, 0, 0);
+	dstDc.bkColor = rgbToColorRef(255, 255, 255);
+
+	// PSDPxax (0x00B8074A): S=0 -> P (brush), S=1 -> D (background)
+	assert.equal(gdi.bitBlt(hdcDst, 0, 0, 2, 1, hdcMask, 0, 0, 0x00b8_074a), true);
+	assert.equal(gdi.getPixel(hdcDst, 0, 0), brushCol);
+	assert.equal(gdi.getPixel(hdcDst, 1, 0), bg);
+
+	// DSPDxax (0x00E20746): S=1 -> P (brush), S=0 -> D (background)
+	assert.equal(gdi.bitBlt(hdcDst, 2, 0, 2, 1, hdcMask, 0, 0, 0x00e2_0746), true);
+	assert.equal(gdi.getPixel(hdcDst, 2, 0), bg);
+	assert.equal(gdi.getPixel(hdcDst, 3, 0), brushCol);
+
+	// MaskBlt: MAKEROP4(SRCCOPY=0xCC, NOP=0xAA) => (0xAA << 24) | SRCCOPY
+	const srcRed = rgbToColorRef(255, 0, 0);
+	const hdcSrc = gdi.createCompatibleDc(hdcDst);
+	const hSrcBmp = gdi.createCompatibleBitmap(hdcDst, 2, 1);
+	gdi.selectObject(hdcSrc, hSrcBmp);
+	const hRedBr = gdi.createSolidBrush(srcRed);
+	gdi.fillRect(hdcSrc, 0, 0, 2, 1, hRedBr);
+	const makerop4 = ((0xaa << 24) | SRCCOPY) >>> 0;
+	assert.equal(gdi.maskBlt(hdcDst, 0, 2, 2, 1, hdcSrc, 0, 0, hMask, 0, 0, makerop4), true);
+	// Mask (0,0)=0 -> backRop (NOP) keeps bg; Mask (1,0)=1 -> foreRop (SRCCOPY) copies red
+	assert.equal(gdi.getPixel(hdcDst, 0, 2), bg);
+	assert.equal(gdi.getPixel(hdcDst, 1, 2), srcRed);
+
+	// Complex clip region (ExcludeClipRect) must protect excluded pixels during BitBlt(SRCCOPY)
+	gdi.excludeClipRect(hdcDst, 5, 5, 6, 6);
+	assert.equal(gdi.bitBlt(hdcDst, 4, 4, 4, 4, hdcSrc, 0, 0, 0x00ff_0062 /* WHITENESS */), true);
+	assert.equal(gdi.getPixel(hdcDst, 4, 4), rgbToColorRef(255, 255, 255));
+	assert.equal(gdi.getPixel(hdcDst, 5, 5), bg); // Excluded pixel untouched!
+});
+
+test('drawIconSurface composites AND+XOR masks (opaque, transparent, inverted) and 32bpp ARGB icons with DI_MASK/DI_IMAGE/DI_NORMAL', () => {
+	const bg = rgbToColorRef(0x10, 0x20, 0x30);
+	const { gdi, hdc } = createTestDc(8, 8, bg);
+
+	// 3x1 AND+XOR icon:
+	// (0,0): AND=0, XOR=(255,0,0) -> opaque red
+	// (1,0): AND=1, XOR=(0,0,0) -> transparent (keeps bg)
+	// (2,0): AND=1, XOR=(255,255,255) -> inverted (~bg = 0xEF, 0xDF, 0xCF)
+	const colorSurf = createSurface(3, 1, 0x0000_0000);
+	colorSurf.rgba.set([255, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255, 255]);
+	const maskSurf = createSurface(3, 1, 0x0000_0000);
+	maskSurf.rgba.set([0, 0, 0, 255, 255, 255, 255, 255, 255, 255, 255, 255]);
+
+	// DI_NORMAL (3)
+	assert.equal(gdi.drawIconSurface(hdc, 0, 0, 3, 1, colorSurf, maskSurf, false, 3, 0), true);
+	assert.equal(gdi.getPixel(hdc, 0, 0), rgbToColorRef(255, 0, 0));
+	assert.equal(gdi.getPixel(hdc, 1, 0), bg);
+	assert.equal(gdi.getPixel(hdc, 2, 0), rgbToColorRef(0xef, 0xdf, 0xcf));
+
+	// DI_MASK (1): draws black for opaque, white for transparent
+	assert.equal(gdi.drawIconSurface(hdc, 0, 2, 3, 1, colorSurf, maskSurf, false, 1, 0), true);
+	assert.equal(gdi.getPixel(hdc, 0, 2), rgbToColorRef(0, 0, 0));
+	assert.equal(gdi.getPixel(hdc, 1, 2), rgbToColorRef(255, 255, 255));
+
+	// 32bpp straight ARGB icon: (0,0) transparent A=0, (1,0) 50% white A=128
+	const argbSurf = createSurface(2, 1, 0x0000_0000);
+	argbSurf.rgba.set([255, 0, 0, 0, 255, 255, 255, 128]);
+	assert.equal(gdi.drawIconSurface(hdc, 0, 4, 2, 1, argbSurf, null, true, 3, 0), true);
+	assert.equal(gdi.getPixel(hdc, 0, 4), bg);
+	const pxHalf = gdi.getPixel(hdc, 1, 4);
+	assert.equal(pxHalf & 0xff, Math.floor((255 * 128 + 0x10 * 127 + 127) / 255));
+});

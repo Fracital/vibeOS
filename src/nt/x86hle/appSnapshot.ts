@@ -10,8 +10,17 @@ import { PAGE_SIZE, TEB_ADDR, type VirtualAllocBlock } from './memory';
 export interface SnapshotHeapBlock {
 	addr: number;
 	size: number;
-	capacity: number;
+	bucket?: number;
+	capacity?: number;
 	free: boolean;
+}
+
+const HEAP_MAX_SMALL_SIZE = 4096;
+
+function heapBucketForSize(size: number): number {
+	if (size <= 16) return 0;
+	if (size > HEAP_MAX_SMALL_SIZE) return -1;
+	return 28 - Math.clz32((size - 1) >>> 0);
 }
 import type { X86HleKernel } from './runner';
 import {
@@ -657,7 +666,17 @@ export function restoreAppSnapshot(hle: X86HleKernel, snapshot: DecodedAppSnapsh
 	memInt.freeLargeHeapBlocks.length = 0;
 	memInt.freeLargeEndMap.clear();
 	for (const [k, v] of header.mem.heapBlocks) {
-		memInt.heapBlocks.set(k, { ...v });
+		const bucket = typeof v.bucket === 'number' ? v.bucket : heapBucketForSize(v.size);
+		const blk: SnapshotHeapBlock = { addr: v.addr, size: v.size, bucket, free: v.free };
+		memInt.heapBlocks.set(k, blk);
+		if (blk.free) {
+			if (bucket >= 0 && bucket < memInt.freeHeapBuckets.length) {
+				memInt.freeHeapBuckets[bucket].push(blk);
+			} else {
+				memInt.freeLargeHeapBlocks.push(blk);
+				memInt.freeLargeEndMap.set((blk.addr + blk.size) >>> 0, blk);
+			}
+		}
 	}
 
 	// Invalidate any stale JIT blocks before resuming.

@@ -4,6 +4,8 @@
 // (with automatic transferable ImageData fallback when SharedArrayBuffer is unavailable).
 
 import { VibeDosMachine, type IdeBlockDevice } from './vibeDos';
+import { brotliDecode } from './brotliDecode';
+import { checkSnapshotCompatibility, inspectVdsSnapshotHeader } from '../dom/vibebox/snapshotGuard';
 import { GuestKernelMouseSync } from './guestMouseSync';
 import {
 	APIC_DELIVERY_FIXED,
@@ -72,6 +74,28 @@ const DEFAULT_MAX_CACHED_CHUNKS = 512;
 const DISK_SYNC_WAIT_TIMEOUT_MS = 30_000;
 const SANDBOXP_MOUSE_OFFSET = 0x02320008;
 const SANDBOXP_MOUSE_BUFFER_SIZE = 9;
+
+function hasVds1Magic(bytes: Uint8Array): boolean {
+	return (
+		bytes.byteLength >= 4 &&
+		bytes[0] === 0x56 &&
+		bytes[1] === 0x44 &&
+		bytes[2] === 0x53 &&
+		bytes[3] === 0x31
+	);
+}
+
+function decompressVdsSnapshotBytes(buf: ArrayBuffer | Uint8Array): Uint8Array {
+	const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+	if (hasVds1Magic(bytes)) {
+		return bytes;
+	}
+	const decoded = brotliDecode(bytes);
+	if (!hasVds1Magic(decoded)) {
+		throw new Error('Decompressed vibeDOS snapshot does not start with VDS1 magic.');
+	}
+	return decoded;
+}
 
 export function hasSandboXpMouseBuffer(mem: Uint8Array, offset = SANDBOXP_MOUSE_OFFSET): boolean {
 	if (mem.length < offset + SANDBOXP_MOUSE_BUFFER_SIZE) return false;
@@ -965,9 +989,31 @@ export class VibeDosDedicatedWorker {
 					});
 					return;
 				}
+				const canRespawnAp = this.canSpawnSmpApWorkers(this.machine, this.machine.cpuCount);
+				let terminatedApForRestore = false;
 				try {
+					const rawBytes = decompressVdsSnapshotBytes(msg.stateBytes);
+					const meta = inspectVdsSnapshotHeader(rawBytes);
+					const vmRamMb = Math.round(this.machine.memory.ram.byteLength / (1024 * 1024));
+					const compat = checkSnapshotCompatibility(meta, vmRamMb, this.machine.cpuCount);
+					if (!compat.supported || !compat.compatible) {
+						throw new Error(compat.reason ?? 'Snapshot is incompatible with current VM settings.');
+					}
 					this.clearLoop();
-					this.machine.restoreState(new Uint8Array(msg.stateBytes));
+					// Quiesce and terminate SMP AP workers before restoreState writes into shared RAM.
+					if (this.apWorkers.length > 0) {
+						this.terminateApWorkers();
+						terminatedApForRestore = true;
+					}
+					this.machine.setHostDomCursorActive(this.hostDomCursorActive);
+					const capturedFrame = this.restoreMachineStateCaptureFrame(
+						this.machine,
+						rawBytes,
+						this.bridge?.isShared ? this.bridge.videoBytes : undefined
+					);
+					if (canRespawnAp && !this.hasRestoredActiveOrProtectedAp(this.machine)) {
+						this.spawnApWorkers(this.machine, this.machine.cpuCount);
+					}
 					this.lastMouseX = null;
 					this.lastMouseY = null;
 					this.lastMouseButtons = 0;
@@ -993,13 +1039,33 @@ export class VibeDosDedicatedWorker {
 					this.lastPublishedMode = -1;
 					const restoredScreen = this.machine.getScreenSize();
 					if (this.bridge) {
-						this.maybePublishVideoFrame(
-							performance.now(),
-							true,
-							Boolean(this.machine.cpu.halted),
-							Boolean(this.machine.cpu.terminated),
-							this.machine.cpu.exitCode
-						);
+						if (capturedFrame) {
+							const now = performance.now();
+							const seq = this.bridge.publishFrame(capturedFrame, 0, capturedFrame.height);
+							this.lastFramePublishMs = now;
+							this.lastPublishedWidth = capturedFrame.width;
+							this.lastPublishedHeight = capturedFrame.height;
+							this.lastPublishedMode = capturedFrame.mode;
+							if (!this.bridge.isShared) {
+								this.frameInFlight = true;
+								this.pendingFrameFlush = false;
+								this.postTransferableFrame(
+									seq,
+									capturedFrame,
+									Boolean(this.machine.cpu.halted),
+									Boolean(this.machine.cpu.terminated),
+									this.machine.cpu.exitCode
+								);
+							}
+						} else {
+							this.maybePublishVideoFrame(
+								performance.now(),
+								true,
+								Boolean(this.machine.cpu.halted),
+								Boolean(this.machine.cpu.terminated),
+								this.machine.cpu.exitCode
+							);
+						}
 					}
 					this.running = true;
 					this.paused = false;
@@ -1014,6 +1080,9 @@ export class VibeDosDedicatedWorker {
 						height: restoredScreen.height,
 					});
 				} catch (error) {
+					if (terminatedApForRestore && canRespawnAp && !this.hasRestoredActiveOrProtectedAp(this.machine)) {
+						this.spawnApWorkers(this.machine, this.machine.cpuCount);
+					}
 					this.running = true;
 					this.paused = false;
 					if (!this.machine.cpu.terminated) {
@@ -1126,9 +1195,6 @@ export class VibeDosDedicatedWorker {
 				});
 			}
 
-			if (canUseSmpWorkers && machine.memory.isShared) {
-				this.spawnApWorkers(machine, cpuCount);
-			}
 			if (this.lastFdaBytes) {
 				machine.attachDiskImage(0x00, this.lastFdaBytes, false);
 			}
@@ -1184,18 +1250,39 @@ export class VibeDosDedicatedWorker {
 				return;
 			}
 
-			if (msg.stateBytes && msg.stateBytes.byteLength >= 24) {
+			const bridge = new SharedControlBridge(ctrlBuf, videoBuf);
+			machine.setHostDomCursorActive(this.hostDomCursorActive);
+
+			let capturedInitialFrame: ReturnType<VibeDosMachine['renderFrame']> | null = null;
+			if (msg.stateBytes && msg.stateBytes.byteLength >= 4) {
 				try {
-					machine.restoreState(new Uint8Array(msg.stateBytes));
+					const rawBytes = decompressVdsSnapshotBytes(msg.stateBytes);
+					const meta = inspectVdsSnapshotHeader(rawBytes);
+					const machineRamMb = Math.round(machine.memory.ram.byteLength / (1024 * 1024));
+					const compat = checkSnapshotCompatibility(meta, machineRamMb, cpuCount);
+					if (!compat.supported || !compat.compatible) {
+						throw new Error(compat.reason ?? 'Snapshot is incompatible with current VM settings.');
+					}
+					capturedInitialFrame = this.restoreMachineStateCaptureFrame(
+						machine,
+						rawBytes,
+						bridge.isShared ? bridge.videoBytes : undefined
+					);
 				} catch {
-					// Fall back cleanly to the cold-booted machine if snapshot restore fails.
+					// Fall back cleanly to the cold-booted machine if snapshot decode, validation, or restore fails.
+					capturedInitialFrame = null;
 					machine.cpu.jit.aotCompileReachable(machine.cpu, { maxBlocks: 256, maxTimeMs: 24 });
 				}
 			} else {
 				machine.cpu.jit.aotCompileReachable(machine.cpu, { maxBlocks: 256, maxTimeMs: 24 });
 			}
 
-			const bridge = new SharedControlBridge(ctrlBuf, videoBuf);
+			// Spawn SMP AP workers after snapshot restore so AP threads never race with RAM restore
+			// and restored protected-mode APs continue running inline with their exact register state.
+			if (canUseSmpWorkers && machine.memory.isShared && !this.hasRestoredActiveOrProtectedAp(machine)) {
+				this.spawnApWorkers(machine, cpuCount);
+			}
+
 			this.machine = machine;
 			this.wispNet = new WispNetworkStack(machine.nic, {
 				wispUrl: this.lastWispUrl,
@@ -1244,7 +1331,8 @@ export class VibeDosDedicatedWorker {
 			this.aotIdleWarmups = 0;
 			this.storeTelemetry();
 
-			const initialFrame = machine.getVideoFrame(bridge.isShared ? bridge.videoBytes : undefined);
+			const initialFrame =
+				capturedInitialFrame ?? machine.getVideoFrame(bridge.isShared ? bridge.videoBytes : undefined);
 			const seq = bridge.publishFrame(initialFrame, 0, initialFrame.height);
 			this.lastFramePublishMs = performance.now();
 			this.lastPublishedWidth = initialFrame.width;
@@ -1597,6 +1685,46 @@ export class VibeDosDedicatedWorker {
 			},
 			[copy.buffer]
 		);
+	}
+
+	private canSpawnSmpApWorkers(machine: VibeDosMachine, cpuCount: number): boolean {
+		return (
+			cpuCount > 1 &&
+			machine.memory.isShared &&
+			typeof SharedArrayBuffer !== 'undefined' &&
+			typeof Worker !== 'undefined' &&
+			(globalThis as { crossOriginIsolated?: boolean }).crossOriginIsolated !== false
+		);
+	}
+
+	private hasRestoredActiveOrProtectedAp(machine: VibeDosMachine): boolean {
+		for (let i = 0; i < machine.apCpus.length; i++) {
+			const ap = machine.apCpus[i];
+			if (!ap.halted || (ap.mmu.cr0 & 1) !== 0) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private restoreMachineStateCaptureFrame(
+		machine: VibeDosMachine,
+		rawBytes: Uint8Array,
+		target?: Uint8ClampedArray | Uint8Array
+	): ReturnType<VibeDosMachine['renderFrame']> | null {
+		let captured: ReturnType<VibeDosMachine['renderFrame']> | null = null;
+		const origRenderFrame = machine.renderFrame.bind(machine);
+		machine.renderFrame = (renderTarget?: Uint8ClampedArray | Uint8Array) => {
+			const frame = origRenderFrame(renderTarget ?? target);
+			captured = frame;
+			return frame;
+		};
+		try {
+			machine.restoreState(rawBytes);
+		} finally {
+			machine.renderFrame = origRenderFrame;
+		}
+		return captured;
 	}
 
 	private spawnApWorkers(machine: VibeDosMachine, cpuCount: number): void {

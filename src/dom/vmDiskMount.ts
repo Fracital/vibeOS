@@ -12,8 +12,19 @@ import type { CatalogExtentBlockDevice } from '../dos/catalogExtentBlockDevice';
 import type { DwmStyleProfile } from '../nt/x86hle/dwmCompositor';
 import type { Win32WindowsTheme } from '../nt/x86hle/htmlRenderer';
 import type { NtFsLike, NtFsStat } from '../nt/types';
+import {
+	DEFAULT_PE_STUB_PACK_URL,
+	PE_IMAGE_FILE_DLL,
+	getLoadedPeStubRegistry,
+	getPeStubRegistry,
+	type PeStubEntry,
+	type PeStubExportTuple,
+	type PeStubRegistry,
+	type PeStubVersionInfo,
+} from '../nt/peStubPack';
 import { gvfsManager } from '../gvfs/manager';
 import type { GVfsBackend, GVfsChangeEvent, GVfsStat, GVfsStatFs } from '../gvfs/types';
+import { brotliDecode } from '../dos/brotliDecode';
 
 export const VM_MOUNT_ROOT = '/mnt/vm';
 export const DEFAULT_VM_DISK_ICON = 'devices/16/drive-harddisk.png';
@@ -1450,6 +1461,7 @@ const mountedDisks = new Map<string, MountedVmDisk>();
 const listeners = new Set<(disks: MountedVmDisk[]) => void>();
 const diskChangeNotifiers = new Map<string, (event: GVfsChangeEvent) => void>();
 const diskOverlayInvalidators = new Map<string, (relPath?: string) => void>();
+const diskDirtyMarkers = new Map<string, (relPath?: string) => void>();
 const vmDiskWriteListeners = new Map<string, Set<(event: VmDiskWriteEvent) => void>>();
 
 function notifyListeners(): void {
@@ -1514,6 +1526,7 @@ export function notifyVmDiskWrite(vmId: string, relPath?: string): void {
 	const disk = mountedDisks.get(vmId);
 	if (!disk) return;
 	const normRel = relPath ? normalizeVmRelPath(relPath) : undefined;
+	diskDirtyMarkers.get(vmId)?.(normRel);
 	diskOverlayInvalidators.get(vmId)?.(normRel);
 	disk.invalidateCache?.();
 	diskChangeNotifiers.get(vmId)?.({ type: 'modify', path: normRel ?? '/' });
@@ -1558,6 +1571,41 @@ export function registerRunningVmDisk(
 	const overlayFiles = new Map<string, { data: Uint8Array; mtimeMs: number }>();
 	const overlayDirs = new Map<string, { mtimeMs: number }>();
 	const overlayDeleted = new Set<string>();
+
+	// Track live VM guest writes so clean paths are served in <1 ms from the
+	// pre-baked vm-dir-index.json.br while dirty paths fall through to the live disk.
+	const useBakedIndex = !options.fs && !options.blockDevice;
+	let dirtyAll = false;
+	const dirtyPaths = new Set<string>();
+	const dirtyDirs = new Set<string>();
+
+	const isPathDirty = (normRel: string): boolean => {
+		if (dirtyAll) return true;
+		const lower = normRel.toLowerCase();
+		if (dirtyPaths.has(lower)) return true;
+		let cur = lower;
+		while (cur.length > 1) {
+			const slash = cur.lastIndexOf('/');
+			cur = slash <= 0 ? '/' : cur.slice(0, slash);
+			if (cur === '/') break;
+			if (dirtyPaths.has(cur)) return true;
+		}
+		return false;
+	};
+
+	const isDirDirty = (normRel: string): boolean => {
+		if (dirtyAll) return true;
+		const lower = normRel.toLowerCase();
+		return dirtyDirs.has(lower) || dirtyPaths.has(lower);
+	};
+
+	const getBakedIndexIfClean = async (normRel: string, forDir: boolean): Promise<VmDirIndexRegistry | null> => {
+		if (!useBakedIndex) return null;
+		if (forDir ? isDirDirty(normRel) : isPathDirty(normRel)) return null;
+		const idx = getLoadedVmDirIndex() ?? (await ensureAutoPreloadedVmDirIndex());
+		if (!idx || !idx.hasOs(mount)) return null;
+		return idx;
+	};
 
 	const isDeleted = (normRel: string): boolean => {
 		if (overlayDeleted.has(normRel)) return true;
@@ -1632,6 +1680,18 @@ export function registerRunningVmDisk(
 		}
 	};
 	diskChangeNotifiers.set(vm.id, emitGvfsChange);
+	diskDirtyMarkers.set(vm.id, (relPath?: string) => {
+		if (!relPath || relPath === '/') {
+			dirtyAll = true;
+			return;
+		}
+		const lower = relPath.toLowerCase();
+		dirtyPaths.add(lower);
+		const slash = lower.lastIndexOf('/');
+		const parent = slash <= 0 ? '/' : lower.slice(0, slash);
+		dirtyDirs.add(parent);
+		dirtyDirs.add(lower);
+	});
 	diskOverlayInvalidators.set(vm.id, (relPath?: string) => {
 		if (!relPath || relPath === '/') return;
 		overlayFiles.delete(relPath);
@@ -1666,37 +1726,67 @@ export function registerRunningVmDisk(
 			const byName = new Map<string, VmDiskDirEntry>();
 
 			if (!isDeleted(normRel)) {
-				try {
-					const fs = await ensureFs();
-					const names = await fs.readdir(normRel);
-					for (const name of names) {
-						if (!name || name === '.' || name === '..') continue;
-						const childRel = normRel === '/' ? `/${name}` : `${normRel}/${name}`;
-						if (isDeleted(childRel)) continue;
-						try {
-							const st = await fs.stat(childRel);
+				const bakedIdx = await getBakedIndexIfClean(normRel, true);
+				if (bakedIdx) {
+					const tree = bakedIdx.getOsTree(mount);
+					if (tree?.fsType && !mount.fsType) {
+						mount.fsType = tree.fsType;
+					}
+					const tuples = bakedIdx.listDir(mount, normRel);
+					if (tuples !== null) {
+						for (const tuple of tuples) {
+							const name = tuple[0];
+							if (!name || name === '.' || name === '..') continue;
+							const childRel = normRel === '/' ? `/${name}` : `${normRel}/${name}`;
+							if (isDeleted(childRel)) continue;
+							const isDir = tuple[2] === 1;
 							byName.set(name, {
 								name,
 								relPath: childRel,
 								path: `${mountPath}${childRel}`,
-								directory: st.isDirectory,
-								size: st.size,
-								modified: st.mtimeMs,
-							});
-						} catch {
-							byName.set(name, {
-								name,
-								relPath: childRel,
-								path: `${mountPath}${childRel}`,
-								directory: false,
-								size: 0,
-								modified: 0,
+								directory: isDir,
+								size: isDir ? 0 : tuple[1],
+								modified: (tuple[3] ?? 0) * 1000,
 							});
 						}
+					} else if (normRel !== '/' ? !overlayDirs.has(normRel) : overlayDirs.size === 0 && overlayFiles.size === 0) {
+						throw Object.assign(new Error(`ENOENT: no such file or directory, scandir '${normRel}'`), {
+							code: 'ENOENT',
+						});
 					}
-				} catch (err) {
-					if (normRel !== '/' ? !overlayDirs.has(normRel) : overlayDirs.size === 0 && overlayFiles.size === 0) {
-						throw err;
+				} else {
+					try {
+						const fs = await ensureFs();
+						const names = await fs.readdir(normRel);
+						for (const name of names) {
+							if (!name || name === '.' || name === '..') continue;
+							const childRel = normRel === '/' ? `/${name}` : `${normRel}/${name}`;
+							if (isDeleted(childRel)) continue;
+							try {
+								const st = await fs.stat(childRel);
+								byName.set(name, {
+									name,
+									relPath: childRel,
+									path: `${mountPath}${childRel}`,
+									directory: st.isDirectory,
+									size: st.size,
+									modified: st.mtimeMs,
+								});
+							} catch {
+								byName.set(name, {
+									name,
+									relPath: childRel,
+									path: `${mountPath}${childRel}`,
+									directory: false,
+									size: 0,
+									modified: 0,
+								});
+							}
+						}
+					} catch (err) {
+						if (normRel !== '/' ? !overlayDirs.has(normRel) : overlayDirs.size === 0 && overlayFiles.size === 0) {
+							throw err;
+						}
 					}
 				}
 			}
@@ -1746,6 +1836,12 @@ export function registerRunningVmDisk(
 				return { isFile: false, isDirectory: true, size: 0, mtimeMs: ovDir.mtimeMs };
 			}
 			if (isDeleted(normRel)) {
+				throw Object.assign(new Error(`ENOENT: no such file or directory, stat '${normRel}'`), { code: 'ENOENT' });
+			}
+			const bakedIdx = await getBakedIndexIfClean(normRel, false);
+			if (bakedIdx) {
+				const st = bakedIdx.stat(mount, normRel);
+				if (st) return st;
 				throw Object.assign(new Error(`ENOENT: no such file or directory, stat '${normRel}'`), { code: 'ENOENT' });
 			}
 			const fs = await ensureFs();
@@ -1822,6 +1918,26 @@ export function registerRunningVmDisk(
 		},
 
 		async statfs(): Promise<DiskStatfs> {
+			if (!fsInstance) {
+				const bakedIdx = await getBakedIndexIfClean('/', true);
+				if (bakedIdx) {
+					const tree = bakedIdx.getOsTree(mount);
+					const fallbackSize = slot?.size && slot.size > 0 ? slot.size : 512 * 1024 * 1024;
+					const fsType: DiskStatfs['fsType'] =
+						tree?.fsType === 'ntfs'
+							? 'ntfs'
+							: tree?.fsType === 'fat16' || tree?.fsType === 'fat12'
+								? 'fat16'
+								: 'fat32';
+					return {
+						fsType,
+						label: cleanName,
+						totalBytes: fallbackSize,
+						freeBytes: Math.floor(fallbackSize * 0.5),
+						blockSize: 4096,
+					};
+				}
+			}
 			try {
 				const fs = await ensureFs();
 				return await fs.statfs();
@@ -1842,6 +1958,10 @@ export function registerRunningVmDisk(
 			if (normRel === '/') return true;
 			if (overlayFiles.has(normRel) || overlayDirs.has(normRel)) return true;
 			if (isDeleted(normRel)) return false;
+			const bakedIdx = await getBakedIndexIfClean(normRel, false);
+			if (bakedIdx) {
+				return bakedIdx.stat(mount, normRel) !== null;
+			}
 			try {
 				const fs = await ensureFs();
 				await fs.stat(normRel);
@@ -1996,6 +2116,9 @@ export function registerPresetVmDisk(
 // Mounts all Windows and ReactOS presets lazily under /mnt/vm/<vmId>/ so their
 // filesystems are browsable over extent catalogs without fetching .img files.
 export function registerAllWindowsVmDisks(vms?: readonly VmConfig[]): MountedVmDisk[] {
+	if (typeof location !== 'undefined' && !loadedVmDirIndex) {
+		void preloadVmDirIndex();
+	}
 	const candidates = vms ?? vibeBoxStore.getVms();
 	const mounted: MountedVmDisk[] = [];
 	for (const vm of candidates) {
@@ -2010,6 +2133,7 @@ export function unregisterRunningVmDisk(vmId: string): boolean {
 	const removed = mountedDisks.delete(vmId);
 	diskChangeNotifiers.delete(vmId);
 	diskOverlayInvalidators.delete(vmId);
+	diskDirtyMarkers.delete(vmId);
 	void gvfsManager.unmount(`vm:${vmId}`, { remove: true });
 	if (removed) {
 		notifyListeners();
@@ -2021,6 +2145,7 @@ export function clearMountedVmDisks(): void {
 	const ids = [...mountedDisks.keys()];
 	diskChangeNotifiers.clear();
 	diskOverlayInvalidators.clear();
+	diskDirtyMarkers.clear();
 	vmDiskWriteListeners.clear();
 	for (const id of ids) {
 		void gvfsManager.unmount(`vm:${id}`, { remove: true });
@@ -2297,4 +2422,379 @@ export async function openVmDiskFile(
 		await openWithDialog(api, stagedPath);
 	}
 	return route;
+}
+
+// ---------------------------------------------------------------------------
+// Instant PE Stub Metadata / Header Lookup (zero .vpack.br wait for Explorer)
+// ---------------------------------------------------------------------------
+
+export interface VmPeStubMetadata {
+	readonly name: string;
+	readonly osId: string;
+	readonly path: string;
+	readonly fileSize: number;
+	readonly machine: number;
+	readonly subsystem: number;
+	readonly isDll: boolean;
+	readonly versionInfo?: PeStubVersionInfo;
+	readonly iconDataUrl?: string;
+	readonly previewId?: string;
+	readonly exports: readonly PeStubExportTuple[];
+	readonly imports: Record<string, string[]>;
+	readonly entry: PeStubEntry;
+}
+
+const PE_STUB_EXT_RE = /\.(exe|dll|cpl|sys)$/i;
+
+export function inferCatalogOsIdForVm(vmIdOrMount: string | MountedVmDisk): string | undefined {
+	const hay =
+		typeof vmIdOrMount === 'string'
+			? vmIdOrMount.toLowerCase()
+			: `${vmIdOrMount.vmId} ${vmIdOrMount.osFamily} ${vmIdOrMount.osLabel}`.toLowerCase();
+	if (/win11|tiny11|windows\s*11/.test(hay)) return 'win11';
+	if (/win10(?!\d)|tiny10|windows\s*10(?!\d)/.test(hay)) return 'win10';
+	if (/win81|tiny81|win8\b|windows\s*8/.test(hay)) return 'win81';
+	if (/win7|tiny7|windows\s*7|vista/.test(hay)) return 'win7';
+	if (/winxp|sandboxp|windows\s*xp/.test(hay)) return 'winxp';
+	if (/win2k|windows\s*2000/.test(hay)) return 'win2k';
+	if (/winnt4|nt\s*4/.test(hay)) return 'winnt4';
+	if (/winnt351|nt\s*3\.51/.test(hay)) return 'winnt351';
+	if (/winnt31|nt\s*3\.1/.test(hay)) return 'winnt31';
+	if (/winme|windows\s*me/.test(hay)) return 'winme';
+	if (/win98|windows\s*98/.test(hay)) return 'win98';
+	if (/win95|windows\s*95/.test(hay)) return 'win95';
+	return undefined;
+}
+
+export async function preloadVmPeStubs(
+	url = DEFAULT_PE_STUB_PACK_URL,
+): Promise<PeStubRegistry | null> {
+	try {
+		return await getPeStubRegistry(url);
+	} catch {
+		return null;
+	}
+}
+
+function toVmPeStubMetadata(entry: PeStubEntry, registry: PeStubRegistry): VmPeStubMetadata {
+	const canonical = entry.exports.length > 0 ? entry : (registry.getEntry(entry.name) ?? entry);
+	return {
+		name: entry.name,
+		osId: entry.osId,
+		path: entry.path,
+		fileSize: entry.fileSize,
+		machine: entry.machine,
+		subsystem: entry.subsystem,
+		isDll: (entry.characteristics & PE_IMAGE_FILE_DLL) !== 0,
+		versionInfo: entry.versionInfo,
+		iconDataUrl: entry.iconDataUrl,
+		previewId: entry.previewId ?? canonical.previewId,
+		exports: canonical.exports,
+		imports: entry.imports,
+		entry,
+	};
+}
+
+/**
+ * Synchronous O(1) PE stub metadata lookup for a file inside a mounted VM disk
+ * (e.g. /mnt/vm/winxp/WINDOWS/system32/notepad.exe). Returns null if the stub
+ * pack is not yet loaded or the path is not a cataloged/core PE binary.
+ */
+export function lookupVmPeStub(
+	vmIdOrMount: string | MountedVmDisk,
+	relPath: string,
+	registry: PeStubRegistry | null = getLoadedPeStubRegistry(),
+): VmPeStubMetadata | null {
+	if (!registry) return null;
+	const normRel = normalizeVmRelPath(relPath);
+	const trimmed = normRel.startsWith('/') ? normRel.slice(1) : normRel;
+	if (!trimmed || !PE_STUB_EXT_RE.test(trimmed)) return null;
+
+	const osId = inferCatalogOsIdForVm(vmIdOrMount);
+	const entry = registry.getEntry(trimmed, osId);
+	if (!entry) return null;
+	return toVmPeStubMetadata(entry, registry);
+}
+
+/**
+ * Async variant of lookupVmPeStub that ensures pe-stubs.json.br is loaded first.
+ */
+export async function lookupVmPeStubAsync(
+	vmIdOrMount: string | MountedVmDisk,
+	relPath: string,
+	url = DEFAULT_PE_STUB_PACK_URL,
+): Promise<VmPeStubMetadata | null> {
+	const registry = getLoadedPeStubRegistry() ?? (await preloadVmPeStubs(url));
+	return lookupVmPeStub(vmIdOrMount, relPath, registry);
+}
+
+/**
+ * Returns exact PE header bytes (DOS + PE + OptionalHeader + Section Table) for
+ * a stubbed VM PE file instantaneously without fetching any .vpack.br pack.
+ */
+export function readVmPeStubHeaderBytes(
+	vmIdOrMount: string | MountedVmDisk,
+	relPath: string,
+	maxBytes?: number,
+	registry: PeStubRegistry | null = getLoadedPeStubRegistry(),
+): Uint8Array | null {
+	const meta = lookupVmPeStub(vmIdOrMount, relPath, registry);
+	if (!meta || !registry) return null;
+	const headers = registry.getHeadersBytes(meta.entry);
+	if (maxBytes !== undefined && maxBytes >= 0 && maxBytes < headers.byteLength) {
+		return headers.subarray(0, maxBytes);
+	}
+	return headers;
+}
+
+/**
+ * Zero-full-file-allocation range read against a stubbed VM PE binary.
+ */
+export function readVmPeStubRange(
+	vmIdOrMount: string | MountedVmDisk,
+	relPath: string,
+	offset: number,
+	length: number,
+	registry: PeStubRegistry | null = getLoadedPeStubRegistry(),
+): Uint8Array | null {
+	const meta = lookupVmPeStub(vmIdOrMount, relPath, registry);
+	if (!meta || !registry) return null;
+	return registry.readVirtualPeRange(meta.entry, offset, length);
+}
+
+// ---------------------------------------------------------------------------
+// Zero-Network Pre-Baked VM Directory Tree Index (vm-dir-index.json.br)
+// ---------------------------------------------------------------------------
+
+export const DEFAULT_VM_DIR_INDEX_URL = '/catalogs/vm-dir-index.json.br';
+
+// Compact tuple: [name, size, isDir (0|1), mtimeSec?]
+export type VmDirIndexEntryTuple =
+	| readonly [name: string, size: number, isDir: 0 | 1]
+	| readonly [name: string, size: number, isDir: 0 | 1, mtimeSec: number];
+
+export interface VmDirIndexOsTree {
+	osName: string;
+	fsType?: string;
+	dirCount: number;
+	fileCount: number;
+	dirs: Record<string, VmDirIndexEntryTuple[]>;
+}
+
+export interface VmDirIndexDocument {
+	schemaVersion: number;
+	generatedAt: string;
+	osCount: number;
+	totalDirs: number;
+	totalFiles: number;
+	aliases: Record<string, string>;
+	oses: Record<string, VmDirIndexOsTree>;
+}
+
+export type VmDirIndexTarget = string | Pick<MountedVmDisk, 'vmId' | 'osFamily' | 'osLabel'>;
+
+function normalizeDirIndexKey(relPath = '/'): string {
+	const norm = normalizeVmRelPath(relPath);
+	if (norm === '/') return '';
+	return norm.slice(1).toLowerCase();
+}
+
+export class VmDirIndexRegistry {
+	readonly doc: VmDirIndexDocument;
+	private readonly aliases: Record<string, string>;
+	private readonly oses: Record<string, VmDirIndexOsTree>;
+	private readonly entryMaps = new Map<string, Map<string, Map<string, VmDirIndexEntryTuple>>>();
+
+	constructor(doc: VmDirIndexDocument) {
+		this.doc = doc;
+		this.aliases = doc.aliases ?? {};
+		this.oses = doc.oses ?? {};
+	}
+
+	get osCount(): number {
+		return Object.keys(this.oses).length;
+	}
+
+	resolveOsId(vmIdOrMount: VmDirIndexTarget): string | null {
+		const rawId = typeof vmIdOrMount === 'string' ? vmIdOrMount : vmIdOrMount.vmId;
+		const lower = rawId.trim().toLowerCase();
+		if (lower) {
+			if (this.oses[lower]) return lower;
+			const aliased = this.aliases[lower];
+			if (aliased && this.oses[aliased]) return aliased;
+			if (lower.startsWith('vibedos-')) {
+				const stripped = lower.slice('vibedos-'.length);
+				if (this.oses[stripped]) return stripped;
+				const strippedAlias = this.aliases[stripped];
+				if (strippedAlias && this.oses[strippedAlias]) return strippedAlias;
+			}
+		}
+
+		const hay =
+			typeof vmIdOrMount === 'string'
+				? lower
+				: `${vmIdOrMount.vmId} ${vmIdOrMount.osFamily} ${vmIdOrMount.osLabel}`.toLowerCase();
+
+		if (/win101|windows\s*1\.0/.test(hay) && this.oses.win101) return 'win101';
+		if (/win203|win20\b|win2\b|windows\s*2(?!\d)/.test(hay) && this.oses.win2) return 'win2';
+		if (/win30|windows\s*3\.0/.test(hay) && this.oses.win30) return 'win30';
+		if (/win31|windows\s*3\.1/.test(hay) && this.oses.win31) return 'win31';
+		if (/msdos622|ms-dos\s*6/.test(hay) && this.oses.msdos) return 'msdos';
+		if (/msdos4|ms-dos\s*4/.test(hay) && this.oses.msdos4) return 'msdos4';
+		if (/drdos|dr-dos/.test(hay) && this.oses.drdos9) return 'drdos9';
+		if (/freedos/.test(hay) && this.oses.freedos) return 'freedos';
+		if (/kolibri/.test(hay) && this.oses.kolibri) return 'kolibri';
+
+		const inferred = inferCatalogOsIdForVm(
+			typeof vmIdOrMount === 'string' ? vmIdOrMount : (vmIdOrMount as MountedVmDisk),
+		);
+		if (inferred && this.oses[inferred]) return inferred;
+		return null;
+	}
+
+	hasOs(vmIdOrMount: VmDirIndexTarget): boolean {
+		return this.resolveOsId(vmIdOrMount) !== null;
+	}
+
+	getOsTree(vmIdOrMount: VmDirIndexTarget): VmDirIndexOsTree | null {
+		const osId = this.resolveOsId(vmIdOrMount);
+		if (!osId) return null;
+		return this.oses[osId] ?? null;
+	}
+
+	listDir(vmIdOrMount: VmDirIndexTarget, relPath = '/'): VmDirIndexEntryTuple[] | null {
+		const tree = this.getOsTree(vmIdOrMount);
+		if (!tree) return null;
+		const key = normalizeDirIndexKey(relPath);
+		const entries = tree.dirs[key];
+		return entries ?? null;
+	}
+
+	private getChildLookupMap(osId: string, dirKey: string, tuples: readonly VmDirIndexEntryTuple[]): Map<string, VmDirIndexEntryTuple> {
+		let osMaps = this.entryMaps.get(osId);
+		if (!osMaps) {
+			osMaps = new Map();
+			this.entryMaps.set(osId, osMaps);
+		}
+		let dirMap = osMaps.get(dirKey);
+		if (!dirMap) {
+			dirMap = new Map();
+			for (const tuple of tuples) {
+				dirMap.set(tuple[0].toLowerCase(), tuple);
+			}
+			osMaps.set(dirKey, dirMap);
+		}
+		return dirMap;
+	}
+
+	stat(vmIdOrMount: VmDirIndexTarget, relPath = '/'): VmDiskStat | null {
+		const osId = this.resolveOsId(vmIdOrMount);
+		if (!osId) return null;
+		const tree = this.oses[osId];
+		if (!tree) return null;
+
+		const norm = normalizeVmRelPath(relPath);
+		if (norm === '/') {
+			return { isFile: false, isDirectory: true, size: 0, mtimeMs: 0 };
+		}
+
+		const trimmed = norm.slice(1).toLowerCase();
+		const slash = trimmed.lastIndexOf('/');
+		const parentKey = slash >= 0 ? trimmed.slice(0, slash) : '';
+		const childLower = slash >= 0 ? trimmed.slice(slash + 1) : trimmed;
+
+		const tuples = tree.dirs[parentKey];
+		if (!tuples) return null;
+		const childMap = this.getChildLookupMap(osId, parentKey, tuples);
+		const entry = childMap.get(childLower);
+		if (!entry) return null;
+
+		const isDir = entry[2] === 1;
+		return {
+			isFile: !isDir,
+			isDirectory: isDir,
+			size: isDir ? 0 : entry[1],
+			mtimeMs: (entry[3] ?? 0) * 1000,
+		};
+	}
+
+	exists(vmIdOrMount: VmDirIndexTarget, relPath: string): boolean {
+		return this.stat(vmIdOrMount, relPath) !== null;
+	}
+}
+
+let loadedVmDirIndex: VmDirIndexRegistry | null = null;
+let vmDirIndexLoadPromise: Promise<VmDirIndexRegistry | null> | null = null;
+let autoPreloadAttempted = false;
+
+export function parseVmDirIndexBytes(bytes: Uint8Array): VmDirIndexRegistry {
+	const raw = bytes.byteLength > 0 && bytes[0] === 0x7b ? bytes : brotliDecode(bytes);
+	const json = new TextDecoder('utf-8').decode(raw);
+	const doc = JSON.parse(json) as VmDirIndexDocument;
+	return new VmDirIndexRegistry(doc);
+}
+
+export function getLoadedVmDirIndex(): VmDirIndexRegistry | null {
+	return loadedVmDirIndex;
+}
+
+export function setLoadedVmDirIndex(registry: VmDirIndexRegistry | null): void {
+	loadedVmDirIndex = registry;
+	vmDirIndexLoadPromise = null;
+	autoPreloadAttempted = registry !== null;
+}
+
+export async function preloadVmDirIndex(
+	url = DEFAULT_VM_DIR_INDEX_URL,
+	fetcher?: (url: string) => Promise<Uint8Array>,
+): Promise<VmDirIndexRegistry | null> {
+	if (loadedVmDirIndex && !fetcher && url === DEFAULT_VM_DIR_INDEX_URL) {
+		return loadedVmDirIndex;
+	}
+	if (vmDirIndexLoadPromise && !fetcher && url === DEFAULT_VM_DIR_INDEX_URL) {
+		return vmDirIndexLoadPromise;
+	}
+
+	const isDefaultLoad = !fetcher && url === DEFAULT_VM_DIR_INDEX_URL;
+	const task = (async (): Promise<VmDirIndexRegistry | null> => {
+		try {
+			let bytes: Uint8Array;
+			if (fetcher) {
+				bytes = await fetcher(url);
+			} else {
+				if (typeof fetch !== 'function') return null;
+				let resolvedUrl = url;
+				if (typeof location !== 'undefined') {
+					const { assetUrl } = await import('./types');
+					resolvedUrl = assetUrl(url);
+				}
+				const res = await fetch(resolvedUrl);
+				if (!res.ok) return null;
+				bytes = new Uint8Array(await res.arrayBuffer());
+			}
+			const registry = parseVmDirIndexBytes(bytes);
+			loadedVmDirIndex = registry;
+			return registry;
+		} catch {
+			return null;
+		}
+	})();
+
+	if (isDefaultLoad) {
+		vmDirIndexLoadPromise = task;
+		void task.finally(() => {
+			if (vmDirIndexLoadPromise === task) {
+				vmDirIndexLoadPromise = null;
+			}
+		});
+	}
+	return task;
+}
+
+async function ensureAutoPreloadedVmDirIndex(): Promise<VmDirIndexRegistry | null> {
+	if (loadedVmDirIndex) return loadedVmDirIndex;
+	if (autoPreloadAttempted) return null;
+	autoPreloadAttempted = true;
+	if (typeof location === 'undefined') return null;
+	return preloadVmDirIndex();
 }

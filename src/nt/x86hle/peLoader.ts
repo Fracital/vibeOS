@@ -110,7 +110,7 @@ export class HleImportRegistry {
 		const addr = thunkAddr >>> 0;
 		if (addr < HLE_THUNK_BASE || addr >= HLE_THUNK_LIMIT) return -1;
 		const offset = (addr - HLE_THUNK_BASE) >>> 0;
-		if ((offset & (HLE_THUNK_STRIDE - 1)) !== 0) return -1;
+		// Allow +2 Win32 hotpatch prologue jumps within the 4-byte thunk slot.
 		const idx = offset >>> 2;
 		return idx < this.entries.length ? idx : -1;
 	}
@@ -856,7 +856,8 @@ export class ModuleLoader {
 				if (dataSize !== undefined && (isMsvcrtImport || normImportDll === 'crtdll.dll' || normImportDll.startsWith('msvcr') || normImportDll.startsWith('ucrtbase'))) {
 					let dataAddr = this.crtDataAddrs.get(funcName);
 					if (dataAddr === undefined) {
-						dataAddr = this.mem.heapAlloc(dataSize, true);
+						const allocBytes = isPe32Plus && (funcName === '_pctype' || funcName === '_pwctype') ? 8 : dataSize;
+						dataAddr = this.mem.heapAlloc(allocBytes, true);
 						if (funcName === '__mb_cur_max') {
 							this.mem.writeU32(dataAddr, 1);
 						} else if (funcName === '_osplatform') {
@@ -877,7 +878,12 @@ export class ModuleLoader {
 							const tableAddr = this.mem.heapAlloc(514, true);
 							initCrtCtypeTable(this.mem, tableAddr);
 							// _pctype points to entry for char 0 (tableAddr + 2) so _pctype[-1] is EOF.
-							this.mem.writeU32(dataAddr, (tableAddr + 2) >>> 0);
+							const ptrVal = (tableAddr + 2) >>> 0;
+							if (isPe32Plus) {
+								this.mem.writeU64(dataAddr, BigInt(ptrVal));
+							} else {
+								this.mem.writeU32(dataAddr, ptrVal);
+							}
 						}
 						this.crtDataAddrs.set(funcName, dataAddr);
 					}
@@ -895,7 +901,8 @@ export class ModuleLoader {
 
 				if (resolvedAddr !== null) {
 					if (isPe32Plus) {
-						this.mem.writeU64(iatAddr, BigInt(resolvedAddr >>> 0));
+						const addr64 = resolvedAddr > 0xffff_ffff ? BigInt(resolvedAddr) : BigInt(resolvedAddr >>> 0);
+						this.mem.writeU64(iatAddr, addr64);
 					} else {
 						this.mem.writeU32(iatAddr, resolvedAddr);
 					}

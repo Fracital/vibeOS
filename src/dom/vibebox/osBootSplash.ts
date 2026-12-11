@@ -63,7 +63,8 @@ export type BootFrameClass =
 // BSOD / STOP code / Boot Manager error screens, text console output, and live desktop/logon UI.
 export function classifyBootFrame(
 	frame: { width: number; height: number; rgba: Uint8ClampedArray },
-	isGraphical: boolean
+	isGraphical: boolean,
+	kind?: WindowsBootSplashKind | null
 ): BootFrameClass {
 	const w = frame.width | 0;
 	const h = frame.height | 0;
@@ -82,6 +83,8 @@ export function classifyBootFrame(
 	let colorful = 0;
 	let bsodBlue = 0;
 	let rsodRed = 0;
+	let brightWhite = 0;
+	let win2kDesktopBlue = 0;
 
 	for (let r = 0; r < rows; r++) {
 		const y = Math.min(h - 1, Math.floor(((r + 0.5) / rows) * h));
@@ -105,6 +108,16 @@ export function classifyBootFrame(
 				const minC = Math.min(rr, gg, bb);
 				if (maxC - minC >= 20 || (rr > 180 && gg > 180 && bb > 180)) {
 					colorful++;
+				}
+				if (rr >= 230 && gg >= 230 && bb >= 230) {
+					brightWhite++;
+				}
+				// Classic Windows 2000 logon/desktop teal-blue (#3A6EA5) or NT4/9x teal (#008080).
+				if (
+					(rr >= 40 && rr <= 78 && gg >= 90 && gg <= 130 && bb >= 140 && bb <= 185) ||
+					(rr <= 25 && gg >= 110 && gg <= 145 && bb >= 110 && bb <= 145)
+				) {
+					win2kDesktopBlue++;
 				}
 
 				// Classic NT/XP/7 BSOD (#0000AA / #000080) and Win8/10/11 BSOD (#1071B0 / #2067B2 / #0078D7).
@@ -156,6 +169,12 @@ export function classifyBootFrame(
 		// Ignore a lone 1-cell blinking cursor anywhere on an otherwise blank text screen.
 		if (nonBlack <= 2) return 'blank-or-cursor';
 		return 'text-output';
+	}
+
+	// Windows 2000 ntoskrnl.exe graphical splash is 640x480 with a predominantly white background.
+	// Keep our 1:1 HTML Win2K splash visible until the classic Win2K blue logon/desktop appears.
+	if (kind === 'win2k' && w === 640 && h === 480 && brightWhite / total >= 0.32 && win2kDesktopBlue / total < 0.15) {
+		return 'boot-splash';
 	}
 
 	// Black-background graphical boot splash (Windows XP/7/8/8.1/10/11 logo + spinner in center).
@@ -227,6 +246,8 @@ interface SplashBuildResult {
 
 // Real Microsoft segoe_slboot.ttf glyph frame animator:
 // Win8.1/Win10 uses U+E052..U+E0CB (122 frames); Win11 uses U+E100..U+E176 (119 frames).
+// Driven by requestAnimationFrame + performance.now() so wall-clock cadence never drifts
+// or stalls under VM worker/IPC load, and only mutates textContent when the frame advances.
 function buildRealGlyphSpinner(
 	fontClass: string,
 	startCode: number,
@@ -238,25 +259,33 @@ function buildRealGlyphSpinner(
 	el.setAttribute('aria-hidden', 'true');
 	el.textContent = String.fromCharCode(startCode);
 
-	let timer = 0;
-	let frame = 0;
-	const frameMs = Math.round(1000 / fps);
+	let rafId = 0;
+	let startMs = 0;
+	let lastFrame = -1;
+	const frameMs = 1000 / fps;
+
+	const tick = (now: number): void => {
+		rafId = window.requestAnimationFrame(tick);
+		const frame = Math.floor((now - startMs) / frameMs) % frameCount;
+		if (frame !== lastFrame) {
+			lastFrame = frame;
+			el.textContent = String.fromCharCode(startCode + frame);
+		}
+	};
 
 	return {
 		el,
 		start(): void {
-			if (timer) window.clearInterval(timer);
-			frame = 0;
+			if (rafId) window.cancelAnimationFrame(rafId);
+			startMs = performance.now();
+			lastFrame = 0;
 			el.textContent = String.fromCharCode(startCode);
-			timer = window.setInterval(() => {
-				frame = (frame + 1) % frameCount;
-				el.textContent = String.fromCharCode(startCode + frame);
-			}, frameMs);
+			rafId = window.requestAnimationFrame(tick);
 		},
 		stop(): void {
-			if (timer) {
-				window.clearInterval(timer);
-				timer = 0;
+			if (rafId) {
+				window.cancelAnimationFrame(rafId);
+				rafId = 0;
 			}
 		},
 	};
@@ -302,6 +331,8 @@ function buildWin10Or81Content(kind: 'win10' | 'win81'): SplashBuildResult {
 
 // Real Windows 7 bootres.dll/activity.bmp (105 frames of 200x200 packed into 15x7 WebP).
 // Plays intro frames 0..104 at 15fps, then loops frames 45..104 seamlessly just like winload.exe.
+// Uses an <img> inside a clipped 200x200 viewport animated via GPU translate3d() on rAF
+// instead of background-position repaints so the orb stays silky smooth during heavy VM boot.
 function buildWin7Content(): SplashBuildResult {
 	const stage = document.createElement('div');
 	stage.className = 'vb-splash-stage vb-splash-win7';
@@ -309,6 +340,14 @@ function buildWin7Content(): SplashBuildResult {
 	const sprite = document.createElement('div');
 	sprite.className = 'vb-splash-win7-sprite';
 	sprite.setAttribute('aria-hidden', 'true');
+
+	const sheet = document.createElement('img');
+	sheet.className = 'vb-splash-win7-sheet';
+	sheet.src = '/vibedos-boot/win7-activity.webp';
+	sheet.alt = '';
+	sheet.draggable = false;
+	sheet.decoding = 'async';
+	sprite.appendChild(sheet);
 
 	const label = document.createElement('div');
 	label.className = 'vb-splash-win7-label';
@@ -327,30 +366,38 @@ function buildWin7Content(): SplashBuildResult {
 	const FRAME_SIZE = 200;
 	const FRAME_MS = 1000 / 15; // 66.67ms (exact Win7 15fps bootres rate)
 
-	let timer = 0;
-	let elapsedFrames = 0;
+	let rafId = 0;
+	let startMs = 0;
+	let lastFrame = -1;
+
+	const tick = (now: number): void => {
+		rafId = window.requestAnimationFrame(tick);
+		const elapsedFrames = Math.floor((now - startMs) / FRAME_MS);
+		const frame =
+			elapsedFrames < TOTAL_FRAMES
+				? elapsedFrames
+				: LOOP_START + ((elapsedFrames - TOTAL_FRAMES) % LOOP_LEN);
+		if (frame !== lastFrame) {
+			lastFrame = frame;
+			const col = frame % COLS;
+			const row = Math.floor(frame / COLS);
+			sheet.style.transform = `translate3d(${-col * FRAME_SIZE}px, ${-row * FRAME_SIZE}px, 0)`;
+		}
+	};
 
 	return {
 		node: stage,
 		startAnim(): void {
-			if (timer) window.clearInterval(timer);
-			elapsedFrames = 0;
-			sprite.style.backgroundPosition = '0px 0px';
-			timer = window.setInterval(() => {
-				elapsedFrames++;
-				const frame =
-					elapsedFrames < TOTAL_FRAMES
-						? elapsedFrames
-						: LOOP_START + ((elapsedFrames - TOTAL_FRAMES) % LOOP_LEN);
-				const col = frame % COLS;
-				const row = Math.floor(frame / COLS);
-				sprite.style.backgroundPosition = `${-col * FRAME_SIZE}px ${-row * FRAME_SIZE}px`;
-			}, Math.round(FRAME_MS));
+			if (rafId) window.cancelAnimationFrame(rafId);
+			startMs = performance.now();
+			lastFrame = 0;
+			sheet.style.transform = 'translate3d(0px, 0px, 0)';
+			rafId = window.requestAnimationFrame(tick);
 		},
 		stopAnim(): void {
-			if (timer) {
-				window.clearInterval(timer);
-				timer = 0;
+			if (rafId) {
+				window.cancelAnimationFrame(rafId);
+				rafId = 0;
 			}
 		},
 	};

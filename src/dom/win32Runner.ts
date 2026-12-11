@@ -20,12 +20,16 @@ import {
 } from '../nt/prefixManager';
 import {
 	fetchPortableAppIndex,
+	fetchPortableAppManifest,
 	installPortableAppPackage,
 	seedPortableAppIndexToRootfs,
+	selectPortableAppVersion,
 	type PortableAppClientOptions,
 	type PortableAppIndex,
 	type PortableAppKind,
 } from '../nt/appPackageManager';
+import { getPeStubRegistry } from '../nt/peStubPack';
+import { defaultAotWasmLoader } from '../nt/x86hle/aotWasmLoader';
 import { resetExplorerDllState } from '../nt/x86hle/explorerDlls';
 import {
 	fetchAppPreviewCatalog,
@@ -33,6 +37,7 @@ import {
 	restoreAppSnapshot,
 	type AppPreviewCatalog,
 	type AppPreviewCatalogEntry,
+	type DecodedAppSnapshot,
 } from '../nt/x86hle/appSnapshot';
 import { X86HleKernel, type X86HleRunResult, type X86HleStepLoopHandle } from '../nt/x86hle/runner';
 import {
@@ -44,6 +49,11 @@ import {
 	type Win32WindowsTheme,
 } from '../nt/x86hle/htmlRenderer';
 import { openWin32HtmlHelp } from '../nt/x86hle/htmlHelpViewer';
+import {
+	getWindowsEraIcon,
+	type WindowsEraIconRole,
+	type WindowsIconEra,
+} from '../nt/x86hle/kernelDesktop';
 import {
 	isCleanWin32Title,
 	isHelperWin32Window,
@@ -113,6 +123,34 @@ export interface BundledWin32AppSpec {
 
 let activeWin32CompatOverride: Win32CompatProfile | undefined;
 let activeWin32SessionShutdown: ((flags: number) => void) | undefined;
+let activeWin32SessionDesktopApi: DesktopAPI | undefined;
+let activeWin32SessionEra: WindowsIconEra | undefined;
+
+function resolveWin32HostApi(api: DesktopAPI): DesktopAPI {
+	return activeWin32SessionDesktopApi ?? api;
+}
+
+function resolveWin32IconEra(profile?: Win32CompatProfile): WindowsIconEra {
+	if (activeWin32SessionEra) return activeWin32SessionEra;
+	return profile ?? activeWin32CompatOverride ?? 'winxp';
+}
+
+function withWin32SessionDesktopApi<T>(
+	sessionApi: DesktopAPI,
+	era: WindowsIconEra,
+	fn: () => T,
+): T {
+	const prevApi = activeWin32SessionDesktopApi;
+	const prevEra = activeWin32SessionEra;
+	activeWin32SessionDesktopApi = sessionApi;
+	activeWin32SessionEra = era;
+	try {
+		return fn();
+	} finally {
+		activeWin32SessionDesktopApi = prevApi;
+		activeWin32SessionEra = prevEra;
+	}
+}
 
 export function getActiveWin32CompatProfile(): Win32CompatProfile | undefined {
 	return activeWin32CompatOverride;
@@ -276,6 +314,9 @@ function createCoalescedTreeSink(
 const CATALOG_COMPANIONS_BASE = 'https://pages.eli.gift/vibedos/catalogs/companions/';
 const KNOWN_CATALOG_COMPANIONS = new Set(['mfc42u.dll', 'getuname.dll', 'cards.dll']);
 const catalogCompanionCache = new Map<string, Uint8Array>();
+const catalogCompanionInFlight = new Map<string, Promise<Uint8Array | null>>();
+const catalogBinaryMemCache = new Map<string, Uint8Array>();
+const catalogBinaryInFlight = new Map<string, Promise<Uint8Array | null>>();
 
 async function tryLoadCatalogCompanionDll(
 	dllName: string,
@@ -285,23 +326,31 @@ async function tryLoadCatalogCompanionDll(
 	if (!KNOWN_CATALOG_COMPANIONS.has(key)) return null;
 	const cached = catalogCompanionCache.get(key);
 	if (cached) return cached;
-	try {
-		const res = await fetch(`${CATALOG_COMPANIONS_BASE}${encodeURIComponent(key)}.br`, {
-			mode: 'cors',
-			signal,
-		});
-		if (!res.ok) return null;
-		const compressed = new Uint8Array(await res.arrayBuffer());
-		const { brotliDecode } = await import('../dos/brotliDecode');
-		const raw = brotliDecode(compressed);
-		if (raw.byteLength >= 64) {
-			catalogCompanionCache.set(key, raw);
-			return raw;
+	const existing = catalogCompanionInFlight.get(key);
+	if (existing) return existing;
+	const pending = (async (): Promise<Uint8Array | null> => {
+		try {
+			const res = await fetch(`${CATALOG_COMPANIONS_BASE}${encodeURIComponent(key)}.br`, {
+				mode: 'cors',
+				signal,
+			});
+			if (!res.ok) return null;
+			const compressed = new Uint8Array(await res.arrayBuffer());
+			const { brotliDecode } = await import('../dos/brotliDecode');
+			const raw = brotliDecode(compressed);
+			if (raw.byteLength >= 64) {
+				catalogCompanionCache.set(key, raw);
+				return raw;
+			}
+		} catch {
+			// Fall back if companion is unavailable.
 		}
-	} catch {
-		// Fall back if companion is unavailable.
-	}
-	return null;
+		return null;
+	})().finally(() => {
+		catalogCompanionInFlight.delete(key);
+	});
+	catalogCompanionInFlight.set(key, pending);
+	return pending;
 }
 
 async function tryLoadCatalogBinaryForProfile(
@@ -310,23 +359,44 @@ async function tryLoadCatalogBinaryForProfile(
 	exeName: string,
 	signal?: AbortSignal,
 ): Promise<Uint8Array | null> {
-	if (!compatProfile) return null;
-	try {
-		const materialized = await ensureCatalogBinary(compatProfile, exeName, vibeFs, {
-			preferArch: 'x86',
-			signal,
-		});
-		if (
-			materialized &&
-			materialized.resolved.entry.arch === 'x86' &&
-			materialized.bytes.byteLength >= 64
-		) {
-			return materialized.bytes;
-		}
-	} catch {
-		// Try companion DLL store before falling back.
+	const lowerName = exeName.toLowerCase();
+	if (KNOWN_CATALOG_COMPANIONS.has(lowerName)) {
+		const companion = await tryLoadCatalogCompanionDll(lowerName, signal);
+		if (companion) return companion;
 	}
-	return tryLoadCatalogCompanionDll(exeName, signal);
+	if (!compatProfile) return null;
+	const cacheKey = `${compatProfile}:${lowerName}`;
+	const memCached = catalogBinaryMemCache.get(cacheKey);
+	if (memCached) return memCached;
+	const existing = catalogBinaryInFlight.get(cacheKey);
+	if (existing) return existing;
+	const pending = (async (): Promise<Uint8Array | null> => {
+		try {
+			const materialized = await ensureCatalogBinary(compatProfile, exeName, vibeFs, {
+				preferArch: 'x86',
+				signal,
+			});
+			if (
+				materialized &&
+				materialized.resolved.entry.arch === 'x86' &&
+				materialized.bytes.byteLength >= 64
+			) {
+				catalogBinaryMemCache.set(cacheKey, materialized.bytes);
+				const sha = (materialized.resolved.entry as { sha256?: string }).sha256;
+				if (sha) {
+					void defaultAotWasmLoader.compileModuleForSha256(sha);
+				}
+				return materialized.bytes;
+			}
+		} catch {
+			// Try companion DLL store before falling back.
+		}
+		return tryLoadCatalogCompanionDll(exeName, signal);
+	})().finally(() => {
+		catalogBinaryInFlight.delete(cacheKey);
+	});
+	catalogBinaryInFlight.set(cacheKey, pending);
+	return pending;
 }
 
 export interface Win2kAppSpec {
@@ -661,6 +731,25 @@ const WIN32_COMMAND_TO_INBOX_KEY: Readonly<Record<string, ProfileInboxAppKey>> =
 	osk: 'osk',
 };
 
+const PROFILE_INBOX_ICON_ROLES: Readonly<Record<ProfileInboxAppKey, WindowsEraIconRole>> = {
+	notepad: 'notepad',
+	calc: 'calc',
+	mspaint: 'paint',
+	wordpad: 'write',
+	cmd: 'terminal',
+	powershell: 'terminal',
+	taskmgr: 'taskmgr',
+	regedit: 'regedit',
+	explorer: 'file-manager',
+	winver: 'info',
+	control: 'control-panel',
+	snippingtool: 'paint',
+	charmap: 'charmap',
+	sndvol: 'volume',
+	dxdiag: 'system-tools',
+	osk: 'accessories',
+};
+
 export function openProfileWin32App(
 	api: DesktopAPI,
 	key: ProfileInboxAppKey,
@@ -676,15 +765,16 @@ export function openProfileWin32App(
 		: 'Windows/System32/';
 	const useModernTitle =
 		tmpl.modernTitle && (profile === 'win81' || profile === 'win10' || profile === 'win11' || (key === 'sndvol' && profile === 'win7'));
+	const eraIcon = getWindowsEraIcon(resolveWin32IconEra(profile), PROFILE_INBOX_ICON_ROLES[key]);
 	return openEmulatedWin2kApp(
-		api,
+		resolveWin32HostApi(api),
 		{
 			id: overrides?.id ?? `${profile}-${key}`,
 			title: overrides?.title ?? (useModernTitle ? tmpl.modernTitle! : tmpl.title),
 			exePath: `${exeDir}${exeName}`,
 			companionPaths: tmpl.companionPaths,
 			source: profile === 'win2k' || profile === 'winnt4' ? 'win2k' : 'winxp',
-			icon: overrides?.icon ?? tmpl.icon,
+			icon: overrides?.icon ?? eraIcon,
 			width: tmpl.width,
 			height: tmpl.height,
 			minWidth: tmpl.minWidth,
@@ -857,6 +947,14 @@ export function launchWin32Command(
 	const rawBase = basenameOf(target).toLowerCase();
 	const base = rawBase.replace(/\.exe$/i, '');
 
+	// Recognize Explorer Control Panel shell CLSIDs (e.g. from control.exe ShellExecuteExW).
+	if (base === 'explorer') {
+		const joinedArgs = `${rawParameters} ${args.join(' ')}`;
+		if (/\{21ec2020-3aea-1069-a2dd-08002b30309d\}|\{26ee0668-a00a-44d7-9371-beb064c98683\}/i.test(joinedArgs)) {
+			return openVibeosApp('settings-manager') || openVibeosApp('settings');
+		}
+	}
+
 	const inboxKey = WIN32_COMMAND_TO_INBOX_KEY[rawBase] ?? WIN32_COMMAND_TO_INBOX_KEY[base];
 	if (inboxKey) {
 		const tmpl = PROFILE_INBOX_APPS[inboxKey];
@@ -922,10 +1020,11 @@ function openWin32RunDialog(
 			resolve(value);
 		};
 
-		const dlgWin = api.openWindow({
+		const runIconUrl = getWindowsEraIcon(resolveWin32IconEra(resolvedProfile), 'run');
+		const dlgWin = resolveWin32HostApi(api).openWindow({
 			title: req.title || 'Run',
 			appId: 'win32-run-dialog',
-			icon: `${WINXP_ICON_BASE_URL}/system-run.png`,
+			icon: runIconUrl,
 			width: 396,
 			height: 184,
 			minWidth: 340,
@@ -953,7 +1052,7 @@ function openWin32RunDialog(
 				header.style.gap = '12px';
 
 				const iconImg = document.createElement('img');
-				iconImg.src = `${WINXP_ICON_BASE_URL}/system-run.png`;
+				iconImg.src = runIconUrl;
 				iconImg.alt = '';
 				iconImg.width = 32;
 				iconImg.height = 32;
@@ -1387,7 +1486,7 @@ function openWin32FontDialog(
 		let selectedColorHex = colorRefToHex(req.rgbColors ?? 0);
 		const showColorPicker = (req.flags & 0x0100 /* CF_EFFECTS */) !== 0;
 
-		const dlgWin = api.openWindow({
+		const dlgWin = resolveWin32HostApi(api).openWindow({
 			title: 'Font',
 			appId: 'win32-font-dialog',
 			width: 444,
@@ -1756,7 +1855,7 @@ function openWin32ColorDialog(
 		const palette = getWin32DialogPalette(osProfile);
 		let selectedHex = colorRefToHex(req.rgbColor ?? 0);
 
-		const dlgWin = api.openWindow({
+		const dlgWin = resolveWin32HostApi(api).openWindow({
 			title: 'Color',
 			appId: 'win32-color-dialog',
 			width: 340,
@@ -2018,7 +2117,7 @@ function openWin32MessageBox(
 	const height = Math.max(156, Math.min(400, estimatedRows * 20 + 124));
 	const buttons = getMessageBoxButtons(event.type);
 
-	const dlgWin = api.openWindow({
+	const dlgWin = resolveWin32HostApi(api).openWindow({
 		title: event.caption || 'Message',
 		appId: 'win32-messagebox',
 		icon: iconUrl(getMessageBoxIcon(event.type)),
@@ -2161,7 +2260,7 @@ function createSecondaryDesktopWindowHost(
 	let closingFromGuest = false;
 	let closed = false;
 
-	const dlgWin = api.openWindow({
+	const dlgWin = resolveWin32HostApi(api).openWindow({
 		title: initTitle,
 		appId: `${spec.id}-dialog`,
 		icon: iconUrl(spec.icon ?? 'categories/16/applications-system.png'),
@@ -2810,23 +2909,192 @@ function win32SurfaceBgForProfile(profile?: Win32CompatProfile): string {
 }
 
 let cachedAppPreviewCatalog: AppPreviewCatalog | null = null;
+let appPreviewCatalogPromise: Promise<AppPreviewCatalog | null> | null = null;
+const warmSnapshotMemCache = new Map<string, DecodedAppSnapshot>();
+const warmSnapshotInFlight = new Map<string, Promise<DecodedAppSnapshot | null>>();
+const appRuntimePrefetchInFlight = new Map<string, Promise<void>>();
+const appRuntimePrefetchedKeys = new Set<string>();
 
 function ensureAppPreviewCatalogWarmed(): Promise<AppPreviewCatalog | null> {
 	if (cachedAppPreviewCatalog) {
 		return Promise.resolve(cachedAppPreviewCatalog);
 	}
-	return fetchAppPreviewCatalog()
+	if (appPreviewCatalogPromise) {
+		return appPreviewCatalogPromise;
+	}
+	appPreviewCatalogPromise = fetchAppPreviewCatalog()
 		.then((cat) => {
-			if (cat) cachedAppPreviewCatalog = cat;
+			if (cat) {
+				cachedAppPreviewCatalog = cat;
+			} else {
+				appPreviewCatalogPromise = null;
+			}
 			return cat;
 		})
-		.catch(() => null);
+		.catch(() => {
+			appPreviewCatalogPromise = null;
+			return null;
+		});
+	return appPreviewCatalogPromise;
 }
 
-// Warm app-previews.json.br eagerly on startup so window launches resolve exact
-// real dimensions, titles, and captured PNG previews synchronously.
+function fetchWarmAppSnapshotCached(
+	appId: string,
+	snapshotUrl: string,
+	signal?: AbortSignal,
+): Promise<DecodedAppSnapshot | null> {
+	const key = `${appId.trim().toLowerCase()}|${snapshotUrl}`;
+	const cached = warmSnapshotMemCache.get(key);
+	if (cached) return Promise.resolve(cached);
+	const inFlight = warmSnapshotInFlight.get(key);
+	if (inFlight) return inFlight;
+	const pending = fetchWarmAppSnapshot(appId, {
+		snapshotUrl,
+		signal,
+	})
+		.then((snap) => {
+			if (snap) {
+				warmSnapshotMemCache.set(key, snap);
+			}
+			return snap;
+		})
+		.catch(() => null)
+		.finally(() => {
+			warmSnapshotInFlight.delete(key);
+		});
+	warmSnapshotInFlight.set(key, pending);
+	return pending;
+}
+
+export interface PrefetchAppRuntimeOptions {
+	osId?: string;
+	versionId?: string;
+	compatProfile?: Win32CompatProfile;
+	exeName?: string;
+	companionPaths?: readonly string[];
+}
+
+// Pre-warm an app's .vsnap.br snapshot, .vapp.br/catalog binary, AOT .wasm.br modules,
+// PE stub registry, and preview image in a single parallel wave with in-flight deduplication.
+export function prefetchAppRuntimeBundle(
+	appId: string,
+	options?: PrefetchAppRuntimeOptions,
+): Promise<void> {
+	if (typeof fetch !== 'function') return Promise.resolve();
+	const cleanId = appId.trim().toLowerCase();
+	if (!cleanId) return Promise.resolve();
+	const dedupKey = `${cleanId}|${options?.osId ?? ''}|${options?.versionId ?? ''}|${options?.compatProfile ?? ''}|${options?.exeName ?? ''}`;
+	if (appRuntimePrefetchedKeys.has(dedupKey)) return Promise.resolve();
+	const existing = appRuntimePrefetchInFlight.get(dedupKey);
+	if (existing) return existing;
+
+	const run = (async () => {
+		const inboxKey = WIN32_COMMAND_TO_INBOX_KEY[cleanId];
+		const inboxTemplate = inboxKey ? PROFILE_INBOX_APPS[inboxKey] : undefined;
+		const resolvedExeName = options?.exeName ?? inboxTemplate?.exeName;
+		const resolvedCompanions = [
+			...(options?.companionPaths ?? []),
+			...(inboxTemplate?.companionPaths ?? []),
+		].map(basenameOf);
+		const aotCandidates = [
+			cleanId,
+			...(resolvedExeName ? [resolvedExeName] : []),
+			...resolvedCompanions,
+		];
+
+		const tasks: Promise<unknown>[] = [
+			defaultAotWasmLoader.prefetchAotModulesParallel(aotCandidates),
+			getPeStubRegistry().catch(() => null),
+			ensureAppPreviewCatalogWarmed().then((cat) => {
+				const entry = lookupAppPreviewEntryFromCatalog(cat, [
+					cleanId,
+					...(resolvedExeName ? [resolvedExeName] : []),
+				]);
+				if (!entry) return;
+				const subTasks: Promise<unknown>[] = [];
+				const snapUrl = entry.vsnapUrl ?? entry.snapshotUrl;
+				if (snapUrl) {
+					subTasks.push(fetchWarmAppSnapshotCached(entry.appId, snapUrl));
+				}
+				if (entry.previewUrl && typeof Image !== 'undefined') {
+					const img = new Image();
+					img.decoding = 'async';
+					img.src = entry.previewUrl;
+				}
+				return Promise.allSettled(subTasks);
+			}),
+		];
+
+		// Warm catalog binary + companion DLLs for inbox/profile apps.
+		if (resolvedExeName) {
+			const targetProfile =
+				options?.compatProfile ??
+				activeWin32CompatOverride ??
+				inboxTemplate?.defaultProfile ??
+				'winxp';
+			tasks.push(
+				getKernel()
+					.then((vibeKernel) =>
+						Promise.allSettled([
+							tryLoadCatalogBinaryForProfile(vibeKernel.fs, targetProfile, resolvedExeName),
+							...resolvedCompanions.map((dll) =>
+								tryLoadCatalogBinaryForProfile(vibeKernel.fs, targetProfile, dll),
+							),
+						]),
+					)
+					.catch(() => null),
+			);
+		}
+
+		// Warm portable .manifest.json.br + exact-SHA256 AOT .wasm.br + .vapp.br HTTP cache.
+		if (options?.osId || options?.versionId || (!inboxTemplate && !resolvedExeName)) {
+			tasks.push(
+				fetchPortableAppManifest(cleanId)
+					.then((manifest) => {
+						const ver = selectPortableAppVersion(
+							manifest,
+							options?.osId ?? options?.compatProfile ?? activeWin32CompatOverride ?? 'win2k',
+							options?.versionId,
+						);
+						const peSha256s = ver.files
+							.filter((f) => f.role === 'exe' || f.role === 'dll')
+							.map((f) => f.sha256)
+							.filter(Boolean);
+						const subTasks: Promise<unknown>[] = [];
+						if (peSha256s.length > 0) {
+							subTasks.push(defaultAotWasmLoader.prefetchAotSha256sParallel(peSha256s));
+						}
+						if (manifest.vappUrl) {
+							subTasks.push(
+								fetch(manifest.vappUrl, { mode: 'cors' })
+									.then((res) => (res.ok ? res.arrayBuffer() : null))
+									.catch(() => null),
+							);
+						}
+						return Promise.allSettled(subTasks);
+					})
+					.catch(() => null),
+			);
+		}
+
+		await Promise.allSettled(tasks);
+		appRuntimePrefetchedKeys.add(dedupKey);
+	})().finally(() => {
+		appRuntimePrefetchInFlight.delete(dedupKey);
+	});
+
+	appRuntimePrefetchInFlight.set(dedupKey, run);
+	return run;
+}
+
+// Warm app-previews.json.br, aot-index.json.br, and pe-stubs.json.br in parallel on startup
+// so window launches resolve dimensions, AOT WASM tables, and PE stubs with zero extra round-trips.
 if (typeof window !== 'undefined' && typeof fetch === 'function') {
-	void ensureAppPreviewCatalogWarmed();
+	void Promise.allSettled([
+		ensureAppPreviewCatalogWarmed(),
+		defaultAotWasmLoader.loadIndex(),
+		getPeStubRegistry(),
+	]);
 }
 
 const APP_PREVIEW_ID_ALIASES: Readonly<Record<string, string>> = {
@@ -2845,6 +3113,36 @@ const APP_PREVIEW_ID_ALIASES: Readonly<Record<string, string>> = {
 	pbrush: 'mspaint',
 	wmplayer: 'mplay32',
 	idag: 'idafree',
+	write: 'wordpad',
+	regedt32: 'regedit',
+	command: 'cmd',
+	powershell: 'cmd',
+	pwsh: 'cmd',
+	clipbook: 'clipbrd',
+	fileman: 'winfile',
+};
+
+interface AppPreviewDomControl {
+	cls: string;
+	text: string;
+	x: number;
+	y: number;
+	w: number;
+	h: number;
+}
+
+interface AppPreviewDomSnapshot {
+	menuItems?: string[];
+	statusText?: string;
+	consoleLines?: string[];
+	clientW?: number;
+	clientH?: number;
+	hasPaintedSurface?: boolean;
+	controls?: AppPreviewDomControl[];
+}
+
+type AppPreviewCatalogEntryWithDom = AppPreviewCatalogEntry & {
+	domPreview?: AppPreviewDomSnapshot;
 };
 
 function normalizePreviewLookupKeys(raw: string): string[] {
@@ -2944,6 +3242,153 @@ interface Win32LaunchPreviewLayer {
 	isDismissed: () => boolean;
 }
 
+function buildStaticDomPreviewNode(
+	domPreview: AppPreviewDomSnapshot,
+	profile?: Win32CompatProfile,
+): HTMLDivElement | null {
+	const hasConsole = Array.isArray(domPreview.consoleLines) && domPreview.consoleLines.length > 0;
+	const hasMenu = Array.isArray(domPreview.menuItems) && domPreview.menuItems.length > 0;
+	const hasControls = Array.isArray(domPreview.controls) && domPreview.controls.length > 0;
+	if (!hasConsole && !hasMenu && !hasControls) return null;
+
+	const wrap = document.createElement('div');
+	wrap.className = 'vo-win32-dom-preview';
+	wrap.style.position = 'absolute';
+	wrap.style.inset = '0';
+	wrap.style.display = 'flex';
+	wrap.style.flexDirection = 'column';
+	wrap.style.overflow = 'hidden';
+	wrap.style.pointerEvents = 'none';
+	wrap.style.userSelect = 'none';
+	wrap.style.fontFamily = '"Tahoma", "MS Sans Serif", sans-serif';
+	wrap.style.fontSize = '11px';
+
+	if (hasConsole) {
+		wrap.style.background = '#000000';
+		wrap.style.color = '#c0c0c0';
+		wrap.style.fontFamily = '"Lucida Console", "Consolas", monospace';
+		wrap.style.fontSize = '12px';
+		wrap.style.lineHeight = '1.35';
+		wrap.style.padding = '6px 8px';
+		const pre = document.createElement('pre');
+		pre.style.margin = '0';
+		pre.style.whiteSpace = 'pre-wrap';
+		pre.style.fontFamily = 'inherit';
+		pre.textContent = domPreview.consoleLines!.slice(0, 30).join('\n');
+		wrap.appendChild(pre);
+		return wrap;
+	}
+
+	const surfaceBg = win32SurfaceBgForProfile(profile);
+	// For GDI-painted apps, only overlay a crisp menu bar if present so the PNG bitmap shows through.
+	if (domPreview.hasPaintedSurface) {
+		if (!hasMenu) return null;
+		wrap.style.background = 'transparent';
+	} else {
+		wrap.style.background = surfaceBg;
+	}
+
+	if (hasMenu) {
+		const menubar = document.createElement('div');
+		menubar.style.display = 'flex';
+		menubar.style.alignItems = 'center';
+		menubar.style.gap = '2px';
+		menubar.style.height = '20px';
+		menubar.style.padding = '0 4px';
+		menubar.style.background = surfaceBg;
+		menubar.style.borderBottom = '1px solid #aca899';
+		menubar.style.flexShrink = '0';
+		menubar.style.color = '#000000';
+		for (const label of domPreview.menuItems!.slice(0, 12)) {
+			const item = document.createElement('span');
+			item.style.padding = '1px 6px';
+			item.style.whiteSpace = 'nowrap';
+			item.textContent = label;
+			menubar.appendChild(item);
+		}
+		wrap.appendChild(menubar);
+	}
+
+	if (!domPreview.hasPaintedSurface) {
+		const client = document.createElement('div');
+		client.style.position = 'relative';
+		client.style.flex = '1';
+		client.style.overflow = 'hidden';
+		const refW = Math.max(1, domPreview.clientW ?? 0);
+		const refH = Math.max(1, domPreview.clientH ?? 0);
+		const controls = domPreview.controls ?? [];
+		if (controls.length === 1 && /edit|richedit/i.test(controls[0].cls)) {
+			client.style.background = '#ffffff';
+			client.style.borderTop = '1px solid #808080';
+			client.style.borderLeft = '1px solid #808080';
+		} else if (controls.length > 0 && refW > 32 && refH > 32) {
+			for (const ctrl of controls.slice(0, 64)) {
+				const el = document.createElement('div');
+				el.style.position = 'absolute';
+				el.style.left = `${(ctrl.x / refW) * 100}%`;
+				el.style.top = `${(ctrl.y / refH) * 100}%`;
+				el.style.width = `${(ctrl.w / refW) * 100}%`;
+				el.style.height = `${(ctrl.h / refH) * 100}%`;
+				el.style.boxSizing = 'border-box';
+				el.style.overflow = 'hidden';
+				el.style.whiteSpace = 'nowrap';
+				el.style.textOverflow = 'ellipsis';
+				el.style.color = '#000000';
+
+				const cls = ctrl.cls.toLowerCase();
+				if (cls === 'button') {
+					el.style.background = surfaceBg;
+					el.style.borderTop = '1px solid #ffffff';
+					el.style.borderLeft = '1px solid #ffffff';
+					el.style.borderRight = '1px solid #404040';
+					el.style.borderBottom = '1px solid #404040';
+					el.style.display = 'flex';
+					el.style.alignItems = 'center';
+					el.style.justifyContent = 'center';
+					el.style.padding = '0 2px';
+					el.textContent = ctrl.text;
+				} else if (cls.includes('edit') || cls.includes('listview') || cls.includes('treeview') || cls.includes('listbox') || cls.includes('combobox')) {
+					el.style.background = '#ffffff';
+					el.style.borderTop = '1px solid #808080';
+					el.style.borderLeft = '1px solid #808080';
+					el.style.borderRight = '1px solid #ffffff';
+					el.style.borderBottom = '1px solid #ffffff';
+					el.style.padding = '1px 3px';
+					el.textContent = ctrl.text;
+				} else if (cls === 'static') {
+					el.style.padding = '1px 2px';
+					el.textContent = ctrl.text;
+				} else if (cls.includes('tabcontrol')) {
+					el.style.background = surfaceBg;
+					el.style.border = '1px solid #808080';
+				} else {
+					el.style.border = '1px solid rgba(128,128,128,0.35)';
+					el.textContent = ctrl.text;
+				}
+				client.appendChild(el);
+			}
+		} else {
+			client.style.background = '#ffffff';
+		}
+		wrap.appendChild(client);
+
+		if (domPreview.statusText) {
+			const statusBar = document.createElement('div');
+			statusBar.style.height = '18px';
+			statusBar.style.lineHeight = '18px';
+			statusBar.style.padding = '0 6px';
+			statusBar.style.background = surfaceBg;
+			statusBar.style.borderTop = '1px solid #808080';
+			statusBar.style.color = '#000000';
+			statusBar.style.flexShrink = '0';
+			statusBar.textContent = domPreview.statusText;
+			wrap.appendChild(statusBar);
+		}
+	}
+
+	return wrap;
+}
+
 function createWin32LaunchPreviewLayer(options: {
 	win: DesktopWindow;
 	profile?: Win32CompatProfile;
@@ -2976,6 +3421,9 @@ function createWin32LaunchPreviewLayer(options: {
 				win.setTitle(nextTitle);
 				onLateTitle?.(nextTitle);
 			}
+			if (typeof entry.width === 'number' && entry.width >= 64 && typeof entry.height === 'number' && entry.height >= 48) {
+				win.setSize(Math.round(entry.width), Math.round(entry.height));
+			}
 		}
 
 		const img = document.createElement('img');
@@ -2984,7 +3432,7 @@ function createWin32LaunchPreviewLayer(options: {
 		img.decoding = 'sync';
 		img.style.position = 'absolute';
 		img.style.display = 'none';
-		img.style.imageRendering = 'pixelated';
+		img.style.imageRendering = 'auto';
 		img.style.pointerEvents = 'none';
 		img.style.userSelect = 'none';
 
@@ -3014,7 +3462,14 @@ function createWin32LaunchPreviewLayer(options: {
 			img.style.display = 'none';
 		};
 		img.src = entry.previewUrl;
-		layer.replaceChildren(img);
+
+		const domPreview = (entry as AppPreviewCatalogEntryWithDom).domPreview;
+		const domNode = domPreview ? buildStaticDomPreviewNode(domPreview, profile) : null;
+		if (domNode) {
+			layer.replaceChildren(img, domNode);
+		} else {
+			layer.replaceChildren(img);
+		}
 	};
 
 	if (options.preview) {
@@ -3061,7 +3516,7 @@ export function openEmulatedWin2kApp(
 		minWidth: spec.minWidth ?? Math.min(240, spec.width ?? 240),
 		minHeight: spec.minHeight ?? Math.min(200, spec.height ?? 200),
 	});
-	return api.openWindow({
+	return resolveWin32HostApi(api).openWindow({
 		title: windowMeta.title,
 		appId: spec.id,
 		icon: iconUrl(spec.icon ?? 'categories/16/applications-system.png'),
@@ -3272,49 +3727,120 @@ export function openEmulatedWin2kApp(
 					const targetProfile: Win32CompatProfile =
 						resolvedCompatProfile ?? (source === 'win2k' ? 'win2k' : 'winxp');
 					const exeBasename = basenameOf(spec.exePath);
-					const ntKernel = await getKernel().then((vibeKernel) =>
-						initNtKernelForProfile(vibeKernel.fs, targetProfile),
-					);
-					if (disposed || !renderer) return;
-
-					// Load directly from the solid Brotli catalog FIRST so we never touch xp.img/win2k.img.
 					const companionPaths = spec.companionPaths ? [...spec.companionPaths] : [];
-					const [catalogExeBytes, catalogCompanions] = await Promise.all([
-						tryLoadCatalogBinaryForProfile(
-							ntKernel.fs,
-							targetProfile,
-							exeBasename,
-							abortController.signal,
-						),
-						Promise.all(
-							companionPaths.map(async (cp) => {
-								const name = basenameOf(cp);
-								const data = await tryLoadCatalogBinaryForProfile(
-									ntKernel.fs,
+					const companionNames = companionPaths.map(basenameOf);
+					const launchArgs = args.filter((a) => a.length > 0);
+
+					// Fire preview catalog, warm .vsnap.br snapshot, AOT .wasm.br prefetch/compile,
+					// pe-stubs.json.br, kernel/hive init, and catalog binary/companion fetches all in parallel.
+					const previewCatalogPromise = cachedAppPreviewCatalog
+						? Promise.resolve(cachedAppPreviewCatalog)
+						: ensureAppPreviewCatalogWarmed();
+					void defaultAotWasmLoader.prefetchAotModulesParallel([
+						spec.id,
+						exeBasename,
+						...companionNames,
+					]);
+					void getPeStubRegistry().catch(() => null);
+					const warmSnapshotPromise =
+						launchArgs.length === 0
+							? previewCatalogPromise
+									.then(async (cat) => {
+										const entry = lookupAppPreviewEntryFromCatalog(cat, previewCandidates);
+										const snapUrl = entry?.vsnapUrl ?? entry?.snapshotUrl;
+										if (!entry || !snapUrl) return null;
+										const snap = await fetchWarmAppSnapshotCached(
+											entry.appId,
+											snapUrl,
+											abortController.signal,
+										);
+										return snap ? { entry, snap } : null;
+									})
+									.catch(() => null)
+							: Promise.resolve(null);
+
+					const [[ntKernel, catalogExeBytes, catalogCompanions]] = await Promise.all([
+						getKernel().then((vibeKernel) =>
+							Promise.all([
+								initNtKernelForProfile(vibeKernel.fs, targetProfile),
+								tryLoadCatalogBinaryForProfile(
+									vibeKernel.fs,
 									targetProfile,
-									name,
+									exeBasename,
 									abortController.signal,
-								);
-								return [name, data] as const;
-							}),
+								),
+								Promise.all(
+									companionNames.map(async (name) => {
+										const data = await tryLoadCatalogBinaryForProfile(
+											vibeKernel.fs,
+											targetProfile,
+											name,
+											abortController.signal,
+										);
+										return [name, data] as const;
+									}),
+								),
+							]),
 						),
+						previewCatalogPromise,
 					]);
 					if (disposed || !renderer) return;
 
 					const fallbackCatalogProfile: Win32CompatProfile =
 						source === 'win2k' ? 'win2k' : 'winxp';
 					const fallbackProfiles = catalogFallbackProfilesFor(targetProfile, fallbackCatalogProfile);
+					const missingCompanionNames = catalogCompanions
+						.filter(([, data]) => !data)
+						.map(([name]) => name);
+
 					let resolvedExeBytes = catalogExeBytes;
-					if (!resolvedExeBytes) {
-						for (const fbProfile of fallbackProfiles) {
-							resolvedExeBytes = await tryLoadCatalogBinaryForProfile(
-								ntKernel.fs,
-								fbProfile,
-								exeBasename,
-								abortController.signal,
-							);
-							if (disposed || !renderer) return;
-							if (resolvedExeBytes) break;
+					let resolvedBinaryOsId: string = targetProfile;
+					const [exeFallbackResults, companionFallbackResults] = await Promise.all([
+						!resolvedExeBytes
+							? Promise.allSettled(
+									fallbackProfiles.map(async (fbProfile) => ({
+										fbProfile,
+										bytes: await tryLoadCatalogBinaryForProfile(
+											ntKernel.fs,
+											fbProfile,
+											exeBasename,
+											abortController.signal,
+										),
+									})),
+								)
+							: Promise.resolve(null),
+						missingCompanionNames.length > 0
+							? Promise.all(
+									missingCompanionNames.map(async (name) => {
+										const settled = await Promise.allSettled(
+											fallbackProfiles.map((fbProfile) =>
+												tryLoadCatalogBinaryForProfile(
+													ntKernel.fs,
+													fbProfile,
+													name,
+													abortController.signal,
+												),
+											),
+										);
+										for (const res of settled) {
+											if (res.status === 'fulfilled' && res.value) {
+												return [name, res.value] as const;
+											}
+										}
+										return [name, null] as const;
+									}),
+								)
+							: Promise.resolve([] as Array<readonly [string, Uint8Array | null]>),
+					]);
+					if (disposed || !renderer) return;
+
+					if (!resolvedExeBytes && exeFallbackResults) {
+						for (const res of exeFallbackResults) {
+							if (res.status === 'fulfilled' && res.value.bytes) {
+								resolvedExeBytes = res.value.bytes;
+								resolvedBinaryOsId = res.value.fbProfile;
+								break;
+							}
 						}
 					}
 					if (!resolvedExeBytes) {
@@ -3324,26 +3850,13 @@ export function openEmulatedWin2kApp(
 					}
 					const files: Record<string, Uint8Array> = { [exeBasename]: resolvedExeBytes };
 					for (const [name, data] of catalogCompanions) {
-						if (data) {
-							files[name] = data;
-						} else {
-							for (const fbProfile of fallbackProfiles) {
-								const fb = await tryLoadCatalogBinaryForProfile(
-									ntKernel.fs,
-									fbProfile,
-									name,
-									abortController.signal,
-								);
-								if (fb) {
-									files[name] = fb;
-									break;
-								}
-							}
-						}
+						if (data) files[name] = data;
+					}
+					for (const [name, data] of companionFallbackResults) {
+						if (data && !files[name]) files[name] = data;
 					}
 					const extracted = { exeName: exeBasename, files };
 
-					const launchArgs = args.filter((a) => a.length > 0);
 					const commandLine =
 						launchArgs.length > 0
 							? [extracted.exeName, ...launchArgs.map(quoteWinArg)].join(' ')
@@ -3367,6 +3880,9 @@ export function openEmulatedWin2kApp(
 							return false;
 						},
 					);
+
+					let delegatedToShell = false;
+					const isShellLauncherStub = /^(control|write)\.exe$/i.test(extracted.exeName);
 
 					const hleKernel = new X86HleKernel({
 						kernel: ntKernel,
@@ -3419,7 +3935,14 @@ export function openEmulatedWin2kApp(
 							},
 							onShellExecute: (req) => {
 								if (disposed) return false;
-								return handleWin32ShellExecute(api, req, resolvedCompatProfile);
+								const ok = handleWin32ShellExecute(api, req, resolvedCompatProfile);
+								if (ok) {
+									delegatedToShell = true;
+									if (isShellLauncherStub && !hostSync.sawPrimaryWindow()) {
+										queueMicrotask(() => closeImmediately());
+									}
+								}
+								return ok;
 							},
 							onRunFileDialog: (req) => {
 								if (disposed) return Promise.resolve(null);
@@ -3435,7 +3958,11 @@ export function openEmulatedWin2kApp(
 							},
 							onExit: (exitCode, reason) => {
 								if (disposed) return;
-								if (isConsoleApp || (exitCode === 0 && (hostSync.sawPrimaryWindow() || reason === 'post-quit'))) {
+								if (
+									isConsoleApp ||
+									(delegatedToShell && !hostSync.sawPrimaryWindow()) ||
+									(exitCode === 0 && (hostSync.sawPrimaryWindow() || reason === 'post-quit'))
+								) {
 									closeImmediately();
 								}
 							},
@@ -3450,7 +3977,28 @@ export function openEmulatedWin2kApp(
 					});
 					if (disposed || !renderer) return;
 
-					isConsoleApp = hleKernel.loadedImage?.info.subsystem === 3 && !spec.preferGui;
+					// Fast path: restore pre-warmed .vsnap.br snapshot if its OS matches the loaded binary.
+					let restoredFromSnapshot = false;
+					if (launchArgs.length === 0 && !hleKernel.is64Bit) {
+						try {
+							const warmResult = await warmSnapshotPromise;
+							if (
+								warmResult &&
+								!disposed &&
+								warmResult.snap.header.appId.toLowerCase() === warmResult.entry.appId.toLowerCase() &&
+								warmResult.snap.header.osId.toLowerCase() === resolvedBinaryOsId.toLowerCase()
+							) {
+								restoreAppSnapshot(hleKernel, warmResult.snap);
+								restoredFromSnapshot = true;
+								previewLayer.dismiss();
+							}
+						} catch {
+							// Fall back cleanly to cold boot.
+						}
+					}
+					if (disposed || !renderer) return;
+
+					isConsoleApp = !restoredFromSnapshot && hleKernel.loadedImage?.info.subsystem === 3 && !spec.preferGui;
 					const promoteToGui = (tree?: ReturnType<X86HleKernel['getWindowTreeSnapshot']>): void => {
 						if (!isConsoleApp || !renderer || !hleKernel) return;
 						isConsoleApp = false;
@@ -3499,7 +4047,11 @@ export function openEmulatedWin2kApp(
 						frameIntervalMs: 16,
 						onExit: (result: X86HleRunResult) => {
 							if (disposed) return;
-							if (isConsoleApp || (result.exitCode === 0 && hostSync.sawPrimaryWindow())) {
+							if (
+								isConsoleApp ||
+								(delegatedToShell && !hostSync.sawPrimaryWindow()) ||
+								(result.exitCode === 0 && hostSync.sawPrimaryWindow())
+							) {
 								closeImmediately();
 								return;
 							}
@@ -3574,7 +4126,7 @@ export function openBundledWin32App(
 		minHeight: spec.minHeight ?? 240,
 	});
 
-	return api.openWindow({
+	return resolveWin32HostApi(api).openWindow({
 		title: windowMeta.title,
 		appId: spec.id,
 		icon: iconUrl(spec.icon ?? 'categories/24/applications-games.png'),
@@ -3776,21 +4328,32 @@ export function openBundledWin32App(
 			const boot = async (): Promise<void> => {
 				try {
 					const extraList = spec.extraFiles ?? [];
-					const ntKernel = await getKernel().then((vibeKernel) =>
-						initNtKernelForProfile(vibeKernel.fs, resolvedCompatProfile),
-					);
-					const catalogExeBytes = await tryLoadCatalogBinaryForProfile(
-						ntKernel.fs,
-						resolvedCompatProfile,
+					void ensureAppPreviewCatalogWarmed();
+					void getPeStubRegistry().catch(() => null);
+					void defaultAotWasmLoader.prefetchAotModulesParallel([
+						spec.id,
 						exeBasename,
-						abortController.signal,
-					);
-					const [exeBytes, extraEntries] = await Promise.all([
-						catalogExeBytes ? Promise.resolve(catalogExeBytes) : fetchStaticAsset(spec.exeUrl),
+						...extraList.map((e) => basenameOf(e.name)),
+					]);
+
+					const [[ntKernel, catalogExeBytes], extraEntries] = await Promise.all([
+						getKernel().then((vibeKernel) =>
+							Promise.all([
+								initNtKernelForProfile(vibeKernel.fs, resolvedCompatProfile),
+								tryLoadCatalogBinaryForProfile(
+									vibeKernel.fs,
+									resolvedCompatProfile,
+									exeBasename,
+									abortController.signal,
+								),
+							]),
+						),
 						Promise.all(
 							extraList.map(async (extra) => [extra.name, await fetchStaticAsset(extra.url)] as const),
 						),
 					]);
+					if (disposed || !renderer) return;
+					const exeBytes = catalogExeBytes ?? (await fetchStaticAsset(spec.exeUrl));
 					if (disposed || !renderer) return;
 
 					const files: Record<string, Uint8Array> = { [exeBasename]: exeBytes };
@@ -3823,6 +4386,9 @@ export function openBundledWin32App(
 							return false;
 						},
 					);
+
+					let delegatedToShell = false;
+					const isShellLauncherStub = /^(control|write)\.exe$/i.test(exeBasename);
 
 					const hleKernel = new X86HleKernel({
 						kernel: ntKernel,
@@ -3877,7 +4443,16 @@ export function openBundledWin32App(
 							},
 							onShellExecute: (req) => {
 								if (disposed) return false;
-								return handleWin32ShellExecute(api, req, resolvedCompatProfile);
+								const ok = handleWin32ShellExecute(api, req, resolvedCompatProfile);
+								if (ok) {
+									delegatedToShell = true;
+									if (isShellLauncherStub && !hostSync.sawPrimaryWindow()) {
+										// Launcher stubs like control.exe set a 10s WM_TIMER before exiting with code 1.
+										// Close the stub window immediately once delegation succeeds.
+										queueMicrotask(() => closeImmediately());
+									}
+								}
+								return ok;
 							},
 							onRunFileDialog: (req) => {
 								if (disposed) return Promise.resolve(null);
@@ -3893,7 +4468,11 @@ export function openBundledWin32App(
 							},
 							onExit: (exitCode, reason) => {
 								if (disposed) return;
-								if (isConsoleApp || (exitCode === 0 && (hostSync.sawPrimaryWindow() || reason === 'post-quit'))) {
+								if (
+									isConsoleApp ||
+									(delegatedToShell && !hostSync.sawPrimaryWindow()) ||
+									(exitCode === 0 && (hostSync.sawPrimaryWindow() || reason === 'post-quit'))
+								) {
 									closeImmediately();
 								}
 							},
@@ -3962,7 +4541,11 @@ export function openBundledWin32App(
 						frameIntervalMs: 16,
 						onExit: (result: X86HleRunResult) => {
 							if (disposed) return;
-							if (isConsoleApp || (result.exitCode === 0 && hostSync.sawPrimaryWindow())) {
+							if (
+								isConsoleApp ||
+								(delegatedToShell && !hostSync.sawPrimaryWindow()) ||
+								(result.exitCode === 0 && hostSync.sawPrimaryWindow())
+							) {
 								closeImmediately();
 								return;
 							}
@@ -4018,10 +4601,10 @@ export function openSupermiumWin32App(
 		maxMemoryMb: 512,
 	};
 
-	return api.openWindow({
+	return resolveWin32HostApi(api).openWindow({
 		title: spec.title,
 		appId: spec.id,
-		icon: `${WINXP_ICON_BASE_URL}/web-browser.png`,
+		icon: getWindowsEraIcon(resolveWin32IconEra(resolvedCompatProfile), 'browser'),
 		width: spec.width ?? 1024,
 		height: spec.height ?? 680,
 		minWidth: spec.minWidth ?? 480,
@@ -4157,6 +4740,13 @@ export function openSupermiumWin32App(
 					profiler.setPhase('fetching');
 					const tFetch0 = performance.now();
 					const eagerAssets = SUPERMIUM_ASSETS.filter((a) => a.eager);
+					void getPeStubRegistry().catch(() => null);
+					void defaultAotWasmLoader.prefetchAotModulesParallel([
+						'chrome.exe',
+						...eagerAssets
+							.filter((a) => /\.(exe|dll)$/i.test(a.relPath))
+							.map((a) => basenameOf(a.relPath)),
+					]);
 					const [fetchedEntries, ntKernel] = await Promise.all([
 						Promise.all(
 							eagerAssets.map(async (asset) => [asset.relPath, await fetchAssetBytes(asset.url)] as const),
@@ -4376,7 +4966,7 @@ export function openWin32ExeFromVmDisk(
 		minHeight: 160,
 	});
 
-	return api.openWindow({
+	return resolveWin32HostApi(api).openWindow({
 		title: windowMeta.title,
 		appId,
 		icon: defaultIcon,
@@ -4616,9 +5206,13 @@ export function openWin32ExeFromVmDisk(
 
 			const boot = async (): Promise<void> => {
 				try {
-					const [exeBytes, vibeKernel] = await Promise.all([
+					void ensureAppPreviewCatalogWarmed();
+					void getPeStubRegistry().catch(() => null);
+					void defaultAotWasmLoader.prefetchAotModulesParallel([exeName]);
+					const [exeBytes, vibeKernel, siblingEntries] = await Promise.all([
 						mount.readFile(normRel),
 						getKernel(),
+						mount.listDir(parentRel).catch(() => []),
 					]);
 					if (disposed || !renderer) return;
 
@@ -4790,27 +5384,27 @@ export function openWin32ExeFromVmDisk(
 
 					const vmFs = createVmMountedNtFs(vibeKernel.fs, mount);
 					const ntKernel = new NtKernel(vmFs);
-					await ntKernel.init();
-					if (disposed || !renderer) return;
-
 					const files: Record<string, Uint8Array> = {
 						[exeName.toLowerCase()]: exeBytes,
 					};
+					const dllCandidates = siblingEntries
+						.filter(
+							(e) =>
+								!e.directory &&
+								/\.dll$/i.test(e.name) &&
+								e.size > 0 &&
+								e.size <= 16 * 1024 * 1024 &&
+								!HLE_OVERRIDE_DLLS.has(e.name.toLowerCase()),
+						)
+						.slice(0, 12);
+					if (dllCandidates.length > 0) {
+						void defaultAotWasmLoader.prefetchAotModulesParallel(dllCandidates.map((e) => e.name));
+					}
 
-					// Pre-stage companion DLLs in the same folder on the VM disk (best effort).
-					try {
-						const siblings = await mount.listDir(parentRel);
-						const dllCandidates = siblings
-							.filter(
-								(e) =>
-									!e.directory &&
-									/\.dll$/i.test(e.name) &&
-									e.size > 0 &&
-									e.size <= 16 * 1024 * 1024 &&
-									!HLE_OVERRIDE_DLLS.has(e.name.toLowerCase()),
-							)
-							.slice(0, 12);
-						await Promise.all(
+					// Run NT kernel init and companion DLL reads in parallel.
+					await Promise.all([
+						ntKernel.init(),
+						Promise.all(
 							dllCandidates.map(async (entry) => {
 								try {
 									files[entry.name.toLowerCase()] = await mount.readFile(entry.relPath);
@@ -4818,10 +5412,8 @@ export function openWin32ExeFromVmDisk(
 									// Ignore unreadable companion DLL.
 								}
 							}),
-						);
-					} catch {
-						// Companion scan is best effort; runtime DLL lookup also reads C:\ directly.
-					}
+						),
+					]);
 					if (disposed || !renderer) return;
 
 					const launchArgs = extraArgs.filter((a) => a.length > 0);
@@ -4848,6 +5440,9 @@ export function openWin32ExeFromVmDisk(
 							return false;
 						},
 					);
+
+					let delegatedToShell = false;
+					const isShellLauncherStub = /^(control|write)\.exe$/i.test(exeName);
 
 					const hleKernel = new X86HleKernel({
 						kernel: ntKernel,
@@ -4900,7 +5495,14 @@ export function openWin32ExeFromVmDisk(
 							},
 							onShellExecute: (req) => {
 								if (disposed) return false;
-								return handleWin32ShellExecute(api, req, resolvedCompatProfile);
+								const ok = handleWin32ShellExecute(api, req, resolvedCompatProfile);
+								if (ok) {
+									delegatedToShell = true;
+									if (isShellLauncherStub && !hostSync.sawPrimaryWindow()) {
+										queueMicrotask(() => closeImmediately());
+									}
+								}
+								return ok;
 							},
 							onRunFileDialog: (req) => {
 								if (disposed) return Promise.resolve(null);
@@ -4980,6 +5582,884 @@ export function openWin32ExeFromVmDisk(
 	});
 }
 
+interface InSessionDesktopApiOptions {
+	bottomInsetPx?: number;
+}
+
+interface InSessionDesktopHandle {
+	api: DesktopAPI;
+	closeAll: () => void;
+	bringToFront: (el: HTMLElement) => void;
+}
+
+function getEraChromePalette(era: WindowsIconEra): {
+	fontFamily: string;
+	fontSize: string;
+	border: string;
+	frameBg: string;
+	frameShadow: string;
+	borderRadius: string;
+	titleBgActive: string;
+	titleColorActive: string;
+	titleBgInactive: string;
+	titleColorInactive: string;
+	titleHeight: number;
+	isWin31: boolean;
+	isClassic: boolean;
+	isModern: boolean;
+} {
+	switch (era) {
+		case 'win31':
+			return {
+				fontFamily: '"MS Sans Serif", "Tahoma", Arial, sans-serif',
+				fontSize: '11px',
+				border: '1px solid #000000',
+				frameBg: '#c0c0c0',
+				frameShadow:
+					'inset 1px 1px 0 #ffffff, inset -1px -1px 0 #808080, inset 2px 2px 0 #dfdfdf, inset -2px -2px 0 #808080, 2px 2px 0 rgba(0,0,0,0.35)',
+				borderRadius: '0',
+				titleBgActive: '#000080',
+				titleColorActive: '#ffffff',
+				titleBgInactive: '#ffffff',
+				titleColorInactive: '#000000',
+				titleHeight: 20,
+				isWin31: true,
+				isClassic: true,
+				isModern: false,
+			};
+		case 'win95':
+		case 'winnt4':
+			return {
+				fontFamily: '"MS Sans Serif", "Tahoma", Arial, sans-serif',
+				fontSize: '11px',
+				border: '1px solid #000000',
+				frameBg: '#c0c0c0',
+				frameShadow: 'inset 1px 1px 0 #ffffff, inset -1px -1px 0 #808080, 2px 2px 4px rgba(0,0,0,0.35)',
+				borderRadius: '0',
+				titleBgActive: '#000080',
+				titleColorActive: '#ffffff',
+				titleBgInactive: '#808080',
+				titleColorInactive: '#c0c0c0',
+				titleHeight: 20,
+				isWin31: false,
+				isClassic: true,
+				isModern: false,
+			};
+		case 'win98':
+		case 'winme':
+		case 'win2k':
+			return {
+				fontFamily: '"MS Sans Serif", "Tahoma", Arial, sans-serif',
+				fontSize: '11px',
+				border: '1px solid #404040',
+				frameBg: era === 'win98' ? '#c0c0c0' : '#d4d0c8',
+				frameShadow: 'inset 1px 1px 0 #ffffff, inset -1px -1px 0 #808080, 2px 2px 5px rgba(0,0,0,0.35)',
+				borderRadius: '0',
+				titleBgActive:
+					era === 'win98'
+						? 'linear-gradient(to right, #000080, #1084d0)'
+						: 'linear-gradient(to right, #0a246a, #a6caf0)',
+				titleColorActive: '#ffffff',
+				titleBgInactive: 'linear-gradient(to right, #808080, #b5b5b5)',
+				titleColorInactive: '#d4d0c8',
+				titleHeight: 20,
+				isWin31: false,
+				isClassic: true,
+				isModern: false,
+			};
+		case 'winxp':
+			return {
+				fontFamily: '"Tahoma", "MS Sans Serif", sans-serif',
+				fontSize: '11px',
+				border: '2px solid #0054e3',
+				frameBg: '#ece9d8',
+				frameShadow: '0 4px 14px rgba(0,0,0,0.42)',
+				borderRadius: '7px 7px 0 0',
+				titleBgActive: 'linear-gradient(to bottom, #3b93ff 0%, #0058ee 18%, #0050e0 82%, #003cb8 100%)',
+				titleColorActive: '#ffffff',
+				titleBgInactive: 'linear-gradient(to bottom, #8eaee6 0%, #7697e0 100%)',
+				titleColorInactive: '#e5eeff',
+				titleHeight: 26,
+				isWin31: false,
+				isClassic: false,
+				isModern: false,
+			};
+		case 'win7':
+			return {
+				fontFamily: '"Segoe UI", "Tahoma", sans-serif',
+				fontSize: '12px',
+				border: '1px solid rgba(25, 65, 110, 0.72)',
+				frameBg: 'rgba(182, 214, 245, 0.78)',
+				frameShadow: '0 8px 24px rgba(0,0,0,0.45), inset 0 1px 0 rgba(255,255,255,0.7)',
+				borderRadius: '6px 6px 2px 2px',
+				titleBgActive: 'linear-gradient(to bottom, rgba(220,238,255,0.85), rgba(162,204,242,0.75))',
+				titleColorActive: '#000000',
+				titleBgInactive: 'rgba(218, 232, 244, 0.65)',
+				titleColorInactive: '#333333',
+				titleHeight: 26,
+				isWin31: false,
+				isClassic: false,
+				isModern: true,
+			};
+		case 'win81':
+			return {
+				fontFamily: '"Segoe UI", sans-serif',
+				fontSize: '12px',
+				border: '1px solid #1b82c4',
+				frameBg: '#ffffff',
+				frameShadow: '0 4px 16px rgba(0,0,0,0.32)',
+				borderRadius: '0',
+				titleBgActive: '#1b82c4',
+				titleColorActive: '#ffffff',
+				titleBgInactive: '#ebebeb',
+				titleColorInactive: '#555555',
+				titleHeight: 28,
+				isWin31: false,
+				isClassic: false,
+				isModern: true,
+			};
+		case 'win10':
+			return {
+				fontFamily: '"Segoe UI", sans-serif',
+				fontSize: '12px',
+				border: '1px solid #0078d7',
+				frameBg: '#ffffff',
+				frameShadow: '0 6px 20px rgba(0,0,0,0.34)',
+				borderRadius: '0',
+				titleBgActive: '#ffffff',
+				titleColorActive: '#000000',
+				titleBgInactive: '#f5f5f5',
+				titleColorInactive: '#666666',
+				titleHeight: 29,
+				isWin31: false,
+				isClassic: false,
+				isModern: true,
+			};
+		case 'win11':
+		default:
+			return {
+				fontFamily: '"Segoe UI Variable", "Segoe UI", sans-serif',
+				fontSize: '12px',
+				border: '1px solid rgba(0,0,0,0.18)',
+				frameBg: 'rgba(243, 243, 243, 0.96)',
+				frameShadow: '0 10px 28px rgba(0,0,0,0.32)',
+				borderRadius: '8px',
+				titleBgActive: 'rgba(243, 243, 243, 0.96)',
+				titleColorActive: '#111111',
+				titleBgInactive: 'rgba(248, 248, 248, 0.92)',
+				titleColorInactive: '#666666',
+				titleHeight: 32,
+				isWin31: false,
+				isClassic: false,
+				isModern: true,
+			};
+	}
+}
+
+function createInSessionDesktopApi(
+	outerApi: DesktopAPI,
+	stage: HTMLElement,
+	era: WindowsIconEra,
+	options?: InSessionDesktopApiOptions,
+): InSessionDesktopHandle {
+	const bottomInsetPx = options?.bottomInsetPx ?? 0;
+	const palette = getEraChromePalette(era);
+
+	if (era === 'win31') {
+		stage.classList.add('vo-win31-session');
+		if (!stage.querySelector('style[data-win31-session-style]')) {
+			const styleEl = document.createElement('style');
+			styleEl.dataset.win31SessionStyle = '1';
+			styleEl.textContent = [
+				'.vo-win31-session .w32-dwm-titlebar, .vo-win31-session .w32-dwm-glass-sheet { display: none !important; }',
+				'.vo-win31-session .w32-dwm-win { border: none !important; box-shadow: none !important; background: transparent !important; border-radius: 0 !important; }',
+				'.vo-win31-session .w32-dwm-client { border: none !important; }',
+			].join('\n');
+			stage.appendChild(styleEl);
+		}
+	}
+
+	let zCounter = 120;
+	let cascadeIndex = 0;
+
+	interface ManagedWinEntry {
+		el: HTMLElement;
+		setFocused: (focused: boolean) => void;
+		close: () => void;
+	}
+	const managedWins = new Set<ManagedWinEntry>();
+
+	// Minimized icons strip along bottom of desktop stage (classic Win3.1 minimized desktop icons).
+	const minStrip = document.createElement('div');
+	minStrip.style.position = 'absolute';
+	minStrip.style.left = '10px';
+	minStrip.style.right = '10px';
+	minStrip.style.bottom = `${bottomInsetPx + 8}px`;
+	minStrip.style.display = 'flex';
+	minStrip.style.flexWrap = 'wrap';
+	minStrip.style.gap = '12px';
+	minStrip.style.pointerEvents = 'none';
+	minStrip.style.zIndex = '95';
+	stage.appendChild(minStrip);
+
+	const focusEntry = (target: ManagedWinEntry | null): void => {
+		for (const entry of managedWins) {
+			const active = entry === target;
+			entry.setFocused(active);
+			if (active) {
+				entry.el.style.zIndex = String(++zCounter);
+			}
+		}
+	};
+
+	const bringToFront = (el: HTMLElement): void => {
+		el.style.zIndex = String(++zCounter);
+		for (const entry of managedWins) {
+			entry.setFocused(entry.el === el);
+		}
+	};
+
+	const sessionApi: DesktopAPI = {
+		...outerApi,
+		openWindow(spec) {
+			const stageW = Math.max(480, stage.clientWidth || 1024);
+			const stageH = Math.max(320, (stage.clientHeight || 680) - bottomInsetPx);
+			const wantW = Math.min(Math.max(spec.minWidth ?? 240, spec.width ?? 640), Math.max(260, stageW - 16));
+			const wantH = Math.min(Math.max(spec.minHeight ?? 160, spec.height ?? 440), Math.max(180, stageH - 16));
+
+			const offsetStep = (cascadeIndex++ % 7) * 26;
+			let initLeft = spec.x ?? (spec.position === 'center' ? Math.round((stageW - wantW) / 2) : 34 + offsetStep);
+			let initTop = spec.y ?? (spec.position === 'center' ? Math.round((stageH - wantH) / 2) : 24 + offsetStep);
+			initLeft = Math.max(4, Math.min(Math.max(4, stageW - wantW - 4), initLeft));
+			initTop = Math.max(4, Math.min(Math.max(4, stageH - wantH - 4), initTop));
+
+			// Inside Win3.1 sessions, always wrap in authentic Win3.1 chrome (even for frameless DWM apps).
+			const useNativeFrame = era === 'win31' || !spec.frameless;
+
+			const winEl = document.createElement('div');
+			winEl.style.position = 'absolute';
+			winEl.style.left = `${initLeft}px`;
+			winEl.style.top = `${initTop}px`;
+			winEl.style.width = `${wantW}px`;
+			winEl.style.height = `${wantH}px`;
+			winEl.style.minWidth = `${spec.minWidth ?? 200}px`;
+			winEl.style.minHeight = `${spec.minHeight ?? 140}px`;
+			winEl.style.display = 'flex';
+			winEl.style.flexDirection = 'column';
+			winEl.style.boxSizing = 'border-box';
+			winEl.style.zIndex = String(++zCounter);
+			winEl.style.fontFamily = palette.fontFamily;
+			winEl.style.fontSize = palette.fontSize;
+
+			if (useNativeFrame) {
+				winEl.style.background = palette.frameBg;
+				winEl.style.border = palette.border;
+				winEl.style.boxShadow = palette.frameShadow;
+				winEl.style.borderRadius = palette.borderRadius;
+				winEl.style.padding = palette.isWin31 ? '3px' : palette.isClassic ? '2px' : '0';
+				winEl.style.overflow = 'hidden';
+				if (era === 'win7') {
+					winEl.style.backdropFilter = 'blur(8px)';
+				}
+			} else {
+				winEl.style.background = 'transparent';
+				winEl.style.overflow = 'visible';
+			}
+
+			let titleText = spec.title;
+			let iconSrc = spec.icon || getWindowsEraIcon(era, 'executable');
+			let focused = true;
+			let maximized = false;
+			let minimized = false;
+			let keepAbove = false;
+			let closed = false;
+			let cleanupFn: (() => void) | void;
+			let savedRect = { left: initLeft, top: initTop, width: wantW, height: wantH };
+			const stateListeners = new Set<(state: { maximized: boolean; focused: boolean }) => void>();
+
+			const emitState = (): void => {
+				for (const listener of stateListeners) {
+					try {
+						listener({ maximized, focused });
+					} catch {
+						// Ignore listener error.
+					}
+				}
+			};
+
+			// Minimized icon button on stage strip.
+			const minIconBtn = document.createElement('button');
+			minIconBtn.type = 'button';
+			minIconBtn.style.pointerEvents = 'auto';
+			minIconBtn.style.display = 'none';
+			minIconBtn.style.flexDirection = 'column';
+			minIconBtn.style.alignItems = 'center';
+			minIconBtn.style.gap = '2px';
+			minIconBtn.style.width = '76px';
+			minIconBtn.style.padding = '2px';
+			minIconBtn.style.border = 'none';
+			minIconBtn.style.background = 'transparent';
+			minIconBtn.style.cursor = 'pointer';
+			minIconBtn.style.fontFamily = palette.fontFamily;
+			minIconBtn.style.fontSize = '11px';
+			minIconBtn.style.color = '#ffffff';
+
+			const minIconImg = document.createElement('img');
+			minIconImg.src = iconSrc;
+			minIconImg.width = 28;
+			minIconImg.height = 28;
+			minIconImg.alt = '';
+			minIconImg.style.imageRendering = palette.isClassic ? 'pixelated' : 'auto';
+			minIconImg.draggable = false;
+
+			const minIconLbl = document.createElement('span');
+			minIconLbl.textContent = titleText;
+			minIconLbl.style.background = palette.isWin31 ? '#000080' : 'rgba(0,0,0,0.65)';
+			minIconLbl.style.color = '#ffffff';
+			minIconLbl.style.padding = '0 3px';
+			minIconLbl.style.maxWidth = '74px';
+			minIconLbl.style.overflow = 'hidden';
+			minIconLbl.style.textOverflow = 'ellipsis';
+			minIconLbl.style.whiteSpace = 'nowrap';
+
+			minIconBtn.append(minIconImg, minIconLbl);
+			minStrip.appendChild(minIconBtn);
+
+			let titleBarEl: HTMLDivElement | null = null;
+			let titleSpanEl: HTMLSpanElement | null = null;
+			let titleIconEl: HTMLImageElement | null = null;
+			let maxBtnEl: HTMLButtonElement | null = null;
+			const controlsEl = document.createElement('div');
+			controlsEl.style.display = 'flex';
+			controlsEl.style.alignItems = 'center';
+			controlsEl.style.gap = palette.isWin31 ? '0' : '2px';
+			controlsEl.style.flexShrink = '0';
+
+			const contentEl = document.createElement('div');
+			contentEl.style.position = 'relative';
+			contentEl.style.flex = '1';
+			contentEl.style.minHeight = '0';
+			contentEl.style.width = '100%';
+			contentEl.style.overflow = 'hidden';
+			contentEl.style.display = 'flex';
+			contentEl.style.flexDirection = 'column';
+			if (useNativeFrame) {
+				contentEl.style.background = palette.isClassic ? '#c0c0c0' : '#ffffff';
+			}
+
+			const makeFrameBtn = (glyph: string, label: string, isClose = false): HTMLButtonElement => {
+				const btn = document.createElement('button');
+				btn.type = 'button';
+				btn.title = label;
+				btn.setAttribute('aria-label', label);
+				btn.textContent = glyph;
+				btn.style.cursor = 'pointer';
+				btn.style.padding = '0';
+				btn.style.margin = '0';
+				btn.style.flexShrink = '0';
+				btn.style.fontFamily = palette.fontFamily;
+				if (palette.isWin31) {
+					btn.style.width = '20px';
+					btn.style.height = '19px';
+					btn.style.border = '1px solid #000000';
+					btn.style.borderTop = 'none';
+					btn.style.borderBottom = 'none';
+					btn.style.background = '#c0c0c0';
+					btn.style.color = '#000000';
+					btn.style.fontSize = '10px';
+					btn.style.fontWeight = '700';
+					btn.style.lineHeight = '1';
+					btn.style.boxShadow = 'inset 1px 1px 0 #ffffff, inset -1px -1px 0 #808080';
+				} else if (palette.isClassic) {
+					btn.style.width = '16px';
+					btn.style.height = '14px';
+					btn.style.border = '1px solid #404040';
+					btn.style.background = '#c0c0c0';
+					btn.style.color = '#000000';
+					btn.style.fontSize = '10px';
+					btn.style.fontWeight = '700';
+					btn.style.lineHeight = '1';
+					btn.style.boxShadow = 'inset 1px 1px 0 #ffffff, inset -1px -1px 0 #808080';
+				} else if (era === 'winxp') {
+					btn.style.width = '21px';
+					btn.style.height = '21px';
+					btn.style.border = '1px solid #ffffff';
+					btn.style.borderRadius = '3px';
+					btn.style.background = isClose
+						? 'linear-gradient(to bottom, #e86b56, #c8331c)'
+						: 'linear-gradient(to bottom, #5596f8, #225ad9)';
+					btn.style.color = '#ffffff';
+					btn.style.fontSize = '11px';
+					btn.style.fontWeight = '700';
+					btn.style.lineHeight = '1';
+				} else {
+					btn.style.width = '32px';
+					btn.style.height = `${palette.titleHeight}px`;
+					btn.style.border = 'none';
+					btn.style.background = 'transparent';
+					btn.style.color = palette.titleColorActive;
+					btn.style.fontSize = '12px';
+					btn.addEventListener('mouseenter', () => {
+						btn.style.background = isClose ? '#e81123' : 'rgba(128,128,128,0.22)';
+						if (isClose) btn.style.color = '#ffffff';
+					});
+					btn.addEventListener('mouseleave', () => {
+						btn.style.background = 'transparent';
+						btn.style.color = focused ? palette.titleColorActive : palette.titleColorInactive;
+					});
+				}
+				btn.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+				return btn;
+			};
+
+			const bindDragOnHandle = (handle: HTMLElement): (() => void) => {
+				const onDown = (ev: PointerEvent): void => {
+					if (ev.button !== 0 || maximized) return;
+					if ((ev.target as HTMLElement)?.closest('button')) return;
+					ev.preventDefault();
+					focusEntry(entry);
+					const sx = ev.clientX;
+					const sy = ev.clientY;
+					const ol = winEl.offsetLeft;
+					const ot = winEl.offsetTop;
+					const onMove = (me: PointerEvent): void => {
+						const curW = Math.max(320, stage.clientWidth);
+						const curH = Math.max(200, stage.clientHeight - bottomInsetPx);
+						const nl = Math.max(-winEl.offsetWidth + 80, Math.min(curW - 80, ol + (me.clientX - sx)));
+						const nt = Math.max(0, Math.min(curH - 28, ot + (me.clientY - sy)));
+						winEl.style.left = `${nl}px`;
+						winEl.style.top = `${nt}px`;
+					};
+					const onUp = (): void => {
+						window.removeEventListener('pointermove', onMove);
+						window.removeEventListener('pointerup', onUp);
+					};
+					window.addEventListener('pointermove', onMove);
+					window.addEventListener('pointerup', onUp);
+				};
+				handle.addEventListener('pointerdown', onDown);
+				return () => handle.removeEventListener('pointerdown', onDown);
+			};
+
+			const restoreFromMinimized = (): void => {
+				minimized = false;
+				winEl.style.display = 'flex';
+				minIconBtn.style.display = 'none';
+				focusEntry(entry);
+			};
+
+			minIconBtn.addEventListener('click', restoreFromMinimized);
+			minIconBtn.addEventListener('dblclick', restoreFromMinimized);
+
+			const doMinimize = (): void => {
+				minimized = true;
+				winEl.style.display = 'none';
+				minIconBtn.style.display = 'flex';
+				focused = false;
+				emitState();
+			};
+
+			const doToggleMaximize = (): void => {
+				if (spec.resizable === false) return;
+				if (!maximized) {
+					savedRect = {
+						left: winEl.offsetLeft,
+						top: winEl.offsetTop,
+						width: winEl.offsetWidth,
+						height: winEl.offsetHeight,
+					};
+					winEl.style.left = '0px';
+					winEl.style.top = '0px';
+					winEl.style.width = '100%';
+					winEl.style.height = bottomInsetPx > 0 ? `calc(100% - ${bottomInsetPx}px)` : '100%';
+					maximized = true;
+					if (maxBtnEl) maxBtnEl.textContent = palette.isWin31 ? '\u25c6' : '\u2750';
+				} else {
+					winEl.style.left = `${savedRect.left}px`;
+					winEl.style.top = `${savedRect.top}px`;
+					winEl.style.width = `${savedRect.width}px`;
+					winEl.style.height = `${savedRect.height}px`;
+					maximized = false;
+					if (maxBtnEl) maxBtnEl.textContent = palette.isWin31 ? '\u25b2' : '\u25a1';
+				}
+				emitState();
+			};
+
+			const doClose = (): void => {
+				if (closed) return;
+				if (spec.beforeClose && !spec.beforeClose()) return;
+				closed = true;
+				managedWins.delete(entry);
+				try {
+					cleanupFn?.();
+				} catch {
+					// Ignore cleanup errors.
+				}
+				minIconBtn.remove();
+				winEl.remove();
+			};
+
+			if (useNativeFrame) {
+				titleBarEl = document.createElement('div');
+				titleBarEl.style.display = 'flex';
+				titleBarEl.style.alignItems = 'center';
+				titleBarEl.style.height = `${palette.titleHeight}px`;
+				titleBarEl.style.background = palette.titleBgActive;
+				titleBarEl.style.color = palette.titleColorActive;
+				titleBarEl.style.fontWeight = palette.isModern ? '400' : '700';
+				titleBarEl.style.fontSize = palette.isWin31 ? '12px' : palette.fontSize;
+				titleBarEl.style.cursor = 'move';
+				titleBarEl.style.flexShrink = '0';
+				titleBarEl.style.userSelect = 'none';
+				if (palette.isWin31) {
+					titleBarEl.style.borderBottom = '1px solid #000000';
+				} else if (palette.isClassic) {
+					titleBarEl.style.padding = '0 3px';
+					titleBarEl.style.gap = '4px';
+				} else {
+					titleBarEl.style.paddingLeft = '8px';
+					titleBarEl.style.gap = '6px';
+				}
+
+				if (palette.isWin31) {
+					const sysBtn = makeFrameBtn('\u2015', 'System Menu (Double-click to Close)');
+					sysBtn.style.borderLeft = 'none';
+					sysBtn.addEventListener('dblclick', (ev) => {
+						ev.stopPropagation();
+						doClose();
+					});
+					sysBtn.addEventListener('click', (ev) => {
+						ev.stopPropagation();
+						doClose();
+					});
+
+					titleSpanEl = document.createElement('span');
+					titleSpanEl.textContent = titleText;
+					titleSpanEl.style.flex = '1';
+					titleSpanEl.style.textAlign = 'center';
+					titleSpanEl.style.overflow = 'hidden';
+					titleSpanEl.style.textOverflow = 'ellipsis';
+					titleSpanEl.style.whiteSpace = 'nowrap';
+					titleSpanEl.style.padding = '0 6px';
+
+					const minB = makeFrameBtn('\u25bc', 'Minimize');
+					minB.addEventListener('click', (ev) => {
+						ev.stopPropagation();
+						doMinimize();
+					});
+					controlsEl.appendChild(minB);
+
+					if (spec.resizable !== false) {
+						maxBtnEl = makeFrameBtn('\u25b2', 'Maximize');
+						maxBtnEl.style.borderRight = 'none';
+						maxBtnEl.addEventListener('click', (ev) => {
+							ev.stopPropagation();
+							doToggleMaximize();
+						});
+						controlsEl.appendChild(maxBtnEl);
+					} else {
+						minB.style.borderRight = 'none';
+					}
+
+					titleBarEl.append(sysBtn, titleSpanEl, controlsEl);
+				} else {
+					titleIconEl = document.createElement('img');
+					titleIconEl.src = iconSrc;
+					titleIconEl.width = 16;
+					titleIconEl.height = 16;
+					titleIconEl.alt = '';
+					titleIconEl.style.flexShrink = '0';
+					titleIconEl.style.imageRendering = palette.isClassic ? 'pixelated' : 'auto';
+					titleIconEl.draggable = false;
+
+					titleSpanEl = document.createElement('span');
+					titleSpanEl.textContent = titleText;
+					titleSpanEl.style.flex = '1';
+					titleSpanEl.style.overflow = 'hidden';
+					titleSpanEl.style.textOverflow = 'ellipsis';
+					titleSpanEl.style.whiteSpace = 'nowrap';
+
+					const minB = makeFrameBtn('_', 'Minimize');
+					minB.addEventListener('click', (ev) => {
+						ev.stopPropagation();
+						doMinimize();
+					});
+					controlsEl.appendChild(minB);
+
+					if (spec.resizable !== false) {
+						maxBtnEl = makeFrameBtn('\u25a1', 'Maximize');
+						maxBtnEl.addEventListener('click', (ev) => {
+							ev.stopPropagation();
+							doToggleMaximize();
+						});
+						controlsEl.appendChild(maxBtnEl);
+					}
+
+					const closeB = makeFrameBtn('\u00d7', 'Close', true);
+					closeB.addEventListener('click', (ev) => {
+						ev.stopPropagation();
+						doClose();
+					});
+					controlsEl.appendChild(closeB);
+
+					titleBarEl.append(titleIconEl, titleSpanEl, controlsEl);
+				}
+
+				bindDragOnHandle(titleBarEl);
+				titleBarEl.addEventListener('dblclick', (ev) => {
+					if ((ev.target as HTMLElement)?.closest('button')) return;
+					doToggleMaximize();
+				});
+				winEl.appendChild(titleBarEl);
+			}
+
+			winEl.appendChild(contentEl);
+
+			if (spec.resizable !== false) {
+				const grip = document.createElement('div');
+				grip.style.position = 'absolute';
+				grip.style.right = '0';
+				grip.style.bottom = '0';
+				grip.style.width = '12px';
+				grip.style.height = '12px';
+				grip.style.cursor = 'nwse-resize';
+				grip.style.zIndex = '40';
+				grip.addEventListener('pointerdown', (ev) => {
+					if (maximized) return;
+					ev.preventDefault();
+					ev.stopPropagation();
+					focusEntry(entry);
+					const sx = ev.clientX;
+					const sy = ev.clientY;
+					const ow = winEl.offsetWidth;
+					const oh = winEl.offsetHeight;
+					const onMove = (me: PointerEvent): void => {
+						const curW = Math.max(320, stage.clientWidth);
+						const curH = Math.max(200, stage.clientHeight - bottomInsetPx);
+						const nw = Math.max(spec.minWidth ?? 200, Math.min(curW - winEl.offsetLeft, ow + (me.clientX - sx)));
+						const nh = Math.max(spec.minHeight ?? 140, Math.min(curH - winEl.offsetTop, oh + (me.clientY - sy)));
+						winEl.style.width = `${nw}px`;
+						winEl.style.height = `${nh}px`;
+					};
+					const onUp = (): void => {
+						window.removeEventListener('pointermove', onMove);
+						window.removeEventListener('pointerup', onUp);
+					};
+					window.addEventListener('pointermove', onMove);
+					window.addEventListener('pointerup', onUp);
+				});
+				winEl.appendChild(grip);
+			}
+
+			const entry: ManagedWinEntry = {
+				el: winEl,
+				setFocused(isActive) {
+					focused = isActive;
+					if (titleBarEl) {
+						titleBarEl.style.background = isActive ? palette.titleBgActive : palette.titleBgInactive;
+						titleBarEl.style.color = isActive ? palette.titleColorActive : palette.titleColorInactive;
+					}
+					emitState();
+				},
+				close: doClose,
+			};
+
+			managedWins.add(entry);
+			winEl.addEventListener('pointerdown', () => focusEntry(entry));
+			stage.appendChild(winEl);
+			focusEntry(entry);
+
+			const desktopWin: DesktopWindow = {
+				element: winEl,
+				content: contentEl,
+				controls: controlsEl,
+				setTitle(nextTitle: string) {
+					titleText = nextTitle;
+					if (titleSpanEl) titleSpanEl.textContent = nextTitle;
+					minIconLbl.textContent = nextTitle;
+				},
+				setIcon(nextIcon: string) {
+					iconSrc = nextIcon;
+					if (titleIconEl) titleIconEl.src = nextIcon;
+					minIconImg.src = nextIcon;
+				},
+				setAppId() {},
+				setSize(w: number, h: number) {
+					if (maximized) return;
+					const curW = Math.max(320, stage.clientWidth);
+					const curH = Math.max(200, stage.clientHeight - bottomInsetPx);
+					winEl.style.width = `${Math.max(spec.minWidth ?? 160, Math.min(curW - 8, w))}px`;
+					winEl.style.height = `${Math.max(spec.minHeight ?? 120, Math.min(curH - 8, h))}px`;
+				},
+				setGeometryHints() {},
+				attachClientPaint() {
+					return {
+						beginFrame() {
+							return undefined;
+						},
+						presentComplete() {
+							return false;
+						},
+						invalidate() {},
+						dispose() {},
+					};
+				},
+				focus() {
+					if (minimized) restoreFromMinimized();
+					else focusEntry(entry);
+				},
+				minimize: doMinimize,
+				toggleMaximize: doToggleMaximize,
+				isMaximized: () => maximized,
+				isFocused: () => focused,
+				onStateChange(listener) {
+					stateListeners.add(listener);
+					return () => stateListeners.delete(listener);
+				},
+				bindDrag: bindDragOnHandle,
+				beginMoveResize() {},
+				setKeepAbove(above: boolean) {
+					keepAbove = above;
+					if (keepAbove) winEl.style.zIndex = String(++zCounter + 200);
+				},
+				isKeepAbove: () => keepAbove,
+				bindTitlebar(handle: HTMLElement) {
+					const unbindDrag = bindDragOnHandle(handle);
+					const onDbl = (ev: MouseEvent): void => {
+						if ((ev.target as HTMLElement)?.closest('button')) return;
+						doToggleMaximize();
+					};
+					handle.addEventListener('dblclick', onDbl);
+					return () => {
+						unbindDrag();
+						handle.removeEventListener('dblclick', onDbl);
+					};
+				},
+				close: doClose,
+				setBounds(left: number, top: number, width: number, height: number) {
+					if (maximized) return;
+					winEl.style.left = `${Math.max(0, left)}px`;
+					winEl.style.top = `${Math.max(0, top)}px`;
+					winEl.style.width = `${Math.max(160, width)}px`;
+					winEl.style.height = `${Math.max(120, height)}px`;
+				},
+				moveBy(dx: number, dy: number) {
+					if (maximized) return;
+					winEl.style.left = `${winEl.offsetLeft + dx}px`;
+					winEl.style.top = `${winEl.offsetTop + dy}px`;
+				},
+				setTransientFor() {},
+				setModal() {},
+			};
+
+			cleanupFn = spec.render(desktopWin);
+			return desktopWin;
+		},
+	};
+
+	return {
+		api: sessionApi,
+		closeAll() {
+			for (const entry of [...managedWins]) {
+				entry.close();
+			}
+			minStrip.remove();
+		},
+		bringToFront,
+	};
+}
+
+function createWinlogonSplashOverlay(
+	stage: HTMLElement,
+	era: WindowsIconEra,
+	title: string,
+	statusText = 'Loading your personal settings...',
+): { dismiss: () => void } {
+	const overlay = document.createElement('div');
+	overlay.style.position = 'absolute';
+	overlay.style.inset = '0';
+	overlay.style.zIndex = '99950';
+	overlay.style.display = 'flex';
+	overlay.style.flexDirection = 'column';
+	overlay.style.alignItems = 'center';
+	overlay.style.justifyContent = 'center';
+	overlay.style.transition = 'opacity 180ms ease-out';
+	overlay.style.userSelect = 'none';
+
+	if (era === 'winxp') {
+		overlay.style.background = '#5a7edc';
+		overlay.style.fontFamily = '"Tahoma", "Franklin Gothic Medium", sans-serif';
+		overlay.innerHTML = [
+			'<div style="position:absolute;top:0;left:0;right:0;height:68px;background:#00309c;border-bottom:2px solid #f79646;"></div>',
+			'<div style="position:relative;text-align:center;color:#ffffff;">',
+			'<div style="font-size:40px;font-weight:700;font-style:italic;letter-spacing:1px;text-shadow:2px 2px 3px rgba(0,0,0,0.4);">welcome</div>',
+			`<div style="margin-top:8px;font-size:12px;opacity:0.92;">${statusText}</div>`,
+			'</div>',
+			'<div style="position:absolute;bottom:0;left:0;right:0;height:56px;background:#00309c;border-top:2px solid #8eb1f0;"></div>',
+		].join('');
+	} else if (era === 'win7') {
+		overlay.style.background = 'radial-gradient(circle at 50% 45%, #2b86d6 0%, #104986 65%, #072244 100%)';
+		overlay.style.fontFamily = '"Segoe UI", sans-serif';
+		overlay.style.color = '#ffffff';
+		overlay.innerHTML = [
+			'<div style="display:flex;align-items:center;gap:14px;">',
+			'<div style="width:24px;height:24px;border-radius:50%;border:3px solid rgba(255,255,255,0.3);border-top-color:#7be0ff;"></div>',
+			'<div style="font-size:28px;font-weight:300;text-shadow:0 1px 4px rgba(0,0,0,0.45);">Welcome</div>',
+			'</div>',
+			`<div style="margin-top:10px;font-size:12px;opacity:0.88;">${title}</div>`,
+		].join('');
+	} else if (era === 'win81' || era === 'win10' || era === 'win11') {
+		overlay.style.background = era === 'win11' ? '#0f2544' : '#0067b8';
+		overlay.style.fontFamily = '"Segoe UI Variable", "Segoe UI", sans-serif';
+		overlay.style.color = '#ffffff';
+		overlay.innerHTML = [
+			'<div style="width:76px;height:76px;border-radius:50%;background:rgba(255,255,255,0.16);border:2px solid rgba(255,255,255,0.45);display:flex;align-items:center;justify-content:center;font-size:30px;font-weight:300;margin-bottom:14px;">A</div>',
+			'<div style="font-size:22px;font-weight:300;margin-bottom:6px;">Administrator</div>',
+			'<div style="font-size:14px;opacity:0.9;">Welcome</div>',
+		].join('');
+	} else if (era === 'win31') {
+		overlay.style.background = '#008080';
+		overlay.style.fontFamily = '"MS Sans Serif", "Tahoma", Arial, sans-serif';
+		overlay.innerHTML = [
+			'<div style="width:320px;background:#c0c0c0;border:1px solid #000;box-shadow:inset 1px 1px 0 #fff, inset -1px -1px 0 #808080, 3px 3px 0 rgba(0,0,0,0.35);padding:3px;">',
+			`<div style="background:#000080;color:#fff;font-weight:700;font-size:12px;text-align:center;padding:3px 6px;border-bottom:1px solid #000;">${title}</div>`,
+			'<div style="background:#ffffff;padding:18px 16px;text-align:center;color:#000;font-size:12px;">',
+			`<div style="font-weight:700;margin-bottom:6px;">Microsoft ${title}</div>`,
+			`<div style="font-size:11px;color:#000080;">${statusText}</div>`,
+			'</div></div>',
+		].join('');
+	} else {
+		// Classic Winlogon dialog for Windows 95 / 98 / ME / NT 4.0 / 2000.
+		overlay.style.background = era === 'win2k' ? '#3a6ea5' : '#008080';
+		overlay.style.fontFamily = '"MS Sans Serif", "Tahoma", Arial, sans-serif';
+		const barBg =
+			era === 'win2k'
+				? 'linear-gradient(to right, #0a246a, #a6caf0)'
+				: era === 'win98' || era === 'winme'
+					? 'linear-gradient(to right, #000080, #1084d0)'
+					: '#000080';
+		overlay.innerHTML = [
+			'<div style="width:340px;background:#d4d0c8;border:1px solid #000;box-shadow:inset 1px 1px 0 #fff, inset -1px -1px 0 #808080, 2px 2px 6px rgba(0,0,0,0.35);padding:2px;">',
+			`<div style="background:${barBg};color:#fff;font-weight:700;font-size:11px;padding:3px 6px;">${title}</div>`,
+			'<div style="padding:16px 14px;color:#000;font-size:11px;">',
+			`<div style="font-weight:700;margin-bottom:6px;">${title}</div>`,
+			`<div>${statusText}</div>`,
+			'</div></div>',
+		].join('');
+	}
+
+	stage.appendChild(overlay);
+	let dismissed = false;
+	return {
+		dismiss() {
+			if (dismissed) return;
+			dismissed = true;
+			overlay.style.opacity = '0';
+			setTimeout(() => overlay.remove(), 190);
+		},
+	};
+}
+
 interface RealExplorerDesktopConfig {
 	title: string;
 	desktopColor: string;
@@ -5001,31 +6481,31 @@ const REAL_EXPLORER_DESKTOP_CONFIGS: Readonly<Record<Win32CompatProfile, RealExp
 		windowsDir: 'C:\\WINDOWS',
 	},
 	winme: {
-		title: 'Windows Millennium Edition',
+		title: 'Windows ME',
 		desktopColor: '#008080',
 		wallpaperUrl: null,
 		windowsDir: 'C:\\WINDOWS',
 	},
 	winnt4: {
-		title: 'Windows NT 4.0 Workstation',
+		title: 'Windows NT 4.0',
 		desktopColor: '#008080',
 		wallpaperUrl: null,
 		windowsDir: 'C:\\WINNT',
 	},
 	win2k: {
-		title: 'Windows 2000 Professional',
+		title: 'Windows 2000',
 		desktopColor: '#3A6EA5',
 		wallpaperUrl: null,
 		windowsDir: 'C:\\WINNT',
 	},
 	winxp: {
-		title: 'Windows XP Professional',
+		title: 'Windows XP',
 		desktopColor: '#3B6EA5',
 		wallpaperUrl: '/icons/windows-real/wallpapers/winxp-bliss.jpg',
 		windowsDir: 'C:\\WINDOWS',
 	},
 	win7: {
-		title: 'Windows 7 Ultimate',
+		title: 'Windows 7',
 		desktopColor: '#1B5E9E',
 		wallpaperUrl: '/icons/windows-real/wallpapers/win7-img0.jpg',
 		windowsDir: 'C:\\Windows',
@@ -5059,6 +6539,8 @@ interface ProgmanAppItem {
 	command: string;
 	icon: string;
 	portableAppId?: string;
+	win31Applet?: 'winfile' | 'clock' | 'calendar' | 'cardfile';
+	folderPath?: string;
 }
 
 interface ProgmanGroupDef {
@@ -5082,59 +6564,61 @@ interface RealProgmanDesktopConfig {
 function buildProgmanGroupsForEdition(edition: RealProgmanDesktopEdition): readonly ProgmanGroupDef[] {
 	const isNt = edition === 'winnt31' || edition === 'winnt351';
 	const isWin30OrEarlier = edition === 'win20' || edition === 'win30';
+	const w31 = (role: WindowsEraIconRole): string => getWindowsEraIcon('win31', role);
+
 	const mainItems: ProgmanAppItem[] = [
-		{ label: 'File Manager', command: 'explorer.exe', icon: `${WINXP_ICON_BASE_URL}/system-file-manager.png` },
-		{ label: 'Control Panel', command: 'control.exe', icon: `${WINXP_ICON_BASE_URL}/applications-system.png` },
-		{ label: 'Print Manager', command: 'control.exe', icon: `${WINXP_ICON_BASE_URL}/printer.png` },
-		{ label: 'Clipboard Viewer', command: 'clipbrd.exe', icon: `${WINXP_ICON_BASE_URL}/edit-paste.png` },
+		{ label: 'File Manager', command: 'winfile.exe', win31Applet: 'winfile', icon: w31('file-manager') },
+		{ label: 'Control Panel', command: 'control.exe', icon: w31('control-panel') },
+		{ label: 'Print Manager', command: 'control.exe', icon: w31('printer') },
+		{ label: 'Clipboard Viewer', command: 'clipbrd.exe', icon: w31('clipboard') },
 		{
 			label: isNt ? 'Command Prompt' : 'MS-DOS Prompt',
 			command: 'cmd.exe',
-			icon: `${WINXP_ICON_BASE_URL}/utilities-terminal.png`,
+			icon: w31('terminal'),
 		},
-		{ label: 'Windows Setup', command: 'winver.exe', icon: `${WINXP_ICON_BASE_URL}/applications-system.png` },
-		{ label: 'Read Me', command: 'notepad.exe', icon: `${WINXP_ICON_BASE_URL}/accessories-text-editor.png` },
+		{ label: 'Windows Setup', command: 'winver.exe', icon: w31('setup') },
+		{ label: 'Read Me', command: 'notepad.exe C:\\WINDOWS\\README.WRI', icon: w31('notepad') },
 	];
 	if (isNt) {
 		mainItems.push(
-			{ label: 'Registry Editor', command: 'regedit.exe', icon: `${WINXP_ICON_BASE_URL}/applications-system.png` },
-			{ label: 'Task Manager', command: 'taskmgr.exe', icon: `${WINXP_ICON_BASE_URL}/utilities-system-monitor.png` },
+			{ label: 'Registry Editor', command: 'regedit.exe', icon: w31('regedit') },
+			{ label: 'Task Manager', command: 'taskmgr.exe', icon: w31('taskmgr') },
 		);
 	}
 
 	const accessoriesItems: ProgmanAppItem[] = [
-		{ label: 'Notepad', command: 'notepad.exe', icon: `${WINXP_ICON_BASE_URL}/accessories-text-editor.png` },
-		{ label: 'Write', command: 'wordpad.exe', icon: `${WINXP_ICON_BASE_URL}/application-rtf.png` },
-		{ label: 'Paintbrush', command: 'mspaint.exe', icon: `${WINXP_ICON_BASE_URL}/applications-graphics.png` },
-		{ label: 'Calculator', command: 'calc.exe', icon: `${WINXP_ICON_BASE_URL}/accessories-calculator.png` },
-		{ label: 'Calendar', command: 'notepad.exe', icon: `${WINXP_ICON_BASE_URL}/office-calendar.png` },
-		{ label: 'Cardfile', command: 'notepad.exe', icon: `${WINXP_ICON_BASE_URL}/x-office-address-book.png` },
-		{ label: 'Clock', command: 'winver.exe', icon: `${WINXP_ICON_BASE_URL}/preferences-system-time.png` },
-		{ label: 'Character Map', command: 'charmap.exe', icon: `${WINXP_ICON_BASE_URL}/accessories-character-map.png` },
+		{ label: 'Write', command: 'wordpad.exe', icon: w31('write') },
+		{ label: 'Paintbrush', command: 'mspaint.exe', icon: w31('paint') },
+		{ label: 'Notepad', command: 'notepad.exe', icon: w31('notepad') },
+		{ label: 'Calculator', command: 'calc.exe', icon: w31('calc') },
+		{ label: 'Calendar', command: 'calendar.exe', win31Applet: 'calendar', icon: w31('calendar') },
+		{ label: 'Cardfile', command: 'cardfile.exe', win31Applet: 'cardfile', icon: w31('cardfile') },
+		{ label: 'Clock', command: 'clock.exe', win31Applet: 'clock', icon: w31('clock') },
+		{ label: 'Character Map', command: 'charmap.exe', icon: w31('charmap') },
 	];
 
 	const gamesItems: ProgmanAppItem[] = [
-		{ label: 'Solitaire', command: 'sol.exe', icon: `${WINXP_ICON_BASE_URL}/applications-games.png` },
-		{ label: 'Minesweeper', command: 'winmine.exe', icon: `${WINXP_ICON_BASE_URL}/applications-games.png` },
+		{ label: 'Solitaire', command: 'sol.exe', icon: w31('solitaire') },
+		{ label: 'Minesweeper', command: 'winmine.exe', icon: w31('minesweeper') },
 		...(isWin30OrEarlier
-			? [{ label: 'Reversi', command: 'freecell.exe', icon: `${WINXP_ICON_BASE_URL}/applications-games.png` }]
-			: [{ label: 'Hearts', command: 'mshearts.exe', icon: `${WINXP_ICON_BASE_URL}/applications-games.png` }]),
+			? [{ label: 'Reversi', command: 'freecell.exe', icon: w31('hearts') }]
+			: [{ label: 'Hearts', command: 'mshearts.exe', icon: w31('hearts') }]),
 		{
 			label: 'SkiFree',
 			command: 'skifree',
 			portableAppId: 'skifree',
-			icon: `${WINXP_ICON_BASE_URL}/applications-games.png`,
+			icon: w31('skifree'),
 		},
 	];
 
 	const startupItems: ProgmanAppItem[] = [
-		{ label: 'Command Prompt', command: 'cmd.exe', icon: `${WINXP_ICON_BASE_URL}/utilities-terminal.png` },
+		{ label: 'Clock', command: 'clock.exe', win31Applet: 'clock', icon: w31('clock') },
 		...(isNt
 			? [
-					{ label: 'Task Manager', command: 'taskmgr.exe', icon: `${WINXP_ICON_BASE_URL}/utilities-system-monitor.png` },
-					{ label: 'Registry Editor', command: 'regedit.exe', icon: `${WINXP_ICON_BASE_URL}/applications-system.png` },
+					{ label: 'Command Prompt', command: 'cmd.exe', icon: w31('terminal') },
+					{ label: 'Task Manager', command: 'taskmgr.exe', icon: w31('taskmgr') },
 				]
-			: [{ label: 'Clock', command: 'winver.exe', icon: `${WINXP_ICON_BASE_URL}/preferences-system-time.png` }]),
+			: [{ label: 'MS-DOS Prompt', command: 'cmd.exe', icon: w31('terminal') }]),
 	];
 
 	return [
@@ -5175,7 +6659,7 @@ const REAL_PROGMAN_DESKTOP_CONFIGS: Readonly<Record<RealProgmanDesktopEdition, R
 		groups: buildProgmanGroupsForEdition('win31'),
 	},
 	winnt31: {
-		title: 'Windows NT 3.1 Workstation',
+		title: 'Windows NT 3.1',
 		desktopColor: '#008080',
 		desktopPattern: 'repeating-linear-gradient(45deg, rgba(0,0,0,0.05) 0 3px, transparent 3px 6px)',
 		windowsDir: 'C:\\WINNT',
@@ -5184,7 +6668,7 @@ const REAL_PROGMAN_DESKTOP_CONFIGS: Readonly<Record<RealProgmanDesktopEdition, R
 		groups: buildProgmanGroupsForEdition('winnt31'),
 	},
 	winnt351: {
-		title: 'Windows NT 3.51 Workstation',
+		title: 'Windows NT 3.51',
 		desktopColor: '#008080',
 		desktopPattern: 'repeating-linear-gradient(45deg, rgba(0,0,0,0.05) 0 3px, transparent 3px 6px)',
 		windowsDir: 'C:\\WINNT35',
@@ -5194,6 +6678,676 @@ const REAL_PROGMAN_DESKTOP_CONFIGS: Readonly<Record<RealProgmanDesktopEdition, R
 	},
 };
 
+function openWin31FileManager(
+	sessionApi: DesktopAPI,
+	getNtKernel: () => NtKernel | null,
+	initialWinPath: string,
+	onLaunchCommand: (command: string) => void,
+	onOpenGroup: (grpFile: string) => void,
+): DesktopWindow {
+	const w31 = (role: WindowsEraIconRole): string => getWindowsEraIcon('win31', role);
+	return sessionApi.openWindow({
+		title: 'File Manager',
+		appId: 'win31-winfile',
+		icon: w31('file-manager'),
+		width: 640,
+		height: 430,
+		minWidth: 420,
+		minHeight: 280,
+		render(win) {
+			win.content.style.background = '#c0c0c0';
+			win.content.style.fontFamily = '"MS Sans Serif", "Tahoma", Arial, sans-serif';
+			win.content.style.fontSize = '11px';
+			win.content.style.color = '#000000';
+			win.content.style.display = 'flex';
+			win.content.style.flexDirection = 'column';
+
+			let currentWinDir = initialWinPath.replace(/\\+$/, '') || 'C:';
+			if (/^[A-Za-z]:$/.test(currentWinDir)) currentWinDir += '\\';
+			const expandedDirs = new Set<string>(['C:\\', currentWinDir.toUpperCase()]);
+			let selectedEntryName: string | null = null;
+			let disposed = false;
+
+			// Classic Win3.1 File Manager Menu Bar.
+			const menuBar = document.createElement('div');
+			menuBar.style.display = 'flex';
+			menuBar.style.alignItems = 'center';
+			menuBar.style.height = '20px';
+			menuBar.style.background = '#ffffff';
+			menuBar.style.borderBottom = '1px solid #000000';
+			menuBar.style.padding = '0 4px';
+			menuBar.style.gap = '2px';
+			menuBar.style.flexShrink = '0';
+
+			for (const label of ['File', 'Disk', 'Tree', 'View', 'Options', 'Window', 'Help']) {
+				const b = document.createElement('button');
+				b.type = 'button';
+				b.textContent = label;
+				b.style.border = 'none';
+				b.style.background = 'transparent';
+				b.style.color = '#000000';
+				b.style.padding = '1px 6px';
+				b.style.cursor = 'pointer';
+				b.style.fontFamily = 'inherit';
+				b.style.fontSize = '11px';
+				b.addEventListener('click', () => {
+					if (label === 'View' || label === 'Tree') {
+						void refreshAll();
+					} else if (label === 'File') {
+						onLaunchCommand('cmd.exe');
+					}
+				});
+				menuBar.appendChild(b);
+			}
+
+			// Drive bar ([A:] [C:] [D:]) + current path label.
+			const driveBar = document.createElement('div');
+			driveBar.style.display = 'flex';
+			driveBar.style.alignItems = 'center';
+			driveBar.style.gap = '4px';
+			driveBar.style.padding = '3px 6px';
+			driveBar.style.background = '#c0c0c0';
+			driveBar.style.borderBottom = '1px solid #808080';
+			driveBar.style.flexShrink = '0';
+
+			const pathCaption = document.createElement('span');
+			pathCaption.style.marginLeft = '8px';
+			pathCaption.style.fontWeight = '700';
+
+			for (const drv of ['A:', 'C:', 'D:']) {
+				const drvBtn = document.createElement('button');
+				drvBtn.type = 'button';
+				drvBtn.style.display = 'inline-flex';
+				drvBtn.style.alignItems = 'center';
+				drvBtn.style.gap = '3px';
+				drvBtn.style.padding = '1px 5px';
+				drvBtn.style.background = drv === 'C:' ? '#ffffff' : '#c0c0c0';
+				drvBtn.style.border = drv === 'C:' ? '1px solid #000080' : '1px solid #808080';
+				drvBtn.style.cursor = 'pointer';
+				drvBtn.style.fontFamily = 'inherit';
+				drvBtn.style.fontSize = '11px';
+				const dImg = document.createElement('img');
+				dImg.src = w31('drive');
+				dImg.width = 14;
+				dImg.height = 14;
+				dImg.alt = '';
+				dImg.style.imageRendering = 'pixelated';
+				drvBtn.append(dImg, document.createTextNode(drv.toLowerCase()));
+				drvBtn.addEventListener('click', () => {
+					if (drv === 'C:') {
+						currentWinDir = 'C:\\';
+						expandedDirs.add('C:\\');
+						void refreshAll();
+					}
+				});
+				driveBar.appendChild(drvBtn);
+			}
+			driveBar.appendChild(pathCaption);
+
+			// Inner MDI directory window header.
+			const mdiHeader = document.createElement('div');
+			mdiHeader.style.height = '18px';
+			mdiHeader.style.background = '#000080';
+			mdiHeader.style.color = '#ffffff';
+			mdiHeader.style.fontWeight = '700';
+			mdiHeader.style.fontSize = '11px';
+			mdiHeader.style.display = 'flex';
+			mdiHeader.style.alignItems = 'center';
+			mdiHeader.style.justifyContent = 'center';
+			mdiHeader.style.borderBottom = '1px solid #000000';
+			mdiHeader.style.flexShrink = '0';
+
+			// Split pane: Directory Tree (left) + File List (right).
+			const splitWrap = document.createElement('div');
+			splitWrap.style.flex = '1';
+			splitWrap.style.minHeight = '0';
+			splitWrap.style.display = 'flex';
+			splitWrap.style.background = '#ffffff';
+
+			const treePane = document.createElement('div');
+			treePane.style.width = '210px';
+			treePane.style.minWidth = '140px';
+			treePane.style.borderRight = '2px solid #808080';
+			treePane.style.overflowY = 'auto';
+			treePane.style.padding = '4px';
+			treePane.style.boxSizing = 'border-box';
+
+			const listPane = document.createElement('div');
+			listPane.style.flex = '1';
+			listPane.style.overflowY = 'auto';
+			listPane.style.padding = '4px 6px';
+			listPane.style.boxSizing = 'border-box';
+
+			splitWrap.append(treePane, listPane);
+
+			// Status bar.
+			const statusBar = document.createElement('div');
+			statusBar.style.height = '20px';
+			statusBar.style.background = '#c0c0c0';
+			statusBar.style.borderTop = '1px solid #808080';
+			statusBar.style.display = 'flex';
+			statusBar.style.alignItems = 'center';
+			statusBar.style.justifyContent = 'space-between';
+			statusBar.style.padding = '0 8px';
+			statusBar.style.fontSize = '11px';
+			statusBar.style.flexShrink = '0';
+
+			const statusLeft = document.createElement('span');
+			const statusRight = document.createElement('span');
+			statusBar.append(statusLeft, statusRight);
+
+			win.content.append(menuBar, driveBar, mdiHeader, splitWrap, statusBar);
+
+			interface DirEntryInfo {
+				name: string;
+				isDir: boolean;
+				size: number;
+				winPath: string;
+			}
+
+			const readWinDir = async (winDir: string): Promise<DirEntryInfo[]> => {
+				const nk = getNtKernel();
+				if (!nk) return [];
+				const normWin = winDir.replace(/\\+$/, '') || 'C:';
+				const posix = nk.objectManager.windowsToPosix(normWin + '\\').replace(/\/+$/, '') || '/';
+				try {
+					const names = await nk.fs.readdir(posix);
+					const out: DirEntryInfo[] = [];
+					for (const name of names) {
+						if (!name || name === '.' || name === '..') continue;
+						const childPosix = posix === '/' ? `/${name}` : `${posix}/${name}`;
+						let isDir = false;
+						let size = 0;
+						try {
+							const st = await nk.fs.stat(childPosix);
+							isDir = Boolean(st.isDirectory);
+							size = st.size ?? 0;
+						} catch {
+							// Keep defaults.
+						}
+						const childWin = normWin.endsWith('\\') ? `${normWin}${name}` : `${normWin}\\${name}`;
+						out.push({ name, isDir, size, winPath: childWin });
+					}
+					out.sort((a, b) => {
+						if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
+						return a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
+					});
+					return out;
+				} catch {
+					return [];
+				}
+			};
+
+			const iconForFile = (name: string, isDir: boolean): string => {
+				if (isDir) return w31('folder');
+				const lower = name.toLowerCase();
+				if (lower.endsWith('.exe') || lower.endsWith('.com') || lower.endsWith('.bat')) return w31('executable');
+				if (lower.endsWith('.grp')) return w31('progman-group');
+				if (lower.endsWith('.ini') || lower.endsWith('.txt') || lower.endsWith('.wri') || lower.endsWith('.log')) {
+					return w31('document');
+				}
+				return w31('document');
+			};
+
+			const openEntry = (entry: DirEntryInfo): void => {
+				if (entry.isDir) {
+					currentWinDir = entry.winPath;
+					expandedDirs.add(entry.winPath.toUpperCase());
+					const parentKey = entry.winPath.slice(0, entry.winPath.lastIndexOf('\\')).toUpperCase() || 'C:\\';
+					expandedDirs.add(parentKey);
+					selectedEntryName = null;
+					void refreshAll();
+					return;
+				}
+				const lower = entry.name.toLowerCase();
+				if (lower.endsWith('.grp')) {
+					onOpenGroup(entry.name.toUpperCase());
+					return;
+				}
+				if (lower.endsWith('.exe') || lower.endsWith('.com') || lower.endsWith('.bat')) {
+					onLaunchCommand(entry.name);
+					return;
+				}
+				onLaunchCommand(`notepad.exe "${entry.winPath}"`);
+			};
+
+			const renderTreeNode = async (winDir: string, label: string, depth: number): Promise<void> => {
+				if (disposed) return;
+				const key = winDir.replace(/\\+$/, '').toUpperCase() || 'C:';
+				const keyWithSlash = key === 'C:' ? 'C:\\' : key;
+				const isCurrent =
+					currentWinDir.replace(/\\+$/, '').toUpperCase() === key ||
+					(currentWinDir.toUpperCase() === 'C:\\' && key === 'C:');
+				const isExpanded = expandedDirs.has(keyWithSlash) || expandedDirs.has(key);
+
+				const children = await readWinDir(winDir);
+				const subDirs = children.filter((c) => c.isDir);
+
+				const row = document.createElement('div');
+				row.style.display = 'flex';
+				row.style.alignItems = 'center';
+				row.style.gap = '4px';
+				row.style.padding = '1px 3px';
+				row.style.paddingLeft = `${4 + depth * 14}px`;
+				row.style.cursor = 'pointer';
+				row.style.whiteSpace = 'nowrap';
+
+				const toggleSpan = document.createElement('span');
+				toggleSpan.style.display = 'inline-block';
+				toggleSpan.style.width = '11px';
+				toggleSpan.style.textAlign = 'center';
+				toggleSpan.style.fontFamily = 'monospace';
+				toggleSpan.style.fontSize = '10px';
+				toggleSpan.textContent = subDirs.length > 0 ? (isExpanded ? '-' : '+') : ' ';
+				toggleSpan.addEventListener('click', (ev) => {
+					ev.stopPropagation();
+					if (subDirs.length === 0) return;
+					if (isExpanded) {
+						expandedDirs.delete(keyWithSlash);
+						expandedDirs.delete(key);
+					} else {
+						expandedDirs.add(keyWithSlash);
+					}
+					void refreshAll();
+				});
+
+				const fImg = document.createElement('img');
+				fImg.src = isCurrent || isExpanded ? w31('folder-open') : w31('folder');
+				fImg.width = 16;
+				fImg.height = 16;
+				fImg.alt = '';
+				fImg.style.imageRendering = 'pixelated';
+
+				const lbl = document.createElement('span');
+				lbl.textContent = label;
+				lbl.style.padding = '0 3px';
+				if (isCurrent) {
+					lbl.style.background = '#000080';
+					lbl.style.color = '#ffffff';
+				}
+
+				row.append(toggleSpan, fImg, lbl);
+				row.addEventListener('click', () => {
+					currentWinDir = winDir;
+					expandedDirs.add(keyWithSlash);
+					selectedEntryName = null;
+					void refreshAll();
+				});
+				row.addEventListener('dblclick', () => {
+					if (subDirs.length > 0) {
+						if (isExpanded) {
+							expandedDirs.delete(keyWithSlash);
+							expandedDirs.delete(key);
+						} else {
+							expandedDirs.add(keyWithSlash);
+						}
+					}
+					currentWinDir = winDir;
+					void refreshAll();
+				});
+				treePane.appendChild(row);
+
+				if (isExpanded && depth < 4) {
+					for (const sub of subDirs) {
+						await renderTreeNode(sub.winPath, sub.name, depth + 1);
+					}
+				}
+			};
+
+			const refreshAll = async (): Promise<void> => {
+				if (disposed) return;
+				const displayDir = currentWinDir.endsWith('\\') ? currentWinDir : `${currentWinDir}\\`;
+				pathCaption.textContent = `C:  ${displayDir}*.*`;
+				mdiHeader.textContent = `${displayDir}*.*`;
+				win.setTitle(`File Manager - [${displayDir}*.*]`);
+
+				treePane.innerHTML = '';
+				await renderTreeNode('C:\\', 'C:\\', 0);
+
+				listPane.innerHTML = '';
+				const entries = await readWinDir(currentWinDir);
+
+				// Up-directory entry if not at root.
+				const trimmedCur = currentWinDir.replace(/\\+$/, '');
+				if (trimmedCur.toUpperCase() !== 'C:' && trimmedCur.includes('\\')) {
+					const upRow = document.createElement('div');
+					upRow.style.display = 'flex';
+					upRow.style.alignItems = 'center';
+					upRow.style.gap = '6px';
+					upRow.style.padding = '2px 4px';
+					upRow.style.cursor = 'pointer';
+					const upImg = document.createElement('img');
+					upImg.src = w31('folder');
+					upImg.width = 16;
+					upImg.height = 16;
+					upImg.alt = '';
+					upImg.style.imageRendering = 'pixelated';
+					upRow.append(upImg, document.createTextNode('..'));
+					upRow.addEventListener('dblclick', () => {
+						const idx = trimmedCur.lastIndexOf('\\');
+						currentWinDir = idx <= 2 ? 'C:\\' : trimmedCur.slice(0, idx);
+						selectedEntryName = null;
+						void refreshAll();
+					});
+					listPane.appendChild(upRow);
+				}
+
+				let totalBytes = 0;
+				for (const entry of entries) {
+					totalBytes += entry.size;
+					const row = document.createElement('div');
+					row.style.display = 'flex';
+					row.style.alignItems = 'center';
+					row.style.justifyContent = 'space-between';
+					row.style.gap = '8px';
+					row.style.padding = '2px 4px';
+					row.style.cursor = 'pointer';
+					if (selectedEntryName === entry.name) {
+						row.style.background = '#000080';
+						row.style.color = '#ffffff';
+					}
+
+					const left = document.createElement('span');
+					left.style.display = 'inline-flex';
+					left.style.alignItems = 'center';
+					left.style.gap = '6px';
+					const img = document.createElement('img');
+					img.src = iconForFile(entry.name, entry.isDir);
+					img.width = 16;
+					img.height = 16;
+					img.alt = '';
+					img.style.imageRendering = 'pixelated';
+					left.append(img, document.createTextNode(entry.name));
+
+					const right = document.createElement('span');
+					right.style.fontFamily = 'monospace';
+					right.style.fontSize = '10px';
+					right.textContent = entry.isDir ? '<DIR>' : `${entry.size.toLocaleString()} B`;
+
+					row.append(left, right);
+					row.addEventListener('click', () => {
+						selectedEntryName = entry.name;
+						statusLeft.textContent = `Selected: ${entry.name} (${entry.isDir ? 'Directory' : `${entry.size} bytes`})`;
+						void refreshAll();
+					});
+					row.addEventListener('dblclick', () => openEntry(entry));
+					listPane.appendChild(row);
+				}
+
+				if (!selectedEntryName) {
+					statusLeft.textContent = `${entries.length} item(s)`;
+				}
+				statusRight.textContent = `Total ${entries.length} file(s) (${totalBytes.toLocaleString()} bytes)`;
+			};
+
+			void refreshAll();
+			return () => {
+				disposed = true;
+			};
+		},
+	});
+}
+
+function openWin31Clock(sessionApi: DesktopAPI): DesktopWindow {
+	return sessionApi.openWindow({
+		title: 'Clock',
+		appId: 'win31-clock',
+		icon: getWindowsEraIcon('win31', 'clock'),
+		width: 220,
+		height: 240,
+		minWidth: 180,
+		minHeight: 190,
+		render(win) {
+			let digital = false;
+			win.content.style.background = '#c0c0c0';
+			win.content.style.display = 'flex';
+			win.content.style.flexDirection = 'column';
+			win.content.style.fontFamily = '"MS Sans Serif", "Tahoma", Arial, sans-serif';
+			win.content.style.fontSize = '11px';
+
+			const menu = document.createElement('div');
+			menu.style.background = '#ffffff';
+			menu.style.borderBottom = '1px solid #000000';
+			menu.style.padding = '1px 4px';
+			const modeBtn = document.createElement('button');
+			modeBtn.type = 'button';
+			modeBtn.textContent = 'Settings: Digital';
+			modeBtn.style.border = 'none';
+			modeBtn.style.background = 'transparent';
+			modeBtn.style.cursor = 'pointer';
+			modeBtn.style.fontFamily = 'inherit';
+			modeBtn.style.fontSize = '11px';
+			menu.appendChild(modeBtn);
+
+			const faceWrap = document.createElement('div');
+			faceWrap.style.flex = '1';
+			faceWrap.style.display = 'flex';
+			faceWrap.style.alignItems = 'center';
+			faceWrap.style.justifyContent = 'center';
+			faceWrap.style.background = '#c0c0c0';
+
+			const canvas = document.createElement('canvas');
+			canvas.width = 160;
+			canvas.height = 160;
+			const digitalEl = document.createElement('div');
+			digitalEl.style.fontFamily = '"Courier New", monospace';
+			digitalEl.style.fontSize = '24px';
+			digitalEl.style.fontWeight = '700';
+			digitalEl.style.color = '#000000';
+			digitalEl.style.display = 'none';
+			faceWrap.append(canvas, digitalEl);
+
+			win.content.append(menu, faceWrap);
+
+			modeBtn.addEventListener('click', () => {
+				digital = !digital;
+				modeBtn.textContent = digital ? 'Settings: Analog' : 'Settings: Digital';
+				canvas.style.display = digital ? 'none' : 'block';
+				digitalEl.style.display = digital ? 'block' : 'none';
+				draw();
+			});
+
+			const draw = (): void => {
+				const now = new Date();
+				if (digital) {
+					digitalEl.textContent = now.toLocaleTimeString();
+					return;
+				}
+				const ctx = canvas.getContext('2d');
+				if (!ctx) return;
+				const cx = 80;
+				const cy = 80;
+				const r = 68;
+				ctx.clearRect(0, 0, 160, 160);
+				for (let i = 0; i < 60; i++) {
+					const a = (i * Math.PI) / 30 - Math.PI / 2;
+					const x = cx + Math.cos(a) * r;
+					const y = cy + Math.sin(a) * r;
+					ctx.fillStyle = i % 5 === 0 ? '#008080' : '#000000';
+					const sz = i % 5 === 0 ? 4 : 2;
+					ctx.fillRect(Math.round(x - sz / 2), Math.round(y - sz / 2), sz, sz);
+				}
+				const sec = now.getSeconds();
+				const min = now.getMinutes() + sec / 60;
+				const hr = (now.getHours() % 12) + min / 60;
+				const drawHand = (angle: number, len: number, width: number, color: string): void => {
+					ctx.strokeStyle = color;
+					ctx.lineWidth = width;
+					ctx.beginPath();
+					ctx.moveTo(cx, cy);
+					ctx.lineTo(cx + Math.cos(angle) * len, cy + Math.sin(angle) * len);
+					ctx.stroke();
+				};
+				drawHand((hr * Math.PI) / 6 - Math.PI / 2, 38, 3, '#008080');
+				drawHand((min * Math.PI) / 30 - Math.PI / 2, 54, 2, '#008080');
+				drawHand((sec * Math.PI) / 30 - Math.PI / 2, 58, 1, '#000000');
+			};
+			draw();
+			const timer = setInterval(draw, 1000);
+			return () => clearInterval(timer);
+		},
+	});
+}
+
+function openWin31Calendar(sessionApi: DesktopAPI): DesktopWindow {
+	return sessionApi.openWindow({
+		title: 'Calendar - (Untitled)',
+		appId: 'win31-calendar',
+		icon: getWindowsEraIcon('win31', 'calendar'),
+		width: 420,
+		height: 360,
+		minWidth: 320,
+		minHeight: 260,
+		render(win) {
+			const now = new Date();
+			win.content.style.background = '#ffffff';
+			win.content.style.fontFamily = '"MS Sans Serif", "Tahoma", Arial, sans-serif';
+			win.content.style.fontSize = '11px';
+			win.content.style.display = 'flex';
+			win.content.style.flexDirection = 'column';
+
+			const header = document.createElement('div');
+			header.style.background = '#c0c0c0';
+			header.style.borderBottom = '1px solid #000000';
+			header.style.padding = '4px 8px';
+			header.style.fontWeight = '700';
+			header.textContent = now.toDateString();
+
+			const list = document.createElement('div');
+			list.style.flex = '1';
+			list.style.overflowY = 'auto';
+			list.style.padding = '6px 8px';
+			for (let hr = 8; hr <= 18; hr++) {
+				const row = document.createElement('div');
+				row.style.display = 'flex';
+				row.style.alignItems = 'center';
+				row.style.gap = '8px';
+				row.style.borderBottom = '1px solid #e0e0e0';
+				row.style.padding = '2px 0';
+				const lbl = document.createElement('span');
+				lbl.style.width = '56px';
+				lbl.style.fontWeight = '700';
+				lbl.textContent = `${hr > 12 ? hr - 12 : hr}:00 ${hr >= 12 ? 'PM' : 'AM'}`;
+				const input = document.createElement('input');
+				input.type = 'text';
+				input.style.flex = '1';
+				input.style.border = 'none';
+				input.style.outline = 'none';
+				input.style.fontFamily = 'inherit';
+				input.style.fontSize = '11px';
+				row.append(lbl, input);
+				list.appendChild(row);
+			}
+			win.content.append(header, list);
+		},
+	});
+}
+
+function openWin31Cardfile(sessionApi: DesktopAPI): DesktopWindow {
+	return sessionApi.openWindow({
+		title: 'Cardfile - (Untitled)',
+		appId: 'win31-cardfile',
+		icon: getWindowsEraIcon('win31', 'cardfile'),
+		width: 420,
+		height: 310,
+		minWidth: 320,
+		minHeight: 230,
+		render(win) {
+			const cards: Array<{ title: string; body: string }> = [
+				{
+					title: 'Windows 3.1 Quick Notes',
+					body: 'Double-click any Program Group icon in Program Manager to expand it.\nUse File Manager (WINFILE.EXE) to browse C:\\WINDOWS and launch programs.',
+				},
+			];
+			let idx = 0;
+
+			win.content.style.background = '#c0c0c0';
+			win.content.style.fontFamily = '"MS Sans Serif", "Tahoma", Arial, sans-serif';
+			win.content.style.fontSize = '11px';
+			win.content.style.display = 'flex';
+			win.content.style.flexDirection = 'column';
+
+			const bar = document.createElement('div');
+			bar.style.display = 'flex';
+			bar.style.alignItems = 'center';
+			bar.style.gap = '6px';
+			bar.style.padding = '3px 6px';
+			bar.style.background = '#ffffff';
+			bar.style.borderBottom = '1px solid #000000';
+
+			const prevBtn = document.createElement('button');
+			prevBtn.type = 'button';
+			prevBtn.textContent = '< Prev';
+			const nextBtn = document.createElement('button');
+			nextBtn.type = 'button';
+			nextBtn.textContent = 'Next >';
+			const addBtn = document.createElement('button');
+			addBtn.type = 'button';
+			addBtn.textContent = 'Add Card';
+			const countLbl = document.createElement('span');
+			countLbl.style.marginLeft = 'auto';
+			bar.append(prevBtn, nextBtn, addBtn, countLbl);
+
+			const cardBox = document.createElement('div');
+			cardBox.style.margin = '12px';
+			cardBox.style.flex = '1';
+			cardBox.style.background = '#ffffff';
+			cardBox.style.border = '1px solid #000000';
+			cardBox.style.boxShadow = '3px 3px 0 #808080';
+			cardBox.style.display = 'flex';
+			cardBox.style.flexDirection = 'column';
+
+			const titleInput = document.createElement('input');
+			titleInput.type = 'text';
+			titleInput.style.border = 'none';
+			titleInput.style.borderBottom = '2px double #000000';
+			titleInput.style.padding = '4px 8px';
+			titleInput.style.fontWeight = '700';
+			titleInput.style.fontFamily = 'inherit';
+			titleInput.style.fontSize = '11px';
+
+			const bodyInput = document.createElement('textarea');
+			bodyInput.style.flex = '1';
+			bodyInput.style.border = 'none';
+			bodyInput.style.resize = 'none';
+			bodyInput.style.padding = '8px';
+			bodyInput.style.fontFamily = 'inherit';
+			bodyInput.style.fontSize = '11px';
+			bodyInput.style.outline = 'none';
+
+			cardBox.append(titleInput, bodyInput);
+			win.content.append(bar, cardBox);
+
+			const renderCard = (): void => {
+				const c = cards[idx];
+				titleInput.value = c.title;
+				bodyInput.value = c.body;
+				countLbl.textContent = `Card ${idx + 1} of ${cards.length}`;
+			};
+			titleInput.addEventListener('input', () => {
+				cards[idx].title = titleInput.value;
+			});
+			bodyInput.addEventListener('input', () => {
+				cards[idx].body = bodyInput.value;
+			});
+			prevBtn.addEventListener('click', () => {
+				idx = (idx - 1 + cards.length) % cards.length;
+				renderCard();
+			});
+			nextBtn.addEventListener('click', () => {
+				idx = (idx + 1) % cards.length;
+				renderCard();
+			});
+			addBtn.addEventListener('click', () => {
+				cards.push({ title: `Card ${cards.length + 1}`, body: '' });
+				idx = cards.length - 1;
+				renderCard();
+			});
+			renderCard();
+		},
+	});
+}
+
 export function openRealProgmanDesktop(
 	api: DesktopAPI,
 	edition: RealProgmanDesktopEdition,
@@ -5201,8 +7355,9 @@ export function openRealProgmanDesktop(
 ): DesktopWindow {
 	const cfg = REAL_PROGMAN_DESKTOP_CONFIGS[edition];
 	const profile = cfg.compatProfile;
+	const w31 = (role: WindowsEraIconRole): string => getWindowsEraIcon('win31', role);
 	return api.openWindow({
-		title: `${cfg.title} (progman.exe)`,
+		title: cfg.title,
 		appId: `${edition}-desktop`,
 		icon,
 		width: 1024,
@@ -5221,10 +7376,14 @@ export function openRealProgmanDesktop(
 			stage.style.overflow = 'hidden';
 			stage.style.backgroundColor = cfg.desktopColor;
 			stage.style.backgroundImage = cfg.desktopPattern;
-			stage.style.fontFamily = '"MS Sans Serif", "Tahoma", "Segoe UI", sans-serif';
+			stage.style.fontFamily = '"MS Sans Serif", "Tahoma", Arial, sans-serif';
 			stage.style.fontSize = '11px';
 			stage.style.userSelect = 'none';
 			win.content.appendChild(stage);
+
+			const splash = createWinlogonSplashOverlay(stage, 'win31', cfg.title, 'Starting Program Manager...');
+			const sessionHost = createInSessionDesktopApi(api, stage, 'win31', { bottomInsetPx: 0 });
+			const sessionApi = sessionHost.api;
 
 			let disposed = false;
 			const abortController = new AbortController();
@@ -5232,23 +7391,77 @@ export function openRealProgmanDesktop(
 			let processHandle: LiveWin32ProcessHandle | null = null;
 			let activeNtKernel: NtKernel | null = null;
 
+			const focusGroupByFile = (grpFile: string): void => {
+				const found = cfg.groups.find((g) => g.grpFile.toUpperCase() === grpFile.toUpperCase());
+				if (found) focusGroupWindow(found.id);
+			};
+
+			const launchWin31Command = (command: string): void => {
+				if (disposed) return;
+				const cmdLower = command.trim().toLowerCase();
+				if (cmdLower === 'winfile' || cmdLower === 'winfile.exe') {
+					openWin31FileManager(sessionApi, () => activeNtKernel, cfg.windowsDir, launchWin31Command, focusGroupByFile);
+					return;
+				}
+				if (cmdLower === 'clock' || cmdLower === 'clock.exe') {
+					openWin31Clock(sessionApi);
+					return;
+				}
+				if (cmdLower === 'calendar' || cmdLower === 'calendar.exe') {
+					openWin31Calendar(sessionApi);
+					return;
+				}
+				if (cmdLower === 'cardfile' || cmdLower === 'cardfile.exe') {
+					openWin31Cardfile(sessionApi);
+					return;
+				}
+				withWin32SessionDesktopApi(sessionApi, 'win31', () => {
+					withWin32CompatProfile(profile, () => {
+						handleWin32ShellExecute(
+							sessionApi,
+							{ verb: 'open', file: command, parameters: '', directory: cfg.windowsDir, showCmd: 1 },
+							profile,
+						);
+					});
+				});
+			};
+
 			const launchProgmanItem = (item: ProgmanAppItem): void => {
 				if (disposed) return;
+				if (item.win31Applet === 'winfile') {
+					openWin31FileManager(
+						sessionApi,
+						() => activeNtKernel,
+						item.folderPath ?? cfg.windowsDir,
+						launchWin31Command,
+						focusGroupByFile,
+					);
+					return;
+				}
+				if (item.win31Applet === 'clock') {
+					openWin31Clock(sessionApi);
+					return;
+				}
+				if (item.win31Applet === 'calendar') {
+					openWin31Calendar(sessionApi);
+					return;
+				}
+				if (item.win31Applet === 'cardfile') {
+					openWin31Cardfile(sessionApi);
+					return;
+				}
 				if (item.portableAppId) {
-					openPortableVapp(api, item.portableAppId, {
-						osId: 'win31',
-						compatProfile: profile,
-						title: item.label,
+					withWin32SessionDesktopApi(sessionApi, 'win31', () => {
+						openPortableVapp(sessionApi, item.portableAppId!, {
+							osId: 'win31',
+							compatProfile: profile,
+							title: item.label,
+							icon: item.icon,
+						});
 					});
 					return;
 				}
-				withWin32CompatProfile(profile, () => {
-					handleWin32ShellExecute(
-						api,
-						{ verb: 'open', file: item.command, parameters: '', directory: cfg.windowsDir, showCmd: 1 },
-						profile,
-					);
-				});
+				launchWin31Command(item.command);
 			};
 
 			// Classic Win3.x Program Manager framed window (draggable + resizable inside desktop).
@@ -5269,6 +7482,7 @@ export function openRealProgmanDesktop(
 			pmFrame.style.padding = '3px';
 			pmFrame.style.boxSizing = 'border-box';
 			pmFrame.style.zIndex = '10';
+			pmFrame.addEventListener('pointerdown', () => sessionHost.bringToFront(pmFrame));
 
 			let pmMaximized = false;
 			let pmSavedRect = { left: 48, top: 32, width: 760, height: 510 };
@@ -5440,10 +7654,11 @@ export function openRealProgmanDesktop(
 			const mdiClient = document.createElement('div');
 			mdiClient.style.position = 'relative';
 			mdiClient.style.flex = '1';
-			mdiClient.style.background = '#ffffff';
+			mdiClient.style.background = '#c0c0c0';
 			mdiClient.style.overflow = 'hidden';
 
 			const groupWindows = new Map<string, HTMLElement>();
+			const groupMinButtons = new Map<string, HTMLButtonElement>();
 			let mdiTopZ = 20;
 
 			const focusGroupWindow = (groupId: string): void => {
@@ -5451,6 +7666,8 @@ export function openRealProgmanDesktop(
 				if (!el) return;
 				el.style.display = 'flex';
 				el.style.zIndex = String(++mdiTopZ);
+				const minGrpBtn = groupMinButtons.get(groupId);
+				if (minGrpBtn) minGrpBtn.style.display = 'none';
 				for (const [id, winEl] of groupWindows) {
 					const tb = winEl.querySelector<HTMLElement>('.pm-mdi-titlebar');
 					if (tb) {
@@ -5458,6 +7675,13 @@ export function openRealProgmanDesktop(
 						tb.style.color = id === groupId ? '#ffffff' : '#000000';
 					}
 				}
+			};
+
+			const minimizeGroupWindow = (groupId: string): void => {
+				const el = groupWindows.get(groupId);
+				if (el) el.style.display = 'none';
+				const minGrpBtn = groupMinButtons.get(groupId);
+				if (minGrpBtn) minGrpBtn.style.display = 'flex';
 			};
 
 			const cascadeGroups = (): void => {
@@ -5512,6 +7736,9 @@ export function openRealProgmanDesktop(
 				mdiWin.style.boxSizing = 'border-box';
 				mdiWin.style.zIndex = String(++mdiTopZ);
 
+				let mdiMaximized = false;
+				let mdiSaved = { left: 12 + groupIdx * 24, top: 10 + groupIdx * 22, width: 580, height: 290 };
+
 				const mdiTitle = document.createElement('div');
 				mdiTitle.className = 'pm-mdi-titlebar';
 				mdiTitle.style.display = 'flex';
@@ -5531,7 +7758,7 @@ export function openRealProgmanDesktop(
 				mdiSys.style.borderLeft = 'none';
 				mdiSys.addEventListener('click', (ev) => {
 					ev.stopPropagation();
-					mdiWin.style.display = 'none';
+					minimizeGroupWindow(group.id);
 				});
 
 				const mdiTitleLabel = document.createElement('div');
@@ -5542,17 +7769,52 @@ export function openRealProgmanDesktop(
 				const mdiMin = makeWin3Button('\u25bc', 'Minimize Group');
 				mdiMin.style.width = '18px';
 				mdiMin.style.height = '17px';
-				mdiMin.style.borderRight = 'none';
 				mdiMin.addEventListener('click', (ev) => {
 					ev.stopPropagation();
-					mdiWin.style.display = 'none';
+					minimizeGroupWindow(group.id);
 				});
 
-				mdiTitle.append(mdiSys, mdiTitleLabel, mdiMin);
+				const mdiMax = makeWin3Button('\u25b2', 'Maximize Group');
+				mdiMax.style.width = '18px';
+				mdiMax.style.height = '17px';
+				mdiMax.style.borderRight = 'none';
+				const toggleMdiMax = (): void => {
+					if (!mdiMaximized) {
+						mdiSaved = {
+							left: mdiWin.offsetLeft,
+							top: mdiWin.offsetTop,
+							width: mdiWin.offsetWidth,
+							height: mdiWin.offsetHeight,
+						};
+						mdiWin.style.left = '0px';
+						mdiWin.style.top = '0px';
+						mdiWin.style.width = '100%';
+						mdiWin.style.height = '100%';
+						mdiMaximized = true;
+						mdiMax.textContent = '\u25c6';
+					} else {
+						mdiWin.style.left = `${mdiSaved.left}px`;
+						mdiWin.style.top = `${mdiSaved.top}px`;
+						mdiWin.style.width = `${mdiSaved.width}px`;
+						mdiWin.style.height = `${mdiSaved.height}px`;
+						mdiMaximized = false;
+						mdiMax.textContent = '\u25b2';
+					}
+				};
+				mdiMax.addEventListener('click', (ev) => {
+					ev.stopPropagation();
+					toggleMdiMax();
+				});
+				mdiTitle.addEventListener('dblclick', (ev) => {
+					if ((ev.target as HTMLElement)?.tagName === 'BUTTON') return;
+					toggleMdiMax();
+				});
+
+				mdiTitle.append(mdiSys, mdiTitleLabel, mdiMin, mdiMax);
 
 				mdiWin.addEventListener('pointerdown', () => focusGroupWindow(group.id));
 				mdiTitle.addEventListener('pointerdown', (ev) => {
-					if ((ev.target as HTMLElement)?.tagName === 'BUTTON') return;
+					if ((ev.target as HTMLElement)?.tagName === 'BUTTON' || mdiMaximized) return;
 					ev.preventDefault();
 					focusGroupWindow(group.id);
 					const sx = ev.clientX;
@@ -5629,7 +7891,34 @@ export function openRealProgmanDesktop(
 					iconGrid.append(tile);
 				}
 
-				mdiWin.append(mdiTitle, iconGrid);
+				const mdiGrip = document.createElement('div');
+				mdiGrip.style.position = 'absolute';
+				mdiGrip.style.right = '0';
+				mdiGrip.style.bottom = '0';
+				mdiGrip.style.width = '10px';
+				mdiGrip.style.height = '10px';
+				mdiGrip.style.cursor = 'nwse-resize';
+				mdiGrip.addEventListener('pointerdown', (ev) => {
+					if (mdiMaximized) return;
+					ev.preventDefault();
+					ev.stopPropagation();
+					const sx = ev.clientX;
+					const sy = ev.clientY;
+					const ow = mdiWin.offsetWidth;
+					const oh = mdiWin.offsetHeight;
+					const onMove = (me: PointerEvent): void => {
+						mdiWin.style.width = `${Math.max(200, Math.min(mdiClient.clientWidth - mdiWin.offsetLeft, ow + (me.clientX - sx)))}px`;
+						mdiWin.style.height = `${Math.max(120, Math.min(mdiClient.clientHeight - mdiWin.offsetTop, oh + (me.clientY - sy)))}px`;
+					};
+					const onUp = (): void => {
+						window.removeEventListener('pointermove', onMove);
+						window.removeEventListener('pointerup', onUp);
+					};
+					window.addEventListener('pointermove', onMove);
+					window.addEventListener('pointerup', onUp);
+				});
+
+				mdiWin.append(mdiTitle, iconGrid, mdiGrip);
 				mdiClient.append(mdiWin);
 				groupWindows.set(group.id, mdiWin);
 			});
@@ -5644,16 +7933,17 @@ export function openRealProgmanDesktop(
 			groupStrip.style.flexWrap = 'wrap';
 			groupStrip.style.gap = '18px';
 			groupStrip.style.pointerEvents = 'none';
+			groupStrip.style.zIndex = '5';
 
 			for (const group of cfg.groups) {
 				const grpBtn = document.createElement('button');
 				grpBtn.type = 'button';
 				grpBtn.style.pointerEvents = 'auto';
-				grpBtn.style.display = 'flex';
+				grpBtn.style.display = group.openByDefault ? 'none' : 'flex';
 				grpBtn.style.flexDirection = 'column';
 				grpBtn.style.alignItems = 'center';
 				grpBtn.style.gap = '3px';
-				grpBtn.style.width = '72px';
+				grpBtn.style.width = '76px';
 				grpBtn.style.padding = '3px';
 				grpBtn.style.background = 'transparent';
 				grpBtn.style.border = 'none';
@@ -5662,32 +7952,23 @@ export function openRealProgmanDesktop(
 				grpBtn.style.fontFamily = 'inherit';
 				grpBtn.style.fontSize = '11px';
 
-				const grpIcon = document.createElement('div');
-				grpIcon.style.width = '32px';
-				grpIcon.style.height = '26px';
-				grpIcon.style.background = '#ffffff';
-				grpIcon.style.border = '2px solid #000000';
-				grpIcon.style.borderTop = '6px solid #000080';
-				grpIcon.style.boxSizing = 'border-box';
-				grpIcon.style.display = 'grid';
-				grpIcon.style.gridTemplateColumns = 'repeat(3, 4px)';
-				grpIcon.style.gap = '3px';
-				grpIcon.style.padding = '3px';
-				for (let d = 0; d < 6; d++) {
-					const dot = document.createElement('span');
-					dot.style.background = d % 2 === 0 ? '#008080' : '#800000';
-					dot.style.display = 'block';
-					grpIcon.append(dot);
-				}
+				const grpIcon = document.createElement('img');
+				grpIcon.src = w31('progman-group');
+				grpIcon.width = 32;
+				grpIcon.height = 32;
+				grpIcon.alt = '';
+				grpIcon.style.imageRendering = 'pixelated';
+				grpIcon.draggable = false;
 
 				const grpLbl = document.createElement('span');
 				grpLbl.textContent = group.title;
-				grpLbl.style.background = '#ffffff';
+				grpLbl.style.background = '#c0c0c0';
 				grpLbl.style.padding = '0 3px';
 
 				grpBtn.append(grpIcon, grpLbl);
 				grpBtn.addEventListener('dblclick', () => focusGroupWindow(group.id));
 				grpBtn.addEventListener('click', () => focusGroupWindow(group.id));
+				groupMinButtons.set(group.id, grpBtn);
 				groupStrip.append(grpBtn);
 			}
 			mdiClient.append(groupStrip);
@@ -5760,13 +8041,22 @@ export function openRealProgmanDesktop(
 					label: 'Run...',
 					action: () => {
 						if (activeNtKernel) {
-							void openWin32RunDialog(api, activeNtKernel, { title: 'Run', prompt: 'Command Line:', workingDir: cfg.windowsDir, flags: 0 }, win, profile);
+							withWin32SessionDesktopApi(sessionApi, 'win31', () => {
+								void openWin32RunDialog(
+									sessionApi,
+									activeNtKernel!,
+									{ title: 'Run', prompt: 'Command Line:', workingDir: cfg.windowsDir, flags: 0 },
+									win,
+									profile,
+								);
+							});
 						}
 					},
 				},
 				{
-					label: 'Open Main Group',
-					action: () => focusGroupWindow('main'),
+					label: 'Open File Manager',
+					action: () =>
+						openWin31FileManager(sessionApi, () => activeNtKernel, cfg.windowsDir, launchWin31Command, focusGroupByFile),
 				},
 				{
 					label: 'Exit Windows...',
@@ -5789,16 +8079,18 @@ export function openRealProgmanDesktop(
 				{
 					label: 'About Program Manager...',
 					action: () => {
-						openWin32MessageBox(
-							api,
-							{
-								hwnd: 0,
-								caption: `About Program Manager`,
-								text: `${cfg.title}\nProgram Manager (progman.exe)\nGroups: ${cfg.groups.map((g) => g.title).join(', ')}`,
-								type: 0x40,
-							},
-							win,
-						);
+						withWin32SessionDesktopApi(sessionApi, 'win31', () => {
+							openWin32MessageBox(
+								sessionApi,
+								{
+									hwnd: 0,
+									caption: 'About Program Manager',
+									text: `Microsoft ${cfg.title}\nProgram Manager\nGroups: ${cfg.groups.map((g) => g.title).join(', ')}`,
+									type: 0x40,
+								},
+								win,
+							);
+						});
 					},
 				},
 			]);
@@ -5822,15 +8114,28 @@ export function openRealProgmanDesktop(
 			minimizedPmIcon.style.cursor = 'pointer';
 			minimizedPmIcon.style.fontFamily = 'inherit';
 			minimizedPmIcon.style.fontSize = '11px';
-			minimizedPmIcon.innerHTML =
-				'<div style="width:32px;height:28px;background:#c0c0c0;border:2px solid #000;border-top:6px solid #000080;"></div><span style="background:#000080;padding:1px 4px;">Program Manager</span>';
+
+			const minPmImg = document.createElement('img');
+			minPmImg.src = w31('progman');
+			minPmImg.width = 32;
+			minPmImg.height = 32;
+			minPmImg.alt = '';
+			minPmImg.style.imageRendering = 'pixelated';
+			const minPmLbl = document.createElement('span');
+			minPmLbl.textContent = 'Program Manager';
+			minPmLbl.style.background = '#000080';
+			minPmLbl.style.padding = '1px 4px';
+			minimizedPmIcon.append(minPmImg, minPmLbl);
+
 			minimizedPmIcon.addEventListener('dblclick', () => {
 				pmFrame.style.display = 'flex';
 				minimizedPmIcon.style.display = 'none';
+				sessionHost.bringToFront(pmFrame);
 			});
 			minimizedPmIcon.addEventListener('click', () => {
 				pmFrame.style.display = 'flex';
 				minimizedPmIcon.style.display = 'none';
+				sessionHost.bringToFront(pmFrame);
 			});
 			stage.appendChild(minimizedPmIcon);
 
@@ -5888,7 +8193,13 @@ export function openRealProgmanDesktop(
 						fn: () => {
 							pmFrame.style.display = 'flex';
 							minimizedPmIcon.style.display = 'none';
+							sessionHost.bringToFront(pmFrame);
 						},
+					},
+					{
+						label: 'Open File Manager',
+						fn: () =>
+							openWin31FileManager(sessionApi, () => activeNtKernel, cfg.windowsDir, launchWin31Command, focusGroupByFile),
 					},
 					{ label: 'Cascade Groups', fn: () => cascadeGroups() },
 					{ label: 'Tile Groups', fn: () => tileGroups() },
@@ -5896,13 +8207,21 @@ export function openRealProgmanDesktop(
 						label: 'Run...',
 						fn: () => {
 							if (activeNtKernel) {
-								void openWin32RunDialog(api, activeNtKernel, { title: 'Run', prompt: 'Command Line:', workingDir: cfg.windowsDir, flags: 0 }, win, profile);
+								withWin32SessionDesktopApi(sessionApi, 'win31', () => {
+									void openWin32RunDialog(
+										sessionApi,
+										activeNtKernel!,
+										{ title: 'Run', prompt: 'Command Line:', workingDir: cfg.windowsDir, flags: 0 },
+										win,
+										profile,
+									);
+								});
 							}
 						},
 					},
 					{
 						label: `About ${cfg.title}`,
-						fn: () => launchProgmanItem({ label: 'About Windows', command: 'winver.exe', icon }),
+						fn: () => launchWin31Command('winver.exe'),
 					},
 				];
 				for (const act of actions) {
@@ -5940,6 +8259,8 @@ export function openRealProgmanDesktop(
 			const stopRuntime = (): void => {
 				closeDropdown();
 				closeDesktopCtx();
+				sessionHost.closeAll();
+				splash.dismiss();
 				if (stepLoopHandle) {
 					stepLoopHandle.stop();
 					stepLoopHandle = null;
@@ -5952,9 +8273,9 @@ export function openRealProgmanDesktop(
 			};
 
 			const loadProgmanBinary = async (ntFs: NtKernel['fs']): Promise<Uint8Array | null> => {
-				const candidateOsIds = [cfg.catalogOsId, 'winnt351', 'winnt4', 'win2k'];
-				for (const osId of candidateOsIds) {
-					try {
+				const candidateOsIds = [...new Set([cfg.catalogOsId, 'winnt351', 'winnt4', 'win2k'])];
+				const settled = await Promise.allSettled(
+					candidateOsIds.map(async (osId) => {
 						const materialized = await ensureCatalogBinary(
 							osId as Parameters<typeof ensureCatalogBinary>[0],
 							'progman.exe',
@@ -5962,10 +8283,16 @@ export function openRealProgmanDesktop(
 							{ signal: abortController.signal },
 						);
 						if (materialized && materialized.bytes.byteLength >= 64) {
+							const sha = (materialized.resolved.entry as { sha256?: string }).sha256;
+							if (sha) void defaultAotWasmLoader.compileModuleForSha256(sha);
 							return materialized.bytes;
 						}
-					} catch {
-						// Try next PE32 progman edition.
+						return null;
+					}),
+				);
+				for (const res of settled) {
+					if (res.status === 'fulfilled' && res.value) {
+						return res.value;
 					}
 				}
 				return null;
@@ -5973,8 +8300,15 @@ export function openRealProgmanDesktop(
 
 			const boot = async (): Promise<void> => {
 				try {
+					void ensureAppPreviewCatalogWarmed();
+					void getPeStubRegistry().catch(() => null);
+					void defaultAotWasmLoader.prefetchAotModulesParallel(['progman.exe']);
+
 					const vibeKernel = await getKernel();
 					if (disposed) return;
+
+					// Fetch progman.exe in parallel with prefix provisioning, kernel init, and Win3.1 FS seeding.
+					const exeBytesPromise = loadProgmanBinary(vibeKernel.fs);
 
 					await provisionWindowsPrefix(profile, vibeKernel.fs).catch(() => {});
 					if (disposed) return;
@@ -5983,9 +8317,14 @@ export function openRealProgmanDesktop(
 					if (disposed) return;
 					activeNtKernel = ntKernel;
 
-					// Seed PROGMAN.INI with the edition's standard Program Groups so progman.exe sees them.
+					// Seed authentic Win3.1 directories, PROGMAN.INI, group files, and README.WRI in parallel.
 					const winDirPosix = ntKernel.objectManager.windowsToPosix(cfg.windowsDir).replace(/\/+$/, '');
-					await ntKernel.fs.mkdir(winDirPosix, { recursive: true }).catch(() => {});
+					const cRootPosix = ntKernel.objectManager.windowsToPosix('C:\\').replace(/\/+$/, '');
+					await Promise.all([
+						ntKernel.fs.mkdir(`${winDirPosix}/SYSTEM`, { recursive: true }).catch(() => {}),
+						ntKernel.fs.mkdir(`${cRootPosix}/DOS`, { recursive: true }).catch(() => {}),
+						ntKernel.fs.mkdir(`${cRootPosix}/TEMP`, { recursive: true }).catch(() => {}),
+					]);
 					const progmanIniLines = [
 						'[Settings]',
 						'Window=48 32 808 542 1',
@@ -5997,16 +8336,43 @@ export function openRealProgmanDesktop(
 						...cfg.groups.map((g, i) => `Group${i + 1}=${cfg.windowsDir}\\${g.grpFile}`),
 						'',
 					].join('\r\n');
-					await ntKernel.fs.writeFile(`${winDirPosix}/PROGMAN.INI`, progmanIniLines).catch(() => {});
+					await Promise.all([
+						ntKernel.fs.writeFile(`${winDirPosix}/PROGMAN.INI`, progmanIniLines).catch(() => {}),
+						ntKernel.fs
+							.writeFile(
+								`${winDirPosix}/README.WRI`,
+								`Microsoft ${cfg.title}\r\n\r\nWelcome to ${cfg.title} Program Manager.\r\nDefault groups: Main, Accessories, Games, StartUp.\r\nUse File Manager (WINFILE.EXE) to browse drives and folders.\r\n`,
+							)
+							.catch(() => {}),
+						ntKernel.fs
+							.writeFile(
+								`${winDirPosix}/WIN.INI`,
+								`[windows]\r\nload=\r\nrun=\r\nDesktop=${cfg.title}\r\n`,
+							)
+							.catch(() => {}),
+						...cfg.groups.map((g) =>
+							ntKernel.fs
+								.writeFile(
+									`${winDirPosix}/${g.grpFile}`,
+									`[${g.title}]\r\n${g.items.map((it) => `${it.label}=${it.command}`).join('\r\n')}\r\n`,
+								)
+								.catch(() => {}),
+						),
+					]);
+
+					// Transition from Winlogon startup banner into the live Program Manager desktop.
+					setTimeout(() => {
+						if (!disposed) splash.dismiss();
+					}, 220);
 
 					processHandle = registerLiveWin32Process({
 						imageName: 'progman.exe',
-						windowTitle: `${cfg.title} (progman.exe)`,
+						windowTitle: cfg.title,
 						workingSetBytes: 12 * 1024 * 1024,
 						terminate: () => win.close(),
 					});
 
-					const exeBytes = await loadProgmanBinary(ntKernel.fs);
+					const exeBytes = await exeBytesPromise;
 					if (disposed || !exeBytes) return;
 
 					const exeFullPath = `${cfg.windowsDir}\\progman.exe`;
@@ -6030,14 +8396,18 @@ export function openRealProgmanDesktop(
 							},
 							onShellExecute: (req) => {
 								if (disposed) return false;
-								return withWin32CompatProfile(profile, () =>
-									handleWin32ShellExecute(api, req, profile),
+								return withWin32SessionDesktopApi(sessionApi, 'win31', () =>
+									withWin32CompatProfile(profile, () =>
+										handleWin32ShellExecute(sessionApi, req, profile),
+									),
 								);
 							},
 							onRunFileDialog: (req) => {
 								if (disposed) return Promise.resolve(null);
-								return withWin32CompatProfile(profile, () =>
-									openWin32RunDialog(api, ntKernel, req, win, profile),
+								return withWin32SessionDesktopApi(sessionApi, 'win31', () =>
+									withWin32CompatProfile(profile, () =>
+										openWin32RunDialog(sessionApi, ntKernel, req, win, profile),
+									),
 								);
 							},
 						},
@@ -6059,7 +8429,7 @@ export function openRealProgmanDesktop(
 						},
 					});
 				} catch {
-					// Keep the Program Manager shell interactive even if offline.
+					if (!disposed) splash.dismiss();
 				}
 			};
 
@@ -6080,8 +8450,10 @@ export function openRealExplorerDesktop(
 	icon: string,
 ): DesktopWindow {
 	const cfg = REAL_EXPLORER_DESKTOP_CONFIGS[profile] ?? REAL_EXPLORER_DESKTOP_CONFIGS.winxp;
+	const taskbarInsetPx =
+		profile === 'win11' ? 48 : profile === 'win7' || profile === 'win81' || profile === 'win10' ? 40 : 30;
 	return api.openWindow({
-		title: `${cfg.title} (explorer.exe)`,
+		title: cfg.title,
 		appId: `${profile}-desktop`,
 		icon,
 		width: 1080,
@@ -6107,14 +8479,19 @@ export function openRealExplorerDesktop(
 			}
 			win.content.appendChild(stage);
 
+			const splash = createWinlogonSplashOverlay(stage, profile, cfg.title, 'Loading your personal settings...');
+			const sessionHost = createInSessionDesktopApi(api, stage, profile, { bottomInsetPx: taskbarInsetPx });
+			const sessionApi = sessionHost.api;
+
 			let errorBanner: HTMLDivElement | null = null;
 			const showError = (headline: string, err: unknown): void => {
+				splash.dismiss();
 				const detail = err instanceof Error ? err.message : String(err);
 				if (!errorBanner) {
 					errorBanner = document.createElement('div');
 					errorBanner.style.position = 'absolute';
 					errorBanner.style.left = '14px';
-					errorBanner.style.bottom = '14px';
+					errorBanner.style.bottom = `${taskbarInsetPx + 14}px`;
 					errorBanner.style.padding = '6px 11px';
 					errorBanner.style.borderRadius = '2px';
 					errorBanner.style.background = 'rgba(127, 29, 29, 0.92)';
@@ -6166,6 +8543,8 @@ export function openRealExplorerDesktop(
 			});
 
 			const stopRuntime = (): void => {
+				sessionHost.closeAll();
+				splash.dismiss();
 				if (explorerTreeSink) {
 					explorerTreeSink.dispose();
 					explorerTreeSink = null;
@@ -6195,7 +8574,7 @@ export function openRealExplorerDesktop(
 
 			processHandle = registerLiveWin32Process({
 				imageName: 'explorer.exe',
-				windowTitle: `${cfg.title} (explorer.exe)`,
+				windowTitle: cfg.title,
 				workingSetBytes: 24 * 1024 * 1024,
 				terminate: () => {
 					if (!disposed) {
@@ -6217,45 +8596,52 @@ export function openRealExplorerDesktop(
 					return catalogBytes;
 				}
 
-				// 2. Direct remote explorer.exe mirror for Win7/8.1/10/11
-				if (REMOTE_EXPLORER_EDITIONS.has(profile)) {
-					const url = `https://pages.eli.gift/vibedos/explorers/${profile}/explorer.exe`;
-					try {
-						const bytes = await fetchChunk(url);
-						if (bytes.byteLength >= 64) return bytes;
-					} catch {
-						// Fall through to disk extraction fallback.
-					}
-				}
-
-				// 3. Fallback to Windows 2000 or XP Brotli software catalog explorer.exe (never raw .img).
-				const fallbackProfiles: Win32CompatProfile[] =
+				// 2. Race direct remote explorer.exe mirror + fallback catalog profiles in parallel.
+				const rawFallbackProfiles: Win32CompatProfile[] =
 					profile === 'win2k' || profile === 'winnt4' ? ['win2k', 'winxp'] : ['winxp', 'win2k'];
-				for (const fbProfile of fallbackProfiles) {
-					if (fbProfile === profile) continue;
-					const fbBytes = await tryLoadCatalogBinaryForProfile(
-						ntFs,
-						fbProfile,
-						'explorer.exe',
-						abortController.signal,
-					);
-					if (fbBytes && fbBytes.byteLength >= 64) return fbBytes;
+				const fallbackProfiles: Win32CompatProfile[] = rawFallbackProfiles.filter(
+					(fb) => fb !== profile,
+				);
+				const [remoteRes, ...fbResults] = await Promise.allSettled([
+					REMOTE_EXPLORER_EDITIONS.has(profile)
+						? fetchChunk(`https://pages.eli.gift/vibedos/explorers/${profile}/explorer.exe`)
+						: Promise.resolve(null),
+					...fallbackProfiles.map((fbProfile) =>
+						tryLoadCatalogBinaryForProfile(
+							ntFs,
+							fbProfile,
+							'explorer.exe',
+							abortController.signal,
+						),
+					),
+				]);
+				if (remoteRes.status === 'fulfilled' && remoteRes.value && remoteRes.value.byteLength >= 64) {
+					return remoteRes.value;
+				}
+				for (const fbRes of fbResults) {
+					if (fbRes.status === 'fulfilled' && fbRes.value && fbRes.value.byteLength >= 64) {
+						return fbRes.value;
+					}
 				}
 				throw new Error(`Could not locate real explorer.exe binary for ${profile} in software catalog.`);
 			};
 
 			const boot = async (): Promise<void> => {
 				try {
+					void ensureAppPreviewCatalogWarmed();
+					void getPeStubRegistry().catch(() => null);
+					void defaultAotWasmLoader.prefetchAotModulesParallel(['explorer.exe']);
+
 					const vibeKernel = await getKernel();
 					if (disposed || !renderer) return;
 
-					await provisionWindowsPrefix(profile, vibeKernel.fs).catch(() => {});
-					if (disposed || !renderer) return;
-
-					const ntKernel = await initNtKernelForProfile(vibeKernel.fs, profile);
-					if (disposed || !renderer) return;
-
-					const exeBytes = await loadExplorerBinary(ntKernel.fs);
+					// Fetch explorer.exe in parallel with prefix provisioning and NT kernel/hive init.
+					const [ntKernel, exeBytes] = await Promise.all([
+						provisionWindowsPrefix(profile, vibeKernel.fs)
+							.catch(() => {})
+							.then(() => initNtKernelForProfile(vibeKernel.fs, profile)),
+						loadExplorerBinary(vibeKernel.fs),
+					]);
 					if (disposed || !renderer) return;
 
 					resetExplorerDllState();
@@ -6291,6 +8677,7 @@ export function openRealExplorerDesktop(
 								if (disposed || !renderer) return;
 								if (tree.windows.length > 0 && !sawShellWindow) {
 									sawShellWindow = true;
+									splash.dismiss();
 								}
 								explorerTreeSink?.push(tree);
 							},
@@ -6300,13 +8687,17 @@ export function openRealExplorerDesktop(
 							},
 							onMessageBox: (event) => {
 								if (!disposed) {
-									openWin32MessageBox(api, event, win);
+									withWin32SessionDesktopApi(sessionApi, profile, () => {
+										openWin32MessageBox(sessionApi, event, win);
+									});
 								}
 								return 1;
 							},
 							onOpenHelp: ({ helpFile, command }) => {
 								if (!disposed) {
-									openWin32HtmlHelp(api, helpFile, command);
+									withWin32SessionDesktopApi(sessionApi, profile, () => {
+										openWin32HtmlHelp(sessionApi, helpFile, command);
+									});
 								}
 							},
 							onFileDialog: (req) => {
@@ -6315,27 +8706,35 @@ export function openRealExplorerDesktop(
 							},
 							onFontDialog: (req) => {
 								if (disposed) return Promise.resolve(null);
-								return openWin32FontDialog(api, req, win, profile);
+								return withWin32SessionDesktopApi(sessionApi, profile, () =>
+									openWin32FontDialog(sessionApi, req, win, profile),
+								);
 							},
 							onColorDialog: (req) => {
 								if (disposed) return Promise.resolve(null);
-								return openWin32ColorDialog(api, req, win, profile);
+								return withWin32SessionDesktopApi(sessionApi, profile, () =>
+									openWin32ColorDialog(sessionApi, req, win, profile),
+								);
 							},
 							onShellExecute: (req) => {
 								if (disposed) return false;
-								return withWin32CompatProfile(profile, () =>
-									withWin32SessionShutdown(() => {
-										if (!disposed) {
-											stopRuntime();
-											win.close();
-										}
-									}, () => handleWin32ShellExecute(api, req, profile)),
+								return withWin32SessionDesktopApi(sessionApi, profile, () =>
+									withWin32CompatProfile(profile, () =>
+										withWin32SessionShutdown(() => {
+											if (!disposed) {
+												stopRuntime();
+												win.close();
+											}
+										}, () => handleWin32ShellExecute(sessionApi, req, profile)),
+									),
 								);
 							},
 							onRunFileDialog: (req) => {
 								if (disposed) return Promise.resolve(null);
-								return withWin32CompatProfile(profile, () =>
-									openWin32RunDialog(api, ntKernel, req, win, profile),
+								return withWin32SessionDesktopApi(sessionApi, profile, () =>
+									withWin32CompatProfile(profile, () =>
+										openWin32RunDialog(sessionApi, ntKernel, req, win, profile),
+									),
 								);
 							},
 							onBrowseFolder: (req) => {
@@ -6367,6 +8766,9 @@ export function openRealExplorerDesktop(
 					detachRenderer = renderer.attachToKernel(hleKernel);
 					const initialTree = hleKernel.getWindowTreeSnapshot();
 					renderer.renderWindowTree(initialTree);
+					setTimeout(() => {
+						if (!disposed) splash.dismiss();
+					}, 1200);
 
 					if (typeof ResizeObserver !== 'undefined') {
 						resizeObserver = new ResizeObserver(() => {
@@ -6393,18 +8795,18 @@ export function openRealExplorerDesktop(
 							}
 							const extra = result.stderr.trim() || result.stdout.trim();
 							const detail = extra
-								? `${cfg.title} explorer.exe exited (${result.exitCode}): ${extra}`
-								: `${cfg.title} explorer.exe exited with code ${result.exitCode} after ${result.instructions} instructions`;
-							showError('explorer.exe exited', new Error(detail));
+								? `${cfg.title} session exited (${result.exitCode}): ${extra}`
+								: `${cfg.title} session exited with code ${result.exitCode} after ${result.instructions} instructions`;
+							showError(`${cfg.title} exited`, new Error(detail));
 						},
 						onError: (err: unknown) => {
 							if (disposed || isAbortError(err)) return;
-							showError(`explorer.exe runtime error (${cfg.title})`, err);
+							showError(`${cfg.title} runtime error`, err);
 						},
 					});
 				} catch (err) {
 					if (disposed || isAbortError(err)) return;
-					showError(`Failed to boot ${cfg.title} explorer.exe`, err);
+					showError(`Failed to start ${cfg.title}`, err);
 				}
 			};
 
@@ -6737,7 +9139,7 @@ export function openPortableVapp(
 		minHeight: 240,
 	});
 
-	return api.openWindow({
+	return resolveWin32HostApi(api).openWindow({
 		title: windowMeta.title,
 		appId: windowAppId,
 		icon: iconUrl(options?.icon ?? 'mimetypes/24/application-x-executable.png'),
@@ -6890,6 +9292,40 @@ export function openPortableVapp(
 
 			const boot = async (): Promise<void> => {
 				try {
+					const launchArgs = (options?.args ?? []).filter((a) => a.length > 0);
+					// Kick off preview catalog, warm .vsnap.br snapshot, portable manifest + exact-SHA256
+					// AOT .wasm.br compilation, pe-stubs.json.br, and NT kernel init all in parallel.
+					const previewCatalogPromise = cachedAppPreviewCatalog
+						? Promise.resolve(cachedAppPreviewCatalog)
+						: ensureAppPreviewCatalogWarmed();
+					void getPeStubRegistry().catch(() => null);
+					void defaultAotWasmLoader.prefetchAotModulesParallel([appId]);
+					const warmSnapshotPromise =
+						launchArgs.length === 0
+							? previewCatalogPromise
+									.then(async (cat) => {
+										const previewEntry = lookupAppPreviewEntryFromCatalog(cat, [appId]);
+										const snapshotUrl = previewEntry?.vsnapUrl ?? previewEntry?.snapshotUrl;
+										if (!snapshotUrl) return null;
+										return fetchWarmAppSnapshotCached(appId, snapshotUrl, abortController.signal);
+									})
+									.catch(() => null)
+							: Promise.resolve(null);
+					// Warm the portable manifest in parallel with kernel init, and immediately start
+					// compiling exact-SHA256 AOT .wasm.br modules for the exe and companion DLLs.
+					void fetchPortableAppManifest(appId, { signal: abortController.signal })
+						.then((manifest) => {
+							const ver = selectPortableAppVersion(manifest, installOsId, options?.versionId);
+							const peSha256s = ver.files
+								.filter((f) => f.role === 'exe' || f.role === 'dll')
+								.map((f) => f.sha256)
+								.filter(Boolean);
+							if (peSha256s.length > 0) {
+								void defaultAotWasmLoader.prefetchAotSha256sParallel(peSha256s);
+							}
+						})
+						.catch(() => null);
+
 					const vibeKernel = await getKernel();
 					if (disposed) return;
 
@@ -6922,17 +9358,23 @@ export function openPortableVapp(
 
 						const dosFs = new MemoryDosFs();
 						const driveCRoot = `${ntKernel.objectManager.prefix.replace(/\/+$/, '')}/drive_c/`;
-						for (const writtenPath of installResult.filesWritten) {
-							const rel = writtenPath.startsWith(driveCRoot)
-								? writtenPath.slice(driveCRoot.length)
-								: writtenPath.replace(/^\/+/, '');
-							if (!rel) continue;
-							try {
-								const data = await ntKernel.fs.readFileBytes(writtenPath);
-								dosFs.writeFile(rel, data);
-							} catch {
-								// Skip unreadable auxiliary files.
-							}
+						const dosEntries = await Promise.all(
+							installResult.filesWritten.map(async (writtenPath) => {
+								const rel = writtenPath.startsWith(driveCRoot)
+									? writtenPath.slice(driveCRoot.length)
+									: writtenPath.replace(/^\/+/, '');
+								if (!rel) return null;
+								try {
+									const data = await ntKernel.fs.readFileBytes(writtenPath);
+									return [rel, data] as const;
+								} catch {
+									// Skip unreadable auxiliary files.
+									return null;
+								}
+							}),
+						);
+						for (const entry of dosEntries) {
+							if (entry) dosFs.writeFile(entry[0], entry[1]);
 						}
 						if (disposed) return;
 
@@ -7123,20 +9565,34 @@ export function openPortableVapp(
 						[exeBasename]: exeBytes,
 					};
 					const dllVfsMap = new Map<string, string>();
+					const dllPaths: Array<{ writtenPath: string; dllBase: string }> = [];
 					for (const writtenPath of installResult.filesWritten) {
 						if (!/\.(dll|bpl|ocx|fmt|drv|cpl|asi|flt|plg|wll|qts)$/i.test(writtenPath)) continue;
 						const dllBase = basenameOf(writtenPath).toLowerCase();
 						if (HLE_OVERRIDE_DLLS.has(dllBase)) continue;
 						dllVfsMap.set(dllBase, writtenPath);
-						try {
-							const dllBytes = await ntKernel.fs.readFileBytes(writtenPath);
-							const relKey = writtenPath.startsWith(`${cwdPosix}/`)
-								? writtenPath.slice(cwdPosix.length + 1)
-								: basenameOf(writtenPath);
-							bundleFiles[relKey] = dllBytes;
-						} catch {
-							// Ignore unreadable DLLs.
-						}
+						dllPaths.push({ writtenPath, dllBase });
+					}
+					void defaultAotWasmLoader.prefetchAotModulesParallel([
+						exeBasename,
+						...dllPaths.map((d) => d.dllBase),
+					]);
+					const readDllResults = await Promise.all(
+						dllPaths.map(async ({ writtenPath }) => {
+							try {
+								const dllBytes = await ntKernel.fs.readFileBytes(writtenPath);
+								const relKey = writtenPath.startsWith(`${cwdPosix}/`)
+									? writtenPath.slice(cwdPosix.length + 1)
+									: basenameOf(writtenPath);
+								return [relKey, dllBytes] as const;
+							} catch {
+								// Ignore unreadable DLLs.
+								return null;
+							}
+						}),
+					);
+					for (const item of readDllResults) {
+						if (item) bundleFiles[item[0]] = item[1];
 					}
 					if (disposed) return;
 
@@ -7188,7 +9644,6 @@ export function openPortableVapp(
 					});
 					hostSyncCleanup = () => hostSync.dispose();
 
-					const launchArgs = (options?.args ?? []).filter((a) => a.length > 0);
 					const commandLine =
 						launchArgs.length > 0
 							? [quoteWinArg(installResult.entrypointWinPath), ...launchArgs.map(quoteWinArg)].join(' ')
@@ -7212,6 +9667,9 @@ export function openPortableVapp(
 							return false;
 						},
 					);
+
+					let delegatedToShell = false;
+					const isShellLauncherStub = /^(control|write)\.exe$/i.test(exeBasename);
 
 					const hleKernel = new X86HleKernel({
 						kernel: ntKernel,
@@ -7283,7 +9741,16 @@ export function openPortableVapp(
 							},
 							onShellExecute: (req) => {
 								if (disposed) return false;
-								return handleWin32ShellExecute(api, req, resolvedCompatProfile);
+								const ok = handleWin32ShellExecute(api, req, resolvedCompatProfile);
+								if (ok) {
+									delegatedToShell = true;
+									if (isShellLauncherStub && !hostSync.sawPrimaryWindow()) {
+										// Launcher stubs like control.exe set a 10s WM_TIMER before exiting with code 1.
+										// Close the stub window immediately once delegation succeeds.
+										queueMicrotask(() => closeImmediately());
+									}
+								}
+								return ok;
 							},
 							onRunFileDialog: (req) => {
 								if (disposed) return Promise.resolve(null);
@@ -7299,7 +9766,11 @@ export function openPortableVapp(
 							},
 							onExit: (exitCode, reason) => {
 								if (disposed) return;
-								if (isConsoleApp || (exitCode === 0 && (hostSync.sawPrimaryWindow() || reason === 'post-quit'))) {
+								if (
+									isConsoleApp ||
+									(delegatedToShell && !hostSync.sawPrimaryWindow()) ||
+									(exitCode === 0 && (hostSync.sawPrimaryWindow() || reason === 'post-quit'))
+								) {
 									closeImmediately();
 								}
 							},
@@ -7319,27 +9790,16 @@ export function openPortableVapp(
 					let restoredFromSnapshot = false;
 					if (launchArgs.length === 0 && !hleKernel.is64Bit) {
 						try {
-							const previewCatalog =
-								cachedAppPreviewCatalog ??
-								(await fetchAppPreviewCatalog({ signal: abortController.signal }));
-							if (previewCatalog) cachedAppPreviewCatalog = previewCatalog;
-							const previewEntry = lookupAppPreviewEntryFromCatalog(previewCatalog, [appId]);
-							const snapshotUrl = previewEntry?.vsnapUrl ?? previewEntry?.snapshotUrl;
-							if (snapshotUrl) {
-								const warmSnap = await fetchWarmAppSnapshot(appId, {
-									snapshotUrl,
-									signal: abortController.signal,
-								});
-								if (
-									warmSnap &&
-									!disposed &&
-									warmSnap.header.appId.toLowerCase() === appId.toLowerCase() &&
-									warmSnap.header.versionId.toLowerCase() === installResult.versionId.toLowerCase()
-								) {
-									restoreAppSnapshot(hleKernel, warmSnap);
-									restoredFromSnapshot = true;
-									hideOverlay();
-								}
+							const warmSnap = await warmSnapshotPromise;
+							if (
+								warmSnap &&
+								!disposed &&
+								warmSnap.header.appId.toLowerCase() === appId.toLowerCase() &&
+								warmSnap.header.versionId.toLowerCase() === installResult.versionId.toLowerCase()
+							) {
+								restoreAppSnapshot(hleKernel, warmSnap);
+								restoredFromSnapshot = true;
+								hideOverlay();
 							}
 						} catch {
 							// Graceful fallback to cold boot if snapshot is missing or incompatible.
@@ -7401,7 +9861,11 @@ export function openPortableVapp(
 						frameIntervalMs: 16,
 						onExit: (result: X86HleRunResult) => {
 							if (disposed) return;
-							if (isConsoleApp || (result.exitCode === 0 && hostSync.sawPrimaryWindow())) {
+							if (
+								isConsoleApp ||
+								(delegatedToShell && !hostSync.sawPrimaryWindow()) ||
+								(result.exitCode === 0 && hostSync.sawPrimaryWindow())
+							) {
 								closeImmediately();
 								return;
 							}
@@ -7541,6 +10005,15 @@ export function openPortableAppCatalog(
 				btn.style.color = '#f9fafb';
 				btn.style.cursor = 'pointer';
 				btn.style.fontSize = '11px';
+				const warmQuickEntry = (): void => {
+					void prefetchAppRuntimeBundle(entry.appId, {
+						osId: entry.osId,
+						versionId: entry.versionId,
+						compatProfile: options?.compatProfile,
+					});
+				};
+				btn.addEventListener('pointerenter', warmQuickEntry, { passive: true });
+				btn.addEventListener('focus', warmQuickEntry, { passive: true });
 				btn.addEventListener('click', () => {
 					openPortableVapp(api, entry.appId, {
 						osId: entry.osId,
@@ -7758,6 +10231,15 @@ export function openPortableAppCatalog(
 					launchBtn.style.color = '#ffffff';
 					launchBtn.style.cursor = 'pointer';
 					launchBtn.style.fontSize = '11px';
+					const warmCardItem = (): void => {
+						void prefetchAppRuntimeBundle(item.appId, {
+							osId: item.osId,
+							versionId: item.versionId,
+							compatProfile: options?.compatProfile,
+						});
+					};
+					card.addEventListener('pointerenter', warmCardItem, { passive: true });
+					launchBtn.addEventListener('focus', warmCardItem, { passive: true });
 					launchBtn.addEventListener('click', () => {
 						openPortableVapp(api, item.appId, {
 							osId: item.osId,

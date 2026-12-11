@@ -588,3 +588,103 @@ test('6. X64Engine executes INSB/INSW/INSD and OUTSB/OUTSW/OUTSD with REP, 0x66 
 		['d', 0x1F0, 0x11223344],
 	]);
 });
+
+test('7. X64PagingMmu INVLPG invalidates all cached 4 KiB sub-pages of a 2 MiB large page', () => {
+	const phys = new SimplePhysMemory(8 * 1024 * 1024);
+	// PML4 at 0x1000, PDPT at 0x2000, PD at 0x3000
+	phys.writeU64(0x1000n, 0x2003n);
+	phys.writeU64(0x2000n, 0x3003n);
+	// PDE[0]: 2 MiB large page mapping VA 0x000000..0x1FFFFF -> PA 0x200000..0x3FFFFF
+	phys.writeU64(0x3000n, 0x200083n);
+
+	const cpu = new X64Engine(phys);
+	cpu.cr0 = 0x80050033n; // PG | WP | PE
+	cpu.cr3 = 0x1000n;
+	cpu.cr4 = 0x20n; // PAE
+	cpu.msr.efer = 0x500n; // LME | LMA
+	cpu.syncMmu();
+
+	// Populate multiple 4 KiB TLB slots inside the 2 MiB large page.
+	assert.equal(cpu.mmu.translate(0x000000n, 'read', 0), 0x200000n);
+	assert.equal(cpu.mmu.translate(0x032008n, 'read', 0), 0x232008n);
+	assert.equal(cpu.mmu.translate(0x1FF000n, 'read', 0), 0x3FF000n);
+
+	// Remap PDE[0] to PA 0x400000..0x5FFFFF and call invlpg on the 2 MiB base only.
+	phys.writeU64(0x3000n, 0x400083n);
+	cpu.mmu.invlpg(0x000000n);
+
+	// Every sub-page must see the updated 0x400000 mapping, not stale 0x200000 entries.
+	assert.equal(cpu.mmu.translate(0x000000n, 'read', 0), 0x400000n);
+	assert.equal(cpu.mmu.translate(0x032008n, 'read', 0), 0x432008n);
+	assert.equal(cpu.mmu.translate(0x1FF000n, 'read', 0), 0x5FF000n);
+});
+
+test('8. X64WasmJit 16-byte SSE store onto a JIT code page writes both halves after SMC bailout', () => {
+	const phys = new SimplePhysMemory(16 * 1024 * 1024);
+	// Identity-map first 16 MiB via 2 MiB pages
+	phys.writeU64(0x1000n, 0x2003n);
+	phys.writeU64(0x2000n, 0x3003n);
+	for (let i = 0; i < 8; i++) {
+		phys.writeU64(0x3000n + BigInt(i * 8), BigInt(i * 0x200000) | 0x83n);
+	}
+
+	// Target code page at 0x20000: a tiny function `ret` that we execute so 0x20000 is in jitCodePages.
+	phys.loadBytes(0x20000n, [0xC3]); // ret
+	phys.writeU64(0x20008n, 0xDEAD_BEEF_CAFE_BABEn);
+
+	// Source 16 bytes at 0x30000
+	phys.writeU64(0x30000n, 0x1122_3344_5566_7788n);
+	phys.writeU64(0x30008n, 0x99AA_BBCC_DDEE_FF00n);
+
+	// Caller at 0x10000: call 0x20000 (populates jitCodePages), then MOVDQU xmm0, [0x30000]; MOVDQU [0x20000], xmm0; hlt
+	phys.loadBytes(0x10000n, [
+		0x48, 0xC7, 0xC0, 0x00, 0x00, 0x02, 0x00, // mov rax, 0x20000
+		0xFF, 0xD0,                               // call rax
+		0x48, 0xC7, 0xC6, 0x00, 0x00, 0x03, 0x00, // mov rsi, 0x30000
+		0x48, 0xC7, 0xC7, 0x00, 0x00, 0x02, 0x00, // mov rdi, 0x20000
+		0xF3, 0x0F, 0x6F, 0x06,                   // movdqu xmm0, [rsi]
+		0xF3, 0x0F, 0x7F, 0x07,                   // movdqu [rdi], xmm0
+		0xF4,                                     // hlt
+	]);
+
+	const cpu = new X64Engine(phys);
+	cpu.cr0 = 0x80050033n; // PG | WP | PE (EM=0, TS=0 so SSE is enabled)
+	cpu.cr3 = 0x1000n;
+	cpu.cr4 = 0x620n; // OSFXSR | OSXMMEXCPT | PAE
+	cpu.msr.efer = 0x500n;
+	cpu.syncMmu();
+	cpu.rip = 0x10000n;
+	cpu.regs[REG_RSP] = 0x40000n;
+	cpu.run(100);
+
+	assert.equal(phys.readU64(0x20000n), 0x1122_3344_5566_7788n);
+	assert.equal(phys.readU64(0x20008n), 0x99AA_BBCC_DDEE_FF00n);
+});
+
+test('9. X64Engine executes LSL (0F 03) and LAR (0F 02) for user-mode GDT segment descriptors', () => {
+	const phys = new SimplePhysMemory(16 * 1024 * 1024);
+	// GDT at 0x5000: entry 0x50 (selector 0x53, DPL=3 data segment, G=0, limit=0x03C00)
+	// Windows 8.1 ntdll!RtlGetCurrentProcessorNumberEx reads processor number via LSL EAX, 0x53; SHR EAX, 0xE
+	const desc50 = 0x0040_F300_0000_3C00n; // P=1, DPL=3, S=1, Type=3 (RW data), G=0, limit=0x3C00
+	phys.writeU64(0x5050n, desc50);
+
+	// Code at 0x10000: mov eax, 0x53; lsl eax, eax; mov ebx, 0x53; lar ebx, ebx
+	phys.loadBytes(0x10000n, [
+		0xB8, 0x53, 0x00, 0x00, 0x00, // mov eax, 0x53
+		0x0F, 0x03, 0xC0,             // lsl eax, eax
+		0xBB, 0x53, 0x00, 0x00, 0x00, // mov ebx, 0x53
+		0x0F, 0x02, 0xDB,             // lar ebx, ebx
+	]);
+
+	const cpu = new X64Engine(phys);
+	cpu.cr0 = 0x00000033n; // PE (paging off for direct test)
+	cpu.msr.efer = 0x500n;
+	cpu.gdtr = { base: 0x5000n, limit: 0x7F };
+	cpu.cpl = 3;
+	cpu.rip = 0x10000n;
+	cpu.run(4);
+
+	assert.equal(cpu.regs[REG_RAX], 0x3C00n);
+	assert.equal(cpu.regs[REG_RBX], 0x0040F300n);
+	assert.equal((cpu.rflags & 0x40n) !== 0n, true); // ZF=1
+});

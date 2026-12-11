@@ -588,6 +588,9 @@ export class VgaController implements VideoMemoryDevice {
 	private prevPlanarStartAddr = -1;
 	private prevPlanarRowStride = -1;
 	private prevPlanarPaletteGen = -1;
+	private prevPlanarLineCompare = -1;
+	private prevPlanarPelPan = -1;
+	private prevPlanarPpm = false;
 	private prevPlanarTargetBuffer: ArrayBufferLike | null = null;
 	private prevPlanarTargetOffset = -1;
 	lastPlanarDirtyY0 = 0;
@@ -596,6 +599,7 @@ export class VgaController implements VideoMemoryDevice {
 	private dacWriteComp = 0;
 	private dacReadIndex = 0;
 	private dacReadComp = 0;
+	private dacState = 0;
 	private dacMask = 0xFF;
 
 	// EGA/VGA registers
@@ -626,6 +630,11 @@ export class VgaController implements VideoMemoryDevice {
 	private prevCharWidth = 0;
 	private prevCharHeight = 0;
 	private prevLge = false;
+	private prevBlinkEnabled = false;
+	private prevBlinkOn = false;
+	private customFontLoaded = false;
+	private fontGen = 1;
+	private prevFontGen = 0;
 	private prevStartAddr = -1;
 	private prevVramBase = -1;
 	private prevCursorPos = -1;
@@ -679,6 +688,26 @@ export class VgaController implements VideoMemoryDevice {
 		return this.mode === 0x13 && (this.seqRegs[4] & 0x08) === 0;
 	}
 
+	private isTextFontPlaneAccess(): boolean {
+		if (!this.isTextMode()) return false;
+		const memMap = (this.gcRegs[6] >> 2) & 3;
+		return memMap === 0 || memMap === 1;
+	}
+
+	private loadDefaultFontIntoPlane2(): void {
+		const plane2 = this.planes[2];
+		plane2.fill(0, 0, 8192);
+		for (let ch = 0; ch < 256; ch++) {
+			const srcBase = ch << 4;
+			const dstBase = ch << 5;
+			for (let y = 0; y < 16; y++) {
+				plane2[dstBase + y] = FONT_8X16[srcBase + y];
+			}
+		}
+		this.customFontLoaded = false;
+		this.fontGen++;
+	}
+
 	getAttrPalette(index: number): number {
 		return this.attrPalette[index & 0x0F];
 	}
@@ -698,6 +727,9 @@ export class VgaController implements VideoMemoryDevice {
 
 	private getTextCharHeight(): number {
 		const crtcMaxScan = (this.crtcRegs[0x09] & 0x1F) + 1;
+		if (this.customFontLoaded && crtcMaxScan > 0 && crtcMaxScan <= 32) {
+			return crtcMaxScan;
+		}
 		if (crtcMaxScan > 0 && crtcMaxScan <= 16) {
 			return crtcMaxScan <= 8 ? 8 : 16;
 		}
@@ -710,7 +742,7 @@ export class VgaController implements VideoMemoryDevice {
 		// Sequencer Clocking Mode (3C4h index 1) bit 0: 1 = 8-dot, 0 = 9-dot.
 		// 80x50 8x8 mode uses 8-dot cells (640x400); 80x25 defaults to 9-dot (720x400).
 		if ((this.seqRegs[1] & 0x01) !== 0) return 8;
-		if (charHeight <= 8) return 8;
+		if (!this.customFontLoaded && charHeight <= 8) return 8;
 		return 9;
 	}
 
@@ -718,7 +750,9 @@ export class VgaController implements VideoMemoryDevice {
 		const cols = this.textCols || 80;
 		const charHeight = this.getTextCharHeight();
 		const charWidth = this.getTextCharWidth(charHeight);
-		const rows = charHeight <= 8 ? 50 : 25;
+		const rows = this.customFontLoaded
+			? Math.max(1, Math.min(60, Math.floor(400 / charHeight)))
+			: (charHeight <= 8 ? 50 : 25);
 		this.textRows = rows;
 		const nextW = cols * charWidth;
 		const nextH = rows * charHeight;
@@ -761,6 +795,9 @@ export class VgaController implements VideoMemoryDevice {
 				this.width = 360;
 				this.height = 400;
 				this.applyModePreset(VGA_PRESET_TEXT_80X25);
+				this.seqRegs[1] = 0x08;
+				this.crtcRegs[0x01] = 0x27;
+				this.crtcRegs[0x13] = 0x14;
 				break;
 			case 0x02:
 			case 0x03:
@@ -866,6 +903,11 @@ export class VgaController implements VideoMemoryDevice {
 				}
 			}
 		}
+		if (this.isTextMode()) {
+			this.loadDefaultFontIntoPlane2();
+		} else {
+			this.customFontLoaded = false;
+		}
 
 		// Sync BDA video fields
 		this.memory.ram[BDA_VIDEO_MODE] = this.mode;
@@ -896,27 +938,34 @@ export class VgaController implements VideoMemoryDevice {
 
 	// Memory-mapped VRAM access (0xA0000..0xBFFFF)
 	readMem(physAddr: number): number {
-		if (physAddr >= 0xA0000 && physAddr < 0xB0000 && (this.isPlanarMode() || this.isUnchained256())) {
-			const off = physAddr - 0xA0000;
-			for (let p = 0; p < 4; p++) {
-				this.latch[p] = this.planes[p][off];
-			}
-			const readMode = (this.gcRegs[5] >> 3) & 1;
-			if (readMode === 0) {
+		if (physAddr >= 0xA0000 && physAddr < 0xB0000) {
+			if (this.isTextFontPlaneAccess()) {
+				const off = physAddr - 0xA0000;
 				const mapSelect = this.gcRegs[4] & 3;
-				return this.latch[mapSelect];
+				return this.planes[mapSelect][off];
 			}
-			// Read mode 1: color compare
-			const colorCompare = this.gcRegs[2] & 0x0F;
-			const colorDontCare = this.gcRegs[7] & 0x0F;
-			let result = 0xFF;
-			for (let p = 0; p < 4; p++) {
-				if ((colorDontCare & (1 << p)) !== 0) {
-					const expected = (colorCompare & (1 << p)) ? 0xFF : 0x00;
-					result &= ~(this.latch[p] ^ expected);
+			if (this.isPlanarMode() || this.isUnchained256()) {
+				const off = physAddr - 0xA0000;
+				for (let p = 0; p < 4; p++) {
+					this.latch[p] = this.planes[p][off];
 				}
+				const readMode = (this.gcRegs[5] >> 3) & 1;
+				if (readMode === 0) {
+					const mapSelect = this.gcRegs[4] & 3;
+					return this.latch[mapSelect];
+				}
+				// Read mode 1: color compare
+				const colorCompare = this.gcRegs[2] & 0x0F;
+				const colorDontCare = this.gcRegs[7] & 0x0F;
+				let result = 0xFF;
+				for (let p = 0; p < 4; p++) {
+					if ((colorDontCare & (1 << p)) !== 0) {
+						const expected = (colorCompare & (1 << p)) ? 0xFF : 0x00;
+						result &= ~(this.latch[p] ^ expected);
+					}
+				}
+				return result & 0xFF;
 			}
-			return result & 0xFF;
 		}
 		return this.memory.ram[physAddr];
 	}
@@ -924,6 +973,19 @@ export class VgaController implements VideoMemoryDevice {
 	writeMem(physAddr: number, value: number): void {
 		const v = value & 0xFF;
 		this.dirty = true;
+		if (physAddr >= 0xA0000 && physAddr < 0xB0000 && this.isTextFontPlaneAccess()) {
+			const off = physAddr - 0xA0000;
+			const mapMask = this.seqRegs[2] & 0x0F;
+			if ((mapMask & 1) !== 0) this.planes[0][off] = v;
+			if ((mapMask & 2) !== 0) this.planes[1][off] = v;
+			if ((mapMask & 4) !== 0) {
+				this.planes[2][off] = v;
+				this.customFontLoaded = true;
+				this.fontGen++;
+			}
+			if ((mapMask & 8) !== 0) this.planes[3][off] = v;
+			return;
+		}
 		if (physAddr >= 0xA0000 && physAddr < 0xB0000 && (this.isPlanarMode() || this.isUnchained256())) {
 			const off = physAddr - 0xA0000;
 			if (off < this.planarDirtyMinOff) this.planarDirtyMinOff = off;
@@ -940,8 +1002,8 @@ export class VgaController implements VideoMemoryDevice {
 			const latch = this.latch;
 			const bitMask = this.gcRegs[8];
 
-			// Fast path 1: Write Mode 1 (latch copy) or Write Mode 0/2 with bitMask == 0 (pure latch writeback).
-			if (writeMode === 1 || (writeMode !== 3 && bitMask === 0)) {
+			// Fast path 1: Write Mode 1 (latch copy) or bitMask == 0 in any mode (pure latch writeback).
+			if (writeMode === 1 || bitMask === 0) {
 				if (mapMask === 0x0F) {
 					p0[off] = latch[0];
 					p1[off] = latch[1];
@@ -1004,14 +1066,31 @@ export class VgaController implements VideoMemoryDevice {
 				: (((v >>> rotateCount) | (v << (8 - rotateCount))) & 0xFF);
 
 			// Write Mode 3: rotated CPU byte ANDed with bitMask forms effective mask;
-			// Set/Reset is forced for all planes and ALU logical op is NOT applied on VGA hardware.
+			// Set/Reset is expanded to all 4 planes, combined with latches via ALU op, then masked.
 			if (writeMode === 3) {
 				const mask = rotated & bitMask;
 				const invMask = (~mask) & 0xFF;
-				if ((mapMask & 1) !== 0) p0[off] = (((setReset & 1) !== 0 ? mask : 0) | (latch[0] & invMask));
-				if ((mapMask & 2) !== 0) p1[off] = (((setReset & 2) !== 0 ? mask : 0) | (latch[1] & invMask));
-				if ((mapMask & 4) !== 0) p2[off] = (((setReset & 4) !== 0 ? mask : 0) | (latch[2] & invMask));
-				if ((mapMask & 8) !== 0) p3[off] = (((setReset & 8) !== 0 ? mask : 0) | (latch[3] & invMask));
+				if (aluOp === 0) {
+					if ((mapMask & 1) !== 0) p0[off] = ((setReset & 1) !== 0 ? mask : 0) | (latch[0] & invMask);
+					if ((mapMask & 2) !== 0) p1[off] = ((setReset & 2) !== 0 ? mask : 0) | (latch[1] & invMask);
+					if ((mapMask & 4) !== 0) p2[off] = ((setReset & 4) !== 0 ? mask : 0) | (latch[2] & invMask);
+					if ((mapMask & 8) !== 0) p3[off] = ((setReset & 8) !== 0 ? mask : 0) | (latch[3] & invMask);
+				} else if (aluOp === 1) {
+					if ((mapMask & 1) !== 0) p0[off] = (setReset & 1) !== 0 ? latch[0] : (latch[0] & invMask);
+					if ((mapMask & 2) !== 0) p1[off] = (setReset & 2) !== 0 ? latch[1] : (latch[1] & invMask);
+					if ((mapMask & 4) !== 0) p2[off] = (setReset & 4) !== 0 ? latch[2] : (latch[2] & invMask);
+					if ((mapMask & 8) !== 0) p3[off] = (setReset & 8) !== 0 ? latch[3] : (latch[3] & invMask);
+				} else if (aluOp === 2) {
+					if ((mapMask & 1) !== 0) p0[off] = (setReset & 1) !== 0 ? (latch[0] | mask) : latch[0];
+					if ((mapMask & 2) !== 0) p1[off] = (setReset & 2) !== 0 ? (latch[1] | mask) : latch[1];
+					if ((mapMask & 4) !== 0) p2[off] = (setReset & 4) !== 0 ? (latch[2] | mask) : latch[2];
+					if ((mapMask & 8) !== 0) p3[off] = (setReset & 8) !== 0 ? (latch[3] | mask) : latch[3];
+				} else {
+					if ((mapMask & 1) !== 0) p0[off] = (setReset & 1) !== 0 ? (latch[0] ^ mask) : latch[0];
+					if ((mapMask & 2) !== 0) p1[off] = (setReset & 2) !== 0 ? (latch[1] ^ mask) : latch[1];
+					if ((mapMask & 4) !== 0) p2[off] = (setReset & 4) !== 0 ? (latch[2] ^ mask) : latch[2];
+					if ((mapMask & 8) !== 0) p3[off] = (setReset & 8) !== 0 ? (latch[3] ^ mask) : latch[3];
+				}
 				return;
 			}
 
@@ -1063,6 +1142,7 @@ export class VgaController implements VideoMemoryDevice {
 			case 0x3C4: return this.seqIndex;
 			case 0x3C5: return this.seqRegs[this.seqIndex & 7];
 			case 0x3C6: return this.dacMask;
+			case 0x3C7: return this.dacState;
 			case 0x3C8: return this.dacWriteIndex & 0xFF;
 			case 0x3C9: {
 				const val = this.dac[this.dacReadIndex * 3 + this.dacReadComp];
@@ -1077,7 +1157,9 @@ export class VgaController implements VideoMemoryDevice {
 			case 0x3CC: return this.miscOutput;
 			case 0x3CE: return this.gcIndex;
 			case 0x3CF: return this.gcRegs[this.gcIndex & 15];
+			case 0x3B4:
 			case 0x3D4: return this.crtcIndex;
+			case 0x3B5:
 			case 0x3D5: return this.crtcRegs[this.crtcIndex & 31];
 			default: return 0xFF;
 		}
@@ -1096,7 +1178,7 @@ export class VgaController implements VideoMemoryDevice {
 						this.paletteGen++;
 					} else {
 						this.attrRegs[idx] = v;
-						if (idx === 0x12 || idx === 0x14) this.paletteGen++;
+						if (idx === 0x10 || idx === 0x12 || idx === 0x14) this.paletteGen++;
 					}
 					this.dirty = true;
 				}
@@ -1110,13 +1192,15 @@ export class VgaController implements VideoMemoryDevice {
 				this.seqRegs[idx] = v;
 				if (idx === 1 && this.isTextMode()) {
 					this.syncTextDimensions();
+				} else if (idx === 3) {
+					this.fontGen++;
 				}
 				this.dirty = true;
 				return;
 			}
 			case 0x3C6: this.dacMask = v; this.paletteGen++; this.dirty = true; return;
-			case 0x3C7: this.dacReadIndex = v; this.dacReadComp = 0; return;
-			case 0x3C8: this.dacWriteIndex = v; this.dacWriteComp = 0; return;
+			case 0x3C7: this.dacReadIndex = v; this.dacReadComp = 0; this.dacState = 0x03; return;
+			case 0x3C8: this.dacWriteIndex = v; this.dacWriteComp = 0; this.dacState = 0x00; return;
 			case 0x3C9: {
 				this.dac[this.dacWriteIndex * 3 + this.dacWriteComp] = v & 0x3F;
 				this.dacDirty = true;
@@ -1131,8 +1215,15 @@ export class VgaController implements VideoMemoryDevice {
 				return;
 			}
 			case 0x3CE: this.gcIndex = v & 15; return;
-			case 0x3CF: this.gcRegs[this.gcIndex & 15] = v; return;
+			case 0x3CF: {
+				const idx = this.gcIndex & 15;
+				this.gcRegs[idx] = v;
+				if (idx === 6) this.dirty = true;
+				return;
+			}
+			case 0x3B4:
 			case 0x3D4: this.crtcIndex = v & 31; return;
+			case 0x3B5:
 			case 0x3D5: {
 				const idx = this.crtcIndex & 31;
 				this.crtcRegs[idx] = v;
@@ -1160,8 +1251,12 @@ export class VgaController implements VideoMemoryDevice {
 	}
 
 	setCgaPalette(bh: number, bl: number): void {
-		if (bh === 0) this.cgaBackground = bl & 0x0F;
-		else if (bh === 1) this.cgaPalette = bl & 1;
+		if (bh === 0) {
+			this.cgaBackground = bl & 0x0F;
+			this.cgaIntensity = (bl >> 4) & 1;
+		} else if (bh === 1) {
+			this.cgaPalette = bl & 1;
+		}
 		this.dirty = true;
 	}
 
@@ -1205,8 +1300,6 @@ export class VgaController implements VideoMemoryDevice {
 		if (this.isPlanarMode()) {
 			const stride = this.width >> 3;
 			const off = y * stride + (x >> 3);
-			if (off < this.planarDirtyMinOff) this.planarDirtyMinOff = off;
-			if (off > this.planarDirtyMaxOff) this.planarDirtyMaxOff = off;
 			const bit = 0x80 >> (x & 7);
 			for (let p = 0; p < 4; p++) {
 				const pOn = (c & (1 << p)) !== 0;
@@ -1241,8 +1334,6 @@ export class VgaController implements VideoMemoryDevice {
 		if (this.isPlanarMode()) {
 			const stride = this.width >> 3;
 			const off = y * stride + (x >> 3);
-			if (off < this.planarDirtyMinOff) this.planarDirtyMinOff = off;
-			if (off > this.planarDirtyMaxOff) this.planarDirtyMaxOff = off;
 			const bit = 0x80 >> (x & 7);
 			let color = 0;
 			for (let p = 0; p < 4; p++) {
@@ -1254,16 +1345,25 @@ export class VgaController implements VideoMemoryDevice {
 	}
 
 	private refreshDac32(): Uint32Array {
-		if (!this.dac32Dirty) return this.dac32;
-		this.dac32Dirty = false;
+		// Always scan the 256-entry 6-bit DAC so direct writes (e.g. BIOS INT 10h AX=1010h/1012h)
+		// cannot leave dac32 or planar/text palette caches stale.
 		const dac = this.dac;
 		const dac32 = this.dac32;
+		let changed = this.dac32Dirty;
 		for (let i = 0; i < 256; i++) {
 			const di = i * 3;
 			const r = dac6To8(dac[di]);
 			const g = dac6To8(dac[di + 1]);
 			const b = dac6To8(dac[di + 2]);
-			dac32[i] = (0xFF000000 | (b << 16) | (g << 8) | r) >>> 0;
+			const col = (0xFF000000 | (b << 16) | (g << 8) | r) >>> 0;
+			if (dac32[i] !== col) {
+				dac32[i] = col;
+				changed = true;
+			}
+		}
+		this.dac32Dirty = false;
+		if (changed) {
+			this.paletteGen++;
 		}
 		return dac32;
 	}
@@ -1304,14 +1404,49 @@ export class VgaController implements VideoMemoryDevice {
 		this.blinkTick++;
 		this.dirty = false;
 
+		// SEQ[1] bit 5 (Screen Disable): blank video output to opaque black.
+		if ((this.seqRegs[1] & 0x20) !== 0) {
+			if (this.isTextMode()) {
+				this.syncTextDimensions();
+			}
+			this.invalidateTextCache();
+			this.prevPlanarMode = -1;
+			const w = this.width;
+			const h = this.height;
+			const { out, out32, copyToUnaligned } = this.resolveRenderTarget(w, h, target);
+			out32.fill(0xFF000000);
+			if (copyToUnaligned !== null) copyToUnaligned.set(this.rgbaBuffer);
+			return { width: w, height: h, mode: this.mode, rgba: out };
+		}
+
 		if (this.mode === 0x13) {
 			this.invalidateTextCache();
 			const mask = this.dacMask;
 			const dac32 = this.refreshDac32();
+			const startAddr = ((this.crtcRegs[0x0C] << 8) | this.crtcRegs[0x0D]) & 0xFFFF;
+			const lineCompare =
+				this.crtcRegs[0x18] |
+				((this.crtcRegs[0x07] & 0x10) << 4) |
+				((this.crtcRegs[0x09] & 0x40) << 3);
+			const maxScan = (this.crtcRegs[0x09] & 0x1F) + 1;
+			const scanDouble = (this.crtcRegs[0x09] & 0x80) !== 0 ? 2 : 1;
+			const scanDiv = Math.max(1, maxScan * scanDouble);
+			const splitRow = Math.floor((lineCompare + 1) / scanDiv);
+			const pelPan = (this.attrRegs[0x13] & 0x07) >> 1;
+			const ppm = (this.attrRegs[0x10] & 0x20) !== 0;
+
 			if (this.isUnchained256()) {
-				// Mode X unchained 256-color planar VGA (320x200 or 320x400)
-				const startAddr = ((this.crtcRegs[0x0C] << 8) | this.crtcRegs[0x0D]) & 0xFFFF;
-				const targetH = (this.crtcRegs[0x09] & 0x1F) === 0 ? 400 : 200;
+				// Mode X unchained 256-color planar VGA (320x200, 320x240, 320x400, 320x480)
+				const vDispEnd =
+					(this.crtcRegs[0x12] |
+						((this.crtcRegs[0x07] & 0x02) << 7) |
+						((this.crtcRegs[0x07] & 0x40) << 3)) + 1;
+				const computedH = Math.floor(vDispEnd / scanDiv);
+				const targetH =
+					computedH >= 100 && computedH <= 600
+						? computedH
+						: ((this.crtcRegs[0x09] & 0x1F) === 0 ? 400 : 200);
+				const rowStride = this.crtcRegs[0x13] > 0 ? this.crtcRegs[0x13] * 2 : 80;
 				this.width = 320;
 				this.height = targetH;
 				const { out, out32, copyToUnaligned } = this.resolveRenderTarget(320, targetH, target);
@@ -1320,14 +1455,24 @@ export class VgaController implements VideoMemoryDevice {
 				const p2 = this.planes[2];
 				const p3 = this.planes[3];
 				for (let y = 0; y < targetH; y++) {
-					const rowBase = startAddr + y * 80;
+					const inSplit = y >= splitRow;
+					const rowBase = inSplit ? (y - splitRow) * rowStride : startAddr + y * rowStride;
+					const activePan = inSplit && ppm ? 0 : pelPan;
 					let dst = y * 320;
-					for (let bx = 0; bx < 80; bx++) {
-						const off = (rowBase + bx) & 0xFFFF;
-						out32[dst++] = dac32[p0[off] & mask];
-						out32[dst++] = dac32[p1[off] & mask];
-						out32[dst++] = dac32[p2[off] & mask];
-						out32[dst++] = dac32[p3[off] & mask];
+					if (activePan === 0) {
+						for (let bx = 0; bx < 80; bx++) {
+							const off = (rowBase + bx) & 0xFFFF;
+							out32[dst++] = dac32[p0[off] & mask];
+							out32[dst++] = dac32[p1[off] & mask];
+							out32[dst++] = dac32[p2[off] & mask];
+							out32[dst++] = dac32[p3[off] & mask];
+						}
+					} else {
+						for (let x = 0; x < 320; x++) {
+							const srcX = x + activePan;
+							const off = (rowBase + (srcX >> 2)) & 0xFFFF;
+							out32[dst++] = dac32[this.planes[srcX & 3][off] & mask];
+						}
 					}
 				}
 				if (copyToUnaligned !== null) copyToUnaligned.set(this.rgbaBuffer);
@@ -1335,16 +1480,31 @@ export class VgaController implements VideoMemoryDevice {
 			}
 
 			// 320x200 256-color linear VGA (Chain-4 = 1)
+			const rowStride = this.crtcRegs[0x13] > 0 ? this.crtcRegs[0x13] * 8 : 320;
 			this.width = 320;
 			this.height = 200;
 			const { out, out32, copyToUnaligned } = this.resolveRenderTarget(320, 200, target);
 			const ram = this.memory.ram;
-			const wasm = getDriverWasm();
-			if (wasm !== null) {
-				wasm.blitPal8Span(ram, 0xA0000, dac32, out32, 0, 64000, mask);
+			if (startAddr === 0 && rowStride === 320 && splitRow >= 200 && pelPan === 0) {
+				const wasm = getDriverWasm();
+				if (wasm !== null) {
+					wasm.blitPal8Span(ram, 0xA0000, dac32, out32, 0, 64000, mask);
+				} else {
+					for (let i = 0; i < 64000; i++) {
+						out32[i] = dac32[ram[0xA0000 + i] & mask];
+					}
+				}
 			} else {
-				for (let i = 0; i < 64000; i++) {
-					out32[i] = dac32[ram[0xA0000 + i] & mask];
+				const baseBytes = startAddr * 4;
+				for (let y = 0; y < 200; y++) {
+					const inSplit = y >= splitRow;
+					const rowBase = inSplit ? (y - splitRow) * rowStride : baseBytes + y * rowStride;
+					const activePan = inSplit && ppm ? 0 : pelPan;
+					let dst = y * 320;
+					for (let x = 0; x < 320; x++) {
+						const off = (rowBase + x + activePan) & 0xFFFF;
+						out32[dst++] = dac32[ram[0xA0000 + off] & mask];
+					}
 				}
 			}
 			if (copyToUnaligned !== null) copyToUnaligned.set(this.rgbaBuffer);
@@ -1353,7 +1513,8 @@ export class VgaController implements VideoMemoryDevice {
 
 		if (this.isTextMode()) {
 			// Text modes (00h..03h, 07h): authentic IBM VGA 9x16 (720x400) or 8x8 (640x400)
-			// with LGE 9th-column duplication (0xC0..0xDF), CRTC cursor, and dirty-cell diffing.
+			// with LGE 9th-column duplication (0xC0..0xDF), CRTC cursor, blink/bright BG,
+			// custom Plane 2 fonts, and dirty-cell diffing.
 			const { cols, rows, charWidth, charHeight } = this.syncTextDimensions();
 			const tw = this.width;
 			const th = this.height;
@@ -1361,12 +1522,15 @@ export class VgaController implements VideoMemoryDevice {
 
 			const dac32 = this.refreshDac32();
 			const planeEnable = this.attrRegs[0x12] & 0x0F;
-			const colorSelect = (this.attrRegs[0x14] & 0x0C) << 4;
+			const p54s = (this.attrRegs[0x10] & 0x80) !== 0;
+			const colorSelectHi = (this.attrRegs[0x14] & 0x0C) << 4;
+			const colorSelectFull = (this.attrRegs[0x14] & 0x0F) << 4;
 			const dacMask = this.dacMask;
 			const pal16 = this.pal16;
 			let palChanged = false;
 			for (let c = 0; c < 16; c++) {
-				const dacIdx = ((this.attrPalette[c & planeEnable] & 0x3F) | colorSelect) & dacMask;
+				const rawAttr = this.attrPalette[c & planeEnable] & 0x3F;
+				const dacIdx = (p54s ? ((rawAttr & 0x0F) | colorSelectFull) : (rawAttr | colorSelectHi)) & dacMask;
 				const col32 = dac32[dacIdx];
 				pal16[c] = col32;
 				if (this.prevTextPal16[c] !== col32) {
@@ -1427,6 +1591,7 @@ export class VgaController implements VideoMemoryDevice {
 				!curHidden && blinkOn && curStart <= curEnd && curCell >= 0 && curCell < totalCells;
 
 			const lge = (this.attrRegs[0x10] & 0x04) !== 0;
+			const blinkEnabled = (this.attrRegs[0x10] & 0x08) !== 0;
 			const vramBase = this.mode === 0x07 || ((this.gcRegs[6] >> 2) & 3) === 2 ? 0xB0000 : 0xB8000;
 			const targetBuf = copyToUnaligned !== null ? this.rgbaBuffer.buffer : out.buffer;
 			const targetOff = copyToUnaligned !== null ? 0 : out.byteOffset;
@@ -1438,6 +1603,8 @@ export class VgaController implements VideoMemoryDevice {
 				this.prevCharWidth !== charWidth ||
 				this.prevCharHeight !== charHeight ||
 				this.prevLge !== lge ||
+				this.prevBlinkEnabled !== blinkEnabled ||
+				this.prevFontGen !== this.fontGen ||
 				this.prevStartAddr !== startAddr ||
 				this.prevVramBase !== vramBase ||
 				this.prevPaletteGen !== this.paletteGen ||
@@ -1453,10 +1620,18 @@ export class VgaController implements VideoMemoryDevice {
 				curVisible !== this.prevCursorVisible ||
 				curStart !== this.prevCursorStart ||
 				curEnd !== this.prevCursorEnd;
+			const blinkPhaseChanged = blinkEnabled && blinkOn !== this.prevBlinkOn;
 			const oldCurCell = this.prevCursorVisible ? this.prevCursorPos : -1;
 			const newCurCell = curVisible ? curCell : -1;
 
 			const prevCells = this.prevTextCells;
+			const usePlane2Font = this.customFontLoaded;
+			const fontPlane = this.planes[2];
+			const seq3 = this.seqRegs[3];
+			const slotB = ((seq3 & 0x03) << 1) | ((seq3 & 0x10) >> 4);
+			const slotA = ((seq3 & 0x0C) >> 1) | ((seq3 & 0x20) >> 5);
+			const mapBaseB = ((slotB & 3) * 0x4000) + ((slotB & 4) !== 0 ? 0x2000 : 0);
+			const mapBaseA = ((slotA & 3) * 0x4000) + ((slotA & 4) !== 0 ? 0x2000 : 0);
 			const font = charHeight === 16 ? FONT_8X16 : FONT_8X8_FLAT;
 			const fontShift = charHeight === 16 ? 4 : 3;
 			let redrawn = 0;
@@ -1472,10 +1647,12 @@ export class VgaController implements VideoMemoryDevice {
 					const ch = ram[cellAddr];
 					const attr = ram[cellAddr + 1];
 					const cellWord = (attr << 8) | ch;
+					const cellBlinks = blinkEnabled && (attr & 0x80) !== 0;
 
 					if (
 						!fullRedraw &&
 						prevCells[cellIdx] === cellWord &&
+						(!blinkPhaseChanged || !cellBlinks) &&
 						(!cursorChanged || (cellIdx !== oldCurCell && cellIdx !== newCurCell))
 					) {
 						continue;
@@ -1487,8 +1664,11 @@ export class VgaController implements VideoMemoryDevice {
 					if (rowPixelY + charHeight > dirtyY1) dirtyY1 = rowPixelY + charHeight;
 
 					const fg32 = pal16[attr & 0x0F];
-					const bg32 = pal16[(attr >> 4) & 0x0F];
-					const glyphOff = ch << fontShift;
+					const bg32 = pal16[blinkEnabled ? ((attr >> 4) & 0x07) : ((attr >> 4) & 0x0F)];
+					const glyphFg32 = cellBlinks && !blinkOn ? bg32 : fg32;
+					const glyphOff = usePlane2Font
+						? (((attr & 0x08) !== 0 ? mapBaseA : mapBaseB) + (ch << 5))
+						: (ch << fontShift);
 					const isCursor = curVisible && cellIdx === curCell;
 					const dup9 = charWidth === 9 && lge && ch >= 0xC0 && ch <= 0xDF;
 					const colPixelX = col * charWidth;
@@ -1506,17 +1686,19 @@ export class VgaController implements VideoMemoryDevice {
 							out32[dst++] = fg32;
 							if (charWidth === 9) out32[dst] = fg32;
 						} else {
-							const bits = font[glyphOff + gy];
-							out32[dst++] = (bits & 0x80) ? fg32 : bg32;
-							out32[dst++] = (bits & 0x40) ? fg32 : bg32;
-							out32[dst++] = (bits & 0x20) ? fg32 : bg32;
-							out32[dst++] = (bits & 0x10) ? fg32 : bg32;
-							out32[dst++] = (bits & 0x08) ? fg32 : bg32;
-							out32[dst++] = (bits & 0x04) ? fg32 : bg32;
-							out32[dst++] = (bits & 0x02) ? fg32 : bg32;
-							out32[dst++] = (bits & 0x01) ? fg32 : bg32;
+							const bits = usePlane2Font
+								? fontPlane[(glyphOff + gy) & 0xFFFF]
+								: font[glyphOff + gy];
+							out32[dst++] = (bits & 0x80) ? glyphFg32 : bg32;
+							out32[dst++] = (bits & 0x40) ? glyphFg32 : bg32;
+							out32[dst++] = (bits & 0x20) ? glyphFg32 : bg32;
+							out32[dst++] = (bits & 0x10) ? glyphFg32 : bg32;
+							out32[dst++] = (bits & 0x08) ? glyphFg32 : bg32;
+							out32[dst++] = (bits & 0x04) ? glyphFg32 : bg32;
+							out32[dst++] = (bits & 0x02) ? glyphFg32 : bg32;
+							out32[dst++] = (bits & 0x01) ? glyphFg32 : bg32;
 							if (charWidth === 9) {
-								out32[dst] = dup9 && (bits & 0x01) ? fg32 : bg32;
+								out32[dst] = dup9 && (bits & 0x01) ? glyphFg32 : bg32;
 							}
 						}
 					}
@@ -1528,6 +1710,9 @@ export class VgaController implements VideoMemoryDevice {
 			this.prevCharWidth = charWidth;
 			this.prevCharHeight = charHeight;
 			this.prevLge = lge;
+			this.prevBlinkEnabled = blinkEnabled;
+			this.prevBlinkOn = blinkOn;
+			this.prevFontGen = this.fontGen;
 			this.prevStartAddr = startAddr;
 			this.prevVramBase = vramBase;
 			this.prevPaletteGen = this.paletteGen;
@@ -1613,6 +1798,17 @@ export class VgaController implements VideoMemoryDevice {
 			const crtcOffset = this.crtcRegs[0x13];
 			const rowStride = crtcOffset > 0 ? crtcOffset * 2 : stride;
 			const startAddr = ((this.crtcRegs[0x0C] << 8) | this.crtcRegs[0x0D]) & 0xFFFF;
+			const lineCompare =
+				this.crtcRegs[0x18] |
+				((this.crtcRegs[0x07] & 0x10) << 4) |
+				((this.crtcRegs[0x09] & 0x40) << 3);
+			const maxScan = (this.crtcRegs[0x09] & 0x1F) + 1;
+			const scanDouble = (this.crtcRegs[0x09] & 0x80) !== 0 ? 2 : 1;
+			const scanDiv = Math.max(1, maxScan * scanDouble);
+			const splitRow = Math.floor((lineCompare + 1) / scanDiv);
+			const pelPan = this.attrRegs[0x13] & 0x07;
+			const ppm = (this.attrRegs[0x10] & 0x20) !== 0;
+
 			const planeEnable = this.attrRegs[0x12] & 0x0F;
 			const p54s = (this.attrRegs[0x10] & 0x80) !== 0;
 			const colorSelectHi = (this.attrRegs[0x14] & 0x0C) << 4;
@@ -1632,6 +1828,9 @@ export class VgaController implements VideoMemoryDevice {
 				this.prevPlanarStartAddr !== startAddr ||
 				this.prevPlanarRowStride !== rowStride ||
 				this.prevPlanarPaletteGen !== this.paletteGen ||
+				this.prevPlanarLineCompare !== lineCompare ||
+				this.prevPlanarPelPan !== pelPan ||
+				this.prevPlanarPpm !== ppm ||
 				this.prevPlanarTargetBuffer !== targetBuf ||
 				this.prevPlanarTargetOffset !== targetOff;
 
@@ -1644,7 +1843,7 @@ export class VgaController implements VideoMemoryDevice {
 					return { width: w, height: h, mode: this.mode, rgba: out };
 				}
 				// Convert dirty VRAM byte range to scanline bounds (handles 64 KiB wrap-around safely).
-				if (startAddr === 0 && rowStride > 0) {
+				if (startAddr === 0 && splitRow >= h && rowStride > 0) {
 					y0 = Math.max(0, Math.min(h, Math.floor(this.planarDirtyMinOff / rowStride)));
 					y1 = Math.max(y0, Math.min(h, Math.floor(this.planarDirtyMaxOff / rowStride) + 1));
 				}
@@ -1656,6 +1855,9 @@ export class VgaController implements VideoMemoryDevice {
 			this.prevPlanarStartAddr = startAddr;
 			this.prevPlanarRowStride = rowStride;
 			this.prevPlanarPaletteGen = this.paletteGen;
+			this.prevPlanarLineCompare = lineCompare;
+			this.prevPlanarPelPan = pelPan;
+			this.prevPlanarPpm = ppm;
 			this.prevPlanarTargetBuffer = targetBuf;
 			this.prevPlanarTargetOffset = targetOff;
 			this.lastPlanarDirtyY0 = y0;
@@ -1664,7 +1866,7 @@ export class VgaController implements VideoMemoryDevice {
 			if (y1 > y0) {
 				const rowsToBlit = y1 - y0;
 				const wasm = getDriverWasm();
-				if (wasm !== null && rowStride === stride) {
+				if (wasm !== null && rowStride === stride && splitRow >= h && pelPan === 0) {
 					const sliceStartAddr = (startAddr + y0 * stride) & 0xFFFF;
 					const sliceOut = y0 === 0 && y1 === h ? out32 : out32.subarray(y0 * w, y1 * w);
 					wasm.blitVgaPlanar4Frame(this.planes, sliceStartAddr, rowsToBlit * stride, pal16, sliceOut);
@@ -1674,22 +1876,44 @@ export class VgaController implements VideoMemoryDevice {
 					const plane2 = this.planes[2];
 					const plane3 = this.planes[3];
 					for (let y = y0; y < y1; y++) {
-						const rowOff = (startAddr + y * rowStride) & 0xFFFF;
+						const inSplit = y >= splitRow;
+						const rowOff = (inSplit ? (y - splitRow) * rowStride : startAddr + y * rowStride) & 0xFFFF;
+						const activePan = inSplit && ppm ? 0 : pelPan;
 						let dst = y * w;
-						for (let bx = 0; bx < stride; bx++) {
-							const off = (rowOff + bx) & 0xFFFF;
-							const p0 = plane0[off];
-							const p1 = plane1[off];
-							const p2 = plane2[off];
-							const p3 = plane3[off];
-							out32[dst++] = pal16[((p0 >> 7) & 1) | (((p1 >> 7) & 1) << 1) | (((p2 >> 7) & 1) << 2) | (((p3 >> 7) & 1) << 3)];
-							out32[dst++] = pal16[((p0 >> 6) & 1) | (((p1 >> 6) & 1) << 1) | (((p2 >> 6) & 1) << 2) | (((p3 >> 6) & 1) << 3)];
-							out32[dst++] = pal16[((p0 >> 5) & 1) | (((p1 >> 5) & 1) << 1) | (((p2 >> 5) & 1) << 2) | (((p3 >> 5) & 1) << 3)];
-							out32[dst++] = pal16[((p0 >> 4) & 1) | (((p1 >> 4) & 1) << 1) | (((p2 >> 4) & 1) << 2) | (((p3 >> 4) & 1) << 3)];
-							out32[dst++] = pal16[((p0 >> 3) & 1) | (((p1 >> 3) & 1) << 1) | (((p2 >> 3) & 1) << 2) | (((p3 >> 3) & 1) << 3)];
-							out32[dst++] = pal16[((p0 >> 2) & 1) | (((p1 >> 2) & 1) << 1) | (((p2 >> 2) & 1) << 2) | (((p3 >> 2) & 1) << 3)];
-							out32[dst++] = pal16[((p0 >> 1) & 1) | (((p1 >> 1) & 1) << 1) | (((p2 >> 1) & 1) << 2) | (((p3 >> 1) & 1) << 3)];
-							out32[dst++] = pal16[(p0 & 1) | ((p1 & 1) << 1) | ((p2 & 1) << 2) | ((p3 & 1) << 3)];
+						if (activePan === 0) {
+							for (let bx = 0; bx < stride; bx++) {
+								const off = (rowOff + bx) & 0xFFFF;
+								const p0 = plane0[off];
+								const p1 = plane1[off];
+								const p2 = plane2[off];
+								const p3 = plane3[off];
+								out32[dst++] = pal16[((p0 >> 7) & 1) | (((p1 >> 7) & 1) << 1) | (((p2 >> 7) & 1) << 2) | (((p3 >> 7) & 1) << 3)];
+								out32[dst++] = pal16[((p0 >> 6) & 1) | (((p1 >> 6) & 1) << 1) | (((p2 >> 6) & 1) << 2) | (((p3 >> 6) & 1) << 3)];
+								out32[dst++] = pal16[((p0 >> 5) & 1) | (((p1 >> 5) & 1) << 1) | (((p2 >> 5) & 1) << 2) | (((p3 >> 5) & 1) << 3)];
+								out32[dst++] = pal16[((p0 >> 4) & 1) | (((p1 >> 4) & 1) << 1) | (((p2 >> 4) & 1) << 2) | (((p3 >> 4) & 1) << 3)];
+								out32[dst++] = pal16[((p0 >> 3) & 1) | (((p1 >> 3) & 1) << 1) | (((p2 >> 3) & 1) << 2) | (((p3 >> 3) & 1) << 3)];
+								out32[dst++] = pal16[((p0 >> 2) & 1) | (((p1 >> 2) & 1) << 1) | (((p2 >> 2) & 1) << 2) | (((p3 >> 2) & 1) << 3)];
+								out32[dst++] = pal16[((p0 >> 1) & 1) | (((p1 >> 1) & 1) << 1) | (((p2 >> 1) & 1) << 2) | (((p3 >> 1) & 1) << 3)];
+								out32[dst++] = pal16[(p0 & 1) | ((p1 & 1) << 1) | ((p2 & 1) << 2) | ((p3 & 1) << 3)];
+							}
+						} else {
+							const rShift = 8 - activePan;
+							for (let bx = 0; bx < stride; bx++) {
+								const off0 = (rowOff + bx) & 0xFFFF;
+								const off1 = (rowOff + bx + 1) & 0xFFFF;
+								const p0 = ((plane0[off0] << activePan) | (plane0[off1] >>> rShift)) & 0xFF;
+								const p1 = ((plane1[off0] << activePan) | (plane1[off1] >>> rShift)) & 0xFF;
+								const p2 = ((plane2[off0] << activePan) | (plane2[off1] >>> rShift)) & 0xFF;
+								const p3 = ((plane3[off0] << activePan) | (plane3[off1] >>> rShift)) & 0xFF;
+								out32[dst++] = pal16[((p0 >> 7) & 1) | (((p1 >> 7) & 1) << 1) | (((p2 >> 7) & 1) << 2) | (((p3 >> 7) & 1) << 3)];
+								out32[dst++] = pal16[((p0 >> 6) & 1) | (((p1 >> 6) & 1) << 1) | (((p2 >> 6) & 1) << 2) | (((p3 >> 6) & 1) << 3)];
+								out32[dst++] = pal16[((p0 >> 5) & 1) | (((p1 >> 5) & 1) << 1) | (((p2 >> 5) & 1) << 2) | (((p3 >> 5) & 1) << 3)];
+								out32[dst++] = pal16[((p0 >> 4) & 1) | (((p1 >> 4) & 1) << 1) | (((p2 >> 4) & 1) << 2) | (((p3 >> 4) & 1) << 3)];
+								out32[dst++] = pal16[((p0 >> 3) & 1) | (((p1 >> 3) & 1) << 1) | (((p2 >> 3) & 1) << 2) | (((p3 >> 3) & 1) << 3)];
+								out32[dst++] = pal16[((p0 >> 2) & 1) | (((p1 >> 2) & 1) << 1) | (((p2 >> 2) & 1) << 2) | (((p3 >> 2) & 1) << 3)];
+								out32[dst++] = pal16[((p0 >> 1) & 1) | (((p1 >> 1) & 1) << 1) | (((p2 >> 1) & 1) << 2) | (((p3 >> 1) & 1) << 3)];
+								out32[dst++] = pal16[(p0 & 1) | ((p1 & 1) << 1) | ((p2 & 1) << 2) | ((p3 & 1) << 3)];
+							}
 						}
 					}
 				}

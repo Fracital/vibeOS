@@ -819,6 +819,7 @@ export class Cpu16 {
 		this.x64.mmu.flushTlb(true);
 		this.codePageLinear = -1;
 		this.jit.clearCache();
+		this.x64.jit.clearCache();
 	}
 
 	invalidateCodeCache(): void {
@@ -852,6 +853,13 @@ export class Cpu16 {
 		msrBank?: Record<string, string>;
 		xcr0?: string;
 		mxcsr?: number;
+		simd?: {
+			xmmBytes: number[];
+			stBytes: number[];
+			fcw: number;
+			fsw: number;
+			ftw: number;
+		};
 		x64?: {
 			regs: string[];
 			rip: string;
@@ -928,6 +936,13 @@ export class Cpu16 {
 			msrBank: msrBankObj,
 			xcr0: hex64(this.xsaveState.xcr0),
 			mxcsr: this.simd.mxcsr >>> 0,
+			simd: {
+				xmmBytes: Array.from(this.simd.xmmBytes),
+				stBytes: Array.from(this.simd.stBytes),
+				fcw: this.simd.fcw & 0xFFFF,
+				fsw: this.simd.fsw & 0xFFFF,
+				ftw: this.simd.ftw & 0xFF,
+			},
 			x64: this.longMode64Active || (this.msrBank.efer & EFER_LMA) !== 0n
 				? {
 						regs: Array.from(x.regs, hex64),
@@ -999,6 +1014,13 @@ export class Cpu16 {
 		msrBank?: Record<string, string>;
 		xcr0?: string;
 		mxcsr?: number;
+		simd?: {
+			xmmBytes?: number[];
+			stBytes?: number[];
+			fcw?: number;
+			fsw?: number;
+			ftw?: number;
+		};
 		x64?: {
 			regs: string[];
 			rip: string;
@@ -1112,8 +1134,36 @@ export class Cpu16 {
 			this.msrBank.pat = parseHex64(mb.pat, this.msrBank.pat);
 			this.msrBank.miscEnable = parseHex64(mb.miscEnable, this.msrBank.miscEnable);
 			this.msrBank.xss = parseHex64(mb.xss, 0n);
+		} else {
+			// Clear stale EFER.LME / EFER.LMA and MSRs when restoring an older 32-bit snapshot.
+			this.msrBank.reset();
 		}
-		if (state.xcr0) this.xsaveState.xcr0 = parseHex64(state.xcr0, 1n);
+		if (state.xcr0) {
+			this.xsaveState.xcr0 = parseHex64(state.xcr0, 1n);
+		} else {
+			this.xsaveState.xcr0 = 1n;
+		}
+		if (state.simd) {
+			this.simd.xmmBytes.fill(0);
+			if (state.simd.xmmBytes) {
+				const len = Math.min(state.simd.xmmBytes.length, this.simd.xmmBytes.length);
+				for (let i = 0; i < len; i++) {
+					this.simd.xmmBytes[i] = state.simd.xmmBytes[i] & 0xFF;
+				}
+			}
+			this.simd.stBytes.fill(0);
+			if (state.simd.stBytes) {
+				const len = Math.min(state.simd.stBytes.length, this.simd.stBytes.length);
+				for (let i = 0; i < len; i++) {
+					this.simd.stBytes[i] = state.simd.stBytes[i] & 0xFF;
+				}
+			}
+			if (typeof state.simd.fcw === 'number') this.simd.fcw = state.simd.fcw & 0xFFFF;
+			if (typeof state.simd.fsw === 'number') this.simd.fsw = state.simd.fsw & 0xFFFF;
+			if (typeof state.simd.ftw === 'number') this.simd.ftw = state.simd.ftw & 0xFF;
+		} else {
+			this.simd.reset();
+		}
 		if (typeof state.mxcsr === 'number') this.simd.mxcsr = state.mxcsr >>> 0;
 		if (state.x64) {
 			const sx = state.x64;
@@ -1171,6 +1221,7 @@ export class Cpu16 {
 		this.longMode64Active = Boolean(state.longMode64Active && state.x64);
 		this.syncLongModeState();
 		this.jit.clearCache();
+		this.x64.jit.clearCache();
 		this.memory.clearJitCodePages();
 	}
 

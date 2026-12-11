@@ -29,6 +29,7 @@ import {
 	TRANSPARENT,
 	WHITE_BRUSH,
 	createSurface,
+	type GdiBitfields,
 	type GdiRect,
 	type GdiSurface,
 } from './gdi';
@@ -45,7 +46,7 @@ import { UwpRuntimeHost, tryDispatchUwpDll } from '../uwp/uwpDlls';
 import { Win32ThreadManager } from './threading';
 import { Win32NetEngine, type WinNetTransport } from './winNet';
 import { Win32GraphicsEngine } from './winGraphics';
-import { LiberNtDllPack, type LiberNtSystemProvider } from './liberntDlls';
+import { LiberNtDllPack, type LiberNtSystemProvider, type LiveWin32ProcessInfo } from './liberntDlls';
 import { ModernWin32DllPack, resolveApiSetDll } from './modernWin32Dlls';
 import { WinSecurityDllPack } from './winSecurityDlls';
 import { getWin32FallbackBehavior, Win32FallbackWarningTracker } from './win32ApiCatalog';
@@ -53,8 +54,28 @@ import { tryDispatchBulkApiCompat } from './bulkApiCompat';
 import { Win32PipeManager, resolveWinDevicePath } from './winPipes';
 import { MsvcrtStdio } from './msvcrtStdio';
 import { UnifiedWindowsCrt, isCrtDll } from '../crt/index';
-import { parseDialogTemplate, type ParsedDialogTemplate } from './resources';
+import { decodeDibToRgba, parseDialogTemplate, type ParsedDialogTemplate } from './resources';
 import { WebView2Engine, type WebView2HostAdapter } from './webview2';
+import {
+	WindowStationManager,
+	UOI_FLAGS,
+	UOI_NAME,
+	UOI_TYPE,
+	UOI_USER_SID,
+	UOI_HEAPSIZE,
+	UOI_IO,
+	WTS_ACTIVE,
+	WTS_DISCONNECTED,
+} from './winlogon';
+import {
+	ScmAccess,
+	ServiceAccess,
+	ServiceControlManager,
+	ServiceType,
+	type ServiceControlCode,
+	type ServiceStatusProcess,
+} from '../services';
+import { SvchostManager } from '../svchost';
 
 // Standard Win32 handles
 const STD_INPUT_HANDLE = 0xffff_fff6; // (DWORD)-10
@@ -1039,6 +1060,7 @@ export interface Win32HleCallbacks {
 	onConsoleTitleChange?: (title: string) => void;
 	onExit?: (exitCode: number, reason: 'exit-process' | 'post-quit') => void;
 	onShutdown?: (flags: number) => void;
+	onLockWorkStation?: () => void;
 }
 
 export type Win32CompatProfile =
@@ -1241,6 +1263,8 @@ export interface Win32HleOptions {
 	screenWidth?: number;
 	screenHeight?: number;
 	webView2HostAdapter?: WebView2HostAdapter;
+	windowStationManager?: WindowStationManager;
+	serviceControlManager?: ServiceControlManager;
 }
 
 function mapCreateFileDisposition(dwCreationDisposition: number): NtFileDispositionValue {
@@ -1381,6 +1405,18 @@ export class Win32HleSubsystem {
 	readonly modernDlls: ModernWin32DllPack;
 	readonly securityDlls: WinSecurityDllPack;
 	readonly webview2: WebView2Engine;
+	readonly scm: ServiceControlManager;
+	private readonly svchost: SvchostManager;
+	private nextToolhelpHandle = 0x0000_7001;
+	private readonly toolhelpSnapshots = new Map<
+		number,
+		{
+			flags: number;
+			targetPid: number;
+			processes: LiveWin32ProcessInfo[];
+			processIndex: number;
+		}
+	>();
 	readonly fallbackWarnings = new Win32FallbackWarningTracker();
 	readonly pipes: Win32PipeManager;
 	readonly conhost: Win32Conhost;
@@ -1566,6 +1602,10 @@ export class Win32HleSubsystem {
 		}
 	>();
 	private readonly iconBitmaps = new Map<number, number>();
+	private readonly iconImages = new Map<
+		number,
+		{ colorBmp: number; maskBmp: number; hasAlpha: boolean; width: number; height: number }
+	>();
 	private readonly brushOrgs = new Map<number, { x: number; y: number }>();
 	private readonly trackedMouseWindows = new Map<
 		number,
@@ -1590,6 +1630,13 @@ export class Win32HleSubsystem {
 	private fmodeAddr = 0;
 	private commodeAddr = 0;
 	private errnoAddr = 0;
+
+	// Window Station, Desktop, Session, UserEnv, and WTS state
+	readonly windowStations: WindowStationManager;
+	private readonly shutdownBlockReasons = new Map<number, string>();
+	private readonly wtsNotificationWindows = new Map<number, number>();
+	private readonly loadedUserProfiles = new Map<number, { token: number; username: string; hProfile: number }>();
+	private nextLogonTokenHandle = 0x000e_0001;
 
 	exited = false;
 	exitCode = 0;
@@ -1658,7 +1705,7 @@ export class Win32HleSubsystem {
 		this.cpuCount = Math.max(
 			1,
 			Math.min(
-				32,
+				options.cpuCount !== undefined && Number.isFinite(options.cpuCount) ? 32 : 2,
 				Math.floor(
 					options.cpuCount !== undefined && Number.isFinite(options.cpuCount)
 						? options.cpuCount
@@ -1673,6 +1720,37 @@ export class Win32HleSubsystem {
 		this.boundReturnCdecl = (c, r) => this.returnCdecl(c, r);
 		this.gdi = new GdiEngine();
 		this.gdi.setCompatProfile(this.compatProfile);
+		this.windowStations =
+			options.windowStationManager ??
+			new WindowStationManager({
+				initialDesktop: 'Default',
+			});
+		const scmEra =
+			this.compatProfile === 'win81'
+				? 'win8'
+				: this.compatProfile === 'winnt4'
+					? 'win2k'
+					: this.compatProfile === 'winme'
+						? 'win98'
+						: this.compatProfile;
+		this.svchost = new SvchostManager({
+			systemRoot:
+				this.compatProfile === 'win2k' || this.compatProfile === 'winnt4'
+					? 'C:\\WINNT'
+					: 'C:\\Windows',
+			scmPid: 488,
+		});
+		if (options.serviceControlManager) {
+			this.scm = options.serviceControlManager;
+		} else {
+			this.scm = new ServiceControlManager({
+				era: scmEra,
+				scmPid: 488,
+				lsassPid: 504,
+			});
+			this.svchost.attachToScm(this.scm);
+			this.scm.bootAutoStartServices();
+		}
 		this.audio = new Win32AudioEngine(mem, imports, {
 			onAudioPlay: this.callbacks.onAudioPlay,
 			startTimeMs: this.startTimeMs,
@@ -2485,9 +2563,159 @@ export class Win32HleSubsystem {
 		return hDrop;
 	}
 
-	private drawIconToDc(hdc: number, x: number, y: number, hIcon: number, cxWidth: number, cyHeight: number): boolean {
+	private decodeIconResourceData(
+		data: Uint8Array,
+	): { colorBmp: number; maskBmp: number; hasAlpha: boolean; width: number; height: number } | null {
+		if (data.byteLength < 12) return null;
+		const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+		const biSize = view.getUint32(0, true);
+		if (biSize < 12 || biSize > data.byteLength) return null;
+
+		const isCore = biSize === 12;
+		const rawHeight = isCore ? view.getUint16(6, true) : view.getInt32(8, true);
+		const bitCount = isCore ? view.getUint16(10, true) : view.getUint16(14, true);
+		const compression = isCore ? 0 : view.getUint32(16, true);
+		const clrUsed = isCore || biSize < 36 ? 0 : view.getUint32(32, true);
+
+		const decoded = decodeDibToRgba(data, true);
+		if (!decoded) return null;
+		const { width, height, rgba } = decoded;
+		const topDown = rawHeight < 0;
+
+		let hasAlpha = false;
+		if (bitCount === 32) {
+			for (let i = 3; i < rgba.length; i += 4) {
+				if (rgba[i] !== 255) {
+					hasAlpha = true;
+					break;
+				}
+			}
+		}
+
+		const colorSurf = createSurface(width, height, 0x0000_0000);
+		colorSurf.rgba.set(rgba);
+		const colorBmp = this.gdi.createBitmapFromSurface(colorSurf, 32);
+
+		let maskBmp = 0;
+		const paletteEntrySize = isCore ? 3 : 4;
+		let paletteEntries = 0;
+		if (bitCount <= 8) {
+			paletteEntries = clrUsed > 0 ? clrUsed : 1 << bitCount;
+		} else if (clrUsed > 0) {
+			paletteEntries = clrUsed;
+		}
+		const extraMasks = !isCore && biSize === 40 && compression === 3 ? 12 : 0;
+		const pixelOffset = biSize + extraMasks + paletteEntries * paletteEntrySize;
+		const xorStride = (((width * bitCount + 31) >>> 5) << 2);
+		const andBase = pixelOffset + xorStride * height;
+		const andStride = (((width + 31) >>> 5) << 2);
+
+		if (andBase + andStride * height <= data.byteLength) {
+			const maskSurf = createSurface(width, height, 0x0000_0000);
+			for (let y = 0; y < height; y++) {
+				const rowOff = andBase + y * andStride;
+				const outY = topDown ? y : height - 1 - y;
+				for (let x = 0; x < width; x++) {
+					const bit = (data[rowOff + (x >>> 3)] >>> (7 - (x & 7))) & 1;
+					const v = bit ? 255 : 0;
+					const off = (outY * width + x) * 4;
+					maskSurf.rgba[off] = v;
+					maskSurf.rgba[off + 1] = v;
+					maskSurf.rgba[off + 2] = v;
+					maskSurf.rgba[off + 3] = 255;
+				}
+			}
+			maskBmp = this.gdi.createBitmapFromSurface(maskSurf, 1);
+		}
+
+		return { colorBmp, maskBmp, hasAlpha, width, height };
+	}
+
+	private attachResourceIconImage(
+		hIcon: number,
+		hInstance: number,
+		nameOrId: string | number,
+		desiredW = 32,
+		desiredH = 32,
+	): void {
+		const mod = hInstance || this.mainModuleBase;
+		const findRes = this.moduleLookup?.findResource;
+		if (!findRes) return;
+		const lookupKey =
+			typeof nameOrId === 'string' && nameOrId.startsWith('#')
+				? Number.parseInt(nameOrId.slice(1), 10) || nameOrId
+				: nameOrId;
+		const grp = findRes(mod, RT_GROUP_ICON, lookupKey);
+		if (!grp || grp.data.byteLength < 6) return;
+		const view = new DataView(grp.data.buffer, grp.data.byteOffset, grp.data.byteLength);
+		const count = view.getUint16(4, true);
+		if (count === 0) return;
+
+		const targetW = desiredW > 0 ? desiredW : 32;
+		const targetH = desiredH > 0 ? desiredH : 32;
+		let bestId = 0;
+		let bestScore = -Infinity;
+		for (let i = 0; i < count; i++) {
+			const off = 6 + i * 14;
+			if (off + 14 > grp.data.byteLength) break;
+			const rawW = grp.data[off];
+			const rawH = grp.data[off + 1];
+			const bitCount = view.getUint16(off + 6, true);
+			const iconId = view.getUint16(off + 12, true);
+			const w = rawW === 0 ? 256 : rawW;
+			const h = rawH === 0 ? 256 : rawH;
+			const sizePenalty = Math.abs(w - targetW) * 8 + Math.abs(h - targetH) * 8;
+			const score = (w === targetW && h === targetH ? 1000 : 0) - sizePenalty + bitCount * 4;
+			if (score > bestScore) {
+				bestScore = score;
+				bestId = iconId;
+			}
+		}
+		if (bestId === 0) return;
+		const iconRes = findRes(mod, RT_ICON, bestId);
+		if (!iconRes || iconRes.data.byteLength < 12) return;
+		const decoded = this.decodeIconResourceData(iconRes.data);
+		if (!decoded) return;
+		this.iconImages.set(hIcon >>> 0, decoded);
+		this.iconBitmaps.set(hIcon >>> 0, decoded.colorBmp);
+	}
+
+	private drawIconToDc(
+		hdc: number,
+		x: number,
+		y: number,
+		hIcon: number,
+		cxWidth: number,
+		cyHeight: number,
+		diFlags = 3,
+		hbrFlickerFreeDraw = 0,
+	): boolean {
 		const dc = this.gdi.getDc(hdc);
 		if (!dc) return false;
+		const iconImg = this.iconImages.get(hIcon >>> 0);
+		if (iconImg) {
+			const colorObj = this.gdi.getObject(iconImg.colorBmp);
+			if (colorObj && colorObj.kind === 'bitmap') {
+				const maskObj = iconImg.maskBmp !== 0 ? this.gdi.getObject(iconImg.maskBmp) : undefined;
+				const maskSurf = maskObj && maskObj.kind === 'bitmap' ? maskObj.surface : null;
+				const dw = cxWidth > 0 ? cxWidth : iconImg.width;
+				const dh = cyHeight > 0 ? cyHeight : iconImg.height;
+				this.gdi.drawIconSurface(
+					hdc,
+					x,
+					y,
+					dw,
+					dh,
+					colorObj.surface,
+					maskSurf,
+					iconImg.hasAlpha,
+					diFlags,
+					hbrFlickerFreeDraw,
+				);
+				this.markDcDirty(hdc);
+				return true;
+			}
+		}
 		const hBmp = this.iconBitmaps.get(hIcon >>> 0);
 		if (hBmp !== undefined) {
 			const obj = this.gdi.getObject(hBmp);
@@ -2496,11 +2724,15 @@ export class Win32HleSubsystem {
 				const sh = obj.surface.height;
 				const dw = cxWidth > 0 ? cxWidth : sw;
 				const dh = cyHeight > 0 ? cyHeight : sh;
-				const tmpDc = this.gdi.createCompatibleDc(hdc);
-				const prev = this.gdi.selectObject(tmpDc, hBmp);
-				this.gdi.stretchBlt(hdc, x, y, dw, dh, tmpDc, 0, 0, sw, sh, 0x00cc_0020 /* SRCCOPY */);
-				this.gdi.selectObject(tmpDc, prev);
-				this.gdi.deleteDc(tmpDc);
+				let hasAlpha = false;
+				const rgba = obj.surface.rgba;
+				for (let i = 3; i < rgba.length; i += 4) {
+					if (rgba[i] !== 255) {
+						hasAlpha = true;
+						break;
+					}
+				}
+				this.gdi.drawIconSurface(hdc, x, y, dw, dh, obj.surface, null, hasAlpha, diFlags, hbrFlickerFreeDraw);
 				this.markDcDirty(hdc);
 				return true;
 			}
@@ -2535,6 +2767,9 @@ export class Win32HleSubsystem {
 			this.gdi.fillRect(hdcDst, x, y, x + dw, y + dh, br);
 			this.gdi.deleteObject(br);
 		}
+		if (item.hIcon !== 0) {
+			return this.drawIconToDc(hdcDst, x, y, item.hIcon, dw, dh);
+		}
 		if (item.hBitmap !== 0) {
 			const tmpDc = this.gdi.createCompatibleDc(hdcDst);
 			const prev = this.gdi.selectObject(tmpDc, item.hBitmap);
@@ -2549,9 +2784,6 @@ export class Win32HleSubsystem {
 			this.gdi.deleteDc(tmpDc);
 			this.markDcDirty(hdcDst);
 			return true;
-		}
-		if (item.hIcon !== 0) {
-			return this.drawIconToDc(hdcDst, x, y, item.hIcon, dw, dh);
 		}
 		return true;
 	}
@@ -3532,6 +3764,330 @@ export class Win32HleSubsystem {
 		return isWide ? this.mem.writeWString(addr, text, maxChars) : this.mem.writeCString(addr, text, maxChars);
 	}
 
+	private scmHandleFromWin32(handle: number): number {
+		const u = handle >>> 0;
+		return u >= 0x7000_0000 ? (u - 0x7000_0000) >>> 0 : u;
+	}
+
+	private scmHandleToWin32(handle: number): number {
+		return (0x7000_0000 + (handle >>> 0)) >>> 0;
+	}
+
+	private normalizeScmAccess(desiredAccess: number): number {
+		const raw = desiredAccess >>> 0;
+		if (
+			raw === 0 ||
+			(raw & 0x1000_0000) !== 0 || // GENERIC_ALL
+			(raw & 0x0200_0000) !== 0 // MAXIMUM_ALLOWED
+		) {
+			return ScmAccess.SC_MANAGER_ALL_ACCESS;
+		}
+		let mapped = raw;
+		if ((raw & 0x8000_0000) !== 0) {
+			// GENERIC_READ
+			mapped |= ScmAccess.SC_MANAGER_CONNECT | ScmAccess.SC_MANAGER_ENUMERATE_SERVICE | ScmAccess.SC_MANAGER_QUERY_LOCK_STATUS;
+		}
+		if ((raw & 0x4000_0000) !== 0) {
+			// GENERIC_WRITE
+			mapped |= ScmAccess.SC_MANAGER_CREATE_SERVICE;
+		}
+		if ((raw & 0x2000_0000) !== 0) {
+			// GENERIC_EXECUTE
+			mapped |= ScmAccess.SC_MANAGER_CONNECT | ScmAccess.SC_MANAGER_LOCK;
+		}
+		return mapped;
+	}
+
+	private normalizeServiceAccess(desiredAccess: number): number {
+		const raw = desiredAccess >>> 0;
+		if (
+			raw === 0 ||
+			(raw & 0x1000_0000) !== 0 || // GENERIC_ALL
+			(raw & 0x0200_0000) !== 0 // MAXIMUM_ALLOWED
+		) {
+			return ServiceAccess.SERVICE_ALL_ACCESS;
+		}
+		let mapped = raw;
+		if ((raw & 0x8000_0000) !== 0) {
+			// GENERIC_READ
+			mapped |=
+				ServiceAccess.SERVICE_QUERY_CONFIG |
+				ServiceAccess.SERVICE_QUERY_STATUS |
+				ServiceAccess.SERVICE_INTERROGATE |
+				ServiceAccess.SERVICE_ENUMERATE_DEPENDENTS;
+		}
+		if ((raw & 0x4000_0000) !== 0) {
+			// GENERIC_WRITE
+			mapped |= ServiceAccess.SERVICE_CHANGE_CONFIG;
+		}
+		if ((raw & 0x2000_0000) !== 0) {
+			// GENERIC_EXECUTE
+			mapped |=
+				ServiceAccess.SERVICE_START |
+				ServiceAccess.SERVICE_STOP |
+				ServiceAccess.SERVICE_PAUSE_CONTINUE |
+				ServiceAccess.SERVICE_USER_DEFINED_CONTROL;
+		}
+		return mapped;
+	}
+
+	private writeServiceStatus(addr: number, status: ServiceStatusProcess, extended: boolean): void {
+		if (addr === 0) return;
+		this.mem.writeU32(addr + 0, status.serviceType >>> 0);
+		this.mem.writeU32(addr + 4, status.currentState >>> 0);
+		this.mem.writeU32(addr + 8, status.controlsAccepted >>> 0);
+		this.mem.writeU32(addr + 12, status.win32ExitCode >>> 0);
+		this.mem.writeU32(addr + 16, status.serviceSpecificExitCode >>> 0);
+		this.mem.writeU32(addr + 20, status.checkPoint >>> 0);
+		this.mem.writeU32(addr + 24, status.waitHint >>> 0);
+		if (extended) {
+			this.mem.writeU32(addr + 28, status.processId >>> 0);
+			this.mem.writeU32(addr + 32, status.serviceFlags >>> 0);
+		}
+	}
+
+	private writeProcessEntry32(lppe: number, proc: LiveWin32ProcessInfo, isWide: boolean): boolean {
+		const dwSize = this.mem.readU32(lppe);
+		const minSize = isWide ? 556 : 296;
+		if (dwSize !== 0 && dwSize < 36) return false;
+		const writeLen = dwSize > 0 ? Math.min(dwSize, minSize) : minSize;
+		if (writeLen > 4) {
+			this.mem.zero(lppe + 4, writeLen - 4);
+		}
+		this.mem.writeU32(lppe + 4, 0); // cntUsage
+		this.mem.writeU32(lppe + 8, proc.pid >>> 0); // th32ProcessID
+		this.mem.writeU32(lppe + 12, 0); // th32DefaultHeapID
+		this.mem.writeU32(lppe + 16, 0); // th32ModuleID
+		this.mem.writeU32(lppe + 20, (proc.threadCount ?? 1) >>> 0); // cntThreads
+		this.mem.writeU32(lppe + 24, proc.parentPid >>> 0); // th32ParentProcessID
+		this.mem.writeU32(lppe + 28, (proc.basePriority ?? 8) >>> 0); // pcPriClassBase
+		this.mem.writeU32(lppe + 32, 0); // dwFlags
+		const maxChars = Math.min(
+			260,
+			Math.max(1, Math.floor((writeLen - 36) / (isWide ? 2 : 1))),
+		);
+		this.writeStr(lppe + 36, proc.imageName, isWide, maxChars);
+		return true;
+	}
+
+	getSystemProcessList(): LiveWin32ProcessInfo[] {
+		const now = this.startTimeMs;
+		const provider = this.libernt.getSystemProvider();
+		const providerProcs = provider ? provider.listProcesses() : [];
+		const hasAuthenticDaemons = providerProcs.some((p) => p.imageName.toLowerCase() === 'smss.exe');
+
+		const out: LiveWin32ProcessInfo[] = [];
+		const seenPids = new Set<number>();
+		const pushUnique = (info: LiveWin32ProcessInfo): void => {
+			if (seenPids.has(info.pid)) return;
+			seenPids.add(info.pid);
+			out.push(info);
+		};
+
+		const usesWininit =
+			this.compatProfile === 'win7' ||
+			this.compatProfile === 'win81' ||
+			this.compatProfile === 'win10' ||
+			this.compatProfile === 'win11';
+
+		if (!hasAuthenticDaemons) {
+			const smssPid = 260;
+			const csrss0Pid = 340;
+			const wininitPid = 384;
+			const csrss1Pid = 412;
+			const scmPid = this.scm.scmPid;
+			const lsassPid = this.scm.lsassPid;
+			const winlogonPid = 560;
+			const explorerPid = 960;
+
+			pushUnique({
+				pid: 0,
+				parentPid: 0,
+				sessionId: 0,
+				imageName: 'System Idle Process',
+				windowTitle: '',
+				workingSetBytes: 24 * 1024,
+				cpuMs: 1000,
+				startedAt: now,
+				handleCount: 0,
+				threadCount: this.cpuCount,
+				basePriority: 0,
+			});
+			pushUnique({
+				pid: 4,
+				parentPid: 0,
+				sessionId: 0,
+				imageName: 'System',
+				windowTitle: '',
+				workingSetBytes: 240 * 1024,
+				cpuMs: 120,
+				startedAt: now,
+				handleCount: 420,
+				threadCount: 64,
+				basePriority: 8,
+			});
+			pushUnique({
+				pid: smssPid,
+				parentPid: 4,
+				sessionId: 0,
+				imageName: 'smss.exe',
+				windowTitle: '',
+				workingSetBytes: 1024 * 1024,
+				cpuMs: 12,
+				startedAt: now,
+				handleCount: 48,
+				threadCount: 2,
+				basePriority: 11,
+			});
+			pushUnique({
+				pid: csrss0Pid,
+				parentPid: smssPid,
+				sessionId: 0,
+				imageName: 'csrss.exe',
+				windowTitle: '',
+				workingSetBytes: 4096 * 1024,
+				cpuMs: 24,
+				startedAt: now,
+				handleCount: 240,
+				threadCount: 10,
+				basePriority: 13,
+			});
+			if (usesWininit) {
+				pushUnique({
+					pid: wininitPid,
+					parentPid: smssPid,
+					sessionId: 0,
+					imageName: 'wininit.exe',
+					windowTitle: '',
+					workingSetBytes: 4352 * 1024,
+					cpuMs: 10,
+					startedAt: now,
+					handleCount: 72,
+					threadCount: 3,
+					basePriority: 13,
+				});
+				pushUnique({
+					pid: csrss1Pid,
+					parentPid: smssPid,
+					sessionId: 1,
+					imageName: 'csrss.exe',
+					windowTitle: '',
+					workingSetBytes: 4608 * 1024,
+					cpuMs: 28,
+					startedAt: now,
+					handleCount: 260,
+					threadCount: 11,
+					basePriority: 13,
+				});
+			}
+			const servicesParent = usesWininit ? wininitPid : winlogonPid;
+			pushUnique({
+				pid: scmPid,
+				parentPid: servicesParent,
+				sessionId: 0,
+				imageName: 'services.exe',
+				windowTitle: '',
+				workingSetBytes: 8192 * 1024,
+				cpuMs: 36,
+				startedAt: now,
+				handleCount: 190,
+				threadCount: 8,
+				basePriority: 9,
+			});
+			pushUnique({
+				pid: lsassPid,
+				parentPid: servicesParent,
+				sessionId: 0,
+				imageName: 'lsass.exe',
+				windowTitle: '',
+				workingSetBytes: 10240 * 1024,
+				cpuMs: 42,
+				startedAt: now,
+				handleCount: 310,
+				threadCount: 9,
+				basePriority: 9,
+			});
+			for (const host of this.svchost.getTaskManagerProcesses()) {
+				pushUnique({
+					pid: host.pid,
+					parentPid: host.parentPid,
+					sessionId: host.sessionId,
+					imageName: host.imageName,
+					windowTitle: '',
+					workingSetBytes: host.memUsageKb * 1024,
+					cpuMs: 18,
+					startedAt: host.startedAt,
+					handleCount: 180,
+					threadCount: 12,
+					basePriority: 8,
+				});
+			}
+			pushUnique({
+				pid: winlogonPid,
+				parentPid: smssPid,
+				sessionId: usesWininit ? 1 : 0,
+				imageName: 'winlogon.exe',
+				windowTitle: '',
+				workingSetBytes: 6144 * 1024,
+				cpuMs: 16,
+				startedAt: now,
+				handleCount: 110,
+				threadCount: 4,
+				basePriority: 13,
+			});
+			pushUnique({
+				pid: explorerPid,
+				parentPid: winlogonPid,
+				sessionId: usesWininit ? 1 : 0,
+				imageName: 'explorer.exe',
+				windowTitle: 'Program Manager',
+				workingSetBytes: 28672 * 1024,
+				cpuMs: 84,
+				startedAt: now,
+				handleCount: 420,
+				threadCount: 18,
+				basePriority: 8,
+			});
+		}
+
+		for (const p of providerProcs) {
+			pushUnique(p);
+		}
+
+		for (const kp of this.kernel.listProcesses()) {
+			pushUnique({
+				pid: kp.pid,
+				parentPid: kp.parentPid,
+				sessionId: kp.sessionId,
+				imageName: kp.imageName,
+				windowTitle: kp.imageName,
+				workingSetBytes: Math.max(4096, (kp.memUsageKb ?? 4096) * 1024),
+				cpuMs: 40,
+				startedAt: kp.startedAt ?? now,
+				handleCount: 48,
+				threadCount: 1,
+				basePriority: 8,
+			});
+		}
+
+		const exeName = this.mainModulePath.split(/[\\/]/).pop() || 'app.exe';
+		pushUnique({
+			pid: this.pid,
+			parentPid: 960,
+			sessionId: usesWininit ? 1 : 0,
+			imageName: exeName,
+			windowTitle: exeName,
+			workingSetBytes: 8 * 1024 * 1024,
+			cpuMs: Math.max(1, Date.now() - this.startTimeMs),
+			startedAt: this.startTimeMs,
+			handleCount: 64,
+			threadCount: 1,
+			basePriority: 8,
+		});
+
+		return out;
+	}
+
 	private readResIdOrName(ptr: number, isWide: boolean): number | string {
 		const u = ptr >>> 0;
 		if (u < 0x10000) return u;
@@ -3769,7 +4325,7 @@ export class Win32HleSubsystem {
 	// Zero-Promise synchronous fast-path for pure synchronous DLL packs and hot Win32 leaf APIs.
 	// Returns true when handled synchronously; returns false without mutating CPU state otherwise.
 	tryDispatchSync(cpu: X86Cpu, thunkAddr: number): boolean {
-		const entry = this.imports.resolve(thunkAddr);
+		const entry = this.imports.resolve(thunkAddr) ?? ((thunkAddr & 3) !== 0 ? this.imports.resolve((thunkAddr & ~3) >>> 0) : undefined);
 		if (!entry) return false;
 
 		const dll = resolveApiSetDll(entry.dllName.replace(/^.*[/\\]/, '')).toLowerCase();
@@ -3800,7 +4356,11 @@ export class Win32HleSubsystem {
 			dll === 'vcruntime140_1.dll' ||
 			dll === 'msvcp140.dll'
 		) {
-			return this.modernDlls.dispatch(cpu, dll, fn);
+			if (this.modernDlls.dispatch(cpu, dll, fn)) return true;
+			if (dll === 'userenv.dll') {
+				return this.tryDispatchUserEnv(cpu, fn);
+			}
+			return false;
 		}
 		if (
 			dll === 'dpapi.dll' ||
@@ -4315,7 +4875,7 @@ export class Win32HleSubsystem {
 	}
 
 	async dispatch(cpu: X86Cpu, thunkAddr: number): Promise<void> {
-		const entry = this.imports.resolve(thunkAddr);
+		const entry = this.imports.resolve(thunkAddr) ?? ((thunkAddr & 3) !== 0 ? this.imports.resolve((thunkAddr & ~3) >>> 0) : undefined);
 		if (!entry) {
 			throw new Error(`Unknown HLE thunk address 0x${(thunkAddr >>> 0).toString(16).padStart(8, '0')}`);
 		}
@@ -4528,6 +5088,7 @@ export class Win32HleSubsystem {
 			isCrtDll(dll)
 		) {
 			if (this.modernDlls.dispatch(cpu, dll, fn)) return;
+			if (dll === 'userenv.dll' && this.tryDispatchUserEnv(cpu, fn)) return;
 			if (isCrtDll(dll)) {
 				this.crt.setHleThunkCallback(async (addr) => {
 					await this.dispatch(cpu, addr);
@@ -5026,38 +5587,16 @@ export class Win32HleSubsystem {
 			if (fn === 'IOpenControlPanel::Open') {
 				const pszName = this.readArg(cpu, 1);
 				const itemName = pszName !== 0 ? this.mem.readWString(pszName).trim() : '';
-				const title = itemName ? `Control Panel - ${itemName}` : 'Control Panel';
-				const hwndCp = this.nextHwnd;
-				this.nextHwnd += 4;
-				const surf = createSurface(680, 460, 0x00f0_f0f0);
-				const win: GuestWindow = {
-					hwnd: hwndCp,
-					parentHwnd: 0,
-					className: 'CabinetWClass',
-					isStandardControl: false,
-					text: title,
-					x: 80,
-					y: 60,
-					width: 680,
-					height: 460,
-					style: 0x00cf_0000 | WS_VISIBLE,
-					exStyle: 0,
-					controlId: 0,
-					visible: true,
-					enabled: true,
-					wndProc: 0,
-					hMenu: 0,
-					framebuffer: surf.rgba,
-					surface: surf,
-					dirty: true,
-					needsPaint: false,
-					userData: 0,
-					checkedState: 0,
-					extraBytes: new Map(),
-					hasExplicitSize: true,
-				};
-				this.windows.set(hwndCp, win);
-				this.emitWindowTree();
+				const params = itemName
+					? `::{21EC2020-3AEA-1069-A2DD-08002B30309D} ${itemName}`
+					: '::{21EC2020-3AEA-1069-A2DD-08002B30309D}';
+				this.callbacks.onShellExecute?.({
+					verb: 'open',
+					file: 'explorer.exe',
+					parameters: params,
+					directory: '',
+					showCmd: 1,
+				});
 				this.returnStdcall(cpu, 0, 4);
 				return;
 			}
@@ -5179,6 +5718,9 @@ export class Win32HleSubsystem {
 			dll === 'setupapi.dll' ||
 			dll === 'wtsapi32.dll'
 		) {
+			if (dll === 'wtsapi32.dll' && this.tryDispatchWtsApi32(cpu, fn)) {
+				return;
+			}
 			if (
 				await this.libernt.dispatch(
 					dll,
@@ -6070,6 +6612,10 @@ export class Win32HleSubsystem {
 				}
 				if (this.fileMappings.has(hObject)) {
 					this.fileMappings.delete(hObject);
+					this.returnStdcall(cpu, 1, 1);
+					return;
+				}
+				if (this.toolhelpSnapshots.delete(hObject)) {
 					this.returnStdcall(cpu, 1, 1);
 					return;
 				}
@@ -7458,9 +8004,79 @@ export class Win32HleSubsystem {
 				return;
 			}
 
-			case 'CreateToolhelp32Snapshot':
-				this.returnStdcall(cpu, 0x0000_7001, 2);
+			case 'CreateToolhelp32Snapshot': {
+				const dwFlags = this.readArg(cpu, 0) >>> 0;
+				const th32ProcessID = this.readArg(cpu, 1) >>> 0;
+				const handle = this.nextToolhelpHandle++;
+				const processes = (dwFlags & 0x0000_0002) !== 0 ? this.getSystemProcessList() : [];
+				this.toolhelpSnapshots.set(handle, {
+					flags: dwFlags,
+					targetPid: th32ProcessID,
+					processes,
+					processIndex: 0,
+				});
+				this.mem.setLastError(0);
+				this.returnStdcall(cpu, handle, 2);
 				return;
+			}
+
+			case 'Process32First':
+			case 'Process32FirstW': {
+				const isWide = fn === 'Process32FirstW';
+				const hSnap = this.readArg(cpu, 0) >>> 0;
+				const lppe = this.readArg(cpu, 1);
+				let snap = this.toolhelpSnapshots.get(hSnap);
+				if (!snap) {
+					snap = {
+						flags: 0x0000_0002,
+						targetPid: 0,
+						processes: this.getSystemProcessList(),
+						processIndex: 0,
+					};
+					this.toolhelpSnapshots.set(hSnap, snap);
+				} else if (snap.processes.length === 0) {
+					snap.processes = this.getSystemProcessList();
+				}
+				snap.processIndex = 0;
+				if (snap.processes.length === 0 || lppe === 0) {
+					this.mem.setLastError(18); // ERROR_NO_MORE_FILES
+					this.returnStdcall(cpu, 0, 2);
+					return;
+				}
+				const ok = this.writeProcessEntry32(lppe, snap.processes[0], isWide);
+				if (!ok) {
+					this.mem.setLastError(24); // ERROR_BAD_LENGTH
+					this.returnStdcall(cpu, 0, 2);
+					return;
+				}
+				snap.processIndex = 1;
+				this.mem.setLastError(0);
+				this.returnStdcall(cpu, 1, 2);
+				return;
+			}
+
+			case 'Process32Next':
+			case 'Process32NextW': {
+				const isWide = fn === 'Process32NextW';
+				const hSnap = this.readArg(cpu, 0) >>> 0;
+				const lppe = this.readArg(cpu, 1);
+				const snap = this.toolhelpSnapshots.get(hSnap);
+				if (!snap || snap.processIndex >= snap.processes.length || lppe === 0) {
+					this.mem.setLastError(18); // ERROR_NO_MORE_FILES
+					this.returnStdcall(cpu, 0, 2);
+					return;
+				}
+				const ok = this.writeProcessEntry32(lppe, snap.processes[snap.processIndex], isWide);
+				if (!ok) {
+					this.mem.setLastError(24); // ERROR_BAD_LENGTH
+					this.returnStdcall(cpu, 0, 2);
+					return;
+				}
+				snap.processIndex += 1;
+				this.mem.setLastError(0);
+				this.returnStdcall(cpu, 1, 2);
+				return;
+			}
 
 			case 'Module32First':
 			case 'Module32FirstW': {
@@ -10451,6 +11067,35 @@ export class Win32HleSubsystem {
 
 			case 'CreateProcessA':
 			case 'CreateProcessW': {
+				const isWide = fn === 'CreateProcessW';
+				const lpApp = this.readArg(cpu, 0);
+				const lpCmd = this.readArg(cpu, 1);
+				const lpCwd = this.readArg(cpu, 7);
+				const lpProcInfo = this.readArg(cpu, 9);
+				const appStr = lpApp !== 0 ? (isWide ? this.mem.readWString(lpApp) : this.mem.readCString(lpApp)).trim() : '';
+				const cmdStr = lpCmd !== 0 ? (isWide ? this.mem.readWString(lpCmd) : this.mem.readCString(lpCmd)).trim() : '';
+				const cwdStr = lpCwd !== 0 ? (isWide ? this.mem.readWString(lpCwd) : this.mem.readCString(lpCwd)).trim() : '';
+				let file = appStr;
+				let parameters = '';
+				if (!file && cmdStr) {
+					const m = cmdStr.match(/^"([^"]+)"\s*(.*)$/) ?? cmdStr.match(/^(\S+)\s*(.*)$/);
+					if (m) {
+						file = m[1];
+						parameters = m[2] ?? '';
+					}
+				} else if (file && cmdStr) {
+					parameters = cmdStr;
+				}
+				if (file && this.callbacks.onShellExecute?.({ verb: 'open', file, parameters, directory: cwdStr, showCmd: 1 })) {
+					if (lpProcInfo !== 0) {
+						this.mem.writeU32(lpProcInfo + 0, 0x5000); // hProcess
+						this.mem.writeU32(lpProcInfo + 4, 0x5004); // hThread
+						this.mem.writeU32(lpProcInfo + 8, 4200); // dwProcessId
+						this.mem.writeU32(lpProcInfo + 12, 4204); // dwThreadId
+					}
+					this.returnStdcall(cpu, 1, 10);
+					return;
+				}
 				this.mem.setLastError(2);
 				this.returnStdcall(cpu, 0, 10);
 				return;
@@ -12365,7 +13010,7 @@ export class Win32HleSubsystem {
 				const x = this.readArg(cpu, 1) | 0;
 				const y = this.readArg(cpu, 2) | 0;
 				const hIcon = this.readArg(cpu, 3);
-				const ok = this.drawIconToDc(hdc, x, y, hIcon, 32, 32);
+				const ok = this.drawIconToDc(hdc, x, y, hIcon, 32, 32, 3, 0);
 				this.returnStdcall(cpu, ok ? 1 : 0, 4);
 				return;
 			}
@@ -12377,7 +13022,9 @@ export class Win32HleSubsystem {
 				const hIcon = this.readArg(cpu, 3);
 				const cx = this.readArg(cpu, 4) | 0;
 				const cy = this.readArg(cpu, 5) | 0;
-				const ok = this.drawIconToDc(hdc, x, y, hIcon, cx, cy);
+				const hbrFlickerFreeDraw = this.readArg(cpu, 7);
+				const diFlags = this.readArg(cpu, 8) >>> 0;
+				const ok = this.drawIconToDc(hdc, x, y, hIcon, cx, cy, diFlags || 3, hbrFlickerFreeDraw);
 				this.returnStdcall(cpu, ok ? 1 : 0, 9);
 				return;
 			}
@@ -12828,7 +13475,21 @@ export class Win32HleSubsystem {
 					this.returnStdcall(cpu, this.gdi.createCompatibleBitmap(0, 16, 16), 6);
 					return;
 				}
-				this.returnStdcall(cpu, uType === 1 ? 0x0001_0002 : 0x0001_0001, 6);
+				if (uType === 1 || uType === 2) {
+					const cxDesired = this.readArg(cpu, 3) | 0;
+					const cyDesired = this.readArg(cpu, 4) | 0;
+					const nameOrId = this.readResIdOrName(lpszName, fn === 'LoadImageW');
+					const url =
+						(hInst !== 0 ? this.resolveResourceIconUrl(hInst, nameOrId) : null) ??
+						((lpszName >>> 16) === 0 ? resolveWinXpUserIconUrl(lpszName) : `${WINXP_ICON_BASE_URL}/application-x-executable.png`);
+					const hIcon = this.allocateIconHandle(url);
+					if (hInst !== 0) {
+						this.attachResourceIconImage(hIcon, hInst, nameOrId, cxDesired || 32, cyDesired || 32);
+					}
+					this.returnStdcall(cpu, hIcon, 6);
+					return;
+				}
+				this.returnStdcall(cpu, 0, 6);
 				return;
 			}
 
@@ -12842,14 +13503,97 @@ export class Win32HleSubsystem {
 				const hInstance = this.readArg(cpu, 0);
 				const lpIconName = this.readArg(cpu, 1);
 				let url: string | null = null;
+				let nameOrId: string | number = lpIconName;
 				if (hInstance === 0) {
 					url = resolveWinXpUserIconUrl(lpIconName);
 				} else {
-					const nameOrId = this.readResIdOrName(lpIconName, fn === 'LoadIconW');
+					nameOrId = this.readResIdOrName(lpIconName, fn === 'LoadIconW');
 					url = this.resolveResourceIconUrl(hInstance, nameOrId)
 						?? ((lpIconName >>> 16) === 0 ? resolveWinXpUserIconUrl(lpIconName) : `${WINXP_ICON_BASE_URL}/application-x-executable.png`);
 				}
-				this.returnStdcall(cpu, this.allocateIconHandle(url), 2);
+				const hIcon = this.allocateIconHandle(url);
+				if (hInstance !== 0) {
+					this.attachResourceIconImage(hIcon, hInstance, nameOrId, 32, 32);
+				}
+				this.returnStdcall(cpu, hIcon, 2);
+				return;
+			}
+
+			case 'CreateIconFromResource':
+			case 'CreateIconFromResourceEx': {
+				const argc = fn === 'CreateIconFromResourceEx' ? 7 : 4;
+				const presbits = this.readArg(cpu, 0);
+				const dwResSize = this.readArg(cpu, 1) >>> 0;
+				const hIcon = this.allocateIconHandle(`${WINXP_ICON_BASE_URL}/application-x-executable.png`);
+				if (presbits !== 0 && dwResSize >= 12 && dwResSize <= 4 * 1024 * 1024) {
+					const bytes = this.mem.readBytes(presbits, dwResSize);
+					const decoded = this.decodeIconResourceData(bytes);
+					if (decoded) {
+						this.iconImages.set(hIcon >>> 0, decoded);
+						this.iconBitmaps.set(hIcon >>> 0, decoded.colorBmp);
+					}
+				}
+				this.returnStdcall(cpu, hIcon, argc);
+				return;
+			}
+
+			case 'CreateIconIndirect': {
+				const piconinfo = this.readArg(cpu, 0);
+				if (piconinfo === 0) {
+					this.returnStdcall(cpu, 0, 1);
+					return;
+				}
+				const hbmMask = this.mem.readU32(piconinfo + 12);
+				const hbmColor = this.mem.readU32(piconinfo + 16);
+				const hIcon = this.allocateIconHandle(`${WINXP_ICON_BASE_URL}/application-x-executable.png`);
+				const maskObj = hbmMask !== 0 ? this.gdi.getObject(hbmMask) : undefined;
+				const colorObj = hbmColor !== 0 ? this.gdi.getObject(hbmColor) : undefined;
+				if (colorObj && colorObj.kind === 'bitmap') {
+					const srcSurf = colorObj.surface;
+					const copyColor = createSurface(srcSurf.width, srcSurf.height, 0x0000_0000);
+					copyColor.rgba.set(srcSurf.rgba);
+					let hasAlpha = false;
+					if (colorObj.bpp === 32) {
+						let anyNonZero = false;
+						let anyNon255 = false;
+						for (let i = 3; i < copyColor.rgba.length; i += 4) {
+							const a = copyColor.rgba[i];
+							if (a !== 0) anyNonZero = true;
+							if (a !== 255) anyNon255 = true;
+						}
+						hasAlpha = anyNonZero && anyNon255;
+					}
+					const colorBmp = this.gdi.createBitmapFromSurface(copyColor, colorObj.bpp);
+					let maskBmp = 0;
+					if (maskObj && maskObj.kind === 'bitmap') {
+						const copyMask = createSurface(maskObj.surface.width, maskObj.surface.height, 0x0000_0000);
+						copyMask.rgba.set(maskObj.surface.rgba);
+						maskBmp = this.gdi.createBitmapFromSurface(copyMask, 1);
+					}
+					this.iconImages.set(hIcon >>> 0, {
+						colorBmp,
+						maskBmp,
+						hasAlpha,
+						width: srcSurf.width,
+						height: srcSurf.height,
+					});
+					this.iconBitmaps.set(hIcon >>> 0, colorBmp);
+				} else if (maskObj && maskObj.kind === 'bitmap') {
+					// Monochrome icon: hbmColor is NULL and hbmMask is double-height (top = AND mask, bottom = XOR mask)
+					const mw = maskObj.surface.width;
+					const mh = Math.max(1, maskObj.surface.height >>> 1);
+					const andSurf = createSurface(mw, mh, 0x0000_0000);
+					const xorSurf = createSurface(mw, mh, 0x0000_0000);
+					andSurf.rgba.set(maskObj.surface.rgba.subarray(0, mw * mh * 4));
+					if (maskObj.surface.height >= mh * 2) {
+						xorSurf.rgba.set(maskObj.surface.rgba.subarray(mw * mh * 4, mw * mh * 2 * 4));
+					}
+					const colorBmp = this.gdi.createBitmapFromSurface(xorSurf, 1);
+					const maskBmp = this.gdi.createBitmapFromSurface(andSurf, 1);
+					this.iconImages.set(hIcon >>> 0, { colorBmp, maskBmp, hasAlpha: false, width: mw, height: mh });
+					this.iconBitmaps.set(hIcon >>> 0, colorBmp);
+				}
+				this.returnStdcall(cpu, hIcon, 1);
 				return;
 			}
 
@@ -14947,27 +15691,124 @@ export class Win32HleSubsystem {
 			}
 
 			case 'GetProcessWindowStation': {
-				this.returnStdcall(cpu, 0x000c_0001, 0);
+				this.returnStdcall(cpu, this.windowStations.getProcessWindowStation(), 0);
 				return;
 			}
 
-			case 'SetProcessWindowStation':
-			case 'CloseWindowStation':
-			case 'SetThreadDesktop':
-			case 'CloseDesktop':
-			case 'AllowSetForegroundWindow':
-			case 'OpenIcon': {
-				this.returnStdcall(cpu, 1, 1);
+			case 'SetProcessWindowStation': {
+				const hWinSta = this.readArg(cpu, 0) >>> 0;
+				const ok = this.windowStations.setProcessWindowStation(hWinSta);
+				if (!ok) this.mem.setLastError(6); // ERROR_INVALID_HANDLE
+				this.returnStdcall(cpu, ok ? 1 : 0, 1);
+				return;
+			}
+
+			case 'CloseWindowStation': {
+				const hWinSta = this.readArg(cpu, 0) >>> 0;
+				const ok = this.windowStations.closeWindowStation(hWinSta);
+				if (!ok) this.mem.setLastError(6);
+				this.returnStdcall(cpu, ok ? 1 : 0, 1);
+				return;
+			}
+
+			case 'CreateWindowStationA':
+			case 'CreateWindowStationW': {
+				const isWide = fn === 'CreateWindowStationW';
+				const namePtr = this.readArg(cpu, 0);
+				const flags = this.readArg(cpu, 1) >>> 0;
+				const access = this.readArg(cpu, 2) >>> 0;
+				const name = namePtr !== 0 ? this.readStr(namePtr, isWide) : '';
+				const handle = this.windowStations.createWindowStation(name, flags, access);
+				this.returnStdcall(cpu, handle, 4);
+				return;
+			}
+
+			case 'OpenWindowStationA':
+			case 'OpenWindowStationW': {
+				const isWide = fn === 'OpenWindowStationW';
+				const namePtr = this.readArg(cpu, 0);
+				const access = this.readArg(cpu, 2) >>> 0;
+				const name = namePtr !== 0 ? this.readStr(namePtr, isWide) : 'WinSta0';
+				const handle = this.windowStations.openWindowStation(name, access);
+				if (handle === null) {
+					this.mem.setLastError(2); // ERROR_FILE_NOT_FOUND
+					this.returnStdcall(cpu, 0, 3);
+					return;
+				}
+				this.returnStdcall(cpu, handle, 3);
 				return;
 			}
 
 			case 'OpenInputDesktop': {
-				this.returnStdcall(cpu, 0x000d_0001, 3);
+				const flags = this.readArg(cpu, 0) >>> 0;
+				const inherit = this.readArg(cpu, 1) !== 0;
+				const access = this.readArg(cpu, 2) >>> 0;
+				const handle = this.windowStations.openInputDesktop(flags, inherit, access);
+				this.returnStdcall(cpu, handle, 3);
 				return;
 			}
 
-			case 'CloseDesktop':
+			case 'CreateDesktopA':
+			case 'CreateDesktopW': {
+				const isWide = fn === 'CreateDesktopW';
+				const namePtr = this.readArg(cpu, 0);
+				const flags = this.readArg(cpu, 3) >>> 0;
+				const access = this.readArg(cpu, 4) >>> 0;
+				const name = namePtr !== 0 ? this.readStr(namePtr, isWide) : 'Default';
+				const handle = this.windowStations.createDesktop(name, undefined, flags, access);
+				this.returnStdcall(cpu, handle, 6);
+				return;
+			}
+
+			case 'OpenDesktopA':
+			case 'OpenDesktopW': {
+				const isWide = fn === 'OpenDesktopW';
+				const namePtr = this.readArg(cpu, 0);
+				const access = this.readArg(cpu, 3) >>> 0;
+				const name = namePtr !== 0 ? this.readStr(namePtr, isWide) : 'Default';
+				const handle = this.windowStations.openDesktop(name, undefined, access);
+				if (handle === null) {
+					this.mem.setLastError(2);
+					this.returnStdcall(cpu, 0, 4);
+					return;
+				}
+				this.returnStdcall(cpu, handle, 4);
+				return;
+			}
+
+			case 'SwitchDesktop': {
+				const hDesktop = this.readArg(cpu, 0) >>> 0;
+				const ok = this.windowStations.switchDesktop(hDesktop);
+				if (!ok) this.mem.setLastError(6);
+				this.returnStdcall(cpu, ok ? 1 : 0, 1);
+				return;
+			}
+
 			case 'SetThreadDesktop': {
+				const hDesktop = this.readArg(cpu, 0) >>> 0;
+				const ok = this.windowStations.setThreadDesktop(this.tid, hDesktop);
+				if (!ok) this.mem.setLastError(6);
+				this.returnStdcall(cpu, ok ? 1 : 0, 1);
+				return;
+			}
+
+			case 'GetThreadDesktop': {
+				const threadId = this.readArg(cpu, 0) >>> 0;
+				const handle = this.windowStations.getThreadDesktop(threadId || this.tid);
+				this.returnStdcall(cpu, handle, 1);
+				return;
+			}
+
+			case 'CloseDesktop': {
+				const hDesktop = this.readArg(cpu, 0) >>> 0;
+				const ok = this.windowStations.closeDesktop(hDesktop);
+				if (!ok) this.mem.setLastError(6);
+				this.returnStdcall(cpu, ok ? 1 : 0, 1);
+				return;
+			}
+
+			case 'AllowSetForegroundWindow':
+			case 'OpenIcon': {
 				this.returnStdcall(cpu, 1, 1);
 				return;
 			}
@@ -14975,36 +15816,150 @@ export class Win32HleSubsystem {
 			case 'GetUserObjectInformationA':
 			case 'GetUserObjectInformationW': {
 				const isWide = fn === 'GetUserObjectInformationW';
+				const hObj = this.readArg(cpu, 0) >>> 0;
+				const nIndex = this.readArg(cpu, 1) >>> 0;
 				const buf = this.readArg(cpu, 2);
 				const len = this.readArg(cpu, 3) >>> 0;
 				const neededPtr = this.readArg(cpu, 4);
-				const name = 'Default';
-				const bytesNeeded = (name.length + 1) * (isWide ? 2 : 1);
-				if (neededPtr !== 0) this.mem.writeU32(neededPtr, bytesNeeded);
-				if (buf === 0 || len < bytesNeeded) {
-					this.mem.setLastError(122);
+				const info = this.windowStations.getObjectInfo(hObj);
+				if (!info) {
+					this.mem.setLastError(6);
 					this.returnStdcall(cpu, 0, 5);
 					return;
 				}
-				this.writeStr(buf, name, isWide, Math.floor(len / (isWide ? 2 : 1)));
-				this.returnStdcall(cpu, 1, 5);
+				if (nIndex === UOI_FLAGS) {
+					const bytesNeeded = 12; // USEROBJECTFLAGS { BOOL fInherit; BOOL fReserved; DWORD dwFlags; }
+					if (neededPtr !== 0) this.mem.writeU32(neededPtr, bytesNeeded);
+					if (buf === 0 || len < bytesNeeded) {
+						this.mem.setLastError(122);
+						this.returnStdcall(cpu, 0, 5);
+						return;
+					}
+					this.mem.writeU32(buf, 0);
+					this.mem.writeU32(buf + 4, 0);
+					this.mem.writeU32(buf + 8, info.flags >>> 0);
+					this.returnStdcall(cpu, 1, 5);
+					return;
+				}
+				if (nIndex === UOI_NAME || nIndex === UOI_TYPE) {
+					const text = nIndex === UOI_NAME ? info.name : info.typeName;
+					const bytesNeeded = (text.length + 1) * (isWide ? 2 : 1);
+					if (neededPtr !== 0) this.mem.writeU32(neededPtr, bytesNeeded);
+					if (buf === 0 || len < bytesNeeded) {
+						this.mem.setLastError(122);
+						this.returnStdcall(cpu, 0, 5);
+						return;
+					}
+					this.writeStr(buf, text, isWide, Math.floor(len / (isWide ? 2 : 1)));
+					this.returnStdcall(cpu, 1, 5);
+					return;
+				}
+				if (nIndex === UOI_USER_SID) {
+					// Binary NT SID S-1-5-21-3623811015-3361044348-30300820-1001 (28 bytes)
+					const sidBytes = new Uint8Array(28);
+					sidBytes[0] = 1; // Revision
+					sidBytes[1] = 5; // SubAuthorityCount
+					sidBytes[7] = 5; // NT Authority
+					const dv = new DataView(sidBytes.buffer);
+					dv.setUint32(8, 21, true);
+					dv.setUint32(12, 3623811015, true);
+					dv.setUint32(16, 3361044348, true);
+					dv.setUint32(20, 30300820, true);
+					dv.setUint32(24, 1001, true);
+					if (neededPtr !== 0) this.mem.writeU32(neededPtr, sidBytes.length);
+					if (buf === 0 || len < sidBytes.length) {
+						this.mem.setLastError(122);
+						this.returnStdcall(cpu, 0, 5);
+						return;
+					}
+					this.mem.writeBytes(buf, sidBytes);
+					this.returnStdcall(cpu, 1, 5);
+					return;
+				}
+				if (nIndex === UOI_HEAPSIZE || nIndex === UOI_IO) {
+					const bytesNeeded = 4;
+					if (neededPtr !== 0) this.mem.writeU32(neededPtr, bytesNeeded);
+					if (buf === 0 || len < bytesNeeded) {
+						this.mem.setLastError(122);
+						this.returnStdcall(cpu, 0, 5);
+						return;
+					}
+					this.mem.writeU32(
+						buf,
+						nIndex === UOI_HEAPSIZE ? info.heapSizeKb >>> 0 : info.isInputOutput ? 1 : 0,
+					);
+					this.returnStdcall(cpu, 1, 5);
+					return;
+				}
+				this.mem.setLastError(87); // ERROR_INVALID_PARAMETER
+				this.returnStdcall(cpu, 0, 5);
 				return;
 			}
 
-			case 'GetThreadDesktop': {
-				this.returnStdcall(cpu, 0x000c_0002, 1);
+			case 'SetUserObjectInformationA':
+			case 'SetUserObjectInformationW': {
+				const hObj = this.readArg(cpu, 0) >>> 0;
+				const nIndex = this.readArg(cpu, 1) >>> 0;
+				const pvInfo = this.readArg(cpu, 2);
+				const len = this.readArg(cpu, 3) >>> 0;
+				if (nIndex === UOI_FLAGS && pvInfo !== 0 && len >= 12) {
+					const flags = this.mem.readU32(pvInfo + 8);
+					const ok = this.windowStations.setObjectFlags(hObj, flags);
+					if (!ok) this.mem.setLastError(6);
+					this.returnStdcall(cpu, ok ? 1 : 0, 4);
+					return;
+				}
+				const ok = this.windowStations.getObjectInfo(hObj) !== null;
+				if (!ok) this.mem.setLastError(6);
+				this.returnStdcall(cpu, ok ? 1 : 0, 4);
 				return;
 			}
 
-			case 'OpenWindowStationA':
-			case 'OpenWindowStationW': {
-				this.returnStdcall(cpu, 0x000c_0001, 3);
+			case 'LockWorkStation': {
+				this.callbacks.onLockWorkStation?.();
+				this.returnStdcall(cpu, 1, 0);
 				return;
 			}
 
-			case 'OpenDesktopA':
-			case 'OpenDesktopW': {
-				this.returnStdcall(cpu, 0x000c_0002, 4);
+			case 'ShutdownBlockReasonCreate': {
+				const hwnd = this.readArg(cpu, 0) >>> 0;
+				const reasonPtr = this.readArg(cpu, 1);
+				const reason = reasonPtr !== 0 ? this.readStr(reasonPtr, true) : '';
+				this.shutdownBlockReasons.set(hwnd, reason);
+				this.returnStdcall(cpu, 1, 2);
+				return;
+			}
+
+			case 'ShutdownBlockReasonDestroy': {
+				const hwnd = this.readArg(cpu, 0) >>> 0;
+				this.shutdownBlockReasons.delete(hwnd);
+				this.returnStdcall(cpu, 1, 1);
+				return;
+			}
+
+			case 'ShutdownBlockReasonQuery': {
+				const hwnd = this.readArg(cpu, 0) >>> 0;
+				const bufPtr = this.readArg(cpu, 1);
+				const cchPtr = this.readArg(cpu, 2);
+				const reason = this.shutdownBlockReasons.get(hwnd);
+				if (reason === undefined) {
+					this.mem.setLastError(87);
+					this.returnStdcall(cpu, 0, 3);
+					return;
+				}
+				const neededChars = reason.length + 1;
+				if (cchPtr !== 0) {
+					const cap = this.mem.readU32(cchPtr);
+					this.mem.writeU32(cchPtr, neededChars);
+					if (bufPtr !== 0 && cap >= neededChars) {
+						this.writeStr(bufPtr, reason, true, cap);
+					} else if (bufPtr !== 0) {
+						this.mem.setLastError(122);
+						this.returnStdcall(cpu, 0, 3);
+						return;
+					}
+				}
+				this.returnStdcall(cpu, 1, 3);
 				return;
 			}
 
@@ -18749,6 +19704,36 @@ export class Win32HleSubsystem {
 				return;
 			}
 
+			case 'SetBitmapBits': {
+				const hbm = this.readArg(cpu, 0);
+				const cb = this.readArg(cpu, 1) >>> 0;
+				const pvBits = this.readArg(cpu, 2);
+				if (pvBits === 0 || cb === 0) {
+					this.returnStdcall(cpu, 0, 3);
+					return;
+				}
+				const bytes = this.mem.readBytes(pvBits, Math.min(cb, 64 * 1024 * 1024));
+				const copied = this.gdi.setBitmapBits(hbm, bytes);
+				this.returnStdcall(cpu, copied, 3);
+				return;
+			}
+
+			case 'GetBitmapBits': {
+				const hbm = this.readArg(cpu, 0);
+				const cbBuffer = this.readArg(cpu, 1) | 0;
+				const lpvBits = this.readArg(cpu, 2);
+				const out = this.gdi.getBitmapBits(hbm, cbBuffer);
+				if (!out) {
+					this.returnStdcall(cpu, 0, 3);
+					return;
+				}
+				if (lpvBits !== 0 && out.length > 0) {
+					this.mem.writeBytes(lpvBits, out);
+				}
+				this.returnStdcall(cpu, out.length, 3);
+				return;
+			}
+
 			case 'CreateDIBSection': {
 				// (hdc, pbmi, usage, ppvBits, hSection, offset)
 				const hdc = this.readArg(cpu, 0);
@@ -18762,9 +19747,18 @@ export class Win32HleSubsystem {
 				const height = Math.max(1, Math.abs(rawHeight));
 				const topDown = rawHeight < 0;
 				const bpp = pbmi !== 0 ? ((biSize === 12 ? this.mem.readU16(pbmi + 10) : this.mem.readU16(pbmi + 14)) || 32) : 32;
+				const comp = pbmi !== 0 && biSize >= 40 ? this.mem.readU32(pbmi + 16) : 0;
 				const stride = (((width * bpp + 31) >>> 5) << 2);
 				const bitsAddr = this.mem.heapAlloc(Math.max(4, stride * height), true);
 				if (ppvBits !== 0) this.mem.writeU32(ppvBits, bitsAddr);
+				let dibBitfields: GdiBitfields | undefined;
+				if (pbmi !== 0 && comp === 3 /* BI_BITFIELDS */ && (bpp === 16 || bpp === 32)) {
+					const maskBase = biSize >= 52 ? (pbmi + 40) >>> 0 : (pbmi + biSize) >>> 0;
+					const rMask = this.mem.readU32(maskBase) || (bpp === 16 ? 0x7c00 : 0x00ff_0000);
+					const gMask = this.mem.readU32(maskBase + 4) || (bpp === 16 ? 0x03e0 : 0x0000_ff00);
+					const bMask = this.mem.readU32(maskBase + 8) || (bpp === 16 ? 0x001f : 0x0000_00ff);
+					dibBitfields = { rMask, gMask, bMask };
+				}
 				let dibPalette: Uint32Array | undefined;
 				if (pbmi !== 0 && bpp <= 8) {
 					dibPalette = new Uint32Array(256);
@@ -18797,7 +19791,7 @@ export class Win32HleSubsystem {
 					}
 				}
 				const surface = createSurface(width, height, 0x0000_0000);
-				this.returnStdcall(cpu, this.gdi.createBitmapFromSurface(surface, bpp, bitsAddr, dibPalette, topDown), 6);
+				this.returnStdcall(cpu, this.gdi.createBitmapFromSurface(surface, bpp, bitsAddr, dibPalette, topDown, dibBitfields), 6);
 				return;
 			}
 
@@ -19852,7 +20846,32 @@ export class Win32HleSubsystem {
 				return;
 			}
 
-			case 'TransparentBlt': {
+			case 'MaskBlt': {
+				const hdcDst = this.readArg(cpu, 0);
+				const hdcSrc = this.readArg(cpu, 5);
+				this.syncDibDc(hdcDst);
+				if (hdcSrc !== 0 && hdcSrc !== hdcDst) this.syncDibDc(hdcSrc);
+				const ok = this.gdi.maskBlt(
+					hdcDst,
+					this.readArg(cpu, 1) | 0,
+					this.readArg(cpu, 2) | 0,
+					this.readArg(cpu, 3) | 0,
+					this.readArg(cpu, 4) | 0,
+					hdcSrc,
+					this.readArg(cpu, 6) | 0,
+					this.readArg(cpu, 7) | 0,
+					this.readArg(cpu, 8),
+					this.readArg(cpu, 9) | 0,
+					this.readArg(cpu, 10) | 0,
+					this.readArg(cpu, 11),
+				);
+				if (ok) this.markDcDirty(hdcDst);
+				this.returnStdcall(cpu, ok ? 1 : 0, 12);
+				return;
+			}
+
+			case 'TransparentBlt':
+			case 'GdiTransparentBlt': {
 				const hdc = this.readArg(cpu, 0);
 				const hdcSrc = this.readArg(cpu, 5);
 				this.syncDibDc(hdc);
@@ -20005,12 +21024,16 @@ export class Win32HleSubsystem {
 				return;
 			}
 
-			case 'AlphaBlend': {
+			case 'AlphaBlend':
+			case 'GdiAlphaBlend': {
 				const hdcDst = this.readArg(cpu, 0);
 				const hdcSrc = this.readArg(cpu, 5);
+				const blendFunc = this.readArg(cpu, 10) >>> 0;
+				const sca = (blendFunc >>> 16) & 0xff;
+				const alphaFormat = (blendFunc >>> 24) & 0xff;
 				this.syncDibDc(hdcDst);
 				if (hdcSrc !== 0 && hdcSrc !== hdcDst) this.syncDibDc(hdcSrc);
-				const ok = this.gdi.stretchBlt(
+				const ok = this.gdi.alphaBlend(
 					hdcDst,
 					this.readArg(cpu, 1) | 0,
 					this.readArg(cpu, 2) | 0,
@@ -20021,7 +21044,8 @@ export class Win32HleSubsystem {
 					this.readArg(cpu, 7) | 0,
 					this.readArg(cpu, 8) | 0,
 					this.readArg(cpu, 9) | 0,
-					SRCCOPY,
+					sca,
+					alphaFormat,
 				);
 				if (ok) this.markDcDirty(hdcDst);
 				this.returnStdcall(cpu, ok ? 1 : 0, 11);
@@ -21935,28 +22959,286 @@ export class Win32HleSubsystem {
 
 			case 'OpenSCManagerA':
 			case 'OpenSCManagerW': {
-				this.returnStdcall(cpu, 0x7000_0001, 3);
+				const isWide = fn === 'OpenSCManagerW';
+				const lpMachineName = this.readArg(cpu, 0);
+				const lpDatabaseName = this.readArg(cpu, 1);
+				const dwDesiredAccess = this.readArg(cpu, 2);
+				const machineName = lpMachineName !== 0 ? this.readStr(lpMachineName, isWide) : null;
+				const databaseName = lpDatabaseName !== 0 ? this.readStr(lpDatabaseName, isWide) : null;
+				const res = this.scm.openSCManager(
+					machineName,
+					databaseName,
+					this.normalizeScmAccess(dwDesiredAccess),
+				);
+				if (!res.ok || res.value === undefined) {
+					this.mem.setLastError(res.error);
+					this.returnStdcall(cpu, 0, 3);
+					return;
+				}
+				this.mem.setLastError(0);
+				this.returnStdcall(cpu, this.scmHandleToWin32(res.value), 3);
 				return;
 			}
 
 			case 'OpenServiceA':
 			case 'OpenServiceW': {
-				this.returnStdcall(cpu, 0x7000_0002, 3);
+				const isWide = fn === 'OpenServiceW';
+				const hScm = this.scmHandleFromWin32(this.readArg(cpu, 0));
+				const lpServiceName = this.readArg(cpu, 1);
+				const dwDesiredAccess = this.readArg(cpu, 2);
+				const serviceName = lpServiceName !== 0 ? this.readStr(lpServiceName, isWide) : '';
+				const res = this.scm.openService(
+					hScm,
+					serviceName,
+					this.normalizeServiceAccess(dwDesiredAccess),
+				);
+				if (!res.ok || res.value === undefined) {
+					this.mem.setLastError(res.error);
+					this.returnStdcall(cpu, 0, 3);
+					return;
+				}
+				this.mem.setLastError(0);
+				this.returnStdcall(cpu, this.scmHandleToWin32(res.value), 3);
 				return;
 			}
 
 			case 'CloseServiceHandle': {
-				this.returnStdcall(cpu, 1, 1);
+				const hObj = this.scmHandleFromWin32(this.readArg(cpu, 0));
+				const ok = this.scm.closeServiceHandle(hObj);
+				this.mem.setLastError(ok ? 0 : 6); // ERROR_INVALID_HANDLE
+				this.returnStdcall(cpu, ok ? 1 : 0, 1);
 				return;
 			}
 
 			case 'QueryServiceStatus': {
+				const hService = this.scmHandleFromWin32(this.readArg(cpu, 0));
 				const lpStatus = this.readArg(cpu, 1);
-				if (lpStatus !== 0) {
-					this.mem.zero(lpStatus, 28);
-					this.mem.writeU32(lpStatus + 4, 4); // SERVICE_RUNNING
+				const res = this.scm.queryServiceStatusEx(hService);
+				if (!res.ok || !res.value) {
+					this.mem.setLastError(res.error);
+					this.returnStdcall(cpu, 0, 2);
+					return;
 				}
+				if (lpStatus !== 0) {
+					this.writeServiceStatus(lpStatus, res.value, false);
+				}
+				this.mem.setLastError(0);
 				this.returnStdcall(cpu, 1, 2);
+				return;
+			}
+
+			case 'QueryServiceStatusEx': {
+				// (hService, InfoLevel, lpBuffer, cbBufSize, pcbBytesNeeded)
+				const hService = this.scmHandleFromWin32(this.readArg(cpu, 0));
+				const infoLevel = this.readArg(cpu, 1);
+				const lpBuffer = this.readArg(cpu, 2);
+				const cbBufSize = this.readArg(cpu, 3) >>> 0;
+				const pcbBytesNeeded = this.readArg(cpu, 4);
+				if (infoLevel !== 0) {
+					this.mem.setLastError(124); // ERROR_INVALID_LEVEL
+					this.returnStdcall(cpu, 0, 5);
+					return;
+				}
+				const needed = 36;
+				if (pcbBytesNeeded !== 0) this.mem.writeU32(pcbBytesNeeded, needed);
+				const res = this.scm.queryServiceStatusEx(hService);
+				if (!res.ok || !res.value) {
+					this.mem.setLastError(res.error);
+					this.returnStdcall(cpu, 0, 5);
+					return;
+				}
+				if (lpBuffer === 0 || cbBufSize < needed) {
+					this.mem.setLastError(122); // ERROR_INSUFFICIENT_BUFFER
+					this.returnStdcall(cpu, 0, 5);
+					return;
+				}
+				this.writeServiceStatus(lpBuffer, res.value, true);
+				this.mem.setLastError(0);
+				this.returnStdcall(cpu, 1, 5);
+				return;
+			}
+
+			case 'StartServiceA':
+			case 'StartServiceW': {
+				const isWide = fn === 'StartServiceW';
+				const hService = this.scmHandleFromWin32(this.readArg(cpu, 0));
+				const numArgs = this.readArg(cpu, 1) >>> 0;
+				const lpArgVec = this.readArg(cpu, 2);
+				const args: string[] = [];
+				if (lpArgVec !== 0 && numArgs > 0 && numArgs < 256) {
+					for (let i = 0; i < numArgs; i++) {
+						const pStr = this.mem.readU32(lpArgVec + i * 4);
+						if (pStr !== 0) args.push(this.readStr(pStr, isWide));
+					}
+				}
+				const res = this.scm.startService(hService, args);
+				if (!res.ok) {
+					this.mem.setLastError(res.error);
+					this.returnStdcall(cpu, 0, 3);
+					return;
+				}
+				this.mem.setLastError(0);
+				this.returnStdcall(cpu, 1, 3);
+				return;
+			}
+
+			case 'ControlService': {
+				// (hService, dwControl, lpServiceStatus)
+				const hService = this.scmHandleFromWin32(this.readArg(cpu, 0));
+				const dwControl = this.readArg(cpu, 1) as ServiceControlCode;
+				const lpServiceStatus = this.readArg(cpu, 2);
+				const res = this.scm.controlService(hService, dwControl);
+				if (!res.ok || !res.value) {
+					this.mem.setLastError(res.error);
+					this.returnStdcall(cpu, 0, 3);
+					return;
+				}
+				if (lpServiceStatus !== 0) {
+					this.writeServiceStatus(lpServiceStatus, res.value, false);
+				}
+				this.mem.setLastError(0);
+				this.returnStdcall(cpu, 1, 3);
+				return;
+			}
+
+			case 'EnumServicesStatusA':
+			case 'EnumServicesStatusW': {
+				// (hSCManager, dwServiceType, dwServiceState, lpServices, cbBufSize, pcbBytesNeeded, lpServicesReturned, lpResumeHandle)
+				const isWide = fn === 'EnumServicesStatusW';
+				const hScm = this.scmHandleFromWin32(this.readArg(cpu, 0));
+				const dwServiceType = this.readArg(cpu, 1) >>> 0;
+				const dwServiceState = this.readArg(cpu, 2) >>> 0;
+				const lpServices = this.readArg(cpu, 3);
+				const cbBufSize = this.readArg(cpu, 4) >>> 0;
+				const pcbBytesNeeded = this.readArg(cpu, 5);
+				const lpServicesReturned = this.readArg(cpu, 6);
+				const lpResumeHandle = this.readArg(cpu, 7);
+
+				const stateFilter =
+					dwServiceState === 1 ? 'active' : dwServiceState === 2 ? 'inactive' : 'all';
+				const res = this.scm.enumServicesStatusEx(hScm, {
+					serviceType: dwServiceType || ServiceType.SERVICE_WIN32,
+					serviceState: stateFilter,
+				});
+				if (!res.ok || !res.value) {
+					if (pcbBytesNeeded !== 0) this.mem.writeU32(pcbBytesNeeded, 0);
+					if (lpServicesReturned !== 0) this.mem.writeU32(lpServicesReturned, 0);
+					this.mem.setLastError(res.error);
+					this.returnStdcall(cpu, 0, 8);
+					return;
+				}
+
+				const entries = res.value;
+				const structSize = 36; // ENUM_SERVICE_STATUS
+				const charWidth = isWide ? 2 : 1;
+				let stringBytes = 0;
+				for (const e of entries) {
+					stringBytes += (e.serviceName.length + 1) * charWidth;
+					stringBytes += (e.displayName.length + 1) * charWidth;
+				}
+				const totalNeeded = entries.length * structSize + stringBytes;
+				if (pcbBytesNeeded !== 0) this.mem.writeU32(pcbBytesNeeded, totalNeeded >>> 0);
+				if (lpServices === 0 || cbBufSize < totalNeeded) {
+					if (lpServicesReturned !== 0) this.mem.writeU32(lpServicesReturned, 0);
+					this.mem.setLastError(234); // ERROR_MORE_DATA
+					this.returnStdcall(cpu, 0, 8);
+					return;
+				}
+
+				let strCursor = (lpServices + entries.length * structSize) >>> 0;
+				for (let i = 0; i < entries.length; i++) {
+					const e = entries[i];
+					const base = (lpServices + i * structSize) >>> 0;
+					const namePtr = strCursor;
+					this.writeStr(namePtr, e.serviceName, isWide);
+					strCursor = (strCursor + (e.serviceName.length + 1) * charWidth) >>> 0;
+					const dispPtr = strCursor;
+					this.writeStr(dispPtr, e.displayName, isWide);
+					strCursor = (strCursor + (e.displayName.length + 1) * charWidth) >>> 0;
+
+					this.mem.writeU32(base + 0, namePtr);
+					this.mem.writeU32(base + 4, dispPtr);
+					this.writeServiceStatus(base + 8, e.serviceStatusProcess, false);
+				}
+				if (lpServicesReturned !== 0) this.mem.writeU32(lpServicesReturned, entries.length >>> 0);
+				if (lpResumeHandle !== 0) this.mem.writeU32(lpResumeHandle, 0);
+				this.mem.setLastError(0);
+				this.returnStdcall(cpu, 1, 8);
+				return;
+			}
+
+			case 'EnumServicesStatusExA':
+			case 'EnumServicesStatusExW': {
+				// (hSCManager, InfoLevel, dwServiceType, dwServiceState, lpServices, cbBufSize, pcbBytesNeeded, lpServicesReturned, lpResumeHandle, pszGroupName)
+				const isWide = fn === 'EnumServicesStatusExW';
+				const hScm = this.scmHandleFromWin32(this.readArg(cpu, 0));
+				const infoLevel = this.readArg(cpu, 1);
+				const dwServiceType = this.readArg(cpu, 2) >>> 0;
+				const dwServiceState = this.readArg(cpu, 3) >>> 0;
+				const lpServices = this.readArg(cpu, 4);
+				const cbBufSize = this.readArg(cpu, 5) >>> 0;
+				const pcbBytesNeeded = this.readArg(cpu, 6);
+				const lpServicesReturned = this.readArg(cpu, 7);
+				const lpResumeHandle = this.readArg(cpu, 8);
+				const pszGroupName = this.readArg(cpu, 9);
+
+				if (infoLevel !== 0) {
+					this.mem.setLastError(124); // ERROR_INVALID_LEVEL
+					this.returnStdcall(cpu, 0, 10);
+					return;
+				}
+				const groupName = pszGroupName !== 0 ? this.readStr(pszGroupName, isWide) : undefined;
+				const stateFilter =
+					dwServiceState === 1 ? 'active' : dwServiceState === 2 ? 'inactive' : 'all';
+				const res = this.scm.enumServicesStatusEx(hScm, {
+					serviceType: dwServiceType || ServiceType.SERVICE_WIN32,
+					serviceState: stateFilter,
+					groupName,
+				});
+				if (!res.ok || !res.value) {
+					if (pcbBytesNeeded !== 0) this.mem.writeU32(pcbBytesNeeded, 0);
+					if (lpServicesReturned !== 0) this.mem.writeU32(lpServicesReturned, 0);
+					this.mem.setLastError(res.error);
+					this.returnStdcall(cpu, 0, 10);
+					return;
+				}
+
+				const entries = res.value;
+				const structSize = 44; // ENUM_SERVICE_STATUS_PROCESS
+				const charWidth = isWide ? 2 : 1;
+				let stringBytes = 0;
+				for (const e of entries) {
+					stringBytes += (e.serviceName.length + 1) * charWidth;
+					stringBytes += (e.displayName.length + 1) * charWidth;
+				}
+				const totalNeeded = entries.length * structSize + stringBytes;
+				if (pcbBytesNeeded !== 0) this.mem.writeU32(pcbBytesNeeded, totalNeeded >>> 0);
+				if (lpServices === 0 || cbBufSize < totalNeeded) {
+					if (lpServicesReturned !== 0) this.mem.writeU32(lpServicesReturned, 0);
+					this.mem.setLastError(234); // ERROR_MORE_DATA
+					this.returnStdcall(cpu, 0, 10);
+					return;
+				}
+
+				let strCursor = (lpServices + entries.length * structSize) >>> 0;
+				for (let i = 0; i < entries.length; i++) {
+					const e = entries[i];
+					const base = (lpServices + i * structSize) >>> 0;
+					const namePtr = strCursor;
+					this.writeStr(namePtr, e.serviceName, isWide);
+					strCursor = (strCursor + (e.serviceName.length + 1) * charWidth) >>> 0;
+					const dispPtr = strCursor;
+					this.writeStr(dispPtr, e.displayName, isWide);
+					strCursor = (strCursor + (e.displayName.length + 1) * charWidth) >>> 0;
+
+					this.mem.writeU32(base + 0, namePtr);
+					this.mem.writeU32(base + 4, dispPtr);
+					this.writeServiceStatus(base + 8, e.serviceStatusProcess, true);
+				}
+				if (lpServicesReturned !== 0) this.mem.writeU32(lpServicesReturned, entries.length >>> 0);
+				if (lpResumeHandle !== 0) this.mem.writeU32(lpResumeHandle, 0);
+				this.mem.setLastError(0);
+				this.returnStdcall(cpu, 1, 10);
 				return;
 			}
 
@@ -22784,6 +24066,26 @@ export class Win32HleSubsystem {
 				const rebootAfterShutdown = this.readArg(cpu, 4) !== 0;
 				const flags = (rebootAfterShutdown ? 0x0002 : 0x0001) | (forceAppsClosed ? 0x0004 : 0);
 				this.callbacks.onShutdown?.(flags);
+				this.returnStdcall(cpu, 1, 6);
+				return;
+			}
+
+			case 'AbortSystemShutdownA':
+			case 'AbortSystemShutdownW': {
+				this.returnStdcall(cpu, 1, 1);
+				return;
+			}
+
+			case 'LogonUserA':
+			case 'LogonUserW': {
+				const phToken = this.readArg(cpu, 5);
+				if (phToken === 0) {
+					this.mem.setLastError(87);
+					this.returnStdcall(cpu, 0, 6);
+					return;
+				}
+				const tokenHandle = this.nextLogonTokenHandle++;
+				this.mem.writeU32(phToken, tokenHandle);
 				this.returnStdcall(cpu, 1, 6);
 				return;
 			}
@@ -26836,6 +28138,102 @@ export class Win32HleSubsystem {
 				return;
 			}
 
+			case 'NtQuerySystemInformation':
+			case 'ZwQuerySystemInformation': {
+				const infoClass = this.readArg(cpu, 0);
+				if (infoClass === 5) {
+					// SystemProcessInformation: authentic NT daemon tree + active processes
+					const pInfo = this.readArg(cpu, 1);
+					const length = this.readArg(cpu, 2) >>> 0;
+					const pRetLen = this.readArg(cpu, 3);
+					const procs = this.getSystemProcessList();
+					const entryBaseSize = 184 + 64;
+					const encodedNames = procs.map((p) => {
+						const buf = new Uint8Array((p.imageName.length + 1) * 2);
+						for (let j = 0; j < p.imageName.length; j++) {
+							const code = p.imageName.charCodeAt(j);
+							buf[j * 2] = code & 0xff;
+							buf[j * 2 + 1] = (code >>> 8) & 0xff;
+						}
+						return buf;
+					});
+					const entrySizes = encodedNames.map((b) => (entryBaseSize + b.length + 7) & ~7);
+					let totalNeeded = 0;
+					for (const sz of entrySizes) totalNeeded += sz;
+					if (pRetLen !== 0) this.mem.writeU32(pRetLen, totalNeeded >>> 0);
+					if (pInfo === 0 || length < totalNeeded) {
+						this.returnStdcall(cpu, 0xc000_0004, 4); // STATUS_INFO_LENGTH_MISMATCH
+						return;
+					}
+					const FILETIME_EPOCH_DIFF = 116_444_736_000_000_000n;
+					let cursor = pInfo;
+					for (let i = 0; i < procs.length; i++) {
+						const p = procs[i];
+						const nameBuf = encodedNames[i];
+						const entrySize = entrySizes[i];
+						const wsBytes = Math.max(4096, p.workingSetBytes | 0) >>> 0;
+						const cpuTicks = BigInt(Math.max(0, Math.floor(p.cpuMs))) * 10_000n;
+						const kernelTicks = p.pid === 0 ? cpuTicks : cpuTicks / 3n;
+						const userTicks = p.pid === 0 ? 0n : cpuTicks - kernelTicks;
+						const createFt = BigInt(Math.max(0, Math.floor(p.startedAt))) * 10_000n + FILETIME_EPOCH_DIFF;
+
+						this.mem.zero(cursor, entrySize);
+						this.mem.writeU32(cursor + 0, i + 1 < procs.length ? entrySize : 0); // NextEntryOffset
+						this.mem.writeU32(cursor + 4, 1); // NumberOfThreads
+						this.mem.writeU64(cursor + 32, createFt); // CreateTime
+						this.mem.writeU64(cursor + 40, userTicks); // UserTime
+						this.mem.writeU64(cursor + 48, kernelTicks); // KernelTime
+						const nameAddr = (cursor + entryBaseSize) >>> 0;
+						this.mem.writeBytes(nameAddr, nameBuf);
+						this.mem.writeU16(cursor + 56, nameBuf.length - 2); // ImageName.Length
+						this.mem.writeU16(cursor + 58, nameBuf.length); // ImageName.MaximumLength
+						this.mem.writeU32(cursor + 60, nameAddr); // ImageName.Buffer
+						this.mem.writeU32(cursor + 64, (p.basePriority ?? 8) >>> 0); // BasePriority
+						this.mem.writeU32(cursor + 68, p.pid >>> 0); // UniqueProcessId
+						this.mem.writeU32(cursor + 72, p.parentPid >>> 0); // InheritedFromUniqueProcessId
+						this.mem.writeU32(cursor + 76, (p.handleCount ?? 32) >>> 0); // HandleCount
+						this.mem.writeU32(cursor + 80, p.sessionId >>> 0); // SessionId
+						this.mem.writeU32(cursor + 88, (wsBytes * 2) >>> 0); // PeakVirtualSize
+						this.mem.writeU32(cursor + 92, (wsBytes * 2) >>> 0); // VirtualSize
+						this.mem.writeU32(cursor + 100, wsBytes); // PeakWorkingSetSize
+						this.mem.writeU32(cursor + 104, wsBytes); // WorkingSetSize
+						this.mem.writeU32(cursor + 124, wsBytes); // PagefileUsage
+						this.mem.writeU32(cursor + 128, wsBytes); // PeakPagefileUsage
+						this.mem.writeU32(cursor + 132, Math.ceil(wsBytes / 4096) >>> 0); // PrivatePageCount
+
+						// SYSTEM_THREAD_INFORMATION at +184 (64 bytes)
+						this.mem.writeU64(cursor + 184 + 0, kernelTicks); // KernelTime
+						this.mem.writeU64(cursor + 184 + 8, userTicks); // UserTime
+						this.mem.writeU64(cursor + 184 + 16, createFt); // CreateTime
+						this.mem.writeU32(cursor + 184 + 32, p.pid >>> 0); // ClientId.UniqueProcess
+						this.mem.writeU32(cursor + 184 + 36, (p.pid + 1) >>> 0); // ClientId.UniqueThread
+						this.mem.writeU32(cursor + 184 + 40, (p.basePriority ?? 8) >>> 0); // Priority
+						this.mem.writeU32(cursor + 184 + 44, (p.basePriority ?? 8) >>> 0); // BasePriority
+						this.mem.writeU32(cursor + 184 + 52, 5); // ThreadState = Waiting
+
+						cursor += entrySize;
+					}
+					this.returnStdcall(cpu, 0, 4); // STATUS_SUCCESS
+					return;
+				}
+				if (
+					await this.libernt.dispatch(
+						'ntdll.dll',
+						'NtQuerySystemInformation',
+						cpu,
+						this.mem,
+						this.kernel,
+						this.boundReadArg,
+						this.boundReturnStdcall,
+						this.boundReturnCdecl,
+					)
+				) {
+					return;
+				}
+				this.returnStdcall(cpu, 0xc000_0003, 4); // STATUS_INVALID_INFO_CLASS
+				return;
+			}
+
 			case 'NtShutdownSystem':
 			case 'ZwShutdownSystem': {
 				const action = this.readArg(cpu, 0) >>> 0;
@@ -27528,5 +28926,96 @@ export class Win32HleSubsystem {
 		const ecx = cpu.ecx >>> 0;
 		const retVal = ecx >= 0x0001_0000 && ecx < 0xf000_0000 ? ecx : 0;
 		this.returnCdecl(cpu, retVal);
+	}
+
+	private tryDispatchUserEnv(cpu: X86Cpu, fn: string): boolean {
+		switch (fn) {
+			case 'LoadUserProfileA':
+			case 'LoadUserProfileW': {
+				const isWide = fn === 'LoadUserProfileW';
+				const hToken = this.readArg(cpu, 0) >>> 0;
+				const lpProfileInfo = this.readArg(cpu, 1) >>> 0;
+				if (lpProfileInfo === 0) {
+					this.mem.setLastError(87);
+					this.returnStdcall(cpu, 0, 2);
+					return true;
+				}
+				const userNamePtr = this.mem.readU32(lpProfileInfo + 8);
+				const username = userNamePtr !== 0 ? this.readStr(userNamePtr, isWide) : 'User';
+				const hProfile = 0x8000_0001; // HKEY_CURRENT_USER
+				this.mem.writeU32(lpProfileInfo + 28, hProfile);
+				this.loadedUserProfiles.set(hProfile, { token: hToken, username, hProfile });
+				this.returnStdcall(cpu, 1, 2);
+				return true;
+			}
+			case 'UnloadUserProfile': {
+				const hProfile = this.readArg(cpu, 1) >>> 0;
+				this.loadedUserProfiles.delete(hProfile);
+				this.returnStdcall(cpu, 1, 2);
+				return true;
+			}
+			default:
+				return false;
+		}
+	}
+
+	private tryDispatchWtsApi32(cpu: X86Cpu, fn: string): boolean {
+		switch (fn) {
+			case 'WTSGetActiveConsoleSessionId': {
+				this.returnStdcall(cpu, 1, 0);
+				return true;
+			}
+			case 'WTSEnumerateSessionsA':
+			case 'WTSEnumerateSessionsW': {
+				const isWide = fn === 'WTSEnumerateSessionsW';
+				const ppSessionInfo = this.readArg(cpu, 3);
+				const pCount = this.readArg(cpu, 4);
+				if (ppSessionInfo === 0 || pCount === 0) {
+					this.mem.setLastError(87);
+					this.returnStdcall(cpu, 0, 5);
+					return true;
+				}
+				const sessions = [
+					{ id: 0, name: 'Services', state: WTS_DISCONNECTED },
+					{ id: 1, name: 'Console', state: WTS_ACTIVE },
+				];
+				const structBytes = sessions.length * 12;
+				const charBytes = isWide ? 2 : 1;
+				let stringBytes = 0;
+				for (const s of sessions) {
+					stringBytes += (s.name.length + 1) * charBytes;
+				}
+				const block = this.mem.heapAlloc(structBytes + stringBytes, true);
+				let strCursor = block + structBytes;
+				for (let i = 0; i < sessions.length; i++) {
+					const s = sessions[i];
+					const entryAddr = block + i * 12;
+					this.writeStr(strCursor, s.name, isWide, s.name.length + 1);
+					this.mem.writeU32(entryAddr, s.id >>> 0);
+					this.mem.writeU32(entryAddr + 4, strCursor >>> 0);
+					this.mem.writeU32(entryAddr + 8, s.state >>> 0);
+					strCursor += (s.name.length + 1) * charBytes;
+				}
+				this.mem.writeU32(ppSessionInfo, block >>> 0);
+				this.mem.writeU32(pCount, sessions.length);
+				this.returnStdcall(cpu, 1, 5);
+				return true;
+			}
+			case 'WTSRegisterSessionNotification': {
+				const hwnd = this.readArg(cpu, 0) >>> 0;
+				const dwFlags = this.readArg(cpu, 1) >>> 0;
+				this.wtsNotificationWindows.set(hwnd, dwFlags);
+				this.returnStdcall(cpu, 1, 2);
+				return true;
+			}
+			case 'WTSUnRegisterSessionNotification': {
+				const hwnd = this.readArg(cpu, 0) >>> 0;
+				this.wtsNotificationWindows.delete(hwnd);
+				this.returnStdcall(cpu, 1, 1);
+				return true;
+			}
+			default:
+				return false;
+		}
 	}
 }

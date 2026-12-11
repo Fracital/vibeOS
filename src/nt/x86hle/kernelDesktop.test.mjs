@@ -198,10 +198,15 @@ test('all 10 Windows OS profiles return distinct authentic themes and version sp
 		);
 		for (const icon of theme.desktopIcons) {
 			assert.ok(icon.appId.length > 0, `${profile} icon ${icon.label} has appId`);
-			const expectedPrefix = isClassic ? '/icons/windows-xp/' : '/icons/windows-real/';
+			const validIcon =
+				profile === 'winxp'
+					? icon.iconUrl.startsWith('/icons/windows-xp/') || icon.iconUrl.startsWith('/icons/windows-real/winxp/')
+					: isClassic
+						? icon.iconUrl.startsWith('data:image/svg+xml')
+						: icon.iconUrl.startsWith('/icons/windows-real/') || icon.iconUrl.startsWith('/icons/windows-modern/');
 			assert.ok(
-				icon.iconUrl.startsWith(expectedPrefix),
-				`${profile} icon ${icon.label} uses ${expectedPrefix}`,
+				validIcon,
+				`${profile} icon ${icon.label} uses era-appropriate icon (${icon.iconUrl.slice(0, 48)})`,
 			);
 		}
 

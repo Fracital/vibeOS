@@ -533,6 +533,7 @@ const TLB_FLAG_US = 1 << 2;
 const TLB_FLAG_NX = 1 << 3;
 const TLB_FLAG_G = 1 << 4;
 const TLB_FLAG_D = 1 << 5;
+const TLB_FLAG_LARGE = 1 << 6;
 
 export class X64PagingMmu {
 	phys: X64PhysMemory;
@@ -544,6 +545,7 @@ export class X64PagingMmu {
 	private tlbVpn: BigUint64Array;
 	private tlbPfn: BigUint64Array;
 	private tlbFlags: Uint8Array;
+	private hasLargeTlb = false;
 
 	constructor(phys: X64PhysMemory) {
 		this.phys = phys;
@@ -571,13 +573,19 @@ export class X64PagingMmu {
 		const pge = (this.cr4 & CR4_PGE) !== 0n;
 		if (includeGlobal || !pge) {
 			this.tlbFlags.fill(0);
+			this.hasLargeTlb = false;
 			return;
 		}
+		let anyLarge = false;
 		for (let i = 0; i < TLB_SIZE; i++) {
-			if ((this.tlbFlags[i] & TLB_FLAG_G) === 0) {
+			const f = this.tlbFlags[i];
+			if ((f & TLB_FLAG_G) === 0) {
 				this.tlbFlags[i] = 0;
+			} else if ((f & (TLB_FLAG_VALID | TLB_FLAG_LARGE)) === (TLB_FLAG_VALID | TLB_FLAG_LARGE)) {
+				anyLarge = true;
 			}
 		}
+		this.hasLargeTlb = anyLarge;
 	}
 
 	invlpg(vaddr: bigint): void {
@@ -586,6 +594,16 @@ export class X64PagingMmu {
 		const idx = Number(vpn & TLB_MASK);
 		if ((this.tlbFlags[idx] & TLB_FLAG_VALID) !== 0 && this.tlbVpn[idx] === vpn) {
 			this.tlbFlags[idx] = 0;
+		}
+		// Large pages (2 MiB / 1 GiB) are cached per 4 KiB VPN slot; an INVLPG targeting
+		// any address in a large page must invalidate all cached sub-pages of that large page.
+		if (this.hasLargeTlb) {
+			for (let i = 0; i < TLB_SIZE; i++) {
+				if ((this.tlbFlags[i] & TLB_FLAG_LARGE) !== 0) {
+					this.tlbFlags[i] = 0;
+				}
+			}
+			this.hasLargeTlb = false;
 		}
 	}
 
@@ -628,7 +646,8 @@ export class X64PagingMmu {
 		us: boolean,
 		nx: boolean,
 		global: boolean,
-		dirty: boolean
+		dirty: boolean,
+		large = false
 	): void {
 		const idx = Number(vpn & TLB_MASK);
 		this.tlbVpn[idx] = vpn;
@@ -639,6 +658,10 @@ export class X64PagingMmu {
 		if (nx) flags |= TLB_FLAG_NX;
 		if (global) flags |= TLB_FLAG_G;
 		if (dirty) flags |= TLB_FLAG_D;
+		if (large) {
+			flags |= TLB_FLAG_LARGE;
+			this.hasLargeTlb = true;
+		}
 		this.tlbFlags[idx] = flags;
 	}
 
@@ -724,7 +747,7 @@ export class X64PagingMmu {
 			if (updated !== pdpte) this.phys.writeU64(pdptAddr, updated);
 			const paddr = (pdpte & 0x000FFFFFC0000000n) | (vaddr & 0x3FFFFFFFn);
 			const isGlobal = (pdpte & PTE_G) !== 0n;
-			this.insertTlb(vpn, paddr & ~0xFFFn, effRw, effUs, effNx, isGlobal, (updated & PTE_D) !== 0n);
+			this.insertTlb(vpn, paddr & ~0xFFFn, effRw, effUs, effNx, isGlobal, (updated & PTE_D) !== 0n, true);
 			return paddr;
 		}
 		if ((pdpte & PTE_A) === 0n) {
@@ -751,7 +774,7 @@ export class X64PagingMmu {
 			if (updated !== pde) this.phys.writeU64(pdAddr, updated);
 			const paddr = (pde & 0x000FFFFFFFE00000n) | (vaddr & 0x1FFFFFn);
 			const isGlobal = (pde & PTE_G) !== 0n;
-			this.insertTlb(vpn, paddr & ~0xFFFn, effRw, effUs, effNx, isGlobal, (updated & PTE_D) !== 0n);
+			this.insertTlb(vpn, paddr & ~0xFFFn, effRw, effUs, effNx, isGlobal, (updated & PTE_D) !== 0n, true);
 			return paddr;
 		}
 		if ((pde & PTE_A) === 0n) {
@@ -827,7 +850,7 @@ export class X64PagingMmu {
 			if (updated !== pde) this.phys.writeU64(pdAddr, updated);
 			const paddr = (pde & 0x000FFFFFFFE00000n) | (vaddr & 0x1FFFFFn);
 			const isGlobal = (pde & PTE_G) !== 0n;
-			this.insertTlb(vpn, paddr & ~0xFFFn, effRw, effUs, effNx, isGlobal, (updated & PTE_D) !== 0n);
+			this.insertTlb(vpn, paddr & ~0xFFFn, effRw, effUs, effNx, isGlobal, (updated & PTE_D) !== 0n, true);
 			return paddr;
 		}
 		if ((pde & PTE_A) === 0n) {
@@ -2780,6 +2803,53 @@ export class X64Engine {
 			}
 			case 0x01: {
 				this.execGroup7(p);
+				return;
+			}
+			case 0x02:
+			case 0x03: {
+				// LAR r, r/m16 (0F 02) and LSL r, r/m16 (0F 03)
+				const m = this.decodeModRm(p);
+				const sel = Number(this.readRm(m, 2, p) & 0xFFFFn);
+				const off = sel & 0xFFF8;
+				const ti = (sel >> 2) & 1;
+				const tableBase = ti === 0 ? this.gdtr.base : this.ldtr.base;
+				const tableLimit = ti === 0 ? this.gdtr.limit : this.ldtr.limit;
+				if ((sel & 0xFFFC) === 0 || off + 7 > tableLimit) {
+					this.setFlag(FLAG_ZF, false);
+					return;
+				}
+				const desc = this.readV64((tableBase + BigInt(off)) & MASK64, 'read', 0, false);
+				const sBit = Number((desc >> 44n) & 1n);
+				const segType = Number((desc >> 40n) & 0xFn);
+				const dpl = Number((desc >> 45n) & 3n);
+				const rpl = sel & 3;
+				const isConformingCode = sBit === 1 && (segType & 0xC) === 0xC;
+				if (!isConformingCode && (dpl < this.cpl || dpl < rpl)) {
+					this.setFlag(FLAG_ZF, false);
+					return;
+				}
+				if (sBit === 0) {
+					// System descriptor: LSL only accepts LDT (2) and TSS (1, 3, 9, 11).
+					const validSys = op === 0x03
+						? (segType === 1 || segType === 2 || segType === 3 || segType === 9 || segType === 11)
+						: (segType >= 1 && segType <= 15 && segType !== 8 && segType !== 10 && segType !== 13);
+					if (!validSys) {
+						this.setFlag(FLAG_ZF, false);
+						return;
+					}
+				}
+				let res: number;
+				if (op === 0x03) {
+					let limit = Number(desc & 0xFFFFn) | (Number((desc >> 48n) & 0xFn) << 16);
+					if (((desc >> 55n) & 1n) !== 0n) {
+						limit = ((limit << 12) | 0xFFF) >>> 0;
+					}
+					res = limit >>> 0;
+				} else {
+					res = Number((desc >> 32n) & 0x00F0FF00n) >>> 0;
+				}
+				this.setReg(m.reg, this.opSize(p), BigInt(res), p.hasRex);
+				this.setFlag(FLAG_ZF, true);
 				return;
 			}
 			case 0x05: {

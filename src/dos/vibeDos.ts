@@ -171,6 +171,7 @@ export class VibeDosMachine {
 
 	private pitInsnAccum = 0;
 	private guestTimeNs = 0;
+	private rtcWarpAccumNs = 0;
 	private lastMouseX: number | null = null;
 	private lastMouseY: number | null = null;
 	private lastMouseButtons = 0;
@@ -322,7 +323,7 @@ export class VibeDosMachine {
 		this.hvRefTscPage = new HyperVReferenceTscPage(3_000_000_000);
 		this.hvApicAssistPage = new HyperVApicAssistPage();
 		this.apic.attachApicAssist(this.hvApicAssistPage, this.memory.ram);
-		this.hltWarper = new HltIdleWarper({ cpuHz: 1_000_000_000, maxWarpNs: 20_000_000 });
+		this.hltWarper = new HltIdleWarper({ cpuHz: 100_000_000, maxWarpNs: 8_000_000 });
 
 		this.hyperv = new HyperVEnlightenments({
 			maxVcpus: this.cpuCount,
@@ -544,6 +545,7 @@ export class VibeDosMachine {
 		this.hltWarper.reset();
 		this.vmmDev.reset();
 		this.guestTimeNs = 0;
+		this.rtcWarpAccumNs = 0;
 		for (let i = 0; i < this.apCpus.length; i++) {
 			const ap = this.apCpus[i];
 			const id = i + 1;
@@ -714,11 +716,17 @@ export class VibeDosMachine {
 			// SMP barriers (e.g. Windows 7/10 HalpTscSynchronization with IF=0) see <64 cycle
 			// round-trip latency and a strictly monotonic package-wide TSC.
 			while (executed < cycles && !this.cpu.terminated) {
-				const tightBarrier = (this.cpu.eflags & FLAG_IF) === 0;
+				const bspIf = this.cpu.isLongMode64()
+					? (this.cpu.x64.rflags & 0x200n) !== 0n
+					: (this.cpu.eflags & FLAG_IF) !== 0;
+				const tightBarrier = !this.cpu.halted && !bspIf;
 				const quantum = tightBarrier ? 32 : 2000;
 				const slice = Math.min(quantum, cycles - executed);
 				const baseTsc = this.cpu.cycles;
 
+				if (this.cpu.halted && bspIf && (this.apic.hasPendingInterrupt() || this.memory.hasPendingIrq())) {
+					this.cpu.halted = false;
+				}
 				let bspRan = 0;
 				if (!this.cpu.halted) {
 					this.activeApic = this.apic;
@@ -750,7 +758,10 @@ export class VibeDosMachine {
 				}
 				this.cpu.cycles = roundMaxTsc;
 				this.activeApic = this.apic;
-				if (this.cpu.halted) break;
+				if (this.cpu.halted && this.apic.hasPendingInterrupt()) {
+					this.cpu.halted = false;
+				}
+				if (this.cpu.halted && !anyApActive) break;
 				if (!anyApActive) {
 					// All APs went idle mid-frame: finish the remaining budget on BSP directly.
 					const rem = cycles - executed;
@@ -762,7 +773,14 @@ export class VibeDosMachine {
 			}
 		}
 		this.inPortMouse.tick();
-		if (this.cpu.halted) {
+		let anyInlineApActive = false;
+		for (let i = externalCount; i < this.apCpus.length; i++) {
+			if (!this.apCpus[i].halted && !this.apCpus[i].terminated) {
+				anyInlineApActive = true;
+				break;
+			}
+		}
+		if (this.cpu.halted && !anyInlineApActive) {
 			// Warp directly to the nearest PIT / APIC / HPET interrupt deadline and, if an IRQ
 			// wakes the CPU with remaining frame budget, resume execution inside the same frame
 			// so KiIdleLoop / HalProcessorIdle waits do not stall a full host frame per HLT.
@@ -771,7 +789,7 @@ export class VibeDosMachine {
 				const ticksToFire = ch0.count > 0 ? ch0.count : (ch0.reload > 0 ? ch0.reload : 0x10000);
 				const pitNs = Math.max(1_000, Math.ceil((ticksToFire * 1_000_000_000) / 1_193_182));
 				const lapicCycles = this.apic.getNextTimerDeadlineCycles();
-				const lapicNs = lapicCycles !== null ? Math.max(1_000, lapicCycles) : null;
+				const lapicNs = lapicCycles !== null ? Math.max(1_000, lapicCycles * 10) : null;
 				const hpetNs = this.hpet.isEnabled() ? 1_000_000 : null;
 				const pendingIrq = this.memory.hasPendingIrq() || this.apic.hasPendingInterrupt();
 				const ifEnabled = this.cpu.isLongMode64()
@@ -784,7 +802,7 @@ export class VibeDosMachine {
 					this.guestTimeNs,
 				);
 
-				const warpNs = decision.canWarp ? decision.warpNs : Math.max(1_000, Math.min(pitNs, 20_000_000));
+				const warpNs = decision.canWarp ? decision.warpNs : Math.max(1_000, Math.min(pitNs, 8_000_000));
 				this.guestTimeNs += warpNs;
 				if (decision.canWarp && decision.warpCycles > 0) {
 					this.cpu.cycles += decision.warpCycles;
@@ -792,13 +810,18 @@ export class VibeDosMachine {
 
 				this.pitInsnAccum = 0;
 				const pitAdvanceTicks =
-					!decision.canWarp || decision.source === 'pit'
+					!decision.canWarp || (decision.source === 'pit' && !decision.clamped)
 						? ticksToFire
 						: Math.max(1, Math.min(ticksToFire, Math.ceil((warpNs * 1_193_182) / 1_000_000_000)));
-				if (this.memory.pit.tick(pitAdvanceTicks)) {
+				const pitFired = this.memory.pit.tick(pitAdvanceTicks);
+				if (pitFired) {
 					this.memory.raiseIrq(0);
 				}
-				this.memory.tickRtc();
+				this.rtcWarpAccumNs += warpNs;
+				if (pitFired || this.rtcWarpAccumNs >= 15_625_000) {
+					this.rtcWarpAccumNs = this.rtcWarpAccumNs >= 15_625_000 ? this.rtcWarpAccumNs - 15_625_000 : 0;
+					this.memory.tickRtc();
+				}
 				this.hpet.tick(warpNs);
 				this.acpiPm.advanceNs(warpNs);
 				const apicCycles = decision.canWarp
@@ -921,6 +944,16 @@ export class VibeDosMachine {
 		);
 	}
 
+	hasPendingMousePacket(): boolean {
+		if (this.memory.isAuxEnabled() && this.memory.isAuxReporting()) {
+			return this.memory.hasPendingAuxBytes();
+		}
+		if (this.serialMouse.isListening()) {
+			return this.serialMouse.hasPendingPacket();
+		}
+		return false;
+	}
+
 	// Route relative mouse deltas to a single active hardware device (PS/2 > Serial > InPort)
 	// so guests that probe both COM1 and PS/2 during Plug-and-Play never receive 2x duplicate motion.
 	private dispatchRelativeMouse(
@@ -984,6 +1017,7 @@ export class VibeDosMachine {
 	// 1:1 to the host pointer on entry, mode change, or driver initialization.
 	// Skips corner-homing when an absolute hardware pointer (VMMouse or USB HID Tablet) is active.
 	homeAndSyncMouse(x: number, y: number, buttons: number): void {
+		this.hltWarper.notifyInput(this.guestTimeNs);
 		const screen = this.getScreenSize();
 		const maxX = Math.max(0, screen.width - 1);
 		const maxY = Math.max(0, screen.height - 1);
@@ -1028,6 +1062,7 @@ export class VibeDosMachine {
 	}
 
 	moveMouseDelta(dx: number, dy: number, buttons: number): void {
+		this.hltWarper.notifyInput(this.guestTimeNs);
 		const btn = buttons & 0x07;
 		const screen = this.getScreenSize();
 		const baseX = this.lastMouseX ?? this.bios.mouse.x;

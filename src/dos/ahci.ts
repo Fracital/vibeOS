@@ -43,6 +43,26 @@ function setIdentifyWord(buf: Uint8Array, wordIndex: number, value: number): voi
 	buf[off + 1] = (value >>> 8) & 0xFF;
 }
 
+export interface AhciControllerState {
+	mmioBase: number;
+	ghc: number;
+	is: number;
+	pxClb: number;
+	pxClbu: number;
+	pxFb: number;
+	pxFbu: number;
+	pxIs: number;
+	pxIe: number;
+	pxCmd: number;
+	pxTfd: number;
+	pxSig: number;
+	pxSsts: number;
+	pxSctl: number;
+	pxSerr: number;
+	pxSact: number;
+	pxCi: number;
+}
+
 export class AhciController {
 	mmioBase: number;
 	readonly irq: number;
@@ -103,8 +123,11 @@ export class AhciController {
 	}
 
 	relocateMmio(memory: DosMemory, newBase: number): void {
+		const nextBase = (newBase & ~0xFFF) >>> 0;
+		// Never map MMIO over low RAM / IVT (e.g. BAR5 === 0 restored from older snapshots).
+		if (nextBase < 0x100000 || nextBase === this.mmioBase) return;
 		memory.unregisterMmio(this.mmioBase);
-		this.mmioBase = newBase >>> 0;
+		this.mmioBase = nextBase;
 		memory.registerMmio(this.mmioBase, AHCI_MMIO_SIZE, this.mmioHandler);
 	}
 
@@ -138,6 +161,61 @@ export class AhciController {
 		this.pxSerr = 0;
 		this.pxSact = 0;
 		this.pxCi = 0;
+	}
+
+	exportState(): AhciControllerState {
+		return {
+			mmioBase: this.mmioBase >>> 0,
+			ghc: this.ghc >>> 0,
+			is: this.is >>> 0,
+			pxClb: this.pxClb >>> 0,
+			pxClbu: this.pxClbu >>> 0,
+			pxFb: this.pxFb >>> 0,
+			pxFbu: this.pxFbu >>> 0,
+			pxIs: this.pxIs >>> 0,
+			pxIe: this.pxIe >>> 0,
+			pxCmd: this.pxCmd >>> 0,
+			pxTfd: this.pxTfd >>> 0,
+			pxSig: this.pxSig >>> 0,
+			pxSsts: this.pxSsts >>> 0,
+			pxSctl: this.pxSctl >>> 0,
+			pxSerr: this.pxSerr >>> 0,
+			pxSact: this.pxSact >>> 0,
+			pxCi: this.pxCi >>> 0,
+		};
+	}
+
+	importState(state: Partial<AhciControllerState> | null | undefined, memory?: DosMemory): void {
+		if (!state) {
+			this.reset();
+			return;
+		}
+		if (typeof state.mmioBase === 'number') {
+			const targetBase = (state.mmioBase & ~0xFFF) >>> 0;
+			if (targetBase >= 0x100000) {
+				if (memory) {
+					this.relocateMmio(memory, targetBase);
+				} else {
+					this.mmioBase = targetBase;
+				}
+			}
+		}
+		this.ghc = ((state.ghc ?? GHC_AE) & (GHC_AE | GHC_IE)) | GHC_AE;
+		this.is = (state.is ?? 0) >>> 0;
+		this.pxClb = ((state.pxClb ?? 0) & 0xFFFFFC00) >>> 0;
+		this.pxClbu = (state.pxClbu ?? 0) >>> 0;
+		this.pxFb = ((state.pxFb ?? 0) & 0xFFFFFF00) >>> 0;
+		this.pxFbu = (state.pxFbu ?? 0) >>> 0;
+		this.pxIs = (state.pxIs ?? 0) >>> 0;
+		this.pxIe = (state.pxIe ?? 0) >>> 0;
+		this.pxCmd = (state.pxCmd ?? 0x00000006) >>> 0;
+		this.pxTfd = (state.pxTfd ?? (this.device ? 0x50 : 0x7F)) >>> 0;
+		this.pxSig = (state.pxSig ?? (this.device ? AHCI_SIG_ATA : 0xFFFFFFFF)) >>> 0;
+		this.pxSsts = (state.pxSsts ?? (this.device ? AHCI_SSTS_PRESENT_ACTIVE : 0)) >>> 0;
+		this.pxSctl = (state.pxSctl ?? 0) >>> 0;
+		this.pxSerr = (state.pxSerr ?? 0) >>> 0;
+		this.pxSact = (state.pxSact ?? 0) >>> 0;
+		this.pxCi = (state.pxCi ?? 0) >>> 0;
 	}
 
 	private updateInterrupt(): void {

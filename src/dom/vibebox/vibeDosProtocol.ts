@@ -8,6 +8,13 @@ export const VIBEDOS_HOST_PROTOCOL = 'vibedos-host-v1';
 export type VibeDosGpuBackend = 'webgpu' | 'webgl2' | '2d';
 export type VibeDosShaderMode = 'nearest' | 'linear' | 'crt';
 export type VibeDosGraphicsController = 'VBoxSVGA' | 'VBoxVGA' | 'VMSVGA' | 'None';
+export type VibeDosBootStage = 'bios' | 'ntldr' | 'kernel';
+
+export interface VibeDosBootProgress {
+	stage: VibeDosBootStage;
+	moduleName: string | null;
+	percent: number;
+}
 
 export interface VibeDosGpuInfo {
 	backend: VibeDosGpuBackend;
@@ -57,7 +64,9 @@ export type HostToRunnerMsg =
 		hdaRemote?: VibeDosRemoteDiskMeta | null;
 		stateBytes?: ArrayBuffer | null;
 		cyclesPerSlice?: number;
+		bootTelemetry?: boolean;
 	}
+	| { type: 'set-boot-telemetry'; enabled: boolean }
 	| { type: 'attach-hdb'; hdbBytes: Uint8Array | null }
 	| {
 		type: 'http-proxy-response';
@@ -148,6 +157,12 @@ export type RunnerToHostMsg =
 		userMicros: number;
 		sysMicros: number;
 		threadCount?: number;
+	}
+	| {
+		type: 'boot-progress';
+		stage: VibeDosBootStage;
+		moduleName: string | null;
+		percent: number;
 	}
 	| {
 		type: 'disk-read-chunk';

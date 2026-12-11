@@ -173,7 +173,8 @@ export class Ne2000Nic implements IoPortHandler {
 
 	relocatePciBase(memory: DosMemory, newBase: number): void {
 		const aligned = newBase & 0xFFE0;
-		if (aligned === this.pciBase) return;
+		// Never shadow legacy PIC/PIT/8042/CMOS I/O ports (< 0x100).
+		if (aligned < 0x100 || aligned === this.pciBase) return;
 		if (this.attached && this.pciBase !== 0 && (!this.enableIsa || this.pciBase !== this.isaBase)) {
 			memory.unregisterIoPortRange(this.pciBase, this.pciBase + NE2000_IO_SIZE - 1);
 		}
@@ -650,10 +651,12 @@ export class Ne2000Nic implements IoPortHandler {
 
 	importState(state: ReturnType<Ne2000Nic['exportState']>, memory?: DosMemory): void {
 		const targetBase = state.pciBase & 0xFFE0;
-		if (memory && targetBase !== this.pciBase) {
-			this.relocatePciBase(memory, targetBase);
-		} else {
-			this.pciBase = targetBase;
+		if (targetBase >= 0x100) {
+			if (memory && targetBase !== this.pciBase) {
+				this.relocatePciBase(memory, targetBase);
+			} else {
+				this.pciBase = targetBase;
+			}
 		}
 		if (typeof state.irq === 'number') {
 			this.irq = state.irq & 0x0F;

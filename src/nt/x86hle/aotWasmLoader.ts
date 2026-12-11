@@ -20,6 +20,48 @@ import type { X86Cpu } from './cpu';
 
 export const AOT_CATALOG_BASE_URL = 'https://pages.eli.gift/vibedos/catalogs/aot';
 export const LOCAL_AOT_INDEX_URL = '/catalogs/aot-index.json.br';
+const AOT_CACHE_STORAGE_NAME = 'vibeos-aot-wasm-v1';
+
+let aotCacheStoragePromise: Promise<Cache | null> | null = null;
+
+function openAotCacheStorage(): Promise<Cache | null> {
+	if (aotCacheStoragePromise) return aotCacheStoragePromise;
+	if (typeof caches === 'undefined' || typeof caches.open !== 'function') {
+		return Promise.resolve(null);
+	}
+	aotCacheStoragePromise = caches.open(AOT_CACHE_STORAGE_NAME).catch(() => null);
+	return aotCacheStoragePromise;
+}
+
+async function readBytesFromCacheStorage(url: string): Promise<Uint8Array | null> {
+	try {
+		const cache = await openAotCacheStorage();
+		if (!cache) return null;
+		const hit = await cache.match(url);
+		if (!hit) return null;
+		const buf = await hit.arrayBuffer();
+		return buf.byteLength > 0 ? new Uint8Array(buf) : null;
+	} catch {
+		return null;
+	}
+}
+
+function writeBytesToCacheStorage(url: string, bytes: Uint8Array): void {
+	if (bytes.byteLength === 0) return;
+	void openAotCacheStorage()
+		.then((cache) => {
+			if (!cache) return;
+			const copy = new Uint8Array(bytes.byteLength);
+			copy.set(bytes);
+			return cache.put(
+				url,
+				new Response(copy.buffer, {
+					headers: { 'Content-Type': 'application/octet-stream' },
+				}),
+			);
+		})
+		.catch(() => {});
+}
 
 export interface AotIndexEntry {
 	sha256: string;
@@ -264,16 +306,31 @@ function buildImportObject(mem: GuestMemory): WebAssembly.Imports {
 	};
 }
 
+const parsedAotMetaCache = new WeakMap<WebAssembly.Module, AotCustomSectionData | null>();
+
+function getOrParseAotMeta(module: WebAssembly.Module): AotCustomSectionData | null {
+	if (parsedAotMetaCache.has(module)) {
+		return parsedAotMetaCache.get(module) ?? null;
+	}
+	const sections = WebAssembly.Module.customSections(module, AOT_CUSTOM_SECTION_NAME);
+	if (!sections || sections.length === 0) {
+		parsedAotMetaCache.set(module, null);
+		return null;
+	}
+	const meta = parseAotCustomSection(new Uint8Array(sections[0]));
+	const valid = meta && meta.blockCount > 0 ? meta : null;
+	parsedAotMetaCache.set(module, valid);
+	return valid;
+}
+
 function bindCompiledModule(
 	module: WebAssembly.Module,
 	mem: GuestMemory,
 	loadBase: number,
 	sha256: string,
 ): LoadedAotModule | null {
-	const sections = WebAssembly.Module.customSections(module, AOT_CUSTOM_SECTION_NAME);
-	if (!sections || sections.length === 0) return null;
-	const meta = parseAotCustomSection(new Uint8Array(sections[0]));
-	if (!meta || meta.blockCount === 0) return null;
+	const meta = getOrParseAotMeta(module);
+	if (!meta) return null;
 
 	// If the PE had no .reloc table and was relocated to a different base, do not use AOT
 	if (!meta.hasRelocs && (loadBase >>> 0) !== (meta.preferredImageBase >>> 0)) {
@@ -334,6 +391,29 @@ export interface AotLoaderOptions {
 	localIndexUrl?: string;
 	fetchImpl?: typeof fetch;
 	decompressBrotli?: (bytes: Uint8Array) => Uint8Array | Promise<Uint8Array>;
+	useCacheStorage?: boolean;
+}
+
+export interface AotPrefetchOptions {
+	sharedMaxPages?: number;
+	maxModules?: number;
+}
+
+function normalizeAotLookupKeys(raw: string): string[] {
+	const trimmed = raw.trim().toLowerCase();
+	if (!trimmed) return [];
+	const normalized = trimmed.replace(/\\/g, '/');
+	const slash = normalized.lastIndexOf('/');
+	const base = slash >= 0 ? normalized.slice(slash + 1) : normalized;
+	const stem = base.replace(/\.(exe|dll|com|ocx|cpl|drv|bpl|scr)$/i, '');
+	const strippedPrefix = stem.replace(/^(win(?:95|98|me|nt4|2k|xp|7|81|10|11)|vapp|game)-/, '');
+	const out: string[] = [];
+	for (const candidate of [base, stem, strippedPrefix]) {
+		if (candidate && !out.includes(candidate)) {
+			out.push(candidate);
+		}
+	}
+	return out;
 }
 
 export class AotWasmLoader {
@@ -341,15 +421,116 @@ export class AotWasmLoader {
 	private readonly localIndexUrl: string;
 	private readonly fetchImpl: typeof fetch | undefined;
 	private readonly decompressBrotli: (bytes: Uint8Array) => Uint8Array | Promise<Uint8Array>;
+	private readonly useCacheStorage: boolean;
 	private indexPromise: Promise<AotCatalogIndex | null> | null = null;
 	private indexCache: AotCatalogIndex | null = null;
+	private nameLookup: Map<string, AotIndexEntry[]> | null = null;
+	private readonly rawWasmCache = new Map<string, Promise<Uint8Array | null>>();
 	private readonly compiledCache = new Map<string, Promise<WebAssembly.Module | null>>();
+	private readonly compiledModules = new Map<string, WebAssembly.Module>();
 
 	constructor(options: AotLoaderOptions = {}) {
 		this.baseUrl = (options.baseUrl ?? AOT_CATALOG_BASE_URL).replace(/\/+$/, '');
 		this.localIndexUrl = options.localIndexUrl ?? LOCAL_AOT_INDEX_URL;
 		this.fetchImpl = options.fetchImpl ?? (typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : undefined);
 		this.decompressBrotli = options.decompressBrotli ?? ((bytes) => brotliDecode(bytes));
+		this.useCacheStorage =
+			options.useCacheStorage ?? (!options.fetchImpl && typeof caches !== 'undefined');
+	}
+
+	private buildNameLookup(index: AotCatalogIndex): Map<string, AotIndexEntry[]> {
+		const map = new Map<string, AotIndexEntry[]>();
+		const add = (key: string, entry: AotIndexEntry): void => {
+			if (!key) return;
+			let list = map.get(key);
+			if (!list) {
+				list = [];
+				map.set(key, list);
+			}
+			if (!list.includes(entry)) {
+				list.push(entry);
+			}
+		};
+		for (const entry of Object.values(index.modules)) {
+			if (entry.name) {
+				for (const key of normalizeAotLookupKeys(entry.name)) {
+					add(key, entry);
+				}
+			}
+			if (entry.programId) {
+				for (const key of normalizeAotLookupKeys(entry.programId)) {
+					add(key, entry);
+				}
+			}
+		}
+		return map;
+	}
+
+	private resolveEntryUrl(entry: AotIndexEntry): string {
+		return entry.url.startsWith('http') ? entry.url : `${this.baseUrl}/${entry.url}`;
+	}
+
+	private resolveEntriesForQuery(query: string, index: AotCatalogIndex): AotIndexEntry[] {
+		const clean = query.trim().toLowerCase();
+		if (!clean) return [];
+		const direct = index.modules[clean];
+		if (direct) return [direct];
+		if (!this.nameLookup) {
+			this.nameLookup = this.buildNameLookup(index);
+		}
+		const matches: AotIndexEntry[] = [];
+		const seen = new Set<string>();
+		for (const key of normalizeAotLookupKeys(clean)) {
+			const list = this.nameLookup.get(key);
+			if (!list) continue;
+			for (const entry of list) {
+				const sha = entry.sha256.toLowerCase();
+				if (!seen.has(sha)) {
+					seen.add(sha);
+					matches.push(entry);
+				}
+			}
+		}
+		return matches;
+	}
+
+	private async fetchAndDecompressWasm(entry: AotIndexEntry): Promise<Uint8Array | null> {
+		const normSha = entry.sha256.trim().toLowerCase();
+		let pending = this.rawWasmCache.get(normSha);
+		if (!pending) {
+			const doFetch = this.fetchImpl;
+			if (!doFetch) return null;
+			const url = this.resolveEntryUrl(entry);
+			pending = (async () => {
+				try {
+					let compressed: Uint8Array | null = null;
+					if (this.useCacheStorage) {
+						compressed = await readBytesFromCacheStorage(url);
+					}
+					if (!compressed) {
+						const res = await doFetch(url);
+						if (!res.ok) return null;
+						compressed = new Uint8Array(await res.arrayBuffer());
+						if (this.useCacheStorage && compressed.byteLength > 0) {
+							writeBytesToCacheStorage(url, compressed);
+						}
+					}
+					const wasmBytes = url.endsWith('.br')
+						? await this.decompressBrotli(compressed)
+						: compressed;
+					return wasmBytes.byteLength >= 8 ? wasmBytes : null;
+				} catch {
+					return null;
+				}
+			})().then((bytes) => {
+				if (!bytes) {
+					this.rawWasmCache.delete(normSha);
+				}
+				return bytes;
+			});
+			this.rawWasmCache.set(normSha, pending);
+		}
+		return pending;
 	}
 
 	async loadIndex(): Promise<AotCatalogIndex | null> {
@@ -358,40 +539,170 @@ export class AotWasmLoader {
 		if (!this.fetchImpl) return null;
 
 		const doFetch = this.fetchImpl;
+		const decodeIndexBytes = async (raw: Uint8Array, isBr: boolean): Promise<AotCatalogIndex | null> => {
+			const decoded = isBr ? await this.decompressBrotli(raw) : raw;
+			const parsed = JSON.parse(new TextDecoder().decode(decoded)) as AotCatalogIndex;
+			if (parsed && parsed.modules) {
+				this.indexCache = parsed;
+				this.nameLookup = this.buildNameLookup(parsed);
+				return parsed;
+			}
+			return null;
+		};
+
 		this.indexPromise = (async () => {
 			// Try local pre-bundled Brotli index first in browser environments
 			if (typeof window !== 'undefined' && this.localIndexUrl) {
 				try {
+					const isBr = this.localIndexUrl.endsWith('.br');
+					if (this.useCacheStorage) {
+						const cachedRaw = await readBytesFromCacheStorage(this.localIndexUrl);
+						if (cachedRaw) {
+							const parsed = await decodeIndexBytes(cachedRaw, isBr);
+							if (parsed) return parsed;
+						}
+					}
 					const res = await doFetch(this.localIndexUrl);
 					if (res.ok) {
 						const raw = new Uint8Array(await res.arrayBuffer());
-						const decoded = this.localIndexUrl.endsWith('.br')
-							? await this.decompressBrotli(raw)
-							: raw;
-						const parsed = JSON.parse(new TextDecoder().decode(decoded)) as AotCatalogIndex;
-						if (parsed && parsed.modules) {
-							this.indexCache = parsed;
-							return parsed;
+						if (this.useCacheStorage && raw.byteLength > 0) {
+							writeBytesToCacheStorage(this.localIndexUrl, raw);
 						}
+						const parsed = await decodeIndexBytes(raw, isBr);
+						if (parsed) return parsed;
 					}
 				} catch {
 					// Fall through to remote edge index
 				}
 			}
+			const remoteUrl = `${this.baseUrl}/index.json`;
 			try {
-				const res = await doFetch(`${this.baseUrl}/index.json`);
-				if (!res.ok) return null;
-				const parsed = (await res.json()) as AotCatalogIndex;
-				if (parsed && parsed.modules) {
-					this.indexCache = parsed;
-					return parsed;
+				if (this.useCacheStorage) {
+					const cachedRaw = await readBytesFromCacheStorage(remoteUrl);
+					if (cachedRaw) {
+						const parsed = await decodeIndexBytes(cachedRaw, false);
+						if (parsed) return parsed;
+					}
 				}
+				const res = await doFetch(remoteUrl);
+				if (!res.ok) return null;
+				const raw = new Uint8Array(await res.arrayBuffer());
+				if (this.useCacheStorage && raw.byteLength > 0) {
+					writeBytesToCacheStorage(remoteUrl, raw);
+				}
+				return await decodeIndexBytes(raw, false);
 			} catch {
 				return null;
 			}
-			return null;
-		})();
+		})().then((idx) => {
+			if (!idx) {
+				this.indexPromise = null;
+			}
+			return idx;
+		});
 		return this.indexPromise;
+	}
+
+	async compileModuleForSha256(
+		sha256: string,
+		sharedMaxPages?: number,
+	): Promise<WebAssembly.Module | null> {
+		const normSha = sha256.trim().toLowerCase();
+		if (!normSha || !this.fetchImpl) return null;
+
+		const cacheKey = sharedMaxPages ? `${normSha}:s${sharedMaxPages}` : `${normSha}:n`;
+		const ready = this.compiledModules.get(cacheKey);
+		if (ready) return ready;
+
+		let modPromise = this.compiledCache.get(cacheKey);
+		if (!modPromise) {
+			modPromise = (async () => {
+				try {
+					const index = this.indexCache ?? (await this.loadIndex());
+					const entry = index?.modules?.[normSha];
+					if (!entry) return null;
+					const wasmBytes = await this.fetchAndDecompressWasm(entry);
+					if (!wasmBytes) return null;
+					const finalBytes = sharedMaxPages
+						? patchWasmMemoryImportForShared(wasmBytes, sharedMaxPages)
+						: wasmBytes;
+					const compiled = await WebAssembly.compile(finalBytes as BufferSource);
+					this.compiledModules.set(cacheKey, compiled);
+					// Pre-parse the embedded block table immediately so repeat binds take <1 ms.
+					getOrParseAotMeta(compiled);
+					return compiled;
+				} catch {
+					return null;
+				}
+			})().then((mod) => {
+				if (!mod) {
+					this.compiledCache.delete(cacheKey);
+				}
+				return mod;
+			});
+			this.compiledCache.set(cacheKey, modPromise);
+		}
+		return modPromise;
+	}
+
+	async prefetchAotSha256sParallel(
+		sha256s: readonly string[],
+		options: AotPrefetchOptions = {},
+	): Promise<number> {
+		if (!this.fetchImpl || sha256s.length === 0) return 0;
+		const unique: string[] = [];
+		const seen = new Set<string>();
+		const limit = options.maxModules ?? 24;
+		for (const raw of sha256s) {
+			const norm = raw.trim().toLowerCase();
+			if (!norm || seen.has(norm)) continue;
+			seen.add(norm);
+			unique.push(norm);
+			if (unique.length >= limit) break;
+		}
+		if (unique.length === 0) return 0;
+		await this.loadIndex();
+		const settled = await Promise.allSettled(
+			unique.map((sha) => this.compileModuleForSha256(sha, options.sharedMaxPages)),
+		);
+		let okCount = 0;
+		for (const item of settled) {
+			if (item.status === 'fulfilled' && item.value) okCount++;
+		}
+		return okCount;
+	}
+
+	async prefetchAotModulesParallel(
+		names: readonly string[],
+		options: AotPrefetchOptions = {},
+	): Promise<number> {
+		if (!this.fetchImpl || names.length === 0) return 0;
+		const index = this.indexCache ?? (await this.loadIndex());
+		if (!index) return 0;
+
+		const limit = options.maxModules ?? 16;
+		const seen = new Set<string>();
+		const targetShas: string[] = [];
+		for (const name of names) {
+			if (targetShas.length >= limit) break;
+			const entries = this.resolveEntriesForQuery(name, index);
+			for (const entry of entries) {
+				const sha = entry.sha256.trim().toLowerCase();
+				if (!sha || seen.has(sha)) continue;
+				seen.add(sha);
+				targetShas.push(sha);
+				if (targetShas.length >= limit) break;
+			}
+		}
+		if (targetShas.length === 0) return 0;
+		const settled = await Promise.allSettled(
+			targetShas.map((sha) => this.compileModuleForSha256(sha, options.sharedMaxPages)),
+		);
+		let okCount = 0;
+		for (const item of settled) {
+			if (item.status === 'fulfilled' && item.value) okCount++;
+		}
+		return okCount;
 	}
 
 	async loadModuleForSha256(
@@ -402,37 +713,16 @@ export class AotWasmLoader {
 		const normSha = sha256.trim().toLowerCase();
 		if (!normSha || !this.fetchImpl) return null;
 
-		const index = await this.loadIndex();
-		const entry = index?.modules?.[normSha];
-		if (!entry) return null;
-
-		const cacheKey = `${normSha}:${mem.isShared ? `s${Math.ceil(mem.maxBytes / WASM_PAGE_SIZE)}` : 'n'}`;
-		let modPromise = this.compiledCache.get(cacheKey);
-		if (!modPromise) {
-			const doFetch = this.fetchImpl;
-			modPromise = (async () => {
-				try {
-					const url = entry.url.startsWith('http') ? entry.url : `${this.baseUrl}/${entry.url}`;
-					const res = await doFetch(url);
-					if (!res.ok) return null;
-					const compressed = new Uint8Array(await res.arrayBuffer());
-					const wasmBytes = url.endsWith('.br')
-						? await this.decompressBrotli(compressed)
-						: compressed;
-					let finalBytes = wasmBytes;
-					if (mem.isShared) {
-						const maxPages = Math.max(1, Math.ceil(mem.maxBytes / WASM_PAGE_SIZE));
-						finalBytes = patchWasmMemoryImportForShared(wasmBytes, maxPages);
-					}
-					return await WebAssembly.compile(finalBytes as BufferSource);
-				} catch {
-					return null;
-				}
-			})();
-			this.compiledCache.set(cacheKey, modPromise);
+		const sharedMaxPages = mem.isShared
+			? Math.max(1, Math.ceil(mem.maxBytes / WASM_PAGE_SIZE))
+			: undefined;
+		const cacheKey = sharedMaxPages ? `${normSha}:s${sharedMaxPages}` : `${normSha}:n`;
+		const ready = this.compiledModules.get(cacheKey);
+		if (ready) {
+			return bindCompiledModule(ready, mem, loadBase, normSha);
 		}
 
-		const compiled = await modPromise;
+		const compiled = await this.compileModuleForSha256(normSha, sharedMaxPages);
 		if (!compiled) return null;
 		return bindCompiledModule(compiled, mem, loadBase, normSha);
 	}
@@ -445,6 +735,21 @@ export class AotWasmLoader {
 		knownSha256?: string,
 	): void {
 		if (!this.fetchImpl) return;
+		if (knownSha256) {
+			const normSha = knownSha256.trim().toLowerCase();
+			const sharedMaxPages = mem.isShared
+				? Math.max(1, Math.ceil(mem.maxBytes / WASM_PAGE_SIZE))
+				: undefined;
+			const cacheKey = sharedMaxPages ? `${normSha}:s${sharedMaxPages}` : `${normSha}:n`;
+			const ready = this.compiledModules.get(cacheKey);
+			if (ready) {
+				const bound = bindCompiledModule(ready, mem, loadBase, normSha);
+				if (bound) {
+					onReady(bound);
+					return;
+				}
+			}
+		}
 		void (async () => {
 			try {
 				const sha = knownSha256 || (await computeSha256Hex(peBytes));
@@ -452,10 +757,23 @@ export class AotWasmLoader {
 				const mod = await this.loadModuleForSha256(sha, mem, loadBase);
 				if (mod) onReady(mod);
 			} catch {
-				// Non-fatal: X86HleJit handles execution seamlessly without AOT
+				// Non-fatal: X86HleJit handles execution without AOT
 			}
 		})();
 	}
 }
 
 export const defaultAotWasmLoader = new AotWasmLoader();
+
+export function prefetchAotModulesParallel(
+	names: readonly string[],
+	options?: AotPrefetchOptions,
+): Promise<number> {
+	return defaultAotWasmLoader.prefetchAotModulesParallel(names, options);
+}
+
+// Warm aot-index.json.br eagerly on startup in browser environments so app launches
+// never block on index discovery before fetching and compiling .wasm.br modules.
+if (typeof window !== 'undefined' && typeof fetch === 'function') {
+	void defaultAotWasmLoader.loadIndex();
+}

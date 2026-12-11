@@ -1,6 +1,7 @@
 // Minimal PCI USB 1.1 UHCI Controller (Intel 82371SB PIIX3, 8086:7020, BAR4 I/O 0xC200, IRQ 10)
-// with an attached QEMU-compatible USB HID Absolute Tablet (VID:PID 0627:0001, 0..32767).
-// Windows 98 SE, ME, 2000, and XP recognize this device natively via uhcd.sys/usbuhci.sys + hidusb.sys + mouhid.sys.
+// with an attached QEMU-compatible USB HID Absolute Tablet on Port 1 (VID:PID 0627:0001, 0..32767)
+// and a USB HID Boot Keyboard on Port 2 (VID:PID 0627:0002, 8-byte boot report).
+// Windows 98 SE, ME, 2000, XP, 7, 10, and 11 recognize both natively via uhcd.sys/usbuhci.sys + hidusb.sys + mouhid.sys/kbdhid.sys.
 
 import type { DosMemory, IoPortHandler } from './memory';
 
@@ -13,6 +14,10 @@ export const USB_UHCI_DEFAULT_IRQ = 10;
 export const USB_TABLET_VENDOR_ID = 0x0627;
 export const USB_TABLET_PRODUCT_ID = 0x0001;
 export const USB_TABLET_MAX_COORD = 32767;
+
+export const USB_KEYBOARD_VENDOR_ID = 0x0627;
+export const USB_KEYBOARD_PRODUCT_ID = 0x0002;
+const USB_KEYBOARD_MAX_QUEUE = 64;
 
 // UHCI register offsets (relative to BAR4 I/O base)
 export const UHCI_REG_USBCMD = 0x00;
@@ -193,6 +198,227 @@ const USB_STRING_LANG = new Uint8Array([4, 0x03, 0x09, 0x04]); // en-US
 const USB_STRING_MANUFACTURER = encodeUsbStringDescriptor('vibeDOS');
 const USB_STRING_PRODUCT = encodeUsbStringDescriptor('QEMU USB Tablet');
 const USB_STRING_SERIAL = encodeUsbStringDescriptor('42');
+const USB_STRING_KEYBOARD_PRODUCT = encodeUsbStringDescriptor('vibeDOS USB Keyboard');
+const USB_STRING_KEYBOARD_SERIAL = encodeUsbStringDescriptor('43');
+
+// Standard USB HID 1.11 Appendix B.1 Boot Keyboard Report Descriptor (63 bytes):
+// 8-byte IN report: [modifierBits, 0x00, key0, key1, key2, key3, key4, key5]
+// 1-byte OUT report: [leds(5 bits) + pad(3 bits)]
+export const USB_KEYBOARD_HID_REPORT_DESC = new Uint8Array([
+	0x05, 0x01, // Usage Page (Generic Desktop)
+	0x09, 0x06, // Usage (Keyboard)
+	0xA1, 0x01, // Collection (Application)
+	0x05, 0x07, //   Usage Page (Keyboard/Keypad)
+	0x19, 0xE0, //   Usage Minimum (224, Left Control)
+	0x29, 0xE7, //   Usage Maximum (231, Right GUI)
+	0x15, 0x00, //   Logical Minimum (0)
+	0x25, 0x01, //   Logical Maximum (1)
+	0x75, 0x01, //   Report Size (1)
+	0x95, 0x08, //   Report Count (8)
+	0x81, 0x02, //   Input (Data, Var, Abs)
+	0x95, 0x01, //   Report Count (1)
+	0x75, 0x08, //   Report Size (8)
+	0x81, 0x01, //   Input (Const)
+	0x95, 0x05, //   Report Count (5)
+	0x75, 0x01, //   Report Size (1)
+	0x05, 0x08, //   Usage Page (LEDs)
+	0x19, 0x01, //   Usage Minimum (1, Num Lock)
+	0x29, 0x05, //   Usage Maximum (5, Kana)
+	0x91, 0x02, //   Output (Data, Var, Abs)
+	0x95, 0x01, //   Report Count (1)
+	0x75, 0x03, //   Report Size (3)
+	0x91, 0x01, //   Output (Const)
+	0x95, 0x06, //   Report Count (6)
+	0x75, 0x08, //   Report Size (8)
+	0x15, 0x00, //   Logical Minimum (0)
+	0x25, 0x65, //   Logical Maximum (101)
+	0x05, 0x07, //   Usage Page (Keyboard/Keypad)
+	0x19, 0x00, //   Usage Minimum (0)
+	0x29, 0x65, //   Usage Maximum (101)
+	0x81, 0x00, //   Input (Data, Array)
+	0xC0,       // End Collection
+]);
+
+export const USB_KEYBOARD_DEVICE_DESC = new Uint8Array([
+	18,                             // bLength
+	0x01,                           // bDescriptorType (Device)
+	0x10, 0x01,                     // bcdUSB 1.10
+	0x00,                           // bDeviceClass (per interface)
+	0x00,                           // bDeviceSubClass
+	0x00,                           // bDeviceProtocol
+	0x08,                           // bMaxPacketSize0 (8 bytes)
+	USB_KEYBOARD_VENDOR_ID & 0xFF,
+	(USB_KEYBOARD_VENDOR_ID >>> 8) & 0xFF,
+	USB_KEYBOARD_PRODUCT_ID & 0xFF,
+	(USB_KEYBOARD_PRODUCT_ID >>> 8) & 0xFF,
+	0x00, 0x00,                     // bcdDevice 0.00
+	0x01,                           // iManufacturer
+	0x02,                           // iProduct
+	0x03,                           // iSerialNumber
+	0x01,                           // bNumConfigurations
+]);
+
+export const USB_KEYBOARD_HID_DESC = new Uint8Array([
+	9,                                                  // bLength
+	0x21,                                               // bDescriptorType (HID)
+	0x11, 0x01,                                         // bcdHID 1.11
+	0x00,                                               // bCountryCode
+	0x01,                                               // bNumDescriptors
+	0x22,                                               // bDescriptorType (Report)
+	USB_KEYBOARD_HID_REPORT_DESC.length & 0xFF,
+	(USB_KEYBOARD_HID_REPORT_DESC.length >>> 8) & 0xFF, // wDescriptorLength
+]);
+
+export const USB_KEYBOARD_CONFIG_DESC = new Uint8Array([
+	// Configuration Descriptor (9 bytes)
+	9,          // bLength
+	0x02,       // bDescriptorType (Configuration)
+	34, 0,      // wTotalLength (9 + 9 + 9 + 7 = 34)
+	1,          // bNumInterfaces
+	1,          // bConfigurationValue
+	0,          // iConfiguration
+	0xA0,       // bmAttributes (Bus Powered | Remote Wakeup)
+	50,         // bMaxPower (100 mA)
+
+	// Interface Descriptor (9 bytes)
+	9,          // bLength
+	0x04,       // bDescriptorType (Interface)
+	0,          // bInterfaceNumber
+	0,          // bAlternateSetting
+	1,          // bNumEndpoints
+	0x03,       // bInterfaceClass (HID)
+	0x01,       // bInterfaceSubClass (Boot Interface)
+	0x01,       // bInterfaceProtocol (Keyboard)
+	0,          // iInterface
+
+	// HID Descriptor (9 bytes)
+	...USB_KEYBOARD_HID_DESC,
+
+	// Endpoint Descriptor (7 bytes)
+	7,          // bLength
+	0x05,       // bDescriptorType (Endpoint)
+	0x81,       // bEndpointAddress (EP 1 IN)
+	0x03,       // bmAttributes (Interrupt)
+	8, 0,       // wMaxPacketSize (8 bytes)
+	10,         // bInterval (10 ms)
+]);
+
+// PS/2 Set-1 make scancode (0x00..0x7F) to USB HID Usage Page 0x07 (Keyboard/Keypad)
+const PS2_SET1_TO_HID_NORMAL = new Uint8Array(128);
+PS2_SET1_TO_HID_NORMAL[0x01] = 0x29; // Escape
+PS2_SET1_TO_HID_NORMAL[0x02] = 0x1E; // 1
+PS2_SET1_TO_HID_NORMAL[0x03] = 0x1F; // 2
+PS2_SET1_TO_HID_NORMAL[0x04] = 0x20; // 3
+PS2_SET1_TO_HID_NORMAL[0x05] = 0x21; // 4
+PS2_SET1_TO_HID_NORMAL[0x06] = 0x22; // 5
+PS2_SET1_TO_HID_NORMAL[0x07] = 0x23; // 6
+PS2_SET1_TO_HID_NORMAL[0x08] = 0x24; // 7
+PS2_SET1_TO_HID_NORMAL[0x09] = 0x25; // 8
+PS2_SET1_TO_HID_NORMAL[0x0A] = 0x26; // 9
+PS2_SET1_TO_HID_NORMAL[0x0B] = 0x27; // 0
+PS2_SET1_TO_HID_NORMAL[0x0C] = 0x2D; // -
+PS2_SET1_TO_HID_NORMAL[0x0D] = 0x2E; // =
+PS2_SET1_TO_HID_NORMAL[0x0E] = 0x2A; // Backspace
+PS2_SET1_TO_HID_NORMAL[0x0F] = 0x2B; // Tab
+PS2_SET1_TO_HID_NORMAL[0x10] = 0x14; // Q
+PS2_SET1_TO_HID_NORMAL[0x11] = 0x1A; // W
+PS2_SET1_TO_HID_NORMAL[0x12] = 0x08; // E
+PS2_SET1_TO_HID_NORMAL[0x13] = 0x15; // R
+PS2_SET1_TO_HID_NORMAL[0x14] = 0x17; // T
+PS2_SET1_TO_HID_NORMAL[0x15] = 0x1C; // Y
+PS2_SET1_TO_HID_NORMAL[0x16] = 0x18; // U
+PS2_SET1_TO_HID_NORMAL[0x17] = 0x0C; // I
+PS2_SET1_TO_HID_NORMAL[0x18] = 0x12; // O
+PS2_SET1_TO_HID_NORMAL[0x19] = 0x13; // P
+PS2_SET1_TO_HID_NORMAL[0x1A] = 0x2F; // [
+PS2_SET1_TO_HID_NORMAL[0x1B] = 0x30; // ]
+PS2_SET1_TO_HID_NORMAL[0x1C] = 0x28; // Enter
+PS2_SET1_TO_HID_NORMAL[0x1D] = 0xE0; // Left Ctrl
+PS2_SET1_TO_HID_NORMAL[0x1E] = 0x04; // A
+PS2_SET1_TO_HID_NORMAL[0x1F] = 0x16; // S
+PS2_SET1_TO_HID_NORMAL[0x20] = 0x07; // D
+PS2_SET1_TO_HID_NORMAL[0x21] = 0x09; // F
+PS2_SET1_TO_HID_NORMAL[0x22] = 0x0A; // G
+PS2_SET1_TO_HID_NORMAL[0x23] = 0x0B; // H
+PS2_SET1_TO_HID_NORMAL[0x24] = 0x0D; // J
+PS2_SET1_TO_HID_NORMAL[0x25] = 0x0E; // K
+PS2_SET1_TO_HID_NORMAL[0x26] = 0x0F; // L
+PS2_SET1_TO_HID_NORMAL[0x27] = 0x33; // ;
+PS2_SET1_TO_HID_NORMAL[0x28] = 0x34; // '
+PS2_SET1_TO_HID_NORMAL[0x29] = 0x35; // `
+PS2_SET1_TO_HID_NORMAL[0x2A] = 0xE1; // Left Shift
+PS2_SET1_TO_HID_NORMAL[0x2B] = 0x31; // \
+PS2_SET1_TO_HID_NORMAL[0x2C] = 0x1D; // Z
+PS2_SET1_TO_HID_NORMAL[0x2D] = 0x1B; // X
+PS2_SET1_TO_HID_NORMAL[0x2E] = 0x06; // C
+PS2_SET1_TO_HID_NORMAL[0x2F] = 0x19; // V
+PS2_SET1_TO_HID_NORMAL[0x30] = 0x05; // B
+PS2_SET1_TO_HID_NORMAL[0x31] = 0x11; // N
+PS2_SET1_TO_HID_NORMAL[0x32] = 0x10; // M
+PS2_SET1_TO_HID_NORMAL[0x33] = 0x36; // ,
+PS2_SET1_TO_HID_NORMAL[0x34] = 0x37; // .
+PS2_SET1_TO_HID_NORMAL[0x35] = 0x38; // /
+PS2_SET1_TO_HID_NORMAL[0x36] = 0xE5; // Right Shift
+PS2_SET1_TO_HID_NORMAL[0x37] = 0x55; // Keypad *
+PS2_SET1_TO_HID_NORMAL[0x38] = 0xE2; // Left Alt
+PS2_SET1_TO_HID_NORMAL[0x39] = 0x2C; // Space
+PS2_SET1_TO_HID_NORMAL[0x3A] = 0x39; // Caps Lock
+PS2_SET1_TO_HID_NORMAL[0x3B] = 0x3A; // F1
+PS2_SET1_TO_HID_NORMAL[0x3C] = 0x3B; // F2
+PS2_SET1_TO_HID_NORMAL[0x3D] = 0x3C; // F3
+PS2_SET1_TO_HID_NORMAL[0x3E] = 0x3D; // F4
+PS2_SET1_TO_HID_NORMAL[0x3F] = 0x3E; // F5
+PS2_SET1_TO_HID_NORMAL[0x40] = 0x3F; // F6
+PS2_SET1_TO_HID_NORMAL[0x41] = 0x40; // F7
+PS2_SET1_TO_HID_NORMAL[0x42] = 0x41; // F8
+PS2_SET1_TO_HID_NORMAL[0x43] = 0x42; // F9
+PS2_SET1_TO_HID_NORMAL[0x44] = 0x43; // F10
+PS2_SET1_TO_HID_NORMAL[0x45] = 0x53; // Num Lock
+PS2_SET1_TO_HID_NORMAL[0x46] = 0x47; // Scroll Lock
+PS2_SET1_TO_HID_NORMAL[0x47] = 0x5F; // Keypad 7
+PS2_SET1_TO_HID_NORMAL[0x48] = 0x60; // Keypad 8
+PS2_SET1_TO_HID_NORMAL[0x49] = 0x61; // Keypad 9
+PS2_SET1_TO_HID_NORMAL[0x4A] = 0x56; // Keypad -
+PS2_SET1_TO_HID_NORMAL[0x4B] = 0x5C; // Keypad 4
+PS2_SET1_TO_HID_NORMAL[0x4C] = 0x5D; // Keypad 5
+PS2_SET1_TO_HID_NORMAL[0x4D] = 0x5E; // Keypad 6
+PS2_SET1_TO_HID_NORMAL[0x4E] = 0x57; // Keypad +
+PS2_SET1_TO_HID_NORMAL[0x4F] = 0x59; // Keypad 1
+PS2_SET1_TO_HID_NORMAL[0x50] = 0x5A; // Keypad 2
+PS2_SET1_TO_HID_NORMAL[0x51] = 0x5B; // Keypad 3
+PS2_SET1_TO_HID_NORMAL[0x52] = 0x62; // Keypad 0
+PS2_SET1_TO_HID_NORMAL[0x53] = 0x63; // Keypad .
+PS2_SET1_TO_HID_NORMAL[0x54] = 0x46; // SysRq
+PS2_SET1_TO_HID_NORMAL[0x56] = 0x64; // Non-US \ and |
+PS2_SET1_TO_HID_NORMAL[0x57] = 0x44; // F11
+PS2_SET1_TO_HID_NORMAL[0x58] = 0x45; // F12
+
+// PS/2 Set-1 0xE0-extended make scancode (0x00..0x7F) to USB HID Usage Page 0x07
+const PS2_SET1_TO_HID_EXTENDED = new Uint8Array(128);
+PS2_SET1_TO_HID_EXTENDED[0x1C] = 0x58; // Keypad Enter
+PS2_SET1_TO_HID_EXTENDED[0x1D] = 0xE4; // Right Ctrl
+PS2_SET1_TO_HID_EXTENDED[0x35] = 0x54; // Keypad /
+PS2_SET1_TO_HID_EXTENDED[0x37] = 0x46; // Print Screen
+PS2_SET1_TO_HID_EXTENDED[0x38] = 0xE6; // Right Alt
+PS2_SET1_TO_HID_EXTENDED[0x46] = 0x48; // Pause / Break
+PS2_SET1_TO_HID_EXTENDED[0x47] = 0x4A; // Home
+PS2_SET1_TO_HID_EXTENDED[0x48] = 0x52; // Up Arrow
+PS2_SET1_TO_HID_EXTENDED[0x49] = 0x4B; // Page Up
+PS2_SET1_TO_HID_EXTENDED[0x4B] = 0x50; // Left Arrow
+PS2_SET1_TO_HID_EXTENDED[0x4D] = 0x4F; // Right Arrow
+PS2_SET1_TO_HID_EXTENDED[0x4F] = 0x4D; // End
+PS2_SET1_TO_HID_EXTENDED[0x50] = 0x51; // Down Arrow
+PS2_SET1_TO_HID_EXTENDED[0x51] = 0x4E; // Page Down
+PS2_SET1_TO_HID_EXTENDED[0x52] = 0x49; // Insert
+PS2_SET1_TO_HID_EXTENDED[0x53] = 0x4C; // Delete
+PS2_SET1_TO_HID_EXTENDED[0x5B] = 0xE3; // Left GUI
+PS2_SET1_TO_HID_EXTENDED[0x5C] = 0xE7; // Right GUI
+PS2_SET1_TO_HID_EXTENDED[0x5D] = 0x65; // Application (Menu)
+
+export function ps2Set1ToUsbHidUsage(scancode: number, extended = false): number {
+	const makeCode = scancode & 0x7F;
+	return extended ? PS2_SET1_TO_HID_EXTENDED[makeCode] : PS2_SET1_TO_HID_NORMAL[makeCode];
+}
 
 export function scaleToUsbTabletCoord(coord: number, screenSize: number): number {
 	const span = Math.trunc(screenSize) - 1;
@@ -220,6 +446,17 @@ export interface UsbHidTabletState {
 	buttons: number;
 	wheel: number;
 	reportPending: boolean;
+	keyboardEnabled?: boolean;
+	portSc2?: number;
+	kbDevAddress?: number;
+	kbPendingAddress?: number;
+	kbConfiguration?: number;
+	kbIdleRate?: number;
+	kbProtocol?: number;
+	kbLeds?: number;
+	kbModifiers?: number;
+	kbPressedKeys?: number[];
+	kbReportQueue?: number[][];
 }
 
 export class UsbHidTablet implements IoPortHandler {
@@ -237,6 +474,8 @@ export class UsbHidTablet implements IoPortHandler {
 	private frBaseAdd = 0x00000000;
 	private sofMod = 0x40;
 	private portSc1 = UHCI_PORT_CCS | UHCI_PORT_CSC | UHCI_PORT_LINE_DPLUS | UHCI_PORT_ALWAYS_ONE;
+	private keyboardEnabled = true;
+	private portSc2 = UHCI_PORT_CCS | UHCI_PORT_CSC | UHCI_PORT_LINE_DPLUS | UHCI_PORT_ALWAYS_ONE;
 
 	// Attached USB HID Tablet state (Port 1)
 	private devAddress = 0;
@@ -245,9 +484,24 @@ export class UsbHidTablet implements IoPortHandler {
 	private idleRate = 0;
 	private protocol = 1; // 1 = Report Protocol
 
-	// Control transfer staging buffer
+	// Control transfer staging buffer (Port 1)
 	private ctrlData: Uint8Array = new Uint8Array(0);
 	private ctrlOffset = 0;
+
+	// Attached USB HID Boot Keyboard state (Port 2)
+	private kbDevAddress = 0;
+	private kbPendingAddress = -1;
+	private kbConfiguration = 0;
+	private kbIdleRate = 0;
+	private kbProtocol = 1; // 1 = Report Protocol, 0 = Boot Protocol
+	private kbLeds = 0;
+	private kbModifiers = 0;
+	private kbPressedKeys: number[] = [];
+	private kbReportQueue: Uint8Array[] = [];
+	private kbPendingE0 = false;
+	private kbPendingSetReport = false;
+	private kbCtrlData: Uint8Array = new Uint8Array(0);
+	private kbCtrlOffset = 0;
 
 	// Absolute pointer state (0..32767)
 	private absX = 0;
@@ -277,7 +531,8 @@ export class UsbHidTablet implements IoPortHandler {
 
 	relocateIoBase(memory: DosMemory, newBase: number): void {
 		const aligned = newBase & 0xFFE0;
-		if (aligned === this._ioBase) return;
+		// Never shadow legacy PIC/PIT/8042/CMOS I/O ports (< 0x100).
+		if (aligned < 0x100 || aligned === this._ioBase) return;
 		if (this.attached && this._ioBase !== 0) {
 			memory.unregisterIoPortRange(this._ioBase, this._ioBase + USB_UHCI_IO_SIZE - 1);
 		}
@@ -298,6 +553,22 @@ export class UsbHidTablet implements IoPortHandler {
 		this.reportPending = false;
 	}
 
+	resetKeyboardDevice(): void {
+		this.kbDevAddress = 0;
+		this.kbPendingAddress = -1;
+		this.kbConfiguration = 0;
+		this.kbIdleRate = 0;
+		this.kbProtocol = 1;
+		this.kbLeds = 0;
+		this.kbModifiers = 0;
+		this.kbPressedKeys = [];
+		this.kbReportQueue = [];
+		this.kbPendingE0 = false;
+		this.kbPendingSetReport = false;
+		this.kbCtrlData = new Uint8Array(0);
+		this.kbCtrlOffset = 0;
+	}
+
 	reset(): void {
 		this.usbCmd = 0x0000;
 		this.usbSts = UHCI_STS_HCHALTED;
@@ -306,8 +577,107 @@ export class UsbHidTablet implements IoPortHandler {
 		this.frBaseAdd = 0x00000000;
 		this.sofMod = 0x40;
 		this.portSc1 = UHCI_PORT_CCS | UHCI_PORT_CSC | UHCI_PORT_LINE_DPLUS | UHCI_PORT_ALWAYS_ONE;
+		this.portSc2 = this.keyboardEnabled
+			? (UHCI_PORT_CCS | UHCI_PORT_CSC | UHCI_PORT_LINE_DPLUS | UHCI_PORT_ALWAYS_ONE)
+			: UHCI_PORT_ALWAYS_ONE;
 		this.irqAsserted = false;
 		this.resetDevice();
+		this.resetKeyboardDevice();
+	}
+
+	setKeyboardEnabled(enabled: boolean): void {
+		const next = Boolean(enabled);
+		if (next === this.keyboardEnabled) return;
+		this.keyboardEnabled = next;
+		this.resetKeyboardDevice();
+		if (next) {
+			this.portSc2 = UHCI_PORT_CCS | UHCI_PORT_CSC | UHCI_PORT_LINE_DPLUS | UHCI_PORT_ALWAYS_ONE;
+		} else {
+			this.portSc2 = UHCI_PORT_CSC | UHCI_PORT_ALWAYS_ONE;
+		}
+	}
+
+	isKeyboardEnabled(): boolean {
+		return this.keyboardEnabled;
+	}
+
+	isKeyboardConfigured(): boolean {
+		return this.keyboardEnabled && this.kbConfiguration !== 0 && (this.portSc2 & UHCI_PORT_PE) !== 0;
+	}
+
+	// True once the guest OS has enumerated and configured the USB HID Boot Keyboard and UHCI is running.
+	isKeyboardActive(): boolean {
+		return this.isRunning() && this.isKeyboardConfigured();
+	}
+
+	getKeyboardDeviceAddress(): number {
+		return this.kbDevAddress;
+	}
+
+	getKeyboardLeds(): number {
+		return this.kbLeds & 0x1F;
+	}
+
+	getKeyboardReportBytes(): Uint8Array {
+		const out = new Uint8Array(8);
+		out[0] = this.kbModifiers & 0xFF;
+		out[1] = 0x00;
+		if (this.kbPressedKeys.length > 6) {
+			// USB HID Boot Keyboard spec: fill key slots with ErrorRollOver (0x01) on >6 keys.
+			out.fill(0x01, 2, 8);
+		} else {
+			for (let i = 0; i < this.kbPressedKeys.length; i++) {
+				out[2 + i] = this.kbPressedKeys[i] & 0xFF;
+			}
+		}
+		return out;
+	}
+
+	injectUsbKeyScancode(scancode: number, extended = false): void {
+		if (!this.keyboardEnabled) return;
+		const code = scancode & 0xFF;
+		if (!extended && code === 0xE0) {
+			this.kbPendingE0 = true;
+			return;
+		}
+		const isExtended = extended || this.kbPendingE0;
+		this.kbPendingE0 = false;
+		if (code === 0xE1) return;
+
+		const isBreak = (code & 0x80) !== 0;
+		const usage = ps2Set1ToUsbHidUsage(code, isExtended);
+		if (usage === 0) return;
+
+		let changed = false;
+		if (usage >= 0xE0 && usage <= 0xE7) {
+			const bit = 1 << (usage - 0xE0);
+			const nextMods = isBreak ? (this.kbModifiers & ~bit) : (this.kbModifiers | bit);
+			if (nextMods !== this.kbModifiers) {
+				this.kbModifiers = nextMods & 0xFF;
+				changed = true;
+			}
+		} else if (isBreak) {
+			const idx = this.kbPressedKeys.indexOf(usage);
+			if (idx >= 0) {
+				this.kbPressedKeys.splice(idx, 1);
+				changed = true;
+			}
+		} else {
+			if (!this.kbPressedKeys.includes(usage)) {
+				this.kbPressedKeys.push(usage);
+				changed = true;
+			}
+		}
+
+		if (changed) {
+			if (this.kbReportQueue.length >= USB_KEYBOARD_MAX_QUEUE) {
+				this.kbReportQueue.shift();
+			}
+			this.kbReportQueue.push(this.getKeyboardReportBytes());
+			if (this.isRunning() && this.frBaseAdd !== 0) {
+				this.processFrame();
+			}
+		}
 	}
 
 	isRunning(): boolean {
@@ -511,6 +881,114 @@ export class UsbHidTablet implements IoPortHandler {
 		return false;
 	}
 
+	private handleKeyboardSetupPacket(bufAddr: number): boolean {
+		const ram = this.memory?.ram;
+		if (!ram || bufAddr < 0 || bufAddr + 8 > ram.byteLength) return false;
+
+		const bmRequestType = ram[bufAddr];
+		const bRequest = ram[bufAddr + 1];
+		const wValue = ram[bufAddr + 2] | (ram[bufAddr + 3] << 8);
+		const _wIndex = ram[bufAddr + 4] | (ram[bufAddr + 5] << 8);
+		const wLength = ram[bufAddr + 6] | (ram[bufAddr + 7] << 8);
+
+		this.kbCtrlData = new Uint8Array(0);
+		this.kbCtrlOffset = 0;
+		this.kbPendingSetReport = false;
+
+		const reqType = (bmRequestType >>> 5) & 0x03;
+
+		// Standard USB requests (type 0)
+		if (reqType === 0) {
+			switch (bRequest) {
+				case 0x00: { // GET_STATUS
+					this.kbCtrlData = new Uint8Array([0x00, 0x00]).subarray(0, Math.min(2, wLength));
+					return true;
+				}
+				case 0x01: // CLEAR_FEATURE
+				case 0x03: // SET_FEATURE
+					return true;
+				case 0x05: { // SET_ADDRESS
+					this.kbPendingAddress = wValue & 0x7F;
+					return true;
+				}
+				case 0x06: { // GET_DESCRIPTOR
+					const descType = (wValue >>> 8) & 0xFF;
+					const descIndex = wValue & 0xFF;
+					let src: Uint8Array | null = null;
+					if (descType === 0x01) {
+						src = USB_KEYBOARD_DEVICE_DESC;
+					} else if (descType === 0x02) {
+						src = USB_KEYBOARD_CONFIG_DESC;
+					} else if (descType === 0x03) {
+						if (descIndex === 0) src = USB_STRING_LANG;
+						else if (descIndex === 1) src = USB_STRING_MANUFACTURER;
+						else if (descIndex === 2) src = USB_STRING_KEYBOARD_PRODUCT;
+						else if (descIndex === 3) src = USB_STRING_KEYBOARD_SERIAL;
+					} else if (descType === 0x21) {
+						src = USB_KEYBOARD_HID_DESC;
+					} else if (descType === 0x22) {
+						src = USB_KEYBOARD_HID_REPORT_DESC;
+					}
+					if (!src) return false;
+					const len = Math.min(src.length, wLength);
+					this.kbCtrlData = src.subarray(0, len);
+					return true;
+				}
+				case 0x08: { // GET_CONFIGURATION
+					this.kbCtrlData = new Uint8Array([this.kbConfiguration & 0xFF]).subarray(0, Math.min(1, wLength));
+					return true;
+				}
+				case 0x09: { // SET_CONFIGURATION
+					this.kbConfiguration = wValue & 0xFF;
+					return true;
+				}
+				case 0x0A: { // GET_INTERFACE
+					this.kbCtrlData = new Uint8Array([0x00]).subarray(0, Math.min(1, wLength));
+					return true;
+				}
+				case 0x0B: // SET_INTERFACE
+					return true;
+				default:
+					return false;
+			}
+		}
+
+		// HID Class requests (type 1)
+		if (reqType === 1) {
+			switch (bRequest) {
+				case 0x01: { // GET_REPORT
+					const report = this.getKeyboardReportBytes();
+					this.kbCtrlData = report.subarray(0, Math.min(report.length, wLength));
+					return true;
+				}
+				case 0x02: { // GET_IDLE
+					this.kbCtrlData = new Uint8Array([this.kbIdleRate & 0xFF]).subarray(0, Math.min(1, wLength));
+					return true;
+				}
+				case 0x03: { // GET_PROTOCOL
+					this.kbCtrlData = new Uint8Array([this.kbProtocol & 0xFF]).subarray(0, Math.min(1, wLength));
+					return true;
+				}
+				case 0x09: { // SET_REPORT (LED output report)
+					this.kbPendingSetReport = true;
+					return true;
+				}
+				case 0x0A: { // SET_IDLE
+					this.kbIdleRate = (wValue >>> 8) & 0xFF;
+					return true;
+				}
+				case 0x0B: { // SET_PROTOCOL
+					this.kbProtocol = wValue & 0xFF;
+					return true;
+				}
+				default:
+					return false;
+			}
+		}
+
+		return false;
+	}
+
 	// Execute a single Transfer Descriptor at tdAddr. Returns true if the TD completed (no longer Active).
 	private executeTd(tdAddr: number): { completed: boolean; linkPtr: number } {
 		const linkPtr = this.readPhys32(tdAddr);
@@ -528,8 +1006,16 @@ export class UsbHidTablet implements IoPortHandler {
 		const rawMaxLen = (token >>> 21) & 0x7FF;
 		const maxLen = rawMaxLen === 0x7FF ? 0 : rawMaxLen + 1;
 
-		const portEnabled = (this.portSc1 & UHCI_PORT_PE) !== 0;
-		if (!portEnabled || devAddr !== this.devAddress) {
+		const port1Enabled = (this.portSc1 & UHCI_PORT_PE) !== 0;
+		const port2Enabled = this.keyboardEnabled && (this.portSc2 & UHCI_PORT_PE) !== 0;
+		let target: 'tablet' | 'keyboard' | null = null;
+		if (port1Enabled && devAddr === this.devAddress) {
+			target = 'tablet';
+		} else if (port2Enabled && devAddr === this.kbDevAddress) {
+			target = 'keyboard';
+		}
+
+		if (!target) {
 			const nextCtrl = ((ctrlStatus & ~(UHCI_TD_CTRL_ACTIVE | 0x7FF)) | UHCI_TD_CTRL_CRC_TIMEOUT | 0x7FF) >>> 0;
 			this.writePhys32(tdAddr + 4, nextCtrl);
 			this.usbSts |= UHCI_STS_USBERRINT;
@@ -544,48 +1030,97 @@ export class UsbHidTablet implements IoPortHandler {
 		let stalled = false;
 		let nak = false;
 
-		if (endpt === 0) {
-			if (pid === USB_PID_SETUP) {
-				if (this.handleSetupPacket(bufPtr)) {
-					actLen = Math.min(8, maxLen);
+		if (target === 'tablet') {
+			if (endpt === 0) {
+				if (pid === USB_PID_SETUP) {
+					if (this.handleSetupPacket(bufPtr)) {
+						actLen = Math.min(8, maxLen);
+					} else {
+						stalled = true;
+					}
+				} else if (pid === USB_PID_IN) {
+					if (this.pendingAddress >= 0 && maxLen === 0) {
+						// Status stage of SET_ADDRESS completes here.
+						this.devAddress = this.pendingAddress;
+						this.pendingAddress = -1;
+						actLen = 0;
+					} else {
+						const avail = Math.max(0, this.ctrlData.length - this.ctrlOffset);
+						const copyLen = Math.min(avail, maxLen);
+						if (copyLen > 0 && ram && bufPtr >= 0 && bufPtr + copyLen <= ram.byteLength) {
+							ram.set(this.ctrlData.subarray(this.ctrlOffset, this.ctrlOffset + copyLen), bufPtr);
+						}
+						this.ctrlOffset += copyLen;
+						actLen = copyLen;
+					}
+				} else if (pid === USB_PID_OUT) {
+					actLen = maxLen;
 				} else {
 					stalled = true;
 				}
-			} else if (pid === USB_PID_IN) {
-				if (this.pendingAddress >= 0 && maxLen === 0) {
-					// Status stage of SET_ADDRESS completes here.
-					this.devAddress = this.pendingAddress;
-					this.pendingAddress = -1;
-					actLen = 0;
+			} else if (endpt === 1 && pid === USB_PID_IN) {
+				if (this.configuration === 0 || !this.reportPending) {
+					nak = true;
 				} else {
-					const avail = Math.max(0, this.ctrlData.length - this.ctrlOffset);
-					const copyLen = Math.min(avail, maxLen);
+					const report = this.getReportBytes();
+					const copyLen = Math.min(report.length, maxLen);
 					if (copyLen > 0 && ram && bufPtr >= 0 && bufPtr + copyLen <= ram.byteLength) {
-						ram.set(this.ctrlData.subarray(this.ctrlOffset, this.ctrlOffset + copyLen), bufPtr);
+						ram.set(report.subarray(0, copyLen), bufPtr);
 					}
-					this.ctrlOffset += copyLen;
+					this.wheel = 0;
+					this.reportPending = false;
 					actLen = copyLen;
 				}
-			} else if (pid === USB_PID_OUT) {
-				actLen = maxLen;
 			} else {
 				stalled = true;
 			}
-		} else if (endpt === 1 && pid === USB_PID_IN) {
-			if (this.configuration === 0 || !this.reportPending) {
-				nak = true;
-			} else {
-				const report = this.getReportBytes();
-				const copyLen = Math.min(report.length, maxLen);
-				if (copyLen > 0 && ram && bufPtr >= 0 && bufPtr + copyLen <= ram.byteLength) {
-					ram.set(report.subarray(0, copyLen), bufPtr);
-				}
-				this.wheel = 0;
-				this.reportPending = false;
-				actLen = copyLen;
-			}
 		} else {
-			stalled = true;
+			// Port 2: USB HID Boot Keyboard
+			if (endpt === 0) {
+				if (pid === USB_PID_SETUP) {
+					if (this.handleKeyboardSetupPacket(bufPtr)) {
+						actLen = Math.min(8, maxLen);
+					} else {
+						stalled = true;
+					}
+				} else if (pid === USB_PID_IN) {
+					if (this.kbPendingAddress >= 0 && maxLen === 0) {
+						// Status stage of SET_ADDRESS completes here.
+						this.kbDevAddress = this.kbPendingAddress;
+						this.kbPendingAddress = -1;
+						actLen = 0;
+					} else {
+						const avail = Math.max(0, this.kbCtrlData.length - this.kbCtrlOffset);
+						const copyLen = Math.min(avail, maxLen);
+						if (copyLen > 0 && ram && bufPtr >= 0 && bufPtr + copyLen <= ram.byteLength) {
+							ram.set(this.kbCtrlData.subarray(this.kbCtrlOffset, this.kbCtrlOffset + copyLen), bufPtr);
+						}
+						this.kbCtrlOffset += copyLen;
+						actLen = copyLen;
+					}
+				} else if (pid === USB_PID_OUT) {
+					if (this.kbPendingSetReport && maxLen > 0 && ram && bufPtr >= 0 && bufPtr < ram.byteLength) {
+						this.kbLeds = ram[bufPtr] & 0x1F;
+						this.kbPendingSetReport = false;
+					}
+					actLen = maxLen;
+				} else {
+					stalled = true;
+				}
+			} else if (endpt === 1 && pid === USB_PID_IN) {
+				if (this.kbConfiguration === 0 || this.kbReportQueue.length === 0) {
+					nak = true;
+				} else {
+					const report = this.kbReportQueue.shift()!;
+					const copyLen = Math.min(report.length, maxLen);
+					if (copyLen > 0 && ram && bufPtr >= 0 && bufPtr + copyLen <= ram.byteLength) {
+						ram.set(report.subarray(0, copyLen), bufPtr);
+					}
+					actLen = copyLen;
+				}
+			} else {
+				stalled = true;
+			}
 		}
 
 		if (nak) {
@@ -697,7 +1232,7 @@ export class UsbHidTablet implements IoPortHandler {
 			case UHCI_REG_PORTSC1:
 				return (this.portSc1 | UHCI_PORT_ALWAYS_ONE) & 0xFFFF;
 			case UHCI_REG_PORTSC2:
-				return UHCI_PORT_ALWAYS_ONE;
+				return (this.portSc2 | UHCI_PORT_ALWAYS_ONE) & 0xFFFF;
 			default:
 				return 0xFFFF;
 		}
@@ -714,7 +1249,11 @@ export class UsbHidTablet implements IoPortHandler {
 				}
 				if ((v & UHCI_CMD_GRESET) !== 0) {
 					this.resetDevice();
+					this.resetKeyboardDevice();
 					this.portSc1 = UHCI_PORT_CCS | UHCI_PORT_CSC | UHCI_PORT_LINE_DPLUS | UHCI_PORT_ALWAYS_ONE;
+					this.portSc2 = this.keyboardEnabled
+						? (UHCI_PORT_CCS | UHCI_PORT_CSC | UHCI_PORT_LINE_DPLUS | UHCI_PORT_ALWAYS_ONE)
+						: UHCI_PORT_ALWAYS_ONE;
 				}
 				this.usbCmd = v & ~UHCI_CMD_HCRESET;
 				if ((this.usbCmd & UHCI_CMD_RS) !== 0) {
@@ -780,9 +1319,40 @@ export class UsbHidTablet implements IoPortHandler {
 				this.portSc1 = (next | UHCI_PORT_CCS | UHCI_PORT_LINE_DPLUS | UHCI_PORT_ALWAYS_ONE) & 0xFFFF;
 				break;
 			}
-			case UHCI_REG_PORTSC2:
-				// Port 2 has no attached device.
+			case UHCI_REG_PORTSC2: {
+				if (!this.keyboardEnabled) {
+					// Port 2 has no attached device; only allow clearing W1C change bits.
+					this.portSc2 = ((this.portSc2 & ~(v & (UHCI_PORT_CSC | UHCI_PORT_PEC))) | UHCI_PORT_ALWAYS_ONE) & 0xFFFF;
+					break;
+				}
+				const prevReset = (this.portSc2 & UHCI_PORT_PR) !== 0;
+				const nextReset = (v & UHCI_PORT_PR) !== 0;
+				// Clear W1C change bits (CSC, PEC)
+				let next = this.portSc2 & ~(v & (UHCI_PORT_CSC | UHCI_PORT_PEC));
+				// Update R/W control bits (PE, PR, SUSP)
+				const prevPe = (next & UHCI_PORT_PE) !== 0;
+				const wantPe = (v & UHCI_PORT_PE) !== 0 && !nextReset;
+				if (wantPe) next |= UHCI_PORT_PE;
+				else next &= ~UHCI_PORT_PE;
+				if (prevPe !== wantPe) {
+					next |= UHCI_PORT_PEC;
+				}
+				if (nextReset) {
+					next |= UHCI_PORT_PR;
+					next &= ~UHCI_PORT_PE;
+				} else {
+					next &= ~UHCI_PORT_PR;
+				}
+				if ((v & UHCI_PORT_SUSP) !== 0) next |= UHCI_PORT_SUSP;
+				else next &= ~UHCI_PORT_SUSP;
+
+				// Falling edge of Port Reset resets the attached USB HID Boot Keyboard to address 0.
+				if (prevReset && !nextReset) {
+					this.resetKeyboardDevice();
+				}
+				this.portSc2 = (next | UHCI_PORT_CCS | UHCI_PORT_LINE_DPLUS | UHCI_PORT_ALWAYS_ONE) & 0xFFFF;
 				break;
+			}
 			default:
 				break;
 		}
@@ -827,6 +1397,17 @@ export class UsbHidTablet implements IoPortHandler {
 			buttons: this.buttons & 0x07,
 			wheel: this.wheel | 0,
 			reportPending: this.reportPending,
+			keyboardEnabled: this.keyboardEnabled,
+			portSc2: this.portSc2 & 0xFFFF,
+			kbDevAddress: this.kbDevAddress & 0x7F,
+			kbPendingAddress: this.kbPendingAddress,
+			kbConfiguration: this.kbConfiguration & 0xFF,
+			kbIdleRate: this.kbIdleRate & 0xFF,
+			kbProtocol: this.kbProtocol & 0xFF,
+			kbLeds: this.kbLeds & 0x1F,
+			kbModifiers: this.kbModifiers & 0xFF,
+			kbPressedKeys: [...this.kbPressedKeys],
+			kbReportQueue: this.kbReportQueue.map((r) => Array.from(r)),
 		};
 	}
 
@@ -836,10 +1417,12 @@ export class UsbHidTablet implements IoPortHandler {
 			return;
 		}
 		const targetBase = ((state.ioBase ?? USB_UHCI_IO_BASE) & 0xFFE0);
-		if (memory) {
-			this.relocateIoBase(memory, targetBase);
-		} else {
-			this._ioBase = targetBase;
+		if (targetBase >= 0x100) {
+			if (memory) {
+				this.relocateIoBase(memory, targetBase);
+			} else {
+				this._ioBase = targetBase;
+			}
 		}
 		this.usbCmd = (state.usbCmd ?? 0) & 0xFFFF;
 		this.usbSts = (state.usbSts ?? UHCI_STS_HCHALTED) & 0xFFFF;
@@ -860,6 +1443,35 @@ export class UsbHidTablet implements IoPortHandler {
 		this.reportPending = Boolean(state.reportPending);
 		this.ctrlData = new Uint8Array(0);
 		this.ctrlOffset = 0;
+
+		this.keyboardEnabled = state.keyboardEnabled ?? true;
+		const defaultPortSc2 = this.keyboardEnabled
+			? (UHCI_PORT_CCS | UHCI_PORT_CSC | UHCI_PORT_LINE_DPLUS | UHCI_PORT_ALWAYS_ONE)
+			: UHCI_PORT_ALWAYS_ONE;
+		this.portSc2 = (state.portSc2 ?? defaultPortSc2) & 0xFFFF;
+		this.kbDevAddress = (state.kbDevAddress ?? 0) & 0x7F;
+		this.kbPendingAddress = typeof state.kbPendingAddress === 'number' ? state.kbPendingAddress : -1;
+		this.kbConfiguration = (state.kbConfiguration ?? 0) & 0xFF;
+		this.kbIdleRate = (state.kbIdleRate ?? 0) & 0xFF;
+		this.kbProtocol = (state.kbProtocol ?? 1) & 0xFF;
+		this.kbLeds = (state.kbLeds ?? 0) & 0x1F;
+		this.kbModifiers = (state.kbModifiers ?? 0) & 0xFF;
+		this.kbPressedKeys = Array.isArray(state.kbPressedKeys)
+			? state.kbPressedKeys.map((k) => k & 0xFF)
+			: [];
+		this.kbReportQueue = Array.isArray(state.kbReportQueue)
+			? state.kbReportQueue.slice(-USB_KEYBOARD_MAX_QUEUE).map((r) => {
+				const buf = new Uint8Array(8);
+				if (Array.isArray(r)) {
+					for (let i = 0; i < Math.min(8, r.length); i++) buf[i] = r[i] & 0xFF;
+				}
+				return buf;
+			})
+			: [];
+		this.kbPendingE0 = false;
+		this.kbPendingSetReport = false;
+		this.kbCtrlData = new Uint8Array(0);
+		this.kbCtrlOffset = 0;
 		this.irqAsserted = false;
 	}
 }

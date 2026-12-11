@@ -1,8 +1,22 @@
 // vibeBox Manager: 1:1 VirtualBox Manager built on vqt (QMainWindow, QToolBar, QSplitter, QStatusBar) with real VirtualBox icons.
 import { assetUrl, type DesktopAPI, type DesktopWindow } from '../types';
+import { fetchCachedSnapshotBytes, prefetchSnapshot } from './vibeDosBridge';
 import { createGtkMenubar } from '../gtkMenubar';
 import { openFileManager } from '../fileManager';
 import * as fs from '../fsPromises';
+import {
+	openRealExplorerDesktop,
+	openRealProgmanDesktop,
+	type RealProgmanDesktopEdition,
+} from '../win32Runner';
+import {
+	getWindowsEraIcon,
+	type KernelOsProfileId,
+} from '../../nt/x86hle/kernelDesktop';
+import {
+	createWinlogonController,
+	type WinlogonEra,
+} from '../../nt/x86hle/winlogon';
 import {
 	QAction,
 	QCheckBox,
@@ -52,7 +66,174 @@ import {
 export interface StartVmOptions {
 	cold?: boolean;
 	headless?: boolean;
+	fullVm?: boolean;
 	restoreSnapshotBytes?: ArrayBuffer;
+}
+
+export interface WinlogonFastDesktopTarget {
+	kind: 'explorer' | 'progman';
+	winlogonEra: WinlogonEra;
+	explorerProfile?: KernelOsProfileId;
+	progmanEdition?: RealProgmanDesktopEdition;
+	icon: string;
+	label: string;
+}
+
+export function resolveWinlogonFastDesktopTarget(vm: VmConfig): WinlogonFastDesktopTarget | null {
+	const idLower = `${vm.id} ${vm.presetKey ?? ''}`.toLowerCase();
+	const textLower = `${vm.name} ${vm.osLabel}`.toLowerCase();
+
+	if (idLower.includes('win101') || textLower.includes('windows 1.0')) {
+		return {
+			kind: 'progman',
+			winlogonEra: 'win31',
+			progmanEdition: 'win20',
+			icon: getWindowsEraIcon('win31', 'progman'),
+			label: 'Windows 1.01',
+		};
+	}
+	if (idLower.includes('win203') || idLower.includes('win20') || textLower.includes('windows 2.0')) {
+		return {
+			kind: 'progman',
+			winlogonEra: 'win31',
+			progmanEdition: 'win20',
+			icon: getWindowsEraIcon('win31', 'progman'),
+			label: 'Windows 2.0',
+		};
+	}
+	if (idLower.includes('win30') || textLower.includes('windows 3.0')) {
+		return {
+			kind: 'progman',
+			winlogonEra: 'win31',
+			progmanEdition: 'win30',
+			icon: getWindowsEraIcon('win31', 'progman'),
+			label: 'Windows 3.0',
+		};
+	}
+	if (idLower.includes('winnt35') || textLower.includes('nt 3.5')) {
+		return {
+			kind: 'progman',
+			winlogonEra: 'win31',
+			progmanEdition: 'winnt351',
+			icon: getWindowsEraIcon('win31', 'computer'),
+			label: 'Windows NT 3.51',
+		};
+	}
+	if (idLower.includes('winnt31') || textLower.includes('nt 3.1')) {
+		return {
+			kind: 'progman',
+			winlogonEra: 'win31',
+			progmanEdition: 'winnt31',
+			icon: getWindowsEraIcon('win31', 'computer'),
+			label: 'Windows NT 3.1',
+		};
+	}
+	if (vm.osFamily === 'win31' || idLower.includes('win31')) {
+		return {
+			kind: 'progman',
+			winlogonEra: 'win31',
+			progmanEdition: 'win31',
+			icon: getWindowsEraIcon('win31', 'progman'),
+			label: 'Windows 3.1',
+		};
+	}
+	if (vm.osFamily === 'win95' || idLower.includes('win95')) {
+		return {
+			kind: 'explorer',
+			winlogonEra: 'win95',
+			explorerProfile: 'win95',
+			icon: getWindowsEraIcon('win95', 'computer'),
+			label: 'Windows 95',
+		};
+	}
+	if (idLower.includes('winme') || textLower.includes('millennium') || /\bwindows\s+me\b/.test(textLower)) {
+		return {
+			kind: 'explorer',
+			winlogonEra: 'winme',
+			explorerProfile: 'winme',
+			icon: getWindowsEraIcon('winme', 'computer'),
+			label: 'Windows Me',
+		};
+	}
+	if (vm.osFamily === 'win98' || idLower.includes('win98')) {
+		return {
+			kind: 'explorer',
+			winlogonEra: 'win98',
+			explorerProfile: 'win98',
+			icon: getWindowsEraIcon('win98', 'computer'),
+			label: 'Windows 98',
+		};
+	}
+	if (idLower.includes('winnt4') || textLower.includes('nt 4')) {
+		return {
+			kind: 'explorer',
+			winlogonEra: 'winnt4',
+			explorerProfile: 'winnt4',
+			icon: getWindowsEraIcon('winnt4', 'computer'),
+			label: 'Windows NT 4.0',
+		};
+	}
+	if (idLower.includes('winxp') || textLower.includes('windows xp')) {
+		return {
+			kind: 'explorer',
+			winlogonEra: 'winxp',
+			explorerProfile: 'winxp',
+			icon: getWindowsEraIcon('winxp', 'computer'),
+			label: 'Windows XP',
+		};
+	}
+	if (vm.osFamily === 'win2k' || idLower.includes('win2k')) {
+		return {
+			kind: 'explorer',
+			winlogonEra: 'win2k',
+			explorerProfile: 'win2k',
+			icon: getWindowsEraIcon('win2k', 'computer'),
+			label: 'Windows 2000',
+		};
+	}
+	if (vm.osFamily === 'win7' || idLower.includes('tiny7') || idLower.includes('win7')) {
+		return {
+			kind: 'explorer',
+			winlogonEra: 'win7',
+			explorerProfile: 'win7',
+			icon: getWindowsEraIcon('win7', 'start-flag'),
+			label: 'Windows 7',
+		};
+	}
+	if (vm.osFamily === 'win81' || idLower.includes('tiny81') || idLower.includes('win81')) {
+		return {
+			kind: 'explorer',
+			winlogonEra: 'win81',
+			explorerProfile: 'win81',
+			icon: getWindowsEraIcon('win81', 'start-flag'),
+			label: 'Windows 8.1',
+		};
+	}
+	if (vm.osFamily === 'win10' || idLower.includes('tiny10') || idLower.includes('win10')) {
+		return {
+			kind: 'explorer',
+			winlogonEra: 'win10',
+			explorerProfile: 'win10',
+			icon: getWindowsEraIcon('win10', 'start-flag'),
+			label: 'Windows 10',
+		};
+	}
+	if (vm.osFamily === 'win11' || idLower.includes('tiny11') || idLower.includes('win11')) {
+		return {
+			kind: 'explorer',
+			winlogonEra: 'win11',
+			explorerProfile: 'win11',
+			icon: getWindowsEraIcon('win11', 'start-flag'),
+			label: 'Windows 11',
+		};
+	}
+	return null;
+}
+
+function vmHasReadySnapshot(vm: VmConfig): boolean {
+	if (vm.stateImageUrl && vm.stateImageUrl.trim().length > 0) return true;
+	const snaps = vibeBoxStore.getSnapshots(vm.id);
+	return snaps.some((s) => Boolean(s.stateBytes || s.stateUrl));
 }
 
 export interface VibeBoxManagerOptions {
@@ -324,8 +505,42 @@ function openHelpContentsDialog(
 }
 
 export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOptions): DesktopWindow {
+	let showStatusMessage = (_msg: string): void => {};
+
+	const startFastDesktop = (vm: VmConfig): boolean => {
+		const target = resolveWinlogonFastDesktopTarget(vm);
+		if (!target) return false;
+		const displayName = cleanVmDisplayName(vm.name);
+		const wlx = createWinlogonController({ era: target.winlogonEra });
+		const init = wlx.fastAutoLogon();
+		if (target.kind === 'progman' && target.progmanEdition) {
+			openRealProgmanDesktop(api, target.progmanEdition, target.icon);
+		} else if (target.explorerProfile) {
+			openRealExplorerDesktop(api, target.explorerProfile, target.icon);
+		} else {
+			return false;
+		}
+		const durationLabel = init.bootDurationMs < 1 ? `${init.bootDurationMs.toFixed(2)}ms` : `${init.bootDurationMs.toFixed(1)}ms`;
+		showStatusMessage(
+			`Booted "${displayName}" via Winlogon HLE desktop (WinSta0\\${init.activeDesktopName}) in ${durationLabel}.`
+		);
+		return true;
+	};
+
 	const startVm = (vmId: string, opts?: StartVmOptions): void => {
 		if (options?.showVm(vmId)) return;
+		const vm = vibeBoxStore.getVm(vmId);
+		if (
+			vm &&
+			!opts?.cold &&
+			!opts?.headless &&
+			!opts?.fullVm &&
+			!opts?.restoreSnapshotBytes &&
+			!vmHasReadySnapshot(vm) &&
+			resolveWinlogonFastDesktopTarget(vm)
+		) {
+			if (startFastDesktop(vm)) return;
+		}
 		options?.startVm(api, vmId, opts);
 	};
 
@@ -375,6 +590,9 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 			const toolbar = new QToolBar();
 			toolbar.setToolButtonStyle(Qt.ToolButtonTextUnderIcon);
 			const statusBar = new QStatusBar();
+			showStatusMessage = (msg: string): void => {
+				statusBar.showMessage(msg);
+			};
 
 			const splitter = new QSplitter(Qt.Horizontal);
 			const leftPane = document.createElement('div');
@@ -386,6 +604,22 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 
 			const selectedVm = (): VmConfig | undefined =>
 				selectedVmId ? vibeBoxStore.getVm(selectedVmId) : undefined;
+
+			let snapshotPrefetchTimer: number | null = null;
+			const scheduleSnapshotPrefetch = (vm: VmConfig | undefined): void => {
+				if (snapshotPrefetchTimer !== null) {
+					window.clearTimeout(snapshotPrefetchTimer);
+					snapshotPrefetchTimer = null;
+				}
+				if (!vm?.stateImageUrl || vm.bootMenu || vibeBoxStore.isSavedStateDiscarded(vm.id)) {
+					return;
+				}
+				const stateUrl = vm.stateImageUrl;
+				snapshotPrefetchTimer = window.setTimeout(() => {
+					snapshotPrefetchTimer = null;
+					prefetchSnapshot(stateUrl);
+				}, 200);
+			};
 
 			// Hidden file input for Import Appliance / Add VM (.json)
 			const importInput = document.createElement('input');
@@ -992,6 +1226,20 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 									},
 								},
 								{
+									label: 'Start: Fast _Desktop (Winlogon HLE)',
+									sensitive: Boolean(vm && resolveWinlogonFastDesktopTarget(vm)),
+									activate: () => {
+										if (vm) startFastDesktop(vm);
+									},
+								},
+								{
+									label: 'Start: Full _VM (vibeDOS)',
+									sensitive: Boolean(vm && !isRunning),
+									activate: () => {
+										if (vm) startVm(vm.id, { fullVm: true });
+									},
+								},
+								{
 									label: 'Start: _Headless Start',
 									sensitive: Boolean(vm && !isRunning),
 									activate: () => {
@@ -1161,11 +1409,18 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 				const splitWrap = document.createElement('div');
 				splitWrap.className = 'vibebox-split-btn';
 
+				const fastTarget = vm ? resolveWinlogonFastDesktopTarget(vm) : null;
+				const autoFastStart = Boolean(vm && fastTarget && !vmHasReadySnapshot(vm));
+
 				const startMain = document.createElement('button');
 				startMain.type = 'button';
 				startMain.className = 'vibebox-split-main';
 				startMain.disabled = !vm;
-				startMain.title = isRunning ? 'Show running VM window' : 'Start virtual machine';
+				startMain.title = isRunning
+					? 'Show running VM window'
+					: autoFastStart
+						? 'Start Fast Desktop (Winlogon HLE)'
+						: 'Start virtual machine';
 				startMain.append(vbIconEl('vm_start_32px.png', 32), document.createTextNode(isRunning ? 'Show' : 'Start'));
 				startMain.addEventListener('click', () => {
 					if (vm) startVm(vm.id);
@@ -1182,10 +1437,21 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 					const rect = splitWrap.getBoundingClientRect();
 					if (!isRunning) {
 						showPopupMenu(rect.left, rect.bottom + 2, [
+							...(fastTarget
+								? [
+										{
+											label: 'Fast Desktop (Winlogon HLE)',
+											iconFile: 'vm_start_32px.png',
+											onClick: () => {
+												startFastDesktop(vm);
+											},
+										},
+									]
+								: []),
 							{
-								label: 'Normal Start',
+								label: autoFastStart ? 'Full VM Start (vibeDOS)' : 'Normal Start',
 								iconFile: 'vm_start_32px.png',
-								onClick: () => startVm(vm.id),
+								onClick: () => startVm(vm.id, { fullVm: true }),
 							},
 							{
 								label: 'Headless Start',
@@ -1336,10 +1602,21 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 								},
 							]
 						: [
+								...(resolveWinlogonFastDesktopTarget(vm)
+									? [
+											{
+												label: 'Fast Desktop (Winlogon HLE)',
+												iconFile: 'vm_start_32px.png',
+												onClick: () => {
+													startFastDesktop(vm);
+												},
+											},
+										]
+									: []),
 								{
-									label: 'Normal Start',
+									label: !vmHasReadySnapshot(vm) && resolveWinlogonFastDesktopTarget(vm) ? 'Full VM Start (vibeDOS)' : 'Normal Start',
 									iconFile: 'vm_start_32px.png',
-									onClick: () => startVm(vm.id),
+									onClick: () => startVm(vm.id, { fullVm: true }),
 								},
 								{
 									label: 'Headless Start',
@@ -1502,6 +1779,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 								renderToolbar();
 								renderRightPane();
 								updateStatusBar();
+								scheduleSnapshotPrefetch(vm);
 							}
 						};
 
@@ -1896,7 +2174,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 						const bytes = selectedSnap.stateBytes;
 						if (!session) {
 							statusBar.showMessage(`Starting "${vm.name}" from "${selectedSnap.name}"...`);
-							startVm(vm.id, { restoreSnapshotBytes: bytes.slice(0) });
+							startVm(vm.id, { restoreSnapshotBytes: bytes });
 							return;
 						}
 						restoreBtn.setEnabled(false);
@@ -1924,11 +2202,10 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 						statusBar.showMessage(`Fetching snapshot "${selectedSnap.name}"...`);
 						void (async () => {
 							try {
-								const res = await fetch(assetUrl(url));
-								if (!res.ok) {
-									throw new Error(`HTTP ${res.status} ${res.statusText}`.trim());
+								const buf = await fetchCachedSnapshotBytes(url);
+								if (!buf) {
+									throw new Error('Failed to fetch snapshot image.');
 								}
-								const buf = await res.arrayBuffer();
 								await session.restoreState(buf);
 								statusBar.showMessage(`Restored snapshot "${selectedSnap.name}".`);
 							} catch (error) {
@@ -2645,9 +2922,15 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 				activeTool = null;
 				renderAll();
 				startVm(options.autoStartVmId);
+			} else if (selectedVmId) {
+				scheduleSnapshotPrefetch(selectedVm());
 			}
 
 			return () => {
+				if (snapshotPrefetchTimer !== null) {
+					window.clearTimeout(snapshotPrefetchTimer);
+					snapshotPrefetchTimer = null;
+				}
 				unsubscribe();
 				window.clearInterval(telemetryTimer);
 				childDialogs.closeAll();

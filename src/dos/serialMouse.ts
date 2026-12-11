@@ -73,6 +73,10 @@ export class SerialMouse implements IoPortHandler {
 		return (this.ier & 0x01) !== 0;
 	}
 
+	hasPendingPacket(): boolean {
+		return this.rxQueue.length > 0;
+	}
+
 	getInitEpoch(): number {
 		return this.initEpoch;
 	}

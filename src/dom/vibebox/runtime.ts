@@ -81,6 +81,12 @@ export function focusVmRuntime(vmId: string): boolean {
 	return true;
 }
 
+function isVibeBoxManagerVisible(): boolean {
+	const managerEl = document.querySelector<HTMLElement>('.vibebox-manager');
+	if (!managerEl || managerEl.hidden || !managerEl.isConnected) return false;
+	return managerEl.style.display !== 'none' && managerEl.offsetParent !== null;
+}
+
 export async function saveVmStateAndClose(vmId: string): Promise<boolean> {
 	const entry = runtimeWindows.get(vmId);
 	if (entry) {
@@ -901,13 +907,18 @@ export function launchVmRuntime(
 			let splashBlinkTimer = 0;
 
 			let pendingRestoreBytes: ArrayBuffer | null = null;
+			let pendingRestoreOwned = false;
 			if (callbacks?.restoreSnapshotBytes) {
 				pendingRestoreBytes = callbacks.restoreSnapshotBytes;
+				pendingRestoreOwned = false;
 				vibeBoxStore.clearDiscardedSavedState(vmId);
 			} else if (!callbacks?.cold) {
 				const suspended = vibeBoxStore.getSuspendedState(vmId);
 				if (suspended) {
 					pendingRestoreBytes = suspended.stateBytes;
+					pendingRestoreOwned = !vibeBoxStore
+						.getSnapshots(vmId)
+						.some((snap) => snap.stateBytes === suspended.stateBytes);
 					vibeBoxStore.clearSuspendedState(vmId);
 				}
 			}
@@ -1087,7 +1098,7 @@ export function launchVmRuntime(
 					hidePreBootCover();
 					return;
 				}
-				if (typeof session.requestSeamlessFrame === 'function') {
+				if (emulatorReady && typeof session.requestSeamlessFrame === 'function') {
 					const frame = session.requestSeamlessFrame();
 					if (frame) {
 						const cls = classifyBootFrame(frame, false);
@@ -1113,10 +1124,10 @@ export function launchVmRuntime(
 				preBootCoverActive = true;
 				preBootCoverStartMs = performance.now();
 				preBootCover.hidden = false;
-				if (typeof session.requestSeamlessFrame === 'function') {
+				if (emulatorReady && typeof session.requestSeamlessFrame === 'function') {
 					session.requestSeamlessFrame();
 				}
-				preBootCoverTimer = window.setInterval(checkPreBootCoverReveal, 250);
+				preBootCoverTimer = window.setInterval(checkPreBootCoverReveal, 500);
 			};
 
 			// Streamlined 1:1 GPU-composited Windows boot splash (XP/7/8.1/10/11):
@@ -1127,6 +1138,27 @@ export function launchVmRuntime(
 			const osBootSplash: WindowsBootSplashController | null = osSplashKind
 				? createWindowsBootSplash(osSplashKind)
 				: null;
+			let bootProgressStatusText = 'Starting up...';
+			const syncBootTelemetry = (enabled: boolean): void => {
+				if (session instanceof VibeDosSession) {
+					session.setBootTelemetryEnabled(enabled);
+				}
+			};
+			if (session instanceof VibeDosSession) {
+				session.setBootProgressListener((info) => {
+					if (closed || !osBootSplash?.isVisible()) return;
+					const pct = Math.max(0, Math.min(99, Math.round(info.percent)));
+					const text = info.moduleName
+						? pct > 0
+							? `Starting up... Loading ${info.moduleName} (${pct}%)`
+							: `Starting up... Loading ${info.moduleName}`
+						: pct > 0
+							? `Starting up... (${pct}%)`
+							: 'Starting up...';
+					bootProgressStatusText = text;
+					showStatus(text);
+				});
+			}
 			let osSplashRevealTimer = 0;
 			let osSplashDesktopConfirmCount = 0;
 			let osSplashTextOutputSinceMs = 0;
@@ -1144,8 +1176,11 @@ export function launchVmRuntime(
 
 			const dismissOsSplashImmediate = (): void => {
 				stopOsSplashRevealTimer();
+				syncBootTelemetry(false);
+				bootProgressStatusText = 'Starting up...';
 				if (!osBootSplash || !osBootSplash.isVisible()) return;
 				osBootSplash.hideImmediate();
+				showStatus(session.isPaused() ? 'Paused' : 'Running');
 				applyDisplayScale();
 				focusVmDisplay();
 			};
@@ -1155,11 +1190,12 @@ export function launchVmRuntime(
 					stopOsSplashRevealTimer();
 					return;
 				}
+				if (!emulatorReady) return;
 				const native = session.getNativeDisplaySize();
 				if (typeof session.requestSeamlessFrame === 'function') {
 					const frame = session.requestSeamlessFrame();
 					if (!frame) return;
-					const cls = classifyBootFrame(frame, native.isGraphical);
+					const cls = classifyBootFrame(frame, native.isGraphical, osBootSplash.kind);
 					if (cls === 'bsod-or-error') {
 						// Always reveal BSODs, STOP codes, and Windows Boot Manager error screens immediately.
 						dismissOsSplashImmediate();
@@ -1168,21 +1204,16 @@ export function launchVmRuntime(
 					if (cls === 'desktop-or-ui') {
 						osSplashTextOutputSinceMs = 0;
 						osSplashDesktopConfirmCount++;
-						if (osSplashDesktopConfirmCount >= 2) {
+						if (osSplashDesktopConfirmCount >= 1) {
 							dismissOsSplashImmediate();
 						}
 						return;
 					}
 					if (cls === 'text-output') {
+						// Keep the 1:1 Windows boot splash visible across NTLDR/bootmgr text-mode
+						// "Starting Windows..." progress bars; only BSOD/error screens or graphical
+						// logon/desktop dismiss the splash.
 						osSplashDesktopConfirmCount = 0;
-						const now = performance.now();
-						if (osSplashTextOutputSinceMs === 0) {
-							osSplashTextOutputSinceMs = now;
-						}
-						if (now - osSplashTextOutputSinceMs >= 2200) {
-							// Sustained text-mode output (e.g. BOOTMGR missing, Recovery menu, DOS prompt).
-							dismissOsSplashImmediate();
-						}
 						return;
 					}
 					osSplashDesktopConfirmCount = 0;
@@ -1206,10 +1237,11 @@ export function launchVmRuntime(
 			const startOsSplashRevealTimer = (): void => {
 				stopOsSplashRevealTimer();
 				if (!osBootSplash) return;
-				if (typeof session.requestSeamlessFrame === 'function') {
+				if (emulatorReady && typeof session.requestSeamlessFrame === 'function') {
 					session.requestSeamlessFrame();
 				}
-				osSplashRevealTimer = window.setInterval(checkOsSplashReveal, 350);
+				// Poll every 900ms instead of 350ms to avoid main-thread 3 MiB RGBA copy stalls during splash animations.
+				osSplashRevealTimer = window.setInterval(checkOsSplashReveal, 900);
 			};
 			restoreOverlay.style.overflow = 'hidden';
 
@@ -1291,6 +1323,7 @@ export function launchVmRuntime(
 				}
 				stopSplashAnim();
 				stopOsSplashRevealTimer();
+				syncBootTelemetry(false);
 				hidePreBootCover();
 				osBootSplash?.hideImmediate();
 				restoreOverlayActive = true;
@@ -1597,7 +1630,9 @@ export function launchVmRuntime(
 					splashErrorText = '';
 					splashDownloadPct = -1;
 					biosOverlay.hidden = true;
+					bootProgressStatusText = 'Starting up...';
 					osBootSplash.show();
+					syncBootTelemetry(true);
 					startOsSplashRevealTimer();
 					return;
 				}
@@ -1643,6 +1678,7 @@ export function launchVmRuntime(
 				}
 				stopSplashAnim();
 				stopOsSplashRevealTimer();
+				syncBootTelemetry(false);
 				hidePreBootCover();
 				osBootSplash?.hideImmediate();
 				splashPhase = 'bootmenu';
@@ -2378,7 +2414,6 @@ export function launchVmRuntime(
 					seamlessCompositor.processFrame(seamlessRgbaScratch, w, h);
 
 					seamlessOutImageData.data.set(seamlessRgbaScratch);
-					seamlessOutCtx.clearRect(0, 0, w, h);
 					seamlessOutCtx.putImageData(seamlessOutImageData, 0, 0);
 					syncSeamlessCanvasRect();
 					seamlessCanvas.style.display = '';
@@ -2424,7 +2459,6 @@ export function launchVmRuntime(
 					seamlessCompositor.setTaskbarHeightPx(adaptiveTaskbarPx);
 					seamlessCompositor.processFrame(imgData.data, w, h);
 
-					seamlessOutCtx.clearRect(0, 0, w, h);
 					seamlessOutCtx.putImageData(imgData, 0, 0);
 					syncSeamlessCanvasRect();
 					seamlessCanvas.style.display = '';
@@ -4489,7 +4523,8 @@ export function launchVmRuntime(
 					splashPhase === 'hidden' &&
 					session.isRunning() &&
 					!session.isPaused() &&
-					!document.hidden
+					!document.hidden &&
+					isVibeBoxManagerVisible()
 				) {
 					session.capturePreview();
 				}
@@ -4536,8 +4571,11 @@ export function launchVmRuntime(
 							emulatorReady = true;
 							splashDownloadPct = 100;
 							if (pendingRestoreBytes) {
-								const bytesToRestore = pendingRestoreBytes.slice(0);
+								const bytesToRestore = pendingRestoreOwned
+									? pendingRestoreBytes
+									: pendingRestoreBytes.slice(0);
 								pendingRestoreBytes = null;
+								pendingRestoreOwned = false;
 								showStatus('Restoring saved state...');
 								if (restoreOverlayActive) {
 									restoreBarFill.style.width = '90%';
@@ -4550,6 +4588,7 @@ export function launchVmRuntime(
 											if (session.isPaused()) session.resume();
 											hideRestoreOverlay();
 											stopOsSplashRevealTimer();
+											syncBootTelemetry(false);
 											osBootSplash?.hideImmediate();
 											splashPhase = 'hidden';
 											biosOverlay.hidden = true;
@@ -4569,7 +4608,7 @@ export function launchVmRuntime(
 										}
 									});
 							} else {
-								showStatus('Running');
+								showStatus(osBootSplash?.isVisible() ? bootProgressStatusText : 'Running');
 								maybeDismissSplash();
 							}
 							updateWindowTitle();
@@ -4624,7 +4663,13 @@ export function launchVmRuntime(
 							} else if (!mouseIntegration) {
 								showStatus('Mouse integration disabled (click screen to capture)');
 							} else {
-								showStatus(session.isPaused() ? 'Paused' : 'Running');
+								showStatus(
+									session.isPaused()
+										? 'Paused'
+										: osBootSplash?.isVisible()
+											? bootProgressStatusText
+											: 'Running'
+								);
 							}
 						},
 						onScreenSize: () => {
@@ -4719,6 +4764,10 @@ export function launchVmRuntime(
 				stopSplashAnim();
 				stopOsSplashRevealTimer();
 				stopPreBootCoverTimer();
+				syncBootTelemetry(false);
+				if (session instanceof VibeDosSession) {
+					session.setBootProgressListener(null);
+				}
 				osBootSplash?.dispose();
 				for (const item of leds.values()) {
 					if (item.timer) window.clearTimeout(item.timer);

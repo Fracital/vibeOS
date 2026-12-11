@@ -2481,6 +2481,7 @@ export class DosWasmJit {
 	private readonly fastBlocks: (CompiledDosBlock | null)[] = new Array<CompiledDosBlock | null>(FAST_TABLE_SIZE).fill(null);
 	private readonly hitCounts = new Uint16Array(FAST_TABLE_SIZE);
 	private readonly uncompilable = new Set<number>();
+	private readonly uncompilableByPage = new Map<number, Set<number>>();
 
 	private lastSmcVersion = 0;
 	private smcInvalidatedInRun = false;
@@ -2667,6 +2668,11 @@ export class DosWasmJit {
 					this.fastBlocks[block.fastSlot] = null;
 				}
 				this.uncompilable.delete(block.key);
+				const uncompSet = this.uncompilableByPage.get(page);
+				if (uncompSet) {
+					uncompSet.delete(block.key);
+					if (uncompSet.size === 0) this.uncompilableByPage.delete(page);
+				}
 				set.delete(block);
 				// Clean up the companion page set for cross-page bridge blocks.
 				const otherPage = hitsPrimary ? block.secondPhysPage : block.physPage;
@@ -2688,7 +2694,6 @@ export class DosWasmJit {
 		}
 		if (invalidatedAny) {
 			this.smcInvalidatedInRun = true;
-			this.cacheGen++;
 			this.stats.cacheFlushes++;
 			if (set.size === 0) {
 				this.blocksByPage.delete(page);
@@ -2756,12 +2761,31 @@ export class DosWasmJit {
 				if (this.fastBlocks[block.fastSlot] === block) {
 					this.fastBlocks[block.fastSlot] = null;
 				}
+				const otherPage = block.physPage === page ? block.secondPhysPage : block.physPage;
+				if (otherPage >= 0 && otherPage !== page) {
+					const otherSet = this.blocksByPage.get(otherPage);
+					if (otherSet) {
+						otherSet.delete(block);
+						if (otherSet.size === 0) {
+							this.blocksByPage.delete(otherPage);
+							const otherIdx = otherPage >>> 12;
+							if (otherIdx < this.memory.jitCodePages.length) {
+								this.memory.jitCodePages[otherIdx] = 0;
+							}
+						}
+					}
+				}
 			}
 			this.blocksByPage.delete(page);
-			this.cacheGen++;
 			this.stats.cacheFlushes++;
 		}
-		this.uncompilable.clear();
+		const uncompSet = this.uncompilableByPage.get(page);
+		if (uncompSet) {
+			for (const key of uncompSet) {
+				this.uncompilable.delete(key);
+			}
+			this.uncompilableByPage.delete(page);
+		}
 		const pageIdx = page >>> 12;
 		if (pageIdx < this.memory.jitCodePages.length) {
 			this.memory.jitCodePages[pageIdx] = 0;
@@ -2775,6 +2799,7 @@ export class DosWasmJit {
 			this.fastBlocks.fill(null);
 			this.hitCounts.fill(0);
 			this.uncompilable.clear();
+			this.uncompilableByPage.clear();
 			this.memory.clearJitCodePages();
 			this.cacheGen++;
 			this.stats.cacheFlushes++;
@@ -2885,7 +2910,17 @@ export class DosWasmJit {
 
 		block = this.compileBlock(key, startEip, csBase, is32, isPaged, isUser, undefined, pretranslatedPhysPage, isPm16, csLimit);
 		if (!block) {
+			const uncompPage =
+				pretranslatedPhysPage >= 0
+					? pretranslatedPhysPage
+					: (((is32 ? startEip : (csBase + startEip)) & 0xFFFFF000) >>> 0);
 			this.uncompilable.add(key);
+			let pageSet = this.uncompilableByPage.get(uncompPage);
+			if (!pageSet) {
+				pageSet = new Set<number>();
+				this.uncompilableByPage.set(uncompPage, pageSet);
+			}
+			pageSet.add(key);
 			return null;
 		}
 		if (this.blocks.size >= MAX_CACHE_BLOCKS) {
@@ -3106,7 +3141,7 @@ export class DosWasmJit {
 			if (this.smcInvalidatedInRun || remaining <= 0 || (s[8] & FLAG_TF) !== 0) break;
 			if (totalExecuted >= nextIrqCheck) {
 				nextIrqCheck = totalExecuted + 64;
-				if ((s[8] & FLAG_IF) !== 0 && mem.hasPendingIrq()) break;
+				if ((s[8] & FLAG_IF) !== 0 && (mem.hasPendingIrq() || (cpu.localApic !== null && cpu.localApic.hasPendingInterrupt()))) break;
 			}
 
 			const nextEip = is32 ? (s[9] >>> 0) : (s[9] & 0xFFFF);

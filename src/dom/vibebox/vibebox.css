@@ -1282,6 +1282,8 @@
 	min-height: 0;
 	overflow: hidden;
 	background: #000000;
+	user-select: none;
+	-webkit-user-select: none;
 }
 
 .vibebox-viewport.vibebox-scaled {
@@ -1300,6 +1302,8 @@
 	line-height: 0;
 	transform-origin: center center;
 	cursor: var(--vo-cursor-default, default);
+	user-select: none;
+	-webkit-user-select: none;
 }
 
 .vibebox-viewport.vibebox-scaled .vibebox-screen {
@@ -1330,6 +1334,8 @@
 	object-fit: fill;
 	image-rendering: pixelated;
 	image-rendering: crisp-edges;
+	user-select: none;
+	-webkit-user-select: none;
 }
 
 .vibebox-viewport.vibebox-scaled .vibebox-screen canvas:not(.vibebox-seamless-canvas) {
@@ -2208,6 +2214,7 @@
 	user-select: none;
 	overflow: hidden;
 	pointer-events: none;
+	contain: strict;
 	font-family: "Segoe UI", "Open Sans", sans-serif;
 }
 
@@ -2284,11 +2291,15 @@
 }
 
 .vb-splash-slboot-glyph {
+	width: 56px;
+	height: 56px;
 	color: #ffffff;
 	font-size: 38px;
-	line-height: 1;
+	line-height: 56px;
 	text-align: center;
 	font-weight: 400;
+	contain: strict;
+	will-change: contents;
 	-webkit-font-smoothing: antialiased;
 }
 
@@ -2303,14 +2314,26 @@
 /* --- Windows 7: Real 105-frame 200x200 bootres.dll/activity.bmp WebP --- */
 
 .vb-splash-win7-sprite {
+	position: relative;
 	width: 200px;
 	height: 200px;
-	background-image: url("/vibedos-boot/win7-activity.webp");
-	background-repeat: no-repeat;
-	background-size: 3000px 1400px;
-	background-position: 0px 0px;
+	overflow: hidden;
 	margin-bottom: 16px;
-	will-change: background-position;
+	contain: strict;
+}
+
+.vb-splash-win7-sheet {
+	position: absolute;
+	top: 0;
+	left: 0;
+	width: 3000px;
+	height: 1400px;
+	max-width: none;
+	max-height: none;
+	display: block;
+	pointer-events: none;
+	will-change: transform;
+	transform: translate3d(0px, 0px, 0);
 }
 
 .vb-splash-win7-label {
@@ -2358,7 +2381,7 @@
 	100% { transform: translateX(581.8182%); }
 }
 
-/* --- Windows 2000: Real ntoskrnl.exe BITMAP #1 + shimmer ribbon + progress --- */
+/* --- Windows 2000: Real ntoskrnl.exe BITMAP #1 + GPU-composited shimmer & progress --- */
 
 .vb-splash-win2k-ribbon {
 	position: absolute;
@@ -2366,16 +2389,25 @@
 	top: 86.6667%;
 	width: 100%;
 	height: 2.0833%;
-	background: linear-gradient(90deg, #003399 0%, #2a6be0 25%, #8ec2ff 50%, #2a6be0 75%, #003399 100%);
-	background-size: 200% 100%;
+	overflow: hidden;
 	opacity: 0.72;
 	mix-blend-mode: screen;
+	contain: strict;
+}
+
+.vb-splash-win2k-ribbon::before {
+	content: "";
+	position: absolute;
+	inset: 0;
+	width: 200%;
+	background: linear-gradient(90deg, #003399 0%, #2a6be0 12.5%, #8ec2ff 25%, #2a6be0 37.5%, #003399 50%, #2a6be0 62.5%, #8ec2ff 75%, #2a6be0 87.5%, #003399 100%);
+	will-change: transform;
 	animation: vb-win2k-shimmer 2.2s linear infinite;
 }
 
 @keyframes vb-win2k-shimmer {
-	0% { background-position: 0% 0; }
-	100% { background-position: 200% 0; }
+	0% { transform: translate3d(0%, 0, 0); }
+	100% { transform: translate3d(-50%, 0, 0); }
 }
 
 /* Exact recessed trough interior in 640x480 win2k-logo.png: x=275..435 (161px), y=438..443 (6px) */
@@ -2386,21 +2418,24 @@
 	width: 25.1563%;
 	height: 1.25%;
 	overflow: hidden;
+	contain: strict;
 }
 
 .vb-splash-win2k-progress-fill {
 	height: 100%;
-	width: 0%;
+	width: 100%;
 	background: repeating-linear-gradient(90deg, #000080 0px, #000080 6px, transparent 6px, transparent 8px);
+	transform-origin: left center;
+	will-change: transform;
 	animation: vb-win2k-fill 6s steps(20, end) infinite;
 }
 
 @keyframes vb-win2k-fill {
-	0% { width: 5%; }
-	100% { width: 100%; }
+	0% { transform: scaleX(0.05); }
+	100% { transform: scaleX(1); }
 }
 
-/* --- Windows 95/98/ME: Real cloud splash + bottom palette-cycling wave bar --- */
+/* --- Windows 95/98/ME: Real cloud splash + GPU-composited bottom wave bar --- */
 
 .vb-splash-win9x-wave {
 	position: absolute;
@@ -2408,14 +2443,23 @@
 	bottom: 0;
 	width: 100%;
 	height: 3.75%;
-	background: linear-gradient(90deg, #4b8fe8 0%, #8bc6ff 25%, #d6eeff 50%, #8bc6ff 75%, #4b8fe8 100%);
-	background-size: 200% 100%;
+	overflow: hidden;
+	contain: strict;
+}
+
+.vb-splash-win9x-wave::before {
+	content: "";
+	position: absolute;
+	inset: 0;
+	width: 200%;
+	background: linear-gradient(90deg, #4b8fe8 0%, #8bc6ff 12.5%, #d6eeff 25%, #8bc6ff 37.5%, #4b8fe8 50%, #8bc6ff 62.5%, #d6eeff 75%, #8bc6ff 87.5%, #4b8fe8 100%);
+	will-change: transform;
 	animation: vb-win9x-wave 1.8s linear infinite;
 }
 
 @keyframes vb-win9x-wave {
-	0% { background-position: 0% 0; }
-	100% { background-position: 200% 0; }
+	0% { transform: translate3d(0%, 0, 0); }
+	100% { transform: translate3d(-50%, 0, 0); }
 }
 
 /* --- Windows 3.1 / 3.11: Real VGALOGO.RLE on authentic 1992 teal --- */

@@ -219,6 +219,9 @@ export function saveVibeDosSnapshot(machine: VibeDosMachine): Uint8Array {
 		inPortMouse: machine.inPortMouse.exportState(),
 		vmmouse: machine.vmmouse.exportState(),
 		usbTablet: machine.usbTablet.exportState(),
+		hpet: machine.hpet.exportState(),
+		acpiPm: machine.acpiPm.exportState(),
+		ahci: machine.ahci ? machine.ahci.exportState() : null,
 	};
 
 	const encoder = new TextEncoder();
@@ -495,6 +498,26 @@ export function restoreVibeDosSnapshot(machine: VibeDosMachine, buf: Uint8Array)
 		machine.usbTablet.reset();
 	}
 
+	if (meta.hpet) {
+		machine.hpet.importState(meta.hpet);
+	} else {
+		machine.hpet.reset();
+	}
+
+	if (meta.acpiPm) {
+		machine.acpiPm.importState(meta.acpiPm);
+	} else {
+		machine.acpiPm.reset();
+	}
+
+	if (machine.ahci) {
+		if (meta.ahci) {
+			machine.ahci.importState(meta.ahci, machine.memory);
+		} else {
+			machine.ahci.reset();
+		}
+	}
+
 	if (meta.bios) {
 		machine.bios.importState({
 			...meta.bios,
@@ -509,18 +532,26 @@ export function restoreVibeDosSnapshot(machine: VibeDosMachine, buf: Uint8Array)
 
 	if (meta.apic) {
 		machine.apic.importState(meta.apic);
+	} else {
+		machine.apic.reset();
 	}
-	if (Array.isArray(meta.apApics)) {
-		for (let i = 0; i < Math.min(machine.apApics.length, meta.apApics.length); i++) {
-			if (meta.apApics[i]) {
-				machine.apApics[i].importState(meta.apApics[i]);
-			}
+
+	const apApicStates = Array.isArray(meta.apApics) ? meta.apApics : [];
+	for (let i = 0; i < machine.apApics.length; i++) {
+		if (apApicStates[i]) {
+			machine.apApics[i].importState(apApicStates[i]);
+		} else {
+			machine.apApics[i].reset();
 		}
 	}
 
 	if (meta.ioApic) {
 		machine.ioApic.importState(meta.ioApic);
+	} else {
+		machine.ioApic.reset();
 	}
+
+	machine.hltWarper.reset();
 
 	if (meta.machine) {
 		machine.importMachineMeta(meta.machine);
@@ -528,10 +559,16 @@ export function restoreVibeDosSnapshot(machine: VibeDosMachine, buf: Uint8Array)
 
 	// 5. Restore CPU + MMU (flushes TLB + clears WASM JIT cache + invalidates code page cache)
 	machine.cpu.importState(meta.cpu);
-	if (Array.isArray(meta.apCpus)) {
-		const count = Math.min(machine.apCpus.length, meta.apCpus.length);
-		for (let i = 0; i < count; i++) {
-			machine.apCpus[i].importState(meta.apCpus[i]);
+	const apCpuStates = Array.isArray(meta.apCpus) ? meta.apCpus : [];
+	for (let i = 0; i < machine.apCpus.length; i++) {
+		if (apCpuStates[i]) {
+			machine.apCpus[i].importState(apCpuStates[i]);
+		} else {
+			const ap = machine.apCpus[i];
+			ap.reset();
+			ap.apicId = i + 1;
+			ap.cpuCount = machine.cpuCount;
+			ap.halted = true;
 		}
 	}
 

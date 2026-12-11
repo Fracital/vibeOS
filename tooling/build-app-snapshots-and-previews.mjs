@@ -22,6 +22,7 @@ registerHooks({
 
 const repoRoot = resolve(import.meta.dirname, '..');
 const { NtKernel } = await import(join(repoRoot, 'src/nt/ntoskrnl.ts'));
+const { ensureCatalogBinary } = await import(join(repoRoot, 'src/nt/prefixManager.ts'));
 const { installPortableAppPackage } = await import(join(repoRoot, 'src/nt/appPackageManager.ts'));
 const { X86HleKernel } = await import(join(repoRoot, 'src/nt/x86hle/runner.ts'));
 const { HLE_OVERRIDE_DLLS } = await import(join(repoRoot, 'src/nt/x86hle/peLoader.ts'));
@@ -975,6 +976,9 @@ async function warmAndSnapshotApp(appId, indexEntry, outDir) {
 	let snapshotUrl;
 	let snapshotBytes;
 
+	const primaryForDom = selectPrimaryWin32Window(tree.windows) ?? tree.windows[0];
+	const domPreview = extractDomPreview(tree, primaryForDom, preview.hasPaintedSurface);
+
 	if (!crashed) {
 		const { bytes: snapRaw, header } = captureAppSnapshot(hle, {
 			appId,
@@ -1014,6 +1018,7 @@ async function warmAndSnapshotApp(appId, indexEntry, outDir) {
 				hwndCount: header.hwndCount,
 				surfaceCount: header.surfaceCount,
 				previewUrl,
+				domPreview,
 				vsnapUrl: snapshotUrl,
 				snapshotUrl,
 				snapshotBytes,
@@ -1051,6 +1056,7 @@ async function warmAndSnapshotApp(appId, indexEntry, outDir) {
 			hwndCount: tree.windows.length,
 			surfaceCount: preview.hasPaintedSurface ? 1 : 0,
 			previewUrl,
+			domPreview,
 			state: 'preview-only',
 			instructionsWarmed: totalInsns,
 		},
@@ -1143,18 +1149,306 @@ function buildShowcaseContactSheet(outDir, catalog, showcasePath) {
 	console.log(`Showcase contact sheet (${picked.length} tiles, ${sheetW}x${sheetH}) -> ${showcasePath}`);
 }
 
+const SYSTEM_CATALOG_APPS = [
+	{ id: 'wordpad', displayName: 'WordPad', exe: 'wordpad.exe', profiles: ['winxp', 'win2k'], companions: ['mfc42u.dll'] },
+	{ id: 'osk', displayName: 'On-Screen Keyboard', exe: 'osk.exe', profiles: ['win2k', 'winxp'] },
+	{ id: 'clipbrd', displayName: 'ClipBook Viewer', exe: 'clipbrd.exe', profiles: ['winxp', 'win2k'] },
+	{ id: 'clock', displayName: 'Clock', exe: 'clock.exe', profiles: ['winnt4', 'win2k', 'winxp'] },
+	{ id: 'winfile', displayName: 'File Manager', exe: 'winfile.exe', profiles: ['winnt4', 'win2k'] },
+	{ id: 'progman', displayName: 'Program Manager', exe: 'progman.exe', profiles: ['winnt4', 'win2k', 'winxp'] },
+	{ id: 'cardfile', displayName: 'Cardfile', exe: 'cardfile.exe', profiles: ['winnt351', 'winnt31'] },
+	{ id: 'cleanmgr', displayName: 'Disk Cleanup', exe: 'cleanmgr.exe', profiles: ['win2k', 'winxp'] },
+	{ id: 'cmd', displayName: 'Command Prompt', exe: 'cmd.exe', profiles: ['win2k', 'winxp'], console: true },
+];
+
+function extractDomPreview(tree, primary, hasPaintedSurface) {
+	const menuItems = (primary?.menu?.items ?? [])
+		.map((item) => String(item?.text ?? '').replace(/&/g, '').trim())
+		.filter(Boolean)
+		.slice(0, 12);
+	const clientRect = primary?.clientRect ?? primary?.rect;
+	const clientW = clientRect ? Math.max(1, clientRect.right - clientRect.left) : 0;
+	const clientH = clientRect ? Math.max(1, clientRect.bottom - clientRect.top) : 0;
+	let statusText = '';
+	const controls = [];
+	for (const child of (primary?.children ?? []).slice(0, 80)) {
+		if (!child.visible) continue;
+		const cls = String(child.className ?? '').trim();
+		const text = String(child.text ?? '').replace(/&/g, '').trim().slice(0, 80);
+		const x = Math.round(child.rect?.left ?? 0);
+		const y = Math.round(child.rect?.top ?? 0);
+		const w = Math.max(1, Math.round((child.rect?.right ?? 0) - (child.rect?.left ?? 0)));
+		const h = Math.max(1, Math.round((child.rect?.bottom ?? 0) - (child.rect?.top ?? 0)));
+		if (/statusbar/i.test(cls)) {
+			if (text) statusText = text;
+			continue;
+		}
+		controls.push({ cls, text, x, y, w, h });
+	}
+	return {
+		menuItems: menuItems.length > 0 ? menuItems : undefined,
+		statusText: statusText || undefined,
+		clientW: clientW || undefined,
+		clientH: clientH || undefined,
+		hasPaintedSurface: Boolean(hasPaintedSurface),
+		controls: controls.length > 0 ? controls : undefined,
+	};
+}
+
+function renderConsolePreviewPng(hle, fallbackTitle) {
+	const width = 640;
+	const height = 400;
+	const canvas = new RgbaCanvas(width, height);
+	canvas.fillRect(0, 0, width, height, 212, 208, 200);
+	canvas.strokeBevel(0, 0, width, height, false);
+	canvas.fillRect(3, 3, width - 6, 21, 10, 36, 106);
+	const snap = hle.win32?.conhost?.getSnapshot?.();
+	const title = (snap?.title && String(snap.title).trim()) || fallbackTitle || 'Command Prompt';
+	canvas.drawText(title, 9, 10, 255, 255, 255, width - 60);
+	// Classic black console client area below the 24px titlebar/bevel.
+	canvas.fillRect(3, 24, width - 6, height - 27, 0, 0, 0);
+	const lines = [];
+	if (snap && Array.isArray(snap.rows)) {
+		for (const row of snap.rows) {
+			const text = typeof row === 'string' ? row : Array.isArray(row) ? row.map((c) => c?.ch ?? ' ').join('') : '';
+			lines.push(text.replace(/\s+$/, ''));
+		}
+	} else if (snap && typeof snap.text === 'string') {
+		lines.push(...snap.text.split('\n'));
+	}
+	const nonEmpty = lines.some((l) => l.trim().length > 0);
+	const drawLines = nonEmpty
+		? lines.slice(0, 28)
+		: ['Microsoft Windows 2000 [Version 5.00.2195]', '(C) Copyright 1985-2000 Microsoft Corp.', '', 'C:\\WINNT\\system32>'];
+	let cy = 32;
+	for (const line of drawLines) {
+		if (cy + 10 > height - 6) break;
+		if (line.length > 0) {
+			canvas.drawText(line, 10, cy, 192, 192, 192, width - 20);
+		}
+		cy += 12;
+	}
+	return {
+		width,
+		height,
+		realWidth: width,
+		realHeight: height,
+		title,
+		consoleLines: drawLines,
+		hasPaintedSurface: true,
+		hasMenu: false,
+		hasStatusBar: false,
+		controlsCount: 0,
+		png: encodePngRgba(width, height, canvas.data),
+	};
+}
+
+async function warmSystemCatalogApp(spec, publicPreviewsDir) {
+	let resolvedProfile = null;
+	let bin = null;
+	for (const p of spec.profiles) {
+		const probeFs = createMemoryFs();
+		try {
+			const candidate = await ensureCatalogBinary(p, spec.exe, probeFs, { preferArch: 'x86' });
+			if (candidate && candidate.resolved.entry.arch === 'x86') {
+				resolvedProfile = p;
+				bin = candidate;
+				break;
+			}
+		} catch {
+			// Try next OS profile.
+		}
+	}
+	if (!bin || !resolvedProfile) {
+		return { appId: spec.id, status: 'not-found', error: `not in ${spec.profiles.join(',')}` };
+	}
+
+	const fs = createMemoryFs();
+	const ntKernel = new NtKernel(fs);
+	await ntKernel.init();
+
+	const bundleFiles = { [spec.exe]: bin.bytes };
+	for (const dllName of spec.companions ?? []) {
+		const dllBytes = companionCache.get(dllName.toLowerCase());
+		if (dllBytes) {
+			bundleFiles[dllName] = dllBytes;
+			const winSys = ntKernel.objectManager.windowsToPosix(`C:\\WINDOWS\\system32\\${dllName}`);
+			const ntSys = ntKernel.objectManager.windowsToPosix(`C:\\WINNT\\system32\\${dllName}`);
+			await ntKernel.fs.writeFileBytes(winSys, dllBytes);
+			await ntKernel.fs.writeFileBytes(ntSys, dllBytes);
+		}
+	}
+
+	const compatProfile = ['win95', 'win98', 'winme', 'winnt4', 'win2k', 'winxp', 'win7', 'win81', 'win10', 'win11'].includes(resolvedProfile)
+		? resolvedProfile
+		: 'win2k';
+	const hle = new X86HleKernel({
+		kernel: ntKernel,
+		commandLine: spec.exe,
+		compatProfile,
+		memoryMb: 64,
+		maxMemoryMb: 256,
+		callbacks: { onMessageBox: () => 1 },
+	});
+
+	await hle.loadBundle({
+		exeName: spec.exe,
+		files: bundleFiles,
+		cwd: resolvedProfile === 'win2k' ? 'C:\\WINNT\\system32' : 'C:\\WINDOWS\\system32',
+	});
+
+	const startMs = Date.now();
+	let totalInsns = 0;
+	let crashed = null;
+	let reachedIdle = false;
+	let extraPaintFrames = 0;
+	for (let frame = 0; frame < 40; frame++) {
+		if (Date.now() - startMs > 4500) break;
+		try {
+			const res = await hle.runFrame(1_500_000, 250);
+			totalInsns += res.instructions;
+			const tree = hle.getWindowTreeSnapshot();
+			const hasVisibleTop = tree.windows.some((w) => w.visible && w.parentHwnd === 0);
+			if (hle.win32.waitingForMessage && hasVisibleTop) {
+				reachedIdle = true;
+				extraPaintFrames++;
+				if (extraPaintFrames >= 4) break;
+			}
+			if (spec.console && totalInsns > 50_000 && hle.win32.waitingForConsoleInput) {
+				reachedIdle = true;
+				break;
+			}
+			if (res.exited || res.halted) break;
+		} catch (err) {
+			crashed = err instanceof Error ? err.message : String(err);
+			break;
+		}
+	}
+
+	const tree = hle.getWindowTreeSnapshot();
+	const isConsole = Boolean(spec.console || hle.loadedImage?.info.subsystem === 3);
+	const hasAnyWindow = tree.windows.some((w) => w.parentHwnd === 0);
+	if (!isConsole && !hasAnyWindow) {
+		return { appId: spec.id, status: crashed ? 'crash-no-window' : 'no-window', error: crashed };
+	}
+
+	const preview = isConsole
+		? renderConsolePreviewPng(hle, spec.displayName)
+		: renderAppPreviewPng(hle, tree, spec.displayName);
+	mkdirSync(publicPreviewsDir, { recursive: true });
+	const previewPath = join(publicPreviewsDir, `${spec.id}.png`);
+	writeFileSync(previewPath, preview.png);
+	const previewUrl = `/catalogs/previews/${encodeURIComponent(spec.id)}.png`;
+
+	const primary = selectPrimaryWin32Window(tree.windows) ?? tree.windows[0];
+	const titles = isConsole
+		? [preview.title]
+		: tree.windows.filter((w) => w.parentHwnd === 0 && w.text.trim().length > 0).map((w) => w.text.trim());
+	const title = isConsole ? preview.title : primary?.text?.trim() || spec.displayName;
+	const domPreview = isConsole
+		? { consoleLines: preview.consoleLines, clientW: preview.realWidth, clientH: preview.realHeight, hasPaintedSurface: false }
+		: extractDomPreview(tree, primary, preview.hasPaintedSurface);
+
+	return {
+		appId: spec.id,
+		status: crashed ? 'preview-only' : reachedIdle ? 'warm-idle' : 'warm-window',
+		painted: preview.hasPaintedSurface,
+		previewBytes: preview.png.byteLength,
+		entry: {
+			appId: spec.id,
+			displayName: spec.displayName,
+			osId: resolvedProfile,
+			versionId: resolvedProfile,
+			title,
+			windowTitles: titles,
+			width: preview.realWidth,
+			height: preview.realHeight,
+			geometry: { width: preview.realWidth, height: preview.realHeight },
+			hasMenu: preview.hasMenu,
+			hasStatusBar: preview.hasStatusBar,
+			controlsCount: preview.controlsCount,
+			hwndCount: isConsole ? 1 : tree.windows.length,
+			surfaceCount: preview.hasPaintedSurface ? 1 : 0,
+			previewUrl,
+			domPreview,
+			state: 'preview-only',
+			instructionsWarmed: totalInsns,
+		},
+	};
+}
+
 async function main() {
 	const args = process.argv.slice(2);
 	const doUpload = args.includes('--upload');
+	const systemOnly = args.includes('--system-only');
 	const outArg = args.find((a) => a.startsWith('--out='));
 	const appsArg = args.find((a) => a.startsWith('--apps='));
 	const showcaseArg = args.find((a) => a.startsWith('--showcase='));
 	const outDir = outArg ? resolve(outArg.slice('--out='.length)) : '/tmp/vibeos-app-snapshots';
+	const publicPreviewsDir = join(repoRoot, 'public/catalogs/previews');
+	const publicCatalogDest = join(repoRoot, 'public/catalogs/app-previews.json.br');
 
 	mkdirSync(join(outDir, 'previews'), { recursive: true });
 	mkdirSync(join(outDir, 'snapshots'), { recursive: true });
 
 	await loadCompanionDlls(outDir);
+
+	if (systemOnly) {
+		const existing = existsSync(publicCatalogDest)
+			? JSON.parse(brotliDecompressSync(readFileSync(publicCatalogDest)).toString('utf8'))
+			: { schemaVersion: 2, generatedAt: new Date().toISOString(), entries: {} };
+		let added = 0;
+		for (const spec of SYSTEM_CATALOG_APPS) {
+			try {
+				const res = await warmSystemCatalogApp(spec, publicPreviewsDir);
+				if (res.entry) {
+					existing.entries[spec.id] = res.entry;
+					added++;
+					console.log(
+						`  [sys:${res.status}${res.painted ? ':GDI' : ''}] ${spec.id} (${res.entry.osId}): title="${res.entry.title}" ${res.entry.width}x${res.entry.height} png=${res.previewBytes}B -> ${res.entry.previewUrl}`,
+					);
+				} else {
+					console.log(`  [sys:${res.status}] ${spec.id}: ${res.error ?? 'no window'}`);
+				}
+			} catch (err) {
+				console.log(`  [sys:error] ${spec.id}: ${err instanceof Error ? err.message : String(err)}`);
+			}
+		}
+		// Enrich flagship native-control apps with crisp domPreview metadata while preserving
+		// their existing PNG previewUrl and warm .vsnap.br snapshotUrl.
+		const NATIVE_DOM_ENRICH = [
+			{ id: 'calc', exe: 'calc.exe', profiles: ['win2k', 'winxp'] },
+			{ id: 'notepad', exe: 'notepad.exe', profiles: ['win2k', 'winxp'] },
+			{ id: 'taskmgr', exe: 'taskmgr.exe', profiles: ['win2k', 'winxp'] },
+			{ id: 'regedit', exe: 'regedit.exe', profiles: ['win2k', 'winxp'] },
+			{ id: 'charmap', exe: 'charmap.exe', profiles: ['win2k', 'winxp'], companions: ['getuname.dll'] },
+			{ id: 'winver', exe: 'winver.exe', profiles: ['win2k', 'winxp'] },
+		];
+		let enriched = 0;
+		for (const spec of NATIVE_DOM_ENRICH) {
+			if (!existing.entries[spec.id]) continue;
+			try {
+				const res = await warmSystemCatalogApp({ ...spec, displayName: existing.entries[spec.id].displayName }, join(outDir, 'previews'));
+				if (res.entry?.domPreview) {
+					existing.entries[spec.id].domPreview = res.entry.domPreview;
+					enriched++;
+					console.log(
+						`  [dom-enrich] ${spec.id}: menu=${res.entry.domPreview.menuItems?.length ?? 0} ctrls=${res.entry.domPreview.controls?.length ?? 0}`,
+					);
+				}
+			} catch {
+				// Keep existing entry untouched if enrichment fails.
+			}
+		}
+		existing.generatedAt = new Date().toISOString();
+		const catalogJson = JSON.stringify(existing);
+		const catalogBr = brotliCompressSync(Buffer.from(catalogJson, 'utf8'), {
+			params: { [zlibConst.BROTLI_PARAM_QUALITY]: 9 },
+		});
+		writeFileSync(publicCatalogDest, catalogBr);
+		console.log(`\nSystem pass done: ${added} system previews written to ${publicPreviewsDir}, ${enriched} native-control entries enriched with domPreview, merged into ${publicCatalogDest} (${Object.keys(existing.entries).length} total entries, ${catalogBr.byteLength}B)`);
+		return;
+	}
 
 	const indexBrPath = join(repoRoot, 'public/catalogs/apps-index.json.br');
 	const index = JSON.parse(brotliDecompressSync(readFileSync(indexBrPath)).toString('utf8'));

@@ -52,6 +52,7 @@ export interface GuestMouseMachineLike {
 	readonly cpu: { halted: boolean };
 	getScreenSize(): { width: number; height: number };
 	moveMouseDelta(dx: number, dy: number, buttons: number): void;
+	hasPendingMousePacket?(): boolean;
 }
 
 function readI16(ram: Uint8Array, off: number): number {
@@ -363,6 +364,7 @@ export class GuestKernelMouseSync {
 	private lastY: number | null = null;
 	private lastButtons = 0;
 	private pendingNudgeX = 0;
+	private pendingNudgeMs = -Infinity;
 	private pendingPreX = 0;
 	private pendingPreY = 0;
 	private hostDomCursorActive = true;
@@ -394,6 +396,7 @@ export class GuestKernelMouseSync {
 		this.lastY = null;
 		this.lastButtons = 0;
 		this.pendingNudgeX = 0;
+		this.pendingNudgeMs = -Infinity;
 		this.pendingPreX = 0;
 		this.pendingPreY = 0;
 	}
@@ -437,6 +440,7 @@ export class GuestKernelMouseSync {
 			// Cached location no longer matches (reboot, mode change, or relocation).
 			this.target = null;
 			this.pendingNudgeX = 0;
+			this.pendingNudgeMs = -Infinity;
 		}
 
 		// SandboXP check is O(1) so always run it immediately even between full scans.
@@ -524,6 +528,7 @@ export class GuestKernelMouseSync {
 			machine.moveMouseDelta(0, 0, mask);
 			this.lastButtons = mask;
 			this.pendingNudgeX = 0;
+			this.pendingNudgeMs = -Infinity;
 			return true;
 		}
 
@@ -533,16 +538,25 @@ export class GuestKernelMouseSync {
 		const nudgeX = tx > 0 ? 1 : -1;
 		const preX = target.kind === 'winxp-win32k' ? tx : tx - nudgeX;
 
-		// If the guest has not yet consumed an already-queued nudge of the same sign,
-		// update kernel RAM in place without queuing another delta packet so fast host
-		// pointer moves never accumulate +2/+3 overshoot.
+		// Only suppress a duplicate nudge when the hardware mouse queue still holds an unread
+		// packet from the previous nudge. Checking RAM coords alone permanently locks out mouse
+		// movement on winxp-win32k (where preX === tx so cur never changes) and whenever an
+		// earlier nudge was dropped during boot before auxReporting became true.
+		const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+		const hasPendingHw =
+			typeof machine.hasPendingMousePacket === 'function'
+				? machine.hasPendingMousePacket()
+				: false;
 		const cur = this.readCursor(ram);
+		const coordsStillPre =
+			target.kind === 'winxp-win32k' ||
+			(cur !== null && cur.x === this.pendingPreX && cur.y === this.pendingPreY);
 		const nudgeStillPending =
 			!btnChanged &&
+			hasPendingHw &&
 			this.pendingNudgeX === nudgeX &&
-			cur !== null &&
-			cur.x === this.pendingPreX &&
-			cur.y === this.pendingPreY;
+			coordsStillPre &&
+			now - this.pendingNudgeMs < 100;
 
 		this.writeKernelXY(ram, target, preX, ty);
 		this.pendingPreX = preX;
@@ -552,6 +566,7 @@ export class GuestKernelMouseSync {
 			machine.cpu.halted = false;
 		} else {
 			this.pendingNudgeX = nudgeX;
+			this.pendingNudgeMs = now;
 			machine.moveMouseDelta(nudgeX, 0, mask);
 		}
 
