@@ -116,6 +116,76 @@ function isPageNonZero(buf: Uint8Array, pageOffset: number): boolean {
 	return false;
 }
 
+// zeroes the pages of [start, end) that hold data, leaving pages that already read as zero
+// untouched: a page the guest never wrote is never committed by the host OS. Eight bytes
+// per compare when the view is 8-byte aligned (v !== 0 misses only -0, which 1 / v < 0 catches).
+function zeroDirtyPages(buf: Uint8Array, start: number, end: number): void {
+	const aligned = ((buf.byteOffset + start) & 7) === 0;
+	const f64 = aligned ? new Float64Array(buf.buffer, buf.byteOffset, buf.byteLength >>> 3) : null;
+	for (let off = start; off < end; off += SNAPSHOT_PAGE_SIZE) {
+		const pageEnd = Math.min(end, off + SNAPSHOT_PAGE_SIZE);
+		let dirty = false;
+		if (f64 && ((pageEnd - off) & 7) === 0) {
+			for (let i = off >>> 3, e = pageEnd >>> 3; i < e; i++) {
+				const v = f64[i];
+				if (v !== 0 || 1 / v < 0) {
+					dirty = true;
+					break;
+				}
+			}
+		} else {
+			for (let i = off; i < pageEnd; i++) {
+				if (buf[i] !== 0) {
+					dirty = true;
+					break;
+				}
+			}
+		}
+		if (dirty) buf.fill(0, off, pageEnd);
+	}
+}
+
+// Restores COUNT sparse [pageIdx u32, 4096 bytes] entries at POS into DST and zeroes
+// everything else; returns the position after them. Every entry is checked before DST is
+// touched. Pages saved in ascending order (saveVibeDosSnapshot writes them so) are copied
+// with only the gaps between them zeroed, and only where a gap holds data: a full
+// dst.fill(0) first wrote every byte of guest RAM, 90 ms and 128 to 210 MB of newly
+// committed memory for a 256 MB machine restoring winxp or win98.
+function restoreSparsePages(
+	dst: Uint8Array,
+	buf: Uint8Array,
+	view: DataView,
+	pos: number,
+	count: number,
+	label: string,
+): number {
+	let ascending = true;
+	let prevIdx = -1;
+	for (let i = 0, p = pos; i < count; i++, p += 4 + SNAPSHOT_PAGE_SIZE) {
+		if (p + 4 + SNAPSHOT_PAGE_SIZE > buf.byteLength) {
+			throw new Error(`Invalid vibeDOS snapshot: truncated ${label} page ${i}/${count}`);
+		}
+		const pageIdx = view.getUint32(p, true);
+		if (pageIdx * SNAPSHOT_PAGE_SIZE + SNAPSHOT_PAGE_SIZE > dst.byteLength) {
+			throw new Error(`Invalid vibeDOS snapshot: ${label} page index ${pageIdx} out of bounds`);
+		}
+		if (pageIdx <= prevIdx) ascending = false;
+		prevIdx = pageIdx;
+	}
+	if (!ascending) dst.fill(0);
+	let next = 0;
+	for (let i = 0; i < count; i++) {
+		const dstOff = view.getUint32(pos, true) * SNAPSHOT_PAGE_SIZE;
+		pos += 4;
+		if (ascending && dstOff > next) zeroDirtyPages(dst, next, dstOff);
+		dst.set(buf.subarray(pos, pos + SNAPSHOT_PAGE_SIZE), dstOff);
+		next = dstOff + SNAPSHOT_PAGE_SIZE;
+		pos += SNAPSHOT_PAGE_SIZE;
+	}
+	if (ascending && next < dst.byteLength) zeroDirtyPages(dst, next, dst.byteLength);
+	return pos;
+}
+
 function collectNonZeroPages(buf: Uint8Array): number[] {
 	const totalPages = Math.floor(buf.byteLength / SNAPSHOT_PAGE_SIZE);
 	const pages: number[] = [];
@@ -176,6 +246,12 @@ export function saveVibeDosSnapshot(machine: VibeDosMachine): Uint8Array {
 		svga: {
 			...svgaRaw,
 			palette: bytesToBase64(svgaRaw.palette),
+			hwCursor: svgaRaw.hwCursor
+				? {
+						...svgaRaw.hwCursor,
+						rgba: svgaRaw.hwCursor.rgba ? bytesToBase64(svgaRaw.hwCursor.rgba) : null,
+					}
+				: undefined,
 		},
 		ide: {
 			...ideRaw,
@@ -222,6 +298,11 @@ export function saveVibeDosSnapshot(machine: VibeDosMachine): Uint8Array {
 		hpet: machine.hpet.exportState(),
 		acpiPm: machine.acpiPm.exportState(),
 		ahci: machine.ahci ? machine.ahci.exportState() : null,
+		vmmDev: machine.vmmDev.exportState(),
+		hyperv: machine.hyperv.exportState(),
+		hvRefTscPage: machine.hvRefTscPage.exportState(),
+		hvApicAssistPage: machine.hvApicAssistPage.exportState(),
+		audio: machine.audio.exportState(),
 	};
 
 	const encoder = new TextEncoder();
@@ -338,41 +419,13 @@ export function restoreVibeDosSnapshot(machine: VibeDosMachine, buf: Uint8Array)
 	if (pos + 4 > buf.byteLength) throw new Error('Invalid vibeDOS snapshot: missing RAM page count');
 	const numRamPages = view.getUint32(pos, true);
 	pos += 4;
-	const ram = machine.memory.ram;
-	ram.fill(0);
-	for (let i = 0; i < numRamPages; i++) {
-		if (pos + 4 + SNAPSHOT_PAGE_SIZE > buf.byteLength) {
-			throw new Error(`Invalid vibeDOS snapshot: truncated RAM page ${i}/${numRamPages}`);
-		}
-		const pageIdx = view.getUint32(pos, true);
-		pos += 4;
-		const dstOff = pageIdx * SNAPSHOT_PAGE_SIZE;
-		if (dstOff + SNAPSHOT_PAGE_SIZE > ram.byteLength) {
-			throw new Error(`Invalid vibeDOS snapshot: RAM page index ${pageIdx} out of bounds`);
-		}
-		ram.set(buf.subarray(pos, pos + SNAPSHOT_PAGE_SIZE), dstOff);
-		pos += SNAPSHOT_PAGE_SIZE;
-	}
+	pos = restoreSparsePages(machine.memory.ram, buf, view, pos, numRamPages, 'RAM');
 
 	// 2. Restore sparse 4 KiB SVGA VRAM pages
 	if (pos + 4 > buf.byteLength) throw new Error('Invalid vibeDOS snapshot: missing SVGA VRAM page count');
 	const numVramPages = view.getUint32(pos, true);
 	pos += 4;
-	const vram = machine.svga.vram;
-	vram.fill(0);
-	for (let i = 0; i < numVramPages; i++) {
-		if (pos + 4 + SNAPSHOT_PAGE_SIZE > buf.byteLength) {
-			throw new Error(`Invalid vibeDOS snapshot: truncated SVGA VRAM page ${i}/${numVramPages}`);
-		}
-		const pageIdx = view.getUint32(pos, true);
-		pos += 4;
-		const dstOff = pageIdx * SNAPSHOT_PAGE_SIZE;
-		if (dstOff + SNAPSHOT_PAGE_SIZE > vram.byteLength) {
-			throw new Error(`Invalid vibeDOS snapshot: SVGA VRAM page index ${pageIdx} out of bounds`);
-		}
-		vram.set(buf.subarray(pos, pos + SNAPSHOT_PAGE_SIZE), dstOff);
-		pos += SNAPSHOT_PAGE_SIZE;
-	}
+	pos = restoreSparsePages(machine.svga.vram, buf, view, pos, numVramPages, 'SVGA VRAM');
 
 	// 3. Restore sparse 4 KiB VGA planar pages
 	if (pos + 4 > buf.byteLength) throw new Error('Invalid vibeDOS snapshot: missing VGA plane page count');
@@ -426,6 +479,12 @@ export function restoreVibeDosSnapshot(machine: VibeDosMachine, buf: Uint8Array)
 			{
 				...meta.svga,
 				palette: base64ToBytes(meta.svga.palette),
+				hwCursor: meta.svga.hwCursor
+					? {
+							...meta.svga.hwCursor,
+							rgba: meta.svga.hwCursor.rgba ? base64ToBytes(meta.svga.hwCursor.rgba) : null,
+						}
+					: undefined,
 			},
 			machine.memory,
 		);
@@ -508,6 +567,37 @@ export function restoreVibeDosSnapshot(machine: VibeDosMachine, buf: Uint8Array)
 		machine.acpiPm.importState(meta.acpiPm);
 	} else {
 		machine.acpiPm.reset();
+	}
+
+	// sections added 2026-12-11; snapshots without them get the power-on state, as before
+	if (meta.vmmDev) {
+		machine.vmmDev.importState(meta.vmmDev);
+	} else {
+		machine.vmmDev.reset();
+	}
+
+	if (meta.hyperv) {
+		machine.hyperv.importState(meta.hyperv);
+	} else {
+		machine.hyperv.reset();
+	}
+
+	if (meta.hvRefTscPage) {
+		machine.hvRefTscPage.importState(meta.hvRefTscPage);
+	} else {
+		machine.hvRefTscPage.reset();
+	}
+
+	if (meta.hvApicAssistPage) {
+		machine.hvApicAssistPage.importState(meta.hvApicAssistPage);
+	} else {
+		machine.hvApicAssistPage.reset();
+	}
+
+	if (meta.audio) {
+		machine.audio.importState(meta.audio);
+	} else {
+		machine.audio.reset();
 	}
 
 	if (machine.ahci) {
