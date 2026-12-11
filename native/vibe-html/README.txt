@@ -24,9 +24,14 @@ Render
   (VIBE_HTML_RASTER_THREADS=N overrides); output is identical for any thread count.
 
 Pixel diff against Chromium
-  Serve a build (python3 -m http.server 4461 in dist/), then in a browser slot:
-    node tooling/vibe-html-snapshot.mjs   static snapshots of the live desktop (DOM, CSS,
-                                          assets) in ~/.cache/vibenative-build/html/pages
+  Start a dev server (npx astro dev --port 4483 --ignore-lock), then in a browser slot:
+    node tooling/vibe-html-snapshot.mjs   static snapshots of the live desktop on the native
+                                          session (DOM, CSS, assets; canvases and iframes as
+                                          images) in ~/.cache/vibenative-build/html/pages:
+                                          desktop, appmenu, thunar, terminal, vibebox, winxp
     node tooling/vibe-html-diff.mjs       renders each snapshot with Chromium and vibe-html;
-                                          chrome.png, vibe.png, diff.png and report.json in
+                                          chrome.png, vibe.png, diff.png (over 32 in red),
+                                          diff-live.png and report.json in
                                           ~/.cache/vibenative-build/html/diff
+  node tooling/vibe-html-census.mjs lists the CSS properties, value functions, pseudo-classes
+  and at-rules the snapshots use, and the properties the engine does not name.
