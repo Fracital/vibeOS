@@ -1,0 +1,131 @@
+//! Local-first snapshot loading for instant resume.
+//!
+//! A .vds.br costs a full Brotli decode on every start (winxp.vds.br: 23 MB to 111 MB, about
+//! 290 ms on devbox), which alone breaks the 100 ms command-to-first-frame budget. The first
+//! run decodes once and keeps the raw VDS1 bytes in the cache directory, keyed by the source
+//! file's name, size and mtime; every later run maps that file read-only and hands the
+//! mapping to `Machine::restore`, which copies each page straight out of the page cache.
+//! Uncompressed .vds files are mapped directly. URLs are fetched once into the same cache.
+//!
+//! Cache directory: $VIBEBOX_CACHE, else $XDG_CACHE_HOME/vibebox, else ~/.cache/vibebox.
+
+use std::fs::File;
+use std::io::{Read, Write};
+use std::ops::Deref;
+use std::path::{Path, PathBuf};
+
+pub enum SnapBytes {
+	Mapped(memmap2::Mmap),
+	Owned(Vec<u8>),
+}
+
+impl Deref for SnapBytes {
+	type Target = [u8];
+	fn deref(&self) -> &[u8] {
+		match self {
+			SnapBytes::Mapped(m) => m,
+			SnapBytes::Owned(v) => v,
+		}
+	}
+}
+
+/// Where the bytes came from, for the startup timing line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+	/// raw .vds mapped in place
+	Mapped,
+	/// decoded copy from an earlier run, mapped
+	Cached,
+	/// decoded now (first run); the decoded copy was written to the cache
+	Decoded,
+}
+
+pub fn cache_dir() -> PathBuf {
+	if let Some(d) = std::env::var_os("VIBEBOX_CACHE") {
+		return PathBuf::from(d);
+	}
+	if let Some(d) = std::env::var_os("XDG_CACHE_HOME") {
+		return PathBuf::from(d).join("vibebox");
+	}
+	PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cache/vibebox")
+}
+
+fn map(path: &Path) -> Result<memmap2::Mmap, String> {
+	let f = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+	// SAFETY: cache files are written to a temporary name and renamed into place, so a mapped
+	// file is never truncated or rewritten underneath the mapping by vibebox itself
+	unsafe { memmap2::Mmap::map(&f) }.map_err(|e| format!("mmap {}: {e}", path.display()))
+}
+
+fn safe_name(s: &str) -> String {
+	let mut out = String::with_capacity(s.len());
+	for c in s.chars() {
+		let c = if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '_' };
+		if !(c == '_' && out.ends_with('_')) {
+			out.push(c);
+		}
+	}
+	out
+}
+
+/// Fetches a URL into the cache once (curl, as the pack cache does) and returns the local path.
+fn fetch(url: &str) -> Result<PathBuf, String> {
+	let dir = cache_dir().join("download");
+	let file = dir.join(safe_name(url.trim_start_matches("https://").trim_start_matches("http://")));
+	if file.exists() {
+		return Ok(file);
+	}
+	std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+	let tmp = file.with_extension(format!("{}.tmp", std::process::id()));
+	let ok = std::process::Command::new("curl")
+		.args(["-fsSL", "--retry", "3", "--connect-timeout", "15", "--max-time", "600", "-o"])
+		.arg(&tmp)
+		.arg(url)
+		.status()
+		.map(|s| s.success())
+		.unwrap_or(false);
+	if !ok || std::fs::rename(&tmp, &file).is_err() {
+		let _ = std::fs::remove_file(&tmp);
+		return Err(format!("cannot fetch {url}"));
+	}
+	Ok(file)
+}
+
+/// Loads a snapshot (path or URL, .vds or .vds.br) as raw VDS1 bytes.
+pub fn load(spec: &str) -> Result<(SnapBytes, Origin), String> {
+	let path = if spec.starts_with("http://") || spec.starts_with("https://") { fetch(spec)? } else { PathBuf::from(spec) };
+	if path.extension().and_then(|e| e.to_str()) != Some("br") {
+		return Ok((SnapBytes::Mapped(map(&path)?), Origin::Mapped));
+	}
+	let meta = std::fs::metadata(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+	let mtime = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos()).unwrap_or(0);
+	let stem = path.file_name().map(|f| f.to_string_lossy().trim_end_matches(".br").to_string()).unwrap_or_default();
+	let dir = cache_dir().join("states");
+	let cached = dir.join(format!("{}-{}-{}.vds", safe_name(stem.trim_end_matches(".vds")), meta.len(), mtime));
+	if let Ok(m) = map(&cached) {
+		return Ok((SnapBytes::Mapped(m), Origin::Cached));
+	}
+	let raw = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+	let mut out = Vec::with_capacity(raw.len() * 6);
+	brotli_decompressor::Decompressor::new(&raw[..], 1 << 16).read_to_end(&mut out).map_err(|e| format!("brotli: {e}"))?;
+	// a failed cache write only costs the decode again next time
+	if std::fs::create_dir_all(&dir).is_ok() {
+		let tmp = cached.with_extension(format!("vds.{}.tmp", std::process::id()));
+		let written = File::create(&tmp).and_then(|mut f| f.write_all(&out));
+		if written.is_err() || std::fs::rename(&tmp, &cached).is_err() {
+			let _ = std::fs::remove_file(&tmp);
+		} else {
+			// older decodes of the same snapshot name are stale once the source changed
+			let prefix = format!("{}-", safe_name(stem.trim_end_matches(".vds")));
+			if let Ok(rd) = std::fs::read_dir(&dir) {
+				for e in rd.flatten() {
+					let n = e.file_name().to_string_lossy().into_owned();
+					if n.starts_with(&prefix) && n.ends_with(".vds") && e.path() != cached {
+						let _ = std::fs::remove_file(e.path());
+					}
+				}
+			}
+		}
+	}
+	Ok((SnapBytes::Owned(out), Origin::Decoded))
+}
