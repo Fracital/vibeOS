@@ -12,6 +12,7 @@ import {
 	ntSuccess,
 	RegValueType,
 	type NtFileDispositionValue,
+	type NtFsStat,
 	type RegValue,
 } from '../types';
 import { GuestMemory, PEB_ADDR, TEB_ADDR } from './memory';
@@ -60,6 +61,7 @@ import { DirectDrawRuntime } from './directDraw';
 import { LiberNtDllPack, type LiberNtSystemProvider, type LiveWin32ProcessInfo } from './liberntDlls';
 import { ModernWin32DllPack, resolveApiSetDll } from './modernWin32Dlls';
 import { GuestFileReadCache } from './fileReadCache';
+import { DirectVfs, type DirectFile, type DirectVfsEntry, ERROR_ALREADY_EXISTS } from './directVfs';
 import { StartupApiPack, resolveHleExportAlias } from './startupApis';
 import { WinSecurityDllPack } from './winSecurityDlls';
 import { getWin32FallbackBehavior, type Win32FallbackBehavior, Win32FallbackWarningTracker } from './win32ApiCatalog';
@@ -1480,8 +1482,10 @@ export class Win32HleSubsystem {
 
 	// File handles: guest Win32 handle -> { ntHandle, posixPath, position }
 	private nextGuestFileHandle = 0x100;
-	private readonly fileHandles = new Map<number, { ntHandle: number; posixPath: string; position: number }>();
+	// direct: the VFS file object of a handle opened through the direct path (ntHandle 0)
+	private readonly fileHandles = new Map<number, { ntHandle: number; posixPath: string; position: number; direct?: DirectFile }>();
 	private fileReadCacheImpl: GuestFileReadCache | null = null;
+	private directVfsImpl: DirectVfs | null = null;
 	private startupApisImpl: StartupApiPack | null = null;
 
 	private get startupApis(): StartupApiPack {
@@ -1508,6 +1512,101 @@ export class Win32HleSubsystem {
 		return this.fileReadCacheImpl;
 	}
 
+	private get directVfs(): DirectVfs {
+		if (!this.directVfsImpl) this.directVfsImpl = new DirectVfs(this.kernel.fs);
+		return this.directVfsImpl;
+	}
+
+	// WIN32_FIND_DATA (A: 320 bytes, W: 592) for one directory entry
+	private writeFindData(lpData: number, entry: DirectVfsEntry, isWide: boolean): void {
+		if (lpData === 0) return;
+		this.mem.zero(lpData, isWide ? 592 : 320);
+		this.mem.writeU32(lpData + 0, entry.isDirectory ? 0x10 : 0x80);
+		const ms = entry.mtimeMs > 0 ? entry.mtimeMs : Date.now();
+		const ft = (BigInt(Math.floor(ms)) + 11644473600000n) * 10000n;
+		this.mem.writeU64(lpData + 4, ft); // ftCreationTime
+		this.mem.writeU64(lpData + 12, ft); // ftLastAccessTime
+		this.mem.writeU64(lpData + 20, ft); // ftLastWriteTime
+		this.mem.writeU32(lpData + 28, Math.floor(entry.size / 0x1_0000_0000) >>> 0);
+		this.mem.writeU32(lpData + 32, entry.size >>> 0);
+		this.writeStr(lpData + 44, entry.name, isWide, 260);
+	}
+
+	// WIN32_FILE_ATTRIBUTE_DATA (36 bytes)
+	private writeFileAttributeData(lpInfo: number, st: NtFsStat): void {
+		if (lpInfo === 0) return;
+		this.mem.zero(lpInfo, 36);
+		this.mem.writeU32(lpInfo + 0, st.isDirectory ? 0x10 : 0x80);
+		const ft = BigInt(Math.floor(st.mtimeMs || Date.now())) * 10000n + 116444736000000000n;
+		const lo = Number(ft & 0xffff_ffffn) >>> 0;
+		const hi = Number((ft >> 32n) & 0xffff_ffffn) >>> 0;
+		for (const off of [4, 12, 20]) {
+			this.mem.writeU32(lpInfo + off, lo);
+			this.mem.writeU32(lpInfo + off + 4, hi);
+		}
+		const sz = st.size ?? 0;
+		this.mem.writeU32(lpInfo + 28, Math.floor(sz / 0x1_0000_0000) >>> 0);
+		this.mem.writeU32(lpInfo + 32, sz >>> 0);
+	}
+
+	// FindFirstFile pattern split into the directory and a matcher for its entries
+	private findPattern(winPath: string): { dirPosix: string; match: (name: string) => boolean } | null {
+		const normWin = winPath.replace(/\//g, '\\');
+		if (!normWin.includes('*') && !normWin.includes('?')) return null;
+		const lastSlash = normWin.lastIndexOf('\\');
+		const dirWin = lastSlash >= 0 ? normWin.slice(0, lastSlash + 1) : this.currentDir.endsWith('\\') ? this.currentDir : `${this.currentDir}\\`;
+		const pattern = lastSlash >= 0 ? normWin.slice(lastSlash + 1) : normWin;
+		if (pattern === '*' || pattern === '*.*') return { dirPosix: this.kernel.objectManager.windowsToPosix(dirWin), match: () => true };
+		const re = new RegExp(`^${pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')}$`, 'i');
+		return { dirPosix: this.kernel.objectManager.windowsToPosix(dirWin), match: (name) => re.test(name) };
+	}
+
+	// FindFirstFile answered from the direct VFS caches; null when a cache misses
+	private findFirstCached(winPath: string): DirectVfsEntry[] | null {
+		const pat = this.findPattern(winPath);
+		if (pat) {
+			const entries = this.directVfs.listSync(pat.dirPosix);
+			if (entries === undefined) return null;
+			return (entries ?? []).filter((e) => pat.match(e.name));
+		}
+		const normWin = winPath.replace(/\//g, '\\');
+		const st = this.directVfs.statSync(this.kernel.objectManager.windowsToPosix(normWin));
+		// a miss may still match another spelling, which only the async resolve finds
+		if (!st) return null;
+		const name = normWin.split('\\').filter(Boolean).pop() ?? normWin;
+		return [{ name, isDirectory: st.isDirectory, size: st.size, mtimeMs: st.mtimeMs ?? 0 }];
+	}
+
+	private async findFirstEntries(winPath: string): Promise<DirectVfsEntry[]> {
+		const pat = this.findPattern(winPath);
+		if (pat) return ((await this.directVfs.list(pat.dirPosix)) ?? []).filter((e) => pat.match(e.name));
+		const normWin = winPath.replace(/\//g, '\\');
+		const found = await this.directVfs.resolve(this.kernel.objectManager.windowsToPosix(normWin));
+		if (!found) return [];
+		const name = found.posixPath.slice(found.posixPath.lastIndexOf('/') + 1) || normWin;
+		return [{ name, isDirectory: found.stat.isDirectory, size: found.stat.size, mtimeMs: found.stat.mtimeMs ?? 0 }];
+	}
+
+	private finishFindFirst(cpu: X86Cpu, entries: DirectVfsEntry[], lpData: number, isWide: boolean): void {
+		if (entries.length === 0) {
+			this.mem.setLastError(2); // ERROR_FILE_NOT_FOUND
+			this.returnStdcall(cpu, INVALID_HANDLE_U32, 2);
+			return;
+		}
+		this.writeFindData(lpData, entries[0], isWide);
+		const handle = this.nextFindHandle;
+		this.nextFindHandle += 4;
+		this.findHandles.set(handle, { entries, index: 1 });
+		this.mem.setLastError(0);
+		this.returnStdcall(cpu, handle, 2);
+	}
+
+	// size of a disk file handle, from the direct file object when it has one
+	private async fileHandleSize(rec: { posixPath: string; direct?: DirectFile }): Promise<number> {
+		if (rec.direct) return rec.direct.size;
+		return (await this.directVfs.stat(rec.posixPath))?.size ?? 0;
+	}
+
 	// ReadFile on a disk file whose bytes are already cached, without a Promise;
 	// false leaves the call to the async handler (console, pipes, cold files)
 	private tryReadFileSync(cpu: X86Cpu): boolean {
@@ -1516,7 +1615,10 @@ export class Win32HleSubsystem {
 		if (!rec || this.isConsoleInputHandle(hFile) || this.pipes.isPipeOrDeviceHandle(hFile)) return false;
 		const lpOverlapped = this.readArg(cpu, 4);
 		if (lpOverlapped !== 0) return false;
-		const res = this.fileReadCache.tryReadSync(rec.posixPath, rec.position, this.readArg(cpu, 2));
+		const directData = rec.direct ? this.directVfs.readSync(rec.direct, rec.position, this.readArg(cpu, 2)) : null;
+		const res = rec.direct
+			? directData && { data: directData, bytesRead: directData.byteLength }
+			: this.fileReadCache.tryReadSync(rec.posixPath, rec.position, this.readArg(cpu, 2));
 		if (!res) return false;
 		const lpRead = this.readArg(cpu, 3);
 		if (res.bytesRead > 0) {
@@ -4702,6 +4804,68 @@ export class Win32HleSubsystem {
 		switch (fn) {
 			case 'ReadFile':
 				return this.tryReadFileSync(cpu);
+			case 'GetFileAttributesA':
+			case 'GetFileAttributesW': {
+				const st = this.directVfs.statSync(this.kernel.objectManager.windowsToPosix(this.readStr(this.readArg(cpu, 0), fn === 'GetFileAttributesW')));
+				if (!st) return false;
+				this.returnStdcall(cpu, st.isDirectory ? 0x10 : 0x80, 1);
+				return true;
+			}
+			case 'GetFileAttributesExA':
+			case 'GetFileAttributesExW': {
+				const st = this.directVfs.statSync(this.kernel.objectManager.windowsToPosix(this.readStr(this.readArg(cpu, 0), fn === 'GetFileAttributesExW')));
+				if (!st) return false;
+				this.writeFileAttributeData(this.readArg(cpu, 2), st);
+				this.returnStdcall(cpu, 1, 3);
+				return true;
+			}
+			case 'FindFirstFileA':
+			case 'FindFirstFileW': {
+				const entries = this.findFirstCached(this.readStr(this.readArg(cpu, 0), fn === 'FindFirstFileW'));
+				if (!entries) return false;
+				this.finishFindFirst(cpu, entries, this.readArg(cpu, 1), fn === 'FindFirstFileW');
+				return true;
+			}
+			case 'FindNextFileA':
+			case 'FindNextFileW': {
+				const rec = this.findHandles.get(this.readArg(cpu, 0) >>> 0);
+				if (!rec || rec.index >= rec.entries.length) {
+					this.mem.setLastError(18); // ERROR_NO_MORE_FILES
+					this.returnStdcall(cpu, 0, 2);
+					return true;
+				}
+				this.writeFindData(this.readArg(cpu, 1), rec.entries[rec.index++], fn === 'FindNextFileW');
+				this.mem.setLastError(0);
+				this.returnStdcall(cpu, 1, 2);
+				return true;
+			}
+			case 'FindClose':
+				this.findHandles.delete(this.readArg(cpu, 0));
+				this.returnStdcall(cpu, 1, 1);
+				return true;
+			case 'GetFileSize': {
+				const rec = this.fileHandles.get(this.readArg(cpu, 0));
+				if (!rec?.direct) return false;
+				const lpHigh = this.readArg(cpu, 1);
+				if (lpHigh !== 0) this.mem.writeU32(lpHigh, Math.floor(rec.direct.size / 0x1_0000_0000) >>> 0);
+				this.returnStdcall(cpu, rec.direct.size >>> 0, 2);
+				return true;
+			}
+			case 'SetFilePointer': {
+				const rec = this.fileHandles.get(this.readArg(cpu, 0));
+				if (!rec?.direct) return false;
+				const dist = this.readArg(cpu, 1) | 0;
+				const lpHigh = this.readArg(cpu, 2);
+				const method = this.readArg(cpu, 3);
+				const high = lpHigh !== 0 ? this.mem.readU32(lpHigh) | 0 : dist < 0 ? -1 : 0;
+				const move = high * 0x1_0000_0000 + (dist >>> 0);
+				const origin = method === 1 ? rec.position : method === 2 ? rec.direct.size : 0;
+				rec.position = Math.max(0, origin + (lpHigh !== 0 ? move : dist));
+				if (lpHigh !== 0) this.mem.writeU32(lpHigh, Math.floor(rec.position / 0x1_0000_0000) >>> 0);
+				this.mem.setLastError(0);
+				this.returnStdcall(cpu, rec.position >>> 0, 4);
+				return true;
+			}
 			case 'GetLastError':
 				this.returnStdcall(cpu, this.mem.getLastError(), 0);
 				return true;
@@ -6499,7 +6663,10 @@ export class Win32HleSubsystem {
 					this.returnStdcall(cpu, 0xffff_ffff, 3);
 					return;
 				}
-				const res = await this.fileReadCache.read(rec.posixPath, rec.position, uBytes);
+				const directData = rec.direct ? await this.directVfs.read(rec.direct, rec.position, uBytes) : null;
+				const res = directData
+					? { data: directData, bytesRead: directData.byteLength }
+					: await this.fileReadCache.read(rec.posixPath, rec.position, uBytes);
 				if (!res) {
 					this.returnStdcall(cpu, 0xffff_ffff, 3);
 					return;
@@ -6524,6 +6691,13 @@ export class Win32HleSubsystem {
 				}
 				try {
 					const chunk = uBytes > 0 ? this.mem.readBytes(lpBuffer, uBytes) : new Uint8Array(0);
+					if (rec.direct) {
+						// a zero-byte _lwrite truncates the file at the current position
+						if (uBytes === 0) await this.directVfs.truncate(rec.direct, rec.position);
+						else rec.position += await this.directVfs.write(rec.direct, rec.position, chunk);
+						this.returnStdcall(cpu, chunk.byteLength >>> 0, 3);
+						return;
+					}
 					let existing: Uint8Array;
 					try {
 						existing = await this.kernel.fs.readFileBytes(rec.posixPath);
@@ -6552,13 +6726,7 @@ export class Win32HleSubsystem {
 					this.returnStdcall(cpu, 0xffff_ffff, 3);
 					return;
 				}
-				let size = 0;
-				try {
-					const st = await this.kernel.fs.stat(rec.posixPath);
-					size = st.size;
-				} catch {
-					// Keep 0
-				}
+				const size = await this.fileHandleSize(rec);
 				let next = rec.position;
 				if (origin === 0) next = offset;
 				else if (origin === 1) next = rec.position + offset;
@@ -6572,7 +6740,8 @@ export class Win32HleSubsystem {
 				const hFile = this.readArg(cpu, 0);
 				const rec = this.fileHandles.get(hFile);
 				if (rec) {
-					this.kernel.NtClose(rec.ntHandle);
+					if (rec.direct) this.directVfs.release(rec.direct);
+					else this.kernel.NtClose(rec.ntHandle);
 					this.fileHandles.delete(hFile);
 					this.returnStdcall(cpu, 0, 1);
 				} else {
@@ -6759,6 +6928,13 @@ export class Win32HleSubsystem {
 					return;
 				}
 
+				if (rec.direct) {
+					const written = await this.directVfs.write(rec.direct, rec.position, data);
+					rec.position += written;
+					if (lpWritten !== 0) this.mem.writeU32(lpWritten, written);
+					this.returnStdcall(cpu, 1, 5);
+					return;
+				}
 				const res = await this.kernel.NtWriteFile(rec.ntHandle, data, rec.position);
 				if (!ntSuccess(res.status)) {
 					this.mem.setLastError(5); // ERROR_ACCESS_DENIED
@@ -6851,9 +7027,11 @@ export class Win32HleSubsystem {
 					return;
 				}
 
-				const res =
-					(await this.fileReadCache.read(rec.posixPath, rec.position, nBytes)) ??
-					(await this.kernel.NtReadFile(rec.ntHandle, nBytes, rec.position));
+				const directData = rec.direct ? await this.directVfs.read(rec.direct, rec.position, nBytes) : null;
+				const res = directData
+					? { data: directData, bytesRead: directData.byteLength }
+					: (await this.fileReadCache.read(rec.posixPath, rec.position, nBytes)) ??
+						(await this.kernel.NtReadFile(rec.ntHandle, nBytes, rec.position));
 				if (res.bytesRead > 0) {
 					this.mem.writeBytes(lpBuffer, res.data);
 					rec.position += res.bytesRead;
@@ -6868,6 +7046,7 @@ export class Win32HleSubsystem {
 				const lpFileName = this.readArg(cpu, 0);
 				const dwDesiredAccess = this.readArg(cpu, 1);
 				const dwCreationDisposition = this.readArg(cpu, 4);
+				const dwFlagsAndAttributes = this.readArg(cpu, 5) >>> 0;
 
 				const rawPath = this.readStr(lpFileName, fn === 'CreateFileW');
 				const deviceHandle = this.pipes.openDevice(rawPath);
@@ -6881,26 +7060,27 @@ export class Win32HleSubsystem {
 					resolvedPath.kind === 'extended-file' || resolvedPath.kind === 'unc' || resolvedPath.kind === 'file'
 						? resolvedPath.normalizedPath
 						: rawPath;
-				const disp = mapCreateFileDisposition(dwCreationDisposition);
-				const access = dwDesiredAccess || NtAccessMask.GENERIC_READ;
-
 				const cwdPosix = this.kernel.objectManager.windowsToPosix(this.currentDir);
-				const res = await this.kernel.NtCreateFile(path, access, disp, false, cwdPosix);
-				if (!ntSuccess(res.status)) {
-					this.mem.setLastError(2); // ERROR_FILE_NOT_FOUND
+				// the path resolves once to a VFS file object that ReadFile and WriteFile use
+				// directly; directories open only for reading unless FILE_FLAG_BACKUP_SEMANTICS
+				const wantsWrite = (dwDesiredAccess & (0x4000_0000 | 0x1000_0000 | 0x2 | 0x4)) !== 0;
+				const backupSemantics = (dwFlagsAndAttributes & 0x0200_0000) !== 0;
+				const opened = await this.directVfs.open(
+					this.kernel.objectManager.windowsToPosix(path, cwdPosix),
+					wantsWrite && !backupSemantics,
+					dwCreationDisposition >>> 0,
+				);
+				if ('error' in opened) {
+					this.mem.setLastError(opened.error);
 					this.returnStdcall(cpu, INVALID_HANDLE_U32, 7);
 					return;
 				}
-
 				const guestHandle = this.nextGuestFileHandle;
 				this.nextGuestFileHandle += 4;
-				// NtCreateFile matches names case-insensitively (Cave Story opens data\stage\ for
-				// data/Stage/); keep the path it opened so GetFileSize, SetFilePointer and ReadFile
-				// see that file instead of an empty miss on the requested spelling
-				const opened = this.kernel.objectManager.handles.get<{ posixPath?: string }>(res.handle)?.object.posixPath;
-				const posixPath = opened ?? this.kernel.objectManager.windowsToPosix(path, cwdPosix);
-				this.fileHandles.set(guestHandle, { ntHandle: res.handle, posixPath, position: 0 });
-				this.mem.setLastError(0);
+				// opened.posixPath is the stored spelling (Cave Story opens data\stage\ for data/Stage/)
+				this.fileHandles.set(guestHandle, { ntHandle: 0, posixPath: opened.posixPath, position: 0, direct: opened.file });
+				const disp = dwCreationDisposition >>> 0;
+				this.mem.setLastError(opened.existed && (disp === OPEN_ALWAYS || disp === CREATE_ALWAYS) ? ERROR_ALREADY_EXISTS : 0);
 				this.returnStdcall(cpu, guestHandle, 7);
 				return;
 			}
@@ -6909,7 +7089,8 @@ export class Win32HleSubsystem {
 				const hObject = this.readArg(cpu, 0);
 				const rec = this.fileHandles.get(hObject);
 				if (rec) {
-					this.kernel.NtClose(rec.ntHandle);
+					if (rec.direct) this.directVfs.release(rec.direct);
+					else this.kernel.NtClose(rec.ntHandle);
 					this.fileHandles.delete(hObject);
 					this.returnStdcall(cpu, 1, 1);
 					return;
@@ -7012,14 +7193,7 @@ export class Win32HleSubsystem {
 					this.returnStdcall(cpu, INVALID_HANDLE_U32, 4);
 					return;
 				}
-				let fileSize = 0;
-				try {
-					if (await this.kernel.fs.exists(rec.posixPath)) {
-						fileSize = (await this.kernel.fs.stat(rec.posixPath)).size;
-					}
-				} catch {
-					// Ignore stat errors
-				}
+				const fileSize = await this.fileHandleSize(rec);
 				let newPos = rec.position;
 				if (dwMoveMethod === 0) newPos = lDistanceToMove; // FILE_BEGIN
 				else if (dwMoveMethod === 1) newPos = rec.position + lDistanceToMove; // FILE_CURRENT
@@ -7039,15 +7213,8 @@ export class Win32HleSubsystem {
 					this.returnStdcall(cpu, INVALID_HANDLE_U32, 2);
 					return;
 				}
-				let size = 0;
-				try {
-					if (await this.kernel.fs.exists(rec.posixPath)) {
-						size = (await this.kernel.fs.stat(rec.posixPath)).size;
-					}
-				} catch {
-					// Ignore
-				}
-				if (lpFileSizeHigh !== 0) this.mem.writeU32(lpFileSizeHigh, 0);
+				const size = await this.fileHandleSize(rec);
+				if (lpFileSizeHigh !== 0) this.mem.writeU32(lpFileSizeHigh, Math.floor(size / 0x1_0000_0000) >>> 0);
 				this.returnStdcall(cpu, size >>> 0, 2);
 				return;
 			}
@@ -7061,14 +7228,7 @@ export class Win32HleSubsystem {
 					this.returnStdcall(cpu, 0, 2);
 					return;
 				}
-				let size = 0;
-				try {
-					if (await this.kernel.fs.exists(rec.posixPath)) {
-						size = (await this.kernel.fs.stat(rec.posixPath)).size;
-					}
-				} catch {
-					// Ignore
-				}
+				const size = await this.fileHandleSize(rec);
 				this.mem.writeU32(lpFileSize, size >>> 0);
 				this.mem.writeU32(lpFileSize + 4, Math.floor(size / 0x1_0000_0000) >>> 0);
 				this.returnStdcall(cpu, 1, 2);
@@ -7079,15 +7239,10 @@ export class Win32HleSubsystem {
 			case 'GetFileAttributesW': {
 				const lpFileName = this.readArg(cpu, 0);
 				const path = this.readStr(lpFileName, fn === 'GetFileAttributesW');
-				const posix = this.kernel.objectManager.windowsToPosix(path);
-				try {
-					if (await this.kernel.fs.exists(posix)) {
-						const st = await this.kernel.fs.stat(posix);
-						this.returnStdcall(cpu, st.isDirectory ? 0x10 : 0x80, 1);
-						return;
-					}
-				} catch {
-					// Ignore
+				const found = await this.directVfs.resolve(this.kernel.objectManager.windowsToPosix(path));
+				if (found) {
+					this.returnStdcall(cpu, found.stat.isDirectory ? 0x10 : 0x80, 1);
+					return;
 				}
 				this.mem.setLastError(2);
 				this.returnStdcall(cpu, INVALID_HANDLE_U32, 1);
@@ -7100,31 +7255,11 @@ export class Win32HleSubsystem {
 				const lpFileName = this.readArg(cpu, 0);
 				const lpFileInfo = this.readArg(cpu, 2);
 				const path = this.readStr(lpFileName, isWide);
-				const posix = this.kernel.objectManager.windowsToPosix(path);
-				try {
-					if (await this.kernel.fs.exists(posix)) {
-						const st = await this.kernel.fs.stat(posix);
-						if (lpFileInfo !== 0) {
-							this.mem.zero(lpFileInfo, 36);
-							this.mem.writeU32(lpFileInfo + 0, st.isDirectory ? 0x10 : 0x80);
-							const ft = BigInt(Math.floor(st.mtimeMs || Date.now())) * 10000n + 116444736000000000n;
-							const lo = Number(ft & 0xffff_ffffn) >>> 0;
-							const hi = Number((ft >> 32n) & 0xffff_ffffn) >>> 0;
-							this.mem.writeU32(lpFileInfo + 4, lo);
-							this.mem.writeU32(lpFileInfo + 8, hi);
-							this.mem.writeU32(lpFileInfo + 12, lo);
-							this.mem.writeU32(lpFileInfo + 16, hi);
-							this.mem.writeU32(lpFileInfo + 20, lo);
-							this.mem.writeU32(lpFileInfo + 24, hi);
-							const sz = st.size ?? 0;
-							this.mem.writeU32(lpFileInfo + 28, Math.floor(sz / 0x1_0000_0000) >>> 0);
-							this.mem.writeU32(lpFileInfo + 32, sz >>> 0);
-						}
-						this.returnStdcall(cpu, 1, 3);
-						return;
-					}
-				} catch {
-					// Ignore
+				const found = await this.directVfs.resolve(this.kernel.objectManager.windowsToPosix(path));
+				if (found) {
+					this.writeFileAttributeData(lpFileInfo, found.stat);
+					this.returnStdcall(cpu, 1, 3);
+					return;
 				}
 				this.mem.setLastError(2);
 				this.returnStdcall(cpu, 0, 3);
@@ -11115,15 +11250,10 @@ export class Win32HleSubsystem {
 					this.returnStdcall(cpu, 0, 2);
 					return;
 				}
-				let size = 0;
-				try {
-					const st = await this.kernel.fs.stat(rec.posixPath);
-					size = st.size;
-				} catch {
-					// Keep 0
-				}
+				const size = await this.fileHandleSize(rec);
 				this.mem.zero(lpInfo, 52);
-				this.mem.writeU32(lpInfo + 0, 0x80); // FILE_ATTRIBUTE_NORMAL
+				this.mem.writeU32(lpInfo + 0, rec.direct?.isDirectory ? 0x10 : 0x80);
+				this.mem.writeU32(lpInfo + 32, Math.floor(size / 0x1_0000_0000) >>> 0); // nFileSizeHigh
 				this.mem.writeU32(lpInfo + 36, size >>> 0); // nFileSizeLow
 				this.mem.writeU32(lpInfo + 40, 1); // nNumberOfLinks
 				this.returnStdcall(cpu, 1, 2);
@@ -11131,121 +11261,37 @@ export class Win32HleSubsystem {
 			}
 
 			case 'SetEndOfFile': {
+				const rec = this.fileHandles.get(this.readArg(cpu, 0));
+				if (rec?.direct) await this.directVfs.truncate(rec.direct, rec.position);
 				this.returnStdcall(cpu, 1, 1);
 				return;
 			}
 
 			case 'FindFirstFileA':
 			case 'FindFirstFileW': {
+				// one directory listing through the direct VFS; FindNextFile walks the copy
 				const isWide = fn === 'FindFirstFileW';
-				const lpFileName = this.readArg(cpu, 0);
-				const lpData = this.readArg(cpu, 1);
-				const winPath = this.readStr(lpFileName, isWide);
-				const writeFindEntry = (
-					entry: { name: string; isDirectory: boolean; size: number; mtimeMs: number },
-				): void => {
-					const structSize = isWide ? 592 : 320;
-					if (lpData === 0) return;
-					this.mem.zero(lpData, structSize);
-					this.mem.writeU32(lpData + 0, entry.isDirectory ? 0x10 : 0x80);
-					// Convert mtimeMs (Unix epoch) to Windows FILETIME (100ns intervals since 1601-01-01)
-					const ms = entry.mtimeMs > 0 ? entry.mtimeMs : Date.now();
-					const ft = (BigInt(Math.floor(ms)) + 11644473600000n) * 10000n;
-					this.mem.writeU64(lpData + 4, ft); // ftCreationTime
-					this.mem.writeU64(lpData + 12, ft); // ftLastAccessTime
-					this.mem.writeU64(lpData + 20, ft); // ftLastWriteTime
-					this.mem.writeU32(lpData + 28, Math.floor(entry.size / 0x1_0000_0000) >>> 0);
-					this.mem.writeU32(lpData + 32, entry.size >>> 0);
-					this.writeStr(lpData + 44, entry.name, isWide, 260);
-				};
+				const winPath = this.readStr(this.readArg(cpu, 0), isWide);
+				let entries: DirectVfsEntry[] = [];
 				try {
-					const normWin = winPath.replace(/\//g, '\\');
-					const hasWild = normWin.includes('*') || normWin.includes('?');
-					const matched: Array<{ name: string; isDirectory: boolean; size: number; mtimeMs: number }> = [];
-					if (hasWild) {
-						const lastSlash = normWin.lastIndexOf('\\');
-						const dirWin = lastSlash >= 0 ? normWin.slice(0, lastSlash + 1) : (this.currentDir.endsWith('\\') ? this.currentDir : `${this.currentDir}\\`);
-						const pattern = lastSlash >= 0 ? normWin.slice(lastSlash + 1) : normWin;
-						const regexStr =
-							'^' +
-							pattern
-								.replace(/[.+^${}()|[\]\\]/g, '\\$&')
-								.replace(/\*/g, '.*')
-								.replace(/\?/g, '.') +
-							'$';
-						const re = new RegExp(regexStr, 'i');
-						const dirPosix = this.kernel.objectManager.windowsToPosix(dirWin);
-						const names = await this.kernel.fs.readdir(dirPosix);
-						for (const name of names) {
-							if (!re.test(name)) continue;
-							const childPosix = dirPosix === '/' ? `/${name}` : `${dirPosix}/${name}`;
-							try {
-								const st = await this.kernel.fs.stat(childPosix);
-								matched.push({
-									name,
-									isDirectory: st.isDirectory,
-									size: st.size,
-									mtimeMs: st.mtimeMs ?? 0,
-								});
-							} catch {
-								matched.push({ name, isDirectory: false, size: 0, mtimeMs: 0 });
-							}
-						}
-					} else {
-						const posixPath = this.kernel.objectManager.windowsToPosix(normWin);
-						if (await this.kernel.fs.exists(posixPath)) {
-							const st = await this.kernel.fs.stat(posixPath);
-							const base = normWin.split('\\').filter(Boolean).pop() ?? normWin;
-							matched.push({
-								name: base,
-								isDirectory: st.isDirectory,
-								size: st.size,
-								mtimeMs: st.mtimeMs ?? 0,
-							});
-						}
-					}
-					if (matched.length > 0) {
-						writeFindEntry(matched[0]);
-						const handle = this.nextFindHandle;
-						this.nextFindHandle += 4;
-						this.findHandles.set(handle, { entries: matched, index: 1 });
-						this.mem.setLastError(0);
-						this.returnStdcall(cpu, handle, 2);
-						return;
-					}
+					entries = await this.findFirstEntries(winPath);
 				} catch {
-					// Not found
+					// unreadable directory: reported as not found
 				}
-				this.mem.setLastError(2); // ERROR_FILE_NOT_FOUND
-				this.returnStdcall(cpu, INVALID_HANDLE_U32, 2);
+				this.finishFindFirst(cpu, entries, this.readArg(cpu, 1), isWide);
 				return;
 			}
 
 			case 'FindNextFileA':
 			case 'FindNextFileW': {
 				const isWide = fn === 'FindNextFileW';
-				const hFind = this.readArg(cpu, 0) >>> 0;
-				const lpData = this.readArg(cpu, 1);
-				const rec = this.findHandles.get(hFind);
+				const rec = this.findHandles.get(this.readArg(cpu, 0) >>> 0);
 				if (!rec || rec.index >= rec.entries.length) {
 					this.mem.setLastError(18); // ERROR_NO_MORE_FILES
 					this.returnStdcall(cpu, 0, 2);
 					return;
 				}
-				const entry = rec.entries[rec.index++];
-				const structSize = isWide ? 592 : 320;
-				if (lpData !== 0) {
-					this.mem.zero(lpData, structSize);
-					this.mem.writeU32(lpData + 0, entry.isDirectory ? 0x10 : 0x80);
-					const ms = entry.mtimeMs > 0 ? entry.mtimeMs : Date.now();
-					const ft = (BigInt(Math.floor(ms)) + 11644473600000n) * 10000n;
-					this.mem.writeU64(lpData + 4, ft);
-					this.mem.writeU64(lpData + 12, ft);
-					this.mem.writeU64(lpData + 20, ft);
-					this.mem.writeU32(lpData + 28, Math.floor(entry.size / 0x1_0000_0000) >>> 0);
-					this.mem.writeU32(lpData + 32, entry.size >>> 0);
-					this.writeStr(lpData + 44, entry.name, isWide, 260);
-				}
+				this.writeFindData(this.readArg(cpu, 1), rec.entries[rec.index++], isWide);
 				this.mem.setLastError(0);
 				this.returnStdcall(cpu, 1, 2);
 				return;

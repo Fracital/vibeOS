@@ -748,6 +748,45 @@ export class CatalogShadowFs implements NtFsLike {
 		return [...byLower.values()].sort((a, b) => a.name.localeCompare(b.name));
 	}
 
+	// a directory's entries with sizes and times in one call (the Win32 HLE direct VFS
+	// path): catalog and overlay entries come from the in-memory index, and only names
+	// that exist in the backing fs alone are stat'ed there, all at once
+	async listDirWithStats(path: string): Promise<Array<{ name: string; isDirectory: boolean; size: number; mtimeMs: number }>> {
+		const { vfsPath, relPath } = this.resolveTargetPath(path);
+		const out = new Map<string, { name: string; isDirectory: boolean; size: number; mtimeMs: number }>();
+		if (relPath !== null) {
+			// catalog mtimes are Unix seconds
+			for (const e of this.listDirectoryWithMetadata(vfsPath)) {
+				const mtimeMs = e.mtime > 0 && e.mtime < 1e11 ? e.mtime * 1000 : e.mtime;
+				out.set(e.name.toLowerCase(), { name: e.name, isDirectory: e.isDirectory, size: e.size, mtimeMs });
+			}
+		}
+		let backingNames: string[] = [];
+		try {
+			backingNames = await this.backingFs.readdir(vfsPath);
+		} catch (err) {
+			if (out.size === 0 && !(relPath !== null && this.metadataIndex.stat(relPath.toLowerCase())?.isDirectory)) throw err;
+		}
+		const dirKey = relPath?.toLowerCase() ?? null;
+		const extra = backingNames.filter((name) => {
+			const lower = name.toLowerCase();
+			if (out.has(lower)) return false;
+			return dirKey === null || !this.deletedVirtualPaths.has(dirKey ? `${dirKey}/${lower}` : lower);
+		});
+		const stats = await Promise.all(
+			extra.map(async (name) => {
+				try {
+					const st = await this.backingFs.stat(vfsPath === '/' ? `/${name}` : `${vfsPath}/${name}`);
+					return { name, isDirectory: st.isDirectory, size: st.size, mtimeMs: st.mtimeMs ?? 0 };
+				} catch {
+					return { name, isDirectory: false, size: 0, mtimeMs: 0 };
+				}
+			}),
+		);
+		for (const e of stats) out.set(e.name.toLowerCase(), e);
+		return [...out.values()].sort((a, b) => a.name.localeCompare(b.name));
+	}
+
 	identify(path: string): CatalogSoftwareIdentity | null {
 		const rel = this.toDriveCRelPath(path);
 		if (rel !== null) {
