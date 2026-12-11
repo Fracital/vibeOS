@@ -1599,6 +1599,15 @@ export class X64WasmJit {
 		}
 	}
 
+	// a retired block drops its successor links so evicted blocks cannot pin each other (and their
+	// WebAssembly instances) in long chains; live blocks drop links to retired ones when they meet them
+	private retireBlock(b: CompiledX64Block): void {
+		b.cacheGen = 0;
+		b.nextTaken = null;
+		b.nextFallthrough = null;
+		this.releaseTableSlot(b);
+	}
+
 	private removeBlockFromPages(b: CompiledX64Block): void {
 		const p1 = this.blocksByPage.get(b.physPage);
 		if (p1) {
@@ -1644,10 +1653,9 @@ export class X64WasmJit {
 		for (const [paddr, b] of this.blocks) {
 			if (removed >= count) break;
 			if (b.lastUsed <= threshold) {
-				b.cacheGen = 0;
+				this.retireBlock(b);
 				this.blocks.delete(paddr);
 				this.removeBlockFromPages(b);
-				this.releaseTableSlot(b);
 				removed++;
 			}
 		}
@@ -1655,10 +1663,9 @@ export class X64WasmJit {
 			for (const [aliasKey, b] of this.blocksAlias) {
 				if (removed >= count) break;
 				if (b.lastUsed <= threshold) {
-					b.cacheGen = 0;
+					this.retireBlock(b);
 					this.blocksAlias.delete(aliasKey);
 					this.removeBlockFromPages(b);
-					this.releaseTableSlot(b);
 					removed++;
 				}
 			}
@@ -1667,14 +1674,18 @@ export class X64WasmJit {
 		if (removed < (count >>> 1)) {
 			for (const [paddr, b] of this.blocks) {
 				if (removed >= count) break;
-				b.cacheGen = 0;
+				this.retireBlock(b);
 				this.blocks.delete(paddr);
 				this.removeBlockFromPages(b);
-				this.releaseTableSlot(b);
 				removed++;
 			}
 		}
 		if (removed > 0) {
+			const fast = this.fastBlocks;
+			for (let i = 0; i < fast.length; i++) {
+				const fb = fast[i];
+				if (fb !== null && fb.cacheGen === 0) fast[i] = null;
+			}
 			this.dispatchIdx.fill(0);
 			this.stats.cacheFlushes++;
 		}
@@ -1682,14 +1693,8 @@ export class X64WasmJit {
 
 	clearCache(): void {
 		if (this.blocks.size > 0 || this.blocksAlias.size > 0 || this.uncompilable.size > 0) {
-			for (const b of this.blocks.values()) {
-				b.cacheGen = 0;
-				this.releaseTableSlot(b);
-			}
-			for (const b of this.blocksAlias.values()) {
-				b.cacheGen = 0;
-				this.releaseTableSlot(b);
-			}
+			for (const b of this.blocks.values()) this.retireBlock(b);
+			for (const b of this.blocksAlias.values()) this.retireBlock(b);
 			this.blocks.clear();
 			this.blocksAlias.clear();
 			this.fastBlocks.fill(null);
@@ -1708,13 +1713,12 @@ export class X64WasmJit {
 		const set = this.blocksByPage.get(page);
 		if (!set) return;
 		for (const b of set) {
-			b.cacheGen = 0;
+			this.retireBlock(b);
 			if (this.blocks.get(b.physStart) === b) {
 				this.blocks.delete(b.physStart);
 			} else if (b.key.length > 0) {
 				this.blocksAlias.delete(b.key);
 			}
-			this.releaseTableSlot(b);
 			const otherPage = b.physPage === page ? b.secondPhysPage : b.physPage;
 			if (otherPage >= 0n && otherPage !== page) {
 				const otherSet = this.blocksByPage.get(otherPage);
@@ -2120,6 +2124,8 @@ export class X64WasmJit {
 
 			const nextRip = s[STATE_OFF.RIP >>> 3];
 			const prev: CompiledX64Block = block;
+			if (prev.nextTaken !== null && prev.nextTaken.cacheGen === 0) prev.nextTaken = null;
+			if (prev.nextFallthrough !== null && prev.nextFallthrough.cacheGen === 0) prev.nextFallthrough = null;
 			let chained: CompiledX64Block | null = null;
 			if (
 				prev.nextTaken !== null &&
@@ -2241,7 +2247,7 @@ export class X64WasmJit {
 					const nextPageVaddr = ((startRip & ~0xFFFn) + 0x1000n) & MASK64;
 					const p2 = this.translateExecFast(nextPageVaddr, isUser);
 					if ((p2 & ~0xFFFn) !== cached.secondPhysPage) {
-						cached.cacheGen = 0;
+						this.retireBlock(cached);
 						if (this.blocks.get(paddr) === cached) this.blocks.delete(paddr);
 						else if (cached.key.length > 0) this.blocksAlias.delete(cached.key);
 						this.removeBlockFromPages(cached);

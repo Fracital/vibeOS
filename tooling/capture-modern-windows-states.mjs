@@ -568,7 +568,7 @@ function main() {
 				`  [${opts.os}] ${(totalInsns / 1e6).toFixed(1)}M insns | ${mips.toFixed(1)} MIPS (avg ${avgMips.toFixed(1)}) | ` +
 				`${size.width}x${size.height} svga=${vm.svga.isEnabled()} halted=${res.halted} warps=${vm.hltWarper.totalWarps} ` +
 				`jit=${js.compiledBlocks}c/${js.smcInvalidations}smc/${js.cacheFlushes}f/${(js.jitInstructions / 1e6).toFixed(0)}Mi ` +
-				`stable=${stableCount}${nbStr} ${loc}`,
+				`rss=${(process.memoryUsage.rss() / 1e9).toFixed(1)}G stable=${stableCount}${nbStr} ${loc}`,
 			);
 		}
 	}
