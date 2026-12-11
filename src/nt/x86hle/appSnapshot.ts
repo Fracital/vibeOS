@@ -248,7 +248,18 @@ interface Win32Internal {
 		dcs: Map<number, Record<string, unknown>>;
 		nextGdiHandle: number;
 		nextDcHandle: number;
+		rebindWindowSurface(hwnd: number, surface: unknown): void;
 	};
+	messageQueue: Array<{
+		hwnd: number;
+		message: number;
+		wParam: number;
+		lParam: number;
+		time: number;
+		ptX: number;
+		ptY: number;
+	}>;
+	notifiedActiveHwnd: number;
 }
 
 function isPlainJsonSafe(value: unknown): boolean {
@@ -835,6 +846,33 @@ export function restoreAppSnapshot(hle: X86HleKernel, snapshot: DecodedAppSnapsh
 	win32Int.gdi.dcs.clear();
 	for (const [dcHandle, rawDc] of w.gdi.dcs) {
 		win32Int.gdi.dcs.set(dcHandle, hydrateFromJson(rawDc) as Record<string, unknown>);
+	}
+
+	// a window DC's surface comes back from JSON without its pixel arrays; point
+	// it at the window's restored surface, or the first BitBlt to the window
+	// after resume throws on the missing buffer
+	for (const [hwnd, winObj] of win32Int.windows.entries()) {
+		if (winObj.surface) win32Int.gdi.rebindWindowSurface(hwnd, winObj.surface);
+	}
+
+	// the snapshot holds the app parked in GetMessage, not the activation USER
+	// sends when its window comes up in this session. Games that idle until
+	// WM_ACTIVATE(WA_ACTIVE) stay frozen without it (SkiFree's timer proc does
+	// nothing until then, and snapshots made before activation messages existed
+	// captured it never activated), so the restored active window gets the
+	// activation sequence queued ahead of anything else.
+	const active = win32Int.windows.get(win32Int.activeHwnd);
+	if (active && active.visible === true && (Number(active.parentHwnd) || 0) === 0) {
+		const hwnd = win32Int.activeHwnd >>> 0;
+		const minimized = ((Number(active.style) >>> 0) & 0x2000_0000) !== 0 ? 0x1_0000 : 0;
+		const queue = (h: number, message: number, wParam: number, lParam: number) =>
+			win32Int.messageQueue.unshift({ hwnd: h, message, wParam: wParam >>> 0, lParam: lParam >>> 0, time: 0, ptX: 0, ptY: 0 });
+		// unshift, so queue in reverse: ACTIVATEAPP, NCACTIVATE, ACTIVATE, SETFOCUS
+		if (win32Int.windows.has(win32Int.focusHwnd)) queue(win32Int.focusHwnd >>> 0, 0x0007 /* WM_SETFOCUS */, 0, 0);
+		queue(hwnd, 0x0006 /* WM_ACTIVATE */, minimized | 1 /* WA_ACTIVE */, 0);
+		queue(hwnd, 0x0086 /* WM_NCACTIVATE */, 1, 0);
+		queue(hwnd, 0x001c /* WM_ACTIVATEAPP */, 1, 0);
+		win32Int.notifiedActiveHwnd = hwnd;
 	}
 
 	// Emit the restored window tree and window RGBA surfaces to any attached renderer.
