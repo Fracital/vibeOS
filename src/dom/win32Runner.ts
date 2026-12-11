@@ -404,6 +404,7 @@ const WIN32_COMMAND_ALIASES: Readonly<Record<string, string>> = {
 	'blender160': 'vapp-blender-160',
 	skifree: 'vapp-skifree',
 	ski32: 'vapp-skifree',
+	progman: 'win32-progman',
 	gimp: 'vapp-gimp',
 	audacity: 'vapp-audacity',
 	cavestory: 'vapp-cavestory',
@@ -4304,6 +4305,331 @@ const REAL_EXPLORER_DESKTOP_CONFIGS: Readonly<Record<Win32CompatProfile, RealExp
 
 const REMOTE_EXPLORER_EDITIONS = new Set<Win32CompatProfile>(['win7', 'win81', 'win10', 'win11']);
 
+export type RealProgmanDesktopEdition = 'win20' | 'win30' | 'win31' | 'winnt31' | 'winnt351';
+
+interface RealProgmanDesktopConfig {
+	title: string;
+	desktopColor: string;
+	windowsDir: string;
+	catalogOsId: string;
+	compatProfile: Win32CompatProfile;
+}
+
+const REAL_PROGMAN_DESKTOP_CONFIGS: Readonly<Record<RealProgmanDesktopEdition, RealProgmanDesktopConfig>> = {
+	win20: {
+		title: 'Windows 2.0',
+		desktopColor: '#008080',
+		windowsDir: 'C:\\WINDOWS',
+		catalogOsId: 'winnt31',
+		compatProfile: 'winnt4',
+	},
+	win30: {
+		title: 'Windows 3.0',
+		desktopColor: '#C0C0C0',
+		windowsDir: 'C:\\WINDOWS',
+		catalogOsId: 'winnt31',
+		compatProfile: 'winnt4',
+	},
+	win31: {
+		title: 'Windows 3.1',
+		desktopColor: '#008080',
+		windowsDir: 'C:\\WINDOWS',
+		catalogOsId: 'winnt31',
+		compatProfile: 'winnt4',
+	},
+	winnt31: {
+		title: 'Windows NT 3.1 Workstation',
+		desktopColor: '#008080',
+		windowsDir: 'C:\\WINNT',
+		catalogOsId: 'winnt31',
+		compatProfile: 'winnt4',
+	},
+	winnt351: {
+		title: 'Windows NT 3.51 Workstation',
+		desktopColor: '#008080',
+		windowsDir: 'C:\\WINNT35',
+		catalogOsId: 'winnt351',
+		compatProfile: 'winnt4',
+	},
+};
+
+export function openRealProgmanDesktop(
+	api: DesktopAPI,
+	edition: RealProgmanDesktopEdition,
+	icon: string,
+): DesktopWindow {
+	const cfg = REAL_PROGMAN_DESKTOP_CONFIGS[edition];
+	const profile = cfg.compatProfile;
+	return api.openWindow({
+		title: `${cfg.title} (progman.exe)`,
+		appId: `${edition}-desktop`,
+		icon,
+		width: 1024,
+		height: 680,
+		minWidth: 640,
+		minHeight: 440,
+		render(win) {
+			win.content.style.padding = '0';
+			win.content.style.overflow = 'hidden';
+			win.content.style.position = 'relative';
+
+			const stage = document.createElement('div');
+			stage.style.position = 'relative';
+			stage.style.width = '100%';
+			stage.style.height = '100%';
+			stage.style.overflow = 'hidden';
+			stage.style.backgroundColor = cfg.desktopColor;
+			win.content.appendChild(stage);
+
+			const statusBadge = document.createElement('div');
+			statusBadge.style.position = 'absolute';
+			statusBadge.style.left = '14px';
+			statusBadge.style.bottom = '14px';
+			statusBadge.style.padding = '6px 11px';
+			statusBadge.style.borderRadius = '6px';
+			statusBadge.style.background = 'rgba(15, 23, 42, 0.78)';
+			statusBadge.style.color = '#f8fafc';
+			statusBadge.style.fontFamily = '"Segoe UI", "Tahoma", sans-serif';
+			statusBadge.style.fontSize = '12px';
+			statusBadge.style.pointerEvents = 'none';
+			statusBadge.style.zIndex = '99990';
+			statusBadge.textContent = `Starting ${cfg.title} progman.exe...`;
+			stage.appendChild(statusBadge);
+
+			const hideStatus = (): void => {
+				if (statusBadge.parentNode) statusBadge.remove();
+			};
+
+			const showError = (headline: string, err: unknown): void => {
+				const detail = err instanceof Error ? err.message : String(err);
+				statusBadge.style.pointerEvents = 'auto';
+				statusBadge.style.background = 'rgba(127, 29, 29, 0.92)';
+				statusBadge.textContent = `${headline}: ${detail}`;
+				if (!statusBadge.parentNode) stage.appendChild(statusBadge);
+			};
+
+			let disposed = false;
+			const abortController = new AbortController();
+			let stepLoopHandle: X86HleStepLoopHandle | null = null;
+			let detachRenderer: (() => void) | null = null;
+			let resizeObserver: ResizeObserver | null = null;
+			let activeHleKernel: X86HleKernel | null = null;
+			let processHandle: LiveWin32ProcessHandle | null = null;
+
+			let renderer: Win32HtmlRenderer | null = new Win32HtmlRenderer(stage, {
+				theme: 'win2k',
+				osProfile: profile,
+				embedded: false,
+				desktopShell: true,
+			});
+
+			const stopRuntime = (): void => {
+				if (resizeObserver) {
+					resizeObserver.disconnect();
+					resizeObserver = null;
+				}
+				if (stepLoopHandle) {
+					stepLoopHandle.stop();
+					stepLoopHandle = null;
+				}
+				if (detachRenderer) {
+					detachRenderer();
+					detachRenderer = null;
+				}
+				if (renderer) {
+					renderer.destroy();
+					renderer = null;
+				}
+				if (processHandle) {
+					processHandle.unregister();
+					processHandle = null;
+				}
+				activeHleKernel = null;
+			};
+
+			const loadProgmanBinary = async (ntFs: NtKernel['fs']): Promise<Uint8Array> => {
+				const candidateOsIds = [cfg.catalogOsId, 'winnt351', 'winnt4', 'win2k'];
+				for (const osId of candidateOsIds) {
+					try {
+						const materialized = await ensureCatalogBinary(osId as Parameters<typeof ensureCatalogBinary>[0], 'progman.exe', ntFs, {
+							signal: abortController.signal,
+						});
+						if (materialized && materialized.bytes.byteLength >= 64) {
+							return materialized.bytes;
+						}
+					} catch {
+						// Try next PE32 progman edition.
+					}
+				}
+				throw new Error(`Could not locate PE32 progman.exe for ${cfg.title} in software catalog.`);
+			};
+
+			const boot = async (): Promise<void> => {
+				try {
+					const vibeKernel = await getKernel();
+					if (disposed || !renderer) return;
+
+					statusBadge.textContent = `Provisioning ${cfg.title} registry & prefix...`;
+					await provisionWindowsPrefix(profile, vibeKernel.fs).catch(() => {});
+					if (disposed || !renderer) return;
+
+					const ntKernel = await initNtKernelForProfile(vibeKernel.fs, profile);
+					if (disposed || !renderer) return;
+
+					statusBadge.textContent = `Loading ${cfg.title} progman.exe...`;
+					const exeBytes = await loadProgmanBinary(ntKernel.fs);
+					if (disposed || !renderer) return;
+
+					const initialWidth = Math.max(320, Math.round(stage.clientWidth || 1024));
+					const initialHeight = Math.max(240, Math.round(stage.clientHeight || 650));
+					const exeFullPath = `${cfg.windowsDir}\\progman.exe`;
+					let sawWindow = false;
+					const progmanTreeSink = createCoalescedTreeSink((tree) => {
+						if (disposed || !renderer) return;
+						renderer.renderWindowTree(tree);
+					});
+
+					processHandle = registerLiveWin32Process({
+						imageName: 'progman.exe',
+						windowTitle: `${cfg.title} (progman.exe)`,
+						workingSetBytes: 12 * 1024 * 1024,
+						terminate: () => win.close(),
+					});
+
+					const hleKernel = new X86HleKernel({
+						kernel: ntKernel,
+						commandLine: exeFullPath,
+						pid: processHandle?.pid,
+						compatProfile: profile,
+						screenWidth: initialWidth,
+						screenHeight: initialHeight,
+						systemProvider: win32SystemProvider,
+						netTransport: createFetchWinNetTransport((url, init) =>
+							stompFetch(url, init as Parameters<typeof stompFetch>[1]),
+						),
+						callbacks: {
+							onShutdown: () => {
+								if (!disposed) {
+									stopRuntime();
+									win.close();
+								}
+							},
+							onWindowTreeUpdate: (tree) => {
+								if (disposed || !renderer) return;
+								if (tree.windows.length > 0 && !sawWindow) {
+									sawWindow = true;
+									hideStatus();
+								}
+								progmanTreeSink.push(tree);
+							},
+							onFramebufferUpdate: (hwnd, width, height, rgba) => {
+								if (disposed || !renderer) return;
+								renderer.updateFramebuffer(hwnd, width, height, rgba);
+							},
+							onMessageBox: (event) => {
+								if (!disposed) {
+									openWin32MessageBox(api, event, win);
+								}
+								return 1;
+							},
+							onShellExecute: (req) => {
+								if (disposed) return false;
+								return withWin32CompatProfile(profile, () =>
+									withWin32SessionShutdown(() => {
+										if (!disposed) {
+											stopRuntime();
+											win.close();
+										}
+									}, () => handleWin32ShellExecute(api, req)),
+								);
+							},
+							onRunFileDialog: (req) => {
+								if (disposed) return Promise.resolve(null);
+								return withWin32CompatProfile(profile, () =>
+									openWin32RunDialog(api, ntKernel, req, win),
+								);
+							},
+							onAudioPcm: (packet) => {
+								if (disposed || !renderer) return;
+								renderer.playAudioPcm(packet.sampleRate, packet.channels, packet.format, packet.pcm);
+							},
+							onExit: (exitCode, reason) => {
+								if (disposed) return;
+								if (exitCode === 0 && reason === 'post-quit') {
+									stopRuntime();
+									win.close();
+								}
+							},
+						},
+					});
+					activeHleKernel = hleKernel;
+
+					await hleKernel.loadBundle({
+						exeName: 'progman.exe',
+						files: { 'progman.exe': exeBytes },
+						cwd: cfg.windowsDir,
+					});
+					if (disposed || !renderer) return;
+
+					detachRenderer = renderer.attachToKernel(hleKernel);
+					renderer.renderWindowTree(hleKernel.getWindowTreeSnapshot());
+
+					if (typeof ResizeObserver !== 'undefined') {
+						resizeObserver = new ResizeObserver(() => {
+							if (disposed || !activeHleKernel) return;
+							const w = Math.round(stage.clientWidth);
+							const h = Math.round(stage.clientHeight);
+							if (w >= 320 && h >= 240) {
+								activeHleKernel.setScreenSize(w, h);
+							}
+						});
+						resizeObserver.observe(stage);
+					}
+
+					statusBadge.textContent = `Running ${cfg.title} progman.exe...`;
+
+					stepLoopHandle = hleKernel.stepLoop({
+						maxInstructionsPerFrame: 4_000_000,
+						maxWallMs: 12,
+						frameIntervalMs: 16,
+						onFrame: () => {
+							if (!disposed && sawWindow) {
+								hideStatus();
+							}
+						},
+						onExit: (result: X86HleRunResult) => {
+							if (disposed) return;
+							if (result.exitCode === 0 && sawWindow) {
+								stopRuntime();
+								win.close();
+								return;
+							}
+							showError(
+								`${cfg.title} progman.exe exited`,
+								new Error(`progman.exe exited with code ${result.exitCode} after ${result.instructions} instructions`),
+							);
+						},
+						onError: (err: unknown) => {
+							if (disposed || isAbortError(err)) return;
+							showError(`${cfg.title} progman.exe error`, err);
+						},
+					});
+				} catch (err) {
+					if (!disposed) showError(`Failed to start ${cfg.title} progman.exe`, err);
+				}
+			};
+
+			void boot();
+
+			return () => {
+				disposed = true;
+				abortController.abort();
+				stopRuntime();
+			};
+		},
+	});
+}
+
 export function openRealExplorerDesktop(
 	api: DesktopAPI,
 	profile: Win32CompatProfile,
@@ -5252,7 +5578,7 @@ export function openPortableVapp(
 					}
 
 					if (kind === 'ne') {
-						const targetVm = installOsId === 'win30' ? 'vibedos-win30' : installOsId === 'win2' ? 'vibedos-win2' : 'vibedos-win31';
+						const targetVm = installOsId === 'win30' ? 'vibedos-win30' : installOsId === 'win2' ? 'vibedos-win203' : 'vibedos-win31';
 						closeImmediately();
 						api.openEmulator(targetVm);
 						return;

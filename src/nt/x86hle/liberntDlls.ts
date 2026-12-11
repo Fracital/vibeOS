@@ -4821,11 +4821,14 @@ export class LiberNtDllPack {
 				returnStdcall(cpu, 1, 0);
 				return true;
 
-			case 'OpenThemeData': {
-				const classList = mem.readWString(readArg(cpu, 1));
+			case 'OpenThemeData':
+			case 'OpenThemeDataForDpi': {
+				const argc = fn === 'OpenThemeDataForDpi' ? 3 : 2;
+				const classPtr = readArg(cpu, 1);
+				const classList = classPtr !== 0 ? mem.readWString(classPtr) : '';
 				const hTheme = this.allocHandle();
 				this.themeHandles.set(hTheme, classList);
-				returnStdcall(cpu, hTheme, 2);
+				returnStdcall(cpu, hTheme, argc);
 				return true;
 			}
 
@@ -4869,6 +4872,84 @@ export class LiberNtDllPack {
 				returnStdcall(cpu, S_OK, 9);
 				return true;
 
+			case 'DrawThemeTextEx': {
+				// HRESULT DrawThemeTextEx(hTheme, hdc, iPartId, iStateId, pszText, cchText, dwFlags, pRect, pOptions) -> 9 args
+				returnStdcall(cpu, S_OK, 9);
+				return true;
+			}
+
+			case 'GetThemeTextExtent': {
+				// HRESULT GetThemeTextExtent(hTheme, hdc, iPartId, iStateId, pszText, cchCharCount, dwTextFlags, pBoundingRect, pExtentRect) -> 9 args
+				const pszText = readArg(cpu, 4) >>> 0;
+				const cch = readArg(cpu, 5) | 0;
+				const pExtent = readArg(cpu, 8) >>> 0;
+				const text = pszText !== 0 ? mem.readWString(pszText, cch > 0 ? cch : 256) : '';
+				const len = cch > 0 ? Math.min(cch, text.length) : text.length;
+				if (pExtent !== 0) {
+					const w = Math.max(8, len * 7 + 8);
+					const h = 16;
+					mem.writeU32(pExtent + 0, 0);
+					mem.writeU32(pExtent + 4, 0);
+					mem.writeU32(pExtent + 8, w >>> 0);
+					mem.writeU32(pExtent + 12, h >>> 0);
+				}
+				returnStdcall(cpu, S_OK, 9);
+				return true;
+			}
+
+			case 'GetThemeBackgroundContentRect': {
+				// HRESULT GetThemeBackgroundContentRect(hTheme, hdc, iPartId, iStateId, pBoundingRect, pContentRect) -> 6 args
+				const pBounding = readArg(cpu, 4) >>> 0;
+				const pContent = readArg(cpu, 5) >>> 0;
+				if (pBounding !== 0 && pContent !== 0) {
+					const l = mem.readI32(pBounding + 0);
+					const t = mem.readI32(pBounding + 4);
+					const r = mem.readI32(pBounding + 8);
+					const b = mem.readI32(pBounding + 12);
+					mem.writeU32(pContent + 0, (l + 2) >>> 0);
+					mem.writeU32(pContent + 4, (t + 2) >>> 0);
+					mem.writeU32(pContent + 8, Math.max(l + 2, r - 2) >>> 0);
+					mem.writeU32(pContent + 12, Math.max(t + 2, b - 2) >>> 0);
+				}
+				returnStdcall(cpu, S_OK, 6);
+				return true;
+			}
+
+			case 'GetThemeMargins': {
+				// HRESULT GetThemeMargins(hTheme, hdc, iPartId, iStateId, iPropId, prc, pMargins) -> 7 args
+				const pMargins = readArg(cpu, 6) >>> 0;
+				if (pMargins !== 0) {
+					mem.writeU32(pMargins + 0, 4);
+					mem.writeU32(pMargins + 4, 4);
+					mem.writeU32(pMargins + 8, 2);
+					mem.writeU32(pMargins + 12, 2);
+				}
+				returnStdcall(cpu, S_OK, 7);
+				return true;
+			}
+
+			case 'GetThemeFont': {
+				// HRESULT GetThemeFont(hTheme, hdc, iPartId, iStateId, iPropId, pFont) -> 6 args
+				const pFont = readArg(cpu, 5) >>> 0;
+				if (pFont !== 0) {
+					for (let i = 0; i < 92; i += 4) mem.writeU32((pFont + i) >>> 0, 0);
+					mem.writeU32(pFont + 0, (-12) >>> 0);
+					mem.writeU32(pFont + 16, 400);
+					mem.writeU8(pFont + 23, 1);
+					mem.writeWString((pFont + 28) >>> 0, 'Segoe UI');
+				}
+				returnStdcall(cpu, S_OK, 6);
+				return true;
+			}
+
+			case 'GetThemeMetric': {
+				// HRESULT GetThemeMetric(hTheme, hdc, iPartId, iStateId, iPropId, piVal) -> 6 args
+				const piVal = readArg(cpu, 5) >>> 0;
+				if (piVal !== 0) mem.writeU32(piVal, 16);
+				returnStdcall(cpu, S_OK, 6);
+				return true;
+			}
+
 			case 'GetThemeColor': {
 				const propId = readArg(cpu, 3);
 				const pColor = readArg(cpu, 4);
@@ -4887,10 +4968,23 @@ export class LiberNtDllPack {
 			}
 
 			case 'GetThemePartSize': {
+				const hTheme = readArg(cpu, 0) >>> 0;
+				const cls = (this.themeHandles.get(hTheme) ?? '').toLowerCase();
 				const pSize = readArg(cpu, 6);
 				if (pSize !== 0) {
-					mem.writeU32(pSize + 0, 16);
-					mem.writeU32(pSize + 4, 16);
+					if (cls.includes('start')) {
+						mem.writeU32(pSize + 0, 54);
+						mem.writeU32(pSize + 4, 40);
+					} else if (cls.includes('taskbar') || cls.includes('traynotify') || cls.includes('taskband')) {
+						mem.writeU32(pSize + 0, 40);
+						mem.writeU32(pSize + 4, 40);
+					} else if (cls.includes('clock')) {
+						mem.writeU32(pSize + 0, 68);
+						mem.writeU32(pSize + 4, 40);
+					} else {
+						mem.writeU32(pSize + 0, 24);
+						mem.writeU32(pSize + 4, 24);
+					}
 				}
 				returnStdcall(cpu, S_OK, 7);
 				return true;

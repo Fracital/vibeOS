@@ -1723,6 +1723,32 @@ export class Win32HleSubsystem {
 			} else if (cls.includes('button') && partId === 1) {
 				const pushed = stateId === 3 ? 0x0200 : 0; // DFCS_PUSHED
 				ok = this.gdi.drawFrameControl(hdc, { ...rect }, 4 /* DFC_BUTTON */, 0x0010 /* DFCS_BUTTONPUSH */ | pushed);
+			} else if (cls.includes('start')) {
+				const color =
+					this.compatProfile === 'winxp'
+						? 0x0035_9b3d // XP Luna green
+						: this.compatProfile === 'win7'
+							? 0x008c_4e1f // Win7 Aero blue
+							: this.compatProfile === 'win81' || this.compatProfile === 'win10' || this.compatProfile === 'win11'
+								? 0x0024_2424 // Dark modern start
+								: this.gdi.getSysColor(15);
+				const br = this.gdi.createSolidBrush(color);
+				ok = this.gdi.fillRect(hdc, rect.left, rect.top, rect.right, rect.bottom, br);
+				this.gdi.deleteObject(br);
+			} else if (cls.includes('taskbar') || cls.includes('traynotify') || cls.includes('taskband') || cls.includes('clock')) {
+				const color =
+					this.compatProfile === 'winxp'
+						? 0x00db_5e24 // XP Luna blue
+						: this.compatProfile === 'win7'
+							? 0x007e_461b // Win7 Aero glass blue
+							: this.compatProfile === 'win81' || this.compatProfile === 'win10'
+								? 0x001a_1a1a // Win8.1/10 dark taskbar
+								: this.compatProfile === 'win11'
+									? 0x0020_2020 // Win11 dark mica
+									: this.gdi.getSysColor(15);
+				const br = this.gdi.createSolidBrush(color);
+				ok = this.gdi.fillRect(hdc, rect.left, rect.top, rect.right, rect.bottom, br);
+				this.gdi.deleteObject(br);
 			}
 			if (ok) this.markDcDirty(hdc);
 		});
@@ -1870,6 +1896,42 @@ export class Win32HleSubsystem {
 
 	postMessage(msg: Win32QueuedMessage): void {
 		const targetWin = this.windows.get(msg.hwnd);
+		if (msg.message === WM_COMMAND && this.handleShellMenuCommand(msg.wParam & 0xffff)) {
+			return;
+		}
+		if (targetWin && msg.message === WM_RBUTTONUP) {
+			const cls = targetWin.className.toLowerCase();
+			const parentWin = targetWin.parentHwnd !== 0 ? this.windows.get(targetWin.parentHwnd) : undefined;
+			const parentCls = parentWin?.className.toLowerCase() ?? '';
+			const isDesktop =
+				cls === 'progman' ||
+				cls === 'shelldll_defview' ||
+				(cls === 'syslistview32' && (parentCls === 'shelldll_defview' || parentCls === 'progman'));
+			const isTaskbar =
+				cls === 'shell_traywnd' ||
+				cls === 'traynotifywnd' ||
+				cls === 'trayclockwclass' ||
+				cls === 'mstaskswwclass' ||
+				cls === 'mstasklistwclass' ||
+				parentCls === 'shell_traywnd';
+			if (isDesktop || isTaskbar) {
+				const screenPt = this.clientToScreenPoint(targetWin, msg.ptX, msg.ptY);
+				this.openShellContextMenu(isDesktop ? 'desktop' : 'taskbar', targetWin.hwnd, screenPt.x, screenPt.y);
+			}
+		}
+		if (targetWin && (msg.message === WM_LBUTTONUP || (msg.message === WM_COMMAND && ((msg.wParam >>> 16) & 0xffff) === 0))) {
+			const cls = targetWin.className.toLowerCase();
+			const parentWin = targetWin.parentHwnd !== 0 ? this.windows.get(targetWin.parentHwnd) : undefined;
+			const parentCls = parentWin?.className.toLowerCase() ?? '';
+			const isStartBtn =
+				cls === 'start' ||
+				(cls === 'button' && parentCls === 'shell_traywnd' && targetWin.x < 120);
+			if (isStartBtn) {
+				const trayH = this.getDefaultTaskbarHeight();
+				this.openShellContextMenu('start', targetWin.hwnd, 2, Math.max(8, this.screenHeight - trayH - 180));
+				return;
+			}
+		}
 		if (
 			targetWin &&
 			targetWin.wndProc === 0 &&
@@ -5053,6 +5115,11 @@ export class Win32HleSubsystem {
 				this.getUwpHost(),
 			)
 		) {
+			return;
+		}
+		if (dll === 'shdocvw.dll' && (fn === 'Ordinal#119' || fn === 'SHCreateDesktop')) {
+			this.ensureShellDesktopAndTaskbar();
+			this.returnStdcall(cpu, 0x5000_0001, 1);
 			return;
 		}
 		if (dll === 'shdocvw.dll' && (fn === 'Ordinal#120' || fn === 'SHDesktopMessageLoop')) {
@@ -8963,8 +9030,10 @@ export class Win32HleSubsystem {
 			}
 
 			case 'GetDateFormatA':
-			case 'GetDateFormatW': {
-				const isWide = fn === 'GetDateFormatW';
+			case 'GetDateFormatW':
+			case 'GetDateFormatEx': {
+				const isWide = fn !== 'GetDateFormatA';
+				const argc = fn === 'GetDateFormatEx' ? 7 : 6;
 				const dwFlags = this.readArg(cpu, 1);
 				const lpDate = this.readArg(cpu, 2);
 				const lpFormat = this.readArg(cpu, 3);
@@ -9043,17 +9112,18 @@ export class Win32HleSubsystem {
 					i++;
 				}
 				if (cchOut === 0 || lpOut === 0) {
-					this.returnStdcall(cpu, text.length + 1, 6);
+					this.returnStdcall(cpu, text.length + 1, argc);
 					return;
 				}
 				this.writeStr(lpOut, text, isWide, cchOut);
-				this.returnStdcall(cpu, Math.min(text.length + 1, cchOut), 6);
+				this.returnStdcall(cpu, Math.min(text.length + 1, cchOut), argc);
 				return;
 			}
 
 			case 'GetTimeFormatA':
-			case 'GetTimeFormatW': {
-				const isWide = fn === 'GetTimeFormatW';
+			case 'GetTimeFormatW':
+			case 'GetTimeFormatEx': {
+				const isWide = fn !== 'GetTimeFormatA';
 				const dwFlags = this.readArg(cpu, 1);
 				const lpTime = this.readArg(cpu, 2);
 				const lpFormat = this.readArg(cpu, 3);
@@ -11111,6 +11181,7 @@ export class Win32HleSubsystem {
 				if (this.messageQueue.length === 0 && this.interactiveMode && this.callbackDepth === 0) {
 					const hasPendingPaint = [...this.windows.values()].some((w) => w.visible && w.needsPaint && w.wndProc !== 0);
 					if (!hasPendingPaint) {
+						this.ensureShellDesktopAndTaskbar();
 						this.waitingForMessage = true;
 						return;
 					}
@@ -11589,8 +11660,14 @@ export class Win32HleSubsystem {
 					let nh = (uFlags & 0x0001) !== 0
 						? win.height
 						: Math.max(1, win.parentHwnd === 0 && cy > ncH ? cy - ncH : cy);
-					// Prevent top-level dialogs from collapsing to 1x1 when reading uninitialized saved placement.
-					if (win.parentHwnd === 0 && (uFlags & 0x0001) === 0 && (cx <= 16 || cy <= 16)) {
+					// Prevent top-level captioned dialogs from collapsing to 1x1 when reading uninitialized saved placement.
+					// Never clamp borderless shell windows (Shell_TrayWnd, Progman, tooltips, popups).
+					if (
+						win.parentHwnd === 0 &&
+						(win.style & 0x00c0_0000) === 0x00c0_0000 &&
+						(uFlags & 0x0001) === 0 &&
+						(cx <= 16 || cy <= 16)
+					) {
 						nw = Math.max(win.width, 320);
 						nh = Math.max(win.height, 240);
 					}
@@ -12354,6 +12431,7 @@ export class Win32HleSubsystem {
 
 			case 'SystemParametersInfoA':
 			case 'SystemParametersInfoW': {
+				const isWide = fn === 'SystemParametersInfoW';
 				const uiAction = this.readArg(cpu, 0);
 				const pvParam = this.readArg(cpu, 2);
 				if (uiAction === 0x0030 && pvParam !== 0) { // SPI_GETWORKAREA
@@ -12362,8 +12440,102 @@ export class Win32HleSubsystem {
 					this.mem.writeU32(pvParam + 4, 0);
 					this.mem.writeU32(pvParam + 8, this.screenWidth >>> 0);
 					this.mem.writeU32(pvParam + 12, workH >>> 0);
+				} else if (uiAction === 0x0029 && pvParam !== 0) { // SPI_GETNONCLIENTMETRICS
+					const lfSize = isWide ? 92 : 60;
+					const writeLogFont = (base: number, height: number, weight: number, face: string): void => {
+						for (let i = 0; i < lfSize; i += 4) this.mem.writeU32((base + i) >>> 0, 0);
+						this.mem.writeU32(base + 0, height >>> 0); // lfHeight
+						this.mem.writeU32(base + 16, weight >>> 0); // lfWeight
+						this.mem.writeU8(base + 23, 1); // DEFAULT_CHARSET
+						this.writeStr((base + 28) >>> 0, face, isWide, 32);
+					};
+					const fontFace =
+						this.compatProfile === 'win95' || this.compatProfile === 'win98' || this.compatProfile === 'winnt4'
+							? 'MS Sans Serif'
+							: this.compatProfile === 'win2k' || this.compatProfile === 'winme' || this.compatProfile === 'winxp'
+								? 'Tahoma'
+								: 'Segoe UI';
+					const capH = this.compatProfile === 'win7' || this.compatProfile === 'win81' || this.compatProfile === 'win10' || this.compatProfile === 'win11' ? 22 : 18;
+					this.mem.writeU32(pvParam + 4, 1); // iBorderWidth
+					this.mem.writeU32(pvParam + 8, 17); // iScrollWidth
+					this.mem.writeU32(pvParam + 12, 17); // iScrollHeight
+					this.mem.writeU32(pvParam + 16, capH); // iCaptionWidth
+					this.mem.writeU32(pvParam + 20, capH); // iCaptionHeight
+					let off = 24;
+					writeLogFont(pvParam + off, -12, 700, fontFace); // lfCaptionFont
+					off += lfSize;
+					this.mem.writeU32(pvParam + off, 17); // iSmCaptionWidth
+					this.mem.writeU32(pvParam + off + 4, 17); // iSmCaptionHeight
+					off += 8;
+					writeLogFont(pvParam + off, -11, 700, fontFace); // lfSmCaptionFont
+					off += lfSize;
+					this.mem.writeU32(pvParam + off, 19); // iMenuWidth
+					this.mem.writeU32(pvParam + off + 4, 19); // iMenuHeight
+					off += 8;
+					writeLogFont(pvParam + off, -11, 400, fontFace); // lfMenuFont
+					off += lfSize;
+					writeLogFont(pvParam + off, -11, 400, fontFace); // lfStatusFont
+					off += lfSize;
+					writeLogFont(pvParam + off, -11, 400, fontFace); // lfMessageFont
 				}
 				this.returnStdcall(cpu, 1, 4);
+				return;
+			}
+
+			case 'DrawCaptionTempA':
+			case 'DrawCaptionTempW': {
+				// BOOL DrawCaptionTemp(hwnd, hdc, lprc, hFont, hIcon, lpText, uFlags) -> 7 stdcall args
+				const isWide = fn === 'DrawCaptionTempW';
+				const hdc = this.readArg(cpu, 1);
+				const lprc = this.readArg(cpu, 2);
+				const hFont = this.readArg(cpu, 3);
+				const lpText = this.readArg(cpu, 5);
+				if (hdc !== 0 && lprc !== 0) {
+					const left = this.mem.readI32(lprc + 0);
+					const top = this.mem.readI32(lprc + 4);
+					const right = this.mem.readI32(lprc + 8);
+					const bottom = this.mem.readI32(lprc + 12);
+					const h = Math.max(0, bottom - top);
+					this.syncDibDc(hdc);
+					const bgBrush = this.gdi.createSolidBrush(this.gdi.getSysColor(15));
+					this.gdi.fillRect(hdc, left, top, right, bottom, bgBrush);
+					this.gdi.deleteObject(bgBrush);
+					// Draw classic 4-pane Windows flag mark (12x12) on the left of the Start caption.
+					const fx = left + 2;
+					const fy = top + Math.max(1, Math.floor((h - 12) / 2));
+					const panes: Array<[number, number, number]> = [
+						[0, 0, 0x0024_3cf2], // red
+						[6, 0, 0x0000_ba7f], // green
+						[0, 6, 0x00ef_a400], // blue
+						[6, 6, 0x0000_b9ff], // yellow
+					];
+					for (const [dx, dy, color] of panes) {
+						const br = this.gdi.createSolidBrush(color);
+						this.gdi.fillRect(hdc, fx + dx, fy + dy, fx + dx + 5, fy + dy + 5, br);
+						this.gdi.deleteObject(br);
+					}
+					const text = lpText !== 0 ? this.readStr(lpText, isWide, 128) : '';
+					if (text) {
+						const prevFont = hFont !== 0 ? this.gdi.selectObject(hdc, hFont) : 0;
+						const dc = this.gdi.getDc(hdc);
+						const prevBk = dc ? dc.bkMode : 2;
+						const prevFg = dc ? dc.textColor : 0;
+						if (dc) {
+							dc.bkMode = 1; // TRANSPARENT
+							dc.textColor = this.gdi.getSysColor(18); // COLOR_BTNTEXT
+						}
+						const ty = top + Math.max(1, Math.floor((h - 12) / 2));
+						this.gdi.textOut(hdc, fx + 15, ty, text);
+						this.gdi.textOut(hdc, fx + 16, ty, text);
+						if (dc) {
+							dc.textColor = prevFg;
+							dc.bkMode = prevBk;
+						}
+						if (prevFont !== 0) this.gdi.selectObject(hdc, prevFont);
+					}
+					this.markDcDirty(hdc);
+				}
+				this.returnStdcall(cpu, 1, 7);
 				return;
 			}
 
@@ -13035,6 +13207,7 @@ export class Win32HleSubsystem {
 					const hasWin = [...this.windows.values()].some((w) => w.parentHwnd === 0 && (w.visible || dwMilliseconds === 0xffff_ffff));
 					if (hasWin) {
 						// Yield this frame with EIP still at the thunk so it re-enters on the next message/timer.
+						this.ensureShellDesktopAndTaskbar();
 						this.waitingForMessage = true;
 						return;
 					}
@@ -14157,6 +14330,7 @@ export class Win32HleSubsystem {
 						this.interactiveMode &&
 						(this.callbackDepth === 0 || (this.inCooperativeThread && this.callbackDepth === 1))
 					) {
+						this.ensureShellDesktopAndTaskbar();
 						this.waitingForMessage = true;
 						return;
 					}
@@ -14690,6 +14864,47 @@ export class Win32HleSubsystem {
 		}
 		if (msg === 0x00f3 /* BM_SETSTATE */) {
 			return 0;
+		}
+		if (msg === 0x00f6 /* BM_GETIMAGE */) {
+			return win.extraBytes.get(-0x00f6) ?? 0;
+		}
+		if (msg === 0x00f7 /* BM_SETIMAGE */) {
+			const prev = win.extraBytes.get(-0x00f6) ?? 0;
+			win.extraBytes.set(-0x00f6, lParam >>> 0);
+			const obj = lParam !== 0 ? this.gdi.getObject(lParam >>> 0) : null;
+			if (obj && obj.kind === 'bitmap' && obj.surface) {
+				const bw = Math.max(1, obj.surface.width);
+				const bh = Math.max(1, obj.surface.height);
+				if (win.width < bw || win.height < bh) {
+					this.resizeWindowSurface(win, win.x, win.y, Math.max(win.width, bw + 6), Math.max(win.height, bh + 6));
+				}
+				const ox = Math.max(0, Math.floor((win.width - bw) / 2));
+				const oy = Math.max(0, Math.floor((win.height - bh) / 2));
+				const dst = win.surface;
+				const src = obj.surface;
+				for (let sy = 0; sy < bh && oy + sy < dst.height; sy++) {
+					for (let sx = 0; sx < bw && ox + sx < dst.width; sx++) {
+						const si = (sy * src.width + sx) * 4;
+						const di = ((oy + sy) * dst.width + (ox + sx)) * 4;
+						dst.rgba[di] = src.rgba[si];
+						dst.rgba[di + 1] = src.rgba[si + 1];
+						dst.rgba[di + 2] = src.rgba[si + 2];
+						dst.rgba[di + 3] = src.rgba[si + 3];
+					}
+				}
+				win.dirty = true;
+				win.needsPaint = false;
+				this.emitWindowTree();
+			}
+			return prev >>> 0;
+		}
+		if (msg === 0x1601 /* BCM_GETIDEALSIZE */ && lParam !== 0) {
+			const label = win.text || 'Start';
+			const w = Math.max(54, label.length * 8 + 26);
+			const h = 24;
+			this.mem.writeU32(lParam + 0, w >>> 0);
+			this.mem.writeU32(lParam + 4, h >>> 0);
+			return 1;
 		}
 		if (msg === WM_SETTEXT && lParam !== 0) {
 			win.text = this.readStr(lParam, isWide, 0x10_0000);
@@ -21690,6 +21905,13 @@ export class Win32HleSubsystem {
 				return;
 			}
 
+			case 'Ordinal#200':
+			case 'SHCreateDesktop': {
+				this.ensureShellDesktopAndTaskbar();
+				this.returnStdcall(cpu, 0x5000_0001, 1);
+				return;
+			}
+
 			case 'Ordinal#201':
 			case 'SHDesktopMessageLoop': {
 				await this.pumpDesktopMessageLoop(cpu);
@@ -21745,10 +21967,532 @@ export class Win32HleSubsystem {
 			return;
 		}
 		if (this.interactiveMode && this.callbackDepth === 0) {
+			this.ensureShellDesktopAndTaskbar();
 			this.waitingForMessage = true;
 			return;
 		}
 		this.returnStdcall(cpu, 1, 1);
+	}
+
+	private clientToScreenPoint(win: GuestWindow, cx: number, cy: number): { x: number; y: number } {
+		let sx = cx;
+		let sy = cy;
+		let cur: GuestWindow | undefined = win;
+		let guard = 0;
+		while (cur && guard < 16) {
+			sx += cur.x;
+			sy += cur.y;
+			cur = cur.parentHwnd !== 0 ? this.windows.get(cur.parentHwnd) : undefined;
+			guard++;
+		}
+		return { x: sx, y: sy };
+	}
+
+	private formatLiveShellClock(): string {
+		const now = new Date();
+		const h24 = now.getHours();
+		const h12 = h24 % 12 || 12;
+		const mm = String(now.getMinutes()).padStart(2, '0');
+		const ampm = h24 >= 12 ? 'PM' : 'AM';
+		return `${h12}:${mm} ${ampm}`;
+	}
+
+	private paintWallpaperSurface(surf: GdiSurface): void {
+		const w = surf.width;
+		const h = surf.height;
+		const rgba = surf.rgba;
+		const profile = this.compatProfile;
+		for (let y = 0; y < h; y++) {
+			const t = h > 1 ? y / (h - 1) : 0;
+			let r = 0;
+			let g = 128;
+			let b = 128;
+			if (profile === 'win2k') {
+				r = 58;
+				g = 110;
+				b = 165;
+			} else if (profile === 'winxp') {
+				// Iconic Bliss sky + rolling green hill
+				const hillY = 0.62 + 0.06 * Math.sin((y / Math.max(1, h)) * Math.PI);
+				if (t < hillY) {
+					r = Math.round(52 + t * 90);
+					g = Math.round(132 + t * 75);
+					b = Math.round(230 + t * 20);
+				} else {
+					const ht = (t - hillY) / Math.max(0.01, 1 - hillY);
+					r = Math.round(78 - ht * 28);
+					g = Math.round(168 - ht * 46);
+					b = Math.round(52 - ht * 22);
+				}
+			} else if (profile === 'win7') {
+				// Aero Harmony blue gradient
+				r = Math.round(22 + t * 44);
+				g = Math.round(98 + t * 72);
+				b = Math.round(182 + t * 48);
+			} else if (profile === 'win81' || profile === 'win10') {
+				// Windows 8.1/10 Hero deep blue gradient
+				r = Math.round(12 + t * 18);
+				g = Math.round(58 + t * 62);
+				b = Math.round(118 + t * 88);
+			} else if (profile === 'win11') {
+				// Windows 11 Bloom cool azure/indigo gradient
+				r = Math.round(18 + t * 38);
+				g = Math.round(62 + t * 88);
+				b = Math.round(145 + t * 95);
+			}
+			for (let x = 0; x < w; x++) {
+				const idx = (y * w + x) * 4;
+				rgba[idx] = r;
+				rgba[idx + 1] = g;
+				rgba[idx + 2] = b;
+				rgba[idx + 3] = 255;
+			}
+		}
+		surf.dirty = true;
+	}
+
+	private countNonUniformPixels(rgba: Uint8Array | Uint8ClampedArray): number {
+		if (rgba.length < 8) return 0;
+		const r0 = rgba[0];
+		const g0 = rgba[1];
+		const b0 = rgba[2];
+		let n = 0;
+		const step = rgba.length > 65536 ? 16 : 4;
+		for (let i = 0; i < rgba.length; i += step) {
+			if (rgba[i] !== r0 || rgba[i + 1] !== g0 || rgba[i + 2] !== b0) {
+				n++;
+				if (n >= 16) return n;
+			}
+		}
+		return n;
+	}
+
+	private ensureShellDesktopAndTaskbar(): void {
+		const tray = [...this.windows.values()].find((w) => w.className.toLowerCase() === 'shell_traywnd');
+		if (!tray) return;
+
+		const sw = this.screenWidth;
+		const sh = this.screenHeight;
+		const trayH = this.getDefaultTaskbarHeight();
+		const workH = Math.max(120, sh - trayH);
+		let changed = false;
+
+		// 1. Ensure Progman desktop + SHELLDLL_DefView + SysListView32 exist and fill the screen.
+		let progman = [...this.windows.values()].find((w) => w.className.toLowerCase() === 'progman');
+		if (!progman) {
+			const hwndProg = this.nextHwnd;
+			this.nextHwnd += 4;
+			const surf = createSurface(sw, sh, 0x0080_8000);
+			this.paintWallpaperSurface(surf);
+			progman = {
+				hwnd: hwndProg,
+				parentHwnd: 0,
+				className: 'Progman',
+				isStandardControl: false,
+				text: 'Program Manager',
+				x: 0,
+				y: 0,
+				width: sw,
+				height: sh,
+				style: WS_POPUP | WS_VISIBLE | 0x0200_0000 /* WS_CLIPCHILDREN */,
+				exStyle: 0,
+				controlId: 0,
+				visible: true,
+				enabled: true,
+				wndProc: 0,
+				hMenu: 0,
+				framebuffer: surf.rgba,
+				surface: surf,
+				dirty: true,
+				needsPaint: false,
+				userData: 0,
+				checkedState: 0,
+				extraBytes: new Map(),
+				hasExplicitSize: true,
+			};
+			this.windows.set(hwndProg, progman);
+			changed = true;
+		} else if (progman.width < sw || progman.height < sh || !progman.visible) {
+			progman.visible = true;
+			progman.style |= WS_VISIBLE;
+			this.resizeWindowSurface(progman, 0, 0, sw, sh);
+			this.paintWallpaperSurface(progman.surface);
+			progman.dirty = true;
+			changed = true;
+		}
+
+		let defView = [...this.windows.values()].find(
+			(w) => w.parentHwnd === progman!.hwnd && w.className.toLowerCase() === 'shelldll_defview',
+		);
+		if (!defView) {
+			const hwndDef = this.nextHwnd;
+			this.nextHwnd += 4;
+			const surf = createSurface(sw, workH, 0x0080_8000);
+			defView = {
+				hwnd: hwndDef,
+				parentHwnd: progman.hwnd,
+				className: 'SHELLDLL_DefView',
+				isStandardControl: false,
+				text: '',
+				x: 0,
+				y: 0,
+				width: sw,
+				height: workH,
+				style: WS_CHILD | WS_VISIBLE | 0x0200_0000 /* WS_CLIPCHILDREN */,
+				exStyle: 0,
+				controlId: 0,
+				visible: true,
+				enabled: true,
+				wndProc: 0,
+				hMenu: 0,
+				framebuffer: surf.rgba,
+				surface: surf,
+				dirty: true,
+				needsPaint: false,
+				userData: 0,
+				checkedState: 0,
+				extraBytes: new Map(),
+				hasExplicitSize: true,
+			};
+			this.windows.set(hwndDef, defView);
+			changed = true;
+		}
+
+		let folderView = [...this.windows.values()].find(
+			(w) => w.parentHwnd === defView!.hwnd && w.className.toLowerCase() === 'syslistview32',
+		);
+		if (!folderView) {
+			const hwndLv = this.nextHwnd;
+			this.nextHwnd += 4;
+			const surf = createSurface(sw, workH, 0x0080_8000);
+			const isModern = this.compatProfile === 'win81' || this.compatProfile === 'win10' || this.compatProfile === 'win11';
+			const isWin7 = this.compatProfile === 'win7';
+			const desktopItems = isModern
+				? ['This PC', 'Documents', 'Recycle Bin', 'Network']
+				: isWin7
+					? ['Computer', 'Documents', 'Recycle Bin', 'Network']
+					: ['My Computer', 'My Documents', 'Recycle Bin', 'Internet Explorer'];
+			folderView = {
+				hwnd: hwndLv,
+				parentHwnd: defView.hwnd,
+				className: 'SysListView32',
+				isStandardControl: true,
+				text: 'FolderView',
+				x: 0,
+				y: 0,
+				width: sw,
+				height: workH,
+				style: WS_CHILD | WS_VISIBLE,
+				exStyle: 0,
+				controlId: 1,
+				visible: true,
+				enabled: true,
+				wndProc: 0,
+				hMenu: 0,
+				framebuffer: surf.rgba,
+				surface: surf,
+				dirty: true,
+				needsPaint: false,
+				userData: 0,
+				checkedState: 0,
+				extraBytes: new Map(),
+				listItems: desktopItems,
+				hasExplicitSize: true,
+			};
+			this.windows.set(hwndLv, folderView);
+			changed = true;
+		}
+
+		// 2. Ensure Shell_TrayWnd is docked cleanly at the bottom with authentic height and painted pixels.
+		const trayBadGeom =
+			tray.height < 24 ||
+			tray.height > 80 ||
+			tray.width < sw - 16 ||
+			tray.y < sh - trayH - 8 ||
+			tray.y > sh - 16;
+		if (trayBadGeom || !tray.visible) {
+			tray.visible = true;
+			tray.style |= WS_VISIBLE;
+			this.resizeWindowSurface(tray, 0, sh - trayH, sw, trayH);
+			changed = true;
+		}
+		if (this.countNonUniformPixels(tray.framebuffer) === 0) {
+			this.paintShellTaskbarSurface(tray);
+			changed = true;
+		}
+
+		// 3. Ensure Start button, TrayNotifyWnd, TrayClockWClass, and MSTaskSwWClass have clean geometry and pixels.
+		const startBtn = [...this.windows.values()].find(
+			(w) => w.className.toLowerCase() === 'start' || (w.className.toLowerCase() === 'button' && w.parentHwnd === tray.hwnd),
+		);
+		const isClassic =
+			this.compatProfile === 'win95' ||
+			this.compatProfile === 'win98' ||
+			this.compatProfile === 'winme' ||
+			this.compatProfile === 'winnt4' ||
+			this.compatProfile === 'win2k';
+		const startW = isClassic ? 58 : this.compatProfile === 'winxp' ? 96 : trayH;
+		const startH = isClassic ? Math.max(22, trayH - 6) : trayH;
+		if (startBtn) {
+			if (startBtn.width < 32 || startBtn.height < 20 || startBtn.height > trayH) {
+				startBtn.visible = true;
+				startBtn.style |= WS_VISIBLE;
+				this.resizeWindowSurface(startBtn, isClassic ? 2 : 0, isClassic ? 3 : 0, startW, startH);
+				changed = true;
+			}
+			// Clean corrupted MUI placeholder strings on Win8.1/10/11 Start buttons
+			if (!isClassic && this.compatProfile !== 'winxp' && startBtn.text && !/^[A-Za-z ]+$/.test(startBtn.text)) {
+				startBtn.text = 'Start';
+			} else if (isClassic && !startBtn.text) {
+				startBtn.text = 'Start';
+			}
+			if (this.countNonUniformPixels(startBtn.framebuffer) === 0) {
+				this.paintStartButtonSurface(startBtn);
+				changed = true;
+			}
+		}
+
+		const notify = [...this.windows.values()].find((w) => w.className.toLowerCase() === 'traynotifywnd');
+		const notifyW = 92;
+		if (notify) {
+			if (notify.width < 48 || notify.height < 20 || notify.height > trayH || notify.x + notify.width > sw + 4) {
+				notify.visible = true;
+				notify.style |= WS_VISIBLE;
+				this.resizeWindowSurface(notify, sw - notifyW, isClassic ? 2 : 0, notifyW, isClassic ? trayH - 4 : trayH);
+				changed = true;
+			}
+			const clock = [...this.windows.values()].find((w) => w.className.toLowerCase() === 'trayclockwclass');
+			if (clock) {
+				if (clock.width < 40 || clock.height < 16 || clock.height > trayH) {
+					clock.visible = true;
+					clock.style |= WS_VISIBLE;
+					const cw = Math.max(68, notify.width - 8);
+					const ch = Math.max(18, notify.height - 2);
+					this.resizeWindowSurface(clock, Math.max(2, notify.width - cw - 2), 1, cw, ch);
+					changed = true;
+				}
+				if (!clock.text || !clock.text.trim()) {
+					clock.text = this.formatLiveShellClock();
+				}
+				if (this.countNonUniformPixels(clock.framebuffer) === 0) {
+					this.paintShellClockSurface(clock);
+					changed = true;
+				}
+			}
+		}
+
+		const taskSw = [...this.windows.values()].find((w) => w.className.toLowerCase() === 'mstaskswwclass');
+		if (taskSw && (taskSw.width < 64 || taskSw.height < 18 || taskSw.height > trayH)) {
+			const bandX = startW + 6;
+			const bandW = Math.max(100, sw - bandX - notifyW - 6);
+			taskSw.visible = true;
+			taskSw.style |= WS_VISIBLE;
+			this.resizeWindowSurface(taskSw, bandX, isClassic ? 2 : 0, bandW, isClassic ? trayH - 4 : trayH);
+			changed = true;
+		}
+
+		if (changed) {
+			this.emitWindowTree();
+		}
+	}
+
+	private paintShellTaskbarSurface(tray: GuestWindow): void {
+		const hdc = this.gdi.createWindowDc(tray.hwnd, tray.surface);
+		const w = tray.width;
+		const h = tray.height;
+		const profile = this.compatProfile;
+		const bg =
+			profile === 'winxp'
+				? 0x00db_5e24 // Luna blue
+				: profile === 'win7'
+					? 0x007e_461b // Aero blue
+					: profile === 'win81' || profile === 'win10'
+						? 0x001a_1a1a // Dark flat
+						: profile === 'win11'
+							? 0x0020_2020 // Dark mica
+							: this.gdi.getSysColor(15); // Classic #c0c0c0
+		const br = this.gdi.createSolidBrush(bg);
+		this.gdi.fillRect(hdc, 0, 0, w, h, br);
+		this.gdi.deleteObject(br);
+		// Top highlight line
+		const hiColor =
+			profile === 'winxp'
+				? 0x00ff_924a
+				: profile === 'win7'
+					? 0x00cc_986a
+					: profile === 'win81' || profile === 'win10' || profile === 'win11'
+						? 0x003c_3c3c
+						: 0x00ff_ffff;
+		const hi = this.gdi.createSolidBrush(hiColor);
+		this.gdi.fillRect(hdc, 0, 0, w, 1, hi);
+		this.gdi.deleteObject(hi);
+		this.gdi.deleteDc(hdc);
+		tray.dirty = true;
+		tray.needsPaint = false;
+	}
+
+	private paintStartButtonSurface(btn: GuestWindow): void {
+		const hdc = this.gdi.createWindowDc(btn.hwnd, btn.surface);
+		const w = btn.width;
+		const h = btn.height;
+		const profile = this.compatProfile;
+		const bg =
+			profile === 'winxp'
+				? 0x0035_9b3d
+				: profile === 'win7'
+					? 0x008c_4e1f
+					: profile === 'win81' || profile === 'win10' || profile === 'win11'
+						? 0x0024_2424
+						: this.gdi.getSysColor(15);
+		const br = this.gdi.createSolidBrush(bg);
+		this.gdi.fillRect(hdc, 0, 0, w, h, br);
+		this.gdi.deleteObject(br);
+		// 4-pane Windows logo
+		const modernLogo = profile === 'win81' || profile === 'win10' || profile === 'win11';
+		const fx = modernLogo ? Math.max(4, Math.floor((w - 14) / 2)) : 5;
+		const fy = Math.max(2, Math.floor((h - 14) / 2));
+		const panes: Array<[number, number, number]> = modernLogo
+			? [
+					[0, 0, profile === 'win11' ? 0x00ff_b838 : 0x00ff_ffff],
+					[7, 0, profile === 'win11' ? 0x00ff_b838 : 0x00ff_ffff],
+					[0, 7, profile === 'win11' ? 0x00e8_9818 : 0x00ff_ffff],
+					[7, 7, profile === 'win11' ? 0x00e8_9818 : 0x00ff_ffff],
+				]
+			: [
+					[0, 0, 0x0024_3cf2],
+					[7, 0, 0x0000_ba7f],
+					[0, 7, 0x00ef_a400],
+					[7, 7, 0x0000_b9ff],
+				];
+		for (const [dx, dy, col] of panes) {
+			const pb = this.gdi.createSolidBrush(col);
+			this.gdi.fillRect(hdc, fx + dx, fy + dy, fx + dx + 6, fy + dy + 6, pb);
+			this.gdi.deleteObject(pb);
+		}
+		if (!modernLogo && profile !== 'win7') {
+			const dc = this.gdi.getDc(hdc);
+			if (dc) {
+				dc.bkMode = 1;
+				dc.textColor = profile === 'winxp' ? 0x00ff_ffff : 0x0000_0000;
+			}
+			const ty = Math.max(2, Math.floor((h - 12) / 2));
+			this.gdi.textOut(hdc, fx + 17, ty, profile === 'winxp' ? 'start' : 'Start');
+		}
+		this.gdi.deleteDc(hdc);
+		btn.dirty = true;
+		btn.needsPaint = false;
+	}
+
+	private paintShellClockSurface(clock: GuestWindow): void {
+		const hdc = this.gdi.createWindowDc(clock.hwnd, clock.surface);
+		const w = clock.width;
+		const h = clock.height;
+		const profile = this.compatProfile;
+		const isDark =
+			profile === 'winxp' ||
+			profile === 'win7' ||
+			profile === 'win81' ||
+			profile === 'win10' ||
+			profile === 'win11';
+		const bg =
+			profile === 'winxp'
+				? 0x00e0_8912
+				: profile === 'win7'
+					? 0x007e_461b
+					: profile === 'win81' || profile === 'win10'
+						? 0x001a_1a1a
+						: profile === 'win11'
+							? 0x0020_2020
+							: this.gdi.getSysColor(15);
+		const br = this.gdi.createSolidBrush(bg);
+		this.gdi.fillRect(hdc, 0, 0, w, h, br);
+		this.gdi.deleteObject(br);
+		const dc = this.gdi.getDc(hdc);
+		if (dc) {
+			dc.bkMode = 1;
+			dc.textColor = isDark ? 0x00ff_ffff : 0x0000_0000;
+		}
+		const label = clock.text || this.formatLiveShellClock();
+		this.gdi.textOut(hdc, 6, Math.max(2, Math.floor((h - 12) / 2)), label);
+		this.gdi.deleteDc(hdc);
+		clock.dirty = true;
+		clock.needsPaint = false;
+	}
+
+	private openShellContextMenu(kind: 'desktop' | 'taskbar' | 'start', ownerHwnd: number, screenX: number, screenY: number): void {
+		const isModern = this.compatProfile === 'win81' || this.compatProfile === 'win10' || this.compatProfile === 'win11';
+		const MF_SEPARATOR = 0x0800;
+		const MF_CHECKED = 0x0008;
+		let items: Win32MenuItemSnapshot[];
+		if (kind === 'desktop') {
+			items = [
+				{ id: 0xf101, text: 'View', flags: 0 },
+				{ id: 0xf102, text: 'Sort by', flags: 0 },
+				{ id: 0xf103, text: 'Refresh', flags: 0 },
+				{ id: 0, text: '', flags: MF_SEPARATOR },
+				{ id: 0xf104, text: 'New Folder', flags: 0 },
+				{ id: 0, text: '', flags: MF_SEPARATOR },
+				{ id: 0xf105, text: isModern ? 'Display settings' : 'Properties', flags: 0 },
+			];
+		} else if (kind === 'taskbar') {
+			items = [
+				{ id: 0xf110, text: 'Toolbars', flags: 0 },
+				{ id: 0xf111, text: 'Cascade windows', flags: 0 },
+				{ id: 0, text: '', flags: MF_SEPARATOR },
+				{ id: 0xf112, text: 'Task Manager', flags: 0 },
+				{ id: 0xf113, text: 'Lock the taskbar', flags: MF_CHECKED },
+				{ id: 0xf114, text: isModern ? 'Taskbar settings' : 'Properties', flags: 0 },
+			];
+		} else {
+			items = [
+				{ id: 0xf120, text: 'Programs', flags: 0 },
+				{ id: 0xf121, text: 'Notepad', flags: 0 },
+				{ id: 0xf122, text: 'Calculator', flags: 0 },
+				{ id: 0xf123, text: 'Command Prompt', flags: 0 },
+				{ id: 0, text: '', flags: MF_SEPARATOR },
+				{ id: 0xf124, text: 'Run...', flags: 0 },
+				{ id: 0, text: '', flags: MF_SEPARATOR },
+				{ id: 0xf125, text: 'Shut Down...', flags: 0 },
+			];
+		}
+		this.activeContextMenu = {
+			id: this.nextContextMenuId++,
+			hwnd: ownerHwnd,
+			screenX: Math.max(0, Math.min(this.screenWidth - 160, screenX)),
+			screenY: Math.max(0, Math.min(this.screenHeight - 160, screenY)),
+			menu: { hmenu: 0x0002_f100, items },
+		};
+		this.emitWindowTree();
+	}
+
+	private handleShellMenuCommand(cmdId: number): boolean {
+		if (cmdId < 0xf101 || cmdId > 0xf12f) return false;
+		this.activeContextMenu = null;
+		if (cmdId === 0xf103) {
+			// Refresh desktop + taskbar
+			this.ensureShellDesktopAndTaskbar();
+		} else if (cmdId === 0xf112) {
+			this.callbacks.onShellExecute?.({ verb: 'open', file: 'taskmgr.exe', parameters: '', directory: '', showCmd: 1 });
+		} else if (cmdId === 0xf121) {
+			this.callbacks.onShellExecute?.({ verb: 'open', file: 'notepad.exe', parameters: '', directory: '', showCmd: 1 });
+		} else if (cmdId === 0xf122) {
+			this.callbacks.onShellExecute?.({ verb: 'open', file: 'calc.exe', parameters: '', directory: '', showCmd: 1 });
+		} else if (cmdId === 0xf123) {
+			this.callbacks.onShellExecute?.({ verb: 'open', file: 'cmd.exe', parameters: '', directory: '', showCmd: 1 });
+		} else if (cmdId === 0xf124) {
+			void this.callbacks.onRunFileDialog?.({
+				title: 'Run',
+				prompt: 'Type the name of a program, folder, document, or Internet resource, and Windows will open it for you.',
+				workingDir: 'C:\\Windows',
+				flags: 0,
+			});
+		} else if (cmdId === 0xf125) {
+			this.exitCode = 0;
+			this.exited = true;
+			this.notifyProcessExit(0, 'post-quit');
+		}
+		this.emitWindowTree();
+		return true;
 	}
 
 	// =========================================================================

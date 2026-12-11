@@ -396,9 +396,10 @@ export class InPortMouse implements IoPortHandler {
 		this.buttons = btn;
 
 		if ((this.modeReg & 0x20) === 0) {
-			// Not held: expose clamped micro-step so drivers do not trigger acceleration
-			const stepX = clampStep(this.accumDx, MAX_UNACCEL_MOUSE_STEP);
-			const stepY = clampStep(this.accumDy, MAX_UNACCEL_MOUSE_STEP);
+			// Not held: expose full signed 8-bit InPort step so Windows 1.0x/2.0x bus mouse
+			// moves instantaneously without multi-second 3px/IRQ lag.
+			const stepX = clampStep(this.accumDx, 127);
+			const stepY = clampStep(this.accumDy, 127);
 			const moved = stepX !== 0 || stepY !== 0;
 			this.latchedStatus = this.buildStatusByte(moved, btn, this.lastLatchedButtons);
 			this.latchedDx = stepX & 0xFF;
@@ -458,10 +459,9 @@ export class InPortMouse implements IoPortHandler {
 			const prevHold = (this.modeReg & 0x20) !== 0;
 			const nextHold = (v & 0x20) !== 0;
 			if (!prevHold && nextHold) {
-				// Latch at most +/-3 mickeys per interrupt on hold 0->1 so guest mouse drivers
-				// never trigger 2x acceleration and stay 1:1 synced with the host cursor.
-				const stepX = clampStep(this.accumDx, MAX_UNACCEL_MOUSE_STEP);
-				const stepY = clampStep(this.accumDy, MAX_UNACCEL_MOUSE_STEP);
+				// Latch full signed 8-bit InPort step (-127..127) on hold 0->1 for instant response.
+				const stepX = clampStep(this.accumDx, 127);
+				const stepY = clampStep(this.accumDy, 127);
 				const moved = stepX !== 0 || stepY !== 0;
 				this.latchedStatus = this.buildStatusByte(moved, this.buttons, this.lastLatchedButtons);
 				this.lastLatchedButtons = this.buttons;

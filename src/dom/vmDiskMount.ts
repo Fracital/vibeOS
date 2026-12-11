@@ -352,12 +352,13 @@ export function getVmOsIconDataUri(
 	const hay = `${vmId} ${osLabel} ${osFamily}`.toLowerCase();
 	let body: string;
 	if (/win11|windows\s*11|tiny11/.test(hay)) body = WIN11_PIXEL_BODY;
-	else if (/win10|windows\s*10|tiny10|win8|windows\s*8/.test(hay)) body = WIN10_PIXEL_BODY;
+	else if (/win101|windows\s*1\.0|win31|win30|win203|win2\b|windows\s*3|windows\s*2|windows\s*1(?!\d)/.test(hay))
+		body = WIN3X_PIXEL_BODY;
+	else if (/win10(?!\d)|windows\s*10(?!\d)|tiny10|win8|windows\s*8/.test(hay)) body = WIN10_PIXEL_BODY;
 	else if (/win7|windows\s*7|vista/.test(hay)) body = WIN7_PIXEL_BODY;
 	else if (/winxp|windows\s*xp|sandboxp/.test(hay)) body = WINXP_PIXEL_BODY;
 	else if (/win95|windows\s*95|win98|windows\s*98|winme|windows\s*me|win2k|windows\s*2000|winnt4|nt\s*4/.test(hay))
 		body = WIN9X_PIXEL_BODY;
-	else if (/win31|win30|win1|windows\s*3|windows\s*1/.test(hay)) body = WIN3X_PIXEL_BODY;
 	else if (/windows/.test(hay)) body = WIN9X_PIXEL_BODY;
 	else if (/linux|ubuntu|debian|arch|alpine|fedora|dsl|buildroot|kolibri/.test(hay)) body = LINUX_PIXEL_BODY;
 	else if (/dos|freedos|ms-dos/.test(hay)) body = DOS_PIXEL_BODY;
@@ -370,7 +371,9 @@ export function inferVmDwmStyle(
 ): DwmStyleProfile {
 	const hay = `${vm.id} ${vm.name} ${vm.osLabel} ${vm.osFamily}`.toLowerCase();
 	if (/win11|windows\s*11|tiny11/.test(hay)) return 'mica-11';
-	if (/win10|windows\s*10|tiny10/.test(hay)) return 'fluent-10';
+	if (/win101|windows\s*1\.0|win31|win30|win203|win2\b|windows\s*3|windows\s*2|windows\s*1(?!\d)/.test(hay))
+		return 'classic95';
+	if (/win10(?!\d)|windows\s*10(?!\d)|tiny10/.test(hay)) return 'fluent-10';
 	if (/win8|windows\s*8/.test(hay)) return 'metro-81';
 	if (/win7|windows\s*7|vista/.test(hay)) return 'aero-glass';
 	if (/winxp|windows\s*xp|sandboxp/.test(hay)) return 'luna-blue';
@@ -855,6 +858,12 @@ async function openVmFilesystemFromDevice(dev: BlockDevice): Promise<DiskFilesys
 }
 
 function selectPrimaryVmSlot(vm: VmConfig): VmStorageSlot | undefined {
+	const order: ReadonlyArray<'hda' | 'fda' | 'cdrom'> =
+		vm.bootOrder && vm.bootOrder.length > 0 ? vm.bootOrder : ['hda', 'fda', 'cdrom'];
+	for (const kind of order) {
+		const slot = vm.storage[kind];
+		if (slot && slot.source !== 'none') return slot;
+	}
 	if (vm.storage.hda && vm.storage.hda.source !== 'none') return vm.storage.hda;
 	if (vm.storage.fda && vm.storage.fda.source !== 'none') return vm.storage.fda;
 	if (vm.storage.cdrom && vm.storage.cdrom.source !== 'none') return vm.storage.cdrom;
