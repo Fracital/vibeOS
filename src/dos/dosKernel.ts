@@ -641,6 +641,36 @@ export class DosKernel {
 		}
 	}
 
+	unmountDrive(letter: string): boolean {
+		const idx = letter.toUpperCase().charCodeAt(0) - 65;
+		if (!this.drives.delete(idx)) return false;
+		this.cwdByDrive.delete(idx);
+		return true;
+	}
+
+	// commands implemented in TS (INTERLNK) that EXEC runs in place of a guest binary; each returns
+	// the exit code that INT 21h AH=4Dh reports and writes its output through writeConsole
+	readonly hostPrograms = new Map<string, (args: string, kernel: DosKernel) => number>();
+
+	findHostProgram(path: string): ((args: string, kernel: DosKernel) => number) | null {
+		const base = path.trim().replace(/\//g, '\\').split('\\').pop() ?? '';
+		const name = base.replace(/^[A-Za-z]:/, '').replace(/\.(EXE|COM)$/i, '').toUpperCase();
+		return this.hostPrograms.get(name) ?? null;
+	}
+
+	runHostProgram(path: string, args: string): number | null {
+		const prog = this.findHostProgram(path);
+		if (!prog) return null;
+		this.lastExitCode = prog(args.trim(), this) & 0xFF;
+		return this.lastExitCode;
+	}
+
+	writeConsole(text: string): void {
+		for (const ch of text.replace(/\r?\n/g, '\r\n')) {
+			this.bios.teletypeChar(ch.charCodeAt(0) & 0xFF);
+		}
+	}
+
 	resolveDosPath(rawPath: string): { drive: number; fs: DosFsLike; relPath: string } | null {
 		let p = rawPath.trim().replace(/\//g, '\\');
 		let drive = this.currentDrive;
@@ -1526,6 +1556,11 @@ export class DosKernel {
 					for (let i = 0; i < len && i < 126; i++) {
 						args += String.fromCharCode(this.memory.readSeg8(cmdSeg, (cmdOff + 1 + i) & 0xFFFF));
 					}
+				}
+				if (this.runHostProgram(filename, args) !== null) {
+					cpu.ax = 0;
+					cpu.setInterruptCarry(false);
+					return;
 				}
 				const res = this.loadProgram(filename, args, cpu, true);
 				if (!res.ok) {
