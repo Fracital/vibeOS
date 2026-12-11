@@ -648,6 +648,10 @@ export class VibeDosDedicatedWorker {
 	private pendingFrameFlush = false;
 	private lastAotIdleKey = '';
 	private aotIdleWarmups = 0;
+	// Boot turbo is for the cold-boot splash phase only. A restored snapshot is past boot,
+	// and once the user types the text screen is the UI (DOS prompt): turbo there suppressed
+	// the 250 ms text refresh and ran 32M-cycle slices, so DOS states looked frozen on resume.
+	private bootTurboEnded = false;
 
 	private readonly post: (msg: VibeDosWorkerOutMessage, transfer?: Transferable[]) => void;
 
@@ -685,6 +689,7 @@ export class VibeDosDedicatedWorker {
 				} else {
 					this.machine.injectKey(msg.scancode & 0xff, (msg.ascii ?? 0) & 0xff);
 				}
+				this.bootTurboEnded = true;
 				this.wakeNow();
 				return;
 			}
@@ -1011,6 +1016,7 @@ export class VibeDosDedicatedWorker {
 						rawBytes,
 						this.bridge?.isShared ? this.bridge.videoBytes : undefined
 					);
+					this.bootTurboEnded = true;
 					if (canRespawnAp && !this.hasRestoredActiveOrProtectedAp(this.machine)) {
 						this.spawnApWorkers(this.machine, this.machine.cpuCount);
 					}
@@ -1120,6 +1126,7 @@ export class VibeDosDedicatedWorker {
 		this.wispNet = null;
 		this.running = false;
 		this.paused = false;
+		this.bootTurboEnded = false;
 
 		this.lastDiskBytes = msg.diskBytes ?? null;
 		this.lastBootDrive = msg.bootDrive;
@@ -1268,6 +1275,7 @@ export class VibeDosDedicatedWorker {
 						rawBytes,
 						bridge.isShared ? bridge.videoBytes : undefined
 					);
+					this.bootTurboEnded = true;
 				} catch {
 					// Fall back cleanly to the cold-booted machine if snapshot decode, validation, or restore fails.
 					capturedInitialFrame = null;
@@ -1600,6 +1608,7 @@ export class VibeDosDedicatedWorker {
 				ctrl[CTRL_KEY_HEAD] = head;
 			}
 			const scancode = (packed >> 8) & 0xff;
+			this.bootTurboEnded = true;
 			if ((packed & KEY_RING_HARDWARE_FLAG) !== 0) {
 				this.machine.injectHardwareScancode(scancode);
 			} else {
@@ -1840,7 +1849,7 @@ export class VibeDosDedicatedWorker {
 
 	private isBootTurboActive(): boolean {
 		const machine = this.machine;
-		if (!machine) return false;
+		if (!machine || this.bootTurboEnded) return false;
 		// While booting in text mode or low-res VGA splash (before SVGA desktop),
 		// run larger CPU slices, skip 60fps text/splash blits, and fast-forward HLT waits
 		// because the host renders the 1:1 GPU-composited OS boot splash overlay.

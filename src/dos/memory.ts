@@ -411,6 +411,10 @@ export interface DosMemoryOptions {
 	buffer?: ArrayBuffer | SharedArrayBuffer;
 	wasmMemory?: WebAssembly.Memory;
 	memoryMb?: number;
+	// true when `buffer` already holds a running guest (SMP AP workers attach to the BSP's
+	// shared RAM after a snapshot restore): skips the power-on BDA defaults, which would
+	// otherwise overwrite the live keyboard buffer pointers, equipment word and EBDA segment
+	attachExisting?: boolean;
 }
 
 export class DosMemory {
@@ -621,7 +625,7 @@ export class DosMemory {
 			this.jitCodePages = new Uint8Array(numPages);
 			this.jitCodeLines = new Uint8Array(8192);
 		}
-		this.initBda();
+		if (!options?.attachExisting) this.initBda();
 		this.initCmos();
 	}
 
@@ -1354,6 +1358,40 @@ export class DosMemory {
 		return this.auxReportingEpoch;
 	}
 
+	// True when the 8042 holds no unread byte and waits for no command parameter, the state a
+	// snapshot must be captured in so the guest's INT 9 handler has nothing half-read on resume.
+	isKeyboardControllerIdle(): boolean {
+		return this.kbdQueue.length === 0 && this.kbdExpectParam === 0 && this.kbdPendingCommand === 0;
+	}
+
+	// Snapshot restore repair for the legacy 8259 pair and the 8042. Clears in-service bits
+	// when `cpuIdle` says no interrupt handler can still be running (BSP halted with IF=1):
+	// freegem.vds.br was captured with IRQ 14 in service after FreeDOS chained it to the BIOS
+	// default IRET, and the stale IRQ 2 cascade bit then blocked IRQ 12 (CuteMouse) forever.
+	// Re-raises IRQ 1/12 for a byte already waiting in the 8042 output buffer, since the
+	// edge that announced it is gone once its IRR bit was consumed before the capture.
+	// Returns the cleared master ISR bits in bits 0-7 and slave ISR bits in bits 8-15.
+	repairInterruptStateAfterRestore(cpuIdle: boolean): number {
+		let cleared = 0;
+		if (cpuIdle) {
+			cleared = (this.picMaster.isr & 0xFF) | ((this.picSlave.isr & 0xFF) << 8);
+			this.picMaster.isr = 0;
+			this.picSlave.isr = 0;
+		}
+		// 0xF0-0xFF are output-port pulses, never commands awaiting a data byte; older code
+		// recorded the no-op 0xFF pulse as pending (freedos.vds.br, msdos622.vds.br)
+		if (this.kbdPendingCommand >= 0xF0) this.kbdPendingCommand = 0;
+		if (this.kbdQueue.length > 0) {
+			const head = this.kbdQueue[0];
+			if (head.isAux) {
+				if ((this.picSlave.irr & 0x10) === 0 && (this.picSlave.isr & 0x10) === 0) this.raise8042Irq(true);
+			} else if ((this.picMaster.irr & 0x02) === 0 && (this.picMaster.isr & 0x02) === 0) {
+				this.raise8042Irq(false);
+			}
+		}
+		return cleared;
+	}
+
 	// Programmatically configure the 8042 PS/2 auxiliary mouse port (used by INT 15h AH=C2h
 	// and legacy Win9x snapshot restore when BIOS C2h previously stubbed aux enablement).
 	setPs2AuxState(enabled: boolean, reporting: boolean, irq12Enabled?: boolean): void {
@@ -1985,6 +2023,8 @@ export class DosMemory {
 			lastByte: number;
 			lastIsAux: boolean;
 			pendingCommand: number;
+			// optional: snapshots before 2026-12-11 did not record it
+			expectParam?: number;
 			commandByte: number;
 			auxEnabled: boolean;
 			auxReporting: boolean;
@@ -2022,6 +2062,7 @@ export class DosMemory {
 				lastByte: this.kbdLastByte & 0xFF,
 				lastIsAux: this.kbdLastIsAux,
 				pendingCommand: this.kbdPendingCommand & 0xFF,
+				expectParam: this.kbdExpectParam & 0xFF,
 				commandByte: this.kbdCommandByte & 0xFF,
 				auxEnabled: this.auxEnabled,
 				auxReporting: this.auxReporting,
@@ -2061,6 +2102,7 @@ export class DosMemory {
 		this.kbdLastByte = state.kbd.lastByte & 0xFF;
 		this.kbdLastIsAux = Boolean(state.kbd.lastIsAux);
 		this.kbdPendingCommand = state.kbd.pendingCommand & 0xFF;
+		this.kbdExpectParam = (state.kbd.expectParam ?? 0) & 0xFF;
 		this.kbdCommandByte = state.kbd.commandByte & 0xFF;
 		this.auxEnabled = Boolean(state.kbd.auxEnabled);
 		this.auxReporting = Boolean(state.kbd.auxReporting);

@@ -41,7 +41,8 @@ export function createApCpuOnSharedRam(
 	apicId: number,
 	cpuCount: number,
 ): { memory: DosMemory; apic: LocalApic; cpu: Cpu16 } {
-	const memory = new DosMemory({ buffer: memoryBuffer });
+	// the BSP is already running a guest (often one restored from a snapshot) in this RAM
+	const memory = new DosMemory({ buffer: memoryBuffer, attachExisting: true });
 	const apic = new LocalApic(apicId);
 	apic.attachToMemory(memory);
 	const cpu = new Cpu16(memory, { isAp: true });

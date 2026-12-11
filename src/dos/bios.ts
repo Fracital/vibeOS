@@ -295,6 +295,39 @@ const INT10_PORT_TABLE_OFF = 0xF100;
 const INT13_ROM_OFF = 0xEC59;
 const INT74_ROM_OFF = 0xEF40;
 const INT74_CB_PTR_OFF = 0xEF80;
+// Default handlers for hardware IRQs no BIOS service owns (IRQ 2-7 and 8-15 except 12),
+// 16 bytes per IRQ number. F400..F4FF is zero in a fresh ROM and in every shipped .vds.br.
+const HWIRQ_DEFAULT_ROM_OFF = 0xF400;
+const HWIRQ_DEFAULT_STUB_SIZE = 16;
+const HWIRQ_DEFAULT_IRQS: readonly number[] = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 15];
+
+// Real x86 specific-EOI stub for one hardware IRQ. The EOI goes through OUT so a V86
+// monitor (EMM386/JEMM, Windows VPICD) traps it like any guest EOI; a specific EOI is a
+// no-op for a spurious IRQ 7/15 whose ISR bit was never set.
+function hwIrqDefaultStub(irq: number): number[] {
+	if (irq < 8) {
+		return [
+			0x50,               // push ax
+			0xB0, 0x60 | irq,   // mov al, 0x60 | irq (specific EOI)
+			0xE6, 0x20,         // out 0x20, al
+			0x58,               // pop ax
+			0xCF,               // iret
+		];
+	}
+	return [
+		0x50,                       // push ax
+		0xB0, 0x60 | (irq - 8),     // mov al, 0x60 | (irq - 8)
+		0xE6, 0xA0,                 // out 0xA0, al (slave specific EOI)
+		0xB0, 0x62,                 // mov al, 0x62
+		0xE6, 0x20,                 // out 0x20, al (master specific EOI for the IRQ 2 cascade)
+		0x58,                       // pop ax
+		0xCF,                       // iret
+	];
+}
+
+function hwIrqVector(irq: number): number {
+	return irq < 8 ? 0x08 + irq : 0x70 + (irq - 8);
+}
 
 // ACPI 1.0 RSDP/RSDT/MADT/FADT/FACS/DSDT tables in BIOS ROM.
 // MADT sits at 0xFD000 (1 KiB window) so up to 32 Local APIC entries fit without overlapping FADT/FACS/DSDT.
@@ -929,6 +962,41 @@ export class PcBios {
 		svga.out16(VBE_DISPI_IOPORT_DATA, value);
 	}
 
+	private installHwIrqDefaultStubs(): void {
+		for (const irq of HWIRQ_DEFAULT_IRQS) {
+			this.installRomStub(HWIRQ_DEFAULT_ROM_OFF + irq * HWIRQ_DEFAULT_STUB_SIZE, hwIrqDefaultStub(irq));
+		}
+	}
+
+	// Snapshot restore repair. Snapshots carry the ROM image and IVT of the BIOS that took them;
+	// those taken before 2026-12-11 send unclaimed hardware IRQs to the plain default IRET, so the
+	// first such IRQ (IDE IRQ 14 under FreeDOS) stays in service forever and blocks IRQ 3-15.
+	// Writes the EOI stubs into the restored ROM when that area is still free, then points
+	// every hardware IRQ vector still aimed at the default IRET at its stub. Vectors a guest
+	// hooked keep their handler. Returns the number of vectors repointed.
+	repairHwIrqDefaultVectors(): number {
+		const romBase = (BIOS_ROM_SEG << 4) + HWIRQ_DEFAULT_ROM_OFF;
+		const ram = this.memory.ram;
+		for (const irq of HWIRQ_DEFAULT_IRQS) {
+			const stub = hwIrqDefaultStub(irq);
+			const at = romBase + irq * HWIRQ_DEFAULT_STUB_SIZE;
+			for (let i = 0; i < stub.length; i++) {
+				if (ram[at + i] !== 0 && ram[at + i] !== stub[i]) return 0;
+			}
+		}
+		this.installHwIrqDefaultStubs();
+		const defOff = 0x1000 + CB_DEFAULT_IRET * 8;
+		let repointed = 0;
+		for (const irq of HWIRQ_DEFAULT_IRQS) {
+			const vec = hwIrqVector(irq);
+			const cur = this.memory.getInterruptVector(vec);
+			if (cur.seg !== BIOS_ROM_SEG || cur.off !== defOff) continue;
+			this.memory.setInterruptVector(vec, BIOS_ROM_SEG, HWIRQ_DEFAULT_ROM_OFF + irq * HWIRQ_DEFAULT_STUB_SIZE);
+			repointed++;
+		}
+		return repointed;
+	}
+
 	private installRomStub(off: number, bytes: ReadonlyArray<number>): void {
 		const phys = (BIOS_ROM_SEG << 4) + (off & 0xFFFF);
 		for (let i = 0; i < bytes.length; i++) {
@@ -940,6 +1008,10 @@ export class PcBios {
 		const defAddr = this.memory.registerCallback<Cpu16>(CB_DEFAULT_IRET, () => {}, 'iret');
 		for (let v = 0; v < 256; v++) {
 			this.memory.setInterruptVector(v, defAddr.seg, defAddr.off);
+		}
+		this.installHwIrqDefaultStubs();
+		for (const irq of HWIRQ_DEFAULT_IRQS) {
+			this.memory.setInterruptVector(hwIrqVector(irq), BIOS_ROM_SEG, HWIRQ_DEFAULT_ROM_OFF + irq * HWIRQ_DEFAULT_STUB_SIZE);
 		}
 
 		// INT 08h (IRQ 0): HLE tick update, real x86 EOI (so V86 VPICD traps port 0x20), INT 1Ch, IRET.
@@ -1429,6 +1501,10 @@ export class PcBios {
 		const tblBase = (BIOS_ROM_SEG << 4) + INT10_PORT_TABLE_OFF;
 		this.memory.writeRom8(tblBase, 0);
 		this.memory.writeRom8(tblBase + 1, 0);
+		// The handlers below write text cells, scroll and move the cursor straight into RAM and
+		// the BDA, bypassing VgaController.writeMem; without this the worker never sees the text
+		// screen change and the display stays frozen on the restored frame (DOS prompt typing).
+		this.vga.dirty = true;
 
 		switch (ah) {
 			case 0x00: { // Set video mode
@@ -1914,6 +1990,8 @@ export class PcBios {
 	teletypeChar(byte: number): void {
 		const ch = byte & 0xFF;
 		this.consoleOutput += String.fromCharCode(ch);
+		// direct RAM writes below bypass VgaController.writeMem (INT 21h/29h console output)
+		this.vga.dirty = true;
 
 		const cols = this.vga.textCols;
 		const rows = this.vga.textRows;

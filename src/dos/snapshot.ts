@@ -572,8 +572,27 @@ export function restoreVibeDosSnapshot(machine: VibeDosMachine, buf: Uint8Array)
 		}
 	}
 
-	// 6. Re-render immediately so the desktop frame appears on the very first tick
+	// 6. Repair interrupt state no running guest code can recover from (see
+	// repairSnapshotInterruptState), then re-render so the frame appears on the first tick
+	repairSnapshotInterruptState(machine);
 	machine.renderFrame();
+}
+
+// A BSP halted with IF=1 and no AP running is idle between interrupts, so a legacy PIC
+// in-service bit set at capture belongs to a handler that already returned without EOI and
+// would block every lower-priority IRQ after resume. Hardware IRQ vectors still aimed at the
+// pre-2026-12-11 BIOS default IRET get the EOI-sending default handler a fresh boot installs.
+export function repairSnapshotInterruptState(machine: VibeDosMachine): { clearedIsr: number; repointedVectors: number } {
+	const cpu = machine.cpu;
+	const ifSet = cpu.isLongMode64() ? (cpu.x64.rflags & 0x200n) !== 0n : (cpu.eflags & 0x200) !== 0;
+	let apsIdle = true;
+	for (let i = 0; i < machine.apCpus.length; i++) {
+		const ap = machine.apCpus[i];
+		if (!ap.halted && !ap.terminated) apsIdle = false;
+	}
+	const clearedIsr = machine.memory.repairInterruptStateAfterRestore(cpu.halted && ifSet && apsIdle);
+	const repointedVectors = machine.bios.repairHwIrqDefaultVectors();
+	return { clearedIsr, repointedVectors };
 }
 
 export function inspectVibeDosSnapshot(buf: Uint8Array): SnapshotSummary {

@@ -45,8 +45,8 @@ const OS_PRESETS = {
 		allowTextMode: true,
 		stableFramesNeeded: 8,
 		keyEvents: [
-			{ atInsns: 2_000_000, kind: 'enter' },
-			{ atInsns: 3_000_000, kind: 'enter' },
+			{ atInsns: 2_000_000, kind: 'hw-enter' },
+			{ atInsns: 3_000_000, kind: 'hw-enter' },
 		],
 	},
 	freedos: {
@@ -736,7 +736,12 @@ function createDiskSource(osKey, preset, cacheDir) {
 }
 
 function injectKeyEvent(vm, kind) {
-	if (kind === 'enter') {
+	if (kind === 'hw-enter') {
+		// Enter through the 8042 only. 'enter' also queues a BIOS key, so a DOS prompt that
+		// reads INT 16h gets two Enters (msdos.vds.br captured three "A>" lines that way).
+		vm.injectHardwareScancode(0x1C);
+		vm.injectHardwareScancode(0x9C);
+	} else if (kind === 'enter') {
 		vm.injectKey(0x1C, 0x0D);
 		vm.injectHardwareScancode(0x1C);
 		vm.injectHardwareScancode(0x9C);
@@ -749,6 +754,47 @@ function injectKeyEvent(vm, kind) {
 			vm.injectHardwareScancode(sc);
 		}
 	}
+}
+
+// The stable-frame check stops wherever the guest happens to be. A snapshot taken mid-IRQ
+// (PIC in-service bit set), with an unread 8042 byte or with keys left in the BIOS buffer
+// resumes into a guest that waits for an EOI or input that never comes (freegem.vds.br
+// before 2026-12-11: IRQ 14 in service, PS/2 mouse never enabled). Step a little further
+// until the guest is idle: first try for an idle HLT with IF=1, then accept any point
+// between interrupts. Returns the instructions executed.
+function snapshotIdleState(vm) {
+	const mem = vm.memory;
+	const ram = mem.ram;
+	const kbdHead = ram[0x41A] | (ram[0x41B] << 8);
+	const kbdTail = ram[0x41C] | (ram[0x41D] << 8);
+	const clean =
+		mem.picMaster.isr === 0 &&
+		mem.picSlave.isr === 0 &&
+		mem.isKeyboardControllerIdle() &&
+		kbdHead === kbdTail;
+	const ifSet = vm.cpu.isLongMode64() ? (vm.cpu.x64.rflags & 0x200n) !== 0n : (vm.cpu.eflags & 0x200) !== 0;
+	return { clean, halted: clean && vm.cpu.halted && ifSet };
+}
+
+function quiesceForSnapshot(vm, osKey, budget = 20_000_000) {
+	let executed = 0;
+	let state = snapshotIdleState(vm);
+	while (!state.halted && executed < budget / 2) {
+		const res = vm.stepFrame(5_000);
+		executed += res.executed > 0 ? res.executed : 5_000;
+		state = snapshotIdleState(vm);
+	}
+	while (!state.clean && executed < budget) {
+		const res = vm.stepFrame(1_000);
+		executed += res.executed > 0 ? res.executed : 1_000;
+		state = snapshotIdleState(vm);
+	}
+	const m = vm.memory;
+	console.log(
+		`  [${osKey}] quiesce: ${state.halted ? 'idle HLT' : state.clean ? 'between interrupts' : 'NOT idle'} after ` +
+		`${executed.toLocaleString()} insns (isr ${m.picMaster.isr.toString(16)}/${m.picSlave.isr.toString(16)})`,
+	);
+	return executed;
 }
 
 function computeFrameStats(frame) {
@@ -1010,6 +1056,7 @@ function generateOsSnapshot(osKey, opts) {
 		}
 	}
 
+	totalInsns += quiesceForSnapshot(vm, osKey);
 	localNet.close();
 	const bootMs = performance.now() - tStart;
 	const finalFrame = vm.renderFrame();
