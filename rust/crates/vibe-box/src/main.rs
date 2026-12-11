@@ -17,13 +17,14 @@
 //! frames of 1/60 s guest time and renders each, `--type TEXT` types keys (\r is Enter),
 //! `--png PATH` writes the screen. Options are listed in USAGE.
 
+mod chunkdisk;
 mod devtools;
 mod engine;
 mod legacy;
+mod snapcache;
 mod vext;
 mod window;
 
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::{Duration, Instant};
@@ -75,7 +76,8 @@ options:
   --window                 open a GTK4 window: framebuffer, keyboard and mouse, perf overlay (F12)
   --seconds N              close the window after N seconds (with --window-screenshot PATH: save it first)
   --cpus N                 CPU count (presets set it)
-  --disk N=img             attach an image as BIOS drive N (0 floppy, 0x80 hard disk)
+  --disk N=img             attach an image as BIOS drive N (0 floppy, 0x80 hard disk);
+                           N=chunks:OS[:BYTES] uses the chunk cache in /tmp/vibedos-cache/OS
   --vext PATH|URL|none     streamed hard disk extent map for drive 0x80 (presets set it)
   --breakpoint 0xADDR      pause when ip reaches ADDR, print state, then continue/rewind/save
   --trace-dll NAME         log every guest kernel HLE call whose DLL or function matches NAME (legacy)
@@ -313,14 +315,38 @@ fn parse_run(args: &[String]) -> Result<RunOpts, String> {
 	Ok(o)
 }
 
-pub fn read_snapshot(path: &str) -> Result<Vec<u8>, String> {
-	let raw = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
-	if !path.ends_with(".br") {
-		return Ok(raw);
+/// Raw VDS1 bytes: mapped from the decoded-snapshot cache after the first run (snapcache.rs).
+pub fn read_snapshot(path: &str) -> Result<snapcache::SnapBytes, String> {
+	let (bytes, origin, ram) = snapcache::load_with_ram(path)?;
+	if let Some(r) = ram {
+		// vibe-dev will map this as copy-on-write guest RAM (Machine::restore_with_ram)
+		println!("ram image {}", r.display());
 	}
-	let mut out = Vec::with_capacity(raw.len() * 8);
-	brotli_decompressor::Decompressor::new(&raw[..], 1 << 16).read_to_end(&mut out).map_err(|e| format!("brotli: {e}"))?;
-	Ok(out)
+	if origin == snapcache::Origin::Decoded {
+		println!("snapshot decoded and cached in {}", snapcache::cache_dir().join("states").display());
+	}
+	Ok(bytes)
+}
+
+/// `--disk N=chunks:OS[:BYTES]`: the node tools' chunk cache for OS as a hard disk. Without
+/// BYTES the size is taken from the highest cached chunk, which can be short of the real image.
+fn chunk_disk(spec: &str) -> Result<chunkdisk::ChunkDisk, String> {
+	let mut parts = spec.splitn(2, ':');
+	let os = parts.next().unwrap_or("");
+	let dir = chunkdisk::default_root().join(os);
+	let size = match parts.next() {
+		Some(n) => n.parse::<u64>().map_err(|e| format!("chunks:{spec}: {e}"))?,
+		None => {
+			let top = std::fs::read_dir(&dir)
+				.map_err(|e| format!("{}: {e}", dir.display()))?
+				.flatten()
+				.filter_map(|e| e.file_name().to_string_lossy().strip_prefix("chunk-")?.strip_suffix(".bin")?.parse::<u64>().ok())
+				.max()
+				.ok_or_else(|| format!("{}: no chunks", dir.display()))?;
+			(top + 1) * chunkdisk::DEFAULT_CHUNK
+		}
+	};
+	Ok(chunkdisk::ChunkDisk::new(&dir, None, size, chunkdisk::DEFAULT_CHUNK))
 }
 
 /// The extent map bytes for --vext: a local file, or a URL fetched through the pack cache.
@@ -341,6 +367,10 @@ pub fn open_engine(kind: EngineKind, o: &RunOpts, vds: &[u8]) -> Result<Box<dyn 
 		EngineKind::Rust => {
 			let mut cfg = MachineConfig::default();
 			for (drive, p) in &o.disks {
+				if let Some(spec) = p.strip_prefix("chunks:") {
+					cfg.disks.push((*drive, Disk::new(Box::new(chunk_disk(spec)?), *drive, false)));
+					continue;
+				}
 				let img = std::fs::read(p).map_err(|e| format!("{p}: {e}"))?;
 				cfg.disks.push((*drive, Disk::new(Box::new(MemSource(img)), *drive, false)));
 			}
@@ -458,7 +488,7 @@ fn run_steps(e: &mut dyn Engine, o: &RunOpts, tools: &mut devtools::Tools) -> Re
 fn run(o: RunOpts) -> Result<(), String> {
 	let t0 = Instant::now();
 	let vds = read_snapshot(&o.snapshot)?;
-	println!("decode {:.1} ms ({:.1} MB state)", t0.elapsed().as_secs_f64() * 1e3, vds.len() as f64 / 1e6);
+	println!("load {:.1} ms ({:.1} MB state)", t0.elapsed().as_secs_f64() * 1e3, vds.len() as f64 / 1e6);
 	if o.diff {
 		return devtools::diff(&o, &vds);
 	}

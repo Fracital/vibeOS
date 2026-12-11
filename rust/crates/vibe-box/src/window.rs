@@ -73,7 +73,7 @@ fn send_key(tx: &Sender<Input>, keycode: u32, release: bool) {
 }
 
 /// The guest thread: owns the engine, paces it to 60 frames a second, publishes frames.
-fn guest_thread(o: RunOpts, vds: Vec<u8>, shared: Arc<Mutex<Shared>>, rx: Receiver<Input>, t0: Instant) {
+fn guest_thread(o: RunOpts, vds: crate::snapcache::SnapBytes, shared: Arc<Mutex<Shared>>, rx: Receiver<Input>, t0: Instant) {
 	let mut e: Box<dyn Engine> = match crate::open_engine(o.engine, &o, &vds) {
 		Ok(e) => e,
 		Err(err) => {
@@ -187,7 +187,7 @@ fn action(app: &gtk::Application, name: &str, f: impl Fn() + 'static) {
 	app.add_action(&a);
 }
 
-pub fn run(o: &RunOpts, vds: Vec<u8>, t0: Instant) -> Result<(), String> {
+pub fn run(o: &RunOpts, vds: crate::snapcache::SnapBytes, t0: Instant) -> Result<(), String> {
 	let shared = Arc::new(Mutex::new(Shared::default()));
 	let (tx, rx) = mpsc::channel::<Input>();
 	let guest = {

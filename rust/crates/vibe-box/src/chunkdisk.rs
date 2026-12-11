@@ -41,11 +41,6 @@ impl ChunkDisk {
 		ChunkDisk { dir: dir.to_path_buf(), url, size, chunk: chunk.max(512), chunks: HashMap::new(), fetched: 0 }
 	}
 
-	/// Number of chunk files already in the cache directory.
-	pub fn cached_chunks(&self) -> usize {
-		std::fs::read_dir(&self.dir).map(|rd| rd.flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".bin")).count()).unwrap_or(0)
-	}
-
 	fn fetch(&mut self, i: u64, file: &Path) -> bool {
 		let Some(url) = &self.url else { return false };
 		let start = i * self.chunk;

@@ -7,10 +7,15 @@
 //! mapping to `Machine::restore`, which copies each page straight out of the page cache.
 //! Uncompressed .vds files are mapped directly. URLs are fetched once into the same cache.
 //!
+//! Next to each cached snapshot sits `<key>.ram`: guest RAM as one flat sparse file (ramSize
+//! bytes, the snapshot's 4 KiB pages at their physical offsets, holes for zero pages), so the
+//! machine can back RAM with a private copy-on-write mapping of it instead of copying pages.
+//!
 //! Cache directory: $VIBEBOX_CACHE, else $XDG_CACHE_HOME/vibebox, else ~/.cache/vibebox.
 
 use std::fs::File;
 use std::io::{Read, Write};
+use std::os::unix::fs::FileExt;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 
@@ -91,11 +96,47 @@ fn fetch(url: &str) -> Result<PathBuf, String> {
 	Ok(file)
 }
 
-/// Loads a snapshot (path or URL, .vds or .vds.br) as raw VDS1 bytes.
-pub fn load(spec: &str) -> Result<(SnapBytes, Origin), String> {
+/// Writes the flat RAM image for `vds` to `ram` (through a temporary name). False when the
+/// snapshot does not parse or the write fails.
+fn write_ram(vds: &[u8], ram: &Path) -> bool {
+	let Ok(snap) = vibe_dev::snapshot::parse(vds) else { return false };
+	// same floor as Machine::restore: the HLE BIOS needs the first MiB plus the HMA
+	let size = (vibe_dev::snapshot::num(&snap.meta["memory"], "ramSize")).max(0x11_0000);
+	let tmp = ram.with_extension(format!("ram.{}.tmp", std::process::id()));
+	let ok = (|| -> std::io::Result<()> {
+		let f = File::create(&tmp)?;
+		f.set_len(size)?;
+		for (idx, data) in &snap.ram {
+			let off = *idx as u64 * vibe_dev::snapshot::PAGE as u64;
+			if off + data.len() as u64 <= size && data.iter().any(|b| *b != 0) {
+				f.write_all_at(data, off)?;
+			}
+		}
+		Ok(())
+	})()
+	.is_ok();
+	if ok && std::fs::rename(&tmp, ram).is_ok() {
+		return true;
+	}
+	let _ = std::fs::remove_file(&tmp);
+	false
+}
+
+/// Loads a snapshot (path or URL, .vds or .vds.br) as raw VDS1 bytes, plus the flat RAM image
+/// of a cached .vds.br snapshot (written on first use).
+pub fn load_with_ram(spec: &str) -> Result<(SnapBytes, Origin, Option<PathBuf>), String> {
+	let (bytes, origin, cached) = load_inner(spec)?;
+	let ram = cached.and_then(|c| {
+		let r = c.with_extension("ram");
+		(r.exists() || write_ram(&bytes, &r)).then_some(r)
+	});
+	Ok((bytes, origin, ram))
+}
+
+fn load_inner(spec: &str) -> Result<(SnapBytes, Origin, Option<PathBuf>), String> {
 	let path = if spec.starts_with("http://") || spec.starts_with("https://") { fetch(spec)? } else { PathBuf::from(spec) };
 	if path.extension().and_then(|e| e.to_str()) != Some("br") {
-		return Ok((SnapBytes::Mapped(map(&path)?), Origin::Mapped));
+		return Ok((SnapBytes::Mapped(map(&path)?), Origin::Mapped, None));
 	}
 	let meta = std::fs::metadata(&path).map_err(|e| format!("{}: {e}", path.display()))?;
 	let mtime = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos()).unwrap_or(0);
@@ -103,29 +144,31 @@ pub fn load(spec: &str) -> Result<(SnapBytes, Origin), String> {
 	let dir = cache_dir().join("states");
 	let cached = dir.join(format!("{}-{}-{}.vds", safe_name(stem.trim_end_matches(".vds")), meta.len(), mtime));
 	if let Ok(m) = map(&cached) {
-		return Ok((SnapBytes::Mapped(m), Origin::Cached));
+		return Ok((SnapBytes::Mapped(m), Origin::Cached, Some(cached)));
 	}
 	let raw = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
 	let mut out = Vec::with_capacity(raw.len() * 6);
 	brotli_decompressor::Decompressor::new(&raw[..], 1 << 16).read_to_end(&mut out).map_err(|e| format!("brotli: {e}"))?;
 	// a failed cache write only costs the decode again next time
+	let mut kept = None;
 	if std::fs::create_dir_all(&dir).is_ok() {
 		let tmp = cached.with_extension(format!("vds.{}.tmp", std::process::id()));
 		let written = File::create(&tmp).and_then(|mut f| f.write_all(&out));
 		if written.is_err() || std::fs::rename(&tmp, &cached).is_err() {
 			let _ = std::fs::remove_file(&tmp);
 		} else {
+			kept = Some(cached.clone());
 			// older decodes of the same snapshot name are stale once the source changed
 			let prefix = format!("{}-", safe_name(stem.trim_end_matches(".vds")));
 			if let Ok(rd) = std::fs::read_dir(&dir) {
 				for e in rd.flatten() {
 					let n = e.file_name().to_string_lossy().into_owned();
-					if n.starts_with(&prefix) && n.ends_with(".vds") && e.path() != cached {
+					if n.starts_with(&prefix) && (n.ends_with(".vds") || n.ends_with(".ram")) && e.path() != cached && e.path() != cached.with_extension("ram") {
 						let _ = std::fs::remove_file(e.path());
 					}
 				}
 			}
 		}
 	}
-	Ok((SnapBytes::Owned(out), Origin::Decoded))
+	Ok((SnapBytes::Owned(out), Origin::Decoded, kept))
 }
