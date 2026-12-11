@@ -6,7 +6,7 @@
 use std::io::{self, Read, Write};
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, mpsc};
 use std::time::Duration;
 
@@ -21,9 +21,12 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 
+use vibe_mc_core::{ChunkSnapshot, Input};
+
 use crate::auth::{self, AuthMode, Cfb8, ServerKey};
-use crate::proto::{self, BlockPos, PROTOCOL_VERSION, Packet, Reader, Slot, VERSION_NAME, peek_varint, put_varint};
-use crate::world::Frame;
+use crate::chunk;
+use crate::proto::{self, PROTOCOL_VERSION, Packet, Reader, VERSION_NAME, peek_varint, put_varint};
+use crate::session::Event;
 
 /// Longest packet accepted from a client, the vanilla limit of 2^21 bytes.
 const MAX_PACKET: usize = 1 << 21;
@@ -43,13 +46,13 @@ pub struct Shared {
 	pub online: AtomicUsize,
 	pub sample: Mutex<Vec<(String, u128)>>,
 	pub game: Mutex<mpsc::Sender<Event>>,
-	next_id: AtomicI32,
+	next_conn: AtomicU64,
 }
 
 impl Shared {
 	pub fn new(config: Config, game: mpsc::Sender<Event>) -> Arc<Self> {
 		let key = (config.auth != AuthMode::Offline).then(ServerKey::generate);
-		Arc::new(Shared { config, key, online: AtomicUsize::new(0), sample: Mutex::new(Vec::new()), game: Mutex::new(game), next_id: AtomicI32::new(1) })
+		Arc::new(Shared { config, key, online: AtomicUsize::new(0), sample: Mutex::new(Vec::new()), game: Mutex::new(game), next_conn: AtomicU64::new(1) })
 	}
 
 	fn send(&self, ev: Event) {
@@ -59,7 +62,8 @@ impl Shared {
 
 pub enum Out {
 	Packet(Vec<u8>),
-	Shared(Arc<Frame>),
+	/// a chunk snapshot, encoded here on the first connection that needs it
+	Chunk(Arc<ChunkSnapshot>),
 	/// bytes written as they are, without packet framing (the legacy ping answer)
 	Raw(Vec<u8>),
 	Compression(usize),
@@ -68,34 +72,6 @@ pub enum Out {
 }
 
 pub type OutTx = UnboundedSender<Out>;
-
-/// What a playing connection tells the game thread.
-pub enum Event {
-	Join { id: i32, name: String, uuid: u128, properties: Vec<(String, String, Option<String>)>, out: OutTx },
-	Play { id: i32, p: Play },
-	Leave { id: i32 },
-}
-
-#[derive(Debug)]
-pub enum Play {
-	TeleportConfirm(i32),
-	Chat(String),
-	Settings { view_distance: i8 },
-	KeepAlive(i64),
-	Move { x: f64, y: f64, z: f64, on_ground: bool },
-	MoveLook { x: f64, y: f64, z: f64, yaw: f32, pitch: f32, on_ground: bool },
-	Look { yaw: f32, pitch: f32, on_ground: bool },
-	Ground(bool),
-	Dig { status: i32, pos: BlockPos, face: i8 },
-	Place { pos: BlockPos, face: i32, hand: i32 },
-	HeldItem(i16),
-	Creative { slot: i16, item: Slot },
-	Swing(i32),
-	Click { window: u8, slot: i16, button: i8, action: i16, mode: i32 },
-	CloseWindow(u8),
-	ClientStatus(i32),
-	EntityAction(i32),
-}
 
 fn chat_text(s: &str) -> serde_json::Value {
 	serde_json::json!({ "text": s })
@@ -218,16 +194,17 @@ impl<R: AsyncRead + Unpin> PacketReader<R> {
 			self.buf.drain(..self.start);
 			self.start = 0;
 		}
-		let old = self.buf.len();
-		self.buf.resize(old + (1 << 14), 0);
-		let n = self.r.read(&mut self.buf[old..]).await?;
-		self.buf.truncate(old + n);
+		// read into a local buffer: the play loop polls this inside select!, and a cancelled read
+		// must leave nothing half written in self.buf
+		let mut tmp = [0u8; 1 << 14];
+		let n = self.r.read(&mut tmp).await?;
 		if n == 0 {
 			return Err(io::ErrorKind::UnexpectedEof.into());
 		}
 		if let Some(c) = &mut self.cipher {
-			c.decrypt(&mut self.buf[old..]);
+			c.decrypt(&mut tmp[..n]);
 		}
+		self.buf.extend_from_slice(&tmp[..n]);
 		Ok(())
 	}
 
@@ -315,7 +292,10 @@ async fn writer<W: AsyncWrite + Unpin>(mut w: W, mut rx: UnboundedReceiver<Out>)
 			let mark = buf.len();
 			match msg {
 				Out::Packet(p) => frame_into(&mut buf, &p, None, threshold),
-				Out::Shared(f) => frame_into(&mut buf, &f.payload, Some(&f.compressed), threshold),
+				Out::Chunk(c) => {
+					let f = chunk::frame(&c);
+					frame_into(&mut buf, &f.payload, Some(&f.compressed), threshold);
+				}
 				Out::Raw(b) => buf.extend_from_slice(&b),
 				Out::Compression(t) => threshold = Some(t),
 				Out::Encryption(k) => cipher = Some(Cfb8::new(&k)),
@@ -506,24 +486,32 @@ async fn login<R: AsyncRead + Unpin>(shared: &Arc<Shared>, reader: &mut PacketRe
 		reader.threshold = Some(t);
 	}
 	let _ = tx.send(Out::Packet(Packet::new(0x02).string(&proto::uuid_string(uuid)).string(&name).build()));
-	let id = shared.next_id.fetch_add(1, Ordering::Relaxed);
+	let conn = shared.next_conn.fetch_add(1, Ordering::Relaxed);
 	eprintln!("vibe-mc: {name} ({}) joined from {addr}{}", proto::uuid_string(uuid), if must_auth { ", authenticated" } else { ", offline" });
-	shared.send(Event::Join { id, name, uuid, properties, out: tx.clone() });
-	let res = play(shared, reader, id).await;
-	shared.send(Event::Leave { id });
+	shared.send(Event::Join { conn, name, uuid, properties, out: tx.clone() });
+	let res = play(shared, reader, tx, conn).await;
+	shared.send(Event::Leave { conn });
 	res
 }
 
-fn parse_play(p: &[u8]) -> proto::Result<Option<Play>> {
+enum Parsed {
+	Input(Input),
+	KeepAlive(i64),
+}
+
+fn parse_play(p: &[u8]) -> proto::Result<Option<Parsed>> {
 	let mut r = Reader::new(p);
 	let id = r.varint()?;
-	Ok(Some(match id {
-		0x00 => Play::TeleportConfirm(r.varint()?),
-		0x02 => Play::Chat(r.string(256)?),
-		0x03 => Play::ClientStatus(r.varint()?),
+	Ok(Some(Parsed::Input(match id {
+		0x00 => Input::TeleportConfirm(r.varint()?),
+		0x02 => Input::Chat(r.string(256)?),
+		0x03 => match r.varint()? {
+			0 => Input::Respawn,
+			_ => return Ok(None),
+		},
 		0x04 => {
 			let _locale = r.string(16)?;
-			Play::Settings { view_distance: r.i8()? }
+			Input::ViewDistance(r.i8()? as i32)
 		}
 		0x07 => {
 			let window = r.u8()?;
@@ -531,32 +519,71 @@ fn parse_play(p: &[u8]) -> proto::Result<Option<Play>> {
 			let button = r.i8()?;
 			let action = r.i16()?;
 			let mode = r.varint()?;
-			Play::Click { window, slot, button, action, mode }
+			Input::Click { window, slot, button, action, mode }
 		}
-		0x08 => Play::CloseWindow(r.u8()?),
-		0x0B => Play::KeepAlive(r.i64()?),
-		0x0C => Play::Ground(r.bool()?),
-		0x0D => Play::Move { x: r.f64()?, y: r.f64()?, z: r.f64()?, on_ground: r.bool()? },
-		0x0E => Play::MoveLook { x: r.f64()?, y: r.f64()?, z: r.f64()?, yaw: r.f32()?, pitch: r.f32()?, on_ground: r.bool()? },
-		0x0F => Play::Look { yaw: r.f32()?, pitch: r.f32()?, on_ground: r.bool()? },
-		0x14 => Play::Dig { status: r.varint()?, pos: r.pos()?, face: r.i8()? },
+		0x08 => Input::CloseWindow,
+		0x0B => return Ok(Some(Parsed::KeepAlive(r.i64()?))),
+		0x0C => Input::Ground(r.bool()?),
+		0x0D => Input::Move { x: r.f64()?, y: r.f64()?, z: r.f64()?, on_ground: r.bool()? },
+		0x0E => Input::MoveLook { x: r.f64()?, y: r.f64()?, z: r.f64()?, yaw: r.f32()?, pitch: r.f32()?, on_ground: r.bool()? },
+		0x0F => Input::Look { yaw: r.f32()?, pitch: r.f32()?, on_ground: r.bool()? },
+		0x14 => {
+			let status = r.varint()?;
+			let pos = r.pos()?;
+			let _face = r.i8()?;
+			Input::Dig { status, pos }
+		}
 		0x15 => {
 			let _eid = r.varint()?;
-			Play::EntityAction(r.varint()?)
+			match r.varint()? {
+				0 => Input::Sneak(true),
+				1 => Input::Sneak(false),
+				_ => return Ok(None),
+			}
 		}
-		0x1A => Play::HeldItem(r.i16()?),
-		0x1B => Play::Creative { slot: r.i16()?, item: r.slot()? },
-		0x1D => Play::Swing(r.varint()?),
-		0x1F => Play::Place { pos: r.pos()?, face: r.varint()?, hand: r.varint()? },
+		0x1A => Input::HeldItem(r.i16()?),
+		0x1B => Input::Creative { slot: r.i16()?, item: r.slot()? },
+		0x1D => Input::Swing { offhand: r.varint()? == 1 },
+		0x1F => Input::Place { pos: r.pos()?, face: r.varint()?, offhand: r.varint()? == 1 },
 		_ => return Ok(None),
-	}))
+	})))
 }
 
-async fn play<R: AsyncRead + Unpin>(shared: &Shared, reader: &mut PacketReader<R>, id: i32) -> io::Result<()> {
+const KEEPALIVE_EVERY: Duration = Duration::from_secs(15);
+const KEEPALIVE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Reads play packets for the game thread. Keep alive is answered here: it is a property of the
+/// connection, and the game never sees it.
+async fn play<R: AsyncRead + Unpin>(shared: &Shared, reader: &mut PacketReader<R>, tx: &OutTx, conn: u64) -> io::Result<()> {
+	let mut timer = tokio::time::interval(KEEPALIVE_EVERY);
+	timer.tick().await;
+	let mut outstanding: Option<(i64, std::time::Instant)> = None;
 	loop {
-		let p = reader.next().await?;
+		let p = tokio::select! {
+			p = reader.next() => p?,
+			_ = timer.tick() => {
+				match outstanding {
+					Some((_, at)) if at.elapsed() > KEEPALIVE_TIMEOUT => {
+						let _ = tx.send(Out::Packet(Packet::new(0x1A).chat(&chat_text("Timed out")).build()));
+						return Err(io::Error::other("keep alive timed out"));
+					}
+					Some(_) => {}
+					None => {
+						let id = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
+						outstanding = Some((id, std::time::Instant::now()));
+						let _ = tx.send(Out::Packet(Packet::new(0x1F).i64(id).build()));
+					}
+				}
+				continue;
+			}
+		};
 		match parse_play(&p) {
-			Ok(Some(play)) => shared.send(Event::Play { id, p: play }),
+			Ok(Some(Parsed::Input(input))) => shared.send(Event::Input { conn, input }),
+			Ok(Some(Parsed::KeepAlive(k))) => {
+				if matches!(outstanding, Some((id, _)) if id == k) {
+					outstanding = None;
+				}
+			}
 			Ok(None) => {}
 			Err(e) => return Err(io::Error::other(format!("bad play packet 0x{:02X}: {e}", p.first().copied().unwrap_or(0)))),
 		}

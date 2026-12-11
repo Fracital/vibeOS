@@ -60,67 +60,18 @@ pub fn peek_varint(b: &[u8]) -> Result<Option<(i32, usize)>> {
 	err("VarInt longer than 5 bytes")
 }
 
+pub use vibe_mc_core::{BlockPos, Slot};
+
 /// Block position packed into a long: x 26 bits, y 12 bits, z 26 bits (1.8 to 1.13 layout).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct BlockPos {
-	pub x: i32,
-	pub y: i32,
-	pub z: i32,
+pub fn pack_pos(p: BlockPos) -> i64 {
+	((p.x as i64 & 0x3FF_FFFF) << 38) | ((p.y as i64 & 0xFFF) << 26) | (p.z as i64 & 0x3FF_FFFF)
 }
 
-impl BlockPos {
-	pub fn new(x: i32, y: i32, z: i32) -> Self {
-		BlockPos { x, y, z }
-	}
-
-	pub fn pack(self) -> i64 {
-		((self.x as i64 & 0x3FF_FFFF) << 38) | ((self.y as i64 & 0xFFF) << 26) | (self.z as i64 & 0x3FF_FFFF)
-	}
-
-	pub fn unpack(v: i64) -> Self {
-		let x = (v >> 38) as i32;
-		let y = ((v >> 26) & 0xFFF) as i32;
-		let z = ((v << 38) >> 38) as i32;
-		BlockPos { x, y: if y >= 0x800 { y - 0x1000 } else { y }, z }
-	}
-
-	/// The neighbour on `face` (0 down, 1 up, 2 north, 3 south, 4 west, 5 east).
-	pub fn offset(self, face: i32) -> Option<Self> {
-		let (dx, dy, dz) = match face {
-			0 => (0, -1, 0),
-			1 => (0, 1, 0),
-			2 => (0, 0, -1),
-			3 => (0, 0, 1),
-			4 => (-1, 0, 0),
-			5 => (1, 0, 0),
-			_ => return None,
-		};
-		Some(BlockPos::new(self.x + dx, self.y + dy, self.z + dz))
-	}
-}
-
-/// An inventory slot in the 1.12 encoding. `id` -1 is an empty slot.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Slot {
-	pub id: i16,
-	pub count: i8,
-	pub damage: i16,
-}
-
-impl Slot {
-	pub const EMPTY: Slot = Slot { id: -1, count: 0, damage: 0 };
-
-	pub fn new(id: i16, count: i8, damage: i16) -> Self {
-		Slot { id, count, damage }
-	}
-
-	pub fn is_empty(&self) -> bool {
-		self.id < 0 || self.count <= 0
-	}
-
-	pub fn same_item(&self, o: &Slot) -> bool {
-		self.id == o.id && self.damage == o.damage
-	}
+pub fn unpack_pos(v: i64) -> BlockPos {
+	let x = (v >> 38) as i32;
+	let y = ((v >> 26) & 0xFFF) as i32;
+	let z = ((v << 38) >> 38) as i32;
+	BlockPos::new(x, if y >= 0x800 { y - 0x1000 } else { y }, z)
 }
 
 /// An outgoing packet: VarInt id followed by its fields. Framing, compression and encryption
@@ -202,7 +153,7 @@ impl Packet {
 	}
 
 	pub fn pos(self, p: BlockPos) -> Self {
-		self.i64(p.pack())
+		self.i64(pack_pos(p))
 	}
 
 	pub fn uuid(mut self, u: u128) -> Self {
@@ -323,7 +274,7 @@ impl<'a> Reader<'a> {
 	}
 
 	pub fn pos(&mut self) -> Result<BlockPos> {
-		Ok(BlockPos::unpack(self.i64()?))
+		Ok(unpack_pos(self.i64()?))
 	}
 
 	pub fn uuid(&mut self) -> Result<u128> {
@@ -440,7 +391,7 @@ mod tests {
 	#[test]
 	fn position_round_trip() {
 		for p in [BlockPos::new(0, 0, 0), BlockPos::new(-1, 255, -1), BlockPos::new(18357644, 831, -20882616), BlockPos::new(-33554432, -2048, 33554431)] {
-			assert_eq!(BlockPos::unpack(p.pack()), p);
+			assert_eq!(unpack_pos(pack_pos(p)), p);
 		}
 	}
 

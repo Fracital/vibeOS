@@ -2,9 +2,9 @@
 //! reception, walking, and block breaking and placing.
 //!
 //! ```text
-//! cargo run --release -p vibe-mc --example bot -- ping tcp://127.0.0.1:25565
-//! cargo run --release -p vibe-mc --example bot -- join ws://127.0.0.1:25565 --name Alice --walk 40 --build
-//! cargo run --release -p vibe-mc --example bot -- ping wisp+wss://wisp.baby/play.example.net:25565
+//! cargo run --release -p vibe-mc-net --example bot -- ping tcp://127.0.0.1:25565
+//! cargo run --release -p vibe-mc-net --example bot -- join ws://127.0.0.1:25565 --name Alice --walk 40 --build
+//! cargo run --release -p vibe-mc-net --example bot -- ping wisp+wss://wisp.baby/play.example.net:25565
 //! ```
 //!
 //! Transports: `tcp://host:port`, `ws://host:port` (raw stream bytes in binary WebSocket
@@ -14,13 +14,18 @@
 
 use std::collections::BTreeMap;
 use std::io::{self, Read};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use flate2::read::ZlibDecoder;
 use futures_util::{SinkExt, StreamExt};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio_tungstenite::tungstenite::Message;
-use vibe_mc::proto::{BlockPos, Packet, Reader, peek_varint, put_varint};
+use vibe_mc_net::proto::{BlockPos, Packet, Reader, peek_varint, put_varint};
+
+/// Microseconds since the Unix epoch, for `--trace` lines two bots on one host can line up.
+fn now_us() -> u128 {
+	SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_micros()).unwrap_or(0)
+}
 
 type BoxR = Box<dyn AsyncRead + Unpin + Send>;
 type BoxW = Box<dyn AsyncWrite + Unpin + Send>;
@@ -208,7 +213,7 @@ async fn ping(target: &str, protocol: i32) -> io::Result<()> {
 	Ok(())
 }
 
-async fn join(target: &str, name: &str, protocol: i32, walk: u32, build: bool, stay: u64) -> io::Result<()> {
+async fn join(target: &str, name: &str, protocol: i32, walk: u32, build: bool, stay: u64, trace: bool) -> io::Result<()> {
 	let t0 = Instant::now();
 	let mut c = connect(target, 2, protocol).await?;
 	c.send(Packet::new(0x00).string(name).build()).await?;
@@ -220,7 +225,7 @@ async fn join(target: &str, name: &str, protocol: i32, walk: u32, build: bool, s
 			0x01 => return Err(io::Error::other("server is in online mode (Encryption Request); this bot logs in offline only")),
 			0x02 => {
 				let uuid = r.string(36).map_err(io::Error::other)?;
-				println!("login success as {} ({uuid}) after {} ms", r.string(16).unwrap_or_default(), t0.elapsed().as_millis());
+				println!("login success as {} ({uuid}) after {:.1} ms", r.string(16).unwrap_or_default(), t0.elapsed().as_secs_f64() * 1e3);
 				break;
 			}
 			0x03 => c.threshold = Some(r.varint().map_err(io::Error::other)? as usize),
@@ -231,7 +236,8 @@ async fn join(target: &str, name: &str, protocol: i32, walk: u32, build: bool, s
 	let mut counts: BTreeMap<u8, u32> = BTreeMap::new();
 	let (mut x, mut y, mut z) = (0.0f64, 0.0f64, 0.0f64);
 	let mut have_pos = false;
-	let mut first_chunk_ms = None;
+	let mut first_chunk_ms: Option<f64> = None;
+	let mut last_chunk_ms = 0.0;
 	let mut walked = 0u32;
 	let mut built = !build;
 	let mut last_step = Instant::now();
@@ -252,7 +258,16 @@ async fn join(target: &str, name: &str, protocol: i32, walk: u32, build: bool, s
 					let k = r.i64().map_err(io::Error::other)?;
 					c.send(Packet::new(0x0B).i64(k).build()).await?;
 				}
-				0x20 if first_chunk_ms.is_none() => first_chunk_ms = Some(t0.elapsed().as_millis()),
+				0x20 => {
+					if first_chunk_ms.is_none() {
+						first_chunk_ms = Some(t0.elapsed().as_secs_f64() * 1e3);
+					}
+					last_chunk_ms = t0.elapsed().as_secs_f64() * 1e3;
+				}
+				0x4C if trace => {
+					let eid = r.varint().unwrap();
+					println!("trace recv-teleport {eid} {:.2} {}", r.f64().unwrap(), now_us());
+				}
 				0x2F => {
 					x = r.f64().unwrap();
 					y = r.f64().unwrap();
@@ -268,9 +283,27 @@ async fn join(target: &str, name: &str, protocol: i32, walk: u32, build: bool, s
 				0x0B => {
 					let pos = r.pos().unwrap();
 					println!("block change at ({}, {}, {}) to state {}", pos.x, pos.y, pos.z, r.varint().unwrap());
+					if trace {
+						println!("trace recv-block {}", now_us());
+					}
 				}
-				0x0F => println!("chat: {}", r.string(1 << 16).unwrap_or_default()),
+				0x0F => {
+					println!("chat: {}", r.string(1 << 16).unwrap_or_default());
+					if trace {
+						println!("trace recv-chat {}", now_us());
+					}
+				}
 				0x05 => println!("player entity {} spawned", r.varint().unwrap()),
+				0x2E => {
+					// Player List Item add: the name a client shows over the player's head
+					if r.varint().unwrap() == 0 {
+						for _ in 0..r.varint().unwrap() {
+							let _uuid = r.uuid().unwrap();
+							println!("player list adds {}", r.string(16).unwrap_or_default());
+							break;
+						}
+					}
+				}
 				_ => {}
 			}
 		}
@@ -282,6 +315,9 @@ async fn join(target: &str, name: &str, protocol: i32, walk: u32, build: bool, s
 			x += 0.2;
 			walked += 1;
 			c.send(Packet::new(0x0D).f64(x).f64(y).f64(z).bool(true).build()).await?;
+			if trace {
+				println!("trace send-move {x:.2} {}", now_us());
+			}
 			if walked == walk {
 				println!("walked to ({x:.2}, {y:.2}, {z:.2})");
 			}
@@ -291,11 +327,17 @@ async fn join(target: &str, name: &str, protocol: i32, walk: u32, build: bool, s
 			built = true;
 			let below = BlockPos::new(x.floor() as i32 + 2, y as i32 - 1, z.floor() as i32);
 			// creative: status 0 breaks at once; then place the held block back on the block under it
+			if trace {
+				println!("trace send-break {}", now_us());
+			}
 			c.send(Packet::new(0x14).varint(0).pos(below).i8(1).build()).await?;
 			let under = BlockPos::new(below.x, below.y - 1, below.z);
 			c.send(Packet::new(0x1F).pos(under).varint(1).varint(0).f32(0.5).f32(1.0).f32(0.5).build()).await?;
 			let tower = BlockPos::new(below.x + 1, below.y, below.z);
 			c.send(Packet::new(0x1F).pos(tower).varint(1).varint(0).f32(0.5).f32(1.0).f32(0.5).build()).await?;
+			if trace {
+				println!("trace send-chat {}", now_us());
+			}
 			c.send(Packet::new(0x02).string("built a block").build()).await?;
 			println!("broke ({}, {}, {}), placed it back and placed one on ({}, {}, {})", below.x, below.y, below.z, tower.x, tower.y, tower.z);
 			continue;
@@ -305,7 +347,7 @@ async fn join(target: &str, name: &str, protocol: i32, walk: u32, build: bool, s
 			break;
 		}
 	}
-	println!("first chunk after {} ms", first_chunk_ms.map(|m| m.to_string()).unwrap_or("-".into()));
+	println!("first chunk after {} ms, last chunk after {last_chunk_ms:.1} ms", first_chunk_ms.map(|m| format!("{m:.1}")).unwrap_or("-".into()));
 	let summary: Vec<String> = counts.iter().map(|(k, v)| format!("0x{k:02X}x{v}")).collect();
 	println!("packets: {}", summary.join(" "));
 	println!("chunks received: {}", counts.get(&0x20).copied().unwrap_or(0));
@@ -323,10 +365,10 @@ async fn main() {
 			let name = opt("--name").unwrap_or_else(|| "vibebot".into());
 			let walk = opt("--walk").and_then(|v| v.parse().ok()).unwrap_or(20);
 			let stay = opt("--stay").and_then(|v| v.parse().ok()).unwrap_or(0);
-			join(t, &name, protocol, walk, args.iter().any(|a| a == "--build"), stay).await
+			join(t, &name, protocol, walk, args.iter().any(|a| a == "--build"), stay, args.iter().any(|a| a == "--trace")).await
 		}
 		_ => {
-			eprintln!("usage: bot ping|join <tcp://host:port | ws://host:port | wisp+wss://relay/host:port> [--name N] [--walk STEPS] [--build] [--stay SECS] [--protocol N]");
+			eprintln!("usage: bot ping|join <tcp://host:port | ws://host:port | wisp+wss://relay/host:port> [--name N] [--walk STEPS] [--build] [--stay SECS] [--protocol N] [--trace]");
 			std::process::exit(2);
 		}
 	};

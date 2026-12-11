@@ -2099,21 +2099,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "vibe-mc"
+name = "vibe-mc-core"
 version = "0.1.0"
-dependencies = [
- "aes",
- "flate2",
- "futures-util",
- "md-5",
- "rand 0.8.8",
- "rsa",
- "serde_json",
- "sha1",
- "tokio",
- "tokio-tungstenite",
- "ureq",
-]
 
 [[package]]
 name = "vibe-mc-launcher"
@@ -2133,6 +2120,24 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "zip",
+]
+
+[[package]]
+name = "vibe-mc-net"
+version = "0.1.0"
+dependencies = [
+ "aes",
+ "flate2",
+ "futures-util",
+ "md-5",
+ "rand 0.8.8",
+ "rsa",
+ "serde_json",
+ "sha1",
+ "tokio",
+ "tokio-tungstenite",
+ "ureq",
+ "vibe-mc-core",
 ]
 
 [[package]]
