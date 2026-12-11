@@ -7,6 +7,7 @@
 //   now() ms clock, print(text), packLoad(url) -> decompressed Uint8Array | null
 
 import { CatalogExtentBlockDevice, parseCatalogExtentMap } from '../../../../src/dos/catalogExtentBlockDevice';
+import { GuestKernelMouseSync, hasSandboXpMouseBuffer, writeSandboXpMouseCoords } from '../../../../src/dos/guestMouseSync';
 import { VibeDosMachine, inspectVibeDosSnapshot } from '../../../../src/dos/vibeDos';
 
 interface VibeboxHost {
@@ -19,6 +20,7 @@ const host = (globalThis as unknown as { __vibebox: VibeboxHost }).__vibebox;
 
 // stepFrame chunks match vibeDosWorkerEntry.ts CHUNK_CYCLES
 const CHUNK = 100_000;
+const DEADLINE_CHUNK = 20_000;
 
 let vm: VibeDosMachine | null = null;
 let frameBuf: Uint8Array | null = null;
@@ -94,6 +96,10 @@ export function restore(raw: Uint8Array, cpus: number): string {
 	for (const [drive, bytes] of pendingDisks) vm.attachDiskImage(drive, bytes, false);
 	if (pendingHda) vm.attachHda(pendingHda, false);
 	vm.restoreState(raw);
+	mouseSync.reset();
+	sandboXpMouse = false;
+	lastX = lastY = null;
+	lastButtons = 0;
 	totalExecuted = 0;
 	return JSON.stringify(summary);
 }
@@ -118,7 +124,8 @@ export function run(budget: number, deadlineMs: number): number {
 	const m = machine();
 	let executed = 0;
 	while (budget > 0 ? executed < budget : host.now() < deadlineMs) {
-		const chunk = budget > 0 ? Math.min(CHUNK, budget - executed) : CHUNK;
+		// deadline runs take smaller chunks so a 60 Hz frame does not overrun its slot
+		const chunk = budget > 0 ? Math.min(CHUNK, budget - executed) : DEADLINE_CHUNK;
 		const r = m.stepFrame(chunk);
 		executed += r.executed;
 		lastHalted = r.halted;
@@ -137,12 +144,87 @@ export function key(code: number): void {
 	machine().injectHardwareScancode(code);
 }
 
+// host pointer state, the same bookkeeping as applyMouseInput in src/dos/vibeDosWorkerEntry.ts
+const mouseSync = new GuestKernelMouseSync();
+let sandboXpMouse = false;
+let lastX: number | null = null;
+let lastY: number | null = null;
+let lastButtons = 0;
+let lastAuxEpoch = -1;
+let lastSerialEpoch = -1;
+let lastScreenW = 0;
+let lastScreenH = 0;
+
+// an absolute host pointer position in guest pixels; follows the worker's order: SandboXP RAM
+// driver, absolute hardware pointers (VMMouse, USB tablet), the direct kernel cursor sync for
+// Windows 1.01 to XP, then the relative PS/2 or serial mouse with corner homing on first sync
 export function mouseAbs(x: number, y: number, buttons: number): void {
-	machine().setMouseState(x, y, buttons);
+	const m = machine();
+	const tx = Math.round(x);
+	const ty = Math.round(y);
+	const mask = buttons & 0x07;
+	const done = () => {
+		lastX = tx;
+		lastY = ty;
+		lastButtons = mask;
+	};
+	const ram = m.memory.ram;
+	if (!sandboXpMouse && hasSandboXpMouseBuffer(ram)) sandboXpMouse = true;
+	if (sandboXpMouse) {
+		writeSandboXpMouseCoords(ram, tx, ty);
+		if (mask !== lastButtons) m.moveMouseDelta(0, 0, mask);
+		done();
+		return;
+	}
+	if (m.vmmouse.isAbsoluteActive() && mouseSync.isActive() && mouseSync.apply(m, tx, ty, mask)) {
+		done();
+		return;
+	}
+	if (m.isAbsoluteMouseActive()) {
+		if (lastX === tx && lastY === ty && mask === lastButtons) return;
+		m.setMouseState(tx, ty, mask);
+		done();
+		return;
+	}
+	if (mouseSync.apply(m, tx, ty, mask)) {
+		done();
+		return;
+	}
+	const screen = m.getScreenSize();
+	const auxEpoch = m.memory.getAuxReportingEpoch();
+	const serialEpoch = m.serialMouse.getInitEpoch();
+	const reinit = auxEpoch !== lastAuxEpoch || serialEpoch !== lastSerialEpoch;
+	const resized = lastScreenW !== 0 && (screen.width !== lastScreenW || screen.height !== lastScreenH);
+	lastAuxEpoch = auxEpoch;
+	lastSerialEpoch = serialEpoch;
+	lastScreenW = screen.width;
+	lastScreenH = screen.height;
+	const first = lastX === null || lastY === null;
+	if ((first || reinit || resized) && lastButtons === 0) {
+		const press = mask !== 0 && mask !== lastButtons;
+		if (press && first) {
+			m.homeAndSyncMouse(tx, ty, 0);
+			m.setMouseState(tx, ty, mask);
+		} else if (mask === 0) {
+			m.homeAndSyncMouse(tx, ty, 0);
+		} else {
+			m.setMouseState(tx, ty, mask);
+		}
+		done();
+		return;
+	}
+	if (lastX === tx && lastY === ty && mask === lastButtons) return;
+	m.setMouseState(tx, ty, mask);
+	done();
 }
 
 export function mouseRel(dx: number, dy: number, buttons: number): void {
-	machine().moveMouseDelta(dx, dy, buttons);
+	const m = machine();
+	m.moveMouseDelta(dx, dy, buttons & 0x07);
+	mouseSync.syncButtons(buttons & 0x07);
+	lastX = m.bios.mouse.x;
+	lastY = m.bios.mouse.y;
+	lastButtons = buttons & 0x07;
 }
 
 // renders into one reused buffer; legacy.rs copies the pixels out of its backing store

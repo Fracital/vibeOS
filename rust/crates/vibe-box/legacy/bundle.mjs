@@ -10,12 +10,13 @@
 // the same list for hot reload.
 
 import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { rolldown } from 'rolldown';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const out = resolve(process.argv[2] ?? join(here, '../../../../.cache-vibebox-legacy'));
+const out = resolve(process.argv[2] ?? join(homedir(), '.cache/vibebox/legacy'));
 mkdirSync(out, { recursive: true });
 
 const t0 = performance.now();

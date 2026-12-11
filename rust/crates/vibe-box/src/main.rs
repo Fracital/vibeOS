@@ -73,6 +73,7 @@ engines:
 
 options:
   --window                 open a GTK4 window: framebuffer, keyboard and mouse, perf overlay (F12)
+  --seconds N              close the window after N seconds (with --window-screenshot PATH: save it first)
   --cpus N                 CPU count (presets set it)
   --disk N=img             attach an image as BIOS drive N (0 floppy, 0x80 hard disk)
   --vext PATH|URL|none     streamed hard disk extent map for drive 0x80 (presets set it)
@@ -95,7 +96,11 @@ pub enum EngineKind {
 }
 
 /// Everything `run` parsed from the command line.
+#[derive(Clone)]
 pub struct RunOpts {
+	pub title: String,
+	pub window_screenshot: Option<String>,
+	pub window_seconds: Option<f64>,
 	pub engine: EngineKind,
 	pub snapshot: String,
 	pub cpus: u32,
@@ -201,6 +206,9 @@ const STEP_FLAGS: &[&str] = &["--run", "--ms", "--frames", "--type", "--png", "-
 
 fn parse_run(args: &[String]) -> Result<RunOpts, String> {
 	let mut o = RunOpts {
+		title: String::new(),
+		window_screenshot: None,
+		window_seconds: None,
 		engine: EngineKind::Rust,
 		snapshot: String::new(),
 		cpus: 0,
@@ -242,6 +250,8 @@ fn parse_run(args: &[String]) -> Result<RunOpts, String> {
 			}
 			"--legacy" => o.engine = EngineKind::Legacy,
 			"--window" => o.window = true,
+			"--window-screenshot" => o.window_screenshot = Some(val()?),
+			"--seconds" => o.window_seconds = Some(val()?.parse().map_err(|_| "--seconds needs a number")?),
 			"--headless" => o.window = false,
 			"--cpus" => o.cpus = val()?.parse().map_err(|_| "--cpus needs a number")?,
 			"--disk" => {
@@ -275,6 +285,7 @@ fn parse_run(args: &[String]) -> Result<RunOpts, String> {
 	let root = repo_root();
 	match PRESETS.iter().find(|p| p.name == target) {
 		Some(p) => {
+			o.title = p.label.to_string();
 			o.snapshot = root.join(p.state).display().to_string();
 			if o.cpus == 0 {
 				o.cpus = p.cpus;
@@ -288,7 +299,10 @@ fn parse_run(args: &[String]) -> Result<RunOpts, String> {
 				o.vext = p.vext.map(|v| format!("https://pages.eli.gift/vibedos/catalogs/extents/{v}.vext.br"));
 			}
 		}
-		None => o.snapshot = target,
+		None => {
+			o.title = Path::new(&target).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+			o.snapshot = target;
+		}
 	}
 	if o.cpus == 0 {
 		o.cpus = 2;
@@ -445,11 +459,11 @@ fn run(o: RunOpts) -> Result<(), String> {
 	if o.diff {
 		return devtools::diff(&o, &vds);
 	}
+	if o.window {
+		return window::run(&o, vds, t0);
+	}
 	let mut e = open_engine(o.engine, &o, &vds)?;
 	let mut tools = devtools::Tools::new(&o);
-	if o.window {
-		return window::run(e, &o, tools, &vds, t0);
-	}
 	if o.hot && o.engine == EngineKind::Legacy {
 		run_steps(e.as_mut(), &o, &mut tools)?;
 		return devtools::hot_loop(e, &o, &mut tools);

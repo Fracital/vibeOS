@@ -1,10 +1,411 @@
-//! GTK4 window (placeholder until the window lands).
-use std::time::Instant;
+//! `--window`: the vibeBox Native display window (GTK4). The guest runs on its own thread so
+//! the window, its menus and the perf overlay stay at the display refresh rate whatever the
+//! guest does; the engine (Rust or legacy V8) is created on that thread, since a V8 isolate
+//! cannot move between threads. Frames come back through a shared buffer, input goes out
+//! through a channel, and both engines see the same keyboard and mouse path.
 
-use crate::devtools::Tools;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use gtk4 as gtk;
+use gtk::prelude::*;
+use gtk::{gdk, gio, glib};
+
+use crate::devtools::{self, HotWatch, Tools};
 use crate::engine::Engine;
-use crate::RunOpts;
+use crate::{EngineKind, RunOpts};
 
-pub fn run(_e: Box<dyn Engine>, _o: &RunOpts, _tools: Tools, _vds: &[u8], _t0: Instant) -> Result<(), String> {
-	Err("--window is not built yet".into())
+enum Input {
+	Key(u8),
+	Mouse(i32, i32, u8),
+	Pause(bool),
+	Screenshot(String),
+	SaveState(String),
+	CtrlAltDel,
+	Quit,
+}
+
+#[derive(Default)]
+struct Shared {
+	frame: Vec<u32>,
+	w: u32,
+	h: u32,
+	serial: u64,
+	status: String,
+	perf: String,
+	error: Option<String>,
+	first_frame_ms: Option<f64>,
+}
+
+/// Linux evdev key codes (GDK hardware keycode minus 8 on X11 and Wayland) to PC set 1
+/// scancodes. Codes 1 to 88 are the set 1 make codes themselves; the rest need an 0xE0 prefix.
+fn evdev_to_set1(code: u32) -> Option<(bool, u8)> {
+	match code {
+		1..=88 => Some((false, code as u8)),
+		96 => Some((true, 0x1C)),  // keypad Enter
+		97 => Some((true, 0x1D)),  // right Ctrl
+		98 => Some((true, 0x35)),  // keypad /
+		100 => Some((true, 0x38)), // right Alt
+		102 => Some((true, 0x47)), // Home
+		103 => Some((true, 0x48)), // Up
+		104 => Some((true, 0x49)), // Page Up
+		105 => Some((true, 0x4B)), // Left
+		106 => Some((true, 0x4D)), // Right
+		107 => Some((true, 0x4F)), // End
+		108 => Some((true, 0x50)), // Down
+		109 => Some((true, 0x51)), // Page Down
+		110 => Some((true, 0x52)), // Insert
+		111 => Some((true, 0x53)), // Delete
+		125 => Some((true, 0x5B)), // left Windows
+		126 => Some((true, 0x5C)), // right Windows
+		127 => Some((true, 0x5D)), // Menu
+		_ => None,
+	}
+}
+
+fn send_key(tx: &Sender<Input>, keycode: u32, release: bool) {
+	let Some((ext, sc)) = evdev_to_set1(keycode.saturating_sub(8)) else { return };
+	if ext {
+		let _ = tx.send(Input::Key(0xE0));
+	}
+	let _ = tx.send(Input::Key(if release { sc | 0x80 } else { sc }));
+}
+
+/// The guest thread: owns the engine, paces it to 60 frames a second, publishes frames.
+fn guest_thread(o: RunOpts, vds: Vec<u8>, shared: Arc<Mutex<Shared>>, rx: Receiver<Input>, t0: Instant) {
+	let mut e: Box<dyn Engine> = match crate::open_engine(o.engine, &o, &vds) {
+		Ok(e) => e,
+		Err(err) => {
+			shared.lock().unwrap().error = Some(err);
+			return;
+		}
+	};
+	let mut tools = Tools::new(&o);
+	let mut hot = (o.hot && o.engine == EngineKind::Legacy).then(HotWatch::new);
+	let frame = Duration::from_secs_f64(1.0 / 60.0);
+	let mut paused = false;
+	let mut px = Vec::new();
+	let mut last_status = Instant::now();
+	let (mut insns, mut frames, mut render_ms, mut run_ms) = (0u64, 0u64, 0.0f64, 0.0f64);
+	loop {
+		let start = Instant::now();
+		for msg in rx.try_iter() {
+			match msg {
+				Input::Key(k) => e.key(k),
+				Input::Mouse(x, y, b) => e.mouse_abs(x, y, b),
+				Input::Pause(p) => paused = p,
+				Input::Screenshot(path) => {
+					let (w, h) = e.render(&mut px);
+					match crate::write_png(&path, w, h, &px) {
+						Ok(()) => println!("[window] wrote {path}"),
+						Err(err) => println!("[window] {err}"),
+					}
+				}
+				Input::SaveState(path) => match e.save() {
+					Some(b) => match std::fs::write(&path, &b) {
+						Ok(()) => println!("[window] saved {path} ({:.1} MB)", b.len() as f64 / 1e6),
+						Err(err) => println!("[window] {path}: {err}"),
+					},
+					None => println!("[window] the {} engine cannot save snapshots yet", e.name()),
+				},
+				Input::CtrlAltDel => {
+					for k in [0x1D, 0x38, 0xE0, 0x53, 0xE0, 0xD3, 0xB8, 0x9D] {
+						e.key(k);
+					}
+				}
+				Input::Quit => return,
+			}
+		}
+		if !paused {
+			// leave about 2 ms of the frame for the render and the copy
+			match tools.run_until(e.as_mut(), start + frame - Duration::from_millis(2)) {
+				Ok(st) => {
+					insns += st.instructions;
+					run_ms += st.elapsed.as_secs_f64() * 1e3;
+				}
+				Err(err) => {
+					shared.lock().unwrap().error = Some(err);
+					return;
+				}
+			}
+		}
+		let r = Instant::now();
+		let (w, h) = e.render(&mut px);
+		let rms = r.elapsed().as_secs_f64() * 1e3;
+		render_ms += rms;
+		frames += 1;
+		{
+			let mut s = shared.lock().unwrap();
+			std::mem::swap(&mut s.frame, &mut px);
+			s.w = w;
+			s.h = h;
+			s.serial += 1;
+			if s.first_frame_ms.is_none() && w > 0 {
+				let ms = t0.elapsed().as_secs_f64() * 1e3;
+				s.first_frame_ms = Some(ms);
+				println!("[window] first frame {ms:.1} ms after start ({w}x{h})");
+			}
+		}
+		if last_status.elapsed() >= Duration::from_millis(500) {
+			let secs = last_status.elapsed().as_secs_f64();
+			let mips = insns as f64 / secs / 1e6;
+			let fps = frames as f64 / secs;
+			let frame_ms = render_ms / frames.max(1) as f64;
+			let guest_ms = run_ms / frames.max(1) as f64;
+			(insns, frames, render_ms, run_ms) = (0, 0, 0.0, 0.0);
+			last_status = Instant::now();
+			let extra = e.extra_stats();
+			let mut s = shared.lock().unwrap();
+			s.status = format!("{}  |  {}  |  {mips:.1} MIPS  |  {fps:.0} fps", if paused { "Paused" } else { "Running" }, e.name());
+			s.perf = format!(
+				"engine    {}\nguest     {w}x{h}\nMIPS      {mips:.1}\nFPS       {fps:.1}\nframe     {frame_ms:.2} ms render\nguest cpu {:.1} ms per frame\nRSS       {:.0} MB\n{}",
+				e.name(),
+				guest_ms,
+				devtools::rss_mb(),
+				extra
+			);
+			if o.perf {
+				println!("[perf] {}: {fps:.0} fps, {mips:.1} MIPS, render {frame_ms:.2} ms, RSS {:.0} MB", e.name(), devtools::rss_mb());
+			}
+		}
+		if let Some(h) = &mut hot {
+			if h.changed() {
+				e = h.reload(e, &o);
+			}
+		}
+		let spent = start.elapsed();
+		if spent < frame {
+			std::thread::sleep(frame - spent);
+		}
+	}
+}
+
+fn action(app: &gtk::Application, name: &str, f: impl Fn() + 'static) {
+	let a = gio::SimpleAction::new(name, None);
+	a.connect_activate(move |_, _| f());
+	app.add_action(&a);
+}
+
+pub fn run(o: &RunOpts, vds: Vec<u8>, t0: Instant) -> Result<(), String> {
+	let shared = Arc::new(Mutex::new(Shared::default()));
+	let (tx, rx) = mpsc::channel::<Input>();
+	let guest = {
+		let (o, shared) = (o.clone(), shared.clone());
+		std::thread::Builder::new().name("vibebox-guest".into()).stack_size(64 << 20).spawn(move || guest_thread(o, vds, shared, rx, t0)).map_err(|e| e.to_string())?
+	};
+	let title = format!("{} - vibeBox", o.title);
+	let shot = o.window_screenshot.clone();
+	let close_after = o.window_seconds;
+	let app = gtk::Application::builder().application_id("al.fracit.vibebox").flags(gio::ApplicationFlags::NON_UNIQUE).build();
+	let txa = tx.clone();
+	app.connect_activate(move |app| {
+		let tx = txa.clone();
+		let win = gtk::ApplicationWindow::builder().application(app).title(&title).default_width(820).default_height(700).build();
+
+		let menu = gio::Menu::new();
+		let machine = gio::Menu::new();
+		machine.append(Some("Pause"), Some("app.pause"));
+		machine.append(Some("Resume"), Some("app.resume"));
+		machine.append(Some("Save State"), Some("app.save-state"));
+		machine.append(Some("Take Screenshot"), Some("app.screenshot"));
+		machine.append(Some("Quit"), Some("app.quit"));
+		menu.append_submenu(Some("Machine"), &machine);
+		let view = gio::Menu::new();
+		view.append(Some("Performance Overlay (F12)"), Some("app.perf"));
+		menu.append_submenu(Some("View"), &view);
+		let input = gio::Menu::new();
+		input.append(Some("Send Ctrl+Alt+Del"), Some("app.cad"));
+		menu.append_submenu(Some("Input"), &input);
+		let bar = gtk::PopoverMenuBar::from_model(Some(&menu));
+
+		let picture = gtk::Picture::new();
+		picture.set_content_fit(gtk::ContentFit::Contain);
+		picture.set_hexpand(true);
+		picture.set_vexpand(true);
+		picture.set_can_shrink(true);
+		picture.set_focusable(true);
+		let perf = gtk::Label::new(None);
+		perf.set_halign(gtk::Align::Start);
+		perf.set_valign(gtk::Align::Start);
+		perf.set_margin_start(8);
+		perf.set_margin_top(8);
+		perf.set_visible(false);
+		perf.add_css_class("monospace");
+		let overlay = gtk::Overlay::new();
+		overlay.set_child(Some(&picture));
+		overlay.add_overlay(&perf);
+		let status = gtk::Label::new(Some("Starting"));
+		status.set_halign(gtk::Align::Start);
+		status.set_margin_start(6);
+		status.set_margin_top(3);
+		status.set_margin_bottom(3);
+		let vbox = gtk::Box::new(gtk::Orientation::Vertical, 0);
+		vbox.append(&bar);
+		vbox.append(&overlay);
+		vbox.append(&status);
+		win.set_child(Some(&vbox));
+
+		let css = gtk::CssProvider::new();
+		css.load_from_string("picture { background: black; } .perf { background: rgba(0,0,0,0.7); color: #e6e6e6; padding: 6px 8px; font-family: monospace; font-size: 11px; }");
+		gtk::style_context_add_provider_for_display(&gtk::prelude::WidgetExt::display(&win), &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+		perf.add_css_class("perf");
+
+		{
+			let t = tx.clone();
+			action(app, "pause", move || drop(t.send(Input::Pause(true))));
+			let t = tx.clone();
+			action(app, "resume", move || drop(t.send(Input::Pause(false))));
+			let t = tx.clone();
+			action(app, "screenshot", move || drop(t.send(Input::Screenshot(format!("vibebox-{}.png", std::process::id())))));
+			let t = tx.clone();
+			action(app, "save-state", move || drop(t.send(Input::SaveState(format!("vibebox-{}.vds", std::process::id())))));
+			let t = tx.clone();
+			action(app, "cad", move || drop(t.send(Input::CtrlAltDel)));
+			let p = perf.clone();
+			action(app, "perf", move || p.set_visible(!p.is_visible()));
+			let w = win.clone();
+			action(app, "quit", move || w.close());
+		}
+
+		// keyboard: every key goes to the guest except F12, which toggles the overlay
+		let keys = gtk::EventControllerKey::new();
+		keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+		{
+			let (t, p) = (tx.clone(), perf.clone());
+			keys.connect_key_pressed(move |_, key, code, _| {
+				if key == gdk::Key::F12 {
+					p.set_visible(!p.is_visible());
+					return glib::Propagation::Stop;
+				}
+				send_key(&t, code, false);
+				glib::Propagation::Stop
+			});
+			let t = tx.clone();
+			keys.connect_key_released(move |_, key, code, _| {
+				if key != gdk::Key::F12 {
+					send_key(&t, code, true);
+				}
+			});
+		}
+		win.add_controller(keys);
+
+		// mouse: widget coordinates mapped through the Contain fit to guest pixels
+		let mouse_state = Arc::new(Mutex::new((0i32, 0i32, 0u8)));
+		let to_guest = {
+			let (pic, sh) = (picture.clone(), shared.clone());
+			move |x: f64, y: f64| -> (i32, i32) {
+				let (fw, fh) = {
+					let s = sh.lock().unwrap();
+					(s.w.max(1) as f64, s.h.max(1) as f64)
+				};
+				let (ww, wh) = (pic.width() as f64, pic.height() as f64);
+				let scale = (ww / fw).min(wh / fh).max(1e-6);
+				let (ox, oy) = ((ww - fw * scale) / 2.0, (wh - fh * scale) / 2.0);
+				((((x - ox) / scale).clamp(0.0, fw - 1.0)) as i32, (((y - oy) / scale).clamp(0.0, fh - 1.0)) as i32)
+			}
+		};
+		let motion = gtk::EventControllerMotion::new();
+		{
+			let (t, ms, tg) = (tx.clone(), mouse_state.clone(), to_guest.clone());
+			motion.connect_motion(move |_, x, y| {
+				let (gx, gy) = tg(x, y);
+				let mut m = ms.lock().unwrap();
+				*m = (gx, gy, m.2);
+				let _ = t.send(Input::Mouse(gx, gy, m.2));
+			});
+		}
+		picture.add_controller(motion);
+		let click = gtk::GestureClick::new();
+		click.set_button(0);
+		{
+			let (t, ms, tg, pic) = (tx.clone(), mouse_state.clone(), to_guest.clone(), picture.clone());
+			click.connect_pressed(move |g, _, x, y| {
+				pic.grab_focus();
+				let bit = match g.current_button() { 1 => 1, 3 => 2, 2 => 4, _ => 0 };
+				let (gx, gy) = tg(x, y);
+				let mut m = ms.lock().unwrap();
+				*m = (gx, gy, m.2 | bit);
+				let _ = t.send(Input::Mouse(gx, gy, m.2));
+			});
+			let (t, ms, tg) = (tx.clone(), mouse_state.clone(), to_guest.clone());
+			click.connect_released(move |g, _, x, y| {
+				let bit = match g.current_button() { 1 => 1, 3 => 2, 2 => 4, _ => 0 };
+				let (gx, gy) = tg(x, y);
+				let mut m = ms.lock().unwrap();
+				*m = (gx, gy, m.2 & !bit);
+				let _ = t.send(Input::Mouse(gx, gy, m.2));
+			});
+		}
+		picture.add_controller(click);
+
+		// present the newest guest frame on every display frame
+		let last_gen = std::cell::Cell::new(0u64);
+		let shot_done = std::cell::Cell::new(false);
+		let opened = Instant::now();
+		{
+			let (sh, st, pf, w2, shot, app2) = (shared.clone(), status.clone(), perf.clone(), win.clone(), shot.clone(), app.clone());
+			picture.add_tick_callback(move |pic, _| {
+				let mut s = sh.lock().unwrap();
+				if let Some(err) = s.error.take() {
+					st.set_text(&format!("Error: {err}"));
+					eprintln!("vibebox: {err}");
+				}
+				if s.serial != last_gen.get() && s.w > 0 {
+					last_gen.set(s.serial);
+					let bytes: &[u8] = unsafe { std::slice::from_raw_parts(s.frame.as_ptr() as *const u8, s.frame.len() * 4) };
+					let tex = gdk::MemoryTexture::new(s.w as i32, s.h as i32, gdk::MemoryFormat::R8g8b8x8, &glib::Bytes::from(bytes), (s.w * 4) as usize);
+					pic.set_paintable(Some(&tex));
+				}
+				if !s.status.is_empty() {
+					st.set_text(&s.status);
+				}
+				if pf.is_visible() {
+					pf.set_text(&s.perf);
+				}
+				let have_frame = s.w > 0;
+				drop(s);
+				if let (Some(path), Some(secs)) = (&shot, close_after) {
+					if !shot_done.get() && have_frame && opened.elapsed().as_secs_f64() >= secs {
+						shot_done.set(true);
+						match snapshot_widget(&w2, path) {
+							Ok(()) => println!("[window] window screenshot {path}"),
+							Err(err) => eprintln!("vibebox: window screenshot: {err}"),
+						}
+						app2.quit();
+					}
+				} else if let Some(secs) = close_after {
+					if opened.elapsed().as_secs_f64() >= secs {
+						app2.quit();
+					}
+				}
+				glib::ControlFlow::Continue
+			});
+		}
+		if o_perf_overlay() {
+			perf.set_visible(true);
+		}
+		win.present();
+		picture.grab_focus();
+	});
+	app.run_with_args::<&str>(&[]);
+	let _ = tx.send(Input::Quit);
+	let _ = guest.join();
+	Ok(())
+}
+
+// VIBEBOX_PERF_OVERLAY=1 opens the window with the overlay shown (for screenshots)
+fn o_perf_overlay() -> bool {
+	std::env::var_os("VIBEBOX_PERF_OVERLAY").is_some()
+}
+
+/// Captures the window as the display server shows it (X11: xdotool finds the window by its
+/// title, ImageMagick's import grabs it), so the screenshot includes GTK's own decorations,
+/// menus and status bar exactly as drawn.
+fn snapshot_widget(win: &gtk::ApplicationWindow, path: &str) -> Result<(), String> {
+	let title = win.title().map(|t| t.to_string()).unwrap_or_default();
+	let out = std::process::Command::new("xdotool").args(["search", "--name", &title]).output().map_err(|e| format!("xdotool: {e}"))?;
+	let id = String::from_utf8_lossy(&out.stdout).lines().last().map(str::to_string).ok_or("window not found (X11 only)")?;
+	let ok = std::process::Command::new("import").args(["-window", &id, path]).status().map(|s| s.success()).unwrap_or(false);
+	if ok { Ok(()) } else { Err("import failed".into()) }
 }
