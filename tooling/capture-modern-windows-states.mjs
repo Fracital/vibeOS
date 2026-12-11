@@ -15,6 +15,7 @@ import { dirname, join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
+import { encodePreviewPng } from './preview-png.mjs';
 
 registerHooks({
 	resolve(specifier, context, next) {
@@ -274,70 +275,6 @@ class CachedRemoteBlockDevice {
 			this.cowOverlay.set(entry.lba, new Uint8Array(entry.data));
 		}
 	}
-}
-
-const PNG_CRC_TABLE = (() => {
-	const table = new Uint32Array(256);
-	for (let i = 0; i < 256; i++) {
-		let c = i;
-		for (let k = 0; k < 8; k++) {
-			c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
-		}
-		table[i] = c >>> 0;
-	}
-	return table;
-})();
-
-function pngCrc32(buf) {
-	let c = 0xffffffff;
-	for (let i = 0; i < buf.length; i++) {
-		c = PNG_CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
-	}
-	return (c ^ 0xffffffff) >>> 0;
-}
-
-function makePngChunk(type, data) {
-	const typeBuf = Buffer.from(type, 'ascii');
-	const lenBuf = Buffer.alloc(4);
-	lenBuf.writeUInt32BE(data.length, 0);
-	const crcInput = Buffer.concat([typeBuf, data]);
-	const crcBuf = Buffer.alloc(4);
-	crcBuf.writeUInt32BE(pngCrc32(crcInput), 0);
-	return Buffer.concat([lenBuf, typeBuf, data, crcBuf]);
-}
-
-function encodePng(frame, maxW = 0, maxH = 0) {
-	const srcW = frame.width;
-	const srcH = frame.height;
-	const dstW = maxW > 0 ? maxW : srcW;
-	const dstH = maxH > 0 ? maxH : srcH;
-	const rgba = frame.rgba;
-	const raw = Buffer.alloc(dstH * (1 + dstW * 3));
-	for (let y = 0; y < dstH; y++) {
-		const sy = dstH === srcH ? y : Math.min(srcH - 1, Math.floor((y * srcH) / dstH));
-		const rowOff = y * (1 + dstW * 3);
-		raw[rowOff] = 0;
-		for (let x = 0; x < dstW; x++) {
-			const sx = dstW === srcW ? x : Math.min(srcW - 1, Math.floor((x * srcW) / dstW));
-			const srcIdx = (sy * srcW + sx) * 4;
-			const dstIdx = rowOff + 1 + x * 3;
-			raw[dstIdx] = rgba[srcIdx];
-			raw[dstIdx + 1] = rgba[srcIdx + 1];
-			raw[dstIdx + 2] = rgba[srcIdx + 2];
-		}
-	}
-	const ihdr = Buffer.alloc(13);
-	ihdr.writeUInt32BE(dstW, 0);
-	ihdr.writeUInt32BE(dstH, 4);
-	ihdr[8] = 8;
-	ihdr[9] = 2;
-	const idat = zlib.deflateSync(raw, { level: 6 });
-	return Buffer.concat([
-		Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-		makePngChunk('IHDR', ihdr),
-		makePngChunk('IDAT', idat),
-		makePngChunk('IEND', Buffer.alloc(0)),
-	]);
 }
 
 function computeFrameStats(frame) {
@@ -600,7 +537,7 @@ function main() {
 				const liveFrame = vm.renderFrame();
 				const liveStats = computeFrameStats(liveFrame);
 				nbStr = ` nonBlack=${(liveStats.nonBlackRatio * 100).toFixed(1)}%`;
-				writeFileSync(livePngPath, encodePng(liveFrame));
+				writeFileSync(livePngPath, encodePreviewPng(liveFrame));
 			}
 
 			console.log(
@@ -617,7 +554,7 @@ function main() {
 	const finalFrame = vm.renderFrame();
 	const finalStats = computeFrameStats(finalFrame);
 
-	writeFileSync(livePngPath, encodePng(finalFrame));
+	writeFileSync(livePngPath, encodePreviewPng(finalFrame));
 	console.log(
 		`  [${opts.os}] DONE (${stopReason}) in ${elapsedSec.toFixed(2)}s | ` +
 		`stepped=${totalInsns.toLocaleString()} (exec=${actualExecuted.toLocaleString()}) | ` +
@@ -637,7 +574,7 @@ function main() {
 	if (opts.previewPath && (!opts.onlySaveIfDesktop || reachedDesktop)) {
 		const pPath = resolve(REPO_ROOT, opts.previewPath);
 		mkdirSync(dirname(pPath), { recursive: true });
-		writeFileSync(pPath, encodePng(finalFrame));
+		writeFileSync(pPath, encodePreviewPng(finalFrame));
 		console.log(`  [${opts.os}] Saved preview PNG: ${pPath}`);
 	}
 

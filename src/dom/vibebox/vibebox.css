@@ -786,7 +786,9 @@
 	height: 100%;
 	max-height: 174px;
 	object-fit: contain;
-	image-rendering: pixelated;
+	/* previews are stored at the guest resolution (640x350 to 1024x768) and only ever shrink
+	   into this 174px box; nearest-neighbor shrinking drops whole rows of text and icons */
+	image-rendering: auto;
 }
 
 .vibebox-snap-item {
